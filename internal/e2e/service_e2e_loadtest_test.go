@@ -1103,6 +1103,7 @@ WHERE NOT EXISTS (SELECT 1 FROM agent_wakeups w WHERE w.agent_id = a.id)
 			}
 			rows.Close()
 			mu.Lock()
+			n = min(n, active)
 			now := time.Now()
 			var toSend []*loadAgent
 			for _, agent := range agents[:n] {

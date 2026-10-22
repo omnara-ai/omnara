@@ -1,8 +1,5 @@
 -- +goose Up
 
-CREATE INDEX context_checkpoints_agent_frontier_idx
-    ON context_checkpoints(agent_id, summarized_through_event_sequence DESC) INCLUDE (id);
-
 -- +goose StatementBegin
 CREATE OR REPLACE FUNCTION enforce_execution_opening_members() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
