@@ -1,0 +1,79 @@
+package bead
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+
+	"github.com/omnara-ai/omnara/internal/machinepool/providers"
+	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/stretchr/testify/require"
+)
+
+func TestBeadProviderConfig(t *testing.T) {
+	_, err := newProvider(nil, providers.RuntimeConfig{})
+	require.ErrorContains(t, err, "auth token")
+	for _, apiURL := range []string{"", "https://api.example.com/"} {
+		p, err := newProvider(
+			rawJSON(t, map[string]any{"api_url": apiURL}), providers.RuntimeConfig{ProviderAuthToken: "key"},
+		)
+		require.NoError(t, err)
+		client, ok := p.api.(*restClient)
+		require.True(t, ok)
+		if apiURL == "" {
+			require.Equal(t, defaultAPIBaseURL, client.apiBaseURL)
+		} else {
+			require.Equal(t, "https://api.example.com", client.apiBaseURL)
+		}
+	}
+	for _, apiURL := range []string{
+		"http://api.example.com", "https://", "https://key@api.example.com",
+		"https://api.example.com/path", "https://api.example.com?key=x", "https://api.example.com#x",
+		"https://api.e2b.app", "https://api.e2b.app./",
+	} {
+		_, err := parseProviderConfig(rawJSON(t, map[string]any{"api_url": apiURL}))
+		require.Error(t, err, apiURL)
+	}
+	_, err = parseProviderConfig(json.RawMessage(`{"unknown":true}`))
+	require.Error(t, err)
+}
+
+func TestBeadDefinitionSizeOptions(t *testing.T) {
+	definition := Definition{}
+	policy := testPolicy(t, map[string]any{}, "small")
+	require.NoError(t, definition.ValidatePool(policy))
+	machine := executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, "medium")}
+	intent, err := definition.BuildMachineProvisioningIntent(policy, machine)
+	require.NoError(t, err)
+	require.Nil(t, intent.CPU)
+	require.Nil(t, intent.MemoryMB)
+	for _, options := range []map[string]json.RawMessage{
+		testOptions(t, ""), testOptions(t, "other"), {"template": json.RawMessage(`"base"`)},
+		{"startup_script": json.RawMessage(`123`)},
+	} {
+		_, err := parseProviderOptions(options)
+		require.Error(t, err)
+	}
+	_, err = parseProviderConfig(json.RawMessage(`{"allowed_templates":["base"]}`))
+	require.Error(t, err)
+}
+
+func TestBeadPrepareProvisioningUsesDocumentedSizesOffline(t *testing.T) {
+	for _, test := range []struct {
+		size        string
+		cpu, memory int
+	}{
+		{"", 2, 4096}, {"xs", 1, 2048}, {"small", 2, 4096}, {"medium", 4, 8192},
+		{"large", 8, 16384}, {"xlarge", 16, 32768},
+	} {
+		var options map[string]json.RawMessage
+		if test.size != "" {
+			options = testOptions(t, test.size)
+		}
+		facts, err := testProvider(nil).PrepareProvisioning(context.Background(),
+			executionstore.MachineProvisioningConfig{ProviderOptions: options})
+		require.NoError(t, err)
+		require.Equal(t, test.cpu, *facts.CPU)
+		require.Equal(t, test.memory, *facts.MemoryMB)
+	}
+}

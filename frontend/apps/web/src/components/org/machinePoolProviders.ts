@@ -302,6 +302,31 @@ const superserve: MachinePoolProviderDefinition = {
   },
 }
 
+const bead: MachinePoolProviderDefinition = {
+  label: 'bead',
+  resource: {
+    key: 'size',
+    label: 'Size',
+    placeholder: 'small',
+    optional: true,
+    description:
+      'Choose xs, small, medium, large, or xlarge. The default is small (2 vCPU, 4 GiB). Set the pool limits to cover the selected size.',
+    descriptionHref: 'https://docs.bead.run/sandbox/sizes',
+  },
+  scope: {
+    key: 'api_url',
+    label: 'API URL',
+    placeholder: 'https://api.bead.run',
+    required: false,
+  },
+  resources: {
+    cpu: 'provider-resolved',
+    memoryMb: 'provider-resolved',
+    defaultCpu: '2',
+    defaultMemoryGb: '4',
+  },
+}
+
 const agent37: MachinePoolProviderDefinition = {
   label: 'Agent37',
   resource: {
@@ -362,6 +387,7 @@ export const machinePoolProviderDefinitions = {
   novita,
   superserve,
   agent37,
+  bead,
 } satisfies Record<MachinePoolProvider, MachinePoolProviderDefinition>
 
 export function isMachinePoolProvider(value: string): value is MachinePoolProvider {

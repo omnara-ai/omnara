@@ -226,6 +226,7 @@ export function machinePoolCreateRequest(values: MachinePoolFormValues): CreateM
         min_machine_memory_mb: optionalMemoryMb(values.minMachineMemoryGb),
         max_machine_memory_mb: optionalMemoryMb(values.maxMachineMemoryGb) ?? memoryMb,
       }
+    case 'bead':
     case 'boxd':
     case 'createos':
     case 'daytona':
@@ -235,6 +236,7 @@ export function machinePoolCreateRequest(values: MachinePoolFormValues): CreateM
       return {
         ...common,
         provider: values.provider,
+        provider_config: scopedProviderConfig(values),
         default_machine_provider_options: {
           ...machinePoolCoreProviderOptions(values.provider, values.image, values.location),
           ...startupScript,
@@ -402,6 +404,7 @@ export function machinePoolUpdateRequest(
             pool.max_machine_memory_mb,
           ) ?? memoryMb,
       }
+    case 'bead':
     case 'boxd':
     case 'createos':
     case 'daytona':
@@ -410,6 +413,7 @@ export function machinePoolUpdateRequest(
     case 'superserve':
       return {
         ...common,
+        provider_config: scopedProviderConfig(values, pool.provider_config),
         max_total_cpu: optionalInt(values.maxTotalCpu) ?? cpu * maxMachines,
         max_total_memory_mb:
           optionalMemoryMbPreservingOriginal(values.maxTotalMemoryGb, pool.max_total_memory_mb) ??
@@ -479,6 +483,7 @@ function clusterMachinePoolUpdateRequest(
             pool.max_machine_memory_mb,
           ) ?? memoryMb,
       }
+    case 'bead':
     case 'boxd':
     case 'createos':
     case 'daytona':

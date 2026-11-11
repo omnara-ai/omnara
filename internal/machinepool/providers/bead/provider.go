@@ -1,0 +1,272 @@
+package bead
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/omnara-ai/omnara/internal/machinepool/providers"
+	"github.com/omnara-ai/omnara/internal/publicid"
+	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+)
+
+const (
+	provisioningTimeout   = 2 * time.Minute
+	sessionTimeoutSeconds = 3600
+	daemonProcessTag      = "omnara-daemon"
+	launcherLockPath      = "/tmp/omnara-launcher.lock"
+	installationLabel     = "omnara-installation"
+	machineLabel          = "omnara-machine"
+	allocationLabel       = "omnara-allocation"
+)
+
+type provider struct {
+	api          apiClient
+	omnaraAPIURL string
+}
+
+func (*provider) ProvisioningTimeout() time.Duration {
+	return provisioningTimeout
+}
+
+func (*provider) PrepareProvisioning(
+	_ context.Context,
+	machineProvisioning executionstore.MachineProvisioningConfig,
+) (executionstore.MachineResourceFacts, error) {
+	options, err := parseProviderOptions(machineProvisioning.ProviderOptions)
+	if err != nil {
+		return executionstore.MachineResourceFacts{}, err
+	}
+	size := machineSizes[options.Size]
+	return executionstore.MachineResourceFacts{CPU: &size.cpu, MemoryMB: &size.memoryMB}, nil
+}
+
+func (*provider) ValidateMachineConfig(executionstore.MachineProvisioningConfig, map[string]string) error {
+	return nil
+}
+
+func (p *provider) ProvisionMachine(
+	ctx context.Context,
+	installationID, machineID uuid.UUID,
+	machineProvisioning executionstore.MachineProvisioningConfig,
+	machineToken string,
+	machineEnv map[string]string,
+	_ bool,
+) (providers.ProvisionMachineResult, error) {
+	var result providers.ProvisionMachineResult
+	options, err := parseProviderOptions(machineProvisioning.ProviderOptions)
+	if err != nil {
+		return result, err
+	}
+	metadata, err := ownershipMetadata(installationID, machineID)
+	if err != nil {
+		return result, err
+	}
+	env, err := providers.BuildManagedMachineEnv(p.omnaraAPIURL, machineToken, options.StartupScript, machineEnv)
+	if err != nil {
+		return result, err
+	}
+	env[providers.ManagedBootstrapScriptEnvVar] = providers.ManagedBootScriptPayload()
+	size := machineSizes[options.Size]
+	if machineProvisioning.CPU == nil || machineProvisioning.MemoryMB == nil ||
+		*machineProvisioning.CPU != size.cpu || *machineProvisioning.MemoryMB != size.memoryMB {
+		return result, fmt.Errorf("bead machine resources must match the selected size: %w", providers.ErrPermanent)
+	}
+	id, found, err := p.InspectMachine(ctx, installationID, machineID, machineProvisioning, "")
+	if err != nil {
+		return result, err
+	}
+	if !found {
+		created, err := p.api.CreateSandbox(ctx, metadata[allocationLabel], createSandboxRequest{
+			TemplateID: defaultTemplate,
+			CPUCount:   size.cpu,
+			Timeout:    sessionTimeoutSeconds,
+			AutoPause:  true,
+			Metadata:   metadata,
+		})
+		if err != nil {
+			status := apiStatusCode(err)
+			if status >= 400 && status < 500 && status != http.StatusRequestTimeout &&
+				status != http.StatusConflict && status != http.StatusTooManyRequests {
+				return result, fmt.Errorf("create bead sandbox: %w: %w", err, providers.ErrPermanent)
+			}
+			return result, fmt.Errorf("create bead sandbox: %w", err)
+		}
+		id = created.SandboxID
+	}
+	result.ProviderResourceID = id
+	if result.ProviderResourceID == "" {
+		return providers.ProvisionMachineResult{}, errors.New("bead sandbox is missing its id")
+	}
+	target, found, err := p.api.GetSandbox(ctx, result.ProviderResourceID)
+	if err != nil {
+		return result, err
+	}
+	if !found {
+		return result, fmt.Errorf("bead sandbox %q was not found", result.ProviderResourceID)
+	}
+	if target.SandboxID != result.ProviderResourceID || !ownedBy(target, metadata) {
+		return providers.ProvisionMachineResult{}, fmt.Errorf("bead sandbox %q does not have the expected ownership metadata", target.SandboxID)
+	}
+	if target.CPUCount != size.cpu || target.MemoryMB != size.memoryMB {
+		return result, fmt.Errorf(
+			"bead sandbox %q has cpu=%d memory_mb=%d, not the resolved machine size: %w",
+			target.SandboxID,
+			target.CPUCount,
+			target.MemoryMB,
+			providers.ErrPermanent,
+		)
+	}
+	if target.State == sandboxStatePaused || target.Domain == "" || target.EnvdAccessToken == "" {
+		target, err = p.api.ConnectSandbox(ctx, target.SandboxID)
+		if err != nil {
+			return result, err
+		}
+		if target.SandboxID != result.ProviderResourceID {
+			return result, errors.New("bead connect returned a different sandbox id")
+		}
+	}
+	processes, err := p.api.ListProcesses(ctx, target)
+	if err != nil {
+		return result, fmt.Errorf("list bead sandbox processes: %w", err)
+	}
+	if slices.ContainsFunc(processes, func(current process) bool { return current.Tag == daemonProcessTag }) {
+		return result, nil
+	}
+	launcher := daemonLauncherArgs()
+	return result, p.api.StartProcess(ctx, target, startProcessRequest{
+		Process: processConfig{Cmd: launcher[0], Args: launcher[1:], Envs: env},
+		Tag:     daemonProcessTag,
+		Stdin:   false,
+	})
+}
+
+func daemonLauncherArgs() []string {
+	args := providers.ManagedDaemonLauncherArgs()
+	args[2] = launcherGuard(launcherLockPath) + args[2]
+	return args
+}
+
+func launcherGuard(lockPath string) string {
+	return "l=" + lockPath + `;n=0;while ! ln -s $$ "$l.$n" 2>/dev/null;do p=$(readlink "$l.$n" 2>/dev/null)||exit 1;` +
+		`kill -0 "$p" 2>/dev/null&&exit 0;n=$((n+1));done;`
+}
+
+func (p *provider) InspectMachine(
+	ctx context.Context,
+	installationID, machineID uuid.UUID,
+	_ executionstore.MachineProvisioningConfig,
+	providerResourceID string,
+) (string, bool, error) {
+	metadata, err := ownershipMetadata(installationID, machineID)
+	if err != nil {
+		return "", false, err
+	}
+	var target sandbox
+	if providerResourceID == "" {
+		owned, err := p.api.FindSandboxes(ctx, metadata)
+		if err != nil || len(owned) == 0 {
+			return "", false, err
+		}
+		if len(owned) > 1 {
+			return "", false, errors.New("multiple bead sandboxes have the same Omnara ownership")
+		}
+		target = owned[0]
+	} else {
+		var found bool
+		target, found, err = p.api.GetSandbox(ctx, providerResourceID)
+		if err != nil || !found {
+			return "", false, err
+		}
+	}
+	if target.SandboxID == "" || (providerResourceID != "" && target.SandboxID != providerResourceID) ||
+		!ownedBy(target, metadata) {
+		return "", false, fmt.Errorf("bead sandbox %q does not have the expected ownership metadata", target.SandboxID)
+	}
+	return target.SandboxID, true, nil
+}
+
+func (p *provider) DeleteMachine(
+	ctx context.Context,
+	installationID, machineID uuid.UUID,
+	machineProvisioning executionstore.MachineProvisioningConfig,
+	providerResourceID string,
+) error {
+	if providerResourceID == "" {
+		return errors.New("provider resource id is required")
+	}
+	resourceID, found, err := p.InspectMachine(ctx, installationID, machineID, machineProvisioning, providerResourceID)
+	if err != nil {
+		return err
+	}
+	if !found {
+		// A lifecycle request can briefly hide a resource by ID before its outcome is known.
+		resourceID, found, err = p.InspectMachine(ctx, installationID, machineID, machineProvisioning, "")
+		if err != nil || !found {
+			return err
+		}
+	}
+	return p.api.DeleteSandbox(ctx, resourceID)
+}
+
+func (p *provider) CheckConnection(ctx context.Context, _ executionstore.MachineProvisioningConfig) error {
+	_, err := p.api.FindSandboxes(ctx, nil)
+	return err
+}
+
+func ownershipMetadata(installationID, machineID uuid.UUID) (map[string]string, error) {
+	if installationID == uuid.Nil || machineID == uuid.Nil {
+		return nil, errors.New("installation and machine ids are required")
+	}
+	installationOwner, err := publicid.Encode(publicid.KindInstallation, installationID)
+	if err != nil {
+		return nil, err
+	}
+	machineOwner, err := publicid.Encode(publicid.KindMachine, machineID)
+	if err != nil {
+		return nil, err
+	}
+	allocation, err := providers.MachineAllocationName(installationID, machineID)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]string{
+		installationLabel: installationOwner, machineLabel: machineOwner, allocationLabel: allocation,
+	}, nil
+}
+
+func ownedBy(target sandbox, metadata map[string]string) bool {
+	return target.Metadata[installationLabel] == metadata[installationLabel] &&
+		target.Metadata[machineLabel] == metadata[machineLabel] &&
+		target.Metadata[allocationLabel] == metadata[allocationLabel]
+}
+
+var _ providers.MachineWaker = (*provider)(nil)
+
+func (p *provider) WakeMachine(ctx context.Context, input providers.WakeMachineInput) error {
+	if input.ProviderResourceID == "" {
+		return errors.New("provider resource id is required")
+	}
+	current, found, err := p.api.GetSandbox(ctx, input.ProviderResourceID)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return errors.New("bead sandbox not found")
+	}
+	if current.SandboxID != input.ProviderResourceID {
+		return errors.New("bead sandbox id does not match the wake request")
+	}
+	if current.State == sandboxStateRunning {
+		return nil
+	}
+	connected, err := p.api.ConnectSandbox(ctx, current.SandboxID)
+	if err == nil && connected.SandboxID != current.SandboxID {
+		return errors.New("bead connect returned a different sandbox id")
+	}
+	return err
+}

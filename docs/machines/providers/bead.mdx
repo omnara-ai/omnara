@@ -1,0 +1,47 @@
+---
+title: bead
+description: Linux microVM sandboxes with fixed sizes and pause and resume
+icon: "/logo/providers/bead.svg"
+---
+
+[bead](https://bead.run) provides Linux microVM sandboxes. Omnara starts each machine from bead’s `base` template and launches the Omnara daemon in it.
+
+## Set up a bead pool
+
+<Steps>
+  <Step title="Get an organization key">
+    Follow bead’s [API key guide](https://docs.bead.run/api-key) and store the key as an org-owned [secret](/organization/secrets) in Omnara. A scoped key needs `compute:read` and `compute:write`. Check that your bead organization has enough prepaid credit for the sizes and number of machines you want to run.
+  </Step>
+  <Step title="Create the pool">
+    Open **Machines**, click **New pool**, and choose **bead**. Select the key secret and choose a [machine size](https://docs.bead.run/sandbox/sizes). The default is `small` (2 vCPU and 4 GiB memory). Set the per-machine and total pool limits to cover the selected size and the number of concurrent machines. You can add a startup script to run before the daemon starts.
+  </Step>
+</Steps>
+
+## API fields
+
+Use these fields when you [create a pool](/machines/pools#create-a-pool).
+
+```json
+{
+  "name": "bead-pool",
+  "provider": "bead",
+  "provider_auth_secret_id": "sec_hcyd5n6a2bfgik7mv4qtrwz3je",
+  "default_machine_provider_options": { "size": "small" },
+  "max_machine_cpu": 2,
+  "max_machine_memory_mb": 4096,
+  "max_total_cpu": 6,
+  "max_total_memory_mb": 12288,
+  "max_total_machines": 3
+}
+```
+
+- `provider_auth_secret_id` references the organization key that Omnara sends in `X-API-Key`.
+- `provider_config.api_url` overrides the default bead API URL, `https://api.bead.run`.
+- `size` accepts `xs`, `small`, `medium`, `large`, or `xlarge`. bead sets memory and disk from the selected size.
+- `startup_script` in `default_machine_provider_options` runs before the daemon starts. Omnara passes the pool’s resolved environment to the launcher.
+
+## Machine lifecycle
+
+Omnara tags each sandbox with its allocation and checks that ownership before inspecting or deleting it. Provisioning retries reuse the same allocation and create key.
+
+A machine starts with a one-hour running window. At the deadline bead [pauses the machine](https://docs.bead.run/sandbox#auto-pause-at-the-deadline). To resume a machine that paused at its deadline, run `bead resume MACHINE_ID --timeout 3600` for a fresh running window. See [Connect to a machine](https://docs.bead.run/sandbox/connect). Paused machines incur storage charges. Deleting an Omnara machine deletes its bead sandbox.
