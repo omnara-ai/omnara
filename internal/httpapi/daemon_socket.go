@@ -46,12 +46,9 @@ type daemonSocket struct {
 	drain                 func()
 	acceptedProcesses     map[uuid.UUID]struct{}
 	acceptedActions       map[uuid.UUID]struct{}
-	toolCalls             map[string]*servedToolCall
-	toolCallsCanceling    map[string]*servedToolCall
-	toolCallsActive       int
-	toolCallCancelsActive int
-	toolCallsDone         sync.WaitGroup
-	toolCallCancelsQueued []daemonprotocol.ToolCallCancel
+	toolCalls       map[string]*servedToolCall
+	toolCallsActive int
+	toolCallsDone   sync.WaitGroup
 	leaseRenewAfter       time.Time
 	observedPlatform      string
 	drainAfterRenewal     bool
@@ -97,8 +94,7 @@ func newDaemonSocket(
 		done:               make(chan struct{}),
 		acceptedProcesses:  map[uuid.UUID]struct{}{},
 		acceptedActions:    map[uuid.UUID]struct{}{},
-		toolCalls:          map[string]*servedToolCall{},
-		toolCallsCanceling: map[string]*servedToolCall{},
+		toolCalls: map[string]*servedToolCall{},
 		drainAfterRenewal:  drainAfterRenewal,
 	}
 }

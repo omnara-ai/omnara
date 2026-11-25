@@ -108,15 +108,8 @@ func TestProgramCustomToolWaitsForItsResult(t *testing.T) {
 	_, found := f.claim(t, tool.ID, uuid.New())
 	require.False(t, found, "a server never runs a custom call")
 
-	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
-		require.NoError(t, h.CancelProgramToolByKey(t.Context(), f.process, programKey("ticket")))
-		ended, err := h.CancelProgramTool(t.Context(),
-			agentexecution.ProgramToolRef{ID: tool.ID, ProcessID: f.process})
-		require.NoError(t, err)
-		require.False(t, ended, "a custom call awaiting its result stays open")
-	})
 	state, _ = programState(t, f, tool.ID)
-	require.Equal(t, "ready", state, "a command that stops waiting leaves the call pending")
+	require.Equal(t, "ready", state, "a custom call awaiting its result stays open")
 
 	endProgramProcess(t, f)
 	cell := agentexecution.NewCell(f.pool, nil, nil)
@@ -180,11 +173,8 @@ func TestProgramCustomToolResultChecksTheCall(t *testing.T) {
 				"only an authorized custom call takes a submitted result")
 		})
 	}
-	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
-		require.NoError(t, h.CancelProgramToolByKey(t.Context(), f.process, programKey("unauthorized")))
-	})
-	state, outcome := programState(t, f, pending.ID)
-	require.Equal(t, []string{"completed", "canceled"}, []string{state, outcome})
+	state, _ := programState(t, f, pending.ID)
+	require.NotEqual(t, "completed", state, "an unauthorized custom call is not canceled by removing the cancel API")
 }
 
 func setCustomProgramConfig(t *testing.T, f programFixture, source string) {

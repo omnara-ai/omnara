@@ -671,7 +671,7 @@ func TestProgramToolKeyResumesAcrossCommands(t *testing.T) {
 	require.Equal(t, retry.ID, replay.ID)
 }
 
-func TestProgramToolCallsAreReapedWhenProcessEnds(t *testing.T) {
+func TestProgramToolCallsSurviveProcessEndingAndReapWhenAgentInactive(t *testing.T) {
 	f := newProgramFixture(t)
 	create := func(owner programFixture, key, toolType string) agentexecution.ProgramTool {
 		t.Helper()
@@ -710,8 +710,14 @@ func TestProgramToolCallsAreReapedWhenProcessEnds(t *testing.T) {
 	cell := agentexecution.NewCell(f.pool, nil, nil)
 	reapable, err := cell.ListProgramToolReapable(t.Context(), agentexecution.ReapableProgramTool{}, 10)
 	require.NoError(t, err)
-	require.Len(t, reapable, 1, "idle call is reaped when its process ends")
-	require.Equal(t, idle.ID, reapable[0].ID)
+	require.Empty(t, reapable, "calls survive process ending while the agent is active")
+
+	_, err = f.pool.Exec(t.Context(),
+		`UPDATE agents SET state='completed', completed_at=statement_timestamp() WHERE id=$1`, f.agent)
+	require.NoError(t, err)
+	reapable, err = cell.ListProgramToolReapable(t.Context(), agentexecution.ReapableProgramTool{}, 10)
+	require.NoError(t, err)
+	require.Len(t, reapable, 2, "both calls are reapable once the agent is inactive")
 	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
 		reaped, err := h.ReapProgramTool(t.Context(), idle.ID)
 		require.NoError(t, err)
@@ -720,75 +726,6 @@ func TestProgramToolCallsAreReapedWhenProcessEnds(t *testing.T) {
 	state, outcome := programState(t, f, idle.ID)
 	require.Equal(t, []string{"completed", "canceled"}, []string{state, outcome})
 }
-
-func TestProgramToolCancelByKeyEndsCall(t *testing.T) {
-	f := newProgramFixture(t)
-	create := func() agentexecution.ProgramTool {
-		t.Helper()
-		var tool agentexecution.ProgramTool
-		f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
-			var err error
-			tool, err = h.CreateProgramTool(t.Context(), agentexecution.CreateProgramToolInput{
-				ProcessID: f.process, Key: programKey("job"), Name: "storage_read", Type: "built_in",
-				Input: json.RawMessage(`{"path":"a"}`)})
-			require.NoError(t, err)
-		})
-		return tool
-	}
-	cancel := func() {
-		t.Helper()
-		f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
-			require.NoError(t, h.CancelProgramToolByKey(t.Context(), f.process, programKey("job")))
-		})
-	}
-
-	first := create()
-	cancel()
-	state, outcome := programState(t, f, first.ID)
-	require.Equal(t, []string{"completed", "canceled"}, []string{state, outcome})
-
-	retry := create()
-	require.True(t, retry.Created)
-	require.NotEqual(t, first.ID, retry.ID)
-	cancel()
-	state, outcome = programState(t, f, retry.ID)
-	require.Equal(t, []string{"completed", "canceled"}, []string{state, outcome})
-}
-
-func TestProgramToolCancelEndsCalls(t *testing.T) {
-	f := newProgramFixture(t)
-	var tool agentexecution.ProgramTool
-	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
-		var err error
-		tool, err = h.CreateProgramTool(t.Context(), agentexecution.CreateProgramToolInput{
-			ProcessID: f.process, Key: programKey("cancel-test"), Name: "storage_read", Type: "built_in",
-			Input: json.RawMessage(`{"path":"a"}`)})
-		require.NoError(t, err)
-	})
-	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
-		ended, err := h.CancelProgramTool(t.Context(),
-			agentexecution.ProgramToolRef{ID: tool.ID, ProcessID: f.process})
-		require.NoError(t, err)
-		require.True(t, ended, "CancelProgramTool ends an open call")
-	})
-	state, outcome := programState(t, f, tool.ID)
-	require.Equal(t, []string{"completed", "canceled"}, []string{state, outcome})
-
-	var byKey agentexecution.ProgramTool
-	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
-		var err error
-		byKey, err = h.CreateProgramTool(t.Context(), agentexecution.CreateProgramToolInput{
-			ProcessID: f.process, Key: programKey("cancel-by-key"), Name: "storage_read", Type: "built_in",
-			Input: json.RawMessage(`{"path":"a"}`)})
-		require.NoError(t, err)
-	})
-	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
-		require.NoError(t, h.CancelProgramToolByKey(t.Context(), f.process, programKey("cancel-by-key")))
-	})
-	state, outcome = programState(t, f, byKey.ID)
-	require.Equal(t, []string{"completed", "canceled"}, []string{state, outcome})
-}
-
 
 func TestProgramToolArchiveEndsOpenCalls(t *testing.T) {
 	f := newProgramFixture(t)

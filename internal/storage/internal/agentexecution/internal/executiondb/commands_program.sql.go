@@ -94,12 +94,9 @@ func (q *Queries) ListOpenProgramTools(ctx context.Context, db DBTX, arg ListOpe
 
 const listProgramToolReapable = `-- name: ListProgramToolReapable :many
 SELECT c.id,c.agent_id,a.project_id,c.created_at FROM tool_calls c JOIN agents a ON a.id=c.agent_id
-JOIN processes p ON p.agent_id=c.agent_id AND p.tool_call_id=c.parent_tool_call_id
-WHERE c.caller='program' AND c.state<>'completed' AND (a.state<>'active'
- OR (NOT (c.type='custom' AND c.state='ready')
-  AND (p.execution_granted_at IS NULL OR p.state NOT IN ('starting','running'))
-  AND (c.program_claim_expires_at IS NULL OR c.program_claim_expires_at<=statement_timestamp()))
- OR (c.state IN ('waiting','running') AND c.program_claim_expires_at<=statement_timestamp()))
+WHERE c.caller='program' AND c.state<>'completed'
+ AND (a.state<>'active'
+  OR (c.state IN ('waiting','running') AND c.program_claim_expires_at<=statement_timestamp()))
  AND (c.created_at,c.id)>($1::timestamptz,$2::uuid)
 ORDER BY c.created_at,c.id LIMIT $3
 `
@@ -149,7 +146,6 @@ WHERE c.caller='program'
  AND (c.state='awaiting_authorization' OR (c.state='ready' AND c.type<>'custom'))
  AND (c.program_claim_expires_at IS NULL OR c.program_claim_expires_at<=statement_timestamp())
  AND a.state='active'
- AND (p.execution_granted_at IS NOT NULL AND p.state IN ('starting','running'))
 ORDER BY c.created_at,c.id LIMIT $1
 `
 
@@ -386,9 +382,6 @@ WHERE c.agent_id=$2 AND c.id=$3 AND c.caller='program'
  AND c.state IN ('awaiting_authorization','waiting','running') AND c.program_claim_id=$4
  AND c.program_claim_expires_at>statement_timestamp()
  AND EXISTS(SELECT 1 FROM agents a WHERE a.id=c.agent_id AND a.state='active')
- AND EXISTS(SELECT 1 FROM processes p WHERE p.agent_id=c.agent_id AND p.id=$5
- AND p.tool_call_id=c.parent_tool_call_id
- AND (p.execution_granted_at IS NOT NULL AND p.state IN ('starting','running')))
 RETURNING c.program_claim_expires_at
 `
 
@@ -397,7 +390,6 @@ type RenewProgramToolClaimParams struct {
 	AgentID           uuid.UUID
 	ID                uuid.UUID
 	ClaimID           *uuid.UUID
-	ProcessID         uuid.UUID
 }
 
 func (q *Queries) RenewProgramToolClaim(ctx context.Context, db DBTX, arg RenewProgramToolClaimParams) (*time.Time, error) {
@@ -406,7 +398,6 @@ func (q *Queries) RenewProgramToolClaim(ctx context.Context, db DBTX, arg RenewP
 		arg.AgentID,
 		arg.ID,
 		arg.ClaimID,
-		arg.ProcessID,
 	)
 	var program_claim_expires_at *time.Time
 	err := row.Scan(&program_claim_expires_at)

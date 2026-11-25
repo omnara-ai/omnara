@@ -96,8 +96,8 @@ func (h *Handle) fenceProgram(ctx context.Context, processID uuid.UUID) (executi
 	return row, nil
 }
 
-func (h *Handle) programToolOpen(process executiondb.LockProgramProcessRow, row executiondb.ReadProgramToolRow) bool {
-	return h.identity.State == "active" && (process.Live || programToolAwaitingResult(row))
+func (h *Handle) programToolOpen() bool {
+	return h.identity.State == "active"
 }
 
 func programToolAwaitingResult(row executiondb.ReadProgramToolRow) bool {
@@ -122,15 +122,14 @@ func (h *Handle) programToolByKey(ctx context.Context, key string) (executiondb.
 }
 
 func (h *Handle) fencedProgramTool(ctx context.Context, ref ProgramToolRef) (executiondb.ReadProgramToolRow, error) {
-	process, err := h.lockProgram(ctx, ref.ProcessID)
-	if err != nil {
+	if _, err := h.lockProgram(ctx, ref.ProcessID); err != nil {
 		return executiondb.ReadProgramToolRow{}, err
 	}
 	row, err := h.programTool(ctx, ref.ID, ref.ProcessID)
 	if err != nil {
 		return row, err
 	}
-	if !h.programToolOpen(process, row) {
+	if !h.programToolOpen() {
 		return row, storeerr.ErrProcessTerminal
 	}
 	return row, nil
@@ -628,20 +627,13 @@ func programToolStopped(row executiondb.ReadProgramToolRow, code, message string
 }
 
 func (h *Handle) reapProgramTool(ctx context.Context, row executiondb.ReadProgramToolRow) (bool, error) {
-	process, err := executiondb.New().LockProgramProcess(ctx, h.unit.DB(),
-		executiondb.LockProgramProcessParams{AgentID: h.route.AgentID, ID: row.ProcessID})
-	if err != nil {
-		return false, err
-	}
-	code, message := "process_ended", "The command that made this call is no longer running."
+	var code, message string
 	switch {
 	case h.identity.State != "active":
 		code, message = "agent_inactive", "The agent is no longer active."
 	case (row.State == "waiting" || row.State == "running") && row.ClaimExpired:
 		code, message = "server_lost", "The server running this call stopped before it completed."
-	case process.Live, programToolAwaitingResult(row):
-		return false, nil
-	case row.ProgramClaimID != nil && !row.ClaimExpired:
+	default:
 		return false, nil
 	}
 	outcome, body, err := programToolStopped(row, code, message)
@@ -660,54 +652,6 @@ func (h *Handle) ReapProgramTool(ctx context.Context, id uuid.UUID) (bool, error
 		}
 		return h.reapProgramTool(ctx, row)
 	})
-}
-
-func (h *Handle) CancelProgramTool(ctx context.Context, ref ProgramToolRef) (bool, error) {
-	return programCommand(h, func() (bool, error) {
-		row, err := h.fencedProgramTool(ctx, ref)
-		if err != nil {
-			return false, err
-		}
-		return h.cancelProgramTool(ctx, row)
-	})
-}
-
-func (h *Handle) CancelProgramToolByKey(ctx context.Context, processID uuid.UUID, key string) error {
-	_, err := programCommand(h, func() (struct{}, error) {
-		process, err := h.lockProgram(ctx, processID)
-		if err != nil {
-			return struct{}{}, err
-		}
-		found, err := h.programToolByKey(ctx, key)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return struct{}{}, nil
-		}
-		if err != nil {
-			return struct{}{}, err
-		}
-		row := executiondb.ReadProgramToolRow(found)
-		if row.ProcessID != processID || !h.programToolOpen(process, row) {
-			return struct{}{}, nil
-		}
-		_, err = h.cancelProgramTool(ctx, row)
-		return struct{}{}, err
-	})
-	return err
-}
-
-func (h *Handle) cancelProgramTool(ctx context.Context, row executiondb.ReadProgramToolRow) (bool, error) {
-	if row.State == "completed" {
-		return true, nil
-	}
-	if programToolAwaitingResult(row) {
-		return false, nil
-	}
-	outcome, body, err := programToolStopped(row, "caller_gone", "The command stopped waiting for this call.")
-	if err != nil {
-		return false, err
-	}
-	_, err = h.completeProgramTool(ctx, row, outcome, []Content{{Kind: "structured_data", Data: body}}, nil)
-	return err == nil, err
 }
 
 func (h *Handle) resolveProgramInteraction(
@@ -732,11 +676,10 @@ func (h *Handle) resolveProgramInteraction(
 		if err != nil {
 			return Interaction{}, err
 		}
-		process, err := h.lockProgram(ctx, call.ProcessID)
-		if err != nil {
+		if _, err := h.lockProgram(ctx, call.ProcessID); err != nil {
 			return Interaction{}, err
 		}
-		if !h.programToolOpen(process, call) {
+		if !h.programToolOpen() {
 			return Interaction{}, storeerr.ErrProcessTerminal
 		}
 		if call.State != "awaiting_permission" {
@@ -849,7 +792,7 @@ func (c *AgentCell) RenewProgramTool(
 	}
 	err := c.short(ctx, func(tx pgx.Tx) (err error) {
 		_, err = executiondb.New().RenewProgramToolClaim(ctx, tx, executiondb.RenewProgramToolClaimParams{
-			AgentID: agentID, ID: ref.ID, ProcessID: ref.ProcessID, ClaimID: &ref.ClaimID,
+			AgentID: agentID, ID: ref.ID, ClaimID: &ref.ClaimID,
 			LeaseMicroseconds: lease.Microseconds()})
 		return err
 	})

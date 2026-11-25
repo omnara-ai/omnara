@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -22,11 +21,8 @@ import (
 )
 
 const (
-	daemonToolCallLimit            = 128
-	daemonToolCallCancelLimit      = 16
-	daemonToolCallCancelQueueLimit = 1024
-	daemonToolCallHeldCancelLimit  = 8
-	programToolCallLease           = time.Minute
+	daemonToolCallLimit  = 128
+	programToolCallLease = time.Minute
 	programToolCallPoll            = 2 * time.Second
 	programToolCallFallbackPoll    = 250 * time.Millisecond
 
@@ -74,20 +70,15 @@ func rejectToolCall(code, format string, args ...any) error {
 }
 
 type servedToolCall struct {
-	canceled  chan struct{}
 	detached  chan struct{}
 	done      chan struct{}
 	reoffered chan struct{}
 	offerID   string
 	next      *daemonprotocol.ToolCallOffer
-	// adopting is the replacement offer being stored. Until that settles, offerID still names the
-	// waiter being replaced, so cancels for either offer are held and applied afterwards.
-	adopting *daemonprotocol.ToolCallOffer
-	held     []daemonprotocol.ToolCallCancel
 }
 
 func newServedToolCall(offer daemonprotocol.ToolCallOffer) *servedToolCall {
-	return &servedToolCall{canceled: make(chan struct{}), detached: make(chan struct{}),
+	return &servedToolCall{detached: make(chan struct{}),
 		done: make(chan struct{}), reoffered: make(chan struct{}, 1), offerID: offer.OfferID}
 }
 
@@ -128,7 +119,6 @@ func (s *daemonSocket) handleToolCallOffer(ctx context.Context, msg daemonprotoc
 		return nil
 	}
 	call := newServedToolCall(offer)
-	canceling := s.toolCallsCanceling[id]
 	s.toolCalls[id] = call
 	s.toolCallsActive++
 	s.toolCallsDone.Add(1)
@@ -141,9 +131,6 @@ func (s *daemonSocket) handleToolCallOffer(ctx context.Context, msg daemonprotoc
 			if s.toolCalls[id] == call {
 				delete(s.toolCalls, id)
 			}
-			if s.toolCallsCanceling[id] == call {
-				delete(s.toolCallsCanceling, id)
-			}
 			s.toolCallsActive--
 			next := call.next
 			call.next = nil
@@ -153,13 +140,6 @@ func (s *daemonSocket) handleToolCallOffer(ctx context.Context, msg daemonprotoc
 				_ = s.handleToolCallOffer(ctx, daemonprotocol.Message{ToolCallOffer: next})
 			}
 		}()
-		if canceling != nil {
-			select {
-			case <-canceling.done:
-			case <-ctx.Done():
-				return
-			}
-		}
 		s.serveToolCall(ctx, offer, call)
 	}()
 	return nil
@@ -169,131 +149,19 @@ func (s *daemonSocket) handleToolCallCancel(ctx context.Context, msg daemonproto
 	if msg.ToolCallCancel == nil {
 		return errors.New("tool_call_cancel payload is required")
 	}
-	s.cancelToolCall(ctx, *msg.ToolCallCancel)
-	return nil
-}
-
-func (s *daemonSocket) cancelToolCall(ctx context.Context, cancel daemonprotocol.ToolCallCancel) {
+	cancel := *msg.ToolCallCancel
 	id := cancel.ProcessID + "\x00" + cancel.Key
 	s.workMu.Lock()
 	call, serving := s.toolCalls[id]
-	if serving && call.adopting != nil &&
-		(cancel.OfferID == "" || cancel.OfferID == call.offerID || cancel.OfferID == call.adopting.OfferID) {
-		if len(call.held) < daemonToolCallHeldCancelLimit && !slices.Contains(call.held, cancel) {
-			call.held = append(call.held, cancel)
-		}
-		s.workMu.Unlock()
-		return
-	}
-	if cancel.DetachOnly {
-		switch {
-		case serving && call.next != nil && call.next.OfferID == cancel.OfferID:
-			call.next = nil
-		case serving && (cancel.OfferID == "" || cancel.OfferID == call.offerID):
-			close(call.detached)
-			delete(s.toolCalls, id)
-		}
-		s.workMu.Unlock()
-		return
-	}
 	switch {
 	case serving && call.next != nil && call.next.OfferID == cancel.OfferID:
 		call.next = nil
-		s.workMu.Unlock()
-		s.replyToolCallCanceled(ctx, cancel)
 	case serving && (cancel.OfferID == "" || cancel.OfferID == call.offerID):
-		close(call.canceled)
+		close(call.detached)
 		delete(s.toolCalls, id)
-		s.toolCallsCanceling[id] = call
-		s.workMu.Unlock()
-	case serving:
-		s.workMu.Unlock()
-		s.replyToolCallCanceled(ctx, cancel)
-	case s.toolCallCancelsActive >= daemonToolCallCancelLimit:
-		s.queueToolCallCancelLocked(cancel)
-		s.workMu.Unlock()
-	default:
-		s.toolCallCancelsActive++
-		s.toolCallsDone.Add(1)
-		s.workMu.Unlock()
-		go func() {
-			defer s.toolCallsDone.Done()
-			s.cancelStoredToolCall(ctx, cancel)
-			s.workMu.Lock()
-			queued := s.releaseToolCallCancelSlotLocked()
-			s.workMu.Unlock()
-			s.runQueuedToolCallCancel(ctx, queued)
-		}()
 	}
-}
-
-func (s *daemonSocket) queueToolCallCancelLocked(cancel daemonprotocol.ToolCallCancel) {
-	if len(s.toolCallCancelsQueued) >= daemonToolCallCancelQueueLimit ||
-		slices.Contains(s.toolCallCancelsQueued, cancel) {
-		return
-	}
-	s.toolCallCancelsQueued = append(s.toolCallCancelsQueued, cancel)
-}
-
-func (s *daemonSocket) releaseToolCallCancelSlotLocked() *daemonprotocol.ToolCallCancel {
-	s.toolCallCancelsActive--
-	if len(s.toolCallCancelsQueued) == 0 {
-		return nil
-	}
-	cancel := s.toolCallCancelsQueued[0]
-	s.toolCallCancelsQueued = slices.Delete(s.toolCallCancelsQueued, 0, 1)
-	return &cancel
-}
-
-func (s *daemonSocket) runQueuedToolCallCancel(ctx context.Context, cancel *daemonprotocol.ToolCallCancel) {
-	if cancel != nil && ctx.Err() == nil {
-		s.cancelToolCall(ctx, *cancel)
-	}
-}
-
-func (s *daemonSocket) cancelStoredToolCall(ctx context.Context, cancel daemonprotocol.ToolCallCancel) {
-	server := s.server
-	processID, decodeErr := publicid.Decode(publicid.KindProcess, cancel.ProcessID)
-	if decodeErr != nil || !daemonprotocol.ValidProgramToolCallKey(cancel.Key) ||
-		(cancel.OfferID != "" && !daemonprotocol.ValidProgramToolCallKey(cancel.OfferID)) {
-		s.reportToolCallCanceled(ctx, cancel)
-		return
-	}
-	for {
-		err := server.store.Execution().CancelDaemonProgramToolCallByKey(ctx, s.authority(), processID, cancel.Key)
-		if err == nil {
-			s.reportToolCallCanceled(ctx, cancel)
-			return
-		}
-		if ctx.Err() != nil || errors.Is(err, storeerr.ErrDaemonRuntimeUnregistered) {
-			return
-		}
-		server.log.Error("cancel program tool call", "process_id", cancel.ProcessID, "error", err)
-		timer := time.NewTimer(programToolCallPoll)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-s.done:
-			timer.Stop()
-			return
-		case <-timer.C:
-		}
-	}
-}
-
-func (s *daemonSocket) reportToolCallCanceled(ctx context.Context, cancel daemonprotocol.ToolCallCancel) {
-	s.reportToolCall(ctx, canceledToolCallOffer(cancel), daemonprotocol.ToolCallReport{CancelRecorded: true})
-}
-
-func (s *daemonSocket) replyToolCallCanceled(ctx context.Context, cancel daemonprotocol.ToolCallCancel) {
-	s.replyToolCall(ctx, canceledToolCallOffer(cancel), daemonprotocol.ToolCallReport{CancelRecorded: true})
-}
-
-func canceledToolCallOffer(cancel daemonprotocol.ToolCallCancel) daemonprotocol.ToolCallOffer {
-	offer := daemonprotocol.ToolCallOffer{ProcessID: cancel.ProcessID, OfferID: cancel.OfferID}
-	offer.Key = cancel.Key
-	return offer
+	s.workMu.Unlock()
+	return nil
 }
 
 func (s *daemonSocket) replyToolCall(
@@ -351,8 +219,6 @@ func (s *daemonSocket) rejectToolCall(ctx context.Context, offer daemonprotocol.
 		AckStatus: rejection.status, ErrorCode: rejection.code, Error: rejection.message})
 }
 
-// nextToolCallOffer takes the queued replacement offer. Once the call has been canceled or detached it
-// takes nothing, leaving the replacement to be served afresh when this call ends.
 func (s *daemonSocket) nextToolCallOffer(id string, call *servedToolCall) *daemonprotocol.ToolCallOffer {
 	s.workMu.Lock()
 	defer s.workMu.Unlock()
@@ -361,23 +227,16 @@ func (s *daemonSocket) nextToolCallOffer(id string, call *servedToolCall) *daemo
 	}
 	next := call.next
 	call.next = nil
-	call.adopting = next
 	return next
 }
 
-// adoptToolCallOffer ends the replacement started by nextToolCallOffer and then applies the cancels
-// held meanwhile, so each is judged against the waiter the call ended up serving.
-func (s *daemonSocket) adoptToolCallOffer(ctx context.Context, call *servedToolCall, adopted bool) {
+func (s *daemonSocket) adoptToolCallOffer(call *servedToolCall, next *daemonprotocol.ToolCallOffer, adopted bool) {
+	if !adopted || next == nil {
+		return
+	}
 	s.workMu.Lock()
-	if adopted && call.adopting != nil {
-		call.offerID = call.adopting.OfferID
-	}
-	held := call.held
-	call.adopting, call.held = nil, nil
+	call.offerID = next.OfferID
 	s.workMu.Unlock()
-	for _, cancel := range held {
-		s.cancelToolCall(ctx, cancel)
-	}
 }
 
 func (s *daemonSocket) serveToolCall(
@@ -423,10 +282,9 @@ func (s *daemonSocket) serveToolCall(
 	}
 	abandoned := make(chan struct{})
 	defer close(abandoned)
-	canceled := call.canceled
 	var run *programToolRun
 	var running <-chan struct{}
-	claim, awaitingApproval, awaitingResult, canceling := true, false, false, false
+	claim, awaitingApproval, awaitingResult := true, false, false
 	for {
 		record, found, err := server.store.Execution().GetProgramToolCall(
 			ctx, ref.ProjectID, ref.AgentID, ref.ProcessID, ref.ToolCallID)
@@ -450,33 +308,7 @@ func (s *daemonSocket) serveToolCall(
 				server.programToolDriver.wake()
 			}
 			return
-		case <-canceled:
-			canceling, canceled = true, nil
 		default:
-		}
-		if canceling {
-			over := record.State == executionstore.ToolCallStateCompleted
-			ended := over
-			if !over {
-				over, ended, err = server.store.Execution().CancelDaemonProgramToolCall(ctx, s.authority(), ref)
-				if errors.Is(err, storeerr.ErrDaemonRuntimeUnregistered) {
-					return
-				}
-				if err != nil && ctx.Err() == nil {
-					server.log.Error("cancel program tool call", "tool_call_id", ref.ToolCallID, "error", err)
-				}
-			}
-			if over {
-				if ended && run != nil {
-					run.stop()
-				} else if !ended && (record.State == executionstore.ToolCallStateAwaitingAuthorization ||
-					(record.State == executionstore.ToolCallStateReady && record.Type != toolcatalog.ToolTypeCustom)) {
-					server.programToolDriver.wake()
-				}
-				s.reportToolCallCanceled(ctx, daemonprotocol.ToolCallCancel{
-					ProcessID: offer.ProcessID, Key: offer.Key, OfferID: offer.OfferID})
-				return
-			}
 		}
 		switch record.State {
 		case executionstore.ToolCallStateCompleted:
@@ -497,7 +329,7 @@ func (s *daemonSocket) serveToolCall(
 			}
 			fallthrough
 		case executionstore.ToolCallStateAwaitingAuthorization:
-			if claim && running == nil && !canceling {
+			if claim && running == nil {
 				//nolint:contextcheck // the run outlives this socket's context
 				run = server.runProgramToolCall(ref, abandoned)
 				running = run.done
@@ -515,9 +347,6 @@ func (s *daemonSocket) serveToolCall(
 			running, claim = nil, false
 		case <-updates:
 			timer.Stop()
-		case <-canceled:
-			timer.Stop()
-			canceling, canceled = true, nil
 		case <-call.detached:
 			timer.Stop()
 			if record.State == executionstore.ToolCallStateAwaitingAuthorization ||
@@ -532,7 +361,7 @@ func (s *daemonSocket) serveToolCall(
 				continue
 			}
 			nextRef, result, err := server.offerProgramToolCall(ctx, s.authority(), *next)
-			s.adoptToolCallOffer(ctx, call, err == nil && result == nil)
+			s.adoptToolCallOffer(call, next, err == nil && result == nil)
 			switch {
 			case err != nil:
 				s.rejectToolCall(ctx, *next, err)

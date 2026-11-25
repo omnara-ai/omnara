@@ -20,7 +20,6 @@ import (
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
-	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
@@ -350,26 +349,10 @@ func TestDaemonSocketProgramToolCalls(t *testing.T) {
 	require.NoError(t, abandoned.handleToolCallCancel(ctx, cancel))
 	require.NoError(t, abandoned.handleToolCallCancel(ctx, cancel), "a repeated cancel is harmless")
 	abandoned.toolCallsDone.Wait()
-	acknowledged := func(socket *daemonSocket, want int) {
-		t.Helper()
-		require.Len(t, socket.toolSend, want)
-		for range want {
-			report := nextToolCallReport(t, socket)
-			require.True(t, report.CancelRecorded, "a canceled call reports only that its cancel was recorded")
-			require.Empty(t, report.State)
-		}
-	}
-	acknowledged(abandoned, 2)
-	canceled := requestJSONWithHeaders(t, f.handler, http.MethodGet, agentPath+"/tool-calls/"+goneWaiting.ToolCallID,
+	require.Empty(t, abandoned.toolSend, "a lightweight cancel sends no report")
+	goneDB := requestJSONWithHeaders(t, f.handler, http.MethodGet, agentPath+"/tool-calls/"+goneWaiting.ToolCallID,
 		"", "", http.StatusOK, authHeaders(f.project.AdminToken))
-	require.Equal(t, "completed", canceled["state"])
-	require.Equal(t, "canceled", canceled["outcome"])
-	interactions = requestJSONWithHeaders(t, f.handler, http.MethodGet, agentPath+"/interactions?state=open", "", "",
-		http.StatusOK, authHeaders(f.project.AdminToken))
-	require.Empty(t, interactions["data"], "the canceled call's approval prompt is closed")
-	require.NoError(t, abandoned.handleToolCallCancel(ctx, cancel))
-	abandoned.toolCallsDone.Wait()
-	acknowledged(abandoned, 1)
+	require.Equal(t, "awaiting_permission", goneDB["state"], "a detach-only cancel leaves the call open")
 
 	retried := f.socket()
 	again := programToolOffer(f.process.ProcessID, "again", toolcatalog.ToolNameStorageRead,
@@ -381,18 +364,17 @@ func TestDaemonSocketProgramToolCalls(t *testing.T) {
 	require.Equal(t, daemonprotocol.ProgramToolCallStateAwaitingApproval, first.State)
 	require.NoError(t, retried.handleToolCallCancel(ctx, againCancel))
 	retried.workMu.Lock()
-	require.Empty(t, retried.toolCalls, "a canceled call stops answering for its key at once")
+	require.Empty(t, retried.toolCalls, "a detached call is removed from the socket at once")
 	retried.workMu.Unlock()
+	retried.toolCallsDone.Wait()
 	require.NoError(t, retried.handleToolCallOffer(ctx, daemonprotocol.Message{ToolCallOffer: &again}),
-		"the same key offered right after a cancel is served, not dropped")
-	require.True(t, nextToolCallReport(t, retried).CancelRecorded)
+		"the same key offered after a detach picks it up")
 	second := nextToolCallReport(t, retried)
 	require.Equal(t, daemonprotocol.ProgramToolCallStateAwaitingApproval, second.State)
-	require.NotEqual(t, first.ToolCallID, second.ToolCallID, "the canceled call is not reused")
+	require.Equal(t, first.ToolCallID, second.ToolCallID, "the detached call is reused on reconnect")
 	require.NoError(t, retried.handleToolCallCancel(ctx, againCancel))
 	retried.toolCallsDone.Wait()
 	require.Empty(t, retried.toolCalls)
-	require.Empty(t, retried.toolCallsCanceling)
 
 	busy := f.socket()
 	for range cap(busy.toolSend) {
@@ -446,13 +428,13 @@ func TestDaemonSocketProgramToolCalls(t *testing.T) {
 		ToolCallCancel: &daemonprotocol.ToolCallCancel{
 			ProcessID: held.ProcessID, Key: held.Key}}))
 	holding.toolCallsDone.Wait()
-	acknowledged(holding, 1)
+	require.Empty(t, holding.toolSend, "a detach-only cancel sends no report")
 	stopped := requestJSONWithHeaders(t, f.handler, http.MethodGet,
 		agentPath+"/tool-calls/"+testPublicID(t, publicid.KindToolCall, heldRef.ToolCallID), "", "", http.StatusOK,
 		authHeaders(f.project.AdminToken))
-	require.Equal(t, []any{"completed", "failed"}, []any{stopped["state"], stopped["outcome"]})
-	require.ErrorIs(t, execution.RenewProgramToolCallClaim(ctx, heldRef, time.Minute),
-		storeerr.ErrProgramToolCallClaimLost, "the server running a canceled call stops at its next renewal")
+	require.Equal(t, "waiting", stopped["state"], "a detach leaves the claimed call open")
+	require.NoError(t, execution.RenewProgramToolCallClaim(ctx, heldRef, time.Minute),
+		"the claim survives a detach")
 
 	elsewhere := f.socket()
 	away := programToolOffer(f.process.ProcessID, "away", toolcatalog.ToolNameStorageRead,
@@ -465,15 +447,13 @@ func TestDaemonSocketProgramToolCalls(t *testing.T) {
 	disconnect()
 	elsewhere.toolCallsDone.Wait()
 	later := f.socket()
+	require.NoError(t, later.handleToolCallOffer(ctx, daemonprotocol.Message{ToolCallOffer: &away}))
+	awayReconnected := nextToolCallReport(t, later)
+	require.Equal(t, awayWaiting.ToolCallID, awayReconnected.ToolCallID, "a disconnected call is picked up on reconnect")
+	require.Equal(t, daemonprotocol.ProgramToolCallStateAwaitingApproval, awayReconnected.State)
 	require.NoError(t, later.handleToolCallCancel(ctx, daemonprotocol.Message{
-		ToolCallCancel: &daemonprotocol.ToolCallCancel{
-			ProcessID: away.ProcessID, Key: away.Key, OfferID: away.OfferID}}))
+		ToolCallCancel: &daemonprotocol.ToolCallCancel{ProcessID: away.ProcessID, Key: away.Key}}))
 	later.toolCallsDone.Wait()
-	recorded := nextToolCallReport(t, later)
-	require.Equal(t, []any{true, away.OfferID}, []any{recorded.CancelRecorded, recorded.OfferID})
-	stopped = requestJSONWithHeaders(t, f.handler, http.MethodGet, agentPath+"/tool-calls/"+awayWaiting.ToolCallID,
-		"", "", http.StatusOK, authHeaders(f.project.AdminToken))
-	require.Equal(t, []any{"completed", "canceled"}, []any{stopped["state"], stopped["outcome"]})
 
 	longName := f.socket()
 	long := programToolOffer(f.process.ProcessID, "long", strings.Repeat(`"`, 300_000), `{}`)
@@ -534,6 +514,16 @@ func structuredResult(t *testing.T, result daemonprotocol.ProgramToolCallResult)
 	}
 	t.Fatalf("no structured content in %+v", result)
 	return nil
+}
+
+func (f *daemonProgramToolCallFixture) toolCallState(t *testing.T, id string) (string, string) {
+	t.Helper()
+	uuid, err := publicid.Decode(publicid.KindToolCall, id)
+	require.NoError(t, err)
+	var state, outcome string
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT c.state, coalesce(r.outcome, '') FROM tool_calls c
+ LEFT JOIN tool_call_results r ON r.tool_call_id = c.id WHERE c.id = $1`, uuid).Scan(&state, &outcome))
+	return state, outcome
 }
 
 func (f *daemonProgramToolCallFixture) acceptProcess(t *testing.T) {
@@ -607,7 +597,7 @@ func TestDaemonSocketProgramToolCallAnswersEachOffer(t *testing.T) {
 	socket.toolCallsDone.Wait()
 }
 
-func TestDaemonSocketToolCallLimitCountsCanceledCalls(t *testing.T) {
+func TestDaemonSocketToolCallLimitCountsDetachedCalls(t *testing.T) {
 	t.Parallel()
 	f := newDaemonProgramToolCallFixture(t)
 	f.acceptProcess(t)
@@ -637,28 +627,15 @@ func TestDaemonSocketToolCallLimitCountsCanceledCalls(t *testing.T) {
 	socket.workMu.Lock()
 	active, serving := socket.toolCallsActive, len(socket.toolCalls)
 	socket.workMu.Unlock()
-	require.Equal(t, daemonToolCallLimit, active, "canceled calls still blocked in storage count against the limit")
+	require.Equal(t, daemonToolCallLimit, active, "detached calls still blocked in storage count against the limit")
 	require.Zero(t, serving)
 
 	require.NoError(t, blocked.Rollback(ctx))
-	for range daemonToolCallLimit {
-		require.True(t, nextToolCallReport(t, socket).CancelRecorded, "each cancel is acknowledged")
-	}
 	socket.toolCallsDone.Wait()
 	socket.workMu.Lock()
 	active = socket.toolCallsActive
 	socket.workMu.Unlock()
-	require.Zero(t, active)
-	room := programToolOffer(f.process.ProcessID, "room", toolcatalog.ToolNameStorageList, `{"pattern":"/artifacts"}`)
-	require.NoError(t, socket.handleToolCallOffer(ctx, daemonprotocol.Message{ToolCallOffer: &room}))
-	for {
-		report := nextToolCallReport(t, socket)
-		if report.Key == room.Key {
-			require.Equal(t, daemonprotocol.ProgramToolCallStateCompleted, report.State)
-			break
-		}
-	}
-	socket.toolCallsDone.Wait()
+	require.Zero(t, active, "all slots are freed once the blocked goroutines complete")
 }
 
 func TestDaemonSocketProgramToolCallReattachesAfterConfigChange(t *testing.T) {
