@@ -333,11 +333,11 @@ func (e Executor) completeAsyncToolFailure(
 	// Provider failures may carry a confirmed receipt or delivery uncertainty.
 	// Preserve that evidence even when the underlying cause is a timeout.
 	if !content.isSet && (errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded)) {
-		errorMessage = executionpolicy.InterruptedToolMessage
 		var err error
 		content, err = structuredToolResultContent(map[string]any{
-			"error_code": "async_tool_interrupted",
-			"message":    errorMessage,
+			"error_code": "outcome_unknown",
+			"message":    executionpolicy.InterruptedToolMessage,
+			"error":      errorMessage,
 		})
 		if err != nil {
 			return fmt.Errorf("marshal interrupted async tool result: %w", err)

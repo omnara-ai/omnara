@@ -863,7 +863,7 @@ func TestMCPDispatchRecordsUnknownOutcomeWhenExecutionIsInterrupted(t *testing.T
 	if err != nil {
 		t.Fatalf("load interrupted MCP tool call: %v", err)
 	}
-	if !strings.Contains(string(record.ResultContentParts), "async_tool_interrupted") ||
+	if !strings.Contains(string(record.ResultContentParts), "outcome_unknown") ||
 		!strings.Contains(string(record.ResultContentParts), executionpolicy.InterruptedToolMessage) {
 		t.Fatalf("interrupted MCP result = %s", record.ResultContentParts)
 	}

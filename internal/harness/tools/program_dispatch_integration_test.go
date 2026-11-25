@@ -329,7 +329,7 @@ func TestProgramToolCallInterruptedRunIsReleased(t *testing.T) {
 	executor := Executor{Store: fixture.Store}
 	stopped := make(chan struct{})
 	close(stopped)
-	failed, err := structuredParts(map[string]any{"error_code": "async_tool_interrupted"})
+	failed, err := structuredParts(map[string]any{"error_code": "outcome_unknown"})
 	require.NoError(t, err)
 	failure := executionstore.ToolResultOutcomeFailed
 	waiting := func(key string) (executionstore.ProgramToolCallRecord, programClaimAuthority, Turn) {

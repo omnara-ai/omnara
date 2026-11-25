@@ -435,7 +435,7 @@ func TestAsyncFailurePreservesProviderEvidenceOnTimeout(t *testing.T) {
 			require.NoError(t, err)
 			body := toolResultMapFromTestParts(t, record.ResultContentParts)
 			if code == "" {
-				require.Equal(t, "async_tool_interrupted", body["error_code"])
+				require.Equal(t, "outcome_unknown", body["error_code"])
 			} else {
 				require.Equal(t, code, body["error_code"])
 				require.Equal(t, "222.1", body["message_id"])
