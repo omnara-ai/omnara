@@ -441,6 +441,24 @@ func (h *Handle) DispatchProgramTool(ctx context.Context, ref ProgramToolRef) (T
 	})
 }
 
+func (h *Handle) RunProgramTool(ctx context.Context, ref ProgramToolRef) error {
+	_, err := programCommand(h, func() (struct{}, error) {
+		row, err := h.fencedProgramTool(ctx, ref)
+		if err != nil {
+			return struct{}{}, err
+		}
+		if row.State != "waiting" || storeutil.ValueOrZero(row.ProgramClaimID) != ref.ClaimID {
+			return struct{}{}, storeerr.ErrProgramToolCallClaimLost
+		}
+		if err = h.transitionProgramTool(ctx, row, "running", ref.ClaimID, 0); err != nil {
+			return struct{}{}, err
+		}
+		h.programToolNotification(row, "running", nil)
+		return struct{}{}, nil
+	})
+	return err
+}
+
 func (h *Handle) ReleaseProgramTool(ctx context.Context, ref ProgramToolRef) error {
 	_, err := programCommand(h, func() (struct{}, error) {
 		row, err := h.fencedProgramTool(ctx, ref)
@@ -502,14 +520,15 @@ func (h *Handle) CompleteProgramCustomTool(
 	})
 }
 
-func (h *Handle) cancelProgramToolsAwaitingResult(ctx context.Context) error {
-	ids, err := executiondb.New().ListProgramToolsAwaitingResult(ctx, h.unit.DB(),
-		executiondb.ListProgramToolsAwaitingResultParams{AgentID: h.route.AgentID})
+func (h *Handle) cancelOpenProgramTools(ctx context.Context) error {
+	ids, err := executiondb.New().ListOpenProgramTools(ctx, h.unit.DB(),
+		executiondb.ListOpenProgramToolsParams{AgentID: h.route.AgentID})
 	if err != nil {
 		return err
 	}
-	return h.stopProgramTools(ctx, ids, programToolAwaitingResult, "agent_canceled",
-		"The agent was canceled before this call's result was submitted.")
+	return h.stopProgramTools(ctx, ids, func(row executiondb.ReadProgramToolRow) bool {
+		return row.State != "completed"
+	}, "agent_canceled", "The agent was canceled before this call completed.")
 }
 
 func (h *Handle) stopProgramToolsOfArchivedAgent(ctx context.Context) error {
@@ -600,7 +619,7 @@ func (h *Handle) completeProgramTool(
 
 func programToolStopped(row executiondb.ReadProgramToolRow, code, message string) (string, json.RawMessage, error) {
 	outcome := "canceled"
-	if row.State == "waiting" || programToolAwaitingResult(row) {
+	if row.State == "waiting" || row.State == "running" || programToolAwaitingResult(row) {
 		outcome, code = "failed", "outcome_unknown"
 		message += " The call had started, so it may or may not have taken effect."
 	}
@@ -618,7 +637,7 @@ func (h *Handle) reapProgramTool(ctx context.Context, row executiondb.ReadProgra
 	switch {
 	case h.identity.State != "active":
 		code, message = "agent_inactive", "The agent is no longer active."
-	case row.State == "waiting" && row.ClaimExpired:
+	case (row.State == "waiting" || row.State == "running") && row.ClaimExpired:
 		code, message = "server_lost", "The server running this call stopped before it completed."
 	case process.Live, programToolAwaitingResult(row):
 		return false, nil

@@ -203,6 +203,13 @@ func (t *toolCallTransaction) startToolCall(ctx context.Context, retainRuntimeOw
 		if !retainRuntimeOwnership {
 			return storeerr.ErrInvalidToolCallDisposition
 		}
+		h, err := t.unit.Handle(t.input.ProjectID, t.input.AgentID)
+		if err != nil {
+			return err
+		}
+		if err = h.RunProgramTool(ctx, t.program.ref()); err != nil {
+			return err
+		}
 		t.applied, t.disposition = true, ToolCallDispositionRunning
 		return nil
 	}

@@ -94,7 +94,7 @@ BEGIN
         OR (OLD.state = 'ready' AND NEW.state IN ('running', 'waiting', 'completed'))
         OR (OLD.state = 'running' AND NEW.state IN ('ready', 'waiting', 'completed'))
         OR (OLD.state = 'waiting' AND NEW.state = 'completed')
-        OR (OLD.state = 'waiting' AND NEW.state = 'ready' AND NEW.caller = 'program')
+        OR (OLD.state = 'waiting' AND NEW.state IN ('ready', 'running') AND NEW.caller = 'program')
     ) THEN
         RAISE EXCEPTION 'invalid tool_call transition % -> %', OLD.state, NEW.state
             USING ERRCODE = '23514';

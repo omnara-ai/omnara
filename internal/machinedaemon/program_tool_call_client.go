@@ -263,12 +263,12 @@ func reportProgramToolCallError(
 	stderr io.Writer,
 ) int {
 	var status httpStatusError
-	pendingCustom := last.State == daemonprotocol.ProgramToolCallStateAwaitingResult && !resumable
-	recovery := fmt.Sprintf("tool call %s is still waiting for its result, so run it again with "+
+	pending := last.ToolCallID != "" && last.State != daemonprotocol.ProgramToolCallStateCompleted && !resumable
+	recovery := fmt.Sprintf("tool call %s is still open, so run it again with "+
 		"--idempotency-key %s to pick it up", last.ToolCallID, key)
 	switch {
 	case errors.As(err, &status):
-		if pendingCustom {
+		if pending {
 			_, _ = fmt.Fprintf(stderr, "omnarad call: %s: %s; %s\n", tool, status.Body, recovery)
 		} else {
 			_, _ = fmt.Fprintf(stderr, "omnarad call: %s: %s\n", tool, status.Body)
@@ -279,9 +279,9 @@ func reportProgramToolCallError(
 			return ProgramToolCallExitUnavailable
 		}
 		return ProgramToolCallExitTransport
-	case pendingCustom && ctx.Err() != nil:
+	case pending && ctx.Err() != nil:
 		_, _ = fmt.Fprintf(stderr, "omnarad call: %s: stopped waiting; %s\n", tool, recovery)
-	case pendingCustom:
+	case pending:
 		_, _ = fmt.Fprintf(stderr, "omnarad call: %s: %v; %s\n", tool, err, recovery)
 	case errors.Is(ctx.Err(), context.DeadlineExceeded) && resumable:
 		_, _ = fmt.Fprintf(stderr, "omnarad call: %s: timed out; the call is still open, so run it again with "+
