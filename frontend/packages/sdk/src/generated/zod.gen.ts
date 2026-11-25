@@ -2048,7 +2048,7 @@ export const zToolCall = z.object({
     agent_id: zAgentId,
     turn_id: zAgentTurnId,
     provider_call_id: z.string(),
-    caller: zToolCallCaller.optional(),
+    caller: zToolCallCaller,
     parent_tool_call_id: zToolCallId.optional(),
     name: z.string(),
     input: zToolInput,

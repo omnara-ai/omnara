@@ -3354,7 +3354,7 @@ export type ToolCall = {
     agent_id: AgentId;
     turn_id: AgentTurnId;
     provider_call_id: string;
-    caller?: ToolCallCaller;
+    caller: ToolCallCaller;
     /**
      * The run_command call whose process made this call. Present only when caller is program.
      */

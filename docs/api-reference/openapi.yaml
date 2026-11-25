@@ -15404,7 +15404,7 @@ components:
         model's context.
       type: object
       additionalProperties: false
-      required: [id, agent_id, turn_id, provider_call_id, name, input, type, state, created_at]
+      required: [id, agent_id, turn_id, provider_call_id, caller, name, input, type, state, created_at]
       properties:
         id:
           $ref: '#/components/schemas/ToolCallID'
