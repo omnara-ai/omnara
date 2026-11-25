@@ -197,21 +197,8 @@ func (h *Handle) ResolveInteraction(ctx context.Context, input ResolveInteractio
 			return Interaction{}, err
 		}
 		if row.State != "open" {
-			if row.State != "resolved" || !equalJSON(row.Resolution, resolution) {
-				return Interaction{}, storeerr.ErrIdempotencyConflict
-			}
-			response, err := q.ReadExecutionInput(
-				ctx,
-				h.unit.DB(),
-				executiondb.ReadExecutionInputParams{
-					AgentID: h.route.AgentID,
-					ID:      storeutil.ValueOrZero(row.ResolvedByInputID),
-				},
-			)
-			if err != nil {
-				return Interaction{}, err
-			}
-			if storeutil.ValueOrZero(response.ActorID) != input.ActorID {
+			if row.State != "resolved" || !equalJSON(row.Resolution, resolution) ||
+				storeutil.ValueOrZero(row.ResolvedByActorID) != input.ActorID {
 				return Interaction{}, storeerr.ErrIdempotencyConflict
 			}
 			return interactionRecord(row), nil
@@ -223,37 +210,12 @@ func (h *Handle) ResolveInteraction(ctx context.Context, input ResolveInteractio
 		if m.head.StopSequence > call.SourceSequence {
 			return Interaction{}, storeerr.ErrStateTransitionConflict
 		}
-		id, err := q.InsertExecutionResponse(ctx, h.unit.DB(), executiondb.InsertExecutionResponseParams{
-			ProjectID:     h.route.ProjectID,
-			AgentID:       h.route.AgentID,
-			ActorID:       storeutil.IDFromNil(input.ActorID),
-			InteractionID: &row.ID})
-		if err != nil {
-			return Interaction{}, err
-		}
-		event, err := h.appendEvent(ctx, call.TurnID, "agent_input", id, uuid.Nil, uuid.Nil, false)
-		if err != nil {
-			return Interaction{}, err
-		}
-		if err = h.advanceTurn(ctx, event, true); err != nil {
-			return Interaction{}, err
-		}
 		n, err := q.ResolveExecutionInteraction(
 			ctx,
 			h.unit.DB(),
 			executiondb.ResolveExecutionInteractionParams{
-				AgentID: h.route.AgentID, ID: row.ID, State: "resolved", Resolution: resolution, InputID: &id},
-		)
-		if err != nil {
-			return Interaction{}, err
-		}
-		if n != 1 {
-			return Interaction{}, storeerr.ErrStateTransitionConflict
-		}
-		n, err = q.ResolveExecutionInput(
-			ctx,
-			h.unit.DB(),
-			executiondb.ResolveExecutionInputParams{AgentID: h.route.AgentID, ID: id, EventID: &event.ID},
+				AgentID: h.route.AgentID, ID: row.ID, State: "resolved", Resolution: resolution,
+				ActorID: storeutil.IDFromNil(input.ActorID)},
 		)
 		if err != nil {
 			return Interaction{}, err
@@ -264,7 +226,7 @@ func (h *Handle) ResolveInteraction(ctx context.Context, input ResolveInteractio
 		result := interactionRecord(row)
 		result.State = "resolved"
 		result.Resolution = resolution
-		result.InputID = id
+		result.ActorID = input.ActorID
 		m.changed()
 		if err = h.applyInteraction(ctx, m, result, call); err != nil {
 			return Interaction{}, err

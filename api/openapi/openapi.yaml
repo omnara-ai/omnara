@@ -16381,8 +16381,11 @@ components:
         presentation_receipt:
           $ref: '#/components/schemas/InteractionPresentationReceipt'
         resolved_by_input_id:
-          description: The agent input that resolved the interaction — the submitted response, the content input that superseded it, or the cancel control input. Absent on open interactions and on resolutions without an attributed input. The input's actor_id attributes the resolution.
+          description: The agent input that canceled the interaction — the content input that superseded it, or the cancel control input. Absent on open interactions and on resolutions that were answered directly. Present only when the interaction was canceled or superseded.
           $ref: '#/components/schemas/AgentInputID'
+        resolved_by_actor_id:
+          description: The actor who resolved the interaction. Present on resolved interactions; absent on open or canceled interactions.
+          $ref: '#/components/schemas/ActorID'
         created_at:
           $ref: '#/components/schemas/Timestamp'
         resolved_at:

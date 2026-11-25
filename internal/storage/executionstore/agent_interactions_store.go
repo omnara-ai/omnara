@@ -73,6 +73,7 @@ type AgentInteractionRecord struct {
 	Destination         json.RawMessage
 	PresentationReceipt json.RawMessage
 	ResolvedByInputID   uuid.UUID
+	ResolvedByActorID   uuid.UUID
 	CreatedAt           time.Time
 	ResolvedAt          time.Time
 }

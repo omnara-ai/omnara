@@ -212,7 +212,29 @@ JOIN agent_events source_event ON source_event.agent_id = model_output.agent_id
 ALTER TABLE agent_interactions
     ADD COLUMN resolved_by_actor_id uuid,
     ADD CONSTRAINT agent_interactions_resolved_by_actor_id_fkey
-        FOREIGN KEY (resolved_by_actor_id) REFERENCES actors(id) NOT VALID,
+        FOREIGN KEY (project_id, resolved_by_actor_id) REFERENCES actors(project_id, id) NOT VALID,
     ADD CONSTRAINT agent_interactions_resolved_by_actor_check CHECK (
         resolved_by_actor_id IS NULL OR (state = 'resolved' AND resolved_by_input_id IS NULL)
     ) NOT VALID;
+
+CREATE OR REPLACE VIEW agent_interaction_read_projection AS
+SELECT interaction.id,
+       tool_call.project_id,
+       interaction.agent_id,
+       tool_call.turn_id,
+       tool_call.model_call_context_id,
+       interaction.tool_call_id,
+       tool_call.provider_call_id,
+       interaction.interaction_kind,
+       interaction.state,
+       interaction.request,
+       interaction.resolution,
+       interaction.resolved_by_input_id,
+       interaction.resolved_by_actor_id,
+       interaction.created_at,
+       interaction.resolved_at,
+       interaction.destination,
+       interaction.presentation_receipt
+FROM agent_interactions interaction
+JOIN tool_call_read_projection tool_call ON tool_call.agent_id = interaction.agent_id
+  AND tool_call.id = interaction.tool_call_id;

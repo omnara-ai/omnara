@@ -472,6 +472,7 @@ func agentTreeInteractionsPage(
 				Request:             row.Request,
 				Resolution:          row.Resolution,
 				ResolvedByInputID:   row.ResolvedByInputID,
+				ResolvedByActorID:   row.ResolvedByActorID,
 				CreatedAt:           row.CreatedAt,
 				ResolvedAt:          row.ResolvedAt,
 				Destination:         row.Destination,

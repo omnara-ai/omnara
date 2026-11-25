@@ -127,20 +127,17 @@ func TestPublicAgentInteractionResolveMarksWakeup(t *testing.T) {
 	)
 	if resolved["id"] != interactionPublicID ||
 		resolved["state"] != "resolved" ||
-		resolved["resolved_by_input_id"] != httpInteractionResolvingInputPublicID(
-			t, ctx, pool, project.ProjectUUID, agentID, interactionID,
-		) {
+		resolved["resolved_by_actor_id"] != testPublicID(t, publicid.KindActor, adminActorID) {
 		t.Fatalf("unexpected resolved interaction: %+v", resolved)
 	}
-	resolvingActorID, resolvingInputKind := interactionResolvingInput(
-		t, ctx, pool, project.ProjectUUID, agentID, interactionID,
-	)
-	if resolvingActorID != adminActorID || resolvingInputKind != "interaction_response" {
-		t.Fatalf(
-			"resolving input actor=%s kind=%s, want admin omnara actor interaction_response",
-			resolvingActorID,
-			resolvingInputKind,
-		)
+	var resolvedByActorID uuid.UUID
+	if err := pool.QueryRow(ctx,
+		`SELECT resolved_by_actor_id FROM agent_interactions WHERE agent_id = $1 AND id = $2`,
+		agentID, interactionID).Scan(&resolvedByActorID); err != nil {
+		t.Fatalf("query resolved_by_actor_id: %v", err)
+	}
+	if resolvedByActorID != adminActorID {
+		t.Fatalf("resolved_by_actor_id = %s, want %s", resolvedByActorID, adminActorID)
 	}
 	var state string
 	var wakeups int
@@ -168,8 +165,7 @@ func TestPublicAgentInteractionResolveMarksWakeup(t *testing.T) {
 		t.Fatalf("owned interaction resolution published %d wakeups", wakeups)
 	}
 	assertResolvedInteractionReleasedWakeup(t, ctx, pool, store, project.ProjectUUID, agentID)
-	assertInteractionResponseAgentInput(t, ctx, pool, project.ProjectUUID, agentID, interactionID)
-	assertInteractionResponseLedgerEvent(t, ctx, pool, project.ProjectUUID, agentID, interactionID)
+	assertNoInteractionResponseAgentInput(t, ctx, pool, project.ProjectUUID, agentID, interactionID)
 
 	replayed := requestJSONWithHeaders(
 		t,
@@ -188,7 +184,7 @@ func TestPublicAgentInteractionResolveMarksWakeup(t *testing.T) {
 			replayed,
 		)
 	}
-	assertInteractionResponseAgentInput(
+	assertNoInteractionResponseAgentInput(
 		t,
 		ctx,
 		pool,
@@ -206,7 +202,7 @@ func TestPublicAgentInteractionResolveMarksWakeup(t *testing.T) {
 		http.StatusConflict,
 		authHeaders(project.AdminToken),
 	)
-	assertInteractionResponseAgentInput(
+	assertNoInteractionResponseAgentInput(
 		t,
 		ctx,
 		pool,
@@ -1291,8 +1287,7 @@ func TestAgentInteractionConcurrentConflictingResolutionSerializes(t *testing.T)
 			conflicted,
 		)
 	}
-	assertInteractionResponseAgentInput(t, ctx, pool, project.ProjectUUID, agentID, interactionID)
-	assertInteractionResponseLedgerEvent(t, ctx, pool, project.ProjectUUID, agentID, interactionID)
+	assertNoInteractionResponseAgentInput(t, ctx, pool, project.ProjectUUID, agentID, interactionID)
 }
 
 func TestAgentInteractionCancelAndResolveRaceSerializes(t *testing.T) {
@@ -1356,28 +1351,16 @@ func TestAgentInteractionCancelAndResolveRaceSerializes(t *testing.T) {
 	).Scan(&state); scanErr != nil {
 		t.Fatalf("query raced interaction: %v", scanErr)
 	}
-	var responseInputs int
-	if scanErr := pool.QueryRow(
-		ctx,
-		`SELECT count(*) FROM agent_inputs WHERE project_id = $1 AND agent_id = $2 AND `+
-			`input_kind = 'interaction_response' AND target_interaction_id = $3`,
-		project.ProjectUUID,
-		agentID,
-		interactionID,
-	).Scan(&responseInputs); scanErr != nil {
-		t.Fatalf("query raced interaction response inputs: %v", scanErr)
-	}
 	switch {
-	case state == "resolved" && err == nil && responseInputs == 1:
-		assertInteractionResponseLedgerEvent(t, ctx, pool, project.ProjectUUID, agentID, interactionID)
-	case state == "canceled" && errors.Is(err, storeerr.ErrIdempotencyConflict) && responseInputs == 0:
+	case state == "resolved" && err == nil:
+		assertNoInteractionResponseAgentInput(t, ctx, pool, project.ProjectUUID, agentID, interactionID)
+	case state == "canceled" && errors.Is(err, storeerr.ErrIdempotencyConflict):
 		assertNoInteractionLedgerEvents(t, ctx, pool, project.ProjectUUID, agentID, interactionID)
 	default:
 		t.Fatalf(
-			"race produced partial state: interaction_state=%s resolve_err=%v response_inputs=%d",
+			"race produced partial state: interaction_state=%s resolve_err=%v",
 			state,
 			err,
-			responseInputs,
 		)
 	}
 }
@@ -1507,24 +1490,10 @@ func TestPublicAgentInteractionResolvePermissionApproval(t *testing.T) {
 		http.StatusOK,
 		authHeaders(project.AdminToken),
 	)
+	adminActorID := httpOmnaraActorID(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID)
 	if resolved["state"] != "resolved" ||
-		resolved["resolved_by_input_id"] != httpInteractionResolvingInputPublicID(
-			t, ctx, pool, project.ProjectUUID, agentID, interactionID,
-		) {
+		resolved["resolved_by_actor_id"] != testPublicID(t, publicid.KindActor, adminActorID) {
 		t.Fatalf("unexpected permission approval response: %+v", resolved)
-	}
-	approvingActorID, _ := interactionResolvingInput(
-		t, ctx, pool, project.ProjectUUID, agentID, interactionID,
-	)
-	if approvingActorID != httpOmnaraActorID(
-		t,
-		ctx,
-		store,
-		project.OrgUUID,
-		project.ProjectUUID,
-		project.AdminUserUUID,
-	) {
-		t.Fatalf("approving actor = %s, want admin omnara actor", approvingActorID)
 	}
 	replayed := requestJSONWithHeaders(
 		t,
@@ -1580,8 +1549,7 @@ WHERE interaction.project_id = $1
 	if toolState != "ready" {
 		t.Fatalf("allowed tool call state=%s, want ready", toolState)
 	}
-	assertInteractionResponseAgentInput(t, ctx, pool, project.ProjectUUID, agentID, interactionID)
-	assertInteractionResponseLedgerEvent(t, ctx, pool, project.ProjectUUID, agentID, interactionID)
+	assertNoInteractionResponseAgentInput(t, ctx, pool, project.ProjectUUID, agentID, interactionID)
 }
 
 func TestPublicAgentInteractionResolvePermissionDenial(t *testing.T) {
@@ -1627,24 +1595,10 @@ func TestPublicAgentInteractionResolvePermissionDenial(t *testing.T) {
 		http.StatusOK,
 		authHeaders(project.AdminToken),
 	)
+	adminActorID := httpOmnaraActorID(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID)
 	if resolved["state"] != "resolved" ||
-		resolved["resolved_by_input_id"] != httpInteractionResolvingInputPublicID(
-			t, ctx, pool, project.ProjectUUID, agentID, interactionID,
-		) {
+		resolved["resolved_by_actor_id"] != testPublicID(t, publicid.KindActor, adminActorID) {
 		t.Fatalf("unexpected permission denial response: %+v", resolved)
-	}
-	denyingActorID, _ := interactionResolvingInput(
-		t, ctx, pool, project.ProjectUUID, agentID, interactionID,
-	)
-	if denyingActorID != httpOmnaraActorID(
-		t,
-		ctx,
-		store,
-		project.OrgUUID,
-		project.ProjectUUID,
-		project.AdminUserUUID,
-	) {
-		t.Fatalf("denying actor = %s, want admin omnara actor", denyingActorID)
 	}
 	var state string
 	var resolution json.RawMessage
@@ -1671,8 +1625,7 @@ func TestPublicAgentInteractionResolvePermissionDenial(t *testing.T) {
 		answer.Text != "not allowed" {
 		t.Fatalf("denied permission state=%s resolution=%s", state, resolution)
 	}
-	assertInteractionResponseAgentInput(t, ctx, pool, project.ProjectUUID, agentID, interactionID)
-	assertInteractionResponseLedgerEvent(t, ctx, pool, project.ProjectUUID, agentID, interactionID)
+	assertNoInteractionResponseAgentInput(t, ctx, pool, project.ProjectUUID, agentID, interactionID)
 	var toolState, toolOutcome string
 	var resultEvents int
 	if err := pool.QueryRow(ctx, `
@@ -1985,8 +1938,7 @@ func TestPublicAgentInteractionExposesWebToolPermissionRequest(t *testing.T) {
 		resolved["state"] != "resolved" {
 		t.Fatalf("unexpected resolved web permission: %+v", resolved)
 	}
-	assertInteractionResponseAgentInput(t, ctx, pool, project.ProjectUUID, agentID, interactionID)
-	assertInteractionResponseLedgerEvent(t, ctx, pool, project.ProjectUUID, agentID, interactionID)
+	assertNoInteractionResponseAgentInput(t, ctx, pool, project.ProjectUUID, agentID, interactionID)
 }
 
 func assertInteractionResponseAgentInput(

@@ -334,6 +334,13 @@ func agentInteractionResponseFromRecord(
 		}
 		response.ResolvedByInputId = &resolvedByInputID
 	}
+	if record.ResolvedByActorID != uuid.Nil {
+		resolvedByActorID, err := publicID(publicid.KindActor, record.ResolvedByActorID)
+		if err != nil {
+			return openapi.AgentInteraction{}, err
+		}
+		response.ResolvedByActorId = &resolvedByActorID
+	}
 	return response, nil
 }
 

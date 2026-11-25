@@ -734,15 +734,11 @@ DO UPDATE SET display_name = excluded.display_name, updated_at = excluded.update
 		f.project.ProjectUUID, "slack:T123")
 	require.NoError(t, err)
 	require.Equal(t, "resolved", f.slackRequest(t, false)["ok"])
-	actorID, inputKind := interactionResolvingInput(
-		t,
-		t.Context(),
-		f.pool,
-		f.project.ProjectUUID,
-		f.record.AgentID,
-		f.record.ID,
-	)
-	require.Equal(t, "interaction_response", inputKind)
+	var actorID uuid.UUID
+	err = f.pool.QueryRow(t.Context(),
+		`SELECT resolved_by_actor_id FROM agent_interactions WHERE agent_id = $1 AND id = $2`,
+		f.record.AgentID, f.record.ID).Scan(&actorID)
+	require.NoError(t, err)
 	actor, err := f.project.Store.Execution().GetActor(t.Context(), f.project.ProjectUUID, actorID)
 	require.NoError(t, err)
 	require.Equal(t, executionstore.ActorProviderIntegration, actor.Provider)
@@ -959,8 +955,7 @@ func TestCapturedInteractionPublicVisibilityAndResolution(t *testing.T) {
 				expectedListed["agent_name"] = "Captured"
 				require.Equal(t, expectedListed, read(apiHeaders))
 				require.Equal(t, expectedListed, read(browserHeaders))
-				assertInteractionResponseAgentInput(t, t.Context(), f.pool, f.project.ProjectUUID, f.record.AgentID, f.record.ID)
-				assertInteractionResponseLedgerEvent(t, t.Context(), f.pool, f.project.ProjectUUID, f.record.AgentID, f.record.ID)
+				assertNoInteractionResponseAgentInput(t, t.Context(), f.pool, f.project.ProjectUUID, f.record.AgentID, f.record.ID)
 			})
 		}
 	}
