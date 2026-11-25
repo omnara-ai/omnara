@@ -227,6 +227,11 @@ func (s *Store) CompleteProgramToolCall(
 	if err := input.validate(); err != nil {
 		return ProgramToolCallRecord{}, err
 	}
+	parts, err := s.prepareToolResult(ctx, input.ProjectID, input.AgentID, input.ToolCallID, input.ResultContentParts)
+	if err != nil {
+		return ProgramToolCallRecord{}, err
+	}
+	input.ResultContentParts = parts
 	return programUnit(ctx, s, "complete_program_tool_call", input.ProjectID, input.AgentID,
 		func(unit *agentexecution.Unit, _ *agentexecution.Handle) (ProgramToolCallRecord, error) {
 			return completeProgramTool(ctx, unit, input.ProgramToolCallRef, ToolCallCompletionInput{

@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/omnara-ai/omnara/internal/daemonprotocol"
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
@@ -109,8 +108,6 @@ func (runtimeLockAuthority) requeue(ctx context.Context, e Executor, turn Turn, 
 		ProjectID: turn.ProjectID, AgentID: turn.AgentID, ToolCallID: id, RuntimeLockID: turn.RuntimeLockID,
 	})
 }
-
-const MaxProgramToolResultBytes = daemonprotocol.ProgramToolCallMaxResultBytes
 
 type programClaimAuthority struct {
 	ref     executionstore.ProgramToolCallRef
@@ -271,15 +268,7 @@ func programToolResult(
 			return "", nil, err
 		}
 	}
-	if len(filtered) <= MaxProgramToolResultBytes {
-		return outcome, filtered, nil
-	}
-	filtered, err := structuredParts(map[string]any{
-		"error_code": "result_too_large",
-		"error": fmt.Sprintf("The tool result is %d bytes, over the %d byte limit for tool calls from commands.",
-			len(filtered), MaxProgramToolResultBytes),
-	})
-	return executionstore.ToolResultOutcomeFailed, filtered, err
+	return outcome, filtered, nil
 }
 
 func structuredParts(value any) (json.RawMessage, error) {

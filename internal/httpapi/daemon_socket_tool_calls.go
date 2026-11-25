@@ -312,6 +312,7 @@ func (s *daemonSocket) serveToolCall(
 		}
 		switch record.State {
 		case executionstore.ToolCallStateCompleted:
+			server.resolveToolCallOverflow(ctx, ref, &report)
 			s.reportToolCall(ctx, offer, daemonprotocol.ToolCallReport{ProgramToolCallResult: report})
 			return
 		case executionstore.ToolCallStateAwaitingPermission:
@@ -535,6 +536,51 @@ func programToolCallResult(record executionstore.ToolCallRecord) (daemonprotocol
 		result.Content = append(result.Content, item)
 	}
 	return result, nil
+}
+
+// resolveToolCallOverflow detects tool results that were stored as overflow
+// artifacts and replaces the truncated preview with the full artifact content
+// when it fits in the wire protocol.
+func (s *Server) resolveToolCallOverflow(
+	ctx context.Context, ref executionstore.ProgramToolCallRef, result *daemonprotocol.ProgramToolCallResult,
+) {
+	if result.State != daemonprotocol.ProgramToolCallStateCompleted || len(result.Content) < 2 {
+		return
+	}
+	var overflow struct {
+		Truncated   bool   `json:"truncated"`
+		ContentType string `json:"content_type"`
+	}
+	var artifactPublicID string
+	for _, c := range result.Content {
+		if c.Type == daemonprotocol.ProgramToolCallContentStructuredData && len(c.Value) > 0 {
+			_ = json.Unmarshal(c.Value, &overflow)
+		}
+		if c.ArtifactID != "" {
+			artifactPublicID = c.ArtifactID
+		}
+	}
+	if !overflow.Truncated || artifactPublicID == "" {
+		return
+	}
+	artifactID, err := publicid.Decode(publicid.KindArtifact, artifactPublicID)
+	if err != nil {
+		return
+	}
+	content, _, err := s.store.Artifacts().GetArtifactBlob(ctx, ref.ProjectID, ref.AgentID, artifactID)
+	if err != nil || len(content) > daemonprotocol.ProgramToolCallMaxResultBytes {
+		return
+	}
+	switch overflow.ContentType {
+	case "text/plain":
+		result.Content = []daemonprotocol.ProgramToolCallContent{
+			{Type: daemonprotocol.ProgramToolCallContentText, Text: string(content)},
+		}
+	case "application/json":
+		result.Content = []daemonprotocol.ProgramToolCallContent{
+			{Type: daemonprotocol.ProgramToolCallContentStructuredData, Value: json.RawMessage(content)},
+		}
+	}
 }
 
 func programToolCallRejection(s *Server, err error) toolCallRejectedError {
