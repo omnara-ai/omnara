@@ -1,25 +1,55 @@
 -- +goose Up
 
+-- Drop the old unnamed CHECK on tool_calls that ties running to runtime_lock_id.
+-- The rule is now embedded in tool_calls_caller_shape (model branch only).
+-- +goose StatementBegin
+DO $$
+DECLARE
+    con_name text;
+BEGIN
+    SELECT conname INTO con_name
+    FROM pg_constraint
+    WHERE conrelid = 'tool_calls'::regclass
+      AND contype = 'c'
+      AND pg_get_constraintdef(oid) ~ 'running.*runtime_lock_id'
+      AND pg_get_constraintdef(oid) NOT LIKE '%caller%';
+    IF con_name IS NOT NULL THEN
+        EXECUTE format('ALTER TABLE tool_calls DROP CONSTRAINT %I', con_name);
+    END IF;
+END;
+$$;
+-- +goose StatementEnd
+
 ALTER TABLE tool_calls
     ALTER COLUMN model_output_id DROP NOT NULL,
     ADD COLUMN caller text NOT NULL DEFAULT 'model',
     ADD COLUMN parent_tool_call_id uuid,
     ADD COLUMN program_claim_id uuid,
     ADD COLUMN program_claim_expires_at timestamptz,
-    ADD COLUMN program_named boolean NOT NULL DEFAULT false,
-    ADD COLUMN program_offer_id text,
     ADD CONSTRAINT tool_calls_caller_shape CHECK (
         (caller = 'model' AND model_output_id IS NOT NULL AND parent_tool_call_id IS NULL
-            AND program_claim_id IS NULL AND program_claim_expires_at IS NULL AND NOT program_named
-            AND program_offer_id IS NULL)
+            AND program_claim_id IS NULL AND program_claim_expires_at IS NULL
+            AND ((state = 'running') = (runtime_lock_id IS NOT NULL)))
         OR (caller = 'program' AND model_output_id IS NULL AND parent_tool_call_id IS NOT NULL
-            AND state <> 'running'
+            AND runtime_lock_id IS NULL
             AND (program_claim_id IS NULL) = (program_claim_expires_at IS NULL)
-            AND (program_claim_id IS NOT NULL OR state <> 'waiting')
-            AND (program_claim_id IS NULL OR state IN ('awaiting_authorization', 'waiting')))
+            AND (program_claim_id IS NOT NULL OR state NOT IN ('waiting', 'running'))
+            AND (program_claim_id IS NULL OR state IN ('awaiting_authorization', 'waiting', 'running')))
     ) NOT VALID,
     ADD CONSTRAINT tool_calls_program_process_fkey
-        FOREIGN KEY (agent_id, parent_tool_call_id) REFERENCES processes(agent_id, tool_call_id) NOT VALID;
+        FOREIGN KEY (agent_id, parent_tool_call_id) REFERENCES processes(agent_id, tool_call_id) NOT VALID,
+    ADD CONSTRAINT tool_calls_agent_model_output_uniq UNIQUE (agent_id, model_output_id, id);
+
+-- Replace the simple (agent_id, tool_call_id) FK on content_blocks with one that also
+-- carries owner_model_output_id.  Under MATCH SIMPLE any NULL column skips the check,
+-- so only tool_call content blocks (where both owner_model_output_id and tool_call_id
+-- are NOT NULL) are verified.  Because program tool calls have model_output_id IS NULL
+-- they can never match, structurally preventing content_blocks for program calls.
+ALTER TABLE content_blocks
+    DROP CONSTRAINT content_blocks_agent_id_tool_call_id_fkey,
+    ADD CONSTRAINT content_blocks_tool_call_model_output_fkey
+        FOREIGN KEY (agent_id, owner_model_output_id, tool_call_id)
+        REFERENCES tool_calls(agent_id, model_output_id, id) NOT VALID;
 
 -- +goose StatementBegin
 CREATE OR REPLACE FUNCTION enforce_tool_call_transition()
@@ -35,13 +65,13 @@ BEGIN
         RETURN NEW;
     END IF;
 
-    IF NEW.state = 'running' AND NOT EXISTS (
+    IF NEW.state = 'running' AND NEW.caller = 'model' AND NOT EXISTS (
         SELECT 1
         FROM agent_runtime_locks runtime_lock
         WHERE runtime_lock.agent_id = NEW.agent_id
           AND runtime_lock.id = NEW.runtime_lock_id
     ) THEN
-        RAISE EXCEPTION 'running tool_call must be owned by its agent runtime lock'
+        RAISE EXCEPTION 'running model tool_call must be owned by its agent runtime lock'
             USING ERRCODE = '23514';
     END IF;
 
@@ -103,26 +133,19 @@ DROP TRIGGER tool_call_facts_immutable ON tool_calls;
 CREATE TRIGGER tool_call_facts_immutable
 BEFORE UPDATE OF
     id, project_id, agent_id, model_output_id, provider_call_id,
-    name, input, type, created_at, caller, parent_tool_call_id, program_named
+    name, input, type, created_at, caller, parent_tool_call_id
 OR DELETE ON tool_calls
 FOR EACH ROW EXECUTE FUNCTION prevent_tool_call_fact_mutation();
 
+-- Remove the program branch from the content block check.  The FK on content_blocks now
+-- structurally prevents content blocks for program calls, and the WHEN clause on the
+-- trigger skips program inserts entirely.
 -- +goose StatementBegin
 CREATE OR REPLACE FUNCTION enforce_tool_call_content_block()
 RETURNS trigger
 LANGUAGE plpgsql
 AS $$
 BEGIN
-    IF NEW.caller = 'program' THEN
-        IF EXISTS (
-            SELECT 1 FROM content_blocks block
-            WHERE block.agent_id = NEW.agent_id AND block.tool_call_id = NEW.id
-        ) THEN
-            RAISE EXCEPTION 'program tool call % must not have a model-output content block', NEW.id
-                USING ERRCODE = '23514';
-        END IF;
-        RETURN NEW;
-    END IF;
     IF NOT EXISTS (
         SELECT 1
         FROM content_blocks block
@@ -140,6 +163,13 @@ BEGIN
 END;
 $$;
 -- +goose StatementEnd
+
+DROP TRIGGER tool_call_content_block_required ON tool_calls;
+CREATE CONSTRAINT TRIGGER tool_call_content_block_required
+AFTER INSERT ON tool_calls
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW WHEN (NEW.caller = 'model')
+EXECUTE FUNCTION enforce_tool_call_content_block();
 
 -- +goose StatementBegin
 CREATE OR REPLACE FUNCTION enforce_tool_call_result_typed_event()

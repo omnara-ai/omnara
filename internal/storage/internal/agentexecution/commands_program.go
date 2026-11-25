@@ -32,10 +32,6 @@ const (
 	MaxProgramToolKeyBytes = 128
 )
 
-var programToolNamedLifetime = 24 * time.Hour
-
-func programToolNamedLifetimeMicroseconds() int64 { return programToolNamedLifetime.Microseconds() }
-
 type ProgramTool struct {
 	ID        uuid.UUID
 	ParentID  uuid.UUID
@@ -55,11 +51,9 @@ type ProgramToolRef struct {
 type CreateProgramToolInput struct {
 	ProcessID uuid.UUID
 	Key       string
-	Named     bool
 	Name      string
 	Type      string
 	Input     json.RawMessage
-	OfferID   string
 }
 
 func programToolRecord(row executiondb.ReadProgramToolRow) ProgramTool {
@@ -103,7 +97,7 @@ func (h *Handle) fenceProgram(ctx context.Context, processID uuid.UUID) (executi
 }
 
 func (h *Handle) programToolOpen(process executiondb.LockProgramProcessRow, row executiondb.ReadProgramToolRow) bool {
-	return h.identity.State == "active" && (process.Live || row.ProgramNamed || programToolAwaitingResult(row))
+	return h.identity.State == "active" && (process.Live || programToolAwaitingResult(row))
 }
 
 func programToolAwaitingResult(row executiondb.ReadProgramToolRow) bool {
@@ -112,8 +106,7 @@ func programToolAwaitingResult(row executiondb.ReadProgramToolRow) bool {
 
 func (h *Handle) programTool(ctx context.Context, id, processID uuid.UUID) (executiondb.ReadProgramToolRow, error) {
 	row, err := executiondb.New().ReadProgramTool(ctx, h.unit.DB(),
-		executiondb.ReadProgramToolParams{AgentID: h.route.AgentID, ID: id,
-			NamedLifetimeMicroseconds: programToolNamedLifetimeMicroseconds()})
+		executiondb.ReadProgramToolParams{AgentID: h.route.AgentID, ID: id})
 	if err == nil && processID != uuid.Nil && row.ProcessID != processID {
 		err = pgx.ErrNoRows
 	}
@@ -125,7 +118,7 @@ func (h *Handle) programTool(ctx context.Context, id, processID uuid.UUID) (exec
 
 func (h *Handle) programToolByKey(ctx context.Context, key string) (executiondb.ReadProgramToolByKeyRow, error) {
 	return executiondb.New().ReadProgramToolByKey(ctx, h.unit.DB(), executiondb.ReadProgramToolByKeyParams{
-		AgentID: h.route.AgentID, Key: key, NamedLifetimeMicroseconds: programToolNamedLifetimeMicroseconds()})
+		AgentID: h.route.AgentID, Key: key})
 }
 
 func (h *Handle) fencedProgramTool(ctx context.Context, ref ProgramToolRef) (executiondb.ReadProgramToolRow, error) {
@@ -181,7 +174,6 @@ func (h *Handle) resumeProgramTool(
 	ctx context.Context, input CreateProgramToolInput, callInput json.RawMessage,
 ) (ProgramTool, bool, error) {
 	processID, name, toolType := input.ProcessID, input.Name, input.Type
-	q := executiondb.New()
 	found, err := h.programToolByKey(ctx, input.Key)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ProgramTool{}, false, nil
@@ -207,18 +199,11 @@ func (h *Handle) resumeProgramTool(
 	if row.State == "completed" && storeutil.ValueOrZero(row.Outcome) == "canceled" {
 		return ProgramTool{}, false, nil
 	}
-	if row.State != "completed" && input.OfferID != "" && storeutil.ValueOrZero(row.ProgramOfferID) != input.OfferID {
-		if _, err := q.SetProgramToolOffer(ctx, h.unit.DB(), executiondb.SetProgramToolOfferParams{
-			OfferID: input.OfferID, AgentID: h.route.AgentID, ID: row.ID}); err != nil {
-			return ProgramTool{}, false, err
-		}
-	}
 	return programToolRecord(row), true, nil
 }
 
 func programToolInput(input CreateProgramToolInput) (json.RawMessage, error) {
-	if !validProgramToolKey(input.Key) || input.Name == "" || dbsafe.Text(input.Name) != nil ||
-		(input.OfferID != "" && !validProgramToolKey(input.OfferID)) {
+	if !validProgramToolKey(input.Key) || input.Name == "" || dbsafe.Text(input.Name) != nil {
 		return nil, storeerr.ErrInvalidRequest
 	}
 	callInput, err := objectJSON(input.Input)
@@ -269,7 +254,7 @@ func (h *Handle) CreateProgramTool(ctx context.Context, input CreateProgramToolI
 			return record, err
 		}
 		open, err := q.CountOpenProgramTools(ctx, h.unit.DB(), executiondb.CountOpenProgramToolsParams{
-			AgentID: h.route.AgentID, ParentID: process.ToolCallID})
+			AgentID: h.route.AgentID})
 		if err != nil {
 			return ProgramTool{}, err
 		}
@@ -281,8 +266,8 @@ func (h *Handle) CreateProgramTool(ctx context.Context, input CreateProgramToolI
 			return ProgramTool{}, err
 		}
 		if _, err = q.InsertProgramTool(ctx, h.unit.DB(), executiondb.InsertProgramToolParams{
-			ID: id, AgentID: h.route.AgentID, ParentID: process.ToolCallID, Key: input.Key, Named: input.Named,
-			Name: input.Name, Type: input.Type, Input: callInput, OfferID: storeutil.TextFromEmpty(input.OfferID),
+			ID: id, AgentID: h.route.AgentID, ParentID: process.ToolCallID, Key: input.Key,
+			Name: input.Name, Type: input.Type, Input: callInput,
 		}); errors.Is(err, pgx.ErrNoRows) {
 			record, found, err := existing()
 			if err == nil && !found {
@@ -633,15 +618,12 @@ func (h *Handle) reapProgramTool(ctx context.Context, row executiondb.ReadProgra
 	switch {
 	case h.identity.State != "active":
 		code, message = "agent_inactive", "The agent is no longer active."
-	case (process.Live || row.ProgramNamed) && row.State == "waiting" && row.ClaimExpired:
+	case row.State == "waiting" && row.ClaimExpired:
 		code, message = "server_lost", "The server running this call stopped before it completed."
 	case process.Live, programToolAwaitingResult(row):
 		return false, nil
-	case row.ProgramNamed:
-		if (row.ProgramClaimID != nil && !row.ClaimExpired) || !row.NamedExpired {
-			return false, nil
-		}
-		code, message = "expired", "No command picked this call up after the one that made it ended."
+	case row.ProgramClaimID != nil && !row.ClaimExpired:
+		return false, nil
 	}
 	outcome, body, err := programToolStopped(row, code, message)
 	if err != nil {
@@ -671,7 +653,7 @@ func (h *Handle) CancelProgramTool(ctx context.Context, ref ProgramToolRef) (boo
 	})
 }
 
-func (h *Handle) CancelProgramToolByKey(ctx context.Context, processID uuid.UUID, key, offerID string) error {
+func (h *Handle) CancelProgramToolByKey(ctx context.Context, processID uuid.UUID, key string) error {
 	_, err := programCommand(h, func() (struct{}, error) {
 		process, err := h.lockProgram(ctx, processID)
 		if err != nil {
@@ -685,8 +667,7 @@ func (h *Handle) CancelProgramToolByKey(ctx context.Context, processID uuid.UUID
 			return struct{}{}, err
 		}
 		row := executiondb.ReadProgramToolRow(found)
-		if row.ProcessID != processID || row.ProgramNamed || !h.programToolOpen(process, row) ||
-			(offerID != "" && storeutil.ValueOrZero(row.ProgramOfferID) != offerID) {
+		if row.ProcessID != processID || !h.programToolOpen(process, row) {
 			return struct{}{}, nil
 		}
 		_, err = h.cancelProgramTool(ctx, row)
@@ -699,7 +680,7 @@ func (h *Handle) cancelProgramTool(ctx context.Context, row executiondb.ReadProg
 	if row.State == "completed" {
 		return true, nil
 	}
-	if row.ProgramNamed || programToolAwaitingResult(row) {
+	if programToolAwaitingResult(row) {
 		return false, nil
 	}
 	outcome, body, err := programToolStopped(row, "caller_gone", "The command stopped waiting for this call.")
@@ -873,8 +854,7 @@ func (c *AgentCell) ListProgramToolReapable(
 	if err := c.short(ctx, func(tx pgx.Tx) (err error) {
 		rows, err = executiondb.New().ListProgramToolReapable(ctx, tx,
 			executiondb.ListProgramToolReapableParams{
-				NamedLifetimeMicroseconds: programToolNamedLifetimeMicroseconds(),
-				AfterCreatedAt:            after.CreatedAt, AfterID: after.ID, LimitCount: limit})
+				AfterCreatedAt: after.CreatedAt, AfterID: after.ID, LimitCount: limit})
 		return err
 	}); err != nil {
 		return nil, err
@@ -898,7 +878,7 @@ func (c *AgentCell) ListProgramToolRunnable(ctx context.Context, limit int32) ([
 	var rows []executiondb.ListProgramToolRunnableRow
 	if err := c.short(ctx, func(tx pgx.Tx) (err error) {
 		rows, err = executiondb.New().ListProgramToolRunnable(ctx, tx, executiondb.ListProgramToolRunnableParams{
-			NamedLifetimeMicroseconds: programToolNamedLifetimeMicroseconds(), LimitCount: limit})
+			LimitCount: limit})
 		return err
 	}); err != nil {
 		return nil, err

@@ -15,17 +15,15 @@ import (
 
 const countOpenProgramTools = `-- name: CountOpenProgramTools :one
 SELECT count(*) FROM tool_calls WHERE agent_id=$1 AND caller='program'
- AND (parent_tool_call_id=$2::uuid OR program_named OR (type='custom' AND state='ready'))
  AND state<>'completed'
 `
 
 type CountOpenProgramToolsParams struct {
-	AgentID  uuid.UUID
-	ParentID uuid.UUID
+	AgentID uuid.UUID
 }
 
 func (q *Queries) CountOpenProgramTools(ctx context.Context, db DBTX, arg CountOpenProgramToolsParams) (int64, error) {
-	row := db.QueryRow(ctx, countOpenProgramTools, arg.AgentID, arg.ParentID)
+	row := db.QueryRow(ctx, countOpenProgramTools, arg.AgentID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -33,11 +31,11 @@ func (q *Queries) CountOpenProgramTools(ctx context.Context, db DBTX, arg CountO
 
 const insertProgramTool = `-- name: InsertProgramTool :one
 INSERT INTO tool_calls(id,project_id,agent_id,provider_call_id,name,input,type,state,caller,parent_tool_call_id,
- program_named,program_offer_id,created_at)
+ created_at)
 SELECT $1,c.project_id,c.agent_id,$2,$3,$4::jsonb,$5,
- 'awaiting_authorization','program',c.id,$6::boolean,$7::text,statement_timestamp()
-FROM tool_calls c WHERE c.agent_id=$8 AND c.id=$9 AND c.caller='model'
-ON CONFLICT (agent_id,provider_call_id) WHERE caller='program' AND state<>'completed' DO NOTHING
+ 'awaiting_authorization','program',c.id,statement_timestamp()
+FROM tool_calls c WHERE c.agent_id=$6 AND c.id=$7 AND c.caller='model'
+ON CONFLICT (agent_id,provider_call_id) WHERE caller='program' DO NOTHING
 RETURNING id
 `
 
@@ -47,8 +45,6 @@ type InsertProgramToolParams struct {
 	Name     string
 	Input    json.RawMessage
 	Type     string
-	Named    bool
-	OfferID  *string
 	AgentID  uuid.UUID
 	ParentID uuid.UUID
 }
@@ -60,8 +56,6 @@ func (q *Queries) InsertProgramTool(ctx context.Context, db DBTX, arg InsertProg
 		arg.Name,
 		arg.Input,
 		arg.Type,
-		arg.Named,
-		arg.OfferID,
 		arg.AgentID,
 		arg.ParentID,
 	)
@@ -103,19 +97,17 @@ SELECT c.id,c.agent_id,a.project_id,c.created_at FROM tool_calls c JOIN agents a
 JOIN processes p ON p.agent_id=c.agent_id AND p.tool_call_id=c.parent_tool_call_id
 WHERE c.caller='program' AND c.state<>'completed' AND (a.state<>'active'
  OR (NOT (c.type='custom' AND c.state='ready')
-  AND (p.execution_granted_at IS NULL OR p.state NOT IN ('starting','running')) AND (NOT c.program_named
-  OR ((c.program_named AND c.created_at<=statement_timestamp()-$1::bigint*interval '1 microsecond')
-   AND (c.program_claim_expires_at IS NULL OR c.program_claim_expires_at<=statement_timestamp()))))
- OR (c.state='waiting' AND c.program_claim_expires_at<=statement_timestamp()))
- AND (c.created_at,c.id)>($2::timestamptz,$3::uuid)
-ORDER BY c.created_at,c.id LIMIT $4
+  AND (p.execution_granted_at IS NULL OR p.state NOT IN ('starting','running'))
+  AND (c.program_claim_expires_at IS NULL OR c.program_claim_expires_at<=statement_timestamp()))
+ OR (c.state IN ('waiting','running') AND c.program_claim_expires_at<=statement_timestamp()))
+ AND (c.created_at,c.id)>($1::timestamptz,$2::uuid)
+ORDER BY c.created_at,c.id LIMIT $3
 `
 
 type ListProgramToolReapableParams struct {
-	NamedLifetimeMicroseconds int64
-	AfterCreatedAt            time.Time
-	AfterID                   uuid.UUID
-	LimitCount                int32
+	AfterCreatedAt time.Time
+	AfterID        uuid.UUID
+	LimitCount     int32
 }
 
 type ListProgramToolReapableRow struct {
@@ -126,12 +118,7 @@ type ListProgramToolReapableRow struct {
 }
 
 func (q *Queries) ListProgramToolReapable(ctx context.Context, db DBTX, arg ListProgramToolReapableParams) ([]ListProgramToolReapableRow, error) {
-	rows, err := db.Query(ctx, listProgramToolReapable,
-		arg.NamedLifetimeMicroseconds,
-		arg.AfterCreatedAt,
-		arg.AfterID,
-		arg.LimitCount,
-	)
+	rows, err := db.Query(ctx, listProgramToolReapable, arg.AfterCreatedAt, arg.AfterID, arg.LimitCount)
 	if err != nil {
 		return nil, err
 	}
@@ -158,18 +145,16 @@ func (q *Queries) ListProgramToolReapable(ctx context.Context, db DBTX, arg List
 const listProgramToolRunnable = `-- name: ListProgramToolRunnable :many
 SELECT c.id,c.agent_id,a.project_id,p.id AS process_id FROM tool_calls c JOIN agents a ON a.id=c.agent_id
 JOIN processes p ON p.agent_id=c.agent_id AND p.tool_call_id=c.parent_tool_call_id
-WHERE c.caller='program' AND c.program_named
+WHERE c.caller='program'
  AND (c.state='awaiting_authorization' OR (c.state='ready' AND c.type<>'custom'))
  AND (c.program_claim_expires_at IS NULL OR c.program_claim_expires_at<=statement_timestamp())
  AND a.state='active'
- AND ((p.execution_granted_at IS NOT NULL AND p.state IN ('starting','running'))
-  OR NOT (c.program_named AND c.created_at<=statement_timestamp()-$1::bigint*interval '1 microsecond'))
-ORDER BY c.created_at,c.id LIMIT $2
+ AND (p.execution_granted_at IS NOT NULL AND p.state IN ('starting','running'))
+ORDER BY c.created_at,c.id LIMIT $1
 `
 
 type ListProgramToolRunnableParams struct {
-	NamedLifetimeMicroseconds int64
-	LimitCount                int32
+	LimitCount int32
 }
 
 type ListProgramToolRunnableRow struct {
@@ -180,7 +165,7 @@ type ListProgramToolRunnableRow struct {
 }
 
 func (q *Queries) ListProgramToolRunnable(ctx context.Context, db DBTX, arg ListProgramToolRunnableParams) ([]ListProgramToolRunnableRow, error) {
-	rows, err := db.Query(ctx, listProgramToolRunnable, arg.NamedLifetimeMicroseconds, arg.LimitCount)
+	rows, err := db.Query(ctx, listProgramToolRunnable, arg.LimitCount)
 	if err != nil {
 		return nil, err
 	}
@@ -282,20 +267,18 @@ func (q *Queries) ReadCurrentAgentCompiledConfig(ctx context.Context, db DBTX, a
 }
 
 const readProgramTool = `-- name: ReadProgramTool :one
-SELECT c.id,c.name,c.input,c.type,c.state,c.parent_tool_call_id,c.provider_call_id,c.program_named,
- c.program_offer_id,c.program_claim_id,c.program_claim_expires_at,coalesce(c.program_claim_expires_at<=statement_timestamp(),false)::boolean AS claim_expired,
- (c.program_named AND c.created_at<=statement_timestamp()-$1::bigint*interval '1 microsecond')::boolean AS named_expired,
+SELECT c.id,c.name,c.input,c.type,c.state,c.parent_tool_call_id,c.provider_call_id,
+ c.program_claim_id,c.program_claim_expires_at,coalesce(c.program_claim_expires_at<=statement_timestamp(),false)::boolean AS claim_expired,
  c.created_at,p.id AS process_id,r.id AS result_id,r.outcome,r.completed_at
 FROM tool_calls c JOIN processes p ON p.agent_id=c.agent_id AND p.tool_call_id=c.parent_tool_call_id
 LEFT JOIN tool_call_results r ON r.agent_id=c.agent_id AND r.tool_call_id=c.id
-WHERE c.agent_id=$2 AND c.caller='program' AND c.id=$3
+WHERE c.agent_id=$1 AND c.caller='program' AND c.id=$2
 FOR UPDATE OF c
 `
 
 type ReadProgramToolParams struct {
-	NamedLifetimeMicroseconds int64
-	AgentID                   uuid.UUID
-	ID                        uuid.UUID
+	AgentID uuid.UUID
+	ID      uuid.UUID
 }
 
 type ReadProgramToolRow struct {
@@ -306,12 +289,9 @@ type ReadProgramToolRow struct {
 	State                 string
 	ParentToolCallID      *uuid.UUID
 	ProviderCallID        string
-	ProgramNamed          bool
-	ProgramOfferID        *string
 	ProgramClaimID        *uuid.UUID
 	ProgramClaimExpiresAt *time.Time
 	ClaimExpired          bool
-	NamedExpired          bool
 	CreatedAt             time.Time
 	ProcessID             uuid.UUID
 	ResultID              *uuid.UUID
@@ -320,7 +300,7 @@ type ReadProgramToolRow struct {
 }
 
 func (q *Queries) ReadProgramTool(ctx context.Context, db DBTX, arg ReadProgramToolParams) (ReadProgramToolRow, error) {
-	row := db.QueryRow(ctx, readProgramTool, arg.NamedLifetimeMicroseconds, arg.AgentID, arg.ID)
+	row := db.QueryRow(ctx, readProgramTool, arg.AgentID, arg.ID)
 	var i ReadProgramToolRow
 	err := row.Scan(
 		&i.ID,
@@ -330,12 +310,9 @@ func (q *Queries) ReadProgramTool(ctx context.Context, db DBTX, arg ReadProgramT
 		&i.State,
 		&i.ParentToolCallID,
 		&i.ProviderCallID,
-		&i.ProgramNamed,
-		&i.ProgramOfferID,
 		&i.ProgramClaimID,
 		&i.ProgramClaimExpiresAt,
 		&i.ClaimExpired,
-		&i.NamedExpired,
 		&i.CreatedAt,
 		&i.ProcessID,
 		&i.ResultID,
@@ -346,21 +323,19 @@ func (q *Queries) ReadProgramTool(ctx context.Context, db DBTX, arg ReadProgramT
 }
 
 const readProgramToolByKey = `-- name: ReadProgramToolByKey :one
-SELECT c.id,c.name,c.input,c.type,c.state,c.parent_tool_call_id,c.provider_call_id,c.program_named,
- c.program_offer_id,c.program_claim_id,c.program_claim_expires_at,coalesce(c.program_claim_expires_at<=statement_timestamp(),false)::boolean AS claim_expired,
- (c.program_named AND c.created_at<=statement_timestamp()-$1::bigint*interval '1 microsecond')::boolean AS named_expired,
+SELECT c.id,c.name,c.input,c.type,c.state,c.parent_tool_call_id,c.provider_call_id,
+ c.program_claim_id,c.program_claim_expires_at,coalesce(c.program_claim_expires_at<=statement_timestamp(),false)::boolean AS claim_expired,
  c.created_at,p.id AS process_id,r.id AS result_id,r.outcome,r.completed_at
 FROM tool_calls c JOIN processes p ON p.agent_id=c.agent_id AND p.tool_call_id=c.parent_tool_call_id
 LEFT JOIN tool_call_results r ON r.agent_id=c.agent_id AND r.tool_call_id=c.id
-WHERE c.agent_id=$2 AND c.caller='program' AND c.provider_call_id=$3
+WHERE c.agent_id=$1 AND c.caller='program' AND c.provider_call_id=$2
 ORDER BY c.created_at DESC,c.id DESC LIMIT 1
 FOR UPDATE OF c
 `
 
 type ReadProgramToolByKeyParams struct {
-	NamedLifetimeMicroseconds int64
-	AgentID                   uuid.UUID
-	Key                       string
+	AgentID uuid.UUID
+	Key     string
 }
 
 type ReadProgramToolByKeyRow struct {
@@ -371,12 +346,9 @@ type ReadProgramToolByKeyRow struct {
 	State                 string
 	ParentToolCallID      *uuid.UUID
 	ProviderCallID        string
-	ProgramNamed          bool
-	ProgramOfferID        *string
 	ProgramClaimID        *uuid.UUID
 	ProgramClaimExpiresAt *time.Time
 	ClaimExpired          bool
-	NamedExpired          bool
 	CreatedAt             time.Time
 	ProcessID             uuid.UUID
 	ResultID              *uuid.UUID
@@ -385,7 +357,7 @@ type ReadProgramToolByKeyRow struct {
 }
 
 func (q *Queries) ReadProgramToolByKey(ctx context.Context, db DBTX, arg ReadProgramToolByKeyParams) (ReadProgramToolByKeyRow, error) {
-	row := db.QueryRow(ctx, readProgramToolByKey, arg.NamedLifetimeMicroseconds, arg.AgentID, arg.Key)
+	row := db.QueryRow(ctx, readProgramToolByKey, arg.AgentID, arg.Key)
 	var i ReadProgramToolByKeyRow
 	err := row.Scan(
 		&i.ID,
@@ -395,12 +367,9 @@ func (q *Queries) ReadProgramToolByKey(ctx context.Context, db DBTX, arg ReadPro
 		&i.State,
 		&i.ParentToolCallID,
 		&i.ProviderCallID,
-		&i.ProgramNamed,
-		&i.ProgramOfferID,
 		&i.ProgramClaimID,
 		&i.ProgramClaimExpiresAt,
 		&i.ClaimExpired,
-		&i.NamedExpired,
 		&i.CreatedAt,
 		&i.ProcessID,
 		&i.ResultID,
@@ -414,12 +383,12 @@ const renewProgramToolClaim = `-- name: RenewProgramToolClaim :one
 UPDATE tool_calls c SET program_claim_expires_at=greatest(c.program_claim_expires_at,
  statement_timestamp()+$1::bigint*interval '1 microsecond')
 WHERE c.agent_id=$2 AND c.id=$3 AND c.caller='program'
- AND c.state IN ('awaiting_authorization','waiting') AND c.program_claim_id=$4
+ AND c.state IN ('awaiting_authorization','waiting','running') AND c.program_claim_id=$4
  AND c.program_claim_expires_at>statement_timestamp()
  AND EXISTS(SELECT 1 FROM agents a WHERE a.id=c.agent_id AND a.state='active')
  AND EXISTS(SELECT 1 FROM processes p WHERE p.agent_id=c.agent_id AND p.id=$5
  AND p.tool_call_id=c.parent_tool_call_id
- AND (c.program_named OR (p.execution_granted_at IS NOT NULL AND p.state IN ('starting','running'))))
+ AND (p.execution_granted_at IS NOT NULL AND p.state IN ('starting','running')))
 RETURNING c.program_claim_expires_at
 `
 
@@ -442,25 +411,6 @@ func (q *Queries) RenewProgramToolClaim(ctx context.Context, db DBTX, arg RenewP
 	var program_claim_expires_at *time.Time
 	err := row.Scan(&program_claim_expires_at)
 	return program_claim_expires_at, err
-}
-
-const setProgramToolOffer = `-- name: SetProgramToolOffer :execrows
-UPDATE tool_calls c SET program_offer_id=$1::text
-WHERE c.agent_id=$2 AND c.id=$3 AND c.caller='program' AND c.state<>'completed'
-`
-
-type SetProgramToolOfferParams struct {
-	OfferID string
-	AgentID uuid.UUID
-	ID      uuid.UUID
-}
-
-func (q *Queries) SetProgramToolOffer(ctx context.Context, db DBTX, arg SetProgramToolOfferParams) (int64, error) {
-	result, err := db.Exec(ctx, setProgramToolOffer, arg.OfferID, arg.AgentID, arg.ID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }
 
 const transitionProgramTool = `-- name: TransitionProgramTool :execrows

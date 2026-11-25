@@ -26,8 +26,7 @@ func (f *daemonProgramToolCallFixture) storedCall(t *testing.T, key string) (
 	execution := f.project.Store.Execution()
 	record, err := execution.CreateProgramToolCall(t.Context(), executionstore.CreateProgramToolCallInput{
 		ProjectID: f.project.ProjectUUID, AgentID: f.process.AgentUUID, ProcessID: f.process.ProcessUUID,
-		Key: offer.Key, Name: offer.Name, Type: toolcatalog.ToolTypeBuiltIn, Input: json.RawMessage(`{}`),
-		OfferID: key})
+		Key: offer.Key, Name: offer.Name, Type: toolcatalog.ToolTypeBuiltIn, Input: json.RawMessage(`{}`)})
 	require.NoError(t, err)
 	return offer, record
 }

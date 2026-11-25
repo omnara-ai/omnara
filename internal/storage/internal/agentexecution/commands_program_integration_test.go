@@ -671,49 +671,31 @@ func TestProgramToolKeyResumesAcrossCommands(t *testing.T) {
 	require.Equal(t, retry.ID, replay.ID)
 }
 
-func TestProgramToolNamedCallOutlivesItsCommand(t *testing.T) {
+func TestProgramToolCallsAreReapedWhenProcessEnds(t *testing.T) {
 	f := newProgramFixture(t)
-	second := programFixtureFor(t, f.executionFixture, f.agent, f.lease)
-	named := func(owner programFixture, key, toolType string) agentexecution.ProgramTool {
+	create := func(owner programFixture, key, toolType string) agentexecution.ProgramTool {
 		t.Helper()
 		var tool agentexecution.ProgramTool
 		owner.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
 			var err error
 			tool, err = h.CreateProgramTool(t.Context(), agentexecution.CreateProgramToolInput{
-				ProcessID: owner.process, Key: programKey(key), Named: true, Name: "storage_read", Type: toolType,
+				ProcessID: owner.process, Key: programKey(key), Name: "storage_read", Type: toolType,
 				Input: json.RawMessage(`{"path":"a"}`)})
 			require.NoError(t, err)
 		})
 		return tool
 	}
-	resume := func(h *agentexecution.Handle, key string) (agentexecution.ProgramTool, bool) {
-		t.Helper()
-		tool, found, err := h.ResumeProgramTool(t.Context(), agentexecution.CreateProgramToolInput{
-			ProcessID: second.process, Key: programKey(key), Named: true, Name: "storage_read",
-			Input: json.RawMessage(`{"path":"a"}`)})
-		require.NoError(t, err)
-		return tool, found
-	}
 
-	running := named(f, "running", "mcp")
+	running := create(f, "running", "mcp")
 	runClaim := uuid.New()
 	runRef := agentexecution.ProgramToolRef{ID: running.ID, ProcessID: f.process, ClaimID: runClaim}
 	_, found := f.claim(t, running.ID, runClaim)
 	require.True(t, found)
-	asking := named(f, "asking", "built_in")
-	askClaim := uuid.New()
-	_, found = f.claim(t, asking.ID, askClaim)
-	require.True(t, found)
-	idle := named(f, "idle", "built_in")
-	var interaction agentexecution.Interaction
+	idle := create(f, "idle", "built_in")
 	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
 		started, err := h.AuthorizeProgramTool(t.Context(), runRef, time.Minute)
 		require.NoError(t, err)
 		require.True(t, started)
-		interaction, err = h.OpenProgramPermission(t.Context(),
-			agentexecution.ProgramToolRef{ID: asking.ID, ProcessID: f.process, ClaimID: askClaim},
-			programPermission(t), nil)
-		require.NoError(t, err)
 	})
 
 	_, err := f.pool.Exec(t.Context(), `UPDATE processes SET state='exited',source_ended_at=statement_timestamp(),
@@ -721,225 +703,108 @@ func TestProgramToolNamedCallOutlivesItsCommand(t *testing.T) {
 	require.NoError(t, err)
 	f.try(t, func(h *agentexecution.Handle) {
 		_, err := h.CreateProgramTool(t.Context(), agentexecution.CreateProgramToolInput{
-			ProcessID: f.process, Key: programKey("late"), Named: true, Name: "storage_read", Type: "built_in",
+			ProcessID: f.process, Key: programKey("late"), Name: "storage_read", Type: "built_in",
 			Input: json.RawMessage(`{}`)})
 		require.ErrorIs(t, err, storeerr.ErrProcessTerminal, "an ended command makes no new calls")
 	})
 	cell := agentexecution.NewCell(f.pool, nil, nil)
 	reapable, err := cell.ListProgramToolReapable(t.Context(), agentexecution.ReapableProgramTool{}, 10)
 	require.NoError(t, err)
-	require.Empty(t, reapable, "named calls are not reaped with their command")
-	require.NoError(t, cell.RenewProgramTool(t.Context(), f.agent, runRef, time.Minute),
-		"the server running a named call keeps its claim after the command ends")
-
-	second.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
-		tool, found := resume(h, "running")
-		require.True(t, found)
-		require.Equal(t, []any{running.ID, f.process, "waiting"}, []any{tool.ID, tool.ProcessID, tool.State})
-	})
-	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
-		_, err := h.CompleteProgramTool(t.Context(), runRef, "succeeded",
-			[]agentexecution.Content{{Kind: "text", Text: "done"}})
-		require.NoError(t, err, "the original execution still records its result")
-	})
-	second.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
-		tool, found := resume(h, "running")
-		require.True(t, found)
-		require.Equal(t, []any{running.ID, "completed"}, []any{tool.ID, tool.State})
-	})
-	state, outcome := programState(t, f, running.ID)
-	require.Equal(t, []string{"completed", "succeeded"}, []string{state, outcome})
-
-	second.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
-		tool, found := resume(h, "asking")
-		require.True(t, found)
-		require.Equal(t, []any{asking.ID, "awaiting_permission"}, []any{tool.ID, tool.State})
-		_, err := h.ResolveInteraction(t.Context(), agentexecution.ResolveInteractionInput{ID: interaction.ID,
-			Resolution: interactionform.Resolution{Answers: []interactionform.Answer{
-				{OptionIndices: []int{toolpermission.AllowOptionIndex}}}}})
-		require.NoError(t, err)
-	})
-	var interactions int
-	require.NoError(t, f.pool.QueryRow(t.Context(),
-		`SELECT count(*) FROM agent_interactions WHERE agent_id=$1`, f.agent).Scan(&interactions))
-	require.Equal(t, 1, interactions, "the rerun did not open another approval")
-	state, _ = programState(t, f, asking.ID)
-	require.Equal(t, "ready", state)
-	second.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
-		_, phase, found, err := h.ClaimProgramTool(t.Context(),
-			agentexecution.ProgramToolRef{ID: asking.ID, ProcessID: f.process, ClaimID: uuid.New()}, time.Minute)
-		require.NoError(t, err)
-		require.True(t, found, "the approved call can be run after its command ended")
-		require.Equal(t, agentexecution.ProgramToolExecute, phase)
-	})
-
-	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
-		reaped, err := h.ReapProgramTool(t.Context(), idle.ID)
-		require.NoError(t, err)
-		require.False(t, reaped)
-	})
-	defer agentexecution.SetProgramToolNamedLifetime(0)()
-	reapable, err = cell.ListProgramToolReapable(t.Context(), agentexecution.ReapableProgramTool{}, 10)
-	require.NoError(t, err)
-	require.Len(t, reapable, 1, "a claimed call is left to the server running it")
+	require.Len(t, reapable, 1, "idle call is reaped when its process ends")
 	require.Equal(t, idle.ID, reapable[0].ID)
 	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
 		reaped, err := h.ReapProgramTool(t.Context(), idle.ID)
 		require.NoError(t, err)
 		require.True(t, reaped)
 	})
-	state, outcome = programState(t, f, idle.ID)
+	state, outcome := programState(t, f, idle.ID)
 	require.Equal(t, []string{"completed", "canceled"}, []string{state, outcome})
-	retry := named(second, "idle", "built_in")
-	require.True(t, retry.Created)
 }
 
-func TestProgramToolCancelByKeyEndsOnlyItsOffer(t *testing.T) {
+func TestProgramToolCancelByKeyEndsCall(t *testing.T) {
 	f := newProgramFixture(t)
-	offer := func(offerID string) agentexecution.ProgramTool {
+	create := func() agentexecution.ProgramTool {
 		t.Helper()
 		var tool agentexecution.ProgramTool
 		f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
 			var err error
 			tool, err = h.CreateProgramTool(t.Context(), agentexecution.CreateProgramToolInput{
 				ProcessID: f.process, Key: programKey("job"), Name: "storage_read", Type: "built_in",
-				Input: json.RawMessage(`{"path":"a"}`), OfferID: offerID})
+				Input: json.RawMessage(`{"path":"a"}`)})
 			require.NoError(t, err)
 		})
 		return tool
 	}
-	cancel := func(offerID string) {
+	cancel := func() {
 		t.Helper()
 		f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
-			require.NoError(t, h.CancelProgramToolByKey(t.Context(), f.process, programKey("job"), offerID))
+			require.NoError(t, h.CancelProgramToolByKey(t.Context(), f.process, programKey("job")))
 		})
 	}
 
-	first := offer("a")
-	cancel("a")
+	first := create()
+	cancel()
 	state, outcome := programState(t, f, first.ID)
 	require.Equal(t, []string{"completed", "canceled"}, []string{state, outcome})
-	retry := offer("b")
-	require.True(t, retry.Created)
-	cancel("a")
-	state, _ = programState(t, f, retry.ID)
-	require.Equal(t, "awaiting_authorization", state, "a late cancel of the first attempt must not end the retry")
 
-	again := offer("c")
-	require.Equal(t, retry.ID, again.ID)
-	require.False(t, again.Created)
-	cancel("b")
-	state, _ = programState(t, f, retry.ID)
-	require.Equal(t, "awaiting_authorization", state)
-	cancel("c")
+	retry := create()
+	require.True(t, retry.Created)
+	require.NotEqual(t, first.ID, retry.ID)
+	cancel()
 	state, outcome = programState(t, f, retry.ID)
 	require.Equal(t, []string{"completed", "canceled"}, []string{state, outcome})
-
-	unnamed := offer("d")
-	cancel("")
-	state, _ = programState(t, f, unnamed.ID)
-	require.Equal(t, "completed", state)
-
-	f.try(t, func(h *agentexecution.Handle) {
-		_, err := h.CreateProgramTool(t.Context(), agentexecution.CreateProgramToolInput{
-			ProcessID: f.process, Key: programKey("bad-offer"), Name: "storage_read", Type: "built_in",
-			Input: json.RawMessage(`{}`), OfferID: fmt.Sprintf("%0129d", 0)})
-		require.ErrorIs(t, err, storeerr.ErrInvalidRequest)
-	})
 }
 
-func TestProgramToolCancelKeepsNamedCallsOpen(t *testing.T) {
+func TestProgramToolCancelEndsCalls(t *testing.T) {
 	f := newProgramFixture(t)
 	var tool agentexecution.ProgramTool
 	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
 		var err error
 		tool, err = h.CreateProgramTool(t.Context(), agentexecution.CreateProgramToolInput{
-			ProcessID: f.process, Key: programKey("named-cancel"), Named: true, Name: "storage_read", Type: "built_in",
-			Input: json.RawMessage(`{"path":"a"}`), OfferID: "offer-1"})
+			ProcessID: f.process, Key: programKey("cancel-test"), Name: "storage_read", Type: "built_in",
+			Input: json.RawMessage(`{"path":"a"}`)})
 		require.NoError(t, err)
 	})
 	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
 		ended, err := h.CancelProgramTool(t.Context(),
 			agentexecution.ProgramToolRef{ID: tool.ID, ProcessID: f.process})
 		require.NoError(t, err)
-		require.False(t, ended, "CancelProgramTool must not end a named call")
-		require.NoError(t, h.CancelProgramToolByKey(t.Context(), f.process, programKey("named-cancel"), "offer-1"))
+		require.True(t, ended, "CancelProgramTool ends an open call")
 	})
-	state, _ := programState(t, f, tool.ID)
-	require.Equal(t, "awaiting_authorization", state)
-}
-
-func TestProgramToolNamedLifetimeUsesDatabaseTime(t *testing.T) {
-	f := newProgramFixture(t)
-	second := programFixtureFor(t, f.executionFixture, f.agent, f.lease)
-	aged := func(key, age string) uuid.UUID {
-		t.Helper()
-		var id uuid.UUID
-		require.NoError(t, f.pool.QueryRow(t.Context(), `INSERT INTO tool_calls(project_id,agent_id,provider_call_id,
- name,input,type,state,caller,parent_tool_call_id,program_named,created_at)
- SELECT project_id,agent_id,$2,'storage_read','{"path":"a"}','built_in','awaiting_authorization','program',id,true,
- statement_timestamp()-$3::interval FROM tool_calls WHERE id=$1 RETURNING id`,
-			f.parent, programKey(key), age).Scan(&id))
-		return id
-	}
-	young := aged("young", "23 hours 58 minutes")
-	old := aged("old", "24 hours 1 second")
-	_, err := f.pool.Exec(t.Context(), `UPDATE processes SET state='exited',source_ended_at=statement_timestamp(),
- exit_code=0 WHERE id=$1`, f.process)
-	require.NoError(t, err)
-
-	reapable, err := agentexecution.NewCell(f.pool, nil, nil).ListProgramToolReapable(t.Context(),
-		agentexecution.ReapableProgramTool{}, 1000)
-	require.NoError(t, err)
-	var ids []uuid.UUID
-	for _, row := range reapable {
-		if row.AgentID == f.agent {
-			ids = append(ids, row.ID)
-		}
-	}
-	require.Equal(t, []uuid.UUID{old}, ids, "maintenance ends only the call past its lifetime")
-	second.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
-		resume := func(key string) (agentexecution.ProgramTool, bool) {
-			tool, found, err := h.ResumeProgramTool(t.Context(), agentexecution.CreateProgramToolInput{
-				ProcessID: second.process, Key: programKey(key), Named: true, Name: "storage_read",
-				Input: json.RawMessage(`{"path":"a"}`)})
-			require.NoError(t, err)
-			return tool, found
-		}
-		tool, found := resume("young")
-		require.True(t, found, "a rerun picks up a call still inside its lifetime")
-		require.Equal(t, []any{young, "awaiting_authorization"}, []any{tool.ID, tool.State})
-		_, found = resume("old")
-		require.False(t, found, "a rerun agrees with maintenance that the old call has expired")
-		reaped, err := h.ReapProgramTool(t.Context(), young)
-		require.NoError(t, err)
-		require.False(t, reaped)
-	})
-	state, outcome := programState(t, f, young)
-	require.Equal(t, []string{"awaiting_authorization", ""}, []string{state, outcome})
-	state, outcome = programState(t, f, old)
+	state, outcome := programState(t, f, tool.ID)
 	require.Equal(t, []string{"completed", "canceled"}, []string{state, outcome})
-	var code string
-	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT b.structured_data->>'error_code' FROM content_blocks b
- JOIN tool_call_results r ON r.id=b.owner_tool_call_result_id WHERE r.tool_call_id=$1`, old).Scan(&code))
-	require.Equal(t, "expired", code)
+
+	var byKey agentexecution.ProgramTool
+	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
+		var err error
+		byKey, err = h.CreateProgramTool(t.Context(), agentexecution.CreateProgramToolInput{
+			ProcessID: f.process, Key: programKey("cancel-by-key"), Name: "storage_read", Type: "built_in",
+			Input: json.RawMessage(`{"path":"a"}`)})
+		require.NoError(t, err)
+	})
+	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
+		require.NoError(t, h.CancelProgramToolByKey(t.Context(), f.process, programKey("cancel-by-key")))
+	})
+	state, outcome = programState(t, f, byKey.ID)
+	require.Equal(t, []string{"completed", "canceled"}, []string{state, outcome})
 }
+
 
 func TestProgramToolArchiveEndsOpenCalls(t *testing.T) {
 	f := newProgramFixture(t)
-	named := func(key string) agentexecution.ProgramTool {
+	create := func(key string) agentexecution.ProgramTool {
 		t.Helper()
 		var tool agentexecution.ProgramTool
 		f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
 			var err error
 			tool, err = h.CreateProgramTool(t.Context(), agentexecution.CreateProgramToolInput{
-				ProcessID: f.process, Key: programKey(key), Named: true, Name: "storage_read", Type: "mcp",
+				ProcessID: f.process, Key: programKey(key), Name: "storage_read", Type: "mcp",
 				Input: json.RawMessage(`{"path":"a"}`)})
 			require.NoError(t, err)
 		})
 		return tool
 	}
-	running, asking, ready := named("running"), named("asking"), named("ready")
+	running, asking, ready := create("running"), create("asking"), create("ready")
 	pending := f.create(t, "pending")
 	runRef := agentexecution.ProgramToolRef{ID: running.ID, ProcessID: f.process, ClaimID: uuid.New()}
 	_, found := f.claim(t, running.ID, runRef.ClaimID)
@@ -996,7 +861,7 @@ func TestProgramToolRenewRequiresActiveAgent(t *testing.T) {
 	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
 		var err error
 		tool, err = h.CreateProgramTool(t.Context(), agentexecution.CreateProgramToolInput{
-			ProcessID: f.process, Key: programKey("named"), Named: true, Name: "storage_read", Type: "mcp",
+			ProcessID: f.process, Key: programKey("renew-test"), Name: "storage_read", Type: "mcp",
 			Input: json.RawMessage(`{"path":"a"}`)})
 		require.NoError(t, err)
 	})
@@ -1007,29 +872,24 @@ func TestProgramToolRenewRequiresActiveAgent(t *testing.T) {
 		_, err := h.AuthorizeProgramTool(t.Context(), ref, time.Minute)
 		require.NoError(t, err)
 	})
-	_, err := f.pool.Exec(t.Context(), `UPDATE processes SET state='exited',source_ended_at=statement_timestamp(),
- exit_code=0 WHERE id=$1`, f.process)
-	require.NoError(t, err)
-	cell := agentexecution.NewCell(f.pool, nil, nil)
-	require.NoError(t, cell.RenewProgramTool(t.Context(), f.agent, ref, time.Minute),
-		"a named call keeps its claim after its command ends")
-	_, err = f.pool.Exec(t.Context(), `UPDATE agents SET state='archived',archived_at=statement_timestamp()
+	_, err := f.pool.Exec(t.Context(), `UPDATE agents SET state='archived',archived_at=statement_timestamp()
  WHERE id=$1`, f.agent)
 	require.NoError(t, err)
+	cell := agentexecution.NewCell(f.pool, nil, nil)
 	require.ErrorIs(t, cell.RenewProgramTool(t.Context(), f.agent, ref, time.Minute),
 		storeerr.ErrProgramToolCallClaimLost)
 }
 
-func TestProgramToolRunnableListsNamedCallsNoServerHolds(t *testing.T) {
+func TestProgramToolRunnableListsCallsNoServerHolds(t *testing.T) {
 	f := newProgramFixture(t)
 	cell := agentexecution.NewCell(f.pool, nil, nil)
-	create := func(key, toolType string, named bool) uuid.UUID {
+	create := func(key, toolType string) uuid.UUID {
 		t.Helper()
 		var tool agentexecution.ProgramTool
 		f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
 			var err error
 			tool, err = h.CreateProgramTool(t.Context(), agentexecution.CreateProgramToolInput{
-				ProcessID: f.process, Key: programKey(key), Named: named, Name: "storage_read", Type: toolType,
+				ProcessID: f.process, Key: programKey(key), Name: "storage_read", Type: toolType,
 				Input: json.RawMessage(`{"path":"a"}`)})
 			require.NoError(t, err)
 		})
@@ -1056,17 +916,17 @@ func TestProgramToolRunnableListsNamedCallsNoServerHolds(t *testing.T) {
 		return ref
 	}
 
-	pending := create("pending", "built_in", true)
-	create("unnamed", "built_in", false)
-	claimed := create("claimed", "built_in", true)
+	pending := create("pending", "built_in")
+	create("other-pending", "built_in")
+	claimed := create("claimed", "built_in")
 	authorize(claimed)
-	custom := create("custom", "custom", true)
+	custom := create("custom", "custom")
 	customRef := authorize(custom)
 	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
 		_, err := h.AuthorizeProgramTool(t.Context(), customRef, time.Minute)
 		require.NoError(t, err)
 	})
-	approved := create("approved", "built_in", true)
+	approved := create("approved", "built_in")
 	approveRef := authorize(approved)
 	var interaction agentexecution.Interaction
 	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
@@ -1074,24 +934,19 @@ func TestProgramToolRunnableListsNamedCallsNoServerHolds(t *testing.T) {
 		interaction, err = h.OpenProgramPermission(t.Context(), approveRef, programPermission(t), nil)
 		require.NoError(t, err)
 	})
-	require.Equal(t, []uuid.UUID{pending}, runnable())
+	ids := runnable()
+	require.Contains(t, ids, pending, "awaiting_authorization calls with no claim are runnable")
+	require.NotContains(t, ids, approved, "a call awaiting permission is not yet runnable")
+
 	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
 		_, err := h.ResolveInteraction(t.Context(), agentexecution.ResolveInteractionInput{ID: interaction.ID,
 			Resolution: interactionform.Resolution{Answers: []interactionform.Answer{
 				{OptionIndices: []int{toolpermission.AllowOptionIndex}}}}})
 		require.NoError(t, err)
 	})
-	require.Equal(t, []uuid.UUID{pending, approved}, runnable(), "an approved call waits for a server")
+	require.Contains(t, runnable(), approved, "an approved call waits for a server")
 	_, err := f.pool.Exec(t.Context(), `UPDATE tool_calls SET program_claim_expires_at=statement_timestamp()
  WHERE id=$1`, claimed)
 	require.NoError(t, err)
-	require.Equal(t, []uuid.UUID{pending, claimed, approved}, runnable(),
-		"a call whose authorizer stopped can be authorized again")
-
-	_, err = f.pool.Exec(t.Context(), `UPDATE processes SET state='exited',source_ended_at=statement_timestamp(),
- exit_code=0 WHERE id=$1`, f.process)
-	require.NoError(t, err)
-	require.Len(t, runnable(), 3, "named calls outlive their command")
-	defer agentexecution.SetProgramToolNamedLifetime(0)()
-	require.Empty(t, runnable(), "a named call past its lifetime is left for maintenance to end")
+	require.Contains(t, runnable(), claimed, "a call whose authorizer stopped can be authorized again")
 }

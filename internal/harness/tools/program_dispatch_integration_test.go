@@ -481,7 +481,7 @@ func TestProgramMCPToolCallIsNotSentAfterItsAgentIsArchived(t *testing.T) {
 	execution := fixture.Store.Execution()
 	record, err := execution.CreateProgramToolCall(ctx, executionstore.CreateProgramToolCallInput{
 		ProjectID: toolsTestProjectID, AgentID: fixture.Agent.ID, ProcessID: fixture.ProcessID,
-		Key: programKey("archived"), Named: true, Name: name, Type: toolcatalog.ToolTypeMCP,
+		Key: programKey("archived"), Name: name, Type: toolcatalog.ToolTypeMCP,
 		Input: json.RawMessage(`{"name":"Ada"}`)})
 	require.NoError(t, err)
 	claim := fixture.claim(t, ctx, record.ID, executionstore.ProgramToolCallPhaseAuthorize)

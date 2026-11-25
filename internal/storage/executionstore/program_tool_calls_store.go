@@ -73,11 +73,9 @@ type CreateProgramToolCallInput struct {
 	AgentID   uuid.UUID
 	ProcessID uuid.UUID
 	Key       string
-	Named     bool
 	Name      string
 	Type      string
 	Input     json.RawMessage
-	OfferID   string
 }
 
 type CompleteProgramToolCallInput struct {
@@ -148,8 +146,7 @@ func (s *Store) CreateProgramToolCall(
 	return programUnit(ctx, s, "create_program_tool_call", input.ProjectID, input.AgentID,
 		func(unit *agentexecution.Unit, h *agentexecution.Handle) (ProgramToolCallRecord, error) {
 			tool, err := h.CreateProgramTool(ctx, agentexecution.CreateProgramToolInput{ProcessID: input.ProcessID,
-				Key: input.Key, Named: input.Named, Name: input.Name, Type: input.Type, Input: input.Input,
-				OfferID: input.OfferID})
+				Key: input.Key, Name: input.Name, Type: input.Type, Input: input.Input})
 			if err != nil {
 				return ProgramToolCallRecord{}, err
 			}
@@ -170,7 +167,7 @@ func (s *Store) ResumeProgramToolCall(
 	result, err := programUnit(ctx, s, "resume_program_tool_call", input.ProjectID, input.AgentID,
 		func(unit *agentexecution.Unit, h *agentexecution.Handle) (resumed, error) {
 			tool, found, err := h.ResumeProgramTool(ctx, agentexecution.CreateProgramToolInput{
-				ProcessID: input.ProcessID, Key: input.Key, Name: input.Name, Input: input.Input, OfferID: input.OfferID})
+				ProcessID: input.ProcessID, Key: input.Key, Name: input.Name, Input: input.Input})
 			if err != nil || !found {
 				return resumed{}, err
 			}

@@ -31,14 +31,14 @@ func (s *Store) CancelDaemonProgramToolCall(
 }
 
 func (s *Store) CancelDaemonProgramToolCallByKey(
-	ctx context.Context, authority DaemonRuntimeAuthority, processID uuid.UUID, key, offerID string,
+	ctx context.Context, authority DaemonRuntimeAuthority, processID uuid.UUID, key string,
 ) error {
 	if processID == uuid.Nil || key == "" {
 		return errors.New("process and key are required")
 	}
 	_, _, err := daemonProgramUnit(ctx, s, "cancel_daemon_program_tool_call_by_key", authority, processID,
 		func(h *agentexecution.Handle) (struct{}, error) {
-			return struct{}{}, h.CancelProgramToolByKey(ctx, processID, key, offerID)
+			return struct{}{}, h.CancelProgramToolByKey(ctx, processID, key)
 		})
 	if errors.Is(err, storeerr.ErrProcessTerminal) || errors.Is(err, storeerr.ErrNotFound) {
 		return nil

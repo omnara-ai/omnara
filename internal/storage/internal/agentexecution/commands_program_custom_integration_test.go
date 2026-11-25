@@ -40,7 +40,7 @@ func (f programFixture) resumeCustom(t *testing.T, key string) (agentexecution.P
 	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
 		var err error
 		tool, found, err = h.ResumeProgramTool(t.Context(), agentexecution.CreateProgramToolInput{
-			ProcessID: f.process, Key: programKey(key), Named: true, Name: "create_ticket",
+			ProcessID: f.process, Key: programKey(key), Name: "create_ticket",
 			Input: json.RawMessage(customProgramInput)})
 		require.NoError(t, err)
 	})
@@ -109,7 +109,7 @@ func TestProgramCustomToolWaitsForItsResult(t *testing.T) {
 	require.False(t, found, "a server never runs a custom call")
 
 	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
-		require.NoError(t, h.CancelProgramToolByKey(t.Context(), f.process, programKey("ticket"), ""))
+		require.NoError(t, h.CancelProgramToolByKey(t.Context(), f.process, programKey("ticket")))
 		ended, err := h.CancelProgramTool(t.Context(),
 			agentexecution.ProgramToolRef{ID: tool.ID, ProcessID: f.process})
 		require.NoError(t, err)
@@ -119,7 +119,6 @@ func TestProgramCustomToolWaitsForItsResult(t *testing.T) {
 	require.Equal(t, "ready", state, "a command that stops waiting leaves the call pending")
 
 	endProgramProcess(t, f)
-	defer agentexecution.SetProgramToolNamedLifetime(0)()
 	cell := agentexecution.NewCell(f.pool, nil, nil)
 	reapable, err := cell.ListProgramToolReapable(t.Context(), agentexecution.ReapableProgramTool{}, 10)
 	require.NoError(t, err)
@@ -182,7 +181,7 @@ func TestProgramCustomToolResultChecksTheCall(t *testing.T) {
 		})
 	}
 	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
-		require.NoError(t, h.CancelProgramToolByKey(t.Context(), f.process, programKey("unauthorized"), ""))
+		require.NoError(t, h.CancelProgramToolByKey(t.Context(), f.process, programKey("unauthorized")))
 	})
 	state, outcome := programState(t, f, pending.ID)
 	require.Equal(t, []string{"completed", "canceled"}, []string{state, outcome})

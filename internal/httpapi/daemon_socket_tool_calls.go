@@ -260,8 +260,7 @@ func (s *daemonSocket) cancelStoredToolCall(ctx context.Context, cancel daemonpr
 		return
 	}
 	for {
-		err := server.store.Execution().CancelDaemonProgramToolCallByKey(ctx, s.authority(), processID, cancel.Key,
-			cancel.OfferID)
+		err := server.store.Execution().CancelDaemonProgramToolCallByKey(ctx, s.authority(), processID, cancel.Key)
 		if err == nil {
 			s.reportToolCallCanceled(ctx, cancel)
 			return
@@ -631,7 +630,7 @@ func (s *Server) offerProgramToolCall(
 	}
 	create := executionstore.CreateProgramToolCallInput{
 		ProjectID: program.ProjectID, AgentID: program.AgentID, ProcessID: program.ProcessID,
-		Key: key, Named: offer.KeepOnDisconnect, Name: offer.Name, Input: offer.Input, OfferID: offer.OfferID,
+		Key: key, Name: offer.Name, Input: offer.Input,
 	}
 	existing, resumed, err := s.store.Execution().ResumeProgramToolCall(ctx, create)
 	if err != nil {
