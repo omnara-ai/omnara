@@ -61,7 +61,13 @@ func (e Executor) dispatchMCPTool(
 		return toolResultContent{}, err
 	}
 	if err := mcpConnectionServes(conn, server); err != nil {
-		return toolResultContent{}, err
+		if !turn.programCall() {
+			return toolResultContent{}, err
+		}
+		conn, err = e.reconcileMCPConnection(ctx, turn, serverKey, server)
+		if err != nil {
+			return toolResultContent{}, err
+		}
 	}
 	manager := mcp.Manager{
 		Execution:            e.Store.Execution(),
@@ -137,6 +143,60 @@ func mcpConnectionServes(conn executionstore.MCPConnectionRecord, server agentco
 		return fmt.Errorf("mcp server \"%s\" is not ready for the agent's current configuration", server.ServerKey)
 	}
 	return nil
+}
+
+// reconcileMCPConnection reconciles MCP connection state for a program tool
+// call when the existing connection no longer matches the agent's current
+// config. This lets code-mode calls pick up MCP settings changes without
+// waiting for the next model worker turn.
+func (e Executor) reconcileMCPConnection(
+	ctx context.Context,
+	turn Turn,
+	serverKey string,
+	server agentconfig.RuntimeMCPServer,
+) (executionstore.MCPConnectionRecord, error) {
+	contract, err := e.runtimeContractForTurn(ctx, turn)
+	if err != nil {
+		return executionstore.MCPConnectionRecord{}, err
+	}
+	connections, err := e.Store.Execution().ReconcileAgentMCPConnections(
+		ctx, turn.ProjectID, turn.AgentID, contract.MCPServers)
+	if err != nil {
+		return executionstore.MCPConnectionRecord{}, err
+	}
+	var conn executionstore.MCPConnectionRecord
+	for _, c := range connections {
+		if c.ServerKey == serverKey {
+			conn = c
+			break
+		}
+	}
+	if conn.ServerKey == "" {
+		return executionstore.MCPConnectionRecord{}, fmt.Errorf(
+			"mcp server %q connection not available after reconciliation", serverKey)
+	}
+	if conn.State == executionstore.MCPConnectionStateReady {
+		return conn, mcpConnectionServes(conn, server)
+	}
+	manager := mcp.Manager{
+		Execution:            e.Store.Execution(),
+		Secrets:              e.Store.Secrets(),
+		Client:               e.MCP,
+		Backoff:              e.MCPInitializationBackoff,
+		SigV4CredentialCache: e.SigV4CredentialCache,
+		OAuthHTTPClient:      e.MCPAuthHTTPClient,
+	}
+	result, err := manager.EnsureConnection(
+		ctx, turn.OrgID, turn.ProjectID, turn.AgentID, conn, server, mcp.TriggerTurnStart)
+	if err != nil {
+		return executionstore.MCPConnectionRecord{}, fmt.Errorf(
+			"reconcile mcp connection %q: %w", serverKey, err)
+	}
+	if !result.Ready {
+		return executionstore.MCPConnectionRecord{}, fmt.Errorf(
+			"mcp server %q is not ready after reconciliation", serverKey)
+	}
+	return result.Conn, nil
 }
 
 func mcpResponseLostToolResult(
