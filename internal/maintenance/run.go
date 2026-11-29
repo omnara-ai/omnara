@@ -20,6 +20,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/machinepool"
 	"github.com/omnara-ai/omnara/internal/modelprice"
 	"github.com/omnara-ai/omnara/internal/storage"
+	"github.com/omnara-ai/omnara/internal/storage/orglifecycle"
 	"github.com/omnara-ai/omnara/observability/metrics"
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
 )
@@ -64,8 +65,10 @@ func Run(ctx context.Context, options Options) {
 		{"expire_process_tools", interval, interval, expireProcessTools(log, execution.ExpireProcessToolCallsForAllProjects)},
 		{"expire_custom_tools", interval, interval, expireCustomTools(log, execution.ExpireCustomToolCalls)},
 		{"update_assistants", assistantUpdateInterval, interval,
-			updateAssistants(log, func(ctx context.Context, limit int32) (int64, bool, error) {
-				return options.Store.Organizations().UpdateAssistants(ctx, options.AgentConfigOptions, limit)
+			updateAssistants(log, func(
+				ctx context.Context, limit int32, after orglifecycle.AssistantUpdateCursor,
+			) (orglifecycle.AssistantUpdateResult, error) {
+				return options.Store.Organizations().UpdateAssistants(ctx, options.AgentConfigOptions, limit, after)
 			})},
 		{"delete_expired_webhook_deliveries", deliveryCleanupInterval, interval,
 			deleteExpiredWebhookDeliveries(log, execution.DeleteExpiredEventWebhookDeliveries, webhookRecorder)},

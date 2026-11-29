@@ -198,14 +198,6 @@ func deleteProjectOwnedContentTx(
 	if referenced {
 		return nil, fmt.Errorf("a project-owned secret is still referenced outside the project: %w", storeerr.ErrConflict)
 	}
-	// An assistant's key is the organization's, so it would outlive the only project it can reach.
-	assistants := dbsqlc.RemoveAssistantKeyMembershipsForProjectParams{OrgID: orgID, ProjectID: projectID}
-	if err := q.RemoveAssistantKeyMembershipsForProject(ctx, assistants); err != nil {
-		return nil, fmt.Errorf("remove project assistant key roles: %w", err)
-	}
-	if err := q.RevokeAssistantKeysForProject(ctx, dbsqlc.RevokeAssistantKeysForProjectParams(assistants)); err != nil {
-		return nil, fmt.Errorf("revoke project assistant keys: %w", err)
-	}
 	if err := q.DeleteProjectSecrets(ctx, dbsqlc.DeleteProjectSecretsParams{OrgID: orgID, ProjectID: &projectID}); err != nil {
 		return nil, fmt.Errorf("delete project secrets: %w", err)
 	}
@@ -480,6 +472,37 @@ func (s *Service) DeleteProject(
 	})
 }
 
+// revokeProjectAssistantKeysTx revokes the keys of the assistants that live in the project.
+// A key is the organization's, so it would otherwise outlive the only project it can reach.
+//
+// It runs before the teardown locks anything a key's roles hang from. A key is always
+// locked before its memberships, here as in every other change to a key, so a role update
+// or revocation running at the same time waits for this one or is waited for, never both.
+func revokeProjectAssistantKeysTx(
+	ctx context.Context,
+	q *dbsqlc.Queries,
+	orgID, projectID uuid.UUID,
+) error {
+	keys, err := q.LockAssistantKeysForProject(ctx, dbsqlc.LockAssistantKeysForProjectParams{
+		OrgID: orgID, ProjectID: projectID,
+	})
+	if err != nil {
+		return fmt.Errorf("lock project assistant keys: %w", err)
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	if err := q.RevokeAssistantKeys(ctx, dbsqlc.RevokeAssistantKeysParams{OrgID: orgID, Ids: keys}); err != nil {
+		return fmt.Errorf("revoke project assistant keys: %w", err)
+	}
+	if err := q.RemoveAssistantKeyMemberships(ctx, dbsqlc.RemoveAssistantKeyMembershipsParams{
+		OrgID: orgID, Ids: keys,
+	}); err != nil {
+		return fmt.Errorf("remove project assistant key roles: %w", err)
+	}
+	return nil
+}
+
 func (s *Service) deleteProjectOnce(
 	ctx context.Context,
 	orgID, projectID uuid.UUID,
@@ -501,6 +524,9 @@ func (s *Service) deleteProjectOnce(
 			return nil, storeerr.ErrNotFound
 		}
 		return nil, fmt.Errorf("load project for deletion: %w", err)
+	}
+	if err := revokeProjectAssistantKeysTx(ctx, q, orgID, projectID); err != nil {
+		return nil, err
 	}
 	agentIDs, err := prelockProjectMachineLifecycleTx(ctx, unit, q, orgID, projectID)
 	if err != nil {

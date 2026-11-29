@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
+	"github.com/omnara-ai/omnara/internal/storage/orglifecycle"
 	"github.com/omnara-ai/omnara/observability/metrics"
 	"github.com/stretchr/testify/require"
 	"net/http"
@@ -44,7 +45,11 @@ func TestCoreMaintenanceJobsReportOutcomes(t *testing.T) {
 			}},
 		{"update assistants", "updated assistants", "update assistants",
 			func(log *slog.Logger, err error) func(context.Context) maintenanceResult {
-				return updateAssistants(log, func(context.Context, int32) (int64, bool, error) { return 1, false, err })
+				return updateAssistants(log, func(
+					context.Context, int32, orglifecycle.AssistantUpdateCursor,
+				) (orglifecycle.AssistantUpdateResult, error) {
+					return orglifecycle.AssistantUpdateResult{Updated: 1}, err
+				})
 			}},
 		{"delete expired webhook deliveries",
 			"cleaned expired event webhook deliveries", "cleanup expired event webhook deliveries",

@@ -34,13 +34,16 @@ func (s *Service) DeleteOrganizationOnceForIntegration(
 		})
 }
 
-// UpdateAssistantsToForIntegration runs the assistant update as a later release would: with
+// UpdateAssistantsToForIntegration runs the assistant update as another release would: with
 // a definition numbered version whose instructions are instruction.
 func (s *Service) UpdateAssistantsToForIntegration(
 	ctx context.Context,
 	options agentconfig.CompileOptions,
 	version int32,
 	instruction string,
-) (int64, bool, error) {
-	return s.updateAssistants(ctx, assistantDefinition{version: version, instruction: instruction}, options, 100)
+	limit int32,
+	after AssistantUpdateCursor,
+) (AssistantUpdateResult, error) {
+	return s.updateAssistants(
+		ctx, assistantDefinition{version: version, instruction: instruction}, options, limit, after)
 }

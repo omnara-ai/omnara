@@ -9,6 +9,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/omnara-ai/omnara/internal/storage/memorystore"
+	"github.com/omnara-ai/omnara/internal/storage/orglifecycle"
 	"github.com/omnara-ai/omnara/observability/metrics"
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
 )
@@ -66,14 +67,23 @@ func expireCustomTools(
 	}
 }
 
+// A pass works through the assistants that are behind, a batch a run. One that cannot be
+// moved yet is passed over and met again by the next pass, so it never holds up those after it.
 func updateAssistants(
 	log *slog.Logger,
-	update func(context.Context, int32) (int64, bool, error),
+	update func(
+		context.Context, int32, orglifecycle.AssistantUpdateCursor,
+	) (orglifecycle.AssistantUpdateResult, error),
 ) func(context.Context) maintenanceResult {
+	var after orglifecycle.AssistantUpdateCursor
 	return func(ctx context.Context) maintenanceResult {
-		count, more, err := update(ctx, assistantUpdateBatchSize)
-		result := reportMaintenanceCount(ctx, log, "update assistants", "updated assistants", count, err)
-		result.more = more
+		pass, err := update(ctx, assistantUpdateBatchSize, after)
+		after = orglifecycle.AssistantUpdateCursor{}
+		if pass.More {
+			after = pass.Next
+		}
+		result := reportMaintenanceCount(ctx, log, "update assistants", "updated assistants", pass.Updated, err)
+		result.more = pass.More
 		return result
 	}
 }
