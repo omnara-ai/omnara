@@ -117,15 +117,17 @@ func TestCoreMaintenanceJobsReportOutcomes(t *testing.T) {
 	}
 }
 
-func TestAssistantUpdateStartsWithEveryAssistantAndGoesOnWhereTold(t *testing.T) {
+func TestAssistantUpdateGoesOnFromWhereTheLastRunStopped(t *testing.T) {
 	t.Parallel()
+	first := orglifecycle.AssistantUpdateCursor{BehindVersion: 1, BehindAgentID: uuid.New()}
+	second := orglifecycle.AssistantUpdateCursor{CurrentAgentID: uuid.New()}
 	// Each run says where the next one starts, whether or not it failed.
 	passes := []struct {
 		result orglifecycle.AssistantUpdateResult
 		err    error
 	}{
-		{orglifecycle.AssistantUpdateResult{Next: orglifecycle.EveryAssistant(), More: true}, errors.New("unavailable")},
-		{orglifecycle.AssistantUpdateResult{}, nil},
+		{orglifecycle.AssistantUpdateResult{Next: first, More: true}, nil},
+		{orglifecycle.AssistantUpdateResult{Next: second}, errors.New("one assistant could not be updated")},
 		{orglifecycle.AssistantUpdateResult{}, nil},
 	}
 	var asked []orglifecycle.AssistantUpdateCursor
@@ -139,9 +141,7 @@ func TestAssistantUpdateStartsWithEveryAssistantAndGoesOnWhereTold(t *testing.T)
 	for range passes {
 		job(t.Context())
 	}
-	require.Equal(t, []orglifecycle.AssistantUpdateCursor{
-		orglifecycle.EveryAssistant(), orglifecycle.EveryAssistant(), {},
-	}, asked)
+	require.Equal(t, []orglifecycle.AssistantUpdateCursor{{}, first, second}, asked)
 }
 
 func TestCleanupJobsRerunOnlyWhileBehind(t *testing.T) {

@@ -597,7 +597,7 @@ func TestAssistantKeyReachAndManagedConfiguration(t *testing.T) {
 
 	// A process from the earlier release, still running, cannot move it back.
 	pass, err = organizations.UpdateAssistants(
-		ctx, "", agentconfig.CompileOptions{}, 100, orglifecycle.EveryAssistant())
+		ctx, "", agentconfig.CompileOptions{}, 100, orglifecycle.AssistantUpdateCursor{})
 	require.NoError(t, err)
 	require.Zero(t, pass.Updated)
 	// Nor can anything else: storage refuses to put an assistant on an earlier definition.
@@ -672,39 +672,41 @@ func TestAssistantUpdatesFromTwoReleasesAtOnce(t *testing.T) {
 }
 
 // The address an assistant reaches Omnara at is the installation's. One already built with it
-// is left alone, and when the installation's address changes the assistant follows.
+// is left alone. One that is not is moved to it by an ordinary run of the update, whether
+// the installation's address changed, the assistant could not be moved when it did, or the
+// assistant was created afterwards by a process that still had the old address.
 func TestAssistantFollowsTheInstallationsAddress(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	pool, handler, project := assistantFixture(t)
-	created := requestJSONWithHeaders(t, handler, "POST", "/api/v1/orgs/"+project.OrgID+"/assistant-agents",
-		assistantBody(t, project, uuid.New(), 0, false), "", 200, project.adminBrowserAuthHeaders())
-	agentUUID := mustPublicHTTPID(t, publicid.KindAgent, testutil.RequireType[string](t, created["agent_id"]))
-	reaches := func() (address string, configID uuid.UUID) {
+	other := otherProjectWithModel(t, handler, project)
+	agentUUID := createAssistantIn(t, handler, project, project.ProjectID, 0)
+	reaches := func(agentID uuid.UUID) (address string, configID uuid.UUID) {
 		require.NoError(t, pool.QueryRow(ctx, `SELECT definition.compiled_definition #>> '{mcp,omnara,url}', config.id
             FROM agents agent
             JOIN agent_configs config ON config.id = agent.current_config_id
             JOIN agent_config_definitions definition ON definition.id = config.definition_id
-            WHERE agent.id = $1`, agentUUID).Scan(&address, &configID))
+            WHERE agent.id = $1`, agentID).Scan(&address, &configID))
 		return address, configID
 	}
-	built, builtConfig := reaches()
+	built, builtConfig := reaches(agentUUID)
 	require.Equal(t, "https://api.example.com"+apimcp.Path, built)
 
-	organizations := project.Store.Organizations()
-	update := func(mcpURL string, after orglifecycle.AssistantUpdateCursor) orglifecycle.AssistantUpdateResult {
-		pass, err := organizations.UpdateAssistants(ctx, mcpURL, agentconfig.CompileOptions{}, 100, after)
+	var next orglifecycle.AssistantUpdateCursor
+	window := int32(100)
+	update := func(mcpURL string) int64 {
+		pass, err := project.Store.Organizations().UpdateAssistants(
+			ctx, mcpURL, agentconfig.CompileOptions{}, window, next)
 		require.NoError(t, err)
-		return pass
+		next = pass.Next
+		return pass.Updated
 	}
-	pass := update(built, orglifecycle.EveryAssistant())
-	require.Zero(t, pass.Updated)
-	require.Equal(t, orglifecycle.AssistantUpdateCursor{}, pass.Next)
-	_, unchanged := reaches()
+	require.Zero(t, update(built))
+	_, unchanged := reaches(agentUUID)
 	require.Equal(t, builtConfig, unchanged)
 
 	// The installation moves while the assistant's model is not available to its project, so
-	// the assistant cannot be rebuilt yet. Later passes keep looking at it.
+	// the assistant cannot be rebuilt yet. A later run moves it.
 	const moved = "https://omnara.example.net/mcp"
 	setTools := func(supported bool) {
 		_, err := pool.Exec(ctx, `UPDATE project_model_grants SET supports_tools = $2 WHERE project_id = $1`,
@@ -712,17 +714,31 @@ func TestAssistantFollowsTheInstallationsAddress(t *testing.T) {
 		require.NoError(t, err)
 	}
 	setTools(false)
-	pass = update(moved, orglifecycle.EveryAssistant())
-	require.Zero(t, pass.Updated)
-	require.Equal(t, orglifecycle.EveryAssistant(), pass.Next)
+	require.Zero(t, update(moved))
 	setTools(true)
-	pass = update(moved, pass.Next)
-	require.EqualValues(t, 1, pass.Updated)
-	require.Equal(t, orglifecycle.AssistantUpdateCursor{}, pass.Next)
-	address, _ := reaches()
+	require.EqualValues(t, 1, update(moved))
+	address, _ := reaches(agentUUID)
 	require.Equal(t, moved, address)
 	_, version := assistantRuns(t, pool, agentUUID)
 	require.Equal(t, orglifecycle.AssistantDefinitionVersion, version)
+	require.Zero(t, update(moved))
+
+	// An API process that still has the old address creates an assistant after all that.
+	late := createAssistantIn(t, handler, project, other, 1)
+	address, _ = reaches(late)
+	require.Equal(t, built, address)
+	require.EqualValues(t, 1, update(moved))
+	address, _ = reaches(late)
+	require.Equal(t, moved, address)
+
+	// With more assistants than a run looks at, each run goes on from where the last stopped.
+	const again = "https://omnara.example.org/mcp"
+	window = 1
+	require.EqualValues(t, 2, update(again)+update(again))
+	for _, agentID := range []uuid.UUID{agentUUID, late} {
+		address, _ = reaches(agentID)
+		require.Equal(t, again, address)
+	}
 }
 
 // An assistant that cannot be moved does not hold up the ones after it: the pass goes on
@@ -870,6 +886,16 @@ func assistantRuns(t *testing.T, pool *pgxpool.Pool, agentID uuid.UUID) (instruc
 // model, and an assistant in each. It returns the second project's ID.
 func twoAssistantProjects(t *testing.T, handler http.Handler, project publicHTTPProject) string {
 	t.Helper()
+	other := otherProjectWithModel(t, handler, project)
+	createAssistantIn(t, handler, project, project.ProjectID, 0)
+	createAssistantIn(t, handler, project, other, 1)
+	return other
+}
+
+// otherProjectWithModel gives the fixture's organization a second project granted the same
+// model as the first, and returns its ID.
+func otherProjectWithModel(t *testing.T, handler http.Handler, project publicHTTPProject) string {
+	t.Helper()
 	headers := project.adminBrowserAuthHeaders()
 	orgPath := "/api/v1/orgs/" + project.OrgID
 	grants := requestJSONWithHeaders(t, handler, "GET", project.ProjectPath+"/model-grants", "", "", 200, headers)
@@ -881,12 +907,19 @@ func twoAssistantProjects(t *testing.T, handler http.Handler, project publicHTTP
 		`{"configured_model_id":"`+modelID+`","context_window_tokens":64000,"max_output_tokens":4096,`+
 			`"default_max_output_tokens":2048,"supports_tools":true,"supports_reasoning":false,`+
 			`"input_modalities":["text"],"output_modalities":["text"]}`, "", 201, headers)
-	requestJSONWithHeaders(t, handler, "POST", orgPath+"/assistant-agents",
-		assistantBody(t, project, uuid.New(), 0, false), "", 200, headers)
-	requestJSONWithHeaders(t, handler, "POST", orgPath+"/assistant-agents", fmt.Sprintf(
-		`{"project_id":%q,"request_id":%q,"expected_revision":1,"automatic":false}`, otherID, uuid.New()),
-		"", 200, headers)
 	return otherID
+}
+
+// createAssistantIn creates an assistant for the fixture's admin in one of the organization's
+// projects, at the panel revision the admin is on, and returns its agent.
+func createAssistantIn(
+	t *testing.T, handler http.Handler, project publicHTTPProject, projectID string, revision int,
+) uuid.UUID {
+	t.Helper()
+	created := requestJSONWithHeaders(t, handler, "POST", "/api/v1/orgs/"+project.OrgID+"/assistant-agents",
+		fmt.Sprintf(`{"project_id":%q,"request_id":%q,"expected_revision":%d,"automatic":false}`,
+			projectID, uuid.New(), revision), "", 200, project.adminBrowserAuthHeaders())
+	return mustPublicHTTPID(t, publicid.KindAgent, testutil.RequireType[string](t, created["agent_id"]))
 }
 
 // A second person in the assistant fixture's project, signed in to the dashboard as a viewer.
