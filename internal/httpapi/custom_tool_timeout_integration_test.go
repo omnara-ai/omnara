@@ -16,6 +16,39 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// The answer to a submitted result describes the call as a read of it does, timeout included.
+func TestCustomToolResultReportsItsTimeout(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := openIntegrationDB(t, ctx)
+	store := storage.NewStore(
+		pool,
+		storage.WithSecretKeyWrapper(integrationKeyWrapper()),
+		storage.WithBlobStore(integrationblob.MustOpen(t, ctx)),
+	)
+	handler := newIntegrationHTTPHandler(mustNewServer(t, store).Handler(), pool, store)
+	project := bootstrapPublicHTTPProject(t, handler, "custom-timeout-answered")
+	launch := createHTTPRuntimeAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID,
+		project.AdminUserUUID, "custom-timeout")
+	toolCall, runtime := recordHTTPToolCallForAgent(
+		t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID, launch.Agent,
+		"lookup_customer", toolcatalog.ToolTypeCustom, json.RawMessage(`{"email":"ada@example.com"}`), new(45),
+	)
+	_, err := store.Execution().MarkToolCallReady(ctx, executionstore.MarkToolCallReadyInput{
+		ProjectID: project.ProjectUUID, AgentID: launch.Agent.ID, ID: toolCall.ID, RuntimeLockID: runtime.ID,
+	})
+	require.NoError(t, err)
+	path := project.ProjectPath + "/agents/" + testPublicID(t, publicid.KindAgent, launch.Agent.ID) +
+		"/tool-calls/" + testPublicID(t, publicid.KindToolCall, toolCall.ID)
+	answered := requestJSONWithHeaders(t, handler, http.MethodPost, path+"/result",
+		`{"outcome":"succeeded","content_blocks":[{"type":"text","text":"Found."}]}`, "", http.StatusCreated,
+		authHeaders(project.AdminToken))
+	call := testutil.RequireType[map[string]any](t, answered["tool_call"])
+	require.Equal(t, "completed", call["state"])
+	require.EqualValues(t, 45, call["timeout_seconds"])
+	require.NotContains(t, call, "expires_in_ms")
+}
+
 // A result that arrives after the deadline is refused whether or not the expiry job has
 // reached the call yet, and the call keeps its timeout result either way.
 func TestCustomToolResultAfterTimeout(t *testing.T) {

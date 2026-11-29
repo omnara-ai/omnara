@@ -185,6 +185,8 @@ type ToolCallRecord struct {
 	Outcome       ToolResultOutcome `json:"outcome,omitempty"`
 	RuntimeLockID uuid.UUID         `json:"-"`
 	CompletedAt   *time.Time        `json:"completed_at,omitempty"`
+	// How long a custom call waits for its result once ready; nil when it waits indefinitely.
+	TimeoutSeconds *int32 `json:"-"`
 
 	ToolCallResultID        uuid.UUID       `json:"tool_call_result_id,omitempty"`
 	ToolResultEventID       uuid.UUID       `json:"tool_result_event_id,omitempty"`
@@ -197,7 +199,7 @@ func (r ToolCallRecord) Summary() ToolCallSummary {
 	return ToolCallSummary{
 		ID: r.ID, AgentID: r.AgentID, TurnID: r.TurnID, ProviderCallID: r.ProviderCallID,
 		Name: r.Name, Input: r.Input, Type: toolcatalog.Type(r.Type), State: r.State, Outcome: r.Outcome,
-		CreatedAt: r.CreatedAt, CompletedAt: r.CompletedAt,
+		CreatedAt: r.CreatedAt, CompletedAt: r.CompletedAt, TimeoutSeconds: r.TimeoutSeconds,
 	}
 }
 
