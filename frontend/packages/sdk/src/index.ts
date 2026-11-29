@@ -8,7 +8,7 @@ export {
 } from './agent-event-stream'
 export type { AuthStrategy } from './auth'
 export { bearerToken } from './auth'
-export { cliLoginTokenHost, cliLoginTokenName, isCliLoginToken } from './cli-login-token'
+export { cliLoginTokenName } from './cli-login-token'
 export type {
   OmnaraClient,
   OmnaraClientConfig,

@@ -74,17 +74,12 @@ export function useDeleteOrganization() {
   })
 }
 
-/** Polls while any recent agent is active, or while the caller's interval asks to. */
-export function useOrgOverview(
-  orgID: string,
-  options?: { refetchInterval?: (data: OrgOverviewResponse | undefined) => number | false },
-) {
+export function useOrgOverview(orgID: string) {
   const client = useOmnaraClient()
   return useQuery({
     ...getOrgOverviewOptions({ path: { orgID }, client }),
     refetchInterval: activeAgentsRefetchInterval(
       (data: OrgOverviewResponse | undefined) => data?.recent_agents ?? [],
-      options?.refetchInterval,
     ),
   })
 }

@@ -11,8 +11,8 @@ describe('inputCommands', () => {
       agentId: 'agt_example',
     })
 
-    expect(commands.sdk.copy).toContain("baseUrl: 'https://api.example.com/v1'")
-    expect(commands.curl.copy).toContain(
+    expect(commands.sdk.code).toContain("baseUrl: 'https://api.example.com/v1'")
+    expect(commands.curl.code).toContain(
       'curl "https://api.example.com/v1/orgs/org_example/projects/proj_example/agents/agt_example/inputs"',
     )
   })

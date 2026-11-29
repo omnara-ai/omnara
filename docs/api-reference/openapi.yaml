@@ -910,8 +910,9 @@ paths:
       tags: [Agents]
       summary: Create and connect an Omnara assistant
       description: >-
-        Browser-session-only, organization-owner-only operation. Atomically creates an idle ordinary
-        agent, its configuration, a personal access token and encrypted project secret. Requires a
+        Browser-session-only, organization-owner-only operation. Atomically creates an idle agent
+        whose configuration Omnara manages, an organization API key with the member role and admin
+        on the agent's project, and an encrypted project secret holding that key. Requires a
         tool-capable project model grant. Replaying a request never changes the user's later selection.
       security:
         - browserSessionCookie: []

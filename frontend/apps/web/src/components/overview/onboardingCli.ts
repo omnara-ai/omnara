@@ -48,8 +48,8 @@ await sdk.createAgentInput({
     "content_blocks": [{ "type": "text", "text": "${message}" }]
   }'`
   return {
-    cli: { copy: cli, segments: [{ text: cli }], language: 'shell' },
-    sdk: { copy: sdk, segments: [{ text: sdk }], language: 'typescript' },
-    curl: { copy: curl, segments: [{ text: curl }], language: 'shell' },
+    cli: { code: cli, language: 'shell' },
+    sdk: { code: sdk, language: 'typescript' },
+    curl: { code: curl, language: 'shell' },
   }
 }

@@ -145,7 +145,6 @@ type IsAssistantAgentParams struct {
 	AgentID   uuid.UUID
 }
 
-// Whether the agent is a built-in assistant, whose configuration only Omnara changes.
 func (q *Queries) IsAssistantAgent(ctx context.Context, arg IsAssistantAgentParams) (bool, error) {
 	row := q.db.QueryRow(ctx, isAssistantAgent, arg.ProjectID, arg.AgentID)
 	var column_1 bool
@@ -175,7 +174,6 @@ func (q *Queries) IsOwnAssistantAgent(ctx context.Context, arg IsOwnAssistantAge
 const listAssistantsForUpdate = `-- name: ListAssistantsForUpdate :many
 SELECT agent.assistant_definition_version::integer AS definition_version, agent.id AS agent_id,
     agent.org_id, agent.project_id, agent.current_config_id, definition.configured_model_id,
-    definition.effective_definition_hash,
     coalesce(definition.compiled_definition #>> '{mcp,omnara,url}', '')::text AS mcp_url,
     coalesce(definition.compiled_definition #>> '{mcp,omnara,auth,secret_id}', '')::text AS secret_id
 FROM agents agent
@@ -199,21 +197,16 @@ type ListAssistantsForUpdateParams struct {
 }
 
 type ListAssistantsForUpdateRow struct {
-	DefinitionVersion       int32
-	AgentID                 uuid.UUID
-	OrgID                   uuid.UUID
-	ProjectID               uuid.UUID
-	CurrentConfigID         uuid.UUID
-	ConfiguredModelID       uuid.UUID
-	EffectiveDefinitionHash string
-	McpUrl                  string
-	SecretID                string
+	DefinitionVersion int32
+	AgentID           uuid.UUID
+	OrgID             uuid.UUID
+	ProjectID         uuid.UUID
+	CurrentConfigID   uuid.UUID
+	ConfiguredModelID uuid.UUID
+	McpUrl            string
+	SecretID          string
 }
 
-// A window of the assistants still able to run that are on the definition named or an older
-// one, in a fixed order and after the one a pass last looked at. Each comes with the
-// configuration it runs now and what in it is the assistant's own: its model and the secret
-// that holds its key. The address is the one it was last built with.
 func (q *Queries) ListAssistantsForUpdate(ctx context.Context, arg ListAssistantsForUpdateParams) ([]ListAssistantsForUpdateRow, error) {
 	rows, err := q.db.Query(ctx, listAssistantsForUpdate,
 		arg.ThroughDefinitionVersion,
@@ -235,7 +228,6 @@ func (q *Queries) ListAssistantsForUpdate(ctx context.Context, arg ListAssistant
 			&i.ProjectID,
 			&i.CurrentConfigID,
 			&i.ConfiguredModelID,
-			&i.EffectiveDefinitionHash,
 			&i.McpUrl,
 			&i.SecretID,
 		); err != nil {

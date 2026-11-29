@@ -35,7 +35,6 @@ SELECT EXISTS (
 )::boolean;
 
 -- name: IsAssistantAgent :one
--- Whether the agent is a built-in assistant, whose configuration only Omnara changes.
 SELECT EXISTS (
     SELECT 1 FROM agents
     WHERE project_id = sqlc.arg(project_id) AND id = sqlc.arg(agent_id)
@@ -51,13 +50,8 @@ INSERT INTO assistant_agent_creations(
 );
 
 -- name: ListAssistantsForUpdate :many
--- A window of the assistants still able to run that are on the definition named or an older
--- one, in a fixed order and after the one a pass last looked at. Each comes with the
--- configuration it runs now and what in it is the assistant's own: its model and the secret
--- that holds its key. The address is the one it was last built with.
 SELECT agent.assistant_definition_version::integer AS definition_version, agent.id AS agent_id,
     agent.org_id, agent.project_id, agent.current_config_id, definition.configured_model_id,
-    definition.effective_definition_hash,
     coalesce(definition.compiled_definition #>> '{mcp,omnara,url}', '')::text AS mcp_url,
     coalesce(definition.compiled_definition #>> '{mcp,omnara,auth,secret_id}', '')::text AS secret_id
 FROM agents agent
