@@ -20,7 +20,6 @@ export function UsageStats({
 }: {
   stats: UsageStat[]
   plain?: boolean
-  /** Keeps two figures per row at every width, for a narrow column. */
   narrow?: boolean
 }) {
   return (

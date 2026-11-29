@@ -97,8 +97,6 @@ FROM agent_events e WHERE i.agent_id=sqlc.arg(agent_id) AND i.id=sqlc.arg(id) AN
  AND e.agent_id=i.agent_id AND e.id=sqlc.arg(event_id) AND e.agent_input_id=i.id;
 
 -- name: ActivateExecutionConfig :execrows
--- A built-in assistant's configuration and the number of the definition it was built from
--- change in this one statement. The number never goes down, and only an assistant has one.
 UPDATE agents a SET current_config_id=c.id,updated_at=statement_timestamp(),
  assistant_definition_version=coalesce(sqlc.narg(assistant_definition_version)::integer,a.assistant_definition_version)
 FROM agent_configs c WHERE a.id=sqlc.arg(agent_id) AND a.project_id=sqlc.arg(project_id)

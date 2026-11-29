@@ -14,7 +14,6 @@ export function OverviewUsage({
 }: {
   orgId: string
   showReport: boolean
-  /** A short chart with two figures per row, for the narrow column. */
   compact?: boolean
 }) {
   return (

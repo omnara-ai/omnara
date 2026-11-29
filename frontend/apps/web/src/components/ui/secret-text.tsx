@@ -2,7 +2,6 @@ import type { ComponentProps } from 'react'
 
 import { cn } from '@/lib/utils'
 
-/** A credential shown as text. Its mark keeps it out of what the assistant reads from the page. */
 export function SecretText({ className, ...props }: ComponentProps<'pre'>) {
   return (
     <pre

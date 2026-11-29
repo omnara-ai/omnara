@@ -67,8 +67,6 @@ func expireCustomTools(
 	}
 }
 
-// Each run works through a window of assistants and says where the next one starts, so one
-// that cannot be moved yet never holds up those after it.
 func updateAssistants(
 	log *slog.Logger,
 	update func(

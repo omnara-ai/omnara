@@ -54,7 +54,6 @@ export function UsageTimeseriesPanel({
   summary?: (timeseries: UsageTimeseries) => ReactNode
   /** Measure and breakdown toggles; without them the chart shows tokens by model. */
   showControls?: boolean
-  /** A shorter chart, for a narrow column. */
   compact?: boolean
   /** Controls the measure and breakdown from outside, so they outlive this panel. */
   selection?: UsageChartSelection

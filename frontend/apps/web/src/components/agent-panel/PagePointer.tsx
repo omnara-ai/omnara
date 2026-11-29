@@ -7,7 +7,6 @@ const pad = 6
 const lifetimeMs = 30_000
 const fadeMs = 200
 
-/** Marks the element the assistant is pointing at, with its note, until the user moves on. It fades in and out in place. */
 export function PagePointer({
   pointer,
   onDismiss,
@@ -19,16 +18,11 @@ export function PagePointer({
   return createPortal(<Mark pointer={pointer} onDismiss={onDismiss} />, document.body)
 }
 
-/**
- * Keeps the mark on the element: fades it in where the element is, follows the element as the
- * page moves, and fades it out when the user moves on. Returns how to stop.
- */
 function showMark(node: HTMLElement, element: Element, dismiss: () => void): () => void {
   const rect = element.getBoundingClientRect()
   if (rect.top < 0 || rect.bottom > window.innerHeight) {
     element.scrollIntoView({ block: 'center', behavior: 'smooth' })
   }
-  // A mark that was showing something else takes its new place unseen, then fades in.
   node.style.transitionDuration = '0ms'
   node.dataset.state = 'hidden'
   let next = 0

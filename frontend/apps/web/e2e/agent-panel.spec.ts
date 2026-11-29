@@ -18,7 +18,6 @@ async function box(locator: Locator) {
   return rect
 }
 
-/** The launcher floats in the corner without shrinking the app or covering the page's action. */
 async function expectFloatingLauncher(page: Page, action: Locator) {
   for (const viewport of [desktop, mobile]) {
     await page.setViewportSize(viewport)
@@ -66,7 +65,6 @@ test('creates a personal assistant and keeps its conversation across organizatio
   const projectID = requiredEnvironmentVariable('OMNARA_WEB_E2E_PROJECT_ID')
   await signIn(page, email, `/projects/${projectID}/agents`)
   if (testInfo.retry > 0) {
-    // The dedicated user's database state survives Playwright retries.
     await resetPanel(page)
     await page.reload()
   }
@@ -95,7 +93,6 @@ test('creates a personal assistant and keeps its conversation across organizatio
   await expect.poll(() => streams.size).toBe(0)
   await page.getByRole('button', { name: orgName }).click()
   await page.getByRole('menuitem', { name: otherOrg, exact: true }).click()
-  // Switching organization lands on the overview, where the conversation lives in the page.
   const home = page.getByRole('region', { name: 'Assistant', exact: true })
   const homeComposer = home.getByRole('textbox')
   await expect.poll(() => streams.size).toBe(1)
@@ -125,7 +122,6 @@ test('creates a personal assistant and keeps its conversation across organizatio
   await page.getByRole('button', { name: new RegExp(email) }).click()
   await page.getByRole('menuitem', { name: 'Account', exact: true }).click()
   await expect(page).toHaveURL('/user/account')
-  // Away from the overview the same conversation waits, collapsed, in the corner.
   await expect.poll(() => streams.size).toBe(0)
   await page.getByRole('button', { name: 'Assistant', exact: true }).click()
   await expect.poll(() => streams.size).toBe(1)
@@ -154,7 +150,6 @@ test('creates a personal assistant and keeps its conversation across organizatio
   await expectFloatingLauncher(page, page.getByRole('button', { name: 'Send message' }))
   await page.goto(`/projects/${projectID}/agents/new`)
   await expectFloatingLauncher(page, page.getByRole('button', { name: 'Create & launch agent' }))
-  // A short viewport puts the last action of a scrolling page or pane at its scroll end.
   await page.setViewportSize({ width: desktop.width, height: 360 })
   await page.goto(`/projects/${projectID}/agents/${created.agent_id}/events`)
   const addSchedule = page
@@ -162,8 +157,6 @@ test('creates a personal assistant and keeps its conversation across organizatio
     .filter({ has: page.getByText('Schedules', { exact: true }) })
     .getByRole('button', { name: 'Add', exact: true })
   await expectClearOfAssistantLauncher(page, addSchedule, [768, desktop.width])
-  // The assistant has a key of its own now, so the personal tokens page needs a token to list.
-  // An empty list offers the button twice.
   await page.setViewportSize(desktop)
   await page.goto('/user/api-tokens')
   await page.getByRole('button', { name: 'New token', exact: true }).first().click()

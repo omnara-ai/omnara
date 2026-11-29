@@ -1,6 +1,5 @@
 import { cursorID } from './assistant-cursor'
 
-/** The assistant's own cursor, shown while it clicks a link for the user. */
 export function AssistantCursor() {
   return (
     <div

@@ -146,7 +146,6 @@ export function AgentComposer({
   canOperate: boolean
   hidden: boolean
   fileDropScope?: 'window' | 'composer'
-  /** Offers a way to send a message asked elsewhere, while the conversation can take one. */
   onAskable?: (send: ((text: string) => Promise<void>) | null) => void
 }) {
   const { scrollToEnd } = useMessageScroller()

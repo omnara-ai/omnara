@@ -106,13 +106,10 @@ type ToolCallSummary struct {
 	Outcome        ToolResultOutcome
 	CreatedAt      time.Time
 	CompletedAt    *time.Time
-	// How long a custom call waits for its result once ready; nil when it waits indefinitely.
 	TimeoutSeconds *int32
-	// What is left of that wait for a ready call, as of the read; nil otherwise.
-	ExpiresIn *time.Duration
+	ExpiresIn      *time.Duration
 }
 
-// What is left of a ready call's wait, by the database's own clock at the time of the read.
 func toolCallExpiresIn(state ToolCallState, expiresAt *time.Time, readAt time.Time) *time.Duration {
 	if state != ToolCallStateReady || expiresAt == nil {
 		return nil
@@ -181,12 +178,11 @@ type ToolCallRecord struct {
 	Type               string          `json:"type"`
 	CreatedAt          time.Time       `json:"created_at"`
 
-	State         ToolCallState     `json:"state"`
-	Outcome       ToolResultOutcome `json:"outcome,omitempty"`
-	RuntimeLockID uuid.UUID         `json:"-"`
-	CompletedAt   *time.Time        `json:"completed_at,omitempty"`
-	// How long a custom call waits for its result once ready; nil when it waits indefinitely.
-	TimeoutSeconds *int32 `json:"-"`
+	State          ToolCallState     `json:"state"`
+	Outcome        ToolResultOutcome `json:"outcome,omitempty"`
+	RuntimeLockID  uuid.UUID         `json:"-"`
+	CompletedAt    *time.Time        `json:"completed_at,omitempty"`
+	TimeoutSeconds *int32            `json:"-"`
 
 	ToolCallResultID        uuid.UUID       `json:"tool_call_result_id,omitempty"`
 	ToolResultEventID       uuid.UUID       `json:"tool_result_event_id,omitempty"`
@@ -333,13 +329,11 @@ func (s *Store) CompleteCustomToolCall(
 		})
 }
 
-// The second result reports a call whose deadline had passed: it is completed as timed out,
-// which the caller commits before refusing the submission.
 func completeCustomToolCallTx(
 	ctx context.Context,
 	unit *agentexecution.Unit,
 	input CompleteCustomToolCallInput,
-) (CompleteCustomToolCallResult, bool, error) {
+) (result CompleteCustomToolCallResult, timedOut bool, err error) {
 	h, err := lockExecution(ctx, unit, input.ProjectID, input.AgentID, false, uuid.Nil)
 	if err != nil {
 		return CompleteCustomToolCallResult{}, false, err

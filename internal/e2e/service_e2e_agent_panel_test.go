@@ -23,8 +23,6 @@ func TestServiceE2EAssistantUsesOwnMCPWithoutApprovals(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, "assistant-panel")
-	// This journey has a host worker and no containers; its configured public
-	// origin must be reachable from that worker as in a real deployment.
 	env.publicURL = env.apiURL
 	env.publicURLHost = strings.TrimPrefix(env.apiURL, "http://")
 	env.startAPI(t, ctx)
@@ -78,7 +76,6 @@ func TestServiceE2EAssistantUsesOwnMCPWithoutApprovals(t *testing.T) {
 			name, callID = "mcp__omnara__projects_create", "create"
 			arguments = map[string]any{"orgID": project.orgID, "name": projectName}
 		case 4:
-			// A key that cannot create projects is not offered the tool that does.
 			if !requestContainsToolResult(body, "create", "is not enabled") {
 				t.Error("the assistant's key reached beyond its home project")
 			}
@@ -119,7 +116,6 @@ func TestServiceE2EAssistantUsesOwnMCPWithoutApprovals(t *testing.T) {
 		serviceWorkerOptions{ProviderConfig: "openai-prod", BaseURL: model.URL, LogLevel: "info"})
 	env.startMaintenance(t, ctx)
 	project.createInput(t, ctx, agentID, "Check my identity, create a project and show me where models are.")
-	// The dashboard answers the first click and the pointing; nothing answers the second click.
 	for _, answered := range [][2]string{{"dashboard_click", openedPage}, {"dashboard_point_at", pointed}} {
 		name, answer := answered[0], answered[1]
 		var call uuid.UUID

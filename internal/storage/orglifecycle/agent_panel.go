@@ -31,10 +31,9 @@ type AgentPanelScope struct {
 
 type AgentPanelSelection struct {
 	AgentPanelScope
-	AgentID    uuid.UUID
-	Name       string
-	CanOperate bool
-	// The user created this agent as their assistant, so its page tools run in their browser.
+	AgentID      uuid.UUID
+	Name         string
+	CanOperate   bool
 	OwnAssistant bool
 }
 
@@ -225,8 +224,6 @@ func (s *Service) UpdateAgentPanel(ctx context.Context, input UpdateAgentPanelIn
 	return tx.Commit(ctx)
 }
 
-// IsBuiltInAssistant reports whether the agent is a built-in dashboard assistant, whose
-// configuration Omnara maintains.
 func (s *Service) IsBuiltInAssistant(ctx context.Context, projectID, agentID uuid.UUID) (bool, error) {
 	return s.q.IsAssistantAgent(ctx, dbsqlc.IsAssistantAgentParams{ProjectID: projectID, AgentID: agentID})
 }
@@ -322,8 +319,6 @@ func (s *Service) createAssistantAgentOnce(ctx context.Context, input CreateAssi
 		return uuid.Nil, storeerr.Tag(storeerr.ErrConflict,
 			errors.New("grant this project a valid model that supports tools before creating an assistant"))
 	}
-	// The assistant acts through a key of its own, which can reach its home project and
-	// nothing else, so it does not carry its creator's access.
 	key, err := s.identity.CreateProjectOrgAPIKeyTx(ctx, tx, identitystore.CreateOrgAPIKeyInput{
 		OrgID: input.OrgID, ActorPrincipal: input.Principal, CreatedByUserID: input.Principal.ID,
 		Name: "Omnara assistant (" + input.RequestID.String() + ")",
@@ -374,8 +369,6 @@ func (s *Service) createAssistantAgentOnce(ctx context.Context, input CreateAssi
 	return launched.Agent.ID, nil
 }
 
-// Inspect effective grants without locking each candidate. Ordinary config
-// insertion locks and revalidates the single chosen model before commit.
 func assistantModel(
 	ctx context.Context,
 	q *dbsqlc.Queries,

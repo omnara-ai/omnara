@@ -114,7 +114,7 @@ const worker = createCustomToolWorker({
 })
 ```
 
-A handler also receives `turnID`, the turn the call was made in, for an executor that acts only for whoever started that turn, and `answerBy` when the tool has a [timeout](#timeouts-and-send-only-tools): the time on your machine's clock by which Omnara must have the result. Pass only authenticated SSE frames or signature-verified webhook updates to `handle`. Verify webhook bodies with `verifyEventWebhook` before using their contents. A signing secret authorizes requests to your tool handlers; keep it out of agent machines and tool inputs.
+A handler also receives `turnID`, the turn the call was made in, for an executor that acts only for whoever started that turn, and `answerBy` when the tool has a [timeout](#timeouts-and-send-only-tools): the `Date`, on your machine's clock, by which Omnara must have the result. Pass only authenticated SSE frames or signature-verified webhook updates to `handle`. Verify webhook bodies with `verifyEventWebhook` before using their contents. A signing secret authorizes requests to your tool handlers; keep it out of agent machines and tool inputs.
 
 ### Recover a result without repeating the action
 

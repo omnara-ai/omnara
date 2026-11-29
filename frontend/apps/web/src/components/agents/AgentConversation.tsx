@@ -26,7 +26,6 @@ export function AgentConversation({
   orgID: string
   projectID: string
   agentID: string
-  /** Shown until someone has sent this agent a message. */
   intro?: ReactNode
 }) {
   const started = chat.messages.some((message) => message.role === 'user')

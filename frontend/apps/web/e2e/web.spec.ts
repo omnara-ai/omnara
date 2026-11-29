@@ -487,7 +487,6 @@ test('sets up an assistant from an empty organization, talks to it on the overvi
   const assistant = page.getByRole('region', { name: 'Assistant', exact: true })
   const launcher = page.getByRole('button', { name: 'Assistant', exact: true })
   const setup = page.getByRole('heading', { name: 'Set up your assistant' })
-  // A retry finds the assistant the first attempt created.
   await expect(setup.or(assistant)).toBeVisible()
   await expect(launcher).toHaveCount(0)
   if (await setup.isVisible()) {
@@ -521,7 +520,6 @@ test('sets up an assistant from an empty organization, talks to it on the overvi
   expect(context.text).not.toContain(question)
   await expect(assistant.getByText(question, { exact: true })).toBeVisible()
 
-  // The same conversation, with an unsent draft, follows to other pages in the corner.
   await composer.fill('Still thinking')
   await page.getByRole('link', { name: 'Members', exact: true }).click()
   await expect(page).toHaveURL('/members')

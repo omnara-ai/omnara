@@ -15,7 +15,6 @@ import { Spinner } from '@/components/ui/spinner'
 
 type Creation = ReturnType<typeof useAssistantCreation>
 
-/** A new organization's first screen. The page is the only way in, so the corner launcher steps aside. */
 export function AssistantSetup({ org, panel }: { org: CurrentUserOrg; panel: AgentPanel }) {
   const create = useCreateAssistantAgent()
   const { hideLauncher } = useContext(AssistantContext)
@@ -65,7 +64,6 @@ interface SetupProps {
   creating: boolean
 }
 
-/** The choices that exist, whatever the chosen project still needs: another may be ready. */
 function SetupAction({ org, setup, creating }: SetupProps) {
   if (setup.creatingAutomatically) return <Waiting>Creating your assistant…</Waiting>
   return (
@@ -76,10 +74,8 @@ function SetupAction({ org, setup, creating }: SetupProps) {
   )
 }
 
-/** The button to create the assistant, or what the chosen project needs before that. */
 function SetupStep({ org, setup, creating }: SetupProps) {
   const { project, model } = setup
-  // A list that failed to load is retried from its picker, which stays above.
   if (model != null || setup.failed) {
     return (
       <Button

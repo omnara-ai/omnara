@@ -61,8 +61,6 @@ func TestAssistantPresetPreservesOperatorPolicy(t *testing.T) {
 	}
 }
 
-// Existing assistants are moved to a new definition only when its number goes up, so a change
-// to what they share has to come with a higher number.
 func TestAssistantDefinitionVersionCoversItsContent(t *testing.T) {
 	const version, content = 1, "2682c096060207bf60ad5c68d587ae6470923f998fa81ed396d0e9b736152623"
 	fixed := uuid.MustParse("00000000-0000-4000-8000-000000000001")

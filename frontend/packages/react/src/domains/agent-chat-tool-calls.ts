@@ -2,11 +2,6 @@ import type { ToolCallUpdate, ToolResultEvent } from '@omnara/sdk'
 
 import type { ToolCallUpdateListener } from './agent-chat-types'
 
-/**
- * Who is listening for tool calls changing state in a conversation. Live frames are passed
- * on as they come. They are not replayed, so a call that ended while the stream was down is
- * reported from its durable result instead.
- */
 export class ToolCallUpdates {
   private listeners = new Set<ToolCallUpdateListener>()
 

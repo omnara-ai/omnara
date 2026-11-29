@@ -1,8 +1,3 @@
-// What the user can see, as text the model can read: headings, visible text, table rows
-// and every control by role, name and ref, in reading order. Anything typed into a field
-// or editor is left out, and so is any credential the page shows. Adapted from
-// examples/in-app-guide/guide/snapshot.ts.
-
 const interactive = [
   'a[href]',
   'button',
@@ -59,8 +54,6 @@ const stateAttributes = [
   ['aria-expanded', 'expanded', 'collapsed'],
 ] as const
 
-// The assistant's own launcher and panel are not part of the page, and a tooltip only
-// repeats the name of the control under the pointer.
 const notPage = '[data-assistant-surface],[role="tooltip"],[data-slot="tooltip-content"]'
 
 const maxControls = 180
@@ -75,10 +68,10 @@ function clean(text: string | null | undefined, max = 200): string {
 }
 
 function isRendered(element: Element): boolean {
-  // A display: contents wrapper has no box of its own, yet its children are on screen.
+  const boxlessWrapperOfVisibleChildren = getComputedStyle(element).display === 'contents'
   return (
-    element.checkVisibility({ opacityProperty: true, visibilityProperty: true }) ||
-    getComputedStyle(element).display === 'contents'
+    boxlessWrapperOfVisibleChildren ||
+    element.checkVisibility({ opacityProperty: true, visibilityProperty: true })
   )
 }
 
@@ -93,16 +86,13 @@ function isHiddenFromUser(element: Element): boolean {
 
 const typedContent =
   'textarea,select,[contenteditable="true"],.monaco-editor,[role="textbox"],[role="searchbox"]'
-// A component that shows a credential as text marks it; see SecretText.
 const secret = '[data-secret]'
 const withheld = `${typedContent},${secret}`
 
-/** Holds what the user typed: its text is a value, never a name. */
 function isTextEntry(element: Element): boolean {
   return element instanceof HTMLInputElement || element.matches(typedContent)
 }
 
-/** Acts like a control without saying so: a row or card with a click handler. */
 function isLooseClickable(element: Element): boolean {
   if (element.parentElement?.closest(interactive)) return false
   if (getComputedStyle(element).cursor !== 'pointer') return false
@@ -121,10 +111,6 @@ function hasOwnText(element: Element): boolean {
   )
 }
 
-/**
- * The element's displayed text. Every read of page text goes through here, so nothing typed
- * into a field or editor and no credential is read, however deep inside the element it sits.
- */
 function shownText(element: Element | null | undefined): string {
   if (element == null || element.matches(withheld)) return ''
   if (element.querySelector(withheld) == null) {
@@ -202,7 +188,6 @@ function rowCells(row: Element): string {
     .join(' | ')
 }
 
-// A button-style dropdown shows its choice as its text; it is named by its label instead.
 function isDropdown(element: Element): boolean {
   return roleOf(element) === 'combobox' && !(element instanceof HTMLInputElement)
 }
@@ -213,8 +198,6 @@ function controlName(element: Element): string {
     : accessibleName(element)
 }
 
-// A control keeps one ref for as long as it stays in the document. The outline prints it, so
-// the assistant can say which of several controls that read the same it means.
 const refs = new WeakMap<Element, string>()
 const referenced = new Map<string, WeakRef<Element>>()
 let lastRef = 0
@@ -254,7 +237,6 @@ function describe(element: Element): string {
   }
   const current = element.getAttribute('aria-current')
   if (current != null && current !== 'false') parts.push('current')
-  // Styling is the only place a page marks its main and its destructive action.
   if (element.classList.contains('bg-primary')) parts.push('primary')
   if (element.classList.contains('bg-destructive')) parts.push('destructive')
   if (element.matches(':disabled,[aria-disabled="true"]')) parts.push('disabled')
@@ -282,20 +264,12 @@ function isShown(element: Element): boolean {
   return element.closest(`${notPage},[aria-hidden="true"],[inert]`) == null && isVisible(element)
 }
 
-/** What a name or a ref from the outline comes to on the page as it is now. */
 export type PageMatch =
   | { kind: 'one'; element: Element }
-  /** Several different things answer to the name; these are their refs. */
   | { kind: 'several'; refs: string[] }
-  /** The ref belongs to something that is no longer on the screen. */
   | { kind: 'gone' }
   | { kind: 'none' }
 
-/**
- * What the assistant may click for a ref, a name, the outline's own wording such as
- * `button "New provider"`, or a link's path such as `/models`. Anything the user could click
- * themselves counts; a heading does not, and neither does the assistant's own surface.
- */
 export function matchClickableOnPage(target: string): PageMatch {
   const wanted = target.trim()
   if (!wanted.startsWith('/')) return matchOnPage(wanted, (element) => !element.matches(heading))
@@ -310,22 +284,16 @@ export function matchClickableOnPage(target: string): PageMatch {
   return link == null ? { kind: 'none' } : { kind: 'one', element: link }
 }
 
-/** The element as the outline words it, for example `button "New provider" primary [e12]`. */
 export function describeOnPage(element: Element): string {
   return describe(element)
 }
 
-/**
- * What stands in the way of clicking the element as the page is now. `gone` is an element
- * that has left the screen or sits behind a dialog that opened since it was found.
- */
 export function clickBlocker(element: Element): 'gone' | 'disabled' | null {
   const reachable = (topDialog() ?? document.body).contains(element)
   if (!element.isConnected || !reachable || !isShown(element)) return 'gone'
   return element.matches(':disabled,[aria-disabled="true"]') ? 'disabled' : null
 }
 
-// What a name can refer to, most specific first: a control, then a table row, then a heading.
 const kinds = [
   { selector: interactive, role: null, name: controlName },
   { selector: 'tbody tr', role: 'row', name: (row: Element) => clean(rowCells(row), 160) },
@@ -336,10 +304,6 @@ const kinds = [
   },
 ]
 
-/**
- * The different things a set of matches stands for. A control beats the row or heading that
- * merely contains or repeats its name, and two links to the same place are one destination.
- */
 function distinct(matches: { element: Element; kind: number }[]): Element[] {
   const best = Math.min(...matches.map((match) => match.kind))
   const elements = [
@@ -356,11 +320,6 @@ function distinct(matches: { element: Element; kind: number }[]): Element[] {
     })
 }
 
-/**
- * What a ref or a name from the outline refers to: a control, a table row or a heading. A
- * name may be bare or in the outline's own wording, such as `button "New model"`. A name
- * that fits several different things is not resolved to the first of them.
- */
 export function matchOnPage(
   target: string,
   only: (element: Element) => boolean = () => true,
@@ -390,20 +349,18 @@ export function matchOnPage(
   const ofRole = all.filter((candidate) => candidate.role === role)
   const pool = ofRole.length > 0 ? ofRole : all
   const words = nameWords(name)
+  const hasEveryWord = (candidate: string) => {
+    const named = nameWords(candidate)
+    return words.size > 0 && [...words].every((word) => named.has(word))
+  }
+  const hasTheSameWords = (candidate: string) =>
+    hasEveryWord(candidate) && nameWords(candidate).size === words.size
   const closeness: ((candidate: string) => boolean)[] = [
     (candidate) => candidate === name,
     (candidate) => candidate.startsWith(name),
     (candidate) => candidate.includes(name),
-    // A name given from memory: the same words in another order or with another verb,
-    // then those words among others.
-    (candidate) => {
-      const named = nameWords(candidate)
-      return words.size > 0 && named.size === words.size && [...words].every((w) => named.has(w))
-    },
-    (candidate) => {
-      const named = nameWords(candidate)
-      return words.size > 0 && [...words].every((word) => named.has(word))
-    },
+    hasTheSameWords,
+    hasEveryWord,
   ]
   for (const close of closeness) {
     const matches = pool.filter((candidate) => close(candidate.name))
@@ -423,7 +380,6 @@ const sameVerb = new Map([
   ['create', 'new'],
 ])
 
-/** The words that identify a control, so that "Add a provider" and "New provider" agree. */
 function nameWords(name: string): Set<string> {
   const words = name.toLowerCase().match(/[a-z0-9]+/g) ?? []
   return new Set(
@@ -484,14 +440,13 @@ export function pageSnapshot(): string {
         const cells = rowCells(row)
         if (cells !== '') push(`  row: ${cells}`)
       }
-      walk(row, false)
+      walk(row, 'written')
     })
     if (rows.length > maxTableRows) {
       push(`  (${String(rows.length - maxTableRows)} more rows not shown)`)
     }
   }
-  // readText=false: this subtree's text was already written; only list its controls.
-  function walk(node: Element, readText: boolean) {
+  function walk(node: Element, text: 'unwritten' | 'written') {
     for (const child of node.children) {
       if (skippedTags.has(child.tagName) || child.matches(notPage) || child.matches(secret)) {
         continue
@@ -501,24 +456,24 @@ export function pageSnapshot(): string {
         addControl(child)
       } else if (isLooseClickable(child)) {
         addControl(child)
-        walk(child, false)
-      } else if (!readText) {
-        walk(child, false)
+        walk(child, 'written')
+      } else if (text === 'written') {
+        walk(child, 'written')
       } else if (child.matches(landmark)) {
         const role = child.getAttribute('role') ?? landmarkNames.get(child.tagName) ?? 'region'
         const name = child.getAttribute('aria-label')
         push(`-- ${role}${name == null ? '' : ` "${name}"`}`)
-        walk(child, true)
+        walk(child, 'unwritten')
         push(`-- end ${role}`)
       } else if (child.matches(heading)) {
         const level = /^H(\d)$/.exec(child.tagName)?.[1] ?? child.getAttribute('aria-level') ?? '2'
         const text = clean(shownText(child), 140)
         if (text !== '') push(`${'#'.repeat(Number(level))} ${text}`)
-        walk(child, false)
+        walk(child, 'written')
       } else if (child.matches(notice)) {
         const text = clean(shownText(child), 200)
         if (text !== '') push(`notice: ${text}`)
-        walk(child, false)
+        walk(child, 'written')
       } else if (child instanceof HTMLTableElement) {
         table(child)
       } else if (child.tagName === 'DL') {
@@ -527,17 +482,17 @@ export function pageSnapshot(): string {
             `${clean(shownText(term), 40)}: ${clean(shownText(term.nextElementSibling), 80)}`,
         )
         if (pairs.length > 0) push(`details: ${pairs.join('; ')}`)
-        walk(child, false)
+        walk(child, 'written')
       } else if (hasOwnText(child)) {
         addText(child.parentElement, clean(shownText(child), 200))
-        walk(child, false)
+        walk(child, 'written')
       } else {
-        walk(child, true)
+        walk(child, 'unwritten')
       }
     }
   }
 
-  walk(root, true)
+  walk(root, 'unwritten')
   flush()
   if (controls > maxControls) lines.push('(more controls than fit are not listed)')
   const text = lines.join('\n')

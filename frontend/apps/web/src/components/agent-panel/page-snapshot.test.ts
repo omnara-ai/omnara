@@ -15,7 +15,6 @@ import {
   pageSnapshot,
 } from './page-snapshot'
 
-// happy-dom has no layout: give every element a box and treat only [hidden] as not rendered.
 beforeEach(() => {
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 10, 10))
   Element.prototype.checkVisibility = function checkVisibility(this: Element) {
@@ -36,7 +35,6 @@ function show(html: string) {
 
 const withoutRefs = (text: string) => text.replaceAll(/ \[e\d+\]/g, '')
 
-/** The id of the one element a target came to, or how it failed to come to one. */
 const found = (match: PageMatch) => (match.kind === 'one' ? match.element.id : match.kind)
 
 it('lists what is on the page in reading order, without the assistant itself', () => {
@@ -210,7 +208,6 @@ it('refuses a name that several different controls share and takes the ref of on
   expect(several.kind === 'several' ? several.refs : []).toContain(beta)
   expect(found(matchClickableOnPage(beta))).toBe('beta')
   expect(found(matchClickableOnPage(`button "Remove" [${beta}]`))).toBe('beta')
-  // Two links to the same page are one destination.
   expect(found(matchClickableOnPage('Models'))).toBe('side')
   document.getElementById('beta-row')?.remove()
   expect(found(matchClickableOnPage(beta))).toBe('gone')
@@ -235,7 +232,6 @@ it('says what stands in the way of a click as the page is now', () => {
   expect(clickBlocker(at('off'))).toBe('disabled')
   expect(clickBlocker(at('soft'))).toBe('disabled')
   expect(clickBlocker(at('hidden'))).toBe('gone')
-  // A dialog that opened since blocks the page behind it.
   document.body.insertAdjacentHTML(
     'beforeend',
     '<div id="dialog" role="dialog" aria-modal="true"><button>Confirm</button></div>',

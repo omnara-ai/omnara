@@ -1,5 +1,3 @@
-// Package mcproute says where an installation serves its own MCP endpoint. It has none of
-// the server's dependencies, so whatever needs the address can import it.
 package mcproute
 
 import (
@@ -8,12 +6,8 @@ import (
 	"strings"
 )
 
-// Path is the route of the API's MCP endpoint.
 const Path = "/mcp"
 
-// PublicURL is where agents reach this installation's MCP endpoint: Path on the origin of
-// the public API URL, or of the public URL when the API has none of its own. It is empty
-// when neither is set. The result is in the form a compiled agent configuration keeps.
 func PublicURL(publicAPIURL, publicURL string) (string, error) {
 	configured := strings.TrimSpace(publicAPIURL)
 	if configured == "" {

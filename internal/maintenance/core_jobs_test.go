@@ -121,7 +121,6 @@ func TestAssistantUpdateGoesOnFromWhereTheLastRunStopped(t *testing.T) {
 	t.Parallel()
 	first := orglifecycle.AssistantUpdateCursor{BehindVersion: 1, BehindAgentID: uuid.New()}
 	second := orglifecycle.AssistantUpdateCursor{CurrentAgentID: uuid.New()}
-	// Each run says where the next one starts, whether or not it failed.
 	passes := []struct {
 		result orglifecycle.AssistantUpdateResult
 		err    error
@@ -162,7 +161,6 @@ func TestCleanupJobsRerunOnlyWhileBehind(t *testing.T) {
 			return identitystore.AuthStateCleanupResult{DeletedInactiveTokens: deleted}, nil
 		})(t.Context()).more
 	}
-	// A full batch means more may be waiting even when a late result got to some of it first.
 	customTools := func(expired int64, fullBatch bool) bool {
 		return expireCustomTools(log, func(context.Context, int32) (int64, bool, error) {
 			return expired, fullBatch, nil

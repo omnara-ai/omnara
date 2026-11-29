@@ -28,7 +28,6 @@ export function AgentConfigPanel({
   orgId: string
   projectId: string
   agent: Agent
-  /** Omnara maintains this agent's configuration, so nobody edits it here. */
   managed: boolean
   canManage: boolean
   onDirtyChange: (dirty: boolean) => void

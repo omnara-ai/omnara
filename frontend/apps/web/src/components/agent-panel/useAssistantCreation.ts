@@ -19,19 +19,10 @@ function defaultProject(projects: VisibleProject[], preferredID: string | undefi
   )
 }
 
-/**
- * Whether a list needs its picker. The prefilled item stands in for it only once the whole
- * list is known to hold nothing else: until then the picker is where more of it is loaded and
- * where a failed load is retried.
- */
 function needsPicker(query: { isError: boolean; hasNextPage: boolean }, count: number): boolean {
   return query.isError || query.hasNextPage || count > 1
 }
 
-/**
- * What creating an assistant in an organization needs: the project and model to use,
- * prefilled, and whether creation is already queued to happen by itself.
- */
 export function useAssistantCreation({
   org,
   panel,
@@ -65,8 +56,6 @@ export function useAssistantCreation({
     (item) => item.grant.project_id === project?.id && item.supports_tools,
   )
   const model = models.find((item) => item.model.id === modelID) ?? models[0]
-  // The list cannot be asked for tool support, so its first page may hold no usable model
-  // while a later one does. Keeps looking, the way the server does when it picks one itself.
   const { hasNextPage, isFetchingNextPage, isError, fetchNextPage } = modelsQuery
   useEffect(() => {
     if (model == null && hasNextPage && !isFetchingNextPage && !isError) void fetchNextPage()
@@ -92,11 +81,7 @@ export function useAssistantCreation({
   }
   function submit() {
     if (project == null || model == null) return
-    // A fresh click may follow a rejected stale revision. Keep the request ID
-    // so an ambiguous earlier success still replays without reselecting.
     requestID.current ??= crypto.randomUUID()
-    // The form can unmount as soon as the created assistant is selected, which
-    // would drop a per-call onSuccess; the promise still settles.
     void create
       .mutateAsync({
         orgID: org.id,

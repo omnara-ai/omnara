@@ -87,9 +87,8 @@ export class AgentChatSession {
   private cursor: number | undefined
   private localInputs = new Map<string, LocalAgentInput>()
   private sent = new Set<string>()
-  // `hinted` is set once the hint was resolved, so a retry sends the same one.
-  private lastFailedSend: (LocalAgentInput & { hinted?: { hint: string | undefined } }) | null =
-    null
+  private lastFailedSend:
+    (LocalAgentInput & { resolvedHint?: { hint: string | undefined } }) | null = null
   private error: Error | undefined
   private errorSource: 'send' | 'stream' | undefined
 
@@ -158,21 +157,21 @@ export class AgentChatSession {
     const retry = previous != null && sameMessage(previous, normalized) ? previous : null
     const id = retry?.id ?? crypto.randomUUID()
     this.sent.add(id)
-    let hinted = retry?.hinted
+    let resolvedHint = retry?.resolvedHint
     this.lastFailedSend = null
     this.error = undefined
     this.errorSource = undefined
     this.localInputs.set(id, { id, ...normalized, placement })
     this.notify()
     try {
-      hinted ??= { hint: resolveHint == null ? undefined : await resolveHint() }
+      resolvedHint ??= { hint: resolveHint == null ? undefined : await resolveHint() }
       const input = await createAgentChatInput(
         this.transport,
         this.client,
         this.scope,
         id,
         normalized,
-        hinted.hint,
+        resolvedHint.hint,
       )
       this.acceptAgentInput(id, input)
     } catch (error) {
@@ -193,7 +192,7 @@ export class AgentChatSession {
           return
         }
         if (this.localInputs.get(id)?.agentInputID != null) return
-        this.lastFailedSend = { id, ...normalized, placement, hinted }
+        this.lastFailedSend = { id, ...normalized, placement, resolvedHint }
       }
       this.localInputs.delete(id)
       this.error = sendError

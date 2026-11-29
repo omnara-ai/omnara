@@ -56,8 +56,7 @@ describe('finite custom tool handling', () => {
       turnID: toolCall().turn_id,
       input: { authoritative: true },
     })
-    // What the call has left, counted from before its read was sent.
-    const answerBy = handler.mock.calls[0]?.[0].answerBy ?? 0
+    const answerBy = handler.mock.calls[0]?.[0].answerBy?.getTime() ?? 0
     expect(answerBy).toBeGreaterThanOrEqual(asked + 12_000)
     expect(answerBy).toBeLessThanOrEqual(Date.now() + 12_000)
     pending.resolve(found)

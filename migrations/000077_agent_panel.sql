@@ -1,7 +1,5 @@
 -- +goose Up
 
--- Historical organization creation cannot be inferred from current membership.
--- Only accounts created after this migration are automatically eligible.
 ALTER TABLE users ADD COLUMN agent_panel_bootstrap_eligible boolean NOT NULL DEFAULT false;
 ALTER TABLE users ALTER COLUMN agent_panel_bootstrap_eligible SET DEFAULT true;
 
@@ -17,18 +15,11 @@ CREATE INDEX agent_panel_preferences_agent_idx ON agent_panel_preferences(agent_
 CREATE INDEX agent_panel_preferences_pending_project_idx ON agent_panel_preferences(pending_project_id)
     WHERE pending_project_id IS NOT NULL;
 
--- A built-in dashboard assistant's configuration is Omnara's to maintain. This is the
--- number of the definition its current configuration was built from, and it changes only
--- together with that configuration. Every other agent has none.
--- The check is added NOT VALID so this transaction never scans agents. Migration 79
--- validates it and builds the column's index without blocking them.
 ALTER TABLE agents
     ADD COLUMN assistant_definition_version integer,
     ADD CONSTRAINT agents_assistant_definition_version_check
         CHECK (assistant_definition_version > 0) NOT VALID;
 
--- Who created which assistant, independent of the user's current selection. It supplies
--- request replay, whose assistant an agent is, and onboarding activity exclusion.
 CREATE TABLE assistant_agent_creations (
     user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     request_id uuid NOT NULL,

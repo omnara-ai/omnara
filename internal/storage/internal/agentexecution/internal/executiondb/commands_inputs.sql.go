@@ -29,8 +29,6 @@ type ActivateExecutionConfigParams struct {
 	ConfigID                   uuid.UUID
 }
 
-// A built-in assistant's configuration and the number of the definition it was built from
-// change in this one statement. The number never goes down, and only an assistant has one.
 func (q *Queries) ActivateExecutionConfig(ctx context.Context, db DBTX, arg ActivateExecutionConfigParams) (int64, error) {
 	result, err := db.Exec(ctx, activateExecutionConfig,
 		arg.AssistantDefinitionVersion,

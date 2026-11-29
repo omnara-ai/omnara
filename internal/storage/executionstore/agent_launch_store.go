@@ -31,17 +31,15 @@ type LaunchAgentInput struct {
 	// MessageActor attributes the initial Message input. When nil, the actor
 	// is derived from LaunchedBy, which must then be a user or org API key
 	// principal.
-	MessageActor            *ActorParams
-	IdempotencyKey          string
-	ArchiveAfterIdleMinutes *int
-	DerivedConfig           *CreateAgentConfigInput
-	DerivedBaseConfigID     uuid.UUID
-	Subagent                *SubagentLaunch
-	InitialInput            *LaunchInitialInput
-	Subscriptions           []integrationstore.IntegrationSubscriptionAttachment
-	Budgets                 []identitystore.BudgetAttachment
-	// Set when launching a built-in assistant: the definition its config was built from.
-	// From then on only Omnara changes that agent's config.
+	MessageActor               *ActorParams
+	IdempotencyKey             string
+	ArchiveAfterIdleMinutes    *int
+	DerivedConfig              *CreateAgentConfigInput
+	DerivedBaseConfigID        uuid.UUID
+	Subagent                   *SubagentLaunch
+	InitialInput               *LaunchInitialInput
+	Subscriptions              []integrationstore.IntegrationSubscriptionAttachment
+	Budgets                    []identitystore.BudgetAttachment
 	AssistantDefinitionVersion int32
 	admission                  *launchAdmission
 	spawnSourceToolCallID      uuid.UUID
@@ -109,8 +107,6 @@ func validateLaunchAgentInput(input LaunchAgentInput) (LaunchAgentInput, error) 
 	return input, nil
 }
 
-// LaunchAgentInUnit participates in a caller-owned transaction. The caller must
-// commit the unit to enforce creation quotas and publish execution changes.
 func (s *Store) LaunchAgentInUnit(
 	ctx context.Context, unit *agentexecution.Unit, input LaunchAgentInput,
 ) (LaunchAgentResult, error) {

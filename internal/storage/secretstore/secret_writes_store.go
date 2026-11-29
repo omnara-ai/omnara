@@ -60,8 +60,6 @@ func (s *Store) CreateSecret(
 	return record, version, nil
 }
 
-// CreateTenantSecretInUnit applies ordinary tenant validation and defers quota
-// checks to the unit's final creation phase, alongside its other resources.
 func (s *Store) CreateTenantSecretInUnit(
 	ctx context.Context, unit *agentexecution.Unit, input CreateSecretInput,
 ) (SecretRecord, SecretVersionRecord, error) {

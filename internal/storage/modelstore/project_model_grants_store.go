@@ -255,7 +255,6 @@ func (s *Store) ListProjectModelGrants(
 	return ListProjectModelGrants(ctx, s.q, input)
 }
 
-// ListProjectModelGrants also serves callers composing work within a transaction.
 func ListProjectModelGrants(
 	ctx context.Context,
 	q *dbsqlc.Queries,

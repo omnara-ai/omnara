@@ -132,7 +132,6 @@ it('creates with the prefilled project and the first model that supports tools, 
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   })
   cache.setQueryData(getAgentPanelQueryKey({ client }), panel)
-  // The assistant is given an organization key, so a list of those is out of date afterwards.
   const orgKeys = listOrgApiKeysQueryKey({ client, path: { orgID: org.id } })
   cache.setQueryData(orgKeys, { data: [], next_cursor: null })
   const created = vi.fn()
@@ -174,7 +173,6 @@ it('creates with the prefilled project and the first model that supports tools, 
       create()?.click()
       await new Promise((resolve) => setTimeout(resolve, 0))
     })
-    // The created panel replaces the card before the follow-up refresh finishes.
     await waitForUI(() => {
       expect(create()).toBeUndefined()
       expect(api.requestsTo('GET', '/api/v1/me/agent-panel')).toHaveLength(1)

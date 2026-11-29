@@ -3,10 +3,6 @@ import type { MouseEvent, ReactNode } from 'react'
 
 import { isDashboardPage, type PageRouter } from '@/lib/dashboard-page'
 
-/**
- * A link in a message. One that names a real dashboard page opens it in place, keeping
- * the conversation; every other link opens in a new tab.
- */
 export function MessageLink({
   href,
   title,

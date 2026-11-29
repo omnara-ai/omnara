@@ -18,14 +18,13 @@ import (
 )
 
 type ActivateAgentConfigInput struct {
-	ProjectID      uuid.UUID
-	AgentID        uuid.UUID
-	AgentConfigID  uuid.UUID
-	ActorType      string
-	ActorID        uuid.UUID
-	Reason         string
-	IdempotencyKey string
-	// See ChangeAgentConfigInput.
+	ProjectID                  uuid.UUID
+	AgentID                    uuid.UUID
+	AgentConfigID              uuid.UUID
+	ActorType                  string
+	ActorID                    uuid.UUID
+	Reason                     string
+	IdempotencyKey             string
 	AssistantDefinitionVersion int32
 }
 
@@ -36,16 +35,12 @@ type AgentConfigChangeRecord struct {
 
 type ChangeAgentConfigInput struct {
 	CreateAgentConfigInput
-	AgentID                 uuid.UUID
-	ExpectedCurrentConfigID uuid.UUID
-	ActorType               string
-	ActorID                 uuid.UUID
-	Reason                  string
-	IdempotencyKey          string
-	// Set when Omnara rebuilds a built-in assistant: the definition the new config was built
-	// from. The agent's record of it changes with its config, in one step. The change is a
-	// state transition conflict for an agent that is not an assistant or is already on a
-	// later definition.
+	AgentID                    uuid.UUID
+	ExpectedCurrentConfigID    uuid.UUID
+	ActorType                  string
+	ActorID                    uuid.UUID
+	Reason                     string
+	IdempotencyKey             string
 	AssistantDefinitionVersion int32
 }
 
@@ -413,9 +408,6 @@ func authorizeAgentConfigChangeTx(
 	if input.ActorType == "" || input.ActorType == identitystore.PrincipalTypeSystem {
 		return nil
 	}
-	// The built-in assistant clicks in its owner's browser, so what it is told to do is
-	// Omnara's to decide. Its configuration comes from the release and is changed only by
-	// the update that follows one.
 	managed, err := qtx.IsAssistantAgent(ctx, dbsqlc.IsAssistantAgentParams{
 		ProjectID: input.ProjectID, AgentID: input.AgentID,
 	})

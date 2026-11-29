@@ -60,6 +60,11 @@ const made = {
 
 type Subscribe = (listener: ToolCallUpdateListener) => () => void
 
+function giveElementsALayout() {
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 10, 10))
+  Element.prototype.checkVisibility = () => true
+}
+
 function Actions({
   enabled,
   events,
@@ -69,7 +74,6 @@ function Actions({
   enabled: boolean
   events: AgentEvent[]
   subscribe: Subscribe
-  /** Set while the conversation has events from before the ones given. */
   loadOlder?: () => void
 }) {
   usePageActions(
@@ -82,7 +86,7 @@ function Actions({
       sentInput: (key) => key === 'sent-here',
       subscribeToolCallUpdates: subscribe,
     },
-    { enabled, actorId: actorID },
+    { ownsAssistant: enabled, actorId: actorID },
   )
   return null
 }
@@ -120,7 +124,6 @@ function mount() {
   const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', maxRetries: 0 })
   client.setConfig({ fetch: api.fetch })
   let announce: ToolCallUpdateListener = () => undefined
-  // One subscription for the life of the conversation, as the chat session gives.
   const subscribe: Subscribe = (listener) => {
     announce = listener
     return () => undefined
@@ -173,9 +176,7 @@ it('carries out a call announced before the model output that made it has arrive
     page.render(true, [asked])
     await page.announce()
     expect(page.api.requestsTo('GET', callPath)).toHaveLength(1)
-    // The conversation catches up, and the call turns out to be this window's.
     page.render(true, [asked, made])
-    // The target is given a moment to appear before the answer says it is not there.
     await vi.waitFor(
       () => {
         expect(
@@ -192,7 +193,6 @@ it('carries out a call announced before the model output that made it has arrive
 it('loads the start of a turn that began before the conversation on hand, then carries the call out', async () => {
   const page = mount()
   try {
-    // Only the end of the turn is loaded, so who else spoke in it is not known yet.
     const loadOlder = vi.fn(() => {
       page.render(true, [asked, made])
     })
@@ -213,9 +213,7 @@ it('loads the start of a turn that began before the conversation on hand, then c
 })
 
 it('reports a click that happened even though the user stopped looking as it landed', async () => {
-  // happy-dom has no layout, so nothing would count as shown.
-  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 10, 10))
-  Element.prototype.checkVisibility = () => true
+  giveElementsALayout()
   const looking = new AbortController()
   const button = document.createElement('button')
   button.textContent = 'Open'
@@ -232,7 +230,7 @@ it('reports a click that happened even though the user stopped looking as it lan
       },
       looking: () => looking.signal,
       whose: () => 'ours',
-      loadEarlier: () => undefined,
+      loadEarlierConversation: () => undefined,
       read: () => Promise.resolve({ ready: true, leftMs: 5000 }),
       point: () => undefined,
       follow: () => undefined,

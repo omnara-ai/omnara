@@ -131,7 +131,6 @@ it('says the turn is not loaded when it began before the events on hand', () => 
   expect(whoseCall(events, call, me, true)).toBe('unloaded')
 })
 
-// A call can be announced before the conversation holds what settles whose it is.
 it.each([
   {
     name: 'the model output that made the call has not arrived',
@@ -163,7 +162,6 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
-/** Lets everything that can go ahead do so. */
 const idle = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 function setup() {
@@ -190,19 +188,15 @@ function setup() {
     snapshot: vi.fn(() => 'URL: /models'),
   } satisfies PageActionHost
   const page = createPageTools(host)
-  /**
-   * Omnara announces a call. Its handler runs once the call has been read, and the call is
-   * over once the handler's answer has been delivered.
-   */
   function call(
     name: typeof clickTool | typeof pointAtTool,
     toolInput: CustomToolCall['input'],
     {
       id = 'tcl_1',
-      answerBy = Date.now() + 5000,
+      answerBy = new Date(Date.now() + 5000),
       read = Promise.resolve(),
       delivered = Promise.resolve(),
-    }: { id?: string; answerBy?: number; read?: Promise<void>; delivered?: Promise<void> } = {},
+    }: { id?: string; answerBy?: Date; read?: Promise<void>; delivered?: Promise<void> } = {},
   ) {
     const cancel = new AbortController()
     const result = page.inLine(id, async () => {
@@ -243,9 +237,9 @@ it('clicks what was asked for and answers with what the screen shows afterwards'
 
 it('works to the time the call itself has left, keeping part of it for the answer to arrive', async () => {
   const { host, call } = setup()
-  const answerBy = Date.now() + 1800
+  const answerBy = new Date(Date.now() + 1800)
   await call(clickTool, { target: 'Models' }, { answerBy }).result
-  expect(host.find.mock.calls[0]?.[2].deadline).toBe(answerBy - 500)
+  expect(host.find.mock.calls[0]?.[2].deadline).toBe(answerBy.getTime() - 500)
 })
 
 it.each([
@@ -266,7 +260,6 @@ it('counts a slow answer from when it was asked for, so a stale one cannot stret
   try {
     const { host, call } = setup()
     await call(clickTool, { target: 'Models' }).result
-    // Omnara said four seconds were left, and the answer took five to come back.
     host.read.mockImplementation(async () => {
       await vi.advanceTimersByTimeAsync(5000)
       return { ready: true, leftMs: 4000 }
@@ -372,7 +365,6 @@ it('leaves a call alone when the user looked away and back while it waited its t
   attention.away()
   attention.back()
   clicking.resolve({ outcome: 'clicked', what: 'link "Models" [e1]', opened: null })
-  // The first call had already clicked, so it still reports.
   await expect(first.result).resolves.toMatchObject({ outcome: 'succeeded' })
   await expect(second.result).resolves.toEqual({ outcome: 'deferred' })
   expect(host.find).toHaveBeenCalledExactlyOnceWith('Models', 'click', expect.anything())
@@ -387,7 +379,6 @@ it('carries calls out in the order they were announced, whichever is read or cla
   )
   const first = call(clickTool, { target: 'Open menu' }, { read: reading.promise })
   const second = call(clickTool, { target: 'Inside the menu' }, { id: 'tcl_2' })
-  // The second call has been read and is known to be ours; the first has not even been read.
   await idle()
   reading.resolve(undefined)
   await idle()
@@ -406,7 +397,7 @@ it('carries out the next call while the answer to the one before is still being 
   await expect(first.result).resolves.toMatchObject({ outcome: 'succeeded' })
 })
 
-it('carries a call out once when it is handed over again while it is in line', async () => {
+it('carries a call out once when it is announced again while it is in line', async () => {
   const { host, call } = setup()
   const clicking = deferred<PageClick>()
   host.click.mockReturnValueOnce(clicking.promise)
@@ -415,7 +406,7 @@ it('carries a call out once when it is handed over again while it is in line', a
   await idle()
   clicking.resolve({ outcome: 'clicked', what: 'link "Models" [e1]', opened: null })
   await expect(first.result).resolves.toMatchObject({ outcome: 'succeeded' })
-  await expect(again.result).resolves.toMatchObject({ outcome: 'succeeded' })
+  await expect(again.result).resolves.toBeUndefined()
   expect(host.click).toHaveBeenCalledTimes(1)
 })
 

@@ -37,7 +37,6 @@ export function UsageChart({
 }: {
   data: UsageChartData
   label: string
-  /** A shorter plot with fewer axis labels, for a narrow column. */
   compact?: boolean
 }) {
   const plotHeight = compact ? 'h-36' : plotHeightClass

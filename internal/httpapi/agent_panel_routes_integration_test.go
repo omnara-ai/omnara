@@ -152,7 +152,6 @@ func TestAgentPanelCreationRollsBackAndRequiresBrowserOwner(t *testing.T) {
 	requestJSONWithHeaders(t, handler, "POST", path, body, "", 403, authHeaders(project.AdminToken))
 	noCSRF := map[string]string{"Cookie": project.adminBrowserAuthHeaders()["Cookie"], "Origin": "http://example.com"}
 	requestJSONWithHeaders(t, handler, "POST", path, body, "", 403, noCSRF)
-	// A failure after secret creation must not leak a token, secret or selection.
 	principal, _, err := project.Store.Identity().AuthenticateBrowserSession(t.Context(), project.AdminSession)
 	require.NoError(t, err)
 	_, err = project.Store.Organizations().CreateAssistantAgent(t.Context(), orglifecycle.CreateAssistantAgentInput{
@@ -262,7 +261,6 @@ func TestAgentPanelConcurrentManualChoiceSupersedesCreation(t *testing.T) {
 	creation := integrationdb.RunAsync(func() (*httptest.ResponseRecorder, error) {
 		return send(handler, http.MethodPost, "/api/v1/orgs/"+project.OrgID+"/assistant-agents", body), nil
 	})
-	// Prove the creation is in flight and blocked behind the uncommitted manual choice.
 	integrationdb.WaitForNamedLockWaiters(t, t.Context(), pool, "LockUserForUpdate", 1)
 	release()
 	patched := integrationdb.AwaitSuccess(t, patch, "manual panel choice")
@@ -302,7 +300,6 @@ func TestAgentPanelFirstOrgEligibilityAndDeletedHome(t *testing.T) {
 	panel = requestJSONWithHeaders(t, handler, "GET", "/api/v1/me/agent-panel", "", "", 200, headers)
 	require.Equal(t, "unavailable", panel["state"])
 	require.NotContains(t, panel, "selection")
-	// Deleting the home does not reopen first-organization eligibility.
 	third := requestJSONWithHeaders(
 		t,
 		handler,
@@ -516,8 +513,6 @@ func TestAgentPanelUnnamedArchivedAndUsedAssistant(t *testing.T) {
 	require.Equal(t, "archived", panel["state"])
 }
 
-// A built-in assistant acts through a key that reaches its home project and nothing else, and
-// what it is changes only when Omnara ships a new definition.
 func TestAssistantKeyReachAndManagedConfiguration(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -548,7 +543,6 @@ func TestAssistantKeyReachAndManagedConfiguration(t *testing.T) {
 	shipped, shippedVersion := instruction()
 	require.Equal(t, orglifecycle.AssistantDefinitionVersion, shippedVersion)
 
-	// Its owner cannot rewrite it by hand.
 	detail := requestJSONWithHeaders(t, handler, "GET", project.ProjectPath+"/agents/"+agentID, "", "", 200, headers)
 	require.Equal(t, true, detail["managed"])
 	agent := testutil.RequireType[map[string]any](t, detail["agent"])
@@ -568,7 +562,6 @@ func TestAssistantKeyReachAndManagedConfiguration(t *testing.T) {
 	unchanged, _ := instruction()
 	require.Equal(t, shipped, unchanged)
 
-	// A later release moves it to its definition, keeping its model and its key.
 	organizations := project.Store.Organizations()
 	const later = "Instructions from a later release."
 	pass, err := organizations.UpdateAssistantsToForIntegration(
@@ -588,12 +581,10 @@ func TestAssistantKeyReachAndManagedConfiguration(t *testing.T) {
 	require.Equal(t, 1, changes)
 	require.False(t, attributed, "the update is Omnara's, not a person's")
 
-	// A process from the earlier release, still running, cannot move it back.
 	pass, err = organizations.UpdateAssistants(
 		ctx, "", agentconfig.CompileOptions{}, 100, orglifecycle.AssistantUpdateCursor{})
 	require.NoError(t, err)
 	require.Zero(t, pass.Updated)
-	// Nor can anything else: storage refuses to put an assistant on an earlier definition.
 	earlier := executionstore.CreateAgentConfigInput{OrgID: project.OrgUUID, ProjectID: project.ProjectUUID}
 	require.NoError(t, pool.QueryRow(ctx, `SELECT config.source, config.source_format,
         definition.configured_model_id, definition.compiled_definition, definition.effective_definition_hash
@@ -612,9 +603,6 @@ func TestAssistantKeyReachAndManagedConfiguration(t *testing.T) {
 	require.Equal(t, shippedVersion+1, version)
 }
 
-// What an assistant runs and the agent's record of which definition that is change in one
-// step. Two releases update the same assistant at once here, and whichever goes first the
-// two always agree, and the later release's update is never undone.
 func TestAssistantUpdatesFromTwoReleasesAtOnce(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -634,8 +622,6 @@ func TestAssistantUpdatesFromTwoReleasesAtOnce(t *testing.T) {
 		}
 	}
 
-	// Both have built their configuration and wait for the agent, one behind the other, so
-	// they are under way together.
 	hold := integrationdb.BeginTx(t, ctx, pool)
 	defer func() { _ = hold.Rollback(context.Background()) }()
 	_, err := hold.Exec(ctx, `SELECT 1 FROM agents WHERE id = $1 FOR UPDATE`, agentUUID)
@@ -649,13 +635,11 @@ func TestAssistantUpdatesFromTwoReleasesAtOnce(t *testing.T) {
 
 	text, version := assistantRuns(t, pool, agentUUID)
 	require.Equal(t, releases[version], text)
-	// Whichever went first, the later release's next look leaves the assistant on it.
 	_, err = update(shippedVersion + 2)()
 	require.NoError(t, err)
 	text, version = assistantRuns(t, pool, agentUUID)
 	require.Equal(t, releases[shippedVersion+2], text)
 	require.Equal(t, shippedVersion+2, version)
-	// And the release in between cannot take it back.
 	pass, err := update(shippedVersion + 1)()
 	require.NoError(t, err)
 	require.Zero(t, pass.Updated)
@@ -664,10 +648,6 @@ func TestAssistantUpdatesFromTwoReleasesAtOnce(t *testing.T) {
 	require.Equal(t, shippedVersion+2, version)
 }
 
-// The address an assistant reaches Omnara at is the installation's. One already built with it
-// is left alone. One that is not is moved to it by an ordinary run of the update, whether
-// the installation's address changed, the assistant could not be moved when it did, or the
-// assistant was created afterwards by a process that still had the old address.
 func TestAssistantFollowsTheInstallationsAddress(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -698,8 +678,6 @@ func TestAssistantFollowsTheInstallationsAddress(t *testing.T) {
 	_, unchanged := reaches(agentUUID)
 	require.Equal(t, builtConfig, unchanged)
 
-	// The installation moves while the assistant's model is not available to its project, so
-	// the assistant cannot be rebuilt yet. A later run moves it.
 	const moved = "https://omnara.example.net/mcp"
 	setTools := func(supported bool) {
 		_, err := pool.Exec(ctx, `UPDATE project_model_grants SET supports_tools = $2 WHERE project_id = $1`,
@@ -716,7 +694,6 @@ func TestAssistantFollowsTheInstallationsAddress(t *testing.T) {
 	require.Equal(t, orglifecycle.AssistantDefinitionVersion, version)
 	require.Zero(t, update(moved))
 
-	// An API process that still has the old address creates an assistant after all that.
 	late := createAssistantIn(t, handler, project, other, 1)
 	address, _ = reaches(late)
 	require.Equal(t, built, address)
@@ -724,7 +701,6 @@ func TestAssistantFollowsTheInstallationsAddress(t *testing.T) {
 	address, _ = reaches(late)
 	require.Equal(t, moved, address)
 
-	// With more assistants than a run looks at, each run goes on from where the last stopped.
 	const again = "https://omnara.example.org/mcp"
 	window = 1
 	require.EqualValues(t, 2, update(again)+update(again))
@@ -734,15 +710,12 @@ func TestAssistantFollowsTheInstallationsAddress(t *testing.T) {
 	}
 }
 
-// An assistant that cannot be moved does not hold up the ones after it: the pass goes on
-// from where it has got to.
 func TestAssistantUpdatePassesOverOneItCannotMove(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	pool, handler, project := assistantFixture(t)
 	twoAssistantProjects(t, handler, project)
 
-	// The one a pass meets first loses its model, so there is nothing to rebuild it with.
 	var first, second uuid.UUID
 	require.NoError(t, pool.QueryRow(ctx, `SELECT (array_agg(agent_id ORDER BY agent_id))[1],
         (array_agg(agent_id ORDER BY agent_id))[2] FROM assistant_agent_creations`).Scan(&first, &second))
@@ -765,8 +738,6 @@ func TestAssistantUpdatePassesOverOneItCannotMove(t *testing.T) {
 	text, _ := assistantRuns(t, pool, second)
 	require.Equal(t, later, text)
 
-	// Nor does it hold up the check on the ones already moved: the run that passes over it
-	// again also brings the other to the installation's new address.
 	const moved = "https://omnara.example.net/mcp"
 	pass = update(moved, orglifecycle.AssistantUpdateCursor{})
 	require.EqualValues(t, 1, pass.Updated)
@@ -779,8 +750,6 @@ func TestAssistantUpdatePassesOverOneItCannotMove(t *testing.T) {
 	require.Equal(t, moved, address)
 }
 
-// assistantRuns reports the instructions an assistant runs on and the number of the
-// definition its agent records for them.
 func assistantRuns(t *testing.T, pool *pgxpool.Pool, agentID uuid.UUID) (instruction string, version int32) {
 	t.Helper()
 	require.NoError(t, pool.QueryRow(t.Context(), `SELECT definition.compiled_definition->>'instruction',
@@ -792,8 +761,6 @@ func assistantRuns(t *testing.T, pool *pgxpool.Pool, agentID uuid.UUID) (instruc
 	return instruction, version
 }
 
-// twoAssistantProjects gives the fixture's organization a second project granted the same
-// model, and an assistant in each. It returns the second project's ID.
 func twoAssistantProjects(t *testing.T, handler http.Handler, project publicHTTPProject) string {
 	t.Helper()
 	other := otherProjectWithModel(t, handler, project)
@@ -802,8 +769,6 @@ func twoAssistantProjects(t *testing.T, handler http.Handler, project publicHTTP
 	return other
 }
 
-// otherProjectWithModel gives the fixture's organization a second project granted the same
-// model as the first, and returns its ID.
 func otherProjectWithModel(t *testing.T, handler http.Handler, project publicHTTPProject) string {
 	t.Helper()
 	headers := project.adminBrowserAuthHeaders()
@@ -820,8 +785,6 @@ func otherProjectWithModel(t *testing.T, handler http.Handler, project publicHTT
 	return otherID
 }
 
-// createAssistantIn creates an assistant for the fixture's admin in one of the organization's
-// projects, at the panel revision the admin is on, and returns its agent.
 func createAssistantIn(
 	t *testing.T, handler http.Handler, project publicHTTPProject, projectID string, revision int,
 ) uuid.UUID {
@@ -832,7 +795,6 @@ func createAssistantIn(
 	return mustPublicHTTPID(t, publicid.KindAgent, testutil.RequireType[string](t, created["agent_id"]))
 }
 
-// A second person in the assistant fixture's project, signed in to the dashboard as a viewer.
 func assistantProjectViewer(
 	t *testing.T,
 	pool *pgxpool.Pool,
@@ -857,8 +819,6 @@ func assistantProjectViewer(
 	return user, member.adminBrowserAuthHeaders()
 }
 
-// Only the person who created an assistant is told it is theirs, which is what lets it see
-// and act on their dashboard; someone else who connects to it gets a conversation only.
 func TestAgentPanelAssistantBelongsToItsCreator(t *testing.T) {
 	t.Parallel()
 	pool, handler, project := assistantFixture(t)
@@ -900,7 +860,6 @@ func TestAgentPanelJoinConnectAndAccessRevocation(t *testing.T) {
 	require.Equal(t, false, selection["can_operate"])
 	require.Equal(t, false, selection["own_assistant"])
 	require.Equal(t, agentID, selection["agent_id"])
-	// Creating the member's first org must preserve their explicit choice.
 	requestJSONWithHeaders(t, handler, "POST", "/api/v1/orgs", `{"name":"member-owned"}`, "", 201, headers)
 	panel = requestJSONWithHeaders(t, handler, "GET", "/api/v1/me/agent-panel", "", "", 200, headers)
 	require.NotContains(t, panel, "setup")
@@ -949,7 +908,6 @@ func TestAgentPanelOrgAndAccountDeletionCleanup(t *testing.T) {
 		200,
 		headers,
 	)
-	// An assistant does not stand in the way of deleting its organization or its creator's account.
 	requestJSONWithHeaders(t, handler, "PATCH", "/api/v1/me/agent-panel", `{"agent_id":null}`, "", 200, headers)
 	requestJSONWithHeaders(t, handler, "DELETE", "/api/v1/orgs/"+project.OrgID, "", "", 204, headers)
 	require.NoError(t, project.Store.Identity().DeleteUserAccount(t.Context(), project.AdminUserUUID))

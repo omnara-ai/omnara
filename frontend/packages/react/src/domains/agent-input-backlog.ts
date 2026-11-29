@@ -98,10 +98,6 @@ export interface AgentInputBacklogControls {
   move: (input: AgentInputBacklogMove) => Promise<OkResponse>
 }
 
-/**
- * The backlog as a conversation offers it. Canceling an input also takes away the copy the
- * conversation is still showing of it, through `dismissLocal`, which returns how to put it back.
- */
 export function agentInputBacklogControls(
   backlog: ReturnType<typeof useAgentInputBacklog>,
   inputs: AgentInputBacklogItem[],

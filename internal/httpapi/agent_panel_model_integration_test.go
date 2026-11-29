@@ -80,7 +80,6 @@ func TestAgentPanelRequiresConfiguredMCPOrigin(t *testing.T) {
 	unconfigured := newIntegrationServer(pool)
 	requestJSONWithHeaders(t, unconfigured, http.MethodPost, path, body, "", http.StatusServiceUnavailable, headers)
 	require.Equal(t, before, assistantCounts(t, pool))
-	// A trusted app origin is sufficient; the request host is never used for MCP.
 	fallback := newIntegrationServer(pool, WithPublicURL("https://example.com"))
 	headers["Origin"] = "https://example.com"
 	headers["Cookie"] = httpauth.BrowserSessionHostCookieName + "=" + project.AdminSession +

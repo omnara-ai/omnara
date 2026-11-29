@@ -55,7 +55,6 @@ export function Overview() {
       </div>
     )
   }
-  // A new organization has nothing to summarize yet: its owner sets up the assistant first.
   if (panel != null && activeOrg.role === 'owner' && overview.recent_agents.length === 0) {
     return (
       <div className="flex min-h-full flex-col items-center justify-center pb-2 sm:pb-3">

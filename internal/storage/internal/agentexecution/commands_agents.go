@@ -20,16 +20,15 @@ import (
 )
 
 type CreateAgentInput struct {
-	ID                      uuid.UUID
-	ProjectID               uuid.UUID
-	ParentID                uuid.UUID
-	ConfigID                uuid.UUID
-	ProfileID               uuid.UUID
-	Name                    string
-	SubagentKey             string
-	IdempotencyKey          string
-	ArchiveAfterIdleMinutes *int32
-	// Set for a built-in assistant: the definition its configuration was built from.
+	ID                         uuid.UUID
+	ProjectID                  uuid.UUID
+	ParentID                   uuid.UUID
+	ConfigID                   uuid.UUID
+	ProfileID                  uuid.UUID
+	Name                       string
+	SubagentKey                string
+	IdempotencyKey             string
+	ArchiveAfterIdleMinutes    *int32
 	AssistantDefinitionVersion int32
 }
 

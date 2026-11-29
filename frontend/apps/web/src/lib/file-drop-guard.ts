@@ -2,7 +2,6 @@ export function dragHasFiles(event: Pick<DragEvent, 'dataTransfer'>): boolean {
   return Array.from(event.dataTransfer?.types ?? []).includes('Files')
 }
 
-/** Keep a floating surface's file drops from reaching a background composer. */
 export function containFileDrop(
   event: Pick<DragEvent, 'dataTransfer' | 'preventDefault' | 'stopPropagation'>,
 ) {

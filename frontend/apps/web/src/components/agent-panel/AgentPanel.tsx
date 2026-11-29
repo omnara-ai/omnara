@@ -113,9 +113,7 @@ function overlaps(element: Element, other: Element): boolean {
 
 interface PanelRequests {
   open: number
-  /** Open once the conversation is no longer docked in a page: the assistant moved the user. */
   follow: number
-  /** Collapse so the page underneath is clear. */
   aside: number
 }
 
@@ -141,8 +139,6 @@ function usePanelState(requests: PanelRequests, docked: boolean) {
   return { expanded, setExpanded, opened, setOpened, settings, setSettings }
 }
 
-// One element holds the conversation for the life of the page. Moving it between the
-// corner panel and a page's dock keeps the draft, scroll position and stream.
 function createHost() {
   const host = document.createElement('div')
   host.setAttribute('data-assistant-surface', '')
@@ -194,12 +190,10 @@ function PanelSurface({
 
   return (
     <>
-      {/* Floats over the page, above pinned actions, without reserving layout space. */}
       <div
         data-assistant-surface
         className="above-pinned-actions pointer-events-none fixed top-3 right-3 z-40 flex flex-col items-end justify-end gap-3 *:pointer-events-auto sm:top-16 sm:right-4"
       >
-        {/* A nonmodal dialog handles Escape without trapping focus. */}
         {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions */}
         <dialog
           open={visible}
@@ -213,7 +207,6 @@ function PanelSurface({
             visible
               ? cn(
                   'bg-background animate-in fade-in-0 zoom-in-95 static m-0 flex max-h-[40rem] min-h-0 w-[calc(100vw-1.5rem)] origin-bottom-right flex-col overflow-hidden rounded-2xl border p-0 shadow-xl duration-[var(--duration-panel)] outline-none motion-reduce:animate-none sm:w-[27.5rem]',
-                  // A conversation fills the height; setup is only as tall as its form.
                   chatting && 'flex-1',
                 )
               : 'hidden'

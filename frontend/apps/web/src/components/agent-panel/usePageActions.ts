@@ -33,16 +33,11 @@ import {
 } from './page-snapshot'
 
 const pollMs = 150
-// How long a target gets to appear before the answer says it is not there.
-const findMs = 1000
-// A menu or dialog takes a moment to appear after the press.
-const reactMs = 250
-// The longest a click waits for the page it opened to finish loading.
-const settleMs = 3500
-// The longest a call waits for the conversation to show whose it is.
-const evidenceMs = 3000
+const targetAppearsMs = 1000
+const clickTakesEffectMs = 250
+const pageSettlesMs = 3500
+const ownershipKnownMs = 3000
 
-/** Aborts with the call, and when its time runs out. Returns the signal and how to let go of it. */
 function whileInTime({ signal, deadline }: Pick<PageActionLimits, 'signal' | 'deadline'>) {
   const controller = new AbortController()
   const stop = () => {
@@ -85,17 +80,23 @@ function pageSettled(router: PageRouter, pathname: string | null): boolean {
   )
 }
 
-/** What carrying out a page action needs from the dashboard around it. */
+async function pageSettlesAfterClick(
+  router: PageRouter,
+  destination: string | null,
+  deadline: number,
+) {
+  await new Promise((resolve) => setTimeout(resolve, clickTakesEffectMs))
+  await until(
+    () => (pageSettled(router, destination) ? true : null),
+    Math.min(pageSettlesMs, deadline - Date.now()),
+  )
+}
+
 export interface Surroundings {
   router: PageRouter | undefined
-  /**
-   * The signal for work that starts now. It aborts when the user stops looking: the
-   * conversation leaves the screen or the tab is hidden.
-   */
   looking: () => AbortSignal
   whose: (call: { turnID: string; toolCallID: string }) => ReturnType<typeof whoseCall>
-  /** Loads the conversation from before what is on hand, unless that is already under way. */
-  loadEarlier: () => void
+  loadEarlierConversation: () => void
   read: (
     call: Parameters<PageActionHost['read']>[0],
     signal: AbortSignal,
@@ -112,10 +113,10 @@ export function pageActionHost(around: Surroundings): PageActionHost {
       const whose = await until(
         () => {
           const known = around.whose(call)
-          if (known === 'unloaded') around.loadEarlier()
+          if (known === 'unloaded') around.loadEarlierConversation()
           return known === 'ours' || known === 'another' ? known : null
         },
-        Math.min(evidenceMs, deadline - Date.now()),
+        Math.min(ownershipKnownMs, deadline - Date.now()),
         signal,
       )
       return whose === 'ours'
@@ -130,7 +131,10 @@ export function pageActionHost(around: Surroundings): PageActionHost {
     },
     find: async (target, how, { signal, deadline }) => {
       const match = how === 'click' ? matchClickableOnPage : matchOnPage
-      const wait = Math.min(findMs, deadline - Date.now() - (how === 'click' ? cursorClickMs : 0))
+      const wait = Math.min(
+        targetAppearsMs,
+        deadline - Date.now() - (how === 'click' ? cursorClickMs : 0),
+      )
       const found = await until<PageMatch>(
         () => {
           const current = match(target)
@@ -155,8 +159,8 @@ export function pageActionHost(around: Surroundings): PageActionHost {
         }
         return null
       }
-      const blockedAtFirst = blocked()
-      if (blockedAtFirst != null) return blockedAtFirst
+      const blockedBeforeTravel = blocked()
+      if (blockedBeforeTravel != null) return blockedBeforeTravel
       const link = element instanceof HTMLAnchorElement ? element : null
       const leaves =
         link != null &&
@@ -165,38 +169,28 @@ export function pageActionHost(around: Surroundings): PageActionHost {
         const why = `${what} leaves the dashboard, so it was not clicked. Give the user the link instead.`
         return { outcome: 'refused', why }
       }
-      if (deadline - Date.now() < cursorClickMs + reactMs) {
+      if (deadline - Date.now() < cursorClickMs + clickTakesEffectMs) {
         const why = `There was no time left to click ${what}, so it was not clicked. Ask for it again.`
         return { outcome: 'refused', why }
       }
       const from = window.location.pathname
       try {
         await approachWithCursor(element, signal)
-        // Omnara is asked while the cursor presses: as late as possible, and at no cost in
-        // time. Either step throws if the call is called off, so nothing below follows one.
         const [waiting] = await Promise.all([stillWaiting(), pressWithCursor(signal)])
         signal.throwIfAborted()
         if (!waiting || Date.now() >= deadline) {
           const why = `Omnara had stopped waiting before ${what} could be clicked, so it was not clicked.`
           return { outcome: 'refused', why }
         }
-        // The page had the whole of the cursor's travel to change under it.
-        const blockedNow = blocked()
-        if (blockedNow != null) return blockedNow
+        const blockedAfterTravel = blocked()
+        if (blockedAfterTravel != null) return blockedAfterTravel
         if (link == null) {
           press(element)
         } else {
           if (link.pathname !== from) follow()
           router.history.push(`${link.pathname}${link.search}${link.hash}`)
         }
-        // From here the click has happened and is reported whatever follows, so nothing
-        // calls these waits off.
-        await new Promise((resolve) => setTimeout(resolve, reactMs))
-        const destination = link?.pathname ?? null
-        await until(
-          () => (pageSettled(router, destination) ? true : null),
-          Math.min(settleMs, deadline - Date.now()),
-        )
+        await pageSettlesAfterClick(router, link?.pathname ?? null, deadline)
       } finally {
         releaseCursor()
       }
@@ -219,20 +213,12 @@ export function pageActionHost(around: Surroundings): PageActionHost {
 }
 
 interface Viewer {
-  /** The assistant is the viewer's own. No other agent is given their dashboard. */
-  enabled: boolean
+  ownsAssistant: boolean
   actorId: string | undefined
 }
 
-/**
- * Carries out the assistant's page tool calls in this browser, with its cursor: clicking
- * something and reporting what the screen shows afterwards, or pointing at something and
- * reporting whether it was there. A call is taken up when the live conversation says it
- * became ready, so nothing from before this conversation was on screen ever runs. Calls take
- * turns in the order they were announced. Until something is clicked, a call stops when
- * Omnara stops waiting for it or the user stops looking: the conversation leaves the screen,
- * or the tab is hidden. Once something is clicked, that is reported.
- */
+const leftToItsTimeout = () => undefined
+
 export function usePageActions(
   scope: { orgID: string; projectID: string; agentID: string },
   chat: Pick<
@@ -260,13 +246,13 @@ export function usePageActions(
       chat.hasOlderMessages,
     ),
   )
-  const loadEarlier = useEffectEvent(() => {
+  const loadEarlierConversation = useEffectEvent(() => {
     if (!chat.isLoadingOlderMessages) chat.loadOlderMessages()
   })
   const point = useEffectEvent(surface.point)
   const follow = useEffectEvent(surface.follow)
 
-  const { enabled } = viewer
+  const { ownsAssistant } = viewer
   const { subscribeToolCallUpdates } = chat
   useEffect(() => {
     const looking = whileLooking()
@@ -275,8 +261,8 @@ export function usePageActions(
         router,
         looking: looking.signal,
         whose: (call) => whoseNow(call),
-        loadEarlier: () => {
-          loadEarlier()
+        loadEarlierConversation: () => {
+          loadEarlierConversation()
         },
         read: async (call, signal) => {
           const { data } = await sdk.getToolCall({
@@ -296,17 +282,16 @@ export function usePageActions(
     )
     const worker = createCustomToolWorker({ client, path: { orgID, projectID }, tools: page.tools })
     const unsubscribe = subscribeToolCallUpdates((update) => {
-      if (!enabled || update.agent_id !== agentID) return
+      if (!ownsAssistant || update.agent_id !== agentID) return
       const handled =
         update.state === 'ready'
           ? page.inLine(update.tool_call_id, () => worker.handle(update))
           : worker.handle(update)
-      // A call that is called off, or whose answer cannot be delivered, runs into its timeout.
-      void handled.catch(() => undefined)
+      void handled.catch(leftToItsTimeout)
     })
     return () => {
       unsubscribe()
       looking.stop()
     }
-  }, [agentID, client, enabled, orgID, projectID, router, subscribeToolCallUpdates])
+  }, [agentID, client, ownsAssistant, orgID, projectID, router, subscribeToolCallUpdates])
 }

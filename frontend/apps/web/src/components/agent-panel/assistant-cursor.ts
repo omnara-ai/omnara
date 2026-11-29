@@ -4,7 +4,6 @@ import { readLocal, writeLocal } from '@/lib/storage'
 
 export const cursorID = 'assistant-cursor'
 
-// Where the cursor last clicked, so its next move starts there instead of at the chat box.
 const positionKey = 'omnara:assistant-cursor'
 const positionSchema = z.object({ x: z.number(), y: z.number() })
 
@@ -14,10 +13,8 @@ const pressMs = 260
 const lingerMs = 1500
 const fadeMs = 300
 
-/** How long the cursor takes to reach something and press it. */
 export const cursorClickMs = glideMs + restMs + pressMs
 
-/** Lets the time pass, and stops with the signal's reason if it aborts first. */
 async function wait(ms: number, signal: AbortSignal): Promise<void> {
   await new Promise<void>((resolve) => {
     const timer = setTimeout(done, ms)
@@ -46,7 +43,6 @@ function lastPosition(): { x: number; y: number } | null {
   try {
     const stored = positionSchema.safeParse(JSON.parse(readLocal(positionKey) ?? 'null'))
     if (!stored.success) return null
-    // The window may have been resized since.
     return {
       x: Math.min(Math.max(stored.data.x, 0), window.innerWidth - 32),
       y: Math.min(Math.max(stored.data.y, 0), window.innerHeight - 32),
@@ -58,8 +54,11 @@ function lastPosition(): { x: number; y: number } | null {
 
 let fading: ReturnType<typeof setTimeout> | undefined
 
-// Room the label needs to the right of the cursor before it would leave the window.
 const labelRoom = 120
+
+function applyStartingPositionBeforeGliding(cursor: HTMLElement) {
+  cursor.getBoundingClientRect()
+}
 
 function place(cursor: HTMLElement, x: number, y: number, ms: number) {
   cursor.dataset.label = x > window.innerWidth - labelRoom ? 'before' : 'after'
@@ -67,10 +66,6 @@ function place(cursor: HTMLElement, x: number, y: number, ms: number) {
   cursor.style.transform = `translate(${String(x)}px, ${String(y)}px)`
 }
 
-/**
- * Brings the cursor to a point on screen. It starts from where it last stopped, or from the
- * conversation the first time. With reduced motion it appears there without travelling.
- */
 async function travel(
   cursor: HTMLElement,
   x: number,
@@ -93,8 +88,7 @@ async function travel(
   }
   cursor.dataset.state = 'moving'
   if (travels) {
-    // Reading layout applies the starting position before the glide begins.
-    cursor.getBoundingClientRect()
+    applyStartingPositionBeforeGliding(cursor)
     place(cursor, x, y, glideMs)
     await wait(glideMs, signal)
   }
@@ -106,7 +100,6 @@ function fade(cursor: HTMLElement) {
   cursor.dataset.state = 'hidden'
 }
 
-/** Moves the cursor, taking it off the screen at once if the move is called off part-way. */
 async function moving(move: (cursor: HTMLElement) => Promise<void>): Promise<void> {
   const cursor = document.getElementById(cursorID)
   if (cursor == null) return
@@ -119,7 +112,6 @@ async function moving(move: (cursor: HTMLElement) => Promise<void>): Promise<voi
   }
 }
 
-/** Shows the cursor going to the element it is about to click and coming to rest on it. */
 export function approachWithCursor(target: Element, signal: AbortSignal): Promise<void> {
   return moving(async (cursor) => {
     if (!inViewport(target)) target.scrollIntoView({ block: 'center' })
@@ -129,10 +121,6 @@ export function approachWithCursor(target: Element, signal: AbortSignal): Promis
   })
 }
 
-/**
- * Shows the cursor pressing where it rests. The caller does what the click stands for once
- * this is over, and nothing at all if it throws because the signal aborted first.
- */
 export function pressWithCursor(signal: AbortSignal): Promise<void> {
   return moving(async (cursor) => {
     cursor.dataset.state = 'pressing'
@@ -141,7 +129,6 @@ export function pressWithCursor(signal: AbortSignal): Promise<void> {
   })
 }
 
-/** Shows the cursor going to the element's corner, where it does not cover what it points at. */
 export function pointWithCursor(target: Element, signal: AbortSignal): Promise<void> {
   return moving(async (cursor) => {
     if (!inViewport(target)) target.scrollIntoView({ block: 'center' })
@@ -150,7 +137,6 @@ export function pointWithCursor(target: Element, signal: AbortSignal): Promise<v
   })
 }
 
-/** Lets the cursor fade once it has rested a moment; another click keeps it on screen. */
 export function releaseCursor() {
   const cursor = document.getElementById(cursorID)
   if (cursor == null) return
@@ -160,10 +146,7 @@ export function releaseCursor() {
   }, lingerMs)
 }
 
-/**
- * Clicks the element the way a mouse does. Menus, tabs and selects act on the press rather
- * than on the click that follows it, so the whole sequence is sent.
- */
+// Radix menus, tabs and selects open on pointerdown, not on click.
 export function press(element: Element) {
   const rect = element.getBoundingClientRect()
   const at = {

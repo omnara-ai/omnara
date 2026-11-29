@@ -19,20 +19,12 @@ export interface AssistantSurface {
   open: () => void
   ask: (text: string) => void
   registerSender: (sender: AssistantSender | null) => void
-  /** A page offers a place for the conversation to live in; null takes it back. */
   setDock: (element: HTMLElement | null) => void
-  /** A page that is itself the way to the assistant hides the corner launcher. */
   hideLauncher: (hidden: boolean) => void
-  /** Marks something on the page for the user; the corner panel steps aside if it covers it. */
   point: (pointer: PagePointer | null) => void
-  /** Keeps the conversation open through a move to another page that the assistant makes. */
   follow: () => void
 }
 
-/**
- * Holds questions asked before the conversation can take them, and sends them in order. A
- * question that fails to send is the conversation's to report; the ones after it still go out.
- */
 export function createAskQueue() {
   let sender: AssistantSender | null = null
   const waiting: ((sender: AssistantSender) => void)[] = []

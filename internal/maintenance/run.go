@@ -47,10 +47,8 @@ type Options struct {
 	GitHubHTTPClient     *http.Client
 	DefaultModelProvider *defaultprovider.Runner
 	ModelPrices          *modelprice.Source
-	// What this installation allows in an agent configuration, as the API applies it.
-	AgentConfigOptions agentconfig.CompileOptions
-	// Where built-in assistants reach this installation; see mcproute.PublicURL.
-	AssistantMCPURL string
+	AgentConfigOptions   agentconfig.CompileOptions
+	AssistantMCPURL      string
 }
 
 // Run runs every maintenance job on its own schedule until ctx ends.

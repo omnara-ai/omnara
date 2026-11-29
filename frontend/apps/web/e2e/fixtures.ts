@@ -43,10 +43,6 @@ export function requiredEnvironmentVariable(name: string): string {
   return value
 }
 
-/**
- * At the end of the page's scroll, the action is fully visible and clear of the floating assistant
- * launcher. With widths, checks each one at the current height and then restores the viewport.
- */
 export async function expectClearOfAssistantLauncher(
   page: Page,
   action: Locator,

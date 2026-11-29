@@ -12,13 +12,10 @@ import (
 )
 
 type ActivateConfigInput struct {
-	ConfigID       uuid.UUID
-	ActorID        uuid.UUID
-	IdempotencyKey string
-	Metadata       json.RawMessage
-	// Set when Omnara rebuilds a built-in assistant: the definition the config was built from.
-	// The activation is refused for an agent that is not an assistant, or is already on a
-	// later definition.
+	ConfigID                   uuid.UUID
+	ActorID                    uuid.UUID
+	IdempotencyKey             string
+	Metadata                   json.RawMessage
 	AssistantDefinitionVersion int32
 }
 

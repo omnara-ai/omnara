@@ -127,7 +127,6 @@ it('lets a project that already has a model be chosen when the first one has non
       )
       await new Promise((resolve) => setTimeout(resolve, 0))
     })
-    // The oldest project is prefilled and has no model, and the other can still be chosen.
     await waitForUI(() => {
       expect(button('Add a model')).toBeDefined()
     })

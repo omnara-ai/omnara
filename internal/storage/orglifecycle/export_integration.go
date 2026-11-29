@@ -34,8 +34,6 @@ func (s *Service) DeleteOrganizationOnceForIntegration(
 		})
 }
 
-// UpdateAssistantsToForIntegration runs the assistant update as another release would: with
-// a definition numbered version whose instructions are instruction.
 func (s *Service) UpdateAssistantsToForIntegration(
 	ctx context.Context,
 	mcpURL string,

@@ -13,16 +13,11 @@ import (
 	"github.com/omnara-ai/omnara/internal/toolpermission"
 )
 
-// AssistantDefinitionVersion numbers the built-in assistant's instructions and tools as this
-// release ships them. Raise it with every change to either. An assistant whose configuration
-// was built from a lower number is rebuilt from this one, and never the other way, so a
-// process from an older release that is still running cannot undo an update.
 const AssistantDefinitionVersion int32 = 1
 
 //go:embed assistant_instruction.md
 var assistantInstruction string
 
-// assistantDefinition is what every built-in assistant shares, under the number it ships as.
 type assistantDefinition struct {
 	version     int32
 	instruction string
@@ -32,8 +27,6 @@ func shippedAssistantDefinition() assistantDefinition {
 	return assistantDefinition{version: AssistantDefinitionVersion, instruction: assistantInstruction}
 }
 
-// Both page tools are answered by the dashboard in the user's browser. Their timeouts are what
-// the assistant waits when nobody has the dashboard open.
 const (
 	AssistantClickTool             = "dashboard_click"
 	AssistantPointAtTool           = "dashboard_point_at"
@@ -73,9 +66,6 @@ func assistantPageTool(description, inputSchema string, timeoutSeconds int) agen
 	}
 }
 
-// compileAssistantPreset builds one assistant's configuration: the definition every assistant
-// shares, with what is its own filled in. That is the address of this installation's API, the
-// model it runs on and the secret that holds its key.
 func compileAssistantPreset(
 	definition assistantDefinition,
 	mcpURL string,

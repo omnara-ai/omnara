@@ -11,17 +11,11 @@ const resourceParams = [
   'storeId',
 ] as const
 
-/**
- * What a message tells the agent about the page it was sent from. Only the assistant the
- * viewer created is told anything: for any other agent the page is not read at all.
- */
 export function dashboardPageContext(input: {
   pathname: string
   route: string | undefined
   params: Partial<Record<(typeof resourceParams)[number], string>>
-  /** Reads the page as the assistant will see it. */
   snapshot: () => string
-  /** The conversation is part of the page instead of floating over it. */
   docked: boolean
   viewedOrg: CurrentUserOrg | undefined
   selection: AgentPanelSelection

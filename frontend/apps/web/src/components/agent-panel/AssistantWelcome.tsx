@@ -6,7 +6,6 @@ import { AssistantContext } from './assistant-context'
 
 const starterPrompts = ['What is Omnara?', 'Help me build an agent']
 
-/** What an assistant nobody has spoken to yet shows in place of a conversation. */
 export function AssistantWelcome({ canAsk }: { canAsk: boolean }) {
   const { ask } = useContext(AssistantContext)
   return (

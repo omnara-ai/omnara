@@ -51,25 +51,7 @@ func (s *Store) CreateOrgAPIKeyWithPlaintext(
 	if err := lifecyclelock.EnterActiveOrganization(ctx, tx, input.OrgID); err != nil {
 		return CreatedOrgAPIKey{}, err
 	}
-	if _, err := qtx.LockUserForUpdate(
-		ctx,
-		dbsqlc.LockUserForUpdateParams{ID: input.CreatedByUserID},
-	); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return CreatedOrgAPIKey{}, storeerr.ErrNotFound
-		}
-		return CreatedOrgAPIKey{}, fmt.Errorf("lock org api key creator: %w", err)
-	}
-	if _, err := qtx.LockOrg(ctx, dbsqlc.LockOrgParams{ID: input.OrgID}); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return CreatedOrgAPIKey{}, storeerr.ErrNotFound
-		}
-		return CreatedOrgAPIKey{}, fmt.Errorf("lock org for api key: %w", err)
-	}
-	if err := ensureUserPrincipalStillActive(ctx, qtx, input.ActorPrincipal); err != nil {
-		return CreatedOrgAPIKey{}, err
-	}
-	created, _, err := insertOrgAPIKey(ctx, qtx, input, tokenID, token)
+	created, _, err := createOrgAPIKeyTx(ctx, qtx, input, tokenID, token)
 	if err != nil {
 		return CreatedOrgAPIKey{}, err
 	}
@@ -79,9 +61,6 @@ func (s *Store) CreateOrgAPIKeyWithPlaintext(
 	return created, nil
 }
 
-// CreateProjectOrgAPIKeyTx creates a member-role key whose only access is one role on one
-// project, inside the caller's transaction. The caller already holds the project's lifecycle
-// lock and the creator's row lock, and has confirmed the creator is still active.
 func (s *Store) CreateProjectOrgAPIKeyTx(
 	ctx context.Context,
 	tx dbsqlc.DBTX,
@@ -103,13 +82,7 @@ func (s *Store) CreateProjectOrgAPIKeyTx(
 		return CreatedOrgAPIKey{}, err
 	}
 	qtx := dbsqlc.New(tx)
-	if _, err := qtx.LockOrg(ctx, dbsqlc.LockOrgParams{ID: input.OrgID}); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return CreatedOrgAPIKey{}, storeerr.ErrNotFound
-		}
-		return CreatedOrgAPIKey{}, fmt.Errorf("lock org for api key: %w", err)
-	}
-	created, membershipID, err := insertOrgAPIKey(ctx, qtx, input, tokenID, token)
+	created, membershipID, err := createOrgAPIKeyTx(ctx, qtx, input, tokenID, token)
 	if err != nil {
 		return CreatedOrgAPIKey{}, err
 	}
@@ -124,14 +97,30 @@ func (s *Store) CreateProjectOrgAPIKeyTx(
 	return created, nil
 }
 
-// insertOrgAPIKey stores the key and its org membership, whose ID it also returns. The
-// caller holds the organization's row lock, which keeps the key limit exact.
-func insertOrgAPIKey(
+func createOrgAPIKeyTx(
 	ctx context.Context,
 	qtx *dbsqlc.Queries,
 	input CreateOrgAPIKeyInput,
 	tokenID, token string,
-) (CreatedOrgAPIKey, uuid.UUID, error) {
+) (created CreatedOrgAPIKey, orgMembershipID uuid.UUID, err error) {
+	if _, err := qtx.LockUserForUpdate(
+		ctx,
+		dbsqlc.LockUserForUpdateParams{ID: input.CreatedByUserID},
+	); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return CreatedOrgAPIKey{}, uuid.Nil, storeerr.ErrNotFound
+		}
+		return CreatedOrgAPIKey{}, uuid.Nil, fmt.Errorf("lock org api key creator: %w", err)
+	}
+	if _, err := qtx.LockOrg(ctx, dbsqlc.LockOrgParams{ID: input.OrgID}); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return CreatedOrgAPIKey{}, uuid.Nil, storeerr.ErrNotFound
+		}
+		return CreatedOrgAPIKey{}, uuid.Nil, fmt.Errorf("lock org for api key: %w", err)
+	}
+	if err := ensureUserPrincipalStillActive(ctx, qtx, input.ActorPrincipal); err != nil {
+		return CreatedOrgAPIKey{}, uuid.Nil, err
+	}
 	row, err := qtx.CreateOrgAPIKey(
 		ctx,
 		dbsqlc.CreateOrgAPIKeyParams{

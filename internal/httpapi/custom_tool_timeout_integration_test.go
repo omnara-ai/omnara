@@ -16,7 +16,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The answer to a submitted result describes the call as a read of it does, timeout included.
 func TestCustomToolResultReportsItsTimeout(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -49,8 +48,6 @@ func TestCustomToolResultReportsItsTimeout(t *testing.T) {
 	require.NotContains(t, call, "expires_in_ms")
 }
 
-// A result that arrives after the deadline is refused whether or not the expiry job has
-// reached the call yet, and the call keeps its timeout result either way.
 func TestCustomToolResultAfterTimeout(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

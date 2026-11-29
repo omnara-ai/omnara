@@ -32,7 +32,6 @@ type CompletedTool struct {
 	ResultID uuid.UUID
 	Event    ExecutionEvent
 	Changed  bool
-	// The call's deadline had passed, so it took its timeout result instead of the one offered.
 	TimedOut bool
 }
 

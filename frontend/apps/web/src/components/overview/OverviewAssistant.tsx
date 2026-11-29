@@ -4,11 +4,6 @@ import { useContext } from 'react'
 import { AssistantContext } from '@/components/agent-panel/assistant-context'
 import { Button } from '@/components/ui/button'
 
-/**
- * The Overview's main column when an assistant is connected: its conversation lives in
- * the page here, not in the corner. Inline-size containment keeps a long unbroken line
- * in the conversation from widening the page.
- */
 export function AssistantHome() {
   const { setDock } = useContext(AssistantContext)
   return (

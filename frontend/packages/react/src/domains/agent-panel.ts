@@ -17,14 +17,18 @@ import { useOmnaraClient } from '../omnara-client'
 import { invalidateOrgApiKeys } from './org-api-keys'
 import { invalidateSecretQueries } from './secrets'
 
+const modelProvisioningPollMs = 5_000
+const modelProvisioningPolls = 6
+const idlePollMs = 60_000
+
 export function useAgentPanel() {
   const client = useOmnaraClient()
   return useQuery({
     ...getAgentPanelOptions({ client }),
-    // Give initial model provisioning a short fast window; idle tabs and
-    // self-hosted projects without a model must not poll indefinitely at 5s.
     refetchInterval: (query) =>
-      query.state.data?.setup != null && query.state.dataUpdateCount < 6 ? 5_000 : 60_000,
+      query.state.data?.setup != null && query.state.dataUpdateCount < modelProvisioningPolls
+        ? modelProvisioningPollMs
+        : idlePollMs,
   })
 }
 

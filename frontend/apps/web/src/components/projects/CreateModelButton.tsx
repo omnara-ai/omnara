@@ -27,7 +27,6 @@ export function CreateModelButton() {
   )
 }
 
-/** The same trigger for any project the viewer can share org models with. */
 export function ProjectModelCreateButton({
   orgId,
   projectId,
@@ -38,7 +37,6 @@ export function ProjectModelCreateButton({
   projectId: string
   children: ReactNode
 } & Pick<ComponentProps<typeof Button>, 'size' | 'variant' | 'className'>) {
-  // The provider picker only sees loaded items, so load every page before offering it.
   const providersQuery = useModelProviders(orgId, { pageSize: 100 })
   const { items: providers, hasCompleteItems } = useCompleteInfiniteQueryItems(providersQuery, true)
   const [open, setOpen] = useState(false)
