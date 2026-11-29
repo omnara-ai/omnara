@@ -406,6 +406,19 @@ it('carries out the next call while the answer to the one before is still being 
   await expect(first.result).resolves.toMatchObject({ outcome: 'succeeded' })
 })
 
+it('carries a call out once when it is handed over again while it is in line', async () => {
+  const { host, call } = setup()
+  const clicking = deferred<PageClick>()
+  host.click.mockReturnValueOnce(clicking.promise)
+  const first = call(clickTool, { target: 'Models' })
+  const again = call(clickTool, { target: 'Models' })
+  await idle()
+  clicking.resolve({ outcome: 'clicked', what: 'link "Models" [e1]', opened: null })
+  await expect(first.result).resolves.toMatchObject({ outcome: 'succeeded' })
+  await expect(again.result).resolves.toMatchObject({ outcome: 'succeeded' })
+  expect(host.click).toHaveBeenCalledTimes(1)
+})
+
 it('answers a point while the cursor is still on its way, and holds the next call until it arrives', async () => {
   const arriving = deferred<undefined>()
   const { host, element, call } = setup()

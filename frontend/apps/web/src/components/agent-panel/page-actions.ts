@@ -181,6 +181,8 @@ interface Place {
   reached: Promise<void>
   /** Aborts when the user stops looking at any time after the call was announced. */
   looking: AbortSignal
+  /** What the call comes to, once a handler has taken it up. */
+  answer?: Promise<CustomToolHandlerResult>
   /**
    * Gives the turn up, once the cursor has finished what the call still has it doing. Only
    * the first time counts.
@@ -207,7 +209,7 @@ export function createPageTools(host: PageActionHost) {
    * from the same moment, so a call cannot outlast a look away by waiting.
    */
   async function inLine<T>(toolCallID: string, handle: () => Promise<T>): Promise<T> {
-    // Announced again, it is the same call, already in line.
+    // Announced again, it is the same call, already in line. Its handler answers once.
     if (places.has(toolCallID)) return handle()
     let leave: Place['leave'] = () => undefined
     const left = new Promise<void>((resolve) => {
@@ -257,44 +259,55 @@ export function createPageTools(host: PageActionHost) {
     }
   }
 
+  type CarryOut = (call: CustomToolCall, limits: PageActionLimits) => Promise<Carried>
+
+  async function inTurn(
+    carryOut: CarryOut,
+    call: CustomToolCall,
+    place: Place,
+  ): Promise<CustomToolHandlerResult> {
+    await place.reached
+    const within = {
+      signal: AbortSignal.any([call.signal, place.looking]),
+      deadline: call.answerBy == null ? Infinity : call.answerBy - answerMs,
+    }
+    const limits: PageActionLimits = {
+      ...within,
+      stillWaiting: async () => {
+        // An answer that was slow to arrive is counted from when it was asked for.
+        const asked = Date.now()
+        const now = await host.read(call, within).catch(() => null)
+        if (now == null || !now.ready) return false
+        return now.leftMs == null || asked + now.leftMs - answerMs > Date.now()
+      },
+    }
+    try {
+      // Being read and waiting for the calls ahead may have outlasted this one, or the
+      // user's attention.
+      within.signal.throwIfAborted()
+      if (!(await host.ours(call, within))) return { outcome: 'deferred' }
+      const carried = await carryOut(call, limits)
+      place.leave(carried.rest)
+      return carried.result
+    } catch (error) {
+      // Called off, and not by Omnara: the user was not looking, or stopped before anything
+      // was clicked. The call is left alone, for its timeout.
+      if (within.signal.aborted && !call.signal.aborted) return { outcome: 'deferred' }
+      throw error
+    } finally {
+      place.leave()
+    }
+  }
+
   const tool =
-    (
-      carryOut: (call: CustomToolCall, limits: PageActionLimits) => Promise<Carried>,
-    ): CustomToolHandler =>
+    (carryOut: CarryOut): CustomToolHandler =>
     async (call): Promise<CustomToolHandlerResult> => {
       const place = places.get(call.toolCallID)
       if (place == null) throw new Error(`Page call ${call.toolCallID} was not announced.`)
-      await place.reached
-      const within = {
-        signal: AbortSignal.any([call.signal, place.looking]),
-        deadline: call.answerBy == null ? Infinity : call.answerBy - answerMs,
-      }
-      const limits: PageActionLimits = {
-        ...within,
-        stillWaiting: async () => {
-          // An answer that was slow to arrive is counted from when it was asked for.
-          const asked = Date.now()
-          const now = await host.read(call, within).catch(() => null)
-          if (now == null || !now.ready) return false
-          return now.leftMs == null || asked + now.leftMs - answerMs > Date.now()
-        },
-      }
-      try {
-        // Being read and waiting for the calls ahead may have outlasted this one, or the
-        // user's attention.
-        within.signal.throwIfAborted()
-        if (!(await host.ours(call, within))) return { outcome: 'deferred' }
-        const carried = await carryOut(call, limits)
-        place.leave(carried.rest)
-        return carried.result
-      } catch (error) {
-        // Called off, and not by Omnara: the user was not looking, or stopped before anything
-        // was clicked. The call is left alone, for its timeout.
-        if (within.signal.aborted && !call.signal.aborted) return { outcome: 'deferred' }
-        throw error
-      } finally {
-        place.leave()
-      }
+      // Handed over again while it is in line, it is still one call: it acts once and has
+      // one answer.
+      place.answer ??= inTurn(carryOut, call, place)
+      return place.answer
     }
 
   return {
