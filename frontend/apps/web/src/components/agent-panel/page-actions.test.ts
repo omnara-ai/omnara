@@ -126,14 +126,13 @@ it.each([
   expect(whoseCall(events(), call, me, older)).toBe('another')
 })
 
+it('says the turn is not loaded when it began before the events on hand', () => {
+  const events = [said('t', 'me', 'from-this-window'), called('t', 'tcl_1')]
+  expect(whoseCall(events, call, me, true)).toBe('unloaded')
+})
+
 // A call can be announced before the conversation holds what settles whose it is.
 it.each([
-  {
-    name: 'the start of the turn is not loaded',
-    events: () => [said('t', 'me', 'from-this-window'), called('t', 'tcl_1')],
-    older: true,
-    asker: me,
-  },
   {
     name: 'the model output that made the call has not arrived',
     events: () => [called('old'), said('t', 'me', 'from-this-window'), called('t', 'tcl_other')],

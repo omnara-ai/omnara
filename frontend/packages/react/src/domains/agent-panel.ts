@@ -10,11 +10,11 @@ import {
   getOrgOverviewQueryKey,
   listAgentsQueryKey,
   listOrgAgentsQueryKey,
-  listPersonalAccessTokensQueryKey,
 } from '@omnara/sdk/tanstack'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { useOmnaraClient } from '../omnara-client'
+import { invalidateOrgApiKeys } from './org-api-keys'
 import { invalidateSecretQueries } from './secrets'
 
 export function useAgentPanel() {
@@ -66,7 +66,7 @@ export function useCreateAssistantAgent() {
       void queryClient.invalidateQueries({
         queryKey: listAgentsQueryKey({ client, path: { orgID, projectID: body.project_id } }),
       })
-      void queryClient.invalidateQueries({ queryKey: listPersonalAccessTokensQueryKey({ client }) })
+      void invalidateOrgApiKeys(queryClient)
       void queryClient.invalidateQueries({
         queryKey: listOrgAgentsQueryKey({ client, path: { orgID } }),
       })

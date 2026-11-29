@@ -21,7 +21,7 @@ export function useOrgApiKeys(orgID: string, pageSize = DEFAULT_LIST_PAGE_SIZE) 
   })
 }
 
-function invalidateOrgApiKeys(queryClient: ReturnType<typeof useQueryClient>) {
+export function invalidateOrgApiKeys(queryClient: ReturnType<typeof useQueryClient>) {
   return queryClient.invalidateQueries({
     predicate: (query) => {
       return generatedQueryKey(query)?._id === 'listOrgApiKeys'

@@ -64,8 +64,9 @@ export interface Asker {
  * ref the call can name, belongs to this window and to no other.
  *
  * A call can be announced before the conversation holds what settles this, so the answer is
- * `unknown` until it does: the viewer's own actor, the start of the call's turn, and the
- * model output that made the call.
+ * `unknown` until it does: the viewer's own actor, the call's turn, and the model output that
+ * made the call. It is `unloaded` when the turn began before the events on hand, so that who
+ * else spoke in it is not known until older events are loaded.
  *
  * A change of configuration is not something a person tells the assistant here. The server
  * lets nobody but Omnara change the configuration of an assistant whose page tools run, so
@@ -76,10 +77,11 @@ export function whoseCall(
   call: { turnID: string; toolCallID: string },
   asker: Asker,
   olderEventsExist: boolean,
-): 'ours' | 'another' | 'unknown' {
+): 'ours' | 'another' | 'unknown' | 'unloaded' {
   if (asker.actorID == null) return 'unknown'
   const first = events.findIndex((event) => event.turn_id === call.turnID)
-  if (first === -1 || (first === 0 && olderEventsExist)) return 'unknown'
+  if (first === -1) return 'unknown'
+  if (first === 0 && olderEventsExist) return 'unloaded'
   const turn = events.filter((event) => event.turn_id === call.turnID)
   const made = turn.find(
     (event) =>

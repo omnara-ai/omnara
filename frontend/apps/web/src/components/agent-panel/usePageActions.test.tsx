@@ -64,16 +64,21 @@ function Actions({
   enabled,
   events,
   subscribe,
+  loadOlder,
 }: {
   enabled: boolean
   events: AgentEvent[]
   subscribe: Subscribe
+  /** Set while the conversation has events from before the ones given. */
+  loadOlder?: () => void
 }) {
   usePageActions(
     scope,
     {
       events,
-      hasOlderMessages: false,
+      hasOlderMessages: loadOlder != null,
+      isLoadingOlderMessages: false,
+      loadOlderMessages: loadOlder ?? (() => undefined),
       sentInput: (key) => key === 'sent-here',
       subscribeToolCallUpdates: subscribe,
     },
@@ -120,11 +125,11 @@ function mount() {
     announce = listener
     return () => undefined
   }
-  const render = (enabled: boolean, events: AgentEvent[]) => {
+  const render = (enabled: boolean, events: AgentEvent[], loadOlder?: () => void) => {
     act(() => {
       root.render(
         <OmnaraClientProvider client={client}>
-          <Actions enabled={enabled} events={events} subscribe={subscribe} />
+          <Actions enabled={enabled} events={events} subscribe={subscribe} loadOlder={loadOlder} />
         </OmnaraClientProvider>,
       )
     })
@@ -184,6 +189,29 @@ it('carries out a call announced before the model output that made it has arrive
   }
 })
 
+it('loads the start of a turn that began before the conversation on hand, then carries the call out', async () => {
+  const page = mount()
+  try {
+    // Only the end of the turn is loaded, so who else spoke in it is not known yet.
+    const loadOlder = vi.fn(() => {
+      page.render(true, [asked, made])
+    })
+    page.render(true, [made], loadOlder)
+    await page.announce()
+    await vi.waitFor(
+      () => {
+        expect(
+          page.api.requestsTo('POST', `${callPath}/result`).map(({ body }) => body),
+        ).toMatchObject([{ outcome: 'failed' }])
+      },
+      { timeout: 4000 },
+    )
+    expect(loadOlder).toHaveBeenCalled()
+  } finally {
+    page.unmount()
+  }
+})
+
 it('reports a click that happened even though the user stopped looking as it landed', async () => {
   // happy-dom has no layout, so nothing would count as shown.
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 10, 10))
@@ -204,6 +232,7 @@ it('reports a click that happened even though the user stopped looking as it lan
       },
       looking: () => looking.signal,
       whose: () => 'ours',
+      loadEarlier: () => undefined,
       read: () => Promise.resolve({ ready: true, leftMs: 5000 }),
       point: () => undefined,
       follow: () => undefined,

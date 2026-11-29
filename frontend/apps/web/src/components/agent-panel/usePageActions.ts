@@ -94,6 +94,8 @@ export interface Surroundings {
    */
   looking: () => AbortSignal
   whose: (call: { turnID: string; toolCallID: string }) => ReturnType<typeof whoseCall>
+  /** Loads the conversation from before what is on hand, unless that is already under way. */
+  loadEarlier: () => void
   read: (
     call: Parameters<PageActionHost['read']>[0],
     signal: AbortSignal,
@@ -110,7 +112,8 @@ export function pageActionHost(around: Surroundings): PageActionHost {
       const whose = await until(
         () => {
           const known = around.whose(call)
-          return known === 'unknown' ? null : known
+          if (known === 'unloaded') around.loadEarlier()
+          return known === 'ours' || known === 'another' ? known : null
         },
         Math.min(evidenceMs, deadline - Date.now()),
         signal,
@@ -234,7 +237,12 @@ export function usePageActions(
   scope: { orgID: string; projectID: string; agentID: string },
   chat: Pick<
     UseAgentChatResult,
-    'events' | 'hasOlderMessages' | 'sentInput' | 'subscribeToolCallUpdates'
+    | 'events'
+    | 'hasOlderMessages'
+    | 'isLoadingOlderMessages'
+    | 'loadOlderMessages'
+    | 'sentInput'
+    | 'subscribeToolCallUpdates'
   >,
   viewer: Viewer,
 ) {
@@ -252,6 +260,9 @@ export function usePageActions(
       chat.hasOlderMessages,
     ),
   )
+  const loadEarlier = useEffectEvent(() => {
+    if (!chat.isLoadingOlderMessages) chat.loadOlderMessages()
+  })
   const point = useEffectEvent(surface.point)
   const follow = useEffectEvent(surface.follow)
 
@@ -264,6 +275,9 @@ export function usePageActions(
         router,
         looking: looking.signal,
         whose: (call) => whoseNow(call),
+        loadEarlier: () => {
+          loadEarlier()
+        },
         read: async (call, signal) => {
           const { data } = await sdk.getToolCall({
             client,

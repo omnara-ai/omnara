@@ -7,7 +7,7 @@ import {
   type ProjectModelGrantListItem,
   type VisibleProject,
 } from '@omnara/sdk'
-import { getAgentPanelQueryKey } from '@omnara/sdk/tanstack'
+import { getAgentPanelQueryKey, listOrgApiKeysQueryKey } from '@omnara/sdk/tanstack'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -132,6 +132,9 @@ it('creates with the prefilled project and the first model that supports tools, 
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   })
   cache.setQueryData(getAgentPanelQueryKey({ client }), panel)
+  // The assistant is given an organization key, so a list of those is out of date afterwards.
+  const orgKeys = listOrgApiKeysQueryKey({ client, path: { orgID: org.id } })
+  cache.setQueryData(orgKeys, { data: [], next_cursor: null })
   const created = vi.fn()
   function Form({ panel: current }: { panel: AgentPanel }) {
     const create = useCreateAssistantAgent()
@@ -186,6 +189,7 @@ it('creates with the prefilled project and the first model that supports tools, 
     expect(api.requestsTo('POST', createPath).map(({ body }) => body)).toMatchObject([
       { project_id: project.id, model_id: grant.model.id, automatic: false },
     ])
+    expect(cache.getQueryState(orgKeys)?.isInvalidated).toBe(true)
   } finally {
     finishRefresh()
     act(() => {
