@@ -20,10 +20,12 @@ CREATE INDEX agent_panel_preferences_pending_project_idx ON agent_panel_preferen
 -- A built-in dashboard assistant's configuration is Omnara's to maintain. This is the
 -- number of the definition its current configuration was built from, and it changes only
 -- together with that configuration. Every other agent has none.
-ALTER TABLE agents ADD COLUMN assistant_definition_version integer
-    CHECK (assistant_definition_version > 0);
-CREATE INDEX agents_assistant_definition_idx ON agents(assistant_definition_version, id)
-    WHERE assistant_definition_version IS NOT NULL;
+-- The check is added NOT VALID so this transaction never scans agents. Migration 79
+-- validates it and builds the column's index without blocking them.
+ALTER TABLE agents
+    ADD COLUMN assistant_definition_version integer,
+    ADD CONSTRAINT agents_assistant_definition_version_check
+        CHECK (assistant_definition_version > 0) NOT VALID;
 
 -- Provenance is independent of the user's current selection. It supplies
 -- request replay, credential teardown and onboarding activity exclusion.
