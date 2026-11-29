@@ -13,15 +13,9 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 )
 
-type AssistantUpdateCursor struct {
-	BehindVersion  int32
-	BehindAgentID  uuid.UUID
-	CurrentAgentID uuid.UUID
-}
-
 type AssistantUpdateResult struct {
 	Updated int64
-	Next    AssistantUpdateCursor
+	Next    uuid.UUID
 	More    bool
 }
 
@@ -30,7 +24,7 @@ func (s *Service) UpdateAssistants(
 	mcpURL string,
 	options agentconfig.CompileOptions,
 	limit int32,
-	after AssistantUpdateCursor,
+	after uuid.UUID,
 ) (AssistantUpdateResult, error) {
 	return s.updateAssistants(ctx, shippedAssistantDefinition(), mcpURL, options, limit, after)
 }
@@ -41,7 +35,7 @@ func (s *Service) updateAssistants(
 	mcpURL string,
 	options agentconfig.CompileOptions,
 	limit int32,
-	after AssistantUpdateCursor,
+	after uuid.UUID,
 ) (AssistantUpdateResult, error) {
 	result := AssistantUpdateResult{Next: after}
 	if mcpURL != "" {
@@ -52,8 +46,23 @@ func (s *Service) updateAssistants(
 		}
 		mcpURL = asCompiled
 	}
+	assistants, err := s.q.ListAssistantsForUpdate(ctx, dbsqlc.ListAssistantsForUpdateParams{
+		AfterAgentID: after, LimitCount: limit,
+	})
+	if err != nil {
+		return result, fmt.Errorf("list assistants: %w", err)
+	}
 	var failures []error
-	update := func(assistant dbsqlc.ListAssistantsForUpdateRow) bool {
+	for _, assistant := range assistants {
+		if ctx.Err() != nil {
+			return result, errors.Join(failures...)
+		}
+		result.Next = assistant.AgentID
+		atThisAddress := mcpURL == "" || assistant.McpUrl == mcpURL
+		if assistant.DefinitionVersion > definition.version ||
+			(assistant.DefinitionVersion == definition.version && atThisAddress) {
+			continue
+		}
 		moved, err := s.updateAssistant(ctx, definition, mcpURL, options, assistant)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("update assistant %s: %w", assistant.AgentID, err))
@@ -61,55 +70,12 @@ func (s *Service) updateAssistants(
 		if moved {
 			result.Updated++
 		}
-		return moved
 	}
-
-	behind, err := s.q.ListAssistantsForUpdate(ctx, dbsqlc.ListAssistantsForUpdateParams{
-		ThroughDefinitionVersion: definition.version - 1, LimitCount: limit,
-		AfterDefinitionVersion: after.BehindVersion, AfterAgentID: after.BehindAgentID,
-	})
-	if err != nil {
-		return result, fmt.Errorf("list assistants behind the definition: %w", err)
+	reachedTheLast := len(assistants) < int(limit)
+	if reachedTheLast {
+		result.Next = uuid.Nil
 	}
-	for _, assistant := range behind {
-		if ctx.Err() != nil {
-			result.More = true
-			return result, errors.Join(failures...)
-		}
-		result.Next.BehindVersion, result.Next.BehindAgentID = assistant.DefinitionVersion, assistant.AgentID
-		update(assistant)
-	}
-	result.More = len(behind) >= int(limit)
-	if !result.More {
-		result.Next.BehindVersion, result.Next.BehindAgentID = 0, uuid.Nil
-	}
-	if mcpURL == "" {
-		return result, errors.Join(failures...)
-	}
-
-	current, err := s.q.ListAssistantsForUpdate(ctx, dbsqlc.ListAssistantsForUpdateParams{
-		ThroughDefinitionVersion: definition.version, LimitCount: limit,
-		AfterDefinitionVersion: definition.version, AfterAgentID: after.CurrentAgentID,
-	})
-	if err != nil {
-		return result, errors.Join(append(failures, fmt.Errorf("list assistants on the definition: %w", err))...)
-	}
-	moved := false
-	for _, assistant := range current {
-		if ctx.Err() != nil {
-			result.More = true
-			return result, errors.Join(failures...)
-		}
-		result.Next.CurrentAgentID = assistant.AgentID
-		if assistant.McpUrl != mcpURL && update(assistant) {
-			moved = true
-		}
-	}
-	if len(current) < int(limit) {
-		result.Next.CurrentAgentID = uuid.Nil
-	}
-	addressChangedForMany := moved && len(current) >= int(limit)
-	result.More = result.More || addressChangedForMany
+	result.More = result.Updated > 0 && !reachedTheLast
 	return result, errors.Join(failures...)
 }
 

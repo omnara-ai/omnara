@@ -26,7 +26,7 @@ export type AgentChatSource = 'web' | 'cli'
 
 export interface AgentChatOptions {
   source: AgentChatSource
-  getContext?: () => string | undefined
+  getContext?: () => string
 }
 
 export type CreateAgentInputOptions = Parameters<typeof sdk.createAgentInput<true>>[0]

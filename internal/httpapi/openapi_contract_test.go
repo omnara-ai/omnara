@@ -209,7 +209,7 @@ func TestOpenAPIReplaySafetyAnnotations(t *testing.T) {
 		}
 	}
 	slices.Sort(annotated)
-	want := []string{"archiveAgent", "createAssistantAgent", "submitToolCallResult", "writeMemoryFile"}
+	want := []string{"archiveAgent", "submitToolCallResult", "writeMemoryFile"}
 	if !slices.Equal(annotated, want) {
 		t.Errorf("replay-safe mutations = %v, want reviewed operations %v", annotated, want)
 	}

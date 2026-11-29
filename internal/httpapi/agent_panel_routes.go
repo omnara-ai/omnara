@@ -51,11 +51,10 @@ func (s strictOpenAPIServer) agentPanelResponse(
 			return openapi.AgentPanel{}, err
 		}
 		response.Selection = &openapi.AgentPanelSelection{
-			AgentId:      agentID,
-			Name:         record.Selection.Name,
-			Scope:        scope,
-			CanOperate:   record.Selection.CanOperate,
-			OwnAssistant: record.Selection.OwnAssistant,
+			AgentId:    agentID,
+			Name:       record.Selection.Name,
+			Scope:      scope,
+			CanOperate: record.Selection.CanOperate,
 		}
 	}
 	if record.Setup != nil {
@@ -64,7 +63,7 @@ func (s strictOpenAPIServer) agentPanelResponse(
 			return openapi.AgentPanel{}, err
 		}
 		response.Setup = &openapi.AgentPanelSetup{
-			Scope: scope, Model: openapi.AgentPanelSetupModel(record.Setup.Model), RequestId: record.Setup.ProjectID,
+			Scope: scope, Model: openapi.AgentPanelSetupModel(record.Setup.Model),
 		}
 	}
 	return response, nil
@@ -153,9 +152,8 @@ func (s strictOpenAPIServer) CreateAssistantAgent(
 	}
 	agentID, err := s.server.store.Organizations().CreateAssistantAgent(ctx, orglifecycle.CreateAssistantAgentInput{
 		Principal: principal, OrgID: org.ID, ProjectID: projectID, ModelID: modelID,
-		RequestID: body.RequestId, ExpectedRevision: body.ExpectedRevision, Automatic: body.Automatic,
-		MCPURL:             mcpURL,
-		AgentConfigOptions: s.server.agentConfigOptions,
+		ExpectedRevision: body.ExpectedRevision, Automatic: body.Automatic,
+		MCPURL: mcpURL, AgentConfigOptions: s.server.agentConfigOptions,
 	})
 	if err != nil {
 		return nil, apierror.OrgScoped(err)

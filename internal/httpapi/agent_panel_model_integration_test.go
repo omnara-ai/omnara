@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestAgentPanelExplicitModelAndReplayScope(t *testing.T) {
+func TestAgentPanelExplicitModel(t *testing.T) {
 	t.Parallel()
 	pool, handler, project := assistantFixture(t)
 	foreign := bootstrapPublicHTTPProject(t, handler, "foreign-assistant")
@@ -27,10 +27,7 @@ func TestAgentPanelExplicitModelAndReplayScope(t *testing.T) {
 	).Scan(&foreignModelID))
 	headers := project.adminBrowserAuthHeaders()
 	path := "/api/v1/orgs/" + project.OrgID + "/assistant-agents"
-	requestID := uuid.New()
-	body := map[string]any{
-		"project_id": project.ProjectID, "request_id": requestID, "expected_revision": 0, "automatic": false,
-	}
+	body := map[string]any{"project_id": project.ProjectID, "expected_revision": 0, "automatic": false}
 	create := func(status int) map[string]any {
 		t.Helper()
 		encoded, err := json.Marshal(body)
@@ -62,18 +59,12 @@ func TestAgentPanelExplicitModelAndReplayScope(t *testing.T) {
         JOIN agent_config_definitions definition ON definition.id=config.definition_id
         WHERE agent.id=$1`, agentID).Scan(&selectedModel))
 	require.Equal(t, modelID, selectedModel)
-	second := requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs/"+project.OrgID+"/projects",
-		`{"name":"Another home"}`, "", http.StatusCreated, headers)
-	body["project_id"] = second["id"]
-	after := assistantCounts(t, pool)
-	create(http.StatusConflict)
-	require.Equal(t, after, assistantCounts(t, pool))
 }
 
 func TestAgentPanelRequiresConfiguredMCPOrigin(t *testing.T) {
 	t.Parallel()
 	pool, _, project := assistantFixture(t)
-	body := assistantBody(t, project, uuid.New(), 0, false)
+	body := assistantBody(t, project, 0, false)
 	path := "/api/v1/orgs/" + project.OrgID + "/assistant-agents"
 	headers := project.adminBrowserAuthHeaders()
 	before := assistantCounts(t, pool)
@@ -97,7 +88,7 @@ func TestAgentPanelRequiresConfiguredMCPOrigin(t *testing.T) {
 func TestAgentPanelPrivateMCPOriginRequiresAllowlist(t *testing.T) {
 	t.Parallel()
 	pool, _, project := assistantFixture(t)
-	body := assistantBody(t, project, uuid.New(), 0, false)
+	body := assistantBody(t, project, 0, false)
 	path := "/api/v1/orgs/" + project.OrgID + "/assistant-agents"
 	headers := project.adminBrowserAuthHeaders()
 	options := []Option{WithPublicURL("http://example.com"), WithPublicAPIURL("http://10.23.0.4:8080/api/v1")}

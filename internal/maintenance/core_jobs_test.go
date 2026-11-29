@@ -46,7 +46,7 @@ func TestCoreMaintenanceJobsReportOutcomes(t *testing.T) {
 		{"update assistants", "updated assistants", "update assistants",
 			func(log *slog.Logger, err error) func(context.Context) maintenanceResult {
 				return updateAssistants(log, func(
-					context.Context, int32, orglifecycle.AssistantUpdateCursor,
+					context.Context, int32, uuid.UUID,
 				) (orglifecycle.AssistantUpdateResult, error) {
 					return orglifecycle.AssistantUpdateResult{Updated: 1}, err
 				})
@@ -119,8 +119,7 @@ func TestCoreMaintenanceJobsReportOutcomes(t *testing.T) {
 
 func TestAssistantUpdateGoesOnFromWhereTheLastRunStopped(t *testing.T) {
 	t.Parallel()
-	first := orglifecycle.AssistantUpdateCursor{BehindVersion: 1, BehindAgentID: uuid.New()}
-	second := orglifecycle.AssistantUpdateCursor{CurrentAgentID: uuid.New()}
+	first, second := uuid.New(), uuid.New()
 	passes := []struct {
 		result orglifecycle.AssistantUpdateResult
 		err    error
@@ -129,9 +128,9 @@ func TestAssistantUpdateGoesOnFromWhereTheLastRunStopped(t *testing.T) {
 		{orglifecycle.AssistantUpdateResult{Next: second}, errors.New("one assistant could not be updated")},
 		{orglifecycle.AssistantUpdateResult{}, nil},
 	}
-	var asked []orglifecycle.AssistantUpdateCursor
+	var asked []uuid.UUID
 	job := updateAssistants(slog.New(slog.DiscardHandler), func(
-		_ context.Context, _ int32, after orglifecycle.AssistantUpdateCursor,
+		_ context.Context, _ int32, after uuid.UUID,
 	) (orglifecycle.AssistantUpdateResult, error) {
 		pass := passes[len(asked)]
 		asked = append(asked, after)
@@ -140,7 +139,7 @@ func TestAssistantUpdateGoesOnFromWhereTheLastRunStopped(t *testing.T) {
 	for range passes {
 		job(t.Context())
 	}
-	require.Equal(t, []orglifecycle.AssistantUpdateCursor{{}, first, second}, asked)
+	require.Equal(t, []uuid.UUID{uuid.Nil, first, second}, asked)
 }
 
 func TestCleanupJobsRerunOnlyWhileBehind(t *testing.T) {

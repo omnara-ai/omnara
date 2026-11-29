@@ -19,9 +19,8 @@ export function dashboardPageContext(input: {
   docked: boolean
   viewedOrg: CurrentUserOrg | undefined
   selection: AgentPanelSelection
-}): string | undefined {
+}): string {
   const { pathname, route, params, snapshot, docked, viewedOrg, selection } = input
-  if (!selection.own_assistant) return undefined
   const resources: Record<string, string> = {}
   for (const key of resourceParams) {
     const value = params[key]

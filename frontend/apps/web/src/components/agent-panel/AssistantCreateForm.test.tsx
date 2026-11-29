@@ -81,7 +81,6 @@ it('creates with the prefilled project and the first model that supports tools, 
       agent_id: fakeId('agt'),
       name: 'Omnara assistant',
       can_operate: true,
-      own_assistant: true,
       scope: {
         org_id: org.id,
         org_name: org.name,

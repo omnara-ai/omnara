@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/log/logent"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
@@ -69,11 +70,9 @@ func expireCustomTools(
 
 func updateAssistants(
 	log *slog.Logger,
-	update func(
-		context.Context, int32, orglifecycle.AssistantUpdateCursor,
-	) (orglifecycle.AssistantUpdateResult, error),
+	update func(context.Context, int32, uuid.UUID) (orglifecycle.AssistantUpdateResult, error),
 ) func(context.Context) maintenanceResult {
-	var after orglifecycle.AssistantUpdateCursor
+	var after uuid.UUID
 	return func(ctx context.Context) maintenanceResult {
 		pass, err := update(ctx, assistantUpdateBatchSize, after)
 		after = pass.Next

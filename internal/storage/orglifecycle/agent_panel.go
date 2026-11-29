@@ -3,7 +3,6 @@ package orglifecycle
 import (
 	"context"
 	"errors"
-	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -31,10 +30,9 @@ type AgentPanelScope struct {
 
 type AgentPanelSelection struct {
 	AgentPanelScope
-	AgentID      uuid.UUID
-	Name         string
-	CanOperate   bool
-	OwnAssistant bool
+	AgentID    uuid.UUID
+	Name       string
+	CanOperate bool
 }
 
 const (
@@ -101,14 +99,8 @@ func (s *Service) GetAgentPanel(
 				if err != nil {
 					return AgentPanelRecord{}, err
 				}
-				own, err := s.q.IsOwnAssistantAgent(ctx, dbsqlc.IsOwnAssistantAgentParams{
-					AgentID: agent.ID, UserID: principal.ID,
-				})
-				if err != nil {
-					return AgentPanelRecord{}, err
-				}
 				result.Selection = &AgentPanelSelection{
-					AgentPanelScope: scope, AgentID: agent.ID, Name: agent.Name, CanOperate: allowed, OwnAssistant: own,
+					AgentPanelScope: scope, AgentID: agent.ID, Name: agent.Name, CanOperate: allowed,
 				}
 			}
 		}
@@ -252,7 +244,6 @@ type CreateAssistantAgentInput struct {
 	OrgID              uuid.UUID
 	ProjectID          uuid.UUID
 	ModelID            uuid.UUID
-	RequestID          uuid.UUID
 	ExpectedRevision   int64
 	Automatic          bool
 	MCPURL             string
@@ -260,10 +251,9 @@ type CreateAssistantAgentInput struct {
 }
 
 func (s *Service) CreateAssistantAgent(ctx context.Context, input CreateAssistantAgentInput) (uuid.UUID, error) {
-	if input.OrgID == uuid.Nil || input.ProjectID == uuid.Nil || input.RequestID == uuid.Nil ||
-		input.ExpectedRevision < 0 {
+	if input.OrgID == uuid.Nil || input.ProjectID == uuid.Nil || input.ExpectedRevision < 0 {
 		return uuid.Nil, storeerr.InvalidRequest(
-			errors.New("organization, project, request ID and selection revision are required"),
+			errors.New("organization, project and selection revision are required"),
 		)
 	}
 	return agentexecution.Retry(ctx, "create_assistant_agent", func(ctx context.Context) (uuid.UUID, error) {
@@ -288,20 +278,6 @@ func (s *Service) createAssistantAgentOnce(ctx context.Context, input CreateAssi
 	if err := identitystore.RequireOrgOwner(ctx, q, input.OrgID, input.Principal); err != nil {
 		return uuid.Nil, err
 	}
-	previous, err := q.GetAssistantAgentCreation(ctx, dbsqlc.GetAssistantAgentCreationParams{
-		UserID:    input.Principal.ID,
-		RequestID: input.RequestID,
-	})
-	if err == nil {
-		if previous.ProjectID != input.ProjectID || previous.Automatic != input.Automatic ||
-			storeutil.IDFromPtr(previous.RequestedModelID) != input.ModelID {
-			return uuid.Nil, storeerr.ErrIdempotencyConflict
-		}
-		return previous.AgentID, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return uuid.Nil, err
-	}
 	preference, err := agentPanelPreference(ctx, q, input.Principal.ID)
 	if err != nil {
 		return uuid.Nil, err
@@ -319,16 +295,17 @@ func (s *Service) createAssistantAgentOnce(ctx context.Context, input CreateAssi
 		return uuid.Nil, storeerr.Tag(storeerr.ErrConflict,
 			errors.New("grant this project a valid model that supports tools before creating an assistant"))
 	}
+	credential := uuid.NewString()
 	key, err := s.identity.CreateProjectOrgAPIKeyTx(ctx, tx, identitystore.CreateOrgAPIKeyInput{
 		OrgID: input.OrgID, ActorPrincipal: input.Principal, CreatedByUserID: input.Principal.ID,
-		Name: "Omnara assistant (" + input.RequestID.String() + ")",
+		Name: "Omnara assistant (" + credential + ")",
 	}, input.ProjectID, authz.ProjectRoleAdmin)
 	if err != nil {
 		return uuid.Nil, err
 	}
 	secret, _, err := s.secrets.CreateTenantSecretInUnit(ctx, unit, secretstore.CreateSecretInput{
 		OrgID: input.OrgID, OwnerKind: "project", OwnerProjectID: input.ProjectID,
-		Name: "omnara-assistant-" + input.RequestID.String(), Actor: input.Principal,
+		Name: "omnara-assistant-" + credential, Actor: input.Principal,
 		Material: secrets.GenericMaterial{Value: key.Token},
 	})
 	if err != nil {
@@ -351,12 +328,6 @@ func (s *Service) createAssistantAgentOnce(ctx context.Context, input CreateAssi
 	})
 	if err != nil {
 		return uuid.Nil, err
-	}
-	if err := q.RecordAssistantAgentCreation(ctx, dbsqlc.RecordAssistantAgentCreationParams{
-		UserID: input.Principal.ID, RequestID: input.RequestID, ProjectID: input.ProjectID,
-		AgentID: launched.Agent.ID, RequestedModelID: storeutil.IDFromNil(input.ModelID), Automatic: input.Automatic,
-	}); err != nil {
-		return uuid.Nil, fmt.Errorf("record assistant creation: %w", err)
 	}
 	if err := q.SetAgentPanelPreference(ctx, dbsqlc.SetAgentPanelPreferenceParams{
 		UserID: input.Principal.ID, AgentID: &launched.Agent.ID,

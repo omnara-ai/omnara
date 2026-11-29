@@ -29,8 +29,7 @@ func TestServiceE2EAssistantUsesOwnMCPWithoutApprovals(t *testing.T) {
 	project := env.bootstrapProjectViaAPI(t, ctx, "assistant-panel", "openai-prod", "service-e2e-local")
 	created := env.requestBrowserJSON(t, ctx, "POST", "/api/v1/orgs/"+project.orgID+"/assistant-agents",
 		map[string]any{
-			"project_id": project.projectID, "request_id": uuid.NewString(),
-			"expected_revision": 0, "automatic": false,
+			"project_id": project.projectID, "expected_revision": 0, "automatic": false,
 		}, "", project.adminSession, project.adminCSRF, 200)
 	agentID := testutil.RequireType[string](t, created["agent_id"])
 	agentUUID := mustDecodeServiceE2EPublicID(t, publicid.KindAgent, agentID)

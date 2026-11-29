@@ -150,15 +150,6 @@ type AgentRuntimeLock struct {
 	CancelRequestedAt *time.Time
 }
 
-type AssistantAgentCreation struct {
-	UserID           uuid.UUID
-	RequestID        uuid.UUID
-	ProjectID        uuid.UUID
-	AgentID          uuid.UUID
-	RequestedModelID *uuid.UUID
-	Automatic        bool
-}
-
 type AuthConnector struct {
 	ID                    uuid.UUID
 	Slug                  string
@@ -602,12 +593,11 @@ type SkillGrant struct {
 }
 
 type User struct {
-	ID                          uuid.UUID
-	DisplayName                 string
-	DeletedAt                   *time.Time
-	CreatedAt                   time.Time
-	UpdatedAt                   time.Time
-	AgentPanelBootstrapEligible bool
+	ID          uuid.UUID
+	DisplayName string
+	DeletedAt   *time.Time
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
 }
 
 type UserAuthIdentity struct {

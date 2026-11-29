@@ -27,7 +27,7 @@ export function AgentPanelChat({
   archived: panelArchived,
 }: {
   selection: AgentPanelSelection
-  getContext: () => string | undefined
+  getContext: () => string
   archived: boolean
 }) {
   const { org_id: orgID, project_id: projectID } = selection.scope
@@ -49,10 +49,7 @@ export function AgentPanelChat({
   const currentActorId = useCurrentActorId(orgID, projectID, me.user.id)
   const archived = panelArchived || agentQuery.data?.agent.state === 'archived'
   const canOperate = selection.can_operate && !archived && agentQuery.isSuccess
-  usePageActions(scope, chat, {
-    ownsAssistant: selection.own_assistant,
-    actorId: currentActorId,
-  })
+  usePageActions(scope, chat, currentActorId)
   const canSendNow =
     canOperate &&
     interactions.data != null &&

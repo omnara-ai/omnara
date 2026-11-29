@@ -214,6 +214,10 @@ function PanelConnectForm({
       >
         Connect agent
       </Button>
+      <p className="text-muted-foreground text-xs">
+        If it has the dashboard tools, it can click on your screen as you. Anyone who can edit it
+        can change what it does.
+      </p>
     </>
   )
 }

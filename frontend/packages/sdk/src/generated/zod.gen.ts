@@ -3611,14 +3611,12 @@ export const zAgentPanelScope = z.object({
 
 export const zAgentPanelSelection = z.object({
     can_operate: z.boolean(),
-    own_assistant: z.boolean(),
     scope: zAgentPanelScope,
     agent_id: zAgentId,
     name: zAgentName
 });
 
 export const zAgentPanelSetup = z.object({
-    request_id: z.uuid(),
     scope: zAgentPanelScope,
     model: z.enum([
         'available',
@@ -3645,7 +3643,6 @@ export const zUpdateAgentPanelRequest = z.object({
 
 export const zCreateAssistantAgentRequest = z.object({
     project_id: zProjectId,
-    request_id: z.uuid(),
     expected_revision: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
     automatic: z.boolean(),
     model_id: zConfiguredModelId.optional()

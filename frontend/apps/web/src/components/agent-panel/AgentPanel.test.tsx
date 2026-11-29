@@ -58,7 +58,6 @@ async function mountPanel({
       agent_id: agentID,
       name: 'Omnara assistant',
       can_operate: true,
-      own_assistant: true,
       scope,
     },
   }
@@ -66,7 +65,7 @@ async function mountPanel({
     ? {
         revision: 0,
         state: 'empty',
-        setup: { request_id: crypto.randomUUID(), model: 'available', scope },
+        setup: { model: 'available', scope },
       }
     : connected
   const createPath = `/api/v1/orgs/${org.id}/assistant-agents`

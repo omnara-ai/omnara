@@ -11,23 +11,6 @@ import (
 	"github.com/google/uuid"
 )
 
-const consumeAgentPanelBootstrapEligibility = `-- name: ConsumeAgentPanelBootstrapEligibility :execrows
-UPDATE users SET agent_panel_bootstrap_eligible = false
-WHERE id = $1 AND deleted_at IS NULL AND agent_panel_bootstrap_eligible
-`
-
-type ConsumeAgentPanelBootstrapEligibilityParams struct {
-	UserID uuid.UUID
-}
-
-func (q *Queries) ConsumeAgentPanelBootstrapEligibility(ctx context.Context, arg ConsumeAgentPanelBootstrapEligibilityParams) (int64, error) {
-	result, err := q.db.Exec(ctx, consumeAgentPanelBootstrapEligibility, arg.UserID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const deleteUserAgentPanelPreferences = `-- name: DeleteUserAgentPanelPreferences :exec
 DELETE FROM agent_panel_preferences WHERE user_id = $1
 `
@@ -107,31 +90,6 @@ func (q *Queries) GetAgentPanelProject(ctx context.Context, arg GetAgentPanelPro
 	return i, err
 }
 
-const getAssistantAgentCreation = `-- name: GetAssistantAgentCreation :one
-SELECT user_id, request_id, project_id, agent_id, requested_model_id, automatic
-FROM assistant_agent_creations
-WHERE user_id = $1 AND request_id = $2
-`
-
-type GetAssistantAgentCreationParams struct {
-	UserID    uuid.UUID
-	RequestID uuid.UUID
-}
-
-func (q *Queries) GetAssistantAgentCreation(ctx context.Context, arg GetAssistantAgentCreationParams) (AssistantAgentCreation, error) {
-	row := q.db.QueryRow(ctx, getAssistantAgentCreation, arg.UserID, arg.RequestID)
-	var i AssistantAgentCreation
-	err := row.Scan(
-		&i.UserID,
-		&i.RequestID,
-		&i.ProjectID,
-		&i.AgentID,
-		&i.RequestedModelID,
-		&i.Automatic,
-	)
-	return i, err
-}
-
 const isAssistantAgent = `-- name: IsAssistantAgent :one
 SELECT EXISTS (
     SELECT 1 FROM agents
@@ -152,25 +110,6 @@ func (q *Queries) IsAssistantAgent(ctx context.Context, arg IsAssistantAgentPara
 	return column_1, err
 }
 
-const isOwnAssistantAgent = `-- name: IsOwnAssistantAgent :one
-SELECT EXISTS (
-    SELECT 1 FROM assistant_agent_creations
-    WHERE agent_id = $1 AND user_id = $2
-)::boolean
-`
-
-type IsOwnAssistantAgentParams struct {
-	AgentID uuid.UUID
-	UserID  uuid.UUID
-}
-
-func (q *Queries) IsOwnAssistantAgent(ctx context.Context, arg IsOwnAssistantAgentParams) (bool, error) {
-	row := q.db.QueryRow(ctx, isOwnAssistantAgent, arg.AgentID, arg.UserID)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const listAssistantsForUpdate = `-- name: ListAssistantsForUpdate :many
 SELECT agent.assistant_definition_version::integer AS definition_version, agent.id AS agent_id,
     agent.org_id, agent.project_id, agent.current_config_id, definition.configured_model_id,
@@ -181,19 +120,16 @@ JOIN projects project ON project.id = agent.project_id AND project.deleted_at IS
 JOIN orgs org ON org.id = agent.org_id AND org.deleted_at IS NULL
 JOIN agent_configs config ON config.id = agent.current_config_id
 JOIN agent_config_definitions definition ON definition.id = config.definition_id
-WHERE agent.assistant_definition_version <= $1::integer
-    AND (agent.assistant_definition_version, agent.id)
-        > ($2::integer, $3::uuid)
+WHERE agent.assistant_definition_version IS NOT NULL
+    AND agent.id > $1::uuid
     AND agent.state = 'active'
-ORDER BY agent.assistant_definition_version, agent.id
-LIMIT $4
+ORDER BY agent.id
+LIMIT $2
 `
 
 type ListAssistantsForUpdateParams struct {
-	ThroughDefinitionVersion int32
-	AfterDefinitionVersion   int32
-	AfterAgentID             uuid.UUID
-	LimitCount               int32
+	AfterAgentID uuid.UUID
+	LimitCount   int32
 }
 
 type ListAssistantsForUpdateRow struct {
@@ -208,12 +144,7 @@ type ListAssistantsForUpdateRow struct {
 }
 
 func (q *Queries) ListAssistantsForUpdate(ctx context.Context, arg ListAssistantsForUpdateParams) ([]ListAssistantsForUpdateRow, error) {
-	rows, err := q.db.Query(ctx, listAssistantsForUpdate,
-		arg.ThroughDefinitionVersion,
-		arg.AfterDefinitionVersion,
-		arg.AfterAgentID,
-		arg.LimitCount,
-	)
+	rows, err := q.db.Query(ctx, listAssistantsForUpdate, arg.AfterAgentID, arg.LimitCount)
 	if err != nil {
 		return nil, err
 	}
@@ -239,36 +170,6 @@ func (q *Queries) ListAssistantsForUpdate(ctx context.Context, arg ListAssistant
 		return nil, err
 	}
 	return items, nil
-}
-
-const recordAssistantAgentCreation = `-- name: RecordAssistantAgentCreation :exec
-INSERT INTO assistant_agent_creations(
-    user_id, request_id, project_id, agent_id, requested_model_id, automatic
-) VALUES (
-    $1, $2, $3, $4,
-    $5, $6
-)
-`
-
-type RecordAssistantAgentCreationParams struct {
-	UserID           uuid.UUID
-	RequestID        uuid.UUID
-	ProjectID        uuid.UUID
-	AgentID          uuid.UUID
-	RequestedModelID *uuid.UUID
-	Automatic        bool
-}
-
-func (q *Queries) RecordAssistantAgentCreation(ctx context.Context, arg RecordAssistantAgentCreationParams) error {
-	_, err := q.db.Exec(ctx, recordAssistantAgentCreation,
-		arg.UserID,
-		arg.RequestID,
-		arg.ProjectID,
-		arg.AgentID,
-		arg.RequestedModelID,
-		arg.Automatic,
-	)
-	return err
 }
 
 const setAgentPanelPreference = `-- name: SetAgentPanelPreference :exec

@@ -4,7 +4,7 @@ import {
   useVisibleProjectsList,
 } from '@omnara/react'
 import type { AgentPanel, CurrentUserOrg, VisibleProject } from '@omnara/sdk'
-import { useContext, useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useState } from 'react'
 
 import { useInfiniteQueryItems } from '@/hooks/use-infinite-query-items'
 
@@ -41,7 +41,6 @@ export function useAssistantCreation({
   const { bootstrap } = useContext(AssistantContext)
   const [projectID, setProjectID] = useState('')
   const [modelID, setModelID] = useState('')
-  const requestID = useRef<string | null>(null)
   const projectsQuery = useVisibleProjectsList(org.id, {})
   const projects = useInfiniteQueryItems(projectsQuery).filter((item) => item.org_id === org.id)
   const project =
@@ -65,7 +64,6 @@ export function useAssistantCreation({
     queued != null && queued.error == null && (queued.model === 'available' || queued.pending)
 
   function resetRequest() {
-    requestID.current = null
     create.reset()
     onChange?.()
   }
@@ -81,13 +79,11 @@ export function useAssistantCreation({
   }
   function submit() {
     if (project == null || model == null) return
-    requestID.current ??= crypto.randomUUID()
     void create
       .mutateAsync({
         orgID: org.id,
         body: {
           project_id: project.id,
-          request_id: requestID.current,
           expected_revision: panel.revision,
           automatic: false,
           model_id: model.model.id,

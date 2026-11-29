@@ -905,14 +905,13 @@ paths:
           $ref: '#/components/schemas/OrganizationID'
     post:
       operationId: createAssistantAgent
-      x-omnara-idempotent: true
       tags: [Agents]
       summary: Create and connect an Omnara assistant
       description: >-
         Browser-session-only, organization-owner-only operation. Atomically creates an idle agent
         whose configuration Omnara manages, an organization API key with the member role and admin
         on the agent's project, and an encrypted project secret holding that key. Requires a
-        tool-capable project model grant. Replaying a request never changes the user's later selection.
+        tool-capable project model grant.
       security:
         - browserSessionCookie: []
           csrfHeader: []
@@ -19309,17 +19308,11 @@ components:
     AgentPanelSelection:
       type: object
       additionalProperties: false
-      required: [scope, agent_id, name, can_operate, own_assistant]
+      required: [scope, agent_id, name, can_operate]
       properties:
         can_operate:
           type: boolean
           description: Whether the current user has permission to operate the selected agent. Archived agents still cannot accept input.
-        own_assistant:
-          type: boolean
-          description: >-
-            Whether the current user created the selected agent as their assistant. The dashboard
-            shares what is on the user's screen with the agent, and carries out its page tools,
-            only when this is true.
         scope:
           $ref: '#/components/schemas/AgentPanelScope'
         agent_id:
@@ -19329,12 +19322,8 @@ components:
     AgentPanelSetup:
       type: object
       additionalProperties: false
-      required: [scope, model, request_id]
+      required: [scope, model]
       properties:
-        request_id:
-          type: string
-          format: uuid
-          description: Stable request ID to pass to automatic assistant creation, including retries of the same setup.
         scope:
           $ref: '#/components/schemas/AgentPanelScope'
         model:
@@ -19379,20 +19368,15 @@ components:
     CreateAssistantAgentRequest:
       type: object
       additionalProperties: false
-      required: [project_id, request_id, expected_revision, automatic]
+      required: [project_id, expected_revision, automatic]
       properties:
         project_id:
           description: Public project ID (proj_ prefix) within the selected organization where the assistant will live.
           $ref: '#/components/schemas/ProjectID'
-        request_id:
-          type: string
-          format: uuid
-          description: Stable UUID for retries. Automatic setup uses the pending project's UUID.
         expected_revision:
           description: >-
-            The revision returned by GET /me/agent-panel. A new request returns 409 if the preference
-            changed. Replaying a completed request with its original parameters returns the original
-            agent without changing the current selection.
+            The revision returned by GET /me/agent-panel. The request returns 409 if the preference
+            changed since, which also keeps a repeated request from creating a second assistant.
           type: integer
           format: int64
           minimum: 0

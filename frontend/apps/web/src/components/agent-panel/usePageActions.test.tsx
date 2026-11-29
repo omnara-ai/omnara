@@ -66,12 +66,10 @@ function giveElementsALayout() {
 }
 
 function Actions({
-  enabled,
   events,
   subscribe,
   loadOlder,
 }: {
-  enabled: boolean
   events: AgentEvent[]
   subscribe: Subscribe
   loadOlder?: () => void
@@ -86,7 +84,7 @@ function Actions({
       sentInput: (key) => key === 'sent-here',
       subscribeToolCallUpdates: subscribe,
     },
-    { ownsAssistant: enabled, actorId: actorID },
+    actorID,
   )
   return null
 }
@@ -128,11 +126,11 @@ function mount() {
     announce = listener
     return () => undefined
   }
-  const render = (enabled: boolean, events: AgentEvent[], loadOlder?: () => void) => {
+  const render = (events: AgentEvent[], loadOlder?: () => void) => {
     act(() => {
       root.render(
         <OmnaraClientProvider client={client}>
-          <Actions enabled={enabled} events={events} subscribe={subscribe} loadOlder={loadOlder} />
+          <Actions events={events} subscribe={subscribe} loadOlder={loadOlder} />
         </OmnaraClientProvider>,
       )
     })
@@ -156,15 +154,12 @@ function mount() {
   }
 }
 
-it.each([
-  { whose: 'the viewer’s own assistant', enabled: true, reads: 1 },
-  { whose: 'an agent someone else created', enabled: false, reads: 0 },
-])('asks Omnara about a ready page call from $whose $reads time(s)', async ({ enabled, reads }) => {
+it('asks Omnara about a ready page call from the agent in the slot', async () => {
   const page = mount()
   try {
-    page.render(enabled, [])
+    page.render([])
     await page.announce()
-    expect(page.api.requestsTo('GET', callPath)).toHaveLength(reads)
+    expect(page.api.requestsTo('GET', callPath)).toHaveLength(1)
   } finally {
     page.unmount()
   }
@@ -173,10 +168,10 @@ it.each([
 it('carries out a call announced before the model output that made it has arrived', async () => {
   const page = mount()
   try {
-    page.render(true, [asked])
+    page.render([asked])
     await page.announce()
     expect(page.api.requestsTo('GET', callPath)).toHaveLength(1)
-    page.render(true, [asked, made])
+    page.render([asked, made])
     await vi.waitFor(
       () => {
         expect(
@@ -194,9 +189,9 @@ it('loads the start of a turn that began before the conversation on hand, then c
   const page = mount()
   try {
     const loadOlder = vi.fn(() => {
-      page.render(true, [asked, made])
+      page.render([asked, made])
     })
-    page.render(true, [made], loadOlder)
+    page.render([made], loadOlder)
     await page.announce()
     await vi.waitFor(
       () => {

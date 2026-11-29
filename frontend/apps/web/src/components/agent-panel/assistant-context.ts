@@ -66,7 +66,6 @@ function automaticRequest(setup: AgentPanelSetup, revision: number) {
     orgID: setup.scope.org_id,
     body: {
       project_id: setup.scope.project_id,
-      request_id: setup.request_id,
       expected_revision: revision,
       automatic: true,
     },
@@ -82,7 +81,7 @@ export function useAutomaticAssistant(
   const attempted = useRef<string | null>(null)
   useEffect(() => {
     if (setup?.model !== 'available') return
-    const key = `${setup.request_id}:${String(revision)}`
+    const key = `${setup.scope.project_id}:${String(revision)}`
     if (attempted.current === key) return
     attempted.current = key
     mutate(automaticRequest(setup, revision), { onSuccess: onCreated })

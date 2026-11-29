@@ -62,7 +62,6 @@ it('waits for a model, attempts once in StrictMode, retries the same request aft
   client.setConfig({ fetch: api.fetch })
   const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const setup = {
-    request_id: crypto.randomUUID(),
     scope: { org_id: orgID, project_id: fakeId('proj'), org_name: 'Home', project_name: 'Default' },
   }
   async function render(ready: boolean) {

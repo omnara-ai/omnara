@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/defaultprovider"
 	"github.com/omnara-ai/omnara/internal/errutil"
@@ -66,7 +67,7 @@ func Run(ctx context.Context, options Options) {
 		{"expire_custom_tools", interval, interval, expireCustomTools(log, execution.ExpireCustomToolCalls)},
 		{"update_assistants", assistantUpdateInterval, interval,
 			updateAssistants(log, func(
-				ctx context.Context, limit int32, after orglifecycle.AssistantUpdateCursor,
+				ctx context.Context, limit int32, after uuid.UUID,
 			) (orglifecycle.AssistantUpdateResult, error) {
 				return options.Store.Organizations().UpdateAssistants(
 					ctx, options.AssistantMCPURL, options.AgentConfigOptions, limit, after)

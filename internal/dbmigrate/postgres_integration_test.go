@@ -161,7 +161,7 @@ func TestPostgresStoredProjectScopeColumnsMatchOwnershipBoundaries(t *testing.T)
 	_, db := openPostgresMigrationTestDB(t, ctx)
 	const expected = "actors,agent_config_definitions,agent_configs,agent_inputs,agent_interactions," +
 		"agent_machine_bindings,agent_profile_versions," +
-		"agent_profiles,agents,assistant_agent_creations,budgets,cron_triggers,daily_model_costs,event_webhooks," +
+		"agent_profiles,agents,budgets,cron_triggers,daily_model_costs,event_webhooks," +
 		"integration_inbox," +
 		"integration_runtime," +
 		"integration_states,integration_subscriptions,integration_targets,integrations," +

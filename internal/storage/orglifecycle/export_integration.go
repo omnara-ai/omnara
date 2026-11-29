@@ -40,7 +40,7 @@ func (s *Service) UpdateAssistantsToForIntegration(
 	version int32,
 	instruction string,
 	limit int32,
-	after AssistantUpdateCursor,
+	after uuid.UUID,
 ) (AssistantUpdateResult, error) {
 	return s.updateAssistants(ctx, assistantDefinition{version: version, instruction: instruction},
 		mcpURL, agentconfig.CompileOptions{}, limit, after)

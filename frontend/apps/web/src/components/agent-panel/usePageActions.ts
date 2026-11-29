@@ -212,11 +212,6 @@ export function pageActionHost(around: Surroundings): PageActionHost {
   }
 }
 
-interface Viewer {
-  ownsAssistant: boolean
-  actorId: string | undefined
-}
-
 const leftToItsTimeout = () => undefined
 
 export function usePageActions(
@@ -230,7 +225,7 @@ export function usePageActions(
     | 'sentInput'
     | 'subscribeToolCallUpdates'
   >,
-  viewer: Viewer,
+  viewerActorID: string | undefined,
 ) {
   const client = useOmnaraClient()
   // SAFETY: without a RouterProvider (tests, embeds) the hook returns undefined at runtime,
@@ -242,7 +237,7 @@ export function usePageActions(
     whoseCall(
       chat.events,
       call,
-      { actorID: viewer.actorId, sent: chat.sentInput },
+      { actorID: viewerActorID, sent: chat.sentInput },
       chat.hasOlderMessages,
     ),
   )
@@ -252,7 +247,6 @@ export function usePageActions(
   const point = useEffectEvent(surface.point)
   const follow = useEffectEvent(surface.follow)
 
-  const { ownsAssistant } = viewer
   const { subscribeToolCallUpdates } = chat
   useEffect(() => {
     const looking = whileLooking()
@@ -282,7 +276,7 @@ export function usePageActions(
     )
     const worker = createCustomToolWorker({ client, path: { orgID, projectID }, tools: page.tools })
     const unsubscribe = subscribeToolCallUpdates((update) => {
-      if (!ownsAssistant || update.agent_id !== agentID) return
+      if (update.agent_id !== agentID) return
       const handled =
         update.state === 'ready'
           ? page.inLine(update.tool_call_id, () => worker.handle(update))
@@ -293,5 +287,5 @@ export function usePageActions(
       unsubscribe()
       looking.stop()
     }
-  }, [agentID, client, ownsAssistant, orgID, projectID, router, subscribeToolCallUpdates])
+  }, [agentID, client, orgID, projectID, router, subscribeToolCallUpdates])
 }

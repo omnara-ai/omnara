@@ -1,8 +1,5 @@
 -- +goose Up
 
-ALTER TABLE users ADD COLUMN agent_panel_bootstrap_eligible boolean NOT NULL DEFAULT false;
-ALTER TABLE users ALTER COLUMN agent_panel_bootstrap_eligible SET DEFAULT true;
-
 CREATE TABLE agent_panel_preferences (
     user_id uuid PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     agent_id uuid REFERENCES agents(id) ON DELETE SET NULL,
@@ -15,18 +12,4 @@ CREATE INDEX agent_panel_preferences_agent_idx ON agent_panel_preferences(agent_
 CREATE INDEX agent_panel_preferences_pending_project_idx ON agent_panel_preferences(pending_project_id)
     WHERE pending_project_id IS NOT NULL;
 
-ALTER TABLE agents
-    ADD COLUMN assistant_definition_version integer,
-    ADD CONSTRAINT agents_assistant_definition_version_check
-        CHECK (assistant_definition_version > 0) NOT VALID;
-
-CREATE TABLE assistant_agent_creations (
-    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    request_id uuid NOT NULL,
-    project_id uuid NOT NULL,
-    agent_id uuid NOT NULL UNIQUE,
-    requested_model_id uuid,
-    automatic boolean NOT NULL,
-    PRIMARY KEY (user_id, request_id),
-    FOREIGN KEY (project_id, agent_id) REFERENCES agents(project_id, id)
-);
+ALTER TABLE agents ADD COLUMN assistant_definition_version integer;

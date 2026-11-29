@@ -18,8 +18,6 @@ UPDATE agents a SET current_config_id=c.id,updated_at=statement_timestamp(),
  assistant_definition_version=coalesce($1::integer,a.assistant_definition_version)
 FROM agent_configs c WHERE a.id=$2 AND a.project_id=$3
  AND c.project_id=a.project_id AND c.id=$4
- AND ($1::integer IS NULL
-  OR a.assistant_definition_version<=$1::integer)
 `
 
 type ActivateExecutionConfigParams struct {

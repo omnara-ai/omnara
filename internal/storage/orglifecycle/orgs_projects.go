@@ -72,19 +72,10 @@ func (s *Service) CreateOrgForUser(
 		); err != nil {
 			return identitystore.CreateOrgForUserRecord{}, err
 		}
-		q := dbsqlc.New(tx)
-		eligible, err := q.ConsumeAgentPanelBootstrapEligibility(
-			ctx, dbsqlc.ConsumeAgentPanelBootstrapEligibilityParams{UserID: input.UserID},
-		)
-		if err != nil {
-			return identitystore.CreateOrgForUserRecord{}, fmt.Errorf("consume assistant eligibility: %w", err)
-		}
-		if eligible == 1 {
-			if err := q.EnqueueAgentPanelBootstrap(ctx, dbsqlc.EnqueueAgentPanelBootstrapParams{
-				UserID: input.UserID, ProjectID: &record.Project.ID,
-			}); err != nil {
-				return identitystore.CreateOrgForUserRecord{}, fmt.Errorf("queue first organization assistant: %w", err)
-			}
+		if err := dbsqlc.New(tx).EnqueueAgentPanelBootstrap(ctx, dbsqlc.EnqueueAgentPanelBootstrapParams{
+			UserID: input.UserID, ProjectID: &record.Project.ID,
+		}); err != nil {
+			return identitystore.CreateOrgForUserRecord{}, fmt.Errorf("queue first organization assistant: %w", err)
 		}
 		if err := s.execution.ProvisionOrganizationDefaultsTx(
 			ctx,

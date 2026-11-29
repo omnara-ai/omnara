@@ -229,7 +229,6 @@ export const keyedOperations: ReadonlySet<string> = new Set([
 ])
 
 export const idempotentOperations: ReadonlySet<string> = new Set([
-  "POST /orgs/{orgID}/assistant-agents",
   "POST /orgs/{orgID}/projects/{projectID}/agents/{agentID}/archive",
   "POST /orgs/{orgID}/projects/{projectID}/agents/{agentID}/tool-calls/{toolCallID}/result",
   "PUT /orgs/{orgID}/projects/{projectID}/memory-stores/{memoryStoreID}/file"

@@ -206,7 +206,7 @@ it('starts on creation in the only owned organization with the oldest project an
   const bodies = api
     .requestsTo('POST', createPath)
     .map((request) => schemas.zCreateAssistantAgentRequest.parse(request.body))
-  expect(bodies.map(({ request_id: _requestID, ...body }) => body)).toEqual(
+  expect(bodies).toEqual(
     [0, 1, 2].map((revision) => ({
       project_id: first.id,
       expected_revision: BigInt(revision),
@@ -214,8 +214,6 @@ it('starts on creation in the only owned organization with the oldest project an
       model_id: grant.model.id,
     })),
   )
-  const ids = bodies.map((body) => body.request_id)
-  expect(new Set(ids).size).toBe(1)
 })
 
 it('offers adding a model as the only action in a project without one', async () => {
@@ -283,7 +281,6 @@ it('shares settings pending state and shows a failed disconnect before allowing 
       agent_id: fakeId('agt'),
       name: 'Connected agent',
       can_operate: true,
-      own_assistant: true,
       scope: {
         org_id: owner.id,
         org_name: owner.name,

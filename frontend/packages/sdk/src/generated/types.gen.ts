@@ -5894,20 +5894,12 @@ export type AgentPanelSelection = {
      * Whether the current user has permission to operate the selected agent. Archived agents still cannot accept input.
      */
     can_operate: boolean;
-    /**
-     * Whether the current user created the selected agent as their assistant. The dashboard shares what is on the user's screen with the agent, and carries out its page tools, only when this is true.
-     */
-    own_assistant: boolean;
     scope: AgentPanelScope;
     agent_id: AgentId;
     name: AgentName;
 };
 
 export type AgentPanelSetup = {
-    /**
-     * Stable request ID to pass to automatic assistant creation, including retries of the same setup.
-     */
-    request_id: string;
     scope: AgentPanelScope;
     /**
      * Available means the project has a model that supports tools, so the assistant can be created. Provisioning means the installation is still setting up its managed model provider for the organization. Required means someone must add a model.
@@ -5941,11 +5933,7 @@ export type CreateAssistantAgentRequest = {
      */
     project_id: ProjectId;
     /**
-     * Stable UUID for retries. Automatic setup uses the pending project's UUID.
-     */
-    request_id: string;
-    /**
-     * The revision returned by GET /me/agent-panel. A new request returns 409 if the preference changed. Replaying a completed request with its original parameters returns the original agent without changing the current selection.
+     * The revision returned by GET /me/agent-panel. The request returns 409 if the preference changed since, which also keeps a repeated request from creating a second assistant.
      */
     expected_revision: number;
     /**

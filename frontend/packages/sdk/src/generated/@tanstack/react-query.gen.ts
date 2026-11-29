@@ -605,7 +605,7 @@ export const updateAgentPanelMutation = (options?: Partial<Options<UpdateAgentPa
 /**
  * Create and connect an Omnara assistant
  *
- * Browser-session-only, organization-owner-only operation. Atomically creates an idle agent whose configuration Omnara manages, an organization API key with the member role and admin on the agent's project, and an encrypted project secret holding that key. Requires a tool-capable project model grant. Replaying a request never changes the user's later selection.
+ * Browser-session-only, organization-owner-only operation. Atomically creates an idle agent whose configuration Omnara manages, an organization API key with the member role and admin on the agent's project, and an encrypted project secret holding that key. Requires a tool-capable project model grant.
  */
 export const createAssistantAgentMutation = (options?: Partial<Options<CreateAssistantAgentData>>): UseMutationOptions<CreateAssistantAgentResponse2, CreateAssistantAgentError, Options<CreateAssistantAgentData>> => {
     const mutationOptions: UseMutationOptions<CreateAssistantAgentResponse2, CreateAssistantAgentError, Options<CreateAssistantAgentData>> = {

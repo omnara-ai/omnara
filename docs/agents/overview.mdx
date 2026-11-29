@@ -109,10 +109,9 @@ what yours would. It cannot type on your screen or control your computer. Each m
 separately from the agent's home project. That context leaves out anything typed into a field or editor and any credential the page is showing. Its tools run without asking for approval; it is instructed to confirm with you
 in the conversation before deleting, replacing or spending anything.
 
-Your dashboard is shared and acted on only for an assistant you created, and only
-in turns you started. An agent someone else created is a conversation and nothing
-more when you connect it here: it is not sent your page and cannot click on it.
-A message another person sends to your assistant never moves your screen.
+Your dashboard is shared with, and acted on by, the agent you chose as your
+assistant, and only in turns you started. A message another person sends to that
+agent never moves your screen.
 
 The assistant does not act as you. Creating it also creates an
 [org API key](/api/authentication#org-api-keys-for-services) of its own, stored in
@@ -131,10 +130,38 @@ is trusted with what you grant. The UUID in the key's name matches the secret
 
 The assistant's instructions and tools are managed by Omnara. Nobody can edit its
 configuration, and an upgrade of Omnara moves every assistant to the new version
-on its own, keeping its conversation, model and key. To use instructions of your
-own, connect a different agent as your assistant; it gets the conversation without
-the page access. The agent uses the project's normal models, usage limits, and
-billing.
+on its own, keeping its conversation, model and key. The agent uses the project's
+normal models, usage limits, and billing.
+
+To use instructions of your own, connect a different agent as your assistant. It is
+sent the page you are on, and it can use your screen once its configuration has the
+two dashboard tools, which are ordinary [custom tools](/tools/custom):
+
+```yaml
+tools:
+  dashboard_click:
+    type: custom
+    description: Click a link, button, tab or menu item on the user's screen.
+    input_schema:
+      type: object
+      properties:
+        target: { type: string }
+      required: [target]
+    timeout_seconds: 5
+  dashboard_point_at:
+    type: custom
+    description: Point at something on the page the user is looking at.
+    input_schema:
+      type: object
+      properties:
+        target: { type: string }
+        note: { type: string }
+      required: [target]
+    timeout_seconds: 3
+```
+
+Its clicks are yours, so anyone who can edit an agent you connect can change what
+it does on your screen.
 
 Panel settings let you change or disconnect the agent. Disconnecting does not
 stop the agent or revoke its key. The key is an ordinary organization API key,
