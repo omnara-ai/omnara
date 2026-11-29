@@ -49,7 +49,7 @@ type Options struct {
 	ModelPrices          *modelprice.Source
 	// What this installation allows in an agent configuration, as the API applies it.
 	AgentConfigOptions agentconfig.CompileOptions
-	// Where built-in assistants reach this installation; see orglifecycle.AssistantMCPURL.
+	// Where built-in assistants reach this installation; see mcproute.PublicURL.
 	AssistantMCPURL string
 }
 

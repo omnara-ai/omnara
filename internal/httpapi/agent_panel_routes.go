@@ -5,6 +5,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/httpapi/apierror"
+	"github.com/omnara-ai/omnara/internal/httpapi/mcproute"
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
@@ -142,7 +143,7 @@ func (s strictOpenAPIServer) CreateAssistantAgent(
 			return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, "invalid model_id")
 		}
 	}
-	mcpURL, err := orglifecycle.AssistantMCPURL(s.server.publicAPIURL, s.server.publicURL)
+	mcpURL, err := mcproute.PublicURL(s.server.publicAPIURL, s.server.publicURL)
 	if err != nil {
 		return nil, err
 	}

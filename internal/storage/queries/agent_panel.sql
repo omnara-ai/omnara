@@ -92,31 +92,26 @@ DELETE FROM org_memberships
 WHERE org_id = sqlc.arg(org_id) AND org_api_key_id = ANY(sqlc.arg(ids)::uuid[]);
 
 -- name: ListAssistantsForUpdate :many
--- Assistants still able to run that are on the definition named or an older one, in a fixed
--- order and after the one a pass last looked at.
+-- A window of the assistants still able to run that are on the definition named or an older
+-- one, in a fixed order and after the one a pass last looked at. Each comes with the
+-- configuration it runs now and what in it is the assistant's own: its model and the secret
+-- that holds its key. The address is the one it was last built with.
 SELECT agent.assistant_definition_version::integer AS definition_version, agent.id AS agent_id,
-    agent.org_id, agent.project_id
+    agent.org_id, agent.project_id, agent.current_config_id, definition.configured_model_id,
+    definition.effective_definition_hash,
+    coalesce(definition.compiled_definition #>> '{mcp,omnara,url}', '')::text AS mcp_url,
+    coalesce(definition.compiled_definition #>> '{mcp,omnara,auth,secret_id}', '')::text AS secret_id
 FROM agents agent
 JOIN projects project ON project.id = agent.project_id AND project.deleted_at IS NULL
 JOIN orgs org ON org.id = agent.org_id AND org.deleted_at IS NULL
+JOIN agent_configs config ON config.id = agent.current_config_id
+JOIN agent_config_definitions definition ON definition.id = config.definition_id
 WHERE agent.assistant_definition_version <= sqlc.arg(through_definition_version)::integer
     AND (agent.assistant_definition_version, agent.id)
         > (sqlc.arg(after_definition_version)::integer, sqlc.arg(after_agent_id)::uuid)
     AND agent.state = 'active'
 ORDER BY agent.assistant_definition_version, agent.id
 LIMIT sqlc.arg(limit_count);
-
--- name: GetAssistantCurrentConfig :one
--- The configuration the assistant runs now, and what in it is the assistant's own: its
--- model and the secret that holds its key. The address is the one it was last built with.
-SELECT agent.current_config_id, definition.configured_model_id,
-    definition.effective_definition_hash,
-    coalesce(definition.compiled_definition #>> '{mcp,omnara,url}', '')::text AS mcp_url,
-    coalesce(definition.compiled_definition #>> '{mcp,omnara,auth,secret_id}', '')::text AS secret_id
-FROM agents agent
-JOIN agent_configs config ON config.id = agent.current_config_id
-JOIN agent_config_definitions definition ON definition.id = config.definition_id
-WHERE agent.project_id = sqlc.arg(project_id) AND agent.id = sqlc.arg(agent_id);
 
 -- name: DeleteUserAgentPanelPreferences :exec
 DELETE FROM agent_panel_preferences WHERE user_id = sqlc.arg(user_id);

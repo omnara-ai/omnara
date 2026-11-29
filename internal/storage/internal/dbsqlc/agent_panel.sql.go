@@ -136,45 +136,6 @@ func (q *Queries) GetAssistantAgentCreation(ctx context.Context, arg GetAssistan
 	return i, err
 }
 
-const getAssistantCurrentConfig = `-- name: GetAssistantCurrentConfig :one
-SELECT agent.current_config_id, definition.configured_model_id,
-    definition.effective_definition_hash,
-    coalesce(definition.compiled_definition #>> '{mcp,omnara,url}', '')::text AS mcp_url,
-    coalesce(definition.compiled_definition #>> '{mcp,omnara,auth,secret_id}', '')::text AS secret_id
-FROM agents agent
-JOIN agent_configs config ON config.id = agent.current_config_id
-JOIN agent_config_definitions definition ON definition.id = config.definition_id
-WHERE agent.project_id = $1 AND agent.id = $2
-`
-
-type GetAssistantCurrentConfigParams struct {
-	ProjectID uuid.UUID
-	AgentID   uuid.UUID
-}
-
-type GetAssistantCurrentConfigRow struct {
-	CurrentConfigID         uuid.UUID
-	ConfiguredModelID       uuid.UUID
-	EffectiveDefinitionHash string
-	McpUrl                  string
-	SecretID                string
-}
-
-// The configuration the assistant runs now, and what in it is the assistant's own: its
-// model and the secret that holds its key. The address is the one it was last built with.
-func (q *Queries) GetAssistantCurrentConfig(ctx context.Context, arg GetAssistantCurrentConfigParams) (GetAssistantCurrentConfigRow, error) {
-	row := q.db.QueryRow(ctx, getAssistantCurrentConfig, arg.ProjectID, arg.AgentID)
-	var i GetAssistantCurrentConfigRow
-	err := row.Scan(
-		&i.CurrentConfigID,
-		&i.ConfiguredModelID,
-		&i.EffectiveDefinitionHash,
-		&i.McpUrl,
-		&i.SecretID,
-	)
-	return i, err
-}
-
 const isAssistantAgent = `-- name: IsAssistantAgent :one
 SELECT EXISTS (
     SELECT 1 FROM agents
@@ -217,10 +178,15 @@ func (q *Queries) IsOwnAssistantAgent(ctx context.Context, arg IsOwnAssistantAge
 
 const listAssistantsForUpdate = `-- name: ListAssistantsForUpdate :many
 SELECT agent.assistant_definition_version::integer AS definition_version, agent.id AS agent_id,
-    agent.org_id, agent.project_id
+    agent.org_id, agent.project_id, agent.current_config_id, definition.configured_model_id,
+    definition.effective_definition_hash,
+    coalesce(definition.compiled_definition #>> '{mcp,omnara,url}', '')::text AS mcp_url,
+    coalesce(definition.compiled_definition #>> '{mcp,omnara,auth,secret_id}', '')::text AS secret_id
 FROM agents agent
 JOIN projects project ON project.id = agent.project_id AND project.deleted_at IS NULL
 JOIN orgs org ON org.id = agent.org_id AND org.deleted_at IS NULL
+JOIN agent_configs config ON config.id = agent.current_config_id
+JOIN agent_config_definitions definition ON definition.id = config.definition_id
 WHERE agent.assistant_definition_version <= $1::integer
     AND (agent.assistant_definition_version, agent.id)
         > ($2::integer, $3::uuid)
@@ -237,14 +203,21 @@ type ListAssistantsForUpdateParams struct {
 }
 
 type ListAssistantsForUpdateRow struct {
-	DefinitionVersion int32
-	AgentID           uuid.UUID
-	OrgID             uuid.UUID
-	ProjectID         uuid.UUID
+	DefinitionVersion       int32
+	AgentID                 uuid.UUID
+	OrgID                   uuid.UUID
+	ProjectID               uuid.UUID
+	CurrentConfigID         uuid.UUID
+	ConfiguredModelID       uuid.UUID
+	EffectiveDefinitionHash string
+	McpUrl                  string
+	SecretID                string
 }
 
-// Assistants still able to run that are on the definition named or an older one, in a fixed
-// order and after the one a pass last looked at.
+// A window of the assistants still able to run that are on the definition named or an older
+// one, in a fixed order and after the one a pass last looked at. Each comes with the
+// configuration it runs now and what in it is the assistant's own: its model and the secret
+// that holds its key. The address is the one it was last built with.
 func (q *Queries) ListAssistantsForUpdate(ctx context.Context, arg ListAssistantsForUpdateParams) ([]ListAssistantsForUpdateRow, error) {
 	rows, err := q.db.Query(ctx, listAssistantsForUpdate,
 		arg.ThroughDefinitionVersion,
@@ -264,6 +237,11 @@ func (q *Queries) ListAssistantsForUpdate(ctx context.Context, arg ListAssistant
 			&i.AgentID,
 			&i.OrgID,
 			&i.ProjectID,
+			&i.CurrentConfigID,
+			&i.ConfiguredModelID,
+			&i.EffectiveDefinitionHash,
+			&i.McpUrl,
+			&i.SecretID,
 		); err != nil {
 			return nil, err
 		}

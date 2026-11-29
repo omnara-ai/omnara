@@ -692,18 +692,33 @@ func TestAssistantFollowsTheInstallationsAddress(t *testing.T) {
 	require.Equal(t, "https://api.example.com"+apimcp.Path, built)
 
 	organizations := project.Store.Organizations()
-	pass, err := organizations.UpdateAssistants(
-		ctx, built, agentconfig.CompileOptions{}, 100, orglifecycle.EveryAssistant())
-	require.NoError(t, err)
+	update := func(mcpURL string, after orglifecycle.AssistantUpdateCursor) orglifecycle.AssistantUpdateResult {
+		pass, err := organizations.UpdateAssistants(ctx, mcpURL, agentconfig.CompileOptions{}, 100, after)
+		require.NoError(t, err)
+		return pass
+	}
+	pass := update(built, orglifecycle.EveryAssistant())
 	require.Zero(t, pass.Updated)
+	require.Equal(t, orglifecycle.AssistantUpdateCursor{}, pass.Next)
 	_, unchanged := reaches()
 	require.Equal(t, builtConfig, unchanged)
 
+	// The installation moves while the assistant's model is not available to its project, so
+	// the assistant cannot be rebuilt yet. Later passes keep looking at it.
 	const moved = "https://omnara.example.net/mcp"
-	pass, err = organizations.UpdateAssistants(
-		ctx, moved, agentconfig.CompileOptions{}, 100, orglifecycle.EveryAssistant())
-	require.NoError(t, err)
+	setTools := func(supported bool) {
+		_, err := pool.Exec(ctx, `UPDATE project_model_grants SET supports_tools = $2 WHERE project_id = $1`,
+			project.ProjectUUID, supported)
+		require.NoError(t, err)
+	}
+	setTools(false)
+	pass = update(moved, orglifecycle.EveryAssistant())
+	require.Zero(t, pass.Updated)
+	require.Equal(t, orglifecycle.EveryAssistant(), pass.Next)
+	setTools(true)
+	pass = update(moved, pass.Next)
 	require.EqualValues(t, 1, pass.Updated)
+	require.Equal(t, orglifecycle.AssistantUpdateCursor{}, pass.Next)
 	address, _ := reaches()
 	require.Equal(t, moved, address)
 	_, version := assistantRuns(t, pool, agentUUID)

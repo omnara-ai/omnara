@@ -117,13 +117,13 @@ func TestCoreMaintenanceJobsReportOutcomes(t *testing.T) {
 	}
 }
 
-func TestAssistantUpdateLooksAtEveryAssistantOnceThenThoseBehind(t *testing.T) {
+func TestAssistantUpdateStartsWithEveryAssistantAndGoesOnWhereTold(t *testing.T) {
 	t.Parallel()
+	// Each run says where the next one starts, whether or not it failed.
 	passes := []struct {
 		result orglifecycle.AssistantUpdateResult
 		err    error
 	}{
-		// The listing failed, so the pass over every assistant is not over.
 		{orglifecycle.AssistantUpdateResult{Next: orglifecycle.EveryAssistant(), More: true}, errors.New("unavailable")},
 		{orglifecycle.AssistantUpdateResult{}, nil},
 		{orglifecycle.AssistantUpdateResult{}, nil},
