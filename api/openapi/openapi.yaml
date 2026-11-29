@@ -14874,10 +14874,16 @@ components:
     GetAgentResponse:
       type: object
       additionalProperties: false
-      required: [agent, machine_ids, mcp_connections]
+      required: [agent, managed, machine_ids, mcp_connections]
       properties:
         agent:
           $ref: '#/components/schemas/Agent'
+        managed:
+          type: boolean
+          description: >-
+            Whether Omnara maintains this agent's configuration. True for a built-in dashboard
+            assistant: its configuration cannot be changed through the API, and an upgrade of
+            Omnara moves it to the new version.
         machine_ids:
           description: Machines currently attached to the agent, in binding creation order.
           type: array

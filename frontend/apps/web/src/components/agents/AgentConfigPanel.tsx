@@ -20,6 +20,7 @@ export function AgentConfigPanel({
   orgId,
   projectId,
   agent,
+  managed,
   canManage,
   onDirtyChange,
   onClose,
@@ -27,6 +28,8 @@ export function AgentConfigPanel({
   orgId: string
   projectId: string
   agent: Agent
+  /** Omnara maintains this agent's configuration, so nobody edits it here. */
+  managed: boolean
   canManage: boolean
   onDirtyChange: (dirty: boolean) => void
   onClose: () => void
@@ -52,7 +55,8 @@ export function AgentConfigPanel({
           source={source}
           sourceFormat={snapshot.source_format}
           compiledDefinition={snapshot.compiled_definition}
-          canManage={canManage && agent.state !== 'archived'}
+          canManage={canManage && !managed && agent.state !== 'archived'}
+          managed={managed}
           preferredMode={preferredMode}
           onModeChange={setPreferredMode}
           onDirtyChange={onDirtyChange}
@@ -121,6 +125,7 @@ function AgentConfigPanelEditor({
   sourceFormat,
   compiledDefinition,
   canManage,
+  managed,
   preferredMode,
   onModeChange,
   onDirtyChange,
@@ -135,6 +140,7 @@ function AgentConfigPanelEditor({
   sourceFormat?: AgentConfig['source_format']
   compiledDefinition: AgentConfig['compiled_definition']
   canManage: boolean
+  managed: boolean
   preferredMode: AgentConfigMode
   onModeChange: (mode: AgentConfigMode) => void
   onDirtyChange: (dirty: boolean) => void
@@ -213,11 +219,16 @@ function AgentConfigPanelEditor({
               onClose()
             }}
           >
-            Cancel editing
+            {managed ? 'Close' : 'Cancel editing'}
           </Button>
           <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center sm:gap-3">
             {error.message && (
               <p className="text-destructive text-sm whitespace-pre-wrap">{error.message}</p>
+            )}
+            {managed && (
+              <p className="text-muted-foreground text-sm">
+                Managed by Omnara. To customize, connect your own agent as your assistant.
+              </p>
             )}
             {canManage && editor.dirty && !updateConfig.isPending && (
               <Button

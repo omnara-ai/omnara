@@ -151,15 +151,16 @@ type AgentRuntimeLock struct {
 }
 
 type AssistantAgentCreation struct {
-	UserID                uuid.UUID
-	RequestID             uuid.UUID
-	OrgID                 uuid.UUID
-	ProjectID             uuid.UUID
-	AgentID               uuid.UUID
-	PersonalAccessTokenID uuid.UUID
-	SecretID              uuid.UUID
-	RequestedModelID      *uuid.UUID
-	Automatic             bool
+	UserID            uuid.UUID
+	RequestID         uuid.UUID
+	OrgID             uuid.UUID
+	ProjectID         uuid.UUID
+	AgentID           uuid.UUID
+	OrgApiKeyID       *uuid.UUID
+	SecretID          uuid.UUID
+	RequestedModelID  *uuid.UUID
+	Automatic         bool
+	DefinitionVersion int32
 }
 
 type AuthConnector struct {

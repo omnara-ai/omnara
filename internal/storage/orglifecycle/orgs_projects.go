@@ -198,8 +198,13 @@ func deleteProjectOwnedContentTx(
 	if referenced {
 		return nil, fmt.Errorf("a project-owned secret is still referenced outside the project: %w", storeerr.ErrConflict)
 	}
-	if err := q.RevokeAssistantTokensForHome(ctx, dbsqlc.RevokeAssistantTokensForHomeParams{OrgID: orgID, ProjectID: &projectID}); err != nil {
-		return nil, fmt.Errorf("revoke project assistant tokens: %w", err)
+	// An assistant's key is the organization's, so it would outlive the only project it can reach.
+	assistants := dbsqlc.RemoveAssistantKeyMembershipsForProjectParams{OrgID: orgID, ProjectID: projectID}
+	if err := q.RemoveAssistantKeyMembershipsForProject(ctx, assistants); err != nil {
+		return nil, fmt.Errorf("remove project assistant key roles: %w", err)
+	}
+	if err := q.RevokeAssistantKeysForProject(ctx, dbsqlc.RevokeAssistantKeysForProjectParams(assistants)); err != nil {
+		return nil, fmt.Errorf("revoke project assistant keys: %w", err)
 	}
 	if err := q.DeleteProjectSecrets(ctx, dbsqlc.DeleteProjectSecretsParams{OrgID: orgID, ProjectID: &projectID}); err != nil {
 		return nil, fmt.Errorf("delete project secrets: %w", err)
@@ -688,9 +693,6 @@ func (s *Service) deleteOrganizationOnce(
 		dbsqlc.DeleteDefaultModelProviderProvisioningForOrganizationParams{OrganizationID: orgID},
 	); err != nil {
 		return nil, fmt.Errorf("delete default model provider provisioning: %w", err)
-	}
-	if err := q.RevokeAssistantTokensForHome(ctx, dbsqlc.RevokeAssistantTokensForHomeParams{OrgID: orgID}); err != nil {
-		return nil, fmt.Errorf("revoke organization assistant tokens: %w", err)
 	}
 	if err := q.DeleteOrganizationSecrets(ctx, dbsqlc.DeleteOrganizationSecretsParams{OrgID: orgID}); err != nil {
 		return nil, fmt.Errorf("delete organization secrets: %w", err)

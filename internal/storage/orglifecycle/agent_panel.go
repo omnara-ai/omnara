@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/omnara-ai/omnara/internal/agentconfig"
+	"github.com/omnara-ai/omnara/internal/authz"
 	"github.com/omnara-ai/omnara/internal/secrets"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
@@ -224,6 +225,12 @@ func (s *Service) UpdateAgentPanel(ctx context.Context, input UpdateAgentPanelIn
 	return tx.Commit(ctx)
 }
 
+// IsBuiltInAssistant reports whether the agent is a built-in dashboard assistant, whose
+// configuration Omnara maintains.
+func (s *Service) IsBuiltInAssistant(ctx context.Context, agentID uuid.UUID) (bool, error) {
+	return s.q.IsAssistantAgent(ctx, dbsqlc.IsAssistantAgentParams{AgentID: agentID})
+}
+
 func (s *Service) lockAgentPanelUser(
 	ctx context.Context,
 	q *dbsqlc.Queries,
@@ -315,22 +322,25 @@ func (s *Service) createAssistantAgentOnce(ctx context.Context, input CreateAssi
 		return uuid.Nil, storeerr.Tag(storeerr.ErrConflict,
 			errors.New("grant this project a valid model that supports tools before creating an assistant"))
 	}
-	token, err := s.identity.CreatePersonalAccessTokenTx(ctx, tx, identitystore.CreatePersonalAccessTokenInput{
-		UserID: input.Principal.ID, ActorPrincipal: input.Principal,
+	// The assistant acts through a key of its own, which can reach its home project and
+	// nothing else, so it does not carry its creator's access.
+	key, err := s.identity.CreateProjectOrgAPIKeyTx(ctx, tx, identitystore.CreateOrgAPIKeyInput{
+		OrgID: input.OrgID, ActorPrincipal: input.Principal, CreatedByUserID: input.Principal.ID,
 		Name: "Omnara assistant (" + input.RequestID.String() + ")",
-	})
+	}, input.ProjectID, authz.ProjectRoleAdmin)
 	if err != nil {
 		return uuid.Nil, err
 	}
 	secret, _, err := s.secrets.CreateTenantSecretInUnit(ctx, unit, secretstore.CreateSecretInput{
 		OrgID: input.OrgID, OwnerKind: "project", OwnerProjectID: input.ProjectID,
 		Name: "omnara-assistant-" + input.RequestID.String(), Actor: input.Principal,
-		Material: secrets.GenericMaterial{Value: token.Token},
+		Material: secrets.GenericMaterial{Value: key.Token},
 	})
 	if err != nil {
 		return uuid.Nil, err
 	}
-	compiled, err := compileAssistantPreset(input, model, secret.ID)
+	definition := shippedAssistantDefinition()
+	compiled, err := compileAssistantPreset(definition, input.MCPURL, input.AgentConfigOptions, model, secret.ID)
 	if err != nil {
 		return uuid.Nil, storeerr.InvalidRequest(err)
 	}
@@ -348,8 +358,9 @@ func (s *Service) createAssistantAgentOnce(ctx context.Context, input CreateAssi
 	}
 	if err := q.RecordAssistantAgentCreation(ctx, dbsqlc.RecordAssistantAgentCreationParams{
 		UserID: input.Principal.ID, RequestID: input.RequestID, OrgID: input.OrgID, ProjectID: input.ProjectID,
-		AgentID: launched.Agent.ID, PersonalAccessTokenID: token.Record.ID, SecretID: secret.ID,
+		AgentID: launched.Agent.ID, OrgApiKeyID: &key.Record.ID, SecretID: secret.ID,
 		RequestedModelID: storeutil.IDFromNil(input.ModelID), Automatic: input.Automatic,
+		DefinitionVersion: definition.version,
 	}); err != nil {
 		return uuid.Nil, fmt.Errorf("record assistant creation: %w", err)
 	}

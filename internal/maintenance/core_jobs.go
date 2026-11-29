@@ -17,6 +17,7 @@ const (
 	runtimeLockReapBatchSize     int32 = 100
 	daemonRuntimeExpiryBatchSize int32 = 100
 	customToolExpiryBatchSize    int32 = 100
+	assistantUpdateBatchSize     int32 = 100
 	deliveryCleanupBatchSize     int32 = 500
 	deliveryCleanupTimeout             = 5 * time.Second
 )
@@ -60,6 +61,18 @@ func expireCustomTools(
 	return func(ctx context.Context) maintenanceResult {
 		count, more, err := expire(ctx, customToolExpiryBatchSize)
 		result := reportMaintenanceCount(ctx, log, "expire custom tool calls", "expired custom tool calls", count, err)
+		result.more = more
+		return result
+	}
+}
+
+func updateAssistants(
+	log *slog.Logger,
+	update func(context.Context, int32) (int64, bool, error),
+) func(context.Context) maintenanceResult {
+	return func(ctx context.Context) maintenanceResult {
+		count, more, err := update(ctx, assistantUpdateBatchSize)
+		result := reportMaintenanceCount(ctx, log, "update assistants", "updated assistants", count, err)
 		result.more = more
 		return result
 	}

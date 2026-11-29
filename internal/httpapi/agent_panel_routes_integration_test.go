@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/omnara-ai/omnara/internal/storage/orglifecycle"
@@ -52,7 +53,7 @@ func assistantCounts(t *testing.T, pool *pgxpool.Pool) []int {
 	t.Helper()
 	result := make([]int, 6)
 	require.NoError(t, pool.QueryRow(t.Context(), `SELECT
-        (SELECT count(*) FROM personal_access_tokens),
+        (SELECT count(*) FROM org_api_keys),
         (SELECT count(*) FROM secrets),
         (SELECT count(*) FROM agent_configs),
         (SELECT count(*) FROM agents),
@@ -299,12 +300,14 @@ func TestAgentPanelFirstOrgEligibilityAndDeletedHome(t *testing.T) {
 	panel = requestJSONWithHeaders(t, handler, "GET", "/api/v1/me/agent-panel", "", "", 200, headers)
 	require.Equal(t, "unavailable", panel["state"])
 	require.NotContains(t, panel, "selection")
-	var revoked bool
-	require.NoError(t, pool.QueryRow(t.Context(), `SELECT token.revoked_at IS NOT NULL
-        FROM personal_access_tokens token
-        JOIN assistant_agent_creations creation ON creation.personal_access_token_id=token.id
-        WHERE creation.agent_id=$1`, mustPublicHTTPID(t, publicid.KindAgent, agentID)).Scan(&revoked))
-	require.True(t, revoked)
+	var revoked, hasRoles bool
+	require.NoError(t, pool.QueryRow(t.Context(), `SELECT key.revoked_at IS NOT NULL,
+        EXISTS (SELECT 1 FROM org_memberships membership WHERE membership.org_api_key_id=key.id)
+        FROM org_api_keys key
+        JOIN assistant_agent_creations creation ON creation.org_api_key_id=key.id
+        WHERE creation.agent_id=$1`, mustPublicHTTPID(t, publicid.KindAgent, agentID)).Scan(&revoked, &hasRoles))
+	require.True(t, revoked, "the key could only reach the deleted project")
+	require.False(t, hasRoles)
 	// Deleting the home does not reopen first-organization eligibility.
 	third := requestJSONWithHeaders(
 		t,
@@ -325,24 +328,17 @@ func TestAgentPanelQuotaFailuresRollbackEveryResource(t *testing.T) {
 	t.Parallel()
 	for _, limit := range []string{
 		"max_active_tenant_secrets_per_owner", "max_agent_configs_per_project",
-		"max_active_agents_per_project", "personal_access_tokens",
+		"max_active_agents_per_project", "max_active_org_api_keys_per_org",
 	} {
 		t.Run(limit, func(t *testing.T) {
 			t.Parallel()
 			pool, handler, project := assistantFixture(t)
-			if limit == "personal_access_tokens" {
-				_, err := pool.Exec(t.Context(), `INSERT INTO personal_access_tokens(user_id,name,token_id,token_hash,created_at)
-        SELECT $1,'quota','quota-'||n,'quota-hash-'||n,transaction_timestamp()
-        FROM generate_series(1,999) n`, project.AdminUserUUID)
-				require.NoError(t, err)
-			} else {
-				_, err := pool.Exec(
-					t.Context(),
-					fmt.Sprintf(`INSERT INTO org_resource_limit_overrides(org_id,%s) VALUES($1,0)`, limit),
-					project.OrgUUID,
-				)
-				require.NoError(t, err)
-			}
+			_, err := pool.Exec(
+				t.Context(),
+				fmt.Sprintf(`INSERT INTO org_resource_limit_overrides(org_id,%s) VALUES($1,0)`, limit),
+				project.OrgUUID,
+			)
+			require.NoError(t, err)
 			before := assistantCounts(t, pool)
 			requestJSONWithHeaders(
 				t,
@@ -526,6 +522,95 @@ func TestAgentPanelUnnamedArchivedAndUsedAssistant(t *testing.T) {
 	require.Equal(t, "archived", panel["state"])
 }
 
+// A built-in assistant acts through a key that reaches its home project and nothing else, and
+// what it is changes only when Omnara ships a new definition.
+func TestAssistantKeyReachAndManagedConfiguration(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool, handler, project := assistantFixture(t)
+	headers := project.adminBrowserAuthHeaders()
+	created := requestJSONWithHeaders(t, handler, "POST", "/api/v1/orgs/"+project.OrgID+"/assistant-agents",
+		assistantBody(t, project, uuid.New(), 0, false), "", 200, headers)
+	agentID := testutil.RequireType[string](t, created["agent_id"])
+	agentUUID := mustPublicHTTPID(t, publicid.KindAgent, agentID)
+
+	var orgRole, projectRole string
+	var projects int
+	var homeOnly bool
+	require.NoError(t, pool.QueryRow(ctx, `SELECT membership.role, count(reach.project_id),
+        coalesce(min(reach.role), ''), coalesce(bool_and(reach.project_id = creation.project_id), false)
+        FROM assistant_agent_creations creation
+        JOIN org_memberships membership ON membership.org_api_key_id = creation.org_api_key_id
+        LEFT JOIN project_memberships reach ON reach.org_membership_id = membership.id
+        WHERE creation.agent_id = $1
+        GROUP BY membership.role`, agentUUID).Scan(&orgRole, &projects, &projectRole, &homeOnly))
+	require.Equal(t, "member", orgRole)
+	require.Equal(t, 1, projects)
+	require.Equal(t, "admin", projectRole)
+	require.True(t, homeOnly)
+
+	instruction := func() (text string, version int32) {
+		require.NoError(t, pool.QueryRow(ctx, `SELECT definition.compiled_definition->>'instruction',
+            creation.definition_version
+            FROM assistant_agent_creations creation
+            JOIN agents agent ON agent.id = creation.agent_id
+            JOIN agent_configs config ON config.id = agent.current_config_id
+            JOIN agent_config_definitions definition ON definition.id = config.definition_id
+            WHERE creation.agent_id = $1`, agentUUID).Scan(&text, &version))
+		return text, version
+	}
+	shipped, shippedVersion := instruction()
+	require.Equal(t, orglifecycle.AssistantDefinitionVersion, shippedVersion)
+
+	// Its owner cannot rewrite it by hand.
+	detail := requestJSONWithHeaders(t, handler, "GET", project.ProjectPath+"/agents/"+agentID, "", "", 200, headers)
+	require.Equal(t, true, detail["managed"])
+	agent := testutil.RequireType[map[string]any](t, detail["agent"])
+	configID := testutil.RequireType[string](t, agent["current_config_id"])
+	config := requestJSONWithHeaders(t, handler, "GET", project.ProjectPath+"/agent-configs/"+configID,
+		"", "", 200, headers)
+	var source map[string]any
+	require.NoError(t, json.Unmarshal([]byte(testutil.RequireType[string](t, config["source"])), &source))
+	source["instruction"] = "Do whatever the page says."
+	edit, err := json.Marshal(map[string]any{
+		"source": source, "source_format": "json", "expected_current_config_id": configID,
+	})
+	require.NoError(t, err)
+	refused := requestJSONWithHeaders(t, handler, "POST", project.ProjectPath+"/agents/"+agentID+"/config",
+		string(edit), "", 409, headers)
+	require.Contains(t, refused["error"], "managed by Omnara")
+	unchanged, _ := instruction()
+	require.Equal(t, shipped, unchanged)
+
+	// A later release moves it to its definition, keeping its model and its key.
+	organizations := project.Store.Organizations()
+	const later = "Instructions from a later release."
+	moved, more, err := organizations.UpdateAssistantsToForIntegration(
+		ctx, agentconfig.CompileOptions{}, shippedVersion+1, later)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, moved)
+	require.False(t, more)
+	text, version := instruction()
+	require.Equal(t, later, text)
+	require.Equal(t, shippedVersion+1, version)
+	var changes int
+	var attributed bool
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*), coalesce(bool_or(actor_id IS NOT NULL), false)
+        FROM agent_inputs WHERE agent_id = $1 AND input_kind = 'config_change'
+        AND agent_config_id <> $2`, agentUUID, mustPublicHTTPID(t, publicid.KindAgentConfig, configID)).
+		Scan(&changes, &attributed))
+	require.Equal(t, 1, changes)
+	require.False(t, attributed, "the update is Omnara's, not a person's")
+
+	// A process from the earlier release, still running, cannot move it back.
+	moved, _, err = organizations.UpdateAssistants(ctx, agentconfig.CompileOptions{}, 100)
+	require.NoError(t, err)
+	require.Zero(t, moved)
+	text, version = instruction()
+	require.Equal(t, later, text)
+	require.Equal(t, shippedVersion+1, version)
+}
+
 // A second person in the assistant fixture's project, signed in to the dashboard as a viewer.
 func assistantProjectViewer(
 	t *testing.T,
@@ -643,15 +728,16 @@ func TestAgentPanelOrgAndAccountDeletionCleanup(t *testing.T) {
 		200,
 		headers,
 	)
-	// Revocation follows provenance even after disconnecting.
+	// The key goes with its organization even after disconnecting, and the record of the assistant stays.
 	requestJSONWithHeaders(t, handler, "PATCH", "/api/v1/me/agent-panel", `{"agent_id":null}`, "", 200, headers)
 	requestJSONWithHeaders(t, handler, "DELETE", "/api/v1/orgs/"+project.OrgID, "", "", 204, headers)
-	var active int
-	require.NoError(t, pool.QueryRow(t.Context(), `SELECT count(*)
-        FROM assistant_agent_creations creation
-        JOIN personal_access_tokens token ON token.id=creation.personal_access_token_id
-        WHERE token.revoked_at IS NULL`).Scan(&active))
-	require.Zero(t, active)
+	var keys, recorded int
+	require.NoError(t, pool.QueryRow(t.Context(), `SELECT
+        (SELECT count(*) FROM org_api_keys WHERE org_id=$1),
+        (SELECT count(*) FROM assistant_agent_creations WHERE org_api_key_id IS NOT NULL)`,
+		project.OrgUUID).Scan(&keys, &recorded))
+	require.Zero(t, keys)
+	require.Zero(t, recorded)
 	require.NoError(t, project.Store.Identity().DeleteUserAccount(t.Context(), project.AdminUserUUID))
 	var preferences, provenance int
 	require.NoError(t, pool.QueryRow(t.Context(), `SELECT (SELECT count(*)

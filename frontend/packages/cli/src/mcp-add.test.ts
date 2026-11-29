@@ -127,7 +127,7 @@ it.each(['generated', 'yaml', 'json'] as const)(
         }
         if (pathname.endsWith('/generated-source')) return json({ source })
         if (pathname.endsWith(`/agent-configs/${configId}`)) return json(config)
-        return json({ agent, machine_ids: [], mcp_connections: [] })
+        return json({ agent, managed: false, machine_ids: [], mcp_connections: [] })
       },
     })
     const report = {

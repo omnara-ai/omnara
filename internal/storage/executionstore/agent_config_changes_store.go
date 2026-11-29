@@ -404,6 +404,18 @@ func authorizeAgentConfigChangeTx(
 	if input.ActorType == "" || input.ActorType == identitystore.PrincipalTypeSystem {
 		return nil
 	}
+	// The built-in assistant clicks in its owner's browser, so what it is told to do is
+	// Omnara's to decide. Its configuration comes from the release and is changed only by
+	// the update that follows one.
+	managed, err := qtx.IsAssistantAgent(ctx, dbsqlc.IsAssistantAgentParams{AgentID: input.AgentID})
+	if err != nil {
+		return fmt.Errorf("check whether the agent is a built-in assistant: %w", err)
+	}
+	if managed {
+		return storeerr.Tag(storeerr.ErrConflict, errors.New(
+			"this assistant is managed by Omnara, so its configuration cannot be changed; "+
+				"connect an agent of your own as your assistant to customize it"))
+	}
 	actorPrincipal := identitystore.PrincipalRecord{Type: input.ActorType, ID: input.ActorID}
 	if !identitystore.IsAccountPrincipal(actorPrincipal) {
 		return fmt.Errorf("unsupported agent config change actor type %q", input.ActorType)

@@ -122,6 +122,7 @@ it.each([false, true])(
           orgId={orgId}
           projectId={projectId}
           agent={agent}
+          managed={false}
           canManage={false}
           onClose={vi.fn()}
           onDirtyChange={onDirtyChange}

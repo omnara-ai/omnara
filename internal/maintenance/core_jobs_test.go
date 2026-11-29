@@ -42,6 +42,10 @@ func TestCoreMaintenanceJobsReportOutcomes(t *testing.T) {
 			func(log *slog.Logger, err error) func(context.Context) maintenanceResult {
 				return expireCustomTools(log, func(context.Context, int32) (int64, bool, error) { return 1, false, err })
 			}},
+		{"update assistants", "updated assistants", "update assistants",
+			func(log *slog.Logger, err error) func(context.Context) maintenanceResult {
+				return updateAssistants(log, func(context.Context, int32) (int64, bool, error) { return 1, false, err })
+			}},
 		{"delete expired webhook deliveries",
 			"cleaned expired event webhook deliveries", "cleanup expired event webhook deliveries",
 			func(log *slog.Logger, err error) func(context.Context) maintenanceResult {

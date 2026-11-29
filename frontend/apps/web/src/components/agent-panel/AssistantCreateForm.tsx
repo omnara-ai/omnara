@@ -101,7 +101,7 @@ export function AssistantCreateForm({
         </Button>
       )}
       <p className="text-muted-foreground text-xs">
-        It acts with your access and does not ask before making changes.
+        It can change things in this project and click on your screen, without asking first.
       </p>
     </>
   )

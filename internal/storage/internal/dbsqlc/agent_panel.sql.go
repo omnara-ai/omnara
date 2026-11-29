@@ -109,7 +109,7 @@ func (q *Queries) GetAgentPanelProject(ctx context.Context, arg GetAgentPanelPro
 
 const getAssistantAgentCreation = `-- name: GetAssistantAgentCreation :one
 SELECT user_id, request_id, org_id, project_id, agent_id,
-    personal_access_token_id, secret_id, requested_model_id, automatic
+    org_api_key_id, secret_id, requested_model_id, automatic, definition_version
 FROM assistant_agent_creations
 WHERE user_id = $1 AND request_id = $2
 `
@@ -128,12 +128,30 @@ func (q *Queries) GetAssistantAgentCreation(ctx context.Context, arg GetAssistan
 		&i.OrgID,
 		&i.ProjectID,
 		&i.AgentID,
-		&i.PersonalAccessTokenID,
+		&i.OrgApiKeyID,
 		&i.SecretID,
 		&i.RequestedModelID,
 		&i.Automatic,
+		&i.DefinitionVersion,
 	)
 	return i, err
+}
+
+const isAssistantAgent = `-- name: IsAssistantAgent :one
+SELECT EXISTS (
+    SELECT 1 FROM assistant_agent_creations WHERE agent_id = $1
+)::boolean
+`
+
+type IsAssistantAgentParams struct {
+	AgentID uuid.UUID
+}
+
+func (q *Queries) IsAssistantAgent(ctx context.Context, arg IsAssistantAgentParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isAssistantAgent, arg.AgentID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const isOwnAssistantAgent = `-- name: IsOwnAssistantAgent :one
@@ -155,27 +173,105 @@ func (q *Queries) IsOwnAssistantAgent(ctx context.Context, arg IsOwnAssistantAge
 	return column_1, err
 }
 
+const listAssistantsBehindDefinition = `-- name: ListAssistantsBehindDefinition :many
+SELECT creation.org_id, creation.project_id, creation.agent_id, creation.secret_id,
+    agent.current_config_id, definition.configured_model_id, definition.effective_definition_hash,
+    coalesce(definition.compiled_definition #>> '{mcp,omnara,url}', '')::text AS mcp_url
+FROM assistant_agent_creations creation
+JOIN agents agent ON agent.project_id = creation.project_id AND agent.id = creation.agent_id
+JOIN projects project ON project.id = creation.project_id AND project.deleted_at IS NULL
+JOIN orgs org ON org.id = creation.org_id AND org.deleted_at IS NULL
+JOIN agent_configs config ON config.id = agent.current_config_id
+JOIN agent_config_definitions definition ON definition.id = config.definition_id
+WHERE creation.definition_version < $1
+    AND agent.state = 'active'
+ORDER BY creation.definition_version, creation.agent_id
+LIMIT $2
+`
+
+type ListAssistantsBehindDefinitionParams struct {
+	DefinitionVersion int32
+	LimitCount        int32
+}
+
+type ListAssistantsBehindDefinitionRow struct {
+	OrgID                   uuid.UUID
+	ProjectID               uuid.UUID
+	AgentID                 uuid.UUID
+	SecretID                uuid.UUID
+	CurrentConfigID         uuid.UUID
+	ConfiguredModelID       uuid.UUID
+	EffectiveDefinitionHash string
+	McpUrl                  string
+}
+
+// Assistants still able to run whose configuration was built from an older definition.
+func (q *Queries) ListAssistantsBehindDefinition(ctx context.Context, arg ListAssistantsBehindDefinitionParams) ([]ListAssistantsBehindDefinitionRow, error) {
+	rows, err := q.db.Query(ctx, listAssistantsBehindDefinition, arg.DefinitionVersion, arg.LimitCount)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAssistantsBehindDefinitionRow{}
+	for rows.Next() {
+		var i ListAssistantsBehindDefinitionRow
+		if err := rows.Scan(
+			&i.OrgID,
+			&i.ProjectID,
+			&i.AgentID,
+			&i.SecretID,
+			&i.CurrentConfigID,
+			&i.ConfiguredModelID,
+			&i.EffectiveDefinitionHash,
+			&i.McpUrl,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const raiseAssistantDefinitionVersion = `-- name: RaiseAssistantDefinitionVersion :exec
+UPDATE assistant_agent_creations SET definition_version = $1
+WHERE agent_id = $2 AND definition_version < $1
+`
+
+type RaiseAssistantDefinitionVersionParams struct {
+	DefinitionVersion int32
+	AgentID           uuid.UUID
+}
+
+func (q *Queries) RaiseAssistantDefinitionVersion(ctx context.Context, arg RaiseAssistantDefinitionVersionParams) error {
+	_, err := q.db.Exec(ctx, raiseAssistantDefinitionVersion, arg.DefinitionVersion, arg.AgentID)
+	return err
+}
+
 const recordAssistantAgentCreation = `-- name: RecordAssistantAgentCreation :exec
 INSERT INTO assistant_agent_creations(
-    user_id, request_id, org_id, project_id, agent_id, personal_access_token_id,
-    secret_id, requested_model_id, automatic
+    user_id, request_id, org_id, project_id, agent_id, org_api_key_id,
+    secret_id, requested_model_id, automatic, definition_version
 ) VALUES (
     $1, $2, $3, $4,
     $5, $6, $7,
-    $8, $9
+    $8, $9, $10
 )
 `
 
 type RecordAssistantAgentCreationParams struct {
-	UserID                uuid.UUID
-	RequestID             uuid.UUID
-	OrgID                 uuid.UUID
-	ProjectID             uuid.UUID
-	AgentID               uuid.UUID
-	PersonalAccessTokenID uuid.UUID
-	SecretID              uuid.UUID
-	RequestedModelID      *uuid.UUID
-	Automatic             bool
+	UserID            uuid.UUID
+	RequestID         uuid.UUID
+	OrgID             uuid.UUID
+	ProjectID         uuid.UUID
+	AgentID           uuid.UUID
+	OrgApiKeyID       *uuid.UUID
+	SecretID          uuid.UUID
+	RequestedModelID  *uuid.UUID
+	Automatic         bool
+	DefinitionVersion int32
 }
 
 func (q *Queries) RecordAssistantAgentCreation(ctx context.Context, arg RecordAssistantAgentCreationParams) error {
@@ -185,29 +281,48 @@ func (q *Queries) RecordAssistantAgentCreation(ctx context.Context, arg RecordAs
 		arg.OrgID,
 		arg.ProjectID,
 		arg.AgentID,
-		arg.PersonalAccessTokenID,
+		arg.OrgApiKeyID,
 		arg.SecretID,
 		arg.RequestedModelID,
 		arg.Automatic,
+		arg.DefinitionVersion,
 	)
 	return err
 }
 
-const revokeAssistantTokensForHome = `-- name: RevokeAssistantTokensForHome :exec
-UPDATE personal_access_tokens token SET revoked_at = transaction_timestamp()
-FROM assistant_agent_creations creation
-WHERE token.id = creation.personal_access_token_id AND token.revoked_at IS NULL
-    AND creation.org_id = $1
-    AND ($2::uuid IS NULL OR creation.project_id = $2)
+const removeAssistantKeyMembershipsForProject = `-- name: RemoveAssistantKeyMembershipsForProject :exec
+DELETE FROM org_memberships membership
+USING assistant_agent_creations creation
+WHERE membership.org_id = creation.org_id AND membership.org_api_key_id = creation.org_api_key_id
+    AND creation.org_id = $1 AND creation.project_id = $2
 `
 
-type RevokeAssistantTokensForHomeParams struct {
+type RemoveAssistantKeyMembershipsForProjectParams struct {
 	OrgID     uuid.UUID
-	ProjectID *uuid.UUID
+	ProjectID uuid.UUID
 }
 
-func (q *Queries) RevokeAssistantTokensForHome(ctx context.Context, arg RevokeAssistantTokensForHomeParams) error {
-	_, err := q.db.Exec(ctx, revokeAssistantTokensForHome, arg.OrgID, arg.ProjectID)
+// A revoked key keeps no roles. Its project roles go with its organization membership.
+func (q *Queries) RemoveAssistantKeyMembershipsForProject(ctx context.Context, arg RemoveAssistantKeyMembershipsForProjectParams) error {
+	_, err := q.db.Exec(ctx, removeAssistantKeyMembershipsForProject, arg.OrgID, arg.ProjectID)
+	return err
+}
+
+const revokeAssistantKeysForProject = `-- name: RevokeAssistantKeysForProject :exec
+UPDATE org_api_keys key
+SET revoked_at = transaction_timestamp(), updated_at = transaction_timestamp()
+FROM assistant_agent_creations creation
+WHERE key.id = creation.org_api_key_id AND key.revoked_at IS NULL
+    AND creation.org_id = $1 AND creation.project_id = $2
+`
+
+type RevokeAssistantKeysForProjectParams struct {
+	OrgID     uuid.UUID
+	ProjectID uuid.UUID
+}
+
+func (q *Queries) RevokeAssistantKeysForProject(ctx context.Context, arg RevokeAssistantKeysForProjectParams) error {
+	_, err := q.db.Exec(ctx, revokeAssistantKeysForProject, arg.OrgID, arg.ProjectID)
 	return err
 }
 

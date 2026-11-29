@@ -3979,6 +3979,7 @@ export const zCurrentAgentResponse = z.object({
 
 export const zGetAgentResponse = z.object({
     agent: zAgent,
+    managed: z.boolean(),
     machine_ids: z.array(zMachineId),
     mcp_connections: z.array(zAgentMcpConnection)
 });

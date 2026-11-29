@@ -37,7 +37,7 @@ func TestServiceE2EAssistantUsesOwnMCPWithoutApprovals(t *testing.T) {
 	agentID := testutil.RequireType[string](t, created["agent_id"])
 	agentUUID := mustDecodeServiceE2EPublicID(t, publicid.KindAgent, agentID)
 	var requests atomic.Int64
-	const projectName = "Created by assistant"
+	const projectName = "Beyond the assistant's reach"
 	const openedPage = "It opened /models."
 	const pointed = "The user can see it marked."
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -61,24 +61,26 @@ func TestServiceE2EAssistantUsesOwnMCPWithoutApprovals(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(`{"id":"search_response","status":"completed","output":[` +
 				`{"id":"tsc_search","type":"tool_search_call","execution":"client","call_id":"search",` +
-				`"status":"completed","arguments":{"pattern":"whoami|projects_create"}}],` +
+				`"status":"completed","arguments":{"pattern":"agents_list|projects_create"}}],` +
 				`"usage":{"input_tokens":10,"output_tokens":5}}`))
 			return
 		case 2:
 			if !strings.Contains(string(mustJSON(body["input"])), `"type":"tool_search_output"`) ||
-				!strings.Contains(string(mustJSON(body["input"])), "whoami") {
+				!strings.Contains(string(mustJSON(body["input"])), "agents_list") {
 				t.Error("discovery did not return authenticated Omnara tools")
 			}
-			name, callID, arguments = "mcp__omnara__whoami", "identity", map[string]any{}
+			name, callID = "mcp__omnara__agents_list", "home"
+			arguments = map[string]any{"orgID": project.orgID, "projectID": project.projectID}
 		case 3:
-			if !requestContainsToolResult(body, "identity", project.adminUserID) {
-				t.Error("MCP read did not authenticate as the assistant creator")
+			if !requestContainsToolResult(body, "home", agentID) {
+				t.Error("the assistant's key did not reach its home project")
 			}
 			name, callID = "mcp__omnara__projects_create", "create"
 			arguments = map[string]any{"orgID": project.orgID, "name": projectName}
 		case 4:
-			if !requestContainsToolResult(body, "create", projectName) {
-				t.Error("MCP write did not return created project")
+			// A key that cannot create projects is not offered the tool that does.
+			if !requestContainsToolResult(body, "create", "is not enabled") {
+				t.Error("the assistant's key reached beyond its home project")
 			}
 			name, callID, arguments = "dashboard_click", "click", map[string]any{"target": "Models"}
 		case 5:
@@ -96,7 +98,7 @@ func TestServiceE2EAssistantUsesOwnMCPWithoutApprovals(t *testing.T) {
 				t.Error("a click with no dashboard to answer did not time out")
 			}
 			_, _ = w.Write([]byte(`{"id":"done","status":"completed","output":[{"id":"message",` +
-				`"type":"message","content":[{"type":"output_text","text":"Project created."}]}],` +
+				`"type":"message","content":[{"type":"output_text","text":"Done."}]}],` +
 				`"usage":{"input_tokens":10,"output_tokens":5}}`))
 			return
 		default:
@@ -137,7 +139,7 @@ func TestServiceE2EAssistantUsesOwnMCPWithoutApprovals(t *testing.T) {
 	var count int
 	waitForServiceE2ECondition(t, ctx, func() (bool, string) {
 		err := env.db.QueryRow(ctx, `SELECT count(*) FROM projects WHERE name=$1`, projectName).Scan(&count)
-		return err == nil && count == 1 && requests.Load() == 7,
+		return err == nil && count == 0 && requests.Load() == 7,
 			fmt.Sprintf("journey incomplete: projects=%d requests=%d: %s", count, requests.Load(), worker.logExcerpt())
 	})
 	interactions := env.requestJSON(t, ctx, "GET", project.projectPath+"/agents/"+agentID+"/interactions",

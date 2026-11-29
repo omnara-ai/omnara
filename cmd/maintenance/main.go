@@ -8,6 +8,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/config"
 	"github.com/omnara-ai/omnara/internal/defaultprovider"
 	"github.com/omnara-ai/omnara/internal/integration/github"
@@ -160,6 +161,10 @@ func main() {
 			GitHubHTTPClient:     githubHTTPClient,
 			DefaultModelProvider: defaultModelProvider,
 			ModelPrices:          modelPrices,
+			AgentConfigOptions: agentconfig.CompileOptions{
+				AllowInsecureLocalMCPHTTP: cfg.AllowInsecureDev,
+				EndpointAllowlist:         cfg.EndpointAllowlist,
+			},
 		})
 	}()
 	exitCode := 0

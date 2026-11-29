@@ -13,8 +13,24 @@ import (
 	"github.com/omnara-ai/omnara/internal/toolpermission"
 )
 
+// AssistantDefinitionVersion numbers the built-in assistant's instructions and tools as this
+// release ships them. Raise it with every change to either. An assistant whose configuration
+// was built from a lower number is rebuilt from this one, and never the other way, so a
+// process from an older release that is still running cannot undo an update.
+const AssistantDefinitionVersion int32 = 1
+
 //go:embed assistant_instruction.md
 var assistantInstruction string
+
+// assistantDefinition is what every built-in assistant shares, under the number it ships as.
+type assistantDefinition struct {
+	version     int32
+	instruction string
+}
+
+func shippedAssistantDefinition() assistantDefinition {
+	return assistantDefinition{version: AssistantDefinitionVersion, instruction: assistantInstruction}
+}
 
 // Both page tools are answered by the dashboard in the user's browser. Their timeouts are what
 // the assistant waits when nobody has the dashboard open.
@@ -57,8 +73,13 @@ func assistantPageTool(description, inputSchema string, timeoutSeconds int) agen
 	}
 }
 
+// compileAssistantPreset builds one assistant's configuration: the definition every assistant
+// shares, with what is its own filled in. That is the address of this installation's API, the
+// model it runs on and the secret that holds its key.
 func compileAssistantPreset(
-	input CreateAssistantAgentInput,
+	definition assistantDefinition,
+	mcpURL string,
+	opts agentconfig.CompileOptions,
 	model modelstore.ConfiguredModelSummaryRecord,
 	secretID uuid.UUID,
 ) (agentconfig.Result, error) {
@@ -68,7 +89,7 @@ func compileAssistantPreset(
 	}
 	allow := toolpermission.DefaultSelection(toolpermission.ModeAlwaysAllow)
 	source, err := json.Marshal(agentconfig.AgentConfigSource{
-		Instruction: assistantInstruction,
+		Instruction: definition.instruction,
 		Model:       agentconfig.AgentConfigModelSource{ProviderConfig: model.ProviderConfigName, Name: model.Name},
 		Tools: map[string]agentconfig.AgentConfigToolSource{
 			"web_fetch": {Permission: &allow},
@@ -79,7 +100,7 @@ func compileAssistantPreset(
 		},
 		MCP: map[string]agentconfig.AgentConfigMCPSource{
 			"omnara": {
-				URL: input.MCPURL, Auth: &agentconfig.AgentConfigMCPAuthSource{Type: "bearer", SecretID: publicSecret},
+				URL: mcpURL, Auth: &agentconfig.AgentConfigMCPAuthSource{Type: "bearer", SecretID: publicSecret},
 				Deferred: true, Permission: &allow,
 			},
 		},
@@ -88,7 +109,6 @@ func compileAssistantPreset(
 		return agentconfig.Result{}, err
 	}
 	supportsTools := true
-	opts := input.AgentConfigOptions
 	opts.ResolveModelSelection = func(provider, name string) (agentconfig.ResolvedModelSelection, error) {
 		if provider != model.ProviderConfigName || name != model.Name {
 			return agentconfig.ResolvedModelSelection{}, errors.New("unexpected assistant model reference")

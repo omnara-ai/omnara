@@ -6,6 +6,7 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution"
@@ -31,4 +32,15 @@ func (s *Service) DeleteOrganizationOnceForIntegration(
 		func(ctx context.Context) ([]executionstore.MachineRecord, error) {
 			return s.deleteOrganizationOnce(ctx, orgID, deletedBy)
 		})
+}
+
+// UpdateAssistantsToForIntegration runs the assistant update as a later release would: with
+// a definition numbered version whose instructions are instruction.
+func (s *Service) UpdateAssistantsToForIntegration(
+	ctx context.Context,
+	options agentconfig.CompileOptions,
+	version int32,
+	instruction string,
+) (int64, bool, error) {
+	return s.updateAssistants(ctx, assistantDefinition{version: version, instruction: instruction}, options, 100)
 }

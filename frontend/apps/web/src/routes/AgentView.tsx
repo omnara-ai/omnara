@@ -253,6 +253,7 @@ export function AgentView() {
                 orgId={activeOrg.id}
                 projectId={projectId}
                 agent={agent}
+                managed={data.managed}
                 canManage={project?.access.can_manage ?? false}
                 onDirtyChange={(dirty) => {
                   configDirty.current = dirty

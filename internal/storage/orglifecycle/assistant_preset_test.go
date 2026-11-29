@@ -1,6 +1,8 @@
 package orglifecycle
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"slices"
 	"testing"
@@ -39,17 +41,14 @@ func TestAssistantPresetPreservesOperatorPolicy(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			compiled, err := compileAssistantPreset(CreateAssistantAgentInput{
-				MCPURL: test.url,
-				AgentConfigOptions: agentconfig.CompileOptions{
-					AllowInsecureLocalMCPHTTP: test.allowLocal,
-					EndpointAllowlist:         test.allowlist,
-					ResolveModelSelection: func(string, string) (agentconfig.ResolvedModelSelection, error) {
-						return agentconfig.ResolvedModelSelection{}, errors.New("must use the assistant's selected model")
-					},
-					ValidateSecretID: func(uuid.UUID, secrets.Kind) error {
-						return errors.New("must use the assistant's dedicated secret")
-					},
+			compiled, err := compileAssistantPreset(shippedAssistantDefinition(), test.url, agentconfig.CompileOptions{
+				AllowInsecureLocalMCPHTTP: test.allowLocal,
+				EndpointAllowlist:         test.allowlist,
+				ResolveModelSelection: func(string, string) (agentconfig.ResolvedModelSelection, error) {
+					return agentconfig.ResolvedModelSelection{}, errors.New("must use the assistant's selected model")
+				},
+				ValidateSecretID: func(uuid.UUID, secrets.Kind) error {
+					return errors.New("must use the assistant's dedicated secret")
 				},
 			}, model, uuid.New())
 			if test.wantError != "" {
@@ -62,11 +61,26 @@ func TestAssistantPresetPreservesOperatorPolicy(t *testing.T) {
 	}
 }
 
+// Existing assistants are moved to a new definition only when its number goes up, so a change
+// to what they share has to come with a higher number.
+func TestAssistantDefinitionVersionCoversItsContent(t *testing.T) {
+	const version, content = 1, "c397c8c17d968e31f934c388122f6397b48d03cd1b39c65ded87e5eceafee115"
+	fixed := uuid.MustParse("00000000-0000-4000-8000-000000000001")
+	compiled, err := compileAssistantPreset(
+		shippedAssistantDefinition(), "https://api.example.com/mcp", agentconfig.CompileOptions{},
+		modelstore.ConfiguredModelSummaryRecord{ID: fixed, Name: "model", ProviderConfigName: "provider"}, fixed)
+	require.NoError(t, err)
+	digest := sha256.Sum256([]byte(compiled.Source))
+	require.Equal(t, content, hex.EncodeToString(digest[:]),
+		"the built-in assistant changed: raise AssistantDefinitionVersion and record the new digest with it here")
+	require.EqualValues(t, version, AssistantDefinitionVersion)
+}
+
 func TestAssistantPresetUsesOnlyReferencedCredentialAndModel(t *testing.T) {
 	modelID, secretID := uuid.New(), uuid.New()
-	compiled, err := compileAssistantPreset(CreateAssistantAgentInput{
-		MCPURL: "https://api.example.com/mcp",
-	}, modelstore.ConfiguredModelSummaryRecord{ID: modelID, Name: "model", ProviderConfigName: "provider"}, secretID)
+	compiled, err := compileAssistantPreset(
+		shippedAssistantDefinition(), "https://api.example.com/mcp", agentconfig.CompileOptions{},
+		modelstore.ConfiguredModelSummaryRecord{ID: modelID, Name: "model", ProviderConfigName: "provider"}, secretID)
 	require.NoError(t, err)
 	contract, err := agentconfig.RuntimeContractFromCompiled(compiled.CanonicalJSON, compiled.Hash)
 	require.NoError(t, err)

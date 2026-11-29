@@ -53,7 +53,7 @@ export function AssistantSetup({ org, panel }: { org: CurrentUserOrg; panel: Age
         </div>
       </div>
       <p className="text-muted-foreground bg-muted/40 border-t px-6 py-4 text-center text-xs text-balance">
-        It acts with your access and does not ask before making changes.
+        It can change things in this project and click on your screen, without asking first.
       </p>
     </Card>
   )

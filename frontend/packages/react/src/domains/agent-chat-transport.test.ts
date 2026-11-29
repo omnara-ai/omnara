@@ -20,6 +20,7 @@ it('keeps the integration reply guidance alongside the captured dashboard contex
       updated_at: '2026-01-01T00:00:00Z',
       integration_target: { provider: 'slack', conversation: {}, display_name: '#support' },
     },
+    managed: false,
     machine_ids: [],
     mcp_connections: [],
   }

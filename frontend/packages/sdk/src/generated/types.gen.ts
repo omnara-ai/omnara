@@ -2960,6 +2960,10 @@ export type CurrentAgentResponse = {
 export type GetAgentResponse = {
     agent: Agent;
     /**
+     * Whether Omnara maintains this agent's configuration. True for a built-in dashboard assistant: its configuration cannot be changed through the API, and an upgrade of Omnara moves it to the new version.
+     */
+    managed: boolean;
+    /**
      * Machines currently attached to the agent, in binding creation order.
      */
     machine_ids: Array<MachineId>;

@@ -18,17 +18,20 @@ CREATE INDEX agent_panel_preferences_pending_project_idx ON agent_panel_preferen
     WHERE pending_project_id IS NOT NULL;
 
 -- Provenance is independent of the user's current selection. It supplies
--- request replay, credential teardown and onboarding activity exclusion.
+-- request replay, credential teardown and onboarding activity exclusion, and
+-- marks the agents whose configuration Omnara maintains.
 CREATE TABLE assistant_agent_creations (
     user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     request_id uuid NOT NULL,
     org_id uuid NOT NULL REFERENCES orgs(id),
     project_id uuid NOT NULL,
     agent_id uuid NOT NULL UNIQUE,
-    personal_access_token_id uuid NOT NULL UNIQUE REFERENCES personal_access_tokens(id),
+    -- Deleting an organization deletes its keys; the record of the assistant stays.
+    org_api_key_id uuid UNIQUE REFERENCES org_api_keys(id) ON DELETE SET NULL,
     secret_id uuid NOT NULL UNIQUE,
     requested_model_id uuid,
     automatic boolean NOT NULL,
+    definition_version integer NOT NULL,
     PRIMARY KEY (user_id, request_id),
     FOREIGN KEY (org_id, project_id) REFERENCES projects(org_id, id),
     FOREIGN KEY (project_id, agent_id) REFERENCES agents(project_id, id),
@@ -36,3 +39,4 @@ CREATE TABLE assistant_agent_creations (
 );
 
 CREATE INDEX assistant_agent_creations_project_idx ON assistant_agent_creations(org_id, project_id);
+CREATE INDEX assistant_agent_creations_definition_idx ON assistant_agent_creations(definition_version, agent_id);
