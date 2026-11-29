@@ -94,6 +94,28 @@ export function whoseCall(
   return answering != null && asker.sent(answering.input_idempotency_key) ? 'ours' : 'another'
 }
 
+/**
+ * Follows whether the user is looking at this tab. `signal()` is the one for work that starts
+ * now: it aborts when the tab is hidden, and work that starts once the tab is back in view
+ * gets a fresh one. `stop()` ends everything, for when the conversation leaves the screen.
+ */
+export function whileLooking() {
+  let looking = new AbortController()
+  const follow = () => {
+    if (document.visibilityState !== 'visible') looking.abort()
+    else if (looking.signal.aborted) looking = new AbortController()
+  }
+  follow()
+  document.addEventListener('visibilitychange', follow)
+  return {
+    signal: () => looking.signal,
+    stop: () => {
+      document.removeEventListener('visibilitychange', follow)
+      looking.abort()
+    },
+  }
+}
+
 export interface PageActionHost {
   /** Whether the user is looking at this tab. */
   visible: () => boolean

@@ -9,6 +9,7 @@ import {
   type PageActionHost,
   type PageClick,
   pointAtTool,
+  whileLooking,
   whoseCall,
 } from './page-actions'
 import type { PageMatch } from './page-snapshot'
@@ -340,4 +341,29 @@ it('never carries out a call that was called off while it waited for the one bef
   await called
   expect(host.find).toHaveBeenCalledExactlyOnceWith('Models', 'click', expect.anything())
   expect(host.click).toHaveBeenCalledTimes(1)
+})
+
+it('calls off work under way when the tab is hidden, and starts afresh once it is back in view', () => {
+  const show = (state: DocumentVisibilityState) => {
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(state)
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+  show('visible')
+  const looking = whileLooking()
+  try {
+    const before = looking.signal()
+    expect(before.aborted).toBe(false)
+    show('hidden')
+    expect(before.aborted).toBe(true)
+    expect(looking.signal().aborted).toBe(true)
+    show('visible')
+    const after = looking.signal()
+    expect(after.aborted).toBe(false)
+    expect(before.aborted).toBe(true)
+    looking.stop()
+    expect(after.aborted).toBe(true)
+  } finally {
+    looking.stop()
+    vi.restoreAllMocks()
+  }
 })

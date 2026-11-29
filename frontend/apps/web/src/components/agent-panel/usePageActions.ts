@@ -20,6 +20,7 @@ import {
   type PageActionLimits,
   type PageClick,
   type PagePointer,
+  whileLooking,
   whoseCall,
 } from './page-actions'
 import {
@@ -87,8 +88,11 @@ function pageSettled(router: PageRouter, pathname: string | null): boolean {
 /** What carrying out a page action needs from the dashboard around it. */
 interface Surroundings {
   router: PageRouter | undefined
-  /** Aborts when the conversation leaves the screen. */
-  onScreen: AbortSignal
+  /**
+   * The signal for work that starts now. It aborts when the user stops looking: the
+   * conversation leaves the screen or the tab is hidden.
+   */
+  looking: () => AbortSignal
   whose: (call: { turnID: string; toolCallID: string }) => ReturnType<typeof whoseCall>
   read: (
     call: Parameters<PageActionHost['read']>[0],
@@ -101,7 +105,7 @@ interface Surroundings {
 function pageActionHost(around: Surroundings): PageActionHost {
   const { router, follow } = around
   return {
-    visible: () => document.visibilityState === 'visible',
+    visible: () => !around.looking().aborted,
     ours: async (call, { signal, deadline }) => {
       const whose = await until(
         () => {
@@ -198,7 +202,7 @@ function pageActionHost(around: Surroundings): PageActionHost {
     },
     point: async (pointer) => {
       try {
-        await pointWithCursor(pointer.element, around.onScreen)
+        await pointWithCursor(pointer.element, around.looking())
       } catch {
         return
       }
@@ -221,7 +225,8 @@ interface Viewer {
  * something and reporting what the screen shows afterwards, or pointing at something and
  * reporting whether it was there. A call is taken up when the live conversation says it
  * became ready, so nothing from before this conversation was on screen ever runs, and
- * everything under way stops when the call ends or the conversation leaves the screen.
+ * everything under way stops when the call ends or the user stops looking: the conversation
+ * leaves the screen, or the tab is hidden.
  */
 export function usePageActions(
   scope: { orgID: string; projectID: string; agentID: string },
@@ -251,14 +256,14 @@ export function usePageActions(
   const { enabled } = viewer
   const { subscribeToolCallUpdates } = chat
   useEffect(() => {
-    const onScreen = new AbortController()
+    const looking = whileLooking()
     const worker = createCustomToolWorker({
       client,
       path: { orgID, projectID },
       tools: createPageTools(
         pageActionHost({
           router,
-          onScreen: onScreen.signal,
+          looking: looking.signal,
           whose: (call) => whoseNow(call),
           read: async (call, signal) => {
             const { data } = await sdk.getToolCall({
@@ -280,11 +285,11 @@ export function usePageActions(
     const unsubscribe = subscribeToolCallUpdates((update) => {
       if (!enabled || update.agent_id !== agentID) return
       // A call that is called off, or whose answer cannot be delivered, runs into its timeout.
-      void worker.handle(update, { signal: onScreen.signal }).catch(() => undefined)
+      void worker.handle(update, { signal: looking.signal() }).catch(() => undefined)
     })
     return () => {
       unsubscribe()
-      onScreen.abort()
+      looking.stop()
     }
   }, [agentID, client, enabled, orgID, projectID, router, subscribeToolCallUpdates])
 }
