@@ -51,9 +51,13 @@ func assistantBody(t *testing.T, project publicHTTPProject, requestID uuid.UUID,
 	return string(data)
 }
 
-func assistantCounts(t *testing.T, pool *pgxpool.Pool) []int {
+type assistantResources struct {
+	OrgAPIKeys, Secrets, AgentConfigs, Agents, CreationRecords, ContentInputs int
+}
+
+func assistantCounts(t *testing.T, pool *pgxpool.Pool) assistantResources {
 	t.Helper()
-	result := make([]int, 6)
+	var counts assistantResources
 	require.NoError(t, pool.QueryRow(t.Context(), `SELECT
         (SELECT count(*) FROM org_api_keys),
         (SELECT count(*) FROM secrets),
@@ -61,8 +65,9 @@ func assistantCounts(t *testing.T, pool *pgxpool.Pool) []int {
         (SELECT count(*) FROM agents),
         (SELECT count(*) FROM assistant_agent_creations),
         (SELECT count(*) FROM agent_inputs WHERE input_kind = 'content')`,
-	).Scan(&result[0], &result[1], &result[2], &result[3], &result[4], &result[5]))
-	return result
+	).Scan(&counts.OrgAPIKeys, &counts.Secrets, &counts.AgentConfigs, &counts.Agents,
+		&counts.CreationRecords, &counts.ContentInputs))
+	return counts
 }
 
 func TestAgentPanelCreationReplayAndSelection(t *testing.T) {
@@ -79,7 +84,13 @@ func TestAgentPanelCreationReplayAndSelection(t *testing.T) {
 	path := "/api/v1/orgs/" + project.OrgID + "/assistant-agents"
 	result := requestJSONWithHeaders(t, handler, "POST", path, body, "", 200, headers)
 	after := assistantCounts(t, pool)
-	require.Equal(t, []int{before[0] + 1, before[1] + 1, before[2] + 1, before[3] + 1, before[4] + 1, before[5]}, after)
+	created := before
+	created.OrgAPIKeys++
+	created.Secrets++
+	created.AgentConfigs++
+	created.Agents++
+	created.CreationRecords++
+	require.Equal(t, created, after)
 	agentID := testutil.RequireType[string](t, result["agent_id"])
 	selected := testutil.RequireType[map[string]any](t, result["panel"])
 	require.Equal(t, "ready", selected["state"])
@@ -202,7 +213,7 @@ func TestAgentPanelConcurrentCreationAndManualOverride(t *testing.T) {
 			require.Equal(t, agentID, id)
 		}
 	}
-	require.Equal(t, 1, assistantCounts(t, pool)[4])
+	require.Equal(t, 1, assistantCounts(t, pool).CreationRecords)
 	requestJSONWithHeaders(
 		t,
 		handler,
@@ -714,7 +725,9 @@ func TestAssistantUpdatePassesOverOneItCannotMove(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	pool, handler, project := assistantFixture(t)
-	twoAssistantProjects(t, handler, project)
+	other := otherProjectWithModel(t, handler, project)
+	createAssistantIn(t, handler, project, project.ProjectID, 0)
+	createAssistantIn(t, handler, project, other, 1)
 
 	var first, second uuid.UUID
 	require.NoError(t, pool.QueryRow(ctx, `SELECT (array_agg(agent_id ORDER BY agent_id))[1],
@@ -759,14 +772,6 @@ func assistantRuns(t *testing.T, pool *pgxpool.Pool, agentID uuid.UUID) (instruc
         JOIN agent_config_definitions definition ON definition.id = config.definition_id
         WHERE agent.id = $1`, agentID).Scan(&instruction, &version))
 	return instruction, version
-}
-
-func twoAssistantProjects(t *testing.T, handler http.Handler, project publicHTTPProject) string {
-	t.Helper()
-	other := otherProjectWithModel(t, handler, project)
-	createAssistantIn(t, handler, project, project.ProjectID, 0)
-	createAssistantIn(t, handler, project, other, 1)
-	return other
 }
 
 func otherProjectWithModel(t *testing.T, handler http.Handler, project publicHTTPProject) string {
@@ -891,7 +896,7 @@ func TestAgentPanelJoinConnectAndAccessRevocation(t *testing.T) {
 		project.adminBrowserAuthHeaders(),
 	)
 	require.Equal(t, "empty", ownerPanel["state"], "preferences belong to each user")
-	require.Zero(t, assistantCounts(t, pool)[4], "connecting ordinary agents creates no preset resources")
+	require.Zero(t, assistantCounts(t, pool).CreationRecords, "connecting ordinary agents creates no preset resources")
 }
 
 func TestAgentPanelOrgAndAccountDeletionCleanup(t *testing.T) {
