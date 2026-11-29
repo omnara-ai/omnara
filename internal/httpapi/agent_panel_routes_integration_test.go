@@ -279,7 +279,7 @@ func TestAgentPanelConcurrentManualChoiceSupersedesCreation(t *testing.T) {
 
 func TestAgentPanelFirstOrgEligibilityAndDeletedHome(t *testing.T) {
 	t.Parallel()
-	pool, handler, project := assistantFixture(t)
+	_, handler, project := assistantFixture(t)
 	headers := project.adminBrowserAuthHeaders()
 	body := assistantBody(t, project, project.ProjectUUID, 0, true)
 	result := requestJSONWithHeaders(
@@ -302,14 +302,6 @@ func TestAgentPanelFirstOrgEligibilityAndDeletedHome(t *testing.T) {
 	panel = requestJSONWithHeaders(t, handler, "GET", "/api/v1/me/agent-panel", "", "", 200, headers)
 	require.Equal(t, "unavailable", panel["state"])
 	require.NotContains(t, panel, "selection")
-	var revoked, hasRoles bool
-	require.NoError(t, pool.QueryRow(t.Context(), `SELECT key.revoked_at IS NOT NULL,
-        EXISTS (SELECT 1 FROM org_memberships membership WHERE membership.org_api_key_id=key.id)
-        FROM org_api_keys key
-        JOIN assistant_agent_creations creation ON creation.org_api_key_id=key.id
-        WHERE creation.agent_id=$1`, mustPublicHTTPID(t, publicid.KindAgent, agentID)).Scan(&revoked, &hasRoles))
-	require.True(t, revoked, "the key could only reach the deleted project")
-	require.False(t, hasRoles)
 	// Deleting the home does not reopen first-organization eligibility.
 	third := requestJSONWithHeaders(
 		t,
@@ -540,12 +532,13 @@ func TestAssistantKeyReachAndManagedConfiguration(t *testing.T) {
 	var projects int
 	var homeOnly bool
 	require.NoError(t, pool.QueryRow(ctx, `SELECT membership.role, count(reach.project_id),
-        coalesce(min(reach.role), ''), coalesce(bool_and(reach.project_id = creation.project_id), false)
-        FROM assistant_agent_creations creation
-        JOIN org_memberships membership ON membership.org_api_key_id = creation.org_api_key_id
+        coalesce(min(reach.role), ''), coalesce(bool_and(reach.project_id = $2), false)
+        FROM org_api_keys key
+        JOIN org_memberships membership ON membership.org_api_key_id = key.id
         LEFT JOIN project_memberships reach ON reach.org_membership_id = membership.id
-        WHERE creation.agent_id = $1
-        GROUP BY membership.role`, agentUUID).Scan(&orgRole, &projects, &projectRole, &homeOnly))
+        WHERE key.org_id = $1 AND key.name LIKE 'Omnara assistant (%'
+        GROUP BY membership.role`, project.OrgUUID, project.ProjectUUID).
+		Scan(&orgRole, &projects, &projectRole, &homeOnly))
 	require.Equal(t, "member", orgRole)
 	require.Equal(t, 1, projects)
 	require.Equal(t, "admin", projectRole)
@@ -786,97 +779,6 @@ func TestAssistantUpdatePassesOverOneItCannotMove(t *testing.T) {
 	require.Equal(t, moved, address)
 }
 
-// Deleting a project revokes its assistants' keys. It takes each key before anything the
-// key's roles hang from, as a role change or revocation does, so the two cannot end up each
-// holding what the other needs.
-func TestProjectDeletionTakesAssistantKeysBeforeTheirRoles(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	pool, handler, project := assistantFixture(t)
-	created := requestJSONWithHeaders(t, handler, "POST", "/api/v1/orgs/"+project.OrgID+"/assistant-agents",
-		assistantBody(t, project, uuid.New(), 0, false), "", 200, project.adminBrowserAuthHeaders())
-	agentUUID := mustPublicHTTPID(t, publicid.KindAgent, testutil.RequireType[string](t, created["agent_id"]))
-	var keyID uuid.UUID
-	require.NoError(t, pool.QueryRow(ctx,
-		`SELECT org_api_key_id FROM assistant_agent_creations WHERE agent_id = $1`, agentUUID).Scan(&keyID))
-
-	// A change to the key is under way and holds it.
-	change := integrationdb.BeginTx(t, ctx, pool)
-	defer func() { _ = change.Rollback(context.Background()) }()
-	_, err := change.Exec(ctx, `SELECT 1 FROM org_api_keys WHERE id = $1 FOR UPDATE`, keyID)
-	require.NoError(t, err)
-	actor, err := executionstore.OmnaraActorParams(project.OrgUUID, identitystore.PrincipalRecord{
-		Type: identitystore.PrincipalTypeUser, ID: project.AdminUserUUID,
-	})
-	require.NoError(t, err)
-	deletion := integrationdb.RunAsyncError(func() error {
-		_, err := project.Store.Organizations().DeleteProjectOnceForIntegration(
-			context.Background(), project.OrgUUID, project.ProjectUUID, actor)
-		return err
-	})
-	integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockAssistantKeysForProject", 1)
-	// The change goes on to the key's roles, which the deletion has not touched yet.
-	_, err = change.Exec(ctx, `SET LOCAL lock_timeout = '2s'`)
-	require.NoError(t, err)
-	_, err = change.Exec(ctx, `DELETE FROM org_memberships WHERE org_api_key_id = $1`, keyID)
-	require.NoError(t, err)
-	require.NoError(t, change.Commit(ctx))
-
-	require.NoError(t, integrationdb.Await(t, deletion, "project deletion"))
-	var revoked bool
-	require.NoError(t, pool.QueryRow(ctx,
-		`SELECT revoked_at IS NOT NULL FROM org_api_keys WHERE id = $1`, keyID).Scan(&revoked))
-	require.True(t, revoked)
-}
-
-// Two projects whose assistants' keys were each granted a role in the other are deleted at
-// once. Each deletion removes role rows in both projects. They take those rows in one order,
-// so the two take turns instead of each holding what the other needs.
-func TestProjectDeletionsReachingIntoEachOtherTakeTurns(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	pool, handler, project := assistantFixture(t)
-	otherUUID := mustPublicHTTPID(t, publicid.KindProject, twoAssistantProjects(t, handler, project))
-	_, err := pool.Exec(ctx, `INSERT INTO project_memberships(org_id, project_id, org_membership_id, role, created_at)
-        SELECT membership.org_id, other.project_id, membership.id, 'viewer', now()
-        FROM assistant_agent_creations creation
-        JOIN org_memberships membership ON membership.org_api_key_id = creation.org_api_key_id
-        JOIN assistant_agent_creations other ON other.project_id <> creation.project_id`)
-	require.NoError(t, err)
-
-	// Someone holds the rows both deletions remove, so both are under way together.
-	hold := integrationdb.BeginTx(t, ctx, pool)
-	defer func() { _ = hold.Rollback(context.Background()) }()
-	_, err = hold.Exec(ctx, `SELECT 1 FROM project_memberships role
-        JOIN org_memberships membership ON membership.id = role.org_membership_id
-        JOIN assistant_agent_creations creation ON creation.org_api_key_id = membership.org_api_key_id
-        WHERE role.project_id <> creation.project_id FOR UPDATE OF role`)
-	require.NoError(t, err)
-	actor, err := executionstore.OmnaraActorParams(project.OrgUUID, identitystore.PrincipalRecord{
-		Type: identitystore.PrincipalTypeUser, ID: project.AdminUserUUID,
-	})
-	require.NoError(t, err)
-	deletion := func(projectID uuid.UUID) func() error {
-		return func() error {
-			_, err := project.Store.Organizations().DeleteProjectOnceForIntegration(
-				context.Background(), project.OrgUUID, projectID, actor)
-			return err
-		}
-	}
-	first := integrationdb.RunAsyncError(deletion(project.ProjectUUID))
-	second := integrationdb.RunAsyncError(deletion(otherUUID))
-	integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockRoleRowsForProjectDeletion", 2)
-	require.NoError(t, hold.Commit(ctx))
-
-	require.NoError(t, integrationdb.Await(t, first, "the first project's deletion"))
-	require.NoError(t, integrationdb.Await(t, second, "the second project's deletion"))
-	var active int
-	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM org_api_keys key
-        JOIN assistant_agent_creations creation ON creation.org_api_key_id = key.id
-        WHERE key.revoked_at IS NULL`).Scan(&active))
-	require.Zero(t, active)
-}
-
 // assistantRuns reports the instructions an assistant runs on and the number of the
 // definition its agent records for them.
 func assistantRuns(t *testing.T, pool *pgxpool.Pool, agentID uuid.UUID) (instruction string, version int32) {
@@ -1047,16 +949,9 @@ func TestAgentPanelOrgAndAccountDeletionCleanup(t *testing.T) {
 		200,
 		headers,
 	)
-	// The key goes with its organization even after disconnecting, and the record of the assistant stays.
+	// An assistant does not stand in the way of deleting its organization or its creator's account.
 	requestJSONWithHeaders(t, handler, "PATCH", "/api/v1/me/agent-panel", `{"agent_id":null}`, "", 200, headers)
 	requestJSONWithHeaders(t, handler, "DELETE", "/api/v1/orgs/"+project.OrgID, "", "", 204, headers)
-	var keys, recorded int
-	require.NoError(t, pool.QueryRow(t.Context(), `SELECT
-        (SELECT count(*) FROM org_api_keys WHERE org_id=$1),
-        (SELECT count(*) FROM assistant_agent_creations WHERE org_api_key_id IS NOT NULL)`,
-		project.OrgUUID).Scan(&keys, &recorded))
-	require.Zero(t, keys)
-	require.Zero(t, recorded)
 	require.NoError(t, project.Store.Identity().DeleteUserAccount(t.Context(), project.AdminUserUUID))
 	var preferences, provenance int
 	require.NoError(t, pool.QueryRow(t.Context(), `SELECT (SELECT count(*)

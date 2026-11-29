@@ -34,7 +34,7 @@ type AgentPanelSelection struct {
 	AgentID    uuid.UUID
 	Name       string
 	CanOperate bool
-	// The user created this agent as their assistant, so it already acts with their access.
+	// The user created this agent as their assistant, so its page tools run in their browser.
 	OwnAssistant bool
 }
 
@@ -359,8 +359,7 @@ func (s *Service) createAssistantAgentOnce(ctx context.Context, input CreateAssi
 	}
 	if err := q.RecordAssistantAgentCreation(ctx, dbsqlc.RecordAssistantAgentCreationParams{
 		UserID: input.Principal.ID, RequestID: input.RequestID, OrgID: input.OrgID, ProjectID: input.ProjectID,
-		AgentID: launched.Agent.ID, OrgApiKeyID: &key.Record.ID, SecretID: secret.ID,
-		RequestedModelID: storeutil.IDFromNil(input.ModelID), Automatic: input.Automatic,
+		AgentID: launched.Agent.ID, RequestedModelID: storeutil.IDFromNil(input.ModelID), Automatic: input.Automatic,
 	}); err != nil {
 		return uuid.Nil, fmt.Errorf("record assistant creation: %w", err)
 	}

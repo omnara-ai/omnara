@@ -7093,7 +7093,7 @@ func TestUserTeardownLocksMembershipsBeforeOwnedResources(t *testing.T) {
 				)
 				return deleteErr
 			})
-			integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockRoleRowsForProjectDeletion", 1)
+			integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "DeleteProjectMemberships", 1)
 			if err := controlTx.Commit(ctx); err != nil {
 				t.Fatalf("release teardown order control transaction: %v", err)
 			}

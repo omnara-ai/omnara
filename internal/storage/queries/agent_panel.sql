@@ -24,8 +24,7 @@ FROM projects project JOIN orgs org ON org.id = project.org_id AND org.deleted_a
 WHERE project.id = sqlc.arg(project_id) AND project.deleted_at IS NULL;
 
 -- name: GetAssistantAgentCreation :one
-SELECT user_id, request_id, org_id, project_id, agent_id,
-    org_api_key_id, secret_id, requested_model_id, automatic
+SELECT user_id, request_id, org_id, project_id, agent_id, requested_model_id, automatic
 FROM assistant_agent_creations
 WHERE user_id = sqlc.arg(user_id) AND request_id = sqlc.arg(request_id);
 
@@ -45,51 +44,11 @@ SELECT EXISTS (
 
 -- name: RecordAssistantAgentCreation :exec
 INSERT INTO assistant_agent_creations(
-    user_id, request_id, org_id, project_id, agent_id, org_api_key_id,
-    secret_id, requested_model_id, automatic
+    user_id, request_id, org_id, project_id, agent_id, requested_model_id, automatic
 ) VALUES (
     sqlc.arg(user_id), sqlc.arg(request_id), sqlc.arg(org_id), sqlc.arg(project_id),
-    sqlc.arg(agent_id), sqlc.arg(org_api_key_id), sqlc.arg(secret_id),
-    sqlc.narg(requested_model_id), sqlc.arg(automatic)
+    sqlc.arg(agent_id), sqlc.narg(requested_model_id), sqlc.arg(automatic)
 );
-
--- name: LockAssistantKeysForProject :many
--- The keys of the assistants that live in the project, held in the order every other change
--- to a key takes them: the key first, its memberships after.
-SELECT key.id
-FROM org_api_keys key
-JOIN assistant_agent_creations creation ON creation.org_api_key_id = key.id
-WHERE creation.org_id = sqlc.arg(org_id) AND creation.project_id = sqlc.arg(project_id)
-ORDER BY key.id
-FOR UPDATE OF key;
-
--- name: LockRoleRowsForProjectDeletion :exec
--- The role rows the deletion removes: everyone's in the project, and those its assistants'
--- keys hold in any project, since a revoked key keeps no roles. They are taken in one fixed
--- order, so two deletions that reach into each other's projects take turns.
-SELECT 1
-FROM project_memberships role
-WHERE role.org_id = sqlc.arg(org_id) AND (
-    role.project_id = sqlc.arg(project_id)
-    OR role.org_membership_id IN (
-        SELECT membership.id FROM org_memberships membership
-        WHERE membership.org_id = sqlc.arg(org_id)
-            AND membership.org_api_key_id = ANY(sqlc.arg(key_ids)::uuid[])
-    )
-)
-ORDER BY role.org_membership_id, role.project_id
-FOR UPDATE OF role;
-
--- name: RevokeAssistantKeys :exec
-UPDATE org_api_keys
-SET updated_at = CASE WHEN revoked_at IS NULL THEN transaction_timestamp() ELSE updated_at END,
-    revoked_at = coalesce(revoked_at, transaction_timestamp())
-WHERE org_id = sqlc.arg(org_id) AND id = ANY(sqlc.arg(ids)::uuid[]);
-
--- name: RemoveAssistantKeyMemberships :exec
--- A revoked key keeps no roles. Its project roles go with its organization membership.
-DELETE FROM org_memberships
-WHERE org_id = sqlc.arg(org_id) AND org_api_key_id = ANY(sqlc.arg(ids)::uuid[]);
 
 -- name: ListAssistantsForUpdate :many
 -- A window of the assistants still able to run that are on the definition named or an older

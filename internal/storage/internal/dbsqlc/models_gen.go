@@ -156,8 +156,6 @@ type AssistantAgentCreation struct {
 	OrgID            uuid.UUID
 	ProjectID        uuid.UUID
 	AgentID          uuid.UUID
-	OrgApiKeyID      *uuid.UUID
-	SecretID         uuid.UUID
 	RequestedModelID *uuid.UUID
 	Automatic        bool
 }

@@ -108,8 +108,7 @@ func (q *Queries) GetAgentPanelProject(ctx context.Context, arg GetAgentPanelPro
 }
 
 const getAssistantAgentCreation = `-- name: GetAssistantAgentCreation :one
-SELECT user_id, request_id, org_id, project_id, agent_id,
-    org_api_key_id, secret_id, requested_model_id, automatic
+SELECT user_id, request_id, org_id, project_id, agent_id, requested_model_id, automatic
 FROM assistant_agent_creations
 WHERE user_id = $1 AND request_id = $2
 `
@@ -128,8 +127,6 @@ func (q *Queries) GetAssistantAgentCreation(ctx context.Context, arg GetAssistan
 		&i.OrgID,
 		&i.ProjectID,
 		&i.AgentID,
-		&i.OrgApiKeyID,
-		&i.SecretID,
 		&i.RequestedModelID,
 		&i.Automatic,
 	)
@@ -253,79 +250,12 @@ func (q *Queries) ListAssistantsForUpdate(ctx context.Context, arg ListAssistant
 	return items, nil
 }
 
-const lockAssistantKeysForProject = `-- name: LockAssistantKeysForProject :many
-SELECT key.id
-FROM org_api_keys key
-JOIN assistant_agent_creations creation ON creation.org_api_key_id = key.id
-WHERE creation.org_id = $1 AND creation.project_id = $2
-ORDER BY key.id
-FOR UPDATE OF key
-`
-
-type LockAssistantKeysForProjectParams struct {
-	OrgID     uuid.UUID
-	ProjectID uuid.UUID
-}
-
-// The keys of the assistants that live in the project, held in the order every other change
-// to a key takes them: the key first, its memberships after.
-func (q *Queries) LockAssistantKeysForProject(ctx context.Context, arg LockAssistantKeysForProjectParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, lockAssistantKeysForProject, arg.OrgID, arg.ProjectID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []uuid.UUID{}
-	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const lockRoleRowsForProjectDeletion = `-- name: LockRoleRowsForProjectDeletion :exec
-SELECT 1
-FROM project_memberships role
-WHERE role.org_id = $1 AND (
-    role.project_id = $2
-    OR role.org_membership_id IN (
-        SELECT membership.id FROM org_memberships membership
-        WHERE membership.org_id = $1
-            AND membership.org_api_key_id = ANY($3::uuid[])
-    )
-)
-ORDER BY role.org_membership_id, role.project_id
-FOR UPDATE OF role
-`
-
-type LockRoleRowsForProjectDeletionParams struct {
-	OrgID     uuid.UUID
-	ProjectID uuid.UUID
-	KeyIds    []uuid.UUID
-}
-
-// The role rows the deletion removes: everyone's in the project, and those its assistants'
-// keys hold in any project, since a revoked key keeps no roles. They are taken in one fixed
-// order, so two deletions that reach into each other's projects take turns.
-func (q *Queries) LockRoleRowsForProjectDeletion(ctx context.Context, arg LockRoleRowsForProjectDeletionParams) error {
-	_, err := q.db.Exec(ctx, lockRoleRowsForProjectDeletion, arg.OrgID, arg.ProjectID, arg.KeyIds)
-	return err
-}
-
 const recordAssistantAgentCreation = `-- name: RecordAssistantAgentCreation :exec
 INSERT INTO assistant_agent_creations(
-    user_id, request_id, org_id, project_id, agent_id, org_api_key_id,
-    secret_id, requested_model_id, automatic
+    user_id, request_id, org_id, project_id, agent_id, requested_model_id, automatic
 ) VALUES (
     $1, $2, $3, $4,
-    $5, $6, $7,
-    $8, $9
+    $5, $6, $7
 )
 `
 
@@ -335,8 +265,6 @@ type RecordAssistantAgentCreationParams struct {
 	OrgID            uuid.UUID
 	ProjectID        uuid.UUID
 	AgentID          uuid.UUID
-	OrgApiKeyID      *uuid.UUID
-	SecretID         uuid.UUID
 	RequestedModelID *uuid.UUID
 	Automatic        bool
 }
@@ -348,44 +276,9 @@ func (q *Queries) RecordAssistantAgentCreation(ctx context.Context, arg RecordAs
 		arg.OrgID,
 		arg.ProjectID,
 		arg.AgentID,
-		arg.OrgApiKeyID,
-		arg.SecretID,
 		arg.RequestedModelID,
 		arg.Automatic,
 	)
-	return err
-}
-
-const removeAssistantKeyMemberships = `-- name: RemoveAssistantKeyMemberships :exec
-DELETE FROM org_memberships
-WHERE org_id = $1 AND org_api_key_id = ANY($2::uuid[])
-`
-
-type RemoveAssistantKeyMembershipsParams struct {
-	OrgID uuid.UUID
-	Ids   []uuid.UUID
-}
-
-// A revoked key keeps no roles. Its project roles go with its organization membership.
-func (q *Queries) RemoveAssistantKeyMemberships(ctx context.Context, arg RemoveAssistantKeyMembershipsParams) error {
-	_, err := q.db.Exec(ctx, removeAssistantKeyMemberships, arg.OrgID, arg.Ids)
-	return err
-}
-
-const revokeAssistantKeys = `-- name: RevokeAssistantKeys :exec
-UPDATE org_api_keys
-SET updated_at = CASE WHEN revoked_at IS NULL THEN transaction_timestamp() ELSE updated_at END,
-    revoked_at = coalesce(revoked_at, transaction_timestamp())
-WHERE org_id = $1 AND id = ANY($2::uuid[])
-`
-
-type RevokeAssistantKeysParams struct {
-	OrgID uuid.UUID
-	Ids   []uuid.UUID
-}
-
-func (q *Queries) RevokeAssistantKeys(ctx context.Context, arg RevokeAssistantKeysParams) error {
-	_, err := q.db.Exec(ctx, revokeAssistantKeys, arg.OrgID, arg.Ids)
 	return err
 }
 

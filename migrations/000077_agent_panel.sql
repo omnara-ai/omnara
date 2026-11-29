@@ -27,23 +27,17 @@ ALTER TABLE agents
     ADD CONSTRAINT agents_assistant_definition_version_check
         CHECK (assistant_definition_version > 0) NOT VALID;
 
--- Provenance is independent of the user's current selection. It supplies
--- request replay, credential teardown and onboarding activity exclusion.
+-- Who created which assistant, independent of the user's current selection. It supplies
+-- request replay, whose assistant an agent is, and onboarding activity exclusion.
 CREATE TABLE assistant_agent_creations (
     user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     request_id uuid NOT NULL,
     org_id uuid NOT NULL REFERENCES orgs(id),
     project_id uuid NOT NULL,
     agent_id uuid NOT NULL UNIQUE,
-    -- Deleting an organization deletes its keys; the record of the assistant stays.
-    org_api_key_id uuid UNIQUE REFERENCES org_api_keys(id) ON DELETE SET NULL,
-    secret_id uuid NOT NULL UNIQUE,
     requested_model_id uuid,
     automatic boolean NOT NULL,
     PRIMARY KEY (user_id, request_id),
     FOREIGN KEY (org_id, project_id) REFERENCES projects(org_id, id),
-    FOREIGN KEY (project_id, agent_id) REFERENCES agents(project_id, id),
-    FOREIGN KEY (org_id, secret_id) REFERENCES secrets(org_id, id)
+    FOREIGN KEY (project_id, agent_id) REFERENCES agents(project_id, id)
 );
-
-CREATE INDEX assistant_agent_creations_project_idx ON assistant_agent_creations(org_id, project_id);
