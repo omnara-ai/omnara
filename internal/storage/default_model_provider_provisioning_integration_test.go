@@ -264,7 +264,7 @@ func TestDefaultModelProviderProvisioningWaitingBehindProjectDeletionCreatesNoth
 		)
 		return deleteErr
 	})
-	integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "DeleteProjectMemberships", 1)
+	integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockRoleRowsForProjectDeletion", 1)
 	completeDone := integrationdb.RunAsyncError(func() error {
 		return store.Organizations().CompleteDefaultModelProviderProvisioning(
 			ctx,
