@@ -315,6 +315,16 @@ export function describeOnPage(element: Element): string {
   return describe(element)
 }
 
+/**
+ * What stands in the way of clicking the element as the page is now. `gone` is an element
+ * that has left the screen or sits behind a dialog that opened since it was found.
+ */
+export function clickBlocker(element: Element): 'gone' | 'disabled' | null {
+  const reachable = (topDialog() ?? document.body).contains(element)
+  if (!element.isConnected || !reachable || !isShown(element)) return 'gone'
+  return element.matches(':disabled,[aria-disabled="true"]') ? 'disabled' : null
+}
+
 // What a name can refer to, most specific first: a control, then a table row, then a heading.
 const kinds = [
   { selector: interactive, role: null, name: controlName },

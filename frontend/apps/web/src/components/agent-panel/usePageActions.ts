@@ -18,10 +18,12 @@ import {
   createPageTools,
   type PageActionHost,
   type PageActionLimits,
+  type PageClick,
   type PagePointer,
   whoseCall,
 } from './page-actions'
 import {
+  clickBlocker,
   describeOnPage,
   matchClickableOnPage,
   matchOnPage,
@@ -135,9 +137,19 @@ function pageActionHost(around: Surroundings): PageActionHost {
     click: async (element, { signal, deadline, stillWaiting }) => {
       const what = describeOnPage(element)
       if (router == null) return { outcome: 'refused', why: 'Nothing can be clicked here.' }
-      if (element.matches(':disabled,[aria-disabled="true"]')) {
-        return { outcome: 'refused', why: `${what} is disabled, so nothing was clicked.` }
+      const blocked = (): PageClick | null => {
+        const blocker = clickBlocker(element)
+        if (blocker === 'disabled') {
+          return { outcome: 'refused', why: `${what} is disabled, so nothing was clicked.` }
+        }
+        if (blocker === 'gone') {
+          const why = `${what} was no longer on the user's screen when the cursor reached it, so nothing was clicked.`
+          return { outcome: 'refused', why }
+        }
+        return null
       }
+      const blockedAtFirst = blocked()
+      if (blockedAtFirst != null) return blockedAtFirst
       const link = element instanceof HTMLAnchorElement ? element : null
       const leaves =
         link != null &&
@@ -161,6 +173,9 @@ function pageActionHost(around: Surroundings): PageActionHost {
           const why = `Omnara had stopped waiting before ${what} could be clicked, so it was not clicked.`
           return { outcome: 'refused', why }
         }
+        // The page had the whole of the cursor's travel to change under it.
+        const blockedNow = blocked()
+        if (blockedNow != null) return blockedNow
         if (link == null) {
           press(element)
         } else {

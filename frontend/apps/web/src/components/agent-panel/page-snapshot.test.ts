@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { SecretText } from '@/components/ui/secret-text'
 
 import {
+  clickBlocker,
   describeOnPage,
   matchClickableOnPage,
   matchOnPage,
@@ -214,4 +215,34 @@ it('refuses a name that several different controls share and takes the ref of on
   document.getElementById('beta-row')?.remove()
   expect(found(matchClickableOnPage(beta))).toBe('gone')
   expect(found(matchClickableOnPage('Remove'))).toBe('alpha')
+})
+
+it('says what stands in the way of a click as the page is now', () => {
+  document.body.innerHTML = `
+    <main>
+      <button id="ready">Save</button>
+      <button id="off" disabled>Delete</button>
+      <button id="soft" aria-disabled="true">Archive</button>
+      <button id="hidden" hidden>Rename</button>
+    </main>`
+  const at = (id: string) => {
+    const element = document.getElementById(id)
+    if (element == null) throw new Error(`no #${id}`)
+    return element
+  }
+  const ready = at('ready')
+  expect(clickBlocker(ready)).toBeNull()
+  expect(clickBlocker(at('off'))).toBe('disabled')
+  expect(clickBlocker(at('soft'))).toBe('disabled')
+  expect(clickBlocker(at('hidden'))).toBe('gone')
+  // A dialog that opened since blocks the page behind it.
+  document.body.insertAdjacentHTML(
+    'beforeend',
+    '<div id="dialog" role="dialog" aria-modal="true"><button>Confirm</button></div>',
+  )
+  expect(clickBlocker(ready)).toBe('gone')
+  at('dialog').remove()
+  expect(clickBlocker(ready)).toBeNull()
+  ready.remove()
+  expect(clickBlocker(ready)).toBe('gone')
 })
