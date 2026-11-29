@@ -15,7 +15,6 @@ export function AssistantCreateForm({
   create,
   disabled = false,
   onChange,
-  onCreated,
 }: {
   idPrefix: string
   org: CurrentUserOrg
@@ -23,7 +22,6 @@ export function AssistantCreateForm({
   create: ReturnType<typeof useCreateAssistantAgent>
   disabled?: boolean
   onChange?: () => void
-  onCreated?: () => void
 }) {
   const {
     projectsQuery,
@@ -41,7 +39,7 @@ export function AssistantCreateForm({
     chooseProject,
     chooseModel,
     submit,
-  } = useAssistantCreation({ org, panel, create, disabled, onChange, onCreated })
+  } = useAssistantCreation({ org, panel, create, disabled, onChange })
 
   return (
     <>

@@ -923,7 +923,7 @@ paths:
               $ref: '#/components/schemas/CreateAssistantAgentRequest'
       responses:
         '200':
-          description: Assistant created, or a replay of the same request.
+          description: Assistant created.
           content:
             application/json:
               schema:

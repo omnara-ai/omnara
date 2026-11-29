@@ -19,6 +19,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/httpapi/apimcp"
 	"github.com/omnara-ai/omnara/internal/publicid"
+	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/omnara-ai/omnara/internal/storage/orglifecycle"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
@@ -528,6 +529,19 @@ func TestAssistantKeyReachAndManagedConfiguration(t *testing.T) {
 		ctx, "", agentconfig.CompileOptions{}, 100, uuid.Nil)
 	require.NoError(t, err)
 	require.Zero(t, pass.Updated)
+	earlier := executionstore.CreateAgentConfigInput{OrgID: project.OrgUUID, ProjectID: project.ProjectUUID}
+	require.NoError(t, pool.QueryRow(ctx, `SELECT config.source, config.source_format,
+        definition.configured_model_id, definition.compiled_definition, definition.effective_definition_hash
+        FROM agent_configs config
+        JOIN agent_config_definitions definition ON definition.id = config.definition_id
+        WHERE config.id = $1`, mustPublicHTTPID(t, publicid.KindAgentConfig, configID)).Scan(
+		&earlier.Source, &earlier.SourceFormat, &earlier.ConfiguredModelID,
+		&earlier.CompiledDefinition, &earlier.EffectiveDefinitionHash))
+	_, err = project.Store.Execution().ChangeAgentConfig(ctx, executionstore.ChangeAgentConfigInput{
+		CreateAgentConfigInput: earlier, AgentID: agentUUID, ActorType: identitystore.PrincipalTypeSystem,
+		Reason: "assistant_update", AssistantDefinitionVersion: shippedVersion,
+	})
+	require.ErrorIs(t, err, storeerr.ErrStateTransitionConflict)
 	text, version = instruction()
 	require.Equal(t, later, text)
 	require.Equal(t, shippedVersion+1, version)

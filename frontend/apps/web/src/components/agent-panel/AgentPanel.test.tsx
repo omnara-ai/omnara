@@ -172,7 +172,15 @@ async function mountPanel({
       )
       await router.load()
     })
-    return { container, api, createPath, historyRequests, button, cleanup, router }
+    const changeSlot = () => {
+      act(() => {
+        cache.setQueryData(getAgentPanelQueryKey({ client }), {
+          ...connected,
+          revision: connected.revision + 1,
+        })
+      })
+    }
+    return { container, api, createPath, historyRequests, button, cleanup, router, changeSlot }
   } catch (error) {
     cleanup()
     throw error
@@ -203,6 +211,26 @@ it('loads chat only after opening and aborts its pending history when disconnect
     })
     await waitForUI(() => {
       expect(historyRequests[0]?.signal.aborted).toBe(true)
+    })
+  } finally {
+    cleanup()
+  }
+})
+
+it('closes settings once the slot they were opened for has changed', async () => {
+  const { button, changeSlot, cleanup } = await mountPanel()
+  try {
+    act(() => {
+      button('Assistant').click()
+    })
+    await act(() => vi.dynamicImportSettled())
+    act(() => {
+      button('Assistant settings').click()
+    })
+    expect(button('Assistant settings').getAttribute('aria-pressed')).toBe('true')
+    changeSlot()
+    await waitForUI(() => {
+      expect(button('Assistant settings').getAttribute('aria-pressed')).toBe('false')
     })
   } finally {
     cleanup()

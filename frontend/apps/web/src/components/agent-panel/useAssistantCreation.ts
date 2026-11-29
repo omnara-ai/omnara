@@ -29,14 +29,12 @@ export function useAssistantCreation({
   create,
   disabled = false,
   onChange,
-  onCreated,
 }: {
   org: CurrentUserOrg
   panel: AgentPanel
   create: ReturnType<typeof useCreateAssistantAgent>
   disabled?: boolean
   onChange?: () => void
-  onCreated?: () => void
 }) {
   const { bootstrap } = useContext(AssistantContext)
   const [projectID, setProjectID] = useState('')
@@ -79,17 +77,15 @@ export function useAssistantCreation({
   }
   function submit() {
     if (project == null || model == null) return
-    void create
-      .mutateAsync({
-        orgID: org.id,
-        body: {
-          project_id: project.id,
-          expected_revision: panel.revision,
-          automatic: false,
-          model_id: model.model.id,
-        },
-      })
-      .then(onCreated, () => undefined)
+    create.mutate({
+      orgID: org.id,
+      body: {
+        project_id: project.id,
+        expected_revision: panel.revision,
+        automatic: false,
+        model_id: model.model.id,
+      },
+    })
   }
 
   return {

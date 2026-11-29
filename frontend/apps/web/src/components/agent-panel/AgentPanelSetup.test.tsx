@@ -13,7 +13,7 @@ import { getAgentPanelQueryKey, getCurrentUserQueryKey } from '@omnara/sdk/tanst
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it } from 'vitest'
 
 import { fakeApi, type FakeRoute, jsonResponse } from '@/test/fake-api'
 import { currentUser, currentUserOrg, fakeId } from '@/test/fixtures'
@@ -114,12 +114,9 @@ async function render(routes: FakeRoute[], settings = false) {
   cache = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
   cache.setQueryData(getCurrentUserQueryKey({ client }), currentUser([owner, admin]))
   cache.setQueryData(getAgentPanelQueryKey({ client }), panel)
-  const connected = vi.fn()
   function Harness() {
     const query = useAgentPanel()
-    return query.data == null ? null : (
-      <AgentPanelSetup panel={query.data} onConnected={connected} settings={settings} />
-    )
+    return query.data == null ? null : <AgentPanelSetup panel={query.data} settings={settings} />
   }
   await act(async () => {
     root.render(
@@ -131,7 +128,7 @@ async function render(routes: FakeRoute[], settings = false) {
     )
     await new Promise((resolve) => setTimeout(resolve, 0))
   })
-  return { api, connected }
+  return { api }
 }
 
 async function click(element: Element | null | undefined) {
@@ -165,9 +162,9 @@ async function choose(id: string, name: string) {
   )
 }
 
-it('starts on creation in the only owned organization with the oldest project and its model, and recovers from conflicts and ambiguous replies with one request ID', async () => {
+it('starts on creation in the only owned organization with the oldest project and its model, and creates against the refreshed slot after a conflict', async () => {
   let calls = 0
-  const { api, connected } = await render([
+  const { api } = await render([
     {
       method: 'POST',
       path: createPath,
@@ -176,10 +173,6 @@ it('starts on creation in the only owned organization with the oldest project an
         if (calls === 1) {
           panel = { ...panel, revision: 1 }
           return jsonResponse({ code: 'conflict', error: 'Selection changed' }, 409)
-        }
-        if (calls === 2) {
-          panel = { ...panel, revision: 2 }
-          return jsonResponse({ code: 'service_unavailable', error: 'Reply lost' }, 503)
         }
         return jsonResponse({ agent_id: fakeId('agt'), panel })
       },
@@ -197,17 +190,13 @@ it('starts on creation in the only owned organization with the oldest project an
   })
   await click(button('Create assistant', true))
   await waitForUI(() => {
-    expect(container.textContent).toContain('Reply lost')
-  })
-  await click(button('Create assistant', true))
-  await waitForUI(() => {
-    expect(connected).toHaveBeenCalledOnce()
+    expect(api.requestsTo('POST', createPath)).toHaveLength(2)
   })
   const bodies = api
     .requestsTo('POST', createPath)
     .map((request) => schemas.zCreateAssistantAgentRequest.parse(request.body))
   expect(bodies).toEqual(
-    [0, 1, 2].map((revision) => ({
+    [0, 1].map((revision) => ({
       project_id: first.id,
       expected_revision: BigInt(revision),
       automatic: false,

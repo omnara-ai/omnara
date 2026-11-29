@@ -11,7 +11,7 @@ import { getAgentPanelQueryKey, listOrgApiKeysQueryKey } from '@omnara/sdk/tanst
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
-import { expect, it, vi } from 'vitest'
+import { expect, it } from 'vitest'
 
 import { fakeApi, jsonResponse } from '@/test/fake-api'
 import { currentUserOrg, fakeId } from '@/test/fixtures'
@@ -68,7 +68,7 @@ const withoutTools: ProjectModelGrantListItem = {
   supports_tools: false,
 }
 
-it('creates with the prefilled project and the first model that supports tools, found on a later page, and reports it even though the form is already gone', async () => {
+it('creates with the prefilled project and the first model that supports tools, found on a later page', async () => {
   const restore = enableReactActEnvironment()
   const container = document.createElement('div')
   document.body.append(container)
@@ -133,18 +133,9 @@ it('creates with the prefilled project and the first model that supports tools, 
   cache.setQueryData(getAgentPanelQueryKey({ client }), panel)
   const orgKeys = listOrgApiKeysQueryKey({ client, path: { orgID: org.id } })
   cache.setQueryData(orgKeys, { data: [], next_cursor: null })
-  const created = vi.fn()
   function Form({ panel: current }: { panel: AgentPanel }) {
     const create = useCreateAssistantAgent()
-    return (
-      <AssistantCreateForm
-        idPrefix="test"
-        org={org}
-        panel={current}
-        create={create}
-        onCreated={created}
-      />
-    )
+    return <AssistantCreateForm idPrefix="test" org={org} panel={current} create={create} />
   }
   function Setup() {
     const { data } = useAgentPanel()
@@ -179,9 +170,6 @@ it('creates with the prefilled project and the first model that supports tools, 
     await act(async () => {
       finishRefresh()
       await refresh
-    })
-    await waitForUI(() => {
-      expect(created).toHaveBeenCalledOnce()
     })
     expect(api.requestsTo('POST', createPath).map(({ body }) => body)).toMatchObject([
       { project_id: project.id, model_id: grant.model.id, automatic: false },

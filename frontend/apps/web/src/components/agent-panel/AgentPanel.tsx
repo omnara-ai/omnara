@@ -120,13 +120,13 @@ interface PanelRequests {
 function usePanelState(requests: PanelRequests, docked: boolean) {
   const [expanded, setExpanded] = useState(false)
   const [opened, setOpened] = useState(false)
-  const [settings, setSettings] = useState(false)
+  const [settingsForRevision, setSettingsForRevision] = useState<number | null>(null)
   const [handled, setHandled] = useState(requests)
   if (handled.open !== requests.open || (handled.follow !== requests.follow && !docked)) {
     setHandled({ ...handled, open: requests.open, follow: requests.follow })
     setExpanded(true)
     setOpened(true)
-    setSettings(false)
+    setSettingsForRevision(null)
   }
   if (handled.aside !== requests.aside) {
     setHandled((current) => ({ ...current, aside: requests.aside }))
@@ -136,7 +136,7 @@ function usePanelState(requests: PanelRequests, docked: boolean) {
     setOpened(true)
     setExpanded(false)
   }
-  return { expanded, setExpanded, opened, setOpened, settings, setSettings }
+  return { expanded, setExpanded, opened, setOpened, settingsForRevision, setSettingsForRevision }
 }
 
 function createHost() {
@@ -160,10 +160,9 @@ function PanelSurface({
   const { data: me } = useMe()
   const panel = query.data
   const docked = dock != null
-  const { expanded, setExpanded, opened, setOpened, settings, setSettings } = usePanelState(
-    requests,
-    docked,
-  )
+  const { expanded, setExpanded, opened, setOpened, settingsForRevision, setSettingsForRevision } =
+    usePanelState(requests, docked)
+  const settings = settingsForRevision === panel?.revision
   const [host] = useState(createHost)
   const floating = useRef<HTMLDialogElement>(null)
   const launcher = useRef<HTMLButtonElement>(null)
@@ -237,7 +236,9 @@ function PanelSurface({
           docked={docked}
           settings={settings}
           onClose={close}
-          onSettings={setSettings}
+          onToggleSettings={() => {
+            setSettingsForRevision(settings ? null : (panel?.revision ?? null))
+          }}
         />,
         host,
       )}
@@ -286,7 +287,7 @@ function PanelBody({
   docked,
   settings,
   onClose,
-  onSettings,
+  onToggleSettings,
 }: {
   query: ReturnType<typeof useAgentPanel>
   opened: boolean
@@ -294,7 +295,7 @@ function PanelBody({
   docked: boolean
   settings: boolean
   onClose: () => void
-  onSettings: (settings: boolean) => void
+  onToggleSettings: () => void
 }) {
   const panel = query.data
   return (
@@ -304,9 +305,7 @@ function PanelBody({
         settings={settings}
         docked={docked}
         onClose={onClose}
-        onSettings={() => {
-          onSettings(!settings)
-        }}
+        onSettings={onToggleSettings}
       />
       {query.isPending && <p className="text-muted-foreground p-4 text-sm">Loading assistant…</p>}
       {panel == null && query.error != null && (
@@ -326,9 +325,6 @@ function PanelBody({
           visible={visible}
           docked={docked}
           settings={settings}
-          onConnected={() => {
-            onSettings(false)
-          }}
         />
       )}
     </>
@@ -341,14 +337,12 @@ function PanelContents({
   visible,
   docked,
   settings,
-  onConnected,
 }: {
   panel: Panel
   opened: boolean
   visible: boolean
   docked: boolean
   settings: boolean
-  onConnected: () => void
 }) {
   const activeOrg = useContext(ActiveOrgContext)
   const pathname = useRouterState({ select: (state) => state.location.pathname })
@@ -397,7 +391,7 @@ function PanelContents({
           errorComponent={PanelContentError}
         >
           <Suspense fallback={<p className="text-muted-foreground p-4 text-sm">Loading setup…</p>}>
-            <LazyAgentPanelSetup panel={panel} onConnected={onConnected} settings={settings} />
+            <LazyAgentPanelSetup panel={panel} settings={settings} />
           </Suspense>
         </CatchBoundary>
       )}

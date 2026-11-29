@@ -7854,7 +7854,7 @@ export type CreateAssistantAgentError = CreateAssistantAgentErrors[keyof CreateA
 
 export type CreateAssistantAgentResponses = {
     /**
-     * Assistant created, or a replay of the same request.
+     * Assistant created.
      */
     200: CreateAssistantAgentResponse;
 };

@@ -29,11 +29,9 @@ function initialMode(panel: AgentPanel, orgs: CurrentUserOrg[]): Mode {
 
 export function AgentPanelSetup({
   panel,
-  onConnected,
   settings = false,
 }: {
   panel: AgentPanel
-  onConnected: () => void
   settings?: boolean
 }) {
   const create = useCreateAssistantAgent()
@@ -110,7 +108,6 @@ export function AgentPanelSetup({
                   create={create}
                   disabled={pending}
                   onChange={resetActions}
-                  onCreated={onConnected}
                 />
               ) : (
                 <PanelConnectForm
@@ -119,7 +116,6 @@ export function AgentPanelSetup({
                   update={update}
                   disabled={pending}
                   onChange={resetActions}
-                  onConnected={onConnected}
                 />
               ))}
           </>
@@ -158,13 +154,11 @@ function PanelConnectForm({
   update,
   disabled,
   onChange,
-  onConnected,
 }: {
   org: CurrentUserOrg
   update: ReturnType<typeof useUpdateAgentPanel>
   disabled: boolean
   onChange: () => void
-  onConnected: () => void
 }) {
   const [projectID, setProjectID] = useState('')
   const [agentID, setAgentID] = useState('')
@@ -209,7 +203,7 @@ function PanelConnectForm({
         disabled={disabled || project == null || agentID === ''}
         loading={disabled}
         onClick={() => {
-          update.mutate({ agent_id: agentID }, { onSuccess: onConnected })
+          update.mutate({ agent_id: agentID })
         }}
       >
         Connect agent

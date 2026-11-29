@@ -4489,7 +4489,7 @@ export const zCreateAssistantAgentPath = z.object({
 });
 
 /**
- * Assistant created, or a replay of the same request.
+ * Assistant created.
  */
 export const zCreateAssistantAgentResponse2 = zCreateAssistantAgentResponse;
 

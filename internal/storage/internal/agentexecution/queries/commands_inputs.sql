@@ -100,7 +100,9 @@ FROM agent_events e WHERE i.agent_id=sqlc.arg(agent_id) AND i.id=sqlc.arg(id) AN
 UPDATE agents a SET current_config_id=c.id,updated_at=statement_timestamp(),
  assistant_definition_version=coalesce(sqlc.narg(assistant_definition_version)::integer,a.assistant_definition_version)
 FROM agent_configs c WHERE a.id=sqlc.arg(agent_id) AND a.project_id=sqlc.arg(project_id)
- AND c.project_id=a.project_id AND c.id=sqlc.arg(config_id);
+ AND c.project_id=a.project_id AND c.id=sqlc.arg(config_id)
+ AND (sqlc.narg(assistant_definition_version)::integer IS NULL
+  OR a.assistant_definition_version<=sqlc.narg(assistant_definition_version)::integer);
 
 -- name: CountPendingExecutionContent :one
 SELECT count(*) FROM (
