@@ -126,8 +126,8 @@ or a [private origin allowed by `OMNARA_PRIVATE_ENDPOINT_CIDRS`](https://docs.om
 Sharing the model creates your dashboard assistant automatically. Its Omnara
 tools connect from the worker container, where `localhost:8000` points to the
 worker, not the API.
-If you already created one, update its Omnara MCP URL to the reachable origin's
-`/mcp` endpoint in the agent configuration.
+If you already created one, it moves to the reachable origin by itself within
+about a minute of the maintenance service restarting with the new setting.
 
 In the console, add a model provider and a model, connect this computer under
 **Machines**, and share both with your project. Sandboxes also work once your

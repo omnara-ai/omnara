@@ -127,8 +127,7 @@ func TestPostgresStoredOrgScopeColumnsMatchOwnershipBoundaries(t *testing.T) {
 	defer cancel()
 
 	_, db := openPostgresMigrationTestDB(t, ctx)
-	const expected = "agent_config_definitions,agent_configs,agent_machine_bindings,agents,assistant_agent_creations," +
-		"budgets," +
+	const expected = "agent_config_definitions,agent_configs,agent_machine_bindings,agents,budgets," +
 		"configured_model_revisions,configured_models,daemon_runtimes,daily_model_costs,event_webhook_deliveries," +
 		"event_webhooks," +
 		"integrations,machine_daemon_tokens,machine_online_intervals,machine_pools,machines,mcp_server_catalogs," +

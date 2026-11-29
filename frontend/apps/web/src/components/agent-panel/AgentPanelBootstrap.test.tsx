@@ -53,7 +53,7 @@ it('waits for a model, attempts once in StrictMode, retries the same request aft
           ? jsonResponse({ code: 'service_unavailable', error: 'Try later' }, 503)
           : jsonResponse({
               agent_id: fakeId('agt'),
-              panel: { state: 'empty', enabled: true, revision: 1 },
+              panel: { state: 'empty', revision: 1 },
             })
       },
     },

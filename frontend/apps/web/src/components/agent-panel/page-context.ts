@@ -12,9 +12,8 @@ const resourceParams = [
 ] as const
 
 /**
- * What a message tells the agent about the page it was sent from. Only the viewer's own
- * assistant, which already acts as them, is told anything: for any other agent the page is
- * not read at all.
+ * What a message tells the agent about the page it was sent from. Only the assistant the
+ * viewer created is told anything: for any other agent the page is not read at all.
  */
 export function dashboardPageContext(input: {
   pathname: string

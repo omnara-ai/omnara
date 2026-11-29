@@ -153,7 +153,6 @@ type AgentRuntimeLock struct {
 type AssistantAgentCreation struct {
 	UserID           uuid.UUID
 	RequestID        uuid.UUID
-	OrgID            uuid.UUID
 	ProjectID        uuid.UUID
 	AgentID          uuid.UUID
 	RequestedModelID *uuid.UUID

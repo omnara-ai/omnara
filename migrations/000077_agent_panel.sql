@@ -32,12 +32,10 @@ ALTER TABLE agents
 CREATE TABLE assistant_agent_creations (
     user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     request_id uuid NOT NULL,
-    org_id uuid NOT NULL REFERENCES orgs(id),
     project_id uuid NOT NULL,
     agent_id uuid NOT NULL UNIQUE,
     requested_model_id uuid,
     automatic boolean NOT NULL,
     PRIMARY KEY (user_id, request_id),
-    FOREIGN KEY (org_id, project_id) REFERENCES projects(org_id, id),
     FOREIGN KEY (project_id, agent_id) REFERENCES agents(project_id, id)
 );

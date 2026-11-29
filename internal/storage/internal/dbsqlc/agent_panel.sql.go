@@ -108,7 +108,7 @@ func (q *Queries) GetAgentPanelProject(ctx context.Context, arg GetAgentPanelPro
 }
 
 const getAssistantAgentCreation = `-- name: GetAssistantAgentCreation :one
-SELECT user_id, request_id, org_id, project_id, agent_id, requested_model_id, automatic
+SELECT user_id, request_id, project_id, agent_id, requested_model_id, automatic
 FROM assistant_agent_creations
 WHERE user_id = $1 AND request_id = $2
 `
@@ -124,7 +124,6 @@ func (q *Queries) GetAssistantAgentCreation(ctx context.Context, arg GetAssistan
 	err := row.Scan(
 		&i.UserID,
 		&i.RequestID,
-		&i.OrgID,
 		&i.ProjectID,
 		&i.AgentID,
 		&i.RequestedModelID,
@@ -252,17 +251,16 @@ func (q *Queries) ListAssistantsForUpdate(ctx context.Context, arg ListAssistant
 
 const recordAssistantAgentCreation = `-- name: RecordAssistantAgentCreation :exec
 INSERT INTO assistant_agent_creations(
-    user_id, request_id, org_id, project_id, agent_id, requested_model_id, automatic
+    user_id, request_id, project_id, agent_id, requested_model_id, automatic
 ) VALUES (
     $1, $2, $3, $4,
-    $5, $6, $7
+    $5, $6
 )
 `
 
 type RecordAssistantAgentCreationParams struct {
 	UserID           uuid.UUID
 	RequestID        uuid.UUID
-	OrgID            uuid.UUID
 	ProjectID        uuid.UUID
 	AgentID          uuid.UUID
 	RequestedModelID *uuid.UUID
@@ -273,7 +271,6 @@ func (q *Queries) RecordAssistantAgentCreation(ctx context.Context, arg RecordAs
 	_, err := q.db.Exec(ctx, recordAssistantAgentCreation,
 		arg.UserID,
 		arg.RequestID,
-		arg.OrgID,
 		arg.ProjectID,
 		arg.AgentID,
 		arg.RequestedModelID,

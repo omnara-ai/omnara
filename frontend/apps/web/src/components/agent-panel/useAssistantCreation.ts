@@ -122,7 +122,6 @@ export function useAssistantCreation({
     pickModel: needsPicker(modelsQuery, models.length),
     noModel: modelsQuery.isSuccess && !modelsQuery.hasNextPage && model == null,
     failed: projectsQuery.isError || modelsQuery.isError,
-    queued: queued != null,
     provisioning: queued?.model === 'provisioning',
     creatingAutomatically,
     busy: disabled || create.isPending || creatingAutomatically,

@@ -358,7 +358,7 @@ func (s *Service) createAssistantAgentOnce(ctx context.Context, input CreateAssi
 		return uuid.Nil, err
 	}
 	if err := q.RecordAssistantAgentCreation(ctx, dbsqlc.RecordAssistantAgentCreationParams{
-		UserID: input.Principal.ID, RequestID: input.RequestID, OrgID: input.OrgID, ProjectID: input.ProjectID,
+		UserID: input.Principal.ID, RequestID: input.RequestID, ProjectID: input.ProjectID,
 		AgentID: launched.Agent.ID, RequestedModelID: storeutil.IDFromNil(input.ModelID), Automatic: input.Automatic,
 	}); err != nil {
 		return uuid.Nil, fmt.Errorf("record assistant creation: %w", err)

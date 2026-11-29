@@ -140,7 +140,7 @@ func TestAgentPanelCreationReplayAndSelection(t *testing.T) {
 	)
 	encoded, err := json.Marshal(config)
 	require.NoError(t, err)
-	require.NotContains(t, string(encoded), "omnara_pat_v1_")
+	require.NotContains(t, string(encoded), "omnara_org_v1_")
 }
 
 func TestAgentPanelCreationRollsBackAndRequiresBrowserOwner(t *testing.T) {

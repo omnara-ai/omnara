@@ -24,7 +24,7 @@ FROM projects project JOIN orgs org ON org.id = project.org_id AND org.deleted_a
 WHERE project.id = sqlc.arg(project_id) AND project.deleted_at IS NULL;
 
 -- name: GetAssistantAgentCreation :one
-SELECT user_id, request_id, org_id, project_id, agent_id, requested_model_id, automatic
+SELECT user_id, request_id, project_id, agent_id, requested_model_id, automatic
 FROM assistant_agent_creations
 WHERE user_id = sqlc.arg(user_id) AND request_id = sqlc.arg(request_id);
 
@@ -44,10 +44,10 @@ SELECT EXISTS (
 
 -- name: RecordAssistantAgentCreation :exec
 INSERT INTO assistant_agent_creations(
-    user_id, request_id, org_id, project_id, agent_id, requested_model_id, automatic
+    user_id, request_id, project_id, agent_id, requested_model_id, automatic
 ) VALUES (
-    sqlc.arg(user_id), sqlc.arg(request_id), sqlc.arg(org_id), sqlc.arg(project_id),
-    sqlc.arg(agent_id), sqlc.narg(requested_model_id), sqlc.arg(automatic)
+    sqlc.arg(user_id), sqlc.arg(request_id), sqlc.arg(project_id), sqlc.arg(agent_id),
+    sqlc.narg(requested_model_id), sqlc.arg(automatic)
 );
 
 -- name: ListAssistantsForUpdate :many
