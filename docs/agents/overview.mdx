@@ -118,8 +118,9 @@ The assistant does not act as you. Creating it also creates an
 [org API key](/api/authentication#org-api-keys-for-services) of its own, stored in
 an encrypted project secret. The key has the member role in the organization and
 is an admin of the assistant's home project, so the assistant can build and change
-things there and nowhere else. For anything outside that project it guides you on
-screen instead. Other people who can operate this agent, and project
+things there and nowhere else. Like any member it can read organization resources
+such as model providers. For anything it cannot change it guides you on screen
+instead. Other people who can operate this agent, and project
 configuration managers who reference its secret, act with that key's access, which
 is why it stops at the one project.
 
