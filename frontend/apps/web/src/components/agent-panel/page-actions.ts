@@ -177,6 +177,8 @@ interface Carried {
 interface Place {
   /** Settles when every call announced before this one has finished with the cursor. */
   reached: Promise<void>
+  /** Aborts when the user stops looking at any time after the call was announced. */
+  looking: AbortSignal
   /**
    * Gives the turn up, once the cursor has finished what the call still has it doing. Only
    * the first time counts.
@@ -199,7 +201,8 @@ export function createPageTools(host: PageActionHost) {
   /**
    * Holds a call's place in line while `handle` takes the call up. The place is taken at
    * once: reading the call and learning whose it is take as long as they take, and a call
-   * announced later must not reach the page first.
+   * announced later must not reach the page first. Whether the user is looking is followed
+   * from the same moment, so a call cannot outlast a look away by waiting.
    */
   async function inLine<T>(toolCallID: string, handle: () => Promise<T>): Promise<T> {
     // Announced again, it is the same call, already in line.
@@ -208,7 +211,7 @@ export function createPageTools(host: PageActionHost) {
     const left = new Promise<void>((resolve) => {
       leave = resolve
     })
-    const place: Place = { reached: end, leave }
+    const place: Place = { reached: end, looking: host.looking(), leave }
     end = place.reached.then(() => left).catch(() => undefined)
     places.set(toolCallID, place)
     try {
@@ -261,7 +264,7 @@ export function createPageTools(host: PageActionHost) {
       if (place == null) throw new Error(`Page call ${call.toolCallID} was not announced.`)
       await place.reached
       const within = {
-        signal: AbortSignal.any([call.signal, host.looking()]),
+        signal: AbortSignal.any([call.signal, place.looking]),
         deadline: call.answerBy == null ? Infinity : call.answerBy - answerMs,
       }
       const limits: PageActionLimits = {
@@ -275,7 +278,8 @@ export function createPageTools(host: PageActionHost) {
         },
       }
       try {
-        // Waiting for the calls ahead may have outlasted this one, or the user's attention.
+        // Being read and waiting for the calls ahead may have outlasted this one, or the
+        // user's attention.
         within.signal.throwIfAborted()
         if (!(await host.ours(call, within))) return { outcome: 'deferred' }
         const carried = await carryOut(call, limits)

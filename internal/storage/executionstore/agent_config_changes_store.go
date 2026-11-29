@@ -76,45 +76,15 @@ func (s *Store) changeAgentConfigOnce(
 		return ChangeAgentConfigResult{}, err
 	}
 	defer func() { _ = unit.Rollback(ctx) }()
-	result, changed, err := s.changeAgentConfigInUnit(ctx, unit, input)
-	if err != nil || !changed {
-		return result, err
-	}
-	if err := unit.Commit(ctx, "change agent config"); err != nil {
-		return ChangeAgentConfigResult{}, err
-	}
-	return result, nil
-}
-
-// ChangeAgentConfigInUnit changes a live agent's config as part of the caller's unit. Nothing
-// takes effect unless the caller commits.
-func (s *Store) ChangeAgentConfigInUnit(
-	ctx context.Context,
-	unit *agentexecution.Unit,
-	input ChangeAgentConfigInput,
-) (ChangeAgentConfigResult, error) {
-	if input.ProjectID == uuid.Nil || input.AgentID == uuid.Nil {
-		return ChangeAgentConfigResult{}, errors.New("project and agent are required")
-	}
-	result, _, err := s.changeAgentConfigInUnit(ctx, unit, input)
-	return result, err
-}
-
-// The second result reports whether anything changed: a replayed request changes nothing.
-func (s *Store) changeAgentConfigInUnit(
-	ctx context.Context,
-	unit *agentexecution.Unit,
-	input ChangeAgentConfigInput,
-) (ChangeAgentConfigResult, bool, error) {
 	tx := unit.DB()
 	txNotifications := unit.Notifications()
 	qtx := dbsqlc.New(tx)
 	project, err := loadProjectTx(ctx, qtx, input.ProjectID)
 	if err != nil {
-		return ChangeAgentConfigResult{}, false, err
+		return ChangeAgentConfigResult{}, err
 	}
 	if err := lifecyclelock.EnterActiveProject(ctx, tx, project.OrgID, input.ProjectID); err != nil {
-		return ChangeAgentConfigResult{}, false, err
+		return ChangeAgentConfigResult{}, err
 	}
 	replay := func() (ChangeAgentConfigResult, bool, error) {
 		stored, found, err := loadAgentInputByIdempotencyMaybeTx(ctx,
@@ -130,29 +100,29 @@ func (s *Store) changeAgentConfigInUnit(
 		return result, true, err
 	}
 	if result, replayed, err := replay(); replayed || err != nil {
-		return result, false, err
+		return result, err
 	}
 	if err := lockConfigChangeIntegrationsTx(ctx, tx, qtx, input); err != nil {
-		return ChangeAgentConfigResult{}, false, err
+		return ChangeAgentConfigResult{}, err
 	}
 	if err := qtx.LockAgentMachineSources(
 		ctx,
 		dbsqlc.LockAgentMachineSourcesParams{AgentID: input.AgentID},
 	); err != nil {
-		return ChangeAgentConfigResult{}, false, fmt.Errorf("lock agent machine sources for config change: %w", err)
+		return ChangeAgentConfigResult{}, fmt.Errorf("lock agent machine sources for config change: %w", err)
 	}
 	if result, replayed, err := replay(); replayed || err != nil {
-		return result, false, err
+		return result, err
 	}
 	agent, err := qtx.GetAgentInProject(
 		ctx,
 		dbsqlc.GetAgentInProjectParams{ProjectID: input.ProjectID, ID: input.AgentID},
 	)
 	if err != nil {
-		return ChangeAgentConfigResult{}, false, fmt.Errorf("load agent for config change: %w", err)
+		return ChangeAgentConfigResult{}, fmt.Errorf("load agent for config change: %w", err)
 	}
 	if AgentState(agent.State) != AgentStateActive {
-		return ChangeAgentConfigResult{}, false, storeerr.ErrStateTransitionConflict
+		return ChangeAgentConfigResult{}, storeerr.ErrStateTransitionConflict
 	}
 	configInput := input.CreateAgentConfigInput
 	configInput.OrgID = project.OrgID
@@ -165,16 +135,16 @@ func (s *Store) changeAgentConfigInUnit(
 		configInput,
 	)
 	if err != nil {
-		return ChangeAgentConfigResult{}, false, err
+		return ChangeAgentConfigResult{}, err
 	}
 	config, err := insertAgentConfigTx(ctx, qtx, configInput, unit.TrackCreation)
 	if err != nil {
-		return ChangeAgentConfigResult{}, false, err
+		return ChangeAgentConfigResult{}, err
 	}
 	if input.ExpectedCurrentConfigID != uuid.Nil &&
 		agent.CurrentConfigID != input.ExpectedCurrentConfigID &&
 		agent.CurrentConfigID != config.ID {
-		return ChangeAgentConfigResult{}, false, fmt.Errorf(
+		return ChangeAgentConfigResult{}, fmt.Errorf(
 			"agent current config changed: %w",
 			storeerr.ErrStateTransitionConflict,
 		)
@@ -192,7 +162,7 @@ func (s *Store) changeAgentConfigInUnit(
 	if !reflect.DeepEqual(currentContract.MachineSources, nextContract.MachineSources) {
 		nextSources, err = decodeLaunchMachineSources(nextContract)
 		if err != nil {
-			return ChangeAgentConfigResult{}, false, err
+			return ChangeAgentConfigResult{}, err
 		}
 		if err := s.resolveLaunchPoolMachineSourcesTx(
 			ctx,
@@ -202,7 +172,7 @@ func (s *Store) changeAgentConfigInUnit(
 			input.ProjectID,
 			nextSources,
 		); err != nil {
-			return ChangeAgentConfigResult{}, false, err
+			return ChangeAgentConfigResult{}, err
 		}
 		attachedMachineIDs, err := qtx.ListAttachedAgentPoolMachineIDsForLifecycle(
 			ctx,
@@ -212,7 +182,7 @@ func (s *Store) changeAgentConfigInUnit(
 			},
 		)
 		if err != nil {
-			return ChangeAgentConfigResult{}, false, fmt.Errorf(
+			return ChangeAgentConfigResult{}, fmt.Errorf(
 				"list agent pool machines for config change: %w",
 				err,
 			)
@@ -224,14 +194,14 @@ func (s *Store) changeAgentConfigInUnit(
 			nextSources,
 			attachedMachineIDs,
 		); err != nil {
-			return ChangeAgentConfigResult{}, false, err
+			return ChangeAgentConfigResult{}, err
 		}
 	}
 	if err := lockAgentForConfigActivationTx(ctx, unit, activationInput); err != nil {
-		return ChangeAgentConfigResult{}, false, err
+		return ChangeAgentConfigResult{}, err
 	}
 	if err := authorizeAgentConfigChangeTx(ctx, qtx, activationInput); err != nil {
-		return ChangeAgentConfigResult{}, false, err
+		return ChangeAgentConfigResult{}, err
 	}
 	if len(nextSources) > 0 {
 		if err := s.resolveLaunchExplicitMachineSourcesTx(
@@ -240,7 +210,7 @@ func (s *Store) changeAgentConfigInUnit(
 			input.ProjectID,
 			nextSources,
 		); err != nil {
-			return ChangeAgentConfigResult{}, false, err
+			return ChangeAgentConfigResult{}, err
 		}
 	}
 	configChange, err := activateLockedAuthorizedAgentConfigTx(
@@ -250,7 +220,7 @@ func (s *Store) changeAgentConfigInUnit(
 		activationInput,
 	)
 	if err != nil {
-		return ChangeAgentConfigResult{}, false, err
+		return ChangeAgentConfigResult{}, err
 	}
 	var deleteMachines []MachineRecord
 	if agent.CurrentConfigID != config.ID {
@@ -259,11 +229,11 @@ func (s *Store) changeAgentConfigInUnit(
 			dbsqlc.GetAgentInProjectParams{ProjectID: input.ProjectID, ID: input.AgentID},
 		)
 		if err != nil {
-			return ChangeAgentConfigResult{}, false, fmt.Errorf("reload agent after config change: %w", err)
+			return ChangeAgentConfigResult{}, fmt.Errorf("reload agent after config change: %w", err)
 		}
 		if currentAgent.CurrentConfigID == config.ID {
 			if _, err := s.ReconcileInteractionSelectionInUnit(ctx, unit, input.ProjectID, input.AgentID); err != nil {
-				return ChangeAgentConfigResult{}, false, err
+				return ChangeAgentConfigResult{}, err
 			}
 			deleteMachines, err = s.reconcileAgentMachineSourcesTx(
 				ctx,
@@ -277,16 +247,19 @@ func (s *Store) changeAgentConfigInUnit(
 				nextSources,
 			)
 			if err != nil {
-				return ChangeAgentConfigResult{}, false, err
+				return ChangeAgentConfigResult{}, err
 			}
 		}
+	}
+	if err := unit.Commit(ctx, "change agent config"); err != nil {
+		return ChangeAgentConfigResult{}, err
 	}
 	return ChangeAgentConfigResult{
 		AgentConfig:    config,
 		ConfigChange:   configChange,
 		DeleteMachines: deleteMachines,
 		Created:        true,
-	}, true, nil
+	}, nil
 }
 
 func sourceRemovedPoolMachinesTx(

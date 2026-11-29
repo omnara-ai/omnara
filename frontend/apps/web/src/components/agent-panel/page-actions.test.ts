@@ -169,7 +169,15 @@ const idle = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 function setup() {
   const element = document.createElement('button')
-  const looking = new AbortController()
+  let looking = new AbortController()
+  const attention = {
+    away: () => {
+      looking.abort()
+    },
+    back: () => {
+      looking = new AbortController()
+    },
+  }
   const host = {
     looking: vi.fn(() => looking.signal),
     ours: vi.fn<PageActionHost['ours']>(() => Promise.resolve(true)),
@@ -214,7 +222,7 @@ function setup() {
     })
     return { cancel, result }
   }
-  return { host, element, call, looking }
+  return { host, element, call, attention }
 }
 
 const text = (outcome: string, value: string) => ({
@@ -309,8 +317,8 @@ it('passes on why a click was refused', async () => {
 const notOurs: { name: string; arrange: (page: ReturnType<typeof setup>) => void }[] = [
   {
     name: 'the tab is not being looked at',
-    arrange: ({ looking }) => {
-      looking.abort()
+    arrange: ({ attention }) => {
+      attention.away()
     },
   },
   {
@@ -332,9 +340,9 @@ it.each(notOurs)('leaves a call alone when $name', async ({ arrange }) => {
 })
 
 it('leaves a call alone when the user stops looking before anything is clicked', async () => {
-  const { host, call, looking } = setup()
+  const { host, call, attention } = setup()
   host.find.mockImplementation((_target, _how, { signal }) => {
-    looking.abort()
+    attention.away()
     signal.throwIfAborted()
     return Promise.resolve({ kind: 'none' })
   })
@@ -342,6 +350,33 @@ it('leaves a call alone when the user stops looking before anything is clicked',
     outcome: 'deferred',
   })
   expect(host.click).toHaveBeenCalledTimes(0)
+})
+
+it('leaves a call alone when the user looked away and back while it was being read', async () => {
+  const { host, call, attention } = setup()
+  const reading = deferred<undefined>()
+  const announced = call(clickTool, { target: 'Models' }, { read: reading.promise })
+  attention.away()
+  attention.back()
+  reading.resolve(undefined)
+  await expect(announced.result).resolves.toEqual({ outcome: 'deferred' })
+  expect(host.find).toHaveBeenCalledTimes(0)
+})
+
+it('leaves a call alone when the user looked away and back while it waited its turn', async () => {
+  const { host, call, attention } = setup()
+  const clicking = deferred<PageClick>()
+  host.click.mockReturnValueOnce(clicking.promise)
+  const first = call(clickTool, { target: 'Models' })
+  const second = call(clickTool, { target: 'Delete' }, { id: 'tcl_2' })
+  await idle()
+  attention.away()
+  attention.back()
+  clicking.resolve({ outcome: 'clicked', what: 'link "Models" [e1]', opened: null })
+  // The first call had already clicked, so it still reports.
+  await expect(first.result).resolves.toMatchObject({ outcome: 'succeeded' })
+  await expect(second.result).resolves.toEqual({ outcome: 'deferred' })
+  expect(host.find).toHaveBeenCalledExactlyOnceWith('Models', 'click', expect.anything())
 })
 
 it('carries calls out in the order they were announced, whichever is read or claimed first', async () => {
