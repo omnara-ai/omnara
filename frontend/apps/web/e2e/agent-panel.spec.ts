@@ -162,8 +162,17 @@ test('creates a personal assistant and keeps its conversation across organizatio
     .filter({ has: page.getByText('Schedules', { exact: true }) })
     .getByRole('button', { name: 'Add', exact: true })
   await expectClearOfAssistantLauncher(page, addSchedule, [768, desktop.width])
-  await page.setViewportSize({ width: desktop.width, height: 200 })
+  // The assistant has a key of its own now, so the personal tokens page needs a token to list.
+  // An empty list offers the button twice.
+  await page.setViewportSize(desktop)
   await page.goto('/user/api-tokens')
+  await page.getByRole('button', { name: 'New token', exact: true }).first().click()
+  await page
+    .getByLabel('Name', { exact: true })
+    .fill(`launcher-clearance-${String(testInfo.retry)}`)
+  await page.getByRole('button', { name: 'Create token', exact: true }).click()
+  await page.getByRole('button', { name: 'Done', exact: true }).click()
+  await page.setViewportSize({ width: desktop.width, height: 200 })
   const lastTokenActions = page.getByRole('button', { name: /^Actions for / }).last()
   await expectClearOfAssistantLauncher(page, lastTokenActions, [mobile.width, 768, desktop.width])
   await page.setViewportSize(desktop)
