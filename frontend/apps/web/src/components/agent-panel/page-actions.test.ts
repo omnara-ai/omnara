@@ -164,10 +164,14 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
+/** Lets everything that can go ahead do so. */
+const idle = () => new Promise((resolve) => setTimeout(resolve, 0))
+
 function setup() {
   const element = document.createElement('button')
+  const looking = new AbortController()
   const host = {
-    visible: vi.fn(() => true),
+    looking: vi.fn(() => looking.signal),
     ours: vi.fn<PageActionHost['ours']>(() => Promise.resolve(true)),
     read: vi.fn<PageActionHost['read']>(() => Promise.resolve({ ready: true, leftMs: 4000 })),
     find: vi.fn<PageActionHost['find']>(() => Promise.resolve({ kind: 'one', element })),
@@ -178,26 +182,39 @@ function setup() {
     describe: vi.fn((_element: Element) => 'button "New provider" primary [e2]'),
     snapshot: vi.fn(() => 'URL: /models'),
   } satisfies PageActionHost
-  const tools = createPageTools(host)
+  const page = createPageTools(host)
+  /**
+   * Omnara announces a call. Its handler runs once the call has been read, and the call is
+   * over once the handler's answer has been delivered.
+   */
   function call(
     name: typeof clickTool | typeof pointAtTool,
     toolInput: CustomToolCall['input'],
-    id = 'tcl_1',
-    answerBy: number | undefined = Date.now() + 5000,
+    {
+      id = 'tcl_1',
+      answerBy = Date.now() + 5000,
+      read = Promise.resolve(),
+      delivered = Promise.resolve(),
+    }: { id?: string; answerBy?: number; read?: Promise<void>; delivered?: Promise<void> } = {},
   ) {
     const cancel = new AbortController()
-    const result = tools[name]({
-      agentID: 'agt_1',
-      toolCallID: id,
-      turnID: 'trn_1',
-      name,
-      input: toolInput,
-      answerBy,
-      signal: cancel.signal,
+    const result = page.inLine(id, async () => {
+      await read
+      const answered = await page.tools[name]({
+        agentID: 'agt_1',
+        toolCallID: id,
+        turnID: 'trn_1',
+        name,
+        input: toolInput,
+        answerBy,
+        signal: cancel.signal,
+      })
+      await delivered
+      return answered
     })
     return { cancel, result }
   }
-  return { host, element, call }
+  return { host, element, call, looking }
 }
 
 const text = (outcome: string, value: string) => ({
@@ -220,7 +237,7 @@ it('clicks what was asked for and answers with what the screen shows afterwards'
 it('works to the time the call itself has left, keeping part of it for the answer to arrive', async () => {
   const { host, call } = setup()
   const answerBy = Date.now() + 1800
-  await call(clickTool, { target: 'Models' }, 'tcl_1', answerBy).result
+  await call(clickTool, { target: 'Models' }, { answerBy }).result
   expect(host.find.mock.calls[0]?.[2].deadline).toBe(answerBy - 500)
 })
 
@@ -292,11 +309,15 @@ it('passes on why a click was refused', async () => {
 const notOurs: { name: string; arrange: (page: ReturnType<typeof setup>) => void }[] = [
   {
     name: 'the tab is not being looked at',
-    arrange: ({ host }) => host.visible.mockReturnValue(false),
+    arrange: ({ looking }) => {
+      looking.abort()
+    },
   },
   {
     name: 'the call is another person’s or another window’s',
-    arrange: ({ host }) => host.ours.mockResolvedValue(false),
+    arrange: ({ host }) => {
+      host.ours.mockResolvedValue(false)
+    },
   },
 ]
 
@@ -310,6 +331,47 @@ it.each(notOurs)('leaves a call alone when $name', async ({ arrange }) => {
   expect(host.find).toHaveBeenCalledTimes(0)
 })
 
+it('leaves a call alone when the user stops looking before anything is clicked', async () => {
+  const { host, call, looking } = setup()
+  host.find.mockImplementation((_target, _how, { signal }) => {
+    looking.abort()
+    signal.throwIfAborted()
+    return Promise.resolve({ kind: 'none' })
+  })
+  await expect(call(clickTool, { target: 'Models' }).result).resolves.toEqual({
+    outcome: 'deferred',
+  })
+  expect(host.click).toHaveBeenCalledTimes(0)
+})
+
+it('carries calls out in the order they were announced, whichever is read or claimed first', async () => {
+  const { host, call } = setup()
+  const reading = deferred<undefined>()
+  const claiming = deferred<boolean>()
+  host.ours.mockImplementation(({ toolCallID }) =>
+    toolCallID === 'tcl_1' ? claiming.promise : Promise.resolve(true),
+  )
+  const first = call(clickTool, { target: 'Open menu' }, { read: reading.promise })
+  const second = call(clickTool, { target: 'Inside the menu' }, { id: 'tcl_2' })
+  // The second call has been read and is known to be ours; the first has not even been read.
+  await idle()
+  reading.resolve(undefined)
+  await idle()
+  claiming.resolve(true)
+  await Promise.all([first.result, second.result])
+  expect(host.find.mock.calls.map(([target]) => target)).toEqual(['Open menu', 'Inside the menu'])
+})
+
+it('carries out the next call while the answer to the one before is still being delivered', async () => {
+  const { call } = setup()
+  const delivering = deferred<undefined>()
+  const first = call(clickTool, { target: 'Models' }, { delivered: delivering.promise })
+  const second = call(clickTool, { target: 'New provider' }, { id: 'tcl_2' })
+  await expect(second.result).resolves.toMatchObject({ outcome: 'succeeded' })
+  delivering.resolve(undefined)
+  await expect(first.result).resolves.toMatchObject({ outcome: 'succeeded' })
+})
+
 it('answers a point while the cursor is still on its way, and holds the next call until it arrives', async () => {
   const arriving = deferred<undefined>()
   const { host, element, call } = setup()
@@ -320,8 +382,8 @@ it('answers a point while the cursor is still on its way, and holds the next cal
     text('succeeded', 'Pointed at button "New provider" primary [e2]. The user can see it marked.'),
   )
   expect(host.point).toHaveBeenCalledExactlyOnceWith({ element, note: 'Start here' })
-  const next = call(clickTool, { target: 'Models' }, 'tcl_2')
-  await Promise.resolve()
+  const next = call(clickTool, { target: 'Models' }, { id: 'tcl_2' })
+  await idle()
   expect(host.find).toHaveBeenCalledTimes(1)
   arriving.resolve(undefined)
   await next.result
@@ -333,8 +395,9 @@ it('never carries out a call that was called off while it waited for the one bef
   const { host, call } = setup()
   host.click.mockReturnValue(clicking.promise)
   const first = call(clickTool, { target: 'Models' })
-  const second = call(clickTool, { target: 'Delete' }, 'tcl_2')
+  const second = call(clickTool, { target: 'Delete' }, { id: 'tcl_2' })
   const called = expect(second.result).rejects.toThrow('called off')
+  await idle()
   second.cancel.abort(new Error('called off'))
   clicking.resolve({ outcome: 'clicked', what: 'link "Models" [e1]', opened: null })
   await expect(first.result).resolves.toMatchObject({ outcome: 'succeeded' })

@@ -11,7 +11,7 @@ import { fakeId } from '@/test/fixtures'
 import { enableReactActEnvironment } from '@/test/react-act'
 
 import { clickTool } from './page-actions'
-import { usePageActions } from './usePageActions'
+import { pageActionHost, usePageActions } from './usePageActions'
 
 const scope = { orgID: fakeId('org'), projectID: fakeId('proj'), agentID: fakeId('agt') }
 const toolCallID = fakeId('tcl')
@@ -181,5 +181,42 @@ it('carries out a call announced before the model output that made it has arrive
     )
   } finally {
     page.unmount()
+  }
+})
+
+it('reports a click that happened even though the user stopped looking as it landed', async () => {
+  // happy-dom has no layout, so nothing would count as shown.
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 10, 10))
+  Element.prototype.checkVisibility = () => true
+  const looking = new AbortController()
+  const button = document.createElement('button')
+  button.textContent = 'Open'
+  button.addEventListener('click', () => {
+    looking.abort()
+  })
+  document.body.append(button)
+  try {
+    const host = pageActionHost({
+      router: {
+        getMatchedRoutes: () => [null, null, null],
+        history: { push: () => undefined },
+        state: { isLoading: false },
+      },
+      looking: () => looking.signal,
+      whose: () => 'ours',
+      read: () => Promise.resolve({ ready: true, leftMs: 5000 }),
+      point: () => undefined,
+      follow: () => undefined,
+    })
+    const clicked = host.click(button, {
+      signal: looking.signal,
+      deadline: Date.now() + 5000,
+      stillWaiting: () => Promise.resolve(true),
+    })
+    await expect(clicked).resolves.toMatchObject({ outcome: 'clicked' })
+    expect(looking.signal.aborted).toBe(true)
+  } finally {
+    button.remove()
+    vi.restoreAllMocks()
   }
 })

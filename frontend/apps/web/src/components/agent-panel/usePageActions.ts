@@ -65,11 +65,11 @@ function whileInTime({ signal, deadline }: Pick<PageActionLimits, 'signal' | 'de
 async function until<T>(
   read: () => T | null,
   timeoutMs: number,
-  signal: AbortSignal,
+  signal?: AbortSignal,
 ): Promise<T | null> {
   const deadline = Date.now() + timeoutMs
   for (;;) {
-    signal.throwIfAborted()
+    signal?.throwIfAborted()
     const value = read()
     if (value != null || Date.now() >= deadline) return value
     await new Promise((resolve) => setTimeout(resolve, pollMs))
@@ -86,7 +86,7 @@ function pageSettled(router: PageRouter, pathname: string | null): boolean {
 }
 
 /** What carrying out a page action needs from the dashboard around it. */
-interface Surroundings {
+export interface Surroundings {
   router: PageRouter | undefined
   /**
    * The signal for work that starts now. It aborts when the user stops looking: the
@@ -102,10 +102,10 @@ interface Surroundings {
   follow: () => void
 }
 
-function pageActionHost(around: Surroundings): PageActionHost {
+export function pageActionHost(around: Surroundings): PageActionHost {
   const { router, follow } = around
   return {
-    visible: () => !around.looking().aborted,
+    looking: around.looking,
     ours: async (call, { signal, deadline }) => {
       const whose = await until(
         () => {
@@ -186,12 +186,13 @@ function pageActionHost(around: Surroundings): PageActionHost {
           if (link.pathname !== from) follow()
           router.history.push(`${link.pathname}${link.search}${link.hash}`)
         }
+        // From here the click has happened and is reported whatever follows, so nothing
+        // calls these waits off.
         await new Promise((resolve) => setTimeout(resolve, reactMs))
         const destination = link?.pathname ?? null
         await until(
           () => (pageSettled(router, destination) ? true : null),
           Math.min(settleMs, deadline - Date.now()),
-          signal,
         )
       } finally {
         releaseCursor()
@@ -224,9 +225,10 @@ interface Viewer {
  * Carries out the assistant's page tool calls in this browser, with its cursor: clicking
  * something and reporting what the screen shows afterwards, or pointing at something and
  * reporting whether it was there. A call is taken up when the live conversation says it
- * became ready, so nothing from before this conversation was on screen ever runs, and
- * everything under way stops when the call ends or the user stops looking: the conversation
- * leaves the screen, or the tab is hidden.
+ * became ready, so nothing from before this conversation was on screen ever runs. Calls take
+ * turns in the order they were announced. Until something is clicked, a call stops when
+ * Omnara stops waiting for it or the user stops looking: the conversation leaves the screen,
+ * or the tab is hidden. Once something is clicked, that is reported.
  */
 export function usePageActions(
   scope: { orgID: string; projectID: string; agentID: string },
@@ -257,35 +259,36 @@ export function usePageActions(
   const { subscribeToolCallUpdates } = chat
   useEffect(() => {
     const looking = whileLooking()
-    const worker = createCustomToolWorker({
-      client,
-      path: { orgID, projectID },
-      tools: createPageTools(
-        pageActionHost({
-          router,
-          looking: looking.signal,
-          whose: (call) => whoseNow(call),
-          read: async (call, signal) => {
-            const { data } = await sdk.getToolCall({
-              client,
-              path: { orgID, projectID, agentID: call.agentID, toolCallID: call.toolCallID },
-              signal,
-            })
-            return { ready: data.state === 'ready', leftMs: data.expires_in_ms }
-          },
-          point: (pointer) => {
-            point(pointer)
-          },
-          follow: () => {
-            follow()
-          },
-        }),
-      ),
-    })
+    const page = createPageTools(
+      pageActionHost({
+        router,
+        looking: looking.signal,
+        whose: (call) => whoseNow(call),
+        read: async (call, signal) => {
+          const { data } = await sdk.getToolCall({
+            client,
+            path: { orgID, projectID, agentID: call.agentID, toolCallID: call.toolCallID },
+            signal,
+          })
+          return { ready: data.state === 'ready', leftMs: data.expires_in_ms }
+        },
+        point: (pointer) => {
+          point(pointer)
+        },
+        follow: () => {
+          follow()
+        },
+      }),
+    )
+    const worker = createCustomToolWorker({ client, path: { orgID, projectID }, tools: page.tools })
     const unsubscribe = subscribeToolCallUpdates((update) => {
       if (!enabled || update.agent_id !== agentID) return
+      const handled =
+        update.state === 'ready'
+          ? page.inLine(update.tool_call_id, () => worker.handle(update))
+          : worker.handle(update)
       // A call that is called off, or whose answer cannot be delivered, runs into its timeout.
-      void worker.handle(update, { signal: looking.signal() }).catch(() => undefined)
+      void handled.catch(() => undefined)
     })
     return () => {
       unsubscribe()

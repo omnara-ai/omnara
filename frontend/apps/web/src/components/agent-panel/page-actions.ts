@@ -34,8 +34,13 @@ export interface PagePointer {
   note: string | undefined
 }
 
-/** When a call has to stop: Omnara gave up on it or the conversation left the screen, or its time ran out. */
+/** What a call has to keep to while it acts on the page. */
 export interface PageActionLimits {
+  /**
+   * Aborts when the call may no longer act: Omnara stopped waiting for it, or the user
+   * stopped looking. Nothing reads it once something has been clicked, so what was done is
+   * always reported.
+   */
   signal: AbortSignal
   /** Epoch milliseconds by which the answer has to be on its way. */
   deadline: number
@@ -117,8 +122,11 @@ export function whileLooking() {
 }
 
 export interface PageActionHost {
-  /** Whether the user is looking at this tab. */
-  visible: () => boolean
+  /**
+   * The signal for work that starts now. It aborts when the user stops looking: the tab is
+   * hidden, or the conversation leaves the screen.
+   */
+  looking: () => AbortSignal
   /**
    * Whether the call is this window's to carry out; see `whoseCall`. Waits, within the
    * call's time, for the conversation to hold what settles it.
@@ -165,19 +173,51 @@ interface Carried {
   rest?: Promise<void>
 }
 
+/** A call's turn with the cursor. */
+interface Place {
+  /** Settles when every call announced before this one has finished with the cursor. */
+  reached: Promise<void>
+  /**
+   * Gives the turn up, once the cursor has finished what the call still has it doing. Only
+   * the first time counts.
+   */
+  leave: (rest?: Promise<void>) => void
+}
+
 /**
- * The handlers that carry out the page tools for a custom tool worker. A call that is not
- * this dashboard's to answer is left alone, for whoever started its turn or for its timeout.
+ * Carries out the page tools: `tools` are the handlers for a custom tool worker, and every
+ * call they are given has to be announced through `inLine` first. A call that is not this
+ * dashboard's to answer is left alone, for whoever started its turn or for its timeout.
  */
 export function createPageTools(host: PageActionHost) {
   const seen = () => `What the user sees now:\n${host.snapshot()}`
 
-  // There is one cursor, so calls are carried out one at a time in the order they arrived.
-  let cursor: Promise<unknown> = Promise.resolve()
-  function inOrder(act: () => Promise<Carried>): Promise<SubmitToolCallResultRequest> {
-    const carried = cursor.then(act)
-    cursor = carried.then(({ rest }) => rest).catch(() => undefined)
-    return carried.then(({ result }) => result)
+  // There is one cursor, so calls take turns with it in the order Omnara announced them.
+  let end: Promise<void> = Promise.resolve()
+  const places = new Map<string, Place>()
+
+  /**
+   * Holds a call's place in line while `handle` takes the call up. The place is taken at
+   * once: reading the call and learning whose it is take as long as they take, and a call
+   * announced later must not reach the page first.
+   */
+  async function inLine<T>(toolCallID: string, handle: () => Promise<T>): Promise<T> {
+    // Announced again, it is the same call, already in line.
+    if (places.has(toolCallID)) return handle()
+    let leave: Place['leave'] = () => undefined
+    const left = new Promise<void>((resolve) => {
+      leave = resolve
+    })
+    const place: Place = { reached: end, leave }
+    end = place.reached.then(() => left).catch(() => undefined)
+    places.set(toolCallID, place)
+    try {
+      return await handle()
+    } finally {
+      // A call that never came to its handler gives its turn up here.
+      places.delete(toolCallID)
+      leave()
+    }
   }
 
   async function click(call: CustomToolCall, limits: PageActionLimits): Promise<Carried> {
@@ -217,12 +257,13 @@ export function createPageTools(host: PageActionHost) {
       carryOut: (call: CustomToolCall, limits: PageActionLimits) => Promise<Carried>,
     ): CustomToolHandler =>
     async (call): Promise<CustomToolHandlerResult> => {
-      if (!host.visible()) return { outcome: 'deferred' }
+      const place = places.get(call.toolCallID)
+      if (place == null) throw new Error(`Page call ${call.toolCallID} was not announced.`)
+      await place.reached
       const within = {
-        signal: call.signal,
+        signal: AbortSignal.any([call.signal, host.looking()]),
         deadline: call.answerBy == null ? Infinity : call.answerBy - answerMs,
       }
-      if (!(await host.ours(call, within))) return { outcome: 'deferred' }
       const limits: PageActionLimits = {
         ...within,
         stillWaiting: async () => {
@@ -233,15 +274,28 @@ export function createPageTools(host: PageActionHost) {
           return now.leftMs == null || asked + now.leftMs - answerMs > Date.now()
         },
       }
-      return inOrder(() => {
-        // Waiting for an earlier call may have outlasted this one.
-        call.signal.throwIfAborted()
-        return carryOut(call, limits)
-      })
+      try {
+        // Waiting for the calls ahead may have outlasted this one, or the user's attention.
+        within.signal.throwIfAborted()
+        if (!(await host.ours(call, within))) return { outcome: 'deferred' }
+        const carried = await carryOut(call, limits)
+        place.leave(carried.rest)
+        return carried.result
+      } catch (error) {
+        // Called off, and not by Omnara: the user was not looking, or stopped before anything
+        // was clicked. The call is left alone, for its timeout.
+        if (within.signal.aborted && !call.signal.aborted) return { outcome: 'deferred' }
+        throw error
+      } finally {
+        place.leave()
+      }
     }
 
   return {
-    [clickTool]: tool(click),
-    [pointAtTool]: tool(pointAt),
-  } satisfies Record<string, CustomToolHandler>
+    inLine,
+    tools: {
+      [clickTool]: tool(click),
+      [pointAtTool]: tool(pointAt),
+    } satisfies Record<string, CustomToolHandler>,
+  }
 }
