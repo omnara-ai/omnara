@@ -36,15 +36,16 @@ type AssistantUpdateResult struct {
 // definition this release ships, reached at mcpURL. Each assistant keeps what is its own: its
 // conversation, its model, its key.
 //
-// A run first looks at a window of the assistants behind the definition. When none of those
-// are waiting, it looks at a window of the assistants already on it, for any that are not at
-// mcpURL: one created by a process that still had another address, or one that could not be
-// moved when the address changed. That pass never ends. It goes round the assistants a window
-// a run, so an assistant off the address is always found, at a cost per run that does not
-// grow with their number. With no mcpURL it is left out, and an assistant keeps its address.
+// A run looks at one window of each of two passes, each going on from where it last stopped.
+// The first is over the assistants behind the definition. The second is over the assistants
+// already on it, for any that are not at mcpURL: one created by a process that still had
+// another address, or one that could not be moved when the address changed. That pass never
+// ends. It goes round the assistants a window a run, so an assistant off the address is
+// always found, at a cost per run that does not grow with their number. With no mcpURL it is
+// left out, and an assistant keeps its address.
 //
 // An assistant that cannot be moved now is passed over and looked at again the next time
-// round, so it never holds up the ones after it.
+// round, so it holds up neither the ones after it nor the other pass.
 func (s *Service) UpdateAssistants(
 	ctx context.Context,
 	mcpURL string,
@@ -91,11 +92,10 @@ func (s *Service) updateAssistants(
 		result.Next.BehindVersion, result.Next.BehindAgentID = assistant.DefinitionVersion, assistant.AgentID
 		update(assistant)
 	}
-	if len(behind) >= int(limit) {
-		result.More = true
-		return result, errors.Join(failures...)
+	result.More = len(behind) >= int(limit)
+	if !result.More {
+		result.Next.BehindVersion, result.Next.BehindAgentID = 0, uuid.Nil
 	}
-	result.Next.BehindVersion, result.Next.BehindAgentID = 0, uuid.Nil
 	if mcpURL == "" {
 		return result, errors.Join(failures...)
 	}
@@ -122,7 +122,7 @@ func (s *Service) updateAssistants(
 		result.Next.CurrentAgentID = uuid.Nil
 	}
 	// A full window with something to move in it suggests the address has changed for them all.
-	result.More = moved && len(current) >= int(limit)
+	result.More = result.More || (moved && len(current) >= int(limit))
 	return result, errors.Join(failures...)
 }
 

@@ -758,24 +758,32 @@ func TestAssistantUpdatePassesOverOneItCannotMove(t *testing.T) {
 	require.NoError(t, err)
 
 	const later = "Instructions from a later release."
-	update := func(after orglifecycle.AssistantUpdateCursor) orglifecycle.AssistantUpdateResult {
+	update := func(mcpURL string, after orglifecycle.AssistantUpdateCursor) orglifecycle.AssistantUpdateResult {
 		pass, err := project.Store.Organizations().UpdateAssistantsToForIntegration(
-			ctx, "", orglifecycle.AssistantDefinitionVersion+1, later, 1, after)
+			ctx, mcpURL, orglifecycle.AssistantDefinitionVersion+1, later, 1, after)
 		require.NoError(t, err)
 		return pass
 	}
-	pass := update(orglifecycle.AssistantUpdateCursor{})
+	pass := update("", orglifecycle.AssistantUpdateCursor{})
 	require.Zero(t, pass.Updated)
 	require.True(t, pass.More, "the one that cannot move filled the batch")
-	pass = update(pass.Next)
+	pass = update("", pass.Next)
 	require.EqualValues(t, 1, pass.Updated)
-	var text string
-	require.NoError(t, pool.QueryRow(ctx, `SELECT definition.compiled_definition->>'instruction'
+	text, _ := assistantRuns(t, pool, second)
+	require.Equal(t, later, text)
+
+	// Nor does it hold up the check on the ones already moved: the run that passes over it
+	// again also brings the other to the installation's new address.
+	const moved = "https://omnara.example.net/mcp"
+	pass = update(moved, orglifecycle.AssistantUpdateCursor{})
+	require.EqualValues(t, 1, pass.Updated)
+	var address string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT definition.compiled_definition #>> '{mcp,omnara,url}'
         FROM agents agent
         JOIN agent_configs config ON config.id = agent.current_config_id
         JOIN agent_config_definitions definition ON definition.id = config.definition_id
-        WHERE agent.id = $1`, second).Scan(&text))
-	require.Equal(t, later, text)
+        WHERE agent.id = $1`, second).Scan(&address))
+	require.Equal(t, moved, address)
 }
 
 // Deleting a project revokes its assistants' keys. It takes each key before anything the
