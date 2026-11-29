@@ -11,70 +11,83 @@ import (
 	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
-	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution"
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
-	"github.com/omnara-ai/omnara/internal/storage/internal/lifecyclelock"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 )
 
-// AssistantUpdateCursor is how far a pass over the assistants behind the current definition
-// has got. The zero value starts a pass.
+// AssistantUpdateCursor says which built-in assistants a pass is over and how far it has
+// got. The zero value starts a pass over the ones behind the definition this release ships.
 type AssistantUpdateCursor struct {
+	everyone          bool
 	started           bool
 	definitionVersion int32
 	agentID           uuid.UUID
 }
 
+// EveryAssistant starts a pass that also looks at the assistants already on this release's
+// definition. A process makes one such pass when it starts, because what else goes into an
+// assistant's configuration comes from the process's settings, which change only with it.
+func EveryAssistant() AssistantUpdateCursor {
+	return AssistantUpdateCursor{everyone: true}
+}
+
 type AssistantUpdateResult struct {
 	Updated int64
-	// Where the rest of the pass continues, when More.
+	// Where the pass continues, when More.
 	Next AssistantUpdateCursor
-	// The batch was full, so the pass has more to look at.
+	// The pass is not over.
 	More bool
 }
 
-// UpdateAssistants moves built-in assistants whose configuration was built from an older
-// definition onto the one this release ships, a batch at a time from where the pass has got
-// to. Each keeps what is its own: its conversation, its model, its key. An assistant that
-// cannot be moved now is passed over, and looked at again by the next pass.
+// UpdateAssistants brings built-in assistants in line with what this process would build: the
+// definition this release ships, reached at mcpURL. It works through a batch from where the
+// pass has got to. Each assistant keeps what is its own: its conversation, its model, its
+// key. An assistant that cannot be moved now is passed over, and looked at again by the next
+// pass. With no mcpURL an assistant keeps the address it has.
 func (s *Service) UpdateAssistants(
 	ctx context.Context,
+	mcpURL string,
 	options agentconfig.CompileOptions,
 	limit int32,
 	after AssistantUpdateCursor,
 ) (AssistantUpdateResult, error) {
-	return s.updateAssistants(ctx, shippedAssistantDefinition(), options, limit, after)
+	return s.updateAssistants(ctx, shippedAssistantDefinition(), mcpURL, options, limit, after)
 }
 
 func (s *Service) updateAssistants(
 	ctx context.Context,
 	definition assistantDefinition,
+	mcpURL string,
 	options agentconfig.CompileOptions,
 	limit int32,
 	after AssistantUpdateCursor,
 ) (AssistantUpdateResult, error) {
-	list := dbsqlc.ListAssistantsBehindDefinitionParams{
-		DefinitionVersion: definition.version, LimitCount: limit,
+	list := dbsqlc.ListAssistantsForUpdateParams{
+		ThroughDefinitionVersion: definition.version - 1, LimitCount: limit,
 		AfterDefinitionVersion: math.MinInt32,
+	}
+	if after.everyone {
+		list.ThroughDefinitionVersion = definition.version
 	}
 	if after.started {
 		list.AfterDefinitionVersion, list.AfterAgentID = after.definitionVersion, after.agentID
 	}
-	behind, err := s.q.ListAssistantsBehindDefinition(ctx, list)
+	assistants, err := s.q.ListAssistantsForUpdate(ctx, list)
 	if err != nil {
-		return AssistantUpdateResult{}, fmt.Errorf("list assistants behind the current definition: %w", err)
+		return AssistantUpdateResult{Next: after, More: true}, fmt.Errorf("list assistants to update: %w", err)
 	}
-	result := AssistantUpdateResult{More: len(behind) >= int(limit)}
+	result := AssistantUpdateResult{Next: after, More: len(assistants) >= int(limit)}
 	var failures []error
-	for _, assistant := range behind {
+	for _, assistant := range assistants {
 		if ctx.Err() != nil {
 			result.More = true
 			break
 		}
 		result.Next = AssistantUpdateCursor{
-			started: true, definitionVersion: assistant.DefinitionVersion, agentID: assistant.AgentID,
+			everyone: after.everyone, started: true,
+			definitionVersion: assistant.DefinitionVersion, agentID: assistant.AgentID,
 		}
-		moved, err := s.updateAssistant(ctx, definition, options, assistant)
+		moved, err := s.updateAssistant(ctx, definition, mcpURL, options, assistant)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("update assistant %s: %w", assistant.AgentID, err))
 			continue
@@ -86,77 +99,63 @@ func (s *Service) updateAssistants(
 	return result, errors.Join(failures...)
 }
 
-// updateAssistant moves one assistant in a single transaction: the record of the definition
-// it runs and the configuration built from that definition change together or not at all.
-// It reports false for an assistant it leaves as it is: one that another process has already
-// moved this far, or one whose model the project can no longer use.
+// updateAssistant rebuilds one assistant's configuration and switches the assistant to it.
+// The switch and the agent's record of the definition it runs are one step, taken only if
+// the assistant still runs the configuration read here and is not on a later definition.
+// It reports false for an assistant it leaves as it is: one that already runs what would be
+// built, one that another process moved first, or one whose model the project can no longer
+// use.
 func (s *Service) updateAssistant(
 	ctx context.Context,
 	definition assistantDefinition,
+	mcpURL string,
 	options agentconfig.CompileOptions,
-	assistant dbsqlc.ListAssistantsBehindDefinitionRow,
+	assistant dbsqlc.ListAssistantsForUpdateRow,
 ) (bool, error) {
-	return agentexecution.Retry(ctx, "update_assistant", func(ctx context.Context) (bool, error) {
-		unit, err := s.cell.Begin(ctx)
-		if err != nil {
-			return false, err
-		}
-		defer func() { _ = unit.Rollback(ctx) }()
-		tx := unit.DB()
-		q := dbsqlc.New(tx)
-		if err := lifecyclelock.EnterActiveProject(ctx, tx, assistant.OrgID, assistant.ProjectID); err != nil {
-			if errors.Is(err, storeerr.ErrNotFound) {
-				return false, nil
-			}
-			return false, err
-		}
-		secretID, err := q.ClaimAssistantDefinitionVersion(ctx, dbsqlc.ClaimAssistantDefinitionVersionParams{
-			AgentID: assistant.AgentID, DefinitionVersion: definition.version,
-		})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false, nil
-		}
-		if err != nil {
-			return false, fmt.Errorf("claim the definition version: %w", err)
-		}
-		// Read under the claim, so this is the configuration the switch replaces.
-		current, err := q.GetAssistantCurrentConfig(ctx, dbsqlc.GetAssistantCurrentConfigParams{
-			ProjectID: assistant.ProjectID, AgentID: assistant.AgentID,
-		})
-		if err != nil {
-			return false, fmt.Errorf("read the current configuration: %w", err)
-		}
-		if executionstore.AgentState(current.State) != executionstore.AgentStateActive {
-			return false, nil
-		}
-		model, found, err := assistantModel(ctx, q, assistant.OrgID, assistant.ProjectID, current.ConfiguredModelID)
-		if err != nil || !found {
-			return false, err
-		}
-		compiled, err := compileAssistantPreset(definition, current.McpUrl, options, model, secretID)
-		if err != nil {
-			return false, err
-		}
-		// The same definition under a new number has nothing to switch to.
-		if compiled.Hash != current.EffectiveDefinitionHash {
-			_, err := s.execution.ChangeAgentConfigInUnit(ctx, unit, executionstore.ChangeAgentConfigInput{
-				CreateAgentConfigInput: executionstore.CreateAgentConfigInput{
-					OrgID: assistant.OrgID, ProjectID: assistant.ProjectID, Source: compiled.Source,
-					SourceFormat: string(compiled.SourceFormat), ConfiguredModelID: model.ID,
-					CompiledDefinition: compiled.CanonicalJSON, EffectiveDefinitionHash: compiled.Hash,
-				},
-				AgentID:                 assistant.AgentID,
-				ExpectedCurrentConfigID: current.CurrentConfigID,
-				ActorType:               identitystore.PrincipalTypeSystem,
-				Reason:                  "assistant_update",
-			})
-			if err != nil {
-				return false, err
-			}
-		}
-		if err := unit.Commit(ctx, "update assistant"); err != nil {
-			return false, err
-		}
-		return true, nil
+	current, err := s.q.GetAssistantCurrentConfig(ctx, dbsqlc.GetAssistantCurrentConfigParams{
+		ProjectID: assistant.ProjectID, AgentID: assistant.AgentID,
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read the current configuration: %w", err)
+	}
+	secretID, err := uuid.Parse(current.SecretID)
+	if err != nil {
+		return false, fmt.Errorf("read which secret holds the assistant's key: %w", err)
+	}
+	model, found, err := assistantModel(ctx, s.q, assistant.OrgID, assistant.ProjectID, current.ConfiguredModelID)
+	if err != nil || !found {
+		return false, err
+	}
+	if mcpURL == "" {
+		mcpURL = current.McpUrl
+	}
+	compiled, err := compileAssistantPreset(definition, mcpURL, options, model, secretID)
+	if err != nil {
+		return false, err
+	}
+	if assistant.DefinitionVersion == definition.version && compiled.Hash == current.EffectiveDefinitionHash {
+		return false, nil
+	}
+	_, err = s.execution.ChangeAgentConfig(ctx, executionstore.ChangeAgentConfigInput{
+		CreateAgentConfigInput: executionstore.CreateAgentConfigInput{
+			OrgID: assistant.OrgID, ProjectID: assistant.ProjectID, Source: compiled.Source,
+			SourceFormat: string(compiled.SourceFormat), ConfiguredModelID: model.ID,
+			CompiledDefinition: compiled.CanonicalJSON, EffectiveDefinitionHash: compiled.Hash,
+		},
+		AgentID:                    assistant.AgentID,
+		ExpectedCurrentConfigID:    current.CurrentConfigID,
+		ActorType:                  identitystore.PrincipalTypeSystem,
+		Reason:                     "assistant_update",
+		AssistantDefinitionVersion: definition.version,
+	})
+	if errors.Is(err, storeerr.ErrStateTransitionConflict) || errors.Is(err, storeerr.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }

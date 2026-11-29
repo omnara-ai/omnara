@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/omnara-ai/omnara/internal/agentconfig"
+	"github.com/omnara-ai/omnara/internal/httpapi/apimcp"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
@@ -550,16 +551,7 @@ func TestAssistantKeyReachAndManagedConfiguration(t *testing.T) {
 	require.Equal(t, "admin", projectRole)
 	require.True(t, homeOnly)
 
-	instruction := func() (text string, version int32) {
-		require.NoError(t, pool.QueryRow(ctx, `SELECT definition.compiled_definition->>'instruction',
-            creation.definition_version
-            FROM assistant_agent_creations creation
-            JOIN agents agent ON agent.id = creation.agent_id
-            JOIN agent_configs config ON config.id = agent.current_config_id
-            JOIN agent_config_definitions definition ON definition.id = config.definition_id
-            WHERE creation.agent_id = $1`, agentUUID).Scan(&text, &version))
-		return text, version
-	}
+	instruction := func() (string, int32) { return assistantRuns(t, pool, agentUUID) }
 	shipped, shippedVersion := instruction()
 	require.Equal(t, orglifecycle.AssistantDefinitionVersion, shippedVersion)
 
@@ -587,7 +579,7 @@ func TestAssistantKeyReachAndManagedConfiguration(t *testing.T) {
 	organizations := project.Store.Organizations()
 	const later = "Instructions from a later release."
 	pass, err := organizations.UpdateAssistantsToForIntegration(
-		ctx, agentconfig.CompileOptions{}, shippedVersion+1, later, 100, orglifecycle.AssistantUpdateCursor{})
+		ctx, "", shippedVersion+1, later, 100, orglifecycle.AssistantUpdateCursor{})
 	require.NoError(t, err)
 	require.EqualValues(t, 1, pass.Updated)
 	require.False(t, pass.More)
@@ -605,56 +597,117 @@ func TestAssistantKeyReachAndManagedConfiguration(t *testing.T) {
 
 	// A process from the earlier release, still running, cannot move it back.
 	pass, err = organizations.UpdateAssistants(
-		ctx, agentconfig.CompileOptions{}, 100, orglifecycle.AssistantUpdateCursor{})
+		ctx, "", agentconfig.CompileOptions{}, 100, orglifecycle.EveryAssistant())
 	require.NoError(t, err)
 	require.Zero(t, pass.Updated)
+	// Nor can anything else: storage refuses to put an assistant on an earlier definition.
+	earlier := executionstore.CreateAgentConfigInput{OrgID: project.OrgUUID, ProjectID: project.ProjectUUID}
+	require.NoError(t, pool.QueryRow(ctx, `SELECT config.source, config.source_format,
+        definition.configured_model_id, definition.compiled_definition, definition.effective_definition_hash
+        FROM agent_configs config
+        JOIN agent_config_definitions definition ON definition.id = config.definition_id
+        WHERE config.id = $1`, mustPublicHTTPID(t, publicid.KindAgentConfig, configID)).Scan(
+		&earlier.Source, &earlier.SourceFormat, &earlier.ConfiguredModelID,
+		&earlier.CompiledDefinition, &earlier.EffectiveDefinitionHash))
+	_, err = project.Store.Execution().ChangeAgentConfig(ctx, executionstore.ChangeAgentConfigInput{
+		CreateAgentConfigInput: earlier, AgentID: agentUUID, ActorType: identitystore.PrincipalTypeSystem,
+		Reason: "assistant_update", AssistantDefinitionVersion: shippedVersion,
+	})
+	require.ErrorIs(t, err, storeerr.ErrStateTransitionConflict)
 	text, version = instruction()
 	require.Equal(t, later, text)
 	require.Equal(t, shippedVersion+1, version)
 }
 
-// What an assistant runs and the record of which definition that is change together. Here
-// a later release is part-way through moving the assistant when an earlier one, still
-// running, tries to: the earlier one waits, then finds nothing left for it to do.
-func TestAssistantUpdateWaitsForOneAlreadyUnderWay(t *testing.T) {
+// What an assistant runs and the agent's record of which definition that is change in one
+// step. Two releases update the same assistant at once here, and whichever goes first the
+// two always agree, and the later release's update is never undone.
+func TestAssistantUpdatesFromTwoReleasesAtOnce(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	pool, handler, project := assistantFixture(t)
 	created := requestJSONWithHeaders(t, handler, "POST", "/api/v1/orgs/"+project.OrgID+"/assistant-agents",
 		assistantBody(t, project, uuid.New(), 0, false), "", 200, project.adminBrowserAuthHeaders())
 	agentUUID := mustPublicHTTPID(t, publicid.KindAgent, testutil.RequireType[string](t, created["agent_id"]))
-	running := func() (text string, version int32) {
-		require.NoError(t, pool.QueryRow(ctx, `SELECT definition.compiled_definition->>'instruction',
-            creation.definition_version
-            FROM assistant_agent_creations creation
-            JOIN agents agent ON agent.id = creation.agent_id
+	_, shippedVersion := assistantRuns(t, pool, agentUUID)
+	releases := map[int32]string{
+		shippedVersion + 1: "Instructions from the release in between.",
+		shippedVersion + 2: "Instructions from the later release.",
+	}
+	update := func(version int32) func() (orglifecycle.AssistantUpdateResult, error) {
+		return func() (orglifecycle.AssistantUpdateResult, error) {
+			return project.Store.Organizations().UpdateAssistantsToForIntegration(
+				context.Background(), "", version, releases[version], 100, orglifecycle.AssistantUpdateCursor{})
+		}
+	}
+
+	// Both have built their configuration and wait for the agent, one behind the other, so
+	// they are under way together.
+	hold := integrationdb.BeginTx(t, ctx, pool)
+	defer func() { _ = hold.Rollback(context.Background()) }()
+	_, err := hold.Exec(ctx, `SELECT 1 FROM agents WHERE id = $1 FOR UPDATE`, agentUUID)
+	require.NoError(t, err)
+	between := integrationdb.RunAsync(update(shippedVersion + 1))
+	later := integrationdb.RunAsync(update(shippedVersion + 2))
+	integrationdb.WaitForLockWaiters(t, ctx, pool, "-- name: LockAgent", 2)
+	require.NoError(t, hold.Commit(ctx))
+	integrationdb.AwaitSuccess(t, between, "the update from the release in between")
+	integrationdb.AwaitSuccess(t, later, "the update from the later release")
+
+	text, version := assistantRuns(t, pool, agentUUID)
+	require.Equal(t, releases[version], text)
+	// Whichever went first, the later release's next look leaves the assistant on it.
+	_, err = update(shippedVersion + 2)()
+	require.NoError(t, err)
+	text, version = assistantRuns(t, pool, agentUUID)
+	require.Equal(t, releases[shippedVersion+2], text)
+	require.Equal(t, shippedVersion+2, version)
+	// And the release in between cannot take it back.
+	pass, err := update(shippedVersion + 1)()
+	require.NoError(t, err)
+	require.Zero(t, pass.Updated)
+	text, version = assistantRuns(t, pool, agentUUID)
+	require.Equal(t, releases[shippedVersion+2], text)
+	require.Equal(t, shippedVersion+2, version)
+}
+
+// The address an assistant reaches Omnara at is the installation's. One already built with it
+// is left alone, and when the installation's address changes the assistant follows.
+func TestAssistantFollowsTheInstallationsAddress(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool, handler, project := assistantFixture(t)
+	created := requestJSONWithHeaders(t, handler, "POST", "/api/v1/orgs/"+project.OrgID+"/assistant-agents",
+		assistantBody(t, project, uuid.New(), 0, false), "", 200, project.adminBrowserAuthHeaders())
+	agentUUID := mustPublicHTTPID(t, publicid.KindAgent, testutil.RequireType[string](t, created["agent_id"]))
+	reaches := func() (address string, configID uuid.UUID) {
+		require.NoError(t, pool.QueryRow(ctx, `SELECT definition.compiled_definition #>> '{mcp,omnara,url}', config.id
+            FROM agents agent
             JOIN agent_configs config ON config.id = agent.current_config_id
             JOIN agent_config_definitions definition ON definition.id = config.definition_id
-            WHERE creation.agent_id = $1`, agentUUID).Scan(&text, &version))
-		return text, version
+            WHERE agent.id = $1`, agentUUID).Scan(&address, &configID))
+		return address, configID
 	}
-	shipped, shippedVersion := running()
+	built, builtConfig := reaches()
+	require.Equal(t, "https://api.example.com"+apimcp.Path, built)
 
-	later := integrationdb.BeginTx(t, ctx, pool)
-	defer func() { _ = later.Rollback(context.Background()) }()
-	_, err := later.Exec(ctx, `SELECT 1 FROM assistant_agent_creations WHERE agent_id = $1 FOR UPDATE`, agentUUID)
+	organizations := project.Store.Organizations()
+	pass, err := organizations.UpdateAssistants(
+		ctx, built, agentconfig.CompileOptions{}, 100, orglifecycle.EveryAssistant())
 	require.NoError(t, err)
-	earlier := integrationdb.RunAsync(func() (orglifecycle.AssistantUpdateResult, error) {
-		return project.Store.Organizations().UpdateAssistantsToForIntegration(
-			context.Background(), agentconfig.CompileOptions{}, shippedVersion+1,
-			"Instructions from the release in between.", 100, orglifecycle.AssistantUpdateCursor{})
-	})
-	integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "ClaimAssistantDefinitionVersion", 1)
-	_, err = later.Exec(ctx, `UPDATE assistant_agent_creations SET definition_version = $2 WHERE agent_id = $1`,
-		agentUUID, shippedVersion+2)
-	require.NoError(t, err)
-	require.NoError(t, later.Commit(ctx))
-
-	pass := integrationdb.AwaitSuccess(t, earlier, "the earlier release's update")
 	require.Zero(t, pass.Updated)
-	text, version := running()
-	require.Equal(t, shipped, text)
-	require.Equal(t, shippedVersion+2, version)
+	_, unchanged := reaches()
+	require.Equal(t, builtConfig, unchanged)
+
+	const moved = "https://omnara.example.net/mcp"
+	pass, err = organizations.UpdateAssistants(
+		ctx, moved, agentconfig.CompileOptions{}, 100, orglifecycle.EveryAssistant())
+	require.NoError(t, err)
+	require.EqualValues(t, 1, pass.Updated)
+	address, _ := reaches()
+	require.Equal(t, moved, address)
+	_, version := assistantRuns(t, pool, agentUUID)
+	require.Equal(t, orglifecycle.AssistantDefinitionVersion, version)
 }
 
 // An assistant that cannot be moved does not hold up the ones after it: the pass goes on
@@ -663,23 +716,7 @@ func TestAssistantUpdatePassesOverOneItCannotMove(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	pool, handler, project := assistantFixture(t)
-	headers := project.adminBrowserAuthHeaders()
-	orgPath := "/api/v1/orgs/" + project.OrgID
-	// Two assistants, each in a project of its own that is granted the same model.
-	grants := requestJSONWithHeaders(t, handler, "GET", project.ProjectPath+"/model-grants", "", "", 200, headers)
-	granted := testutil.RequireType[map[string]any](t, testutil.RequireType[[]any](t, grants["data"])[0])
-	modelID := testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, granted["model"])["id"])
-	other := requestJSONWithHeaders(t, handler, "POST", orgPath+"/projects", `{"name":"other"}`, "", 201, headers)
-	otherID := testutil.RequireType[string](t, other["id"])
-	requestJSONWithHeaders(t, handler, "POST", orgPath+"/projects/"+otherID+"/model-grants",
-		`{"configured_model_id":"`+modelID+`","context_window_tokens":64000,"max_output_tokens":4096,`+
-			`"default_max_output_tokens":2048,"supports_tools":true,"supports_reasoning":false,`+
-			`"input_modalities":["text"],"output_modalities":["text"]}`, "", 201, headers)
-	requestJSONWithHeaders(t, handler, "POST", orgPath+"/assistant-agents",
-		assistantBody(t, project, uuid.New(), 0, false), "", 200, headers)
-	requestJSONWithHeaders(t, handler, "POST", orgPath+"/assistant-agents", fmt.Sprintf(
-		`{"project_id":%q,"request_id":%q,"expected_revision":1,"automatic":false}`, otherID, uuid.New()),
-		"", 200, headers)
+	twoAssistantProjects(t, handler, project)
 
 	// The one a pass meets first loses its model, so there is nothing to rebuild it with.
 	var first, second uuid.UUID
@@ -692,7 +729,7 @@ func TestAssistantUpdatePassesOverOneItCannotMove(t *testing.T) {
 	const later = "Instructions from a later release."
 	update := func(after orglifecycle.AssistantUpdateCursor) orglifecycle.AssistantUpdateResult {
 		pass, err := project.Store.Organizations().UpdateAssistantsToForIntegration(
-			ctx, agentconfig.CompileOptions{}, orglifecycle.AssistantDefinitionVersion+1, later, 1, after)
+			ctx, "", orglifecycle.AssistantDefinitionVersion+1, later, 1, after)
 		require.NoError(t, err)
 		return pass
 	}
@@ -751,6 +788,90 @@ func TestProjectDeletionTakesAssistantKeysBeforeTheirRoles(t *testing.T) {
 	require.NoError(t, pool.QueryRow(ctx,
 		`SELECT revoked_at IS NOT NULL FROM org_api_keys WHERE id = $1`, keyID).Scan(&revoked))
 	require.True(t, revoked)
+}
+
+// Two projects whose assistants' keys were each granted a role in the other are deleted at
+// once. Each deletion removes role rows in both projects. They take those rows in one order,
+// so the two take turns instead of each holding what the other needs.
+func TestProjectDeletionsReachingIntoEachOtherTakeTurns(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool, handler, project := assistantFixture(t)
+	otherUUID := mustPublicHTTPID(t, publicid.KindProject, twoAssistantProjects(t, handler, project))
+	_, err := pool.Exec(ctx, `INSERT INTO project_memberships(org_id, project_id, org_membership_id, role, created_at)
+        SELECT membership.org_id, other.project_id, membership.id, 'viewer', now()
+        FROM assistant_agent_creations creation
+        JOIN org_memberships membership ON membership.org_api_key_id = creation.org_api_key_id
+        JOIN assistant_agent_creations other ON other.project_id <> creation.project_id`)
+	require.NoError(t, err)
+
+	// Someone holds the rows both deletions remove, so both are under way together.
+	hold := integrationdb.BeginTx(t, ctx, pool)
+	defer func() { _ = hold.Rollback(context.Background()) }()
+	_, err = hold.Exec(ctx, `SELECT 1 FROM project_memberships role
+        JOIN org_memberships membership ON membership.id = role.org_membership_id
+        JOIN assistant_agent_creations creation ON creation.org_api_key_id = membership.org_api_key_id
+        WHERE role.project_id <> creation.project_id FOR UPDATE OF role`)
+	require.NoError(t, err)
+	actor, err := executionstore.OmnaraActorParams(project.OrgUUID, identitystore.PrincipalRecord{
+		Type: identitystore.PrincipalTypeUser, ID: project.AdminUserUUID,
+	})
+	require.NoError(t, err)
+	deletion := func(projectID uuid.UUID) func() error {
+		return func() error {
+			_, err := project.Store.Organizations().DeleteProjectOnceForIntegration(
+				context.Background(), project.OrgUUID, projectID, actor)
+			return err
+		}
+	}
+	first := integrationdb.RunAsyncError(deletion(project.ProjectUUID))
+	second := integrationdb.RunAsyncError(deletion(otherUUID))
+	integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockRoleRowsForProjectDeletion", 2)
+	require.NoError(t, hold.Commit(ctx))
+
+	require.NoError(t, integrationdb.Await(t, first, "the first project's deletion"))
+	require.NoError(t, integrationdb.Await(t, second, "the second project's deletion"))
+	var active int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM org_api_keys key
+        JOIN assistant_agent_creations creation ON creation.org_api_key_id = key.id
+        WHERE key.revoked_at IS NULL`).Scan(&active))
+	require.Zero(t, active)
+}
+
+// assistantRuns reports the instructions an assistant runs on and the number of the
+// definition its agent records for them.
+func assistantRuns(t *testing.T, pool *pgxpool.Pool, agentID uuid.UUID) (instruction string, version int32) {
+	t.Helper()
+	require.NoError(t, pool.QueryRow(t.Context(), `SELECT definition.compiled_definition->>'instruction',
+        agent.assistant_definition_version
+        FROM agents agent
+        JOIN agent_configs config ON config.id = agent.current_config_id
+        JOIN agent_config_definitions definition ON definition.id = config.definition_id
+        WHERE agent.id = $1`, agentID).Scan(&instruction, &version))
+	return instruction, version
+}
+
+// twoAssistantProjects gives the fixture's organization a second project granted the same
+// model, and an assistant in each. It returns the second project's ID.
+func twoAssistantProjects(t *testing.T, handler http.Handler, project publicHTTPProject) string {
+	t.Helper()
+	headers := project.adminBrowserAuthHeaders()
+	orgPath := "/api/v1/orgs/" + project.OrgID
+	grants := requestJSONWithHeaders(t, handler, "GET", project.ProjectPath+"/model-grants", "", "", 200, headers)
+	granted := testutil.RequireType[map[string]any](t, testutil.RequireType[[]any](t, grants["data"])[0])
+	modelID := testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, granted["model"])["id"])
+	other := requestJSONWithHeaders(t, handler, "POST", orgPath+"/projects", `{"name":"other"}`, "", 201, headers)
+	otherID := testutil.RequireType[string](t, other["id"])
+	requestJSONWithHeaders(t, handler, "POST", orgPath+"/projects/"+otherID+"/model-grants",
+		`{"configured_model_id":"`+modelID+`","context_window_tokens":64000,"max_output_tokens":4096,`+
+			`"default_max_output_tokens":2048,"supports_tools":true,"supports_reasoning":false,`+
+			`"input_modalities":["text"],"output_modalities":["text"]}`, "", 201, headers)
+	requestJSONWithHeaders(t, handler, "POST", orgPath+"/assistant-agents",
+		assistantBody(t, project, uuid.New(), 0, false), "", 200, headers)
+	requestJSONWithHeaders(t, handler, "POST", orgPath+"/assistant-agents", fmt.Sprintf(
+		`{"project_id":%q,"request_id":%q,"expected_revision":1,"automatic":false}`, otherID, uuid.New()),
+		"", 200, headers)
+	return otherID
 }
 
 // A second person in the assistant fixture's project, signed in to the dashboard as a viewer.

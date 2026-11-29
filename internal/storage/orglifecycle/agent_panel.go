@@ -227,8 +227,8 @@ func (s *Service) UpdateAgentPanel(ctx context.Context, input UpdateAgentPanelIn
 
 // IsBuiltInAssistant reports whether the agent is a built-in dashboard assistant, whose
 // configuration Omnara maintains.
-func (s *Service) IsBuiltInAssistant(ctx context.Context, agentID uuid.UUID) (bool, error) {
-	return s.q.IsAssistantAgent(ctx, dbsqlc.IsAssistantAgentParams{AgentID: agentID})
+func (s *Service) IsBuiltInAssistant(ctx context.Context, projectID, agentID uuid.UUID) (bool, error) {
+	return s.q.IsAssistantAgent(ctx, dbsqlc.IsAssistantAgentParams{ProjectID: projectID, AgentID: agentID})
 }
 
 func (s *Service) lockAgentPanelUser(
@@ -352,6 +352,7 @@ func (s *Service) createAssistantAgentOnce(ctx context.Context, input CreateAssi
 			SourceFormat: string(compiled.SourceFormat), ConfiguredModelID: model.ID,
 			CompiledDefinition: compiled.CanonicalJSON, EffectiveDefinitionHash: compiled.Hash,
 		},
+		AssistantDefinitionVersion: definition.version,
 	})
 	if err != nil {
 		return uuid.Nil, err
@@ -360,7 +361,6 @@ func (s *Service) createAssistantAgentOnce(ctx context.Context, input CreateAssi
 		UserID: input.Principal.ID, RequestID: input.RequestID, OrgID: input.OrgID, ProjectID: input.ProjectID,
 		AgentID: launched.Agent.ID, OrgApiKeyID: &key.Record.ID, SecretID: secret.ID,
 		RequestedModelID: storeutil.IDFromNil(input.ModelID), Automatic: input.Automatic,
-		DefinitionVersion: definition.version,
 	}); err != nil {
 		return uuid.Nil, fmt.Errorf("record assistant creation: %w", err)
 	}

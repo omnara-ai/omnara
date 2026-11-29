@@ -117,6 +117,33 @@ func TestCoreMaintenanceJobsReportOutcomes(t *testing.T) {
 	}
 }
 
+func TestAssistantUpdateLooksAtEveryAssistantOnceThenThoseBehind(t *testing.T) {
+	t.Parallel()
+	passes := []struct {
+		result orglifecycle.AssistantUpdateResult
+		err    error
+	}{
+		// The listing failed, so the pass over every assistant is not over.
+		{orglifecycle.AssistantUpdateResult{Next: orglifecycle.EveryAssistant(), More: true}, errors.New("unavailable")},
+		{orglifecycle.AssistantUpdateResult{}, nil},
+		{orglifecycle.AssistantUpdateResult{}, nil},
+	}
+	var asked []orglifecycle.AssistantUpdateCursor
+	job := updateAssistants(slog.New(slog.DiscardHandler), func(
+		_ context.Context, _ int32, after orglifecycle.AssistantUpdateCursor,
+	) (orglifecycle.AssistantUpdateResult, error) {
+		pass := passes[len(asked)]
+		asked = append(asked, after)
+		return pass.result, pass.err
+	})
+	for range passes {
+		job(t.Context())
+	}
+	require.Equal(t, []orglifecycle.AssistantUpdateCursor{
+		orglifecycle.EveryAssistant(), orglifecycle.EveryAssistant(), {},
+	}, asked)
+}
+
 func TestCleanupJobsRerunOnlyWhileBehind(t *testing.T) {
 	log := slog.New(slog.DiscardHandler)
 	full := int64(integrationInboxCleanupBatch)

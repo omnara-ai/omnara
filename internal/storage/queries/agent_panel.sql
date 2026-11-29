@@ -25,7 +25,7 @@ WHERE project.id = sqlc.arg(project_id) AND project.deleted_at IS NULL;
 
 -- name: GetAssistantAgentCreation :one
 SELECT user_id, request_id, org_id, project_id, agent_id,
-    org_api_key_id, secret_id, requested_model_id, automatic, definition_version
+    org_api_key_id, secret_id, requested_model_id, automatic
 FROM assistant_agent_creations
 WHERE user_id = sqlc.arg(user_id) AND request_id = sqlc.arg(request_id);
 
@@ -36,18 +36,21 @@ SELECT EXISTS (
 )::boolean;
 
 -- name: IsAssistantAgent :one
+-- Whether the agent is a built-in assistant, whose configuration only Omnara changes.
 SELECT EXISTS (
-    SELECT 1 FROM assistant_agent_creations WHERE agent_id = sqlc.arg(agent_id)
+    SELECT 1 FROM agents
+    WHERE project_id = sqlc.arg(project_id) AND id = sqlc.arg(agent_id)
+        AND assistant_definition_version IS NOT NULL
 )::boolean;
 
 -- name: RecordAssistantAgentCreation :exec
 INSERT INTO assistant_agent_creations(
     user_id, request_id, org_id, project_id, agent_id, org_api_key_id,
-    secret_id, requested_model_id, automatic, definition_version
+    secret_id, requested_model_id, automatic
 ) VALUES (
     sqlc.arg(user_id), sqlc.arg(request_id), sqlc.arg(org_id), sqlc.arg(project_id),
     sqlc.arg(agent_id), sqlc.arg(org_api_key_id), sqlc.arg(secret_id),
-    sqlc.narg(requested_model_id), sqlc.arg(automatic), sqlc.arg(definition_version)
+    sqlc.narg(requested_model_id), sqlc.arg(automatic)
 );
 
 -- name: LockAssistantKeysForProject :many
@@ -60,6 +63,23 @@ WHERE creation.org_id = sqlc.arg(org_id) AND creation.project_id = sqlc.arg(proj
 ORDER BY key.id
 FOR UPDATE OF key;
 
+-- name: LockRoleRowsForProjectDeletion :exec
+-- The role rows the deletion removes: everyone's in the project, and those its assistants'
+-- keys hold in any project, since a revoked key keeps no roles. They are taken in one fixed
+-- order, so two deletions that reach into each other's projects take turns.
+SELECT 1
+FROM project_memberships role
+WHERE role.org_id = sqlc.arg(org_id) AND (
+    role.project_id = sqlc.arg(project_id)
+    OR role.org_membership_id IN (
+        SELECT membership.id FROM org_memberships membership
+        WHERE membership.org_id = sqlc.arg(org_id)
+            AND membership.org_api_key_id = ANY(sqlc.arg(key_ids)::uuid[])
+    )
+)
+ORDER BY role.org_membership_id, role.project_id
+FOR UPDATE OF role;
+
 -- name: RevokeAssistantKeys :exec
 UPDATE org_api_keys
 SET updated_at = CASE WHEN revoked_at IS NULL THEN transaction_timestamp() ELSE updated_at END,
@@ -71,33 +91,28 @@ WHERE org_id = sqlc.arg(org_id) AND id = ANY(sqlc.arg(ids)::uuid[]);
 DELETE FROM org_memberships
 WHERE org_id = sqlc.arg(org_id) AND org_api_key_id = ANY(sqlc.arg(ids)::uuid[]);
 
--- name: ListAssistantsBehindDefinition :many
--- Assistants still able to run whose configuration was built from an older definition, in a
--- fixed order and after the one a pass last looked at.
-SELECT creation.definition_version, creation.agent_id, creation.org_id, creation.project_id
-FROM assistant_agent_creations creation
-JOIN agents agent ON agent.project_id = creation.project_id AND agent.id = creation.agent_id
-JOIN projects project ON project.id = creation.project_id AND project.deleted_at IS NULL
-JOIN orgs org ON org.id = creation.org_id AND org.deleted_at IS NULL
-WHERE creation.definition_version < sqlc.arg(definition_version)
-    AND (creation.definition_version, creation.agent_id)
+-- name: ListAssistantsForUpdate :many
+-- Assistants still able to run that are on the definition named or an older one, in a fixed
+-- order and after the one a pass last looked at.
+SELECT agent.assistant_definition_version::integer AS definition_version, agent.id AS agent_id,
+    agent.org_id, agent.project_id
+FROM agents agent
+JOIN projects project ON project.id = agent.project_id AND project.deleted_at IS NULL
+JOIN orgs org ON org.id = agent.org_id AND org.deleted_at IS NULL
+WHERE agent.assistant_definition_version <= sqlc.arg(through_definition_version)::integer
+    AND (agent.assistant_definition_version, agent.id)
         > (sqlc.arg(after_definition_version)::integer, sqlc.arg(after_agent_id)::uuid)
     AND agent.state = 'active'
-ORDER BY creation.definition_version, creation.agent_id
+ORDER BY agent.assistant_definition_version, agent.id
 LIMIT sqlc.arg(limit_count);
 
--- name: ClaimAssistantDefinitionVersion :one
--- Moves the assistant's record to the version if it is still behind it. Whoever else is
--- updating the same assistant waits here, and then finds it already moved.
-UPDATE assistant_agent_creations SET definition_version = sqlc.arg(definition_version)
-WHERE agent_id = sqlc.arg(agent_id) AND definition_version < sqlc.arg(definition_version)
-RETURNING secret_id;
-
 -- name: GetAssistantCurrentConfig :one
--- What is the assistant's own in the configuration it runs now.
-SELECT agent.state, agent.current_config_id, definition.configured_model_id,
+-- The configuration the assistant runs now, and what in it is the assistant's own: its
+-- model and the secret that holds its key. The address is the one it was last built with.
+SELECT agent.current_config_id, definition.configured_model_id,
     definition.effective_definition_hash,
-    coalesce(definition.compiled_definition #>> '{mcp,omnara,url}', '')::text AS mcp_url
+    coalesce(definition.compiled_definition #>> '{mcp,omnara,url}', '')::text AS mcp_url,
+    coalesce(definition.compiled_definition #>> '{mcp,omnara,auth,secret_id}', '')::text AS secret_id
 FROM agents agent
 JOIN agent_configs config ON config.id = agent.current_config_id
 JOIN agent_config_definitions definition ON definition.id = config.definition_id

@@ -5,7 +5,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/httpapi/apierror"
-	"github.com/omnara-ai/omnara/internal/httpapi/apimcp"
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
@@ -143,22 +142,18 @@ func (s strictOpenAPIServer) CreateAssistantAgent(
 			return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, "invalid model_id")
 		}
 	}
-	endpoint := s.server.publicAPIURL
-	if endpoint == "" {
-		endpoint = s.server.publicURL
-	}
-	origin, err := parseConfiguredOrigin(endpoint)
+	mcpURL, err := orglifecycle.AssistantMCPURL(s.server.publicAPIURL, s.server.publicURL)
 	if err != nil {
 		return nil, err
 	}
-	if origin.url == "" {
+	if mcpURL == "" {
 		return nil, apierror.FromCode(openapi.ErrorCodeServiceUnavailable,
 			"configure a public API URL before creating an assistant")
 	}
 	agentID, err := s.server.store.Organizations().CreateAssistantAgent(ctx, orglifecycle.CreateAssistantAgentInput{
 		Principal: principal, OrgID: org.ID, ProjectID: projectID, ModelID: modelID,
 		RequestID: body.RequestId, ExpectedRevision: body.ExpectedRevision, Automatic: body.Automatic,
-		MCPURL:             origin.url + apimcp.Path,
+		MCPURL:             mcpURL,
 		AgentConfigOptions: s.server.agentConfigOptions,
 	})
 	if err != nil {

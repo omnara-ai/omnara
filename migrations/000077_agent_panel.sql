@@ -17,9 +17,16 @@ CREATE INDEX agent_panel_preferences_agent_idx ON agent_panel_preferences(agent_
 CREATE INDEX agent_panel_preferences_pending_project_idx ON agent_panel_preferences(pending_project_id)
     WHERE pending_project_id IS NOT NULL;
 
+-- A built-in dashboard assistant's configuration is Omnara's to maintain. This is the
+-- number of the definition its current configuration was built from, and it changes only
+-- together with that configuration. Every other agent has none.
+ALTER TABLE agents ADD COLUMN assistant_definition_version integer
+    CHECK (assistant_definition_version > 0);
+CREATE INDEX agents_assistant_definition_idx ON agents(assistant_definition_version, id)
+    WHERE assistant_definition_version IS NOT NULL;
+
 -- Provenance is independent of the user's current selection. It supplies
--- request replay, credential teardown and onboarding activity exclusion, and
--- marks the agents whose configuration Omnara maintains.
+-- request replay, credential teardown and onboarding activity exclusion.
 CREATE TABLE assistant_agent_creations (
     user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     request_id uuid NOT NULL,
@@ -31,7 +38,6 @@ CREATE TABLE assistant_agent_creations (
     secret_id uuid NOT NULL UNIQUE,
     requested_model_id uuid,
     automatic boolean NOT NULL,
-    definition_version integer NOT NULL,
     PRIMARY KEY (user_id, request_id),
     FOREIGN KEY (org_id, project_id) REFERENCES projects(org_id, id),
     FOREIGN KEY (project_id, agent_id) REFERENCES agents(project_id, id),
@@ -39,4 +45,3 @@ CREATE TABLE assistant_agent_creations (
 );
 
 CREATE INDEX assistant_agent_creations_project_idx ON assistant_agent_creations(org_id, project_id);
-CREATE INDEX assistant_agent_creations_definition_idx ON assistant_agent_creations(definition_version, agent_id);

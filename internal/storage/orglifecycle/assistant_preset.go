@@ -4,6 +4,9 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/url"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/agentconfig"
@@ -21,6 +24,28 @@ const AssistantDefinitionVersion int32 = 1
 
 //go:embed assistant_instruction.md
 var assistantInstruction string
+
+// AssistantMCPURL is where a built-in assistant reaches this installation's MCP server: on
+// the origin of the public API URL, or of the public URL when the API has none of its own.
+// It is empty when neither is set. An assistant is created with it and kept on it, so the
+// address is this installation's to change, not something each assistant carries.
+func AssistantMCPURL(publicAPIURL, publicURL string) (string, error) {
+	configured := strings.TrimSpace(publicAPIURL)
+	if configured == "" {
+		configured = strings.TrimSpace(publicURL)
+	}
+	if configured == "" {
+		return "", nil
+	}
+	parsed, err := url.Parse(configured)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return "", fmt.Errorf("invalid public URL %q", configured)
+	}
+	return strings.ToLower(parsed.Scheme) + "://" + parsed.Host + assistantMCPPath, nil
+}
+
+// The API's MCP route.
+const assistantMCPPath = "/mcp"
 
 // assistantDefinition is what every built-in assistant shares, under the number it ships as.
 type assistantDefinition struct {

@@ -25,6 +25,8 @@ type ActivateAgentConfigInput struct {
 	ActorID        uuid.UUID
 	Reason         string
 	IdempotencyKey string
+	// See ChangeAgentConfigInput.
+	AssistantDefinitionVersion int32
 }
 
 type AgentConfigChangeRecord struct {
@@ -40,6 +42,11 @@ type ChangeAgentConfigInput struct {
 	ActorID                 uuid.UUID
 	Reason                  string
 	IdempotencyKey          string
+	// Set when Omnara rebuilds a built-in assistant: the definition the new config was built
+	// from. The agent's record of it changes with its config, in one step. The change is a
+	// state transition conflict for an agent that is not an assistant or is already on a
+	// later definition.
+	AssistantDefinitionVersion int32
 }
 
 type ChangeAgentConfigResult struct {
@@ -157,6 +164,8 @@ func (s *Store) changeAgentConfigOnce(
 		ActorID:        input.ActorID,
 		Reason:         input.Reason,
 		IdempotencyKey: input.IdempotencyKey,
+
+		AssistantDefinitionVersion: input.AssistantDefinitionVersion,
 	}
 	var nextSources []launchMachineSource
 	if !reflect.DeepEqual(currentContract.MachineSources, nextContract.MachineSources) {
@@ -407,7 +416,9 @@ func authorizeAgentConfigChangeTx(
 	// The built-in assistant clicks in its owner's browser, so what it is told to do is
 	// Omnara's to decide. Its configuration comes from the release and is changed only by
 	// the update that follows one.
-	managed, err := qtx.IsAssistantAgent(ctx, dbsqlc.IsAssistantAgentParams{AgentID: input.AgentID})
+	managed, err := qtx.IsAssistantAgent(ctx, dbsqlc.IsAssistantAgentParams{
+		ProjectID: input.ProjectID, AgentID: input.AgentID,
+	})
 	if err != nil {
 		return fmt.Errorf("check whether the agent is a built-in assistant: %w", err)
 	}
@@ -472,7 +483,8 @@ func activateLockedAuthorizedAgentConfigTx(
 		return AgentConfigChangeRecord{}, err
 	}
 	result, err := h.ActivateConfig(ctx, agentexecution.ActivateConfigInput{
-		ConfigID: input.AgentConfigID, ActorID: actorID, IdempotencyKey: input.IdempotencyKey, Metadata: metadata})
+		ConfigID: input.AgentConfigID, ActorID: actorID, IdempotencyKey: input.IdempotencyKey, Metadata: metadata,
+		AssistantDefinitionVersion: input.AssistantDefinitionVersion})
 	if err != nil {
 		return AgentConfigChangeRecord{}, err
 	}

@@ -41,6 +41,8 @@ All configuration is via environment variables. Use `.env.example` in the repo a
 The default dashboard assistant connects to `/mcp` on the origin of
 `OMNARA_PUBLIC_API_URL`, falling back to `OMNARA_PUBLIC_URL`. Route `/mcp` on
 that configured origin to the API. Workers must be able to reach the origin.
+Assistants follow this setting: after it changes, the maintenance service moves
+existing assistants to the new origin when it restarts.
 The connection follows the same outbound URL and local-development rules as
 other MCP servers; the dashboard request's host is never used to choose the endpoint.
 For a private origin, configure the [private network egress allowlist](#private-network-egress).

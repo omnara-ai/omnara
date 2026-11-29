@@ -68,8 +68,9 @@ export function AgentPanelChat({
         )}
         {failedConnection != null && (
           <p role="status" className="text-destructive p-3 text-sm">
-            An MCP connection failed. Open the agent configuration to check its connection and
-            credentials.
+            {agentQuery.data?.managed === true
+              ? 'The assistant cannot reach Omnara’s API. If you host Omnara yourself, check that workers can reach its public API URL.'
+              : 'An MCP connection failed. Open the agent configuration to check its connection and credentials.'}
           </p>
         )}
         <div className="min-h-0 flex-1">

@@ -40,8 +40,11 @@ type LaunchAgentInput struct {
 	InitialInput            *LaunchInitialInput
 	Subscriptions           []integrationstore.IntegrationSubscriptionAttachment
 	Budgets                 []identitystore.BudgetAttachment
-	admission               *launchAdmission
-	spawnSourceToolCallID   uuid.UUID
+	// Set when launching a built-in assistant: the definition its config was built from.
+	// From then on only Omnara changes that agent's config.
+	AssistantDefinitionVersion int32
+	admission                  *launchAdmission
+	spawnSourceToolCallID      uuid.UUID
 }
 
 type LaunchAgentResult struct {
@@ -286,6 +289,8 @@ func (s *Store) launchAgentTx(
 		CurrentConfigID:         config.ID,
 		IdempotencyKey:          input.IdempotencyKey,
 		ArchiveAfterIdleMinutes: input.ArchiveAfterIdleMinutes,
+
+		AssistantDefinitionVersion: input.AssistantDefinitionVersion,
 	}
 	if input.admission != nil {
 		insertInput.ID = input.admission.AgentID

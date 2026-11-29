@@ -29,6 +29,8 @@ type CreateAgentInput struct {
 	SubagentKey             string
 	IdempotencyKey          string
 	ArchiveAfterIdleMinutes *int32
+	// Set for a built-in assistant: the definition its configuration was built from.
+	AssistantDefinitionVersion int32
 }
 
 func (u *Unit) CreateAgent(ctx context.Context, input CreateAgentInput) (*Handle, error) {
@@ -69,7 +71,10 @@ func (u *Unit) CreateAgent(ctx context.Context, input CreateAgentInput) (*Handle
 		Name:                    input.Name,
 		SubagentKey:             input.SubagentKey,
 		IdempotencyKey:          storeutil.TextFromEmpty(input.IdempotencyKey),
-		ArchiveAfterIdleMinutes: input.ArchiveAfterIdleMinutes})
+		ArchiveAfterIdleMinutes: input.ArchiveAfterIdleMinutes,
+		AssistantDefinitionVersion: optionalDefinitionVersion(
+			input.AssistantDefinitionVersion,
+		)})
 	if err != nil {
 		return nil, err
 	}

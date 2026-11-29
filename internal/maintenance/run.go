@@ -49,6 +49,8 @@ type Options struct {
 	ModelPrices          *modelprice.Source
 	// What this installation allows in an agent configuration, as the API applies it.
 	AgentConfigOptions agentconfig.CompileOptions
+	// Where built-in assistants reach this installation; see orglifecycle.AssistantMCPURL.
+	AssistantMCPURL string
 }
 
 // Run runs every maintenance job on its own schedule until ctx ends.
@@ -68,7 +70,8 @@ func Run(ctx context.Context, options Options) {
 			updateAssistants(log, func(
 				ctx context.Context, limit int32, after orglifecycle.AssistantUpdateCursor,
 			) (orglifecycle.AssistantUpdateResult, error) {
-				return options.Store.Organizations().UpdateAssistants(ctx, options.AgentConfigOptions, limit, after)
+				return options.Store.Organizations().UpdateAssistants(
+					ctx, options.AssistantMCPURL, options.AgentConfigOptions, limit, after)
 			})},
 		{"delete_expired_webhook_deliveries", deliveryCleanupInterval, interval,
 			deleteExpiredWebhookDeliveries(log, execution.DeleteExpiredEventWebhookDeliveries, webhookRecorder)},

@@ -67,15 +67,17 @@ func expireCustomTools(
 	}
 }
 
-// A pass works through the assistants that are behind, a batch a run. One that cannot be
-// moved yet is passed over and met again by the next pass, so it never holds up those after it.
+// A pass works through assistants a batch a run. One that cannot be moved yet is passed over
+// and met again by a later pass, so it never holds up those after it. The process's first
+// pass is over every assistant, since its settings may differ from the last process's; the
+// passes after it are over the assistants behind this release's definition.
 func updateAssistants(
 	log *slog.Logger,
 	update func(
 		context.Context, int32, orglifecycle.AssistantUpdateCursor,
 	) (orglifecycle.AssistantUpdateResult, error),
 ) func(context.Context) maintenanceResult {
-	var after orglifecycle.AssistantUpdateCursor
+	after := orglifecycle.EveryAssistant()
 	return func(ctx context.Context) maintenanceResult {
 		pass, err := update(ctx, assistantUpdateBatchSize, after)
 		after = orglifecycle.AssistantUpdateCursor{}

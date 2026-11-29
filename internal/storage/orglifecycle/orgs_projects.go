@@ -478,6 +478,12 @@ func (s *Service) DeleteProject(
 // It runs before the teardown locks anything a key's roles hang from. A key is always
 // locked before its memberships, here as in every other change to a key, so a role update
 // or revocation running at the same time waits for this one or is waited for, never both.
+//
+// A revoked key keeps no roles, so this reaches into every project the key was granted,
+// where the deletion of that project removes role rows too. Every deletion therefore takes
+// the role rows it will remove in one fixed order first. The other keys with a role here
+// are left unlocked: holding a key stalls the requests it authenticates for as long as the
+// teardown runs.
 func revokeProjectAssistantKeysTx(
 	ctx context.Context,
 	q *dbsqlc.Queries,
@@ -488,6 +494,11 @@ func revokeProjectAssistantKeysTx(
 	})
 	if err != nil {
 		return fmt.Errorf("lock project assistant keys: %w", err)
+	}
+	if err := q.LockRoleRowsForProjectDeletion(ctx, dbsqlc.LockRoleRowsForProjectDeletionParams{
+		OrgID: orgID, ProjectID: projectID, KeyIds: keys,
+	}); err != nil {
+		return fmt.Errorf("lock role rows for project deletion: %w", err)
 	}
 	if len(keys) == 0 {
 		return nil

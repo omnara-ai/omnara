@@ -38,12 +38,12 @@ func (s *Service) DeleteOrganizationOnceForIntegration(
 // a definition numbered version whose instructions are instruction.
 func (s *Service) UpdateAssistantsToForIntegration(
 	ctx context.Context,
-	options agentconfig.CompileOptions,
+	mcpURL string,
 	version int32,
 	instruction string,
 	limit int32,
 	after AssistantUpdateCursor,
 ) (AssistantUpdateResult, error) {
-	return s.updateAssistants(
-		ctx, assistantDefinition{version: version, instruction: instruction}, options, limit, after)
+	return s.updateAssistants(ctx, assistantDefinition{version: version, instruction: instruction},
+		mcpURL, agentconfig.CompileOptions{}, limit, after)
 }
