@@ -4,12 +4,12 @@ import type { AgentEvent, CustomToolCall } from '@omnara/sdk'
 import { expect, it, vi } from 'vitest'
 
 import {
-  askedFromHere,
   clickTool,
   createPageTools,
   type PageActionHost,
   type PageClick,
   pointAtTool,
+  whoseCall,
 } from './page-actions'
 import type { PageMatch } from './page-snapshot'
 
@@ -26,6 +26,16 @@ function said(turnID: string, actorID: string | undefined, key?: string): AgentE
     input_kind: 'content',
     actor_id: actorID,
     input_idempotency_key: key,
+    sequence,
+  } as AgentEvent
+}
+function reconfigured(turnID: string): AgentEvent {
+  sequence += 1
+  // SAFETY: ownership reads only these fields of an input event.
+  return {
+    turn_id: turnID,
+    event_kind: 'agent_input',
+    input_kind: 'config_change',
     sequence,
   } as AgentEvent
 }
@@ -61,8 +71,18 @@ it.each([
     ],
     older: true,
   },
-])('carries out a call made in $name', ({ events, older }) => {
-  expect(askedFromHere(events(), call, me, older)).toBe(true)
+  {
+    name: 'a turn in which Omnara also updated the assistant',
+    events: () => [
+      called('old'),
+      said('t', 'me', 'from-this-window'),
+      reconfigured('t'),
+      called('t', 'tcl_1'),
+    ],
+    older: true,
+  },
+])("says a call made in $name is this window's", ({ events, older }) => {
+  expect(whoseCall(events(), call, me, older)).toBe('ours')
 })
 
 it.each([
@@ -101,28 +121,38 @@ it.each([
     ],
     older: true,
   },
+])("says a call is another's when $name", ({ events, older }) => {
+  expect(whoseCall(events(), call, me, older)).toBe('another')
+})
+
+// A call can be announced before the conversation holds what settles whose it is.
+it.each([
   {
     name: 'the start of the turn is not loaded',
     events: () => [said('t', 'me', 'from-this-window'), called('t', 'tcl_1')],
     older: true,
+    asker: me,
   },
   {
-    name: 'the call is not in the conversation',
+    name: 'the model output that made the call has not arrived',
     events: () => [called('old'), said('t', 'me', 'from-this-window'), called('t', 'tcl_other')],
     older: true,
+    asker: me,
   },
   {
-    name: 'the turn is not in the conversation',
+    name: 'the turn has not arrived',
     events: () => [said('other', 'me', 'from-this-window'), called('other', 'tcl_1')],
     older: false,
+    asker: me,
   },
-])('leaves a call alone when $name', ({ events, older }) => {
-  expect(askedFromHere(events(), call, me, older)).toBe(false)
-})
-
-it('acts for nobody before it knows who is at the dashboard', () => {
-  const events = [said('t', undefined, 'from-this-window'), called('t', 'tcl_1')]
-  expect(askedFromHere(events, call, { ...me, actorID: undefined }, false)).toBe(false)
+  {
+    name: 'who is at the dashboard is not known',
+    events: () => [said('t', undefined, 'from-this-window'), called('t', 'tcl_1')],
+    older: false,
+    asker: { ...me, actorID: undefined },
+  },
+])('cannot tell yet whose a call is while $name', ({ events, older, asker }) => {
+  expect(whoseCall(events(), call, asker, older)).toBe('unknown')
 })
 
 function deferred<T>() {
@@ -137,7 +167,7 @@ function setup() {
   const element = document.createElement('button')
   const host = {
     visible: vi.fn(() => true),
-    ours: vi.fn<PageActionHost['ours']>(() => true),
+    ours: vi.fn<PageActionHost['ours']>(() => Promise.resolve(true)),
     read: vi.fn<PageActionHost['read']>(() => Promise.resolve({ ready: true, leftMs: 4000 })),
     find: vi.fn<PageActionHost['find']>(() => Promise.resolve({ kind: 'one', element })),
     click: vi.fn<PageActionHost['click']>(() =>
@@ -203,6 +233,23 @@ it.each([
   host.read.mockResolvedValue(now)
   await call(clickTool, { target: 'Models' }).result
   await expect(host.click.mock.calls[0]?.[1].stillWaiting()).resolves.toBe(waiting)
+  expect(host.read.mock.calls[0]?.[1].signal).toBeInstanceOf(AbortSignal)
+})
+
+it('counts a slow answer from when it was asked for, so a stale one cannot stretch the time', async () => {
+  vi.useFakeTimers()
+  try {
+    const { host, call } = setup()
+    await call(clickTool, { target: 'Models' }).result
+    // Omnara said four seconds were left, and the answer took five to come back.
+    host.read.mockImplementation(async () => {
+      await vi.advanceTimersByTimeAsync(5000)
+      return { ready: true, leftMs: 4000 }
+    })
+    await expect(host.click.mock.calls[0]?.[1].stillWaiting()).resolves.toBe(false)
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it('treats a call it cannot ask about as no longer waiting', async () => {
@@ -248,7 +295,7 @@ const notOurs: { name: string; arrange: (page: ReturnType<typeof setup>) => void
   },
   {
     name: 'the call is another person’s or another window’s',
-    arrange: ({ host }) => host.ours.mockReturnValue(false),
+    arrange: ({ host }) => host.ours.mockResolvedValue(false),
   },
 ]
 

@@ -53,26 +53,29 @@ export interface Asker {
 }
 
 /**
- * Whether a call is this window's to carry out. This person, and nobody else, gave the
- * assistant everything it was told in the call's turn, and the message it was answering when
- * it made the call was sent from this window. The outline that went with that message, and
- * so every ref the call can name, belongs to this window and to no other.
+ * Whose a call is. It is this window's when this person, and nobody else, gave the assistant
+ * everything it was told in the call's turn, and the message it was answering when it made
+ * the call was sent from this window: the outline that went with that message, and so every
+ * ref the call can name, belongs to this window and to no other.
  *
- * A turn's events sit together in the conversation, so all of its inputs are on hand once
- * something older than the turn is loaded or nothing older exists; until then the answer is no.
+ * A call can be announced before the conversation holds what settles this, so the answer is
+ * `unknown` until it does: the viewer's own actor, the start of the call's turn, and the
+ * model output that made the call.
+ *
+ * A change of configuration is not something a person tells the assistant here. The server
+ * lets nobody but Omnara change the configuration of an assistant whose page tools run, so
+ * those inputs say nothing about who is asking.
  */
-export function askedFromHere(
+export function whoseCall(
   events: AgentEvent[],
   call: { turnID: string; toolCallID: string },
   asker: Asker,
   olderEventsExist: boolean,
-): boolean {
-  if (asker.actorID == null) return false
+): 'ours' | 'another' | 'unknown' {
+  if (asker.actorID == null) return 'unknown'
   const first = events.findIndex((event) => event.turn_id === call.turnID)
-  if (first === -1 || (first === 0 && olderEventsExist)) return false
+  if (first === -1 || (first === 0 && olderEventsExist)) return 'unknown'
   const turn = events.filter((event) => event.turn_id === call.turnID)
-  const inputs = turn.flatMap((event) => (event.event_kind === 'agent_input' ? [event] : []))
-  if (inputs.length === 0 || inputs.some((input) => input.actor_id !== asker.actorID)) return false
   const made = turn.find(
     (event) =>
       event.event_kind === 'model_output' &&
@@ -80,20 +83,36 @@ export function askedFromHere(
         (block) => block.type === 'tool_call' && block.tool_call_id === call.toolCallID,
       ),
   )
-  if (made == null) return false
-  const answering = inputs
+  if (made == null) return 'unknown'
+  const told = turn.flatMap((event) =>
+    event.event_kind === 'agent_input' && event.input_kind !== 'config_change' ? [event] : [],
+  )
+  if (told.some((input) => input.actor_id !== asker.actorID)) return 'another'
+  const answering = told
     .filter((input) => input.input_kind === 'content' && input.sequence < made.sequence)
     .at(-1)
-  return answering != null && asker.sent(answering.input_idempotency_key)
+  return answering != null && asker.sent(answering.input_idempotency_key) ? 'ours' : 'another'
 }
 
 export interface PageActionHost {
   /** Whether the user is looking at this tab. */
   visible: () => boolean
-  /** Whether the call is this window's to carry out; see `askedFromHere`. */
-  ours: (call: { turnID: string; toolCallID: string }) => boolean
-  /** The call as Omnara has it now: whether it is still ready, and the time it has left. */
-  read: (call: CustomToolCallRef) => Promise<{ ready: boolean; leftMs: number | undefined }>
+  /**
+   * Whether the call is this window's to carry out; see `whoseCall`. Waits, within the
+   * call's time, for the conversation to hold what settles it.
+   */
+  ours: (
+    call: { turnID: string; toolCallID: string },
+    limits: Pick<PageActionLimits, 'signal' | 'deadline'>,
+  ) => Promise<boolean>
+  /**
+   * The call as Omnara has it now: whether it is still ready, and the time it has left.
+   * Gives up when the call is called off or its time runs out.
+   */
+  read: (
+    call: CustomToolCallRef,
+    limits: Pick<PageActionLimits, 'signal' | 'deadline'>,
+  ) => Promise<{ ready: boolean; leftMs: number | undefined }>
   /** What the target is on the page, giving it a moment to appear. */
   find: (target: string, how: 'click' | 'point', limits: PageActionLimits) => Promise<PageMatch>
   click: (element: Element, limits: PageActionLimits) => Promise<PageClick>
@@ -175,14 +194,21 @@ export function createPageTools(host: PageActionHost) {
     (
       carryOut: (call: CustomToolCall, limits: PageActionLimits) => Promise<Carried>,
     ): CustomToolHandler =>
-    (call): Promise<CustomToolHandlerResult> => {
-      if (!host.visible() || !host.ours(call)) return Promise.resolve({ outcome: 'deferred' })
-      const limits: PageActionLimits = {
+    async (call): Promise<CustomToolHandlerResult> => {
+      if (!host.visible()) return { outcome: 'deferred' }
+      const within = {
         signal: call.signal,
         deadline: call.answerBy == null ? Infinity : call.answerBy - answerMs,
+      }
+      if (!(await host.ours(call, within))) return { outcome: 'deferred' }
+      const limits: PageActionLimits = {
+        ...within,
         stillWaiting: async () => {
-          const now = await host.read(call).catch(() => null)
-          return now != null && now.ready && (now.leftMs == null || now.leftMs > answerMs)
+          // An answer that was slow to arrive is counted from when it was asked for.
+          const asked = Date.now()
+          const now = await host.read(call, within).catch(() => null)
+          if (now == null || !now.ready) return false
+          return now.leftMs == null || asked + now.leftMs - answerMs > Date.now()
         },
       }
       return inOrder(() => {

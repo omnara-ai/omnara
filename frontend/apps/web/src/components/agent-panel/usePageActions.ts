@@ -15,10 +15,11 @@ import {
   releaseCursor,
 } from './assistant-cursor'
 import {
-  askedFromHere,
   createPageTools,
   type PageActionHost,
+  type PageActionLimits,
   type PagePointer,
+  whoseCall,
 } from './page-actions'
 import {
   describeOnPage,
@@ -35,6 +36,28 @@ const findMs = 1000
 const reactMs = 250
 // The longest a click waits for the page it opened to finish loading.
 const settleMs = 3500
+// The longest a call waits for the conversation to show whose it is.
+const evidenceMs = 3000
+
+/** Aborts with the call, and when its time runs out. Returns the signal and how to let go of it. */
+function whileInTime({ signal, deadline }: Pick<PageActionLimits, 'signal' | 'deadline'>) {
+  const controller = new AbortController()
+  const stop = () => {
+    controller.abort()
+  }
+  signal.addEventListener('abort', stop, { once: true })
+  if (signal.aborted) stop()
+  const timer = Number.isFinite(deadline)
+    ? setTimeout(stop, Math.max(deadline - Date.now(), 0))
+    : undefined
+  return {
+    signal: controller.signal,
+    release: () => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', stop)
+    },
+  }
+}
 
 async function until<T>(
   read: () => T | null,
@@ -64,8 +87,11 @@ interface Surroundings {
   router: PageRouter | undefined
   /** Aborts when the conversation leaves the screen. */
   onScreen: AbortSignal
-  ours: PageActionHost['ours']
-  read: PageActionHost['read']
+  whose: (call: { turnID: string; toolCallID: string }) => ReturnType<typeof whoseCall>
+  read: (
+    call: Parameters<PageActionHost['read']>[0],
+    signal: AbortSignal,
+  ) => ReturnType<PageActionHost['read']>
   point: (pointer: PagePointer) => void
   follow: () => void
 }
@@ -74,8 +100,25 @@ function pageActionHost(around: Surroundings): PageActionHost {
   const { router, follow } = around
   return {
     visible: () => document.visibilityState === 'visible',
-    ours: around.ours,
-    read: around.read,
+    ours: async (call, { signal, deadline }) => {
+      const whose = await until(
+        () => {
+          const known = around.whose(call)
+          return known === 'unknown' ? null : known
+        },
+        Math.min(evidenceMs, deadline - Date.now()),
+        signal,
+      )
+      return whose === 'ours'
+    },
+    read: async (call, limits) => {
+      const inTime = whileInTime(limits)
+      try {
+        return await around.read(call, inTime.signal)
+      } finally {
+        inTime.release()
+      }
+    },
     find: async (target, how, { signal, deadline }) => {
       const match = how === 'click' ? matchClickableOnPage : matchOnPage
       const wait = Math.min(findMs, deadline - Date.now() - (how === 'click' ? cursorClickMs : 0))
@@ -114,7 +157,7 @@ function pageActionHost(around: Surroundings): PageActionHost {
         // time. Either step throws if the call is called off, so nothing below follows one.
         const [waiting] = await Promise.all([stillWaiting(), pressWithCursor(signal)])
         signal.throwIfAborted()
-        if (!waiting) {
+        if (!waiting || Date.now() >= deadline) {
           const why = `Omnara had stopped waiting before ${what} could be clicked, so it was not clicked.`
           return { outcome: 'refused', why }
         }
@@ -179,8 +222,8 @@ export function usePageActions(
   const router = useRouter({ warn: false }) as PageRouter | undefined
   const surface = useContext(AssistantContext)
   const { orgID, projectID, agentID } = scope
-  const oursNow = useEffectEvent((call: { turnID: string; toolCallID: string }) =>
-    askedFromHere(
+  const whoseNow = useEffectEvent((call: { turnID: string; toolCallID: string }) =>
+    whoseCall(
       chat.events,
       call,
       { actorID: viewer.actorId, sent: chat.sentInput },
@@ -201,12 +244,12 @@ export function usePageActions(
         pageActionHost({
           router,
           onScreen: onScreen.signal,
-          ours: (call) => oursNow(call),
-          read: async (call) => {
+          whose: (call) => whoseNow(call),
+          read: async (call, signal) => {
             const { data } = await sdk.getToolCall({
               client,
               path: { orgID, projectID, agentID: call.agentID, toolCallID: call.toolCallID },
-              signal: onScreen.signal,
+              signal,
             })
             return { ready: data.state === 'ready', leftMs: data.expires_in_ms }
           },
