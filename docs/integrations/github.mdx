@@ -228,20 +228,21 @@ Git commands with HTTPS repository URLs.
 
 Credentials inherit **all repositories granted to the connected installation**
 unless `repository_ids` lists a subset; find an ID with `gh api repos/OWNER/REPO --jq .id`.
-They are read-only unless **Allow GitHub writes** (`code_write`) is enabled on
-the integration and `read_only` isn't set on the agent. These settings apply to Git and `gh`
-credentials, independently of integration tools. Write credentials can push code,
-open, comment on and approve pull requests, and create, comment on and update issues. The assigned PR and `launcher.repository_id` do not narrow
-these credentials.
+The assigned PR and `launcher.repository_id` do not narrow these credentials.
 See GitHub's [installation token scope](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app).
 
+Enable **Allow GitHub writes** (`code_write`) to let agents push code and manage
+pull requests and issues through Git and `gh`. Credentials are read-only by default;
+an agent's `read_only` setting always blocks writes.
+
 Apps registered through Omnara get **Contents**, **Pull requests**, **Issues** and **Checks: Read & write**, plus
-**Actions** and **Commit statuses: Read-only**. Existing Apps need **Issues: Read & write**
-approved by the installation owner before agents can write issues. If the App only grants
-issue reads or no issue access, the token retains that restriction while code pushes remain
-available. Permission changes take effect when credentials refresh.
-Agent credentials keep **Checks**, **Actions** and **Commit statuses** read-only. If an App only
-has **Contents: Read-only**, its write credentials fail while **Allow GitHub writes** is
+**Actions** and **Commit statuses: Read-only**. Agent credentials keep **Checks**,
+**Actions** and **Commit statuses** read-only.
+
+Existing Apps need **Issues: Read & write** approved by the installation owner to
+write issues. Permission changes take effect when credentials refresh.
+
+If an App only has **Contents: Read-only**, its write credentials fail while **Allow GitHub writes** is
 enabled; grant **Read & write** in the App's settings and have the installation
 owner approve it. Pushes remain subject to GitHub's repository rules and can't
 change files under `.github/workflows`. See GitHub's [permission guidance](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/choosing-permissions-for-a-github-app).

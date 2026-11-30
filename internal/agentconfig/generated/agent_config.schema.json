@@ -10,7 +10,7 @@
           "type": "string"
         },
         "read_only": {
-          "description": "Restricts this agent's Git and gh credentials to read-only, preventing code pushes and pull request or issue writes even if the integration allows them.",
+          "description": "Prevents writes through this agent's GitHub credentials, even if the integration allows them.",
           "type": "boolean"
         },
         "repository_ids": {

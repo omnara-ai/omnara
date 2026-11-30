@@ -10349,7 +10349,7 @@ components:
             type: integer
             minimum: 1
         read_only:
-          description: Restricts this agent's Git and gh credentials to read-only, preventing code pushes and pull request or issue writes even if the integration allows them.
+          description: Prevents writes through this agent's GitHub credentials, even if the integration allows them.
           type: boolean
       x-go-type: json.RawMessage
     AgentConfigDefinitionInteractionHandler:
@@ -19246,7 +19246,7 @@ components:
         code_write:
           type: boolean
           title: Allow GitHub writes
-          description: 'Allows Git and gh credentials to push code and write pull requests and issues when the GitHub App grants them. Off by default. An agent with read_only enabled remains read-only.'
+          description: 'Allows code, pull request, and issue writes unless the agent sets read_only. Off by default.'
       x-go-type: json.RawMessage
     GitHubIntegrationLauncher:
       type: object

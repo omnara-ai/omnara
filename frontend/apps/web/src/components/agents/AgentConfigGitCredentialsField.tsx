@@ -103,8 +103,8 @@ export function AgentConfigGitCredentialsField({
           <CheckboxField
             className="items-start"
             inputClassName="mt-0.5"
-            label="Restrict these credentials to read-only"
-            description="Prevents this agent’s Git and gh credentials from pushing code or writing pull requests and issues, even if the integration allows writes."
+            label="Read-only"
+            description="Prevent writes with these credentials, even when the integration allows them."
             checked={value.read_only === true}
             onChange={(event) => {
               onChange(
