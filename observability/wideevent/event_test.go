@@ -6,11 +6,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/google/uuid"
@@ -360,6 +362,44 @@ func TestHTTPRequestTracksResponseOnDone(t *testing.T) {
 				t.Fatalf("http.response_bytes = %v, want 5", record["http.response_bytes"])
 			}
 		})
+	}
+}
+
+func TestHTTPRequestRecordsRequestBody(t *testing.T) {
+	var buf bytes.Buffer
+	ctx := WithLogger(context.Background(), testLogger(&buf))
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/agents", bytes.NewReader([]byte("hello")))
+	_, _, event := HTTPRequest(ctx, httptest.NewRecorder(), request)
+	if _, err := io.ReadAll(request.Body); err != nil {
+		t.Fatal(err)
+	}
+	event.Done(context.Background())
+
+	record := oneRecord(t, &buf)
+	if record["http.request_bytes"] != float64(5) {
+		t.Fatalf("http.request_bytes = %v, want 5", record["http.request_bytes"])
+	}
+	if _, ok := record["http.request_body_read_ms"].(float64); !ok {
+		t.Fatalf("http.request_body_read_ms = %v, want a number", record["http.request_body_read_ms"])
+	}
+}
+
+func TestHTTPRequestRecordsRequestBodyThatFailsBeforeAnyBytes(t *testing.T) {
+	var buf bytes.Buffer
+	ctx := WithLogger(context.Background(), testLogger(&buf))
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/agents", iotest.ErrReader(errors.New("client stalled")))
+	_, _, event := HTTPRequest(ctx, httptest.NewRecorder(), request)
+	if _, err := io.ReadAll(request.Body); err == nil {
+		t.Fatal("expected the body read to fail")
+	}
+	event.Done(context.Background())
+
+	record := oneRecord(t, &buf)
+	if record["http.request_bytes"] != float64(0) {
+		t.Fatalf("http.request_bytes = %v, want 0", record["http.request_bytes"])
+	}
+	if _, ok := record["http.request_body_read_ms"].(float64); !ok {
+		t.Fatalf("http.request_body_read_ms = %v, want a number", record["http.request_body_read_ms"])
 	}
 }
 

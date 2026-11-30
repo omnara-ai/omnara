@@ -389,6 +389,24 @@ func (s *Store) ListAgentInteractions(
 		params.CursorCreatedAt = &createdAt
 		params.CursorID = &id
 	}
+	if len(input.AgentIDs) == 1 {
+		rows, err := s.q.ListAgentInteractionsForAgent(ctx, dbsqlc.ListAgentInteractionsForAgentParams{
+			ProjectID:       params.ProjectID,
+			AgentID:         input.AgentIDs[0],
+			State:           params.State,
+			CursorCreatedAt: params.CursorCreatedAt,
+			CursorID:        params.CursorID,
+			RowLimit:        params.RowLimit,
+		})
+		if err != nil {
+			return ListAgentInteractionsResult{}, fmt.Errorf("list agent interactions: %w", err)
+		}
+		converted := make([]dbsqlc.ListAgentInteractionsForAgentsRow, 0, len(rows))
+		for _, row := range rows {
+			converted = append(converted, dbsqlc.ListAgentInteractionsForAgentsRow(row))
+		}
+		return agentTreeInteractionsPage(converted, input.Limit), nil
+	}
 	rows, err := s.q.ListAgentInteractionsForAgents(ctx, params)
 	if err != nil {
 		return ListAgentInteractionsResult{}, fmt.Errorf("list agent interactions: %w", err)

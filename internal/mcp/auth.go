@@ -45,9 +45,9 @@ func NewAuthOptions(allowInsecureLocalHTTP bool, endpointAllowlist *ssrf.Allowli
 		HTTPClient: outboundhttp.NewPublicClient(outboundhttp.PublicClientOptions{
 			AllowLoopback: allowInsecureLocalHTTP, Allowlist: endpointAllowlist, PlainHTTP: ssrf.PlainHTTPLoopbackOnly,
 		}),
-		EndpointHTTPClient: outboundhttp.NewPublicClient(
-			outboundhttp.PublicClientOptions{AllowLoopback: allowInsecureLocalHTTP, Allowlist: endpointAllowlist},
-		),
+		EndpointHTTPClient: outboundhttp.NewPublicClient(outboundhttp.PublicClientOptions{
+			AllowLoopback: allowInsecureLocalHTTP, Allowlist: endpointAllowlist, DisableResponseHeaderTimeout: true,
+		}),
 		EndpointAllowlist:      endpointAllowlist,
 		AllowInsecureLocalHTTP: allowInsecureLocalHTTP,
 	}

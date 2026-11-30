@@ -3,7 +3,9 @@ package wideevent
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
+	"time"
 )
 
 func HTTPRequest(
@@ -17,6 +19,10 @@ func HTTPRequest(
 		"http.user_agent": r.UserAgent(),
 	})
 	rec := NewResponseRecorder(w)
+	body := &requestBody{ReadCloser: r.Body}
+	if r.Body != nil && r.Body != http.NoBody {
+		r.Body = body
+	}
 	event.beforeDoneFunc(func(f Finalizer) {
 		status := rec.StatusCode()
 		canceledOnly := false
@@ -51,6 +57,12 @@ func HTTPRequest(
 			"http.status_code":    status,
 			"http.response_bytes": rec.BytesWritten(),
 		})
+		if body.read {
+			f.Attach(Fields{
+				"http.request_bytes":        body.bytes,
+				"http.request_body_read_ms": body.wait.Milliseconds(),
+			})
+		}
 		switch {
 		case status >= http.StatusInternalServerError && (!canceledOnly || rec.aborted):
 			f.Escalate(ErrorLevel)
@@ -60,6 +72,22 @@ func HTTPRequest(
 	})
 	event.requestCanceled = func() bool { return ctx.Err() != nil }
 	return WithEvent(ctx, event), rec, event
+}
+
+type requestBody struct {
+	io.ReadCloser
+	read  bool
+	bytes int64
+	wait  time.Duration
+}
+
+func (b *requestBody) Read(p []byte) (int, error) {
+	started := time.Now()
+	n, err := b.ReadCloser.Read(p)
+	b.read = true
+	b.wait += time.Since(started)
+	b.bytes += int64(n)
+	return n, err
 }
 
 type ResponseRecorder struct {
