@@ -20,7 +20,7 @@ icon: "/logo/providers/novita.svg"
     On the Novita [Key Management](https://novita.ai/settings/key-management) page, create an API key. Store the key as an org-owned [secret](/organization/secrets) in Omnara.
   </Step>
   <Step title="Choose a template">
-    The template is the blueprint each machine starts from, and it sets each machine's CPU and memory. Novita's `base` template works as is and gives each machine 2 vCPUs and 1 GB of memory. Commands on it run as the `user` account, whose home directory is `/home/user`, so set the pool's working directory to `/home/user` or another directory that account can enter.
+    The template is the blueprint each machine starts from, and it sets each machine's CPU and memory. Novita's `base` template works as is and gives each machine 2 vCPUs and 1 GB of memory.
 
     To build your own, start from a Docker image or Dockerfile that meets the [custom image requirements](/machines/providers/overview#custom-image-requirements), and set its size when you build it. For example, with the `novita` CLI:
 
@@ -28,14 +28,14 @@ icon: "/logo/providers/novita.svg"
     novita template create omnara-agent --dockerfile ./Dockerfile --cpu-count 2 --memory-mb 4096
     ```
 
-    Novita's [template guide](https://novita.ai/docs/guides/sandbox-template-build-operations) covers the SDK builder, private registries, and build caching. Check your account tier's vCPU and memory quotas before choosing a size.
+    See Novita's [template guide](https://novita.ai/docs/guides/sandbox-template-build-operations).
   </Step>
   <Step title="Create the pool">
     On the **Machines** page, click **New pool** and choose **Novita**. Enter the credential, the template, the CPU and memory maximums, and capacity limits. The maximums must be at least the template's size.
 
-    Omnara creates each machine in Novita's long-running mode, so it stays up for the agent's lifetime without a timeout, and deletes it when the machine is released.
+    Novita ends each machine after 30 days.
 
-    To use the API instead, call [Create a pool](/machines/pools#create-a-pool) with the fields under [API fields](#api-fields). The dashboard can't set the domain, so to use another Novita region or a custom Novita deployment, set `domain` through the API.
+    To use the API instead, call [Create a pool](/machines/pools#create-a-pool) with the fields under [API fields](#api-fields). The dashboard can't set the domain, so to use another Novita region, set `domain` through the API.
   </Step>
 </Steps>
 
@@ -54,7 +54,6 @@ When you create a pool through the API, send these fields in the [Create a pool]
   "default_machine_provider_options": {
     "template": "base"
   },
-  "default_cwd": "/home/user",
   "max_machine_cpu": 2,
   "max_machine_memory_mb": 1024,
   "max_total_cpu": 20,
@@ -63,7 +62,6 @@ When you create a pool through the API, send these fields in the [Create a pool]
 }
 ```
 
-- `template` is a template name or ID, such as `base`. The template sets each machine's size, so CPU and memory defaults are optional, and the maximums must be at least the template's size.
-- `default_cwd` is where commands start. On the `base` template, commands run as `user`, so use `/home/user` or a directory that account can enter; on a custom template, use a directory that exists for the user your template runs as.
-- `domain` is the Novita API domain, which selects the region. Omit it to use `us-phx-1.sandbox.novita.ai`, Novita's default `us-phx-1` region, which supports secrets, snapshots, and volumes. Set `sandbox.novita.ai` for the legacy `us-virginia-1` region, or the domain of a custom Novita deployment.
+- `template` is a template ID, name, or `namespace/name`, without a tag, such as `base`. The template sets each machine's size, so CPU and memory defaults are optional, and the maximums must be at least the template's size.
+- `domain` selects the Novita region. Omit it to use `us-phx-1.sandbox.novita.ai`. The region must support Novita secrets.
 - Optional: `startup_script` in `default_machine_provider_options` runs on each new machine before the daemon starts, and `allowed_templates` in `provider_config` is an [allowlist](/machines/providers/overview#allowlists).

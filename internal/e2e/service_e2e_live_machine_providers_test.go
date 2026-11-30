@@ -122,6 +122,15 @@ func liveMachineProviders() []liveMachineProvider {
 				"max_total_memory_mb":              2048,
 			}
 		}},
+		{name: "novita", env: []string{"NOVITA_API_KEY"}, pool: func(keys []string) (string, map[string]any) {
+			return keys[0], map[string]any{
+				"default_machine_provider_options": map[string]any{"template": "base"},
+				"max_machine_cpu":                  4,
+				"max_machine_memory_mb":            8192,
+				"max_total_cpu":                    4,
+				"max_total_memory_mb":              8192,
+			}
+		}},
 		{name: "superserve", env: []string{"SUPERSERVE_API_KEY"}, pool: func(keys []string) (string, map[string]any) {
 			return keys[0], map[string]any{
 				"default_machine_provider_options": map[string]any{"template": "superserve/base"},

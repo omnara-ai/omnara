@@ -30,18 +30,12 @@ func TestPrepareProvisioningKeepsStoredSize(t *testing.T) {
 }
 
 func TestPrepareProvisioningResolvesTemplateNamesAndIDs(t *testing.T) {
-	public := template{TemplateID: "pub123", Names: []string{"base"}, CPUCount: 2, MemoryMB: 2048}
-	team := template{TemplateID: "team456", Names: []string{"acme/claude"}, CPUCount: 4, MemoryMB: 4096}
+	public := template{Builds: []templateBuild{{Status: buildStatusReady, CPUCount: 2, MemoryMB: 2048}}}
+	team := template{Builds: []templateBuild{{Status: buildStatusReady, CPUCount: 4, MemoryMB: 4096}}}
 	fromBuild := template{
-		TemplateID: "bld789",
-		Names:      []string{"acme/built"},
-		Builds:     []templateBuild{{Status: "building"}, {Status: buildStatusReady, CPUCount: 8, MemoryMB: 8192}},
+		Builds: []templateBuild{{Status: "building"}, {Status: buildStatusReady, CPUCount: 8, MemoryMB: 8192}},
 	}
-	// A rebuilt template lists its builds oldest first here; the newest ready
-	// build is the one new sandboxes start from.
 	rebuilt := template{
-		TemplateID: "rbl012",
-		Names:      []string{"acme/rebuilt"},
 		Builds: []templateBuild{
 			{Status: buildStatusReady, CPUCount: 2, MemoryMB: 1024, FinishedAt: testTime(1)},
 			{Status: buildStatusReady, CPUCount: 4, MemoryMB: 4096, FinishedAt: testTime(3)},
@@ -75,7 +69,7 @@ func TestPrepareProvisioningResolvesTemplateNamesAndIDs(t *testing.T) {
 }
 
 func TestPrepareProvisioningReportsUnusableTemplates(t *testing.T) {
-	building := template{TemplateID: "b1", Names: []string{"acme/building"}, Builds: []templateBuild{{Status: "building"}}}
+	building := template{Builds: []templateBuild{{Status: "building"}}}
 	templates := map[string]template{"b1": building}
 	unavailable := apiError{StatusCode: http.StatusServiceUnavailable}
 	for _, test := range []struct {
@@ -126,24 +120,42 @@ func TestProvisionCreatesSandboxAndStartsDaemon(t *testing.T) {
 	require.Equal(t, "sbx1", result.ProviderResourceID)
 	metadata, err := ownershipMetadata(installationID, machineID)
 	require.NoError(t, err)
+	secretName, err := providers.MachineAllocationName(installationID, machineID)
+	require.NoError(t, err)
+	require.Equal(t, map[string]createSecretRequest{secretName: {
+		Name:  secretName,
+		Value: "machine-token",
+		Hosts: []string{"api.omnara.test"},
+	}}, a.secrets)
 	require.Equal(t, []createSandboxRequest{{
 		TemplateID: "claude",
 		Timeout:    createTimeoutSeconds,
 		Secure:     true,
-		Metadata:   creationMetadata(metadata),
-		Network:    networkConfig{AllowPublicTraffic: false},
+		Metadata: map[string]string{
+			installationLabel: metadata[installationLabel],
+			machineLabel:      metadata[machineLabel],
+			longRunningLabel:  "true",
+		},
+		Secrets: map[string]string{providers.MachineTokenEnvVar: secretName},
+		Network: networkConfig{AllowPublicTraffic: false},
 	}}, a.creates)
-	require.Equal(t, "true", a.creates[0].Metadata[longRunningLabel])
 	require.NotContains(t, a.creates[0].Metadata, "idle_timeout")
 	require.Equal(t, []string{"sbx1"}, a.extended)
 	require.Len(t, a.starts, 1)
 	start := a.starts[0]
 	launcher := providers.ManagedDaemonLauncherArgs()
 	require.Equal(t, launcher[0], start.Process.Cmd)
-	require.Equal(t, []string{launcher[1], launcherGuard(launcherLockPath) + launcher[2]}, start.Process.Args)
+	require.Equal(
+		t,
+		[]string{launcher[1], proxyCATrust(proxyCAProfilePath) + launcherGuard(launcherLockPath) + launcher[2]},
+		start.Process.Args,
+	)
 	require.Equal(t, daemonProcessTag, start.Tag)
 	require.False(t, start.Stdin)
-	require.Equal(t, "machine-token", start.Process.Envs["OMNARA_MACHINE_TOKEN"])
+	require.NotContains(t, start.Process.Envs, providers.MachineTokenEnvVar)
+	for name, value := range start.Process.Envs {
+		require.NotContains(t, value, "machine-token", name)
+	}
 	require.Equal(t, "value", start.Process.Envs["USER_KEY"])
 	require.Equal(t, providers.ManagedBootScriptPayload(), start.Process.Envs[providers.ManagedBootstrapScriptEnvVar])
 }
@@ -160,6 +172,20 @@ func TestProvisionAdoptsDaemonWhoseStartResponseWasLost(t *testing.T) {
 	require.Equal(t, "sbx1", result.ProviderResourceID)
 	require.Len(t, a.creates, 1)
 	require.Len(t, a.starts, 1)
+}
+
+func TestLauncherLoadsTheProxyCAProfileWhenPresent(t *testing.T) {
+	dir := t.TempDir()
+	profile := filepath.Join(dir, "sandbox-proxy-root-ca.sh")
+	script := `printf %s "${SSL_CERT_FILE:-unset}"`
+	run := func() string {
+		output, err := exec.CommandContext(t.Context(), "/bin/sh", "-c", proxyCATrust(profile)+script).Output()
+		require.NoError(t, err)
+		return string(output)
+	}
+	require.Equal(t, "unset", run())
+	require.NoError(t, os.WriteFile(profile, []byte("export SSL_CERT_FILE=/etc/sandbox/proxy-ca-bundle.pem\n"), 0o600))
+	require.Equal(t, "/etc/sandbox/proxy-ca-bundle.pem", run())
 }
 
 func TestLauncherGuardAllowsOneBootstrapAtATime(t *testing.T) {
@@ -318,6 +344,106 @@ func TestCreateFailuresDecideWhetherToCreateAgain(t *testing.T) {
 	}
 }
 
+func TestMachineTokenSecretFollowsTheCreateOutcome(t *testing.T) {
+	installationID, machineID := uuid.New(), uuid.New()
+	secretName, err := providers.MachineAllocationName(installationID, machineID)
+	require.NoError(t, err)
+	rejected := apiError{StatusCode: http.StatusBadRequest}
+	for _, test := range []struct {
+		name         string
+		existing     bool
+		createErr    error
+		wantDeletion bool
+	}{
+		{name: "created", existing: false},
+		{name: "rejected after creating the secret", createErr: rejected, wantDeletion: true},
+		{name: "rejected with a secret from an earlier try", existing: true, createErr: rejected, wantDeletion: true},
+		{name: "rate limited", createErr: apiError{StatusCode: http.StatusTooManyRequests}, wantDeletion: true},
+		{name: "unknown outcome", createErr: errors.New("connection reset")},
+	} {
+		a := &fakeAPI{createErr: test.createErr}
+		if test.existing {
+			a.secrets = map[string]createSecretRequest{secretName: {Name: secretName, Value: "earlier-token"}}
+		}
+		_, err := testProvider(a).ProvisionMachine(
+			t.Context(), installationID, machineID, testProvisioning(t), "machine-token", nil, true,
+		)
+		require.Equal(t, test.createErr == nil, err == nil, test.name)
+		if test.wantDeletion {
+			require.Equal(t, []string{secretName}, a.deletedSecrets, test.name)
+			require.Empty(t, a.secrets, test.name)
+		} else {
+			require.Empty(t, a.deletedSecrets, test.name)
+			require.Contains(t, a.secrets, secretName, test.name)
+		}
+	}
+}
+
+func TestRefusedCreatesLeaveNoSecret(t *testing.T) {
+	limited := apiError{StatusCode: http.StatusTooManyRequests}
+	for _, test := range []struct {
+		name string
+		errs []error
+	}{
+		{name: "rate limited on every try", errs: []error{limited, limited, limited, limited}},
+		{name: "rate limited then rejected", errs: []error{limited, apiError{StatusCode: http.StatusBadRequest}}},
+	} {
+		a := &fakeAPI{}
+		p := testProvider(a)
+		installationID, machineID := uuid.New(), uuid.New()
+		for _, createErr := range test.errs {
+			a.createErr = createErr
+			_, err := p.ProvisionMachine(t.Context(), installationID, machineID, testProvisioning(t), "token", nil, true)
+			require.ErrorIs(t, err, createErr, test.name)
+		}
+		require.Len(t, a.creates, len(test.errs), test.name)
+		require.Len(t, a.deletedSecrets, len(test.errs), test.name)
+		require.Empty(t, a.secrets, test.name)
+	}
+}
+
+func TestMachineTokenSecretFailureCreatesNothing(t *testing.T) {
+	for _, test := range []struct {
+		status    int
+		permanent bool
+	}{
+		{status: http.StatusInternalServerError},
+		{status: http.StatusTooManyRequests},
+		{status: http.StatusRequestTimeout},
+		{status: http.StatusNotFound, permanent: true},
+		{status: http.StatusBadRequest, permanent: true},
+		{status: http.StatusUnauthorized, permanent: true},
+	} {
+		a := &fakeAPI{secretErr: apiError{StatusCode: test.status}}
+		p := testProvider(a)
+		installationID, machineID := uuid.New(), uuid.New()
+		_, err := p.ProvisionMachine(t.Context(), installationID, machineID, testProvisioning(t), "token", nil, true)
+		require.ErrorContains(t, err, "machine token secret", test.status)
+		require.Equal(t, test.permanent, errors.Is(err, providers.ErrPermanent), test.status)
+		require.Empty(t, a.creates, test.status)
+		a.secretErr = nil
+		_, err = p.ProvisionMachine(t.Context(), installationID, machineID, testProvisioning(t), "token", nil, true)
+		require.NoError(t, err, test.status)
+		require.Len(t, a.creates, 1, test.status)
+	}
+}
+
+func TestMachineTokenInjectionNeedsAnHTTPSHostname(t *testing.T) {
+	for _, apiURL := range []string{
+		"http://api.omnara.test/v1",
+		"https://127.0.0.1/v1",
+		"https://api.omnara.test:8443/v1",
+	} {
+		a := &fakeAPI{}
+		p := testProvider(a)
+		p.omnaraAPIURL = apiURL
+		_, err := p.ProvisionMachine(t.Context(), uuid.New(), uuid.New(), testProvisioning(t), "token", nil, true)
+		require.ErrorIs(t, err, providers.ErrPermanent, apiURL)
+		require.Empty(t, a.secrets, apiURL)
+		require.Empty(t, a.creates, apiURL)
+	}
+}
+
 func TestLaterAttemptNeverCreates(t *testing.T) {
 	a := &fakeAPI{}
 	_, err := testProvider(a).ProvisionMachine(
@@ -379,9 +505,13 @@ func TestInspectAndDeleteCheckOwnership(t *testing.T) {
 
 	require.ErrorContains(t, p.DeleteMachine(t.Context(), installationID, machineID, config, ""), "required")
 	require.ErrorContains(t, p.DeleteMachine(t.Context(), installationID, machineID, config, "sbx-other"), "ownership")
+	require.Empty(t, a.deletedSecrets)
 	require.NoError(t, p.DeleteMachine(t.Context(), installationID, machineID, config, "sbx-own"))
 	require.NoError(t, p.DeleteMachine(t.Context(), installationID, machineID, config, "sbx-own"))
 	require.Equal(t, []string{"sbx-own"}, a.deleted)
+	secretName, err := providers.MachineAllocationName(installationID, machineID)
+	require.NoError(t, err)
+	require.Equal(t, []string{secretName, secretName}, a.deletedSecrets)
 }
 
 func TestCheckConnectionListsSandboxes(t *testing.T) {
@@ -411,11 +541,6 @@ func TestTemplateSizeUsesTheNewestReadyBuild(t *testing.T) {
 		template      template
 		cpu, memoryMB int
 	}{
-		{
-			name:     "top-level size wins",
-			template: template{CPUCount: 1, MemoryMB: 512, Builds: []templateBuild{ready(8, 8192, testTime(9), testTime(9))}},
-			cpu:      1, memoryMB: 512,
-		},
 		{
 			name: "newest ready build regardless of order",
 			template: template{Builds: []templateBuild{

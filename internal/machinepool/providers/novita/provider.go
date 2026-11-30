@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"time"
@@ -21,11 +22,10 @@ const (
 	maxTimeoutSeconds    = 30 * 24 * 60 * 60
 	daemonProcessTag     = "omnara-daemon"
 	launcherLockPath     = "/tmp/omnara-launcher.lock"
+	proxyCAProfilePath   = "/etc/profile.d/sandbox-proxy-root-ca.sh"
 	installationLabel    = "omnara-installation"
 	machineLabel         = "omnara-machine"
-	// longRunningLabel keeps the sandbox alive beyond the platform's default
-	// lifetime cap so the machine lasts as long as the agent holds it.
-	longRunningLabel = "long_running"
+	longRunningLabel     = "long_running"
 )
 
 var errTemplateNotFound = errors.New("not found among your team's templates or Novita's public templates")
@@ -73,9 +73,6 @@ func (p *provider) findTemplate(ctx context.Context, ref string) (template, erro
 	resolved, err := p.api.GetTemplate(ctx, templateID)
 	switch {
 	case err == nil:
-		if resolved.TemplateID == "" {
-			resolved.TemplateID = templateID
-		}
 		return resolved, nil
 	case isNotFound(err):
 		return template{}, errTemplateNotFound
@@ -86,9 +83,6 @@ func (p *provider) findTemplate(ctx context.Context, ref string) (template, erro
 	}
 }
 
-// resolveTemplateID turns a template name into its ID. A reference the alias
-// lookup does not know is used as an ID directly, which covers templates that
-// are referenced by ID and public templates outside the team's namespace.
 func (p *provider) resolveTemplateID(ctx context.Context, ref string) (string, error) {
 	templateID, err := p.api.ResolveTemplateAlias(ctx, ref)
 	switch {
@@ -124,25 +118,46 @@ func (p *provider) ProvisionMachine(
 	if err != nil {
 		return result, err
 	}
+	host, err := providers.MachineTokenProxyHost(p.omnaraAPIURL)
+	if err != nil {
+		return result, err
+	}
 	env, err := providers.BuildManagedMachineEnv(p.omnaraAPIURL, machineToken, options.StartupScript, machineEnv)
 	if err != nil {
 		return result, err
 	}
+	delete(env, providers.MachineTokenEnvVar)
 	env[providers.ManagedBootstrapScriptEnvVar] = providers.ManagedBootScriptPayload()
 	if firstAttempt && !p.createAttempted {
+		secretName, err := providers.MachineAllocationName(installationID, machineID)
+		if err != nil {
+			return result, err
+		}
+		if err := p.createMachineTokenSecret(ctx, secretName, host, machineToken); err != nil {
+			return result, err
+		}
 		p.createAttempted = true
+		createMetadata := maps.Clone(metadata)
+		createMetadata[longRunningLabel] = "true"
 		created, err := p.api.CreateSandbox(ctx, createSandboxRequest{
 			TemplateID: options.Template,
 			Timeout:    createTimeoutSeconds,
 			Secure:     true,
-			Metadata:   creationMetadata(metadata),
+			Metadata:   createMetadata,
+			Secrets:    map[string]string{providers.MachineTokenEnvVar: secretName},
 			Network:    networkConfig{AllowPublicTraffic: false},
 		})
 		if err != nil {
 			status := apiStatusCode(err)
-			if status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable || isDialError(err) {
+			retryable := status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable || isDialError(err)
+			rejected := !retryable && status >= 400 && status < 500 && status != http.StatusRequestTimeout
+			if retryable || rejected {
+				err = errors.Join(err, p.api.DeleteSecret(ctx, secretName))
+			}
+			if retryable {
 				p.createAttempted = false
-			} else if status >= 400 && status < 500 && status != http.StatusRequestTimeout {
+			}
+			if rejected {
 				return result, fmt.Errorf("create novita sandbox: %w: %w", err, providers.ErrPermanent)
 			}
 			return result, fmt.Errorf("create novita sandbox: %w", err)
@@ -203,8 +218,12 @@ func (p *provider) ProvisionMachine(
 
 func daemonLauncherArgs() []string {
 	args := providers.ManagedDaemonLauncherArgs()
-	args[2] = launcherGuard(launcherLockPath) + args[2]
+	args[2] = proxyCATrust(proxyCAProfilePath) + launcherGuard(launcherLockPath) + args[2]
 	return args
+}
+
+func proxyCATrust(profilePath string) string {
+	return "[ -r " + profilePath + " ]&&. " + profilePath + ";"
 }
 
 func launcherGuard(lockPath string) string {
@@ -255,10 +274,32 @@ func (p *provider) DeleteMachine(
 		return errors.New("provider resource id is required")
 	}
 	resourceID, found, err := p.InspectMachine(ctx, installationID, machineID, machineProvisioning, providerResourceID)
-	if err != nil || !found {
+	if err != nil {
 		return err
 	}
-	return p.api.DeleteSandbox(ctx, resourceID)
+	if found {
+		if err := p.api.DeleteSandbox(ctx, resourceID); err != nil {
+			return err
+		}
+	}
+	secretName, err := providers.MachineAllocationName(installationID, machineID)
+	if err != nil {
+		return err
+	}
+	return p.api.DeleteSecret(ctx, secretName)
+}
+
+func (p *provider) createMachineTokenSecret(ctx context.Context, name, host, machineToken string) error {
+	err := p.api.CreateSecret(ctx, createSecretRequest{Name: name, Value: machineToken, Hosts: []string{host}})
+	status := apiStatusCode(err)
+	switch {
+	case err == nil || isConflict(err):
+		return nil
+	case status >= 400 && status < 500 && status != http.StatusRequestTimeout && status != http.StatusTooManyRequests:
+		return fmt.Errorf("create novita machine token secret: %w: %w", err, providers.ErrPermanent)
+	default:
+		return fmt.Errorf("create novita machine token secret: %w", err)
+	}
 }
 
 func (p *provider) CheckConnection(ctx context.Context, _ executionstore.MachineProvisioningConfig) error {
@@ -279,17 +320,6 @@ func ownershipMetadata(installationID, machineID uuid.UUID) (map[string]string, 
 		return nil, err
 	}
 	return map[string]string{installationLabel: installationOwner, machineLabel: machineOwner}, nil
-}
-
-// creationMetadata adds the lifecycle labels to the ownership labels. Only the
-// ownership labels take part in ownership checks and lookups.
-func creationMetadata(ownership map[string]string) map[string]string {
-	metadata := make(map[string]string, len(ownership)+1)
-	for key, value := range ownership {
-		metadata[key] = value
-	}
-	metadata[longRunningLabel] = "true"
-	return metadata
 }
 
 func ownedBy(target sandbox, metadata map[string]string) bool {

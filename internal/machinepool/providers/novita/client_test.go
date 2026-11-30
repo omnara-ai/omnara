@@ -54,7 +54,7 @@ func TestRESTClientUsesNovitaEndpoints(t *testing.T) {
 		case "GET api.novita.test/templates/aliases/base":
 			w.WriteHeader(http.StatusNotFound)
 		case "GET api.novita.test/templates/t1":
-			_, _ = w.Write([]byte(`{"templateID":"t1","names":["claude"],"cpuCount":2,"memoryMB":2048,` +
+			_, _ = w.Write([]byte(`{"templateID":"t1","names":["claude"],` +
 				`"builds":[{"buildID":"b0","status":"ready","cpuCount":1,"memoryMB":512,` +
 				`"createdAt":"2026-01-01T00:00:00Z","finishedAt":"2026-01-01T00:01:00Z"},` +
 				`{"buildID":"b1","status":"ready","cpuCount":2,"memoryMB":2048,` +
@@ -69,6 +69,7 @@ func TestRESTClientUsesNovitaEndpoints(t *testing.T) {
 				"timeout":    float64(300),
 				"secure":     true,
 				"metadata":   map[string]any{"omnara-machine": "mch_x"},
+				"secrets":    map[string]any{"OMNARA_MACHINE_TOKEN": "omnara-mch-x"},
 				"network":    map[string]any{"allowPublicTraffic": false},
 			}, body)
 			w.WriteHeader(http.StatusCreated)
@@ -81,7 +82,19 @@ func TestRESTClientUsesNovitaEndpoints(t *testing.T) {
 		case "GET api.novita.test/sandboxes/sbx1":
 			_, _ = w.Write([]byte(`{"sandboxID":"sbx1","state":"running","cpuCount":2,"memoryMB":2048,` +
 				`"envdAccessToken":"envd-token"}`))
-		case "GET api.novita.test/sandboxes/gone", "DELETE api.novita.test/sandboxes/gone":
+		case "POST api.novita.test/secrets":
+			var body map[string]any
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			assert.Equal(t, map[string]any{
+				"name":  "omnara-mch-x",
+				"value": "machine-token",
+				"hosts": []any{"api.omnara.test"},
+			}, body)
+			w.WriteHeader(http.StatusCreated)
+		case "DELETE api.novita.test/secrets/omnara-mch-x":
+			w.WriteHeader(http.StatusNoContent)
+		case "GET api.novita.test/sandboxes/gone", "DELETE api.novita.test/sandboxes/gone",
+			"DELETE api.novita.test/secrets/gone":
 			w.WriteHeader(http.StatusNotFound)
 		case "DELETE api.novita.test/sandboxes/sbx1":
 			w.WriteHeader(http.StatusNoContent)
@@ -113,7 +126,6 @@ func TestRESTClientUsesNovitaEndpoints(t *testing.T) {
 	require.True(t, isNotFound(err))
 	resolved, err := client.GetTemplate(ctx, "t1")
 	require.NoError(t, err)
-	require.Equal(t, "t1", resolved.TemplateID)
 	require.Len(t, resolved.Builds, 2)
 	require.Equal(t, time.Date(2026, time.January, 1, 0, 3, 0, 0, time.UTC), resolved.Builds[1].FinishedAt)
 	cpu, memoryMB := resolved.size()
@@ -122,11 +134,17 @@ func TestRESTClientUsesNovitaEndpoints(t *testing.T) {
 	_, err = client.GetTemplate(ctx, "missing")
 	require.True(t, isNotFound(err))
 
+	require.NoError(t, client.CreateSecret(ctx, createSecretRequest{
+		Name:  "omnara-mch-x",
+		Value: "machine-token",
+		Hosts: []string{"api.omnara.test"},
+	}))
 	created, err := client.CreateSandbox(ctx, createSandboxRequest{
 		TemplateID: "claude",
 		Timeout:    createTimeoutSeconds,
 		Secure:     true,
 		Metadata:   map[string]string{"omnara-machine": "mch_x"},
+		Secrets:    map[string]string{"OMNARA_MACHINE_TOKEN": "omnara-mch-x"},
 	})
 	require.NoError(t, err)
 	require.Equal(t, "sbx1", created.SandboxID)
@@ -155,6 +173,8 @@ func TestRESTClientUsesNovitaEndpoints(t *testing.T) {
 
 	require.NoError(t, client.DeleteSandbox(ctx, "sbx1"))
 	require.NoError(t, client.DeleteSandbox(ctx, "gone"))
+	require.NoError(t, client.DeleteSecret(ctx, "omnara-mch-x"))
+	require.NoError(t, client.DeleteSecret(ctx, "gone"))
 }
 
 func TestRESTClientUsesTheSandboxDomainForEnvd(t *testing.T) {

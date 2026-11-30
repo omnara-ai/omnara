@@ -21,7 +21,6 @@ type fakeAPI struct {
 	creates   []createSandboxRequest
 	createErr error
 	hide      bool
-	findErr   error
 
 	extended      []string
 	starts        []startProcessRequest
@@ -29,6 +28,11 @@ type fakeAPI struct {
 	startUnlisted bool
 	tags          map[string][]string
 	deleted       []string
+
+	findErr        error
+	secrets        map[string]createSecretRequest
+	secretErr      error
+	deletedSecrets []string
 }
 
 func (f *fakeAPI) ResolveTemplateAlias(_ context.Context, alias string) (string, error) {
@@ -98,6 +102,26 @@ func (f *fakeAPI) GetSandbox(_ context.Context, id string) (sandbox, bool, error
 func (f *fakeAPI) DeleteSandbox(_ context.Context, id string) error {
 	f.deleted = append(f.deleted, id)
 	delete(f.sandboxes, id)
+	return nil
+}
+
+func (f *fakeAPI) CreateSecret(_ context.Context, request createSecretRequest) error {
+	if f.secretErr != nil {
+		return f.secretErr
+	}
+	if _, exists := f.secrets[request.Name]; exists {
+		return apiError{StatusCode: http.StatusConflict}
+	}
+	if f.secrets == nil {
+		f.secrets = map[string]createSecretRequest{}
+	}
+	f.secrets[request.Name] = request
+	return nil
+}
+
+func (f *fakeAPI) DeleteSecret(_ context.Context, name string) error {
+	f.deletedSecrets = append(f.deletedSecrets, name)
+	delete(f.secrets, name)
 	return nil
 }
 

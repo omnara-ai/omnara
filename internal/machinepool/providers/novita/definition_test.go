@@ -35,6 +35,10 @@ func TestNewProviderUsesTheConfiguredDomain(t *testing.T) {
 		_, err := newProvider(rawJSON(t, config), providers.RuntimeConfig{ProviderAuthToken: "key"})
 		require.Error(t, err, "%v", config)
 	}
+	for _, domain := range []string{"sandbox.novita.ai", " us-ga-1.sandbox.novita.ai "} {
+		err := Definition{}.ValidatePool(testPolicy(t, map[string]any{"domain": domain}, "claude"))
+		require.ErrorContains(t, err, "is not supported", domain)
+	}
 }
 
 func TestParseProviderOptionsValidatesTemplates(t *testing.T) {

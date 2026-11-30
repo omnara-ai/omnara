@@ -70,7 +70,7 @@ const logoMarks: Record<MachinePoolProvider, LogoMark> = {
     ],
   },
   novita: {
-    viewBox: '0 0 24 15',
+    viewBox: '0 -4.5 24 24',
     paths: [
       'M24 14.8323V14.8326H14.3246L9.16716 9.67507V14.8326H0V14.8314L9.16716 5.66422V0H9.16774L24 14.8323Z',
     ],

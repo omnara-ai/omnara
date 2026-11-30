@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/omnara-ai/omnara/internal/machinepool/provideroptions"
@@ -12,9 +13,9 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 )
 
-// defaultDomain is the Novita Agent Sandbox region that serves both the
-// control plane (api.<domain>) and the per-sandbox data plane.
 const defaultDomain = "us-phx-1.sandbox.novita.ai"
+
+var legacyDomains = []string{"sandbox.novita.ai", "us-ga-1.sandbox.novita.ai"}
 
 var templatePattern = regexp.MustCompile(`^([a-z0-9_-]+/)?[a-z0-9_-]+$`)
 
@@ -75,7 +76,7 @@ func newProvider(raw json.RawMessage, runtimeConfig providers.RuntimeConfig) (*p
 		api: newRESTClient(
 			config.Domain,
 			token,
-			providers.NewHTTPClient(runtimeConfig.HTTPRecorder, providers.Novita),
+			providers.ObserveHTTPClient(runtimeConfig.HTTPClient, runtimeConfig.HTTPRecorder, providers.Novita),
 		),
 		omnaraAPIURL: runtimeConfig.OmnaraAPIURL,
 	}, nil
@@ -227,6 +228,9 @@ func validateDomain(value string) error {
 		if err := providers.ValidateDNSLabel(label); err != nil {
 			return fmt.Errorf("%q must be a domain such as %s", value, defaultDomain)
 		}
+	}
+	if slices.Contains(legacyDomains, value) {
+		return fmt.Errorf("%q is not supported", value)
 	}
 	return nil
 }

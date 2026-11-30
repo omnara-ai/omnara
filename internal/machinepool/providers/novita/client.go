@@ -35,21 +35,15 @@ type apiClient interface {
 	FindSandboxes(ctx context.Context, metadata map[string]string) ([]sandbox, error)
 	GetSandbox(ctx context.Context, id string) (sandbox, bool, error)
 	DeleteSandbox(ctx context.Context, id string) error
+	CreateSecret(context.Context, createSecretRequest) error
+	DeleteSecret(ctx context.Context, name string) error
 	ExtendTimeout(ctx context.Context, id string, seconds int) error
 	ListProcesses(context.Context, sandbox) ([]process, error)
 	StartProcess(context.Context, sandbox, startProcessRequest) error
 }
 
-// template is the subset of the Novita template detail the provider needs.
-// The size comes from the template itself when the API reports it there and
-// from the most recently finished ready build otherwise, which is the build a
-// new sandbox starts from.
 type template struct {
-	TemplateID string          `json:"templateID"`
-	Names      []string        `json:"names"`
-	CPUCount   int             `json:"cpuCount"`
-	MemoryMB   int             `json:"memoryMB"`
-	Builds     []templateBuild `json:"builds,omitempty"`
+	Builds []templateBuild `json:"builds,omitempty"`
 }
 
 type templateBuild struct {
@@ -60,14 +54,7 @@ type templateBuild struct {
 	FinishedAt time.Time `json:"finishedAt"`
 }
 
-// size returns the CPU and memory a sandbox created from the template gets.
-// The API serves builds newest first, but the spec does not document that
-// order, so the newest ready build is chosen by its timestamps rather than by
-// position.
 func (t template) size() (int, int) {
-	if t.CPUCount > 0 && t.MemoryMB > 0 {
-		return t.CPUCount, t.MemoryMB
-	}
 	var latest *templateBuild
 	for index := range t.Builds {
 		build := &t.Builds[index]
@@ -79,7 +66,7 @@ func (t template) size() (int, int) {
 		}
 	}
 	if latest == nil {
-		return t.CPUCount, t.MemoryMB
+		return 0, 0
 	}
 	return latest.CPUCount, latest.MemoryMB
 }
@@ -107,7 +94,14 @@ type createSandboxRequest struct {
 	Timeout    int               `json:"timeout"`
 	Secure     bool              `json:"secure"`
 	Metadata   map[string]string `json:"metadata"`
+	Secrets    map[string]string `json:"secrets"`
 	Network    networkConfig     `json:"network"`
+}
+
+type createSecretRequest struct {
+	Name  string   `json:"name"`
+	Value string   `json:"value"`
+	Hosts []string `json:"hosts"`
 }
 
 type networkConfig struct {
@@ -190,6 +184,18 @@ func (c *restClient) DeleteSandbox(ctx context.Context, id string) error {
 	return err
 }
 
+func (c *restClient) CreateSecret(ctx context.Context, input createSecretRequest) error {
+	return c.do(ctx, http.MethodPost, c.apiURL("/secrets"), c.apiKey(), input, nil)
+}
+
+func (c *restClient) DeleteSecret(ctx context.Context, name string) error {
+	err := c.do(ctx, http.MethodDelete, c.apiURL("/secrets/"+url.PathEscape(name)), c.apiKey(), nil, nil)
+	if isNotFound(err) {
+		return nil
+	}
+	return err
+}
+
 func (c *restClient) ExtendTimeout(ctx context.Context, id string, seconds int) error {
 	return c.do(
 		ctx,
@@ -250,10 +256,6 @@ func (c *restClient) StartProcess(ctx context.Context, target sandbox, input sta
 	return readStartEvent(response.Body)
 }
 
-// readStartEvent consumes Connect streaming envelopes until the sandbox
-// reports the started process. Each envelope is a flag byte, a big-endian
-// uint32 length and a JSON payload; an end-stream envelope before the start
-// event means the process never started.
 func readStartEvent(stream io.Reader) error {
 	for {
 		var header [5]byte
@@ -325,9 +327,6 @@ func (c *restClient) envdURL(target sandbox, path string) string {
 	return "https://" + strconv.Itoa(envdPort) + "-" + target.SandboxID + "." + domain + path
 }
 
-// envdHeaders returns the headers every sandbox daemon request carries. Daemons
-// older than 0.4 identify the OS user through HTTP basic auth, so the default
-// user is added for them on every call, not only on process start.
 func envdHeaders(target sandbox) map[string]string {
 	headers := map[string]string{"X-Access-Token": target.EnvdAccessToken, "Connect-Protocol-Version": "1"}
 	if envdNeedsDefaultUser(target.EnvdVersion) {
@@ -336,8 +335,6 @@ func envdHeaders(target sandbox) map[string]string {
 	return headers
 }
 
-// envdNeedsDefaultUser reports whether the sandbox daemon predates access
-// tokens and still expects the default basic-auth user.
 func envdNeedsDefaultUser(version string) bool {
 	var major, minor int
 	_, err := fmt.Sscanf(version, "%d.%d", &major, &minor)
@@ -362,6 +359,10 @@ func apiStatusCode(err error) int {
 
 func isNotFound(err error) bool {
 	return apiStatusCode(err) == http.StatusNotFound
+}
+
+func isConflict(err error) bool {
+	return apiStatusCode(err) == http.StatusConflict
 }
 
 func transientAPIError(err error) bool {
