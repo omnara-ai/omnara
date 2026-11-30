@@ -32,8 +32,14 @@ function Home() {
 async function mountPanel({
   actorsUnavailable = false,
   panelRefresh,
+  createReply,
   queued = false,
-}: { actorsUnavailable?: boolean; panelRefresh?: Promise<void>; queued?: boolean } = {}) {
+}: {
+  actorsUnavailable?: boolean
+  panelRefresh?: Promise<void>
+  createReply?: Promise<void>
+  queued?: boolean
+} = {}) {
   const restore = enableReactActEnvironment()
   const container = document.createElement('div')
   document.body.append(container)
@@ -73,7 +79,8 @@ async function mountPanel({
     {
       method: 'POST',
       path: createPath,
-      respond: () => {
+      respond: async () => {
+        await createReply
         panel = connected
         return jsonResponse({ agent_id: agentID, panel })
       },
@@ -233,6 +240,25 @@ it('closes settings once the slot they were opened for has changed', async () =>
       expect(button('Assistant settings').getAttribute('aria-pressed')).toBe('false')
     })
   } finally {
+    cleanup()
+  }
+})
+
+it('offers nothing to choose while the queued assistant is being created', async () => {
+  let finishCreating!: () => void
+  const createReply = new Promise<void>((resolve) => {
+    finishCreating = resolve
+  })
+  const { container, button, cleanup } = await mountPanel({ queued: true, createReply })
+  try {
+    act(() => {
+      button('Assistant').click()
+    })
+    await act(() => vi.dynamicImportSettled())
+    expect(container.textContent).toContain('Creating your assistant…')
+    expect(container.textContent).not.toContain('Connect existing')
+  } finally {
+    finishCreating()
     cleanup()
   }
 })

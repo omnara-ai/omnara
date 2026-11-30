@@ -349,7 +349,8 @@ function PanelContents({
   const route = useRouterState({ select: (state) => state.matches.at(-1)?.fullPath })
   const params = useParams({ strict: false })
   const selection = panel.selection
-  const choosing = settings || selection == null
+  const { bootstrap } = useContext(AssistantContext)
+  const choosing = settings || (selection == null && bootstrap?.creating !== true)
   return (
     <>
       {panel.state === 'unavailable' && (

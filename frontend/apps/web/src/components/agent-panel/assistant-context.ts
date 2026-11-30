@@ -7,7 +7,7 @@ import type { PagePointer } from './page-actions'
 export interface AssistantBootstrap {
   scope: AgentPanelScope
   model: AgentPanelSetup['model']
-  pending: boolean
+  creating: boolean
   error: Error | null
   retry: () => void
 }
@@ -91,7 +91,7 @@ export function useAutomaticAssistant(
   return {
     scope: setup.scope,
     model: setup.model,
-    pending: isPending,
+    creating: error == null && (setup.model === 'available' || isPending),
     error,
     retry: () => {
       mutate(automaticRequest(setup, revision), { onSuccess: onCreated })

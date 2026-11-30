@@ -6,10 +6,10 @@ import { AssistantContext } from './assistant-context'
 
 export function AgentPanelBootstrap() {
   const { bootstrap } = useContext(AssistantContext)
-  if (bootstrap == null || !(bootstrap.pending || bootstrap.error != null)) return null
+  if (bootstrap == null || !(bootstrap.creating || bootstrap.error != null)) return null
   return (
     <div className="text-muted-foreground space-y-2 p-4 text-sm">
-      {bootstrap.pending && <p>Creating your assistant…</p>}
+      {bootstrap.creating && <p>Creating your assistant…</p>}
       <AssistantBootstrapError />
     </div>
   )
@@ -23,7 +23,7 @@ export function AssistantBootstrapError() {
       <p role="alert" className="text-destructive text-sm">
         {bootstrap.error.message}
       </p>
-      <Button size="sm" variant="outline" disabled={bootstrap.pending} onClick={bootstrap.retry}>
+      <Button size="sm" variant="outline" onClick={bootstrap.retry}>
         Retry setup
       </Button>
     </>

@@ -58,8 +58,7 @@ export function useAssistantCreation({
     if (model == null && hasNextPage && !isFetchingNextPage && !isError) void fetchNextPage()
   }, [fetchNextPage, hasNextPage, isError, isFetchingNextPage, model])
   const queued = bootstrap?.scope.project_id === project?.id ? bootstrap : null
-  const creatingAutomatically =
-    queued != null && queued.error == null && (queued.model === 'available' || queued.pending)
+  const creatingAutomatically = queued?.creating === true
 
   function resetRequest() {
     create.reset()
