@@ -12,9 +12,9 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
-    "@hono/node-server": "^2.1.9",
+    "@hono/node-server": "^2.1.11",
     "@omnara/sdk": "link:../../frontend/packages/sdk",
-    "hono": "^4.13.19"
+    "hono": "^4.13.21"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
