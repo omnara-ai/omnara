@@ -1,7 +1,8 @@
 import { QueryClient } from '@tanstack/react-query'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { client, connection, resetChatTestHarness, startSession } from './agent-chat-test-support'
+import { ToolCallQueryRefresher } from './program-tool-calls'
 
 const toolCallRouting = {
   org_id: 'org',
@@ -14,6 +15,32 @@ const toolCallRouting = {
 
 describe('program tool call stream refreshes', () => {
   beforeEach(resetChatTestHarness)
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('stops refreshing once canceled', () => {
+    vi.useFakeTimers()
+    const queryClient = new QueryClient()
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries').mockResolvedValue()
+    const refresher = new ToolCallQueryRefresher(queryClient, client(), {
+      orgID: 'org',
+      projectID: 'project',
+      agentID: 'agent',
+    })
+
+    refresher.refresh()
+    const refreshed = invalidate.mock.calls.length
+    expect(refreshed).toBeGreaterThan(0)
+    refresher.refresh()
+    refresher.cancel()
+    vi.advanceTimersByTime(5_000)
+    expect(invalidate).toHaveBeenCalledTimes(refreshed)
+
+    refresher.refresh()
+    expect(invalidate.mock.calls.length).toBeGreaterThan(refreshed)
+    refresher.cancel()
+  })
 
   it('refreshes interactions, and a program call command tool calls, on tool call update frames', async () => {
     const queryClient = new QueryClient()

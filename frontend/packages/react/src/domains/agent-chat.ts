@@ -382,6 +382,7 @@ export class AgentChatSession {
     this.runController?.abort()
     this.runController = null
     this.traceInvalidator.cancel()
+    this.toolCallQueries.cancel()
   }
 
   reconnect = (): void => {

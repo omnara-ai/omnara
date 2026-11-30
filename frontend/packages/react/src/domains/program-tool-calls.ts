@@ -41,6 +41,12 @@ export class ToolCallQueryRefresher {
     if (this.timer == null) this.flush()
   }
 
+  cancel(): void {
+    if (this.timer != null) clearTimeout(this.timer)
+    this.timer = null
+    this.pending = []
+  }
+
   private flush = (): void => {
     this.timer = null
     if (this.pending.length === 0) return
