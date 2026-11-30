@@ -754,9 +754,9 @@ describe('AgentChatSession streaming', () => {
     const invalidationsBeforeReconnect = invalidate.mock.calls.length
     stream.connectionState({ state: 'connected', reconnected: true })
     await vi.waitFor(() => {
-      expect(invalidate).toHaveBeenCalledTimes(invalidationsBeforeReconnect + 2)
+      expect(invalidate).toHaveBeenCalledTimes(invalidationsBeforeReconnect + 4)
     })
-    expect(invalidate).toHaveBeenLastCalledWith({
+    expect(invalidate).toHaveBeenCalledWith({
       queryKey: [expect.objectContaining({ _id: 'listToolCalls', _infinite: true })],
     })
 

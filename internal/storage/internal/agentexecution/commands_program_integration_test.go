@@ -407,7 +407,7 @@ func TestProgramToolProcessFence(t *testing.T) {
 				{OptionIndices: []int{toolpermission.AllowOptionIndex}}}}})
 		require.ErrorIs(t, err, storeerr.ErrProcessTerminal)
 	})
-	cell := agentexecution.NewCell(f.pool, nil, nil)
+	cell := agentexecution.NewCell(f.pool, nil, nil, nil)
 	reapable, err := cell.ListProgramToolReapable(t.Context(), agentexecution.ReapableProgramTool{}, 10)
 	require.NoError(t, err)
 	require.Len(t, reapable, 1)
@@ -434,7 +434,7 @@ func TestProgramToolProcessFence(t *testing.T) {
 func TestProgramToolClaimLeases(t *testing.T) {
 	f := newProgramFixture(t)
 	tool := f.create(t, "key")
-	cell := agentexecution.NewCell(f.pool, nil, nil)
+	cell := agentexecution.NewCell(f.pool, nil, nil, nil)
 	first := uuid.New()
 	_, found := f.claim(t, tool.ID, first)
 	require.True(t, found)
@@ -525,7 +525,7 @@ func requireProgramToolLostByServer(t *testing.T, f programFixture, id uuid.UUID
 	require.NoError(t, err)
 	_, found := f.claim(t, id, uuid.New())
 	require.False(t, found, "a call that had started is not run again")
-	cell := agentexecution.NewCell(f.pool, nil, nil)
+	cell := agentexecution.NewCell(f.pool, nil, nil, nil)
 	reapable, err := cell.ListProgramToolReapable(t.Context(), agentexecution.ReapableProgramTool{}, 100)
 	require.NoError(t, err)
 	require.True(t, slices.ContainsFunc(reapable, func(tool agentexecution.ReapableProgramTool) bool {
@@ -707,7 +707,7 @@ func TestProgramToolCallsSurviveProcessEndingAndReapWhenAgentInactive(t *testing
 			Input: json.RawMessage(`{}`)})
 		require.ErrorIs(t, err, storeerr.ErrProcessTerminal, "an ended command makes no new calls")
 	})
-	cell := agentexecution.NewCell(f.pool, nil, nil)
+	cell := agentexecution.NewCell(f.pool, nil, nil, nil)
 	reapable, err := cell.ListProgramToolReapable(t.Context(), agentexecution.ReapableProgramTool{}, 10)
 	require.NoError(t, err)
 	require.Empty(t, reapable, "calls survive process ending while the agent is active")
@@ -762,7 +762,7 @@ func TestProgramToolArchiveEndsOpenCalls(t *testing.T) {
 	_, err := f.pool.Exec(t.Context(), `UPDATE tool_calls SET state='ready',program_claim_id=NULL,
  program_claim_expires_at=NULL WHERE id=$1`, ready.ID)
 	require.NoError(t, err)
-	cell := agentexecution.NewCell(f.pool, nil, nil)
+	cell := agentexecution.NewCell(f.pool, nil, nil, nil)
 	require.NoError(t, cell.RenewProgramTool(t.Context(), f.agent, runRef, time.Minute))
 
 	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
@@ -812,14 +812,14 @@ func TestProgramToolRenewRequiresActiveAgent(t *testing.T) {
 	_, err := f.pool.Exec(t.Context(), `UPDATE agents SET state='archived',archived_at=statement_timestamp()
  WHERE id=$1`, f.agent)
 	require.NoError(t, err)
-	cell := agentexecution.NewCell(f.pool, nil, nil)
+	cell := agentexecution.NewCell(f.pool, nil, nil, nil)
 	require.ErrorIs(t, cell.RenewProgramTool(t.Context(), f.agent, ref, time.Minute),
 		storeerr.ErrProgramToolCallClaimLost)
 }
 
 func TestProgramToolRunnableListsCallsNoServerHolds(t *testing.T) {
 	f := newProgramFixture(t)
-	cell := agentexecution.NewCell(f.pool, nil, nil)
+	cell := agentexecution.NewCell(f.pool, nil, nil, nil)
 	create := func(key, toolType string) uuid.UUID {
 		t.Helper()
 		var tool agentexecution.ProgramTool

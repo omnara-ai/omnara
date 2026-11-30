@@ -112,7 +112,7 @@ func TestProgramCustomToolWaitsForItsResult(t *testing.T) {
 	require.Equal(t, "ready", state, "a custom call awaiting its result stays open")
 
 	endProgramProcess(t, f)
-	cell := agentexecution.NewCell(f.pool, nil, nil)
+	cell := agentexecution.NewCell(f.pool, nil, nil, nil)
 	reapable, err := cell.ListProgramToolReapable(t.Context(), agentexecution.ReapableProgramTool{}, 10)
 	require.NoError(t, err)
 	require.Empty(t, reapable)
@@ -341,7 +341,7 @@ func TestProgramCustomToolSettledByItsAgent(t *testing.T) {
 				_, err := f.pool.Exec(t.Context(), `UPDATE agents SET state='archived',archived_at=now() WHERE id=$1`,
 					f.agent)
 				require.NoError(t, err)
-				cell := agentexecution.NewCell(f.pool, nil, nil)
+				cell := agentexecution.NewCell(f.pool, nil, nil, nil)
 				reapable, err := cell.ListProgramToolReapable(t.Context(), agentexecution.ReapableProgramTool{}, 10)
 				require.NoError(t, err)
 				require.Len(t, reapable, 2)

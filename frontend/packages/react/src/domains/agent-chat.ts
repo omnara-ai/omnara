@@ -373,7 +373,6 @@ export class AgentChatSession {
       return
     }
     if (state.reconnected) {
-      this.invalidateInteractions()
       this.traceInvalidator.onReconnect()
       this.toolCallQueries.refresh()
     }

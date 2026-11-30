@@ -164,7 +164,7 @@ func main() {
 	}
 	defer func() { _ = memoryFS.Close() }()
 	storeOpts = append(storeOpts, storage.WithMemoryFilesystem(memoryFS))
-	if err := tools.CheckFileToolSupport(context.Background()); err != nil {
+	if err := tools.CheckFileSearchSupport(context.Background()); err != nil {
 		logent.APIFileToolsUnavailable(logpkg.WithLogger(context.Background(), log), err)
 	}
 	store := storage.NewStore(db, storeOpts...)

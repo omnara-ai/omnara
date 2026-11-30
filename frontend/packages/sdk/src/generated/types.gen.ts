@@ -3965,9 +3965,13 @@ export type AgentInteraction = {
     destination?: AgentInteractionDestination;
     presentation_receipt?: InteractionPresentationReceipt;
     /**
-     * The agent input that resolved the interaction — the submitted response, the content input that superseded it, or the cancel control input. Absent on open interactions and on resolutions without an attributed input. The input's actor_id attributes the resolution.
+     * The agent input that canceled the interaction — the content input that superseded it, or the cancel control input. Absent on open interactions and on resolutions that were answered directly. Present only when the interaction was canceled or superseded.
      */
     resolved_by_input_id?: AgentInputId;
+    /**
+     * The actor who resolved the interaction. Present on resolved interactions; absent on open or canceled interactions.
+     */
+    resolved_by_actor_id?: ActorId;
     created_at: Timestamp;
     resolved_at?: Timestamp;
 };

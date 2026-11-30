@@ -3995,6 +3995,7 @@ export const zAgentInteraction = z.object({
     destination: zAgentInteractionDestination.optional(),
     presentation_receipt: zInteractionPresentationReceipt.optional(),
     resolved_by_input_id: zAgentInputId.optional(),
+    resolved_by_actor_id: zActorId.optional(),
     created_at: zTimestamp,
     resolved_at: zTimestamp.optional()
 });

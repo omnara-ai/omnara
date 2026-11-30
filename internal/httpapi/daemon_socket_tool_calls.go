@@ -21,10 +21,10 @@ import (
 )
 
 const (
-	daemonToolCallLimit  = 128
-	programToolCallLease = time.Minute
-	programToolCallPoll            = 2 * time.Second
-	programToolCallFallbackPoll    = 250 * time.Millisecond
+	daemonToolCallLimit         = 128
+	programToolCallLease        = time.Minute
+	programToolCallPoll         = 2 * time.Second
+	programToolCallFallbackPoll = 250 * time.Millisecond
 
 	programToolCallResultTooLarge = `{"error_code":"result_too_large",` +
 		`"error":"The tool result is too large for a tool call from a command."}`

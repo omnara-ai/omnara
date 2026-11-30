@@ -29,32 +29,32 @@ type daemonSocketWire interface {
 }
 
 type daemonSocket struct {
-	server                *Server
-	wire                  daemonSocketWire
-	connectionID          uuid.UUID
-	orgID                 uuid.UUID
-	machineID             uuid.UUID
-	runtimeID             uuid.UUID
-	tokenID               uuid.UUID
-	send                  chan daemonSocketOutbound
-	toolSend              chan daemonSocketOutbound
-	toolCallReplies       chan struct{}
-	workMu                sync.Mutex
-	drainQueued           bool
-	drainRunning          bool
-	drainDone             chan struct{}
-	drain                 func()
-	acceptedProcesses     map[uuid.UUID]struct{}
-	acceptedActions       map[uuid.UUID]struct{}
-	toolCalls       map[string]*servedToolCall
-	toolCallsActive int
-	toolCallsDone   sync.WaitGroup
-	leaseRenewAfter       time.Time
-	observedPlatform      string
-	drainAfterRenewal     bool
-	done                  chan struct{}
-	closeOnce             sync.Once
-	closeCode             websocket.StatusCode
+	server            *Server
+	wire              daemonSocketWire
+	connectionID      uuid.UUID
+	orgID             uuid.UUID
+	machineID         uuid.UUID
+	runtimeID         uuid.UUID
+	tokenID           uuid.UUID
+	send              chan daemonSocketOutbound
+	toolSend          chan daemonSocketOutbound
+	toolCallReplies   chan struct{}
+	workMu            sync.Mutex
+	drainQueued       bool
+	drainRunning      bool
+	drainDone         chan struct{}
+	drain             func()
+	acceptedProcesses map[uuid.UUID]struct{}
+	acceptedActions   map[uuid.UUID]struct{}
+	toolCalls         map[string]*servedToolCall
+	toolCallsActive   int
+	toolCallsDone     sync.WaitGroup
+	leaseRenewAfter   time.Time
+	observedPlatform  string
+	drainAfterRenewal bool
+	done              chan struct{}
+	closeOnce         sync.Once
+	closeCode         websocket.StatusCode
 }
 
 type daemonSocketOutbound struct {
@@ -81,21 +81,21 @@ func newDaemonSocket(
 	drainAfterRenewal bool,
 ) *daemonSocket {
 	return &daemonSocket{
-		server:             server,
-		wire:               wire,
-		connectionID:       connectionID,
-		orgID:              orgID,
-		machineID:          machineID,
-		runtimeID:          runtimeID,
-		tokenID:            tokenID,
-		send:               make(chan daemonSocketOutbound, daemonSocketQueueSize),
-		toolSend:           make(chan daemonSocketOutbound, daemonSocketQueueSize),
-		toolCallReplies:    make(chan struct{}, daemonToolCallLimit),
-		done:               make(chan struct{}),
-		acceptedProcesses:  map[uuid.UUID]struct{}{},
-		acceptedActions:    map[uuid.UUID]struct{}{},
-		toolCalls: map[string]*servedToolCall{},
-		drainAfterRenewal:  drainAfterRenewal,
+		server:            server,
+		wire:              wire,
+		connectionID:      connectionID,
+		orgID:             orgID,
+		machineID:         machineID,
+		runtimeID:         runtimeID,
+		tokenID:           tokenID,
+		send:              make(chan daemonSocketOutbound, daemonSocketQueueSize),
+		toolSend:          make(chan daemonSocketOutbound, daemonSocketQueueSize),
+		toolCallReplies:   make(chan struct{}, daemonToolCallLimit),
+		done:              make(chan struct{}),
+		acceptedProcesses: map[uuid.UUID]struct{}{},
+		acceptedActions:   map[uuid.UUID]struct{}{},
+		toolCalls:         map[string]*servedToolCall{},
+		drainAfterRenewal: drainAfterRenewal,
 	}
 }
 

@@ -350,13 +350,14 @@ func TestProgramToolCallCLITimeoutWithAKeyCanBeRerun(t *testing.T) {
 }
 
 func TestProgramToolCallCLITimesOut(t *testing.T) {
-	startFakeToolCallDaemon(t, reply(http.StatusOK, `{"tool_call_id":"tc_slow","state":"awaiting_approval"}`))
+	daemon := startFakeToolCallDaemon(t, reply(http.StatusOK, `{"tool_call_id":"tc_slow","state":"awaiting_approval"}`))
 	code, stdout, stderr := runToolCallCLI(t, ProgramToolCallOptions{
 		Tool: "storage_list", Timeout: 1500 * time.Millisecond,
 	}, "")
 	require.Equal(t, ProgramToolCallExitTransport, code)
 	require.Empty(t, stdout)
-	require.Contains(t, stderr, "timed out; tool call tc_slow may still complete")
+	key := daemon.recorded()[0].Body.Key
+	require.Contains(t, stderr, "tool call tc_slow is still open, so run it again with --idempotency-key "+key+" to pick it up")
 }
 
 func TestProgramToolCallCLIReportsUnreachableDaemon(t *testing.T) {
@@ -403,7 +404,7 @@ func TestProgramToolCallCLITimeoutWaitingForACustomToolResultPrintsItsKey(t *tes
 	require.Equal(t, ProgramToolCallExitTransport, code)
 	require.Empty(t, stdout)
 	key := daemon.recorded()[0].Body.Key
-	require.Contains(t, stderr, "tool call tc_slow is still waiting for its result, so run it again with "+
+	require.Contains(t, stderr, "tool call tc_slow is still open, so run it again with "+
 		"--idempotency-key "+key+" to pick it up")
 
 	code, _, stderr = runToolCallCLI(t, ProgramToolCallOptions{
@@ -442,7 +443,7 @@ func TestProgramToolCallCLICustomToolTransportFailurePrintsItsKey(t *testing.T) 
 			var stderr bytes.Buffer
 			code := reportProgramToolCallError(t.Context(), "create_ticket", "gen-key-1", false, last, tc.err, &stderr)
 			require.Equal(t, tc.wantCode, code)
-			require.Contains(t, stderr.String(), "tool call tc_drop is still waiting for its result, so run it again "+
+			require.Contains(t, stderr.String(), "tool call tc_drop is still open, so run it again "+
 				"with --idempotency-key gen-key-1 to pick it up")
 		})
 	}
@@ -459,7 +460,7 @@ func TestProgramToolCallCLICustomToolTransportFailurePrintsItsKey(t *testing.T) 
 	require.Equal(t, ProgramToolCallExitUnavailable, code)
 	require.Empty(t, stdout)
 	key := daemon.recorded()[0].Body.Key
-	require.Contains(t, stderr, "tool call tc_drop is still waiting for its result, so run it again with "+
+	require.Contains(t, stderr, "tool call tc_drop is still open, so run it again with "+
 		"--idempotency-key "+key+" to pick it up")
 }
 
