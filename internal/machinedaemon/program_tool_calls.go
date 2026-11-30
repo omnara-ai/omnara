@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -30,7 +29,6 @@ const (
 	programToolCallProcessLimit  = 128
 	programToolCallServerLimit   = 128
 	programToolCallCancelTimeout = 10 * time.Second
-	programToolCallCancelLimit   = 4096
 )
 
 func (c *Client) prepareProgramToolCalls(assignment *ProcessAssignment) {
@@ -140,14 +138,14 @@ type programToolCallHandler struct {
 	mu       sync.Mutex
 	inFlight map[string]int
 	calls    map[string]*programToolCall
-	cancels  []daemonprotocol.ToolCallCancel
 }
 
 type programToolCall struct {
 	offer    daemonprotocol.ToolCallOffer
 	report   *daemonprotocol.ToolCallReport
 	waiters  map[chan struct{}]struct{}
-	keep     bool
+	chunks   []byte
+	chunk    int
 	sendStop chan struct{}
 	sendDone chan struct{}
 	stopOnce sync.Once
@@ -275,7 +273,7 @@ func (h *programToolCallHandler) call(w http.ResponseWriter, r *http.Request, pr
 	call, attached := h.calls[id]
 	switch {
 	case !attached:
-		call = &programToolCall{offer: offer, keep: offer.KeepOnDisconnect,
+		call = &programToolCall{offer: offer,
 			waiters: map[chan struct{}]struct{}{changed: {}}, sendStop: make(chan struct{}), sendDone: make(chan struct{})}
 		h.calls[id] = call
 	case call.offer.Name != offer.Name || !sameProgramToolCallInput(call.offer.Input, offer.Input):
@@ -285,7 +283,6 @@ func (h *programToolCallHandler) call(w http.ResponseWriter, r *http.Request, pr
 		return
 	default:
 		call.waiters[changed] = struct{}{}
-		call.keep = call.keep || offer.KeepOnDisconnect
 		if call.report != nil {
 			changed <- struct{}{}
 		}
@@ -337,18 +334,13 @@ func (h *programToolCallHandler) leave(ctx context.Context, id string, call *pro
 	if last && h.calls[id] == call {
 		delete(h.calls, id)
 	}
-	over := programToolCallOver(call.report)
-	abandon := last && !call.keep && !over
-	detach := last && call.keep && !over
+	detach := last && !programToolCallOver(call.report)
 	h.mu.Unlock()
 	if last {
 		call.stopSend()
 		<-call.sendDone
 	}
-	switch {
-	case abandon:
-		h.abandon(ctx, call.offer)
-	case detach:
+	if detach {
 		h.detach(ctx, call.offer)
 	}
 }
@@ -359,29 +351,7 @@ func (h *programToolCallHandler) detach(ctx context.Context, offer daemonprotoco
 		return
 	default:
 	}
-	cancel := daemonprotocol.ToolCallCancel{
-		ProcessID: offer.ProcessID, Key: offer.Key, OfferID: offer.OfferID, DetachOnly: true,
-	}
-	ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), programToolCallCancelTimeout)
-	defer stop()
-	if transport, connected := h.client.socketTransport(); connected {
-		transport.cancelToolCall(ctx, cancel)
-	}
-}
-
-func (h *programToolCallHandler) abandon(ctx context.Context, offer daemonprotocol.ToolCallOffer) {
-	select {
-	case <-h.stopping:
-		return
-	default:
-	}
 	cancel := daemonprotocol.ToolCallCancel{ProcessID: offer.ProcessID, Key: offer.Key, OfferID: offer.OfferID}
-	h.mu.Lock()
-	if len(h.cancels) >= programToolCallCancelLimit {
-		h.cancels = h.cancels[1:]
-	}
-	h.cancels = append(h.cancels, cancel)
-	h.mu.Unlock()
 	ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), programToolCallCancelTimeout)
 	defer stop()
 	if transport, connected := h.client.socketTransport(); connected {
@@ -398,38 +368,6 @@ func (h *programToolCallHandler) resume(ctx context.Context, transport *daemonSo
 			return
 		}
 	}
-	for _, cancel := range h.pendingCancels(ctx) {
-		if !transport.cancelToolCall(ctx, cancel) {
-			return
-		}
-	}
-}
-
-func (h *programToolCallHandler) pendingCancels(ctx context.Context) []daemonprotocol.ToolCallCancel {
-	h.mu.Lock()
-	pending := append([]daemonprotocol.ToolCallCancel(nil), h.cancels...)
-	h.mu.Unlock()
-	if len(pending) == 0 {
-		return nil
-	}
-	state, err := h.client.stateStore(ctx)
-	if err != nil {
-		return pending
-	}
-	ended := map[string]bool{}
-	for _, cancel := range pending {
-		if _, checked := ended[cancel.ProcessID]; checked {
-			continue
-		}
-		process, found, err := state.Process(ctx, cancel.ProcessID)
-		ended[cancel.ProcessID] = err == nil && (!found || process.LocalClosed)
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.cancels = slices.DeleteFunc(h.cancels, func(cancel daemonprotocol.ToolCallCancel) bool {
-		return ended[cancel.ProcessID]
-	})
-	return append([]daemonprotocol.ToolCallCancel(nil), h.cancels...)
 }
 
 func (h *programToolCallHandler) report(report daemonprotocol.ToolCallReport) {
@@ -438,15 +376,27 @@ func (h *programToolCallHandler) report(report daemonprotocol.ToolCallReport) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if report.CancelRecorded {
-		h.cancels = slices.DeleteFunc(h.cancels, func(cancel daemonprotocol.ToolCallCancel) bool {
-			return cancel.ProcessID == report.ProcessID && cancel.Key == report.Key && cancel.OfferID == report.OfferID
-		})
-		return
-	}
 	call, ok := h.calls[report.ProcessID+"\x00"+report.Key]
 	if !ok || call.offer.OfferID != report.OfferID {
 		return
+	}
+	if chunk := report.ContentChunk; chunk != nil {
+		if chunk.Index == 0 {
+			call.chunks, call.chunk = nil, 0
+		}
+		var content []daemonprotocol.ProgramToolCallContent
+		switch {
+		case chunk.Index != call.chunk:
+			report = programToolCallResultInterrupted(report)
+		case !chunk.Final:
+			call.chunks, call.chunk = append(call.chunks, chunk.Data...), call.chunk+1
+			return
+		case json.Unmarshal(append(call.chunks, chunk.Data...), &content) != nil:
+			report = programToolCallResultInterrupted(report)
+		default:
+			report.Content, report.ContentChunk = content, nil
+		}
+		call.chunks, call.chunk = nil, 0
 	}
 	call.report = &report
 	if programToolCallOver(&report) {
@@ -458,6 +408,12 @@ func (h *programToolCallHandler) report(report daemonprotocol.ToolCallReport) {
 		default:
 		}
 	}
+}
+
+func programToolCallResultInterrupted(report daemonprotocol.ToolCallReport) daemonprotocol.ToolCallReport {
+	return daemonprotocol.ToolCallReport{ProcessID: report.ProcessID, Key: report.Key, OfferID: report.OfferID,
+		AckStatus: daemonprotocol.AckStatusTransientError, ErrorCode: daemonprotocol.ErrorCodeToolCallResultUnavailable,
+		Error: "the tool call's result was interrupted on its way to this machine"}
 }
 
 func (h *programToolCallHandler) offers() []daemonprotocol.ToolCallOffer {

@@ -96,7 +96,7 @@ func RunProgramToolCall(
 	caller := newProgramToolCaller(endpoint, processID)
 	defer caller.client.CloseIdleConnections()
 	request, err := json.Marshal(daemonprotocol.ProgramToolCallRequest{
-		Key: key, Name: options.Tool, Input: input, KeepOnDisconnect: resumable,
+		Key: key, Name: options.Tool, Input: input,
 	})
 	if err != nil {
 		return fail(ProgramToolCallExitUnavailable, "cannot encode tool call request")
@@ -185,8 +185,11 @@ func (c *programToolCaller) call(
 				delay = max(delay, retryAfter)
 			}
 		}
-		if err := sleepContext(ctx, delay); err != nil {
-			return last, err
+		if sleepErr := sleepContext(ctx, delay); sleepErr != nil {
+			if errors.As(err, new(programToolCallResultError)) {
+				return last, err
+			}
+			return last, sleepErr
 		}
 	}
 }
@@ -221,6 +224,8 @@ func (c *programToolCaller) attempt(
 			return errors.New("daemon stopped before the tool call completed")
 		}
 		switch {
+		case report.ErrorCode == daemonprotocol.ErrorCodeToolCallResultUnavailable:
+			return programToolCallResultError{message: report.Error}
 		case report.AckStatus == daemonprotocol.AckStatusTransientError:
 			return httpStatusError{StatusCode: http.StatusServiceUnavailable,
 				Body: report.Error + " (" + report.ErrorCode + ")"}
@@ -234,6 +239,10 @@ func (c *programToolCaller) attempt(
 		}
 	}
 }
+
+type programToolCallResultError struct{ message string }
+
+func (e programToolCallResultError) Error() string { return e.message }
 
 func programToolCallErrorMessage(response *http.Response, body []byte) string {
 	var apiError struct {
@@ -263,10 +272,17 @@ func reportProgramToolCallError(
 	stderr io.Writer,
 ) int {
 	var status httpStatusError
-	pending := last.ToolCallID != "" && last.State != daemonprotocol.ProgramToolCallStateCompleted && !resumable
-	recovery := fmt.Sprintf("tool call %s is still open, so run it again with "+
-		"--idempotency-key %s to pick it up", last.ToolCallID, key)
+	var unfetched programToolCallResultError
+	pending := last.ToolCallID != "" && last.State != daemonprotocol.ProgramToolCallStateCompleted
+	rerun := "the same --idempotency-key"
+	if !resumable {
+		rerun = "--idempotency-key " + key
+	}
+	recovery := fmt.Sprintf("tool call %s is still open, so run it again with %s to pick it up", last.ToolCallID, rerun)
 	switch {
+	case errors.As(err, &unfetched):
+		_, _ = fmt.Fprintf(stderr, "omnarad call: %s: %s; run it again with %s to fetch the result "+
+			"without running the tool again\n", tool, unfetched.message, rerun)
 	case errors.As(err, &status):
 		if pending {
 			_, _ = fmt.Fprintf(stderr, "omnarad call: %s: %s; %s\n", tool, status.Body, recovery)
@@ -283,16 +299,9 @@ func reportProgramToolCallError(
 		_, _ = fmt.Fprintf(stderr, "omnarad call: %s: stopped waiting; %s\n", tool, recovery)
 	case pending:
 		_, _ = fmt.Fprintf(stderr, "omnarad call: %s: %v; %s\n", tool, err, recovery)
-	case errors.Is(ctx.Err(), context.DeadlineExceeded) && resumable:
-		_, _ = fmt.Fprintf(stderr, "omnarad call: %s: timed out; the call is still open, so run it again with "+
-			"the same --idempotency-key to pick it up\n", tool)
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		if last.ToolCallID != "" {
-			_, _ = fmt.Fprintf(stderr, "omnarad call: %s: timed out; tool call %s may still complete\n",
-				tool, last.ToolCallID)
-		} else {
-			_, _ = fmt.Fprintf(stderr, "omnarad call: %s: timed out\n", tool)
-		}
+		_, _ = fmt.Fprintf(stderr, "omnarad call: %s: timed out; if the call started it is still open, so run it "+
+			"again with %s to pick it up\n", tool, rerun)
 	case ctx.Err() != nil:
 		_, _ = fmt.Fprintf(stderr, "omnarad call: %s: canceled\n", tool)
 	default:

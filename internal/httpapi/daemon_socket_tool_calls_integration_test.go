@@ -20,6 +20,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/testutil/integrationblob"
 	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
@@ -68,7 +69,8 @@ func newDaemonProgramToolCallFixture(t *testing.T, opts ...programToolFixtureOpt
 	t.Helper()
 	ctx := t.Context()
 	pool := openIntegrationDB(t, ctx)
-	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(integrationKeyWrapper()))
+	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(integrationKeyWrapper()),
+		storage.WithBlobStore(integrationblob.MustOpen(t, ctx)))
 	serverOpts := []Option{
 		WithDaemonNotifications(newDaemonSocketRouteTestBus(), newDaemonSocketRouteTestPresence(),
 			daemonSocketRouteReplicaID),
@@ -543,7 +545,7 @@ func TestDaemonSocketProgramToolCallAnswersEachOffer(t *testing.T) {
 	offer := func(offerID, path string) daemonprotocol.ToolCallOffer {
 		t.Helper()
 		offer := programToolOffer(f.process.ProcessID, "job", toolcatalog.ToolNameStorageRead, `{"path":"`+path+`"}`)
-		offer.OfferID, offer.KeepOnDisconnect = offerID, true
+		offer.OfferID = offerID
 		require.NoError(t, socket.handleToolCallOffer(ctx, daemonprotocol.Message{ToolCallOffer: &offer}))
 		return offer
 	}

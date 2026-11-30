@@ -329,8 +329,6 @@ func TestProgramToolCallCLISendsTheIdempotencyKey(t *testing.T) {
 	requests := daemon.recorded()
 	require.Len(t, requests, 2)
 	require.Equal(t, "nightly/2026-11-17:list", requests[0].Body.Key)
-	require.True(t, requests[0].Body.KeepOnDisconnect, "a call the command named stays open for a rerun")
-	require.False(t, requests[1].Body.KeepOnDisconnect, "a generated key cannot be offered again")
 
 	for _, key := range []string{"has space", "tab\there", strings.Repeat("k", 129)} {
 		code, _, stderr := runToolCallCLI(t, ProgramToolCallOptions{Tool: "storage_list", IdempotencyKey: key}, "")
@@ -357,7 +355,35 @@ func TestProgramToolCallCLITimesOut(t *testing.T) {
 	require.Equal(t, ProgramToolCallExitTransport, code)
 	require.Empty(t, stdout)
 	key := daemon.recorded()[0].Body.Key
-	require.Contains(t, stderr, "tool call tc_slow is still open, so run it again with --idempotency-key "+key+" to pick it up")
+	require.Contains(t, stderr,
+		"tool call tc_slow is still open, so run it again with --idempotency-key "+key+" to pick it up")
+}
+
+func TestProgramToolCallCLIFetchesAnUnreadResultAgain(t *testing.T) {
+	unread := `{"ack_status":"transient_error","error_code":"tool_call_result_unavailable",` +
+		`"error":"tool call tc_big finished (succeeded) but its saved result could not be read"}`
+	daemon := startFakeToolCallDaemon(t, func(n int, _ fakeToolCallRequest) (int, http.Header, string) {
+		if n == 0 {
+			return http.StatusOK, nil, unread
+		}
+		return http.StatusOK, nil, `{"tool_call_id":"tc_big","state":"completed","outcome":"succeeded",` +
+			`"content":[{"type":"text","text":"big"}]}`
+	})
+	code, stdout, stderr := runToolCallCLI(t, ProgramToolCallOptions{Tool: "storage_list"}, "")
+	require.Equal(t, ProgramToolCallExitSucceeded, code, stderr)
+	require.Equal(t, `"big"`+"\n", stdout)
+	requests := daemon.recorded()
+	require.Len(t, requests, 2)
+	require.Equal(t, requests[0].Body.Key, requests[1].Body.Key, "the result is fetched under the same key")
+
+	daemon = startFakeToolCallDaemon(t, reply(http.StatusOK, unread))
+	code, stdout, stderr = runToolCallCLI(t, ProgramToolCallOptions{
+		Tool: "storage_list", Timeout: 1500 * time.Millisecond}, "")
+	require.Equal(t, ProgramToolCallExitTransport, code)
+	require.Empty(t, stdout)
+	require.Contains(t, stderr, "tool call tc_big finished (succeeded) but its saved result could not be read; "+
+		"run it again with --idempotency-key "+daemon.recorded()[0].Body.Key+
+		" to fetch the result without running the tool again")
 }
 
 func TestProgramToolCallCLIReportsUnreachableDaemon(t *testing.T) {

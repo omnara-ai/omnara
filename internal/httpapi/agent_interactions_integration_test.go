@@ -1941,37 +1941,6 @@ func TestPublicAgentInteractionExposesWebToolPermissionRequest(t *testing.T) {
 	assertNoInteractionResponseAgentInput(t, ctx, pool, project.ProjectUUID, agentID, interactionID)
 }
 
-func assertInteractionResponseAgentInput(
-	t *testing.T,
-	ctx context.Context,
-	pool *pgxpool.Pool,
-	projectID, agentID, interactionID uuid.UUID,
-) {
-	t.Helper()
-	var count int
-	if err := pool.QueryRow(ctx, `
-SELECT count(*)
-FROM agent_inputs
-WHERE project_id = $1
-  AND agent_id = $2
-  AND input_kind = 'interaction_response'
-  AND delivery_mode = 'immediate'
-  AND state = 'resolved'
-  AND target_interaction_id = $3
-  AND admitted_event_id IS NOT NULL
-  AND admitted_at IS NOT NULL
-`, projectID, agentID, interactionID).
-		Scan(&count); err != nil {
-		t.Fatalf("query interaction response agent input: %v", err)
-	}
-	if count != 1 {
-		t.Fatalf(
-			"interaction resolution should create exactly one resolved immediate agent input, got %d",
-			count,
-		)
-	}
-}
-
 func assertNoInteractionResponseAgentInput(
 	t *testing.T,
 	ctx context.Context,
@@ -1995,31 +1964,6 @@ func assertNoInteractionResponseAgentInput(
 			"late interaction resolution should not create response agent input, got %d",
 			count,
 		)
-	}
-}
-
-func assertInteractionResponseLedgerEvent(
-	t *testing.T,
-	ctx context.Context,
-	pool *pgxpool.Pool,
-	projectID, agentID, interactionID uuid.UUID,
-) {
-	t.Helper()
-	var count int
-	if err := pool.QueryRow(ctx, `
-SELECT count(*)
-	FROM agent_events event
-	JOIN agent_inputs input ON input.agent_id = event.agent_id
-	  AND input.admitted_event_id = event.id
-	WHERE input.project_id = $1
-  AND event.agent_id = $2
-  AND event.event_kind = 'agent_input'
-  AND input.input_kind = 'interaction_response'
-  AND input.target_interaction_id = $3`, projectID, agentID, interactionID).Scan(&count); err != nil {
-		t.Fatalf("query interaction response ledger event: %v", err)
-	}
-	if count != 1 {
-		t.Fatalf("interaction resolution should append exactly one turn-attached response event, got %d", count)
 	}
 }
 
@@ -2423,26 +2367,6 @@ WHERE interaction.project_id = $1 AND interaction.agent_id = $2 AND interaction.
 		t.Fatalf("query interaction resolving input: %v", err)
 	}
 	return actorID, inputKind
-}
-
-func httpInteractionResolvingInputPublicID(
-	t *testing.T,
-	ctx context.Context,
-	pool *pgxpool.Pool,
-	projectID, agentID, interactionID uuid.UUID,
-) string {
-	t.Helper()
-	var inputID uuid.UUID
-	if err := pool.QueryRow(
-		ctx,
-		`SELECT resolved_by_input_id FROM agent_interaction_read_projection WHERE project_id = $1 AND agent_id = $2 AND id = $3`,
-		projectID,
-		agentID,
-		interactionID,
-	).Scan(&inputID); err != nil {
-		t.Fatalf("query interaction resolving input id: %v", err)
-	}
-	return testPublicID(t, publicid.KindAgentInput, inputID)
 }
 
 func recordHTTPToolCallForAgent(

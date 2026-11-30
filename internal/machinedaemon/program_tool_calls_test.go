@@ -537,7 +537,7 @@ func nextProgramToolCallMessage(t *testing.T, transport *daemonSocketTransport) 
 	}
 }
 
-func TestProgramToolCallServerCancelsAbandonedCall(t *testing.T) {
+func TestProgramToolCallServerDetachesAbandonedCall(t *testing.T) {
 	client, processID := newProgramToolCallTestClient(t, "http://unused.invalid")
 	handler := client.newProgramToolCallHandler()
 	client.programToolCalls = handler
@@ -553,52 +553,66 @@ func TestProgramToolCallServerCancelsAbandonedCall(t *testing.T) {
 	message := nextProgramToolCallMessage(t, transport)
 	require.Equal(t, daemonprotocol.MessageToolCallCancel, message.Type)
 	require.Equal(t, daemonprotocol.ToolCallCancel{ProcessID: processID, Key: "k-1",
-		OfferID: offered.ToolCallOffer.OfferID}, *message.ToolCallCancel, "a cancel names the offer it ends")
+		OfferID: offered.ToolCallOffer.OfferID}, *message.ToolCallCancel, "a detach names the offer it leaves")
 	require.Eventually(t, func() bool { return len(handler.offers()) == 0 }, 5*time.Second, 10*time.Millisecond)
 }
 
-func TestProgramToolCallServerRepeatsCancelUntilAcknowledged(t *testing.T) {
+func TestProgramToolCallServerDoesNotReplayADetach(t *testing.T) {
 	client, processID := newProgramToolCallTestClient(t, "http://unused.invalid")
 	handler := client.newProgramToolCallHandler()
 	client.programToolCalls = handler
-	pending := func() int {
-		handler.mu.Lock()
-		defer handler.mu.Unlock()
-		return len(handler.cancels)
-	}
 	first := newDaemonSocketTransport(client, DaemonRuntime{}, localStartupState{})
 	client.setTransport(first)
 
 	abandon := startAbandonedProgramToolCall(t, handler, processID)
-	offered := nextProgramToolCallMessage(t, first)
+	nextProgramToolCallMessage(t, first)
 	abandon()
-	sent := nextProgramToolCallMessage(t, first)
-	require.Equal(t, daemonprotocol.MessageToolCallCancel, sent.Type)
-	require.Equal(t, 1, pending(), "a queued cancel is not a delivered one")
+	require.Equal(t, daemonprotocol.MessageToolCallCancel, nextProgramToolCallMessage(t, first).Type)
 	client.clearTransport(first)
 
-	for range 2 {
-		transport := newDaemonSocketTransport(client, DaemonRuntime{}, localStartupState{})
-		handler.resume(t.Context(), transport)
-		again := nextProgramToolCallMessage(t, transport)
-		require.Equal(t, daemonprotocol.MessageToolCallCancel, again.Type, "the call is not offered again")
-		require.Equal(t, *sent.ToolCallCancel, *again.ToolCallCancel)
-		require.Empty(t, transport.toolSend)
-		require.Equal(t, 1, pending())
+	transport := newDaemonSocketTransport(client, DaemonRuntime{}, localStartupState{})
+	handler.resume(t.Context(), transport)
+	require.Empty(t, transport.toolSend, "the call stays open on the server, so nothing is sent again")
+}
+
+func TestProgramToolCallServerAssemblesChunkedResults(t *testing.T) {
+	handler, transport, server, processID := newProgramToolCallWaiterTest(t)
+	body := `{"key":"k-1","name":"storage_list","input":{}}`
+	content, err := json.Marshal([]daemonprotocol.ProgramToolCallContent{
+		{Type: daemonprotocol.ProgramToolCallContentText, Text: strings.Repeat("x", 3*daemonprotocol.MaxMessageBytes)}})
+	require.NoError(t, err)
+	chunk := func(offerID string, index int, final bool, data []byte) daemonprotocol.ToolCallReport {
+		return daemonprotocol.ToolCallReport{ProcessID: processID, Key: "k-1", OfferID: offerID,
+			ProgramToolCallResult: daemonprotocol.ProgramToolCallResult{ToolCallID: "tc_1",
+				State: daemonprotocol.ProgramToolCallStateCompleted, Outcome: daemonprotocol.ProgramToolCallOutcomeSucceeded},
+			ContentChunk: &daemonprotocol.ToolCallContentChunk{Index: index, Final: final, Data: data}}
 	}
+	half := len(content) / 2
 
-	handler.report(daemonprotocol.ToolCallReport{ProcessID: processID, Key: "k-1", OfferID: "another-offer",
-		CancelRecorded: true})
-	require.Equal(t, 1, pending(), "an acknowledgment clears only its own offer's cancel")
-	handler.report(daemonprotocol.ToolCallReport{ProcessID: processID, Key: "k-1",
-		OfferID: offered.ToolCallOffer.OfferID, CancelRecorded: true})
-	require.Zero(t, pending())
+	call := streamProgramToolCall(t, server, processID, body)
+	offered := nextProgramToolCallMessage(t, transport)
+	require.Equal(t, http.StatusOK, <-call.status)
+	handler.report(chunk(offered.ToolCallOffer.OfferID, 0, false, content[:10]))
+	handler.report(chunk(offered.ToolCallOffer.OfferID, 0, false, content[:half]))
+	handler.report(chunk(offered.ToolCallOffer.OfferID, 1, true, content[half:]))
+	report := call.next(t)
+	require.Equal(t, daemonprotocol.ProgramToolCallOutcomeSucceeded, report.Outcome)
+	require.Nil(t, report.ContentChunk)
+	require.Len(t, report.Content, 1)
+	require.Len(t, report.Content[0].Text, 3*daemonprotocol.MaxMessageBytes,
+		"a restarted transfer replaces the partial one")
+	call.ended(t)
 
-	stopping := make(chan struct{})
-	close(stopping)
-	handler.stopping = stopping
-	handler.abandon(t.Context(), daemonprotocol.ToolCallOffer{ProcessID: processID})
-	require.Zero(t, pending())
+	call = streamProgramToolCall(t, server, processID, body)
+	offered = nextProgramToolCallMessage(t, transport)
+	require.Equal(t, http.StatusOK, <-call.status)
+	handler.report(chunk(offered.ToolCallOffer.OfferID, 0, false, content[:half]))
+	handler.report(chunk(offered.ToolCallOffer.OfferID, 2, true, content[half:]))
+	report = call.next(t)
+	require.Equal(t, daemonprotocol.AckStatusTransientError, report.AckStatus)
+	require.Equal(t, daemonprotocol.ErrorCodeToolCallResultUnavailable, report.ErrorCode,
+		"a missing piece fails the transfer so the command can fetch the result again")
+	call.ended(t)
 }
 
 func TestProgramToolCallServerRefusesOffersTooLargeToSend(t *testing.T) {
@@ -820,7 +834,7 @@ func newProgramToolCallWaiterTest(
 func TestProgramToolCallServerSharesACallInFlightBetweenWaiters(t *testing.T) {
 	handler, transport, server, processID := newProgramToolCallWaiterTest(t)
 	first := streamProgramToolCall(t, server, processID,
-		`{"key":"k-1","name":"storage_list","input":{"prefix":"a","limit":2},"keep_on_disconnect":true}`)
+		`{"key":"k-1","name":"storage_list","input":{"prefix":"a","limit":2}}`)
 	offered := nextProgramToolCallMessage(t, transport)
 	require.Equal(t, daemonprotocol.MessageToolCallOffer, offered.Type)
 	require.Equal(t, http.StatusOK, <-first.status)
@@ -831,7 +845,7 @@ func TestProgramToolCallServerSharesACallInFlightBetweenWaiters(t *testing.T) {
 	require.Equal(t, daemonprotocol.ProgramToolCallStateAwaitingApproval, first.next(t).State)
 
 	second := streamProgramToolCall(t, server, processID,
-		`{"key":"k-1","name":"storage_list","input":{ "limit": 2.0, "prefix": "a" },"keep_on_disconnect":true}`)
+		`{"key":"k-1","name":"storage_list","input":{ "limit": 2.0, "prefix": "a" }}`)
 	require.Equal(t, http.StatusOK, <-second.status)
 	replayed := second.next(t)
 	require.Equal(t, daemonprotocol.ProgramToolCallStateAwaitingApproval, replayed.State,
@@ -857,7 +871,7 @@ func TestProgramToolCallServerSharesACallInFlightBetweenWaiters(t *testing.T) {
 	require.True(t, handler.acquire(processID), "slots must be released")
 }
 
-func TestProgramToolCallServerCancelsOnlyWhenTheLastWaiterLeaves(t *testing.T) {
+func TestProgramToolCallServerDetachesOnlyWhenTheLastWaiterLeaves(t *testing.T) {
 	handler, transport, server, processID := newProgramToolCallWaiterTest(t)
 	body := `{"key":"k-1","name":"storage_list","input":{}}`
 	first := streamProgramToolCall(t, server, processID, body)
@@ -873,7 +887,7 @@ func TestProgramToolCallServerCancelsOnlyWhenTheLastWaiterLeaves(t *testing.T) {
 		5*time.Second, 10*time.Millisecond)
 	select {
 	case message := <-transport.toolSend:
-		t.Fatalf("a waiter leaving canceled the call another still waits for: %+v", message)
+		t.Fatalf("a waiter leaving detached the call another still waits for: %+v", message)
 	case <-time.After(100 * time.Millisecond):
 	}
 	require.Len(t, handler.offers(), 1, "the call stays offered for the remaining waiter")
@@ -900,33 +914,9 @@ func TestProgramToolCallServerCancelsOnlyWhenTheLastWaiterLeaves(t *testing.T) {
 	require.Eventually(t, func() bool { return len(handler.offers()) == 0 }, 5*time.Second, 10*time.Millisecond)
 	select {
 	case message := <-transport.toolSend:
-		t.Fatalf("the call was canceled more than once: %+v", message)
+		t.Fatalf("the call was detached more than once: %+v", message)
 	case <-time.After(100 * time.Millisecond):
 	}
-}
-
-func TestProgramToolCallServerKeepsACallAnyWaiterAskedToKeep(t *testing.T) {
-	handler, transport, server, processID := newProgramToolCallWaiterTest(t)
-	first := streamProgramToolCall(t, server, processID, `{"key":"k-1","name":"storage_list","input":{}}`)
-	offered := nextProgramToolCallMessage(t, transport)
-	require.Equal(t, http.StatusOK, <-first.status)
-	second := streamProgramToolCall(t, server, processID,
-		`{"key":"k-1","name":"storage_list","input":{},"keep_on_disconnect":true}`)
-	require.Equal(t, http.StatusOK, <-second.status)
-	require.Eventually(t, func() bool { return programToolCallWaiters(handler, processID, "k-1") == 2 },
-		5*time.Second, 10*time.Millisecond)
-	second.stop()
-	first.stop()
-	require.Eventually(t, func() bool { return len(handler.offers()) == 0 }, 5*time.Second, 10*time.Millisecond)
-	detached := nextProgramToolCallMessage(t, transport)
-	require.Equal(t, daemonprotocol.MessageToolCallCancel, detached.Type)
-	require.Equal(t, daemonprotocol.ToolCallCancel{
-		ProcessID: processID, Key: "k-1", OfferID: offered.ToolCallOffer.OfferID, DetachOnly: true,
-	}, *detached.ToolCallCancel, "disconnecting a kept call detaches the watcher without canceling the call")
-	handler.mu.Lock()
-	cancels := len(handler.cancels)
-	handler.mu.Unlock()
-	require.Zero(t, cancels, "a detach is not queued for replay as a durable cancel")
 }
 
 func TestProgramToolBinDirConcurrent(t *testing.T) {

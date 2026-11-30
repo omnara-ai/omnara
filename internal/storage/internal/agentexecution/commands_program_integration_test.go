@@ -395,20 +395,26 @@ func TestProgramToolProcessFence(t *testing.T) {
 	_, err := f.pool.Exec(t.Context(), `UPDATE processes SET state='exited',source_ended_at=statement_timestamp(),
  exit_code=0 WHERE id=$1`, f.process)
 	require.NoError(t, err)
-	before := f.fingerprint(t)
 	f.try(t, func(h *agentexecution.Handle) {
 		_, err := h.CreateProgramTool(t.Context(), agentexecution.CreateProgramToolInput{
 			ProcessID: f.process, Key: programKey("late"), Name: "storage_read", Type: "built_in", Input: json.RawMessage(`{}`)})
 		require.ErrorIs(t, err, storeerr.ErrProcessTerminal)
 	})
+	cell := agentexecution.NewCell(f.pool, nil, nil, nil)
+	reapable, err := cell.ListProgramToolReapable(t.Context(), agentexecution.ReapableProgramTool{}, 10)
+	require.NoError(t, err)
+	require.Empty(t, reapable, "calls survive process exit while the agent is active")
+	_, err = f.pool.Exec(t.Context(),
+		`UPDATE agents SET state='archived',archived_at=statement_timestamp() WHERE id=$1`, f.agent)
+	require.NoError(t, err)
+	before := f.fingerprint(t)
 	f.try(t, func(h *agentexecution.Handle) {
 		_, err := h.ResolveInteraction(t.Context(), agentexecution.ResolveInteractionInput{ID: interaction.ID,
 			Resolution: interactionform.Resolution{Answers: []interactionform.Answer{
 				{OptionIndices: []int{toolpermission.AllowOptionIndex}}}}})
 		require.ErrorIs(t, err, storeerr.ErrProcessTerminal)
 	})
-	cell := agentexecution.NewCell(f.pool, nil, nil, nil)
-	reapable, err := cell.ListProgramToolReapable(t.Context(), agentexecution.ReapableProgramTool{}, 10)
+	reapable, err = cell.ListProgramToolReapable(t.Context(), agentexecution.ReapableProgramTool{}, 10)
 	require.NoError(t, err)
 	require.Len(t, reapable, 1)
 	require.False(t, reapable[0].CreatedAt.IsZero())
@@ -603,9 +609,14 @@ func TestProgramToolsIgnoredByTurnControl(t *testing.T) {
 			var interactionState string
 			require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT state FROM agent_interactions WHERE id=$1`,
 				opened.ID).Scan(&interactionState))
-			require.Equal(t, "open", interactionState)
-			state, _ := programState(t, f, tool.ID)
-			require.Equal(t, "awaiting_permission", state)
+			state, outcome := programState(t, f, tool.ID)
+			if mode == "supersede" {
+				require.Equal(t, "open", interactionState)
+				require.Equal(t, "awaiting_permission", state)
+			} else {
+				require.Equal(t, "canceled", interactionState)
+				require.Equal(t, []string{"completed", "canceled"}, []string{state, outcome})
+			}
 		})
 	}
 }
@@ -639,20 +650,16 @@ func TestProgramToolKeyResumesAcrossCommands(t *testing.T) {
  exit_code=0 WHERE id=$1`, f.process)
 	require.NoError(t, err)
 	second.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
-		_, found, err := resume(h, "a")
+		tool, found, err := resume(h, "a")
 		require.NoError(t, err)
-		require.False(t, found, "a call canceled before it ran can be started again")
+		require.True(t, found, "a call survives its parent process exiting and can be resumed")
+		require.Equal(t, []any{first.ID, "awaiting_authorization"}, []any{tool.ID, tool.State})
 	})
-	state, outcome := programState(t, f, first.ID)
-	require.Equal(t, []string{"completed", "canceled"}, []string{state, outcome})
 
-	retry := second.create(t, "job")
-	require.True(t, retry.Created)
-	require.NotEqual(t, first.ID, retry.ID)
 	claim := uuid.New()
-	_, found := second.claim(t, retry.ID, claim)
+	_, found := f.claim(t, first.ID, claim)
 	require.True(t, found)
-	ref := agentexecution.ProgramToolRef{ID: retry.ID, ProcessID: second.process, ClaimID: claim}
+	ref := agentexecution.ProgramToolRef{ID: first.ID, ProcessID: f.process, ClaimID: claim}
 	second.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
 		_, err := h.AuthorizeProgramTool(t.Context(), ref, time.Minute)
 		require.NoError(t, err)
@@ -664,11 +671,30 @@ func TestProgramToolKeyResumesAcrossCommands(t *testing.T) {
 		tool, found, err := resume(h, "a")
 		require.NoError(t, err)
 		require.True(t, found, "a finished call keeps returning its result")
-		require.Equal(t, []any{retry.ID, "completed"}, []any{tool.ID, tool.State})
+		require.Equal(t, []any{first.ID, "completed"}, []any{tool.ID, tool.State})
 	})
 	replay := second.create(t, "job")
 	require.False(t, replay.Created)
-	require.Equal(t, retry.ID, replay.ID)
+	require.Equal(t, first.ID, replay.ID)
+
+	canceled := second.create(t, "cancel-job")
+	second.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
+		_, err := h.Cancel(t.Context(), agentexecution.CancelInput{Reason: "agent_canceled", Message: "canceled"})
+		require.NoError(t, err)
+	})
+	state, outcome := programState(t, f, canceled.ID)
+	require.Equal(t, []string{"completed", "canceled"}, []string{state, outcome})
+	second.try(t, func(h *agentexecution.Handle) {
+		tool, found, err := h.ResumeProgramTool(t.Context(), agentexecution.CreateProgramToolInput{
+			ProcessID: second.process, Key: programKey("cancel-job"), Name: "storage_read",
+			Input: json.RawMessage(`{"path":"a"}`)})
+		require.NoError(t, err)
+		require.True(t, found, "reusing a canceled key returns the saved cancellation")
+		require.Equal(t, []any{canceled.ID, "completed"}, []any{tool.ID, tool.State})
+	})
+	canceledReplay := second.create(t, "cancel-job")
+	require.False(t, canceledReplay.Created)
+	require.Equal(t, canceled.ID, canceledReplay.ID)
 }
 
 func TestProgramToolCallsSurviveProcessEndingAndReapWhenAgentInactive(t *testing.T) {
@@ -713,7 +739,7 @@ func TestProgramToolCallsSurviveProcessEndingAndReapWhenAgentInactive(t *testing
 	require.Empty(t, reapable, "calls survive process ending while the agent is active")
 
 	_, err = f.pool.Exec(t.Context(),
-		`UPDATE agents SET state='completed', completed_at=statement_timestamp() WHERE id=$1`, f.agent)
+		`UPDATE agents SET state='archived', archived_at=statement_timestamp() WHERE id=$1`, f.agent)
 	require.NoError(t, err)
 	reapable, err = cell.ListProgramToolReapable(t.Context(), agentexecution.ReapableProgramTool{}, 10)
 	require.NoError(t, err)

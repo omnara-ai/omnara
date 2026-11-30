@@ -13,11 +13,11 @@ const (
 	ProgramToolCallContentText           = "text"
 	ProgramToolCallContentStructuredData = "structured_data"
 
-	ProgramToolCallMaxInputBytes  = MaxMessageBytes - 16*1024
-	ProgramToolCallMaxResultBytes = MaxMessageBytes - 16*1024
-	ProgramToolCallMaxKeyBytes    = 128
-	ProgramToolCallMaxNameBytes   = 256
-	ProgramToolCallMaxErrorBytes  = 4096
+	ProgramToolCallMaxInputBytes     = MaxMessageBytes - 16*1024
+	ProgramToolCallContentChunkBytes = 512 * 1024
+	ProgramToolCallMaxKeyBytes       = 128
+	ProgramToolCallMaxNameBytes      = 256
+	ProgramToolCallMaxErrorBytes     = 4096
 )
 
 func ValidProgramToolCallKey(key string) bool {
@@ -33,10 +33,9 @@ func ValidProgramToolCallKey(key string) bool {
 }
 
 type ProgramToolCallRequest struct {
-	Key              string          `json:"key"`
-	Name             string          `json:"name"`
-	Input            json.RawMessage `json:"input"`
-	KeepOnDisconnect bool            `json:"keep_on_disconnect,omitempty"`
+	Key   string          `json:"key"`
+	Name  string          `json:"name"`
+	Input json.RawMessage `json:"input"`
 }
 
 type ProgramToolCallResult struct {
@@ -64,15 +63,20 @@ type ToolCallReport struct {
 	Key       string `json:"key"`
 	OfferID   string `json:"offer_id,omitempty"`
 	ProgramToolCallResult
-	AckStatus      AckStatus `json:"ack_status,omitempty"`
-	ErrorCode      string    `json:"error_code,omitempty"`
-	Error          string    `json:"error,omitempty"`
-	CancelRecorded bool      `json:"cancel_recorded,omitempty"`
+	ContentChunk *ToolCallContentChunk `json:"content_chunk,omitempty"`
+	AckStatus    AckStatus             `json:"ack_status,omitempty"`
+	ErrorCode    string                `json:"error_code,omitempty"`
+	Error        string                `json:"error,omitempty"`
+}
+
+type ToolCallContentChunk struct {
+	Index int    `json:"index"`
+	Final bool   `json:"final,omitempty"`
+	Data  []byte `json:"data"`
 }
 
 type ToolCallCancel struct {
-	ProcessID  string `json:"process_id"`
-	Key        string `json:"key"`
-	OfferID    string `json:"offer_id,omitempty"`
-	DetachOnly bool   `json:"detach_only,omitempty"`
+	ProcessID string `json:"process_id"`
+	Key       string `json:"key"`
+	OfferID   string `json:"offer_id,omitempty"`
 }

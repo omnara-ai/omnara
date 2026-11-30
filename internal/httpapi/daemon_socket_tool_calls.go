@@ -25,9 +25,6 @@ const (
 	programToolCallLease        = time.Minute
 	programToolCallPoll         = 2 * time.Second
 	programToolCallFallbackPoll = 250 * time.Millisecond
-
-	programToolCallResultTooLarge = `{"error_code":"result_too_large",` +
-		`"error":"The tool result is too large for a tool call from a command."}`
 )
 
 type ProgramToolExecutor interface {
@@ -188,22 +185,42 @@ func (s *daemonSocket) reportToolCall(
 	report.ProcessID, report.Key, report.OfferID = offer.ProcessID, offer.Key, offer.OfferID
 	msg := daemonprotocol.Message{Type: daemonprotocol.MessageToolCallReport, ToolCallReport: &report}
 	report.Error = boundedToolCallError(report.Error)
-	if encoded, err := json.Marshal(msg); err != nil || len(encoded) > daemonprotocol.MaxMessageBytes {
-		report.Content = nil
-		if report.State == daemonprotocol.ProgramToolCallStateCompleted {
-			report.Outcome = daemonprotocol.ProgramToolCallOutcomeFailed
-			report.Content = []daemonprotocol.ProgramToolCallContent{{
-				Type:  daemonprotocol.ProgramToolCallContentStructuredData,
-				Value: json.RawMessage(programToolCallResultTooLarge),
-			}}
-		}
+	if encoded, err := json.Marshal(msg); err == nil && len(encoded) > daemonprotocol.MaxMessageBytes {
+		s.reportToolCallInChunks(ctx, report)
+		return
 	}
+	if s.sendToolCallReport(ctx, report) {
+		s.recordSocketEvent("tool_call_report", report.State, string(report.AckStatus))
+	}
+}
+
+func (s *daemonSocket) reportToolCallInChunks(ctx context.Context, report daemonprotocol.ToolCallReport) {
+	content, err := json.Marshal(report.Content)
+	if err != nil {
+		content = []byte("[]")
+	}
+	report.Content = nil
+	for index := 0; len(content) > 0; index++ {
+		size := min(len(content), daemonprotocol.ProgramToolCallContentChunkBytes)
+		report.ContentChunk = &daemonprotocol.ToolCallContentChunk{
+			Index: index, Final: size == len(content), Data: content[:size]}
+		if !s.sendToolCallReport(ctx, report) {
+			return
+		}
+		content = content[size:]
+	}
+	s.recordSocketEvent("tool_call_report", report.State, string(report.AckStatus))
+}
+
+func (s *daemonSocket) sendToolCallReport(ctx context.Context, report daemonprotocol.ToolCallReport) bool {
+	msg := daemonprotocol.Message{Type: daemonprotocol.MessageToolCallReport, ToolCallReport: &report}
 	select {
 	case s.toolSend <- daemonSocketOutbound{msg: msg}:
-		s.recordSocketEvent("tool_call_report", report.State, string(report.AckStatus))
+		return true
 	case <-s.done:
 	case <-ctx.Done():
 	}
+	return false
 }
 
 func boundedToolCallError(message string) string {
@@ -282,7 +299,6 @@ func (s *daemonSocket) serveToolCall(
 	}
 	abandoned := make(chan struct{})
 	defer close(abandoned)
-	var run *programToolRun
 	var running <-chan struct{}
 	claim, awaitingApproval, awaitingResult := true, false, false
 	for {
@@ -312,7 +328,16 @@ func (s *daemonSocket) serveToolCall(
 		}
 		switch record.State {
 		case executionstore.ToolCallStateCompleted:
-			server.resolveToolCallOverflow(ctx, ref, &report)
+			if err := server.restoreToolCallOverflow(ctx, ref, &report); err != nil {
+				server.log.Warn("program tool call result unavailable", "agent_id", ref.AgentID,
+					"tool_call_id", ref.ToolCallID, "error", err)
+				s.reportToolCall(ctx, offer, daemonprotocol.ToolCallReport{
+					AckStatus: daemonprotocol.AckStatusTransientError,
+					ErrorCode: daemonprotocol.ErrorCodeToolCallResultUnavailable,
+					Error: fmt.Sprintf("tool call %s finished (%s) but its saved result could not be read",
+						report.ToolCallID, report.Outcome)})
+				return
+			}
 			s.reportToolCall(ctx, offer, daemonprotocol.ToolCallReport{ProgramToolCallResult: report})
 			return
 		case executionstore.ToolCallStateAwaitingPermission:
@@ -332,8 +357,7 @@ func (s *daemonSocket) serveToolCall(
 		case executionstore.ToolCallStateAwaitingAuthorization:
 			if claim && running == nil {
 				//nolint:contextcheck // the run outlives this socket's context
-				run = server.runProgramToolCall(ref, abandoned)
-				running = run.done
+				running = server.runProgramToolCall(ref, abandoned).done
 			}
 		case executionstore.ToolCallStateWaiting, executionstore.ToolCallStateRunning:
 		}
@@ -373,7 +397,7 @@ func (s *daemonSocket) serveToolCall(
 				if nextRef.ToolCallID != ref.ToolCallID {
 					ref = nextRef
 					watching.Store(ref.ToolCallID)
-					run, running, claim = nil, nil, true
+					running, claim = nil, true
 				}
 			}
 		case <-timer.C:
@@ -520,67 +544,62 @@ func programToolCallResult(record executionstore.ToolCallRecord) (daemonprotocol
 	if len(record.ResultContentParts) == 0 {
 		return result, nil
 	}
-	blocks, err := publicevents.ToolResultContentBlocks(record.ResultContentParts)
+	result.Content, err = programToolCallContent(record.ResultContentParts)
+	return result, err
+}
+
+func programToolCallContent(parts json.RawMessage) ([]daemonprotocol.ProgramToolCallContent, error) {
+	blocks, err := publicevents.ToolResultContentBlocks(parts)
 	if err != nil {
-		return result, fmt.Errorf("decode program tool call result: %w", err)
+		return nil, fmt.Errorf("decode program tool call result: %w", err)
 	}
+	content := make([]daemonprotocol.ProgramToolCallContent, 0, len(blocks))
 	for _, block := range blocks {
 		encoded, err := block.MarshalJSON()
 		if err != nil {
-			return result, err
+			return nil, err
 		}
 		var item daemonprotocol.ProgramToolCallContent
 		if err := json.Unmarshal(encoded, &item); err != nil {
-			return result, fmt.Errorf("decode program tool call result: %w", err)
+			return nil, fmt.Errorf("decode program tool call result: %w", err)
 		}
-		result.Content = append(result.Content, item)
+		content = append(content, item)
 	}
-	return result, nil
+	return content, nil
 }
 
-// resolveToolCallOverflow detects tool results that were stored as overflow
-// artifacts and replaces the truncated preview with the full artifact content
-// when it fits in the wire protocol.
-func (s *Server) resolveToolCallOverflow(
+func (s *Server) restoreToolCallOverflow(
 	ctx context.Context, ref executionstore.ProgramToolCallRef, result *daemonprotocol.ProgramToolCallResult,
-) {
-	if result.State != daemonprotocol.ProgramToolCallStateCompleted || len(result.Content) < 2 {
-		return
+) error {
+	if len(result.Content) < 2 || result.Content[0].Type != daemonprotocol.ProgramToolCallContentStructuredData ||
+		result.Content[1].ArtifactID == "" {
+		return nil
 	}
 	var overflow struct {
+		Path        string `json:"path"`
 		Truncated   bool   `json:"truncated"`
 		ContentType string `json:"content_type"`
 	}
-	var artifactPublicID string
-	for _, c := range result.Content {
-		if c.Type == daemonprotocol.ProgramToolCallContentStructuredData && len(c.Value) > 0 {
-			_ = json.Unmarshal(c.Value, &overflow)
-		}
-		if c.ArtifactID != "" {
-			artifactPublicID = c.ArtifactID
-		}
+	_ = json.Unmarshal(result.Content[0].Value, &overflow)
+	if !overflow.Truncated || overflow.Path != toolcatalog.ArtifactVFSRoot+"/"+result.Content[1].ArtifactID {
+		return nil
 	}
-	if !overflow.Truncated || artifactPublicID == "" {
-		return
-	}
-	artifactID, err := publicid.Decode(publicid.KindArtifact, artifactPublicID)
+	artifactID, err := publicid.Decode(publicid.KindArtifact, result.Content[1].ArtifactID)
 	if err != nil {
-		return
+		return err
 	}
 	content, _, err := s.store.Artifacts().GetArtifactBlob(ctx, ref.ProjectID, ref.AgentID, artifactID)
-	if err != nil || len(content) > daemonprotocol.ProgramToolCallMaxResultBytes {
-		return
+	if err != nil {
+		return fmt.Errorf("read program tool call result: %w", err)
 	}
 	switch overflow.ContentType {
 	case "text/plain":
-		result.Content = []daemonprotocol.ProgramToolCallContent{
-			{Type: daemonprotocol.ProgramToolCallContentText, Text: string(content)},
-		}
+		result.Content = append([]daemonprotocol.ProgramToolCallContent{
+			{Type: daemonprotocol.ProgramToolCallContentText, Text: string(content)}}, result.Content[2:]...)
 	case "application/json":
-		result.Content = []daemonprotocol.ProgramToolCallContent{
-			{Type: daemonprotocol.ProgramToolCallContentStructuredData, Value: json.RawMessage(content)},
-		}
+		result.Content, err = programToolCallContent(content)
 	}
+	return err
 }
 
 func programToolCallRejection(s *Server, err error) toolCallRejectedError {
@@ -608,7 +627,7 @@ func programToolCallRejection(s *Server, err error) toolCallRejectedError {
 	case errors.Is(err, storeerr.ErrProgramToolCallLimitReached):
 		return toolCallRejectedError{status: daemonprotocol.AckStatusTransientError,
 			code: daemonprotocol.ErrorCodeToolCallLimitReached, message: fmt.Sprintf(
-				"this command already has %d tool calls in flight; wait for one to finish",
+				"this agent already has %d tool calls from commands in flight; wait for one to finish",
 				executionstore.MaxOpenProgramToolCalls)}
 	}
 	if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {

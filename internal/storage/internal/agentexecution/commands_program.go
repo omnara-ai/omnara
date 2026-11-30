@@ -195,9 +195,6 @@ func (h *Handle) resumeProgramTool(
 			}
 		}
 	}
-	if row.State == "completed" && storeutil.ValueOrZero(row.Outcome) == "canceled" {
-		return ProgramTool{}, false, nil
-	}
 	return programToolRecord(row), true, nil
 }
 
@@ -446,7 +443,7 @@ func (h *Handle) RunProgramTool(ctx context.Context, ref ProgramToolRef) error {
 		if err != nil {
 			return struct{}{}, err
 		}
-		if row.State != "waiting" || storeutil.ValueOrZero(row.ProgramClaimID) != ref.ClaimID {
+		if row.State != "waiting" || storeutil.ValueOrZero(row.ProgramClaimID) != ref.ClaimID || row.ClaimExpired {
 			return struct{}{}, storeerr.ErrProgramToolCallClaimLost
 		}
 		if err = h.transitionProgramTool(ctx, row, "running", ref.ClaimID, 0); err != nil {
@@ -464,7 +461,7 @@ func (h *Handle) ReleaseProgramTool(ctx context.Context, ref ProgramToolRef) err
 		if err != nil {
 			return struct{}{}, err
 		}
-		if row.State != "waiting" || storeutil.ValueOrZero(row.ProgramClaimID) != ref.ClaimID {
+		if (row.State != "waiting" && row.State != "running") || storeutil.ValueOrZero(row.ProgramClaimID) != ref.ClaimID {
 			return struct{}{}, storeerr.ErrProgramToolCallClaimLost
 		}
 		if err = h.transitionProgramTool(ctx, row, "ready", uuid.Nil, 0); err != nil {
@@ -487,11 +484,11 @@ func (h *Handle) CompleteProgramTool(
 		claimed := storeutil.ValueOrZero(row.ProgramClaimID) == ref.ClaimID
 		switch row.State {
 		case "completed":
-		case "waiting", "awaiting_authorization", "awaiting_permission", "ready":
+		case "waiting", "running", "awaiting_authorization", "awaiting_permission", "ready":
 			if !claimed {
 				return ProgramTool{}, storeerr.ErrProgramToolCallClaimLost
 			}
-			if row.State != "waiting" && outcome == "succeeded" {
+			if row.State != "waiting" && row.State != "running" && outcome == "succeeded" {
 				return ProgramTool{}, storeerr.ErrStateTransitionConflict
 			}
 		default:
@@ -519,15 +516,19 @@ func (h *Handle) CompleteProgramCustomTool(
 	})
 }
 
-func (h *Handle) cancelOpenProgramTools(ctx context.Context) error {
+func (h *Handle) cancelOpenProgramTools(ctx context.Context, reason string) error {
 	ids, err := executiondb.New().ListOpenProgramTools(ctx, h.unit.DB(),
 		executiondb.ListOpenProgramToolsParams{AgentID: h.route.AgentID})
 	if err != nil {
 		return err
 	}
+	code, message := "agent_canceled", "The agent was canceled before this call completed."
+	if reason == "agent_archived" {
+		code, message = "agent_archived", "The agent was archived before this call completed."
+	}
 	return h.stopProgramTools(ctx, ids, func(row executiondb.ReadProgramToolRow) bool {
 		return row.State != "completed"
-	}, "agent_canceled", "The agent was canceled before this call completed.")
+	}, code, message)
 }
 
 func (h *Handle) stopProgramToolsOfArchivedAgent(ctx context.Context) error {

@@ -41,33 +41,6 @@ func (q *Queries) InsertExecutionInteraction(ctx context.Context, db DBTX, arg I
 	return id, err
 }
 
-const insertExecutionResponse = `-- name: InsertExecutionResponse :one
-INSERT INTO agent_inputs(project_id,agent_id,state,actor_id,input_kind,delivery_mode,target_interaction_id,
- idempotency_scope,input_idempotency_key,queued_at,metadata)
-VALUES($1,$2,'received',$3,'interaction_response','immediate',
- $4,'agent_interaction_response',$4::uuid::text,statement_timestamp(),'{}'::jsonb)
-RETURNING id
-`
-
-type InsertExecutionResponseParams struct {
-	ProjectID     uuid.UUID
-	AgentID       uuid.UUID
-	ActorID       *uuid.UUID
-	InteractionID *uuid.UUID
-}
-
-func (q *Queries) InsertExecutionResponse(ctx context.Context, db DBTX, arg InsertExecutionResponseParams) (uuid.UUID, error) {
-	row := db.QueryRow(ctx, insertExecutionResponse,
-		arg.ProjectID,
-		arg.AgentID,
-		arg.ActorID,
-		arg.InteractionID,
-	)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
-}
-
 const listExecutionInteractions = `-- name: ListExecutionInteractions :many
 SELECT i.id FROM agent_interactions i JOIN tool_calls c ON c.agent_id=i.agent_id AND c.id=i.tool_call_id
 JOIN model_outputs o ON o.agent_id=c.agent_id AND o.id=c.model_output_id

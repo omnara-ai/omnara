@@ -87,11 +87,11 @@ type AgentInteractionReadProjection struct {
 	Request             json.RawMessage
 	Resolution          json.RawMessage
 	ResolvedByInputID   *uuid.UUID
-	ResolvedByActorID   *uuid.UUID
 	CreatedAt           time.Time
 	ResolvedAt          *time.Time
 	Destination         *json.RawMessage
 	PresentationReceipt *json.RawMessage
+	ResolvedByActorID   *uuid.UUID
 }
 
 type AgentMachineBinding struct {

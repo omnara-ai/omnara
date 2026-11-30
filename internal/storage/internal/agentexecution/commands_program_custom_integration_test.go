@@ -327,15 +327,16 @@ func TestProgramCustomToolSettledByItsAgent(t *testing.T) {
 					programPermission(t), nil)
 				require.NoError(t, err)
 			})
-			reason := "The agent was canceled before this call's result was submitted."
+			reason := "The agent was canceled before this call completed."
 			if mode == "cancel" {
 				f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
 					_, err := h.Cancel(t.Context(), agentexecution.CancelInput{Reason: "agent_canceled",
 						Message: "canceled"})
 					require.NoError(t, err)
 				})
-				state, _ := programState(t, f, asking.ID)
-				require.Equal(t, "awaiting_permission", state, "an approval keeps waiting as before")
+				state, outcome := programState(t, f, asking.ID)
+				require.Equal(t, []string{"completed", "canceled"}, []string{state, outcome},
+					"canceling the agent cancels pending approvals too")
 			} else {
 				reason = "The agent is no longer active."
 				_, err := f.pool.Exec(t.Context(), `UPDATE agents SET state='archived',archived_at=now() WHERE id=$1`,

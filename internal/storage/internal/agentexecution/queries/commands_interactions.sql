@@ -22,13 +22,6 @@ JOIN model_call_contexts m ON m.agent_id=o.agent_id AND m.id=o.model_call_contex
 WHERE i.agent_id=sqlc.arg(agent_id) AND i.state='open' AND m.turn_id=sqlc.arg(turn_id)
 ORDER BY i.id;
 
--- name: InsertExecutionResponse :one
-INSERT INTO agent_inputs(project_id,agent_id,state,actor_id,input_kind,delivery_mode,target_interaction_id,
- idempotency_scope,input_idempotency_key,queued_at,metadata)
-VALUES(sqlc.arg(project_id),sqlc.arg(agent_id),'received',sqlc.narg(actor_id),'interaction_response','immediate',
- sqlc.arg(interaction_id),'agent_interaction_response',sqlc.arg(interaction_id)::uuid::text,statement_timestamp(),'{}'::jsonb)
-RETURNING id;
-
 -- name: WriteExecutionPresentation :execrows
 UPDATE agent_interactions SET presentation_receipt=sqlc.arg(receipt)::jsonb
 WHERE agent_id=sqlc.arg(agent_id) AND id=sqlc.arg(id) AND destination=sqlc.arg(destination)::jsonb

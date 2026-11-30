@@ -84,12 +84,9 @@ func TestDaemonSocketProgramCustomToolCalls(t *testing.T) {
 	}
 	cancel(first, offer.OfferID)
 	first.toolCallsDone.Wait()
-	require.True(t, nextToolCallReport(t, first).CancelRecorded,
-		"the cancel is acknowledged so the daemon stops sending it")
 	stale := f.socket()
 	cancel(stale, "earlier")
 	stale.toolCallsDone.Wait()
-	require.True(t, nextToolCallReport(t, stale).CancelRecorded)
 
 	call := requestJSONWithHeaders(t, f.handler, http.MethodGet, agentPath+"/tool-calls/"+waiting.ToolCallID,
 		"", "", http.StatusOK, admin)
@@ -273,5 +270,78 @@ func TestDaemonSocketProgramCustomToolScalarResults(t *testing.T) {
 		require.Len(t, done.Content, 1)
 		require.Equal(t, daemonprotocol.ProgramToolCallContentStructuredData, done.Content[0].Type)
 		require.Equal(t, tc.value, string(done.Content[0].Value))
+	}
+}
+
+func TestDaemonSocketProgramToolOversizedResults(t *testing.T) {
+	t.Parallel()
+	f := newDaemonProgramToolCallFixture(t)
+	f.acceptProcess(t)
+	f.changeConfig(t, strings.Replace(programToolAgentYAML(true, "storage_list"), "code_mode:\n",
+		customProgramToolsYAML+"code_mode:\n", 1))
+	ctx := t.Context()
+	agentPath := "/api/v1/orgs/" + f.project.OrgID + "/projects/" + f.project.ProjectID + "/agents/" +
+		testPublicID(t, publicid.KindAgent, f.process.AgentUUID)
+	admin := authHeaders(f.project.AdminToken)
+	text := strings.Repeat("a", daemonprotocol.MaxMessageBytes-100)
+	result := func(socket *daemonSocket) daemonprotocol.ToolCallReport {
+		t.Helper()
+		var content []byte
+		for index := 0; ; index++ {
+			report := nextToolCallReport(t, socket)
+			if report.ContentChunk == nil {
+				require.Zero(t, index, "a result that fits is sent whole")
+				require.Less(t, len(report.Content[0].Text), len(text), "a result too large for one message is split")
+				return report
+			}
+			require.Empty(t, report.Content)
+			require.Equal(t, index, report.ContentChunk.Index)
+			require.LessOrEqual(t, len(report.ContentChunk.Data), daemonprotocol.ProgramToolCallContentChunkBytes)
+			content = append(content, report.ContentChunk.Data...)
+			if report.ContentChunk.Final {
+				require.NoError(t, json.Unmarshal(content, &report.Content))
+				return report
+			}
+		}
+	}
+
+	rows := `{"rows":["` + strings.Repeat("row", 40*1024) + `"]}`
+	for _, tc := range []struct {
+		key     string
+		outcome string
+		block   string
+		check   func(daemonprotocol.ProgramToolCallContent)
+	}{
+		{key: "large-text", outcome: daemonprotocol.ProgramToolCallOutcomeSucceeded,
+			block: `{"type":"text","text":"` + text + `"}`,
+			check: func(c daemonprotocol.ProgramToolCallContent) { require.Equal(t, text, c.Text) }},
+		{key: "large-structured", outcome: daemonprotocol.ProgramToolCallOutcomeSucceeded,
+			block: `{"type":"structured_data","value":` + rows + `}`,
+			check: func(c daemonprotocol.ProgramToolCallContent) { require.JSONEq(t, rows, string(c.Value)) }},
+		{key: "large-failure", outcome: daemonprotocol.ProgramToolCallOutcomeFailed,
+			block: `{"type":"structured_data","value":` + rows + `}`,
+			check: func(c daemonprotocol.ProgramToolCallContent) { require.JSONEq(t, rows, string(c.Value)) }},
+	} {
+		socket := f.socket()
+		offer := programToolOffer(f.process.ProcessID, tc.key, "create_ticket", `{"title":"large"}`)
+		require.NoError(t, socket.handleToolCallOffer(ctx, daemonprotocol.Message{ToolCallOffer: &offer}))
+		waiting := nextToolCallReport(t, socket)
+		require.Equal(t, daemonprotocol.ProgramToolCallStateAwaitingResult, waiting.State)
+		requestJSONWithHeaders(t, f.handler, http.MethodPost, agentPath+"/tool-calls/"+waiting.ToolCallID+"/result",
+			`{"outcome":"`+tc.outcome+`","content_blocks":[`+tc.block+`]}`, "", http.StatusCreated, admin)
+
+		for _, attempt := range []string{"first", "rerun"} {
+			done := result(socket)
+			socket.toolCallsDone.Wait()
+			require.Equal(t, daemonprotocol.ProgramToolCallStateCompleted, done.State, attempt)
+			require.Equal(t, tc.outcome, done.Outcome, "an oversized result keeps the tool's outcome")
+			require.Equal(t, waiting.ToolCallID, done.ToolCallID)
+			require.Len(t, done.Content, 1, "the command gets the tool's output, not a preview of it")
+			tc.check(done.Content[0])
+			if attempt == "first" {
+				socket = f.socket()
+				require.NoError(t, socket.handleToolCallOffer(ctx, daemonprotocol.Message{ToolCallOffer: &offer}))
+			}
+		}
 	}
 }

@@ -15,7 +15,7 @@ const getAgentInteraction = `-- name: GetAgentInteraction :one
 SELECT id, project_id, agent_id, turn_id,
        model_call_context_id, tool_call_id, provider_call_id,
        interaction_kind, state, request, resolution,
-       resolved_by_input_id, resolved_by_actor_id, created_at, resolved_at, destination, presentation_receipt
+       resolved_by_input_id, created_at, resolved_at, destination, presentation_receipt, resolved_by_actor_id
 FROM agent_interaction_read_projection
 WHERE project_id = $1
   AND agent_id = $2
@@ -44,11 +44,11 @@ func (q *Queries) GetAgentInteraction(ctx context.Context, arg GetAgentInteracti
 		&i.Request,
 		&i.Resolution,
 		&i.ResolvedByInputID,
-		&i.ResolvedByActorID,
 		&i.CreatedAt,
 		&i.ResolvedAt,
 		&i.Destination,
 		&i.PresentationReceipt,
+		&i.ResolvedByActorID,
 	)
 	return i, err
 }
@@ -57,7 +57,7 @@ const getAgentInteractionByToolCallKind = `-- name: GetAgentInteractionByToolCal
 SELECT id, project_id, agent_id, turn_id,
        model_call_context_id, tool_call_id, provider_call_id,
        interaction_kind, state, request, resolution,
-       resolved_by_input_id, resolved_by_actor_id, created_at, resolved_at, destination, presentation_receipt
+       resolved_by_input_id, created_at, resolved_at, destination, presentation_receipt, resolved_by_actor_id
 FROM agent_interaction_read_projection
 WHERE project_id = $1
   AND agent_id = $2
@@ -93,11 +93,11 @@ func (q *Queries) GetAgentInteractionByToolCallKind(ctx context.Context, arg Get
 		&i.Request,
 		&i.Resolution,
 		&i.ResolvedByInputID,
-		&i.ResolvedByActorID,
 		&i.CreatedAt,
 		&i.ResolvedAt,
 		&i.Destination,
 		&i.PresentationReceipt,
+		&i.ResolvedByActorID,
 	)
 	return i, err
 }

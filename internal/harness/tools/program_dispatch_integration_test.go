@@ -279,7 +279,7 @@ func TestProgramMCPToolCallRunsAsyncUnderRenewedClaim(t *testing.T) {
 		t.Fatal("MCP call did not start")
 	}
 	require.True(t, scope.Started())
-	require.Equal(t, executionstore.ToolCallStateWaiting, fixture.get(t, ctx, call.ID).State)
+	require.Equal(t, executionstore.ToolCallStateRunning, fixture.get(t, ctx, call.ID).State)
 	ref := executionstore.ProgramToolCallRef{ProjectID: toolsTestProjectID, AgentID: fixture.Agent.ID,
 		ProcessID: fixture.ProcessID, ToolCallID: call.ID, ClaimID: claim.ClaimID}
 	err := fixture.Store.Execution().RenewProgramToolCallClaim(ctx, ref, time.Minute)
@@ -309,8 +309,16 @@ func TestProgramMCPToolCallRunsAsyncUnderRenewedClaim(t *testing.T) {
 	require.NoError(t, err)
 	ref.ToolCallID, ref.ClaimID = blocked.ID, claim.ClaimID
 	err = fixture.Store.Execution().RenewProgramToolCallClaim(ctx, ref, time.Minute)
-	require.ErrorIs(t, err, storeerr.ErrProgramToolCallClaimLost)
+	require.NoError(t, err, "accepted calls survive parent process exit while the agent is active")
 	reaped, err := fixture.Store.Execution().ReapProgramToolCalls(ctx, 10)
+	require.NoError(t, err)
+	require.Zero(t, reaped)
+	_, err = fixture.Pool.Exec(ctx,
+		`UPDATE agents SET state='archived', archived_at=statement_timestamp() WHERE id=$1`, fixture.Agent.ID)
+	require.NoError(t, err)
+	err = fixture.Store.Execution().RenewProgramToolCallClaim(ctx, ref, time.Minute)
+	require.ErrorIs(t, err, storeerr.ErrProgramToolCallClaimLost)
+	reaped, err = fixture.Store.Execution().ReapProgramToolCalls(ctx, 10)
 	require.NoError(t, err)
 	require.Equal(t, 1, reaped)
 	close(release)

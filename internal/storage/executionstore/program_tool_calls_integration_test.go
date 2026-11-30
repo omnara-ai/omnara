@@ -218,6 +218,12 @@ func TestProgramToolCallsStore(t *testing.T) {
 	require.ErrorIs(t, err, storeerr.ErrProcessTerminal)
 	reaped, err := execution.ReapProgramToolCalls(ctx, 10)
 	require.NoError(t, err)
+	require.Zero(t, reaped, "calls survive process exit while the agent is active")
+	_, err = store.pool.Exec(ctx,
+		`UPDATE agents SET state='archived',archived_at=statement_timestamp() WHERE id=$1`, fixture.AgentID)
+	require.NoError(t, err)
+	reaped, err = execution.ReapProgramToolCalls(ctx, 10)
+	require.NoError(t, err)
 	require.Equal(t, 1, reaped)
 	ended, err := execution.GetToolCall(ctx, testProjectID, fixture.AgentID, third.ID)
 	require.NoError(t, err)

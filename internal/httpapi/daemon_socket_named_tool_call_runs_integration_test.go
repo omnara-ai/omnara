@@ -80,7 +80,7 @@ func TestDaemonSocketNamedToolCallRunsAfterItsOfferIsGone(t *testing.T) {
 			ctx, execution := t.Context(), f.project.Store.Execution()
 			ask := programToolOffer(f.process.ProcessID, "named-ask", toolcatalog.ToolNameStorageRead,
 				`{"path":"/memory/engineering/notes.md"}`)
-			ask.OfferID, ask.KeepOnDisconnect = "first", true
+			ask.OfferID = "first"
 
 			waiting := f.socket()
 			waitCtx, timeOut := context.WithCancel(ctx)
@@ -135,21 +135,17 @@ func TestDaemonSocketNamedToolCallRunsAfterItsOfferIsGone(t *testing.T) {
 	}
 }
 
-func TestDaemonSocketNamedToolCallDetachAndCancelPreserveCall(t *testing.T) {
+func TestDaemonSocketToolCallDetachPreservesCall(t *testing.T) {
 	t.Parallel()
-	for _, detachOnly := range []bool{true, false} {
-		name := "cancel"
-		if detachOnly {
-			name = "detach"
-		}
+	for _, name := range []string{"named", "generated"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			f := newDaemonProgramToolCallFixture(t)
 			f.acceptProcess(t)
 			ctx := t.Context()
-			ask := programToolOffer(f.process.ProcessID, "named-"+name, toolcatalog.ToolNameStorageRead,
+			ask := programToolOffer(f.process.ProcessID, name+"-key", toolcatalog.ToolNameStorageRead,
 				`{"path":"/memory/engineering/notes.md"}`)
-			ask.OfferID, ask.KeepOnDisconnect = "first", true
+			ask.OfferID = "first"
 
 			socket := f.socket()
 			require.NoError(t, socket.handleToolCallOffer(ctx, daemonprotocol.Message{ToolCallOffer: &ask}))
@@ -158,22 +154,18 @@ func TestDaemonSocketNamedToolCallDetachAndCancelPreserveCall(t *testing.T) {
 
 			require.NoError(t, socket.handleToolCallCancel(ctx, daemonprotocol.Message{
 				ToolCallCancel: &daemonprotocol.ToolCallCancel{
-					ProcessID: ask.ProcessID, Key: ask.Key, OfferID: ask.OfferID, DetachOnly: detachOnly,
+					ProcessID: ask.ProcessID, Key: ask.Key, OfferID: ask.OfferID,
 				},
 			}))
 			socket.toolCallsDone.Wait()
-			if !detachOnly {
-				ack := nextToolCallReport(t, socket)
-				require.True(t, ack.CancelRecorded)
-			}
 			socket.workMu.Lock()
 			active := socket.toolCallsActive
 			socket.workMu.Unlock()
-			require.Zero(t, active, "detaching or canceling a named call frees its socket slot")
+			require.Zero(t, active, "detaching a call frees its socket slot")
 			require.Zero(t, len(f.server.programToolRuns.pending), "pending server slot is freed")
 
 			state, _ := f.toolCallState(t, waiting.ToolCallID)
-			require.Equal(t, "awaiting_permission", state, "the named call remains open for approval")
+			require.Equal(t, "awaiting_permission", state, "the call remains open for approval")
 
 			callID, err := publicid.Decode(publicid.KindToolCall, waiting.ToolCallID)
 			require.NoError(t, err)
@@ -189,7 +181,7 @@ func TestDaemonSocketNamedToolCallDetachAndCancelPreserveCall(t *testing.T) {
 			require.Eventually(t, func() bool {
 				state, _ := f.toolCallState(t, waiting.ToolCallID)
 				return state == "completed"
-			}, 15*time.Second, 50*time.Millisecond, "the detached named call runs once approved")
+			}, 15*time.Second, 50*time.Millisecond, "the detached call runs once approved")
 		})
 	}
 }

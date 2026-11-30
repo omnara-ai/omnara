@@ -145,10 +145,6 @@ func mcpConnectionServes(conn executionstore.MCPConnectionRecord, server agentco
 	return nil
 }
 
-// reconcileMCPConnection reconciles MCP connection state for a program tool
-// call when the existing connection no longer matches the agent's current
-// config. This lets code-mode calls pick up MCP settings changes without
-// waiting for the next model worker turn.
 func (e Executor) reconcileMCPConnection(
 	ctx context.Context,
 	turn Turn,

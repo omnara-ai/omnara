@@ -44,7 +44,8 @@ FOR UPDATE OF c;
 -- name: TransitionProgramTool :execrows
 UPDATE tool_calls c SET state=sqlc.arg(next_state),program_claim_id=sqlc.narg(next_claim_id),
  program_claim_expires_at=CASE WHEN sqlc.narg(next_claim_id)::uuid IS NULL THEN NULL
- ELSE statement_timestamp()+sqlc.arg(lease_microseconds)::bigint*interval '1 microsecond' END
+ WHEN sqlc.arg(lease_microseconds)::bigint > 0 THEN statement_timestamp()+sqlc.arg(lease_microseconds)::bigint*interval '1 microsecond'
+ ELSE c.program_claim_expires_at END
 WHERE c.agent_id=sqlc.arg(agent_id) AND c.id=sqlc.arg(id) AND c.caller='program' AND c.state=sqlc.arg(previous_state)
  AND c.program_claim_id IS NOT DISTINCT FROM sqlc.narg(previous_claim_id)::uuid;
 

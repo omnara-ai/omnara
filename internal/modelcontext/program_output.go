@@ -44,7 +44,7 @@ const programmaticToolCallsGuidance = "Commands you start with `run_command` can
 	"you need. Before relying on fields of a tool's result that `run_command` doesn't show, check its " +
 	"`output_schema` with `omnarad call tool_search`. Examples, for a POSIX shell:\n```sh\n"
 
-const programmaticParallelExample = "# Run independent calls in parallel; a command can have 128 calls in flight.\n" +
+const programmaticParallelExample = "# Run independent calls in parallel; an agent can have 128 calls from commands in flight.\n" +
 	"# xargs waits for every call and exits nonzero if one fails\n" +
 	"omnarad call storage_list '{\"pattern\":\"/memory/notes/*.md\"}' | jq -r '.entries[]?.path' |\n" +
 	"  tr '\\n' '\\0' | xargs -0 -n 1 -P 16 sh -c 'jq -nc --arg path \"$1\" \"{path: \\$path}\" |\n" +

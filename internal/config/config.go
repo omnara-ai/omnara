@@ -514,12 +514,6 @@ func (cfg Config) ValidateAPI() error {
 	if err := validatePortWithName("OMNARA_API_METRICS_ADDR", cfg.APIMetricsAddr); err != nil {
 		return err
 	}
-	if cfg.APIProgramToolCapacity <= 0 {
-		return errors.New("OMNARA_API_PROGRAM_TOOL_CAPACITY must be positive")
-	}
-	if cfg.APIProgramToolPendingLimit <= 0 {
-		return errors.New("OMNARA_API_PROGRAM_TOOL_PENDING_LIMIT must be positive")
-	}
 	if !filepath.IsAbs(cfg.MCPRegistrySnapshotPath) {
 		return errors.New("OMNARA_MCP_REGISTRY_SNAPSHOT_PATH must be an absolute path")
 	}
@@ -544,6 +538,12 @@ func (cfg Config) ValidateAPI() error {
 	}
 	if err := validateSkillDownloadSigningKeyConfig(cfg); err != nil {
 		return err
+	}
+	if cfg.APIProgramToolCapacity <= 0 {
+		return errors.New("OMNARA_API_PROGRAM_TOOL_CAPACITY must be positive")
+	}
+	if cfg.APIProgramToolPendingLimit <= 0 {
+		return errors.New("OMNARA_API_PROGRAM_TOOL_PENDING_LIMIT must be positive")
 	}
 	if !filepath.IsAbs(cfg.MemoryDir) {
 		return errors.New("OMNARA_MEMORY_DIR must be an absolute path")

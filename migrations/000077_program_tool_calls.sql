@@ -260,11 +260,11 @@ SELECT interaction.id,
        interaction.request,
        interaction.resolution,
        interaction.resolved_by_input_id,
-       interaction.resolved_by_actor_id,
        interaction.created_at,
        interaction.resolved_at,
        interaction.destination,
-       interaction.presentation_receipt
+       interaction.presentation_receipt,
+       interaction.resolved_by_actor_id
 FROM agent_interactions interaction
 JOIN tool_call_read_projection tool_call ON tool_call.agent_id = interaction.agent_id
   AND tool_call.id = interaction.tool_call_id;

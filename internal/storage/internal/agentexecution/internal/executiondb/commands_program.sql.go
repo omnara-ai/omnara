@@ -407,7 +407,8 @@ func (q *Queries) RenewProgramToolClaim(ctx context.Context, db DBTX, arg RenewP
 const transitionProgramTool = `-- name: TransitionProgramTool :execrows
 UPDATE tool_calls c SET state=$1,program_claim_id=$2,
  program_claim_expires_at=CASE WHEN $2::uuid IS NULL THEN NULL
- ELSE statement_timestamp()+$3::bigint*interval '1 microsecond' END
+ WHEN $3::bigint > 0 THEN statement_timestamp()+$3::bigint*interval '1 microsecond'
+ ELSE c.program_claim_expires_at END
 WHERE c.agent_id=$4 AND c.id=$5 AND c.caller='program' AND c.state=$6
  AND c.program_claim_id IS NOT DISTINCT FROM $7::uuid
 `
