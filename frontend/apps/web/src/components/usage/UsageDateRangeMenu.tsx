@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import type { DateRange } from 'react-day-picker'
 
 import { CalendarIcon } from '@/components/icons'
@@ -6,6 +7,7 @@ import { Calendar } from '@/components/ui/calendar'
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
@@ -23,6 +25,7 @@ import {
   usageDateRangeLabel,
   usageRangePresetDays,
   usageRangePresetHours,
+  utcToday,
 } from '@/components/usage/usage-date-range'
 
 const allTimePreset = 'all'
@@ -45,11 +48,16 @@ export function UsageDateRangeMenu({
   value: UsageDateRange
   onChange: (value: UsageDateRange) => void
 }) {
+  const [today, setToday] = useState(utcToday)
   const selectedRange: DateRange | undefined =
     value.days === undefined && value.from ? { from: value.from, to: value.to } : undefined
 
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      onOpenChange={(open) => {
+        if (open) setToday(utcToday())
+      }}
+    >
       <DropdownMenuTrigger asChild>
         <Button variant="outline" size="sm" className="h-9 px-3 text-xs">
           <CalendarIcon className="size-3.5" />
@@ -100,6 +108,7 @@ export function UsageDateRangeMenu({
               mode="range"
               numberOfMonths={2}
               defaultMonth={value.from}
+              today={today}
               selected={selectedRange}
               onSelect={(range) => {
                 onChange(range?.from ? usageDateRange(range.from, range.to) : allTimeUsageRange)
@@ -107,6 +116,10 @@ export function UsageDateRangeMenu({
             />
           </DropdownMenuSubContent>
         </DropdownMenuSub>
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel className="text-muted-foreground text-xs">
+          Days are in UTC
+        </DropdownMenuLabel>
       </DropdownMenuContent>
     </DropdownMenu>
   )

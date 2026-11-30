@@ -4,6 +4,7 @@ package agentexecution_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/google/uuid"
@@ -217,6 +218,59 @@ SET LOCAL plan_cache_mode=force_generic_plan`)
 	require.LessOrEqual(t, integrationdb.PlanBuffers(t, raw), 60)
 	plan("../dbsqlc/budgets.sql.go", "ListScopedBudgets", f.org, f.project, nil, root, nil, nil, 51)
 	plan("internal/executiondb/commands_models.sql.go", "ExecutionModelRevision", root, f.project, f.config)
+}
+
+func TestScopedUsagePlans(t *testing.T) {
+	f := migratedExecutionFixture(t)
+	ctx := t.Context()
+	profile, version := uuid.New(), uuid.New()
+	_, err := f.pool.Exec(ctx, `WITH profile AS (
+INSERT INTO agent_profiles(id,project_id,name,current_version_id,created_at,updated_at)
+VALUES($1,$2,'usage',$3,now(),now()))
+INSERT INTO agent_profile_versions(id,project_id,profile_id,generation,agent_config_id,created_at)
+VALUES($3,$2,$1,1,$4,now())`, profile, f.project, version, f.config)
+	require.NoError(t, err)
+	root := f.createWithProfile(t, uuid.New(), uuid.Nil, profile)
+	family := []uuid.UUID{root, f.create(t, uuid.New(), root)}
+	tx, err := f.pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, `
+WITH ids AS (SELECT gen_random_uuid() AS id FROM generate_series(1,2000)),
+other AS (INSERT INTO agents(id,root_agent_id,org_id,project_id,state,current_config_id,created_at,updated_at)
+ SELECT id,id,$1,$2,'active',$3,now(),now() FROM ids RETURNING id)
+INSERT INTO daily_model_costs(org_id,project_id,agent_id,configured_model_revision_id,day,effective_cost_usd)
+SELECT $1,$2,agent,$5,day,1 FROM generate_series(current_date-30,current_date,interval '1 day') day
+CROSS JOIN (SELECT id FROM other UNION ALL SELECT unnest($4::uuid[])) scope(agent)`,
+		f.org, f.project, f.config, family, f.revision)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `ANALYZE agents; ANALYZE daily_model_costs`)
+	require.NoError(t, err)
+	plan := func(name, args string) {
+		t.Helper()
+		_, err := tx.Exec(ctx, "PREPARE "+name+" AS "+integrationdb.GeneratedQuery(t, "../dbsqlc/model_usage.sql.go", name))
+		require.NoError(t, err)
+		defer func() { _, _ = tx.Exec(ctx, "DEALLOCATE "+name) }()
+		var raw []byte
+		require.NoError(t, tx.QueryRow(ctx, "EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) EXECUTE "+name+"("+args+")").Scan(&raw))
+		read := 0
+		integrationdb.ReadPlan(t, raw).Walk(func(node integrationdb.PlanNode) {
+			if node.Relation == "daily_model_costs" {
+				require.Equal(t, "daily_model_costs_scope_day_idx", node.Index, "%s %s", name, raw)
+				require.Zero(t, node.Removed, "%s %s", name, raw)
+				read += int(node.Rows * node.Loops)
+			}
+		})
+		require.Equal(t, 2*31, read, "%s reads only the requested agents' buckets: %s", name, raw)
+	}
+	org, projects := fmt.Sprintf("'%s'", f.org), fmt.Sprintf("ARRAY['%s']::uuid[]", f.project)
+	plan("SumModelCallUsageByModel", fmt.Sprintf("%s,NULL,NULL,'%s',NULL,NULL,'%s',NULL,true", org, f.project, profile))
+	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+		_, err = tx.Exec(ctx, "SET LOCAL plan_cache_mode="+mode)
+		require.NoError(t, err)
+		plan("SumModelCallUsageByAgentTree", fmt.Sprintf("%s,%s,ARRAY['%s']::uuid[]", org, projects, root))
+		plan("SumModelCallUsageByAgentProfile", fmt.Sprintf("%s,NULL,%s,ARRAY['%s']::uuid[]", org, projects, profile))
+	}
 }
 
 func TestBudgetSpendFollowsTheTopLevelAgent(t *testing.T) {
