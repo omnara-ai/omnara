@@ -30,8 +30,9 @@ export function permissionModeOptions(
   modes: readonly ToolPermissionMode[] | undefined,
   ...selectable: (string | undefined)[]
 ): PermissionModeOption[] {
+  const shown = new Set(selectable)
   return (modes ?? [])
-    .filter((mode) => mode.name !== hiddenMode || selectable.includes(mode.name))
+    .filter((mode) => mode.name !== hiddenMode || shown.has(mode.name))
     .map((mode) => ({
       value: mode.name,
       label: mode.label,
