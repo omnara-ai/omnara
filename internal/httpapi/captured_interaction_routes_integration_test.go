@@ -836,15 +836,7 @@ func TestSlackActionsResolvePermissionAsIntegrationActor(t *testing.T) {
 	var resolution interactionform.Resolution
 	require.NoError(t, json.Unmarshal(current.Resolution, &resolution))
 	require.Equal(t, []int{toolpermission.AllowOptionIndex}, resolution.Answers[0].OptionIndices)
-	actorID, _ := interactionResolvingInput(
-		t,
-		t.Context(),
-		f.pool,
-		f.project.ProjectUUID,
-		f.record.AgentID,
-		f.record.ID,
-	)
-	actor, err := f.project.Store.Execution().GetActor(t.Context(), f.project.ProjectUUID, actorID)
+	actor, err := f.project.Store.Execution().GetActor(t.Context(), f.project.ProjectUUID, current.ResolvedByActorID)
 	require.NoError(t, err)
 	require.Equal(t, executionstore.ActorProviderIntegration, actor.Provider)
 	require.Equal(t, "U_OTHER", actor.ProviderUserID)
