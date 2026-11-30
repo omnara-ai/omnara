@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -483,18 +484,15 @@ func TestProgramMCPConnectionStaysReadyWhenTwoCommandsPrepareIt(t *testing.T) {
 	fixture := newIntegrationToolFixtureWithOptions(t, ctx, "program-mcp-race", toolFixtureOptions{
 		withMCP: true, mcpDeferred: true, extraYAML: "code_mode:\n  enabled: true\n",
 	})
-	both := make(chan struct{})
-	client := &ownedMCPToolClient{}
-	client.initialize = func() error {
-		if client.initializeCount.Load() >= 2 {
-			close(both)
-		}
-		select {
-		case <-both:
-		case <-time.After(2 * time.Second):
-		}
+	entered := make(chan struct{}, 2)
+	release := make(chan struct{})
+	releaseSetup := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseSetup)
+	client := &ownedMCPToolClient{initialize: func() error {
+		entered <- struct{}{}
+		<-release
 		return nil
-	}
+	}}
 	executor := Executor{Store: fixture.Store, MCP: client}
 	errs := make(chan error, 2)
 	for range 2 {
@@ -503,14 +501,51 @@ func TestProgramMCPConnectionStaysReadyWhenTwoCommandsPrepareIt(t *testing.T) {
 				ctx, toolsTestOrgID, toolsTestProjectID, fixture.Agent.ID, fixture.AgentConfig.ID)
 		}()
 	}
+	for range 2 {
+		select {
+		case <-entered:
+		case <-time.After(15 * time.Second):
+			t.Fatal("both preparers must be inside setup at the same time")
+		}
+	}
+	releaseSetup()
 	require.NoError(t, <-errs)
 	require.NoError(t, <-errs, "the preparer that loses the race reuses the ready connection")
-	require.EqualValues(t, 2, client.initializeCount.Load(), "both preparers ran setup at the same time")
 	conn, found, err := fixture.Store.Execution().GetMCPConnection(ctx, toolsTestProjectID, fixture.Agent.ID, "docs")
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, executionstore.MCPConnectionStateReady, conn.State)
 	require.Empty(t, conn.InitializeError)
+}
+
+func TestProgramMCPConnectionSetupCanceledMidwayIsNotAFailure(t *testing.T) {
+	ctx := context.Background()
+	fixture := newIntegrationToolFixtureWithOptions(t, ctx, "program-mcp-cancel", toolFixtureOptions{
+		withMCP: true, mcpDeferred: true, extraYAML: "code_mode:\n  enabled: true\n",
+	})
+	callCtx, hangUp := context.WithCancel(ctx)
+	defer hangUp()
+	var hungUp atomic.Bool
+	client := &ownedMCPToolClient{initialize: func() error {
+		if hungUp.CompareAndSwap(false, true) {
+			hangUp()
+			return callCtx.Err()
+		}
+		return nil
+	}}
+	executor := Executor{Store: fixture.Store, MCP: client}
+	require.Error(t, executor.PrepareProgramMCPConnections(
+		callCtx, toolsTestOrgID, toolsTestProjectID, fixture.Agent.ID, fixture.AgentConfig.ID))
+	conn, found, err := fixture.Store.Execution().GetMCPConnection(ctx, toolsTestProjectID, fixture.Agent.ID, "docs")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, executionstore.MCPConnectionStateInitializing, conn.State,
+		"a command that hangs up during setup does not fail the agent's connection")
+	require.Empty(t, conn.InitializeError)
+
+	require.NoError(t, executor.PrepareProgramMCPConnections(
+		ctx, toolsTestOrgID, toolsTestProjectID, fixture.Agent.ID, fixture.AgentConfig.ID),
+		"the next command sets the connection up straight away")
 }
 
 func TestProgramMCPConnectionRecoversAfterAFailedSetup(t *testing.T) {

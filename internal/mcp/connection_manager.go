@@ -201,6 +201,9 @@ func (m Manager) initializeOrMarkFailed(
 	if cause == nil {
 		return ConnectionResult{Conn: ready, Ready: true}, nil
 	}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return ConnectionResult{}, cause
+	}
 	return m.markConnectionFailed(ctx, projectID, agentID, conn, cause, true)
 }
 

@@ -1,7 +1,6 @@
 -- +goose NO TRANSACTION
 -- +goose Up
 
-DROP INDEX CONCURRENTLY IF EXISTS tool_calls_program_open_key_idx;
 DROP INDEX CONCURRENTLY IF EXISTS tool_calls_program_key_idx;
 
 CREATE UNIQUE INDEX CONCURRENTLY tool_calls_program_key_idx
@@ -16,6 +15,12 @@ DROP INDEX CONCURRENTLY IF EXISTS tool_calls_program_open_idx;
 
 CREATE INDEX CONCURRENTLY tool_calls_program_open_idx ON tool_calls(created_at, id)
     WHERE caller = 'program' AND state <> 'completed';
+
+DROP INDEX CONCURRENTLY IF EXISTS tool_calls_program_runnable_idx;
+
+CREATE INDEX CONCURRENTLY tool_calls_program_runnable_idx ON tool_calls(created_at, id)
+    WHERE caller = 'program'
+        AND (state = 'awaiting_authorization' OR (state = 'ready' AND type <> 'custom'));
 
 ALTER TABLE tool_calls VALIDATE CONSTRAINT tool_calls_caller_shape;
 

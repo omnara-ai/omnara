@@ -495,6 +495,33 @@ func TestProgramToolCallCLIKeepsItsKeyWhenALaterAttemptIsRefused(t *testing.T) {
 	require.Equal(t, ProgramToolCallExitUnavailable, code)
 	require.Len(t, daemon.recorded(), 1)
 	require.NotContains(t, stderr, "--idempotency-key", "a call refused outright has nothing to pick up")
+
+	backoff := programToolCallRetryBackoff
+	programToolCallRetryBackoff = time.Millisecond
+	t.Cleanup(func() { programToolCallRetryBackoff = backoff })
+	for name, earlier := range map[string]string{
+		"dropped until the retry limit": "",
+		"storage unavailable":           `{"ack_status":"transient_error","error_code":"storage_unavailable","error":"try again"}`,
+		"limit reached":                 `{"ack_status":"transient_error","error_code":"tool_call_limit_reached","error":"busy"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			daemon := startFakeToolCallDaemon(t, func(n int, _ fakeToolCallRequest) (int, http.Header, string) {
+				if n < programToolCallMaxAttempts-1 {
+					return http.StatusOK, nil, earlier
+				}
+				return http.StatusNotFound, nil, gone
+			})
+			code, _, stderr := runToolCallCLI(t, ProgramToolCallOptions{Tool: "storage_list"}, "")
+			require.Equal(t, ProgramToolCallExitUnavailable, code)
+			requests := daemon.recorded()
+			require.Len(t, requests, programToolCallMaxAttempts, "the refusal lands on the last attempt")
+			if name == "limit reached" {
+				require.NotContains(t, stderr, "--idempotency-key", "a call the server never took has nothing to pick up")
+				return
+			}
+			require.Contains(t, stderr, "--idempotency-key "+requests[0].Body.Key+" to pick it up")
+		})
+	}
 }
 
 func TestProgramToolCallCLICustomToolTransportFailurePrintsItsKey(t *testing.T) {

@@ -31,6 +31,8 @@ const (
 	programToolCallMaxBackoff  = 5 * time.Second
 )
 
+var programToolCallRetryBackoff = 250 * time.Millisecond
+
 type ProgramToolCallOutput string
 
 const (
@@ -164,7 +166,7 @@ func (c *programToolCaller) call(
 ) (daemonprotocol.ProgramToolCallResult, error) {
 	var last daemonprotocol.ProgramToolCallResult
 	uncertain := false
-	backoff := 250 * time.Millisecond
+	backoff := programToolCallRetryBackoff
 	for try := 1; ; try++ {
 		err := c.attempt(ctx, body, func(result daemonprotocol.ProgramToolCallResult) {
 			if result.State != daemonprotocol.ProgramToolCallStateCompleted && last.State != result.State {
@@ -172,24 +174,26 @@ func (c *programToolCaller) call(
 			}
 			last = result
 		})
-		if err == nil || ctx.Err() != nil || try >= programToolCallMaxAttempts {
+		if err == nil {
+			return last, nil
+		}
+		var status httpStatusError
+		refused := errors.As(err, &status)
+		if !refused || errors.As(err, new(programToolCallUncertainError)) {
+			uncertain = true
+		}
+		retryable := !refused || status.StatusCode == http.StatusTooManyRequests ||
+			status.StatusCode == http.StatusServiceUnavailable
+		if uncertain {
+			err = programToolCallUncertainError{err}
+		}
+		if ctx.Err() != nil || try >= programToolCallMaxAttempts || !retryable {
 			return last, err
 		}
 		delay := backoff
 		backoff = min(programToolCallMaxBackoff, 2*backoff)
-		var status httpStatusError
-		if !errors.As(err, &status) {
-			uncertain = true
-		} else {
-			if status.StatusCode != http.StatusTooManyRequests && status.StatusCode != http.StatusServiceUnavailable {
-				if uncertain {
-					err = programToolCallUncertainError{err}
-				}
-				return last, err
-			}
-			if retryAfter, ok := retryAfterDelay(err, time.Now()); ok {
-				delay = max(delay, retryAfter)
-			}
+		if retryAfter, ok := retryAfterDelay(err, time.Now()); ok && refused {
+			delay = max(delay, retryAfter)
 		}
 		if sleepErr := sleepContext(ctx, delay); sleepErr != nil {
 			if errors.As(err, new(programToolCallResultError)) {
@@ -233,8 +237,12 @@ func (c *programToolCaller) attempt(
 		case report.ErrorCode == daemonprotocol.ErrorCodeToolCallResultUnavailable:
 			return programToolCallResultError{message: report.Error}
 		case report.AckStatus == daemonprotocol.AckStatusTransientError:
-			return httpStatusError{StatusCode: http.StatusServiceUnavailable,
+			busy := httpStatusError{StatusCode: http.StatusServiceUnavailable,
 				Body: report.Error + " (" + report.ErrorCode + ")"}
+			if report.ErrorCode == daemonprotocol.ErrorCodeToolCallLimitReached {
+				return busy
+			}
+			return programToolCallUncertainError{busy}
 		case report.AckStatus != "":
 			return httpStatusError{StatusCode: http.StatusUnprocessableEntity,
 				Body: report.Error + " (" + report.ErrorCode + ")"}
