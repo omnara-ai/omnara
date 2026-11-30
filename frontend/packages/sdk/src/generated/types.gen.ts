@@ -90,7 +90,7 @@ export type AgentConfigDefinitionGitCredentials = {
      */
     repository_ids?: Array<number>;
     /**
-     * Prevents pushing and opening or approving pull requests, even if the integration allows it.
+     * Restricts this agent's Git and gh credentials to read-only, preventing code pushes and pull request or issue writes even if the integration allows them.
      */
     read_only?: boolean;
 };
@@ -5936,9 +5936,9 @@ export type IntegrationSettings = {
 export type GitHubIntegrationSettings = {
     launcher?: GitHubIntegrationLauncher;
     /**
-     * Let agents push code
+     * Allow GitHub writes
      *
-     * Git credentials can push and open or approve pull requests. Off by default: read-only.
+     * Allows Git and gh credentials to push code and write pull requests and issues when the GitHub App grants them. Off by default. An agent with read_only enabled remains read-only.
      */
     code_write?: boolean;
 };

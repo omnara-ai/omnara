@@ -59,7 +59,7 @@ GitHub App. So there are two ways to post the recording:
 | --- | --- | --- |
 | Reviewers see | An animated GIF in the comment, linked to the MP4 | A video player in the comment |
 | Posted by | The GitHub App | The person whose token it is |
-| Needs | The App allowed to push ("Let agents push code") | A fine-grained personal access token, stored as an Omnara secret |
+| Needs | The App allowed to push ("Allow GitHub writes") | A fine-grained personal access token, stored as an Omnara secret |
 | Stored | In your repository, on a hidden ref | In GitHub's attachment storage |
 
 **GIF.** The agent commits `video.gif` and `video.mp4` to the ref

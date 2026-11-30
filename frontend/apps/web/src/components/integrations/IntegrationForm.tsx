@@ -66,13 +66,13 @@ export function IntegrationForm({
           {integrationKind === 'github_pr' && (
             <div role="group" aria-labelledby={`${id}-label`} className="flex flex-col gap-3">
               <span id={`${id}-label`} className="type-label">
-                Git credentials
+                GitHub credentials
               </span>
               <CheckboxField
                 className="items-start"
                 inputClassName="mt-0.5"
-                label="Let agents push code"
-                description="Without this, agents can clone but not push, open or approve pull requests."
+                label="Allow GitHub writes"
+                description="Allows Git and gh to push code and write pull requests and issues, subject to the GitHub App’s permissions. Individual agents can restrict their credentials to read-only."
                 checked={values.codeWrite}
                 disabled={!canEdit || busy || stale}
                 onChange={(event) => {

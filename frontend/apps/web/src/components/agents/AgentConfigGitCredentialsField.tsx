@@ -54,7 +54,7 @@ export function AgentConfigGitCredentialsField({
   return (
     <FieldGroup className="bg-card rounded-xl border px-4 py-4 sm:px-5">
       <Field>
-        <FieldLabel htmlFor="agent-config-git-credentials">Git credentials</FieldLabel>
+        <FieldLabel htmlFor="agent-config-git-credentials">GitHub credentials</FieldLabel>
         <div className="mt-2">
           <IntegrationCombobox
             id="agent-config-git-credentials"
@@ -69,7 +69,7 @@ export function AgentConfigGitCredentialsField({
           />
         </div>
         <FieldDescription>
-          Authenticate git on this agent’s machines with a GitHub integration.
+          Authenticate Git and gh on this agent’s machines with a GitHub integration.
         </FieldDescription>
       </Field>
       {value != null && (
@@ -103,8 +103,8 @@ export function AgentConfigGitCredentialsField({
           <CheckboxField
             className="items-start"
             inputClassName="mt-0.5"
-            label="Read only"
-            description="Agents can clone but not push, open or approve pull requests, even if the integration allows it."
+            label="Restrict these credentials to read-only"
+            description="Prevents this agent’s Git and gh credentials from pushing code or writing pull requests and issues, even if the integration allows writes."
             checked={value.read_only === true}
             onChange={(event) => {
               onChange(

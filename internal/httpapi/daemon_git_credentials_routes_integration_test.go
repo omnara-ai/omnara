@@ -418,7 +418,7 @@ func TestDaemonGitCredentialsReadOnlyUnlessIntegrationAllowsCodeWrite(t *testing
 	f.request(t, f.process.Token, f.process.ProcessID, http.StatusOK)
 	requested, _ = f.mintBody.Load().(string)
 	require.JSONEq(t, `{"permissions":{"contents":"write","pull_requests":"write",`+
-		`"checks":"read","statuses":"read","actions":"read","issues":"read","metadata":"read"}}`, requested)
+		`"checks":"read","statuses":"read","actions":"read","issues":"write","metadata":"read"}}`, requested)
 	require.EqualValues(t, 2, f.minted.Load(), "read-only and write credentials are cached separately")
 	setSettings(`{}`)
 	readOnly := f.request(t, f.process.Token, f.process.ProcessID, http.StatusOK)

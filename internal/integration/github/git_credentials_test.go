@@ -100,13 +100,13 @@ func TestInstallationGitCredentialsRequestOnlyGrantedOptionalPermissions(t *test
 	grants := func(contents string) map[string]string {
 		return map[string]string{
 			"contents": contents, "pull_requests": "write", "metadata": "read",
-			"checks": "write", "statuses": "read", "actions": "read", "issues": "read",
+			"checks": "write", "statuses": "read", "actions": "read", "issues": "write",
 		}
 	}
 	full := func(contents string) map[string]string {
 		return map[string]string{
 			"contents": contents, "pull_requests": contents, "metadata": "read",
-			"checks": "read", "statuses": "read", "actions": "read", "issues": "read",
+			"checks": "read", "statuses": "read", "actions": "read", "issues": contents,
 		}
 	}
 	for _, tc := range []struct {
@@ -116,6 +116,14 @@ func TestInstallationGitCredentialsRequestOnlyGrantedOptionalPermissions(t *test
 		requested      []map[string]string
 	}{
 		{name: "everything granted", write: true, granted: grants("write"), requested: []map[string]string{full("write")}},
+		{name: "read never inherits optional writes", granted: grants("write"), requested: []map[string]string{full("read")}},
+		{
+			name: "write without issues permission", write: true,
+			granted: map[string]string{"contents": "write", "pull_requests": "write", "metadata": "read"},
+			requested: []map[string]string{
+				full("write"), {"contents": "write", "pull_requests": "write", "metadata": "read"},
+			},
+		},
 		{
 			name: "push with read-only pull requests and no CI", write: true,
 			granted: map[string]string{"contents": "write", "pull_requests": "read", "metadata": "read", "issues": "read"},
