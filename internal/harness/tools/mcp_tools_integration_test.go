@@ -33,6 +33,7 @@ type ownedMCPToolClient struct {
 	initializeCount atomic.Int32
 	callToolCount   atomic.Int32
 	callTool        func(context.Context) (*sdkmcp.CallToolResult, error)
+	initialize      func() error
 }
 
 func (*ownedMCPToolClient) Discover(context.Context, mcp.Conn, string) (mcp.DiscoverResult, error) {
@@ -48,6 +49,11 @@ func (c *ownedMCPToolClient) Initialize(
 	string,
 ) (string, mcp.InitializeResult, error) {
 	c.initializeCount.Add(1)
+	if c.initialize != nil {
+		if err := c.initialize(); err != nil {
+			return "", mcp.InitializeResult{}, err
+		}
+	}
 	return "refreshed-session", mcp.InitializeResult{
 		ProtocolVersion:    mcp.LegacyProtocolVersion,
 		ServerCapabilities: json.RawMessage(`{"tools":{}}`),

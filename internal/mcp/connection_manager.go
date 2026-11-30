@@ -137,7 +137,7 @@ func (m Manager) refreshReadyOrMarkFailed(
 	if err == nil || errors.As(err, &initErr) {
 		return result, err
 	}
-	return m.markConnectionFailed(ctx, projectID, agentID, conn, err)
+	return m.markConnectionFailed(ctx, projectID, agentID, conn, err, false)
 }
 
 func (m Manager) initializePending(
@@ -201,7 +201,7 @@ func (m Manager) initializeOrMarkFailed(
 	if cause == nil {
 		return ConnectionResult{Conn: ready, Ready: true}, nil
 	}
-	return m.markConnectionFailed(ctx, projectID, agentID, conn, cause)
+	return m.markConnectionFailed(ctx, projectID, agentID, conn, cause, true)
 }
 
 func (m Manager) markConnectionFailed(
@@ -209,13 +209,18 @@ func (m Manager) markConnectionFailed(
 	projectID, agentID uuid.UUID,
 	conn executionstore.MCPConnectionRecord,
 	cause error,
+	initializing bool,
 ) (ConnectionResult, error) {
 	if errors.Is(cause, ErrConnectionConfigChanged) {
 		return ConnectionResult{}, cause
 	}
 	ctx, cancel := failureRecordContext(ctx)
 	defer cancel()
-	failed, markErr := m.Execution.MarkMCPConnectionFailed(
+	mark := m.Execution.MarkMCPConnectionFailed
+	if initializing {
+		mark = m.Execution.MarkMCPConnectionInitializationFailed
+	}
+	failed, markErr := mark(
 		ctx,
 		projectID,
 		agentID,
@@ -223,6 +228,17 @@ func (m Manager) markConnectionFailed(
 		conn.Generation,
 		sanitizeInitializationError(cause.Error()),
 	)
+	if initializing && errors.Is(markErr, storeerr.ErrStateTransitionConflict) {
+		current, found, err := m.Execution.GetMCPConnectionByID(ctx, projectID, agentID, conn.ID)
+		switch {
+		case err != nil || !found || current.Generation != conn.Generation:
+		case current.State == executionstore.MCPConnectionStateReady:
+			return ConnectionResult{Conn: current, Ready: true}, nil
+		case current.State == executionstore.MCPConnectionStateFailed:
+			return ConnectionResult{Conn: current, Changed: true},
+				&InitializationError{Cause: cause, Recorded: true, Err: cause}
+		}
+	}
 	if markErr != nil {
 		return ConnectionResult{}, &InitializationError{
 			Cause:    cause,

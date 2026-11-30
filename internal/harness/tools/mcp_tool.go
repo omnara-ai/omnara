@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -139,6 +140,8 @@ func mcpConnectionServes(conn executionstore.MCPConnectionRecord, server agentco
 	return nil
 }
 
+const programMCPRetryCooldown = 30 * time.Second
+
 func (e Executor) mcpManager() mcp.Manager {
 	return mcp.Manager{
 		Execution:            e.Store.Execution(),
@@ -192,11 +195,25 @@ func (e Executor) PrepareProgramMCPConnections(
 		if !configured || conn.State == executionstore.MCPConnectionStateReady {
 			continue
 		}
+		if conn.State == executionstore.MCPConnectionStateFailed &&
+			time.Since(conn.UpdatedAt) < programMCPRetryCooldown {
+			errs[index] = fmt.Errorf("mcp server %q failed to connect recently", conn.ServerKey)
+			continue
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, errs[index] = manager.EnsureConnection(
-				ctx, orgID, projectID, agentID, conn, server, mcp.TriggerTurnContinue)
+			result, err := manager.EnsureConnection(
+				ctx, orgID, projectID, agentID, conn, server, mcp.TriggerTurnStart)
+			if err != nil || result.Ready {
+				errs[index] = err
+				return
+			}
+			current, found, err := e.Store.Execution().GetMCPConnection(ctx, projectID, agentID, conn.ServerKey)
+			if err == nil && (!found || current.State != executionstore.MCPConnectionStateReady) {
+				err = fmt.Errorf("mcp server %q is not ready", conn.ServerKey)
+			}
+			errs[index] = err
 		}()
 	}
 	wg.Wait()

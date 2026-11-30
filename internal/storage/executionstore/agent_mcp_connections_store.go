@@ -389,6 +389,25 @@ func (s *Store) MarkMCPConnectionFailed(
 	generationObserved int64,
 	initializeError string,
 ) (MCPConnectionRecord, error) {
+	return s.markMCPConnectionFailed(ctx, projectID, agentID, id, generationObserved, initializeError, false)
+}
+
+func (s *Store) MarkMCPConnectionInitializationFailed(
+	ctx context.Context,
+	projectID, agentID, id uuid.UUID,
+	generationObserved int64,
+	initializeError string,
+) (MCPConnectionRecord, error) {
+	return s.markMCPConnectionFailed(ctx, projectID, agentID, id, generationObserved, initializeError, true)
+}
+
+func (s *Store) markMCPConnectionFailed(
+	ctx context.Context,
+	projectID, agentID, id uuid.UUID,
+	generationObserved int64,
+	initializeError string,
+	initializingOnly bool,
+) (MCPConnectionRecord, error) {
 	if projectID == uuid.Nil || agentID == uuid.Nil || id == uuid.Nil {
 		return MCPConnectionRecord{}, errors.New("project, agent, and connection id are required")
 	}
@@ -403,6 +422,7 @@ func (s *Store) MarkMCPConnectionFailed(
 			ID:                 id,
 			GenerationObserved: generationObserved,
 			InitializeError:    initializeError,
+			InitializingOnly:   initializingOnly,
 		},
 	)
 	if errors.Is(err, pgx.ErrNoRows) {

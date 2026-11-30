@@ -474,6 +474,29 @@ func TestProgramToolCallCLIPrintsItsKeyBeforeAnyReport(t *testing.T) {
 	require.NotContains(t, stderr.String(), "--idempotency-key", "a refused call has nothing to pick up")
 }
 
+func TestProgramToolCallCLIKeepsItsKeyWhenALaterAttemptIsRefused(t *testing.T) {
+	gone := `{"error":"no running process can call tools here","code":"not_found"}`
+	daemon := startFakeToolCallDaemon(t, func(n int, _ fakeToolCallRequest) (int, http.Header, string) {
+		if n == 0 {
+			return http.StatusOK, nil, ""
+		}
+		return http.StatusNotFound, nil, gone
+	})
+	code, _, stderr := runToolCallCLI(t, ProgramToolCallOptions{Tool: "storage_list"}, "")
+	require.Equal(t, ProgramToolCallExitUnavailable, code)
+	requests := daemon.recorded()
+	require.Len(t, requests, 2)
+	require.Contains(t, stderr, "if the call started it is still open, so run it again with "+
+		"--idempotency-key "+requests[0].Body.Key+" to pick it up",
+		"the first attempt may have started the call before its stream dropped")
+
+	daemon = startFakeToolCallDaemon(t, reply(http.StatusNotFound, gone))
+	code, _, stderr = runToolCallCLI(t, ProgramToolCallOptions{Tool: "storage_list"}, "")
+	require.Equal(t, ProgramToolCallExitUnavailable, code)
+	require.Len(t, daemon.recorded(), 1)
+	require.NotContains(t, stderr, "--idempotency-key", "a call refused outright has nothing to pick up")
+}
+
 func TestProgramToolCallCLICustomToolTransportFailurePrintsItsKey(t *testing.T) {
 	last := daemonprotocol.ProgramToolCallResult{
 		ToolCallID: "tc_drop", State: daemonprotocol.ProgramToolCallStateAwaitingResult,

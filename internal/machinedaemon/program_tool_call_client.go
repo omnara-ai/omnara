@@ -163,6 +163,7 @@ func (c *programToolCaller) call(
 	ctx context.Context, body []byte, waiting func(state string),
 ) (daemonprotocol.ProgramToolCallResult, error) {
 	var last daemonprotocol.ProgramToolCallResult
+	uncertain := false
 	backoff := 250 * time.Millisecond
 	for try := 1; ; try++ {
 		err := c.attempt(ctx, body, func(result daemonprotocol.ProgramToolCallResult) {
@@ -177,8 +178,13 @@ func (c *programToolCaller) call(
 		delay := backoff
 		backoff = min(programToolCallMaxBackoff, 2*backoff)
 		var status httpStatusError
-		if errors.As(err, &status) {
+		if !errors.As(err, &status) {
+			uncertain = true
+		} else {
 			if status.StatusCode != http.StatusTooManyRequests && status.StatusCode != http.StatusServiceUnavailable {
+				if uncertain {
+					err = programToolCallUncertainError{err}
+				}
 				return last, err
 			}
 			if retryAfter, ok := retryAfterDelay(err, time.Now()); ok {
@@ -240,6 +246,10 @@ func (c *programToolCaller) attempt(
 	}
 }
 
+type programToolCallUncertainError struct{ error }
+
+func (e programToolCallUncertainError) Unwrap() error { return e.error }
+
 type programToolCallResultError struct{ message string }
 
 func (e programToolCallResultError) Error() string { return e.message }
@@ -274,6 +284,7 @@ func reportProgramToolCallError(
 	var status httpStatusError
 	var unfetched programToolCallResultError
 	pending := last.ToolCallID != "" && last.State != daemonprotocol.ProgramToolCallStateCompleted
+	uncertain := errors.As(err, new(programToolCallUncertainError))
 	rerun := "the same --idempotency-key"
 	if !resumable {
 		rerun = "--idempotency-key " + key
@@ -290,7 +301,7 @@ func reportProgramToolCallError(
 		switch status.StatusCode {
 		case http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusGone,
 			http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
-			if pending {
+			if pending || uncertain {
 				_, _ = fmt.Fprintf(stderr, "omnarad call: %s: %s; %s\n", tool, status.Body, recovery)
 			} else {
 				_, _ = fmt.Fprintf(stderr, "omnarad call: %s: %s\n", tool, status.Body)

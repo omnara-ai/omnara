@@ -478,6 +478,81 @@ func TestProgramMCPConnectionsArePreparedBeforeDiscovery(t *testing.T) {
 	require.Equal(t, initialized, client.initializeCount.Load(), "a ready connection is left alone")
 }
 
+func TestProgramMCPConnectionStaysReadyWhenTwoCommandsPrepareIt(t *testing.T) {
+	ctx := context.Background()
+	fixture := newIntegrationToolFixtureWithOptions(t, ctx, "program-mcp-race", toolFixtureOptions{
+		withMCP: true, mcpDeferred: true, extraYAML: "code_mode:\n  enabled: true\n",
+	})
+	both := make(chan struct{})
+	client := &ownedMCPToolClient{}
+	client.initialize = func() error {
+		if client.initializeCount.Load() >= 2 {
+			close(both)
+		}
+		select {
+		case <-both:
+		case <-time.After(2 * time.Second):
+		}
+		return nil
+	}
+	executor := Executor{Store: fixture.Store, MCP: client}
+	errs := make(chan error, 2)
+	for range 2 {
+		go func() {
+			errs <- executor.PrepareProgramMCPConnections(
+				ctx, toolsTestOrgID, toolsTestProjectID, fixture.Agent.ID, fixture.AgentConfig.ID)
+		}()
+	}
+	require.NoError(t, <-errs)
+	require.NoError(t, <-errs, "the preparer that loses the race reuses the ready connection")
+	require.EqualValues(t, 2, client.initializeCount.Load(), "both preparers ran setup at the same time")
+	conn, found, err := fixture.Store.Execution().GetMCPConnection(ctx, toolsTestProjectID, fixture.Agent.ID, "docs")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, executionstore.MCPConnectionStateReady, conn.State)
+	require.Empty(t, conn.InitializeError)
+}
+
+func TestProgramMCPConnectionRecoversAfterAFailedSetup(t *testing.T) {
+	ctx := context.Background()
+	fixture := newIntegrationToolFixtureWithOptions(t, ctx, "program-mcp-recover", toolFixtureOptions{
+		withMCP: true, mcpDeferred: true, extraYAML: "code_mode:\n  enabled: true\n",
+	})
+	var down atomic.Bool
+	down.Store(true)
+	client := &ownedMCPToolClient{initialize: func() error {
+		if down.Load() {
+			return &mcp.HTTPError{Status: http.StatusBadRequest, Body: []byte("not configured yet")}
+		}
+		return nil
+	}}
+	executor := Executor{Store: fixture.Store, MCP: client}
+	prepare := func() error {
+		return executor.PrepareProgramMCPConnections(
+			ctx, toolsTestOrgID, toolsTestProjectID, fixture.Agent.ID, fixture.AgentConfig.ID)
+	}
+	state := func() executionstore.MCPConnectionState {
+		t.Helper()
+		conn, found, err := fixture.Store.Execution().GetMCPConnection(ctx, toolsTestProjectID, fixture.Agent.ID, "docs")
+		require.NoError(t, err)
+		require.True(t, found)
+		return conn.State
+	}
+	require.Error(t, prepare())
+	require.Equal(t, executionstore.MCPConnectionStateFailed, state())
+
+	down.Store(false)
+	attempts := client.initializeCount.Load()
+	require.Error(t, prepare(), "a server that just failed is not retried on every call")
+	require.Equal(t, attempts, client.initializeCount.Load())
+
+	_, err := fixture.Pool.Exec(ctx, `UPDATE agent_mcp_connections SET updated_at = updated_at - interval '1 hour'
+ WHERE agent_id = $1`, fixture.Agent.ID)
+	require.NoError(t, err)
+	require.NoError(t, prepare(), "the server is retried without a config change or a model turn")
+	require.Equal(t, executionstore.MCPConnectionStateReady, state())
+}
+
 func TestProgramMCPToolCallKeepsUnknownOutcomeWhenResponseIsLost(t *testing.T) {
 	ctx := t.Context()
 	fixture := newProgramToolFixture(t, ctx, "program-mcp-lost", true)
