@@ -1,6 +1,9 @@
 package oteltrace
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 const (
 	testTraceParent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
@@ -47,8 +50,12 @@ func TestNormalizeTraceContext(t *testing.T) {
 	if parent, state := NormalizeTraceContext("garbage", testTraceState); parent != "" || state != "" {
 		t.Fatalf("a malformed traceparent is ignored with its tracestate, got %q %q", parent, state)
 	}
+	// Members may be padded with spaces and tabs, and may be empty.
+	if _, state := NormalizeTraceContext(testTraceParent, " vendor=value,\tother=1 ,, "); state != testTraceState {
+		t.Fatalf("padding around tracestate members is removed, got %q", state)
+	}
 	for name, tracestate := range map[string]string{
-		"too long":      string(make([]byte, maxTraceStateBytes+1)),
+		"too long":      "vendor=" + strings.Repeat("a", maxTraceStateBytes),
 		"not printable": "vendor=va\nlue",
 	} {
 		if parent, state := NormalizeTraceContext(testTraceParent, tracestate); parent != testTraceParent || state != "" {

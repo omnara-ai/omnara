@@ -81,8 +81,17 @@ func decodeLowerHex(target []byte, text string) bool {
 	return err == nil
 }
 
+// normalizeTraceState returns the tracestate list with the optional spaces
+// and tabs around its members, and its empty members, removed.
 func normalizeTraceState(tracestate string) string {
-	tracestate = strings.TrimSpace(tracestate)
+	members := strings.Split(tracestate, ",")
+	kept := members[:0]
+	for _, member := range members {
+		if member = strings.Trim(member, " \t"); member != "" {
+			kept = append(kept, member)
+		}
+	}
+	tracestate = strings.Join(kept, ",")
 	if len(tracestate) > maxTraceStateBytes {
 		return ""
 	}
