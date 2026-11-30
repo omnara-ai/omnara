@@ -1,0 +1,105 @@
+name: Live Kubernetes Provider
+
+# Narrow, fast feedback loop for the Kubernetes machine provider:
+# kind cluster + namespace-scoped ServiceAccount + the two live tests the
+# upstream maintainers asked for. No external provider credentials required.
+on:
+  push:
+    branches: [kubernetes-provider]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live-kubernetes:
+    name: Live Kubernetes Provider Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: live-kubernetes-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        id: go
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Create kind cluster for Kubernetes provider live tests
+        id: kind
+        run: |
+          set -euo pipefail
+          kind create cluster --name omnara-live --wait 120s
+          kubectl create namespace omnara-live-test --dry-run=client -o yaml | kubectl apply -f -
+          kubectl -n omnara-live-test create serviceaccount omnara-live-test --dry-run=client -o yaml | kubectl apply -f -
+          cat <<'YAML' | kubectl apply -f -
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: Role
+          metadata:
+            name: omnara-live-test
+            namespace: omnara-live-test
+          rules:
+            - apiGroups: [""]
+              resources: ["pods"]
+              verbs: [get, list, watch, create, delete]
+            - apiGroups: [""]
+              resources: ["secrets"]
+              verbs: [get, list, watch, create, update, patch, delete]
+          ---
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: RoleBinding
+          metadata:
+            name: omnara-live-test
+            namespace: omnara-live-test
+          subjects:
+            - kind: ServiceAccount
+              name: omnara-live-test
+              namespace: omnara-live-test
+          roleRef:
+            kind: Role
+            name: omnara-live-test
+            apiGroup: rbac.authorization.k8s.io
+          YAML
+          TOKEN="$(kubectl -n omnara-live-test create token omnara-live-test --duration 2160h)"
+          [ -n "$TOKEN" ] || { echo "kind ServiceAccount token is empty"; exit 1; }
+          SERVER="$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')"
+          CA="$(kubectl config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}')"
+          export CA TOKEN SERVER
+          python3 - <<PYEOF >> "$GITHUB_ENV"
+          import base64
+          import json
+          import os
+          ca_pem = base64.b64decode(os.environ["CA"]).decode()
+          credential = json.dumps({"ca": ca_pem, "token": os.environ["TOKEN"]})
+          print("OMNARA_KUBERNETES_TEST_API_URL=" + os.environ["SERVER"])
+          print("OMNARA_KUBERNETES_TEST_NAMESPACE=omnara-live-test")
+          print("OMNARA_KUBERNETES_TEST_CREDENTIAL=" + credential)
+          PYEOF
+          echo "created=true" >> "$GITHUB_OUTPUT"
+
+      - uses: ./.github/actions/setup-test-db
+        id: testdb
+
+      - name: Install cloudflared
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/cloudflared" \
+            https://github.com/cloudflare/cloudflared/releases/download/2026.10.3/cloudflared-linux-amd64
+          echo "053b80b0a23031a038fdbf3c073f59f82b8f1f152aa67971d7383ffafc0dbab0  $RUNNER_TEMP/cloudflared" | sha256sum -c -
+          sudo install -m 0755 "$RUNNER_TEMP/cloudflared" /usr/local/bin/cloudflared
+
+      - name: Run live machine provider tests
+        env:
+          OMNARA_KUBERNETES_TEST_IMAGE: buildpack-deps:24.04-curl
+        run: make test-live-machine-providers
+
+      - name: Show database logs on failure
+        if: failure()
+        run: docker compose logs postgres redis || true
+
+      - name: Stop test database
+        if: always()
+        run: docker compose down -v || true
