@@ -95,11 +95,14 @@ export function AgentConfigMcpServerTools({
         <Field className="min-w-0 flex-1 basis-full sm:basis-auto">
           <div className="flex items-baseline justify-between gap-2">
             <FieldLabel htmlFor={inputId}>Tools</FieldLabel>
-            {rows.length > 0 && (
+            {(discovering || rows.length > 0) && (
               <span className="text-muted-foreground text-xs tabular-nums" aria-live="polite">
-                {typedName === ''
-                  ? `${rows.length} ${rows.length === 1 ? 'tool' : 'tools'}`
-                  : `${visibleRows.length} of ${rows.length}`}
+                {toolCountLabel({
+                  discovering,
+                  filtering: typedName !== '',
+                  visible: visibleRows.length,
+                  total: rows.length,
+                })}
               </span>
             )}
           </div>
@@ -125,7 +128,7 @@ export function AgentConfigMcpServerTools({
       </div>
       <AgentConfigMcpToolList
         rows={visibleRows}
-        showRemove={rows.some((row) => !row.discovered)}
+        showRemove={!discovering && rows.some((row) => !row.discovered)}
         permissionProfile={permissionProfile}
         defaultPermissionMode={
           server.permission?.mode ?? permissionProfile?.default_permission.mode ?? ''
@@ -171,6 +174,22 @@ export function AgentConfigMcpServerTools({
       )}
     </div>
   )
+}
+
+function toolCountLabel({
+  discovering,
+  filtering,
+  visible,
+  total,
+}: {
+  discovering: boolean
+  filtering: boolean
+  visible: number
+  total: number
+}) {
+  if (discovering) return 'Discovering tools…'
+  if (filtering) return `${visible} of ${total}`
+  return `${total} ${total === 1 ? 'tool' : 'tools'}`
 }
 
 function toolRows(tools: BasicMcpTool[], discovered: McpServerTool[]): McpToolRow[] {
