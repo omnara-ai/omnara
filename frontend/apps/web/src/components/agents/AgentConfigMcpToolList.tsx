@@ -177,7 +177,11 @@ function ToolRow({
       <TableCell className="col-span-2 block p-0 sm:table-cell sm:p-2">
         <PermissionModeGroup
           label={`${name} permission`}
-          options={permissionModeOptions(permissionProfile?.permission_modes, permissionMode)}
+          options={permissionModeOptions(
+            permissionProfile?.permission_modes,
+            permissionMode,
+            defaultPermissionMode,
+          )}
           value={permissionMode}
           disabled={permissionProfile == null}
           onChange={(mode) => {

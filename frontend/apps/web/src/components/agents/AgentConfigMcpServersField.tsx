@@ -425,6 +425,24 @@ function McpServerRow({
                 <>
                   <Field className="w-36 shrink-0 items-center">
                     <div className="type-label text-center whitespace-nowrap">
+                      Default Visibility
+                    </div>
+                    <div className="flex justify-center">
+                      <PermissionModeGroup
+                        label="MCP default visibility"
+                        className="w-32 [&>button]:flex-1"
+                        options={mcpAvailabilityOptions}
+                        value={mcpServerAvailability(server)}
+                        onChange={(value) => {
+                          const availability = parseMcpAvailability(value)
+                          if (availability == null) return
+                          onChange(mcpServerAvailabilityPatch(availability))
+                        }}
+                      />
+                    </div>
+                  </Field>
+                  <Field className="w-36 shrink-0 items-center">
+                    <div className="type-label text-center whitespace-nowrap">
                       Default Permission
                     </div>
                     <div className="flex justify-center">
@@ -443,24 +461,6 @@ function McpServerRow({
                         disabled={permissionProfile == null}
                         onChange={(mode) => {
                           onChange({ permission: { mode, parameters: {} } })
-                        }}
-                      />
-                    </div>
-                  </Field>
-                  <Field className="w-36 shrink-0 items-center">
-                    <div className="type-label text-center whitespace-nowrap">
-                      Default Visibility
-                    </div>
-                    <div className="flex justify-center">
-                      <PermissionModeGroup
-                        label="MCP default visibility"
-                        className="w-32 [&>button]:flex-1"
-                        options={mcpAvailabilityOptions}
-                        value={mcpServerAvailability(server)}
-                        onChange={(value) => {
-                          const availability = parseMcpAvailability(value)
-                          if (availability == null) return
-                          onChange(mcpServerAvailabilityPatch(availability))
                         }}
                       />
                     </div>

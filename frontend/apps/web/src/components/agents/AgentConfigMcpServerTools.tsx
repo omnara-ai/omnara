@@ -116,9 +116,7 @@ export function AgentConfigMcpServerTools({
                 setQuery(event.target.value)
               }}
               onKeyDown={(event) => {
-                if (event.key !== 'Enter') return
-                event.preventDefault()
-                if (typedNameAddable) addTool(typedName)
+                if (event.key === 'Enter') event.preventDefault()
               }}
             />
           </div>
@@ -138,31 +136,28 @@ export function AgentConfigMcpServerTools({
           onToolsChange(server.tools.filter((tool) => tool.name !== name))
         }}
         empty={
-          typedName === '' ? (
-            discovering ? (
-              'Discovering tools…'
-            ) : (
-              'No tools discovered. Type a tool name above to configure it manually.'
-            )
-          ) : typedNameAddable ? (
-            <span className="inline-flex flex-wrap items-center justify-center gap-2">
-              No tools match.
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => {
-                  addTool(typedName)
-                }}
-              >
-                Add “{typedName}”
-              </Button>
-            </span>
-          ) : (
-            'No tools match.'
-          )
+          typedName === ''
+            ? discovering
+              ? 'Discovering tools…'
+              : 'No tools discovered. Type a tool name above to configure it manually.'
+            : 'No tools match.'
         }
       />
+      {typedNameAddable && (
+        <div className="text-muted-foreground flex flex-wrap items-center gap-2 text-sm">
+          Not listed?
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              addTool(typedName)
+            }}
+          >
+            Add “{typedName}”
+          </Button>
+        </div>
+      )}
       {unexposableTools.length > 0 && <UnexposableTools tools={unexposableTools} />}
       {discoveryFailure && (
         <DiscoveryFailure
