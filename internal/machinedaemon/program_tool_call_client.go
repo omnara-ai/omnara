@@ -279,33 +279,31 @@ func reportProgramToolCallError(
 		rerun = "--idempotency-key " + key
 	}
 	recovery := fmt.Sprintf("tool call %s is still open, so run it again with %s to pick it up", last.ToolCallID, rerun)
+	if !pending {
+		recovery = fmt.Sprintf("if the call started it is still open, so run it again with %s to pick it up", rerun)
+	}
 	switch {
 	case errors.As(err, &unfetched):
 		_, _ = fmt.Fprintf(stderr, "omnarad call: %s: %s; run it again with %s to fetch the result "+
 			"without running the tool again\n", tool, unfetched.message, rerun)
 	case errors.As(err, &status):
-		if pending {
-			_, _ = fmt.Fprintf(stderr, "omnarad call: %s: %s; %s\n", tool, status.Body, recovery)
-		} else {
-			_, _ = fmt.Fprintf(stderr, "omnarad call: %s: %s\n", tool, status.Body)
-		}
 		switch status.StatusCode {
 		case http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusGone,
 			http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
+			if pending {
+				_, _ = fmt.Fprintf(stderr, "omnarad call: %s: %s; %s\n", tool, status.Body, recovery)
+			} else {
+				_, _ = fmt.Fprintf(stderr, "omnarad call: %s: %s\n", tool, status.Body)
+			}
 			return ProgramToolCallExitUnavailable
 		}
-		return ProgramToolCallExitTransport
-	case pending && ctx.Err() != nil:
-		_, _ = fmt.Fprintf(stderr, "omnarad call: %s: stopped waiting; %s\n", tool, recovery)
-	case pending:
-		_, _ = fmt.Fprintf(stderr, "omnarad call: %s: %v; %s\n", tool, err, recovery)
+		_, _ = fmt.Fprintf(stderr, "omnarad call: %s: %s; %s\n", tool, status.Body, recovery)
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		_, _ = fmt.Fprintf(stderr, "omnarad call: %s: timed out; if the call started it is still open, so run it "+
-			"again with %s to pick it up\n", tool, rerun)
+		_, _ = fmt.Fprintf(stderr, "omnarad call: %s: timed out; %s\n", tool, recovery)
 	case ctx.Err() != nil:
-		_, _ = fmt.Fprintf(stderr, "omnarad call: %s: canceled\n", tool)
+		_, _ = fmt.Fprintf(stderr, "omnarad call: %s: canceled; %s\n", tool, recovery)
 	default:
-		_, _ = fmt.Fprintf(stderr, "omnarad call: %s: %v\n", tool, err)
+		_, _ = fmt.Fprintf(stderr, "omnarad call: %s: %v; %s\n", tool, err, recovery)
 	}
 	return ProgramToolCallExitTransport
 }

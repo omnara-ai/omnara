@@ -1,14 +1,17 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/daemonprotocol"
 	"github.com/omnara-ai/omnara/internal/harness/tools"
 	"github.com/omnara-ai/omnara/internal/httpapi/publicevents"
@@ -29,6 +32,7 @@ const (
 
 type ProgramToolExecutor interface {
 	RunProgramToolCall(context.Context, executionstore.ProgramToolCallClaim, time.Duration) error
+	PrepareProgramMCPConnections(ctx context.Context, orgID, projectID, agentID, agentConfigID uuid.UUID) error
 }
 
 func WithProgramToolExecutor(executor ProgramToolExecutor) Option {
@@ -72,6 +76,10 @@ type servedToolCall struct {
 	reoffered chan struct{}
 	offerID   string
 	next      *daemonprotocol.ToolCallOffer
+
+	adopting     string
+	left         bool
+	adoptingLeft bool
 }
 
 func newServedToolCall(offer daemonprotocol.ToolCallOffer) *servedToolCall {
@@ -153,6 +161,10 @@ func (s *daemonSocket) handleToolCallCancel(ctx context.Context, msg daemonproto
 	switch {
 	case serving && call.next != nil && call.next.OfferID == cancel.OfferID:
 		call.next = nil
+	case serving && call.adopting != "" && cancel.OfferID == call.adopting:
+		call.adoptingLeft = true
+	case serving && call.adopting != "" && (cancel.OfferID == "" || cancel.OfferID == call.offerID):
+		call.left = true
 	case serving && (cancel.OfferID == "" || cancel.OfferID == call.offerID):
 		close(call.detached)
 		delete(s.toolCalls, id)
@@ -244,16 +256,26 @@ func (s *daemonSocket) nextToolCallOffer(id string, call *servedToolCall) *daemo
 	}
 	next := call.next
 	call.next = nil
+	if next != nil {
+		call.adopting = next.OfferID
+	}
 	return next
 }
 
-func (s *daemonSocket) adoptToolCallOffer(call *servedToolCall, next *daemonprotocol.ToolCallOffer, adopted bool) {
-	if !adopted || next == nil {
-		return
-	}
+func (s *daemonSocket) adoptToolCallOffer(
+	id string, call *servedToolCall, next *daemonprotocol.ToolCallOffer, adopted bool,
+) {
 	s.workMu.Lock()
-	call.offerID = next.OfferID
-	s.workMu.Unlock()
+	defer s.workMu.Unlock()
+	gone := call.left
+	if adopted {
+		call.offerID, gone = next.OfferID, call.adoptingLeft
+	}
+	call.adopting, call.left, call.adoptingLeft = "", false, false
+	if gone && s.toolCalls[id] == call {
+		close(call.detached)
+		delete(s.toolCalls, id)
+	}
 }
 
 func (s *daemonSocket) serveToolCall(
@@ -381,12 +403,13 @@ func (s *daemonSocket) serveToolCall(
 			return
 		case <-call.reoffered:
 			timer.Stop()
-			next := s.nextToolCallOffer(offer.ProcessID+"\x00"+offer.Key, call)
+			id := offer.ProcessID + "\x00" + offer.Key
+			next := s.nextToolCallOffer(id, call)
 			if next == nil {
 				continue
 			}
 			nextRef, result, err := server.offerProgramToolCall(ctx, s.authority(), *next)
-			s.adoptToolCallOffer(call, next, err == nil && result == nil)
+			s.adoptToolCallOffer(id, call, next, err == nil && result == nil)
 			switch {
 			case err != nil:
 				s.rejectToolCall(ctx, *next, err)
@@ -441,6 +464,8 @@ func (s *Server) offerProgramToolCall(
 		return ref, nil, invalid("input exceeds %d bytes", daemonprotocol.ProgramToolCallMaxInputBytes)
 	case json.Unmarshal(offer.Input, &input) != nil || input == nil:
 		return ref, nil, invalid("input must be a JSON object")
+	case jsonHasNUL(offer.Input):
+		return ref, nil, invalid("input cannot contain the NUL character")
 	}
 	online, err := s.store.Execution().OnlineDaemonRuntimeExists(ctx, authority)
 	if err != nil {
@@ -459,7 +484,16 @@ func (s *Server) offerProgramToolCall(
 	}
 	uncallable := rejectToolCall(daemonprotocol.ErrorCodeToolCallUnavailable,
 		"tool %q cannot be called from commands", offer.Name)
+	prepareMCP := func() {
+		if err := s.programToolExecutor.PrepareProgramMCPConnections(
+			ctx, authority.OrgID, program.ProjectID, program.AgentID, program.AgentConfigID); err != nil && ctx.Err() == nil {
+			s.log.Warn("prepare program mcp connections", "agent_id", program.AgentID, "error", err)
+		}
+	}
 	if offer.Name == toolcatalog.ToolNameToolSearch {
+		if program.CodeModeEnabled {
+			prepareMCP()
+		}
 		specs, contract, err := tools.AgentConfigToolSpecs(
 			ctx, s.store, program.ProjectID, program.AgentID, program.AgentConfigID)
 		if err != nil {
@@ -497,6 +531,9 @@ func (s *Server) offerProgramToolCall(
 	if !program.CodeModeEnabled {
 		return ref, nil, uncallable
 	}
+	if toolcatalog.IsMCPRuntimeToolName(offer.Name) {
+		prepareMCP()
+	}
 	spec, _, found, err := tools.AgentConfigToolSpec(
 		ctx, s.store, program.ProjectID, program.AgentID, program.AgentConfigID, offer.Name)
 	if err != nil {
@@ -516,6 +553,33 @@ func (s *Server) offerProgramToolCall(
 	}
 	return executionstore.ProgramToolCallRef{ProjectID: program.ProjectID, AgentID: program.AgentID,
 		ProcessID: record.ProcessID, ToolCallID: record.ID}, nil, nil
+}
+
+func jsonHasNUL(raw json.RawMessage) bool {
+	if !bytes.Contains(raw, []byte(`\u0000`)) {
+		return false
+	}
+	var value any
+	if json.Unmarshal(raw, &value) != nil {
+		return false
+	}
+	var has func(any) bool
+	has = func(value any) bool {
+		switch value := value.(type) {
+		case string:
+			return strings.ContainsRune(value, 0)
+		case []any:
+			return slices.ContainsFunc(value, has)
+		case map[string]any:
+			for key, item := range value {
+				if strings.ContainsRune(key, 0) || has(item) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return has(value)
 }
 
 func programToolClaimGone(err error) bool {

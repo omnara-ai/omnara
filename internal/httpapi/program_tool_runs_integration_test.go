@@ -85,6 +85,12 @@ type heldProgramToolExecutor struct {
 	canceled atomic.Bool
 }
 
+func (*heldProgramToolExecutor) PrepareProgramMCPConnections(
+	context.Context, uuid.UUID, uuid.UUID, uuid.UUID, uuid.UUID,
+) error {
+	return nil
+}
+
 func (e *heldProgramToolExecutor) RunProgramToolCall(
 	ctx context.Context, _ executionstore.ProgramToolCallClaim, _ time.Duration,
 ) error {

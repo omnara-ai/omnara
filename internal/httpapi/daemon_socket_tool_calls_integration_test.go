@@ -249,6 +249,7 @@ func TestDaemonSocketProgramToolCalls(t *testing.T) {
 	malformed.serveToolCall(ctx, badKey, newServedToolCall(badKey))
 	require.Equal(t, invalid, nextToolCallReport(t, malformed).ErrorCode)
 	f.rejected(t, "k", toolcatalog.ToolNameStorageList, `[1]`, invalid)
+	f.rejected(t, "k", toolcatalog.ToolNameStorageList, `{"pattern":"a\u0000"}`, invalid)
 	f.rejected(t, "k", "no_such_tool", `{}`, unavailable)
 	f.rejected(t, "k", toolcatalog.ToolNameRunCommand, `{"command":"ls"}`, unavailable)
 	f.rejected(t, "k", toolcatalog.ToolNameWebSearch, `{"query":"x"}`, unavailable)

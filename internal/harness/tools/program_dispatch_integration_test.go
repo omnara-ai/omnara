@@ -448,6 +448,36 @@ func TestToolSearchLoadsDeferredToolsInCodeMode(t *testing.T) {
 
 func programKey(label string) string { return uuid.NewSHA1(uuid.NameSpaceOID, []byte(label)).String() }
 
+func TestProgramMCPConnectionsArePreparedBeforeDiscovery(t *testing.T) {
+	ctx := context.Background()
+	fixture := newIntegrationToolFixtureWithOptions(t, ctx, "program-mcp-prepare", toolFixtureOptions{
+		withMCP: true, mcpDeferred: true, extraYAML: "code_mode:\n  enabled: true\n",
+	})
+	name := toolcatalog.MCPRuntimeToolName("docs", "greet")
+	spec := func() bool {
+		t.Helper()
+		_, _, found, err := AgentConfigToolSpec(
+			ctx, fixture.Store, toolsTestProjectID, fixture.Agent.ID, fixture.AgentConfig.ID, name)
+		require.NoError(t, err)
+		return found
+	}
+	require.False(t, spec(), "a server that has not connected yet offers no tools")
+
+	client := &ownedMCPToolClient{}
+	executor := Executor{Store: fixture.Store, MCP: client}
+	prepare := func() {
+		t.Helper()
+		require.NoError(t, executor.PrepareProgramMCPConnections(
+			ctx, toolsTestOrgID, toolsTestProjectID, fixture.Agent.ID, fixture.AgentConfig.ID))
+	}
+	prepare()
+	require.True(t, spec(), "a command can call the server without waiting for another model turn")
+	initialized := client.initializeCount.Load()
+	require.Positive(t, initialized)
+	prepare()
+	require.Equal(t, initialized, client.initializeCount.Load(), "a ready connection is left alone")
+}
+
 func TestProgramMCPToolCallKeepsUnknownOutcomeWhenResponseIsLost(t *testing.T) {
 	ctx := t.Context()
 	fixture := newProgramToolFixture(t, ctx, "program-mcp-lost", true)

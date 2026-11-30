@@ -38,7 +38,7 @@ ALTER TABLE tool_calls
     ) NOT VALID,
     ADD CONSTRAINT tool_calls_program_process_fkey
         FOREIGN KEY (agent_id, parent_tool_call_id) REFERENCES processes(agent_id, tool_call_id) NOT VALID,
-    ADD CONSTRAINT tool_calls_agent_model_output_uniq UNIQUE (agent_id, model_output_id, id);
+    ADD CONSTRAINT tool_calls_agent_model_output_uniq UNIQUE USING INDEX tool_calls_agent_model_output_uniq;
 
 -- Replace the simple (agent_id, tool_call_id) FK on content_blocks with one that also
 -- carries owner_model_output_id.  Under MATCH SIMPLE any NULL column skips the check,

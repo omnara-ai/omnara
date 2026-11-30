@@ -2,6 +2,7 @@ package machinedaemon
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -438,6 +439,39 @@ func TestProgramToolCallCLITimeoutWaitingForACustomToolResultPrintsItsKey(t *tes
 	}, "")
 	require.Equal(t, ProgramToolCallExitTransport, code)
 	require.Contains(t, stderr, "run it again with the same --idempotency-key", "a named call keeps its own hint")
+}
+
+func TestProgramToolCallCLIPrintsItsKeyBeforeAnyReport(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		canceled bool
+		err      error
+	}{
+		{name: "canceled", canceled: true, err: context.Canceled},
+		{name: "retries exhausted", err: errors.New("daemon could not be reached for tool calls")},
+		{name: "busy after retries",
+			err: httpStatusError{StatusCode: http.StatusServiceUnavailable, Body: "tool call service busy"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.canceled {
+				cancel()
+			}
+			var stderr bytes.Buffer
+			code := reportProgramToolCallError(ctx, "storage_list", "gen-key-1", false,
+				daemonprotocol.ProgramToolCallResult{}, tc.err, &stderr)
+			require.Equal(t, ProgramToolCallExitTransport, code)
+			require.Contains(t, stderr.String(), "if the call started it is still open, so run it again with "+
+				"--idempotency-key gen-key-1 to pick it up")
+		})
+	}
+	var stderr bytes.Buffer
+	code := reportProgramToolCallError(t.Context(), "storage_list", "gen-key-1", false,
+		daemonprotocol.ProgramToolCallResult{},
+		httpStatusError{StatusCode: http.StatusUnprocessableEntity, Body: "input must be a JSON object"}, &stderr)
+	require.Equal(t, ProgramToolCallExitUnavailable, code)
+	require.NotContains(t, stderr.String(), "--idempotency-key", "a refused call has nothing to pick up")
 }
 
 func TestProgramToolCallCLICustomToolTransportFailurePrintsItsKey(t *testing.T) {

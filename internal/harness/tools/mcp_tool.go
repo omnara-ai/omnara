@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/google/uuid"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -69,14 +70,7 @@ func (e Executor) dispatchMCPTool(
 			return toolResultContent{}, err
 		}
 	}
-	manager := mcp.Manager{
-		Execution:            e.Store.Execution(),
-		Secrets:              e.Store.Secrets(),
-		Client:               e.MCP,
-		Backoff:              e.MCPInitializationBackoff,
-		SigV4CredentialCache: e.SigV4CredentialCache,
-		OAuthHTTPClient:      e.MCPAuthHTTPClient,
-	}
+	manager := e.mcpManager()
 	result, err := manager.CallTool(ctx, mcp.ToolCallInput{
 		OrgID:     turn.OrgID,
 		ProjectID: turn.ProjectID,
@@ -145,6 +139,70 @@ func mcpConnectionServes(conn executionstore.MCPConnectionRecord, server agentco
 	return nil
 }
 
+func (e Executor) mcpManager() mcp.Manager {
+	return mcp.Manager{
+		Execution:            e.Store.Execution(),
+		Secrets:              e.Store.Secrets(),
+		Client:               e.MCP,
+		Backoff:              e.MCPInitializationBackoff,
+		SigV4CredentialCache: e.SigV4CredentialCache,
+		OAuthHTTPClient:      e.MCPAuthHTTPClient,
+	}
+}
+
+func (e Executor) PrepareProgramMCPConnections(
+	ctx context.Context, orgID, projectID, agentID, agentConfigID uuid.UUID,
+) error {
+	contract, err := agentConfigContract(ctx, e.Store, projectID, agentConfigID)
+	if err != nil || len(contract.MCPServers) == 0 {
+		return err
+	}
+	connections, err := e.Store.Execution().ListAgentMCPConnections(ctx, projectID, agentID)
+	if err != nil {
+		return err
+	}
+	current := make(map[string]executionstore.MCPConnectionRecord, len(connections))
+	for _, conn := range connections {
+		current[conn.ServerKey] = conn
+	}
+	servers := make(map[string]agentconfig.RuntimeMCPServer, len(contract.MCPServers))
+	prepared := true
+	for _, server := range contract.MCPServers {
+		servers[server.ServerKey] = server
+		conn, found := current[server.ServerKey]
+		if !found || conn.State != executionstore.MCPConnectionStateReady || mcpConnectionServes(conn, server) != nil {
+			prepared = false
+		}
+	}
+	if prepared {
+		return nil
+	}
+	if e.MCP == nil {
+		return errors.New("mcp client is required to prepare mcp connections")
+	}
+	connections, err = e.Store.Execution().ReconcileAgentMCPConnections(ctx, projectID, agentID, contract.MCPServers)
+	if err != nil {
+		return err
+	}
+	manager := e.mcpManager()
+	errs := make([]error, len(connections))
+	var wg sync.WaitGroup
+	for index, conn := range connections {
+		server, configured := servers[conn.ServerKey]
+		if !configured || conn.State == executionstore.MCPConnectionStateReady {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, errs[index] = manager.EnsureConnection(
+				ctx, orgID, projectID, agentID, conn, server, mcp.TriggerTurnContinue)
+		}()
+	}
+	wg.Wait()
+	return errors.Join(errs...)
+}
+
 func (e Executor) reconcileMCPConnection(
 	ctx context.Context,
 	turn Turn,
@@ -174,14 +232,7 @@ func (e Executor) reconcileMCPConnection(
 	if conn.State == executionstore.MCPConnectionStateReady {
 		return conn, mcpConnectionServes(conn, server)
 	}
-	manager := mcp.Manager{
-		Execution:            e.Store.Execution(),
-		Secrets:              e.Store.Secrets(),
-		Client:               e.MCP,
-		Backoff:              e.MCPInitializationBackoff,
-		SigV4CredentialCache: e.SigV4CredentialCache,
-		OAuthHTTPClient:      e.MCPAuthHTTPClient,
-	}
+	manager := e.mcpManager()
 	result, err := manager.EnsureConnection(
 		ctx, turn.OrgID, turn.ProjectID, turn.AgentID, conn, server, mcp.TriggerTurnStart)
 	if err != nil {
