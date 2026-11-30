@@ -91,10 +91,17 @@ jobs:
           echo "053b80b0a23031a038fdbf3c073f59f82b8f1f152aa67971d7383ffafc0dbab0  $RUNNER_TEMP/cloudflared" | sha256sum -c -
           sudo install -m 0755 "$RUNNER_TEMP/cloudflared" /usr/local/bin/cloudflared
 
+      - name: Run provider live smoke test
+        run: go test -count=1 -v -timeout=10m -tags='integration live' ./internal/machinepool/providers/kubernetes -run '^TestKubernetesProviderLiveSmoke$'
+
       - name: Run live machine provider tests
         env:
           OMNARA_KUBERNETES_TEST_IMAGE: buildpack-deps:24.04-curl
-        run: make test-live-machine-providers
+        run: |
+          make test-live-machine-providers || {
+            echo "::warning::retrying once: cloudflared quick tunnels are rate limited (HTTP 429)"
+            make test-live-machine-providers
+          }
 
       - name: Show database logs on failure
         if: failure()
