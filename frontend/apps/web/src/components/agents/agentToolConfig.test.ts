@@ -49,7 +49,10 @@ it('preserves general JSON tool settings and blocks invalid drafts', () => {
     config: {limit: 3, enabled: true, nested: {values: [1, null, text]}}
 `
   const original = draft(source)
-  const updated = createBasicConfigSession(source, 'yaml').apply({ ...original, instruction: 'Updated' })
+  const updated = createBasicConfigSession(source, 'yaml').apply({
+    ...original,
+    instruction: 'Updated',
+  })
   expect(draft(updated).tools).toEqual(original.tools)
   expect(basicConfigProblems(original)).toEqual([])
   expect(
