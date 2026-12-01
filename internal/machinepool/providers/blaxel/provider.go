@@ -51,17 +51,9 @@ type sandboxDeploymentStatus string
 type sandboxRuntimeState string
 type sandboxProcessStatus string
 
-var connectionEnvSources = map[string]string{
-	"HTTP_PROXY":          "HTTP_PROXY",
-	"http_proxy":          "HTTP_PROXY",
-	"HTTPS_PROXY":         "HTTPS_PROXY",
-	"https_proxy":         "HTTPS_PROXY",
-	"NO_PROXY":            "NO_PROXY",
-	"no_proxy":            "NO_PROXY",
-	"SSL_CERT_FILE":       "SSL_CERT_FILE",
-	"REQUESTS_CA_BUNDLE":  "REQUESTS_CA_BUNDLE",
-	"CURL_CA_BUNDLE":      "CURL_CA_BUNDLE",
-	"NODE_EXTRA_CA_CERTS": "NODE_EXTRA_CA_CERTS",
+var connectionEnvNames = []string{
+	"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+	"SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS",
 }
 
 type provider struct {
@@ -141,16 +133,10 @@ func (p *provider) ProvisionMachine(
 	if err != nil {
 		return providers.ProvisionMachineResult{}, err
 	}
-	var daemonEnv map[string]string
 	if firewalled {
-		env[daemonprotocol.ProviderEnvVar] = daemonprotocol.FormatProviderEnv(connectionEnvSources)
-		sources := slices.Collect(maps.Values(connectionEnvSources))
-		daemonEnv = make(map[string]string, len(machineEnv))
-		for name, value := range machineEnv {
+		env[daemonprotocol.ProviderEnvVar] = strings.Join(connectionEnvNames, ",")
+		for _, name := range connectionEnvNames {
 			delete(env, name)
-			if !slices.Contains(sources, name) {
-				daemonEnv[name] = value
-			}
 		}
 	}
 	if options.SleepAfterMS > 0 {
@@ -251,7 +237,7 @@ func (p *provider) ProvisionMachine(
 		target,
 		options.StartupScript,
 		options.SleepAfterMS > 0,
-		daemonEnv,
+		firewalled,
 	)
 	if err != nil {
 		return result, err
@@ -268,6 +254,16 @@ func (p *provider) ProvisionMachine(
 		result.SandboxURL = strings.TrimSpace(target.Metadata.URL)
 	}
 	return result, nil
+}
+
+func connectionEnvExport() string {
+	exports := []string{}
+	for _, name := range connectionEnvNames {
+		if upperName := strings.ToUpper(name); upperName != name && slices.Contains(connectionEnvNames, upperName) {
+			exports = append(exports, name+`="$`+upperName+`"`)
+		}
+	}
+	return "export " + strings.Join(exports, " ")
 }
 
 func machineNetwork(
@@ -324,12 +320,15 @@ func ensureDaemonProcess(
 	target sandbox,
 	startupScript string,
 	sleepEnabled bool,
-	env map[string]string,
+	firewalled bool,
 ) (sandboxProcess, error) {
 	expectedKeepAlive := !sleepEnabled
 	command := providers.ManagedBootScript()
 	if sleepEnabled {
 		command = managedBootScriptWithAwakeProcess(command)
+	}
+	if firewalled {
+		command = connectionEnvExport() + "\n" + command
 	}
 	existing, found, err := api.GetSandboxProcess(ctx, target, daemonProcessName)
 	if err != nil {
@@ -344,7 +343,6 @@ func ensureDaemonProcess(
 	process, startErr := api.StartSandboxProcess(ctx, target, processRequest{
 		Name:              daemonProcessName,
 		Command:           command,
-		Env:               env,
 		KeepAlive:         expectedKeepAlive,
 		Timeout:           0,
 		WaitForCompletion: false,

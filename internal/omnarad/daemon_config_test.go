@@ -887,9 +887,8 @@ func TestApplyRuntimeEnvironmentCapturesProviderEnv(t *testing.T) {
 	if err := applyRuntimeEnvironment(&config); err != nil || config.ProviderEnv != nil {
 		t.Fatalf("provider env = %+v, %v; want none by default", config.ProviderEnv, err)
 	}
-	t.Setenv("https_proxy", "http://stale:1")
-	t.Setenv(daemonprotocol.ProviderEnvVar,
-		"HTTPS_PROXY=HTTPS_PROXY,https_proxy=HTTPS_PROXY,SSL_CERT_FILE=SSL_CERT_FILE,UNSET=NOT_SET")
+	t.Setenv("https_proxy", "http://localhost:49152")
+	t.Setenv(daemonprotocol.ProviderEnvVar, "HTTPS_PROXY,https_proxy,SSL_CERT_FILE,NOT_SET")
 	want := map[string]string{
 		"HTTPS_PROXY":   "http://localhost:49152",
 		"https_proxy":   "http://localhost:49152",

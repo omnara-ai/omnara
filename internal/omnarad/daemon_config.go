@@ -451,8 +451,8 @@ func applyRuntimeEnvironment(runtimeConfig *machinedaemon.Config) error {
 	}
 	runtimeConfig.SleepPlatform = os.Getenv(daemonprotocol.SleepPlatformEnvVar)
 	runtimeConfig.ProviderEnv = nil
-	for name, source := range daemonprotocol.ParseProviderEnv(os.Getenv(daemonprotocol.ProviderEnvVar)) {
-		if value, found := os.LookupEnv(source); found {
+	for _, name := range strings.Split(os.Getenv(daemonprotocol.ProviderEnvVar), ",") {
+		if value, found := os.LookupEnv(name); name != "" && found {
 			if runtimeConfig.ProviderEnv == nil {
 				runtimeConfig.ProviderEnv = map[string]string{}
 			}

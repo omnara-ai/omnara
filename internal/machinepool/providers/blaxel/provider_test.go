@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -269,7 +268,9 @@ func TestBlaxelProviderProvisionWithInternetAllowlistTurnsOnFirewall(t *testing.
 			"startup_script":     startupScript,
 		}),
 		"machine-token",
-		map[string]string{"APP_ENV": "test", "HTTPS_PROXY": "http://user:1", "http_proxy": "http://user:2"},
+		map[string]string{
+			"SANDBOX_DISABLE_PROCESS_LOGGING": "true", "HTTPS_PROXY": "http://user:1", "http_proxy": "http://user:2",
+		},
 		true,
 	)
 	if err != nil {
@@ -300,30 +301,22 @@ func TestBlaxelProviderProvisionWithInternetAllowlistTurnsOnFirewall(t *testing.
 		}
 	}
 	env := sandboxEnvMap(api.createRequests[0].Spec.Runtime.Envs)
-	wantProviderEnv := map[string]string{
-		"HTTP_PROXY": "HTTP_PROXY", "http_proxy": "HTTP_PROXY",
-		"HTTPS_PROXY": "HTTPS_PROXY", "https_proxy": "HTTPS_PROXY",
-		"NO_PROXY": "NO_PROXY", "no_proxy": "NO_PROXY",
-		"SSL_CERT_FILE": "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE": "REQUESTS_CA_BUNDLE",
-		"CURL_CA_BUNDLE": "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS": "NODE_EXTRA_CA_CERTS",
+	wantProviderEnv := "HTTP_PROXY,HTTPS_PROXY,NO_PROXY,http_proxy,https_proxy,no_proxy," +
+		"SSL_CERT_FILE,REQUESTS_CA_BUNDLE,CURL_CA_BUNDLE,NODE_EXTRA_CA_CERTS"
+	if env[daemonprotocol.ProviderEnvVar] != wantProviderEnv {
+		t.Fatalf("provider env = %q, want %q", env[daemonprotocol.ProviderEnvVar], wantProviderEnv)
 	}
-	if got := daemonprotocol.ParseProviderEnv(env[daemonprotocol.ProviderEnvVar]); !maps.Equal(got, wantProviderEnv) {
-		t.Fatalf("provider env = %+v, want %+v", got, wantProviderEnv)
-	}
-	for _, name := range []string{"APP_ENV", "HTTPS_PROXY", "http_proxy"} {
-		if _, found := env[name]; found {
-			t.Fatalf("sandbox env has machine env %s: %+v", name, env)
-		}
-	}
-	wantDaemonEnv := map[string]string{"APP_ENV": "test", "http_proxy": "http://user:2"}
-	if !maps.Equal(api.processRequests[0].Env, wantDaemonEnv) {
-		t.Fatalf("daemon process env = %+v, want %+v", api.processRequests[0].Env, wantDaemonEnv)
+	_, hasUserHTTPSProxy := env["HTTPS_PROXY"]
+	_, hasUserLowercaseProxy := env["http_proxy"]
+	if hasUserHTTPSProxy || hasUserLowercaseProxy || env["SANDBOX_DISABLE_PROCESS_LOGGING"] != "true" {
+		t.Fatalf("sandbox env = %+v, want the machine env without connection settings", env)
 	}
 	if env[testStartupScriptEnvVar] != base64.StdEncoding.EncodeToString([]byte(startupScript)) {
-		t.Fatalf("startup payload = %q, want the script without the proxy unset", env[testStartupScriptEnvVar])
+		t.Fatalf("startup payload = %q, want the startup script unchanged", env[testStartupScriptEnvVar])
 	}
-	if api.processRequests[0].Command != providers.ManagedBootScript() {
-		t.Fatalf("process command = %q, want the daemon launcher", api.processRequests[0].Command)
+	if api.processRequests[0].Command != testConnectionEnvExport+"\n"+providers.ManagedBootScript() {
+		t.Fatalf("process command = %q, want the connection export before the daemon launcher",
+			api.processRequests[0].Command)
 	}
 
 	provider.daemonDownloadURLs = []string{
@@ -378,9 +371,6 @@ func TestBlaxelProviderProvisionWithoutInternetAllowlistKeepsMachineEnvOnTheSand
 	_, hasProviderEnv := env[daemonprotocol.ProviderEnvVar]
 	if hasProviderEnv || env["APP_ENV"] != "test" || env["HTTPS_PROXY"] != "http://user:1" {
 		t.Fatalf("sandbox env = %+v, want the machine env and no provider env", env)
-	}
-	if api.processRequests[0].Env != nil {
-		t.Fatalf("daemon process env = %+v, want none", api.processRequests[0].Env)
 	}
 }
 
@@ -499,6 +489,39 @@ func TestBlaxelProviderProvisionRejectsNonRunningDaemonProcess(t *testing.T) {
 	}
 }
 
+const testConnectionEnvExport = `export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY"`
+
+func TestEnsureDaemonProcessExportsConnectionEnvFirstWhenFirewalled(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		sleepEnabled bool
+		firewalled   bool
+		want         string
+	}{
+		{name: "normal", want: providers.ManagedBootScript()},
+		{name: "firewalled", firewalled: true, want: testConnectionEnvExport + "\n" + providers.ManagedBootScript()},
+		{
+			name: "firewalled with sleep", sleepEnabled: true, firewalled: true,
+			want: testConnectionEnvExport + "\n" + managedBootScriptWithAwakeProcess(providers.ManagedBootScript()),
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			api := newFakeAPI()
+			api.processKeepAlive = new(bool)
+			*api.processKeepAlive = !test.sleepEnabled
+			target := sandbox{Metadata: resourceMetadata{Name: "sandbox"}}
+			if _, err := ensureDaemonProcess(
+				context.Background(), api, target, "", test.sleepEnabled, test.firewalled,
+			); err != nil {
+				t.Fatalf("ensure daemon process: %v", err)
+			}
+			if api.processRequests[0].Command != test.want {
+				t.Fatalf("process command = %q, want %q", api.processRequests[0].Command, test.want)
+			}
+		})
+	}
+}
+
 func TestEnsureDaemonProcessRejectsMismatchedKeepAlive(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -524,7 +547,7 @@ func TestEnsureDaemonProcessRejectsMismatchedKeepAlive(t *testing.T) {
 			}
 
 			_, err := ensureDaemonProcess(
-				context.Background(), api, target, "", test.sleepEnabled, nil,
+				context.Background(), api, target, "", test.sleepEnabled, false,
 			)
 			if err == nil || !strings.Contains(err.Error(), "keep-alive") {
 				t.Fatalf("ensure daemon process error = %v, want keep-alive mismatch", err)

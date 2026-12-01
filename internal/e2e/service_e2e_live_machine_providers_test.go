@@ -52,9 +52,16 @@ type liveMachineCheck struct {
 }
 
 const liveFirewallCheckCommand = `code() { curl -q -s -o /dev/null -m 5 -w '%{http_code}' "$@"; }; ` +
-	`printf 'allowed_https=%s allowed_http=%s forbidden=%s bypass=%s startup_env=%s' "$(code https://example.com/)" ` +
-	`"$(code http://example.com/)" "$(code https://example.org/)" "$(code --noproxy '*' https://example.com/)" ` +
-	`"$(cat /tmp/omnara-live-startup-env)"`
+	`printf 'allowed_https=%s allowed_http=%s forbidden=%s bypass=%s startup_env=%s startup_proxy=%s' ` +
+	`"$(code https://example.com/)" "$(code http://example.com/)" "$(code https://example.org/)" ` +
+	`"$(code --noproxy '*' https://example.com/)" "$(cat /tmp/omnara-live-startup-env)" ` +
+	`"$(cat /tmp/omnara-live-startup-proxy)"`
+
+const liveFirewallStartupScript = `code() { curl -q -s -o /dev/null -m 10 -w '%{http_code}' "$@"; }; ` +
+	`printf %s "$LIVE_MACHINE_ENV" > /tmp/omnara-live-startup-env; ` +
+	`if [ "$http_proxy" = "$HTTP_PROXY" ] && [ "$no_proxy" = "$NO_PROXY" ]; then same=same; else same=different; fi; ` +
+	`printf '%s startup_http=%s startup_https=%s' "$same" "$(code http://example.com/)" ` +
+	`"$(code https://example.com/)" > /tmp/omnara-live-startup-proxy`
 
 type liveMachineStack struct {
 	env         *serviceE2EEnvironment
@@ -92,9 +99,9 @@ func liveMachineProviders() []liveMachineProvider {
 					"provider_config": map[string]any{"workspace": keys[1]},
 					"default_machine_provider_options": map[string]any{
 						"image": "blaxel/nextjs:latest", "region": "us-pdx-1", "internet_allowlist": []string{"example.com"},
-						"startup_script": `printf %s "$LIVE_MACHINE_ENV" > /tmp/omnara-live-startup-env`,
+						"startup_script": liveFirewallStartupScript,
 					},
-					"default_machine_env":       map[string]any{"LIVE_MACHINE_ENV": "from-pool"},
+					"default_machine_env":       map[string]any{"LIVE_MACHINE_ENV": "from-pool", "no_proxy": "user.invalid"},
 					"default_machine_memory_mb": 4096,
 					"max_machine_memory_mb":     4096,
 					"max_total_memory_mb":       4096,
@@ -102,7 +109,8 @@ func liveMachineProviders() []liveMachineProvider {
 			},
 			check: liveMachineCheck{
 				command: liveFirewallCheckCommand,
-				output:  "allowed_https=200 allowed_http=200 forbidden=000 bypass=000 startup_env=from-pool",
+				output: "allowed_https=200 allowed_http=200 forbidden=000 bypass=000 startup_env=from-pool " +
+					"startup_proxy=same startup_http=200 startup_https=200",
 			},
 		},
 		{name: "daytona", env: []string{"DAYTONA_API_KEY"}, pool: func(keys []string) (string, map[string]any) {
