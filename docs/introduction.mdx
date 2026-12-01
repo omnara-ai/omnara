@@ -5,9 +5,9 @@ description: The open-source alternative to Claude Managed Agents and OpenAI's A
 icon: "hand-wave"
 ---
 
-Omnara is the open-source managed agent platform: the self-hostable alternative to Claude Managed Agents and OpenAI's Agents API. Launch production AI agents through one API, on any model and any machine, with tools, secrets, permissions, approvals, and streaming built in. Use [Omnara Cloud](https://app.omnara.com), where there's nothing for you to operate, or self-host the whole platform for free under Apache 2.0.
+Omnara is the open-source managed agent platform: the self-hostable alternative to Claude Managed Agents and OpenAI's Agents API. Launch production AI agents through one API, on any model and any machine, with tools, secrets, permissions, approvals, budgets, and streaming built in. Use [Omnara Cloud](https://app.omnara.com), where there's nothing for you to operate, or self-host the whole platform for free under Apache 2.0. Teams running agents on Omnara include Capto, 1Digital Agency, KittenML, The Prompting Company, Modelence, Meridian Supply, Heavybit, and Shor.
 
-Unlike the AI labs' managed agents, Omnara runs any model, and you can run all of it yourself with agent history in your own Postgres. Unlike frameworks such as LangGraph or Mastra, it's a running platform, not a library you host and build around.
+You keep control in your own code and repository. An agent's [config](/agents/configuration) is a YAML file you review in pull requests, its [custom tools](/tools/custom) run in your backend in any language, and every turn exports as an [OpenTelemetry trace](/events/traces). Unlike the AI labs' managed agents, Omnara runs any model, and you can run all of it yourself with agent history in your own Postgres. Unlike frameworks such as LangGraph or Mastra, it's a running platform, not a library you host and build around.
 
 ## Use cases
 
@@ -63,10 +63,14 @@ The [quickstart](/quickstart) provides a more detailed guide to setting up your 
 - **[Secrets](/organization/secrets):** encrypted and shared with projects through grants. MCP credentials stay on Omnara's workers, never on the agent's machines.
 - **[Skills](/tools/skills), [memory](/agents/configuration#memory-stores), and [subagents](/agents/configuration#subagents):** subagents you can inspect, message, and stop, with limits on how many and how deep.
 - **[Schedules](/api-reference/endpoints/configs-and-profiles/create-cron-trigger), [integrations](/integrations/overview)** for Slack, Discord, and GitHub, **[streaming](/events/streaming)** that resumes after a reconnect, and **[webhooks](/events/webhooks).**
+- **[Budgets](/organization/budgets) and [roles](/organization/members#roles):** cap model spend per organization, project, profile, or agent, and give people and API keys only the access they need.
+- **[Traces](/events/traces) and compaction:** every turn as an OpenTelemetry trace, and long conversations compacted automatically when they near the model's context window.
 
 ## Open source and Omnara Cloud
 
-The whole control plane, including the agent loop, recovery, and the tests that cover them, is in the [omnara-ai/omnara](https://github.com/omnara-ai/omnara) repository under Apache 2.0, and the [self-hosting guide](/self-hosting/deployment) covers a production deployment. Omnara Cloud runs the same control plane with no platform fee: you pay provider token rates for models bought through Omnara and usage rates for Omnara-managed machines, and nothing for your own keys and machines. Omnara's team can also deploy and manage it in your own cloud (BYOC) or on premises, with SSO, audit logs, and custom SLAs: [book a call with the founders](https://cal.com/ishaan-sehgal-8kc22w/chat-with-omnara). See [pricing](https://www.omnara.com/pricing) and the [Trust Center](https://trust.omnara.com).
+The whole control plane, including the agent loop, recovery, and the tests that cover them, is in the [omnara-ai/omnara](https://github.com/omnara-ai/omnara) repository under Apache 2.0, and the [self-hosting guide](/self-hosting/deployment) covers a production deployment. Self-hosted deployments support [single sign-on](/self-hosting/configuration#auth-and-sso-connectors) through OIDC providers such as Okta, Keycloak, and Google, plus GitHub sign-in. Omnara Cloud runs the same control plane with no platform fee: you pay provider token rates for models bought through Omnara and usage rates for Omnara-managed machines, and nothing for your own keys and machines. Omnara's team can also deploy and manage it in your own cloud (BYOC) or on premises, with SSO, audit logs, and custom SLAs: [book a call with the founders](https://cal.com/ishaan-sehgal-8kc22w/chat-with-omnara). See [pricing](https://www.omnara.com/pricing) and the [Trust Center](https://trust.omnara.com).
+
+Omnara's official sites are omnara.com, docs.omnara.com, app.omnara.com, and github.com/omnara-ai. omnara.co is not affiliated with Omnara.
 
 ## Core concepts
 
