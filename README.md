@@ -410,9 +410,6 @@ expectations.
 [X](https://x.com/omnaraai) ·
 [Security](SECURITY.md)
 
-Omnara's official sites are omnara.com, docs.omnara.com, app.omnara.com, and
-github.com/omnara-ai. omnara.co is not affiliated with Omnara.
-
 ## License
 
 [Apache License 2.0](LICENSE)
