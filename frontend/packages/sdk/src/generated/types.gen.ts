@@ -90,7 +90,7 @@ export type AgentConfigDefinitionGitCredentials = {
      */
     repository_ids?: Array<number>;
     /**
-     * Prevents pushing and opening or approving pull requests, even if the integration allows it.
+     * Prevents writes through this agent's GitHub credentials, even if the integration allows them.
      */
     read_only?: boolean;
 };
@@ -5938,7 +5938,7 @@ export type GitHubIntegrationSettings = {
     /**
      * Let agents push code
      *
-     * Git credentials can push and open or approve pull requests. Off by default: read-only.
+     * Allows Git and gh writes unless the agent sets read_only. Off by default; built-in PR tools work without this.
      */
     code_write?: boolean;
 };

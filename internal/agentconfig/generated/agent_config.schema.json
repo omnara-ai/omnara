@@ -10,7 +10,7 @@
           "type": "string"
         },
         "read_only": {
-          "description": "Prevents pushing and opening or approving pull requests, even if the integration allows it.",
+          "description": "Prevents writes through this agent's GitHub credentials, even if the integration allows them.",
           "type": "boolean"
         },
         "repository_ids": {

@@ -231,7 +231,7 @@ func TestGitHubManifestRegistrationSavesRecoverableSecretWithoutConnecting(t *te
 	)
 	require.Equal(t,
 		map[string]any{
-			"pull_requests": "write", "issues": "read", "contents": "write", "checks": "write",
+			"pull_requests": "write", "issues": "write", "contents": "write", "checks": "write",
 			"statuses": "read", "actions": "read",
 		},
 		manifest["default_permissions"],
