@@ -5,6 +5,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/interactionform"
 	"github.com/omnara-ai/omnara/internal/model"
+	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/modelstore"
@@ -59,19 +61,27 @@ func projectAgentCallerWithTools(
 		LaunchedBy: toolsTestUserPrincipal(base.User.ID), Message: "Coordinate the project agents.",
 	})
 	require.NoError(t, err)
+	return claimProjectAgentCaller(t, base, launch.Agent, config)
+}
+
+func claimProjectAgentCaller(
+	t *testing.T, base integrationToolFixture, agent executionstore.AgentRecord, config executionstore.AgentConfigRecord,
+) integrationToolFixture {
+	t.Helper()
+	ctx := t.Context()
 	claim, found, err := base.Store.Execution().ClaimNextAgentWork(ctx, toolsTestClaimInput())
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, launch.Agent.ID, claim.AgentID)
+	require.Equal(t, agent.ID, claim.AgentID)
 	admitted := claim.Model.AdmittedInputTurn
 	inputIDs := make([]uuid.UUID, len(admitted.Inputs))
 	for i, input := range admitted.Inputs {
 		inputIDs[i] = input.ID
 	}
-	modelCall := claimNormalModelCallForToolsTest(t, ctx, base.Store, toolsTestProjectID, launch.Agent.ID,
+	modelCall := claimNormalModelCallForToolsTest(t, ctx, base.Store, toolsTestProjectID, agent.ID,
 		claim.RuntimeLock, inputIDs, config.ID, admitted.Events[0].Sequence, uuid.Nil)
 	caller := base
-	caller.Agent, caller.AgentConfig, caller.Lock = launch.Agent, config, claim.RuntimeLock
+	caller.Agent, caller.AgentConfig, caller.Lock = agent, config, claim.RuntimeLock
 	caller.ModelCallContextID, caller.ModelOutputEventID = modelCall.Context.ID, uuid.Nil
 	contract, err := agentconfig.RuntimeContractFromCompiled(config.CompiledDefinition, config.EffectiveDefinitionHash)
 	require.NoError(t, err)
@@ -271,6 +281,123 @@ WHERE input.agent_id=$1 AND input.idempotency_scope='agent_message'`, base.Agent
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, executionstore.AgentInteractionStateOpen, interaction.State)
+}
+
+func TestProjectAgentMessageWithNULFailsBeforeApprovalOrDelivery(t *testing.T) {
+	ctx := t.Context()
+	base := newIntegrationToolFixture(t, ctx, "project-agent-invalid-message")
+	target := projectAgentID(t, base.Agent.ID)
+	permission := toolpermission.DefaultSelection(toolpermission.ModeAlwaysAsk)
+	f := projectAgentCallerWithTools(t, base, map[string]agentconfig.AgentConfigToolSource{
+		"message_agent": {Permission: &permission, Config: json.RawMessage(fmt.Sprintf(`{"agent_ids":[%q]}`, target))},
+	})
+	part := model.NewToolCallPart("send", "message_agent", json.RawMessage(fmt.Sprintf(
+		`{"agent_id":%q,"message":"before\u0000after"}`, target,
+	)))
+	response, err := model.NewResponseEnvelopeForStorage("gpt-test",
+		modelprotocol.APIFormatOpenAIResponses, modelprotocol.APIVariantDefault,
+		model.Response{ID: "invalid-message", StopReason: model.StopReasonToolUse, Content: []model.ResponsePart{part}})
+	require.NoError(t, err)
+	store := f.Store.Execution()
+	input := executionstore.RecordToolCallSourceAndCompleteContextInput{
+		ProjectID: toolsTestProjectID, AgentID: f.Agent.ID, RuntimeLockID: f.Lock.ID,
+		ModelCallContextID: f.ModelCallContextID, ProviderResponse: response,
+		ToolCallBindings: []executionstore.ToolCallBindingInput{
+			{ProviderCallID: part.ProviderCallID, Type: toolcatalog.ToolTypeBuiltIn},
+		},
+	}
+	_, records, err := store.RecordToolCallSourceAndCompleteContext(ctx, input)
+	require.NoError(t, err)
+	require.Len(t, records, 1)
+	record := records[0]
+	require.Equal(t, executionstore.ToolCallStateCompleted, record.State)
+	require.Equal(t, executionstore.ToolResultOutcomeFailed, record.Outcome)
+	failure := toolResultMapFromTestParts(t, record.ResultContentParts)
+	require.Equal(t, "malformed", failure["error_code"])
+	require.Contains(t, failure["error"], "unsupported characters")
+
+	executor := Executor{Store: f.Store}
+	call := model.ToolCallsFromEnvelope(response)[0]
+	require.NoError(t, executor.PrepareToolCallPermission(ctx, f.turn(), call))
+	replayed, err := executor.Dispatch(ctx, f.turn(), call)
+	require.NoError(t, err)
+	require.Equal(t, DispatchCompleted, replayed.Disposition)
+	require.JSONEq(t, string(record.ResultContentParts), string(replayed.ContentParts))
+	_, found, err := store.GetAgentInteractionByToolCallKind(ctx, toolsTestProjectID, f.Agent.ID, record.ID,
+		executionstore.AgentInteractionKindPermission)
+	require.NoError(t, err)
+	require.False(t, found)
+	var delivered bool
+	err = f.Pool.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM agent_inputs WHERE agent_id=$1 AND idempotency_scope='agent_message')`, base.Agent.ID).Scan(&delivered)
+	require.NoError(t, err)
+	require.False(t, delivered)
+}
+
+func TestProjectAgentMessageRollsBackBeforeSenderCompletion(t *testing.T) {
+	ctx := t.Context()
+	base := newIntegrationToolFixture(t, ctx, "peer-send-rollback")
+	store := base.Store.Execution()
+	target, err := store.CreateAgentFixture(ctx, executionstore.AgentFixtureInput{
+		ProjectID: toolsTestProjectID, CurrentConfigID: base.AgentConfig.ID, Name: "Recipient",
+	})
+	require.NoError(t, err)
+	targetID := projectAgentID(t, target.ID)
+	f := projectAgentCaller(t, base, map[string][]string{"message_agent": {targetID}})
+	args := fmt.Sprintf(`{"agent_id":%q,"message":"Hello"}`, targetID)
+	call := f.recordToolCall(t, ctx, "send", "message_agent", args, f.Now)
+	callID := f.toolCallID(t, ctx, call.ID)
+	injected := errors.New("sender completion failed")
+	var attemptedInput uuid.UUID
+	command := executionstore.MessageAgentForToolCall(
+		executionstore.MessageAgentInput{TargetAgentID: target.ID, Message: "Hello"},
+		func(input executionstore.AgentInputRecord) (executionstore.ToolCallCompletionInput, error) {
+			attemptedInput = input.ID
+			return executionstore.ToolCallCompletionInput{}, injected
+		})
+	_, err = store.IntegrationExecuteToolCallOnce(ctx, executionstore.ExecuteToolCallInput{
+		ProjectID: toolsTestProjectID, AgentID: f.Agent.ID, ToolCallID: callID, RuntimeLockID: f.Lock.ID,
+	}, command)
+	require.ErrorIs(t, err, injected)
+	require.NotEqual(t, uuid.Nil, attemptedInput)
+	assertRecipientCounts := func(inputs, events int) {
+		t.Helper()
+		var storedInputs, inputEvents int
+		err := f.Pool.QueryRow(ctx, `SELECT count(DISTINCT input.id), count(event.id)
+			FROM agent_inputs input LEFT JOIN agent_events event ON event.agent_input_id=input.id
+			WHERE input.agent_id=$1 AND input.input_kind='content'`, target.ID).Scan(&storedInputs, &inputEvents)
+		require.NoError(t, err)
+		require.Equal(t, inputs, storedInputs)
+		require.Equal(t, events, inputEvents)
+	}
+	assertRecipientCounts(0, 0)
+	record, err := store.GetToolCall(ctx, toolsTestProjectID, f.Agent.ID, callID)
+	require.NoError(t, err)
+	require.Equal(t, executionstore.ToolCallStateReady, record.State)
+	require.Nil(t, record.CompletedAt)
+
+	executor := Executor{Store: f.Store}
+	sent, err := executor.Dispatch(ctx, f.turn(), call)
+	require.NoError(t, err)
+	require.Equal(t, DispatchCompleted, sent.Disposition)
+	assertRecipientCounts(1, 0)
+	record, err = store.GetToolCall(ctx, toolsTestProjectID, f.Agent.ID, callID)
+	require.NoError(t, err)
+	require.Equal(t, executionstore.ToolResultOutcomeSucceeded, record.Outcome)
+	claim, found, err := store.ClaimNextAgentWork(ctx, toolsTestClaimInput())
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, target.ID, claim.AgentID)
+	admitted := claim.Model.AdmittedInputTurn
+	require.Len(t, admitted.Inputs, 1)
+	inputID, err := publicid.Encode(publicid.KindAgentInput, admitted.Inputs[0].ID)
+	require.NoError(t, err)
+	require.Equal(t, inputID, toolResultMapFromTestParts(t, sent.ContentParts)["input_id"])
+	replay, err := executor.Dispatch(ctx, f.turn(), call)
+	require.NoError(t, err)
+	require.Equal(t, DispatchCompleted, replay.Disposition)
+	require.JSONEq(t, string(record.ResultContentParts), string(replay.ContentParts))
+	assertRecipientCounts(1, 1)
 }
 
 func TestProjectAgentMessageConcurrentRetries(t *testing.T) {
