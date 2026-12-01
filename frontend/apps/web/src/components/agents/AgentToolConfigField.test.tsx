@@ -9,6 +9,10 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vite
 
 import { AgentConfigToolsField, type BasicTool } from '@/components/agents/AgentConfigToolsField'
 import { AgentToolConfigField } from '@/components/agents/AgentToolConfigField'
+import {
+  createBasicConfigSession,
+  useAgentBuilderForm,
+} from '@/components/agents/useAgentBuilderForm'
 import { fakeApi, type FakeRoute, jsonResponse } from '@/test/fake-api'
 import { fakeId } from '@/test/fixtures'
 import { enableReactActEnvironment } from '@/test/react-act'
@@ -70,6 +74,96 @@ async function renderAndFlush(node: ReactNode) {
     await new Promise((resolve) => setTimeout(resolve, 0))
   })
 }
+
+function ReloadedToolHarness({ source }: { source: string }) {
+  const session = createBasicConfigSession(source, 'yaml')
+  const form = useAgentBuilderForm(session, undefined, {
+    orgId: 'org-test',
+    projectId: 'project-test',
+  })
+  return (
+    <>
+      <output>{form.problems.join(' ')}</output>
+      <button
+        type="button"
+        onClick={() => {
+          form.setTools([
+            {
+              name: 'message_agent',
+              permission: null,
+              config: { agent_ids: ['agt_aaaaaaaaaaaaaaaaaaaaaaaaae'] },
+            },
+          ])
+        }}
+      >
+        Configure
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          form.reset(session.initialDraft)
+        }}
+      >
+        Reload
+      </button>
+    </>
+  )
+}
+
+it.each(['{}', '{config: {}}'])(
+  'requires tool settings after loading %s from YAML',
+  async (entry) => {
+    const requests: string[] = []
+    Providers = testProviders([
+      {
+        method: 'GET',
+        path: '/api/v1/tool-catalog',
+        respond: () =>
+          Response.json({
+            ...catalog,
+            built_in_tools: [
+              {
+                name: 'message_agent',
+                description: 'Send a message.',
+                ...alwaysAllowProfile,
+                config_schema: { required: ['agent_ids'] },
+              },
+            ],
+          }),
+      },
+      {
+        method: 'POST',
+        path: '/api/v1/orgs/org-test/projects/project-test/agent-configs/tools',
+        respond: ({ body }) => {
+          requests.push(JSON.stringify(body))
+          return jsonResponse({ tools: [] })
+        },
+      },
+    ])
+    await renderAndFlush(
+      <ReloadedToolHarness
+        source={`instruction: Coordinate agents.\nmodel: {provider_config: openai, name: primary}\ntools:\n  message_agent: ${entry}\n`}
+      />,
+    )
+    await vi.waitFor(() => {
+      expect(container.querySelector('output')?.textContent).toContain(
+        'Complete its configuration.',
+      )
+      expect(requests.at(-1)).not.toContain('message_agent')
+    })
+    act(() => {
+      container.querySelector('button')?.click()
+    })
+    expect(container.querySelector('output')?.textContent).toBe('')
+    await vi.waitFor(() => {
+      expect(requests.at(-1)).toContain('message_agent')
+    })
+    act(() => {
+      container.querySelectorAll('button')[1]?.click()
+    })
+    expect(container.querySelector('output')?.textContent).toContain('Complete its configuration.')
+  },
+)
 
 it('selects project agents independently for each configured tool', async () => {
   const requests: URL[] = []

@@ -90,7 +90,7 @@ export function AgentToolConfigField({ scope, tool, schema, onChange }: Props) {
           if (tool.configDraft === undefined) setEditing(null)
         }}
       />
-      {tool.configDraft !== undefined && <p role="alert">Enter a valid JSON object.</p>}
+      {tool.configDraft !== undefined && <p role="alert">Enter a valid configuration object.</p>}
       {schema != null && (
         <details className="text-muted-foreground text-xs">
           <summary>Settings schema</summary>

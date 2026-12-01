@@ -1,6 +1,5 @@
 import type { ToolCatalog, ToolCatalogEntry } from '@omnara/sdk'
 import { type ReactNode, useState } from 'react'
-import { z } from 'zod'
 
 import {
   type PermissionSelection,
@@ -8,6 +7,7 @@ import {
   type ToolEntry,
 } from '@/components/agents/agentConfigBasicExtract'
 import { AgentConfigSectionCard } from '@/components/agents/AgentConfigSectionCard'
+import { toolWithConfigDraft } from '@/components/agents/agentToolConfig'
 import { AgentToolConfigField } from '@/components/agents/AgentToolConfigField'
 import { PermissionModeGroup } from '@/components/agents/PermissionModeGroup'
 import {
@@ -124,12 +124,13 @@ export function AgentConfigToolsField({
               <DropdownMenuItem
                 key={entry.name}
                 onSelect={() => {
-                  const required = z.array(z.string()).safeParse(entry.config_schema?.required)
-                  const tool: BasicTool = {
-                    name: entry.name,
-                    permission: permissionSelection(entry.default_permission),
-                  }
-                  if (required.success && required.data.length > 0) tool.configDraft = ''
+                  const tool = toolWithConfigDraft(
+                    {
+                      name: entry.name,
+                      permission: permissionSelection(entry.default_permission),
+                    },
+                    entry.config_schema,
+                  )
                   onToolsChange([...tools, tool])
                 }}
               >

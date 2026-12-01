@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/agentconfig"
+	"github.com/omnara-ai/omnara/internal/oteltrace"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution"
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
@@ -234,6 +235,7 @@ func MessageAgentForToolCall(
 			ProjectID: tx.input.ProjectID, AgentID: input.TargetAgentID, Actor: actor,
 			ContentBlocks: raw, Metadata: metadata, DeliveryMode: DeliveryModeQueued,
 			IdempotencyScope: "agent_message", IdempotencyKey: "tool_call:" + tx.input.ToolCallID.String(),
+			sourceLinkKind: oteltrace.LinkMessageFrom, sourceToolCallID: tx.input.ToolCallID,
 		}, content)
 		if err != nil {
 			return nil, err

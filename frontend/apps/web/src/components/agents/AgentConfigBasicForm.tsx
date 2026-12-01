@@ -1,4 +1,3 @@
-import { useToolCatalog } from '@omnara/react'
 import type { ReactNode } from 'react'
 
 import { AgentConfigGitCredentialsField } from '@/components/agents/AgentConfigGitCredentialsField'
@@ -34,8 +33,6 @@ export function AgentConfigBasicForm({
   budget?: BudgetDraft
   advanced?: ReactNode
 }) {
-  const toolCatalog = useToolCatalog()
-
   return (
     <FieldGroup className="gap-5">
       {form.isManaged('instruction') && (
@@ -73,7 +70,7 @@ export function AgentConfigBasicForm({
           {form.isManaged('tools') && (
             <AgentConfigToolsSection
               scope={{ orgId, projectId }}
-              catalog={toolCatalog.data}
+              catalog={form.toolCatalog}
               form={form}
             />
           )}
@@ -126,7 +123,7 @@ export function AgentConfigBasicForm({
             <AgentConfigMcpServersField
               orgId={orgId}
               projectId={projectId}
-              permissionProfile={toolCatalog.data?.mcp_tool_permissions}
+              permissionProfile={form.toolCatalog?.mcp_tool_permissions}
               servers={form.mcpServers}
               onServersChange={form.setMcpServers}
               builderDraft={form.draft}

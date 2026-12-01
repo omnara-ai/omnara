@@ -238,17 +238,22 @@ func TestProjectAgentToolsScopeAndDelivery(t *testing.T) {
 		}
 	}
 	var count int
-	var mode, actor, text string
+	var mode, actor, text, sourceLinkKind string
+	var sourceToolCallID uuid.UUID
 	require.NoError(t,
 		f.Pool.QueryRow(ctx, `SELECT count(*) FROM agent_inputs WHERE idempotency_scope='agent_message'`).Scan(&count),
 	)
 	require.Equal(t, 1, count)
-	require.NoError(t, f.Pool.QueryRow(ctx, `SELECT input.delivery_mode, actor.provider_user_id, block.text_content
+	require.NoError(t, f.Pool.QueryRow(ctx, `SELECT input.delivery_mode, actor.provider_user_id, block.text_content,
+input.source_link_kind, input.source_tool_call_id
 FROM agent_inputs input JOIN actors actor ON actor.id=input.actor_id
 JOIN content_blocks block ON block.owner_agent_input_id=input.id
-WHERE input.agent_id=$1 AND input.idempotency_scope='agent_message'`, base.Agent.ID).Scan(&mode, &actor, &text))
+WHERE input.agent_id=$1 AND input.idempotency_scope='agent_message'`, base.Agent.ID).
+		Scan(&mode, &actor, &text, &sourceLinkKind, &sourceToolCallID))
 	require.Equal(t, "queued", mode)
 	require.Equal(t, callerID, actor)
+	require.Equal(t, "message_from", sourceLinkKind)
+	require.Equal(t, f.toolCallID(t, ctx, "send"), sourceToolCallID)
 	require.Contains(t, text, callerID)
 	require.Contains(t, text, "Please check the build.")
 	interaction, found, err := f.Store.Execution().GetAgentInteractionByToolCallKind(ctx, toolsTestProjectID,

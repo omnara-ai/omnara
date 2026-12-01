@@ -1,3 +1,4 @@
+import { useToolCatalog } from '@omnara/react'
 import type { AgentConfigDefinition, AgentConfigDefinitionInteractionHandler } from '@omnara/sdk'
 import { useMemo, useState } from 'react'
 
@@ -13,6 +14,7 @@ import { basicConfigProblems } from '@/components/agents/agentConfigProblems'
 import type { BasicConfigSession } from '@/components/agents/agentConfigSession'
 import { type BasicSubagent, maxDepthValid } from '@/components/agents/agentConfigSubagents'
 import type { BasicTool } from '@/components/agents/AgentConfigToolsField'
+import { toolWithConfigDraft } from '@/components/agents/agentToolConfig'
 import { useAgentBuilderTools } from '@/components/agents/useAgentBuilderTools'
 import { type SecretRow, type TextRow } from '@/components/key-value/keyValueRows'
 import {
@@ -117,7 +119,7 @@ export function useAgentBuilderForm(
   seedConfig: BasicConfig | undefined,
   scope: { orgId: string; projectId: string },
 ) {
-  const [draft, setDraft] = useState<BasicConfig>(
+  const [storedDraft, setDraft] = useState<BasicConfig>(
     seedConfig
       ? {
           ...seedConfig,
@@ -125,7 +127,20 @@ export function useAgentBuilderForm(
         }
       : (session.initialDraft ?? emptyBasicConfig),
   )
-  const [initialDraft] = useState(draft)
+  const [initialDraft] = useState(storedDraft)
+  const toolCatalog = useToolCatalog()
+  const draft = useMemo(
+    () => ({
+      ...storedDraft,
+      tools: storedDraft.tools.map((tool) =>
+        toolWithConfigDraft(
+          tool,
+          toolCatalog.data?.built_in_tools.find((entry) => entry.name === tool.name)?.config_schema,
+        ),
+      ),
+    }),
+    [storedDraft, toolCatalog.data],
+  )
   const tools = useAgentBuilderTools(draft, scope, session.sourceFormat)
   const [unavailableSkillIds, setUnavailableSkillIds] = useState<string[]>([])
   const [unavailableSourceIds, setUnavailableSourceIds] = useState<string[]>([])
@@ -152,6 +167,7 @@ export function useAgentBuilderForm(
 
   return {
     draft,
+    toolCatalog: toolCatalog.data,
     sourceFormat: session.sourceFormat,
     dirty:
       evaluated.yaml !== initialYaml ||
