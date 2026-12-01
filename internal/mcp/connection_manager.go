@@ -752,3 +752,17 @@ func wrapStoreErr(err error) error {
 	}
 	return internalFailure(err)
 }
+
+// RecordedInitializationFailure returns a server's failed initialization as it was recorded on
+// the connection, which Omnara shows wherever it shows the connection, and whether retrying soon
+// may succeed. Errors that are not initialization failures, failures that could not be
+// recorded, and failures of Omnara's own storage during initialization report false: they
+// stay internal.
+func RecordedInitializationFailure(err error) (message string, retryable bool, ok bool) {
+	var initErr *InitializationError
+	if !errors.As(err, &initErr) || !initErr.Recorded || initErr.Cause == nil ||
+		errors.Is(initErr.Cause, ErrInternal) || errors.Is(initErr.Cause, ErrStoreTimeout) {
+		return "", false, false
+	}
+	return sanitizeInitializationError(initErr.Cause.Error()), IsRetryableConnectionFailure(initErr.Cause), true
+}

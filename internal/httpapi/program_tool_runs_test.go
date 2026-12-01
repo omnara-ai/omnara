@@ -235,3 +235,28 @@ func TestProgramToolRunsDrainWaitsOnlyForTheGraceWindow(t *testing.T) {
 	}, 5*time.Second, time.Millisecond)
 	require.False(t, <-drained, "drain gives up when the grace window ends")
 }
+
+func TestProgramToolRunsWaitingForCapacityNeverStartAfterShutdownBegins(t *testing.T) {
+	t.Parallel()
+	runs := &programToolRuns{slots: make(chan struct{}, 1)}
+	require.True(t, runs.acquire(t.Context(), nil), "the executing call holds the only slot")
+	queued := make(chan bool, 1)
+	go func() { queued <- runs.acquire(t.Context(), nil) }()
+	require.Eventually(t, func() bool {
+		runs.mu.Lock()
+		defer runs.mu.Unlock()
+		return runs.shutdown != nil
+	}, 5*time.Second, time.Millisecond, "the queued run is waiting")
+
+	runs.close()
+	select {
+	case entered := <-queued:
+		require.False(t, entered, "a run waiting for capacity at shutdown never executes")
+	case <-time.After(5 * time.Second):
+		t.Fatal("shutdown did not wake the queued run")
+	}
+	runs.release()
+	require.False(t, runs.acquire(t.Context(), nil), "a freed slot does not let new work start")
+	require.False(t, runs.tryAcquire(), "nor recovered work")
+	require.Equal(t, 1, runs.free(64), "refused runs give back the slot they took")
+}

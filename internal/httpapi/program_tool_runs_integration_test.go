@@ -86,9 +86,9 @@ type heldProgramToolExecutor struct {
 }
 
 func (*heldProgramToolExecutor) PrepareProgramMCPConnections(
-	context.Context, uuid.UUID, uuid.UUID, uuid.UUID, uuid.UUID,
-) error {
-	return nil
+	context.Context, uuid.UUID, uuid.UUID, uuid.UUID, uuid.UUID, string,
+) (tools.ProgramMCPReadiness, error) {
+	return tools.ProgramMCPReadiness{}, nil
 }
 
 func (e *heldProgramToolExecutor) RunProgramToolCall(
@@ -163,17 +163,21 @@ type finishingProgramToolExecutor struct {
 	started  chan struct{}
 	release  chan struct{}
 	canceled atomic.Bool
+	runs     atomic.Int32
 }
 
 func (*finishingProgramToolExecutor) PrepareProgramMCPConnections(
-	context.Context, uuid.UUID, uuid.UUID, uuid.UUID, uuid.UUID,
-) error {
-	return nil
+	context.Context, uuid.UUID, uuid.UUID, uuid.UUID, uuid.UUID, string,
+) (tools.ProgramMCPReadiness, error) {
+	return tools.ProgramMCPReadiness{}, nil
 }
 
 func (e *finishingProgramToolExecutor) RunProgramToolCall(
 	ctx context.Context, _ executionstore.ProgramToolCallClaim, _ time.Duration,
 ) error {
+	if e.runs.Add(1) > 1 {
+		return nil
+	}
 	close(e.started)
 	select {
 	case <-e.release:
@@ -231,4 +235,60 @@ func TestServerCloseLetsRunningProgramToolCallsFinish(t *testing.T) {
 		t.Fatal("the server did not close once its call finished")
 	}
 	require.False(t, executor.canceled.Load())
+}
+
+func TestServerCloseNeverStartsCallsWaitingForCapacity(t *testing.T) {
+	t.Parallel()
+	executor := &finishingProgramToolExecutor{started: make(chan struct{}), release: make(chan struct{})}
+	f := newDaemonProgramToolCallFixture(t,
+		func(*storage.Store) Option { return WithProgramToolExecutor(executor) },
+		func(*storage.Store) Option { return WithProgramToolCapacity(1) },
+		func(*storage.Store) Option { return withProgramToolShutdownGrace(time.Minute) })
+	f.acceptProcess(t)
+	socket := f.socket()
+	socketCtx, disconnect := context.WithCancel(t.Context())
+	defer func() {
+		disconnect()
+		socket.toolCallsDone.Wait()
+	}()
+	offer := func(key string) daemonprotocol.ToolCallOffer {
+		t.Helper()
+		offer := programToolOffer(f.process.ProcessID, key, toolcatalog.ToolNameStorageList, `{}`)
+		require.NoError(t, socket.handleToolCallOffer(socketCtx, daemonprotocol.Message{ToolCallOffer: &offer}))
+		return offer
+	}
+	offer("executing")
+	select {
+	case <-executor.started:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the first call never ran")
+	}
+	queued := offer("queued")
+	runs := &f.server.programToolRuns
+	require.Eventually(t, func() bool {
+		runs.mu.Lock()
+		defer runs.mu.Unlock()
+		return len(runs.active) == 2
+	}, 15*time.Second, time.Millisecond, "the second call waits for the only slot")
+
+	closed := make(chan struct{})
+	go func() {
+		f.server.Close()
+		close(closed)
+	}()
+	require.Eventually(t, runs.closed, 5*time.Second, time.Millisecond)
+	close(executor.release)
+	select {
+	case <-closed:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the server did not close once its executing call finished")
+	}
+	require.False(t, executor.canceled.Load(), "the executing call finished inside the grace window")
+	require.Equal(t, int32(1), executor.runs.Load(), "the slot freed during the grace window started nothing")
+	var state string
+	var claim *uuid.UUID
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT state, program_claim_id FROM tool_calls
+ WHERE agent_id=$1 AND caller='program' AND provider_call_id=$2`, f.process.AgentUUID, queued.Key).Scan(&state, &claim))
+	require.Equal(t, "awaiting_authorization", state)
+	require.Nil(t, claim, "the queued call stays unclaimed for another server to run")
 }

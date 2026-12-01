@@ -36,10 +36,12 @@ var stoppedProgramToolRun = func() *programToolRun {
 type programToolRuns struct {
 	mu      sync.Mutex
 	closing bool
-	running sync.WaitGroup
-	active  map[uuid.UUID]*programToolRun
-	slots   chan struct{}
-	pending chan struct{}
+	// shutdown is closed with closing, waking runs that are waiting for capacity.
+	shutdown chan struct{}
+	running  sync.WaitGroup
+	active   map[uuid.UUID]*programToolRun
+	slots    chan struct{}
+	pending  chan struct{}
 }
 
 func (r *programToolRuns) admit() bool {
@@ -63,30 +65,61 @@ func (r *programToolRuns) leave() {
 	}
 }
 
+// acquire waits for capacity to execute a call. A run still waiting when the server starts
+// shutting down never executes, even if a finishing call frees its slot during the grace
+// window: its call stays unclaimed for another server to run.
 func (r *programToolRuns) acquire(ctx context.Context, abandoned <-chan struct{}) bool {
 	if r.slots == nil {
-		return true
+		return r.enter()
 	}
 	select {
 	case r.slots <- struct{}{}:
-		return true
+	case <-r.shutdownSignal():
+		return false
 	case <-abandoned:
 		return false
 	case <-ctx.Done():
 		return false
 	}
+	if !r.enter() {
+		r.release()
+		return false
+	}
+	return true
 }
 
 func (r *programToolRuns) tryAcquire() bool {
 	if r.slots == nil {
-		return true
+		return r.enter()
 	}
 	select {
 	case r.slots <- struct{}{}:
-		return true
 	default:
 		return false
 	}
+	if !r.enter() {
+		r.release()
+		return false
+	}
+	return true
+}
+
+// enter decides whether a run that has capacity may execute. It is ordered against close, so
+// every run either entered before shutdown began, and is drained, or never executes.
+func (r *programToolRuns) enter() bool {
+	return !r.closed()
+}
+
+func (r *programToolRuns) shutdownSignal() <-chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.shutdown == nil {
+		r.shutdown = make(chan struct{})
+		if r.closing {
+			close(r.shutdown)
+		}
+	}
+	return r.shutdown
 }
 
 func (r *programToolRuns) release() {
@@ -139,11 +172,18 @@ func (r *programToolRuns) runs(id uuid.UUID) bool {
 	return ok
 }
 
-// close stops new calls and runs from starting here; runs already going continue.
+// close stops new calls and runs from starting here, including runs waiting for capacity;
+// runs already executing continue.
 func (r *programToolRuns) close() {
 	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closing {
+		return
+	}
 	r.closing = true
-	r.mu.Unlock()
+	if r.shutdown != nil {
+		close(r.shutdown)
+	}
 }
 
 func (r *programToolRuns) closed() bool {

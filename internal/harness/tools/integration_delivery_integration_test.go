@@ -900,6 +900,8 @@ type toolFixtureOptions struct {
 	machineName            string
 	extraTools             string
 	extraYAML              string
+	// extraMCPServers adds servers after docs in the mcp block, indented as its entries.
+	extraMCPServers string
 }
 
 func newIntegrationToolFixtureWithOptions(
@@ -1322,6 +1324,7 @@ tools:
 		if fixtureOptions.mcpDeferred {
 			sourceYAML += "    deferred: true\n"
 		}
+		sourceYAML += fixtureOptions.extraMCPServers
 	}
 	if fixtureOptions.withSubagents {
 		sourceYAML += `subagents:

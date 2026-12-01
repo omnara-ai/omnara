@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -32,7 +33,9 @@ const (
 
 type ProgramToolExecutor interface {
 	RunProgramToolCall(context.Context, executionstore.ProgramToolCallClaim, time.Duration) error
-	PrepareProgramMCPConnections(ctx context.Context, orgID, projectID, agentID, agentConfigID uuid.UUID) error
+	PrepareProgramMCPConnections(
+		ctx context.Context, orgID, projectID, agentID, agentConfigID uuid.UUID, serverKey string,
+	) (tools.ProgramMCPReadiness, error)
 }
 
 func WithProgramToolExecutor(executor ProgramToolExecutor) Option {
@@ -70,13 +73,47 @@ func rejectToolCall(code, format string, args ...any) error {
 		message: fmt.Sprintf(format, args...)}
 }
 
-// programMCPNotReady refuses a call, before recording it, while the agent's MCP servers
-// are not ready. Preparing them can fail for a while (a server starting, a cooldown after
-// a failed connection), so the caller retries instead of treating the tools as gone.
-func programMCPNotReady(cause error) error {
+// programMCPNotReady refuses a call, before recording it, while MCP servers it depends on are
+// still connecting or cooling down after a failed connection, so the caller retries instead of
+// treating their tools as gone. Messages carry only the servers' public diagnostics.
+func programMCPNotReady(unready map[string]tools.ProgramMCPServerFailure) error {
 	return toolCallRejectedError{status: daemonprotocol.AckStatusTransientError,
 		code:    daemonprotocol.ErrorCodeToolCallNotReady,
-		message: "the agent's MCP servers are not ready yet; try again shortly: " + cause.Error()}
+		message: "MCP servers are not ready yet, try again shortly: " + programMCPDiagnostics(unready)}
+}
+
+func programMCPDiagnostics(unready map[string]tools.ProgramMCPServerFailure) string {
+	parts := make([]string, 0, len(unready))
+	for _, key := range slices.Sorted(maps.Keys(unready)) {
+		parts = append(parts, fmt.Sprintf("%q: %s", key, unready[key].Diagnostic))
+	}
+	return strings.Join(parts, "; ")
+}
+
+// programMCPSettling returns the servers whose tools are likely to appear soon: those still
+// connecting or whose connection just failed in a way that may pass. Servers cooling down
+// after a failure, or needing a configuration fix, would not be ready within a retry.
+func programMCPSettling(readiness tools.ProgramMCPReadiness) map[string]tools.ProgramMCPServerFailure {
+	settling := map[string]tools.ProgramMCPServerFailure{}
+	for key, failure := range readiness.Unready {
+		if failure.Retryable && !failure.CoolingDown {
+			settling[key] = failure
+		}
+	}
+	return settling
+}
+
+type programMCPServerStatus struct {
+	ServerKey string `json:"server_key"`
+	Error     string `json:"error"`
+	Retryable bool   `json:"retryable"`
+}
+
+// programToolSearchListing is a tool search result for commands, which also names the MCP
+// servers whose tools are missing because they could not connect.
+type programToolSearchListing struct {
+	modelcontext.ProgramToolSearchResult
+	UnavailableMCPServers []programMCPServerStatus `json:"unavailable_mcp_servers,omitempty"`
 }
 
 type servedToolCall struct {
@@ -500,22 +537,21 @@ func (s *Server) offerProgramToolCall(
 	}
 	uncallable := rejectToolCall(daemonprotocol.ErrorCodeToolCallUnavailable,
 		"tool %q cannot be called from commands", offer.Name)
-	prepareMCP := func() error {
-		err := s.programToolExecutor.PrepareProgramMCPConnections(
-			ctx, authority.OrgID, program.ProjectID, program.AgentID, program.AgentConfigID)
-		if err != nil && ctx.Err() == nil {
-			s.log.Warn("prepare program mcp connections", "agent_id", program.AgentID, "error", err)
-		}
-		return err
+	prepareMCP := func(serverKey string) (tools.ProgramMCPReadiness, error) {
+		return s.programToolExecutor.PrepareProgramMCPConnections(
+			ctx, authority.OrgID, program.ProjectID, program.AgentID, program.AgentConfigID, serverKey)
 	}
 	if offer.Name == toolcatalog.ToolNameToolSearch {
+		var readiness tools.ProgramMCPReadiness
 		if program.CodeModeEnabled {
-			// A search while servers are not ready would silently leave their tools out.
-			if err := prepareMCP(); err != nil {
-				if ctx.Err() != nil {
-					return ref, nil, err
-				}
-				return ref, nil, programMCPNotReady(err)
+			// Omnara's own failures leave the listing incomplete, so they fail the search
+			// opaquely and it is retried. A server about to connect is waited for; one that
+			// needs a fix is reported beside the tools that are ready.
+			if readiness, err = prepareMCP(""); err != nil {
+				return ref, nil, err
+			}
+			if settling := programMCPSettling(readiness); len(settling) > 0 {
+				return ref, nil, programMCPNotReady(settling)
 			}
 		}
 		specs, contract, err := tools.AgentConfigToolSpecs(
@@ -530,7 +566,13 @@ func (s *Server) offerProgramToolCall(
 		if err != nil {
 			return ref, nil, invalid("%s", err.Error())
 		}
-		value, err := json.Marshal(search)
+		listing := programToolSearchListing{ProgramToolSearchResult: search}
+		for _, key := range slices.Sorted(maps.Keys(readiness.Unready)) {
+			failure := readiness.Unready[key]
+			listing.UnavailableMCPServers = append(listing.UnavailableMCPServers, programMCPServerStatus{
+				ServerKey: key, Error: failure.Diagnostic, Retryable: failure.Retryable})
+		}
+		value, err := json.Marshal(listing)
 		if err != nil {
 			return ref, nil, err
 		}
@@ -555,9 +597,17 @@ func (s *Server) offerProgramToolCall(
 	if !program.CodeModeEnabled {
 		return ref, nil, uncallable
 	}
+	// Only the server the tool belongs to matters: another server failing never makes this
+	// call wait or fail.
+	var serverFailure *tools.ProgramMCPServerFailure
 	var prepareErr error
-	if toolcatalog.IsMCPRuntimeToolName(offer.Name) {
-		prepareErr = prepareMCP()
+	serverKey, _, isMCP := toolcatalog.SplitMCPRuntimeToolName(offer.Name)
+	if isMCP {
+		var readiness tools.ProgramMCPReadiness
+		readiness, prepareErr = prepareMCP(serverKey)
+		if failure, unready := readiness.Unready[serverKey]; unready {
+			serverFailure = &failure
+		}
 	}
 	spec, _, found, err := tools.AgentConfigToolSpec(
 		ctx, s.store, program.ProjectID, program.AgentID, program.AgentConfigID, offer.Name)
@@ -565,12 +615,22 @@ func (s *Server) offerProgramToolCall(
 		return ref, nil, err
 	}
 	switch {
-	case !found && prepareErr != nil && ctx.Err() != nil:
+	case found:
+		if prepareErr != nil && ctx.Err() == nil {
+			s.log.Warn("prepare program mcp connection", "agent_id", program.AgentID, "server_key", serverKey,
+				"error", prepareErr)
+		}
+	case prepareErr != nil:
+		// Omnara's own failure: reported opaquely and retried.
 		return ref, nil, prepareErr
-	case !found && prepareErr != nil:
+	case serverFailure != nil && serverFailure.Retryable:
 		// An MCP tool is listed only once its server is ready, so the tool may come back.
-		return ref, nil, programMCPNotReady(prepareErr)
-	case !found:
+		return ref, nil, programMCPNotReady(map[string]tools.ProgramMCPServerFailure{serverKey: *serverFailure})
+	case serverFailure != nil:
+		return ref, nil, rejectToolCall(daemonprotocol.ErrorCodeToolCallUnavailable,
+			"tool %q is not available: MCP server %q could not connect: %s", offer.Name, serverKey,
+			serverFailure.Diagnostic)
+	default:
 		return ref, nil, rejectToolCall(daemonprotocol.ErrorCodeToolCallUnavailable,
 			"tool %q is not available to this agent", offer.Name)
 	}

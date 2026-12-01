@@ -6,7 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -467,8 +469,10 @@ func TestProgramMCPConnectionsArePreparedBeforeDiscovery(t *testing.T) {
 	executor := Executor{Store: fixture.Store, MCP: client}
 	prepare := func() {
 		t.Helper()
-		require.NoError(t, executor.PrepareProgramMCPConnections(
-			ctx, toolsTestOrgID, toolsTestProjectID, fixture.Agent.ID, fixture.AgentConfig.ID))
+		readiness, err := executor.PrepareProgramMCPConnections(
+			ctx, toolsTestOrgID, toolsTestProjectID, fixture.Agent.ID, fixture.AgentConfig.ID, "")
+		require.NoError(t, err)
+		require.Empty(t, readiness.Unready)
 	}
 	prepare()
 	require.True(t, spec(), "a command can call the server without waiting for another model turn")
@@ -496,8 +500,12 @@ func TestProgramMCPConnectionStaysReadyWhenTwoCommandsPrepareIt(t *testing.T) {
 	errs := make(chan error, 2)
 	for range 2 {
 		go func() {
-			errs <- executor.PrepareProgramMCPConnections(
-				ctx, toolsTestOrgID, toolsTestProjectID, fixture.Agent.ID, fixture.AgentConfig.ID)
+			readiness, err := executor.PrepareProgramMCPConnections(
+				ctx, toolsTestOrgID, toolsTestProjectID, fixture.Agent.ID, fixture.AgentConfig.ID, "")
+			if err == nil && len(readiness.Unready) > 0 {
+				err = fmt.Errorf("unready servers: %+v", readiness.Unready)
+			}
+			errs <- err
 		}()
 	}
 	for range 2 {
@@ -533,8 +541,9 @@ func TestProgramMCPConnectionSetupCanceledMidwayIsNotAFailure(t *testing.T) {
 		return nil
 	}}
 	executor := Executor{Store: fixture.Store, MCP: client}
-	require.Error(t, executor.PrepareProgramMCPConnections(
-		callCtx, toolsTestOrgID, toolsTestProjectID, fixture.Agent.ID, fixture.AgentConfig.ID))
+	_, err := executor.PrepareProgramMCPConnections(
+		callCtx, toolsTestOrgID, toolsTestProjectID, fixture.Agent.ID, fixture.AgentConfig.ID, "")
+	require.Error(t, err, "a hang-up is Omnara's own failure, not the server's")
 	conn, found, err := fixture.Store.Execution().GetMCPConnection(ctx, toolsTestProjectID, fixture.Agent.ID, "docs")
 	require.NoError(t, err)
 	require.True(t, found)
@@ -542,9 +551,10 @@ func TestProgramMCPConnectionSetupCanceledMidwayIsNotAFailure(t *testing.T) {
 		"a command that hangs up during setup does not fail the agent's connection")
 	require.Empty(t, conn.InitializeError)
 
-	require.NoError(t, executor.PrepareProgramMCPConnections(
-		ctx, toolsTestOrgID, toolsTestProjectID, fixture.Agent.ID, fixture.AgentConfig.ID),
-		"the next command sets the connection up straight away")
+	readiness, err := executor.PrepareProgramMCPConnections(
+		ctx, toolsTestOrgID, toolsTestProjectID, fixture.Agent.ID, fixture.AgentConfig.ID, "")
+	require.NoError(t, err)
+	require.Empty(t, readiness.Unready, "the next command sets the connection up straight away")
 }
 
 func TestProgramMCPConnectionRecoversAfterAFailedSetup(t *testing.T) {
@@ -561,9 +571,12 @@ func TestProgramMCPConnectionRecoversAfterAFailedSetup(t *testing.T) {
 		return nil
 	}}
 	executor := Executor{Store: fixture.Store, MCP: client}
-	prepare := func() error {
-		return executor.PrepareProgramMCPConnections(
-			ctx, toolsTestOrgID, toolsTestProjectID, fixture.Agent.ID, fixture.AgentConfig.ID)
+	prepare := func() map[string]ProgramMCPServerFailure {
+		t.Helper()
+		readiness, err := executor.PrepareProgramMCPConnections(
+			ctx, toolsTestOrgID, toolsTestProjectID, fixture.Agent.ID, fixture.AgentConfig.ID, "")
+		require.NoError(t, err, "a server's own failure is reported per server, not as an error")
+		return readiness.Unready
 	}
 	state := func() executionstore.MCPConnectionState {
 		t.Helper()
@@ -572,19 +585,89 @@ func TestProgramMCPConnectionRecoversAfterAFailedSetup(t *testing.T) {
 		require.True(t, found)
 		return conn.State
 	}
-	require.Error(t, prepare())
+	failed := prepare()["docs"]
+	require.False(t, failed.Retryable, "a 400 needs the server fixed, so retrying soon will not help")
+	require.False(t, failed.CoolingDown)
+	require.Contains(t, failed.Diagnostic, "not configured yet")
 	require.Equal(t, executionstore.MCPConnectionStateFailed, state())
 
 	down.Store(false)
 	attempts := client.initializeCount.Load()
-	require.Error(t, prepare(), "a server that just failed is not retried on every call")
+	cooling := prepare()["docs"]
+	require.True(t, cooling.CoolingDown, "a server that just failed is not retried on every call")
+	require.Contains(t, cooling.Diagnostic, "not configured yet", "the recorded failure explains why")
 	require.Equal(t, attempts, client.initializeCount.Load())
 
 	_, err := fixture.Pool.Exec(ctx, `UPDATE agent_mcp_connections SET updated_at = updated_at - interval '1 hour'
  WHERE agent_id = $1`, fixture.Agent.ID)
 	require.NoError(t, err)
-	require.NoError(t, prepare(), "the server is retried without a config change or a model turn")
+	require.Empty(t, prepare(), "the server is retried without a config change or a model turn")
 	require.Equal(t, executionstore.MCPConnectionStateReady, state())
+}
+
+func TestProgramMCPPreparationReportsEachServerOnItsOwn(t *testing.T) {
+	ctx := context.Background()
+	fixture := newIntegrationToolFixtureWithOptions(t, ctx, "program-mcp-servers", toolFixtureOptions{
+		withMCP: true, mcpDeferred: true, extraYAML: "code_mode:\n  enabled: true\n",
+		extraMCPServers: `  broken:
+    url: https://broken.example.com/mcp
+    permission:
+      mode: always_allow
+      parameters: {}
+    deferred: true
+`,
+	})
+	var brokenAttempts atomic.Int32
+	var brokenStatus atomic.Int32
+	brokenStatus.Store(http.StatusUnauthorized)
+	client := &ownedMCPToolClient{initializeConn: func(conn mcp.Conn) error {
+		if strings.Contains(conn.EndpointURL, "broken") {
+			brokenAttempts.Add(1)
+			return &mcp.HTTPError{Status: int(brokenStatus.Load()), Body: []byte("invalid token")}
+		}
+		return nil
+	}}
+	executor := Executor{Store: fixture.Store, MCP: client}
+	prepare := func(serverKey string) map[string]ProgramMCPServerFailure {
+		t.Helper()
+		readiness, err := executor.PrepareProgramMCPConnections(
+			ctx, toolsTestOrgID, toolsTestProjectID, fixture.Agent.ID, fixture.AgentConfig.ID, serverKey)
+		require.NoError(t, err)
+		return readiness.Unready
+	}
+	callable := func(name string) bool {
+		t.Helper()
+		_, _, found, err := AgentConfigToolSpec(
+			ctx, fixture.Store, toolsTestProjectID, fixture.Agent.ID, fixture.AgentConfig.ID, name)
+		require.NoError(t, err)
+		return found
+	}
+
+	unready := prepare("")
+	require.Equal(t, []string{"broken"}, slices.Collect(maps.Keys(unready)), "the healthy server is ready")
+	require.False(t, unready["broken"].Retryable, "revoked credentials need a fix, not a retry")
+	require.Contains(t, unready["broken"].Diagnostic, "invalid token")
+	require.True(t, callable(toolcatalog.MCPRuntimeToolName("docs", "greet")),
+		"the healthy server's tools are callable although another server failed")
+	require.False(t, callable(toolcatalog.MCPRuntimeToolName("broken", "greet")))
+
+	attempts := brokenAttempts.Load()
+	require.Empty(t, prepare("docs"), "a call to the healthy server looks only at that server")
+	require.Equal(t, attempts, brokenAttempts.Load(), "and does not try to connect the broken one")
+	require.True(t, prepare("broken")["broken"].CoolingDown, "the broken server is not retried on every call")
+	require.Empty(t, prepare("missing"), "a server the agent does not have is not prepared")
+
+	brokenStatus.Store(http.StatusServiceUnavailable)
+	_, err := fixture.Pool.Exec(ctx, `UPDATE agent_mcp_connections SET updated_at = updated_at - interval '1 hour'
+ WHERE agent_id = $1`, fixture.Agent.ID)
+	require.NoError(t, err)
+	unavailable := prepare("broken")["broken"]
+	require.True(t, unavailable.Retryable, "a 503 may pass, so the call is worth retrying")
+	require.False(t, unavailable.CoolingDown)
+
+	_, err = executor.PrepareProgramMCPConnections(
+		ctx, toolsTestOrgID, toolsTestProjectID, fixture.Agent.ID, uuid.New(), "")
+	require.Error(t, err, "Omnara's own failures are returned as errors, never as server diagnostics")
 }
 
 func TestProgramMCPToolCallKeepsUnknownOutcomeWhenResponseIsLost(t *testing.T) {

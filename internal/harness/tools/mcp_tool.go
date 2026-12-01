@@ -142,6 +142,33 @@ func mcpConnectionServes(conn executionstore.MCPConnectionRecord, server agentco
 
 const programMCPRetryCooldown = 30 * time.Second
 
+// ProgramMCPServerFailure says why one of an agent's MCP servers cannot serve calls from
+// commands yet.
+type ProgramMCPServerFailure struct {
+	// Retryable reports that the server may become ready without a configuration change.
+	Retryable bool
+	// CoolingDown reports that the server failed recently, so it is not retried until
+	// programMCPRetryCooldown has passed.
+	CoolingDown bool
+	// Diagnostic is safe to show to the command: the failure recorded on the connection, or a
+	// generic note when the failure was Omnara's own.
+	Diagnostic string
+}
+
+// ProgramMCPReadiness lists the prepared MCP servers that are not ready, by server key.
+type ProgramMCPReadiness struct {
+	Unready map[string]ProgramMCPServerFailure
+}
+
+func (r *ProgramMCPReadiness) fail(serverKey string, failure ProgramMCPServerFailure) {
+	if r.Unready == nil {
+		r.Unready = map[string]ProgramMCPServerFailure{}
+	}
+	r.Unready[serverKey] = failure
+}
+
+const programMCPStartingDiagnostic = "the server is still connecting"
+
 func (e Executor) mcpManager() mcp.Manager {
 	return mcp.Manager{
 		Execution:            e.Store.Execution(),
@@ -153,71 +180,125 @@ func (e Executor) mcpManager() mcp.Manager {
 	}
 }
 
+// PrepareProgramMCPConnections connects the agent's MCP servers so commands can call their
+// tools without waiting for a model turn. With a server key it prepares only that server.
+// Servers that cannot connect are reported in the readiness, each with whether retrying may
+// help; the error reports Omnara's own failures, which must not be shown to the command.
 func (e Executor) PrepareProgramMCPConnections(
-	ctx context.Context, orgID, projectID, agentID, agentConfigID uuid.UUID,
-) error {
+	ctx context.Context, orgID, projectID, agentID, agentConfigID uuid.UUID, serverKey string,
+) (ProgramMCPReadiness, error) {
+	var readiness ProgramMCPReadiness
 	contract, err := agentConfigContract(ctx, e.Store, projectID, agentConfigID)
-	if err != nil || len(contract.MCPServers) == 0 {
-		return err
+	if err != nil {
+		return readiness, err
+	}
+	servers := make(map[string]agentconfig.RuntimeMCPServer, len(contract.MCPServers))
+	for _, server := range contract.MCPServers {
+		if serverKey == "" || server.ServerKey == serverKey {
+			servers[server.ServerKey] = server
+		}
+	}
+	if len(servers) == 0 {
+		return readiness, nil
 	}
 	connections, err := e.Store.Execution().ListAgentMCPConnections(ctx, projectID, agentID)
 	if err != nil {
-		return err
+		return readiness, err
 	}
-	current := make(map[string]executionstore.MCPConnectionRecord, len(connections))
+	ready := 0
 	for _, conn := range connections {
-		current[conn.ServerKey] = conn
-	}
-	servers := make(map[string]agentconfig.RuntimeMCPServer, len(contract.MCPServers))
-	prepared := true
-	for _, server := range contract.MCPServers {
-		servers[server.ServerKey] = server
-		conn, found := current[server.ServerKey]
-		if !found || conn.State != executionstore.MCPConnectionStateReady || mcpConnectionServes(conn, server) != nil {
-			prepared = false
+		server, wanted := servers[conn.ServerKey]
+		if wanted && conn.State == executionstore.MCPConnectionStateReady && mcpConnectionServes(conn, server) == nil {
+			ready++
 		}
 	}
-	if prepared {
-		return nil
+	if ready == len(servers) {
+		return readiness, nil
 	}
 	if e.MCP == nil {
-		return errors.New("mcp client is required to prepare mcp connections")
+		return readiness, errors.New("mcp client is required to prepare mcp connections")
 	}
 	connections, err = e.Store.Execution().ReconcileAgentMCPConnections(ctx, projectID, agentID, contract.MCPServers)
 	if err != nil {
-		return err
+		return readiness, err
 	}
 	manager := e.mcpManager()
-	errs := make([]error, len(connections))
+	type outcome struct {
+		serverKey string
+		failure   ProgramMCPServerFailure
+		unready   bool
+		err       error
+	}
+	outcomes := make(chan outcome, len(connections))
 	var wg sync.WaitGroup
-	for index, conn := range connections {
-		server, configured := servers[conn.ServerKey]
-		if !configured || conn.State == executionstore.MCPConnectionStateReady {
+	for _, conn := range connections {
+		server, wanted := servers[conn.ServerKey]
+		if !wanted || conn.State == executionstore.MCPConnectionStateReady {
 			continue
 		}
 		if conn.State == executionstore.MCPConnectionStateFailed &&
 			time.Since(conn.UpdatedAt) < programMCPRetryCooldown {
-			errs[index] = fmt.Errorf("mcp server %q failed to connect recently", conn.ServerKey)
+			outcomes <- outcome{serverKey: conn.ServerKey, unready: true, failure: ProgramMCPServerFailure{
+				Retryable: true, CoolingDown: true, Diagnostic: recordedMCPDiagnostic(conn)}}
 			continue
 		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			result, err := manager.EnsureConnection(
-				ctx, orgID, projectID, agentID, conn, server, mcp.TriggerTurnStart)
-			if err != nil || result.Ready {
-				errs[index] = err
-				return
-			}
-			current, found, err := e.Store.Execution().GetMCPConnection(ctx, projectID, agentID, conn.ServerKey)
-			if err == nil && (!found || current.State != executionstore.MCPConnectionStateReady) {
-				err = fmt.Errorf("mcp server %q is not ready", conn.ServerKey)
-			}
-			errs[index] = err
+			failure, unready, err := e.prepareProgramMCPConnection(ctx, manager, orgID, projectID, agentID, conn, server)
+			outcomes <- outcome{serverKey: conn.ServerKey, failure: failure, unready: unready, err: err}
 		}()
 	}
 	wg.Wait()
-	return errors.Join(errs...)
+	close(outcomes)
+	var errs []error
+	for result := range outcomes {
+		if result.unready {
+			readiness.fail(result.serverKey, result.failure)
+		}
+		if result.err != nil {
+			errs = append(errs, fmt.Errorf("prepare mcp server %q: %w", result.serverKey, result.err))
+		}
+	}
+	return readiness, errors.Join(errs...)
+}
+
+// prepareProgramMCPConnection connects one server. When it is not ready it returns why, and
+// separately any failure of Omnara's own while connecting it.
+func (e Executor) prepareProgramMCPConnection(
+	ctx context.Context, manager mcp.Manager, orgID, projectID, agentID uuid.UUID,
+	conn executionstore.MCPConnectionRecord, server agentconfig.RuntimeMCPServer,
+) (ProgramMCPServerFailure, bool, error) {
+	starting := ProgramMCPServerFailure{Retryable: true, Diagnostic: programMCPStartingDiagnostic}
+	result, err := manager.EnsureConnection(ctx, orgID, projectID, agentID, conn, server, mcp.TriggerTurnStart)
+	if err == nil && result.Ready {
+		return ProgramMCPServerFailure{}, false, nil
+	}
+	if message, retryable, recorded := mcp.RecordedInitializationFailure(err); recorded {
+		return ProgramMCPServerFailure{Retryable: retryable, Diagnostic: message}, true, nil
+	}
+	if err != nil {
+		return starting, true, err
+	}
+	current, found, err := e.Store.Execution().GetMCPConnection(ctx, projectID, agentID, conn.ServerKey)
+	switch {
+	case err != nil:
+		return starting, true, err
+	case found && current.State == executionstore.MCPConnectionStateReady:
+		return ProgramMCPServerFailure{}, false, nil
+	case found && current.State == executionstore.MCPConnectionStateFailed:
+		// Another caller's setup just failed; its cooldown applies to this one too.
+		return ProgramMCPServerFailure{Retryable: true, CoolingDown: true,
+			Diagnostic: recordedMCPDiagnostic(current)}, true, nil
+	}
+	return starting, true, nil
+}
+
+func recordedMCPDiagnostic(conn executionstore.MCPConnectionRecord) string {
+	if conn.InitializeError == "" {
+		return "the server failed to connect"
+	}
+	return conn.InitializeError
 }
 
 func (e Executor) reconcileMCPConnection(

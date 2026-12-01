@@ -34,6 +34,8 @@ type ownedMCPToolClient struct {
 	callToolCount   atomic.Int32
 	callTool        func(context.Context) (*sdkmcp.CallToolResult, error)
 	initialize      func() error
+	// initializeConn, when set, decides each server's initialization by its connection.
+	initializeConn func(mcp.Conn) error
 }
 
 func (*ownedMCPToolClient) Discover(context.Context, mcp.Conn, string) (mcp.DiscoverResult, error) {
@@ -44,11 +46,16 @@ func (*ownedMCPToolClient) Discover(context.Context, mcp.Conn, string) (mcp.Disc
 }
 
 func (c *ownedMCPToolClient) Initialize(
-	context.Context,
-	mcp.Conn,
-	string,
+	_ context.Context,
+	conn mcp.Conn,
+	_ string,
 ) (string, mcp.InitializeResult, error) {
 	c.initializeCount.Add(1)
+	if c.initializeConn != nil {
+		if err := c.initializeConn(conn); err != nil {
+			return "", mcp.InitializeResult{}, err
+		}
+	}
 	if c.initialize != nil {
 		if err := c.initialize(); err != nil {
 			return "", mcp.InitializeResult{}, err

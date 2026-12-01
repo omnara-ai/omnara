@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -152,5 +153,42 @@ func TestLeaseWaitFailureReportsDeadlineAsBusy(t *testing.T) {
 	}
 	if err := leaseWaitFailure(context.Canceled, "the lease"); !errutil.OnlyMatches(err, context.Canceled) {
 		t.Fatalf("leaseWaitFailure(canceled) = %v, want cancellation only", err)
+	}
+}
+
+func TestRecordedInitializationFailureKeepsOmnaraFailuresInternal(t *testing.T) {
+	unauthorized := &HTTPError{Status: http.StatusUnauthorized, Body: []byte("invalid token")}
+	unavailable := &HTTPError{Status: http.StatusServiceUnavailable, Body: []byte("starting")}
+	storage := errors.New(`select agent_mcp_connections: ERROR: deadlock detected (SQLSTATE 40P01)`)
+	for _, tc := range []struct {
+		name      string
+		err       error
+		public    bool
+		retryable bool
+	}{
+		{"recorded server failure", &InitializationError{Cause: unauthorized, Recorded: true, Err: unauthorized},
+			true, false},
+		{"recorded transient failure", &InitializationError{Cause: unavailable, Recorded: true, Err: unavailable},
+			true, true},
+		{"failure that could not be recorded", &InitializationError{Cause: unauthorized,
+			Err: fmt.Errorf("%w: %w", unauthorized, storage)}, false, false},
+		{"recorded storage failure", &InitializationError{Cause: internalFailure(storage), Recorded: true,
+			Err: internalFailure(storage)}, false, false},
+		{"storage failure", storage, false, false},
+		{"no failure", nil, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			message, retryable, public := RecordedInitializationFailure(tc.err)
+			if public != tc.public || retryable != tc.retryable {
+				t.Fatalf("got public=%v retryable=%v, want public=%v retryable=%v", public, retryable,
+					tc.public, tc.retryable)
+			}
+			if public && !strings.Contains(message, "HTTP") {
+				t.Fatalf("message %q lacks the server's failure", message)
+			}
+			if strings.Contains(message, "SQLSTATE") {
+				t.Fatalf("message %q leaks a storage failure", message)
+			}
+		})
 	}
 }
