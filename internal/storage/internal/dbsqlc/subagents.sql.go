@@ -259,7 +259,7 @@ SELECT interaction.id, interaction.project_id, interaction.agent_id, interaction
        interaction.model_call_context_id, interaction.tool_call_id, interaction.provider_call_id,
        interaction.interaction_kind, interaction.state, interaction.request, interaction.resolution,
        interaction.resolved_by_input_id, interaction.created_at, interaction.resolved_at,
-       interaction.destination, interaction.presentation_receipt,
+       interaction.destination, interaction.presentation_receipt, interaction.resolved_by_actor_id,
        agent.name AS agent_name, agent.subagent_key
 FROM agent_interaction_read_projection interaction
 JOIN agents agent ON agent.project_id = interaction.project_id
@@ -301,6 +301,7 @@ type ListAgentInteractionsForAgentsRow struct {
 	ResolvedAt          *time.Time
 	Destination         *json.RawMessage
 	PresentationReceipt *json.RawMessage
+	ResolvedByActorID   *uuid.UUID
 	AgentName           string
 	SubagentKey         string
 }
@@ -338,6 +339,7 @@ func (q *Queries) ListAgentInteractionsForAgents(ctx context.Context, arg ListAg
 			&i.ResolvedAt,
 			&i.Destination,
 			&i.PresentationReceipt,
+			&i.ResolvedByActorID,
 			&i.AgentName,
 			&i.SubagentKey,
 		); err != nil {
@@ -566,7 +568,7 @@ SELECT interaction.id, interaction.project_id, interaction.agent_id, interaction
        interaction.model_call_context_id, interaction.tool_call_id, interaction.provider_call_id,
        interaction.interaction_kind, interaction.state, interaction.request, interaction.resolution,
        interaction.resolved_by_input_id, interaction.created_at, interaction.resolved_at,
-       interaction.destination, interaction.presentation_receipt,
+       interaction.destination, interaction.presentation_receipt, interaction.resolved_by_actor_id,
        agent.name AS agent_name, agent.subagent_key
 FROM page
 JOIN agent_interaction_read_projection interaction ON interaction.agent_id = page.agent_id
@@ -601,6 +603,7 @@ type ListOpenAgentInteractionsForProjectRow struct {
 	ResolvedAt          *time.Time
 	Destination         *json.RawMessage
 	PresentationReceipt *json.RawMessage
+	ResolvedByActorID   *uuid.UUID
 	AgentName           string
 	SubagentKey         string
 }
@@ -638,6 +641,7 @@ func (q *Queries) ListOpenAgentInteractionsForProject(ctx context.Context, arg L
 			&i.ResolvedAt,
 			&i.Destination,
 			&i.PresentationReceipt,
+			&i.ResolvedByActorID,
 			&i.AgentName,
 			&i.SubagentKey,
 		); err != nil {

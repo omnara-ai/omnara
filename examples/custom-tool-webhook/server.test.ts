@@ -39,6 +39,7 @@ function readyCall() {
     name: 'text_length',
     input,
     type: 'custom',
+    caller: 'model',
     state: 'ready',
     created_at: new Date().toISOString(),
   }
