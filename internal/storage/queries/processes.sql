@@ -411,9 +411,18 @@ WHERE process.org_id = sqlc.arg(org_id)
   AND process.id = sqlc.arg(id);
 
 -- name: GetDaemonGitCredentialsScope :one
+WITH scoped_process AS MATERIALIZED (
+  -- Read the process by its key alone, then check its state below: a state filter here lets
+  -- the planner pick a partial index ordered by created_at and scan every live process.
+  SELECT candidate.org_id, candidate.project_id, candidate.agent_id, candidate.id, candidate.tool_call_id,
+         candidate.agent_machine_binding_id, candidate.machine_id, candidate.execution_spec,
+         candidate.execution_granted_at, candidate.state
+  FROM processes candidate
+  WHERE candidate.id = sqlc.arg(process_id)
+)
 SELECT process.project_id, process.agent_id,
        (original_definition.compiled_definition->'git_credentials')::jsonb AS git_credentials
-FROM processes process
+FROM scoped_process process
 JOIN orgs org ON org.id = process.org_id AND org.deleted_at IS NULL
 JOIN projects project ON project.org_id = process.org_id AND project.id = process.project_id
   AND project.deleted_at IS NULL
@@ -433,19 +442,26 @@ JOIN model_call_contexts context ON context.agent_id = output.agent_id
   AND context.id = output.model_call_context_id
 JOIN agent_configs original_config ON original_config.project_id = process.project_id
   AND original_config.id = context.agent_config_id
-JOIN agent_configs current_config ON current_config.project_id = process.project_id
-  AND current_config.id = agent.current_config_id
 JOIN agent_config_definitions original_definition ON original_definition.project_id = original_config.project_id
   AND original_definition.id = original_config.definition_id
-JOIN agent_config_definitions current_definition ON current_definition.project_id = current_config.project_id
-  AND current_definition.id = current_config.definition_id
-WHERE process.org_id = sqlc.arg(org_id)
-  AND process.machine_id = sqlc.arg(machine_id)
-  AND process.id = sqlc.arg(process_id)
+WHERE process.org_id = sqlc.arg(org_id)::uuid
+  AND process.machine_id = sqlc.arg(machine_id)::uuid
   AND process.execution_spec->>'kind' = 'shell'
   AND process.execution_granted_at IS NOT NULL
   AND process.state IN ('starting', 'running')
-  AND original_definition.compiled_definition->'git_credentials' = current_definition.compiled_definition->'git_credentials'
+  -- Credentials are scoped only while the agent's current config still grants them. Each
+  -- step of the current config lookup is a key probe.
+  AND original_definition.compiled_definition->'git_credentials' = (
+    SELECT current_definition.compiled_definition->'git_credentials'
+    FROM agent_config_definitions current_definition
+    WHERE current_definition.project_id = agent.project_id
+      AND current_definition.id = (
+        SELECT current_config.definition_id
+        FROM agent_configs current_config
+        WHERE current_config.project_id = agent.project_id
+          AND current_config.id = agent.current_config_id
+      )
+  )
   AND EXISTS (
     SELECT 1
     FROM agent_events source_event
@@ -455,10 +471,28 @@ WHERE process.org_id = sqlc.arg(org_id)
   );
 
 -- name: GetDaemonProgramToolScope :one
-SELECT process.project_id, process.agent_id, process.id AS process_id, current_config.id AS agent_config_id,
-  coalesce(current_definition.compiled_definition->'code_mode'->>'enabled' = 'true', false)::boolean
-    AS code_mode_enabled
-FROM processes process
+WITH scoped_process AS MATERIALIZED (
+  -- Read the process by its key alone, then check its state below: a state filter here lets
+  -- the planner pick a partial index ordered by created_at and scan every live process.
+  SELECT candidate.org_id, candidate.project_id, candidate.agent_id, candidate.id, candidate.tool_call_id,
+         candidate.agent_machine_binding_id, candidate.machine_id, candidate.execution_spec,
+         candidate.execution_granted_at, candidate.state
+  FROM processes candidate
+  WHERE candidate.id = sqlc.arg(process_id)
+)
+SELECT process.project_id, process.agent_id, process.id AS process_id, agent.current_config_id AS agent_config_id,
+  coalesce((
+    SELECT current_definition.compiled_definition->'code_mode'->>'enabled' = 'true'
+    FROM agent_config_definitions current_definition
+    WHERE current_definition.project_id = agent.project_id
+      AND current_definition.id = (
+        SELECT current_config.definition_id
+        FROM agent_configs current_config
+        WHERE current_config.project_id = agent.project_id
+          AND current_config.id = agent.current_config_id
+      )
+  ), false)::boolean AS code_mode_enabled
+FROM scoped_process process
 JOIN orgs org ON org.id = process.org_id AND org.deleted_at IS NULL
 JOIN projects project ON project.org_id = process.org_id AND project.id = process.project_id
   AND project.deleted_at IS NULL
@@ -478,15 +512,10 @@ JOIN model_call_contexts context ON context.agent_id = output.agent_id
   AND context.id = output.model_call_context_id
 JOIN agent_configs original_config ON original_config.project_id = process.project_id
   AND original_config.id = context.agent_config_id
-JOIN agent_configs current_config ON current_config.project_id = process.project_id
-  AND current_config.id = agent.current_config_id
 JOIN agent_config_definitions original_definition ON original_definition.project_id = original_config.project_id
   AND original_definition.id = original_config.definition_id
-JOIN agent_config_definitions current_definition ON current_definition.project_id = current_config.project_id
-  AND current_definition.id = current_config.definition_id
-WHERE process.org_id = sqlc.arg(org_id)
-  AND process.machine_id = sqlc.arg(machine_id)
-  AND process.id = sqlc.arg(process_id)
+WHERE process.org_id = sqlc.arg(org_id)::uuid
+  AND process.machine_id = sqlc.arg(machine_id)::uuid
   AND process.execution_spec->>'kind' = 'shell'
   AND process.execution_granted_at IS NOT NULL
   AND process.state IN ('starting', 'running')
