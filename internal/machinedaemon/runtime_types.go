@@ -34,7 +34,7 @@ type Config struct {
 	SleepAfter             time.Duration
 	WakeListenAddr         string
 	SleepPlatform          string
-	Firewalled             bool
+	ProviderEnv            map[string]string
 }
 
 type BootstrapIdentity struct {

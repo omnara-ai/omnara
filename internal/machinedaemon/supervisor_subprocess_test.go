@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -1671,44 +1673,73 @@ func TestDetachedStalledPTYWriteTerminatesAndReconciles(t *testing.T) {
 	}
 }
 
-func TestFirewalledPassesNetworkEnvToWorkloadsOnlyWhenEnabled(t *testing.T) {
+func TestProviderProxyReachesPlainHTTPCurl(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses a POSIX shell")
 	}
-	for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"} {
-		t.Setenv(name, "")
-		if err := os.Unsetenv(name); err != nil {
-			t.Fatalf("unset %s: %v", name, err)
-		}
+	if _, err := exec.LookPath("curl"); err != nil {
+		t.Skip("curl is not installed")
 	}
-	t.Setenv("https_proxy", "http://localhost:49152")
-	t.Setenv("HTTP_PROXY", "http://localhost:49152")
-	t.Setenv("no_proxy", "localhost")
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Host != "allowed.invalid" {
+			http.Error(w, "not a proxied request", http.StatusBadRequest)
+			return
+		}
+		_, _ = io.WriteString(w, "reached through proxy")
+	}))
+	t.Cleanup(proxy.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	fixture := newDetachedSupervisorTestFixtureWithConfig(t, ctx, Config{
+		ProviderEnv: map[string]string{"HTTP_PROXY": proxy.URL, "http_proxy": proxy.URL},
+	}, ProcessAssignment{
+		ID: "prc_provider_proxy_curl",
+		Process: Process{
+			ExecutionSpec: processcmd.ForShell("curl -q -sS -m 10 http://allowed.invalid/", "default", "pipe"),
+			Cwd:           t.TempDir(),
+		},
+	})
+	fixture.acceptAndStart(t, ctx)
+	fixture.waitForOutput(t, ctx, "reached through proxy")
+}
+
+func TestProviderEnvReachesWorkloadsOnlyWhenSet(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell")
+	}
+	t.Setenv("https_proxy", "http://stale:1")
 	t.Setenv("STALE_SECRET", "revoked")
-	for _, enabled := range []bool{true, false} {
-		t.Run(strconv.FormatBool(enabled), func(t *testing.T) {
+	providerEnv := map[string]string{
+		"HTTP_PROXY": "http://localhost:49152", "http_proxy": "http://localhost:49152",
+		"HTTPS_PROXY": "http://localhost:49152", "https_proxy": "http://localhost:49152",
+	}
+	for _, set := range []bool{true, false} {
+		t.Run(strconv.FormatBool(set), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
-			fixture := newDetachedSupervisorTestFixtureWithConfig(t, ctx, Config{Firewalled: enabled}, ProcessAssignment{
-				ID: "prc_firewalled_" + strconv.FormatBool(enabled),
+			config := Config{}
+			if set {
+				config.ProviderEnv = providerEnv
+			}
+			fixture := newDetachedSupervisorTestFixtureWithConfig(t, ctx, config, ProcessAssignment{
+				ID: "prc_provider_env_" + strconv.FormatBool(set),
 				Process: Process{
 					ExecutionSpec: processcmd.ForShell(
-						`printf 'https_proxy=%s HTTPS_PROXY=%s http_proxy=%s HTTP_PROXY=%s no_proxy=%s NO_PROXY=%s `+
-							`STALE_SECRET=%s\n' "${https_proxy:-unset}" "${HTTPS_PROXY:-unset}" "${http_proxy:-unset}" `+
-							`"${HTTP_PROXY:-unset}" "${no_proxy:-unset}" "${NO_PROXY:-unset}" "${STALE_SECRET:-unset}"`,
+						`printf 'https_proxy=%s HTTPS_PROXY=%s http_proxy=%s HTTP_PROXY=%s STALE_SECRET=%s\n' `+
+							`"${https_proxy:-unset}" "${HTTPS_PROXY:-unset}" "${http_proxy:-unset}" "${HTTP_PROXY:-unset}" `+
+							`"${STALE_SECRET:-unset}"`,
 						"default", "pipe",
 					),
 					Cwd: t.TempDir(),
 				},
-				Env: map[string]string{"http_proxy": "configured", "NO_PROXY": "configured"},
+				Env: map[string]string{"http_proxy": "configured"},
 			})
 			fixture.acceptAndStart(t, ctx)
-			inherited := "https_proxy=unset"
-			if enabled {
-				inherited = "https_proxy=http://localhost:49152"
+			inherited := "https_proxy=unset HTTPS_PROXY=unset"
+			if set {
+				inherited = "https_proxy=http://localhost:49152 HTTPS_PROXY=http://localhost:49152"
 			}
-			fixture.waitForOutput(t, ctx, inherited+" HTTPS_PROXY=unset http_proxy=configured HTTP_PROXY=unset "+
-				"no_proxy=unset NO_PROXY=configured STALE_SECRET=unset")
+			fixture.waitForOutput(t, ctx, inherited+" http_proxy=configured HTTP_PROXY=unset STALE_SECRET=unset")
 		})
 	}
 }

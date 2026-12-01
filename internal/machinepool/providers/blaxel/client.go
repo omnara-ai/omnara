@@ -134,11 +134,12 @@ func (p *sandboxListPage) UnmarshalJSON(raw []byte) error {
 }
 
 type processRequest struct {
-	Name              string `json:"name"`
-	Command           string `json:"command"`
-	KeepAlive         bool   `json:"keepAlive"`
-	Timeout           int    `json:"timeout"`
-	WaitForCompletion bool   `json:"waitForCompletion"`
+	Name              string            `json:"name"`
+	Command           string            `json:"command"`
+	Env               map[string]string `json:"env,omitempty"`
+	KeepAlive         bool              `json:"keepAlive"`
+	Timeout           int               `json:"timeout"`
+	WaitForCompletion bool              `json:"waitForCompletion"`
 }
 
 type sandboxProcess struct {

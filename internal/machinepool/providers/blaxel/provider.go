@@ -8,7 +8,6 @@ import (
 	"maps"
 	"math/rand/v2"
 	"net/url"
-	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -52,13 +51,26 @@ type sandboxDeploymentStatus string
 type sandboxRuntimeState string
 type sandboxProcessStatus string
 
+var connectionEnvSources = map[string]string{
+	"HTTP_PROXY":          "HTTP_PROXY",
+	"http_proxy":          "HTTP_PROXY",
+	"HTTPS_PROXY":         "HTTPS_PROXY",
+	"https_proxy":         "HTTPS_PROXY",
+	"NO_PROXY":            "NO_PROXY",
+	"no_proxy":            "NO_PROXY",
+	"SSL_CERT_FILE":       "SSL_CERT_FILE",
+	"REQUESTS_CA_BUNDLE":  "REQUESTS_CA_BUNDLE",
+	"CURL_CA_BUNDLE":      "CURL_CA_BUNDLE",
+	"NODE_EXTRA_CA_CERTS": "NODE_EXTRA_CA_CERTS",
+}
+
 type provider struct {
-	api              apiClient
-	workspace        string
-	apiToken         string
-	omnaraAPIURL     string
-	daemonReleaseURL string
-	httpRecorder     *metrics.HTTPClientRecorder
+	api                apiClient
+	workspace          string
+	apiToken           string
+	omnaraAPIURL       string
+	daemonDownloadURLs []string
+	httpRecorder       *metrics.HTTPClientRecorder
 }
 
 func (p *provider) apiClient() apiClient {
@@ -111,7 +123,7 @@ func (p *provider) ProvisionMachine(
 	if err != nil {
 		return providers.ProvisionMachineResult{}, err
 	}
-	network, err := machineNetwork(p.omnaraAPIURL, p.daemonReleaseURL, machineToken, options.InternetAllowlist)
+	network, err := machineNetwork(p.omnaraAPIURL, p.daemonDownloadURLs, machineToken, options.InternetAllowlist)
 	if err != nil {
 		return providers.ProvisionMachineResult{}, err
 	}
@@ -129,8 +141,17 @@ func (p *provider) ProvisionMachine(
 	if err != nil {
 		return providers.ProvisionMachineResult{}, err
 	}
+	var daemonEnv map[string]string
 	if firewalled {
-		env[daemonprotocol.FirewalledEnvVar] = "1"
+		env[daemonprotocol.ProviderEnvVar] = daemonprotocol.FormatProviderEnv(connectionEnvSources)
+		sources := slices.Collect(maps.Values(connectionEnvSources))
+		daemonEnv = make(map[string]string, len(machineEnv))
+		for name, value := range machineEnv {
+			delete(env, name)
+			if !slices.Contains(sources, name) {
+				daemonEnv[name] = value
+			}
+		}
 	}
 	if options.SleepAfterMS > 0 {
 		env[daemonprotocol.SleepAfterEnvVar] = strconv.Itoa(options.SleepAfterMS)
@@ -230,6 +251,7 @@ func (p *provider) ProvisionMachine(
 		target,
 		options.StartupScript,
 		options.SleepAfterMS > 0,
+		daemonEnv,
 	)
 	if err != nil {
 		return result, err
@@ -248,7 +270,9 @@ func (p *provider) ProvisionMachine(
 	return result, nil
 }
 
-func machineNetwork(apiURL, releaseURL, machineToken string, internetAllowlist []string) (*sandboxNetwork, error) {
+func machineNetwork(
+	apiURL string, downloadURLs []string, machineToken string, internetAllowlist []string,
+) (*sandboxNetwork, error) {
 	host, err := providers.MachineTokenProxyHost(apiURL)
 	if err != nil {
 		return nil, err
@@ -265,20 +289,23 @@ func machineNetwork(apiURL, releaseURL, machineToken string, internetAllowlist [
 		if err != nil {
 			return nil, err
 		}
-		release, err := url.Parse(releaseURL)
-		if err != nil || release.Hostname() == "" || (release.Port() != "" && release.Port() != "443") {
-			return nil, fmt.Errorf(
-				"blaxel internet_allowlist needs the daemon release URL on port 443: %w", providers.ErrPermanent,
-			)
+		if len(downloadURLs) == 0 {
+			return nil, fmt.Errorf("blaxel internet_allowlist needs the daemon download URLs: %w", providers.ErrPermanent)
 		}
 		network.Firewall = &sandboxFirewall{Rulesets: []string{"proxy"}}
 		network.Proxy.AllowedDomains = []string{
 			host + strings.TrimRight(api.Path, "/") + "/daemon/",
 			"GET:" + host + "/install/",
-			"GET:" + release.Hostname() + strings.TrimSuffix(path.Dir("/"+strings.Trim(release.Path, "/")), "/") + "/",
 		}
-		if strings.EqualFold(release.Hostname(), "github.com") {
-			network.Proxy.AllowedDomains = append(network.Proxy.AllowedDomains, "GET:release-assets.githubusercontent.com")
+		for _, downloadURL := range downloadURLs {
+			download, err := url.Parse(downloadURL)
+			if err != nil || download.Hostname() == "" || (download.Port() != "" && download.Port() != "443") {
+				return nil, fmt.Errorf(
+					"blaxel internet_allowlist needs daemon download URLs on port 443, not %q: %w",
+					downloadURL, providers.ErrPermanent,
+				)
+			}
+			network.Proxy.AllowedDomains = append(network.Proxy.AllowedDomains, "GET:"+download.Hostname()+download.Path)
 		}
 		network.Proxy.AllowedDomains = append(network.Proxy.AllowedDomains, internetAllowlist...)
 		headers["Authorization"] = "Bearer " + secret
@@ -297,6 +324,7 @@ func ensureDaemonProcess(
 	target sandbox,
 	startupScript string,
 	sleepEnabled bool,
+	env map[string]string,
 ) (sandboxProcess, error) {
 	expectedKeepAlive := !sleepEnabled
 	command := providers.ManagedBootScript()
@@ -316,6 +344,7 @@ func ensureDaemonProcess(
 	process, startErr := api.StartSandboxProcess(ctx, target, processRequest{
 		Name:              daemonProcessName,
 		Command:           command,
+		Env:               env,
 		KeepAlive:         expectedKeepAlive,
 		Timeout:           0,
 		WaitForCompletion: false,

@@ -145,7 +145,7 @@ func main() {
 	}
 
 	machinePools := machinepool.NewManager(
-		store.Execution(), store.Identity(), cfg.PublicAPIURL, cfg.DaemonReleaseURL, httpRecorder,
+		store.Execution(), store.Identity(), cfg.PublicAPIURL, cfg.DaemonDownloadURLs(), httpRecorder,
 		cfg.EndpointAllowlist,
 	)
 	jobsDone := make(chan struct{})

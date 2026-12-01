@@ -189,7 +189,7 @@ func main() {
 	)
 	searchProvider := webaccess.ExaProvider{APIKey: cfg.ExaAPIKey, HTTPClient: searchHTTPClient}
 	machinePoolManager := machinepool.NewManager(
-		store.Execution(), store.Identity(), cfg.PublicAPIURL, cfg.DaemonReleaseURL, httpRecorder,
+		store.Execution(), store.Identity(), cfg.PublicAPIURL, cfg.DaemonDownloadURLs(), httpRecorder,
 		cfg.EndpointAllowlist,
 	)
 	backgroundRunner, err := tools.NewBackgroundExecutionRunner(

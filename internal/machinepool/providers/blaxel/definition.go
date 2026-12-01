@@ -71,11 +71,11 @@ func newProvider(
 		return nil, errors.New("blaxel provider auth token is required")
 	}
 	return &provider{
-		workspace:        config.Workspace,
-		apiToken:         runtimeConfig.ProviderAuthToken,
-		omnaraAPIURL:     runtimeConfig.OmnaraAPIURL,
-		daemonReleaseURL: runtimeConfig.DaemonReleaseURL,
-		httpRecorder:     runtimeConfig.HTTPRecorder,
+		workspace:          config.Workspace,
+		apiToken:           runtimeConfig.ProviderAuthToken,
+		omnaraAPIURL:       runtimeConfig.OmnaraAPIURL,
+		daemonDownloadURLs: runtimeConfig.DaemonDownloadURLs,
+		httpRecorder:       runtimeConfig.HTTPRecorder,
 	}, nil
 }
 

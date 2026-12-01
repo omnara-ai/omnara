@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -76,8 +77,8 @@ func (subprocessRunnerLauncher) Prepare(
 	}
 	c.prepareGitCredentials(&assignment, supervisorToken)
 	c.prepareProgramToolCalls(&assignment)
-	if c.cfg.Firewalled {
-		assignment.Env = fillNetworkEnv(assignment.Env)
+	if len(c.cfg.ProviderEnv) > 0 {
+		assignment.Env = withProviderEnv(assignment.Env, c.cfg.ProviderEnv)
 	}
 	if assignment.Process.ExecutionSpec.Kind == processcmd.KindFileTransfer {
 		connection, err := c.fileTransferConnection()
@@ -424,20 +425,15 @@ func supervisorIdentityBootstrapFileName(
 		processID + "-" + supervisorInstanceID + ".json", nil
 }
 
-var networkEnvNames = []string{
-	"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
-	"SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS",
-}
-
-func fillNetworkEnv(env map[string]string) map[string]string {
-	out := make(map[string]string, len(env)+len(networkEnvNames))
+func withProviderEnv(env, providerEnv map[string]string) map[string]string {
+	out := make(map[string]string, len(env)+len(providerEnv))
 	configured := make(map[string]bool, len(env))
 	for name, value := range env {
 		out[name] = value
 		configured[strings.ToUpper(name)] = true
 	}
-	for _, name := range networkEnvNames {
-		if value, found := os.LookupEnv(name); found && !configured[strings.ToUpper(name)] {
+	for name, value := range providerEnv {
+		if !configured[strings.ToUpper(name)] {
 			out[name] = value
 		}
 	}
@@ -483,20 +479,27 @@ func processRunnerEnv(
 	byName := make(map[string]string, len(base)+len(overrides))
 	for _, entry := range sanitizedRunnerEnv(base, runnerPath) {
 		name, _, _ := strings.Cut(entry, "=")
-		foldedName := strings.ToUpper(name)
-		if _, ok := byName[foldedName]; !ok || name == foldedName {
+		foldedName := envNameKey(name)
+		if _, ok := byName[foldedName]; !ok || name == strings.ToUpper(name) {
 			byName[foldedName] = entry
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(overrides)) {
 		value := overrides[name]
-		foldedName := strings.ToUpper(name)
+		foldedName := envNameKey(name)
 		if existing, ok := byName[foldedName]; ok {
 			name, _, _ = strings.Cut(existing, "=")
 		}
 		byName[foldedName] = name + "=" + value
 	}
 	return slices.Sorted(maps.Values(byName))
+}
+
+func envNameKey(name string) string {
+	if runtime.GOOS == "windows" {
+		return strings.ToUpper(name)
+	}
+	return name
 }
 
 func workloadProcessEnv(

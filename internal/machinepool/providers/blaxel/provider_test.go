@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -256,7 +257,7 @@ func TestBlaxelProviderProvisionRunsStartupScriptBeforeDaemon(t *testing.T) {
 func TestBlaxelProviderProvisionWithInternetAllowlistTurnsOnFirewall(t *testing.T) {
 	api := newFakeAPI()
 	provider := newTestProvider(api)
-	provider.daemonReleaseURL = "https://releases.omnara.test/omnarad/latest"
+	provider.daemonDownloadURLs = []string{"https://releases.omnara.test/omnarad/"}
 	startupScript := "git clone https://github.com/acme/repo\n"
 
 	_, err := provider.ProvisionMachine(
@@ -268,7 +269,7 @@ func TestBlaxelProviderProvisionWithInternetAllowlistTurnsOnFirewall(t *testing.
 			"startup_script":     startupScript,
 		}),
 		"machine-token",
-		nil,
+		map[string]string{"APP_ENV": "test", "HTTPS_PROXY": "http://user:1", "http_proxy": "http://user:2"},
 		true,
 	)
 	if err != nil {
@@ -299,8 +300,24 @@ func TestBlaxelProviderProvisionWithInternetAllowlistTurnsOnFirewall(t *testing.
 		}
 	}
 	env := sandboxEnvMap(api.createRequests[0].Spec.Runtime.Envs)
-	if env[daemonprotocol.FirewalledEnvVar] != "1" {
-		t.Fatalf("sandbox env = %+v, want firewalled flag", env)
+	wantProviderEnv := map[string]string{
+		"HTTP_PROXY": "HTTP_PROXY", "http_proxy": "HTTP_PROXY",
+		"HTTPS_PROXY": "HTTPS_PROXY", "https_proxy": "HTTPS_PROXY",
+		"NO_PROXY": "NO_PROXY", "no_proxy": "NO_PROXY",
+		"SSL_CERT_FILE": "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE": "REQUESTS_CA_BUNDLE",
+		"CURL_CA_BUNDLE": "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS": "NODE_EXTRA_CA_CERTS",
+	}
+	if got := daemonprotocol.ParseProviderEnv(env[daemonprotocol.ProviderEnvVar]); !maps.Equal(got, wantProviderEnv) {
+		t.Fatalf("provider env = %+v, want %+v", got, wantProviderEnv)
+	}
+	for _, name := range []string{"APP_ENV", "HTTPS_PROXY", "http_proxy"} {
+		if _, found := env[name]; found {
+			t.Fatalf("sandbox env has machine env %s: %+v", name, env)
+		}
+	}
+	wantDaemonEnv := map[string]string{"APP_ENV": "test", "http_proxy": "http://user:2"}
+	if !maps.Equal(api.processRequests[0].Env, wantDaemonEnv) {
+		t.Fatalf("daemon process env = %+v, want %+v", api.processRequests[0].Env, wantDaemonEnv)
 	}
 	if env[testStartupScriptEnvVar] != base64.StdEncoding.EncodeToString([]byte(startupScript)) {
 		t.Fatalf("startup payload = %q, want the script without the proxy unset", env[testStartupScriptEnvVar])
@@ -309,32 +326,30 @@ func TestBlaxelProviderProvisionWithInternetAllowlistTurnsOnFirewall(t *testing.
 		t.Fatalf("process command = %q, want the daemon launcher", api.processRequests[0].Command)
 	}
 
-	for releaseURL, wantReleaseDomains := range map[string][]string{
-		"https://github.com/omnara-ai/omnara/releases/download/omnarad-stable": {
-			"GET:github.com/omnara-ai/omnara/releases/download/", "GET:release-assets.githubusercontent.com",
-		},
-		"https://releases.example.test": {"GET:releases.example.test/"},
-	} {
-		provider.daemonReleaseURL = releaseURL
-		if _, err := provider.ProvisionMachine(
-			context.Background(),
-			testInstallationID(),
-			uuid.New(),
-			testMachineProvisioning(t, map[string]any{"internet_allowlist": []string{}}),
-			"machine-token",
-			nil,
-			true,
-		); err != nil {
-			t.Fatalf("provision with release URL %q: %v", releaseURL, err)
-		}
-		domains := api.createRequests[len(api.createRequests)-1].Spec.Network.Proxy.AllowedDomains
-		if !slices.Equal(domains[2:], wantReleaseDomains) {
-			t.Fatalf("release domains for %q = %q, want %q", releaseURL, domains[2:], wantReleaseDomains)
-		}
+	provider.daemonDownloadURLs = []string{
+		"https://github.com/omnara-ai/omnara/releases/download/", "https://release-assets.githubusercontent.com/",
+	}
+	if _, err := provider.ProvisionMachine(
+		context.Background(),
+		testInstallationID(),
+		uuid.New(),
+		testMachineProvisioning(t, map[string]any{"internet_allowlist": []string{}}),
+		"machine-token",
+		nil,
+		true,
+	); err != nil {
+		t.Fatalf("provision with GitHub download URLs: %v", err)
+	}
+	domains := api.createRequests[len(api.createRequests)-1].Spec.Network.Proxy.AllowedDomains
+	wantDownloadDomains := []string{
+		"GET:github.com/omnara-ai/omnara/releases/download/", "GET:release-assets.githubusercontent.com/",
+	}
+	if !slices.Equal(domains[2:], wantDownloadDomains) {
+		t.Fatalf("download domains = %q, want %q", domains[2:], wantDownloadDomains)
 	}
 
-	for _, releaseURL := range []string{"", "https://releases.example.test:8443/omnarad/latest"} {
-		provider.daemonReleaseURL = releaseURL
+	for _, downloadURLs := range [][]string{nil, {"https://releases.example.test:8443/omnarad/"}} {
+		provider.daemonDownloadURLs = downloadURLs
 		_, err = provider.ProvisionMachine(
 			context.Background(),
 			testInstallationID(),
@@ -344,9 +359,28 @@ func TestBlaxelProviderProvisionWithInternetAllowlistTurnsOnFirewall(t *testing.
 			nil,
 			true,
 		)
-		if !errors.Is(err, providers.ErrPermanent) || !strings.Contains(err.Error(), "daemon release URL") {
-			t.Fatalf("provision with release URL %q error = %v, want permanent release URL error", releaseURL, err)
+		if !errors.Is(err, providers.ErrPermanent) || !strings.Contains(err.Error(), "daemon download URLs") {
+			t.Fatalf("provision with download URLs %q error = %v, want permanent download URL error", downloadURLs, err)
 		}
+	}
+}
+
+func TestBlaxelProviderProvisionWithoutInternetAllowlistKeepsMachineEnvOnTheSandbox(t *testing.T) {
+	api := newFakeAPI()
+	machineEnv := map[string]string{"APP_ENV": "test", "HTTPS_PROXY": "http://user:1"}
+	if _, err := newTestProvider(api).ProvisionMachine(
+		context.Background(), testInstallationID(), uuid.New(),
+		testMachineProvisioning(t, nil), "machine-token", machineEnv, true,
+	); err != nil {
+		t.Fatalf("provision blaxel machine: %v", err)
+	}
+	env := sandboxEnvMap(api.createRequests[0].Spec.Runtime.Envs)
+	_, hasProviderEnv := env[daemonprotocol.ProviderEnvVar]
+	if hasProviderEnv || env["APP_ENV"] != "test" || env["HTTPS_PROXY"] != "http://user:1" {
+		t.Fatalf("sandbox env = %+v, want the machine env and no provider env", env)
+	}
+	if api.processRequests[0].Env != nil {
+		t.Fatalf("daemon process env = %+v, want none", api.processRequests[0].Env)
 	}
 }
 
@@ -490,7 +524,7 @@ func TestEnsureDaemonProcessRejectsMismatchedKeepAlive(t *testing.T) {
 			}
 
 			_, err := ensureDaemonProcess(
-				context.Background(), api, target, "", test.sleepEnabled,
+				context.Background(), api, target, "", test.sleepEnabled, nil,
 			)
 			if err == nil || !strings.Contains(err.Error(), "keep-alive") {
 				t.Fatalf("ensure daemon process error = %v, want keep-alive mismatch", err)

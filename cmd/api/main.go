@@ -175,7 +175,7 @@ func main() {
 	replicaID := uuid.New()
 
 	machinePoolManager := machinepool.NewManager(
-		store.Execution(), store.Identity(), cfg.PublicAPIURL, cfg.DaemonReleaseURL, httpRecorder,
+		store.Execution(), store.Identity(), cfg.PublicAPIURL, cfg.DaemonDownloadURLs(), httpRecorder,
 		cfg.EndpointAllowlist,
 	)
 	for _, defaultPoolTemplate := range cfg.DefaultMachinePools {

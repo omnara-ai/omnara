@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -127,7 +128,10 @@ func TestProcessRunnerEnvAppliesConfiguredEnvironment(t *testing.T) {
 		"/bin",
 		map[string]string{"path": "/custom/bin", "APP_ENV": "test", "OMNARA_HOME": "/tmp/home/.omnara"},
 	)
-	const want = "APP_ENV=test\nHOME=/tmp/home\nOMNARA_HOME=/tmp/home/.omnara\nPATH=/custom/bin"
+	want := "APP_ENV=test\nHOME=/tmp/home\nOMNARA_HOME=/tmp/home/.omnara\nPATH=/bin\npath=/custom/bin"
+	if runtime.GOOS == "windows" {
+		want = "APP_ENV=test\nHOME=/tmp/home\nOMNARA_HOME=/tmp/home/.omnara\nPATH=/custom/bin"
+	}
 	if got := strings.Join(env, "\n"); got != want {
 		t.Fatalf("process runner env = %q, want %q", got, want)
 	}
