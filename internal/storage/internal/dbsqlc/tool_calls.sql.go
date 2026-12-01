@@ -227,40 +227,16 @@ func (q *Queries) GetToolCallByProviderCall(ctx context.Context, arg GetToolCall
 	return i, err
 }
 
-const getToolCallStatus = `-- name: GetToolCallStatus :one
-SELECT type, state
-FROM tool_calls
-WHERE project_id = $1
-  AND agent_id = $2
-  AND id = $3
-`
-
-type GetToolCallStatusParams struct {
-	ProjectID uuid.UUID
-	AgentID   uuid.UUID
-	ID        uuid.UUID
-}
-
-type GetToolCallStatusRow struct {
-	Type  string
-	State string
-}
-
-func (q *Queries) GetToolCallStatus(ctx context.Context, arg GetToolCallStatusParams) (GetToolCallStatusRow, error) {
-	row := q.db.QueryRow(ctx, getToolCallStatus, arg.ProjectID, arg.AgentID, arg.ID)
-	var i GetToolCallStatusRow
-	err := row.Scan(&i.Type, &i.State)
-	return i, err
-}
-
 const getToolCallSummary = `-- name: GetToolCallSummary :one
-SELECT call.id, call.agent_id, source_event.turn_id, call.provider_call_id,
-  call.name, call.input, call.type, call.state,
+SELECT call.id, call.agent_id, call.turn_id, call.provider_call_id,
+  call.name, call.input, (definition.compiled_definition -> 'tools' -> call.name -> 'config')::jsonb AS config,
+  call.type, call.state,
   coalesce(result.outcome, '') AS outcome, call.created_at, result.completed_at
-FROM tool_calls call
-JOIN agent_events source_event ON source_event.agent_id = call.agent_id
-  AND source_event.model_output_id = call.model_output_id
-  AND source_event.event_kind = 'model_output'
+FROM tool_call_read_projection call
+JOIN model_call_contexts ctx ON ctx.agent_id = call.agent_id AND ctx.id = call.model_call_context_id
+JOIN agent_configs config ON config.project_id = call.project_id AND config.id = ctx.agent_config_id
+JOIN agent_config_definitions definition ON definition.project_id = config.project_id
+  AND definition.id = config.definition_id
 LEFT JOIN tool_call_results result ON result.agent_id = call.agent_id
   AND result.tool_call_id = call.id
 WHERE call.project_id = $1
@@ -281,6 +257,7 @@ type GetToolCallSummaryRow struct {
 	ProviderCallID string
 	Name           string
 	Input          json.RawMessage
+	Config         json.RawMessage
 	Type           string
 	State          string
 	Outcome        string
@@ -298,6 +275,7 @@ func (q *Queries) GetToolCallSummary(ctx context.Context, arg GetToolCallSummary
 		&i.ProviderCallID,
 		&i.Name,
 		&i.Input,
+		&i.Config,
 		&i.Type,
 		&i.State,
 		&i.Outcome,
@@ -470,27 +448,37 @@ func (q *Queries) ListCompletedToolCallsAtWatermark(ctx context.Context, arg Lis
 }
 
 const listToolCallsForAgent = `-- name: ListToolCallsForAgent :many
+WITH page AS (
+  SELECT call.agent_id, call.id
+  FROM tool_calls call
+  WHERE call.project_id = $1
+    AND call.agent_id = ANY($2::uuid[])
+    AND ($3::text = '' OR call.state = $3)
+    AND ($4::text = '' OR call.type = $4)
+    AND (
+      $5::timestamptz IS NULL
+      OR (call.created_at, call.id) > (
+        $5::timestamptz,
+        $6::uuid
+      )
+    )
+  ORDER BY call.created_at ASC, call.id ASC
+  LIMIT $7::bigint
+)
 SELECT call.id, call.agent_id, call.turn_id, call.provider_call_id,
-  call.name, call.input,
+  call.name, call.input, (definition.compiled_definition -> 'tools' -> call.name -> 'config')::jsonb AS config,
   call.type, call.state,
   coalesce(result.outcome, '') AS outcome,
   call.created_at, result.completed_at
-FROM tool_call_read_projection call
+FROM page
+JOIN tool_call_read_projection call ON call.agent_id = page.agent_id AND call.id = page.id
+JOIN model_call_contexts ctx ON ctx.agent_id = call.agent_id AND ctx.id = call.model_call_context_id
+JOIN agent_configs config ON config.project_id = call.project_id AND config.id = ctx.agent_config_id
+JOIN agent_config_definitions definition ON definition.project_id = config.project_id
+  AND definition.id = config.definition_id
 LEFT JOIN tool_call_results result ON result.agent_id = call.agent_id
   AND result.tool_call_id = call.id
-WHERE call.project_id = $1
-  AND call.agent_id = ANY($2::uuid[])
-  AND ($3::text = '' OR call.state = $3)
-  AND ($4::text = '' OR call.type = $4)
-  AND (
-    $5::timestamptz IS NULL
-    OR (call.created_at, call.id) > (
-      $5::timestamptz,
-      $6::uuid
-    )
-  )
 ORDER BY call.created_at ASC, call.id ASC
-LIMIT $7::bigint
 `
 
 type ListToolCallsForAgentParams struct {
@@ -510,6 +498,7 @@ type ListToolCallsForAgentRow struct {
 	ProviderCallID string
 	Name           string
 	Input          json.RawMessage
+	Config         json.RawMessage
 	Type           string
 	State          string
 	Outcome        string
@@ -541,6 +530,7 @@ func (q *Queries) ListToolCallsForAgent(ctx context.Context, arg ListToolCallsFo
 			&i.ProviderCallID,
 			&i.Name,
 			&i.Input,
+			&i.Config,
 			&i.Type,
 			&i.State,
 			&i.Outcome,
@@ -581,13 +571,17 @@ WITH page AS (
   LIMIT $8::bigint
 )
 SELECT call.id, call.agent_id, call.turn_id, call.provider_call_id,
-  call.name, call.input,
+  call.name, call.input, (definition.compiled_definition -> 'tools' -> call.name -> 'config')::jsonb AS config,
   call.type, call.state,
   ''::text AS outcome,
   call.created_at, NULL::timestamptz AS completed_at
 FROM page
 JOIN tool_call_read_projection call ON call.agent_id = page.agent_id
   AND call.id = page.id
+JOIN model_call_contexts ctx ON ctx.agent_id = call.agent_id AND ctx.id = call.model_call_context_id
+JOIN agent_configs config ON config.project_id = call.project_id AND config.id = ctx.agent_config_id
+JOIN agent_config_definitions definition ON definition.project_id = config.project_id
+  AND definition.id = config.definition_id
 ORDER BY call.created_at ASC, call.id ASC
 `
 
@@ -609,6 +603,7 @@ type ListUnfinishedToolCallsForProjectRow struct {
 	ProviderCallID string
 	Name           string
 	Input          json.RawMessage
+	Config         json.RawMessage
 	Type           string
 	State          string
 	Outcome        string
@@ -641,6 +636,7 @@ func (q *Queries) ListUnfinishedToolCallsForProject(ctx context.Context, arg Lis
 			&i.ProviderCallID,
 			&i.Name,
 			&i.Input,
+			&i.Config,
 			&i.Type,
 			&i.State,
 			&i.Outcome,

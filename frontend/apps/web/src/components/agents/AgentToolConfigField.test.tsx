@@ -15,7 +15,7 @@ import {
   useAgentBuilderForm,
 } from '@/components/agents/useAgentBuilderForm'
 import { fakeApi, type FakeRoute, jsonResponse } from '@/test/fake-api'
-import { fakeId } from '@/test/fixtures'
+import { agentConfigModel, fakeId } from '@/test/fixtures'
 import { enableReactActEnvironment } from '@/test/react-act'
 
 const alwaysAllowProfile: ToolPermissionProfile = {
@@ -174,6 +174,7 @@ it.each([
 it.each([undefined, {}])('selects project agents independently with config %j', async (config) => {
   const requests: URL[] = []
   const targetId = 'agt_aaaaaaaaaaaaaaaaaaaaaaaaae'
+  const profileId = 'aprf_aaaaaaaaaaaaaaaaaaaaaaaaae'
   Providers = testProviders([
     {
       method: 'GET',
@@ -193,6 +194,34 @@ it.each([undefined, {}])('selects project agents independently with config %j', 
           next_cursor: null,
         })
       },
+    },
+    {
+      method: 'GET',
+      path: '/api/v1/orgs/org-test/projects/project-test/agent-profiles',
+      respond: () =>
+        jsonResponse({
+          data: [
+            {
+              id: profileId,
+              name: 'support',
+              org_id: fakeId('org'),
+              project_id: fakeId('proj'),
+              created_at: '2026-01-01T00:00:00Z',
+              updated_at: '2026-01-01T00:00:00Z',
+              current_config_id: fakeId('acfg'),
+              current_generation: 1,
+              current_config: {
+                id: fakeId('acfg'),
+                org_id: fakeId('org'),
+                project_id: fakeId('proj'),
+                effective_definition_hash: 'hash',
+                created_at: '2026-01-01T00:00:00Z',
+                model: agentConfigModel(),
+              },
+            },
+          ],
+          next_cursor: null,
+        }),
     },
   ])
   const onToolsChange = vi.fn()
@@ -214,32 +243,39 @@ it.each([undefined, {}])('selects project agents independently with config %j', 
         properties: {
           agent_ids: {
             'x-omnara-control': 'agents',
-            minItems: 1,
             maxItems: name === 'read_agent_events' ? 1 : 100,
           },
+          agent_profile_ids: { 'x-omnara-control': 'agent_profiles', maxItems: 100 },
         },
       },
     })),
   }
-  await renderAndFlush(
-    <AgentConfigToolsField
-      scope={{ orgId: 'org-test', projectId: 'project-test' }}
-      catalog={agentCatalog}
-      tools={tools}
-      onToolsChange={onToolsChange}
-    />,
-  )
+  function PickerForm() {
+    const [value, setValue] = useState<BasicTool[]>(tools)
+    return (
+      <AgentConfigToolsField
+        scope={{ orgId: 'org-test', projectId: 'project-test' }}
+        catalog={agentCatalog}
+        tools={value}
+        onToolsChange={(next) => {
+          onToolsChange(next)
+          setValue(next)
+        }}
+      />
+    )
+  }
+  await renderAndFlush(<PickerForm />)
   await vi.waitFor(() => {
     expect(requests).toHaveLength(1)
     expect(container.textContent).toContain('Reviewer (agt_aaaaaaaaaaaaaaaaaaaaaaaaai) · archived')
   })
-  expect(requests[0]?.searchParams.get('include_subagents')).toBe('true')
-  const readPicker = container.querySelectorAll('input[role="combobox"]')[1]
+  expect(requests[0]?.searchParams.get('include_subagents')).not.toBe('true')
+  const readPicker = container.querySelectorAll('input[role="combobox"]')[2]
   act(() => {
     readPicker?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
   })
   await vi.waitFor(() => {
-    expect(document.body.textContent).toContain('Remove an agent to select another.')
+    expect(document.body.textContent).toContain('Remove a selected agent to select another.')
     expect(document.querySelector('[role="option"]')).toBeNull()
   })
   act(() => {
@@ -260,6 +296,31 @@ it.each([undefined, {}])('selects project agents independently with config %j', 
   })
   expect(onToolsChange).toHaveBeenLastCalledWith([
     { ...tools[0], config: { agent_ids: [targetId] }, configDraft: undefined },
+    tools[1],
+  ])
+  act(() => {
+    container
+      .querySelector('input[role="combobox"]')
+      ?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  })
+  const profiles = container.querySelectorAll('input[role="combobox"]')[1]
+  act(() => {
+    profiles?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+  })
+  await vi.waitFor(() => {
+    expect(document.querySelector('[role="option"]')?.textContent).toContain(
+      `support (${profileId})`,
+    )
+  })
+  act(() => {
+    document.querySelector<HTMLElement>('[role="option"]')?.click()
+  })
+  expect(onToolsChange).toHaveBeenLastCalledWith([
+    {
+      ...tools[0],
+      config: { agent_ids: [targetId], agent_profile_ids: [profileId] },
+      configDraft: undefined,
+    },
     tools[1],
   ])
 })

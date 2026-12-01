@@ -452,7 +452,6 @@ func compileSkills(skillIDs []string, opts CompileOptions) ([]SkillCompiled, err
 func compileBuiltInTool(
 	name string,
 	source AgentConfigToolSource,
-	enabled bool,
 	catalog toolcatalog.Catalog,
 ) (ToolCompiled, error) {
 	if source.Type != "" && source.Type != toolcatalog.ToolTypeBuiltIn {
@@ -468,28 +467,31 @@ func compileBuiltInTool(
 	if !ok {
 		return ToolCompiled{}, issuef(jsonPointer("tools", name), "tool %q is not registered", name)
 	}
+	if source.Deferred && name == toolcatalog.ToolNameToolSearch {
+		return ToolCompiled{}, issuef(jsonPointer("tools", name, "deferred"), "tool_search cannot be deferred")
+	}
+	return compileCatalogTool(entry, source)
+}
+
+func compileCatalogTool(entry toolcatalog.Entry, source AgentConfigToolSource) (ToolCompiled, error) {
 	permission := entry.DefaultPermission
 	if source.Permission != nil {
 		var err error
 		permission, err = toolpermission.ValidateSelection(*source.Permission, entry.PermissionModes)
 		if err != nil {
-			return ToolCompiled{}, issueAt(jsonPointer("tools", name, "permission"), err)
+			return ToolCompiled{}, issueAt(jsonPointer("tools", entry.Name, "permission"), err)
 		}
 	}
-	if source.Deferred && name == toolcatalog.ToolNameToolSearch {
-		return ToolCompiled{}, issuef(jsonPointer("tools", name, "deferred"), "tool_search cannot be deferred")
-	}
-	config, err := compileToolConfig(source.Config, entry)
+	config, err := compileToolConfig(source.Config, entry.Name, entry.ConfigSchema)
 	if err != nil {
-		return ToolCompiled{}, issueAt(jsonPointer("tools", name, "config"), err)
+		return ToolCompiled{}, issueAt(jsonPointer("tools", entry.Name, "config"), err)
 	}
-	compiled := ToolCompiled{
+	return ToolCompiled{
 		Config:     config,
-		Enabled:    enabled,
+		Enabled:    source.Enabled == nil || *source.Enabled,
 		Permission: permission,
 		Deferred:   source.Deferred,
-	}
-	return compiled, nil
+	}, nil
 }
 
 func compileCustomTool(
@@ -497,8 +499,9 @@ func compileCustomTool(
 	source AgentConfigToolSource,
 	enabled bool,
 ) (ToolCompiled, error) {
-	if len(source.Config) > 0 {
-		return ToolCompiled{}, issuef(jsonPointer("tools", name, "config"), "custom tools do not support config")
+	config, err := compileToolConfig(source.Config, name, json.RawMessage(customToolConfigSchema))
+	if err != nil {
+		return ToolCompiled{}, issueAt(jsonPointer("tools", name, "config"), err)
 	}
 	if strings.TrimSpace(source.Description) == "" {
 		return ToolCompiled{}, issuef(jsonPointer("tools", name, "description"), "is required")
@@ -530,6 +533,7 @@ func compileCustomTool(
 		}
 	}
 	return ToolCompiled{
+		Config:      config,
 		Enabled:     enabled,
 		Type:        toolcatalog.ToolTypeCustom,
 		Permission:  permission,
@@ -539,10 +543,12 @@ func compileCustomTool(
 	}, nil
 }
 
-func compileToolConfig(raw json.RawMessage, entry toolcatalog.Entry) (json.RawMessage, error) {
-	if len(entry.ConfigSchema) == 0 {
+const customToolConfigSchema = `{"type":"object"}`
+
+func compileToolConfig(raw json.RawMessage, name string, schema json.RawMessage) (json.RawMessage, error) {
+	if len(schema) == 0 {
 		if len(raw) > 0 {
-			return nil, fmt.Errorf("tool %q does not support config", entry.Name)
+			return nil, fmt.Errorf("tool %q does not support config", name)
 		}
 		return nil, nil
 	}
@@ -550,7 +556,7 @@ func compileToolConfig(raw json.RawMessage, entry toolcatalog.Entry) (json.RawMe
 	if absent {
 		raw = json.RawMessage(`{}`)
 	}
-	if err := jsonschema.Validate(entry.ConfigSchema, raw); err != nil {
+	if err := jsonschema.Validate(schema, raw); err != nil {
 		if absent {
 			return nil, errors.New("is required")
 		}

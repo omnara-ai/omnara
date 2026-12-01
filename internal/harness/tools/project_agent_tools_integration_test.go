@@ -17,6 +17,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/storage/listing"
 	"github.com/omnara-ai/omnara/internal/storage/modelstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
@@ -94,7 +95,9 @@ func claimProjectAgentCaller(
 }
 
 func TestProjectAgentMessageApprovalRechecksAccess(t *testing.T) {
-	for _, change := range []string{"unchanged", "removed", "restored", "custom", "revoked", "permission", "disabled"} {
+	for _, change := range []string{
+		"unchanged", "profile", "removed", "restored", "custom", "revoked", "permission", "disabled",
+	} {
 		t.Run(change, func(t *testing.T) {
 			ctx := t.Context()
 			base := newIntegrationToolFixture(t, ctx, "project-agent-approval")
@@ -128,6 +131,11 @@ func TestProjectAgentMessageApprovalRechecksAccess(t *testing.T) {
 			switch change {
 			case "unchanged":
 				source.Instruction += " Be concise."
+			case "profile":
+				profile, err := publicid.Encode(publicid.KindAgentProfile, base.Profile.ID)
+				require.NoError(t, err)
+				entry.Config = json.RawMessage(fmt.Sprintf(`{"agent_profile_ids":[%q]}`, profile))
+				source.Tools[call.Name] = entry
 			case "removed", "restored":
 				delete(source.Tools, call.Name)
 				if change == "restored" {
@@ -159,7 +167,7 @@ func TestProjectAgentMessageApprovalRechecksAccess(t *testing.T) {
 			require.NoError(t,
 				f.Pool.QueryRow(ctx, `SELECT count(*) FROM agent_inputs WHERE idempotency_scope='agent_message'`).Scan(&count),
 			)
-			if change == "unchanged" || change == "restored" {
+			if change == "unchanged" || change == "restored" || change == "profile" {
 				require.Equal(t, executionstore.ToolResultOutcomeSucceeded, record.Outcome)
 				require.Equal(t, 1, count)
 			} else {
@@ -195,6 +203,20 @@ func foreignProjectAgent(t *testing.T, base integrationToolFixture) executionsto
 	return launch.Agent
 }
 
+func launchProjectAgentTarget(t *testing.T, base integrationToolFixture, profile uuid.UUID, child bool) uuid.UUID {
+	t.Helper()
+	input := executionstore.LaunchAgentInput{
+		ProjectID: toolsTestProjectID, ProfileID: profile, AgentConfigID: base.AgentConfig.ID,
+		LaunchedBy: toolsTestUserPrincipal(base.User.ID),
+	}
+	if child {
+		input.Subagent = &executionstore.SubagentLaunch{ParentAgentID: base.Agent.ID, Key: "child", MaxDepth: 4}
+	}
+	result, err := base.Store.Execution().LaunchAgent(t.Context(), input)
+	require.NoError(t, err)
+	return result.Agent.ID
+}
+
 func TestProjectAgentToolsScopeAndDelivery(t *testing.T) {
 	ctx := t.Context()
 	base := newIntegrationToolFixture(t, ctx, "project-agent-tools")
@@ -204,10 +226,11 @@ func TestProjectAgentToolsScopeAndDelivery(t *testing.T) {
 	require.NoError(t, err)
 	foreign := foreignProjectAgent(t, base)
 	targetID, foreignID := projectAgentID(t, base.Agent.ID), projectAgentID(t, foreign.ID)
+	childID := projectAgentID(t, launchProjectAgentTarget(t, base, base.Profile.ID, true))
 	f := projectAgentCaller(t, base, map[string][]string{
-		"list_project_agents": {targetID, foreignID},
-		"read_agent_events":   {targetID},
-		"message_agent":       {targetID, foreignID},
+		"list_project_agents": {targetID, foreignID, childID},
+		"read_agent_events":   {targetID, childID},
+		"message_agent":       {targetID, foreignID, childID},
 	})
 	callerID := projectAgentID(t, f.Agent.ID)
 	var callerTurnID uuid.UUID
@@ -221,6 +244,9 @@ func TestProjectAgentToolsScopeAndDelivery(t *testing.T) {
 		{ID: "read", Name: "read_agent_events", Input: json.RawMessage(fmt.Sprintf(`{"agent_id":%q}`, targetID))},
 		{ID: "send", Name: "message_agent",
 			Input: json.RawMessage(fmt.Sprintf(`{"agent_id":%q,"message":"Please check the build."}`, targetID))},
+		{ID: "child_send", Name: "message_agent",
+			Input: json.RawMessage(fmt.Sprintf(`{"agent_id":%q,"message":"Denied"}`, childID))},
+		{ID: "child_read", Name: "read_agent_events", Input: json.RawMessage(fmt.Sprintf(`{"agent_id":%q}`, childID))},
 		{ID: "foreign", Name: "message_agent",
 			Input: json.RawMessage(fmt.Sprintf(`{"agent_id":%q,"message":"Denied"}`, foreignID))},
 		{ID: "self", Name: "message_agent",
@@ -243,6 +269,7 @@ func TestProjectAgentToolsScopeAndDelivery(t *testing.T) {
 		case "list":
 			require.Contains(t, string(result.ContentParts), targetID)
 			require.NotContains(t, string(result.ContentParts), foreignID)
+			require.NotContains(t, string(result.ContentParts), childID)
 			require.NotContains(t, string(result.ContentParts), callerID)
 		case "read":
 			require.Contains(t, string(result.ContentParts), "send an integration reply")
@@ -440,9 +467,12 @@ func TestProjectAgentToolsRevocationAndIndependentScopes(t *testing.T) {
 	ctx := t.Context()
 	base := newIntegrationToolFixture(t, ctx, "project-agent-revoke")
 	targetID := projectAgentID(t, base.Agent.ID)
-	otherID := projectAgentID(t, uuid.New())
+	peerID := projectAgentID(t, launchProjectAgentTarget(t, base, base.Profile.ID, false))
+	originalOnly := projectAgentID(t, launchProjectAgentTarget(t, base, uuid.Nil, false))
+	profile, err := publicid.Encode(publicid.KindAgentProfile, base.Profile.ID)
+	require.NoError(t, err)
 	f := projectAgentCaller(t, base, map[string][]string{
-		"list_project_agents": {otherID}, "read_agent_events": {targetID}, "message_agent": {targetID},
+		"list_project_agents": {originalOnly, peerID}, "read_agent_events": {targetID}, "message_agent": {targetID},
 	})
 	calls := []model.ToolCall{
 		{ID: "list", Name: "list_project_agents", Input: json.RawMessage(`{}`)},
@@ -455,8 +485,11 @@ func TestProjectAgentToolsRevocationAndIndependentScopes(t *testing.T) {
 		agentconfig.SourceFormat(f.AgentConfig.SourceFormat), []byte(f.AgentConfig.Source),
 	)
 	require.NoError(t, err)
+	source.Tools["list_project_agents"] = agentconfig.AgentConfigToolSource{
+		Config: json.RawMessage(fmt.Sprintf(`{"agent_profile_ids":[%q]}`, profile)),
+	}
 	source.Tools["message_agent"] = agentconfig.AgentConfigToolSource{
-		Config: json.RawMessage(fmt.Sprintf(`{"agent_ids":[%q]}`, otherID)),
+		Config: json.RawMessage(fmt.Sprintf(`{"agent_ids":[%q]}`, originalOnly)),
 	}
 	changeIntegrationToolConfig(t, ctx, f, source)
 	for _, call := range calls {
@@ -464,7 +497,9 @@ func TestProjectAgentToolsRevocationAndIndependentScopes(t *testing.T) {
 		require.NoError(t, err)
 		switch call.ID {
 		case "list":
-			require.JSONEq(t, `[{"type":"structured_data","value":{"agents":[]}}]`, string(result.ContentParts))
+			require.Contains(t, string(result.ContentParts), peerID)
+			require.NotContains(t, string(result.ContentParts), originalOnly)
+			require.NotContains(t, string(result.ContentParts), targetID)
 		case "send":
 			require.Contains(t, string(result.ContentParts), "agent is unavailable")
 		case "read":
@@ -503,7 +538,7 @@ func TestProjectAgentReadRechecksAccessBeforeCompletion(t *testing.T) {
 				ToolCallID: f.toolCallID(t, ctx, call.ID), RuntimeLockID: f.Lock.ID,
 			}, func(reader *executionstore.ToolCallReader) (executionstore.ToolCallCommand, error) {
 				if name == "list_project_agents" {
-					_, err := reader.ListConfiguredToolAgents(ctx)
+					_, err := reader.ListConfiguredToolAgents(ctx, listing.KeysetCursor{}, 10)
 					require.NoError(t, err)
 				} else {
 					_, _, err := reader.ReadConfiguredAgentTurns(ctx, base.Agent.ID, 0, 10)
@@ -539,7 +574,8 @@ func TestProjectAgentMessageArchivedAndFull(t *testing.T) {
 			} else {
 				for range 50 {
 					_, _, _, err := f.Store.Execution().CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
-						ProjectID: toolsTestProjectID, AgentID: base.Agent.ID, ContentBlocks: json.RawMessage(`[{"type":"text","text":"pending"}]`),
+						ProjectID: toolsTestProjectID, AgentID: base.Agent.ID,
+						ContentBlocks: json.RawMessage(`[{"type":"text","text":"pending"}]`),
 					})
 					require.NoError(t, err)
 				}
@@ -650,6 +686,90 @@ func TestProjectAgentImpossibleTargetsNeverAsk(t *testing.T) {
 			require.Contains(t, string(record.ResultContentParts), "turn_id does not belong")
 		} else {
 			require.Contains(t, string(record.ResultContentParts), "unavailable")
+		}
+	}
+}
+
+func TestProjectAgentProfilePagesAndDirectTargets(t *testing.T) {
+	ctx := t.Context()
+	base := newIntegrationToolFixture(t, ctx, "profile-targets")
+	store := base.Store.Execution()
+	profile, err := publicid.Encode(publicid.KindAgentProfile, base.Profile.ID)
+	require.NoError(t, err)
+	peer := launchProjectAgentTarget(t, base, base.Profile.ID, false)
+	exact := launchProjectAgentTarget(t, base, uuid.Nil, false)
+	child := launchProjectAgentTarget(t, base, base.Profile.ID, true)
+	grant, err := json.Marshal(agentconfig.AgentToolConfig{
+		AgentIDs: []string{projectAgentID(t, exact), projectAgentID(t, child)}, AgentProfileIDs: []string{profile},
+	})
+	require.NoError(t, err)
+	ask := toolpermission.DefaultSelection(toolpermission.ModeAlwaysAsk)
+	f := projectAgentCallerWithTools(t, base, map[string]agentconfig.AgentConfigToolSource{
+		"list_project_agents": {Config: grant},
+		"message_agent":       {Config: grant, Permission: &ask},
+		"read_agent_events":   {Config: grant, Permission: &ask},
+	})
+	ex := Executor{Store: f.Store}
+	var ids []string
+	var cursor string
+	var opening []uuid.UUID
+	require.NoError(t, f.Pool.QueryRow(ctx,
+		`SELECT opening_input_ids FROM model_call_contexts WHERE id=$1`, f.ModelCallContextID).Scan(&opening))
+	for page := range 2 {
+		args, err := json.Marshal(map[string]any{"limit": 2, "cursor": cursor})
+		require.NoError(t, err)
+		call := f.recordToolCall(t, ctx, fmt.Sprint("page", page), "list_project_agents", string(args), f.Now)
+		result, err := ex.Dispatch(ctx, f.turn(), call)
+		require.NoError(t, err)
+		var blocks []struct {
+			Value struct {
+				Agents []agentSummary `json:"agents"`
+				Next   string         `json:"next_cursor"`
+			}
+		}
+		require.NoError(t, json.Unmarshal(result.ContentParts, &blocks))
+		require.Len(t, blocks, 1)
+		require.Len(t, blocks[0].Value.Agents, 2-page)
+		for _, agent := range blocks[0].Value.Agents {
+			ids = append(ids, agent.AgentID)
+		}
+		cursor = blocks[0].Value.Next
+		if page == 0 {
+			require.NotEmpty(t, cursor)
+		} else {
+			require.Empty(t, cursor)
+		}
+		claim := claimNormalModelCallForToolsTest(t, ctx, f.Store, toolsTestProjectID, f.Agent.ID,
+			f.Lock, opening, f.AgentConfig.ID, 0, f.ModelCallContextID)
+		f.ModelCallContextID, f.ModelOutputEventID = claim.Context.ID, uuid.Nil
+	}
+	require.Equal(t, []string{
+		projectAgentID(t, base.Agent.ID), projectAgentID(t, peer), projectAgentID(t, exact),
+	}, ids)
+	var calls []model.ToolCall
+	for _, id := range []uuid.UUID{peer, child} {
+		target := projectAgentID(t, id)
+		calls = append(calls,
+			model.ToolCall{ID: "read" + target, Name: "read_agent_events",
+				Input: json.RawMessage(fmt.Sprintf(`{"agent_id":%q}`, target))},
+			model.ToolCall{ID: "send" + target, Name: "message_agent",
+				Input: json.RawMessage(fmt.Sprintf(`{"agent_id":%q,"message":"Hello"}`, target))},
+		)
+	}
+	f.recordPendingToolCalls(t, ctx, calls, f.Now)
+	for i, call := range calls {
+		require.NoError(t, ex.PrepareToolCallPermission(ctx, f.turn(), call))
+		id := f.toolCallID(t, ctx, call.ID)
+		_, asked, err := store.GetAgentInteractionByToolCallKind(
+			ctx, toolsTestProjectID, f.Agent.ID, id, executionstore.AgentInteractionKindPermission,
+		)
+		require.NoError(t, err)
+		require.Equal(t, i < 2, asked)
+		if !asked {
+			stored, err := store.GetToolCall(ctx, toolsTestProjectID, f.Agent.ID, id)
+			require.NoError(t, err)
+			require.Equal(t, executionstore.ToolResultOutcomeFailed, stored.Outcome)
+			require.Contains(t, string(stored.ResultContentParts), "unavailable")
 		}
 	}
 }

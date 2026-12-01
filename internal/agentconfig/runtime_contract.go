@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/jsoncanonical"
+	"github.com/omnara-ai/omnara/internal/jsonschema"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/omnara-ai/omnara/internal/toolpermission"
 )
@@ -199,6 +200,7 @@ func runtimeTools(compiled map[string]ToolCompiled) ([]RuntimeTool, error) {
 			out = append(out, RuntimeTool{
 				Name:        name,
 				Type:        toolcatalog.ToolTypeCustom,
+				Config:      tool.Config,
 				Permission:  tool.Permission,
 				Deferred:    tool.Deferred,
 				Description: tool.Description,
@@ -209,22 +211,18 @@ func runtimeTools(compiled map[string]ToolCompiled) ([]RuntimeTool, error) {
 		if !builtInName {
 			return nil, fmt.Errorf("compiled tool %q is not registered", name)
 		}
-		runtime := runtimeBuiltInTool(entry, tool.Permission)
-		runtime.Config = tool.Config
-		runtime.Deferred = tool.Deferred
-		out = append(out, runtime)
+		out = append(out, runtimeCatalogTool(entry, tool))
 	}
 	return out, nil
 }
 
-func runtimeBuiltInTool(
-	entry toolcatalog.Entry,
-	permission toolpermission.Selection,
-) RuntimeTool {
+func runtimeCatalogTool(entry toolcatalog.Entry, tool ToolCompiled) RuntimeTool {
 	return RuntimeTool{
 		Name:        entry.Name,
 		Type:        toolcatalog.ToolTypeBuiltIn,
-		Permission:  permission,
+		Config:      tool.Config,
+		Permission:  tool.Permission,
+		Deferred:    tool.Deferred,
 		Description: entry.Description,
 		InputSchema: entry.InputSchema,
 	}
@@ -247,7 +245,9 @@ func validateRuntimeTool(
 			return fmt.Errorf("compiled custom tool %q uses a reserved name", name)
 		}
 		if len(tool.Config) != 0 {
-			return fmt.Errorf("compiled custom tool %q cannot have native configuration", name)
+			if err := jsonschema.Validate(json.RawMessage(customToolConfigSchema), tool.Config); err != nil {
+				return fmt.Errorf("compiled custom tool %q config: %w", name, err)
+			}
 		}
 		if _, err := toolpermission.ValidateSelection(
 			tool.Permission,

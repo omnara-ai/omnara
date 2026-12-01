@@ -356,7 +356,8 @@ func builtInToolRegistrations() []toolRegistration {
 		{
 			name: toolcatalog.ToolNameListProjectAgents,
 			semanticInputValidator: func(raw json.RawMessage) error {
-				return decodeStrictToolRequest(toolcatalog.ToolNameListProjectAgents, raw, &struct{}{})
+				_, _, err := projectAgentPage(raw)
+				return err
 			},
 			handler:         toolHandler{Transactional: listProjectAgents},
 			permissionModes: commonPermissionModeHandlers(genericPermissionChallenge),

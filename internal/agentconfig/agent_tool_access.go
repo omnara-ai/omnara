@@ -14,56 +14,81 @@ import (
 )
 
 type AgentToolConfig struct {
-	AgentIDs []string `json:"agent_ids"`
+	AgentIDs        []string `json:"agent_ids,omitempty"`
+	AgentProfileIDs []string `json:"agent_profile_ids,omitempty"`
 }
 
-func AgentToolTargets(original, current RuntimeContract, name string) ([]uuid.UUID, error) {
+type AgentSelectors struct {
+	AgentIDs   []uuid.UUID
+	ProfileIDs []uuid.UUID
+}
+
+type AgentToolPolicy struct {
+	Original, Current AgentSelectors
+}
+
+func (policy AgentToolPolicy) Allows(id, profile uuid.UUID) bool {
+	matches := func(s AgentSelectors) bool {
+		return slices.Contains(s.AgentIDs, id) || slices.Contains(s.ProfileIDs, profile)
+	}
+	return matches(policy.Original) && matches(policy.Current)
+}
+
+func ResolveAgentToolPolicy(original, current RuntimeContract, name string) (AgentToolPolicy, error) {
 	if name != toolcatalog.ToolNameListProjectAgents && name != toolcatalog.ToolNameMessageAgent &&
 		name != toolcatalog.ToolNameReadAgentEvents {
-		return nil, fmt.Errorf("tool %q does not support agent access", name)
+		return AgentToolPolicy{}, fmt.Errorf("tool %q does not support agent access", name)
 	}
 	before := slices.IndexFunc(original.Tools, func(tool RuntimeTool) bool { return tool.Name == name })
 	after := slices.IndexFunc(current.Tools, func(tool RuntimeTool) bool { return tool.Name == name })
 	if before < 0 || after < 0 {
-		return nil, fmt.Errorf("tool %q is no longer available", name)
+		return AgentToolPolicy{}, fmt.Errorf("tool %q is no longer available", name)
 	}
 	oldTool, tool := original.Tools[before], current.Tools[after]
 	if oldTool.Type != toolcatalog.ToolTypeBuiltIn || tool.Type != toolcatalog.ToolTypeBuiltIn {
-		return nil, fmt.Errorf("tool %q is not a built-in tool", name)
+		return AgentToolPolicy{}, fmt.Errorf("tool %q is not a built-in tool", name)
 	}
 	if tool.Permission.Mode == toolpermission.ModeAlwaysDeny || oldTool.Permission.Mode != tool.Permission.Mode ||
 		!jsoncanonical.Equal(oldTool.Permission.Parameters, tool.Permission.Parameters) {
-		return nil, fmt.Errorf("tool %q permissions changed; submit a new call", name)
+		return AgentToolPolicy{}, fmt.Errorf("tool %q permissions changed; submit a new call", name)
 	}
-	originalIDs, err := AgentToolTargetIDs(oldTool.Config)
+	originalTargets, err := parseAgentSelectors(oldTool.Config)
 	if err != nil {
-		return nil, err
+		return AgentToolPolicy{}, err
 	}
-	if bytes.Equal(oldTool.Config, tool.Config) {
-		return originalIDs, nil
+	policy := AgentToolPolicy{Original: originalTargets, Current: originalTargets}
+	if !bytes.Equal(oldTool.Config, tool.Config) {
+		policy.Current, err = parseAgentSelectors(tool.Config)
 	}
-	currentIDs, err := AgentToolTargetIDs(tool.Config)
-	if err != nil {
-		return nil, err
-	}
-	return slices.DeleteFunc(originalIDs, func(id uuid.UUID) bool { return !slices.Contains(currentIDs, id) }), nil
+	return policy, err
 }
 
-func AgentToolTargetIDs(raw json.RawMessage) ([]uuid.UUID, error) {
+func parseAgentSelectors(raw json.RawMessage) (AgentSelectors, error) {
 	var config AgentToolConfig
 	if err := json.Unmarshal(raw, &config); err != nil {
-		return nil, fmt.Errorf("invalid agent tool config: %w", err)
+		return AgentSelectors{}, fmt.Errorf("invalid agent tool config: %w", err)
 	}
-	if len(config.AgentIDs) == 0 || len(config.AgentIDs) > toolcatalog.MaxAgentToolTargets {
-		return nil, fmt.Errorf("agent tool config requires between 1 and %d agent_ids", toolcatalog.MaxAgentToolTargets)
+	if len(config.AgentIDs)+len(config.AgentProfileIDs) == 0 {
+		return AgentSelectors{}, fmt.Errorf("agent tool config requires agents or profiles")
 	}
-	ids := make([]uuid.UUID, 0, len(config.AgentIDs))
-	for _, value := range config.AgentIDs {
-		id, err := publicid.Decode(publicid.KindAgent, value)
-		if err != nil {
-			return nil, fmt.Errorf("invalid agent_id in tool config: %w", err)
+	decode := func(kind publicid.Kind, values []string) ([]uuid.UUID, error) {
+		if len(values) > toolcatalog.MaxAgentToolTargets {
+			return nil, fmt.Errorf("too many %s selectors", kind)
 		}
-		ids = append(ids, id)
+		ids := make([]uuid.UUID, 0, len(values))
+		for _, value := range values {
+			id, err := publicid.Decode(kind, value)
+			if err != nil {
+				return nil, fmt.Errorf("invalid %s selector: %w", kind, err)
+			}
+			ids = append(ids, id)
+		}
+		return ids, nil
 	}
-	return ids, nil
+	agents, err := decode(publicid.KindAgent, config.AgentIDs)
+	if err != nil {
+		return AgentSelectors{}, err
+	}
+	profiles, err := decode(publicid.KindAgentProfile, config.AgentProfileIDs)
+	return AgentSelectors{AgentIDs: agents, ProfileIDs: profiles}, err
 }

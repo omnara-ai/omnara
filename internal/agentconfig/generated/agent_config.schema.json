@@ -621,7 +621,7 @@
       "properties": {
         "config": {
           "additionalProperties": true,
-          "description": "Settings supplied to the native tool executor, separate from model arguments. Validated against the tool catalog config_schema.",
+          "description": "Fixed executor settings, separate from model arguments. Catalog tools specify their supported settings with config_schema. Custom tool handlers receive an optional JSON object.",
           "type": "object"
         },
         "deferred": {

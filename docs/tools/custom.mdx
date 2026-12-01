@@ -37,6 +37,7 @@ In the agent config, a custom tool is a name, a description, and a JSON Schema f
 tools:
   create_ticket:
     type: custom
+    config: {queue: engineering}
     description: >-
       File a ticket in the internal tracker. Use for actionable engineering
       work discovered during the conversation; keep titles under 80 chars.
@@ -48,6 +49,8 @@ tools:
         priority: { type: string, enum: [low, normal, urgent] }
       required: [title]
 ```
+
+An optional `config` object holds fixed settings for your handler. The SDK passes these as `call.config`, separately from model-supplied `call.input`. GET, list, and completion responses return the settings pinned when the model made the call, including when a worker recovers it after a config edit. Calls without settings omit `config`.
 
 In the dashboard, choose **Tools → + → Custom tool**. Edit its definition in the config's YAML or JSON format; click an existing custom tool to edit it.
 
@@ -70,6 +73,7 @@ curl "$OMNARA_API/orgs/$ORG/projects/$PROJ/agents/$AGENT/tool-calls?state=ready&
       "turn_id": "trn_trwz3jehcyd5n6a2bfgik7mv4q",
       "provider_call_id": "call_9f3k",
       "name": "create_ticket",
+      "config": { "queue": "engineering" },
       "input": { "title": "Flaky retry logic in payments worker", "priority": "normal" },
       "type": "custom",
       "state": "ready",

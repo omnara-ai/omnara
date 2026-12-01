@@ -35,6 +35,7 @@ func TestPublicCompiledDefinition(t *testing.T) {
 		"tools":{"custom":{"enabled":true,"type":"custom","permission":{"mode":"always_allow","parameters":{"count":9007199254740993}},"deferred":true,"description":"a < b & c",
 			"input_schema":{"type":"object","properties":{"value":{"const":18446744073709551615},"number":{"const":1.234567890123456789}}}},
 			"skill":{"enabled":false,"type":"built_in","permission":{"mode":"always_allow","parameters":{}}},
+			"message_agent":{"enabled":true,"permission":{"mode":"always_allow","parameters":{}},"config":{"agent_ids":["agt_aaaaaaaaaaaaaaaaaaaaaaaaae"]}},
 			"int__chat__post_message":{"integration_id":"UUID","enabled":true,"permission":{"mode":"always_ask","parameters":{}},"deferred":true},
 			"int__chat__read":{"integration_id":"UUID","enabled":false,"permission":{"mode":"always_allow","parameters":{}}}},
 		"interaction_handlers":{"chat":{"integration_id":"UUID"}},

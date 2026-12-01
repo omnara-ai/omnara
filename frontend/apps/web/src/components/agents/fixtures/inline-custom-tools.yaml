@@ -16,6 +16,7 @@ tools:
   # Schema notes are preserved during unrelated edits.
   search_records:
     type: custom
+    config: {workspace: example, flags: [open, pending]}
     description: 'Find example records by their public identifiers.'
     input_schema:
       type: object

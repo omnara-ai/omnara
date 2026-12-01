@@ -48,25 +48,20 @@ SELECT EXISTS (
 )::boolean;
 
 -- name: GetToolCallSummary :one
-SELECT call.id, call.agent_id, source_event.turn_id, call.provider_call_id,
-  call.name, call.input, call.type, call.state,
+SELECT call.id, call.agent_id, call.turn_id, call.provider_call_id,
+  call.name, call.input, (definition.compiled_definition -> 'tools' -> call.name -> 'config')::jsonb AS config,
+  call.type, call.state,
   coalesce(result.outcome, '') AS outcome, call.created_at, result.completed_at
-FROM tool_calls call
-JOIN agent_events source_event ON source_event.agent_id = call.agent_id
-  AND source_event.model_output_id = call.model_output_id
-  AND source_event.event_kind = 'model_output'
+FROM tool_call_read_projection call
+JOIN model_call_contexts ctx ON ctx.agent_id = call.agent_id AND ctx.id = call.model_call_context_id
+JOIN agent_configs config ON config.project_id = call.project_id AND config.id = ctx.agent_config_id
+JOIN agent_config_definitions definition ON definition.project_id = config.project_id
+  AND definition.id = config.definition_id
 LEFT JOIN tool_call_results result ON result.agent_id = call.agent_id
   AND result.tool_call_id = call.id
 WHERE call.project_id = sqlc.arg(project_id)
   AND call.agent_id = sqlc.arg(agent_id)
   AND call.id = sqlc.arg(id);
-
--- name: GetToolCallStatus :one
-SELECT type, state
-FROM tool_calls
-WHERE project_id = sqlc.arg(project_id)
-  AND agent_id = sqlc.arg(agent_id)
-  AND id = sqlc.arg(id);
 
 -- name: GetCustomToolCallInput :one
 SELECT tool_call.name, tool_call.input
@@ -118,27 +113,37 @@ LEFT JOIN LATERAL (
 ) result_blocks ON true;
 
 -- name: ListToolCallsForAgent :many
+WITH page AS (
+  SELECT call.agent_id, call.id
+  FROM tool_calls call
+  WHERE call.project_id = sqlc.arg(project_id)
+    AND call.agent_id = ANY(sqlc.arg(agent_ids)::uuid[])
+    AND (sqlc.arg(state)::text = '' OR call.state = sqlc.arg(state))
+    AND (sqlc.arg(type)::text = '' OR call.type = sqlc.arg(type))
+    AND (
+      sqlc.narg(cursor_created_at)::timestamptz IS NULL
+      OR (call.created_at, call.id) > (
+        sqlc.narg(cursor_created_at)::timestamptz,
+        sqlc.narg(cursor_id)::uuid
+      )
+    )
+  ORDER BY call.created_at ASC, call.id ASC
+  LIMIT sqlc.arg(row_limit)::bigint
+)
 SELECT call.id, call.agent_id, call.turn_id, call.provider_call_id,
-  call.name, call.input,
+  call.name, call.input, (definition.compiled_definition -> 'tools' -> call.name -> 'config')::jsonb AS config,
   call.type, call.state,
   coalesce(result.outcome, '') AS outcome,
   call.created_at, result.completed_at
-FROM tool_call_read_projection call
+FROM page
+JOIN tool_call_read_projection call ON call.agent_id = page.agent_id AND call.id = page.id
+JOIN model_call_contexts ctx ON ctx.agent_id = call.agent_id AND ctx.id = call.model_call_context_id
+JOIN agent_configs config ON config.project_id = call.project_id AND config.id = ctx.agent_config_id
+JOIN agent_config_definitions definition ON definition.project_id = config.project_id
+  AND definition.id = config.definition_id
 LEFT JOIN tool_call_results result ON result.agent_id = call.agent_id
   AND result.tool_call_id = call.id
-WHERE call.project_id = sqlc.arg(project_id)
-  AND call.agent_id = ANY(sqlc.arg(agent_ids)::uuid[])
-  AND (sqlc.arg(state)::text = '' OR call.state = sqlc.arg(state))
-  AND (sqlc.arg(type)::text = '' OR call.type = sqlc.arg(type))
-  AND (
-    sqlc.narg(cursor_created_at)::timestamptz IS NULL
-    OR (call.created_at, call.id) > (
-      sqlc.narg(cursor_created_at)::timestamptz,
-      sqlc.narg(cursor_id)::uuid
-    )
-  )
-ORDER BY call.created_at ASC, call.id ASC
-LIMIT sqlc.arg(row_limit)::bigint;
+ORDER BY call.created_at ASC, call.id ASC;
 
 -- name: ListUnfinishedToolCallsForProject :many
 WITH page AS (
@@ -164,13 +169,17 @@ WITH page AS (
   LIMIT sqlc.arg(row_limit)::bigint
 )
 SELECT call.id, call.agent_id, call.turn_id, call.provider_call_id,
-  call.name, call.input,
+  call.name, call.input, (definition.compiled_definition -> 'tools' -> call.name -> 'config')::jsonb AS config,
   call.type, call.state,
   ''::text AS outcome,
   call.created_at, NULL::timestamptz AS completed_at
 FROM page
 JOIN tool_call_read_projection call ON call.agent_id = page.agent_id
   AND call.id = page.id
+JOIN model_call_contexts ctx ON ctx.agent_id = call.agent_id AND ctx.id = call.model_call_context_id
+JOIN agent_configs config ON config.project_id = call.project_id AND config.id = ctx.agent_config_id
+JOIN agent_config_definitions definition ON definition.project_id = config.project_id
+  AND definition.id = config.definition_id
 ORDER BY call.created_at ASC, call.id ASC;
 
 -- name: NextRunnableToolCallForModelOutput :one

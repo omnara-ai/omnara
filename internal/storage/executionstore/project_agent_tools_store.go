@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,11 +15,14 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution"
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	"github.com/omnara-ai/omnara/internal/storage/internal/lifecyclelock"
+	"github.com/omnara-ai/omnara/internal/storage/listing"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 )
 
 type AgentToolTarget struct {
+	ProfileID      uuid.UUID
+	CreatedAt      time.Time
 	ID             uuid.UUID
 	Name           string
 	State          string
@@ -32,8 +34,8 @@ type agentToolAccess struct {
 	original         agentconfig.RuntimeContract
 	originalConfigID uuid.UUID
 	currentConfigID  uuid.UUID
-	allowed          []uuid.UUID
-	readTargets      []uuid.UUID
+	policy           agentconfig.AgentToolPolicy
+	readTargets      []AgentToolTarget
 }
 
 func loadAgentToolAccess(
@@ -64,11 +66,11 @@ func (access *agentToolAccess) refresh(ctx context.Context, q *dbsqlc.Queries, c
 			return err
 		}
 	}
-	ids, err := agentconfig.AgentToolTargets(access.original, current, access.name)
+	policy, err := agentconfig.ResolveAgentToolPolicy(access.original, current, access.name)
 	if err != nil {
 		return storeerr.InvalidRequest(err)
 	}
-	access.allowed = slices.DeleteFunc(ids, func(id uuid.UUID) bool { return id == caller.ID })
+	access.policy = policy
 	access.currentConfigID = caller.CurrentConfigID
 	return nil
 }
@@ -111,18 +113,12 @@ func (s *Store) CheckAgentToolTarget(
 	if err := access.refresh(ctx, s.q, caller); err != nil {
 		return err
 	}
-	if !slices.Contains(access.allowed, targetID) {
-		return agentToolTargetUnavailable()
+	target, err := access.loadTarget(ctx, s.pool, caller, targetID)
+	if err != nil {
+		return err
 	}
 	if turnID != uuid.Nil {
 		return checkAgentToolTurn(ctx, s.q, projectID, targetID, turnID)
-	}
-	target, err := loadAgentInProjectTx(ctx, s.pool, projectID, targetID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return agentToolTargetUnavailable()
-	}
-	if err != nil {
-		return err
 	}
 	if name == toolcatalog.ToolNameMessageAgent && target.State == AgentStateArchived {
 		return storeerr.InvalidRequest(errors.New("agent is archived"))
@@ -130,12 +126,36 @@ func (s *Store) CheckAgentToolTarget(
 	return nil
 }
 
-func (r *ToolCallReader) ListConfiguredToolAgents(ctx context.Context) ([]AgentToolTarget, error) {
-	return r.readAgentToolTargets(ctx, toolcatalog.ToolNameListProjectAgents, uuid.Nil)
+func (access *agentToolAccess) loadTarget(
+	ctx context.Context, db dbsqlc.DBTX, caller AgentRecord, id uuid.UUID,
+) (AgentRecord, error) {
+	if id == caller.ID {
+		return AgentRecord{}, agentToolTargetUnavailable()
+	}
+	target, err := loadAgentInProjectTx(ctx, db, caller.ProjectID, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return AgentRecord{}, agentToolTargetUnavailable()
+	}
+	if err != nil {
+		return AgentRecord{}, err
+	}
+	if target.ParentAgentID != uuid.Nil || !access.policy.Allows(id, target.AgentProfileID) {
+		return AgentRecord{}, agentToolTargetUnavailable()
+	}
+	return target, nil
+}
+
+func (r *ToolCallReader) ListConfiguredToolAgents(
+	ctx context.Context, after listing.KeysetCursor, limit int32,
+) ([]AgentToolTarget, error) {
+	if limit < 1 || limit > toolcatalog.MaxAgentListPageSize+1 {
+		return nil, storeerr.ErrInvalidRequest
+	}
+	return r.readAgentToolTargets(ctx, toolcatalog.ToolNameListProjectAgents, nil, after, limit)
 }
 
 func (r *ToolCallReader) readAgentToolTargets(
-	ctx context.Context, name string, id uuid.UUID,
+	ctx context.Context, name string, id *uuid.UUID, after listing.KeysetCursor, limit int32,
 ) ([]AgentToolTarget, error) {
 	caller, err := r.Agent(ctx)
 	if err != nil {
@@ -145,31 +165,35 @@ func (r *ToolCallReader) readAgentToolTargets(
 	if err != nil {
 		return nil, err
 	}
-	ids := access.allowed
-	if name == toolcatalog.ToolNameReadAgentEvents {
-		if !slices.Contains(ids, id) {
-			return nil, agentToolTargetUnavailable()
-		}
-		ids = []uuid.UUID{id}
+	policy := access.policy
+	params := dbsqlc.ListConfiguredToolAgentsParams{
+		ProjectID: caller.ProjectID, CallerAgentID: caller.ID, TargetID: id, RowLimit: limit,
+		OriginalAgents: policy.Original.AgentIDs, OriginalProfiles: policy.Original.ProfileIDs,
+		CurrentAgents: policy.Current.AgentIDs, CurrentProfiles: policy.Current.ProfileIDs,
 	}
-
-	rows, err := r.transaction.q.ListConfiguredToolAgents(ctx, dbsqlc.ListConfiguredToolAgentsParams{
-		ProjectID: r.transaction.input.ProjectID, AgentIds: ids, CallerAgentID: r.transaction.input.AgentID,
-	})
+	if after.Set {
+		params.CursorCreatedAt = &after.CreatedAt
+		params.CursorID = &after.ID
+	}
+	rows, err := r.transaction.q.ListConfiguredToolAgents(ctx, params)
 	if err != nil {
 		return nil, err
 	}
 	result := make([]AgentToolTarget, 0, len(rows))
 	for _, row := range rows {
-		access.readTargets = append(access.readTargets, row.ID)
-		result = append(result, AgentToolTarget{ID: row.ID, Name: row.Name,
+		var profileID uuid.UUID
+		if row.AgentProfileID != nil {
+			profileID = *row.AgentProfileID
+		}
+		result = append(result, AgentToolTarget{ID: row.ID, Name: row.Name, ProfileID: profileID, CreatedAt: row.CreatedAt,
 			State: row.ActivityState, LastActivityAt: row.LastActivityAt})
 	}
+	access.readTargets = append(access.readTargets, result...)
 	return result, nil
 }
 
 func (r *ToolCallReader) readAgentToolTarget(ctx context.Context, id uuid.UUID) (AgentToolTarget, error) {
-	targets, err := r.readAgentToolTargets(ctx, toolcatalog.ToolNameReadAgentEvents, id)
+	targets, err := r.readAgentToolTargets(ctx, toolcatalog.ToolNameReadAgentEvents, &id, listing.KeysetCursor{}, 1)
 	if err != nil {
 		return AgentToolTarget{}, err
 	}
@@ -206,8 +230,8 @@ func CompleteAgentToolRead(
 		if err := access.refresh(ctx, tx.q, caller); err != nil {
 			return nil, err
 		}
-		for _, id := range access.readTargets {
-			if !slices.Contains(access.allowed, id) {
+		for _, target := range access.readTargets {
+			if !access.policy.Allows(target.ID, target.ProfileID) {
 				return nil, agentToolTargetUnavailable()
 			}
 		}
@@ -293,8 +317,8 @@ func MessageAgentForToolCall(
 		if err != nil {
 			return nil, err
 		}
-		if !slices.Contains(access.allowed, input.TargetAgentID) {
-			return nil, agentToolTargetUnavailable()
+		if _, err := access.loadTarget(ctx, tx.tx, caller, input.TargetAgentID); err != nil {
+			return nil, err
 		}
 		actor, err := AgentActorParams(caller.OrgID, caller)
 		if err != nil {

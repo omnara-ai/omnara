@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -23,6 +24,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
+	"github.com/stretchr/testify/require"
 )
 
 //nolint:tparallel // rejected results must precede rollback checks and successful completion of the shared tool calls
@@ -864,4 +866,43 @@ func publicToolCallsByProviderID(
 		calls[testutil.RequireType[string](t, call["provider_call_id"])] = call
 	}
 	return calls
+}
+
+func TestPinnedToolConfigAcrossPublicReadback(t *testing.T) {
+	ctx := t.Context()
+	pool := openIntegrationDB(t, ctx)
+	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(integrationKeyWrapper()))
+	handler := newIntegrationHTTPHandler(mustNewServer(t, store).Handler(), pool, store)
+	project := bootstrapPublicHTTPProject(t, handler, "pinned-tool")
+	launch := createHTTPRuntimeAgent(
+		t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID, "pinned-tool",
+	)
+	id := createHTTPCustomToolCallForAgent(
+		t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID, launch.Agent,
+	)
+	agentPath := project.ProjectPath + "/agents/" + testPublicID(t, publicid.KindAgent, launch.Agent.ID)
+	callPath := agentPath + "/tool-calls/" + testPublicID(t, publicid.KindToolCall, id)
+	headers := authHeaders(project.AdminToken)
+	source := strings.Replace(launch.AgentConfig.Source, "region: west", "region: east", 1)
+	require.NotEqual(t, launch.AgentConfig.Source, source)
+	update, err := json.Marshal(map[string]string{"source": source, "source_format": "yaml"})
+	require.NoError(t, err)
+	requestJSONWithHeaders(t, handler, http.MethodPost, agentPath+"/config",
+		string(update), "pinned-edit", http.StatusOK, headers)
+	get := func(path string) map[string]any {
+		return requestJSONWithHeaders(t, handler, http.MethodGet, path, "", "", http.StatusOK, headers)
+	}
+	ready := get(callPath)
+	require.Equal(t, map[string]any{"region": "west"}, ready["config"])
+	require.Equal(t, map[string]any{"email": "ada@example.com"}, ready["input"])
+	for _, path := range []string{agentPath + "/tool-calls", project.ProjectPath + "/tool-calls"} {
+		page := get(path + "?state=ready&type=custom")
+		require.Equal(t, []any{ready}, page["data"])
+	}
+	result := requestJSONWithHeaders(t, handler, http.MethodPost, callPath+"/result",
+		`{"outcome":"succeeded","content_blocks":[{"type":"text","text":"Done"}]}`, "", http.StatusCreated, headers)
+	completed := get(callPath)
+	require.Equal(t, "completed", completed["state"])
+	require.Equal(t, ready["config"], completed["config"])
+	require.Equal(t, completed, result["tool_call"])
 }

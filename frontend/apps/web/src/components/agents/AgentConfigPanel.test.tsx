@@ -1,6 +1,7 @@
 /** @vitest-environment happy-dom */
 
 import { type Agent, type AgentConfig } from '@omnara/sdk'
+import { zCompiledAgentConfig } from '@omnara/sdk/zod'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
@@ -24,10 +25,15 @@ it('keeps the saved compiled view separate from an unsaved form', async () => {
     instruction: 'Saved instruction.',
     model: { configured_model_id: fakeId('mdl') },
     tools: {
-      storage_read: { enabled: true, permission: { mode: 'always_allow', parameters: {} } },
+      message_agent: {
+        enabled: true,
+        permission: { mode: 'always_allow', parameters: {} },
+        config: { agent_ids: ['agt_aaaaaaaaaaaaaaaaaaaaaaaaae'] },
+      },
     },
   }
   try {
+    expect(zCompiledAgentConfig.parse(definition)).toEqual(definition)
     act(() => {
       root.render(
         <form onSubmit={onSubmit}>

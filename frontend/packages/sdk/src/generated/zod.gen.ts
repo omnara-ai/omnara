@@ -2025,6 +2025,7 @@ export const zToolCall = z.object({
     turn_id: zAgentTurnId,
     provider_call_id: z.string(),
     name: z.string(),
+    config: z.record(z.string(), z.unknown()).optional(),
     input: zToolInput,
     type: zToolCallType,
     state: zToolCallState,
@@ -3679,6 +3680,7 @@ export const zSlackSetup = z.object({
 });
 
 export const zCompiledTool = z.object({
+    config: z.record(z.string(), z.unknown()).optional(),
     integration_id: zIntegrationId.optional(),
     enabled: z.boolean(),
     type: z.enum(['built_in', 'custom']).optional(),

@@ -17,8 +17,8 @@ const (
 	defaultPageLimit = 50
 	maxPageLimit     = 100
 
-	maxCursorTokenLength   = 1024
-	maxCursorPayloadLength = 768
+	maxCursorTokenLength   = listing.MaxCursorTokenLength
+	maxCursorPayloadLength = listing.MaxCursorPayloadLength
 )
 
 var errInvalidCursor = errors.New("invalid cursor")
@@ -39,7 +39,7 @@ func parseOpenAPIPageParams(
 	}
 	var after listing.KeysetCursor
 	if cursorParam != nil && *cursorParam != "" {
-		cursor, err := decodeKeysetCursor(*cursorParam)
+		cursor, err := listing.DecodeKeysetToken(*cursorParam)
 		if err != nil {
 			return 0, listing.KeysetCursor{}, errMalformedCursor
 		}
@@ -77,45 +77,11 @@ func encodeNextCursor(
 	if err != nil {
 		return nil, err
 	}
-	token, err := encodeKeysetCursor(lastCreatedAt, lastPublicID)
+	token, err := listing.EncodeKeysetToken(lastCreatedAt, lastPublicID)
 	if err != nil {
 		return nil, err
 	}
 	return &token, nil
-}
-
-type keysetCursor struct {
-	CreatedAt time.Time `json:"created_at"`
-	ID        string    `json:"id"`
-}
-
-func encodeKeysetCursor(createdAt time.Time, publicID string) (string, error) {
-	payload, err := json.Marshal(keysetCursor{CreatedAt: createdAt.UTC(), ID: publicID})
-	if err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(payload), nil
-}
-
-func decodeKeysetCursor(raw string) (keysetCursor, error) {
-	if len(raw) > maxCursorTokenLength {
-		return keysetCursor{}, errInvalidCursor
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(raw)
-	if err != nil {
-		return keysetCursor{}, errInvalidCursor
-	}
-	if len(payload) > maxCursorPayloadLength {
-		return keysetCursor{}, errInvalidCursor
-	}
-	var cursor keysetCursor
-	if err := json.Unmarshal(payload, &cursor); err != nil {
-		return keysetCursor{}, errInvalidCursor
-	}
-	if cursor.CreatedAt.IsZero() || cursor.ID == "" {
-		return keysetCursor{}, errInvalidCursor
-	}
-	return cursor, nil
 }
 
 func parseAgentInputQueuePageParams(

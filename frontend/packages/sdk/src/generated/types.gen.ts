@@ -362,7 +362,7 @@ export type AgentConfigDefinitionSubagents = {
 
 export type AgentConfigDefinitionTool = {
     /**
-     * Settings supplied to the native tool executor, separate from model arguments. Validated against the tool catalog config_schema.
+     * Fixed executor settings, separate from model arguments. Catalog tools specify their supported settings with config_schema. Custom tool handlers receive an optional JSON object.
      */
     config?: {
         [key: string]: unknown;
@@ -2431,6 +2431,9 @@ export type CompiledMachineSource = {
 };
 
 export type CompiledTool = {
+    config?: {
+        [key: string]: unknown;
+    };
     integration_id?: IntegrationId;
     enabled: boolean;
     type?: 'built_in' | 'custom';
@@ -3317,6 +3320,12 @@ export type ToolCall = {
     turn_id: AgentTurnId;
     provider_call_id: string;
     name: string;
+    /**
+     * Fixed settings from the agent configuration used for the originating model call.
+     */
+    config?: {
+        [key: string]: unknown;
+    };
     input: ToolInput;
     type: ToolCallType;
     state: ToolCallState;

@@ -380,13 +380,13 @@ automatic-selection mode.
 
 ## Project agents
 
-Add these tools to let an agent discover, message, or read explicitly selected agents in the same project. No MCP server is required. In the builder, add each tool and choose its allowed agents, or configure their public IDs in YAML:
+Add these tools to let an agent discover, message, or read top-level agents selected individually or by profile in the same project. No MCP server is required. In the builder, add each tool and choose its allowed agents and profiles, or configure their public IDs in YAML:
 
 ```yaml
 tools:
   list_project_agents:
     config:
-      agent_ids: [agt_aaaaaaaaaaaaaaaaaaaaaaaaae]
+      agent_profile_ids: [aprf_aaaaaaaaaaaaaaaaaaaaaaaaae]
   message_agent:
     config:
       agent_ids: [agt_aaaaaaaaaaaaaaaaaaaaaaaaae]
@@ -395,19 +395,19 @@ tools:
       agent_ids: [agt_aaaaaaaaaaaaaaaaaaaaaaaaae]
 ```
 
-Each tool requires 1–100 distinct agent IDs and enforces its own allowlist. The selections may differ. The model cannot override these settings. Self-access and cross-project access are excluded. Missing or inaccessible targets are omitted from discovery and rejected by the other tools. Pending calls require access in both their original configuration and the active configuration. A target removed from the active configuration is inaccessible while absent. Restoring the same grant allows a pending call that originally had it. A target first added after the call requires a new model call.
+Each tool needs at least one agent or profile and accepts up to 100 distinct IDs of each kind. An agent qualifies if its own ID or its profile matches. Each tool enforces its own selection. Only top-level agents can be targets, including when a call supplies an ID directly. The model cannot override these settings. Self-access and cross-project access are excluded. Missing or inaccessible targets are omitted from discovery and rejected by the other tools. Pending calls require access in both their original configuration and the active configuration. A target removed from the active configuration is inaccessible while absent. Restoring the same grant allows a pending call that originally had it. A grant added after the call can authorize a pending call only if the original settings also cover that agent, individually or by profile.
 
 Enable `list_project_agents` to let the model discover target IDs, or supply the relevant IDs in its instructions. Like other ordinary tools, these settings are inherited from the spawning model call’s configuration by subagents launched from a `self` definition; profile subagents use the profile's settings.
 
 ### `list_project_agents`
 
-Takes no arguments. Returns the configured agents with their `agent_id`, name, state, and last activity. Its results do not grant access to the messaging or reading tools.
+Returns a page of up to 100 agents by default. Set `limit` from 1 to 100 and pass the returned `next_cursor` as `cursor` to continue in creation order. Each page lists the matching agents with their `agent_id`, name, state, and last activity. Its results do not grant access to the messaging or reading tools.
 
 ### `message_agent`
 
 Takes `agent_id` and `message` (up to 20,000 characters). Queues the message with the sender's name and ID, then returns an `input_id`. Delivery is asynchronous: the recipient processes it after current work and any pending question or approval. Sending does not cancel those interactions. Archived agents and full input queues reject new messages. Retrying a completed tool call does not enqueue a duplicate.
 
-Replies are not automatically routed to the sender. Use `read_agent_events` to inspect progress, or give the recipient `message_agent` access back to the sender. A recipient that is a subagent still reports to its own parent normally.
+Replies are not automatically routed to the sender. Use `read_agent_events` to inspect progress, or give the recipient `message_agent` access back to the sender.
 
 ### `read_agent_events`
 

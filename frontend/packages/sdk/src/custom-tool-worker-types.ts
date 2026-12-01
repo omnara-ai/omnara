@@ -2,6 +2,7 @@ import type { OmnaraClient } from './client'
 import type {
   ListProjectToolCallsData,
   SubmitToolCallResultRequest,
+  ToolCall,
   ToolCallUpdate,
   ToolInput,
 } from './generated/types.gen'
@@ -10,11 +11,12 @@ export interface CustomToolCall {
   agentID: string
   toolCallID: string
   name: string
+  config?: ToolCall['config']
   input: ToolInput
   signal: AbortSignal
 }
 
-export type CustomToolCallRef = Omit<CustomToolCall, 'input' | 'signal'>
+export type CustomToolCallRef = Omit<CustomToolCall, 'input' | 'config' | 'signal'>
 export type CustomToolHandlerResult = SubmitToolCallResultRequest | { outcome: 'deferred' }
 export type CustomToolHandler = (call: CustomToolCall) => Promise<CustomToolHandlerResult>
 export interface CustomToolOutcome {

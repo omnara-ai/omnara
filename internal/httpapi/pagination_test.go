@@ -12,6 +12,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/storage/listing"
 )
 
 const testCursorPublicID = "agt_aaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -19,7 +20,7 @@ const testCursorPublicID = "agt_aaaaaaaaaaaaaaaaaaaaaaaaaa"
 func TestKeysetCursorRoundTrip(t *testing.T) {
 	createdAt := time.Date(2026, 6, 22, 8, 30, 15, 123456789, time.UTC)
 
-	token, err := encodeKeysetCursor(createdAt, testCursorPublicID)
+	token, err := listing.EncodeKeysetToken(createdAt, testCursorPublicID)
 	if err != nil {
 		t.Fatalf("encode cursor: %v", err)
 	}
@@ -27,7 +28,7 @@ func TestKeysetCursorRoundTrip(t *testing.T) {
 		t.Fatal("expected non-empty cursor token")
 	}
 
-	got, err := decodeKeysetCursor(token)
+	got, err := listing.DecodeKeysetToken(token)
 	if err != nil {
 		t.Fatalf("decode round-trip cursor: %v", err)
 	}
@@ -41,7 +42,7 @@ func TestKeysetCursorRoundTrip(t *testing.T) {
 
 func TestKeysetCursorCarriesPublicIDNotRawUUID(t *testing.T) {
 	createdAt := time.Date(2026, 6, 22, 8, 30, 15, 0, time.UTC)
-	token, err := encodeKeysetCursor(createdAt, testCursorPublicID)
+	token, err := listing.EncodeKeysetToken(createdAt, testCursorPublicID)
 	if err != nil {
 		t.Fatalf("encode cursor: %v", err)
 	}
@@ -58,11 +59,11 @@ func TestKeysetCursorNormalizesToUTC(t *testing.T) {
 	loc := time.FixedZone("UTC+5", 5*60*60)
 	createdAt := time.Date(2026, 6, 22, 13, 30, 15, 0, loc)
 
-	token, err := encodeKeysetCursor(createdAt, testCursorPublicID)
+	token, err := listing.EncodeKeysetToken(createdAt, testCursorPublicID)
 	if err != nil {
 		t.Fatalf("encode cursor: %v", err)
 	}
-	got, err := decodeKeysetCursor(token)
+	got, err := listing.DecodeKeysetToken(token)
 	if err != nil {
 		t.Fatalf("decode cursor: %v", err)
 	}
@@ -77,7 +78,7 @@ func TestKeysetCursorNormalizesToUTC(t *testing.T) {
 func TestKeysetCursorToleratesUnknownFields(t *testing.T) {
 	payload := `{"created_at":"2026-06-22T08:30:15Z","id":"agt_aaaaaaaaaaaaaaaaaaaaaaaaaa","future":"value"}`
 	token := base64.RawURLEncoding.EncodeToString([]byte(payload))
-	if _, err := decodeKeysetCursor(token); err != nil {
+	if _, err := listing.DecodeKeysetToken(token); err != nil {
 		t.Fatalf("expected forward-compatible decode, got %v", err)
 	}
 }
@@ -110,7 +111,7 @@ func TestDecodeKeysetCursorRejectsMalformed(t *testing.T) {
 		{name: "empty", token: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := decodeKeysetCursor(tc.token); err == nil {
+			if _, err := listing.DecodeKeysetToken(tc.token); err == nil {
 				t.Fatalf("expected malformed cursor %q to be rejected", tc.token)
 			}
 		})
@@ -168,7 +169,7 @@ func TestParseOpenAPIPageParamsCursorRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode public id: %v", err)
 	}
-	token, err := encodeKeysetCursor(createdAt, publicID)
+	token, err := listing.EncodeKeysetToken(createdAt, publicID)
 	if err != nil {
 		t.Fatalf("encode cursor: %v", err)
 	}
@@ -190,7 +191,7 @@ func TestParseOpenAPIPageParamsCursorRoundTrip(t *testing.T) {
 }
 
 func TestParseOpenAPIPageParamsCursorMalformed(t *testing.T) {
-	token, err := encodeKeysetCursor(time.Date(2026, 6, 22, 8, 30, 15, 0, time.UTC), testCursorPublicID)
+	token, err := listing.EncodeKeysetToken(time.Date(2026, 6, 22, 8, 30, 15, 0, time.UTC), testCursorPublicID)
 	if err != nil {
 		t.Fatalf("encode cursor: %v", err)
 	}

@@ -10727,7 +10727,7 @@ components:
       additionalProperties: false
       properties:
         config:
-          description: Settings supplied to the native tool executor, separate from model arguments. Validated against the tool catalog config_schema.
+          description: Fixed executor settings, separate from model arguments. Catalog tools specify their supported settings with config_schema. Custom tool handlers receive an optional JSON object.
           type: object
           additionalProperties: true
         deferred:
@@ -13852,6 +13852,11 @@ components:
       additionalProperties: false
       required: [enabled, permission]
       properties:
+        config:
+          type: object
+          additionalProperties: true
+          x-go-type: json.RawMessage
+          x-go-type-skip-optional-pointer: true
         integration_id:
           $ref: '#/components/schemas/IntegrationID'
           x-go-type: publicid.ID
@@ -15340,6 +15345,12 @@ components:
           type: string
         name:
           type: string
+        config:
+          description: Fixed settings from the agent configuration used for the originating model call.
+          type: object
+          additionalProperties: true
+          x-go-type: json.RawMessage
+          x-go-type-skip-optional-pointer: true
         input:
           $ref: '#/components/schemas/ToolInput'
         type:

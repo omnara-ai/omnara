@@ -13,34 +13,64 @@ import (
 )
 
 const listConfiguredToolAgents = `-- name: ListConfiguredToolAgents :many
-SELECT agent.id,
-       agent.name,
+WITH page AS MATERIALIZED (
+  SELECT id, project_id, agent_profile_id, name, state, created_at
+  FROM agents
+  WHERE project_id = $1
+    AND parent_agent_id IS NULL
+    AND id <> $2
+    AND ($3::uuid IS NULL OR id = $3)
+    AND (id = ANY($4::uuid[]) OR agent_profile_id = ANY($5::uuid[]))
+    AND (id = ANY($6::uuid[]) OR agent_profile_id = ANY($7::uuid[]))
+    AND (created_at, id) > (coalesce($8::timestamptz, '-infinity'::timestamptz),
+                            coalesce($9::uuid, '00000000-0000-0000-0000-000000000000'::uuid))
+  ORDER BY created_at, id
+  LIMIT $10::integer
+)
+SELECT agent.id, agent.agent_profile_id, agent.created_at, agent.name,
        activity.state::text AS activity_state,
        details.last_activity_at::timestamptz AS last_activity_at
-FROM agents agent
+FROM page agent
 CROSS JOIN LATERAL agent_activity_state(agent.id, agent.state) activity
 CROSS JOIN LATERAL agent_activity_details(agent.project_id, agent.id, agent.created_at) details
-WHERE agent.project_id = $1
-  AND agent.id = ANY($2::uuid[])
-  AND agent.id <> $3
 ORDER BY agent.created_at, agent.id
 `
 
 type ListConfiguredToolAgentsParams struct {
-	ProjectID     uuid.UUID
-	AgentIds      []uuid.UUID
-	CallerAgentID uuid.UUID
+	ProjectID        uuid.UUID
+	CallerAgentID    uuid.UUID
+	TargetID         *uuid.UUID
+	OriginalAgents   []uuid.UUID
+	OriginalProfiles []uuid.UUID
+	CurrentAgents    []uuid.UUID
+	CurrentProfiles  []uuid.UUID
+	CursorCreatedAt  *time.Time
+	CursorID         *uuid.UUID
+	RowLimit         int32
 }
 
 type ListConfiguredToolAgentsRow struct {
 	ID             uuid.UUID
+	AgentProfileID *uuid.UUID
+	CreatedAt      time.Time
 	Name           string
 	ActivityState  string
 	LastActivityAt time.Time
 }
 
 func (q *Queries) ListConfiguredToolAgents(ctx context.Context, arg ListConfiguredToolAgentsParams) ([]ListConfiguredToolAgentsRow, error) {
-	rows, err := q.db.Query(ctx, listConfiguredToolAgents, arg.ProjectID, arg.AgentIds, arg.CallerAgentID)
+	rows, err := q.db.Query(ctx, listConfiguredToolAgents,
+		arg.ProjectID,
+		arg.CallerAgentID,
+		arg.TargetID,
+		arg.OriginalAgents,
+		arg.OriginalProfiles,
+		arg.CurrentAgents,
+		arg.CurrentProfiles,
+		arg.CursorCreatedAt,
+		arg.CursorID,
+		arg.RowLimit,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -50,6 +80,8 @@ func (q *Queries) ListConfiguredToolAgents(ctx context.Context, arg ListConfigur
 		var i ListConfiguredToolAgentsRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.AgentProfileID,
+			&i.CreatedAt,
 			&i.Name,
 			&i.ActivityState,
 			&i.LastActivityAt,

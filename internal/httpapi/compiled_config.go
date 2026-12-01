@@ -69,7 +69,7 @@ func publicCompiledDefinition(raw json.RawMessage) (openapi.CompiledAgentConfig,
 	for name, tool := range compiled.Tools {
 		projected := openapi.CompiledTool{
 			Enabled: tool.Enabled, Type: openapi.CompiledToolType(tool.Type), Permission: tool.Permission,
-			Deferred: tool.Deferred, Description: tool.Description, InputSchema: tool.InputSchema,
+			Deferred: tool.Deferred, Description: tool.Description, InputSchema: tool.InputSchema, Config: tool.Config,
 		}
 		if tool.IntegrationID != uuid.Nil {
 			projected.IntegrationId, err = publicCompiledID(publicid.KindIntegration, tool.IntegrationID)

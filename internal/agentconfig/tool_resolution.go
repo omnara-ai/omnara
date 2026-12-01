@@ -43,15 +43,14 @@ func compileTools(
 	}
 	for _, name := range slices.Sorted(maps.Keys(tools)) {
 		tool := tools[name]
-		enabled := tool.Enabled == nil || *tool.Enabled
 		var entry ToolCompiled
 		switch {
 		case toolcatalog.UsesIntegrationToolNamespace(name):
 			entry, err = compileIntegrationTool(name, tool, opts)
 		case tool.Type == toolcatalog.ToolTypeCustom:
-			entry, err = compileCustomTool(name, tool, enabled)
+			entry, err = compileCustomTool(name, tool, tool.Enabled == nil || *tool.Enabled)
 		default:
-			entry, err = compileBuiltInTool(name, tool, enabled, catalog)
+			entry, err = compileBuiltInTool(name, tool, catalog)
 		}
 		if err != nil {
 			return nil, err

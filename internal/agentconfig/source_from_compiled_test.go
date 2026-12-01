@@ -87,12 +87,13 @@ machine_sources:
     machine_provider_options_overlay: {image: custom}
 tools:
   list_project_agents:
-    config: {agent_ids: [agt_aaaaaaaaaaaaaaaaaaaaaaaaae]}
+    config: {agent_ids: [agt_aaaaaaaaaaaaaaaaaaaaaaaaae], agent_profile_ids: [aprf_aaaaaaaaaaaaaaaaaaaaaaaaai]}
   run_command: {permission: {mode: always_ask}}
   web_fetch: {enabled: false}
   lookup_order:
     type: custom
     description: Look up an <order>.
+    config: {workflow: {region: west}, stages: [review, approval]}
     input_schema: {type: object, properties: {id: {type: string}}}
   int__engineering-team__post_message: {deferred: true}
 mcp:

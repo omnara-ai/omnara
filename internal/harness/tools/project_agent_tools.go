@@ -5,16 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/omnara-ai/omnara/internal/agentconfig"
+
 	"github.com/omnara-ai/omnara/internal/httpapi/publicevents"
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/storage/listing"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/omnara-ai/omnara/internal/toolpermission"
 )
@@ -88,10 +88,40 @@ func agentSummaryFromTarget(target executionstore.AgentToolTarget) (agentSummary
 		LastActivityAt: target.LastActivityAt.UTC().Format(time.RFC3339)}, nil
 }
 
+func projectAgentPage(raw json.RawMessage) (listing.KeysetCursor, int32, error) {
+	var input struct {
+		Cursor string `json:"cursor"`
+		Limit  *int32 `json:"limit"`
+	}
+	if err := decodeStrictToolRequest(toolcatalog.ToolNameListProjectAgents, raw, &input); err != nil {
+		return listing.KeysetCursor{}, 0, err
+	}
+	limit, err := publicevents.TimelineLimit(
+		input.Limit, toolcatalog.MaxAgentListPageSize, toolcatalog.MaxAgentListPageSize,
+	)
+	if err != nil || input.Cursor == "" {
+		return listing.KeysetCursor{}, limit, err
+	}
+	token, err := listing.DecodeKeysetToken(input.Cursor)
+	if err != nil {
+		return listing.KeysetCursor{}, 0, err
+	}
+	id, err := publicid.Decode(publicid.KindAgent, token.ID)
+	return listing.KeysetCursor{Set: true, CreatedAt: token.CreatedAt, ID: id}, limit, err
+}
+
 func listProjectAgents(ctx context.Context, call transactionalToolContext) (transactionalPhaseResult, error) {
-	targets, err := call.Reader.ListConfiguredToolAgents(ctx)
+	after, limit, err := projectAgentPage(call.Call.Input)
+	if err != nil {
+		return nil, err
+	}
+	targets, err := call.Reader.ListConfiguredToolAgents(ctx, after, limit+1)
 	if err != nil {
 		return failSubagentTransactionForStorageError("list_project_agents_failed", err)
+	}
+	hasMore := len(targets) > int(limit)
+	if hasMore {
+		targets = targets[:limit]
 	}
 	agents := make([]agentSummary, 0, len(targets))
 	for _, target := range targets {
@@ -101,7 +131,18 @@ func listProjectAgents(ctx context.Context, call transactionalToolContext) (tran
 		}
 		agents = append(agents, summary)
 	}
-	content, err := structuredToolResultContent(map[string]any{"agents": agents})
+	var next string
+	if hasMore {
+		last := len(agents) - 1
+		next, err = listing.EncodeKeysetToken(targets[last].CreatedAt, agents[last].AgentID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	content, err := structuredToolResultContent(struct {
+		Agents []agentSummary `json:"agents"`
+		Next   string         `json:"next_cursor,omitempty"`
+	}{agents, next})
 	if err != nil {
 		return nil, err
 	}
@@ -127,13 +168,6 @@ func messageAgent(ctx context.Context, call transactionalToolContext) (transacti
 	id, err := publicid.Decode(publicid.KindAgent, input.AgentID)
 	if err != nil {
 		return nil, err
-	}
-	ids, err := agentconfig.AgentToolTargetIDs(call.Turn.Tools[toolcatalog.ToolNameMessageAgent].Config)
-	if err != nil {
-		return failSubagentTransaction("message_agent_failed", err)
-	}
-	if !slices.Contains(ids, id) || id == call.Turn.AgentID {
-		return failSubagentTransaction("message_agent_failed", errors.New("agent is unavailable to this tool"))
 	}
 	command := executionstore.MessageAgentForToolCall(executionstore.MessageAgentInput{
 		TargetAgentID: id, Message: input.Message,

@@ -37,6 +37,7 @@ type IntegrationToolDefinition struct {
 	IntegrationKind integrationdefinition.Kind
 	Scope           IntegrationToolScope
 	Description     string
+	ConfigSchema    json.RawMessage
 	required        []string
 	properties      map[string]any
 }
@@ -90,8 +91,12 @@ func (d IntegrationToolDefinition) Prepare(name string) (Entry, error) {
 		dependentRequired["start_line"], dependentRequired["start_side"] = []string{"start_side"}, []string{"start_line"}
 	}
 	entry, err := toolEntry(name, d.Description, d.required, properties)
-	if err != nil || len(dependentRequired) == 0 {
-		return entry, err
+	if err != nil {
+		return Entry{}, err
+	}
+	entry.ConfigSchema = d.ConfigSchema
+	if len(dependentRequired) == 0 {
+		return entry, nil
 	}
 	var schema map[string]any
 	_ = json.Unmarshal(entry.InputSchema, &schema)
