@@ -172,7 +172,7 @@ export function useAgentBuilderForm(
     dirty:
       evaluated.yaml !== initialYaml ||
       (validationIssues.length > 0 &&
-        draftFingerprint(draft) !== draftFingerprint(session.initialDraft ?? initialDraft)),
+        draftFingerprint(storedDraft) !== draftFingerprint(session.initialDraft ?? initialDraft)),
     validationIssues,
     unappliedChanges: evaluated.unappliedChanges,
     advancedEntries: draft.advancedEntries ?? [],

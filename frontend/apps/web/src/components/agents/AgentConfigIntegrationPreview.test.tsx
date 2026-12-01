@@ -19,7 +19,21 @@ it('sends integration selection to preview and exposes the resolver issue to the
   const tool = { permission: { mode: 'always_ask' }, deferred: true }
   const scope = { orgId: fakeId('org'), projectId: fakeId('proj') }
   const source = JSON.stringify({ instruction: 'Review', tools: { int__chat__post_message: tool } })
+  const permissions = {
+    default_permission: { mode: 'always_allow', parameters: {} },
+    permission_modes: [],
+  }
   const api = fakeApi([
+    {
+      method: 'GET',
+      path: '/api/v1/tool-catalog',
+      respond: () =>
+        jsonResponse({
+          built_in_tools: [],
+          custom_tool_permissions: permissions,
+          mcp_tool_permissions: permissions,
+        }),
+    },
     {
       method: 'POST',
       path: `/api/v1/orgs/${scope.orgId}/projects/${scope.projectId}/agent-configs/tools`,
@@ -64,7 +78,12 @@ it('sends integration selection to preview and exposes the resolver issue to the
         'tools.int__chat__post_message: Integration not found',
       )
     })
-    expect(api.requests).toHaveLength(1)
+    expect(
+      api.requestsTo(
+        'POST',
+        `/api/v1/orgs/${scope.orgId}/projects/${scope.projectId}/agent-configs/tools`,
+      ),
+    ).toHaveLength(1)
   } finally {
     act(() => {
       root.unmount()

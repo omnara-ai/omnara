@@ -8,6 +8,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 
 import { AgentConfigToolsField, type BasicTool } from '@/components/agents/AgentConfigToolsField'
+import { toolWithConfigDraft } from '@/components/agents/agentToolConfig'
 import { AgentToolConfigField } from '@/components/agents/AgentToolConfigField'
 import {
   createBasicConfigSession,
@@ -165,7 +166,7 @@ it.each(['{}', '{config: {}}'])(
   },
 )
 
-it('selects project agents independently for each configured tool', async () => {
+it.each([undefined, {}])('selects project agents independently with config %j', async (config) => {
   const requests: URL[] = []
   const targetId = 'agt_aaaaaaaaaaaaaaaaaaaaaaaaae'
   Providers = testProviders([
@@ -193,7 +194,7 @@ it('selects project agents independently for each configured tool', async () => 
   ])
   const onToolsChange = vi.fn()
   const tools = [
-    { name: 'message_agent', permission: null },
+    { name: 'message_agent', permission: null, config },
     {
       name: 'read_agent_events',
       permission: null,
@@ -247,8 +248,8 @@ function GenericToolConfigHarness() {
   return (
     <>
       <AgentToolConfigField
-        tool={tool}
-        schema={{ type: 'object' }}
+        tool={toolWithConfigDraft(tool, { required: ['limit'] })}
+        schema={{ type: 'object', required: ['limit'] }}
         onChange={(patch) => {
           setTool((current) => ({ ...current, ...patch }))
         }}
@@ -293,4 +294,8 @@ it('keeps JSON whitespace while editing and preserves settings through invalid d
   setValue('{ "limit": 5 }')
   expect(input?.getAttribute('aria-invalid')).toBe('false')
   expect(container.querySelector('output')?.textContent).toBe('{"limit":5}')
+  setValue('{}\n  ')
+  expect(input?.value).toBe('{}\n  ')
+  expect(input?.getAttribute('aria-invalid')).toBe('true')
+  expect(container.querySelector('output')?.textContent).toBe('{}')
 })

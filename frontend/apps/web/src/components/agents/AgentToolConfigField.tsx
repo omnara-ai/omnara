@@ -11,7 +11,7 @@ import { useInfiniteQueryItems } from '@/hooks/use-infinite-query-items'
 import { useTypeaheadSearch } from '@/hooks/use-resource-list'
 
 const configSchema = z.record(z.string(), z.json())
-const agentConfigSchema = z.object({ agent_ids: z.array(z.string()) })
+const agentConfigSchema = z.object({ agent_ids: z.array(z.string()).default([]) })
 const agentPickerSchema = z.object({
   properties: z
     .object({
@@ -47,8 +47,10 @@ export function AgentToolConfigField({ scope, tool, schema, onChange }: Props) {
     configDraft?: string
   } | null>(null)
   const textDraft =
-    editing?.config === tool.config && editing?.configDraft === tool.configDraft
-      ? editing?.text
+    editing !== null &&
+    editing.config === tool.config &&
+    (editing.configDraft === undefined || editing.configDraft === tool.configDraft)
+      ? editing.text
       : undefined
   const config = agentConfigSchema.safeParse(tool.config ?? { agent_ids: [] })
   if (scope != null && agentPickerSchema.safeParse(schema).success && config.success) {
