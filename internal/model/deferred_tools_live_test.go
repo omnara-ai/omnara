@@ -257,6 +257,7 @@ func liveToolSearchResult(t *testing.T, specs []modelcontext.ToolSpec, call mode
 		ModelCallContextID: "mcc_search",
 		ProviderCallID:     call.ID,
 		Name:               toolcatalog.ToolNameToolSearch,
+		Type:               toolcatalog.ToolTypeBuiltIn,
 		Input:              call.Input,
 		Outcome:            executionstore.ToolResultOutcomeSucceeded,
 		ContentParts:       parts,

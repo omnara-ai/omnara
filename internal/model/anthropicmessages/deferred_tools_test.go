@@ -34,6 +34,7 @@ func toolSearchBundle() modelcontext.Bundle {
 			ModelCallContextID: "mcc_1",
 			ProviderCallID:     "toolu_search",
 			Name:               toolcatalog.ToolNameToolSearch,
+			Type:               toolcatalog.ToolTypeBuiltIn,
 			Input:              json.RawMessage(`{"pattern":"weather"}`),
 			Outcome:            executionstore.ToolResultOutcomeSucceeded,
 			ContentParts: json.RawMessage(`[{"type":"structured_data","value":{"outcome":"succeeded"}},` +

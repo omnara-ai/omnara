@@ -164,6 +164,7 @@ func (b Builder) Build(ctx context.Context, input BuildInput) (Bundle, error) {
 			ModelCallContextID:  toolCall.ModelCallContextID.String(),
 			ProviderCallID:      toolCall.ProviderCallID,
 			Name:                toolCall.Name,
+			Type:                toolCall.Type,
 			Input:               toolCall.Input,
 			Outcome:             toolCall.Outcome,
 			ContentParts:        parts,
