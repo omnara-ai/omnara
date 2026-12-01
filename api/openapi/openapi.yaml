@@ -19245,8 +19245,8 @@ components:
           $ref: '#/components/schemas/GitHubIntegrationLauncher'
         code_write:
           type: boolean
-          title: Allow GitHub writes
-          description: 'Allows code, pull request, and issue writes unless the agent sets read_only. Off by default.'
+          title: Let agents push code
+          description: 'Allows Git and gh writes unless the agent sets read_only. Off by default; built-in PR tools work without this.'
       x-go-type: json.RawMessage
     GitHubIntegrationLauncher:
       type: object

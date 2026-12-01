@@ -71,8 +71,8 @@ export function IntegrationForm({
               <CheckboxField
                 className="items-start"
                 inputClassName="mt-0.5"
-                label="Allow GitHub writes"
-                description="Let agents push code and manage pull requests and issues."
+                label="Let agents push code"
+                description="Also lets agents manage pull requests and issues from the command line. Built-in PR tools work without this."
                 checked={values.codeWrite}
                 disabled={!canEdit || busy || stale}
                 onChange={(event) => {

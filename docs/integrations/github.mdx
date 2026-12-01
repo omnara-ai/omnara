@@ -231,7 +231,7 @@ unless `repository_ids` lists a subset; find an ID with `gh api repos/OWNER/REPO
 The assigned PR and `launcher.repository_id` do not narrow these credentials.
 See GitHub's [installation token scope](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app).
 
-Enable **Allow GitHub writes** (`code_write`) to let agents push code and manage
+Enable **Let agents push code** (`code_write`) to let agents push code and manage
 pull requests and issues through Git and `gh`. Credentials are read-only by default;
 an agent's `read_only` setting always blocks writes.
 
@@ -242,7 +242,7 @@ Apps registered through Omnara get **Contents**, **Pull requests**, **Issues** a
 Existing Apps need **Issues: Read & write** approved by the installation owner to
 write issues. Permission changes take effect when credentials refresh.
 
-If an App only has **Contents: Read-only**, its write credentials fail while **Allow GitHub writes** is
+If an App only has **Contents: Read-only**, its write credentials fail while **Let agents push code** is
 enabled; grant **Read & write** in the App's settings and have the installation
 owner approve it. Pushes remain subject to GitHub's repository rules and can't
 change files under `.github/workflows`. See GitHub's [permission guidance](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/choosing-permissions-for-a-github-app).

@@ -5936,9 +5936,9 @@ export type IntegrationSettings = {
 export type GitHubIntegrationSettings = {
     launcher?: GitHubIntegrationLauncher;
     /**
-     * Allow GitHub writes
+     * Let agents push code
      *
-     * Allows code, pull request, and issue writes unless the agent sets read_only. Off by default.
+     * Allows Git and gh writes unless the agent sets read_only. Off by default; built-in PR tools work without this.
      */
     code_write?: boolean;
 };
