@@ -675,6 +675,12 @@ func TestBuildUsesEffectiveSkillToolConfiguration(t *testing.T) {
 			wantPermission: toolpermission.ModeAlwaysAllow,
 		},
 		{
+			name: "custom skill",
+			toolConfig: "tools: {skill: {type: custom, description: External, " +
+				"input_schema: {type: object}, permission: {mode: always_ask}}}\n",
+			wantTool: true, wantPermission: toolpermission.ModeAlwaysAsk,
+		},
+		{
 			name:       "explicit approval",
 			toolConfig: "tools: {skill: {permission: {mode: always_ask}}}\n",
 			wantTool:   true, wantCatalog: true, wantPermission: toolpermission.ModeAlwaysAsk,

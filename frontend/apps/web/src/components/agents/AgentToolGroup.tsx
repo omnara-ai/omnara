@@ -35,12 +35,20 @@ function toolStatus(part: ToolPart): ToolStatus {
   }
 }
 
+function builtInLabel(part: ToolPart) {
+  return (
+    part.toolType === 'built_in' ||
+    (part.toolType === undefined && part.state !== 'input-streaming')
+  )
+}
+
 function activityItem(part: ToolPart | ReasoningPart): ActivityItem {
   if (part.type === 'reasoning') {
     return { kind: 'reasoning', status: part.state === 'streaming' ? 'running' : 'done' }
   }
   return {
     kind: 'tool',
+    builtIn: builtInLabel(part),
     name: part.toolName,
     input: toolInputSchema.parse(part.input),
     status: toolStatus(part),
@@ -91,7 +99,12 @@ export function AgentToolGroup({ parts }: { parts: (ToolPart | ReasoningPart)[] 
 }
 
 function ToolRow({ part, status }: { part: ToolPart; status: ToolStatus }) {
-  const { verb, target } = describeTool(part.toolName, toolInputSchema.parse(part.input), status)
+  const { verb, target } = describeTool(
+    part.toolName,
+    toolInputSchema.parse(part.input),
+    status,
+    builtInLabel(part),
+  )
   return (
     <Collapsible className="group/tool">
       <CollapsibleTrigger className="hover:bg-muted/50 flex w-full items-center gap-1.5 px-3 py-2 text-left text-sm transition-colors">

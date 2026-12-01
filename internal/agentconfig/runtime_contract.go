@@ -246,8 +246,8 @@ func validateRuntimeTool(
 		if toolcatalog.IsReservedWireToolName(name) {
 			return fmt.Errorf("compiled custom tool %q uses a reserved name", name)
 		}
-		if builtInName {
-			return fmt.Errorf("compiled custom tool %q collides with a built-in tool", name)
+		if len(tool.Config) != 0 {
+			return fmt.Errorf("compiled custom tool %q cannot have native configuration", name)
 		}
 		if _, err := toolpermission.ValidateSelection(
 			tool.Permission,

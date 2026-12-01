@@ -343,13 +343,12 @@ WHERE output.id = sqlc.arg(model_output_id)
   AND agent.project_id = sqlc.arg(project_id);
 
 -- name: ListTurnTraceSentInputs :many
--- The subagent turns that received what this turn's retained spawn_agent and
--- send_agent_message calls sent, restricted to the retained tool calls.
 SELECT input.source_tool_call_id AS tool_call_id, input.source_link_kind, input.agent_id, event.turn_id
 FROM agent_inputs input
-JOIN agents child ON child.id = input.agent_id AND child.parent_agent_id = sqlc.arg(agent_id)
+JOIN tool_calls sender ON sender.id = input.source_tool_call_id AND sender.agent_id = sqlc.arg(agent_id)
 JOIN agent_events event ON event.agent_id = input.agent_id AND event.agent_input_id = input.id
-WHERE input.source_tool_call_id = ANY(sqlc.arg(tool_call_ids)::uuid[])
+WHERE input.project_id = sqlc.arg(project_id)
+  AND input.source_tool_call_id = ANY(sqlc.arg(tool_call_ids)::uuid[])
   AND input.source_link_kind IN ('spawned_by', 'message_from')
 ORDER BY event.sequence
 LIMIT sqlc.arg(row_limit);

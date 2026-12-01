@@ -14,7 +14,7 @@ import { basicConfigProblems } from '@/components/agents/agentConfigProblems'
 import type { BasicConfigSession } from '@/components/agents/agentConfigSession'
 import { type BasicSubagent, maxDepthValid } from '@/components/agents/agentConfigSubagents'
 import type { BasicTool } from '@/components/agents/AgentConfigToolsField'
-import { toolWithConfigDraft } from '@/components/agents/agentToolConfig'
+import { toolConfigValid } from '@/components/agents/agentToolConfig'
 import { useAgentBuilderTools } from '@/components/agents/useAgentBuilderTools'
 import { type SecretRow, type TextRow } from '@/components/key-value/keyValueRows'
 import {
@@ -119,7 +119,7 @@ export function useAgentBuilderForm(
   seedConfig: BasicConfig | undefined,
   scope: { orgId: string; projectId: string },
 ) {
-  const [storedDraft, setDraft] = useState<BasicConfig>(
+  const [draft, setDraft] = useState<BasicConfig>(
     seedConfig
       ? {
           ...seedConfig,
@@ -127,21 +127,43 @@ export function useAgentBuilderForm(
         }
       : (session.initialDraft ?? emptyBasicConfig),
   )
-  const [initialDraft] = useState(storedDraft)
+  const [initialDraft] = useState(draft)
   const toolCatalog = useToolCatalog()
-  const draft = useMemo(
-    () => ({
-      ...storedDraft,
-      tools: storedDraft.tools.map((tool) =>
-        toolWithConfigDraft(
-          tool,
-          toolCatalog.data?.built_in_tools.find((entry) => entry.name === tool.name)?.config_schema,
-        ),
-      ),
-    }),
-    [storedDraft, toolCatalog.data],
+  const baselineTools = (session.initialDraft ?? initialDraft).tools
+  const { invalidTools, previewTools, unfinishedToolEdit } = useMemo(() => {
+    const schemas = new Map(
+      toolCatalog.data?.built_in_tools.map((entry) => [entry.name, entry.config_schema]),
+    )
+    const originals = new Map(baselineTools.map((tool) => [tool.name, tool]))
+    const invalidTools: BasicTool[] = []
+    const previewTools: BasicTool[] = []
+    let unfinishedToolEdit = false
+    for (const tool of draft.tools) {
+      const valid = toolCatalog.data
+        ? toolConfigValid(tool, schemas.get(tool.name))
+        : tool.configDraft === undefined
+      if (valid) {
+        previewTools.push(tool)
+        continue
+      }
+      invalidTools.push(tool)
+      const original = originals.get(tool.name)
+      if (
+        !original ||
+        original.configDraft !== tool.configDraft ||
+        JSON.stringify(original.config) !== JSON.stringify(tool.config)
+      ) {
+        unfinishedToolEdit = true
+      }
+    }
+    return { invalidTools, previewTools, unfinishedToolEdit }
+  }, [draft.tools, baselineTools, toolCatalog.data])
+  const tools = useAgentBuilderTools(
+    { ...draft, tools: previewTools },
+    scope,
+    session.sourceFormat,
+    draft.tools.length === 0 || !toolCatalog.isPending,
   )
-  const tools = useAgentBuilderTools(draft, scope, session.sourceFormat)
   const [unavailableSkillIds, setUnavailableSkillIds] = useState<string[]>([])
   const [unavailableSourceIds, setUnavailableSourceIds] = useState<string[]>([])
   const [modelUnavailable, setModelUnavailable] = useState(false)
@@ -153,11 +175,15 @@ export function useAgentBuilderForm(
   )
   const validationIssues = evaluated.issues
   const problems = [
-    ...basicConfigProblems(draft, {
-      modelUnavailable,
-      unavailableSourceIds,
-      unavailableSkillIds,
-    }),
+    ...basicConfigProblems(
+      draft,
+      {
+        modelUnavailable,
+        unavailableSourceIds,
+        unavailableSkillIds,
+      },
+      invalidTools,
+    ),
     ...validationIssues.map((issue) => issue.message),
   ]
 
@@ -170,11 +196,12 @@ export function useAgentBuilderForm(
     toolCatalog: toolCatalog.data,
     sourceFormat: session.sourceFormat,
     dirty:
+      unfinishedToolEdit ||
       evaluated.yaml !== initialYaml ||
       (validationIssues.length > 0 &&
-        draftFingerprint(storedDraft) !== draftFingerprint(session.initialDraft ?? initialDraft)),
+        draftFingerprint(draft) !== draftFingerprint(session.initialDraft ?? initialDraft)),
     validationIssues,
-    unappliedChanges: evaluated.unappliedChanges,
+    unappliedChanges: evaluated.unappliedChanges || unfinishedToolEdit,
     advancedEntries: draft.advancedEntries ?? [],
     reservedToolNames: (draft.advancedEntries ?? [])
       .filter((entry) => !entry.removed && entry.path[0] === 'tools')

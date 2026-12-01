@@ -29,6 +29,7 @@ export function configProblems(yaml: string, builderProblems: string[]): string[
 export function basicConfigProblems(
   draft: BasicConfig,
   availability: BuilderAvailability = allAvailable,
+  invalidTools = draft.tools.filter((tool) => tool.configDraft !== undefined),
 ): string[] {
   const problems: string[] = []
   const preservedFields = new Set(
@@ -74,9 +75,8 @@ export function basicConfigProblems(
     ),
   )
   problems.push(...mcpServersProblems(draft.mcpServers))
-  for (const tool of draft.tools) {
-    if (tool.configDraft !== undefined)
-      problems.push(`Tool “${tool.name}”: Complete its configuration.`)
+  for (const tool of invalidTools) {
+    problems.push(`Tool “${tool.name}”: Complete its configuration.`)
   }
   return [...new Set(problems)]
 }

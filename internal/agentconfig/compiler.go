@@ -496,7 +496,6 @@ func compileCustomTool(
 	name string,
 	source AgentConfigToolSource,
 	enabled bool,
-	catalog toolcatalog.Catalog,
 ) (ToolCompiled, error) {
 	if len(source.Config) > 0 {
 		return ToolCompiled{}, issuef(jsonPointer("tools", name, "config"), "custom tools do not support config")
@@ -509,9 +508,6 @@ func compileCustomTool(
 			jsonPointer("tools", name),
 			"custom tool name uses a reserved integration or MCP tool namespace",
 		)
-	}
-	if _, ok := catalog.Lookup(name); ok {
-		return ToolCompiled{}, issuef(jsonPointer("tools", name), "custom tool name collides with a built-in tool")
 	}
 	if toolcatalog.IsReservedWireToolName(name) {
 		return ToolCompiled{}, issuef(jsonPointer("tools", name), "custom tool name is reserved")

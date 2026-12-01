@@ -156,7 +156,7 @@ func TestFileRetrievalRejectsInvalidInputs(t *testing.T) {
 }
 
 func TestStorageReadRejectsExpectedDigest(t *testing.T) {
-	tool, ok, err := toolImplementationFor(toolcatalog.ToolNameStorageRead)
+	tool, ok, err := toolImplementationFor(toolcatalog.ToolTypeBuiltIn, toolcatalog.ToolNameStorageRead)
 	if err != nil || !ok {
 		t.Fatalf("storage_read registration: %v", err)
 	}
@@ -169,7 +169,7 @@ func TestStorageReadRejectsExpectedDigest(t *testing.T) {
 func TestArtifactFilenameGuidance(t *testing.T) {
 	for _, name := range []string{"storage_read", "storage_search", "storage_download"} {
 		t.Run(name, func(t *testing.T) {
-			tool, ok, err := toolImplementationFor(name)
+			tool, ok, err := toolImplementationFor(toolcatalog.ToolTypeBuiltIn, name)
 			if err != nil || !ok {
 				t.Fatalf("tool registration: %v", err)
 			}

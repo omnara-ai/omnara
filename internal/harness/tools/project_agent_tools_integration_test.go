@@ -17,6 +17,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/modelstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/omnara-ai/omnara/internal/toolpermission"
 	"github.com/stretchr/testify/require"
 )
@@ -83,7 +84,7 @@ func projectAgentCallerWithTools(
 }
 
 func TestProjectAgentMessageApprovalRechecksAccess(t *testing.T) {
-	for _, change := range []string{"unchanged", "removed", "revoked", "permission", "disabled"} {
+	for _, change := range []string{"unchanged", "removed", "restored", "custom", "revoked", "permission", "disabled"} {
 		t.Run(change, func(t *testing.T) {
 			ctx := t.Context()
 			base := newIntegrationToolFixture(t, ctx, "project-agent-approval")
@@ -117,8 +118,17 @@ func TestProjectAgentMessageApprovalRechecksAccess(t *testing.T) {
 			switch change {
 			case "unchanged":
 				source.Instruction += " Be concise."
-			case "removed":
+			case "removed", "restored":
 				delete(source.Tools, call.Name)
+				if change == "restored" {
+					changeIntegrationToolConfig(t, ctx, f, source)
+					source.Tools[call.Name] = entry
+				}
+			case "custom":
+				source.Tools[call.Name] = agentconfig.AgentConfigToolSource{
+					Type: toolcatalog.ToolTypeCustom, Description: "External delivery", Permission: entry.Permission,
+					InputSchema: json.RawMessage(`{"type":"object"}`),
+				}
 			case "revoked":
 				entry.Config = json.RawMessage(fmt.Sprintf(`{"agent_ids":[%q]}`, projectAgentID(t, uuid.New())))
 				source.Tools[call.Name] = entry
@@ -139,7 +149,7 @@ func TestProjectAgentMessageApprovalRechecksAccess(t *testing.T) {
 			require.NoError(t,
 				f.Pool.QueryRow(ctx, `SELECT count(*) FROM agent_inputs WHERE idempotency_scope='agent_message'`).Scan(&count),
 			)
-			if change == "unchanged" {
+			if change == "unchanged" || change == "restored" {
 				require.Equal(t, executionstore.ToolResultOutcomeSucceeded, record.Outcome)
 				require.Equal(t, 1, count)
 			} else {
@@ -377,7 +387,7 @@ func TestProjectAgentReadRechecksAccessBeforeCompletion(t *testing.T) {
 					Outcome:            executionstore.ToolResultOutcomeSucceeded,
 					ResultContentParts: json.RawMessage(`[{"type":"text","text":"Private timeline"}]`),
 				}
-				return executionstore.CompleteAgentToolRead(name, []uuid.UUID{base.Agent.ID}, completion), nil
+				return executionstore.CompleteAgentToolRead(completion), nil
 			})
 			require.ErrorIs(t, err, storeerr.ErrInvalidRequest)
 			result, err := (Executor{Store: f.Store}).Dispatch(ctx, f.turn(), call)
@@ -417,5 +427,102 @@ func TestProjectAgentMessageArchivedAndFull(t *testing.T) {
 				require.Contains(t, string(result.ContentParts), "agent_backlog_full")
 			}
 		})
+	}
+}
+
+func TestCustomOverridesUseExternalCompletion(t *testing.T) {
+	ctx := t.Context()
+	base := newIntegrationToolFixture(t, ctx, "custom-overrides")
+	perm := toolpermission.DefaultSelection(toolpermission.ModeAlwaysAllow)
+	custom := agentconfig.AgentConfigToolSource{
+		Type: toolcatalog.ToolTypeCustom, Permission: &perm, Description: "External delivery",
+		InputSchema: json.RawMessage(`{"type":"object","required":["ticket"],"properties":{"ticket":{"type":"integer"}}}`),
+	}
+	f := projectAgentCallerWithTools(t, base, map[string]agentconfig.AgentConfigToolSource{
+		"message_agent": custom, "run_command": custom,
+	})
+	calls := []model.ToolCall{
+		{ID: "message", Name: "message_agent", Input: json.RawMessage(`{"ticket":7}`)},
+		{ID: "command", Name: "run_command", Input: json.RawMessage(`{"ticket":8}`)},
+	}
+	f.recordPendingToolCalls(t, ctx, calls, f.Now)
+	ex := Executor{Store: f.Store}
+	for _, call := range calls {
+		require.NoError(t, ex.PrepareToolCallPermission(ctx, f.turn(), call))
+		record, err := f.Store.Execution().GetToolCall(ctx, toolsTestProjectID, f.Agent.ID, f.toolCallID(t, ctx, call.ID))
+		require.NoError(t, err)
+		require.Equal(t, toolcatalog.ToolTypeCustom, record.Type)
+		require.Equal(t, executionstore.ToolCallStateReady, record.State)
+		waiting, err := ex.DispatchRecordedToolCall(ctx, f.turn(), record)
+		require.NoError(t, err)
+		require.Equal(t, DispatchDeferred, waiting.Disposition)
+		result, err := f.Store.Execution().CompleteCustomToolCall(ctx, executionstore.CompleteCustomToolCallInput{
+			ProjectID: toolsTestProjectID, AgentID: f.Agent.ID, ID: record.ID,
+			Outcome:       executionstore.ToolResultOutcomeSucceeded,
+			ContentBlocks: json.RawMessage(`[{"type":"text","text":"external result"}]`),
+		})
+		require.NoError(t, err)
+		require.Contains(t, string(result.ContentBlocks), "external result")
+	}
+}
+
+func TestNativeOverrideMismatchIsTerminal(t *testing.T) {
+	ctx := t.Context()
+	base := newIntegrationToolFixture(t, ctx, "native-override-mismatch")
+	f := projectAgentCallerWithTools(t, base, map[string]agentconfig.AgentConfigToolSource{"run_command": {}})
+	call := f.recordToolCall(t, ctx, "command", "run_command", `{"command":"ignored"}`, f.Now)
+	id := f.toolCallID(t, ctx, call.ID)
+	_, err := f.Store.Execution().CompleteCustomToolCall(ctx, executionstore.CompleteCustomToolCallInput{
+		ProjectID: toolsTestProjectID, AgentID: f.Agent.ID, ID: id, Outcome: executionstore.ToolResultOutcomeSucceeded,
+		ContentBlocks: json.RawMessage(`[{"type":"text","text":"external"}]`),
+	})
+	require.ErrorIs(t, err, storeerr.ErrStateTransitionConflict)
+	turn := f.turn()
+	turn.Tools[call.Name] = ToolSpec{Type: toolcatalog.ToolTypeCustom}
+	result, err := (Executor{Store: f.Store}).Dispatch(ctx, turn, call)
+	require.NoError(t, err)
+	require.Equal(t, DispatchCompleted, result.Disposition)
+	require.Contains(t, string(result.ContentParts), "unsupported")
+}
+
+func TestProjectAgentImpossibleTargetsNeverAsk(t *testing.T) {
+	ctx := t.Context()
+	base := newIntegrationToolFixture(t, ctx, "impossible-targets")
+	permission := toolpermission.DefaultSelection(toolpermission.ModeAlwaysAsk)
+	missing := projectAgentID(t, uuid.New())
+	target := projectAgentID(t, base.Agent.ID)
+	config := json.RawMessage(fmt.Sprintf(`{"agent_ids":[%q]}`, missing))
+	f := projectAgentCallerWithTools(t, base, map[string]agentconfig.AgentConfigToolSource{
+		"read_agent_events": {Permission: &permission,
+			Config: json.RawMessage(fmt.Sprintf(`{"agent_ids":[%q,%q]}`, missing, target))},
+		"message_agent": {Permission: &permission, Config: config},
+	})
+	turnID, err := publicid.Encode(publicid.KindAgentTurn, uuid.New())
+	require.NoError(t, err)
+	calls := []model.ToolCall{
+		{ID: "missing", Name: "read_agent_events", Input: json.RawMessage(fmt.Sprintf(`{"agent_id":%q}`, missing))},
+		{ID: "read", Name: "read_agent_events",
+			Input: json.RawMessage(fmt.Sprintf(`{"agent_id":%q}`, projectAgentID(t, f.Agent.ID)))},
+		{ID: "missing-turn", Name: "read_agent_events",
+			Input: json.RawMessage(fmt.Sprintf(`{"agent_id":%q,"turn_id":%q}`, target, turnID))},
+		{ID: "send", Name: "message_agent", Input: json.RawMessage(fmt.Sprintf(`{"agent_id":%q,"message":"hello"}`, target))},
+	}
+	f.recordPendingToolCalls(t, ctx, calls, f.Now)
+	for _, call := range calls {
+		require.NoError(t, (Executor{Store: f.Store}).PrepareToolCallPermission(ctx, f.turn(), call))
+		id := f.toolCallID(t, ctx, call.ID)
+		_, found, err := f.Store.Execution().GetAgentInteractionByToolCallKind(
+			ctx, toolsTestProjectID, f.Agent.ID, id, executionstore.AgentInteractionKindPermission,
+		)
+		require.NoError(t, err)
+		require.False(t, found)
+		record, err := f.Store.Execution().GetToolCall(ctx, toolsTestProjectID, f.Agent.ID, id)
+		require.NoError(t, err)
+		require.Equal(t, executionstore.ToolResultOutcomeFailed, record.Outcome)
+		if call.ID == "missing-turn" {
+			require.Contains(t, string(record.ResultContentParts), "turn_id does not belong")
+		} else {
+			require.Contains(t, string(record.ResultContentParts), "unavailable")
+		}
 	}
 }

@@ -222,7 +222,7 @@ func TestFileTransferProcessInput(t *testing.T) {
 }
 
 func TestUploadInputValidation(t *testing.T) {
-	tool, ok, err := toolImplementationFor(toolcatalog.ToolNameStorageUpload)
+	tool, ok, err := toolImplementationFor(toolcatalog.ToolTypeBuiltIn, toolcatalog.ToolNameStorageUpload)
 	if err != nil || !ok {
 		t.Fatalf("storage_upload registration: %v", err)
 	}
@@ -261,7 +261,7 @@ func TestFileToolPaths(t *testing.T) {
 		toolcatalog.ToolNameStorageUpload, toolcatalog.ToolNameStorageDownload, toolcatalog.ToolNameStorageWrite,
 	} {
 		t.Run(toolName, func(t *testing.T) {
-			tool, ok, err := toolImplementationFor(toolName)
+			tool, ok, err := toolImplementationFor(toolcatalog.ToolTypeBuiltIn, toolName)
 			if err != nil || !ok {
 				t.Fatal("tool missing from catalog")
 			}

@@ -77,3 +77,60 @@ func TestProjectAgentsMessageEachOtherConcurrently(t *testing.T) {
 	)
 	require.Equal(t, 2, count)
 }
+
+func TestProjectAgentPeerTraceLinks(t *testing.T) {
+	ctx := t.Context()
+	f := newProcessDaemonFixture(t, ctx, "peer-trace")
+	targetID := uuid.New()
+	targetPublicID, err := publicid.Encode(publicid.KindAgent, targetID)
+	require.NoError(t, err)
+	config := mustCreateAgentConfigFromYAML(t, ctx, f.Store,
+		"instruction: Coordinate agents.\nmodel: {provider_config: openai-prod, name: gpt-test}\n"+
+			"tools: {message_agent: {config: {agent_ids: ["+targetPublicID+"]}}}")
+	senderID := uuid.New()
+	unit, err := f.Store.Execution().IntegrationBeginUnit(ctx)
+	require.NoError(t, err)
+	for _, id := range []uuid.UUID{senderID, targetID} {
+		_, err = unit.CreateAgent(ctx, agentexecution.CreateAgentInput{
+			ID: id, ProjectID: testProjectID, ConfigID: config.ID, Name: "Peer",
+		})
+		require.NoError(t, err)
+	}
+	require.NoError(t, unit.Commit(ctx, "create peers"))
+	senderLock, err := f.Store.Execution().AcquireAgentRuntimeLock(
+		ctx, testProjectID, senderID, testWorkerProcessID, time.Minute,
+	)
+	require.NoError(t, err)
+	callID := createReadyToolCallsForTest(t, ctx, f.Store, senderID, f.UserID, config.ID, senderLock, "trace",
+		[]toolCallSpecForTest{{Label: "send", Name: "message_agent",
+			Input: json.RawMessage(fmt.Sprintf(`{"agent_id":%q,"message":"Hello"}`, targetPublicID)),
+		}})["send"]
+	_, err = f.Store.Execution().IntegrationExecuteToolCallOnce(ctx, executionstore.ExecuteToolCallInput{
+		ProjectID: testProjectID, AgentID: senderID, RuntimeLockID: senderLock.ID, ToolCallID: callID,
+	},
+		executionstore.MessageAgentForToolCall(executionstore.MessageAgentInput{TargetAgentID: targetID, Message: "Hello"},
+			func(executionstore.AgentInputRecord) (executionstore.ToolCallCompletionInput, error) {
+				return executionstore.ToolCallCompletionInput{Outcome: executionstore.ToolResultOutcomeSucceeded,
+					ResultContentParts: json.RawMessage(`[{"type":"text","text":"sent"}]`)}, nil
+			}))
+	require.NoError(t, err)
+	targetLock, err := f.Store.Execution().AcquireAgentRuntimeLock(
+		ctx, testProjectID, targetID, testWorkerProcessID, time.Minute,
+	)
+	require.NoError(t, err)
+	admitted, found := admitNextAgentInputAndOpenTurnForTest(t, ctx, f.Store, testProjectID, targetID, targetLock.ID)
+	require.True(t, found)
+	record, err := f.Store.Execution().GetToolCall(ctx, testProjectID, senderID, callID)
+	require.NoError(t, err)
+	sender, err := f.Store.Execution().LoadTurnTrace(ctx, testProjectID, senderID, record.TurnID)
+	require.NoError(t, err)
+	require.Len(t, sender.ToolCalls, 1)
+	require.Len(t, sender.ToolCalls[0].Links, 1)
+	require.Equal(t, "message_to", sender.ToolCalls[0].Links[0].Kind)
+	require.Equal(t, admitted.Turn.ID, sender.ToolCalls[0].Links[0].TurnID)
+	recipient, err := f.Store.Execution().LoadTurnTrace(ctx, testProjectID, targetID, admitted.Turn.ID)
+	require.NoError(t, err)
+	require.Len(t, recipient.Links, 1)
+	require.Equal(t, "message_from", recipient.Links[0].Kind)
+	require.Equal(t, callID, recipient.Links[0].ToolCallID)
+}

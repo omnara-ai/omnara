@@ -76,9 +76,14 @@ func SubagentCompiledFrom(
 	child.InteractionHandlers = nil
 	child.GitCredentials = nil
 	child.MCP = maps.Clone(base.MCP)
+	canSpawn := depth.CanSpawn()
 	for name, tool := range child.Tools {
+		if tool.Type == toolcatalog.ToolTypeCustom {
+			continue
+		}
 		if tool.IntegrationID != uuid.Nil || toolcatalog.UsesIntegrationToolNamespace(name) ||
-			toolcatalog.IsInteractionHandlerTool(name) || name == toolcatalog.ToolNameListGitHubRepositories {
+			toolcatalog.IsInteractionHandlerTool(name) || name == toolcatalog.ToolNameListGitHubRepositories ||
+			(name == toolcatalog.ToolNameSpawnAgent && !canSpawn) {
 			delete(child.Tools, name)
 		}
 	}
@@ -86,10 +91,9 @@ func SubagentCompiledFrom(
 	if subagent.InstructionAppend != "" {
 		child.Instruction = strings.TrimSpace(base.Instruction) + "\n\n" + subagent.InstructionAppend
 	}
-	if !depth.CanSpawn() {
+	if !canSpawn {
 		child.Subagents = nil
 		child.MaxSubagents = nil
-		delete(child.Tools, toolcatalog.ToolNameSpawnAgent)
 		if len(child.Tools) == 0 {
 			child.Tools = nil
 		}
@@ -193,7 +197,8 @@ func compileSubagents(
 }
 
 func validateSubagentToolConfiguration(source AgentConfigSource) error {
-	if _, ok := source.Tools[toolcatalog.ToolNameSpawnAgent]; ok && len(source.Subagents) == 0 {
+	tool, configured := source.Tools[toolcatalog.ToolNameSpawnAgent]
+	if configured && tool.Type != toolcatalog.ToolTypeCustom && len(source.Subagents) == 0 {
 		return issuef(
 			jsonPointer("tools", toolcatalog.ToolNameSpawnAgent),
 			"%q requires at least one entry under subagents",

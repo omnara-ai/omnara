@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/oteltrace"
 	"github.com/omnara-ai/omnara/internal/publicid"
@@ -26,54 +27,132 @@ type AgentToolTarget struct {
 	LastActivityAt time.Time
 }
 
-func (r *ToolCallReader) agentToolTargets(ctx context.Context, name string) ([]uuid.UUID, error) {
-	call, err := r.GetToolCall(ctx)
+type agentToolAccess struct {
+	name             string
+	original         agentconfig.RuntimeContract
+	originalConfigID uuid.UUID
+	currentConfigID  uuid.UUID
+	allowed          []uuid.UUID
+	readTargets      []uuid.UUID
+}
+
+func loadAgentToolAccess(
+	ctx context.Context, q *dbsqlc.Queries, caller AgentRecord, contextID uuid.UUID, name string,
+) (*agentToolAccess, error) {
+	original, config, err := loadToolRuntimeContract(ctx, q, caller.ProjectID, caller.ID, contextID)
 	if err != nil {
 		return nil, err
 	}
-	if call.Name != name {
+	return &agentToolAccess{name: name, original: original, originalConfigID: config.ID}, nil
+}
+
+func (access *agentToolAccess) refresh(ctx context.Context, q *dbsqlc.Queries, caller AgentRecord) error {
+	if caller.State != AgentStateActive {
+		return storeerr.ErrStateTransitionConflict
+	}
+	if access.currentConfigID == caller.CurrentConfigID {
+		return nil
+	}
+	current := access.original
+	if caller.CurrentConfigID != access.originalConfigID {
+		config, err := loadAgentConfigTx(ctx, q, caller.ProjectID, caller.CurrentConfigID)
+		if err != nil {
+			return err
+		}
+		current, err = agentconfig.RuntimeContractFromCompiled(config.CompiledDefinition, config.EffectiveDefinitionHash)
+		if err != nil {
+			return err
+		}
+	}
+	ids, err := agentconfig.AgentToolTargets(access.original, current, access.name)
+	if err != nil {
+		return storeerr.InvalidRequest(err)
+	}
+	access.allowed = slices.DeleteFunc(ids, func(id uuid.UUID) bool { return id == caller.ID })
+	access.currentConfigID = caller.CurrentConfigID
+	return nil
+}
+
+func (r *ToolCallReader) agentToolAccess(
+	ctx context.Context, name string, caller AgentRecord,
+) (*agentToolAccess, error) {
+	tx := r.transaction
+	if tx.agentAccess == nil {
+		call, err := r.GetToolCall(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if call.Name != name || call.Type != toolcatalog.ToolTypeBuiltIn {
+			return nil, storeerr.ErrInvalidRequest
+		}
+		tx.agentAccess, err = loadAgentToolAccess(ctx, tx.q, caller, call.ModelCallContextID, name)
+		if err != nil {
+			return nil, err
+		}
+	}
+	access := tx.agentAccess
+	if access.name != name {
 		return nil, storeerr.ErrInvalidRequest
 	}
-	original, config, err := r.RuntimeContract(ctx, call.ModelCallContextID)
+	return access, access.refresh(ctx, tx.q, caller)
+}
+
+func (s *Store) CheckAgentToolTarget(
+	ctx context.Context, projectID, callerID, contextID uuid.UUID, name string, targetID, turnID uuid.UUID,
+) error {
+	caller, err := loadAgentInProjectTx(ctx, s.pool, projectID, callerID)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	agent, err := r.Agent(ctx)
+	access, err := loadAgentToolAccess(ctx, s.q, caller, contextID, name)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if agent.State != AgentStateActive {
-		return nil, storeerr.ErrStateTransitionConflict
+	if err := access.refresh(ctx, s.q, caller); err != nil {
+		return err
 	}
-	current := original
-	if config.ID != agent.CurrentConfigID {
-		currentConfig, err := r.GetAgentConfig(ctx, agent.CurrentConfigID)
-		if err != nil {
-			return nil, err
-		}
-		current, err = agentconfig.RuntimeContractFromCompiled(
-			currentConfig.CompiledDefinition, currentConfig.EffectiveDefinitionHash,
-		)
-		if err != nil {
-			return nil, err
-		}
+	if !slices.Contains(access.allowed, targetID) {
+		return agentToolTargetUnavailable()
 	}
-	ids, err := agentconfig.AgentToolTargets(original, current, name)
+	if turnID != uuid.Nil {
+		return checkAgentToolTurn(ctx, s.q, projectID, targetID, turnID)
+	}
+	target, err := loadAgentInProjectTx(ctx, s.pool, projectID, targetID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return agentToolTargetUnavailable()
+	}
 	if err != nil {
-		return nil, storeerr.InvalidRequest(err)
+		return err
 	}
-	return slices.DeleteFunc(ids, func(id uuid.UUID) bool { return id == agent.ID }), nil
+	if name == toolcatalog.ToolNameMessageAgent && target.State == AgentStateArchived {
+		return storeerr.InvalidRequest(errors.New("agent is archived"))
+	}
+	return nil
 }
 
 func (r *ToolCallReader) ListConfiguredToolAgents(ctx context.Context) ([]AgentToolTarget, error) {
-	ids, err := r.agentToolTargets(ctx, toolcatalog.ToolNameListProjectAgents)
+	return r.readAgentToolTargets(ctx, toolcatalog.ToolNameListProjectAgents, uuid.Nil)
+}
+
+func (r *ToolCallReader) readAgentToolTargets(
+	ctx context.Context, name string, id uuid.UUID,
+) ([]AgentToolTarget, error) {
+	caller, err := r.Agent(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return r.configuredToolAgents(ctx, ids)
-}
+	access, err := r.agentToolAccess(ctx, name, caller)
+	if err != nil {
+		return nil, err
+	}
+	ids := access.allowed
+	if name == toolcatalog.ToolNameReadAgentEvents {
+		if !slices.Contains(ids, id) {
+			return nil, agentToolTargetUnavailable()
+		}
+		ids = []uuid.UUID{id}
+	}
 
-func (r *ToolCallReader) configuredToolAgents(ctx context.Context, ids []uuid.UUID) ([]AgentToolTarget, error) {
 	rows, err := r.transaction.q.ListConfiguredToolAgents(ctx, dbsqlc.ListConfiguredToolAgentsParams{
 		ProjectID: r.transaction.input.ProjectID, AgentIds: ids, CallerAgentID: r.transaction.input.AgentID,
 	})
@@ -82,23 +161,15 @@ func (r *ToolCallReader) configuredToolAgents(ctx context.Context, ids []uuid.UU
 	}
 	result := make([]AgentToolTarget, 0, len(rows))
 	for _, row := range rows {
+		access.readTargets = append(access.readTargets, row.ID)
 		result = append(result, AgentToolTarget{ID: row.ID, Name: row.Name,
 			State: row.ActivityState, LastActivityAt: row.LastActivityAt})
 	}
 	return result, nil
 }
 
-func (r *ToolCallReader) resolveAgentToolTarget(
-	ctx context.Context, name string, id uuid.UUID,
-) (AgentToolTarget, error) {
-	ids, err := r.agentToolTargets(ctx, name)
-	if err != nil {
-		return AgentToolTarget{}, err
-	}
-	if !slices.Contains(ids, id) {
-		return AgentToolTarget{}, agentToolTargetUnavailable()
-	}
-	targets, err := r.configuredToolAgents(ctx, []uuid.UUID{id})
+func (r *ToolCallReader) readAgentToolTarget(ctx context.Context, id uuid.UUID) (AgentToolTarget, error) {
+	targets, err := r.readAgentToolTargets(ctx, toolcatalog.ToolNameReadAgentEvents, id)
 	if err != nil {
 		return AgentToolTarget{}, err
 	}
@@ -113,10 +184,12 @@ func agentToolTargetUnavailable() error {
 }
 
 func CompleteAgentToolRead(
-	name string, targetIDs []uuid.UUID, completion ToolCallCompletionInput,
+	completion ToolCallCompletionInput,
 ) ToolCallCommand {
 	return toolCallCommandFunc(func(ctx context.Context, tx *toolCallTransaction) (any, error) {
-		if name != toolcatalog.ToolNameListProjectAgents && name != toolcatalog.ToolNameReadAgentEvents {
+		access := tx.agentAccess
+		if access == nil ||
+			(access.name != toolcatalog.ToolNameListProjectAgents && access.name != toolcatalog.ToolNameReadAgentEvents) {
 			return nil, storeerr.ErrInvalidRequest
 		}
 		if err := tx.lockOrAcceptExisting(ctx); err != nil {
@@ -126,12 +199,15 @@ func CompleteAgentToolRead(
 			return nil, nil
 		}
 		reader := &ToolCallReader{transaction: tx}
-		ids, err := reader.agentToolTargets(ctx, name)
+		caller, err := reader.Agent(ctx)
 		if err != nil {
 			return nil, err
 		}
-		for _, id := range targetIDs {
-			if !slices.Contains(ids, id) {
+		if err := access.refresh(ctx, tx.q, caller); err != nil {
+			return nil, err
+		}
+		for _, id := range access.readTargets {
+			if !slices.Contains(access.allowed, id) {
 				return nil, agentToolTargetUnavailable()
 			}
 		}
@@ -142,7 +218,7 @@ func CompleteAgentToolRead(
 func (r *ToolCallReader) ReadConfiguredAgentTurns(
 	ctx context.Context, id uuid.UUID, before int64, limit int32,
 ) (AgentToolTarget, []AgentTurnReadRecord, error) {
-	target, err := r.resolveAgentToolTarget(ctx, toolcatalog.ToolNameReadAgentEvents, id)
+	target, err := r.readAgentToolTarget(ctx, id)
 	if err != nil {
 		return AgentToolTarget{}, nil, err
 	}
@@ -153,22 +229,29 @@ func (r *ToolCallReader) ReadConfiguredAgentTurns(
 func (r *ToolCallReader) ReadConfiguredAgentTurnEvents(
 	ctx context.Context, id, turnID uuid.UUID, before int64, limit int32,
 ) (AgentToolTarget, []AgentEventReadRecord, error) {
-	target, err := r.resolveAgentToolTarget(ctx, toolcatalog.ToolNameReadAgentEvents, id)
+	target, err := r.readAgentToolTarget(ctx, id)
 	if err != nil {
 		return AgentToolTarget{}, nil, err
 	}
 	projectID := r.transaction.input.ProjectID
-	owned, err := r.transaction.q.AgentTurnExistsInProject(ctx, dbsqlc.AgentTurnExistsInProjectParams{
-		ProjectID: projectID, AgentID: id, ID: turnID,
-	})
-	if err != nil {
+	if err := checkAgentToolTurn(ctx, r.transaction.q, projectID, id, turnID); err != nil {
 		return AgentToolTarget{}, nil, err
-	}
-	if !owned {
-		return AgentToolTarget{}, nil, storeerr.InvalidRequest(errors.New("turn_id does not belong to this agent"))
 	}
 	events, err := listTurnEventsForReadTx(ctx, r.transaction.q, projectID, id, turnID, before, limit)
 	return target, events, err
+}
+
+func checkAgentToolTurn(ctx context.Context, q *dbsqlc.Queries, projectID, id, turnID uuid.UUID) error {
+	owned, err := q.AgentTurnExistsInProject(ctx, dbsqlc.AgentTurnExistsInProjectParams{
+		ProjectID: projectID, AgentID: id, ID: turnID,
+	})
+	if err != nil {
+		return err
+	}
+	if !owned {
+		return storeerr.InvalidRequest(errors.New("turn_id does not belong to this agent"))
+	}
+	return nil
 }
 
 type MessageAgentInput struct {
@@ -202,16 +285,16 @@ func MessageAgentForToolCall(
 		if tx.disposition != 0 {
 			return nil, nil
 		}
-		target, err := reader.resolveAgentToolTarget(ctx, toolcatalog.ToolNameMessageAgent, input.TargetAgentID)
-		if err != nil {
-			return nil, err
-		}
-		if target.State == SubagentStateArchived {
-			return nil, storeerr.InvalidRequest(errors.New("agent is archived"))
-		}
 		caller, err := reader.Agent(ctx)
 		if err != nil {
 			return nil, err
+		}
+		access, err := reader.agentToolAccess(ctx, toolcatalog.ToolNameMessageAgent, caller)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(access.allowed, input.TargetAgentID) {
+			return nil, agentToolTargetUnavailable()
 		}
 		actor, err := AgentActorParams(caller.OrgID, caller)
 		if err != nil {

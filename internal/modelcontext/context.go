@@ -113,7 +113,7 @@ func (b Builder) Build(ctx context.Context, input BuildInput) (Bundle, error) {
 		return Bundle{}, err
 	}
 	var catalogSkills []skillstore.SkillRecord
-	if HasTool(toolSpecs, toolcatalog.ToolNameSkill) {
+	if hasBuiltInTool(toolSpecs, toolcatalog.ToolNameSkill) {
 		if b.Skills == nil {
 			return Bundle{}, fmt.Errorf("modelcontext skill store is required")
 		}
@@ -182,12 +182,13 @@ func (b Builder) Build(ctx context.Context, input BuildInput) (Bundle, error) {
 }
 
 func HasTool(specs []ToolSpec, name string) bool {
-	for _, spec := range specs {
-		if spec.Name == name {
-			return true
-		}
-	}
-	return false
+	_, ok := ToolSpecByName(specs, name)
+	return ok
+}
+
+func hasBuiltInTool(specs []ToolSpec, name string) bool {
+	spec, ok := ToolSpecByName(specs, name)
+	return ok && spec.Type == toolcatalog.ToolTypeBuiltIn
 }
 
 func defaultSystemPromptForContract(

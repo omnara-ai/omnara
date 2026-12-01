@@ -126,15 +126,19 @@ func (r toolImplementationRegistry) Lookup(name string) (toolImplementation, boo
 	return implementation, ok
 }
 
-func toolImplementationFor(name string) (toolImplementation, bool, error) {
+func toolImplementationFor(toolType, name string) (toolImplementation, bool, error) {
+	if toolType == toolcatalog.ToolTypeMCP {
+		implementation, ok := mcpToolImplementation(name)
+		return implementation, ok, nil
+	}
+	if toolType != toolcatalog.ToolTypeBuiltIn {
+		return toolImplementation{}, false, nil
+	}
 	registry, err := loadBuiltInToolImplementations()
 	if err != nil {
 		return toolImplementation{}, false, err
 	}
 	if implementation, ok := integrationToolImplementation(name); ok {
-		return implementation, true, nil
-	}
-	if implementation, ok := mcpToolImplementation(name); ok {
 		return implementation, true, nil
 	}
 	implementation, ok := registry.Lookup(name)
@@ -361,13 +365,13 @@ func builtInToolRegistrations() []toolRegistration {
 			name:                   toolcatalog.ToolNameMessageAgent,
 			semanticInputValidator: validateMessageAgentInput,
 			handler:                toolHandler{Transactional: messageAgent},
-			permissionModes:        commonPermissionModeHandlers(genericPermissionChallenge),
+			permissionModes:        commonPermissionModeHandlers(agentTargetPermissionChallenge),
 		},
 		{
 			name:                   toolcatalog.ToolNameReadAgentEvents,
 			semanticInputValidator: validateReadAgentEventsInput,
 			handler:                toolHandler{Transactional: readAgentEvents},
-			permissionModes:        commonPermissionModeHandlers(genericPermissionChallenge),
+			permissionModes:        commonPermissionModeHandlers(agentTargetPermissionChallenge),
 		},
 		{
 			name:                   toolcatalog.ToolNameToolSearch,

@@ -38,13 +38,13 @@ func TestCapabilityGuidanceNamesOnlyEnabledTools(t *testing.T) {
 		},
 		{
 			name:      "command only",
-			specs:     []ToolSpec{{Name: toolcatalog.ToolNameRunCommand}},
+			specs:     []ToolSpec{{Type: toolcatalog.ToolTypeBuiltIn, Name: toolcatalog.ToolNameRunCommand}},
 			want:      []string{"daemon-backed machine", "run_command"},
 			forbidden: []string{"write_process", "read_process", "stop_process", "github.com"},
 		},
 		{
 			name:           "command with git credentials",
-			specs:          []ToolSpec{{Name: toolcatalog.ToolNameRunCommand}},
+			specs:          []ToolSpec{{Type: toolcatalog.ToolTypeBuiltIn, Name: toolcatalog.ToolNameRunCommand}},
 			gitCredentials: true,
 			want: []string{
 				"run_command", "Git and `gh` commands", "authenticated to github.com", "don't cover SSH remotes.",
@@ -53,9 +53,9 @@ func TestCapabilityGuidanceNamesOnlyEnabledTools(t *testing.T) {
 		{
 			name: "process controls",
 			specs: []ToolSpec{
-				{Name: toolcatalog.ToolNameWriteProcess},
-				{Name: toolcatalog.ToolNameReadProcess},
-				{Name: toolcatalog.ToolNameStopProcess},
+				{Type: toolcatalog.ToolTypeBuiltIn, Name: toolcatalog.ToolNameWriteProcess},
+				{Type: toolcatalog.ToolTypeBuiltIn, Name: toolcatalog.ToolNameReadProcess},
+				{Type: toolcatalog.ToolTypeBuiltIn, Name: toolcatalog.ToolNameStopProcess},
 			},
 			want:      []string{"write_process", "read_process", "stop_process"},
 			forbidden: []string{"run_command", "daemon-backed machine"},

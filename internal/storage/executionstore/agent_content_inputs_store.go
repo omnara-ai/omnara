@@ -195,7 +195,7 @@ func admitAgentContentInputTx(
 		return createAgentContentInputTxResult{}, err
 	}
 	if snapshot.View.State == agentexecution.AgentArchived {
-		return createAgentContentInputTxResult{}, storeerr.ErrStateTransitionConflict
+		return createAgentContentInputTxResult{}, fmt.Errorf("agent is archived: %w", storeerr.ErrStateTransitionConflict)
 	}
 	return createAgentContentInputTx(ctx, unit, qtx, input, contentBlocks)
 }

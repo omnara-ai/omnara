@@ -1,4 +1,4 @@
-import type { ToolCatalog, ToolCatalogEntry } from '@omnara/sdk'
+import type { ResolvedAgentConfigTool, ToolCatalog, ToolCatalogEntry } from '@omnara/sdk'
 import { type ReactNode, useState } from 'react'
 
 import {
@@ -7,7 +7,6 @@ import {
   type ToolEntry,
 } from '@/components/agents/agentConfigBasicExtract'
 import { AgentConfigSectionCard } from '@/components/agents/AgentConfigSectionCard'
-import { toolWithConfigDraft } from '@/components/agents/agentToolConfig'
 import { AgentToolConfigField } from '@/components/agents/AgentToolConfigField'
 import { PermissionModeGroup } from '@/components/agents/PermissionModeGroup'
 import {
@@ -77,7 +76,7 @@ export function AgentConfigToolsField({
   catalog?: ToolCatalog
   tools: BasicTool[]
   reservedNames?: string[]
-  resolvedTools?: { name: string; enabled: boolean }[]
+  resolvedTools?: Pick<ResolvedAgentConfigTool, 'name' | 'enabled' | 'type'>[]
   onToolsChange: (tools: BasicTool[]) => void
   onAddCustomTool?: () => void
   children?: ReactNode
@@ -89,7 +88,9 @@ export function AgentConfigToolsField({
   const displayedTools: BasicTool[] = [
     ...tools.filter((tool) => !reserved.has(tool.name)),
     ...(resolvedTools ?? [])
-      .filter((tool) => !reserved.has(tool.name) && !configured.has(tool.name))
+      .filter(
+        (tool) => tool.type !== 'custom' && !reserved.has(tool.name) && !configured.has(tool.name),
+      )
       .map((tool) => ({ name: tool.name, enabled: tool.enabled, permission: null })),
   ]
   const includedTools = displayedTools
@@ -124,13 +125,10 @@ export function AgentConfigToolsField({
               <DropdownMenuItem
                 key={entry.name}
                 onSelect={() => {
-                  const tool = toolWithConfigDraft(
-                    {
-                      name: entry.name,
-                      permission: permissionSelection(entry.default_permission),
-                    },
-                    entry.config_schema,
-                  )
+                  const tool = {
+                    name: entry.name,
+                    permission: permissionSelection(entry.default_permission),
+                  }
                   onToolsChange([...tools, tool])
                 }}
               >

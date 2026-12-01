@@ -73,6 +73,13 @@ describe('summarizeActivity', () => {
     expect(summarizeActivity([done('run_command', { command: 'npm test' })])).toBe('Ran npm test')
   })
 
+  it('keeps custom calls distinct from native commands', () => {
+    const command = done('run_command', { command: 'ls' })
+    const external = { ...command, builtIn: false }
+    expect(summarizeActivity([command, external])).toBe('Ran ls, used run command')
+    expect(describeTool(external.name, external.input, external.status, false).verb).toBe('Used')
+  })
+
   it('joins up to three phrases before counting the rest', () => {
     expect(
       summarizeActivity([

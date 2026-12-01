@@ -2023,6 +2023,7 @@ export type ResolvedAgentConfigTools = {
 };
 
 export type ResolvedAgentConfigTool = {
+    type?: ToolCallType;
     name: string;
     enabled: boolean;
     permission: ToolPermissionSelection;

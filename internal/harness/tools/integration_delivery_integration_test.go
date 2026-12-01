@@ -1192,7 +1192,9 @@ func (f *integrationToolFixture) recordPendingToolCalls(
 	bindings := make([]executionstore.ToolCallBindingInput, 0, len(calls))
 	for _, call := range calls {
 		toolType := toolcatalog.ToolTypeBuiltIn
-		if toolcatalog.IsMCPRuntimeToolName(call.Name) {
+		if spec, ok := f.IntegrationTools[call.Name]; ok && spec.Type != "" {
+			toolType = spec.Type
+		} else if toolcatalog.IsMCPRuntimeToolName(call.Name) {
 			toolType = toolcatalog.ToolTypeMCP
 		}
 		bindings = append(bindings, executionstore.ToolCallBindingInput{

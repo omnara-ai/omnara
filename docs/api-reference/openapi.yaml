@@ -13247,6 +13247,8 @@ components:
       additionalProperties: false
       required: [name, enabled, permission]
       properties:
+        type:
+          $ref: '#/components/schemas/ToolCallType'
         name:
           type: string
         enabled:

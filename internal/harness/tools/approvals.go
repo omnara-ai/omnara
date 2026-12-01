@@ -29,20 +29,15 @@ func (e Executor) PrepareRecordedToolCallPermission(
 		return proposal, nil
 	}
 	spec, configured := turn.Tools[call.Name]
-	if !configured {
-		return executionstore.ToolCallRecord{}, e.completeInvalidToolCall(
-			ctx,
-			turn,
-			proposal.ID,
-			"unsupported",
-			toolAvailabilityError(call.Name, turn.Tools, false),
-		)
-	}
 	selection := spec.Permission
-	toolType := spec.Type
-	implementation, implemented, err := toolImplementationFor(call.Name)
+	toolType := proposal.Type
+	implementation, implemented, err := toolImplementationFor(toolType, call.Name)
 	if err != nil {
 		return executionstore.ToolCallRecord{}, err
+	}
+	executable := configured && (implemented || toolType == toolcatalog.ToolTypeCustom)
+	if err := toolAvailabilityError(call.Name, toolType, turn.Tools, executable); err != nil {
+		return executionstore.ToolCallRecord{}, e.completeInvalidToolCall(ctx, turn, proposal.ID, "unsupported", err)
 	}
 	modeHandler, modeDescriptor, supported, err := permissionModeForTool(
 		toolType,
@@ -65,15 +60,8 @@ func (e Executor) PrepareRecordedToolCallPermission(
 			inputErr = fmt.Errorf("tool \"%s\" input: %w", call.Name, err)
 		}
 	}
-	executable := implemented || toolType == toolcatalog.ToolTypeCustom
-	unsupportedErr := toolAvailabilityError(call.Name, turn.Tools, executable)
-	if inputErr != nil || unsupportedErr != nil {
-		errorCode := "unsupported"
-		if inputErr != nil {
-			errorCode = "malformed"
-		}
-		cause := firstError(inputErr, unsupportedErr)
-		return executionstore.ToolCallRecord{}, e.completeInvalidToolCall(ctx, turn, proposal.ID, errorCode, cause)
+	if inputErr != nil {
+		return executionstore.ToolCallRecord{}, e.completeInvalidToolCall(ctx, turn, proposal.ID, "malformed", inputErr)
 	}
 	if !supported {
 		return executionstore.ToolCallRecord{}, fmt.Errorf(
@@ -290,13 +278,6 @@ func (e Executor) completeToolCallPreparationFailure(
 		},
 	)
 	return err
-}
-
-func firstError(left error, right error) error {
-	if left != nil {
-		return left
-	}
-	return right
 }
 
 func (e Executor) completeDeniedToolCall(

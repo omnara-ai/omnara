@@ -12,9 +12,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/httpapi/publicevents"
+	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
+	"github.com/omnara-ai/omnara/internal/toolpermission"
 )
 
 func validateMessageAgentInput(raw json.RawMessage) error {
@@ -34,8 +36,47 @@ func validateReadAgentEventsInput(raw json.RawMessage) error {
 	if err != nil {
 		return err
 	}
+	if input.TurnID != "" {
+		if _, err := publicid.Decode(publicid.KindAgentTurn, input.TurnID); err != nil {
+			return fmt.Errorf("turn_id: %w", err)
+		}
+	}
 	_, err = publicid.Decode(publicid.KindAgent, input.AgentID)
 	return err
+}
+
+func agentTargetPermissionChallenge(
+	ctx context.Context, e Executor, turn Turn, call model.ToolCall, mode permissionModeContext,
+) (toolpermission.Request, error) {
+	var input readAgentRequest
+	if err := json.Unmarshal(call.Input, &input); err != nil {
+		return toolpermission.Request{}, err
+	}
+	id, err := publicid.Decode(publicid.KindAgent, strings.TrimSpace(input.AgentID))
+	if err != nil {
+		return toolpermission.Request{}, err
+	}
+	var turnID uuid.UUID
+	if value := strings.TrimSpace(input.TurnID); value != "" {
+		turnID, err = publicid.Decode(publicid.KindAgentTurn, value)
+		if err != nil {
+			return toolpermission.Request{}, err
+		}
+	}
+	err = e.Store.Execution().CheckAgentToolTarget(
+		ctx, turn.ProjectID, turn.AgentID, turn.ModelCallContextID, call.Name, id, turnID,
+	)
+	if err != nil {
+		if !subagentStorageErrorIsToolFailure(err) {
+			return toolpermission.Request{}, err
+		}
+		content, buildErr := toolFailureContent(call.Name+"_failed", err.Error(), false)
+		if buildErr != nil {
+			return toolpermission.Request{}, buildErr
+		}
+		return toolpermission.Request{}, newToolCallPreparationError(content, err)
+	}
+	return genericPermissionChallenge(ctx, e, turn, call, mode)
 }
 
 func agentSummaryFromTarget(target executionstore.AgentToolTarget) (agentSummary, error) {
@@ -53,28 +94,26 @@ func listProjectAgents(ctx context.Context, call transactionalToolContext) (tran
 		return failSubagentTransactionForStorageError("list_project_agents_failed", err)
 	}
 	agents := make([]agentSummary, 0, len(targets))
-	ids := make([]uuid.UUID, 0, len(targets))
 	for _, target := range targets {
 		summary, err := agentSummaryFromTarget(target)
 		if err != nil {
 			return nil, err
 		}
 		agents = append(agents, summary)
-		ids = append(ids, target.ID)
 	}
 	content, err := structuredToolResultContent(map[string]any{"agents": agents})
 	if err != nil {
 		return nil, err
 	}
-	return completeAgentToolRead(toolcatalog.ToolNameListProjectAgents, ids, content)
+	return completeAgentToolRead(toolcatalog.ToolNameListProjectAgents, content)
 }
 
-func completeAgentToolRead(name string, ids []uuid.UUID, content toolResultContent) (transactionalPhaseResult, error) {
+func completeAgentToolRead(name string, content toolResultContent) (transactionalPhaseResult, error) {
 	completion, err := successfulToolCallCompletion(content)
 	if err != nil {
 		return nil, err
 	}
-	return executeInTransaction(executionstore.CompleteAgentToolRead(name, ids, completion),
+	return executeInTransaction(executionstore.CompleteAgentToolRead(completion),
 		func(err error) (transactionalPhaseResult, error) {
 			return failSubagentTransactionForStorageError(name+"_failed", err)
 		}), nil
@@ -165,5 +204,5 @@ func readAgentEvents(ctx context.Context, call transactionalToolContext) (transa
 			return nil, err
 		}
 	}
-	return completeAgentToolRead(toolcatalog.ToolNameReadAgentEvents, []uuid.UUID{id}, content)
+	return completeAgentToolRead(toolcatalog.ToolNameReadAgentEvents, content)
 }

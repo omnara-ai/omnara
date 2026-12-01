@@ -532,10 +532,10 @@ it('shows the Git credentials tool from the preview and saves its permission', a
   ])
   await renderAndFlush(<IncludedToolsHarness source={includedSource} />)
   click('button')
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0))
+  await vi.waitFor(() => {
+    expect(previewed).toMatchObject({ git_credentials: { integration: 'reviews' } })
+    expect(container.querySelector('[data-slot="collapsible-trigger"]')).not.toBeNull()
   })
-  expect(previewed).toMatchObject({ git_credentials: { integration: 'reviews' } })
   click('[data-slot="collapsible-trigger"]')
   expect(container.querySelector(`[aria-label="${name} permission"]`)?.textContent).toBe(
     'Always allow',

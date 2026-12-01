@@ -19,7 +19,7 @@ func TestEditFileTextMissingExecutable(t *testing.T) {
 }
 
 func TestStorageWriteInput(t *testing.T) {
-	tool, ok, err := toolImplementationFor(toolcatalog.ToolNameStorageWrite)
+	tool, ok, err := toolImplementationFor(toolcatalog.ToolTypeBuiltIn, toolcatalog.ToolNameStorageWrite)
 	if err != nil || !ok {
 		t.Fatalf("storage_write registration: %v", err)
 	}

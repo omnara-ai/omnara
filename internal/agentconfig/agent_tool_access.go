@@ -1,6 +1,7 @@
 package agentconfig
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -27,6 +28,9 @@ func AgentToolTargets(original, current RuntimeContract, name string) ([]uuid.UU
 		return nil, fmt.Errorf("tool %q is no longer available", name)
 	}
 	oldTool, tool := original.Tools[before], current.Tools[after]
+	if oldTool.Type != toolcatalog.ToolTypeBuiltIn || tool.Type != toolcatalog.ToolTypeBuiltIn {
+		return nil, fmt.Errorf("tool %q is not a built-in tool", name)
+	}
 	if tool.Permission.Mode == toolpermission.ModeAlwaysDeny || oldTool.Permission.Mode != tool.Permission.Mode ||
 		!jsoncanonical.Equal(oldTool.Permission.Parameters, tool.Permission.Parameters) {
 		return nil, fmt.Errorf("tool %q permissions changed; submit a new call", name)
@@ -34,6 +38,9 @@ func AgentToolTargets(original, current RuntimeContract, name string) ([]uuid.UU
 	originalIDs, err := AgentToolTargetIDs(oldTool.Config)
 	if err != nil {
 		return nil, err
+	}
+	if bytes.Equal(oldTool.Config, tool.Config) {
+		return originalIDs, nil
 	}
 	currentIDs, err := AgentToolTargetIDs(tool.Config)
 	if err != nil {

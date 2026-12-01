@@ -1308,16 +1308,6 @@ export const zToolPermissionSelection = z.object({
     parameters: z.record(z.string(), z.unknown())
 });
 
-export const zResolvedAgentConfigTool = z.object({
-    name: z.string(),
-    enabled: z.boolean(),
-    permission: zToolPermissionSelection
-});
-
-export const zResolvedAgentConfigTools = z.object({
-    tools: z.array(zResolvedAgentConfigTool)
-});
-
 export const zToolPermissionMode = z.object({
     name: z.string(),
     label: z.string(),
@@ -1975,6 +1965,17 @@ export const zToolCallType = z.enum([
     'custom',
     'mcp'
 ]);
+
+export const zResolvedAgentConfigTool = z.object({
+    type: zToolCallType.optional(),
+    name: z.string(),
+    enabled: z.boolean(),
+    permission: zToolPermissionSelection
+});
+
+export const zResolvedAgentConfigTools = z.object({
+    tools: z.array(zResolvedAgentConfigTool)
+});
 
 export const zModelToolCallContentBlock = z.object({
     type: z.enum(['tool_call']),

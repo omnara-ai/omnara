@@ -10,7 +10,10 @@ func projectAgentTools() ([]Entry, error) {
 			"type": "array", "minItems": 1, "maxItems": MaxAgentToolTargets, "uniqueItems": true,
 			"title": "Allowed agents", "description": "Agents in this project that this tool can access.",
 			"x-omnara-control": "agents",
-			"items":            map[string]any{"type": "string", "pattern": `^agt_[a-z2-7]{26}$`},
+			"items": map[string]any{
+				"type": "string", "pattern": `^agt_[a-z2-7]{25}[aeimquy4]$`,
+				"not": map[string]any{"const": "agt_aaaaaaaaaaaaaaaaaaaaaaaaaa"},
+			},
 		},
 	}, []string{"agent_ids"}))
 	if err != nil {

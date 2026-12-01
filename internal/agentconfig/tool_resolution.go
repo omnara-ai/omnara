@@ -1,6 +1,7 @@
 package agentconfig
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -17,6 +18,7 @@ import (
 const OpenAPIToolsDefinitionComponent = "AgentConfigToolsDefinition"
 
 type ResolvedTool struct {
+	Type       string
 	Name       string
 	Enabled    bool
 	Permission toolpermission.Selection
@@ -47,7 +49,7 @@ func compileTools(
 		case toolcatalog.UsesIntegrationToolNamespace(name):
 			entry, err = compileIntegrationTool(name, tool, opts)
 		case tool.Type == toolcatalog.ToolTypeCustom:
-			entry, err = compileCustomTool(name, tool, enabled, catalog)
+			entry, err = compileCustomTool(name, tool, enabled)
 		default:
 			entry, err = compileBuiltInTool(name, tool, enabled, catalog)
 		}
@@ -131,7 +133,9 @@ func ToolsFromSource(format SourceFormat, raw []byte, opts CompileOptions) ([]Re
 	}
 	entries := make([]ResolvedTool, 0, len(tools))
 	for name, tool := range tools {
-		entries = append(entries, ResolvedTool{Name: name, Enabled: tool.Enabled, Permission: tool.Permission})
+		entries = append(entries, ResolvedTool{
+			Name: name, Type: cmp.Or(tool.Type, toolcatalog.ToolTypeBuiltIn), Enabled: tool.Enabled, Permission: tool.Permission,
+		})
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
 	return entries, nil

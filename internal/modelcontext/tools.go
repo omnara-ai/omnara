@@ -60,7 +60,7 @@ func RuntimeContractToolSpecs(
 				description = entry.Description
 			}
 		}
-		if tool.Name == toolcatalog.ToolNameWebSearch && !now.IsZero() {
+		if tool.Type == toolcatalog.ToolTypeBuiltIn && tool.Name == toolcatalog.ToolNameWebSearch && !now.IsZero() {
 			description = fmt.Sprintf(
 				"%s The current year is %d - include it when searching for recent information.",
 				description,
@@ -68,7 +68,8 @@ func RuntimeContractToolSpecs(
 			)
 		}
 		inputSchema := tool.InputSchema
-		if tool.Name == toolcatalog.ToolNameSpawnAgent && len(contract.Subagents) > 0 {
+		if tool.Type == toolcatalog.ToolTypeBuiltIn && tool.Name == toolcatalog.ToolNameSpawnAgent &&
+			len(contract.Subagents) > 0 {
 			var err error
 			description, inputSchema, err = spawnAgentToolSpec(description, inputSchema, contract)
 			if err != nil {

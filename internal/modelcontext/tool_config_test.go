@@ -30,3 +30,22 @@ func TestToolConfigRemainsHostOnly(t *testing.T) {
 	require.NotContains(t, string(encoded), "agt_aaaaaaaaaaaaaaaaaaaaaaaaae")
 	require.NotContains(t, string(encoded), "agent_ids")
 }
+
+func TestCustomOverridesKeepTheirModelContract(t *testing.T) {
+	schema := json.RawMessage(`{"type":"object","properties":{"ticket":{"type":"integer"}}}`)
+	contract := agentconfig.RuntimeContract{Subagents: map[string]agentconfig.SubagentCompiled{"worker": {Type: "self"}}}
+	for _, name := range []string{"web_search", "spawn_agent", "run_command",
+		"write_process", "read_process", "stop_process", "watch_process"} {
+		contract.Tools = append(contract.Tools, agentconfig.RuntimeTool{Type: toolcatalog.ToolTypeCustom, Name: name,
+			Description: "External", InputSchema: schema})
+	}
+	specs, err := RuntimeContractToolSpecs(t.Context(), &fakeContextStore{}, uuid.New(), uuid.New(), contract, time.Now())
+	require.NoError(t, err)
+	require.Len(t, specs, len(contract.Tools))
+	for _, spec := range specs {
+		require.Equal(t, toolcatalog.ToolTypeCustom, spec.Type)
+		require.Equal(t, "External", spec.Description)
+		require.JSONEq(t, string(schema), string(spec.InputSchema))
+	}
+	require.Empty(t, capabilityGuidance(specs, true))
+}

@@ -395,9 +395,9 @@ tools:
       agent_ids: [agt_aaaaaaaaaaaaaaaaaaaaaaaaae]
 ```
 
-Each tool requires 1–100 distinct agent IDs and enforces its own allowlist. The selections may differ. The model cannot override these settings. Self-access and cross-project access are excluded. Missing or inaccessible targets are omitted from discovery and rejected by the other tools. Removing a tool or a target from the agent's active config also revokes access for pending calls; adding access requires a new model call.
+Each tool requires 1–100 distinct agent IDs and enforces its own allowlist. The selections may differ. The model cannot override these settings. Self-access and cross-project access are excluded. Missing or inaccessible targets are omitted from discovery and rejected by the other tools. Pending calls require access in both their original configuration and the active configuration. A target removed from the active configuration is inaccessible while absent. Restoring the same grant allows a pending call that originally had it. A target first added after the call requires a new model call.
 
-Enable `list_project_agents` to let the model discover target IDs, or supply the relevant IDs in its instructions. Like other ordinary tools, these settings are inherited by subagents launched from a `self` definition; profile subagents use the profile's settings.
+Enable `list_project_agents` to let the model discover target IDs, or supply the relevant IDs in its instructions. Like other ordinary tools, these settings are inherited from the spawning model call’s configuration by subagents launched from a `self` definition; profile subagents use the profile's settings.
 
 ### `list_project_agents`
 
@@ -425,7 +425,7 @@ Starts a subagent from a configured `subagents` key with a clean context. Requir
 
 Reads a subagent's timeline by `agent_id`, including its current status, messages, tool calls, results, and checkpoint summaries.
 
-Without `turn_id` it returns the newest turns first, each with its opening events, latest event, and latest semantic event; `before_turn_sequence` pages older turns and `limit` defaults to 10. With `turn_id` it returns the latest page of that turn's events, oldest first; `before_sequence` pages older events and `limit` defaults to 20. Each result carries `next_before_turn_sequence` or `next_before_sequence` for the next page, or `null` when there are no older results.
+Without `turn_id` it returns the newest turns first, each with its opening events, latest event, and latest semantic event; `before_turn_sequence` pages older turns and `limit` defaults to 10. With `turn_id` it returns the latest page of that turn's events, oldest first; `before_sequence` pages older events and `limit` defaults to 20. Each result carries `next_before_turn_sequence` or `next_before_sequence` for the next page, or `null` when there are no older results. Pages also have a 50 KiB inline limit. A turn too large for one page is marked `truncated` and can be read by its turn ID. A single oversized event is marked `truncated` and includes its projected `size_bytes`, a `preview_type`, and a preview of up to 8 KiB. When the event contains text, the preview shows the text directly.
 
 Each event's content appears once in a turn summary. `latest_event` is omitted when it is already in `opening_events`; `latest_semantic_event` is omitted when it is already in either field.
 

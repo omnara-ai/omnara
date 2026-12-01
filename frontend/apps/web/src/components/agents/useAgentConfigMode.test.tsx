@@ -182,3 +182,31 @@ it.each([
     })
   },
 )
+
+it('retains an unfinished JSON tool edit across a mode-switch attempt', async () => {
+  await withMode(
+    source + 'tools: {message_agent: {config: {agent_ids: [agt_aaaaaaaaaaaaaaaaaaaaaaaaae]}}}\n',
+    (current) => {
+      const tools = current().form.tools
+      act(() => {
+        current().form.setTools(tools.map((tool) => ({ ...tool, configDraft: '{' })))
+      })
+      expect(current().form.dirty).toBe(true)
+      expect(current().form.unappliedChanges).toBe(true)
+      act(() => {
+        current().switchMode('yaml')
+      })
+      expect(current().mode.mode).toBe('builder')
+      expect(current().form.tools[0]?.configDraft).toBe('{')
+      act(() => {
+        current().form.setTools(tools)
+      })
+      expect(current().form.unappliedChanges).toBe(false)
+      expect(current().form.dirty).toBe(false)
+      act(() => {
+        current().switchMode('yaml')
+      })
+      expect(current().mode.mode).toBe('yaml')
+    },
+  )
+})

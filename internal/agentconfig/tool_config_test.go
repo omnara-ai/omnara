@@ -3,6 +3,7 @@ package agentconfig
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -21,6 +22,9 @@ func TestToolConfigurationValidation(t *testing.T) {
 		{"missing", `message_agent: {}`, "tools.message_agent.config"},
 		{"empty", `message_agent: {config: {agent_ids: []}}`, "tools.message_agent.config"},
 		{"duplicate", fmt.Sprintf(`message_agent: {config: {agent_ids: [%s, %s]}}`, id, id), "tools.message_agent.config"},
+		{"nil id", `message_agent: {config: {agent_ids: [agt_aaaaaaaaaaaaaaaaaaaaaaaaaa]}}`, "tools.message_agent.config"},
+		{"noncanonical id",
+			`message_agent: {config: {agent_ids: [agt_aaaaaaaaaaaaaaaaaaaaaaaaaf]}}`, "tools.message_agent.config"},
 		{"invalid id", `message_agent: {config: {agent_ids: [bad]}}`, "tools.message_agent.config"},
 		{"unknown setting", fmt.Sprintf(`message_agent: {config: {agent_ids: [%s], all: true}}`, id),
 			"tools.message_agent.config"},
@@ -46,6 +50,26 @@ func TestToolConfigurationValidation(t *testing.T) {
 	}
 }
 
+func TestConfiguredAgentIDSchemaMatchesPublicIDs(t *testing.T) {
+	catalog, err := toolcatalog.Default()
+	require.NoError(t, err)
+	entry, ok := catalog.Lookup(toolcatalog.ToolNameMessageAgent)
+	require.True(t, ok)
+	for tail := range 8 {
+		id := uuid.New()
+		id[15] = byte(tail)
+		value := mustToolConfigPublicID(t, id)
+		for _, last := range "abcdefghijklmnopqrstuvwxyz234567" {
+			candidate := value[:len(value)-1] + string(last)
+			raw, err := json.Marshal(AgentToolConfig{AgentIDs: []string{candidate}})
+			require.NoError(t, err)
+			_, decoded := publicid.Decode(publicid.KindAgent, candidate)
+			_, validated := compileToolConfig(raw, entry)
+			require.Equal(t, decoded == nil, validated == nil, candidate)
+		}
+	}
+}
+
 func TestAbsentOptionalToolConfigStaysAbsent(t *testing.T) {
 	entry := toolcatalog.Entry{Name: "optional", ConfigSchema: json.RawMessage(`{"type":"object"}`)}
 	config, err := compileToolConfig(nil, entry)
@@ -65,7 +89,7 @@ func TestAgentToolTargetsRequireOriginalAndCurrentAccess(t *testing.T) {
 		}
 		raw, err := json.Marshal(AgentToolConfig{AgentIDs: values})
 		require.NoError(t, err)
-		return RuntimeContract{Tools: []RuntimeTool{{Name: "message_agent", Config: raw,
+		return RuntimeContract{Tools: []RuntimeTool{{Name: "message_agent", Type: toolcatalog.ToolTypeBuiltIn, Config: raw,
 			Permission: toolpermission.DefaultSelection(toolpermission.ModeAlwaysAllow)}}}
 	}
 	original := makeContract(a, b)
@@ -88,4 +112,31 @@ func mustToolConfigPublicID(t *testing.T, id uuid.UUID) string {
 	value, err := publicid.Encode(publicid.KindAgent, id)
 	require.NoError(t, err)
 	return value
+}
+
+func TestOrdinaryToolNamesAllowExplicitCustomDefinitions(t *testing.T) {
+	for _, name := range []string{"run_command", "web_search", "skill", "spawn_agent", "storage_read", "list_agents",
+		"set_interaction_handler", "get_current_time", "message_agent", "read_agent_events", "list_project_agents"} {
+		for _, enabled := range []bool{true, false} {
+			src := validAgentSource(fmt.Sprintf(
+				"tools:\n  %s: {type: custom, enabled: %t, description: External, input_schema: {type: object}}", name, enabled,
+			))
+			result, err := Compile(SourceFormatYAML, []byte(src), CompileOptions{})
+			require.NoError(t, err)
+			require.Equal(t, toolcatalog.ToolTypeCustom, result.Compiled.Tools[name].Type)
+			preview, err := ToolsFromSource(SourceFormatYAML, []byte(src), CompileOptions{})
+			require.NoError(t, err)
+			index := slices.IndexFunc(preview, func(tool ResolvedTool) bool { return tool.Name == name })
+			require.NotEqual(t, -1, index)
+			require.Equal(t, toolcatalog.ToolTypeCustom, preview[index].Type)
+			require.Equal(t, enabled, preview[index].Enabled)
+			runtime, err := RuntimeContractFromCompiled(result.CanonicalJSON, result.Hash)
+			require.NoError(t, err)
+			tool, found := runtimeToolByName(runtime, name)
+			require.Equal(t, enabled, found)
+			if found {
+				require.Equal(t, toolcatalog.ToolTypeCustom, tool.Type)
+			}
+		}
+	}
 }

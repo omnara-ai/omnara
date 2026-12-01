@@ -114,8 +114,10 @@ export function useAgentBuilderTools(
   }: ToolPreviewDraft,
   scope: { orgId: string; projectId: string },
   format: ConfigSourceFormat,
+  ready: boolean,
 ) {
   const request = useMemo(() => {
+    if (!ready) return null
     try {
       return agentBuilderToolsRequest(
         {
@@ -145,6 +147,7 @@ export function useAgentBuilderTools(
     gitCredentials,
     advancedEntries,
     format,
+    ready,
   ])
   const query = useAgentConfigTools(
     scope.orgId,

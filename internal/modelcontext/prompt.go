@@ -14,7 +14,7 @@ func DefaultSystemPrompt() string {
 
 func capabilityGuidance(specs []ToolSpec, gitCredentials bool) string {
 	var guidance []string
-	if HasTool(specs, toolcatalog.ToolNameRunCommand) {
+	if hasBuiltInTool(specs, toolcatalog.ToolNameRunCommand) {
 		guidance = append(guidance,
 			"When a daemon-backed machine is attached, use `run_command` to start commands and persist useful work in files. "+
 				"A command still running when `run_command` returns sends you a message when it ends, so do not poll it "+
@@ -32,17 +32,17 @@ func capabilityGuidance(specs []ToolSpec, gitCredentials bool) string {
 		}
 	}
 	processActions := make([]string, 0, 4)
-	if HasTool(specs, toolcatalog.ToolNameWriteProcess) {
+	if hasBuiltInTool(specs, toolcatalog.ToolNameWriteProcess) {
 		processActions = append(processActions, "use `write_process` to send stdin or PTY input")
 	}
-	if HasTool(specs, toolcatalog.ToolNameReadProcess) {
+	if hasBuiltInTool(specs, toolcatalog.ToolNameReadProcess) {
 		processActions = append(processActions, "use `read_process` to observe output")
 	}
-	if HasTool(specs, toolcatalog.ToolNameWatchProcess) {
+	if hasBuiltInTool(specs, toolcatalog.ToolNameWatchProcess) {
 		processActions = append(processActions,
 			"use `watch_process` to get a message when its output matches a pattern, such as a server's ready line")
 	}
-	if HasTool(specs, toolcatalog.ToolNameStopProcess) {
+	if hasBuiltInTool(specs, toolcatalog.ToolNameStopProcess) {
 		processActions = append(processActions, "use `stop_process` to interrupt or terminate it")
 	}
 	if len(processActions) > 0 {

@@ -2,6 +2,7 @@ package tools
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -290,5 +291,123 @@ func TestReadAgentTimelineRejectsInvalidEvents(t *testing.T) {
 			_, err := readAgentEventFromRecord(record)
 			require.ErrorContains(t, err, test.want)
 		})
+	}
+}
+
+func TestReadAgentProjectsOnlyBlockMetadata(t *testing.T) {
+	for _, kind := range []string{"agent_input", "model_output", "tool_result"} {
+		record := readAgentEventFixture(kind)
+		record.ContentBlocks = json.RawMessage(`[{"type":"text","text":"shown","metadata":{"tag":"host-only"}},` +
+			`{"type":"text","text":"hidden","exclude_from_model_context":true}]`)
+		if kind == "tool_result" {
+			record.ContentBlocks = json.RawMessage(`[{"type":"structured_data","value":{"metadata":"user payload"},` +
+				`"metadata":{"tag":"host-only"}}]`)
+		}
+		event, err := readAgentEventFromRecord(record)
+		require.NoError(t, err)
+		raw, err := json.Marshal(event)
+		require.NoError(t, err)
+		require.NotContains(t, string(raw), "host-only")
+		require.NotContains(t, string(raw), "hidden")
+		if kind == "tool_result" {
+			require.Contains(t, string(raw), `"metadata":"user payload"`)
+		} else {
+			require.Contains(t, string(raw), "shown")
+		}
+	}
+}
+
+func TestReadAgentTimelineBytePagination(t *testing.T) {
+	records := make([]executionstore.AgentEventReadRecord, 5)
+	turns := make([]executionstore.AgentTurnReadRecord, len(records))
+	for i := range records {
+		e := readAgentEventFixture("agent_input")
+		e.Sequence = int64(i + 1)
+		size := 19000
+		if i == 2 {
+			size = executionstore.ToolResultInlineBudgetBytes
+		}
+		blocks, err := json.Marshal([]map[string]string{{"type": "text", "text": strings.Repeat("界", size/3+1)}})
+		require.NoError(t, err)
+		e.ContentBlocks = blocks
+		records[i] = e
+		turns[len(records)-1-i] = executionstore.AgentTurnReadRecord{
+			AgentTurnRecord: executionstore.AgentTurnRecord{ID: uuid.New(), TurnSequence: e.Sequence},
+			OpeningEvents:   []executionstore.AgentEventReadRecord{e},
+		}
+	}
+	for _, turnPage := range []bool{false, true} {
+		seen := map[int64]bool{}
+		before := int64(len(records) + 1)
+		for before > 1 {
+			var content toolResultContent
+			var err error
+			if turnPage {
+				content, err = readAgentTurnsContent(agentSummary{}, turns[len(turns)-int(before)+1:], 20)
+			} else {
+				content, err = readAgentTurnEventsContent(agentSummary{}, "trn_test", records[:before-1], 20)
+			}
+			require.NoError(t, err)
+			parts, err := content.contentParts()
+			require.NoError(t, err)
+			require.LessOrEqual(t, len(parts), executionstore.ToolResultInlineBudgetBytes)
+			var page struct {
+				Events []struct {
+					Sequence    int64
+					Truncated   bool
+					Preview     string
+					PreviewType string `json:"preview_type"`
+					SizeBytes   int    `json:"size_bytes"`
+				}
+				Turns []struct {
+					Sequence  int64 `json:"turn_sequence"`
+					Truncated bool
+					ID        string
+				}
+				NextEvent *int64 `json:"next_before_sequence"`
+				NextTurn  *int64 `json:"next_before_turn_sequence"`
+			}
+			require.NoError(t, json.Unmarshal(readAgentStructuredValue(t, content), &page))
+			var seqs []int64
+			next := page.NextEvent
+			if turnPage {
+				next = page.NextTurn
+				for _, row := range page.Turns {
+					seqs = append(seqs, row.Sequence)
+					require.Equal(t, row.Sequence == 3, row.Truncated)
+					require.NotEmpty(t, row.ID)
+				}
+			} else {
+				for _, row := range page.Events {
+					seqs = append(seqs, row.Sequence)
+					require.Equal(t, row.Sequence == 3, row.Truncated)
+					if row.Truncated {
+						require.Equal(t, "text", row.PreviewType)
+						require.Greater(t, row.SizeBytes, executionstore.ToolResultInlineBudgetBytes)
+						require.Greater(t, len(row.Preview), 2048)
+						require.Equal(t, strings.Repeat("界", len(row.Preview)/3), row.Preview)
+					}
+				}
+			}
+			require.NotEmpty(t, seqs)
+			for i, seq := range seqs {
+				require.False(t, seen[seq])
+				seen[seq] = true
+				if i > 0 {
+					if turnPage {
+						require.Less(t, seq, seqs[i-1])
+					} else {
+						require.Greater(t, seq, seqs[i-1])
+					}
+				}
+			}
+			if next == nil {
+				break
+			}
+			require.Less(t, *next, before)
+			require.Equal(t, slices.Min(seqs), *next)
+			before = *next
+		}
+		require.Len(t, seen, len(records))
 	}
 }

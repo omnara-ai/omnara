@@ -8,7 +8,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 
 import { AgentConfigToolsField, type BasicTool } from '@/components/agents/AgentConfigToolsField'
-import { toolWithConfigDraft } from '@/components/agents/agentToolConfig'
+import { toolConfigValid } from '@/components/agents/agentToolConfig'
 import { AgentToolConfigField } from '@/components/agents/AgentToolConfigField'
 import {
   createBasicConfigSession,
@@ -111,60 +111,65 @@ function ReloadedToolHarness({ source }: { source: string }) {
   )
 }
 
-it.each(['{}', '{config: {}}'])(
-  'requires tool settings after loading %s from YAML',
-  async (entry) => {
-    const requests: string[] = []
-    Providers = testProviders([
-      {
-        method: 'GET',
-        path: '/api/v1/tool-catalog',
-        respond: () =>
-          Response.json({
-            ...catalog,
-            built_in_tools: [
-              {
-                name: 'message_agent',
-                description: 'Send a message.',
-                ...alwaysAllowProfile,
-                config_schema: { required: ['agent_ids'] },
+it.each([
+  '{}',
+  '{config: {}}',
+  '{config: {agent_ids: []}}',
+  '{config: {agent_ids: [' + Array(101).fill('agt_aaaaaaaaaaaaaaaaaaaaaaaaae').join(',') + ']}}',
+])('requires tool settings after loading %s from YAML', async (entry) => {
+  const requests: string[] = []
+  Providers = testProviders([
+    {
+      method: 'GET',
+      path: '/api/v1/tool-catalog',
+      respond: () =>
+        Response.json({
+          ...catalog,
+          built_in_tools: [
+            {
+              name: 'message_agent',
+              description: 'Send a message.',
+              ...alwaysAllowProfile,
+              config_schema: {
+                type: 'object',
+                required: ['agent_ids'],
+                properties: { agent_ids: { type: 'array', minItems: 1, maxItems: 100 } },
               },
-            ],
-          }),
+            },
+          ],
+        }),
+    },
+    {
+      method: 'POST',
+      path: '/api/v1/orgs/org-test/projects/project-test/agent-configs/tools',
+      respond: ({ body }) => {
+        requests.push(JSON.stringify(body))
+        return jsonResponse({ tools: [] })
       },
-      {
-        method: 'POST',
-        path: '/api/v1/orgs/org-test/projects/project-test/agent-configs/tools',
-        respond: ({ body }) => {
-          requests.push(JSON.stringify(body))
-          return jsonResponse({ tools: [] })
-        },
-      },
-    ])
-    await renderAndFlush(
-      <ReloadedToolHarness
-        source={`instruction: Coordinate agents.\nmodel: {provider_config: openai, name: primary}\ntools:\n  message_agent: ${entry}\n`}
-      />,
-    )
-    await vi.waitFor(() => {
-      expect(container.querySelector('output')?.textContent).toContain(
-        'Complete its configuration.',
-      )
-      expect(requests.at(-1)).not.toContain('message_agent')
-    })
-    act(() => {
-      container.querySelector('button')?.click()
-    })
-    expect(container.querySelector('output')?.textContent).toBe('')
-    await vi.waitFor(() => {
-      expect(requests.at(-1)).toContain('message_agent')
-    })
-    act(() => {
-      container.querySelectorAll('button')[1]?.click()
-    })
+    },
+  ])
+  await renderAndFlush(
+    <ReloadedToolHarness
+      source={`instruction: Coordinate agents.\nmodel: {provider_config: openai, name: primary}\ntools:\n  message_agent: ${entry}\n`}
+    />,
+  )
+  await vi.waitFor(() => {
     expect(container.querySelector('output')?.textContent).toContain('Complete its configuration.')
-  },
-)
+    expect(requests.length).toBeGreaterThan(0)
+    expect(requests.every((request) => !request.includes('message_agent'))).toBe(true)
+  })
+  act(() => {
+    container.querySelector('button')?.click()
+  })
+  expect(container.querySelector('output')?.textContent).toBe('')
+  await vi.waitFor(() => {
+    expect(requests.at(-1)).toContain('message_agent')
+  })
+  act(() => {
+    container.querySelectorAll('button')[1]?.click()
+  })
+  expect(container.querySelector('output')?.textContent).toContain('Complete its configuration.')
+})
 
 it.each([undefined, {}])('selects project agents independently with config %j', async (config) => {
   const requests: URL[] = []
@@ -176,17 +181,15 @@ it.each([undefined, {}])('selects project agents independently with config %j', 
       respond: ({ url }) => {
         requests.push(url)
         return jsonResponse({
-          data: [
-            {
-              id: targetId,
-              org_id: fakeId('org'),
-              project_id: fakeId('proj'),
-              name: 'Reviewer',
-              state: 'active',
-              created_at: '2026-01-01T00:00:00Z',
-              updated_at: '2026-01-01T00:00:00Z',
-            },
-          ],
+          data: [targetId, 'agt_aaaaaaaaaaaaaaaaaaaaaaaaai'].map((id, index) => ({
+            id,
+            org_id: fakeId('org'),
+            project_id: fakeId('proj'),
+            name: 'Reviewer',
+            state: index === 0 ? 'active' : 'archived',
+            created_at: '2026-01-01T00:00:00Z',
+            updated_at: '2026-01-01T00:00:00Z',
+          })),
           next_cursor: null,
         })
       },
@@ -207,7 +210,15 @@ it.each([undefined, {}])('selects project agents independently with config %j', 
       name,
       description: name,
       ...alwaysAllowProfile,
-      config_schema: { properties: { agent_ids: { 'x-omnara-control': 'agents' } } },
+      config_schema: {
+        properties: {
+          agent_ids: {
+            'x-omnara-control': 'agents',
+            minItems: 1,
+            maxItems: name === 'read_agent_events' ? 1 : 100,
+          },
+        },
+      },
     })),
   }
   await renderAndFlush(
@@ -220,15 +231,29 @@ it.each([undefined, {}])('selects project agents independently with config %j', 
   )
   await vi.waitFor(() => {
     expect(requests).toHaveLength(1)
+    expect(container.textContent).toContain('Reviewer (agt_aaaaaaaaaaaaaaaaaaaaaaaaai) · archived')
   })
   expect(requests[0]?.searchParams.get('include_subagents')).toBe('true')
+  const readPicker = container.querySelectorAll('input[role="combobox"]')[1]
+  act(() => {
+    readPicker?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+  })
+  await vi.waitFor(() => {
+    expect(document.body.textContent).toContain('Remove an agent to select another.')
+    expect(document.querySelector('[role="option"]')).toBeNull()
+  })
+  act(() => {
+    readPicker?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  })
   act(() => {
     container
       .querySelector('input[role="combobox"]')
       ?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
   })
   await vi.waitFor(() => {
-    expect(document.querySelector('[role="option"]')?.textContent).toContain('Reviewer')
+    expect(document.querySelector('[role="option"]')?.textContent).toContain(
+      `Reviewer (${targetId})`,
+    )
   })
   act(() => {
     document.querySelector<HTMLElement>('[role="option"]')?.click()
@@ -237,6 +262,21 @@ it.each([undefined, {}])('selects project agents independently with config %j', 
     { ...tools[0], config: { agent_ids: [targetId] }, configDraft: undefined },
     tools[1],
   ])
+})
+
+it('lets the user remove settings from a tool without a configuration schema', async () => {
+  const tool = { name: 'web_search', permission: null, config: {} }
+  const onChange = vi.fn()
+  expect(toolConfigValid(tool)).toBe(false)
+  await renderAndFlush(<AgentToolConfigField tool={tool} onChange={onChange} />)
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+    'does not accept configuration',
+  )
+  act(() => {
+    container.querySelector('button')?.click()
+  })
+  expect(onChange).toHaveBeenCalledWith({ config: undefined, configDraft: undefined })
+  expect(toolConfigValid({ ...tool, config: undefined })).toBe(true)
 })
 
 function GenericToolConfigHarness() {
@@ -248,7 +288,7 @@ function GenericToolConfigHarness() {
   return (
     <>
       <AgentToolConfigField
-        tool={toolWithConfigDraft(tool, { required: ['limit'] })}
+        tool={tool}
         schema={{ type: 'object', required: ['limit'] }}
         onChange={(patch) => {
           setTool((current) => ({ ...current, ...patch }))

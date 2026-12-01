@@ -186,7 +186,7 @@ Deferred loading keeps the provider's prompt cache intact on Anthropic Messages 
 
 ### Custom tools
 
-A custom tool describes an operation that your system performs. Its `description` tells the model when to use it, and its `input_schema` defines the arguments.
+A custom tool uses its configured name directly and declares `type: custom`. An explicit custom definition replaces any ordinary built-in of the same name in that configuration, including tools normally added by default. The routing prefixes `mcp__` and `int__` and the deferred-tool protocol names `tool_search` and `call_deferred_tool` are reserved. A custom tool describes an operation that your system performs. Its `description` tells the model when to use it, and its `input_schema` defines the arguments.
 
 The full example above defines `create_ticket` as a custom tool. When the agent calls it, Omnara waits for your system to submit the result. [Custom tools](/tools/custom) walks through that workflow.
 
