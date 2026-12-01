@@ -47,24 +47,26 @@ UPDATE tool_calls c SET state=sqlc.arg(next_state),program_claim_id=sqlc.narg(ne
  WHEN sqlc.arg(lease_microseconds)::bigint > 0 THEN statement_timestamp()+sqlc.arg(lease_microseconds)::bigint*interval '1 microsecond'
  ELSE c.program_claim_expires_at END
 WHERE c.agent_id=sqlc.arg(agent_id) AND c.id=sqlc.arg(id) AND c.caller='program' AND c.state=sqlc.arg(previous_state)
- AND c.program_claim_id IS NOT DISTINCT FROM sqlc.narg(previous_claim_id)::uuid;
+ AND c.program_claim_id IS NOT DISTINCT FROM sqlc.narg(previous_claim_id)::uuid
+ AND (NOT sqlc.arg(require_live_claim)::boolean OR c.program_claim_expires_at>statement_timestamp());
 
 -- name: RenewProgramToolClaim :one
 UPDATE tool_calls c SET program_claim_expires_at=greatest(c.program_claim_expires_at,
  statement_timestamp()+sqlc.arg(lease_microseconds)::bigint*interval '1 microsecond')
 WHERE c.agent_id=sqlc.arg(agent_id) AND c.id=sqlc.arg(id) AND c.caller='program'
- AND c.state IN ('awaiting_authorization','waiting','running') AND c.program_claim_id=sqlc.arg(claim_id)
+ AND c.state IN ('awaiting_authorization','ready','running') AND c.program_claim_id=sqlc.arg(claim_id)
  AND c.program_claim_expires_at>statement_timestamp()
  AND EXISTS(SELECT 1 FROM agents a WHERE a.id=c.agent_id AND a.state='active')
 RETURNING c.program_claim_expires_at;
 
 -- name: ListProgramToolReapable :many
-SELECT c.id,c.agent_id,a.project_id,c.created_at FROM tool_calls c JOIN agents a ON a.id=c.agent_id
-WHERE c.caller='program' AND c.state<>'completed'
- AND (a.state<>'active'
-  OR (c.state IN ('waiting','running') AND c.program_claim_expires_at<=statement_timestamp()))
- AND (c.created_at,c.id)>(sqlc.arg(after_created_at)::timestamptz,sqlc.arg(after_id)::uuid)
-ORDER BY c.created_at,c.id LIMIT sqlc.arg(limit_count);
+-- Only a running call can be lost by its server. A claimed call that has not started
+-- stays ready and is claimed again by recovery, and archiving an agent closes its
+-- calls, so pending approvals and custom calls are never scanned here.
+SELECT c.id,c.agent_id,c.project_id,c.program_claim_expires_at::timestamptz AS claim_expires_at FROM tool_calls c
+WHERE c.caller='program' AND c.state='running' AND c.program_claim_expires_at<=statement_timestamp()
+ AND (c.program_claim_expires_at,c.id)>(sqlc.arg(after_expires_at)::timestamptz,sqlc.arg(after_id)::uuid)
+ORDER BY c.program_claim_expires_at,c.id LIMIT sqlc.arg(limit_count);
 
 -- name: ListProgramToolRunnable :many
 SELECT c.id,c.agent_id,a.project_id,p.id AS process_id FROM tool_calls c JOIN agents a ON a.id=c.agent_id

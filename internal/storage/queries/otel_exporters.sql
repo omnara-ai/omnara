@@ -192,7 +192,8 @@ LIMIT sqlc.arg(row_limit);
 -- name: ListTurnTraceToolCalls :many
 -- Newest first, so a turn with more calls than the limit keeps its latest.
 -- Bounds each argument value and cumulative argument bytes read in SQL before
--- transferring rows to the worker.
+-- transferring rows to the worker. Only model calls are traced for now; calls
+-- made by commands run inside their run_command call's span.
 WITH recent AS (
     SELECT call.id, call.name, call.provider_call_id, call.input::text AS raw_input,
            octet_length(call.input::text) AS input_bytes,
@@ -201,6 +202,7 @@ WITH recent AS (
     JOIN tool_call_results result ON result.agent_id = call.agent_id AND result.tool_call_id = call.id
     WHERE call.agent_id = sqlc.arg(agent_id)
       AND call.turn_id = sqlc.arg(turn_id)
+      AND call.caller = 'model'
     ORDER BY call.created_at DESC, call.id DESC
     LIMIT sqlc.arg(row_limit)
 ), budgeted AS (
@@ -329,7 +331,9 @@ WHERE event.agent_id = ANY(sqlc.arg(agent_ids)::uuid[])
 ORDER BY event.agent_id, event.turn_id, event.sequence;
 
 -- name: GetTraceLinkToolCall :one
-SELECT call.agent_id, call.turn_id
+-- Calls made by commands are not traced, so a link from one points at the span of
+-- the run_command call whose command made it.
+SELECT call.agent_id, call.turn_id, coalesce(call.parent_tool_call_id, call.id)::uuid AS span_tool_call_id
 FROM tool_call_read_projection call
 WHERE call.project_id = sqlc.arg(project_id)
   AND call.id = sqlc.arg(tool_call_id);

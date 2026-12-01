@@ -123,7 +123,10 @@ func (e Executor) runProgramPhase(ctx context.Context, turn Turn, claim executio
 	switch claim.Phase {
 	case executionstore.ProgramToolCallPhaseAuthorize:
 		authorized, err := e.PrepareRecordedToolCallPermission(ctx, turn, record)
-		if err != nil || authorized.State != executionstore.ToolCallStateWaiting {
+		// An authorized call stays ready under this claim until it runs. A custom call waits
+		// for its result instead, and a call needing approval waits for the user.
+		if err != nil || authorized.State != executionstore.ToolCallStateReady ||
+			authorized.Type == toolcatalog.ToolTypeCustom {
 			return err
 		}
 		_, err = e.DispatchRecordedToolCall(ctx, turn, authorized)

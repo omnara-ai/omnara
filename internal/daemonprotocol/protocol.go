@@ -67,6 +67,7 @@ const (
 	ErrorCodeAuthorizationRevoked      = "authorization_revoked"
 	ErrorCodeToolCallUnavailable       = "tool_call_unavailable"
 	ErrorCodeToolCallLimitReached      = "tool_call_limit_reached"
+	ErrorCodeToolCallNotReady          = "tool_call_not_ready"
 	ErrorCodeToolCallResultUnavailable = "tool_call_result_unavailable"
 	ErrorCodeInternal                  = "internal_error"
 )

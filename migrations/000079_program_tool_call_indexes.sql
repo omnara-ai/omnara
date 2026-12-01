@@ -11,10 +11,12 @@ DROP INDEX CONCURRENTLY IF EXISTS tool_calls_program_parent_idx;
 CREATE INDEX CONCURRENTLY tool_calls_program_parent_idx
     ON tool_calls(agent_id, parent_tool_call_id, created_at, id) WHERE caller = 'program';
 
-DROP INDEX CONCURRENTLY IF EXISTS tool_calls_program_open_idx;
+DROP INDEX CONCURRENTLY IF EXISTS tool_calls_program_running_idx;
 
-CREATE INDEX CONCURRENTLY tool_calls_program_open_idx ON tool_calls(created_at, id)
-    WHERE caller = 'program' AND state <> 'completed';
+-- Only running calls can be lost by their server; calls waiting for approval, a
+-- custom result, or a server to claim them never need cleanup.
+CREATE INDEX CONCURRENTLY tool_calls_program_running_idx ON tool_calls(program_claim_expires_at, id)
+    WHERE caller = 'program' AND state = 'running';
 
 DROP INDEX CONCURRENTLY IF EXISTS tool_calls_program_runnable_idx;
 

@@ -199,7 +199,7 @@ tools:
 
 Your worker finds and completes these calls the same way. They are listed with `caller: "program"` and a `parent_tool_call_id` naming the `run_command` call, and their result goes to the command instead of the model: the response's `tool_result` has no `event_id`, and the agent's turn does not continue.
 
-A call from a command stays `ready` until you submit its result, even after the command that made it times out, disconnects, or exits; a rerun with the same `--idempotency-key` gets your result. Canceling or archiving the agent ends calls still waiting, with `error_code: "outcome_unknown"` since your system may already have acted on them, and a later submission returns `409` with `tool_call_already_completed`.
+A call from a command stays `ready` until you submit its result, even after the command that made it times out, disconnects, or exits; a rerun with the same `--idempotency-key` gets your result. Archiving the agent ends calls still waiting (canceling it leaves them pending), with `error_code: "outcome_unknown"` since your system may already have acted on them, and a later submission returns `409` with `tool_call_already_completed`.
 
 ## Submit the result
 

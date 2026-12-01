@@ -7,10 +7,12 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/omnara-ai/omnara/internal/daemonprotocol"
@@ -68,6 +70,40 @@ func (d *fakeToolCallDaemon) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_, _ = io.WriteString(w, body)
+}
+
+// RoundTrip serves a request in memory, so a test can run the retry loop with
+// synctest's virtual clock.
+func (d *fakeToolCallDaemon) RoundTrip(r *http.Request) (*http.Response, error) {
+	recorder := httptest.NewRecorder()
+	d.serve(recorder, r)
+	return recorder.Result(), nil
+}
+
+// runToolCallCLIInMemory runs the CLI against respond with virtual time, so retry
+// delays take no real time. It returns the CLI result, the requests the daemon got,
+// and how much virtual time the call took.
+func runToolCallCLIInMemory(
+	t *testing.T, options ProgramToolCallOptions,
+	respond func(n int, request fakeToolCallRequest) (int, http.Header, string),
+) (code int, stdout, stderr string, requests []fakeToolCallRequest, took time.Duration) {
+	t.Helper()
+	processID := mustProcessID(t)
+	t.Setenv(programToolProcessIDEnv, processID)
+	t.Setenv(programToolEndpointEnv, "in-memory")
+	if options.Timeout == 0 {
+		options.Timeout = 10 * time.Minute
+	}
+	synctest.Test(t, func(t *testing.T) {
+		daemon := &fakeToolCallDaemon{t: t, processID: processID, respond: respond}
+		var out, errOut bytes.Buffer
+		started := time.Now()
+		code = runProgramToolCall(t.Context(), options, strings.NewReader(""), &out, &errOut,
+			func(string) http.RoundTripper { return daemon })
+		took = time.Since(started)
+		stdout, stderr, requests = out.String(), errOut.String(), daemon.recorded()
+	})
+	return code, stdout, stderr, requests, took
 }
 
 func (d *fakeToolCallDaemon) recorded() []fakeToolCallRequest {
@@ -283,29 +319,29 @@ func TestProgramToolCallCLIExitCodesForIdempotencyConflicts(t *testing.T) {
 }
 
 func TestProgramToolCallCLIRetriesWithTheSameKey(t *testing.T) {
-	daemon := startFakeToolCallDaemon(t, func(n int, _ fakeToolCallRequest) (int, http.Header, string) {
-		switch n {
-		case 0:
-			return http.StatusServiceUnavailable, nil, `{"error":"busy","code":"service_unavailable"}`
-		case 1:
-			return http.StatusTooManyRequests, http.Header{"Retry-After": {"1"}},
-				`{"error":"slow down","code":"rate_limited"}`
-		case 2:
-			return http.StatusOK, nil, `{"tool_call_id":"tc_1","state":"awaiting_approval"}` + "\n"
-		case 3:
-			return http.StatusOK, nil,
-				`{"ack_status":"transient_error","error_code":"storage_unavailable","error":"try again"}`
-		default:
-			return http.StatusOK, nil, `{"tool_call_id":"tc_1","state":"completed","outcome":"succeeded",` +
-				`"content":[{"type":"text","text":"done"}]}`
-		}
-	})
-	started := time.Now()
-	code, stdout, stderr := runToolCallCLI(t, ProgramToolCallOptions{Tool: "storage_list"}, "")
+	code, stdout, stderr, requests, took := runToolCallCLIInMemory(t, ProgramToolCallOptions{Tool: "storage_list"},
+		func(n int, _ fakeToolCallRequest) (int, http.Header, string) {
+			switch n {
+			case 0:
+				return http.StatusServiceUnavailable, nil, `{"error":"busy","code":"service_unavailable"}`
+			case 1:
+				return http.StatusTooManyRequests, http.Header{"Retry-After": {"1"}},
+					`{"error":"slow down","code":"rate_limited"}`
+			case 2:
+				return http.StatusOK, nil, `{"tool_call_id":"tc_1","state":"awaiting_approval"}` + "\n"
+			case 3:
+				return http.StatusOK, nil,
+					`{"ack_status":"transient_error","error_code":"storage_unavailable","error":"try again"}`
+			default:
+				return http.StatusOK, nil, `{"tool_call_id":"tc_1","state":"completed","outcome":"succeeded",` +
+					`"content":[{"type":"text","text":"done"}]}`
+			}
+		})
 	require.Equal(t, ProgramToolCallExitSucceeded, code, stderr)
 	require.Equal(t, `"done"`+"\n", stdout)
-	require.GreaterOrEqual(t, time.Since(started), time.Second, "Retry-After must be honored")
-	requests := daemon.recorded()
+	// 250ms, then max(500ms, Retry-After 1s), then 1s and 2s of doubling backoff.
+	require.Equal(t, 250*time.Millisecond+time.Second+time.Second+2*time.Second, took,
+		"each retry waits out the backoff, and Retry-After when it is longer")
 	require.Len(t, requests, 5)
 	key := requests[0].Body.Key
 	require.NotEmpty(t, key)
@@ -496,26 +532,25 @@ func TestProgramToolCallCLIKeepsItsKeyWhenALaterAttemptIsRefused(t *testing.T) {
 	require.Len(t, daemon.recorded(), 1)
 	require.NotContains(t, stderr, "--idempotency-key", "a call refused outright has nothing to pick up")
 
-	backoff := programToolCallRetryBackoff
-	programToolCallRetryBackoff = time.Millisecond
-	t.Cleanup(func() { programToolCallRetryBackoff = backoff })
 	for name, earlier := range map[string]string{
 		"dropped until the retry limit": "",
 		"storage unavailable":           `{"ack_status":"transient_error","error_code":"storage_unavailable","error":"try again"}`,
 		"limit reached":                 `{"ack_status":"transient_error","error_code":"tool_call_limit_reached","error":"busy"}`,
+		"not ready":                     `{"ack_status":"transient_error","error_code":"tool_call_not_ready","error":"starting"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			daemon := startFakeToolCallDaemon(t, func(n int, _ fakeToolCallRequest) (int, http.Header, string) {
-				if n < programToolCallMaxAttempts-1 {
-					return http.StatusOK, nil, earlier
-				}
-				return http.StatusNotFound, nil, gone
-			})
-			code, _, stderr := runToolCallCLI(t, ProgramToolCallOptions{Tool: "storage_list"}, "")
+			code, _, stderr, requests, took := runToolCallCLIInMemory(t, ProgramToolCallOptions{Tool: "storage_list"},
+				func(n int, _ fakeToolCallRequest) (int, http.Header, string) {
+					if n < programToolCallMaxAttempts-1 {
+						return http.StatusOK, nil, earlier
+					}
+					return http.StatusNotFound, nil, gone
+				})
 			require.Equal(t, ProgramToolCallExitUnavailable, code)
-			requests := daemon.recorded()
 			require.Len(t, requests, programToolCallMaxAttempts, "the refusal lands on the last attempt")
-			if name == "limit reached" {
+			require.Equal(t, 250*time.Millisecond+500*time.Millisecond+time.Second+2*time.Second+4*time.Second+
+				5*time.Second+5*time.Second, took, "the backoff doubles up to its cap")
+			if name == "limit reached" || name == "not ready" {
 				require.NotContains(t, stderr, "--idempotency-key", "a call the server never took has nothing to pick up")
 				return
 			}

@@ -97,9 +97,6 @@ func (h *Handle) Cancel(ctx context.Context, input CancelInput) (CanceledExecuti
 			}
 			m.changed()
 		}
-		if err = h.cancelOpenProgramTools(ctx, input.Reason); err != nil {
-			return result, err
-		}
 		if !affected {
 			return result, nil
 		}

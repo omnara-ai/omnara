@@ -31,10 +31,10 @@ ALTER TABLE tool_calls
             AND program_claim_id IS NULL AND program_claim_expires_at IS NULL
             AND ((state = 'running') = (runtime_lock_id IS NOT NULL)))
         OR (caller = 'program' AND model_output_id IS NULL AND parent_tool_call_id IS NOT NULL
-            AND runtime_lock_id IS NULL
+            AND runtime_lock_id IS NULL AND state <> 'waiting'
             AND (program_claim_id IS NULL) = (program_claim_expires_at IS NULL)
-            AND (program_claim_id IS NOT NULL OR state NOT IN ('waiting', 'running'))
-            AND (program_claim_id IS NULL OR state IN ('awaiting_authorization', 'waiting', 'running')))
+            AND (program_claim_id IS NOT NULL OR state <> 'running')
+            AND (program_claim_id IS NULL OR state IN ('awaiting_authorization', 'ready', 'running')))
     ) NOT VALID,
     ADD CONSTRAINT tool_calls_program_process_fkey
         FOREIGN KEY (agent_id, parent_tool_call_id) REFERENCES processes(agent_id, tool_call_id) NOT VALID,
@@ -75,6 +75,26 @@ BEGIN
             USING ERRCODE = '23514';
     END IF;
 
+    -- A program call's claim names the server that may run it.  A live claim cannot be
+    -- taken over, and a call starts only under the live claim that already holds it, so
+    -- a server that lost its claim can never begin running the call.
+    IF NEW.caller = 'program' AND OLD.program_claim_id IS NOT NULL
+        AND NEW.program_claim_id IS NOT NULL
+        AND NEW.program_claim_id IS DISTINCT FROM OLD.program_claim_id
+        AND OLD.program_claim_expires_at > statement_timestamp() THEN
+        RAISE EXCEPTION 'program tool_call claim is still held'
+            USING ERRCODE = '23514';
+    END IF;
+
+    IF NEW.caller = 'program' AND NEW.state = 'running' AND OLD.state <> 'running' AND (
+        OLD.program_claim_id IS NULL
+        OR NEW.program_claim_id IS DISTINCT FROM OLD.program_claim_id
+        OR OLD.program_claim_expires_at <= statement_timestamp()
+    ) THEN
+        RAISE EXCEPTION 'program tool_call must start under its live claim'
+            USING ERRCODE = '23514';
+    END IF;
+
     IF NEW.state IS NOT DISTINCT FROM OLD.state THEN
         IF NEW.runtime_lock_id IS DISTINCT FROM OLD.runtime_lock_id THEN
             RAISE EXCEPTION 'tool_call runtime ownership may change only with state'
@@ -94,7 +114,6 @@ BEGIN
         OR (OLD.state = 'ready' AND NEW.state IN ('running', 'waiting', 'completed'))
         OR (OLD.state = 'running' AND NEW.state IN ('ready', 'waiting', 'completed'))
         OR (OLD.state = 'waiting' AND NEW.state = 'completed')
-        OR (OLD.state = 'waiting' AND NEW.state IN ('ready', 'running') AND NEW.caller = 'program')
     ) THEN
         RAISE EXCEPTION 'invalid tool_call transition % -> %', OLD.state, NEW.state
             USING ERRCODE = '23514';
@@ -208,6 +227,12 @@ END;
 $$;
 -- +goose StatementEnd
 
+-- Model calls and program calls reach their source model output differently, so each
+-- has its own branch.  Filters on the call (id, agent, parent) and on its source event
+-- (turn, sequence) push into both branches and use indexes; neither branch hides the
+-- join key behind an expression.  Branches with joins are not flattened into the
+-- outer query, so callers that look calls up from another table join through
+-- LATERAL ... LIMIT 1 to keep the lookup parameterized.
 CREATE OR REPLACE VIEW tool_call_read_projection AS
 SELECT tool_call.id,
        tool_call.project_id,
@@ -227,17 +252,39 @@ SELECT tool_call.id,
        tool_call.caller,
        tool_call.parent_tool_call_id
 FROM tool_calls tool_call
-LEFT JOIN LATERAL (
-    SELECT parent.model_output_id FROM tool_calls parent
-    WHERE tool_call.parent_tool_call_id IS NOT NULL
-      AND parent.agent_id = tool_call.agent_id AND parent.id = tool_call.parent_tool_call_id
-    LIMIT 1
-) parent ON true
 JOIN model_outputs model_output ON model_output.agent_id = tool_call.agent_id
-  AND model_output.id = coalesce(tool_call.model_output_id, parent.model_output_id)
-JOIN agent_events source_event ON source_event.agent_id = model_output.agent_id
-  AND source_event.model_output_id = model_output.id
-  AND source_event.event_kind = 'model_output';
+  AND model_output.id = tool_call.model_output_id
+JOIN agent_events source_event ON source_event.agent_id = tool_call.agent_id
+  AND source_event.model_output_id = tool_call.model_output_id
+  AND source_event.event_kind = 'model_output'
+WHERE tool_call.caller = 'model'
+UNION ALL
+SELECT tool_call.id,
+       tool_call.project_id,
+       tool_call.agent_id,
+       source_event.turn_id,
+       source_event.id,
+       source_event.sequence,
+       model_output.model_call_context_id,
+       tool_call.model_output_id,
+       tool_call.provider_call_id,
+       tool_call.name,
+       tool_call.input,
+       tool_call.type,
+       tool_call.state,
+       tool_call.runtime_lock_id,
+       tool_call.created_at,
+       tool_call.caller,
+       tool_call.parent_tool_call_id
+FROM tool_calls tool_call
+JOIN tool_calls parent ON parent.agent_id = tool_call.agent_id
+  AND parent.id = tool_call.parent_tool_call_id
+JOIN model_outputs model_output ON model_output.agent_id = parent.agent_id
+  AND model_output.id = parent.model_output_id
+JOIN agent_events source_event ON source_event.agent_id = parent.agent_id
+  AND source_event.model_output_id = parent.model_output_id
+  AND source_event.event_kind = 'model_output'
+WHERE tool_call.caller = 'program';
 
 ALTER TABLE agent_interactions
     ADD COLUMN resolved_by_actor_id uuid,
@@ -266,5 +313,10 @@ SELECT interaction.id,
        interaction.presentation_receipt,
        interaction.resolved_by_actor_id
 FROM agent_interactions interaction
-JOIN tool_call_read_projection tool_call ON tool_call.agent_id = interaction.agent_id
-  AND tool_call.id = interaction.tool_call_id;
+CROSS JOIN LATERAL (
+    SELECT call.project_id, call.turn_id, call.model_call_context_id, call.provider_call_id
+    FROM tool_call_read_projection call
+    WHERE call.agent_id = interaction.agent_id
+      AND call.id = interaction.tool_call_id
+    LIMIT 1
+) tool_call;

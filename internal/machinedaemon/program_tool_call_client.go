@@ -27,11 +27,10 @@ const (
 const (
 	programToolCallUnavailableMessage = "omnarad call works only inside an Omnara run_command process " +
 		"on a machine with programmatic tool calls enabled"
-	programToolCallMaxAttempts = 8
-	programToolCallMaxBackoff  = 5 * time.Second
+	programToolCallMaxAttempts  = 8
+	programToolCallRetryBackoff = 250 * time.Millisecond
+	programToolCallMaxBackoff   = 5 * time.Second
 )
-
-var programToolCallRetryBackoff = 250 * time.Millisecond
 
 type ProgramToolCallOutput string
 
@@ -54,6 +53,18 @@ func RunProgramToolCall(
 	options ProgramToolCallOptions,
 	stdin io.Reader,
 	stdout, stderr io.Writer,
+) int {
+	return runProgramToolCall(ctx, options, stdin, stdout, stderr, func(endpoint string) http.RoundTripper {
+		return dialProcessService(endpoint, "daemon is unavailable for tool calls")
+	})
+}
+
+func runProgramToolCall(
+	ctx context.Context,
+	options ProgramToolCallOptions,
+	stdin io.Reader,
+	stdout, stderr io.Writer,
+	transport func(endpoint string) http.RoundTripper,
 ) int {
 	fail := func(code int, format string, args ...any) int {
 		_, _ = fmt.Fprintf(stderr, "omnarad call: "+format+"\n", args...)
@@ -95,7 +106,8 @@ func RunProgramToolCall(
 	}
 	ctx, cancel := context.WithTimeout(ctx, options.Timeout)
 	defer cancel()
-	caller := newProgramToolCaller(endpoint, processID)
+	caller := &programToolCaller{processID: processID,
+		client: &http.Client{Transport: transport(endpoint), CheckRedirect: noRedirects}}
 	defer caller.client.CloseIdleConnections()
 	request, err := json.Marshal(daemonprotocol.ProgramToolCallRequest{
 		Key: key, Name: options.Tool, Input: input,
@@ -153,12 +165,6 @@ func readProgramToolCallInput(raw string, stdin io.Reader) (json.RawMessage, err
 type programToolCaller struct {
 	processID string
 	client    *http.Client
-}
-
-func newProgramToolCaller(endpoint, processID string) *programToolCaller {
-	return &programToolCaller{processID: processID, client: &http.Client{
-		Transport:     dialProcessService(endpoint, "daemon is unavailable for tool calls"),
-		CheckRedirect: noRedirects}}
 }
 
 func (c *programToolCaller) call(
@@ -239,7 +245,9 @@ func (c *programToolCaller) attempt(
 		case report.AckStatus == daemonprotocol.AckStatusTransientError:
 			busy := httpStatusError{StatusCode: http.StatusServiceUnavailable,
 				Body: report.Error + " (" + report.ErrorCode + ")"}
-			if report.ErrorCode == daemonprotocol.ErrorCodeToolCallLimitReached {
+			// These refusals come before the call is recorded, so a retry cannot run it twice.
+			if report.ErrorCode == daemonprotocol.ErrorCodeToolCallLimitReached ||
+				report.ErrorCode == daemonprotocol.ErrorCodeToolCallNotReady {
 				return busy
 			}
 			return programToolCallUncertainError{busy}

@@ -93,29 +93,30 @@ func (q *Queries) ListOpenProgramTools(ctx context.Context, db DBTX, arg ListOpe
 }
 
 const listProgramToolReapable = `-- name: ListProgramToolReapable :many
-SELECT c.id,c.agent_id,a.project_id,c.created_at FROM tool_calls c JOIN agents a ON a.id=c.agent_id
-WHERE c.caller='program' AND c.state<>'completed'
- AND (a.state<>'active'
-  OR (c.state IN ('waiting','running') AND c.program_claim_expires_at<=statement_timestamp()))
- AND (c.created_at,c.id)>($1::timestamptz,$2::uuid)
-ORDER BY c.created_at,c.id LIMIT $3
+SELECT c.id,c.agent_id,c.project_id,c.program_claim_expires_at::timestamptz AS claim_expires_at FROM tool_calls c
+WHERE c.caller='program' AND c.state='running' AND c.program_claim_expires_at<=statement_timestamp()
+ AND (c.program_claim_expires_at,c.id)>($1::timestamptz,$2::uuid)
+ORDER BY c.program_claim_expires_at,c.id LIMIT $3
 `
 
 type ListProgramToolReapableParams struct {
-	AfterCreatedAt time.Time
+	AfterExpiresAt time.Time
 	AfterID        uuid.UUID
 	LimitCount     int32
 }
 
 type ListProgramToolReapableRow struct {
-	ID        uuid.UUID
-	AgentID   uuid.UUID
-	ProjectID uuid.UUID
-	CreatedAt time.Time
+	ID             uuid.UUID
+	AgentID        uuid.UUID
+	ProjectID      uuid.UUID
+	ClaimExpiresAt time.Time
 }
 
+// Only a running call can be lost by its server. A claimed call that has not started
+// stays ready and is claimed again by recovery, and archiving an agent closes its
+// calls, so pending approvals and custom calls are never scanned here.
 func (q *Queries) ListProgramToolReapable(ctx context.Context, db DBTX, arg ListProgramToolReapableParams) ([]ListProgramToolReapableRow, error) {
-	rows, err := db.Query(ctx, listProgramToolReapable, arg.AfterCreatedAt, arg.AfterID, arg.LimitCount)
+	rows, err := db.Query(ctx, listProgramToolReapable, arg.AfterExpiresAt, arg.AfterID, arg.LimitCount)
 	if err != nil {
 		return nil, err
 	}
@@ -127,7 +128,7 @@ func (q *Queries) ListProgramToolReapable(ctx context.Context, db DBTX, arg List
 			&i.ID,
 			&i.AgentID,
 			&i.ProjectID,
-			&i.CreatedAt,
+			&i.ClaimExpiresAt,
 		); err != nil {
 			return nil, err
 		}
@@ -379,7 +380,7 @@ const renewProgramToolClaim = `-- name: RenewProgramToolClaim :one
 UPDATE tool_calls c SET program_claim_expires_at=greatest(c.program_claim_expires_at,
  statement_timestamp()+$1::bigint*interval '1 microsecond')
 WHERE c.agent_id=$2 AND c.id=$3 AND c.caller='program'
- AND c.state IN ('awaiting_authorization','waiting','running') AND c.program_claim_id=$4
+ AND c.state IN ('awaiting_authorization','ready','running') AND c.program_claim_id=$4
  AND c.program_claim_expires_at>statement_timestamp()
  AND EXISTS(SELECT 1 FROM agents a WHERE a.id=c.agent_id AND a.state='active')
 RETURNING c.program_claim_expires_at
@@ -411,6 +412,7 @@ UPDATE tool_calls c SET state=$1,program_claim_id=$2,
  ELSE c.program_claim_expires_at END
 WHERE c.agent_id=$4 AND c.id=$5 AND c.caller='program' AND c.state=$6
  AND c.program_claim_id IS NOT DISTINCT FROM $7::uuid
+ AND (NOT $8::boolean OR c.program_claim_expires_at>statement_timestamp())
 `
 
 type TransitionProgramToolParams struct {
@@ -421,6 +423,7 @@ type TransitionProgramToolParams struct {
 	ID                uuid.UUID
 	PreviousState     string
 	PreviousClaimID   *uuid.UUID
+	RequireLiveClaim  bool
 }
 
 func (q *Queries) TransitionProgramTool(ctx context.Context, db DBTX, arg TransitionProgramToolParams) (int64, error) {
@@ -432,6 +435,7 @@ func (q *Queries) TransitionProgramTool(ctx context.Context, db DBTX, arg Transi
 		arg.ID,
 		arg.PreviousState,
 		arg.PreviousClaimID,
+		arg.RequireLiveClaim,
 	)
 	if err != nil {
 		return 0, err

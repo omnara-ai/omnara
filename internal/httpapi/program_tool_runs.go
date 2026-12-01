@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/benbjohnson/clock"
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/harness/tools"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
@@ -16,6 +17,9 @@ const (
 	defaultProgramToolPendingLimit = 1024
 	programToolRecoveryInterval    = 10 * time.Second
 	programToolRecoveryBatch       = 64
+	// programToolShutdownGrace is how long shutdown lets running calls finish before
+	// canceling them, which can leave an external action's outcome unknown.
+	programToolShutdownGrace = 5 * time.Second
 )
 
 type programToolRun struct {
@@ -39,6 +43,9 @@ type programToolRuns struct {
 }
 
 func (r *programToolRuns) admit() bool {
+	if r.closed() {
+		return false
+	}
 	if r.pending == nil {
 		return true
 	}
@@ -132,10 +139,39 @@ func (r *programToolRuns) runs(id uuid.UUID) bool {
 	return ok
 }
 
-func (r *programToolRuns) stop() {
+// close stops new calls and runs from starting here; runs already going continue.
+func (r *programToolRuns) close() {
 	r.mu.Lock()
 	r.closing = true
 	r.mu.Unlock()
+}
+
+func (r *programToolRuns) closed() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.closing
+}
+
+// drain waits up to grace for the runs already going to finish on their own. It reports
+// whether they all did.
+func (r *programToolRuns) drain(timer clock.Clock, grace time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		r.running.Wait()
+		close(done)
+	}()
+	wait := timer.Timer(grace)
+	defer wait.Stop()
+	select {
+	case <-done:
+		return true
+	case <-wait.C:
+		return false
+	}
+}
+
+func (r *programToolRuns) stop() {
+	r.close()
 	r.running.Wait()
 }
 

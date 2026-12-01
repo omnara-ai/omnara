@@ -31,7 +31,13 @@ func TestDaemonSocketProgramToolCallDoesNotRerunALostBuiltInCall(t *testing.T) {
 	require.True(t, found)
 	authorized, err := store.Execution().AuthorizeProgramToolCall(ctx, ref, time.Minute)
 	require.NoError(t, err)
-	require.Equal(t, executionstore.ToolCallStateWaiting, authorized.State)
+	require.Equal(t, executionstore.ToolCallStateReady, authorized.State)
+	started, err := store.Execution().ExecuteProgramToolCall(ctx, ref,
+		func(*executionstore.ToolCallReader) (executionstore.ToolCallCommand, error) {
+			return executionstore.StartToolCallAsync(), nil
+		})
+	require.NoError(t, err)
+	require.Equal(t, executionstore.ToolCallDispositionRunning, started.Disposition)
 	_, err = f.pool.Exec(ctx, `UPDATE tool_calls SET program_claim_expires_at=statement_timestamp()-interval '1 second'
  WHERE id=$1`, record.ID)
 	require.NoError(t, err)
@@ -47,7 +53,7 @@ func TestDaemonSocketProgramToolCallDoesNotRerunALostBuiltInCall(t *testing.T) {
 		f.process.ProcessUUID, record.ID)
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, executionstore.ToolCallStateWaiting, still.State, "the offer must not claim the call again")
+	require.Equal(t, executionstore.ToolCallStateRunning, still.State, "the offer must not claim the call again")
 
 	reaped, err := store.Execution().ReapProgramToolCalls(ctx, 10)
 	require.NoError(t, err)
@@ -58,4 +64,41 @@ func TestDaemonSocketProgramToolCallDoesNotRerunALostBuiltInCall(t *testing.T) {
 	require.Len(t, report.Content, 1)
 	require.Contains(t, string(report.Content[0].Value), `"error_code":"outcome_unknown"`)
 	socket.toolCallsDone.Wait()
+}
+
+func TestDaemonSocketProgramToolCallRerunsACallWhoseServerStoppedBeforeStarting(t *testing.T) {
+	t.Parallel()
+	f := newDaemonProgramToolCallFixture(t)
+	f.acceptProcess(t)
+	ctx, store := t.Context(), f.project.Store
+	offer := programToolOffer(f.process.ProcessID, "unstarted", toolcatalog.ToolNameStorageList,
+		`{"pattern":"/artifacts"}`)
+	record, err := store.Execution().CreateProgramToolCall(ctx, executionstore.CreateProgramToolCallInput{
+		ProjectID: f.project.ProjectUUID, AgentID: f.process.AgentUUID, ProcessID: f.process.ProcessUUID,
+		Key: offer.Key, Name: offer.Name, Type: toolcatalog.ToolTypeBuiltIn, Input: offer.Input})
+	require.NoError(t, err)
+	ref := executionstore.ProgramToolCallRef{ProjectID: f.project.ProjectUUID, AgentID: f.process.AgentUUID,
+		ProcessID: f.process.ProcessUUID, ToolCallID: record.ID, ClaimID: uuid.New()}
+	_, found, err := store.Execution().ClaimProgramToolCall(ctx, ref, time.Minute)
+	require.NoError(t, err)
+	require.True(t, found)
+	_, err = store.Execution().AuthorizeProgramToolCall(ctx, ref, time.Minute)
+	require.NoError(t, err)
+	// The authorizing server stops before it starts the call, so its claim runs out.
+	_, err = f.pool.Exec(ctx, `UPDATE tool_calls SET program_claim_expires_at=statement_timestamp()-interval '1 second'
+ WHERE id=$1`, record.ID)
+	require.NoError(t, err)
+	reaped, err := store.Execution().ReapProgramToolCalls(ctx, 10)
+	require.NoError(t, err)
+	require.Zero(t, reaped, "a call that never started is not failed")
+
+	report := f.offer(t, "unstarted", offer.Name, string(offer.Input))
+	require.Equal(t, daemonprotocol.ProgramToolCallStateCompleted, report.State, "%+v", report)
+	require.Equal(t, daemonprotocol.ProgramToolCallOutcomeSucceeded, report.Outcome,
+		"another server claims and runs the call")
+	_, err = store.Execution().ExecuteProgramToolCall(ctx, ref,
+		func(*executionstore.ToolCallReader) (executionstore.ToolCallCommand, error) {
+			return executionstore.StartToolCallAsync(), nil
+		})
+	require.Error(t, err, "the server that lost its claim cannot run the call")
 }

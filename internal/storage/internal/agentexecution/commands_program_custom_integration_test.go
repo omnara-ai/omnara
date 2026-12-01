@@ -312,59 +312,46 @@ func TestProgramCustomToolPermission(t *testing.T) {
 }
 
 func TestProgramCustomToolSettledByItsAgent(t *testing.T) {
-	for _, mode := range []string{"cancel", "archive"} {
-		t.Run(mode, func(t *testing.T) {
-			f := newProgramFixture(t)
-			tool := f.createCustom(t, "ticket")
-			f.authorizeCustom(t, tool)
-			asking := f.createCustom(t, "asking")
-			claim := uuid.New()
-			_, found := f.claim(t, asking.ID, claim)
-			require.True(t, found)
-			f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
-				_, err := h.OpenProgramPermission(t.Context(),
-					agentexecution.ProgramToolRef{ID: asking.ID, ProcessID: f.process, ClaimID: claim},
-					programPermission(t), nil)
-				require.NoError(t, err)
-			})
-			reason := "The agent was canceled before this call completed."
-			if mode == "cancel" {
-				f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
-					_, err := h.Cancel(t.Context(), agentexecution.CancelInput{Reason: "agent_canceled",
-						Message: "canceled"})
-					require.NoError(t, err)
-				})
-				state, outcome := programState(t, f, asking.ID)
-				require.Equal(t, []string{"completed", "canceled"}, []string{state, outcome},
-					"canceling the agent cancels pending approvals too")
-			} else {
-				reason = "The agent is no longer active."
-				_, err := f.pool.Exec(t.Context(), `UPDATE agents SET state='archived',archived_at=now() WHERE id=$1`,
-					f.agent)
-				require.NoError(t, err)
-				cell := agentexecution.NewCell(f.pool, nil, nil, nil)
-				reapable, err := cell.ListProgramToolReapable(t.Context(), agentexecution.ReapableProgramTool{}, 10)
-				require.NoError(t, err)
-				require.Len(t, reapable, 2)
-				f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
-					reaped, err := h.ReapProgramTool(t.Context(), tool.ID)
-					require.NoError(t, err)
-					require.True(t, reaped)
-				})
-			}
-			state, outcome := programState(t, f, tool.ID)
-			require.Equal(t, []string{"completed", "failed"}, []string{state, outcome})
-			data, _ := programResult(t, f, tool.ID)
-			var body map[string]string
-			require.NoError(t, json.Unmarshal([]byte(data), &body))
-			require.Equal(t, "outcome_unknown", body["error_code"])
-			require.Contains(t, body["message"], reason)
-			f.try(t, func(h *agentexecution.Handle) {
-				_, err := h.CompleteProgramCustomTool(t.Context(), tool.ID, "succeeded", nil)
-				require.ErrorIs(t, err, storeerr.ErrToolCallCompleted, "a late result is refused")
-			})
-		})
-	}
+	f := newProgramFixture(t)
+	tool := f.createCustom(t, "ticket")
+	f.authorizeCustom(t, tool)
+	asking := f.createCustom(t, "asking")
+	claim := uuid.New()
+	_, found := f.claim(t, asking.ID, claim)
+	require.True(t, found)
+	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
+		_, err := h.OpenProgramPermission(t.Context(),
+			agentexecution.ProgramToolRef{ID: asking.ID, ProcessID: f.process, ClaimID: claim},
+			programPermission(t), nil)
+		require.NoError(t, err)
+	})
+	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
+		_, err := h.Cancel(t.Context(), agentexecution.CancelInput{Reason: "agent_canceled", Message: "canceled"})
+		require.NoError(t, err)
+	})
+	state, _ := programState(t, f, tool.ID)
+	require.Equal(t, "ready", state, "canceling the agent stops its turn, not calls commands left open")
+	state, _ = programState(t, f, asking.ID)
+	require.Equal(t, "awaiting_permission", state)
+
+	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
+		archived, err := h.Archive(t.Context(), uuid.Nil)
+		require.NoError(t, err)
+		require.True(t, archived)
+	})
+	state, outcome := programState(t, f, asking.ID)
+	require.Equal(t, []string{"completed", "canceled"}, []string{state, outcome})
+	state, outcome = programState(t, f, tool.ID)
+	require.Equal(t, []string{"completed", "failed"}, []string{state, outcome})
+	data, _ := programResult(t, f, tool.ID)
+	var body map[string]string
+	require.NoError(t, json.Unmarshal([]byte(data), &body))
+	require.Equal(t, "outcome_unknown", body["error_code"])
+	require.Contains(t, body["message"], "The agent was archived before this call completed.")
+	f.try(t, func(h *agentexecution.Handle) {
+		_, err := h.CompleteProgramCustomTool(t.Context(), tool.ID, "succeeded", nil)
+		require.ErrorIs(t, err, storeerr.ErrToolCallCompleted, "a late result is refused")
+	})
 }
 
 func TestProgramCustomToolsCountAgainstLaterCommands(t *testing.T) {

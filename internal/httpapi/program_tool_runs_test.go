@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/benbjohnson/clock"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
@@ -193,4 +194,44 @@ func TestDaemonSocketHubRegisterRacingWithCloseNeverStrandsASocket(t *testing.T)
 			t.Fatal("Close deadlocked waiting for a socket")
 		}
 	}
+}
+
+func TestProgramToolRunsDrainWaitsOnlyForTheGraceWindow(t *testing.T) {
+	t.Parallel()
+	runs := &programToolRuns{pending: make(chan struct{}, 4)}
+	id := uuid.New()
+	run, _, started := runs.begin(t.Context(), id)
+	require.True(t, started)
+	runs.close()
+	require.False(t, runs.admit(), "a closing server takes no new calls")
+	closed, _, started := runs.begin(t.Context(), uuid.New())
+	require.Nil(t, closed, "a closing server starts no runs")
+	require.False(t, started)
+
+	timer := clock.NewMock()
+	drained := make(chan bool, 1)
+	go func() { drained <- runs.drain(timer, time.Minute) }()
+	timer.Add(30 * time.Second)
+	select {
+	case <-drained:
+		t.Fatal("drain returned before the run finished or the grace window ended")
+	case <-time.After(50 * time.Millisecond):
+	}
+	runs.end(id, run)
+	select {
+	case finished := <-drained:
+		require.True(t, finished, "a run that finishes inside the window is not canceled")
+	case <-time.After(5 * time.Second):
+		t.Fatal("drain did not return once the run ended")
+	}
+
+	held := &programToolRuns{}
+	held.running.Add(1)
+	defer held.running.Done()
+	go func() { drained <- held.drain(timer, time.Minute) }()
+	require.Eventually(t, func() bool {
+		timer.Add(time.Minute)
+		return len(drained) == 1
+	}, 5*time.Second, time.Millisecond)
+	require.False(t, <-drained, "drain gives up when the grace window ends")
 }

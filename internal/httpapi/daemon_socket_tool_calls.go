@@ -70,6 +70,15 @@ func rejectToolCall(code, format string, args ...any) error {
 		message: fmt.Sprintf(format, args...)}
 }
 
+// programMCPNotReady refuses a call, before recording it, while the agent's MCP servers
+// are not ready. Preparing them can fail for a while (a server starting, a cooldown after
+// a failed connection), so the caller retries instead of treating the tools as gone.
+func programMCPNotReady(cause error) error {
+	return toolCallRejectedError{status: daemonprotocol.AckStatusTransientError,
+		code:    daemonprotocol.ErrorCodeToolCallNotReady,
+		message: "the agent's MCP servers are not ready yet; try again shortly: " + cause.Error()}
+}
+
 type servedToolCall struct {
 	detached  chan struct{}
 	done      chan struct{}
@@ -116,6 +125,13 @@ func (s *daemonSocket) handleToolCallOffer(ctx context.Context, msg daemonprotoc
 		return nil
 	}
 	runs := &s.server.programToolRuns
+	if runs.closed() {
+		s.workMu.Unlock()
+		s.replyToolCall(ctx, offer, daemonprotocol.ToolCallReport{
+			AckStatus: daemonprotocol.AckStatusTransientError, ErrorCode: daemonprotocol.ErrorCodeToolCallNotReady,
+			Error: "the server is shutting down; try again"})
+		return nil
+	}
 	if !runs.admit() {
 		s.workMu.Unlock()
 		s.replyToolCall(ctx, offer, daemonprotocol.ToolCallReport{
@@ -484,15 +500,23 @@ func (s *Server) offerProgramToolCall(
 	}
 	uncallable := rejectToolCall(daemonprotocol.ErrorCodeToolCallUnavailable,
 		"tool %q cannot be called from commands", offer.Name)
-	prepareMCP := func() {
-		if err := s.programToolExecutor.PrepareProgramMCPConnections(
-			ctx, authority.OrgID, program.ProjectID, program.AgentID, program.AgentConfigID); err != nil && ctx.Err() == nil {
+	prepareMCP := func() error {
+		err := s.programToolExecutor.PrepareProgramMCPConnections(
+			ctx, authority.OrgID, program.ProjectID, program.AgentID, program.AgentConfigID)
+		if err != nil && ctx.Err() == nil {
 			s.log.Warn("prepare program mcp connections", "agent_id", program.AgentID, "error", err)
 		}
+		return err
 	}
 	if offer.Name == toolcatalog.ToolNameToolSearch {
 		if program.CodeModeEnabled {
-			prepareMCP()
+			// A search while servers are not ready would silently leave their tools out.
+			if err := prepareMCP(); err != nil {
+				if ctx.Err() != nil {
+					return ref, nil, err
+				}
+				return ref, nil, programMCPNotReady(err)
+			}
 		}
 		specs, contract, err := tools.AgentConfigToolSpecs(
 			ctx, s.store, program.ProjectID, program.AgentID, program.AgentConfigID)
@@ -531,15 +555,22 @@ func (s *Server) offerProgramToolCall(
 	if !program.CodeModeEnabled {
 		return ref, nil, uncallable
 	}
+	var prepareErr error
 	if toolcatalog.IsMCPRuntimeToolName(offer.Name) {
-		prepareMCP()
+		prepareErr = prepareMCP()
 	}
 	spec, _, found, err := tools.AgentConfigToolSpec(
 		ctx, s.store, program.ProjectID, program.AgentID, program.AgentConfigID, offer.Name)
 	if err != nil {
 		return ref, nil, err
 	}
-	if !found {
+	switch {
+	case !found && prepareErr != nil && ctx.Err() != nil:
+		return ref, nil, prepareErr
+	case !found && prepareErr != nil:
+		// An MCP tool is listed only once its server is ready, so the tool may come back.
+		return ref, nil, programMCPNotReady(prepareErr)
+	case !found:
 		return ref, nil, rejectToolCall(daemonprotocol.ErrorCodeToolCallUnavailable,
 			"tool %q is not available to this agent", offer.Name)
 	}

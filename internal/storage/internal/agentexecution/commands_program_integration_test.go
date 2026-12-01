@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -201,13 +202,30 @@ func TestProgramToolSchema(t *testing.T) {
 	require.Equal(t, "25006", sqlState(t, u, stmt(`UPDATE tool_calls SET caller='model' WHERE id=$1`, child.ID)))
 	require.Equal(t, "25006", sqlState(t, u, stmt(`UPDATE tool_calls SET provider_call_id='other' WHERE id=$1`, child.ID)))
 	ready := stmt(`UPDATE tool_calls SET state='ready' WHERE id=$1`, child.ID)
+	owner, other := uuid.New(), uuid.New()
+	claimed := func(claim uuid.UUID, lease string) statement {
+		return stmt(`UPDATE tool_calls SET state='ready',program_claim_id=$2,
+ program_claim_expires_at=statement_timestamp()+$3::interval WHERE id=$1`, child.ID, claim, lease)
+	}
+	running := func(claim uuid.UUID) statement {
+		return stmt(`UPDATE tool_calls SET state='running',program_claim_id=$2 WHERE id=$1`, child.ID, claim)
+	}
 	require.Equal(t, "23514", sqlState(t, u, ready, stmt(`UPDATE tool_calls SET state='waiting' WHERE id=$1`, child.ID)))
+	require.Equal(t, "23514", sqlState(t, u, claimed(owner, "1 minute"),
+		stmt(`UPDATE tool_calls SET state='waiting' WHERE id=$1`, child.ID)), "a program call never waits")
 	require.Equal(t, "23514", sqlState(t, u, ready,
 		stmt(`UPDATE tool_calls SET state='running',runtime_lock_id=$2 WHERE id=$1`, child.ID, f.lease)))
-	require.Equal(t, "23514", sqlState(t, u, stmt(`UPDATE tool_calls SET state='ready',program_claim_id=$2,
- program_claim_expires_at=statement_timestamp() WHERE id=$1`, child.ID, uuid.New())))
-	require.Empty(t, sqlState(t, u, ready, stmt(`UPDATE tool_calls SET state='waiting',program_claim_id=$2,
- program_claim_expires_at=statement_timestamp() WHERE id=$1`, child.ID, uuid.New())))
+	require.Empty(t, sqlState(t, u, claimed(owner, "1 minute")), "a claimed call stays ready until it starts")
+	require.Equal(t, "23514", sqlState(t, u, claimed(owner, "1 minute"), claimed(other, "1 minute")),
+		"a live claim cannot be taken over")
+	require.Empty(t, sqlState(t, u, claimed(owner, "-1 second"), claimed(other, "1 minute")),
+		"an expired claim can be taken over")
+	require.Empty(t, sqlState(t, u, claimed(owner, "1 minute"), running(owner)))
+	require.Equal(t, "23514", sqlState(t, u, claimed(owner, "-1 second"), running(owner)),
+		"a holder whose claim expired cannot start the call")
+	require.Equal(t, "23514", sqlState(t, u, claimed(owner, "-1 second"), running(other)),
+		"a call starts only under the claim that holds it")
+	require.Equal(t, "23514", sqlState(t, u, ready, running(owner)))
 	require.Equal(t, "23514", sqlState(t, u, stmt(`INSERT INTO processes(org_id,project_id,agent_id,tool_call_id,
  runtime_lock_id,agent_machine_binding_id,machine_id,execution_spec,state,execution_granted_at,source_started_at,
  state_changed_at,created_at,updated_at,last_activity_at) SELECT org_id,project_id,agent_id,$2,runtime_lock_id,
@@ -325,10 +343,8 @@ func TestProgramToolFlows(t *testing.T) {
 				require.Equal(t, "completed", state)
 				require.Equal(t, "denied", outcome)
 			} else {
-				if mode == "allow" {
-					require.Equal(t, "waiting", state)
-				} else {
-					require.Equal(t, "ready", state)
+				require.Equal(t, "ready", state)
+				if mode != "allow" {
 					execute := uuid.New()
 					phase, found = f.claim(t, tool.ID, execute)
 					require.True(t, found)
@@ -416,13 +432,7 @@ func TestProgramToolProcessFence(t *testing.T) {
 	})
 	reapable, err = cell.ListProgramToolReapable(t.Context(), agentexecution.ReapableProgramTool{}, 10)
 	require.NoError(t, err)
-	require.Len(t, reapable, 1)
-	require.False(t, reapable[0].CreatedAt.IsZero())
-	require.Equal(t, agentexecution.ReapableProgramTool{ID: tool.ID, ProjectID: f.project, AgentID: f.agent,
-		CreatedAt: reapable[0].CreatedAt}, reapable[0])
-	behind, err := cell.ListProgramToolReapable(t.Context(), reapable[0], 10)
-	require.NoError(t, err)
-	require.Empty(t, behind)
+	require.Empty(t, reapable, "archiving closes its calls, so cleanup never scans waiting approvals")
 	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
 		reaped, err := h.ReapProgramTool(t.Context(), tool.ID)
 		require.NoError(t, err)
@@ -505,7 +515,7 @@ func TestProgramToolClaimLeases(t *testing.T) {
 		_, err := h.AuthorizeProgramTool(t.Context(), builtInRef, time.Minute)
 		require.NoError(t, err)
 	})
-	requireProgramToolLostByServer(t, f, builtIn.ID)
+	requireProgramToolLostByServer(t, f, builtInRef)
 
 	var mcp agentexecution.ProgramTool
 	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
@@ -521,11 +531,15 @@ func TestProgramToolClaimLeases(t *testing.T) {
 		_, err := h.AuthorizeProgramTool(t.Context(), mcpRef, time.Minute)
 		require.NoError(t, err)
 	})
-	requireProgramToolLostByServer(t, f, mcp.ID)
+	requireProgramToolLostByServer(t, f, mcpRef)
 }
 
-func requireProgramToolLostByServer(t *testing.T, f programFixture, id uuid.UUID) {
+func requireProgramToolLostByServer(t *testing.T, f programFixture, ref agentexecution.ProgramToolRef) {
 	t.Helper()
+	id := ref.ID
+	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
+		require.NoError(t, h.RunProgramTool(t.Context(), ref))
+	})
 	_, err := f.pool.Exec(t.Context(), `UPDATE tool_calls
 		SET program_claim_expires_at=statement_timestamp()-interval '1 second' WHERE id=$1`, id)
 	require.NoError(t, err)
@@ -609,14 +623,10 @@ func TestProgramToolsIgnoredByTurnControl(t *testing.T) {
 			var interactionState string
 			require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT state FROM agent_interactions WHERE id=$1`,
 				opened.ID).Scan(&interactionState))
-			state, outcome := programState(t, f, tool.ID)
-			if mode == "supersede" {
-				require.Equal(t, "open", interactionState)
-				require.Equal(t, "awaiting_permission", state)
-			} else {
-				require.Equal(t, "canceled", interactionState)
-				require.Equal(t, []string{"completed", "canceled"}, []string{state, outcome})
-			}
+			state, _ := programState(t, f, tool.ID)
+			require.Equal(t, "open", interactionState,
+				"a call can outlive the turn that started it, so turn control leaves it alone")
+			require.Equal(t, "awaiting_permission", state)
 		})
 	}
 }
@@ -678,8 +688,12 @@ func TestProgramToolKeyResumesAcrossCommands(t *testing.T) {
 	require.Equal(t, first.ID, replay.ID)
 
 	canceled := second.create(t, "cancel-job")
+	cancelRef := agentexecution.ProgramToolRef{ID: canceled.ID, ProcessID: second.process, ClaimID: uuid.New()}
+	_, found = second.claim(t, canceled.ID, cancelRef.ClaimID)
+	require.True(t, found)
 	second.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
-		_, err := h.Cancel(t.Context(), agentexecution.CancelInput{Reason: "agent_canceled", Message: "canceled"})
+		_, err := h.CompleteProgramTool(t.Context(), cancelRef, "canceled",
+			[]agentexecution.Content{{Kind: "structured_data", Data: json.RawMessage(`{"reason":"stopped"}`)}})
 		require.NoError(t, err)
 	})
 	state, outcome := programState(t, f, canceled.ID)
@@ -697,7 +711,7 @@ func TestProgramToolKeyResumesAcrossCommands(t *testing.T) {
 	require.Equal(t, canceled.ID, canceledReplay.ID)
 }
 
-func TestProgramToolCallsSurviveProcessEndingAndReapWhenAgentInactive(t *testing.T) {
+func TestProgramToolCallsSurviveProcessEnding(t *testing.T) {
 	f := newProgramFixture(t)
 	create := func(owner programFixture, key, toolType string) agentexecution.ProgramTool {
 		t.Helper()
@@ -741,9 +755,6 @@ func TestProgramToolCallsSurviveProcessEndingAndReapWhenAgentInactive(t *testing
 	_, err = f.pool.Exec(t.Context(),
 		`UPDATE agents SET state='archived', archived_at=statement_timestamp() WHERE id=$1`, f.agent)
 	require.NoError(t, err)
-	reapable, err = cell.ListProgramToolReapable(t.Context(), agentexecution.ReapableProgramTool{}, 10)
-	require.NoError(t, err)
-	require.Len(t, reapable, 2, "both calls are reapable once the agent is inactive")
 	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
 		reaped, err := h.ReapProgramTool(t.Context(), idle.ID)
 		require.NoError(t, err)
@@ -779,7 +790,15 @@ func TestProgramToolArchiveEndsOpenCalls(t *testing.T) {
 	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
 		_, err := h.AuthorizeProgramTool(t.Context(), runRef, time.Minute)
 		require.NoError(t, err)
+		require.NoError(t, h.RunProgramTool(t.Context(), runRef))
 		interaction, err = h.OpenProgramPermission(t.Context(), askRef, programPermission(t), nil)
+		require.NoError(t, err)
+	})
+	claimedRef := agentexecution.ProgramToolRef{ID: f.create(t, "claimed").ID, ProcessID: f.process, ClaimID: uuid.New()}
+	_, found = f.claim(t, claimedRef.ID, claimedRef.ClaimID)
+	require.True(t, found)
+	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
+		_, err := h.AuthorizeProgramTool(t.Context(), claimedRef, time.Minute)
 		require.NoError(t, err)
 	})
 	readyRef := agentexecution.ProgramToolRef{ID: ready.ID, ProcessID: f.process, ClaimID: uuid.New()}
@@ -803,6 +822,7 @@ func TestProgramToolArchiveEndsOpenCalls(t *testing.T) {
 		outcome string
 	}{
 		{running.ID, "failed"}, {asking.ID, "canceled"}, {ready.ID, "canceled"}, {pending.ID, "canceled"},
+		{claimedRef.ID, "canceled"}, // claimed but never started, so it cannot have taken effect
 	} {
 		state, outcome := programState(t, f, want.id)
 		require.Equal(t, []string{"completed", want.outcome}, []string{state, outcome})
@@ -912,4 +932,135 @@ func TestProgramToolRunnableListsCallsNoServerHolds(t *testing.T) {
  WHERE id=$1`, claimed)
 	require.NoError(t, err)
 	require.Contains(t, runnable(), claimed, "a call whose authorizer stopped can be authorized again")
+}
+
+func TestProgramToolClaimExpiringBeforeExecutionIsRecovered(t *testing.T) {
+	f := newProgramFixture(t)
+	cell := agentexecution.NewCell(f.pool, nil, nil, nil)
+	tool := f.create(t, "recovered")
+	stale := agentexecution.ProgramToolRef{ID: tool.ID, ProcessID: f.process, ClaimID: uuid.New()}
+	_, found := f.claim(t, tool.ID, stale.ClaimID)
+	require.True(t, found)
+	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
+		_, err := h.AuthorizeProgramTool(t.Context(), stale, time.Minute)
+		require.NoError(t, err)
+	})
+	state, _ := programState(t, f, tool.ID)
+	require.Equal(t, "ready", state, "an authorized call stays ready until its server starts it")
+	_, found = f.claim(t, tool.ID, uuid.New())
+	require.False(t, found, "a live claim on a ready call is exclusive")
+	runnable := func() bool {
+		t.Helper()
+		rows, err := cell.ListProgramToolRunnable(t.Context(), 1000)
+		require.NoError(t, err)
+		return slices.ContainsFunc(rows, func(row agentexecution.RunnableProgramTool) bool { return row.ID == tool.ID })
+	}
+	require.False(t, runnable())
+
+	_, err := f.pool.Exec(t.Context(), `UPDATE tool_calls
+		SET program_claim_expires_at=statement_timestamp()-interval '1 second' WHERE id=$1`, tool.ID)
+	require.NoError(t, err)
+	f.try(t, func(h *agentexecution.Handle) {
+		require.ErrorIs(t, h.RunProgramTool(t.Context(), stale), storeerr.ErrProgramToolCallClaimLost,
+			"a server whose claim expired cannot start the call")
+	})
+	reapable, err := cell.ListProgramToolReapable(t.Context(), agentexecution.ReapableProgramTool{}, 1000)
+	require.NoError(t, err)
+	require.False(t, slices.ContainsFunc(reapable, func(row agentexecution.ReapableProgramTool) bool {
+		return row.ID == tool.ID
+	}), "a call that never started is not failed as outcome_unknown")
+	require.True(t, runnable(), "recovery picks up a claimed call that never started")
+
+	recovered := agentexecution.ProgramToolRef{ID: tool.ID, ProcessID: f.process, ClaimID: uuid.New()}
+	phase, found := f.claim(t, tool.ID, recovered.ClaimID)
+	require.True(t, found)
+	require.Equal(t, agentexecution.ProgramToolExecute, phase)
+	for name, command := range map[string]func(*agentexecution.Handle) error{
+		"dispatch": func(h *agentexecution.Handle) error {
+			_, err := h.DispatchProgramTool(t.Context(), stale)
+			return err
+		},
+		"run":     func(h *agentexecution.Handle) error { return h.RunProgramTool(t.Context(), stale) },
+		"release": func(h *agentexecution.Handle) error { return h.ReleaseProgramTool(t.Context(), stale) },
+		"complete": func(h *agentexecution.Handle) error {
+			_, err := h.CompleteProgramTool(t.Context(), stale, "succeeded", nil)
+			return err
+		},
+	} {
+		f.try(t, func(h *agentexecution.Handle) {
+			require.ErrorIs(t, command(h), storeerr.ErrProgramToolCallClaimLost,
+				"the server that lost its claim cannot %s the call", name)
+		})
+	}
+	require.ErrorIs(t, cell.RenewProgramTool(t.Context(), f.agent, stale, time.Minute),
+		storeerr.ErrProgramToolCallClaimLost)
+	require.NoError(t, cell.RenewProgramTool(t.Context(), f.agent, recovered, time.Minute))
+	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
+		dispatch, err := h.DispatchProgramTool(t.Context(), recovered)
+		require.NoError(t, err)
+		require.Equal(t, agentexecution.ToolDispatchReady, dispatch)
+		require.NoError(t, h.RunProgramTool(t.Context(), recovered))
+	})
+	state, _ = programState(t, f, tool.ID)
+	require.Equal(t, "running", state)
+	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
+		_, err := h.CompleteProgramTool(t.Context(), recovered, "succeeded",
+			[]agentexecution.Content{{Kind: "text", Text: "done once"}})
+		require.NoError(t, err)
+	})
+	state, outcome := programState(t, f, tool.ID)
+	require.Equal(t, []string{"completed", "succeeded"}, []string{state, outcome})
+}
+
+func TestProgramToolReapableListsOnlyExpiredRunningCalls(t *testing.T) {
+	f := newProgramFixture(t)
+	cell := agentexecution.NewCell(f.pool, nil, nil, nil)
+	start := func(key string) agentexecution.ProgramToolRef {
+		t.Helper()
+		ref := agentexecution.ProgramToolRef{ID: f.create(t, key).ID, ProcessID: f.process, ClaimID: uuid.New()}
+		_, found := f.claim(t, ref.ID, ref.ClaimID)
+		require.True(t, found)
+		f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
+			_, err := h.AuthorizeProgramTool(t.Context(), ref, time.Minute)
+			require.NoError(t, err)
+			require.NoError(t, h.RunProgramTool(t.Context(), ref))
+		})
+		return ref
+	}
+	first, second, live := start("first"), start("second"), start("live")
+	f.create(t, "pending")
+	asking := agentexecution.ProgramToolRef{ID: f.create(t, "asking").ID, ProcessID: f.process, ClaimID: uuid.New()}
+	_, found := f.claim(t, asking.ID, asking.ClaimID)
+	require.True(t, found)
+	f.tx(t, func(_ *agentexecution.Unit, h *agentexecution.Handle) {
+		_, err := h.OpenProgramPermission(t.Context(), asking, programPermission(t), nil)
+		require.NoError(t, err)
+	})
+	_, err := f.pool.Exec(t.Context(), `UPDATE tool_calls SET program_claim_expires_at=CASE id
+ WHEN $1 THEN statement_timestamp()-interval '2 seconds' ELSE statement_timestamp()-interval '1 second' END
+ WHERE id IN ($1,$2)`, first.ID, second.ID)
+	require.NoError(t, err)
+
+	page, err := cell.ListProgramToolReapable(t.Context(), agentexecution.ReapableProgramTool{}, 1)
+	require.NoError(t, err)
+	require.Len(t, page, 1)
+	require.Equal(t, first.ID, page[0].ID, "the longest-expired call comes first")
+	require.Equal(t, []uuid.UUID{f.project, f.agent}, []uuid.UUID{page[0].ProjectID, page[0].AgentID})
+	page, err = cell.ListProgramToolReapable(t.Context(), page[0], 10)
+	require.NoError(t, err)
+	require.Len(t, page, 1)
+	require.Equal(t, second.ID, page[0].ID)
+	page, err = cell.ListProgramToolReapable(t.Context(), page[0], 10)
+	require.NoError(t, err)
+	require.Empty(t, page, "live, pending, and approval-waiting calls are not cleanup work")
+	_ = live
+
+	rows, err := f.pool.Query(t.Context(), `EXPLAIN (COSTS OFF) SELECT c.id FROM tool_calls c
+ WHERE c.caller='program' AND c.state='running' AND c.program_claim_expires_at<=statement_timestamp()
+ ORDER BY c.program_claim_expires_at,c.id LIMIT 10`)
+	require.NoError(t, err)
+	plan, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	require.NoError(t, err)
+	require.Contains(t, strings.Join(plan, "\n"), "tool_calls_program_running_idx",
+		"cleanup reads only running calls")
 }

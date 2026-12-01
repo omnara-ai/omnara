@@ -17,21 +17,32 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// startProgramToolCommand runs a run_command call whose command may call tools.
+func startProgramToolCommand(
+	t *testing.T, fixture processDaemonFixture,
+) (parent uuid.UUID, process executionstore.ProcessRecord, config executionstore.AgentConfigRecord) {
+	t.Helper()
+	ctx := t.Context()
+	store, execution := fixture.Store, fixture.Store.Execution()
+	config = storagefixture.SeedAgentConfig(t, ctx, store.Models(), execution, testOrgID, testProjectID,
+		testAgentConfigYAML()+"code_mode:\n  enabled: true\n")
+	_, err := store.pool.Exec(ctx, `UPDATE agents SET current_config_id=$1 WHERE id=$2`, config.ID, fixture.AgentID)
+	require.NoError(t, err)
+	parent = createToolCallForProcessTest(t, ctx, fixture, "program_parent", "run_command")
+	process, err = startProcessForTest(ctx, store, executionstore.ExecuteToolCallInput{
+		ProjectID: testProjectID, AgentID: fixture.AgentID, ToolCallID: parent, RuntimeLockID: fixture.Lock.ID,
+	}, executionstore.CreateProcessInput{ExecutionSpec: processcmd.ForShell("sleep 60", "sh", ""),
+		AgentMachineBindingID: fixture.BindingID, Cwd: "/work"})
+	require.NoError(t, err)
+	return parent, process, config
+}
+
 func TestProgramToolCallsStore(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	fixture := newProcessDaemonFixture(t, ctx, "program-tool-calls")
 	store, execution := fixture.Store, fixture.Store.Execution()
-	config := storagefixture.SeedAgentConfig(t, ctx, store.Models(), execution, testOrgID, testProjectID,
-		testAgentConfigYAML()+"code_mode:\n  enabled: true\n")
-	_, err := store.pool.Exec(ctx, `UPDATE agents SET current_config_id=$1 WHERE id=$2`, config.ID, fixture.AgentID)
-	require.NoError(t, err)
-	parent := createToolCallForProcessTest(t, ctx, fixture, "program_parent", "run_command")
-	process, err := startProcessForTest(ctx, store, executionstore.ExecuteToolCallInput{
-		ProjectID: testProjectID, AgentID: fixture.AgentID, ToolCallID: parent, RuntimeLockID: fixture.Lock.ID,
-	}, executionstore.CreateProcessInput{ExecutionSpec: processcmd.ForShell("sleep 60", "sh", ""),
-		AgentMachineBindingID: fixture.BindingID, Cwd: "/work"})
-	require.NoError(t, err)
+	parent, process, config := startProgramToolCommand(t, fixture)
 	offerFlag := func() bool {
 		t.Helper()
 		offers, err := execution.ListDaemonProcessOffers(ctx, executionstore.DaemonWorkInput{
@@ -86,11 +97,12 @@ func TestProgramToolCallsStore(t *testing.T) {
 		ref := claim(executionstore.ProgramToolCallPhaseAuthorize, id)
 		authorized, err := execution.AuthorizeProgramToolCall(ctx, ref, time.Minute)
 		require.NoError(t, err)
-		require.Equal(t, executionstore.ToolCallStateWaiting, authorized.State)
-		waiting, found, err := execution.GetProgramToolCall(ctx, testProjectID, fixture.AgentID, process.ID, id)
+		require.Equal(t, executionstore.ToolCallStateReady, authorized.State,
+			"an authorized call stays ready under its claim until it starts")
+		ready, found, err := execution.GetProgramToolCall(ctx, testProjectID, fixture.AgentID, process.ID, id)
 		require.NoError(t, err)
 		require.True(t, found)
-		require.Equal(t, executionstore.ToolCallStateWaiting, waiting.State)
+		require.Equal(t, executionstore.ToolCallStateReady, ready.State)
 		return ref
 	}
 
@@ -216,11 +228,21 @@ func TestProgramToolCallsStore(t *testing.T) {
 		ProjectID: testProjectID, AgentID: fixture.AgentID, ProcessID: process.ID, Key: programKey("late"),
 		Name: "storage_read", Type: "built_in", Input: json.RawMessage(`{}`)})
 	require.ErrorIs(t, err, storeerr.ErrProcessTerminal)
+	_, err = store.pool.Exec(ctx, `UPDATE tool_calls SET program_claim_expires_at=statement_timestamp()
+ WHERE id=$1`, third.ID)
+	require.NoError(t, err)
 	reaped, err := execution.ReapProgramToolCalls(ctx, 10)
 	require.NoError(t, err)
-	require.Zero(t, reaped, "calls survive process exit while the agent is active")
-	_, err = store.pool.Exec(ctx,
-		`UPDATE agents SET state='archived',archived_at=statement_timestamp() WHERE id=$1`, fixture.AgentID)
+	require.Zero(t, reaped, "a claimed call that never started is claimed again, not ended")
+	approved = claim(executionstore.ProgramToolCallPhaseExecute, third.ID)
+	started, err = execution.ExecuteProgramToolCall(ctx, approved,
+		func(*executionstore.ToolCallReader) (executionstore.ToolCallCommand, error) {
+			return executionstore.StartToolCallAsync(), nil
+		})
+	require.NoError(t, err)
+	require.Equal(t, executionstore.ToolCallDispositionRunning, started.Disposition)
+	_, err = store.pool.Exec(ctx, `UPDATE tool_calls SET program_claim_expires_at=statement_timestamp()
+ WHERE id=$1`, third.ID)
 	require.NoError(t, err)
 	reaped, err = execution.ReapProgramToolCalls(ctx, 10)
 	require.NoError(t, err)
@@ -235,3 +257,74 @@ func TestProgramToolCallsStore(t *testing.T) {
 }
 
 func programKey(label string) string { return uuid.NewSHA1(uuid.NameSpaceOID, []byte(label)).String() }
+
+func TestTurnTraceLeavesProgramToolCallsToTheirCommand(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	fixture := newProcessDaemonFixture(t, ctx, "program-tool-call-trace")
+	store, execution := fixture.Store, fixture.Store.Execution()
+	parent, process, _ := startProgramToolCommand(t, fixture)
+	_, found, err := acceptDaemonProcessForTest(ctx, store, testOrgID, fixture.MachineID, fixture.RuntimeID, process.ID)
+	require.NoError(t, err)
+	require.True(t, found)
+	_, err = execution.MarkProcessStarted(ctx, executionstore.MarkProcessStartedInput{
+		ProjectID: testProjectID, AgentID: fixture.AgentID, ID: process.ID, Authority: fixture.authority(),
+		SourceStartedAt: fixture.Now.Add(time.Second)})
+	require.NoError(t, err)
+	call, err := execution.CreateProgramToolCall(ctx, executionstore.CreateProgramToolCallInput{
+		ProjectID: testProjectID, AgentID: fixture.AgentID, ProcessID: process.ID, Key: programKey("spawn"),
+		Name: "storage_read", Type: "built_in", Input: json.RawMessage(`{"path":"notes.md"}`)})
+	require.NoError(t, err)
+	ref := executionstore.ProgramToolCallRef{ProjectID: testProjectID, AgentID: fixture.AgentID,
+		ProcessID: process.ID, ToolCallID: call.ID, ClaimID: uuid.New()}
+	_, found, err = execution.ClaimProgramToolCall(ctx, ref, time.Minute)
+	require.NoError(t, err)
+	require.True(t, found)
+	_, err = execution.AuthorizeProgramToolCall(ctx, ref, time.Minute)
+	require.NoError(t, err)
+	_, err = execution.CompleteProgramToolCall(ctx, executionstore.CompleteProgramToolCallInput{
+		ProgramToolCallRef: ref, Outcome: executionstore.ToolResultOutcomeSucceeded,
+		ResultContentParts: json.RawMessage(`[{"type":"text","text":"done"}]`)})
+	require.NoError(t, err)
+	exitCode := 0
+	_, err = execution.CompleteProcess(ctx, executionstore.CompleteProcessInput{ProjectID: testProjectID,
+		AgentID: fixture.AgentID, ID: process.ID, RuntimeLockID: fixture.Lock.ID,
+		State: executionstore.ProcessStateExited, ExitCode: &exitCode, SourceEndedAt: fixture.Now.Add(2 * time.Second)})
+	require.NoError(t, err)
+
+	parentRecord, err := execution.GetToolCall(ctx, testProjectID, fixture.AgentID, parent)
+	require.NoError(t, err)
+	turn, err := execution.LoadTurnTrace(ctx, testProjectID, fixture.AgentID, parentRecord.TurnID)
+	require.NoError(t, err)
+	var traced []uuid.UUID
+	for _, toolCall := range turn.ToolCalls {
+		traced = append(traced, toolCall.ID)
+	}
+	require.Contains(t, traced, parent)
+	require.NotContains(t, traced, call.ID, "calls made by commands are not traced yet")
+
+	// A turn started by a call a command made links to the span of that command's run_command call.
+	other := newProcessDaemonFixtureInStore(
+		t, ctx, store, fixture.UserID, "program-tool-call-trace-child", time.Now().UTC())
+	input, _, _, err := other.Store.Execution().CreateAgentContentInput(ctx,
+		executionstore.CreateAgentContentInputInput{
+			ProjectID: testProjectID, AgentID: other.AgentID, Actor: mustOmnaraActorParams(t, other.UserID),
+			ContentBlocks: json.RawMessage(`[{"type":"text","text":"hello"}]`), IdempotencyKey: "program-spawned",
+			DeliveryMode: executionstore.DeliveryModeSteering,
+		})
+	require.NoError(t, err)
+	_, err = store.pool.Exec(ctx, `UPDATE agent_inputs SET source_link_kind='spawned_by',source_tool_call_id=$2
+ WHERE id=$1`, input.ID, call.ID)
+	require.NoError(t, err)
+	_, found = admitNextAgentInputAndOpenTurnForTest(t, ctx, store, testProjectID, other.AgentID, other.Lock.ID)
+	require.True(t, found)
+	var childTurn uuid.UUID
+	require.NoError(t, store.pool.QueryRow(ctx, `
+		SELECT id FROM agent_turns WHERE agent_id = $1 ORDER BY turn_sequence DESC LIMIT 1`,
+		other.AgentID).Scan(&childTurn))
+	child, err := execution.LoadTurnTrace(ctx, testProjectID, other.AgentID, childTurn)
+	require.NoError(t, err)
+	require.Len(t, child.Links, 1)
+	require.Equal(t, parent, child.Links[0].ToolCallID, "the link names a span the parent trace has")
+	require.Equal(t, parentRecord.TurnID, child.Links[0].TurnID)
+}

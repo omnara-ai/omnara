@@ -65,6 +65,7 @@ type Server struct {
 	programToolRuns                     programToolRuns
 	programToolDriver                   *programToolDriver
 	programToolRecoveryInterval         time.Duration
+	programToolShutdownGrace            time.Duration
 	recorder                            *metrics.HTTPRecorder
 	integrationInboxIntake              *metrics.IntegrationInboxIntakeRecorder
 	daemonRecorder                      *metrics.DaemonRecorder
@@ -411,6 +412,7 @@ func New(log *slog.Logger, store *storage.Store, opts ...Option) (*Server, error
 		daemonSocketFallbackDrainJitter:   defaultDaemonSocketFallbackDrainJitter,
 		agentEventReconciliationInterval:  defaultAgentEventReconciliationInterval,
 		timer:                             clock.New(),
+		programToolShutdownGrace:          programToolShutdownGrace,
 	}
 	var authStore httpauth.Store
 	var compromiseRevoker httpauth.CompromiseRevoker
@@ -571,6 +573,12 @@ func (s *Server) Close() {
 		}
 		s.programToolDriver.close()
 		if s.daemonHub != nil {
+			// Stop taking tool calls, give running ones a short window to finish while their
+			// daemons stay connected to receive results, then cancel what is left.
+			s.programToolRuns.close()
+			if !s.programToolRuns.drain(s.timer, s.programToolShutdownGrace) {
+				s.log.Warn("canceling program tool calls still running at shutdown")
+			}
 			s.daemonHub.Close()
 			s.programToolRuns.stop()
 		}

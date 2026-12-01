@@ -435,7 +435,7 @@ func TestDaemonSocketProgramToolCalls(t *testing.T) {
 	stopped := requestJSONWithHeaders(t, f.handler, http.MethodGet,
 		agentPath+"/tool-calls/"+testPublicID(t, publicid.KindToolCall, heldRef.ToolCallID), "", "", http.StatusOK,
 		authHeaders(f.project.AdminToken))
-	require.Equal(t, "waiting", stopped["state"], "a detach leaves the claimed call open")
+	require.Equal(t, "ready", stopped["state"], "a detach leaves the claimed call open")
 	require.NoError(t, execution.RenewProgramToolCallClaim(ctx, heldRef, time.Minute),
 		"the claim survives a detach")
 

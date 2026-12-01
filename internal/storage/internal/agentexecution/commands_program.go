@@ -138,13 +138,35 @@ func (h *Handle) fencedProgramTool(ctx context.Context, ref ProgramToolRef) (exe
 func (h *Handle) transitionProgramTool(
 	ctx context.Context, row executiondb.ReadProgramToolRow, state string, claim uuid.UUID, lease time.Duration,
 ) error {
-	n, err := executiondb.New().TransitionProgramTool(ctx, h.unit.DB(), executiondb.TransitionProgramToolParams{
-		AgentID: h.route.AgentID, ID: row.ID, PreviousState: row.State, PreviousClaimID: row.ProgramClaimID,
-		NextState: state, NextClaimID: storeutil.IDFromNil(claim), LeaseMicroseconds: lease.Microseconds()})
+	n, err := h.transitionProgramToolRows(ctx, row, state, claim, lease, false)
 	if err == nil && n != 1 {
 		err = storeerr.ErrStateTransitionConflict
 	}
 	return err
+}
+
+func (h *Handle) transitionProgramToolRows(
+	ctx context.Context, row executiondb.ReadProgramToolRow, state string, claim uuid.UUID, lease time.Duration,
+	requireLiveClaim bool,
+) (int64, error) {
+	return executiondb.New().TransitionProgramTool(ctx, h.unit.DB(), executiondb.TransitionProgramToolParams{
+		AgentID: h.route.AgentID, ID: row.ID, PreviousState: row.State, PreviousClaimID: row.ProgramClaimID,
+		NextState: state, NextClaimID: storeutil.IDFromNil(claim), LeaseMicroseconds: lease.Microseconds(),
+		RequireLiveClaim: requireLiveClaim})
+}
+
+// programToolClaimedBy reports whether claim holds the call.
+func programToolClaimedBy(row executiondb.ReadProgramToolRow, claim uuid.UUID) bool {
+	return row.ProgramClaimID != nil && *row.ProgramClaimID == claim
+}
+
+// programToolClaimable reports whether a server may claim the call now: it is waiting for
+// authorization or for a server to run it, and no live claim holds it.
+func programToolClaimable(row executiondb.ReadProgramToolRow) bool {
+	if row.ProgramClaimID != nil && !row.ClaimExpired {
+		return false
+	}
+	return row.State == "awaiting_authorization" || (row.State == "ready" && row.Type != toolcatalog.ToolTypeCustom)
 }
 
 func (h *Handle) programToolNotification(
@@ -300,24 +322,21 @@ func (h *Handle) AuthorizeProgramTool(ctx context.Context, ref ProgramToolRef, l
 			return false, err
 		}
 		switch {
-		case row.State == "waiting" && storeutil.ValueOrZero(row.ProgramClaimID) == ref.ClaimID,
-			programToolAwaitingResult(row):
+		case row.State == "ready" && programToolClaimedBy(row, ref.ClaimID), programToolAwaitingResult(row):
 			return false, nil
 		case row.State != "awaiting_authorization":
 			return false, storeerr.ErrStateTransitionConflict
 		}
-		if err = h.transitionProgramTool(ctx, row, "ready", uuid.Nil, 0); err != nil {
-			return false, err
-		}
-		row.State, row.ProgramClaimID = "ready", nil
+		// A custom call waits for its result with no server holding it. Any other call stays
+		// claimed by the authorizing server, which runs it next.
+		claim := ref.ClaimID
 		if row.Type == toolcatalog.ToolTypeCustom {
-			h.readyProgramToolNotification(row, nil)
-			return true, nil
+			claim, lease = uuid.Nil, 0
 		}
-		if err = h.transitionProgramTool(ctx, row, "waiting", ref.ClaimID, lease); err != nil {
+		if err = h.transitionProgramTool(ctx, row, "ready", claim, lease); err != nil {
 			return false, err
 		}
-		h.programToolNotification(row, "waiting", nil)
+		h.readyProgramToolNotification(row, nil)
 		return true, nil
 	})
 }
@@ -395,22 +414,21 @@ func (h *Handle) ClaimProgramTool(
 		if err != nil {
 			return claimed{}, err
 		}
-		next, phase := "waiting", ProgramToolExecute
-		switch {
-		case row.State == "ready" && row.Type != toolcatalog.ToolTypeCustom:
-		case row.State == "awaiting_authorization" && (row.ProgramClaimID == nil || row.ClaimExpired):
-			next, phase = row.State, ProgramToolAuthorize
-		default:
+		if !programToolClaimable(row) {
 			return claimed{}, nil
 		}
-		if err = h.transitionProgramTool(ctx, row, next, ref.ClaimID, lease); err != nil {
+		phase := ProgramToolExecute
+		if row.State == "awaiting_authorization" {
+			phase = ProgramToolAuthorize
+		}
+		// Claiming leaves the state alone: the call stays ready until its claimant starts
+		// running it, so if the claimant stops first, recovery claims the call again once
+		// the claim expires instead of failing a call that never ran.
+		if err = h.transitionProgramTool(ctx, row, row.State, ref.ClaimID, lease); err != nil {
 			return claimed{}, err
 		}
-		if next != row.State {
-			h.programToolNotification(row, next, nil)
-		}
 		tool := programToolRecord(row)
-		tool.State, tool.ClaimID = next, ref.ClaimID
+		tool.ClaimID = ref.ClaimID
 		return claimed{tool: tool, phase: phase, found: true}, nil
 	})
 	if err != nil || !result.found {
@@ -428,9 +446,9 @@ func (h *Handle) DispatchProgramTool(ctx context.Context, ref ProgramToolRef) (T
 		switch {
 		case row.State == "completed":
 			return ToolDispatchCompleted, nil
-		case row.State != "waiting":
+		case row.State != "ready" || row.Type == toolcatalog.ToolTypeCustom:
 			return 0, storeerr.ErrStateTransitionConflict
-		case storeutil.ValueOrZero(row.ProgramClaimID) != ref.ClaimID || row.ClaimExpired:
+		case !programToolClaimedBy(row, ref.ClaimID) || row.ClaimExpired:
 			return 0, storeerr.ErrProgramToolCallClaimLost
 		}
 		return ToolDispatchReady, nil
@@ -443,11 +461,16 @@ func (h *Handle) RunProgramTool(ctx context.Context, ref ProgramToolRef) error {
 		if err != nil {
 			return struct{}{}, err
 		}
-		if row.State != "waiting" || storeutil.ValueOrZero(row.ProgramClaimID) != ref.ClaimID || row.ClaimExpired {
+		if row.State != "ready" || row.Type == toolcatalog.ToolTypeCustom || !programToolClaimedBy(row, ref.ClaimID) ||
+			row.ClaimExpired {
 			return struct{}{}, storeerr.ErrProgramToolCallClaimLost
 		}
-		if err = h.transitionProgramTool(ctx, row, "running", ref.ClaimID, 0); err != nil {
+		n, err := h.transitionProgramToolRows(ctx, row, "running", ref.ClaimID, 0, true)
+		if err != nil {
 			return struct{}{}, err
+		}
+		if n != 1 {
+			return struct{}{}, storeerr.ErrProgramToolCallClaimLost
 		}
 		h.programToolNotification(row, "running", nil)
 		return struct{}{}, nil
@@ -461,13 +484,15 @@ func (h *Handle) ReleaseProgramTool(ctx context.Context, ref ProgramToolRef) err
 		if err != nil {
 			return struct{}{}, err
 		}
-		if (row.State != "waiting" && row.State != "running") || storeutil.ValueOrZero(row.ProgramClaimID) != ref.ClaimID {
+		if (row.State != "ready" && row.State != "running") || !programToolClaimedBy(row, ref.ClaimID) {
 			return struct{}{}, storeerr.ErrProgramToolCallClaimLost
 		}
 		if err = h.transitionProgramTool(ctx, row, "ready", uuid.Nil, 0); err != nil {
 			return struct{}{}, err
 		}
-		h.readyProgramToolNotification(row, nil)
+		if row.State != "ready" {
+			h.readyProgramToolNotification(row, nil)
+		}
 		return struct{}{}, nil
 	})
 	return err
@@ -484,11 +509,13 @@ func (h *Handle) CompleteProgramTool(
 		claimed := storeutil.ValueOrZero(row.ProgramClaimID) == ref.ClaimID
 		switch row.State {
 		case "completed":
-		case "waiting", "running", "awaiting_authorization", "awaiting_permission", "ready":
+		case "running", "awaiting_authorization", "awaiting_permission", "ready":
 			if !claimed {
 				return ProgramTool{}, storeerr.ErrProgramToolCallClaimLost
 			}
-			if row.State != "waiting" && row.State != "running" && outcome == "succeeded" {
+			// A claimed ready call may finish without a separate start, as a model call can.
+			executing := row.State == "running" || (row.State == "ready" && row.ProgramClaimID != nil)
+			if !executing && outcome == "succeeded" {
 				return ProgramTool{}, storeerr.ErrStateTransitionConflict
 			}
 		default:
@@ -516,44 +543,24 @@ func (h *Handle) CompleteProgramCustomTool(
 	})
 }
 
-func (h *Handle) cancelOpenProgramTools(ctx context.Context, reason string) error {
+// closeProgramToolsOfArchivedAgent ends every call commands left open. Canceling the agent
+// leaves them alone: a call can outlive the command and the turn that started it.
+func (h *Handle) closeProgramToolsOfArchivedAgent(ctx context.Context) error {
 	ids, err := executiondb.New().ListOpenProgramTools(ctx, h.unit.DB(),
 		executiondb.ListOpenProgramToolsParams{AgentID: h.route.AgentID})
 	if err != nil {
 		return err
 	}
-	code, message := "agent_canceled", "The agent was canceled before this call completed."
-	if reason == "agent_archived" {
-		code, message = "agent_archived", "The agent was archived before this call completed."
-	}
-	return h.stopProgramTools(ctx, ids, func(row executiondb.ReadProgramToolRow) bool {
-		return row.State != "completed"
-	}, code, message)
-}
-
-func (h *Handle) stopProgramToolsOfArchivedAgent(ctx context.Context) error {
-	ids, err := executiondb.New().ListOpenProgramTools(ctx, h.unit.DB(),
-		executiondb.ListOpenProgramToolsParams{AgentID: h.route.AgentID})
-	if err != nil {
-		return err
-	}
-	return h.stopProgramTools(ctx, ids, func(row executiondb.ReadProgramToolRow) bool {
-		return row.State != "completed"
-	}, "agent_archived", "The agent was archived before this call completed.")
-}
-
-func (h *Handle) stopProgramTools(
-	ctx context.Context, ids []uuid.UUID, open func(executiondb.ReadProgramToolRow) bool, code, message string,
-) error {
 	for _, id := range ids {
 		row, err := h.programTool(ctx, id, uuid.Nil)
 		if err != nil {
 			return err
 		}
-		if !open(row) {
+		if row.State == "completed" {
 			continue
 		}
-		outcome, body, err := programToolStopped(row, code, message)
+		outcome, body, err := programToolStopped(row, "agent_archived",
+			"The agent was archived before this call completed.")
 		if err != nil {
 			return err
 		}
@@ -619,7 +626,7 @@ func (h *Handle) completeProgramTool(
 
 func programToolStopped(row executiondb.ReadProgramToolRow, code, message string) (string, json.RawMessage, error) {
 	outcome := "canceled"
-	if row.State == "waiting" || row.State == "running" || programToolAwaitingResult(row) {
+	if row.State == "running" || programToolAwaitingResult(row) {
 		outcome, code = "failed", "outcome_unknown"
 		message += " The call had started, so it may or may not have taken effect."
 	}
@@ -632,7 +639,7 @@ func (h *Handle) reapProgramTool(ctx context.Context, row executiondb.ReadProgra
 	switch {
 	case h.identity.State != "active":
 		code, message = "agent_inactive", "The agent is no longer active."
-	case (row.State == "waiting" || row.State == "running") && row.ClaimExpired:
+	case row.State == "running" && row.ClaimExpired:
 		code, message = "server_lost", "The server running this call stopped before it completed."
 	default:
 		return false, nil
@@ -659,52 +666,33 @@ func (h *Handle) resolveProgramInteraction(
 	ctx context.Context, row executiondb.ReadExecutionInteractionRow, input ResolveInteractionInput,
 ) (Interaction, error) {
 	return programCommand(h, func() (Interaction, error) {
-		resolution, err := normalizedResolution(row, input.Resolution)
-		if err != nil {
-			return Interaction{}, err
-		}
-		if row.State != "open" {
-			if row.State != "resolved" || !equalJSON(row.Resolution, resolution) ||
-				storeutil.ValueOrZero(row.ResolvedByActorID) != input.ActorID {
-				return Interaction{}, storeerr.ErrIdempotencyConflict
+		var call executiondb.ReadProgramToolRow
+		result, recorded, err := h.recordInteractionAnswer(ctx, row, input, func() (err error) {
+			if row.InteractionKind != "permission" {
+				return storeerr.ErrStateTransitionConflict
 			}
-			return interactionRecord(row), nil
+			if call, err = h.programTool(ctx, row.ToolCallID, uuid.Nil); err != nil {
+				return err
+			}
+			if _, err = h.lockProgram(ctx, call.ProcessID); err != nil {
+				return err
+			}
+			if !h.programToolOpen() {
+				return storeerr.ErrProcessTerminal
+			}
+			if call.State != "awaiting_permission" {
+				return storeerr.ErrStateTransitionConflict
+			}
+			return nil
+		})
+		if err != nil || !recorded {
+			return result, err
 		}
-		if row.InteractionKind != "permission" {
-			return Interaction{}, storeerr.ErrStateTransitionConflict
-		}
-		call, err := h.programTool(ctx, row.ToolCallID, uuid.Nil)
-		if err != nil {
-			return Interaction{}, err
-		}
-		if _, err := h.lockProgram(ctx, call.ProcessID); err != nil {
-			return Interaction{}, err
-		}
-		if !h.programToolOpen() {
-			return Interaction{}, storeerr.ErrProcessTerminal
-		}
-		if call.State != "awaiting_permission" {
-			return Interaction{}, storeerr.ErrStateTransitionConflict
-		}
-		q := executiondb.New()
-		n, err := q.ResolveExecutionInteraction(ctx, h.unit.DB(), executiondb.ResolveExecutionInteractionParams{
-			AgentID: h.route.AgentID, ID: row.ID, State: "resolved", Resolution: resolution,
-			ActorID: storeutil.IDFromNil(input.ActorID)})
-		if err == nil && n != 1 {
-			err = storeerr.ErrStateTransitionConflict
-		}
-		if err != nil {
-			return Interaction{}, err
-		}
-		result := interactionRecord(row)
-		result.State = "resolved"
-		result.Resolution = resolution
-		result.ActorID = input.ActorID
 		request, err := toolpermission.ParseRequest(row.Request)
 		if err != nil {
 			return Interaction{}, err
 		}
-		answers, err := interactionform.ParseResolution(request.Form, resolution)
+		answers, err := interactionform.ParseResolution(request.Form, result.Resolution)
 		if err != nil {
 			return Interaction{}, err
 		}
@@ -804,10 +792,10 @@ func (c *AgentCell) RenewProgramTool(
 }
 
 type ReapableProgramTool struct {
-	ID        uuid.UUID
-	ProjectID uuid.UUID
-	AgentID   uuid.UUID
-	CreatedAt time.Time
+	ID             uuid.UUID
+	ProjectID      uuid.UUID
+	AgentID        uuid.UUID
+	ClaimExpiresAt time.Time
 }
 
 func (c *AgentCell) ListProgramToolReapable(
@@ -817,7 +805,7 @@ func (c *AgentCell) ListProgramToolReapable(
 	if err := c.short(ctx, func(tx pgx.Tx) (err error) {
 		rows, err = executiondb.New().ListProgramToolReapable(ctx, tx,
 			executiondb.ListProgramToolReapableParams{
-				AfterCreatedAt: after.CreatedAt, AfterID: after.ID, LimitCount: limit})
+				AfterExpiresAt: after.ClaimExpiresAt, AfterID: after.ID, LimitCount: limit})
 		return err
 	}); err != nil {
 		return nil, err
@@ -825,7 +813,7 @@ func (c *AgentCell) ListProgramToolReapable(
 	result := make([]ReapableProgramTool, len(rows))
 	for i, row := range rows {
 		result[i] = ReapableProgramTool{ID: row.ID, ProjectID: row.ProjectID, AgentID: row.AgentID,
-			CreatedAt: row.CreatedAt}
+			ClaimExpiresAt: row.ClaimExpiresAt}
 	}
 	return result, nil
 }

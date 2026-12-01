@@ -24,6 +24,12 @@ func WithGitHubClientConfig(config github.Config) Option {
 	return func(s *Server) { s.githubClientConfig = config }
 }
 
+func withProgramToolShutdownGrace(grace time.Duration) Option {
+	return func(s *Server) {
+		s.programToolShutdownGrace = grace
+	}
+}
+
 func withProgramToolRecoveryInterval(interval time.Duration) Option {
 	return func(s *Server) {
 		s.programToolRecoveryInterval = interval

@@ -314,14 +314,11 @@ func TestProgramMCPToolCallRunsAsyncUnderRenewedClaim(t *testing.T) {
 	reaped, err := fixture.Store.Execution().ReapProgramToolCalls(ctx, 10)
 	require.NoError(t, err)
 	require.Zero(t, reaped)
-	_, err = fixture.Pool.Exec(ctx,
-		`UPDATE agents SET state='archived', archived_at=statement_timestamp() WHERE id=$1`, fixture.Agent.ID)
+	_, _, err = fixture.Store.Execution().ArchiveAgent(ctx, toolsTestProjectID, fixture.Agent.ID,
+		toolsTestUserPrincipal(fixture.User.ID))
 	require.NoError(t, err)
 	err = fixture.Store.Execution().RenewProgramToolCallClaim(ctx, ref, time.Minute)
 	require.ErrorIs(t, err, storeerr.ErrProgramToolCallClaimLost)
-	reaped, err = fixture.Store.Execution().ReapProgramToolCalls(ctx, 10)
-	require.NoError(t, err)
-	require.Equal(t, 1, reaped)
 	close(release)
 	settleIntegrationAsyncDispatch(t, scope)
 	require.ErrorIs(t, scope.Err(), storeerr.ErrRuntimeLockInactive, "a late result must not overwrite the reap")
@@ -330,6 +327,8 @@ func TestProgramMCPToolCallRunsAsyncUnderRenewedClaim(t *testing.T) {
 		`SELECT outcome FROM tool_call_results WHERE tool_call_id = $1`, blocked.ID).Scan(&outcome))
 	require.Equal(t, string(executionstore.ToolResultOutcomeFailed), outcome,
 		"an external call that had started is not reported as canceled: it may have taken effect")
+	ended := fixture.get(t, ctx, blocked.ID)
+	require.Contains(t, string(ended.ResultContentParts), "The agent was archived")
 }
 
 func TestProgramToolCallInterruptedRunIsReleased(t *testing.T) {
@@ -635,7 +634,7 @@ func TestProgramMCPToolCallIsNotSentAfterItsAgentIsArchived(t *testing.T) {
 	claim := fixture.claim(t, ctx, record.ID, executionstore.ProgramToolCallPhaseAuthorize)
 	authorized, err := execution.AuthorizeProgramToolCall(ctx, claim.Ref(), time.Minute)
 	require.NoError(t, err)
-	require.Equal(t, executionstore.ToolCallStateWaiting, authorized.State)
+	require.Equal(t, executionstore.ToolCallStateReady, authorized.State)
 	turn, err := executor.programTurn(ctx, claim, time.Minute)
 	require.NoError(t, err)
 	exitCode := 0
@@ -655,6 +654,7 @@ func TestProgramMCPToolCallIsNotSentAfterItsAgentIsArchived(t *testing.T) {
 	require.Zero(t, client.callToolCount.Load(), "no MCP request is sent for an archived agent")
 	done := fixture.get(t, ctx, record.ID)
 	require.Equal(t, executionstore.ToolCallStateCompleted, done.State, "archiving the agent ended the call")
-	require.Equal(t, executionstore.ToolResultOutcomeFailed, done.Outcome)
+	require.Equal(t, executionstore.ToolResultOutcomeCanceled, done.Outcome,
+		"a call archived before it started cannot have taken effect")
 	require.Contains(t, string(done.ResultContentParts), "The agent was archived")
 }

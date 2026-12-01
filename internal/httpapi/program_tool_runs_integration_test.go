@@ -113,7 +113,9 @@ func (e *heldProgramToolExecutor) RunProgramToolCall(
 func TestServerCloseJoinsProgramToolRunsAndTheirCleanup(t *testing.T) {
 	t.Parallel()
 	executor := &heldProgramToolExecutor{started: make(chan struct{}), release: make(chan struct{})}
-	f := newDaemonProgramToolCallFixture(t, func(*storage.Store) Option { return WithProgramToolExecutor(executor) })
+	f := newDaemonProgramToolCallFixture(t,
+		func(*storage.Store) Option { return WithProgramToolExecutor(executor) },
+		func(*storage.Store) Option { return withProgramToolShutdownGrace(50 * time.Millisecond) })
 	f.acceptProcess(t)
 	socket := f.socket()
 	socketCtx, disconnect := context.WithCancel(t.Context())
@@ -134,7 +136,8 @@ func TestServerCloseJoinsProgramToolRunsAndTheirCleanup(t *testing.T) {
 		f.server.Close()
 		close(closed)
 	}()
-	require.Eventually(t, executor.canceled.Load, 5*time.Second, time.Millisecond, "closing cancels the run")
+	require.Eventually(t, executor.canceled.Load, 5*time.Second, time.Millisecond,
+		"closing cancels a run still going after the grace window")
 	select {
 	case <-closed:
 		t.Fatal("the server closed before its run's cleanup ended")
@@ -153,4 +156,79 @@ func TestServerCloseJoinsProgramToolRunsAndTheirCleanup(t *testing.T) {
 	require.Zero(t, active)
 	_, _, started := f.server.programToolRuns.begin(t.Context(), uuid.New())
 	require.False(t, started, "a closed server starts no runs")
+}
+
+// finishingProgramToolExecutor runs a call that ends when released, unless it is canceled first.
+type finishingProgramToolExecutor struct {
+	started  chan struct{}
+	release  chan struct{}
+	canceled atomic.Bool
+}
+
+func (*finishingProgramToolExecutor) PrepareProgramMCPConnections(
+	context.Context, uuid.UUID, uuid.UUID, uuid.UUID, uuid.UUID,
+) error {
+	return nil
+}
+
+func (e *finishingProgramToolExecutor) RunProgramToolCall(
+	ctx context.Context, _ executionstore.ProgramToolCallClaim, _ time.Duration,
+) error {
+	close(e.started)
+	select {
+	case <-e.release:
+	case <-ctx.Done():
+		e.canceled.Store(true)
+	}
+	return nil
+}
+
+func TestServerCloseLetsRunningProgramToolCallsFinish(t *testing.T) {
+	t.Parallel()
+	executor := &finishingProgramToolExecutor{started: make(chan struct{}), release: make(chan struct{})}
+	f := newDaemonProgramToolCallFixture(t,
+		func(*storage.Store) Option { return WithProgramToolExecutor(executor) },
+		func(*storage.Store) Option { return withProgramToolShutdownGrace(time.Minute) })
+	f.acceptProcess(t)
+	socket := f.socket()
+	socketCtx, disconnect := context.WithCancel(t.Context())
+	defer func() {
+		disconnect()
+		socket.toolCallsDone.Wait()
+	}()
+	offer := programToolOffer(f.process.ProcessID, "finishing", toolcatalog.ToolNameStorageList, `{}`)
+	require.NoError(t, socket.handleToolCallOffer(socketCtx, daemonprotocol.Message{ToolCallOffer: &offer}))
+	select {
+	case <-executor.started:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the call never ran")
+	}
+
+	closed := make(chan struct{})
+	go func() {
+		f.server.Close()
+		close(closed)
+	}()
+	require.Eventually(t, f.server.programToolRuns.closed, 5*time.Second, time.Millisecond)
+	late := f.socket()
+	next := programToolOffer(f.process.ProcessID, "late", toolcatalog.ToolNameStorageList, `{}`)
+	require.NoError(t, late.handleToolCallOffer(socketCtx, daemonprotocol.Message{ToolCallOffer: &next}))
+	refused := nextToolCallReport(t, late)
+	require.Equal(t, daemonprotocol.AckStatusTransientError, refused.AckStatus, "%+v", refused)
+	require.Equal(t, daemonprotocol.ErrorCodeToolCallNotReady, refused.ErrorCode,
+		"a closing server refuses new calls so they retry elsewhere")
+	late.toolCallsDone.Wait()
+	select {
+	case <-closed:
+		t.Fatal("the server closed before its running call finished")
+	case <-time.After(200 * time.Millisecond):
+	}
+	require.False(t, executor.canceled.Load(), "a running call is not canceled inside the grace window")
+	close(executor.release)
+	select {
+	case <-closed:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the server did not close once its call finished")
+	}
+	require.False(t, executor.canceled.Load())
 }
