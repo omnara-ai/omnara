@@ -32,6 +32,7 @@ type echoedRequest struct {
 	Body           json.RawMessage     `json:"body,omitempty"`
 	ContentType    string              `json:"content_type"`
 	IdempotencyKey string              `json:"idempotency_key"`
+	TraceParent    string              `json:"trace_parent"`
 }
 
 type allowOperations map[string]bool
@@ -63,6 +64,7 @@ func echoDispatch(t *testing.T) http.Handler {
 			Body:           body,
 			ContentType:    r.Header.Get("Content-Type"),
 			IdempotencyKey: r.Header.Get(idempotencyHeader),
+			TraceParent:    r.Header.Get(traceParentHeader),
 		}); err != nil {
 			t.Errorf("encode echoed request: %v", err)
 		}
@@ -123,7 +125,19 @@ func callEcho(
 	arguments map[string]any,
 ) (echoedRequest, *mcp.CallToolResult) {
 	t.Helper()
-	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: arguments})
+	return callEchoWithMeta(t, session, name, arguments, nil)
+}
+
+func callEchoWithMeta(
+	t *testing.T,
+	session *mcp.ClientSession,
+	name string,
+	arguments map[string]any,
+	meta mcp.Meta,
+) (echoedRequest, *mcp.CallToolResult) {
+	t.Helper()
+	result, err := session.CallTool(context.Background(),
+		&mcp.CallToolParams{Meta: meta, Name: name, Arguments: arguments})
 	if err != nil {
 		t.Fatalf("call %s: %v", name, err)
 	}
@@ -301,6 +315,25 @@ func TestDispatchMapsArguments(t *testing.T) {
 	}
 	if echoed.IdempotencyKey == "" {
 		t.Fatal("createAgent should carry a generated Idempotency-Key")
+	}
+	if echoed.TraceParent != "" {
+		t.Fatalf("a call without trace context sent traceparent %q", echoed.TraceParent)
+	}
+
+	// MCP carries W3C trace context in _meta; it reaches operations that take the header.
+	const traceParent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+	meta := mcp.Meta{traceParentMetaKey: traceParent}
+	echoed, _ = callEchoWithMeta(t, session, "agents_launch", map[string]any{
+		"orgID": testOrgID, "projectID": testProject, "config": testConfigID, "message": "hello",
+	}, meta)
+	if echoed.TraceParent != traceParent {
+		t.Fatalf("launch traceparent = %q", echoed.TraceParent)
+	}
+	echoed, _ = callEchoWithMeta(t, session, "agents_list", map[string]any{
+		"orgID": testOrgID, "projectID": testProject,
+	}, meta)
+	if echoed.TraceParent != "" {
+		t.Fatalf("an operation without the header was sent traceparent %q", echoed.TraceParent)
 	}
 
 	echoed, _ = callEcho(t, session, "secrets_list", map[string]any{

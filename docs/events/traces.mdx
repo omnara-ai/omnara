@@ -16,7 +16,7 @@ Each turn is one trace whose trace ID is the turn UUID, unless it [joins your ow
 
 ### Join your own trace
 
-Send a [W3C Trace Context](https://www.w3.org/TR/trace-context/) `traceparent` header (and optionally `tracestate`) when you create an agent or an agent input, and the turn that input opens joins your trace instead of starting its own: every span takes your trace ID, the `invoke_agent` span becomes a child of your calling span, and `tracestate` is carried on each span.
+Send a [W3C Trace Context](https://www.w3.org/TR/trace-context/) `traceparent` header when you create an agent or an agent input, and the turn that input opens joins your trace instead of starting its own: every span takes your trace ID and the `invoke_agent` span becomes a child of your calling span. Over MCP, send `traceparent` in the tool call's `_meta`.
 
 ```bash
 curl "$BASE/agents/$AGENT/inputs" \
@@ -26,7 +26,7 @@ curl "$BASE/agents/$AGENT/inputs" \
   -d '{"content_blocks": [{"type": "text", "text": "Summarize the incident"}]}'
 ```
 
-A turn opened by several inputs joins the trace of the first one sent with a `traceparent`. A malformed `traceparent` is ignored, as is a `tracestate` longer than 512 bytes. Subagent turns stay their own traces, connected by the links below. The header's sampled flag is passed through on the spans but does not change which turns an exporter sends; that is still decided by `sample_percent`.
+A turn opened by several inputs joins the trace of the first one sent with a `traceparent`. A malformed `traceparent` is ignored, and `tracestate` is not carried over. Only the `otel` variant joins your trace: the Langfuse, Braintrust and LangSmith variants keep each turn as its own trace, because those backends do not hold your calling spans. Subagent turns stay their own traces, connected by the links below. The header's sampled flag is passed through on the spans but does not change which turns an exporter sends; that is still decided by `sample_percent`.
 
 Cross-agent activity (subagent spawns, messages, and results) is connected with OTLP span links (`spawned_by`, `message_from`, `result_from`, `spawned`, `message_to`) and mirrored in the `omnara.links` attribute for backends that drop span links on ingestion.
 

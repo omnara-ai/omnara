@@ -7,18 +7,15 @@ import (
 	"go.opentelemetry.io/collector/pdata/pcommon"
 )
 
-// maxTraceStateBytes is the tracestate length the W3C Trace Context
-// specification asks every participant to be able to propagate.
-const maxTraceStateBytes = 512
-
-// RemoteParent is the W3C trace context a caller sent with the request that
+// RemoteParent is the W3C traceparent a caller sent with the request that
 // opened a turn. A turn that has one joins the caller's trace instead of
-// starting its own.
+// starting its own. The caller's tracestate is not kept: the context is never
+// propagated onward, and exported spans are sampled by the exporter rather
+// than as the tracestate may claim.
 type RemoteParent struct {
 	TraceID pcommon.TraceID
 	SpanID  pcommon.SpanID
 	Flags   byte
-	State   string
 }
 
 // IsZero reports whether the turn has no remote parent.
@@ -26,21 +23,19 @@ func (parent RemoteParent) IsZero() bool {
 	return parent.TraceID.IsEmpty()
 }
 
-// NormalizeTraceContext returns the traceparent and tracestate header values
-// in the form they are stored in. As the specification requires of a
-// malformed traceparent, it is ignored together with its tracestate rather
-// than rejected; an unusable tracestate is dropped on its own.
-func NormalizeTraceContext(traceparent, tracestate string) (parent, state string) {
-	parsed, ok := ParseRemoteParent(traceparent, tracestate)
+// NormalizeTraceParent returns the traceparent header value in the form it is
+// stored in. As the specification requires, a malformed traceparent is
+// ignored rather than rejected.
+func NormalizeTraceParent(traceparent string) string {
+	parsed, ok := ParseRemoteParent(traceparent)
 	if !ok {
-		return "", ""
+		return ""
 	}
-	return "00-" + parsed.TraceID.String() + "-" + parsed.SpanID.String() + "-" + hex.EncodeToString([]byte{parsed.Flags}),
-		parsed.State
+	return "00-" + parsed.TraceID.String() + "-" + parsed.SpanID.String() + "-" + hex.EncodeToString([]byte{parsed.Flags})
 }
 
-// ParseRemoteParent reads W3C traceparent and tracestate header values.
-func ParseRemoteParent(traceparent, tracestate string) (RemoteParent, bool) {
+// ParseRemoteParent reads a W3C traceparent header value.
+func ParseRemoteParent(traceparent string) (RemoteParent, bool) {
 	traceparent = strings.TrimSpace(traceparent)
 	// version "-" trace-id "-" parent-id "-" trace-flags
 	const length = 2 + 1 + 32 + 1 + 16 + 1 + 2
@@ -68,7 +63,6 @@ func ParseRemoteParent(traceparent, tracestate string) (RemoteParent, bool) {
 		return RemoteParent{}, false
 	}
 	parent.Flags = flags[0]
-	parent.State = normalizeTraceState(tracestate)
 	return parent, true
 }
 
@@ -79,27 +73,4 @@ func decodeLowerHex(target []byte, text string) bool {
 	}
 	_, err := hex.Decode(target, []byte(text))
 	return err == nil
-}
-
-// normalizeTraceState returns the tracestate list with the optional spaces
-// and tabs around its members, and its empty members, removed.
-func normalizeTraceState(tracestate string) string {
-	members := strings.Split(tracestate, ",")
-	kept := members[:0]
-	for _, member := range members {
-		if member = strings.Trim(member, " \t"); member != "" {
-			kept = append(kept, member)
-		}
-	}
-	tracestate = strings.Join(kept, ",")
-	if len(tracestate) > maxTraceStateBytes {
-		return ""
-	}
-	for i := range len(tracestate) {
-		// List members are printable ASCII.
-		if tracestate[i] < 0x20 || tracestate[i] > 0x7e {
-			return ""
-		}
-	}
-	return tracestate
 }

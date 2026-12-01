@@ -28,6 +28,8 @@ const (
 	serverName           = "omnara"
 	bodyArgument         = "body"
 	idempotencyHeader    = "Idempotency-Key"
+	traceParentHeader    = "Traceparent"
+	traceParentMetaKey   = "traceparent"
 	componentSchemaRef   = "#/components/schemas/"
 	definitionsRef       = "#/$defs/"
 	definitionsKey       = "$defs"
@@ -83,6 +85,7 @@ type operation struct {
 	bodyFlattened bool
 	bodyKeys      []string
 	idempotency   bool
+	traceParent   bool
 	emptyOutput   bool
 	dispatch      http.Handler
 }
@@ -247,8 +250,9 @@ func compileOperation(
 				compiled.idempotency = true
 				continue
 			}
-			// Trace context belongs to the calling transport, not to a tool's arguments.
-			if parameter.Name == "traceparent" || parameter.Name == "tracestate" {
+			// Trace context comes from the tool call's _meta, not from a tool's arguments.
+			if http.CanonicalHeaderKey(parameter.Name) == traceParentHeader {
+				compiled.traceParent = true
 				continue
 			}
 			return nil, nil, fmt.Errorf(unsupportedParameter, parameter.Name, tool.OperationID, parameter.In)
@@ -581,7 +585,7 @@ func rewriteComponentRefs(encoded []byte) []byte {
 
 func (o *operation) handle(
 	ctx context.Context,
-	_ *mcp.CallToolRequest,
+	request *mcp.CallToolRequest,
 	arguments map[string]json.RawMessage,
 ) (result *mcp.CallToolResult, _ any, err error) {
 	defer func() {
@@ -597,6 +601,12 @@ func (o *operation) handle(
 	httpRequest, err := o.buildRequest(ctx, arguments)
 	if err != nil {
 		return nil, nil, err
+	}
+	// MCP carries W3C trace context in _meta, where HTTP carries it in headers.
+	if o.traceParent && request != nil && request.Params != nil {
+		if traceParent, ok := request.Params.Meta[traceParentMetaKey].(string); ok {
+			httpRequest.Header.Set(traceParentHeader, traceParent)
+		}
 	}
 	recorder := httptest.NewRecorder()
 	o.dispatch.ServeHTTP(recorder, httpRequest)

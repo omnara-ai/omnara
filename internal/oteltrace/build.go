@@ -25,7 +25,7 @@ type Turn struct {
 	// Links point from the turn at what another agent did to send it input.
 	Links []Link
 	// Parent is the trace context of the request that opened the turn. When
-	// set, the turn's spans join that trace under the caller's span.
+	// set, the otel variant's spans join that trace under the caller's span.
 	Parent RemoteParent
 	// Truncated is set when the turn has more events or calls than were
 	// loaded, so the trace holds only the most recent ones.
@@ -92,6 +92,7 @@ type Link struct {
 	// TurnID is the linked turn, whose ID is also its trace ID unless TraceID is set.
 	TurnID uuid.UUID
 	// TraceID is the caller's trace the linked turn joined, when it joined one.
+	// Only the otel variant joins, so only its links point there.
 	TraceID pcommon.TraceID
 	// PublicTurnID is the public trn_... ID of the linked turn.
 	PublicTurnID string
@@ -100,16 +101,16 @@ type Link struct {
 	ToolCallID uuid.UUID
 }
 
-// putLinks adds the links both as OTLP span links and as one JSON attribute,
-// because some backends, Langfuse among them, drop span links on ingestion.
-func (link Link) traceID() pcommon.TraceID {
-	if !link.TraceID.IsEmpty() {
+func (link Link) traceID(variant Variant) pcommon.TraceID {
+	if variant.joinsCallerTrace() && !link.TraceID.IsEmpty() {
 		return link.TraceID
 	}
 	return TraceID(link.TurnID)
 }
 
-func putLinks(span ptrace.Span, links []Link) {
+// putLinks adds the links both as OTLP span links and as one JSON attribute,
+// because some backends, Langfuse among them, drop span links on ingestion.
+func putLinks(span ptrace.Span, links []Link, variant Variant) {
 	if len(links) == 0 {
 		return
 	}
@@ -127,7 +128,7 @@ func putLinks(span ptrace.Span, links []Link) {
 			target = spanID("tool_call", link.ToolCallID)
 		}
 		spanLink := span.Links().AppendEmpty()
-		spanLink.SetTraceID(link.traceID())
+		spanLink.SetTraceID(link.traceID(variant))
 		spanLink.SetSpanID(target)
 		spanLink.Attributes().PutStr("omnara.link.kind", link.Kind)
 		spanLink.Attributes().PutStr("omnara.link.agent.id", link.AgentID)
@@ -136,7 +137,7 @@ func putLinks(span ptrace.Span, links []Link) {
 		}
 		summary = append(summary, linkAttribute{
 			Kind: link.Kind, AgentID: link.AgentID, TurnID: link.PublicTurnID,
-			TraceID: link.traceID().String(), SpanID: target.String(),
+			TraceID: link.traceID(variant).String(), SpanID: target.String(),
 		})
 	}
 	if encoded, err := json.Marshal(summary); err == nil {
@@ -190,8 +191,12 @@ func Build(turn Turn, variant Variant) ptrace.Traces {
 	spans := scope.Spans()
 
 	traceID := TraceID(turn.TurnID)
-	if !turn.Parent.IsZero() {
-		traceID = turn.Parent.TraceID
+	var parent RemoteParent
+	if variant.joinsCallerTrace() {
+		parent = turn.Parent
+	}
+	if !parent.IsZero() {
+		traceID = parent.TraceID
 	}
 	rootID := spanID("turn", turn.TurnID)
 	outputs := make(map[uuid.UUID]Event)
@@ -253,12 +258,11 @@ func Build(turn Turn, variant Variant) ptrace.Traces {
 		switch {
 		case id != rootID:
 			span.SetParentSpanID(rootID)
-		case !turn.Parent.IsZero():
-			span.SetParentSpanID(turn.Parent.SpanID)
+		case !parent.IsZero():
+			span.SetParentSpanID(parent.SpanID)
 		}
-		if !turn.Parent.IsZero() {
-			span.TraceState().FromRaw(turn.Parent.State)
-			span.SetFlags(spanFlags(turn.Parent, id == rootID))
+		if !parent.IsZero() {
+			span.SetFlags(spanFlags(parent, id == rootID))
 		}
 		span.SetName(strings.TrimSpace(name))
 		span.SetKind(kind)
@@ -293,7 +297,7 @@ func Build(turn Turn, variant Variant) ptrace.Traces {
 		}
 	}
 	variant.putAttributes(attributes, spanRoleAgent, turn, rootContent, "")
-	putLinks(root, turn.Links)
+	putLinks(root, turn.Links, variant)
 
 	for _, call := range turn.ModelCalls {
 		span := newSpan(spanID("model_call", call.ID), "chat "+call.RequestModel, ptrace.SpanKindClient,
@@ -338,7 +342,7 @@ func Build(turn Turn, variant Variant) ptrace.Traces {
 			span.Status().SetMessage(spanContent.toolResult)
 		}
 		variant.putAttributes(attributes, spanRoleTool, turn, spanContent, "")
-		putLinks(span, call.Links)
+		putLinks(span, call.Links, variant)
 	}
 	if turn.Truncated {
 		root.Attributes().PutBool("omnara.trace.truncated", true)

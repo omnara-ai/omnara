@@ -280,7 +280,7 @@ func (s *Store) loadTurnTraceParents(ctx context.Context, turn *oteltrace.Turn, 
 		return fmt.Errorf("list turn trace parents: %w", err)
 	}
 	for _, row := range rows {
-		parent, ok := oteltrace.ParseRemoteParent(row.TraceParent, row.TraceState)
+		parent, ok := oteltrace.ParseRemoteParent(row.TraceParent)
 		if !ok {
 			continue
 		}

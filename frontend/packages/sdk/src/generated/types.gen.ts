@@ -6203,14 +6203,9 @@ export type UsageExcludeProjectIds = Array<ProjectId>;
 export type IdempotencyKey = string;
 
 /**
- * W3C Trace Context `traceparent` of the calling span. The turn this request's input opens is exported as part of that trace, with its `invoke_agent` span a child of the calling span. A malformed value is ignored.
+ * W3C Trace Context `traceparent` of the calling span. In the `otel` trace variant, the turn this request's input opens is exported as part of that trace, with its `invoke_agent` span a child of the calling span. A malformed value is ignored.
  */
 export type TraceParent = string;
-
-/**
- * W3C Trace Context `tracestate` sent with `traceparent`, carried on the turn's exported spans. Ignored without a valid `traceparent` or when longer than 512 bytes.
- */
-export type TraceState = string;
 
 /**
  * Maximum number of items to return in one page.
@@ -14997,13 +14992,9 @@ export type CreateAgentData = {
          */
         'Idempotency-Key'?: string;
         /**
-         * W3C Trace Context `traceparent` of the calling span. The turn this request's input opens is exported as part of that trace, with its `invoke_agent` span a child of the calling span. A malformed value is ignored.
+         * W3C Trace Context `traceparent` of the calling span. In the `otel` trace variant, the turn this request's input opens is exported as part of that trace, with its `invoke_agent` span a child of the calling span. A malformed value is ignored.
          */
         traceparent?: string;
-        /**
-         * W3C Trace Context `tracestate` sent with `traceparent`, carried on the turn's exported spans. Ignored without a valid `traceparent` or when longer than 512 bytes.
-         */
-        tracestate?: string;
     };
     path: {
         /**
@@ -15408,13 +15399,9 @@ export type CreateAgentInputData = {
          */
         'Idempotency-Key'?: string;
         /**
-         * W3C Trace Context `traceparent` of the calling span. The turn this request's input opens is exported as part of that trace, with its `invoke_agent` span a child of the calling span. A malformed value is ignored.
+         * W3C Trace Context `traceparent` of the calling span. In the `otel` trace variant, the turn this request's input opens is exported as part of that trace, with its `invoke_agent` span a child of the calling span. A malformed value is ignored.
          */
         traceparent?: string;
-        /**
-         * W3C Trace Context `tracestate` sent with `traceparent`, carried on the turn's exported spans. Ignored without a valid `traceparent` or when longer than 512 bytes.
-         */
-        tracestate?: string;
     };
     path: {
         /**

@@ -342,7 +342,7 @@ func TestBuildIncludesAllOpeningInputs(t *testing.T) {
 
 func TestBuildJoinsTheCallersTrace(t *testing.T) {
 	turn := testTurn()
-	parent, ok := ParseRemoteParent(testTraceParent, testTraceState)
+	parent, ok := ParseRemoteParent(testTraceParent)
 	if !ok {
 		t.Fatal("test traceparent parses")
 	}
@@ -362,9 +362,6 @@ func TestBuildJoinsTheCallersTrace(t *testing.T) {
 		if span.TraceID() != parent.TraceID {
 			t.Fatalf("span %q is outside the caller's trace: %s", span.Name(), span.TraceID())
 		}
-		if span.TraceState().AsRaw() != testTraceState {
-			t.Fatalf("span %q lost the tracestate: %q", span.Name(), span.TraceState().AsRaw())
-		}
 		if span.SpanID() != root.SpanID() && (span.ParentSpanID() != root.SpanID() || span.Flags() != 0x101) {
 			t.Fatalf("span %q is not a local child of the root", span.Name())
 		}
@@ -376,8 +373,19 @@ func TestBuildJoinsTheCallersTrace(t *testing.T) {
 
 	// Without a caller's trace the turn is its own, as before.
 	own := buildSpans(testTurn(), VariantOTel)[0]
-	if own.TraceID() != TraceID(testTurn().TurnID) || !own.ParentSpanID().IsEmpty() || own.Flags() != 0 ||
-		own.TraceState().AsRaw() != "" {
+	if own.TraceID() != TraceID(testTurn().TurnID) || !own.ParentSpanID().IsEmpty() || own.Flags() != 0 {
 		t.Fatalf("a turn without a remote parent must be its own trace root")
+	}
+
+	// The vendor backends do not hold the caller's spans, so their variants
+	// keep the turn its own trace, links to joined turns included.
+	for _, variant := range []Variant{VariantLangfuse, VariantBraintrust, VariantLangSmith} {
+		root := buildSpans(turn, variant)[0]
+		if root.TraceID() != TraceID(turn.TurnID) || !root.ParentSpanID().IsEmpty() || root.Flags() != 0 {
+			t.Fatalf("%s: the turn must stay its own trace root", variant)
+		}
+		if link := root.Links().At(0); link.TraceID() != TraceID(linkedTurn) {
+			t.Fatalf("%s: unexpected link trace: %s", variant, link.TraceID())
+		}
 	}
 }

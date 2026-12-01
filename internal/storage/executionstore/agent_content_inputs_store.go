@@ -243,8 +243,6 @@ func createAgentContentInputTx(
 	if err != nil {
 		return createAgentContentInputTxResult{}, err
 	}
-	// A malformed trace context is ignored, as its specification requires.
-	traceParent, traceState := oteltrace.NormalizeTraceContext(input.TraceParent, input.TraceState)
 	received, err := h.ReceiveContent(ctx, agentexecution.ReceiveContentInput{
 		ActorID: actorID, IntegrationTargetID: input.IntegrationTargetID,
 		DeliveryMode: string(input.DeliveryMode), IdempotencyScope: input.IdempotencyScope,
@@ -252,7 +250,8 @@ func createAgentContentInputTx(
 		SourceScheduledFor: input.SourceScheduledFor,
 		SourceLinkKind:     input.sourceLinkKind,
 		SourceToolCallID:   input.sourceToolCallID,
-		TraceParent:        traceParent, TraceState: traceState,
+		// A malformed traceparent is ignored, as its specification requires.
+		TraceParent: oteltrace.NormalizeTraceParent(input.TraceParent),
 	})
 	if err != nil {
 		return createAgentContentInputTxResult{}, err
@@ -333,10 +332,9 @@ type CreateAgentContentInputInput struct {
 	CancelOpenInteractions bool                             `json:"cancel_open_interactions,omitempty"`
 	SourceScheduledFor     *time.Time                       `json:"scheduled_for,omitempty"`
 	MaxScheduledDelay      time.Duration                    `json:"-"`
-	// TraceParent and TraceState are the W3C trace context of the request that
-	// sent the input. The turn the input opens joins that trace.
+	// TraceParent is the W3C traceparent of the request that sent the input.
+	// The turn the input opens joins that trace.
 	TraceParent      string `json:"-"`
-	TraceState       string `json:"-"`
 	sourceLinkKind   string
 	sourceToolCallID uuid.UUID
 }

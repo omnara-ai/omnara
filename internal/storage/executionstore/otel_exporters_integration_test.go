@@ -416,12 +416,12 @@ func TestTurnTraceJoinsTheCallersTrace(t *testing.T) {
 	store := fixture.Store.Execution()
 	const traceParent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
 
-	openTurn := func(key, traceParent, traceState string) uuid.UUID {
+	openTurn := func(key, traceParent string) uuid.UUID {
 		_, _, _, err := store.CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
 			ProjectID: testProjectID, AgentID: fixture.AgentID, Actor: mustOmnaraActorParams(t, fixture.UserID),
 			ContentBlocks:  json.RawMessage(`[{"type":"text","text":"hello"}]`),
 			IdempotencyKey: key, DeliveryMode: executionstore.DeliveryModeSteering,
-			TraceParent: traceParent, TraceState: traceState,
+			TraceParent: traceParent,
 		})
 		require.NoError(t, err)
 		_, found := admitNextAgentInputAndOpenTurnForTest(
@@ -434,18 +434,17 @@ func TestTurnTraceJoinsTheCallersTrace(t *testing.T) {
 		return turnID
 	}
 
-	turnID := openTurn("otel-trace-context", traceParent, "vendor=value")
+	turnID := openTurn("otel-trace-context", traceParent)
 	turn, err := store.LoadTurnTrace(ctx, testProjectID, fixture.AgentID, turnID)
 	require.NoError(t, err)
 	require.Equal(t, "4bf92f3577b34da6a3ce929d0e0e4736", turn.Parent.TraceID.String())
 	require.Equal(t, "00f067aa0ba902b7", turn.Parent.SpanID.String())
 	require.Equal(t, byte(1), turn.Parent.Flags)
-	require.Equal(t, "vendor=value", turn.Parent.State)
 	root := oteltrace.Build(turn, oteltrace.VariantOTel).ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
 	require.Equal(t, turn.Parent.TraceID, root.TraceID())
 	require.Equal(t, turn.Parent.SpanID, root.ParentSpanID())
 
-	turnID = openTurn("otel-trace-context-malformed", "not-a-traceparent", "vendor=value")
+	turnID = openTurn("otel-trace-context-malformed", "not-a-traceparent")
 	turn, err = store.LoadTurnTrace(ctx, testProjectID, fixture.AgentID, turnID)
 	require.NoError(t, err)
 	require.True(t, turn.Parent.IsZero())
