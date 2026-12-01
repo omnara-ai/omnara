@@ -65,7 +65,8 @@ func readAgentTool() (Entry, error) {
 func agentTimelineTool(name, description, reference string) (Entry, error) {
 	return toolEntry(
 		name,
-		description,
+		description+" Results are limited to 50 KiB per page. A turn marked truncated: true omits event contents; "+
+			"read it with turn_id. An event marked truncated: true contains only a content preview.",
 		[]string{"agent_id"},
 		map[string]any{
 			"agent_id": map[string]any{
@@ -76,7 +77,7 @@ func agentTimelineTool(name, description, reference string) (Entry, error) {
 			"turn_id": map[string]any{
 				"type":        "string",
 				"minLength":   1,
-				"description": "A turn id (trn_...) from a previous read_agent result. When set, returns that turn's events instead of the turn list.",
+				"description": "A turn id (trn_...) from a previous timeline result. When set, returns that turn's events instead of the turn list.",
 			},
 			"before_turn_sequence": map[string]any{
 				"type":        "integer",
