@@ -40,8 +40,11 @@ type LaunchAgentInput struct {
 	InitialInput            *LaunchInitialInput
 	Subscriptions           []integrationstore.IntegrationSubscriptionAttachment
 	Budgets                 []identitystore.BudgetAttachment
-	admission               *launchAdmission
-	spawnSourceToolCallID   uuid.UUID
+	// TraceParent is the W3C traceparent of the launching request. The turn the
+	// initial input opens joins that trace.
+	TraceParent           string
+	admission             *launchAdmission
+	spawnSourceToolCallID uuid.UUID
 }
 
 type LaunchAgentResult struct {

@@ -6203,6 +6203,11 @@ export type UsageExcludeProjectIds = Array<ProjectId>;
 export type IdempotencyKey = string;
 
 /**
+ * W3C Trace Context `traceparent` of the calling span. In the `otel` trace variant, the turn this request's input opens is exported as part of that trace, with its `invoke_agent` span a child of the calling span. A malformed value is ignored.
+ */
+export type TraceParent = string;
+
+/**
  * Maximum number of items to return in one page.
  */
 export type PageLimit = number;
@@ -14986,6 +14991,10 @@ export type CreateAgentData = {
          * Idempotency key for replay-safe mutating requests.
          */
         'Idempotency-Key'?: string;
+        /**
+         * W3C Trace Context `traceparent` of the calling span. In the `otel` trace variant, the turn this request's input opens is exported as part of that trace, with its `invoke_agent` span a child of the calling span. A malformed value is ignored.
+         */
+        traceparent?: string;
     };
     path: {
         /**
@@ -15389,6 +15398,10 @@ export type CreateAgentInputData = {
          * Idempotency key for replay-safe mutating requests.
          */
         'Idempotency-Key'?: string;
+        /**
+         * W3C Trace Context `traceparent` of the calling span. In the `otel` trace variant, the turn this request's input opens is exported as part of that trace, with its `invoke_agent` span a child of the calling span. A malformed value is ignored.
+         */
+        traceparent?: string;
     };
     path: {
         /**

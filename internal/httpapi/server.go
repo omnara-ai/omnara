@@ -543,6 +543,7 @@ func (s *Server) Handler() http.Handler {
 		s.publicHostGuard,
 		s.auth,
 		s.limitAPIRequests,
+		dropRepeatedTraceParent,
 		s.openAPIRequestValidator,
 	)
 }

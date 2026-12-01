@@ -26,6 +26,15 @@ func ParseVariant(value string) (Variant, bool) {
 	}
 }
 
+// joinsCallerTrace reports whether a turn opened with a W3C trace context is
+// exported into the caller's trace. The vendor backends are not where the
+// caller's spans are: without them LangSmith drops the turn and Braintrust
+// hides it, and with them Langfuse renames the caller's trace after the agent.
+// Their turns stay their own traces.
+func (variant Variant) joinsCallerTrace() bool {
+	return variant == VariantOTel
+}
+
 type spanRole int
 
 const (
