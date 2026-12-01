@@ -143,7 +143,7 @@ func (t *toolCallTransaction) ownActorParams(ctx context.Context) (*ActorParams,
 	if err != nil {
 		return nil, err
 	}
-	return SubagentActorParams(agent.OrgID, agent)
+	return AgentActorParams(agent.OrgID, agent)
 }
 
 func (t *toolCallTransaction) ownActorID(ctx context.Context) (uuid.UUID, bool, error) {

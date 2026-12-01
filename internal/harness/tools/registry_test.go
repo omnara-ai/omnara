@@ -52,7 +52,8 @@ func TestBuiltInToolImplementationRegistryMatchesCatalog(t *testing.T) {
 		expectedTopology{transactional: true, background: true},
 	)
 	add(
-		[]string{"read_agent", "send_agent_message", "list_agents", "tool_search"},
+		[]string{"read_agent", "send_agent_message", "list_agents", "tool_search",
+			"list_project_agents", "message_agent", "read_agent_events"},
 		expectedTopology{transactional: true},
 	)
 	add(

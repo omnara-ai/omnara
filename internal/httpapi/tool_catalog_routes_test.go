@@ -17,6 +17,13 @@ func TestToolCatalogImplicit(t *testing.T) {
 	for _, entry := range catalog.BuiltInTools {
 		require.NotNil(t, entry.Implicit)
 		byName[entry.Name] = *entry.Implicit
+		if entry.Name == toolcatalog.ToolNameMessageAgent || entry.Name == toolcatalog.ToolNameReadAgentEvents ||
+			entry.Name == toolcatalog.ToolNameListProjectAgents {
+			require.NotNil(t, entry.ConfigSchema)
+			require.Contains(t, *entry.ConfigSchema, "properties")
+		} else {
+			require.Nil(t, entry.ConfigSchema)
+		}
 	}
 	for _, names := range [][]string{
 		toolcatalog.MachineToolNames(), toolcatalog.MachinePoolToolNames(), toolcatalog.SubagentToolNames(),
@@ -32,6 +39,7 @@ func TestToolCatalogImplicit(t *testing.T) {
 		toolcatalog.ToolNameWebSearch, toolcatalog.ToolNameWebFetch,
 		toolcatalog.ToolNameAskQuestion,
 		toolcatalog.ToolNameListInteractionHandlers, toolcatalog.ToolNameSetInteractionHandler,
+		toolcatalog.ToolNameListProjectAgents, toolcatalog.ToolNameMessageAgent, toolcatalog.ToolNameReadAgentEvents,
 	} {
 		require.Contains(t, byName, name)
 		require.False(t, byName[name], name)

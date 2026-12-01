@@ -158,7 +158,7 @@ func toolSourcesFromCompiled(
 	}
 	tools := make(map[string]AgentConfigToolSource, len(compiled))
 	for name, tool := range compiled {
-		entry := AgentConfigToolSource{Deferred: tool.Deferred}
+		entry := AgentConfigToolSource{Deferred: tool.Deferred, Config: tool.Config}
 		if !tool.Enabled {
 			entry.Enabled = new(false)
 		}

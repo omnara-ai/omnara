@@ -49,6 +49,7 @@ func (contract RuntimeContract) RequiresModelToolSupport() bool {
 }
 
 type RuntimeTool struct {
+	Config      json.RawMessage
 	Name        string
 	Type        string
 	Permission  toolpermission.Selection
@@ -209,6 +210,7 @@ func runtimeTools(compiled map[string]ToolCompiled) ([]RuntimeTool, error) {
 			return nil, fmt.Errorf("compiled tool %q is not registered", name)
 		}
 		runtime := runtimeBuiltInTool(entry, tool.Permission)
+		runtime.Config = tool.Config
 		runtime.Deferred = tool.Deferred
 		out = append(out, runtime)
 	}

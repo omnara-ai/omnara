@@ -24,6 +24,7 @@ func executableToolSet(specs []modelcontext.ToolSpec) map[string]tools.ToolSpec 
 	executable := make(map[string]tools.ToolSpec, len(specs))
 	for _, spec := range specs {
 		executable[spec.Name] = tools.ToolSpec{
+			Config:      spec.Config,
 			Type:        spec.Type,
 			Permission:  spec.Permission,
 			Description: spec.Description,

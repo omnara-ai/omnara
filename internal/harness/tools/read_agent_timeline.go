@@ -13,13 +13,13 @@ import (
 )
 
 type readAgentTurnsResult struct {
-	Agent                  subagentSummary `json:"agent"`
+	Agent                  agentSummary    `json:"agent"`
 	Turns                  []readAgentTurn `json:"turns"`
 	NextBeforeTurnSequence *int64          `json:"next_before_turn_sequence"`
 }
 
 type readAgentTurnEventsResult struct {
-	Agent              subagentSummary  `json:"agent"`
+	Agent              agentSummary     `json:"agent"`
 	TurnID             string           `json:"turn_id"`
 	Events             []readAgentEvent `json:"events"`
 	NextBeforeSequence *int64           `json:"next_before_sequence"`
@@ -75,14 +75,10 @@ type readAgentCheckpointEvent struct {
 }
 
 func readAgentTurnsContent(
-	status executionstore.SubagentStatus,
+	summary agentSummary,
 	records []executionstore.AgentTurnReadRecord,
 	limit int32,
 ) (toolResultContent, error) {
-	summary, err := subagentSummaryFromStatus(status)
-	if err != nil {
-		return toolResultContent{}, err
-	}
 	result := readAgentTurnsResult{Agent: summary, Turns: make([]readAgentTurn, 0, min(len(records), int(limit)))}
 	if len(records) > int(limit) {
 		records = records[:limit]
@@ -99,15 +95,11 @@ func readAgentTurnsContent(
 }
 
 func readAgentTurnEventsContent(
-	status executionstore.SubagentStatus,
+	summary agentSummary,
 	turnID string,
 	records []executionstore.AgentEventReadRecord,
 	limit int32,
 ) (toolResultContent, error) {
-	summary, err := subagentSummaryFromStatus(status)
-	if err != nil {
-		return toolResultContent{}, err
-	}
 	records, next := publicevents.TrimEventsBeforePage(records, limit)
 	events, err := readAgentEventsFromRecords(records)
 	if err != nil {

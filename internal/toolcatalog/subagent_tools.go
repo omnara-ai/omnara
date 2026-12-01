@@ -59,15 +59,19 @@ func spawnAgentTool() (Entry, error) {
 }
 
 func readAgentTool() (Entry, error) {
+	return agentTimelineTool(ToolNameReadAgent, readAgentToolDescription, subagentReferenceDescription)
+}
+
+func agentTimelineTool(name, description, reference string) (Entry, error) {
 	return toolEntry(
-		ToolNameReadAgent,
-		readAgentToolDescription,
+		name,
+		description,
 		[]string{"agent_id"},
 		map[string]any{
 			"agent_id": map[string]any{
 				"type":        "string",
 				"minLength":   1,
-				"description": subagentReferenceDescription,
+				"description": reference,
 			},
 			"turn_id": map[string]any{
 				"type":        "string",

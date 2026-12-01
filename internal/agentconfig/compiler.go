@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -113,6 +114,7 @@ type MachineSourceCompiled struct {
 }
 
 type ToolCompiled struct {
+	Config        json.RawMessage          `json:"config,omitempty"`
 	IntegrationID uuid.UUID                `json:"integration_id,omitzero"`
 	Enabled       bool                     `json:"enabled"`
 	Type          string                   `json:"type,omitempty"`
@@ -477,7 +479,12 @@ func compileBuiltInTool(
 	if source.Deferred && name == toolcatalog.ToolNameToolSearch {
 		return ToolCompiled{}, issuef(jsonPointer("tools", name, "deferred"), "tool_search cannot be deferred")
 	}
+	config, err := compileToolConfig(source.Config, entry)
+	if err != nil {
+		return ToolCompiled{}, issueAt(jsonPointer("tools", name, "config"), err)
+	}
 	compiled := ToolCompiled{
+		Config:     config,
 		Enabled:    enabled,
 		Permission: permission,
 		Deferred:   source.Deferred,
@@ -491,6 +498,9 @@ func compileCustomTool(
 	enabled bool,
 	catalog toolcatalog.Catalog,
 ) (ToolCompiled, error) {
+	if len(source.Config) > 0 {
+		return ToolCompiled{}, issuef(jsonPointer("tools", name, "config"), "custom tools do not support config")
+	}
 	if strings.TrimSpace(source.Description) == "" {
 		return ToolCompiled{}, issuef(jsonPointer("tools", name, "description"), "is required")
 	}
@@ -531,6 +541,29 @@ func compileCustomTool(
 		Description: strings.TrimSpace(source.Description),
 		InputSchema: schema,
 	}, nil
+}
+
+func compileToolConfig(raw json.RawMessage, entry toolcatalog.Entry) (json.RawMessage, error) {
+	if len(entry.ConfigSchema) == 0 {
+		if len(raw) > 0 {
+			return nil, fmt.Errorf("tool %q does not support config", entry.Name)
+		}
+		return nil, nil
+	}
+	absent := len(raw) == 0
+	if absent {
+		raw = json.RawMessage(`{}`)
+	}
+	if err := jsonschema.Validate(entry.ConfigSchema, raw); err != nil {
+		if absent {
+			return nil, errors.New("is required")
+		}
+		return nil, err
+	}
+	if absent {
+		return nil, nil
+	}
+	return jsoncanonical.Canonical(raw)
 }
 
 func compileMachineSources(sources []AgentConfigMachineSource, opts CompileOptions) ([]MachineSourceCompiled, error) {

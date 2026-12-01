@@ -1,0 +1,202 @@
+/** @vitest-environment happy-dom */
+
+import { OmnaraClientProvider } from '@omnara/react'
+import { createOmnaraClient, type ToolCatalog, type ToolPermissionProfile } from '@omnara/sdk'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, type ReactNode, useState } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
+
+import { AgentConfigToolsField, type BasicTool } from '@/components/agents/AgentConfigToolsField'
+import { AgentToolConfigField } from '@/components/agents/AgentToolConfigField'
+import { fakeApi, type FakeRoute, jsonResponse } from '@/test/fake-api'
+import { fakeId } from '@/test/fixtures'
+import { enableReactActEnvironment } from '@/test/react-act'
+
+const alwaysAllowProfile: ToolPermissionProfile = {
+  default_permission: { mode: 'always_allow', parameters: {} },
+  permission_modes: [
+    {
+      name: 'always_allow',
+      label: 'Always allow',
+      description: 'Always allow.',
+      parameters_schema: {},
+    },
+  ],
+}
+const catalog: ToolCatalog = {
+  built_in_tools: [],
+  custom_tool_permissions: alwaysAllowProfile,
+  mcp_tool_permissions: alwaysAllowProfile,
+}
+let container: HTMLDivElement
+let root: Root
+let Providers: ReturnType<typeof testProviders>
+let restoreActEnvironment: () => void
+beforeAll(() => {
+  restoreActEnvironment = enableReactActEnvironment()
+})
+afterAll(() => {
+  restoreActEnvironment()
+})
+beforeEach(() => {
+  Providers = testProviders([])
+  container = document.createElement('div')
+  document.body.append(container)
+  root = createRoot(container)
+})
+afterEach(() => {
+  act(() => {
+    root.unmount()
+  })
+  container.remove()
+})
+function testProviders(routes: FakeRoute[]) {
+  const api = fakeApi(routes)
+  const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', maxRetries: 0 })
+  client.setConfig({ fetch: api.fetch })
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return function Providers({ children }: { children: ReactNode }) {
+    return (
+      <OmnaraClientProvider client={client}>
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      </OmnaraClientProvider>
+    )
+  }
+}
+async function renderAndFlush(node: ReactNode) {
+  await act(async () => {
+    root.render(<Providers>{node}</Providers>)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+}
+
+it('selects project agents independently for each configured tool', async () => {
+  const requests: URL[] = []
+  const targetId = 'agt_aaaaaaaaaaaaaaaaaaaaaaaaae'
+  Providers = testProviders([
+    {
+      method: 'GET',
+      path: '/api/v1/orgs/org-test/projects/project-test/agents',
+      respond: ({ url }) => {
+        requests.push(url)
+        return jsonResponse({
+          data: [
+            {
+              id: targetId,
+              org_id: fakeId('org'),
+              project_id: fakeId('proj'),
+              name: 'Reviewer',
+              state: 'active',
+              created_at: '2026-01-01T00:00:00Z',
+              updated_at: '2026-01-01T00:00:00Z',
+            },
+          ],
+          next_cursor: null,
+        })
+      },
+    },
+  ])
+  const onToolsChange = vi.fn()
+  const tools = [
+    { name: 'message_agent', permission: null },
+    {
+      name: 'read_agent_events',
+      permission: null,
+      config: { agent_ids: ['agt_aaaaaaaaaaaaaaaaaaaaaaaaai'] },
+    },
+  ]
+  const agentCatalog: ToolCatalog = {
+    ...catalog,
+    built_in_tools: tools.map(({ name }) => ({
+      name,
+      description: name,
+      ...alwaysAllowProfile,
+      config_schema: { properties: { agent_ids: { 'x-omnara-control': 'agents' } } },
+    })),
+  }
+  await renderAndFlush(
+    <AgentConfigToolsField
+      scope={{ orgId: 'org-test', projectId: 'project-test' }}
+      catalog={agentCatalog}
+      tools={tools}
+      onToolsChange={onToolsChange}
+    />,
+  )
+  await vi.waitFor(() => {
+    expect(requests).toHaveLength(1)
+  })
+  expect(requests[0]?.searchParams.get('include_subagents')).toBe('true')
+  act(() => {
+    container
+      .querySelector('input[role="combobox"]')
+      ?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+  })
+  await vi.waitFor(() => {
+    expect(document.querySelector('[role="option"]')?.textContent).toContain('Reviewer')
+  })
+  act(() => {
+    document.querySelector<HTMLElement>('[role="option"]')?.click()
+  })
+  expect(onToolsChange).toHaveBeenLastCalledWith([
+    { ...tools[0], config: { agent_ids: [targetId] }, configDraft: undefined },
+    tools[1],
+  ])
+})
+
+function GenericToolConfigHarness() {
+  const [tool, setTool] = useState<BasicTool>({
+    name: 'configurable',
+    permission: null,
+    config: { limit: 3 },
+  })
+  return (
+    <>
+      <AgentToolConfigField
+        tool={tool}
+        schema={{ type: 'object' }}
+        onChange={(patch) => {
+          setTool((current) => ({ ...current, ...patch }))
+        }}
+      />
+      <output>{JSON.stringify(tool.config)}</output>
+      <button
+        type="button"
+        onClick={() => {
+          setTool({ name: 'configurable', permission: null, config: { limit: 3 } })
+        }}
+      >
+        Reset
+      </button>
+    </>
+  )
+}
+
+it('keeps JSON whitespace while editing and preserves settings through invalid drafts', async () => {
+  await renderAndFlush(<GenericToolConfigHarness />)
+  const input = container.querySelector('textarea')
+  const setValue = (value: string) => {
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(
+        input,
+        value,
+      )
+      input?.dispatchEvent(new InputEvent('input', { bubbles: true }))
+    })
+  }
+  setValue('{ "limit": 4 }\n  ')
+  expect(input?.value).toBe('{ "limit": 4 }\n  ')
+  expect(container.querySelector('output')?.textContent).toBe('{"limit":4}')
+  setValue('{ "limit": ')
+  expect(input?.value).toBe('{ "limit": ')
+  expect(input?.getAttribute('aria-invalid')).toBe('true')
+  expect(container.querySelector('output')?.textContent).toBe('{"limit":4}')
+  act(() => {
+    container.querySelector('button')?.click()
+  })
+  expect(input?.value).toBe(JSON.stringify({ limit: 3 }, null, 2))
+  expect(input?.getAttribute('aria-invalid')).toBe('false')
+  setValue('{ "limit": 5 }')
+  expect(input?.getAttribute('aria-invalid')).toBe('false')
+  expect(container.querySelector('output')?.textContent).toBe('{"limit":5}')
+})

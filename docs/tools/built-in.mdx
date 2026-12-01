@@ -378,6 +378,41 @@ precedence over that exception, including a scheduled integration thread's initi
 Existing prompts keep their captured destination. Both tools report the current
 automatic-selection mode.
 
+## Project agents
+
+Add these tools to let an agent discover, message, or read explicitly selected agents in the same project. No MCP server is required. In the builder, add each tool and choose its allowed agents, or configure their public IDs in YAML:
+
+```yaml
+tools:
+  list_project_agents:
+    config:
+      agent_ids: [agt_aaaaaaaaaaaaaaaaaaaaaaaaae]
+  message_agent:
+    config:
+      agent_ids: [agt_aaaaaaaaaaaaaaaaaaaaaaaaae]
+  read_agent_events:
+    config:
+      agent_ids: [agt_aaaaaaaaaaaaaaaaaaaaaaaaae]
+```
+
+Each tool requires 1–100 distinct agent IDs and enforces its own allowlist. The selections may differ. The model cannot override these settings. Self-access and cross-project access are excluded. Missing or inaccessible targets are omitted from discovery and rejected by the other tools. Removing a tool or a target from the agent's active config also revokes access for pending calls; adding access requires a new model call.
+
+Enable `list_project_agents` to let the model discover target IDs, or supply the relevant IDs in its instructions. Like other ordinary tools, these settings are inherited by subagents launched from a `self` definition; profile subagents use the profile's settings.
+
+### `list_project_agents`
+
+Takes no arguments. Returns the configured agents with their `agent_id`, name, state, and last activity. Its results do not grant access to the messaging or reading tools.
+
+### `message_agent`
+
+Takes `agent_id` and `message` (up to 20,000 characters). Queues the message with the sender's name and ID, then returns an `input_id`. Delivery is asynchronous: the recipient processes it after current work and any pending question or approval. Sending does not cancel those interactions. Archived agents and full input queues reject new messages. Retrying a completed tool call does not enqueue a duplicate.
+
+Replies are not automatically routed to the sender. Use `read_agent_events` to inspect progress, or give the recipient `message_agent` access back to the sender. A recipient that is a subagent still reports to its own parent normally.
+
+### `read_agent_events`
+
+Takes `agent_id` and reads the agent's messages, responses, tool calls, and results using the same pagination as [`read_agent`](#read_agent). Without `turn_id`, returns recent turns. With `turn_id`, returns events belonging to that agent's turn. Archived agents remain readable. Content excluded from model context is not returned.
+
 ## Subagents
 
 These tools are added automatically when the config declares [`subagents`](/agents/configuration#subagents). Each subagent is an ordinary agent with a `parent_agent_id`.

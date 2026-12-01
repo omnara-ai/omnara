@@ -54,7 +54,7 @@ func TestPublicEventRoutingUsesEmittingAgentContextAcrossTransports(t *testing.T
 		ProjectID: project.ProjectUUID, Name: "routing-child", CurrentConfigID: parent.AgentConfig.ID,
 	})
 	require.NoError(t, err)
-	actor, err := executionstore.SubagentActorParams(parent.Agent.OrgID, parent.Agent)
+	actor, err := executionstore.AgentActorParams(parent.Agent.OrgID, parent.Agent)
 	require.NoError(t, err)
 	child, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
 		ProjectID: project.ProjectUUID, ProfileID: childProfile.ID,

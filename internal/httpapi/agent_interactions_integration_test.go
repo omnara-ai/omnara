@@ -386,7 +386,7 @@ func TestListProjectInteractionsAndToolCalls(t *testing.T) {
 		t, ctx, store, project.OrgUUID, project.ProjectUUID, user.ID, parent, "question", "", question,
 	)
 	caller := launch("pending-caller").Agent
-	actor, err := executionstore.SubagentActorParams(parent.OrgID, parent)
+	actor, err := executionstore.AgentActorParams(parent.OrgID, parent)
 	if err != nil {
 		t.Fatalf("subagent actor params: %v", err)
 	}
@@ -547,7 +547,7 @@ func spawnHTTPSubagentForTest(
 	name, key string,
 ) executionstore.AgentRecord {
 	t.Helper()
-	actor, err := executionstore.SubagentActorParams(parent.OrgID, parent)
+	actor, err := executionstore.AgentActorParams(parent.OrgID, parent)
 	if err != nil {
 		t.Fatalf("subagent actor params: %v", err)
 	}

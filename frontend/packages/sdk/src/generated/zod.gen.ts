@@ -70,6 +70,7 @@ export const zAgentConfigDefinitionMcpServer = z.object({
 export const zAgentConfigDefinitionMcpServers = z.record(z.string(), zAgentConfigDefinitionMcpServer).nullable();
 
 export const zAgentConfigDefinitionTool = z.object({
+    config: z.record(z.string(), z.unknown()).optional(),
     deferred: z.boolean().optional(),
     description: z.string().min(1).optional(),
     enabled: z.boolean().nullish(),
@@ -1330,6 +1331,7 @@ export const zToolPermissionProfile = z.object({
 });
 
 export const zToolCatalogEntry = z.object({
+    config_schema: z.record(z.string(), z.unknown()).optional(),
     name: z.string(),
     description: z.string(),
     implicit: z.boolean().optional(),

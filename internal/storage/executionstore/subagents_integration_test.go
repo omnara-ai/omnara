@@ -134,7 +134,7 @@ func spawnSubagentForTest(
 	options ...func(*executionstore.LaunchAgentInput),
 ) (executionstore.LaunchAgentResult, error) {
 	t.Helper()
-	actor, err := executionstore.SubagentActorParams(parent.OrgID, parent)
+	actor, err := executionstore.AgentActorParams(parent.OrgID, parent)
 	if err != nil {
 		t.Fatalf("subagent actor params: %v", err)
 	}

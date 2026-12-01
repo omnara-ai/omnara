@@ -1,11 +1,14 @@
 import type { ToolCatalog, ToolCatalogEntry } from '@omnara/sdk'
 import { type ReactNode, useState } from 'react'
+import { z } from 'zod'
 
 import {
   type PermissionSelection,
   permissionSelection,
+  type ToolEntry,
 } from '@/components/agents/agentConfigBasicExtract'
 import { AgentConfigSectionCard } from '@/components/agents/AgentConfigSectionCard'
+import { AgentToolConfigField } from '@/components/agents/AgentToolConfigField'
 import { PermissionModeGroup } from '@/components/agents/PermissionModeGroup'
 import {
   disabledPermissionOption,
@@ -30,6 +33,8 @@ export interface BasicTool {
   enabled?: boolean
   permission: PermissionSelection | null
   deferred?: boolean
+  config?: ToolEntry['config']
+  configDraft?: string
 }
 
 const toolDescriptions = new Map([
@@ -59,6 +64,7 @@ const toolDescriptions = new Map([
 ])
 
 export function AgentConfigToolsField({
+  scope,
   catalog,
   tools,
   resolvedTools,
@@ -67,6 +73,7 @@ export function AgentConfigToolsField({
   onAddCustomTool,
   children,
 }: {
+  scope?: { orgId: string; projectId: string }
   catalog?: ToolCatalog
   tools: BasicTool[]
   reservedNames?: string[]
@@ -117,13 +124,13 @@ export function AgentConfigToolsField({
               <DropdownMenuItem
                 key={entry.name}
                 onSelect={() => {
-                  onToolsChange([
-                    ...tools,
-                    {
-                      name: entry.name,
-                      permission: permissionSelection(entry.default_permission),
-                    },
-                  ])
+                  const required = z.array(z.string()).safeParse(entry.config_schema?.required)
+                  const tool: BasicTool = {
+                    name: entry.name,
+                    permission: permissionSelection(entry.default_permission),
+                  }
+                  if (required.success && required.data.length > 0) tool.configDraft = ''
+                  onToolsChange([...tools, tool])
                 }}
               >
                 {entry.name}
@@ -144,30 +151,47 @@ export function AgentConfigToolsField({
           {visibleTools.map((tool) => {
             const entry = catalogByName.get(tool.name)
             return (
-              <AgentConfigToolRow
-                key={tool.name}
-                tool={tool}
-                entry={entry}
-                onPermissionChange={(mode) => {
-                  onToolsChange(
-                    tools.map((currentTool) =>
-                      currentTool.name === tool.name
-                        ? {
-                            ...currentTool,
-                            enabled: mode === 'disabled' ? false : undefined,
-                            permission:
-                              mode === 'disabled'
-                                ? currentTool.permission
-                                : { mode, parameters: {} },
-                          }
-                        : currentTool,
-                    ),
-                  )
-                }}
-                onRemove={() => {
-                  onToolsChange(tools.filter((currentTool) => currentTool.name !== tool.name))
-                }}
-              />
+              <div key={tool.name}>
+                <AgentConfigToolRow
+                  tool={tool}
+                  entry={entry}
+                  onPermissionChange={(mode) => {
+                    onToolsChange(
+                      tools.map((currentTool) =>
+                        currentTool.name === tool.name
+                          ? {
+                              ...currentTool,
+                              enabled: mode === 'disabled' ? false : undefined,
+                              permission:
+                                mode === 'disabled'
+                                  ? currentTool.permission
+                                  : { mode, parameters: {} },
+                            }
+                          : currentTool,
+                      ),
+                    )
+                  }}
+                  onRemove={() => {
+                    onToolsChange(tools.filter((currentTool) => currentTool.name !== tool.name))
+                  }}
+                />
+                {(entry?.config_schema != null || tool.config != null) && (
+                  <div className="px-4 pb-3 sm:px-5">
+                    <AgentToolConfigField
+                      scope={scope}
+                      tool={tool}
+                      schema={entry?.config_schema}
+                      onChange={(patch) => {
+                        onToolsChange(
+                          tools.map((item) =>
+                            item.name === tool.name ? { ...item, ...patch } : item,
+                          ),
+                        )
+                      }}
+                    />
+                  </div>
+                )}
+              </div>
             )
           })}
         </div>

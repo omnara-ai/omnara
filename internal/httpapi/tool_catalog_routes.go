@@ -28,7 +28,16 @@ func (s strictOpenAPIServer) GetToolCatalog(
 		if err != nil {
 			return nil, err
 		}
+		var configSchema *map[string]any
+		if len(entry.ConfigSchema) > 0 {
+			var schema map[string]any
+			if err := json.Unmarshal(entry.ConfigSchema, &schema); err != nil {
+				return nil, err
+			}
+			configSchema = &schema
+		}
 		tools = append(tools, openapi.ToolCatalogEntry{
+			ConfigSchema:      configSchema,
 			Name:              entry.Name,
 			Description:       entry.Description,
 			Implicit:          &entry.Implicit,

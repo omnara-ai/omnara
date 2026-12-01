@@ -125,6 +125,7 @@ type Catalog struct {
 }
 
 type Entry struct {
+	ConfigSchema      json.RawMessage
 	Name              string
 	Description       string
 	Implicit          bool
@@ -470,6 +471,13 @@ func buildDefaultCatalog() (Catalog, error) {
 		return Catalog{}, err
 	}
 	for _, entry := range interactionTools {
+		entries[entry.Name] = entry
+	}
+	agentTools, err := projectAgentTools()
+	if err != nil {
+		return Catalog{}, err
+	}
+	for _, entry := range agentTools {
 		entries[entry.Name] = entry
 	}
 	for _, entry := range entries {
@@ -843,6 +851,11 @@ func (r Catalog) Entries() []Entry {
 }
 
 func (entry Entry) validate() error {
+	if len(entry.ConfigSchema) > 0 {
+		if err := jsonschema.ValidateSchema(entry.ConfigSchema); err != nil {
+			return fmt.Errorf("tool %q config schema: %w", entry.Name, err)
+		}
+	}
 	if entry.Name == "" {
 		return errors.New("tool catalog entry name is required")
 	}

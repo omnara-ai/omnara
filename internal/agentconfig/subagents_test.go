@@ -198,6 +198,9 @@ func TestSubagentCompiledFromStripsSpawningFromSelfForks(t *testing.T) {
 	result, err := Compile(SourceFormatYAML, []byte(validAgentSource(`
 tools:
   run_command: {}
+  message_agent:
+    config:
+      agent_ids: [agt_aaaaaaaaaaaaaaaaaaaaaaaaae]
   spawn_agent:
     permission:
       mode: always_ask
@@ -216,6 +219,7 @@ max_subagents: 2
 	}
 	base := result.Compiled
 	child := SubagentCompiledFrom(base, base.Subagents["fork"], SubagentDepth{Depth: 1})
+	require.JSONEq(t, string(base.Tools["message_agent"].Config), string(child.Tools["message_agent"].Config))
 	if child.Subagents != nil || child.MaxSubagents != nil {
 		t.Fatalf("self fork kept subagents: %+v", child)
 	}

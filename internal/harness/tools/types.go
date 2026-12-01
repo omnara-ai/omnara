@@ -48,6 +48,7 @@ type Turn struct {
 }
 
 type ToolSpec struct {
+	Config      json.RawMessage
 	Type        string
 	Permission  toolpermission.Selection
 	Description string

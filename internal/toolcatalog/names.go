@@ -34,6 +34,9 @@ const (
 	ToolNameSendAgentMessage       = "send_agent_message"
 	ToolNameStopAgent              = "stop_agent"
 	ToolNameListAgents             = "list_agents"
+	ToolNameListProjectAgents      = "list_project_agents"
+	ToolNameMessageAgent           = "message_agent"
+	ToolNameReadAgentEvents        = "read_agent_events"
 	ToolNameToolSearch             = "tool_search"
 	ToolNameCallDeferredTool       = "call_deferred_tool"
 	ToolSearchMaxPatternLength     = 200

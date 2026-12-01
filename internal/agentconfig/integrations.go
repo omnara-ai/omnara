@@ -49,6 +49,9 @@ func cacheIntegrationResolver(opts CompileOptions) CompileOptions {
 }
 
 func compileIntegrationTool(name string, source AgentConfigToolSource, opts CompileOptions) (ToolCompiled, error) {
+	if len(source.Config) > 0 {
+		return ToolCompiled{}, issuef(jsonPointer("tools", name, "config"), "integration tools do not support config")
+	}
 	integrationName, operation, ok := toolcatalog.SplitIntegrationToolName(name)
 	if !ok {
 		return ToolCompiled{}, issuef(jsonPointer("tools", name), "invalid qualified integration tool name")

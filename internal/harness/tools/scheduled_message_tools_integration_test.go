@@ -158,7 +158,7 @@ WHERE i.agent_id = $1 AND i.id = $2`, fixture.Agent.ID, createdID,
 func TestDeleteScheduledMessageToolCancelsTheAgentsOwnMessage(t *testing.T) {
 	ctx := t.Context()
 	fixture := newIntegrationToolFixture(t, ctx, "scheduled-message-delete")
-	self, err := executionstore.SubagentActorParams(fixture.Agent.OrgID, fixture.Agent)
+	self, err := executionstore.AgentActorParams(fixture.Agent.OrgID, fixture.Agent)
 	require.NoError(t, err)
 	own := scheduleInputAs(t, ctx, &fixture, self, "own-scheduled")
 	ownID, err := publicid.Encode(publicid.KindAgentInput, own.ID)

@@ -71,7 +71,11 @@ export function AgentConfigBasicForm({
             />
           )}
           {form.isManaged('tools') && (
-            <AgentConfigToolsSection catalog={toolCatalog.data} form={form} />
+            <AgentConfigToolsSection
+              scope={{ orgId, projectId }}
+              catalog={toolCatalog.data}
+              form={form}
+            />
           )}
           {Object.keys(form.interactionHandlers).length > 0 && (
             <AgentConfigSectionCard title="Integration capabilities" action={null}>

@@ -76,6 +76,7 @@ func RuntimeContractToolSpecs(
 			}
 		}
 		spec := ToolSpec{
+			Config:      tool.Config,
 			Name:        tool.Name,
 			Description: description,
 			InputSchema: inputSchema,

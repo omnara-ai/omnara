@@ -74,6 +74,10 @@ export function basicConfigProblems(
     ),
   )
   problems.push(...mcpServersProblems(draft.mcpServers))
+  for (const tool of draft.tools) {
+    if (tool.configDraft !== undefined)
+      problems.push(`Tool “${tool.name}”: Complete its configuration.`)
+  }
   return [...new Set(problems)]
 }
 

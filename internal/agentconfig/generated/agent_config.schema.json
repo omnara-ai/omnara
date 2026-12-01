@@ -619,6 +619,11 @@
         "type": "object"
       },
       "properties": {
+        "config": {
+          "additionalProperties": true,
+          "description": "Settings supplied to the native tool executor, separate from model arguments. Validated against the tool catalog config_schema.",
+          "type": "object"
+        },
         "deferred": {
           "description": "Keep the tool out of context until tool_search loads it. Defaults to false.",
           "type": "boolean"

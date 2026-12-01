@@ -350,6 +350,26 @@ func builtInToolRegistrations() []toolRegistration {
 			permissionModes:        commonPermissionModeHandlers(genericPermissionChallenge),
 		},
 		{
+			name: toolcatalog.ToolNameListProjectAgents,
+			semanticInputValidator: func(raw json.RawMessage) error {
+				return decodeStrictToolRequest(toolcatalog.ToolNameListProjectAgents, raw, &struct{}{})
+			},
+			handler:         toolHandler{Transactional: listProjectAgents},
+			permissionModes: commonPermissionModeHandlers(genericPermissionChallenge),
+		},
+		{
+			name:                   toolcatalog.ToolNameMessageAgent,
+			semanticInputValidator: validateMessageAgentInput,
+			handler:                toolHandler{Transactional: messageAgent},
+			permissionModes:        commonPermissionModeHandlers(genericPermissionChallenge),
+		},
+		{
+			name:                   toolcatalog.ToolNameReadAgentEvents,
+			semanticInputValidator: validateReadAgentEventsInput,
+			handler:                toolHandler{Transactional: readAgentEvents},
+			permissionModes:        commonPermissionModeHandlers(genericPermissionChallenge),
+		},
+		{
 			name:                   toolcatalog.ToolNameToolSearch,
 			semanticInputValidator: validateToolSearchInput,
 			handler:                toolHandler{Transactional: runToolSearch},

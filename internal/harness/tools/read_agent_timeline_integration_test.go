@@ -116,7 +116,7 @@ func TestReadAgentDispatchReturnsCompactTimeline(t *testing.T) {
 			var blocks []struct {
 				Type  string `json:"type"`
 				Value struct {
-					Agent subagentSummary `json:"agent"`
+					Agent agentSummary `json:"agent"`
 					Turns []struct {
 						ID            string                       `json:"id"`
 						OpeningEvents []map[string]json.RawMessage `json:"opening_events"`

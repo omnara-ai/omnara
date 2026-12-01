@@ -32,7 +32,11 @@ type ToolPreviewDraft = Pick<
 export function agentBuilderToolsDefinition(source: ToolPreviewDraft): AgentConfigToolsDefinition {
   return {
     interaction_handlers: source.interactionHandlers,
-    tools: Object.fromEntries(source.tools.map((tool) => [tool.name, toolWire(tool)])),
+    tools: Object.fromEntries(
+      source.tools
+        .filter((tool) => tool.configDraft === undefined)
+        .map((tool) => [tool.name, toolWire(tool)]),
+    ),
     mcp: Object.fromEntries(
       source.mcpServers
         .filter((server) => server.name.trim() !== '' && server.url.trim() !== '')

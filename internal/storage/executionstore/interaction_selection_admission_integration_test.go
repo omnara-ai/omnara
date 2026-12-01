@@ -38,7 +38,7 @@ func TestInteractionSelectionFollowsLastAdmittedContent(t *testing.T) {
 				var err error
 				switch origin {
 				case "agent", "external-agent":
-					actor, err = executionstore.SubagentActorParams(testOrgID, executionstore.AgentRecord{ID: f.process.AgentID})
+					actor, err = executionstore.AgentActorParams(testOrgID, executionstore.AgentRecord{ID: f.process.AgentID})
 					require.NoError(t, err)
 					if origin == "external-agent" {
 						actor.Provider = executionstore.ActorProviderExternal

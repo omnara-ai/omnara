@@ -10726,6 +10726,10 @@ components:
       type: object
       additionalProperties: false
       properties:
+        config:
+          description: Settings supplied to the native tool executor, separate from model arguments. Validated against the tool catalog config_schema.
+          type: object
+          additionalProperties: true
         deferred:
           description: Keep the tool out of context until tool_search loads it. Defaults to false.
           type: boolean
@@ -13352,6 +13356,10 @@ components:
       additionalProperties: false
       required: [name, description, default_permission, permission_modes]
       properties:
+        config_schema:
+          description: JSON Schema for optional user-authored tool configuration. Configuration is required when this schema requires fields.
+          type: object
+          additionalProperties: true
         name:
           description: >-
             Name to list under tools in an agent config to enable this tool.

@@ -362,6 +362,12 @@ export type AgentConfigDefinitionSubagents = {
 
 export type AgentConfigDefinitionTool = {
     /**
+     * Settings supplied to the native tool executor, separate from model arguments. Validated against the tool catalog config_schema.
+     */
+    config?: {
+        [key: string]: unknown;
+    };
+    /**
      * Keep the tool out of context until tool_search loads it. Defaults to false.
      */
     deferred?: boolean;
@@ -2102,6 +2108,12 @@ export type ToolPermissionProfile = {
 };
 
 export type ToolCatalogEntry = {
+    /**
+     * JSON Schema for optional user-authored tool configuration. Configuration is required when this schema requires fields.
+     */
+    config_schema?: {
+        [key: string]: unknown;
+    };
     /**
      * Name to list under tools in an agent config to enable this tool.
      */

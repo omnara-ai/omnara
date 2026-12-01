@@ -86,6 +86,8 @@ machine_sources:
     machine_memory_mb: 2048
     machine_provider_options_overlay: {image: custom}
 tools:
+  list_project_agents:
+    config: {agent_ids: [agt_aaaaaaaaaaaaaaaaaaaaaaaaae]}
   run_command: {permission: {mode: always_ask}}
   web_fetch: {enabled: false}
   lookup_order:
@@ -147,9 +149,11 @@ memory_stores:
 		wantPrefix string
 	}{
 		{
-			name:      "authored",
-			compiled:  authored.Compiled,
-			wantTools: []string{"int__engineering-team__post_message", "lookup_order", "run_command", "web_fetch"},
+			name:     "authored",
+			compiled: authored.Compiled,
+			wantTools: []string{
+				"int__engineering-team__post_message", "lookup_order", "run_command", "web_fetch", "list_project_agents",
+			},
 			wantPrefix: "version: v1\ninstruction: |-\n  Help the user.\n  Be concise.\nmodel:\n" +
 				"  provider_config: openai-prod\n  name: gpt-test\n  context_window_tokens: 1000000\n",
 		},

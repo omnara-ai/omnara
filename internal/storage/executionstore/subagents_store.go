@@ -85,14 +85,14 @@ func agentActivityWork(
 	}
 }
 
-func SubagentActorParams(orgID uuid.UUID, agent AgentRecord) (*ActorParams, error) {
+func AgentActorParams(orgID uuid.UUID, agent AgentRecord) (*ActorParams, error) {
 	tenantID, err := publicid.Encode(publicid.KindOrganization, orgID)
 	if err != nil {
-		return nil, fmt.Errorf("encode subagent actor tenant: %w", err)
+		return nil, fmt.Errorf("encode agent actor tenant: %w", err)
 	}
 	agentPublicID, err := publicid.Encode(publicid.KindAgent, agent.ID)
 	if err != nil {
-		return nil, fmt.Errorf("encode subagent actor principal: %w", err)
+		return nil, fmt.Errorf("encode agent actor principal: %w", err)
 	}
 	return &ActorParams{
 		Provider:         ActorProviderOmnara,
@@ -530,7 +530,7 @@ func (t *toolCallTransaction) sendSubagentMessage(ctx context.Context, input Sen
 	if child.State != AgentStateActive {
 		return storeerr.InvalidRequest(errors.New("subagent is archived"))
 	}
-	actor, err := SubagentActorParams(parent.OrgID, parent)
+	actor, err := AgentActorParams(parent.OrgID, parent)
 	if err != nil {
 		return err
 	}
@@ -660,7 +660,7 @@ func (t *toolCallTransaction) cancelSubagent(ctx context.Context, child AgentRec
 	if err != nil {
 		return err
 	}
-	actor, err := SubagentActorParams(parent.OrgID, parent)
+	actor, err := AgentActorParams(parent.OrgID, parent)
 	if err != nil {
 		return err
 	}

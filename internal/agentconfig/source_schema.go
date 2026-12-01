@@ -88,6 +88,7 @@ type AgentConfigMachineSource struct {
 }
 
 type AgentConfigToolSource struct {
+	Config      json.RawMessage           `json:"config,omitempty"`
 	Type        string                    `json:"type,omitempty"`
 	Enabled     *bool                     `json:"enabled,omitempty"`
 	Permission  *toolpermission.Selection `json:"permission,omitempty"`
