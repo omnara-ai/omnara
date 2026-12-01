@@ -122,7 +122,7 @@ func (p *provider) ProvisionMachine(
 	firewalled := network.Firewall != nil
 	startupScript := providers.StartupScriptWithoutProxyEnv(options.StartupScript)
 	if firewalled {
-		startupScript = options.StartupScript
+		startupScript = startupScriptWithConnectionOverrides(options.StartupScript, machineEnv)
 	}
 	env, err := providers.BuildManagedMachineEnv(
 		p.omnaraAPIURL,
@@ -135,8 +135,10 @@ func (p *provider) ProvisionMachine(
 	}
 	if firewalled {
 		env[daemonprotocol.ProviderEnvVar] = strings.Join(connectionEnvNames, ",")
-		for _, name := range connectionEnvNames {
-			delete(env, name)
+		for name := range machineEnv {
+			if isConnectionEnvName(name) {
+				delete(env, name)
+			}
 		}
 	}
 	if options.SleepAfterMS > 0 {
@@ -264,6 +266,42 @@ func connectionEnvExport() string {
 		}
 	}
 	return "export " + strings.Join(exports, " ")
+}
+
+func startupScriptWithConnectionOverrides(startupScript string, machineEnv map[string]string) string {
+	if startupScript == "" {
+		return ""
+	}
+	configured := map[string]bool{}
+	exports := []string{}
+	for _, name := range slices.Sorted(maps.Keys(machineEnv)) {
+		if isConnectionEnvName(name) {
+			configured[strings.ToUpper(name)] = true
+			exports = append(exports, name+"="+shellQuote(machineEnv[name]))
+		}
+	}
+	if len(exports) == 0 {
+		return startupScript
+	}
+	unsets := []string{}
+	for _, name := range connectionEnvNames {
+		if _, set := machineEnv[name]; !set && configured[strings.ToUpper(name)] {
+			unsets = append(unsets, name)
+		}
+	}
+	prefix := "export " + strings.Join(exports, " ") + "\n"
+	if len(unsets) > 0 {
+		prefix = "unset " + strings.Join(unsets, " ") + "\n" + prefix
+	}
+	return prefix + startupScript
+}
+
+func isConnectionEnvName(name string) bool {
+	return slices.Contains(connectionEnvNames, strings.ToUpper(name))
+}
+
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
 }
 
 func machineNetwork(

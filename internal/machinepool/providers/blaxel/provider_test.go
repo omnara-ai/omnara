@@ -270,6 +270,7 @@ func TestBlaxelProviderProvisionWithInternetAllowlistTurnsOnFirewall(t *testing.
 		"machine-token",
 		map[string]string{
 			"SANDBOX_DISABLE_PROCESS_LOGGING": "true", "HTTPS_PROXY": "http://user:1", "http_proxy": "http://user:2",
+			"Ssl_Cert_File": "/user/mixed.pem",
 		},
 		true,
 	)
@@ -308,11 +309,17 @@ func TestBlaxelProviderProvisionWithInternetAllowlistTurnsOnFirewall(t *testing.
 	}
 	_, hasUserHTTPSProxy := env["HTTPS_PROXY"]
 	_, hasUserLowercaseProxy := env["http_proxy"]
-	if hasUserHTTPSProxy || hasUserLowercaseProxy || env["SANDBOX_DISABLE_PROCESS_LOGGING"] != "true" {
+	_, hasUserMixedCaseCA := env["Ssl_Cert_File"]
+	if hasUserHTTPSProxy || hasUserLowercaseProxy || hasUserMixedCaseCA ||
+		env["SANDBOX_DISABLE_PROCESS_LOGGING"] != "true" {
 		t.Fatalf("sandbox env = %+v, want the machine env without connection settings", env)
 	}
-	if env[testStartupScriptEnvVar] != base64.StdEncoding.EncodeToString([]byte(startupScript)) {
-		t.Fatalf("startup payload = %q, want the startup script unchanged", env[testStartupScriptEnvVar])
+	wantStartupScript := "unset HTTP_PROXY https_proxy SSL_CERT_FILE\n" +
+		"export HTTPS_PROXY='http://user:1' Ssl_Cert_File='/user/mixed.pem' http_proxy='http://user:2'\n" +
+		startupScript
+	if env[testStartupScriptEnvVar] != base64.StdEncoding.EncodeToString([]byte(wantStartupScript)) {
+		t.Fatalf("startup payload = %q, want the user's connection settings before the script",
+			env[testStartupScriptEnvVar])
 	}
 	if api.processRequests[0].Command != testConnectionEnvExport+"\n"+providers.ManagedBootScript() {
 		t.Fatalf("process command = %q, want the connection export before the daemon launcher",
@@ -486,6 +493,42 @@ func TestBlaxelProviderProvisionRejectsNonRunningDaemonProcess(t *testing.T) {
 	}
 	if result.ProviderResourceID == "" {
 		t.Fatal("daemon status error omitted the observed provider resource id")
+	}
+}
+
+func TestStartupScriptWithConnectionOverrides(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		script     string
+		machineEnv map[string]string
+		want       string
+	}{
+		{name: "no script", machineEnv: map[string]string{"REQUESTS_CA_BUNDLE": "/user/ca.pem"}, want: ""},
+		{
+			name: "no overrides", script: "echo ready\n",
+			machineEnv: map[string]string{"APP_ENV": "prod"}, want: "echo ready\n",
+		},
+		{
+			name: "certificate override", script: "echo ready\n",
+			machineEnv: map[string]string{"REQUESTS_CA_BUNDLE": "/user/it's.pem", "APP_ENV": "prod"},
+			want:       "export REQUESTS_CA_BUNDLE='/user/it'\\''s.pem'\necho ready\n",
+		},
+		{
+			name: "one proxy spelling", script: "echo ready\n",
+			machineEnv: map[string]string{"https_proxy": "http://corp:3128"},
+			want:       "unset HTTPS_PROXY\nexport https_proxy='http://corp:3128'\necho ready\n",
+		},
+		{
+			name: "mixed-case spelling", script: "echo ready\n",
+			machineEnv: map[string]string{"Https_Proxy": "http://corp:3128"},
+			want:       "unset HTTPS_PROXY https_proxy\nexport Https_Proxy='http://corp:3128'\necho ready\n",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := startupScriptWithConnectionOverrides(test.script, test.machineEnv); got != test.want {
+				t.Fatalf("startup script = %q, want %q", got, test.want)
+			}
+		})
 	}
 }
 

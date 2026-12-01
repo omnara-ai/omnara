@@ -59,9 +59,10 @@ const liveFirewallCheckCommand = `code() { curl -q -s -o /dev/null -m 5 -w '%{ht
 
 const liveFirewallStartupScript = `code() { curl -q -s -o /dev/null -m 10 -w '%{http_code}' "$@"; }; ` +
 	`printf %s "$LIVE_MACHINE_ENV" > /tmp/omnara-live-startup-env; ` +
-	`if [ "$http_proxy" = "$HTTP_PROXY" ] && [ "$no_proxy" = "$NO_PROXY" ]; then same=same; else same=different; fi; ` +
-	`printf '%s startup_http=%s startup_https=%s' "$same" "$(code http://example.com/)" ` +
-	`"$(code https://example.com/)" > /tmp/omnara-live-startup-proxy`
+	`if [ "$http_proxy" = "$HTTP_PROXY" ] && [ "$https_proxy" = "$HTTPS_PROXY" ]; then same=same; else same=different; fi; ` +
+	`printf '%s startup_no_proxy=%s/%s startup_ca=%s startup_http=%s startup_https=%s' "$same" "$no_proxy" ` +
+	`"${NO_PROXY:-unset}" "$REQUESTS_CA_BUNDLE" "$(code http://example.com/)" "$(code https://example.com/)" ` +
+	`> /tmp/omnara-live-startup-proxy`
 
 type liveMachineStack struct {
 	env         *serviceE2EEnvironment
@@ -101,7 +102,9 @@ func liveMachineProviders() []liveMachineProvider {
 						"image": "blaxel/nextjs:latest", "region": "us-pdx-1", "internet_allowlist": []string{"example.com"},
 						"startup_script": liveFirewallStartupScript,
 					},
-					"default_machine_env":       map[string]any{"LIVE_MACHINE_ENV": "from-pool", "no_proxy": "user.invalid"},
+					"default_machine_env": map[string]any{
+						"LIVE_MACHINE_ENV": "from-pool", "no_proxy": "user.invalid", "REQUESTS_CA_BUNDLE": "/user/ca.pem",
+					},
 					"default_machine_memory_mb": 4096,
 					"max_machine_memory_mb":     4096,
 					"max_total_memory_mb":       4096,
@@ -110,7 +113,8 @@ func liveMachineProviders() []liveMachineProvider {
 			check: liveMachineCheck{
 				command: liveFirewallCheckCommand,
 				output: "allowed_https=200 allowed_http=200 forbidden=000 bypass=000 startup_env=from-pool " +
-					"startup_proxy=same startup_http=200 startup_https=200",
+					"startup_proxy=same startup_no_proxy=user.invalid/unset startup_ca=/user/ca.pem " +
+					"startup_http=200 startup_https=200",
 			},
 		},
 		{name: "daytona", env: []string{"DAYTONA_API_KEY"}, pool: func(keys []string) (string, map[string]any) {
