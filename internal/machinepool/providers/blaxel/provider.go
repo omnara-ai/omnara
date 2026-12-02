@@ -135,10 +135,8 @@ func (p *provider) ProvisionMachine(
 	}
 	if firewalled {
 		env[daemonprotocol.ProviderEnvVar] = strings.Join(connectionEnvNames, ",")
-		for name := range machineEnv {
-			if isConnectionEnvName(name) {
-				delete(env, name)
-			}
+		for _, name := range connectionEnvNames {
+			delete(env, name)
 		}
 	}
 	if options.SleepAfterMS > 0 {
@@ -269,35 +267,16 @@ func connectionEnvExport() string {
 }
 
 func startupScriptWithConnectionOverrides(startupScript string, machineEnv map[string]string) string {
-	if startupScript == "" {
-		return ""
-	}
-	configured := map[string]bool{}
 	exports := []string{}
-	for _, name := range slices.Sorted(maps.Keys(machineEnv)) {
-		if isConnectionEnvName(name) {
-			configured[strings.ToUpper(name)] = true
-			exports = append(exports, name+"="+shellQuote(machineEnv[name]))
+	for _, name := range connectionEnvNames {
+		if value, set := machineEnv[name]; set {
+			exports = append(exports, name+"="+shellQuote(value))
 		}
 	}
-	if len(exports) == 0 {
+	if startupScript == "" || len(exports) == 0 {
 		return startupScript
 	}
-	unsets := []string{}
-	for _, name := range connectionEnvNames {
-		if _, set := machineEnv[name]; !set && configured[strings.ToUpper(name)] {
-			unsets = append(unsets, name)
-		}
-	}
-	prefix := "export " + strings.Join(exports, " ") + "\n"
-	if len(unsets) > 0 {
-		prefix = "unset " + strings.Join(unsets, " ") + "\n" + prefix
-	}
-	return prefix + startupScript
-}
-
-func isConnectionEnvName(name string) bool {
-	return slices.Contains(connectionEnvNames, strings.ToUpper(name))
+	return "export " + strings.Join(exports, " ") + "\n" + startupScript
 }
 
 func shellQuote(value string) string {

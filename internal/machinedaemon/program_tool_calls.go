@@ -88,9 +88,9 @@ func programToolCallEnvironment(env []string, processID string, helper *processS
 	bin, hasPath := helper.BinDir, false
 	for _, entry := range env {
 		name, value, _ := strings.Cut(entry, "=")
-		switch strings.ToUpper(name) {
-		case programToolProcessIDEnv, programToolEndpointEnv, programToolBinEnv:
-		case "PATH":
+		switch upperName := strings.ToUpper(name); {
+		case upperName == programToolProcessIDEnv, upperName == programToolEndpointEnv, upperName == programToolBinEnv:
+		case envNameKey(name) == "PATH":
 			hasPath = true
 			if bin != "" && value != bin && !strings.HasPrefix(value, bin+string(os.PathListSeparator)) {
 				value = bin + string(os.PathListSeparator) + value

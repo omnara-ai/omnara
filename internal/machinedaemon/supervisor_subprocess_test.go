@@ -1732,14 +1732,15 @@ func TestProviderEnvReachesWorkloadsOnlyWhenSet(t *testing.T) {
 					),
 					Cwd: t.TempDir(),
 				},
-				Env: map[string]string{"http_proxy": "configured"},
+				Env: map[string]string{"http_proxy": "configured", "HTTPS_PROXY": "upper", "https_proxy": "lower"},
 			})
 			fixture.acceptAndStart(t, ctx)
-			inherited := "https_proxy=unset HTTPS_PROXY=unset"
+			want := "https_proxy=lower HTTPS_PROXY=upper http_proxy=configured HTTP_PROXY=unset STALE_SECRET=unset"
 			if set {
-				inherited = "https_proxy=http://localhost:49152 HTTPS_PROXY=http://localhost:49152"
+				want = "https_proxy=lower HTTPS_PROXY=upper http_proxy=configured HTTP_PROXY=http://localhost:49152 " +
+					"STALE_SECRET=unset"
 			}
-			fixture.waitForOutput(t, ctx, inherited+" http_proxy=configured HTTP_PROXY=unset STALE_SECRET=unset")
+			fixture.waitForOutput(t, ctx, want)
 		})
 	}
 }

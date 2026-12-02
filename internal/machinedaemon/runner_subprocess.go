@@ -426,17 +426,8 @@ func supervisorIdentityBootstrapFileName(
 }
 
 func withProviderEnv(env, providerEnv map[string]string) map[string]string {
-	out := make(map[string]string, len(env)+len(providerEnv))
-	configured := make(map[string]bool, len(env))
-	for name, value := range env {
-		out[name] = value
-		configured[strings.ToUpper(name)] = true
-	}
-	for name, value := range providerEnv {
-		if !configured[strings.ToUpper(name)] {
-			out[name] = value
-		}
-	}
+	out := maps.Clone(providerEnv)
+	maps.Copy(out, env)
 	return out
 }
 

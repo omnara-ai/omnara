@@ -309,14 +309,11 @@ func TestBlaxelProviderProvisionWithInternetAllowlistTurnsOnFirewall(t *testing.
 	}
 	_, hasUserHTTPSProxy := env["HTTPS_PROXY"]
 	_, hasUserLowercaseProxy := env["http_proxy"]
-	_, hasUserMixedCaseCA := env["Ssl_Cert_File"]
-	if hasUserHTTPSProxy || hasUserLowercaseProxy || hasUserMixedCaseCA ||
+	if hasUserHTTPSProxy || hasUserLowercaseProxy || env["Ssl_Cert_File"] != "/user/mixed.pem" ||
 		env["SANDBOX_DISABLE_PROCESS_LOGGING"] != "true" {
 		t.Fatalf("sandbox env = %+v, want the machine env without connection settings", env)
 	}
-	wantStartupScript := "unset HTTP_PROXY https_proxy SSL_CERT_FILE\n" +
-		"export HTTPS_PROXY='http://user:1' Ssl_Cert_File='/user/mixed.pem' http_proxy='http://user:2'\n" +
-		startupScript
+	wantStartupScript := "export HTTPS_PROXY='http://user:1' http_proxy='http://user:2'\n" + startupScript
 	if env[testStartupScriptEnvVar] != base64.StdEncoding.EncodeToString([]byte(wantStartupScript)) {
 		t.Fatalf("startup payload = %q, want the user's connection settings before the script",
 			env[testStartupScriptEnvVar])
@@ -516,12 +513,16 @@ func TestStartupScriptWithConnectionOverrides(t *testing.T) {
 		{
 			name: "one proxy spelling", script: "echo ready\n",
 			machineEnv: map[string]string{"https_proxy": "http://corp:3128"},
-			want:       "unset HTTPS_PROXY\nexport https_proxy='http://corp:3128'\necho ready\n",
+			want:       "export https_proxy='http://corp:3128'\necho ready\n",
 		},
 		{
-			name: "mixed-case spelling", script: "echo ready\n",
-			machineEnv: map[string]string{"Https_Proxy": "http://corp:3128"},
-			want:       "unset HTTPS_PROXY https_proxy\nexport Https_Proxy='http://corp:3128'\necho ready\n",
+			name: "both proxy spellings", script: "echo ready\n",
+			machineEnv: map[string]string{"HTTPS_PROXY": "http://upper:1", "https_proxy": "http://lower:2"},
+			want:       "export HTTPS_PROXY='http://upper:1' https_proxy='http://lower:2'\necho ready\n",
+		},
+		{
+			name: "mixed case is another variable", script: "echo ready\n",
+			machineEnv: map[string]string{"Https_Proxy": "http://corp:3128"}, want: "echo ready\n",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {

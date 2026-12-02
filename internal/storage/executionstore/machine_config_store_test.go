@@ -142,10 +142,10 @@ func TestResolveMachineEnvironmentAppliesOverlaysInOrder(t *testing.T) {
 	)
 }
 
-func TestResolveMachineEnvironmentAppliesOverlaysCaseInsensitively(t *testing.T) {
+func TestResolveMachineEnvironmentMatchesOverlaysByExactName(t *testing.T) {
 	resolved, err := resolveMachineEnvironment(
-		MachineEnvironment{Env: map[string]string{"App_Mode": "pool", "Delete_Me": "pool"}},
-		MachineEnvironmentOverlay{Env: map[string]*string{"app_mode": new("grant")}},
+		MachineEnvironment{Env: map[string]string{"HTTP_PROXY": "pool", "Delete_Me": "pool"}},
+		MachineEnvironmentOverlay{Env: map[string]*string{"http_proxy": new("grant")}},
 		MachineEnvironmentOverlay{Env: map[string]*string{"DELETE_ME": nil}},
 	)
 	if err != nil {
@@ -154,7 +154,7 @@ func TestResolveMachineEnvironmentAppliesOverlaysCaseInsensitively(t *testing.T)
 	requireMachineEnvironmentForTest(
 		t,
 		resolved,
-		MachineEnvironment{Env: map[string]string{"App_Mode": "grant"}},
+		MachineEnvironment{Env: map[string]string{"HTTP_PROXY": "pool", "http_proxy": "grant", "Delete_Me": "pool"}},
 	)
 }
 
@@ -259,31 +259,22 @@ func TestResolveMachineEnvironmentRejectsSecretEnvEnvConflict(t *testing.T) {
 	}
 }
 
-func TestResolveMachineEnvironmentRejectsCaseInsensitiveConflicts(t *testing.T) {
-	secretID := secretIDForUnitTest(t, "case-conflict")
-	if _, err := resolveMachineEnvironment(MachineEnvironment{
-		Env:       map[string]string{"Api_Token": "plain"},
+func TestResolveMachineEnvironmentAllowsNamesThatDifferOnlyInCase(t *testing.T) {
+	secretID := secretIDForUnitTest(t, "case-variants")
+	resolved, err := resolveMachineEnvironment(
+		MachineEnvironment{
+			Env:       map[string]string{"HTTP_PROXY": "upper", "Api_Token": "plain"},
+			SecretEnv: map[string]uuid.UUID{"API_TOKEN": secretID},
+		},
+		MachineEnvironmentOverlay{Env: map[string]*string{"http_proxy": new("lower")}},
+	)
+	if err != nil {
+		t.Fatalf("resolve machine environment: %v", err)
+	}
+	requireMachineEnvironmentForTest(t, resolved, MachineEnvironment{
+		Env:       map[string]string{"HTTP_PROXY": "upper", "http_proxy": "lower", "Api_Token": "plain"},
 		SecretEnv: map[string]uuid.UUID{"API_TOKEN": secretID},
-	}); err == nil || err.Error() != "env and secret_env cannot both set key API_TOKEN" {
-		t.Fatalf("case-insensitive env/secret_env conflict error = %v", err)
-	}
-}
-
-func TestResolveMachineEnvironmentRejectsCaseInsensitiveDuplicates(t *testing.T) {
-	if _, err := resolveMachineEnvironment(MachineEnvironment{
-		Env: map[string]string{"App_Mode": "one", "APP_MODE": "two"},
-	}); err == nil || err.Error() != "env cannot set key APP_MODE more than once with different casing" {
-		t.Fatalf("case-insensitive duplicate error = %v", err)
-	}
-	if _, err := resolveMachineEnvironment(
-		MachineEnvironment{},
-		MachineEnvironmentOverlay{Env: map[string]*string{
-			"App_Mode": new("one"),
-			"APP_MODE": new("two"),
-		}},
-	); err == nil || err.Error() != "env cannot set key APP_MODE more than once with different casing" {
-		t.Fatalf("case-insensitive overlay duplicate error = %v", err)
-	}
+	})
 }
 
 func TestResolveMachineEnvironmentValidatesEnvNames(t *testing.T) {

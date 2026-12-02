@@ -1702,7 +1702,7 @@ model:
 machine_sources:
   - machine_name: ` + firstMachine.DisplayName + `
     secret_env_overlay:
-      BASE: ` + secretPublicIDForTest(t, secret.ID) + `
+      Base: ` + secretPublicIDForTest(t, secret.ID) + `
 tools:
   run_command: {}
 `
@@ -1712,7 +1712,7 @@ tools:
 		testProjectID,
 		invalidConfig.CompiledDefinition,
 		invalidConfig.EffectiveDefinitionHash,
-	); err == nil || !strings.Contains(err.Error(), "env and secret_env cannot both set key BASE") {
+	); err == nil || !strings.Contains(err.Error(), "env and secret_env cannot both set key Base") {
 		t.Fatalf("invalid machine source validation error = %v", err)
 	}
 	invalidProfile, err := store.Execution().CreateAgentProfile(ctx, executionstore.CreateAgentProfileInput{
@@ -1730,7 +1730,7 @@ tools:
 		AgentConfigID:  invalidConfig.ID,
 		LaunchedBy:     userPrincipal(user.ID),
 		IdempotencyKey: "idem-live-explicit-invalid-launch",
-	}); err == nil || !strings.Contains(err.Error(), "env and secret_env cannot both set key BASE") {
+	}); err == nil || !strings.Contains(err.Error(), "env and secret_env cannot both set key Base") {
 		t.Fatalf("invalid machine source launch error = %v", err)
 	}
 	if _, err := store.Execution().ChangeAgentConfig(ctx, executionstore.ChangeAgentConfigInput{
@@ -1739,7 +1739,7 @@ tools:
 		ActorType:              identitystore.PrincipalTypeUser,
 		ActorID:                user.ID,
 		IdempotencyKey:         "idem-live-explicit-invalid",
-	}); err == nil || !strings.Contains(err.Error(), "env and secret_env cannot both set key BASE") {
+	}); err == nil || !strings.Contains(err.Error(), "env and secret_env cannot both set key Base") {
 		t.Fatalf("invalid baseline overlay change error = %v", err)
 	}
 	afterInvalid, err := store.Execution().GetAgentInProject(ctx, testProjectID, launch.Agent.ID)

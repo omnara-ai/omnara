@@ -52,16 +52,16 @@ type liveMachineCheck struct {
 }
 
 const liveFirewallCheckCommand = `code() { curl -q -s -o /dev/null -m 5 -w '%{http_code}' "$@"; }; ` +
-	`printf 'allowed_https=%s allowed_http=%s forbidden=%s bypass=%s startup_env=%s startup_proxy=%s' ` +
-	`"$(code https://example.com/)" "$(code http://example.com/)" "$(code https://example.org/)" ` +
-	`"$(code --noproxy '*' https://example.com/)" "$(cat /tmp/omnara-live-startup-env)" ` +
-	`"$(cat /tmp/omnara-live-startup-proxy)"`
+	`printf 'allowed_https=%s allowed_http=%s forbidden=%s bypass=%s command_no_proxy=%s/%s startup_env=%s ` +
+	`startup_proxy=%s' "$(code https://example.com/)" "$(code http://example.com/)" "$(code https://example.org/)" ` +
+	`"$(code --noproxy '*' https://example.com/)" "$no_proxy" "${NO_PROXY:+set}" ` +
+	`"$(cat /tmp/omnara-live-startup-env)" "$(cat /tmp/omnara-live-startup-proxy)"`
 
 const liveFirewallStartupScript = `code() { curl -q -s -o /dev/null -m 10 -w '%{http_code}' "$@"; }; ` +
 	`printf %s "$LIVE_MACHINE_ENV" > /tmp/omnara-live-startup-env; ` +
 	`if [ "$http_proxy" = "$HTTP_PROXY" ] && [ "$https_proxy" = "$HTTPS_PROXY" ]; then same=same; else same=different; fi; ` +
 	`printf '%s startup_no_proxy=%s/%s startup_ca=%s startup_http=%s startup_https=%s' "$same" "$no_proxy" ` +
-	`"${NO_PROXY:-unset}" "$REQUESTS_CA_BUNDLE" "$(code http://example.com/)" "$(code https://example.com/)" ` +
+	`"${NO_PROXY:+set}" "$REQUESTS_CA_BUNDLE" "$(code http://example.com/)" "$(code https://example.com/)" ` +
 	`> /tmp/omnara-live-startup-proxy`
 
 type liveMachineStack struct {
@@ -112,9 +112,9 @@ func liveMachineProviders() []liveMachineProvider {
 			},
 			check: liveMachineCheck{
 				command: liveFirewallCheckCommand,
-				output: "allowed_https=200 allowed_http=200 forbidden=000 bypass=000 startup_env=from-pool " +
-					"startup_proxy=same startup_no_proxy=user.invalid/unset startup_ca=/user/ca.pem " +
-					"startup_http=200 startup_https=200",
+				output: "allowed_https=200 allowed_http=200 forbidden=000 bypass=000 command_no_proxy=user.invalid/set " +
+					"startup_env=from-pool startup_proxy=same startup_no_proxy=user.invalid/set " +
+					"startup_ca=/user/ca.pem startup_http=200 startup_https=200",
 			},
 		},
 		{name: "daytona", env: []string{"DAYTONA_API_KEY"}, pool: func(keys []string) (string, map[string]any) {
