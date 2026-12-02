@@ -5,6 +5,7 @@
       "description": "Targets for the agent's list_agents, read_agent, and send_agent_message tools in its project.",
       "properties": {
         "agent_ids": {
+          "description": "Grant access to these top-level agents in this project, in addition to profile grants.",
           "items": {
             "not": {
               "enum": [
@@ -19,6 +20,7 @@
           "uniqueItems": true
         },
         "agent_profile_ids": {
+          "description": "Grant access to top-level agents launched from these profiles in this project, in addition to agent ID grants.",
           "items": {
             "not": {
               "enum": [
@@ -872,7 +874,8 @@
   "description": "An agent config as a JSON object. This schema is the source of truth for agent configs: the server compiles YAML and JSON configs against it.",
   "properties": {
     "agents": {
-      "$ref": "#/$defs/AgentConfigDefinitionAgents"
+      "$ref": "#/$defs/AgentConfigDefinitionAgents",
+      "description": "Access shared by list_agents, read_agent, and send_agent_message. Defaults to own direct subagents."
     },
     "code_mode": {
       "$ref": "#/$defs/AgentConfigDefinitionCodeMode",

@@ -10278,6 +10278,7 @@ components:
       required: [instruction, model]
       properties:
         agents:
+          description: Access shared by list_agents, read_agent, and send_agent_message. Defaults to own direct subagents.
           $ref: '#/components/schemas/AgentConfigDefinitionAgents'
         code_mode:
           description: Lets commands the agent runs call its tools with `omnarad call`. Off by default.
@@ -10341,6 +10342,7 @@ components:
       additionalProperties: true
       properties:
         agents:
+          description: Access shared by list_agents, read_agent, and send_agent_message. Defaults to own direct subagents.
           $ref: '#/components/schemas/AgentConfigDefinitionAgents'
         git_credentials:
           $ref: '#/components/schemas/AgentConfigDefinitionGitCredentials'
@@ -10371,6 +10373,7 @@ components:
           type: boolean
           description: Allow the caller's own direct children. Defaults to true.
         agent_ids:
+          description: Grant access to these top-level agents in this project, in addition to profile grants.
           type: array
           maxItems: 100
           uniqueItems: true
@@ -10380,6 +10383,7 @@ components:
             not:
               enum: [agt_aaaaaaaaaaaaaaaaaaaaaaaaaa]
         agent_profile_ids:
+          description: Grant access to top-level agents launched from these profiles in this project, in addition to agent ID grants.
           type: array
           maxItems: 100
           uniqueItems: true
