@@ -63,6 +63,8 @@ type Server struct {
 	daemonHub                           *daemonSocketHub
 	programToolExecutor                 ProgramToolExecutor
 	programToolRuns                     programToolRuns
+	programToolMetricSet                *metrics.Set
+	programToolMetrics                  *metrics.ProgramToolCallRecorder
 	programToolDriver                   *programToolDriver
 	programToolRecoveryInterval         time.Duration
 	programToolShutdownGrace            time.Duration
@@ -443,6 +445,14 @@ func New(log *slog.Logger, store *storage.Store, opts ...Option) (*Server, error
 	}
 	if server.programToolRuns.pending == nil {
 		WithProgramToolPendingLimit(defaultProgramToolPendingLimit)(server)
+	}
+	if server.programToolMetricSet != nil {
+		runs := &server.programToolRuns
+		server.programToolMetrics = metrics.NewProgramToolCallRecorder(server.programToolMetricSet,
+			metrics.ProgramToolCallGauges{
+				Capacity: cap(runs.slots), Running: func() int { return len(runs.slots) },
+				PendingLimit: cap(runs.pending), Pending: func() int { return len(runs.pending) },
+			})
 	}
 	server.agentConfigOptions.EndpointAllowlist = server.endpointAllowlist
 	if server.modelDiscoverer == nil {

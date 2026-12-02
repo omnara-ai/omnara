@@ -64,13 +64,16 @@ type toolCallRejectedError struct {
 	status  daemonprotocol.AckStatus
 	code    string
 	message string
+	// reason is a bounded label for metrics and logs; code alone does not tell apart, say,
+	// a tool code mode cannot call from one the agent does not have.
+	reason string
 }
 
 func (r toolCallRejectedError) Error() string { return r.message }
 
-func rejectToolCall(code, format string, args ...any) error {
+func rejectToolCall(reason, code, format string, args ...any) error {
 	return toolCallRejectedError{status: daemonprotocol.AckStatusPermanentReject, code: code,
-		message: fmt.Sprintf(format, args...)}
+		message: fmt.Sprintf(format, args...), reason: reason}
 }
 
 // programMCPNotReady refuses a call, before recording it, while MCP servers it depends on are
@@ -78,7 +81,7 @@ func rejectToolCall(code, format string, args ...any) error {
 // treating their tools as gone. Messages carry only the servers' public diagnostics.
 func programMCPNotReady(unready map[string]tools.ProgramMCPServerFailure) error {
 	return toolCallRejectedError{status: daemonprotocol.AckStatusTransientError,
-		code:    daemonprotocol.ErrorCodeToolCallNotReady,
+		code: daemonprotocol.ErrorCodeToolCallNotReady, reason: "mcp_not_ready",
 		message: "MCP servers are not ready yet, try again shortly: " + programMCPDiagnostics(unready)}
 }
 
@@ -156,6 +159,8 @@ func (s *daemonSocket) handleToolCallOffer(ctx context.Context, msg daemonprotoc
 	}
 	if s.toolCallsActive >= daemonToolCallLimit {
 		s.workMu.Unlock()
+		s.server.recordProgramToolOffer(ctx, s.authority(), offer, "machine_limit",
+			executionstore.ProgramToolCallRef{}, nil)
 		s.replyToolCall(ctx, offer, daemonprotocol.ToolCallReport{
 			AckStatus: daemonprotocol.AckStatusTransientError, ErrorCode: daemonprotocol.ErrorCodeToolCallLimitReached,
 			Error: "this machine has too many tool calls in flight; wait for one to finish"})
@@ -164,6 +169,8 @@ func (s *daemonSocket) handleToolCallOffer(ctx context.Context, msg daemonprotoc
 	runs := &s.server.programToolRuns
 	if runs.closed() {
 		s.workMu.Unlock()
+		s.server.recordProgramToolOffer(ctx, s.authority(), offer, "shutting_down",
+			executionstore.ProgramToolCallRef{}, nil)
 		s.replyToolCall(ctx, offer, daemonprotocol.ToolCallReport{
 			AckStatus: daemonprotocol.AckStatusTransientError, ErrorCode: daemonprotocol.ErrorCodeToolCallNotReady,
 			Error: "the server is shutting down; try again"})
@@ -171,6 +178,8 @@ func (s *daemonSocket) handleToolCallOffer(ctx context.Context, msg daemonprotoc
 	}
 	if !runs.admit() {
 		s.workMu.Unlock()
+		s.server.recordProgramToolOffer(ctx, s.authority(), offer, "server_limit",
+			executionstore.ProgramToolCallRef{}, nil)
 		s.replyToolCall(ctx, offer, daemonprotocol.ToolCallReport{
 			AckStatus: daemonprotocol.AckStatusTransientError, ErrorCode: daemonprotocol.ErrorCodeToolCallLimitReached,
 			Error: "the server has too many tool calls in flight; wait for one to finish"})
@@ -488,10 +497,17 @@ var (
 
 func (s *Server) offerProgramToolCall(
 	ctx context.Context, authority executionstore.DaemonRuntimeAuthority, offer daemonprotocol.ToolCallOffer,
-) (executionstore.ProgramToolCallRef, *daemonprotocol.ProgramToolCallResult, error) {
-	var ref executionstore.ProgramToolCallRef
+) (ref executionstore.ProgramToolCallRef, listing *daemonprotocol.ProgramToolCallResult, err error) {
+	answer := "created"
+	defer func() {
+		if err != nil {
+			rejection, _ := classifyProgramToolCallError(err)
+			answer = rejection.reason
+		}
+		s.recordProgramToolOffer(ctx, authority, offer, answer, ref, err)
+	}()
 	invalid := func(format string, args ...any) error {
-		return rejectToolCall(daemonprotocol.ErrorCodeValidationFailed, format, args...)
+		return rejectToolCall("invalid_request", daemonprotocol.ErrorCodeValidationFailed, format, args...)
 	}
 	if s.programToolExecutor == nil {
 		return ref, nil, errProgramToolCallsUnavailable
@@ -535,7 +551,7 @@ func (s *Server) offerProgramToolCall(
 	if !found {
 		return ref, nil, storeerr.ErrNotFound
 	}
-	uncallable := rejectToolCall(daemonprotocol.ErrorCodeToolCallUnavailable,
+	uncallable := rejectToolCall("not_callable", daemonprotocol.ErrorCodeToolCallUnavailable,
 		"tool %q cannot be called from commands", offer.Name)
 	prepareMCP := func(serverKey string) (tools.ProgramMCPReadiness, error) {
 		return s.programToolExecutor.PrepareProgramMCPConnections(
@@ -576,6 +592,7 @@ func (s *Server) offerProgramToolCall(
 		if err != nil {
 			return ref, nil, err
 		}
+		answer = "listed"
 		return ref, &daemonprotocol.ProgramToolCallResult{
 			State: daemonprotocol.ProgramToolCallStateCompleted, Outcome: daemonprotocol.ProgramToolCallOutcomeSucceeded,
 			Content: []daemonprotocol.ProgramToolCallContent{
@@ -591,6 +608,7 @@ func (s *Server) offerProgramToolCall(
 		return ref, nil, err
 	}
 	if resumed {
+		answer = "resumed"
 		return executionstore.ProgramToolCallRef{ProjectID: program.ProjectID, AgentID: program.AgentID,
 			ProcessID: existing.ProcessID, ToolCallID: existing.ID}, nil, nil
 	}
@@ -627,11 +645,11 @@ func (s *Server) offerProgramToolCall(
 		// An MCP tool is listed only once its server is ready, so the tool may come back.
 		return ref, nil, programMCPNotReady(map[string]tools.ProgramMCPServerFailure{serverKey: *serverFailure})
 	case serverFailure != nil:
-		return ref, nil, rejectToolCall(daemonprotocol.ErrorCodeToolCallUnavailable,
+		return ref, nil, rejectToolCall("mcp_unavailable", daemonprotocol.ErrorCodeToolCallUnavailable,
 			"tool %q is not available: MCP server %q could not connect: %s", offer.Name, serverKey,
 			serverFailure.Diagnostic)
 	default:
-		return ref, nil, rejectToolCall(daemonprotocol.ErrorCodeToolCallUnavailable,
+		return ref, nil, rejectToolCall("unknown_tool", daemonprotocol.ErrorCodeToolCallUnavailable,
 			"tool %q is not available to this agent", offer.Name)
 	}
 	if !modelcontext.ProgramCallable(spec) {
@@ -758,36 +776,49 @@ func (s *Server) restoreToolCallOverflow(
 }
 
 func programToolCallRejection(s *Server, err error) toolCallRejectedError {
+	rejection, known := classifyProgramToolCallError(err)
+	if !known && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		s.log.Error("daemon program tool call", "error", err)
+	}
+	return rejection
+}
+
+// classifyProgramToolCallError maps an offer's error to the rejection sent to the daemon. It
+// reports false for Omnara's own failures, which are retried and not explained to the caller.
+func classifyProgramToolCallError(err error) (toolCallRejectedError, bool) {
 	var rejection toolCallRejectedError
-	permanent := func(code, message string) toolCallRejectedError {
-		return toolCallRejectedError{status: daemonprotocol.AckStatusPermanentReject, code: code, message: message}
+	permanent := func(reason, code, message string) toolCallRejectedError {
+		return toolCallRejectedError{status: daemonprotocol.AckStatusPermanentReject, code: code, message: message,
+			reason: reason}
 	}
 	switch {
 	case errors.As(err, &rejection):
-		return rejection
+		return rejection, true
 	case errors.Is(err, errProgramToolCallsUnavailable):
-		return permanent(daemonprotocol.ErrorCodeToolCallUnavailable, err.Error())
+		return permanent("disabled", daemonprotocol.ErrorCodeToolCallUnavailable, err.Error()), true
 	case errors.Is(err, errDaemonRuntimeNotOnline):
-		return permanent(daemonprotocol.ErrorCodeToolCallUnavailable,
-			"this machine's daemon is no longer authorized to call tools; restart it or reconnect it")
+		return permanent("daemon_offline", daemonprotocol.ErrorCodeToolCallUnavailable,
+			"this machine's daemon is no longer authorized to call tools; restart it or reconnect it"), true
 	case errors.Is(err, storeerr.ErrNotFound), errors.Is(err, storeerr.ErrProcessTerminal):
-		return permanent(daemonprotocol.ErrorCodeToolCallUnavailable,
+		return permanent("process_unavailable", daemonprotocol.ErrorCodeToolCallUnavailable,
 			"no running process can call tools here; the process may have ended, or programmatic tool "+
-				"calls may be disabled for its agent")
+				"calls may be disabled for its agent"), true
 	case errors.Is(err, storeerr.ErrIdempotencyConflict):
-		return permanent(daemonprotocol.ErrorCodeIdempotencyConflict,
-			"idempotency key was already used for a different tool or input")
+		return permanent("idempotency_conflict", daemonprotocol.ErrorCodeIdempotencyConflict,
+			"idempotency key was already used for a different tool or input"), true
 	case errors.Is(err, storeerr.ErrInvalidRequest):
-		return permanent(daemonprotocol.ErrorCodeValidationFailed, "tool call request is invalid")
+		return permanent("invalid_request", daemonprotocol.ErrorCodeValidationFailed,
+			"tool call request is invalid"), true
 	case errors.Is(err, storeerr.ErrProgramToolCallLimitReached):
 		return toolCallRejectedError{status: daemonprotocol.AckStatusTransientError,
-			code: daemonprotocol.ErrorCodeToolCallLimitReached, message: fmt.Sprintf(
+			code: daemonprotocol.ErrorCodeToolCallLimitReached, reason: "agent_limit", message: fmt.Sprintf(
 				"this agent already has %d tool calls from commands in flight; wait for one to finish",
-				executionstore.MaxOpenProgramToolCalls)}
+				executionstore.MaxOpenProgramToolCalls)}, true
 	}
-	if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-		s.log.Error("daemon program tool call", "error", err)
+	reason := "storage_error"
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		reason = "canceled"
 	}
-	return toolCallRejectedError{status: daemonprotocol.AckStatusTransientError,
-		code: daemonprotocol.ErrorCodeStorageUnavailable, message: "tool calls are temporarily unavailable"}
+	return toolCallRejectedError{status: daemonprotocol.AckStatusTransientError, reason: reason,
+		code: daemonprotocol.ErrorCodeStorageUnavailable, message: "tool calls are temporarily unavailable"}, false
 }

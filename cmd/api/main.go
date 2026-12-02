@@ -232,7 +232,8 @@ func main() {
 	}
 	apiOpts = append(apiOpts, httpapi.WithProgramToolExecutor(programTools),
 		httpapi.WithProgramToolCapacity(cfg.APIProgramToolCapacity),
-		httpapi.WithProgramToolPendingLimit(cfg.APIProgramToolPendingLimit))
+		httpapi.WithProgramToolPendingLimit(cfg.APIProgramToolPendingLimit),
+		httpapi.WithProgramToolCallMetrics(metricSet))
 	apiServer, err := httpapi.New(log, store, apiOpts...)
 	if err != nil {
 		log.Error("create api server", "error", err)
