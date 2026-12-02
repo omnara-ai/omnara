@@ -61,7 +61,7 @@ func TestCustomIntegrationPublicInputInteractionAndToolJourney(t *testing.T) {
 			resolved := requestJSONWithHeaders(t, f.handler, http.MethodPost, resolvePath,
 				integrationHTTPJSON(t, answers), "", http.StatusOK, headers)
 			require.Equal(t, "resolved", resolved["state"])
-			require.NotEmpty(t, resolved["resolved_by_input_id"])
+			require.NotEmpty(t, resolved["resolved_by_actor_id"])
 			expectedListed := maps.Clone(resolved)
 			expectedListed["agent_name"] = "Support"
 			require.Equal(t, expectedListed, customIntegrationHTTPInteraction(t, f, f.project.adminBrowserAuthHeaders()))
@@ -112,8 +112,8 @@ func TestCustomIntegrationPublicInputInteractionAndToolJourney(t *testing.T) {
 			require.Equal(t, result["content_blocks"], resultEvents[0]["content_blocks"])
 			require.True(t, publicEventTextEquals(resultEvents[0], "Ticket updated"))
 			pool := integrationPoolForHandler(t, f.handler)
-			assertInteractionResponseAgentInput(t, ctx, pool, f.project.ProjectUUID, f.agent.ID, interaction.ID)
-			assertInteractionResponseLedgerEvent(t, ctx, pool, f.project.ProjectUUID, f.agent.ID, interaction.ID)
+			assertNoInteractionResponseAgentInput(t, ctx, pool, f.project.ProjectUUID, f.agent.ID, interaction.ID)
+			assertNoInteractionLedgerEvents(t, ctx, pool, f.project.ProjectUUID, f.agent.ID, interaction.ID)
 			var actorProvider, actorTenant, actorUser string
 			require.NoError(
 				t,

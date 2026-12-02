@@ -38,6 +38,8 @@ describe('finite custom tool handling', () => {
       () =>
         Response.json({
           ...toolCall(),
+          caller: 'program',
+          parent_tool_call_id: `tcl_${'p'.repeat(26)}`,
           input: { authoritative: true },
           config: { region: 'west' },
         }),
@@ -209,6 +211,8 @@ describe('finite recovery pages', () => {
   it('awaits exactly one page and preserves a cursor past deferred work', async () => {
     const calls = Array.from({ length: 4 }, (_, i) => ({
       ...toolCall(`tcl_${String.fromCharCode(97 + i).repeat(26)}`),
+      caller: 'program',
+      parent_tool_call_id: `tcl_${'p'.repeat(26)}`,
       config: { partition: i },
     }))
     const { client, requests, submitted } = api((request) => toolPage(request, calls))
@@ -245,11 +249,14 @@ describe('finite recovery pages', () => {
     expect(params.getAll('names')).toEqual(['lookup_customer'])
     expect(params.get('state')).toBe('ready')
     expect(params.get('type')).toBe('custom')
+    const firstConfigs = calls.map((call) => call.config)
+    for (const call of calls) call.config = { partition: call.config.partition + 10 }
     await worker.check({ limit: 2 })
     expect(requests).toHaveLength(3)
-    expect(handler.mock.calls.map(([call]) => call.config)).toEqual(
-      [...calls, ...calls.slice(0, 2)].map((call) => call.config),
-    )
+    expect(handler.mock.calls.map(([call]) => call.config)).toEqual([
+      ...firstConfigs,
+      ...calls.slice(0, 2).map((call) => call.config),
+    ])
     expect(
       requests.every((request) => request.startsWith('GET ') && request.includes('/tool-calls?')),
     ).toBe(true)

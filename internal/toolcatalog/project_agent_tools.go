@@ -1,6 +1,9 @@
 package toolcatalog
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"github.com/omnara-ai/omnara/internal/tooloutput"
+)
 
 const MaxAgentToolTargets = 100
 const MaxAgentListPageSize = 100
@@ -33,7 +36,7 @@ func projectAgentTools() ([]Entry, error) {
 			"Reading and messaging use the separate permissions of read_agent_events and message_agent.", nil, map[string]any{
 			"cursor": map[string]any{"type": "string", "maxLength": 1024},
 			"limit":  map[string]any{"type": "integer", "minimum": 1, "maximum": MaxAgentListPageSize},
-		})
+		}, tooloutput.ListProjectAgentsSchema)
 	if err != nil {
 		return nil, err
 	}
@@ -47,7 +50,7 @@ func projectAgentTools() ([]Entry, error) {
 				"description": "The recipient's agent_id, as returned by list_project_agents."},
 			"message": map[string]any{"type": "string", "minLength": 1, "maxLength": 20000,
 				"description": "Message text to send to the agent."},
-		})
+		}, tooloutput.MessageAgentSchema)
 	if err != nil {
 		return nil, err
 	}
@@ -55,7 +58,7 @@ func projectAgentTools() ([]Entry, error) {
 		"Read a permitted top-level agent's timeline in your project. Without turn_id, returns recent turns; "+
 			"with turn_id, returns that turn's events. Page older turns with before_turn_sequence, or older events "+
 			"with before_sequence. Use this to read messages, responses, and tool results.",
-		"The agent_id (agt_...) of an agent configured for this tool.")
+		"The agent_id (agt_...) of an agent configured for this tool.", tooloutput.ReadAgentEventsSchema)
 	if err != nil {
 		return nil, err
 	}

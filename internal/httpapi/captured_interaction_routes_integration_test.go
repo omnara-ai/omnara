@@ -564,7 +564,8 @@ func TestCapturedInteractionCallbacksResolveVerifiedSurface(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, found)
 				require.Equal(t, executionstore.AgentInteractionStateResolved, current.State)
-				require.NotEqual(t, uuid.Nil, current.ResolvedByInputID)
+				require.NotEqual(t, uuid.Nil, current.ResolvedByActorID)
+				require.Equal(t, uuid.Nil, current.ResolvedByInputID)
 				require.Equal(t, f.record.Request, current.Request)
 				require.JSONEq(t, string(f.record.Destination), string(current.Destination))
 				require.JSONEq(t, string(f.record.PresentationReceipt), string(current.PresentationReceipt))
@@ -734,15 +735,11 @@ DO UPDATE SET display_name = excluded.display_name, updated_at = excluded.update
 		f.project.ProjectUUID, "slack:T123")
 	require.NoError(t, err)
 	require.Equal(t, "resolved", f.slackRequest(t, false)["ok"])
-	actorID, inputKind := interactionResolvingInput(
-		t,
-		t.Context(),
-		f.pool,
-		f.project.ProjectUUID,
-		f.record.AgentID,
-		f.record.ID,
-	)
-	require.Equal(t, "interaction_response", inputKind)
+	var actorID uuid.UUID
+	err = f.pool.QueryRow(t.Context(),
+		`SELECT resolved_by_actor_id FROM agent_interactions WHERE agent_id = $1 AND id = $2`,
+		f.record.AgentID, f.record.ID).Scan(&actorID)
+	require.NoError(t, err)
 	actor, err := f.project.Store.Execution().GetActor(t.Context(), f.project.ProjectUUID, actorID)
 	require.NoError(t, err)
 	require.Equal(t, executionstore.ActorProviderIntegration, actor.Provider)
@@ -839,15 +836,7 @@ func TestSlackActionsResolvePermissionAsIntegrationActor(t *testing.T) {
 	var resolution interactionform.Resolution
 	require.NoError(t, json.Unmarshal(current.Resolution, &resolution))
 	require.Equal(t, []int{toolpermission.AllowOptionIndex}, resolution.Answers[0].OptionIndices)
-	actorID, _ := interactionResolvingInput(
-		t,
-		t.Context(),
-		f.pool,
-		f.project.ProjectUUID,
-		f.record.AgentID,
-		f.record.ID,
-	)
-	actor, err := f.project.Store.Execution().GetActor(t.Context(), f.project.ProjectUUID, actorID)
+	actor, err := f.project.Store.Execution().GetActor(t.Context(), f.project.ProjectUUID, current.ResolvedByActorID)
 	require.NoError(t, err)
 	require.Equal(t, executionstore.ActorProviderIntegration, actor.Provider)
 	require.Equal(t, "U_OTHER", actor.ProviderUserID)
@@ -959,8 +948,7 @@ func TestCapturedInteractionPublicVisibilityAndResolution(t *testing.T) {
 				expectedListed["agent_name"] = "Captured"
 				require.Equal(t, expectedListed, read(apiHeaders))
 				require.Equal(t, expectedListed, read(browserHeaders))
-				assertInteractionResponseAgentInput(t, t.Context(), f.pool, f.project.ProjectUUID, f.record.AgentID, f.record.ID)
-				assertInteractionResponseLedgerEvent(t, t.Context(), f.pool, f.project.ProjectUUID, f.record.AgentID, f.record.ID)
+				assertNoInteractionResponseAgentInput(t, t.Context(), f.pool, f.project.ProjectUUID, f.record.AgentID, f.record.ID)
 			})
 		}
 	}

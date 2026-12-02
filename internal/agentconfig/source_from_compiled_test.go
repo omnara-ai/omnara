@@ -89,10 +89,11 @@ tools:
   list_project_agents:
     config: {agent_ids: [agt_aaaaaaaaaaaaaaaaaaaaaaaaae], agent_profile_ids: [aprf_aaaaaaaaaaaaaaaaaaaaaaaaai]}
   run_command: {permission: {mode: always_ask}}
-  web_fetch: {enabled: false}
+  web_fetch: {enabled: false, code_mode: true}
   lookup_order:
     type: custom
     description: Look up an <order>.
+    code_mode: true
     config: {workflow: {region: west}, stages: [review, approval]}
     input_schema: {type: object, properties: {id: {type: string}}}
   int__engineering-team__post_message: {deferred: true}
@@ -102,13 +103,15 @@ mcp:
     default_enabled: false
     permission: {mode: always_allow}
     deferred: true
+    code_mode: true
     auth: {type: sigv4, secret_id: `+secretID+`, service: execute-api, region: us-east-1}
-    tools: {search: {enabled: true, permission: {mode: always_allow}, deferred: false}}
+    tools: {search: {enabled: true, permission: {mode: always_allow}, deferred: false, code_mode: false}}
   search:
     url: https://example.com/search
 interaction_handlers:
   engineering-team: {}
 git_credentials: {integration: reviews, repository_ids: [123], read_only: true}
+code_mode: {enabled: true, default_allowed: false}
 skills: [`+testMachineSourcePublicID(t, publicid.KindSkill, "test-skill")+`]
 subagents:
   helper:

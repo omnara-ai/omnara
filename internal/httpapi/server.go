@@ -61,6 +61,11 @@ type Server struct {
 	agentStreamDeltaSubscriber          notifications.AgentStreamDeltaSubscriber
 	agentEventStreamReconciler          *agentEventStreamReconciler
 	daemonHub                           *daemonSocketHub
+	programToolExecutor                 ProgramToolExecutor
+	programToolRuns                     programToolRuns
+	programToolDriver                   *programToolDriver
+	programToolRecoveryInterval         time.Duration
+	programToolShutdownGrace            time.Duration
 	recorder                            *metrics.HTTPRecorder
 	integrationInboxIntake              *metrics.IntegrationInboxIntakeRecorder
 	daemonRecorder                      *metrics.DaemonRecorder
@@ -407,6 +412,7 @@ func New(log *slog.Logger, store *storage.Store, opts ...Option) (*Server, error
 		daemonSocketFallbackDrainJitter:   defaultDaemonSocketFallbackDrainJitter,
 		agentEventReconciliationInterval:  defaultAgentEventReconciliationInterval,
 		timer:                             clock.New(),
+		programToolShutdownGrace:          programToolShutdownGrace,
 	}
 	var authStore httpauth.Store
 	var compromiseRevoker httpauth.CompromiseRevoker
@@ -431,6 +437,12 @@ func New(log *slog.Logger, store *storage.Store, opts ...Option) (*Server, error
 	}
 	for _, opt := range opts {
 		opt(server)
+	}
+	if server.programToolRuns.slots == nil {
+		WithProgramToolCapacity(defaultProgramToolCapacity)(server)
+	}
+	if server.programToolRuns.pending == nil {
+		WithProgramToolPendingLimit(defaultProgramToolPendingLimit)(server)
 	}
 	server.agentConfigOptions.EndpointAllowlist = server.endpointAllowlist
 	if server.modelDiscoverer == nil {
@@ -522,6 +534,9 @@ func New(log *slog.Logger, store *storage.Store, opts ...Option) (*Server, error
 			return nil, fmt.Errorf("create daemon socket hub: %w", err)
 		}
 	}
+	if server.daemonHub != nil && server.programToolExecutor != nil {
+		server.startProgramToolDriver()
+	}
 	server.mcpAuth = mcp.NewAuthOptions(server.agentConfigOptions.AllowInsecureLocalMCPHTTP, server.endpointAllowlist)
 	server.mcpClient = mcp.New(mcp.Options{HTTPClient: server.mcpAuth.EndpointHTTPClient})
 	server.sigV4CredentialCache, err = sigv4.NewCredentialCache()
@@ -556,8 +571,16 @@ func (s *Server) Close() {
 		if s.agentEventStreamReconciler != nil {
 			s.agentEventStreamReconciler.close()
 		}
+		s.programToolDriver.close()
 		if s.daemonHub != nil {
+			// Stop taking tool calls, give running ones a short window to finish while their
+			// daemons stay connected to receive results, then cancel what is left.
+			s.programToolRuns.close()
+			if !s.programToolRuns.drain(s.timer, s.programToolShutdownGrace) {
+				s.log.Warn("canceling program tool calls still running at shutdown")
+			}
 			s.daemonHub.Close()
+			s.programToolRuns.stop()
 		}
 	})
 }

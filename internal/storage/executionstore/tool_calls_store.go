@@ -65,12 +65,13 @@ type RequeueRuntimeToolCallInput struct {
 }
 
 type ListToolCallsInput struct {
-	ProjectID uuid.UUID
-	AgentIDs  []uuid.UUID
-	State     ToolCallState
-	Type      toolcatalog.Type
-	Limit     int
-	After     listing.KeysetCursor
+	ProjectID        uuid.UUID
+	AgentIDs         []uuid.UUID
+	State            ToolCallState
+	Type             toolcatalog.Type
+	ParentToolCallID uuid.UUID
+	Limit            int
+	After            listing.KeysetCursor
 }
 
 type ListUnfinishedProjectToolCallsInput struct {
@@ -94,18 +95,20 @@ type ListToolCallsResult struct {
 }
 
 type ToolCallSummary struct {
-	Config         json.RawMessage
-	ID             uuid.UUID
-	AgentID        uuid.UUID
-	TurnID         uuid.UUID
-	ProviderCallID string
-	Name           string
-	Input          json.RawMessage
-	Type           toolcatalog.Type
-	State          ToolCallState
-	Outcome        ToolResultOutcome
-	CreatedAt      time.Time
-	CompletedAt    *time.Time
+	Config           json.RawMessage
+	ID               uuid.UUID
+	AgentID          uuid.UUID
+	TurnID           uuid.UUID
+	ProviderCallID   string
+	Name             string
+	Input            json.RawMessage
+	Type             toolcatalog.Type
+	State            ToolCallState
+	Outcome          ToolResultOutcome
+	CreatedAt        time.Time
+	CompletedAt      *time.Time
+	Caller           string
+	ParentToolCallID uuid.UUID
 }
 
 type ToolCallState string
@@ -173,6 +176,9 @@ type ToolCallRecord struct {
 	SourceEventSequence     int64           `json:"source_event_sequence,omitempty"`
 	ToolResultEventSequence int64           `json:"tool_result_event_sequence,omitempty"`
 	ResultContentParts      json.RawMessage `json:"result_content_parts"`
+
+	Caller           string    `json:"caller"`
+	ParentToolCallID uuid.UUID `json:"parent_tool_call_id,omitempty"`
 }
 
 func (s *Store) CompleteToolCall(
@@ -318,6 +324,20 @@ func completeCustomToolCallTx(
 	parts, err := executionContent(blocks)
 	if err != nil {
 		return CompleteCustomToolCallResult{}, err
+	}
+	existing, err := getToolCallTx(ctx, unit.DB(), input.ProjectID, input.AgentID, input.ID)
+	if err != nil {
+		return CompleteCustomToolCallResult{}, err
+	}
+	if existing.Caller == "program" {
+		if _, err := h.CompleteProgramCustomTool(ctx, input.ID, string(input.Outcome), parts); err != nil {
+			return CompleteCustomToolCallResult{}, err
+		}
+		record, err := getToolCallTx(ctx, unit.DB(), input.ProjectID, input.AgentID, input.ID)
+		if err != nil {
+			return CompleteCustomToolCallResult{}, err
+		}
+		return CompleteCustomToolCallResult{ToolCall: record, ContentBlocks: record.ResultContentParts}, nil
 	}
 	completed, err := h.CompleteCustomTool(ctx, input.ID, string(input.Outcome), parts)
 	if err != nil {

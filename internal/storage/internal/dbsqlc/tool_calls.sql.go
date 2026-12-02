@@ -44,7 +44,7 @@ const getToolCall = `-- name: GetToolCall :one
 WITH selected_call AS MATERIALIZED (
   SELECT tc.id, tc.project_id, tc.agent_id, tc.turn_id, tc.source_event_id, tc.source_event_sequence,
          tc.model_call_context_id, tc.model_output_id, tc.provider_call_id, tc.name, tc.input,
-         tc.type, tc.state, tc.runtime_lock_id, tc.created_at
+         tc.type, tc.state, tc.runtime_lock_id, tc.created_at, tc.caller, tc.parent_tool_call_id
   FROM tool_call_read_projection tc
   WHERE tc.project_id = $1
     AND tc.agent_id = $2
@@ -57,7 +57,9 @@ SELECT tc.id, tc.project_id, tc.agent_id, tc.turn_id,
   tc.runtime_lock_id,
   coalesce(result_blocks.content_parts, '[]'::jsonb)::jsonb AS result_content_parts,
   tc.created_at,
-  result.completed_at
+  result.completed_at,
+  tc.caller,
+  tc.parent_tool_call_id
 FROM selected_call tc
 LEFT JOIN tool_call_results result ON result.agent_id = tc.agent_id
   AND result.tool_call_id = tc.id
@@ -104,6 +106,8 @@ type GetToolCallRow struct {
 	ResultContentParts json.RawMessage
 	CreatedAt          time.Time
 	CompletedAt        *time.Time
+	Caller             string
+	ParentToolCallID   *uuid.UUID
 }
 
 func (q *Queries) GetToolCall(ctx context.Context, arg GetToolCallParams) (GetToolCallRow, error) {
@@ -126,6 +130,8 @@ func (q *Queries) GetToolCall(ctx context.Context, arg GetToolCallParams) (GetTo
 		&i.ResultContentParts,
 		&i.CreatedAt,
 		&i.CompletedAt,
+		&i.Caller,
+		&i.ParentToolCallID,
 	)
 	return i, err
 }
@@ -140,6 +146,13 @@ WITH selected_call AS MATERIALIZED (
     AND tc.agent_id = $2
     AND tc.model_call_context_id = $3
     AND tc.provider_call_id = $4
+    AND tc.caller = 'model'
+    AND tc.model_output_id IN (
+      SELECT output.id
+      FROM model_outputs output
+      WHERE output.agent_id = $2
+        AND output.model_call_context_id = $3
+    )
 )
 SELECT tc.id, tc.project_id, tc.agent_id, tc.turn_id,
   tc.source_event_id, tc.model_call_context_id, tc.provider_call_id,
@@ -229,14 +242,18 @@ func (q *Queries) GetToolCallByProviderCall(ctx context.Context, arg GetToolCall
 
 const getToolCallSummary = `-- name: GetToolCallSummary :one
 SELECT call.id, call.agent_id, call.turn_id, call.provider_call_id,
-  call.name, call.input, (definition.compiled_definition -> 'tools' -> call.name -> 'config')::jsonb AS config,
-  call.type, call.state,
-  coalesce(result.outcome, '') AS outcome, call.created_at, result.completed_at
+  call.name, call.input,
+  (SELECT definition.compiled_definition -> 'tools' -> call.name -> 'config'
+    FROM agent_configs config
+    JOIN agent_config_definitions definition ON definition.project_id = config.project_id AND definition.id = config.definition_id
+    WHERE config.project_id = call.project_id AND config.id = CASE call.caller
+      WHEN 'model' THEN (SELECT ctx.agent_config_id FROM model_call_contexts ctx
+                         WHERE ctx.agent_id = call.agent_id AND ctx.id = call.model_call_context_id)
+      WHEN 'program' THEN (SELECT agent.current_config_id FROM agents agent WHERE agent.id = call.agent_id)
+    END AND coalesce(definition.compiled_definition -> 'tools' -> call.name ->> 'type', 'built_in') = call.type)::jsonb AS config, call.type, call.state,
+  coalesce(result.outcome, '') AS outcome, call.created_at, result.completed_at,
+  call.caller, call.parent_tool_call_id
 FROM tool_call_read_projection call
-JOIN model_call_contexts ctx ON ctx.agent_id = call.agent_id AND ctx.id = call.model_call_context_id
-JOIN agent_configs config ON config.project_id = call.project_id AND config.id = ctx.agent_config_id
-JOIN agent_config_definitions definition ON definition.project_id = config.project_id
-  AND definition.id = config.definition_id
 LEFT JOIN tool_call_results result ON result.agent_id = call.agent_id
   AND result.tool_call_id = call.id
 WHERE call.project_id = $1
@@ -251,18 +268,20 @@ type GetToolCallSummaryParams struct {
 }
 
 type GetToolCallSummaryRow struct {
-	ID             uuid.UUID
-	AgentID        uuid.UUID
-	TurnID         uuid.UUID
-	ProviderCallID string
-	Name           string
-	Input          json.RawMessage
-	Config         json.RawMessage
-	Type           string
-	State          string
-	Outcome        string
-	CreatedAt      time.Time
-	CompletedAt    *time.Time
+	ID               uuid.UUID
+	AgentID          uuid.UUID
+	TurnID           uuid.UUID
+	ProviderCallID   string
+	Name             string
+	Input            json.RawMessage
+	Config           json.RawMessage
+	Type             string
+	State            string
+	Outcome          string
+	CreatedAt        time.Time
+	CompletedAt      *time.Time
+	Caller           string
+	ParentToolCallID *uuid.UUID
 }
 
 func (q *Queries) GetToolCallSummary(ctx context.Context, arg GetToolCallSummaryParams) (GetToolCallSummaryRow, error) {
@@ -281,6 +300,8 @@ func (q *Queries) GetToolCallSummary(ctx context.Context, arg GetToolCallSummary
 		&i.Outcome,
 		&i.CreatedAt,
 		&i.CompletedAt,
+		&i.Caller,
+		&i.ParentToolCallID,
 	)
 	return i, err
 }
@@ -323,6 +344,7 @@ WITH selected_calls AS MATERIALIZED (
   WHERE tc.project_id = $3
     AND tc.agent_id = $4
     AND tc.state = 'completed'
+    AND tc.caller = 'model'
     AND tc.source_event_sequence > $1
     AND tc.source_event_sequence <= $2
 )
@@ -448,42 +470,60 @@ func (q *Queries) ListCompletedToolCallsAtWatermark(ctx context.Context, arg Lis
 }
 
 const listToolCallsForAgent = `-- name: ListToolCallsForAgent :many
-WITH page AS (
-  SELECT call.agent_id, call.id
-  FROM tool_calls call
-  WHERE call.project_id = $1
-    AND call.agent_id = ANY($2::uuid[])
-    AND ($3::text = '' OR call.state = $3)
-    AND ($4::text = '' OR call.type = $4)
-    AND (
-      $5::timestamptz IS NULL
-      OR (call.created_at, call.id) > (
-        $5::timestamptz,
-        $6::uuid
+WITH agent AS (
+  SELECT DISTINCT agent_id FROM unnest($1::uuid[]) AS agent_ids(agent_id)
+), page AS (
+  SELECT tool_call.agent_id, tool_call.id, tool_call.provider_call_id, tool_call.name, tool_call.input,
+         tool_call.type, tool_call.state, tool_call.created_at, tool_call.caller, tool_call.parent_tool_call_id
+  FROM agent
+  CROSS JOIN LATERAL (
+    SELECT tool_call.agent_id, tool_call.id, tool_call.provider_call_id, tool_call.name, tool_call.input,
+           tool_call.type, tool_call.state, tool_call.created_at, tool_call.caller, tool_call.parent_tool_call_id
+    FROM tool_calls tool_call
+    WHERE tool_call.agent_id = agent.agent_id
+      AND tool_call.project_id = $2
+      AND ($3::text = '' OR tool_call.state = $3)
+      AND ($4::text = '' OR tool_call.type = $4)
+      AND (tool_call.created_at, tool_call.id) > (
+        coalesce($5::timestamptz, '-infinity'::timestamptz),
+        coalesce($6::uuid, '00000000-0000-0000-0000-000000000000'::uuid)
       )
-    )
-  ORDER BY call.created_at ASC, call.id ASC
+    ORDER BY tool_call.created_at ASC, tool_call.id ASC
+    LIMIT $7::bigint
+  ) tool_call
+  ORDER BY tool_call.created_at ASC, tool_call.id ASC
   LIMIT $7::bigint
 )
-SELECT call.id, call.agent_id, call.turn_id, call.provider_call_id,
-  call.name, call.input, (definition.compiled_definition -> 'tools' -> call.name -> 'config')::jsonb AS config,
-  call.type, call.state,
+SELECT page.id, page.agent_id, call.turn_id, page.provider_call_id,
+  page.name, page.input, call.config,
+  page.type, page.state,
   coalesce(result.outcome, '') AS outcome,
-  call.created_at, result.completed_at
+  page.created_at, result.completed_at,
+  page.caller, page.parent_tool_call_id
 FROM page
-JOIN tool_call_read_projection call ON call.agent_id = page.agent_id AND call.id = page.id
-JOIN model_call_contexts ctx ON ctx.agent_id = call.agent_id AND ctx.id = call.model_call_context_id
-JOIN agent_configs config ON config.project_id = call.project_id AND config.id = ctx.agent_config_id
-JOIN agent_config_definitions definition ON definition.project_id = config.project_id
-  AND definition.id = config.definition_id
-LEFT JOIN tool_call_results result ON result.agent_id = call.agent_id
-  AND result.tool_call_id = call.id
-ORDER BY call.created_at ASC, call.id ASC
+CROSS JOIN LATERAL (
+  -- LIMIT keeps the view lookup parameterized by the page row.
+  SELECT call.turn_id, (SELECT definition.compiled_definition -> 'tools' -> call.name -> 'config'
+    FROM agent_configs config
+    JOIN agent_config_definitions definition ON definition.project_id = config.project_id AND definition.id = config.definition_id
+    WHERE config.project_id = call.project_id AND config.id = CASE call.caller
+      WHEN 'model' THEN (SELECT ctx.agent_config_id FROM model_call_contexts ctx
+                         WHERE ctx.agent_id = call.agent_id AND ctx.id = call.model_call_context_id)
+      WHEN 'program' THEN (SELECT agent.current_config_id FROM agents agent WHERE agent.id = call.agent_id)
+    END AND coalesce(definition.compiled_definition -> 'tools' -> call.name ->> 'type', 'built_in') = call.type)::jsonb AS config
+  FROM tool_call_read_projection call
+  WHERE call.agent_id = page.agent_id
+    AND call.id = page.id
+  LIMIT 1
+) call
+LEFT JOIN tool_call_results result ON result.agent_id = page.agent_id
+  AND result.tool_call_id = page.id
+ORDER BY page.created_at ASC, page.id ASC
 `
 
 type ListToolCallsForAgentParams struct {
-	ProjectID       uuid.UUID
 	AgentIds        []uuid.UUID
+	ProjectID       uuid.UUID
 	State           string
 	Type            string
 	CursorCreatedAt *time.Time
@@ -492,24 +532,28 @@ type ListToolCallsForAgentParams struct {
 }
 
 type ListToolCallsForAgentRow struct {
-	ID             uuid.UUID
-	AgentID        uuid.UUID
-	TurnID         uuid.UUID
-	ProviderCallID string
-	Name           string
-	Input          json.RawMessage
-	Config         json.RawMessage
-	Type           string
-	State          string
-	Outcome        string
-	CreatedAt      time.Time
-	CompletedAt    *time.Time
+	ID               uuid.UUID
+	AgentID          uuid.UUID
+	TurnID           uuid.UUID
+	ProviderCallID   string
+	Name             string
+	Input            json.RawMessage
+	Config           json.RawMessage
+	Type             string
+	State            string
+	Outcome          string
+	CreatedAt        time.Time
+	CompletedAt      *time.Time
+	Caller           string
+	ParentToolCallID *uuid.UUID
 }
 
+// Pages each agent's calls by its history index, merges the pages, then reads each
+// call's source turn, so a page never reads an agent's whole history.
 func (q *Queries) ListToolCallsForAgent(ctx context.Context, arg ListToolCallsForAgentParams) ([]ListToolCallsForAgentRow, error) {
 	rows, err := q.db.Query(ctx, listToolCallsForAgent,
-		arg.ProjectID,
 		arg.AgentIds,
+		arg.ProjectID,
 		arg.State,
 		arg.Type,
 		arg.CursorCreatedAt,
@@ -536,6 +580,130 @@ func (q *Queries) ListToolCallsForAgent(ctx context.Context, arg ListToolCallsFo
 			&i.Outcome,
 			&i.CreatedAt,
 			&i.CompletedAt,
+			&i.Caller,
+			&i.ParentToolCallID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listToolCallsForParent = `-- name: ListToolCallsForParent :many
+WITH page AS (
+  SELECT tool_call.agent_id, tool_call.id, tool_call.provider_call_id, tool_call.name, tool_call.input,
+         tool_call.type, tool_call.state, tool_call.created_at, tool_call.caller, tool_call.parent_tool_call_id
+  FROM tool_calls tool_call
+  WHERE tool_call.project_id = $1
+    AND tool_call.agent_id = (
+      SELECT parent.agent_id FROM tool_calls parent
+      WHERE parent.project_id = $1 AND parent.agent_id = ANY($2::uuid[])
+        AND parent.id = $3::uuid
+    )
+    AND ($4::text = '' OR tool_call.state = $4)
+    AND ($5::text = '' OR tool_call.type = $5)
+    AND tool_call.caller = 'program'
+    AND tool_call.parent_tool_call_id = $3::uuid
+    AND (tool_call.created_at, tool_call.id) > (
+      coalesce($6::timestamptz, '-infinity'::timestamptz),
+      coalesce($7::uuid, '00000000-0000-0000-0000-000000000000'::uuid)
+    )
+  ORDER BY tool_call.created_at ASC, tool_call.id ASC
+  LIMIT $8::bigint
+)
+SELECT page.id, page.agent_id, call.turn_id, page.provider_call_id,
+  page.name, page.input, call.config,
+  page.type, page.state,
+  coalesce(result.outcome, '') AS outcome,
+  page.created_at, result.completed_at,
+  page.caller, page.parent_tool_call_id
+FROM page
+CROSS JOIN LATERAL (
+  -- LIMIT keeps the view lookup parameterized by the page row.
+  SELECT call.turn_id, (SELECT definition.compiled_definition -> 'tools' -> call.name -> 'config'
+    FROM agent_configs config
+    JOIN agent_config_definitions definition ON definition.project_id = config.project_id AND definition.id = config.definition_id
+    WHERE config.project_id = call.project_id AND config.id = CASE call.caller
+      WHEN 'model' THEN (SELECT ctx.agent_config_id FROM model_call_contexts ctx
+                         WHERE ctx.agent_id = call.agent_id AND ctx.id = call.model_call_context_id)
+      WHEN 'program' THEN (SELECT agent.current_config_id FROM agents agent WHERE agent.id = call.agent_id)
+    END AND coalesce(definition.compiled_definition -> 'tools' -> call.name ->> 'type', 'built_in') = call.type)::jsonb AS config
+  FROM tool_call_read_projection call
+  WHERE call.agent_id = page.agent_id
+    AND call.id = page.id
+  LIMIT 1
+) call
+LEFT JOIN tool_call_results result ON result.agent_id = page.agent_id
+  AND result.tool_call_id = page.id
+ORDER BY page.created_at ASC, page.id ASC
+`
+
+type ListToolCallsForParentParams struct {
+	ProjectID        uuid.UUID
+	AgentIds         []uuid.UUID
+	ParentToolCallID uuid.UUID
+	State            string
+	Type             string
+	CursorCreatedAt  *time.Time
+	CursorID         *uuid.UUID
+	RowLimit         int64
+}
+
+type ListToolCallsForParentRow struct {
+	ID               uuid.UUID
+	AgentID          uuid.UUID
+	TurnID           uuid.UUID
+	ProviderCallID   string
+	Name             string
+	Input            json.RawMessage
+	Config           json.RawMessage
+	Type             string
+	State            string
+	Outcome          string
+	CreatedAt        time.Time
+	CompletedAt      *time.Time
+	Caller           string
+	ParentToolCallID *uuid.UUID
+}
+
+// Pages the base table by the program parent index, then reads each call's source turn.
+func (q *Queries) ListToolCallsForParent(ctx context.Context, arg ListToolCallsForParentParams) ([]ListToolCallsForParentRow, error) {
+	rows, err := q.db.Query(ctx, listToolCallsForParent,
+		arg.ProjectID,
+		arg.AgentIds,
+		arg.ParentToolCallID,
+		arg.State,
+		arg.Type,
+		arg.CursorCreatedAt,
+		arg.CursorID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListToolCallsForParentRow{}
+	for rows.Next() {
+		var i ListToolCallsForParentRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.AgentID,
+			&i.TurnID,
+			&i.ProviderCallID,
+			&i.Name,
+			&i.Input,
+			&i.Config,
+			&i.Type,
+			&i.State,
+			&i.Outcome,
+			&i.CreatedAt,
+			&i.CompletedAt,
+			&i.Caller,
+			&i.ParentToolCallID,
 		); err != nil {
 			return nil, err
 		}
@@ -571,17 +739,29 @@ WITH page AS (
   LIMIT $8::bigint
 )
 SELECT call.id, call.agent_id, call.turn_id, call.provider_call_id,
-  call.name, call.input, (definition.compiled_definition -> 'tools' -> call.name -> 'config')::jsonb AS config,
+  call.name, call.input, call.config,
   call.type, call.state,
   ''::text AS outcome,
-  call.created_at, NULL::timestamptz AS completed_at
+  call.created_at, NULL::timestamptz AS completed_at,
+  call.caller, call.parent_tool_call_id
 FROM page
-JOIN tool_call_read_projection call ON call.agent_id = page.agent_id
-  AND call.id = page.id
-JOIN model_call_contexts ctx ON ctx.agent_id = call.agent_id AND ctx.id = call.model_call_context_id
-JOIN agent_configs config ON config.project_id = call.project_id AND config.id = ctx.agent_config_id
-JOIN agent_config_definitions definition ON definition.project_id = config.project_id
-  AND definition.id = config.definition_id
+CROSS JOIN LATERAL (
+  -- LIMIT keeps the view lookup parameterized by the page row.
+  SELECT lookup.id, lookup.agent_id, lookup.turn_id, lookup.provider_call_id, lookup.name, lookup.input,
+         (SELECT definition.compiled_definition -> 'tools' -> lookup.name -> 'config'
+    FROM agent_configs config
+    JOIN agent_config_definitions definition ON definition.project_id = config.project_id AND definition.id = config.definition_id
+    WHERE config.project_id = lookup.project_id AND config.id = CASE lookup.caller
+      WHEN 'model' THEN (SELECT ctx.agent_config_id FROM model_call_contexts ctx
+                         WHERE ctx.agent_id = lookup.agent_id AND ctx.id = lookup.model_call_context_id)
+      WHEN 'program' THEN (SELECT agent.current_config_id FROM agents agent WHERE agent.id = lookup.agent_id)
+    END AND coalesce(definition.compiled_definition -> 'tools' -> lookup.name ->> 'type', 'built_in') = lookup.type)::jsonb AS config,
+         lookup.type, lookup.state, lookup.created_at, lookup.caller, lookup.parent_tool_call_id
+  FROM tool_call_read_projection lookup
+  WHERE lookup.agent_id = page.agent_id
+    AND lookup.id = page.id
+  LIMIT 1
+) call
 ORDER BY call.created_at ASC, call.id ASC
 `
 
@@ -597,18 +777,20 @@ type ListUnfinishedToolCallsForProjectParams struct {
 }
 
 type ListUnfinishedToolCallsForProjectRow struct {
-	ID             uuid.UUID
-	AgentID        uuid.UUID
-	TurnID         uuid.UUID
-	ProviderCallID string
-	Name           string
-	Input          json.RawMessage
-	Config         json.RawMessage
-	Type           string
-	State          string
-	Outcome        string
-	CreatedAt      time.Time
-	CompletedAt    *time.Time
+	ID               uuid.UUID
+	AgentID          uuid.UUID
+	TurnID           uuid.UUID
+	ProviderCallID   string
+	Name             string
+	Input            json.RawMessage
+	Config           json.RawMessage
+	Type             string
+	State            string
+	Outcome          string
+	CreatedAt        time.Time
+	CompletedAt      *time.Time
+	Caller           string
+	ParentToolCallID *uuid.UUID
 }
 
 func (q *Queries) ListUnfinishedToolCallsForProject(ctx context.Context, arg ListUnfinishedToolCallsForProjectParams) ([]ListUnfinishedToolCallsForProjectRow, error) {
@@ -642,6 +824,8 @@ func (q *Queries) ListUnfinishedToolCallsForProject(ctx context.Context, arg Lis
 			&i.Outcome,
 			&i.CreatedAt,
 			&i.CompletedAt,
+			&i.Caller,
+			&i.ParentToolCallID,
 		); err != nil {
 			return nil, err
 		}
@@ -668,7 +852,7 @@ LEFT JOIN content_blocks call_block ON call_block.agent_id = call.agent_id
   AND call_block.block_kind = 'tool_call'
 WHERE call.project_id = $1
   AND call.agent_id = $2
-  AND call.model_output_id = $3
+  AND call.model_output_id = $3::uuid
   AND (
     COALESCE(cardinality($4::uuid[]), 0) = 0
     OR NOT (call.id = ANY($4::uuid[]))

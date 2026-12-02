@@ -48,6 +48,7 @@ import {
 import { invalidateSubagentList, openAgentInteractionsQueryKey } from './agent-interactions'
 import { TraceInvalidationCoalescer } from './agent-traces'
 import { invalidateBudgetQueries } from './budgets'
+import { ToolCallQueryRefresher } from './program-tool-calls'
 import { agentUsageQueryPredicate } from './usage'
 
 export type { OmnaraUIMessage } from './agent-chat-messages'
@@ -75,6 +76,7 @@ export class AgentChatSession {
   private readonly queryClient: QueryClient
   private readonly inputReconciliationDelayMs: number
   private readonly traceInvalidator: TraceInvalidationCoalescer
+  private readonly toolCallQueries: ToolCallQueryRefresher
 
   private listeners: (() => void)[] = []
   private runController: AbortController | null = null
@@ -118,6 +120,7 @@ export class AgentChatSession {
       this.scope,
       traceInvalidationDelayMs,
     )
+    this.toolCallQueries = new ToolCallQueryRefresher(queryClient, client, this.scope)
   }
 
   getData = (): AgentChatData => this.data
@@ -370,8 +373,8 @@ export class AgentChatSession {
       return
     }
     if (state.reconnected) {
-      this.invalidateInteractions()
       this.traceInvalidator.onReconnect()
+      this.toolCallQueries.refresh()
     }
   }
 
@@ -379,6 +382,7 @@ export class AgentChatSession {
     this.runController?.abort()
     this.runController = null
     this.traceInvalidator.cancel()
+    this.toolCallQueries.cancel()
   }
 
   reconnect = (): void => {
@@ -416,7 +420,7 @@ export class AgentChatSession {
         const parsed = parseStreamData(data)
         if (parsed.kind === 'delta') this.handleDelta(parsed.delta)
         else if (parsed.kind === 'event') this.handleEvent(parsed.event)
-        else this.invalidateInteractions()
+        else this.toolCallQueries.refresh(parsed.update)
       }
     } catch (error) {
       if (signal.aborted) return

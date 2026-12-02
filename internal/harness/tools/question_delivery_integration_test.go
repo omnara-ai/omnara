@@ -215,7 +215,8 @@ func resolveDashboardQuestion(
 	})
 	require.NoError(t, err)
 	require.Equal(t, executionstore.AgentInteractionStateResolved, resolved.State)
-	require.NotEqual(t, uuid.Nil, resolved.ResolvedByInputID)
+	require.NotEqual(t, uuid.Nil, resolved.ResolvedByActorID)
+	require.Equal(t, uuid.Nil, resolved.ResolvedByInputID)
 }
 
 func TestQuestionPresentationReplayAndTakeoverDoNotResend(t *testing.T) {

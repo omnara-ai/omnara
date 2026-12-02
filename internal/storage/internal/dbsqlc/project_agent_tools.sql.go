@@ -19,13 +19,12 @@ WITH page AS MATERIALIZED (
   WHERE project_id = $1
     AND parent_agent_id IS NULL
     AND id <> $2
-    AND ($3::uuid IS NULL OR id = $3)
-    AND (id = ANY($4::uuid[]) OR agent_profile_id = ANY($5::uuid[]))
-    AND (id = ANY($6::uuid[]) OR agent_profile_id = ANY($7::uuid[]))
-    AND (created_at, id) > (coalesce($8::timestamptz, '-infinity'::timestamptz),
-                            coalesce($9::uuid, '00000000-0000-0000-0000-000000000000'::uuid))
+    AND (id = ANY($3::uuid[]) OR agent_profile_id = ANY($4::uuid[]))
+    AND (id = ANY($5::uuid[]) OR agent_profile_id = ANY($6::uuid[]))
+    AND (created_at, id) > (coalesce($7::timestamptz, '-infinity'::timestamptz),
+                            coalesce($8::uuid, '00000000-0000-0000-0000-000000000000'::uuid))
   ORDER BY created_at, id
-  LIMIT $10::integer
+  LIMIT $9::integer
 )
 SELECT agent.id, agent.agent_profile_id, agent.created_at, agent.name,
        activity.state::text AS activity_state,
@@ -39,7 +38,6 @@ ORDER BY agent.created_at, agent.id
 type ListConfiguredToolAgentsParams struct {
 	ProjectID        uuid.UUID
 	CallerAgentID    uuid.UUID
-	TargetID         *uuid.UUID
 	OriginalAgents   []uuid.UUID
 	OriginalProfiles []uuid.UUID
 	CurrentAgents    []uuid.UUID
@@ -62,7 +60,6 @@ func (q *Queries) ListConfiguredToolAgents(ctx context.Context, arg ListConfigur
 	rows, err := q.db.Query(ctx, listConfiguredToolAgents,
 		arg.ProjectID,
 		arg.CallerAgentID,
-		arg.TargetID,
 		arg.OriginalAgents,
 		arg.OriginalProfiles,
 		arg.CurrentAgents,

@@ -369,7 +369,7 @@ func (q *Queries) GetTraceLinkModelOutput(ctx context.Context, arg GetTraceLinkM
 }
 
 const getTraceLinkToolCall = `-- name: GetTraceLinkToolCall :one
-SELECT call.agent_id, call.turn_id
+SELECT call.agent_id, call.turn_id, coalesce(call.parent_tool_call_id, call.id)::uuid AS span_tool_call_id
 FROM tool_call_read_projection call
 WHERE call.project_id = $1
   AND call.id = $2
@@ -381,14 +381,17 @@ type GetTraceLinkToolCallParams struct {
 }
 
 type GetTraceLinkToolCallRow struct {
-	AgentID uuid.UUID
-	TurnID  uuid.UUID
+	AgentID        uuid.UUID
+	TurnID         uuid.UUID
+	SpanToolCallID uuid.UUID
 }
 
+// Calls made by commands are not traced, so a link from one points at the span of
+// the run_command call whose command made it.
 func (q *Queries) GetTraceLinkToolCall(ctx context.Context, arg GetTraceLinkToolCallParams) (GetTraceLinkToolCallRow, error) {
 	row := q.db.QueryRow(ctx, getTraceLinkToolCall, arg.ProjectID, arg.ToolCallID)
 	var i GetTraceLinkToolCallRow
-	err := row.Scan(&i.AgentID, &i.TurnID)
+	err := row.Scan(&i.AgentID, &i.TurnID, &i.SpanToolCallID)
 	return i, err
 }
 
@@ -954,6 +957,7 @@ WITH recent AS (
     JOIN tool_call_results result ON result.agent_id = call.agent_id AND result.tool_call_id = call.id
     WHERE call.agent_id = $4
       AND call.turn_id = $5
+      AND call.caller = 'model'
     ORDER BY call.created_at DESC, call.id DESC
     LIMIT $6
 ), budgeted AS (
@@ -997,7 +1001,8 @@ type ListTurnTraceToolCallsRow struct {
 
 // Newest first, so a turn with more calls than the limit keeps its latest.
 // Bounds each argument value and cumulative argument bytes read in SQL before
-// transferring rows to the worker.
+// transferring rows to the worker. Only model calls are traced for now; calls
+// made by commands run inside their run_command call's span.
 func (q *Queries) ListTurnTraceToolCalls(ctx context.Context, arg ListTurnTraceToolCallsParams) ([]ListTurnTraceToolCallsRow, error) {
 	rows, err := q.db.Query(ctx, listTurnTraceToolCalls,
 		arg.MaxTotalBytes,

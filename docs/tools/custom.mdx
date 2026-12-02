@@ -50,7 +50,7 @@ tools:
       required: [title]
 ```
 
-An optional `config` object holds fixed settings for your handler. The SDK passes these as `call.config`, separately from model-supplied `call.input`. GET, list, and completion responses return the settings pinned when the model made the call, including when a worker recovers it after a config edit. Calls without settings omit `config`.
+An optional `config` object holds settings for your handler. The SDK passes these as `call.config`, separately from model-supplied `call.input`. For model calls, GET, list, and completion responses use the immutable config version referenced by the originating model call. For program calls, these reads use the agent's current config. An edit while a program call is pending can change the settings a worker receives on retry or recovery. Calls without settings omit `config`.
 
 In the dashboard, choose **Tools → + → Custom tool**. Edit its definition in the config's YAML or JSON format; click an existing custom tool to edit it.
 
@@ -187,6 +187,23 @@ Both operations accept `signal`. The first invocation for a call owns its cancel
 Handlers must cooperate with cancellation: the owning operation waits for them to settle so a late computed result can still be returned in a delivery error. A `completed` update signals a local handler to stop. Neither a discovery snapshot nor a notification's readiness read claims the call. Two processes can both read `ready`, and cancellation cannot undo an external action.
 
 The optional `onObserve` hook reports admission, readiness, handler, submission and recovery timings/outcomes without identifiers, names, inputs or results. Readiness observations cover notification GETs; discovery is measured per page. Use cheap local callbacks; observer failures never change execution. The SDK sends no telemetry. Request-level observations separately report retries and HTTP failures.
+
+## Calls from commands
+
+With [code mode](/agents/configuration#code-mode) on, commands the agent runs can call a custom tool with [`omnarad call`](/tools/built-in#calling-tools-from-commands), unless the tool sets `code_mode: false`:
+
+```yaml
+tools:
+  create_ticket:
+    type: custom
+    description: Create a ticket in the tracker.
+    input_schema: { type: object, properties: { title: { type: string } }, required: [title] }
+    code_mode: true             # overrides code_mode.default_allowed for this tool
+```
+
+Your worker finds and completes these calls the same way. They are listed with `caller: "program"` and a `parent_tool_call_id` naming the `run_command` call, and their result goes to the command instead of the model: the response's `tool_result` has no `event_id`, and the agent's turn does not continue.
+
+A call from a command stays `ready` until you submit its result, even after the command that made it times out, disconnects, or exits; a rerun with the same `--idempotency-key` gets your result. Archiving the agent ends calls still waiting (canceling it leaves them pending), with `error_code: "outcome_unknown"` since your system may already have acted on them, and a later submission returns `409` with `tool_call_already_completed`.
 
 ## Submit the result
 

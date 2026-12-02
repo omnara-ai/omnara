@@ -29,7 +29,7 @@ type AgentToolPolicy struct {
 
 func (policy AgentToolPolicy) Allows(id, profile uuid.UUID) bool {
 	matches := func(s AgentSelectors) bool {
-		return slices.Contains(s.AgentIDs, id) || slices.Contains(s.ProfileIDs, profile)
+		return slices.Contains(s.AgentIDs, id) || (profile != uuid.Nil && slices.Contains(s.ProfileIDs, profile))
 	}
 	return matches(policy.Original) && matches(policy.Current)
 }

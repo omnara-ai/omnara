@@ -194,7 +194,7 @@ func (s *Store) loadTurnTraceLinks(
 			row, err = s.q.GetTraceLinkToolCall(ctx, dbsqlc.GetTraceLinkToolCallParams{
 				ProjectID: projectID, ToolCallID: *source.SourceToolCallID,
 			})
-			sourceAgentID, link.TurnID, link.ToolCallID = row.AgentID, row.TurnID, *source.SourceToolCallID
+			sourceAgentID, link.TurnID, link.ToolCallID = row.AgentID, row.TurnID, row.SpanToolCallID
 		case source.SourceModelOutputID != nil:
 			var row dbsqlc.GetTraceLinkModelOutputRow
 			row, err = s.q.GetTraceLinkModelOutput(ctx, dbsqlc.GetTraceLinkModelOutputParams{

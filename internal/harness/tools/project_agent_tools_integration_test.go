@@ -274,6 +274,7 @@ func TestProjectAgentToolsScopeAndDelivery(t *testing.T) {
 		case "read":
 			require.Contains(t, string(result.ContentParts), "send an integration reply")
 		case "send":
+			requireMatchesOutputSchema(t, builtInOutputSchema(t, call.Name), firstStructuredValue(t, result.ContentParts))
 			require.Contains(t, string(result.ContentParts), `"queued"`)
 			replayed, err := executor.Dispatch(ctx, f.turn(), call)
 			require.NoError(t, err)
@@ -511,6 +512,40 @@ func TestProjectAgentToolsRevocationAndIndependentScopes(t *testing.T) {
 		f.Pool.QueryRow(ctx, `SELECT count(*) FROM agent_inputs WHERE idempotency_scope='agent_message'`).Scan(&count),
 	)
 	require.Zero(t, count)
+}
+
+func TestProfileGrantSurvivesAnExactGrantForTheSameAgent(t *testing.T) {
+	ctx := t.Context()
+	base := newIntegrationToolFixture(t, ctx, "profile-grants")
+	profile, err := publicid.Encode(publicid.KindAgentProfile, base.Profile.ID)
+	require.NoError(t, err)
+	grant := agentconfig.AgentConfigToolSource{Config: json.RawMessage(fmt.Sprintf(`{"agent_profile_ids":[%q]}`, profile))}
+	other := launchProjectAgentTarget(t, base, base.Profile.ID, false)
+	f := projectAgentCallerWithTools(t, base, map[string]agentconfig.AgentConfigToolSource{
+		"list_project_agents": grant, "read_agent_events": grant,
+	})
+	target := projectAgentID(t, base.Agent.ID)
+	calls := []model.ToolCall{
+		{ID: "list", Name: "list_project_agents", Input: json.RawMessage(`{}`)},
+		{ID: "read", Name: "read_agent_events", Input: json.RawMessage(fmt.Sprintf(`{"agent_id":%q}`, target))},
+	}
+	f.recordToolCalls(t, ctx, calls, f.Now)
+	source, err := agentconfig.ParseSource(
+		agentconfig.SourceFormat(f.AgentConfig.SourceFormat), []byte(f.AgentConfig.Source),
+	)
+	require.NoError(t, err)
+	source.Tools["list_project_agents"] = agentconfig.AgentConfigToolSource{
+		Config: json.RawMessage(fmt.Sprintf(`{"agent_ids":[%q]}`, target)),
+	}
+	changeIntegrationToolConfig(t, ctx, f, source)
+	ex := Executor{Store: f.Store}
+	result, err := ex.Dispatch(ctx, f.turn(), calls[0])
+	require.NoError(t, err)
+	require.Contains(t, string(result.ContentParts), target)
+	require.NotContains(t, string(result.ContentParts), projectAgentID(t, other))
+	result, err = ex.Dispatch(ctx, f.turn(), calls[1])
+	require.NoError(t, err)
+	require.Contains(t, string(result.ContentParts), "send an integration reply")
 }
 
 func TestProjectAgentReadRechecksAccessBeforeCompletion(t *testing.T) {

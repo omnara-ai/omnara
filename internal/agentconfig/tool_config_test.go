@@ -94,7 +94,7 @@ func TestIntegrationDefinitionOwnsItsToolConfig(t *testing.T) {
 		tool, err := compileCatalogTool(entry, AgentConfigToolSource{Config: tc.source})
 		require.NoError(t, err)
 		require.Equal(t, tc.canonical, tool.Config)
-		runtime := runtimeCatalogTool(entry, tool)
+		runtime := runtimeCatalogTool(entry, tool, nil)
 		require.Equal(t, tc.canonical, runtime.Config)
 		require.JSONEq(t, string(ordinary.InputSchema), string(runtime.InputSchema))
 	}

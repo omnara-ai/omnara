@@ -100,7 +100,8 @@ WHERE agent_id=$1 AND provider_call_id LIKE 'mixed-%'
 			var orderedIndex bool
 			plan.Walk(func(node integrationdb.PlanNode) {
 				orderedIndex = orderedIndex || node.Index == "tool_calls_project_unfinished_idx"
-				if node.Relation == "model_outputs" || node.Relation == "agent_events" {
+				switch node.Relation {
+				case "model_outputs", "agent_events", "model_call_contexts", "agent_configs", "agent_config_definitions":
 					require.LessOrEqual(t, node.Rows*node.Loops, float64(4), "%s", raw)
 				}
 				require.NotEqual(t, "content_blocks", node.Relation, "%s", raw)

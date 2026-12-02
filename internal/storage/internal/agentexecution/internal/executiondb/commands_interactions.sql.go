@@ -41,33 +41,6 @@ func (q *Queries) InsertExecutionInteraction(ctx context.Context, db DBTX, arg I
 	return id, err
 }
 
-const insertExecutionResponse = `-- name: InsertExecutionResponse :one
-INSERT INTO agent_inputs(project_id,agent_id,state,actor_id,input_kind,delivery_mode,target_interaction_id,
- idempotency_scope,input_idempotency_key,queued_at,metadata)
-VALUES($1,$2,'received',$3,'interaction_response','immediate',
- $4,'agent_interaction_response',$4::uuid::text,statement_timestamp(),'{}'::jsonb)
-RETURNING id
-`
-
-type InsertExecutionResponseParams struct {
-	ProjectID     uuid.UUID
-	AgentID       uuid.UUID
-	ActorID       *uuid.UUID
-	InteractionID *uuid.UUID
-}
-
-func (q *Queries) InsertExecutionResponse(ctx context.Context, db DBTX, arg InsertExecutionResponseParams) (uuid.UUID, error) {
-	row := db.QueryRow(ctx, insertExecutionResponse,
-		arg.ProjectID,
-		arg.AgentID,
-		arg.ActorID,
-		arg.InteractionID,
-	)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
-}
-
 const listExecutionInteractions = `-- name: ListExecutionInteractions :many
 SELECT i.id FROM agent_interactions i JOIN tool_calls c ON c.agent_id=i.agent_id AND c.id=i.tool_call_id
 JOIN model_outputs o ON o.agent_id=c.agent_id AND o.id=c.model_output_id
@@ -103,8 +76,9 @@ func (q *Queries) ListExecutionInteractions(ctx context.Context, db DBTX, arg Li
 
 const readExecutionInteraction = `-- name: ReadExecutionInteraction :one
 SELECT i.id,i.tool_call_id,i.interaction_kind,i.state,i.request,i.resolution,i.resolved_by_input_id,
- i.destination,i.presentation_receipt
-FROM agent_interactions i WHERE i.agent_id=$1 AND
+ i.destination,i.presentation_receipt,c.caller,i.resolved_by_actor_id
+FROM agent_interactions i JOIN tool_calls c ON c.agent_id=i.agent_id AND c.id=i.tool_call_id
+WHERE i.agent_id=$1 AND
  (i.id=$2 OR (i.tool_call_id=$3 AND i.interaction_kind=$4))
 `
 
@@ -125,6 +99,8 @@ type ReadExecutionInteractionRow struct {
 	ResolvedByInputID   *uuid.UUID
 	Destination         *json.RawMessage
 	PresentationReceipt *json.RawMessage
+	Caller              string
+	ResolvedByActorID   *uuid.UUID
 }
 
 func (q *Queries) ReadExecutionInteraction(ctx context.Context, db DBTX, arg ReadExecutionInteractionParams) (ReadExecutionInteractionRow, error) {
@@ -145,20 +121,23 @@ func (q *Queries) ReadExecutionInteraction(ctx context.Context, db DBTX, arg Rea
 		&i.ResolvedByInputID,
 		&i.Destination,
 		&i.PresentationReceipt,
+		&i.Caller,
+		&i.ResolvedByActorID,
 	)
 	return i, err
 }
 
 const resolveExecutionInteraction = `-- name: ResolveExecutionInteraction :execrows
 UPDATE agent_interactions SET state=$1,resolution=$2::jsonb,
- resolved_by_input_id=$3,resolved_at=statement_timestamp()
-WHERE agent_id=$4 AND id=$5 AND state='open'
+ resolved_by_input_id=$3,resolved_by_actor_id=$4,resolved_at=statement_timestamp()
+WHERE agent_id=$5 AND id=$6 AND state='open'
 `
 
 type ResolveExecutionInteractionParams struct {
 	State      string
 	Resolution json.RawMessage
 	InputID    *uuid.UUID
+	ActorID    *uuid.UUID
 	AgentID    uuid.UUID
 	ID         uuid.UUID
 }
@@ -168,6 +147,7 @@ func (q *Queries) ResolveExecutionInteraction(ctx context.Context, db DBTX, arg 
 		arg.State,
 		arg.Resolution,
 		arg.InputID,
+		arg.ActorID,
 		arg.AgentID,
 		arg.ID,
 	)

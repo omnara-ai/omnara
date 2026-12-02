@@ -79,6 +79,9 @@ func (r *ToolCallReader) agentToolAccess(
 	ctx context.Context, name string, caller AgentRecord,
 ) (*agentToolAccess, error) {
 	tx := r.transaction
+	if err := tx.requireRuntime(); err != nil {
+		return nil, err
+	}
 	if tx.agentAccess == nil {
 		call, err := r.GetToolCall(ctx)
 		if err != nil {
@@ -151,23 +154,17 @@ func (r *ToolCallReader) ListConfiguredToolAgents(
 	if limit < 1 || limit > toolcatalog.MaxAgentListPageSize+1 {
 		return nil, storeerr.ErrInvalidRequest
 	}
-	return r.readAgentToolTargets(ctx, toolcatalog.ToolNameListProjectAgents, nil, after, limit)
-}
-
-func (r *ToolCallReader) readAgentToolTargets(
-	ctx context.Context, name string, id *uuid.UUID, after listing.KeysetCursor, limit int32,
-) ([]AgentToolTarget, error) {
 	caller, err := r.Agent(ctx)
 	if err != nil {
 		return nil, err
 	}
-	access, err := r.agentToolAccess(ctx, name, caller)
+	access, err := r.agentToolAccess(ctx, toolcatalog.ToolNameListProjectAgents, caller)
 	if err != nil {
 		return nil, err
 	}
 	policy := access.policy
 	params := dbsqlc.ListConfiguredToolAgentsParams{
-		ProjectID: caller.ProjectID, CallerAgentID: caller.ID, TargetID: id, RowLimit: limit,
+		ProjectID: caller.ProjectID, CallerAgentID: caller.ID, RowLimit: limit,
 		OriginalAgents: policy.Original.AgentIDs, OriginalProfiles: policy.Original.ProfileIDs,
 		CurrentAgents: policy.Current.AgentIDs, CurrentProfiles: policy.Current.ProfileIDs,
 	}
@@ -193,14 +190,26 @@ func (r *ToolCallReader) readAgentToolTargets(
 }
 
 func (r *ToolCallReader) readAgentToolTarget(ctx context.Context, id uuid.UUID) (AgentToolTarget, error) {
-	targets, err := r.readAgentToolTargets(ctx, toolcatalog.ToolNameReadAgentEvents, &id, listing.KeysetCursor{}, 1)
+	caller, err := r.Agent(ctx)
 	if err != nil {
 		return AgentToolTarget{}, err
 	}
-	if len(targets) != 1 {
-		return AgentToolTarget{}, agentToolTargetUnavailable()
+	access, err := r.agentToolAccess(ctx, toolcatalog.ToolNameReadAgentEvents, caller)
+	if err != nil {
+		return AgentToolTarget{}, err
 	}
-	return targets[0], nil
+	target, err := access.loadTarget(ctx, r.transaction.tx, caller, id)
+	if err != nil {
+		return AgentToolTarget{}, err
+	}
+	activity, err := getAgentActivity(ctx, r.transaction.q, caller.ProjectID, id)
+	if err != nil {
+		return AgentToolTarget{}, err
+	}
+	summary := AgentToolTarget{ID: id, Name: target.Name, CreatedAt: target.CreatedAt, ProfileID: target.AgentProfileID,
+		State: activity.State, LastActivityAt: activity.LastActivityAt}
+	access.readTargets = append(access.readTargets, summary)
+	return summary, nil
 }
 
 func agentToolTargetUnavailable() error {
@@ -287,6 +296,9 @@ func MessageAgentForToolCall(
 	input MessageAgentInput, completion ToolCallCompletionBuilder[AgentInputRecord],
 ) ToolCallCommand {
 	return toolCallCommandFunc(func(ctx context.Context, tx *toolCallTransaction) (any, error) {
+		if err := tx.requireRuntime(); err != nil {
+			return nil, err
+		}
 		if completion == nil {
 			return nil, errors.New("message completion builder is required")
 		}

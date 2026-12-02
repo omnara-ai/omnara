@@ -117,7 +117,7 @@ func TestCustomToolCannotUseReservedWireName(t *testing.T) {
 			"tools: {"+name+": {type: custom, description: External, input_schema: {type: object}}}",
 		)), CompileOptions{})
 		require.ErrorContains(t, err, "reserved")
-		_, err = runtimeTools(map[string]ToolCompiled{name: {Type: toolcatalog.ToolTypeCustom, Enabled: true}})
+		_, err = runtimeTools(map[string]ToolCompiled{name: {Type: toolcatalog.ToolTypeCustom, Enabled: true}}, nil)
 		require.ErrorContains(t, err, "reserved")
 	}
 }

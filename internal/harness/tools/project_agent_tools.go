@@ -119,45 +119,59 @@ func listProjectAgents(ctx context.Context, call transactionalToolContext) (tran
 	if err != nil {
 		return failSubagentTransactionForStorageError("list_project_agents_failed", err)
 	}
-	hasMore := len(targets) > int(limit)
-	if hasMore {
-		targets = targets[:limit]
+	completion, err := projectAgentListCompletion(targets, int(limit))
+	if err != nil {
+		return nil, err
 	}
-	agents := make([]agentSummary, 0, len(targets))
-	for _, target := range targets {
+	return completeAgentToolRead(toolcatalog.ToolNameListProjectAgents, completion), nil
+}
+
+func projectAgentListCompletion(
+	targets []executionstore.AgentToolTarget, limit int,
+) (executionstore.ToolCallCompletionInput, error) {
+	var completion executionstore.ToolCallCompletionInput
+	count := min(limit, len(targets))
+	agents := make([]agentSummary, 0, count)
+	for _, target := range targets[:count] {
 		summary, err := agentSummaryFromTarget(target)
 		if err != nil {
-			return nil, err
+			return completion, err
 		}
 		agents = append(agents, summary)
 	}
-	var next string
-	if hasMore {
-		last := len(agents) - 1
-		next, err = listing.EncodeKeysetToken(targets[last].CreatedAt, agents[last].AgentID)
-		if err != nil {
-			return nil, err
+	for {
+		var next string
+		if len(agents) < len(targets) {
+			last := len(agents) - 1
+			cursor, err := listing.EncodeKeysetToken(targets[last].CreatedAt, agents[last].AgentID)
+			if err != nil {
+				return completion, err
+			}
+			next = cursor
 		}
+		content, err := structuredToolResultContent(struct {
+			Agents []agentSummary `json:"agents"`
+			Next   string         `json:"next_cursor,omitempty"`
+		}{agents, next})
+		if err != nil {
+			return completion, err
+		}
+		completion, err = successfulToolCallCompletion(content)
+		if err != nil || len(completion.ResultContentParts) <= executionstore.ToolResultInlineBudgetBytes {
+			return completion, err
+		}
+		if len(agents) <= 1 {
+			return completion, errors.New("agent summary exceeds inline limit")
+		}
+		agents = agents[:len(agents)-1]
 	}
-	content, err := structuredToolResultContent(struct {
-		Agents []agentSummary `json:"agents"`
-		Next   string         `json:"next_cursor,omitempty"`
-	}{agents, next})
-	if err != nil {
-		return nil, err
-	}
-	return completeAgentToolRead(toolcatalog.ToolNameListProjectAgents, content)
 }
 
-func completeAgentToolRead(name string, content toolResultContent) (transactionalPhaseResult, error) {
-	completion, err := successfulToolCallCompletion(content)
-	if err != nil {
-		return nil, err
-	}
+func completeAgentToolRead(name string, completion executionstore.ToolCallCompletionInput) transactionalPhaseResult {
 	return executeInTransaction(executionstore.CompleteAgentToolRead(completion),
 		func(err error) (transactionalPhaseResult, error) {
 			return failSubagentTransactionForStorageError(name+"_failed", err)
-		}), nil
+		})
 }
 
 func messageAgent(ctx context.Context, call transactionalToolContext) (transactionalPhaseResult, error) {
@@ -238,5 +252,9 @@ func readAgentEvents(ctx context.Context, call transactionalToolContext) (transa
 			return nil, err
 		}
 	}
-	return completeAgentToolRead(toolcatalog.ToolNameReadAgentEvents, content)
+	completion, err := successfulToolCallCompletion(content)
+	if err != nil {
+		return nil, err
+	}
+	return completeAgentToolRead(toolcatalog.ToolNameReadAgentEvents, completion), nil
 }

@@ -336,6 +336,8 @@ func TestReadAgentTimelineBytePagination(t *testing.T) {
 			OpeningEvents:   []executionstore.AgentEventReadRecord{e},
 		}
 	}
+	summary := agentSummary{AgentID: "agt_test", State: "idle", LastActivityAt: time.Now().UTC().Format(time.RFC3339)}
+	schema := builtInOutputSchema(t, "read_agent_events")
 	for _, turnPage := range []bool{false, true} {
 		seen := map[int64]bool{}
 		before := int64(len(records) + 1)
@@ -343,11 +345,12 @@ func TestReadAgentTimelineBytePagination(t *testing.T) {
 			var content toolResultContent
 			var err error
 			if turnPage {
-				content, err = readAgentTurnsContent(agentSummary{}, turns[len(turns)-int(before)+1:], 20)
+				content, err = readAgentTurnsContent(summary, turns[len(turns)-int(before)+1:], 20)
 			} else {
-				content, err = readAgentTurnEventsContent(agentSummary{}, "trn_test", records[:before-1], 20)
+				content, err = readAgentTurnEventsContent(summary, "trn_test", records[:before-1], 20)
 			}
 			require.NoError(t, err)
+			requireMatchesOutputSchema(t, schema, readAgentStructuredValue(t, content))
 			parts, err := content.contentParts()
 			require.NoError(t, err)
 			require.LessOrEqual(t, len(parts), executionstore.ToolResultInlineBudgetBytes)

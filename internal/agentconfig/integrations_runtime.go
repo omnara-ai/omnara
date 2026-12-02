@@ -119,7 +119,7 @@ func PrepareIntegrationTools(
 		if err != nil {
 			return nil, err
 		}
-		result = append(result, runtimeCatalogTool(entry, tool))
+		result = append(result, runtimeCatalogTool(entry, tool, compiled.CodeMode))
 	}
 	return result, nil
 }
