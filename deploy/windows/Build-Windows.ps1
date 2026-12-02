@@ -17,7 +17,7 @@ Push-Location (Join-Path $PSScriptRoot '..\..')
 try {
     Push-Location frontend
     try {
-        & corepack.cmd pnpm install --frozen-lockfile
+        & corepack.cmd pnpm install --frozen-lockfile --config.package-import-method=clone-or-copy
         if ($LASTEXITCODE -ne 0) { throw 'Frontend dependency installation failed.' }
         foreach ($command in @('generate:api', 'typecheck', 'build')) {
             & corepack.cmd pnpm run $command
