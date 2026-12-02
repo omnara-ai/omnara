@@ -17,9 +17,6 @@ Push-Location (Join-Path $PSScriptRoot '..\..')
 try {
     Push-Location frontend
     try {
-        # Avoid store hardlinks that Windows path resolution can follow into pnpm's
-        # hash-named files, breaking TypeScript imports. Clones/copies keep paths independent.
-        # pnpm 11 needs --config here; the plain flag silently ignores clone-or-copy.
         & corepack.cmd pnpm install --frozen-lockfile --config.package-import-method=clone-or-copy
         if ($LASTEXITCODE -ne 0) { throw 'Frontend dependency installation failed.' }
         foreach ($command in @('generate:api', 'typecheck', 'build')) {
