@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -45,8 +46,9 @@ const defaultMigrationTimeout = 30 * time.Minute
 const defaultWorkerDrainTimeout = 20 * time.Second
 
 const (
-	DaemonReleaseURLEnv     = "OMNARA_DAEMON_RELEASE_URL"
-	DefaultDaemonReleaseURL = "https://releases.omnara.com/omnarad/latest"
+	DaemonReleaseURLEnv         = "OMNARA_DAEMON_RELEASE_URL"
+	DefaultDaemonReleaseURL     = "https://releases.omnara.com/omnarad/latest"
+	DaemonExtraDownloadHostsEnv = "OMNARA_DAEMON_EXTRA_DOWNLOAD_HOSTS"
 )
 
 const (
@@ -103,6 +105,7 @@ type Config struct {
 	APIRateLimitWritesPerHour         int
 	APIRateLimitBurst                 int
 	DaemonReleaseURL                  string
+	DaemonExtraDownloadHosts          []string
 	DockerPoolsEnabled                bool
 	WebServing                        WebServingMode
 	SecretEncryptionKeys              string
@@ -351,6 +354,7 @@ func Load() (Config, error) {
 		APIRateLimitWritesPerHour:         apiRateLimitWritesPerHour,
 		APIRateLimitBurst:                 apiRateLimitBurst,
 		DaemonReleaseURL:                  getenv(DaemonReleaseURLEnv, DefaultDaemonReleaseURL),
+		DaemonExtraDownloadHosts:          getenvCSV(DaemonExtraDownloadHostsEnv),
 		DockerPoolsEnabled:                dockerPoolsEnabled,
 		WebServing:                        WebServingMode(getenv("OMNARA_WEB_SERVING", string(WebServingDisabled))),
 		SecretEncryptionKeys:              getenv("OMNARA_SECRET_ENCRYPTION_KEYS", ""),
@@ -597,7 +601,7 @@ func (cfg Config) ValidateAPI() error {
 	if cfg.APIRateLimitBurst < 1 || cfg.APIRateLimitBurst > 1_000_000 {
 		return fmt.Errorf("OMNARA_API_RATE_LIMIT_BURST must be between 1 and 1000000")
 	}
-	if err := validateExternalHTTPSURL(DaemonReleaseURLEnv, cfg.DaemonReleaseURL); err != nil {
+	if err := cfg.validateDaemonDownloads(); err != nil {
 		return err
 	}
 	if cfg.BillingURL != "" {
@@ -770,7 +774,7 @@ func (cfg Config) ValidateWorker() error {
 	if err := validateSkillDownloadSigningKeyConfig(cfg); err != nil {
 		return err
 	}
-	return nil
+	return cfg.validateDaemonDownloads()
 }
 
 func (cfg Config) ValidateMigrate() error {
@@ -903,7 +907,33 @@ func (cfg Config) ValidateMaintenance() error {
 	if err := cfg.validateHostedAPIConfig(); err != nil {
 		return err
 	}
+	return cfg.validateDaemonDownloads()
+}
+
+func (cfg Config) validateDaemonDownloads() error {
+	if err := validateExternalHTTPSURL(DaemonReleaseURLEnv, cfg.DaemonReleaseURL); err != nil {
+		return err
+	}
+	for _, host := range cfg.DaemonExtraDownloadHosts {
+		parsed, err := url.Parse("https://" + host + "/")
+		if err != nil || parsed.Host != host || parsed.Port() != "" || strings.Contains(host, "*") {
+			return fmt.Errorf("%s entry %q must be a hostname", DaemonExtraDownloadHostsEnv, host)
+		}
+	}
 	return nil
+}
+
+func (cfg Config) DaemonDownloadURLs() []string {
+	downloadURLs := make([]string, 0, 1+len(cfg.DaemonExtraDownloadHosts))
+	if release, err := url.Parse(cfg.DaemonReleaseURL); err == nil && release.Host != "" {
+		release.Path = strings.TrimSuffix(path.Dir("/"+strings.Trim(release.Path, "/")), "/") + "/"
+		release.RawPath = ""
+		downloadURLs = append(downloadURLs, release.String())
+	}
+	for _, host := range cfg.DaemonExtraDownloadHosts {
+		downloadURLs = append(downloadURLs, "https://"+host+"/")
+	}
+	return downloadURLs
 }
 
 func (cfg Config) validateDefaultModelProviderTemplateWireSize() error {

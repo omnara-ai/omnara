@@ -34,11 +34,12 @@ const (
 )
 
 type RuntimeConfig struct {
-	OmnaraAPIURL      string
-	ProviderAuthToken string
-	HTTPRecorder      *metrics.HTTPClientRecorder
-	HTTPClient        *http.Client
-	EndpointAllowlist *ssrf.Allowlist
+	OmnaraAPIURL       string
+	DaemonDownloadURLs []string
+	ProviderAuthToken  string
+	HTTPRecorder       *metrics.HTTPClientRecorder
+	HTTPClient         *http.Client
+	EndpointAllowlist  *ssrf.Allowlist
 }
 
 type ProvisionMachineResult struct {

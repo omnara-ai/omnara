@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -877,4 +878,23 @@ func testAPIBaseURL(origin string) string {
 
 func discardLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+func TestApplyRuntimeEnvironmentCapturesProviderEnv(t *testing.T) {
+	config := machinedaemon.Config{}
+	t.Setenv("HTTPS_PROXY", "http://localhost:49152")
+	t.Setenv("SSL_CERT_FILE", "/etc/ssl/certs/sandbox-ca-bundle.crt")
+	if err := applyRuntimeEnvironment(&config); err != nil || config.ProviderEnv != nil {
+		t.Fatalf("provider env = %+v, %v; want none by default", config.ProviderEnv, err)
+	}
+	t.Setenv("https_proxy", "http://localhost:49152")
+	t.Setenv(daemonprotocol.ProviderEnvVar, "HTTPS_PROXY,https_proxy,SSL_CERT_FILE,NOT_SET")
+	want := map[string]string{
+		"HTTPS_PROXY":   "http://localhost:49152",
+		"https_proxy":   "http://localhost:49152",
+		"SSL_CERT_FILE": "/etc/ssl/certs/sandbox-ca-bundle.crt",
+	}
+	if err := applyRuntimeEnvironment(&config); err != nil || !maps.Equal(config.ProviderEnv, want) {
+		t.Fatalf("provider env = %+v, %v; want %+v", config.ProviderEnv, err, want)
+	}
 }

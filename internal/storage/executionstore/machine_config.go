@@ -378,19 +378,11 @@ func applyMapOverlay[T any](base map[string]T, overlay map[string]*T) map[string
 		base = map[string]T{}
 	}
 	for key, value := range overlay {
-		name := strings.ToUpper(key)
-		resolvedKey := key
-		for baseKey := range base {
-			if strings.ToUpper(baseKey) == name {
-				resolvedKey = baseKey
-				break
-			}
-		}
 		if value == nil {
-			delete(base, resolvedKey)
+			delete(base, key)
 			continue
 		}
-		base[resolvedKey] = *value
+		base[key] = *value
 	}
 	return base
 }
@@ -409,8 +401,7 @@ func validateMachineEnvironment(environment MachineEnvironment) error {
 	if err := validateEnvironmentEntryCount(len(environment.Env), len(environment.SecretEnv)); err != nil {
 		return err
 	}
-	envNames, err := validateEnvNames("env", environment.Env)
-	if err != nil {
+	if err := validateEnvNames("env", environment.Env); err != nil {
 		return err
 	}
 	for key, value := range environment.Env {
@@ -421,11 +412,11 @@ func validateMachineEnvironment(environment MachineEnvironment) error {
 			return err
 		}
 	}
-	if _, err := validateEnvNames("secret_env", environment.SecretEnv); err != nil {
+	if err := validateEnvNames("secret_env", environment.SecretEnv); err != nil {
 		return err
 	}
 	for key, secretID := range environment.SecretEnv {
-		if _, ok := envNames[strings.ToUpper(key)]; ok {
+		if _, ok := environment.Env[key]; ok {
 			return fmt.Errorf("env and secret_env cannot both set key %s", key)
 		}
 		if secretID == uuid.Nil {
@@ -439,13 +430,10 @@ func validateMachineEnvironmentOverlay(overlay MachineEnvironmentOverlay) error 
 	if err := validateEnvironmentEntryCount(len(overlay.Env), len(overlay.SecretEnv)); err != nil {
 		return err
 	}
-	if _, err := validateEnvNames("env", overlay.Env); err != nil {
+	if err := validateEnvNames("env", overlay.Env); err != nil {
 		return err
 	}
-	if _, err := validateEnvNames("secret_env", overlay.SecretEnv); err != nil {
-		return err
-	}
-	return nil
+	return validateEnvNames("secret_env", overlay.SecretEnv)
 }
 
 func validateEnvironmentEntrySize(field, key, value string) error {
@@ -465,19 +453,13 @@ func validateEnvironmentEntryCount(envEntries, secretEnvEntries int) error {
 	return nil
 }
 
-func validateEnvNames[T any](field string, values map[string]T) (map[string]struct{}, error) {
-	names := make(map[string]struct{}, len(values))
+func validateEnvNames[T any](field string, values map[string]T) error {
 	for key := range values {
 		if err := validateEnvName(field, key); err != nil {
-			return nil, err
+			return err
 		}
-		name := strings.ToUpper(key)
-		if _, ok := names[name]; ok {
-			return nil, fmt.Errorf("%s cannot set key %s more than once with different casing", field, name)
-		}
-		names[name] = struct{}{}
 	}
-	return names, nil
+	return nil
 }
 
 func validateEnvName(field, key string) error {

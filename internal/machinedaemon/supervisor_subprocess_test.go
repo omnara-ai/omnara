@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -1668,5 +1670,98 @@ func TestDetachedStalledPTYWriteTerminatesAndReconciles(t *testing.T) {
 		startup.Claims[0].Phase != statedb.ProcessTerminal ||
 		startup.Claims[0].SupervisorLive {
 		t.Fatalf("stalled PTY registration claim = %+v", startup.Claims)
+	}
+}
+
+func TestProviderProxyReachesPlainHTTPCurl(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell")
+	}
+	if _, err := exec.LookPath("curl"); err != nil {
+		t.Skip("curl is not installed")
+	}
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Host != "allowed.invalid" {
+			http.Error(w, "not a proxied request", http.StatusBadRequest)
+			return
+		}
+		_, _ = io.WriteString(w, "reached through proxy")
+	}))
+	t.Cleanup(proxy.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	fixture := newDetachedSupervisorTestFixtureWithConfig(t, ctx, Config{
+		ProviderEnv: map[string]string{"HTTP_PROXY": proxy.URL, "http_proxy": proxy.URL},
+	}, ProcessAssignment{
+		ID: "prc_provider_proxy_curl",
+		Process: Process{
+			ExecutionSpec: processcmd.ForShell("curl -q -sS -m 10 http://allowed.invalid/", "default", "pipe"),
+			Cwd:           t.TempDir(),
+		},
+	})
+	fixture.acceptAndStart(t, ctx)
+	fixture.waitForOutput(t, ctx, "reached through proxy")
+}
+
+func TestStaleLowercaseDaemonEnvDoesNotReachCommands(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell")
+	}
+	t.Setenv("lang", "revoked-secret")
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	fixture := newDetachedSupervisorTestFixtureWithConfig(t, ctx, Config{}, ProcessAssignment{
+		ID: "prc_stale_lowercase_env",
+		Process: Process{
+			ExecutionSpec: processcmd.ForShell(
+				`printf 'LANG=%s lang=%s\n' "${LANG:-unset}" "${lang:-unset}"`, "default", "pipe",
+			),
+			Cwd: t.TempDir(),
+		},
+		Env: map[string]string{"LANG": "C"},
+	})
+	fixture.acceptAndStart(t, ctx)
+	fixture.waitForOutput(t, ctx, "LANG=C lang=unset")
+}
+
+func TestProviderEnvReachesWorkloadsOnlyWhenSet(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell")
+	}
+	t.Setenv("https_proxy", "http://stale:1")
+	t.Setenv("STALE_SECRET", "revoked")
+	providerEnv := map[string]string{
+		"HTTP_PROXY": "http://localhost:49152", "http_proxy": "http://localhost:49152",
+		"HTTPS_PROXY": "http://localhost:49152", "https_proxy": "http://localhost:49152",
+	}
+	for _, set := range []bool{true, false} {
+		t.Run(strconv.FormatBool(set), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			config := Config{}
+			if set {
+				config.ProviderEnv = providerEnv
+			}
+			fixture := newDetachedSupervisorTestFixtureWithConfig(t, ctx, config, ProcessAssignment{
+				ID: "prc_provider_env_" + strconv.FormatBool(set),
+				Process: Process{
+					ExecutionSpec: processcmd.ForShell(
+						`printf 'https_proxy=%s HTTPS_PROXY=%s http_proxy=%s HTTP_PROXY=%s STALE_SECRET=%s\n' `+
+							`"${https_proxy:-unset}" "${HTTPS_PROXY:-unset}" "${http_proxy:-unset}" "${HTTP_PROXY:-unset}" `+
+							`"${STALE_SECRET:-unset}"`,
+						"default", "pipe",
+					),
+					Cwd: t.TempDir(),
+				},
+				Env: map[string]string{"http_proxy": "configured", "HTTPS_PROXY": "upper", "https_proxy": "lower"},
+			})
+			fixture.acceptAndStart(t, ctx)
+			want := "https_proxy=lower HTTPS_PROXY=upper http_proxy=configured HTTP_PROXY=unset STALE_SECRET=unset"
+			if set {
+				want = "https_proxy=lower HTTPS_PROXY=upper http_proxy=configured HTTP_PROXY=http://localhost:49152 " +
+					"STALE_SECRET=unset"
+			}
+			fixture.waitForOutput(t, ctx, want)
+		})
 	}
 }

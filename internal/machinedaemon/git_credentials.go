@@ -109,7 +109,7 @@ func gitCredentialEnvironment(env []string, processID string, helper *processSer
 	for _, entry := range env {
 		name, value, _ := strings.Cut(entry, "=")
 		switch {
-		case strings.EqualFold(name, "GIT_CONFIG_PARAMETERS"):
+		case envNameKey(name) == envNameKey("GIT_CONFIG_PARAMETERS"):
 			parameters = value
 		case strings.EqualFold(name, gitCredentialCapabilityEnv):
 		default:
