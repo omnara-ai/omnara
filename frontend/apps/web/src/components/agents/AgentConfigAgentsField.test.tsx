@@ -57,7 +57,23 @@ async function renderAndFlush(node: ReactNode) {
   })
 }
 
-it('resolves saved target names outside the list page and preserves missing targets while editing access', async () => {
+function chooseAddItem(label: string) {
+  const add = container.querySelector<HTMLButtonElement>('[aria-label="Add agent connection"]')
+  if (!add) throw new Error('Missing add button')
+  act(() => {
+    add.focus()
+    add.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  })
+  const item = [...document.querySelectorAll<HTMLElement>('[role=menuitem]')].find(
+    (element) => element.textContent === label,
+  )
+  if (!item) throw new Error('Missing menu item: ' + label)
+  act(() => {
+    item.click()
+  })
+}
+
+it('edits messaging recipients while preserving missing targets and YAML subagent settings', async () => {
   const id = 'agt_aaaaaaaaaaaaaaaaaaaaaaaaae'
   const missing = 'agt_aaaaaaaaaaaaaaaaaaaaaaaaai'
   const profile = 'aprf_aaaaaaaaaaaaaaaaaaaaaaaaae'
@@ -68,10 +84,19 @@ it('resolves saved target names outside the list page and preserves missing targ
     created_at: '2026-01-01T00:00:00Z',
     updated_at: '2026-01-01T00:00:00Z',
   }
-  const empty = () => jsonResponse({ data: [], next_cursor: null })
+  const candidate = {
+    ...common,
+    id: 'agt_aaaaaaaaaaaaaaaaaaaaaaaaam',
+    name: 'Writer',
+    state: 'active',
+  }
+  const self = { ...candidate, id: 'agt_aaaaaaaaaaaaaaaaaaaaaaaaaq', name: 'Myself' }
   Providers = testProviders([
-    { method: 'GET', path: project + '/agents', respond: empty },
-    { method: 'GET', path: project + '/agent-profiles', respond: empty },
+    {
+      method: 'GET',
+      path: project + '/agents',
+      respond: () => jsonResponse({ data: [candidate, self], next_cursor: null }),
+    },
     {
       method: 'GET',
       path: project + '/agents/' + id,
@@ -105,7 +130,11 @@ it('resolves saved target names outside the list page and preserves missing targ
         }),
     },
   ])
-  const initial = { agent_ids: [id, missing], agent_profile_ids: [profile] }
+  const initial = {
+    include_own_subagents: false,
+    agent_ids: [id, missing],
+    agent_profile_ids: [profile],
+  }
   const onChange = vi.fn()
   function Form() {
     const [value, setValue] = useState<AgentConfigDefinitionAgents | undefined>(initial)
@@ -113,6 +142,7 @@ it('resolves saved target names outside the list page and preserves missing targ
       <AgentConfigAgentsField
         orgId="org-test"
         projectId="project-test"
+        currentAgentId={self.id}
         value={value}
         onChange={(next) => {
           setValue(next)
@@ -123,19 +153,32 @@ it('resolves saved target names outside the list page and preserves missing targ
   }
   await renderAndFlush(<Form />)
   await waitForUI(() => {
-    expect(container.textContent).toContain('Reviewer (' + id + ')')
-    expect(container.textContent).toContain('Research (' + profile + ')')
+    expect(container.textContent).toContain('Reviewer')
+    expect(container.textContent).toContain('Research')
     expect(container.textContent).toContain(missing)
   })
-  const controls = container.querySelectorAll<HTMLInputElement>('input[type=checkbox]')
-  expect(controls[0]?.checked).toBe(true)
-  expect(controls[1]?.checked).toBe(false)
-  act(() => controls[0]?.click())
-  act(() => controls[1]?.click())
+  expect(container.querySelector('input[type=checkbox]')).toBeNull()
+  chooseAddItem('Any agent in this project')
+  expect(onChange).toHaveBeenLastCalledWith({ ...initial, all_project_agents: true })
+  act(() =>
+    container
+      .querySelector<HTMLButtonElement>('[aria-label="Remove access to Any agent in this project"]')
+      ?.click(),
+  )
+  expect(onChange).toHaveBeenLastCalledWith(initial)
+  chooseAddItem('Specific agent…')
+  await waitForUI(() => {
+    expect(document.querySelector('[role=option]')?.textContent).toContain('Writer')
+  })
+  expect(document.querySelectorAll('[role=option]')).toHaveLength(1)
+  act(() => document.querySelector<HTMLElement>('[role=option]')?.click())
+  expect(onChange).toHaveBeenLastCalledWith({ ...initial, agent_ids: [id, missing, candidate.id] })
+  act(() =>
+    container.querySelector<HTMLButtonElement>('[aria-label="Remove profile Research"]')?.click(),
+  )
   expect(onChange).toHaveBeenLastCalledWith({
-    ...initial,
     include_own_subagents: false,
-    all_project_agents: true,
+    agent_ids: [id, missing, candidate.id],
   })
 })
 

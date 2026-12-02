@@ -126,6 +126,8 @@ Permission modes decide whether a tool runs immediately, asks a person first, or
 
 The optional [`agents` section](/tools/built-in#agents-and-subagents) controls which agents the list, read, and message tools can reach. Granting peer access adds these three tools. Only top-level agents can use them to reach peers. A subagent can use them to reach its own direct children. Override or disable individual actions under `tools`.
 
+In the builder, open **Agents → +**. Choose **Add subagent** to delegate work. Under **Allow messaging**, choose a specific agent, agents from a profile, or any agent in this project.
+
 When `machine_sources` is nonempty, Omnara adds missing entries for `run_command`, `write_process`, `read_process`, `stop_process`, `watch_process`, `list_processes`, `list_machines`, `inspect_machine`, `storage_upload`, and `storage_download` to the compiled config. If any source is a machine pool, it also adds `create_machine` and `delete_machine`, regardless of pool counts or machine availability. Attached skills similarly add `skill`, and [`git_credentials`](/integrations/github#git-credentials) adds `list_github_repositories`. Compilation leaves your YAML or JSON source unchanged. Explicit disables and permissions take precedence.
 
 The builder displays these defaults under **Tools → Other tools** without writing them into your source. Changing a permission or selecting **Disabled** saves an explicit override. Defaults disappear when their relevant source is removed; explicitly configured tools remain.

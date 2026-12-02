@@ -2,17 +2,15 @@ import { useAgentProfiles } from '@omnara/react'
 import { useState } from 'react'
 
 import { AgentConfigModelField } from '@/components/agents/AgentConfigModelField'
-import { AgentConfigSectionCard } from '@/components/agents/AgentConfigSectionCard'
 import {
   type BasicSubagent,
-  newSubagent,
   subagentKeyError,
   subagentModelSelection,
   type SubagentType,
   withSubagentModel,
 } from '@/components/agents/agentConfigSubagents'
 import { PillTabs } from '@/components/agents/PillTabs'
-import { ChevronRightIcon, PlusIcon, Trash2Icon } from '@/components/icons'
+import { ChevronRightIcon, Trash2Icon } from '@/components/icons'
 import { Button } from '@/components/ui/button'
 import { CollapseBody } from '@/components/ui/collapse-body'
 import { Collapsible, CollapsibleTrigger } from '@/components/ui/collapsible'
@@ -80,88 +78,67 @@ export function AgentConfigSubagentsField({
   }
 
   return (
-    <AgentConfigSectionCard
-      title="Subagents"
-      action={
-        <Button
-          type="button"
-          size="icon"
-          variant="ghost"
-          className="text-muted-foreground size-10 sm:size-8"
-          aria-label="Add subagent"
-          onClick={() => {
-            onSubagentsChange([...subagents, newSubagent()])
-          }}
-        >
-          <PlusIcon />
-        </Button>
-      }
-    >
-      {subagents.length > 0 ? (
-        <div className="flex flex-col gap-1 px-3 pb-3">
-          {subagents.map((subagent) => {
-            const duplicateName = subagents.some(
-              (candidate) => candidate.id !== subagent.id && candidate.key === subagent.key,
-            )
-            return (
-              <SubagentFields
-                key={subagent.id}
-                orgId={orgId}
-                projectId={projectId}
-                subagent={subagent}
-                parentReasoningEffort={parentReasoningEffort}
-                expanded={expandedIds.has(subagent.id)}
-                onExpandedChange={(expanded) => {
-                  setExpanded(subagent.id, expanded)
-                }}
-                nameError={
-                  subagent.key === ''
-                    ? undefined
-                    : (subagentKeyError(subagent.key) ??
-                      (duplicateName
-                        ? 'Name must be unique within this configuration.'
-                        : undefined))
-                }
-                onChange={(fields) => {
-                  update(subagent.id, fields)
-                }}
-                onRemove={() => {
-                  onSubagentsChange(subagents.filter((entry) => entry.id !== subagent.id))
-                }}
-              />
-            )
-          })}
-          <div className="grid gap-4 px-2 pt-3 sm:grid-cols-2">
-            <Field>
-              <FieldLabel htmlFor="agent-config-max-subagents">Max active subagents</FieldLabel>
-              <Input
-                id="agent-config-max-subagents"
-                inputMode="numeric"
-                value={maxSubagents}
-                disabled={!onMaxSubagentsChange}
-                placeholder={onMaxSubagentsChange ? 'Unlimited' : 'Preserved in source'}
-                onChange={(event) => {
-                  onMaxSubagentsChange?.(event.target.value.trim())
-                }}
-              />
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="agent-config-max-depth">Max depth</FieldLabel>
-              <Input
-                id="agent-config-max-depth"
-                inputMode="numeric"
-                value={maxDepth}
-                disabled={!onMaxDepthChange}
-                placeholder={onMaxDepthChange ? '1' : 'Preserved in source'}
-                onChange={(event) => {
-                  onMaxDepthChange?.(event.target.value.trim())
-                }}
-              />
-            </Field>
-          </div>
-        </div>
-      ) : null}
-    </AgentConfigSectionCard>
+    <div className="flex flex-col gap-1 px-3 pb-3">
+      <h4 className="text-muted-foreground px-2 text-xs font-medium">Subagents</h4>
+      {subagents.map((subagent) => {
+        const duplicateName = subagents.some(
+          (candidate) => candidate.id !== subagent.id && candidate.key === subagent.key,
+        )
+        return (
+          <SubagentFields
+            key={subagent.id}
+            orgId={orgId}
+            projectId={projectId}
+            subagent={subagent}
+            parentReasoningEffort={parentReasoningEffort}
+            expanded={expandedIds.has(subagent.id)}
+            onExpandedChange={(expanded) => {
+              setExpanded(subagent.id, expanded)
+            }}
+            nameError={
+              subagent.key === ''
+                ? undefined
+                : (subagentKeyError(subagent.key) ??
+                  (duplicateName ? 'Name must be unique within this configuration.' : undefined))
+            }
+            onChange={(fields) => {
+              update(subagent.id, fields)
+            }}
+            onRemove={() => {
+              onSubagentsChange(subagents.filter((entry) => entry.id !== subagent.id))
+            }}
+          />
+        )
+      })}
+      <div className="grid gap-4 px-2 pt-3 sm:grid-cols-2">
+        <Field>
+          <FieldLabel htmlFor="agent-config-max-subagents">Max active subagents</FieldLabel>
+          <Input
+            id="agent-config-max-subagents"
+            inputMode="numeric"
+            value={maxSubagents}
+            disabled={!onMaxSubagentsChange}
+            placeholder={onMaxSubagentsChange ? 'Unlimited' : 'Preserved in source'}
+            onChange={(event) => {
+              onMaxSubagentsChange?.(event.target.value.trim())
+            }}
+          />
+        </Field>
+        <Field>
+          <FieldLabel htmlFor="agent-config-max-depth">Max depth</FieldLabel>
+          <Input
+            id="agent-config-max-depth"
+            inputMode="numeric"
+            value={maxDepth}
+            disabled={!onMaxDepthChange}
+            placeholder={onMaxDepthChange ? '1' : 'Preserved in source'}
+            onChange={(event) => {
+              onMaxDepthChange?.(event.target.value.trim())
+            }}
+          />
+        </Field>
+      </div>
+    </div>
   )
 }
 

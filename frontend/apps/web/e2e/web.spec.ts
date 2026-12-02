@@ -478,7 +478,9 @@ test('edits a profile with the Builder', async ({ page }) => {
   await expect(instruction).toHaveValue('Original instruction.')
 
   await instruction.fill('Updated instruction.')
-  await page.getByRole('button', { name: 'Add subagent' }).click()
+  const add = page.getByRole('button', { name: 'Add agent connection' })
+  await add.click()
+  await page.getByRole('menuitem', { name: 'Add subagent' }).click()
   await page.getByRole('textbox', { name: 'Subagent name' }).fill('helper')
   await page.getByRole('button', { name: 'Save revision' }).click()
   await expect(page.getByText('Subagent “helper”: Choose an agent profile.')).toBeVisible()
