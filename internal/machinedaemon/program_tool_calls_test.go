@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -379,6 +380,10 @@ func TestProgramToolCallEnvironmentReplacesUserValues(t *testing.T) {
 		"without a private bin directory the command lookup order is left alone")
 	require.Equal(t, []string{"1"}, values["KEEP"])
 	require.Equal(t, []string{"/home/omnara"}, values["OMNARA_HOME"])
+	if runtime.GOOS != "windows" {
+		require.Contains(t, programToolCallEnvironment([]string{"PATH=/bin", "path=user"}, "prc_real", helper), "path=user",
+			"a differently cased variable is not PATH on POSIX")
+	}
 }
 
 func TestProgramToolCallOfferReachesAssignment(t *testing.T) {

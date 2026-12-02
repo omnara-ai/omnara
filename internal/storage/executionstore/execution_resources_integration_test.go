@@ -460,7 +460,7 @@ func TestUpdateMachineRejectsBindingEnvironmentConflict(t *testing.T) {
 	); err != nil {
 		t.Fatalf("bind machine: %v", err)
 	}
-	secretEnv := json.RawMessage(`{"token":"` + secretID.String() + `"}`)
+	secretEnv := json.RawMessage(`{"TOKEN":"` + secretID.String() + `"}`)
 	updateDone := make(chan error, 1)
 	go func() {
 		_, updateErr := store.Execution().UpdateMachine(ctx, executionstore.UpdateMachineInput{

@@ -332,3 +332,17 @@ func TestGitCredentialHelperRejectsInvalidInputWithoutTokenDisclosure(t *testing
 		require.NoError(t, RunGitCredentialHelper(t.Context(), "", "", operation, nil, io.Discard))
 	}
 }
+
+func TestGitCredentialEnvironmentMatchesNamesExactly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows env names ignore case")
+	}
+	helper := &processServiceHelper{Executable: "/bin/helper", Endpoint: "endpoint", Capability: "capability"}
+	env := gitCredentialEnvironment([]string{"git_config_parameters=user"}, "prc_exact", helper)
+	require.Contains(t, env, "git_config_parameters=user")
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "GIT_CONFIG_PARAMETERS=") {
+			require.NotContains(t, entry, "user")
+		}
+	}
+}

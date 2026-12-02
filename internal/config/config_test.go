@@ -994,6 +994,63 @@ func TestLoadDaemonReleaseOverride(t *testing.T) {
 	}
 }
 
+func TestDaemonDownloadURLs(t *testing.T) {
+	for _, test := range []struct {
+		releaseURL string
+		extraHosts string
+		want       []string
+	}{
+		{releaseURL: DefaultDaemonReleaseURL, want: []string{"https://releases.omnara.com/omnarad/"}},
+		{
+			releaseURL: "https://github.com/omnara-ai/omnara/releases/download/omnarad-stable/",
+			extraHosts: "release-assets.githubusercontent.com, downloads.example.test",
+			want: []string{
+				"https://github.com/omnara-ai/omnara/releases/download/",
+				"https://release-assets.githubusercontent.com/",
+				"https://downloads.example.test/",
+			},
+		},
+		{releaseURL: "https://releases.example.test", want: []string{"https://releases.example.test/"}},
+	} {
+		t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
+		t.Setenv(DaemonReleaseURLEnv, test.releaseURL)
+		t.Setenv(DaemonExtraDownloadHostsEnv, test.extraHosts)
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("load config: %v", err)
+		}
+		if got := cfg.DaemonDownloadURLs(); !slices.Equal(got, test.want) {
+			t.Fatalf("download URLs for %q = %q, want %q", test.releaseURL, got, test.want)
+		}
+		for name, validate := range map[string]func() error{
+			"api": cfg.ValidateAPI, "worker": cfg.ValidateWorker, "maintenance": cfg.ValidateMaintenance,
+		} {
+			if err := validate(); err != nil {
+				t.Fatalf("%s validation for %q: %v", name, test.releaseURL, err)
+			}
+		}
+	}
+}
+
+func TestDaemonExtraDownloadHostsMustBeHostnames(t *testing.T) {
+	for _, host := range []string{"https://downloads.example.test", "downloads.example.test:8443",
+		"downloads.example.test/omnarad", "*.example.test", "user@downloads.example.test"} {
+		t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
+		t.Setenv(DaemonExtraDownloadHostsEnv, host)
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("load config: %v", err)
+		}
+		for name, validate := range map[string]func() error{
+			"api": cfg.ValidateAPI, "worker": cfg.ValidateWorker, "maintenance": cfg.ValidateMaintenance,
+		} {
+			if err := validate(); err == nil || !strings.Contains(err.Error(), DaemonExtraDownloadHostsEnv) {
+				t.Fatalf("%s validation for %q = %v, want %s error", name, host, err, DaemonExtraDownloadHostsEnv)
+			}
+		}
+	}
+}
+
 func TestValidateAPIRejectsInvalidDaemonReleaseURL(t *testing.T) {
 	tests := []struct {
 		name       string

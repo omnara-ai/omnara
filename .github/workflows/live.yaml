@@ -89,6 +89,7 @@ jobs:
           E2B_API_KEY: ${{ secrets.E2B_API_KEY }}
           MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
           MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+          NOVITA_API_KEY: ${{ secrets.NOVITA_API_KEY }}
           SUPERSERVE_API_KEY: ${{ secrets.SUPERSERVE_API_KEY }}
         run: |
           configured=false
@@ -123,7 +124,8 @@ jobs:
           fi
           if [ -n "$ARKER_API_KEY" ] || { [ -n "$BL_API_KEY" ] && [ -n "$BL_WORKSPACE" ]; } || \
              [ -n "$DAYTONA_API_KEY" ] || [ -n "$E2B_API_KEY" ] || \
-             { [ -n "$MODAL_TOKEN_ID" ] && [ -n "$MODAL_TOKEN_SECRET" ]; } || [ -n "$SUPERSERVE_API_KEY" ]; then
+             { [ -n "$MODAL_TOKEN_ID" ] && [ -n "$MODAL_TOKEN_SECRET" ]; } || [ -n "$NOVITA_API_KEY" ] || \
+             [ -n "$SUPERSERVE_API_KEY" ]; then
             echo "machines=true" >> "$GITHUB_OUTPUT"
             configured=true
           else
@@ -209,6 +211,7 @@ jobs:
           E2B_API_KEY: ${{ secrets.E2B_API_KEY }}
           MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
           MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+          NOVITA_API_KEY: ${{ secrets.NOVITA_API_KEY }}
           SUPERSERVE_API_KEY: ${{ secrets.SUPERSERVE_API_KEY }}
 
       - name: Show database logs on failure
