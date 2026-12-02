@@ -115,7 +115,8 @@ func runtimeContractToolSpecs(
 				if contract.Agents.HasPeers() {
 					description += " Only top-level agents can use peer access."
 					if tool.Name == toolcatalog.ToolNameSendAgentMessage {
-						description += " A peer must explicitly message you to reply."
+						description += " Don't expect an automatic reply from another agent in your project." +
+							" It can reply by calling send_agent_message if it has permission to message you."
 					} else {
 						description += " The peer relation identifies permitted top-level agents in your project."
 					}

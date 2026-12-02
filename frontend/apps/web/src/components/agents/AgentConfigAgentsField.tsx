@@ -6,13 +6,15 @@ import { Popover } from 'radix-ui'
 import { type ReactNode, type RefObject, useContext, useRef, useState } from 'react'
 
 import { AgentConfigSectionCard } from '@/components/agents/AgentConfigSectionCard'
-import { InfoIcon, PlusIcon, Trash2Icon } from '@/components/icons'
+import { AgentIcon } from '@/components/agents/AgentIcon'
+import { Folder, InfoIcon, PlusIcon, Trash2Icon } from '@/components/icons'
 import { Button } from '@/components/ui/button'
 import { Combobox, ComboboxInput } from '@/components/ui/combobox'
 import { DialogContainerContext } from '@/components/ui/dialog-container-context'
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
@@ -21,10 +23,13 @@ import {
 import { ResourceComboboxContent } from '@/components/ui/resource-combobox-content'
 import { useResourceComboboxRootProps } from '@/components/ui/resource-combobox-core'
 import { useInfiniteQueryItems } from '@/hooks/use-infinite-query-items'
+import { useIsMobile } from '@/hooks/use-mobile'
 import { useTypeaheadSearch } from '@/hooks/use-resource-list'
+import { agentIcon, profileIcon } from '@/lib/agent-icon'
+import { docsUrl, guides } from '@/lib/docs'
 
-const allProjectAgentsLabel = 'All other project agents (excludes subagents)'
-const accessLabel = 'Agent access'
+const allProjectAgentsLabel = 'All other agents in this project'
+const agentMessagingLabel = 'Agent messaging'
 
 type TargetKind = 'agent_ids' | 'agent_profile_ids'
 
@@ -75,49 +80,48 @@ export function AgentConfigAgentsField({
     <AgentConfigSectionCard
       title="Agents"
       action={
-        <div className="flex items-center gap-1">
-          <AgentsHelp
-            ownSubagents={value.include_own_subagents !== false}
-            peerAccess={!!onChange}
-          />
-          <AddAgentMenu
-            value={value}
-            addRef={addRef}
-            searchRef={searchRef}
-            onAddSubagent={onAddSubagent}
-            onAddAccess={
-              onChange &&
-              ((kind) => {
-                if (kind === 'all_project_agents') update(kind, true)
-                else setAdding(kind)
-              })
-            }
-          />
-        </div>
+        <AddAgentMenu
+          value={value}
+          addRef={addRef}
+          searchRef={searchRef}
+          onAddSubagent={onAddSubagent}
+          onAddAccess={
+            onChange &&
+            ((kind) => {
+              if (kind === 'all_project_agents') update(kind, true)
+              else setAdding(kind)
+            })
+          }
+        />
       }
     >
       {children}
       {onChange && (hasRecipients || adding) && (
-        <div className="flex flex-col gap-1 px-3 pb-3">
-          <h4 className="text-muted-foreground px-2 text-xs font-medium">{accessLabel}</h4>
-          {all && (
-            <RecipientRow
-              label={allProjectAgentsLabel}
-              onRemove={() => {
-                update('all_project_agents')
-              }}
-            />
+        <div className="flex flex-col gap-2 px-4 pb-4 sm:px-5">
+          <h4 className="text-sm font-medium">{agentMessagingLabel}</h4>
+          {hasRecipients && (
+            <ul aria-label="Message recipients" className="divide-y rounded-lg border">
+              {all && (
+                <RecipientRow
+                  label={allProjectAgentsLabel}
+                  icon={<Folder className="text-muted-foreground size-4" aria-hidden="true" />}
+                  onRemove={() => {
+                    update('all_project_agents')
+                  }}
+                />
+              )}
+              <SavedRecipients
+                orgId={orgId}
+                projectId={projectId}
+                agents={agents}
+                profiles={profiles}
+                onRemove={(kind, id) => {
+                  const remaining = value[kind]?.filter((item) => item !== id)
+                  update(kind, remaining?.length ? remaining : undefined)
+                }}
+              />
+            </ul>
           )}
-          <SavedRecipients
-            orgId={orgId}
-            projectId={projectId}
-            agents={agents}
-            profiles={profiles}
-            onRemove={(kind, id) => {
-              const remaining = value[kind]?.filter((item) => item !== id)
-              update(kind, remaining?.length ? remaining : undefined)
-            }}
-          />
           {adding && (
             <RecipientSearch
               key={adding}
@@ -184,12 +188,24 @@ function AddAgentMenu({
         }}
       >
         {onAddSubagent && (
-          <DropdownMenuItem onSelect={onAddSubagent}>Add subagent</DropdownMenuItem>
+          <DropdownMenuGroup aria-label="Subagents">
+            <AgentMenuHeading title="Subagents">
+              Choose which subagents this agent can spawn for a task.{' '}
+              {value.include_own_subagents !== false
+                ? 'It can message them by default.'
+                : 'Messaging its subagents is turned off in this config.'}{' '}
+              Each subagent automatically sends its final answer back to this agent.
+            </AgentMenuHeading>
+            <DropdownMenuItem onSelect={onAddSubagent}>Add subagent</DropdownMenuItem>
+          </DropdownMenuGroup>
         )}
         {onAddSubagent && onAddAccess && <DropdownMenuSeparator />}
         {onAddAccess && (
-          <>
-            <DropdownMenuLabel>{accessLabel}</DropdownMenuLabel>
+          <DropdownMenuGroup aria-label={agentMessagingLabel}>
+            <AgentMenuHeading title={agentMessagingLabel}>
+              Choose who this agent can message in this project, excluding subagents. Those agents
+              can reply if they also have access to message this agent.
+            </AgentMenuHeading>
             <DropdownMenuItem
               disabled={value.all_project_agents}
               onSelect={() => {
@@ -216,40 +232,61 @@ function AddAgentMenu({
             >
               Specific agent…
             </DropdownMenuItem>
-          </>
+          </DropdownMenuGroup>
         )}
       </DropdownMenuContent>
     </DropdownMenu>
   )
 }
 
-function AgentsHelp({ ownSubagents, peerAccess }: { ownSubagents: boolean; peerAccess: boolean }) {
+function AgentMenuHeading({ title, children }: { title: string; children: ReactNode }) {
   const dialogContainer = useContext(DialogContainerContext)
+  const isMobile = useIsMobile()
+  const helpLabel = `About ${title.toLowerCase()}`
   return (
     <Popover.Root>
-      <Popover.Trigger asChild>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className="text-muted-foreground size-8"
-          aria-label="About agents"
-        >
-          <InfoIcon />
-        </Button>
-      </Popover.Trigger>
+      <Popover.Anchor asChild>
+        <div className="flex items-center gap-1 px-2">
+          <DropdownMenuLabel className="text-muted-foreground px-0 text-xs">
+            {title}
+          </DropdownMenuLabel>
+          <Popover.Trigger asChild>
+            <DropdownMenuItem
+              asChild
+              className="text-muted-foreground size-8 justify-center p-0 sm:size-6 sm:p-0"
+              onSelect={(event) => event.preventDefault()}
+            >
+              <button type="button" aria-label={helpLabel}>
+                <InfoIcon className="size-3.5" />
+              </button>
+            </DropdownMenuItem>
+          </Popover.Trigger>
+        </div>
+      </Popover.Anchor>
       <Popover.Portal container={dialogContainer ?? undefined}>
         <Popover.Content
-          aria-label="About agents"
-          sideOffset={6}
-          className="bg-popover text-popover-foreground type-caption ring-border z-50 max-w-xs rounded-md px-3 py-2 shadow-md ring-1"
+          aria-label={helpLabel}
+          side={isMobile ? 'bottom' : 'right'}
+          align="start"
+          sideOffset={8}
+          collisionPadding={8}
+          onFocusOutside={(event) => {
+            // The menu moves focus as the pointer crosses its items on the way to the guide.
+            if (event.target instanceof Element && event.target.closest('[role="menu"]')) {
+              event.preventDefault()
+            }
+          }}
+          className="bg-popover text-popover-foreground type-caption ring-border z-50 w-72 max-w-[calc(100vw-1rem)] rounded-lg p-3 shadow-md ring-1"
         >
-          Subagents take a task and report back.
-          {!ownSubagents
-            ? ' This config disables listing, reading, and messaging its own subagents in YAML.'
-            : ' Their parent can read and message them by default.'}
-          {peerAccess &&
-            ' Only agents launched directly in the project can reach the peers you choose. Under Tools, choose whether this agent can list them, read their timelines, or send messages.'}
+          <p>{children}</p>
+          <a
+            href={docsUrl(guides.agentCommunication)}
+            target="_blank"
+            rel="noreferrer"
+            className="mt-2 inline-block font-medium underline underline-offset-2"
+          >
+            Read the agent tools guide
+          </a>
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>
@@ -292,6 +329,7 @@ function SavedRecipients({
           id={id}
           label={selectedProfiles[i]?.data?.name ?? id}
           kind="Profile"
+          icon={<AgentIcon icon={profileIcon(id)} className="size-4 rounded-[2px]" />}
           onRemove={() => {
             onRemove('agent_profile_ids', id)
           }}
@@ -305,6 +343,12 @@ function SavedRecipients({
             id={id}
             label={agent ? targetLabel(agent) : id}
             kind="Agent"
+            icon={
+              <AgentIcon
+                icon={agentIcon(agent?.agent_profile_id, id)}
+                className="size-4 rounded-[2px]"
+              />
+            }
             onRemove={() => {
               onRemove('agent_ids', id)
             }}
@@ -319,19 +363,25 @@ function RecipientRow({
   id,
   label,
   kind,
+  icon,
   onRemove,
 }: {
   id?: string
   label: string
-  kind?: string
+  kind?: 'Profile' | 'Agent'
+  icon: ReactNode
   onRemove: () => void
 }) {
   return (
-    <div className="flex items-center gap-2 px-2 py-1">
-      <span title={id} className="min-w-0 truncate text-sm font-medium">
-        {label}
+    <li className="flex items-center gap-2.5 px-3 py-1">
+      <span className="shrink-0" aria-hidden="true">
+        {icon}
       </span>
-      {kind && <span className="text-muted-foreground text-xs">{kind}</span>}
+      <span title={id} className="min-w-0 flex-1 text-sm wrap-anywhere">
+        {kind === 'Profile' && <span className="text-muted-foreground">Agents from the </span>}
+        <span className="font-medium">{label}</span>
+        {kind === 'Profile' && <span className="text-muted-foreground"> profile</span>}
+      </span>
       <Button
         type="button"
         size="icon"
@@ -342,7 +392,7 @@ function RecipientRow({
       >
         <Trash2Icon />
       </Button>
-    </div>
+    </li>
   )
 }
 

@@ -78,8 +78,8 @@ export function AgentConfigSubagentsField({
   }
 
   return (
-    <div className="flex flex-col gap-1 px-3 pb-3">
-      <h4 className="text-muted-foreground px-2 text-xs font-medium">Subagents</h4>
+    <div className="mb-3 flex flex-col gap-1 border-b px-3 pb-3 last:mb-0 last:border-b-0">
+      <h4 className="px-2 text-sm font-medium">Subagents</h4>
       {subagents.map((subagent) => {
         const duplicateName = subagents.some(
           (candidate) => candidate.id !== subagent.id && candidate.key === subagent.key,
@@ -174,7 +174,7 @@ function SubagentFields({
       onOpenChange={onExpandedChange}
       className="expanded-surface rounded-xl"
     >
-      <div className="flex flex-wrap items-center gap-2 py-2 pr-2 pl-1 sm:flex-nowrap">
+      <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 py-2 pr-2 pl-1 sm:flex">
         <CollapsibleTrigger asChild>
           <Button
             type="button"
@@ -195,7 +195,7 @@ function SubagentFields({
         />
         <Input
           id={fieldId('name')}
-          className="min-w-0 flex-1"
+          className="col-span-full min-w-0 sm:flex-1"
           value={subagent.key}
           placeholder="Subagent name"
           aria-label="Subagent name"
@@ -205,7 +205,7 @@ function SubagentFields({
           }}
         />
         {subagent.type === 'profile' && (
-          <div className="min-w-0 flex-1 basis-full sm:basis-auto">
+          <div className="col-span-full min-w-0 sm:flex-1">
             <ProfileNameField
               id={fieldId('profile')}
               orgId={orgId}
@@ -221,7 +221,7 @@ function SubagentFields({
           type="button"
           size="icon"
           variant="ghost"
-          className="text-muted-foreground size-10 sm:size-8"
+          className="text-muted-foreground col-start-3 row-start-1 size-10 sm:size-8"
           aria-label={`Remove subagent ${subagent.key || 'entry'}`}
           onClick={onRemove}
         >

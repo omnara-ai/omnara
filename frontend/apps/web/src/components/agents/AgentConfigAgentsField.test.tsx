@@ -57,13 +57,17 @@ async function renderAndFlush(node: ReactNode) {
   })
 }
 
-function chooseAddItem(label: string) {
+function openAddMenu() {
   const add = container.querySelector<HTMLButtonElement>('[aria-label="Add agent connection"]')
   if (!add) throw new Error('Missing add button')
   act(() => {
     add.focus()
     add.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
   })
+}
+
+function chooseAddItem(label: string) {
+  openAddMenu()
   const item = [...document.querySelectorAll<HTMLElement>('[role=menuitem]')].find(
     (element) => element.textContent === label,
   )
@@ -72,6 +76,24 @@ function chooseAddItem(label: string) {
     item.click()
   })
 }
+
+it('keeps the guide link available when the pointer leaves the info button', async () => {
+  await renderAndFlush(
+    <AgentConfigAgentsField orgId="org" projectId="project" onChange={vi.fn()} />,
+  )
+  openAddMenu()
+  const info = document.querySelector<HTMLButtonElement>('[aria-label="About agent messaging"]')
+  if (!info) throw new Error('Missing messaging info button')
+  act(() => info.click())
+  const link = document.querySelector<HTMLAnchorElement>('[role="dialog"] a')
+  if (!link) throw new Error('Missing agent tools guide')
+  act(() => {
+    link.focus()
+    info.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse' }))
+  })
+  expect(document.querySelector('[role="menu"]')?.contains(document.activeElement)).toBe(true)
+  expect(link.isConnected).toBe(true)
+})
 
 it('edits messaging recipients while preserving missing targets and YAML subagent settings', async () => {
   const id = 'agt_aaaaaaaaaaaaaaaaaaaaaaaaae'
@@ -157,14 +179,17 @@ it('edits messaging recipients while preserving missing targets and YAML subagen
     expect(container.textContent).toContain('Research')
     expect(container.textContent).toContain(missing)
   })
-  expect(container.querySelector('h4')?.textContent).toBe('Agent access')
+  expect(container.querySelector('h4')?.textContent).toBe('Agent messaging')
+  expect(container.querySelector('ul[aria-label="Message recipients"] li')?.textContent).toBe(
+    'Agents from the Research profile',
+  )
   expect(container.querySelector('input[type=checkbox]')).toBeNull()
-  chooseAddItem('All other project agents (excludes subagents)')
+  chooseAddItem('All other agents in this project')
   expect(onChange).toHaveBeenLastCalledWith({ ...initial, all_project_agents: true })
   act(() =>
     container
       .querySelector<HTMLButtonElement>(
-        '[aria-label="Remove access to All other project agents (excludes subagents)"]',
+        '[aria-label="Remove access to All other agents in this project"]',
       )
       ?.click(),
   )
