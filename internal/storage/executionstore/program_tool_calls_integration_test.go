@@ -101,6 +101,10 @@ func TestProgramToolCallsStore(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, executionstore.ToolCallStateReady, authorized.State,
 			"an authorized call stays ready under its claim until it starts")
+		require.True(t, authorized.Applied)
+		again, err := execution.AuthorizeProgramToolCall(ctx, ref, time.Minute)
+		require.NoError(t, err)
+		require.False(t, again.Applied, "authorizing again finds the call ready")
 		ready, found, err := execution.GetProgramToolCall(ctx, testProjectID, fixture.AgentID, process.ID, id)
 		require.NoError(t, err)
 		require.True(t, found)
@@ -144,6 +148,12 @@ func TestProgramToolCallsStore(t *testing.T) {
 		ResultContentParts: json.RawMessage(`[{"type":"structured_data","value":{"ok":true}}]`)})
 	require.NoError(t, err)
 	require.Equal(t, executionstore.ToolCallStateCompleted, completed.State)
+	require.True(t, completed.Applied)
+	completedAgain, err := execution.CompleteProgramToolCall(ctx, executionstore.CompleteProgramToolCallInput{
+		ProgramToolCallRef: ref, Outcome: executionstore.ToolResultOutcomeSucceeded,
+		ResultContentParts: json.RawMessage(`[{"type":"structured_data","value":{"ok":true}}]`)})
+	require.NoError(t, err)
+	require.False(t, completedAgain.Applied, "completing again finds the result saved")
 	got, found, err := execution.GetProgramToolCall(ctx, testProjectID, fixture.AgentID, process.ID, first.ID)
 	require.NoError(t, err)
 	require.True(t, found)
@@ -175,6 +185,11 @@ func TestProgramToolCallsStore(t *testing.T) {
 	interaction, err := execution.OpenProgramPermissionInteraction(ctx, ref, request)
 	require.NoError(t, err)
 	require.Equal(t, third.ID, interaction.ToolCallID)
+	require.True(t, interaction.Created)
+	reopened, err := execution.OpenProgramPermissionInteraction(ctx, ref, request)
+	require.NoError(t, err)
+	require.Equal(t, interaction.ID, reopened.ID)
+	require.False(t, reopened.Created, "asking again finds the request open")
 	var inputs int
 	countInputs := func() int {
 		t.Helper()
@@ -284,9 +299,11 @@ func TestTurnTraceNestsProgramToolCallsUnderTheirCommand(t *testing.T) {
 	require.True(t, found)
 	_, err = execution.AuthorizeProgramToolCall(ctx, ref, time.Minute)
 	require.NoError(t, err)
+	result := `[{"type":"text","text":"done with every file, and then more words to clip"},` +
+		`{"type":"text","text":"second"}]`
 	_, err = execution.CompleteProgramToolCall(ctx, executionstore.CompleteProgramToolCallInput{
 		ProgramToolCallRef: ref, Outcome: executionstore.ToolResultOutcomeSucceeded,
-		ResultContentParts: json.RawMessage(`[{"type":"text","text":"done with every file"}]`)})
+		ResultContentParts: json.RawMessage(result)})
 	require.NoError(t, err)
 	exitCode := 0
 	_, err = execution.CompleteProcess(ctx, executionstore.CompleteProcessInput{ProjectID: testProjectID,
@@ -310,7 +327,7 @@ func TestTurnTraceNestsProgramToolCallsUnderTheirCommand(t *testing.T) {
 	require.Equal(t, "storage_read", programCall.Name)
 	require.Equal(t, "succeeded", programCall.Outcome)
 	require.JSONEq(t, `{"path":"notes.md"}`, string(programCall.Input))
-	require.JSONEq(t, `[{"type":"text","text":"done with every file"}]`, string(programCall.ResultContentBlocks))
+	require.JSONEq(t, result, string(programCall.ResultContentBlocks))
 	require.False(t, turn.ContentTruncated)
 
 	// An export sees the turn as it was queued, leaving out command calls that finished later.
@@ -338,12 +355,14 @@ func TestTurnTraceNestsProgramToolCallsUnderTheirCommand(t *testing.T) {
 		return dbsqlc.ListTurnTraceToolCallsRow{}
 	}
 	params := dbsqlc.ListTurnTraceToolCallsParams{AgentID: fixture.AgentID, TurnID: parentRecord.TurnID,
-		RowLimit: 10, MaxValueBytes: 8, MaxValueChars: 1024, MaxTotalBytes: 1024 * 1024}
+		RowLimit: 10, MaxValueBytes: 128, MaxValueChars: 1024, MaxTotalBytes: 1024 * 1024}
 	rows, err := dbsqlc.New(store.pool).ListTurnTraceToolCalls(ctx, params)
 	require.NoError(t, err)
 	clipped := row(rows, call.ID)
 	require.True(t, clipped.ResultTruncated)
-	require.JSONEq(t, `[{"type":"text","text":"do"}]`, string(clipped.ResultContentBlocks))
+	// The encoded result is over 128 bytes, so it keeps one block, clipped to 128/4 characters.
+	require.JSONEq(t, `[{"type":"text","text":"done with every file, and then m"}]`,
+		string(clipped.ResultContentBlocks))
 	require.False(t, row(rows, parent).ResultTruncated, "a model call's result comes from its event")
 	params.MaxValueBytes, params.MaxTotalBytes = 1024, 8
 	rows, err = dbsqlc.New(store.pool).ListTurnTraceToolCalls(ctx, params)
@@ -352,7 +371,8 @@ func TestTurnTraceNestsProgramToolCallsUnderTheirCommand(t *testing.T) {
 	require.True(t, overBudget.ResultTruncated)
 	require.JSONEq(t, `[]`, string(overBudget.ResultContentBlocks))
 
-	// A turn started by a call a command made links to that call's own span.
+	// A turn started by a call a command made links to its run_command call's span, which every
+	// export of the parent turn has, even one that leaves out the call itself.
 	other := newProcessDaemonFixtureInStore(
 		t, ctx, store, fixture.UserID, "program-tool-call-trace-child", time.Now().UTC())
 	input, _, _, err := other.Store.Execution().CreateAgentContentInput(ctx,
@@ -374,6 +394,6 @@ func TestTurnTraceNestsProgramToolCallsUnderTheirCommand(t *testing.T) {
 	child, err := execution.LoadTurnTrace(ctx, testProjectID, other.AgentID, childTurn)
 	require.NoError(t, err)
 	require.Len(t, child.Links, 1)
-	require.Equal(t, call.ID, child.Links[0].ToolCallID, "the link names a span the parent trace has")
+	require.Equal(t, parent, child.Links[0].ToolCallID, "the link names a span the parent trace has")
 	require.Equal(t, parentRecord.TurnID, child.Links[0].TurnID)
 }

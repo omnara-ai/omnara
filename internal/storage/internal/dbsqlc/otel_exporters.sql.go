@@ -369,7 +369,7 @@ func (q *Queries) GetTraceLinkModelOutput(ctx context.Context, arg GetTraceLinkM
 }
 
 const getTraceLinkToolCall = `-- name: GetTraceLinkToolCall :one
-SELECT call.agent_id, call.turn_id, call.id AS span_tool_call_id
+SELECT call.agent_id, call.turn_id, coalesce(call.parent_tool_call_id, call.id)::uuid AS span_tool_call_id
 FROM tool_call_read_projection call
 WHERE call.project_id = $1
   AND call.id = $2
@@ -386,7 +386,9 @@ type GetTraceLinkToolCallRow struct {
 	SpanToolCallID uuid.UUID
 }
 
-// A call made by a command has its own span, nested under its run_command call's.
+// A link from a call made by a command points at the span of the run_command call whose
+// command made it. The call's own span is left out of an export when it completes after the
+// turn's delivery was queued, but the run_command span is always there.
 func (q *Queries) GetTraceLinkToolCall(ctx context.Context, arg GetTraceLinkToolCallParams) (GetTraceLinkToolCallRow, error) {
 	row := q.db.QueryRow(ctx, getTraceLinkToolCall, arg.ProjectID, arg.ToolCallID)
 	var i GetTraceLinkToolCallRow
@@ -962,11 +964,16 @@ WITH recent AS (
            recent.created_at, recent.outcome, recent.completed_at, recent.caller, recent.parent_tool_call_id,
            recent.result_id,
            coalesce(result_size.block_count, 0) AS result_block_count,
-           coalesce(result_size.raw_bytes, 0) AS result_raw_bytes
+           coalesce(result_size.encoded_bytes, 0) AS result_bytes
     FROM recent
     LEFT JOIN LATERAL (
+        -- A block's JSON envelope is about 40 bytes, and a media reference's about 80.
         SELECT count(*) AS block_count,
-               sum(octet_length(coalesce(block.text_content, block.structured_data::text, ''))) AS raw_bytes
+               sum(CASE
+                   WHEN block.block_kind = 'artifact' THEN 80
+                   ELSE 40 + octet_length(coalesce(to_jsonb(block.text_content)::text,
+                                                   block.structured_data::text, ''))
+               END) AS encoded_bytes
         FROM content_blocks block
         WHERE recent.caller = 'program'
           AND block.agent_id = $4
@@ -975,11 +982,17 @@ WITH recent AS (
     ) result_size ON true
 ), budgeted AS (
     SELECT id, name, provider_call_id, raw_input, input_bytes, created_at, outcome, completed_at,
-           caller, parent_tool_call_id, result_id, result_block_count, result_raw_bytes,
+           caller, parent_tool_call_id, result_id, result_block_count, result_bytes,
+           CASE
+               WHEN result_bytes > $2::integer
+                   THEN least(result_block_count, $2::integer / 128)
+               ELSE result_block_count
+           END::integer AS result_block_limit,
            least($3::integer,
-                 $2::integer / 4 / greatest(result_block_count, 1))::integer AS block_chars,
+                 $2::integer / 4 / greatest(
+                     least(result_block_count, $2::integer / 128), 1))::integer AS block_chars,
            sum(least(input_bytes, $2::integer)
-               + least(result_raw_bytes, $2::integer))
+               + least(result_bytes, $2::integer))
                OVER (ORDER BY created_at DESC, id DESC) AS cumulative_bytes
     FROM sized
 )
@@ -993,20 +1006,20 @@ SELECT id, name, provider_call_id,
            OR input_bytes > $2::integer)::boolean AS input_truncated,
        created_at, outcome, completed_at, caller, parent_tool_call_id,
        (CASE
-           WHEN result_block_count = 0 OR cumulative_bytes > $1::bigint THEN '[]'::jsonb
+           WHEN result_block_limit = 0 OR cumulative_bytes > $1::bigint THEN '[]'::jsonb
            ELSE (
                SELECT coalesce(jsonb_agg(
                    CASE
                        WHEN block.block_kind = 'text' THEN jsonb_build_object('type', 'text', 'text',
                            CASE
-                               WHEN result_raw_bytes > $2::integer
+                               WHEN result_bytes > $2::integer
                                    AND char_length(block.text_content) > block_chars
                                    THEN left(block.text_content, block_chars)
                                ELSE block.text_content
                            END)
                        WHEN block.block_kind = 'structured_data' THEN jsonb_build_object('type', 'structured_data',
                            'value', CASE
-                               WHEN result_raw_bytes > $2::integer
+                               WHEN result_bytes > $2::integer
                                    AND char_length(block.structured_data::text) > block_chars
                                    THEN to_jsonb(left(block.structured_data::text, block_chars))
                                ELSE block.structured_data
@@ -1015,15 +1028,21 @@ SELECT id, name, provider_call_id,
                    END
                    ORDER BY block.ordinal, block.id
                ), '[]'::jsonb)
-               FROM content_blocks block
-               WHERE block.agent_id = $4
-                 AND block.owner_tool_call_result_id = budgeted.result_id
-                 AND block.block_kind IN ('text', 'structured_data', 'artifact')
+               FROM (
+                   SELECT kept.block_kind, kept.text_content, kept.structured_data, kept.artifact_id,
+                          kept.ordinal, kept.id
+                   FROM content_blocks kept
+                   WHERE kept.agent_id = $4
+                     AND kept.owner_tool_call_result_id = budgeted.result_id
+                     AND kept.block_kind IN ('text', 'structured_data', 'artifact')
+                   ORDER BY kept.ordinal, kept.id
+                   LIMIT result_block_limit
+               ) block
            )
        END)::jsonb AS result_content_blocks,
        (result_block_count > 0
            AND (cumulative_bytes > $1::bigint
-               OR result_raw_bytes > $2::integer))::boolean AS result_truncated
+               OR result_bytes > $2::integer))::boolean AS result_truncated
 FROM budgeted
 ORDER BY created_at DESC, id DESC
 `
@@ -1058,10 +1077,12 @@ type ListTurnTraceToolCallsRow struct {
 // transferring rows to the worker. Calls made by commands through omnarad call
 // belong to the turn of the run_command call that started their process, and
 // name that call as their parent. They have no tool_result event, so their
-// result blocks are read here: each call's result is measured first and
-// charged to the same cumulative budget as arguments, and only calls within
-// the budget build theirs. A result over the per-value limit has each block's
-// text or value clipped to an equal share of it. A command can still be
+// result blocks are read here: each call's result is measured first, at the
+// size of its encoded blocks (escaped text, JSON keys and media references
+// included), and charged to the same cumulative budget as arguments, and only
+// calls within the budget build theirs. A result over the per-value limit
+// keeps at most one block per 128 bytes of it, each with its text or value
+// clipped to an equal share. A command can still be
 // calling tools after its turn finishes, so an export passes the time the turn
 // was queued and leaves out command calls that finished later, keeping every
 // attempt and exporter's trace the same.

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/daemonprotocol"
 	"github.com/omnara-ai/omnara/internal/storage"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
@@ -29,6 +30,9 @@ func TestDaemonSocketProgramToolCallMetrics(t *testing.T) {
 	offer := func(key, name, input string) daemonprotocol.ToolCallReport {
 		t.Helper()
 		offer := programToolOffer(f.process.ProcessID, key, name, input)
+		// Each offer has its own ID, as the daemon gives it, so a replay isn't taken for the
+		// offer still finishing.
+		offer.OfferID = uuid.NewString()
 		require.NoError(t, socket.handleToolCallOffer(ctx, daemonprotocol.Message{ToolCallOffer: &offer}))
 		return nextToolCallReport(t, socket)
 	}

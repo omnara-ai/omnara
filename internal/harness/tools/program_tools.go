@@ -96,7 +96,9 @@ func (e Executor) runProgramToolCall(
 		return err
 	}
 	if ctx.Err() != nil {
-		return errors.Join(err, e.releaseInterruptedProgramToolCall(ctx, turn, claim))
+		releaseErr := e.releaseInterruptedProgramToolCall(ctx, turn, claim)
+		report.releaseFailed(releaseErr)
+		return errors.Join(err, releaseErr)
 	}
 	parts, contentErr := structuredParts(map[string]any{
 		"error_code": "tool_call_failed", "error": programToolCallInternalError,

@@ -13,6 +13,14 @@ import (
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 )
 
+func TestProgramToolLogNameLeavesOutUnresolvedNames(t *testing.T) {
+	require.Equal(t, toolcatalog.ToolNameWebFetch, programToolLogName(toolcatalog.ToolNameWebFetch, false))
+	mcpName := toolcatalog.MCPRuntimeToolName("acme", "search")
+	require.Equal(t, mcpName, programToolLogName(mcpName, true), "the agent's configuration resolved it")
+	require.Empty(t, programToolLogName(mcpName, false))
+	require.Empty(t, programToolLogName("sk-live.secret:token", false))
+}
+
 func TestProgramToolMetricNameKeepsLabelsBounded(t *testing.T) {
 	for name, want := range map[string]string{
 		toolcatalog.ToolNameWebFetch:                             toolcatalog.ToolNameWebFetch,

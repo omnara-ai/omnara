@@ -40,6 +40,8 @@ type ProgramTool struct {
 	ClaimID   uuid.UUID
 	ResultID  uuid.UUID
 	Created   bool
+	// Applied reports that this command made its transition, rather than finding it made.
+	Applied bool
 }
 
 type ProgramToolRef struct {
@@ -621,6 +623,7 @@ func (h *Handle) completeProgramTool(
 	h.programToolNotification(row, "completed", interaction)
 	record := programToolRecord(row)
 	record.State, record.ClaimID, record.ResultID = "completed", uuid.Nil, id
+	record.Applied = true
 	return record, nil
 }
 

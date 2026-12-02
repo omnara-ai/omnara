@@ -3,8 +3,8 @@ package httpapi
 import (
 	"context"
 	"errors"
-	"regexp"
 
+	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/daemonprotocol"
 	"github.com/omnara-ai/omnara/internal/log/logent"
 	"github.com/omnara-ai/omnara/internal/publicid"
@@ -47,21 +47,17 @@ func programToolPhaseName(phase executionstore.ProgramToolCallPhase) string {
 	return "unknown"
 }
 
-var programToolLogNamePattern = regexp.MustCompile(`^[A-Za-z0-9_.:-]+$`)
-
 // recordProgramToolOffer counts and logs how an offer was answered. Its log carries only the
 // bounded answer and wire error code, never the rejection's message, which can quote the
-// tool's input or a remote MCP server's diagnostic; that goes to the daemon alone. The tool
-// name and process ID are logged only once they are well formed, since a daemon sends them.
+// tool's input or a remote MCP server's diagnostic; that goes to the daemon alone. A daemon
+// sends the tool name and process ID, so the name is logged only once it names a built-in
+// tool or a call the agent accepted, and the process ID only once it is well formed.
 func (s *Server) recordProgramToolOffer(
 	ctx context.Context, authority executionstore.DaemonRuntimeAuthority, offer daemonprotocol.ToolCallOffer,
 	answer, errorCode string, ref executionstore.ProgramToolCallRef,
 ) {
 	s.programToolMetrics.RecordOffer(programToolMetricName(offer.Name), answer)
-	name := offer.Name
-	if len(name) > daemonprotocol.ProgramToolCallMaxNameBytes || !programToolLogNamePattern.MatchString(name) {
-		name = ""
-	}
+	name := programToolLogName(offer.Name, ref.ToolCallID != uuid.Nil)
 	processID := offer.ProcessID
 	if _, err := publicid.Decode(publicid.KindProcess, processID); err != nil {
 		processID = ""
@@ -70,6 +66,16 @@ func (s *Server) recordProgramToolOffer(
 		OrgID: authority.OrgID, MachineID: authority.MachineID, ProcessID: processID, Name: name,
 		NameBytes: len(offer.Name), Result: answer, ErrorCode: errorCode, Ref: ref,
 	})
+}
+
+// programToolLogName is a tool name a daemon sent, as it may be logged: a built-in tool's name,
+// or the name of a call the agent accepted, which its configuration resolved. Any other name is
+// left out, since it is whatever a command passed and could be anything.
+func programToolLogName(name string, accepted bool) string {
+	if accepted || programToolMetricName(name) == name {
+		return name
+	}
+	return ""
 }
 
 // programToolAuthorityLost reports whether a phase stopped because its claim, or the process

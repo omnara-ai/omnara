@@ -320,7 +320,9 @@ func (s *Server) executeProgramToolCall(
 	scope.Seal()
 	<-scope.Done()
 	interrupted := ctx.Err() != nil
-	var failure error
+	// Failing to hand an interrupted call back is Omnara's failure, though it is joined with
+	// the cancellation that interrupted the phase.
+	failure := report.ReleaseErr()
 	for _, err := range []error{err, scope.Err()} {
 		switch {
 		case err == nil, errors.Is(err, context.Canceled):
@@ -333,7 +335,7 @@ func (s *Server) executeProgramToolCall(
 	cancel()
 	<-renewed
 	committed, ok := report.Result()
-	result := programToolExecutionResult(committed, ok, failure, lost.Load(), interrupted)
+	result := programToolExecutionResult(committed, ok, failure, lost.Load() || report.Lost(), interrupted)
 	s.programToolMetrics.RecordExecution(programToolMetricName(claim.Name), claim.Type, phase, result,
 		s.timer.Since(started))
 	logent.ProgramToolCallExecutionResult(ctx, result, failure)
