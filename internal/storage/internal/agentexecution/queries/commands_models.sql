@@ -85,8 +85,11 @@ WITH finished AS (
 UPDATE model_call_contexts c SET state=sqlc.arg(state),recovery_kind=sqlc.narg(recovery),
  retry_at=CASE WHEN sqlc.narg(retry_microseconds)::bigint IS NULL THEN NULL
  ELSE statement_timestamp()+sqlc.narg(retry_microseconds)::bigint*interval '1 microsecond' END,
- api_format=sqlc.arg(api_format),api_variant=sqlc.arg(api_variant),provider_request_id=sqlc.arg(request_id),
- provider_response_id=sqlc.arg(response_id),error_kind=sqlc.arg(error_kind),error_code=sqlc.arg(error_code),
+ api_format=CASE WHEN c.provider_response_id<>'' THEN c.api_format ELSE sqlc.arg(api_format) END,
+ api_variant=CASE WHEN c.provider_response_id<>'' THEN c.api_variant ELSE sqlc.arg(api_variant) END,
+ provider_request_id=sqlc.arg(request_id),
+ provider_response_id=CASE WHEN c.provider_response_id<>'' THEN c.provider_response_id ELSE sqlc.arg(response_id) END,
+ error_kind=sqlc.arg(error_kind),error_code=sqlc.arg(error_code),
  error_message=sqlc.arg(error_message),error_details=sqlc.arg(error_details)::jsonb,
  input_tokens_total=sqlc.narg(input_tokens)::integer,uncached_input_tokens=sqlc.narg(uncached_tokens)::integer,
  cache_read_input_tokens=sqlc.narg(cache_read_tokens)::integer,cache_write_input_tokens=sqlc.narg(cache_write_tokens)::integer,

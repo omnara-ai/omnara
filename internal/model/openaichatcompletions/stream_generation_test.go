@@ -73,6 +73,18 @@ func TestConsumeStreamRecordsOpenRouterGenerationBeforeReturning(t *testing.T) {
 	require.Equal(t, []string{"gen-1"}, saved, "the stream waits for the generation ID to be saved")
 	require.NotContains(t, fields, "model_response.generation_id.header")
 
+	mismatched := chatCompletionsSSE(
+		`{"id":"gen-chunk","model":"openai/gpt-5","choices":[{"index":0,"delta":{"content":"done"},"finish_reason":"stop"}]}`,
+		"[DONE]",
+	)
+	none := func(context.Context, string) error { return nil }
+	response, fields, err = consumeStreamWithGeneration(
+		t, modelprotocol.APIVariantOpenRouter, "gen-1", none, mismatched, &chatRecordingSink{},
+	)
+	require.NoError(t, err)
+	require.Equal(t, "gen-1", response.ID, "a complete stream keeps the header generation over the chunk ID")
+	require.Equal(t, "gen-chunk", fields["model_response.generation_id.chunk"])
+
 	saved = nil
 	_, _, err = consumeStreamWithGeneration(
 		t, modelprotocol.APIVariantDefault, "gen-1", save, stream, make(stopSignalSink),

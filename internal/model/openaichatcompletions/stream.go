@@ -629,7 +629,7 @@ func (a *chatStreamAccumulator) responseBody() (json.RawMessage, error) {
 		})
 	}
 	return json.Marshal(chatCompletionsResponse{
-		ID:          a.id,
+		ID:          cmp.Or(a.generationID, a.id),
 		Model:       a.servedModel,
 		Provider:    a.provider,
 		ServiceTier: a.serviceTier,

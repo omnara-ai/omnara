@@ -84,6 +84,24 @@ func TestRunningModelCallHoldsItsGeneration(t *testing.T) {
 	recordGeneration(t, ctx, fixture, claim.Context.ID, "gen-2")
 	assertModelCallGeneration(t, ctx, fixture, claim.Context.ID, executionstore.ModelCallContextStarted, "gen-1")
 	assertPgErrorMessage(t, update(`retry_at = now()`), "23514", rejected)
+	cancelAgent(t, ctx, fixture)
+	recordGeneration(t, ctx, fixture, claim.Context.ID, "gen-3")
+	assertModelCallGeneration(t, ctx, fixture, claim.Context.ID, executionstore.ModelCallContextCanceled, "gen-1")
+}
+
+func TestFailedModelCallKeepsItsSavedGeneration(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fixture, _, claim := newStartedNormalModelCallTestFixture(t, ctx, "generation_failure")
+	recordGeneration(t, ctx, fixture, claim.Context.ID, "gen-1")
+	_, err := fixture.Store.Execution().RecordRetryableModelCallFailure(ctx,
+		executionstore.RecordRecoverableModelCallFailureInput{
+			ProjectID: testProjectID, AgentID: fixture.AgentID, ModelCallContextID: claim.Context.ID,
+			RuntimeLockID: fixture.Lock.ID, ErrorKind: modelprotocol.ErrorKindInvalidRequest,
+			ErrorMessage: "malformed provider response",
+		})
+	require.NoError(t, err)
+	assertModelCallGeneration(t, ctx, fixture, claim.Context.ID, executionstore.ModelCallContextFailed, "gen-1")
 }
 
 func TestReapKeepsModelCallGeneration(t *testing.T) {

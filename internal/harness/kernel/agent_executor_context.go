@@ -306,7 +306,7 @@ func (e AgentExecutor) executeModelStep(
 		Attempt:            claim.Context.AttemptNumber,
 	})
 	response, err := client.Respond(callCtx, request)
-	if providerErr, ok := model.ClassifyError(err); ok && providerErr.AffordableOutputTokens != nil &&
+	if providerErr, ok := model.ClassifyError(err); ok && response.ID == "" && providerErr.AffordableOutputTokens != nil &&
 		*providerErr.AffordableOutputTokens >= minimumAffordableOutputTokens {
 		retryPolicy := policy
 		retryPolicy.MaxOutputTokens = *providerErr.AffordableOutputTokens

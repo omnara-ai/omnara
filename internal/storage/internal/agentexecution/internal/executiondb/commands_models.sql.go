@@ -232,8 +232,11 @@ WITH finished AS (
 UPDATE model_call_contexts c SET state=$1,recovery_kind=$2,
  retry_at=CASE WHEN $3::bigint IS NULL THEN NULL
  ELSE statement_timestamp()+$3::bigint*interval '1 microsecond' END,
- api_format=$4,api_variant=$5,provider_request_id=$6,
- provider_response_id=$7,error_kind=$8,error_code=$9,
+ api_format=CASE WHEN c.provider_response_id<>'' THEN c.api_format ELSE $4 END,
+ api_variant=CASE WHEN c.provider_response_id<>'' THEN c.api_variant ELSE $5 END,
+ provider_request_id=$6,
+ provider_response_id=CASE WHEN c.provider_response_id<>'' THEN c.provider_response_id ELSE $7 END,
+ error_kind=$8,error_code=$9,
  error_message=$10,error_details=$11::jsonb,
  input_tokens_total=$12::integer,uncached_input_tokens=$13::integer,
  cache_read_input_tokens=$14::integer,cache_write_input_tokens=$15::integer,

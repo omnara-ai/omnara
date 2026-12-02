@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -103,5 +104,30 @@ func TestFailedModelStreamKeepsHeaderGeneration(t *testing.T) {
 	fixture, agentID, done, _ := startGenerationModelWork(t, ctx,
 		func(*http.Request) io.ReadCloser { return io.NopCloser(strings.NewReader(stream)) })
 	<-done
+	requireModelCallGeneration(t, ctx, fixture, agentID, "failed")
+}
+
+func TestCompleteStreamWithoutChunkIDKeepsHeaderGeneration(t *testing.T) {
+	ctx := context.Background()
+	stream := "data: " + `{"model":"generation",` +
+		`"choices":[{"index":0,"delta":{"content":"done"},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n\n"
+	fixture, agentID, done, _ := startGenerationModelWork(t, ctx,
+		func(*http.Request) io.ReadCloser { return io.NopCloser(strings.NewReader(stream)) })
+	require.NoError(t, <-done)
+	requireModelCallGeneration(t, ctx, fixture, agentID, "succeeded")
+}
+
+func TestStreamedCreditRefusalIsNotRetried(t *testing.T) {
+	ctx := context.Background()
+	refused := "data: " + `{"id":"gen-kernel","error":{"code":402,"message":"This request requires more credits, ` +
+		`or fewer max_tokens. You requested up to 9000 tokens, but can only afford 8500."},` +
+		`"choices":[{"index":0,"delta":{"content":""},"finish_reason":"error"}]}` + "\n\n"
+	var requests atomic.Int32
+	fixture, agentID, done, _ := startGenerationModelWork(t, ctx, func(*http.Request) io.ReadCloser {
+		requests.Add(1)
+		return io.NopCloser(strings.NewReader(refused))
+	})
+	<-done
+	require.EqualValues(t, 1, requests.Load(), "a refusal that already has a generation ends the call")
 	requireModelCallGeneration(t, ctx, fixture, agentID, "failed")
 }
