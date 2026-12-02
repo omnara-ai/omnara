@@ -439,7 +439,9 @@ tools:
   send_agent_message: {enabled: false}
 ```
 
-By default, these tools can reach only the caller's direct children. Set `include_own_subagents: false` to exclude them. For other top-level agents in the same project, set `all_project_agents: true` or select up to 100 distinct `agent_ids` and 100 `agent_profile_ids`. Either selector can grant access. The caller, agents in other projects, and other agents' children are always outside the scope. A pending call requires the target to match both the original and current scopes. Self subagents inherit the spawning model call’s configuration. Profile subagents use their profile’s settings. Only the parent can stop its child, and spawning requires a declared subagent key.
+By default, these tools can reach only the caller's direct children. Set `include_own_subagents: false` to exclude them. Only top-level agents can also reach peers. To grant access to other top-level agents in the same project, set `all_project_agents: true` or select up to 100 distinct `agent_ids` and 100 `agent_profile_ids`. Either selector can grant access. A pending call requires the target to match both the original and current scopes.
+
+A subagent can use these tools only for its own direct children. This applies whether it was spawned from `self` or from a profile with peer access. A subagent's final answer still goes to its parent automatically. Only the parent can stop its child, and spawning requires a declared subagent key.
 
 ### `spawn_agent`
 

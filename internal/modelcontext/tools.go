@@ -113,6 +113,7 @@ func runtimeContractToolSpecs(
 					}
 				}
 				if contract.Agents.HasPeers() {
+					description += " Only top-level agents can use peer access."
 					if tool.Name == toolcatalog.ToolNameSendAgentMessage {
 						description += " A peer must explicitly message you to reply."
 					} else {

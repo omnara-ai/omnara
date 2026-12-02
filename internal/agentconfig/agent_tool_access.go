@@ -26,6 +26,10 @@ func (a AgentAccess[ID]) AllowsOwnSubagents() bool {
 	return a.IncludeOwnSubagents == nil || *a.IncludeOwnSubagents
 }
 
+func (a AgentAccess[ID]) ownSubagentsOnly() AgentAccess[ID] {
+	return AgentAccess[ID]{IncludeOwnSubagents: a.IncludeOwnSubagents}
+}
+
 type AgentToolPolicy struct{ Original, Current AgentAccess[uuid.UUID] }
 
 func (policy AgentToolPolicy) Allows(caller, id, parent, profile uuid.UUID) bool {
@@ -42,7 +46,9 @@ func (policy AgentToolPolicy) Allows(caller, id, parent, profile uuid.UUID) bool
 	return matches(policy.Original) && matches(policy.Current)
 }
 
-func ResolveAgentToolPolicy(original, current RuntimeContract, name string) (AgentToolPolicy, error) {
+func ResolveAgentToolPolicy(
+	original, current RuntimeContract, name string, callerParentID uuid.UUID,
+) (AgentToolPolicy, error) {
 	if name != toolcatalog.ToolNameListAgents && name != toolcatalog.ToolNameSendAgentMessage &&
 		name != toolcatalog.ToolNameReadAgent {
 		return AgentToolPolicy{}, fmt.Errorf("tool %q does not support agent access", name)
@@ -60,7 +66,12 @@ func ResolveAgentToolPolicy(original, current RuntimeContract, name string) (Age
 		!jsoncanonical.Equal(oldTool.Permission.Parameters, tool.Permission.Parameters) {
 		return AgentToolPolicy{}, fmt.Errorf("tool %q permissions changed; submit a new call", name)
 	}
-	return AgentToolPolicy{Original: original.Agents, Current: current.Agents}, nil
+	policy := AgentToolPolicy{Original: original.Agents, Current: current.Agents}
+	if callerParentID != uuid.Nil {
+		policy.Original = policy.Original.ownSubagentsOnly()
+		policy.Current = policy.Current.ownSubagentsOnly()
+	}
+	return policy, nil
 }
 
 func PublicAgentAccess(access *AgentAccess[uuid.UUID]) (*AgentAccess[string], error) {

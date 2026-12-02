@@ -3,7 +3,7 @@
 import * as z from 'zod';
 
 /**
- * Targets for the agent's list_agents, read_agent, and send_agent_message tools in its project.
+ * Targets for the agent's list_agents, read_agent, and send_agent_message tools in its project. Only top-level agents can reach peers. Subagents can reach their own direct children.
  */
 export const zAgentConfigDefinitionAgents = z.object({
     all_project_agents: z.boolean().optional(),

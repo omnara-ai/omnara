@@ -334,53 +334,67 @@ WHERE input.agent_id=$1 AND input.source_link_kind='message_from'`, base.Agent.I
 	require.Equal(t, executionstore.AgentInteractionStateCanceled, interaction.State)
 }
 
-func TestSubagentMessageRecipientReplyGuidance(t *testing.T) {
+func TestSubagentToolsOnlyReachDirectChildren(t *testing.T) {
 	ctx := t.Context()
-	unrelated := newIntegrationToolFixture(t, ctx, "subagent-message")
-	parent := agentCaller(t, unrelated, agentconfig.AgentAccess[string]{AllProjectAgents: true}, "send_agent_message")
+	peer := newIntegrationToolFixture(t, ctx, "subagent-scope")
+	ask := toolpermission.DefaultSelection(toolpermission.ModeAlwaysAsk)
+	parent := agentCallerWithTools(t, peer, agentconfig.AgentAccess[string]{AllProjectAgents: true},
+		map[string]agentconfig.AgentConfigToolSource{"send_agent_message": {Permission: &ask}})
+
+	// Use the parent's config directly to exercise the caller rule even when the stored config grants peers.
 	launch, err := parent.Store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
 		ProjectID: toolsTestProjectID, AgentConfigID: parent.AgentConfig.ID,
-		LaunchedBy: toolsTestUserPrincipal(parent.User.ID), Message: "Send the status update.",
+		LaunchedBy: toolsTestUserPrincipal(parent.User.ID), Message: "Coordinate your child.",
 		Subagent: &executionstore.SubagentLaunch{ParentAgentID: parent.Agent.ID, Key: "reporter", MaxDepth: 4},
 	})
 	require.NoError(t, err)
-	sender := claimProjectAgentCaller(t, parent, launch.Agent, parent.AgentConfig)
-	senderID := projectAgentID(t, sender.Agent.ID)
-	const message = "The build passed."
-	recipients := []struct {
-		name     string
-		id       uuid.UUID
-		guidance string
-	}{
-		{"parent", parent.Agent.ID, "use send_agent_message"},
-		{"unrelated", unrelated.Agent.ID, "cannot message it directly"},
+	caller := claimProjectAgentCaller(t, parent, launch.Agent, parent.AgentConfig)
+	childID := projectAgentID(t, launchProjectAgentTarget(t, caller, peer.Profile.ID, true))
+	read := func(id string) json.RawMessage { return json.RawMessage(fmt.Sprintf(`{"agent_id":%q}`, id)) }
+	send := func(id string) json.RawMessage {
+		return json.RawMessage(fmt.Sprintf(`{"agent_id":%q,"message":"Hello"}`, id))
 	}
-	calls := make([]model.ToolCall, len(recipients))
-	for i, recipient := range recipients {
-		calls[i] = model.ToolCall{ID: recipient.name, Name: "send_agent_message", Input: json.RawMessage(
-			fmt.Sprintf(`{"agent_id":%q,"message":%q}`, projectAgentID(t, recipient.id), message),
-		)}
+	calls := []model.ToolCall{
+		{ID: "list", Name: "list_agents", Input: json.RawMessage(`{}`)},
+		{ID: "peers", Name: "list_agents", Input: json.RawMessage(`{"relation":"peer"}`)},
+		{ID: "read_peer", Name: "read_agent", Input: read(projectAgentID(t, peer.Agent.ID))},
+		{ID: "send_parent", Name: "send_agent_message", Input: send(projectAgentID(t, parent.Agent.ID))},
+		{ID: "read_child", Name: "read_agent", Input: read(childID)},
+		{ID: "send_child", Name: "send_agent_message", Input: send(childID)},
 	}
-	sender.recordToolCalls(t, ctx, calls, sender.Now)
-	executor := Executor{Store: sender.Store}
-	for i, recipient := range recipients {
-		t.Run(recipient.name, func(t *testing.T) {
-			result, err := executor.Dispatch(ctx, sender.turn(), calls[i])
+	caller.recordPendingToolCalls(t, ctx, calls, caller.Now)
+	executor, turn := Executor{Store: caller.Store}, caller.turn()
+	for _, call := range calls {
+		require.NoError(t, executor.PrepareToolCallPermission(ctx, turn, call))
+		if call.Name == "send_agent_message" {
+			interaction, found, err := caller.Store.Execution().GetAgentInteractionByToolCallKind(ctx, toolsTestProjectID,
+				caller.Agent.ID, caller.toolCallID(t, ctx, call.ID), executionstore.AgentInteractionKindPermission)
 			require.NoError(t, err)
+			require.Equal(t, call.ID == "send_child", found)
+			if found {
+				approveToolPermissionForTest(t, ctx, caller.Store.Execution(), interaction, caller.User.ID)
+				require.NoError(t, executor.PrepareToolCallPermission(ctx, turn, call))
+			}
+		}
+		result, err := executor.Dispatch(ctx, turn, call)
+		require.NoError(t, err, call.ID)
+		switch call.ID {
+		case "list":
+			var page struct{ Agents []agentSummary }
+			require.NoError(t, json.Unmarshal(firstStructuredValue(t, result.ContentParts), &page))
+			require.Len(t, page.Agents, 1)
+			require.Equal(t, childID, page.Agents[0].AgentID)
+		case "peers":
+			require.JSONEq(t, `{"agents":[]}`, string(firstStructuredValue(t, result.ContentParts)))
+		case "read_peer", "send_parent":
+			require.Contains(t, string(result.ContentParts), "agent is unavailable")
+		case "read_child":
+			var timeline struct{ Agent agentSummary }
+			require.NoError(t, json.Unmarshal(firstStructuredValue(t, result.ContentParts), &timeline))
+			require.Equal(t, childID, timeline.Agent.AgentID)
+		case "send_child":
 			require.Equal(t, true, toolResultMapFromTestParts(t, result.ContentParts)["delivered"])
-
-			var actor, body string
-			require.NoError(t, sender.Pool.QueryRow(ctx, `SELECT actor.provider_user_id, block.text_content
-FROM agent_inputs input JOIN actors actor ON actor.id=input.actor_id
-JOIN content_blocks block ON block.owner_agent_input_id=input.id
-WHERE input.agent_id=$1 AND input.source_tool_call_id=$2`, recipient.id, sender.toolCallID(t, ctx, calls[i].ID)).
-				Scan(&actor, &body))
-			require.Equal(t, senderID, actor)
-			require.Contains(t, body, senderID)
-			require.Contains(t, body, message)
-			require.Contains(t, body, "not forwarded")
-			require.Contains(t, body, recipient.guidance)
-		})
+		}
 	}
 }
 

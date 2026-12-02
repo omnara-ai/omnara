@@ -89,17 +89,17 @@ func TestAgentToolTargetsRequireOriginalAndCurrentAccess(t *testing.T) {
 	original := makeContract(AgentAccess[uuid.UUID]{IncludeOwnSubagents: new(true), AgentIDs: []uuid.UUID{a, b}})
 	current := makeContract(AgentAccess[uuid.UUID]{AgentIDs: []uuid.UUID{b}, AgentProfileIDs: []uuid.UUID{profile}})
 	for _, order := range [][2]RuntimeContract{{original, current}, {current, original}} {
-		policy, err := ResolveAgentToolPolicy(order[0], order[1], "send_agent_message")
+		policy, err := ResolveAgentToolPolicy(order[0], order[1], "send_agent_message", uuid.Nil)
 		require.NoError(t, err)
 		require.True(t, policy.Allows(caller, a, uuid.Nil, profile))
 		require.True(t, policy.Allows(caller, b, uuid.Nil, uuid.Nil))
 		require.False(t, policy.Allows(caller, a, uuid.Nil, uuid.Nil))
 		require.False(t, policy.Allows(caller, uuid.New(), uuid.Nil, profile))
 	}
-	_, err := ResolveAgentToolPolicy(original, RuntimeContract{}, "send_agent_message")
+	_, err := ResolveAgentToolPolicy(original, RuntimeContract{}, "send_agent_message", uuid.Nil)
 	require.Error(t, err)
 	current.Tools[0].Permission = toolpermission.DefaultSelection(toolpermission.ModeAlwaysAsk)
-	_, err = ResolveAgentToolPolicy(original, current, "send_agent_message")
+	_, err = ResolveAgentToolPolicy(original, current, "send_agent_message", uuid.Nil)
 	require.ErrorContains(t, err, "permissions changed")
 }
 

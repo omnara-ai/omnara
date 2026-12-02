@@ -71,7 +71,7 @@ func (access *agentToolAccess) refresh(ctx context.Context, q *dbsqlc.Queries, c
 			return err
 		}
 	}
-	policy, err := agentconfig.ResolveAgentToolPolicy(access.original, current, access.name)
+	policy, err := agentconfig.ResolveAgentToolPolicy(access.original, current, access.name, caller.ParentAgentID)
 	if err != nil {
 		return storeerr.InvalidRequest(err)
 	}
@@ -365,14 +365,9 @@ func SendAgentMessageForToolCall(
 		origin := "parent_message"
 		if target.ParentAgentID == uuid.Nil {
 			origin = "agent_message"
-			notice := fmt.Sprintf("Message from agent %q (%s). Your final response is not forwarded to this sender.",
-				subagentDisplayName(caller), callerID)
-			if caller.ParentAgentID == uuid.Nil || caller.ParentAgentID == target.ID {
-				notice += " To notify them, use send_agent_message with their agent_id if you have access."
-			} else {
-				notice += " This sender is another agent's subagent, so you cannot message it directly."
-			}
-			message = notice + "\n\n" + message
+			message = fmt.Sprintf("Message from agent %q (%s). Your final response is not forwarded to this sender. "+
+				"To notify them, use send_agent_message with their agent_id if you have access.\n\n%s",
+				subagentDisplayName(caller), callerID, message)
 		}
 		content, raw, err := textInputContentBlocks(message)
 		if err != nil {
