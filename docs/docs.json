@@ -188,6 +188,17 @@
               "integrations/github",
               "integrations/discord"
             ]
+          },
+          {
+            "group": "Self-hosting",
+            "pages": [
+              "self-hosting/deployment",
+              "self-hosting/architecture",
+              "self-hosting/configuration",
+              "self-hosting/docker-machines",
+              "self-hosting/windows",
+              "self-hosting/windows-dependencies"
+            ]
           }
         ]
       },
