@@ -46,7 +46,7 @@ func (s *Store) RecordModelCallGenerationID(
 			return struct{}{}, err
 		}
 		defer func() { _ = unit.Rollback(ctx) }()
-		if err := unit.RecordInflightGenerationID(ctx, agentID, runtimeLockID, modelCallContextID, generationID); err != nil {
+		if err := unit.RecordGenerationID(ctx, agentID, runtimeLockID, modelCallContextID, generationID); err != nil {
 			return struct{}{}, err
 		}
 		return struct{}{}, unit.Commit(ctx, "record_model_call_generation_id")

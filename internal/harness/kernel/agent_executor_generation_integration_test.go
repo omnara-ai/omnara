@@ -83,7 +83,7 @@ func TestCanceledModelCallKeepsItsGeneration(t *testing.T) {
 	require.Eventually(t, func() bool {
 		var generationID string
 		err := fixture.Pool.QueryRow(ctx, `
-SELECT coalesce(inflight_generation_id, '') FROM agent_runtime_locks WHERE agent_id = $1`,
+SELECT provider_response_id FROM model_call_contexts WHERE agent_id = $1 AND state = 'started'`,
 			agentID).Scan(&generationID)
 		return err == nil && generationID == "gen-kernel"
 	}, 10*time.Second, 10*time.Millisecond, "the stream saves the header generation ID while the call runs")

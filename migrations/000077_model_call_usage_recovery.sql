@@ -12,6 +12,7 @@ DECLARE
         'cache_write_input_tokens', 'output_tokens_total', 'reasoning_output_tokens',
         'provider_reported_cost_usd', 'effective_cost_usd', 'effective_cost_kind'
     ];
+    generation_columns constant text[] := ARRAY['api_format', 'api_variant', 'provider_response_id'];
 BEGIN
     IF TG_OP = 'DELETE' THEN
         RAISE EXCEPTION 'model_call_contexts are immutable'
@@ -39,6 +40,12 @@ BEGIN
        OR OLD.created_at IS DISTINCT FROM NEW.created_at THEN
         RAISE EXCEPTION 'model_call_context identity and runtime ownership are immutable'
             USING ERRCODE = '25006';
+    END IF;
+
+    IF OLD.state = 'started' AND NEW.state = 'started'
+       AND OLD.api_format = '' AND OLD.provider_response_id = '' AND NEW.provider_response_id <> ''
+       AND (to_jsonb(OLD) - generation_columns) = (to_jsonb(NEW) - generation_columns) THEN
+        RETURN NEW;
     END IF;
 
     IF OLD.state IN ('failed', 'canceled')
@@ -74,10 +81,4 @@ END;
 $$;
 -- +goose StatementEnd
 
-ALTER TABLE agent_runtime_locks
-    ADD COLUMN inflight_model_call_context_id uuid,
-    ADD COLUMN inflight_generation_id text,
-    ADD CONSTRAINT agent_runtime_locks_inflight_generation_check CHECK (
-        (inflight_model_call_context_id IS NULL) = (inflight_generation_id IS NULL)
-        AND inflight_generation_id <> ''
-    );
+ALTER TABLE model_call_contexts DROP CONSTRAINT model_call_contexts_check9;

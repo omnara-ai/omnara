@@ -52,13 +52,14 @@ func TestModelCallGenerationSurvivesTeardownInEitherOrder(t *testing.T) {
 				}
 				holder, err := fixture.Store.pool.Begin(ctx)
 				require.NoError(t, err)
-				_, err = holder.Exec(ctx, `SELECT 1 FROM agent_runtime_locks WHERE id = $1 FOR UPDATE`, fixture.Lock.ID)
+				defer func() { _ = holder.Rollback(ctx) }()
+				_, err = holder.Exec(ctx, `SELECT 1 FROM model_call_contexts WHERE id = $1 FOR UPDATE`, claim.Context.ID)
 				require.NoError(t, err)
 				firstDone, secondDone := make(chan error, 1), make(chan error, 1)
 				go func() { firstDone <- first(ctx, fixture) }()
-				waitForRuntimeLockWaiters(t, ctx, fixture, 1)
+				waitForLockWaiters(t, ctx, fixture, 1)
 				go func() { secondDone <- second(ctx, fixture) }()
-				waitForRuntimeLockWaiters(t, ctx, fixture, 2)
+				waitForLockWaiters(t, ctx, fixture, 2)
 				require.NoError(t, holder.Rollback(ctx))
 				require.NoError(t, <-firstDone)
 				require.NoError(t, <-secondDone)
@@ -68,7 +69,24 @@ func TestModelCallGenerationSurvivesTeardownInEitherOrder(t *testing.T) {
 	}
 }
 
-func TestReapCopiesModelCallGeneration(t *testing.T) {
+func TestRunningModelCallHoldsItsGeneration(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fixture, _, claim := newStartedNormalModelCallTestFixture(t, ctx, "generation_running")
+	update := func(set string) error {
+		_, err := fixture.Store.pool.Exec(ctx, `UPDATE model_call_contexts SET `+set+` WHERE id = $1`, claim.Context.ID)
+		return err
+	}
+	rejected := "invalid model_call_context transition started -> started"
+	formatOnly := update(`api_format = 'openai-chat-completions', api_variant = 'openrouter'`)
+	assertPgErrorMessage(t, formatOnly, "23514", rejected)
+	recordGeneration(t, ctx, fixture, claim.Context.ID, "gen-1")
+	recordGeneration(t, ctx, fixture, claim.Context.ID, "gen-2")
+	assertModelCallGeneration(t, ctx, fixture, claim.Context.ID, executionstore.ModelCallContextStarted, "gen-1")
+	assertPgErrorMessage(t, update(`retry_at = now()`), "23514", rejected)
+}
+
+func TestReapKeepsModelCallGeneration(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fixture, _, claim := newStartedNormalModelCallTestFixture(t, ctx, "generation_reap")
@@ -79,15 +97,6 @@ func TestReapCopiesModelCallGeneration(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 1, reaped)
 	assertModelCallGeneration(t, ctx, fixture, claim.Context.ID, executionstore.ModelCallContextFailed, "gen-1")
-}
-
-func TestTeardownIgnoresAnotherCallsGeneration(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	fixture, _, claim := newStartedNormalModelCallTestFixture(t, ctx, "generation_other_call")
-	recordGeneration(t, ctx, fixture, uuid.New(), "gen-other")
-	cancelAgent(t, ctx, fixture)
-	assertModelCallGeneration(t, ctx, fixture, claim.Context.ID, executionstore.ModelCallContextCanceled, "")
 }
 
 func TestRecoveredModelCallUsageIsWrittenOnce(t *testing.T) {
@@ -325,7 +334,7 @@ func assertModelCallGeneration(
 	require.Equal(t, modelprotocol.APIVariantOpenRouter, row.APIVariant)
 }
 
-func waitForRuntimeLockWaiters(t *testing.T, ctx context.Context, fixture processDaemonFixture, want int) {
+func waitForLockWaiters(t *testing.T, ctx context.Context, fixture processDaemonFixture, want int) {
 	t.Helper()
 	require.Eventually(t, func() bool {
 		var waiting int

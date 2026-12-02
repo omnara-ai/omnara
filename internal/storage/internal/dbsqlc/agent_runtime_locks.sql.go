@@ -196,19 +196,9 @@ type GetAgentRuntimeLockForReleaseParams struct {
 	ID        uuid.UUID
 }
 
-type GetAgentRuntimeLockForReleaseRow struct {
-	ID                uuid.UUID
-	AgentID           uuid.UUID
-	WorkerProcessID   uuid.UUID
-	StartedAt         time.Time
-	RenewedAt         time.Time
-	LeaseExpiresAt    time.Time
-	CancelRequestedAt *time.Time
-}
-
-func (q *Queries) GetAgentRuntimeLockForRelease(ctx context.Context, arg GetAgentRuntimeLockForReleaseParams) (GetAgentRuntimeLockForReleaseRow, error) {
+func (q *Queries) GetAgentRuntimeLockForRelease(ctx context.Context, arg GetAgentRuntimeLockForReleaseParams) (AgentRuntimeLock, error) {
 	row := q.db.QueryRow(ctx, getAgentRuntimeLockForRelease, arg.ProjectID, arg.AgentID, arg.ID)
-	var i GetAgentRuntimeLockForReleaseRow
+	var i AgentRuntimeLock
 	err := row.Scan(
 		&i.ID,
 		&i.AgentID,
