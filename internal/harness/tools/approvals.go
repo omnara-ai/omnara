@@ -342,6 +342,7 @@ func (e Executor) completeAsyncToolFailure(
 		if err != nil {
 			return fmt.Errorf("marshal interrupted async tool result: %w", err)
 		}
+		turn.markOutcomeUnknown()
 	}
 	if !content.isSet {
 		failure := map[string]any{"error": errorMessage}

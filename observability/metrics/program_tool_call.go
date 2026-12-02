@@ -24,7 +24,6 @@ type ProgramToolCallRecorder struct {
 	executionsTotal   *prometheus.CounterVec
 	executionDuration *prometheus.HistogramVec
 	startDelay        prometheus.Histogram
-	callDuration      *prometheus.HistogramVec
 	waiting           prometheus.Gauge
 }
 
@@ -50,17 +49,12 @@ func NewProgramToolCallRecorder(set *Set, gauges ProgramToolCallGauges) *Program
 			Help:    "Time an offered call waited for an execution slot on this API before claiming it.",
 			Buckets: buckets,
 		}),
-		callDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
-			Namespace: namespace, Subsystem: SubsystemProgramToolCall, Name: "call_duration_seconds",
-			Help:    "Time from a call's creation to its result, including approval and slot waits.",
-			Buckets: buckets,
-		}, []string{"tool_type", "outcome"}),
 		waiting: prometheus.NewGauge(prometheus.GaugeOpts{
 			Namespace: namespace, Subsystem: SubsystemProgramToolCall, Name: "waiting_runs",
 			Help: "Runs on this API waiting for an execution slot.",
 		}),
 	}
-	set.MustRegister(m.offersTotal, m.executionsTotal, m.executionDuration, m.startDelay, m.callDuration, m.waiting)
+	set.MustRegister(m.offersTotal, m.executionsTotal, m.executionDuration, m.startDelay, m.waiting)
 	if gauges.Running != nil {
 		set.MustRegister(
 			prometheus.NewGaugeFunc(prometheus.GaugeOpts{
@@ -120,11 +114,5 @@ func (m *ProgramToolCallRecorder) RecordExecution(tool, toolType, phase, result 
 	if m != nil {
 		m.executionsTotal.WithLabelValues(tool, phase, result).Inc()
 		m.executionDuration.WithLabelValues(toolType, phase).Observe(duration.Seconds())
-	}
-}
-
-func (m *ProgramToolCallRecorder) RecordCallCompleted(toolType, outcome string, duration time.Duration) {
-	if m != nil {
-		m.callDuration.WithLabelValues(toolType, outcome).Observe(max(duration, 0).Seconds())
 	}
 }

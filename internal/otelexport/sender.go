@@ -49,7 +49,7 @@ type Store interface {
 	GetOtelExportDestination(
 		ctx context.Context, orgID, exporterID uuid.UUID,
 	) (executionstore.OtelExportDestination, error)
-	LoadTurnTraceForExport(ctx context.Context, agentID, turnID uuid.UUID) (oteltrace.Turn, error)
+	LoadTurnTraceForExport(ctx context.Context, delivery executionstore.OtelExportDelivery) (oteltrace.Turn, error)
 }
 
 type Sender struct {
@@ -183,7 +183,7 @@ func (s *Sender) send(ctx context.Context, delivery executionstore.OtelExportDel
 		return outcomeRetry, err
 	}
 	logent.OtelExportDestination(ctx, destination)
-	turn, err := s.store.LoadTurnTraceForExport(ctx, delivery.AgentID, delivery.TurnID)
+	turn, err := s.store.LoadTurnTraceForExport(ctx, delivery)
 	if errors.Is(err, storeerr.ErrNotFound) {
 		return outcomeSkipped, nil
 	}

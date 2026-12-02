@@ -108,14 +108,18 @@ func (f programToolFixture) claim(
 	return claim
 }
 
+// run runs the claimed phase and returns what its report says the phase committed.
 func (f programToolFixture) run(
 	t *testing.T, ctx context.Context, executor Executor, claim executionstore.ProgramToolCallClaim,
-) {
+) string {
 	t.Helper()
 	scope := NewAsyncExecutionScope(nil)
-	require.NoError(t, executor.RunProgramToolCall(WithAsyncExecutionScope(ctx, scope), claim, time.Minute))
+	report, err := executor.RunProgramToolCall(WithAsyncExecutionScope(ctx, scope), claim, time.Minute)
+	require.NoError(t, err)
 	settleIntegrationAsyncDispatch(t, scope)
 	require.NoError(t, scope.Err())
+	result, _ := report.Result()
+	return result
 }
 
 func (f programToolFixture) get(t *testing.T, ctx context.Context, id uuid.UUID) executionstore.ProgramToolCallRecord {
@@ -165,7 +169,8 @@ func TestProgramToolCallsRunUnderPermissionModes(t *testing.T) {
 	require.Error(t, err)
 
 	list := fixture.create(t, ctx, "list", toolcatalog.ToolNameStorageList, `{"pattern":"/memory"}`)
-	fixture.run(t, ctx, executor, fixture.claim(t, ctx, list.ID, executionstore.ProgramToolCallPhaseAuthorize))
+	require.Equal(t, "succeeded",
+		fixture.run(t, ctx, executor, fixture.claim(t, ctx, list.ID, executionstore.ProgramToolCallPhaseAuthorize)))
 	listed := fixture.get(t, ctx, list.ID)
 	require.Equal(t, executionstore.ToolCallStateCompleted, listed.State)
 	require.Equal(t, executionstore.ToolResultOutcomeSucceeded, listed.Outcome)
@@ -182,14 +187,16 @@ func TestProgramToolCallsRunUnderPermissionModes(t *testing.T) {
 	require.NoError(t, err)
 	read := fixture.create(t, ctx, "read", toolcatalog.ToolNameStorageRead,
 		`{"path":"/memory/engineering/notes.md"}`)
-	fixture.run(t, ctx, executor, fixture.claim(t, ctx, read.ID, executionstore.ProgramToolCallPhaseAuthorize))
+	require.Equal(t, ProgramPhaseAwaitingApproval,
+		fixture.run(t, ctx, executor, fixture.claim(t, ctx, read.ID, executionstore.ProgramToolCallPhaseAuthorize)))
 	require.Equal(t, executionstore.ToolCallStateAwaitingPermission, fixture.get(t, ctx, read.ID).State)
 	interaction := integrationToolInteraction(t, ctx, fixture.integrationToolFixture, read.ID,
 		executionstore.AgentInteractionKindPermission)
 	require.Contains(t, string(interaction.Request), toolcatalog.ToolNameStorageRead)
 	approveToolPermissionForTest(t, ctx, fixture.Store.Execution(), interaction, fixture.User.ID)
 	require.Equal(t, executionstore.ToolCallStateReady, fixture.get(t, ctx, read.ID).State)
-	fixture.run(t, ctx, executor, fixture.claim(t, ctx, read.ID, executionstore.ProgramToolCallPhaseExecute))
+	require.Equal(t, "succeeded",
+		fixture.run(t, ctx, executor, fixture.claim(t, ctx, read.ID, executionstore.ProgramToolCallPhaseExecute)))
 	readResult := fixture.get(t, ctx, read.ID)
 	require.Equal(t, executionstore.ToolResultOutcomeSucceeded, readResult.Outcome)
 	require.Contains(t, string(readResult.ResultContentParts), "program note")
@@ -218,7 +225,8 @@ func TestProgramToolCallsRunUnderPermissionModes(t *testing.T) {
 		require.NoError(t, err)
 	}
 	useConfig(denying.ID)
-	fixture.run(t, ctx, executor, fixture.claim(t, ctx, stale.ID, executionstore.ProgramToolCallPhaseExecute))
+	require.Equal(t, "denied",
+		fixture.run(t, ctx, executor, fixture.claim(t, ctx, stale.ID, executionstore.ProgramToolCallPhaseExecute)))
 	staleResult := fixture.get(t, ctx, stale.ID)
 	require.Equal(t, executionstore.ToolResultOutcomeDenied, staleResult.Outcome, string(staleResult.ResultContentParts))
 	require.NotContains(t, string(staleResult.ResultContentParts), "program note")
@@ -242,7 +250,8 @@ func TestProgramToolCallsRunUnderPermissionModes(t *testing.T) {
 	broken := fixture.create(t, ctx, "internal-error", toolcatalog.ToolNameStorageList, `{}`)
 	brokenClaim := fixture.claim(t, ctx, broken.ID, executionstore.ProgramToolCallPhaseAuthorize)
 	brokenClaim.ModelCallContextID = uuid.New()
-	require.ErrorContains(t, executor.RunProgramToolCall(ctx, brokenClaim, time.Minute), "model call context")
+	_, err = executor.RunProgramToolCall(ctx, brokenClaim, time.Minute)
+	require.ErrorContains(t, err, "model call context")
 	failed := fixture.get(t, ctx, broken.ID)
 	require.Equal(t, executionstore.ToolResultOutcomeFailed, failed.Outcome)
 	require.Contains(t, string(failed.ResultContentParts), programToolCallInternalError)
@@ -275,7 +284,8 @@ func TestProgramMCPToolCallRunsAsyncUnderRenewedClaim(t *testing.T) {
 	call := fixture.create(t, ctx, "greet", name, `{"name":"Ada"}`)
 	claim := fixture.claim(t, ctx, call.ID, executionstore.ProgramToolCallPhaseAuthorize)
 	scope := NewAsyncExecutionScope(NewAsyncExecutionLimiter(1))
-	require.NoError(t, executor.RunProgramToolCall(WithAsyncExecutionScope(ctx, scope), claim, time.Minute))
+	_, err := executor.RunProgramToolCall(WithAsyncExecutionScope(ctx, scope), claim, time.Minute)
+	require.NoError(t, err)
 	select {
 	case <-started:
 	case <-time.After(5 * time.Second):
@@ -285,7 +295,7 @@ func TestProgramMCPToolCallRunsAsyncUnderRenewedClaim(t *testing.T) {
 	require.Equal(t, executionstore.ToolCallStateRunning, fixture.get(t, ctx, call.ID).State)
 	ref := executionstore.ProgramToolCallRef{ProjectID: toolsTestProjectID, AgentID: fixture.Agent.ID,
 		ProcessID: fixture.ProcessID, ToolCallID: call.ID, ClaimID: claim.ClaimID}
-	err := fixture.Store.Execution().RenewProgramToolCallClaim(ctx, ref, time.Minute)
+	err = fixture.Store.Execution().RenewProgramToolCallClaim(ctx, ref, time.Minute)
 	require.NoError(t, err)
 	close(release)
 	settleIntegrationAsyncDispatch(t, scope)
@@ -298,7 +308,8 @@ func TestProgramMCPToolCallRunsAsyncUnderRenewedClaim(t *testing.T) {
 	claim = fixture.claim(t, ctx, blocked.ID, executionstore.ProgramToolCallPhaseAuthorize)
 	release = make(chan struct{})
 	scope = NewAsyncExecutionScope(nil)
-	require.NoError(t, executor.RunProgramToolCall(WithAsyncExecutionScope(ctx, scope), claim, time.Minute))
+	_, err = executor.RunProgramToolCall(WithAsyncExecutionScope(ctx, scope), claim, time.Minute)
+	require.NoError(t, err)
 	select {
 	case <-started:
 	case <-time.After(5 * time.Second):
@@ -684,8 +695,12 @@ func TestProgramMCPToolCallKeepsUnknownOutcomeWhenResponseIsLost(t *testing.T) {
 	call := fixture.create(t, ctx, "lost", name, `{"name":"Ada"}`)
 	claim := fixture.claim(t, ctx, call.ID, executionstore.ProgramToolCallPhaseAuthorize)
 	scope := NewAsyncExecutionScope(nil)
-	require.NoError(t, executor.RunProgramToolCall(WithAsyncExecutionScope(ctx, scope), claim, time.Minute))
+	report, err := executor.RunProgramToolCall(WithAsyncExecutionScope(ctx, scope), claim, time.Minute)
+	require.NoError(t, err)
 	settleIntegrationAsyncDispatch(t, scope)
+	committed, ok := report.Result()
+	require.True(t, ok)
+	require.Equal(t, ProgramPhaseOutcomeUnknown, committed, "Omnara, not the tool, reports the unknown outcome")
 
 	done := fixture.get(t, ctx, call.ID)
 	require.Equal(t, executionstore.ToolCallStateCompleted, done.State)
@@ -718,7 +733,7 @@ func TestProgramMCPToolCallIsNotSentAfterItsAgentIsArchived(t *testing.T) {
 	authorized, err := execution.AuthorizeProgramToolCall(ctx, claim.Ref(), time.Minute)
 	require.NoError(t, err)
 	require.Equal(t, executionstore.ToolCallStateReady, authorized.State)
-	turn, err := executor.programTurn(ctx, claim, time.Minute)
+	turn, err := executor.programTurn(ctx, claim, time.Minute, nil)
 	require.NoError(t, err)
 	exitCode := 0
 	_, err = execution.CompleteDaemonProcess(ctx, executionstore.CompleteDaemonProcessInput{

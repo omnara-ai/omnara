@@ -163,6 +163,10 @@ func (s *Store) GetOtelExportDestination(
 
 var ErrOtelExporterMisconfigured = errors.New("otel exporter is misconfigured")
 
-func (s *Store) LoadTurnTraceForExport(ctx context.Context, agentID, turnID uuid.UUID) (oteltrace.Turn, error) {
-	return s.loadTurnTrace(ctx, nil, agentID, turnID)
+// LoadTurnTraceForExport loads the delivery's finished turn as of when the delivery was
+// queued, so each attempt and exporter sends the same trace even while a command the turn
+// started is still calling tools.
+func (s *Store) LoadTurnTraceForExport(ctx context.Context, delivery OtelExportDelivery) (oteltrace.Turn, error) {
+	queuedAt := delivery.CreatedAt
+	return s.loadTurnTrace(ctx, nil, delivery.AgentID, delivery.TurnID, &queuedAt)
 }

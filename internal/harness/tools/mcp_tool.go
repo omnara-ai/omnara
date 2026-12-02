@@ -101,6 +101,7 @@ func (e Executor) dispatchMCPTool(
 		if resultErr != nil {
 			return toolResultContent{}, resultErr
 		}
+		turn.markOutcomeUnknown()
 		return unknown, err
 	}
 	if err != nil {

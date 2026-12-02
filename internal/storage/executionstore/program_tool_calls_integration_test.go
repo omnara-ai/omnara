@@ -12,6 +12,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/oteltrace"
 	"github.com/omnara-ai/omnara/internal/processcmd"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/testutil/storagefixture"
 	"github.com/omnara-ai/omnara/internal/toolpermission"
@@ -285,7 +286,7 @@ func TestTurnTraceNestsProgramToolCallsUnderTheirCommand(t *testing.T) {
 	require.NoError(t, err)
 	_, err = execution.CompleteProgramToolCall(ctx, executionstore.CompleteProgramToolCallInput{
 		ProgramToolCallRef: ref, Outcome: executionstore.ToolResultOutcomeSucceeded,
-		ResultContentParts: json.RawMessage(`[{"type":"text","text":"done"}]`)})
+		ResultContentParts: json.RawMessage(`[{"type":"text","text":"done with every file"}]`)})
 	require.NoError(t, err)
 	exitCode := 0
 	_, err = execution.CompleteProcess(ctx, executionstore.CompleteProcessInput{ProjectID: testProjectID,
@@ -309,7 +310,47 @@ func TestTurnTraceNestsProgramToolCallsUnderTheirCommand(t *testing.T) {
 	require.Equal(t, "storage_read", programCall.Name)
 	require.Equal(t, "succeeded", programCall.Outcome)
 	require.JSONEq(t, `{"path":"notes.md"}`, string(programCall.Input))
-	require.JSONEq(t, `[{"type":"text","text":"done"}]`, string(programCall.ResultContentBlocks))
+	require.JSONEq(t, `[{"type":"text","text":"done with every file"}]`, string(programCall.ResultContentBlocks))
+	require.False(t, turn.ContentTruncated)
+
+	// An export sees the turn as it was queued, leaving out command calls that finished later.
+	exported, err := execution.LoadTurnTraceForExport(ctx, executionstore.OtelExportDelivery{
+		AgentID: fixture.AgentID, TurnID: parentRecord.TurnID, CreatedAt: call.CreatedAt.Add(-time.Second)})
+	require.NoError(t, err)
+	require.Len(t, exported.ToolCalls, len(turn.ToolCalls)-1)
+	for _, toolCall := range exported.ToolCalls {
+		require.NotEqual(t, call.ID, toolCall.ID)
+	}
+	exported, err = execution.LoadTurnTraceForExport(ctx, executionstore.OtelExportDelivery{
+		AgentID: fixture.AgentID, TurnID: parentRecord.TurnID, CreatedAt: time.Now().Add(time.Minute)})
+	require.NoError(t, err)
+	require.Len(t, exported.ToolCalls, len(turn.ToolCalls))
+
+	// A result over the per-value limit is clipped, and the row says so; one past the
+	// cumulative budget builds none of it.
+	row := func(rows []dbsqlc.ListTurnTraceToolCallsRow, id uuid.UUID) dbsqlc.ListTurnTraceToolCallsRow {
+		for _, candidate := range rows {
+			if candidate.ID == id {
+				return candidate
+			}
+		}
+		t.Fatalf("call %s not traced", id)
+		return dbsqlc.ListTurnTraceToolCallsRow{}
+	}
+	params := dbsqlc.ListTurnTraceToolCallsParams{AgentID: fixture.AgentID, TurnID: parentRecord.TurnID,
+		RowLimit: 10, MaxValueBytes: 8, MaxValueChars: 1024, MaxTotalBytes: 1024 * 1024}
+	rows, err := dbsqlc.New(store.pool).ListTurnTraceToolCalls(ctx, params)
+	require.NoError(t, err)
+	clipped := row(rows, call.ID)
+	require.True(t, clipped.ResultTruncated)
+	require.JSONEq(t, `[{"type":"text","text":"do"}]`, string(clipped.ResultContentBlocks))
+	require.False(t, row(rows, parent).ResultTruncated, "a model call's result comes from its event")
+	params.MaxValueBytes, params.MaxTotalBytes = 1024, 8
+	rows, err = dbsqlc.New(store.pool).ListTurnTraceToolCalls(ctx, params)
+	require.NoError(t, err)
+	overBudget := row(rows, call.ID)
+	require.True(t, overBudget.ResultTruncated)
+	require.JSONEq(t, `[]`, string(overBudget.ResultContentBlocks))
 
 	// A turn started by a call a command made links to that call's own span.
 	other := newProcessDaemonFixtureInStore(

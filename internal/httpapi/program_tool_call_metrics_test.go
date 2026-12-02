@@ -2,14 +2,13 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/harness/tools"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 )
@@ -19,49 +18,47 @@ func TestProgramToolMetricNameKeepsLabelsBounded(t *testing.T) {
 		toolcatalog.ToolNameWebFetch:                             toolcatalog.ToolNameWebFetch,
 		toolcatalog.MCPRuntimeToolName("acme", "search"):         "mcp",
 		toolcatalog.IntegrationToolName("slack", "post_message"): "integration",
-		"customer_lookup":                                        "other",
-		"":                                                       "other",
+		"customer_lookup": "other",
+		"":                "other",
 	} {
 		require.Equal(t, want, programToolMetricName(name), name)
 	}
 }
 
 func TestProgramToolExecutionResult(t *testing.T) {
-	failure := func(code string) json.RawMessage {
-		return json.RawMessage(fmt.Sprintf(`[{"type":"structured_data","value":{"error_code":%q,"error":"x"}}]`, code))
-	}
-	completed := executionstore.ToolCallStateCompleted
+	failure := errors.New("boom")
 	for _, tc := range []struct {
-		name   string
-		record executionstore.ToolCallRecord
-		result string
-		code   string
+		name        string
+		committed   string
+		ok          bool
+		failure     error
+		lost        bool
+		interrupted bool
+		want        string
 	}{
-		{"succeeded", executionstore.ToolCallRecord{State: completed,
-			Outcome: executionstore.ToolResultOutcomeSucceeded}, "succeeded", ""},
-		{"tool error", executionstore.ToolCallRecord{State: completed, Outcome: executionstore.ToolResultOutcomeFailed,
-			ResultContentParts: failure("mcp_connection_failed")}, "failed", "mcp_connection_failed"},
-		{"timeout", executionstore.ToolCallRecord{State: completed, Outcome: executionstore.ToolResultOutcomeFailed,
-			ResultContentParts: failure("outcome_unknown")}, "outcome_unknown", "outcome_unknown"},
-		{"unbounded code dropped", executionstore.ToolCallRecord{State: completed,
-			Outcome: executionstore.ToolResultOutcomeFailed, ResultContentParts: failure("Not A Code")}, "failed", ""},
-		{"text failure", executionstore.ToolCallRecord{State: completed, Outcome: executionstore.ToolResultOutcomeFailed,
-			ResultContentParts: json.RawMessage(`[{"type":"text","text":"boom"}]`)}, "failed", ""},
-		{"denied", executionstore.ToolCallRecord{State: completed,
-			Outcome: executionstore.ToolResultOutcomeDenied}, "denied", ""},
-		{"awaiting approval", executionstore.ToolCallRecord{
-			State: executionstore.ToolCallStateAwaitingPermission}, "awaiting_approval", ""},
-		{"custom awaiting result", executionstore.ToolCallRecord{State: executionstore.ToolCallStateReady,
-			Type: toolcatalog.ToolTypeCustom}, "awaiting_result", ""},
-		{"requeued", executionstore.ToolCallRecord{State: executionstore.ToolCallStateReady,
-			Type: toolcatalog.ToolTypeBuiltIn}, "requeued", ""},
+		{name: "completed", committed: "succeeded", ok: true, want: "succeeded"},
+		{name: "awaiting approval", committed: tools.ProgramPhaseAwaitingApproval, ok: true,
+			want: "awaiting_approval"},
+		{name: "committed before its claim was lost", committed: "failed", ok: true, lost: true, interrupted: true,
+			want: "failed"},
+		{name: "omnara failure", committed: "failed", ok: true, failure: failure, want: "error"},
+		{name: "claim lost", lost: true, interrupted: true, want: "claim_lost"},
+		{name: "shutdown", interrupted: true, want: "interrupted"},
+		{name: "nothing committed", want: "unchanged"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			result, code := programToolExecutionResult(tc.record)
-			require.Equal(t, tc.result, result)
-			require.Equal(t, tc.code, code)
+			require.Equal(t, tc.want,
+				programToolExecutionResult(tc.committed, tc.ok, tc.failure, tc.lost, tc.interrupted))
 		})
 	}
+}
+
+func TestProgramToolAuthorityLost(t *testing.T) {
+	require.True(t, programToolAuthorityLost(fmt.Errorf("%w: %w", storeerr.ErrRuntimeLockInactive,
+		storeerr.ErrProgramToolCallClaimLost)))
+	require.True(t, programToolAuthorityLost(storeerr.ErrProcessTerminal))
+	require.False(t, programToolAuthorityLost(context.Canceled))
+	require.False(t, programToolAuthorityLost(errors.New("boom")))
 }
 
 func TestClassifyProgramToolCallErrorReasons(t *testing.T) {

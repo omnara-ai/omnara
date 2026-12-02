@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -41,11 +42,13 @@ func (s *Store) LoadTurnTrace(ctx context.Context, projectID, agentID, turnID uu
 	if projectID == uuid.Nil {
 		return oteltrace.Turn{}, errors.New("project is required")
 	}
-	return s.loadTurnTrace(ctx, &projectID, agentID, turnID)
+	return s.loadTurnTrace(ctx, &projectID, agentID, turnID, nil)
 }
 
+// loadTurnTrace loads the turn's trace. programCompletedBy, when set, leaves out calls that
+// commands made and that finished after it, since a command can outlive its turn.
 func (s *Store) loadTurnTrace(
-	ctx context.Context, requiredProjectID *uuid.UUID, agentID, turnID uuid.UUID,
+	ctx context.Context, requiredProjectID *uuid.UUID, agentID, turnID uuid.UUID, programCompletedBy *time.Time,
 ) (oteltrace.Turn, error) {
 	row, err := s.q.GetTurnTraceContext(ctx, dbsqlc.GetTurnTraceContextParams{
 		ProjectID: requiredProjectID, AgentID: agentID, TurnID: turnID,
@@ -106,7 +109,7 @@ func (s *Store) loadTurnTrace(
 	toolCalls, err := s.q.ListTurnTraceToolCalls(ctx, dbsqlc.ListTurnTraceToolCallsParams{
 		AgentID: agentID, TurnID: turnID, RowLimit: maxTurnTraceCalls + 1,
 		MaxValueBytes: maxTraceReadValueBytes, MaxValueChars: maxTraceReadValueChars,
-		MaxTotalBytes: maxTraceReadTotalBytes,
+		MaxTotalBytes: maxTraceReadTotalBytes, ProgramCompletedBy: programCompletedBy,
 	})
 	if err != nil {
 		return oteltrace.Turn{}, fmt.Errorf("list turn trace tool calls: %w", err)
@@ -117,7 +120,7 @@ func (s *Store) loadTurnTrace(
 	slices.Reverse(toolCalls)
 	turn.ToolCalls = make([]oteltrace.ToolCall, 0, len(toolCalls))
 	for _, call := range toolCalls {
-		if call.InputTruncated {
+		if call.InputTruncated || call.ResultTruncated {
 			turn.ContentTruncated = true
 		}
 		traced := oteltrace.ToolCall{

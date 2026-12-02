@@ -32,7 +32,9 @@ const (
 )
 
 type ProgramToolExecutor interface {
-	RunProgramToolCall(context.Context, executionstore.ProgramToolCallClaim, time.Duration) error
+	RunProgramToolCall(
+		context.Context, executionstore.ProgramToolCallClaim, time.Duration,
+	) (*tools.ProgramPhaseReport, error)
 	PrepareProgramMCPConnections(
 		ctx context.Context, orgID, projectID, agentID, agentConfigID uuid.UUID, serverKey string,
 	) (tools.ProgramMCPReadiness, error)
@@ -160,7 +162,7 @@ func (s *daemonSocket) handleToolCallOffer(ctx context.Context, msg daemonprotoc
 	if s.toolCallsActive >= daemonToolCallLimit {
 		s.workMu.Unlock()
 		s.server.recordProgramToolOffer(ctx, s.authority(), offer, "machine_limit",
-			executionstore.ProgramToolCallRef{}, nil)
+			daemonprotocol.ErrorCodeToolCallLimitReached, executionstore.ProgramToolCallRef{})
 		s.replyToolCall(ctx, offer, daemonprotocol.ToolCallReport{
 			AckStatus: daemonprotocol.AckStatusTransientError, ErrorCode: daemonprotocol.ErrorCodeToolCallLimitReached,
 			Error: "this machine has too many tool calls in flight; wait for one to finish"})
@@ -170,7 +172,7 @@ func (s *daemonSocket) handleToolCallOffer(ctx context.Context, msg daemonprotoc
 	if runs.closed() {
 		s.workMu.Unlock()
 		s.server.recordProgramToolOffer(ctx, s.authority(), offer, "shutting_down",
-			executionstore.ProgramToolCallRef{}, nil)
+			daemonprotocol.ErrorCodeToolCallNotReady, executionstore.ProgramToolCallRef{})
 		s.replyToolCall(ctx, offer, daemonprotocol.ToolCallReport{
 			AckStatus: daemonprotocol.AckStatusTransientError, ErrorCode: daemonprotocol.ErrorCodeToolCallNotReady,
 			Error: "the server is shutting down; try again"})
@@ -179,7 +181,7 @@ func (s *daemonSocket) handleToolCallOffer(ctx context.Context, msg daemonprotoc
 	if !runs.admit() {
 		s.workMu.Unlock()
 		s.server.recordProgramToolOffer(ctx, s.authority(), offer, "server_limit",
-			executionstore.ProgramToolCallRef{}, nil)
+			daemonprotocol.ErrorCodeToolCallLimitReached, executionstore.ProgramToolCallRef{})
 		s.replyToolCall(ctx, offer, daemonprotocol.ToolCallReport{
 			AckStatus: daemonprotocol.AckStatusTransientError, ErrorCode: daemonprotocol.ErrorCodeToolCallLimitReached,
 			Error: "the server has too many tool calls in flight; wait for one to finish"})
@@ -498,13 +500,13 @@ var (
 func (s *Server) offerProgramToolCall(
 	ctx context.Context, authority executionstore.DaemonRuntimeAuthority, offer daemonprotocol.ToolCallOffer,
 ) (ref executionstore.ProgramToolCallRef, listing *daemonprotocol.ProgramToolCallResult, err error) {
-	answer := "created"
+	answer, errorCode := "created", ""
 	defer func() {
 		if err != nil {
 			rejection, _ := classifyProgramToolCallError(err)
-			answer = rejection.reason
+			answer, errorCode = rejection.reason, rejection.code
 		}
-		s.recordProgramToolOffer(ctx, authority, offer, answer, ref, err)
+		s.recordProgramToolOffer(ctx, authority, offer, answer, errorCode, ref)
 	}()
 	invalid := func(format string, args ...any) error {
 		return rejectToolCall("invalid_request", daemonprotocol.ErrorCodeValidationFailed, format, args...)
@@ -659,6 +661,10 @@ func (s *Server) offerProgramToolCall(
 	record, err := s.store.Execution().CreateProgramToolCall(ctx, create)
 	if err != nil {
 		return ref, nil, err
+	}
+	if !record.Created {
+		// A concurrent offer of the same call created it first.
+		answer = "resumed"
 	}
 	return executionstore.ProgramToolCallRef{ProjectID: program.ProjectID, AgentID: program.AgentID,
 		ProcessID: record.ProcessID, ToolCallID: record.ID}, nil, nil

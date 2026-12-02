@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/omnara-ai/omnara/internal/toolpermission"
 )
 
@@ -115,6 +117,75 @@ type programClaimAuthority struct {
 	stopped <-chan struct{}
 	started *atomic.Bool
 	builtIn bool
+	report  *ProgramPhaseReport
+}
+
+// Program phase results other than a completed call's outcome.
+const (
+	ProgramPhaseAwaitingApproval = "awaiting_approval"
+	ProgramPhaseAwaitingResult   = "awaiting_result"
+	ProgramPhaseRequeued         = "requeued"
+	// ProgramPhaseOutcomeUnknown is a failure Omnara recorded because it could not learn
+	// whether the tool's action took effect, such as a timeout or a lost MCP response.
+	ProgramPhaseOutcomeUnknown = "outcome_unknown"
+)
+
+// ProgramPhaseReport is what a claimed program tool call phase committed. The executor fills
+// it as the phase's transitions commit, including those an async handler commits after
+// RunProgramToolCall returns, so read it once the phase's async execution scope is done.
+type ProgramPhaseReport struct {
+	mu             sync.Mutex
+	result         string
+	outcomeUnknown bool
+}
+
+// Result is the phase's last committed transition: the call's outcome once completed, or what
+// the call waits for next. ok is false when the phase committed none.
+func (r *ProgramPhaseReport) Result() (result string, ok bool) {
+	if r == nil {
+		return "", false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.result, r.result != ""
+}
+
+func (r *ProgramPhaseReport) record(result string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.result = result
+}
+
+func (r *ProgramPhaseReport) completed(outcome executionstore.ToolResultOutcome) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.result = string(outcome)
+	if outcome == executionstore.ToolResultOutcomeFailed && r.outcomeUnknown {
+		r.result = ProgramPhaseOutcomeUnknown
+	}
+}
+
+func (r *ProgramPhaseReport) markOutcomeUnknown() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.outcomeUnknown = true
+}
+
+// markOutcomeUnknown notes that the failure about to be recorded is Omnara's own report that
+// the tool's outcome is unknown, not a result the tool returned.
+func (t Turn) markOutcomeUnknown() {
+	if a, ok := t.authority.(programClaimAuthority); ok {
+		a.report.markOutcomeUnknown()
+	}
 }
 
 func (a programClaimAuthority) interrupted() bool {
@@ -171,6 +242,9 @@ func (a programClaimAuthority) markReady(
 		return executionstore.ToolCallRecord{}, err
 	}
 	record, err := e.Store.Execution().AuthorizeProgramToolCall(ctx, ref, a.lease)
+	if err == nil && record.Type == toolcatalog.ToolTypeCustom {
+		a.report.record(ProgramPhaseAwaitingResult)
+	}
 	return record.ToolCallRecord, programAuthorityError(err)
 }
 
@@ -182,6 +256,9 @@ func (a programClaimAuthority) openPermission(
 		return executionstore.AgentInteractionRecord{}, err
 	}
 	interaction, err := e.Store.Execution().OpenProgramPermissionInteraction(ctx, ref, request)
+	if err == nil {
+		a.report.record(ProgramPhaseAwaitingApproval)
+	}
 	return interaction, programAuthorityError(err)
 }
 
@@ -211,6 +288,9 @@ func (a programClaimAuthority) complete(
 	record, err := e.Store.Execution().CompleteProgramToolCall(ctx, executionstore.CompleteProgramToolCallInput{
 		ProgramToolCallRef: ref, Outcome: outcome, ResultContentParts: parts,
 	})
+	if err == nil {
+		a.report.completed(record.Outcome)
+	}
 	return record.ToolCallRecord, programAuthorityError(err)
 }
 
@@ -232,7 +312,11 @@ func (a programClaimAuthority) requeue(ctx context.Context, e Executor, _ Turn, 
 	if err != nil {
 		return err
 	}
-	return programAuthorityError(e.Store.Execution().ReleaseProgramToolCallClaim(ctx, ref))
+	if err := e.Store.Execution().ReleaseProgramToolCallClaim(ctx, ref); err != nil {
+		return programAuthorityError(err)
+	}
+	a.report.record(ProgramPhaseRequeued)
+	return nil
 }
 
 func programAuthorityError(err error) error {

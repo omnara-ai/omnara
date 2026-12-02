@@ -93,10 +93,10 @@ func (*heldProgramToolExecutor) PrepareProgramMCPConnections(
 
 func (e *heldProgramToolExecutor) RunProgramToolCall(
 	ctx context.Context, _ executionstore.ProgramToolCallClaim, _ time.Duration,
-) error {
+) (*tools.ProgramPhaseReport, error) {
 	reservation, err := tools.ReserveAsyncExecution(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	reservation.Start()
 	go func() {
@@ -107,7 +107,7 @@ func (e *heldProgramToolExecutor) RunProgramToolCall(
 		<-e.release
 		e.cleaned.Store(true)
 	}()
-	return nil
+	return &tools.ProgramPhaseReport{}, nil
 }
 
 func TestServerCloseJoinsProgramToolRunsAndTheirCleanup(t *testing.T) {
@@ -174,9 +174,9 @@ func (*finishingProgramToolExecutor) PrepareProgramMCPConnections(
 
 func (e *finishingProgramToolExecutor) RunProgramToolCall(
 	ctx context.Context, _ executionstore.ProgramToolCallClaim, _ time.Duration,
-) error {
+) (*tools.ProgramPhaseReport, error) {
 	if e.runs.Add(1) > 1 {
-		return nil
+		return &tools.ProgramPhaseReport{}, nil
 	}
 	close(e.started)
 	select {
@@ -184,7 +184,7 @@ func (e *finishingProgramToolExecutor) RunProgramToolCall(
 	case <-ctx.Done():
 		e.canceled.Store(true)
 	}
-	return nil
+	return &tools.ProgramPhaseReport{}, nil
 }
 
 func TestServerCloseLetsRunningProgramToolCallsFinish(t *testing.T) {

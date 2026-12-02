@@ -26,9 +26,9 @@ func TestDaemonSocketProgramToolCallMetrics(t *testing.T) {
 	f.acceptProcess(t)
 	ctx := t.Context()
 	socket := f.socket()
-	offer := func(key, name string) daemonprotocol.ToolCallReport {
+	offer := func(key, name, input string) daemonprotocol.ToolCallReport {
 		t.Helper()
-		offer := programToolOffer(f.process.ProcessID, key, name, `{}`)
+		offer := programToolOffer(f.process.ProcessID, key, name, input)
 		require.NoError(t, socket.handleToolCallOffer(ctx, daemonprotocol.Message{ToolCallOffer: &offer}))
 		return nextToolCallReport(t, socket)
 	}
@@ -38,10 +38,12 @@ func TestDaemonSocketProgramToolCallMetrics(t *testing.T) {
 		return response.Body.String()
 	}
 
-	listed := offer("listed", toolcatalog.ToolNameStorageList)
+	listed := offer("listed", toolcatalog.ToolNameStorageList, `{"pattern":"/artifacts"}`)
 	require.Equal(t, daemonprotocol.ProgramToolCallStateCompleted, listed.State)
-	require.NotEmpty(t, listed.Outcome)
-	rejected := offer("unknown", "not_configured")
+	require.Equal(t, daemonprotocol.ProgramToolCallOutcomeSucceeded, listed.Outcome, "%+v", listed)
+	replayed := offer("listed", toolcatalog.ToolNameStorageList, `{"pattern":"/artifacts"}`)
+	require.Equal(t, listed.ToolCallID, replayed.ToolCallID)
+	rejected := offer("unknown", "not_configured", `{}`)
 	require.Equal(t, daemonprotocol.ErrorCodeToolCallUnavailable, rejected.ErrorCode)
 	socket.toolCallsDone.Wait()
 
@@ -50,17 +52,16 @@ func TestDaemonSocketProgramToolCallMetrics(t *testing.T) {
 	require.Contains(t, body, "omnara_program_tool_call_pending_offer_limit 5\n")
 	require.Contains(t, body, "omnara_program_tool_call_pending_offers 0\n")
 	require.Contains(t, body, `omnara_program_tool_call_offers_total{result="created",tool="storage_list"} 1`+"\n")
+	require.Contains(t, body, `omnara_program_tool_call_offers_total{result="resumed",tool="storage_list"} 1`+"\n")
 	require.Contains(t, body, `omnara_program_tool_call_offers_total{result="unknown_tool",tool="other"} 1`+"\n")
 	require.NotContains(t, body, "not_configured", "configured tool names stay out of labels")
 	require.Contains(t, body, "omnara_program_tool_call_start_delay_seconds_count 1\n")
-	// The run records its execution, under the outcome the daemon was told, after saving it.
+	// The run records its execution after saving the result the daemon was told.
 	require.Eventually(t, func() bool {
-		return strings.Contains(scrape(), `omnara_program_tool_call_executions_total{phase="authorize",result="`+
-			listed.Outcome+`",tool="storage_list"} 1`)
+		return strings.Contains(scrape(),
+			`omnara_program_tool_call_executions_total{phase="authorize",result="succeeded",tool="storage_list"} 1`)
 	}, 10*time.Second, 20*time.Millisecond, "%s", grepLines(scrape(), "executions_total"))
 	body = scrape()
-	require.Contains(t, body,
-		`omnara_program_tool_call_call_duration_seconds_count{outcome="`+listed.Outcome+`",tool_type="built_in"} 1`+"\n")
 	require.Contains(t, body,
 		`omnara_program_tool_call_execution_duration_seconds_count{phase="authorize",tool_type="built_in"} 1`+"\n")
 	require.Contains(t, body, "omnara_program_tool_call_waiting_runs 0\n")

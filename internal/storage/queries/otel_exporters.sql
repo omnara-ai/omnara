@@ -195,8 +195,13 @@ LIMIT sqlc.arg(row_limit);
 -- transferring rows to the worker. Calls made by commands through omnarad call
 -- belong to the turn of the run_command call that started their process, and
 -- name that call as their parent. They have no tool_result event, so their
--- result blocks are read here, each text or value clipped like an argument and
--- charged to the same cumulative budget.
+-- result blocks are read here: each call's result is measured first and
+-- charged to the same cumulative budget as arguments, and only calls within
+-- the budget build theirs. A result over the per-value limit has each block's
+-- text or value clipped to an equal share of it. A command can still be
+-- calling tools after its turn finishes, so an export passes the time the turn
+-- was queued and leaves out command calls that finished later, keeping every
+-- attempt and exporter's trace the same.
 WITH recent AS (
     SELECT call.id, call.name, call.provider_call_id, call.input::text AS raw_input,
            octet_length(call.input::text) AS input_bytes,
@@ -206,41 +211,36 @@ WITH recent AS (
     JOIN tool_call_results result ON result.agent_id = call.agent_id AND result.tool_call_id = call.id
     WHERE call.agent_id = sqlc.arg(agent_id)
       AND call.turn_id = sqlc.arg(turn_id)
+      AND (call.caller <> 'program'
+           OR sqlc.narg(program_completed_by)::timestamptz IS NULL
+           OR result.completed_at <= sqlc.narg(program_completed_by)::timestamptz)
     ORDER BY call.created_at DESC, call.id DESC
     LIMIT sqlc.arg(row_limit)
-), with_results AS (
+), sized AS (
     SELECT recent.id, recent.name, recent.provider_call_id, recent.raw_input, recent.input_bytes,
            recent.created_at, recent.outcome, recent.completed_at, recent.caller, recent.parent_tool_call_id,
-           coalesce(result_blocks.blocks, '[]'::jsonb) AS result_blocks
+           recent.result_id,
+           coalesce(result_size.block_count, 0) AS result_block_count,
+           coalesce(result_size.raw_bytes, 0) AS result_raw_bytes
     FROM recent
     LEFT JOIN LATERAL (
-        SELECT jsonb_agg(
-            CASE
-                WHEN block.block_kind = 'text' THEN jsonb_build_object('type', 'text',
-                    'text', left(block.text_content, sqlc.arg(max_value_chars)::integer))
-                WHEN block.block_kind = 'structured_data'
-                    AND octet_length(block.structured_data::text) > sqlc.arg(max_value_bytes)::integer
-                    THEN jsonb_build_object('type', 'structured_data',
-                        'value', to_jsonb(left(block.structured_data::text, sqlc.arg(max_value_chars)::integer)))
-                WHEN block.block_kind = 'structured_data'
-                    THEN jsonb_build_object('type', 'structured_data', 'value', block.structured_data)
-                ELSE jsonb_build_object('type', 'media_ref', 'artifact_id', block.artifact_id::text)
-            END
-            ORDER BY block.ordinal, block.id
-        ) AS blocks
+        SELECT count(*) AS block_count,
+               sum(octet_length(coalesce(block.text_content, block.structured_data::text, ''))) AS raw_bytes
         FROM content_blocks block
         WHERE recent.caller = 'program'
           AND block.agent_id = sqlc.arg(agent_id)
           AND block.owner_tool_call_result_id = recent.result_id
           AND block.block_kind IN ('text', 'structured_data', 'artifact')
-    ) result_blocks ON true
+    ) result_size ON true
 ), budgeted AS (
     SELECT id, name, provider_call_id, raw_input, input_bytes, created_at, outcome, completed_at,
-           caller, parent_tool_call_id, result_blocks,
-           octet_length(result_blocks::text) AS result_bytes,
-           sum(least(input_bytes, sqlc.arg(max_value_bytes)::integer) + octet_length(result_blocks::text))
+           caller, parent_tool_call_id, result_id, result_block_count, result_raw_bytes,
+           least(sqlc.arg(max_value_chars)::integer,
+                 sqlc.arg(max_value_bytes)::integer / 4 / greatest(result_block_count, 1))::integer AS block_chars,
+           sum(least(input_bytes, sqlc.arg(max_value_bytes)::integer)
+               + least(result_raw_bytes, sqlc.arg(max_value_bytes)::integer))
                OVER (ORDER BY created_at DESC, id DESC) AS cumulative_bytes
-    FROM with_results
+    FROM sized
 )
 SELECT id, name, provider_call_id,
        (CASE
@@ -250,12 +250,39 @@ SELECT id, name, provider_call_id,
        END)::text AS input_text,
        (cumulative_bytes > sqlc.arg(max_total_bytes)::bigint
            OR input_bytes > sqlc.arg(max_value_bytes)::integer)::boolean AS input_truncated,
-       created_at, outcome, completed_at, caller,
-       parent_tool_call_id,
+       created_at, outcome, completed_at, caller, parent_tool_call_id,
        (CASE
-           WHEN cumulative_bytes > sqlc.arg(max_total_bytes)::bigint THEN '[]'::jsonb
-           ELSE result_blocks
-       END)::jsonb AS result_content_blocks
+           WHEN result_block_count = 0 OR cumulative_bytes > sqlc.arg(max_total_bytes)::bigint THEN '[]'::jsonb
+           ELSE (
+               SELECT coalesce(jsonb_agg(
+                   CASE
+                       WHEN block.block_kind = 'text' THEN jsonb_build_object('type', 'text', 'text',
+                           CASE
+                               WHEN result_raw_bytes > sqlc.arg(max_value_bytes)::integer
+                                   AND char_length(block.text_content) > block_chars
+                                   THEN left(block.text_content, block_chars)
+                               ELSE block.text_content
+                           END)
+                       WHEN block.block_kind = 'structured_data' THEN jsonb_build_object('type', 'structured_data',
+                           'value', CASE
+                               WHEN result_raw_bytes > sqlc.arg(max_value_bytes)::integer
+                                   AND char_length(block.structured_data::text) > block_chars
+                                   THEN to_jsonb(left(block.structured_data::text, block_chars))
+                               ELSE block.structured_data
+                           END)
+                       ELSE jsonb_build_object('type', 'media_ref', 'artifact_id', block.artifact_id::text)
+                   END
+                   ORDER BY block.ordinal, block.id
+               ), '[]'::jsonb)
+               FROM content_blocks block
+               WHERE block.agent_id = sqlc.arg(agent_id)
+                 AND block.owner_tool_call_result_id = budgeted.result_id
+                 AND block.block_kind IN ('text', 'structured_data', 'artifact')
+           )
+       END)::jsonb AS result_content_blocks,
+       (result_block_count > 0
+           AND (cumulative_bytes > sqlc.arg(max_total_bytes)::bigint
+               OR result_raw_bytes > sqlc.arg(max_value_bytes)::integer))::boolean AS result_truncated
 FROM budgeted
 ORDER BY created_at DESC, id DESC;
 

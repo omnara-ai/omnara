@@ -73,13 +73,22 @@ func ProgramToolSearch(
 	return modelcontext.SearchTools(specs, request.Pattern, request.MaxResults)
 }
 
+// RunProgramToolCall runs one claimed phase of a call a command made. The report it returns
+// fills in as the phase's transitions commit; read it once the async execution scope is done.
 func (e Executor) RunProgramToolCall(
 	ctx context.Context, claim executionstore.ProgramToolCallClaim, lease time.Duration,
+) (*ProgramPhaseReport, error) {
+	report := &ProgramPhaseReport{}
+	return report, e.runProgramToolCall(ctx, claim, lease, report)
+}
+
+func (e Executor) runProgramToolCall(
+	ctx context.Context, claim executionstore.ProgramToolCallClaim, lease time.Duration, report *ProgramPhaseReport,
 ) error {
 	if e.Store == nil {
 		return errors.New("tool executor store is required")
 	}
-	turn, err := e.programTurn(ctx, claim, lease)
+	turn, err := e.programTurn(ctx, claim, lease, report)
 	if err == nil {
 		err = e.runProgramPhase(ctx, turn, claim)
 	}
@@ -144,10 +153,10 @@ func (e Executor) runProgramPhase(ctx context.Context, turn Turn, claim executio
 }
 
 func (e Executor) programTurn(
-	ctx context.Context, claim executionstore.ProgramToolCallClaim, lease time.Duration,
+	ctx context.Context, claim executionstore.ProgramToolCallClaim, lease time.Duration, report *ProgramPhaseReport,
 ) (Turn, error) {
 	authority := programClaimAuthority{ref: claim.Ref(), lease: lease, stopped: ctx.Done(), started: new(atomic.Bool),
-		builtIn: claim.Type == toolcatalog.ToolTypeBuiltIn}
+		builtIn: claim.Type == toolcatalog.ToolTypeBuiltIn, report: report}
 	turn := Turn{ProjectID: claim.ProjectID, AgentID: claim.AgentID, SourceEventID: claim.SourceEventID,
 		ModelCallContextID: claim.ModelCallContextID, authority: authority}
 	contextRecord, found, err := e.Store.Execution().

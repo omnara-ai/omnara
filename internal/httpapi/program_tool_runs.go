@@ -315,20 +315,28 @@ func (s *Server) executeProgramToolCall(
 		}
 	}()
 	scope := tools.NewAsyncExecutionScope(nil)
-	err = s.programToolExecutor.RunProgramToolCall(tools.WithAsyncExecutionScope(ctx, scope), claim,
+	report, err := s.programToolExecutor.RunProgramToolCall(tools.WithAsyncExecutionScope(ctx, scope), claim,
 		programToolCallLease)
 	scope.Seal()
 	<-scope.Done()
 	interrupted := ctx.Err() != nil
 	var failure error
 	for _, err := range []error{err, scope.Err()} {
-		if err != nil && !programToolClaimGone(err) && !interrupted {
+		switch {
+		case err == nil, errors.Is(err, context.Canceled):
+		case programToolAuthorityLost(err):
+			lost.Store(true)
+		case !interrupted:
 			failure = errors.Join(failure, err)
 		}
 	}
 	cancel()
 	<-renewed
-	s.finishProgramToolExecution(ctx, claim, phase, started, failure, lost.Load(), interrupted && !lost.Load())
+	committed, ok := report.Result()
+	result := programToolExecutionResult(committed, ok, failure, lost.Load(), interrupted)
+	s.programToolMetrics.RecordExecution(programToolMetricName(claim.Name), claim.Type, phase, result,
+		s.timer.Since(started))
+	logent.ProgramToolCallExecutionResult(ctx, result, failure)
 }
 
 type programToolDriver struct {
