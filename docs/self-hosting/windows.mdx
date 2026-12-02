@@ -37,6 +37,8 @@ Skip the bundle download and extraction above. Start from a separate Omnara chec
 .\deploy\windows\Build-Windows.ps1 -OutputDirectory C:\Omnara\bin
 ```
 
+If an earlier build failed with imports resolving into `.pnpm-store`, retry from a fresh checkout. Changing the import mode does not replace files in an existing `node_modules` installation.
+
 Continue with the tools below. For a source build, run the configuration and service-install commands from the checkout root.
 
 </Accordion>
