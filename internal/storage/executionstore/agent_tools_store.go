@@ -15,18 +15,23 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution"
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	"github.com/omnara-ai/omnara/internal/storage/internal/lifecyclelock"
+	"github.com/omnara-ai/omnara/internal/storage/internal/storeutil"
 	"github.com/omnara-ai/omnara/internal/storage/listing"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 )
 
 type AgentToolTarget struct {
-	ProfileID      uuid.UUID
-	CreatedAt      time.Time
-	ID             uuid.UUID
-	Name           string
-	State          string
-	LastActivityAt time.Time
+	ParentID             uuid.UUID
+	Key                  string
+	RunningProcessCount  int
+	WorkingSubagentCount int
+	ProfileID            uuid.UUID
+	CreatedAt            time.Time
+	ID                   uuid.UUID
+	Name                 string
+	State                string
+	LastActivityAt       time.Time
 }
 
 type agentToolAccess struct {
@@ -123,7 +128,7 @@ func (s *Store) CheckAgentToolTarget(
 	if turnID != uuid.Nil {
 		return checkAgentToolTurn(ctx, s.q, projectID, targetID, turnID)
 	}
-	if name == toolcatalog.ToolNameMessageAgent && target.State == AgentStateArchived {
+	if name == toolcatalog.ToolNameSendAgentMessage && target.State == AgentStateArchived {
 		return storeerr.InvalidRequest(errors.New("agent is archived"))
 	}
 	return nil
@@ -142,35 +147,46 @@ func (access *agentToolAccess) loadTarget(
 	if err != nil {
 		return AgentRecord{}, err
 	}
-	if target.ParentAgentID != uuid.Nil || !access.policy.Allows(id, target.AgentProfileID) {
+	if !access.policy.Allows(caller.ID, id, target.ParentAgentID, target.AgentProfileID) {
 		return AgentRecord{}, agentToolTargetUnavailable()
 	}
 	return target, nil
 }
 
+type AgentListPage struct {
+	After    listing.KeysetCursor
+	Limit    int32
+	Relation string
+}
+
 func (r *ToolCallReader) ListConfiguredToolAgents(
-	ctx context.Context, after listing.KeysetCursor, limit int32,
+	ctx context.Context, page AgentListPage,
 ) ([]AgentToolTarget, error) {
-	if limit < 1 || limit > toolcatalog.MaxAgentListPageSize+1 {
+	if page.Limit < 1 || page.Limit > toolcatalog.MaxAgentListPageSize {
 		return nil, storeerr.ErrInvalidRequest
 	}
 	caller, err := r.Agent(ctx)
 	if err != nil {
 		return nil, err
 	}
-	access, err := r.agentToolAccess(ctx, toolcatalog.ToolNameListProjectAgents, caller)
+	access, err := r.agentToolAccess(ctx, toolcatalog.ToolNameListAgents, caller)
 	if err != nil {
 		return nil, err
 	}
 	policy := access.policy
 	params := dbsqlc.ListConfiguredToolAgentsParams{
-		ProjectID: caller.ProjectID, CallerAgentID: caller.ID, RowLimit: limit,
-		OriginalAgents: policy.Original.AgentIDs, OriginalProfiles: policy.Original.ProfileIDs,
-		CurrentAgents: policy.Current.AgentIDs, CurrentProfiles: policy.Current.ProfileIDs,
+		ProjectID: caller.ProjectID, CallerAgentID: caller.ID, RowLimit: page.Limit + 1,
+		IncludeOwnSubagents: (page.Relation == "all" || page.Relation == "subagent") &&
+			policy.Original.AllowsOwnSubagents() && policy.Current.AllowsOwnSubagents(),
+		IncludePeers: (page.Relation == "all" || page.Relation == "peer") &&
+			policy.Original.HasPeers() && policy.Current.HasPeers(),
+		OriginalAll: policy.Original.AllProjectAgents, CurrentAll: policy.Current.AllProjectAgents,
+		OriginalAgents: policy.Original.AgentIDs, OriginalProfiles: policy.Original.AgentProfileIDs,
+		CurrentAgents: policy.Current.AgentIDs, CurrentProfiles: policy.Current.AgentProfileIDs,
 	}
-	if after.Set {
-		params.CursorCreatedAt = &after.CreatedAt
-		params.CursorID = &after.ID
+	if page.After.Set {
+		params.CursorCreatedAt = &page.After.CreatedAt
+		params.CursorID = &page.After.ID
 	}
 	rows, err := r.transaction.q.ListConfiguredToolAgents(ctx, params)
 	if err != nil {
@@ -178,11 +194,10 @@ func (r *ToolCallReader) ListConfiguredToolAgents(
 	}
 	result := make([]AgentToolTarget, 0, len(rows))
 	for _, row := range rows {
-		var profileID uuid.UUID
-		if row.AgentProfileID != nil {
-			profileID = *row.AgentProfileID
-		}
-		result = append(result, AgentToolTarget{ID: row.ID, Name: row.Name, ProfileID: profileID, CreatedAt: row.CreatedAt,
+		result = append(result, AgentToolTarget{
+			ID: row.ID, Name: row.Name, ProfileID: storeutil.IDFromPtr(row.AgentProfileID),
+			ParentID: storeutil.IDFromPtr(row.ParentAgentID), Key: row.SubagentKey, CreatedAt: row.CreatedAt,
+			RunningProcessCount: int(row.RunningProcessCount), WorkingSubagentCount: int(row.WorkingSubagentCount),
 			State: row.ActivityState, LastActivityAt: row.LastActivityAt})
 	}
 	access.readTargets = append(access.readTargets, result...)
@@ -194,7 +209,7 @@ func (r *ToolCallReader) readAgentToolTarget(ctx context.Context, id uuid.UUID) 
 	if err != nil {
 		return AgentToolTarget{}, err
 	}
-	access, err := r.agentToolAccess(ctx, toolcatalog.ToolNameReadAgentEvents, caller)
+	access, err := r.agentToolAccess(ctx, toolcatalog.ToolNameReadAgent, caller)
 	if err != nil {
 		return AgentToolTarget{}, err
 	}
@@ -207,6 +222,8 @@ func (r *ToolCallReader) readAgentToolTarget(ctx context.Context, id uuid.UUID) 
 		return AgentToolTarget{}, err
 	}
 	summary := AgentToolTarget{ID: id, Name: target.Name, CreatedAt: target.CreatedAt, ProfileID: target.AgentProfileID,
+		ParentID: target.ParentAgentID, Key: target.SubagentKey,
+		RunningProcessCount: activity.RunningProcesses.Count, WorkingSubagentCount: activity.WorkingSubagents.Count,
 		State: activity.State, LastActivityAt: activity.LastActivityAt}
 	access.readTargets = append(access.readTargets, summary)
 	return summary, nil
@@ -222,7 +239,7 @@ func CompleteAgentToolRead(
 	return toolCallCommandFunc(func(ctx context.Context, tx *toolCallTransaction) (any, error) {
 		access := tx.agentAccess
 		if access == nil ||
-			(access.name != toolcatalog.ToolNameListProjectAgents && access.name != toolcatalog.ToolNameReadAgentEvents) {
+			(access.name != toolcatalog.ToolNameListAgents && access.name != toolcatalog.ToolNameReadAgent) {
 			return nil, storeerr.ErrInvalidRequest
 		}
 		if err := tx.lockOrAcceptExisting(ctx); err != nil {
@@ -240,7 +257,7 @@ func CompleteAgentToolRead(
 			return nil, err
 		}
 		for _, target := range access.readTargets {
-			if !access.policy.Allows(target.ID, target.ProfileID) {
+			if !access.policy.Allows(caller.ID, target.ID, target.ParentID, target.ProfileID) {
 				return nil, agentToolTargetUnavailable()
 			}
 		}
@@ -287,13 +304,13 @@ func checkAgentToolTurn(ctx context.Context, q *dbsqlc.Queries, projectID, id, t
 	return nil
 }
 
-type MessageAgentInput struct {
+type SendAgentMessageInput struct {
 	TargetAgentID uuid.UUID
 	Message       string
 }
 
-func MessageAgentForToolCall(
-	input MessageAgentInput, completion ToolCallCompletionBuilder[AgentInputRecord],
+func SendAgentMessageForToolCall(
+	input SendAgentMessageInput, completion ToolCallCompletionBuilder[AgentRecord],
 ) ToolCallCommand {
 	return toolCallCommandFunc(func(ctx context.Context, tx *toolCallTransaction) (any, error) {
 		if err := tx.requireRuntime(); err != nil {
@@ -325,12 +342,16 @@ func MessageAgentForToolCall(
 		if err != nil {
 			return nil, err
 		}
-		access, err := reader.agentToolAccess(ctx, toolcatalog.ToolNameMessageAgent, caller)
+		access, err := reader.agentToolAccess(ctx, toolcatalog.ToolNameSendAgentMessage, caller)
 		if err != nil {
 			return nil, err
 		}
-		if _, err := access.loadTarget(ctx, tx.tx, caller, input.TargetAgentID); err != nil {
+		target, err := access.loadTarget(ctx, tx.tx, caller, input.TargetAgentID)
+		if err != nil {
 			return nil, err
+		}
+		if target.State != AgentStateActive {
+			return nil, storeerr.InvalidRequest(errors.New("agent is archived"))
 		}
 		actor, err := AgentActorParams(caller.OrgID, caller)
 		if err != nil {
@@ -340,30 +361,41 @@ func MessageAgentForToolCall(
 		if err != nil {
 			return nil, err
 		}
-		content, raw, err := textInputContentBlocks(fmt.Sprintf(
-			"Message from agent %q (%s):\n\n%s", subagentDisplayName(caller), callerID, input.Message,
-		))
+		message := input.Message
+		origin := "parent_message"
+		if target.ParentAgentID == uuid.Nil {
+			origin = "agent_message"
+			notice := fmt.Sprintf("Message from agent %q (%s). Your final response is not forwarded to this sender.",
+				subagentDisplayName(caller), callerID)
+			if caller.ParentAgentID == uuid.Nil || caller.ParentAgentID == target.ID {
+				notice += " To notify them, use send_agent_message with their agent_id if you have access."
+			} else {
+				notice += " This sender is another agent's subagent, so you cannot message it directly."
+			}
+			message = notice + "\n\n" + message
+		}
+		content, raw, err := textInputContentBlocks(message)
 		if err != nil {
 			return nil, err
 		}
-		metadata, err := json.Marshal(map[string]any{"agent_message": map[string]string{"agent_id": callerID}})
+		metadata, err := json.Marshal(map[string]any{origin: map[string]string{"agent_id": callerID}})
 		if err != nil {
 			return nil, err
 		}
-		result, err := admitAgentContentInputTx(ctx, tx.unit, tx.q, CreateAgentContentInputInput{
+		_, err = admitAgentContentInputTx(ctx, tx.unit, tx.q, CreateAgentContentInputInput{
 			ProjectID: tx.input.ProjectID, AgentID: input.TargetAgentID, Actor: actor,
-			ContentBlocks: raw, Metadata: metadata, DeliveryMode: DeliveryModeQueued,
-			IdempotencyScope: "agent_message", IdempotencyKey: "tool_call:" + tx.input.ToolCallID.String(),
+			ContentBlocks: raw, Metadata: metadata, DeliveryMode: DeliveryModeSteering, CancelOpenInteractions: true,
+			IdempotencyScope: subagentMessageIdempotencyScope, IdempotencyKey: "tool_call:" + tx.input.ToolCallID.String(),
 			sourceLinkKind: oteltrace.LinkMessageFrom, sourceToolCallID: tx.input.ToolCallID,
 		}, content)
 		if err != nil {
 			return nil, err
 		}
-		completed, err := completion(result.agentInput)
+		completed, err := completion(target)
 		if err != nil {
 			return nil, err
 		}
 		_, err = tx.completeToolCall(ctx, completed)
-		return result.agentInput, err
+		return nil, err
 	})
 }

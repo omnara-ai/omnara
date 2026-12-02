@@ -102,6 +102,25 @@ func runtimeContractToolSpecs(
 				now.UTC().Year(),
 			)
 		}
+		if tool.Type == toolcatalog.ToolTypeBuiltIn {
+			switch tool.Name {
+			case toolcatalog.ToolNameListAgents, toolcatalog.ToolNameReadAgent, toolcatalog.ToolNameSendAgentMessage:
+				if contract.Agents.AllowsOwnSubagents() && len(contract.Subagents) > 0 {
+					if tool.Name == toolcatalog.ToolNameSendAgentMessage {
+						description += " Your direct subagents automatically send you their final answers."
+					} else {
+						description += " The subagent relation identifies your own direct subagents."
+					}
+				}
+				if contract.Agents.HasPeers() {
+					if tool.Name == toolcatalog.ToolNameSendAgentMessage {
+						description += " A peer must explicitly message you to reply."
+					} else {
+						description += " The peer relation identifies permitted top-level agents in your project."
+					}
+				}
+			}
+		}
 		inputSchema := tool.InputSchema
 		if tool.Type == toolcatalog.ToolTypeBuiltIn && tool.Name == toolcatalog.ToolNameSpawnAgent &&
 			len(contract.Subagents) > 0 {
@@ -116,7 +135,6 @@ func runtimeContractToolSpecs(
 			outputSchema = json.RawMessage(unknownCustomOutputSchema)
 		}
 		out = append(out, ToolSpec{
-			Config:       tool.Config,
 			Name:         tool.Name,
 			Description:  description,
 			InputSchema:  inputSchema,

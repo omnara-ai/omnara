@@ -179,7 +179,6 @@ func publicToolCallFromSummary(
 		ProviderCallId: record.ProviderCallID,
 		Name:           record.Name,
 		Input:          input,
-		Config:         record.Config,
 		Type:           openapi.ToolCallType(record.Type),
 		State:          openapi.ToolCallState(record.State),
 		CreatedAt:      record.CreatedAt,

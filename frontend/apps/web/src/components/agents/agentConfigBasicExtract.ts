@@ -124,7 +124,6 @@ const mcpEntry = z.strictObject({
 export type McpEntry = z.infer<typeof mcpEntry>
 
 const toolEntry = z.strictObject({
-  config: z.record(z.string(), z.json()).optional(),
   type: z.literal('built_in').optional(),
   enabled: zAgentConfigDefinitionTool.shape.enabled,
   permission: permission.optional(),
@@ -163,6 +162,7 @@ const optionalText = z.string().nullish()
 
 const basicDocument = z.looseObject({
   version: definitionFields.version,
+  agents: z.strictObject(definitionFields.agents.unwrap().shape).optional(),
   instruction: optionalText,
   model: z
     .looseObject({
@@ -354,6 +354,7 @@ function extractBasicConfig(
     codeMode: doc.code_mode ?? undefined,
     mcpServers: Object.entries(doc.mcp ?? {}).map(([name, entry]) => mcpServerDraft(name, entry)),
     skillIds: doc.skills ?? [],
+    agents: doc.agents,
     memoryStores: doc.memory_stores ?? [],
     subagents: Object.entries(doc.subagents ?? {}).map(([key, entry]) => subagentDraft(key, entry)),
     maxSubagents: countDraft(doc.max_subagents),
@@ -386,7 +387,6 @@ function toolDraft(name: string, entry: z.infer<typeof toolEntry>): BasicTool {
     permission: permissionDraft(entry.permission),
   }
   if (entry.deferred) draft.deferred = true
-  if (entry.config != null) draft.config = entry.config
   return draft
 }
 

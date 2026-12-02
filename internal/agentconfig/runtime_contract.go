@@ -12,7 +12,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/jsoncanonical"
-	"github.com/omnara-ai/omnara/internal/jsonschema"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/omnara-ai/omnara/internal/toolpermission"
 )
@@ -27,6 +26,7 @@ type RuntimeContract struct {
 	InteractionHandlers map[string]IntegrationCapabilityCompiled
 	GitCredentials      *GitCredentialsCompiled
 	Skills              []SkillCompiled
+	Agents              AgentAccess[uuid.UUID]
 	Subagents           map[string]SubagentCompiled
 	MaxSubagents        *int
 	MaxDepth            *int
@@ -51,7 +51,6 @@ func (contract RuntimeContract) RequiresModelToolSupport() bool {
 }
 
 type RuntimeTool struct {
-	Config       json.RawMessage
 	Name         string
 	Type         string
 	Permission   toolpermission.Selection
@@ -144,6 +143,9 @@ func RuntimeContractFromCompiled(
 		MaxDepth:            compiled.MaxDepth,
 		CodeMode:            compiled.CodeMode,
 	}
+	if compiled.Agents != nil {
+		contract.Agents = *compiled.Agents
+	}
 	return contract, nil
 }
 
@@ -207,7 +209,6 @@ func runtimeTools(compiled map[string]ToolCompiled, codeMode *CodeModeCompiled) 
 			out = append(out, RuntimeTool{
 				Name:        name,
 				Type:        toolcatalog.ToolTypeCustom,
-				Config:      tool.Config,
 				Permission:  tool.Permission,
 				Deferred:    tool.Deferred,
 				Description: tool.Description,
@@ -231,7 +232,6 @@ func runtimeCatalogTool(
 ) RuntimeTool {
 	return RuntimeTool{
 		Name:         entry.Name,
-		Config:       tool.Config,
 		Type:         toolcatalog.ToolTypeBuiltIn,
 		Permission:   tool.Permission,
 		Deferred:     tool.Deferred,
@@ -257,11 +257,6 @@ func validateRuntimeTool(
 		}
 		if toolcatalog.IsReservedWireToolName(name) {
 			return fmt.Errorf("compiled custom tool %q uses a reserved name", name)
-		}
-		if len(tool.Config) != 0 {
-			if err := jsonschema.Validate(json.RawMessage(customToolConfigSchema), tool.Config); err != nil {
-				return fmt.Errorf("compiled custom tool %q config: %w", name, err)
-			}
 		}
 		if _, err := toolpermission.ValidateSelection(
 			tool.Permission,

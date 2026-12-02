@@ -360,11 +360,11 @@ func TestProjectAgentListPagesPreserveEverySummaryWithinBudget(t *testing.T) {
 	}
 	var seen []string
 	for len(seen) < len(targets) {
-		completion, err := projectAgentListCompletion(targets[len(seen):], toolcatalog.MaxAgentListPageSize)
+		completion, err := agentListCompletion(targets[len(seen):], toolcatalog.MaxAgentListPageSize)
 		require.NoError(t, err)
 		require.LessOrEqual(t, len(completion.ResultContentParts), executionstore.ToolResultInlineBudgetBytes)
 		raw := firstStructuredValue(t, completion.ResultContentParts)
-		requireMatchesOutputSchema(t, builtInOutputSchema(t, toolcatalog.ToolNameListProjectAgents), raw)
+		requireMatchesOutputSchema(t, builtInOutputSchema(t, toolcatalog.ToolNameListAgents), raw)
 		var page struct {
 			Agents []agentSummary
 			Next   string `json:"next_cursor"`
@@ -387,7 +387,7 @@ func TestProjectAgentListPagesPreserveEverySummaryWithinBudget(t *testing.T) {
 }
 
 func TestSubagentToolResultsMatchOutputSchemas(t *testing.T) {
-	child := executionstore.AgentRecord{ID: uuid.New(), Name: "Researcher"}
+	child := executionstore.AgentRecord{ID: uuid.New(), ParentAgentID: uuid.New(), Name: "Researcher"}
 	spawned, err := spawnAgentResultContent(child, "research")
 	require.NoError(t, err)
 	requireMatchesOutputSchema(t, builtInOutputSchema(t, toolcatalog.ToolNameSpawnAgent),
@@ -395,24 +395,26 @@ func TestSubagentToolResultsMatchOutputSchemas(t *testing.T) {
 
 	agentID, err := publicid.Encode(publicid.KindAgent, child.ID)
 	require.NoError(t, err)
-	requireMatchesOutputSchema(t, builtInOutputSchema(t, toolcatalog.ToolNameSendAgentMessage),
-		agentMessageDeliveredResult(agentID, ""))
+	delivery := agentMessageDeliveredResult(agentID, child)
+	requireMatchesOutputSchema(t, builtInOutputSchema(t, toolcatalog.ToolNameSendAgentMessage), delivery)
+	require.Equal(t, "subagent", delivery["relation"])
+	require.Contains(t, delivery["message"], "automatically sends you its final answer")
 	stop := builtInOutputSchema(t, toolcatalog.ToolNameStopAgent)
 	requireMatchesOutputSchema(t, stop, agentStoppedResult(agentID, "Researcher", true))
 	requireMatchesOutputSchema(t, stop, agentStoppedResult(agentID, "Researcher", false))
 	requireRejectedByOutputSchema(t, stop, `{"agent_id":"agt_x","name":"","archived":true,"message":"x"}`)
 
-	status := executionstore.SubagentStatus{
-		AgentID: child.ID, Name: "Researcher", Key: "research", State: executionstore.SubagentStateRunning,
+	status := executionstore.AgentToolTarget{
+		ParentID: uuid.New(), ID: child.ID, Name: "Researcher", Key: "research", State: executionstore.SubagentStateRunning,
 		LastActivityAt: time.Now(),
 	}
-	status.RunningProcesses.Count, status.WorkingSubagents.Count = 2, 1
-	summary, err := agentSummaryFromStatus(status)
+	status.RunningProcessCount, status.WorkingSubagentCount = 2, 1
+	summary, err := agentSummaryFromTarget(status)
 	require.NoError(t, err)
 	idle := status
 	idle.Name, idle.State = "", executionstore.SubagentStateIdle
-	idle.RunningProcesses.Count, idle.WorkingSubagents.Count = 0, 0
-	idleSummary, err := agentSummaryFromStatus(idle)
+	idle.RunningProcessCount, idle.WorkingSubagentCount = 0, 0
+	idleSummary, err := agentSummaryFromTarget(idle)
 	require.NoError(t, err)
 	requireMatchesOutputSchema(t, builtInOutputSchema(t, toolcatalog.ToolNameListAgents),
 		map[string]any{"agents": []agentSummary{summary, idleSummary}})

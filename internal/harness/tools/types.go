@@ -52,7 +52,6 @@ type Turn struct {
 }
 
 type ToolSpec struct {
-	Config       json.RawMessage
 	Type         string
 	Permission   toolpermission.Selection
 	Description  string
@@ -63,7 +62,7 @@ type ToolSpec struct {
 }
 
 func ToolSpecFromModelContext(spec modelcontext.ToolSpec) ToolSpec {
-	return ToolSpec{Config: spec.Config, Type: spec.Type, Permission: spec.Permission, Description: spec.Description,
+	return ToolSpec{Type: spec.Type, Permission: spec.Permission, Description: spec.Description,
 		InputSchema: spec.InputSchema, Deferred: spec.Deferred,
 		CodeMode: spec.CodeMode, OutputSchema: spec.OutputSchema}
 }

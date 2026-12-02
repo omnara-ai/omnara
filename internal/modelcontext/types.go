@@ -125,7 +125,6 @@ type Message struct {
 }
 
 type ToolSpec struct {
-	Config       json.RawMessage          `json:"-"`
 	Name         string                   `json:"name"`
 	Description  string                   `json:"description"`
 	InputSchema  json.RawMessage          `json:"input_schema"`

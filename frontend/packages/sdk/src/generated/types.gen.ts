@@ -8,6 +8,7 @@ export type ClientOptions = {
  * An agent config as a JSON object. This schema is the source of truth for agent configs: the server compiles YAML and JSON configs against it.
  */
 export type AgentConfigDefinition = {
+    agents?: AgentConfigDefinitionAgents;
     /**
      * Lets commands the agent runs call its tools with `omnarad call`. Off by default.
      */
@@ -70,6 +71,7 @@ export type AgentConfigDefinition = {
  * The parts of an agent config definition that determine its effective tools. Other fields are ignored.
  */
 export type AgentConfigToolsDefinition = {
+    agents?: AgentConfigDefinitionAgents;
     git_credentials?: AgentConfigDefinitionGitCredentials;
     interaction_handlers?: AgentConfigDefinitionInteractionHandlers;
     machine_sources?: AgentConfigDefinitionMachineSources;
@@ -79,6 +81,22 @@ export type AgentConfigToolsDefinition = {
     subagents?: AgentConfigDefinitionSubagents;
     tools?: AgentConfigDefinitionTools;
     [key: string]: unknown;
+};
+
+/**
+ * Targets for the agent's list_agents, read_agent, and send_agent_message tools in its project.
+ */
+export type AgentConfigDefinitionAgents = {
+    /**
+     * Allow all other top-level agents in the project. Defaults to false.
+     */
+    all_project_agents?: boolean;
+    /**
+     * Allow the caller's own direct children. Defaults to true.
+     */
+    include_own_subagents?: boolean;
+    agent_ids?: Array<string>;
+    agent_profile_ids?: Array<string>;
 };
 
 /**
@@ -387,12 +405,6 @@ export type AgentConfigDefinitionSubagents = {
 } | null;
 
 export type AgentConfigDefinitionTool = {
-    /**
-     * Fixed executor settings, separate from model arguments. Catalog tools specify their supported settings with config_schema. Custom tool handlers receive an optional JSON object.
-     */
-    config?: {
-        [key: string]: unknown;
-    };
     /**
      * Whether commands can call the tool with `omnarad call` when code mode is on. Only for tools that support code mode. Null follows code_mode.default_allowed.
      */
@@ -2140,12 +2152,6 @@ export type ToolPermissionProfile = {
 
 export type ToolCatalogEntry = {
     /**
-     * JSON Schema for optional user-authored tool configuration. Configuration is required when this schema requires fields.
-     */
-    config_schema?: {
-        [key: string]: unknown;
-    };
-    /**
      * Name to list under tools in an agent config to enable this tool.
      */
     name: string;
@@ -2404,6 +2410,7 @@ export type AgentConfigModel = {
  * Read-only saved compiled configuration, including default tools and derived subagent overrides.
  */
 export type CompiledAgentConfig = {
+    agents?: AgentConfigDefinitionAgents;
     version?: string;
     instruction: string;
     model: CompiledAgentModel;
@@ -2462,9 +2469,6 @@ export type CompiledMachineSource = {
 };
 
 export type CompiledTool = {
-    config?: {
-        [key: string]: unknown;
-    };
     integration_id?: IntegrationId;
     enabled: boolean;
     type?: 'built_in' | 'custom';
@@ -3376,12 +3380,6 @@ export type ToolCall = {
      */
     parent_tool_call_id?: ToolCallId;
     name: string;
-    /**
-     * Tool settings from the originating model call's configuration or, for program calls, the agent's current configuration at read time.
-     */
-    config?: {
-        [key: string]: unknown;
-    };
     input: ToolInput;
     type: ToolCallType;
     state: ToolCallState;

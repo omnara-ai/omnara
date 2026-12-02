@@ -58,7 +58,6 @@ model:
   lookup_customer:
     type: custom
     description: Look up a customer by email.
-    config: {region: west}
     input_schema:
       type: object
       properties:

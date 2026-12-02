@@ -35,14 +35,7 @@ describe('finite custom tool handling', () => {
     const handler = vi.fn<CustomToolHandler>(() => pending.promise)
     const { client, requests, submitted } = api(
       (_request, body) => accepted(body ?? found),
-      () =>
-        Response.json({
-          ...toolCall(),
-          caller: 'program',
-          parent_tool_call_id: `tcl_${'p'.repeat(26)}`,
-          input: { authoritative: true },
-          config: { region: 'west' },
-        }),
+      () => Response.json({ ...toolCall(), input: { authoritative: true } }),
     )
     const worker = createCustomToolWorker({ client, path, tools: { lookup_customer: handler } })
     const first = worker.handle(ready)
@@ -54,7 +47,6 @@ describe('finite custom tool handling', () => {
       agentID: ready.agent_id,
       toolCallID,
       input: { authoritative: true },
-      config: { region: 'west' },
     })
     pending.resolve(found)
     await expect(first).resolves.toEqual({ status: 'completed' })
@@ -209,12 +201,9 @@ describe('finite custom tool handling', () => {
 
 describe('finite recovery pages', () => {
   it('awaits exactly one page and preserves a cursor past deferred work', async () => {
-    const calls = Array.from({ length: 4 }, (_, i) => ({
-      ...toolCall(`tcl_${String.fromCharCode(97 + i).repeat(26)}`),
-      caller: 'program',
-      parent_tool_call_id: `tcl_${'p'.repeat(26)}`,
-      config: { partition: i },
-    }))
+    const calls = Array.from({ length: 4 }, (_, i) =>
+      toolCall(`tcl_${String.fromCharCode(97 + i).repeat(26)}`),
+    )
     const { client, requests, submitted } = api((request) => toolPage(request, calls))
     const handler = vi.fn<CustomToolHandler>(() =>
       Promise.resolve({ outcome: 'deferred' as const }),
@@ -249,14 +238,8 @@ describe('finite recovery pages', () => {
     expect(params.getAll('names')).toEqual(['lookup_customer'])
     expect(params.get('state')).toBe('ready')
     expect(params.get('type')).toBe('custom')
-    const firstConfigs = calls.map((call) => call.config)
-    for (const call of calls) call.config = { partition: call.config.partition + 10 }
     await worker.check({ limit: 2 })
     expect(requests).toHaveLength(3)
-    expect(handler.mock.calls.map(([call]) => call.config)).toEqual([
-      ...firstConfigs,
-      ...calls.slice(0, 2).map((call) => call.config),
-    ])
     expect(
       requests.every((request) => request.startsWith('GET ') && request.includes('/tool-calls?')),
     ).toBe(true)

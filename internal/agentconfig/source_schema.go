@@ -37,6 +37,7 @@ type AgentConfigSource struct {
 	InteractionHandlers map[string]AgentConfigIntegrationCapabilitySource `json:"interaction_handlers,omitempty"`
 	GitCredentials      *GitCredentialsSource                             `json:"git_credentials,omitempty"`
 	Skills              []string                                          `json:"skills,omitempty"`
+	Agents              *AgentAccess[string]                              `json:"agents,omitempty"`
 	Subagents           map[string]AgentConfigSubagentSource              `json:"subagents,omitempty"`
 	MaxSubagents        *int                                              `json:"max_subagents,omitempty"`
 	MaxDepth            *int                                              `json:"max_depth,omitempty"`
@@ -89,7 +90,6 @@ type AgentConfigMachineSource struct {
 }
 
 type AgentConfigToolSource struct {
-	Config      json.RawMessage           `json:"config,omitempty"`
 	Type        string                    `json:"type,omitempty"`
 	Enabled     *bool                     `json:"enabled,omitempty"`
 	Permission  *toolpermission.Selection `json:"permission,omitempty"`

@@ -68,7 +68,6 @@ tools:
   create_ticket:
     type: custom
     description: Create a ticket.
-    config: {queue: support}
     input_schema: {type: object}
     code_mode: true
 `

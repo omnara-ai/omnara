@@ -70,23 +70,15 @@ var (
 			"message":  stringType(),
 		}, "agent_id", "name", "key", "state", "message")
 	}))
-	ReadAgentSchema         = outputSchema(mapSchema(func() map[string]any { return readAgentSchema(subagent()) }))
-	ReadAgentEventsSchema   = outputSchema(mapSchema(func() map[string]any { return readAgentSchema(projectAgent()) }))
-	ListProjectAgentsSchema = outputSchema(mapSchema(func() map[string]any {
-		return object(map[string]any{"agents": arrayOf(projectAgent()), "next_cursor": stringType()}, "agents")
-	}))
-	MessageAgentSchema = outputSchema(mapSchema(func() map[string]any {
-		return object(map[string]any{
-			"agent_id": agentID(), "input_id": describe("ain_...", stringType()), "delivery": constant("queued"),
-		}, "agent_id", "input_id", "delivery")
-	}))
+	ReadAgentSchema        = outputSchema(mapSchema(readAgentSchema))
 	SendAgentMessageSchema = outputSchema(mapSchema(func() map[string]any {
 		return object(map[string]any{
 			"agent_id":  agentID(),
 			"name":      stringType(),
 			"delivered": constant(true),
+			"relation":  enum("subagent", "peer"),
 			"message":   stringType(),
-		}, "agent_id", "name", "delivered", "message")
+		}, "agent_id", "name", "delivered", "relation", "message")
 	}))
 	StopAgentSchema = outputSchema(mapSchema(func() map[string]any {
 		return anyOf("With archive the subagent is archived; otherwise its current work is canceled and it stays idle.",
@@ -99,7 +91,7 @@ var (
 		)
 	}))
 	ListAgentsSchema = outputSchema(mapSchema(func() map[string]any {
-		return object(map[string]any{"agents": arrayOf(subagent())}, "agents")
+		return object(map[string]any{"agents": arrayOf(agentSummary()), "next_cursor": stringType()}, "agents")
 	}))
 )
 
@@ -372,20 +364,17 @@ func createScheduledMessageSchema() map[string]any {
 	)
 }
 
-func projectAgent() map[string]any {
+func agentSummary() map[string]any {
 	return object(map[string]any{
 		"agent_id": agentID(), "name": stringType(), "last_activity_at": dateTime(),
+		"relation": enum("subagent", "peer"), "key": stringType(),
+		"running_process_count": integerType(), "working_subagent_count": integerType(),
 		"state": enum("running", "idle", "waiting_on_interaction", "archived"),
-	}, "agent_id", "state", "last_activity_at")
+	}, "agent_id", "relation", "state", "last_activity_at")
 }
 
-func subagent() map[string]any {
-	return extend(projectAgent(), map[string]any{
-		"key": stringType(), "running_process_count": integerType(), "working_subagent_count": integerType(),
-	}, "key")
-}
-
-func readAgentSchema(agent map[string]any) map[string]any {
+func readAgentSchema() map[string]any {
+	agent := agentSummary()
 	blockMetadata := map[string]any{"type": "object", "additionalProperties": stringType()}
 	block := func(kind string, properties map[string]any, required ...string) map[string]any {
 		properties["type"] = constant(kind)

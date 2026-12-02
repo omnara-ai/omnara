@@ -124,9 +124,7 @@ tools:
 
 Permission modes decide whether a tool runs immediately, asks a person first, or is denied. See [Tools & permissions](/tools/permissions) for defaults and supported modes.
 
-Catalog tools declare their fixed settings with a `config_schema`. Custom tools accept an optional JSON object whose meaning is defined by the external handler. The [tool catalog](/api-reference/endpoints/configs-and-profiles/get-tool-catalog) lists these schemas for built-in tools. Set the values under `tools.<name>.config` in YAML or JSON, or in the builder's tool settings. Omnara validates them when you save and supplies them to the executor separately from the model's call arguments.
-
-For example, the [project agent tools](/tools/built-in#project-agents) accept `agent_ids` and `agent_profile_ids`. Either selector grants access to matching top-level agents in the project. Each tool has its own selection, so discovery, messaging, and reading can have different access.
+The optional [`agents` section](/tools/built-in#agents-and-subagents) controls which agents the list, read, and message tools can reach. Granting peer access adds these three tools. Override or disable individual actions under `tools`.
 
 When `machine_sources` is nonempty, Omnara adds missing entries for `run_command`, `write_process`, `read_process`, `stop_process`, `watch_process`, `list_processes`, `list_machines`, `inspect_machine`, `storage_upload`, and `storage_download` to the compiled config. If any source is a machine pool, it also adds `create_machine` and `delete_machine`, regardless of pool counts or machine availability. Attached skills similarly add `skill`, and [`git_credentials`](/integrations/github#git-credentials) adds `list_github_repositories`. Compilation leaves your YAML or JSON source unchanged. Explicit disables and permissions take precedence.
 
@@ -267,7 +265,7 @@ Environment names beginning with `OMNARA_` are reserved case-insensitively and c
 
 ## Subagents
 
-`subagents` declares the helpers an agent may spawn, keyed by a name the agent passes to the `spawn_agent` tool. Declaring at least one key adds missing entries for the five subagent tools (`spawn_agent`, `read_agent`, `send_agent_message`, `stop_agent`, `list_agents`) to the compiled config without changing source; existing entries keep their enablement and permissions. `spawn_agent` requires at least one key, but the other four can be listed under `tools` without any keys, so an agent whose config dropped its `subagents` can still read, message, and stop the subagents it already has.
+`subagents` declares the helpers an agent may spawn, keyed by a name the agent passes to the `spawn_agent` tool. Declaring at least one key adds missing entries for `spawn_agent` and `stop_agent`, plus `read_agent`, `send_agent_message`, and `list_agents` when own-subagent access is enabled (the default). Compilation leaves the source unchanged; existing entries keep their enablement and permissions. `spawn_agent` requires at least one key, but the other four can be listed under `tools` without any keys, so an agent whose config dropped its `subagents` can still read, message, and stop the subagents it already has, subject to its [agent access settings](/tools/built-in#agents-and-subagents).
 
 ```yaml
 subagents:

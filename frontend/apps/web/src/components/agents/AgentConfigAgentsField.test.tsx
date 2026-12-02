@@ -1,0 +1,165 @@
+/** @vitest-environment happy-dom */
+
+import { OmnaraClientProvider } from '@omnara/react'
+import { type AgentConfigDefinitionAgents, createOmnaraClient } from '@omnara/sdk'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, type ReactNode, useState } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
+
+import { AgentConfigAgentsField } from '@/components/agents/AgentConfigAgentsField'
+import { createBasicConfigSession } from '@/components/agents/useAgentBuilderForm'
+import { agentBuilderToolsDefinition } from '@/components/agents/useAgentBuilderTools'
+import { fakeApi, type FakeRoute, jsonResponse } from '@/test/fake-api'
+import { agentConfigModel, fakeId } from '@/test/fixtures'
+import { enableReactActEnvironment } from '@/test/react-act'
+import { waitForUI } from '@/test/secret-editor'
+
+let container: HTMLDivElement
+let root: Root
+let Providers: ReturnType<typeof testProviders>
+let restoreActEnvironment: () => void
+beforeAll(() => {
+  restoreActEnvironment = enableReactActEnvironment()
+})
+afterAll(() => {
+  restoreActEnvironment()
+})
+beforeEach(() => {
+  Providers = testProviders([])
+  container = document.createElement('div')
+  document.body.append(container)
+  root = createRoot(container)
+})
+afterEach(() => {
+  act(() => {
+    root.unmount()
+  })
+  container.remove()
+})
+function testProviders(routes: FakeRoute[]) {
+  const api = fakeApi(routes)
+  const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', maxRetries: 0 })
+  client.setConfig({ fetch: api.fetch })
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return function Providers({ children }: { children: ReactNode }) {
+    return (
+      <OmnaraClientProvider client={client}>
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      </OmnaraClientProvider>
+    )
+  }
+}
+async function renderAndFlush(node: ReactNode) {
+  await act(async () => {
+    root.render(<Providers>{node}</Providers>)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+}
+
+it('resolves saved target names outside the list page and preserves missing targets while editing access', async () => {
+  const id = 'agt_aaaaaaaaaaaaaaaaaaaaaaaaae'
+  const missing = 'agt_aaaaaaaaaaaaaaaaaaaaaaaaai'
+  const profile = 'aprf_aaaaaaaaaaaaaaaaaaaaaaaaae'
+  const project = '/api/v1/orgs/org-test/projects/project-test'
+  const common = {
+    org_id: fakeId('org'),
+    project_id: fakeId('proj'),
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-01T00:00:00Z',
+  }
+  const empty = () => jsonResponse({ data: [], next_cursor: null })
+  Providers = testProviders([
+    { method: 'GET', path: project + '/agents', respond: empty },
+    { method: 'GET', path: project + '/agent-profiles', respond: empty },
+    {
+      method: 'GET',
+      path: project + '/agents/' + id,
+      respond: () =>
+        jsonResponse({
+          agent: { ...common, id, name: 'Reviewer', state: 'active' },
+          machine_ids: [],
+          mcp_connections: [],
+        }),
+    },
+    {
+      method: 'GET',
+      path: project + '/agent-profiles/' + profile,
+      respond: () =>
+        jsonResponse({
+          ...common,
+          id: profile,
+          name: 'Research',
+          current_config_id: fakeId('acfg'),
+          current_generation: 1,
+          current_config: {
+            ...common,
+            id: fakeId('acfg'),
+            effective_definition_hash: 'hash',
+            model: agentConfigModel(),
+            compiled_definition: {
+              instruction: 'Help',
+              model: { configured_model_id: fakeId('mdl') },
+            },
+          },
+        }),
+    },
+  ])
+  const initial = { agent_ids: [id, missing], agent_profile_ids: [profile] }
+  const onChange = vi.fn()
+  function Form() {
+    const [value, setValue] = useState<AgentConfigDefinitionAgents | undefined>(initial)
+    return (
+      <AgentConfigAgentsField
+        orgId="org-test"
+        projectId="project-test"
+        value={value}
+        onChange={(next) => {
+          setValue(next)
+          onChange(next)
+        }}
+      />
+    )
+  }
+  await renderAndFlush(<Form />)
+  await waitForUI(() => {
+    expect(container.textContent).toContain('Reviewer (' + id + ')')
+    expect(container.textContent).toContain('Research (' + profile + ')')
+    expect(container.textContent).toContain(missing)
+  })
+  const controls = container.querySelectorAll<HTMLInputElement>('input[type=checkbox]')
+  expect(controls[0]?.checked).toBe(true)
+  expect(controls[1]?.checked).toBe(false)
+  act(() => controls[0]?.click())
+  act(() => controls[1]?.click())
+  expect(onChange).toHaveBeenLastCalledWith({
+    ...initial,
+    include_own_subagents: false,
+    all_project_agents: true,
+  })
+})
+
+it.each(['yaml', 'json'] as const)(
+  'roundtrips agent access and previews its tools from %s',
+  (format) => {
+    const definition = {
+      instruction: 'Coordinate',
+      model: { provider_config: 'openai', name: 'primary' },
+      agents: { include_own_subagents: false, agent_ids: ['agt_aaaaaaaaaaaaaaaaaaaaaaaaae'] },
+    }
+    const source =
+      format === 'json'
+        ? JSON.stringify(definition)
+        : '# preserved\ninstruction: Coordinate\nmodel: {provider_config: openai, name: primary}\nagents: {include_own_subagents: false, agent_ids: [agt_aaaaaaaaaaaaaaaaaaaaaaaaae]}\n'
+    const session = createBasicConfigSession(source, format)
+    const draft = session.initialDraft
+    if (!draft) throw new Error('expected an editable source')
+    expect(draft.agents).toEqual(definition.agents)
+    const agents = { ...draft.agents, all_project_agents: true }
+    const updated = session.apply({ ...draft, agents })
+    const parsed = createBasicConfigSession(updated, format).initialDraft
+    expect(parsed?.agents).toEqual(agents)
+    expect(agentBuilderToolsDefinition({ ...draft, agents }).agents).toEqual(agents)
+    if (format === 'yaml') expect(updated).toContain('# preserved')
+  },
+)

@@ -1,5 +1,48 @@
 {
   "$defs": {
+    "AgentConfigDefinitionAgents": {
+      "additionalProperties": false,
+      "description": "Targets for the agent's list_agents, read_agent, and send_agent_message tools in its project.",
+      "properties": {
+        "agent_ids": {
+          "items": {
+            "not": {
+              "enum": [
+                "agt_aaaaaaaaaaaaaaaaaaaaaaaaaa"
+              ]
+            },
+            "pattern": "^agt_[a-z2-7]{25}[aeimquy4]$",
+            "type": "string"
+          },
+          "maxItems": 100,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "agent_profile_ids": {
+          "items": {
+            "not": {
+              "enum": [
+                "aprf_aaaaaaaaaaaaaaaaaaaaaaaaaa"
+              ]
+            },
+            "pattern": "^aprf_[a-z2-7]{25}[aeimquy4]$",
+            "type": "string"
+          },
+          "maxItems": 100,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "all_project_agents": {
+          "description": "Allow all other top-level agents in the project. Defaults to false.",
+          "type": "boolean"
+        },
+        "include_own_subagents": {
+          "description": "Allow the caller's own direct children. Defaults to true.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "AgentConfigDefinitionCodeMode": {
       "additionalProperties": false,
       "description": "Code mode lets commands started by run_command call the agent's tools with `omnarad call \u003ctool\u003e '\u003cjson input\u003e'`; results go to the command, not to the model. The tools that support this are MCP tools, custom tools, storage_read, storage_list, storage_search, web_search, web_fetch and integration read tools. Commands can call each of them unless `default_allowed` or the tool's own `code_mode` setting says otherwise. A call to a custom tool waits for the result its runner submits, even after the command that made it times out, disconnects or exits. Code mode is independent of `deferred` and never changes which tools the model can call or load. A subagent keeps the setting of the config it is built from.",
@@ -677,11 +720,6 @@
           ],
           "description": "Whether commands can call the tool with `omnarad call` when code mode is on. Only for tools that support code mode. Null follows code_mode.default_allowed."
         },
-        "config": {
-          "additionalProperties": true,
-          "description": "Fixed executor settings, separate from model arguments. Catalog tools specify their supported settings with config_schema. Custom tool handlers receive an optional JSON object.",
-          "type": "object"
-        },
         "deferred": {
           "description": "Keep the tool out of context until tool_search loads it. Defaults to false.",
           "type": "boolean"
@@ -833,6 +871,9 @@
   "additionalProperties": false,
   "description": "An agent config as a JSON object. This schema is the source of truth for agent configs: the server compiles YAML and JSON configs against it.",
   "properties": {
+    "agents": {
+      "$ref": "#/$defs/AgentConfigDefinitionAgents"
+    },
     "code_mode": {
       "$ref": "#/$defs/AgentConfigDefinitionCodeMode",
       "description": "Lets commands the agent runs call its tools with `omnarad call`. Off by default."

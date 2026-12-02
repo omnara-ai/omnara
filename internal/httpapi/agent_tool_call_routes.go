@@ -188,7 +188,7 @@ func (s strictOpenAPIServer) SubmitToolCallResult(
 	if !ok {
 		return nil, apierror.FromCode(openapi.ErrorCodeNotFound, "not found")
 	}
-	existing, err := s.server.store.Execution().GetToolCallSummary(
+	existing, err := s.server.store.Execution().GetToolCallStatus(
 		ctx,
 		scope.project.ID,
 		scope.agent.ID,
@@ -238,10 +238,7 @@ func (s strictOpenAPIServer) SubmitToolCallResult(
 	if err != nil {
 		return nil, apierror.ProjectScoped(err)
 	}
-	existing.State = result.ToolCall.State
-	existing.Outcome = result.ToolCall.Outcome
-	existing.CompletedAt = result.ToolCall.CompletedAt
-	toolCall, err := publicToolCallFromSummary(existing)
+	toolCall, err := publicToolCallFromSummary(result.ToolCall.Summary())
 	if err != nil {
 		return nil, err
 	}

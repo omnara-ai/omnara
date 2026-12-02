@@ -2,11 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { parse } from 'yaml'
 import { z } from 'zod'
 
-import {
-  type BasicConfig,
-  createBasicConfigSession,
-  emptyBasicConfig,
-} from '@/components/agents/useAgentBuilderForm'
+import { createBasicConfigSession, emptyBasicConfig } from '@/components/agents/useAgentBuilderForm'
 import {
   agentBuilderToolsDefinition,
   agentBuilderToolsRequest,
@@ -18,23 +14,6 @@ function previewSource(request: ReturnType<typeof agentBuilderToolsRequest>) {
 }
 
 describe('agentBuilderToolsDefinition', () => {
-  it('omits unfinished tool settings from previews', () => {
-    const tool = { name: 'message_agent', permission: null, configDraft: '' }
-    const draft: BasicConfig = {
-      ...emptyBasicConfig,
-      tools: [tool, { name: 'web_search', permission: null }],
-    }
-    expect(agentBuilderToolsDefinition(draft).tools).toEqual({ web_search: { type: 'built_in' } })
-    draft.tools[0] = {
-      ...tool,
-      configDraft: undefined,
-      config: { agent_ids: ['agt_aaaaaaaaaaaaaaaaaaaaaaaaae'] },
-    }
-    expect(agentBuilderToolsDefinition(draft).tools?.message_agent).toMatchObject({
-      config: { agent_ids: ['agt_aaaaaaaaaaaaaaaaaaaaaaaaae'] },
-    })
-  })
-
   it('forwards tool overrides and MCP loading settings without auth', () => {
     const payload = agentBuilderToolsDefinition({
       ...emptyBasicConfig,

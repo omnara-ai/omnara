@@ -95,7 +95,6 @@ type ListToolCallsResult struct {
 }
 
 type ToolCallSummary struct {
-	Config           json.RawMessage
 	ID               uuid.UUID
 	AgentID          uuid.UUID
 	TurnID           uuid.UUID
@@ -109,6 +108,11 @@ type ToolCallSummary struct {
 	CompletedAt      *time.Time
 	Caller           string
 	ParentToolCallID uuid.UUID
+}
+
+type ToolCallStatus struct {
+	Type  toolcatalog.Type
+	State ToolCallState
 }
 
 type ToolCallState string
@@ -179,6 +183,15 @@ type ToolCallRecord struct {
 
 	Caller           string    `json:"caller"`
 	ParentToolCallID uuid.UUID `json:"parent_tool_call_id,omitempty"`
+}
+
+func (r ToolCallRecord) Summary() ToolCallSummary {
+	return ToolCallSummary{
+		ID: r.ID, AgentID: r.AgentID, TurnID: r.TurnID, ProviderCallID: r.ProviderCallID,
+		Name: r.Name, Input: r.Input, Type: toolcatalog.Type(r.Type), State: r.State, Outcome: r.Outcome,
+		CreatedAt: r.CreatedAt, CompletedAt: r.CompletedAt,
+		Caller: r.Caller, ParentToolCallID: r.ParentToolCallID,
+	}
 }
 
 func (s *Store) CompleteToolCall(

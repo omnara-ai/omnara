@@ -50,24 +50,28 @@ SELECT EXISTS (
 )::boolean;
 
 -- name: GetToolCallSummary :one
-SELECT call.id, call.agent_id, call.turn_id, call.provider_call_id,
-  call.name, call.input,
-  (SELECT definition.compiled_definition -> 'tools' -> call.name -> 'config'
-    FROM agent_configs config
-    JOIN agent_config_definitions definition ON definition.project_id = config.project_id AND definition.id = config.definition_id
-    WHERE config.project_id = call.project_id AND config.id = CASE call.caller
-      WHEN 'model' THEN (SELECT ctx.agent_config_id FROM model_call_contexts ctx
-                         WHERE ctx.agent_id = call.agent_id AND ctx.id = call.model_call_context_id)
-      WHEN 'program' THEN (SELECT agent.current_config_id FROM agents agent WHERE agent.id = call.agent_id)
-    END AND coalesce(definition.compiled_definition -> 'tools' -> call.name ->> 'type', 'built_in') = call.type)::jsonb AS config, call.type, call.state,
+SELECT call.id, call.agent_id, source_event.turn_id, call.provider_call_id,
+  call.name, call.input, call.type, call.state,
   coalesce(result.outcome, '') AS outcome, call.created_at, result.completed_at,
   call.caller, call.parent_tool_call_id
-FROM tool_call_read_projection call
+FROM tool_calls call
+LEFT JOIN tool_calls parent ON parent.agent_id = call.agent_id
+  AND parent.id = call.parent_tool_call_id
+JOIN agent_events source_event ON source_event.agent_id = call.agent_id
+  AND source_event.model_output_id = coalesce(call.model_output_id, parent.model_output_id)
+  AND source_event.event_kind = 'model_output'
 LEFT JOIN tool_call_results result ON result.agent_id = call.agent_id
   AND result.tool_call_id = call.id
 WHERE call.project_id = sqlc.arg(project_id)
   AND call.agent_id = sqlc.arg(agent_id)
   AND call.id = sqlc.arg(id);
+
+-- name: GetToolCallStatus :one
+SELECT type, state
+FROM tool_calls
+WHERE project_id = sqlc.arg(project_id)
+  AND agent_id = sqlc.arg(agent_id)
+  AND id = sqlc.arg(id);
 
 -- name: GetCustomToolCallInput :one
 SELECT tool_call.name, tool_call.input
@@ -153,7 +157,7 @@ WITH agent AS (
   LIMIT sqlc.arg(row_limit)::bigint
 )
 SELECT page.id, page.agent_id, call.turn_id, page.provider_call_id,
-  page.name, page.input, call.config,
+  page.name, page.input,
   page.type, page.state,
   coalesce(result.outcome, '') AS outcome,
   page.created_at, result.completed_at,
@@ -161,14 +165,7 @@ SELECT page.id, page.agent_id, call.turn_id, page.provider_call_id,
 FROM page
 CROSS JOIN LATERAL (
   -- LIMIT keeps the view lookup parameterized by the page row.
-  SELECT call.turn_id, (SELECT definition.compiled_definition -> 'tools' -> call.name -> 'config'
-    FROM agent_configs config
-    JOIN agent_config_definitions definition ON definition.project_id = config.project_id AND definition.id = config.definition_id
-    WHERE config.project_id = call.project_id AND config.id = CASE call.caller
-      WHEN 'model' THEN (SELECT ctx.agent_config_id FROM model_call_contexts ctx
-                         WHERE ctx.agent_id = call.agent_id AND ctx.id = call.model_call_context_id)
-      WHEN 'program' THEN (SELECT agent.current_config_id FROM agents agent WHERE agent.id = call.agent_id)
-    END AND coalesce(definition.compiled_definition -> 'tools' -> call.name ->> 'type', 'built_in') = call.type)::jsonb AS config
+  SELECT call.turn_id
   FROM tool_call_read_projection call
   WHERE call.agent_id = page.agent_id
     AND call.id = page.id
@@ -185,11 +182,7 @@ WITH page AS (
          tool_call.type, tool_call.state, tool_call.created_at, tool_call.caller, tool_call.parent_tool_call_id
   FROM tool_calls tool_call
   WHERE tool_call.project_id = sqlc.arg(project_id)
-    AND tool_call.agent_id = (
-      SELECT parent.agent_id FROM tool_calls parent
-      WHERE parent.project_id = sqlc.arg(project_id) AND parent.agent_id = ANY(sqlc.arg(agent_ids)::uuid[])
-        AND parent.id = sqlc.arg(parent_tool_call_id)::uuid
-    )
+    AND tool_call.agent_id = ANY(sqlc.arg(agent_ids)::uuid[])
     AND (sqlc.arg(state)::text = '' OR tool_call.state = sqlc.arg(state))
     AND (sqlc.arg(type)::text = '' OR tool_call.type = sqlc.arg(type))
     AND tool_call.caller = 'program'
@@ -202,7 +195,7 @@ WITH page AS (
   LIMIT sqlc.arg(row_limit)::bigint
 )
 SELECT page.id, page.agent_id, call.turn_id, page.provider_call_id,
-  page.name, page.input, call.config,
+  page.name, page.input,
   page.type, page.state,
   coalesce(result.outcome, '') AS outcome,
   page.created_at, result.completed_at,
@@ -210,14 +203,7 @@ SELECT page.id, page.agent_id, call.turn_id, page.provider_call_id,
 FROM page
 CROSS JOIN LATERAL (
   -- LIMIT keeps the view lookup parameterized by the page row.
-  SELECT call.turn_id, (SELECT definition.compiled_definition -> 'tools' -> call.name -> 'config'
-    FROM agent_configs config
-    JOIN agent_config_definitions definition ON definition.project_id = config.project_id AND definition.id = config.definition_id
-    WHERE config.project_id = call.project_id AND config.id = CASE call.caller
-      WHEN 'model' THEN (SELECT ctx.agent_config_id FROM model_call_contexts ctx
-                         WHERE ctx.agent_id = call.agent_id AND ctx.id = call.model_call_context_id)
-      WHEN 'program' THEN (SELECT agent.current_config_id FROM agents agent WHERE agent.id = call.agent_id)
-    END AND coalesce(definition.compiled_definition -> 'tools' -> call.name ->> 'type', 'built_in') = call.type)::jsonb AS config
+  SELECT call.turn_id
   FROM tool_call_read_projection call
   WHERE call.agent_id = page.agent_id
     AND call.id = page.id
@@ -251,7 +237,7 @@ WITH page AS (
   LIMIT sqlc.arg(row_limit)::bigint
 )
 SELECT call.id, call.agent_id, call.turn_id, call.provider_call_id,
-  call.name, call.input, call.config,
+  call.name, call.input,
   call.type, call.state,
   ''::text AS outcome,
   call.created_at, NULL::timestamptz AS completed_at,
@@ -260,14 +246,6 @@ FROM page
 CROSS JOIN LATERAL (
   -- LIMIT keeps the view lookup parameterized by the page row.
   SELECT lookup.id, lookup.agent_id, lookup.turn_id, lookup.provider_call_id, lookup.name, lookup.input,
-         (SELECT definition.compiled_definition -> 'tools' -> lookup.name -> 'config'
-    FROM agent_configs config
-    JOIN agent_config_definitions definition ON definition.project_id = config.project_id AND definition.id = config.definition_id
-    WHERE config.project_id = lookup.project_id AND config.id = CASE lookup.caller
-      WHEN 'model' THEN (SELECT ctx.agent_config_id FROM model_call_contexts ctx
-                         WHERE ctx.agent_id = lookup.agent_id AND ctx.id = lookup.model_call_context_id)
-      WHEN 'program' THEN (SELECT agent.current_config_id FROM agents agent WHERE agent.id = lookup.agent_id)
-    END AND coalesce(definition.compiled_definition -> 'tools' -> lookup.name ->> 'type', 'built_in') = lookup.type)::jsonb AS config,
          lookup.type, lookup.state, lookup.created_at, lookup.caller, lookup.parent_tool_call_id
   FROM tool_call_read_projection lookup
   WHERE lookup.agent_id = page.agent_id

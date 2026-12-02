@@ -11,7 +11,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/agentconfig"
-	"github.com/omnara-ai/omnara/internal/oteltrace"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution"
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
@@ -303,12 +302,6 @@ func listChildAgentsTx(
 	return out, nil
 }
 
-func (r *ToolCallReader) ListSubagents(ctx context.Context, includeArchived bool) ([]SubagentStatus, error) {
-	return listChildAgentsTx(
-		ctx, r.transaction.q, r.transaction.input.ProjectID, r.transaction.input.AgentID, includeArchived,
-	)
-}
-
 func (r *ToolCallReader) ResolveSubagent(ctx context.Context, agentPublicID string) (SubagentStatus, error) {
 	return resolveSubagentTx(
 		ctx, r.transaction.q, r.transaction.input.ProjectID, r.transaction.input.AgentID, agentPublicID,
@@ -483,89 +476,6 @@ func agentTreeInteractionsPage(
 		})
 	}
 	return result
-}
-
-type SendSubagentMessageInput struct {
-	TargetAgentID uuid.UUID
-	Message       string
-}
-
-func SendSubagentMessageForToolCall(
-	input SendSubagentMessageInput,
-	completion ToolCallCompletionInput,
-) ToolCallCommand {
-	return toolCallCommandFunc(func(ctx context.Context, tx *toolCallTransaction) (any, error) {
-		if err := tx.sendSubagentMessage(ctx, input); err != nil {
-			return nil, err
-		}
-		if _, err := tx.completeToolCall(ctx, completion); err != nil {
-			return nil, err
-		}
-		return nil, nil
-	})
-}
-
-func (t *toolCallTransaction) sendSubagentMessage(ctx context.Context, input SendSubagentMessageInput) error {
-	if err := t.requireRuntime(); err != nil {
-		return err
-	}
-	if err := t.unit.LockAgentRefs(ctx, []lifecyclelock.AgentRef{
-		{ProjectID: t.input.ProjectID, AgentID: t.input.AgentID},
-		{ProjectID: t.input.ProjectID, AgentID: input.TargetAgentID},
-	},
-		&agentexecution.RuntimeAuthority{AgentID: t.input.AgentID,
-			RuntimeLockID: t.input.RuntimeLockID}); err != nil {
-		return err
-	}
-	if err := t.lockForMutation(ctx); err != nil {
-		return err
-	}
-	parent, err := loadAgentInProjectTx(ctx, t.tx, t.input.ProjectID, t.input.AgentID)
-	if err != nil {
-		return err
-	}
-	child, err := loadAgentInProjectTx(ctx, t.tx, t.input.ProjectID, input.TargetAgentID)
-	if err != nil {
-		return err
-	}
-	if child.ParentAgentID != parent.ID {
-		return storeerr.InvalidRequest(errors.New("target agent is not a subagent of this agent"))
-	}
-	if child.State != AgentStateActive {
-		return storeerr.InvalidRequest(errors.New("subagent is archived"))
-	}
-	actor, err := AgentActorParams(parent.OrgID, parent)
-	if err != nil {
-		return err
-	}
-	contentBlocks, contentBlocksJSON, err := textInputContentBlocks(input.Message)
-	if err != nil {
-		return err
-	}
-	parentPublicID, err := publicid.Encode(publicid.KindAgent, parent.ID)
-	if err != nil {
-		return fmt.Errorf("encode parent agent id: %w", err)
-	}
-	metadata, err := marshalJSON(map[string]any{"parent_message": map[string]any{"agent_id": parentPublicID}})
-	if err != nil {
-		return fmt.Errorf("marshal parent message metadata: %w", err)
-	}
-	if _, err := admitAgentContentInputTx(ctx, t.unit, t.q, CreateAgentContentInputInput{
-		ProjectID:              child.ProjectID,
-		AgentID:                child.ID,
-		Actor:                  actor,
-		ContentBlocks:          contentBlocksJSON,
-		Metadata:               metadata,
-		DeliveryMode:           DeliveryModeSteering,
-		CancelOpenInteractions: true,
-		IdempotencyScope:       subagentMessageIdempotencyScope,
-		IdempotencyKey:         "tool_call:" + t.input.ToolCallID.String(),
-		sourceLinkKind:         oteltrace.LinkMessageFrom,
-		sourceToolCallID:       t.input.ToolCallID,
-	}, contentBlocks); err != nil {
-		return fmt.Errorf("deliver message to subagent: %w", err)
-	}
-	return nil
 }
 
 func LaunchSubagentForToolCall(
@@ -783,63 +693,6 @@ func (s *Store) archiveIdleCandidateOnce(
 		return nil, err
 	}
 	return released, nil
-}
-
-func (r *ToolCallReader) ReadSubagentTurns(
-	ctx context.Context,
-	agentPublicID string,
-	beforeTurnSequence int64,
-	limit int32,
-) (SubagentStatus, []AgentTurnReadRecord, error) {
-	status, err := r.ResolveSubagent(ctx, agentPublicID)
-	if err != nil {
-		return SubagentStatus{}, nil, err
-	}
-	turns, err := listAgentTurnsForReadTx(
-		ctx, r.transaction.q, r.transaction.input.ProjectID, status.AgentID, beforeTurnSequence, limit,
-	)
-	if err != nil {
-		return SubagentStatus{}, nil, err
-	}
-	return status, turns, nil
-}
-
-func (r *ToolCallReader) ReadSubagentTurnEvents(
-	ctx context.Context,
-	agentPublicID string,
-	turnID uuid.UUID,
-	beforeSequence int64,
-	limit int32,
-) (SubagentStatus, []AgentEventReadRecord, error) {
-	status, err := r.ResolveSubagent(ctx, agentPublicID)
-	if err != nil {
-		return SubagentStatus{}, nil, err
-	}
-	projectID := r.transaction.input.ProjectID
-	owned, err := r.transaction.q.AgentTurnExistsInProject(
-		ctx, dbsqlc.AgentTurnExistsInProjectParams{ProjectID: projectID, AgentID: status.AgentID, ID: turnID},
-	)
-	if err != nil {
-		return SubagentStatus{}, nil, fmt.Errorf("check subagent turn ownership: %w", err)
-	}
-	if !owned {
-		return SubagentStatus{}, nil, storeerr.InvalidRequest(
-			errors.New("no turn with that turn_id belongs to the subagent"),
-		)
-	}
-	events, err := listTurnEventsForReadTx(
-		ctx,
-		r.transaction.q,
-		projectID,
-		status.AgentID,
-		turnID,
-		beforeSequence,
-		limit,
-	)
-	if err != nil {
-		return SubagentStatus{}, nil, err
-	}
-	return status, events, nil
 }
 
 func (s *Store) ListSubagents(

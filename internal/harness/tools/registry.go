@@ -306,13 +306,13 @@ func builtInToolRegistrations() []toolRegistration {
 			name:                   toolcatalog.ToolNameReadAgent,
 			semanticInputValidator: validateReadAgentInput,
 			handler:                toolHandler{Transactional: readAgent},
-			permissionModes:        commonPermissionModeHandlers(genericPermissionChallenge),
+			permissionModes:        commonPermissionModeHandlers(agentTargetPermissionChallenge),
 		},
 		{
 			name:                   toolcatalog.ToolNameSendAgentMessage,
 			semanticInputValidator: validateSendAgentMessageInput,
 			handler:                toolHandler{Transactional: sendAgentMessage},
-			permissionModes:        commonPermissionModeHandlers(genericPermissionChallenge),
+			permissionModes:        commonPermissionModeHandlers(agentTargetPermissionChallenge),
 		},
 		{
 			name:                   toolcatalog.ToolNameStopAgent,
@@ -352,27 +352,6 @@ func builtInToolRegistrations() []toolRegistration {
 			semanticInputValidator: validateDeleteScheduledMessageInput,
 			handler:                toolHandler{Transactional: deleteScheduledMessage},
 			permissionModes:        commonPermissionModeHandlers(genericPermissionChallenge),
-		},
-		{
-			name: toolcatalog.ToolNameListProjectAgents,
-			semanticInputValidator: func(raw json.RawMessage) error {
-				_, _, err := projectAgentPage(raw)
-				return err
-			},
-			handler:         toolHandler{Transactional: listProjectAgents},
-			permissionModes: commonPermissionModeHandlers(genericPermissionChallenge),
-		},
-		{
-			name:                   toolcatalog.ToolNameMessageAgent,
-			semanticInputValidator: validateMessageAgentInput,
-			handler:                toolHandler{Transactional: messageAgent},
-			permissionModes:        commonPermissionModeHandlers(agentTargetPermissionChallenge),
-		},
-		{
-			name:                   toolcatalog.ToolNameReadAgentEvents,
-			semanticInputValidator: validateReadAgentEventsInput,
-			handler:                toolHandler{Transactional: readAgentEvents},
-			permissionModes:        commonPermissionModeHandlers(agentTargetPermissionChallenge),
 		},
 		{
 			name:                   toolcatalog.ToolNameToolSearch,

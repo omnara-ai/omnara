@@ -31,12 +31,11 @@ func TestAlternatingPeerTimelineReadsStayWithinByteBudget(t *testing.T) {
 		ProjectID: toolsTestProjectID, CurrentConfigID: base.AgentConfig.ID, Name: "Peer",
 	})
 	require.NoError(t, err)
-	first := projectAgentCaller(t, base, map[string][]string{"read_agent_events": {projectAgentID(t, peer.ID)}})
+	first := agentCaller(t, base,
+		agentconfig.AgentAccess[string]{AgentIDs: []string{projectAgentID(t, peer.ID)}}, "read_agent")
 	source, err := agentconfig.ParseSource(agentconfig.SourceFormatJSON, []byte(first.AgentConfig.Source))
 	require.NoError(t, err)
-	source.Tools["read_agent_events"] = agentconfig.AgentConfigToolSource{
-		Config: json.RawMessage(fmt.Sprintf(`{"agent_ids":[%q]}`, projectAgentID(t, first.Agent.ID))),
-	}
+	source.Agents = &agentconfig.AgentAccess[string]{AgentIDs: []string{projectAgentID(t, first.Agent.ID)}}
 	change := integrationToolConfigChangeInput(t, base, source)
 	change.AgentID = peer.ID
 	config, err := store.ChangeAgentConfig(ctx, change)
@@ -63,7 +62,7 @@ func TestAlternatingPeerTimelineReadsStayWithinByteBudget(t *testing.T) {
 		require.NoError(t, err)
 		args := json.RawMessage(fmt.Sprintf(`{"agent_id":%q,"turn_id":%q}`, projectAgentID(t, target), turnID))
 		for j := range readsPerPeer {
-			calls[i] = append(calls[i], model.ToolCall{ID: fmt.Sprintf("read-%d", j), Name: "read_agent_events", Input: args})
+			calls[i] = append(calls[i], model.ToolCall{ID: fmt.Sprintf("read-%d", j), Name: "read_agent", Input: args})
 		}
 		peers[i].recordToolCalls(t, ctx, calls[i], base.Now)
 	}

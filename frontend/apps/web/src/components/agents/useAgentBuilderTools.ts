@@ -18,6 +18,7 @@ import { formatIssue } from '@/lib/agent-config-issues'
 
 type ToolPreviewDraft = Pick<
   BasicConfig,
+  | 'agents'
   | 'interactionHandlers'
   | 'tools'
   | 'mcpServers'
@@ -31,12 +32,9 @@ type ToolPreviewDraft = Pick<
 
 export function agentBuilderToolsDefinition(source: ToolPreviewDraft): AgentConfigToolsDefinition {
   return {
+    agents: source.agents,
     interaction_handlers: source.interactionHandlers,
-    tools: Object.fromEntries(
-      source.tools
-        .filter((tool) => tool.configDraft === undefined)
-        .map((tool) => [tool.name, toolWire(tool)]),
-    ),
+    tools: Object.fromEntries(source.tools.map((tool) => [tool.name, toolWire(tool)])),
     mcp: Object.fromEntries(
       source.mcpServers
         .filter((server) => server.name.trim() !== '' && server.url.trim() !== '')
@@ -102,6 +100,7 @@ function mcpPreviewWire(server: BasicMcpServer): McpEntry {
 
 export function useAgentBuilderTools(
   {
+    agents,
     interactionHandlers,
     tools,
     mcpServers,
@@ -114,13 +113,12 @@ export function useAgentBuilderTools(
   }: ToolPreviewDraft,
   scope: { orgId: string; projectId: string },
   format: ConfigSourceFormat,
-  ready: boolean,
 ) {
   const request = useMemo(() => {
-    if (!ready) return null
     try {
       return agentBuilderToolsRequest(
         {
+          agents,
           interactionHandlers,
           tools,
           mcpServers,
@@ -137,6 +135,7 @@ export function useAgentBuilderTools(
       return error instanceof Error ? error : new Error(String(error))
     }
   }, [
+    agents,
     interactionHandlers,
     tools,
     mcpServers,
@@ -147,7 +146,6 @@ export function useAgentBuilderTools(
     gitCredentials,
     advancedEntries,
     format,
-    ready,
   ])
   const query = useAgentConfigTools(
     scope.orgId,

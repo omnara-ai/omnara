@@ -38,7 +38,6 @@ type IntegrationToolDefinition struct {
 	IntegrationKind integrationdefinition.Kind
 	Scope           IntegrationToolScope
 	Description     string
-	ConfigSchema    json.RawMessage
 	CodeMode        bool
 	required        []string
 	properties      map[string]any
@@ -108,7 +107,6 @@ func (d IntegrationToolDefinition) Prepare(name string) (Entry, error) {
 			return Entry{}, err
 		}
 	}
-	entry.ConfigSchema = d.ConfigSchema
 	entry.CodeMode = d.CodeMode
 	return entry, nil
 }

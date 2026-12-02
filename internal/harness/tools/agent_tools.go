@@ -19,32 +19,6 @@ import (
 	"github.com/omnara-ai/omnara/internal/toolpermission"
 )
 
-func validateMessageAgentInput(raw json.RawMessage) error {
-	var input sendAgentMessageRequest
-	if err := decodeStrictToolRequest(toolcatalog.ToolNameMessageAgent, raw, &input); err != nil {
-		return err
-	}
-	if strings.TrimSpace(input.Message) == "" {
-		return errors.New("message is required")
-	}
-	_, err := publicid.Decode(publicid.KindAgent, input.AgentID)
-	return err
-}
-
-func validateReadAgentEventsInput(raw json.RawMessage) error {
-	input, err := resolveAgentTimelineRequest(toolcatalog.ToolNameReadAgentEvents, raw)
-	if err != nil {
-		return err
-	}
-	if input.TurnID != "" {
-		if _, err := publicid.Decode(publicid.KindAgentTurn, input.TurnID); err != nil {
-			return fmt.Errorf("turn_id: %w", err)
-		}
-	}
-	_, err = publicid.Decode(publicid.KindAgent, input.AgentID)
-	return err
-}
-
 func agentTargetPermissionChallenge(
 	ctx context.Context, e Executor, turn Turn, call model.ToolCall, mode permissionModeContext,
 ) (toolpermission.Request, error) {
@@ -84,49 +58,67 @@ func agentSummaryFromTarget(target executionstore.AgentToolTarget) (agentSummary
 	if err != nil {
 		return agentSummary{}, err
 	}
-	return agentSummary{AgentID: id, Name: target.Name, State: target.State,
-		LastActivityAt: target.LastActivityAt.UTC().Format(time.RFC3339)}, nil
+	return agentSummary{
+		AgentID: id, Relation: agentRelation(target.ParentID), Key: target.Key,
+		Name: target.Name, State: target.State, LastActivityAt: target.LastActivityAt.UTC().Format(time.RFC3339),
+		RunningProcessCount: target.RunningProcessCount, WorkingSubagentCount: target.WorkingSubagentCount,
+	}, nil
 }
 
-func projectAgentPage(raw json.RawMessage) (listing.KeysetCursor, int32, error) {
-	var input struct {
-		Cursor string `json:"cursor"`
-		Limit  *int32 `json:"limit"`
+func agentRelation(parentID uuid.UUID) string {
+	if parentID != uuid.Nil {
+		return "subagent"
 	}
-	if err := decodeStrictToolRequest(toolcatalog.ToolNameListProjectAgents, raw, &input); err != nil {
-		return listing.KeysetCursor{}, 0, err
+	return "peer"
+}
+
+func agentListPage(raw json.RawMessage) (executionstore.AgentListPage, error) {
+	input := struct {
+		Cursor   string  `json:"cursor"`
+		Limit    *int32  `json:"limit"`
+		Relation *string `json:"relation"`
+	}{Relation: new("all")}
+	var page executionstore.AgentListPage
+	if err := decodeStrictToolRequest(toolcatalog.ToolNameListAgents, raw, &input); err != nil {
+		return page, err
 	}
+	if input.Relation == nil || (*input.Relation != "all" && *input.Relation != "subagent" && *input.Relation != "peer") {
+		return page, errors.New("relation must be all, subagent, or peer")
+	}
+	page.Relation = *input.Relation
 	limit, err := publicevents.TimelineLimit(
 		input.Limit, toolcatalog.MaxAgentListPageSize, toolcatalog.MaxAgentListPageSize,
 	)
+	page.Limit = limit
 	if err != nil || input.Cursor == "" {
-		return listing.KeysetCursor{}, limit, err
+		return page, err
 	}
 	token, err := listing.DecodeKeysetToken(input.Cursor)
 	if err != nil {
-		return listing.KeysetCursor{}, 0, err
+		return page, err
 	}
 	id, err := publicid.Decode(publicid.KindAgent, token.ID)
-	return listing.KeysetCursor{Set: true, CreatedAt: token.CreatedAt, ID: id}, limit, err
+	page.After = listing.KeysetCursor{Set: true, CreatedAt: token.CreatedAt, ID: id}
+	return page, err
 }
 
-func listProjectAgents(ctx context.Context, call transactionalToolContext) (transactionalPhaseResult, error) {
-	after, limit, err := projectAgentPage(call.Call.Input)
+func listAgents(ctx context.Context, call transactionalToolContext) (transactionalPhaseResult, error) {
+	page, err := agentListPage(call.Call.Input)
 	if err != nil {
 		return nil, err
 	}
-	targets, err := call.Reader.ListConfiguredToolAgents(ctx, after, limit+1)
+	targets, err := call.Reader.ListConfiguredToolAgents(ctx, page)
 	if err != nil {
-		return failSubagentTransactionForStorageError("list_project_agents_failed", err)
+		return failSubagentTransactionForStorageError("list_agents_failed", err)
 	}
-	completion, err := projectAgentListCompletion(targets, int(limit))
+	completion, err := agentListCompletion(targets, int(page.Limit))
 	if err != nil {
 		return nil, err
 	}
-	return completeAgentToolRead(toolcatalog.ToolNameListProjectAgents, completion), nil
+	return completeAgentToolRead(toolcatalog.ToolNameListAgents, completion), nil
 }
 
-func projectAgentListCompletion(
+func agentListCompletion(
 	targets []executionstore.AgentToolTarget, limit int,
 ) (executionstore.ToolCallCompletionInput, error) {
 	var completion executionstore.ToolCallCompletionInput
@@ -174,37 +166,31 @@ func completeAgentToolRead(name string, completion executionstore.ToolCallComple
 		})
 }
 
-func messageAgent(ctx context.Context, call transactionalToolContext) (transactionalPhaseResult, error) {
-	var input sendAgentMessageRequest
-	if err := decodeStrictToolRequest(toolcatalog.ToolNameMessageAgent, call.Call.Input, &input); err != nil {
+func sendAgentMessage(ctx context.Context, call transactionalToolContext) (transactionalPhaseResult, error) {
+	input, err := resolveSendAgentMessageRequest(call.Call.Input)
+	if err != nil {
 		return nil, err
 	}
 	id, err := publicid.Decode(publicid.KindAgent, input.AgentID)
 	if err != nil {
 		return nil, err
 	}
-	command := executionstore.MessageAgentForToolCall(executionstore.MessageAgentInput{
+	command := executionstore.SendAgentMessageForToolCall(executionstore.SendAgentMessageInput{
 		TargetAgentID: id, Message: input.Message,
-	}, func(record executionstore.AgentInputRecord) (executionstore.ToolCallCompletionInput, error) {
-		inputID, err := publicid.Encode(publicid.KindAgentInput, record.ID)
-		if err != nil {
-			return executionstore.ToolCallCompletionInput{}, err
-		}
-		content, err := structuredToolResultContent(map[string]any{
-			"agent_id": input.AgentID, "input_id": inputID, "delivery": "queued",
-		})
+	}, func(target executionstore.AgentRecord) (executionstore.ToolCallCompletionInput, error) {
+		content, err := structuredToolResultContent(agentMessageDeliveredResult(input.AgentID, target))
 		if err != nil {
 			return executionstore.ToolCallCompletionInput{}, err
 		}
 		return successfulToolCallCompletion(content)
 	})
 	return executeInTransaction(command, func(err error) (transactionalPhaseResult, error) {
-		return failSubagentTransactionForStorageError("message_agent_failed", err)
+		return failSubagentTransactionForStorageError("send_agent_message_failed", err)
 	}), nil
 }
 
-func readAgentEvents(ctx context.Context, call transactionalToolContext) (transactionalPhaseResult, error) {
-	input, err := resolveAgentTimelineRequest(toolcatalog.ToolNameReadAgentEvents, call.Call.Input)
+func readAgent(ctx context.Context, call transactionalToolContext) (transactionalPhaseResult, error) {
+	input, err := resolveReadAgentRequest(call.Call.Input)
 	if err != nil {
 		return nil, err
 	}
@@ -220,7 +206,7 @@ func readAgentEvents(ctx context.Context, call transactionalToolContext) (transa
 		)
 		target, turns, err := call.Reader.ReadConfiguredAgentTurns(ctx, id, before, limit+1)
 		if err != nil {
-			return failSubagentTransactionForStorageError("read_agent_events_failed", err)
+			return failSubagentTransactionForStorageError("read_agent_failed", err)
 		}
 		summary, err := agentSummaryFromTarget(target)
 		if err != nil {
@@ -233,7 +219,7 @@ func readAgentEvents(ctx context.Context, call transactionalToolContext) (transa
 	} else {
 		turnID, err := publicid.Decode(publicid.KindAgentTurn, input.TurnID)
 		if err != nil {
-			return failSubagentTransaction("read_agent_events_failed", fmt.Errorf("turn_id: %w", err))
+			return failSubagentTransaction("read_agent_failed", fmt.Errorf("turn_id: %w", err))
 		}
 		before, _ := publicevents.SequenceBoundary(input.BeforeSequence, "before_sequence")
 		limit, _ := publicevents.TimelineLimit(
@@ -241,7 +227,7 @@ func readAgentEvents(ctx context.Context, call transactionalToolContext) (transa
 		)
 		target, events, err := call.Reader.ReadConfiguredAgentTurnEvents(ctx, id, turnID, before, limit+1)
 		if err != nil {
-			return failSubagentTransactionForStorageError("read_agent_events_failed", err)
+			return failSubagentTransactionForStorageError("read_agent_failed", err)
 		}
 		summary, err := agentSummaryFromTarget(target)
 		if err != nil {
@@ -256,5 +242,19 @@ func readAgentEvents(ctx context.Context, call transactionalToolContext) (transa
 	if err != nil {
 		return nil, err
 	}
-	return completeAgentToolRead(toolcatalog.ToolNameReadAgentEvents, completion), nil
+	return completeAgentToolRead(toolcatalog.ToolNameReadAgent, completion), nil
+}
+
+func agentMessageDeliveredResult(agentID string, target executionstore.AgentRecord) map[string]any {
+	message := "Message delivered. The agent reads it after its current model call and tool batch finish. " +
+		"Any open question or permission request is canceled."
+	if target.ParentAgentID != uuid.Nil {
+		message += " Your subagent automatically sends you its final answer."
+	} else {
+		message += " You will only receive a reply if this agent explicitly messages you."
+	}
+	return map[string]any{
+		"agent_id": agentID, "relation": agentRelation(target.ParentAgentID), "name": target.Name,
+		"delivered": true, "message": message,
+	}
 }

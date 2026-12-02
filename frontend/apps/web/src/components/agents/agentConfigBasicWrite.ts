@@ -153,6 +153,7 @@ export function applyToDocument(
     if (config.codeMode == null) del(['code_mode'])
     else set(['code_mode'], config.codeMode)
   }
+  applyWireChanges(['agents'], baseline?.agents, config.agents, set, del)
   applyList('memory_stores', config.memoryStores, baseline?.memoryStores ?? null)
   applyList('skills', config.skillIds, baseline?.skillIds ?? null)
   applyNamedEntries(
@@ -340,6 +341,5 @@ export function toolWire(tool: BasicTool): ToolEntry {
   if (tool.enabled === false) wire.enabled = false
   if (tool.permission != null) wire.permission = permissionWire(tool.permission)
   if (tool.deferred) wire.deferred = true
-  if (tool.config != null) wire.config = tool.config
   return wire
 }

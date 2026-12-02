@@ -34,12 +34,10 @@ func TestToolCallNarrowReads(t *testing.T) {
 		require.NoError(t, err)
 		summary, err := f.Store.Execution().GetToolCallSummary(ctx, testProjectID, f.AgentID, id)
 		require.NoError(t, err)
-		require.Equal(t, full.ID, summary.ID)
-		require.Equal(t, full.TurnID, summary.TurnID)
-		require.Equal(t, full.Input, summary.Input)
-		require.Equal(t, full.Outcome, summary.Outcome)
-		require.Equal(t, full.CompletedAt, summary.CompletedAt)
-		require.Equal(t, state, summary.State)
+		require.Equal(t, full.Summary(), summary)
+		status, err := f.Store.Execution().GetToolCallStatus(ctx, testProjectID, f.AgentID, id)
+		require.NoError(t, err)
+		require.Equal(t, executionstore.ToolCallStatus{Type: "custom", State: state}, status)
 	}
 	for _, scope := range [][3]uuid.UUID{
 		{uuid.New(), f.AgentID, id},
@@ -48,22 +46,26 @@ func TestToolCallNarrowReads(t *testing.T) {
 	} {
 		_, err := f.Store.Execution().GetToolCallSummary(ctx, scope[0], scope[1], scope[2])
 		require.ErrorIs(t, err, storeerr.ErrNotFound)
+		_, err = f.Store.Execution().GetToolCallStatus(ctx, scope[0], scope[1], scope[2])
+		require.ErrorIs(t, err, storeerr.ErrNotFound)
 	}
 
 	tx := integrationdb.BeginTx(t, ctx, f.Store.pool)
-	query := integrationdb.GeneratedQuery(t, "../internal/dbsqlc/tool_calls.sql.go", "GetToolCallSummary")
-	var raw []byte
-	require.NoError(t, tx.QueryRow(ctx,
-		"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+query, testProjectID, f.AgentID, id).Scan(&raw))
-	plan := integrationdb.ReadPlan(t, raw)
-	require.EqualValues(t, 1, plan.Rows)
-	plan.Walk(func(node integrationdb.PlanNode) {
-		require.NotEqual(t, "content_blocks", node.Relation)
-		switch node.Relation {
-		case "model_outputs", "model_call_contexts", "agent_configs", "agent_config_definitions":
-			require.LessOrEqual(t, node.Rows*node.Loops, float64(1))
-		}
-	})
+	for _, queryName := range []string{"GetToolCallSummary", "GetToolCallStatus"} {
+		query := integrationdb.GeneratedQuery(t, "../internal/dbsqlc/tool_calls.sql.go", queryName)
+		var raw []byte
+		require.NoError(t, tx.QueryRow(ctx, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+query,
+			testProjectID, f.AgentID, id).Scan(&raw))
+		plan := integrationdb.ReadPlan(t, raw)
+		require.EqualValues(t, 1, plan.Rows)
+		plan.Walk(func(node integrationdb.PlanNode) {
+			require.NotEqual(t, "content_blocks", node.Relation, "%s: %s", queryName, raw)
+			require.NotEqual(t, "model_outputs", node.Relation, "%s: %s", queryName, raw)
+			if queryName == "GetToolCallStatus" && node.Relation != "" {
+				require.Equal(t, "tool_calls", node.Relation, "%s", raw)
+			}
+		})
+	}
 }
 
 func TestRecoveryListFilterValidation(t *testing.T) {

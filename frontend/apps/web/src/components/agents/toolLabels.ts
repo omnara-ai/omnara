@@ -133,10 +133,10 @@ const toolDefs = {
       str(i.name) || str(i.agent) ? `the ${str(i.name) || str(i.agent)} subagent` : 'a subagent',
     noun: ['subagent', 'subagents'],
   },
-  read_agent: { verbs: check, target: () => 'on a subagent' },
-  send_agent_message: { verbs: ['message', 'Messaging', 'Messaged'], target: () => 'a subagent' },
+  read_agent: { verbs: check, target: () => 'on an agent' },
+  send_agent_message: { verbs: ['message', 'Messaging', 'Messaged'], target: () => 'an agent' },
   stop_agent: { verbs: stop, target: () => 'a subagent' },
-  list_agents: { verbs: list, target: () => 'subagents' },
+  list_agents: { verbs: list, target: () => 'agents' },
   tool_search: { verbs: search, target: (i) => `tools for ${quoted(i.pattern, 'a pattern')}` },
 } satisfies Record<string, ToolDef>
 const tools = new Map<string, ToolDef>(Object.entries(toolDefs))

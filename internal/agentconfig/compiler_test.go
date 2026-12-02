@@ -1528,13 +1528,13 @@ func TestStoredCustomToolWithLegacyEmptyDescription(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := json.RawMessage(fmt.Sprintf(
-				`{"tools":{"message_agent":{"type":"custom","enabled":%t,
+				`{"tools":{"send_agent_message":{"type":"custom","enabled":%t,
 				%s"input_schema":%s,"permission":{"mode":"always_ask","parameters":{}}}}}`,
 				tc.enabled, tc.descriptionField, schema,
 			))
 			contract, err := RuntimeContractFromCompiled(raw, hashJSON(t, raw))
 			require.NoError(t, err)
-			tool, present := runtimeToolByName(contract, "message_agent")
+			tool, present := runtimeToolByName(contract, "send_agent_message")
 			require.Equal(t, tc.enabled, present)
 			if tc.enabled {
 				require.Equal(t, toolcatalog.ToolTypeCustom, tool.Type)

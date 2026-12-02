@@ -1,5 +1,7 @@
+import { useToolCatalog } from '@omnara/react'
 import type { ReactNode } from 'react'
 
+import { AgentConfigAgentsField } from '@/components/agents/AgentConfigAgentsField'
 import { AgentConfigCodeModeField } from '@/components/agents/AgentConfigCodeModeField'
 import { AgentConfigGitCredentialsField } from '@/components/agents/AgentConfigGitCredentialsField'
 import { AgentConfigMachineSourcesField } from '@/components/agents/AgentConfigMachineSourcesField'
@@ -34,6 +36,8 @@ export function AgentConfigBasicForm({
   budget?: BudgetDraft
   advanced?: ReactNode
 }) {
+  const toolCatalog = useToolCatalog()
+
   return (
     <FieldGroup className="gap-5">
       {form.isManaged('instruction') && (
@@ -69,11 +73,7 @@ export function AgentConfigBasicForm({
             />
           )}
           {form.isManaged('tools') && (
-            <AgentConfigToolsSection
-              scope={{ orgId, projectId }}
-              catalog={form.toolCatalog}
-              form={form}
-            />
+            <AgentConfigToolsSection catalog={toolCatalog.data} form={form} />
           )}
           {Object.keys(form.interactionHandlers).length > 0 && (
             <AgentConfigSectionCard title="Integration capabilities" action={null}>
@@ -105,26 +105,12 @@ export function AgentConfigBasicForm({
               onUnavailableIdsChange={form.reportUnavailableSkillIds}
             />
           )}
-          {form.isManaged('subagents') && (
-            <AgentConfigSubagentsField
-              orgId={orgId}
-              projectId={projectId}
-              subagents={form.subagents}
-              parentReasoningEffort={form.model.reasoningEffort}
-              maxSubagents={form.maxSubagents}
-              maxDepth={form.maxDepth}
-              onSubagentsChange={form.setSubagents}
-              onMaxSubagentsChange={
-                form.isManaged('max_subagents') ? form.setMaxSubagents : undefined
-              }
-              onMaxDepthChange={form.isManaged('max_depth') ? form.setMaxDepth : undefined}
-            />
-          )}
+          <AgentRelationshipFields form={form} orgId={orgId} projectId={projectId} />
           {form.isManaged('mcp') && (
             <AgentConfigMcpServersField
               orgId={orgId}
               projectId={projectId}
-              permissionProfile={form.toolCatalog?.mcp_tool_permissions}
+              permissionProfile={toolCatalog.data?.mcp_tool_permissions}
               servers={form.mcpServers}
               onServersChange={form.setMcpServers}
               builderDraft={form.draft}
@@ -167,5 +153,41 @@ export function AgentConfigBasicForm({
         </div>
       </div>
     </FieldGroup>
+  )
+}
+
+function AgentRelationshipFields({
+  form,
+  orgId,
+  projectId,
+}: {
+  form: AgentBuilderForm
+  orgId: string
+  projectId: string
+}) {
+  return (
+    <>
+      {form.isManaged('agents') && (
+        <AgentConfigAgentsField
+          orgId={orgId}
+          projectId={projectId}
+          value={form.agents}
+          onChange={form.setAgents}
+        />
+      )}
+      {form.isManaged('subagents') && (
+        <AgentConfigSubagentsField
+          orgId={orgId}
+          projectId={projectId}
+          subagents={form.subagents}
+          parentReasoningEffort={form.model.reasoningEffort}
+          maxSubagents={form.maxSubagents}
+          maxDepth={form.maxDepth}
+          onSubagentsChange={form.setSubagents}
+          onMaxSubagentsChange={form.isManaged('max_subagents') ? form.setMaxSubagents : undefined}
+          onMaxDepthChange={form.isManaged('max_depth') ? form.setMaxDepth : undefined}
+        />
+      )}
+    </>
   )
 }

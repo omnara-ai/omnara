@@ -1,8 +1,6 @@
 package agentconfig
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"slices"
 
@@ -13,30 +11,40 @@ import (
 	"github.com/omnara-ai/omnara/internal/toolpermission"
 )
 
-type AgentToolConfig struct {
-	AgentIDs        []string `json:"agent_ids,omitempty"`
-	AgentProfileIDs []string `json:"agent_profile_ids,omitempty"`
+type AgentAccess[ID string | uuid.UUID] struct {
+	AllProjectAgents    bool  `json:"all_project_agents,omitempty"`
+	IncludeOwnSubagents *bool `json:"include_own_subagents,omitempty"`
+	AgentIDs            []ID  `json:"agent_ids,omitempty"`
+	AgentProfileIDs     []ID  `json:"agent_profile_ids,omitempty"`
 }
 
-type AgentSelectors struct {
-	AgentIDs   []uuid.UUID
-	ProfileIDs []uuid.UUID
+func (a AgentAccess[ID]) HasPeers() bool {
+	return a.AllProjectAgents || len(a.AgentIDs) > 0 || len(a.AgentProfileIDs) > 0
 }
 
-type AgentToolPolicy struct {
-	Original, Current AgentSelectors
+func (a AgentAccess[ID]) AllowsOwnSubagents() bool {
+	return a.IncludeOwnSubagents == nil || *a.IncludeOwnSubagents
 }
 
-func (policy AgentToolPolicy) Allows(id, profile uuid.UUID) bool {
-	matches := func(s AgentSelectors) bool {
-		return slices.Contains(s.AgentIDs, id) || (profile != uuid.Nil && slices.Contains(s.ProfileIDs, profile))
+type AgentToolPolicy struct{ Original, Current AgentAccess[uuid.UUID] }
+
+func (policy AgentToolPolicy) Allows(caller, id, parent, profile uuid.UUID) bool {
+	if id == caller {
+		return false
+	}
+	if parent != uuid.Nil {
+		return parent == caller && policy.Original.AllowsOwnSubagents() && policy.Current.AllowsOwnSubagents()
+	}
+	matches := func(s AgentAccess[uuid.UUID]) bool {
+		return s.AllProjectAgents || slices.Contains(s.AgentIDs, id) ||
+			(profile != uuid.Nil && slices.Contains(s.AgentProfileIDs, profile))
 	}
 	return matches(policy.Original) && matches(policy.Current)
 }
 
 func ResolveAgentToolPolicy(original, current RuntimeContract, name string) (AgentToolPolicy, error) {
-	if name != toolcatalog.ToolNameListProjectAgents && name != toolcatalog.ToolNameMessageAgent &&
-		name != toolcatalog.ToolNameReadAgentEvents {
+	if name != toolcatalog.ToolNameListAgents && name != toolcatalog.ToolNameSendAgentMessage &&
+		name != toolcatalog.ToolNameReadAgent {
 		return AgentToolPolicy{}, fmt.Errorf("tool %q does not support agent access", name)
 	}
 	before := slices.IndexFunc(original.Tools, func(tool RuntimeTool) bool { return tool.Name == name })
@@ -52,43 +60,33 @@ func ResolveAgentToolPolicy(original, current RuntimeContract, name string) (Age
 		!jsoncanonical.Equal(oldTool.Permission.Parameters, tool.Permission.Parameters) {
 		return AgentToolPolicy{}, fmt.Errorf("tool %q permissions changed; submit a new call", name)
 	}
-	originalTargets, err := parseAgentSelectors(oldTool.Config)
-	if err != nil {
-		return AgentToolPolicy{}, err
-	}
-	policy := AgentToolPolicy{Original: originalTargets, Current: originalTargets}
-	if !bytes.Equal(oldTool.Config, tool.Config) {
-		policy.Current, err = parseAgentSelectors(tool.Config)
-	}
-	return policy, err
+	return AgentToolPolicy{Original: original.Agents, Current: current.Agents}, nil
 }
 
-func parseAgentSelectors(raw json.RawMessage) (AgentSelectors, error) {
-	var config AgentToolConfig
-	if err := json.Unmarshal(raw, &config); err != nil {
-		return AgentSelectors{}, fmt.Errorf("invalid agent tool config: %w", err)
+func PublicAgentAccess(access *AgentAccess[uuid.UUID]) (*AgentAccess[string], error) {
+	return convertAgentAccess(access, publicid.Encode)
+}
+
+func convertAgentAccess[From, To string | uuid.UUID](
+	access *AgentAccess[From], convert func(publicid.Kind, From) (To, error),
+) (*AgentAccess[To], error) {
+	if access == nil {
+		return nil, nil //nolint:nilnil // A missing agents section stays omitted.
 	}
-	if len(config.AgentIDs)+len(config.AgentProfileIDs) == 0 {
-		return AgentSelectors{}, fmt.Errorf("agent tool config requires agents or profiles")
-	}
-	decode := func(kind publicid.Kind, values []string) ([]uuid.UUID, error) {
-		if len(values) > toolcatalog.MaxAgentToolTargets {
-			return nil, fmt.Errorf("too many %s selectors", kind)
+	result := &AgentAccess[To]{AllProjectAgents: access.AllProjectAgents, IncludeOwnSubagents: access.IncludeOwnSubagents}
+	for i, id := range access.AgentIDs {
+		value, err := convert(publicid.KindAgent, id)
+		if err != nil {
+			return nil, issueAt(jsonPointer("agents", "agent_ids", i), err)
 		}
-		ids := make([]uuid.UUID, 0, len(values))
-		for _, value := range values {
-			id, err := publicid.Decode(kind, value)
-			if err != nil {
-				return nil, fmt.Errorf("invalid %s selector: %w", kind, err)
-			}
-			ids = append(ids, id)
+		result.AgentIDs = append(result.AgentIDs, value)
+	}
+	for i, id := range access.AgentProfileIDs {
+		value, err := convert(publicid.KindAgentProfile, id)
+		if err != nil {
+			return nil, issueAt(jsonPointer("agents", "agent_profile_ids", i), err)
 		}
-		return ids, nil
+		result.AgentProfileIDs = append(result.AgentProfileIDs, value)
 	}
-	agents, err := decode(publicid.KindAgent, config.AgentIDs)
-	if err != nil {
-		return AgentSelectors{}, err
-	}
-	profiles, err := decode(publicid.KindAgentProfile, config.AgentProfileIDs)
-	return AgentSelectors{AgentIDs: agents, ProfileIDs: profiles}, err
+	return result, nil
 }

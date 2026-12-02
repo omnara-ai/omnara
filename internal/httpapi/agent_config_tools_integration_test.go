@@ -69,16 +69,6 @@ func TestResolveAgentConfigTools(t *testing.T) {
 		"source":        map[string]any{"instruction": "", "model": map[string]any{}},
 		"source_format": "json",
 	}
-	invalidConfig := request(map[string]any{
-		"source": "tools: {message_agent: {}}", "source_format": "yaml",
-	}, project.AdminToken, http.StatusBadRequest)
-	issues := testutil.RequireType[[]any](t, invalidConfig["issues"])
-	require.NotEmpty(t, issues)
-	require.Equal(t, "/tools/message_agent/config", testutil.RequireType[map[string]any](t, issues[0])["path"])
-	request(map[string]any{
-		"source":        "tools: {message_agent: {config: {agent_ids: [agt_aaaaaaaaaaaaaaaaaaaaaaaaae]}}}",
-		"source_format": "yaml",
-	}, project.AdminToken, http.StatusOK)
 	response := request(empty, project.AdminToken, http.StatusOK)
 	require.Empty(t, testutil.RequireType[[]any](t, response["tools"]), "ordinary configs grant no interaction tools")
 	mcp := request(map[string]any{

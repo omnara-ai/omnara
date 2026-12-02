@@ -2,10 +2,10 @@ package agentconfig
 
 import (
 	"fmt"
-	"github.com/google/uuid"
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/stretchr/testify/require"
 )
@@ -197,11 +197,9 @@ func TestSelfSubagentInheritsCustomOverridesAtDepthLimit(t *testing.T) {
 
 func TestSubagentCompiledFromStripsSpawningFromSelfForks(t *testing.T) {
 	result, err := Compile(SourceFormatYAML, []byte(validAgentSource(`
+agents: {agent_ids: [agt_aaaaaaaaaaaaaaaaaaaaaaaaae]}
 tools:
   run_command: {}
-  message_agent:
-    config:
-      agent_ids: [agt_aaaaaaaaaaaaaaaaaaaaaaaaae]
   spawn_agent:
     permission:
       mode: always_ask
@@ -220,7 +218,7 @@ max_subagents: 2
 	}
 	base := result.Compiled
 	child := SubagentCompiledFrom(base, base.Subagents["fork"], SubagentDepth{Depth: 1})
-	require.JSONEq(t, string(base.Tools["message_agent"].Config), string(child.Tools["message_agent"].Config))
+	require.Equal(t, base.Agents, child.Agents)
 	if child.Subagents != nil || child.MaxSubagents != nil {
 		t.Fatalf("self fork kept subagents: %+v", child)
 	}

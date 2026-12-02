@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -40,6 +39,7 @@ type Compiled struct {
 	InteractionHandlers map[string]IntegrationCapabilityCompiled `json:"interaction_handlers,omitempty"`
 	GitCredentials      *GitCredentialsCompiled                  `json:"git_credentials,omitempty"`
 	Skills              []SkillCompiled                          `json:"skills,omitempty"`
+	Agents              *AgentAccess[uuid.UUID]                  `json:"agents,omitempty"`
 	Subagents           map[string]SubagentCompiled              `json:"subagents,omitempty"`
 	MaxSubagents        *int                                     `json:"max_subagents,omitempty"`
 	MaxDepth            *int                                     `json:"max_depth,omitempty"`
@@ -115,7 +115,6 @@ type MachineSourceCompiled struct {
 }
 
 type ToolCompiled struct {
-	Config        json.RawMessage          `json:"config,omitempty"`
 	IntegrationID uuid.UUID                `json:"integration_id,omitzero"`
 	Enabled       bool                     `json:"enabled"`
 	Type          string                   `json:"type,omitempty"`
@@ -231,6 +230,10 @@ func compile(source AgentConfigSource, opts CompileOptions) (Compiled, error) {
 		Version:     source.Version,
 		Instruction: strings.TrimSpace(source.Instruction),
 		Model:       compiledModel.model,
+	}
+	compiled.Agents, err = convertAgentAccess(source.Agents, publicid.Decode)
+	if err != nil {
+		return Compiled{}, err
 	}
 	machines, err := compileMachineSources(source.MachineSources, opts)
 	if err != nil {
@@ -363,7 +366,13 @@ func missingDefaultToolNames(source AgentConfigSource) []string {
 		names = append(names, toolcatalog.ToolNameListGitHubRepositories)
 	}
 	if len(source.Subagents) > 0 {
-		names = append(names, toolcatalog.SubagentToolNames()...)
+		names = append(names, toolcatalog.ToolNameSpawnAgent, toolcatalog.ToolNameStopAgent)
+	}
+	if (len(source.Subagents) > 0 && (source.Agents == nil || source.Agents.AllowsOwnSubagents())) ||
+		(source.Agents != nil && source.Agents.HasPeers()) {
+		names = append(names,
+			toolcatalog.ToolNameListAgents, toolcatalog.ToolNameReadAgent, toolcatalog.ToolNameSendAgentMessage,
+		)
 	}
 	for _, store := range source.MemoryStores {
 		if store.Access == MemoryStoreAccessReadWrite {
@@ -489,17 +498,12 @@ func compileCatalogTool(entry toolcatalog.Entry, source AgentConfigToolSource) (
 			return ToolCompiled{}, issueAt(jsonPointer("tools", entry.Name, "permission"), err)
 		}
 	}
-	config, err := compileToolConfig(source.Config, entry.Name, entry.ConfigSchema)
-	if err != nil {
-		return ToolCompiled{}, issueAt(jsonPointer("tools", entry.Name, "config"), err)
-	}
 	if source.CodeMode != nil && !entry.CodeMode {
 		return ToolCompiled{}, issuef(
 			jsonPointer("tools", entry.Name, "code_mode"), "tool %q cannot be called from commands", entry.Name,
 		)
 	}
 	return ToolCompiled{
-		Config:     config,
 		CodeMode:   source.CodeMode,
 		Enabled:    source.Enabled == nil || *source.Enabled,
 		Permission: permission,
@@ -512,10 +516,6 @@ func compileCustomTool(
 	source AgentConfigToolSource,
 	enabled bool,
 ) (ToolCompiled, error) {
-	config, err := compileToolConfig(source.Config, name, json.RawMessage(customToolConfigSchema))
-	if err != nil {
-		return ToolCompiled{}, issueAt(jsonPointer("tools", name, "config"), err)
-	}
 	if strings.TrimSpace(source.Description) == "" {
 		return ToolCompiled{}, issuef(jsonPointer("tools", name, "description"), "is required")
 	}
@@ -546,7 +546,6 @@ func compileCustomTool(
 		}
 	}
 	return ToolCompiled{
-		Config:      config,
 		Enabled:     enabled,
 		Type:        toolcatalog.ToolTypeCustom,
 		Permission:  permission,
@@ -555,31 +554,6 @@ func compileCustomTool(
 		Description: strings.TrimSpace(source.Description),
 		InputSchema: schema,
 	}, nil
-}
-
-const customToolConfigSchema = `{"type":"object"}`
-
-func compileToolConfig(raw json.RawMessage, name string, schema json.RawMessage) (json.RawMessage, error) {
-	if len(schema) == 0 {
-		if len(raw) > 0 {
-			return nil, fmt.Errorf("tool %q does not support config", name)
-		}
-		return nil, nil
-	}
-	absent := len(raw) == 0
-	if absent {
-		raw = json.RawMessage(`{}`)
-	}
-	if err := jsonschema.Validate(schema, raw); err != nil {
-		if absent {
-			return nil, errors.New("is required")
-		}
-		return nil, err
-	}
-	if absent {
-		return nil, nil
-	}
-	return jsoncanonical.Canonical(raw)
 }
 
 func compileMachineSources(sources []AgentConfigMachineSource, opts CompileOptions) ([]MachineSourceCompiled, error) {

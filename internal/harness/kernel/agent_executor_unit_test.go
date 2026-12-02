@@ -318,7 +318,6 @@ func TestToolSpecDerivedSets(t *testing.T) {
 		{
 			Name:       "run_command",
 			Permission: toolpermission.DefaultSelection(toolpermission.ModeAlwaysAllow),
-			Config:     json.RawMessage(`{"setting":"host value"}`),
 		},
 		{Name: "lookup_customer"},
 	}
@@ -328,9 +327,6 @@ func TestToolSpecDerivedSets(t *testing.T) {
 		t.Fatalf("tool spec set = %+v", byName)
 	}
 	executable := executableToolSet(specs)
-	if string(executable["run_command"].Config) != string(specs[0].Config) {
-		t.Fatal("executable tool lost its host configuration")
-	}
 	if executable["run_command"].Permission.Mode != toolpermission.ModeAlwaysAllow ||
 		len(executable) != 2 {
 		t.Fatalf("executable tool set = %+v", executable)

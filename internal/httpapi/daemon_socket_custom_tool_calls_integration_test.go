@@ -36,13 +36,8 @@ func TestDaemonSocketProgramCustomToolCalls(t *testing.T) {
 	t.Parallel()
 	f := newDaemonProgramToolCallFixture(t)
 	f.acceptProcess(t)
-	source := strings.Replace(programToolAgentYAML(true, "storage_list"), "code_mode:\n",
-		customProgramToolsYAML+"code_mode:\n", 1)
-	setQueue := func(queue string) {
-		f.changeConfig(t, strings.Replace(source, "  create_ticket:\n",
-			"  create_ticket:\n    config: {queue: "+queue+"}\n", 1))
-	}
-	setQueue("support")
+	f.changeConfig(t, strings.Replace(programToolAgentYAML(true, "storage_list"), "code_mode:\n",
+		customProgramToolsYAML+"code_mode:\n", 1))
 	ctx := t.Context()
 	agentPath := "/api/v1/orgs/" + f.project.OrgID + "/projects/" + f.project.ProjectID + "/agents/" +
 		testPublicID(t, publicid.KindAgent, f.process.AgentUUID)
@@ -98,20 +93,6 @@ func TestDaemonSocketProgramCustomToolCalls(t *testing.T) {
 	require.Equal(t, "ready", call["state"], "a command that stops waiting leaves the call pending")
 	require.Equal(t, "program", call["caller"])
 	require.Equal(t, "custom", call["type"])
-	require.Equal(t, map[string]any{"queue": "support"}, call["config"])
-	setQueue("escalations")
-	get := func(path string) map[string]any {
-		return requestJSONWithHeaders(t, f.handler, http.MethodGet, path, "", "", http.StatusOK, admin)
-	}
-	call = get(agentPath + "/tool-calls/" + waiting.ToolCallID)
-	require.Equal(t, map[string]any{"queue": "escalations"}, call["config"])
-	require.Equal(t, map[string]any{"title": "Broken build"}, call["input"])
-	parent, ok := call["parent_tool_call_id"].(string)
-	require.True(t, ok)
-	for _, filter := range []string{"", "&parent_tool_call_id=" + parent} {
-		page := get(agentPath + "/tool-calls?type=custom&state=ready" + filter)
-		require.Equal(t, []any{call}, page["data"])
-	}
 	pending := requestJSONWithHeaders(t, f.handler, http.MethodGet, "/api/v1/orgs/"+f.project.OrgID+"/projects/"+
 		f.project.ProjectID+"/tool-calls?type=custom&state=ready", "", "", http.StatusOK, admin)
 	items, ok := pending["data"].([]any)
@@ -119,7 +100,7 @@ func TestDaemonSocketProgramCustomToolCalls(t *testing.T) {
 	require.Len(t, items, 1, "the call's runner finds it among the project's unfinished calls")
 	item, ok := items[0].(map[string]any)
 	require.True(t, ok)
-	require.Equal(t, call, item)
+	require.Equal(t, waiting.ToolCallID, item["id"])
 
 	rerun := f.socket()
 	again := offer
@@ -129,7 +110,6 @@ func TestDaemonSocketProgramCustomToolCalls(t *testing.T) {
 	submitted := submit(waiting.ToolCallID,
 		`{"outcome":"succeeded","content_blocks":[{"type":"structured_data","value":{"ticket":"T-1"}}]}`,
 		http.StatusCreated)
-	require.Equal(t, get(agentPath+"/tool-calls/"+waiting.ToolCallID), submitted["tool_call"])
 	toolResult, ok := submitted["tool_result"].(map[string]any)
 	require.True(t, ok)
 	require.NotContains(t, toolResult, "event_id", "a command's result is not an agent event")

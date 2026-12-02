@@ -19,8 +19,12 @@ func publicCompiledDefinition(raw json.RawMessage) (openapi.CompiledAgentConfig,
 	if err != nil {
 		return openapi.CompiledAgentConfig{}, err
 	}
+	agents, err := agentconfig.PublicAgentAccess(compiled.Agents)
+	if err != nil {
+		return openapi.CompiledAgentConfig{}, err
+	}
 	response := openapi.CompiledAgentConfig{
-		Version: compiled.Version, Instruction: compiled.Instruction,
+		Agents: agents, Version: compiled.Version, Instruction: compiled.Instruction,
 		MaxDepth: compiled.MaxDepth, MaxSubagents: compiled.MaxSubagents,
 		Model: openapi.CompiledAgentModel{
 			ConfiguredModelId:      modelID,
@@ -70,7 +74,7 @@ func publicCompiledDefinition(raw json.RawMessage) (openapi.CompiledAgentConfig,
 		projected := openapi.CompiledTool{
 			Enabled: tool.Enabled, Type: openapi.CompiledToolType(tool.Type), Permission: tool.Permission,
 			Deferred: tool.Deferred, CodeMode: tool.CodeMode,
-			Config: tool.Config, Description: tool.Description, InputSchema: tool.InputSchema,
+			Description: tool.Description, InputSchema: tool.InputSchema,
 		}
 		if tool.IntegrationID != uuid.Nil {
 			projected.IntegrationId, err = publicCompiledID(publicid.KindIntegration, tool.IntegrationID)

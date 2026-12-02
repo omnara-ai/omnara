@@ -61,20 +61,21 @@ func TestReadAgentTimelinePreservesEventContent(t *testing.T) {
 }
 
 func TestReadAgentTimelinePages(t *testing.T) {
-	status := executionstore.SubagentStatus{
-		AgentID: uuid.New(), Name: "Researcher", Key: "research", State: "working", LastActivityAt: time.Now(),
+	status := executionstore.AgentToolTarget{
+		ParentID: uuid.New(), ID: uuid.New(), Name: "Researcher", Key: "research",
+		State: "working", LastActivityAt: time.Now(),
 	}
-	summary, err := agentSummaryFromStatus(status)
+	summary, err := agentSummaryFromTarget(status)
 	require.NoError(t, err)
 	event := readAgentEventFixture("agent_input")
-	event.AgentID = status.AgentID
+	event.AgentID = status.ID
 	answer := readAgentEventFixture("model_output")
 	answer.Sequence = 8
 	answer.ContentBlocks = json.RawMessage(`[{"type":"text","text":"The build failed because a dependency is missing"}]`)
 	checkpoint := readAgentEventFixture("context_checkpoint")
 	checkpoint.Sequence = 9
 	turn := executionstore.AgentTurnReadRecord{
-		AgentTurnRecord: executionstore.AgentTurnRecord{ID: event.TurnID, AgentID: status.AgentID, TurnSequence: 3},
+		AgentTurnRecord: executionstore.AgentTurnRecord{ID: event.TurnID, AgentID: status.ID, TurnSequence: 3},
 		EventCount:      4, StartedAt: event.CreatedAt, UpdatedAt: event.CreatedAt,
 		OpeningEvents: []executionstore.AgentEventReadRecord{event}, LatestEvent: checkpoint, LatestSemanticEvent: answer,
 	}
@@ -95,7 +96,7 @@ func TestReadAgentTimelinePages(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(value, &page))
 	require.Equal(t, "Researcher", page.Agent.Name)
-	id, err := publicid.Encode(publicid.KindAgent, status.AgentID)
+	id, err := publicid.Encode(publicid.KindAgent, status.ID)
 	require.NoError(t, err)
 	require.Equal(t, id, page.Agent.AgentID)
 	require.Len(t, page.Turns, 2)
@@ -139,8 +140,8 @@ func TestReadAgentTimelinePages(t *testing.T) {
 }
 
 func TestReadAgentEmptyTimelinePages(t *testing.T) {
-	status := executionstore.SubagentStatus{AgentID: uuid.New()}
-	summary, err := agentSummaryFromStatus(status)
+	status := executionstore.AgentToolTarget{ID: uuid.New()}
+	summary, err := agentSummaryFromTarget(status)
 	require.NoError(t, err)
 	turns, err := readAgentTurnsContent(summary, nil, 10)
 	require.NoError(t, err)
@@ -162,8 +163,8 @@ func TestReadAgentTurnSummaryIncludesEachEventOnce(t *testing.T) {
 	answer.ContentBlocks = json.RawMessage(`[{"type":"text","text":"Finished answer"}]`)
 	checkpoint := readAgentEventFixture("context_checkpoint")
 	checkpoint.Sequence = answer.Sequence + 1
-	status := executionstore.SubagentStatus{AgentID: opening.AgentID}
-	summary, err := agentSummaryFromStatus(status)
+	status := executionstore.AgentToolTarget{ID: opening.AgentID}
+	summary, err := agentSummaryFromTarget(status)
 	require.NoError(t, err)
 	for _, test := range []struct {
 		name             string
@@ -336,8 +337,9 @@ func TestReadAgentTimelineBytePagination(t *testing.T) {
 			OpeningEvents:   []executionstore.AgentEventReadRecord{e},
 		}
 	}
-	summary := agentSummary{AgentID: "agt_test", State: "idle", LastActivityAt: time.Now().UTC().Format(time.RFC3339)}
-	schema := builtInOutputSchema(t, "read_agent_events")
+	summary := agentSummary{
+		Relation: "peer", AgentID: "agt_test", State: "idle", LastActivityAt: time.Now().UTC().Format(time.RFC3339)}
+	schema := builtInOutputSchema(t, "read_agent")
 	for _, turnPage := range []bool{false, true} {
 		seen := map[int64]bool{}
 		before := int64(len(records) + 1)

@@ -1,7 +1,6 @@
 import type { OmnaraClient } from './client'
 import { CustomToolDeliveryError, deliverToolResult, toolError } from './custom-tool-request'
 import type {
-  CustomToolCall,
   CustomToolCallRef,
   CustomToolHandler,
   CustomToolObservation,
@@ -91,9 +90,7 @@ export async function executeCustomTool(
   let handlerOutcome: 'succeeded' | 'failed' | 'deferred' | 'canceled' = 'canceled'
   let body: SubmitToolCallResultRequest
   try {
-    const handlerCall: CustomToolCall = { ...call, input: current.input, signal }
-    if (current.config !== undefined) handlerCall.config = current.config
-    const result = await options.handler(handlerCall)
+    const result = await options.handler({ ...call, input: current.input, signal })
     if (task.completed) return { status: 'completed' }
     if (result.outcome === 'deferred') {
       signal.throwIfAborted()

@@ -14,18 +14,15 @@ import { CustomToolDialog } from '@/components/agents/CustomToolDialog'
 import type { AgentBuilderForm } from '@/components/agents/useAgentBuilderForm'
 
 export function AgentConfigToolsSection({
-  scope,
   catalog,
   form,
 }: {
-  scope?: { orgId: string; projectId: string }
   catalog?: ToolCatalog
   form: AgentBuilderForm
 }) {
   const [editing, setEditing] = useState<AdvancedConfigEntry | 'new' | null>(null)
   return (
     <AgentConfigToolsField
-      scope={scope}
       catalog={catalog}
       tools={form.tools}
       reservedNames={form.reservedToolNames}

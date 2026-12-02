@@ -10276,6 +10276,8 @@ components:
       additionalProperties: false
       required: [instruction, model]
       properties:
+        agents:
+          $ref: '#/components/schemas/AgentConfigDefinitionAgents'
         code_mode:
           description: Lets commands the agent runs call its tools with `omnarad call`. Off by default.
           $ref: '#/components/schemas/AgentConfigDefinitionCodeMode'
@@ -10337,6 +10339,8 @@ components:
       type: object
       additionalProperties: true
       properties:
+        agents:
+          $ref: '#/components/schemas/AgentConfigDefinitionAgents'
         git_credentials:
           $ref: '#/components/schemas/AgentConfigDefinitionGitCredentials'
         interaction_handlers:
@@ -10354,6 +10358,38 @@ components:
         tools:
           $ref: '#/components/schemas/AgentConfigDefinitionTools'
       x-go-type: json.RawMessage
+    AgentConfigDefinitionAgents:
+      description: Targets for the agent's list_agents, read_agent, and send_agent_message tools in its project.
+      type: object
+      additionalProperties: false
+      properties:
+        all_project_agents:
+          type: boolean
+          description: Allow all other top-level agents in the project. Defaults to false.
+        include_own_subagents:
+          type: boolean
+          description: Allow the caller's own direct children. Defaults to true.
+        agent_ids:
+          type: array
+          maxItems: 100
+          uniqueItems: true
+          items:
+            type: string
+            pattern: '^agt_[a-z2-7]{25}[aeimquy4]$'
+            not:
+              enum: [agt_aaaaaaaaaaaaaaaaaaaaaaaaaa]
+        agent_profile_ids:
+          type: array
+          maxItems: 100
+          uniqueItems: true
+          items:
+            type: string
+            pattern: '^aprf_[a-z2-7]{25}[aeimquy4]$'
+            not:
+              enum: [aprf_aaaaaaaaaaaaaaaaaaaaaaaaaa]
+      x-go-type: agentconfig.AgentAccess[string]
+      x-go-type-import:
+        path: github.com/omnara-ai/omnara/internal/agentconfig
     AgentConfigDefinitionCodeMode:
       description: >-
         Code mode lets commands started by run_command call the agent's tools
@@ -10778,10 +10814,6 @@ components:
       type: object
       additionalProperties: false
       properties:
-        config:
-          description: Fixed executor settings, separate from model arguments. Catalog tools specify their supported settings with config_schema. Custom tool handlers receive an optional JSON object.
-          type: object
-          additionalProperties: true
         code_mode:
           description: >-
             Whether commands can call the tool with `omnarad call` when code mode is on. Only for
@@ -13417,10 +13449,6 @@ components:
       additionalProperties: false
       required: [name, description, default_permission, permission_modes]
       properties:
-        config_schema:
-          description: JSON Schema for optional user-authored tool configuration. Configuration is required when this schema requires fields.
-          type: object
-          additionalProperties: true
         name:
           description: >-
             Name to list under tools in an agent config to enable this tool.
@@ -13776,6 +13804,8 @@ components:
       description: Read-only saved compiled configuration, including default tools and derived subagent overrides.
       required: [instruction, model]
       properties:
+        agents:
+          $ref: '#/components/schemas/AgentConfigDefinitionAgents'
         version:
           type: string
           x-go-type-skip-optional-pointer: true
@@ -13913,11 +13943,6 @@ components:
       additionalProperties: false
       required: [enabled, permission]
       properties:
-        config:
-          type: object
-          additionalProperties: true
-          x-go-type: json.RawMessage
-          x-go-type-skip-optional-pointer: true
         integration_id:
           $ref: '#/components/schemas/IntegrationID'
           x-go-type: publicid.ID
@@ -15435,12 +15460,6 @@ components:
           $ref: '#/components/schemas/ToolCallID'
         name:
           type: string
-        config:
-          description: Tool settings from the originating model call's configuration or, for program calls, the agent's current configuration at read time.
-          type: object
-          additionalProperties: true
-          x-go-type: json.RawMessage
-          x-go-type-skip-optional-pointer: true
         input:
           $ref: '#/components/schemas/ToolInput'
         type:

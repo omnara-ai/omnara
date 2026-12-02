@@ -1,4 +1,3 @@
-import { useToolCatalog } from '@omnara/react'
 import type { AgentConfigDefinition, AgentConfigDefinitionInteractionHandler } from '@omnara/sdk'
 import { useMemo, useState } from 'react'
 
@@ -14,7 +13,6 @@ import { basicConfigProblems } from '@/components/agents/agentConfigProblems'
 import type { BasicConfigSession } from '@/components/agents/agentConfigSession'
 import { type BasicSubagent, maxDepthValid } from '@/components/agents/agentConfigSubagents'
 import type { BasicTool } from '@/components/agents/AgentConfigToolsField'
-import { toolConfigValid } from '@/components/agents/agentToolConfig'
 import { useAgentBuilderTools } from '@/components/agents/useAgentBuilderTools'
 import { type SecretRow, type TextRow } from '@/components/key-value/keyValueRows'
 import {
@@ -71,6 +69,7 @@ export interface BasicConfig {
   codeMode: AgentConfigDefinition['code_mode']
   mcpServers: BasicMcpServer[]
   skillIds: string[]
+  agents?: AgentConfigDefinition['agents']
   memoryStores: BasicMemoryStore[]
   subagents: BasicSubagent[]
   maxSubagents: string
@@ -130,42 +129,7 @@ export function useAgentBuilderForm(
       : (session.initialDraft ?? emptyBasicConfig),
   )
   const [initialDraft] = useState(draft)
-  const toolCatalog = useToolCatalog()
-  const baselineTools = (session.initialDraft ?? initialDraft).tools
-  const { invalidTools, previewTools, unfinishedToolEdit } = useMemo(() => {
-    const schemas = new Map(
-      toolCatalog.data?.built_in_tools.map((entry) => [entry.name, entry.config_schema]),
-    )
-    const originals = new Map(baselineTools.map((tool) => [tool.name, tool]))
-    const invalidTools: BasicTool[] = []
-    const previewTools: BasicTool[] = []
-    let unfinishedToolEdit = false
-    for (const tool of draft.tools) {
-      const valid = toolCatalog.data
-        ? toolConfigValid(tool, schemas.get(tool.name))
-        : tool.configDraft === undefined
-      if (valid) {
-        previewTools.push(tool)
-        continue
-      }
-      invalidTools.push(tool)
-      const original = originals.get(tool.name)
-      if (
-        !original ||
-        original.configDraft !== tool.configDraft ||
-        JSON.stringify(original.config) !== JSON.stringify(tool.config)
-      ) {
-        unfinishedToolEdit = true
-      }
-    }
-    return { invalidTools, previewTools, unfinishedToolEdit }
-  }, [draft.tools, baselineTools, toolCatalog.data])
-  const tools = useAgentBuilderTools(
-    { ...draft, tools: previewTools },
-    scope,
-    session.sourceFormat,
-    draft.tools.length === 0 || !toolCatalog.isPending,
-  )
+  const tools = useAgentBuilderTools(draft, scope, session.sourceFormat)
   const [unavailableSkillIds, setUnavailableSkillIds] = useState<string[]>([])
   const [unavailableSourceIds, setUnavailableSourceIds] = useState<string[]>([])
   const [modelUnavailable, setModelUnavailable] = useState(false)
@@ -177,15 +141,11 @@ export function useAgentBuilderForm(
   )
   const validationIssues = evaluated.issues
   const problems = [
-    ...basicConfigProblems(
-      draft,
-      {
-        modelUnavailable,
-        unavailableSourceIds,
-        unavailableSkillIds,
-      },
-      invalidTools,
-    ),
+    ...basicConfigProblems(draft, {
+      modelUnavailable,
+      unavailableSourceIds,
+      unavailableSkillIds,
+    }),
     ...validationIssues.map((issue) => issue.message),
   ]
 
@@ -195,15 +155,13 @@ export function useAgentBuilderForm(
 
   return {
     draft,
-    toolCatalog: toolCatalog.data,
     sourceFormat: session.sourceFormat,
     dirty:
-      unfinishedToolEdit ||
       evaluated.yaml !== initialYaml ||
       (validationIssues.length > 0 &&
         draftFingerprint(draft) !== draftFingerprint(session.initialDraft ?? initialDraft)),
     validationIssues,
-    unappliedChanges: evaluated.unappliedChanges || unfinishedToolEdit,
+    unappliedChanges: evaluated.unappliedChanges,
     advancedEntries: draft.advancedEntries ?? [],
     reservedToolNames: (draft.advancedEntries ?? [])
       .filter((entry) => !entry.removed && entry.path[0] === 'tools')
@@ -246,6 +204,10 @@ export function useAgentBuilderForm(
     gitCredentials: draft.gitCredentials,
     codeMode: draft.codeMode,
     skillIds: draft.skillIds,
+    agents: draft.agents,
+    setAgents: (agents: BasicConfig['agents']) => {
+      patch({ agents })
+    },
     memoryStores: draft.memoryStores,
     mcpServers: draft.mcpServers,
     subagents: draft.subagents,
