@@ -73,14 +73,14 @@ func TestIntegrationSubscriptionsHTTPPaginationAndDetachReplay(t *testing.T) {
 	data := testutil.RequireType[[]any](t, page["data"])
 	require.Equal(t, []any{third, second}, data)
 	cursor := testutil.RequireType[string](t, page["next_cursor"])
-	decoded, err := listing.DecodeKeysetToken(cursor)
+	decoded, err := listing.DecodeKeysetToken(cursor, "")
 	require.NoError(t, err)
 	mustPublicHTTPID(t, publicid.KindIntegrationSubscription, decoded.ID)
 	last := requestJSONWithHeaders(t, f.handler, http.MethodGet, path+"?limit=2&cursor="+url.QueryEscape(cursor),
 		"", "", http.StatusOK, headers)
 	require.Equal(t, []any{first}, last["data"])
 	require.Nil(t, last["next_cursor"])
-	wrongKind, err := listing.EncodeKeysetToken(time.Now(), agentID)
+	wrongKind, err := listing.EncodeKeysetToken(time.Now(), agentID, "")
 	require.NoError(t, err)
 	for _, query := range []string{
 		"?limit=0", "?limit=101", "?limit=garbage", "?cursor=bad", "?cursor=" + url.QueryEscape(wrongKind),

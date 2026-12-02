@@ -68,7 +68,7 @@ func TestParseOpenAPIPageParamsCursorRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode public id: %v", err)
 	}
-	token, err := listing.EncodeKeysetToken(createdAt, publicID)
+	token, err := listing.EncodeKeysetToken(createdAt, publicID, "")
 	if err != nil {
 		t.Fatalf("encode cursor: %v", err)
 	}
@@ -90,7 +90,7 @@ func TestParseOpenAPIPageParamsCursorRoundTrip(t *testing.T) {
 }
 
 func TestParseOpenAPIPageParamsCursorMalformed(t *testing.T) {
-	token, err := listing.EncodeKeysetToken(time.Date(2026, 6, 22, 8, 30, 15, 0, time.UTC), testCursorPublicID)
+	token, err := listing.EncodeKeysetToken(time.Date(2026, 6, 22, 8, 30, 15, 0, time.UTC), testCursorPublicID, "")
 	if err != nil {
 		t.Fatalf("encode cursor: %v", err)
 	}

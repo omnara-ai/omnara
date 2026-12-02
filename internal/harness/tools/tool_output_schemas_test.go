@@ -358,9 +358,11 @@ func TestProjectAgentListPagesPreserveEverySummaryWithinBudget(t *testing.T) {
 		require.NoError(t, err)
 		expected = append(expected, summary.AgentID)
 	}
+	req, err := agentListPage(json.RawMessage(`{}`), uuid.New())
+	require.NoError(t, err)
 	var seen []string
 	for len(seen) < len(targets) {
-		completion, err := agentListCompletion(targets[len(seen):], toolcatalog.MaxAgentListPageSize)
+		completion, err := agentListCompletion(targets[len(seen):], req)
 		require.NoError(t, err)
 		require.LessOrEqual(t, len(completion.ResultContentParts), executionstore.ToolResultInlineBudgetBytes)
 		raw := firstStructuredValue(t, completion.ResultContentParts)
@@ -375,7 +377,7 @@ func TestProjectAgentListPagesPreserveEverySummaryWithinBudget(t *testing.T) {
 			seen = append(seen, agent.AgentID)
 		}
 		if len(seen) < len(targets) {
-			key, err := listing.DecodeKeysetToken(page.Next)
+			key, err := listing.DecodeKeysetToken(page.Next, req.cursorScope)
 			require.NoError(t, err)
 			require.Equal(t, seen[len(seen)-1], key.ID)
 			require.Equal(t, targets[len(seen)-1].CreatedAt, key.CreatedAt)

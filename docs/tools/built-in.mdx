@@ -465,7 +465,7 @@ Cancels the current work of the subagent identified by `agent_id` and leaves it 
 
 ### `list_agents`
 
-Lists active allowed agents in creation order. Entries identify the relation as `subagent` or `peer` and include the agent ID, name, state, and last activity. Subagent entries include their key. Nonzero work counts are included for either relation. Each page contains at most 100 agents and fits within 50 KiB. Omit `relation` or use `all` for both kinds. Use `subagent` or `peer` to narrow the page. Pass `next_cursor` as `cursor` with the same relation to continue. Set `limit` from 1 to 100. Listing an agent grants no other operation.
+Lists active allowed agents in creation order. Entries identify the relation as `subagent` or `peer` and include the agent ID, name, state, and last activity. Subagent entries include their key. Nonzero work counts are included for either relation. Each page contains at most 100 agents and fits within 50 KiB. Omit `relation` or use `all` for both kinds. Use `subagent` or `peer` to narrow the page. Pass `next_cursor` as `cursor` to continue. Each cursor belongs to the agent that requested the page and the relation it selected. Set `limit` from 1 to 100. Listing an agent grants no other operation.
 
 This example page contains one direct subagent and one peer.
 

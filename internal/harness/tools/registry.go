@@ -324,10 +324,9 @@ func builtInToolRegistrations() []toolRegistration {
 			permissionModes: commonPermissionModeHandlers(genericPermissionChallenge),
 		},
 		{
-			name:                   toolcatalog.ToolNameListAgents,
-			semanticInputValidator: validateListAgentsInput,
-			handler:                toolHandler{Transactional: listAgents},
-			permissionModes:        commonPermissionModeHandlers(genericPermissionChallenge),
+			name:            toolcatalog.ToolNameListAgents,
+			handler:         toolHandler{Transactional: listAgents},
+			permissionModes: commonPermissionModeHandlers(listAgentsPermissionChallenge),
 		},
 		{
 			name:                   toolcatalog.ToolNameGetCurrentTime,

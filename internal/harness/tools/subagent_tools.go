@@ -164,11 +164,6 @@ func validateStopAgentInput(raw json.RawMessage) error {
 	return err
 }
 
-func validateListAgentsInput(raw json.RawMessage) error {
-	_, err := agentListPage(raw)
-	return err
-}
-
 func subagentStorageErrorIsToolFailure(cause error) bool {
 	return errors.Is(cause, storeerr.ErrAgentBacklogFull) ||
 		errors.Is(cause, storeerr.ErrInvalidRequest) ||

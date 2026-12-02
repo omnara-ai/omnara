@@ -39,7 +39,7 @@ func parseOpenAPIPageParams(
 	}
 	var after listing.KeysetCursor
 	if cursorParam != nil && *cursorParam != "" {
-		cursor, err := listing.DecodeKeysetToken(*cursorParam)
+		cursor, err := listing.DecodeKeysetToken(*cursorParam, "")
 		if err != nil {
 			return 0, listing.KeysetCursor{}, errMalformedCursor
 		}
@@ -77,7 +77,7 @@ func encodeNextCursor(
 	if err != nil {
 		return nil, err
 	}
-	token, err := listing.EncodeKeysetToken(lastCreatedAt, lastPublicID)
+	token, err := listing.EncodeKeysetToken(lastCreatedAt, lastPublicID, "")
 	if err != nil {
 		return nil, err
 	}

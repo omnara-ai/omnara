@@ -15,17 +15,18 @@ var errInvalidCursor = errors.New("invalid cursor")
 type KeysetToken struct {
 	CreatedAt time.Time `json:"created_at"`
 	ID        string    `json:"id"`
+	Scope     string    `json:"scope,omitempty"`
 }
 
-func EncodeKeysetToken(createdAt time.Time, publicID string) (string, error) {
-	payload, err := json.Marshal(KeysetToken{CreatedAt: createdAt.UTC(), ID: publicID})
+func EncodeKeysetToken(createdAt time.Time, publicID, scope string) (string, error) {
+	payload, err := json.Marshal(KeysetToken{CreatedAt: createdAt.UTC(), ID: publicID, Scope: scope})
 	if err != nil {
 		return "", err
 	}
 	return base64.RawURLEncoding.EncodeToString(payload), nil
 }
 
-func DecodeKeysetToken(raw string) (KeysetToken, error) {
+func DecodeKeysetToken(raw, scope string) (KeysetToken, error) {
 	if len(raw) > MaxCursorTokenLength {
 		return KeysetToken{}, errInvalidCursor
 	}
@@ -42,6 +43,9 @@ func DecodeKeysetToken(raw string) (KeysetToken, error) {
 	}
 	if cursor.CreatedAt.IsZero() || cursor.ID == "" {
 		return KeysetToken{}, errInvalidCursor
+	}
+	if cursor.Scope != scope {
+		return KeysetToken{}, errors.New("cursor belongs to a different list; start again without a cursor")
 	}
 	return cursor, nil
 }

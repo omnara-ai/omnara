@@ -72,13 +72,18 @@ func agentRelation(parentID uuid.UUID) string {
 	return "peer"
 }
 
-func agentListPage(raw json.RawMessage) (executionstore.AgentListPage, error) {
+type agentListRequest struct {
+	executionstore.AgentListPage
+	cursorScope string
+}
+
+func agentListPage(raw json.RawMessage, callerID uuid.UUID) (agentListRequest, error) {
 	input := struct {
 		Cursor   string  `json:"cursor"`
 		Limit    *int32  `json:"limit"`
 		Relation *string `json:"relation"`
 	}{Relation: new("all")}
-	var page executionstore.AgentListPage
+	var page agentListRequest
 	if err := decodeStrictToolRequest(toolcatalog.ToolNameListAgents, raw, &input); err != nil {
 		return page, err
 	}
@@ -90,10 +95,18 @@ func agentListPage(raw json.RawMessage) (executionstore.AgentListPage, error) {
 		input.Limit, toolcatalog.MaxAgentListPageSize, toolcatalog.MaxAgentListPageSize,
 	)
 	page.Limit = limit
-	if err != nil || input.Cursor == "" {
+	if err != nil {
 		return page, err
 	}
-	token, err := listing.DecodeKeysetToken(input.Cursor)
+	caller, err := publicid.Encode(publicid.KindAgent, callerID)
+	if err != nil {
+		return page, err
+	}
+	page.cursorScope = caller + "/" + page.Relation
+	if input.Cursor == "" {
+		return page, nil
+	}
+	token, err := listing.DecodeKeysetToken(input.Cursor, page.cursorScope)
 	if err != nil {
 		return page, err
 	}
@@ -102,16 +115,29 @@ func agentListPage(raw json.RawMessage) (executionstore.AgentListPage, error) {
 	return page, err
 }
 
-func listAgents(ctx context.Context, call transactionalToolContext) (transactionalPhaseResult, error) {
-	page, err := agentListPage(call.Call.Input)
-	if err != nil {
-		return nil, err
+func listAgentsPermissionChallenge(
+	ctx context.Context, e Executor, turn Turn, call model.ToolCall, mode permissionModeContext,
+) (toolpermission.Request, error) {
+	if _, err := agentListPage(call.Input, turn.AgentID); err != nil {
+		content, buildErr := toolFailureContent("malformed", err.Error(), false)
+		if buildErr != nil {
+			return toolpermission.Request{}, buildErr
+		}
+		return toolpermission.Request{}, newToolCallPreparationError(content, err)
 	}
-	targets, err := call.Reader.ListConfiguredToolAgents(ctx, page)
+	return genericPermissionChallenge(ctx, e, turn, call, mode)
+}
+
+func listAgents(ctx context.Context, call transactionalToolContext) (transactionalPhaseResult, error) {
+	page, err := agentListPage(call.Call.Input, call.Turn.AgentID)
+	if err != nil {
+		return failSubagentTransaction("malformed", err)
+	}
+	targets, err := call.Reader.ListConfiguredToolAgents(ctx, page.AgentListPage)
 	if err != nil {
 		return failSubagentTransactionForStorageError("list_agents_failed", err)
 	}
-	completion, err := agentListCompletion(targets, int(page.Limit))
+	completion, err := agentListCompletion(targets, page)
 	if err != nil {
 		return nil, err
 	}
@@ -119,10 +145,10 @@ func listAgents(ctx context.Context, call transactionalToolContext) (transaction
 }
 
 func agentListCompletion(
-	targets []executionstore.AgentToolTarget, limit int,
+	targets []executionstore.AgentToolTarget, page agentListRequest,
 ) (executionstore.ToolCallCompletionInput, error) {
 	var completion executionstore.ToolCallCompletionInput
-	count := min(limit, len(targets))
+	count := min(int(page.Limit), len(targets))
 	agents := make([]agentSummary, 0, count)
 	for _, target := range targets[:count] {
 		summary, err := agentSummaryFromTarget(target)
@@ -135,7 +161,7 @@ func agentListCompletion(
 		var next string
 		if len(agents) < len(targets) {
 			last := len(agents) - 1
-			cursor, err := listing.EncodeKeysetToken(targets[last].CreatedAt, agents[last].AgentID)
+			cursor, err := listing.EncodeKeysetToken(targets[last].CreatedAt, agents[last].AgentID, page.cursorScope)
 			if err != nil {
 				return completion, err
 			}

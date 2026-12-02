@@ -23,6 +23,9 @@ import { useResourceComboboxRootProps } from '@/components/ui/resource-combobox-
 import { useInfiniteQueryItems } from '@/hooks/use-infinite-query-items'
 import { useTypeaheadSearch } from '@/hooks/use-resource-list'
 
+const allProjectAgentsLabel = 'All other project agents (excludes subagents)'
+const accessLabel = 'Timeline & message access'
+
 type TargetKind = 'agent_ids' | 'agent_profile_ids'
 
 interface Target {
@@ -73,13 +76,16 @@ export function AgentConfigAgentsField({
       title="Agents"
       action={
         <div className="flex items-center gap-1">
-          <AgentsHelp ownSubagents={value.include_own_subagents !== false} messaging={!!onChange} />
+          <AgentsHelp
+            ownSubagents={value.include_own_subagents !== false}
+            peerAccess={!!onChange}
+          />
           <AddAgentMenu
             value={value}
             addRef={addRef}
             searchRef={searchRef}
             onAddSubagent={onAddSubagent}
-            onMessaging={
+            onAddAccess={
               onChange &&
               ((kind) => {
                 if (kind === 'all_project_agents') update(kind, true)
@@ -93,10 +99,10 @@ export function AgentConfigAgentsField({
       {children}
       {onChange && (hasRecipients || adding) && (
         <div className="flex flex-col gap-1 px-3 pb-3">
-          <h4 className="text-muted-foreground px-2 text-xs font-medium">Can message</h4>
+          <h4 className="text-muted-foreground px-2 text-xs font-medium">{accessLabel}</h4>
           {all && (
             <RecipientRow
-              label="Any agent in this project"
+              label={allProjectAgentsLabel}
               onRemove={() => {
                 update('all_project_agents')
               }}
@@ -146,13 +152,13 @@ function AddAgentMenu({
   addRef,
   searchRef,
   onAddSubagent,
-  onMessaging,
+  onAddAccess,
 }: {
   value: AgentConfigDefinitionAgents
   addRef: RefObject<HTMLButtonElement | null>
   searchRef: RefObject<HTMLInputElement | null>
   onAddSubagent?: () => void
-  onMessaging?: (kind: TargetKind | 'all_project_agents') => void
+  onAddAccess?: (kind: TargetKind | 'all_project_agents') => void
 }) {
   return (
     <DropdownMenu>
@@ -180,24 +186,24 @@ function AddAgentMenu({
         {onAddSubagent && (
           <DropdownMenuItem onSelect={onAddSubagent}>Add subagent</DropdownMenuItem>
         )}
-        {onAddSubagent && onMessaging && <DropdownMenuSeparator />}
-        {onMessaging && (
+        {onAddSubagent && onAddAccess && <DropdownMenuSeparator />}
+        {onAddAccess && (
           <>
-            <DropdownMenuLabel>Allow messaging</DropdownMenuLabel>
+            <DropdownMenuLabel>{accessLabel}</DropdownMenuLabel>
             <DropdownMenuItem
               disabled={value.all_project_agents}
               onSelect={() => {
-                onMessaging('all_project_agents')
+                onAddAccess('all_project_agents')
               }}
             >
-              Any agent in this project
+              {allProjectAgentsLabel}
             </DropdownMenuItem>
             <DropdownMenuItem
               disabled={
                 value.all_project_agents === true || (value.agent_profile_ids?.length ?? 0) >= 100
               }
               onSelect={() => {
-                onMessaging('agent_profile_ids')
+                onAddAccess('agent_profile_ids')
               }}
             >
               Agents from a profile…
@@ -205,7 +211,7 @@ function AddAgentMenu({
             <DropdownMenuItem
               disabled={value.all_project_agents === true || (value.agent_ids?.length ?? 0) >= 100}
               onSelect={() => {
-                onMessaging('agent_ids')
+                onAddAccess('agent_ids')
               }}
             >
               Specific agent…
@@ -217,7 +223,7 @@ function AddAgentMenu({
   )
 }
 
-function AgentsHelp({ ownSubagents, messaging }: { ownSubagents: boolean; messaging: boolean }) {
+function AgentsHelp({ ownSubagents, peerAccess }: { ownSubagents: boolean; peerAccess: boolean }) {
   const dialogContainer = useContext(DialogContainerContext)
   return (
     <Popover.Root>
@@ -242,8 +248,8 @@ function AgentsHelp({ ownSubagents, messaging }: { ownSubagents: boolean; messag
           {!ownSubagents
             ? ' This config disables listing, reading, and messaging its own subagents in YAML.'
             : ' Their parent can read and message them by default.'}
-          {messaging &&
-            ' Agents launched directly in the project can also list, read, and message the other agents you choose. Adjust each permission under Tools.'}
+          {peerAccess &&
+            ' Only agents launched directly in the project can reach the peers you choose. Under Tools, choose whether this agent can list them, read their timelines, or send messages.'}
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>

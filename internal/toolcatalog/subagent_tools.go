@@ -21,7 +21,8 @@ const (
 		"and its own subagents, after which it can no longer be messaged. Use it to interrupt a subagent that " +
 		"is taking too long or to end one you no longer need."
 	listAgentsToolDescription = "List active agents you can discover and their relation to you. " +
-		"Use relation to filter results. Pass next_cursor as cursor with the same relation to continue. Reading and messaging have their own permissions."
+		"Use relation to filter results. Continue with your own next_cursor as cursor and the same relation. " +
+		"Reading and messaging have their own permissions."
 	agentReferenceDescription    = "The recipient or timeline owner’s agent_id (agt_...)."
 	subagentReferenceDescription = "The subagent's agent_id (agt_...) as returned by spawn_agent or list_agents."
 )

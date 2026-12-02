@@ -21,6 +21,11 @@ func TestSubagentStorageFailurePreservesInfrastructureError(t *testing.T) {
 }
 
 func TestSubagentToolInputValidation(t *testing.T) {
+	caller := uuid.New()
+	validateListAgentsInput := func(raw json.RawMessage) error {
+		_, err := agentListPage(raw, caller)
+		return err
+	}
 	for _, test := range []struct {
 		name     string
 		validate func(json.RawMessage) error

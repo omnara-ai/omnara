@@ -157,12 +157,15 @@ it('edits messaging recipients while preserving missing targets and YAML subagen
     expect(container.textContent).toContain('Research')
     expect(container.textContent).toContain(missing)
   })
+  expect(container.querySelector('h4')?.textContent).toBe('Timeline & message access')
   expect(container.querySelector('input[type=checkbox]')).toBeNull()
-  chooseAddItem('Any agent in this project')
+  chooseAddItem('All other project agents (excludes subagents)')
   expect(onChange).toHaveBeenLastCalledWith({ ...initial, all_project_agents: true })
   act(() =>
     container
-      .querySelector<HTMLButtonElement>('[aria-label="Remove access to Any agent in this project"]')
+      .querySelector<HTMLButtonElement>(
+        '[aria-label="Remove access to All other project agents (excludes subagents)"]',
+      )
       ?.click(),
   )
   expect(onChange).toHaveBeenLastCalledWith(initial)
@@ -187,13 +190,14 @@ it.each(['yaml', 'json'] as const)(
   (format) => {
     const definition = {
       instruction: 'Coordinate',
+      tools: { send_agent_message: { enabled: false } },
       model: { provider_config: 'openai', name: 'primary' },
       agents: { include_own_subagents: false, agent_ids: ['agt_aaaaaaaaaaaaaaaaaaaaaaaaae'] },
     }
     const source =
       format === 'json'
         ? JSON.stringify(definition)
-        : '# preserved\ninstruction: Coordinate\nmodel: {provider_config: openai, name: primary}\nagents: {include_own_subagents: false, agent_ids: [agt_aaaaaaaaaaaaaaaaaaaaaaaaae]}\n'
+        : '# preserved\ninstruction: Coordinate\ntools: {send_agent_message: {enabled: false}}\nmodel: {provider_config: openai, name: primary}\nagents: {include_own_subagents: false, agent_ids: [agt_aaaaaaaaaaaaaaaaaaaaaaaaae]}\n'
     const session = createBasicConfigSession(source, format)
     const draft = session.initialDraft
     if (!draft) throw new Error('expected an editable source')
@@ -202,7 +206,10 @@ it.each(['yaml', 'json'] as const)(
     const updated = session.apply({ ...draft, agents })
     const parsed = createBasicConfigSession(updated, format).initialDraft
     expect(parsed?.agents).toEqual(agents)
-    expect(agentBuilderToolsDefinition({ ...draft, agents }).agents).toEqual(agents)
+    if (!parsed) throw new Error('expected the edited source to be usable')
+    const preview = agentBuilderToolsDefinition(parsed)
+    expect(preview.agents).toEqual(agents)
+    expect(preview.tools?.send_agent_message?.enabled).toBe(false)
     if (format === 'yaml') expect(updated).toContain('# preserved')
   },
 )
