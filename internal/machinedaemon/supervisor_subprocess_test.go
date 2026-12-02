@@ -1703,6 +1703,27 @@ func TestProviderProxyReachesPlainHTTPCurl(t *testing.T) {
 	fixture.waitForOutput(t, ctx, "reached through proxy")
 }
 
+func TestStaleLowercaseDaemonEnvDoesNotReachCommands(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell")
+	}
+	t.Setenv("lang", "revoked-secret")
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	fixture := newDetachedSupervisorTestFixtureWithConfig(t, ctx, Config{}, ProcessAssignment{
+		ID: "prc_stale_lowercase_env",
+		Process: Process{
+			ExecutionSpec: processcmd.ForShell(
+				`printf 'LANG=%s lang=%s\n' "${LANG:-unset}" "${lang:-unset}"`, "default", "pipe",
+			),
+			Cwd: t.TempDir(),
+		},
+		Env: map[string]string{"LANG": "C"},
+	})
+	fixture.acceptAndStart(t, ctx)
+	fixture.waitForOutput(t, ctx, "LANG=C lang=unset")
+}
+
 func TestProviderEnvReachesWorkloadsOnlyWhenSet(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses a POSIX shell")

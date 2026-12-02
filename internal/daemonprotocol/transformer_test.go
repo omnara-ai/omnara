@@ -2,6 +2,7 @@ package daemonprotocol
 
 import (
 	"encoding/json"
+	"maps"
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/daemonversion"
@@ -109,5 +110,38 @@ func TestEncodeForDaemonStripsOutputWaitForOlderDaemons(t *testing.T) {
 			payload["head_bytes"] != float64(2048) {
 			t.Fatalf("version %q dropped output wait: %v", version, payload)
 		}
+	}
+}
+
+func TestEncodeForDaemonRejectsCaseOnlyEnvNamesForOlderDaemons(t *testing.T) {
+	encodedProcessOffer := func(daemonVersion string, env map[string]string) ProcessOffer {
+		t.Helper()
+		data, err := encodeForDaemon(daemonVersion, Message{
+			Type:         MessageProcessOffer,
+			ProcessID:    "prc_1",
+			ProcessOffer: &ProcessOffer{ProcessID: "prc_1", Cwd: "/work", Env: env},
+		})
+		if err != nil {
+			t.Fatalf("encodeForDaemon: %v", err)
+		}
+		var decoded Message
+		if err := json.Unmarshal(data, &decoded); err != nil || decoded.ProcessOffer == nil {
+			t.Fatalf("decode encoded message %s: %v", data, err)
+		}
+		return *decoded.ProcessOffer
+	}
+	colliding := map[string]string{"LABEL": "public", "label": "secret"}
+	if got := encodedProcessOffer("0.2.31", colliding); got.PreparationError == "" || got.Env != nil || got.Cwd != "" {
+		t.Fatalf("older daemon offer = %+v, want only a preparation error", got)
+	}
+	for _, daemonVersion := range []string{exactEnvNamesDaemonVersion, daemonversion.Development} {
+		if got := encodedProcessOffer(daemonVersion, colliding); got.PreparationError != "" ||
+			!maps.Equal(got.Env, colliding) {
+			t.Fatalf("daemon %s offer = %+v, want the env unchanged", daemonVersion, got)
+		}
+	}
+	distinct := map[string]string{"LABEL": "public", "OTHER": "value"}
+	if got := encodedProcessOffer("0.2.31", distinct); got.PreparationError != "" || !maps.Equal(got.Env, distinct) {
+		t.Fatalf("older daemon offer without case-only names = %+v, want the env unchanged", got)
 	}
 }

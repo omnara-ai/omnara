@@ -448,11 +448,11 @@ func sanitizedRunnerEnv(
 		if idx := strings.IndexByte(entry, '='); idx >= 0 {
 			key = entry[:idx]
 		}
-		upperKey := strings.ToUpper(key)
-		if upperKey == "PATH" {
+		nameKey := envNameKey(key)
+		if nameKey == "PATH" {
 			continue
 		}
-		if _, ok := allowed[upperKey]; ok {
+		if _, ok := allowed[nameKey]; ok {
 			out = append(out, entry)
 		}
 	}
