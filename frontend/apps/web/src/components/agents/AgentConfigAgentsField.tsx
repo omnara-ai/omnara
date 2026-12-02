@@ -24,7 +24,7 @@ import { useInfiniteQueryItems } from '@/hooks/use-infinite-query-items'
 import { useTypeaheadSearch } from '@/hooks/use-resource-list'
 
 const allProjectAgentsLabel = 'All other project agents (excludes subagents)'
-const accessLabel = 'Timeline & message access'
+const accessLabel = 'Agent access'
 
 type TargetKind = 'agent_ids' | 'agent_profile_ids'
 

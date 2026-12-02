@@ -157,7 +157,7 @@ it('edits messaging recipients while preserving missing targets and YAML subagen
     expect(container.textContent).toContain('Research')
     expect(container.textContent).toContain(missing)
   })
-  expect(container.querySelector('h4')?.textContent).toBe('Timeline & message access')
+  expect(container.querySelector('h4')?.textContent).toBe('Agent access')
   expect(container.querySelector('input[type=checkbox]')).toBeNull()
   chooseAddItem('All other project agents (excludes subagents)')
   expect(onChange).toHaveBeenLastCalledWith({ ...initial, all_project_agents: true })
