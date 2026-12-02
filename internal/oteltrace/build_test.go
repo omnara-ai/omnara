@@ -389,3 +389,62 @@ func TestBuildJoinsTheCallersTrace(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildNestsCommandToolCallsUnderTheirRunCommand(t *testing.T) {
+	turn := testTurn()
+	at := func(seconds int) time.Time {
+		return turn.ToolCalls[0].StartedAt.Add(time.Duration(seconds) * time.Second)
+	}
+	runCommand := uuid.MustParse("00000000-0000-7000-8000-0000000000c1")
+	fetch, failed := uuid.MustParse("00000000-0000-7000-8000-0000000000c2"),
+		uuid.MustParse("00000000-0000-7000-8000-0000000000c3")
+	orphan := uuid.MustParse("00000000-0000-7000-8000-0000000000c4")
+	turn.ToolCalls = append(turn.ToolCalls,
+		ToolCall{ID: runCommand, Name: "run_command", ProviderCallID: "call_2", Input: json.RawMessage(`{}`),
+			Outcome: "succeeded", StartedAt: at(0), CompletedAt: at(1)},
+		// A background command's call can outlast the run_command call that started it.
+		ToolCall{ID: fetch, Name: "web_fetch", ProviderCallID: "key-1", Input: json.RawMessage(`{"url":"u"}`),
+			Outcome: "succeeded", StartedAt: at(0), CompletedAt: at(3), ParentToolCallID: runCommand,
+			ResultContentBlocks: json.RawMessage(`[{"type":"structured_data","value":{"status":200}}]`)},
+		ToolCall{ID: failed, Name: "mcp__acme__search", ProviderCallID: "key-2", Input: json.RawMessage(`{}`),
+			Outcome: "failed", StartedAt: at(1), CompletedAt: at(2), ParentToolCallID: runCommand,
+			ResultContentBlocks: json.RawMessage(`[{"type":"text","text":"server error"}]`)},
+		ToolCall{ID: orphan, Name: "web_search", ProviderCallID: "key-3", Input: json.RawMessage(`{}`),
+			Outcome: "succeeded", StartedAt: at(1), CompletedAt: at(2), ParentToolCallID: uuid.New()},
+	)
+	spans := map[string]ptrace.Span{}
+	var root ptrace.Span
+	for _, span := range buildSpans(turn, VariantOTel) {
+		spans[span.Name()] = span
+		if span.ParentSpanID().IsEmpty() {
+			root = span
+		}
+	}
+	parent := spans["execute_tool run_command"]
+	if parent.ParentSpanID() != root.SpanID() {
+		t.Fatalf("run_command span is not under the turn")
+	}
+	child := spans["execute_tool web_fetch"]
+	if child.ParentSpanID() != parent.SpanID() || child.TraceID() != root.TraceID() {
+		t.Fatalf("command call span is not nested under its run_command span")
+	}
+	if attribute(t, child, "omnara.tool_call.caller") != "program" ||
+		attribute(t, child, "gen_ai.tool.call.result") != `{"status":200}` ||
+		attribute(t, child, "gen_ai.tool.call.arguments") != `{"url":"u"}` {
+		t.Fatalf("unexpected command call span attributes: %v", child.Attributes().AsRaw())
+	}
+	if root.EndTimestamp() < child.EndTimestamp() {
+		t.Fatalf("root ends before the command call it holds")
+	}
+	failing := spans["execute_tool mcp__acme__search"]
+	if failing.ParentSpanID() != parent.SpanID() || failing.Status().Code() != ptrace.StatusCodeError ||
+		failing.Status().Message() != "server error" {
+		t.Fatalf("unexpected failed command call span")
+	}
+	if spans["execute_tool web_search"].ParentSpanID() != root.SpanID() {
+		t.Fatalf("a call whose run_command span is missing should stay under the turn")
+	}
+	if attribute(t, spans["execute_tool search"], "omnara.tool_call.caller") != "" {
+		t.Fatalf("model tool calls should not be marked as command calls")
+	}
+}

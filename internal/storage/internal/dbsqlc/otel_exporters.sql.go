@@ -369,7 +369,7 @@ func (q *Queries) GetTraceLinkModelOutput(ctx context.Context, arg GetTraceLinkM
 }
 
 const getTraceLinkToolCall = `-- name: GetTraceLinkToolCall :one
-SELECT call.agent_id, call.turn_id, coalesce(call.parent_tool_call_id, call.id)::uuid AS span_tool_call_id
+SELECT call.agent_id, call.turn_id, call.id AS span_tool_call_id
 FROM tool_call_read_projection call
 WHERE call.project_id = $1
   AND call.id = $2
@@ -386,8 +386,7 @@ type GetTraceLinkToolCallRow struct {
 	SpanToolCallID uuid.UUID
 }
 
-// Calls made by commands are not traced, so a link from one points at the span of
-// the run_command call whose command made it.
+// A call made by a command has its own span, nested under its run_command call's.
 func (q *Queries) GetTraceLinkToolCall(ctx context.Context, arg GetTraceLinkToolCallParams) (GetTraceLinkToolCallRow, error) {
 	row := q.db.QueryRow(ctx, getTraceLinkToolCall, arg.ProjectID, arg.ToolCallID)
 	var i GetTraceLinkToolCallRow
@@ -947,19 +946,47 @@ const listTurnTraceToolCalls = `-- name: ListTurnTraceToolCalls :many
 WITH recent AS (
     SELECT call.id, call.name, call.provider_call_id, call.input::text AS raw_input,
            octet_length(call.input::text) AS input_bytes,
-           call.created_at, result.outcome, result.completed_at
+           call.created_at, result.outcome, result.completed_at, call.caller, call.parent_tool_call_id,
+           result.id AS result_id
     FROM tool_call_read_projection call
     JOIN tool_call_results result ON result.agent_id = call.agent_id AND result.tool_call_id = call.id
     WHERE call.agent_id = $4
       AND call.turn_id = $5
-      AND call.caller = 'model'
     ORDER BY call.created_at DESC, call.id DESC
     LIMIT $6
+), with_results AS (
+    SELECT recent.id, recent.name, recent.provider_call_id, recent.raw_input, recent.input_bytes,
+           recent.created_at, recent.outcome, recent.completed_at, recent.caller, recent.parent_tool_call_id,
+           coalesce(result_blocks.blocks, '[]'::jsonb) AS result_blocks
+    FROM recent
+    LEFT JOIN LATERAL (
+        SELECT jsonb_agg(
+            CASE
+                WHEN block.block_kind = 'text' THEN jsonb_build_object('type', 'text',
+                    'text', left(block.text_content, $3::integer))
+                WHEN block.block_kind = 'structured_data'
+                    AND octet_length(block.structured_data::text) > $2::integer
+                    THEN jsonb_build_object('type', 'structured_data',
+                        'value', to_jsonb(left(block.structured_data::text, $3::integer)))
+                WHEN block.block_kind = 'structured_data'
+                    THEN jsonb_build_object('type', 'structured_data', 'value', block.structured_data)
+                ELSE jsonb_build_object('type', 'media_ref', 'artifact_id', block.artifact_id::text)
+            END
+            ORDER BY block.ordinal, block.id
+        ) AS blocks
+        FROM content_blocks block
+        WHERE recent.caller = 'program'
+          AND block.agent_id = $4
+          AND block.owner_tool_call_result_id = recent.result_id
+          AND block.block_kind IN ('text', 'structured_data', 'artifact')
+    ) result_blocks ON true
 ), budgeted AS (
     SELECT id, name, provider_call_id, raw_input, input_bytes, created_at, outcome, completed_at,
-           sum(least(input_bytes, $2::integer))
+           caller, parent_tool_call_id, result_blocks,
+           octet_length(result_blocks::text) AS result_bytes,
+           sum(least(input_bytes, $2::integer) + octet_length(result_blocks::text))
                OVER (ORDER BY created_at DESC, id DESC) AS cumulative_bytes
-    FROM recent
+    FROM with_results
 )
 SELECT id, name, provider_call_id,
        (CASE
@@ -969,7 +996,12 @@ SELECT id, name, provider_call_id,
        END)::text AS input_text,
        (cumulative_bytes > $1::bigint
            OR input_bytes > $2::integer)::boolean AS input_truncated,
-       created_at, outcome, completed_at
+       created_at, outcome, completed_at, caller,
+       parent_tool_call_id,
+       (CASE
+           WHEN cumulative_bytes > $1::bigint THEN '[]'::jsonb
+           ELSE result_blocks
+       END)::jsonb AS result_content_blocks
 FROM budgeted
 ORDER BY created_at DESC, id DESC
 `
@@ -984,20 +1016,26 @@ type ListTurnTraceToolCallsParams struct {
 }
 
 type ListTurnTraceToolCallsRow struct {
-	ID             uuid.UUID
-	Name           string
-	ProviderCallID string
-	InputText      string
-	InputTruncated bool
-	CreatedAt      time.Time
-	Outcome        string
-	CompletedAt    time.Time
+	ID                  uuid.UUID
+	Name                string
+	ProviderCallID      string
+	InputText           string
+	InputTruncated      bool
+	CreatedAt           time.Time
+	Outcome             string
+	CompletedAt         time.Time
+	Caller              string
+	ParentToolCallID    *uuid.UUID
+	ResultContentBlocks json.RawMessage
 }
 
 // Newest first, so a turn with more calls than the limit keeps its latest.
 // Bounds each argument value and cumulative argument bytes read in SQL before
-// transferring rows to the worker. Only model calls are traced for now; calls
-// made by commands run inside their run_command call's span.
+// transferring rows to the worker. Calls made by commands through omnarad call
+// belong to the turn of the run_command call that started their process, and
+// name that call as their parent. They have no tool_result event, so their
+// result blocks are read here, each text or value clipped like an argument and
+// charged to the same cumulative budget.
 func (q *Queries) ListTurnTraceToolCalls(ctx context.Context, arg ListTurnTraceToolCallsParams) ([]ListTurnTraceToolCallsRow, error) {
 	rows, err := q.db.Query(ctx, listTurnTraceToolCalls,
 		arg.MaxTotalBytes,
@@ -1023,6 +1061,9 @@ func (q *Queries) ListTurnTraceToolCalls(ctx context.Context, arg ListTurnTraceT
 			&i.CreatedAt,
 			&i.Outcome,
 			&i.CompletedAt,
+			&i.Caller,
+			&i.ParentToolCallID,
+			&i.ResultContentBlocks,
 		); err != nil {
 			return nil, err
 		}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/interactionform"
+	"github.com/omnara-ai/omnara/internal/oteltrace"
 	"github.com/omnara-ai/omnara/internal/processcmd"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
@@ -258,7 +259,7 @@ func TestProgramToolCallsStore(t *testing.T) {
 
 func programKey(label string) string { return uuid.NewSHA1(uuid.NameSpaceOID, []byte(label)).String() }
 
-func TestTurnTraceLeavesProgramToolCallsToTheirCommand(t *testing.T) {
+func TestTurnTraceNestsProgramToolCallsUnderTheirCommand(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	fixture := newProcessDaemonFixture(t, ctx, "program-tool-call-trace")
@@ -296,14 +297,21 @@ func TestTurnTraceLeavesProgramToolCallsToTheirCommand(t *testing.T) {
 	require.NoError(t, err)
 	turn, err := execution.LoadTurnTrace(ctx, testProjectID, fixture.AgentID, parentRecord.TurnID)
 	require.NoError(t, err)
-	var traced []uuid.UUID
+	traced := map[uuid.UUID]oteltrace.ToolCall{}
 	for _, toolCall := range turn.ToolCalls {
-		traced = append(traced, toolCall.ID)
+		traced[toolCall.ID] = toolCall
 	}
 	require.Contains(t, traced, parent)
-	require.NotContains(t, traced, call.ID, "calls made by commands are not traced yet")
+	require.Equal(t, uuid.Nil, traced[parent].ParentToolCallID)
+	require.Contains(t, traced, call.ID, "calls made by commands are traced in their run_command call's turn")
+	programCall := traced[call.ID]
+	require.Equal(t, parent, programCall.ParentToolCallID)
+	require.Equal(t, "storage_read", programCall.Name)
+	require.Equal(t, "succeeded", programCall.Outcome)
+	require.JSONEq(t, `{"path":"notes.md"}`, string(programCall.Input))
+	require.JSONEq(t, `[{"type":"text","text":"done"}]`, string(programCall.ResultContentBlocks))
 
-	// A turn started by a call a command made links to the span of that command's run_command call.
+	// A turn started by a call a command made links to that call's own span.
 	other := newProcessDaemonFixtureInStore(
 		t, ctx, store, fixture.UserID, "program-tool-call-trace-child", time.Now().UTC())
 	input, _, _, err := other.Store.Execution().CreateAgentContentInput(ctx,
@@ -325,6 +333,6 @@ func TestTurnTraceLeavesProgramToolCallsToTheirCommand(t *testing.T) {
 	child, err := execution.LoadTurnTrace(ctx, testProjectID, other.AgentID, childTurn)
 	require.NoError(t, err)
 	require.Len(t, child.Links, 1)
-	require.Equal(t, parent, child.Links[0].ToolCallID, "the link names a span the parent trace has")
+	require.Equal(t, call.ID, child.Links[0].ToolCallID, "the link names a span the parent trace has")
 	require.Equal(t, parentRecord.TurnID, child.Links[0].TurnID)
 }

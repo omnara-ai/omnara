@@ -120,10 +120,15 @@ func (s *Store) loadTurnTrace(
 		if call.InputTruncated {
 			turn.ContentTruncated = true
 		}
-		turn.ToolCalls = append(turn.ToolCalls, oteltrace.ToolCall{
+		traced := oteltrace.ToolCall{
 			ID: call.ID, Name: call.Name, ProviderCallID: call.ProviderCallID, Input: json.RawMessage(call.InputText),
 			Outcome: call.Outcome, StartedAt: call.CreatedAt, CompletedAt: call.CompletedAt,
-		})
+		}
+		if call.Caller == "program" {
+			traced.ParentToolCallID = storeutil.IDFromPtr(call.ParentToolCallID)
+			traced.ResultContentBlocks = call.ResultContentBlocks
+		}
+		turn.ToolCalls = append(turn.ToolCalls, traced)
 	}
 
 	linkedAgentIDs, err := s.loadTurnTraceLinks(ctx, &turn, projectID, agentID, turnID)
