@@ -32,10 +32,19 @@ func TestConfiguredAgentIDSchemaMatchesPublicIDs(t *testing.T) {
 	}
 }
 
-func TestAgentAccessRejectsOwnSubagentOptOut(t *testing.T) {
-	source := validAgentSource("agents: {include_own_subagents: false}")
-	_, err := ParseSource(SourceFormatYAML, []byte(source))
-	require.ErrorContains(t, err, "include_own_subagents")
+func TestAgentToolsIncludeDirectSubagentsWithAnExplicitProjectRecipient(t *testing.T) {
+	source := validAgentSource("agents: {agent_ids: [agt_aaaaaaaaaaaaaaaaaaaaaaaaae]}")
+	result, err := Compile(SourceFormatYAML, []byte(source), CompileOptions{})
+	require.NoError(t, err)
+	contract, err := RuntimeContractFromCompiled(result.CanonicalJSON, result.Hash)
+	require.NoError(t, err)
+
+	parent, child := uuid.New(), uuid.New()
+	for _, name := range []string{"list_agents", "read_agent", "send_agent_message"} {
+		policy, err := ResolveAgentToolPolicy(contract, contract, name, uuid.Nil)
+		require.NoError(t, err, name)
+		require.True(t, policy.Allows(parent, child, parent, uuid.Nil), name)
+	}
 }
 
 func TestAgentAccessSuppliesMissingActions(t *testing.T) {
