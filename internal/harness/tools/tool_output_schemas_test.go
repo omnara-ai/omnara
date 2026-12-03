@@ -361,8 +361,10 @@ func TestProjectAgentListPagesPreserveEverySummaryWithinBudget(t *testing.T) {
 	req, err := agentListPage(json.RawMessage(`{}`), uuid.New())
 	require.NoError(t, err)
 	var seen []string
+	pages := 0
 	for len(seen) < len(targets) {
-		completion, err := agentListCompletion(targets[len(seen):], req)
+		pages++
+		completion, returnedTargets, err := agentListCompletion(targets[len(seen):], req)
 		require.NoError(t, err)
 		require.LessOrEqual(t, len(completion.ResultContentParts), executionstore.ToolResultInlineBudgetBytes)
 		raw := firstStructuredValue(t, completion.ResultContentParts)
@@ -373,7 +375,11 @@ func TestProjectAgentListPagesPreserveEverySummaryWithinBudget(t *testing.T) {
 		}
 		require.NoError(t, json.Unmarshal(raw, &page))
 		require.NotEmpty(t, page.Agents)
-		for _, agent := range page.Agents {
+		require.Len(t, returnedTargets, len(page.Agents))
+		for i, agent := range page.Agents {
+			id, err := publicid.Decode(publicid.KindAgent, agent.AgentID)
+			require.NoError(t, err)
+			require.Equal(t, id, returnedTargets[i].ID)
 			seen = append(seen, agent.AgentID)
 		}
 		if len(seen) < len(targets) {
@@ -385,6 +391,7 @@ func TestProjectAgentListPagesPreserveEverySummaryWithinBudget(t *testing.T) {
 			require.Empty(t, page.Next)
 		}
 	}
+	require.Greater(t, pages, 1, "the byte budget should trim the first page")
 	require.Equal(t, expected, seen)
 }
 

@@ -19,6 +19,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/modelstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/omnara-ai/omnara/internal/testutil"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/omnara-ai/omnara/internal/toolpermission"
 	"github.com/stretchr/testify/require"
@@ -693,45 +694,62 @@ func TestProjectAgentGrantIntersectionIncludesExactMatch(t *testing.T) {
 }
 
 func TestProjectAgentReadRechecksAccessBeforeCompletion(t *testing.T) {
-	for _, name := range []string{"list_agents", "read_agent"} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, tool string
+		handler    transactionalToolHandler
+		revokeNext bool
+	}{
+		{"revoke listed agent", "list_agents", listAgents, false},
+		{"revoke next agent", "list_agents", listAgents, true},
+		{"revoke timeline agent", "read_agent", readAgent, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
 			base := newIntegrationToolFixture(t, ctx, "project-agent-read-race")
-			targetID := projectAgentID(t, base.Agent.ID)
-			f := agentCaller(t, base, agentconfig.AgentAccess[string]{AgentIDs: []string{targetID}}, name)
-			input := `{}`
-			if name == "read_agent" {
-				input = fmt.Sprintf(`{"agent_id":%q}`, targetID)
+			firstID := projectAgentID(t, base.Agent.ID)
+			nextID := projectAgentID(t, launchProjectAgentTarget(t, base, uuid.Nil, false))
+			f := agentCaller(t, base, agentconfig.AgentAccess[string]{AgentIDs: []string{firstID, nextID}}, tc.tool)
+			input := `{"limit":1}`
+			if tc.tool == "read_agent" {
+				input = fmt.Sprintf(`{"agent_id":%q}`, firstID)
 			}
-			call := f.recordToolCall(t, ctx, "read", name, input, f.Now)
+			call := f.recordToolCall(t, ctx, "read", tc.tool, input, f.Now)
 			source, err := agentconfig.ParseSource(
 				agentconfig.SourceFormat(f.AgentConfig.SourceFormat), []byte(f.AgentConfig.Source),
 			)
 			require.NoError(t, err)
-			source.Agents = nil
-			_, err = f.Store.Execution().ExecuteToolCall(ctx, executionstore.ExecuteToolCallInput{
+			source.Agents.AgentIDs = []string{nextID}
+			if tc.revokeNext {
+				source.Agents.AgentIDs = []string{firstID}
+			}
+			result, err := f.Store.Execution().ExecuteToolCall(ctx, executionstore.ExecuteToolCallInput{
 				ProjectID: toolsTestProjectID, AgentID: f.Agent.ID,
 				ToolCallID: f.toolCallID(t, ctx, call.ID), RuntimeLockID: f.Lock.ID,
 			}, func(reader *executionstore.ToolCallReader) (executionstore.ToolCallCommand, error) {
-				if name == "list_agents" {
-					_, err := reader.ListConfiguredToolAgents(ctx, executionstore.AgentListPage{Relation: "all", Limit: 10})
-					require.NoError(t, err)
-				} else {
-					_, _, err := reader.ReadConfiguredAgentTurns(ctx, base.Agent.ID, 0, 10)
-					require.NoError(t, err)
-				}
+				phase, err := tc.handler(ctx, transactionalToolContext{Reader: reader, Turn: f.turn(), Call: call})
+				require.NoError(t, err)
+				command := testutil.RequireType[executeCommandTransaction](t, phase)
 				changeIntegrationToolConfig(t, ctx, f, source)
-				completion := executionstore.ToolCallCompletionInput{
-					Outcome:            executionstore.ToolResultOutcomeSucceeded,
-					ResultContentParts: json.RawMessage(`[{"type":"text","text":"Private timeline"}]`),
-				}
-				return executionstore.CompleteAgentToolRead(completion), nil
+				return command.command, nil
 			})
+			if tc.revokeNext {
+				require.NoError(t, err)
+				require.NotNil(t, result.Completed)
+				var page struct {
+					Agents []agentSummary
+					Next   string `json:"next_cursor"`
+				}
+				require.NoError(t, json.Unmarshal(firstStructuredValue(t, result.Completed.ResultContentParts), &page))
+				require.Len(t, page.Agents, 1)
+				require.Equal(t, firstID, page.Agents[0].AgentID)
+				require.NotEmpty(t, page.Next)
+				return
+			}
 			require.ErrorIs(t, err, storeerr.ErrInvalidRequest)
-			result, err := (Executor{Store: f.Store}).Dispatch(ctx, f.turn(), call)
+			retry, err := (Executor{Store: f.Store}).Dispatch(ctx, f.turn(), call)
 			require.NoError(t, err)
-			require.NotContains(t, string(result.ContentParts), "Private timeline")
+			require.NotContains(t, string(retry.ContentParts), firstID)
 		})
 	}
 }

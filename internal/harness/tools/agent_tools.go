@@ -137,23 +137,23 @@ func listAgents(ctx context.Context, call transactionalToolContext) (transaction
 	if err != nil {
 		return failSubagentTransactionForStorageError("list_agents_failed", err)
 	}
-	completion, err := agentListCompletion(targets, page)
+	completion, returnedTargets, err := agentListCompletion(targets, page)
 	if err != nil {
 		return nil, err
 	}
-	return completeAgentToolRead(toolcatalog.ToolNameListAgents, completion), nil
+	return completeAgentToolRead(toolcatalog.ToolNameListAgents, completion, returnedTargets), nil
 }
 
 func agentListCompletion(
 	targets []executionstore.AgentToolTarget, page agentListRequest,
-) (executionstore.ToolCallCompletionInput, error) {
+) (executionstore.ToolCallCompletionInput, []executionstore.AgentToolTarget, error) {
 	var completion executionstore.ToolCallCompletionInput
 	count := min(int(page.Limit), len(targets))
 	agents := make([]agentSummary, 0, count)
 	for _, target := range targets[:count] {
 		summary, err := agentSummaryFromTarget(target)
 		if err != nil {
-			return completion, err
+			return completion, nil, err
 		}
 		agents = append(agents, summary)
 	}
@@ -163,7 +163,7 @@ func agentListCompletion(
 			last := len(agents) - 1
 			cursor, err := listing.EncodeKeysetToken(targets[last].CreatedAt, agents[last].AgentID, page.cursorScope)
 			if err != nil {
-				return completion, err
+				return completion, nil, err
 			}
 			next = cursor
 		}
@@ -172,21 +172,26 @@ func agentListCompletion(
 			Next   string         `json:"next_cursor,omitempty"`
 		}{agents, next})
 		if err != nil {
-			return completion, err
+			return completion, nil, err
 		}
 		completion, err = successfulToolCallCompletion(content)
-		if err != nil || len(completion.ResultContentParts) <= executionstore.ToolResultInlineBudgetBytes {
-			return completion, err
+		if err != nil {
+			return completion, nil, err
+		}
+		if len(completion.ResultContentParts) <= executionstore.ToolResultInlineBudgetBytes {
+			return completion, targets[:len(agents)], nil
 		}
 		if len(agents) <= 1 {
-			return completion, errors.New("agent summary exceeds inline limit")
+			return completion, nil, errors.New("agent summary exceeds inline limit")
 		}
 		agents = agents[:len(agents)-1]
 	}
 }
 
-func completeAgentToolRead(name string, completion executionstore.ToolCallCompletionInput) transactionalPhaseResult {
-	return executeInTransaction(executionstore.CompleteAgentToolRead(completion),
+func completeAgentToolRead(
+	name string, completion executionstore.ToolCallCompletionInput, returnedTargets []executionstore.AgentToolTarget,
+) transactionalPhaseResult {
+	return executeInTransaction(executionstore.CompleteAgentToolRead(completion, returnedTargets),
 		func(err error) (transactionalPhaseResult, error) {
 			return failSubagentTransactionForStorageError(name+"_failed", err)
 		})
@@ -225,12 +230,14 @@ func readAgent(ctx context.Context, call transactionalToolContext) (transactiona
 		return nil, err
 	}
 	var content toolResultContent
+	var target executionstore.AgentToolTarget
 	if input.TurnID == "" {
 		before, _ := publicevents.SequenceBoundary(input.BeforeTurnSequence, "before_turn_sequence")
 		limit, _ := publicevents.TimelineLimit(
 			input.Limit, readAgentDefaultTurnLimit, executionstore.MaxAgentTurnsReadPageLimit,
 		)
-		target, turns, err := call.Reader.ReadConfiguredAgentTurns(ctx, id, before, limit+1)
+		var turns []executionstore.AgentTurnReadRecord
+		target, turns, err = call.Reader.ReadConfiguredAgentTurns(ctx, id, before, limit+1)
 		if err != nil {
 			return failSubagentTransactionForStorageError("read_agent_failed", err)
 		}
@@ -251,7 +258,8 @@ func readAgent(ctx context.Context, call transactionalToolContext) (transactiona
 		limit, _ := publicevents.TimelineLimit(
 			input.Limit, readAgentDefaultEventLimit, executionstore.MaxAgentEventsReadPageLimit,
 		)
-		target, events, err := call.Reader.ReadConfiguredAgentTurnEvents(ctx, id, turnID, before, limit+1)
+		var events []executionstore.AgentEventReadRecord
+		target, events, err = call.Reader.ReadConfiguredAgentTurnEvents(ctx, id, turnID, before, limit+1)
 		if err != nil {
 			return failSubagentTransactionForStorageError("read_agent_failed", err)
 		}
@@ -268,7 +276,7 @@ func readAgent(ctx context.Context, call transactionalToolContext) (transactiona
 	if err != nil {
 		return nil, err
 	}
-	return completeAgentToolRead(toolcatalog.ToolNameReadAgent, completion), nil
+	return completeAgentToolRead(toolcatalog.ToolNameReadAgent, completion, []executionstore.AgentToolTarget{target}), nil
 }
 
 func agentMessageDeliveredResult(agentID string, target executionstore.AgentRecord) map[string]any {

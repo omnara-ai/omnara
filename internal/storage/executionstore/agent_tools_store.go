@@ -40,7 +40,6 @@ type agentToolAccess struct {
 	originalConfigID uuid.UUID
 	currentConfigID  uuid.UUID
 	policy           agentconfig.AgentToolPolicy
-	readTargets      []AgentToolTarget
 }
 
 func loadAgentToolAccess(
@@ -199,7 +198,6 @@ func (r *ToolCallReader) ListConfiguredToolAgents(
 			RunningProcessCount: int(row.RunningProcessCount), WorkingSubagentCount: int(row.WorkingSubagentCount),
 			State: row.ActivityState, LastActivityAt: row.LastActivityAt})
 	}
-	access.readTargets = append(access.readTargets, result...)
 	return result, nil
 }
 
@@ -220,12 +218,10 @@ func (r *ToolCallReader) readAgentToolTarget(ctx context.Context, id uuid.UUID) 
 	if err != nil {
 		return AgentToolTarget{}, err
 	}
-	summary := AgentToolTarget{ID: id, Name: target.Name, CreatedAt: target.CreatedAt, ProfileID: target.AgentProfileID,
+	return AgentToolTarget{ID: id, Name: target.Name, CreatedAt: target.CreatedAt, ProfileID: target.AgentProfileID,
 		ParentID: target.ParentAgentID, Key: target.SubagentKey,
 		RunningProcessCount: activity.RunningProcesses.Count, WorkingSubagentCount: activity.WorkingSubagents.Count,
-		State: activity.State, LastActivityAt: activity.LastActivityAt}
-	access.readTargets = append(access.readTargets, summary)
-	return summary, nil
+		State: activity.State, LastActivityAt: activity.LastActivityAt}, nil
 }
 
 func agentToolTargetUnavailable() error {
@@ -233,12 +229,15 @@ func agentToolTargetUnavailable() error {
 }
 
 func CompleteAgentToolRead(
-	completion ToolCallCompletionInput,
+	completion ToolCallCompletionInput, returnedTargets []AgentToolTarget,
 ) ToolCallCommand {
 	return toolCallCommandFunc(func(ctx context.Context, tx *toolCallTransaction) (any, error) {
 		access := tx.agentAccess
 		if access == nil ||
 			(access.name != toolcatalog.ToolNameListAgents && access.name != toolcatalog.ToolNameReadAgent) {
+			return nil, storeerr.ErrInvalidRequest
+		}
+		if access.name == toolcatalog.ToolNameReadAgent && len(returnedTargets) != 1 {
 			return nil, storeerr.ErrInvalidRequest
 		}
 		if err := tx.lockOrAcceptExisting(ctx); err != nil {
@@ -255,7 +254,7 @@ func CompleteAgentToolRead(
 		if err := access.refresh(ctx, tx.q, caller); err != nil {
 			return nil, err
 		}
-		for _, target := range access.readTargets {
+		for _, target := range returnedTargets {
 			if !access.policy.Allows(caller.ID, target.ID, target.ParentID, target.ProfileID) {
 				return nil, agentToolTargetUnavailable()
 			}
