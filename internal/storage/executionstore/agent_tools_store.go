@@ -174,8 +174,7 @@ func (r *ToolCallReader) ListConfiguredToolAgents(
 	policy := access.policy
 	params := dbsqlc.ListConfiguredToolAgentsParams{
 		ProjectID: caller.ProjectID, CallerAgentID: caller.ID, RowLimit: page.Limit + 1,
-		IncludeOwnSubagents: (page.Relation == "all" || page.Relation == "subagent") &&
-			policy.Original.AllowsOwnSubagents() && policy.Current.AllowsOwnSubagents(),
+		IncludeSubagents: page.Relation == "all" || page.Relation == "subagent",
 		IncludePeers: (page.Relation == "all" || page.Relation == "peer") &&
 			policy.Original.HasPeers() && policy.Current.HasPeers(),
 		OriginalAll: policy.Original.AllProjectAgents, CurrentAll: policy.Current.AllProjectAgents,

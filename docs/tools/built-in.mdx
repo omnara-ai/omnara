@@ -427,47 +427,51 @@ automatic-selection mode.
 
 ## Agents and subagents
 
-Declaring [subagents](/agents/configuration#subagents) adds `spawn_agent` and `stop_agent` automatically. It also adds `list_agents`, `read_agent`, and `send_agent_message` when own-subagent access is enabled (the default). Granting access to peers adds those same three tools. Explicit tool entries take precedence, including disabled tools and custom definitions.
+**Subagents** are helpers this agent starts for a task. It can check on them, send another instruction, or stop their work. The subagent automatically sends its final answer back to its parent.
 
-The root `agents` section sets a shared scope for listing, reading, and messaging. Each tool has its own enablement and permissions. This example permits listing and reading the top-level agents of one profile and disables messaging.
+**Agent messaging** lets an agent contact an existing agent in the same project. You choose who it can contact. A recipient can reply only if its own settings allow it to message the sender. This is available to agents launched directly in the project. Subagents can use these tools only with their own direct subagents.
 
-```yaml
-agents:
-  include_own_subagents: false
-  agent_profile_ids: [aprf_aaaaaaaaaaaaaaaaaaaaaaaaae]
-tools:
-  send_agent_message: {enabled: false}
-```
-
-By default, these tools can reach only the caller's direct children. Set `include_own_subagents: false` to exclude them. Only top-level agents can also reach peers. To grant access to other top-level agents in the same project, set `all_project_agents: true` or select up to 100 distinct `agent_ids` and 100 `agent_profile_ids`. Either selector can grant access. A pending call requires the target to match both the original and current scopes.
-
-A subagent can use these tools only for its own direct children. This applies whether it was spawned from `self` or from a profile with peer access. A subagent's final answer still goes to its parent automatically. Only the parent can stop its child, and spawning requires a declared subagent key.
+Selecting a messaging recipient enables listing, timeline reads, and sending messages by default. These tools also work with direct subagents. You can change each action’s permissions under **Tools**. See how to [configure subagents](/agents/configuration#subagents) or [choose who an agent can message](/agents/configuration#agent-messaging).
 
 ### `spawn_agent`
 
-Starts a subagent from a configured `subagents` key with a clean context. Requires `agent` (the key) and `task`; `name` is an optional display label. Returns immediately with the subagent's `agent_id`, which the other subagent tools take. The subagent's final answer arrives later as a message from it.
+Starts a new subagent in the background. Pass the name of a configured subagent in `agent` and describe the work in `task`. Include the context it needs because the subagent starts with a fresh conversation. You can also give it a display `name`.
+
+The call returns the new subagent's `agent_id` immediately. Use that ID to check its progress or message it while it works.
 
 ### `read_agent`
 
-Reads an allowed agent's timeline by `agent_id`, including archived agents. The result identifies the target as a `subagent` or `peer` in `agent.relation` and includes its current status, messages, tool calls, results, and checkpoint summaries.
+Reads an agent's timeline, including messages, tool calls, and results. Pass the `agent_id` from `spawn_agent` or `list_agents`. An agent you have access to can still be read after it’s archived.
 
-Without `turn_id` it returns the newest turns first, each with its opening events, latest event, and latest semantic event; `before_turn_sequence` pages older turns and `limit` defaults to 10. With `turn_id` it returns the latest page of that turn's events, oldest first; `before_sequence` pages older events and `limit` defaults to 20. Each result carries `next_before_turn_sequence` or `next_before_sequence` for the next page, or `null` when there are no older results. Pages also have a 50 KiB inline limit. A turn too large for one page is marked `truncated` and can be read by its turn ID. A single oversized event is marked `truncated` and includes its projected `size_bytes`, a `preview_type`, and a preview of up to 8 KiB. When the event contains text, the preview shows the text directly.
+| To read | What to pass | What comes back |
+| --- | --- | --- |
+| Recent turns | `agent_id` | Newest turns first, 10 by default. Pass `next_before_turn_sequence` as `before_turn_sequence` to read older turns. |
+| Events in one turn | `agent_id` and `turn_id` | The latest 20 events by default, in chronological order. Pass `next_before_sequence` as `before_sequence` to read older events. |
 
-Each event's content appears once in a turn summary. `latest_event` is omitted when it is already in `opening_events`; `latest_semantic_event` is omitted when it is already in either field.
+Set `limit` to change the page size. A page also has a 50 KiB size limit. If a turn summary is too large, it comes back marked `truncated`. Pass its turn ID to read the events. If a single event is too large, you get its size (`size_bytes`) and a preview of up to 8 KiB. The `preview_type` tells you what the preview contains. A `null` next cursor means you’ve reached the beginning.
+
+A turn summary starts with `opening_events`. The `latest_event` and `latest_semantic_event` fields appear only when they add an event you haven’t already seen in that summary. A checkpoint event includes its summary.
 
 ### `send_agent_message`
 
-Delivers `message` to the allowed agent identified by `agent_id` as steering input. Sending cancels open questions and permission requests. The recipient reads the message after its current model call and tool batch finish. Archived agents and full input queues reject new messages. Retrying a completed call delivers the message once. The result includes the recipient’s `relation`. A subagent automatically reports its final answer to its parent. A peer can reply explicitly if its own send settings allow it.
+Sends `message` to the agent with the given `agent_id`. An idle recipient resumes. A busy recipient reads the message after its current model call and tool batch finish.
+
+Delivery cancels any open question or permission request on the recipient. An archived agent or one with a full input queue rejects the message. Retrying a completed tool call does not deliver it twice. If a send needs approval, the recipient must still be allowed when the send goes through.
 
 ### `stop_agent`
 
-Cancels the current work of the subagent identified by `agent_id` and leaves it idle with its context intact. With `archive: true` it also archives the subagent and its descendants, after which it can no longer be messaged.
+Stops work on a direct subagent. Pass its `agent_id`. The subagent becomes idle and keeps its conversation, so the parent can send it another task later. Pass `archive: true` to archive the subagent and its descendants. Archived agents can no longer receive messages.
 
 ### `list_agents`
 
-Lists active allowed agents in creation order. Entries identify the relation as `subagent` or `peer` and include the agent ID, name, state, and last activity. Subagent entries include their key. Nonzero work counts are included for either relation. Each page contains at most 100 agents and fits within 50 KiB. Omit `relation` or use `all` for both kinds. Use `subagent` or `peer` to narrow the page. Pass `next_cursor` as `cursor` to continue. Each cursor belongs to the agent that requested the page and the relation it selected. Set `limit` from 1 to 100. Listing an agent grants no other operation.
+Returns the active agents this agent can see, oldest first. Each entry includes an `agent_id`, name, state, last activity, and a `relation`:
 
-This example page contains one direct subagent and one peer.
+- `subagent` means this agent spawned it. Its `key` identifies the subagent entry it was spawned from.
+- `peer` means it is a top-level agent this agent can reach through **Agent messaging**.
+
+Omit `relation` to list both groups, or pass `subagent` or `peer` to see just one. Set `limit` to 1–100. A page can be shorter if it reaches 50 KiB. To continue, pass `next_cursor` as `cursor` and keep the same relation. Only the agent that received the cursor can use it. Entries also include work counts when nonzero.
+
+Here’s how the two kinds appear in a result.
 
 ```json
 {

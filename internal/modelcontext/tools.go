@@ -105,7 +105,7 @@ func runtimeContractToolSpecs(
 		if tool.Type == toolcatalog.ToolTypeBuiltIn {
 			switch tool.Name {
 			case toolcatalog.ToolNameListAgents, toolcatalog.ToolNameReadAgent, toolcatalog.ToolNameSendAgentMessage:
-				if contract.Agents.AllowsOwnSubagents() && len(contract.Subagents) > 0 {
+				if len(contract.Subagents) > 0 {
 					if tool.Name == toolcatalog.ToolNameSendAgentMessage {
 						description += " Your direct subagents automatically send you their final answers."
 					} else {

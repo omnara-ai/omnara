@@ -124,12 +124,6 @@ tools:
 
 Permission modes decide whether a tool runs immediately, asks a person first, or is denied. See [Tools & permissions](/tools/permissions) for defaults and supported modes.
 
-The optional [`agents` section](/tools/built-in#agents-and-subagents) controls which agents the list, read, and message tools can reach. Granting peer access adds these three tools. Only top-level agents can use them to reach peers. A subagent can use them to reach its own direct children. Override or disable individual actions under `tools`.
-
-In the builder, open **Agents → +**. Choose **Add subagent** to delegate work. Under **Agent messaging**, choose a specific agent, agents from a profile, or all other agents launched directly in this project. A recipient needs its own permission to message this agent back. The same recipients apply to listing and reading timelines when those tools are enabled.
-
-When you save, each selected agent and profile must belong to this project. An agent must be active. A profile can be empty. If a selected agent is archived later, agents with timeline access can still read its history. Remove the archived entry before saving the config again.
-
 When `machine_sources` is nonempty, Omnara adds missing entries for `run_command`, `write_process`, `read_process`, `stop_process`, `watch_process`, `list_processes`, `list_machines`, `inspect_machine`, `storage_upload`, and `storage_download` to the compiled config. If any source is a machine pool, it also adds `create_machine` and `delete_machine`, regardless of pool counts or machine availability. Attached skills similarly add `skill`, and [`git_credentials`](/integrations/github#git-credentials) adds `list_github_repositories`. Compilation leaves your YAML or JSON source unchanged. Explicit disables and permissions take precedence.
 
 The builder displays these defaults under **Tools → Other tools** without writing them into your source. Changing a permission or selecting **Disabled** saves an explicit override. Defaults disappear when their relevant source is removed; explicitly configured tools remain.
@@ -267,9 +261,16 @@ Environment names beginning with `OMNARA_` are reserved case-insensitively and c
 
 `skills` attaches reusable instructions and files that the agent can load with the `skill` tool. The project must own or hold a [grant](/tools/skills#grant-it-to-projects) for each referenced skill.
 
-## Subagents
+## Agents and subagents
 
-`subagents` declares the helpers an agent may spawn, keyed by a name the agent passes to the `spawn_agent` tool. Declaring at least one key adds missing entries for `spawn_agent` and `stop_agent`, plus `read_agent`, `send_agent_message`, and `list_agents` when own-subagent access is enabled (the default). Compilation leaves the source unchanged; existing entries keep their enablement and permissions. `spawn_agent` requires at least one key, but the other four can be listed under `tools` without any keys, so an agent whose config dropped its `subagents` can still read, message, and stop the subagents it already has, subject to its [agent access settings](/tools/built-in#agents-and-subagents).
+Open **Agents → +** in the builder. There are two ways for an agent to work with another agent.
+
+- Under **Subagents**, choose **Add subagent** to set up a helper this agent can start when it has a task to hand off. The subagent automatically sends its final answer back.
+- Under **Agent messaging**, choose who this agent can contact in the project. It sends a message to an agent that already exists. For that agent to reply, it needs permission to message the sender.
+
+### Subagents
+
+Each entry under `subagents` names a kind of helper the agent can spawn. Once the helper starts, its parent can check its progress, send it more instructions, or stop its work. In this example, `researcher` starts a new subagent from a profile. Choosing `fork` starts one from the parent's own config.
 
 ```yaml
 subagents:
@@ -305,9 +306,36 @@ max_depth: 2
 | `max_subagents` | Top-level cap on active subagents across every key. |
 | `max_depth` | Top-level cap on how many levels of subagents can nest below this agent, at most 8. Defaults to 1, so subagents cannot spawn their own. The value is carried into every subagent config in the tree and cannot be raised by a subagent or by a profile it launches from. |
 
-Subagents start with a clean context: only the `task` passed to `spawn_agent` reaches them. Each subagent launches from a new config derived from its base with the key's overrides applied; a subagent at the tree's `max_depth` has `subagents` and `spawn_agent` removed. Subagents share the parent's attached machines, including its pool machines, instead of provisioning from the base config's `machine_sources`. A subagent's final answer, question, or failure arrives in the parent's timeline as a message from the subagent; `read_agent` reads its timeline on demand. Subagents appear in the console and API as agents with a `parent_agent_id`; listing agents returns top-level agents unless `include_subagents` or `parent_agent_id` is set. Archiving a parent archives its subagents.
+The subagent starts with the task its parent sends it. It has its own conversation and shares the parent's attached machines, including pool machines. A subagent launched from a profile also uses the parent’s machines. Its profile’s `machine_sources` do not provision additional machines. Questions, failures, and the final answer appear in the parent's timeline. Archiving a parent also archives its subagents.
 
-For a complete example you can deploy, with a `self` subagent whose copies each work in their own `git worktree` on the parent's machine, see [Coding agent in Slack](/examples/slack-coding-agent).
+Declaring a subagent adds the spawn, stop, list, read, and message tools by default. Settings under `tools` take precedence.
+
+<Accordion title="If you remove the last subagent entry">
+  Existing subagents can keep working. To keep managing them, explicitly enable the actions you need under `tools`: `stop_agent`, `list_agents`, `read_agent`, or `send_agent_message`. An **Agent messaging** selection already supplies the last three by default.
+
+  Remove `max_subagents` and any built-in `spawn_agent` entry from the config. Both require at least one subagent entry.
+</Accordion>
+
+In the console and API, a subagent has a `parent_agent_id`. The project’s **List agents** API returns top-level agents by default. Pass `include_subagents` to include their children or `parent_agent_id` to see one parent's children.
+
+For a working example that gives each subagent its own Git worktree on the parent’s machine, see [Coding agent in Slack](/examples/slack-coding-agent).
+
+### Agent messaging
+
+A message goes into the recipient’s own conversation. Access is one-way. If you want two agents to exchange messages, give each permission to message the other. Only agents launched directly in the project can contact each other this way. A subagent can reach only subagents it spawned itself.
+
+In the builder, choose **Specific agent**, **Agents from a profile**, or **All other agents in this project**. In YAML, these choices go under `agents`. To reach agents launched from a profile, use its ID (`aprf_…`). The `profile` field for spawning a subagent takes the profile’s name.
+
+```yaml
+agents:
+  agent_profile_ids: [aprf_aaaaaaaaaaaaaaaaaaaaaaaaae]
+```
+
+Use `agent_ids` to select individual agents, or `all_project_agents: true` to allow all other agents launched directly in this project. You can combine up to 100 agent IDs and 100 profile IDs. A match in either list grants access.
+
+Choosing a recipient enables three tools by default. This agent can find the recipient with `list_agents`, read its timeline with `read_agent`, and contact it with `send_agent_message`. Under **Tools**, you can disable any of the three or require approval. For example, if you turn off `send_agent_message`, this agent can’t send messages to its own subagents either. See [Agents and subagents in the tool reference](/tools/built-in#agents-and-subagents).
+
+Each selected agent or profile must belong to this project, and individually selected agents must be active when you save. You can select a profile before any agents have launched from it. If a selected agent is later archived, its timeline stays readable. Remove that agent from the selection before saving again.
 
 ## Memory stores
 

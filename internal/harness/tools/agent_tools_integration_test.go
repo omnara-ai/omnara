@@ -906,9 +906,8 @@ func TestProjectAgentProfilePagesAndDirectTargets(t *testing.T) {
 	exact := launchProjectAgentTarget(t, base, uuid.Nil, false)
 	child := launchProjectAgentTarget(t, base, base.Profile.ID, true)
 	grant := agentconfig.AgentAccess[string]{
-		IncludeOwnSubagents: new(false),
-		AgentIDs:            []string{projectAgentID(t, base.Agent.ID), projectAgentID(t, exact), projectAgentID(t, child)},
-		AgentProfileIDs:     []string{profile},
+		AgentIDs:        []string{projectAgentID(t, base.Agent.ID), projectAgentID(t, exact), projectAgentID(t, child)},
+		AgentProfileIDs: []string{profile},
 	}
 	ask := toolpermission.DefaultSelection(toolpermission.ModeAlwaysAsk)
 	f := agentCallerWithTools(
@@ -956,8 +955,11 @@ func TestProjectAgentProfilePagesAndDirectTargets(t *testing.T) {
 		projectAgentID(t, base.Agent.ID), projectAgentID(t, peer), projectAgentID(t, exact),
 	}, ids)
 	var calls []model.ToolCall
+	wantApproval := make(map[string]bool)
 	for _, id := range []uuid.UUID{peer, child, ownChild} {
 		target := projectAgentID(t, id)
+		wantApproval["read"+target] = id != child
+		wantApproval["send"+target] = id != child
 		calls = append(calls,
 			model.ToolCall{ID: "read" + target, Name: "read_agent",
 				Input: json.RawMessage(fmt.Sprintf(`{"agent_id":%q}`, target))},
@@ -966,14 +968,14 @@ func TestProjectAgentProfilePagesAndDirectTargets(t *testing.T) {
 		)
 	}
 	f.recordPendingToolCalls(t, ctx, calls, f.Now)
-	for i, call := range calls {
+	for _, call := range calls {
 		require.NoError(t, ex.PrepareToolCallPermission(ctx, f.turn(), call))
 		id := f.toolCallID(t, ctx, call.ID)
 		_, asked, err := store.GetAgentInteractionByToolCallKind(
 			ctx, toolsTestProjectID, f.Agent.ID, id, executionstore.AgentInteractionKindPermission,
 		)
 		require.NoError(t, err)
-		require.Equal(t, i < 2, asked)
+		require.Equal(t, wantApproval[call.ID], asked, call.ID)
 		if !asked {
 			stored, err := store.GetToolCall(ctx, toolsTestProjectID, f.Agent.ID, id)
 			require.NoError(t, err)

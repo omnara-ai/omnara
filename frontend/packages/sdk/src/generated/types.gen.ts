@@ -9,7 +9,7 @@ export type ClientOptions = {
  */
 export type AgentConfigDefinition = {
     /**
-     * Access shared by list_agents, read_agent, and send_agent_message. Defaults to own direct subagents.
+     * Choose additional agents in this project to list, read, or message. Direct subagents are already in scope.
      */
     agents?: AgentConfigDefinitionAgents;
     /**
@@ -75,7 +75,7 @@ export type AgentConfigDefinition = {
  */
 export type AgentConfigToolsDefinition = {
     /**
-     * Access shared by list_agents, read_agent, and send_agent_message. Defaults to own direct subagents.
+     * Choose additional agents in this project to list, read, or message. Direct subagents are already in scope.
      */
     agents?: AgentConfigDefinitionAgents;
     git_credentials?: AgentConfigDefinitionGitCredentials;
@@ -90,17 +90,13 @@ export type AgentConfigToolsDefinition = {
 };
 
 /**
- * Targets for the agent's list_agents, read_agent, and send_agent_message tools in its project. Only top-level agents can reach peers. Subagents can reach their own direct children.
+ * Additional agents in this project that a top-level agent can list, read, or message. Its own direct subagents are always in scope for those tools when enabled.
  */
 export type AgentConfigDefinitionAgents = {
     /**
      * Allow all other top-level agents in the project. Defaults to false.
      */
     all_project_agents?: boolean;
-    /**
-     * Allow the caller's own direct children. Defaults to true.
-     */
-    include_own_subagents?: boolean;
     /**
      * Grant access to these top-level agents in this project, in addition to profile grants.
      */

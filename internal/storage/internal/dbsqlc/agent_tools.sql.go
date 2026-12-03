@@ -102,19 +102,19 @@ ORDER BY agent.created_at, agent.id
 `
 
 type ListConfiguredToolAgentsParams struct {
-	ProjectID           uuid.UUID
-	CallerAgentID       uuid.UUID
-	CursorCreatedAt     *time.Time
-	CursorID            *uuid.UUID
-	IncludePeers        bool
-	RowLimit            int32
-	IncludeOwnSubagents bool
-	OriginalAll         bool
-	CurrentAll          bool
-	OriginalAgents      []uuid.UUID
-	CurrentAgents       []uuid.UUID
-	OriginalProfiles    []uuid.UUID
-	CurrentProfiles     []uuid.UUID
+	ProjectID        uuid.UUID
+	CallerAgentID    uuid.UUID
+	CursorCreatedAt  *time.Time
+	CursorID         *uuid.UUID
+	IncludePeers     bool
+	RowLimit         int32
+	IncludeSubagents bool
+	OriginalAll      bool
+	CurrentAll       bool
+	OriginalAgents   []uuid.UUID
+	CurrentAgents    []uuid.UUID
+	OriginalProfiles []uuid.UUID
+	CurrentProfiles  []uuid.UUID
 }
 
 type ListConfiguredToolAgentsRow struct {
@@ -138,7 +138,7 @@ func (q *Queries) ListConfiguredToolAgents(ctx context.Context, arg ListConfigur
 		arg.CursorID,
 		arg.IncludePeers,
 		arg.RowLimit,
-		arg.IncludeOwnSubagents,
+		arg.IncludeSubagents,
 		arg.OriginalAll,
 		arg.CurrentAll,
 		arg.OriginalAgents,

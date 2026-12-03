@@ -374,8 +374,7 @@ func missingDefaultToolNames(source AgentConfigSource) []string {
 	if len(source.Subagents) > 0 {
 		names = append(names, toolcatalog.ToolNameSpawnAgent, toolcatalog.ToolNameStopAgent)
 	}
-	if (len(source.Subagents) > 0 && (source.Agents == nil || source.Agents.AllowsOwnSubagents())) ||
-		(source.Agents != nil && source.Agents.HasPeers()) {
+	if len(source.Subagents) > 0 || (source.Agents != nil && source.Agents.HasPeers()) {
 		names = append(names,
 			toolcatalog.ToolNameListAgents, toolcatalog.ToolNameReadAgent, toolcatalog.ToolNameSendAgentMessage,
 		)
