@@ -96,7 +96,7 @@ func claimProjectAgentCaller(
 
 func TestProjectAgentMessageApprovalRechecksAccess(t *testing.T) {
 	for _, change := range []string{
-		"unchanged", "profile", "removed", "restored", "custom", "revoked", "permission", "disabled",
+		"unchanged", "profile", "removed", "restored", "custom", "revoked", "permission", "disabled", "archived",
 	} {
 		t.Run(change, func(t *testing.T) {
 			ctx := t.Context()
@@ -149,6 +149,11 @@ func TestProjectAgentMessageApprovalRechecksAccess(t *testing.T) {
 				}
 			case "revoked":
 				source.Agents = nil
+			case "archived":
+				_, _, err := f.Store.Execution().ArchiveAgent(
+					ctx, toolsTestProjectID, base.Agent.ID, toolsTestUserPrincipal(f.User.ID),
+				)
+				require.NoError(t, err)
 			case "permission":
 				permission := toolpermission.DefaultSelection(toolpermission.ModeAlwaysDeny)
 				entry.Permission = &permission
@@ -157,7 +162,9 @@ func TestProjectAgentMessageApprovalRechecksAccess(t *testing.T) {
 				entry.Enabled = new(false)
 				source.Tools[call.Name] = entry
 			}
-			changeIntegrationToolConfig(t, ctx, f, source)
+			if change != "archived" {
+				changeIntegrationToolConfig(t, ctx, f, source)
+			}
 			_, err = executor.Dispatch(ctx, f.turn(), call)
 			require.NoError(t, err)
 			record, err := f.Store.Execution().GetToolCall(ctx, toolsTestProjectID, f.Agent.ID, f.toolCallID(t, ctx, call.ID))
@@ -172,6 +179,9 @@ func TestProjectAgentMessageApprovalRechecksAccess(t *testing.T) {
 			} else {
 				require.Equal(t, executionstore.ToolResultOutcomeFailed, record.Outcome)
 				require.Zero(t, count)
+				if change == "archived" {
+					require.Contains(t, string(record.ResultContentParts), "agent is archived")
+				}
 			}
 		})
 	}
@@ -821,8 +831,14 @@ func TestProjectAgentImpossibleTargetsNeverAsk(t *testing.T) {
 	permission := toolpermission.DefaultSelection(toolpermission.ModeAlwaysAsk)
 	missing := projectAgentID(t, uuid.New())
 	target := projectAgentID(t, base.Agent.ID)
+	archived := launchProjectAgentTarget(t, base, uuid.Nil, false)
+	_, _, err := base.Store.Execution().ArchiveAgent(
+		ctx, toolsTestProjectID, archived, toolsTestUserPrincipal(base.User.ID),
+	)
+	require.NoError(t, err)
+	archivedID := projectAgentID(t, archived)
 	f := agentCallerWithTools(
-		t, base, agentconfig.AgentAccess[string]{AgentIDs: []string{missing, target}},
+		t, base, agentconfig.AgentAccess[string]{AgentIDs: []string{missing, target, archivedID}},
 		map[string]agentconfig.AgentConfigToolSource{
 			"read_agent": {Permission: &permission}, "send_agent_message": {Permission: &permission},
 		})
@@ -836,6 +852,8 @@ func TestProjectAgentImpossibleTargetsNeverAsk(t *testing.T) {
 			Input: json.RawMessage(fmt.Sprintf(`{"agent_id":%q,"turn_id":%q}`, target, turnID))},
 		{ID: "send", Name: "send_agent_message",
 			Input: json.RawMessage(fmt.Sprintf(`{"agent_id":%q,"message":"hello"}`, missing))},
+		{ID: "send-archived", Name: "send_agent_message",
+			Input: json.RawMessage(fmt.Sprintf(`{"agent_id":%q,"message":"hello"}`, archivedID))},
 	}
 	f.recordPendingToolCalls(t, ctx, calls, f.Now)
 	for _, call := range calls {
@@ -849,9 +867,12 @@ func TestProjectAgentImpossibleTargetsNeverAsk(t *testing.T) {
 		record, err := f.Store.Execution().GetToolCall(ctx, toolsTestProjectID, f.Agent.ID, id)
 		require.NoError(t, err)
 		require.Equal(t, executionstore.ToolResultOutcomeFailed, record.Outcome)
-		if call.ID == "missing-turn" {
+		switch call.ID {
+		case "missing-turn":
 			require.Contains(t, string(record.ResultContentParts), "turn_id does not belong")
-		} else {
+		case "send-archived":
+			require.Contains(t, string(record.ResultContentParts), "agent is archived")
+		default:
 			require.Contains(t, string(record.ResultContentParts), "unavailable")
 		}
 	}

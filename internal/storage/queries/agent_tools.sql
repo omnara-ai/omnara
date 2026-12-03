@@ -1,3 +1,9 @@
+-- name: GetAgentConfigRecipientStates :many
+SELECT id, state
+FROM agents
+WHERE project_id = sqlc.arg(project_id) AND parent_agent_id IS NULL
+  AND id = ANY(sqlc.arg(agent_ids)::uuid[]);
+
 -- name: ListConfiguredToolAgents :many
 WITH candidates AS NOT MATERIALIZED (
   SELECT a.id, a.parent_agent_id, a.agent_profile_id, a.created_at

@@ -113,18 +113,31 @@ it('edits messaging recipients while preserving missing targets and YAML subagen
     state: 'active',
   }
   const self = { ...candidate, id: 'agt_aaaaaaaaaaaaaaaaaaaaaaaaaq', name: 'Myself' }
+  const archived = {
+    ...candidate,
+    id: 'agt_aaaaaaaaaaaaaaaaaaaaaaaaau',
+    name: 'Old writer',
+    state: 'archived',
+  }
   Providers = testProviders([
     {
       method: 'GET',
       path: project + '/agents',
-      respond: () => jsonResponse({ data: [candidate, self], next_cursor: null }),
+      respond: ({ url }) =>
+        jsonResponse({
+          data:
+            url.searchParams.get('include_archived') === 'true'
+              ? [candidate, self, archived]
+              : [candidate, self],
+          next_cursor: null,
+        }),
     },
     {
       method: 'GET',
       path: project + '/agents/' + id,
       respond: () =>
         jsonResponse({
-          agent: { ...common, id, name: 'Reviewer', state: 'active' },
+          agent: { ...common, id, name: 'Reviewer', state: 'archived' },
           machine_ids: [],
           mcp_connections: [],
         }),
@@ -175,7 +188,7 @@ it('edits messaging recipients while preserving missing targets and YAML subagen
   }
   await renderAndFlush(<Form />)
   await waitForUI(() => {
-    expect(container.textContent).toContain('Reviewer')
+    expect(container.textContent).toContain('Reviewer · archived')
     expect(container.textContent).toContain('Research')
     expect(container.textContent).toContain(missing)
   })

@@ -12,6 +12,43 @@ import (
 	"github.com/google/uuid"
 )
 
+const getAgentConfigRecipientStates = `-- name: GetAgentConfigRecipientStates :many
+SELECT id, state
+FROM agents
+WHERE project_id = $1 AND parent_agent_id IS NULL
+  AND id = ANY($2::uuid[])
+`
+
+type GetAgentConfigRecipientStatesParams struct {
+	ProjectID uuid.UUID
+	AgentIds  []uuid.UUID
+}
+
+type GetAgentConfigRecipientStatesRow struct {
+	ID    uuid.UUID
+	State string
+}
+
+func (q *Queries) GetAgentConfigRecipientStates(ctx context.Context, arg GetAgentConfigRecipientStatesParams) ([]GetAgentConfigRecipientStatesRow, error) {
+	rows, err := q.db.Query(ctx, getAgentConfigRecipientStates, arg.ProjectID, arg.AgentIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []GetAgentConfigRecipientStatesRow{}
+	for rows.Next() {
+		var i GetAgentConfigRecipientStatesRow
+		if err := rows.Scan(&i.ID, &i.State); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listConfiguredToolAgents = `-- name: ListConfiguredToolAgents :many
 WITH candidates AS NOT MATERIALIZED (
   SELECT a.id, a.parent_agent_id, a.agent_profile_id, a.created_at

@@ -54,6 +54,9 @@ func options(
 	opts.ValidateSecretID = func(secretID uuid.UUID, expectedKind secrets.Kind) error {
 		return store.Secrets().ValidateProjectSecretReference(ctx, orgID, projectID, secretID, expectedKind)
 	}
+	opts.ValidateAgentAccess = func(access agentconfig.AgentAccess[uuid.UUID]) error {
+		return store.Execution().ValidateAgentConfigAccess(ctx, projectID, access)
+	}
 	opts.ResolveModelSelection = func(
 		providerConfigName string,
 		configuredModelName string,

@@ -121,15 +121,11 @@ func (s *Store) CheckAgentToolTarget(
 	if err := access.refresh(ctx, s.q, caller); err != nil {
 		return err
 	}
-	target, err := access.loadTarget(ctx, s.pool, caller, targetID)
-	if err != nil {
+	if _, err := access.loadTarget(ctx, s.pool, caller, targetID); err != nil {
 		return err
 	}
 	if turnID != uuid.Nil {
 		return checkAgentToolTurn(ctx, s.q, projectID, targetID, turnID)
-	}
-	if name == toolcatalog.ToolNameSendAgentMessage && target.State == AgentStateArchived {
-		return storeerr.InvalidRequest(errors.New("agent is archived"))
 	}
 	return nil
 }
@@ -149,6 +145,9 @@ func (access *agentToolAccess) loadTarget(
 	}
 	if !access.policy.Allows(caller.ID, id, target.ParentAgentID, target.AgentProfileID) {
 		return AgentRecord{}, agentToolTargetUnavailable()
+	}
+	if access.name == toolcatalog.ToolNameSendAgentMessage && target.State != AgentStateActive {
+		return AgentRecord{}, storeerr.InvalidRequest(errors.New("agent is archived"))
 	}
 	return target, nil
 }
@@ -349,9 +348,6 @@ func SendAgentMessageForToolCall(
 		target, err := access.loadTarget(ctx, tx.tx, caller, input.TargetAgentID)
 		if err != nil {
 			return nil, err
-		}
-		if target.State != AgentStateActive {
-			return nil, storeerr.InvalidRequest(errors.New("agent is archived"))
 		}
 		actor, err := AgentActorParams(caller.OrgID, caller)
 		if err != nil {

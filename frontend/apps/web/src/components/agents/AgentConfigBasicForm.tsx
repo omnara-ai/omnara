@@ -178,7 +178,7 @@ function AgentRelationshipFields({
     <AgentConfigAgentsField
       orgId={orgId}
       projectId={projectId}
-      value={manageAgents ? form.agents : undefined}
+      value={form.agents}
       currentAgentId={agent?.id}
       onChange={manageAgents ? form.setAgents : undefined}
       onAddSubagent={

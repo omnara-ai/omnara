@@ -416,7 +416,7 @@ function RecipientSearch({
   const search = useTypeaheadSearch()
   const isAgent = kind === 'agent_ids'
   const agents = useAgents(orgId, projectId, {
-    filters: { ...search.filters, include_archived: true },
+    filters: search.filters,
     sort: 'name',
     pageSize: 25,
     poll: false,

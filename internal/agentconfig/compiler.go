@@ -171,6 +171,7 @@ type CompileOptions struct {
 	ResolveMachinePoolName    func(machinePoolName string) (uuid.UUID, error)
 	ResolveSkillID            func(skillID string) (SkillResolution, error)
 	ResolveAgentProfileName   func(profileName string) (uuid.UUID, error)
+	ValidateAgentAccess       func(AgentAccess[uuid.UUID]) error
 }
 
 type ResolvedModelSelection struct {
@@ -234,6 +235,11 @@ func compile(source AgentConfigSource, opts CompileOptions) (Compiled, error) {
 	compiled.Agents, err = convertAgentAccess(source.Agents, publicid.Decode)
 	if err != nil {
 		return Compiled{}, err
+	}
+	if compiled.Agents != nil && opts.ValidateAgentAccess != nil {
+		if err := opts.ValidateAgentAccess(*compiled.Agents); err != nil {
+			return Compiled{}, err
+		}
 	}
 	machines, err := compileMachineSources(source.MachineSources, opts)
 	if err != nil {
