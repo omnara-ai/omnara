@@ -43,8 +43,8 @@ export function AgentConfigCodeModeField({
           <span className="font-medium">
             Anyone with access to this machine can call this agent’s tools,
           </span>{' '}
-          including other agents running on it. Only turn this on for machines dedicated to this
-          agent.
+          including other agents running on it. Only turn this on for machines dedicated to agents
+          you trust.
         </p>
       </div>
     </FieldGroup>
