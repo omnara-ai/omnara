@@ -58,7 +58,11 @@ it('keeps the default through an off and on round trip', () => {
   expect(toggle(disabled)).toHaveBeenCalledWith({ enabled: true, default_allowed: false })
 })
 
-it('warns that agents sharing a machine can call each other’s tools', () => {
+it('warns that anyone on the machine can call the agent’s tools', () => {
   toggle(undefined)
-  expect(container.textContent).toContain('Agents on the same machine can call each other’s tools')
+  const checkbox = container.querySelector<HTMLInputElement>('input[type="checkbox"]')
+  const warningId = checkbox?.getAttribute('aria-describedby')?.split(' ')[0] ?? ''
+  expect(document.getElementById(warningId)?.textContent).toContain(
+    'Anyone with access to this machine can call this agent’s tools',
+  )
 })
