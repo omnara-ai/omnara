@@ -254,7 +254,9 @@ function AgentMenuHeading({ title, children }: { title: string; children: ReactN
             <DropdownMenuItem
               asChild
               className="text-muted-foreground size-8 justify-center p-0 sm:size-6 sm:p-0"
-              onSelect={(event) => event.preventDefault()}
+              onSelect={(event) => {
+                event.preventDefault()
+              }}
             >
               <button type="button" aria-label={helpLabel}>
                 <InfoIcon className="size-3.5" />

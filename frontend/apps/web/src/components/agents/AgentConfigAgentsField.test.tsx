@@ -84,7 +84,9 @@ it('keeps the guide link available when the pointer leaves the info button', asy
   openAddMenu()
   const info = document.querySelector<HTMLButtonElement>('[aria-label="About agent messaging"]')
   if (!info) throw new Error('Missing messaging info button')
-  act(() => info.click())
+  act(() => {
+    info.click()
+  })
   const link = document.querySelector<HTMLAnchorElement>('[role="dialog"] a')
   if (!link) throw new Error('Missing agent tools guide')
   act(() => {

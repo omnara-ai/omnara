@@ -45,6 +45,7 @@ func TestCreateAgentConfigValidatesAgentRecipients(t *testing.T) {
 		{"foreign profile", "agent_profile_ids", profileID, testutil.RequireType[string](t, foreign["agent_profile_id"])},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			source := base + fmt.Sprintf("  %s: [%s, %s]\n", tc.field, tc.first, tc.invalid)
 			response := createPublicHTTPAgentConfig(
 				t, handler, project, "", "yaml", source, project.AdminToken, http.StatusBadRequest,
@@ -57,10 +58,11 @@ func TestCreateAgentConfigValidatesAgentRecipients(t *testing.T) {
 			require.Contains(t, issue["message"], "in this project")
 		})
 	}
-	requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/agents/"+activeID+"/archive",
+	archivedID := testutil.RequireType[string](t, launch(project, "archived-recipient")["id"])
+	requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/agents/"+archivedID+"/archive",
 		"", "archive-recipient", http.StatusOK, authHeaders(project.AdminToken))
 	source := fmt.Sprintf(`{"instruction":"Coordinate.","model":{"provider_config":"openai-prod","name":"gpt-test"},`+
-		`"agents":{"agent_ids":[%q]}}`, activeID)
+		`"agents":{"agent_ids":[%q]}}`, archivedID)
 	response := createPublicHTTPAgentConfig(
 		t, handler, project, "", "json", source, project.AdminToken, http.StatusBadRequest,
 	)
