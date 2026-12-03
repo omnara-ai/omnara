@@ -501,7 +501,9 @@ func (h *Handle) ReleaseProgramTool(ctx context.Context, ref ProgramToolRef) err
 		if err = h.transitionProgramTool(ctx, row, next, uuid.Nil, 0); err != nil {
 			return struct{}{}, err
 		}
-		if row.State != "ready" {
+		// Only a running call becomes ready again; a call released while still waiting for
+		// authorization was never announced ready and is not now.
+		if row.State == "running" {
 			h.readyProgramToolNotification(row, nil)
 		}
 		return struct{}{}, nil

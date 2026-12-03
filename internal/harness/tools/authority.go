@@ -208,30 +208,50 @@ func (r *ProgramPhaseReport) authorityError(err error) error {
 	return err
 }
 
-// failed notes the parts of err that are Omnara's failure: not the cancellation that
-// interrupted the phase, and not a loss of authority, which it notes as lost instead.
+// failed notes what err holds: Omnara's own failure, or a loss of authority, which it notes as
+// lost instead. The cancellation that interrupted the phase is neither.
 func (r *ProgramPhaseReport) failed(err error) {
 	if r == nil || err == nil {
 		return
 	}
-	if joined, ok := err.(interface{ Unwrap() []error }); ok {
-		for _, part := range joined.Unwrap() {
-			r.failed(part)
-		}
-		return
-	}
-	if errors.Is(err, context.Canceled) {
-		return
-	}
-	lost := errors.Is(err, storeerr.ErrRuntimeLockInactive) || errors.Is(err, storeerr.ErrProgramToolCallClaimLost) ||
-		errors.Is(err, storeerr.ErrProcessTerminal)
+	failure, lost := programErrorParts(err)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if lost {
-		r.lost = true
-		return
+	r.lost = r.lost || lost
+	if failure {
+		r.failure = errors.Join(r.failure, err)
 	}
-	r.failure = errors.Join(r.failure, err)
+}
+
+// programErrorParts reports whether err holds a failure of Omnara's own, and whether it holds a
+// loss of authority. It looks into each error that err joins, however deeply it is wrapped, since
+// errors.Is would match a cancellation joined with a real failure, such as a commit whose
+// outcome is unknown, and miss the failure.
+func programErrorParts(err error) (failure, lost bool) {
+	for e := err; e != nil; e = errors.Unwrap(e) {
+		if joined, ok := e.(interface{ Unwrap() []error }); ok {
+			for _, part := range joined.Unwrap() {
+				partFailure, partLost := programErrorParts(part)
+				failure, lost = failure || partFailure, lost || partLost
+			}
+			return failure, lost
+		}
+	}
+	switch {
+	case err == nil, errors.Is(err, context.Canceled):
+		return false, false
+	case errors.Is(err, storeerr.ErrRuntimeLockInactive), errors.Is(err, storeerr.ErrProgramToolCallClaimLost),
+		errors.Is(err, storeerr.ErrProcessTerminal):
+		return false, true
+	}
+	return true, false
+}
+
+// onlyRuntimeLockInactive reports whether err is a lost runtime lock, with no failure of
+// Omnara's own joined to it.
+func onlyRuntimeLockInactive(err error) bool {
+	failure, _ := programErrorParts(err)
+	return !failure && errors.Is(err, storeerr.ErrRuntimeLockInactive)
 }
 
 // noteAsyncFailure notes what an async handler's run of a program tool call failed to do once

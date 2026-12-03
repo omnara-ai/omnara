@@ -3,7 +3,6 @@ package httpapi
 import (
 	"context"
 	"errors"
-	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -60,14 +59,6 @@ func TestProgramToolExecutionResult(t *testing.T) {
 				programToolExecutionResult(tc.committed, tc.ok, tc.failure, tc.lost, tc.interrupted))
 		})
 	}
-}
-
-func TestProgramToolAuthorityLost(t *testing.T) {
-	require.True(t, programToolAuthorityLost(fmt.Errorf("%w: %w", storeerr.ErrRuntimeLockInactive,
-		storeerr.ErrProgramToolCallClaimLost)))
-	require.True(t, programToolAuthorityLost(storeerr.ErrProcessTerminal))
-	require.False(t, programToolAuthorityLost(context.Canceled))
-	require.False(t, programToolAuthorityLost(errors.New("boom")))
 }
 
 func TestClassifyProgramToolCallErrorReasons(t *testing.T) {

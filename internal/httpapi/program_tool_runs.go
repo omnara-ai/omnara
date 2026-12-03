@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"errors"
 	"math/rand/v2"
 	"sync"
 	"sync/atomic"
@@ -315,23 +314,14 @@ func (s *Server) executeProgramToolCall(
 		}
 	}()
 	scope := tools.NewAsyncExecutionScope(nil)
-	report, err := s.programToolExecutor.RunProgramToolCall(tools.WithAsyncExecutionScope(ctx, scope), claim,
-		programToolCallLease)
+	// The executor notes in the report what the phase failed to do, its own and an async
+	// handler's, whatever cancellation it was joined with, so its returned error adds nothing.
+	report, _ := s.programToolExecutor.RunProgramToolCall(tools.WithAsyncExecutionScope(ctx, scope),
+		claim, programToolCallLease)
 	scope.Seal()
 	<-scope.Done()
 	interrupted := ctx.Err() != nil
-	// The executor notes its own failures to save a result or hand an interrupted call back,
-	// including an async handler's, since a caller may have joined them with the cancellation
-	// that interrupted the phase. The phase's own error is a failure only if it wasn't
-	// interrupted.
 	failure := report.Failure()
-	switch {
-	case err == nil, errors.Is(err, context.Canceled):
-	case programToolAuthorityLost(err):
-		lost.Store(true)
-	case !interrupted:
-		failure = errors.Join(failure, err)
-	}
 	cancel()
 	<-renewed
 	committed, ok := report.Result()

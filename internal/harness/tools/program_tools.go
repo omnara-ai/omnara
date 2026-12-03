@@ -86,28 +86,42 @@ func (e Executor) runProgramToolCall(
 	ctx context.Context, claim executionstore.ProgramToolCallClaim, lease time.Duration, report *ProgramPhaseReport,
 ) error {
 	if e.Store == nil {
-		return errors.New("tool executor store is required")
+		err := errors.New("tool executor store is required")
+		report.failed(err)
+		return err
 	}
 	turn, err := e.programTurn(ctx, claim, lease, report)
 	if err == nil {
 		err = e.runProgramPhase(ctx, turn, claim)
 	}
-	if err == nil || errors.Is(err, storeerr.ErrRuntimeLockInactive) {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, storeerr.ErrRuntimeLockInactive) {
+		report.failed(err)
 		return err
 	}
 	if ctx.Err() != nil {
+		// What an interrupted phase failed to do is put down to the interruption, unless it
+		// committed a transition whose outcome is unknown.
+		if errors.Is(err, storeerr.ErrCommitOutcomeUnknown) {
+			report.failed(err)
+		}
 		releaseErr := e.releaseInterruptedProgramToolCall(ctx, turn, claim)
 		report.failed(releaseErr)
 		return errors.Join(err, releaseErr)
 	}
+	report.failed(err)
 	parts, contentErr := structuredParts(map[string]any{
 		"error_code": "tool_call_failed", "error": programToolCallInternalError,
 	})
 	if contentErr != nil {
+		report.failed(contentErr)
 		return errors.Join(err, contentErr)
 	}
 	if _, completeErr := turn.toolAuthority().complete(ctx, e, turn, claim.ID, executionstore.ToolResultOutcomeFailed,
 		parts); completeErr != nil && !errors.Is(completeErr, storeerr.ErrRuntimeLockInactive) {
+		report.failed(completeErr)
 		return errors.Join(err, completeErr)
 	}
 	return err

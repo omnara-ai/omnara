@@ -53,11 +53,31 @@ func TestProgramPhaseReportNotesFailuresJoinedWithCancellation(t *testing.T) {
 	requeue := errors.New("requeue failed")
 	report.failed(errors.Join(context.Canceled, requeue))
 	require.ErrorIs(t, report.Failure(), requeue, "the cleanup failure survives the cancellation it is joined with")
-	require.NotErrorIs(t, report.Failure(), context.Canceled)
 	require.False(t, report.Lost())
 
 	lost := &ProgramPhaseReport{}
 	lost.failed(errors.Join(context.Canceled, fmt.Errorf("persist: %w", storeerr.ErrProgramToolCallClaimLost)))
 	require.NoError(t, lost.Failure())
 	require.True(t, lost.Lost())
+}
+
+func TestProgramPhaseReportNotesFailuresWrappedWithCancellation(t *testing.T) {
+	// A commit whose outcome is unknown wraps the join of the two, as Unit.Commit does.
+	report := &ProgramPhaseReport{}
+	report.failed(fmt.Errorf("commit complete: %w", errors.Join(storeerr.ErrCommitOutcomeUnknown, context.Canceled)))
+	require.ErrorIs(t, report.Failure(), storeerr.ErrCommitOutcomeUnknown)
+	require.False(t, report.Lost())
+
+	canceled := &ProgramPhaseReport{}
+	canceled.failed(fmt.Errorf("persist: %w", errors.Join(context.Canceled, fmt.Errorf("retry: %w", context.Canceled))))
+	require.NoError(t, canceled.Failure())
+}
+
+func TestOnlyRuntimeLockInactive(t *testing.T) {
+	require.True(t, onlyRuntimeLockInactive(storeerr.ErrRuntimeLockInactive))
+	require.True(t, onlyRuntimeLockInactive(fmt.Errorf("%w: %w", storeerr.ErrRuntimeLockInactive,
+		storeerr.ErrProgramToolCallClaimLost)))
+	require.False(t, onlyRuntimeLockInactive(nil))
+	require.False(t, onlyRuntimeLockInactive(errors.Join(errors.New("persist result: timeout"),
+		storeerr.ErrRuntimeLockInactive)), "a fenced fallback doesn't hide the failed save before it")
 }

@@ -10,8 +10,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/interactionform"
+	"github.com/omnara-ai/omnara/internal/notifications"
 	"github.com/omnara-ai/omnara/internal/oteltrace"
 	"github.com/omnara-ai/omnara/internal/processcmd"
+	"github.com/omnara-ai/omnara/internal/storage"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
@@ -183,7 +185,14 @@ func TestProgramToolCallsStore(t *testing.T) {
 	// A server interrupted before authorizing a call hands it back still awaiting authorization,
 	// and another can claim it at once.
 	ref = claim(executionstore.ProgramToolCallPhaseAuthorize, third.ID)
-	require.NoError(t, execution.ReleaseProgramToolCallClaim(ctx, ref))
+	publisher := &recordingPostCommitPublisher{}
+	recorded := newIntegrationStore(store.pool, storage.WithPostCommitPublisher(publisher))
+	require.NoError(t, recorded.Execution().ReleaseProgramToolCallClaim(ctx, ref))
+	for _, intent := range publisher.intents {
+		update, ok := intent.(notifications.ToolCallUpdatedCommitted)
+		require.False(t, ok && update.ToolCallID == third.ID,
+			"a call released before authorization is not announced %q", update.State)
+	}
 	released, err := execution.GetToolCall(ctx, testProjectID, fixture.AgentID, third.ID)
 	require.NoError(t, err)
 	require.Equal(t, executionstore.ToolCallStateAwaitingAuthorization, released.State)

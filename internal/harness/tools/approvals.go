@@ -358,7 +358,8 @@ func (e Executor) completeAsyncToolFailure(
 		}
 	}
 	err := e.completeAsyncToolResult(ctx, turn, toolCallID, content, executionstore.ToolResultOutcomeFailed)
-	if errors.Is(err, storeerr.ErrRuntimeLockInactive) {
+	// A fenced fallback save doesn't hide the failure to save the result it stood in for.
+	if onlyRuntimeLockInactive(err) {
 		return nil
 	}
 	return err

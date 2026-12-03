@@ -2,14 +2,12 @@ package httpapi
 
 import (
 	"context"
-	"errors"
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/daemonprotocol"
 	"github.com/omnara-ai/omnara/internal/log/logent"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
-	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/omnara-ai/omnara/observability/metrics"
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
@@ -82,13 +80,6 @@ func programToolLogName(name string, accepted bool) string {
 		return name
 	}
 	return ""
-}
-
-// programToolAuthorityLost reports whether a phase stopped because its claim, or the process
-// that made the call, was no longer its to act on.
-func programToolAuthorityLost(err error) bool {
-	return errors.Is(err, storeerr.ErrProgramToolCallClaimLost) || errors.Is(err, storeerr.ErrProcessTerminal) ||
-		errors.Is(err, storeerr.ErrRuntimeLockInactive)
 }
 
 // programToolExecutionResult names how a claimed phase ended. A phase that committed a
