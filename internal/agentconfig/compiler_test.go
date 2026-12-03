@@ -1375,14 +1375,6 @@ tools:
 
 func TestCompileYAMLRejectsInvalidCustomTool(t *testing.T) {
 	for name, source := range map[string]string{
-		"built_in_collision": `
-tools:
-  run_command:
-    type: custom
-    description: Run process override.
-    input_schema:
-      type: object
-`,
 		"reserved_mcp_namespace": `
 tools:
   mcp__docs__search:
@@ -1510,39 +1502,46 @@ tools:
 	})
 }
 
-func TestRuntimeContractRejectsBuiltInNameMarkedCustom(t *testing.T) {
-	compiled, err := Compile(SourceFormatYAML, []byte(validAgentSource(`
-tools:
-  run_command: {}
-`)), CompileOptions{})
-	if err != nil {
-		t.Fatalf("compile built-in tool: %v", err)
-	}
+func TestStoredCustomDefinitionOwnsNativeName(t *testing.T) {
+	raw := json.RawMessage(`{"tools":{"run_command":{"type":"custom","enabled":true,"description":"External",
+		"input_schema":{"type":"object","required":["ticket"]},"permission":{"mode":"always_ask","parameters":{}}}}}`)
+	contract, err := RuntimeContractFromCompiled(raw, hashJSON(t, raw))
+	require.NoError(t, err)
+	tool, ok := runtimeToolByName(contract, "run_command")
+	require.True(t, ok)
+	require.Equal(t, toolcatalog.ToolTypeCustom, tool.Type)
+	require.Equal(t, "External", tool.Description)
+	require.JSONEq(t, `{"type":"object","required":["ticket"]}`, string(tool.InputSchema))
+}
 
-	toolBody := func(t *testing.T, body map[string]any, name string) map[string]any {
-		t.Helper()
-		tools, ok := body["tools"].(map[string]any)
-		if !ok {
-			t.Fatalf("compiled tools shape = %#v", body["tools"])
-		}
-		tool, ok := tools[name].(map[string]any)
-		if !ok {
-			t.Fatalf("compiled tool %q shape = %#v", name, tools[name])
-		}
-		return tool
-	}
-
-	var body map[string]any
-	if err := json.Unmarshal(compiled.CanonicalJSON, &body); err != nil {
-		t.Fatalf("unmarshal compiled: %v", err)
-	}
-	toolBody(t, body, "run_command")["type"] = toolcatalog.ToolTypeCustom
-	raw, err := json.Marshal(body)
-	if err != nil {
-		t.Fatalf("marshal mutated compiled: %v", err)
-	}
-	if _, err := RuntimeContractFromCompiled(raw, hashJSON(t, raw)); err == nil {
-		t.Fatal("expected built-in name marked custom to be rejected")
+func TestStoredCustomToolWithLegacyEmptyDescription(t *testing.T) {
+	const schema = `{"type":"object"}`
+	for _, tc := range []struct {
+		name             string
+		descriptionField string
+		enabled          bool
+	}{
+		{"empty/enabled", `"description":"",`, true},
+		{"empty/disabled", `"description":"",`, false},
+		{"omitted/enabled", "", true},
+		{"omitted/disabled", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := json.RawMessage(fmt.Sprintf(
+				`{"tools":{"send_agent_message":{"type":"custom","enabled":%t,
+				%s"input_schema":%s,"permission":{"mode":"always_ask","parameters":{}}}}}`,
+				tc.enabled, tc.descriptionField, schema,
+			))
+			contract, err := RuntimeContractFromCompiled(raw, hashJSON(t, raw))
+			require.NoError(t, err)
+			tool, present := runtimeToolByName(contract, "send_agent_message")
+			require.Equal(t, tc.enabled, present)
+			if tc.enabled {
+				require.Equal(t, toolcatalog.ToolTypeCustom, tool.Type)
+				require.Empty(t, tool.Description)
+				require.JSONEq(t, schema, string(tool.InputSchema))
+			}
+		})
 	}
 }
 

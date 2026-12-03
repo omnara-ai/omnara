@@ -19,8 +19,12 @@ func publicCompiledDefinition(raw json.RawMessage) (openapi.CompiledAgentConfig,
 	if err != nil {
 		return openapi.CompiledAgentConfig{}, err
 	}
+	agents, err := agentconfig.PublicAgentAccess(compiled.Agents)
+	if err != nil {
+		return openapi.CompiledAgentConfig{}, err
+	}
 	response := openapi.CompiledAgentConfig{
-		Version: compiled.Version, Instruction: compiled.Instruction,
+		Agents: agents, Version: compiled.Version, Instruction: compiled.Instruction,
 		MaxDepth: compiled.MaxDepth, MaxSubagents: compiled.MaxSubagents,
 		Model: openapi.CompiledAgentModel{
 			ConfiguredModelId:      modelID,

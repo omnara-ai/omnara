@@ -22,6 +22,10 @@ type SourceNames struct {
 }
 
 func SourceFromCompiled(compiled Compiled, names SourceNames) (AgentConfigSource, error) {
+	agents, err := PublicAgentAccess(compiled.Agents)
+	if err != nil {
+		return AgentConfigSource{}, err
+	}
 	providerConfig, modelName, err := names.Model(compiled.Model.ConfiguredModelID)
 	try := func(value string, valueErr error) string {
 		if err == nil {
@@ -30,7 +34,7 @@ func SourceFromCompiled(compiled Compiled, names SourceNames) (AgentConfigSource
 		return value
 	}
 	source := AgentConfigSource{
-		Version:     compiled.Version,
+		Agents: agents, Version: compiled.Version,
 		Instruction: compiled.Instruction,
 		Model: AgentConfigModelSource{
 			ProviderConfig:         providerConfig,

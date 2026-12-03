@@ -28,8 +28,7 @@ func executionLockOrderAgents(t *testing.T, parentFirst bool) (processDaemonFixt
 	if !parentFirst {
 		parent, child = child, parent
 	}
-	original, err := f.Store.Execution().GetAgentInProject(ctx, testProjectID, f.AgentID)
-	require.NoError(t, err)
+	config := mustCreateAgentConfigFromYAML(t, ctx, f.Store, subagentParentYAML)
 	unit, err := f.Store.Execution().IntegrationBeginUnit(ctx)
 	require.NoError(t, err)
 	defer func() { _ = unit.Rollback(ctx) }()
@@ -38,7 +37,7 @@ func executionLockOrderAgents(t *testing.T, parentFirst bool) (processDaemonFixt
 		agentexecution.CreateAgentInput{
 			ID:        parent,
 			ProjectID: testProjectID,
-			ConfigID:  original.CurrentConfigID,
+			ConfigID:  config.ID,
 			Name:      "parent",
 		},
 	)
@@ -48,7 +47,7 @@ func executionLockOrderAgents(t *testing.T, parentFirst bool) (processDaemonFixt
 		agentexecution.CreateAgentInput{
 			ID:          child,
 			ProjectID:   testProjectID,
-			ConfigID:    original.CurrentConfigID,
+			ConfigID:    config.ID,
 			ParentID:    parent,
 			SubagentKey: "fork",
 			Name:        "child",
@@ -290,7 +289,12 @@ func TestNestedLaunchAndRootMessageLockOrder(t *testing.T) {
 			_, err = blocker.Exec(ctx, `SELECT id FROM agents WHERE id=$1 FOR UPDATE NOWAIT`, second)
 			require.NoError(t, err)
 			message := integrationdb.RunAsync(func() (executionstore.ExecuteToolCallResult, error) {
-				return f.Store.Execution().IntegrationExecuteToolCallOnce(ctx, executionstore.ExecuteToolCallInput{ProjectID: testProjectID, AgentID: root, ToolCallID: calls["send"], RuntimeLockID: runtime.ID}, executionstore.SendSubagentMessageForToolCall(executionstore.SendSubagentMessageInput{TargetAgentID: parent, Message: "continue"}, executionstore.ToolCallCompletionInput{Outcome: executionstore.ToolResultOutcomeSucceeded, ResultContentParts: json.RawMessage(`[{"type":"text","text":"sent"}]`)}))
+				return f.Store.Execution().IntegrationExecuteToolCallOnce(ctx, executionstore.ExecuteToolCallInput{
+					ProjectID: testProjectID, AgentID: root,
+					ToolCallID: calls["send"], RuntimeLockID: runtime.ID,
+				}, executionstore.SendAgentMessageForToolCall(executionstore.SendAgentMessageInput{
+					TargetAgentID: parent, Message: "continue",
+				}, sentMessageCompletion))
 			})
 			integrationdb.WaitForLockWaiters(t, ctx, f.Store.pool, "", 2)
 			require.NoError(t, blocker.Commit(ctx))

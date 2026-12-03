@@ -61,7 +61,7 @@ func MachinePoolToolNames() []string {
 }
 
 func IsReservedWireToolName(name string) bool {
-	return name == ToolNameCallDeferredTool
+	return name == ToolNameCallDeferredTool || name == ToolNameToolSearch
 }
 
 func SubagentToolNames() []string {

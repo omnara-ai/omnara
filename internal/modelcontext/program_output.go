@@ -137,7 +137,7 @@ func programmaticToolCallsDescription(specs []ToolSpec) (string, error) {
 func programmaticToolCallsSystemGuidance(specs []ToolSpec) string {
 	callable := map[string]bool{}
 	for _, spec := range specs {
-		callable[spec.Name] = spec.CodeMode
+		callable[spec.Name] = spec.CodeMode && spec.Type == toolcatalog.ToolTypeBuiltIn
 	}
 	var guidance strings.Builder
 	guidance.WriteString(programmaticToolCallsGuidance)

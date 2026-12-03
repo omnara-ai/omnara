@@ -425,9 +425,23 @@ precedence over that exception, including a scheduled integration thread's initi
 Existing prompts keep their captured destination. Both tools report the current
 automatic-selection mode.
 
-## Subagents
+## Agents and subagents
 
-These tools are added automatically when the config declares [`subagents`](/agents/configuration#subagents). Each subagent is an ordinary agent with a `parent_agent_id`.
+Declaring [subagents](/agents/configuration#subagents) adds `spawn_agent` and `stop_agent` automatically. It also adds `list_agents`, `read_agent`, and `send_agent_message` when own-subagent access is enabled (the default). Granting access to peers adds those same three tools. Explicit tool entries take precedence, including disabled tools and custom definitions.
+
+The root `agents` section sets a shared scope for listing, reading, and messaging. Each tool has its own enablement and permissions. This example permits listing and reading the top-level agents of one profile and disables messaging.
+
+```yaml
+agents:
+  include_own_subagents: false
+  agent_profile_ids: [aprf_aaaaaaaaaaaaaaaaaaaaaaaaae]
+tools:
+  send_agent_message: {enabled: false}
+```
+
+By default, these tools can reach only the caller's direct children. Set `include_own_subagents: false` to exclude them. Only top-level agents can also reach peers. To grant access to other top-level agents in the same project, set `all_project_agents: true` or select up to 100 distinct `agent_ids` and 100 `agent_profile_ids`. Either selector can grant access. A pending call requires the target to match both the original and current scopes.
+
+A subagent can use these tools only for its own direct children. This applies whether it was spawned from `self` or from a profile with peer access. A subagent's final answer still goes to its parent automatically. Only the parent can stop its child, and spawning requires a declared subagent key.
 
 ### `spawn_agent`
 
@@ -435,23 +449,48 @@ Starts a subagent from a configured `subagents` key with a clean context. Requir
 
 ### `read_agent`
 
-Reads a subagent's timeline by `agent_id`, including its current status, messages, tool calls, results, and checkpoint summaries.
+Reads an allowed agent's timeline by `agent_id`, including archived agents. The result identifies the target as a `subagent` or `peer` in `agent.relation` and includes its current status, messages, tool calls, results, and checkpoint summaries.
 
-Without `turn_id` it returns the newest turns first, each with its opening events, latest event, and latest semantic event; `before_turn_sequence` pages older turns and `limit` defaults to 10. With `turn_id` it returns the latest page of that turn's events, oldest first; `before_sequence` pages older events and `limit` defaults to 20. Each result carries `next_before_turn_sequence` or `next_before_sequence` for the next page, or `null` when there are no older results.
+Without `turn_id` it returns the newest turns first, each with its opening events, latest event, and latest semantic event; `before_turn_sequence` pages older turns and `limit` defaults to 10. With `turn_id` it returns the latest page of that turn's events, oldest first; `before_sequence` pages older events and `limit` defaults to 20. Each result carries `next_before_turn_sequence` or `next_before_sequence` for the next page, or `null` when there are no older results. Pages also have a 50 KiB inline limit. A turn too large for one page is marked `truncated` and can be read by its turn ID. A single oversized event is marked `truncated` and includes its projected `size_bytes`, a `preview_type`, and a preview of up to 8 KiB. When the event contains text, the preview shows the text directly.
 
 Each event's content appears once in a turn summary. `latest_event` is omitted when it is already in `opening_events`; `latest_semantic_event` is omitted when it is already in either field.
 
 ### `send_agent_message`
 
-Delivers `message` to the subagent identified by `agent_id` as a steering input. The subagent reads it once its current model call and tool batch finish, so running work is not stopped, but any open question or permission request is canceled. Parents cannot answer a subagent's questions; those wait for a human. The reply arrives as a message from the subagent.
+Delivers `message` to the allowed agent identified by `agent_id` as steering input. Sending cancels open questions and permission requests. The recipient reads the message after its current model call and tool batch finish. Archived agents and full input queues reject new messages. Retrying a completed call delivers the message once. The result includes the recipient’s `relation`. A subagent automatically reports its final answer to its parent. A peer can reply explicitly if its own send settings allow it.
 
 ### `stop_agent`
 
-Cancels the current work of the subagent identified by `agent_id` and leaves it idle, so `send_agent_message` can resume it later. With `archive: true` it also archives the subagent and its descendants, after which it can no longer be messaged.
+Cancels the current work of the subagent identified by `agent_id` and leaves it idle with its context intact. With `archive: true` it also archives the subagent and its descendants, after which it can no longer be messaged.
 
 ### `list_agents`
 
-Lists the agent's subagents with their `agent_id`, name, key, state, and last activity.
+Lists active allowed agents in creation order. Entries identify the relation as `subagent` or `peer` and include the agent ID, name, state, and last activity. Subagent entries include their key. Nonzero work counts are included for either relation. Each page contains at most 100 agents and fits within 50 KiB. Omit `relation` or use `all` for both kinds. Use `subagent` or `peer` to narrow the page. Pass `next_cursor` as `cursor` to continue. Each cursor belongs to the agent that requested the page and the relation it selected. Set `limit` from 1 to 100. Listing an agent grants no other operation.
+
+This example page contains one direct subagent and one peer.
+
+```json
+{
+  "agents": [
+    {
+      "agent_id": "agt_aaaaaaaaaaaaaaaaaaaaaaaaae",
+      "relation": "subagent",
+      "key": "research",
+      "name": "Researcher",
+      "state": "running",
+      "last_activity_at": "2026-12-01T18:02:00Z",
+      "running_process_count": 1
+    },
+    {
+      "agent_id": "agt_aaaaaaaaaaaaaaaaaaaaaaaaai",
+      "relation": "peer",
+      "name": "Reviewer",
+      "state": "idle",
+      "last_activity_at": "2026-12-01T18:03:00Z"
+    }
+  ]
+}
+```
 
 ## Skills
 

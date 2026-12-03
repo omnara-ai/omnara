@@ -144,6 +144,7 @@ type ToolResultRef struct {
 	ModelCallContextID  string                           `json:"-"`
 	ProviderCallID      string                           `json:"-"`
 	Name                string                           `json:"name"`
+	Type                string                           `json:"-"`
 	Input               json.RawMessage                  `json:"input"`
 	Outcome             executionstore.ToolResultOutcome `json:"-"`
 	ContentParts        json.RawMessage                  `json:"content_parts"`

@@ -344,8 +344,59 @@ func TestScheduledMessageResultsMatchOutputSchemas(t *testing.T) {
 	requireMatchesOutputSchema(t, remove, map[string]any{"id": recurring.ID, "deleted": true, "recurring": true})
 }
 
+func TestProjectAgentListPagesPreserveEverySummaryWithinBudget(t *testing.T) {
+	now := time.Date(2026, 11, 2, 3, 4, 5, 123456789, time.UTC)
+	targets := make([]executionstore.AgentToolTarget, toolcatalog.MaxAgentListPageSize)
+	var expected []string
+	for i := range targets {
+		target := executionstore.AgentToolTarget{
+			ID: uuid.New(), CreatedAt: now.Add(time.Duration(i)), Name: strings.Repeat("<", 64),
+			State: "waiting_on_interaction", LastActivityAt: now,
+		}
+		targets[i] = target
+		summary, err := agentSummaryFromTarget(target)
+		require.NoError(t, err)
+		expected = append(expected, summary.AgentID)
+	}
+	req, err := agentListPage(json.RawMessage(`{}`), uuid.New())
+	require.NoError(t, err)
+	var seen []string
+	pages := 0
+	for len(seen) < len(targets) {
+		pages++
+		completion, returnedTargets, err := agentListCompletion(targets[len(seen):], req)
+		require.NoError(t, err)
+		require.LessOrEqual(t, len(completion.ResultContentParts), executionstore.ToolResultInlineBudgetBytes)
+		raw := firstStructuredValue(t, completion.ResultContentParts)
+		requireMatchesOutputSchema(t, builtInOutputSchema(t, toolcatalog.ToolNameListAgents), raw)
+		var page struct {
+			Agents []agentSummary
+			Next   string `json:"next_cursor"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &page))
+		require.NotEmpty(t, page.Agents)
+		require.Len(t, returnedTargets, len(page.Agents))
+		for i, agent := range page.Agents {
+			id, err := publicid.Decode(publicid.KindAgent, agent.AgentID)
+			require.NoError(t, err)
+			require.Equal(t, id, returnedTargets[i].ID)
+			seen = append(seen, agent.AgentID)
+		}
+		if len(seen) < len(targets) {
+			key, err := listing.DecodeKeysetToken(page.Next, req.cursorScope)
+			require.NoError(t, err)
+			require.Equal(t, seen[len(seen)-1], key.ID)
+			require.Equal(t, targets[len(seen)-1].CreatedAt, key.CreatedAt)
+		} else {
+			require.Empty(t, page.Next)
+		}
+	}
+	require.Greater(t, pages, 1, "the byte budget should trim the first page")
+	require.Equal(t, expected, seen)
+}
+
 func TestSubagentToolResultsMatchOutputSchemas(t *testing.T) {
-	child := executionstore.AgentRecord{ID: uuid.New(), Name: "Researcher"}
+	child := executionstore.AgentRecord{ID: uuid.New(), ParentAgentID: uuid.New(), Name: "Researcher"}
 	spawned, err := spawnAgentResultContent(child, "research")
 	require.NoError(t, err)
 	requireMatchesOutputSchema(t, builtInOutputSchema(t, toolcatalog.ToolNameSpawnAgent),
@@ -353,27 +404,29 @@ func TestSubagentToolResultsMatchOutputSchemas(t *testing.T) {
 
 	agentID, err := publicid.Encode(publicid.KindAgent, child.ID)
 	require.NoError(t, err)
-	requireMatchesOutputSchema(t, builtInOutputSchema(t, toolcatalog.ToolNameSendAgentMessage),
-		agentMessageDeliveredResult(agentID, ""))
+	delivery := agentMessageDeliveredResult(agentID, child)
+	requireMatchesOutputSchema(t, builtInOutputSchema(t, toolcatalog.ToolNameSendAgentMessage), delivery)
+	require.Equal(t, "subagent", delivery["relation"])
+	require.Contains(t, delivery["message"], "automatically sends you its final answer")
 	stop := builtInOutputSchema(t, toolcatalog.ToolNameStopAgent)
 	requireMatchesOutputSchema(t, stop, agentStoppedResult(agentID, "Researcher", true))
 	requireMatchesOutputSchema(t, stop, agentStoppedResult(agentID, "Researcher", false))
 	requireRejectedByOutputSchema(t, stop, `{"agent_id":"agt_x","name":"","archived":true,"message":"x"}`)
 
-	status := executionstore.SubagentStatus{
-		AgentID: child.ID, Name: "Researcher", Key: "research", State: executionstore.SubagentStateRunning,
+	status := executionstore.AgentToolTarget{
+		ParentID: uuid.New(), ID: child.ID, Name: "Researcher", Key: "research", State: executionstore.SubagentStateRunning,
 		LastActivityAt: time.Now(),
 	}
-	status.RunningProcesses.Count, status.WorkingSubagents.Count = 2, 1
-	summary, err := subagentSummaryFromStatus(status)
+	status.RunningProcessCount, status.WorkingSubagentCount = 2, 1
+	summary, err := agentSummaryFromTarget(status)
 	require.NoError(t, err)
 	idle := status
 	idle.Name, idle.State = "", executionstore.SubagentStateIdle
-	idle.RunningProcesses.Count, idle.WorkingSubagents.Count = 0, 0
-	idleSummary, err := subagentSummaryFromStatus(idle)
+	idle.RunningProcessCount, idle.WorkingSubagentCount = 0, 0
+	idleSummary, err := agentSummaryFromTarget(idle)
 	require.NoError(t, err)
 	requireMatchesOutputSchema(t, builtInOutputSchema(t, toolcatalog.ToolNameListAgents),
-		map[string]any{"agents": []subagentSummary{summary, idleSummary}})
+		map[string]any{"agents": []agentSummary{summary, idleSummary}})
 
 	readAgent := builtInOutputSchema(t, toolcatalog.ToolNameReadAgent)
 	mediaID, toolCallID := uuid.New(), uuid.New()
@@ -404,17 +457,17 @@ func TestSubagentToolResultsMatchOutputSchemas(t *testing.T) {
 	}
 	older := turn
 	older.ID, older.TurnSequence = uuid.New(), 2
-	turns, err := readAgentTurnsContent(status, []executionstore.AgentTurnReadRecord{turn, older}, 1)
+	turns, err := readAgentTurnsContent(summary, []executionstore.AgentTurnReadRecord{turn, older}, 1)
 	require.NoError(t, err)
 	value := structuredContentValue(t, turns)
 	require.Contains(t, string(value), `"latest_semantic_event"`)
 	requireMatchesOutputSchema(t, readAgent, value)
-	empty, err := readAgentTurnsContent(idle, nil, 10)
+	empty, err := readAgentTurnsContent(idleSummary, nil, 10)
 	require.NoError(t, err)
 	requireMatchesOutputSchema(t, readAgent, structuredContentValue(t, empty))
 	turnID, err := publicid.Encode(publicid.KindAgentTurn, events[0].TurnID)
 	require.NoError(t, err)
-	page, err := readAgentTurnEventsContent(status, turnID, events, 3)
+	page, err := readAgentTurnEventsContent(summary, turnID, events, 3)
 	require.NoError(t, err)
 	requireMatchesOutputSchema(t, readAgent, structuredContentValue(t, page))
 }

@@ -4,12 +4,15 @@ package tools
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/httpapi/publicevents"
+	"github.com/omnara-ai/omnara/internal/jsoncanonical"
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage"
@@ -19,6 +22,95 @@ import (
 	"github.com/omnara-ai/omnara/internal/toolpermission"
 	"github.com/stretchr/testify/require"
 )
+
+func TestAlternatingPeerTimelineReadsStayWithinByteBudget(t *testing.T) {
+	ctx := t.Context()
+	base := newIntegrationToolFixture(t, ctx, "peer-timeline")
+	store := base.Store.Execution()
+	peer, err := store.CreateAgentFixture(ctx, executionstore.AgentFixtureInput{
+		ProjectID: toolsTestProjectID, CurrentConfigID: base.AgentConfig.ID, Name: "Peer",
+	})
+	require.NoError(t, err)
+	first := agentCaller(t, base,
+		agentconfig.AgentAccess[string]{AgentIDs: []string{projectAgentID(t, peer.ID)}}, "read_agent")
+	source, err := agentconfig.ParseSource(agentconfig.SourceFormatJSON, []byte(first.AgentConfig.Source))
+	require.NoError(t, err)
+	source.Agents = &agentconfig.AgentAccess[string]{AgentIDs: []string{projectAgentID(t, first.Agent.ID)}}
+	change := integrationToolConfigChangeInput(t, base, source)
+	change.AgentID = peer.ID
+	config, err := store.ChangeAgentConfig(ctx, change)
+	require.NoError(t, err)
+	actor, err := executionstore.OmnaraActorParams(toolsTestOrgID, toolsTestUserPrincipal(base.User.ID))
+	require.NoError(t, err)
+	seed, err := json.Marshal([]map[string]string{
+		{"type": "text", "text": strings.Repeat("x", executionstore.ToolResultInlineBudgetBytes)},
+	})
+	require.NoError(t, err)
+	_, _, _, err = store.CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
+		ProjectID: toolsTestProjectID, AgentID: peer.ID, Actor: actor, ContentBlocks: seed,
+	})
+	require.NoError(t, err)
+	peers := [2]integrationToolFixture{first, claimProjectAgentCaller(t, base, peer, config.AgentConfig)}
+	const readsPerPeer = 5
+	var calls [2][]model.ToolCall
+	for i := range peers {
+		target := peers[1-i].Agent.ID
+		turns, err := store.ListAgentTurnsForRead(ctx, toolsTestProjectID, target, 0, 1)
+		require.NoError(t, err)
+		require.Len(t, turns, 1)
+		turnID, err := publicid.Encode(publicid.KindAgentTurn, turns[0].ID)
+		require.NoError(t, err)
+		args := json.RawMessage(fmt.Sprintf(`{"agent_id":%q,"turn_id":%q}`, projectAgentID(t, target), turnID))
+		for j := range readsPerPeer {
+			calls[i] = append(calls[i], model.ToolCall{ID: fmt.Sprintf("read-%d", j), Name: "read_agent", Input: args})
+		}
+		peers[i].recordToolCalls(t, ctx, calls[i], base.Now)
+	}
+
+	var previous json.RawMessage
+	var paginated bool
+	for step := range 2 * readsPerPeer {
+		i := step % 2
+		caller, call := &peers[i], calls[i][step/2]
+		result, err := (Executor{Store: base.Store}).Dispatch(ctx, caller.turn(), call)
+		require.NoError(t, err)
+		require.Equal(t, DispatchCompleted, result.Disposition)
+		record, err := store.GetToolCall(ctx, toolsTestProjectID, caller.Agent.ID, caller.toolCallID(t, ctx, call.ID))
+		require.NoError(t, err)
+		require.Equal(t, executionstore.ToolResultOutcomeSucceeded, record.Outcome)
+		canonical, err := jsoncanonical.Canonical(record.ResultContentParts)
+		require.NoError(t, err)
+		require.LessOrEqual(t, len(canonical), executionstore.ToolResultInlineBudgetBytes, "read %d", step)
+		var blocks []struct{ Value json.RawMessage }
+		require.NoError(t, json.Unmarshal(canonical, &blocks))
+		require.Len(t, blocks, 1)
+		var page readAgentTurnEventsResult
+		require.NoError(t, json.Unmarshal(blocks[0].Value, &page))
+		require.NotEmpty(t, page.Events)
+		if step == 0 {
+			require.Contains(t, string(blocks[0].Value), `"preview_type":"text"`)
+			require.Contains(t, string(blocks[0].Value), `"truncated":true`)
+		} else {
+			var latest struct {
+				EventKind     string `json:"event_kind"`
+				Truncated     bool
+				ContentBlocks []struct{ Value json.RawMessage } `json:"content_blocks"`
+			}
+			require.NoError(t, json.Unmarshal(page.Events[len(page.Events)-1], &latest))
+			require.Equal(t, "tool_result", latest.EventKind)
+			if step == 1 || !latest.Truncated {
+				require.Len(t, latest.ContentBlocks, 1)
+				require.True(t, jsoncanonical.Equal(previous, latest.ContentBlocks[0].Value), "nested result of read %d", step-1)
+			}
+		}
+		if page.NextBeforeSequence != nil {
+			require.Less(t, len(page.Events), int(readAgentDefaultEventLimit))
+			paginated = true
+		}
+		previous = blocks[0].Value
+	}
+	require.True(t, paginated, "the nested results should force a byte-limited page")
+}
 
 func TestReadAgentDispatchReturnsCompactTimeline(t *testing.T) {
 	ctx := t.Context()
@@ -116,7 +208,7 @@ func TestReadAgentDispatchReturnsCompactTimeline(t *testing.T) {
 			var blocks []struct {
 				Type  string `json:"type"`
 				Value struct {
-					Agent subagentSummary `json:"agent"`
+					Agent agentSummary `json:"agent"`
 					Turns []struct {
 						ID            string                       `json:"id"`
 						OpeningEvents []map[string]json.RawMessage `json:"opening_events"`

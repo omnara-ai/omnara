@@ -360,7 +360,7 @@ func TestMCPToolImplementationIsConstructedDynamically(t *testing.T) {
 	if _, ok := implementations.Lookup(name); ok {
 		t.Fatal("dynamic MCP tool was registered as a static built-in")
 	}
-	implementation, ok, err := toolImplementationFor(name)
+	implementation, ok, err := toolImplementationFor(toolcatalog.ToolTypeMCP, name)
 	if err != nil {
 		t.Fatalf("resolve dynamic MCP implementation: %v", err)
 	}
@@ -377,7 +377,7 @@ func TestMCPToolImplementationIsConstructedDynamically(t *testing.T) {
 	if err := implementation.validateInput(json.RawMessage(`{"query":"test"}`)); err != nil {
 		t.Fatalf("validate dynamic MCP input: %v", err)
 	}
-	if _, ok, err := toolImplementationFor("bash"); err != nil {
+	if _, ok, err := toolImplementationFor(toolcatalog.ToolTypeBuiltIn, "bash"); err != nil {
 		t.Fatalf("resolve unsupported tool: %v", err)
 	} else if ok {
 		t.Fatal("unsupported tool has an implementation")
@@ -385,7 +385,7 @@ func TestMCPToolImplementationIsConstructedDynamically(t *testing.T) {
 }
 
 func validateRegisteredToolInput(name string, input json.RawMessage) error {
-	implementation, ok, err := toolImplementationFor(name)
+	implementation, ok, err := toolImplementationFor(toolcatalog.ToolTypeBuiltIn, name)
 	if err != nil {
 		return err
 	}

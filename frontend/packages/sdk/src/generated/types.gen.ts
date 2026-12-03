@@ -9,6 +9,10 @@ export type ClientOptions = {
  */
 export type AgentConfigDefinition = {
     /**
+     * Access shared by list_agents, read_agent, and send_agent_message. Defaults to own direct subagents.
+     */
+    agents?: AgentConfigDefinitionAgents;
+    /**
      * Lets commands the agent runs call its tools with `omnarad call`. Off by default.
      */
     code_mode?: AgentConfigDefinitionCodeMode;
@@ -70,6 +74,10 @@ export type AgentConfigDefinition = {
  * The parts of an agent config definition that determine its effective tools. Other fields are ignored.
  */
 export type AgentConfigToolsDefinition = {
+    /**
+     * Access shared by list_agents, read_agent, and send_agent_message. Defaults to own direct subagents.
+     */
+    agents?: AgentConfigDefinitionAgents;
     git_credentials?: AgentConfigDefinitionGitCredentials;
     interaction_handlers?: AgentConfigDefinitionInteractionHandlers;
     machine_sources?: AgentConfigDefinitionMachineSources;
@@ -79,6 +87,28 @@ export type AgentConfigToolsDefinition = {
     subagents?: AgentConfigDefinitionSubagents;
     tools?: AgentConfigDefinitionTools;
     [key: string]: unknown;
+};
+
+/**
+ * Targets for the agent's list_agents, read_agent, and send_agent_message tools in its project. Only top-level agents can reach peers. Subagents can reach their own direct children.
+ */
+export type AgentConfigDefinitionAgents = {
+    /**
+     * Allow all other top-level agents in the project. Defaults to false.
+     */
+    all_project_agents?: boolean;
+    /**
+     * Allow the caller's own direct children. Defaults to true.
+     */
+    include_own_subagents?: boolean;
+    /**
+     * Grant access to these top-level agents in this project, in addition to profile grants.
+     */
+    agent_ids?: Array<string>;
+    /**
+     * Grant access to top-level agents launched from these profiles in this project, in addition to agent ID grants.
+     */
+    agent_profile_ids?: Array<string>;
 };
 
 /**
@@ -2047,6 +2077,7 @@ export type ResolvedAgentConfigTools = {
 };
 
 export type ResolvedAgentConfigTool = {
+    type?: ToolCallType;
     name: string;
     enabled: boolean;
     permission: ToolPermissionSelection;
@@ -2391,6 +2422,7 @@ export type AgentConfigModel = {
  * Read-only saved compiled configuration, including default tools and derived subagent overrides.
  */
 export type CompiledAgentConfig = {
+    agents?: AgentConfigDefinitionAgents;
     version?: string;
     instruction: string;
     model: CompiledAgentModel;

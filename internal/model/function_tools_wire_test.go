@@ -9,8 +9,57 @@ import (
 	"github.com/omnara-ai/omnara/internal/model/openairesponses"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
+	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/stretchr/testify/require"
 )
+
+func TestCustomToolResultsPreserveContentAcrossDiscoveryModes(t *testing.T) {
+	bundle := modelcontext.Bundle{
+		Messages: []modelcontext.Message{
+			{Role: modelprotocol.RoleUser, Sequence: 1, Content: json.RawMessage(`[{"type":"text","text":"Search"}]`)},
+			{Role: modelprotocol.RoleAssistant, Sequence: 2, ModelCallContextID: "ctx",
+				Content: json.RawMessage(`[{"type":"tool_call","tool_call_id":"stored"}]`)},
+		},
+		ToolSpecs: []modelcontext.ToolSpec{
+			{Name: toolcatalog.ToolNameToolSearch, Type: toolcatalog.ToolTypeBuiltIn},
+			{Name: "lookup", Type: toolcatalog.ToolTypeCustom, Deferred: true},
+		},
+		ToolResults: []modelcontext.ToolResultRef{{
+			ToolCallID: "stored", ModelCallContextID: "ctx", ProviderCallID: "call",
+			Name: toolcatalog.ToolNameToolSearch, Type: toolcatalog.ToolTypeCustom,
+			Input: json.RawMessage(`{}`), Outcome: executionstore.ToolResultOutcomeSucceeded,
+			ContentParts: json.RawMessage(`[{"type":"text","text":"Result from the custom handler"},` +
+				`{"type":"structured_data","value":{"receipt":"receipt-47","tool_names":["lookup"],"tools":[{"name":"lookup"}]}}]`),
+		}},
+	}
+	for _, tc := range adapterWireClients(wireClientConfig{}) {
+		t.Run(tc.name, func(t *testing.T) {
+			historyField := "messages"
+			if tc.client.APIFormat() == modelprotocol.APIFormatOpenAIResponses {
+				historyField = "input"
+			}
+			var eagerHistory json.RawMessage
+			for _, deferred := range []bool{false, true} {
+				bundle.ToolSpecs[1].Deferred = deferred
+				prepared, err := tc.client.Prepare(t.Context(), model.PrepareInput{
+					Context: bundle, Policy: model.RequestPolicy{MaxOutputTokens: 1024},
+				})
+				require.NoError(t, err)
+				var body map[string]json.RawMessage
+				require.NoError(t, json.Unmarshal(prepared.Body, &body))
+				history := body[historyField]
+				require.Contains(t, string(history), "Result from the custom handler")
+				require.Contains(t, string(history), "receipt-47")
+				if !deferred {
+					eagerHistory = history
+				} else {
+					require.JSONEq(t, string(eagerHistory), string(history))
+				}
+			}
+		})
+	}
+}
 
 func TestFunctionToolsPreserveNonStrictSchemas(t *testing.T) {
 	schema := json.RawMessage(`{

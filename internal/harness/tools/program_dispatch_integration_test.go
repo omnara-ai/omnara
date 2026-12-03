@@ -434,7 +434,8 @@ func TestToolSearchLoadsDeferredToolsInCodeMode(t *testing.T) {
 		})
 		require.NoError(t, err)
 		found, ok := modelcontext.ToolSearchResultFromToolResult(modelcontext.ToolResultRef{
-			Name: toolcatalog.ToolNameToolSearch, ContentParts: parts})
+			Name: toolcatalog.ToolNameToolSearch, Type: toolcatalog.ToolTypeBuiltIn,
+			Outcome: executionstore.ToolResultOutcomeSucceeded, ContentParts: parts})
 		require.True(t, ok)
 		return found
 	}

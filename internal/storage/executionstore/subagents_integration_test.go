@@ -134,7 +134,7 @@ func spawnSubagentForTest(
 	options ...func(*executionstore.LaunchAgentInput),
 ) (executionstore.LaunchAgentResult, error) {
 	t.Helper()
-	actor, err := executionstore.SubagentActorParams(parent.OrgID, parent)
+	actor, err := executionstore.AgentActorParams(parent.OrgID, parent)
 	if err != nil {
 		t.Fatalf("subagent actor params: %v", err)
 	}
@@ -1061,7 +1061,12 @@ func TestSubagentQuestionSurfacesOnParent(t *testing.T) {
 		pending, _, _, err = store.Execution().CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{ProjectID: testProjectID, AgentID: child.Agent.ID, ContentBlocks: json.RawMessage(`[{"type":"text","text":"pending"}]`)})
 		require.NoError(t, err)
 	}
-	_, err = store.Execution().IntegrationExecuteToolCallOnce(ctx, executionstore.ExecuteToolCallInput{ProjectID: testProjectID, AgentID: parent.ID, ToolCallID: parentToolCallIDs["send"], RuntimeLockID: parentLock.ID}, executionstore.SendSubagentMessageForToolCall(executionstore.SendSubagentMessageInput{TargetAgentID: child.Agent.ID, Message: "rejected"}, executionstore.ToolCallCompletionInput{Outcome: executionstore.ToolResultOutcomeSucceeded, ResultContentParts: json.RawMessage(`[{"type":"text","text":"sent"}]`)}))
+	_, err = store.Execution().IntegrationExecuteToolCallOnce(ctx, executionstore.ExecuteToolCallInput{
+		ProjectID: testProjectID, AgentID: parent.ID,
+		ToolCallID: parentToolCallIDs["send"], RuntimeLockID: parentLock.ID,
+	}, executionstore.SendAgentMessageForToolCall(executionstore.SendAgentMessageInput{
+		TargetAgentID: child.Agent.ID, Message: "rejected",
+	}, sentMessageCompletion))
 	require.ErrorIs(t, err, storeerr.ErrAgentBacklogFull)
 	var openCount int
 	require.NoError(t,
@@ -1075,70 +1080,27 @@ func TestSubagentQuestionSurfacesOnParent(t *testing.T) {
 				AgentID: child.Agent.ID,
 				InputID: pending.ID}))
 
-	if _, err := store.Execution().ExecuteToolCall(
-		ctx,
-		executionstore.ExecuteToolCallInput{
-			ProjectID:     testProjectID,
-			AgentID:       parent.ID,
-			ToolCallID:    parentToolCallIDs["send"],
-			RuntimeLockID: parentLock.ID,
-		},
-		func(reader *executionstore.ToolCallReader) (executionstore.ToolCallCommand, error) {
-			childPublicID, err := publicid.Encode(publicid.KindAgent, child.Agent.ID)
-			if err != nil {
-				return nil, err
-			}
-			status, turns, err := reader.ReadSubagentTurns(ctx, childPublicID, 0, 10)
-			if err != nil {
-				return nil, fmt.Errorf("read subagent turns: %w", err)
-			}
-			if status.AgentID != child.Agent.ID || len(turns) == 0 || len(turns[0].OpeningEvents) == 0 {
-				return nil, fmt.Errorf("subagent turns = %+v", turns)
-			}
-			_, events, err := reader.ReadSubagentTurnEvents(ctx, childPublicID, turns[0].ID, 0, 10)
-			if err != nil {
-				return nil, fmt.Errorf("read subagent turn events: %w", err)
-			}
-			if len(events) == 0 || events[0].TurnID != turns[0].ID {
-				return nil, fmt.Errorf("subagent turn events = %+v", events)
-			}
-			_, _, err = reader.ReadSubagentTurnEvents(ctx, childPublicID, parentToolCallIDs["send"], 0, 10)
-			if !errors.Is(err, storeerr.ErrInvalidRequest) {
-				return nil, fmt.Errorf("read foreign turn: err = %w, want invalid request", err)
-			}
-			parentPublicID, err := publicid.Encode(publicid.KindAgent, parent.ID)
-			if err != nil {
-				return nil, err
-			}
-			if _, _, err := reader.ReadSubagentTurns(ctx, parentPublicID, 0, 10); !errors.Is(err, storeerr.ErrInvalidRequest) {
-				return nil, fmt.Errorf("read a non-child agent: err = %w, want invalid request", err)
-			}
-			return executionstore.SendSubagentMessageForToolCall(
-				executionstore.SendSubagentMessageInput{
-					TargetAgentID: child.Agent.ID,
-					Message:       "Skip the decision and continue.",
-				},
-				executionstore.ToolCallCompletionInput{
-					Outcome:            executionstore.ToolResultOutcomeSucceeded,
-					ResultContentParts: json.RawMessage(`[{"type":"text","text":"delivered"}]`),
-				},
-			), nil
-		},
-	); err != nil {
-		t.Fatalf("send message to child: %v", err)
-	}
-	var interactionState, deliveryMode string
+	_, err = store.Execution().IntegrationExecuteToolCallOnce(ctx, executionstore.ExecuteToolCallInput{
+		ProjectID: testProjectID, AgentID: parent.ID, ToolCallID: parentToolCallIDs["send"], RuntimeLockID: parentLock.ID,
+	}, executionstore.SendAgentMessageForToolCall(executionstore.SendAgentMessageInput{
+		TargetAgentID: child.Agent.ID, Message: "Skip the decision and continue.",
+	}, sentMessageCompletion))
+	require.NoError(t, err)
+	var interactionState, deliveryMode, senderID, parentID string
 	if err := pool.QueryRow(
 		ctx,
-		`SELECT interaction.state, input.delivery_mode
+		`SELECT interaction.state, input.delivery_mode, actor.provider_user_id,input.metadata->'parent_message'->>'agent_id'
 		 FROM agent_interaction_read_projection interaction
 		 JOIN agent_inputs input ON input.id = interaction.resolved_by_input_id
+ JOIN actors actor ON actor.id = input.actor_id
 		 WHERE interaction.project_id = $1 AND interaction.agent_id = $2`,
 		testProjectID,
 		child.Agent.ID,
-	).Scan(&interactionState, &deliveryMode); err != nil {
+	).Scan(&interactionState, &deliveryMode, &senderID, &parentID); err != nil {
 		t.Fatalf("load child question after parent message: %v", err)
 	}
+	require.Equal(t, uuid.Must(publicid.Decode(publicid.KindAgent, senderID)), parent.ID)
+	require.Equal(t, senderID, parentID)
 	if interactionState != string(executionstore.AgentInteractionStateCanceled) || deliveryMode != "steering" {
 		t.Fatalf("child question state = %q resolved by %q input, want canceled by steering", interactionState, deliveryMode)
 	}

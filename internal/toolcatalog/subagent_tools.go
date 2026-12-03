@@ -7,30 +7,23 @@ const (
 		"to run in parallel. Pick `agent` from the configured subagent keys listed below: `self` keys copy your own " +
 		"configuration and `profile` keys use another agent profile. The subagent starts with a clean context, so " +
 		"`task` must be complete and self-contained. Returns immediately with the subagent's id. It runs in the " +
-		"background and its final answer arrives later as a message from it; read_agent shows its progress. Never " +
+		"background and its final answer arrives later as a message from it. Never " +
 		"guess or predict a pending subagent's result. Its answer is not shown to the user, so relay what matters. " +
 		"`name` is a display label only; address the subagent by the `agent_id` in the result."
-	readAgentToolDescription = "Read a subagent's timeline by agent_id. " +
-		"Without `turn_id` it returns the newest turns first, each with opening_events, latest_event, and " +
-		"latest_semantic_event. Each event's content appears once: latest_event is omitted when already in " +
-		"opening_events; latest_semantic_event is omitted when already in either. " +
-		"Page older turns with `before_turn_sequence`. With `turn_id` it returns the latest page of that turn's events, " +
-		"oldest first; page older events with `before_sequence`. Use it to check on progress or to fetch a finished " +
-		"subagent's answer without waiting for its message. Never guess at a subagent's result; read it or wait " +
-		"for its message."
-	sendAgentMessageToolDescription = "Send a message to one of your subagents by agent_id. Your plain text " +
-		"output is not visible to subagents; this tool is the only way to reach them. The subagent reads the " +
-		"message once its current model call and tool batch finish; it does not stop running work. It does " +
-		"cancel any question or permission request the subagent has open; it cannot answer those, only humans " +
-		"can. Messaging a finished subagent resumes it with its context intact. The reply arrives later as a " +
-		"message from it."
-	stopAgentToolDescription = "Stop a subagent by agent_id. Cancels its current work and leaves it idle, so " +
-		"you can still message it to continue with its context intact. Pass `archive: true` to also archive it " +
+	readAgentToolDescription = "Read an allowed agent's timeline by agent_id. " +
+		"Without turn_id, returns recent turns with opening_events, latest_event, and latest_semantic_event, showing each event once. " +
+		"Page older turns with before_turn_sequence. With turn_id, returns its latest events oldest first; page older events with before_sequence. " +
+		"Results are limited to 50 KiB per page. Read a truncated turn with turn_id. A truncated event contains a content preview."
+	sendAgentMessageToolDescription = "Send a message to an allowed agent. It reads the message after its current model call and tool batch finish. " +
+		"Sending cancels any open question or permission request and resumes an idle recipient."
+	stopAgentToolDescription = "Stop a subagent by agent_id. Cancels its current work and leaves it idle with its context intact. " +
+		"Pass `archive: true` to also archive it " +
 		"and its own subagents, after which it can no longer be messaged. Use it to interrupt a subagent that " +
 		"is taking too long or to end one you no longer need."
-	listAgentsToolDescription = "List the subagents you can read, message, or stop, with each one's agent_id, " +
-		"name, key, state, and last activity. agent_id is the address for the other subagent tools. Subagent " +
-		"results arrive as messages, so do not poll this to check progress."
+	listAgentsToolDescription = "List active agents you can discover and their relation to you. " +
+		"Use relation to filter results. Continue with your own next_cursor as cursor and the same relation. " +
+		"Reading and messaging have their own permissions."
+	agentReferenceDescription    = "The recipient or timeline owner’s agent_id (agt_...)."
 	subagentReferenceDescription = "The subagent's agent_id (agt_...) as returned by spawn_agent or list_agents."
 )
 
@@ -63,19 +56,18 @@ func spawnAgentTool() (Entry, error) {
 
 func readAgentTool() (Entry, error) {
 	return toolEntry(
-		ToolNameReadAgent,
-		readAgentToolDescription,
+		ToolNameReadAgent, readAgentToolDescription,
 		[]string{"agent_id"},
 		map[string]any{
 			"agent_id": map[string]any{
 				"type":        "string",
 				"minLength":   1,
-				"description": subagentReferenceDescription,
+				"description": agentReferenceDescription,
 			},
 			"turn_id": map[string]any{
 				"type":        "string",
 				"minLength":   1,
-				"description": "A turn id (trn_...) from a previous read_agent result. When set, returns that turn's events instead of the turn list.",
+				"description": "A turn id (trn_...) from a previous timeline result. When set, returns that turn's events instead of the turn list.",
 			},
 			"before_turn_sequence": map[string]any{
 				"type":        "integer",
@@ -107,12 +99,12 @@ func sendAgentMessageTool() (Entry, error) {
 			"agent_id": map[string]any{
 				"type":        "string",
 				"minLength":   1,
-				"description": subagentReferenceDescription,
+				"description": agentReferenceDescription,
 			},
 			"message": map[string]any{
 				"type":        "string",
 				"minLength":   1,
-				"description": "Message text delivered to the subagent.",
+				"description": "Message text delivered to the agent.",
 			},
 		},
 		tooloutput.SendAgentMessageSchema,
@@ -140,5 +132,11 @@ func stopAgentTool() (Entry, error) {
 }
 
 func listAgentsTool() (Entry, error) {
-	return toolEntry(ToolNameListAgents, listAgentsToolDescription, nil, nil, tooloutput.ListAgentsSchema)
+	return toolEntry(ToolNameListAgents, listAgentsToolDescription, nil, map[string]any{
+		"relation": map[string]any{"type": "string", "enum": []string{"all", "subagent", "peer"}, "default": "all"},
+		"cursor":   map[string]any{"type": "string", "maxLength": 1024},
+		"limit":    map[string]any{"type": "integer", "minimum": 1, "maximum": MaxAgentListPageSize},
+	}, tooloutput.ListAgentsSchema)
 }
+
+const MaxAgentListPageSize = 100

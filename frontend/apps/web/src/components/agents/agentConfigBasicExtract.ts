@@ -162,6 +162,7 @@ const optionalText = z.string().nullish()
 
 const basicDocument = z.looseObject({
   version: definitionFields.version,
+  agents: z.strictObject(definitionFields.agents.unwrap().shape).optional(),
   instruction: optionalText,
   model: z
     .looseObject({
@@ -353,6 +354,7 @@ function extractBasicConfig(
     codeMode: doc.code_mode ?? undefined,
     mcpServers: Object.entries(doc.mcp ?? {}).map(([name, entry]) => mcpServerDraft(name, entry)),
     skillIds: doc.skills ?? [],
+    agents: doc.agents,
     memoryStores: doc.memory_stores ?? [],
     subagents: Object.entries(doc.subagents ?? {}).map(([key, entry]) => subagentDraft(key, entry)),
     maxSubagents: countDraft(doc.max_subagents),

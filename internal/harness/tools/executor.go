@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -40,31 +41,31 @@ func (e Executor) DispatchRecordedToolCall(
 			Disposition:  DispatchCompleted,
 		}, nil
 	}
-	implementation, implemented, err := toolImplementationFor(call.Name)
+	implementation, implemented, err := toolImplementationFor(proposal.Type, call.Name)
 	if err != nil {
 		return Result{}, err
 	}
-	var inputErr error
-	if implemented {
-		inputErr = implementation.validateInput(call.Input)
-	}
-	unsupportedErr := toolAvailabilityError(call.Name, turn.Tools, implemented)
+	isCustom := proposal.Type == toolcatalog.ToolTypeCustom
+	execErr := toolAvailabilityError(call.Name, proposal.Type, turn.Tools, implemented || isCustom)
 	var content toolResultContent
 	var dispatchResult toolDispatchResult
-	execErr := inputErr
 	outcome := executionstore.ToolResultOutcomeSucceeded
 	errorCode := ""
-	if inputErr != nil {
-		errorCode = "malformed"
-	}
-	if execErr == nil && unsupportedErr != nil {
-		execErr = unsupportedErr
+	if execErr != nil {
 		errorCode = "unsupported"
+	} else if implemented {
+		execErr = implementation.validateInput(call.Input)
+		if execErr != nil {
+			errorCode = "malformed"
+		}
 	}
 	if execErr == nil &&
 		(proposal.State == executionstore.ToolCallStateAwaitingAuthorization ||
 			proposal.State == executionstore.ToolCallStateAwaitingPermission) {
 		return Result{}, ErrActionRequired
+	}
+	if execErr == nil && isCustom {
+		return Result{ToolCallID: call.ID, Name: call.Name, Disposition: DispatchDeferred}, nil
 	}
 	if execErr == nil {
 		dispatchResult, err = e.dispatchToolHandler(
@@ -119,9 +120,6 @@ func (e Executor) DispatchRecordedToolCall(
 	}
 	if execErr != nil {
 		outcome = executionstore.ToolResultOutcomeFailed
-		if inputErr != nil {
-			errorCode = "malformed"
-		}
 		if errors.Is(execErr, ErrToolAuthorizationInvalidated) {
 			content, err = structuredToolResultContent(map[string]any{
 				"error_code": ErrToolAuthorizationInvalidated.Error(),
@@ -267,10 +265,10 @@ func toolCallMatches(record executionstore.ToolCallRecord, call model.ToolCall) 
 	return record.Name == call.Name && jsoncanonical.Equal(record.Input, call.Input)
 }
 
-func toolAvailabilityError(name string, available map[string]ToolSpec, implemented bool) error {
+func toolAvailabilityError(name, toolType string, available map[string]ToolSpec, implemented bool) error {
 	if available != nil {
-		if _, enabled := available[name]; !enabled {
-			return fmt.Errorf("tool \"%s\" is not enabled for this agent config", name)
+		if spec, enabled := available[name]; !enabled || cmp.Or(spec.Type, toolcatalog.ToolTypeBuiltIn) != toolType {
+			return fmt.Errorf("tool %q of type %q is not enabled for this agent config", name, toolType)
 		}
 	}
 	if implemented {

@@ -10277,6 +10277,9 @@ components:
       additionalProperties: false
       required: [instruction, model]
       properties:
+        agents:
+          description: Access shared by list_agents, read_agent, and send_agent_message. Defaults to own direct subagents.
+          $ref: '#/components/schemas/AgentConfigDefinitionAgents'
         code_mode:
           description: Lets commands the agent runs call its tools with `omnarad call`. Off by default.
           $ref: '#/components/schemas/AgentConfigDefinitionCodeMode'
@@ -10338,6 +10341,9 @@ components:
       type: object
       additionalProperties: true
       properties:
+        agents:
+          description: Access shared by list_agents, read_agent, and send_agent_message. Defaults to own direct subagents.
+          $ref: '#/components/schemas/AgentConfigDefinitionAgents'
         git_credentials:
           $ref: '#/components/schemas/AgentConfigDefinitionGitCredentials'
         interaction_handlers:
@@ -10355,6 +10361,40 @@ components:
         tools:
           $ref: '#/components/schemas/AgentConfigDefinitionTools'
       x-go-type: json.RawMessage
+    AgentConfigDefinitionAgents:
+      description: Targets for the agent's list_agents, read_agent, and send_agent_message tools in its project. Only top-level agents can reach peers. Subagents can reach their own direct children.
+      type: object
+      additionalProperties: false
+      properties:
+        all_project_agents:
+          type: boolean
+          description: Allow all other top-level agents in the project. Defaults to false.
+        include_own_subagents:
+          type: boolean
+          description: Allow the caller's own direct children. Defaults to true.
+        agent_ids:
+          description: Grant access to these top-level agents in this project, in addition to profile grants.
+          type: array
+          maxItems: 100
+          uniqueItems: true
+          items:
+            type: string
+            pattern: '^agt_[a-z2-7]{25}[aeimquy4]$'
+            not:
+              enum: [agt_aaaaaaaaaaaaaaaaaaaaaaaaaa]
+        agent_profile_ids:
+          description: Grant access to top-level agents launched from these profiles in this project, in addition to agent ID grants.
+          type: array
+          maxItems: 100
+          uniqueItems: true
+          items:
+            type: string
+            pattern: '^aprf_[a-z2-7]{25}[aeimquy4]$'
+            not:
+              enum: [aprf_aaaaaaaaaaaaaaaaaaaaaaaaaa]
+      x-go-type: agentconfig.AgentAccess[string]
+      x-go-type-import:
+        path: github.com/omnara-ai/omnara/internal/agentconfig
     AgentConfigDefinitionCodeMode:
       description: >-
         Code mode lets commands started by run_command call the agent's tools
@@ -13303,6 +13343,8 @@ components:
       additionalProperties: false
       required: [name, enabled, permission]
       properties:
+        type:
+          $ref: '#/components/schemas/ToolCallType'
         name:
           type: string
         enabled:
@@ -13767,6 +13809,8 @@ components:
       description: Read-only saved compiled configuration, including default tools and derived subagent overrides.
       required: [instruction, model]
       properties:
+        agents:
+          $ref: '#/components/schemas/AgentConfigDefinitionAgents'
         version:
           type: string
           x-go-type-skip-optional-pointer: true

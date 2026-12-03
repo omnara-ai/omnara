@@ -124,6 +124,12 @@ tools:
 
 Permission modes decide whether a tool runs immediately, asks a person first, or is denied. See [Tools & permissions](/tools/permissions) for defaults and supported modes.
 
+The optional [`agents` section](/tools/built-in#agents-and-subagents) controls which agents the list, read, and message tools can reach. Granting peer access adds these three tools. Only top-level agents can use them to reach peers. A subagent can use them to reach its own direct children. Override or disable individual actions under `tools`.
+
+In the builder, open **Agents → +**. Choose **Add subagent** to delegate work. Under **Agent messaging**, choose a specific agent, agents from a profile, or all other agents launched directly in this project. A recipient needs its own permission to message this agent back. The same recipients apply to listing and reading timelines when those tools are enabled.
+
+When you save, each selected agent and profile must belong to this project. An agent must be active. A profile can be empty. If a selected agent is archived later, agents with timeline access can still read its history. Remove the archived entry before saving the config again.
+
 When `machine_sources` is nonempty, Omnara adds missing entries for `run_command`, `write_process`, `read_process`, `stop_process`, `watch_process`, `list_processes`, `list_machines`, `inspect_machine`, `storage_upload`, and `storage_download` to the compiled config. If any source is a machine pool, it also adds `create_machine` and `delete_machine`, regardless of pool counts or machine availability. Attached skills similarly add `skill`, and [`git_credentials`](/integrations/github#git-credentials) adds `list_github_repositories`. Compilation leaves your YAML or JSON source unchanged. Explicit disables and permissions take precedence.
 
 The builder displays these defaults under **Tools → Other tools** without writing them into your source. Changing a permission or selecting **Disabled** saves an explicit override. Defaults disappear when their relevant source is removed; explicitly configured tools remain.
@@ -179,7 +185,7 @@ tools:
     deferred: true              # reached only after a tool_search match
 ```
 
-Deferred loading keeps the provider's prompt cache intact on Anthropic Messages and OpenAI Responses. On Chat Completions the model calls loaded tools through `call_deferred_tool` with the tool's name and arguments, so `call_deferred_tool` is a reserved tool name.
+Deferred loading keeps the provider's prompt cache intact on Anthropic Messages and OpenAI Responses. On Chat Completions the model calls loaded tools through `call_deferred_tool` with the tool's name and arguments. The names `tool_search` and `call_deferred_tool` identify protocol operations: search results load tool definitions, and the Chat Completions wrapper routes calls to those tools. Both names are reserved so provider adapters can interpret them unambiguously.
 
 ### Code mode
 
@@ -220,7 +226,7 @@ Each call is checked against the agent's current config, so a change to its tool
 
 ### Custom tools
 
-A custom tool describes an operation that your system performs. Its `description` tells the model when to use it, and its `input_schema` defines the arguments.
+A custom tool uses its configured name directly and declares `type: custom`. An explicit custom definition replaces any ordinary built-in of the same name in that configuration, including tools normally added by default. The routing prefixes `mcp__` and `int__` and the deferred-tool protocol names `tool_search` and `call_deferred_tool` are reserved. A custom tool describes an operation that your system performs. Its `description` tells the model when to use it, and its `input_schema` defines the arguments.
 
 The full example above defines `create_ticket` as a custom tool. When the agent calls it, Omnara waits for your system to submit the result. [Custom tools](/tools/custom) walks through that workflow.
 
@@ -263,7 +269,7 @@ Environment names beginning with `OMNARA_` are reserved case-insensitively and c
 
 ## Subagents
 
-`subagents` declares the helpers an agent may spawn, keyed by a name the agent passes to the `spawn_agent` tool. Declaring at least one key adds missing entries for the five subagent tools (`spawn_agent`, `read_agent`, `send_agent_message`, `stop_agent`, `list_agents`) to the compiled config without changing source; existing entries keep their enablement and permissions. `spawn_agent` requires at least one key, but the other four can be listed under `tools` without any keys, so an agent whose config dropped its `subagents` can still read, message, and stop the subagents it already has.
+`subagents` declares the helpers an agent may spawn, keyed by a name the agent passes to the `spawn_agent` tool. Declaring at least one key adds missing entries for `spawn_agent` and `stop_agent`, plus `read_agent`, `send_agent_message`, and `list_agents` when own-subagent access is enabled (the default). Compilation leaves the source unchanged; existing entries keep their enablement and permissions. `spawn_agent` requires at least one key, but the other four can be listed under `tools` without any keys, so an agent whose config dropped its `subagents` can still read, message, and stop the subagents it already has, subject to its [agent access settings](/tools/built-in#agents-and-subagents).
 
 ```yaml
 subagents:

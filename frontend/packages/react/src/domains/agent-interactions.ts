@@ -132,6 +132,7 @@ function spawnsSubagent(
         (block) =>
           block.type === 'tool_call' &&
           block.tool_call_id === event.tool_call_id &&
+          block.tool_type === 'built_in' &&
           block.name === 'spawn_agent',
       ),
   )

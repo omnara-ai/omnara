@@ -69,6 +69,7 @@ export interface BasicConfig {
   codeMode: AgentConfigDefinition['code_mode']
   mcpServers: BasicMcpServer[]
   skillIds: string[]
+  agents?: AgentConfigDefinition['agents']
   memoryStores: BasicMemoryStore[]
   subagents: BasicSubagent[]
   maxSubagents: string
@@ -203,6 +204,10 @@ export function useAgentBuilderForm(
     gitCredentials: draft.gitCredentials,
     codeMode: draft.codeMode,
     skillIds: draft.skillIds,
+    agents: draft.agents,
+    setAgents: (agents: BasicConfig['agents']) => {
+      patch({ agents })
+    },
     memoryStores: draft.memoryStores,
     mcpServers: draft.mcpServers,
     subagents: draft.subagents,

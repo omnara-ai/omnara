@@ -36,6 +36,13 @@ function outcomeStatus(outcome: ToolPart['toolOutcome']): ToolStatus {
   }
 }
 
+function builtInLabel(part: ToolPart) {
+  return (
+    part.toolType === 'built_in' ||
+    (part.toolType === undefined && part.state !== 'input-streaming')
+  )
+}
+
 function toolStatus(part: ToolPart): ToolStatus {
   if (part.state === 'output-error') return 'failed'
   if (part.state !== 'output-available') return 'running'
@@ -48,6 +55,7 @@ function activityItem(part: ToolPart | ReasoningPart): ActivityItem {
   }
   return {
     kind: 'tool',
+    builtIn: builtInLabel(part),
     name: part.toolName,
     input: toolInputSchema.parse(part.input),
     status: toolStatus(part),
@@ -93,7 +101,13 @@ export function AgentToolGroup({
               part.type === 'reasoning' ? (
                 <ReasoningRow key={part.id} part={part} status={item.status} />
               ) : (
-                <ToolRow key={part.id} name={part.toolName} input={part.input} status={item.status}>
+                <ToolRow
+                  builtIn={builtInLabel(part)}
+                  key={part.id}
+                  name={part.toolName}
+                  input={part.input}
+                  status={item.status}
+                >
                   <ToolDetails part={part} scope={scope} />
                 </ToolRow>
               ),
@@ -109,14 +123,16 @@ function ToolRow({
   name,
   input,
   status,
+  builtIn,
   children,
 }: {
   name: string
   input: unknown
   status: ToolStatus
+  builtIn: boolean
   children: ReactNode
 }) {
-  const { verb, target } = describeTool(name, toolInputSchema.parse(input), status)
+  const { verb, target } = describeTool(name, toolInputSchema.parse(input), status, builtIn)
   return (
     <Collapsible className="group/tool">
       <CollapsibleTrigger className="hover:bg-muted/50 flex w-full items-center gap-1.5 px-3 py-2 text-left text-sm transition-colors">
@@ -177,7 +193,9 @@ function ToolDetails({
   return (
     <div className={cn('space-y-2', className)}>
       <ToolInput input={part.input ?? {}} />
-      {part.toolName === 'run_command' && <ProgramToolCalls part={part} scope={scope} />}
+      {part.toolType === 'built_in' && part.toolName === 'run_command' && (
+        <ProgramToolCalls part={part} scope={scope} />
+      )}
       {result !== undefined && (
         <pre className="text-muted-foreground type-code max-h-72 overflow-auto whitespace-pre-wrap">
           {result}
@@ -219,7 +237,12 @@ function ProgramToolCalls({ part, scope }: { part: ToolPart; scope: AgentChatSco
       >
         {calls.map((call) => (
           <li key={call.id}>
-            <ToolRow name={call.name} input={call.input} status={programToolCallStatus(call)}>
+            <ToolRow
+              builtIn={call.type === 'built_in'}
+              name={call.name}
+              input={call.input}
+              status={programToolCallStatus(call)}
+            >
               <ToolInput input={call.input} />
             </ToolRow>
           </li>

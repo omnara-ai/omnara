@@ -1,4 +1,4 @@
-import type { ToolCatalog, ToolCatalogEntry } from '@omnara/sdk'
+import type { ResolvedAgentConfigTool, ToolCatalog, ToolCatalogEntry } from '@omnara/sdk'
 import { type ReactNode, useState } from 'react'
 
 import {
@@ -70,7 +70,7 @@ export function AgentConfigToolsField({
   catalog?: ToolCatalog
   tools: BasicTool[]
   reservedNames?: string[]
-  resolvedTools?: { name: string; enabled: boolean }[]
+  resolvedTools?: Pick<ResolvedAgentConfigTool, 'name' | 'enabled' | 'type'>[]
   onToolsChange: (tools: BasicTool[]) => void
   onAddCustomTool?: () => void
   children?: ReactNode
@@ -82,7 +82,9 @@ export function AgentConfigToolsField({
   const displayedTools: BasicTool[] = [
     ...tools.filter((tool) => !reserved.has(tool.name)),
     ...(resolvedTools ?? [])
-      .filter((tool) => !reserved.has(tool.name) && !configured.has(tool.name))
+      .filter(
+        (tool) => tool.type !== 'custom' && !reserved.has(tool.name) && !configured.has(tool.name),
+      )
       .map((tool) => ({ name: tool.name, enabled: tool.enabled, permission: null })),
   ]
   const includedTools = displayedTools

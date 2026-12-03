@@ -85,12 +85,18 @@ machine_sources:
     machine_cpu: 4
     machine_memory_mb: 2048
     machine_provider_options_overlay: {image: custom}
+agents:
+  all_project_agents: true
+  include_own_subagents: false
+  agent_ids: [agt_aaaaaaaaaaaaaaaaaaaaaaaaae]
+  agent_profile_ids: [aprf_aaaaaaaaaaaaaaaaaaaaaaaaai]
 tools:
   run_command: {permission: {mode: always_ask}}
   web_fetch: {enabled: false, code_mode: true}
   lookup_order:
     type: custom
     description: Look up an <order>.
+    code_mode: true
     input_schema: {type: object, properties: {id: {type: string}}}
   int__engineering-team__post_message: {deferred: true}
 mcp:
@@ -149,9 +155,11 @@ memory_stores:
 		wantPrefix string
 	}{
 		{
-			name:      "authored",
-			compiled:  authored.Compiled,
-			wantTools: []string{"int__engineering-team__post_message", "lookup_order", "run_command", "web_fetch"},
+			name:     "authored",
+			compiled: authored.Compiled,
+			wantTools: []string{
+				"int__engineering-team__post_message", "lookup_order", "run_command", "web_fetch",
+			},
 			wantPrefix: "version: v1\ninstruction: |-\n  Help the user.\n  Be concise.\nmodel:\n" +
 				"  provider_config: openai-prod\n  name: gpt-test\n  context_window_tokens: 1000000\n",
 		},

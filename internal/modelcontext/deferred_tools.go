@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 )
 
@@ -193,8 +194,12 @@ func appendSchemaSearchText(b *strings.Builder, schema map[string]any) {
 	}
 }
 
+func (result ToolResultRef) IsNativeToolSearch() bool {
+	return result.Type == toolcatalog.ToolTypeBuiltIn && result.Name == toolcatalog.ToolNameToolSearch
+}
+
 func ToolSearchResultFromToolResult(result ToolResultRef) (ToolSearchResult, bool) {
-	if result.Name != toolcatalog.ToolNameToolSearch {
+	if !result.IsNativeToolSearch() || result.Outcome != executionstore.ToolResultOutcomeSucceeded {
 		return ToolSearchResult{}, false
 	}
 	var parts []struct {

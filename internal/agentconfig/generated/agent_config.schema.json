@@ -1,5 +1,50 @@
 {
   "$defs": {
+    "AgentConfigDefinitionAgents": {
+      "additionalProperties": false,
+      "description": "Targets for the agent's list_agents, read_agent, and send_agent_message tools in its project. Only top-level agents can reach peers. Subagents can reach their own direct children.",
+      "properties": {
+        "agent_ids": {
+          "description": "Grant access to these top-level agents in this project, in addition to profile grants.",
+          "items": {
+            "not": {
+              "enum": [
+                "agt_aaaaaaaaaaaaaaaaaaaaaaaaaa"
+              ]
+            },
+            "pattern": "^agt_[a-z2-7]{25}[aeimquy4]$",
+            "type": "string"
+          },
+          "maxItems": 100,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "agent_profile_ids": {
+          "description": "Grant access to top-level agents launched from these profiles in this project, in addition to agent ID grants.",
+          "items": {
+            "not": {
+              "enum": [
+                "aprf_aaaaaaaaaaaaaaaaaaaaaaaaaa"
+              ]
+            },
+            "pattern": "^aprf_[a-z2-7]{25}[aeimquy4]$",
+            "type": "string"
+          },
+          "maxItems": 100,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "all_project_agents": {
+          "description": "Allow all other top-level agents in the project. Defaults to false.",
+          "type": "boolean"
+        },
+        "include_own_subagents": {
+          "description": "Allow the caller's own direct children. Defaults to true.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "AgentConfigDefinitionCodeMode": {
       "additionalProperties": false,
       "description": "Code mode lets commands started by run_command call the agent's tools with `omnarad call \u003ctool\u003e '\u003cjson input\u003e'`; results go to the command, not to the model. The tools that support this are MCP tools, custom tools, storage_read, storage_list, storage_search, web_search, web_fetch and integration read tools. Commands can call each of them unless `default_allowed` or the tool's own `code_mode` setting says otherwise. A call to a custom tool waits for the result its runner submits, even after the command that made it times out, disconnects or exits. Code mode is independent of `deferred` and never changes which tools the model can call or load. A subagent keeps the setting of the config it is built from.",
@@ -828,6 +873,10 @@
   "additionalProperties": false,
   "description": "An agent config as a JSON object. This schema is the source of truth for agent configs: the server compiles YAML and JSON configs against it.",
   "properties": {
+    "agents": {
+      "$ref": "#/$defs/AgentConfigDefinitionAgents",
+      "description": "Access shared by list_agents, read_agent, and send_agent_message. Defaults to own direct subagents."
+    },
     "code_mode": {
       "$ref": "#/$defs/AgentConfigDefinitionCodeMode",
       "description": "Lets commands the agent runs call its tools with `omnarad call`. Off by default."

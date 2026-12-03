@@ -58,6 +58,7 @@ func TestBuildKeepsAllMessagesAndCrossTurnToolResultsThroughWatermark(t *testing
 			ProviderCallID:          "tool_750",
 			TurnID:                  testIDN(301),
 			Name:                    "run_command",
+			Type:                    toolcatalog.ToolTypeCustom,
 			Input:                   contextFixtureJSON(t, map[string]string{"command": "echo 750"}),
 			ModelCallContextID:      testIDN(749),
 			ToolCallResultID:        testIDN(1750),
@@ -76,6 +77,7 @@ func TestBuildKeepsAllMessagesAndCrossTurnToolResultsThroughWatermark(t *testing
 			ProviderCallID:          "tool_760",
 			TurnID:                  turnID,
 			Name:                    "run_command",
+			Type:                    toolcatalog.ToolTypeBuiltIn,
 			Input:                   json.RawMessage(`{}`),
 			ModelCallContextID:      testIDN(759),
 			ToolCallResultID:        testIDN(1760),
@@ -120,6 +122,10 @@ func TestBuildKeepsAllMessagesAndCrossTurnToolResultsThroughWatermark(t *testing
 		bundle.ToolResults[1].ToolCallID != testIDN(760).String() {
 		t.Fatalf("expected retained prior- and current-turn tool results, got %+v", bundle.ToolResults)
 	}
+	if bundle.ToolResults[0].Type != toolcatalog.ToolTypeCustom ||
+		bundle.ToolResults[1].Type != toolcatalog.ToolTypeBuiltIn {
+		t.Fatalf("tool results lost their stored types: %+v", bundle.ToolResults)
+	}
 	if bundle.ToolResults[0].Outcome != executionstore.ToolResultOutcomeSucceeded ||
 		!strings.HasPrefix(
 			string(bundle.ToolResults[0].ContentParts),
@@ -155,6 +161,8 @@ func TestBuildKeepsAllMessagesAndCrossTurnToolResultsThroughWatermark(t *testing
 		"provider_call_id",
 		"tool_call_id",
 		"durable_id",
+		`"type":"custom"`,
+		`"type":"built_in"`,
 		testIDN(750).String(),
 		testIDN(760).String(),
 		testIDN(1750).String(),
@@ -673,6 +681,12 @@ func TestBuildUsesEffectiveSkillToolConfiguration(t *testing.T) {
 			wantTool:       true,
 			wantCatalog:    true,
 			wantPermission: toolpermission.ModeAlwaysAllow,
+		},
+		{
+			name: "custom skill",
+			toolConfig: "tools: {skill: {type: custom, description: External, " +
+				"input_schema: {type: object}, permission: {mode: always_ask}}}\n",
+			wantTool: true, wantPermission: toolpermission.ModeAlwaysAsk,
 		},
 		{
 			name:       "explicit approval",

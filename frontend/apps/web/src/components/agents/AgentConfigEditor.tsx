@@ -1,4 +1,4 @@
-import type { AgentConfigErrorIssue } from '@omnara/sdk'
+import type { Agent, AgentConfigErrorIssue } from '@omnara/sdk'
 import type { ReactNode } from 'react'
 
 import { AgentConfigBasicForm } from '@/components/agents/AgentConfigBasicForm'
@@ -12,6 +12,7 @@ import type { AgentConfigEditorState } from '@/components/agents/useAgentConfigE
 
 export function AgentConfigEditorFields({
   editor,
+  agent,
   orgId,
   projectId,
   header,
@@ -20,6 +21,7 @@ export function AgentConfigEditorFields({
   issues,
 }: {
   editor: AgentConfigEditorState
+  agent?: Agent
   orgId: string
   projectId: string
   header?: ReactNode
@@ -61,6 +63,7 @@ export function AgentConfigEditorFields({
             />
           )}
           <AgentConfigBasicForm
+            agent={agent}
             orgId={orgId}
             projectId={projectId}
             form={editor.form}

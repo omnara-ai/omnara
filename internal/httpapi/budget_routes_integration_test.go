@@ -445,7 +445,7 @@ func TestBudgetsForProfilesAndAgents(t *testing.T) {
 		"type": "profile", "project_id": project.ProjectID,
 		"agent_profile_id": encode(publicid.KindAgentProfile, uuid.New()),
 	}, "month", http.StatusNotFound)
-	actor, err := executionstore.SubagentActorParams(agent.OrgID, agent)
+	actor, err := executionstore.AgentActorParams(agent.OrgID, agent)
 	require.NoError(t, err)
 	spawn := func(key string) executionstore.AgentRecord {
 		launched, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{

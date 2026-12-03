@@ -76,8 +76,9 @@ var (
 			"agent_id":  agentID(),
 			"name":      stringType(),
 			"delivered": constant(true),
+			"relation":  enum("subagent", "peer"),
 			"message":   stringType(),
-		}, "agent_id", "name", "delivered", "message")
+		}, "agent_id", "name", "delivered", "relation", "message")
 	}))
 	StopAgentSchema = outputSchema(mapSchema(func() map[string]any {
 		return anyOf("With archive the subagent is archived; otherwise its current work is canceled and it stays idle.",
@@ -90,7 +91,7 @@ var (
 		)
 	}))
 	ListAgentsSchema = outputSchema(mapSchema(func() map[string]any {
-		return object(map[string]any{"agents": arrayOf(subagent())}, "agents")
+		return object(map[string]any{"agents": arrayOf(agentSummary()), "next_cursor": stringType()}, "agents")
 	}))
 )
 
@@ -363,19 +364,17 @@ func createScheduledMessageSchema() map[string]any {
 	)
 }
 
-func subagent() map[string]any {
+func agentSummary() map[string]any {
 	return object(map[string]any{
-		"agent_id":               agentID(),
-		"name":                   stringType(),
-		"key":                    stringType(),
-		"state":                  enum("running", "idle", "waiting_on_interaction", "archived"),
-		"last_activity_at":       dateTime(),
-		"running_process_count":  integerType(),
-		"working_subagent_count": integerType(),
-	}, "agent_id", "key", "state", "last_activity_at")
+		"agent_id": agentID(), "name": stringType(), "last_activity_at": dateTime(),
+		"relation": enum("subagent", "peer"), "key": stringType(),
+		"running_process_count": integerType(), "working_subagent_count": integerType(),
+		"state": enum("running", "idle", "waiting_on_interaction", "archived"),
+	}, "agent_id", "relation", "state", "last_activity_at")
 }
 
 func readAgentSchema() map[string]any {
+	agent := agentSummary()
 	blockMetadata := map[string]any{"type": "object", "additionalProperties": stringType()}
 	block := func(kind string, properties map[string]any, required ...string) map[string]any {
 		properties["type"] = constant(kind)
@@ -435,17 +434,26 @@ func readAgentSchema() map[string]any {
 		"started_at":            dateTime(),
 		"updated_at":            dateTime(),
 	}, "id", "turn_sequence", "event_count", "opening_events", "started_at", "updated_at")
-	return anyOf("Without turn_id the subagent's newest turns first; with turn_id a page of that turn's events, "+
+	shortTurn := object(map[string]any{
+		"id": describe("trn_...", stringType()), "turn_sequence": integerType(),
+		"event_count": integerType(), "truncated": constant(true),
+	}, "id", "turn_sequence", "event_count", "truncated")
+	shortEvent := object(map[string]any{
+		"event_kind": enum("agent_input", "model_output", "tool_result", "context_checkpoint"),
+		"sequence":   integerType(), "created_at": dateTime(), "truncated": constant(true),
+		"size_bytes": integerType(), "preview_type": stringType(), "preview": stringType(),
+	}, "event_kind", "sequence", "created_at", "truncated", "size_bytes", "preview_type", "preview")
+	return anyOf("Without turn_id the agent's newest turns first; with turn_id a page of that turn's events, "+
 		"oldest first.",
 		titledSchema("turns", object(map[string]any{
-			"agent":                     subagent(),
-			"turns":                     arrayOf(turn),
+			"agent":                     agent,
+			"turns":                     arrayOf(anyOf("Large turns omit their events.", turn, shortTurn)),
 			"next_before_turn_sequence": nullable(integerType()),
 		}, "agent", "turns", "next_before_turn_sequence")),
 		titledSchema("turn events", object(map[string]any{
-			"agent":                subagent(),
+			"agent":                agent,
 			"turn_id":              describe("trn_...", stringType()),
-			"events":               arrayOf(anyEvent),
+			"events":               arrayOf(anyOf("Large events include a preview.", anyEvent, shortEvent)),
 			"next_before_sequence": nullable(integerType()),
 		}, "agent", "turn_id", "events", "next_before_sequence")),
 	)

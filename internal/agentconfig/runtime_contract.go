@@ -26,6 +26,7 @@ type RuntimeContract struct {
 	InteractionHandlers map[string]IntegrationCapabilityCompiled
 	GitCredentials      *GitCredentialsCompiled
 	Skills              []SkillCompiled
+	Agents              AgentAccess[uuid.UUID]
 	Subagents           map[string]SubagentCompiled
 	MaxSubagents        *int
 	MaxDepth            *int
@@ -142,6 +143,9 @@ func RuntimeContractFromCompiled(
 		MaxDepth:            compiled.MaxDepth,
 		CodeMode:            compiled.CodeMode,
 	}
+	if compiled.Agents != nil {
+		contract.Agents = *compiled.Agents
+	}
 	return contract, nil
 }
 
@@ -216,12 +220,12 @@ func runtimeTools(compiled map[string]ToolCompiled, codeMode *CodeModeCompiled) 
 		if !builtInName {
 			return nil, fmt.Errorf("compiled tool %q is not registered", name)
 		}
-		out = append(out, runtimeBuiltInTool(entry, tool, codeMode))
+		out = append(out, runtimeCatalogTool(entry, tool, codeMode))
 	}
 	return out, nil
 }
 
-func runtimeBuiltInTool(
+func runtimeCatalogTool(
 	entry toolcatalog.Entry,
 	tool ToolCompiled,
 	codeMode *CodeModeCompiled,
@@ -253,9 +257,6 @@ func validateRuntimeTool(
 		}
 		if toolcatalog.IsReservedWireToolName(name) {
 			return fmt.Errorf("compiled custom tool %q uses a reserved name", name)
-		}
-		if builtInName {
-			return fmt.Errorf("compiled custom tool %q collides with a built-in tool", name)
 		}
 		if _, err := toolpermission.ValidateSelection(
 			tool.Permission,

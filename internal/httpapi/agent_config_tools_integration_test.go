@@ -32,10 +32,12 @@ func TestResolveAgentConfigTools(t *testing.T) {
 	}
 	yaml := "machine_sources: [{machine_pool_name: not-created-yet}]\n" +
 		"subagents: {worker: {type: profile, profile: not-created-yet}}\n" +
-		"tools: {run_command: {enabled: false, permission: {mode: always_ask}}}\n"
+		"tools: {run_command: {type: custom, description: External, " +
+		"input_schema: {type: object}, enabled: false, permission: {mode: always_ask}}}\n"
 	jsonSource := `{"machine_sources":[{"machine_pool_name":"not-created-yet"}],` +
 		`"subagents":{"worker":{"type":"profile","profile":"not-created-yet"}},` +
-		`"tools":{"run_command":{"enabled":false,"permission":{"mode":"always_ask"}}}}`
+		`"tools":{"run_command":{"type":"custom","description":"External",` +
+		`"input_schema":{"type":"object"},"enabled":false,"permission":{"mode":"always_ask"}}}}`
 	preview := request(map[string]any{"source": yaml, "source_format": "yaml"}, project.AdminToken, http.StatusOK)
 	for _, source := range []any{jsonSource, json.RawMessage(jsonSource)} {
 		jsonPreview := request(
@@ -54,10 +56,13 @@ func TestResolveAgentConfigTools(t *testing.T) {
 		require.NotEqual(t, toolcatalog.ToolNameListInteractionHandlers, tool["name"], "interaction tools are explicit")
 		require.NotEqual(t, toolcatalog.ToolNameSetInteractionHandler, tool["name"], "interaction tools are explicit")
 		if tool["name"] == "run_command" {
+			require.Equal(t, toolcatalog.ToolTypeCustom, tool["type"])
 			permission := testutil.RequireType[map[string]any](t, tool["permission"])
 			if tool["enabled"] != false || permission["mode"] != "always_ask" {
 				t.Fatalf("lost explicit override: %v", tool)
 			}
+		} else {
+			require.Equal(t, toolcatalog.ToolTypeBuiltIn, tool["type"])
 		}
 	}
 	empty := map[string]any{

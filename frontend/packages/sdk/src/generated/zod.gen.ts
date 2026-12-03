@@ -3,6 +3,16 @@
 import * as z from 'zod';
 
 /**
+ * Targets for the agent's list_agents, read_agent, and send_agent_message tools in its project. Only top-level agents can reach peers. Subagents can reach their own direct children.
+ */
+export const zAgentConfigDefinitionAgents = z.object({
+    all_project_agents: z.boolean().optional(),
+    include_own_subagents: z.boolean().optional(),
+    agent_ids: z.array(z.string().regex(/^agt_[a-z2-7]{25}[aeimquy4]$/)).max(100).optional(),
+    agent_profile_ids: z.array(z.string().regex(/^aprf_[a-z2-7]{25}[aeimquy4]$/)).max(100).optional()
+});
+
+/**
  * Code mode lets commands started by run_command call the agent's tools with `omnarad call <tool> '<json input>'`; results go to the command, not to the model. The tools that support this are MCP tools, custom tools, storage_read, storage_list, storage_search, web_search, web_fetch and integration read tools. Commands can call each of them unless `default_allowed` or the tool's own `code_mode` setting says otherwise. A call to a custom tool waits for the result its runner submits, even after the command that made it times out, disconnects or exits. Code mode is independent of `deferred` and never changes which tools the model can call or load. A subagent keeps the setting of the config it is built from.
  */
 export const zAgentConfigDefinitionCodeMode = z.object({
@@ -194,6 +204,7 @@ export const zAgentConfigDefinitionMemoryStores = z.array(zAgentConfigDefinition
  * An agent config as a JSON object. This schema is the source of truth for agent configs: the server compiles YAML and JSON configs against it.
  */
 export const zAgentConfigDefinition = z.object({
+    agents: zAgentConfigDefinitionAgents.optional(),
     code_mode: zAgentConfigDefinitionCodeMode.optional(),
     git_credentials: zAgentConfigDefinitionGitCredentials.optional(),
     instruction: z.string().min(1).regex(/\S/),
@@ -214,6 +225,7 @@ export const zAgentConfigDefinition = z.object({
  * The parts of an agent config definition that determine its effective tools. Other fields are ignored.
  */
 export const zAgentConfigToolsDefinition = z.looseObject({
+    agents: zAgentConfigDefinitionAgents.optional(),
     git_credentials: zAgentConfigDefinitionGitCredentials.optional(),
     interaction_handlers: zAgentConfigDefinitionInteractionHandlers.optional(),
     machine_sources: zAgentConfigDefinitionMachineSources.optional(),
@@ -1319,16 +1331,6 @@ export const zToolPermissionSelection = z.object({
     parameters: z.record(z.string(), z.unknown())
 });
 
-export const zResolvedAgentConfigTool = z.object({
-    name: z.string(),
-    enabled: z.boolean(),
-    permission: zToolPermissionSelection
-});
-
-export const zResolvedAgentConfigTools = z.object({
-    tools: z.array(zResolvedAgentConfigTool)
-});
-
 export const zToolPermissionMode = z.object({
     name: z.string(),
     label: z.string(),
@@ -1995,6 +1997,17 @@ export const zToolCallType = z.enum([
     'custom',
     'mcp'
 ]);
+
+export const zResolvedAgentConfigTool = z.object({
+    type: zToolCallType.optional(),
+    name: z.string(),
+    enabled: z.boolean(),
+    permission: zToolPermissionSelection
+});
+
+export const zResolvedAgentConfigTools = z.object({
+    tools: z.array(zResolvedAgentConfigTool)
+});
 
 export const zModelToolCallContentBlock = z.object({
     type: z.enum(['tool_call']),
@@ -3839,6 +3852,7 @@ export const zCompiledGitCredentials = z.object({
  * Read-only saved compiled configuration, including default tools and derived subagent overrides.
  */
 export const zCompiledAgentConfig = z.object({
+    agents: zAgentConfigDefinitionAgents.optional(),
     version: z.string().optional(),
     instruction: z.string(),
     model: zCompiledAgentModel,

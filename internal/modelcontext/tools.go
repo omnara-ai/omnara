@@ -95,15 +95,37 @@ func runtimeContractToolSpecs(
 				description = entry.Description
 			}
 		}
-		if tool.Name == toolcatalog.ToolNameWebSearch && !now.IsZero() {
+		if tool.Type == toolcatalog.ToolTypeBuiltIn && tool.Name == toolcatalog.ToolNameWebSearch && !now.IsZero() {
 			description = fmt.Sprintf(
 				"%s The current year is %d - include it when searching for recent information.",
 				description,
 				now.UTC().Year(),
 			)
 		}
+		if tool.Type == toolcatalog.ToolTypeBuiltIn {
+			switch tool.Name {
+			case toolcatalog.ToolNameListAgents, toolcatalog.ToolNameReadAgent, toolcatalog.ToolNameSendAgentMessage:
+				if contract.Agents.AllowsOwnSubagents() && len(contract.Subagents) > 0 {
+					if tool.Name == toolcatalog.ToolNameSendAgentMessage {
+						description += " Your direct subagents automatically send you their final answers."
+					} else {
+						description += " The subagent relation identifies your own direct subagents."
+					}
+				}
+				if contract.Agents.HasPeers() {
+					description += " Only top-level agents can use peer access."
+					if tool.Name == toolcatalog.ToolNameSendAgentMessage {
+						description += " Don't expect an automatic reply from another agent in your project." +
+							" It can reply by calling send_agent_message if it has permission to message you."
+					} else {
+						description += " The peer relation identifies permitted top-level agents in your project."
+					}
+				}
+			}
+		}
 		inputSchema := tool.InputSchema
-		if tool.Name == toolcatalog.ToolNameSpawnAgent && len(contract.Subagents) > 0 {
+		if tool.Type == toolcatalog.ToolTypeBuiltIn && tool.Name == toolcatalog.ToolNameSpawnAgent &&
+			len(contract.Subagents) > 0 {
 			var err error
 			description, inputSchema, err = spawnAgentToolSpec(description, inputSchema, contract)
 			if err != nil {
@@ -134,7 +156,7 @@ func runtimeContractToolSpecs(
 	}
 	if only == "" && contract.CodeModeEnabled() {
 		if index := slices.IndexFunc(out, func(spec ToolSpec) bool {
-			return spec.Name == toolcatalog.ToolNameRunCommand
+			return spec.Type == toolcatalog.ToolTypeBuiltIn && spec.Name == toolcatalog.ToolNameRunCommand
 		}); index >= 0 {
 			description, err := programmaticToolCallsDescription(out)
 			if err != nil {

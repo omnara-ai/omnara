@@ -9,6 +9,7 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
+	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/stretchr/testify/require"
 )
@@ -78,6 +79,8 @@ func TestRunToolSearchLoadsMatchingDeferredTools(t *testing.T) {
 	require.Contains(t, text, "get_weather: Get the current weather for a city.")
 	search, ok := modelcontext.ToolSearchResultFromToolResult(modelcontext.ToolResultRef{
 		Name:         toolcatalog.ToolNameToolSearch,
+		Type:         toolcatalog.ToolTypeBuiltIn,
+		Outcome:      executionstore.ToolResultOutcomeSucceeded,
 		ContentParts: mustContentParts(t, completed.content),
 	})
 	require.True(t, ok)
@@ -142,7 +145,8 @@ func TestRunToolSearchLoadsDeferredToolsCommandsCanCall(t *testing.T) {
 	completed, ok := dispatch.(completeTransaction)
 	require.True(t, ok)
 	search, ok := modelcontext.ToolSearchResultFromToolResult(modelcontext.ToolResultRef{
-		Name:         toolcatalog.ToolNameToolSearch,
+		Name: toolcatalog.ToolNameToolSearch,
+		Type: toolcatalog.ToolTypeBuiltIn, Outcome: executionstore.ToolResultOutcomeSucceeded,
 		ContentParts: mustContentParts(t, completed.content),
 	})
 	require.True(t, ok)

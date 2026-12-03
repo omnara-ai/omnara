@@ -220,17 +220,15 @@ func (s *Store) loadTurnTraceLinks(
 		linkedAgentIDs = append(linkedAgentIDs, sourceAgentID)
 	}
 
-	var sendingToolCallIDs []uuid.UUID
+	sendingToolCallIDs := make([]uuid.UUID, 0, len(turn.ToolCalls))
 	for _, call := range turn.ToolCalls {
-		if call.Name == "spawn_agent" || call.Name == "send_agent_message" {
-			sendingToolCallIDs = append(sendingToolCallIDs, call.ID)
-		}
+		sendingToolCallIDs = append(sendingToolCallIDs, call.ID)
 	}
 	if len(sendingToolCallIDs) == 0 {
 		return linkedAgentIDs, nil
 	}
 	sent, err := s.q.ListTurnTraceSentInputs(ctx, dbsqlc.ListTurnTraceSentInputsParams{
-		AgentID: &agentID, ToolCallIds: sendingToolCallIDs, RowLimit: maxTurnTraceSentLinks,
+		ProjectID: projectID, AgentID: agentID, ToolCallIds: sendingToolCallIDs, RowLimit: maxTurnTraceSentLinks,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list turn trace sent inputs: %w", err)

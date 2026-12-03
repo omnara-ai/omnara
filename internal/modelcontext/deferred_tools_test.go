@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/stretchr/testify/require"
 )
 
@@ -77,7 +79,9 @@ func TestSearchDeferredToolsRejectsBadPatterns(t *testing.T) {
 
 func TestToolSearchResultFromToolResult(t *testing.T) {
 	result := ToolResultRef{
-		Name: "tool_search",
+		Name:    toolcatalog.ToolNameToolSearch,
+		Type:    toolcatalog.ToolTypeBuiltIn,
+		Outcome: executionstore.ToolResultOutcomeSucceeded,
 		ContentParts: json.RawMessage(`[{"type":"structured_data","value":{"outcome":"succeeded"}},` +
 			`{"type":"text","text":"Loaded 1 tool(s)"},` +
 			`{"type":"structured_data","value":{"pattern":"weather","tool_names":["get_weather"],"total_deferred_tools":2,` +
@@ -101,12 +105,18 @@ func TestToolSearchResultFromToolResult(t *testing.T) {
 		search,
 	)
 
-	_, ok = ToolSearchResultFromToolResult(ToolResultRef{Name: "web_search", ContentParts: result.ContentParts})
-	require.False(t, ok)
-	_, ok = ToolSearchResultFromToolResult(ToolResultRef{
-		Name:         "tool_search",
-		ContentParts: json.RawMessage(`[{"type":"structured_data","value":{"error":"bad pattern"}}]`),
-	})
+	for _, other := range []ToolResultRef{
+		{Name: "web_search", Type: result.Type, Outcome: result.Outcome},
+		{Name: result.Name, Type: toolcatalog.ToolTypeCustom, Outcome: result.Outcome},
+		{Name: result.Name, Outcome: result.Outcome},
+		{Name: result.Name, Type: result.Type, Outcome: executionstore.ToolResultOutcomeFailed},
+	} {
+		other.ContentParts = result.ContentParts
+		_, ok := ToolSearchResultFromToolResult(other)
+		require.False(t, ok, "name=%q type=%q outcome=%q", other.Name, other.Type, other.Outcome)
+	}
+	result.ContentParts = json.RawMessage(`[{"type":"structured_data","value":{"error":"bad pattern"}}]`)
+	_, ok = ToolSearchResultFromToolResult(result)
 	require.False(t, ok)
 }
 

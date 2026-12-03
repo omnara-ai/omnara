@@ -75,6 +75,7 @@ func TestPrepareRendersToolSearchResultWithDefinitionsAndWrapsDeferredCalls(t *t
 				ModelCallContextID: "mcc_1",
 				ProviderCallID:     "call_search",
 				Name:               toolcatalog.ToolNameToolSearch,
+				Type:               toolcatalog.ToolTypeBuiltIn,
 				Input:              json.RawMessage(`{"pattern":"weather"}`),
 				Outcome:            executionstore.ToolResultOutcomeSucceeded,
 				ContentParts: json.RawMessage(`[{"type":"structured_data","value":{"outcome":"succeeded"}},` +
@@ -149,13 +150,25 @@ func TestRespondUnwrapsCallDeferredToolAndKeepsWrapperInReplay(t *testing.T) {
 	require.JSONEq(t, `{"city":"Tokyo"}`, string(calls[0].Input))
 	require.Contains(t, string(resp.ProviderReplay), `"name":"call_deferred_tool"`)
 
-	var replay chatResponseMessage
-	require.NoError(t, json.Unmarshal(resp.ProviderReplay, &replay))
-	semantics, ok := chatReplaySemantics(replay)
-	require.True(t, ok)
-	require.Len(t, semantics, 1)
-	require.Equal(t, "get_weather", semantics[0].name)
-	require.JSONEq(t, `{"city":"Tokyo"}`, string(semantics[0].arguments))
+	identity := model.ProviderReplayIdentityForClient(testModelProviderConfigID, client)
+	source := modelcontext.Message{ProviderReplay: resp.ProviderReplay, ProviderReplaySource: identity}
+	for _, tc := range []struct {
+		name  string
+		input string
+		match bool
+	}{
+		{"get_weather", `{"city":"Tokyo"}`, true},
+		{toolcatalog.ToolNameCallDeferredTool, `{"tool_name":"get_weather","arguments":{"city":"Tokyo"}}`, true},
+		{toolcatalog.ToolNameCallDeferredTool, `{"city":"Tokyo"}`, false},
+	} {
+		result := modelcontext.ToolResultRef{
+			ProviderCallID: "call_weather", Name: tc.name, Type: toolcatalog.ToolTypeCustom, Input: json.RawMessage(tc.input),
+		}
+		_, ok := completeChatReplay(source, []modelcontext.AssistantContentEntry{
+			modelcontext.AssistantToolCallEntry{ToolCall: result},
+		}, identity)
+		require.Equal(t, tc.match, ok, "stored %s(%s)", tc.name, tc.input)
+	}
 }
 
 func TestUnwrapDeferredToolCallLeavesMalformedWrappersAlone(t *testing.T) {

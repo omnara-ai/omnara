@@ -91,16 +91,9 @@ func (overflow *toolResultOverflow) contentParts(id uuid.UUID) (json.RawMessage,
 		return nil, err
 	}
 	chunk := overflow.content[:min(len(overflow.content), toolResultPreviewBytes+utf8.UTFMax)]
-	preview := textutil.TruncateBytes(string(chunk), toolResultPreviewBytes)
-	for {
-		encoded, err := json.Marshal(preview)
-		if err != nil {
-			return nil, err
-		}
-		if len(encoded) <= toolResultPreviewBytes {
-			break
-		}
-		preview = textutil.TruncateBytes(preview, len(preview)*3/4)
+	preview, err := InlineToolResultPreview(string(chunk))
+	if err != nil {
+		return nil, err
 	}
 	value, err := json.Marshal(map[string]any{
 		"path":         toolcatalog.ArtifactVFSRoot + "/" + publicID,
@@ -123,6 +116,20 @@ func (overflow *toolResultOverflow) contentParts(id uuid.UUID) (json.RawMessage,
 	}
 	result = append(result, overflow.retainedBlocks...)
 	return marshalToolResultContentBlocks(result)
+}
+
+func InlineToolResultPreview(value string) (string, error) {
+	preview := textutil.TruncateBytes(value, toolResultPreviewBytes)
+	for {
+		encoded, err := json.Marshal(preview)
+		if err != nil {
+			return "", err
+		}
+		if len(encoded) <= toolResultPreviewBytes {
+			return preview, nil
+		}
+		preview = textutil.TruncateBytes(preview, len(preview)*3/4)
+	}
 }
 
 func shouldOffloadToolResult(toolType, name string) bool {

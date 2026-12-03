@@ -153,6 +153,7 @@ export function applyToDocument(
     if (config.codeMode == null) del(['code_mode'])
     else set(['code_mode'], config.codeMode)
   }
+  applyWireChanges(['agents'], baseline?.agents, config.agents, set, del)
   applyList('memory_stores', config.memoryStores, baseline?.memoryStores ?? null)
   applyList('skills', config.skillIds, baseline?.skillIds ?? null)
   applyNamedEntries(

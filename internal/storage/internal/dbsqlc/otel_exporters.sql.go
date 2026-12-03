@@ -895,16 +895,18 @@ func (q *Queries) ListTurnTraceParents(ctx context.Context, arg ListTurnTracePar
 const listTurnTraceSentInputs = `-- name: ListTurnTraceSentInputs :many
 SELECT input.source_tool_call_id AS tool_call_id, input.source_link_kind, input.agent_id, event.turn_id
 FROM agent_inputs input
-JOIN agents child ON child.id = input.agent_id AND child.parent_agent_id = $1
+JOIN tool_calls sender ON sender.id = input.source_tool_call_id AND sender.agent_id = $1
 JOIN agent_events event ON event.agent_id = input.agent_id AND event.agent_input_id = input.id
-WHERE input.source_tool_call_id = ANY($2::uuid[])
+WHERE input.project_id = $2
+  AND input.source_tool_call_id = ANY($3::uuid[])
   AND input.source_link_kind IN ('spawned_by', 'message_from')
 ORDER BY event.sequence
-LIMIT $3
+LIMIT $4
 `
 
 type ListTurnTraceSentInputsParams struct {
-	AgentID     *uuid.UUID
+	AgentID     uuid.UUID
+	ProjectID   uuid.UUID
 	ToolCallIds []uuid.UUID
 	RowLimit    int32
 }
@@ -916,10 +918,13 @@ type ListTurnTraceSentInputsRow struct {
 	TurnID         uuid.UUID
 }
 
-// The subagent turns that received what this turn's retained spawn_agent and
-// send_agent_message calls sent, restricted to the retained tool calls.
 func (q *Queries) ListTurnTraceSentInputs(ctx context.Context, arg ListTurnTraceSentInputsParams) ([]ListTurnTraceSentInputsRow, error) {
-	rows, err := q.db.Query(ctx, listTurnTraceSentInputs, arg.AgentID, arg.ToolCallIds, arg.RowLimit)
+	rows, err := q.db.Query(ctx, listTurnTraceSentInputs,
+		arg.AgentID,
+		arg.ProjectID,
+		arg.ToolCallIds,
+		arg.RowLimit,
+	)
 	if err != nil {
 		return nil, err
 	}

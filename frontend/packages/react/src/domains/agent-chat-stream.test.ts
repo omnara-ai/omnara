@@ -612,7 +612,10 @@ describe('AgentChatSession streaming', () => {
       event: 'model_output',
       data: event({
         sequence: 12,
-        content_blocks: [toolCallBlock(), { ...toolCallBlock('spawn'), name: 'spawn_agent' }],
+        content_blocks: [
+          { ...toolCallBlock(), name: 'spawn_agent', tool_type: 'custom' },
+          { ...toolCallBlock('spawn'), name: 'spawn_agent' },
+        ],
       }),
     })
     stream.push({
