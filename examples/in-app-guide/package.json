@@ -33,7 +33,7 @@
   "cloudflare": {
     "bindings": {
       "OMNARA_API_KEY": {
-        "description": "An Omnara organization API token with the developer role on the project. See the README's Deploy section."
+        "description": "An Omnara organization API token with the developer role on the project. See the README."
       },
       "OMNARA_ORG_ID": {
         "description": "The organization ID (org_...) that owns the project."
