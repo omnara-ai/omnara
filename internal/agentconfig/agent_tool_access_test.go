@@ -32,6 +32,12 @@ func TestConfiguredAgentIDSchemaMatchesPublicIDs(t *testing.T) {
 	}
 }
 
+func TestAgentAccessRejectsOwnSubagentOptOut(t *testing.T) {
+	source := validAgentSource("agents: {include_own_subagents: false}")
+	_, err := ParseSource(SourceFormatYAML, []byte(source))
+	require.ErrorContains(t, err, "include_own_subagents")
+}
+
 func TestAgentAccessSuppliesMissingActions(t *testing.T) {
 	for _, scope := range []struct {
 		source string
