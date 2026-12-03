@@ -112,6 +112,7 @@ updates:
     directories:
       - /frontend
       - /examples/custom-tool-webhook
+      - /examples/in-app-guide
     schedule:
       interval: weekly
       day: monday

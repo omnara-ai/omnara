@@ -1,0 +1,13 @@
+{
+  "name": "omnara-in-app-guide-demo",
+  "main": "worker.ts",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "observability": { "enabled": true }
+  // Secrets are listed in .env.example. Optional variables: GUIDE_MODEL_PROVIDER_CONFIG,
+  // GUIDE_MODEL, GUIDE_SHOW_ONLY, OMNARA_API_URL.
+}

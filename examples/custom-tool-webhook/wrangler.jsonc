@@ -1,0 +1,8 @@
+{
+  "name": "omnara-custom-tool-webhook",
+  "main": "worker.ts",
+  "compatibility_date": "2026-11-01",
+  "observability": { "enabled": true }
+  // Secrets (OMNARA_API_KEY, OMNARA_ORG_ID, OMNARA_PROJECT_ID, WEBHOOK_SIGNING_SECRET) are
+  // listed in .env.example. Optional: OMNARA_AGENT_PROFILE_ID, OMNARA_API_URL.
+}
