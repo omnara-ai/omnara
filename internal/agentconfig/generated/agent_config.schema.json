@@ -870,7 +870,8 @@
   "description": "An agent config as a JSON object. This schema is the source of truth for agent configs: the server compiles YAML and JSON configs against it.",
   "properties": {
     "agents": {
-      "$ref": "#/$defs/AgentConfigDefinitionAgents"
+      "$ref": "#/$defs/AgentConfigDefinitionAgents",
+      "description": "Choose additional agents in this project to list, read, or message. Direct subagents are already in scope."
     },
     "code_mode": {
       "$ref": "#/$defs/AgentConfigDefinitionCodeMode",

@@ -10277,6 +10277,7 @@ components:
       required: [instruction, model]
       properties:
         agents:
+          description: Choose additional agents in this project to list, read, or message. Direct subagents are already in scope.
           $ref: '#/components/schemas/AgentConfigDefinitionAgents'
         code_mode:
           description: Lets commands the agent runs call its tools with `omnarad call`. Off by default.
@@ -10340,6 +10341,7 @@ components:
       additionalProperties: true
       properties:
         agents:
+          description: Choose additional agents in this project to list, read, or message. Direct subagents are already in scope.
           $ref: '#/components/schemas/AgentConfigDefinitionAgents'
         git_credentials:
           $ref: '#/components/schemas/AgentConfigDefinitionGitCredentials'
