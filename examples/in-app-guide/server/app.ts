@@ -1,6 +1,6 @@
 // The demo's server: the guide route from ../guide/server.ts, plus an anonymous sign-in.
 // It only uses web-standard APIs, so the same app runs under Vite in development, on
-// Cloudflare Workers (../worker.ts) and on Vercel (../api/index.ts).
+// Cloudflare Workers (default export below) and on Vercel (../api/index.ts).
 import { Hono } from 'hono'
 
 import { createGuideHandler, type GuideUser } from '../guide/server.js'
@@ -79,4 +79,15 @@ export function createDemoApp(env: DemoEnv) {
   })
   app.all('/api/guide/*', (c) => guide.GET(c.req.raw))
   return app
+}
+
+// Cloudflare Workers entry point. Static files in dist/ are served by Workers assets;
+// requests under /api/ come here first (see wrangler.jsonc).
+let cached: { env: DemoEnv; app: Hono } | undefined
+
+export default {
+  fetch(request: Request, env: DemoEnv) {
+    if (!cached || cached.env !== env) cached = { env, app: createDemoApp(env) }
+    return cached.app.fetch(request)
+  },
 }

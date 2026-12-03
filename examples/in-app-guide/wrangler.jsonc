@@ -1,6 +1,6 @@
 {
   "name": "omnara-in-app-guide-demo",
-  "main": "worker.ts",
+  "main": "server/app.ts",
   "compatibility_date": "2026-11-01",
   "assets": {
     "directory": "./dist",

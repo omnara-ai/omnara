@@ -61,7 +61,8 @@ export function createWebhookApp(options: {
     }
     if (payload.event !== 'tool_call_update') return c.body(null, 204)
     try {
-      await worker.handle(payload.data)
+      // Bound the whole fetch + handler + submit flow inside Omnara's 5-second webhook timeout.
+      await worker.handle(payload.data, { signal: AbortSignal.timeout(4_500) })
     } catch (error) {
       if (
         error instanceof CustomToolDeliveryError &&
@@ -83,8 +84,10 @@ export function createWebhookApp(options: {
   return app
 }
 
+type Env = Record<string, string | undefined>
+
 /** Builds the app from environment variables, for every runtime this example deploys to. */
-export function createWebhookAppFromEnv(env: Record<string, string | undefined>) {
+export function createWebhookAppFromEnv(env: Env) {
   function required(name: string) {
     const value = env[name]
     if (!value) throw new Error(`set ${name}`)
@@ -94,8 +97,9 @@ export function createWebhookAppFromEnv(env: Record<string, string | undefined>)
     client: createOmnaraClient({
       baseUrl: env.OMNARA_API_URL || 'https://api.omnara.com/v1',
       auth: bearerToken(required('OMNARA_API_KEY')),
-      // Leave room inside Omnara's five-second webhook timeout.
-      timeoutMs: 4_000,
+      // Let Omnara's webhook redelivery handle retries instead of exceeding the 5-second timeout.
+      maxRetries: 0,
+      timeoutMs: 4_500,
     }),
     orgID: required('OMNARA_ORG_ID'),
     projectID: required('OMNARA_PROJECT_ID'),
@@ -103,3 +107,19 @@ export function createWebhookAppFromEnv(env: Record<string, string | undefined>)
     signingSecret: required('WEBHOOK_SIGNING_SECRET'),
   })
 }
+
+// Default export runs directly on Cloudflare Workers (c.env) and Vercel's Hono preset (process.env).
+let cached: { env: Env; app: Hono } | undefined
+const entrypoint = new Hono<{ Bindings: Env }>()
+entrypoint.all('*', (c) => {
+  const env: Env =
+    c.env && Object.keys(c.env).length > 0
+      ? c.env
+      : typeof process !== 'undefined'
+        ? process.env
+        : {}
+  if (!cached || cached.env !== env) cached = { env, app: createWebhookAppFromEnv(env) }
+  return cached.app.fetch(c.req.raw)
+})
+
+export default entrypoint

@@ -12,7 +12,7 @@ function handle(request: Request) {
   const path = url.searchParams.get('path')
   if (path !== null) {
     url.searchParams.delete('path')
-    url.pathname = `/api/${path}`
+    url.pathname = `/api/${path.replace(/^\/+/, '')}`
   }
   const hasBody = request.method !== 'GET' && request.method !== 'HEAD'
   return app.fetch(
