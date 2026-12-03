@@ -9,9 +9,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/testutil"
 	"github.com/omnara-ai/omnara/internal/testutil/providercontract"
 )
 
@@ -30,23 +33,15 @@ func TestBoxdProviderLiveSmoke(t *testing.T) {
 	if omnaraPublicAPIURL == "" {
 		omnaraPublicAPIURL = "https://api.omnara.com/v1"
 	}
-	machineProvider, err := (Definition{}).NewProvider(
-		mustRawJSON(t, config),
-		providers.RuntimeConfig{OmnaraAPIURL: omnaraPublicAPIURL, ProviderAuthToken: token},
-	)
-	if err != nil {
-		t.Fatalf("new live boxd provider: %v", err)
-	}
+	machineProvider, err := (Definition{}).NewProvider(testutil.MustRawJSON(t, config),
+		providers.RuntimeConfig{OmnaraAPIURL: omnaraPublicAPIURL, ProviderAuthToken: token})
+	require.NoError(t, err, "new live boxd provider")
 	concreteProvider, ok := machineProvider.(*provider)
-	if !ok {
-		t.Fatal("boxd provider has an unexpected implementation")
-	}
+	require.True(t, ok, "boxd provider has an unexpected implementation")
 	prepareCtx, prepareCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	facts, err := machineProvider.PrepareProvisioning(prepareCtx, provisional)
 	prepareCancel()
-	if err != nil {
-		t.Fatalf("prepare live boxd provisioning: %v", err)
-	}
+	require.NoError(t, err, "prepare live boxd provisioning")
 	t.Logf("resolved machine size cpu=%d memory_mb=%d", *facts.CPU, *facts.MemoryMB)
 	provisioning := provisional
 	provisioning.CPU = facts.CPU
@@ -54,36 +49,18 @@ func TestBoxdProviderLiveSmoke(t *testing.T) {
 	installationID := uuid.New()
 	machineID := uuid.New()
 	cleanupResourceID, err := providers.MachineAllocationName(installationID, machineID)
-	if err != nil {
-		t.Fatalf("build live boxd machine name: %v", err)
-	}
+	require.NoError(t, err, "build live boxd machine name")
 	t.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cleanupCancel()
-		if err := machineProvider.DeleteMachine(
-			cleanupCtx,
-			installationID,
-			machineID,
-			provisioning,
-			cleanupResourceID,
-		); err != nil {
-			t.Errorf("delete live boxd machine: %v", err)
-		}
+		assert.NoError(t, machineProvider.DeleteMachine(cleanupCtx, installationID, machineID, provisioning,
+			cleanupResourceID), "delete live boxd machine")
 	})
 	provisionCtx, provisionCancel := context.WithTimeout(context.Background(), provisioningTimeout)
-	resourceID, err := machineProvider.ProvisionMachine(
-		provisionCtx,
-		installationID,
-		machineID,
-		provisioning,
-		"live-smoke-token",
-		map[string]string{liveTestMarkerEnv: providercontract.LiveResourceValue},
-		true,
-	)
+	resourceID, err := machineProvider.ProvisionMachine(provisionCtx, installationID, machineID, provisioning,
+		"live-smoke-token", map[string]string{liveTestMarkerEnv: providercontract.LiveResourceValue}, true)
 	provisionCancel()
-	if err != nil {
-		t.Fatalf("provision live boxd machine: %v", err)
-	}
+	require.NoError(t, err, "provision live boxd machine")
 	t.Logf("provisioned boxd machine %s as %s", cleanupResourceID, resourceID.ProviderResourceID)
 	cleanupResourceID = resourceID.ProviderResourceID
 	probeCtx, probeCancel := context.WithTimeout(context.Background(), 90*time.Second)
@@ -100,46 +77,22 @@ func TestBoxdProviderLiveSmoke(t *testing.T) {
 		nil,
 	)
 	probeCancel()
-	if err != nil || probe.ExitCode != 0 {
-		t.Fatalf("live boxd bootstrap probe = %+v error %v", probe, err)
-	}
+	require.NoError(t, err, "live boxd bootstrap probe = %+v", probe)
+	require.Equal(t, 0, probe.ExitCode, "live boxd bootstrap probe = %+v", probe)
 	reprovisionCtx, reprovisionCancel := context.WithTimeout(context.Background(), provisioningTimeout)
-	reprovisioned, err := machineProvider.ProvisionMachine(
-		reprovisionCtx,
-		installationID,
-		machineID,
-		provisioning,
-		"live-smoke-token",
-		nil,
-		true,
-	)
+	reprovisioned, err := machineProvider.ProvisionMachine(reprovisionCtx, installationID, machineID, provisioning,
+		"live-smoke-token", nil, true)
 	reprovisionCancel()
-	if err != nil {
-		t.Fatalf("reprovision live boxd machine: %v", err)
-	}
-	if reprovisioned.ProviderResourceID != resourceID.ProviderResourceID {
-		t.Fatalf(
-			"reprovisioned resource id = %q, want %q",
-			reprovisioned.ProviderResourceID,
-			resourceID.ProviderResourceID,
-		)
-	}
+	require.NoError(t, err, "reprovision live boxd machine")
+	require.Equal(t, resourceID.ProviderResourceID, reprovisioned.ProviderResourceID, "reprovisioned resource id")
 	inspectCtx, inspectCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer inspectCancel()
-	_, found, err := machineProvider.InspectMachine(
-		inspectCtx,
-		installationID,
-		machineID,
-		provisioning,
-		resourceID.ProviderResourceID,
-	)
-	if err != nil || !found {
-		t.Fatalf("inspect live boxd machine = found %v error %v", found, err)
-	}
+	_, found, err := machineProvider.InspectMachine(inspectCtx, installationID, machineID, provisioning,
+		resourceID.ProviderResourceID)
+	require.NoError(t, err, "inspect live boxd machine = found")
+	require.True(t, found, "inspect live boxd machine = found")
 	observer, ok := machineProvider.(providers.RuntimeStateObserver)
-	if !ok {
-		t.Fatal("boxd provider does not implement runtime observation")
-	}
+	require.True(t, ok, "boxd provider does not implement runtime observation")
 	runtimeTarget := providers.RuntimeTarget{
 		InstallationID:      installationID,
 		MachineID:           machineID,
@@ -161,18 +114,13 @@ func TestBoxdProviderLiveSmoke(t *testing.T) {
 		observationCtx,
 		runtimeTarget,
 		func() (providers.RuntimeObservation, error) {
-			observations, err := observer.ObserveRuntimeStates(
-				observationCtx,
-				[]providers.RuntimeTarget{runtimeTarget},
-			)
+			observations, err := observer.ObserveRuntimeStates(observationCtx, []providers.RuntimeTarget{runtimeTarget})
 			if err != nil {
 				return providers.RuntimeObservation{}, err
 			}
 			if len(observations) != 1 {
-				return providers.RuntimeObservation{}, fmt.Errorf(
-					"bulk live boxd runtime observations = %d, want 1",
-					len(observations),
-				)
+				return providers.RuntimeObservation{}, fmt.Errorf("bulk live boxd runtime observations = %d, want 1",
+					len(observations))
 			}
 			return observations[0], nil
 		},
@@ -183,13 +131,6 @@ func TestBoxdProviderLiveSmoke(t *testing.T) {
 	missingCtx, missingCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer missingCancel()
 	missingObservation, err := observer.ObserveRuntimeState(missingCtx, missingTarget)
-	if err != nil {
-		t.Fatalf("exact observe missing live boxd machine: %v", err)
-	}
-	providercontract.AssertRuntimeObservation(
-		t,
-		missingTarget,
-		missingObservation,
-		providers.RuntimeStateTerminated,
-	)
+	require.NoError(t, err, "exact observe missing live boxd machine")
+	providercontract.AssertRuntimeObservation(t, missingTarget, missingObservation, providers.RuntimeStateTerminated)
 }

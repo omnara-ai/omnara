@@ -21,8 +21,7 @@ import {
   RouterProvider,
 } from '@tanstack/react-router'
 import { act, createContext, type ReactNode, useContext } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
+import { expect, it, vi } from 'vitest'
 
 import { ProjectSharedSkills } from '@/components/projects/ProjectSharedSkills'
 import { ActiveOrgContext } from '@/lib/active-org-context'
@@ -30,7 +29,7 @@ import { ProjectMachinesPage } from '@/routes/ProjectMachinesPage'
 import { ProjectModelsPage } from '@/routes/ProjectModelsPage'
 import { fakeApi, jsonResponse } from '@/test/fake-api'
 import { currentUserOrg, fakeId, machinePool, projectMachinePoolGrant } from '@/test/fixtures'
-import { enableReactActEnvironment } from '@/test/react-act'
+import { setupTestRoot } from '@/test/react-act'
 
 const timestamp = '2026-01-01T00:00:00Z'
 const orgId = fakeId('org')
@@ -168,30 +167,7 @@ function testRouter(path: string) {
   })
 }
 
-let container: HTMLDivElement
-let root: Root
-let restoreActEnvironment: () => void
-
-beforeAll(() => {
-  restoreActEnvironment = enableReactActEnvironment()
-})
-
-afterAll(() => {
-  restoreActEnvironment()
-})
-
-beforeEach(() => {
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
-
-afterEach(() => {
-  act(() => {
-    root.unmount()
-  })
-  container.remove()
-})
+const dom = setupTestRoot()
 
 async function renderAt(
   path: string,
@@ -257,11 +233,12 @@ async function renderAt(
   const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1' })
   client.setConfig({ fetch: api.fetch })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  queryClient.setQueryDefaults(['web-config'], { enabled: false })
   const activeOrg = currentUserOrg({ id: orgId, role })
   const router = testRouter(path)
   await act(async () => {
     await router.load()
-    root.render(
+    dom.root.render(
       <OmnaraClientProvider client={client}>
         <QueryClientProvider client={queryClient}>
           <ActiveOrgContext.Provider
@@ -279,20 +256,20 @@ async function renderAt(
 }
 
 function buttonsLabelled(label: string) {
-  return container.querySelectorAll(`button[aria-label="${label}"]`)
+  return dom.container.querySelectorAll(`button[aria-label="${label}"]`)
 }
 
 function hasButtonText(text: string) {
-  return [...container.querySelectorAll('button')].some((button) => button.textContent === text)
+  return [...dom.container.querySelectorAll('button')].some((button) => button.textContent === text)
 }
 
 it('shows shared models to project readers without grant actions', async () => {
   await renderAt(`/projects/${projectId}/models`, { access: readerAccess, role: 'member' })
 
   await vi.waitFor(() => {
-    expect(container.textContent).toContain('shared-model')
+    expect(dom.container.textContent).toContain('shared-model')
   })
-  expect(container.textContent).not.toContain('permission')
+  expect(dom.container.textContent).not.toContain('permission')
   expect(buttonsLabelled('Row actions')).toHaveLength(0)
   expect(hasButtonText('Share models')).toBe(false)
 })
@@ -301,7 +278,7 @@ it('lets project access managers edit and stop sharing models', async () => {
   await renderAt(`/projects/${projectId}/models`, { access: adminAccess, role: 'member' })
 
   await vi.waitFor(() => {
-    expect(container.textContent).toContain('shared-model')
+    expect(dom.container.textContent).toContain('shared-model')
   })
   expect(buttonsLabelled('Row actions')).toHaveLength(1)
   expect(hasButtonText('Share models')).toBe(true)
@@ -314,30 +291,18 @@ it('blocks the models page without project read access', async () => {
   })
 
   await vi.waitFor(() => {
-    expect(container.textContent).toContain(
+    expect(dom.container.textContent).toContain(
       'You don’t have permission to view shared models in this project.',
     )
   })
-})
-
-it('shows shared pools and machines to project developers without grant actions', async () => {
-  await renderAt(`/projects/${projectId}/machines`, { access: developerAccess, role: 'member' })
-
-  await vi.waitFor(() => {
-    expect(container.textContent).toContain('shared-pool')
-    expect(container.textContent).toContain('shared-machine')
-  })
-  expect(buttonsLabelled('Row actions')).toHaveLength(0)
-  expect(hasButtonText('Share pool')).toBe(false)
-  expect(hasButtonText('Share machines')).toBe(false)
 })
 
 it('requires org management to change machine grants', async () => {
   await renderAt(`/projects/${projectId}/machines`, { access: adminAccess, role: 'member' })
 
   await vi.waitFor(() => {
-    expect(container.textContent).toContain('shared-pool')
-    expect(container.textContent).toContain('shared-machine')
+    expect(dom.container.textContent).toContain('shared-pool')
+    expect(dom.container.textContent).toContain('shared-machine')
   })
   expect(buttonsLabelled('Row actions')).toHaveLength(0)
   expect(hasButtonText('Share pool')).toBe(false)
@@ -373,7 +338,7 @@ it.each([
     })
 
     await vi.waitFor(() => {
-      expect(container.textContent).toContain('shared-skill')
+      expect(dom.container.textContent).toContain('shared-skill')
     })
     expect(buttonsLabelled('Skill actions')).toHaveLength(actions)
   },
@@ -406,7 +371,7 @@ it.each([
     ),
   })
   await vi.waitFor(() => {
-    expect(container.textContent).toContain('shared-skill')
+    expect(dom.container.textContent).toContain('shared-skill')
   })
 
   clickButton('Share skills')

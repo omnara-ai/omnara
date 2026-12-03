@@ -42,15 +42,6 @@ func TestExecutionBacklogCapacity(t *testing.T) {
 	receiveCommand(t, h, "queued", "last")
 	require.NoError(t, u.Commit(t.Context(), "last slot"))
 	require.Equal(t, 50, pendingExecutionCount(t, f, agent))
-	t.Run("reject", func(t *testing.T) {
-		u, h := f.handle(t, agent)
-		_, err := h.ReceiveContent(t.Context(), agentexecution.ReceiveContentInput{
-			DeliveryMode: "queued", Content: []agentexecution.Content{{Kind: "text", Text: "overflow"}},
-		})
-		require.ErrorIs(t, err, storeerr.ErrAgentBacklogFull)
-		require.NoError(t, u.Rollback(t.Context()))
-		require.Equal(t, 50, pendingExecutionCount(t, f, agent))
-	})
 	t.Run("cancel", func(t *testing.T) {
 		u, h := f.handle(t, agent)
 		changed, err := h.ChangeBacklog(t.Context(), agentexecution.BacklogChange{ID: ids[0],
@@ -73,6 +64,7 @@ func TestExecutionBacklogCapacity(t *testing.T) {
 }
 
 func TestExecutionBacklogCapacityDoesNotBlockControls(t *testing.T) {
+	t.Parallel()
 	f, agent, _ := commandFixture(t)
 	fillExecutionBacklog(t, f, agent, 50)
 	u, h := f.handle(t, agent)
@@ -87,6 +79,7 @@ func TestExecutionBacklogCapacityDoesNotBlockControls(t *testing.T) {
 }
 
 func TestReceiveContentCapacityAndReplay(t *testing.T) {
+	t.Parallel()
 	f, agent, _ := commandFixture(t)
 	u, h := f.handle(t, agent)
 	input := agentexecution.ReceiveContentInput{

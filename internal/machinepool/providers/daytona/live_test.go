@@ -11,7 +11,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/testutil"
 	"github.com/omnara-ai/omnara/internal/testutil/providercontract"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestDaytonaProviderLiveSmoke(t *testing.T) {
@@ -27,13 +30,11 @@ func TestDaytonaProviderLiveSmoke(t *testing.T) {
 	if target == "" {
 		target = "us"
 	}
-	config := mustRawJSON(t, map[string]any{
+	config := testutil.MustRawJSON(t, map[string]any{
 		"allowed_snapshots": []string{"*"},
 		"allowed_targets":   []string{"*"},
 	})
-	provisional := executionstore.MachineProvisioningConfig{
-		ProviderOptions: testOptions(t, snapshotName, target, ""),
-	}
+	provisional := executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, snapshotName, target, "")}
 	omnaraPublicURL := strings.TrimSpace(os.Getenv("OMNARA_PUBLIC_URL"))
 	if omnaraPublicURL == "" {
 		omnaraPublicURL = "https://app.omnara.com"
@@ -42,108 +43,55 @@ func TestDaytonaProviderLiveSmoke(t *testing.T) {
 	if omnaraPublicAPIURL == "" {
 		omnaraPublicAPIURL = omnaraPublicURL + "/api/v1"
 	}
-	machineProvider, err := (Definition{}).NewProvider(
-		config,
-		providers.RuntimeConfig{
-			OmnaraAPIURL:      omnaraPublicAPIURL,
-			ProviderAuthToken: token,
-		},
-	)
-	if err != nil {
-		t.Fatalf("new live daytona provider: %v", err)
-	}
+	machineProvider, err := (Definition{}).NewProvider(config,
+		providers.RuntimeConfig{OmnaraAPIURL: omnaraPublicAPIURL, ProviderAuthToken: token})
+	require.NoError(t, err, "new live daytona provider")
 	concreteProvider, ok := machineProvider.(*provider)
-	if !ok {
-		t.Fatal("Daytona provider has an unexpected implementation")
-	}
+	require.True(t, ok, "Daytona provider has an unexpected implementation")
 	concreteProvider.api = liveTestAPI{apiClient: concreteProvider.api}
 	facts, err := machineProvider.PrepareProvisioning(context.Background(), provisional)
-	if err != nil {
-		t.Fatalf("prepare live daytona provisioning: %v", err)
-	}
+	require.NoError(t, err, "prepare live daytona provisioning")
 	provisioning := provisional
 	provisioning.CPU = facts.CPU
 	provisioning.MemoryMB = facts.MemoryMB
 	installationID := uuid.New()
 	machineID := uuid.New()
 	cleanupResourceID, err := providers.MachineAllocationName(installationID, machineID)
-	if err != nil {
-		t.Fatalf("build live daytona sandbox name: %v", err)
-	}
+	require.NoError(t, err, "build live daytona sandbox name")
 	t.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cleanupCancel()
-		if err := machineProvider.DeleteMachine(
-			cleanupCtx,
-			installationID,
-			machineID,
-			provisioning,
-			cleanupResourceID,
-		); err != nil {
-			t.Errorf("delete live daytona sandbox: %v", err)
-		}
+		assert.NoError(t, machineProvider.DeleteMachine(cleanupCtx, installationID, machineID, provisioning,
+			cleanupResourceID), "delete live daytona sandbox")
 	})
 	provisionCtx, provisionCancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	resourceID, err := machineProvider.ProvisionMachine(
-		provisionCtx,
-		installationID,
-		machineID,
-		provisioning,
-		"live-smoke-token",
-		nil,
-		true,
-	)
+	resourceID, err := machineProvider.ProvisionMachine(provisionCtx, installationID, machineID, provisioning,
+		"live-smoke-token", nil, true)
 	provisionCancel()
-	if err != nil {
-		t.Fatalf("provision live daytona sandbox: %v", err)
-	}
+	require.NoError(t, err, "provision live daytona sandbox")
 	cleanupResourceID = resourceID.ProviderResourceID
 	markerCtx, markerCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	created, found, err := concreteProvider.api.GetSandbox(markerCtx, cleanupResourceID)
 	markerCancel()
-	if err != nil || !found {
-		t.Fatalf("get marked live Daytona sandbox = found %v error %v", found, err)
-	}
-	if created.Labels[providercontract.LiveResourceLabel] != providercontract.LiveResourceValue {
-		t.Fatalf("live Daytona sandbox is missing its test marker: %+v", created.Labels)
-	}
+	require.NoError(t, err, "get marked live Daytona sandbox = found")
+	require.True(t, found, "get marked live Daytona sandbox = found")
+	require.Equal(t, providercontract.LiveResourceValue, created.Labels[providercontract.LiveResourceLabel],
+		"live Daytona sandbox is missing its test marker: %+v", created.Labels)
 	reprovisionCtx, reprovisionCancel := context.WithTimeout(context.Background(), provisioningTimeout)
-	reprovisionedResourceID, err := machineProvider.ProvisionMachine(
-		reprovisionCtx,
-		installationID,
-		machineID,
-		provisioning,
-		"live-smoke-token",
-		nil,
-		true,
-	)
+	reprovisionedResourceID, err := machineProvider.ProvisionMachine(reprovisionCtx, installationID, machineID,
+		provisioning, "live-smoke-token", nil, true)
 	reprovisionCancel()
-	if err != nil {
-		t.Fatalf("reprovision live daytona sandbox: %v", err)
-	}
-	if reprovisionedResourceID.ProviderResourceID != resourceID.ProviderResourceID {
-		t.Fatalf(
-			"reprovisioned resource id = %q, want %q",
-			reprovisionedResourceID.ProviderResourceID,
-			resourceID.ProviderResourceID,
-		)
-	}
+	require.NoError(t, err, "reprovision live daytona sandbox")
+	require.Equal(t, resourceID.ProviderResourceID, reprovisionedResourceID.ProviderResourceID,
+		"reprovisioned resource id")
 	inspectCtx, inspectCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer inspectCancel()
-	_, found, err = machineProvider.InspectMachine(
-		inspectCtx,
-		installationID,
-		machineID,
-		provisioning,
-		resourceID.ProviderResourceID,
-	)
-	if err != nil || !found {
-		t.Fatalf("inspect live daytona sandbox = found %v error %v", found, err)
-	}
+	_, found, err = machineProvider.InspectMachine(inspectCtx, installationID, machineID, provisioning,
+		resourceID.ProviderResourceID)
+	require.NoError(t, err, "inspect live daytona sandbox = found")
+	require.True(t, found, "inspect live daytona sandbox = found")
 	observer, ok := machineProvider.(providers.RuntimeStateObserver)
-	if !ok {
-		t.Fatal("daytona provider does not implement runtime observation")
-	}
+	require.True(t, ok, "daytona provider does not implement runtime observation")
 	runtimeTarget := providers.RuntimeTarget{
 		InstallationID:      installationID,
 		MachineID:           machineID,
@@ -165,18 +113,13 @@ func TestDaytonaProviderLiveSmoke(t *testing.T) {
 		observationCtx,
 		runtimeTarget,
 		func() (providers.RuntimeObservation, error) {
-			observations, err := observer.ObserveRuntimeStates(
-				observationCtx,
-				[]providers.RuntimeTarget{runtimeTarget},
-			)
+			observations, err := observer.ObserveRuntimeStates(observationCtx, []providers.RuntimeTarget{runtimeTarget})
 			if err != nil {
 				return providers.RuntimeObservation{}, err
 			}
 			if len(observations) != 1 {
-				return providers.RuntimeObservation{}, fmt.Errorf(
-					"bulk live Daytona runtime observations = %d, want 1",
-					len(observations),
-				)
+				return providers.RuntimeObservation{}, fmt.Errorf("bulk live Daytona runtime observations = %d, want 1",
+					len(observations))
 			}
 			return observations[0], nil
 		},
@@ -187,15 +130,8 @@ func TestDaytonaProviderLiveSmoke(t *testing.T) {
 	missingCtx, missingCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer missingCancel()
 	missingObservation, err := observer.ObserveRuntimeState(missingCtx, missingTarget)
-	if err != nil {
-		t.Fatalf("exact observe missing live Daytona sandbox: %v", err)
-	}
-	providercontract.AssertRuntimeObservation(
-		t,
-		missingTarget,
-		missingObservation,
-		providers.RuntimeStateTerminated,
-	)
+	require.NoError(t, err, "exact observe missing live Daytona sandbox")
+	providercontract.AssertRuntimeObservation(t, missingTarget, missingObservation, providers.RuntimeStateTerminated)
 }
 
 type liveTestAPI struct {

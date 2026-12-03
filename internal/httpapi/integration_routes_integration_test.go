@@ -44,9 +44,8 @@ func integrationHTTPSecondProject(
 	project publicHTTPProject,
 ) publicHTTPProject {
 	t.Helper()
-	created := requestJSONWithHeaders(t, handler, http.MethodPost,
-		"/api/v1/orgs/"+project.OrgID+"/projects", `{"name":"Other integration project"}`, "",
-		http.StatusCreated, authHeaders(project.AdminToken))
+	created := requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs/"+project.OrgID+"/projects",
+		`{"name":"Other integration project"}`, "", http.StatusCreated, authHeaders(project.AdminToken))
 	second := project
 	second.ProjectID = testutil.RequireType[string](t, created["id"])
 	second.ProjectUUID = mustPublicHTTPID(t, publicid.KindProject, second.ProjectID)
@@ -234,11 +233,8 @@ func TestIntegrationHTTPCompiledIdentitySurvivesNameReuse(t *testing.T) {
 	publicTools := testutil.RequireType[map[string]any](t, publicCompiled["tools"])
 	publicHandlers := testutil.RequireType[map[string]any](t, publicCompiled["interaction_handlers"])
 	require.Equal(t, integrationID, testutil.RequireType[map[string]any](t, publicTools[name])["integration_id"])
-	require.Equal(
-		t,
-		integrationID,
-		testutil.RequireType[map[string]any](t, publicHandlers[integration.Name])["integration_id"],
-	)
+	require.Equal(t, integrationID,
+		testutil.RequireType[map[string]any](t, publicHandlers[integration.Name])["integration_id"])
 	requestJSONWithHeaders(t, handler, http.MethodDelete, project.ProjectPath+"/integrations/"+integrationID,
 		"", "", http.StatusNoContent, authHeaders(project.AdminToken))
 	replacement := requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/integrations",
@@ -287,9 +283,7 @@ func TestIntegrationHTTPDiscordLaunchesAcrossServers(t *testing.T) {
 	handler := newIntegrationServer(openIntegrationDB(t, t.Context()))
 	project := bootstrapPublicHTTPProject(t, handler, "discord-server-launcher")
 	profile := createPublicHTTPAgent(t, handler, project, "discord", project.AdminToken)
-	launcher := map[string]any{
-		"profiles": []any{profile["id"]},
-	}
+	launcher := map[string]any{"profiles": []any{profile["id"]}}
 	body := integrationHTTPBody("discord", "discord_thread")
 	body["settings"] = map[string]any{"launcher": launcher}
 	integration := requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/integrations",

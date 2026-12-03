@@ -55,10 +55,7 @@ func newIntegrationSetupIdentityFixture(
 	} else {
 		config := discordSetupTestConfig(t)
 		config.BeforeRequest = before
-		f.handler = newIntegrationServer(
-			openIntegrationDB(t, t.Context()),
-			WithDiscordClientConfig(config),
-		)
+		f.handler = newIntegrationServer(openIntegrationDB(t, t.Context()), WithDiscordClientConfig(config))
 		f.project = bootstrapPublicHTTPProject(t, f.handler, "discord-identity")
 		secretID := createIntegrationSetupHTTPSecret(t, f.handler, f.project, "discord-credentials",
 			map[string]any{"kind": "generic", "value": "private-discord-token"})
@@ -67,14 +64,8 @@ func newIntegrationSetupIdentityFixture(
 		f.integration = configureDiscordHTTPIntegration(t, f.handler, f.project, body)
 		f.material, f.steps = secrets.GenericMaterial{Value: "private-discord-token"}, 2
 	}
-	f.body = integrationSetupHTTPBody(f.integration.ProviderTenantID,
-		f.integration.ProviderAccountRef,
-	)
-	f.body["credential_secret_id"] = testPublicID(
-		t,
-		publicid.KindSecret,
-		f.integration.CredentialSecretID,
-	)
+	f.body = integrationSetupHTTPBody(f.integration.ProviderTenantID, f.integration.ProviderAccountRef)
+	f.body["credential_secret_id"] = testPublicID(t, publicid.KindSecret, f.integration.CredentialSecretID)
 	f.body["expected_setup_revision"] = f.integration.SetupRevision
 	return f
 }
@@ -82,16 +73,8 @@ func newIntegrationSetupIdentityFixture(
 func (f integrationSetupIdentityFixture) update(t *testing.T, status int) {
 	t.Helper()
 	path := integrationSetupPath(t, f.project, f.integration)
-	response := requestJSONWithHeaders(
-		t,
-		f.handler,
-		http.MethodPost,
-		path,
-		integrationHTTPJSON(t, f.body),
-		"",
-		status,
-		authHeaders(f.project.AdminToken),
-	)
+	response := requestJSONWithHeaders(t, f.handler, http.MethodPost, path, integrationHTTPJSON(t, f.body), "", status,
+		authHeaders(f.project.AdminToken))
 	if status == http.StatusOK {
 		f.body["expected_setup_revision"] = response["setup_revision"]
 	}
@@ -100,8 +83,7 @@ func (f integrationSetupIdentityFixture) update(t *testing.T, status int) {
 
 func (f integrationSetupIdentityFixture) current(t *testing.T) integrationstore.IntegrationRecord {
 	t.Helper()
-	current, err := f.project.Store.Integrations().GetIntegration(
-		t.Context(), f.project.ProjectUUID, f.integration.ID)
+	current, err := f.project.Store.Integrations().GetIntegration(t.Context(), f.project.ProjectUUID, f.integration.ID)
 	require.NoError(t, err)
 	return current
 }
@@ -160,16 +142,8 @@ func TestIntegrationSetupHTTPIdentityRepairAndCredentialRotation(t *testing.T) {
 			f.disconnect(t)
 			current := f.current(t)
 			require.Equal(t, f.steps, calls)
-			require.JSONEq(
-				t,
-				string(f.integration.ProviderIdentity),
-				string(current.ProviderIdentity),
-			)
-			require.JSONEq(
-				t,
-				string(f.integration.ProviderMetadata),
-				string(current.ProviderMetadata),
-			)
+			require.JSONEq(t, string(f.integration.ProviderIdentity), string(current.ProviderIdentity))
+			require.JSONEq(t, string(f.integration.ProviderMetadata), string(current.ProviderMetadata))
 			offline = false
 			_, err := integrationPoolForHandler(t, f.handler).Exec(t.Context(),
 				`UPDATE integrations SET provider_identity='{}' WHERE id=$1`, f.integration.ID)
@@ -177,11 +151,7 @@ func TestIntegrationSetupHTTPIdentityRepairAndCredentialRotation(t *testing.T) {
 			f.update(t, http.StatusOK)
 			require.Equal(t, 2*f.steps, calls)
 			repaired := f.current(t)
-			require.JSONEq(
-				t,
-				string(f.integration.ProviderIdentity),
-				string(repaired.ProviderIdentity),
-			)
+			require.JSONEq(t, string(f.integration.ProviderIdentity), string(repaired.ProviderIdentity))
 			version := f.rotate(t)
 			f.update(t, http.StatusOK)
 			require.Equal(t, 3*f.steps, calls, "same-secret rotation must rediscover identity")
@@ -261,25 +231,13 @@ func TestIntegrationSetupHTTPIdentitySaveFencesConcurrentChanges(t *testing.T) {
 				if change == "integration deletion" {
 					_, err := f.project.Store.Integrations().GetIntegration(
 						t.Context(), f.project.ProjectUUID, f.integration.ID)
-					require.ErrorIs(
-						t,
-						err,
-						storeerr.ErrNotFound,
-						"verified save must not resurrect a deleted integration",
-					)
+					require.ErrorIs(t, err, storeerr.ErrNotFound,
+						"verified save must not resurrect a deleted integration")
 					return
 				}
 				current := f.current(t)
-				require.JSONEq(
-					t,
-					string(f.integration.ProviderMetadata),
-					string(current.ProviderMetadata),
-				)
-				require.JSONEq(
-					t,
-					string(f.integration.ProviderIdentity),
-					string(current.ProviderIdentity),
-				)
+				require.JSONEq(t, string(f.integration.ProviderMetadata), string(current.ProviderMetadata))
+				require.JSONEq(t, string(f.integration.ProviderIdentity), string(current.ProviderIdentity))
 				if change == "integration setup" {
 					require.Equal(t, "Concurrent edit", current.ProviderAgentDisplayName)
 				} else {
@@ -343,11 +301,7 @@ func TestIntegrationSetupHTTPIdentitySaveRechecksCredentialGrant(t *testing.T) {
 			current := f.current(t)
 			require.Equal(t, f.integration.CredentialSecretID, current.CredentialSecretID)
 			require.Equal(t, f.integration.SetupRevision, current.SetupRevision)
-			require.JSONEq(
-				t,
-				string(f.integration.ProviderMetadata),
-				string(current.ProviderMetadata),
-			)
+			require.JSONEq(t, string(f.integration.ProviderMetadata), string(current.ProviderMetadata))
 		})
 	}
 }
@@ -370,10 +324,7 @@ func TestGitHubHTTPActiveSaveRequiresProviderButDisconnectAndDeleteDoNot(t *test
 	f := newIntegrationSetupIdentityFixture(t, "github", func(context.Context) error {
 		calls++
 		if offline {
-			return &github.APIError{
-				Code:       github.TransientFailure,
-				StatusCode: http.StatusServiceUnavailable,
-			}
+			return &github.APIError{Code: github.TransientFailure, StatusCode: http.StatusServiceUnavailable}
 		}
 		return nil
 	})
@@ -396,15 +347,8 @@ func TestGitHubHTTPActiveSaveRequiresProviderButDisconnectAndDeleteDoNot(t *test
 
 func (f integrationSetupIdentityFixture) disconnect(t *testing.T) {
 	t.Helper()
-	response := requestJSONWithHeaders(
-		t,
-		f.handler,
-		http.MethodPost,
-		strings.TrimSuffix(integrationSetupPath(t, f.project, f.integration), "/setup")+"/disconnect",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(f.project.AdminToken),
-	)
+	response := requestJSONWithHeaders(t, f.handler, http.MethodPost,
+		strings.TrimSuffix(integrationSetupPath(t, f.project, f.integration), "/setup")+"/disconnect", "", "",
+		http.StatusOK, authHeaders(f.project.AdminToken))
 	f.body["expected_setup_revision"] = response["setup_revision"]
 }

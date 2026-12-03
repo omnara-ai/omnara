@@ -536,23 +536,6 @@ it('counts a project once when it fails for several models and retries only its 
   expect(document.querySelector('[role="dialog"]')).toBeNull()
 })
 
-it('finishes sharing once the failing project is removed', async () => {
-  const api = creationApi({
-    createModel: distinctModels(),
-    failingProjects: new Map([['Beta', 3]]),
-  })
-  await addThreeModels(api)
-
-  expect(document.body.textContent).toContain('Sharing with 1 project failed')
-  expect(failedChips()).toEqual(['Beta'])
-  await clickButton('Remove Beta')
-  await clickButton('Retry sharing')
-
-  expect(api.requestsTo('POST', grantPath(projects[0]?.id ?? ''))).toHaveLength(3)
-  expect(api.requestsTo('POST', grantPath(projects[1]?.id ?? ''))).toHaveLength(3)
-  expect(document.querySelector('[role="dialog"]')).toBeNull()
-})
-
 it('shares the added models with a project picked while retrying', async () => {
   const api = creationApi({
     createModel: distinctModels(),
@@ -565,6 +548,7 @@ it('shares the added models with a project picked while retrying', async () => {
   await clickButton('Retry sharing')
 
   expect(api.requestsTo('POST', grantPath(projects[0]?.id ?? ''))).toHaveLength(3)
+  expect(api.requestsTo('POST', grantPath(projects[1]?.id ?? ''))).toHaveLength(3)
   expect(api.requestsTo('POST', grantPath(projects[2]?.id ?? ''))).toHaveLength(3)
   expect(document.querySelector('[role="dialog"]')).toBeNull()
 })

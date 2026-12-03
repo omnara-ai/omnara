@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -16,22 +15,18 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/daemonversion"
 	"github.com/omnara-ai/omnara/internal/machinedaemon/localstore"
+	"github.com/stretchr/testify/require"
 )
 
 func TestParseReleaseManifest(t *testing.T) {
 	t.Parallel()
 	validChecksum := strings.Repeat("a", 64)
-	manifest, err := parseReleaseManifest([]byte(
-		"version=1.2.3\nurl=https://releases.omnara.test/omnarad\nsha256=" +
-			strings.ToUpper(validChecksum) + "\nunknown=ignored\n",
-	))
-	if err != nil {
-		t.Fatalf("parse release manifest: %v", err)
-	}
-	if manifest.Version != "1.2.3" || manifest.URL != "https://releases.omnara.test/omnarad" ||
-		manifest.SHA256 != validChecksum {
-		t.Fatalf("release manifest = %+v", manifest)
-	}
+	manifest, err := parseReleaseManifest([]byte("version=1.2.3\nurl=https://releases.omnara.test/omnarad\nsha256=" +
+		strings.ToUpper(validChecksum) + "\nunknown=ignored\n"))
+	require.NoError(t, err, "parse release manifest")
+	require.Equal(t, "1.2.3", manifest.Version, "release manifest = %+v", manifest)
+	require.Equal(t, "https://releases.omnara.test/omnarad", manifest.URL, "release manifest = %+v", manifest)
+	require.Equal(t, validChecksum, manifest.SHA256, "release manifest = %+v", manifest)
 	for _, body := range []string{
 		"url=https://releases.omnara.test/omnarad\nsha256=" + validChecksum,
 		"version=1.2.3\nversion=1.2.4\nurl=https://releases.omnara.test/omnarad\nsha256=" + validChecksum,
@@ -40,9 +35,8 @@ func TestParseReleaseManifest(t *testing.T) {
 		"version=1.2.3\nurl=https://:443/omnarad\nsha256=" + validChecksum,
 		"version=1.2.3\nurl=https://releases.omnara.test/omnarad\nsha256=invalid",
 	} {
-		if _, err := parseReleaseManifest([]byte(body)); err == nil {
-			t.Fatalf("invalid release manifest accepted: %q", body)
-		}
+		_, err := parseReleaseManifest([]byte(body))
+		require.Error(t, err, "invalid release manifest accepted: %q", body)
 	}
 }
 
@@ -54,59 +48,44 @@ func TestDaemonUpdateDiscoveryRequiresManagedInstall(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	home := t.TempDir()
-	if err := os.Mkdir(filepath.Join(home, "bin"), 0o700); err != nil {
-		t.Fatalf("create bin dir: %v", err)
-	}
+	require.NoError(t, os.Mkdir(filepath.Join(home, "bin"), 0o700), "create bin dir")
 	canonical := canonicalDaemonPath(home)
 	writeTestExecutable(t, canonical, "#!/bin/sh\nprintf '1.2.3\\n'\n")
 	assertDiscovery := func(name, executable, currentVersion string, wantError bool) {
 		t.Helper()
 		before := requests.Load()
 		status, _, err := discoverDaemonUpdate(context.Background(), home, executable, currentVersion)
-		if (err != nil) != wantError || status != updateSkipped {
-			t.Fatalf("%s: discovery = status %d error %v", name, status, err)
-		}
-		if requests.Load() != before {
-			t.Fatalf("%s: update discovery requested the release manifest", name)
-		}
+		require.Equal(t, wantError, err != nil, "%s error %v", name, err)
+		require.Equal(t, updateSkipped, status, "%s error %v", name, err)
+		require.Equal(t, before, requests.Load(), "%s: update discovery requested the release manifest", name)
 	}
 
 	assertDiscovery("missing receipt", canonical, "1.2.3", false)
 	assertDiscovery("missing receipt with custom version", canonical, "custom-build", false)
 	receiptPath := filepath.Join(home, installReceiptFileName)
-	if err := os.WriteFile(receiptPath, []byte("{}\n"), 0o600); err != nil {
-		t.Fatalf("write invalid receipt: %v", err)
-	}
+	require.NoError(t, os.WriteFile(receiptPath, []byte("{}\n"), 0o600), "write invalid receipt")
 	assertDiscovery("invalid receipt", canonical, "1.2.3", true)
-	if err := localstore.WriteJSONAtomic(receiptPath, installReceipt{
+	require.NoError(t, localstore.WriteJSONAtomic(receiptPath, installReceipt{
 		SchemaVersion:      installReceiptVersion,
 		InstallMethod:      installReceiptMethod,
 		ReleaseManifestURL: server.URL,
-	}, 0o600); err != nil {
-		t.Fatalf("write install receipt: %v", err)
-	}
+	}, 0o600), "write install receipt")
 	assertDiscovery("non-concrete receipt", canonical, "1.2.3", true)
-	if err := localstore.WriteJSONAtomic(receiptPath, installReceipt{
+	require.NoError(t, localstore.WriteJSONAtomic(receiptPath, installReceipt{
 		SchemaVersion:      installReceiptVersion,
 		InstallMethod:      installReceiptMethod,
 		ReleaseManifestURL: server.URL + "/latest/linux-amd64.txt?channel=stable",
-	}, 0o600); err != nil {
-		t.Fatalf("write install receipt: %v", err)
-	}
+	}, 0o600), "write install receipt")
 	assertDiscovery("receipt with query", canonical, "1.2.3", true)
-	if err := localstore.WriteJSONAtomic(receiptPath, installReceipt{
+	require.NoError(t, localstore.WriteJSONAtomic(receiptPath, installReceipt{
 		SchemaVersion:      installReceiptVersion,
 		InstallMethod:      installReceiptMethod,
 		ReleaseManifestURL: server.URL + "/latest/linux-amd64.txt",
-	}, 0o600); err != nil {
-		t.Fatalf("write install receipt: %v", err)
-	}
+	}, 0o600), "write install receipt")
 	otherExecutable := filepath.Join(home, "other-omnarad")
 	writeTestExecutable(t, otherExecutable, "#!/bin/sh\nprintf '1.2.3\\n'\n")
 	assertDiscovery("noncanonical executable", otherExecutable, "1.2.3", false)
-	if err := os.Remove(canonical); err != nil {
-		t.Fatalf("remove canonical executable: %v", err)
-	}
+	require.NoError(t, os.Remove(canonical), "remove canonical executable")
 	assertDiscovery("missing canonical executable", canonical, "1.2.3", true)
 	writeTestExecutable(t, canonical, "#!/bin/sh\nprintf '1.2.3\\n'\n")
 	assertDiscovery("development build", canonical, daemonversion.Development, false)
@@ -115,9 +94,7 @@ func TestDaemonUpdateDiscoveryRequiresManagedInstall(t *testing.T) {
 func TestDaemonUpdateDiscoveryAndStaging(t *testing.T) {
 	home := t.TempDir()
 	binDir := filepath.Join(home, "bin")
-	if err := os.Mkdir(binDir, 0o700); err != nil {
-		t.Fatalf("create bin dir: %v", err)
-	}
+	require.NoError(t, os.Mkdir(binDir, 0o700), "create bin dir")
 	canonical := canonicalDaemonPath(home)
 	writeTestExecutable(t, canonical, "#!/bin/sh\nprintf '1.2.3\\n'\n")
 	t.Setenv("OMNARA_MACHINE_TOKEN", "environment-secret")
@@ -137,13 +114,8 @@ func TestDaemonUpdateDiscoveryAndStaging(t *testing.T) {
 		switch r.URL.Path {
 		case "/omnarad/latest/linux-amd64.txt":
 			manifestRequests.Add(1)
-			_, _ = fmt.Fprintf(
-				w,
-				"version=%s\nurl=%s/artifact\nsha256=%s\n",
-				manifestVersion,
-				server.URL,
-				artifactChecksum,
-			)
+			_, _ = fmt.Fprintf(w, "version=%s\nurl=%s/artifact\nsha256=%s\n", manifestVersion, server.URL,
+				artifactChecksum)
 		case "/artifact":
 			artifactRequests.Add(1)
 			_, _ = w.Write([]byte(artifact))
@@ -152,71 +124,50 @@ func TestDaemonUpdateDiscoveryAndStaging(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	if err := localstore.WriteJSONAtomic(filepath.Join(home, installReceiptFileName), installReceipt{
+	require.NoError(t, localstore.WriteJSONAtomic(filepath.Join(home, installReceiptFileName), installReceipt{
 		SchemaVersion:      installReceiptVersion,
 		InstallMethod:      installReceiptMethod,
 		ReleaseManifestURL: server.URL + "/omnarad/latest/linux-amd64.txt",
-	}, 0o600); err != nil {
-		t.Fatalf("write install receipt: %v", err)
-	}
+	}, 0o600), "write install receipt")
 
 	status, _, err := discoverDaemonUpdate(context.Background(), home, canonical, "1.2.3")
-	if err != nil || status != updateUnchanged {
-		t.Fatalf("unchanged discovery = status %d error %v", status, err)
-	}
-	if artifactRequests.Load() != 0 {
-		t.Fatalf("unchanged discovery downloaded artifact %d times", artifactRequests.Load())
-	}
+	require.NoError(t, err, "unchanged discovery = status")
+	require.Equal(t, updateUnchanged, status, "unchanged discovery = status")
+	require.Equal(t, int32(0), artifactRequests.Load(), "unchanged discovery downloaded artifact")
 
 	manifestVersion = "1.2.4"
 	status, update, err := discoverDaemonUpdate(context.Background(), home, canonical, "1.2.3")
-	if err != nil || status != updateAvailable {
-		t.Fatalf("available discovery = status %d error %v", status, err)
-	}
-	if manifestRequests.Load() != 2 || artifactRequests.Load() != 0 {
-		t.Fatalf("release requests = manifest:%d artifact:%d", manifestRequests.Load(), artifactRequests.Load())
-	}
+	require.NoError(t, err, "available discovery = status")
+	require.Equal(t, updateAvailable, status, "available discovery = status")
+	require.Equal(t, int32(2), manifestRequests.Load(), "release requests = manifest")
+	require.Equal(t, int32(0), artifactRequests.Load(), "release requests = manifest")
 	stalePath := filepath.Join(binDir, updateStagingDirName, "stale")
-	if err := os.MkdirAll(filepath.Dir(stalePath), 0o700); err != nil {
-		t.Fatalf("create stale update stage: %v", err)
-	}
-	if err := os.WriteFile(stalePath, []byte("stale"), 0o600); err != nil {
-		t.Fatalf("write stale update stage: %v", err)
-	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(stalePath), 0o700), "create stale update stage")
+	require.NoError(t, os.WriteFile(stalePath, []byte("stale"), 0o600), "write stale update stage")
 	staged, err := stageDaemonRelease(context.Background(), home, update, updateStagingDirName)
-	if err != nil {
-		t.Fatalf("stage daemon update: %v", err)
-	}
+	require.NoError(t, err, "stage daemon update")
 	t.Cleanup(func() { _ = os.RemoveAll(staged.dir) })
-	if _, err := os.Stat(stalePath); !os.IsNotExist(err) {
-		t.Fatalf("stale update stage still exists: %v", err)
-	}
-	if artifactRequests.Load() != 1 {
-		t.Fatalf("artifact requests = %d, want 1", artifactRequests.Load())
-	}
+	_, err = os.Stat(stalePath)
+	require.True(t, os.IsNotExist(err), "stale update stage still exists: %v", err)
+	require.Equal(t, int32(1), artifactRequests.Load(), "artifact requests")
 	versionEnv, err := os.ReadFile(versionEnvPath)
-	if err != nil {
-		t.Fatalf("read staged version environment: %v", err)
-	}
+	require.NoError(t, err, "read staged version environment")
 	for _, key := range []string{
 		"OMNARA_MACHINE_TOKEN=",
 		"OMNARA_DAEMON_SEED_PATH=",
 		"OMNARA_INSTALLATION_ID=",
 		"OMNARA_MACHINE_ID=",
 	} {
-		if strings.Contains(string(versionEnv), key) {
-			t.Fatalf("staged version environment contains %q: %s", key, versionEnv)
-		}
+		require.NotContains(t, string(versionEnv), key, "staged version environment contains %q: %s", key,
+			versionEnv)
 	}
 	valid, err := revalidateDaemonUpdate(context.Background(), home, canonical, "1.2.3", staged)
-	if err != nil || !valid {
-		t.Fatalf("revalidate staged update = valid %t error %v", valid, err)
-	}
+	require.NoError(t, err, "revalidate staged update = valid")
+	require.True(t, valid, "revalidate staged update = valid")
 	writeTestExecutable(t, canonical, "#!/bin/sh\nprintf '1.2.5\\n'\n")
 	valid, err = revalidateDaemonUpdate(context.Background(), home, canonical, "1.2.3", staged)
-	if err != nil || valid {
-		t.Fatalf("revalidate after canonical replacement = valid %t error %v", valid, err)
-	}
+	require.NoError(t, err, "revalidate after canonical replacement = valid")
+	require.False(t, valid, "revalidate after canonical replacement = valid")
 }
 
 func TestDownloadPublicReleaseRejectsInsecureRedirect(t *testing.T) {
@@ -229,12 +180,9 @@ func TestDownloadPublicReleaseRejectsInsecureRedirect(t *testing.T) {
 		http.Redirect(w, r, redirected.URL, http.StatusFound)
 	}))
 	t.Cleanup(server.Close)
-	if err := downloadPublicRelease(context.Background(), server.URL, 1024, io.Discard); err == nil {
-		t.Fatal("insecure release redirect succeeded")
-	}
-	if redirectedRequests.Load() != 0 {
-		t.Fatalf("redirect target requests = %d, want 0", redirectedRequests.Load())
-	}
+	require.Error(t, downloadPublicRelease(context.Background(), server.URL, 1024, io.Discard),
+		"insecure release redirect succeeded")
+	require.Equal(t, int32(0), redirectedRequests.Load(), "redirect target requests")
 }
 
 func TestDownloadPublicReleaseClosesConnection(t *testing.T) {
@@ -244,19 +192,13 @@ func TestDownloadPublicReleaseClosesConnection(t *testing.T) {
 		_, _ = w.Write([]byte("manifest"))
 	}))
 	t.Cleanup(server.Close)
-	if err := downloadPublicRelease(context.Background(), server.URL, 1024, io.Discard); err != nil {
-		t.Fatalf("download release: %v", err)
-	}
-	if keptAlive.Load() {
-		t.Fatal("release download kept its connection open")
-	}
+	require.NoError(t, downloadPublicRelease(context.Background(), server.URL, 1024, io.Discard), "download release")
+	require.False(t, keptAlive.Load(), "release download kept its connection open")
 }
 
 func TestStageDaemonUpdateVerifiesChecksumBeforeExecution(t *testing.T) {
 	home := t.TempDir()
-	if err := os.Mkdir(filepath.Join(home, "bin"), 0o700); err != nil {
-		t.Fatalf("create bin dir: %v", err)
-	}
+	require.NoError(t, os.Mkdir(filepath.Join(home, "bin"), 0o700), "create bin dir")
 	marker := filepath.Join(home, "executed")
 	artifact := "#!/bin/sh\ntouch \"" + marker + "\"\nprintf '1.2.4\\n'\n"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -268,60 +210,8 @@ func TestStageDaemonUpdateVerifiesChecksumBeforeExecution(t *testing.T) {
 		URL:     server.URL,
 		SHA256:  strings.Repeat("0", 64),
 	}}, updateStagingDirName)
-	if err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
-		t.Fatalf("stage daemon update error = %v", err)
-	}
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Fatalf("unverified artifact executed: %v", err)
-	}
-}
-
-func TestReexecDaemonUsesCanonicalCommand(t *testing.T) {
-	if os.Getenv("OMNARA_REEXEC_TEST") == "1" {
-		if err := reexecDaemon(
-			context.Background(),
-			os.Getenv("OMNARA_REEXEC_BINARY"),
-			strings.Fields(os.Getenv("OMNARA_REEXEC_ARGS"))...,
-		); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		os.Exit(2)
-	}
-
-	for _, args := range [][]string{{"run-service"}, {"run-service", supervisedServiceFlag}, {"restart"}} {
-		t.Run(strings.Join(args, "_"), func(t *testing.T) {
-			dir := t.TempDir()
-			outputPath := filepath.Join(dir, "argv")
-			binaryPath := filepath.Join(dir, "omnarad")
-			writeTestExecutable(t, binaryPath, "#!/bin/sh\nprintf '%s\\n' \"$0\" \"$@\" > \"$OMNARA_REEXEC_OUTPUT\"\n")
-			cmd := exec.Command(os.Args[0], "-test.run=^TestReexecDaemonUsesCanonicalCommand$")
-			cmd.Env = append(
-				os.Environ(),
-				"OMNARA_REEXEC_TEST=1",
-				"OMNARA_REEXEC_BINARY="+binaryPath,
-				"OMNARA_REEXEC_ARGS="+strings.Join(args, " "),
-				"OMNARA_REEXEC_OUTPUT="+outputPath,
-			)
-			if output, err := cmd.CombinedOutput(); err != nil {
-				t.Fatalf("reexec helper: %v: %s", err, output)
-			}
-			output, err := os.ReadFile(outputPath)
-			if err != nil {
-				t.Fatalf("read reexec argv: %v", err)
-			}
-			want := binaryPath + "\n" + strings.Join(args, "\n") + "\n"
-			if string(output) != want {
-				t.Fatalf("reexec argv = %q, want %q", output, want)
-			}
-		})
-	}
-}
-
-func TestReexecDaemonSkipsCanceledContext(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if err := reexecDaemon(ctx, filepath.Join(t.TempDir(), "missing-omnarad"), "run-service"); err != nil {
-		t.Fatalf("reexec canceled daemon: %v", err)
-	}
+	require.Error(t, err, "stage daemon update error")
+	require.Contains(t, err.Error(), "checksum mismatch", "stage daemon update error")
+	_, err = os.Stat(marker)
+	require.True(t, os.IsNotExist(err), "unverified artifact executed: %v", err)
 }

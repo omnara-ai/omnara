@@ -38,27 +38,19 @@ func TestEmptyCollectionsAreNil(t *testing.T) {
 
 	processes, err := store.Processes(ctx)
 	require.NoError(t, err)
-	if processes != nil {
-		t.Fatalf("processes = %#v, want nil", processes)
-	}
+	require.Nil(t, processes, "processes")
 
 	actions, err := store.Actions(ctx, "prc_missing")
 	require.NoError(t, err)
-	if actions != nil {
-		t.Fatalf("actions = %#v, want nil", actions)
-	}
+	require.Nil(t, actions, "actions")
 
 	reports, err := store.DeliveryCandidates(ctx, 0, 1000)
 	require.NoError(t, err)
-	if reports != nil {
-		t.Fatalf("delivery candidates = %#v, want nil", reports)
-	}
+	require.Nil(t, reports, "delivery candidates")
 
 	reports, err = store.ReportsForProcess(ctx, "prc_missing")
 	require.NoError(t, err)
-	if reports != nil {
-		t.Fatalf("process reports = %#v, want nil", reports)
-	}
+	require.Nil(t, reports, "process reports")
 }
 
 func TestDatabaseFullHasTypedCause(t *testing.T) {
@@ -76,13 +68,10 @@ func TestDatabaseFullHasTypedCause(t *testing.T) {
 	}
 	_, err := store.db.ExecContext(ctx, "INSERT INTO storage_fill(body) VALUES (zeroblob(10485760))")
 	classified := dbError("fill state database", err)
-	if err == nil || !errors.Is(classified, ErrFull) {
-		t.Fatalf("database full error = %v", classified)
-	}
+	require.Error(t, err, "database full error")
+	require.ErrorIs(t, classified, ErrFull, "database full error")
 	var sqliteErr *sqlite3.Error
-	if !errors.As(classified, &sqliteErr) {
-		t.Fatalf("database full error lost SQLite cause: %v", classified)
-	}
+	require.ErrorAs(t, classified, &sqliteErr, "database full error lost SQLite cause: %v", classified)
 }
 
 func TestDeleteRejectedPreparationRequiresExactUngrantedIdentity(t *testing.T) {
@@ -90,48 +79,21 @@ func TestDeleteRejectedPreparationRequiresExactUngrantedIdentity(t *testing.T) {
 
 	ctx := context.Background()
 	store, _ := openTestStore(t)
-	if err := store.DeleteRejectedPreparationAfterArtifacts(
-		ctx,
-		"prc_missing_rejected_cleanup",
-		"supervisor-instance-missing-rejected-cleanup",
-	); err != nil {
-		t.Fatalf("idempotent missing cleanup: %v", err)
-	}
+	require.NoError(t, store.DeleteRejectedPreparationAfterArtifacts(ctx, "prc_missing_rejected_cleanup",
+		"supervisor-instance-missing-rejected-cleanup"), "idempotent missing cleanup")
 	process := Process{
 		ProcessID:            "prc_rejected_cleanup_identity",
 		SupervisorInstanceID: "supervisor-instance-rejected-cleanup",
 		SupervisorToken:      "supervisor-token-rejected-cleanup",
 	}
 	require.NoError(t, store.ReserveProcess(ctx, process))
-	require.NoError(t, store.MarkPrepared(
-		ctx,
-		process.ProcessID,
-		process.SupervisorInstanceID,
-	))
-	if err := store.DeleteRejectedPreparationAfterArtifacts(
-		ctx,
-		process.ProcessID,
-		"supervisor-instance-replacement",
-	); !errors.Is(err, ErrSupervisorIdentityMismatch) {
-		t.Fatalf("replacement cleanup error = %v, want identity mismatch", err)
-	}
-	require.NoError(t, store.MarkAccepted(
-		ctx,
-		process.ProcessID,
-		process.SupervisorInstanceID,
-	))
-	if err := store.DeleteRejectedPreparationAfterArtifacts(
-		ctx,
-		process.ProcessID,
-		process.SupervisorInstanceID,
-	); !errors.Is(err, ErrStateConflict) {
-		t.Fatalf("accepted cleanup error = %v, want state conflict", err)
-	}
-	require.NoError(t, store.DeleteStorageExhaustedAfterArtifacts(
-		ctx,
-		process.ProcessID,
-		process.SupervisorInstanceID,
-	))
+	require.NoError(t, store.MarkPrepared(ctx, process.ProcessID, process.SupervisorInstanceID))
+	require.ErrorIs(t, store.DeleteRejectedPreparationAfterArtifacts(ctx, process.ProcessID,
+		"supervisor-instance-replacement"), ErrSupervisorIdentityMismatch, "replacement cleanup error")
+	require.NoError(t, store.MarkAccepted(ctx, process.ProcessID, process.SupervisorInstanceID))
+	require.ErrorIs(t, store.DeleteRejectedPreparationAfterArtifacts(ctx, process.ProcessID,
+		process.SupervisorInstanceID), ErrStateConflict, "accepted cleanup error")
+	require.NoError(t, store.DeleteStorageExhaustedAfterArtifacts(ctx, process.ProcessID, process.SupervisorInstanceID))
 	if _, found, err := store.Process(ctx, process.ProcessID); err != nil || found {
 		t.Fatalf("process after accepted cleanup: found=%t err=%v", found, err)
 	}
@@ -146,98 +108,52 @@ func TestProcessCrossesExecutionBoundaryOnce(t *testing.T) {
 		SupervisorToken:      "supervisor-token-one",
 	}
 	require.NoError(t, store.ReserveProcess(ctx, process))
-	if err := store.ReserveProcess(ctx, process); err != nil {
-		t.Fatalf("idempotent reservation: %v", err)
-	}
-	if err := store.ReserveProcess(ctx, Process{
+	require.NoError(t, store.ReserveProcess(ctx, process), "idempotent reservation")
+	require.NoError(t, store.ReserveProcess(ctx, Process{
 		ProcessID:            "prc_two",
 		SupervisorInstanceID: "supervisor-instance-two",
 		SupervisorToken:      "supervisor-token-two",
-	}); err != nil {
-		t.Fatalf("reserve independent process: %v", err)
-	}
+	}), "reserve independent process")
 
 	supervisor := openTestSupervisor(t, path, process)
-	if _, err := supervisor.AuthorizeSpawnOnce(ctx); !errors.Is(
-		err,
-		ErrStateConflict,
-	) {
-		t.Fatalf("execution before accept error = %v, want conflict", err)
-	}
-	require.NoError(t, store.MarkPrepared(
-		ctx,
-		process.ProcessID,
-		process.SupervisorInstanceID,
-	))
-	require.NoError(t, store.MarkAccepted(
-		ctx,
-		process.ProcessID,
-		process.SupervisorInstanceID,
-	))
+	_, err := supervisor.AuthorizeSpawnOnce(ctx)
+	require.ErrorIs(t, err, ErrStateConflict, "execution before accept error = %v, want conflict", err)
+	require.NoError(t, store.MarkPrepared(ctx, process.ProcessID, process.SupervisorInstanceID))
+	require.NoError(t, store.MarkAccepted(ctx, process.ProcessID, process.SupervisorInstanceID))
 	execute, err := supervisor.AuthorizeSpawnOnce(ctx)
 	require.NoError(t, err)
-	if !execute {
-		t.Fatal("first execution commit did not grant the physical boundary")
-	}
+	require.True(t, execute, "first execution commit did not grant the physical boundary")
 	execute, err = supervisor.AuthorizeSpawnOnce(ctx)
 	require.NoError(t, err)
-	if execute {
-		t.Fatal("execution replay granted the physical boundary twice")
-	}
-	require.NoError(t, supervisor.RecordSpawned(
-		ctx,
-		"process_group",
-		"123",
-	))
+	require.False(t, execute, "execution replay granted the physical boundary twice")
+	require.NoError(t, supervisor.RecordSpawned(ctx, "process_group", "123"))
 
-	started := processReport(
-		process.ProcessID,
-		ReportProcessStarted,
-		"process_started",
-		nil,
-	)
+	started := processReport(process.ProcessID, ReportProcessStarted, "process_started", nil)
 	first, err := supervisor.FreezeStartedReport(ctx, started)
 	require.NoError(t, err)
 	replayed, err := supervisor.FreezeStartedReport(ctx, started)
 	require.NoError(t, err)
-	if first.ID == "" || replayed.ID != first.ID {
-		t.Fatalf("canonical report IDs: first=%q replay=%q", first.ID, replayed.ID)
-	}
+	require.NotEmpty(t, first.ID, "canonical report IDs")
+	require.Equal(t, first.ID, replayed.ID, "canonical report IDs")
 	changed := started
 	changed.Body = append([]byte(nil), started.Body...)
-	changed.Body = []byte(strings.Replace(
-		string(changed.Body),
-		`"output":""`,
-		`"output":"changed"`,
-		1,
-	))
-	if _, err := supervisor.FreezeStartedReport(
-		ctx,
-		changed,
-	); !errors.Is(err, ErrStateConflict) {
-		t.Fatalf("changed frozen report error = %v, want conflict", err)
-	}
+	changed.Body = []byte(strings.Replace(string(changed.Body), `"output":""`, `"output":"changed"`, 1))
+	_, err = supervisor.FreezeStartedReport(ctx, changed)
+	require.ErrorIs(t, err, ErrStateConflict, "changed frozen report error")
 
 	stored, found, err := store.Process(ctx, process.ProcessID)
-	if err != nil || !found {
-		t.Fatalf("read process: found=%t err=%v", found, err)
-	}
-	if !stored.ExecCommitted ||
-		stored.ContainmentKind != "process_group" ||
-		stored.ContainmentID != "123" {
-		t.Fatalf("stored process = %+v", stored)
-	}
+	require.NoError(t, err, "read process")
+	require.True(t, found, "read process")
+	require.True(t, stored.ExecCommitted, "stored process = %+v", stored)
+	require.Equal(t, "process_group", stored.ContainmentKind, "stored process = %+v", stored)
+	require.Equal(t, "123", stored.ContainmentID, "stored process = %+v", stored)
 }
 
 func TestFrozenReportMustFitDaemonWireEnvelope(t *testing.T) {
 	t.Parallel()
 
 	_, _, process, supervisor := runningTestProcess(t)
-	report := Report{
-		ID:        newReportID(),
-		ProcessID: process.ProcessID,
-		Kind:      ReportProcessTerminal,
-	}
+	report := Report{ID: newReportID(), ProcessID: process.ProcessID, Kind: ReportProcessTerminal}
 	event := daemonprotocol.ReportedEvent{
 		Type:               "process_finished",
 		ProcessID:          report.ProcessID,
@@ -249,45 +165,29 @@ func TestFrozenReportMustFitDaemonWireEnvelope(t *testing.T) {
 	}
 	baseBody, err := json.Marshal(event)
 	require.NoError(t, err)
-	baseWire, err := json.Marshal(daemonprotocol.Message{
-		Type:     "report",
-		ReportID: report.ID,
-		Event:    &event,
-	})
+	baseWire, err := json.Marshal(daemonprotocol.Message{Type: "report", ReportID: report.ID, Event: &event})
 	require.NoError(t, err)
 	envelopeBytes := len(baseWire) - len(baseBody)
 	messageBytes := daemonprotocol.MaxMessageBytes -
 		len(baseBody) -
 		envelopeBytes +
 		2
-	if messageBytes <= 1 {
-		t.Fatalf("invalid report wire test budget %d", messageBytes)
-	}
+	require.Greater(t, messageBytes, 1, "invalid report wire test budget")
 
 	event.StateReasonMessage = strings.Repeat("x", messageBytes-1)
 	report.Body, err = json.Marshal(event)
 	require.NoError(t, err)
-	if err := validateReportWireEnvelope(report); err != nil {
-		t.Fatalf("maximum-sized report envelope: %v", err)
-	}
+	require.NoError(t, validateReportWireEnvelope(report), "maximum-sized report envelope")
 
 	event.StateReasonMessage += "x"
 	report.Body, err = json.Marshal(event)
 	require.NoError(t, err)
-	if err := validateReportWireEnvelope(report); err == nil ||
-		!strings.Contains(err.Error(), "frozen report envelope") {
-		t.Fatalf("oversized report envelope error = %v", err)
-	}
+	err = validateReportWireEnvelope(report)
+	require.Error(t, err, "oversized report envelope error")
+	require.Contains(t, err.Error(), "frozen report envelope", "oversized report envelope error")
 	report.ID = ""
-	if _, err := supervisor.FreezeTerminalReport(
-		context.Background(),
-		report,
-	); !errors.Is(err, ErrStateConflict) {
-		t.Fatalf(
-			"oversized report freeze error = %v, want state conflict",
-			err,
-		)
-	}
+	_, err = supervisor.FreezeTerminalReport(context.Background(), report)
+	require.ErrorIs(t, err, ErrStateConflict, "oversized report freeze error")
 }
 
 func TestMaximumProcessObservationFitsDaemonReportEnvelopes(t *testing.T) {
@@ -296,13 +196,10 @@ func TestMaximumProcessObservationFitsDaemonReportEnvelopes(t *testing.T) {
 	// NUL has the largest JSON expansion of any valid UTF-8 byte, making this
 	// the maximum-shaped wire envelope.
 	result, err := json.Marshal(map[string]any{
-		"ok":        true,
-		"state":     "exited",
-		"exit_code": 0,
-		"output": strings.Repeat(
-			"\x00",
-			processaction.MaxObservationBytes,
-		),
+		"ok":          true,
+		"state":       "exited",
+		"exit_code":   0,
+		"output":      strings.Repeat("\x00", processaction.MaxObservationBytes),
 		"cursor":      0,
 		"next_cursor": processaction.MaxObservationBytes,
 		"truncated":   false,
@@ -354,12 +251,7 @@ func TestMaximumProcessObservationFitsDaemonReportEnvelopes(t *testing.T) {
 			body, err := json.Marshal(test.event)
 			require.NoError(t, err)
 			test.report.Body = body
-			if err := validateReportWireEnvelope(test.report); err != nil {
-				t.Fatalf(
-					"maximum process observation exceeds report wire limit: %v",
-					err,
-				)
-			}
+			require.NoError(t, validateReportWireEnvelope(test.report), "maximum process observation exceeds report wire limit")
 		})
 	}
 }
@@ -367,10 +259,7 @@ func TestMaximumProcessObservationFitsDaemonReportEnvelopes(t *testing.T) {
 func TestFrozenOutputCapCountsReplacementSymbolsAsRawBytes(t *testing.T) {
 	t.Parallel()
 
-	for _, symbol := range []string{
-		processaction.NULSymbol,
-		processaction.InvalidUTF8Symbol,
-	} {
+	for _, symbol := range []string{processaction.NULSymbol, processaction.InvalidUTF8Symbol} {
 		testFrozenOutputCapCountsSymbolAsRawByte(t, symbol)
 	}
 }
@@ -414,97 +303,55 @@ func TestApplyOnceUsesOnePreEffectBoundaryAndSequenceFrontier(
 ) {
 	ctx := context.Background()
 	store, _, process, supervisor := runningTestProcess(t)
-	first := Action{
-		ID:        "act_write",
-		ProcessID: process.ProcessID,
-		Kind:      "write",
-		Seq:       1,
-	}
+	first := Action{ID: "act_write", ProcessID: process.ProcessID, Kind: "write", Seq: 1}
 	decision, _, err := supervisor.ApplyOnce(ctx, first)
-	if err != nil || decision != ApplyExecute {
-		t.Fatalf("first apply: decision=%v err=%v", decision, err)
-	}
+	require.NoError(t, err, "first apply")
+	require.Equal(t, ApplyExecute, decision, "first apply")
 	decision, _, err = supervisor.ApplyOnce(ctx, first)
-	if err != nil || decision != ApplyOutcomeUnknown {
-		t.Fatalf("apply across marked boundary: decision=%v err=%v", decision, err)
-	}
+	require.NoError(t, err, "apply across marked boundary")
+	require.Equal(t, ApplyOutcomeUnknown, decision, "apply across marked boundary")
 
 	report := actionReport(first, nil)
 	frozen, err := supervisor.FreezeActionReport(ctx, first.ID, report)
 	require.NoError(t, err)
 	decision, replayed, err := supervisor.ApplyOnce(ctx, first)
-	if err != nil || decision != ApplyAlreadyReported ||
-		replayed.ID != frozen.ID {
-		t.Fatalf(
-			"reported replay: decision=%v report=%+v err=%v",
-			decision,
-			replayed,
-			err,
-		)
-	}
+	require.NoError(t, err, "reported replay report=%+v", replayed)
+	require.Equal(t, ApplyAlreadyReported, decision, "reported replay report=%+v", replayed)
+	require.Equal(t, frozen.ID, replayed.ID, "reported replay report=%+v", replayed)
 
-	second := Action{
-		ID:        "act_interrupt",
-		ProcessID: process.ProcessID,
-		Kind:      "interrupt",
-		Seq:       2,
-	}
+	second := Action{ID: "act_interrupt", ProcessID: process.ProcessID, Kind: "interrupt", Seq: 2}
 	decision, _, err = supervisor.ApplyOnce(ctx, second)
-	if err != nil || decision != ApplyBlocked {
-		t.Fatalf("out-of-order apply: decision=%v err=%v", decision, err)
-	}
-	require.NoError(t, store.AcknowledgeReport(
-		ctx,
-		frozen.ID,
-	))
-	if _, found, err := store.Action(
-		ctx,
-		first.ID,
-	); err != nil || found {
+	require.NoError(t, err, "out-of-order apply")
+	require.Equal(t, ApplyBlocked, decision, "out-of-order apply")
+	require.NoError(t, store.AcknowledgeReport(ctx, frozen.ID))
+	if _, found, err := store.Action(ctx, first.ID); err != nil || found {
 		t.Fatalf("acknowledged action remains: found=%t err=%v", found, err)
 	}
 	afterAck, _, err := store.Process(ctx, process.ProcessID)
 	require.NoError(t, err)
-	if afterAck.ResolvedActionSeq != 1 {
-		t.Fatalf("process after action ack = %+v", afterAck)
-	}
+	require.Equal(t, int64(1), afterAck.ResolvedActionSeq, "process after action ack = %+v", afterAck)
 
 	decision, _, err = supervisor.ApplyOnce(ctx, first)
-	if err != nil || decision != ApplyAlreadyResolved {
-		t.Fatalf("compacted replay: decision=%v err=%v", decision, err)
-	}
+	require.NoError(t, err, "compacted replay")
+	require.Equal(t, ApplyAlreadyResolved, decision, "compacted replay")
 	decision, _, err = supervisor.ApplyOnce(ctx, second)
-	if err != nil || decision != ApplyExecute {
-		t.Fatalf("next action apply: decision=%v err=%v", decision, err)
-	}
+	require.NoError(t, err, "next action apply")
+	require.Equal(t, ApplyExecute, decision, "next action apply")
 }
 
 func TestEffectDecisionZeroValuesDoNotAuthorizeWork(t *testing.T) {
 	t.Parallel()
 
-	if ApplyDecision(0) == ApplyExecute {
-		t.Fatal("zero apply decision authorizes an effect")
-	}
-	if NoEffectDecision(0) == NoEffectRecorded {
-		t.Fatal("zero no-effect decision records an outcome")
-	}
+	require.NotEqual(t, ApplyExecute, ApplyDecision(0), "zero apply decision authorizes an effect")
+	require.NotEqual(t, NoEffectRecorded, NoEffectDecision(0), "zero no-effect decision records an outcome")
 }
 
 func TestActionEffectAndNoEffectResolutionCompeteAtomically(t *testing.T) {
 	ctx := context.Background()
 	store, path, process, applySupervisor := runningTestProcess(t)
 	noEffectSupervisor := openTestSupervisor(t, path, process)
-	action := Action{
-		ID:        "act_write",
-		ProcessID: process.ProcessID,
-		Kind:      "write",
-		Seq:       1,
-	}
-	report := actionReportWithType(
-		action,
-		"process_action_failed",
-		nil,
-	)
+	action := Action{ID: "act_write", ProcessID: process.ProcessID, Kind: "write", Seq: 1}
+	report := actionReportWithType(action, "process_action_failed", nil)
 
 	start := make(chan struct{})
 	var wait sync.WaitGroup
@@ -521,21 +368,12 @@ func TestActionEffectAndNoEffectResolutionCompeteAtomically(t *testing.T) {
 		defer wait.Done()
 		<-start
 		noEffectDecision, _, noEffectErr =
-			noEffectSupervisor.RecordActionWithoutEffect(
-				ctx,
-				action,
-				report,
-			)
+			noEffectSupervisor.RecordActionWithoutEffect(ctx, action, report)
 	}()
 	close(start)
 	wait.Wait()
-	if applyErr != nil || noEffectErr != nil {
-		t.Fatalf(
-			"apply error=%v no-effect error=%v",
-			applyErr,
-			noEffectErr,
-		)
-	}
+	require.NoError(t, applyErr, "apply error")
+	require.NoError(t, noEffectErr, "apply error")
 	switch {
 	case applyDecision == ApplyExecute &&
 		noEffectDecision == NoEffectLostToApply:
@@ -543,31 +381,15 @@ func TestActionEffectAndNoEffectResolutionCompeteAtomically(t *testing.T) {
 		(noEffectDecision == NoEffectRecorded ||
 			noEffectDecision == NoEffectAlreadyReported):
 	default:
-		t.Fatalf(
-			"apply decision=%v no-effect decision=%v, no single boundary winner",
-			applyDecision,
-			noEffectDecision,
-		)
+		t.Fatalf("apply decision=%v no-effect decision=%v, no single boundary winner", applyDecision, noEffectDecision)
 	}
 
 	stored, found, err := store.Action(ctx, action.ID)
-	if err != nil || !found {
-		t.Fatalf("read action boundary: found=%t err=%v", found, err)
-	}
-	_, reportFound, err := store.ReportBySlot(
-		ctx,
-		ReportActionTerminal,
-		process.ProcessID,
-		action.ID,
-	)
+	require.NoError(t, err, "read action boundary")
+	require.True(t, found, "read action boundary")
+	_, reportFound, err := store.ReportBySlot(ctx, ReportActionTerminal, process.ProcessID, action.ID)
 	require.NoError(t, err)
-	if stored.EffectCommitted == reportFound {
-		t.Fatalf(
-			"effect_committed=%t report_found=%t, want exactly one winner",
-			stored.EffectCommitted,
-			reportFound,
-		)
-	}
+	require.NotEqual(t, reportFound, stored.EffectCommitted, "effect_committed")
 }
 
 func TestIndependentSupervisorsSerializeWritesAcrossProcesses(t *testing.T) {
@@ -582,16 +404,8 @@ func TestIndependentSupervisorsSerializeWritesAcrossProcesses(t *testing.T) {
 		}
 		processes[index] = process
 		require.NoError(t, store.ReserveProcess(ctx, process))
-		require.NoError(t, store.MarkPrepared(
-			ctx,
-			process.ProcessID,
-			process.SupervisorInstanceID,
-		))
-		require.NoError(t, store.MarkAccepted(
-			ctx,
-			process.ProcessID,
-			process.SupervisorInstanceID,
-		))
+		require.NoError(t, store.MarkPrepared(ctx, process.ProcessID, process.SupervisorInstanceID))
+		require.NoError(t, store.MarkAccepted(ctx, process.ProcessID, process.SupervisorInstanceID))
 	}
 
 	type child struct {
@@ -605,18 +419,11 @@ func TestIndependentSupervisorsSerializeWritesAcrossProcesses(t *testing.T) {
 	children := make([]*child, len(processes))
 	for index := range processes {
 		process := processes[index]
-		command := exec.Command(
-			os.Args[0],
-			"-test.run=^TestStateDBSubprocessWriterHelper$",
-		)
-		command.Env = append(
-			os.Environ(),
-			"OMNARA_STATE_DB_WRITER_HELPER=1",
-			"OMNARA_STATE_DB_WRITER_PATH="+path,
+		command := exec.Command(os.Args[0], "-test.run=^TestStateDBSubprocessWriterHelper$")
+		command.Env = append(os.Environ(), "OMNARA_STATE_DB_WRITER_HELPER=1", "OMNARA_STATE_DB_WRITER_PATH="+path,
 			"OMNARA_STATE_DB_WRITER_PROCESS="+process.ProcessID,
 			"OMNARA_STATE_DB_WRITER_SUPERVISOR_INSTANCE_ID="+process.SupervisorInstanceID,
-			"OMNARA_STATE_DB_WRITER_SUPERVISOR_TOKEN="+process.SupervisorToken,
-		)
+			"OMNARA_STATE_DB_WRITER_SUPERVISOR_TOKEN="+process.SupervisorToken)
 		gate, err := command.StdinPipe()
 		require.NoError(t, err)
 		stdout, err := command.StdoutPipe()
@@ -649,12 +456,8 @@ func TestIndependentSupervisorsSerializeWritesAcrossProcesses(t *testing.T) {
 				<-children[wait].done
 				_ = children[wait].command.Wait()
 			}
-			t.Fatalf(
-				"subprocess writer %d did not reach the concurrency gate\n%s%s",
-				index,
-				children[index].stdout.String(),
-				children[index].stderr.String(),
-			)
+			t.Fatalf("subprocess writer %d did not reach the concurrency gate\n%s%s", index,
+				children[index].stdout.String(), children[index].stderr.String())
 		}
 	}
 	for index := range children {
@@ -667,25 +470,15 @@ func TestIndependentSupervisorsSerializeWritesAcrossProcesses(t *testing.T) {
 	}
 	for index, err := range waitErrors {
 		if err != nil {
-			t.Fatalf(
-				"subprocess writer %d: %v\n%s%s",
-				index,
-				err,
-				children[index].stdout.String(),
-				children[index].stderr.String(),
-			)
+			t.Fatalf("subprocess writer %d: %v\n%s%s", index, err, children[index].stdout.String(),
+				children[index].stderr.String())
 		}
 	}
 	for _, process := range processes {
 		actions, err := store.Actions(ctx, process.ProcessID)
 		require.NoError(t, err)
-		if len(actions) != 1 || actions[0].ID != "act_"+process.ProcessID {
-			t.Fatalf(
-				"process %s actions = %+v",
-				process.ProcessID,
-				actions,
-			)
-		}
+		require.Len(t, actions, 1, "process %s", process.ProcessID)
+		require.Equal(t, "act_"+process.ProcessID, actions[0].ID, "process %s", process.ProcessID)
 	}
 }
 
@@ -696,39 +489,24 @@ func TestStateDBSubprocessWriterHelper(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	process := Process{
-		ProcessID: os.Getenv("OMNARA_STATE_DB_WRITER_PROCESS"),
-		SupervisorInstanceID: os.Getenv(
-			"OMNARA_STATE_DB_WRITER_SUPERVISOR_INSTANCE_ID",
-		),
-		SupervisorToken: os.Getenv("OMNARA_STATE_DB_WRITER_SUPERVISOR_TOKEN"),
+		ProcessID:            os.Getenv("OMNARA_STATE_DB_WRITER_PROCESS"),
+		SupervisorInstanceID: os.Getenv("OMNARA_STATE_DB_WRITER_SUPERVISOR_INSTANCE_ID"),
+		SupervisorToken:      os.Getenv("OMNARA_STATE_DB_WRITER_SUPERVISOR_TOKEN"),
 	}
-	supervisor, err := OpenSupervisor(
-		ctx,
-		os.Getenv("OMNARA_STATE_DB_WRITER_PATH"),
-		testInstallation,
-		testMachine,
-		process.ProcessID,
-		process.SupervisorInstanceID,
-		process.SupervisorToken,
-	)
+	supervisor, err := OpenSupervisor(ctx, os.Getenv("OMNARA_STATE_DB_WRITER_PATH"), testInstallation, testMachine,
+		process.ProcessID, process.SupervisorInstanceID, process.SupervisorToken)
 	require.NoError(t, err)
 	defer supervisor.Close()
-	if _, err := os.Stdout.Write([]byte{1}); err != nil {
-		t.Fatal(err)
-	}
+	_, err = os.Stdout.Write([]byte{1})
+	require.NoError(t, err)
 	if _, err := os.Stdin.Read(make([]byte, 1)); err != nil &&
 		!errors.Is(err, io.EOF) {
 		t.Fatal(err)
 	}
 	execute, err := supervisor.AuthorizeSpawnOnce(ctx)
-	if err != nil || !execute {
-		t.Fatalf("commit execution: execute=%t err=%v", execute, err)
-	}
-	require.NoError(t, supervisor.RecordSpawned(
-		ctx,
-		"process_group",
-		strconv.Itoa(os.Getpid()),
-	))
+	require.NoError(t, err, "commit execution")
+	require.True(t, execute, "commit execution")
+	require.NoError(t, supervisor.RecordSpawned(ctx, "process_group", strconv.Itoa(os.Getpid())))
 	action := Action{
 		ID:        "act_" + process.ProcessID,
 		ProcessID: process.ProcessID,
@@ -736,16 +514,10 @@ func TestStateDBSubprocessWriterHelper(t *testing.T) {
 		Seq:       1,
 	}
 	decision, _, err := supervisor.ApplyOnce(ctx, action)
-	if err != nil || decision != ApplyExecute {
-		t.Fatalf("apply: decision=%v err=%v", decision, err)
-	}
-	if _, err := supervisor.FreezeActionReport(
-		ctx,
-		action.ID,
-		actionReport(action, nil),
-	); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err, "apply")
+	require.Equal(t, ApplyExecute, decision, "apply")
+	_, err = supervisor.FreezeActionReport(ctx, action.ID, actionReport(action, nil))
+	require.NoError(t, err)
 }
 
 func TestReportValidationRejectsSemanticallyInvalidEvidence(t *testing.T) {
@@ -756,12 +528,7 @@ func TestReportValidationRejectsSemanticallyInvalidEvidence(t *testing.T) {
 	) Report {
 		body, err := json.Marshal(event)
 		require.NoError(t, err)
-		return Report{
-			ProcessID: event.ProcessID,
-			ActionID:  event.ProcessActionID,
-			Kind:      kind,
-			Body:      body,
-		}
+		return Report{ProcessID: event.ProcessID, ActionID: event.ProcessActionID, Kind: kind, Body: body}
 	}
 	tests := []struct {
 		name   string
@@ -851,12 +618,7 @@ func TestReportValidationRejectsSemanticallyInvalidEvidence(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if err := validateReport(test.report); err == nil {
-				t.Fatalf(
-					"semantically invalid report was accepted: %+v",
-					test.report,
-				)
-			}
+			require.Error(t, validateReport(test.report), "semantically invalid report was accepted: %+v", test.report)
 		})
 	}
 }
@@ -879,13 +641,11 @@ func TestReportValidationAcceptsTerminalEvidenceWithoutUnobservedEnd(t *testing.
 	for _, event := range tests {
 		body, err := json.Marshal(event)
 		require.NoError(t, err)
-		if err := validateReport(Report{
+		require.NoError(t, validateReport(Report{
 			ProcessID: event.ProcessID,
 			Kind:      ReportProcessTerminal,
 			Body:      body,
-		}); err != nil {
-			t.Fatalf("terminal evidence for %s was rejected: %v", event.ProcessID, err)
-		}
+		}), "terminal evidence for %s was rejected", event.ProcessID)
 	}
 }
 
@@ -894,105 +654,45 @@ func TestTerminalClosureRetainsEvidenceUntilBothAuthoritiesRelease(
 ) {
 	ctx := context.Background()
 	store, _, process, supervisor := acceptedTestProcess(t)
-	terminal, err := supervisor.FreezeTerminalReport(
-		ctx,
-		processReport(
-			process.ProcessID,
-			ReportProcessTerminal,
-			"process_finished",
-			nil,
-		),
-	)
+	terminal, err := supervisor.FreezeTerminalReport(ctx,
+		processReport(process.ProcessID, ReportProcessTerminal, "process_finished", nil))
 	require.NoError(t, err)
-	if err := supervisor.MarkLocalClosed(
-		ctx,
-	); !errors.Is(err, ErrClosureBlocked) {
-		t.Fatalf("closure before containment error = %v", err)
-	}
+	require.ErrorIs(t, supervisor.MarkLocalClosed(ctx), ErrClosureBlocked, "closure before containment error")
 	require.NoError(t, supervisor.MarkContainmentEmpty(ctx))
 	require.NoError(t, supervisor.MarkLocalClosed(ctx))
-	if err := store.DeleteClosedAfterArtifacts(
-		ctx,
-		process.ProcessID,
-		process.SupervisorInstanceID,
-	); !errors.Is(err, ErrClosureBlocked) {
-		t.Fatalf("cleanup before server release error = %v", err)
-	}
-	require.NoError(t, store.AcknowledgeReport(
-		ctx,
-		terminal.ID,
-	))
-	require.NoError(t, store.DeleteClosedAfterArtifacts(
-		ctx,
-		process.ProcessID,
-		process.SupervisorInstanceID,
-	))
-	if err := store.DeleteClosedAfterArtifacts(
-		ctx,
-		process.ProcessID,
-		process.SupervisorInstanceID,
-	); err != nil {
-		t.Fatalf("idempotent row-last cleanup: %v", err)
-	}
+	require.ErrorIs(t, store.DeleteClosedAfterArtifacts(ctx, process.ProcessID,
+		process.SupervisorInstanceID), ErrClosureBlocked, "cleanup before server release error")
+	require.NoError(t, store.AcknowledgeReport(ctx, terminal.ID))
+	require.NoError(t, store.DeleteClosedAfterArtifacts(ctx, process.ProcessID, process.SupervisorInstanceID))
+	require.NoError(t, store.DeleteClosedAfterArtifacts(ctx, process.ProcessID,
+		process.SupervisorInstanceID), "idempotent row-last cleanup")
 }
 
 func TestPermanentRejectionRetainsEvidence(t *testing.T) {
 	ctx := context.Background()
 	store, _, process, supervisor := acceptedTestProcess(t)
-	terminal, err := supervisor.FreezeTerminalReport(
-		ctx,
-		processReport(
-			process.ProcessID,
-			ReportProcessTerminal,
-			"process_finished",
-			nil,
-		),
-	)
+	terminal, err := supervisor.FreezeTerminalReport(ctx,
+		processReport(process.ProcessID, ReportProcessTerminal, "process_finished", nil))
 	require.NoError(t, err)
 	require.NoError(t, supervisor.MarkContainmentEmpty(ctx))
 	require.NoError(t, supervisor.MarkLocalClosed(ctx))
-	require.NoError(t, store.RejectReport(
-		ctx,
-		terminal.ID,
-		"validation_failed",
-		"bad report",
-	))
-	stored, found, err := store.ReportBySlot(
-		ctx,
-		terminal.Kind,
-		terminal.ProcessID,
-		terminal.ActionID,
-	)
-	if err != nil || !found {
-		t.Fatalf("read rejected report: found=%t err=%v", found, err)
-	}
-	if stored.State != ReportRejected ||
-		stored.ID != terminal.ID ||
-		string(stored.Body) != string(terminal.Body) {
-		t.Fatalf("rejected report = %+v", stored)
-	}
+	require.NoError(t, store.RejectReport(ctx, terminal.ID, "validation_failed", "bad report"))
+	stored, found, err := store.ReportBySlot(ctx, terminal.Kind, terminal.ProcessID, terminal.ActionID)
+	require.NoError(t, err, "read rejected report")
+	require.True(t, found, "read rejected report")
+	require.Equal(t, ReportRejected, stored.State, "rejected report = %+v", stored)
+	require.Equal(t, terminal.ID, stored.ID, "rejected report = %+v", stored)
+	require.Equal(t, string(terminal.Body), string(stored.Body), "rejected report = %+v", stored)
 }
 
 func TestReleaseMissingAcceptedActionAdvancesFrontier(t *testing.T) {
 	ctx := context.Background()
 	store, _, process, supervisor := runningTestProcess(t)
-	require.NoError(t, store.ReleaseAction(
-		ctx,
-		process.ProcessID,
-		process.SupervisorInstanceID,
-		"act_missing",
-		1,
-	))
-	action := Action{
-		ID:        "act_next",
-		ProcessID: process.ProcessID,
-		Kind:      "write",
-		Seq:       2,
-	}
+	require.NoError(t, store.ReleaseAction(ctx, process.ProcessID, process.SupervisorInstanceID, "act_missing", 1))
+	action := Action{ID: "act_next", ProcessID: process.ProcessID, Kind: "write", Seq: 2}
 	decision, _, err := supervisor.ApplyOnce(ctx, action)
-	if err != nil || decision != ApplyExecute {
-		t.Fatalf("apply after released absence: decision=%v err=%v", decision, err)
-	}
+	require.NoError(t, err, "apply after released absence")
+	require.Equal(t, ApplyExecute, decision, "apply after released absence")
 }
 
 func TestReleaseMissingLaterActionPreservesEarlierEvidence(t *testing.T) {
@@ -1006,70 +706,30 @@ func TestReleaseMissingLaterActionPreservesEarlierEvidence(t *testing.T) {
 		Kind:      "write",
 		Seq:       1,
 	}
-	if decision, _, err := supervisor.ApplyOnce(
-		ctx,
-		first,
-	); err != nil || decision != ApplyExecute {
+	if decision, _, err := supervisor.ApplyOnce(ctx, first); err != nil || decision != ApplyExecute {
 		t.Fatalf("apply predecessor: decision=%v err=%v", decision, err)
 	}
-	report, err := supervisor.FreezeActionReport(
-		ctx,
-		first.ID,
-		actionReport(first, nil),
-	)
+	report, err := supervisor.FreezeActionReport(ctx, first.ID, actionReport(first, nil))
 	require.NoError(t, err)
 
-	require.NoError(t, store.ReleaseAction(
-		ctx,
-		process.ProcessID,
-		process.SupervisorInstanceID,
-		"act_never_received",
-		2,
-	))
+	require.NoError(t, store.ReleaseAction(ctx, process.ProcessID, process.SupervisorInstanceID, "act_never_received",
+		2))
 	stored, found, err := store.Process(ctx, process.ProcessID)
-	if err != nil || !found {
-		t.Fatalf("read process: found=%t err=%v", found, err)
-	}
-	if stored.ResolvedActionSeq != 0 {
-		t.Fatalf(
-			"missing later action advanced frontier to %d",
-			stored.ResolvedActionSeq,
-		)
-	}
-	if _, found, err := store.Action(
-		ctx,
-		first.ID,
-	); err != nil || !found {
+	require.NoError(t, err, "read process")
+	require.True(t, found, "read process")
+	require.Equal(t, int64(0), stored.ResolvedActionSeq, "missing later action advanced frontier to")
+	if _, found, err := store.Action(ctx, first.ID); err != nil || !found {
 		t.Fatalf("predecessor action state: found=%t err=%v", found, err)
 	}
-	if storedReport, found, err := store.ReportBySlot(
-		ctx,
-		report.Kind,
-		report.ProcessID,
-		report.ActionID,
-	); err != nil || !found || storedReport.ID != report.ID {
-		t.Fatalf(
-			"predecessor evidence: found=%t report=%+v err=%v",
-			found,
-			storedReport,
-			err,
-		)
+	if storedReport, found, err := store.ReportBySlot(ctx, report.Kind, report.ProcessID,
+		report.ActionID); err != nil || !found || storedReport.ID != report.ID {
+		t.Fatalf("predecessor evidence: found=%t report=%+v err=%v", found, storedReport, err)
 	}
-	require.NoError(t, store.AcknowledgeReport(
-		ctx,
-		report.ID,
-	))
+	require.NoError(t, store.AcknowledgeReport(ctx, report.ID))
 	stored, found, err = store.Process(ctx, process.ProcessID)
-	if err != nil || !found {
-		t.Fatalf("read process after acknowledgement: found=%t err=%v", found, err)
-	}
-	if stored.ResolvedActionSeq != first.Seq {
-		t.Fatalf(
-			"frontier after predecessor acknowledgement = %d, want %d",
-			stored.ResolvedActionSeq,
-			first.Seq,
-		)
-	}
+	require.NoError(t, err, "read process after acknowledgement")
+	require.True(t, found, "read process after acknowledgement")
+	require.Equal(t, first.Seq, stored.ResolvedActionSeq, "frontier after predecessor acknowledgement")
 }
 
 func TestReleaseActionCannotAdvanceAcrossDifferentSequenceOwner(t *testing.T) {
@@ -1077,41 +737,17 @@ func TestReleaseActionCannotAdvanceAcrossDifferentSequenceOwner(t *testing.T) {
 
 	ctx := context.Background()
 	store, _, process, supervisor := runningTestProcess(t)
-	action := Action{
-		ID:        "act_sequence_owner",
-		ProcessID: process.ProcessID,
-		Kind:      "write",
-		Seq:       1,
-	}
-	if decision, _, err := supervisor.ApplyOnce(
-		ctx,
-		action,
-	); err != nil || decision != ApplyExecute {
+	action := Action{ID: "act_sequence_owner", ProcessID: process.ProcessID, Kind: "write", Seq: 1}
+	if decision, _, err := supervisor.ApplyOnce(ctx, action); err != nil || decision != ApplyExecute {
 		t.Fatalf("apply sequence owner: decision=%v err=%v", decision, err)
 	}
-	if err := store.ReleaseAction(
-		ctx,
-		process.ProcessID,
-		process.SupervisorInstanceID,
-		"act_wrong_identity",
-		action.Seq,
-	); !errors.Is(err, ErrStateConflict) {
-		t.Fatalf("release different sequence owner error = %v", err)
-	}
+	require.ErrorIs(t, store.ReleaseAction(ctx, process.ProcessID, process.SupervisorInstanceID, "act_wrong_identity",
+		action.Seq), ErrStateConflict, "release different sequence owner error")
 	stored, found, err := store.Process(ctx, process.ProcessID)
-	if err != nil || !found {
-		t.Fatalf("read process: found=%t err=%v", found, err)
-	}
-	if stored.ResolvedActionSeq != 0 {
-		t.Fatalf(
-			"conflicting release advanced frontier to %d",
-			stored.ResolvedActionSeq,
-		)
-	}
-	if _, found, err := store.Action(
-		ctx,
-		action.ID,
-	); err != nil || !found {
+	require.NoError(t, err, "read process")
+	require.True(t, found, "read process")
+	require.Equal(t, int64(0), stored.ResolvedActionSeq, "conflicting release advanced frontier to")
+	if _, found, err := store.Action(ctx, action.ID); err != nil || !found {
 		t.Fatalf("sequence owner after conflicting release: found=%t err=%v", found, err)
 	}
 }
@@ -1128,72 +764,33 @@ func TestOrderedDeliveryCompactsAbsentActionPrefix(t *testing.T) {
 		Seq:       3,
 	}
 	decision, _, err := supervisor.ApplyOnce(ctx, action)
-	if err != nil || decision != ApplyExecute {
-		t.Fatalf("apply after absent prefix: decision=%v err=%v", decision, err)
-	}
+	require.NoError(t, err, "apply after absent prefix")
+	require.Equal(t, ApplyExecute, decision, "apply after absent prefix")
 	stored, found, err := store.Process(ctx, process.ProcessID)
-	if err != nil || !found {
-		t.Fatalf("read process: found=%t err=%v", found, err)
-	}
-	if stored.ResolvedActionSeq != 2 {
-		t.Fatalf(
-			"resolved action frontier = %d, want compacted prefix 2",
-			stored.ResolvedActionSeq,
-		)
-	}
+	require.NoError(t, err, "read process")
+	require.True(t, found, "read process")
+	require.Equal(t, int64(2), stored.ResolvedActionSeq, "resolved action frontier")
 }
 
 func TestReleaseActionCannotDeleteFrozenEvidence(t *testing.T) {
 	ctx := context.Background()
 	store, _, process, supervisor := runningTestProcess(t)
-	action := Action{
-		ID:        "act_frozen",
-		ProcessID: process.ProcessID,
-		Kind:      "write",
-		Seq:       1,
-	}
-	if decision, _, err := supervisor.ApplyOnce(
-		ctx,
-		action,
-	); err != nil || decision != ApplyExecute {
+	action := Action{ID: "act_frozen", ProcessID: process.ProcessID, Kind: "write", Seq: 1}
+	if decision, _, err := supervisor.ApplyOnce(ctx, action); err != nil || decision != ApplyExecute {
 		t.Fatalf("apply: decision=%v err=%v", decision, err)
 	}
-	report, err := supervisor.FreezeActionReport(
-		ctx,
-		action.ID,
-		actionReport(action, nil),
-	)
+	report, err := supervisor.FreezeActionReport(ctx, action.ID, actionReport(action, nil))
 	require.NoError(t, err)
 
-	err = store.ReleaseAction(
-		ctx,
-		process.ProcessID,
-		process.SupervisorInstanceID,
-		action.ID,
-		action.Seq,
-	)
-	if !errors.Is(err, ErrStateConflict) {
-		t.Fatalf("release frozen action error = %v, want conflict", err)
-	}
-	if _, found, err := store.Action(
-		ctx,
-		action.ID,
-	); err != nil || !found {
+	err = store.ReleaseAction(ctx, process.ProcessID, process.SupervisorInstanceID, action.ID, action.Seq)
+	require.ErrorIs(t, err, ErrStateConflict, "release frozen action error = %v, want conflict", err)
+	if _, found, err := store.Action(ctx, action.ID); err != nil || !found {
 		t.Fatalf("frozen action survived release: found=%t err=%v", found, err)
 	}
-	if stored, found, err := store.ReportBySlot(
-		ctx,
-		report.Kind,
-		report.ProcessID,
-		report.ActionID,
-	); err != nil || !found || stored.ID != report.ID ||
+	if stored, found, err := store.ReportBySlot(ctx, report.Kind, report.ProcessID,
+		report.ActionID); err != nil || !found || stored.ID != report.ID ||
 		stored.State != ReportPending {
-		t.Fatalf(
-			"frozen evidence survived release: found=%t report=%+v err=%v",
-			found,
-			stored,
-			err,
-		)
+		t.Fatalf("frozen evidence survived release: found=%t report=%+v err=%v", found, stored, err)
 	}
 }
 
@@ -1208,9 +805,7 @@ func TestPragmasApplyToReplacementConnections(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, connection.Close())
 	store.db.SetMaxIdleConns(1)
-	if err := verifyPragmas(ctx, store.db); err != nil {
-		t.Fatalf("verify replacement SQLite connection: %v", err)
-	}
+	require.NoError(t, verifyPragmas(ctx, store.db), "verify replacement SQLite connection")
 }
 
 func TestDeliveryCandidatesMergeRejectedAndPendingInLifecycleOrder(
@@ -1218,103 +813,52 @@ func TestDeliveryCandidatesMergeRejectedAndPendingInLifecycleOrder(
 ) {
 	ctx := context.Background()
 	store, _, process, supervisor := runningTestProcess(t)
-	started, err := supervisor.FreezeStartedReport(
-		ctx,
-		processReport(
-			process.ProcessID,
-			ReportProcessStarted,
-			"process_started",
-			nil,
-		),
-	)
+	started, err := supervisor.FreezeStartedReport(ctx,
+		processReport(process.ProcessID, ReportProcessStarted, "process_started", nil))
 	require.NoError(t, err)
-	require.NoError(t, store.RejectReport(
-		ctx,
-		started.ID,
-		"validation_failed",
-		"retry after reconciliation",
-	))
-	action := Action{
-		ID:        "act_pending",
-		ProcessID: process.ProcessID,
-		Kind:      "write",
-		Seq:       1,
-	}
-	if decision, _, err := supervisor.ApplyOnce(
-		ctx,
-		action,
-	); err != nil || decision != ApplyExecute {
+	require.NoError(t, store.RejectReport(ctx, started.ID, "validation_failed", "retry after reconciliation"))
+	action := Action{ID: "act_pending", ProcessID: process.ProcessID, Kind: "write", Seq: 1}
+	if decision, _, err := supervisor.ApplyOnce(ctx, action); err != nil || decision != ApplyExecute {
 		t.Fatalf("apply: decision=%v err=%v", decision, err)
 	}
-	actionTerminal, err := supervisor.FreezeActionReport(
-		ctx,
-		action.ID,
-		actionReport(action, nil),
-	)
+	actionTerminal, err := supervisor.FreezeActionReport(ctx, action.ID, actionReport(action, nil))
 	require.NoError(t, err)
 
 	candidates, err := store.DeliveryCandidates(ctx, 0, 1000)
 	require.NoError(t, err)
-	if len(candidates) != 2 ||
-		candidates[0].ID != started.ID ||
-		candidates[1].ID != actionTerminal.ID {
-		t.Fatalf("delivery order = %+v", candidates)
-	}
+	require.Len(t, candidates, 2, "delivery order")
+	require.Equal(t, started.ID, candidates[0].ID, "delivery order")
+	require.Equal(t, actionTerminal.ID, candidates[1].ID, "delivery order")
 }
 
 func TestSnapshotIncludesActionsAndRejectedEvidenceAtomically(t *testing.T) {
 	ctx := context.Background()
 	store, _, process, supervisor := runningTestProcess(t)
-	action := Action{
-		ID:        "act_snapshot",
-		ProcessID: process.ProcessID,
-		Kind:      "write",
-		Seq:       1,
-	}
-	if decision, _, err := supervisor.ApplyOnce(
-		ctx,
-		action,
-	); err != nil || decision != ApplyExecute {
+	action := Action{ID: "act_snapshot", ProcessID: process.ProcessID, Kind: "write", Seq: 1}
+	if decision, _, err := supervisor.ApplyOnce(ctx, action); err != nil || decision != ApplyExecute {
 		t.Fatalf("apply: decision=%v err=%v", decision, err)
 	}
-	report, err := supervisor.FreezeActionReport(
-		ctx,
-		action.ID,
-		actionReport(action, nil),
-	)
+	report, err := supervisor.FreezeActionReport(ctx, action.ID, actionReport(action, nil))
 	require.NoError(t, err)
-	require.NoError(t, store.RejectReport(
-		ctx,
-		report.ID,
-		"validation_failed",
-		"retry after reconciliation",
-	))
+	require.NoError(t, store.RejectReport(ctx, report.ID, "validation_failed", "retry after reconciliation"))
 
 	snapshot, err := store.SnapshotForReconciliation(ctx)
 	require.NoError(t, err)
-	if len(snapshot.Processes) != 1 {
-		t.Fatalf("snapshot processes = %+v", snapshot.Processes)
-	}
+	require.Len(t, snapshot.Processes, 1, "snapshot processes")
 	got := snapshot.Processes[0]
-	if got.Process.ProcessID != process.ProcessID ||
-		len(got.Actions) != 1 ||
-		got.Actions[0].Action.ID != action.ID ||
-		!got.Actions[0].Reported ||
-		len(got.RejectedReportIDs) != 1 ||
-		got.RejectedReportIDs[0] != report.ID {
-		t.Fatalf("snapshot = %+v", got)
-	}
+	require.Equal(t, process.ProcessID, got.Process.ProcessID, "snapshot = %+v", got)
+	require.Len(t, got.Actions, 1, "snapshot = %+v", got)
+	require.Equal(t, action.ID, got.Actions[0].Action.ID, "snapshot = %+v", got)
+	require.True(t, got.Actions[0].Reported, "snapshot = %+v", got)
+	require.Len(t, got.RejectedReportIDs, 1, "snapshot = %+v", got)
+	require.Equal(t, report.ID, got.RejectedReportIDs[0], "snapshot = %+v", got)
 }
 
 func TestOpenRejectsAnotherMachineIdentity(t *testing.T) {
 	store, path := openTestStore(t)
 	_ = store
-	if _, err := Open(
-		context.Background(),
-		path,
-		testInstallation,
-		"mch_other",
-	); err == nil || !strings.Contains(err.Error(), "identity mismatch") {
+	if _, err := Open(context.Background(), path, testInstallation,
+		"mch_other"); err == nil || !strings.Contains(err.Error(), "identity mismatch") {
 		t.Fatalf("identity mismatch error = %v", err)
 	}
 }
@@ -1323,12 +867,8 @@ func TestVerifyExistingStateDatabaseRejectsAnotherMachine(t *testing.T) {
 	t.Parallel()
 
 	store, _ := openTestStore(t)
-	if err := verifyExistingStateDatabase(
-		context.Background(),
-		store.db,
-		testInstallation,
-		"mch_other",
-	); err == nil || !strings.Contains(err.Error(), "identity mismatch") {
+	if err := verifyExistingStateDatabase(context.Background(), store.db, testInstallation,
+		"mch_other"); err == nil || !strings.Contains(err.Error(), "identity mismatch") {
 		t.Fatalf("bound identity mismatch error = %v", err)
 	}
 }
@@ -1340,30 +880,18 @@ func TestOpenRecordsGooseMigrationOnce(t *testing.T) {
 	store, path := openTestStore(t)
 
 	var applied int
-	require.NoError(t, store.db.QueryRowContext(
-		ctx,
-		`SELECT count(*)
+	require.NoError(t, store.db.QueryRowContext(ctx, `SELECT count(*)
 		 FROM goose_db_version
-		 WHERE version_id = 1 AND is_applied = 1`,
-	).Scan(&applied))
-	if applied != 1 {
-		t.Fatalf("applied migration records = %d, want 1", applied)
-	}
+		 WHERE version_id = 1 AND is_applied = 1`).Scan(&applied))
+	require.Equal(t, 1, applied, "applied migration records")
 
 	reopened, err := Open(ctx, path, testInstallation, testMachine)
-	if err != nil {
-		t.Fatalf("reopen migrated database: %v", err)
-	}
+	require.NoError(t, err, "reopen migrated database")
 	defer reopened.Close()
-	require.NoError(t, reopened.db.QueryRowContext(
-		ctx,
-		`SELECT count(*)
+	require.NoError(t, reopened.db.QueryRowContext(ctx, `SELECT count(*)
 		 FROM goose_db_version
-		 WHERE version_id = 1 AND is_applied = 1`,
-	).Scan(&applied))
-	if applied != 1 {
-		t.Fatalf("applied migration records after reopen = %d, want 1", applied)
-	}
+		 WHERE version_id = 1 AND is_applied = 1`).Scan(&applied))
+	require.Equal(t, 1, applied, "applied migration records after reopen")
 }
 
 func TestOpenRecoversMigrationCommittedBeforeIdentity(t *testing.T) {
@@ -1385,16 +913,9 @@ func TestOpenRecoversMigrationCommittedBeforeIdentity(t *testing.T) {
 	require.NoError(t, os.Chmod(path, 0o600))
 
 	store, err := Open(ctx, path, testInstallation, testMachine)
-	if err != nil {
-		t.Fatalf("recover identity binding: %v", err)
-	}
+	require.NoError(t, err, "recover identity binding")
 	defer store.Close()
-	require.NoError(t, verifyIdentity(
-		ctx,
-		store.db,
-		testInstallation,
-		testMachine,
-	))
+	require.NoError(t, verifyIdentity(ctx, store.db, testInstallation, testMachine))
 }
 
 func TestStateMigrationFailureRollsBack(t *testing.T) {
@@ -1413,40 +934,26 @@ SELECT missing_migration_function();
 `),
 		},
 	}
-	if err := applyMigrations(ctx, db, failing); err == nil {
-		t.Fatal("failing migration unexpectedly succeeded")
-	}
+	require.Error(t, applyMigrations(ctx, db, failing), "failing migration unexpectedly succeeded")
 
 	var probeExists bool
-	require.NoError(t, db.QueryRowContext(
-		ctx,
-		`SELECT EXISTS (
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT EXISTS (
 			SELECT 1
 			FROM sqlite_schema
 			WHERE type = 'table' AND name = 'migration_transaction_probe'
-		)`,
-	).Scan(&probeExists))
-	if probeExists {
-		t.Fatal("failed migration left its schema change behind")
-	}
+		)`).Scan(&probeExists))
+	require.False(t, probeExists, "failed migration left its schema change behind")
 
 	var applied int
-	require.NoError(t, db.QueryRowContext(
-		ctx,
-		`SELECT count(*)
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*)
 		 FROM goose_db_version
-		 WHERE version_id = 1 AND is_applied = 1`,
-	).Scan(&applied))
-	if applied != 0 {
-		t.Fatalf("failed migration records = %d, want 0", applied)
-	}
+		 WHERE version_id = 1 AND is_applied = 1`).Scan(&applied))
+	require.Equal(t, 0, applied, "failed migration records")
 	require.NoError(t, db.Close())
 	require.NoError(t, os.Chmod(path, 0o600))
 
 	store, err := Open(ctx, path, testInstallation, testMachine)
-	if err != nil {
-		t.Fatalf("recover after rolled-back migration: %v", err)
-	}
+	require.NoError(t, err, "recover after rolled-back migration")
 	defer store.Close()
 }
 
@@ -1461,34 +968,17 @@ func TestOnlyMainDaemonRequiresCurrentStateMigration(t *testing.T) {
 		SupervisorToken:      "supervisor-token-future-schema",
 	}
 	require.NoError(t, store.ReserveProcess(ctx, process))
-	if _, err := store.db.ExecContext(
-		ctx,
-		`INSERT INTO goose_db_version(version_id, is_applied)
-		 VALUES(1000, 1)`,
-	); err != nil {
-		t.Fatal(err)
-	}
+	_, err := store.db.ExecContext(ctx, `INSERT INTO goose_db_version(version_id, is_applied)
+		 VALUES(1000, 1)`)
+	require.NoError(t, err)
 
-	if _, err := Open(
-		ctx,
-		path,
-		testInstallation,
-		testMachine,
-	); err == nil || !strings.Contains(err.Error(), "newer than binary target") {
+	if _, err := Open(ctx, path, testInstallation,
+		testMachine); err == nil || !strings.Contains(err.Error(), "newer than binary target") {
 		t.Fatalf("main daemon future migration error = %v", err)
 	}
-	supervisor, err := OpenSupervisor(
-		ctx,
-		path,
-		testInstallation,
-		testMachine,
-		process.ProcessID,
-		process.SupervisorInstanceID,
-		process.SupervisorToken,
-	)
-	if err != nil {
-		t.Fatalf("supervisor open with additive future migration: %v", err)
-	}
+	supervisor, err := OpenSupervisor(ctx, path, testInstallation, testMachine, process.ProcessID,
+		process.SupervisorInstanceID, process.SupervisorToken)
+	require.NoError(t, err, "supervisor open with additive future migration")
 	defer supervisor.Close()
 }
 
@@ -1516,9 +1006,7 @@ ADD COLUMN future_metadata TEXT NOT NULL DEFAULT '';
 
 	execute, err := supervisor.AuthorizeSpawnOnce(ctx)
 	require.NoError(t, err)
-	if !execute {
-		t.Fatal("supervisor did not commit execution after additive migration")
-	}
+	require.True(t, execute, "supervisor did not commit execution after additive migration")
 	require.NoError(t, supervisor.RecordSpawned(ctx, "process_group", "789"))
 }
 
@@ -1527,19 +1015,10 @@ func TestOpenFinishesInitializationOfExistingEmptyDatabase(t *testing.T) {
 
 	path := filepath.Join(t.TempDir(), "state.sqlite")
 	require.NoError(t, os.WriteFile(path, nil, 0o600))
-	store, err := Open(
-		context.Background(),
-		path,
-		testInstallation,
-		testMachine,
-	)
-	if err != nil {
-		t.Fatalf("open crash-created empty database: %v", err)
-	}
+	store, err := Open(context.Background(), path, testInstallation, testMachine)
+	require.NoError(t, err, "open crash-created empty database")
 	defer store.Close()
-	if err := store.Audit(context.Background()); err != nil {
-		t.Fatalf("audit initialized database: %v", err)
-	}
+	require.NoError(t, store.Audit(context.Background()), "audit initialized database")
 }
 
 func TestOpenRejectsForeignSQLiteDatabase(t *testing.T) {
@@ -1549,27 +1028,16 @@ func TestOpenRejectsForeignSQLiteDatabase(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.sqlite")
 	db, err := sql.Open("sqlite", stateDSN(path, false))
 	require.NoError(t, err)
-	if _, err := db.ExecContext(
-		ctx,
-		`CREATE TABLE foreign_state(id INTEGER PRIMARY KEY) STRICT`,
-	); err != nil {
+	if _, err := db.ExecContext(ctx, `CREATE TABLE foreign_state(id INTEGER PRIMARY KEY) STRICT`); err != nil {
 		_ = db.Close()
 		t.Fatal(err)
 	}
 	require.NoError(t, db.Close())
 	require.NoError(t, os.Chmod(path, 0o600))
 
-	if _, err := Open(
-		ctx,
-		path,
-		testInstallation,
-		testMachine,
-	); err == nil || !strings.Contains(
-		err.Error(),
-		"unrecognized non-empty schema",
-	) {
-		t.Fatalf("foreign database error = %v", err)
-	}
+	_, err = Open(ctx, path, testInstallation, testMachine)
+	require.Error(t, err, "foreign database error")
+	require.Contains(t, err.Error(), "unrecognized non-empty schema", "foreign database error")
 }
 
 func TestAuditRejectsSemanticCorruption(t *testing.T) {
@@ -1583,19 +1051,17 @@ func TestAuditRejectsSemanticCorruption(t *testing.T) {
 	require.NoError(t, store.ReserveProcess(ctx, process))
 	require.NoError(t, store.MarkPrepared(ctx, process.ProcessID, process.SupervisorInstanceID))
 	require.NoError(t, store.MarkAccepted(ctx, process.ProcessID, process.SupervisorInstanceID))
-	if _, err := store.db.ExecContext(
+	_, err := store.db.ExecContext(
 		ctx,
 		`UPDATE processes
 		 SET phase = 'terminal', action_admission_closed = 1
 		 WHERE process_id = ?`,
 		process.ProcessID,
-	); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Audit(ctx); err == nil ||
-		!strings.Contains(err.Error(), "terminal process has no terminal report") {
-		t.Fatalf("semantic audit error = %v", err)
-	}
+	)
+	require.NoError(t, err)
+	err = store.Audit(ctx)
+	require.Error(t, err, "semantic audit error")
+	require.Contains(t, err.Error(), "terminal process has no terminal report", "semantic audit error")
 }
 
 func acceptedTestProcess(
@@ -1610,16 +1076,8 @@ func acceptedTestProcess(
 		SupervisorToken:      "supervisor-token-test",
 	}
 	require.NoError(t, store.ReserveProcess(ctx, process))
-	require.NoError(t, store.MarkPrepared(
-		ctx,
-		process.ProcessID,
-		process.SupervisorInstanceID,
-	))
-	require.NoError(t, store.MarkAccepted(
-		ctx,
-		process.ProcessID,
-		process.SupervisorInstanceID,
-	))
+	require.NoError(t, store.MarkPrepared(ctx, process.ProcessID, process.SupervisorInstanceID))
+	require.NoError(t, store.MarkAccepted(ctx, process.ProcessID, process.SupervisorInstanceID))
 	supervisor := openTestSupervisor(t, path, process)
 	return store, path, process, supervisor
 }
@@ -1630,26 +1088,16 @@ func runningTestProcess(
 	t.Helper()
 	store, path, process, supervisor := acceptedTestProcess(t)
 	execute, err := supervisor.AuthorizeSpawnOnce(context.Background())
-	if err != nil || !execute {
-		t.Fatalf("commit test process execution: execute=%t err=%v", execute, err)
-	}
-	require.NoError(t, supervisor.RecordSpawned(
-		context.Background(),
-		"process_group",
-		"456",
-	))
+	require.NoError(t, err, "commit test process execution")
+	require.True(t, execute, "commit test process execution")
+	require.NoError(t, supervisor.RecordSpawned(context.Background(), "process_group", "456"))
 	return store, path, process, supervisor
 }
 
 func openTestStore(t *testing.T) (*Store, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "state.sqlite")
-	store, err := Open(
-		context.Background(),
-		path,
-		testInstallation,
-		testMachine,
-	)
+	store, err := Open(context.Background(), path, testInstallation, testMachine)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 	return store, path
@@ -1661,15 +1109,8 @@ func openTestSupervisor(
 	process Process,
 ) *Supervisor {
 	t.Helper()
-	supervisor, err := OpenSupervisor(
-		context.Background(),
-		path,
-		testInstallation,
-		testMachine,
-		process.ProcessID,
-		process.SupervisorInstanceID,
-		process.SupervisorToken,
-	)
+	supervisor, err := OpenSupervisor(context.Background(), path, testInstallation, testMachine, process.ProcessID,
+		process.SupervisorInstanceID, process.SupervisorToken)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = supervisor.Close() })
 	return supervisor
@@ -1693,13 +1134,7 @@ func actionReportWithType(
 	eventType string,
 	cursor *int64,
 ) Report {
-	return reportForEvent(
-		action.ProcessID,
-		action.ID,
-		ReportActionTerminal,
-		eventType,
-		cursor,
-	)
+	return reportForEvent(action.ProcessID, action.ID, ReportActionTerminal, eventType, cursor)
 }
 
 func reportForEvent(
@@ -1708,53 +1143,18 @@ func reportForEvent(
 	eventType string,
 	cursor *int64,
 ) Report {
-	result := map[string]any{
-		"ok":          true,
-		"output":      "",
-		"next_cursor": int64(0),
-	}
+	result := map[string]any{"ok": true, "output": "", "next_cursor": int64(0)}
 	if cursor != nil {
 		result["next_cursor"] = *cursor
 	}
-	event := map[string]any{
-		"type":       eventType,
-		"process_id": processID,
-		"result":     result,
-	}
+	event := map[string]any{"type": eventType, "process_id": processID, "result": result}
 	switch kind {
 	case ReportProcessStarted:
-		event["started_at"] = time.Date(
-			2026,
-			7,
-			27,
-			11,
-			59,
-			59,
-			0,
-			time.UTC,
-		)
-		event["observed_at"] = time.Date(
-			2026,
-			7,
-			27,
-			12,
-			0,
-			0,
-			0,
-			time.UTC,
-		)
+		event["started_at"] = time.Date(2026, 7, 27, 11, 59, 59, 0, time.UTC)
+		event["observed_at"] = time.Date(2026, 7, 27, 12, 0, 0, 0, time.UTC)
 	case ReportProcessTerminal:
 		event["state"] = "exited"
-		event["ended_at"] = time.Date(
-			2026,
-			7,
-			27,
-			12,
-			0,
-			1,
-			0,
-			time.UTC,
-		)
+		event["ended_at"] = time.Date(2026, 7, 27, 12, 0, 1, 0, time.UTC)
 	case ReportProcessOutputMatch:
 		panic("use outputMatchReport for output-match reports")
 	case ReportActionTerminal:
@@ -1767,12 +1167,7 @@ func reportForEvent(
 	if err != nil {
 		panic(err)
 	}
-	return Report{
-		ProcessID: processID,
-		ActionID:  actionID,
-		Kind:      kind,
-		Body:      body,
-	}
+	return Report{ProcessID: processID, ActionID: actionID, Kind: kind, Body: body}
 }
 
 func TestOutputMatchMigrationKeepsExistingReports(t *testing.T) {
@@ -1837,8 +1232,7 @@ func TestOutputMatchMigrationKeepsExistingReports(t *testing.T) {
 	require.Equal(t, "rpt_action_migrated", actionReport.ID)
 	var parent string
 	require.NoError(t, store.db.QueryRowContext(ctx,
-		`SELECT "table" FROM pragma_foreign_key_list('frozen_reports') WHERE "from" = 'action_id'`,
-	).Scan(&parent))
+		`SELECT "table" FROM pragma_foreign_key_list('frozen_reports') WHERE "from" = 'action_id'`).Scan(&parent))
 	require.Equal(t, "process_actions", parent)
 	_, err = store.db.ExecContext(ctx,
 		`INSERT INTO process_actions(action_id, process_id, action_kind, seq, effect_committed)
@@ -1854,9 +1248,8 @@ func TestOutputMatchReportsAreNumberedAndPrecedeTerminal(t *testing.T) {
 
 	ctx := context.Background()
 	store, _, process, supervisor := runningTestProcess(t)
-	_, err := supervisor.FreezeStartedReport(
-		ctx, processReport(process.ProcessID, ReportProcessStarted, "process_started", nil),
-	)
+	_, err := supervisor.FreezeStartedReport(ctx,
+		processReport(process.ProcessID, ReportProcessStarted, "process_started", nil))
 	require.NoError(t, err)
 
 	last, err := supervisor.LastOutputMatchSeq(ctx)
@@ -1867,25 +1260,18 @@ func TestOutputMatchReportsAreNumberedAndPrecedeTerminal(t *testing.T) {
 	replayed, err := supervisor.FreezeOutputMatchReport(ctx, outputMatchReport(process.ProcessID, 1, "error: one"))
 	require.NoError(t, err)
 	require.Equal(t, first.ID, replayed.ID)
-	if _, err := supervisor.FreezeOutputMatchReport(
-		ctx, outputMatchReport(process.ProcessID, 1, "error: changed"),
-	); !errors.Is(err, ErrStateConflict) {
-		t.Fatalf("changed match report error = %v, want conflict", err)
-	}
+	_, err = supervisor.FreezeOutputMatchReport(ctx, outputMatchReport(process.ProcessID, 1, "error: changed"))
+	require.ErrorIs(t, err, ErrStateConflict, "changed match report error")
 	second, err := supervisor.FreezeOutputMatchReport(ctx, outputMatchReport(process.ProcessID, 2, "error: two"))
 	require.NoError(t, err)
 	last, err = supervisor.LastOutputMatchSeq(ctx)
 	require.NoError(t, err)
 	require.Equal(t, int64(2), last)
-	if _, err := supervisor.FreezeOutputMatchReport(
-		ctx, outputMatchReport(process.ProcessID, 0, "error: unnumbered"),
-	); err == nil {
-		t.Fatal("unnumbered match report was accepted")
-	}
+	_, err = supervisor.FreezeOutputMatchReport(ctx, outputMatchReport(process.ProcessID, 0, "error: unnumbered"))
+	require.Error(t, err, "unnumbered match report was accepted")
 
-	terminal, err := supervisor.FreezeTerminalReport(
-		ctx, processReport(process.ProcessID, ReportProcessTerminal, "process_finished", nil),
-	)
+	terminal, err := supervisor.FreezeTerminalReport(ctx,
+		processReport(process.ProcessID, ReportProcessTerminal, "process_finished", nil))
 	require.NoError(t, err)
 	candidates, err := store.DeliveryCandidates(ctx, 0, 1000)
 	require.NoError(t, err)
@@ -1921,8 +1307,7 @@ func TestAcknowledgedOutputMatchReportsAreDeletedAndKeepTheirSequence(t *testing
 
 	var remaining int
 	require.NoError(t, store.db.QueryRowContext(ctx,
-		`SELECT count(*) FROM frozen_reports WHERE report_kind = 'process_output_match'`,
-	).Scan(&remaining))
+		`SELECT count(*) FROM frozen_reports WHERE report_kind = 'process_output_match'`).Scan(&remaining))
 	require.Zero(t, remaining, "an acknowledged match report is deleted")
 	last, err := supervisor.LastOutputMatchSeq(ctx)
 	require.NoError(t, err)
@@ -1932,8 +1317,7 @@ func TestAcknowledgedOutputMatchReportsAreDeletedAndKeepTheirSequence(t *testing
 	require.NoError(t, err)
 	require.Equal(t, ReportAcknowledged, replayed.State)
 	require.NoError(t, store.db.QueryRowContext(ctx,
-		`SELECT count(*) FROM frozen_reports WHERE report_kind = 'process_output_match'`,
-	).Scan(&remaining))
+		`SELECT count(*) FROM frozen_reports WHERE report_kind = 'process_output_match'`).Scan(&remaining))
 	require.Zero(t, remaining, "a replayed freeze of a deleted report does not send it again")
 
 	second, err := supervisor.FreezeOutputMatchReport(ctx, outputMatchReport(process.ProcessID, 2, "error: two"))

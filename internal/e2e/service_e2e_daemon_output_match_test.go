@@ -14,22 +14,21 @@ import (
 	"time"
 
 	"github.com/omnara-ai/omnara/internal/publicid"
+	"github.com/stretchr/testify/require"
 )
 
 func TestServiceE2EDaemonOutputMatchNotifiesAgent(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	const seed = "daemon-output-match"
 	env := newServiceE2EEnvironment(t, ctx, seed)
 	api := env.startAPI(t, ctx)
-	project := env.bootstrapProjectViaAPIWithTools(
-		t, ctx, seed, "openai-prod", "service-e2e-local", "run_command", "watch_process",
-	)
+	project := env.bootstrapProjectViaAPIWithTools(t, ctx, seed, "openai-prod", "service-e2e-local", "run_command",
+		"watch_process")
 	machine := project.bootstrapDockerMachine(t, ctx, seed+"-machine")
-	project.updateAgentProfileConfigWithMachine(
-		t, ctx, seed+"-config", "openai-prod", "service-e2e-local",
-		machine.machineName, "/work", nil, nil, "run_command", "watch_process",
-	)
+	project.updateAgentProfileConfigWithMachine(t, ctx, seed+"-config", "openai-prod", "service-e2e-local",
+		machine.machineName, "/work", nil, nil, "run_command", "watch_process")
 	agentID := project.createAgent(t, ctx)
 	daemon := env.startDaemonContainer(t, ctx, machine.daemonToken, machine.workdir)
 	waitForDaemonRuntime(t, ctx, env, project.orgID, machine.machineID)
@@ -143,7 +142,5 @@ WHERE project_id = $1 AND agent_id = $2 AND idempotency_scope = 'process_notific
 			requestCount.Load(), processes, notifications, api.logExcerpt(), worker.logExcerpt(), daemon.logExcerpt(),
 		)
 	})
-	if got := requestCount.Load(); got != 4 {
-		t.Fatalf("fake model saw %d requests, want 4", got)
-	}
+	require.Equal(t, int64(4), requestCount.Load(), "fake model saw")
 }

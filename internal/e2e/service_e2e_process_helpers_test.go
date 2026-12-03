@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"net"
 	"net/http"
@@ -13,13 +14,17 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/omnara-ai/omnara/internal/publicid"
+	"github.com/omnara-ai/omnara/internal/testutil/integrationlock"
 	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 const scopedAgentRuntimeLockCountSQL = `
@@ -53,11 +58,9 @@ type serviceProcessLifecycle struct {
 
 func newServiceProcess(cmd *exec.Cmd, logs *safeLogBuffer) serviceProcess {
 	return serviceProcess{
-		cmd:  cmd,
-		logs: logs,
-		lifecycle: &serviceProcessLifecycle{
-			done: make(chan struct{}),
-		},
+		cmd:       cmd,
+		logs:      logs,
+		lifecycle: &serviceProcessLifecycle{done: make(chan struct{})},
 	}
 }
 
@@ -174,25 +177,6 @@ func (e *serviceE2EEnvironment) startAPI(t *testing.T, ctx context.Context) serv
 	return e.startAPIWithWebServing(t, ctx, "disabled")
 }
 
-func (e *serviceE2EEnvironment) runMigrations(t *testing.T, ctx context.Context) {
-	t.Helper()
-	migratePath := serviceBinaryPath(e.root, "migrate")
-	build := exec.CommandContext(ctx, goBin(e.repoRoot), "build", "-o", migratePath, "./cmd/migrate")
-	build.Dir = e.repoRoot
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build migrate: %v\n%s", err, output)
-	}
-	cmd := exec.CommandContext(ctx, migratePath)
-	cmd.Dir = e.repoRoot
-	cmd.Env = serviceProcessEnv(
-		"OMNARA_DATABASE_URL="+e.databaseURL,
-		"OMNARA_MIGRATIONS_DIR="+filepath.Join(e.repoRoot, "migrations"),
-	)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("run migrations: %v\n%s", err, output)
-	}
-}
-
 func (e *serviceE2EEnvironment) startEmbeddedWebAPI(
 	t *testing.T,
 	ctx context.Context,
@@ -206,37 +190,23 @@ func (e *serviceE2EEnvironment) startAPIWithWebServing(
 	webServing string,
 ) serviceProcess {
 	t.Helper()
-	apiPath := serviceBinaryPath(e.root, "api")
-	build := exec.CommandContext(ctx, goBin(e.repoRoot), "build", "-o", apiPath, "./cmd/api")
-	build.Dir = e.repoRoot
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build api: %v\n%s", err, output)
-	}
+	apiPath := serviceE2EBinary(t, e.repoRoot, "api", "./cmd/api")
 	cmd := exec.Command(apiPath)
 	prepareServiceProcess(t, cmd)
 	cmd.Dir = e.repoRoot
-	cmd.Env = serviceProcessEnv(
-		"OMNARA_ALLOW_INSECURE_DEV_DEFAULTS=1",
-		"OMNARA_API_ADDR="+e.apiListenAddr,
-		"OMNARA_API_METRICS_ADDR="+e.apiMetricsListenAddr,
-		"OMNARA_DATABASE_URL="+e.databaseURL,
-		"OMNARA_REDIS_URL="+e.redisURL,
-		"OMNARA_PUBLIC_URL="+e.publicURL,
-		"OMNARA_WEB_SERVING="+webServing,
+	cmd.Env = serviceProcessEnv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS=1", "OMNARA_API_ADDR="+e.apiListenAddr,
+		"OMNARA_API_METRICS_ADDR="+e.apiMetricsListenAddr, "OMNARA_DATABASE_URL="+e.databaseURL,
+		"OMNARA_REDIS_URL="+e.redisURL, "OMNARA_PUBLIC_URL="+e.publicURL, "OMNARA_WEB_SERVING="+webServing,
 		"OMNARA_MCP_REGISTRY_SNAPSHOT_PATH="+filepath.Join(e.root, "mcp-registry.json"),
-		"OMNARA_API_RATE_LIMIT_READS_PER_HOUR=0",
-		"OMNARA_API_RATE_LIMIT_WRITES_PER_HOUR=0",
+		"OMNARA_API_RATE_LIMIT_READS_PER_HOUR=0", "OMNARA_API_RATE_LIMIT_WRITES_PER_HOUR=0",
 		"OMNARA_MEMORY_DIR="+filepath.Join(e.root, "memory"),
 		"OMNARA_SECRET_ENCRYPTION_KEYS={\"e2e-local\":\""+e.secretEncryptionKey+"\"}",
 		"OMNARA_SECRET_ENCRYPTION_ACTIVE_KEY_ID=e2e-local",
-		"OMNARA_LOG_LEVEL="+serviceE2EEnvDefault("OMNARA_E2E_API_LOG_LEVEL", "error"),
-	)
+		"OMNARA_LOG_LEVEL="+serviceE2EEnvDefault("OMNARA_E2E_API_LOG_LEVEL", "error"))
 	stderr := &safeLogBuffer{}
 	cmd.Stdout = stderr
 	cmd.Stderr = stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start api: %v", err)
-	}
+	require.NoError(t, cmd.Start(), "start api")
 	proc := newServiceProcess(cmd, stderr)
 	registerSubprocessCleanup(t, "api", proc)
 	waitForHTTP(t, ctx, e.apiMetricsURL+"/healthz", stderr)
@@ -263,26 +233,13 @@ func (e *serviceE2EEnvironment) startWorker(
 	if opts.ProviderConfig != "" && opts.BaseURL != "" {
 		e.updateServiceE2EProviderBaseURL(t, ctx, projectID, opts.ProviderConfig, opts.BaseURL)
 	}
-	// Windows cannot replace a running executable. Each worker also owns its
-	// launcher so tests can run multiple workers or restart one independently.
-	workerRoot := t.TempDir()
-	workerPath := serviceBinaryPath(workerRoot, "worker")
-	build := exec.CommandContext(ctx, goBin(e.repoRoot), "build", "-o", workerPath, "./cmd/worker")
-	build.Dir = e.repoRoot
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build worker: %v\n%s", err, output)
-	}
-	build = exec.CommandContext(ctx, goBin(e.repoRoot), "build",
-		"-o", serviceBinaryPath(workerRoot, "omnara-sandbox"), "./cmd/sandbox")
-	build.Dir = e.repoRoot
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build sandbox launcher: %v\n%s", err, output)
-	}
+	workerPath := serviceE2EBinary(t, e.repoRoot, "worker", "./cmd/worker")
+	sandboxPath := serviceE2EBinary(t, e.repoRoot, "omnara-sandbox", "./cmd/sandbox")
 	cmd := exec.Command(workerPath)
 	prepareServiceProcess(t, cmd)
 	cmd.Dir = e.repoRoot
 	workerEnv := []string{
-		"PATH=" + workerRoot + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"PATH=" + filepath.Dir(sandboxPath) + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"OMNARA_ALLOW_INSECURE_DEV_DEFAULTS=1",
 		"OMNARA_WORKER_METRICS_ADDR=" + e.workerListenAddr,
 		"OMNARA_DATABASE_URL=" + e.databaseURL,
@@ -299,9 +256,7 @@ func (e *serviceE2EEnvironment) startWorker(
 	stderr := &safeLogBuffer{}
 	cmd.Stdout = stderr
 	cmd.Stderr = stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start worker binary: %v", err)
-	}
+	require.NoError(t, cmd.Start(), "start worker binary")
 	proc := newServiceProcess(cmd, stderr)
 	registerSubprocessCleanup(t, "worker", proc)
 	waitForHTTP(t, ctx, e.workerURL+"/healthz", stderr)
@@ -315,9 +270,7 @@ func (e *serviceE2EEnvironment) updateServiceE2EProviderBaseURL(
 ) {
 	t.Helper()
 	projectUUID, err := publicid.Decode(publicid.KindProject, projectID)
-	if err != nil {
-		t.Fatalf("decode project id for provider config update: %v", err)
-	}
+	require.NoError(t, err, "decode project id for provider config update")
 	tag, err := e.db.Exec(ctx, `
 UPDATE model_provider_configs
 SET base_url = $3, updated_at = now()
@@ -325,42 +278,25 @@ WHERE org_id = (SELECT org_id FROM projects WHERE id = $1)
   AND name = $2
   AND deleted_at IS NULL
 `, projectUUID, providerConfig, baseURL)
-	if err != nil {
-		t.Fatalf("update service e2e provider base url: %v", err)
-	}
-	if tag.RowsAffected() != 1 {
-		t.Fatalf("updated %d provider configs named %q, want 1", tag.RowsAffected(), providerConfig)
-	}
+	require.NoError(t, err, "update service e2e provider base url")
+	require.Equal(t, int64(1), tag.RowsAffected(), "updated provider configs named %q, want 1", providerConfig)
 }
 
 func (e *serviceE2EEnvironment) startMaintenance(t *testing.T, ctx context.Context) serviceProcess {
 	t.Helper()
-	maintenancePath := serviceBinaryPath(e.root, "maintenance")
-	build := exec.CommandContext(ctx, goBin(e.repoRoot), "build", "-o", maintenancePath, "./cmd/maintenance")
-	build.Dir = e.repoRoot
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build maintenance: %v\n%s", err, output)
-	}
+	maintenancePath := serviceE2EBinary(t, e.repoRoot, "maintenance", "./cmd/maintenance")
 	cmd := exec.Command(maintenancePath)
 	prepareServiceProcess(t, cmd)
 	cmd.Dir = e.repoRoot
-	cmd.Env = serviceProcessEnv(
-		"OMNARA_ALLOW_INSECURE_DEV_DEFAULTS=1",
-		"OMNARA_MAINTENANCE_METRICS_ADDR="+e.maintenanceListenAddr,
-		"OMNARA_DATABASE_URL="+e.databaseURL,
-		"OMNARA_REDIS_URL="+e.redisURL,
-		"OMNARA_MEMORY_DIR="+filepath.Join(e.root, "memory"),
+	cmd.Env = serviceProcessEnv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS=1",
+		"OMNARA_MAINTENANCE_METRICS_ADDR="+e.maintenanceListenAddr, "OMNARA_DATABASE_URL="+e.databaseURL,
+		"OMNARA_REDIS_URL="+e.redisURL, "OMNARA_MEMORY_DIR="+filepath.Join(e.root, "memory"),
 		"OMNARA_SECRET_ENCRYPTION_KEYS={\"e2e-local\":\""+e.secretEncryptionKey+"\"}",
-		"OMNARA_SECRET_ENCRYPTION_ACTIVE_KEY_ID=e2e-local",
-		"OMNARA_MAINTENANCE_INTERVAL=10s",
-		"OMNARA_LOG_LEVEL=error",
-	)
+		"OMNARA_SECRET_ENCRYPTION_ACTIVE_KEY_ID=e2e-local", "OMNARA_MAINTENANCE_INTERVAL=10s", "OMNARA_LOG_LEVEL=error")
 	stderr := &safeLogBuffer{}
 	cmd.Stdout = stderr
 	cmd.Stderr = stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start maintenance binary: %v", err)
-	}
+	require.NoError(t, cmd.Start(), "start maintenance binary")
 	proc := newServiceProcess(cmd, stderr)
 	registerSubprocessCleanup(t, "maintenance", proc)
 	waitForHTTP(t, ctx, e.maintenanceURL+"/healthz", stderr)
@@ -373,13 +309,7 @@ func (e *serviceE2EEnvironment) startDaemonContainer(
 	token, workdir string,
 ) serviceProcess {
 	t.Helper()
-	return e.startDaemonContainerWithStateVolume(
-		t,
-		ctx,
-		token,
-		workdir,
-		"",
-	)
+	return e.startDaemonContainerWithStateVolume(t, ctx, token, workdir, "")
 }
 
 func (e *serviceE2EEnvironment) startDaemonContainerWithStateVolume(
@@ -392,16 +322,9 @@ func (e *serviceE2EEnvironment) startDaemonContainerWithStateVolume(
 		t.Fatalf("unsupported Docker daemon E2E GOARCH %q", runtime.GOARCH)
 	}
 	platform := dockerLinuxPlatformForGOARCH(t, runtime.GOARCH)
-	daemonPath := filepath.Join(e.root, "daemon-linux-"+runtime.GOARCH)
-	build := exec.CommandContext(ctx, goBin(e.repoRoot), "build", "-o", daemonPath, "./cmd/daemon")
-	build.Dir = e.repoRoot
-	build.Env = serviceProcessEnv("CGO_ENABLED=0", "GOOS=linux", "GOARCH="+runtime.GOARCH)
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build linux daemon: %v\n%s", err, output)
-	}
-	if err := os.Chmod(daemonPath, 0o755); err != nil {
-		t.Fatalf("chmod linux daemon: %v", err)
-	}
+	daemonPath := serviceE2EBinary(t, e.repoRoot, "daemon-linux-"+runtime.GOARCH, "./cmd/daemon",
+		"CGO_ENABLED=0", "GOOS=linux", "GOARCH="+runtime.GOARCH)
+	require.NoError(t, os.Chmod(daemonPath, 0o755), "chmod linux daemon")
 	containerName := "omnara-service-e2e-daemon-" + sanitizeDockerName(e.seed) + "-" + fmt.Sprint(time.Now().UnixNano())
 	daemonCommand := fmt.Sprintf(
 		"if [ -x /root/.omnarad/bin/omnarad ]; then "+
@@ -423,22 +346,14 @@ func (e *serviceE2EEnvironment) startDaemonContainerWithStateVolume(
 	if stateVolume != "" {
 		args = append(args, "-v", stateVolume+":/root/.omnarad")
 	}
-	args = append(args,
-		"-w", "/work",
-		"-e", "OMNARA_API_URL="+e.containerAPIURL,
-		"-e", "OMNARA_MACHINE_TOKEN="+token,
-		"-e", "OMNARA_DAEMON_RETRY_INTERVAL_MS=25",
-		"-e", "OMNARA_LOG_LEVEL=error",
-		"alpine:3.20",
-		"sh", "-c", daemonCommand,
-	)
+	args = append(args, "-w", "/work", "-e", "OMNARA_API_URL="+e.containerAPIURL, "-e", "OMNARA_MACHINE_TOKEN="+token,
+		"-e", "OMNARA_DAEMON_RETRY_INTERVAL_MS=25", "-e", "OMNARA_LOG_LEVEL=error", "alpine:3.20", "sh", "-c",
+		daemonCommand)
 	cmd := exec.Command("docker", args...)
 	stderr := &safeLogBuffer{}
 	cmd.Stdout = stderr
 	cmd.Stderr = stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start daemon container: %v", err)
-	}
+	require.NoError(t, cmd.Start(), "start daemon container")
 	proc := newServiceProcess(cmd, stderr)
 	proc.containerName = containerName
 	registerSubprocessCleanup(t, "daemon", proc, func() {
@@ -457,24 +372,10 @@ func (e *serviceE2EEnvironment) createDockerVolume(
 		"-" +
 		fmt.Sprint(time.Now().UnixNano())
 	output, err := exec.Command("docker", "volume", "create", name).CombinedOutput()
-	if err != nil {
-		t.Fatalf("create Docker volume %s: %v\n%s", name, err, output)
-	}
+	require.NoError(t, err, "create Docker volume %s %s", name, output)
 	t.Cleanup(func() {
-		if cleanupOutput, cleanupErr := exec.Command(
-			"docker",
-			"volume",
-			"rm",
-			"-f",
-			name,
-		).CombinedOutput(); cleanupErr != nil {
-			t.Errorf(
-				"remove Docker volume %s: %v\n%s",
-				name,
-				cleanupErr,
-				cleanupOutput,
-			)
-		}
+		cleanupOutput, cleanupErr := exec.Command("docker", "volume", "rm", "-f", name).CombinedOutput()
+		assert.NoError(t, cleanupErr, "remove Docker volume %s %s", name, cleanupOutput)
 	})
 	return name
 }
@@ -482,15 +383,11 @@ func (e *serviceE2EEnvironment) createDockerVolume(
 func (e *serviceE2EEnvironment) recreateDockerVolume(t *testing.T, name string) {
 	t.Helper()
 	prefix := "omnara-service-e2e-" + sanitizeDockerName(e.seed)
-	if !strings.HasPrefix(name, prefix) {
-		t.Fatalf("refusing to recreate Docker volume %q outside %q", name, prefix)
-	}
-	if output, err := exec.Command("docker", "volume", "rm", name).CombinedOutput(); err != nil {
-		t.Fatalf("remove Docker volume %s: %v\n%s", name, err, output)
-	}
-	if output, err := exec.Command("docker", "volume", "create", name).CombinedOutput(); err != nil {
-		t.Fatalf("recreate Docker volume %s: %v\n%s", name, err, output)
-	}
+	require.True(t, strings.HasPrefix(name, prefix), "refusing to recreate Docker volume %q outside %q", name, prefix)
+	output, err := exec.Command("docker", "volume", "rm", name).CombinedOutput()
+	require.NoError(t, err, "remove Docker volume %s %s", name, output)
+	output, err = exec.Command("docker", "volume", "create", name).CombinedOutput()
+	require.NoError(t, err, "recreate Docker volume %s %s", name, output)
 }
 
 func (p serviceProcess) crashContainer(
@@ -498,25 +395,9 @@ func (p serviceProcess) crashContainer(
 	ctx context.Context,
 ) {
 	t.Helper()
-	if p.containerName == "" {
-		t.Fatal("service process is not a Docker container")
-	}
-	output, err := exec.CommandContext(
-		ctx,
-		"docker",
-		"kill",
-		"--signal",
-		"KILL",
-		p.containerName,
-	).CombinedOutput()
-	if err != nil {
-		t.Fatalf(
-			"crash daemon container %s: %v\n%s",
-			p.containerName,
-			err,
-			output,
-		)
-	}
+	require.NotEmpty(t, p.containerName, "service process is not a Docker container")
+	output, err := exec.CommandContext(ctx, "docker", "kill", "--signal", "KILL", p.containerName).CombinedOutput()
+	require.NoError(t, err, "crash daemon container %s %s", p.containerName, output)
 	p.stop()
 }
 
@@ -580,9 +461,7 @@ func (p serviceProcess) crashProcessSupervisor(
 	processID string,
 ) {
 	t.Helper()
-	if processID == "" {
-		t.Fatal("process ID is required")
-	}
+	require.NotEmpty(t, processID, "process ID is required")
 	// Splitting the token prevents docker exec from matching its own command line.
 	const script = `
 runner_token='__omnara_''process_runner'
@@ -610,12 +489,7 @@ kill -KILL "$target"
 printf '%s\n' "$target"
 `
 	pid := p.runContainerScript(t, ctx, script, processID)
-	t.Logf(
-		"killed process supervisor %s for %s in container %s",
-		pid,
-		processID,
-		p.containerName,
-	)
+	t.Logf("killed process supervisor %s for %s in container %s", pid, processID, p.containerName)
 }
 
 func (p serviceProcess) runContainerScript(
@@ -625,31 +499,11 @@ func (p serviceProcess) runContainerScript(
 	args ...string,
 ) string {
 	t.Helper()
-	if p.containerName == "" {
-		t.Fatal("service process is not a Docker container")
-	}
-	commandArgs := []string{
-		"exec",
-		p.containerName,
-		"sh",
-		"-ceu",
-		script,
-		"omnara-service-e2e",
-	}
+	require.NotEmpty(t, p.containerName, "service process is not a Docker container")
+	commandArgs := []string{"exec", p.containerName, "sh", "-ceu", script, "omnara-service-e2e"}
 	commandArgs = append(commandArgs, args...)
-	output, err := exec.CommandContext(
-		ctx,
-		"docker",
-		commandArgs...,
-	).CombinedOutput()
-	if err != nil {
-		t.Fatalf(
-			"run script in daemon container %s: %v\n%s",
-			p.containerName,
-			err,
-			output,
-		)
-	}
+	output, err := exec.CommandContext(ctx, "docker", commandArgs...).CombinedOutput()
+	require.NoError(t, err, "run script in daemon container %s %s", p.containerName, output)
 	return strings.TrimSpace(string(output))
 }
 
@@ -808,15 +662,7 @@ func freePorts(t *testing.T, count int) []string {
 		listeners = append(listeners, listener)
 		ports = append(ports, port)
 	}
-	if len(ports) != count {
-		t.Fatalf(
-			"allocate %d distinct service e2e ports in %d-%d: found %d",
-			count,
-			serviceE2EPortStart,
-			serviceE2EPortEnd,
-			len(ports),
-		)
-	}
+	require.Len(t, ports, count, "allocate distinct service e2e ports in %d-%d", serviceE2EPortStart, serviceE2EPortEnd)
 	return ports
 }
 
@@ -843,6 +689,86 @@ func goBin(repoRoot string) string {
 		return candidate
 	}
 	return "go"
+}
+
+var (
+	serviceE2EBinaryMu   sync.Mutex
+	serviceE2EBinaryRoot string
+	serviceE2EBinaries   = map[string]string{}
+)
+
+const serviceE2EDefaultParallel = 4
+
+func TestMain(m *testing.M) {
+	flag.Parse()
+	explicitParallel := false
+	flag.Visit(func(f *flag.Flag) { explicitParallel = explicitParallel || f.Name == "test.parallel" })
+	if !explicitParallel {
+		_ = flag.Set("test.parallel", strconv.Itoa(min(serviceE2EDefaultParallel, runtime.GOMAXPROCS(0))))
+	}
+	release := func() {}
+	if flag.Lookup("test.list").Value.String() == "" && flag.Lookup("test.run").Value.String() != "^$" &&
+		os.Getenv("OMNARA_E2E_STOP_PID") == "" {
+		var err error
+		if release, err = integrationlock.Acquire(); err != nil {
+			fmt.Fprintf(os.Stderr, "acquire service e2e lock: %v\n", err)
+			os.Exit(1)
+		}
+	}
+	code := m.Run()
+	if err := dropServiceE2ERunDatabases(); err != nil {
+		fmt.Fprintf(os.Stderr, "drop service e2e databases: %v\n", err)
+		if code == 0 {
+			code = 1
+		}
+	}
+	release()
+	if serviceE2EBinaryRoot != "" {
+		_ = os.RemoveAll(serviceE2EBinaryRoot)
+	}
+	os.Exit(code)
+}
+
+func serviceE2EBinary(t *testing.T, repoRoot, name, pkg string, env ...string) string {
+	t.Helper()
+	path, err := buildServiceE2EBinary(repoRoot, name, pkg, env)
+	require.NoError(t, err, "build %s", name)
+	return path
+}
+
+func buildServiceE2EBinary(repoRoot, name, pkg string, env []string) (string, error) {
+	serviceE2EBinaryMu.Lock()
+	defer serviceE2EBinaryMu.Unlock()
+	key := strings.Join(append([]string{pkg}, env...), "\x00")
+	if path, ok := serviceE2EBinaries[key]; ok {
+		return path, nil
+	}
+	if serviceE2EBinaryRoot == "" {
+		tempBase := "/tmp"
+		if runtime.GOOS == "windows" {
+			tempBase = ""
+		}
+		root, err := os.MkdirTemp(tempBase, "omnara-service-e2e-bin-")
+		if err != nil {
+			return "", err
+		}
+		serviceE2EBinaryRoot = root
+	}
+	dir, err := os.MkdirTemp(serviceE2EBinaryRoot, name+"-")
+	if err != nil {
+		return "", err
+	}
+	path := serviceBinaryPath(dir, name)
+	build := exec.Command(goBin(repoRoot), "build", "-o", path, pkg)
+	build.Dir = repoRoot
+	if len(env) > 0 {
+		build.Env = serviceProcessEnv(env...)
+	}
+	if output, err := build.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("%w\n%s", err, output)
+	}
+	serviceE2EBinaries[key] = path
+	return path, nil
 }
 
 func serviceBinaryPath(root, name string) string {

@@ -115,19 +115,6 @@ type DaemonProcessReportApplication struct {
 	ToolResultCommitted bool
 }
 
-type CompleteProcessInput struct {
-	ProjectID          uuid.UUID
-	AgentID            uuid.UUID
-	ID                 uuid.UUID
-	RuntimeLockID      uuid.UUID
-	State              ProcessState
-	ExitCode           *int
-	ExitSignal         string
-	StateReasonCode    string
-	StateReasonMessage string
-	SourceEndedAt      time.Time
-}
-
 type CompleteDaemonProcessInput struct {
 	Authority          DaemonRuntimeAuthority
 	ProjectID          uuid.UUID

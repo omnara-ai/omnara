@@ -59,17 +59,13 @@ subagents:
 max_subagents: 5
 `)
 	result, err := Compile(SourceFormatYAML, []byte(source), subagentCompileOptions())
-	if err != nil {
-		t.Fatalf("compile: %v", err)
-	}
+	require.NoError(t, err, "compile")
 	researcher := result.Compiled.Subagents["researcher"]
-	if researcher.Type != SubagentTypeProfile || researcher.ProfileID != publicidTestID(94) {
-		t.Fatalf("researcher = %+v", researcher)
-	}
-	if researcher.Model == nil || researcher.Model.ConfiguredModelID == uuid.Nil ||
-		researcher.InstructionAppend != "Report as bullets." {
-		t.Fatalf("researcher overrides = %+v", researcher)
-	}
+	require.Equal(t, SubagentTypeProfile, researcher.Type, "researcher = %+v", researcher)
+	require.Equal(t, publicidTestID(94), researcher.ProfileID, "researcher = %+v", researcher)
+	require.NotNil(t, researcher.Model, "researcher overrides = %+v", researcher)
+	require.NotEqual(t, uuid.Nil, researcher.Model.ConfiguredModelID, "researcher overrides = %+v", researcher)
+	require.Equal(t, "Report as bullets.", researcher.InstructionAppend, "researcher overrides = %+v", researcher)
 	if researcher.MaxInstances == nil || *researcher.MaxInstances != 2 ||
 		researcher.ArchiveAfterIdleMinutes == nil || *researcher.ArchiveAfterIdleMinutes != 30 {
 		t.Fatalf("researcher limits = %+v", researcher)
@@ -79,16 +75,11 @@ max_subagents: 5
 		fork.Model.Reasoning == nil || fork.Model.Reasoning.Effort != "low" {
 		t.Fatalf("fork = %+v", fork)
 	}
-	if result.Compiled.MaxSubagents == nil || *result.Compiled.MaxSubagents != 5 {
-		t.Fatalf("max_subagents = %v", result.Compiled.MaxSubagents)
-	}
+	require.NotNil(t, result.Compiled.MaxSubagents, "max_subagents")
+	require.Equal(t, 5, *result.Compiled.MaxSubagents, "max_subagents")
 	contract, err := RuntimeContractFromCompiled(result.CanonicalJSON, result.Hash)
-	if err != nil {
-		t.Fatalf("runtime contract: %v", err)
-	}
-	if got := strings.Join(contract.SubagentKeys(), ","); got != "fork,researcher" {
-		t.Fatalf("keys = %q", got)
-	}
+	require.NoError(t, err, "runtime contract")
+	require.Equal(t, "fork,researcher", strings.Join(contract.SubagentKeys(), ","), "keys")
 	names := make(map[string]bool, len(contract.Tools))
 	for _, tool := range contract.Tools {
 		names[tool.Name] = true
@@ -169,12 +160,8 @@ max_subagents: 3
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			_, err := Compile(SourceFormatYAML, []byte(validAgentSource(test.extra)), subagentCompileOptions())
-			if err == nil {
-				t.Fatal("expected compile error")
-			}
-			if !strings.Contains(err.Error(), test.want) {
-				t.Fatalf("error %q does not mention %q", err.Error(), test.want)
-			}
+			require.Error(t, err, "expected compile error")
+			require.Contains(t, err.Error(), test.want, "error")
 		})
 	}
 }
@@ -216,42 +203,31 @@ subagents:
       append: Be brief.
 max_subagents: 2
 `)), subagentCompileOptions())
-	if err != nil {
-		t.Fatalf("compile: %v", err)
-	}
+	require.NoError(t, err, "compile")
 	base := result.Compiled
 	child := SubagentCompiledFrom(base, base.Subagents["fork"], SubagentDepth{Depth: 1})
 	require.True(t, base.Agents.HasPeers())
 	require.Nil(t, child.Agents)
-	if child.Subagents != nil || child.MaxSubagents != nil {
-		t.Fatalf("self fork kept subagents: %+v", child)
-	}
-	if _, ok := child.Tools["spawn_agent"]; ok {
-		t.Fatalf("self fork kept spawn_agent tool")
-	}
-	if _, ok := child.Tools["run_command"]; !ok {
-		t.Fatalf("self fork lost run_command tool")
-	}
-	if _, ok := base.Tools["spawn_agent"]; !ok {
-		t.Fatalf("deriving the child mutated the base tools")
-	}
-	if child.Model.ConfiguredModelID != uuid.MustParse("22222222-2222-2222-2222-222222222222") {
-		t.Fatalf("child model = %+v", child.Model)
-	}
-	if !strings.HasSuffix(child.Instruction, "\n\nBe brief.") {
-		t.Fatalf("instruction = %q", child.Instruction)
-	}
+	require.Nil(t, child.Subagents, "self fork kept subagents: %+v", child)
+	require.Nil(t, child.MaxSubagents, "self fork kept subagents: %+v", child)
+	_, ok := child.Tools["spawn_agent"]
+	require.False(t, ok, "self fork kept spawn_agent tool")
+	_, ok = child.Tools["run_command"]
+	require.True(t, ok, "self fork lost run_command tool")
+	_, ok = base.Tools["spawn_agent"]
+	require.True(t, ok, "deriving the child mutated the base tools")
+	require.Equal(t, uuid.MustParse("22222222-2222-2222-2222-222222222222"), child.Model.ConfiguredModelID,
+		"child model = %+v", child.Model)
+	require.True(t, strings.HasSuffix(child.Instruction, "\n\nBe brief."), "instruction = %q", child.Instruction)
 	maxDepth := 2
-	deeper := SubagentCompiledFrom(
-		base, SubagentCompiled{Type: SubagentTypeProfile}, SubagentDepth{MaxDepth: &maxDepth, Depth: 1},
-	)
+	deeper := SubagentCompiledFrom(base, SubagentCompiled{Type: SubagentTypeProfile},
+		SubagentDepth{MaxDepth: &maxDepth, Depth: 1})
 	require.Nil(t, deeper.Agents)
 	if deeper.Subagents == nil || deeper.MaxDepth == nil || *deeper.MaxDepth != 2 || deeper.Model != base.Model {
 		t.Fatalf("children below the depth limit keep subagents and carry max_depth: %+v", deeper)
 	}
-	if _, ok := deeper.Tools["spawn_agent"]; !ok {
-		t.Fatal("child below the depth limit lost spawn_agent tool")
-	}
+	_, ok = deeper.Tools["spawn_agent"]
+	require.True(t, ok, "child below the depth limit lost spawn_agent tool")
 	for _, state := range []string{"absent", "disabled"} {
 		t.Run(state, func(t *testing.T) {
 			restricted := base
@@ -263,16 +239,14 @@ max_subagents: 2
 				tool.Enabled = false
 				restricted.Tools[toolcatalog.ToolNameSpawnAgent] = tool
 			}
-			derived := SubagentCompiledFrom(
-				restricted, SubagentCompiled{}, SubagentDepth{MaxDepth: &maxDepth, Depth: 1},
-			)
+			derived := SubagentCompiledFrom(restricted, SubagentCompiled{},
+				SubagentDepth{MaxDepth: &maxDepth, Depth: 1})
 			require.Equal(t, restricted.Tools, derived.Tools)
 			require.Equal(t, restricted.Subagents, derived.Subagents)
 		})
 	}
-	leaf := SubagentCompiledFrom(
-		base, SubagentCompiled{Type: SubagentTypeProfile}, SubagentDepth{MaxDepth: &maxDepth, Depth: 2},
-	)
+	leaf := SubagentCompiledFrom(base, SubagentCompiled{Type: SubagentTypeProfile},
+		SubagentDepth{MaxDepth: &maxDepth, Depth: 2})
 	if leaf.Subagents != nil || leaf.MaxDepth == nil || *leaf.MaxDepth != 2 {
 		t.Fatalf("children at the depth limit drop subagents but keep max_depth: %+v", leaf)
 	}
@@ -291,13 +265,9 @@ tools:
   read_agent: {}
   list_agents: {}
 `)), subagentCompileOptions())
-	if err != nil {
-		t.Fatalf("compile: %v", err)
-	}
+	require.NoError(t, err, "compile")
 	contract, err := RuntimeContractFromCompiled(result.CanonicalJSON, result.Hash)
-	if err != nil {
-		t.Fatalf("runtime contract: %v", err)
-	}
+	require.NoError(t, err, "runtime contract")
 	names := map[string]bool{}
 	for _, tool := range contract.Tools {
 		names[tool.Name] = true
@@ -338,28 +308,20 @@ subagents:
     type: self
 max_depth: 3
 `)), subagentCompileOptions())
-	if err != nil {
-		t.Fatalf("compile: %v", err)
-	}
-	if result.Compiled.MaxDepth == nil || *result.Compiled.MaxDepth != 3 {
-		t.Fatalf("max_depth = %v", result.Compiled.MaxDepth)
-	}
+	require.NoError(t, err, "compile")
+	require.NotNil(t, result.Compiled.MaxDepth, "max_depth")
+	require.Equal(t, 3, *result.Compiled.MaxDepth, "max_depth")
 	contract, err := RuntimeContractFromCompiled(result.CanonicalJSON, result.Hash)
-	if err != nil {
-		t.Fatalf("runtime contract: %v", err)
-	}
-	if contract.SubagentDepthLimit() != 3 {
-		t.Fatalf("depth limit = %d", contract.SubagentDepthLimit())
-	}
+	require.NoError(t, err, "runtime contract")
+	require.Equal(t, 3, contract.SubagentDepthLimit(), "depth limit")
 	_, err = Compile(SourceFormatYAML, []byte(validAgentSource(`
 subagents:
   fork:
     type: self
 max_depth: 9
 `)), subagentCompileOptions())
-	if err == nil || !strings.Contains(err.Error(), "max_depth") {
-		t.Fatalf("max_depth above the cap: err = %v", err)
-	}
+	require.Error(t, err, "max_depth above the cap")
+	require.Contains(t, err.Error(), "max_depth", "max_depth above the cap")
 }
 
 func TestCompileSubagentModelSelection(t *testing.T) {
@@ -379,9 +341,8 @@ func TestCompileSubagentModelSelection(t *testing.T) {
 				if kind == SubagentTypeProfile {
 					profile = "    profile: research-agent\n"
 				}
-				source := validAgentSource(fmt.Sprintf(
-					"\nsubagents:\n  worker:\n    type: %s\n%s    model: %s\n", kind, profile, selection.model,
-				))
+				source := validAgentSource(fmt.Sprintf("\nsubagents:\n  worker:\n    type: %s\n%s    model: %s\n", kind,
+					profile, selection.model))
 				result, err := Compile(SourceFormatYAML, []byte(source), subagentCompileOptions())
 				if !selection.valid {
 					require.Error(t, err)
@@ -404,6 +365,18 @@ func TestCompileSubagentModelSelection(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestSubagentCompiledFromAppliesModelOverrides(t *testing.T) {
+	source := validAgentSource(
+		"\nsubagents:\n  worker:\n    type: self\n    model: {context_window_tokens: 64000, cache_retention: long}\n",
+	)
+	result, err := Compile(SourceFormatYAML, []byte(source), subagentCompileOptions())
+	require.NoError(t, err)
+	child := SubagentCompiledFrom(result.Compiled, result.Compiled.Subagents["worker"], SubagentDepth{Depth: 1})
+	require.NotNil(t, child.Model.ContextWindowTokens)
+	require.Equal(t, 64000, *child.Model.ContextWindowTokens)
+	require.Equal(t, "long", child.Model.CacheRetention)
 }
 
 func TestCompileSubagentModelResolutionErrorPath(t *testing.T) {

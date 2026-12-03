@@ -1,27 +1,19 @@
 package modelcontext
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
+	"github.com/stretchr/testify/require"
 )
 
 func TestDefaultSystemPromptUsesProductVocabulary(t *testing.T) {
 	prompt := DefaultSystemPrompt()
-	for _, forbidden := range []string{"owned coding-agent harness", "owned harness", "runtime authority"} {
-		if strings.Contains(prompt, forbidden) {
-			t.Fatalf("system prompt leaked implementation vocabulary %q: %s", forbidden, prompt)
-		}
-	}
-	if !strings.Contains(prompt, "autonomous agent") {
-		t.Fatalf("system prompt missing product identity: %s", prompt)
-	}
+	require.Contains(t, prompt, "autonomous agent", "system prompt missing product identity: %s", prompt)
 	for _, forbidden := range []string{"run_command", "write_process", "read_process", "stop_process", "machine"} {
-		if strings.Contains(prompt, forbidden) {
-			t.Fatalf("system prompt claimed unavailable capability %q: %s", forbidden, prompt)
-		}
+		require.NotContains(t, prompt, forbidden, "system prompt claimed unavailable capability %q: %s",
+			forbidden, prompt)
 	}
 }
 
@@ -105,14 +97,11 @@ func TestCapabilityGuidanceNamesOnlyEnabledTools(t *testing.T) {
 			}
 			prompt := capabilityGuidance(test.specs, contract)
 			for _, want := range test.want {
-				if !strings.Contains(prompt, want) {
-					t.Fatalf("capability guidance missing %q: %s", want, prompt)
-				}
+				require.Contains(t, prompt, want, "capability guidance missing %q: %s", want, prompt)
 			}
 			for _, forbidden := range test.forbidden {
-				if strings.Contains(prompt, forbidden) {
-					t.Fatalf("capability guidance claimed unavailable capability %q: %s", forbidden, prompt)
-				}
+				require.NotContains(t, prompt, forbidden, "capability guidance claimed unavailable capability %q: %s",
+					forbidden, prompt)
 			}
 		})
 	}

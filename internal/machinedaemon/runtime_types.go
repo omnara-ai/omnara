@@ -444,17 +444,6 @@ func (r *localProcessRunner) terminateForAction(
 	return requestTerminateProcessCommand(ctx, r)
 }
 
-func (r *localProcessRunner) Slice(
-	cursor *int64,
-	maxBytes int,
-) (string, int64, int64, bool, error) {
-	var useCursor int64
-	if cursor != nil {
-		useCursor = *cursor
-	}
-	return r.output.Slice(useCursor, maxBytes)
-}
-
 func (r *localProcessRunner) Window(cursor int64, maxBytes, headBytes int) (outputWindow, error) {
 	return r.output.Window(cursor, maxBytes, headBytes)
 }

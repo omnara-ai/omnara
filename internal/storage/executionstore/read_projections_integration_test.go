@@ -7,34 +7,25 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
 )
 
 func TestSemanticReadProjectionsDeriveOwningScope(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "semantic_read_projection_scope")
-	toolCallID := createToolCallForProcessTest(
-		t,
-		ctx,
-		fixture,
-		"semantic_read_projection_scope",
-		"read_process",
-	)
+	toolCallID := createToolCallForProcessTest(t, ctx, fixture, "semantic_read_projection_scope", "read_process")
 	interaction := createQuestionInteractionForTest(t, ctx, fixture, toolCallID)
 
 	var eventID, eventOrgID uuid.UUID
-	if err := fixture.Store.pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Store.pool.QueryRow(ctx, `
 SELECT projection.id, projection.org_id
 FROM agent_event_read_projection projection
 WHERE projection.agent_id = $1
 ORDER BY projection.sequence, projection.id
 LIMIT 1
-`, fixture.AgentID).Scan(&eventID, &eventOrgID); err != nil {
-		t.Fatalf("read event projection scope: %v", err)
-	}
-	if eventOrgID != fixture.OrgID {
-		t.Fatalf("event projection org scope = %s, want %s", eventOrgID, fixture.OrgID)
-	}
+`, fixture.AgentID).Scan(&eventID, &eventOrgID), "read event projection scope")
+	require.Equal(t, fixture.OrgID, eventOrgID, "event projection org scope")
 
 	projections := []struct {
 		name  string
@@ -64,17 +55,9 @@ WHERE agent_id = $1 AND id = $2`,
 		t.Run(projection.name, func(t *testing.T) {
 			t.Parallel()
 			var projectID uuid.UUID
-			if err := fixture.Store.pool.QueryRow(
-				ctx,
-				projection.query,
-				fixture.AgentID,
-				projection.id,
-			).Scan(&projectID); err != nil {
-				t.Fatalf("read derived project scope: %v", err)
-			}
-			if projectID != testProjectID {
-				t.Fatalf("derived project scope = %s, want %s", projectID, testProjectID)
-			}
+			require.NoError(t, fixture.Store.pool.QueryRow(ctx, projection.query, fixture.AgentID,
+				projection.id).Scan(&projectID), "read derived project scope")
+			require.Equal(t, testProjectID, projectID, "derived project scope")
 		})
 	}
 }

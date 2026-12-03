@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -33,6 +32,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
 	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
+	"github.com/stretchr/testify/require"
 )
 
 func modelProviderUserPrincipal(userID uuid.UUID) identitystore.PrincipalRecord {
@@ -47,21 +47,15 @@ func TestResolverUsesClusterManagedDefaultProvider(t *testing.T) {
 	ctx := context.Background()
 	pool := integrationdb.OpenMigratedPool(t, ctx, "../../migrations")
 
-	keyWrapper, err := secrets.NewLocalKeyWrapper(
-		"cluster-resolver-test-key",
-		map[string][]byte{"cluster-resolver-test-key": []byte("0123456789abcdef0123456789abcdef")},
-	)
-	if err != nil {
-		t.Fatalf("create key wrapper: %v", err)
-	}
+	keyWrapper, err := secrets.NewLocalKeyWrapper("cluster-resolver-test-key",
+		map[string][]byte{"cluster-resolver-test-key": []byte("0123456789abcdef0123456789abcdef")})
+	require.NoError(t, err, "create key wrapper")
 	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(keyWrapper))
 	user, err := storagetest.CreateVerifiedUser(ctx, pool, storagetest.CreateVerifiedUserInput{
 		DisplayName: "Cluster Resolver Tester",
 		Email:       "cluster-resolver@example.com",
 	})
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
+	require.NoError(t, err, "create user")
 	template := modelstore.DefaultModelProviderTemplate{
 		Provisioner:          "openrouter",
 		Name:                 "omnara-openrouter",
@@ -87,53 +81,35 @@ func TestResolverUsesClusterManagedDefaultProvider(t *testing.T) {
 		IdempotencyKey:                "cluster-resolver-org",
 		ProvisionDefaultModelProvider: true,
 	})
-	if err != nil {
-		t.Fatalf("create org for cluster default provider: %v", err)
-	}
+	require.NoError(t, err, "create org for cluster default provider")
 	claim, found, err := store.Organizations().ClaimDefaultModelProviderProvisioning(ctx)
-	if err != nil || !found {
-		t.Fatalf("claim cluster default provider provisioning: found=%t err=%v", found, err)
-	}
-	if err := store.Organizations().CompleteDefaultModelProviderProvisioning(
+	require.NoError(t, err, "claim cluster default provider provisioning")
+	require.True(t, found, "claim cluster default provider provisioning")
+	require.NoError(t, store.Organizations().CompleteDefaultModelProviderProvisioning(
 		ctx,
 		orglifecycle.CompleteDefaultModelProviderProvisioningInput{
 			Claim:           claim,
 			Template:        template,
 			CredentialValue: "sk-cluster-resolver",
 		},
-	); err != nil {
-		t.Fatalf("complete cluster default provider provisioning: %v", err)
-	}
-	provider, err := store.Models().GetModelProviderConfigByName(
-		ctx,
-		created.Org.ID,
-		"omnara-openrouter",
-	)
-	if err != nil {
-		t.Fatalf("get cluster provider: %v", err)
-	}
-	if provider.ManagementKind != management.Cluster {
-		t.Fatalf("provider management kind = %q, want cluster", provider.ManagementKind)
-	}
+	), "complete cluster default provider provisioning")
+	provider, err := store.Models().GetModelProviderConfigByName(ctx, created.Org.ID, "omnara-openrouter")
+	require.NoError(t, err, "get cluster provider")
+	require.Equal(t, management.Cluster, provider.ManagementKind, "provider management kind")
 	models, err := store.Models().ListConfiguredModels(ctx, modelstore.ListConfiguredModelsInput{
 		OrgID: created.Org.ID, ProviderConfigID: provider.ID, Limit: 10,
 	})
-	if err != nil || len(models.Models) != 1 {
-		t.Fatalf("list cluster configured models: models=%+v err=%v", models.Models, err)
-	}
+	require.NoError(t, err, "list cluster configured models")
+	require.Len(t, models.Models, 1, "list cluster configured models")
 	configuredModel := models.Models[0]
 	resolved, err := integrationResolver(store).Resolve(ctx, model.Selection{
 		OrgID:                     created.Org.ID.String(),
 		ProjectID:                 created.Project.ID.String(),
 		ConfiguredModelRevisionID: configuredModel.CurrentRevisionID.String(),
 	})
-	if err != nil {
-		t.Fatalf("resolve cluster configured model: %v", err)
-	}
+	require.NoError(t, err, "resolve cluster configured model")
 	client, ok := resolved.Client.(openaichatcompletions.Client)
-	if !ok {
-		t.Fatalf("resolved client type = %T, want openaichatcompletions.Client", resolved.Client)
-	}
+	require.True(t, ok, "resolved client type = %T, want openaichatcompletions.Client", resolved.Client)
 	if client.BaseURL != "https://openrouter.ai/api/v1" ||
 		client.EndpointPath != "/chat/completions" ||
 		client.RequestedProviderModelSlug() != "anthropic/claude-sonnet-4.5" || client.IdleTimeout != 19*time.Second {
@@ -149,29 +125,21 @@ func TestResolverMaterializesBedrockAnthropicClient(t *testing.T) {
 	ctx := context.Background()
 	pool := integrationdb.OpenMigratedPool(t, ctx, "../../migrations")
 
-	keyWrapper, err := secrets.NewLocalKeyWrapper(
-		"bedrock-resolver-test-key",
-		map[string][]byte{"bedrock-resolver-test-key": []byte("0123456789abcdef0123456789abcdef")},
-	)
-	if err != nil {
-		t.Fatalf("create key wrapper: %v", err)
-	}
+	keyWrapper, err := secrets.NewLocalKeyWrapper("bedrock-resolver-test-key",
+		map[string][]byte{"bedrock-resolver-test-key": []byte("0123456789abcdef0123456789abcdef")})
+	require.NoError(t, err, "create key wrapper")
 	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(keyWrapper))
 	user, err := storagetest.CreateVerifiedUser(ctx, pool, storagetest.CreateVerifiedUserInput{
 		DisplayName: "Bedrock Resolver Tester",
 		Email:       "bedrock-resolver@example.com",
 	})
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
+	require.NoError(t, err, "create user")
 	created, err := store.Organizations().CreateOrgForUser(ctx, orglifecycle.CreateOrgForUserInput{
 		UserID:         user.ID,
 		Name:           "Bedrock Resolver Org",
 		IdempotencyKey: "bedrock-resolver-org",
 	})
-	if err != nil {
-		t.Fatalf("create org: %v", err)
-	}
+	require.NoError(t, err, "create org")
 	credential, _, err := store.Secrets().CreateSecret(ctx, secretstore.CreateSecretInput{
 		OrgID:     created.Org.ID,
 		OwnerKind: secretstore.SecretOwnerOrg,
@@ -179,9 +147,7 @@ func TestResolverMaterializesBedrockAnthropicClient(t *testing.T) {
 		Material:  secrets.GenericMaterial{Value: "bedrock-resolver-key"},
 		Actor:     modelProviderUserPrincipal(user.ID),
 	})
-	if err != nil {
-		t.Fatalf("create credential secret: %v", err)
-	}
+	require.NoError(t, err, "create credential secret")
 	providerConfig, err := store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
 		OrgID:              created.Org.ID,
 		Name:               "bedrock-anthropic",
@@ -191,9 +157,7 @@ func TestResolverMaterializesBedrockAnthropicClient(t *testing.T) {
 		BaseURL:            "https://bedrock-mantle.us-west-2.api.aws/anthropic/v1",
 		CredentialSecretID: credential.ID,
 	})
-	if err != nil {
-		t.Fatalf("create provider config: %v", err)
-	}
+	require.NoError(t, err, "create provider config")
 	configuredModel, err := store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
 		OrgID:                 created.Org.ID,
 		ModelProviderConfigID: providerConfig.ID,
@@ -202,29 +166,22 @@ func TestResolverMaterializesBedrockAnthropicClient(t *testing.T) {
 		ContextWindowTokens:   200000,
 		MaxOutputTokens:       new(8192),
 	})
-	if err != nil {
-		t.Fatalf("create configured model: %v", err)
-	}
-	if _, err := store.Models().CreateProjectModelGrant(ctx, modelstore.CreateProjectModelGrantInput{
+	require.NoError(t, err, "create configured model")
+	_, err = store.Models().CreateProjectModelGrant(ctx, modelstore.CreateProjectModelGrantInput{
 		OrgID:             created.Org.ID,
 		ProjectID:         created.Project.ID,
 		ConfiguredModelID: configuredModel.ID,
-	}); err != nil {
-		t.Fatalf("grant configured model: %v", err)
-	}
+	})
+	require.NoError(t, err, "grant configured model")
 
 	resolved, err := integrationResolver(store).Resolve(ctx, model.Selection{
 		OrgID:                     created.Org.ID.String(),
 		ProjectID:                 created.Project.ID.String(),
 		ConfiguredModelRevisionID: configuredModel.CurrentRevisionID.String(),
 	})
-	if err != nil {
-		t.Fatalf("resolve Bedrock Anthropic model: %v", err)
-	}
+	require.NoError(t, err, "resolve Bedrock Anthropic model")
 	client, ok := resolved.Client.(anthropicmessages.Client)
-	if !ok {
-		t.Fatalf("resolved client type = %T, want anthropicmessages.Client", resolved.Client)
-	}
+	require.True(t, ok, "resolved client type = %T, want anthropicmessages.Client", resolved.Client)
 	if client.BaseURL != "https://bedrock-mantle.us-west-2.api.aws/anthropic/v1" ||
 		client.EndpointPath != "/messages" ||
 		client.RequestedProviderModelSlug() != "anthropic.claude-haiku-4-5" ||
@@ -256,9 +213,7 @@ func TestResolverMaterializesBedrockAnthropicClient(t *testing.T) {
 		},
 		Actor: modelProviderUserPrincipal(user.ID),
 	})
-	if err != nil {
-		t.Fatalf("create AWS credential secret: %v", err)
-	}
+	require.NoError(t, err, "create AWS credential secret")
 	sigV4Provider, err := store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
 		OrgID:              created.Org.ID,
 		Name:               "bedrock-sigv4",
@@ -269,9 +224,7 @@ func TestResolverMaterializesBedrockAnthropicClient(t *testing.T) {
 		AuthOptions:        json.RawMessage(`{"service":"bedrock-mantle","region":"us-west-2"}`),
 		CredentialSecretID: awsCredential.ID,
 	})
-	if err != nil {
-		t.Fatalf("create SigV4 provider config: %v", err)
-	}
+	require.NoError(t, err, "create SigV4 provider config")
 	sigV4Model, err := store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
 		OrgID:                 created.Org.ID,
 		ModelProviderConfigID: sigV4Provider.ID,
@@ -280,80 +233,49 @@ func TestResolverMaterializesBedrockAnthropicClient(t *testing.T) {
 		ContextWindowTokens:   128000,
 		MaxOutputTokens:       new(8192),
 	})
-	if err != nil {
-		t.Fatalf("create SigV4 configured model: %v", err)
-	}
-	if _, err := store.Models().CreateProjectModelGrant(ctx, modelstore.CreateProjectModelGrantInput{
+	require.NoError(t, err, "create SigV4 configured model")
+	_, err = store.Models().CreateProjectModelGrant(ctx, modelstore.CreateProjectModelGrantInput{
 		OrgID:             created.Org.ID,
 		ProjectID:         created.Project.ID,
 		ConfiguredModelID: sigV4Model.ID,
-	}); err != nil {
-		t.Fatalf("grant SigV4 configured model: %v", err)
-	}
+	})
+	require.NoError(t, err, "grant SigV4 configured model")
 	sigV4Resolved, err := integrationResolver(store).Resolve(ctx, model.Selection{
 		OrgID:                     created.Org.ID.String(),
 		ProjectID:                 created.Project.ID.String(),
 		ConfiguredModelRevisionID: sigV4Model.CurrentRevisionID.String(),
 	})
-	if err != nil {
-		t.Fatalf("resolve SigV4 Bedrock model: %v", err)
-	}
+	require.NoError(t, err, "resolve SigV4 Bedrock model")
 	sigV4Client, ok := sigV4Resolved.Client.(openaichatcompletions.Client)
-	if !ok {
-		t.Fatalf("resolved SigV4 client type = %T", sigV4Resolved.Client)
-	}
-	request, err := http.NewRequestWithContext(
-		ctx,
-		http.MethodPost,
+	require.True(t, ok, "resolved SigV4 client type = %T", sigV4Resolved.Client)
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		"https://bedrock-mantle.us-west-2.api.aws/v1/chat/completions",
-		bytes.NewReader([]byte(`{"model":"openai.gpt-oss-20b"}`)),
-	)
-	if err != nil {
-		t.Fatalf("create SigV4 model request: %v", err)
-	}
-	if err := sigV4Client.Auth.Apply(request); err != nil {
-		t.Fatalf("sign model request: %v", err)
-	}
-	if authorization := request.Header.Get("Authorization"); !strings.Contains(
-		authorization, "/us-west-2/bedrock-mantle/aws4_request",
-	) {
-		t.Fatalf("SigV4 authorization = %q", authorization)
-	}
-	if request.Header.Get("X-Amz-Security-Token") != "session-token" {
-		t.Fatalf("SigV4 session token = %q", request.Header.Get("X-Amz-Security-Token"))
-	}
+		bytes.NewReader([]byte(`{"model":"openai.gpt-oss-20b"}`)))
+	require.NoError(t, err, "create SigV4 model request")
+	require.NoError(t, sigV4Client.Auth.Apply(request), "sign model request")
+	require.Contains(t, request.Header.Get("Authorization"), "/us-west-2/bedrock-mantle/aws4_request",
+		"SigV4 authorization")
+	require.Equal(t, "session-token", request.Header.Get("X-Amz-Security-Token"), "SigV4 session token")
 }
 
 func TestResolverMaterializesConfiguredModelRevisionAndCredential(t *testing.T) {
 	ctx := context.Background()
 	pool := integrationdb.OpenMigratedPool(t, ctx, "../../migrations")
 
-	keyWrapper, err := secrets.NewLocalKeyWrapper(
-		"resolver-test-key",
-		map[string][]byte{"resolver-test-key": []byte("0123456789abcdef0123456789abcdef")},
-	)
-	if err != nil {
-		t.Fatalf("create key wrapper: %v", err)
-	}
+	keyWrapper, err := secrets.NewLocalKeyWrapper("resolver-test-key",
+		map[string][]byte{"resolver-test-key": []byte("0123456789abcdef0123456789abcdef")})
+	require.NoError(t, err, "create key wrapper")
 	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(keyWrapper))
 	now := time.Date(2026, 6, 17, 12, 0, 0, 0, time.UTC)
-	user, err := storagetest.CreateVerifiedUser(
-		ctx, pool, storagetest.CreateVerifiedUserInput{DisplayName: "Resolver Tester", Email: "resolver@example.com"},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
-	created, err := store.Organizations().CreateOrgForUser(
-		ctx,
-		orglifecycle.CreateOrgForUserInput{
-			UserID:         user.ID,
-			Name:           "Resolver Org",
-			IdempotencyKey: "resolver-org",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create org: %v", err)
-	}
+	user, err := storagetest.CreateVerifiedUser(ctx, pool,
+		storagetest.CreateVerifiedUserInput{DisplayName: "Resolver Tester", Email: "resolver@example.com"})
+	require.NoError(t, err, "create user")
+	created, err := store.Organizations().CreateOrgForUser(ctx, orglifecycle.CreateOrgForUserInput{
+		UserID:         user.ID,
+		Name:           "Resolver Org",
+		IdempotencyKey: "resolver-org",
+	})
+	require.NoError(t, err, "create org")
 	credential, _, err := store.Secrets().CreateSecret(ctx, secretstore.CreateSecretInput{
 		OrgID:     created.Org.ID,
 		OwnerKind: secretstore.SecretOwnerOrg,
@@ -361,9 +283,7 @@ func TestResolverMaterializesConfiguredModelRevisionAndCredential(t *testing.T) 
 		Material:  secrets.GenericMaterial{Value: "sk-resolver"},
 		Actor:     modelProviderUserPrincipal(user.ID),
 	})
-	if err != nil {
-		t.Fatalf("create credential secret: %v", err)
-	}
+	require.NoError(t, err, "create credential secret")
 	providerConfig, err := store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
 		OrgID:              created.Org.ID,
 		Name:               "openai-prod",
@@ -374,9 +294,7 @@ func TestResolverMaterializesConfiguredModelRevisionAndCredential(t *testing.T) 
 		IdleTimeoutMS:      17000,
 		CredentialSecretID: credential.ID,
 	})
-	if err != nil {
-		t.Fatalf("create provider config: %v", err)
-	}
+	require.NoError(t, err, "create provider config")
 	configuredModel, err := store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
 		OrgID:                  created.Org.ID,
 		ModelProviderConfigID:  providerConfig.ID,
@@ -388,9 +306,7 @@ func TestResolverMaterializesConfiguredModelRevisionAndCredential(t *testing.T) 
 		DefaultMaxOutputTokens: new(4096),
 		SupportsReasoning:      true,
 	})
-	if err != nil {
-		t.Fatalf("create configured model: %v", err)
-	}
+	require.NoError(t, err, "create configured model")
 	grantMaxOutput := 4096
 	grantDefaultMaxOutput := 2048
 	grantContextWindow := 64000
@@ -404,9 +320,7 @@ func TestResolverMaterializesConfiguredModelRevisionAndCredential(t *testing.T) 
 		DefaultMaxOutputTokens: &grantDefaultMaxOutput,
 		SupportsTools:          &grantSupportsTools,
 	})
-	if err != nil {
-		t.Fatalf("grant configured model: %v", err)
-	}
+	require.NoError(t, err, "grant configured model")
 	oldRevisionID := configuredModel.CurrentRevisionID
 
 	agentContextWindow := 32000
@@ -422,36 +336,21 @@ func TestResolverMaterializesConfiguredModelRevisionAndCredential(t *testing.T) 
 			ReasoningEffort:        "high",
 		},
 	})
-	if err != nil {
-		t.Fatalf("resolve model: %v", err)
-	}
+	require.NoError(t, err, "resolve model")
 	client := resolved.Client
 	openAIClient, ok := client.(openairesponses.Client)
-	if !ok {
-		t.Fatalf("resolved client type = %T, want openairesponses.Client", client)
-	}
+	require.True(t, ok, "resolved client type = %T, want openairesponses.Client", client)
 	if openAIClient.BaseURL != "https://proxy.example.test/v1" || openAIClient.EndpointPath != "/custom-responses" ||
 		openAIClient.RequestedProviderModelSlug() != "gpt-resolver" || openAIClient.IdleTimeout != 17*time.Second {
 		t.Fatalf("resolved client fields mismatch: %+v", openAIClient)
 	}
-	if openAIClient.ModelProviderConfigID != providerConfig.ID.String() {
-		t.Fatalf(
-			"resolved client provider config = %s, want %s",
-			openAIClient.ModelProviderConfigID,
-			providerConfig.ID,
-		)
-	}
-	if resolved.ConfiguredModelRevisionID != configuredModel.CurrentRevisionID.String() {
-		t.Fatalf(
-			"resolved revision = %s, want %s",
-			resolved.ConfiguredModelRevisionID,
-			configuredModel.CurrentRevisionID,
-		)
-	}
+	require.Equal(t, providerConfig.ID.String(), openAIClient.ModelProviderConfigID,
+		"resolved client provider config want %s", providerConfig.ID)
+	require.Equal(t, configuredModel.CurrentRevisionID.String(), resolved.ConfiguredModelRevisionID,
+		"resolved revision want %s", configuredModel.CurrentRevisionID)
 	bearer, ok := openAIClient.Auth.(route.BearerToken)
-	if !ok || bearer.Token != "sk-resolver" {
-		t.Fatalf("resolved auth = %#v, want bearer token from secret", openAIClient.Auth)
-	}
+	require.True(t, ok, "resolved auth = %#v, want bearer token from secret", openAIClient.Auth)
+	require.Equal(t, "sk-resolver", bearer.Token, "resolved auth = %#v, want bearer token from secret", openAIClient.Auth)
 	if openAIClient.HTTPClient == nil || openAIClient.HTTPClient.Timeout != 45*time.Second {
 		t.Fatalf("resolved client timeout = %+v, want 45s", openAIClient.HTTPClient)
 	}
@@ -503,19 +402,10 @@ func TestResolverMaterializesConfiguredModelRevisionAndCredential(t *testing.T) 
 			ResultEventSequence: 2,
 		}},
 	}
-	preparedWithOriginalCredential, err := openAIClient.Prepare(
-		ctx,
-		model.PrepareInput{Context: replayBundle},
-	)
-	if err != nil {
-		t.Fatalf("prepare provider replay with original credential: %v", err)
-	}
-	if !strings.Contains(string(preparedWithOriginalCredential.Body), "enc_old_credential") {
-		t.Fatalf(
-			"original credential did not replay compatible provider state: %s",
-			preparedWithOriginalCredential.Body,
-		)
-	}
+	preparedWithOriginalCredential, err := openAIClient.Prepare(ctx, model.PrepareInput{Context: replayBundle})
+	require.NoError(t, err, "prepare provider replay with original credential")
+	require.Contains(t, string(preparedWithOriginalCredential.Body), "enc_old_credential",
+		"original credential did not replay compatible provider state: %s", preparedWithOriginalCredential.Body)
 
 	rotatedCredential, rotatedVersion, err := store.Secrets().CreateSecretVersion(
 		ctx,
@@ -526,40 +416,25 @@ func TestResolverMaterializesConfiguredModelRevisionAndCredential(t *testing.T) 
 			Actor:    modelProviderUserPrincipal(user.ID),
 		},
 	)
-	if err != nil {
-		t.Fatalf("rotate credential secret: %v", err)
-	}
-	if rotatedCredential.CurrentVersionID != rotatedVersion.ID || rotatedVersion.ID == credential.CurrentVersionID {
-		t.Fatalf(
-			"rotated credential version = %s/%s, want a new current version after %s",
-			rotatedCredential.CurrentVersionID,
-			rotatedVersion.ID,
-			credential.CurrentVersionID,
-		)
-	}
+	require.NoError(t, err, "rotate credential secret")
+	require.Equal(t, rotatedVersion.ID, rotatedCredential.CurrentVersionID, "rotated credential version")
+	require.NotEqual(t, credential.CurrentVersionID, rotatedVersion.ID, "rotated credential version")
 	resolvedAfterRotation, err := integrationResolver(store).Resolve(ctx, model.Selection{
 		OrgID:                     created.Org.ID.String(),
 		ProjectID:                 created.Project.ID.String(),
 		ConfiguredModelRevisionID: oldRevisionID.String(),
 	})
-	if err != nil {
-		t.Fatalf("resolve pinned model after credential rotation: %v", err)
-	}
+	require.NoError(t, err, "resolve pinned model after credential rotation")
 	clientAfterRotation, ok := resolvedAfterRotation.Client.(openairesponses.Client)
-	if !ok {
-		t.Fatalf("rotated credential client type = %T, want openairesponses.Client", resolvedAfterRotation.Client)
-	}
+	require.True(t, ok, "rotated credential client type = %T, want openairesponses.Client", resolvedAfterRotation.Client)
 	rotatedBearer, ok := clientAfterRotation.Auth.(route.BearerToken)
 	if !ok || rotatedBearer.Token != "sk-resolver-rotated" {
 		t.Fatalf("resolved rotated auth = %#v, want rotated bearer token", clientAfterRotation.Auth)
 	}
 	preparedAfterRotation, err := clientAfterRotation.Prepare(ctx, model.PrepareInput{Context: replayBundle})
-	if err != nil {
-		t.Fatalf("prepare canonical replay after credential rotation: %v", err)
-	}
-	if !strings.Contains(string(preparedAfterRotation.Body), "enc_old_credential") {
-		t.Fatalf("credential rotation discarded route-compatible provider replay: %s", preparedAfterRotation.Body)
-	}
+	require.NoError(t, err, "prepare canonical replay after credential rotation")
+	require.Contains(t, string(preparedAfterRotation.Body), "enc_old_credential",
+		"credential rotation discarded route-compatible provider replay: %s", preparedAfterRotation.Body)
 
 	updatedProviderModelSlug := "gpt-resolver-v2"
 	updatedContextWindow := 256000
@@ -578,38 +453,27 @@ func TestResolverMaterializesConfiguredModelRevisionAndCredential(t *testing.T) 
 		DefaultMaxOutputTokens: patch.NullableInt{Set: true, Value: &updatedDefaultMaxOutput},
 		SupportsReasoning:      &updatedSupportsReasoning,
 	})
-	if err != nil {
-		t.Fatalf("update configured model: %v", err)
-	}
-	if updatedModel.CurrentRevisionID == oldRevisionID {
-		t.Fatal("configured model update did not create a new revision")
-	}
+	require.NoError(t, err, "update configured model")
+	require.NotEqual(t, oldRevisionID, updatedModel.CurrentRevisionID,
+		"configured model update did not create a new revision")
 
 	oldResolved, err := integrationResolver(store).Resolve(ctx, model.Selection{
 		OrgID:                     created.Org.ID.String(),
 		ProjectID:                 created.Project.ID.String(),
 		ConfiguredModelRevisionID: oldRevisionID.String(),
 	})
-	if err != nil {
-		t.Fatalf("resolve old configured model revision: %v", err)
-	}
+	require.NoError(t, err, "resolve old configured model revision")
 	oldClient := oldResolved.Client
 	oldOpenAIClient, ok := oldClient.(openairesponses.Client)
-	if !ok {
-		t.Fatalf("resolved old revision client type = %T, want openairesponses.Client", oldClient)
-	}
+	require.True(t, ok, "resolved old revision client type = %T, want openairesponses.Client", oldClient)
 	oldCapabilities := oldOpenAIClient.Capabilities()
 	if oldOpenAIClient.RequestedProviderModelSlug() != "gpt-resolver" ||
 		oldResolved.ConfiguredModelRevisionID != oldRevisionID.String() ||
 		(oldCapabilities.MaxOutputTokens == nil || *oldCapabilities.MaxOutputTokens != grantMaxOutput) ||
 		oldCapabilities.DefaultMaxOutputTokens != grantDefaultMaxOutput ||
 		oldCapabilities.SupportsReasoning != true {
-		t.Fatalf(
-			"resolved old revision did not preserve pinned facts: resolved=%+v client=%+v capabilities=%+v",
-			oldResolved,
-			oldOpenAIClient,
-			oldCapabilities,
-		)
+		t.Fatalf("resolved old revision did not preserve pinned facts: resolved=%+v client=%+v capabilities=%+v",
+			oldResolved, oldOpenAIClient, oldCapabilities)
 	}
 
 	currentResolved, err := integrationResolver(store).Resolve(ctx, model.Selection{
@@ -617,29 +481,20 @@ func TestResolverMaterializesConfiguredModelRevisionAndCredential(t *testing.T) 
 		ProjectID:                 created.Project.ID.String(),
 		ConfiguredModelRevisionID: updatedModel.CurrentRevisionID.String(),
 	})
-	if err != nil {
-		t.Fatalf("resolve current configured model revision: %v", err)
-	}
+	require.NoError(t, err, "resolve current configured model revision")
 	currentClient := currentResolved.Client
 	currentOpenAIClient, ok := currentClient.(openairesponses.Client)
-	if !ok {
-		t.Fatalf("resolved current revision client type = %T, want openairesponses.Client", currentClient)
-	}
+	require.True(t, ok, "resolved current revision client type = %T, want openairesponses.Client", currentClient)
 	currentCapabilities := currentOpenAIClient.Capabilities()
 	if currentOpenAIClient.RequestedProviderModelSlug() != "gpt-resolver-v2" ||
 		(currentCapabilities.MaxOutputTokens == nil || *currentCapabilities.MaxOutputTokens != grantMaxOutput) ||
 		currentCapabilities.DefaultMaxOutputTokens != grantDefaultMaxOutput ||
 		currentCapabilities.SupportsReasoning != false {
-		t.Fatalf(
-			"resolved current revision mismatch: client=%+v capabilities=%+v",
-			currentOpenAIClient,
-			currentCapabilities,
-		)
+		t.Fatalf("resolved current revision mismatch: client=%+v capabilities=%+v", currentOpenAIClient,
+			currentCapabilities)
 	}
 	preparedForNewModel, err := currentOpenAIClient.Prepare(ctx, model.PrepareInput{Context: replayBundle})
-	if err != nil {
-		t.Fatalf("prepare canonical fallback for changed model: %v", err)
-	}
+	require.NoError(t, err, "prepare canonical fallback for changed model")
 	if body := string(preparedForNewModel.Body); strings.Contains(body, "enc_old_credential") ||
 		!strings.Contains(body, `"call_id":"call_1"`) {
 		t.Fatalf("changed model reused incompatible replay instead of canonical history: %s", body)
@@ -651,22 +506,14 @@ func TestResolverMaterializesConfiguredModelRevisionAndCredential(t *testing.T) 
 		ProviderModelSlug:     "gpt-resolver",
 	}
 	preparedForNewFormat, err := crossFormatClient.Prepare(ctx, model.PrepareInput{Context: replayBundle})
-	if err != nil {
-		t.Fatalf("prepare canonical fallback for changed API format: %v", err)
-	}
+	require.NoError(t, err, "prepare canonical fallback for changed API format")
 	if body := string(preparedForNewFormat.Body); strings.Contains(body, "enc_old_credential") ||
 		!strings.Contains(body, `"id":"call_1"`) {
 		t.Fatalf("changed API format reused incompatible replay instead of canonical history: %s", body)
 	}
 
-	if _, err := store.Models().DeleteProjectModelGrant(
-		ctx,
-		created.Org.ID,
-		created.Project.ID,
-		grant.ID,
-	); err != nil {
-		t.Fatalf("revoke original configured model grant: %v", err)
-	}
+	_, err = store.Models().DeleteProjectModelGrant(ctx, created.Org.ID, created.Project.ID, grant.ID)
+	require.NoError(t, err, "revoke original configured model grant")
 	replacementMaxOutput := 3072
 	replacementDefaultMaxOutput := 1536
 	_, err = store.Models().CreateProjectModelGrant(ctx, modelstore.CreateProjectModelGrantInput{
@@ -676,30 +523,21 @@ func TestResolverMaterializesConfiguredModelRevisionAndCredential(t *testing.T) 
 		MaxOutputTokens:        &replacementMaxOutput,
 		DefaultMaxOutputTokens: &replacementDefaultMaxOutput,
 	})
-	if err != nil {
-		t.Fatalf("create replacement configured model grant: %v", err)
-	}
+	require.NoError(t, err, "create replacement configured model grant")
 	replacedResolved, err := integrationResolver(store).Resolve(ctx, model.Selection{
 		OrgID:                     created.Org.ID.String(),
 		ProjectID:                 created.Project.ID.String(),
 		ConfiguredModelRevisionID: oldRevisionID.String(),
 	})
-	if err != nil {
-		t.Fatalf("resolve pinned revision with replacement grant: %v", err)
-	}
+	require.NoError(t, err, "resolve pinned revision with replacement grant")
 	replacedClient, ok := replacedResolved.Client.(openairesponses.Client)
-	if !ok {
-		t.Fatalf("replacement resolved client type = %T, want openairesponses.Client", replacedResolved.Client)
-	}
+	require.True(t, ok, "replacement resolved client type = %T, want openairesponses.Client", replacedResolved.Client)
 	replacedCapabilities := replacedClient.Capabilities()
 	if replacedClient.RequestedProviderModelSlug() != "gpt-resolver" ||
 		(replacedCapabilities.MaxOutputTokens == nil || *replacedCapabilities.MaxOutputTokens != replacementMaxOutput) ||
 		replacedCapabilities.DefaultMaxOutputTokens != replacementDefaultMaxOutput {
-		t.Fatalf(
-			"replacement grant was not applied to pinned revision: resolved=%+v capabilities=%+v",
-			replacedResolved,
-			replacedCapabilities,
-		)
+		t.Fatalf("replacement grant was not applied to pinned revision: resolved=%+v capabilities=%+v",
+			replacedResolved, replacedCapabilities)
 	}
 
 	otherModel, err := store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
@@ -710,44 +548,34 @@ func TestResolverMaterializesConfiguredModelRevisionAndCredential(t *testing.T) 
 		ContextWindowTokens:   128000,
 		MaxOutputTokens:       new(8192),
 	})
-	if err != nil {
-		t.Fatalf("create other configured model: %v", err)
-	}
+	require.NoError(t, err, "create other configured model")
 	otherGrant, err := store.Models().CreateProjectModelGrant(ctx, modelstore.CreateProjectModelGrantInput{
 		OrgID:             created.Org.ID,
 		ProjectID:         created.Project.ID,
 		ConfiguredModelID: otherModel.ID,
 	})
-	if err != nil {
-		t.Fatalf("grant other configured model: %v", err)
-	}
+	require.NoError(t, err, "grant other configured model")
 	resolvedWithOtherGrant, err := integrationResolver(store).Resolve(ctx, model.Selection{
 		OrgID:                     created.Org.ID.String(),
 		ProjectID:                 created.Project.ID.String(),
 		ConfiguredModelRevisionID: oldRevisionID.String(),
 	})
-	if err != nil {
-		t.Fatalf("resolve pinned revision while another model is granted: %v", err)
-	}
+	require.NoError(t, err, "resolve pinned revision while another model is granted")
 	resolvedWithOtherGrantClient, ok := resolvedWithOtherGrant.Client.(openairesponses.Client)
 	if !ok ||
 		resolvedWithOtherGrantClient.Capabilities().MaxOutputTokens == nil ||
 		*resolvedWithOtherGrantClient.Capabilities().MaxOutputTokens != replacementMaxOutput {
 		t.Fatalf("unrelated grant changed resolved capabilities: %+v", resolvedWithOtherGrant.Client)
 	}
-	if _, err := store.Models().DeleteProjectModelGrant(
-		ctx, created.Org.ID, created.Project.ID, otherGrant.ID,
-	); err != nil {
-		t.Fatalf("revoke other configured model grant: %v", err)
-	}
+	_, err = store.Models().DeleteProjectModelGrant(ctx, created.Org.ID, created.Project.ID, otherGrant.ID)
+	require.NoError(t, err, "revoke other configured model grant")
 	_, err = integrationResolver(store).Resolve(ctx, model.Selection{
 		OrgID:                     created.Org.ID.String(),
 		ProjectID:                 created.Project.ID.String(),
 		ConfiguredModelRevisionID: otherModel.CurrentRevisionID.String(),
 	})
-	if !errors.Is(err, storeerr.ErrModelGrantUnavailable) {
-		t.Fatalf("resolve unavailable project model grant error = %v, want ErrModelGrantUnavailable", err)
-	}
+	require.ErrorIs(t, err, storeerr.ErrModelGrantUnavailable,
+		"resolve unavailable project model grant error = %v, want ErrModelGrantUnavailable", err)
 
 	imageOnlyModel, err := store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
 		OrgID:                 created.Org.ID,
@@ -759,9 +587,7 @@ func TestResolverMaterializesConfiguredModelRevisionAndCredential(t *testing.T) 
 		InputModalities:       []string{"text", "image"},
 		OutputModalities:      []string{"text"},
 	})
-	if err != nil {
-		t.Fatalf("create image-only grant configured model: %v", err)
-	}
+	require.NoError(t, err, "create image-only grant configured model")
 	_, err = store.Models().CreateProjectModelGrant(ctx, modelstore.CreateProjectModelGrantInput{
 		OrgID:             created.Org.ID,
 		ProjectID:         created.Project.ID,
@@ -769,38 +595,26 @@ func TestResolverMaterializesConfiguredModelRevisionAndCredential(t *testing.T) 
 		InputModalities:   []string{"image"},
 		OutputModalities:  []string{"text"},
 	})
-	if err != nil {
-		t.Fatalf("grant image-only configured model: %v", err)
-	}
+	require.NoError(t, err, "grant image-only configured model")
 	imageOnlyResolved, err := integrationResolver(store).Resolve(ctx, model.Selection{
 		OrgID:                     created.Org.ID.String(),
 		ProjectID:                 created.Project.ID.String(),
 		ConfiguredModelRevisionID: imageOnlyModel.CurrentRevisionID.String(),
 	})
-	if err != nil {
-		t.Fatalf("resolve image-only effective modality: %v", err)
-	}
+	require.NoError(t, err, "resolve image-only effective modality")
 	imageOnlyCapabilities := model.CapabilitiesForClient(imageOnlyResolved.Client)
-	if len(imageOnlyCapabilities.InputModalities) != 1 || imageOnlyCapabilities.InputModalities[0] != "image" {
-		t.Fatalf("resolved image-only input modalities = %+v, want [image]", imageOnlyCapabilities.InputModalities)
-	}
-	if _, err := pool.Exec(
-		ctx,
+	require.Len(t, imageOnlyCapabilities.InputModalities, 1, "resolved image-only input modalities")
+	require.Equal(t, "image", imageOnlyCapabilities.InputModalities[0], "resolved image-only input modalities")
+	_, err = pool.Exec(ctx,
 		`UPDATE configured_models SET deleted_at = $1, updated_at = $1 WHERE org_id = $2 AND id = $3`,
-		now.Add(6*time.Second),
-		created.Org.ID,
-		configuredModel.ID,
-	); err != nil {
-		t.Fatalf("force archive configured model: %v", err)
-	}
+		now.Add(6*time.Second), created.Org.ID, configuredModel.ID)
+	require.NoError(t, err, "force archive configured model")
 	_, err = integrationResolver(store).Resolve(ctx, model.Selection{
 		OrgID:                     created.Org.ID.String(),
 		ProjectID:                 created.Project.ID.String(),
 		ConfiguredModelRevisionID: oldRevisionID.String(),
 	})
-	if !storeerr.IsNotFound(err) {
-		t.Fatalf("resolve archived configured model revision error = %v, want not found", err)
-	}
+	require.True(t, storeerr.IsNotFound(err), "resolve archived configured model revision error = %v, want not found", err)
 
 	providerArchiveConfig, err := store.Models().
 		CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
@@ -810,9 +624,7 @@ func TestResolverMaterializesConfiguredModelRevisionAndCredential(t *testing.T) 
 			BaseURL:            "https://provider-archived.example.test/v1",
 			CredentialSecretID: credential.ID,
 		})
-	if err != nil {
-		t.Fatalf("create provider archive config: %v", err)
-	}
+	require.NoError(t, err, "create provider archive config")
 	providerArchiveModel, err := store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
 		OrgID:                 created.Org.ID,
 		ModelProviderConfigID: providerArchiveConfig.ID,
@@ -821,64 +633,45 @@ func TestResolverMaterializesConfiguredModelRevisionAndCredential(t *testing.T) 
 		ContextWindowTokens:   128000,
 		MaxOutputTokens:       new(8192),
 	})
-	if err != nil {
-		t.Fatalf("create provider archive configured model: %v", err)
-	}
+	require.NoError(t, err, "create provider archive configured model")
 	_, err = store.Models().CreateProjectModelGrant(ctx, modelstore.CreateProjectModelGrantInput{
 		OrgID:             created.Org.ID,
 		ProjectID:         created.Project.ID,
 		ConfiguredModelID: providerArchiveModel.ID,
 	})
-	if err != nil {
-		t.Fatalf("grant provider archive configured model: %v", err)
-	}
+	require.NoError(t, err, "grant provider archive configured model")
 	// Public provider archive is blocked while active configured models exist;
 	// force the state to prove the resolver's fail-closed predicate.
-	if _, err := pool.Exec(
-		ctx,
+	_, err = pool.Exec(ctx,
 		`UPDATE model_provider_configs SET deleted_at = $1, updated_at = $1 WHERE org_id = $2 AND id = $3`,
-		now.Add(9*time.Second),
-		created.Org.ID,
-		providerArchiveConfig.ID,
-	); err != nil {
-		t.Fatalf("force archive provider config: %v", err)
-	}
+		now.Add(9*time.Second), created.Org.ID, providerArchiveConfig.ID)
+	require.NoError(t, err, "force archive provider config")
 	_, err = integrationResolver(store).Resolve(ctx, model.Selection{
 		OrgID:                     created.Org.ID.String(),
 		ProjectID:                 created.Project.ID.String(),
 		ConfiguredModelRevisionID: providerArchiveModel.CurrentRevisionID.String(),
 	})
-	if !storeerr.IsNotFound(err) {
-		t.Fatalf("resolve revision under archived provider config error = %v, want not found", err)
-	}
+	require.True(t, storeerr.IsNotFound(err), "resolve revision under archived provider config error = %v, want not found",
+		err)
 }
 
 func TestResolverAppliesProviderHeaders(t *testing.T) {
 	ctx := context.Background()
 	pool := integrationdb.OpenMigratedPool(t, ctx, "../../migrations")
 
-	keyWrapper, err := secrets.NewLocalKeyWrapper(
-		"resolver-test-key",
-		map[string][]byte{"resolver-test-key": []byte("0123456789abcdef0123456789abcdef")},
-	)
-	if err != nil {
-		t.Fatalf("create key wrapper: %v", err)
-	}
+	keyWrapper, err := secrets.NewLocalKeyWrapper("resolver-test-key",
+		map[string][]byte{"resolver-test-key": []byte("0123456789abcdef0123456789abcdef")})
+	require.NoError(t, err, "create key wrapper")
 	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(keyWrapper))
-	user, err := storagetest.CreateVerifiedUser(
-		ctx, pool, storagetest.CreateVerifiedUserInput{DisplayName: "Header Tester", Email: "headers@example.com"},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
+	user, err := storagetest.CreateVerifiedUser(ctx, pool,
+		storagetest.CreateVerifiedUserInput{DisplayName: "Header Tester", Email: "headers@example.com"})
+	require.NoError(t, err, "create user")
 	created, err := store.Organizations().CreateOrgForUser(ctx, orglifecycle.CreateOrgForUserInput{
 		UserID:         user.ID,
 		Name:           "Header Org",
 		IdempotencyKey: "header-org",
 	})
-	if err != nil {
-		t.Fatalf("create org: %v", err)
-	}
+	require.NoError(t, err, "create org")
 	createSecret := func(name, value string) uuid.UUID {
 		secret, _, err := store.Secrets().CreateSecret(ctx, secretstore.CreateSecretInput{
 			OrgID:     created.Org.ID,
@@ -887,9 +680,7 @@ func TestResolverAppliesProviderHeaders(t *testing.T) {
 			Material:  secrets.GenericMaterial{Value: value},
 			Actor:     modelProviderUserPrincipal(user.ID),
 		})
-		if err != nil {
-			t.Fatalf("create secret %s: %v", name, err)
-		}
+		require.NoError(t, err, "create secret %s", name)
 		return secret.ID
 	}
 	credentialID := createSecret("openai-key", "sk-provider")
@@ -904,9 +695,7 @@ func TestResolverAppliesProviderHeaders(t *testing.T) {
 		Headers:            json.RawMessage(`{"X-Team":"core","HTTP-Referer":"https://gateway.example.test"}`),
 		SecretHeaders:      json.RawMessage(`{"X-Gateway-Key":"` + gatewayKeyID.String() + `"}`),
 	})
-	if err != nil {
-		t.Fatalf("create provider config: %v", err)
-	}
+	require.NoError(t, err, "create provider config")
 	configuredModel, err := store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
 		OrgID:                 created.Org.ID,
 		ModelProviderConfigID: providerConfig.ID,
@@ -915,16 +704,13 @@ func TestResolverAppliesProviderHeaders(t *testing.T) {
 		ContextWindowTokens:   128000,
 		MaxOutputTokens:       new(8192),
 	})
-	if err != nil {
-		t.Fatalf("create configured model: %v", err)
-	}
-	if _, err := store.Models().CreateProjectModelGrant(ctx, modelstore.CreateProjectModelGrantInput{
+	require.NoError(t, err, "create configured model")
+	_, err = store.Models().CreateProjectModelGrant(ctx, modelstore.CreateProjectModelGrantInput{
 		OrgID:             created.Org.ID,
 		ProjectID:         created.Project.ID,
 		ConfiguredModelID: configuredModel.ID,
-	}); err != nil {
-		t.Fatalf("grant configured model: %v", err)
-	}
+	})
+	require.NoError(t, err, "grant configured model")
 	resolver := integrationResolver(store)
 	resolver.OpenRouterAttribution = OpenRouterAttribution{SiteURL: "https://omnara.com", AppTitle: "Omnara"}
 	requestHeaders := func() http.Header {
@@ -933,38 +719,28 @@ func TestResolverAppliesProviderHeaders(t *testing.T) {
 			ProjectID:                 created.Project.ID.String(),
 			ConfiguredModelRevisionID: configuredModel.CurrentRevisionID.String(),
 		})
-		if err != nil {
-			t.Fatalf("resolve model: %v", err)
-		}
+		require.NoError(t, err, "resolve model")
 		request, err := http.NewRequest(http.MethodPost, "https://gateway.example.test/v1/chat/completions", nil)
-		if err != nil {
-			t.Fatalf("build request: %v", err)
-		}
+		require.NoError(t, err, "build request")
 		client, ok := resolved.Client.(openaichatcompletions.Client)
-		if !ok {
-			t.Fatalf("resolved client type = %T, want openaichatcompletions.Client", resolved.Client)
-		}
-		if err := client.Auth.Apply(request); err != nil {
-			t.Fatalf("apply auth: %v", err)
-		}
+		require.True(t, ok, "resolved client type = %T, want openaichatcompletions.Client", resolved.Client)
+		require.NoError(t, client.Auth.Apply(request), "apply auth")
 		return request.Header
 	}
 
 	headers := requestHeaders()
-	if headers.Get("X-Team") != "core" || headers.Get("X-Gateway-Key") != "gw-secret" ||
-		headers.Get("Authorization") != "Bearer sk-provider" ||
-		headers.Get("Http-Referer") != "https://gateway.example.test" ||
-		headers.Get("X-Openrouter-Title") != "Omnara" {
-		t.Fatalf("request headers = %v", headers)
-	}
+	require.Equal(t, "core", headers.Get("X-Team"), "request headers = %v", headers)
+	require.Equal(t, "gw-secret", headers.Get("X-Gateway-Key"), "request headers = %v", headers)
+	require.Equal(t, "Bearer sk-provider", headers.Get("Authorization"), "request headers = %v", headers)
+	require.Equal(t, "https://gateway.example.test", headers.Get("Http-Referer"), "request headers = %v", headers)
+	require.Equal(t, "Omnara", headers.Get("X-Openrouter-Title"), "request headers = %v", headers)
 
-	if _, err := store.Secrets().DeleteSecret(ctx, secretstore.DeleteSecretInput{
+	_, err = store.Secrets().DeleteSecret(ctx, secretstore.DeleteSecretInput{
 		OrgID:    created.Org.ID,
 		SecretID: gatewayKeyID,
 		Actor:    modelProviderUserPrincipal(user.ID),
-	}); err != nil {
-		t.Fatalf("delete header secret: %v", err)
-	}
+	})
+	require.NoError(t, err, "delete header secret")
 	headers = requestHeaders()
 	if headers.Get("X-Team") != "core" || headers.Get("X-Gateway-Key") != "" ||
 		headers.Get("Authorization") != "Bearer sk-provider" {
@@ -973,13 +749,12 @@ func TestResolverAppliesProviderHeaders(t *testing.T) {
 
 	paddedKeyID := createSecret("padded-key", "gw-secret ")
 	invalidSecretHeaders := json.RawMessage(`{"X-Gateway-Key":"` + paddedKeyID.String() + `"}`)
-	if _, err := store.Models().PatchModelProviderConfig(ctx, modelstore.PatchModelProviderConfigInput{
+	_, err = store.Models().PatchModelProviderConfig(ctx, modelstore.PatchModelProviderConfigInput{
 		OrgID:         created.Org.ID,
 		ID:            providerConfig.ID,
 		SecretHeaders: &invalidSecretHeaders,
-	}); err != nil {
-		t.Fatalf("patch provider secret headers: %v", err)
-	}
+	})
+	require.NoError(t, err, "patch provider secret headers")
 	_, err = resolver.Resolve(ctx, model.Selection{
 		OrgID:                     created.Org.ID.String(),
 		ProjectID:                 created.Project.ID.String(),

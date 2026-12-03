@@ -5,11 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/stretchr/testify/require"
 )
 
 func TestSubagentStorageFailurePreservesInfrastructureError(t *testing.T) {
@@ -123,14 +123,11 @@ func TestSubagentToolInputValidation(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			err := test.validate(json.RawMessage(test.input))
 			if test.wantErr == "" {
-				if err != nil {
-					t.Fatalf("unexpected error: %v", err)
-				}
+				require.NoError(t, err, "unexpected error")
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), test.wantErr) {
-				t.Fatalf("error = %v, want mention of %q", err, test.wantErr)
-			}
+			require.Error(t, err, "error")
+			require.Contains(t, err.Error(), test.wantErr, "error")
 		})
 	}
 }
@@ -177,32 +174,23 @@ func TestStopAgentInBackgroundDeletesReleasedMachines(t *testing.T) {
 		Executor:      Executor{MachinePoolManager: manager},
 		CommandResult: machines,
 	})
-	if err != nil {
-		t.Fatalf("stop agent background: %v", err)
-	}
-	if len(manager.deleted) != 1 || len(manager.deleted[0]) != 2 {
-		t.Fatalf("deleted batches = %+v, want one batch of two machines", manager.deleted)
-	}
-	if err := stopAgentInBackground(context.Background(), backgroundToolContext{
+	require.NoError(t, err, "stop agent background")
+	require.Len(t, manager.deleted, 1, "deleted batches")
+	require.Len(t, manager.deleted[0], 2, "deleted batches")
+	require.NoError(t, stopAgentInBackground(context.Background(), backgroundToolContext{
 		Executor:      Executor{MachinePoolManager: manager},
 		CommandResult: []executionstore.MachineRecord(nil),
-	}); err != nil {
-		t.Fatalf("stop agent background without machines: %v", err)
-	}
-	if len(manager.deleted) != 1 {
-		t.Fatalf("a stop that released no machines must not call delete, got %d batches", len(manager.deleted))
-	}
+	}), "stop agent background without machines")
+	require.Equal(t, 1, len(manager.deleted), "a stop that released no machines must not call delete")
 	err = stopAgentInBackground(context.Background(), backgroundToolContext{
 		Executor: Executor{MachinePoolManager: manager},
 	})
-	if err == nil || !strings.Contains(err.Error(), "command result") {
-		t.Fatalf("stop agent background with a missing command result: err = %v, want a wiring error", err)
-	}
+	require.Error(t, err, "stop agent background with a missing command result")
+	require.Contains(t, err.Error(), "command result", "stop agent background with a missing command result")
 	err = provisionSubagentMachinesInBackground(context.Background(), backgroundToolContext{
 		Executor:      Executor{MachinePoolManager: manager},
 		CommandResult: machines,
 	})
-	if err == nil || !strings.Contains(err.Error(), "command result") {
-		t.Fatalf("spawn agent background with a wrong command result: err = %v, want a wiring error", err)
-	}
+	require.Error(t, err, "spawn agent background with a wrong command result")
+	require.Contains(t, err.Error(), "command result", "spawn agent background with a wrong command result")
 }

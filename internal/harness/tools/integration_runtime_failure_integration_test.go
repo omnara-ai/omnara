@@ -143,9 +143,8 @@ func testRuntimeFailureGitHub(t *testing.T, loseLease bool) {
 			}}})
 		case "/repos/owner/repo/pulls/7":
 			if loseLease {
-				if err := f.Store.Execution().ReleaseAgentRuntimeLock(
-					t.Context(), f.Agent.ProjectID, f.Agent.ID, f.Lock.ID,
-				); err != nil {
+				if err := f.Store.Execution().ReleaseAgentRuntimeLock(t.Context(), f.Agent.ProjectID, f.Agent.ID,
+					f.Lock.ID); err != nil {
 					t.Error(err)
 				}
 			}
@@ -182,10 +181,13 @@ func testRuntimeFailureGitHub(t *testing.T, loseLease bool) {
 }
 
 func TestRuntimeFailureRechecksAuthorityBeforeSend(t *testing.T) {
+	t.Parallel()
 	for _, change := range []string{
 		"credential rotated", "credential deleted", "setup changed", "owner retired", "lease lost",
 	} {
 		t.Run(change, func(t *testing.T) {
+			t.Parallel()
+
 			f := newIntegrationToolFixture(t, t.Context(), "runtime-authority")
 			markRuntimeLaunchOwner(t, f)
 			var posts atomic.Int32

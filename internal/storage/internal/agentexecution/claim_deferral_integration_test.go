@@ -12,6 +12,7 @@ import (
 )
 
 func TestDeferClaimPreservesChangedWakeup(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	f := migratedExecutionFixture(t)
 	agent := f.create(t, uuid.New(), uuid.Nil)

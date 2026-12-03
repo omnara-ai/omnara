@@ -43,13 +43,10 @@ func TestExecutionSchemaContracts(t *testing.T) {
 		"tool_calls_output_incomplete_idx",
 		"tool_calls_output_runnable_idx", "model_call_contexts_turn_kind_idx", "agent_events_output_boundary_idx"} {
 		var valid bool
-		require.NoError(
-			t,
-			f.pool.QueryRow(t.Context(), `
+		require.NoError(t, f.pool.QueryRow(t.Context(), `
 SELECT indisvalid AND indisready FROM pg_index WHERE indexrelid=$1::regclass
 `, index).
-				Scan(&valid),
-		)
+			Scan(&valid))
 		require.True(t, valid, index)
 	}
 	for _, tc := range []struct {
@@ -64,12 +61,8 @@ SELECT indisvalid AND indisready FROM pg_index WHERE indexrelid=$1::regclass
 			otherOutput},
 	} {
 		t.Run(tc.column, func(t *testing.T) {
-			_, err := f.pool.Exec(
-				t.Context(),
-				`UPDATE agent_execution_state SET `+tc.column+`=$2 WHERE agent_id=$1`,
-				a,
-				tc.value,
-			)
+			_, err := f.pool.Exec(t.Context(), `UPDATE agent_execution_state SET `+tc.column+`=$2 WHERE agent_id=$1`, a,
+				tc.value)
 			var constraint *pgconn.PgError
 			require.ErrorAs(t, err, &constraint)
 			require.Equal(t, "23503", constraint.Code)
@@ -110,10 +103,8 @@ created_at,updated_at)
 	)
 	require.NoError(t, err)
 	var childRoot uuid.UUID
-	require.NoError(
-		t,
-		f.pool.QueryRow(t.Context(), `SELECT root_agent_id FROM agents WHERE id=$1`, child).Scan(&childRoot),
-	)
+	require.NoError(t,
+		f.pool.QueryRow(t.Context(), `SELECT root_agent_id FROM agents WHERE id=$1`, child).Scan(&childRoot))
 	require.Equal(t, a, childRoot)
 	require.NotEqual(t, output, otherOutput)
 	for _, tc := range []struct {
@@ -146,6 +137,7 @@ created_at,updated_at)
 }
 
 func TestExecutionReconstructionIgnoresCorruptHead(t *testing.T) {
+	t.Parallel()
 	f := releasedExecutionFixture(t)
 	agent := f.agent(t)
 	turn, input := f.opening(t, agent, 1, uuid.Nil, "content")
@@ -169,14 +161,11 @@ agent_id=$1
 		require.Equal(t, []uuid.UUID{input}, rebuilt.Selection.Model.Opening.InputIDs)
 	}
 	var unchanged bool
-	require.NoError(
-		t,
-		u.DB().
-			QueryRow(t.Context(), `
+	require.NoError(t, u.DB().
+		QueryRow(t.Context(), `
 SELECT normal_context_id IS NULL FROM agent_execution_state WHERE agent_id=$1
 `, agent).
-			Scan(&unchanged),
-	)
+		Scan(&unchanged))
 	require.True(t, unchanged)
 	require.NoError(t, u.Commit(t.Context(), "corrupt head"))
 	u, h = f.handle(t, agent)
@@ -225,14 +214,9 @@ func TestExecutionFactPlans(t *testing.T) {
 			query, unquoteErr := strconv.Unquote(literal.Value)
 			require.NoError(t, unquoteErr)
 			if !strings.HasPrefix(query, "-- name: Load") && !strings.HasPrefix(query, "-- name: Capture") &&
-				!strings.HasPrefix(
-					query,
-					"-- name: PublishExecution ",
-				) &&
-				!strings.HasPrefix(query,
-					"-- name: ListExecutionIntegrationTargetAgents ") &&
-				!strings.HasPrefix(query,
-					"-- name: ClearExecutionIntegrationTargets ") {
+				!strings.HasPrefix(query, "-- name: PublishExecution ") &&
+				!strings.HasPrefix(query, "-- name: ListExecutionIntegrationTargetAgents ") &&
+				!strings.HasPrefix(query, "-- name: ClearExecutionIntegrationTargets ") {
 				return true
 			}
 			name := strings.Fields(query)[2]
@@ -280,6 +264,7 @@ func TestExecutionFactPlans(t *testing.T) {
 }
 
 func TestExecutionRootBackfill(t *testing.T) {
+	t.Parallel()
 	f := releasedExecutionFixture(t)
 	root := f.agent(t)
 	child, grandchild := uuid.New(), uuid.New()
@@ -290,10 +275,7 @@ func TestExecutionRootBackfill(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, applyExecutionCutover(t.Context(), f.pool))
 	var roots []uuid.UUID
-	require.NoError(
-		t,
-		f.pool.QueryRow(t.Context(), `SELECT array_agg(root_agent_id) FROM agents`).Scan(&roots),
-	)
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT array_agg(root_agent_id) FROM agents`).Scan(&roots))
 	require.Equal(t, []uuid.UUID{root, root, root}, roots)
 	_, h := f.handle(t, grandchild)
 	snapshot, err := h.ReconstructExecution(t.Context())
@@ -302,6 +284,7 @@ func TestExecutionRootBackfill(t *testing.T) {
 }
 
 func TestExecutionRootBackfillRejectsCycle(t *testing.T) {
+	t.Parallel()
 	f := releasedExecutionFixture(t)
 	a, b := uuid.New(), uuid.New()
 	_, err := f.pool.Exec(t.Context(), `INSERT INTO agents(id,parent_agent_id,subagent_key,

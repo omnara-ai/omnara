@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/stretchr/testify/require"
 )
 
 type fakeAPI struct {
@@ -161,9 +162,7 @@ func testMachineProvisioning(t *testing.T, image string, cpu, memoryMB int) exec
 	t.Helper()
 	options := map[string]json.RawMessage{}
 	raw, err := json.Marshal(image)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	options["image"] = raw
 	return executionstore.MachineProvisioningConfig{CPU: &cpu, MemoryMB: &memoryMB, ProviderOptions: options}
 }

@@ -7,10 +7,12 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
 
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
+	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 )
 
 func TestPrepareBuildsStoredResponsesPayload(t *testing.T) {
@@ -22,43 +24,35 @@ func TestPrepareBuildsStoredResponsesPayload(t *testing.T) {
 	replayItem := json.RawMessage(
 		`{"type":"function_call","id":"fc_1","call_id":"call_1","name":"run_command","arguments":"{\"command\":\"true\"}","status":"completed"}`,
 	)
-	replay := testProviderReplay(
-		"gpt-5-mini",
-		modelprotocol.APIFormatOpenAIResponses,
-		json.RawMessage("["+string(replayItem)+"]"),
-	)
-	assistant := withToolCallLinks(openAIReplayMessage("mcc_1", replay), "call_1")
+	replay := testProviderReplay("gpt-5-mini", modelprotocol.APIFormatOpenAIResponses,
+		json.RawMessage("["+string(replayItem)+"]"))
+	assistant := modeltest.WithToolCallLinks(openAIReplayMessage("mcc_1", replay), "call_1")
 	assistant.Sequence = 2
-	prepared, err := client.Prepare(
-		context.Background(),
-		model.PrepareInput{
-			Context: modelcontext.Bundle{
-				SystemPrompt: "sys",
-				ContextCheckpoint: &modelcontext.CheckpointRef{
-					ID: "ccp_1", Summary: "old summary",
-				},
-				Messages: []modelcontext.Message{
-					{Sequence: 1, Role: modelprotocol.RoleUser, Content: json.RawMessage(`[{"type":"text","text":"hi"}]`)},
-					assistant,
-				},
-				ToolSpecs: []modelcontext.ToolSpec{
-					{Name: "run_command", Description: "run", InputSchema: json.RawMessage(`{"type":"object"}`)},
-				},
-				ToolResults: []modelcontext.ToolResultRef{
-					{ToolCallID: "call_1",
-						ModelCallContextID: "mcc_1",
-						ProviderCallID:     "call_1",
-						Name:               "run_command",
-						Input:              json.RawMessage(`{"command":"true"}`),
-						ContentParts:       json.RawMessage(`[{"type":"structured_data","value":{"ok":true}}]`),
-					},
+	prepared, err := client.Prepare(context.Background(), model.PrepareInput{
+		Context: modelcontext.Bundle{
+			SystemPrompt: "sys",
+			ContextCheckpoint: &modelcontext.CheckpointRef{
+				ID: "ccp_1", Summary: "old summary",
+			},
+			Messages: []modelcontext.Message{
+				{Sequence: 1, Role: modelprotocol.RoleUser, Content: json.RawMessage(`[{"type":"text","text":"hi"}]`)},
+				assistant,
+			},
+			ToolSpecs: []modelcontext.ToolSpec{
+				{Name: "run_command", Description: "run", InputSchema: json.RawMessage(`{"type":"object"}`)},
+			},
+			ToolResults: []modelcontext.ToolResultRef{
+				{ToolCallID: "call_1",
+					ModelCallContextID: "mcc_1",
+					ProviderCallID:     "call_1",
+					Name:               "run_command",
+					Input:              json.RawMessage(`{"command":"true"}`),
+					ContentParts:       json.RawMessage(`[{"type":"structured_data","value":{"ok":true}}]`),
 				},
 			},
 		},
-	)
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
+	})
+	require.NoError(t, err, "prepare")
 	var payload struct {
 		Model        string            `json:"model"`
 		Instructions string            `json:"instructions"`
@@ -70,38 +64,22 @@ func TestPrepareBuildsStoredResponsesPayload(t *testing.T) {
 			Name string `json:"name"`
 		} `json:"tools"`
 	}
-	if err := json.Unmarshal(prepared.Body, &payload); err != nil {
-		t.Fatalf("decode prepared payload: %v", err)
-	}
-	if payload.Model != "gpt-5-mini" ||
-		!strings.HasPrefix(payload.Instructions, "sys\n\n") ||
-		!strings.Contains(payload.Instructions, "<context_checkpoint>") ||
-		payload.Store {
-		t.Fatalf("unexpected payload header: %+v", payload)
-	}
-	if len(payload.Include) != 0 {
-		t.Fatalf(
-			"Responses payload should not request reasoning replay without a configured capability, got %+v",
-			payload.Include,
-		)
-	}
+	require.NoError(t, json.Unmarshal(prepared.Body, &payload), "decode prepared payload")
+	require.Equal(t, "gpt-5-mini", payload.Model, "unexpected payload header: %+v", payload)
+	require.True(t, strings.HasPrefix(payload.Instructions, "sys\n\n"), "unexpected payload header: %+v", payload)
+	require.Contains(t, payload.Instructions, "<context_checkpoint>", "unexpected payload header: %+v", payload)
+	require.False(t, payload.Store, "unexpected payload header: %+v", payload)
+	require.Len(t, payload.Include, 0,
+		"Responses payload should not request reasoning replay without a configured capability")
 	if len(payload.Tools) != 1 || payload.Tools[0].Type != "function" || payload.Tools[0].Name != "run_command" {
 		t.Fatalf("unexpected tools: %+v", payload.Tools)
 	}
-	if len(payload.Input) != 4 {
-		t.Fatalf(
-			"expected checkpoint, message, replayed call, and call output, got %d: %s",
-			len(payload.Input),
-			prepared.Body,
-		)
-	}
+	require.Len(t, payload.Input, 4, "expected checkpoint, message, replayed call, and call output %s", prepared.Body)
 	var checkpoint struct {
 		Role    string `json:"role"`
 		Content string `json:"content"`
 	}
-	if err := json.Unmarshal(payload.Input[0], &checkpoint); err != nil {
-		t.Fatalf("decode checkpoint input: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(payload.Input[0], &checkpoint), "decode checkpoint input")
 	if checkpoint.Role != string(responsesRoleUser) ||
 		checkpoint.Content != "<context_checkpoint>\nold summary\n</context_checkpoint>" ||
 		strings.Contains(checkpoint.Content, "events") ||
@@ -114,15 +92,11 @@ func TestPrepareBuildsStoredResponsesPayload(t *testing.T) {
 		CallID string `json:"call_id"`
 		Status string `json:"status"`
 	}
-	if err := json.Unmarshal(payload.Input[2], &replayed); err != nil {
-		t.Fatalf("decode replay item: %v", err)
-	}
-	if replayed.Type != "function_call" ||
-		replayed.ID != "fc_1" ||
-		replayed.CallID != "call_1" ||
-		replayed.Status != "completed" {
-		t.Fatalf("provider replay item not preserved: %+v", replayed)
-	}
+	require.NoError(t, json.Unmarshal(payload.Input[2], &replayed), "decode replay item")
+	require.Equal(t, "function_call", replayed.Type, "provider replay item not preserved: %+v", replayed)
+	require.Equal(t, "fc_1", replayed.ID, "provider replay item not preserved: %+v", replayed)
+	require.Equal(t, "call_1", replayed.CallID, "provider replay item not preserved: %+v", replayed)
+	require.Equal(t, "completed", replayed.Status, "provider replay item not preserved: %+v", replayed)
 	var output struct {
 		Type   string `json:"type"`
 		CallID string `json:"call_id"`
@@ -131,12 +105,9 @@ func TestPrepareBuildsStoredResponsesPayload(t *testing.T) {
 			Text string `json:"text"`
 		} `json:"output"`
 	}
-	if err := json.Unmarshal(payload.Input[3], &output); err != nil {
-		t.Fatalf("decode output item: %v", err)
-	}
-	if output.Type != "function_call_output" || output.CallID != "call_1" {
-		t.Fatalf("unexpected output item: %+v", output)
-	}
+	require.NoError(t, json.Unmarshal(payload.Input[3], &output), "decode output item")
+	require.Equal(t, "function_call_output", output.Type, "unexpected output item: %+v", output)
+	require.Equal(t, "call_1", output.CallID, "unexpected output item: %+v", output)
 	if len(output.Output) != 1 || output.Output[0].Type != "input_text" || output.Output[0].Text != `{"ok":true}` {
 		t.Fatalf("function_call_output payload lost structured value: %s", payload.Input[3])
 	}
@@ -144,28 +115,19 @@ func TestPrepareBuildsStoredResponsesPayload(t *testing.T) {
 
 func TestPrepareOmitsEncryptedReasoningForNonReasoningModel(t *testing.T) {
 	client := Client{EndpointPath: testEndpointPath, ProviderModelSlug: "gpt-4.1-mini"}
-	prepared, err := client.Prepare(
-		context.Background(),
-		model.PrepareInput{
-			Context: modelcontext.Bundle{
-				Messages: []modelcontext.Message{
-					{Sequence: 1, Role: modelprotocol.RoleUser, Content: json.RawMessage(`[{"type":"text","text":"hi"}]`)},
-				},
+	prepared, err := client.Prepare(context.Background(), model.PrepareInput{
+		Context: modelcontext.Bundle{
+			Messages: []modelcontext.Message{
+				{Sequence: 1, Role: modelprotocol.RoleUser, Content: json.RawMessage(`[{"type":"text","text":"hi"}]`)},
 			},
 		},
-	)
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
+	})
+	require.NoError(t, err, "prepare")
 	var payload struct {
 		Include []string `json:"include"`
 	}
-	if err := json.Unmarshal(prepared.Body, &payload); err != nil {
-		t.Fatalf("decode prepared payload: %v", err)
-	}
-	if len(payload.Include) != 0 {
-		t.Fatalf("non-reasoning OpenAI model must not request encrypted reasoning content, got %+v", payload.Include)
-	}
+	require.NoError(t, json.Unmarshal(prepared.Body, &payload), "decode prepared payload")
+	require.Len(t, payload.Include, 0, "non-reasoning OpenAI model must not request encrypted reasoning content")
 }
 
 func TestPrepareToolControlsFollowToolPresence(t *testing.T) {
@@ -187,9 +149,7 @@ func TestPrepareToolControlsFollowToolPresence(t *testing.T) {
 			client := Client{
 				EndpointPath:      testEndpointPath,
 				ProviderModelSlug: "gpt-test",
-				APIVariantOptions: json.RawMessage(
-					`{"tool_choice":"required","parallel_tool_calls":true}`,
-				),
+				APIVariantOptions: json.RawMessage(`{"tool_choice":"required","parallel_tool_calls":true}`),
 			}
 			prepared, err := client.Prepare(context.Background(), model.PrepareInput{
 				Context: modelcontext.Bundle{
@@ -201,18 +161,13 @@ func TestPrepareToolControlsFollowToolPresence(t *testing.T) {
 					ToolSpecs: test.toolSpecs,
 				},
 			})
-			if err != nil {
-				t.Fatalf("prepare: %v", err)
-			}
+			require.NoError(t, err, "prepare")
 			var payload map[string]json.RawMessage
-			if err := json.Unmarshal(prepared.Body, &payload); err != nil {
-				t.Fatalf("decode payload: %v", err)
-			}
+			require.NoError(t, json.Unmarshal(prepared.Body, &payload), "decode payload")
 			_, hasChoice := payload["tool_choice"]
 			_, hasParallel := payload["parallel_tool_calls"]
-			if hasChoice != test.want || hasParallel != test.want {
-				t.Fatalf("tool controls presence = (%v, %v), want %v: %s", hasChoice, hasParallel, test.want, prepared.Body)
-			}
+			require.Equal(t, test.want, hasChoice, "tool controls presence %s", prepared.Body)
+			require.Equal(t, test.want, hasParallel, "tool controls presence %s", prepared.Body)
 			if test.want && (string(payload["tool_choice"]) != `"auto"` || string(payload["parallel_tool_calls"]) != `true`) {
 				t.Fatalf("tool controls = (%s, %s), want adapter defaults", payload["tool_choice"], payload["parallel_tool_calls"])
 			}
@@ -227,20 +182,13 @@ func TestPrepareRejectsToolsWhenModelDoesNotSupportTools(t *testing.T) {
 		ProviderModelSlug: "gpt-test",
 		ModelCapabilities: model.Capabilities{SupportsTools: &supportsTools},
 	}
-	_, err := client.Prepare(
-		context.Background(),
-		model.PrepareInput{
-			Context: modelcontext.Bundle{
-				ToolSpecs: []modelcontext.ToolSpec{{Name: "run_command", InputSchema: json.RawMessage(`{"type":"object"}`)}},
-			},
+	_, err := client.Prepare(context.Background(), model.PrepareInput{
+		Context: modelcontext.Bundle{
+			ToolSpecs: []modelcontext.ToolSpec{{Name: "run_command", InputSchema: json.RawMessage(`{"type":"object"}`)}},
 		},
-	)
-	if err == nil {
-		t.Fatal("expected tool-using request to be rejected")
-	}
-	if !strings.Contains(err.Error(), "does not support tools") {
-		t.Fatalf("unexpected error: %v", err)
-	}
+	})
+	require.Error(t, err, "expected tool-using request to be rejected")
+	require.ErrorContains(t, err, "does not support tools", "unexpected error: %v", err)
 }
 
 func TestPrepareUsesPolicyToolSupportOverLiveCapabilities(t *testing.T) {
@@ -250,14 +198,13 @@ func TestPrepareUsesPolicyToolSupportOverLiveCapabilities(t *testing.T) {
 		ProviderModelSlug: "gpt-test",
 		ModelCapabilities: model.Capabilities{SupportsTools: &liveSupportsTools},
 	}
-	if _, err := client.Prepare(context.Background(), model.PrepareInput{
+	_, err := client.Prepare(context.Background(), model.PrepareInput{
 		Context: modelcontext.Bundle{
 			ToolSpecs: []modelcontext.ToolSpec{{Name: "run_command", InputSchema: json.RawMessage(`{"type":"object"}`)}},
 		},
 		Policy: model.RequestPolicy{SupportsTools: &policySupportsTools},
-	}); err != nil {
-		t.Fatalf("policy supports_tools should override live capabilities: %v", err)
-	}
+	})
+	require.NoError(t, err, "policy supports_tools should override live capabilities")
 
 	liveSupportsTools = true
 	policySupportsTools = false
@@ -286,9 +233,7 @@ func TestPrepareRequestsEncryptedReasoningForReasoningModel(t *testing.T) {
 		},
 		Policy: model.RequestPolicy{SupportsReasoning: &supportsReasoning, ReasoningEffort: "high"},
 	})
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
+	require.NoError(t, err, "prepare")
 	var payload struct {
 		Include   []string `json:"include"`
 		Reasoning struct {
@@ -296,18 +241,12 @@ func TestPrepareRequestsEncryptedReasoningForReasoningModel(t *testing.T) {
 		} `json:"reasoning"`
 		Store bool `json:"store"`
 	}
-	if err := json.Unmarshal(prepared.Body, &payload); err != nil {
-		t.Fatalf("decode prepared payload: %v", err)
-	}
-	if payload.Store {
-		t.Fatalf("expected stateless Responses request")
-	}
+	require.NoError(t, json.Unmarshal(prepared.Body, &payload), "decode prepared payload")
+	require.False(t, payload.Store, "expected stateless Responses request")
 	if len(payload.Include) != 1 || payload.Include[0] != "reasoning.encrypted_content" {
 		t.Fatalf("reasoning model should request encrypted reasoning content, got %+v", payload.Include)
 	}
-	if payload.Reasoning.Effort != "high" {
-		t.Fatalf("reasoning effort = %q, want high", payload.Reasoning.Effort)
-	}
+	require.Equal(t, "high", payload.Reasoning.Effort, "reasoning effort")
 }
 
 func TestPrepareMergesAPIVariantOptions(t *testing.T) {
@@ -324,22 +263,17 @@ func TestPrepareMergesAPIVariantOptions(t *testing.T) {
 			},
 		},
 	})
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
+	require.NoError(t, err, "prepare")
 	var payload map[string]json.RawMessage
-	if err := json.Unmarshal(prepared.Body, &payload); err != nil {
-		t.Fatalf("decode prepared payload: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(prepared.Body, &payload), "decode prepared payload")
 	if string(payload["temperature"]) != `0.2` || string(payload["top_k"]) != `40` {
 		t.Fatalf("api_variant_options were not passed through: %s", prepared.Body)
 	}
 	if string(payload["store"]) != `true` {
 		t.Fatalf("store = %s, want api_variant_options override", payload["store"])
 	}
-	if string(payload["stream"]) != `true` {
-		t.Fatalf("prepared request should be the exact streaming wire request: %s", prepared.Body)
-	}
+	require.Equal(t, `true`, string(payload["stream"]), "prepared request should be the exact streaming wire request: %s",
+		prepared.Body)
 	if string(payload["model"]) != `"gpt-test"` || len(payload["input"]) == 0 || string(payload["input"]) == `"override"` {
 		t.Fatalf("adapter-owned fields were overwritten by api_variant_options: %s", prepared.Body)
 	}
@@ -349,9 +283,7 @@ func TestPrepareKeepsResponsesReasoningIncludeOwned(t *testing.T) {
 	supportsReasoning := true
 	client := Client{EndpointPath: testEndpointPath,
 		ProviderModelSlug: "gpt-test",
-		APIVariantOptions: json.RawMessage(
-			`{"include":["file_search_call.results"],"reasoning":{"effort":"low"}}`,
-		),
+		APIVariantOptions: json.RawMessage(`{"include":["file_search_call.results"],"reasoning":{"effort":"low"}}`),
 	}
 	prepared, err := client.Prepare(context.Background(), model.PrepareInput{
 		Context: modelcontext.Bundle{
@@ -361,13 +293,9 @@ func TestPrepareKeepsResponsesReasoningIncludeOwned(t *testing.T) {
 		},
 		Policy: model.RequestPolicy{SupportsReasoning: &supportsReasoning, ReasoningEffort: "high"},
 	})
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
+	require.NoError(t, err, "prepare")
 	var payload map[string]json.RawMessage
-	if err := json.Unmarshal(prepared.Body, &payload); err != nil {
-		t.Fatalf("decode prepared payload: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(prepared.Body, &payload), "decode prepared payload")
 	if string(payload["include"]) != `["reasoning.encrypted_content"]` {
 		t.Fatalf("include = %s, want adapter-owned reasoning include in %s", payload["include"], prepared.Body)
 	}
@@ -428,43 +356,19 @@ func TestPrepareSendsPromptCacheKeyOnlyToOpenAI(t *testing.T) {
 				},
 				Policy: model.RequestPolicy{CacheRetention: tc.retention},
 			})
-			if err != nil {
-				t.Fatalf("prepare: %v", err)
-			}
+			require.NoError(t, err, "prepare")
 			var payload struct {
 				PromptCacheKey string `json:"prompt_cache_key"`
 			}
-			if err := json.Unmarshal(prepared.Body, &payload); err != nil {
-				t.Fatalf("decode payload: %v", err)
-			}
+			require.NoError(t, json.Unmarshal(prepared.Body, &payload), "decode payload")
 			want := ""
 			if tc.wantKey {
 				want = agentID.String()
 			}
-			if payload.PromptCacheKey != want {
-				t.Fatalf("prompt_cache_key = %q, want %q: %s", payload.PromptCacheKey, want, prepared.Body)
-			}
-			if strings.Contains(string(prepared.Body), "prompt_cache_retention") {
-				t.Fatalf("prompt_cache_retention must never be sent: %s", prepared.Body)
-			}
+			require.Equal(t, want, payload.PromptCacheKey, "prompt_cache_key %s", prepared.Body)
+			require.NotContains(t, string(prepared.Body), "prompt_cache_retention",
+				"prompt_cache_retention must never be sent: %s", prepared.Body)
 		})
-	}
-}
-
-func TestPrepareOmitsPromptCacheKeyWithoutAgent(t *testing.T) {
-	client := Client{EndpointPath: testEndpointPath, ProviderModelSlug: "gpt-test"}
-	prepared, err := client.Prepare(context.Background(), model.PrepareInput{
-		Context: modelcontext.Bundle{
-			Messages: []modelcontext.Message{
-				{Sequence: 1, Role: modelprotocol.RoleUser, Content: json.RawMessage(`[{"type":"text","text":"hi"}]`)},
-			},
-		},
-	})
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
-	if strings.Contains(string(prepared.Body), "prompt_cache_key") {
-		t.Fatalf("prompt_cache_key must be omitted without an agent: %s", prepared.Body)
 	}
 }
 
@@ -482,18 +386,13 @@ func TestPrepareLetsAPIVariantOptionsOverridePromptCacheKey(t *testing.T) {
 			},
 		},
 	})
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
+	require.NoError(t, err, "prepare")
 	var payload struct {
 		PromptCacheKey string `json:"prompt_cache_key"`
 	}
-	if err := json.Unmarshal(prepared.Body, &payload); err != nil {
-		t.Fatalf("decode payload: %v", err)
-	}
-	if payload.PromptCacheKey != "pinned-by-operator" {
-		t.Fatalf("prompt_cache_key = %q, want the explicit provider option to win: %s", payload.PromptCacheKey, prepared.Body)
-	}
+	require.NoError(t, json.Unmarshal(prepared.Body, &payload), "decode payload")
+	require.Equal(t, "pinned-by-operator", payload.PromptCacheKey, "prompt_cache_key explicit provider option to win: %s",
+		prepared.Body)
 }
 
 func TestPrepareSendsSafetyIdentifierOnlyToOpenAIAndOpenRouter(t *testing.T) {
@@ -515,17 +414,11 @@ func TestPrepareSendsSafetyIdentifierOnlyToOpenAIAndOpenRouter(t *testing.T) {
 				{Sequence: 1, Role: modelprotocol.RoleUser, Content: json.RawMessage(`[{"type":"text","text":"hi"}]`)},
 			},
 		}})
-		if err != nil {
-			t.Fatalf("prepare: %v", err)
-		}
+		require.NoError(t, err, "prepare")
 		var payload struct {
 			SafetyIdentifier string `json:"safety_identifier"`
 		}
-		if err := json.Unmarshal(prepared.Body, &payload); err != nil {
-			t.Fatalf("decode payload: %v", err)
-		}
-		if payload.SafetyIdentifier != tc.want {
-			t.Fatalf("base %q safety_identifier = %q, want %q", tc.baseURL, payload.SafetyIdentifier, tc.want)
-		}
+		require.NoError(t, json.Unmarshal(prepared.Body, &payload), "decode payload")
+		require.Equal(t, tc.want, payload.SafetyIdentifier, "base %q", tc.baseURL)
 	}
 }

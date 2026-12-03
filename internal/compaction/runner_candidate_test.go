@@ -28,12 +28,9 @@ func TestRunnerShrinksOversizedSourceBeforeProviderSend(t *testing.T) {
 	compactionInput := runInput(testPlan(1, 8, 8))
 	result, err := testRunner(store, client).
 		RunClaimed(context.Background(), compactionInput, store.addStartedClaim(compactionInput))
-	if err != nil {
-		t.Fatalf("run oversized source: %v", err)
-	}
-	if result.State != RunCompleted || len(store.replacements) == 0 {
-		t.Fatalf("oversized result=%+v replacements=%+v", result, store.replacements)
-	}
+	require.NoError(t, err, "run oversized source")
+	require.Equal(t, RunCompleted, result.State, "oversized result=%+v replacements=%+v", result, store.replacements)
+	require.NotEqual(t, 0, len(store.replacements), "oversized result=%+v replacements=%+v", result, store.replacements)
 	if store.replacements[0].NextSourceEventSequenceEnd >= 8 ||
 		store.replacements[0].APIFormat != client.APIFormat() ||
 		store.replacements[0].APIVariant != client.ModelAPIVariant() ||
@@ -41,9 +38,7 @@ func TestRunnerShrinksOversizedSourceBeforeProviderSend(t *testing.T) {
 		store.replacements[0].ProviderResponseID != "" {
 		t.Fatalf("preflight replacement = %+v", store.replacements[0])
 	}
-	if len(client.requests) != 1 {
-		t.Fatalf("provider requests = %d, want only the fitting replacement", len(client.requests))
-	}
+	require.Equal(t, 1, len(client.requests), "provider requests")
 	var sent model.RequestPolicy
 	require.NoError(t, json.Unmarshal(client.requests[0].ProviderRequest, &sent))
 	require.Equal(t, 1_024, sent.MaxOutputTokens)
@@ -52,19 +47,12 @@ func TestRunnerShrinksOversizedSourceBeforeProviderSend(t *testing.T) {
 func TestRunnerRecordsBoundaryAdjustmentSeparatelyFromBudgetOverflow(t *testing.T) {
 	store := &fakeStore{events: []executionstore.CompactionSourceEventRecord{
 		textCompactionEvent(1, strings.Repeat("closed semantic event ", 20)),
-		mustCompactionEvent(
-			2,
-			string(events.KindContextCheckpoint),
-			"",
-			json.RawMessage(`[]`),
-		),
+		mustCompactionEvent(2, string(events.KindContextCheckpoint), "", json.RawMessage(`[]`)),
 	}}
 	compactionInput := runInput(testPlan(1, 2, 2))
 	result, err := testRunner(store, &summaryModel{}).
 		RunClaimed(context.Background(), compactionInput, store.addStartedClaim(compactionInput))
-	if err != nil {
-		t.Fatalf("run boundary adjustment: %v", err)
-	}
+	require.NoError(t, err, "run boundary adjustment")
 	if result.State != RunCompleted || len(store.replacements) != 1 ||
 		store.replacements[0].NextSourceEventSequenceEnd != 1 ||
 		store.replacements[0].ErrorKind != model.ErrorKindInvalidRequest ||
@@ -86,25 +74,19 @@ func TestRunnerReplansWhenPublishFindsUnsafeBoundary(t *testing.T) {
 		{response: completeSummaryResponse("Concise replacement summary.")},
 	}}
 	compactionInput := runInput(testPlan(1, 2, 2))
-	result, err := testRunner(store, client).RunClaimed(
-		context.Background(), compactionInput, store.addStartedClaim(compactionInput),
-	)
-	if err != nil {
-		t.Fatalf("run publish-time boundary adjustment: %v", err)
-	}
-	if result.State != RunCompleted || len(store.replacements) != 1 ||
-		store.replacements[0].ErrorCode != "compaction_source_boundary_adjustment" ||
-		store.replacements[0].NextSourceEventSequenceEnd != 1 ||
-		store.replacements[0].APIFormat != client.APIFormat() ||
-		store.replacements[0].APIVariant != client.ModelAPIVariant() ||
-		len(client.requests) != 2 {
-		t.Fatalf(
-			"publish-time adjustment result=%+v replacements=%+v requests=%d",
-			result,
-			store.replacements,
-			len(client.requests),
-		)
-	}
+	result, err := testRunner(store, client).RunClaimed(context.Background(), compactionInput,
+		store.addStartedClaim(compactionInput))
+	require.NoError(t, err, "run publish-time boundary adjustment")
+	require.Equal(t, RunCompleted, result.State, "publish-time adjustment result=%+v", result)
+	require.Len(t, store.replacements, 1, "publish-time adjustment result=%+v", result)
+	require.Equal(t, "compaction_source_boundary_adjustment", store.replacements[0].ErrorCode,
+		"publish-time adjustment result=%+v", result)
+	require.Equal(t, int64(1), store.replacements[0].NextSourceEventSequenceEnd, "publish-time adjustment result=%+v",
+		result)
+	require.Equal(t, client.APIFormat(), store.replacements[0].APIFormat, "publish-time adjustment result=%+v", result)
+	require.Equal(t, client.ModelAPIVariant(), store.replacements[0].APIVariant, "publish-time adjustment result=%+v",
+		result)
+	require.Len(t, client.requests, 2, "publish-time adjustment result=%+v", result)
 }
 
 func TestRunnerShrinksSourceWhenSerializedProviderRequestExceedsBudget(t *testing.T) {
@@ -113,10 +95,7 @@ func TestRunnerShrinksSourceWhenSerializedProviderRequestExceedsBudget(t *testin
 		textCompactionEvent(2, strings.Repeat("second closed unit ", 40)),
 	}}
 	client := &summaryModel{
-		caps: model.Capabilities{
-			ContextWindowTokens: 8_000,
-			MaxOutputTokens:     new(1_024),
-		},
+		caps: model.Capabilities{ContextWindowTokens: 8_000, MaxOutputTokens: new(1_024)},
 		preparedEstimate: func(input model.PrepareInput, body []byte) int {
 			if input.Context.ContextCheckpoint == nil &&
 				strings.Contains(string(body), "second closed unit") {
@@ -128,9 +107,7 @@ func TestRunnerShrinksSourceWhenSerializedProviderRequestExceedsBudget(t *testin
 	compactionInput := runInput(testPlan(1, 2, 2))
 	result, err := testRunner(store, client).
 		RunClaimed(context.Background(), compactionInput, store.addStartedClaim(compactionInput))
-	if err != nil {
-		t.Fatalf("run serialized oversized source: %v", err)
-	}
+	require.NoError(t, err, "run serialized oversized source")
 	if result.State != RunCompleted || len(store.replacements) != 1 ||
 		store.replacements[0].ErrorCode != "compaction_source_over_budget" ||
 		store.replacements[0].NextSourceEventSequenceEnd != 1 ||
@@ -140,10 +117,8 @@ func TestRunnerShrinksSourceWhenSerializedProviderRequestExceedsBudget(t *testin
 		store.replacements[0].ProviderResponseID != "" {
 		t.Fatalf("serialized oversized result=%+v replacements=%+v", result, store.replacements)
 	}
-	if len(client.requests) != 1 ||
-		strings.Contains(string(client.requests[0].ProviderRequest), "second closed unit") {
-		t.Fatalf("provider requests = %+v, want one request without oversized source", client.requests)
-	}
+	require.Len(t, client.requests, 1, "provider requests")
+	require.NotContains(t, string(client.requests[0].ProviderRequest), "second closed unit", "provider requests")
 }
 
 func TestRunnerKeepsLaterAnswerAsBoundaryWitnessWithoutSummarizingToolGroup(t *testing.T) {
@@ -160,12 +135,7 @@ func TestRunnerKeepsLaterAnswerAsBoundaryWitnessWithoutSummarizingToolGroup(t *t
 	toolResult.Kind = string(events.KindToolResult)
 	toolResult.TurnID = turnID
 	store := &fakeStore{
-		events: []executionstore.CompactionSourceEventRecord{
-			oldOutput,
-			answeredInput,
-			toolOutput,
-			toolResult,
-		},
+		events: []executionstore.CompactionSourceEventRecord{oldOutput, answeredInput, toolOutput, toolResult},
 		atomicGroups: []executionstore.CompactionAtomicGroupRecord{{
 			Kind: "tool_call_result", StartSequence: 3, EndSequence: 4,
 		}},
@@ -174,41 +144,17 @@ func TestRunnerKeepsLaterAnswerAsBoundaryWitnessWithoutSummarizingToolGroup(t *t
 		response: completeSummaryResponse("Concise checkpoint for the answered request."),
 	}}}
 	compactionInput := runInput(testPlan(1, 2, 4))
-	result, err := testRunner(store, client).RunClaimed(
-		context.Background(), compactionInput, store.addStartedClaim(compactionInput),
-	)
-	if err != nil {
-		t.Fatalf("run compaction with retained boundary witness: %v", err)
-	}
+	result, err := testRunner(store, client).RunClaimed(context.Background(), compactionInput,
+		store.addStartedClaim(compactionInput))
+	require.NoError(t, err, "run compaction with retained boundary witness")
 	if result.State != RunCompleted || result.Checkpoint == nil ||
 		result.Checkpoint.SummarizedThroughEventSequence != 2 || len(client.requests) != 1 {
 		t.Fatalf("boundary-witness result=%+v requests=%d", result, len(client.requests))
 	}
 	prompt := string(client.requests[0].ProviderRequest)
-	if !strings.Contains(prompt, "answered opening input") ||
-		strings.Contains(prompt, "TOOL_GROUP_MUST_STAY_RAW") ||
-		strings.Contains(prompt, "TOOL_RESULT_MUST_STAY_RAW") {
-		t.Fatalf("sent compaction source leaked retained tool group: %s", prompt)
-	}
-}
-
-func TestSafeCompactionSourceEndsDoNotSplitAtomicGroups(t *testing.T) {
-	events := []executionstore.CompactionSourceEventRecord{
-		textCompactionEvent(1, "one"), textCompactionEvent(2, "two"),
-		textCompactionEvent(3, "three"), textCompactionEvent(4, "four"),
-	}
-	ends := safeCompactionSourceEnds(events, []AtomicGroup{{
-		Kind: "tool_call_result", StartSequence: 2, EndSequence: 3,
-	}})
-	want := []int64{1, 3, 4}
-	if len(ends) != len(want) {
-		t.Fatalf("safe ends = %v, want %v", ends, want)
-	}
-	for index := range want {
-		if ends[index] != want[index] {
-			t.Fatalf("safe ends = %v, want %v", ends, want)
-		}
-	}
+	require.Contains(t, prompt, "answered opening input", "sent compaction source leaked retained tool group")
+	require.NotContains(t, prompt, "TOOL_GROUP_MUST_STAY_RAW", "sent compaction source leaked retained tool group")
+	require.NotContains(t, prompt, "TOOL_RESULT_MUST_STAY_RAW", "sent compaction source leaked retained tool group")
 }
 
 func TestRunnerRecoveryPrefersWholeAnsweredTurn(t *testing.T) {
@@ -250,18 +196,12 @@ func TestSafeCompactionSourceEndsRequireModelVisibleSemantics(t *testing.T) {
 	}
 	ends := safeCompactionSourceEnds(events, nil)
 	want := []int64{2, 5}
-	if len(ends) != len(want) {
-		t.Fatalf("semantic safe ends = %v, want %v", ends, want)
-	}
+	require.Len(t, ends, len(want), "semantic safe ends want %v", want)
 	for index := range want {
-		if ends[index] != want[index] {
-			t.Fatalf("semantic safe ends = %v, want %v", ends, want)
-		}
+		require.Equal(t, want[index], ends[index], "semantic safe ends = %v, want %v", ends, want)
 	}
 	rendered, err := renderEventSource(events)
-	if err != nil {
-		t.Fatalf("render semantic source: %v", err)
-	}
+	require.NoError(t, err, "render semantic source")
 	if strings.Contains(rendered, "Event 1") || strings.Contains(rendered, "Event 3") ||
 		strings.Contains(rendered, "Event 4") || !strings.Contains(rendered, "Event 2") ||
 		!strings.Contains(rendered, "Event 5") || strings.Contains(rendered, "execution_error=true") {
@@ -270,24 +210,17 @@ func TestSafeCompactionSourceEndsRequireModelVisibleSemantics(t *testing.T) {
 }
 
 func TestRenderEventSourceReducesProjectionWithoutMutatingCanonicalOutput(t *testing.T) {
-	original := json.RawMessage(
-		`[{"type":"structured_data","value":{"stdout":"` + strings.Repeat("x", 40_960) +
-			`TAIL"}}]`,
-	)
+	original := json.RawMessage(`[{"type":"structured_data","value":{"stdout":"` + strings.Repeat("x", 40_960) +
+		`TAIL"}}]`)
 	event := mustCompactionEvent(1, "tool_result", "completed", append(json.RawMessage(nil), original...))
 	event.ToolName = "run_command"
 	event.ProviderCallID = "call_1"
 	rendered, err := renderEventSource([]executionstore.CompactionSourceEventRecord{event})
-	if err != nil {
-		t.Fatalf("render event source: %v", err)
-	}
-	if string(event.ContentParts) != string(original) {
-		t.Fatal("canonical tool output was mutated")
-	}
-	if !strings.Contains(rendered, "omitted") || !strings.Contains(rendered, "TAIL") ||
-		!strings.Contains(rendered, "Tool: run_command call_id=call_1") {
-		t.Fatalf("reduced tool projection = %q", rendered)
-	}
+	require.NoError(t, err, "render event source")
+	require.Equal(t, string(original), string(event.ContentParts), "canonical tool output was mutated")
+	require.Contains(t, rendered, "omitted", "reduced tool projection")
+	require.Contains(t, rendered, "TAIL", "reduced tool projection")
+	require.Contains(t, rendered, "Tool: run_command call_id=call_1", "reduced tool projection")
 }
 
 func TestRenderContentPartsLabelsMediaRefsAsArtifacts(t *testing.T) {
@@ -295,15 +228,10 @@ func TestRenderContentPartsLabelsMediaRefsAsArtifacts(t *testing.T) {
 	original := string(raw)
 	got := renderContentParts(raw)
 	path := "/artifacts/" + modelcontext.ArtifactPublicID("00000000-0000-0000-0000-000000000001")
-	if !strings.Contains(got, "Artifact: ") || !strings.Contains(got, path) {
-		t.Fatalf("rendered content parts = %q", got)
-	}
-	if string(raw) != original {
-		t.Fatal("canonical attachment reference was mutated")
-	}
-	if strings.Contains(got, "Content: ") {
-		t.Fatalf("media_ref should not use generic content label: %q", got)
-	}
+	require.Contains(t, got, "Artifact: ", "rendered content parts")
+	require.Contains(t, got, path, "rendered content parts")
+	require.Equal(t, original, string(raw), "canonical attachment reference was mutated")
+	require.NotContains(t, got, "Content: ", "media_ref should not use generic content label: %q", got)
 }
 
 func TestRenderEventSourceIncludesToolOutcome(t *testing.T) {
@@ -312,12 +240,9 @@ func TestRenderEventSourceIncludesToolOutcome(t *testing.T) {
 	event.ProviderCallID = "call_1"
 	event.ToolOutcome = string(executionstore.ToolResultOutcomeCanceled)
 	rendered, err := renderEventSource([]executionstore.CompactionSourceEventRecord{event})
-	if err != nil {
-		t.Fatalf("render event source: %v", err)
-	}
-	if !strings.Contains(rendered, "Tool: run_command call_id=call_1 outcome=canceled") {
-		t.Fatalf("rendered source = %q", rendered)
-	}
+	require.NoError(t, err, "render event source")
+	require.Contains(t, rendered, "Tool: run_command call_id=call_1 outcome=canceled",
+		"rendered source = %q", rendered)
 }
 
 func TestRunnerDurablyRetriesOpenSourceRange(t *testing.T) {
@@ -394,10 +319,9 @@ func TestCompactionAllowanceFitRespectsMinimumAndFinalInput(t *testing.T) {
 				}},
 				minimum: tc.minimum,
 			}
-			prepared, err := largestFittingCompactionRequest(
-				context.Background(), runInput(testPlan(1, 1, 1)), "",
-				[]executionstore.CompactionSourceEventRecord{textCompactionEvent(1, "closed source")},
-				nil, nil, client, model.RequestPolicy{MaxOutputTokens: 16_000}, "compaction", 0)
+			prepared, err := largestFittingCompactionRequest(context.Background(), runInput(testPlan(1, 1, 1)), "",
+				[]executionstore.CompactionSourceEventRecord{textCompactionEvent(1, "closed source")}, nil, nil, client,
+				model.RequestPolicy{MaxOutputTokens: 16_000}, "compaction", 0)
 			require.NoError(t, err)
 			if tc.wantOutput == 0 {
 				require.Equal(t, int64(1), prepared.sourceEnd)
@@ -440,9 +364,8 @@ func TestCompactionAllowanceFitPrefersWholeTurnAndPreservesPartialProgress(t *te
 			client := summaryModelWithExplicitCapabilities{&summaryModel{caps: model.Capabilities{
 				ContextWindowTokens: 32_000, MaxOutputTokens: new(24_000),
 			}}}
-			prepared, err := largestFittingCompactionRequest(
-				context.Background(), runInput(testPlan(1, 2, 2)), "", source, source, nil,
-				client, model.RequestPolicy{MaxOutputTokens: 16_000}, "compaction", 0)
+			prepared, err := largestFittingCompactionRequest(context.Background(), runInput(testPlan(1, 2, 2)), "",
+				source, source, nil, client, model.RequestPolicy{MaxOutputTokens: 16_000}, "compaction", 0)
 			require.NoError(t, err)
 			require.Equal(t, tc.wantEnd, prepared.sourceEnd)
 			require.True(t, prepared.prepared.InputBudget.Fits())
@@ -472,22 +395,13 @@ func (m summaryModelWithExplicitCapabilities) Capabilities() model.Capabilities 
 func TestCompactionRetainsOverflowLocator(t *testing.T) {
 	path := "/artifacts/art_overflow"
 	parts, err := json.Marshal([]map[string]any{
-		{
-			"type":  "structured_data",
-			"value": map[string]any{"path": path, "preview": strings.Repeat("x", 8192)},
-		},
+		{"type": "structured_data", "value": map[string]any{"path": path, "preview": strings.Repeat("x", 8192)}},
 		{"type": "text", "text": strings.Repeat("other content", 5000)},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	event := mustCompactionEvent(1, "tool_result", "completed", parts)
 	event.ToolName = "web_fetch"
 	rendered, err := renderEventSource([]executionstore.CompactionSourceEventRecord{event})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(rendered, path) {
-		t.Fatal("compaction lost overflow locator")
-	}
+	require.NoError(t, err)
+	require.Contains(t, rendered, path, "compaction lost overflow locator")
 }

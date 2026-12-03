@@ -56,9 +56,7 @@ func TestConcurrentNormalModelCallClaimsHaveOneSender(t *testing.T) {
 
 	claims := make([]executionstore.ModelCallClaim, 0, 2)
 	for result := range results {
-		if result.err != nil {
-			t.Fatalf("concurrent normal model call claim: %v", result.err)
-		}
+		require.NoError(t, result.err, "concurrent normal model call claim")
 		claims = append(claims, result.claim)
 	}
 	if len(claims) != 2 || claims[0].Context.ID != claims[1].Context.ID ||
@@ -78,11 +76,10 @@ func TestModelCallOpeningInputsRejectWrongProject(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, found)
 	_, err = f.Store.Execution().
-		PrepareNormalModelCall(ctx,
-			executionstore.PrepareNormalModelCallInput{ProjectID: uuid.New(),
-				AgentID:         f.AgentID,
-				RuntimeLockID:   f.Lock.ID,
-				OpeningInputIDs: opening})
+		PrepareNormalModelCall(ctx, executionstore.PrepareNormalModelCallInput{ProjectID: uuid.New(),
+			AgentID:         f.AgentID,
+			RuntimeLockID:   f.Lock.ID,
+			OpeningInputIDs: opening})
 	require.ErrorIs(t, err, storeerr.ErrRuntimeLockInactive)
 }
 
@@ -117,12 +114,7 @@ func TestModelCallContextDatabaseGuardsRejectRebinding(t *testing.T) {
 				args = append(args, fixture.AgentID)
 			}
 			_, err := fixture.Store.pool.Exec(ctx, test.query, args...)
-			assertPgErrorMessage(
-				t,
-				err,
-				"25006",
-				"model_call_context identity and runtime ownership are immutable",
-			)
+			assertPgErrorMessage(t, err, "25006", "model_call_context identity and runtime ownership are immutable")
 		})
 	}
 }
@@ -152,12 +144,7 @@ SET state = 'failed',
     completed_at = statement_timestamp()
 WHERE id = $1
 `, claim.Context.ID)
-	assertPgConstraint(
-		t,
-		err,
-		"23514",
-		"model_call_contexts_cost_has_api",
-	)
+	assertPgConstraint(t, err, "23514", "model_call_contexts_cost_has_api")
 
 	_, err = fixture.Store.pool.Exec(ctx, `
 UPDATE model_call_contexts
@@ -194,32 +181,18 @@ FROM model_call_contexts
 WHERE id = $1`, normal.Context.ID)
 	assertPgConstraint(t, err, "23505", "model_call_contexts_normal_identity_idx")
 
-	compactionFixture, admitted, _ := newMultiInputContinuationSeedFixture(
-		t,
-		ctx,
-		"compaction_identity_guard",
-	)
+	compactionFixture, admitted, _ := newMultiInputContinuationSeedFixture(t, ctx, "compaction_identity_guard")
 	frontier := admitted.Events[len(admitted.Events)-1].Sequence
-	compaction := claimSentCompactionForRangeTest(
-		t,
-		ctx,
-		compactionFixture,
-		1,
-		frontier,
-		frontier,
-		compactionFixture.Now.Add(4*time.Second),
-	)
+	compaction := claimSentCompactionForRangeTest(t, ctx, compactionFixture, 1, frontier, frontier,
+		compactionFixture.Now.Add(4*time.Second))
 	duplicateTx, err := compactionFixture.Store.pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := duplicateTx.Exec(ctx, `
+	require.NoError(t, err)
+	_, err = duplicateTx.Exec(ctx, `
 UPDATE model_call_contexts
 SET state='canceled', error_kind='canceled', error_message='test duplicate identity',
     completed_at=statement_timestamp()
-WHERE id=$1`, compaction.Context.ID); err != nil {
-		t.Fatal(err)
-	}
+WHERE id=$1`, compaction.Context.ID)
+	require.NoError(t, err)
 	_, err = duplicateTx.Exec(ctx, `
 INSERT INTO model_call_contexts(
   turn_id, opening_input_ids, opening_event_sequence,
@@ -283,11 +256,7 @@ WHERE id = $1`, compaction.Context.ID)
 func TestModelCallRecoveryKindMatchesOperation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	normalFixture, _, normal := newStartedNormalModelCallTestFixture(
-		t,
-		ctx,
-		"normal_source_adjustment_guard",
-	)
+	normalFixture, _, normal := newStartedNormalModelCallTestFixture(t, ctx, "normal_source_adjustment_guard")
 	_, err := normalFixture.Store.pool.Exec(ctx, `
 UPDATE model_call_contexts
 SET state = 'failed',
@@ -297,24 +266,11 @@ SET state = 'failed',
     completed_at = created_at
 WHERE id = $1
 `, normal.Context.ID)
-	if !isPgCheckViolation(err) {
-		t.Fatalf("normal source adjustment error = %v, want check violation", err)
-	}
-	compactionFixture, admitted, _ := newMultiInputContinuationSeedFixture(
-		t,
-		ctx,
-		"compaction_compact_guard",
-	)
+	require.True(t, isPgCheckViolation(err), "normal source adjustment error = %v, want check violation", err)
+	compactionFixture, admitted, _ := newMultiInputContinuationSeedFixture(t, ctx, "compaction_compact_guard")
 	frontier := admitted.Events[len(admitted.Events)-1].Sequence
-	compaction := claimSentCompactionForRangeTest(
-		t,
-		ctx,
-		compactionFixture,
-		admitted.Events[0].Sequence,
-		frontier,
-		frontier,
-		compactionFixture.Now.Add(4*time.Second),
-	)
+	compaction := claimSentCompactionForRangeTest(t, ctx, compactionFixture, admitted.Events[0].Sequence, frontier,
+		frontier, compactionFixture.Now.Add(4*time.Second))
 	_, err = compactionFixture.Store.pool.Exec(ctx, `
 UPDATE model_call_contexts
 SET state = 'failed',
@@ -325,9 +281,7 @@ SET state = 'failed',
     completed_at = created_at + interval '1 second'
 WHERE id = $1
 `, compaction.Context.ID)
-	if !isPgCheckViolation(err) {
-		t.Fatalf("compaction compact recovery error = %v, want check violation", err)
-	}
+	require.True(t, isPgCheckViolation(err), "compaction compact recovery error = %v, want check violation", err)
 }
 
 func TestModelCallOperationRejectsSecondSemanticOutcome(t *testing.T) {
@@ -336,27 +290,16 @@ func TestModelCallOperationRejectsSecondSemanticOutcome(t *testing.T) {
 	fixture, _, first := newStartedNormalModelCallTestFixture(t, ctx, "operation_outcome_guard")
 
 	var turnID uuid.UUID
-	if err := fixture.Store.pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Store.pool.QueryRow(ctx, `
 SELECT turn_id
 FROM model_call_contexts
 WHERE project_id = $1 AND agent_id = $2 AND id = $3
-`, testProjectID, fixture.AgentID, first.Context.ID).Scan(&turnID); err != nil {
-		t.Fatalf("load model call turn: %v", err)
-	}
-	createModelOutputEventForTurnTest(
-		t,
-		ctx,
-		fixture,
-		turnID,
-		first.Context.ID,
-		"operation_outcome_guard_first",
-		string(modelenvelope.StopReasonEndTurn),
-		"resp_operation_outcome_guard_first",
-		fixture.Now.Add(2*time.Second),
-	)
+`, testProjectID, fixture.AgentID, first.Context.ID).Scan(&turnID), "load model call turn")
+	createModelOutputEventForTurnTest(t, ctx, fixture, turnID, first.Context.ID, "operation_outcome_guard_first",
+		string(modelenvelope.StopReasonEndTurn), "resp_operation_outcome_guard_first", fixture.Now.Add(2*time.Second))
 
 	var secondContextID uuid.UUID
-	if err := fixture.Store.pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Store.pool.QueryRow(ctx, `
 INSERT INTO model_call_contexts(
   turn_id, opening_input_ids, opening_event_sequence,
 org_id, project_id, agent_id, operation_kind,
@@ -371,26 +314,12 @@ SELECT turn_id, opening_input_ids, opening_event_sequence, org_id, project_id, a
 FROM model_call_contexts
 WHERE id = $1
 RETURNING id
-`, first.Context.ID).Scan(&secondContextID); err != nil {
-		t.Fatalf("insert second operation context: %v", err)
-	}
-	_, found, err := fixture.Store.Execution().GetModelCallContext(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		secondContextID,
-	)
-	if err != nil || !found {
-		t.Fatalf("load second operation context: found=%v err=%v", found, err)
-	}
-	providerModelSlug := modelProviderSlugForContext(
-		t,
-		ctx,
-		fixture.Store,
-		testProjectID,
-		fixture.AgentID,
-		secondContextID,
-	)
+`, first.Context.ID).Scan(&secondContextID), "insert second operation context")
+	_, found, err := fixture.Store.Execution().GetModelCallContext(ctx, testProjectID, fixture.AgentID, secondContextID)
+	require.NoError(t, err, "load second operation context")
+	require.True(t, found, "load second operation context")
+	providerModelSlug := modelProviderSlugForContext(t, ctx, fixture.Store, testProjectID, fixture.AgentID,
+		secondContextID)
 	_, err = fixture.Store.Execution().RecordModelOutputAndCompleteContext(
 		ctx,
 		executionstore.RecordModelOutputAndCompleteContextInput{
@@ -418,49 +347,26 @@ func TestContextCheckpointDatabaseGuardsRejectMutationAndDuplicateEvent(t *testi
 	ctx := context.Background()
 	fixture, admitted, _ := newMultiInputContinuationSeedFixture(t, ctx, "checkpoint_mutation_guards")
 	frontier := admitted.Events[len(admitted.Events)-1].Sequence
-	claim := claimSentCompactionForRangeTest(
-		t,
-		ctx,
-		fixture,
-		1,
-		frontier,
-		frontier,
-		fixture.Now.Add(4*time.Second),
-	)
-	checkpoint, err := publishCheckpointForRangeTest(
-		t,
-		ctx,
-		fixture,
-		claim,
-		"immutable checkpoint",
-		fixture.Now.Add(5*time.Second),
-	)
-	if err != nil {
-		t.Fatalf("publish checkpoint fixture: %v", err)
-	}
+	claim := claimSentCompactionForRangeTest(t, ctx, fixture, 1, frontier, frontier, fixture.Now.Add(4*time.Second))
+	checkpoint, err := publishCheckpointForRangeTest(t, ctx, fixture, claim, "immutable checkpoint",
+		fixture.Now.Add(5*time.Second))
+	require.NoError(t, err, "publish checkpoint fixture")
 
-	_, err = fixture.Store.pool.Exec(
-		ctx,
-		`UPDATE context_checkpoints SET summary = 'rewritten' WHERE id = $1`,
-		checkpoint.ID,
-	)
+	_, err = fixture.Store.pool.Exec(ctx, `UPDATE context_checkpoints SET summary = 'rewritten' WHERE id = $1`,
+		checkpoint.ID)
 	assertPgErrorMessage(t, err, "25006", "context_checkpoints are immutable")
 	_, err = fixture.Store.pool.Exec(ctx, `DELETE FROM context_checkpoints WHERE id = $1`, checkpoint.ID)
 	assertPgErrorMessage(t, err, "25006", "context_checkpoints are immutable")
 
 	var turnID uuid.UUID
-	if err := fixture.Store.pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Store.pool.QueryRow(ctx, `
 SELECT event.turn_id
 FROM agent_events event
 JOIN agents agent ON agent.id = event.agent_id
 WHERE agent.project_id = $1 AND event.agent_id = $2 AND event.id = $3
-`, testProjectID, fixture.AgentID, checkpoint.CheckpointEventID).Scan(&turnID); err != nil {
-		t.Fatalf("load checkpoint event turn: %v", err)
-	}
+`, testProjectID, fixture.AgentID, checkpoint.CheckpointEventID).Scan(&turnID), "load checkpoint event turn")
 	sequence, err := fixture.Store.Execution().MaxEventSequence(ctx, testProjectID, fixture.AgentID)
-	if err != nil {
-		t.Fatalf("load checkpoint event sequence: %v", err)
-	}
+	require.NoError(t, err, "load checkpoint event sequence")
 	_, err = fixture.Store.pool.Exec(ctx, `
 INSERT INTO agent_events(
   agent_id, turn_id, sequence, event_kind,

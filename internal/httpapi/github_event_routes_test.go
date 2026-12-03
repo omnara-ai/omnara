@@ -27,6 +27,8 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/observability/metrics"
 	log "github.com/omnara-ai/omnara/observability/wideevent"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 type githubIntakeFixture struct {
@@ -192,16 +194,14 @@ func TestGitHubHTTPIntakeFiltersOnlyVerifiedIrrelevantEvents(t *testing.T) {
 			request.Header.Set(github.EventHeader, "unknown")
 			response := httptest.NewRecorder()
 			h.ServeHTTP(response, request)
-			if response.Code != http.StatusNoContent || len(f.accepted) != tc.queued {
-				t.Fatalf("status=%d receipts=%d; want 204 and %d receipts", response.Code, len(f.accepted), tc.queued)
-			}
+			require.Equal(t, http.StatusNoContent, response.Code, "status")
+			require.Len(t, f.accepted, tc.queued, "status")
 			request = githubIntakeRequest(t, f, tc.body)
 			request.Header.Set(github.SignatureHeader, "sha256=invalid")
 			response = httptest.NewRecorder()
 			h.ServeHTTP(response, request)
-			if response.Code != http.StatusUnauthorized || len(f.accepted) != tc.queued {
-				t.Fatalf("unverified event: status=%d receipts=%d", response.Code, len(f.accepted))
-			}
+			require.Equal(t, http.StatusUnauthorized, response.Code, "unverified event")
+			require.Len(t, f.accepted, tc.queued, "unverified event")
 		})
 	}
 }
@@ -233,17 +233,13 @@ func TestGitHubHTTPIntakeMetricsDistinguishStorageFailureFromRejection(t *testin
 		}
 		response := httptest.NewRecorder()
 		h.ServeHTTP(response, request)
-		if response.Code != test.status {
-			t.Fatalf("status %d, want %d: %s", response.Code, test.status, response.Body.String())
-		}
+		require.Equal(t, test.status, response.Code, "status %s", response.Body.String())
 	}
 	response := httptest.NewRecorder()
 	set.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, metrics.ScrapePath, nil))
 	for _, outcome := range []string{"accepted", "duplicate", "filtered", "error"} {
 		line := `omnara_integration_inbox_intake_total{outcome="` + outcome + `",provider="github"} 1`
-		if !strings.Contains(response.Body.String(), line) {
-			t.Errorf("missing metric %s", line)
-		}
+		assert.Contains(t, response.Body.String(), line, "missing metric %s", line)
 	}
 }
 
@@ -263,9 +259,8 @@ func TestGitHubHTTPIntakePersistsExactBodyBeforeAcknowledgement(t *testing.T) {
 	for range 2 {
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, githubIntakeRequest(t, f, githubIntakeBody))
-		if w.Code != http.StatusNoContent || w.Body.Len() != 0 {
-			t.Fatalf("response: %d %s", w.Code, w.Body.String())
-		}
+		require.Equal(t, http.StatusNoContent, w.Code, "response %s", w.Body.String())
+		require.Equal(t, 0, w.Body.Len(), "response %s", w.Body.String())
 	}
 	if len(f.accepted) != 2 || string(f.accepted[0].Payload) != githubIntakeBody ||
 		f.accepted[0].ReceiptKey != "github:issue_comment:delivery-1" ||
@@ -384,12 +379,10 @@ func TestGitHubHTTPIntakeRejectsUnverifiedOrUncommitted(t *testing.T) {
 			tc.edit(f, r)
 			w := httptest.NewRecorder()
 			(&githubIntakeHandler{store: f, secrets: f, credentialIntegrations: f.credentialIntegrations}).ServeHTTP(w, r)
-			if w.Code != tc.status || len(f.accepted) != 0 {
-				t.Fatalf("response: %d %s receipts=%d", w.Code, w.Body.String(), len(f.accepted))
-			}
-			if strings.Contains(w.Body.String(), "webhook-secret") || strings.Contains(w.Body.String(), "private-key") {
-				t.Fatalf("credential leak: %s", w.Body.String())
-			}
+			require.Equal(t, tc.status, w.Code, "response %s", w.Body.String())
+			require.Len(t, f.accepted, 0, "response %s", w.Body.String())
+			require.NotContains(t, w.Body.String(), "webhook-secret", "credential leak")
+			require.NotContains(t, w.Body.String(), "private-key", "credential leak")
 		})
 	}
 }
@@ -428,22 +421,18 @@ func TestGitHubHTTPIntakeBoundsAndWiring(t *testing.T) {
 	} {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, githubIntakeRequest(t, f, tc.body))
-		if w.Code != tc.status || len(f.accepted) != 0 {
-			t.Fatalf("status=%d want=%d receipts=%d", w.Code, tc.status, len(f.accepted))
-		}
+		require.Equal(t, tc.status, w.Code, "status")
+		require.Len(t, f.accepted, 0, "status")
 	}
 	r := githubIntakeRequest(t, f, githubIntakeBody)
 	r.Method = http.MethodGet
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
-	if w.Code != http.StatusMethodNotAllowed || w.Header().Get("Allow") != http.MethodPost {
-		t.Fatalf("method: %d", w.Code)
-	}
+	require.Equal(t, http.StatusMethodNotAllowed, w.Code, "method")
+	require.Equal(t, http.MethodPost, w.Header().Get("Allow"), "method")
 	w = httptest.NewRecorder()
 	(&Server{}).GitHubEventsHandler().ServeHTTP(w, githubIntakeRequest(t, f, githubIntakeBody))
-	if w.Code != http.StatusServiceUnavailable {
-		t.Fatalf("unconfigured server: %d", w.Code)
-	}
+	require.Equal(t, http.StatusServiceUnavailable, w.Code, "unconfigured server")
 }
 
 func TestGitHubHTTPMountedRouteUsesProviderAuthentication(t *testing.T) {
@@ -451,32 +440,24 @@ func TestGitHubHTTPMountedRouteUsesProviderAuthentication(t *testing.T) {
 	server, err := New(slog.New(slog.NewTextHandler(io.Discard, nil)), nil,
 		WithAgentEventWakeupSubscriber(noopAgentNotificationSubscriber{}),
 		WithAgentToolCallUpdateSubscriber(noopAgentNotificationSubscriber{}),
-		WithAgentStreamDeltaSubscriber(noopAgentNotificationSubscriber{}),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
+		WithAgentStreamDeltaSubscriber(noopAgentNotificationSubscriber{}))
+	require.NoError(t, err)
 	path := GitHubEventsPath
-	if requiresAuth(path) {
-		t.Fatal("GitHub callbacks must not require a bearer token or browser session")
-	}
+	require.False(t, requiresAuth(path), "GitHub callbacks must not require a bearer token or browser session")
 	classified := false
 	for _, route := range serverManualRouteContracts {
 		if route.Pattern == GitHubEventsPath && route.Method == http.MethodPost {
 			classified = route.Access == manualRouteAccessProviderSigned
 		}
 	}
-	if !classified {
-		t.Fatal("GitHub route must declare provider-signed access")
-	}
+	require.True(t, classified, "GitHub route must declare provider-signed access")
 	r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(githubIntakeBody))
 	r.Header.Set("Authorization", "Bearer deliberately-invalid")
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	server.Handler().ServeHTTP(w, r)
-	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "GitHub intake unavailable") {
-		t.Fatalf("mounted route: %d %s", w.Code, w.Body.String())
-	}
+	require.Equal(t, http.StatusServiceUnavailable, w.Code, "mounted route")
+	require.Contains(t, w.Body.String(), "GitHub intake unavailable", "mounted route")
 }
 
 func TestGitHubHTTPIntegrationURLRoutesSeparateInstallationProjects(t *testing.T) {
@@ -495,9 +476,7 @@ func TestGitHubHTTPIntegrationURLRoutesSeparateInstallationProjects(t *testing.T
 		body := strings.Replace(githubIntakeBody, `"id":456`, `"id":`+installation, 1)
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, githubIntakeRequest(t, f, body))
-		if w.Code != http.StatusNoContent {
-			t.Fatalf("installation %s: %d %s", installation, w.Code, w.Body.String())
-		}
+		require.Equal(t, http.StatusNoContent, w.Code, "installation %s %s", installation, w.Body.String())
 	}
 	if len(f.accepted) != 2 || f.accepted[0].IntegrationID != f.integration.ID ||
 		f.accepted[0].ProjectID != f.integration.ProjectID || f.accepted[1].IntegrationID != second.ID ||
@@ -514,13 +493,10 @@ func TestGitHubHTTPIntegrationURLRoutesSeparateInstallationProjects(t *testing.T
 		body := strings.Replace(githubIntakeBody, `"id":456`, `"id":`+installation, 1)
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, githubIntakeRequest(t, f, body))
-		if w.Code != http.StatusNoContent {
-			t.Fatalf("after disable, installation %s: %d", installation, w.Code)
-		}
+		require.Equal(t, http.StatusNoContent, w.Code, "after disable, installation %s", installation)
 	}
-	if len(f.accepted) != 3 || f.accepted[2].IntegrationID != second.ID {
-		t.Fatalf("disabled installation affected another: %+v", f.accepted)
-	}
+	require.Len(t, f.accepted, 3, "disabled installation affected another")
+	require.Equal(t, second.ID, f.accepted[2].IntegrationID, "disabled installation affected another")
 }
 
 func TestGitHubHTTPIntegrationPingAndUnmanagedInstallationDoNotChooseProject(t *testing.T) {
@@ -537,21 +513,16 @@ func TestGitHubHTTPIntegrationPingAndUnmanagedInstallationDoNotChooseProject(t *
 		r := githubIntakeRequest(t, f, tc.body)
 		r.Header.Set(github.EventHeader, tc.eventType)
 		h.ServeHTTP(w, r)
-		if w.Code != http.StatusNoContent || len(f.accepted) != 0 {
-			t.Fatalf("App probe created a project receipt: %d %+v", w.Code, f.accepted)
-		}
+		require.Equal(t, http.StatusNoContent, w.Code, "App probe created a project receipt")
+		require.Len(t, f.accepted, 0, "App probe created a project receipt")
 	}
-	if f.integrationLookups != 2 {
-		t.Fatalf("App-level credential lookups=%d", f.integrationLookups)
-	}
+	require.Equal(t, 2, f.integrationLookups, "App-level credential lookups")
 	w := httptest.NewRecorder()
 	r := githubIntakeRequest(t, f, `{"zen":"Keep it logically awesome","hook":{"id":123}}`)
 	r.Header.Set(github.EventHeader, "ping")
 	r.Header.Set("X-Github-Hook-Installation-Target-Id", "999")
 	h.ServeHTTP(w, r)
-	if w.Code != http.StatusUnauthorized {
-		t.Fatalf("cross-App credential selection: %d", w.Code)
-	}
+	require.Equal(t, http.StatusUnauthorized, w.Code, "cross-App credential selection")
 }
 
 func TestGitHubHTTPIntegrationCredentialResolutionIsBoundedAndRequired(t *testing.T) {
@@ -597,18 +568,15 @@ func TestGitHubHTTPFanoutPagesEveryIndependentIntegration(t *testing.T) {
 	for range 2 {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, githubIntakeRequest(t, f, githubIntakeBody))
-		if w.Code != http.StatusNoContent {
-			t.Fatalf("fanout: %d %s", w.Code, w.Body.String())
-		}
+		require.Equal(t, http.StatusNoContent, w.Code, "fanout %s", w.Body.String())
 	}
 	if f.pages != 6 || len(f.accepted) != 410 || len(f.secretReads) != 410 || f.integrationLookups != 0 {
 		t.Fatalf("pages=%d receipts=%d credential reads=%d fallback=%d",
 			f.pages, len(f.accepted), len(f.secretReads), f.integrationLookups)
 	}
 	for i, input := range f.accepted {
-		if input.ProjectID != f.secretReads[i].ProjectID || string(input.Payload) != githubIntakeBody {
-			t.Fatalf("receipt escaped credential scope: %+v", input)
-		}
+		require.Equal(t, f.secretReads[i].ProjectID, input.ProjectID, "receipt escaped credential scope: %+v", input)
+		require.Equal(t, githubIntakeBody, string(input.Payload), "receipt escaped credential scope: %+v", input)
 	}
 }
 
@@ -669,9 +637,7 @@ func TestGitHubHTTPFanoutIsolatesBadIntegrationsAndRetriesTransientFailures(t *t
 					Retryable     bool      `json:"retryable"`
 					ErrorType     string    `json:"error_type"`
 				}
-				if err := json.Unmarshal(logs.Bytes(), &entry); err != nil {
-					t.Fatalf("decode failed-app diagnostic: %v", err)
-				}
+				require.NoError(t, json.Unmarshal(logs.Bytes(), &entry), "decode failed-app diagnostic")
 				stage := "credential_verification"
 				if tc.receiptErr != nil {
 					stage = "intake"
@@ -683,9 +649,8 @@ func TestGitHubHTTPFanoutIsolatesBadIntegrationsAndRetriesTransientFailures(t *t
 				}
 			}
 			for _, private := range []string{"secret-canary", "another-app-secret", "malformed-app-id", "@helper hi"} {
-				if strings.Contains(logs.String(), private) || strings.Contains(w.Body.String(), private) {
-					t.Fatalf("diagnostics exposed private content %q", private)
-				}
+				require.NotContains(t, logs.String(), private, "diagnostics exposed private content")
+				require.NotContains(t, w.Body.String(), private, "diagnostics exposed private content")
 			}
 		})
 	}
@@ -725,13 +690,10 @@ func TestGitHubHTTPUnavailableIntakeLogsRedactedCause(t *testing.T) {
 			var event struct {
 				Message string `json:"error.message"`
 			}
-			if err := json.Unmarshal([]byte(lines[len(lines)-1]), &event); err != nil {
-				t.Fatalf("decode request event: %v", err)
-			}
-			if w.Code != http.StatusServiceUnavailable || !strings.HasPrefix(event.Message, tc.want) ||
-				strings.Contains(buf.String(), "secret-canary") {
-				t.Fatalf("response=%d error.message=%q", w.Code, event.Message)
-			}
+			require.NoError(t, json.Unmarshal([]byte(lines[len(lines)-1]), &event), "decode request event")
+			require.Equal(t, http.StatusServiceUnavailable, w.Code, "response error.message=%q", event.Message)
+			require.True(t, strings.HasPrefix(event.Message, tc.want), "response error.message=%q", event.Message)
+			require.NotContains(t, buf.String(), "secret-canary", "response error.message=%q", event.Message)
 		})
 	}
 }
@@ -783,9 +745,7 @@ func TestGitHubSharedIntakeLookupHintRequiresVerification(t *testing.T) {
 			}
 			w := httptest.NewRecorder()
 			(&githubIntakeHandler{store: f, secrets: f, credentialIntegrations: f.credentialIntegrations}).ServeHTTP(w, r)
-			if w.Code != tc.want {
-				t.Fatalf("response = %d %s, want %d", w.Code, w.Body.String(), tc.want)
-			}
+			require.Equal(t, tc.want, w.Code, "response %s", w.Body.String())
 			if !tc.lookup && (f.pages != 0 || f.integrationLookups != 0 || len(f.secretReads) != 0) {
 				t.Fatal("malformed hint reached credential lookup")
 			}
@@ -805,7 +765,6 @@ func TestGitHubSharedIntakeFailsClosedBeforeConfiguration(t *testing.T) {
 	r.Header.Set(github.EventHeader, "ping")
 	w := httptest.NewRecorder()
 	(&githubIntakeHandler{store: f, secrets: f, credentialIntegrations: f.credentialIntegrations}).ServeHTTP(w, r)
-	if w.Code != http.StatusUnauthorized || len(f.accepted) != 0 {
-		t.Fatalf("early ping = %d %s, receipts %d", w.Code, w.Body.String(), len(f.accepted))
-	}
+	require.Equal(t, http.StatusUnauthorized, w.Code, "early ping %s", w.Body.String())
+	require.Len(t, f.accepted, 0, "early ping %s", w.Body.String())
 }

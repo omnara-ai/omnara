@@ -12,6 +12,7 @@ import (
 )
 
 func TestExecutionTransitionStatementBounds(t *testing.T) {
+	t.Parallel()
 	f, a, lease := commandFixture(t)
 	measured := func(name string, expected int, run func(*agentexecution.Handle)) {
 		u, h := f.handle(t, a)

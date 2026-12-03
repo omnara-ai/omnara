@@ -9,19 +9,17 @@ import (
 
 	"github.com/google/uuid"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/stretchr/testify/require"
 
 	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 )
 
 func TestSanitizeInitializationError(t *testing.T) {
-	if got := sanitizeInitializationError(" \xffbad\x00 \n"); got != "\uFFFDbad" {
-		t.Fatalf("sanitized error = %q", got)
-	}
+	require.Equal(t, "\uFFFDbad", sanitizeInitializationError(" \xffbad\x00 \n"), "sanitized error")
 	got := sanitizeInitializationError(strings.Repeat("é", maxInitializationErrorRunes+1))
-	if !utf8.ValidString(got) || utf8.RuneCountInString(got) != maxInitializationErrorRunes {
-		t.Fatalf("sanitized long error has %d runes and valid UTF-8 %t", utf8.RuneCountInString(got), utf8.ValidString(got))
-	}
+	require.True(t, utf8.ValidString(got), "sanitized long error has")
+	require.Equal(t, maxInitializationErrorRunes, utf8.RuneCountInString(got), "sanitized long error has")
 }
 
 func TestValidateDiscoveredTools(t *testing.T) {
@@ -35,22 +33,9 @@ func TestValidateDiscoveredTools(t *testing.T) {
 		server agentconfig.RuntimeMCPServer
 		want   string
 	}{
-		{
-			name: "valid",
-			tools: []*sdkmcp.Tool{
-				{Name: "search"},
-				{Name: "fetch-result"},
-			},
-		},
-		{
-			name:  "AWS tool name",
-			tools: []*sdkmcp.Tool{{Name: "aws___call_aws"}},
-		},
-		{
-			name:  "null tool",
-			tools: []*sdkmcp.Tool{nil},
-			want:  "tool at index 0 is null",
-		},
+		{name: "valid", tools: []*sdkmcp.Tool{{Name: "search"}, {Name: "fetch-result"}}},
+		{name: "AWS tool name", tools: []*sdkmcp.Tool{{Name: "aws___call_aws"}}},
+		{name: "null tool", tools: []*sdkmcp.Tool{nil}, want: "tool at index 0 is null"},
 		{
 			name:  "unsupported name",
 			tools: []*sdkmcp.Tool{{Name: "search docs"}},
@@ -65,39 +50,26 @@ func TestValidateDiscoveredTools(t *testing.T) {
 				`the tool name itself is too long to expose under any server name`,
 		},
 		{
-			name: "duplicate name",
-			tools: []*sdkmcp.Tool{
-				{Name: "search"},
-				{Name: "search"},
-			},
-			want: `duplicate tool name "search"`,
+			name:  "duplicate name",
+			tools: []*sdkmcp.Tool{{Name: "search"}, {Name: "search"}},
+			want:  `duplicate tool name "search"`,
 		},
 		{
-			name: "unexposable names skipped when disabled by override",
-			tools: []*sdkmcp.Tool{
-				{Name: "search"},
-				{Name: strings.Repeat("a", 60)},
-				{Name: "search docs"},
-			},
+			name:   "unexposable names skipped when disabled by override",
+			tools:  []*sdkmcp.Tool{{Name: "search"}, {Name: strings.Repeat("a", 60)}, {Name: "search docs"}},
 			server: agentconfig.RuntimeMCPServer{ServerKey: "docs", DefaultEnabled: true, Tools: disabledTool},
 		},
 		{
-			name: "unexposable names skipped when server disables tools by default",
-			tools: []*sdkmcp.Tool{
-				{Name: "search"},
-				{Name: strings.Repeat("a", 60)},
-			},
+			name:  "unexposable names skipped when server disables tools by default",
+			tools: []*sdkmcp.Tool{{Name: "search"}, {Name: strings.Repeat("a", 60)}},
 			server: agentconfig.RuntimeMCPServer{
 				ServerKey: "docs",
 				Tools:     map[string]agentconfig.RuntimeMCPTool{"search": {RemoteName: "search", Enabled: boolPtr(true)}},
 			},
 		},
 		{
-			name: "duplicate disabled names still rejected",
-			tools: []*sdkmcp.Tool{
-				{Name: "search docs"},
-				{Name: "search docs"},
-			},
+			name:   "duplicate disabled names still rejected",
+			tools:  []*sdkmcp.Tool{{Name: "search docs"}, {Name: "search docs"}},
 			server: agentconfig.RuntimeMCPServer{ServerKey: "docs", DefaultEnabled: true, Tools: disabledTool},
 			want:   `duplicate tool name "search docs"`,
 		},
@@ -110,14 +82,11 @@ func TestValidateDiscoveredTools(t *testing.T) {
 			}
 			err := validateDiscoveredTools(server, test.tools)
 			if test.want == "" {
-				if err != nil {
-					t.Fatalf("validate discovered tools: %v", err)
-				}
+				require.NoError(t, err, "validate discovered tools")
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), test.want) {
-				t.Fatalf("error = %v, want containing %q", err, test.want)
-			}
+			require.Error(t, err, "error")
+			require.Contains(t, err.Error(), test.want, "error")
 		})
 	}
 }
@@ -146,21 +115,12 @@ func TestEnsureConnectionLeavesConnectionsAloneWhenNothingIsDue(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			result, err := Manager{}.EnsureConnection(
-				context.Background(),
-				uuid.New(),
-				uuid.New(),
-				uuid.New(),
-				tc.conn,
-				agentconfig.RuntimeMCPServer{ServerKey: "docs"},
-				tc.trigger,
-			)
-			if err != nil || result.Changed {
-				t.Fatalf("result = %+v err = %v, want unchanged", result, err)
-			}
-			if result.Ready != (tc.conn.State == executionstore.MCPConnectionStateReady) {
-				t.Fatalf("ready = %t for state %q", result.Ready, tc.conn.State)
-			}
+			result, err := Manager{}.EnsureConnection(context.Background(), uuid.New(), uuid.New(), uuid.New(), tc.conn,
+				agentconfig.RuntimeMCPServer{ServerKey: "docs"}, tc.trigger)
+			require.NoError(t, err, "result = %+v", result)
+			require.False(t, result.Changed, "result = %+v", result)
+			require.Equal(t, tc.conn.State == executionstore.MCPConnectionStateReady, result.Ready, "ready for state %q",
+				tc.conn.State)
 		})
 	}
 }

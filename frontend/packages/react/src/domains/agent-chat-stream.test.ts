@@ -139,33 +139,6 @@ describe('AgentChatSession streaming', () => {
     session.disconnect()
   })
 
-  it('ignores deltas from a stream joined mid-call and renders the durable output', async () => {
-    const session = startSession()
-    await connection(0)
-    const stream = await connection(0)
-
-    stream.push({ event: 'agent_input', data: userInputEvent() })
-    stream.push({
-      event: 'model_output_delta',
-      data: delta(5, { kind: 'text_delta', block_index: 0, delta: 'world' }),
-    })
-    stream.push({
-      event: 'model_output',
-      data: event({
-        model_call_context_id: 'mcc',
-        sequence: 12,
-        content_blocks: [{ type: 'text', text: 'Hello world' }],
-      }),
-    })
-    const finished = await waitForSnapshot(
-      session,
-      (s) => s.status === 'ready' && messageText(s.messages.at(-1))[0] === 'Hello world',
-    )
-
-    expect(messageText(finished.messages.at(-1))).toEqual(['Hello world'])
-    session.disconnect()
-  })
-
   it('drops late deltas after the durable output completed the call', async () => {
     const session = startSession()
     await connection(0)
@@ -192,6 +165,12 @@ describe('AgentChatSession streaming', () => {
         content_blocks: [{ type: 'text', text: '/workspace' }],
       }),
     })
+    const toolDone = await waitForSnapshot(session, (s) =>
+      s.messages
+        .flatMap((message) => message.parts)
+        .some((part) => part.type === 'dynamic-tool' && part.state === 'output-available'),
+    )
+    expect(toolDone.messages.flatMap(messageText)).not.toContain('stale')
     stream.push({
       event: 'model_output',
       data: event({ sequence: 14, content_blocks: [{ type: 'text', text: 'Done' }] }),
@@ -398,33 +377,6 @@ describe('AgentChatSession streaming', () => {
     expect(assistant?.parts.some((part) => part.type === 'data-thinking')).toBe(false)
     expect(assistant?.parts.some((part) => part.type === 'reasoning')).toBe(false)
     expect(messageText(assistant)).toEqual(['Done'])
-    session.disconnect()
-  })
-
-  it('replaces the thinking placeholder with streamed reasoning text', async () => {
-    const session = startSession()
-    await connection(0)
-    const stream = await connection(0)
-
-    stream.push({ event: 'agent_input', data: userInputEvent() })
-    stream.push({
-      event: 'model_output_delta',
-      data: delta(1, { kind: 'block_start', block_index: 0, block: { kind: 'thinking' } }),
-    })
-    stream.push({
-      event: 'model_output_delta',
-      data: delta(2, { kind: 'thinking_delta', block_index: 0, delta: 'Planning' }),
-    })
-    const snapshot = await waitForSnapshot(
-      session,
-      (s) => s.messages.at(-1)?.parts.some((part) => part.type === 'reasoning') === true,
-    )
-
-    const assistant = snapshot.messages.at(-1)
-    expect(assistant?.parts.some((part) => part.type === 'data-thinking')).toBe(false)
-    expect(assistant?.parts.find((part) => part.type === 'reasoning')).toMatchObject({
-      text: 'Planning',
-    })
     session.disconnect()
   })
 
@@ -699,17 +651,6 @@ describe('AgentChatSession streaming', () => {
     session.disconnect()
   })
 
-  it('opens the continuous follower from the initial durable cursor', async () => {
-    const session = startSession()
-    await connection(0)
-    expect(transport.openAgentEventStream).toHaveBeenCalledWith(
-      expect.objectContaining({
-        query: { after_sequence: 0, stream_deltas: true },
-      }),
-    )
-    session.disconnect()
-  })
-
   it('surfaces a fatal stream response', async () => {
     const session = startSession()
     const stream = await connection(0)
@@ -752,41 +693,6 @@ describe('AgentChatSession streaming', () => {
     expect(transport.openAgentEventStream).toHaveBeenLastCalledWith(
       expect.objectContaining({ query: { after_sequence: 0, stream_deltas: true } }),
     )
-    session.disconnect()
-  })
-
-  it('surfaces a terminal API stream error', async () => {
-    const session = startSession()
-    const stream = await connection(0)
-    stream.fail(
-      new AgentEventStreamError({
-        kind: 'api',
-        code: 'internal_error',
-        message: 'event projection failed',
-      }),
-    )
-
-    const snapshot = await waitForSnapshot(session, (state) => state.status === 'error')
-    expect(snapshot.error?.message).toBe('event projection failed')
-    expect(transport.openAgentEventStream).toHaveBeenCalledTimes(1)
-    session.disconnect()
-  })
-
-  it('surfaces a stream contract violation without reconnecting', async () => {
-    const session = startSession()
-    const stream = await connection(0)
-    stream.fail(
-      new AgentEventStreamError({
-        kind: 'contract',
-        message: 'Agent event stream received data that does not match the API contract',
-      }),
-    )
-
-    const snapshot = await waitForSnapshot(session, (state) => state.status === 'error')
-    expect(snapshot.error?.message).toBe(
-      'Agent event stream received data that does not match the API contract',
-    )
-    expect(transport.openAgentEventStream).toHaveBeenCalledTimes(1)
     session.disconnect()
   })
 

@@ -25,9 +25,8 @@ import (
 func TestResolverOutputAllowancePrecedenceAndWire(t *testing.T) {
 	ctx := t.Context()
 	pool := integrationdb.OpenMigratedPool(t, ctx, "../../migrations")
-	wrapper, err := secrets.NewLocalKeyWrapper(
-		"test", map[string][]byte{"test": []byte("0123456789abcdef0123456789abcdef")},
-	)
+	wrapper, err := secrets.NewLocalKeyWrapper("test",
+		map[string][]byte{"test": []byte("0123456789abcdef0123456789abcdef")})
 	require.NoError(t, err)
 	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(wrapper))
 	user, err := storagetest.CreateVerifiedUser(ctx, pool, storagetest.CreateVerifiedUserInput{

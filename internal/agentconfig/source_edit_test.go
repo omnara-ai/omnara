@@ -120,8 +120,7 @@ func TestApplyEditsJSONSource(t *testing.T) {
 	require.Equal(t, []string{"applied", "applied"}, result.Edits)
 	require.JSONEq(t,
 		`{"instruction":"Use <revision>b</revision> & go.","model":{"provider_config":"p","name":"m"},"tools":{}}`,
-		result.Source,
-	)
+		result.Source)
 	require.Contains(t, result.Source, "<revision>b</revision>")
 }
 
@@ -266,6 +265,15 @@ func TestApplyEditsSetsNull(t *testing.T) {
 	require.Nil(t, value)
 }
 
+func TestApplyEditsSetsFirstListItem(t *testing.T) {
+	result, err := ApplyEdits(SourceFormatYAML, "machine_sources:\n  - machine_name: box\n    cwd: /old\ninstruction: x\n",
+		[]Edit{setEdit("/machine_sources/0/cwd", `"/new"`)})
+	require.NoError(t, err)
+	require.Equal(t, []string{"applied"}, result.Edits)
+	sources := testutil.RequireType[[]any](t, decodeEditedSource(t, result.Source)["machine_sources"])
+	require.Equal(t, "/new", testutil.RequireType[map[string]any](t, sources[0])["cwd"])
+}
+
 func TestApplyEditsHandlesNullListItems(t *testing.T) {
 	source := "instruction: x\nmodel:\n  provider_config: p\n  name: m\ntools:\n  pick:\n    type: custom\n" +
 		"    description: d\n    input_schema:\n      type: object\n      properties:\n        mode:\n          enum: [foo]\n"
@@ -315,6 +323,24 @@ func TestApplyEditsKeepsYAMLText(t *testing.T) {
 			"tools:\n  # built-ins\n  web_search: {}\n  run_command: {} # ask\ninstruction: x\n",
 			Edit{Type: "remove", Path: "/tools/web_search"},
 			"tools:\n  # built-ins\n  run_command: {} # ask\ninstruction: x\n"},
+		{"nested text with a leading space gets an indentation indicator",
+			"tools:\n  lookup:\n    type: custom\n    description: \" Leading space.\\nFind orders.\"\n" +
+				"    input_schema: {type: object}\ninstruction: x\n",
+			Edit{Type: "replace_text", Path: "/tools/lookup/description", Find: "orders.", Replace: "orders fast."},
+			"tools:\n  lookup:\n    type: custom\n    description: |2-\n       Leading space.\n      Find orders fast.\n" +
+				"    input_schema: {type: object}\ninstruction: x\n"},
+		{"removed entry keeps the next entry's comment",
+			"tools:\n  web_search: {}\n  # about run_command\n  run_command: {}\ninstruction: x\n",
+			Edit{Type: "remove", Path: "/tools/web_search"},
+			"tools:\n  # about run_command\n  run_command: {}\ninstruction: x\n"},
+		{"changed nested value keeps its indentation",
+			"instruction: x\nmodel:\n  name: m # model\n  cache_retention: short\n",
+			setLong,
+			"instruction: x\nmodel:\n  name: m # model\n  cache_retention: long\n"},
+		{"control characters stay quoted",
+			"instruction: |\n  Be direct.\n  Ask first.\nmodel:\n  name: m # keep\n",
+			Edit{Type: "replace_text", Path: "/instruction", Find: "first.", Replace: "first.\u009fLog."},
+			"instruction: \"Be direct.\\nAsk first.\\x9FLog.\\n\"\nmodel:\n  name: m # keep\n"},
 		{"crlf",
 			"instruction: hi\r\nmodel:\r\n  name: m\r\n",
 			setLong,

@@ -16,41 +16,29 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelprovider"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/modelstore"
+	"github.com/stretchr/testify/require"
 )
 
 func TestAgentExecutorCompactsRetryWhenReplacementGrantShrinksWindow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	const originalWindow = 10_000
-	agentID, userID := fixture.createAgentWithModelOptions(
-		t,
-		ctx,
-		"openai/live-grant-shrink",
-		fixture.Now,
-		kernelConfiguredModelOptions{
-			ContextWindowTokens: new(originalWindow),
-			MaxOutputTokens:     new(64),
-		},
-	)
+	agentID, userID := fixture.createAgentWithModelOptions(t, ctx, "openai/live-grant-shrink", fixture.Now,
+		kernelConfiguredModelOptions{ContextWindowTokens: new(originalWindow), MaxOutputTokens: new(64)})
 
 	var configID uuid.UUID
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 		SELECT current_config_id
 		FROM agents
-		WHERE project_id = $1 AND id = $2`, kernelTestProjectID, agentID).Scan(&configID); err != nil {
-		t.Fatalf("load agent config id: %v", err)
-	}
+		WHERE project_id = $1 AND id = $2`, kernelTestProjectID, agentID).Scan(&configID), "load agent config id")
 	config, found, err := fixture.Store.Execution().GetAgentConfig(ctx, kernelTestProjectID, configID)
-	if err != nil || !found {
-		t.Fatalf("load agent config: found=%v err=%v", found, err)
-	}
+	require.NoError(t, err, "load agent config")
+	require.True(t, found, "load agent config")
 	configuredModelID := configuredModelIDForKernelConfig(t, ctx, fixture.Store, config)
 	originalGrantID := currentProjectModelGrantIDForKernelConfig(t, ctx, fixture.Store, config)
 
-	productionResolver := modelprovider.Resolver{
-		Models:  fixture.Store.Models(),
-		Secrets: fixture.Store.Secrets(),
-	}
+	productionResolver := modelprovider.Resolver{Models: fixture.Store.Models(), Secrets: fixture.Store.Secrets()}
 	const historyMarker = "HISTORY_BEFORE_LIVE_GRANT_SHRINK"
 	historyNeedle := historyMarker + " " + strings.Repeat("durable context detail ", 120)
 	seedModel := &sequenceKernelModel{
@@ -61,35 +49,17 @@ func TestAgentExecutorCompactsRetryWhenReplacementGrantShrinksWindow(t *testing.
 			StopReason: model.StopReasonEndTurn,
 		}},
 	}
-	seedTurn := fixture.admitContentInputTurn(
-		t,
-		ctx,
-		agentID,
-		userID,
-		historyNeedle,
-		fixture.Now.Add(time.Second),
-	)
-	seedResolver := &productionPolicyTestResolver{
-		Resolver: productionResolver,
-		Client:   seedModel,
-	}
+	seedTurn := fixture.admitContentInputTurn(t, ctx, agentID, userID, historyNeedle, fixture.Now.Add(time.Second))
+	seedResolver := &productionPolicyTestResolver{Resolver: productionResolver, Client: seedModel}
 	seedExecutor := AgentExecutor{
 		Store:         fixture.Store,
 		ModelResolver: seedResolver,
 		ToolExecutor:  tools.Executor{Store: fixture.Store},
 		Now:           func() time.Time { return fixture.Now.Add(2 * time.Second) },
 	}
-	if err := seedExecutor.ExecuteModelWork(ctx, seedTurn); err != nil {
-		t.Fatalf("execute history turn: %v", err)
-	}
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		kernelTestProjectID,
-		agentID,
-		seedTurn.RuntimeLockID,
-	); err != nil {
-		t.Fatalf("release history turn lock: %v", err)
-	}
+	require.NoError(t, seedExecutor.ExecuteModelWork(ctx, seedTurn), "execute history turn")
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, kernelTestProjectID, agentID,
+		seedTurn.RuntimeLockID), "release history turn lock")
 
 	currentNow := fixture.Now.Add(4 * time.Second)
 	retryModel := &sequenceKernelModel{
@@ -124,18 +94,9 @@ func TestAgentExecutorCompactsRetryWhenReplacementGrantShrinksWindow(t *testing.
 			},
 		},
 	}
-	retryTurn := fixture.admitContentInputTurn(
-		t,
-		ctx,
-		agentID,
-		userID,
-		"continue after the provider retry",
-		fixture.Now.Add(3*time.Second),
-	)
-	retryResolver := &productionPolicyTestResolver{
-		Resolver: productionResolver,
-		Client:   retryModel,
-	}
+	retryTurn := fixture.admitContentInputTurn(t, ctx, agentID, userID, "continue after the provider retry",
+		fixture.Now.Add(3*time.Second))
+	retryResolver := &productionPolicyTestResolver{Resolver: productionResolver, Client: retryModel}
 	executor := AgentExecutor{
 		Store:           fixture.Store,
 		ModelResolver:   retryResolver,
@@ -143,20 +104,14 @@ func TestAgentExecutorCompactsRetryWhenReplacementGrantShrinksWindow(t *testing.
 		Now:             func() time.Time { return currentNow },
 		ModelRetryDelay: immediateKernelModelRetryDelay,
 	}
-	if err := executor.ExecuteModelWork(ctx, retryTurn); err != nil {
-		t.Fatalf("execute sent attempt before grant shrink: %v", err)
-	}
-	if retryModel.respondedCount() != 1 {
-		t.Fatalf("provider sends before grant shrink = %d, want 1", retryModel.respondedCount())
-	}
-	if len(retryResolver.resolutions) != 1 ||
-		retryResolver.resolutions[0].ContextWindowTokens != originalWindow {
-		t.Fatalf("initial live policy resolution = %+v", retryResolver.resolutions)
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, retryTurn), "execute sent attempt before grant shrink")
+	require.Equal(t, 1, retryModel.respondedCount(), "provider sends before grant shrink")
+	require.Len(t, retryResolver.resolutions, 1, "initial live policy resolution")
+	require.Equal(t, originalWindow, retryResolver.resolutions[0].ContextWindowTokens, "initial live policy resolution")
 
 	var contextID uuid.UUID
 	var retryAt time.Time
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 		SELECT context.id,
 		       context.retry_at
 		FROM model_call_contexts context
@@ -168,61 +123,28 @@ func TestAgentExecutorCompactsRetryWhenReplacementGrantShrinksWindow(t *testing.
 		kernelTestProjectID,
 		agentID,
 		retryTurn.OpeningEventSequence,
-	).Scan(&contextID, &retryAt); err != nil {
-		t.Fatalf("load retryable attempt before grant shrink: %v", err)
-	}
+	).Scan(&contextID, &retryAt), "load retryable attempt before grant shrink")
 
-	if _, err := fixture.Store.Models().DeleteProjectModelGrant(
-		ctx,
-		kernelTestOrgID,
-		kernelTestProjectID,
-		originalGrantID,
-	); err != nil {
-		t.Fatalf("revoke original model grant: %v", err)
-	}
+	_, err = fixture.Store.Models().DeleteProjectModelGrant(ctx, kernelTestOrgID, kernelTestProjectID, originalGrantID)
+	require.NoError(t, err, "revoke original model grant")
 	shrunkWindow := 2_500
-	_, err = fixture.Store.Models().CreateProjectModelGrant(
-		ctx,
-		modelstore.CreateProjectModelGrantInput{
-			OrgID:               kernelTestOrgID,
-			ProjectID:           kernelTestProjectID,
-			ConfiguredModelID:   configuredModelID,
-			ContextWindowTokens: &shrunkWindow,
-		},
-	)
-	if err != nil {
-		t.Fatalf("create narrower replacement grant: %v", err)
-	}
+	_, err = fixture.Store.Models().CreateProjectModelGrant(ctx, modelstore.CreateProjectModelGrantInput{
+		OrgID:               kernelTestOrgID,
+		ProjectID:           kernelTestProjectID,
+		ConfiguredModelID:   configuredModelID,
+		ContextWindowTokens: &shrunkWindow,
+	})
+	require.NoError(t, err, "create narrower replacement grant")
 
 	currentNow = retryAt.Add(time.Millisecond)
 	shrunkRetry := continueTurnOnNewLeaseForKernelTest(t, ctx, fixture, retryTurn, currentNow)
-	if shrunkRetry.ModelCallContextID != contextID {
-		t.Fatalf(
-			"retry context after grant shrink = %s, want %s",
-			shrunkRetry.ModelCallContextID,
-			contextID,
-		)
-	}
-	if err := executor.ExecuteModelWork(ctx, shrunkRetry); err != nil {
-		t.Fatalf("execute retry under narrower replacement grant: %v", err)
-	}
-	if retryModel.respondedCount() != 2 {
-		t.Fatalf(
-			"provider sends after narrower retry = %d, want original send plus compaction only",
-			retryModel.respondedCount(),
-		)
-	}
-	if summaryRequest := string(
+	require.Equal(t, contextID, shrunkRetry.ModelCallContextID, "retry context after grant shrink")
+	require.NoError(t, executor.ExecuteModelWork(ctx, shrunkRetry), "execute retry under narrower replacement grant")
+	require.Equal(t, 2, retryModel.respondedCount(), "provider sends after narrower retry")
+	require.Contains(t, string(
 		retryModel.responded[1].ProviderRequest,
-	); !strings.Contains(summaryRequest, historyMarker) {
-		t.Fatalf("compaction request omitted prior durable history: %s", summaryRequest)
-	}
-	if len(retryResolver.resolutions) != 3 {
-		t.Fatalf(
-			"live policy resolutions after compaction = %+v, want normal, retry, and compaction",
-			retryResolver.resolutions,
-		)
-	}
+	), historyMarker, "compaction request omitted prior durable history")
+	require.Len(t, retryResolver.resolutions, 3, "live policy resolutions after compaction")
 	for index, resolution := range retryResolver.resolutions[1:] {
 		if resolution.ContextWindowTokens != shrunkWindow {
 			t.Fatalf("replacement live policy resolution %d = %+v", index+2, resolution)
@@ -233,7 +155,7 @@ func TestAgentExecutorCompactsRetryWhenReplacementGrantShrinksWindow(t *testing.
 	var secondState executionstore.ModelCallState
 	var secondRecoveryKind executionstore.ModelCallRecoveryKind
 	var secondErrorCode string
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 		SELECT id,
 		       state,
 		       recovery_kind,
@@ -251,26 +173,13 @@ func TestAgentExecutorCompactsRetryWhenReplacementGrantShrinksWindow(t *testing.
 		kernelTestProjectID,
 		agentID,
 		contextID,
-	).Scan(
-		&secondContextID,
-		&secondState,
-		&secondRecoveryKind,
-		&secondErrorCode,
-	); err != nil {
-		t.Fatalf("load compacting retry under replacement grant: %v", err)
-	}
-	if secondState != executionstore.ModelCallContextFailed ||
-		secondRecoveryKind != executionstore.ModelCallRecoveryCompact ||
-		secondErrorCode != "configured_input_budget_exceeded" {
-		t.Fatalf(
-			"replacement retry = state=%s recovery=%s code=%s",
-			secondState,
-			secondRecoveryKind,
-			secondErrorCode,
-		)
-	}
+	).Scan(&secondContextID, &secondState, &secondRecoveryKind,
+		&secondErrorCode), "load compacting retry under replacement grant")
+	require.Equal(t, executionstore.ModelCallContextFailed, secondState, "replacement retry = state")
+	require.Equal(t, executionstore.ModelCallRecoveryCompact, secondRecoveryKind, "replacement retry = state")
+	require.Equal(t, "configured_input_budget_exceeded", secondErrorCode, "replacement retry = state")
 	var replacementCompactions int
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 		SELECT count(*)
 		FROM model_call_contexts context
 		WHERE context.project_id = $1
@@ -285,25 +194,16 @@ func TestAgentExecutorCompactsRetryWhenReplacementGrantShrinksWindow(t *testing.
 		kernelTestProjectID,
 		agentID,
 		secondContextID,
-	).Scan(&replacementCompactions); err != nil {
-		t.Fatalf("count replacement-grant compactions: %v", err)
-	}
-	if replacementCompactions != 1 {
-		t.Fatalf("replacement-grant compactions = %d, want 1", replacementCompactions)
-	}
+	).Scan(&replacementCompactions), "count replacement-grant compactions")
+	require.Equal(t, 1, replacementCompactions, "replacement-grant compactions")
 
 	currentNow = currentNow.Add(time.Second)
 	finalTurn := continueTurnOnNewLeaseForKernelTest(t, ctx, fixture, shrunkRetry, currentNow)
-	if err := executor.ExecuteModelWork(ctx, finalTurn); err != nil {
-		t.Fatalf("execute normal retry after replacement-grant compaction: %v", err)
-	}
-	if retryModel.respondedCount() != 3 {
-		t.Fatalf("provider sends after compaction = %d, want 3", retryModel.respondedCount())
-	}
-	if len(retryResolver.resolutions) != 4 ||
-		retryResolver.resolutions[3].ContextWindowTokens != shrunkWindow {
-		t.Fatalf("final live policy resolution = %+v", retryResolver.resolutions)
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, finalTurn),
+		"execute normal retry after replacement-grant compaction")
+	require.Equal(t, 3, retryModel.respondedCount(), "provider sends after compaction")
+	require.Len(t, retryResolver.resolutions, 4, "final live policy resolution")
+	require.Equal(t, shrunkWindow, retryResolver.resolutions[3].ContextWindowTokens, "final live policy resolution")
 	finalRequest := string(retryModel.responded[2].ProviderRequest)
 	if !strings.Contains(finalRequest, "The earlier durable context was summarized after the model window shrank.") ||
 		strings.Contains(finalRequest, historyNeedle) {
@@ -313,7 +213,7 @@ func TestAgentExecutorCompactsRetryWhenReplacementGrantShrinksWindow(t *testing.
 	var finalContextID uuid.UUID
 	var finalState executionstore.ModelCallState
 	var finalAttemptNumber int32
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 		SELECT final_context.id,
 		       final_context.state,
 		       final_context.attempt_number
@@ -340,18 +240,10 @@ func TestAgentExecutorCompactsRetryWhenReplacementGrantShrinksWindow(t *testing.
 		kernelTestProjectID,
 		agentID,
 		secondContextID,
-	).Scan(&finalContextID, &finalState, &finalAttemptNumber); err != nil {
-		t.Fatalf("load final replacement-grant attempt: %v", err)
-	}
-	if finalContextID == contextID ||
-		finalState != executionstore.ModelCallContextSucceeded || finalAttemptNumber != 1 {
-		t.Fatalf(
-			"final context/state/attempt = %s/%s/%d, want a new succeeded context with attempt 1",
-			finalContextID,
-			finalState,
-			finalAttemptNumber,
-		)
-	}
+	).Scan(&finalContextID, &finalState, &finalAttemptNumber), "load final replacement-grant attempt")
+	require.NotEqual(t, contextID, finalContextID, "final context/state/attempt")
+	require.Equal(t, executionstore.ModelCallContextSucceeded, finalState, "final context/state/attempt")
+	require.Equal(t, int32(1), finalAttemptNumber, "final context/state/attempt")
 }
 
 type productionPolicyTestResolver struct {

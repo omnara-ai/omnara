@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
 
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/model/anthropicmessages"
@@ -145,9 +146,7 @@ func TestLiveDeferredToolsLoadAfterSearch(t *testing.T) {
 				assertLiveDeferredToolsUnsupported(t, err)
 				return
 			}
-			if err != nil {
-				t.Fatalf("first turn: %v", err)
-			}
+			require.NoError(t, err, "first turn")
 			search := liveSingleToolCall(t, first, toolcatalog.ToolNameToolSearch)
 			result := liveToolSearchResult(t, specs, search)
 			bundle.Messages = append(bundle.Messages, modelcontext.Message{
@@ -161,13 +160,10 @@ func TestLiveDeferredToolsLoadAfterSearch(t *testing.T) {
 			})
 			bundle.ToolResults = []modelcontext.ToolResultRef{result}
 			second, err := liveDeferredRespond(t, client, bundle)
-			if err != nil {
-				t.Fatalf("second turn: %v", err)
-			}
+			require.NoError(t, err, "second turn")
 			weather := liveSingleToolCall(t, second, "get_weather")
-			if !strings.Contains(strings.ToLower(string(weather.Input)), "paris") {
-				t.Fatalf("get_weather input %s does not name Paris", weather.Input)
-			}
+			require.Contains(t, strings.ToLower(string(weather.Input)), "paris",
+				"get_weather input %s does not name Paris", weather.Input)
 		})
 	}
 }
@@ -175,13 +171,9 @@ func TestLiveDeferredToolsLoadAfterSearch(t *testing.T) {
 func liveDeferredToolSpecs(t *testing.T) []modelcontext.ToolSpec {
 	t.Helper()
 	catalog, err := toolcatalog.Default()
-	if err != nil {
-		t.Fatalf("tool catalog: %v", err)
-	}
+	require.NoError(t, err, "tool catalog")
 	entry, ok := catalog.Lookup(toolcatalog.ToolNameToolSearch)
-	if !ok {
-		t.Fatalf("tool catalog has no %s", toolcatalog.ToolNameToolSearch)
-	}
+	require.True(t, ok, "tool catalog has no %s", toolcatalog.ToolNameToolSearch)
 	return []modelcontext.ToolSpec{
 		{Name: entry.Name, Description: entry.Description, InputSchema: entry.InputSchema},
 		{
@@ -231,27 +223,18 @@ func liveToolSearchResult(t *testing.T, specs []modelcontext.ToolSpec, call mode
 		Pattern    string `json:"pattern"`
 		MaxResults int    `json:"max_results"`
 	}
-	if err := json.Unmarshal(call.Input, &input); err != nil {
-		t.Fatalf("decode tool_search input %s: %v", call.Input, err)
-	}
+	require.NoError(t, json.Unmarshal(call.Input, &input), "decode tool_search input %s", call.Input)
 	search, err := modelcontext.SearchDeferredTools(specs, input.Pattern, input.MaxResults)
-	if err != nil {
-		t.Fatalf("search deferred tools: %v", err)
-	}
-	if len(search.ToolNames) != 1 || search.ToolNames[0] != "get_weather" {
-		t.Fatalf("tool_search pattern %q matched %v, want get_weather", input.Pattern, search.ToolNames)
-	}
+	require.NoError(t, err, "search deferred tools")
+	require.Len(t, search.ToolNames, 1, "tool_search pattern %q", input.Pattern)
+	require.Equal(t, "get_weather", search.ToolNames[0], "tool_search pattern %q", input.Pattern)
 	structured, err := json.Marshal(search)
-	if err != nil {
-		t.Fatalf("encode search result: %v", err)
-	}
+	require.NoError(t, err, "encode search result")
 	parts, err := json.Marshal([]map[string]any{
 		{"type": "text", "text": "Loaded 1 tool(s) matching the pattern: get_weather"},
 		{"type": "structured_data", "value": json.RawMessage(structured)},
 	})
-	if err != nil {
-		t.Fatalf("encode result parts: %v", err)
-	}
+	require.NoError(t, err, "encode result parts")
 	return modelcontext.ToolResultRef{
 		ToolCallID:         "tcl_search",
 		ModelCallContextID: "mcc_search",

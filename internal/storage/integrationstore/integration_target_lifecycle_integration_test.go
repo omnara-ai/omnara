@@ -32,8 +32,7 @@ func TestClearDeletedIntegrationTargetsUsesAgentIdentity(t *testing.T) {
 	historicalTarget := ensureTarget(historical.ID, f.integrationID, "C123:333.444")
 	ensureTarget(moved.ID, f.integrationID, "C123:444.555")
 	retainedTarget := ensureTarget(moved.ID, other.ID, "C123:444.555")
-	f.exec(t, `UPDATE integration_targets SET deleted_at=now() WHERE id IN ($1,$2)`,
-		oldTarget, historicalTarget)
+	f.exec(t, `UPDATE integration_targets SET deleted_at=now() WHERE id IN ($1,$2)`, oldTarget, historicalTarget)
 	f.exec(t, `UPDATE agents SET interaction_target_id=$2, interaction_handler_key='inbox-integration'
  WHERE id=$1`, current.ID, currentTarget)
 	f.exec(t, `UPDATE agents SET interaction_target_id=$2, interaction_handler_key='inbox-integration',
@@ -89,12 +88,9 @@ INSERT INTO agent_execution_state(agent_id,incomplete_tools) SELECT id,false FRO
 		return u.ClearIntegrationTargets(f.ctx, f.project, f.integrationID)
 	}))
 	var selected int
-	require.NoError(
-		t,
-		f.pool.QueryRow(f.ctx,
-			`SELECT count(*) FROM agents a JOIN integration_targets t ON t.id=a.interaction_target_id WHERE t.integration_id=$1`,
-			f.integrationID).
-			Scan(&selected),
-	)
+	require.NoError(t, f.pool.QueryRow(f.ctx,
+		`SELECT count(*) FROM agents a JOIN integration_targets t ON t.id=a.interaction_target_id WHERE t.integration_id=$1`,
+		f.integrationID).
+		Scan(&selected))
 	require.Zero(t, selected)
 }

@@ -1,7 +1,6 @@
 package mcpregistry
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -37,9 +36,7 @@ func fixtureServers() []Server {
 func fixtureRegistry(t *testing.T) *Registry {
 	t.Helper()
 	registry, err := NewRegistry(BuildSnapshot(fixtureServers(), time.Date(2026, 8, 25, 0, 0, 0, 0, time.UTC)))
-	if err != nil {
-		t.Fatalf("new registry: %v", err)
-	}
+	require.NoError(t, err, "new registry")
 	return registry
 }
 
@@ -53,13 +50,10 @@ func names(page SearchPage) []string {
 
 func TestSearchRanksTitleMatchesFirst(t *testing.T) {
 	page, err := fixtureRegistry(t).Search(SearchParams{Query: "github"})
-	if err != nil {
-		t.Fatalf("search: %v", err)
-	}
+	require.NoError(t, err, "search")
 	got := names(page)
-	if len(got) != 3 || got[0] != "com.github/github-mcp-server" {
-		t.Fatalf("names = %v", got)
-	}
+	require.Len(t, got, 3, "names")
+	require.Equal(t, "com.github/github-mcp-server", got[0], "names")
 }
 
 func TestSearchRequiresEveryTermAsTokenPrefix(t *testing.T) {
@@ -79,17 +73,11 @@ func TestSearchRequiresEveryTermAsTokenPrefix(t *testing.T) {
 		},
 	} {
 		page, err := registry.Search(SearchParams{Query: tc.query})
-		if err != nil {
-			t.Fatalf("%q: %v", tc.query, err)
-		}
+		require.NoError(t, err, "%q", tc.query)
 		got := names(page)
-		if len(got) != len(tc.want) {
-			t.Fatalf("%q: names = %v, want %v", tc.query, got, tc.want)
-		}
+		require.Len(t, got, len(tc.want), "%q want %v", tc.query, tc.want)
 		for i := range got {
-			if got[i] != tc.want[i] {
-				t.Fatalf("%q: names = %v, want %v", tc.query, got, tc.want)
-			}
+			require.Equal(t, tc.want[i], got[i], "%q: names = %v, want %v", tc.query, got, tc.want)
 		}
 	}
 }
@@ -99,36 +87,27 @@ func TestSearchMatchesRemoteURLQueries(t *testing.T) {
 	queries := []string{"https://api.githubcopilot.com/mcp/", "API.githubcopilot.com/mcp", "githubcopilot.com"}
 	for _, query := range queries {
 		page, err := registry.Search(SearchParams{Query: query})
-		if err != nil {
-			t.Fatalf("%q: %v", query, err)
-		}
+		require.NoError(t, err, "%q", query)
 		got := names(page)
-		if len(got) == 0 || got[0] != "com.github/github-mcp-server" {
-			t.Fatalf("%q: names = %v", query, got)
-		}
+		require.NotEqual(t, 0, len(got), "%q: names = %v", query, got)
+		require.Equal(t, "com.github/github-mcp-server", got[0], "%q: names = %v", query, got)
 	}
 }
 
 func TestSearchFiltersByExactRemoteURL(t *testing.T) {
 	registry := fixtureRegistry(t)
 	page, err := registry.Search(SearchParams{RemoteURL: "HTTP://weather.example/mcp/"})
-	if err != nil {
-		t.Fatalf("search: %v", err)
-	}
+	require.NoError(t, err, "search")
 	if got := names(page); len(got) != 1 || got[0] != "io.github.alice/weather-tools" {
 		t.Fatalf("names = %v", got)
 	}
 	page, err = registry.Search(SearchParams{RemoteURL: "weather.example/mcp", Query: "notes"})
-	if err != nil {
-		t.Fatalf("search: %v", err)
-	}
+	require.NoError(t, err, "search")
 	if len(page.Servers) != 0 {
 		t.Fatalf("names = %v, want none", names(page))
 	}
 	page, err = registry.Search(SearchParams{RemoteURL: "missing.example/mcp"})
-	if err != nil {
-		t.Fatalf("search: %v", err)
-	}
+	require.NoError(t, err, "search")
 	if len(page.Servers) != 0 {
 		t.Fatalf("names = %v, want none", names(page))
 	}
@@ -137,35 +116,25 @@ func TestSearchFiltersByExactRemoteURL(t *testing.T) {
 func TestSearchPaginatesWithCursor(t *testing.T) {
 	registry := fixtureRegistry(t)
 	first, err := registry.Search(SearchParams{Limit: 2})
-	if err != nil {
-		t.Fatalf("first: %v", err)
-	}
+	require.NoError(t, err, "first")
 	if len(first.Servers) != 2 || first.NextCursor == nil {
 		t.Fatalf("first = %v cursor %v", names(first), first.NextCursor)
 	}
 	second, err := registry.Search(SearchParams{Limit: 2, Cursor: *first.NextCursor})
-	if err != nil {
-		t.Fatalf("second: %v", err)
-	}
+	require.NoError(t, err, "second")
 	if len(second.Servers) != 1 || second.NextCursor != nil || second.Servers[0].Name != "io.github.bob/notes" {
 		t.Fatalf("second = %v cursor %v", names(second), second.NextCursor)
 	}
-	if _, err := registry.Search(SearchParams{Cursor: "%%%"}); !errors.Is(err, ErrInvalidCursor) {
-		t.Fatalf("err = %v", err)
-	}
-	if _, err := registry.Search(SearchParams{Cursor: encodeCursor(-1)}); !errors.Is(err, ErrInvalidCursor) {
-		t.Fatalf("err = %v", err)
-	}
+	_, err = registry.Search(SearchParams{Cursor: "%%%"})
+	require.ErrorIs(t, err, ErrInvalidCursor, "err")
+	_, err = registry.Search(SearchParams{Cursor: encodeCursor(-1)})
+	require.ErrorIs(t, err, ErrInvalidCursor, "err")
 }
 
 func TestSearchClampsLimit(t *testing.T) {
 	registry := fixtureRegistry(t)
-	if got := normalizeLimit(0); got != DefaultSearchLimit {
-		t.Fatalf("limit 0 = %d", got)
-	}
-	if got := normalizeLimit(MaxSearchLimit + 1); got != MaxSearchLimit {
-		t.Fatalf("limit over max = %d", got)
-	}
+	require.Equal(t, DefaultSearchLimit, normalizeLimit(0), "limit 0")
+	require.Equal(t, MaxSearchLimit, normalizeLimit(MaxSearchLimit+1), "limit over max")
 	page, err := registry.Search(SearchParams{Limit: MaxSearchLimit + 1})
 	if err != nil || len(page.Servers) != 3 {
 		t.Fatalf("page = %v err = %v", names(page), err)
@@ -175,20 +144,14 @@ func TestSearchClampsLimit(t *testing.T) {
 func TestSnapshotRoundTripsThroughFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "nested", "mcp-registry.json")
 	generatedAt := time.Date(2026, 8, 25, 0, 0, 0, 0, time.UTC)
-	if err := WriteSnapshot(path, BuildSnapshot(fixtureServers(), generatedAt)); err != nil {
-		t.Fatalf("write: %v", err)
-	}
+	require.NoError(t, WriteSnapshot(path, BuildSnapshot(fixtureServers(), generatedAt)), "write")
 	registry, err := LoadSnapshot(path)
-	if err != nil {
-		t.Fatalf("load: %v", err)
-	}
+	require.NoError(t, err, "load")
 	if registry.Len() != 3 || !registry.GeneratedAt().Equal(generatedAt) {
 		t.Fatalf("len = %d generated_at = %v", registry.Len(), registry.GeneratedAt())
 	}
 	page, err := registry.Search(SearchParams{Query: "github"})
-	if err != nil {
-		t.Fatalf("search: %v", err)
-	}
+	require.NoError(t, err, "search")
 	got := page.Servers[0]
 	if got.Name != "com.github/github-mcp-server" || len(got.Remotes) != 1 ||
 		len(got.Remotes[0].Headers) != 1 || len(got.Icons) != 1 {
@@ -197,32 +160,24 @@ func TestSnapshotRoundTripsThroughFile(t *testing.T) {
 	if notes := page.Servers[2]; notes.Remotes == nil || notes.Icons == nil {
 		t.Fatalf("expected empty slices, got %+v", notes)
 	}
-	if _, err := os.Stat(path + ".staging"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("staging file left behind: %v", err)
-	}
+	_, err = os.Stat(path + ".staging")
+	require.ErrorIs(t, err, os.ErrNotExist, "staging file left behind")
 }
 
 func TestLoadSnapshotErrors(t *testing.T) {
 	dir := t.TempDir()
-	if _, err := LoadSnapshot(filepath.Join(dir, "missing.json")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("missing: %v", err)
-	}
+	_, err := LoadSnapshot(filepath.Join(dir, "missing.json"))
+	require.ErrorIs(t, err, os.ErrNotExist, "missing: %v", err)
 	corrupt := filepath.Join(dir, "corrupt.json")
 	require.NoError(t, os.WriteFile(corrupt, []byte("{"), 0o644))
-	if _, err := LoadSnapshot(corrupt); err == nil {
-		t.Fatal("corrupt snapshot loaded")
-	}
+	_, err = LoadSnapshot(corrupt)
+	require.Error(t, err, "corrupt snapshot loaded")
 	empty := filepath.Join(dir, "empty.json")
 	require.NoError(t, os.WriteFile(empty, []byte(`{"servers":[]}`), 0o644))
-	if _, err := LoadSnapshot(empty); !errors.Is(err, errEmptySnapshot) {
-		t.Fatalf("empty: %v", err)
-	}
-	if _, err := NewRegistry(Snapshot{
-		Servers:        []SnapshotServer{{}},
-		RemoteURLIndex: map[string][]int{"x": {5}},
-	}); err == nil {
-		t.Fatal("out of range index accepted")
-	}
+	_, err = LoadSnapshot(empty)
+	require.ErrorIs(t, err, errEmptySnapshot, "empty: %v", err)
+	_, err = NewRegistry(Snapshot{Servers: []SnapshotServer{{}}, RemoteURLIndex: map[string][]int{"x": {5}}})
+	require.Error(t, err, "out of range index accepted")
 }
 
 func TestNormalizeRemoteURL(t *testing.T) {
@@ -232,8 +187,6 @@ func TestNormalizeRemoteURL(t *testing.T) {
 		"a.example/mcp":               "a.example/mcp",
 		"":                            "",
 	} {
-		if got := normalizeRemoteURL(raw); got != want {
-			t.Fatalf("normalizeRemoteURL(%q) = %q, want %q", raw, got, want)
-		}
+		require.Equal(t, want, normalizeRemoteURL(raw), "normalizeRemoteURL(%q)", raw)
 	}
 }

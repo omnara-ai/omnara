@@ -5,11 +5,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestWriteAuthStorageErrorMapsConflict(t *testing.T) {
@@ -20,14 +21,10 @@ func TestWriteAuthStorageErrorMapsConflict(t *testing.T) {
 	(&Handler{}).writeAuthStorageError(rec, req, err)
 
 	var response openapi.Error
-	if decodeErr := json.NewDecoder(rec.Body).Decode(&response); decodeErr != nil {
-		t.Fatalf("decode conflict response: %v", decodeErr)
-	}
-	if rec.Code != http.StatusConflict ||
-		response.Code != openapi.ErrorCodeConflict ||
-		!strings.Contains(response.Error, err.Error()) {
-		t.Fatalf("conflict response status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	require.NoError(t, json.NewDecoder(rec.Body).Decode(&response), "decode conflict response")
+	require.Equal(t, http.StatusConflict, rec.Code, "conflict response status body=%s", rec.Body.String())
+	require.Equal(t, openapi.ErrorCodeConflict, response.Code, "conflict response status body=%s", rec.Body.String())
+	require.Contains(t, response.Error, err.Error(), "conflict response status body=%s", rec.Body.String())
 }
 
 func TestSafeSignupReturnToAllowsOnlyDeviceAndOAuthApproval(t *testing.T) {
@@ -40,9 +37,7 @@ func TestSafeSignupReturnToAllowsOnlyDeviceAndOAuthApproval(t *testing.T) {
 		"/oauth/authorize?state=abc#frag":                                            "/",
 		"//oauth/authorize?state=abc":                                                "/",
 	} {
-		if got := safeSignupReturnTo(input); got != want {
-			t.Errorf("safeSignupReturnTo(%q) = %q, want %q", input, got, want)
-		}
+		assert.Equal(t, want, safeSignupReturnTo(input), "safeSignupReturnTo(%q)", input)
 	}
 }
 

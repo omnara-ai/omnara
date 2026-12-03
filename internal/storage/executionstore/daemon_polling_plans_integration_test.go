@@ -80,6 +80,7 @@ func TestDaemonPollingOffersEquivalent(t *testing.T) {
 		limit          int
 		expected       []uuid.UUID
 		wrongToken     bool
+		expiredLease   bool
 	}{
 		{name: "offered_and_non_shell", limit: 100, expected: offered},
 		{name: "limit", limit: 1, expected: offered[:1]},
@@ -94,8 +95,12 @@ WHERE machine_id=(SELECT machine_id FROM agent_machine_bindings WHERE agent_id=$
 		{name: "wrong_token", wrongToken: true, limit: 100},
 		{name: "expired_queue", limit: 100,
 			mutation: `UPDATE processes SET created_at=statement_timestamp()-interval '1 hour' WHERE agent_id=$1`},
+		{name: "expired_lease", expiredLease: true, limit: 100},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			if test.expiredLease {
+				expireDaemonRuntimeForTest(t, ctx, f)
+			}
 			tx := integrationdb.BeginTx(t, ctx, f.Store.pool)
 			if test.mutation != "" {
 				_, err := tx.Exec(ctx, test.mutation, f.AgentID)

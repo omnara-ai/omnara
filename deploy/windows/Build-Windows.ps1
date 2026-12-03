@@ -1,6 +1,9 @@
 #Requires -Version 5.1
 [CmdletBinding()]
-param([string] $OutputDirectory = (Join-Path $PSScriptRoot '..\..\bin\windows'))
+param(
+    [string] $OutputDirectory = (Join-Path $PSScriptRoot '..\..\bin\windows'),
+    [string] $McpRegistrySnapshot = ''
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -36,8 +39,13 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Building omnara-$name.exe failed." }
     }
     Copy-Item -LiteralPath migrations -Destination (Join-Path $OutputDirectory 'migrations') -Recurse
-    & go run ./tools/mcp-registry-sync -out (Join-Path $OutputDirectory 'mcp-registry.json')
-    if ($LASTEXITCODE -ne 0) { throw 'MCP registry snapshot generation failed.' }
+    $snapshot = Join-Path $OutputDirectory 'mcp-registry.json'
+    if ($McpRegistrySnapshot) {
+        Copy-Item -LiteralPath $McpRegistrySnapshot -Destination $snapshot
+    } else {
+        & go run ./tools/mcp-registry-sync -out $snapshot
+        if ($LASTEXITCODE -ne 0) { throw 'MCP registry snapshot generation failed.' }
+    }
 } finally {
     foreach ($name in $originalEnvironment.Keys) { [Environment]::SetEnvironmentVariable($name, $originalEnvironment[$name], 'Process') }
     Pop-Location

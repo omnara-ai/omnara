@@ -10,6 +10,7 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/storage/modelstore"
+	"github.com/stretchr/testify/require"
 )
 
 const catalogTestResponse = `{"data":[
@@ -121,9 +122,7 @@ func TestFillMissingLimitsCachesCatalogFetch(t *testing.T) {
 	for range 3 {
 		catalog.FillMissingLimits(context.Background(), []DiscoveredModel{{Slug: "gpt-test"}})
 	}
-	if got := requests.Load(); got != 1 {
-		t.Fatalf("catalog fetches = %d, want 1", got)
-	}
+	require.Equal(t, int64(1), requests.Load(), "catalog fetches")
 
 	fresh, freshRequests := testLimitsCatalog(t, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(catalogTestResponse))
@@ -131,9 +130,7 @@ func TestFillMissingLimitsCachesCatalogFetch(t *testing.T) {
 	fresh.FillMissingLimits(context.Background(), []DiscoveredModel{
 		{Slug: "gpt-test", ContextWindowTokens: new(4096), MaxOutputTokens: new(1024), SupportsReasoning: new(false)},
 	})
-	if got := freshRequests.Load(); got != 0 {
-		t.Fatalf("catalog fetches for fully limited models = %d, want 0", got)
-	}
+	require.Equal(t, int64(0), freshRequests.Load(), "catalog fetches for fully limited models")
 }
 
 func TestFillMissingLimitsIsBestEffortAndBacksOff(t *testing.T) {
@@ -144,13 +141,10 @@ func TestFillMissingLimitsIsBestEffortAndBacksOff(t *testing.T) {
 
 	input := []DiscoveredModel{{Slug: "gpt-test"}}
 	models := catalog.FillMissingLimits(context.Background(), input)
-	if len(models) != 1 || models[0].ContextWindowTokens != nil {
-		t.Fatalf("failed fetch should leave models unenriched: %+v", models)
-	}
+	require.Len(t, models, 1, "failed fetch should leave models unenriched")
+	require.Nil(t, models[0].ContextWindowTokens, "failed fetch should leave models unenriched")
 	catalog.FillMissingLimits(context.Background(), input)
-	if got := requests.Load(); got != 1 {
-		t.Fatalf("catalog fetches after failure = %d, want 1", got)
-	}
+	require.Equal(t, int64(1), requests.Load(), "catalog fetches after failure")
 }
 
 func TestFillMissingLimitsTreatsEmptyCatalogAsFailure(t *testing.T) {
@@ -161,13 +155,9 @@ func TestFillMissingLimitsTreatsEmptyCatalogAsFailure(t *testing.T) {
 
 	input := []DiscoveredModel{{Slug: "gpt-test"}}
 	models := catalog.FillMissingLimits(context.Background(), input)
-	if models[0].ContextWindowTokens != nil {
-		t.Fatalf("empty catalog should not enrich models: %+v", models)
-	}
+	require.Nil(t, models[0].ContextWindowTokens, "empty catalog should not enrich models: %+v", models)
 	catalog.FillMissingLimits(context.Background(), input)
-	if got := requests.Load(); got != 1 {
-		t.Fatalf("catalog fetches after empty response = %d, want 1", got)
-	}
+	require.Equal(t, int64(1), requests.Load(), "catalog fetches after empty response")
 }
 
 func TestFillMissingLimitsSurvivesCanceledCaller(t *testing.T) {
@@ -194,16 +184,10 @@ func TestNewDiscovererEnrichesProviderModels(t *testing.T) {
 		_, _ = w.Write([]byte(catalogTestResponse))
 	})
 
-	config := discoveryProviderConfig(
-		provider.URL+"/v1",
-		modelprotocol.APIFormatOpenAIResponses,
-		modelstore.ModelProviderAuthKindBearerToken,
-		`{}`,
-	)
+	config := discoveryProviderConfig(provider.URL+"/v1", modelprotocol.APIFormatOpenAIResponses,
+		modelstore.ModelProviderAuthKindBearerToken, `{}`)
 	models, err := NewDiscoverer(catalog, true, nil)(context.Background(), config, "sk", nil)
-	if err != nil {
-		t.Fatalf("discover: %v", err)
-	}
+	require.NoError(t, err, "discover")
 	if len(models) != 1 || models[0].ContextWindowTokens == nil ||
 		*models[0].ContextWindowTokens != 128000 ||
 		models[0].MaxOutputTokens == nil || *models[0].MaxOutputTokens != 16384 {
@@ -214,9 +198,7 @@ func TestNewDiscovererEnrichesProviderModels(t *testing.T) {
 	config.AuthKind = modelstore.ModelProviderAuthKindAPIKeyHeader
 	config.AuthOptions = []byte(`{"header_name":"x-api-key"}`)
 	models, err = NewDiscoverer(catalog, true, nil)(context.Background(), config, "sk", nil)
-	if err != nil {
-		t.Fatalf("discover: %v", err)
-	}
+	require.NoError(t, err, "discover")
 	if len(models) != 1 || models[0].ContextWindowTokens == nil ||
 		models[0].SupportsReasoning == nil || *models[0].SupportsReasoning ||
 		models[0].SupportedReasoningEfforts != nil {
@@ -225,15 +207,12 @@ func TestNewDiscovererEnrichesProviderModels(t *testing.T) {
 }
 
 func TestFillMissingOutputCapacityPreservesKnownContext(t *testing.T) {
-	catalog, _ := testLimitsCatalog(
-		t,
-		func(
-			w http.ResponseWriter,
-			_ *http.Request,
-		) {
-			_, _ = w.Write([]byte(catalogTestResponse))
-		},
-	)
+	catalog, _ := testLimitsCatalog(t, func(
+		w http.ResponseWriter,
+		_ *http.Request,
+	) {
+		_, _ = w.Write([]byte(catalogTestResponse))
+	})
 	models := catalog.FillMissingLimits(context.Background(), []DiscoveredModel{
 		{Slug: "gpt-test", ContextWindowTokens: new(64000)},
 		{Slug: "gpt-test", ContextWindowTokens: new(8000)},

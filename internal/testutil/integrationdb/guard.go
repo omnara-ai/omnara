@@ -24,10 +24,8 @@ func validateTestDatabaseURL(databaseURL string) error {
 	database := strings.TrimPrefix(parsed.Path, "/")
 	localHost := host == "127.0.0.1" || host == "localhost"
 	if _, err := strconv.Atoi(port); err != nil || port == "5432" {
-		return fmt.Errorf(
-			"refusing local test database URL without an explicit non-default port: %s",
-			redactDatabaseURL(databaseURL),
-		)
+		return fmt.Errorf("refusing local test database URL without an explicit non-default port: %s",
+			redactDatabaseURL(databaseURL))
 	}
 	if parsed.Scheme != "postgres" || !localHost || database != "omnara" || user != "omnara" {
 		return fmt.Errorf("refusing non-local test database URL: %s", redactDatabaseURL(databaseURL))

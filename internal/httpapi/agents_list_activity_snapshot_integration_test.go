@@ -55,9 +55,8 @@ func TestListAgentsActivityMatchesFilterWhenStateChanges(t *testing.T) {
 	store := integrationStoreForHandler(t, handler)
 	project := bootstrapPublicHTTPProject(t, handler, "list-agents-activity-snapshot")
 
-	running := createHTTPRuntimeAgent(
-		t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID, "list-activity-snapshot",
-	)
+	running := createHTTPRuntimeAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID,
+		"list-activity-snapshot")
 	runningID := testPublicID(t, publicid.KindAgent, running.Agent.ID)
 	markRunning := func() {
 		t.Helper()
@@ -79,11 +78,9 @@ func TestListAgentsActivityMatchesFilterWhenStateChanges(t *testing.T) {
 		if _, err := pool.Exec(ctx, `DELETE FROM agent_runtime_locks WHERE agent_id = $1`, agentID); err != nil {
 			return err
 		}
-		_, err := pool.Exec(
-			ctx,
+		_, err := pool.Exec(ctx,
 			`UPDATE agent_execution_state SET logical_ready_at = NULL, incomplete_tools = false WHERE agent_id = $1`,
-			agentID,
-		)
+			agentID)
 		return err
 	}
 
@@ -98,11 +95,9 @@ func TestListAgentsActivityMatchesFilterWhenStateChanges(t *testing.T) {
 				transitionErr = markIdle(running.Agent.ID)
 			}
 		}
-		listed := requestJSONWithHeaders(
-			t, handler, http.MethodGet,
+		listed := requestJSONWithHeaders(t, handler, http.MethodGet,
 			project.ProjectPath+"/agents?activity_state=running&sort="+sort, "", "", http.StatusOK,
-			authHeaders(project.AdminToken),
-		)
+			authHeaders(project.AdminToken))
 		tracer.onPageRead = nil
 		require.NoError(t, transitionErr, sort)
 		require.Equal(t, int32(1), transitions.Load(), sort)

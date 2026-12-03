@@ -9,6 +9,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/events"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 )
@@ -69,21 +71,16 @@ func testTurn() Turn {
 func TestBuildRendersTurnAsOneTrace(t *testing.T) {
 	turn := testTurn()
 	spans := buildSpans(turn, VariantOTel)
-	if len(spans) != 5 {
-		t.Fatalf("expected root, three chat and one tool span, got %d", len(spans))
-	}
+	require.Equal(t, 5, len(spans), "expected root, three chat and one tool span")
 	root := spans[0]
 	if root.TraceID().String() != "01938a5c00007000800000000000abcd" || root.SpanID().IsEmpty() ||
 		!root.ParentSpanID().IsEmpty() {
 		t.Fatalf("unexpected root identity: %s", root.Name())
 	}
-	if root.Name() != "invoke_agent researcher" || root.Kind() != ptrace.SpanKindInternal {
-		t.Fatalf("unexpected root span: %s kind %d", root.Name(), root.Kind())
-	}
+	require.Equal(t, "invoke_agent researcher", root.Name(), "unexpected root span")
+	require.Equal(t, ptrace.SpanKindInternal, root.Kind(), "unexpected root span")
 	wantInput := `[{"role":"user","parts":[{"type":"text","content":"find otel docs"}]}]`
-	if got := attribute(t, root, "gen_ai.input.messages"); got != wantInput {
-		t.Fatalf("unexpected root input: %s", got)
-	}
+	require.Equal(t, wantInput, attribute(t, root, "gen_ai.input.messages"), "unexpected root input")
 	seen := map[pcommon.SpanID]bool{}
 	for _, span := range spans {
 		if span.TraceID() != root.TraceID() || seen[span.SpanID()] {
@@ -100,28 +97,22 @@ func TestBuildRendersTurnAsOneTrace(t *testing.T) {
 		attribute(t, failed, "error.type") != "provider_overloaded" {
 		t.Fatalf("unexpected failed attempt span: %s", failed.Name())
 	}
-	if chat.Name() != "chat claude" || chat.Kind() != ptrace.SpanKindClient {
-		t.Fatalf("unexpected chat span: %s", chat.Name())
-	}
+	require.Equal(t, "chat claude", chat.Name(), "unexpected chat span")
+	require.Equal(t, ptrace.SpanKindClient, chat.Kind(), "unexpected chat span")
 	for key, want := range map[string]string{
 		"gen_ai.provider.name": "anthropic", "gen_ai.response.model": "claude-served",
 		"gen_ai.usage.input_tokens": "100", "gen_ai.usage.cache_read.input_tokens": "40",
 		"gen_ai.usage.output_tokens": "20", "omnara.model_call.cost_usd": "0.0125", "omnara.turn.id": "trn_1",
 		"gen_ai.output.messages": `[{"role":"assistant","parts":[{"type":"tool_call","id":"call_1","name":"search","arguments":{"q":"otel"}}]}]`,
 	} {
-		if got := attribute(t, chat, key); got != want {
-			t.Fatalf("chat %s = %q, want %q", key, got, want)
-		}
+		require.Equal(t, want, attribute(t, chat, key), "chat %s", key)
 	}
-	if tool.Name() != "execute_tool search" ||
-		attribute(t, tool, "gen_ai.tool.call.id") != "call_1" ||
-		attribute(t, tool, "gen_ai.tool.call.arguments") != `{"q":"otel"}` ||
-		attribute(t, tool, "gen_ai.tool.call.result") != "3 results" {
-		t.Fatalf("unexpected tool span: %s", tool.Name())
-	}
-	if tool.StartTimestamp() != 1794830404000000000 || tool.EndTimestamp() != 1794830406000000000 {
-		t.Fatalf("unexpected tool times: %d to %d", tool.StartTimestamp(), tool.EndTimestamp())
-	}
+	require.Equal(t, "execute_tool search", tool.Name(), "unexpected tool span")
+	require.Equal(t, "call_1", attribute(t, tool, "gen_ai.tool.call.id"), "unexpected tool span")
+	require.Equal(t, `{"q":"otel"}`, attribute(t, tool, "gen_ai.tool.call.arguments"), "unexpected tool span")
+	require.Equal(t, "3 results", attribute(t, tool, "gen_ai.tool.call.result"), "unexpected tool span")
+	require.Equal(t, pcommon.Timestamp(1794830404000000000), tool.StartTimestamp(), "unexpected tool times")
+	require.Equal(t, pcommon.Timestamp(1794830406000000000), tool.EndTimestamp(), "unexpected tool times")
 }
 
 func TestBuildRendersRunningTurnSoFar(t *testing.T) {
@@ -132,9 +123,7 @@ func TestBuildRendersRunningTurnSoFar(t *testing.T) {
 	if len(spans) != 4 || attribute(t, spans[0], "gen_ai.output.messages") != "" {
 		t.Fatalf("a running turn has no final output on its root yet: %s", spans[0].Name())
 	}
-	if spans[0].EndTimestamp() != spans[3].EndTimestamp() {
-		t.Fatalf("root should end with the tool result, got %d", spans[0].EndTimestamp())
-	}
+	require.Equal(t, spans[3].EndTimestamp(), spans[0].EndTimestamp(), "root should end with the tool result")
 }
 
 func TestVariantsAddVendorAttributes(t *testing.T) {
@@ -158,27 +147,20 @@ func TestVariantsAddVendorAttributes(t *testing.T) {
 	}
 	for _, test := range tests {
 		spans := buildSpans(turn, test.variant)
-		if got := attribute(t, spans[test.role], test.key); got != test.value {
-			t.Errorf("%s span %d %s = %q, want %q", test.variant, test.role, test.key, got, test.value)
-		}
+		assert.Equal(t, test.value, attribute(t, spans[test.role], test.key), "%s span %d %s", test.variant, test.role,
+			test.key)
 	}
 	// A Langfuse model span leaves its output to gen_ai.output.messages, so a
 	// tool call beside the text is not flattened away.
 	model := buildSpans(turn, VariantLangfuse)[2]
-	if got := attribute(t, model, "langfuse.observation.output"); got != "" {
-		t.Errorf("langfuse model span output = %q, want none", got)
-	}
-	if attribute(t, model, "gen_ai.output.messages") == "" {
-		t.Error("langfuse model span has no gen_ai.output.messages")
-	}
+	assert.Equal(t, "", attribute(t, model, "langfuse.observation.output"), "langfuse model span output")
+	assert.NotEmpty(t, attribute(t, model, "gen_ai.output.messages"), "langfuse model span has no gen_ai.output.messages")
 }
 
 func TestBuildSkipsTurnWithNothingToPlace(t *testing.T) {
 	turn := testTurn()
 	turn.Events, turn.ModelCalls, turn.ToolCalls = nil, nil, nil
-	if count := Build(turn, VariantOTel).SpanCount(); count != 0 {
-		t.Fatalf("a turn with no events or calls has no spans, got %d", count)
-	}
+	require.Equal(t, 0, Build(turn, VariantOTel).SpanCount(), "a turn with no events or calls has no spans")
 }
 
 func TestBuildKeepsTruncatedTurnConsistent(t *testing.T) {
@@ -186,16 +168,13 @@ func TestBuildKeepsTruncatedTurnConsistent(t *testing.T) {
 	// Only the final output survived truncation; the calls are all still loaded.
 	turn.Events, turn.Truncated = turn.Events[3:], true
 	spans := buildSpans(turn, VariantOTel)
-	if len(spans) != 5 {
-		t.Fatalf("truncation must not drop call spans, got %d", len(spans))
-	}
+	require.Equal(t, 5, len(spans), "truncation must not drop call spans")
 	root, tool := spans[0], spans[4]
 	if attribute(t, root, "omnara.trace.truncated") != "true" {
 		t.Fatalf("root must be marked truncated: %s", root.Name())
 	}
-	if root.StartTimestamp() != spans[1].StartTimestamp() || root.EndTimestamp() != spans[3].EndTimestamp() {
-		t.Fatalf("root must cover its children, got %d to %d", root.StartTimestamp(), root.EndTimestamp())
-	}
+	require.Equal(t, spans[1].StartTimestamp(), root.StartTimestamp(), "root must cover its children")
+	require.Equal(t, spans[3].EndTimestamp(), root.EndTimestamp(), "root must cover its children")
 	if tool.Name() != "execute_tool search" || attribute(t, tool, "gen_ai.tool.call.result") != "" {
 		t.Fatalf("tool span without its result event keeps its identity only: %s", tool.Name())
 	}
@@ -204,9 +183,8 @@ func TestBuildKeepsTruncatedTurnConsistent(t *testing.T) {
 func TestBuildDoesNotCloseTurnOnTruncatedOutput(t *testing.T) {
 	turn := testTurn()
 	turn.Events[3].StopReason = "max_tokens"
-	if got := attribute(t, buildSpans(turn, VariantOTel)[0], "gen_ai.output.messages"); got != "" {
-		t.Fatalf("a max_tokens output is continued, not final: %s", got)
-	}
+	require.Equal(t, "", attribute(t, buildSpans(turn, VariantOTel)[0], "gen_ai.output.messages"),
+		"a max_tokens output is continued, not final")
 }
 
 func TestBuildLinksTurnsAcrossAgents(t *testing.T) {
@@ -222,37 +200,28 @@ func TestBuildLinksTurnsAcrossAgents(t *testing.T) {
 	}}
 	spans := buildSpans(turn, VariantOTel)
 	root, chat, tool := spans[0], spans[2], spans[4]
-	if root.Links().Len() != 1 || chat.Links().Len() != 0 || tool.Links().Len() != 1 {
-		t.Fatalf("links belong on the root and the sending tool call, got %d %d %d",
-			root.Links().Len(), chat.Links().Len(), tool.Links().Len())
-	}
+	require.Equal(t, 1, root.Links().Len(), "links belong on the root and the sending tool call")
+	require.Equal(t, 0, chat.Links().Len(), "links belong on the root and the sending tool call")
+	require.Equal(t, 1, tool.Links().Len(), "links belong on the root and the sending tool call")
 	// A received input links to the tool call that sent it, in the sender's trace.
 	received := root.Links().At(0)
-	if received.TraceID() != TraceID(parentTurn) || received.SpanID() != spanID("tool_call", spawnCall) {
-		t.Fatalf("unexpected link target: %s %s", received.TraceID(), received.SpanID())
-	}
-	if kind, _ := received.Attributes().Get("omnara.link.kind"); kind.AsString() != LinkSpawnedBy {
-		t.Fatalf("unexpected link kind: %s", kind.AsString())
-	}
-	if agent, _ := received.Attributes().Get("omnara.link.agent.id"); agent.AsString() != "agt_parent" {
-		t.Fatalf("unexpected linked agent: %s", agent.AsString())
-	}
-	if linkedTurn, _ := received.Attributes().Get("omnara.link.turn.id"); linkedTurn.AsString() != "trn_parent" {
-		t.Fatalf("unexpected linked turn: %s", linkedTurn.AsString())
-	}
+	require.Equal(t, TraceID(parentTurn), received.TraceID(), "unexpected link target")
+	require.Equal(t, spanID("tool_call", spawnCall), received.SpanID(), "unexpected link target")
+	kind, _ := received.Attributes().Get("omnara.link.kind")
+	require.Equal(t, LinkSpawnedBy, kind.AsString(), "unexpected link kind")
+	agent, _ := received.Attributes().Get("omnara.link.agent.id")
+	require.Equal(t, "agt_parent", agent.AsString(), "unexpected linked agent")
+	linkedTurn, _ := received.Attributes().Get("omnara.link.turn.id")
+	require.Equal(t, "trn_parent", linkedTurn.AsString(), "unexpected linked turn")
 	wantSummary := `[{"kind":"spawned_by","agent_id":"agt_parent","turn_id":"trn_parent","trace_id":"` + TraceID(parentTurn).String() +
 		`","span_id":"` + spanID("tool_call", spawnCall).String() + `"}]`
-	if got := attribute(t, root, "omnara.links"); got != wantSummary {
-		t.Fatalf("links are repeated as an attribute for backends that drop them, got %s", got)
-	}
-	if attribute(t, chat, "omnara.links") != "" {
-		t.Fatal("a span without links carries no links attribute")
-	}
+	require.Equal(t, wantSummary, attribute(t, root, "omnara.links"),
+		"links are repeated as an attribute for backends that drop them")
+	require.Equal(t, "", attribute(t, chat, "omnara.links"), "a span without links carries no links attribute")
 	// A sent input links to the root span of the turn that received it.
 	sent := tool.Links().At(0)
-	if sent.TraceID() != TraceID(childTurn) || sent.SpanID() != spanID("turn", childTurn) {
-		t.Fatalf("unexpected sent link target: %s %s", sent.TraceID(), sent.SpanID())
-	}
+	require.Equal(t, TraceID(childTurn), sent.TraceID(), "unexpected sent link target")
+	require.Equal(t, spanID("turn", childTurn), sent.SpanID(), "unexpected sent link target")
 }
 
 func TestVariantSessionsAreTheAgentNotItsRoot(t *testing.T) {
@@ -260,18 +229,15 @@ func TestVariantSessionsAreTheAgentNotItsRoot(t *testing.T) {
 	for variant, key := range map[Variant]string{
 		VariantLangfuse: "langfuse.session.id", VariantLangSmith: "langsmith.metadata.thread_id",
 	} {
-		if got := attribute(t, buildSpans(turn, variant)[0], key); got != "agt_1" {
-			t.Errorf("%s %s = %q, want the agent's own ID", variant, key, got)
-		}
+		assert.Equal(t, "agt_1", attribute(t, buildSpans(turn, variant)[0], key), "%s %s", variant, key)
 	}
 }
 
 func TestBuildOmitsUsageTheProviderDidNotReport(t *testing.T) {
 	chat := buildSpans(testTurn(), VariantOTel)[2]
 	for _, key := range []string{"gen_ai.usage.cache_write.input_tokens", "gen_ai.usage.reasoning.output_tokens"} {
-		if _, ok := chat.Attributes().Get(key); ok {
-			t.Errorf("%s was not reported, so it must not be exported as zero", key)
-		}
+		_, ok := chat.Attributes().Get(key)
+		assert.False(t, ok, "%s was not reported, so it must not be exported as zero", key)
 	}
 }
 
@@ -280,9 +246,8 @@ func TestBuildDoesNotCloseTurnOnOutputThatCallsTools(t *testing.T) {
 	// A provider may report end_turn on an output that still calls tools.
 	turn.Events, turn.ModelCalls = turn.Events[:3], turn.ModelCalls[:2]
 	turn.Events[1].StopReason = "end_turn"
-	if got := attribute(t, buildSpans(turn, VariantOTel)[0], "gen_ai.output.messages"); got != "" {
-		t.Fatalf("an output that calls tools is followed by another model call: %s", got)
-	}
+	require.Equal(t, "", attribute(t, buildSpans(turn, VariantOTel)[0], "gen_ai.output.messages"),
+		"an output that calls tools is followed by another model call")
 }
 
 func TestBuildKeepsStructuredAndMediaContent(t *testing.T) {
@@ -291,29 +256,24 @@ func TestBuildKeepsStructuredAndMediaContent(t *testing.T) {
 		`[{"type":"structured_data","value":{"hits":3}},{"type":"media_ref","artifact_id":"art_1"}]`)
 	turn.ToolCalls[0].Outcome = "failed"
 	tool := buildSpans(turn, VariantOTel)[4]
-	if got := tool.Status().Message(); got != "{\"hits\":3}\n[media art_1]" {
-		t.Fatalf("a failed tool keeps its structured explanation and media references: %q", got)
-	}
+	require.Equal(t, "{\"hits\":3}\n[media art_1]", tool.Status().Message(),
+		"a failed tool keeps its structured explanation and media references")
 }
 
 func TestBuildBoundsContentAndReportsIt(t *testing.T) {
 	turn := testTurn()
 	long, err := json.Marshal(strings.Repeat("é", maxContentValueBytes))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	turn.Events[2].ContentBlocks = json.RawMessage(`[{"type":"text","text":` + string(long) + `}]`)
 	spans := buildSpans(turn, VariantOTel)
 	result := attribute(t, spans[4], "gen_ai.tool.call.result")
 	if len(result) > maxContentValueBytes || !utf8.ValidString(result) || result == "" {
 		t.Fatalf("content must be cut to a valid bounded value, got %d bytes", len(result))
 	}
-	if attribute(t, spans[0], "omnara.trace.content_truncated") != "true" {
-		t.Fatal("cut content must be reported on the root span")
-	}
-	if _, ok := buildSpans(testTurn(), VariantOTel)[0].Attributes().Get("omnara.trace.content_truncated"); ok {
-		t.Fatal("an uncut trace must not be marked")
-	}
+	require.Equal(t, "true", attribute(t, spans[0], "omnara.trace.content_truncated"),
+		"cut content must be reported on the root span")
+	_, ok := buildSpans(testTurn(), VariantOTel)[0].Attributes().Get("omnara.trace.content_truncated")
+	require.False(t, ok, "an uncut trace must not be marked")
 }
 
 func TestBuildIncludesAllOpeningInputs(t *testing.T) {
@@ -327,17 +287,13 @@ func TestBuildIncludesAllOpeningInputs(t *testing.T) {
 	root := buildSpans(turn, VariantOTel)[0]
 	want := `[{"role":"user","parts":[{"type":"text","content":"find otel docs"}]},` +
 		`{"role":"user","parts":[{"type":"text","content":"also check Langfuse"}]}]`
-	if got := attribute(t, root, "gen_ai.input.messages"); got != want {
-		t.Fatalf("root input messages = %s, want %s", got, want)
-	}
+	require.Equal(t, want, attribute(t, root, "gen_ai.input.messages"), "root input messages")
 	langfuseRoot := buildSpans(turn, VariantLangfuse)[0]
-	if got := attribute(t, langfuseRoot, "langfuse.observation.input"); got != "find otel docs\nalso check Langfuse" {
-		t.Fatalf("langfuse root input = %q", got)
-	}
+	require.Equal(t, "find otel docs\nalso check Langfuse", attribute(t, langfuseRoot, "langfuse.observation.input"),
+		"langfuse root input")
 	langsmithRoot := buildSpans(turn, VariantLangSmith)[0]
-	if got := attribute(t, langsmithRoot, "gen_ai.prompt"); got != "find otel docs\nalso check Langfuse" {
-		t.Fatalf("langsmith root input = %q", got)
-	}
+	require.Equal(t, "find otel docs\nalso check Langfuse", attribute(t, langsmithRoot, "gen_ai.prompt"),
+		"langsmith root input")
 }
 
 func TestBuildJoinsTheCallersTrace(t *testing.T) {

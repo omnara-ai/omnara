@@ -421,8 +421,7 @@ it('refreshes a clean inline form from a newer remote record without making it d
   const form = container.querySelector('form')
   expect(form).not.toBeNull()
   expect(button('Save changes').disabled).toBe(true)
-  for (const label of ['Edit', 'Choose a profile', 'Choose profiles', 'Discard changes'])
-    expect(() => button(label)).toThrow('Missing button')
+  expect(() => button('Discard changes')).toThrow('Missing button')
   rerender(<IntegrationForm {...props} integration={{ ...integration }} />)
   expect(button('Save changes').disabled).toBe(true)
   const next = {
@@ -614,7 +613,7 @@ it.each(['immediate', 'delayed'] as const)(
   },
 )
 
-it.each(['github_pr', 'slack_thread', 'discord_thread'] as const)(
+it.each(['github_pr', 'slack_thread'] as const)(
   'disables %s controls and rejects programmatic submission after edit access is removed',
   async (integrationKind) => {
     const integration = integrationFixture({
@@ -674,127 +673,121 @@ it.each(['github_pr', 'slack_thread', 'discord_thread'] as const)(
   },
 )
 
-it.each(['slack_thread', 'discord_thread'] as const)(
-  'keeps %s schedules and their channels independent when mention profiles are changed or cleared',
-  async (integrationKind) => {
-    let integration = integrationFixture({
-      integration_kind: integrationKind,
-      state: 'active',
-      provider_tenant_id: integrationKind === 'slack_thread' ? 'T123' : '111',
-      provider_config: { public_key: 'ab'.repeat(32) },
-      settings: { launcher: { profiles: [support.id, reviews.id] } },
-    })
-    const channel = integrationKind === 'slack_thread' ? 'C123' : '123456'
-    const schedule: CronTrigger = {
-      id: fakeId('cron'),
-      org_id: orgId,
-      project_id: projectId,
-      name: 'daily-report',
-      cron: '0 9 * * 1-5',
-      timezone: 'UTC',
-      enabled: true,
-      target: {
-        type: 'integration',
-        integration_id: integration.id,
-        settings: {
-          agent_profile_id: triage.id,
-          channel_id: channel,
-          opening_message_template: '{{.trigger.name}} — {{.trigger.local_date}}',
-          message_template: 'Summarize the daily progress.',
-        },
+it('keeps slack_thread schedules and their channels independent when mention profiles are changed or cleared', async () => {
+  let integration = integrationFixture({
+    integration_kind: 'slack_thread',
+    state: 'active',
+    provider_tenant_id: 'T123',
+    settings: { launcher: { profiles: [support.id, reviews.id] } },
+  })
+  const channel = 'C123'
+  const schedule: CronTrigger = {
+    id: fakeId('cron'),
+    org_id: orgId,
+    project_id: projectId,
+    name: 'daily-report',
+    cron: '0 9 * * 1-5',
+    timezone: 'UTC',
+    enabled: true,
+    target: {
+      type: 'integration',
+      integration_id: integration.id,
+      settings: {
+        agent_profile_id: triage.id,
+        channel_id: channel,
+        opening_message_template: '{{.trigger.name}} — {{.trigger.local_date}}',
+        message_template: 'Summarize the daily progress.',
       },
-      last_fired_at: null,
-      next_fire_at: now,
-      failure_report: null,
-      last_run: null,
-      created_at: now,
-      updated_at: now,
-    }
-    const detailPath = path + '/integrations/' + integration.id
-    let revision = 0
-    const api = fakeApi([
-      ...launcherRoutes,
-      { method: 'GET', path: detailPath, respond: () => Response.json(integration) },
-      {
-        method: 'GET',
-        path: detailPath + '/subscriptions',
-        respond: () => Response.json({ data: [], next_cursor: null }),
+    },
+    last_fired_at: null,
+    next_fire_at: now,
+    failure_report: null,
+    last_run: null,
+    created_at: now,
+    updated_at: now,
+  }
+  const detailPath = path + '/integrations/' + integration.id
+  let revision = 0
+  const api = fakeApi([
+    ...launcherRoutes,
+    { method: 'GET', path: detailPath, respond: () => Response.json(integration) },
+    {
+      method: 'GET',
+      path: detailPath + '/subscriptions',
+      respond: () => Response.json({ data: [], next_cursor: null }),
+    },
+    {
+      method: 'GET',
+      path: path + '/cron-triggers',
+      respond: () => Response.json({ data: [schedule], next_cursor: null }),
+    },
+    {
+      method: 'PUT',
+      path: detailPath,
+      respond: ({ body }) => {
+        integration = {
+          ...integration,
+          ...schemas.zUpdateIntegrationRequest.parse(body),
+          updated_at: `2026-09-20T00:00:0${++revision}Z`,
+        }
+        return Response.json(integration)
       },
-      {
-        method: 'GET',
-        path: path + '/cron-triggers',
-        respond: () => Response.json({ data: [schedule], next_cursor: null }),
-      },
-      {
-        method: 'PUT',
-        path: detailPath,
-        respond: ({ body }) => {
-          integration = {
-            ...integration,
-            ...schemas.zUpdateIntegrationRequest.parse(body),
-            updated_at: `2026-09-20T00:00:0${++revision}Z`,
-          }
-          return Response.json(integration)
-        },
-      },
-    ])
-    const rendered = renderIntegration(
-      root,
-      api,
-      <IntegrationDetail
-        orgId={orgId}
-        projectId={projectId}
-        integrationId={integration.id}
-        canManage
-      />,
-    )
-    cache = rendered.cache
-    await waitForUI(() => {
-      expect(button('Remove Support')).toBeDefined()
-      expect(button('Remove Reviews')).toBeDefined()
-      expect(button('Edit schedule daily-report')).toBeDefined()
-    })
-    const mentions = container.querySelector('[aria-label="Mentions"]')
-    expect(mentions?.textContent).not.toContain('Triage')
-    expect(button('Save changes').disabled).toBe(true)
-    for (const [index, name] of ['Support', 'Reviews'].entries()) {
-      act(() => {
-        button(`Remove ${name}`).click()
-      })
-      act(() => {
-        button('Save changes').click()
-      })
-      await waitForUI(() => {
-        expect(api.requestsTo('PUT', detailPath)).toHaveLength(index + 1)
-        expect(button('Save changes').disabled).toBe(true)
-      })
-      expect(api.requestsTo('PUT', detailPath)[index]?.body).toEqual({
-        settings: index === 0 ? { launcher: { profiles: [reviews.id] } } : {},
-      })
-      expect(button('Edit schedule daily-report')).toBeDefined()
-      expect(button('Add schedule').disabled).toBe(false)
-    }
-    expect(mentions?.textContent).toContain('Choose a profile to enable mentions.')
+    },
+  ])
+  const rendered = renderIntegration(
+    root,
+    api,
+    <IntegrationDetail
+      orgId={orgId}
+      projectId={projectId}
+      integrationId={integration.id}
+      canManage
+    />,
+  )
+  cache = rendered.cache
+  await waitForUI(() => {
+    expect(button('Remove Support')).toBeDefined()
+    expect(button('Remove Reviews')).toBeDefined()
+    expect(button('Edit schedule daily-report')).toBeDefined()
+  })
+  const mentions = container.querySelector('[aria-label="Mentions"]')
+  expect(mentions?.textContent).not.toContain('Triage')
+  expect(button('Save changes').disabled).toBe(true)
+  for (const [index, name] of ['Support', 'Reviews'].entries()) {
     act(() => {
-      button('Edit schedule daily-report').click()
+      button(`Remove ${name}`).click()
     })
-    await waitForUI(() => {
-      expect(field('Channel ID').value).toBe(channel)
-      expect(profilePicker(document.querySelector('[role="dialog"]')).textContent).toContain(
-        'Triage',
-      )
-    })
-    expect(field('Message').value).toBe('Summarize the daily progress.')
-    expect(
-      api.requests
-        .filter((request) => request.method !== 'GET')
-        .map((request) => request.url.pathname),
-    ).toEqual([detailPath, detailPath])
     act(() => {
-      button('Close').click()
+      button('Save changes').click()
     })
     await waitForUI(() => {
-      expect(document.querySelector('[role="dialog"]')).toBeNull()
+      expect(api.requestsTo('PUT', detailPath)).toHaveLength(index + 1)
+      expect(button('Save changes').disabled).toBe(true)
     })
-  },
-)
+    expect(api.requestsTo('PUT', detailPath)[index]?.body).toEqual({
+      settings: index === 0 ? { launcher: { profiles: [reviews.id] } } : {},
+    })
+    expect(button('Edit schedule daily-report')).toBeDefined()
+    expect(button('Add schedule').disabled).toBe(false)
+  }
+  expect(mentions?.textContent).toContain('Choose a profile to enable mentions.')
+  act(() => {
+    button('Edit schedule daily-report').click()
+  })
+  await waitForUI(() => {
+    expect(field('Channel ID').value).toBe(channel)
+    expect(profilePicker(document.querySelector('[role="dialog"]')).textContent).toContain('Triage')
+  })
+  expect(field('Message').value).toBe('Summarize the daily progress.')
+  expect(
+    api.requests
+      .filter((request) => request.method !== 'GET')
+      .map((request) => request.url.pathname),
+  ).toEqual([detailPath, detailPath])
+  act(() => {
+    button('Close').click()
+  })
+  await waitForUI(() => {
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+  })
+})

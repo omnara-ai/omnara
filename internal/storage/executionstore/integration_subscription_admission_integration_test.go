@@ -14,10 +14,7 @@ import (
 
 func TestIntegrationSubscriptionLaunchBatchRejectsInvalidAttachment(t *testing.T) {
 	t.Parallel()
-	for _, scenario := range []string{
-		"wrong provider",
-		"invalid address",
-	} {
+	for _, scenario := range []string{"wrong provider", "invalid address"} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Parallel()
 			f := newIntegrationActivationFixture(t)

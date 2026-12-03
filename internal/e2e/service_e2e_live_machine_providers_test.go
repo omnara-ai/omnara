@@ -379,18 +379,12 @@ func runLiveMachineProviderJourney(
 		defer cancel()
 		request, err := env.newAPIRequest(ctx, http.MethodDelete,
 			"/api/v1/orgs/"+project.orgID+"/machine-pools/"+poolID, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		request.Header.Set("Authorization", "Bearer "+project.adminToken)
 		response, err := http.DefaultClient.Do(request)
-		if err != nil {
-			t.Fatalf("delete live machine pool: %v", err)
-		}
+		require.NoError(t, err, "delete live machine pool")
 		_ = response.Body.Close()
-		if response.StatusCode != http.StatusNoContent {
-			t.Fatalf("delete live machine pool status = %d", response.StatusCode)
-		}
+		require.Equal(t, http.StatusNoContent, response.StatusCode, "delete live machine pool status")
 		waitForServiceE2EConditionUntil(t, ctx, time.Now().Add(5*time.Minute), func() (bool, string) {
 			var remaining int
 			var detail string
@@ -434,9 +428,8 @@ tools:
 			"config":                     testutil.RequireType[string](t, config["id"]),
 			"expected_current_config_id": project.configID,
 		}, "", project.adminToken, http.StatusOK)
-	project.configID = testutil.RequireType[string](
-		t, testutil.RequireType[map[string]any](t, profile["current_config"])["id"],
-	)
+	project.configID = testutil.RequireType[string](t,
+		testutil.RequireType[map[string]any](t, profile["current_config"])["id"])
 	agentID := project.createAgent(t, ctx)
 
 	waitForServiceE2EConditionUntil(t, ctx, time.Now().Add(5*time.Minute), func() (bool, string) {
@@ -466,16 +459,13 @@ FROM machines machine WHERE machine.machine_pool_id = $1`, poolUUID).Scan(&state
 	})
 
 	project.createInput(t, ctx, agentID, "Write a file, upload it, download it, and read it back.")
-	waitForServiceE2ETextOutput(t, ctx, env,
-		mustDecodeServiceE2EPublicID(t, publicid.KindProject, project.projectID),
+	waitForServiceE2ETextOutput(t, ctx, env, mustDecodeServiceE2EPublicID(t, publicid.KindProject, project.projectID),
 		mustDecodeServiceE2EPublicID(t, publicid.KindAgent, agentID), finalText, modelFailures, worker)
 	wantRequests := int64(5)
 	if provider.check.command != "" {
 		wantRequests = 6
 	}
-	if requests.Load() != wantRequests {
-		t.Fatalf("model requests = %d, want %d", requests.Load(), wantRequests)
-	}
+	require.Equal(t, wantRequests, requests.Load(), "model requests")
 }
 
 func requireLiveMachineTunnelOnlyServesDaemonRoutes(t *testing.T, ctx context.Context, env *serviceE2EEnvironment) {
@@ -513,9 +503,7 @@ func requireLiveMachineTunnelOnlyServesDaemonRoutes(t *testing.T, ctx context.Co
 func exposeLiveMachineAPI(t *testing.T, ctx context.Context, env *serviceE2EEnvironment) {
 	t.Helper()
 	cloudflared, err := exec.LookPath("cloudflared")
-	if err != nil {
-		t.Fatalf("cloudflared is required so sandboxes can reach the local API: %v", err)
-	}
+	require.NoError(t, err, "cloudflared is required so sandboxes can reach the local API")
 	var publicURL atomic.Value
 	publicURL.Store("")
 	mux := http.NewServeMux()
@@ -525,13 +513,10 @@ func exposeLiveMachineAPI(t *testing.T, ctx context.Context, env *serviceE2EEnvi
 			"-X github.com/omnara-ai/omnara/internal/omnarad.version="+liveMachineDaemonVersion, "-o", binary, "./cmd/daemon")
 		build.Dir = env.repoRoot
 		build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+arch)
-		if output, err := build.CombinedOutput(); err != nil {
-			t.Fatalf("build linux/%s omnarad: %v\n%s", arch, err, output)
-		}
+		output, err := build.CombinedOutput()
+		require.NoError(t, err, "build linux/%s %s", arch, output)
 		daemon, err := os.ReadFile(binary)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		digest := sha256.Sum256(daemon)
 		mux.HandleFunc("GET /omnarad-releases/linux-"+arch+".txt", func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = fmt.Fprintf(w, "version=%s\nurl=%s/omnarad-releases/omnarad-linux-%s\nsha256=%x\n",
@@ -542,9 +527,7 @@ func exposeLiveMachineAPI(t *testing.T, ctx context.Context, env *serviceE2EEnvi
 		})
 	}
 	apiURL, err := url.Parse(env.apiURL)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	proxy := httputil.NewSingleHostReverseProxy(apiURL)
 	mux.Handle("/api/v1/daemon/", proxy)
 	mux.Handle("GET /install/omnarad.sh", proxy)
@@ -559,12 +542,8 @@ func exposeLiveMachineAPI(t *testing.T, ctx context.Context, env *serviceE2EEnvi
 
 	tunnel := exec.Command(cloudflared, "tunnel", "--no-autoupdate", "--url", front.URL)
 	stderr, err := tunnel.StderrPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := tunnel.Start(); err != nil {
-		t.Fatalf("start cloudflared: %v", err)
-	}
+	require.NoError(t, err)
+	require.NoError(t, tunnel.Start(), "start cloudflared")
 	t.Cleanup(func() {
 		_ = tunnel.Process.Kill()
 		_ = tunnel.Wait()

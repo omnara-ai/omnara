@@ -7,6 +7,9 @@ import (
 	"os"
 	"sync"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func blockStoreRemoval(t *testing.T, files *Filesystem, ref StoreRef) (func(), error) {
@@ -14,12 +17,8 @@ func blockStoreRemoval(t *testing.T, files *Filesystem, ref StoreRef) (func(), e
 	if os.Geteuid() == 0 {
 		t.Skip("requires filesystem permission enforcement")
 	}
-	if err := files.root.Chmod(ref.path, 0500); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, files.root.Chmod(ref.path, 0500))
 	return sync.OnceFunc(func() {
-		if err := files.root.Chmod(ref.path, 0700); err != nil {
-			t.Error(err)
-		}
+		assert.NoError(t, files.root.Chmod(ref.path, 0700))
 	}), fs.ErrPermission
 }

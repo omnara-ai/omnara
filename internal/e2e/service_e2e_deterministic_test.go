@@ -25,182 +25,11 @@ import (
 	"github.com/omnara-ai/omnara/internal/testutil"
 	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
+	"github.com/stretchr/testify/require"
 )
 
-func TestServiceE2EDeterministicWorkerRunsModelTurn(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, "deterministic-worker-model-turn")
-	var requestCount atomic.Int64
-	const modelText = "deterministic worker completed the turn"
-	openai := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/responses" {
-			http.NotFound(w, r)
-			return
-		}
-		if auth := r.Header.Get("Authorization"); auth != "Bearer service-e2e-test-key" {
-			t.Errorf("unexpected OpenAI auth header %q", auth)
-			http.Error(w, "bad auth", http.StatusUnauthorized)
-			return
-		}
-		var body map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Errorf("decode OpenAI request: %v", err)
-			http.Error(w, "bad request", http.StatusBadRequest)
-			return
-		}
-		if body["model"] != "service-e2e-local" {
-			t.Errorf("unexpected model in OpenAI request: %+v", body)
-		}
-		requestCount.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(
-			[]byte(
-				`{"id":"resp_service_e2e_deterministic","status":"completed","output":[` +
-					`{"id":"msg_service_e2e_deterministic","type":"message",` +
-					`"content":[{"type":"output_text","text":"` + modelText +
-					`"}]}],"usage":{"input_tokens":7,"output_tokens":5}}`,
-			),
-		)
-	}))
-	defer openai.Close()
-
-	env.startAPI(t, ctx)
-	project := env.bootstrapProjectViaAPI(t, ctx, "deterministic", "openai-prod", "service-e2e-local")
-	agentID := project.createAgent(t, ctx)
-	project.createInput(t, ctx, agentID, "run one deterministic model turn")
-	env.startWorker(
-		t,
-		ctx,
-		project.projectID,
-		serviceWorkerOptions{ProviderConfig: "openai-prod", BaseURL: openai.URL},
-	)
-	projectUUID := mustDecodeServiceE2EPublicID(t, publicid.KindProject, project.projectID)
-	agentUUID := mustDecodeServiceE2EPublicID(t, publicid.KindAgent, agentID)
-
-	waitForServiceE2ECondition(t, ctx, func() (bool, string) {
-		var count int
-		err := env.db.QueryRow(
-			ctx,
-			`SELECT count(*) FROM agent_events event JOIN agents agent ON agent.id = event.agent_id JOIN content_blocks block ON block.agent_id = event.agent_id AND block.owner_model_output_id = event.model_output_id WHERE agent.project_id = $1 AND event.agent_id = $2 AND event.event_kind = 'model_output' AND block.block_kind = 'text' AND block.text_content = $3`,
-			projectUUID, agentUUID, modelText,
-		).
-			Scan(&count)
-		if err != nil {
-			return false, err.Error()
-		}
-		return count == 1, "assistant output not recorded yet"
-	})
-	if got := requestCount.Load(); got != 1 {
-		t.Fatalf("deterministic OpenAI server saw %d requests, want 1", got)
-	}
-	waitForServiceE2ECondition(t, ctx, func() (bool, string) {
-		var locks int
-		if err := env.db.QueryRow(ctx, scopedAgentRuntimeLockCountSQL, projectUUID, agentUUID).
-			Scan(&locks); err != nil {
-			return false, err.Error()
-		}
-		return locks == 0, "runtime lock still present"
-	})
-}
-
-func TestServiceE2EConfiguredModelOptionsAreScopedByProviderConfig(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, "configured-model-options-identity")
-	env.startAPI(t, ctx)
-	const modelName = modeltest.LiveOpenAIProviderModelSlug
-	project := env.bootstrapProjectViaAPIWithToolsAndModelOptions(
-		t,
-		ctx,
-		"configured-model-options-identity",
-		"openai-prod",
-		modelName,
-		serviceE2EConfiguredModelOptionsByIdentity{
-			{ProviderConfigName: "openai-prod", ConfiguredModelName: modelName}: {
-				ContextWindowTokens:    91000,
-				MaxOutputTokens:        9000,
-				DefaultMaxOutputTokens: 4000,
-			},
-			{ProviderConfigName: "openai-chat-prod", ConfiguredModelName: modelName}: {
-				ContextWindowTokens:       92000,
-				MaxOutputTokens:           10000,
-				DefaultMaxOutputTokens:    5000,
-				DefaultReasoningEffort:    "none",
-				SupportedReasoningEfforts: []string{"none"},
-			},
-		},
-	)
-	projectID := mustDecodeServiceE2EPublicID(t, publicid.KindProject, project.projectID)
-	for _, test := range []struct {
-		providerConfig         string
-		contextWindowTokens    int
-		maxOutputTokens        int
-		defaultMaxOutputTokens int
-		supportsReasoning      bool
-		defaultReasoningEffort string
-	}{
-		{
-			providerConfig:         "openai-prod",
-			contextWindowTokens:    91000,
-			maxOutputTokens:        9000,
-			defaultMaxOutputTokens: 4000,
-		},
-		{
-			providerConfig:         "openai-chat-prod",
-			contextWindowTokens:    92000,
-			maxOutputTokens:        10000,
-			defaultMaxOutputTokens: 5000,
-			supportsReasoning:      true,
-			defaultReasoningEffort: "none",
-		},
-	} {
-		var contextWindowTokens, maxOutputTokens, defaultMaxOutputTokens int
-		var supportsReasoning bool
-		var defaultReasoningEffort string
-		err := env.db.QueryRow(ctx, `
-SELECT revision.context_window_tokens, revision.max_output_tokens,
-       revision.default_max_output_tokens, revision.supports_reasoning,
-       revision.default_reasoning_effort
-FROM projects project
-JOIN model_provider_configs provider ON provider.org_id = project.org_id
-JOIN configured_models configured_model
-  ON configured_model.org_id = provider.org_id
-  AND configured_model.model_provider_config_id = provider.id
-JOIN configured_model_revisions revision
-  ON revision.org_id = configured_model.org_id
-  AND revision.id = configured_model.current_revision_id
-WHERE project.id = $1
-  AND provider.name = $2
-  AND configured_model.name = $3`, projectID, test.providerConfig, modelName).Scan(
-			&contextWindowTokens,
-			&maxOutputTokens,
-			&defaultMaxOutputTokens,
-			&supportsReasoning,
-			&defaultReasoningEffort,
-		)
-		if err != nil {
-			t.Fatalf("query %s configured model: %v", test.providerConfig, err)
-		}
-		if contextWindowTokens != test.contextWindowTokens ||
-			maxOutputTokens != test.maxOutputTokens ||
-			defaultMaxOutputTokens != test.defaultMaxOutputTokens ||
-			supportsReasoning != test.supportsReasoning ||
-			defaultReasoningEffort != test.defaultReasoningEffort {
-			t.Fatalf(
-				"%s options = context:%d max:%d default:%d reasoning:%t/%q",
-				test.providerConfig,
-				contextWindowTokens,
-				maxOutputTokens,
-				defaultMaxOutputTokens,
-				supportsReasoning,
-				defaultReasoningEffort,
-			)
-		}
-	}
-}
-
 func TestServiceE2EDeterministicOpenRouterRunsChatCompletionsModelTurn(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, "deterministic-openrouter-model-turn")
@@ -248,11 +77,9 @@ func TestServiceE2EDeterministicOpenRouterRunsChatCompletionsModelTurn(t *testin
 		}
 		requestCount.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(
-			[]byte(
-				`{"id":"chatcmpl_service_e2e_openrouter","model":"` + configuredModelName + `","choices":[{"index":0,"message":{"role":"assistant","content":"` + modelText + `"},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":5,"cost":0.95,"is_byok":true,"cost_details":{"upstream_inference_cost":19}}}`,
-			),
-		)
+		_, _ = w.Write([]byte(
+			`{"id":"chatcmpl_service_e2e_openrouter","model":"` + configuredModelName + `","choices":[{"index":0,"message":{"role":"assistant","content":"` + modelText + `"},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":5,"cost":0.95,"is_byok":true,"cost_details":{"upstream_inference_cost":19}}}`,
+		))
 	}))
 	defer openrouter.Close()
 
@@ -277,12 +104,8 @@ func TestServiceE2EDeterministicOpenRouterRunsChatCompletionsModelTurn(t *testin
 	)
 	agentID := project.createAgent(t, ctx)
 	project.createInput(t, ctx, agentID, "run one deterministic OpenRouter model turn")
-	env.startWorker(
-		t,
-		ctx,
-		project.projectID,
-		serviceWorkerOptions{ProviderConfig: "openrouter-prod", BaseURL: openrouter.URL},
-	)
+	env.startWorker(t, ctx, project.projectID,
+		serviceWorkerOptions{ProviderConfig: "openrouter-prod", BaseURL: openrouter.URL})
 	projectUUID := mustDecodeServiceE2EPublicID(t, publicid.KindProject, project.projectID)
 	agentUUID := mustDecodeServiceE2EPublicID(t, publicid.KindAgent, agentID)
 
@@ -299,23 +122,17 @@ func TestServiceE2EDeterministicOpenRouterRunsChatCompletionsModelTurn(t *testin
 		}
 		return count == 1, "assistant output not recorded yet"
 	})
-	if got := requestCount.Load(); got != 1 {
-		t.Fatalf("deterministic OpenRouter server saw %d requests, want 1", got)
-	}
+	require.Equal(t, int64(1), requestCount.Load(), "deterministic OpenRouter server saw")
 	var costRows int
-	if err := env.db.QueryRow(ctx, `
+	require.NoError(t, env.db.QueryRow(ctx, `
 SELECT count(*)
 FROM model_call_contexts context
 WHERE context.project_id = $1
   AND context.agent_id = $2
   AND context.provider_response_id = 'chatcmpl_service_e2e_openrouter'
   AND context.provider_reported_cost_usd = 19.95
-`, projectUUID, agentUUID).Scan(&costRows); err != nil {
-		t.Fatalf("query OpenRouter provider-reported cost: %v", err)
-	}
-	if costRows != 1 {
-		t.Fatalf("OpenRouter contexts with recorded cost = %d, want 1", costRows)
-	}
+`, projectUUID, agentUUID).Scan(&costRows), "query OpenRouter provider-reported cost")
+	require.Equal(t, 1, costRows, "OpenRouter contexts with recorded cost")
 	waitForServiceE2ECondition(t, ctx, func() (bool, string) {
 		var locks int
 		if err := env.db.QueryRow(ctx, scopedAgentRuntimeLockCountSQL, projectUUID, agentUUID).
@@ -327,6 +144,7 @@ WHERE context.project_id = $1
 }
 
 func TestServiceE2EConfigChangeAffectsNextModelContext(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, "deterministic-config-change-runtime")
@@ -364,19 +182,15 @@ func TestServiceE2EConfigChangeAffectsNextModelContext(t *testing.T) {
 		count := len(requests)
 		requestsMu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(
-			[]byte(
-				fmt.Sprintf(
-					`{"id":"resp_config_change_%d","status":"completed","output":[`+
-						`{"id":"msg_config_change_%d","type":"message",`+
-						`"content":[{"type":"output_text","text":"config change response %d"}]}],`+
-						`"usage":{"input_tokens":7,"output_tokens":5}}`,
-					count,
-					count,
-					count,
-				),
-			),
-		)
+		_, _ = w.Write([]byte(fmt.Sprintf(
+			`{"id":"resp_config_change_%d","status":"completed","output":[`+
+				`{"id":"msg_config_change_%d","type":"message",`+
+				`"content":[{"type":"output_text","text":"config change response %d"}]}],`+
+				`"usage":{"input_tokens":7,"output_tokens":5}}`,
+			count,
+			count,
+			count,
+		)))
 	}))
 	defer openai.Close()
 
@@ -394,12 +208,8 @@ func TestServiceE2EConfigChangeAffectsNextModelContext(t *testing.T) {
 	)
 	agentID := project.createAgent(t, ctx)
 	project.createInput(t, ctx, agentID, "first turn before config change")
-	firstWorker := env.startWorker(
-		t,
-		ctx,
-		project.projectID,
-		serviceWorkerOptions{ProviderConfig: "openai-prod", BaseURL: openai.URL},
-	)
+	firstWorker := env.startWorker(t, ctx, project.projectID,
+		serviceWorkerOptions{ProviderConfig: "openai-prod", BaseURL: openai.URL})
 	projectUUID := mustDecodeServiceE2EPublicID(t, publicid.KindProject, project.projectID)
 	agentUUID := mustDecodeServiceE2EPublicID(t, publicid.KindAgent, agentID)
 	waitForServiceE2ECondition(t, ctx, func() (bool, string) {
@@ -427,12 +237,8 @@ func TestServiceE2EConfigChangeAffectsNextModelContext(t *testing.T) {
 	}, "\n") + "\n"
 	project.updateConfig(t, ctx, agentID, updatedYAML)
 	project.createInput(t, ctx, agentID, "second turn after config change")
-	secondWorker := env.startWorker(
-		t,
-		ctx,
-		project.projectID,
-		serviceWorkerOptions{ProviderConfig: "openai-prod", BaseURL: openai.URL},
-	)
+	secondWorker := env.startWorker(t, ctx, project.projectID,
+		serviceWorkerOptions{ProviderConfig: "openai-prod", BaseURL: openai.URL})
 	waitForServiceE2ECondition(t, ctx, func() (bool, string) {
 		var count int
 		err := env.db.QueryRow(
@@ -450,9 +256,7 @@ func TestServiceE2EConfigChangeAffectsNextModelContext(t *testing.T) {
 	requestsMu.Lock()
 	gotRequests := append([]seenRequest(nil), requests...)
 	requestsMu.Unlock()
-	if len(gotRequests) != 2 {
-		t.Fatalf("OpenAI server saw %d requests, want 2: %+v", len(gotRequests), gotRequests)
-	}
+	require.Len(t, gotRequests, 2, "OpenAI server saw")
 	if gotRequests[0].Model != "service-e2e-local" ||
 		!strings.Contains(gotRequests[0].Instructions, "Initial runtime instruction.") ||
 		strings.Contains(gotRequests[0].Input, "Agent configuration changed") ||
@@ -473,12 +277,12 @@ func TestServiceE2EConfigChangeAffectsNextModelContext(t *testing.T) {
 		Scan(&contexts, &configIDs); err != nil {
 		t.Fatalf("query model contexts: %v", err)
 	}
-	if contexts != 2 || configIDs != 2 {
-		t.Fatalf("model contexts=%d distinct configs=%d, want 2 and 2", contexts, configIDs)
-	}
+	require.Equal(t, 2, contexts, "model contexts")
+	require.Equal(t, 2, configIDs, "model contexts")
 }
 
 func TestServiceE2EDeterministicConfigChangeWaitsForOpenToolInteraction(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, "deterministic-config-change-open-tool")
@@ -512,11 +316,9 @@ func TestServiceE2EDeterministicConfigChangeWaitsForOpenToolInteraction(t *testi
 			if !requestContainsTool(body, "ask_question") {
 				t.Errorf("first request did not expose ask_question tool: %+v", body)
 			}
-			_, _ = w.Write(
-				[]byte(
-					`{"id":"resp_service_e2e_question","status":"completed","output":[{"type":"function_call","call_id":"call_question","name":"ask_question","arguments":"{\"questions\":[{\"prompt\":\"Ship the change?\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}]}"}],"usage":{"input_tokens":9,"output_tokens":3}}`,
-				),
-			)
+			_, _ = w.Write([]byte(
+				`{"id":"resp_service_e2e_question","status":"completed","output":[{"type":"function_call","call_id":"call_question","name":"ask_question","arguments":"{\"questions\":[{\"prompt\":\"Ship the change?\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}]}"}],"usage":{"input_tokens":9,"output_tokens":3}}`,
+			))
 		default:
 			t.Errorf("unexpected extra OpenAI request: %+v", body)
 			http.Error(w, "unexpected request", http.StatusTeapot)
@@ -552,11 +354,9 @@ func TestServiceE2EDeterministicConfigChangeWaitsForOpenToolInteraction(t *testi
 			return
 		}
 		var interactionState string
-		if err := env.db.QueryRow(
-			ctx,
+		if err := env.db.QueryRow(ctx,
 			`SELECT state FROM agent_interaction_read_projection WHERE project_id = $1 AND agent_id = $2 AND id = $3`,
-			identity[0], identity[1], identity[2],
-		).
+			identity[0], identity[1], identity[2]).
 			Scan(&interactionState); err != nil {
 			t.Errorf("query interaction state from Anthropic request: %v", err)
 			http.Error(w, "interaction unavailable", http.StatusServiceUnavailable)
@@ -582,38 +382,21 @@ func TestServiceE2EDeterministicConfigChangeWaitsForOpenToolInteraction(t *testi
 	defer anthropic.Close()
 
 	env.startAPI(t, ctx)
-	project := env.bootstrapProjectViaAPIWithTools(
-		t,
-		ctx,
-		"deterministic-config-change-open-tool",
-		"openai-prod",
-		"service-e2e-local",
-		"ask_question",
-	)
+	project := env.bootstrapProjectViaAPIWithTools(t, ctx, "deterministic-config-change-open-tool", "openai-prod",
+		"service-e2e-local", "ask_question")
 	agentID := project.createAgent(t, ctx)
 	project.createInput(t, ctx, agentID, "ask a structured question before continuing")
 	projectUUID = mustDecodeServiceE2EPublicID(t, publicid.KindProject, project.projectID)
 	agentUUID = mustDecodeServiceE2EPublicID(t, publicid.KindAgent, agentID)
 	env.updateServiceE2EProviderBaseURL(t, ctx, project.projectID, "anthropic-prod", anthropic.URL)
-	worker := env.startWorker(
-		t,
-		ctx,
-		project.projectID,
-		serviceWorkerOptions{ProviderConfig: "openai-prod", BaseURL: openai.URL},
-	)
+	worker := env.startWorker(t, ctx, project.projectID,
+		serviceWorkerOptions{ProviderConfig: "openai-prod", BaseURL: openai.URL})
 
 	var interactionID string
 	waitForServiceE2ECondition(t, ctx, func() (bool, string) {
-		listed := env.requestJSON(
-			t,
-			ctx,
-			http.MethodGet,
-			project.projectPath+"/agents/"+agentID+"/interactions?state=open",
-			nil,
-			"",
-			project.adminToken,
-			http.StatusOK,
-		)
+		listed := env.requestJSON(t, ctx, http.MethodGet,
+			project.projectPath+"/agents/"+agentID+"/interactions?state=open", nil, "", project.adminToken,
+			http.StatusOK)
 		data, ok := listed["data"].([]any)
 		if !ok {
 			return false, "interaction list response did not contain data"
@@ -666,10 +449,8 @@ WHERE input.project_id = $1
 			Scan(&openInteractions); err != nil {
 			return false, err.Error()
 		}
-		if err := env.db.QueryRow(
-			ctx, `SELECT count(*) FROM model_call_contexts WHERE project_id = $1 AND agent_id = $2`, projectUUID,
-			agentUUID,
-		).
+		if err := env.db.QueryRow(ctx,
+			`SELECT count(*) FROM model_call_contexts WHERE project_id = $1 AND agent_id = $2`, projectUUID, agentUUID).
 			Scan(&modelContexts); err != nil {
 			return false, err.Error()
 		}
@@ -702,25 +483,14 @@ WHERE input.project_id = $1
 		)
 	})
 	if anthropicRequestBeforeResolution.Load() || anthropicRequestCount.Load() != 0 {
-		t.Fatalf(
-			"Anthropic was called before the open tool interaction resolved: requests=%d logs=%s",
-			anthropicRequestCount.Load(),
-			worker.logExcerpt(),
-		)
+		t.Fatalf("Anthropic was called before the open tool interaction resolved: requests=%d logs=%s",
+			anthropicRequestCount.Load(), worker.logExcerpt())
 	}
 
-	resolved := env.requestJSON(
-		t,
-		ctx,
-		http.MethodPost,
+	resolved := env.requestJSON(t, ctx, http.MethodPost,
 		project.projectPath+"/agents/"+agentID+"/interactions/"+interactionID+"/resolve",
-		map[string]any{
-			"answers": []map[string]any{{"option_indices": []int{0}}},
-		},
-		"",
-		project.adminToken,
-		http.StatusOK,
-	)
+		map[string]any{"answers": []map[string]any{{"option_indices": []int{0}}}}, "", project.adminToken,
+		http.StatusOK)
 	if resolved["state"] != "resolved" {
 		t.Fatalf("interaction resolution state = %v, want resolved", resolved["state"])
 	}
@@ -774,7 +544,7 @@ WHERE call.project_id = $1
 	})
 	var contextStates string
 	var contextCount, distinctTurns int
-	if err := env.db.QueryRow(ctx, `
+	require.NoError(t, env.db.QueryRow(ctx, `
 SELECT count(*),
        count(DISTINCT context.turn_id),
        coalesce(string_agg(
@@ -790,29 +560,19 @@ JOIN model_provider_configs provider_config
  AND provider_config.id = revision.model_provider_config_id
 WHERE context.project_id = $1
   AND context.agent_id = $2
-  AND context.operation_kind = 'normal'`, projectUUID, agentUUID).Scan(
-		&contextCount,
-		&distinctTurns,
-		&contextStates,
-	); err != nil {
-		t.Fatalf("query changed-format tool contexts: %v", err)
-	}
-	if anthropicRequestBeforeResolution.Load() || openAIRequestCount.Load() != 1 ||
-		anthropicRequestCount.Load() != 1 || contextCount != 2 || distinctTurns != 1 ||
-		contextStates != "succeeded:openai-responses,succeeded:anthropic-messages" {
-		t.Fatalf(
-			"changed-format tool continuation early_anthropic=%v requests=%d/%d contexts=%d turns=%d states=%q",
-			anthropicRequestBeforeResolution.Load(),
-			openAIRequestCount.Load(),
-			anthropicRequestCount.Load(),
-			contextCount,
-			distinctTurns,
-			contextStates,
-		)
-	}
+  AND context.operation_kind = 'normal'`, projectUUID, agentUUID).Scan(&contextCount, &distinctTurns,
+		&contextStates), "query changed-format tool contexts")
+	require.False(t, anthropicRequestBeforeResolution.Load(), "changed-format tool continuation early_anthropic")
+	require.Equal(t, int64(1), openAIRequestCount.Load(), "changed-format tool continuation early_anthropic")
+	require.Equal(t, int64(1), anthropicRequestCount.Load(), "changed-format tool continuation early_anthropic")
+	require.Equal(t, 2, contextCount, "changed-format tool continuation early_anthropic")
+	require.Equal(t, 1, distinctTurns, "changed-format tool continuation early_anthropic")
+	require.Equal(t, "succeeded:openai-responses,succeeded:anthropic-messages", contextStates,
+		"changed-format tool continuation early_anthropic")
 }
 
 func TestServiceE2EDeterministicBacklogSteeringCancelAndQueuedContinuation(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, "deterministic-conversation-controls")
@@ -865,67 +625,32 @@ func TestServiceE2EDeterministicBacklogSteeringCancelAndQueuedContinuation(t *te
 	defer openai.Close()
 
 	env.startAPI(t, ctx)
-	project := env.bootstrapProjectViaAPI(
-		t,
-		ctx,
-		"deterministic-conversation-controls",
-		"openai-prod",
-		"service-e2e-local",
-	)
+	project := env.bootstrapProjectViaAPI(t, ctx, "deterministic-conversation-controls", "openai-prod",
+		"service-e2e-local")
 	agentID := project.createAgent(t, ctx)
 	canceledInputID := project.createInputWithDeliveryMode(t, ctx, agentID, "queued canceled message", "")
 	secondInputID := project.createInputWithDeliveryMode(t, ctx, agentID, "queued second message", "")
 	thirdInputID := project.createInputWithDeliveryMode(t, ctx, agentID, "queued third message", "")
-	steeringInputID := project.createInputWithDeliveryMode(
-		t, ctx, agentID, "steering priority message", executionstore.DeliveryModeSteering,
-	)
-	project.env.requestJSON(
-		t,
-		ctx,
-		http.MethodPost,
-		project.projectPath+"/agents/"+agentID+"/inputs/"+thirdInputID+"/move",
-		map[string]any{"position": "front"},
-		"",
-		project.adminToken,
-		http.StatusOK,
-	)
-	project.env.requestJSON(
-		t,
-		ctx,
-		http.MethodPost,
-		project.projectPath+"/agents/"+agentID+"/inputs/"+canceledInputID+"/cancel",
-		nil,
-		"",
-		project.adminToken,
-		http.StatusOK,
-	)
+	steeringInputID := project.createInputWithDeliveryMode(t, ctx, agentID, "steering priority message",
+		executionstore.DeliveryModeSteering)
+	project.env.requestJSON(t, ctx, http.MethodPost,
+		project.projectPath+"/agents/"+agentID+"/inputs/"+thirdInputID+"/move", map[string]any{"position": "front"}, "",
+		project.adminToken, http.StatusOK)
+	project.env.requestJSON(t, ctx, http.MethodPost,
+		project.projectPath+"/agents/"+agentID+"/inputs/"+canceledInputID+"/cancel", nil, "", project.adminToken,
+		http.StatusOK)
 
-	backlog := project.env.requestJSON(
-		t,
-		ctx,
-		http.MethodGet,
-		project.projectPath+"/agents/"+agentID+"/inputs/backlog",
-		nil,
-		"",
-		project.adminToken,
-		http.StatusOK,
-	)
+	backlog := project.env.requestJSON(t, ctx, http.MethodGet, project.projectPath+"/agents/"+agentID+"/inputs/backlog",
+		nil, "", project.adminToken, http.StatusOK)
 	backlogData := testutil.RequireType[[]any](t, backlog["data"])
 	if len(backlogData) != 3 || testutil.RequireType[map[string]any](t, backlogData[0])["id"] != steeringInputID ||
 		testutil.RequireType[map[string]any](t, backlogData[1])["id"] != thirdInputID ||
 		testutil.RequireType[map[string]any](t, backlogData[2])["id"] != secondInputID {
-		t.Fatalf(
-			"backlog before worker = %+v, want steering then reordered third and second without canceled input",
-			backlogData,
-		)
+		t.Fatalf("backlog before worker = %+v, want steering then reordered third and second without canceled input",
+			backlogData)
 	}
 
-	env.startWorker(
-		t,
-		ctx,
-		project.projectID,
-		serviceWorkerOptions{ProviderConfig: "openai-prod", BaseURL: openai.URL},
-	)
+	env.startWorker(t, ctx, project.projectID, serviceWorkerOptions{ProviderConfig: "openai-prod", BaseURL: openai.URL})
 	projectUUID := mustDecodeServiceE2EPublicID(t, publicid.KindProject, project.projectID)
 	agentUUID := mustDecodeServiceE2EPublicID(t, publicid.KindAgent, agentID)
 	waitForServiceE2ECondition(t, ctx, func() (bool, string) {
@@ -949,9 +674,7 @@ func TestServiceE2EDeterministicBacklogSteeringCancelAndQueuedContinuation(t *te
 		}
 		return outputs == 3 && canceledInputs == 1, "conversation-control outputs or canceled input not ready"
 	})
-	if got := requestCount.Load(); got != 3 {
-		t.Fatalf("fake OpenAI server saw %d requests, want 3", got)
-	}
+	require.Equal(t, int64(3), requestCount.Load(), "fake OpenAI server saw")
 }
 
 type deterministicProject struct {
@@ -986,13 +709,7 @@ func (e *serviceE2EEnvironment) bootstrapProjectViaAPIWithTools(
 	tools ...string,
 ) deterministicProject {
 	t.Helper()
-	return e.bootstrapProjectViaAPIWithToolsAndModelOptions(
-		t,
-		ctx,
-		seed,
-		providerConfig,
-		configuredModelName,
-		nil,
+	return e.bootstrapProjectViaAPIWithToolsAndModelOptions(t, ctx, seed, providerConfig, configuredModelName, nil,
 		tools...)
 }
 
@@ -1056,84 +773,39 @@ func (e *serviceE2EEnvironment) bootstrapProjectViaAPIWithSourceAndModelOptions(
 	modelOptions serviceE2EConfiguredModelOptionsByIdentity,
 ) deterministicProject {
 	t.Helper()
-	db, err := storage.Open(ctx, e.databaseURL)
-	if err != nil {
-		t.Fatalf("open e2e db: %v", err)
-	}
-	defer db.Close()
+	db := e.db
 	store := storage.NewStore(db)
-	adminUser, err := storagetest.CreateVerifiedUser(
-		ctx,
-		db,
-		storagetest.CreateVerifiedUserInput{Email: seed + "-owner@example.com", DisplayName: "Owner"},
-	)
-	if err != nil {
-		t.Fatalf("create e2e owner: %v", err)
-	}
-	adminPAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(
-		ctx,
-		identitystore.CreatePersonalAccessTokenInput{UserID: adminUser.ID, Name: "e2e owner"},
-	)
-	if err != nil {
-		t.Fatalf("create e2e owner pat: %v", err)
-	}
+	adminUser, err := storagetest.CreateVerifiedUser(ctx, db,
+		storagetest.CreateVerifiedUserInput{Email: seed + "-owner@example.com", DisplayName: "Owner"})
+	require.NoError(t, err, "create e2e owner")
+	adminPAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(ctx,
+		identitystore.CreatePersonalAccessTokenInput{UserID: adminUser.ID, Name: "e2e owner"})
+	require.NoError(t, err, "create e2e owner pat")
 	adminToken := adminPAT.Token
 	adminSession := rand.Text()
 	adminCSRF := rand.Text()
-	if _, err := store.Identity().CreateBrowserSession(
-		ctx,
-		identitystore.CreateBrowserSessionInput{
-			UserID:    adminUser.ID,
-			Token:     adminSession,
-			CSRFToken: adminCSRF,
-			TTL:       time.Hour,
-		},
-	); err != nil {
-		t.Fatalf("create e2e owner browser session: %v", err)
-	}
-	created := e.requestJSON(
-		t,
-		ctx,
-		http.MethodPost,
-		"/api/v1/orgs",
-		map[string]any{"name": seed + " Org"},
-		"idem-"+seed+"-org",
-		adminToken,
-		http.StatusCreated,
-	)
+	_, err = store.Identity().CreateBrowserSession(ctx, identitystore.CreateBrowserSessionInput{
+		UserID:    adminUser.ID,
+		Token:     adminSession,
+		CSRFToken: adminCSRF,
+		TTL:       time.Hour,
+	})
+	require.NoError(t, err, "create e2e owner browser session")
+	created := e.requestJSON(t, ctx, http.MethodPost, "/api/v1/orgs", map[string]any{"name": seed + " Org"},
+		"idem-"+seed+"-org", adminToken, http.StatusCreated)
 	org := testutil.RequireType[map[string]any](t, created["org"])
 	project := testutil.RequireType[map[string]any](t, created["project"])
 	orgID := testutil.RequireType[string](t, org["id"])
 	projectID := testutil.RequireType[string](t, project["id"])
 	projectPath := "/api/v1/orgs/" + orgID + "/projects/" + projectID
 	e.bootstrapServiceE2EModelProviders(t, ctx, orgID, projectPath, adminToken, modelOptions)
-	config := e.requestJSON(
-		t,
-		ctx,
-		http.MethodPost,
-		projectPath+"/agent-configs",
-		map[string]any{"source_format": "yaml", "source": sourceYAML},
-		"",
-		adminToken,
-		http.StatusCreated,
-	)
-	profile := e.requestJSON(
-		t,
-		ctx,
-		http.MethodPost,
-		projectPath+"/agent-profiles",
-		map[string]any{
-			"name":   "Deterministic Service E2E",
-			"config": testutil.RequireType[string](t, config["id"]),
-		},
-		"idem-"+seed+"-agent-profile",
-		adminToken,
-		http.StatusCreated,
-	)
+	config := e.requestJSON(t, ctx, http.MethodPost, projectPath+"/agent-configs",
+		map[string]any{"source_format": "yaml", "source": sourceYAML}, "", adminToken, http.StatusCreated)
+	profile := e.requestJSON(t, ctx, http.MethodPost, projectPath+"/agent-profiles",
+		map[string]any{"name": "Deterministic Service E2E", "config": testutil.RequireType[string](t, config["id"])},
+		"idem-"+seed+"-agent-profile", adminToken, http.StatusCreated)
 	adminUserID, err := publicid.Encode(publicid.KindUser, adminUser.ID)
-	if err != nil {
-		t.Fatalf("encode admin user id: %v", err)
-	}
+	require.NoError(t, err, "encode admin user id")
 	return deterministicProject{
 		env:          e,
 		orgID:        orgID,
@@ -1144,9 +816,8 @@ func (e *serviceE2EEnvironment) bootstrapProjectViaAPIWithSourceAndModelOptions(
 		adminUserID:  adminUserID,
 		projectPath:  projectPath,
 		agentID:      testutil.RequireType[string](t, profile["id"]),
-		configID: testutil.RequireType[string](
-			t, testutil.RequireType[map[string]any](t, profile["current_config"])["id"],
-		),
+		configID: testutil.RequireType[string](t,
+			testutil.RequireType[map[string]any](t, profile["current_config"])["id"]),
 	}
 }
 
@@ -1196,18 +867,9 @@ func (e *serviceE2EEnvironment) bootstrapServiceE2EModelProviders(
 		adminToken,
 		http.StatusCreated,
 	)
-	e.createServiceE2EConfiguredModels(
-		t,
-		ctx,
-		projectPath,
-		adminToken,
-		"openai-prod",
-		serviceE2EProviderConfigID(t, openAIConfig),
-		modelOptions,
-		"service-e2e-local",
-		"service-e2e-alt",
-		modeltest.LiveOpenAIProviderModelSlug,
-	)
+	e.createServiceE2EConfiguredModels(t, ctx, projectPath, adminToken, "openai-prod",
+		serviceE2EProviderConfigID(t, openAIConfig), modelOptions, "service-e2e-local", "service-e2e-alt",
+		modeltest.LiveOpenAIProviderModelSlug)
 	openAIChatConfig := e.requestJSON(
 		t,
 		ctx,
@@ -1223,16 +885,8 @@ func (e *serviceE2EEnvironment) bootstrapServiceE2EModelProviders(
 		adminToken,
 		http.StatusCreated,
 	)
-	e.createServiceE2EConfiguredModels(
-		t,
-		ctx,
-		projectPath,
-		adminToken,
-		"openai-chat-prod",
-		serviceE2EProviderConfigID(t, openAIChatConfig),
-		modelOptions,
-		modeltest.LiveOpenAIProviderModelSlug,
-	)
+	e.createServiceE2EConfiguredModels(t, ctx, projectPath, adminToken, "openai-chat-prod",
+		serviceE2EProviderConfigID(t, openAIChatConfig), modelOptions, modeltest.LiveOpenAIProviderModelSlug)
 	openRouterSecret := e.requestJSON(
 		t,
 		ctx,
@@ -1263,18 +917,9 @@ func (e *serviceE2EEnvironment) bootstrapServiceE2EModelProviders(
 		adminToken,
 		http.StatusCreated,
 	)
-	e.createServiceE2EConfiguredModels(
-		t,
-		ctx,
-		projectPath,
-		adminToken,
-		"openrouter-prod",
-		serviceE2EProviderConfigID(t, openRouterConfig),
-		modelOptions,
-		"service-e2e-openrouter",
-		modeltest.LiveOpenRouterProviderModelSlug,
-		modeltest.LiveOpenRouterAudioProviderModelSlug,
-	)
+	e.createServiceE2EConfiguredModels(t, ctx, projectPath, adminToken, "openrouter-prod",
+		serviceE2EProviderConfigID(t, openRouterConfig), modelOptions, "service-e2e-openrouter",
+		modeltest.LiveOpenRouterProviderModelSlug, modeltest.LiveOpenRouterAudioProviderModelSlug)
 	anthropicSecret := e.requestJSON(
 		t,
 		ctx,
@@ -1305,25 +950,15 @@ func (e *serviceE2EEnvironment) bootstrapServiceE2EModelProviders(
 		adminToken,
 		http.StatusCreated,
 	)
-	e.createServiceE2EConfiguredModels(
-		t,
-		ctx,
-		projectPath,
-		adminToken,
-		"anthropic-prod",
-		serviceE2EProviderConfigID(t, anthropicConfig),
-		modelOptions,
-		"service-e2e-claude",
-		modeltest.LiveAnthropicProviderModelSlug,
-	)
+	e.createServiceE2EConfiguredModels(t, ctx, projectPath, adminToken, "anthropic-prod",
+		serviceE2EProviderConfigID(t, anthropicConfig), modelOptions, "service-e2e-claude",
+		modeltest.LiveAnthropicProviderModelSlug)
 }
 
 func serviceE2EProviderConfigID(t *testing.T, response map[string]any) string {
 	t.Helper()
 	config, ok := response["config"].(map[string]any)
-	if !ok {
-		t.Fatalf("create model provider response has no config: %+v", response)
-	}
+	require.True(t, ok, "create model provider response has no config: %+v", response)
 	return testutil.RequireType[string](t, config["id"])
 }
 
@@ -1398,39 +1033,23 @@ func (e *serviceE2EEnvironment) createServiceE2EConfiguredModel(
 		t,
 		ctx,
 		http.MethodPost,
-		strings.TrimSuffix(
-			strings.Split(projectPath, "/projects/")[0],
-			"/",
-		)+"/model-provider-configs/"+providerConfigID+"/models",
+		strings.TrimSuffix(strings.Split(projectPath, "/projects/")[0],
+			"/")+"/model-provider-configs/"+providerConfigID+"/models",
 		body,
 		"",
 		adminToken,
 		http.StatusCreated,
 	)
-	e.requestJSON(
-		t,
-		ctx,
-		http.MethodPost,
-		projectPath+"/model-grants",
-		map[string]any{"configured_model_id": testutil.RequireType[string](t, configuredModel["id"])},
-		"",
-		adminToken,
-		http.StatusCreated,
-	)
+	e.requestJSON(t, ctx, http.MethodPost, projectPath+"/model-grants",
+		map[string]any{"configured_model_id": testutil.RequireType[string](t, configuredModel["id"])}, "", adminToken,
+		http.StatusCreated)
 }
 
 func (p *deterministicProject) createAgent(t *testing.T, ctx context.Context) string {
 	t.Helper()
-	launched := p.env.requestJSON(
-		t,
-		ctx,
-		http.MethodPost,
-		p.projectPath+"/agents",
-		map[string]any{"profile": p.agentID, "config": p.configID},
-		"idem-"+p.projectID+"-agent",
-		p.adminToken,
-		http.StatusCreated,
-	)
+	launched := p.env.requestJSON(t, ctx, http.MethodPost, p.projectPath+"/agents",
+		map[string]any{"profile": p.agentID, "config": p.configID}, "idem-"+p.projectID+"-agent", p.adminToken,
+		http.StatusCreated)
 	return testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, launched["agent"])["id"])
 }
 
@@ -1442,16 +1061,9 @@ func (p *deterministicProject) createInput(t *testing.T, ctx context.Context, ag
 func (p *deterministicProject) updateConfig(t *testing.T, ctx context.Context, agentID, sourceYAML string) {
 	t.Helper()
 	sum := sha256.Sum256([]byte(sourceYAML))
-	p.env.requestJSON(
-		t,
-		ctx,
-		http.MethodPost,
-		p.projectPath+"/agents/"+agentID+"/config",
+	p.env.requestJSON(t, ctx, http.MethodPost, p.projectPath+"/agents/"+agentID+"/config",
 		map[string]any{"source_format": "yaml", "source": sourceYAML},
-		"idem-"+agentID+"-config-"+hex.EncodeToString(sum[:8]),
-		p.adminToken,
-		http.StatusOK,
-	)
+		"idem-"+agentID+"-config-"+hex.EncodeToString(sum[:8]), p.adminToken, http.StatusOK)
 }
 
 func (p *deterministicProject) createInputWithDeliveryMode(
@@ -1466,20 +1078,9 @@ func (p *deterministicProject) createInputWithDeliveryMode(
 	if deliveryMode != "" {
 		body["delivery_mode"] = string(deliveryMode)
 	}
-	created := p.env.requestJSON(
-		t,
-		ctx,
-		http.MethodPost,
-		p.projectPath+"/agents/"+agentID+"/inputs",
-		body,
-		"idem-"+agentID+"-input-"+hex.EncodeToString(sum[:8]),
-		p.adminToken,
-		http.StatusCreated,
-	)
-	return testutil.RequireType[string](
-		t,
-		testutil.RequireType[map[string]any](t, created["agent_input"])["id"],
-	)
+	created := p.env.requestJSON(t, ctx, http.MethodPost, p.projectPath+"/agents/"+agentID+"/inputs", body,
+		"idem-"+agentID+"-input-"+hex.EncodeToString(sum[:8]), p.adminToken, http.StatusCreated)
+	return testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, created["agent_input"])["id"])
 }
 
 func waitForServiceE2ECondition(t *testing.T, ctx context.Context, ready func() (bool, string)) {
@@ -1550,4 +1151,20 @@ func mustJSONString(value any) string {
 		panic(err)
 	}
 	return string(body)
+}
+
+func writeAnthropicMessage(w http.ResponseWriter, id, text string) {
+	body, err := json.Marshal(map[string]any{
+		"id":          id,
+		"type":        "message",
+		"role":        "assistant",
+		"stop_reason": "end_turn",
+		"content":     []map[string]any{{"type": "text", "text": text}},
+		"usage":       map[string]any{"input_tokens": 10, "output_tokens": 5},
+	})
+	if err != nil {
+		http.Error(w, "marshal Anthropic message response: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	_, _ = w.Write(body)
 }

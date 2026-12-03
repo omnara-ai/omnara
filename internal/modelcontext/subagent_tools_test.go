@@ -15,9 +15,7 @@ import (
 
 func TestSpawnAgentToolSpecInjectsKeys(t *testing.T) {
 	catalog, err := toolcatalog.Default()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	entry, _ := catalog.Lookup(toolcatalog.ToolNameSpawnAgent)
 	contract := agentconfig.RuntimeContract{
 		Subagents: map[string]agentconfig.SubagentCompiled{
@@ -26,9 +24,7 @@ func TestSpawnAgentToolSpecInjectsKeys(t *testing.T) {
 		},
 	}
 	description, schema, err := spawnAgentToolSpec(entry.Description, entry.InputSchema, contract)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	var decoded struct {
 		Properties struct {
 			Agent struct {
@@ -36,16 +32,10 @@ func TestSpawnAgentToolSpecInjectsKeys(t *testing.T) {
 			} `json:"agent"`
 		} `json:"properties"`
 	}
-	if err := json.Unmarshal(schema, &decoded); err != nil {
-		t.Fatal(err)
-	}
-	if got := strings.Join(decoded.Properties.Agent.Enum, ","); got != "fork,researcher" {
-		t.Fatalf("enum = %q", got)
-	}
-	if !strings.Contains(description, "researcher (profile): Investigate.") ||
-		!strings.Contains(description, "fork (self)") {
-		t.Fatalf("description = %q", description)
-	}
+	require.NoError(t, json.Unmarshal(schema, &decoded))
+	require.Equal(t, "fork,researcher", strings.Join(decoded.Properties.Agent.Enum, ","), "enum")
+	require.Contains(t, description, "researcher (profile): Investigate.", "description")
+	require.Contains(t, description, "fork (self)", "description")
 }
 
 func TestAgentToolDescriptionsReflectAvailableRelationships(t *testing.T) {

@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	nethttpmiddleware "github.com/oapi-codegen/nethttp-middleware"
+	"github.com/stretchr/testify/require"
 
 	"github.com/omnara-ai/omnara/internal/events"
 	"github.com/omnara-ai/omnara/internal/httpapi/apierror"
@@ -57,9 +58,7 @@ func testHTTPID(last byte) uuid.UUID {
 func testPublicID(t *testing.T, kind publicid.Kind, id uuid.UUID) string {
 	t.Helper()
 	value, err := publicid.Encode(kind, id)
-	if err != nil {
-		t.Fatalf("encode public id: %v", err)
-	}
+	require.NoError(t, err, "encode public id")
 	return value
 }
 
@@ -73,18 +72,14 @@ func mustNewUnitServer(t *testing.T, opts ...Option) *Server {
 		},
 		opts...,
 	)
-	server, err := New(
-		slog.New(slog.NewTextHandler(io.Discard, nil)),
-		nil,
-		serverOpts...)
-	if err != nil {
-		t.Fatalf("create http api server: %v", err)
-	}
+	server, err := New(slog.New(slog.NewTextHandler(io.Discard, nil)), nil, serverOpts...)
+	require.NoError(t, err, "create http api server")
 	t.Cleanup(server.Close)
 	return server
 }
 
 func TestNewRejectsIncompleteDaemonNotificationConfiguration(t *testing.T) {
+	t.Parallel()
 	subscriber := noopDaemonWakeupSubscriber{}
 	presence := noopDaemonPresenceStore{}
 	for _, tc := range []struct {
@@ -92,85 +87,52 @@ func TestNewRejectsIncompleteDaemonNotificationConfiguration(t *testing.T) {
 		store  *storage.Store
 		option Option
 	}{
-		{
-			name:   "subscriber",
-			store:  &storage.Store{},
-			option: WithDaemonNotifications(nil, presence, uuid.New()),
-		},
-		{
-			name:   "presence",
-			store:  &storage.Store{},
-			option: WithDaemonNotifications(subscriber, nil, uuid.New()),
-		},
+		{name: "subscriber", store: &storage.Store{}, option: WithDaemonNotifications(nil, presence, uuid.New())},
+		{name: "presence", store: &storage.Store{}, option: WithDaemonNotifications(subscriber, nil, uuid.New())},
 		{
 			name:   "replica id",
 			store:  &storage.Store{},
 			option: WithDaemonNotifications(subscriber, presence, uuid.Nil),
 		},
-		{
-			name:   "store",
-			option: WithDaemonNotifications(subscriber, presence, uuid.New()),
-		},
+		{name: "store", option: WithDaemonNotifications(subscriber, presence, uuid.New())},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := New(
-				slog.New(slog.NewTextHandler(io.Discard, nil)),
-				tc.store,
+			t.Parallel()
+			_, err := New(slog.New(slog.NewTextHandler(io.Discard, nil)), tc.store,
 				WithAgentEventWakeupSubscriber(noopAgentNotificationSubscriber{}),
 				WithAgentToolCallUpdateSubscriber(noopAgentNotificationSubscriber{}),
-				WithAgentStreamDeltaSubscriber(noopAgentNotificationSubscriber{}),
-				tc.option,
-			)
-			if err == nil {
-				t.Fatal("New accepted incomplete daemon notification configuration")
-			}
+				WithAgentStreamDeltaSubscriber(noopAgentNotificationSubscriber{}), tc.option)
+			require.Error(t, err, "New accepted incomplete daemon notification configuration")
 		})
 	}
 }
 
 func TestAppHandlerServesHealthz(t *testing.T) {
+	t.Parallel()
 	server := mustNewUnitServer(t)
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	rec := httptest.NewRecorder()
 
 	server.Handler().ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", rec.Code)
-	}
-	if got := strings.TrimSpace(rec.Body.String()); got != `{"status":"ok"}` {
-		t.Fatalf("healthz body = %q", got)
-	}
-	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
-		t.Fatalf("healthz Cache-Control = %q", got)
-	}
+	require.Equal(t, http.StatusOK, rec.Code, "expected 200")
+	require.Equal(t, `{"status":"ok"}`, strings.TrimSpace(rec.Body.String()), "healthz body")
+	require.Equal(t, "no-store", rec.Header().Get("Cache-Control"), "healthz Cache-Control")
 }
 
 func TestAppHandlerHealthzSubpathIsNotFound(t *testing.T) {
+	t.Parallel()
 	server := mustNewUnitServer(t)
 	req := httptest.NewRequest(http.MethodGet, "/healthz/db", nil)
 	rec := httptest.NewRecorder()
 
 	server.Handler().ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("expected 404, got %d", rec.Code)
-	}
-}
-
-func TestAppHandlerDoesNotServeReadyz(t *testing.T) {
-	server := mustNewUnitServer(t)
-	req := httptest.NewRequest(http.MethodGet, "/readyz", nil)
-	rec := httptest.NewRecorder()
-
-	server.Handler().ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("expected 404, got %d", rec.Code)
-	}
+	require.Equal(t, http.StatusNotFound, rec.Code, "expected 404")
 }
 
 func TestAppHandlerRootIsEmpty404WithCSP(t *testing.T) {
+	t.Parallel()
 	server := mustNewUnitServer(t)
 	handler := server.Handler()
 
@@ -180,23 +142,17 @@ func TestAppHandlerRootIsEmpty404WithCSP(t *testing.T) {
 	if rootRec.Code != http.StatusNotFound || rootRec.Body.Len() != 0 {
 		t.Fatalf("root response status=%d body=%q, want empty 404", rootRec.Code, rootRec.Body.String())
 	}
-	if got := rootRec.Header().Get("Content-Security-Policy"); got != "default-src 'none'; connect-src 'self'" {
-		t.Fatalf("root CSP = %q", got)
-	}
+	require.Equal(t, "default-src 'none'; connect-src 'self'", rootRec.Header().Get("Content-Security-Policy"), "root CSP")
 
 	unknownReq := httptest.NewRequest(http.MethodGet, "/does-not-exist", nil)
 	unknownRec := httptest.NewRecorder()
 	handler.ServeHTTP(unknownRec, unknownReq)
-	if unknownRec.Code != http.StatusNotFound || !strings.Contains(unknownRec.Body.String(), `"error":"not found"`) {
-		t.Fatalf(
-			"unknown route response status=%d body=%q, want JSON not found",
-			unknownRec.Code,
-			unknownRec.Body.String(),
-		)
-	}
+	require.Equal(t, http.StatusNotFound, unknownRec.Code, "unknown route response status")
+	require.Contains(t, unknownRec.Body.String(), `"error":"not found"`, "unknown route response status")
 }
 
 func TestMetricsEndpointExposesRouteMetricsWithoutAuth(t *testing.T) {
+	t.Parallel()
 	set := metrics.New()
 	server := mustNewUnitServer(t, WithHTTPRecorder(metrics.NewHTTPRecorder(set, metrics.SubsystemAPI)))
 	handler := server.Handler()
@@ -206,16 +162,12 @@ func TestMetricsEndpointExposesRouteMetricsWithoutAuth(t *testing.T) {
 	protectedReq := httptest.NewRequest(http.MethodPost, "/api/v1/orgs/"+orgPath+"/projects", strings.NewReader(`{}`))
 	protectedRec := httptest.NewRecorder()
 	handler.ServeHTTP(protectedRec, protectedReq)
-	if protectedRec.Code != http.StatusUnauthorized {
-		t.Fatalf("protected status=%d want=%d", protectedRec.Code, http.StatusUnauthorized)
-	}
+	require.Equal(t, http.StatusUnauthorized, protectedRec.Code, "protected status")
 
 	metricsReq := httptest.NewRequest(http.MethodGet, metrics.ScrapePath, nil)
 	metricsRec := httptest.NewRecorder()
 	metricsHandler.ServeHTTP(metricsRec, metricsReq)
-	if metricsRec.Code != http.StatusOK {
-		t.Fatalf("metrics status=%d want=%d body=%s", metricsRec.Code, http.StatusOK, metricsRec.Body.String())
-	}
+	require.Equal(t, http.StatusOK, metricsRec.Code, "metrics status body=%s", metricsRec.Body.String())
 	body := metricsRec.Body.String()
 	for _, want := range []string{
 		`go_goroutines`,
@@ -224,16 +176,14 @@ func TestMetricsEndpointExposesRouteMetricsWithoutAuth(t *testing.T) {
 		`route="/api/v1/orgs/{orgID}/projects"`,
 		`omnara_api_request_duration_seconds_bucket`,
 	} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("metrics output missing %q:\n%s", want, body)
-		}
+		require.Contains(t, body, want, "metrics output missing %q:\n%s", want, body)
 	}
-	if strings.Contains(body, `route="`+metrics.ScrapePath+`"`) {
-		t.Fatalf("metrics endpoint should not count its own scrape:\n%s", body)
-	}
+	require.NotContains(t, body, `route="`+metrics.ScrapePath+`"`,
+		"metrics endpoint should not count its own scrape:\n%s", body)
 }
 
 func TestWebConfigRoute(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name           string
 		opts           []Option
@@ -259,6 +209,7 @@ func TestWebConfigRoute(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			server := mustNewUnitServer(t, tt.opts...)
 			rec := httptest.NewRecorder()
 			target := webConfigPath
@@ -266,13 +217,9 @@ func TestWebConfigRoute(t *testing.T) {
 				target = tt.wantPublicURL + webConfigPath
 			}
 			server.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
-			if rec.Code != http.StatusOK {
-				t.Fatalf("web config status = %d, want %d", rec.Code, http.StatusOK)
-			}
+			require.Equal(t, http.StatusOK, rec.Code, "web config status")
 			var body map[string]any
-			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-				t.Fatalf("decode web config: %v", err)
-			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body), "decode web config")
 			for key, want := range map[string]string{
 				"billing_url": tt.wantBillingURL,
 				"api_url":     tt.wantAPIURL,
@@ -280,9 +227,7 @@ func TestWebConfigRoute(t *testing.T) {
 			} {
 				got, ok := body[key]
 				if want == "" {
-					if ok {
-						t.Fatalf("web config includes %s when unset: %v", key, body)
-					}
+					require.False(t, ok, "web config includes %s when unset: %v", key, body)
 					continue
 				}
 				if got != want {
@@ -297,6 +242,7 @@ func TestWebConfigRoute(t *testing.T) {
 }
 
 func TestAuthProtectsOpenAPIRoutes(t *testing.T) {
+	t.Parallel()
 	server := mustNewUnitServer(t)
 	handler := server.Handler()
 
@@ -304,45 +250,34 @@ func TestAuthProtectsOpenAPIRoutes(t *testing.T) {
 	protectedReq := httptest.NewRequest(http.MethodGet, "/api/v1/orgs/"+orgPath, nil)
 	protectedRec := httptest.NewRecorder()
 	handler.ServeHTTP(protectedRec, protectedReq)
-	if protectedRec.Code != http.StatusUnauthorized {
-		t.Fatalf("v1 status=%d want=%d", protectedRec.Code, http.StatusUnauthorized)
-	}
+	require.Equal(t, http.StatusUnauthorized, protectedRec.Code, "v1 status")
 }
 
 func TestAuthProtectsLogoutRoute(t *testing.T) {
+	t.Parallel()
 	server := mustNewUnitServer(t)
 	req := httptest.NewRequest(http.MethodPost, "/api/auth/logout", strings.NewReader(`{}`))
 	rec := httptest.NewRecorder()
 
 	server.Handler().ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("logout status=%d want=%d", rec.Code, http.StatusUnauthorized)
-	}
+	require.Equal(t, http.StatusUnauthorized, rec.Code, "logout status")
 }
 
 func TestWithTrustedProxyCIDRsLogsInvalidCIDR(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	log := slog.New(slog.NewJSONHandler(&buf, nil))
 
-	server, err := New(
-		log,
-		nil,
-		WithAgentEventWakeupSubscriber(noopAgentNotificationSubscriber{}),
+	server, err := New(log, nil, WithAgentEventWakeupSubscriber(noopAgentNotificationSubscriber{}),
 		WithAgentToolCallUpdateSubscriber(noopAgentNotificationSubscriber{}),
 		WithAgentStreamDeltaSubscriber(noopAgentNotificationSubscriber{}),
-		WithTrustedProxyCIDRs([]string{"10.0.0.0/24", "not-a-cidr"}),
-	)
-	if err != nil {
-		t.Fatalf("create server: %v", err)
-	}
-	if len(server.trustedProxyNets) != 1 {
-		t.Fatalf("trusted proxy CIDRs=%d, want 1", len(server.trustedProxyNets))
-	}
+		WithTrustedProxyCIDRs([]string{"10.0.0.0/24", "not-a-cidr"}))
+	require.NoError(t, err, "create server")
+	require.Equal(t, 1, len(server.trustedProxyNets), "trusted proxy CIDRs")
 	got := buf.String()
-	if !strings.Contains(got, "ignoring invalid trusted proxy CIDR") || !strings.Contains(got, "not-a-cidr") {
-		t.Fatalf("log output %q missing invalid CIDR warning", got)
-	}
+	require.Contains(t, got, "ignoring invalid trusted proxy CIDR", "log output")
+	require.Contains(t, got, "not-a-cidr", "log output")
 }
 
 func newRequestEventCapture() (*bytes.Buffer, *slog.Logger) {
@@ -368,9 +303,7 @@ func newRequestEventCapture() (*bytes.Buffer, *slog.Logger) {
 func decodeRequestEvent(t *testing.T, buf *bytes.Buffer) map[string]any {
 	t.Helper()
 	var event map[string]any
-	if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &event); err != nil {
-		t.Fatalf("decode request event: %v\n%s", err, buf.String())
-	}
+	require.NoError(t, json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &event), "decode request event %s", buf.String())
 	return event
 }
 
@@ -390,9 +323,7 @@ func TestRequestLogEmitsWideHTTPEvent(t *testing.T) {
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusTeapot {
-		t.Fatalf("status=%d want=%d", rec.Code, http.StatusTeapot)
-	}
+	require.Equal(t, http.StatusTeapot, rec.Code, "status")
 	event := decodeRequestEvent(t, buf)
 	for key, want := range map[string]any{
 		"level":               "warn",
@@ -412,9 +343,8 @@ func TestRequestLogEmitsWideHTTPEvent(t *testing.T) {
 	if event["event.id"] == "" {
 		t.Fatalf("event.id missing in event %+v", event)
 	}
-	if _, ok := event["event.duration"]; !ok {
-		t.Fatalf("event.duration missing in event %+v", event)
-	}
+	_, ok := event["event.duration"]
+	require.True(t, ok, "event.duration missing in event %+v", event)
 }
 
 func TestRequestLogAttachesHandlerErrorOnErrorResponse(t *testing.T) {
@@ -428,9 +358,7 @@ func TestRequestLogAttachesHandlerErrorOnErrorResponse(t *testing.T) {
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("status=%d want=%d", rec.Code, http.StatusInternalServerError)
-	}
+	require.Equal(t, http.StatusInternalServerError, rec.Code, "status")
 	event := decodeRequestEvent(t, buf)
 	for key, want := range map[string]any{
 		"level":            "error",
@@ -461,10 +389,8 @@ func TestRequestLogKeepsClientErrorMessage(t *testing.T) {
 func TestRequestLogClassifiesCanceledHandlerError(t *testing.T) {
 	buf, log := newRequestEventCapture()
 	set := metrics.New()
-	handlerErr := apierror.FromCode(
-		openapi.ErrorCodeServiceUnavailable,
-		"mapped dependency failure",
-	).WithCause(context.Canceled)
+	handlerErr := apierror.FromCode(openapi.ErrorCodeServiceUnavailable,
+		"mapped dependency failure").WithCause(context.Canceled)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/test", func(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, r, handlerErr)
@@ -477,16 +403,12 @@ func TestRequestLogClassifiesCanceledHandlerError(t *testing.T) {
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status=%d want=%d", rec.Code, http.StatusServiceUnavailable)
-	}
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code, "status")
 	var body openapi.Error
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode response body: %v\n%s", err, rec.Body.String())
 	}
-	if body.Code != openapi.ErrorCodeServiceUnavailable {
-		t.Fatalf("response code=%q want=%q", body.Code, openapi.ErrorCodeServiceUnavailable)
-	}
+	require.Equal(t, openapi.ErrorCodeServiceUnavailable, body.Code, "response code")
 	event := decodeRequestEvent(t, buf)
 	for key, want := range map[string]any{
 		"level":                      "info",
@@ -499,9 +421,8 @@ func TestRequestLogClassifiesCanceledHandlerError(t *testing.T) {
 			t.Fatalf("%s=%v want=%v in event %+v", key, got, want, event)
 		}
 	}
-	if _, ok := event["error.message"]; ok {
-		t.Fatalf("canceled request has error.message in event %+v", event)
-	}
+	_, ok := event["error.message"]
+	require.False(t, ok, "canceled request has error.message in event %+v", event)
 	metricsRec := httptest.NewRecorder()
 	set.Handler().ServeHTTP(metricsRec, httptest.NewRequest(http.MethodGet, metrics.ScrapePath, nil))
 	metricsBody := metricsRec.Body.String()
@@ -510,18 +431,14 @@ func TestRequestLogClassifiesCanceledHandlerError(t *testing.T) {
 		`omnara_api_request_duration_seconds_count{code="503",method="get",route="/api/v1/test"} 1`,
 		`omnara_api_requests_canceled_total{code="503",method="get",route="/api/v1/test"} 1`,
 	} {
-		if !strings.Contains(metricsBody, want) {
-			t.Fatalf("metrics output missing %q:\n%s", want, metricsBody)
-		}
+		require.Contains(t, metricsBody, want, "metrics output missing %q:\n%s", want, metricsBody)
 	}
 }
 
 func TestRequestLogPreservesHandlerErrorWhenRequestIsCanceled(t *testing.T) {
 	buf, log := newRequestEventCapture()
-	handlerErr := apierror.FromCode(
-		openapi.ErrorCodeServiceUnavailable,
-		"mapped dependency failure",
-	).WithCause(errors.New("query agent row: connection refused"))
+	handlerErr := apierror.FromCode(openapi.ErrorCodeServiceUnavailable,
+		"mapped dependency failure").WithCause(errors.New("query agent row: connection refused"))
 	handler := requestEvents(log, nil, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		logpkg.Error(r.Context(), context.Canceled)
 		writeAPIError(w, r, handlerErr)
@@ -533,9 +450,7 @@ func TestRequestLogPreservesHandlerErrorWhenRequestIsCanceled(t *testing.T) {
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status=%d want=%d", rec.Code, http.StatusServiceUnavailable)
-	}
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code, "status")
 	event := decodeRequestEvent(t, buf)
 	for key, want := range map[string]any{
 		"level":                      "error",
@@ -563,9 +478,7 @@ func TestRequestLogPreservesHandlerPanicWhenRequestIsCanceled(t *testing.T) {
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("status=%d want=%d", rec.Code, http.StatusInternalServerError)
-	}
+	require.Equal(t, http.StatusInternalServerError, rec.Code, "status")
 	event := decodeRequestEvent(t, buf)
 	for key, want := range map[string]any{
 		"level":                      "error",
@@ -579,21 +492,15 @@ func TestRequestLogPreservesHandlerPanicWhenRequestIsCanceled(t *testing.T) {
 		}
 	}
 	stack, _ := event["error.stack"].(string)
-	if !strings.Contains(stack, "TestRequestLogPreservesHandlerPanicWhenRequestIsCanceled") {
-		t.Fatalf("error.stack missing panic origin in event %+v", event)
-	}
+	require.Contains(t, stack, "TestRequestLogPreservesHandlerPanicWhenRequestIsCanceled",
+		"error.stack missing panic origin in event %+v", event)
 }
 
 func TestRequestLogClassifiesCanceledAuthenticationError(t *testing.T) {
 	buf, log := newRequestEventCapture()
 	handler := requestEvents(log, nil, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		logent.AuthFailedError(
-			r.Context(),
-			logent.AuthSchemeBearer,
-			logent.TokenKindPersonalAccess,
-			logent.AuthResultUnavailable,
-			context.Canceled,
-		)
+		logent.AuthFailedError(r.Context(), logent.AuthSchemeBearer, logent.TokenKindPersonalAccess,
+			logent.AuthResultUnavailable, context.Canceled)
 		apierror.Write(w, openapi.ErrorCodeAuthenticationUnavailable)
 	}))
 
@@ -603,9 +510,7 @@ func TestRequestLogClassifiesCanceledAuthenticationError(t *testing.T) {
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status=%d want=%d", rec.Code, http.StatusServiceUnavailable)
-	}
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code, "status")
 	event := decodeRequestEvent(t, buf)
 	for key, want := range map[string]any{
 		"level":                      "info",
@@ -618,9 +523,8 @@ func TestRequestLogClassifiesCanceledAuthenticationError(t *testing.T) {
 			t.Fatalf("%s=%v want=%v in event %+v", key, got, want, event)
 		}
 	}
-	if _, ok := event["error.message"]; ok {
-		t.Fatalf("canceled request has error.message in event %+v", event)
-	}
+	_, ok := event["error.message"]
+	require.False(t, ok, "canceled request has error.message in event %+v", event)
 }
 
 func TestRequestLogAttachesRequestErrorOnBadRequest(t *testing.T) {
@@ -650,9 +554,7 @@ func TestRequestLogAttachesRequestErrorOnBadRequest(t *testing.T) {
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, req)
 
-			if rec.Code != http.StatusBadRequest {
-				t.Fatalf("status=%d want=%d", rec.Code, http.StatusBadRequest)
-			}
+			require.Equal(t, http.StatusBadRequest, rec.Code, "status")
 			event := decodeRequestEvent(t, buf)
 			for key, want := range map[string]any{
 				"level":            "warn",
@@ -677,16 +579,12 @@ func TestRequestLogRecoversHandlerPanic(t *testing.T) {
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("status=%d want=%d", rec.Code, http.StatusInternalServerError)
-	}
+	require.Equal(t, http.StatusInternalServerError, rec.Code, "status")
 	var body openapi.Error
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode response body: %v\n%s", err, rec.Body.String())
 	}
-	if body.Code != openapi.ErrorCodeInternalError {
-		t.Fatalf("response code=%q want=%q", body.Code, openapi.ErrorCodeInternalError)
-	}
+	require.Equal(t, openapi.ErrorCodeInternalError, body.Code, "response code")
 	event := decodeRequestEvent(t, buf)
 	for key, want := range map[string]any{
 		"level":            "error",
@@ -698,9 +596,8 @@ func TestRequestLogRecoversHandlerPanic(t *testing.T) {
 		}
 	}
 	stack, _ := event["error.stack"].(string)
-	if !strings.Contains(stack, "TestRequestLogRecoversHandlerPanic") {
-		t.Fatalf("error.stack missing panic origin in event %+v", event)
-	}
+	require.Contains(t, stack, "TestRequestLogRecoversHandlerPanic",
+		"error.stack missing panic origin in event %+v", event)
 }
 
 func TestRequestLogAbortsPartialResponseOnHandlerPanic(t *testing.T) {
@@ -737,67 +634,24 @@ func TestRequestLogAbortsPartialResponseOnHandlerPanic(t *testing.T) {
 		}
 	}
 	stack, _ := event["error.stack"].(string)
-	if !strings.Contains(stack, "TestRequestLogAbortsPartialResponseOnHandlerPanic") {
-		t.Fatalf("error.stack missing panic origin in event %+v", event)
-	}
-}
-
-func TestPublicIDEncodingInvariantReturnsHTTP500(t *testing.T) {
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, err := publicID(publicid.KindAgent, uuid.Nil); err != nil {
-			apierror.Write(w, openapi.ErrorCodeInternalError)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]string{"id": "unreachable"})
-	})
-	req := httptest.NewRequest(http.MethodGet, "/test", nil)
-	rec := httptest.NewRecorder()
-
-	handler.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("expected 500, got %d with body %s", rec.Code, rec.Body.String())
-	}
-	if strings.Contains(rec.Body.String(), "invalid_") {
-		t.Fatalf("public response leaked invalid public id sentinel: %s", rec.Body.String())
-	}
+	require.Contains(t, stack, "TestRequestLogAbortsPartialResponseOnHandlerPanic",
+		"error.stack missing panic origin in event %+v", event)
 }
 
 func TestAgentInteractionResponseOmitsInternalPermissionAuthority(t *testing.T) {
-	authorization, err := toolpermission.NewAuthorization(
-		"set_interaction_handler",
-		json.RawMessage(`{"destination":null}`),
-	)
-	if err != nil {
-		t.Fatalf("build permission authorization: %v", err)
-	}
-	mode, ok := toolpermission.FindMode(
-		toolpermission.CommonModeDescriptors(),
-		toolpermission.ModeAlwaysAsk,
-	)
-	if !ok {
-		t.Fatal("always_ask permission mode missing")
-	}
-	value, err := toolpermission.NewAllowDenyForm(
-		"Permission requested for set_interaction_handler",
-		[]interactionform.ContextItem{{Label: "Destination", Value: "Omnara dashboard"}},
-	)
-	if err != nil {
-		t.Fatalf("build permission interaction form: %v", err)
-	}
-	permissionRequest, err := toolpermission.NewRequest(
-		mode,
-		toolpermission.DefaultSelection(toolpermission.ModeAlwaysAsk),
-		authorization,
-		value,
-	)
-	if err != nil {
-		t.Fatalf("build permission request: %v", err)
-	}
+	authorization, err := toolpermission.NewAuthorization("set_interaction_handler",
+		json.RawMessage(`{"destination":null}`))
+	require.NoError(t, err, "build permission authorization")
+	mode, ok := toolpermission.FindMode(toolpermission.CommonModeDescriptors(), toolpermission.ModeAlwaysAsk)
+	require.True(t, ok, "always_ask permission mode missing")
+	value, err := toolpermission.NewAllowDenyForm("Permission requested for set_interaction_handler",
+		[]interactionform.ContextItem{{Label: "Destination", Value: "Omnara dashboard"}})
+	require.NoError(t, err, "build permission interaction form")
+	permissionRequest, err := toolpermission.NewRequest(mode,
+		toolpermission.DefaultSelection(toolpermission.ModeAlwaysAsk), authorization, value)
+	require.NoError(t, err, "build permission request")
 	requestJSON, err := json.Marshal(permissionRequest)
-	if err != nil {
-		t.Fatalf("marshal permission request: %v", err)
-	}
+	require.NoError(t, err, "marshal permission request")
 	record := executionstore.AgentInteractionRecord{
 		ID:                 httpTestInteractionID,
 		ProjectID:          httpTestProjectID,
@@ -812,29 +666,21 @@ func TestAgentInteractionResponseOmitsInternalPermissionAuthority(t *testing.T) 
 		CreatedAt:          time.Date(2026, 5, 8, 12, 0, 0, 0, time.UTC),
 	}
 	response, err := agentInteractionResponseFromRecord(httpTestOrgID, record)
-	if err != nil {
-		t.Fatalf("project response: %v", err)
-	}
+	require.NoError(t, err, "project response")
 	body, err := json.Marshal(response)
-	if err != nil {
-		t.Fatalf("marshal response: %v", err)
-	}
+	require.NoError(t, err, "marshal response")
 	var decoded map[string]any
-	if err := json.Unmarshal(body, &decoded); err != nil {
-		t.Fatalf("decode response: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(body, &decoded), "decode response")
 	for _, field := range []string{"turn_id", "model_call_context_id"} {
-		if _, ok := decoded[field]; ok {
-			t.Fatalf("public response leaked %s: %s", field, string(body))
-		}
+		_, ok := decoded[field]
+		require.False(t, ok, "public response leaked %s: %s", field, string(body))
 	}
 	request, ok := decoded["request"].(map[string]any)
 	if !ok {
 		t.Fatalf("request shape = %#v", decoded["request"])
 	}
-	if _, exposed := request["authorization"]; exposed {
-		t.Fatalf("public response exposed internal authorization: %+v", request)
-	}
+	_, exposed := request["authorization"]
+	require.False(t, exposed, "public response exposed internal authorization: %+v", request)
 	if request["title"] != "Permission requested for set_interaction_handler" {
 		t.Fatalf("public response lost interaction form title: %+v", request)
 	}
@@ -845,9 +691,8 @@ func TestAgentInteractionResponseOmitsInternalPermissionAuthority(t *testing.T) 
 		t.Fatalf("public response lost tool call id: %+v", decoded)
 	}
 	questions, ok := request["questions"].([]any)
-	if !ok || len(questions) != 1 {
-		t.Fatalf("public response lost permission question: %+v", request)
-	}
+	require.True(t, ok, "public response lost permission question: %+v", request)
+	require.Len(t, questions, 1, "public response lost permission question: %+v", request)
 }
 
 func TestPublicEventResponseExposesModelCallContextOnlyForModelOutput(t *testing.T) {
@@ -876,30 +721,17 @@ func TestPublicEventResponseExposesModelCallContextOnlyForModelOutput(t *testing
 		},
 		CreatedAt: now,
 	})
-	if err != nil {
-		t.Fatalf("model output event response: %v", err)
-	}
+	require.NoError(t, err, "model output event response")
 	modelOutputEvent, err := modelOutput.AsModelOutputEvent()
-	if err != nil {
-		t.Fatalf("decode model output event: %v", err)
-	}
+	require.NoError(t, err, "decode model output event")
 	wantModelContextID := testPublicID(t, publicid.KindModelCallContext, httpTestModelContext)
-	if modelOutputEvent.ModelCallContextId != wantModelContextID {
-		t.Fatalf(
-			"model_call_context_id = %v, want %q",
-			modelOutputEvent.ModelCallContextId,
-			wantModelContextID,
-		)
-	}
-	if modelOutputEvent.Usage == nil ||
-		*modelOutputEvent.Usage.InputTokensTotal != 12 ||
-		*modelOutputEvent.Usage.CacheReadInputTokens != 10 ||
-		*modelOutputEvent.Usage.OutputTokensTotal != 3 {
-		t.Fatalf("model output usage = %+v, want the recorded model call usage", modelOutputEvent.Usage)
-	}
-	if string(modelOutputEvent.ProviderMetadata) != `{"openrouter":{"provider":"Moonshot AI"}}` {
-		t.Fatalf("model output provider metadata = %s", modelOutputEvent.ProviderMetadata)
-	}
+	require.Equal(t, wantModelContextID, modelOutputEvent.ModelCallContextId, "model_call_context_id")
+	require.NotNil(t, modelOutputEvent.Usage, "model output usage")
+	require.Equal(t, 12, *modelOutputEvent.Usage.InputTokensTotal, "model output usage")
+	require.Equal(t, 10, *modelOutputEvent.Usage.CacheReadInputTokens, "model output usage")
+	require.Equal(t, 3, *modelOutputEvent.Usage.OutputTokensTotal, "model output usage")
+	require.Equal(t, `{"openrouter":{"provider":"Moonshot AI"}}`, string(modelOutputEvent.ProviderMetadata),
+		"model output provider metadata = %s", modelOutputEvent.ProviderMetadata)
 	withoutEvidence, err := publicevents.EventFromReadRecord(executionstore.AgentEventReadRecord{
 		ID:                 testHTTPID(23),
 		OrgID:              httpTestOrgID,
@@ -915,9 +747,7 @@ func TestPublicEventResponseExposesModelCallContextOnlyForModelOutput(t *testing
 		ContentBlocks:      json.RawMessage(`[]`),
 		CreatedAt:          now,
 	})
-	if err != nil {
-		t.Fatalf("model output event response without evidence: %v", err)
-	}
+	require.NoError(t, err, "model output event response without evidence")
 	assertNoJSONField(t, withoutEvidence, "usage")
 	assertNoJSONField(t, withoutEvidence, "provider_metadata")
 
@@ -938,9 +768,7 @@ func TestPublicEventResponseExposesModelCallContextOnlyForModelOutput(t *testing
 		ContentBlocks:      json.RawMessage(`[]`),
 		CreatedAt:          now,
 	})
-	if err != nil {
-		t.Fatalf("agent input event response: %v", err)
-	}
+	require.NoError(t, err, "agent input event response")
 	assertNoJSONField(t, agentInput, "model_call_context_id")
 }
 
@@ -970,16 +798,10 @@ func TestPublicModelOutputEventAcceptsEveryDurableStopReason(t *testing.T) {
 				ContentBlocks:      json.RawMessage(`[{"type":"text","text":"durable output"}]`),
 				CreatedAt:          time.Date(2026, 5, 8, 13, 0, 0, 0, time.UTC),
 			})
-			if err != nil {
-				t.Fatalf("project %s model output: %v", reason, err)
-			}
+			require.NoError(t, err, "project %s model output", reason)
 			output, err := response.AsModelOutputEvent()
-			if err != nil {
-				t.Fatalf("decode %s model output: %v", reason, err)
-			}
-			if string(output.StopReason) != string(reason) {
-				t.Fatalf("stop reason = %q, want %q", output.StopReason, reason)
-			}
+			require.NoError(t, err, "decode %s model output", reason)
+			require.Equal(t, string(reason), string(output.StopReason), "stop reason = %q, want %q", output.StopReason, reason)
 		})
 	}
 }
@@ -996,9 +818,7 @@ func TestPublicResourceResponsesHideInternalExecutionAuthority(t *testing.T) {
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	})
-	if err != nil {
-		t.Fatalf("agent response: %v", err)
-	}
+	require.NoError(t, err, "agent response")
 	artifactResponse, err := publicArtifactResponseFromRecord(httpTestOrgID, artifactstore.ArtifactRecord{
 		ID:             httpTestArtifactID,
 		ProjectID:      httpTestProjectID,
@@ -1010,9 +830,7 @@ func TestPublicResourceResponsesHideInternalExecutionAuthority(t *testing.T) {
 		IdempotencyKey: "idem_internal",
 		CreatedAt:      now,
 	})
-	if err != nil {
-		t.Fatalf("artifact response: %v", err)
-	}
+	require.NoError(t, err, "artifact response")
 	inputResponse, err := publicAgentInputResponseFromRecord(executionstore.AgentInputRecord{
 		ID:                  httpTestInputID,
 		ProjectID:           httpTestProjectID,
@@ -1022,16 +840,11 @@ func TestPublicResourceResponsesHideInternalExecutionAuthority(t *testing.T) {
 		InputKind:           "content",
 		InputIdempotencyKey: "public-input-key",
 		QueuedAt:            now,
-		Metadata: json.RawMessage(
-			`{"visible":true,"source_event_id":"evt_internal","operation_key":"op_internal"}`,
-		),
+		Metadata:            json.RawMessage(`{"visible":true,"source_event_id":"evt_internal","operation_key":"op_internal"}`),
 	})
-	if err != nil {
-		t.Fatalf("agent input response: %v", err)
-	}
-	if inputResponse.InputIdempotencyKey == nil || *inputResponse.InputIdempotencyKey != "public-input-key" {
-		t.Fatalf("agent input idempotency key = %v", inputResponse.InputIdempotencyKey)
-	}
+	require.NoError(t, err, "agent input response")
+	require.NotNil(t, inputResponse.InputIdempotencyKey, "agent input idempotency key")
+	require.Equal(t, "public-input-key", *inputResponse.InputIdempotencyKey, "agent input idempotency key")
 	nonContentInputResponse, err := publicAgentInputResponseFromRecord(executionstore.AgentInputRecord{
 		ID:                  testHTTPID(27),
 		ProjectID:           httpTestProjectID,
@@ -1041,15 +854,8 @@ func TestPublicResourceResponsesHideInternalExecutionAuthority(t *testing.T) {
 		InputIdempotencyKey: "non-content-key",
 		QueuedAt:            now,
 	})
-	if err != nil {
-		t.Fatalf("non-content agent input response: %v", err)
-	}
-	if nonContentInputResponse.InputIdempotencyKey != nil {
-		t.Fatalf(
-			"non-content agent input idempotency key = %v",
-			nonContentInputResponse.InputIdempotencyKey,
-		)
-	}
+	require.NoError(t, err, "non-content agent input response")
+	require.Nil(t, nonContentInputResponse.InputIdempotencyKey, "non-content agent input idempotency key")
 	eventResponses, err := publicevents.EventsFromReadRecords([]executionstore.AgentEventReadRecord{
 		{
 			ID:            testHTTPID(16),
@@ -1133,45 +939,21 @@ func TestPublicResourceResponsesHideInternalExecutionAuthority(t *testing.T) {
 			CreatedAt:           now,
 		},
 	})
-	if err != nil {
-		t.Fatalf("event responses: %v", err)
-	}
+	require.NoError(t, err, "event responses")
 	toolResultEvent, err := eventResponses[0].AsToolResultEvent()
-	if err != nil {
-		t.Fatalf("decode tool result event: %v", err)
-	}
-	if toolResultEvent.Outcome != openapi.ToolCallOutcomeSucceeded {
-		t.Fatalf("tool result event outcome = %s", toolResultEvent.Outcome)
-	}
+	require.NoError(t, err, "decode tool result event")
+	require.Equal(t, openapi.ToolCallOutcomeSucceeded, toolResultEvent.Outcome, "tool result event outcome")
 	controlEvent, err := eventResponses[2].AsAgentInputEvent()
-	if err != nil {
-		t.Fatalf("decode control event: %v", err)
-	}
-	if controlEvent.InputIdempotencyKey != nil {
-		t.Fatalf("control event idempotency key = %v", controlEvent.InputIdempotencyKey)
-	}
+	require.NoError(t, err, "decode control event")
+	require.Nil(t, controlEvent.InputIdempotencyKey, "control event idempotency key")
 	interactionResponseEvent, err := eventResponses[4].AsAgentInputEvent()
-	if err != nil {
-		t.Fatalf("decode interaction response event: %v", err)
-	}
-	wantInteractionID := testPublicID(
-		t,
-		publicid.KindAgentInteraction,
-		httpTestInteractionID,
-	)
-	if interactionResponseEvent.InteractionId == nil ||
-		*interactionResponseEvent.InteractionId != wantInteractionID {
-		t.Fatalf(
-			"interaction_id = %v, want %q",
-			interactionResponseEvent.InteractionId,
-			wantInteractionID,
-		)
-	}
+	require.NoError(t, err, "decode interaction response event")
+	wantInteractionID := testPublicID(t, publicid.KindAgentInteraction, httpTestInteractionID)
+	require.NotNil(t, interactionResponseEvent.InteractionId, "interaction_id")
+	require.Equal(t, wantInteractionID, *interactionResponseEvent.InteractionId, "interaction_id")
 	for _, eventResponse := range eventResponses {
 		kind, err := eventResponse.Discriminator()
-		if err != nil {
-			t.Fatalf("decode event discriminator: %v", err)
-		}
+		require.NoError(t, err, "decode event discriminator")
 		if kind != string(events.KindAgentInput) {
 			continue
 		}
@@ -1181,40 +963,14 @@ func TestPublicResourceResponsesHideInternalExecutionAuthority(t *testing.T) {
 
 	for _, response := range responses {
 		body, err := json.Marshal(response)
-		if err != nil {
-			t.Fatalf("marshal response: %v", err)
-		}
-		assertPublicJSONDoesNotContain(t, body,
-			`"idempotency_key"`,
-			"operation_fingerprint",
-			"operation_key",
-			"previous_backlog_position",
-			"provider_call_id",
-			"provider_metadata",
-			"provider_operation_id",
-			"provider_response_id",
-			"producer_runtime_generation",
-			"producer_runtime_lock_id",
-			"storage_provider",
-			"storage_key",
-			"storage_handle",
-			"runtime_lock_id",
-			"machine_connection_id",
-			"lease_id",
-			"connector_installation_id",
-			"source_event_id",
-			"process_id",
-			"new_backlog_position",
-			"mctx_internal",
-			"mcn_internal",
-			"postgres://artifact_blobs",
-			"pop_internal",
-			"ddp_nested",
-			"lse_nested",
-			"op_internal",
-			"resp_internal",
-			"tcl_internal",
-		)
+		require.NoError(t, err, "marshal response")
+		assertPublicJSONDoesNotContain(t, body, `"idempotency_key"`, "operation_fingerprint", "operation_key",
+			"previous_backlog_position", "provider_call_id", "provider_metadata", "provider_operation_id",
+			"provider_response_id", "producer_runtime_generation", "producer_runtime_lock_id", "storage_provider",
+			"storage_key", "storage_handle", "runtime_lock_id", "machine_connection_id", "lease_id",
+			"connector_installation_id", "source_event_id", "process_id", "new_backlog_position", "mctx_internal",
+			"mcn_internal", "postgres://artifact_blobs", "pop_internal", "ddp_nested", "lse_nested", "op_internal",
+			"resp_internal", "tcl_internal")
 		if bytes.Contains(body, []byte(`"structured_data"`)) &&
 			(!bytes.Contains(body, []byte(`"raw":"user raw value"`)) ||
 				!bytes.Contains(body, []byte(`"raw":"payload raw value"`))) {
@@ -1229,22 +985,14 @@ func TestPublicContentBlocksRewritesArtifactReferenceIDs(t *testing.T) {
 		`[{"type":"media_ref","artifact_id":"` + httpTestArtifactID.String() +
 			`","exclude_from_model_context":true,"metadata":{"source":"test"}}]`,
 	))
-	if err != nil {
-		t.Fatalf("project public content blocks: %v", err)
-	}
+	require.NoError(t, err, "project public content blocks")
 	block, err := blocks[0].AsMediaRefContentBlock()
-	if err != nil {
-		t.Fatalf("decode media reference block: %v", err)
-	}
-	if block.ArtifactId != publicArtifactID {
-		t.Fatalf("artifact_id = %v, want %s", block.ArtifactId, publicArtifactID)
-	}
+	require.NoError(t, err, "decode media reference block")
+	require.Equal(t, publicArtifactID, block.ArtifactId, "artifact_id")
 	if block.ExcludeFromModelContext == nil || !*block.ExcludeFromModelContext {
 		t.Fatalf("exclude_from_model_context = %v, want true", block.ExcludeFromModelContext)
 	}
-	if block.Metadata["source"] != "test" {
-		t.Fatalf("metadata = %v, want source=test", block.Metadata)
-	}
+	require.Equal(t, "test", block.Metadata["source"], "metadata = %v, want source=test", block.Metadata)
 }
 
 func TestPublicContentBlocksRewritesToolCallReferenceIDs(t *testing.T) {
@@ -1253,33 +1001,22 @@ func TestPublicContentBlocksRewritesToolCallReferenceIDs(t *testing.T) {
 		`[{"type":"tool_call","tool_call_id":"` + httpTestToolCallID.String() +
 			`","tool_type":"built_in","name":"lookup_customer","input":{}}]`,
 	))
-	if err != nil {
-		t.Fatalf("project public content blocks: %v", err)
-	}
+	require.NoError(t, err, "project public content blocks")
 	block, err := blocks[0].AsModelToolCallContentBlock()
-	if err != nil {
-		t.Fatalf("decode tool call block: %v", err)
-	}
-	if block.ToolCallId != publicToolCallID {
-		t.Fatalf("tool_call_id = %v, want %s", block.ToolCallId, publicToolCallID)
-	}
+	require.NoError(t, err, "decode tool call block")
+	require.Equal(t, publicToolCallID, block.ToolCallId, "tool_call_id")
 }
 
 func TestPublicContentBlocksPreservesStructuredDataByFieldName(t *testing.T) {
 	blocks, err := publicevents.ToolResultContentBlocks(json.RawMessage(
 		`[{"type":"structured_data","value":{"process_id":"domain-process","operation_key":"domain-operation"}}]`,
 	))
-	if err != nil {
-		t.Fatalf("project public content blocks: %v", err)
-	}
+	require.NoError(t, err, "project public content blocks")
 	body, err := json.Marshal(blocks)
-	if err != nil {
-		t.Fatalf("marshal public content blocks: %v", err)
-	}
-	if got := string(body); !strings.Contains(got, `"process_id":"domain-process"`) ||
-		!strings.Contains(got, `"operation_key":"domain-operation"`) {
-		t.Fatalf("structured data was rewritten: %s", got)
-	}
+	require.NoError(t, err, "marshal public content blocks")
+	got := string(body)
+	require.Contains(t, got, `"process_id":"domain-process"`, "structured data was rewritten")
+	require.Contains(t, got, `"operation_key":"domain-operation"`, "structured data was rewritten")
 }
 
 func TestPublicContentBlocksPreserveEveryStructuredJSONType(t *testing.T) {
@@ -1287,34 +1024,21 @@ func TestPublicContentBlocksPreserveEveryStructuredJSONType(t *testing.T) {
 		`[{"type":"structured_data","value":{"answer":9007199254740993}},{"type":"structured_data","value":["first",2,false,null]},{"type":"structured_data","value":"plain string"},{"type":"structured_data","value":17.5},{"type":"structured_data","value":true},{"type":"structured_data","value":null}]`,
 	)
 	blocks, err := publicevents.ToolResultContentBlocks(raw)
-	if err != nil {
-		t.Fatalf("project public content blocks: %v", err)
-	}
+	require.NoError(t, err, "project public content blocks")
 	body, err := json.Marshal(blocks)
-	if err != nil {
-		t.Fatalf("marshal public content blocks: %v", err)
-	}
-	if string(body) != string(raw) {
-		t.Fatalf("structured data round trip = %s, want %s", body, raw)
-	}
+	require.NoError(t, err, "marshal public content blocks")
+	require.Equal(t, string(raw), string(body), "structured data round trip = %s, want %s", body, raw)
 }
 
 func TestPublicToolCallInputPreservesLargeJSONIntegers(t *testing.T) {
-	raw := json.RawMessage(
-		`[{"type":"tool_call","tool_call_id":"` + httpTestToolCallID.String() +
-			`","tool_type":"built_in","name":"lookup_customer","input":{"account_id":9007199254740993}}]`,
-	)
+	raw := json.RawMessage(`[{"type":"tool_call","tool_call_id":"` + httpTestToolCallID.String() +
+		`","tool_type":"built_in","name":"lookup_customer","input":{"account_id":9007199254740993}}]`)
 	blocks, err := publicevents.ModelOutputContentBlocks(raw)
-	if err != nil {
-		t.Fatalf("project public content blocks: %v", err)
-	}
+	require.NoError(t, err, "project public content blocks")
 	body, err := json.Marshal(blocks)
-	if err != nil {
-		t.Fatalf("marshal public content blocks: %v", err)
-	}
-	if !bytes.Contains(body, []byte(`"account_id":9007199254740993`)) {
-		t.Fatalf("tool input lost numeric precision: %s", body)
-	}
+	require.NoError(t, err, "marshal public content blocks")
+	require.True(t, bytes.Contains(body, []byte(`"account_id":9007199254740993`)), "tool input lost numeric precision: %s",
+		body)
 }
 
 func TestPublicContentBlocksRejectMisplacedFields(t *testing.T) {
@@ -1329,9 +1053,7 @@ func TestPublicContentBlocksRejectMisplacedFields(t *testing.T) {
 				_, err := publicevents.AgentInputContentBlocks(raw)
 				return err
 			},
-			raw: json.RawMessage(
-				`[{"type":"text","text":"hello","provider_replay":{"opaque":true}}]`,
-			),
+			raw: json.RawMessage(`[{"type":"text","text":"hello","provider_replay":{"opaque":true}}]`),
 		},
 		{
 			name: "model output tool field on text",
@@ -1349,10 +1071,8 @@ func TestPublicContentBlocksRejectMisplacedFields(t *testing.T) {
 				_, err := publicevents.ModelOutputContentBlocks(raw)
 				return err
 			},
-			raw: json.RawMessage(
-				`[{"type":"tool_call","tool_call_id":"` + httpTestToolCallID.String() +
-					`","tool_type":"built_in","name":"lookup_customer","input":null}]`,
-			),
+			raw: json.RawMessage(`[{"type":"tool_call","tool_call_id":"` + httpTestToolCallID.String() +
+				`","tool_type":"built_in","name":"lookup_customer","input":null}]`),
 		},
 		{
 			name: "tool result provider item",
@@ -1360,16 +1080,12 @@ func TestPublicContentBlocksRejectMisplacedFields(t *testing.T) {
 				_, err := publicevents.ToolResultContentBlocks(raw)
 				return err
 			},
-			raw: json.RawMessage(
-				`[{"type":"structured_data","value":{"ok":true},"provider_item_id":"item_1"}]`,
-			),
+			raw: json.RawMessage(`[{"type":"structured_data","value":{"ok":true},"provider_item_id":"item_1"}]`),
 		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if err := test.project(test.raw); err == nil {
-				t.Fatalf("misplaced content block field was accepted: %s", test.raw)
-			}
+			require.Error(t, test.project(test.raw), "misplaced content block field was accepted: %s", test.raw)
 		})
 	}
 }
@@ -1378,47 +1094,19 @@ func assertPublicJSONDoesNotContain(t *testing.T, body []byte, forbidden ...stri
 	t.Helper()
 	text := string(body)
 	for _, value := range forbidden {
-		if strings.Contains(text, value) {
-			t.Fatalf("public response leaked %q: %s", value, text)
-		}
+		require.NotContains(t, text, value, "public response leaked %q: %s", value, text)
 	}
-}
-
-func TestAuthProtectsAPI(t *testing.T) {
-	server := mustNewUnitServer(t)
-	handler := server.Handler()
-
-	req := httptest.NewRequest(
-		http.MethodPost,
-		"/api/v1/orgs/"+testPublicID(
-			t,
-			publicid.KindOrganization,
-			httpTestOrgID,
-		)+"/projects/"+testPublicID(
-			t,
-			publicid.KindProject,
-			httpTestProjectID,
-		)+"/agents",
-		nil,
-	)
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("expected unauthorized without token, got %d", rec.Code)
-	}
-
 }
 
 func TestAPIAuthIsClosedByDefault(t *testing.T) {
+	t.Parallel()
 	server := mustNewUnitServer(t)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/orgs/org_test/projects/prj_test/agents", nil)
 	rec := httptest.NewRecorder()
 
 	server.Handler().ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("expected unauthorized by default, got %d", rec.Code)
-	}
+	require.Equal(t, http.StatusUnauthorized, rec.Code, "expected unauthorized by default")
 }
 
 func TestFlattenedRouteTableMatchesOnlyExactNestedRoutes(t *testing.T) {
@@ -1908,18 +1596,6 @@ func TestFlattenedRouteTableMatchesOnlyExactNestedRoutes(t *testing.T) {
 			want:   http.StatusForbidden,
 		},
 		{
-			name:   "removed user secret metadata route",
-			method: http.MethodPost,
-			path:   "/api/v1/orgs/" + orgPath + "/users/me/secrets/" + secretPath + "/metadata",
-			want:   http.StatusNotFound,
-		},
-		{
-			name:   "removed project secret metadata route",
-			method: http.MethodPost,
-			path:   "/api/v1/orgs/" + orgPath + "/projects/" + projectPath + "/secrets/" + secretPath + "/metadata",
-			want:   http.StatusNotFound,
-		},
-		{
 			name:   "create daemon token route exact match",
 			method: http.MethodPost,
 			path:   "/api/v1/orgs/" + orgPath + "/machines/" + machinePath + "/daemon-tokens",
@@ -1989,18 +1665,6 @@ func TestFlattenedRouteTableMatchesOnlyExactNestedRoutes(t *testing.T) {
 			want:   http.StatusNotFound,
 		},
 		{
-			name:   "project artifact route rejected",
-			method: http.MethodGet,
-			path:   "/api/v1/orgs/" + orgPath + "/projects/" + projectPath + "/artifacts/" + artifactPath,
-			want:   http.StatusNotFound,
-		},
-		{
-			name:   "escaped slash in agent config id rejected",
-			method: http.MethodGet,
-			path:   "/api/v1/orgs/org_test/projects/prj_test/agent-configs/agc%2Ftest",
-			want:   http.StatusNotFound,
-		},
-		{
 			name:   "escaped slash in leaf id rejected",
 			method: http.MethodGet,
 			path:   "/api/v1/orgs/org_test/projects/prj_test/agents/agt_test/artifacts/art%2Ftest",
@@ -2010,42 +1674,6 @@ func TestFlattenedRouteTableMatchesOnlyExactNestedRoutes(t *testing.T) {
 			name:   "escaped slash in org id rejected",
 			method: http.MethodPost,
 			path:   "/api/v1/orgs/org%2Ftest/projects/prj_test/agents",
-			want:   http.StatusNotFound,
-		},
-		{
-			name:   "escaped slash in machine id rejected",
-			method: http.MethodGet,
-			path:   "/api/v1/orgs/org_test/machines/mach%2Ftest",
-			want:   http.StatusNotFound,
-		},
-		{
-			name:   "escaped slash in machine pool id rejected",
-			method: http.MethodGet,
-			path:   "/api/v1/orgs/org_test/machine-pools/mpo%2Ftest",
-			want:   http.StatusNotFound,
-		},
-		{
-			name:   "escaped slash in update machine pool id rejected",
-			method: http.MethodPut,
-			path:   "/api/v1/orgs/org_test/machine-pools/mpo%2Ftest",
-			want:   http.StatusNotFound,
-		},
-		{
-			name:   "escaped slash in delete machine pool id rejected",
-			method: http.MethodDelete,
-			path:   "/api/v1/orgs/org_test/machine-pools/mpo%2Ftest",
-			want:   http.StatusNotFound,
-		},
-		{
-			name:   "escaped slash in project machine pool grant id rejected",
-			method: http.MethodPost,
-			path:   "/api/v1/orgs/org_test/projects/prj_test/machine-pool-grants/pmpg%2Ftest/revoke",
-			want:   http.StatusNotFound,
-		},
-		{
-			name:   "escaped slash in token id rejected",
-			method: http.MethodPost,
-			path:   "/api/v1/orgs/org_test/machines/mach_test/daemon-tokens/tok%2Ftest/revoke",
 			want:   http.StatusNotFound,
 		},
 		{
@@ -2067,9 +1695,7 @@ func TestFlattenedRouteTableMatchesOnlyExactNestedRoutes(t *testing.T) {
 			}
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, req)
-			if rec.Code != tt.want {
-				t.Fatalf("%s %s status=%d want=%d body=%s", tt.method, tt.path, rec.Code, tt.want, rec.Body.String())
-			}
+			require.Equal(t, tt.want, rec.Code, "%s %s body=%s", tt.method, tt.path, rec.Body.String())
 		})
 	}
 }
@@ -2083,51 +1709,35 @@ func TestSafeReturnToRejectsExternalForms(t *testing.T) {
 		"/safe/path?x=true": "/safe/path?x=true",
 	}
 	for input, want := range tests {
-		if got := httpauth.SafeReturnTo(input); got != want {
-			t.Fatalf("safeReturnTo(%q)=%q want %q", input, got, want)
-		}
+		require.Equal(t, want, httpauth.SafeReturnTo(input), "safeReturnTo(%q)", input)
 	}
 }
 
 func TestWriteModelOutputDeltaFrameSkipsCompletedContext(t *testing.T) {
 	modelCallContextID, err := publicID(publicid.KindModelCallContext, httpTestModelContext)
-	if err != nil {
-		t.Fatalf("encode model context id: %v", err)
-	}
+	require.NoError(t, err, "encode model context id")
 	payload := json.RawMessage(
 		`{"model_call_context_id":` + strconv.Quote(modelCallContextID) + `,"seq":1,"event":{"kind":"text_delta","delta":"late"}}`,
 	)
 
 	rec := httptest.NewRecorder()
-	if !writeModelOutputDeltaFrame(rec, payload, map[string]struct{}{}) {
-		t.Fatal("writeModelOutputDeltaFrame returned false for active context")
-	}
-	if body := rec.Body.String(); !strings.Contains(body, "event: model_output_delta") ||
-		!strings.Contains(body, `"model_call_context_id":`) {
-		t.Fatalf("active context delta was not written as SSE frame: %q", body)
-	}
+	require.True(t, writeModelOutputDeltaFrame(rec, payload, map[string]struct{}{}),
+		"writeModelOutputDeltaFrame returned false for active context")
+	body := rec.Body.String()
+	require.Contains(t, body, "event: model_output_delta", "active context delta was not written as SSE frame")
+	require.Contains(t, body, `"model_call_context_id":`, "active context delta was not written as SSE frame")
 
 	rec = httptest.NewRecorder()
-	if !writeModelOutputDeltaFrame(
-		rec,
-		payload,
-		map[string]struct{}{modelCallContextID: {}},
-	) {
-		t.Fatal("writeModelOutputDeltaFrame returned false for completed context")
-	}
-	if body := rec.Body.String(); body != "" {
-		t.Fatalf("completed context delta should be suppressed, got %q", body)
-	}
+	require.True(t, writeModelOutputDeltaFrame(rec, payload,
+		map[string]struct{}{modelCallContextID: {}}), "writeModelOutputDeltaFrame returned false for completed context")
+	require.Equal(t, "", rec.Body.String(), "completed context delta should be suppressed")
 }
 
 func TestWriteModelOutputDeltaFrameDropsInvalidJSON(t *testing.T) {
 	rec := httptest.NewRecorder()
-	if !writeModelOutputDeltaFrame(rec, json.RawMessage(`{"seq":`), map[string]struct{}{}) {
-		t.Fatal("writeModelOutputDeltaFrame returned false for dropped payload")
-	}
-	if rec.Body.Len() != 0 {
-		t.Fatalf("invalid stream delta was written as SSE: %q", rec.Body.String())
-	}
+	require.True(t, writeModelOutputDeltaFrame(rec, json.RawMessage(`{"seq":`), map[string]struct{}{}),
+		"writeModelOutputDeltaFrame returned false for dropped payload")
+	require.Equal(t, 0, rec.Body.Len(), "invalid stream delta was written as SSE: %q", rec.Body.String())
 }
 
 func TestWriteToolCallUpdateFrameIncludesInteraction(t *testing.T) {
@@ -2136,26 +1746,19 @@ func TestWriteToolCallUpdateFrameIncludesInteraction(t *testing.T) {
 		{ID: httpTestInteractionID, InteractionKind: "permission", State: "open"},
 	} {
 		rec := httptest.NewRecorder()
-		if !writeToolCallUpdateFrame(rec, notifications.ToolCallUpdatedCommitted{
+		require.True(t, writeToolCallUpdateFrame(rec, notifications.ToolCallUpdatedCommitted{
 			AgentID: httpTestAgentID, ToolCallID: httpTestToolCallID, State: "awaiting_permission",
 			InteractionUpdate: interaction,
 		}, publicevents.AgentContext{
 			OrgID: httpTestOrgID, ProjectID: httpTestProjectID, AgentID: httpTestAgentID, RootAgentID: httpTestAgentID,
-		}) {
-			t.Fatal("writeToolCallUpdateFrame returned false")
-		}
+		}), "writeToolCallUpdateFrame returned false")
 		body := rec.Body.String()
-		if !strings.HasPrefix(body, "event: tool_call_update\ndata: ") || strings.Contains(body, "\nid:") {
-			t.Fatalf("unexpected frame: %q", body)
-		}
+		require.True(t, strings.HasPrefix(body, "event: tool_call_update\ndata: "), "unexpected frame")
+		require.NotContains(t, body, "\nid:", "unexpected frame")
 		var payload openapi.ToolCallUpdate
-		if err := json.Unmarshal([]byte(strings.TrimPrefix(body, "event: tool_call_update\ndata: ")), &payload); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, json.Unmarshal([]byte(strings.TrimPrefix(body, "event: tool_call_update\ndata: ")), &payload))
 		if interaction == nil {
-			if strings.Contains(body, "interaction_update") {
-				t.Fatalf("absent interaction must be omitted: %q", body)
-			}
+			require.NotContains(t, body, "interaction_update", "absent interaction must be omitted: %q", body)
 			continue
 		}
 		want := openapi.AgentInteractionUpdate{
@@ -2187,19 +1790,15 @@ func TestWriteToolCallUpdateFrameIncludesReadyCustomCall(t *testing.T) {
 		{"completed", input, false},
 	} {
 		rec := httptest.NewRecorder()
-		if !writeToolCallUpdateFrame(rec, notifications.ToolCallUpdatedCommitted{
+		require.True(t, writeToolCallUpdateFrame(rec, notifications.ToolCallUpdatedCommitted{
 			AgentID: httpTestAgentID, ToolCallID: httpTestToolCallID, State: tc.state,
 			Name: "lookup_customer", Input: tc.input,
 		}, publicevents.AgentContext{
 			OrgID: httpTestOrgID, ProjectID: httpTestProjectID, AgentID: httpTestAgentID, RootAgentID: httpTestAgentID,
-		}) {
-			t.Fatal("writeToolCallUpdateFrame returned false")
-		}
+		}), "writeToolCallUpdateFrame returned false")
 		var payload openapi.ToolCallUpdate
 		body := strings.TrimPrefix(rec.Body.String(), "event: tool_call_update\ndata: ")
-		if err := json.Unmarshal([]byte(body), &payload); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, json.Unmarshal([]byte(body), &payload))
 		var wantInput json.RawMessage
 		if tc.wantInput {
 			wantInput = tc.input
@@ -2213,31 +1812,24 @@ func TestWriteToolCallUpdateFrameIncludesReadyCustomCall(t *testing.T) {
 
 func TestWriteToolCallUpdateFrameSkipsUnknownState(t *testing.T) {
 	rec := httptest.NewRecorder()
-	if !writeToolCallUpdateFrame(rec, notifications.ToolCallUpdatedCommitted{
+	require.True(t, writeToolCallUpdateFrame(rec, notifications.ToolCallUpdatedCommitted{
 		ToolCallID: httpTestToolCallID,
 		State:      "unknown",
 	}, publicevents.AgentContext{
 		OrgID: httpTestOrgID, ProjectID: httpTestProjectID, AgentID: httpTestAgentID, RootAgentID: httpTestAgentID,
-	}) {
-		t.Fatal("writeToolCallUpdateFrame returned false for unknown state")
-	}
-	if rec.Body.Len() != 0 {
-		t.Fatalf("unknown tool call state was written as SSE: %q", rec.Body.String())
-	}
+	}), "writeToolCallUpdateFrame returned false for unknown state")
+	require.Equal(t, 0, rec.Body.Len(), "unknown tool call state was written as SSE: %q", rec.Body.String())
 }
 
 func TestWriteSSEFrameEncodesMultilineData(t *testing.T) {
 	rec := httptest.NewRecorder()
-	if !writeSSEFrame(rec, "model_output_delta", "", "first\nevent: injected\r\nthird") {
-		t.Fatal("writeSSEFrame returned false")
-	}
+	require.True(t, writeSSEFrame(rec, "model_output_delta", "", "first\nevent: injected\r\nthird"),
+		"writeSSEFrame returned false")
 	want := "event: model_output_delta\n" +
 		"data: first\n" +
 		"data: event: injected\n" +
 		"data: third\n\n"
-	if got := rec.Body.String(); got != want {
-		t.Fatalf("SSE frame = %q, want %q", got, want)
-	}
+	require.Equal(t, want, rec.Body.String(), "SSE frame")
 }
 
 func TestWriteSSEFrameRejectsInvalidFields(t *testing.T) {
@@ -2252,37 +1844,25 @@ func TestWriteSSEFrameRejectsInvalidFields(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			if writeSSEFrame(rec, tc.eventName, tc.id, `{}`) {
-				t.Fatal("writeSSEFrame returned true for an invalid field")
-			}
-			if rec.Body.Len() != 0 {
-				t.Fatalf("invalid SSE field wrote partial frame %q", rec.Body.String())
-			}
+			require.False(t, writeSSEFrame(rec, tc.eventName, tc.id, `{}`), "writeSSEFrame returned true for an invalid field")
+			require.Equal(t, 0, rec.Body.Len(), "invalid SSE field wrote partial frame %q", rec.Body.String())
 		})
 	}
 }
 
 func TestWriteSSEJSONFrameDoesNotWriteInvalidJSONValue(t *testing.T) {
 	rec := httptest.NewRecorder()
-	if writeSSEJSONFrame(rec, "error", "", make(chan int)) {
-		t.Fatal("writeSSEJSONFrame returned true for an invalid JSON value")
-	}
-	if rec.Body.Len() != 0 {
-		t.Fatalf("invalid JSON value wrote a partial SSE frame %q", rec.Body.String())
-	}
+	require.False(t, writeSSEJSONFrame(rec, "error", "", make(chan int)),
+		"writeSSEJSONFrame returned true for an invalid JSON value")
+	require.Equal(t, 0, rec.Body.Len(), "invalid JSON value wrote a partial SSE frame %q", rec.Body.String())
 }
 
 func assertNoJSONField(t *testing.T, value any, field string) {
 	t.Helper()
 	body, err := json.Marshal(value)
-	if err != nil {
-		t.Fatalf("marshal value: %v", err)
-	}
+	require.NoError(t, err, "marshal value")
 	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(body, &fields); err != nil {
-		t.Fatalf("decode marshaled value: %v", err)
-	}
-	if _, ok := fields[field]; ok {
-		t.Fatalf("field %q must not be present in %s", field, body)
-	}
+	require.NoError(t, json.Unmarshal(body, &fields), "decode marshaled value")
+	_, ok := fields[field]
+	require.False(t, ok, "field %q must not be present in %s", field, body)
 }

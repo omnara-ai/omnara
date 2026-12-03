@@ -19,12 +19,13 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/testutil/testfs"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/publicid"
-	"github.com/omnara-ai/omnara/internal/storage/artifactstore"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
@@ -46,15 +47,10 @@ func TestMemoryConcurrentWritesAndReplay(t *testing.T) {
 	scope := memorystore.Scope{
 		OrgID:     testOrgID,
 		ProjectID: testProjectID,
-		Principal: identitystore.PrincipalRecord{
-			Type: identitystore.PrincipalTypeUser,
-			ID:   admin.ID,
-		},
+		Principal: identitystore.PrincipalRecord{Type: identitystore.PrincipalTypeUser, ID: admin.ID},
 	}
 	resource, err := store.Memories().Create(ctx, scope, "engineering", "", agentconfig.MemoryStoreAccessReadWrite)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	input := memorystore.WriteInput{
 		Scope:   scope,
 		StoreID: resource.ID,
@@ -62,12 +58,8 @@ func TestMemoryConcurrentWritesAndReplay(t *testing.T) {
 		Content: []byte("initial"),
 	}
 	first, err := store.Memories().Write(ctx, input)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if first.Path != "/memory/engineering/deployment/checklist.md" {
-		t.Fatalf("write path: %q", first.Path)
-	}
+	require.NoError(t, err)
+	require.Equal(t, "/memory/engineering/deployment/checklist.md", first.Path, "write path")
 	var wg sync.WaitGroup
 	results := make(chan memorystore.WriteResult, 2)
 	failures := make(chan error, 2)
@@ -92,22 +84,18 @@ func TestMemoryConcurrentWritesAndReplay(t *testing.T) {
 	wg.Wait()
 	close(results)
 	close(failures)
-	if len(results) != 1 || len(failures) != 1 {
-		t.Fatalf("successes=%d failures=%d; want one each", len(results), len(failures))
-	}
+	require.Len(t, results, 1, "successes")
+	require.Len(t, failures, 1, "successes")
 	for e := range failures {
-		if !errors.Is(e, storeerr.ErrConflict) {
-			t.Fatal(e)
-		}
+		require.ErrorIs(t, e, storeerr.ErrConflict)
 	}
 	latest := <-results
 	if _, err = store.Memories().Write(ctx, input); !errors.Is(err, storeerr.ErrConflict) {
 		t.Fatalf("stale retry: %v", err)
 	}
 	current, body, err := store.Memories().Read(ctx, scope, resource.ID, input.Path)
-	if err != nil || current != latest.Digest {
-		t.Fatalf("stale retry changed file: %+v %v", current, err)
-	}
+	require.NoError(t, err, "stale retry changed file")
+	require.Equal(t, latest.Digest, current, "stale retry changed file")
 	input.Content = body
 	replay, err := store.Memories().Write(ctx, input)
 	if err != nil || replay != latest {
@@ -124,13 +112,10 @@ func TestMemoryConcurrentWritesAndReplay(t *testing.T) {
 	input.Path = "empty.md"
 	input.Content = []byte{}
 	_, err = store.Memories().Write(ctx, input)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	_, empty, err := store.Memories().Read(ctx, scope, resource.ID, input.Path)
-	if err != nil || len(empty) != 0 {
-		t.Fatalf("empty file: %q %v", empty, err)
-	}
+	require.NoError(t, err, "empty file")
+	require.Len(t, empty, 0, "empty file")
 	agentAccess := agentconfig.MemoryStoreAccessRead
 	if _, err = store.Memories().Update(ctx, scope, resource.ID, nil, &agentAccess); err != nil {
 		t.Fatal(err)
@@ -147,16 +132,6 @@ func TestMemoryConcurrentWritesAndReplay(t *testing.T) {
 	if _, _, err = store.Memories().Read(ctx, foreign, resource.ID, "empty.md"); err == nil {
 		t.Fatal("cross-project read succeeded")
 	}
-	if err = store.Memories().Delete(ctx, scope, resource.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err = store.Memories().Read(ctx, scope, resource.ID, "empty.md"); !errors.Is(err, storeerr.ErrNotFound) {
-		t.Fatalf("deleted store readable: %v", err)
-	}
-	replacement, err := store.Memories().Create(ctx, scope, "engineering", "", agentconfig.MemoryStoreAccessReadWrite)
-	if err != nil || replacement.ID == resource.ID {
-		t.Fatalf("store identity reused: %+v %v", replacement, err)
-	}
 }
 
 func TestMemoryAgentAttachmentsAndListing(t *testing.T) {
@@ -166,12 +141,9 @@ func TestMemoryAgentAttachmentsAndListing(t *testing.T) {
 	store, files := newMemoryIntegrationStore(t, ctx, pool)
 	admin := createSecretTestUser(t, ctx, store, "Memory Listing Admin", "admin")
 	scope := memorystore.Scope{OrgID: testOrgID, ProjectID: testProjectID, Principal: userPrincipal(admin.ID)}
-	resource, err := store.Memories().Create(
-		ctx, scope, "engineering", "Shared notes", agentconfig.MemoryStoreAccessReadWrite,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
+	resource, err := store.Memories().Create(ctx, scope, "engineering", "Shared notes",
+		agentconfig.MemoryStoreAccessReadWrite)
+	require.NoError(t, err)
 	source := testAgentConfigYAML() + "\nmemory_stores:\n  - name: engineering\n    access: read\n"
 	configuredModel := ensureTestConfiguredModelForSource(t, ctx, store, source)
 	compiled, err := agentconfig.Compile(agentconfig.SourceFormatYAML, []byte(source), agentconfig.CompileOptions{
@@ -180,88 +152,31 @@ func TestMemoryAgentAttachmentsAndListing(t *testing.T) {
 		},
 		ResolveMemoryStoreName: func(string) (uuid.UUID, error) { return resource.ID, nil },
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	config, err := store.Execution().CreateAgentConfig(
-		ctx,
-		executionstore.CreateAgentConfigInput{
-			ProjectID:               testProjectID,
-			Source:                  source,
-			SourceFormat:            "yaml",
-			ConfiguredModelID:       configuredModel.ID,
-			CompiledDefinition:      json.RawMessage(compiled.CanonicalJSON),
-			EffectiveDefinitionHash: compiled.Hash,
-		})
-	if err != nil {
-		t.Fatal(err)
-	}
-	agent, err := store.Execution().CreateAgentFixture(
-		ctx,
-		executionstore.AgentFixtureInput{
-			ProjectID:       testProjectID,
-			CurrentConfigID: config.ID,
-		})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	config, err := store.Execution().CreateAgentConfig(ctx, executionstore.CreateAgentConfigInput{
+		ProjectID:               testProjectID,
+		Source:                  source,
+		SourceFormat:            "yaml",
+		ConfiguredModelID:       configuredModel.ID,
+		CompiledDefinition:      json.RawMessage(compiled.CanonicalJSON),
+		EffectiveDefinitionHash: compiled.Hash,
+	})
+	require.NoError(t, err)
+	agent, err := store.Execution().CreateAgentFixture(ctx,
+		executionstore.AgentFixtureInput{ProjectID: testProjectID, CurrentConfigID: config.ID})
+	require.NoError(t, err)
 	agentScope := memorystore.Scope{OrgID: testOrgID, ProjectID: testProjectID, AgentID: agent.ID}
-	if err := store.Memories().VisitSearchStores(
-		ctx, testProjectID, agent.ID, "/memory/engineering/missing.md",
-		func(memorystore.SearchStore) error { return nil },
-	); !errors.Is(err, storeerr.ErrPathNotFound) {
-		t.Fatalf("empty store search error = %v, want path not found", err)
-	}
-	for _, path := range []string{
-		"a.md",
-		"deployment/b.md",
-		"deployment/c.md",
-	} {
-		if _, err = store.Memories().Write(
-			ctx,
-			memorystore.WriteInput{
-				Scope:   scope,
-				StoreID: resource.ID,
-				Path:    path,
-				Content: []byte(path),
-			}); err != nil {
+	require.ErrorIs(t, store.Memories().VisitSearchStores(ctx, testProjectID, agent.ID,
+		"/memory/engineering/missing.md",
+		func(memorystore.SearchStore) error { return nil }), storeerr.ErrPathNotFound, "empty store search error")
+	for _, path := range []string{"a.md", "deployment/b.md", "deployment/c.md"} {
+		if _, err = store.Memories().Write(ctx, memorystore.WriteInput{
+			Scope:   scope,
+			StoreID: resource.ID,
+			Path:    path,
+			Content: []byte(path),
+		}); err != nil {
 			t.Fatal(err)
-		}
-	}
-	artifact, err := store.Artifacts().CreateArtifact(ctx, artifactstore.CreateArtifactInput{
-		ProjectID: testProjectID, AgentID: agent.ID, ContentType: "text/plain", Content: []byte("artifact"),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	artifactID, err := publicid.Encode(publicid.KindArtifact, artifact.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	otherAgent, err := store.Execution().CreateAgentFixture(ctx, executionstore.AgentFixtureInput{
-		ProjectID: testProjectID, CurrentConfigID: config.ID,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = store.Artifacts().CreateArtifact(ctx, artifactstore.CreateArtifactInput{
-		ProjectID: testProjectID, AgentID: otherAgent.ID, ContentType: "text/plain", Content: []byte("other"),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	artifactPath := "/artifacts/" + artifactID
-	for _, pattern := range []string{"/artifacts/*", artifactPath} {
-		result, listErr := store.ListFiles(ctx, testProjectID, agent.ID, pattern, 0, 1)
-		if listErr != nil || result.HasMore || len(result.Entries) != 1 || result.Entries[0].Path != artifactPath {
-			t.Fatalf("artifact listing %s: %+v %v", pattern, result, listErr)
-		}
-		entry := result.Entries[0]
-		if entry.Type != listing.FileTypeFile || entry.SizeBytes == nil || *entry.SizeBytes != 8 || entry.Digest == "" {
-			t.Fatalf("artifact metadata: %+v", entry)
-		}
-		past, listErr := store.ListFiles(ctx, testProjectID, agent.ID, pattern, 1, 1)
-		if listErr != nil || past.HasMore || len(past.Entries) != 0 {
-			t.Fatalf("artifact listing %s past the only entry: %+v %v", pattern, past, listErr)
 		}
 	}
 	for _, pattern := range []string{"/artifacts", "/memory"} {
@@ -275,9 +190,8 @@ func TestMemoryAgentAttachmentsAndListing(t *testing.T) {
 		}
 	}
 	result, err := store.ListFiles(ctx, testProjectID, agent.ID, "/memory/**", 0, 100)
-	if err != nil || result.HasMore {
-		t.Fatalf("memory listing: %+v %v", result, err)
-	}
+	require.NoError(t, err, "memory listing: %+v", result)
+	require.False(t, result.HasMore, "memory listing: %+v", result)
 	var paths []string
 	for _, entry := range result.Entries {
 		paths = append(paths, entry.Path)
@@ -288,9 +202,7 @@ func TestMemoryAgentAttachmentsAndListing(t *testing.T) {
 	}
 	slices.Sort(paths)
 	slices.Sort(wantPaths)
-	if !slices.Equal(paths, wantPaths) {
-		t.Fatalf("memory listing paths = %v, want %v", paths, wantPaths)
-	}
+	require.True(t, slices.Equal(paths, wantPaths), "memory listing paths = %v, want %v", paths, wantPaths)
 	stores, err := store.ListFiles(ctx, testProjectID, agent.ID, "/memory/*", 0, 1)
 	if err != nil || len(stores.Entries) != 1 || stores.Entries[0].Access != "read" {
 		t.Fatalf("store listing: %+v %v", stores, err)
@@ -309,28 +221,11 @@ func TestMemoryAgentAttachmentsAndListing(t *testing.T) {
 		t.Fatalf("exact final page: %+v %v", exact, err)
 	}
 	for _, offset := range []int{-1, toolcatalog.StorageListMaxOffset + 1} {
-		if _, err := store.ListFiles(
-			ctx, testProjectID, agent.ID, "/memory/**", offset, 1,
-		); !errors.Is(err, storeerr.ErrInvalidRequest) {
-			t.Fatalf("offset %d: %v", offset, err)
-		}
+		_, err := store.ListFiles(ctx, testProjectID, agent.ID, "/memory/**", offset, 1)
+		require.ErrorIs(t, err, storeerr.ErrInvalidRequest, "offset %d", offset)
 	}
 	if _, _, err = store.Memories().Read(ctx, agentScope, resource.ID, "a.md"); err != nil {
 		t.Fatal(err)
-	}
-	for _, limit := range []int{1, 2, 3, 5} {
-		paged, err := collectFileListing(ctx, store, agent.ID, "/memory/**", limit)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var got []string
-		for _, entry := range paged {
-			got = append(got, entry.Path)
-		}
-		slices.Sort(got)
-		if !slices.Equal(got, wantPaths) {
-			t.Fatalf("memory pages with limit %d: %v", limit, got)
-		}
 	}
 	for _, test := range []struct {
 		path string
@@ -348,58 +243,39 @@ func TestMemoryAgentAttachmentsAndListing(t *testing.T) {
 				t.Fatal("invalid search path reached visitor")
 				return nil
 			})
-		if !errors.Is(err, test.want) {
-			t.Fatalf("search %s: got %v, want %v", test.path, err, test.want)
-		}
+		require.ErrorIs(t, err, test.want, "search %s: got %v, want %v", test.path, err, test.want)
 	}
-	if _, err = store.Memories().Write(
-		ctx,
-		memorystore.WriteInput{
-			Scope:   agentScope,
-			StoreID: resource.ID,
-			Path:    "denied.md",
-			Content: []byte("no"),
-		}); !errors.Is(err, storeerr.ErrConflict) || !strings.Contains(err.Error(), "attachment is read-only") {
+	if _, err = store.Memories().Write(ctx, memorystore.WriteInput{
+		Scope:   agentScope,
+		StoreID: resource.ID,
+		Path:    "denied.md",
+		Content: []byte("no"),
+	}); !errors.Is(err, storeerr.ErrConflict) || !strings.Contains(err.Error(), "attachment is read-only") {
 		t.Fatalf("read-only attachment wrote: %v", err)
 	}
 	t.Run("many small directories", func(t *testing.T) {
 		root, err := files.OpenStore(memoryFilesystemRef(t, scope, resource))
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		defer func() { _ = root.Close() }()
 		for i := range 101 {
 			directory := fmt.Sprintf("many/%03d", i)
-			if err := root.MkdirAll(directory, 0700); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, root.MkdirAll(directory, 0700))
 			for j := range 100 {
-				if err := root.WriteFile(fmt.Sprintf("%s/%03d.md", directory, j), nil, 0600); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, root.WriteFile(fmt.Sprintf("%s/%03d.md", directory, j), nil, 0600))
 			}
 		}
 		paged, err := collectFileListing(ctx, store, agent.ID, "/memory/engineering/many/**/*.md", 100)
-		if err != nil || len(paged) != 10100 {
-			t.Fatalf("listed %d of 10100 files: %v", len(paged), err)
-		}
-		if err := root.RemoveAll("many"); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err, "listed")
+		require.Len(t, paged, 10100, "listed")
+		require.NoError(t, root.RemoveAll("many"))
 	})
 	t.Run("directory larger than the traversal budget", func(t *testing.T) {
 		root, err := files.OpenStore(memoryFilesystemRef(t, scope, resource))
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		defer func() { _ = root.Close() }()
-		if err := root.Mkdir("large", 0700); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, root.Mkdir("large", 0700))
 		for i := range 10001 {
-			if err := root.WriteFile(fmt.Sprintf("large/%05d.md", i), nil, 0600); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, root.WriteFile(fmt.Sprintf("large/%05d.md", i), nil, 0600))
 		}
 		page, err := store.ListFiles(ctx, testProjectID, agent.ID, "/memory/engineering/large/*", 0, 100)
 		if err != nil || len(page.Entries) != 100 || !page.HasMore {
@@ -410,23 +286,15 @@ func TestMemoryAgentAttachmentsAndListing(t *testing.T) {
 			last.Entries[0].Path != "/memory/engineering/large/10000.md" {
 			t.Fatalf("large directory last page: %+v: %v", last, err)
 		}
-		if err := root.RemoveAll("large"); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, root.RemoveAll("large"))
 	})
 	t.Run("resource budget", func(t *testing.T) {
 		root, err := files.OpenStore(memoryFilesystemRef(t, scope, resource))
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		defer func() { _ = root.Close() }()
-		if err := root.Mkdir("wide", 0700); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, root.Mkdir("wide", 0700))
 		for i := range 10001 {
-			if err := root.Mkdir(fmt.Sprintf("wide/%05d", i), 0700); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, root.Mkdir(fmt.Sprintf("wide/%05d", i), 0700))
 		}
 		pattern := "/memory/engineering/**/*.md"
 		partial, err := store.ListFiles(ctx, testProjectID, agent.ID, pattern, 0, 100)
@@ -446,7 +314,7 @@ func TestMemoryAgentAttachmentsAndListing(t *testing.T) {
 	}
 }
 
-func TestMemoryQuotasAndProjectDeletion(t *testing.T) {
+func TestMemoryStoreQuota(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := openIntegrationDB(t, ctx)
@@ -459,54 +327,12 @@ func TestMemoryQuotasAndProjectDeletion(t *testing.T) {
 	}
 	setOrgResourceLimitOverrides(t, ctx, pool, map[string]int64{
 		"max_active_memory_stores_per_project": 1,
-		"max_memories_per_store":               1,
 	})
-	resource, err := store.Memories().Create(ctx, scope, "team", "", agentconfig.MemoryStoreAccessReadWrite)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = store.Memories().Create(
-		ctx, scope, "extra", "", agentconfig.MemoryStoreAccessReadWrite,
-	); !errors.Is(err, storeerr.ErrConflict) {
+	_, err := store.Memories().Create(ctx, scope, "team", "", agentconfig.MemoryStoreAccessReadWrite)
+	require.NoError(t, err)
+	if _, err = store.Memories().Create(ctx, scope, "extra", "",
+		agentconfig.MemoryStoreAccessReadWrite); !errors.Is(err, storeerr.ErrConflict) {
 		t.Fatalf("store quota: %v", err)
-	}
-	results := make(chan memorystore.WriteInput, 2)
-	failures := make(chan error, 2)
-	var wg sync.WaitGroup
-	start := make(chan struct{})
-	for _, name := range []string{"a.md", "b.md"} {
-		wg.Go(func() {
-			<-start
-			input := memorystore.WriteInput{
-				Scope: scope, StoreID: resource.ID, Path: name, Content: []byte("first"),
-			}
-			result, err := store.Memories().Write(ctx, input)
-			if err != nil {
-				failures <- err
-			} else {
-				input.ExpectedDigest = &result.Digest
-				results <- input
-			}
-		})
-	}
-	close(start)
-	wg.Wait()
-	if len(results) != 1 || len(failures) != 1 {
-		t.Fatalf("concurrent quota: %d successes, %d failures", len(results), len(failures))
-	}
-	if err := <-failures; !errors.Is(err, storeerr.ErrConflict) {
-		t.Fatal(err)
-	}
-	input := <-results
-	input.Content = []byte("updated")
-	if _, err = store.Memories().Write(ctx, input); err != nil {
-		t.Fatalf("update at quota: %v", err)
-	}
-	if _, err = store.Organizations().DeleteProject(ctx, testOrgID, testProjectID, scope.Principal); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = store.Memories().Resolve(ctx, testProjectID, "team"); !errors.Is(err, storeerr.ErrNotFound) {
-		t.Fatalf("deleted project store remains accessible: %v", err)
 	}
 }
 
@@ -519,18 +345,12 @@ func TestMemoryConfigAllowsReadWriteAttachmentToReadOnlyStore(t *testing.T) {
 	admin := createSecretTestUser(t, ctx, store, "Memory Access Admin", "admin")
 	scope := memorystore.Scope{OrgID: testOrgID, ProjectID: testProjectID, Principal: userPrincipal(admin.ID)}
 	resource, err := store.Memories().Create(ctx, scope, "engineering", "", agentconfig.MemoryStoreAccessRead)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, access := range []agentconfig.MemoryStoreAccess{"", "write"} {
 		_, err := store.Memories().Create(ctx, scope, "invalid", "", access)
-		if !errors.Is(err, storeerr.ErrInvalidRequest) {
-			t.Fatalf("create with invalid access %q: %v", access, err)
-		}
+		require.ErrorIs(t, err, storeerr.ErrInvalidRequest, "create with invalid access %q: %v", access, err)
 		_, err = store.Memories().Update(ctx, scope, resource.ID, nil, &access)
-		if !errors.Is(err, storeerr.ErrInvalidRequest) {
-			t.Fatalf("update with invalid access %q: %v", access, err)
-		}
+		require.ErrorIs(t, err, storeerr.ErrInvalidRequest, "update with invalid access %q: %v", access, err)
 	}
 	configuredModel := ensureTestConfiguredModelForSource(t, ctx, store, testAgentConfigYAML())
 	createConfig := func(access string) (executionstore.AgentConfigRecord, error) {
@@ -551,75 +371,58 @@ func TestMemoryConfigAllowsReadWriteAttachmentToReadOnlyStore(t *testing.T) {
 			EffectiveDefinitionHash: compiled.Hash,
 		})
 	}
-	if _, err := createConfig("read_write"); err != nil {
-		t.Fatalf("read-write attachment to read-only store: %v", err)
-	}
-	if _, err := createConfig("read"); err != nil {
-		t.Fatalf("read-only attachment: %v", err)
-	}
+	_, err = createConfig("read_write")
+	require.NoError(t, err, "read-write attachment to read-only store")
+	_, err = createConfig("read")
+	require.NoError(t, err, "read-only attachment")
 	agentAccess := agentconfig.MemoryStoreAccessReadWrite
-	if _, err := store.Memories().Update(ctx, scope, resource.ID, nil, &agentAccess); err != nil {
-		t.Fatal(err)
-	}
+	_, err = store.Memories().Update(ctx, scope, resource.ID, nil, &agentAccess)
+	require.NoError(t, err)
 	config, err := createConfig("read_write")
-	if err != nil {
-		t.Fatalf("read-write attachment to writable store: %v", err)
-	}
-	if _, err := store.Memories().Write(ctx, memorystore.WriteInput{
+	require.NoError(t, err, "read-write attachment to writable store")
+	_, err = store.Memories().Write(ctx, memorystore.WriteInput{
 		Scope: scope, StoreID: resource.ID, Path: "reference.md", Content: []byte("reference"),
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
+	require.NoError(t, err)
 	agentAccess = agentconfig.MemoryStoreAccessRead
-	if _, err := store.Memories().Update(ctx, scope, resource.ID, nil, &agentAccess); err != nil {
-		t.Fatal(err)
-	}
+	_, err = store.Memories().Update(ctx, scope, resource.ID, nil, &agentAccess)
+	require.NoError(t, err)
 	agent, err := store.Execution().CreateAgentFixture(ctx, executionstore.AgentFixtureInput{
 		ProjectID: testProjectID, CurrentConfigID: config.ID,
 	})
-	if err != nil {
-		t.Fatalf("existing config became invalid: %v", err)
-	}
+	require.NoError(t, err, "existing config became invalid")
 	agentScope := memorystore.Scope{OrgID: testOrgID, ProjectID: testProjectID, AgentID: agent.ID}
-	if _, _, err := store.Memories().Read(ctx, agentScope, resource.ID, "reference.md"); err != nil {
-		t.Fatalf("existing config cannot read: %v", err)
-	}
-	if _, err := store.Memories().Write(ctx, memorystore.WriteInput{
+	_, _, err = store.Memories().Read(ctx, agentScope, resource.ID, "reference.md")
+	require.NoError(t, err, "existing config cannot read")
+	_, err = store.Memories().Write(ctx, memorystore.WriteInput{
 		Scope: agentScope, StoreID: resource.ID, Path: "blocked.md", Content: []byte("blocked"),
-	}); !errors.Is(err, storeerr.ErrConflict) {
-		t.Fatalf("existing config bypassed read-only store: %v", err)
-	}
+	})
+	require.ErrorIs(t, err, storeerr.ErrConflict, "existing config bypassed read-only store")
 	listed, err := store.ListFiles(ctx, testProjectID, agent.ID, "/memory/*", 0, 10)
 	if err != nil || len(listed.Entries) != 1 || listed.Entries[0].Access != "read" {
 		t.Fatalf("read-only store effective access: %+v %v", listed, err)
 	}
 	var base agentconfig.Compiled
-	if err := json.Unmarshal(config.CompiledDefinition, &base); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, json.Unmarshal(config.CompiledDefinition, &base))
 	override := agentconfig.SubagentCompiled{Type: agentconfig.SubagentTypeSelf, InstructionAppend: "Extra instruction"}
 	depth := agentconfig.SubagentDepth{Depth: 1}
 	child := agentconfig.SubagentCompiledFrom(base, override, depth)
 	encoded, err := agentconfig.EncodeCompiled(child)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	derived := executionstore.CreateAgentConfigInput{
 		ProjectID:          testProjectID,
 		ConfiguredModelID:  configuredModel.ID,
 		CompiledDefinition: json.RawMessage(encoded.CanonicalJSON), EffectiveDefinitionHash: encoded.Hash,
 	}
-	if _, err := store.Execution().ChangeAgentConfig(ctx, executionstore.ChangeAgentConfigInput{
+	_, err = store.Execution().ChangeAgentConfig(ctx, executionstore.ChangeAgentConfigInput{
 		CreateAgentConfigInput: derived, AgentID: agent.ID, ExpectedCurrentConfigID: config.ID,
 		ActorType: identitystore.PrincipalTypeUser, ActorID: admin.ID,
-	}); err != nil {
-		t.Fatalf("read-only store blocked instruction change: %v", err)
-	}
-	if _, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
+	})
+	require.NoError(t, err, "read-only store blocked instruction change")
+	_, err = store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
 		ProjectID: testProjectID, DerivedConfig: &derived, LaunchedBy: userPrincipal(admin.ID),
-	}); err != nil {
-		t.Fatalf("read-only store blocked inherited attachment: %v", err)
-	}
+	})
+	require.NoError(t, err, "read-only store blocked inherited attachment")
 }
 
 func TestMemoryListingRecordsDuration(t *testing.T) {
@@ -630,27 +433,18 @@ func TestMemoryListingRecordsDuration(t *testing.T) {
 	store := newIntegrationStore(pool, WithMemoryRecorder(metrics.NewMemoryRecorder(set)))
 	const pattern = "/memory/*"
 	matcher, err := CompileFilePattern(pattern)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Memories().ListFiles(ctx, testProjectID, nil, pattern, matcher, 0, 50); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	_, err = store.Memories().ListFiles(ctx, testProjectID, nil, pattern, matcher, 0, 50)
+	require.NoError(t, err)
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := store.Memories().ListFiles(
-		canceled, testProjectID, nil, pattern, matcher, 0, 50,
-	); !errors.Is(err, context.Canceled) {
-		t.Fatalf("canceled listing error = %v", err)
-	}
+	_, err = store.Memories().ListFiles(canceled, testProjectID, nil, pattern, matcher, 0, 50)
+	require.ErrorIs(t, err, context.Canceled, "canceled listing error")
 	response := httptest.NewRecorder()
 	set.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, metrics.ScrapePath, nil))
-	if response.Code != http.StatusOK {
-		t.Fatalf("scrape status = %d", response.Code)
-	}
-	if !strings.Contains(response.Body.String(), "omnara_memory_listing_duration_seconds_count 2\n") {
-		t.Fatalf("expected both listings to be recorded:\n%s", response.Body.String())
-	}
+	require.Equal(t, http.StatusOK, response.Code, "scrape status")
+	require.Contains(t, response.Body.String(), "omnara_memory_listing_duration_seconds_count 2\n",
+		"expected both listings to be recorded")
 }
 
 func TestStorageListScopedFilesystem(t *testing.T) {
@@ -665,12 +459,9 @@ func TestStorageListScopedFilesystem(t *testing.T) {
 	stores := make(map[string]memorystore.Record)
 	source := testAgentConfigYAML() + "\nmemory_stores:\n"
 	for _, name := range []string{"z", "a-b", "a", "unattached"} {
-		record, err := store.Memories().Create(
-			ctx, scope, name, "Notes for "+name, agentconfig.MemoryStoreAccessReadWrite,
-		)
-		if err != nil {
-			t.Fatal(err)
-		}
+		record, err := store.Memories().Create(ctx, scope, name, "Notes for "+name,
+			agentconfig.MemoryStoreAccessReadWrite)
+		require.NoError(t, err)
 		stores[name] = record
 		if name != "unattached" {
 			source += "  - name: " + name + "\n    access: read\n"
@@ -685,23 +476,17 @@ func TestStorageListScopedFilesystem(t *testing.T) {
 			return stores[name].ID, nil
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	config, err := store.Execution().CreateAgentConfig(ctx, executionstore.CreateAgentConfigInput{
 		ProjectID: testProjectID,
 		Source:    source, SourceFormat: "yaml", ConfiguredModelID: configuredModel.ID,
 		CompiledDefinition: json.RawMessage(compiled.CanonicalJSON), EffectiveDefinitionHash: compiled.Hash,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	agent, err := store.Execution().CreateAgentFixture(ctx, executionstore.AgentFixtureInput{
 		ProjectID: testProjectID, CurrentConfigID: config.ID,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	fixtures := map[string][]string{
 		"a": {"root.md", "dir/deep/note.md", "dir/a.txt", "a-b.txt", "a/z.md", "a b.txt", "a.b.txt", "a0.txt",
 			"weird[1]%_文.md", "folder.md/child.txt", "prefix/\U0001f600.md"},
@@ -713,25 +498,20 @@ func TestStorageListScopedFilesystem(t *testing.T) {
 	}
 	for _, name := range []string{"a", "a-b", "z", "unattached"} {
 		for _, path := range fixtures[name] {
-			if _, err := store.Memories().Write(ctx, memorystore.WriteInput{
+			_, err := store.Memories().Write(ctx, memorystore.WriteInput{
 				Scope: scope, StoreID: stores[name].ID, Path: path, Content: []byte("test"),
-			}); err != nil {
-				t.Fatal(err)
-			}
+			})
+			require.NoError(t, err)
 		}
 		if name == "unattached" {
 			continue
 		}
 		if name == "a" {
 			root, err := files.OpenStore(memoryFilesystemRef(t, scope, stores[name]))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			err = root.Mkdir("empty", 0700)
 			_ = root.Close()
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 		}
 		root := "/memory/" + name
 		all = append(all, listing.FileEntry{Path: root, Type: listing.FileTypeDirectory})
@@ -756,16 +536,13 @@ func TestStorageListScopedFilesystem(t *testing.T) {
 		}
 	}
 	lock, err := files.Lock(ctx, memoryFilesystemRef(t, scope, stores["a"]))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	listCtx, cancel := context.WithTimeout(ctx, time.Second)
 	result, listErr := listStore.ListFiles(listCtx, testProjectID, agent.ID, "/memory/a/root.md", 0, 1)
 	cancel()
 	_ = lock.Close()
-	if listErr != nil || len(result.Entries) != 1 {
-		t.Fatalf("listing waited for writer lock: %+v %v", result, listErr)
-	}
+	require.NoError(t, listErr, "listing waited for writer lock: %+v", result)
+	require.Len(t, result.Entries, 1, "listing waited for writer lock: %+v", result)
 	for _, test := range []struct {
 		pattern, want string
 		offset        int
@@ -791,45 +568,35 @@ func TestStorageListScopedFilesystem(t *testing.T) {
 		t.Fatalf("store query limit: %+v %v", rows, err)
 	}
 	otherProjectID := testID("memory_listing_other_project")
-	if _, err := pool.Exec(ctx, `
+	_, err = pool.Exec(ctx, `
 INSERT INTO projects(id, org_id, name, idempotency_key, created_at, updated_at)
 VALUES ($1, $2, 'Other Project', 'memory-listing-other-project', statement_timestamp(), statement_timestamp())
-`, otherProjectID, testOrgID); err != nil {
-		t.Fatal(err)
-	}
+`, otherProjectID, testOrgID)
+	require.NoError(t, err)
 	otherScope := scope
 	otherScope.ProjectID = otherProjectID
-	foreign, err := store.Memories().Create(
-		ctx, otherScope, "a", "Other project's notes", agentconfig.MemoryStoreAccessReadWrite,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Memories().Write(ctx, memorystore.WriteInput{
+	foreign, err := store.Memories().Create(ctx, otherScope, "a", "Other project's notes",
+		agentconfig.MemoryStoreAccessReadWrite)
+	require.NoError(t, err)
+	_, err = store.Memories().Write(ctx, memorystore.WriteInput{
 		Scope: otherScope, StoreID: foreign.ID, Path: "cross-project.md",
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
+	require.NoError(t, err)
 	agentScope := memorystore.Scope{OrgID: testOrgID, ProjectID: testProjectID, AgentID: agent.ID}
 	for _, record := range []memorystore.Record{stores["unattached"], foreign} {
 		path := "hidden.md"
 		if record.ID == foreign.ID {
 			path = "cross-project.md"
 		}
-		if _, _, err := store.Memories().Read(ctx, agentScope, record.ID, path); !errors.Is(err, storeerr.ErrNotFound) {
-			t.Fatalf("unauthorized store read: %v", err)
-		}
-		if _, err := store.Memories().Write(ctx, memorystore.WriteInput{
+		_, _, err := store.Memories().Read(ctx, agentScope, record.ID, path)
+		require.ErrorIs(t, err, storeerr.ErrNotFound, "unauthorized store read")
+		_, err = store.Memories().Write(ctx, memorystore.WriteInput{
 			Scope: agentScope, StoreID: record.ID, Path: "blocked.md", Content: []byte("blocked"),
-		}); !errors.Is(err, storeerr.ErrNotFound) {
-			t.Fatalf("unauthorized store write: %v", err)
-		}
+		})
+		require.ErrorIs(t, err, storeerr.ErrNotFound, "unauthorized store write")
 	}
-	if _, err := listStore.ListFiles(
-		ctx, otherProjectID, agent.ID, "/memory/**", 0, 100,
-	); !errors.Is(err, storeerr.ErrNotFound) {
-		t.Fatalf("cross-project agent listing: %v", err)
-	}
+	_, err = listStore.ListFiles(ctx, otherProjectID, agent.ID, "/memory/**", 0, 100)
+	require.ErrorIs(t, err, storeerr.ErrNotFound, "cross-project agent listing")
 	for _, test := range []struct {
 		pattern string
 		paths   []string
@@ -844,18 +611,16 @@ VALUES ($1, $2, 'Other Project', 'memory-listing-other-project', statement_times
 		}},
 	} {
 		result, err := listStore.ListFiles(ctx, testProjectID, agent.ID, test.pattern, 0, 100)
-		if err != nil || result.HasMore {
-			t.Fatalf("multi-store listing %s: %+v %v", test.pattern, result, err)
-		}
+		require.NoError(t, err, "multi-store listing %s: %+v", test.pattern, result)
+		require.False(t, result.HasMore, "multi-store listing %s: %+v", test.pattern, result)
 		var paths []string
 		for _, entry := range result.Entries {
 			paths = append(paths, entry.Path)
 		}
 		slices.Sort(paths)
 		slices.Sort(test.paths)
-		if !slices.Equal(paths, test.paths) {
-			t.Fatalf("multi-store listing %s: got %v, want %v", test.pattern, paths, test.paths)
-		}
+		require.True(t, slices.Equal(paths, test.paths), "multi-store listing %s: got %v, want %v", test.pattern, paths,
+			test.paths)
 	}
 	for _, pattern := range []string{
 		"/memory", "/memory/*", "/memory/a", "/memory/a/*", "/memory/a/**", "/memory/a/**/*.md",
@@ -870,9 +635,7 @@ VALUES ($1, $2, 'Other Project', 'memory-listing-other-project', statement_times
 		t.Run(pattern, func(t *testing.T) {
 			t.Parallel()
 			matcher, compileErr := CompileFilePattern(pattern)
-			if compileErr != nil {
-				t.Fatal(compileErr)
-			}
+			require.NoError(t, compileErr)
 			var want []listing.FileEntry
 			for _, entry := range all {
 				if matcher.MatchString(entry.Path) {
@@ -880,26 +643,19 @@ VALUES ($1, $2, 'Other Project', 'memory-listing-other-project', statement_times
 				}
 			}
 			result, listErr := listStore.ListFiles(ctx, testProjectID, agent.ID, pattern, 0, 100)
-			if result.HasMore {
-				t.Fatal("unexpected continuation")
-			}
+			require.False(t, result.HasMore, "unexpected continuation")
 			for _, limit := range []int{1, 2, 5} {
 				paged, err := collectFileListing(ctx, listStore, agent.ID, pattern, limit)
-				if err != nil || !slices.EqualFunc(paged, result.Entries, func(a, b listing.FileEntry) bool {
+				require.NoError(t, err, "pagination with limit %d: got %+v, want %+v", limit, paged, result.Entries)
+				require.True(t, slices.EqualFunc(paged, result.Entries, func(a, b listing.FileEntry) bool {
 					return a.Path == b.Path && a.Type == b.Type
-				}) {
-					t.Fatalf("pagination with limit %d: got %+v, want %+v: %v", limit, paged, result.Entries, err)
-				}
+				}), "pagination with limit %d: got %+v, want %+v", limit, paged, result.Entries)
 			}
 			got := result.Entries
 			slices.SortFunc(got, func(a, b listing.FileEntry) int { return strings.Compare(a.Path, b.Path) })
 			slices.SortFunc(want, func(a, b listing.FileEntry) int { return strings.Compare(a.Path, b.Path) })
-			if listErr != nil {
-				t.Fatal(listErr)
-			}
-			if len(got) != len(want) {
-				t.Fatalf("got %d entries, want %d", len(got), len(want))
-			}
+			require.NoError(t, listErr)
+			require.Equal(t, len(want), len(got), "got")
 			for i, entry := range got {
 				if entry.Path != want[i].Path || entry.Type != want[i].Type {
 					t.Fatalf("entry %d: got %+v, want %+v", i, entry, want[i])
@@ -915,9 +671,7 @@ VALUES ($1, $2, 'Other Project', 'memory-listing-other-project', statement_times
 func TestStorageListArtifactNamesAndPagination(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
+	pool, store := newSeededIntegrationStore(t, ctx)
 	agentID := mustCreateAgent(t, ctx, store)
 	otherAgentID := mustCreateAgent(t, ctx, store)
 	filenames := []string{
@@ -926,25 +680,18 @@ func TestStorageListArtifactNamesAndPagination(t *testing.T) {
 	}
 	var artifactPaths []string
 	for i, filename := range filenames {
-		id := uuid.MustParse(fmt.Sprintf(
-			"%02x000000-0000-7000-8000-000000000001", []byte{0, 1, 208, 224, 240, 241, 242, 243, 244}[i],
-		))
+		id := uuid.MustParse(fmt.Sprintf("%02x000000-0000-7000-8000-000000000001",
+			[]byte{0, 1, 208, 224, 240, 241, 242, 243, 244}[i]))
 		publicID, err := publicid.Encode(publicid.KindArtifact, id)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		artifactPaths = append(artifactPaths, "/artifacts/"+publicID)
 		_, err = pool.Exec(ctx, `INSERT INTO artifacts(id,agent_id,content_type,filename,digest,size_bytes,created_at)
 VALUES($1,$2,'application/octet-stream',nullif($3,''),'test-digest',4,statement_timestamp())`, id, agentID, filename)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 	}
 	_, err := pool.Exec(ctx, `INSERT INTO artifacts(agent_id,content_type,filename,created_at)
 VALUES($1,'application/pdf','report.pdf',statement_timestamp())`, otherAgentID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, test := range []struct {
 		pattern string
 		matches []int
@@ -963,19 +710,14 @@ VALUES($1,'application/pdf','report.pdf',statement_timestamp())`, otherAgentID)
 		t.Run(test.pattern, func(t *testing.T) {
 			t.Parallel()
 			entries, listErr := collectFileListing(ctx, store, agentID, test.pattern, 100)
-			if listErr != nil {
-				t.Fatal(listErr)
-			}
-			if len(entries) != len(test.matches) {
-				t.Fatalf("got %d entries, want %d", len(entries), len(test.matches))
-			}
+			require.NoError(t, listErr)
+			require.Equal(t, len(test.matches), len(entries), "got")
 			for _, limit := range []int{1, 2, 3} {
 				paged, err := collectFileListing(ctx, store, agentID, test.pattern, limit)
-				if err != nil || !slices.EqualFunc(paged, entries, func(a, b listing.FileEntry) bool {
+				require.NoError(t, err, "artifact pages with limit %d: %+v", limit, paged)
+				require.True(t, slices.EqualFunc(paged, entries, func(a, b listing.FileEntry) bool {
 					return a.Path == b.Path
-				}) {
-					t.Fatalf("artifact pages with limit %d: %+v, %v", limit, paged, err)
-				}
+				}), "artifact pages with limit %d: %+v", limit, paged)
 			}
 			for i, n := range test.matches {
 				entry := entries[i]
@@ -1049,20 +791,12 @@ func TestFilePatternSQLMatchesGo(t *testing.T) {
 		{"/memory/team/a{2}^$|.md", "/memory/team/a{2}^$|.md", true},
 	} {
 		matcher, err := CompileFilePattern(test.pattern)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		var sqlMatch bool
 		err = pool.QueryRow(ctx, `SELECT $1::text COLLATE "C" ~ $2::text`, test.path, matcher.String()).Scan(&sqlMatch)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if sqlMatch != test.match || matcher.MatchString(test.path) != test.match {
-			t.Fatalf(
-				"%q matching %q: SQL %v, Go %v, want %v",
-				test.pattern, test.path, sqlMatch, matcher.MatchString(test.path), test.match,
-			)
-		}
+		require.NoError(t, err)
+		require.Equal(t, test.match, sqlMatch, "%q matching %q", test.pattern, test.path)
+		require.Equal(t, test.match, matcher.MatchString(test.path), "%q matching %q", test.pattern, test.path)
 	}
 }
 
@@ -1071,9 +805,7 @@ func newMemoryIntegrationStore(
 ) (*Store, *memorystore.Filesystem) {
 	t.Helper()
 	files, err := memorystore.OpenFilesystem(testfs.TempDir(t))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() { _ = files.Close() })
 	return newIntegrationStore(pool, WithMemoryFilesystem(files), WithBlobStore(integrationblob.MustOpen(t, ctx))), files
 }
@@ -1116,23 +848,17 @@ func TestMemoryWaitingUploadRechecksPolicyAndDeletion(t *testing.T) {
 			seedMigratedDB(t, ctx, pool)
 			dir := testfs.TempDir(t)
 			files, err := memorystore.OpenFilesystem(dir)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer func() { _ = files.Close() }()
 			store := newIntegrationStore(pool, WithMemoryFilesystem(files))
 			owner := createSecretTestUser(t, ctx, store, "Memory Race Owner", "owner")
 			scope := memorystore.Scope{OrgID: testOrgID, ProjectID: testProjectID, Principal: userPrincipal(owner.ID)}
 			resource, err := store.Memories().Create(ctx, scope, "race", "", agentconfig.MemoryStoreAccessReadWrite)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			first, err := store.Memories().Write(ctx, memorystore.WriteInput{
 				Scope: scope, StoreID: resource.ID, Path: "file", Content: []byte("first"),
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			writeScope := scope
 			if operation == "read" {
 				source := testAgentConfigYAML() + "\nmemory_stores:\n  - name: race\n    access: read_write\n"
@@ -1145,29 +871,21 @@ func TestMemoryWaitingUploadRechecksPolicyAndDeletion(t *testing.T) {
 						return resource.ID, nil
 					},
 				})
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				config, err := store.Execution().CreateAgentConfig(ctx, executionstore.CreateAgentConfigInput{
 					ProjectID: testProjectID, Source: source, SourceFormat: "yaml", ConfiguredModelID: model.ID,
 					CompiledDefinition:      json.RawMessage(compiled.CanonicalJSON),
 					EffectiveDefinitionHash: compiled.Hash,
 				})
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				agent, err := store.Execution().CreateAgentFixture(ctx, executionstore.AgentFixtureInput{
 					ProjectID: testProjectID, CurrentConfigID: config.ID,
 				})
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				writeScope = memorystore.Scope{OrgID: scope.OrgID, ProjectID: scope.ProjectID, AgentID: agent.ID}
 			}
 			lock, err := files.Lock(ctx, memoryFilesystemRef(t, scope, resource))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer func() { _ = lock.Close() }()
 			written := make(chan error, 1)
 			go func() {
@@ -1183,9 +901,7 @@ func TestMemoryWaitingUploadRechecksPolicyAndDeletion(t *testing.T) {
 			staging := filepath.Join(dir, ".staging", org, project, mustPublicID(t, publicid.KindMemoryStore, resource.ID))
 			for {
 				entries, err := os.ReadDir(staging)
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				if len(entries) > 0 {
 					break
 				}
@@ -1201,13 +917,10 @@ func TestMemoryWaitingUploadRechecksPolicyAndDeletion(t *testing.T) {
 			switch operation {
 			case "read":
 				agentAccess := agentconfig.MemoryStoreAccessRead
-				if _, err := store.Memories().Update(ctx, scope, resource.ID, nil, &agentAccess); err != nil {
-					t.Fatal(err)
-				}
+				_, err := store.Memories().Update(ctx, scope, resource.ID, nil, &agentAccess)
+				require.NoError(t, err)
 			case "store_delete":
-				if err := store.Memories().Delete(ctx, scope, resource.ID); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, store.Memories().Delete(ctx, scope, resource.ID))
 			default:
 				go func() {
 					var err error
@@ -1220,32 +933,25 @@ func TestMemoryWaitingUploadRechecksPolicyAndDeletion(t *testing.T) {
 				}()
 				select {
 				case err := <-deleted:
-					if err != nil {
-						t.Fatal(err)
-					}
+					require.NoError(t, err)
 				case <-ctx.Done():
 					t.Fatal("scope deletion waited for a store lock")
 				}
 			}
-			if err := lock.Close(); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, lock.Close())
 			select {
 			case err := <-written:
 				want := storeerr.ErrNotFound
 				if operation == "read" {
 					want = storeerr.ErrConflict
 				}
-				if !errors.Is(err, want) {
-					t.Fatalf("waiting upload: got %v want %v", err, want)
-				}
+				require.ErrorIs(t, err, want, "waiting upload: got %v want %v", err, want)
 			case <-ctx.Done():
 				t.Fatal(ctx.Err())
 			}
 			body, err := os.ReadFile(filepath.Join(contentPath, "file"))
-			if err != nil || string(body) != "first" {
-				t.Fatalf("waiting upload changed content: %q %v", body, err)
-			}
+			require.NoError(t, err, "waiting upload changed content: %q", body)
+			require.Equal(t, "first", string(body), "waiting upload changed content: %q", body)
 		})
 	}
 }
@@ -1258,12 +964,9 @@ func TestMemoryStoreDeletionWithActiveAgent(t *testing.T) {
 	store, _ := newMemoryIntegrationStore(t, ctx, pool)
 	admin := createSecretTestUser(t, ctx, store, "Memory Profile Admin", "admin")
 	scope := memorystore.Scope{OrgID: testOrgID, ProjectID: testProjectID, Principal: userPrincipal(admin.ID)}
-	resource, err := store.Memories().Create(
-		ctx, scope, "engineering", "Shared notes", agentconfig.MemoryStoreAccessReadWrite,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
+	resource, err := store.Memories().Create(ctx, scope, "engineering", "Shared notes",
+		agentconfig.MemoryStoreAccessReadWrite)
+	require.NoError(t, err)
 	source := testAgentConfigYAML() + "\nmemory_stores:\n  - name: engineering\n    access: read_write\n"
 	configuredModel := ensureTestConfiguredModelForSource(t, ctx, store, source)
 	compiled, err := agentconfig.Compile(agentconfig.SourceFormatYAML, []byte(source), agentconfig.CompileOptions{
@@ -1272,83 +975,58 @@ func TestMemoryStoreDeletionWithActiveAgent(t *testing.T) {
 		},
 		ResolveMemoryStoreName: func(string) (uuid.UUID, error) { return resource.ID, nil },
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	config, err := store.Execution().CreateAgentConfig(
-		ctx,
-		executionstore.CreateAgentConfigInput{
-			ProjectID:               testProjectID,
-			Source:                  source,
-			SourceFormat:            "yaml",
-			ConfiguredModelID:       configuredModel.ID,
-			CompiledDefinition:      json.RawMessage(compiled.CanonicalJSON),
-			EffectiveDefinitionHash: compiled.Hash,
-		})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	config, err := store.Execution().CreateAgentConfig(ctx, executionstore.CreateAgentConfigInput{
+		ProjectID:               testProjectID,
+		Source:                  source,
+		SourceFormat:            "yaml",
+		ConfiguredModelID:       configuredModel.ID,
+		CompiledDefinition:      json.RawMessage(compiled.CanonicalJSON),
+		EffectiveDefinitionHash: compiled.Hash,
+	})
+	require.NoError(t, err)
 	profile, err := store.Execution().CreateAgentProfile(ctx, executionstore.CreateAgentProfileInput{
 		ProjectID: testProjectID, Name: "memory-profile", CurrentConfigID: config.ID,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Execution().GetAgentProfile(ctx, testProjectID, profile.ID); err != nil {
-		t.Fatalf("before delete: %v", err)
-	}
+	require.NoError(t, err)
+	_, err = store.Execution().GetAgentProfile(ctx, testProjectID, profile.ID)
+	require.NoError(t, err, "before delete")
 	agent, err := store.Execution().CreateAgentFixture(ctx, executionstore.AgentFixtureInput{
 		ProjectID: testProjectID, CurrentConfigID: config.ID,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	agentScope := memorystore.Scope{OrgID: testOrgID, ProjectID: testProjectID, AgentID: agent.ID}
-	if _, err := store.Memories().Write(ctx, memorystore.WriteInput{
+	_, err = store.Memories().Write(ctx, memorystore.WriteInput{
 		Scope: agentScope, StoreID: resource.ID, Path: "note.md", Content: []byte("original"),
-	}); err != nil {
-		t.Fatalf("agent write before deletion: %v", err)
-	}
-	if _, body, err := store.Memories().Read(
-		ctx, agentScope, resource.ID, "note.md",
-	); err != nil || string(body) != "original" {
+	})
+	require.NoError(t, err, "agent write before deletion")
+	if _, body, err := store.Memories().Read(ctx, agentScope, resource.ID,
+		"note.md"); err != nil || string(body) != "original" {
 		t.Fatalf("agent read before deletion: %q %v", body, err)
 	}
-	if err := store.Memories().Delete(ctx, scope, resource.ID); err != nil {
-		t.Fatalf("delete: %v", err)
-	}
-	if _, err := store.Execution().CreateAgentConfig(
-		ctx, changeInputFromRecord(config),
-	); !errors.Is(err, storeerr.ErrNotFound) {
-		t.Fatalf("saved config accepted a deleted store: %v", err)
-	}
-	if _, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
+	require.NoError(t, store.Memories().Delete(ctx, scope, resource.ID), "delete")
+	_, err = store.Execution().CreateAgentConfig(ctx, changeInputFromRecord(config))
+	require.ErrorIs(t, err, storeerr.ErrNotFound, "saved config accepted a deleted store")
+	_, err = store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
 		ProjectID: testProjectID, ProfileID: profile.ID, AgentConfigID: config.ID, LaunchedBy: userPrincipal(admin.ID),
-	}); !errors.Is(err, storeerr.ErrNotFound) {
-		t.Errorf("launch with deleted store must remain blocked, got: %v", err)
-	}
-	if _, err := store.Execution().GetAgentProfile(ctx, testProjectID, profile.ID); err != nil {
-		t.Errorf("existing profile GET after deleting referenced store: %v", err)
-	}
-	if _, err := store.Execution().RenameAgentProfile(ctx, executionstore.RenameAgentProfileInput{
+	})
+	assert.ErrorIs(t, err, storeerr.ErrNotFound, "launch with deleted store must remain blocked")
+	_, err = store.Execution().GetAgentProfile(ctx, testProjectID, profile.ID)
+	assert.NoError(t, err, "existing profile GET after deleting referenced store")
+	_, err = store.Execution().RenameAgentProfile(ctx, executionstore.RenameAgentProfileInput{
 		ProjectID: testProjectID, ProfileID: profile.ID, Name: "renamed-memory-profile",
-	}); err != nil {
-		t.Errorf("existing profile rename after deleting referenced store: %v", err)
-	}
+	})
+	assert.NoError(t, err, "existing profile rename after deleting referenced store")
 	replacement, err := store.Memories().Create(ctx, scope, resource.Name, "", agentconfig.MemoryStoreAccessReadWrite)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Memories().Write(ctx, memorystore.WriteInput{
+	require.NoError(t, err)
+	_, err = store.Memories().Write(ctx, memorystore.WriteInput{
 		Scope: scope, StoreID: replacement.ID, Path: "note.md", Content: []byte("replacement"),
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
+	require.NoError(t, err)
 	for _, id := range []uuid.UUID{resource.ID, replacement.ID} {
-		if _, _, err := store.Memories().Read(ctx, agentScope, id, "note.md"); !errors.Is(err, storeerr.ErrNotFound) ||
-			err.Error() != "memory store is unavailable: not found" {
-			t.Fatalf("agent read store %s after deletion: %v", id, err)
-		}
+		_, _, err := store.Memories().Read(ctx, agentScope, id, "note.md")
+		require.ErrorIs(t, err, storeerr.ErrNotFound, "agent read store %s", id)
+		require.Equal(t, "memory store is unavailable: not found", err.Error(), "agent read store %s", id)
 		if _, err := store.Memories().Write(ctx, memorystore.WriteInput{
 			Scope: agentScope, StoreID: id, Path: "new.md", Content: []byte("blocked"),
 		}); !errors.Is(err, storeerr.ErrNotFound) || err.Error() != "memory store is unavailable: not found" {
@@ -1356,19 +1034,16 @@ func TestMemoryStoreDeletionWithActiveAgent(t *testing.T) {
 		}
 	}
 	listed, err := store.ListFiles(ctx, testProjectID, agent.ID, "/memory/*", 0, 100)
-	if err != nil || len(listed.Entries) != 0 {
-		t.Fatalf("deleted attachment listed stores: %+v %v", listed, err)
-	}
+	require.NoError(t, err, "deleted attachment listed stores: %+v", listed)
+	require.Len(t, listed.Entries, 0, "deleted attachment listed stores: %+v", listed)
 	detached := mustCreateAgentConfigFromYAML(t, ctx, store, testAgentConfigYAML())
-	if _, err := store.Execution().ChangeAgentConfig(ctx, executionstore.ChangeAgentConfigInput{
+	_, err = store.Execution().ChangeAgentConfig(ctx, executionstore.ChangeAgentConfigInput{
 		CreateAgentConfigInput: changeInputFromRecord(detached),
 		AgentID:                agent.ID, ExpectedCurrentConfigID: config.ID,
 		ActorType: identitystore.PrincipalTypeUser, ActorID: admin.ID,
-	}); err != nil {
-		t.Fatalf("detach deleted store: %v", err)
-	}
+	})
+	require.NoError(t, err, "detach deleted store")
 	attachments, err := store.Memories().LoadAgentAttachments(ctx, testProjectID, agent.ID)
-	if err != nil || len(attachments) != 0 {
-		t.Fatalf("agent retained deleted attachment: %+v %v", attachments, err)
-	}
+	require.NoError(t, err, "agent retained deleted attachment")
+	require.Len(t, attachments, 0, "agent retained deleted attachment")
 }

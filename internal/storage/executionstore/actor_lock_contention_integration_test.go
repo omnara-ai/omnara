@@ -15,16 +15,8 @@ import (
 func TestArchiveAgentDoesNotLockUnchangedActorRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
-	user := mustCreateProjectDeveloperUser(
-		t,
-		ctx,
-		store,
-		"actor-lock-contention@example.com",
-		"Actor Lock Contention",
-	)
+	pool, store := newSeededIntegrationStore(t, ctx)
+	user := mustCreateProjectDeveloperUser(t, ctx, store, "actor-lock-contention@example.com", "Actor Lock Contention")
 	profile := mustCreateConfigAndProfileBookmarkFromYAML(
 		t,
 		ctx,
@@ -52,10 +44,7 @@ model:
 	first := launchAgent("actor-lock-contention-1")
 	second := launchAgent("actor-lock-contention-2")
 
-	actors, err := store.Execution().ListActors(
-		ctx,
-		executionstore.ListActorsInput{ProjectID: testProjectID},
-	)
+	actors, err := store.Execution().ListActors(ctx, executionstore.ListActorsInput{ProjectID: testProjectID})
 	require.NoError(t, err, "list actors")
 	require.Len(t, actors, 1, "launches must share one actor identity")
 
@@ -71,26 +60,15 @@ model:
 	var lockedActorID uuid.UUID
 	require.NoError(
 		t,
-		holder.QueryRow(
-			ctx,
-			`SELECT id FROM actors WHERE id = $1 FOR NO KEY UPDATE`,
-			actors[0].ID,
-		).Scan(&lockedActorID),
+		holder.QueryRow(ctx, `SELECT id FROM actors WHERE id = $1 FOR NO KEY UPDATE`,
+			actors[0].ID).Scan(&lockedActorID),
 		"hold shared actor row lock",
 	)
 
 	archived := integrationdb.RunAsyncError(func() error {
-		_, _, archiveErr := store.Execution().ArchiveAgent(
-			ctx,
-			testProjectID,
-			second,
-			userPrincipal(user.ID),
-		)
+		_, _, archiveErr := store.Execution().ArchiveAgent(ctx, testProjectID, second, userPrincipal(user.ID))
 		return archiveErr
 	})
-	require.NoError(
-		t,
-		integrationdb.Await(t, archived, "archive while the shared actor row is locked"),
-		"archive must resolve an unchanged actor without waiting on its row lock",
-	)
+	require.NoError(t, integrationdb.Await(t, archived, "archive while the shared actor row is locked"),
+		"archive must resolve an unchanged actor without waiting on its row lock")
 }

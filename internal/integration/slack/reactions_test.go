@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestAddReactionTreatsAlreadyReactedAsSuccess(t *testing.T) {
@@ -19,17 +21,9 @@ func TestAddReactionTreatsAlreadyReactedAsSuccess(t *testing.T) {
 	}))
 	defer server.Close()
 
-	result, err := AddReaction(
-		context.Background(),
-		OAuthConfig{APIURL: server.URL, HTTPClient: server.Client()},
-		"xoxb-test",
-		"C123",
-		"111.222",
-		"eyes",
-	)
-	if err != nil {
-		t.Fatalf("add reaction: %v", err)
-	}
+	result, err := AddReaction(context.Background(), OAuthConfig{APIURL: server.URL, HTTPClient: server.Client()},
+		"xoxb-test", "C123", "111.222", "eyes")
+	require.NoError(t, err, "add reaction")
 	if result != (APIResult{}) {
 		t.Fatalf("result = %+v, want success", result)
 	}

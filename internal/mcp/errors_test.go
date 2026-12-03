@@ -17,20 +17,17 @@ import (
 	"github.com/omnara-ai/omnara/internal/errutil"
 	"github.com/omnara-ai/omnara/internal/ssrf"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/stretchr/testify/require"
 )
 
 func TestHTTPStatusSeesTokenEndpointErrors(t *testing.T) {
 	err := fmt.Errorf("refresh: %w", &tokenEndpointError{statusCode: http.StatusServiceUnavailable})
 	status, ok := HTTPStatus(err)
-	if !ok || status != http.StatusServiceUnavailable {
-		t.Fatalf("HTTPStatus() = %d, %v; want 503, true", status, ok)
-	}
-	if !IsRetryableConnectionFailure(err) {
-		t.Fatalf("IsRetryableConnectionFailure() = false, want true")
-	}
-	if IsRetryableConnectionFailure(&tokenEndpointError{statusCode: http.StatusBadRequest}) {
-		t.Fatalf("IsRetryableConnectionFailure() = true for 400, want false")
-	}
+	require.True(t, ok, "HTTPStatus()")
+	require.Equal(t, http.StatusServiceUnavailable, status, "HTTPStatus()")
+	require.True(t, IsRetryableConnectionFailure(err), "IsRetryableConnectionFailure() = false, want true")
+	require.False(t, IsRetryableConnectionFailure(&tokenEndpointError{statusCode: http.StatusBadRequest}),
+		"IsRetryableConnectionFailure() = true for 400, want false")
 }
 
 func TestIsOAuthGrantRejected(t *testing.T) {
@@ -63,9 +60,7 @@ func TestIsOAuthGrantRejected(t *testing.T) {
 		{name: "mcp server status", err: &HTTPError{Status: http.StatusBadRequest}, want: false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := IsOAuthGrantRejected(fmt.Errorf("refresh: %w", tt.err)); got != tt.want {
-				t.Fatalf("IsOAuthGrantRejected() = %v, want %v", got, tt.want)
-			}
+			require.Equal(t, tt.want, IsOAuthGrantRejected(fmt.Errorf("refresh: %w", tt.err)), "IsOAuthGrantRejected()")
 		})
 	}
 }
@@ -119,9 +114,7 @@ func TestIsRetryableConnectionFailureClassifiesTransportErrors(t *testing.T) {
 		{name: "plain error", err: fmt.Errorf("something else"), want: false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := IsRetryableConnectionFailure(tt.err); got != tt.want {
-				t.Fatalf("IsRetryableConnectionFailure(%v) = %v, want %v", tt.err, got, tt.want)
-			}
+			require.Equal(t, tt.want, IsRetryableConnectionFailure(tt.err), "IsRetryableConnectionFailure(%v)", tt.err)
 		})
 	}
 }
@@ -131,26 +124,20 @@ func TestInternalFailureKeepsCallerCancellationDistinct(t *testing.T) {
 	if errors.Is(canceled, ErrInternal) || !errutil.OnlyMatches(canceled, context.Canceled) {
 		t.Fatalf("internalFailure(canceled) = %v, want cancellation only", canceled)
 	}
-	if failed := internalFailure(errors.New("connection reset")); !errors.Is(failed, ErrInternal) {
-		t.Fatalf("internalFailure() = %v, want ErrInternal", failed)
-	}
-	if failed := wrapStoreErr(fmt.Errorf("load secret: %w", context.Canceled)); errors.Is(failed, ErrInternal) {
-		t.Fatalf("wrapStoreErr(canceled) = %v, want no ErrInternal", failed)
-	}
+	require.ErrorIs(t, internalFailure(errors.New("connection reset")), ErrInternal, "internalFailure()")
+	failed := wrapStoreErr(fmt.Errorf("load secret: %w", context.Canceled))
+	require.NotErrorIs(t, failed, ErrInternal, "wrapStoreErr(canceled) = %v, want no ErrInternal", failed)
 	deadline := internalFailure(fmt.Errorf("mark mcp catalog fetched: %w", context.DeadlineExceeded))
-	if errors.Is(deadline, ErrInternal) || !errors.Is(deadline, ErrStoreTimeout) {
-		t.Fatalf("internalFailure(deadline) = %v, want ErrStoreTimeout without ErrInternal", deadline)
-	}
+	require.NotErrorIs(t, deadline, ErrInternal, "internalFailure(deadline)")
+	require.ErrorIs(t, deadline, ErrStoreTimeout, "internalFailure(deadline)")
 	invalidSecret := wrapStoreErr(fmt.Errorf("load secret: %w", storeerr.ErrInvalidSecretRequest))
-	if errors.Is(invalidSecret, ErrInternal) || !errors.Is(invalidSecret, storeerr.ErrInvalidSecretRequest) {
-		t.Fatalf("wrapStoreErr(invalid secret) = %v, want ErrInvalidSecretRequest without ErrInternal", invalidSecret)
-	}
+	require.NotErrorIs(t, invalidSecret, ErrInternal, "wrapStoreErr(invalid secret)")
+	require.ErrorIs(t, invalidSecret, storeerr.ErrInvalidSecretRequest, "wrapStoreErr(invalid secret)")
 }
 
 func TestLeaseWaitFailureReportsDeadlineAsBusy(t *testing.T) {
-	if err := leaseWaitFailure(context.DeadlineExceeded, "the lease"); !errors.Is(err, ErrRefreshBusy) {
-		t.Fatalf("leaseWaitFailure(deadline) = %v, want ErrRefreshBusy", err)
-	}
+	require.ErrorIs(t, leaseWaitFailure(context.DeadlineExceeded, "the lease"), ErrRefreshBusy,
+		"leaseWaitFailure(deadline)")
 	if err := leaseWaitFailure(context.Canceled, "the lease"); !errutil.OnlyMatches(err, context.Canceled) {
 		t.Fatalf("leaseWaitFailure(canceled) = %v, want cancellation only", err)
 	}

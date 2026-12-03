@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestOnlyMatches(t *testing.T) {
@@ -22,9 +24,7 @@ func TestOnlyMatches(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := OnlyMatches(test.err, context.Canceled); got != test.want {
-				t.Fatalf("OnlyMatches(%v, context.Canceled) = %t, want %t", test.err, got, test.want)
-			}
+			require.Equal(t, test.want, OnlyMatches(test.err, context.Canceled), "OnlyMatches(%v", test.err)
 		})
 	}
 }

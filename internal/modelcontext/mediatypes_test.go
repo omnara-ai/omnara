@@ -1,6 +1,10 @@
 package modelcontext
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
 
 func TestAudioAttachmentMediaTypes(t *testing.T) {
 	for mediaType, format := range map[string]string{
@@ -15,16 +19,11 @@ func TestAudioAttachmentMediaTypes(t *testing.T) {
 		if got, ok := AudioInputFormat(mediaType); !ok || got != format {
 			t.Fatalf("format for %s = %q, %t; want %q", mediaType, got, ok, format)
 		}
-		if got := MediaFilename("", mediaType); got != "attachment."+format {
-			t.Fatalf("filename for %s = %q", mediaType, got)
-		}
+		require.Equal(t, "attachment."+format, MediaFilename("", mediaType), "filename for %s", mediaType)
 	}
-	if _, ok := AudioInputFormat("image/png"); ok {
-		t.Fatal("image/png must not have an audio format")
-	}
-	if IsAttachmentMedia("audio/ogg") {
-		t.Fatal("audio/ogg must stay unsupported")
-	}
+	_, ok := AudioInputFormat("image/png")
+	require.False(t, ok, "image/png must not have an audio format")
+	require.False(t, IsAttachmentMedia("audio/ogg"), "audio/ogg must stay unsupported")
 }
 
 func TestAudioMediaTypeForFilename(t *testing.T) {
@@ -39,9 +38,8 @@ func TestAudioMediaTypeForFilename(t *testing.T) {
 		}
 	}
 	for _, filename := range []string{"take.ogg", "notes.txt", "flac", ""} {
-		if got, ok := AudioMediaTypeForFilename(filename); ok {
-			t.Fatalf("media type for %q = %q, want none", filename, got)
-		}
+		got, ok := AudioMediaTypeForFilename(filename)
+		require.False(t, ok, "media type for %q = %q, want none", filename, got)
 	}
 }
 
@@ -55,8 +53,6 @@ func TestCanonicalAttachmentMediaType(t *testing.T) {
 		"image/jpg":    "image/jpeg",
 		"audio/ogg":    "audio/ogg",
 	} {
-		if got := CanonicalAttachmentMediaType(alias); got != want {
-			t.Fatalf("canonical %s = %q, want %q", alias, got, want)
-		}
+		require.Equal(t, want, CanonicalAttachmentMediaType(alias), "canonical %s", alias)
 	}
 }

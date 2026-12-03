@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -120,35 +119,22 @@ func TestStreamingTimeouts(t *testing.T) {
 				transport := HTTPTransport{Client: &http.Client{Timeout: tc.total, Transport: roundTripFunc(roundTrip)}}
 
 				start := time.Now()
-				resp, err := transport.StreamingDo(
-					ctx,
-					"https://example.test/respond",
-					[]byte(`{}`),
-					nil,
-					ServerSentEventsMediaType,
-				)
+				resp, err := transport.StreamingDo(ctx, "https://example.test/respond", []byte(`{}`), nil,
+					ServerSentEventsMediaType)
 				if err == nil {
 					err = ReadSSEEvents(ctx, resp.Body, func(SSEEvent) error {
 						time.Sleep(tc.processing) //nolint:omnaralint // Advance synctest's virtual clock.
 						return nil
 					})
 					require.NoError(t, resp.Body.Close())
-					if !closed {
-						t.Fatal("body was not closed")
-					}
+					require.True(t, closed, "body was not closed")
 				}
-				if !errors.Is(err, tc.want) {
-					t.Fatalf("error=%v want=%v", err, tc.want)
-				}
+				require.ErrorIs(t, err, tc.want, "error=%v want=%v", err, tc.want)
 				if !errors.Is(tc.want, errProviderIdleTimeout) && errors.Is(err, errProviderIdleTimeout) {
 					t.Fatalf("wrong timeout cause: %v", err)
 				}
-				if elapsed := time.Since(start); elapsed != tc.elapsed {
-					t.Fatalf("elapsed=%s want=%s", elapsed, tc.elapsed)
-				}
-				if requestCtx := <-requestContexts; requestCtx.Err() == nil {
-					t.Fatal("request context not released")
-				}
+				require.Equal(t, tc.elapsed, time.Since(start), "elapsed")
+				require.Error(t, (<-requestContexts).Err(), "request context not released")
 
 			})
 		})
@@ -177,21 +163,13 @@ func TestStreamingIdleTracksBytesWithinOneSSELine(t *testing.T) {
 				}, nil
 			})},
 		}
-		resp, err := transport.StreamingDo(
-			t.Context(),
-			"https://example.test/respond",
-			[]byte(`{}`),
-			nil,
-			ServerSentEventsMediaType,
-		)
+		resp, err := transport.StreamingDo(t.Context(), "https://example.test/respond", []byte(`{}`), nil,
+			ServerSentEventsMediaType)
 		require.NoError(t, err)
 		defer resp.Body.Close()
 		var events []SSEEvent
-		err = ReadSSEEvents(
-			t.Context(),
-			resp.Body,
-			func(event SSEEvent) error { events = append(events, event); return nil },
-		)
+		err = ReadSSEEvents(t.Context(), resp.Body,
+			func(event SSEEvent) error { events = append(events, event); return nil })
 		if err != nil || len(events) != 1 || events[0].Data != "fragmented event" {
 			t.Fatalf("events=%v error=%v", events, err)
 		}
@@ -214,13 +192,9 @@ func TestIdleBodyPreservesBytesAndErrors(t *testing.T) {
 				if n != 4 || string(buffer[:n]) != "last" || !errors.Is(err, cause) {
 					t.Fatalf("read=%q error=%v", buffer[:n], err)
 				}
-				if ctx.Err() == nil {
-					t.Fatal("terminal read did not release context")
-				}
+				require.Error(t, ctx.Err(), "terminal read did not release context")
 
-				if !errors.Is(context.Cause(ctx), context.Canceled) {
-					t.Fatalf("late timer replaced cleanup: %v", context.Cause(ctx))
-				}
+				require.ErrorIs(t, context.Cause(ctx), context.Canceled, "late timer replaced cleanup")
 			})
 		})
 	}
@@ -238,16 +212,10 @@ func TestIdleBodyCloseUnblocksRead(t *testing.T) {
 		go func() { var p [1]byte; _, err := body.Read(p[:]); done <- err }()
 		synctest.Wait()
 		require.NoError(t, body.Close())
-		if err := <-done; !errors.Is(err, context.Canceled) {
-			t.Fatalf("read error=%v", err)
-		}
-		if !closed {
-			t.Fatal("underlying body not closed")
-		}
+		require.ErrorIs(t, <-done, context.Canceled, "read error")
+		require.True(t, closed, "underlying body not closed")
 
-		if !errors.Is(context.Cause(ctx), context.Canceled) {
-			t.Fatalf("cause=%v", context.Cause(ctx))
-		}
+		require.ErrorIs(t, context.Cause(ctx), context.Canceled, "cause")
 	})
 }
 
@@ -268,12 +236,8 @@ func TestProviderIdleWatchJoinsExpiration(t *testing.T) {
 		}
 		close(release)
 		<-stopped
-		if stoppedEarly {
-			t.Fatal("stop returned while the expiration callback was still running")
-		}
-		if !errors.Is(context.Cause(ctx), errProviderIdleTimeout) {
-			t.Fatalf("cause=%v", context.Cause(ctx))
-		}
+		require.False(t, stoppedEarly, "stop returned while the expiration callback was still running")
+		require.ErrorIs(t, context.Cause(ctx), errProviderIdleTimeout, "cause")
 	})
 }
 
@@ -348,9 +312,7 @@ func TestIdleTimeoutClassification(t *testing.T) {
 					errors.Is(err, context.Canceled) {
 					t.Fatalf("classification=%+v error=%v", classified, err)
 				}
-				if model.IsAmbiguousProviderOutcome(err) != tc.ambiguous {
-					t.Fatalf("ambiguous=%v", err)
-				}
+				require.Equal(t, tc.ambiguous, model.IsAmbiguousProviderOutcome(err), "ambiguous=%v", err)
 				if !tc.headers &&
 					(classified.RequestID != "request-test" || classified.RetryAfter == nil ||
 						classified.RetryAfter.DeltaSeconds == nil || *classified.RetryAfter.DeltaSeconds != 17) {
@@ -427,23 +389,17 @@ func TestIdleTimeoutIsolatesHTTP2Streams(t *testing.T) {
 	idleError := make(chan error, 1)
 	go func() { _, err := io.ReadAll(idle.Body); idleError <- err; close(idleDone) }()
 	data, err := io.ReadAll(healthy.Body)
-	if err != nil || !strings.Contains(string(data), "data: complete") {
-		t.Fatalf("healthy body=%q error=%v", data, err)
-	}
-	if err := <-idleError; !errors.Is(err, errProviderIdleTimeout) {
-		t.Fatalf("idle error=%v", err)
-	}
+	require.NoError(t, err, "healthy body=%q", data)
+	require.Contains(t, string(data), "data: complete", "healthy body=%q", data)
+	require.ErrorIs(t, <-idleError, errProviderIdleTimeout, "idle error")
 	reused, err := transport.StreamingDo(ctx, server.URL+"/reused", []byte(`{}`), nil, ServerSentEventsMediaType)
 	require.NoError(t, err)
 	data, _, err = ReadAllAndClose(reused, 100)
-	if err != nil || string(data) != "data: reused\n\n" {
-		t.Fatalf("reused body=%q error=%v", data, err)
-	}
+	require.NoError(t, err, "reused body=%q", data)
+	require.Equal(t, "data: reused\n\n", string(data), "reused body=%q", data)
 	first := <-connections
 	for range 2 {
-		if next := <-connections; next != first {
-			t.Fatalf("expected one shared HTTP/2 connection: %q != %q", next, first)
-		}
+		require.Equal(t, first, <-connections, "expected one shared HTTP/2 connection")
 	}
 }
 
@@ -473,15 +429,13 @@ func TestIdleExpirationPreservesEarlierParentCancellation(t *testing.T) {
 					return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: body}, nil
 				}
 				transport := HTTPTransport{IdleTimeout: 3 * time.Second, Client: &http.Client{Transport: roundTripFunc(roundTrip)}}
-				resp, err := transport.StreamingDo(
-					ctx, "https://example.test/respond", []byte(`{}`), nil, ServerSentEventsMediaType,
-				)
+				resp, err := transport.StreamingDo(ctx, "https://example.test/respond", []byte(`{}`), nil,
+					ServerSentEventsMediaType)
 				if err == nil {
 					_, _, err = ReadAllAndClose(resp, 100)
 				}
-				if !errors.Is(err, context.Canceled) || errors.Is(err, errProviderIdleTimeout) {
-					t.Fatalf("earlier parent cancellation was replaced: %v", err)
-				}
+				require.ErrorIs(t, err, context.Canceled, "earlier parent cancellation was replaced")
+				require.NotErrorIs(t, err, errProviderIdleTimeout, "earlier parent cancellation was replaced")
 			})
 		})
 	}

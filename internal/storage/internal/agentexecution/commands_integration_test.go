@@ -68,11 +68,8 @@ func receiveCommand(
 	mode, text string,
 ) agentexecution.ReceivedContent {
 	t.Helper()
-	row, err := h.ReceiveContent(
-		t.Context(),
-		agentexecution.ReceiveContentInput{DeliveryMode: mode,
-			Content: []agentexecution.Content{{Kind: "text", Text: text}}},
-	)
+	row, err := h.ReceiveContent(t.Context(), agentexecution.ReceiveContentInput{DeliveryMode: mode,
+		Content: []agentexecution.Content{{Kind: "text", Text: text}}})
 	require.NoError(t, err)
 	return row
 }
@@ -82,10 +79,8 @@ func prepareCommand(t *testing.T, h *agentexecution.Handle, lease uuid.UUID) age
 	snapshot, err := h.LoadExecution(t.Context())
 	require.NoError(t, err)
 	require.NotNil(t, snapshot.Selection.Model)
-	prepared, err := h.PrepareModel(
-		t.Context(),
-		agentexecution.PrepareModelInput{RuntimeLockID: lease, Selected: *snapshot.Selection.Model},
-	)
+	prepared, err := h.PrepareModel(t.Context(),
+		agentexecution.PrepareModelInput{RuntimeLockID: lease, Selected: *snapshot.Selection.Model})
 	require.NoError(t, err)
 	require.True(t, prepared.Claimed)
 	return prepared
@@ -105,28 +100,22 @@ func commandResponse(reason modelenvelope.StopReason) modelenvelope.ResponseEnve
 }
 
 func TestExecutionSemanticCommands(t *testing.T) {
+	t.Parallel()
 	f, a, lease := commandFixture(t)
 	u, h := f.handle(t, a)
-	_, err := h.ActivateConfig(
-		t.Context(),
-		agentexecution.ActivateConfigInput{ConfigID: f.config, IdempotencyKey: "initial"},
-	)
+	_, err := h.ActivateConfig(t.Context(),
+		agentexecution.ActivateConfigInput{ConfigID: f.config, IdempotencyKey: "initial"})
 	require.NoError(t, err)
 	assertCommandState(t, u, h)
 	first := receiveCommand(t, h, "queued", "first")
 	second := receiveCommand(t, h, "queued", "second")
 	assertCommandState(t, u, h)
-	changed, err := h.ChangeBacklog(
-		t.Context(),
-		agentexecution.BacklogChange{ID: second.ID, DeliveryMode: "steering"},
-	)
+	changed, err := h.ChangeBacklog(t.Context(), agentexecution.BacklogChange{ID: second.ID, DeliveryMode: "steering"})
 	require.NoError(t, err)
 	require.True(t, changed)
 	assertCommandState(t, u, h)
-	changed, err = h.ChangeBacklog(
-		t.Context(),
-		agentexecution.BacklogChange{ID: first.ID, DeliveryMode: "queued", Cancel: true},
-	)
+	changed, err = h.ChangeBacklog(t.Context(),
+		agentexecution.BacklogChange{ID: first.ID, DeliveryMode: "queued", Cancel: true})
 	require.NoError(t, err)
 	require.True(t, changed)
 	assertCommandState(t, u, h)
@@ -139,10 +128,8 @@ func TestExecutionSemanticCommands(t *testing.T) {
 	prepared := prepareCommand(t, h, lease)
 	require.Equal(t, []uuid.UUID{second.ID}, prepared.Context.Opening.InputIDs)
 	assertCommandState(t, u, h)
-	replay, err := h.PrepareModel(
-		t.Context(),
-		agentexecution.PrepareModelInput{RuntimeLockID: lease, Selected: selected},
-	)
+	replay, err := h.PrepareModel(t.Context(),
+		agentexecution.PrepareModelInput{RuntimeLockID: lease, Selected: selected})
 	require.NoError(t, err)
 	require.False(t, replay.Created)
 	require.Equal(t, prepared.Context.ID, replay.Context.ID)
@@ -203,6 +190,7 @@ func TestExecutionSemanticCommands(t *testing.T) {
 }
 
 func TestExecutionCompactionCommands(t *testing.T) {
+	t.Parallel()
 	f, a, lease := commandFixture(t)
 	u, h := f.handle(t, a)
 	_, err := h.ActivateConfig(t.Context(), agentexecution.ActivateConfigInput{ConfigID: f.config})
@@ -272,8 +260,10 @@ func TestExecutionCompactionCommands(t *testing.T) {
 }
 
 func TestExecutionCommandFencing(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"expired", "canceled", "wrong"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			f, a, lease := commandFixture(t)
 			u, h := f.handle(t, a)
 			receiveCommand(t, h, "queued", "input")
@@ -294,10 +284,8 @@ UPDATE agent_runtime_locks SET cancel_requested_at=statement_timestamp() WHERE i
 				lease = uuid.New()
 			}
 			require.NoError(t, err)
-			_, err = h.PrepareModel(
-				t.Context(),
-				agentexecution.PrepareModelInput{RuntimeLockID: lease, Selected: *selected.Selection.Model},
-			)
+			_, err = h.PrepareModel(t.Context(),
+				agentexecution.PrepareModelInput{RuntimeLockID: lease, Selected: *selected.Selection.Model})
 			require.ErrorIs(t, err, storeerr.ErrRuntimeLockInactive)
 			require.ErrorIs(t, u.Commit(context.Background(), "failed fence"), agentexecution.ErrUnitAborted)
 		})
@@ -305,8 +293,10 @@ UPDATE agent_runtime_locks SET cancel_requested_at=statement_timestamp() WHERE i
 }
 
 func TestExecutionPreparationPreservesSourceLineage(t *testing.T) {
+	t.Parallel()
 	for _, tools := range []bool{false, true} {
 		t.Run(map[bool]string{false: "output_limit", true: "tools"}[tools], func(t *testing.T) {
+			t.Parallel()
 			f, a, lease := commandFixture(t)
 			u, h := f.handle(t, a)
 			older := receiveCommand(t, h, "queued", "older")
@@ -371,8 +361,10 @@ func TestExecutionPreparationPreservesSourceLineage(t *testing.T) {
 }
 
 func TestExecutionConfigAndCheckpointBoundaries(t *testing.T) {
+	t.Parallel()
 	for _, boundary := range []string{"config", "steering", "checkpoint"} {
 		t.Run(boundary, func(t *testing.T) {
+			t.Parallel()
 			f, a, lease := commandFixture(t)
 			u, h := f.handle(t, a)
 			receiveCommand(t, h, "queued", "input")
@@ -394,13 +386,8 @@ func TestExecutionConfigAndCheckpointBoundaries(t *testing.T) {
 				assertCommandState(t, u, h)
 				require.NoError(t, u.Commit(t.Context(), "before rejected command"))
 				u, h = f.handle(t, a)
-				_, err = h.PrepareModel(
-					t.Context(),
-					agentexecution.PrepareModelInput{
-						RuntimeLockID: lease,
-						Selected:      *selected.Selection.Model,
-					},
-				)
+				_, err = h.PrepareModel(t.Context(),
+					agentexecution.PrepareModelInput{RuntimeLockID: lease, Selected: *selected.Selection.Model})
 				require.ErrorIs(t, err, storeerr.ErrAgentNotAdvanceable)
 				require.NoError(t, u.Rollback(t.Context()))
 				u, h = f.handle(t, a)
@@ -443,6 +430,7 @@ func TestExecutionConfigAndCheckpointBoundaries(t *testing.T) {
 }
 
 func TestExecutionCoalescedPublication(t *testing.T) {
+	t.Parallel()
 	f, a, _ := commandFixture(t)
 	_, err := f.pool.Exec(t.Context(), `CREATE TABLE execution_publications(kind text,agent_id uuid);
  CREATE FUNCTION audit_execution_publication() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -457,63 +445,42 @@ audit_execution_publication();`)
 	require.NoError(t, err)
 	first := receiveCommand(t, h, "queued", "first")
 	second := receiveCommand(t, h, "queued", "second")
-	_, err = h.ChangeBacklog(
-		t.Context(),
-		agentexecution.BacklogChange{
-			ID:           second.ID,
-			DeliveryMode: "queued",
-			Position:     "before",
-			BeforeID:     first.ID,
-		},
-	)
+	_, err = h.ChangeBacklog(t.Context(), agentexecution.BacklogChange{
+		ID:           second.ID,
+		DeliveryMode: "queued",
+		Position:     "before",
+		BeforeID:     first.ID,
+	})
 	require.NoError(t, err)
 	var count int
-	require.NoError(
-		t,
-		u.DB().QueryRow(t.Context(), `SELECT count(*) FROM execution_publications`).Scan(&count),
-	)
+	require.NoError(t, u.DB().QueryRow(t.Context(), `SELECT count(*) FROM execution_publications`).Scan(&count))
 	require.Zero(t, count)
 	require.NoError(t, u.Commit(t.Context(), "coalesced"))
-	require.NoError(
-		t,
-		f.pool.QueryRow(t.Context(), `SELECT count(*) FROM execution_publications`).Scan(&count),
-	)
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM execution_publications`).Scan(&count))
 	require.Equal(t, 2, count)
 	var age time.Time
-	require.NoError(
-		t,
-		f.pool.QueryRow(t.Context(), `SELECT ready_at FROM agent_wakeups WHERE agent_id=$1`, a).Scan(&age),
-	)
+	require.NoError(t,
+		f.pool.QueryRow(t.Context(), `SELECT ready_at FROM agent_wakeups WHERE agent_id=$1`, a).Scan(&age))
 	u, h = f.handle(t, a)
 	third := receiveCommand(t, h, "steering", "third")
 	require.NoError(t, u.Commit(t.Context(), "preserve ready age"))
 	var after time.Time
-	require.NoError(
-		t,
-		f.pool.QueryRow(t.Context(), `SELECT ready_at FROM agent_wakeups WHERE agent_id=$1`, a).Scan(&after),
-	)
+	require.NoError(t,
+		f.pool.QueryRow(t.Context(), `SELECT ready_at FROM agent_wakeups WHERE agent_id=$1`, a).Scan(&after))
 	require.True(t, age.Equal(after))
 	u, h = f.handle(t, a)
-	changed, err := h.ChangeBacklog(
-		t.Context(),
-		agentexecution.BacklogChange{ID: third.ID, DeliveryMode: "steering"},
-	)
+	changed, err := h.ChangeBacklog(t.Context(), agentexecution.BacklogChange{ID: third.ID, DeliveryMode: "steering"})
 	require.NoError(t, err)
 	require.False(t, changed)
 	var before int
-	require.NoError(
-		t,
-		u.DB().QueryRow(t.Context(), `SELECT count(*) FROM execution_publications`).Scan(&before),
-	)
+	require.NoError(t, u.DB().QueryRow(t.Context(), `SELECT count(*) FROM execution_publications`).Scan(&before))
 	require.NoError(t, u.Commit(t.Context(), "no-op publication"))
-	require.NoError(
-		t,
-		f.pool.QueryRow(t.Context(), `SELECT count(*) FROM execution_publications`).Scan(&count),
-	)
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM execution_publications`).Scan(&count))
 	require.Equal(t, before, count)
 }
 
 func TestExecutionCheckpointRejectsCutBatch(t *testing.T) {
+	t.Parallel()
 	f, a, lease := commandFixture(t)
 	u, h := f.handle(t, a)
 	receiveCommand(t, h, "queued", "input")
@@ -529,15 +496,12 @@ func TestExecutionCheckpointRejectsCutBatch(t *testing.T) {
 			ToolInput:      json.RawMessage(`{}`),
 		},
 	}
-	output, err := h.AcceptOutput(
-		t.Context(),
-		agentexecution.AcceptOutputInput{
-			ContextID:     normal.Context.ID,
-			RuntimeLockID: lease,
-			Response:      response,
-			Tools:         []agentexecution.ToolProposal{{ProviderCallID: "call", Type: "custom"}},
-		},
-	)
+	output, err := h.AcceptOutput(t.Context(), agentexecution.AcceptOutputInput{
+		ContextID:     normal.Context.ID,
+		RuntimeLockID: lease,
+		Response:      response,
+		Tools:         []agentexecution.ToolProposal{{ProviderCallID: "call", Type: "custom"}},
+	})
 	require.NoError(t, err)
 	require.NoError(t, u.Commit(t.Context(), "tool proposal before checkpoint"))
 	f.complete(t, a, normal.Context.TurnID, output.Tools[0].ID, 3)
@@ -554,38 +518,31 @@ func TestExecutionCheckpointRejectsCutBatch(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, u.Commit(t.Context(), "before rejected command"))
 	u, h = f.handle(t, a)
-	_, err = h.PublishCheckpoint(
-		t.Context(),
-		agentexecution.PublishCheckpointInput{ContextID: compact.Model.Context.ID,
-			RuntimeLockID: lease,
-			Summary:       "unsafe",
-			Evidence: agentexecution.ModelEvidence{APIFormat: "openai-responses",
-				APIVariant: "default"}},
-	)
+	_, err = h.PublishCheckpoint(t.Context(), agentexecution.PublishCheckpointInput{ContextID: compact.Model.Context.ID,
+		RuntimeLockID: lease,
+		Summary:       "unsafe",
+		Evidence: agentexecution.ModelEvidence{APIFormat: "openai-responses",
+			APIVariant: "default"}})
 	require.NoError(t, u.Rollback(t.Context()))
 	u, h = f.handle(t, a)
 	require.ErrorContains(t, err, "boundary is unsafe")
 	assertCommandState(t, u, h)
 	var count int
-	require.NoError(
-		t,
-		u.DB().
-			QueryRow(t.Context(), `SELECT count(*) FROM context_checkpoints WHERE agent_id=$1`, a).
-			Scan(&count),
-	)
+	require.NoError(t, u.DB().
+		QueryRow(t.Context(), `SELECT count(*) FROM context_checkpoints WHERE agent_id=$1`, a).
+		Scan(&count))
 	require.Zero(t, count)
 }
 
 func TestExecutionQueueDeadlineAndOwnership(t *testing.T) {
+	t.Parallel()
 	f, a, lease := commandFixture(t)
 	u, h := f.handle(t, a)
 	receiveCommand(t, h, "queued", "input")
 	require.NoError(t, u.Commit(t.Context(), "owned queue"))
 	var count int
-	require.NoError(
-		t,
-		f.pool.QueryRow(t.Context(), `SELECT count(*) FROM agent_wakeups WHERE agent_id=$1`, a).Scan(&count),
-	)
+	require.NoError(t,
+		f.pool.QueryRow(t.Context(), `SELECT count(*) FROM agent_wakeups WHERE agent_id=$1`, a).Scan(&count))
 	require.Zero(t, count)
 	u, h = f.handle(t, a)
 	_, err := u.DB().
@@ -596,14 +553,11 @@ hour',statement_timestamp())`, a)
 	_, err = h.AdmitInputs(t.Context())
 	require.NoError(t, err)
 	normal := prepareCommand(t, h, lease)
-	_, err = h.FailModel(
-		t.Context(),
-		agentexecution.ModelFailure{ContextID: normal.Context.ID, RuntimeLockID: lease,
-			Recovery:     agentexecution.RecoveryRetry,
-			RetryDelay:   time.Hour,
-			ErrorKind:    "transient",
-			ErrorMessage: "retry"},
-	)
+	_, err = h.FailModel(t.Context(), agentexecution.ModelFailure{ContextID: normal.Context.ID, RuntimeLockID: lease,
+		Recovery:     agentexecution.RecoveryRetry,
+		RetryDelay:   time.Hour,
+		ErrorKind:    "transient",
+		ErrorMessage: "retry"})
 	require.NoError(t, err)
 	pending, err := h.LoadExecution(t.Context())
 	require.NoError(t, err)
@@ -611,33 +565,29 @@ hour',statement_timestamp())`, a)
 	require.NoError(t, err)
 	require.NoError(t, u.Commit(t.Context(), "future delivery"))
 	var ready time.Time
-	require.NoError(
-		t,
-		f.pool.QueryRow(t.Context(), `SELECT ready_at FROM agent_wakeups WHERE agent_id=$1`, a).Scan(&ready),
-	)
+	require.NoError(t,
+		f.pool.QueryRow(t.Context(), `SELECT ready_at FROM agent_wakeups WHERE agent_id=$1`, a).Scan(&ready))
 	require.True(t, ready.Equal(pending.Selection.Model.ReadyAt))
 	u, h = f.handle(t, a)
 	receiveCommand(t, h, "queued", "queued later")
 	require.NoError(t, u.Commit(t.Context(), "retain retry deadline"))
 	var later time.Time
-	require.NoError(
-		t,
-		f.pool.QueryRow(t.Context(), `SELECT ready_at FROM agent_wakeups WHERE agent_id=$1`, a).Scan(&later),
-	)
+	require.NoError(t,
+		f.pool.QueryRow(t.Context(), `SELECT ready_at FROM agent_wakeups WHERE agent_id=$1`, a).Scan(&later))
 	require.True(t, ready.Equal(later))
 	u, h = f.handle(t, a)
 	receiveCommand(t, h, "steering", "interrupt")
 	require.NoError(t, u.Commit(t.Context(), "steering delivery"))
-	require.NoError(
-		t,
-		f.pool.QueryRow(t.Context(), `SELECT ready_at FROM agent_wakeups WHERE agent_id=$1`, a).Scan(&later),
-	)
+	require.NoError(t,
+		f.pool.QueryRow(t.Context(), `SELECT ready_at FROM agent_wakeups WHERE agent_id=$1`, a).Scan(&later))
 	require.True(t, later.Before(ready))
 }
 
 func TestExecutionPreparationRevalidatesAfterBlockedConfig(t *testing.T) {
+	t.Parallel()
 	for _, boundary := range []string{"retry", "checkpoint"} {
 		t.Run(boundary, func(t *testing.T) {
+			t.Parallel()
 			f, a, lease := commandFixture(t)
 			u, h := f.handle(t, a)
 			receiveCommand(t, h, "queued", "input")
@@ -652,9 +602,8 @@ func TestExecutionPreparationRevalidatesAfterBlockedConfig(t *testing.T) {
 			} else {
 				failure.Recovery = agentexecution.RecoveryCompact
 				compact,
-					err := h.BeginCompaction(t.Context(),
-					agentexecution.BeginCompactionInput{Failure: failure,
-						SourceEnd: model.Context.InputEventSequence})
+					err := h.BeginCompaction(t.Context(), agentexecution.BeginCompactionInput{Failure: failure,
+					SourceEnd: model.Context.InputEventSequence})
 				require.NoError(t, err)
 				_, err = h.PublishCheckpoint(t.Context(),
 					agentexecution.PublishCheckpointInput{ContextID: compact.Model.Context.ID,
@@ -669,10 +618,7 @@ func TestExecutionPreparationRevalidatesAfterBlockedConfig(t *testing.T) {
 			require.NotNil(t, selected.Selection.Model)
 			require.NoError(t, u.Commit(t.Context(), "candidate"))
 			writer, writerHandle := f.handle(t, a)
-			_, err = writerHandle.ActivateConfig(
-				t.Context(),
-				agentexecution.ActivateConfigInput{ConfigID: f.config},
-			)
+			_, err = writerHandle.ActivateConfig(t.Context(), agentexecution.ActivateConfigInput{ConfigID: f.config})
 			require.NoError(t, err)
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
@@ -698,8 +644,7 @@ func prepareBlockedCandidate(ctx context.Context,
 		return err
 	}
 	defer func() { _ = unit.Rollback(context.WithoutCancel(ctx)) }()
-	plan, err := unit.PlanAgents(ctx, []lifecyclelock.AgentRef{{ProjectID: f.project, AgentID: a}},
-		nil)
+	plan, err := unit.PlanAgents(ctx, []lifecyclelock.AgentRef{{ProjectID: f.project, AgentID: a}}, nil)
 	if err != nil {
 		return err
 	}
@@ -713,14 +658,12 @@ func prepareBlockedCandidate(ctx context.Context,
 	if err != nil {
 		return err
 	}
-	_, err = handle.PrepareModel(
-		ctx,
-		agentexecution.PrepareModelInput{RuntimeLockID: lease, Selected: decision},
-	)
+	_, err = handle.PrepareModel(ctx, agentexecution.PrepareModelInput{RuntimeLockID: lease, Selected: decision})
 	return err
 }
 
 func TestExecutionFenceSamplesTimeAfterRuntimeLock(t *testing.T) {
+	t.Parallel()
 	f, a, lease := commandFixture(t)
 	unit, h := f.handle(t, a)
 	receiveCommand(t, h, "queued", "input")
@@ -757,8 +700,10 @@ SELECT count(*) FROM model_call_contexts WHERE agent_id=$1`, a).Scan(&contexts))
 }
 
 func TestExecutionCompactionReplayDoesNotAdmitNewInputs(t *testing.T) {
+	t.Parallel()
 	for _, phase := range []string{"started", "checkpoint", "preempted"} {
 		t.Run(phase, func(t *testing.T) {
+			t.Parallel()
 			f, a, lease := commandFixture(t)
 			u, h := f.handle(t, a)
 			receiveCommand(t, h, "queued", "work")
@@ -778,10 +723,7 @@ func TestExecutionCompactionReplayDoesNotAdmitNewInputs(t *testing.T) {
 			if phase == "checkpoint" {
 				_, err = h.PublishCheckpoint(t.Context(), agentexecution.PublishCheckpointInput{
 					ContextID: first.Model.Context.ID, RuntimeLockID: lease, Summary: "summary",
-					Evidence: agentexecution.ModelEvidence{
-						APIFormat:  "openai-responses",
-						APIVariant: "default",
-					}})
+					Evidence: agentexecution.ModelEvidence{APIFormat: "openai-responses", APIVariant: "default"}})
 				require.NoError(t, err)
 			}
 			receiveCommand(t, h, "steering", "later")
@@ -801,37 +743,33 @@ func TestExecutionCompactionReplayDoesNotAdmitNewInputs(t *testing.T) {
 }
 
 func TestExecutionContentRejectsDatabaseUnsafeValues(t *testing.T) {
+	t.Parallel()
 	for _, content := range []agentexecution.Content{
 		{Kind: "text", Text: "before\x00after"},
 		{Kind: "structured_data", Data: json.RawMessage(`{"value":"before\u0000after"}`)},
 		{Kind: "text", Text: "safe", Metadata: json.RawMessage(`{"key":"before\u0000after"}`)},
 	} {
 		t.Run(content.Kind+string(content.Metadata), func(t *testing.T) {
+			t.Parallel()
 			f, a, _ := commandFixture(t)
 			u, h := f.handle(t, a)
-			_, err := h.ReceiveContent(
-				t.Context(),
-				agentexecution.ReceiveContentInput{
-					DeliveryMode: "queued",
-					Content:      []agentexecution.Content{content},
-				},
-			)
+			_, err := h.ReceiveContent(t.Context(), agentexecution.ReceiveContentInput{
+				DeliveryMode: "queued",
+				Content:      []agentexecution.Content{content},
+			})
 			require.ErrorContains(t, err, "U+0000")
 			require.Error(t, u.Commit(t.Context(), "unsafe content"))
 			var count int
-			require.NoError(
-				t,
-				f.pool.QueryRow(t.Context(),
-					`SELECT count(*) FROM agent_inputs WHERE agent_id=$1 AND input_kind='content'`,
-					a).
-					Scan(&count),
-			)
+			require.NoError(t, f.pool.QueryRow(t.Context(),
+				`SELECT count(*) FROM agent_inputs WHERE agent_id=$1 AND input_kind='content'`, a).
+				Scan(&count))
 			require.Zero(t, count)
 		})
 	}
 }
 
 func TestExecutionPreparationOwnsCachedLineage(t *testing.T) {
+	t.Parallel()
 	f, a, lease := commandFixture(t)
 	u, h := f.handle(t, a)
 	input := receiveCommand(t, h, "queued", "initial")
@@ -854,6 +792,7 @@ func TestExecutionPreparationOwnsCachedLineage(t *testing.T) {
 }
 
 func TestExecutionArchiveHistoryDoesNotDependOnReads(t *testing.T) {
+	t.Parallel()
 	f, a, _ := commandFixture(t)
 	u, h := f.handle(t, a)
 	receiveCommand(t, h, "queued", "initial")
@@ -870,10 +809,9 @@ func TestExecutionArchiveHistoryDoesNotDependOnReads(t *testing.T) {
 		_, err = h.Archive(t.Context(), uuid.Nil)
 		require.NoError(t, err)
 		var history string
-		require.NoError(t,
-			u.DB().QueryRow(t.Context(),
-				`SELECT coalesce(jsonb_agg(jsonb_build_object('event',to_jsonb(e)-ARRAY['id','agent_input_id','idempotency_key','created_at'],'input',to_jsonb(i)-ARRAY['id','queued_at','admitted_at','resolved_at','canceled_at','admitted_event_id']) ORDER BY e.sequence),'[]')::text FROM agent_events e LEFT JOIN agent_inputs i ON i.id=e.agent_input_id WHERE e.agent_id=$1`,
-				a).Scan(&history))
+		require.NoError(t, u.DB().QueryRow(t.Context(),
+			`SELECT coalesce(jsonb_agg(jsonb_build_object('event',to_jsonb(e)-ARRAY['id','agent_input_id','idempotency_key','created_at'],'input',to_jsonb(i)-ARRAY['id','queued_at','admitted_at','resolved_at','canceled_at','admitted_event_id']) ORDER BY e.sequence),'[]')::text FROM agent_events e LEFT JOIN agent_inputs i ON i.id=e.agent_input_id WHERE e.agent_id=$1`,
+			a).Scan(&history))
 		histories = append(histories, history)
 		require.NoError(t, u.Rollback(t.Context()))
 	}

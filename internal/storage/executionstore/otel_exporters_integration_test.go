@@ -114,16 +114,15 @@ func TestOtelExportersQueueFinishedTurnsAndClaimDeliveries(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	projectExporter := createOtelExporterForTest(t, fixture,
-		otelconfig.Settings{
-			Endpoint: "https://otel.example.com/v1/traces", Variant: oteltrace.VariantLangfuse, SamplePercent: 100,
-			Encoding:           oteltrace.EncodingProtobuf,
-			AuthKind:           otelconfig.AuthKindBasic,
-			AuthOptions:        otelconfig.AuthOptions{Username: "pk-lf-123"},
-			CredentialSecretID: secret.ID,
-			Headers:            map[string]string{"x-langfuse-ingestion-version": "4"},
-			SecretHeaders:      map[string]uuid.UUID{"x-extra-auth": extraSecret.ID},
-		})
+	projectExporter := createOtelExporterForTest(t, fixture, otelconfig.Settings{
+		Endpoint: "https://otel.example.com/v1/traces", Variant: oteltrace.VariantLangfuse, SamplePercent: 100,
+		Encoding:           oteltrace.EncodingProtobuf,
+		AuthKind:           otelconfig.AuthKindBasic,
+		AuthOptions:        otelconfig.AuthOptions{Username: "pk-lf-123"},
+		CredentialSecretID: secret.ID,
+		Headers:            map[string]string{"x-langfuse-ingestion-version": "4"},
+		SecretHeaders:      map[string]uuid.UUID{"x-extra-auth": extraSecret.ID},
+	})
 	// Exporters on the same project are additive: each gets its own delivery.
 	secondExporter := createOtelExporterForTest(t, fixture,
 		otelconfig.Settings{Endpoint: "https://second.example.com/v1/traces", SamplePercent: 100})
@@ -161,8 +160,7 @@ func TestOtelExportersQueueFinishedTurnsAndClaimDeliveries(t *testing.T) {
 	require.NoError(t, err)
 	_, err = store.ClaimOtelExportDelivery(ctx, 4)
 	require.ErrorIs(t, err, storeerr.ErrNotFound)
-	require.ElementsMatch(t,
-		[]uuid.UUID{projectExporter.ID, secondExporter.ID},
+	require.ElementsMatch(t, []uuid.UUID{projectExporter.ID, secondExporter.ID},
 		[]uuid.UUID{first.ExporterID, second.ExporterID})
 	require.NotEqual(t, first.ClaimToken, second.ClaimToken)
 	for _, delivery := range []executionstore.OtelExportDelivery{first, second} {

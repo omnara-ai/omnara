@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func identityResponse(path string) string {
@@ -101,9 +103,8 @@ func TestCheckAppIdentityDisplayNameFallback(t *testing.T) {
 		}
 	})
 	identity, err := client.CheckAppIdentity(t.Context())
-	if err != nil || identity.DisplayName != "helper[bot]" {
-		t.Fatalf("missing App name must preserve discovery: %+v %v", identity, err)
-	}
+	require.NoError(t, err, "missing App name must preserve discovery: %+v", identity)
+	require.Equal(t, "helper[bot]", identity.DisplayName, "missing App name must preserve discovery: %+v", identity)
 }
 
 func TestCheckAppIdentityRejectsUnverifiedFacts(t *testing.T) {
@@ -159,9 +160,7 @@ func TestCheckAppIdentityRejectsUnverifiedFacts(t *testing.T) {
 			if strings.HasPrefix(tc.path, "/users/") || strings.HasSuffix(tc.path, "/access_tokens") {
 				want = 1
 			}
-			if revoked.Load() != want {
-				t.Fatalf("cleanup attempts=%d want=%d", revoked.Load(), want)
-			}
+			require.Equal(t, want, revoked.Load(), "cleanup attempts")
 		})
 	}
 }
@@ -189,9 +188,8 @@ func TestCheckAppIdentityTokenFailureAndPreSendFence(t *testing.T) {
 		}
 		_, err := client.CheckAppIdentity(t.Context())
 		if fence {
-			if !errors.Is(err, blocked) || tokenRequests.Load() != 0 {
-				t.Fatalf("trusted pre-send failure must prevent token request: %v", err)
-			}
+			require.ErrorIs(t, err, blocked, "trusted pre-send failure must prevent token request")
+			require.Equal(t, int32(0), tokenRequests.Load(), "trusted pre-send failure must prevent token request")
 		} else {
 			var apiErr *APIError
 			if !errors.As(err, &apiErr) || apiErr.Code != TransientFailure || tokenRequests.Load() != 1 ||
@@ -230,9 +228,7 @@ func TestCheckAppIdentityCleanupFailurePreservesResult(t *testing.T) {
 					}
 				})
 				identity, err := client.CheckAppIdentity(t.Context())
-				if revoked.Load() != 1 {
-					t.Fatalf("cleanup must make one bounded attempt, got %d", revoked.Load())
-				}
+				require.Equal(t, int32(1), revoked.Load(), "cleanup must make one bounded attempt")
 				if lookupFails {
 					var apiErr *APIError
 					if !errors.As(err, &apiErr) || apiErr.Code != PermanentFailure || apiErr.StatusCode != http.StatusNotFound {
@@ -286,13 +282,10 @@ func TestCheckAppIdentityCleanupHonorsOperationContext(t *testing.T) {
 				return attempt.Err()
 			}
 			identity, err := client.CheckAppIdentity(ctx)
-			if calls != cancelAt || revoked.Load() != 0 {
-				t.Fatal("cleanup bypassed cancellation or the pre-send hook")
-			}
+			require.Equal(t, cancelAt, calls, "cleanup bypassed cancellation or the pre-send hook")
+			require.Equal(t, int32(0), revoked.Load(), "cleanup bypassed cancellation or the pre-send hook")
 			if cancelAt == 4 {
-				if !errors.Is(err, context.Canceled) {
-					t.Fatalf("lookup cancellation was lost: %v", err)
-				}
+				require.ErrorIs(t, err, context.Canceled, "lookup cancellation was lost: %v", err)
 			} else if err != nil || identity.BotUserID != 999 {
 				t.Fatalf("cleanup cancellation replaced verified facts: %+v %v", identity, err)
 			}

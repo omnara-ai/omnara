@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
 
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/model/anthropicmessages"
@@ -137,9 +138,7 @@ func TestLivePromptCacheSecondTurnReadsTheFirstTurnsPrefix(t *testing.T) {
 			if r.writesCache && first.Usage.CacheWriteTokens == 0 {
 				t.Fatalf("first turn wrote nothing to the cache: %+v", first.Usage)
 			}
-			if second.Usage.CacheReadTokens == 0 {
-				t.Fatalf("second turn read nothing from the cache: %+v", second.Usage)
-			}
+			require.NotEqual(t, 0, second.Usage.CacheReadTokens, "second turn read nothing from the cache: %+v", second.Usage)
 			if r.writesCache && second.Usage.CacheReadTokens < first.Usage.CacheWriteTokens {
 				t.Fatalf("second turn reused less than the first turn's prefix: first=%+v second=%+v", first.Usage, second.Usage)
 			}
@@ -163,10 +162,8 @@ func liveConversationPair(t *testing.T, client model.Client) (model.Response, mo
 		},
 	}
 	first := liveRespond(t, client, bundle)
-	bundle.Messages = append(bundle.Messages,
-		liveTextMessage(modelprotocol.RoleAssistant, 20, first.Text()),
-		liveTextMessage(modelprotocol.RoleUser, 30, "Reply with the single word again."),
-	)
+	bundle.Messages = append(bundle.Messages, liveTextMessage(modelprotocol.RoleAssistant, 20, first.Text()),
+		liveTextMessage(modelprotocol.RoleUser, 30, "Reply with the single word again."))
 	return first, liveRespond(t, client, bundle)
 }
 
@@ -178,14 +175,10 @@ func liveRespond(t *testing.T, client model.Client, bundle modelcontext.Bundle) 
 		Context: bundle,
 		Policy:  model.RequestPolicy{MaxOutputTokens: 16},
 	})
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
+	require.NoError(t, err, "prepare")
 	modeltest.RequireSafetyIdentifier(t, prepared.Body)
 	response, err := client.Respond(ctx, model.Request{ProviderRequest: prepared.Body})
-	if err != nil {
-		t.Fatalf("respond: %v", err)
-	}
+	require.NoError(t, err, "respond")
 	return response
 }
 

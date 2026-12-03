@@ -102,9 +102,8 @@ UPDATE tool_calls SET state='running',runtime_lock_id=$2 WHERE agent_id=$1 AND p
 `, agent, lease)
 	require.NoError(t, err)
 	var raw []byte
-	query := integrationdb.GeneratedQuery(
-		t, "internal/executiondb/commands_runtime.sql.go", "ListExecutionUnfinishedTools",
-	)
+	query := integrationdb.GeneratedQuery(t, "internal/executiondb/commands_runtime.sql.go",
+		"ListExecutionUnfinishedTools")
 	require.NoError(t, tx.QueryRow(t.Context(), "EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) "+query, agent,
 		nil, lease).Scan(&raw))
 	t.Logf("running tools plan=%s", raw)
@@ -115,6 +114,7 @@ UPDATE tool_calls SET state='running',runtime_lock_id=$2 WHERE agent_id=$1 AND p
 }
 
 func TestContextInsertAvoidsSharedScopeLocks(t *testing.T) {
+	t.Parallel()
 	f := migratedExecutionFixture(t)
 	_, err := f.pool.Exec(t.Context(), `CREATE EXTENSION pageinspect`)
 	require.NoError(t, err)
@@ -220,6 +220,7 @@ SET LOCAL plan_cache_mode=force_generic_plan`)
 }
 
 func TestBudgetSpendFollowsTheTopLevelAgent(t *testing.T) {
+	t.Parallel()
 	f := migratedExecutionFixture(t)
 	ctx := t.Context()
 	profile := func(name string) uuid.UUID {
@@ -305,6 +306,7 @@ WHERE org_id=$1 AND project_id=$2 AND agent_profile_id IS NULL AND agent_id IS N
 }
 
 func TestMergeKeepsDrainingOtherOrgsWhenOneOrgsTotalsOutgrowACallsCost(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	large := migratedExecutionFixture(t)
 	_, err := large.pool.Exec(ctx, `UPDATE orgs SET idempotency_key='idem-large-org' WHERE id=$1`, large.org)

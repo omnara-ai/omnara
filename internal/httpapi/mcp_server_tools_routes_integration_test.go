@@ -6,23 +6,21 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/testutil"
+	"github.com/stretchr/testify/require"
 )
 
 func TestListMCPServerToolsUsesProjectSecretForBearerAuth(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := openIntegrationDB(t, ctx)
-	handler := newIntegrationServer(
-		pool,
-		WithAgentConfigOptions(agentconfig.CompileOptions{AllowInsecureLocalMCPHTTP: true}),
-	)
+	handler := newIntegrationServer(pool,
+		WithAgentConfigOptions(agentconfig.CompileOptions{AllowInsecureLocalMCPHTTP: true}))
 	project := bootstrapPublicHTTPProject(t, handler, "mcp-server-tools")
 	upstream := httptest.NewServer(fakeMCPToolServer{
 		t:        t,
@@ -42,10 +40,9 @@ func TestListMCPServerToolsUsesProjectSecretForBearerAuth(t *testing.T) {
 		"", http.StatusCreated, authHeaders(project.AdminToken))
 	awsSecretID := testutil.RequireType[string](t, awsSecret["id"])
 
-	response := requestJSONWithHeaders(t, handler, http.MethodPost,
-		project.ProjectPath+"/mcp-servers/tools",
-		`{"url":"`+upstream.URL+`/mcp","auth":{"type":"bearer","secret_id":"`+secretID+`"}}`,
-		"", http.StatusOK, authHeaders(project.AdminToken))
+	response := requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/mcp-servers/tools",
+		`{"url":"`+upstream.URL+`/mcp","auth":{"type":"bearer","secret_id":"`+secretID+`"}}`, "", http.StatusOK,
+		authHeaders(project.AdminToken))
 	tools := testutil.RequireType[[]any](t, response["tools"])
 	if len(tools) != 1 || testutil.RequireType[map[string]any](t, tools[0])["name"] != "search" {
 		t.Fatalf("tools = %+v", response)
@@ -55,52 +52,42 @@ func TestListMCPServerToolsUsesProjectSecretForBearerAuth(t *testing.T) {
 	}
 	var cachedTools string
 	var cachedWithSecret bool
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 SELECT catalog.tools_snapshot::text, catalog.secret_id IS NOT NULL
 FROM mcp_server_catalogs catalog
 WHERE catalog.endpoint_url = $1
-`, upstream.URL+"/mcp").Scan(&cachedTools, &cachedWithSecret); err != nil {
-		t.Fatalf("tool discovery did not populate the shared catalog: %v", err)
-	}
-	if !strings.Contains(cachedTools, `"search"`) || !cachedWithSecret {
-		t.Fatalf("cached catalog = %s (secret keyed %t)", cachedTools, cachedWithSecret)
-	}
+`, upstream.URL+"/mcp").Scan(&cachedTools, &cachedWithSecret), "tool discovery did not populate the shared catalog")
+	require.Contains(t, cachedTools, `"search"`, "cached catalog")
+	require.True(t, cachedWithSecret, "cached catalog")
 
-	unauthenticated := requestJSONWithHeaders(t, handler, http.MethodPost,
-		project.ProjectPath+"/mcp-servers/tools",
-		`{"url":"`+upstream.URL+`/mcp","auth":{"type":"none"}}`,
-		"", http.StatusUnprocessableEntity, authHeaders(project.AdminToken))
+	unauthenticated := requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/mcp-servers/tools",
+		`{"url":"`+upstream.URL+`/mcp","auth":{"type":"none"}}`, "", http.StatusUnprocessableEntity,
+		authHeaders(project.AdminToken))
 	if unauthenticated["code"] != "unprocessable" ||
 		testutil.RequireType[map[string]any](t, unauthenticated["auth"])["type"] != "bearer" {
 		t.Fatalf("unauthenticated response = %+v", unauthenticated)
 	}
 
-	wrongKind := requestJSONWithHeaders(t, handler, http.MethodPost,
-		project.ProjectPath+"/mcp-servers/tools",
-		`{"url":"`+upstream.URL+`/mcp","auth":{"type":"bearer","secret_id":"`+awsSecretID+`"}}`,
-		"", http.StatusBadRequest, authHeaders(project.AdminToken))
+	wrongKind := requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/mcp-servers/tools",
+		`{"url":"`+upstream.URL+`/mcp","auth":{"type":"bearer","secret_id":"`+awsSecretID+`"}}`, "",
+		http.StatusBadRequest, authHeaders(project.AdminToken))
 	if wrongKind["code"] != "invalid_request" {
 		t.Fatalf("wrong kind response = %+v", wrongKind)
 	}
 
 	missingSecretID, err := publicid.Encode(publicid.KindSecret, uuid.New())
-	if err != nil {
-		t.Fatalf("encode secret id: %v", err)
-	}
-	requestJSONWithHeaders(t, handler, http.MethodPost,
-		project.ProjectPath+"/mcp-servers/tools",
-		`{"url":"`+upstream.URL+`/mcp","auth":{"type":"bearer","secret_id":"`+missingSecretID+`"}}`,
-		"", http.StatusNotFound, authHeaders(project.AdminToken))
+	require.NoError(t, err, "encode secret id")
+	requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/mcp-servers/tools",
+		`{"url":"`+upstream.URL+`/mcp","auth":{"type":"bearer","secret_id":"`+missingSecretID+`"}}`, "",
+		http.StatusNotFound, authHeaders(project.AdminToken))
 }
 
 func TestListMCPServerToolsUsesProjectSecretForOAuthAuth(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := openIntegrationDB(t, ctx)
-	handler := newIntegrationServer(
-		pool,
-		WithAgentConfigOptions(agentconfig.CompileOptions{AllowInsecureLocalMCPHTTP: true}),
-	)
+	handler := newIntegrationServer(pool,
+		WithAgentConfigOptions(agentconfig.CompileOptions{AllowInsecureLocalMCPHTTP: true}))
 	project := bootstrapPublicHTTPProject(t, handler, "mcp-server-tools-oauth")
 	upstream := httptest.NewServer(fakeMCPToolServer{
 		t:        t,
@@ -115,10 +102,9 @@ func TestListMCPServerToolsUsesProjectSecretForOAuthAuth(t *testing.T) {
 		"", http.StatusCreated, authHeaders(project.AdminToken))
 	secretID := testutil.RequireType[string](t, secret["id"])
 
-	response := requestJSONWithHeaders(t, handler, http.MethodPost,
-		project.ProjectPath+"/mcp-servers/tools",
-		`{"url":"`+upstream.URL+`/mcp","auth":{"type":"oauth","secret_id":"`+secretID+`"}}`,
-		"", http.StatusOK, authHeaders(project.AdminToken))
+	response := requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/mcp-servers/tools",
+		`{"url":"`+upstream.URL+`/mcp","auth":{"type":"oauth","secret_id":"`+secretID+`"}}`, "", http.StatusOK,
+		authHeaders(project.AdminToken))
 	tools := testutil.RequireType[[]any](t, response["tools"])
 	if len(tools) != 1 || testutil.RequireType[map[string]any](t, tools[0])["name"] != "search" {
 		t.Fatalf("tools = %+v", response)

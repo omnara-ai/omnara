@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	httpauth "github.com/omnara-ai/omnara/internal/httpapi/auth"
+	"github.com/stretchr/testify/require"
 )
 
 func (e *serviceE2EEnvironment) newAPIRequest(
@@ -80,9 +81,7 @@ func (e *serviceE2EEnvironment) newJSONAPIRequest(
 		reader = bytes.NewReader(mustJSON(body))
 	}
 	req, err := e.newAPIRequest(ctx, method, path, reader)
-	if err != nil {
-		t.Fatalf("new request: %v", err)
-	}
+	require.NoError(t, err, "new request")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -96,20 +95,12 @@ func doServiceJSONRequest(t *testing.T, req *http.Request, want int) map[string]
 	t.Helper()
 	method, path := req.Method, req.URL.RequestURI()
 	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("%s %s: %v", method, path, err)
-	}
+	require.NoError(t, err, "%s %s", method, path)
 	defer resp.Body.Close()
 	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatalf("read %s %s response: %v", method, path, err)
-	}
-	if resp.StatusCode != want {
-		t.Fatalf("%s %s status=%d want=%d body=%s", method, path, resp.StatusCode, want, data)
-	}
+	require.NoError(t, err, "read %s %s response", method, path)
+	require.Equal(t, want, resp.StatusCode, "%s %s body=%s", method, path, data)
 	var out map[string]any
-	if err := json.Unmarshal(data, &out); err != nil {
-		t.Fatalf("decode %s %s response: %v body=%s", method, path, err, data)
-	}
+	require.NoError(t, json.Unmarshal(data, &out), "decode %s %s body=%s", method, path, data)
 	return out
 }

@@ -15,8 +15,10 @@ import (
 )
 
 func TestInternalModelReplayIdentityAndFence(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"output", "retry", "terminal", "compaction"} {
 		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
 			f, agent, lease := commandFixture(t)
 			u, h := f.handle(t, agent)
 			receiveCommand(t, h, "queued", "work")
@@ -112,8 +114,10 @@ func TestInternalModelReplayIdentityAndFence(t *testing.T) {
 }
 
 func TestInteractionReplayStateAndFence(t *testing.T) {
+	t.Parallel()
 	for _, canceled := range []bool{false, true} {
 		t.Run(map[bool]string{true: "canceled", false: "resolved"}[canceled], func(t *testing.T) {
+			t.Parallel()
 			f, agent, lease := commandFixture(t)
 			u, h := f.handle(t, agent)
 			ref := toolCommand(t, h, lease, "built_in")
@@ -180,11 +184,10 @@ func assertPersistedHeadMatchesReconstruction(t *testing.T, f executionFixture, 
  coalesce(compaction_context_id,`+none+`),coalesce(pending_tool_output_id,`+none+`),
  coalesce(pending_output_limit_id,`+none+`),coalesce(pending_config_input_id,`+none+`),
  coalesce(pending_checkpoint_id,`+none+`),incomplete_tools,logical_ready_at
- FROM agent_execution_state WHERE agent_id=$1`, agent).Scan(
-		&persisted.CurrentTurnID, &persisted.StopSequence, &persisted.MaxNormalInputSequence,
-		&persisted.MaxContextInputSequence, &persisted.NormalContextID, &persisted.CompactionContextID,
-		&persisted.PendingToolOutputID, &persisted.PendingOutputLimitID, &persisted.PendingConfigInputID,
-		&persisted.PendingCheckpointID, &persisted.IncompleteTools,
+ FROM agent_execution_state WHERE agent_id=$1`, agent).Scan(&persisted.CurrentTurnID, &persisted.StopSequence,
+		&persisted.MaxNormalInputSequence, &persisted.MaxContextInputSequence, &persisted.NormalContextID,
+		&persisted.CompactionContextID, &persisted.PendingToolOutputID, &persisted.PendingOutputLimitID,
+		&persisted.PendingConfigInputID, &persisted.PendingCheckpointID, &persisted.IncompleteTools,
 		&persisted.LogicalReadyAt))
 	if persisted.LogicalReadyAt != nil && rebuilt.Head.LogicalReadyAt != nil {
 		require.WithinDuration(t, *rebuilt.Head.LogicalReadyAt, *persisted.LogicalReadyAt, 0)
@@ -194,6 +197,7 @@ func assertPersistedHeadMatchesReconstruction(t *testing.T, f executionFixture, 
 }
 
 func TestStoredExecutionHeadMatchesMultiTurnReconstruction(t *testing.T) {
+	t.Parallel()
 	f, agent, lease := commandFixture(t)
 	for turn := range 3 {
 		u, h := f.handle(t, agent)
@@ -223,6 +227,7 @@ func TestStoredExecutionHeadMatchesMultiTurnReconstruction(t *testing.T) {
 }
 
 func TestOutputReplayRejectsDifferentToolID(t *testing.T) {
+	t.Parallel()
 	f, agent, lease := commandFixture(t)
 	u, h := f.handle(t, agent)
 	receiveCommand(t, h, "queued", "work")

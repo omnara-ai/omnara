@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
+	"github.com/stretchr/testify/require"
 )
 
 func newTestRESTClient(t *testing.T, handler http.HandlerFunc) *restClient {
@@ -49,9 +50,7 @@ func TestSuperserveRESTClientSendsTheAPIKeyAndDecodesBareLists(t *testing.T) {
 		_, _ = w.Write([]byte(`[{"id":"tpl-1","name":"superserve/base","status":"ready","vcpu":1,"memory_mib":1024}]`))
 	})
 	templates, err := client.ListTemplates(context.Background(), "superserve/base")
-	if err != nil {
-		t.Fatalf("list templates: %v", err)
-	}
+	require.NoError(t, err, "list templates")
 	if len(templates) != 1 || templates[0].Name != "superserve/base" ||
 		templates[0].VCPU != 1 || templates[0].MemoryMiB != 1024 {
 		t.Fatalf("templates = %+v, want the base template", templates)
@@ -76,9 +75,7 @@ func TestSuperserveRESTClientCreatesSandboxes(t *testing.T) {
 		FromTemplate: "superserve/base",
 		Metadata:     map[string]string{"omnara-machine": "mch_1"},
 	})
-	if err != nil {
-		t.Fatalf("create sandbox: %v", err)
-	}
+	require.NoError(t, err, "create sandbox")
 	if created.ID != "sb-123" || created.AccessToken != "tok" || created.RoutingHint != "hint" ||
 		created.Metadata["omnara-machine"] != "mch_1" || created.VCPUCount != 1 {
 		t.Fatalf("created sandbox = %+v", created)
@@ -107,12 +104,9 @@ func TestSuperserveRESTClientListsMetadataFilteredSandboxes(t *testing.T) {
 		"omnara-installation": "ins_1",
 		"omnara-machine":      "mch_1",
 	})
-	if err != nil {
-		t.Fatalf("list sandboxes: %v", err)
-	}
-	if len(sandboxes) != 2 || sandboxes[1].ID != "sb-2" {
-		t.Fatalf("sandboxes = %+v, want the full list", sandboxes)
-	}
+	require.NoError(t, err, "list sandboxes")
+	require.Len(t, sandboxes, 2, "sandboxes")
+	require.Equal(t, "sb-2", sandboxes[1].ID, "sandboxes")
 }
 
 func TestSuperserveRESTClientTreatsAMissingSandboxAsAbsent(t *testing.T) {
@@ -124,9 +118,7 @@ func TestSuperserveRESTClientTreatsAMissingSandboxAsAbsent(t *testing.T) {
 	if err != nil || found || current.ID != "" {
 		t.Fatalf("get sandbox = %+v found %v error %v, want an absent sandbox", current, found, err)
 	}
-	if err := client.DeleteSandbox(context.Background(), "sb-gone"); err != nil {
-		t.Fatalf("delete missing sandbox: %v", err)
-	}
+	require.NoError(t, client.DeleteSandbox(context.Background(), "sb-gone"), "delete missing sandbox")
 }
 
 func TestSuperserveRESTClientActivatesAndDeletes(t *testing.T) {
@@ -143,12 +135,9 @@ func TestSuperserveRESTClientActivatesAndDeletes(t *testing.T) {
 	if err != nil || activated.AccessToken != "fresh" || activated.Status != sandboxStatusActive {
 		t.Fatalf("activate sandbox = %+v, %v", activated, err)
 	}
-	if err := client.DeleteSandbox(context.Background(), "sb/1"); err != nil {
-		t.Fatalf("delete sandbox: %v", err)
-	}
-	if strings.Join(requests, ";") != "POST /sandboxes/sb%2F1/activate;DELETE /sandboxes/sb%2F1" {
-		t.Fatalf("requests = %v, want escaped ids", requests)
-	}
+	require.NoError(t, client.DeleteSandbox(context.Background(), "sb/1"), "delete sandbox")
+	require.Equal(t, "POST /sandboxes/sb%2F1/activate;DELETE /sandboxes/sb%2F1", strings.Join(requests, ";"),
+		"requests = %v, want escaped ids", requests)
 }
 
 func TestSuperserveRESTClientExecUsesTheDataPlane(t *testing.T) {
@@ -174,12 +163,8 @@ func TestSuperserveRESTClientExecUsesTheDataPlane(t *testing.T) {
 		execSession{SandboxID: "sb-123", AccessToken: "tok", RoutingHint: "hint"},
 		execRequest{Command: "/bin/sh", Args: []string{"-c", "true"}, Env: map[string]string{"A": "b"}, TimeoutSeconds: 30},
 	)
-	if err != nil {
-		t.Fatalf("exec: %v", err)
-	}
-	if result.ExitCode != 3 {
-		t.Fatalf("exec result = %+v", result)
-	}
+	require.NoError(t, err, "exec")
+	require.Equal(t, 3, result.ExitCode, "exec result = %+v", result)
 	if received.Command != "/bin/sh" || len(received.Args) != 2 || received.Env["A"] != "b" ||
 		received.TimeoutSeconds != 30 {
 		t.Fatalf("exec request = %+v", received)
@@ -197,15 +182,12 @@ func TestSuperserveRESTClientReportsAPIErrorsWithRetryAfter(t *testing.T) {
 	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusTooManyRequests || apiErr.Code != "too_many_sandboxes" {
 		t.Fatalf("create error = %v, want the API error carrying status and code", err)
 	}
-	if !strings.Contains(err.Error(), "limit reached") {
-		t.Fatalf("create error = %v, want the message included", err)
-	}
+	require.ErrorContains(t, err, "limit reached", "create error = %v, want the message included", err)
 	if delay, ok := providers.RetryAfter(err); !ok || delay != 7*time.Second {
 		t.Fatalf("retry after = %v %v, want 7s", delay, ok)
 	}
-	if !transientAPIError(err) || rejectedBeforeCreate(err) {
-		t.Fatal("a capacity limit must be retried, not treated as permanent")
-	}
+	require.True(t, transientAPIError(err), "a capacity limit must be retried, not treated as permanent")
+	require.False(t, rejectedBeforeCreate(err), "a capacity limit must be retried, not treated as permanent")
 }
 
 func TestSuperserveRESTClientToleratesPlainTextErrors(t *testing.T) {
@@ -213,11 +195,8 @@ func TestSuperserveRESTClientToleratesPlainTextErrors(t *testing.T) {
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = w.Write([]byte("invalid access token"))
 	})
-	_, err := client.Exec(
-		context.Background(),
-		execSession{SandboxID: "sb-123", AccessToken: "stale"},
-		execRequest{Command: "true"},
-	)
+	_, err := client.Exec(context.Background(), execSession{SandboxID: "sb-123", AccessToken: "stale"},
+		execRequest{Command: "true"})
 	if apiStatusCode(err) != http.StatusUnauthorized || !sandboxUnavailable(err) {
 		t.Fatalf("exec error = %v, want a 401 the caller can fix with activate", err)
 	}

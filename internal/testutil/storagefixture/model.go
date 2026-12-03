@@ -95,9 +95,8 @@ func SeedModelAndCompileAgentYAML(
 ) agentconfig.Result {
 	t.Helper()
 	configuredModel := SeedModelForAgentYAML(t, ctx, models, orgID, projectID, sourceYAML)
-	return CompileAgentYAML(
-		t, ctx, execution, orgID, projectID, sourceYAML, configuredModel.ID, configuredModel.SupportsTools,
-	)
+	return CompileAgentYAML(t, ctx, execution, orgID, projectID, sourceYAML, configuredModel.ID,
+		configuredModel.SupportsTools)
 }
 
 func CompileAgentYAML(

@@ -9,6 +9,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/santhosh-tekuri/jsonschema/v6"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/omnara-ai/omnara/internal/testutil"
 )
@@ -21,35 +23,24 @@ func TestEveryToolDeclaresAnObjectOutputSchema(t *testing.T) {
 	listed := listedToolsByName(t, session)
 	for _, tool := range Tools {
 		listedTool := listed[tool.Name]
-		if listedTool == nil {
-			t.Fatalf("%s not listed", tool.Name)
-		}
+		require.NotNil(t, listedTool, "%s not listed", tool.Name)
 		schema := testutil.RequireType[map[string]any](t, listedTool.OutputSchema)
 		if schema["type"] != "object" {
 			t.Errorf("%s output schema type = %v, want object", tool.Name, schema["type"])
 		}
 		encoded, err := json.Marshal(schema)
-		if err != nil {
-			t.Fatalf("marshal %s output schema: %v", tool.Name, err)
-		}
-		if referenced := referencedComponentNames(encoded); len(referenced) > 0 {
-			t.Errorf("%s output schema still references components: %v", tool.Name, referenced)
-		}
+		require.NoError(t, err, "marshal %s output schema", tool.Name)
+		referenced := referencedComponentNames(encoded)
+		assert.LessOrEqual(t, len(referenced), 0, "%s output schema still references components: %v", tool.Name, referenced)
 		compiler := jsonschema.NewCompiler()
 		document, err := jsonschema.UnmarshalJSON(strings.NewReader(string(encoded)))
-		if err != nil {
-			t.Fatalf("decode %s output schema: %v", tool.Name, err)
-		}
-		if err := compiler.AddResource("output.json", document); err != nil {
-			t.Fatalf("add %s output schema: %v", tool.Name, err)
-		}
-		if _, err := compiler.Compile("output.json"); err != nil {
-			t.Errorf("%s output schema does not compile: %v", tool.Name, err)
-		}
+		require.NoError(t, err, "decode %s output schema", tool.Name)
+		require.NoError(t, compiler.AddResource("output.json", document), "add %s output schema", tool.Name)
+		_, err = compiler.Compile("output.json")
+		assert.NoError(t, err, "%s", tool.Name)
 		for _, closed := range []string{`"additionalProperties":false`, `"unevaluatedProperties":false`} {
-			if strings.Contains(string(encoded), closed) {
-				t.Errorf("%s output schema rejects new response fields with %s", tool.Name, closed)
-			}
+			assert.NotContains(t, string(encoded), closed, "%s output schema rejects new response fields with %s",
+				tool.Name, closed)
 		}
 		if operations[operationKey(tool.OperationID)].method == http.MethodDelete {
 			if schema["properties"] != nil {
@@ -83,9 +74,8 @@ func assertPropertiesDescribed(t *testing.T, where string, schema map[string]any
 	properties, _ := schema["properties"].(map[string]any)
 	for name, property := range properties {
 		decoded, _ := property.(map[string]any)
-		if description, _ := decoded["description"].(string); strings.TrimSpace(description) == "" {
-			t.Errorf("%s property %q has no description", where, name)
-		}
+		description, _ := decoded["description"].(string)
+		assert.NotEmpty(t, strings.TrimSpace(description), "%s property %q has no description", where, name)
 	}
 }
 
@@ -101,20 +91,10 @@ func TestBodylessResponseReturnsEmptyStructuredContent(t *testing.T) {
 		Name:      "machines_delete",
 		Arguments: map[string]any{"orgID": testOrgID, "machineID": "mch_abcdefghijklmnopqrstuvwxyz"},
 	})
-	if err != nil {
-		t.Fatalf("call machines_delete: %v", err)
-	}
-	if result.IsError {
-		t.Fatalf("machines_delete failed: %+v", result.Content)
-	}
+	require.NoError(t, err, "call machines_delete")
+	require.False(t, result.IsError, "machines_delete failed: %+v", result.Content)
 	encoded, err := json.Marshal(result.StructuredContent)
-	if err != nil {
-		t.Fatalf("marshal structured content: %v", err)
-	}
-	if string(encoded) != "{}" {
-		t.Fatalf("structured content = %s, want {}", encoded)
-	}
-	if text := testutil.RequireType[*mcp.TextContent](t, result.Content[0]).Text; text != "No Content" {
-		t.Fatalf("text content = %q", text)
-	}
+	require.NoError(t, err, "marshal structured content")
+	require.Equal(t, "{}", string(encoded), "structured content = %s, want {}", encoded)
+	require.Equal(t, "No Content", testutil.RequireType[*mcp.TextContent](t, result.Content[0]).Text, "text content")
 }

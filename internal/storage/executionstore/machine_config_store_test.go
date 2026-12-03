@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/machinepool/provideroptions"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/stretchr/testify/require"
 )
 
 func TestResolveMachineProvisioningAppliesOverlays(t *testing.T) {
@@ -19,22 +20,10 @@ func TestResolveMachineProvisioningAppliesOverlays(t *testing.T) {
 		testMachineProvisioning(t, 1, 1024, map[string]any{
 			"image": "base", "metro": "sfo", "pool_only": true,
 		}),
-		testMachineProvisioningOverlay(
-			t,
-			nil,
-			new(2048),
-			map[string]any{"metro": "dfw", "grant_only": true},
-		),
-		testMachineProvisioningOverlay(
-			t,
-			new(2),
-			nil,
-			map[string]any{"metro": "ord", "source_only": true},
-		),
+		testMachineProvisioningOverlay(t, nil, new(2048), map[string]any{"metro": "dfw", "grant_only": true}),
+		testMachineProvisioningOverlay(t, new(2), nil, map[string]any{"metro": "ord", "source_only": true}),
 	)
-	if err != nil {
-		t.Fatalf("resolve machine provisioning: %v", err)
-	}
+	require.NoError(t, err, "resolve machine provisioning")
 	requireMachineProvisioningForTest(t, resolved, testMachineProvisioning(t, 2, 2048, map[string]any{
 		"image": "base", "metro": "ord", "pool_only": true, "grant_only": true, "source_only": true,
 	}))
@@ -42,35 +31,23 @@ func TestResolveMachineProvisioningAppliesOverlays(t *testing.T) {
 
 func TestResolveMachineProvisioningDelegatesProviderOptions(t *testing.T) {
 	providers := &captureMachinePoolProviders{
-		options: map[string]json.RawMessage{
-			"image": json.RawMessage(`"resolved"`),
-			"metro": json.RawMessage(`"iad"`),
-		},
+		options: map[string]json.RawMessage{"image": json.RawMessage(`"resolved"`), "metro": json.RawMessage(`"iad"`)},
 	}
 	store := &Store{machinePoolProviders: providers}
 	poolDefault := testMachineProvisioning(t, 1, 1024, map[string]any{"image": "base", "metro": "sfo"})
-	resolved, err := store.ResolveMachineProvisioning(
-		"test",
+	resolved, err := store.ResolveMachineProvisioning("test",
 		MachinePoolProviderPolicy{DefaultProvisioning: poolDefault},
 		testMachineProvisioningOverlay(t, nil, nil, map[string]any{"image": "project"}),
-		testMachineProvisioningOverlay(t, nil, nil, map[string]any{"image": "agent", "metro": "iad"}),
-	)
-	if err != nil {
-		t.Fatalf("resolve machine provisioning: %v", err)
-	}
+		testMachineProvisioningOverlay(t, nil, nil, map[string]any{"image": "agent", "metro": "iad"}))
+	require.NoError(t, err, "resolve machine provisioning")
 	if providers.provider != "test" ||
 		string(providers.defaultOptions["image"]) != `"base"` ||
 		string(providers.defaultOptions["metro"]) != `"sfo"` ||
 		string(providers.projectOptions["image"]) != `"project"` ||
 		string(providers.agentOptions["image"]) != `"agent"` ||
 		string(providers.agentOptions["metro"]) != `"iad"` {
-		t.Fatalf(
-			"unexpected provider input: provider=%q default=%+v project=%+v agent=%+v",
-			providers.provider,
-			providers.defaultOptions,
-			providers.projectOptions,
-			providers.agentOptions,
-		)
+		t.Fatalf("unexpected provider input: provider=%q default=%+v project=%+v agent=%+v", providers.provider,
+			providers.defaultOptions, providers.projectOptions, providers.agentOptions)
 	}
 	if string(resolved.ProviderOptions["image"]) != `"resolved"` ||
 		string(resolved.ProviderOptions["metro"]) != `"iad"` {
@@ -84,14 +61,9 @@ func TestResolveMachineProvisioningKeepsPoolDefaultSeparate(t *testing.T) {
 	}
 	store := &Store{machinePoolProviders: providers}
 	poolDefault := testMachineProvisioning(t, 1, 1024, map[string]any{"image": "base"})
-	if _, err := store.ResolveMachineProvisioning(
-		"test",
-		MachinePoolProviderPolicy{DefaultProvisioning: poolDefault},
-		testMachineProvisioningOverlay(t, nil, new(2048), nil),
-		testMachineProvisioningOverlay(t, new(2), nil, nil),
-	); err != nil {
-		t.Fatalf("resolve machine provisioning: %v", err)
-	}
+	_, err := store.ResolveMachineProvisioning("test", MachinePoolProviderPolicy{DefaultProvisioning: poolDefault},
+		testMachineProvisioningOverlay(t, nil, new(2048), nil), testMachineProvisioningOverlay(t, new(2), nil, nil))
+	require.NoError(t, err, "resolve machine provisioning")
 	requireMachineProvisioningForTest(t, providers.poolDefault, poolDefault)
 	if providers.machineProvisioning.CPU == nil || *providers.machineProvisioning.CPU != 2 ||
 		providers.machineProvisioning.MemoryMB == nil || *providers.machineProvisioning.MemoryMB != 2048 {
@@ -99,47 +71,15 @@ func TestResolveMachineProvisioningKeepsPoolDefaultSeparate(t *testing.T) {
 	}
 }
 
-func TestResolveMachineEnvironmentNullInheritsAndKeyNullClears(t *testing.T) {
-	resolved, err := resolveMachineEnvironment(
-		MachineEnvironment{Env: map[string]string{"A": "pool", "B": "pool"}},
-		MachineEnvironmentOverlay{Env: map[string]*string{"A": nil, "C": new("source")}},
-	)
-	if err != nil {
-		t.Fatalf("resolve machine environment: %v", err)
-	}
-	requireMachineEnvironmentForTest(
-		t,
-		resolved,
-		MachineEnvironment{Env: map[string]string{"B": "pool", "C": "source"}},
-	)
-}
-
 func TestResolveMachineEnvironmentAppliesOverlaysInOrder(t *testing.T) {
 	base := MachineEnvironment{Env: map[string]string{"A": "pool", "B": "pool"}}
-	resolved, err := resolveMachineEnvironment(
-		base,
-		MachineEnvironmentOverlay{Env: map[string]*string{
-			"A": new("grant"),
-			"C": new("grant"),
-		}},
-		MachineEnvironmentOverlay{Env: map[string]*string{
-			"A": nil,
-			"D": new("source"),
-		}},
-	)
-	if err != nil {
-		t.Fatalf("resolve machine environment: %v", err)
-	}
-	requireMachineEnvironmentForTest(
-		t,
-		resolved,
-		MachineEnvironment{Env: map[string]string{"B": "pool", "C": "grant", "D": "source"}},
-	)
-	requireMachineEnvironmentForTest(
-		t,
-		base,
-		MachineEnvironment{Env: map[string]string{"A": "pool", "B": "pool"}},
-	)
+	resolved, err := resolveMachineEnvironment(base,
+		MachineEnvironmentOverlay{Env: map[string]*string{"A": new("grant"), "C": new("grant")}},
+		MachineEnvironmentOverlay{Env: map[string]*string{"A": nil, "D": new("source")}})
+	require.NoError(t, err, "resolve machine environment")
+	requireMachineEnvironmentForTest(t, resolved,
+		MachineEnvironment{Env: map[string]string{"B": "pool", "C": "grant", "D": "source"}})
+	requireMachineEnvironmentForTest(t, base, MachineEnvironment{Env: map[string]string{"A": "pool", "B": "pool"}})
 }
 
 func TestResolveMachineEnvironmentMatchesOverlaysByExactName(t *testing.T) {
@@ -148,14 +88,9 @@ func TestResolveMachineEnvironmentMatchesOverlaysByExactName(t *testing.T) {
 		MachineEnvironmentOverlay{Env: map[string]*string{"http_proxy": new("grant")}},
 		MachineEnvironmentOverlay{Env: map[string]*string{"DELETE_ME": nil}},
 	)
-	if err != nil {
-		t.Fatalf("resolve machine environment: %v", err)
-	}
-	requireMachineEnvironmentForTest(
-		t,
-		resolved,
-		MachineEnvironment{Env: map[string]string{"HTTP_PROXY": "pool", "http_proxy": "grant", "Delete_Me": "pool"}},
-	)
+	require.NoError(t, err, "resolve machine environment")
+	requireMachineEnvironmentForTest(t, resolved,
+		MachineEnvironment{Env: map[string]string{"HTTP_PROXY": "pool", "http_proxy": "grant", "Delete_Me": "pool"}})
 }
 
 func TestResolveMachineEnvironmentRejectsNULValue(t *testing.T) {
@@ -169,18 +104,13 @@ func TestResolveMachineEnvironmentRejectsNULValue(t *testing.T) {
 
 func TestResolveMachineEnvironmentBoundsEntrySize(t *testing.T) {
 	largest := strings.Repeat("x", MaxEnvironmentEntryBytes-len("VALUE="))
-	if _, err := resolveMachineEnvironment(
-		MachineEnvironment{},
-		MachineEnvironmentOverlay{Env: map[string]*string{"VALUE": &largest}},
-	); err != nil {
-		t.Fatalf("resolve largest environment entry: %v", err)
-	}
+	_, err := resolveMachineEnvironment(MachineEnvironment{},
+		MachineEnvironmentOverlay{Env: map[string]*string{"VALUE": &largest}})
+	require.NoError(t, err, "resolve largest environment entry")
 	oversized := largest + "x"
 	want := fmt.Sprintf("env.VALUE must be at most %d bytes including its key", MaxEnvironmentEntryBytes)
-	if _, err := resolveMachineEnvironment(
-		MachineEnvironment{},
-		MachineEnvironmentOverlay{Env: map[string]*string{"VALUE": &oversized}},
-	); err == nil || err.Error() != want {
+	if _, err := resolveMachineEnvironment(MachineEnvironment{},
+		MachineEnvironmentOverlay{Env: map[string]*string{"VALUE": &oversized}}); err == nil || err.Error() != want {
 		t.Fatalf("resolve oversized environment entry error = %v", err)
 	}
 }
@@ -192,16 +122,9 @@ func TestResolveEnvironmentSecretsRejectsOversizedEnvironment(t *testing.T) {
 		values[fmt.Sprintf("VALUE_%d", index)] = strings.Repeat("x", MaxEnvironmentEntryBytes-len("VALUE_0="))
 	}
 	env, err := json.Marshal(values)
-	if err != nil {
-		t.Fatalf("marshal oversized environment: %v", err)
-	}
-	if _, err := store.ResolveEnvironmentSecrets(
-		context.Background(),
-		uuid.Nil,
-		uuid.Nil,
-		env,
-		json.RawMessage(`{}`),
-	); err == nil || !errors.Is(err, storeerr.ErrPermanentEnvironment) ||
+	require.NoError(t, err, "marshal oversized environment")
+	if _, err := store.ResolveEnvironmentSecrets(context.Background(), uuid.Nil, uuid.Nil, env,
+		json.RawMessage(`{}`)); err == nil || !errors.Is(err, storeerr.ErrPermanentEnvironment) ||
 		!strings.Contains(err.Error(), "resolved environment exceeds size limit") {
 		t.Fatalf("resolve oversized environment error = %v", err)
 	}
@@ -212,14 +135,10 @@ func TestResolveMachineEnvironmentBoundsEntryCount(t *testing.T) {
 	for index := range MaxResolvedEnvironmentEntries + 1 {
 		env[fmt.Sprintf("ENTRY_%d", index)] = ""
 	}
-	want := fmt.Sprintf(
-		"env and secret_env may contain at most %d entries combined",
-		MaxResolvedEnvironmentEntries,
-	)
-	if _, err := resolveMachineEnvironment(MachineEnvironment{Env: env}); err == nil ||
-		err.Error() != want {
-		t.Fatalf("entry-count validation error = %v", err)
-	}
+	want := fmt.Sprintf("env and secret_env may contain at most %d entries combined", MaxResolvedEnvironmentEntries)
+	_, err := resolveMachineEnvironment(MachineEnvironment{Env: env})
+	require.Error(t, err, "entry-count validation error")
+	require.Equal(t, want, err.Error(), "entry-count validation error")
 }
 
 func TestResolveMachineEnvironmentBoundsMergedEntryCount(t *testing.T) {
@@ -227,14 +146,9 @@ func TestResolveMachineEnvironmentBoundsMergedEntryCount(t *testing.T) {
 	for index := range MaxResolvedEnvironmentEntries {
 		env[fmt.Sprintf("ENTRY_%d", index)] = ""
 	}
-	want := fmt.Sprintf(
-		"env and secret_env may contain at most %d entries combined",
-		MaxResolvedEnvironmentEntries,
-	)
-	if _, err := resolveMachineEnvironment(
-		MachineEnvironment{Env: env},
-		MachineEnvironmentOverlay{Env: map[string]*string{"OVERFLOW": new("")}},
-	); err == nil || err.Error() != want {
+	want := fmt.Sprintf("env and secret_env may contain at most %d entries combined", MaxResolvedEnvironmentEntries)
+	if _, err := resolveMachineEnvironment(MachineEnvironment{Env: env},
+		MachineEnvironmentOverlay{Env: map[string]*string{"OVERFLOW": new("")}}); err == nil || err.Error() != want {
 		t.Fatalf("merged entry-count validation error = %v", err)
 	}
 }
@@ -283,40 +197,28 @@ func TestResolveMachineEnvironmentValidatesEnvNames(t *testing.T) {
 		base     MachineEnvironment
 		overlays []MachineEnvironmentOverlay
 	}{
-		"env_empty":  {base: MachineEnvironment{Env: map[string]string{"": "value"}}},
-		"env_equals": {base: MachineEnvironment{Env: map[string]string{"BAD=KEY": "value"}}},
-		"env_nul":    {base: MachineEnvironment{Env: map[string]string{"BAD\x00KEY": "value"}}},
-		"secret_equals": {
-			base: MachineEnvironment{SecretEnv: map[string]uuid.UUID{"BAD=KEY": secretID}},
-		},
-		"overlay_equals": {
-			overlays: []MachineEnvironmentOverlay{{
-				Env: map[string]*string{"BAD=KEY": new("value")},
-			}},
-		},
+		"env_empty":      {base: MachineEnvironment{Env: map[string]string{"": "value"}}},
+		"env_equals":     {base: MachineEnvironment{Env: map[string]string{"BAD=KEY": "value"}}},
+		"env_nul":        {base: MachineEnvironment{Env: map[string]string{"BAD\x00KEY": "value"}}},
+		"secret_equals":  {base: MachineEnvironment{SecretEnv: map[string]uuid.UUID{"BAD=KEY": secretID}}},
+		"overlay_equals": {overlays: []MachineEnvironmentOverlay{{Env: map[string]*string{"BAD=KEY": new("value")}}}},
 		"overlay_secret": {
 			overlays: []MachineEnvironmentOverlay{{SecretEnv: map[string]*uuid.UUID{"BAD=KEY": &secretID}}},
 		},
-		"reserved_case": {
-			base: MachineEnvironment{Env: map[string]string{"omnara_machine_token": "value"}},
-		},
+		"reserved_case": {base: MachineEnvironment{Env: map[string]string{"omnara_machine_token": "value"}}},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			if _, err := resolveMachineEnvironment(tc.base, tc.overlays...); err == nil {
-				t.Fatal("expected invalid env name to fail")
-			}
+			_, err := resolveMachineEnvironment(tc.base, tc.overlays...)
+			require.Error(t, err, "expected invalid env name to fail")
 		})
 	}
 
-	if _, err := resolveMachineEnvironment(
-		MachineEnvironment{
-			Env:       map[string]string{"1.lower-name has space": "value"},
-			SecretEnv: map[string]uuid.UUID{"lower.name": secretID},
-		},
-	); err != nil {
-		t.Fatalf("resolve machine environment with raw process env names: %v", err)
-	}
+	_, err := resolveMachineEnvironment(MachineEnvironment{
+		Env:       map[string]string{"1.lower-name has space": "value"},
+		SecretEnv: map[string]uuid.UUID{"lower.name": secretID},
+	})
+	require.NoError(t, err, "resolve machine environment with raw process env names")
 }
 
 func TestResolveMachineEnvironmentNullDeleteCanMoveKeyBetweenMaps(t *testing.T) {
@@ -335,46 +237,32 @@ func TestResolveMachineEnvironmentNullDeleteCanMoveKeyBetweenMaps(t *testing.T) 
 			SecretEnv: map[string]*uuid.UUID{"API_TOKEN": &secretID},
 		},
 	)
-	if err != nil {
-		t.Fatalf("resolve machine environment: %v", err)
-	}
-	if resolved.Env["PASSWORD"] != "plain-password" {
-		t.Fatalf("resolved env = %+v, want PASSWORD plain-password", resolved.Env)
-	}
-	if _, ok := resolved.Env["API_TOKEN"]; ok {
-		t.Fatalf("resolved env should not include API_TOKEN: %+v", resolved.Env)
-	}
-	if resolved.SecretEnv["API_TOKEN"] != secretID {
-		t.Fatalf("resolved secret_env = %+v, want API_TOKEN secret", resolved.SecretEnv)
-	}
-	if _, ok := resolved.SecretEnv["PASSWORD"]; ok {
-		t.Fatalf("resolved secret_env should not include PASSWORD: %+v", resolved.SecretEnv)
-	}
+	require.NoError(t, err, "resolve machine environment")
+	require.Equal(t, "plain-password", resolved.Env["PASSWORD"], "resolved env = %+v, want PASSWORD plain-password",
+		resolved.Env)
+	_, ok := resolved.Env["API_TOKEN"]
+	require.False(t, ok, "resolved env should not include API_TOKEN: %+v", resolved.Env)
+	require.Equal(t, secretID, resolved.SecretEnv["API_TOKEN"], "resolved secret_env = %+v, want API_TOKEN secret",
+		resolved.SecretEnv)
+	_, ok = resolved.SecretEnv["PASSWORD"]
+	require.False(t, ok, "resolved secret_env should not include PASSWORD: %+v", resolved.SecretEnv)
 }
 
 func TestResolveMachineEnvironmentAllowsEmptyOverlays(t *testing.T) {
 	base := MachineEnvironment{}
-	resolved, err := resolveMachineEnvironment(
-		base,
-		MachineEnvironmentOverlay{},
-		MachineEnvironmentOverlay{},
-	)
-	if err != nil {
-		t.Fatalf("resolve machine environment: %v", err)
-	}
+	resolved, err := resolveMachineEnvironment(base, MachineEnvironmentOverlay{}, MachineEnvironmentOverlay{})
+	require.NoError(t, err, "resolve machine environment")
 	requireMachineEnvironmentForTest(t, resolved, base)
 }
 
 func TestMachineEnvironmentOverlayFromColumnsRejectsMalformedEnv(t *testing.T) {
-	if _, err := machineEnvironmentOverlayFromColumns(json.RawMessage(`["bad"]`), nil); err == nil {
-		t.Fatal("expected malformed env to fail")
-	}
+	_, err := machineEnvironmentOverlayFromColumns(json.RawMessage(`["bad"]`), nil)
+	require.Error(t, err, "expected malformed env to fail")
 }
 
 func TestMachineProvisioningOverlayFromColumnsRejectsMalformedProviderOptions(t *testing.T) {
-	if _, err := machineProvisioningOverlayFromColumns(nil, nil, json.RawMessage(`["bad"]`)); err == nil {
-		t.Fatal("expected malformed provider_options to fail")
-	}
+	_, err := machineProvisioningOverlayFromColumns(nil, nil, json.RawMessage(`["bad"]`))
+	require.Error(t, err, "expected malformed provider_options to fail")
 }
 
 func TestMachineProvisioningToColumnsRejectsInt32Overflow(t *testing.T) {
@@ -383,9 +271,8 @@ func TestMachineProvisioningToColumnsRejectsInt32Overflow(t *testing.T) {
 		testMachineProvisioning(t, tooLarge, 1024, map[string]any{"image": "test"}),
 		testMachineProvisioning(t, 1, tooLarge, map[string]any{"image": "test"}),
 	} {
-		if _, err := machineProvisioningToColumns(machineProvisioning); err == nil {
-			t.Fatal("expected int32 overflow to fail")
-		}
+		_, err := machineProvisioningToColumns(machineProvisioning)
+		require.Error(t, err, "expected int32 overflow to fail")
 	}
 }
 
@@ -394,12 +281,8 @@ func resolveTestMachineProvisioning(
 	projectOverlay, agentOverlay MachineProvisioningOverlay,
 ) (MachineProvisioningConfig, error) {
 	store := &Store{machinePoolProviders: mergingMachinePoolProviders{}}
-	return store.ResolveMachineProvisioning(
-		"",
-		MachinePoolProviderPolicy{DefaultProvisioning: poolDefault},
-		projectOverlay,
-		agentOverlay,
-	)
+	return store.ResolveMachineProvisioning("", MachinePoolProviderPolicy{DefaultProvisioning: poolDefault},
+		projectOverlay, agentOverlay)
 }
 
 type mergingMachinePoolProviders struct{}
@@ -475,62 +358,34 @@ func (c *captureMachinePoolProviders) BuildMachineProvisioningIntent(
 }
 
 func TestResolveMachineCwd(t *testing.T) {
-	if got := resolveMachineCwd("/pool", "/project"); got != "/project" {
-		t.Fatalf("resolved machine cwd = %q, want /project", got)
-	}
-	if got := resolveMachineCwd("/pool", ""); got != "/pool" {
-		t.Fatalf("resolved machine cwd = %q, want /pool", got)
-	}
+	require.Equal(t, "/project", resolveMachineCwd("/pool", "/project"), "resolved machine cwd")
+	require.Equal(t, "/pool", resolveMachineCwd("/pool", ""), "resolved machine cwd")
 }
 
 func TestResolveProcessCwd(t *testing.T) {
-	if got := resolveProcessCwd("/machine", "", ""); got != "/machine" {
-		t.Fatalf("resolved machine cwd = %q, want /machine", got)
-	}
-	if got := resolveProcessCwd("/machine", "", "src"); got != "/machine/src" {
-		t.Fatalf("resolved relative machine cwd = %q, want /machine/src", got)
-	}
-	if got := resolveProcessCwd("/machine", "/binding", ""); got != "/binding" {
-		t.Fatalf("resolved binding cwd = %q, want /binding", got)
-	}
-	if got := resolveProcessCwd("/machine", "/binding", "src"); got != "/binding/src" {
-		t.Fatalf("resolved relative process cwd = %q, want /binding/src", got)
-	}
-	if got := resolveProcessCwd("/machine", "/binding", "/requested"); got != "/requested" {
-		t.Fatalf("resolved absolute process cwd = %q, want /requested", got)
-	}
-	if got := resolveProcessCwd("/machine", "/binding", "~"); got != "~" {
-		t.Fatalf("resolved home process cwd = %q, want ~", got)
-	}
-	if got := resolveProcessCwd("/machine", "/binding", "~/requested"); got != "~/requested" {
-		t.Fatalf("resolved home-relative process cwd = %q, want ~/requested", got)
-	}
-	if got := resolveProcessCwd("~/machine", "", "src"); got != "~/machine/src" {
-		t.Fatalf("resolved relative home machine cwd = %q, want ~/machine/src", got)
-	}
-	if got := resolveProcessCwd("/machine", "~/binding", "../src"); got != "~/binding/../src" {
-		t.Fatalf("resolved relative home binding cwd = %q, want ~/binding/../src", got)
-	}
+	require.Equal(t, "/machine", resolveProcessCwd("/machine", "", ""), "resolved machine cwd")
+	require.Equal(t, "/machine/src", resolveProcessCwd("/machine", "", "src"), "resolved relative machine cwd")
+	require.Equal(t, "/binding", resolveProcessCwd("/machine", "/binding", ""), "resolved binding cwd")
+	require.Equal(t, "/binding/src", resolveProcessCwd("/machine", "/binding", "src"), "resolved relative process cwd")
+	require.Equal(t, "/requested", resolveProcessCwd("/machine", "/binding", "/requested"),
+		"resolved absolute process cwd")
+	require.Equal(t, "~", resolveProcessCwd("/machine", "/binding", "~"), "resolved home process cwd")
+	require.Equal(t, "~/requested", resolveProcessCwd("/machine", "/binding", "~/requested"),
+		"resolved home-relative process cwd")
+	require.Equal(t, "~/machine/src", resolveProcessCwd("~/machine", "", "src"), "resolved relative home machine cwd")
+	require.Equal(t, "~/binding/../src", resolveProcessCwd("/machine", "~/binding", "../src"),
+		"resolved relative home binding cwd")
 }
 
 func TestCheckLaunchAggregateCap(t *testing.T) {
-	if err := checkLaunchAggregateCap(2, 1, 3, nil); err != nil {
-		t.Fatalf("uncapped resource failed: %v", err)
-	}
+	require.NoError(t, checkLaunchAggregateCap(2, 1, 3, nil), "uncapped resource failed")
 	limit := 5
-	if err := checkLaunchAggregateCap(2, 1, 3, &limit); err != nil {
-		t.Fatalf("within cap failed: %v", err)
-	}
-	if err := checkLaunchAggregateCap(2, 0, 1, &limit); err == nil {
-		t.Fatal("expected missing capped resource to fail")
-	}
-	if err := checkLaunchAggregateCap(2, 2, 3, &limit); err == nil {
-		t.Fatal("expected over-cap resource to fail")
-	}
+	require.NoError(t, checkLaunchAggregateCap(2, 1, 3, &limit), "within cap failed")
+	require.Error(t, checkLaunchAggregateCap(2, 0, 1, &limit), "expected missing capped resource to fail")
+	require.Error(t, checkLaunchAggregateCap(2, 2, 3, &limit), "expected over-cap resource to fail")
 	zero := 0
-	if err := checkLaunchAggregateCap(0, 128, 1, &zero); !errors.Is(err, storeerr.ErrStateTransitionConflict) {
-		t.Fatalf("zero total cap admission error = %v, want state transition conflict", err)
-	}
+	require.ErrorIs(t, checkLaunchAggregateCap(0, 128, 1, &zero), storeerr.ErrStateTransitionConflict,
+		"zero total cap admission error")
 }
 
 func secretIDForUnitTest(t *testing.T, seed string) uuid.UUID {

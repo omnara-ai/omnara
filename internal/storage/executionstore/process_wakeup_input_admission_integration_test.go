@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/require"
 	"testing"
 	"time"
 
@@ -22,54 +23,28 @@ func TestConfigOnlyTurnDoesNotBecomeContinuationSeed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "config_only_not_seed")
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		fixture.Lock.ID,
-	); err != nil {
-		t.Fatalf("release fixture runtime lock: %v", err)
-	}
-	if _, err := fixture.Store.pool.Exec(ctx,
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, testProjectID, fixture.AgentID,
+		fixture.Lock.ID), "release fixture runtime lock")
+	_, err := fixture.Store.pool.Exec(ctx,
 		`INSERT INTO agent_wakeups(agent_id,ready_at,updated_at) VALUES($1,statement_timestamp(),statement_timestamp())`,
-		fixture.AgentID); err != nil {
-		t.Fatal(err)
-	}
-	claim, handled, err := fixture.Store.Execution().ClaimNextAgentWork(
-		ctx,
-		testClaimNextAgentWorkInput(),
-	)
-	if err != nil {
-		t.Fatalf("reconcile stale config-only wakeup: %v", err)
-	}
-	if !handled || claim.Kind != executionstore.AgentWorkNone {
-		t.Fatalf(
-			"stale config-only wakeup claim = %+v handled=%v, want non-executable cleanup",
-			claim,
-			handled,
-		)
-	}
-	if wakeups := countAgentWakeups(t, ctx, fixture.Store, fixture.AgentID); wakeups != 0 {
-		t.Fatalf("config-only wakeups after claim reconciliation = %d, want 0", wakeups)
-	}
+		fixture.AgentID)
+	require.NoError(t, err)
+	claim, handled, err := fixture.Store.Execution().ClaimNextAgentWork(ctx, testClaimNextAgentWorkInput())
+	require.NoError(t, err, "reconcile stale config-only wakeup")
+	require.True(t, handled, "stale config-only wakeup claim = %+v", claim)
+	require.Equal(t, executionstore.AgentWorkNone, claim.Kind, "stale config-only wakeup claim = %+v", claim)
+	require.Equal(t, 0, countAgentWakeups(t, ctx, fixture.Store, fixture.AgentID),
+		"config-only wakeups after claim reconciliation")
 }
 
 func TestCompletedToolResultWakeupClearsAfterLaterModelOutput(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "completed_tool_result_frontier")
-	toolCallID := createToolCallForProcessTest(
-		t,
-		ctx,
-		fixture,
-		"completed_tool_result_frontier",
-		"read_process",
-	)
+	toolCallID := createToolCallForProcessTest(t, ctx, fixture, "completed_tool_result_frontier", "read_process")
 	turnID := turnIDForProcessToolCallTest(t, ctx, fixture, toolCallID)
 	agent, err := fixture.Store.Execution().GetAgentInProject(ctx, testProjectID, fixture.AgentID)
-	if err != nil {
-		t.Fatalf("load agent for continuation context: %v", err)
-	}
+	require.NoError(t, err, "load agent for continuation context")
 	var openingInputID uuid.UUID
 	if err := fixture.Store.pool.QueryRow(
 		ctx,
@@ -79,126 +54,60 @@ func TestCompletedToolResultWakeupClearsAfterLaterModelOutput(t *testing.T) {
 		Scan(&openingInputID); err != nil {
 		t.Fatalf("load opening input for continuation context: %v", err)
 	}
-	if _, err := fixture.Store.Execution().CompleteToolCall(ctx, executionstore.CompleteToolCallInput{
+	_, err = fixture.Store.Execution().CompleteToolCall(ctx, executionstore.CompleteToolCallInput{
 		ProjectID:          testProjectID,
 		AgentID:            fixture.AgentID,
 		ID:                 toolCallID,
 		RuntimeLockID:      fixture.Lock.ID,
 		Outcome:            executionstore.ToolResultOutcomeSucceeded,
 		ResultContentParts: json.RawMessage(`[{"type":"text","text":"done"}]`),
-	}); err != nil {
-		t.Fatalf("complete tool call: %v", err)
-	}
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		fixture.Lock.ID,
-	); err != nil {
-		t.Fatalf("release runtime lock: %v", err)
-	}
+	})
+	require.NoError(t, err, "complete tool call")
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, testProjectID, fixture.AgentID,
+		fixture.Lock.ID), "release runtime lock")
 	requireAgentWakeupCoverage(t, ctx, fixture.Store, testProjectID, fixture.AgentID)
-	if wakeups := countAgentWakeups(t, ctx, fixture.Store, fixture.AgentID); wakeups != 1 {
-		t.Fatalf("completed-tool-result wakeups = %d, want 1", wakeups)
-	}
-	if err := fixture.Store.Execution().DeleteAgentWakeup(ctx, testProjectID, fixture.AgentID); err != nil {
-		t.Fatalf("consume completed-tool-result wakeup: %v", err)
-	}
+	require.Equal(t, 1, countAgentWakeups(t, ctx, fixture.Store, fixture.AgentID), "completed-tool-result wakeups")
+	require.NoError(t, fixture.Store.Execution().DeleteAgentWakeup(ctx, testProjectID, fixture.AgentID),
+		"consume completed-tool-result wakeup")
 	recoveryNow := time.Now().UTC().Add(time.Second)
-	continuationLock, err := fixture.Store.Execution().AcquireAgentRuntimeLock(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		testWorkerProcessID,
-		testAgentRuntimeLockLeaseDuration,
-	)
-	if err != nil {
-		t.Fatalf("acquire runtime for continuation context: %v", err)
-	}
+	continuationLock, err := fixture.Store.Execution().AcquireAgentRuntimeLock(ctx, testProjectID, fixture.AgentID,
+		testWorkerProcessID, testAgentRuntimeLockLeaseDuration)
+	require.NoError(t, err, "acquire runtime for continuation context")
 	continuationFixture := fixture
 	continuationFixture.Lock = continuationLock
-	continuationWatermark, err := fixture.Store.Execution().MaxEventSequence(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-	)
-	if err != nil {
-		t.Fatalf("load continuation watermark: %v", err)
-	}
-	continuationContext := claimNormalContextAtFrontierTest(
-		t,
-		ctx,
-		continuationFixture,
-		[]uuid.UUID{openingInputID},
-		agent.CurrentConfigID,
-		continuationWatermark,
-		recoveryNow.Add(250*time.Millisecond),
-	)
-	createModelOutputEventForTurnTest(
-		t,
-		ctx,
-		continuationFixture,
-		turnID,
-		continuationContext.ID,
-		"completed_tool_result_continuation",
-		"end_turn",
-		"resp_completed_tool_result_continuation",
-		recoveryNow.Add(500*time.Millisecond),
-	)
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		continuationLock.ID,
-	); err != nil {
-		t.Fatalf("release runtime for continuation context: %v", err)
-	}
+	continuationWatermark, err := fixture.Store.Execution().MaxEventSequence(ctx, testProjectID, fixture.AgentID)
+	require.NoError(t, err, "load continuation watermark")
+	continuationContext := claimNormalContextAtFrontierTest(t, ctx, continuationFixture, []uuid.UUID{openingInputID},
+		agent.CurrentConfigID, continuationWatermark, recoveryNow.Add(250*time.Millisecond))
+	createModelOutputEventForTurnTest(t, ctx, continuationFixture, turnID, continuationContext.ID,
+		"completed_tool_result_continuation", "end_turn", "resp_completed_tool_result_continuation",
+		recoveryNow.Add(500*time.Millisecond))
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, testProjectID, fixture.AgentID,
+		continuationLock.ID), "release runtime for continuation context")
 	if turn,
-		err := currentContinuableTurnForTest(ctx,
-		fixture.Store,
-		testProjectID,
-		fixture.AgentID); err == nil {
+		err := currentContinuableTurnForTest(ctx, fixture.Store, testProjectID, fixture.AgentID); err == nil {
 		t.Fatalf("current continuable turn after continuation output = %+v, want none", turn)
-	} else if !errors.Is(
-		err,
-		pgx.ErrNoRows,
-	) {
+	} else if !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("load current continuable turn after continuation output: %v", err)
 	}
 	requireAgentWakeupCoverage(t, ctx, fixture.Store, testProjectID, fixture.AgentID)
-	if wakeups := countAgentWakeups(t, ctx, fixture.Store, fixture.AgentID); wakeups != 0 {
-		t.Fatalf("wakeups after continuation output = %d, want 0", wakeups)
-	}
+	require.Equal(t, 0, countAgentWakeups(t, ctx, fixture.Store, fixture.AgentID), "wakeups after continuation output")
 }
 
 func TestRuntimeReleaseCreatesWakeupForPendingToolPermission(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "release_pending_tool_permission")
-	toolCallID := createToolCallForProcessTestWithPermission(
-		t,
-		ctx,
-		fixture,
-		"release_pending_tool_permission",
-		"read_process",
-		false,
-	)
+	toolCallID := createToolCallForProcessTestWithPermission(t, ctx, fixture, "release_pending_tool_permission",
+		"read_process", false)
 	turnID := turnIDForProcessToolCallTest(t, ctx, fixture, toolCallID)
 
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		fixture.Lock.ID,
-	); err != nil {
-		t.Fatalf("release runtime lock: %v", err)
-	}
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, testProjectID, fixture.AgentID,
+		fixture.Lock.ID), "release runtime lock")
 	requireAgentWakeupCoverage(t, ctx, fixture.Store, testProjectID, fixture.AgentID)
 
 	claim, found, err := fixture.Store.Execution().ClaimNextAgentWork(ctx, testClaimNextAgentWorkInput())
-	if err != nil {
-		t.Fatalf("claim pending permission work: %v", err)
-	}
+	require.NoError(t, err, "claim pending permission work")
 	if !found || claim.Kind != executionstore.AgentWorkTool || claim.Tool.TurnID != turnID {
 		t.Fatalf("claim = %+v found=%v, want tool authorization work in turn %s", claim, found, turnID)
 	}
@@ -211,134 +120,74 @@ func TestResolvedInteractionCreatesWakeup(t *testing.T) {
 	toolCallID := createToolCallForProcessTest(t, ctx, fixture, "resolved_interaction_wakeup", "ask_question")
 	interaction := createQuestionInteractionForTest(t, ctx, fixture, toolCallID)
 	questionToolCall, err := fixture.Store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, toolCallID)
-	if err != nil {
-		t.Fatalf("get question tool call: %v", err)
-	}
-	if questionToolCall.State != executionstore.ToolCallStateWaiting {
-		t.Fatalf(
-			"ask_question tool call state after question interaction = %q, want waiting",
-			questionToolCall.State,
-		)
-	}
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		fixture.Lock.ID,
-	); err != nil {
-		t.Fatalf("release runtime lock: %v", err)
-	}
-	if _, err := fixture.Store.Execution().ResolveAgentInteraction(
-		ctx,
-		executionstore.ResolveAgentInteractionInput{
-			ProjectID: testProjectID,
-			AgentID:   fixture.AgentID,
-			ID:        interaction.ID,
-			Resolution: interactionform.Resolution{Answers: []interactionform.Answer{{
-				OptionIndices: []int{0},
-			}}},
-			Actor: mustOmnaraActorParams(t, fixture.UserID),
-		},
-	); err != nil {
-		t.Fatalf("resolve question interaction: %v", err)
-	}
+	require.NoError(t, err, "get question tool call")
+	require.Equal(t, executionstore.ToolCallStateWaiting, questionToolCall.State,
+		"ask_question tool call state after question interaction")
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, testProjectID, fixture.AgentID,
+		fixture.Lock.ID), "release runtime lock")
+	_, err = fixture.Store.Execution().ResolveAgentInteraction(ctx, executionstore.ResolveAgentInteractionInput{
+		ProjectID:  testProjectID,
+		AgentID:    fixture.AgentID,
+		ID:         interaction.ID,
+		Resolution: interactionform.Resolution{Answers: []interactionform.Answer{{OptionIndices: []int{0}}}},
+		Actor:      mustOmnaraActorParams(t, fixture.UserID),
+	})
+	require.NoError(t, err, "resolve question interaction")
 	resolvedToolCall, err := fixture.Store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, toolCallID)
-	if err != nil {
-		t.Fatalf("get resolved question tool call: %v", err)
-	}
-	if resolvedToolCall.State != "completed" || resolvedToolCall.CompletedAt == nil {
-		t.Fatalf(
-			"ask_question tool call after resolving question = state %q completed_at %v, want completed",
-			resolvedToolCall.State,
-			resolvedToolCall.CompletedAt,
-		)
-	}
+	require.NoError(t, err, "get resolved question tool call")
+	require.Equal(t, executionstore.ToolCallState("completed"), resolvedToolCall.State,
+		"ask_question tool call after resolving question = state")
+	require.NotNil(t, resolvedToolCall.CompletedAt, "ask_question tool call after resolving question = state")
 	requireAgentWakeupCoverage(t, ctx, fixture.Store, testProjectID, fixture.AgentID)
-	if wakeups := countAgentWakeups(t, ctx, fixture.Store, fixture.AgentID); wakeups != 1 {
-		t.Fatalf("resolved-interaction wakeups = %d, want 1", wakeups)
-	}
+	require.Equal(t, 1, countAgentWakeups(t, ctx, fixture.Store, fixture.AgentID), "resolved-interaction wakeups")
 }
 
 func TestClaimNextAgentWorkStartsNewTurnAfterCanceledInteraction(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "claim_ignores_stopped_open_interaction")
-	toolCallID := createToolCallForProcessTest(
-		t,
-		ctx,
-		fixture,
-		"claim_ignores_stopped_open_interaction",
-		"ask_question",
-	)
+	toolCallID := createToolCallForProcessTest(t, ctx, fixture, "claim_ignores_stopped_open_interaction",
+		"ask_question")
 	interaction := createQuestionInteractionForTest(t, ctx, fixture, toolCallID)
-	cancelResult, err := fixture.Store.Execution().CancelAgent(
-		ctx,
-		executionstore.CancelAgentInput{
-			ProjectID: testProjectID,
-			AgentID:   fixture.AgentID,
-			Actor:     mustOmnaraActorParams(t, fixture.UserID),
-		},
-	)
-	if err != nil {
-		t.Fatalf("cancel agent: %v", err)
-	}
-	if cancelResult.Event.ID == uuid.Nil || !cancelResult.Affected {
-		t.Fatalf("cancel event = %+v affected=%v, want stop event", cancelResult.Event, cancelResult.Affected)
-	}
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		fixture.Lock.ID,
-	); err != nil {
-		t.Fatalf("release canceled runtime lock: %v", err)
-	}
-	closedInteraction, found, err := fixture.Store.Execution().GetAgentInteraction(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		interaction.ID,
-	)
+	cancelResult, err := fixture.Store.Execution().CancelAgent(ctx, executionstore.CancelAgentInput{
+		ProjectID: testProjectID,
+		AgentID:   fixture.AgentID,
+		Actor:     mustOmnaraActorParams(t, fixture.UserID),
+	})
+	require.NoError(t, err, "cancel agent")
+	require.NotEqual(t, uuid.Nil, cancelResult.Event.ID, "cancel event = %+v", cancelResult.Event)
+	require.True(t, cancelResult.Affected, "cancel event = %+v", cancelResult.Event)
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, testProjectID, fixture.AgentID,
+		fixture.Lock.ID), "release canceled runtime lock")
+	closedInteraction, found, err := fixture.Store.Execution().GetAgentInteraction(ctx, testProjectID, fixture.AgentID,
+		interaction.ID)
 	if err != nil || !found || closedInteraction.State != executionstore.AgentInteractionStateCanceled {
 		t.Fatalf("canceled interaction = %+v found=%v err=%v", closedInteraction, found, err)
 	}
 	if turn,
-		err := currentContinuableTurnForTest(ctx,
-		fixture.Store,
-		testProjectID,
-		fixture.AgentID); err == nil {
+		err := currentContinuableTurnForTest(ctx, fixture.Store, testProjectID, fixture.AgentID); err == nil {
 		t.Fatalf("canceled interaction turn remained continuable: %+v", turn)
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("load current continuable turn after cancellation: %v", err)
 	}
-	if _, err := fixture.Store.Execution().ResolveAgentInteraction(
-		ctx,
-		executionstore.ResolveAgentInteractionInput{
-			ProjectID: testProjectID,
-			AgentID:   fixture.AgentID,
-			ID:        interaction.ID,
-			Resolution: interactionform.Resolution{Answers: []interactionform.Answer{{
-				OptionIndices: []int{0},
-			}}},
-			Actor: mustOmnaraActorParams(t, fixture.UserID),
-		},
-	); !errors.Is(err, storeerr.ErrIdempotencyConflict) {
-		t.Fatalf("resolve canceled interaction error = %v, want ErrIdempotencyConflict", err)
-	}
+	_, err = fixture.Store.Execution().ResolveAgentInteraction(ctx, executionstore.ResolveAgentInteractionInput{
+		ProjectID:  testProjectID,
+		AgentID:    fixture.AgentID,
+		ID:         interaction.ID,
+		Resolution: interactionform.Resolution{Answers: []interactionform.Answer{{OptionIndices: []int{0}}}},
+		Actor:      mustOmnaraActorParams(t, fixture.UserID),
+	})
+	require.ErrorIs(t, err, storeerr.ErrIdempotencyConflict, "resolve canceled interaction error")
 	var responseInputs int
-	if err := fixture.Store.pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Store.pool.QueryRow(ctx, `
 SELECT count(*)::int
 FROM agent_inputs
 WHERE project_id = $1
   AND agent_id = $2
   AND input_kind = 'interaction_response'
   AND target_interaction_id = $3
-`, testProjectID, fixture.AgentID, interaction.ID).Scan(&responseInputs); err != nil {
-		t.Fatalf("count stopped interaction response inputs: %v", err)
-	}
-	if responseInputs != 0 {
-		t.Fatalf("stopped interaction response inputs = %d, want 0", responseInputs)
-	}
+`, testProjectID, fixture.AgentID, interaction.ID).Scan(&responseInputs), "count stopped interaction response inputs")
+	require.Equal(t, 0, responseInputs, "stopped interaction response inputs")
 	var responseEvents int
 	if err := fixture.Store.pool.QueryRow(ctx, `
 SELECT count(*)::int
@@ -353,9 +202,7 @@ WHERE input.project_id = $1
 `, testProjectID, fixture.AgentID, interaction.TurnID, interaction.ID).Scan(&responseEvents); err != nil {
 		t.Fatalf("count stopped interaction response events: %v", err)
 	}
-	if responseEvents != 0 {
-		t.Fatalf("stopped interaction response events = %d, want 0", responseEvents)
-	}
+	require.Equal(t, 0, responseEvents, "stopped interaction response events")
 	input, _, _, err := fixture.Store.Execution().CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
 		ProjectID:      testProjectID,
 		AgentID:        fixture.AgentID,
@@ -364,23 +211,16 @@ WHERE input.project_id = $1
 		DeliveryMode:   "queued",
 		IdempotencyKey: "claim-ignores-stopped-open-interaction-input",
 	})
-	if err != nil {
-		t.Fatalf("create next queued input: %v", err)
-	}
+	require.NoError(t, err, "create next queued input")
 	claim, found, err := fixture.Store.Execution().ClaimNextAgentWork(ctx, testClaimNextAgentWorkInput())
-	if err != nil {
-		t.Fatalf("claim next work: %v", err)
-	}
-	if !found || claim.Kind != executionstore.AgentWorkModel || !claimedOpeningInputIDsEqual(claim, input.ID) ||
-		claim.Model.TurnID == interaction.TurnID {
-		t.Fatalf(
-			"claim found=%v claim=%+v, want new executable turn for input %s after stopped interaction turn %s",
-			found,
-			claim,
-			input.ID,
-			interaction.TurnID,
-		)
-	}
+	require.NoError(t, err, "claim next work")
+	require.True(t, found, "claim found claim=%+v, want new executable turn for input %s", claim, input.ID)
+	require.Equal(t, executionstore.AgentWorkModel, claim.Kind,
+		"claim found claim=%+v, want new executable turn for input %s", claim, input.ID)
+	require.True(t, claimedOpeningInputIDsEqual(claim, input.ID),
+		"claim found claim=%+v, want new executable turn for input %s", claim, input.ID)
+	require.NotEqual(t, interaction.TurnID, claim.Model.TurnID,
+		"claim found claim=%+v, want new executable turn for input %s", claim, input.ID)
 }
 
 func TestPermissionApprovalReturnsToolCallToPending(t *testing.T) {
@@ -389,33 +229,16 @@ func TestPermissionApprovalReturnsToolCallToPending(t *testing.T) {
 	fixture := newProcessDaemonFixture(t, ctx, "permission_approval_pending")
 	createAgentEventWebhook(t, fixture, nil)
 	publisher := &recordingPostCommitPublisher{}
-	fixture.Store = newIntegrationStore(
-		fixture.Store.pool,
-		storage.WithPostCommitPublisher(publisher),
-	)
-	toolCallID := createToolCallForProcessTestWithPermission(
-		t,
-		ctx,
-		fixture,
-		"permission_approval_pending",
-		"run_command",
-		false,
-	)
-	interaction := createPermissionInteractionForTest(
-		t,
-		ctx,
-		fixture,
-		toolCallID,
-		permissionRequestForStorageTest(t, "run_command"),
-	)
+	fixture.Store = newIntegrationStore(fixture.Store.pool, storage.WithPostCommitPublisher(publisher))
+	toolCallID := createToolCallForProcessTestWithPermission(t, ctx, fixture, "permission_approval_pending",
+		"run_command", false)
+	interaction := createPermissionInteractionForTest(t, ctx, fixture, toolCallID,
+		permissionRequestForStorageTest(t, "run_command"))
 	waiting, err := fixture.Store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, toolCallID)
-	if err != nil {
-		t.Fatalf("get waiting tool call: %v", err)
-	}
-	if waiting.State != executionstore.ToolCallStateAwaitingPermission {
-		t.Fatalf("tool execution after permission prompt state=%q, want awaiting_permission", waiting.State)
-	}
-	if _, err := fixture.Store.Execution().ResolveAgentInteraction(ctx, executionstore.ResolveAgentInteractionInput{
+	require.NoError(t, err, "get waiting tool call")
+	require.Equal(t, executionstore.ToolCallStateAwaitingPermission, waiting.State,
+		"tool execution after permission prompt state")
+	_, err = fixture.Store.Execution().ResolveAgentInteraction(ctx, executionstore.ResolveAgentInteractionInput{
 		ProjectID: testProjectID,
 		AgentID:   fixture.AgentID,
 		ID:        interaction.ID,
@@ -423,128 +246,78 @@ func TestPermissionApprovalReturnsToolCallToPending(t *testing.T) {
 			OptionIndices: []int{toolpermission.AllowOptionIndex},
 		}}},
 		Actor: mustOmnaraActorParams(t, fixture.UserID),
-	}); err != nil {
-		t.Fatalf("resolve permission interaction: %v", err)
-	}
+	})
+	require.NoError(t, err, "resolve permission interaction")
 	allowed, err := fixture.Store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, toolCallID)
-	if err != nil {
-		t.Fatalf("get allowed tool call: %v", err)
-	}
-	if allowed.State != executionstore.ToolCallStateReady {
-		t.Fatalf("tool execution after permission allow state=%q, want ready", allowed.State)
-	}
-	if wakeups := countAgentWakeups(t, ctx, fixture.Store, fixture.AgentID); wakeups != 0 {
-		t.Fatalf("owned agent has %d wakeups", wakeups)
-	}
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx,
-		testProjectID,
-		fixture.AgentID,
-		fixture.Lock.ID); err != nil {
-		t.Fatal(err)
-	}
-	if wakeups := countAgentWakeups(t, ctx, fixture.Store, fixture.AgentID); wakeups != 1 {
-		t.Fatalf("permission approval wakeups = %d, want 1", wakeups)
-	}
+	require.NoError(t, err, "get allowed tool call")
+	require.Equal(t, executionstore.ToolCallStateReady, allowed.State, "tool execution after permission allow state")
+	require.Equal(t, 0, countAgentWakeups(t, ctx, fixture.Store, fixture.AgentID), "owned agent has")
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, testProjectID, fixture.AgentID,
+		fixture.Lock.ID))
+	require.Equal(t, 1, countAgentWakeups(t, ctx, fixture.Store, fixture.AgentID), "permission approval wakeups")
 	states := publisher.toolCallStates(toolCallID)
 	assertWebhookToolStates(t, fixture, toolCallID, states)
 	if len(states) != 3 ||
 		states[0] != string(executionstore.ToolCallStateAwaitingAuthorization) ||
 		states[1] != string(executionstore.ToolCallStateAwaitingPermission) ||
 		states[2] != string(executionstore.ToolCallStateReady) {
-		t.Fatalf(
-			"permission tool call update states = %v, want authorization, permission, then ready",
-			states,
-		)
+		t.Fatalf("permission tool call update states = %v, want authorization, permission, then ready", states)
 	}
 }
 
 func TestPromotingQueuedInputDuringRetryBackoffAdvancesWakeup(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	fixture, queuedInput, retryAt := retryBackoffWithQueuedInput(
-		t,
-		ctx,
-		"promote_queued_during_retry",
-	)
+	fixture, queuedInput, retryAt := retryBackoffWithQueuedInput(t, ctx, "promote_queued_during_retry")
 	promotionStartedAt := databaseStatementTime(t, ctx, fixture.Store)
-	if err := fixture.Store.Execution().PromoteQueuedInputToSteering(
+	require.NoError(t, fixture.Store.Execution().PromoteQueuedInputToSteering(
 		ctx,
 		executionstore.PromoteQueuedInputToSteeringInput{
 			ProjectID: testProjectID,
 			AgentID:   fixture.AgentID,
 			InputID:   queuedInput.ID,
 		},
-	); err != nil {
-		t.Fatalf("promote queued input during retry backoff: %v", err)
-	}
+	), "promote queued input during retry backoff")
 	promotionFinishedAt := databaseStatementTime(t, ctx, fixture.Store)
 	if readyAt := agentWakeupReadyAt(
 		t, ctx, fixture.Store, fixture.AgentID,
 	); readyAt.Before(promotionStartedAt) || readyAt.After(promotionFinishedAt) || !readyAt.Before(retryAt) {
-		t.Fatalf(
-			"promoted steering wakeup = %s, want database time in [%s, %s] before retry %s",
-			readyAt,
-			promotionStartedAt,
-			promotionFinishedAt,
-			retryAt,
-		)
+		t.Fatalf("promoted steering wakeup = %s, want database time in [%s, %s] before retry %s", readyAt,
+			promotionStartedAt, promotionFinishedAt, retryAt)
 	}
 }
 
 func TestCancelQueuedInputDuringRetryBackoffPreservesWakeup(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	fixture, queuedInput, retryAt := retryBackoffWithQueuedInput(
-		t,
-		ctx,
-		"cancel_queued_during_retry",
-	)
-	if err := fixture.Store.Execution().CancelQueuedBacklogInput(
+	fixture, queuedInput, retryAt := retryBackoffWithQueuedInput(t, ctx, "cancel_queued_during_retry")
+	require.NoError(t, fixture.Store.Execution().CancelQueuedBacklogInput(
 		ctx,
 		executionstore.CancelQueuedBacklogInputInput{
 			ProjectID: testProjectID,
 			AgentID:   fixture.AgentID,
 			InputID:   queuedInput.ID,
 		},
-	); err != nil {
-		t.Fatalf("cancel queued input during retry backoff: %v", err)
-	}
-	if readyAt := agentWakeupReadyAt(t, ctx, fixture.Store, fixture.AgentID); !readyAt.Equal(retryAt) {
-		t.Fatalf("retry wakeup after queued input cancel = %s, want %s", readyAt, retryAt)
-	}
+	), "cancel queued input during retry backoff")
+	readyAt := agentWakeupReadyAt(t, ctx, fixture.Store, fixture.AgentID)
+	require.True(t, readyAt.Equal(retryAt), "retry wakeup after queued input cancel = %s, want %s", readyAt, retryAt)
 }
 
 func TestCancelDuringRetryBackoffAdvancesQueuedBacklogWakeup(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	fixture, _, _ := retryBackoffWithQueuedInput(
-		t,
-		ctx,
-		"cancel_retry_with_backlog",
-	)
-	result, err := fixture.Store.Execution().CancelAgent(
-		ctx,
-		executionstore.CancelAgentInput{
-			ProjectID: testProjectID,
-			AgentID:   fixture.AgentID,
-			Actor:     mustOmnaraActorParams(t, fixture.UserID),
-		},
-	)
-	if err != nil {
-		t.Fatalf("cancel backed-off turn with queued backlog: %v", err)
-	}
-	if !result.Affected {
-		t.Fatalf("cancel result = %+v, want affected turn", result)
-	}
+	fixture, _, _ := retryBackoffWithQueuedInput(t, ctx, "cancel_retry_with_backlog")
+	result, err := fixture.Store.Execution().CancelAgent(ctx, executionstore.CancelAgentInput{
+		ProjectID: testProjectID,
+		AgentID:   fixture.AgentID,
+		Actor:     mustOmnaraActorParams(t, fixture.UserID),
+	})
+	require.NoError(t, err, "cancel backed-off turn with queued backlog")
+	require.True(t, result.Affected, "cancel result = %+v, want affected turn", result)
 	cancelFinishedAt := databaseStatementTime(t, ctx, fixture.Store)
-	if readyAt := agentWakeupReadyAt(
-		t, ctx, fixture.Store, fixture.AgentID,
-	); readyAt.Before(result.Event.At) || readyAt.After(cancelFinishedAt) {
-		t.Fatalf(
-			"queued backlog wakeup after cancel = %s, want database time in [%s, %s]",
-			readyAt,
-			result.Event.At,
-			cancelFinishedAt,
-		)
-	}
+	readyAt := agentWakeupReadyAt(t, ctx, fixture.Store, fixture.AgentID)
+	require.False(t, readyAt.Before(result.Event.At),
+		"queued backlog wakeup after cancel = %s, want database time in [%s, %s]", readyAt, result.Event.At, cancelFinishedAt)
+	require.False(t, readyAt.After(cancelFinishedAt),
+		"queued backlog wakeup after cancel = %s, want database time in [%s, %s]", readyAt, result.Event.At, cancelFinishedAt)
 }

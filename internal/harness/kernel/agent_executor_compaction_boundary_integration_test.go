@@ -5,7 +5,6 @@ package kernel
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -17,9 +16,11 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/stretchr/testify/require"
 )
 
 func TestAgentExecutorRecoversInterruptedRetryCompaction(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	agentID, userID := fixture.createAgent(t, ctx, "openai/kernel-test", fixture.Now)
@@ -32,57 +33,30 @@ func TestAgentExecutorRecoversInterruptedRetryCompaction(t *testing.T) {
 			StopReason: model.StopReasonEndTurn,
 		}},
 	}
-	firstTurn := fixture.admitContentInputTurn(
-		t,
-		ctx,
-		agentID,
-		userID,
-		"seed history for interrupted compaction",
-		fixture.Now.Add(time.Second),
-	)
+	firstTurn := fixture.admitContentInputTurn(t, ctx, agentID, userID, "seed history for interrupted compaction",
+		fixture.Now.Add(time.Second))
 	firstExecutor := AgentExecutor{
 		Store:         fixture.Store,
 		ModelResolver: liveTestModelResolver(fixture.Store, firstModel),
 		ToolExecutor:  tools.Executor{Store: fixture.Store},
 		Now:           func() time.Time { return fixture.Now.Add(2 * time.Second) },
 	}
-	if err := firstExecutor.ExecuteModelWork(ctx, firstTurn); err != nil {
-		t.Fatalf("execute first turn: %v", err)
-	}
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		kernelTestProjectID,
-		agentID,
-		firstTurn.RuntimeLockID,
-	); err != nil {
-		t.Fatalf("release first runtime lock: %v", err)
-	}
+	require.NoError(t, firstExecutor.ExecuteModelWork(ctx, firstTurn), "execute first turn")
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, kernelTestProjectID, agentID,
+		firstTurn.RuntimeLockID), "release first runtime lock")
 
-	retryTurn := fixture.admitContentInputTurn(
-		t,
-		ctx,
-		agentID,
-		userID,
-		"continue after interrupted compaction",
-		fixture.Now.Add(3*time.Second),
-	)
+	retryTurn := fixture.admitContentInputTurn(t, ctx, agentID, userID, "continue after interrupted compaction",
+		fixture.Now.Add(3*time.Second))
 	watermark, err := fixture.Store.Execution().MaxEventSequence(ctx, kernelTestProjectID, agentID)
-	if err != nil {
-		t.Fatalf("max event sequence before interrupted compaction: %v", err)
-	}
+	require.NoError(t, err, "max event sequence before interrupted compaction")
 
 	recoveryModel := &sequenceKernelModel{
 		providerModelSlug: "kernel-test",
-		capabilities: model.Capabilities{
-			ContextWindowTokens: 128000,
-			MaxOutputTokens:     new(128),
-		},
+		capabilities:      model.Capabilities{ContextWindowTokens: 128000, MaxOutputTokens: new(128)},
 		responses: []model.Response{
 			{
-				ID: "resp_recovered_compaction_summary",
-				Content: []model.ResponsePart{
-					{Type: "text", Text: "Recovered summary for interrupted compaction."},
-				},
+				ID:         "resp_recovered_compaction_summary",
+				Content:    []model.ResponsePart{{Type: "text", Text: "Recovered summary for interrupted compaction."}},
 				StopReason: model.StopReasonEndTurn,
 			},
 			{
@@ -103,18 +77,15 @@ func TestAgentExecutorRecoversInterruptedRetryCompaction(t *testing.T) {
 		})
 	failedClaim := prepared1.Claim
 
-	if err != nil {
-		t.Fatalf("claim context-window model call: %v", err)
-	}
+	require.NoError(t, err, "claim context-window model call")
 	plan, ok, err := compaction.PlanCheckpoint(compaction.PlanInput{
 		ProjectID:               kernelTestProjectID,
 		AgentID:                 agentID,
 		InputEventSequence:      watermark,
 		RetainFromEventSequence: watermark,
 	})
-	if err != nil || !ok {
-		t.Fatalf("plan interrupted compaction = ok %v err %v", ok, err)
-	}
+	require.NoError(t, err, "plan interrupted compaction = ok")
+	require.True(t, ok, "plan interrupted compaction = ok")
 	handoff, err := fixture.Store.Execution().RecordModelCallFailureAndClaimCompaction(
 		ctx,
 		executionstore.RecordModelCallFailureAndClaimCompactionInput{
@@ -134,89 +105,43 @@ func TestAgentExecutorRecoversInterruptedRetryCompaction(t *testing.T) {
 			SourceEventSequenceEnd: plan.EventSequenceEnd,
 		},
 	)
-	if err != nil {
-		t.Fatalf("atomically hand off interrupted compaction: %v", err)
-	}
-	if handoff.ParentContext.AttemptNumber != 1 ||
-		handoff.CompactionCall.Context.AttemptNumber != 1 {
-		t.Fatalf("unexpected atomic compaction handoff: %+v", handoff)
-	}
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		kernelTestProjectID,
-		agentID,
-		retryTurn.RuntimeLockID,
-	); err != nil {
-		t.Fatalf("release interrupted compaction runtime: %v", err)
-	}
-	interrupted, found, err := fixture.Store.Execution().GetModelCallContext(
-		ctx,
-		kernelTestProjectID,
-		agentID,
-		handoff.CompactionCall.Context.ID,
-	)
+	require.NoError(t, err, "atomically hand off interrupted compaction")
+	require.Equal(t, 1, handoff.ParentContext.AttemptNumber, "unexpected atomic compaction handoff: %+v", handoff)
+	require.Equal(t, 1, handoff.CompactionCall.Context.AttemptNumber, "unexpected atomic compaction handoff: %+v", handoff)
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, kernelTestProjectID, agentID,
+		retryTurn.RuntimeLockID), "release interrupted compaction runtime")
+	interrupted, found, err := fixture.Store.Execution().GetModelCallContext(ctx, kernelTestProjectID, agentID,
+		handoff.CompactionCall.Context.ID)
 	if err != nil || !found || interrupted.RetryAt == nil {
 		t.Fatalf("load interrupted compaction retry: attempt=%+v found=%v err=%v", interrupted, found, err)
 	}
 	recoveryNow := interrupted.RetryAt.Add(time.Second)
-	claim, found, err := fixture.Store.Execution().ClaimNextAgentWork(
-		ctx,
-		kernelTestClaimInput(recoveryNow),
-	)
-	if err != nil {
-		t.Fatalf("claim interrupted compaction work: %v", err)
-	}
-	if !found || claim.Kind != executionstore.AgentWorkModel || claim.Model.TurnID != retryTurn.TurnID ||
-		claim.Model.ModelCallContextID != handoff.CompactionCall.Context.ID {
-		t.Fatalf(
-			"claim interrupted compaction found=%v claim=%+v, want executable retry turn %s",
-			found,
-			claim,
-			retryTurn.TurnID,
-		)
-	}
+	claim, found, err := fixture.Store.Execution().ClaimNextAgentWork(ctx, kernelTestClaimInput(recoveryNow))
+	require.NoError(t, err, "claim interrupted compaction work")
+	require.True(t, found, "claim interrupted compaction found claim=%+v", claim)
+	require.Equal(t, executionstore.AgentWorkModel, claim.Kind, "claim interrupted compaction found claim=%+v", claim)
+	require.Equal(t, retryTurn.TurnID, claim.Model.TurnID, "claim interrupted compaction found claim=%+v", claim)
+	require.Equal(t, handoff.CompactionCall.Context.ID, claim.Model.ModelCallContextID,
+		"claim interrupted compaction found claim=%+v", claim)
 
 	recoveryTurn := modelWorkExecutionFromClaimForKernelTest(claim, recoveryNow)
-	if err := fixture.Store.Execution().EnsureRuntimeLockActive(
-		ctx,
-		recoveryTurn.ProjectID,
-		recoveryTurn.AgentID,
-		recoveryTurn.RuntimeLockID,
-	); err != nil {
-		t.Fatalf("claimed recovery runtime is inactive before execution: %v", err)
-	}
+	require.NoError(t, fixture.Store.Execution().EnsureRuntimeLockActive(ctx, recoveryTurn.ProjectID,
+		recoveryTurn.AgentID, recoveryTurn.RuntimeLockID), "claimed recovery runtime is inactive before execution")
 	recoveryExecutor := AgentExecutor{
 		Store:         fixture.Store,
 		ModelResolver: liveTestModelResolver(fixture.Store, recoveryModel),
 		ToolExecutor:  tools.Executor{Store: fixture.Store},
 		Now:           func() time.Time { return recoveryNow },
 	}
-	if err := recoveryExecutor.ExecuteModelWork(ctx, recoveryTurn); err != nil {
-		t.Fatalf("execute recovered interrupted compaction: %v", err)
-	}
-	if recoveryModel.respondedCount() != 1 {
-		t.Fatalf(
-			"recovery model prepared %d requests, want one compaction resend",
-			recoveryModel.respondedCount(),
-		)
-	}
-	parentContext, found, err := fixture.Store.Execution().GetModelCallContext(
-		ctx,
-		kernelTestProjectID,
-		agentID,
-		failedClaim.Context.ID,
-	)
-	if err != nil || !found {
-		t.Fatalf("reload overflowing parent attempt: found=%v err=%v", found, err)
-	}
-	if parentContext.AttemptNumber != 1 {
-		t.Fatalf(
-			"overflowing parent attempt number = %d, want no retry after atomic handoff",
-			parentContext.AttemptNumber,
-		)
-	}
+	require.NoError(t, recoveryExecutor.ExecuteModelWork(ctx, recoveryTurn), "execute recovered interrupted compaction")
+	require.Equal(t, 1, recoveryModel.respondedCount(), "recovery model prepared")
+	parentContext, found, err := fixture.Store.Execution().GetModelCallContext(ctx, kernelTestProjectID, agentID,
+		failedClaim.Context.ID)
+	require.NoError(t, err, "reload overflowing parent attempt")
+	require.True(t, found, "reload overflowing parent attempt")
+	require.Equal(t, 1, parentContext.AttemptNumber, "overflowing parent attempt number")
 	var recoveredCompactionContextID uuid.UUID
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT id
 FROM model_call_contexts
 WHERE project_id = $1
@@ -228,49 +153,24 @@ LIMIT 1
 `,
 		kernelTestProjectID,
 		agentID,
-		failedClaim.Context.InputEventSequence).Scan(&recoveredCompactionContextID); err != nil {
-		t.Fatalf("load recovered compaction context id: %v", err)
-	}
-	reloadedCompaction, found, err := fixture.Store.Execution().GetModelCallContext(
-		ctx,
-		kernelTestProjectID,
-		agentID,
-		recoveredCompactionContextID,
-	)
-	if err != nil || !found {
-		t.Fatalf("reload interrupted compaction context: found=%v err=%v", found, err)
-	}
-	if reloadedCompaction.State != executionstore.ModelCallContextSucceeded {
-		t.Fatalf("interrupted compaction context state = %q, want succeeded", reloadedCompaction.State)
-	}
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		kernelTestProjectID,
-		agentID,
-		recoveryTurn.RuntimeLockID,
-	); err != nil {
-		t.Fatalf("release recovered compaction runtime: %v", err)
-	}
-	finalClaim, found, err := fixture.Store.Execution().ClaimNextAgentWork(
-		ctx,
-		kernelTestClaimInput(recoveryNow.Add(2*time.Second)),
-	)
-	if err != nil {
-		t.Fatalf("claim normal work after recovered compaction: %v", err)
-	}
+		failedClaim.Context.InputEventSequence).Scan(&recoveredCompactionContextID), "load recovered compaction context id")
+	reloadedCompaction, found, err := fixture.Store.Execution().GetModelCallContext(ctx, kernelTestProjectID, agentID,
+		recoveredCompactionContextID)
+	require.NoError(t, err, "reload interrupted compaction context")
+	require.True(t, found, "reload interrupted compaction context")
+	require.Equal(t, executionstore.ModelCallContextSucceeded, reloadedCompaction.State,
+		"interrupted compaction context state")
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, kernelTestProjectID, agentID,
+		recoveryTurn.RuntimeLockID), "release recovered compaction runtime")
+	finalClaim, found, err := fixture.Store.Execution().ClaimNextAgentWork(ctx,
+		kernelTestClaimInput(recoveryNow.Add(2*time.Second)))
+	require.NoError(t, err, "claim normal work after recovered compaction")
 	if !found || finalClaim.Kind != executionstore.AgentWorkModel || finalClaim.Model.ModelCallContextID != uuid.Nil {
 		t.Fatalf("post-compaction work = %+v found=%v, want a fresh normal call", finalClaim, found)
 	}
 	finalTurn := modelWorkExecutionFromClaimForKernelTest(finalClaim, recoveryNow.Add(2*time.Second))
-	if err := recoveryExecutor.ExecuteModelWork(ctx, finalTurn); err != nil {
-		t.Fatalf("execute normal call after recovered compaction: %v", err)
-	}
-	if recoveryModel.respondedCount() != 2 {
-		t.Fatalf(
-			"recovery model prepared %d requests, want compaction and final call",
-			recoveryModel.respondedCount(),
-		)
-	}
+	require.NoError(t, recoveryExecutor.ExecuteModelWork(ctx, finalTurn), "execute normal call after recovered compaction")
+	require.Equal(t, 2, recoveryModel.respondedCount(), "recovery model prepared")
 	var finalOutputs int
 	if err := fixture.Pool.QueryRow(
 		ctx,
@@ -280,12 +180,11 @@ LIMIT 1
 		Scan(&finalOutputs); err != nil {
 		t.Fatalf("count recovered interrupted compaction output: %v", err)
 	}
-	if finalOutputs != 1 {
-		t.Fatalf("recovered interrupted compaction final outputs = %d, want 1", finalOutputs)
-	}
+	require.Equal(t, 1, finalOutputs, "recovered interrupted compaction final outputs")
 }
 
 func TestAgentExecutorSteeringPreemptsCompactionCreatedFromInFlightOverflow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	now := fixture.Now
@@ -306,32 +205,19 @@ func TestAgentExecutorSteeringPreemptsCompactionCreatedFromInFlightOverflow(t *t
 		ToolExecutor:  tools.Executor{Store: fixture.Store},
 		Now:           func() time.Time { return now.Add(2 * time.Second) },
 	}
-	if err := seedExecutor.ExecuteModelWork(ctx, seedTurn); err != nil {
-		t.Fatalf("execute seed turn: %v", err)
-	}
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		kernelTestProjectID,
-		agentID,
-		seedTurn.RuntimeLockID,
-	); err != nil {
-		t.Fatalf("release seed runtime: %v", err)
-	}
+	require.NoError(t, seedExecutor.ExecuteModelWork(ctx, seedTurn), "execute seed turn")
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, kernelTestProjectID, agentID,
+		seedTurn.RuntimeLockID), "release seed runtime")
 
 	var steeringInput executionstore.AgentInputRecord
 	var steeringErr error
 	modelClient := &sequenceKernelModel{
 		providerModelSlug: "overflow-steering-boundary",
 		responses: []model.Response{
+			{ID: "resp_overflow_before_steering", StopReason: model.StopReasonContextWindow},
 			{
-				ID:         "resp_overflow_before_steering",
-				StopReason: model.StopReasonContextWindow,
-			},
-			{
-				ID: "resp_after_inflight_steering",
-				Content: []model.ResponsePart{
-					{Type: model.ResponsePartTypeText, Text: "used the steered request"},
-				},
+				ID:         "resp_after_inflight_steering",
+				Content:    []model.ResponsePart{{Type: model.ResponsePartTypeText, Text: "used the steered request"}},
 				StopReason: model.StopReasonEndTurn,
 			},
 		},
@@ -354,14 +240,8 @@ func TestAgentExecutorSteeringPreemptsCompactionCreatedFromInFlightOverflow(t *t
 			)
 		},
 	}
-	overflowTurn := fixture.admitContentInputTurn(
-		t,
-		ctx,
-		agentID,
-		userID,
-		"request that overflows",
-		now.Add(3*time.Second),
-	)
+	overflowTurn := fixture.admitContentInputTurn(t, ctx, agentID, userID, "request that overflows",
+		now.Add(3*time.Second))
 	currentNow := now.Add(5 * time.Second)
 	executor := AgentExecutor{
 		Store:         fixture.Store,
@@ -369,86 +249,51 @@ func TestAgentExecutorSteeringPreemptsCompactionCreatedFromInFlightOverflow(t *t
 		ToolExecutor:  tools.Executor{Store: fixture.Store},
 		Now:           func() time.Time { return currentNow },
 	}
-	if err := executor.ExecuteModelWork(ctx, overflowTurn); err != nil {
-		t.Fatalf("execute overflowing turn: %v", err)
-	}
-	if steeringErr != nil {
-		t.Fatalf("create in-flight steering input: %v", steeringErr)
-	}
-	if steeringInput.ID == uuid.Nil || modelClient.respondedCount() != 1 {
-		t.Fatalf(
-			"in-flight steering id=%s provider requests=%d, want steering and no stale compaction request",
-			steeringInput.ID,
-			modelClient.respondedCount(),
-		)
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, overflowTurn), "execute overflowing turn")
+	require.NoError(t, steeringErr, "create in-flight steering input")
+	require.NotEqual(t, uuid.Nil, steeringInput.ID, "in-flight steering id")
+	require.Equal(t, 1, modelClient.respondedCount(), "model responses before steering")
 	var compactionContexts int
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 		SELECT count(*)
 		FROM model_call_contexts
 		WHERE project_id = $1 AND agent_id = $2 AND operation_kind = 'compaction'`,
 		kernelTestProjectID,
 		agentID,
-	).Scan(&compactionContexts); err != nil {
-		t.Fatalf("count stale compaction contexts: %v", err)
-	}
-	if compactionContexts != 0 {
-		t.Fatalf("compaction contexts = %d, want none after steering won the boundary", compactionContexts)
-	}
-	if err := fixture.Store.Execution().DemoteSteeringInputToQueued(
+	).Scan(&compactionContexts), "count stale compaction contexts")
+	require.Equal(t, 0, compactionContexts, "compaction contexts")
+	require.ErrorIs(t, fixture.Store.Execution().DemoteSteeringInputToQueued(
 		ctx,
 		executionstore.DemoteSteeringInputToQueuedInput{
 			ProjectID: kernelTestProjectID,
 			AgentID:   agentID,
 			InputID:   steeringInput.ID,
 		},
-	); !errors.Is(err, storeerr.ErrStateTransitionConflict) {
-		t.Fatalf("demote admitted steering error = %v, want state transition conflict", err)
-	}
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		kernelTestProjectID,
-		agentID,
-		overflowTurn.RuntimeLockID,
-	); err != nil {
-		t.Fatalf("release overflowing runtime: %v", err)
-	}
+	), storeerr.ErrStateTransitionConflict, "demote admitted steering error")
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, kernelTestProjectID, agentID,
+		overflowTurn.RuntimeLockID), "release overflowing runtime")
 
 	currentNow = now.Add(6 * time.Second)
 	claimAt := currentNow
 	if wallNow := time.Now().UTC(); claimAt.Before(wallNow) {
 		claimAt = wallNow.Add(time.Second)
 	}
-	claim, found, err := fixture.Store.Execution().ClaimNextAgentWork(
-		ctx,
-		kernelTestClaimInput(claimAt),
-	)
-	if err != nil {
-		t.Fatalf("claim in-flight steering continuation: %v", err)
-	}
+	claim, found, err := fixture.Store.Execution().ClaimNextAgentWork(ctx, kernelTestClaimInput(claimAt))
+	require.NoError(t, err, "claim in-flight steering continuation")
 	if !found || claim.Kind != executionstore.AgentWorkModel || claim.Model.ModelCallContextID != uuid.Nil ||
 		len(claim.Model.InputIDs) != 2 || claim.Model.InputIDs[0] != overflowTurn.InputIDs[0] ||
 		claim.Model.InputIDs[1] != steeringInput.ID {
-		t.Fatalf(
-			"steering continuation = %+v found=%v, want unanswered overflow plus steering",
-			claim,
-			found,
-		)
+		t.Fatalf("steering continuation = %+v found=%v, want unanswered overflow plus steering", claim, found)
 	}
 	steeredTurn := modelWorkExecutionFromClaimForKernelTest(claim, currentNow)
-	if err := executor.ExecuteModelWork(ctx, steeredTurn); err != nil {
-		t.Fatalf("execute steered continuation: %v", err)
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, steeredTurn), "execute steered continuation")
 	if modelClient.respondedCount() != 2 ||
 		!strings.Contains(string(modelClient.responded[1].ProviderRequest), "use the newer request") {
-		t.Fatalf(
-			"steered provider requests = %+v, want only the fresh request after overflow",
-			modelClient.responded,
-		)
+		t.Fatalf("steered provider requests = %+v, want only the fresh request after overflow", modelClient.responded)
 	}
 	var oldState, freshState executionstore.ModelCallState
 	var freshAttempt int
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 		SELECT old_context.state, fresh_context.state, fresh_context.attempt_number
 		FROM model_call_contexts old_context
 		JOIN model_call_contexts fresh_context
@@ -463,21 +308,14 @@ func TestAgentExecutorSteeringPreemptsCompactionCreatedFromInFlightOverflow(t *t
 		kernelTestProjectID,
 		agentID,
 		overflowTurn.OpeningEventSequence,
-	).Scan(&oldState, &freshState, &freshAttempt); err != nil {
-		t.Fatalf("load overflow steering lineage: %v", err)
-	}
-	if oldState != executionstore.ModelCallContextFailed ||
-		freshState != executionstore.ModelCallContextSucceeded || freshAttempt != 1 {
-		t.Fatalf(
-			"overflow steering lineage old=%s fresh=%s attempt=%d, want failed history and succeeded/1 fresh frontier",
-			oldState,
-			freshState,
-			freshAttempt,
-		)
-	}
+	).Scan(&oldState, &freshState, &freshAttempt), "load overflow steering lineage")
+	require.Equal(t, executionstore.ModelCallContextFailed, oldState, "overflow steering lineage old")
+	require.Equal(t, executionstore.ModelCallContextSucceeded, freshState, "overflow steering lineage old")
+	require.Equal(t, 1, freshAttempt, "overflow steering lineage old")
 }
 
 func TestAgentExecutorConfigChangePreemptsSmallerCompactionCreatedFromTruncatedSummary(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	now := fixture.Now
@@ -498,51 +336,30 @@ func TestAgentExecutorConfigChangePreemptsSmallerCompactionCreatedFromTruncatedS
 		ToolExecutor:  tools.Executor{Store: fixture.Store},
 		Now:           func() time.Time { return now.Add(2 * time.Second) },
 	}
-	if err := seedExecutor.ExecuteModelWork(ctx, seedTurn); err != nil {
-		t.Fatalf("execute seed turn: %v", err)
-	}
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		kernelTestProjectID,
-		agentID,
-		seedTurn.RuntimeLockID,
-	); err != nil {
-		t.Fatalf("release seed runtime: %v", err)
-	}
+	require.NoError(t, seedExecutor.ExecuteModelWork(ctx, seedTurn), "execute seed turn")
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, kernelTestProjectID, agentID,
+		seedTurn.RuntimeLockID), "release seed runtime")
 
 	nextConfig := fixture.kernelAgentConfigInput(t, ctx, "Kernel Test", "truncated-compaction-config-next")
 	currentConfig := fixture.currentAgentConfig(t, ctx, agentID)
 	currentRevisionID := currentRevisionIDForKernelConfig(t, ctx, fixture.Store, currentConfig)
-	nextRevisionID := currentRevisionIDForKernelConfiguredModelID(
-		t,
-		ctx,
-		fixture.Store,
-		nextConfig.ConfiguredModelID,
-	)
+	nextRevisionID := currentRevisionIDForKernelConfiguredModelID(t, ctx, fixture.Store, nextConfig.ConfiguredModelID)
 
 	var changeResult executionstore.ChangeAgentConfigResult
 	var changeErr error
 	oldModel := &sequenceKernelModel{
 		providerModelSlug: "truncated-compaction-config-boundary",
-		capabilities: model.Capabilities{
-			ContextWindowTokens: 128000,
-			MaxOutputTokens:     new(128),
-		},
+		capabilities:      model.Capabilities{ContextWindowTokens: 128000, MaxOutputTokens: new(128)},
 		responses: []model.Response{
-			{
-				ID:         "resp_overflow_before_truncated_summary",
-				StopReason: model.StopReasonContextWindow,
-			},
+			{ID: "resp_overflow_before_truncated_summary", StopReason: model.StopReasonContextWindow},
 			{
 				ID:         "resp_truncated_summary_before_config",
 				Content:    []model.ResponsePart{{Type: model.ResponsePartTypeText, Text: "partial summary"}},
 				StopReason: model.StopReasonMaxTokens,
 			},
 			{
-				ID: "resp_smaller_compaction_should_not_send",
-				Content: []model.ResponsePart{
-					{Type: model.ResponsePartTypeText, Text: "stale compaction"},
-				},
+				ID:         "resp_smaller_compaction_should_not_send",
+				Content:    []model.ResponsePart{{Type: model.ResponsePartTypeText, Text: "stale compaction"}},
 				StopReason: model.StopReasonEndTurn,
 			},
 		},
@@ -562,10 +379,8 @@ func TestAgentExecutorConfigChangePreemptsSmallerCompactionCreatedFromTruncatedS
 	newModel := &sequenceKernelModel{
 		providerModelSlug: "truncated-compaction-config-next",
 		responses: []model.Response{{
-			ID: "resp_after_truncated_compaction_config",
-			Content: []model.ResponsePart{
-				{Type: model.ResponsePartTypeText, Text: "used the changed config"},
-			},
+			ID:         "resp_after_truncated_compaction_config",
+			Content:    []model.ResponsePart{{Type: model.ResponsePartTypeText, Text: "used the changed config"}},
 			StopReason: model.StopReasonEndTurn,
 		}},
 	}
@@ -573,14 +388,8 @@ func TestAgentExecutorConfigChangePreemptsSmallerCompactionCreatedFromTruncatedS
 	executor := AgentExecutor{
 		Store: fixture.Store,
 		ModelResolver: staticTestModelResolver{Clients: []model.ResolvedClient{
-			{
-				Client:                    oldModel,
-				ConfiguredModelRevisionID: currentRevisionID.String(),
-			},
-			{
-				Client:                    newModel,
-				ConfiguredModelRevisionID: nextRevisionID.String(),
-			},
+			{Client: oldModel, ConfiguredModelRevisionID: currentRevisionID.String()},
+			{Client: newModel, ConfiguredModelRevisionID: nextRevisionID.String()},
 		}},
 		ToolExecutor: tools.Executor{Store: fixture.Store},
 		Now:          func() time.Time { return currentNow },
@@ -589,72 +398,39 @@ func TestAgentExecutorConfigChangePreemptsSmallerCompactionCreatedFromTruncatedS
 			return nil
 		},
 	}
-	overflowTurn := fixture.admitContentInputTurn(
-		t,
-		ctx,
-		agentID,
-		userID,
-		"overflow before changing config",
-		now.Add(3*time.Second),
-	)
-	if err := executor.ExecuteModelWork(ctx, overflowTurn); err != nil {
-		t.Fatalf("execute overflowing turn with truncated compaction: %v", err)
-	}
-	if changeErr != nil {
-		t.Fatalf("change config during truncated compaction: %v", changeErr)
-	}
-	if changeResult.AgentConfig.ID == uuid.Nil || oldModel.respondedCount() != 2 {
-		t.Fatalf(
-			"changed config=%s old provider requests=%d, want config change after one compaction request",
-			changeResult.AgentConfig.ID,
-			oldModel.respondedCount(),
-		)
-	}
+	overflowTurn := fixture.admitContentInputTurn(t, ctx, agentID, userID, "overflow before changing config",
+		now.Add(3*time.Second))
+	require.NoError(t, executor.ExecuteModelWork(ctx, overflowTurn), "execute overflowing turn with truncated compaction")
+	require.NoError(t, changeErr, "change config during truncated compaction")
+	require.NotEqual(t, uuid.Nil, changeResult.AgentConfig.ID, "changed config")
+	require.Equal(t, 2, oldModel.respondedCount(), "changed config")
 	oldModel.mu.Lock()
 	remainingOldResponses := append([]model.Response(nil), oldModel.responses...)
 	oldModel.mu.Unlock()
 	if len(remainingOldResponses) != 1 || remainingOldResponses[0].ID != "resp_smaller_compaction_should_not_send" {
 		t.Fatalf("smaller stale compaction consumed a provider response: %+v", remainingOldResponses)
 	}
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		kernelTestProjectID,
-		agentID,
-		overflowTurn.RuntimeLockID,
-	); err != nil {
-		t.Fatalf("release truncated compaction runtime: %v", err)
-	}
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, kernelTestProjectID, agentID,
+		overflowTurn.RuntimeLockID), "release truncated compaction runtime")
 
 	currentNow = now.Add(6 * time.Second)
 	claimAt := currentNow
 	if wallNow := time.Now().UTC(); claimAt.Before(wallNow) {
 		claimAt = wallNow.Add(time.Second)
 	}
-	claim, found, err := fixture.Store.Execution().ClaimNextAgentWork(
-		ctx,
-		kernelTestClaimInput(claimAt),
-	)
-	if err != nil {
-		t.Fatalf("claim changed-config continuation: %v", err)
-	}
+	claim, found, err := fixture.Store.Execution().ClaimNextAgentWork(ctx, kernelTestClaimInput(claimAt))
+	require.NoError(t, err, "claim changed-config continuation")
 	if !found || claim.Kind != executionstore.AgentWorkModel || claim.Model.ModelCallContextID != uuid.Nil {
 		t.Fatalf("changed-config continuation = %+v found=%v, want fresh model work", claim, found)
 	}
 	changedTurn := modelWorkExecutionFromClaimForKernelTest(claim, currentNow)
-	if err := executor.ExecuteModelWork(ctx, changedTurn); err != nil {
-		t.Fatalf("execute changed-config continuation: %v", err)
-	}
-	if oldModel.respondedCount() != 2 || newModel.respondedCount() != 1 {
-		t.Fatalf(
-			"provider requests old/new=%d/%d, want 2/1 with no stale smaller compaction",
-			oldModel.respondedCount(),
-			newModel.respondedCount(),
-		)
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, changedTurn), "execute changed-config continuation")
+	require.Equal(t, 2, oldModel.respondedCount(), "provider requests old/new")
+	require.Equal(t, 1, newModel.respondedCount(), "provider requests old/new")
 	var compactionCount, sourceAdjustedCompactions int
 	var freshConfigID uuid.UUID
 	var freshAttempt int
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 		SELECT count(*),
 		       count(*) FILTER (
 		         WHERE state = 'failed'
@@ -664,10 +440,8 @@ func TestAgentExecutorConfigChangePreemptsSmallerCompactionCreatedFromTruncatedS
 		WHERE project_id = $1 AND agent_id = $2 AND operation_kind = 'compaction'`,
 		kernelTestProjectID,
 		agentID,
-	).Scan(&compactionCount, &sourceAdjustedCompactions); err != nil {
-		t.Fatalf("load truncated compaction lineage: %v", err)
-	}
-	if err := fixture.Pool.QueryRow(ctx, `
+	).Scan(&compactionCount, &sourceAdjustedCompactions), "load truncated compaction lineage")
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 		SELECT context.agent_config_id, context.attempt_number
 		FROM model_call_contexts context
 		WHERE context.project_id = $1
@@ -678,23 +452,15 @@ func TestAgentExecutorConfigChangePreemptsSmallerCompactionCreatedFromTruncatedS
 		kernelTestProjectID,
 		agentID,
 		changeResult.AgentConfig.ID,
-	).Scan(&freshConfigID, &freshAttempt); err != nil {
-		t.Fatalf("load changed-config model context: %v", err)
-	}
-	if compactionCount != 1 || sourceAdjustedCompactions != 1 ||
-		freshConfigID != changeResult.AgentConfig.ID || freshAttempt != 1 {
-		t.Fatalf(
-			"compactions=%d source_adjusted=%d fresh_config=%s attempt=%d, want 1/1/%s/1",
-			compactionCount,
-			sourceAdjustedCompactions,
-			freshConfigID,
-			freshAttempt,
-			changeResult.AgentConfig.ID,
-		)
-	}
+	).Scan(&freshConfigID, &freshAttempt), "load changed-config model context")
+	require.Equal(t, 1, compactionCount, "compactions")
+	require.Equal(t, 1, sourceAdjustedCompactions, "compactions")
+	require.Equal(t, changeResult.AgentConfig.ID, freshConfigID, "compactions")
+	require.Equal(t, 1, freshAttempt, "compactions")
 }
 
 func TestAgentExecutorSteeringStartsFreshFrontierDuringCompactionRetry(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	now := fixture.Now
@@ -715,17 +481,9 @@ func TestAgentExecutorSteeringStartsFreshFrontierDuringCompactionRetry(t *testin
 		ToolExecutor:  tools.Executor{Store: fixture.Store},
 		Now:           func() time.Time { return now.Add(2 * time.Second) },
 	}
-	if err := seedExecutor.ExecuteModelWork(ctx, seedTurn); err != nil {
-		t.Fatalf("execute seed turn: %v", err)
-	}
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		kernelTestProjectID,
-		agentID,
-		seedTurn.RuntimeLockID,
-	); err != nil {
-		t.Fatalf("release seed runtime: %v", err)
-	}
+	require.NoError(t, seedExecutor.ExecuteModelWork(ctx, seedTurn), "execute seed turn")
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, kernelTestProjectID, agentID,
+		seedTurn.RuntimeLockID), "release seed runtime")
 
 	retryAfterSeconds := int64(3600)
 	retryModel := &sequenceKernelModel{
@@ -733,28 +491,22 @@ func TestAgentExecutorSteeringStartsFreshFrontierDuringCompactionRetry(t *testin
 		errs: []error{
 			nil,
 			model.ProviderError{
-				Kind:    model.ErrorKindRateLimit,
-				Source:  "test-provider",
-				Code:    "rate_limited",
-				Message: "retry compaction later",
-				RetryAfter: &model.RetryAfter{
-					DeltaSeconds: &retryAfterSeconds,
-				},
+				Kind:       model.ErrorKindRateLimit,
+				Source:     "test-provider",
+				Code:       "rate_limited",
+				Message:    "retry compaction later",
+				RetryAfter: &model.RetryAfter{DeltaSeconds: &retryAfterSeconds},
 			},
 		},
 		responses: []model.Response{
 			{
-				ID: "resp_context_window_before_new_input",
-				Content: []model.ResponsePart{
-					{Type: model.ResponsePartTypeText, Text: "context window exceeded"},
-				},
+				ID:         "resp_context_window_before_new_input",
+				Content:    []model.ResponsePart{{Type: model.ResponsePartTypeText, Text: "context window exceeded"}},
 				StopReason: model.StopReasonContextWindow,
 			},
 			{
-				ID: "resp_after_compaction_retry_supersession",
-				Content: []model.ResponsePart{
-					{Type: model.ResponsePartTypeText, Text: "handled the newer input"},
-				},
+				ID:         "resp_after_compaction_retry_supersession",
+				Content:    []model.ResponsePart{{Type: model.ResponsePartTypeText, Text: "handled the newer input"}},
 				StopReason: model.StopReasonEndTurn,
 			},
 		},
@@ -766,26 +518,13 @@ func TestAgentExecutorSteeringStartsFreshFrontierDuringCompactionRetry(t *testin
 		ToolExecutor:  tools.Executor{Store: fixture.Store},
 		Now:           func() time.Time { return currentNow },
 	}
-	overflowTurn := fixture.admitContentInputTurn(
-		t,
-		ctx,
-		agentID,
-		userID,
-		"trigger compaction retry",
-		now.Add(3*time.Second),
-	)
-	if err := executor.ExecuteModelWork(ctx, overflowTurn); err != nil {
-		t.Fatalf("execute overflow and retrying compaction: %v", err)
-	}
-	if retryModel.respondedCount() != 2 {
-		t.Fatalf(
-			"prepared requests = %d, want normal overflow and compaction retry",
-			retryModel.respondedCount(),
-		)
-	}
+	overflowTurn := fixture.admitContentInputTurn(t, ctx, agentID, userID, "trigger compaction retry",
+		now.Add(3*time.Second))
+	require.NoError(t, executor.ExecuteModelWork(ctx, overflowTurn), "execute overflow and retrying compaction")
+	require.Equal(t, 2, retryModel.respondedCount(), "prepared requests")
 	var blockedContextID, compactionContextID uuid.UUID
 	var compactionRetryAt time.Time
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 		SELECT parent.id, compaction.id, compaction.retry_at
 		FROM model_call_contexts parent
 		JOIN model_call_contexts compaction
@@ -802,12 +541,9 @@ func TestAgentExecutorSteeringStartsFreshFrontierDuringCompactionRetry(t *testin
 		kernelTestProjectID,
 		agentID,
 		overflowTurn.OpeningEventSequence,
-	).Scan(&blockedContextID, &compactionContextID, &compactionRetryAt); err != nil {
-		t.Fatalf("load retrying compaction lineage: %v", err)
-	}
-	if !compactionRetryAt.After(now.Add(30 * time.Minute)) {
-		t.Fatalf("compaction retry_at = %s, want provider backoff well after new input", compactionRetryAt)
-	}
+	).Scan(&blockedContextID, &compactionContextID, &compactionRetryAt), "load retrying compaction lineage")
+	require.True(t, compactionRetryAt.After(now.Add(30*time.Minute)),
+		"compaction retry_at = %s, want provider backoff well after new input", compactionRetryAt)
 	replayedRetry, err := fixture.Store.Execution().ClaimNextModelCallContext(
 		ctx,
 		executionstore.ClaimNextModelCallContextInput{
@@ -816,21 +552,13 @@ func TestAgentExecutorSteeringStartsFreshFrontierDuringCompactionRetry(t *testin
 			RuntimeLockID:                 overflowTurn.RuntimeLockID,
 		},
 	)
-	if err != nil {
-		t.Fatalf("claim compaction before retry deadline: %v", err)
-	}
+	require.NoError(t, err, "claim compaction before retry deadline")
 	if replayedRetry.Created || replayedRetry.Claimed || replayedRetry.Context.ID != compactionContextID ||
 		replayedRetry.Context.RetryAt == nil || !replayedRetry.Context.RetryAt.Equal(compactionRetryAt) {
 		t.Fatalf("early compaction claim = %+v, want existing deadline %s", replayedRetry, compactionRetryAt)
 	}
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		kernelTestProjectID,
-		agentID,
-		overflowTurn.RuntimeLockID,
-	); err != nil {
-		t.Fatalf("release compaction retry runtime: %v", err)
-	}
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, kernelTestProjectID, agentID,
+		overflowTurn.RuntimeLockID), "release compaction retry runtime")
 
 	newInput, _, _, err := fixture.Store.Execution().CreateAgentContentInput(
 		ctx,
@@ -843,33 +571,20 @@ func TestAgentExecutorSteeringStartsFreshFrontierDuringCompactionRetry(t *testin
 			IdempotencyKey: "steering-supersedes-compaction-retry",
 		},
 	)
-	if err != nil {
-		t.Fatalf("create steering input during compaction retry: %v", err)
-	}
+	require.NoError(t, err, "create steering input during compaction retry")
 	currentNow = now.Add(6 * time.Second)
-	claim, found, err := fixture.Store.Execution().ClaimNextAgentWork(
-		ctx,
-		kernelTestClaimInput(currentNow),
-	)
-	if err != nil {
-		t.Fatalf("claim steering input during compaction retry: %v", err)
-	}
+	claim, found, err := fixture.Store.Execution().ClaimNextAgentWork(ctx, kernelTestClaimInput(currentNow))
+	require.NoError(t, err, "claim steering input during compaction retry")
 	if !found || claim.Kind != executionstore.AgentWorkModel || claim.Model.ModelCallContextID != uuid.Nil ||
 		len(claim.Model.InputIDs) != 2 || claim.Model.InputIDs[0] != overflowTurn.InputIDs[0] ||
 		claim.Model.InputIDs[1] != newInput.ID {
-		t.Fatalf(
-			"steering input claim = %+v found=%v, want unanswered overflow plus steering",
-			claim,
-			found,
-		)
+		t.Fatalf("steering input claim = %+v found=%v, want unanswered overflow plus steering", claim, found)
 	}
 	freshTurn := modelWorkExecutionFromClaimForKernelTest(claim, currentNow)
-	if err := executor.ExecuteModelWork(ctx, freshTurn); err != nil {
-		t.Fatalf("execute fresh input after compaction retry: %v", err)
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, freshTurn), "execute fresh input after compaction retry")
 
 	var blockedState, compactionState executionstore.ModelCallState
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 		SELECT
 		  (SELECT state FROM model_call_contexts
 		   WHERE project_id = $1 AND agent_id = $2 AND id = $3),
@@ -879,12 +594,10 @@ func TestAgentExecutorSteeringStartsFreshFrontierDuringCompactionRetry(t *testin
 		agentID,
 		blockedContextID,
 		compactionContextID,
-	).Scan(&blockedState, &compactionState); err != nil {
-		t.Fatalf("load prior compaction lineage: %v", err)
-	}
+	).Scan(&blockedState, &compactionState), "load prior compaction lineage")
 	var freshState executionstore.ModelCallState
 	var freshAttemptNumber int
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 		SELECT context.state, context.attempt_number
 		FROM model_call_contexts context
 		WHERE context.project_id = $1
@@ -901,18 +614,9 @@ func TestAgentExecutorSteeringStartsFreshFrontierDuringCompactionRetry(t *testin
 		kernelTestProjectID,
 		agentID,
 		newInput.ID,
-	).Scan(&freshState, &freshAttemptNumber); err != nil {
-		t.Fatalf("load fresh context after compaction retry: %v", err)
-	}
-	if blockedState != executionstore.ModelCallContextFailed ||
-		compactionState != executionstore.ModelCallContextFailed ||
-		freshState != executionstore.ModelCallContextSucceeded || freshAttemptNumber != 1 {
-		t.Fatalf(
-			"contexts blocked=%s compaction=%s fresh=%s attempt=%d, want failed/failed immutable history and succeeded/1 fresh frontier",
-			blockedState,
-			compactionState,
-			freshState,
-			freshAttemptNumber,
-		)
-	}
+	).Scan(&freshState, &freshAttemptNumber), "load fresh context after compaction retry")
+	require.Equal(t, executionstore.ModelCallContextFailed, blockedState, "contexts blocked")
+	require.Equal(t, executionstore.ModelCallContextFailed, compactionState, "contexts blocked")
+	require.Equal(t, executionstore.ModelCallContextSucceeded, freshState, "contexts blocked")
+	require.Equal(t, 1, freshAttemptNumber, "contexts blocked")
 }

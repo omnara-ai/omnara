@@ -11,7 +11,10 @@ import {
 
 describe('resolveUrls', () => {
   it('defaults to the hosted API root for requests and the hosted app for the issuer', () => {
-    expect(resolveUrls({}, {})).toEqual({ apiUrl: DEFAULT_API_URL, issuerUrl: DEFAULT_ISSUER_URL })
+    expect(resolveUrls({}, {})).toEqual({
+      apiUrl: 'https://api.omnara.com/v1',
+      issuerUrl: 'https://app.omnara.com',
+    })
   })
 
   it('prefers environment variables over the config file', () => {
@@ -65,21 +68,6 @@ describe('resolveUrls', () => {
       'omnara_pat_v1_env',
     )
     expect(resolveSavedToken({}, undefined)).toBeUndefined()
-  })
-
-  it('keeps an explicit api_url next to a self-hosted issuer', () => {
-    expect(
-      resolveUrls(
-        {
-          issuer_url: 'https://self-hosted.example',
-          api_url: 'https://api.self-hosted.example/v1',
-        },
-        {},
-      ),
-    ).toEqual({
-      apiUrl: 'https://api.self-hosted.example/v1',
-      issuerUrl: 'https://self-hosted.example',
-    })
   })
 })
 

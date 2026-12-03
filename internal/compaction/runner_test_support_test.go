@@ -70,10 +70,7 @@ func (s *fakeStore) CaptureAgentConfigForEventWatermark(
 		config = defaultCompactionAgentConfig()
 	}
 	config.ProjectID = projectID
-	return executionstore.AgentConfigSnapshotRecord{
-		AgentConfig:        config,
-		InputEventSequence: watermark,
-	}, nil
+	return executionstore.AgentConfigSnapshotRecord{AgentConfig: config, InputEventSequence: watermark}, nil
 }
 
 func (s *fakeStore) GetLatestApplicableContextCheckpoint(
@@ -331,10 +328,8 @@ func (m *summaryModel) Respond(_ context.Context, input model.Request) (model.Re
 		m.results = m.results[1:]
 		return result.response, result.err
 	}
-	return completeSummaryResponse(
-		"## Goal\nContinue the current task.\n\n" +
-			"## Next Steps\nProceed with the next verified action.",
-	), nil
+	return completeSummaryResponse("## Goal\nContinue the current task.\n\n" +
+		"## Next Steps\nProceed with the next verified action."), nil
 }
 
 func defaultCompactionAgentConfig() executionstore.AgentConfigRecord {
@@ -351,15 +346,11 @@ model:
 	if reasoningEffort != "" {
 		source += "  reasoning:\n    effort: " + reasoningEffort + "\n"
 	}
-	compiled, err := agentconfig.Compile(
-		agentconfig.SourceFormatYAML,
-		[]byte(source),
-		agentconfig.CompileOptions{
-			ResolveModelSelection: func(_, _ string) (agentconfig.ResolvedModelSelection, error) {
-				return agentconfig.ResolvedModelSelection{ConfiguredModelID: testIDN(600)}, nil
-			},
+	compiled, err := agentconfig.Compile(agentconfig.SourceFormatYAML, []byte(source), agentconfig.CompileOptions{
+		ResolveModelSelection: func(_, _ string) (agentconfig.ResolvedModelSelection, error) {
+			return agentconfig.ResolvedModelSelection{ConfiguredModelID: testIDN(600)}, nil
 		},
-	)
+	})
 	if err != nil {
 		panic(err)
 	}
@@ -380,10 +371,7 @@ func compactionResolver(client model.Client) model.Resolver {
 }
 
 func testRunner(store *fakeStore, client model.Client, now ...func() time.Time) Runner {
-	runner := Runner{
-		Store:    store,
-		Resolver: compactionResolver(client),
-	}
+	runner := Runner{Store: store, Resolver: compactionResolver(client)}
 	if len(now) > 0 {
 		runner.Now = now[0]
 	}

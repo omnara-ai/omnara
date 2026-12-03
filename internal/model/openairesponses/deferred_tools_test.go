@@ -12,6 +12,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/stretchr/testify/require"
 )
@@ -58,7 +59,7 @@ func TestPrepareRendersClientToolSearchAndDeferredFunctions(t *testing.T) {
 	prepared, err := client.Prepare(context.Background(), model.PrepareInput{Context: modelcontext.Bundle{
 		Messages: []modelcontext.Message{
 			{Role: modelprotocol.RoleUser, Sequence: 1, Content: json.RawMessage(`[{"type":"text","text":"weather?"}]`)},
-			messageAtSequenceResponses(assistantToolCallMessage("mcc_1", "tcl_1"), 2),
+			messageAtSequenceResponses(modeltest.AssistantToolCallMessage("mcc_1", "tcl_1"), 2),
 		},
 		ToolSpecs:   deferredToolSpecs(),
 		ToolResults: []modelcontext.ToolResultRef{toolSearchResult()},
@@ -175,7 +176,7 @@ func TestClientToolSearchReplayMatchesCanonicalHistory(t *testing.T) {
 		modelprotocol.APIFormatOpenAIResponses,
 		json.RawMessage(`[{"id":"tsc_1","type":"tool_search_call","execution":"client","call_id":"call_search","status":"completed","arguments":{"pattern":"weather"}}]`),
 	)
-	assistant := withToolCallLinks(openAIReplayMessage("mcc_1", replay), "tcl_1")
+	assistant := modeltest.WithToolCallLinks(openAIReplayMessage("mcc_1", replay), "tcl_1")
 	assistant.Sequence = 2
 	prepared, err := client.Prepare(context.Background(), model.PrepareInput{Context: modelcontext.Bundle{
 		Messages: []modelcontext.Message{
@@ -197,17 +198,13 @@ func messageAtSequenceResponses(message modelcontext.Message, sequence int64) mo
 func TestRespondRewritesUnsupportedToolSearchError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write([]byte(
-			`{"error":{"message":"Tool 'tool_search' is not supported with gpt-4.1.",` +
-				`"type":"invalid_request_error","param":"tools","code":null}}`,
-		))
+		_, _ = w.Write([]byte(`{"error":{"message":"Tool 'tool_search' is not supported with gpt-4.1.",` +
+			`"type":"invalid_request_error","param":"tools","code":null}}`))
 	}))
 	defer server.Close()
 
-	_, err := testRespondClient(server).Respond(
-		context.Background(),
-		model.Request{ProviderRequest: json.RawMessage(`{"input":"x"}`)},
-	)
+	_, err := testRespondClient(server).Respond(context.Background(),
+		model.Request{ProviderRequest: json.RawMessage(`{"input":"x"}`)})
 	providerErr, ok := model.ClassifyError(err)
 	if !ok || providerErr.Kind != model.ErrorKindInvalidRequest ||
 		providerErr.Code != providererrors.DeferredToolsUnsupportedCode ||
@@ -241,7 +238,7 @@ func TestClientToolSearchFailureReportsErrorAfterEmptyToolSearchOutput(t *testin
 		modelprotocol.APIFormatOpenAIResponses,
 		json.RawMessage(`[{"id":"tsc_1","type":"tool_search_call","execution":"client","call_id":"call_search","status":"completed","arguments":{"pattern":"("}}]`),
 	)
-	assistant := withToolCallLinks(openAIReplayMessage("mcc_1", replay), "tcl_1")
+	assistant := modeltest.WithToolCallLinks(openAIReplayMessage("mcc_1", replay), "tcl_1")
 	assistant.Sequence = 2
 	failed := toolSearchResult()
 	failed.Input = json.RawMessage(`{"pattern":"("}`)
@@ -294,7 +291,7 @@ func TestClientToolSearchOutputUsesCurrentDeferredDefinitions(t *testing.T) {
 	prepared, err := client.Prepare(context.Background(), model.PrepareInput{Context: modelcontext.Bundle{
 		Messages: []modelcontext.Message{
 			{Role: modelprotocol.RoleUser, Sequence: 1, Content: json.RawMessage(`[{"type":"text","text":"weather?"}]`)},
-			messageAtSequenceResponses(assistantToolCallMessage("mcc_1", "tcl_1"), 2),
+			messageAtSequenceResponses(modeltest.AssistantToolCallMessage("mcc_1", "tcl_1"), 2),
 		},
 		ToolSpecs:   deferredToolSpecs(),
 		ToolResults: []modelcontext.ToolResultRef{stale},
@@ -383,7 +380,7 @@ func TestClientToolSearchReplayUsesStoredTypeAndCurrentDeferralMode(t *testing.T
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			assistant := withToolCallLinks(openAIReplayMessage("mcc_1", tc.replay), "tcl_1")
+			assistant := modeltest.WithToolCallLinks(openAIReplayMessage("mcc_1", tc.replay), "tcl_1")
 			assistant.Sequence = 2
 			result := toolSearchResult()
 			result.Type = tc.toolType

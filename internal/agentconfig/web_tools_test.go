@@ -6,43 +6,21 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/omnara-ai/omnara/internal/toolpermission"
+	"github.com/stretchr/testify/require"
 )
 
 func TestDefaultCatalogWebToolSchemas(t *testing.T) {
 	catalog, err := toolcatalog.Default()
-	if err != nil {
-		t.Fatalf("default tool catalog: %v", err)
-	}
+	require.NoError(t, err, "default tool catalog")
 	search, ok := catalog.Lookup("web_search")
-	if !ok {
-		t.Fatal("web_search catalog entry missing")
-	}
-	if search.DefaultPermission.Mode != toolpermission.ModeAlwaysAllow {
-		t.Fatalf(
-			"web_search default permission = %s, want %s (read-only tool)",
-			search.DefaultPermission.Mode,
-			toolpermission.ModeAlwaysAllow,
-		)
-	}
-	assertObjectSchema(
-		t,
-		"web_search",
-		search.InputSchema,
-		[]string{"query"},
-		[]string{"query", "num_results", "recency", "domains"},
-	)
+	require.True(t, ok, "web_search catalog entry missing")
+	require.Equal(t, toolpermission.ModeAlwaysAllow, search.DefaultPermission.Mode, "web_search default permission")
+	assertObjectSchema(t, "web_search", search.InputSchema, []string{"query"},
+		[]string{"query", "num_results", "recency", "domains"})
 
 	fetch, ok := catalog.Lookup("web_fetch")
-	if !ok {
-		t.Fatal("web_fetch catalog entry missing")
-	}
-	if fetch.DefaultPermission.Mode != toolpermission.ModeAlwaysAllow {
-		t.Fatalf(
-			"web_fetch default permission = %s, want %s (read-only tool)",
-			fetch.DefaultPermission.Mode,
-			toolpermission.ModeAlwaysAllow,
-		)
-	}
+	require.True(t, ok, "web_fetch catalog entry missing")
+	require.Equal(t, toolpermission.ModeAlwaysAllow, fetch.DefaultPermission.Mode, "web_fetch default permission")
 	assertObjectSchema(t, "web_fetch", fetch.InputSchema, []string{"url"}, []string{"url", "format", "timeout_seconds"})
 }
 
@@ -54,27 +32,17 @@ func assertObjectSchema(t *testing.T, name string, raw json.RawMessage, required
 		Required             []string                   `json:"required"`
 		AdditionalProperties bool                       `json:"additionalProperties"`
 	}
-	if err := json.Unmarshal(raw, &schema); err != nil {
-		t.Fatalf("%s schema decode: %v", name, err)
-	}
-	if schema.Type != "object" || schema.AdditionalProperties {
-		t.Fatalf("%s schema must be a closed object: %s", name, raw)
-	}
-	if len(schema.Required) != len(required) {
-		t.Fatalf("%s required = %v, want %v", name, schema.Required, required)
-	}
+	require.NoError(t, json.Unmarshal(raw, &schema), "%s schema decode", name)
+	require.Equal(t, "object", schema.Type, "%s schema must be a closed object: %s", name, raw)
+	require.False(t, schema.AdditionalProperties, "%s schema must be a closed object: %s", name, raw)
+	require.Len(t, schema.Required, len(required), "%s want %v", name, required)
 	for index, field := range required {
-		if schema.Required[index] != field {
-			t.Fatalf("%s required = %v, want %v", name, schema.Required, required)
-		}
+		require.Equal(t, field, schema.Required[index], "%s required = %v, want %v", name, schema.Required, required)
 	}
-	if len(schema.Properties) != len(properties) {
-		t.Fatalf("%s properties = %d entries, want %d (%s)", name, len(schema.Properties), len(properties), raw)
-	}
+	require.Len(t, schema.Properties, len(properties), "%s (%s)", name, raw)
 	for _, field := range properties {
-		if _, ok := schema.Properties[field]; !ok {
-			t.Fatalf("%s schema missing property %q", name, field)
-		}
+		_, ok := schema.Properties[field]
+		require.True(t, ok, "%s schema missing property %q", name, field)
 	}
 }
 
@@ -84,28 +52,21 @@ tools:
   web_search: {}
   web_fetch: {}
 `)), CompileOptions{})
-	if err != nil {
-		t.Fatalf("compile web tools: %v", err)
-	}
+	require.NoError(t, err, "compile web tools")
 	contract, err := RuntimeContractFromCompiled(json.RawMessage(compiled.CanonicalJSON), compiled.Hash)
-	if err != nil {
-		t.Fatalf("runtime contract: %v", err)
-	}
+	require.NoError(t, err, "runtime contract")
 	byName := map[string]RuntimeTool{}
 	for _, tool := range contract.Tools {
 		byName[tool.Name] = tool
 	}
 	search, ok := byName["web_search"]
-	if !ok || search.Type != toolcatalog.ToolTypeBuiltIn ||
-		search.Permission.Mode != toolpermission.ModeAlwaysAllow {
-		t.Fatalf("web_search runtime tool = %+v ok=%v", search, ok)
-	}
+	require.True(t, ok, "web_search runtime tool = %+v", search)
+	require.Equal(t, toolcatalog.ToolTypeBuiltIn, search.Type, "web_search runtime tool = %+v", search)
+	require.Equal(t, toolpermission.ModeAlwaysAllow, search.Permission.Mode, "web_search runtime tool = %+v", search)
 	fetch, ok := byName["web_fetch"]
-	if !ok || fetch.Type != toolcatalog.ToolTypeBuiltIn ||
-		fetch.Permission.Mode != toolpermission.ModeAlwaysAllow {
-		t.Fatalf("web_fetch runtime tool = %+v ok=%v", fetch, ok)
-	}
-	if len(search.InputSchema) == 0 || len(fetch.InputSchema) == 0 {
-		t.Fatal("web tool runtime contracts must carry the registry input schemas")
-	}
+	require.True(t, ok, "web_fetch runtime tool = %+v", fetch)
+	require.Equal(t, toolcatalog.ToolTypeBuiltIn, fetch.Type, "web_fetch runtime tool = %+v", fetch)
+	require.Equal(t, toolpermission.ModeAlwaysAllow, fetch.Permission.Mode, "web_fetch runtime tool = %+v", fetch)
+	require.NotEqual(t, 0, len(search.InputSchema), "web tool runtime contracts must carry the registry input schemas")
+	require.NotEqual(t, 0, len(fetch.InputSchema), "web tool runtime contracts must carry the registry input schemas")
 }

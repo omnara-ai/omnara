@@ -79,6 +79,7 @@ func (s *failedArtifactCleanupSpy) DeleteUnreferencedPreparedArtifact(
 }
 
 func TestFailedIntegrationInboxArtifactCleanup(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool, store, ids, integrationID := integrationWorkerFixture(t)
 	inbox := store.Integrations()
@@ -99,10 +100,7 @@ func TestFailedIntegrationInboxArtifactCleanup(t *testing.T) {
 	plannedAgent := uuid.New()
 	content := []byte("pinned upload")
 	files := []executionstore.InboxPlannedFile{
-		failedIntegrationFile(
-			uuid.New(),
-			content,
-		),
+		failedIntegrationFile(uuid.New(), content),
 		failedIntegrationFile(uuid.New(), content),
 		failedIntegrationFile(uuid.New(), content),
 	}
@@ -137,11 +135,8 @@ func TestFailedIntegrationInboxArtifactCleanup(t *testing.T) {
 		}))
 	blobs.failure = errors.New("temporary object-store failure")
 	blobs.failKey = "artifacts/" + plannedAgent.String() + "/" + files[0].ArtifactID.String()
-	require.ErrorIs(
-		t,
-		CleanupTerminalIntegrationInboxArtifacts(ctx, inbox, artifacts, ids.ProjectID, receipt.ID),
-		blobs.failure,
-	)
+	require.ErrorIs(t, CleanupTerminalIntegrationInboxArtifacts(ctx, inbox, artifacts, ids.ProjectID, receipt.ID),
+		blobs.failure)
 	retained, err := inbox.GetIntegrationInbox(ctx, ids.ProjectID, receipt.ID)
 	require.NoError(t, err)
 	require.Equal(t, integrationstore.IntegrationInboxFailed, retained.State)
@@ -163,14 +158,13 @@ func TestFailedIntegrationInboxArtifactCleanup(t *testing.T) {
 	before := len(blobs.deleted)
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	require.Error(
-		t,
-		artifacts.DeleteUnreferencedPreparedArtifact(canceled, ids.ProjectID, plannedAgent, files[0].ArtifactID),
-	)
+	require.Error(t,
+		artifacts.DeleteUnreferencedPreparedArtifact(canceled, ids.ProjectID, plannedAgent, files[0].ArtifactID))
 	require.Len(t, blobs.deleted, before, "failed database reads must never authorize deletion")
 }
 
 func TestFailedIntegrationInboxCleanupProtectsDurableArtifacts(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	pool, store, ids, integrationID := integrationWorkerFixture(t)
 	inbox := store.Integrations()
@@ -203,10 +197,8 @@ func TestFailedIntegrationInboxCleanupProtectsDurableArtifacts(t *testing.T) {
 	require.NoError(t, err)
 	unused := failedIntegrationFile(uuid.New(), []byte("unused launch bytes"))
 	plannedAgent := uuid.New()
-	require.NoError(
-		t,
-		artifacts.UploadPreparedArtifact(ctx, plannedAgent, *unused.Expected, []byte("unused launch bytes")),
-	)
+	require.NoError(t,
+		artifacts.UploadPreparedArtifact(ctx, plannedAgent, *unused.Expected, []byte("unused launch bytes")))
 	plan := IntegrationInboxPlan{Message: &executionstore.InboxMessage{}, Recipients: map[string]IntegrationInboxRecipient{
 		"partial": {
 			AgentID: agentID, ArtifactIDs: []uuid.UUID{file.ArtifactID},
@@ -276,10 +268,12 @@ func (s *archivingInboxArtifacts) UploadPreparedArtifact(
 }
 
 func TestIntegrationInboxSkippedUploadsCleanupAndPreparationErrors(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{
 		"archive during upload", "uploaded before retry", "cleanup failure leaves orphan", "live sibling failure",
 	} {
 		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
 			ctx := t.Context()
 			pool, store, ids, integrationID := integrationWorkerFixture(t)
 			principal := identitystore.NewUserPrincipal(ids.ProviderAdminUserID)

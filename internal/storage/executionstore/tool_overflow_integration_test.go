@@ -55,10 +55,7 @@ func (b *overflowBlobs) GetBlob(_ context.Context, key string) ([]byte, blobstor
 	if !ok {
 		return nil, blobstore.Metadata{}, blobstore.ErrNotFound
 	}
-	return content, blobstore.Metadata{
-		Digest:    blobstore.ContentDigest(content),
-		SizeBytes: int64(len(content)),
-	}, nil
+	return content, blobstore.Metadata{Digest: blobstore.ContentDigest(content), SizeBytes: int64(len(content))}, nil
 }
 
 func (b *overflowBlobs) DeleteBlob(_ context.Context, key string) error {
@@ -70,25 +67,15 @@ func (b *overflowBlobs) DeleteBlob(_ context.Context, key string) error {
 
 func TestToolOverflowMissingToolCall(t *testing.T) {
 	ctx := t.Context()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
+	pool, store := newSeededIntegrationStore(t, ctx)
 	agentID, callID := uuid.New(), uuid.New()
-	if _, err := store.Execution().GetToolCall(
-		ctx, testProjectID, agentID, callID,
-	); !errors.Is(err, storeerr.ErrNotFound) {
-		t.Fatalf("missing tool call: %v", err)
-	}
+	_, err := store.Execution().GetToolCall(ctx, testProjectID, agentID, callID)
+	require.ErrorIs(t, err, storeerr.ErrNotFound, "missing tool call: %v", err)
 	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer tx.Rollback(ctx)
-	if _, err := executionstore.IntegrationGetToolCallTx(
-		ctx, tx, testProjectID, agentID, callID,
-	); !errors.Is(err, storeerr.ErrNotFound) {
-		t.Fatalf("missing tool call in transaction: %v", err)
-	}
+	_, err = executionstore.IntegrationGetToolCallTx(ctx, tx, testProjectID, agentID, callID)
+	require.ErrorIs(t, err, storeerr.ErrNotFound, "missing tool call in transaction")
 }
 
 func TestToolOverflowConcurrentCompletions(t *testing.T) {
@@ -122,9 +109,7 @@ func TestToolOverflowConcurrentCompletions(t *testing.T) {
 		claimToolCallForTest(t, ctx, store, fixture.AgentID, id, fixture.Lock.ID, true)
 	}
 	parts, err := json.Marshal([]map[string]any{{"type": "text", "text": strings.Repeat("x", 64*1024)}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	results := make(chan error, count)
 	var workers sync.WaitGroup
 	defer func() {
@@ -149,25 +134,17 @@ func TestToolOverflowConcurrentCompletions(t *testing.T) {
 			t.Fatal("uploads did not all start concurrently")
 		}
 	}
-	if got := pool.Stat().AcquiredConns(); got != 0 {
-		t.Fatalf("uploads retained %d database connections", got)
-	}
+	require.Equal(t, int32(0), pool.Stat().AcquiredConns(), "uploads retained")
 	probe, stopProbe := context.WithTimeout(ctx, time.Second)
 	defer stopProbe()
-	if _, err := store.Execution().RenewAgentRuntimeLock(
-		probe, testProjectID, fixture.AgentID, fixture.Lock.ID, 90*time.Second,
-	); err != nil {
-		t.Fatalf("uploads blocked lease renewal: %v", err)
-	}
+	_, err = store.Execution().RenewAgentRuntimeLock(probe, testProjectID, fixture.AgentID, fixture.Lock.ID,
+		90*time.Second)
+	require.NoError(t, err, "uploads blocked lease renewal")
 	unblock()
 	for range count {
-		if err := <-results; err != nil {
-			t.Fatalf("complete concurrent tool result: %v", err)
-		}
+		require.NoError(t, <-results, "complete concurrent tool result")
 	}
-	if blobs.puts != count {
-		t.Fatalf("got %d uploads, want %d", blobs.puts, count)
-	}
+	require.Equal(t, count, blobs.puts, "got")
 }
 
 func TestToolOverflowCompletionAndReplay(t *testing.T) {
@@ -177,20 +154,15 @@ func TestToolOverflowCompletionAndReplay(t *testing.T) {
 	blobs := &overflowBlobs{content: map[string][]byte{}}
 	store := newIntegrationStore(pool, storage.WithBlobStore(blobs))
 	blobs.beforeIO = func() {
-		if got := pool.Stat().AcquiredConns(); got != 0 {
-			t.Fatalf("blob I/O retained %d database connections", got)
-		}
+		require.Equal(t, int32(0), pool.Stat().AcquiredConns(), "blob I/O retained")
 	}
 	user := mustCreateProjectOperatorUser(t, ctx, store, "overflow@example.com", "Overflow")
-	fixture := newProcessDaemonFixtureInStore(
-		t, ctx, store, user.ID, "overflow", time.Date(2026, 5, 17, 10, 0, 0, 0, time.UTC),
-	)
+	fixture := newProcessDaemonFixtureInStore(t, ctx, store, user.ID, "overflow",
+		time.Date(2026, 5, 17, 10, 0, 0, 0, time.UTC))
 	callID := createToolCallForProcessTest(t, ctx, fixture, "overflow_call", "web_fetch")
 	text := strings.Repeat("line é\n", 15000)
 	parts, err := json.Marshal([]map[string]any{{"type": "text", "text": text}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	input := executionstore.CompleteToolCallInput{
 		ProjectID:          testProjectID,
 		AgentID:            fixture.AgentID,
@@ -200,65 +172,43 @@ func TestToolOverflowCompletionAndReplay(t *testing.T) {
 		ResultContentParts: parts,
 	}
 	blobs.fail = true
-	if _, err := store.Execution().CompleteToolCall(ctx, input); err == nil {
-		t.Fatal("expected blob failure")
-	}
+	_, err = store.Execution().CompleteToolCall(ctx, input)
+	require.Error(t, err, "expected blob failure")
 	blobs.fail = false
 	invalidParts, err := json.Marshal([]map[string]any{
 		{"type": "text", "text": text},
 		{"type": "media_ref", "artifact_id": uuid.NewString()},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	invalidInput := input
 	invalidInput.ResultContentParts = invalidParts
-	if _, err := store.Execution().CompleteToolCall(ctx, invalidInput); err == nil {
-		t.Fatal("expected attachment admission failure")
-	}
-	if len(blobs.content) != 1 {
-		t.Fatal("failed completion should retain its independently committed artifact")
-	}
+	_, err = store.Execution().CompleteToolCall(ctx, invalidInput)
+	require.Error(t, err, "expected attachment admission failure")
+	require.Equal(t, 1, len(blobs.content), "failed completion should retain its independently committed artifact")
 	completed, err := store.Execution().CompleteToolCall(ctx, input)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	var blocks []struct {
 		Value struct {
 			Path string `json:"path"`
 		} `json:"value"`
 	}
-	if err := json.Unmarshal(completed.ResultContentParts, &blocks); err != nil {
-		t.Fatal(err)
-	}
-	if len(blocks) == 0 {
-		t.Fatal("missing overflow marker")
-	}
+	require.NoError(t, json.Unmarshal(completed.ResultContentParts, &blocks))
+	require.NotEqual(t, 0, len(blocks), "missing overflow marker")
 	id, err := publicid.Decode(publicid.KindArtifact, strings.TrimPrefix(blocks[0].Value.Path, "/artifacts/"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	content, _, err := store.Artifacts().GetArtifactBlob(ctx, testProjectID, fixture.AgentID, id)
-	if err != nil || string(content) != text {
-		t.Fatalf("retained content mismatch: %v", err)
-	}
-	if _, err := store.Execution().CompleteToolCall(ctx, input); err != nil {
-		t.Fatalf("replay: %v", err)
-	}
-	if blobs.puts != 2 {
-		t.Fatalf("duplicate uploads: %d", blobs.puts)
-	}
+	require.NoError(t, err, "retained content mismatch")
+	require.Equal(t, text, string(content), "retained content mismatch")
+	_, err = store.Execution().CompleteToolCall(ctx, input)
+	require.NoError(t, err, "replay")
+	require.Equal(t, 2, blobs.puts, "duplicate uploads")
 	input.ResultContentParts, err = json.Marshal([]map[string]any{{"type": "text", "text": text + "changed"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Execution().CompleteToolCall(ctx, input); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	_, err = store.Execution().CompleteToolCall(ctx, input)
+	require.NoError(t, err)
 
-	if _, _, err := store.Artifacts().GetArtifactBlob(ctx, testProjectID, callID, id); err == nil {
-		t.Fatal("cross-agent artifact access succeeded")
-	}
+	_, _, err = store.Artifacts().GetArtifactBlob(ctx, testProjectID, callID, id)
+	require.Error(t, err, "cross-agent artifact access succeeded")
 	for _, kind := range []string{toolcatalog.ToolTypeMCP, toolcatalog.ToolTypeCustom, toolcatalog.ToolTypeBuiltIn} {
 		name := "read_process"
 		if kind == toolcatalog.ToolTypeMCP {
@@ -279,13 +229,10 @@ func TestToolOverflowCompletionAndReplay(t *testing.T) {
 				ResultContentParts: parts,
 			}
 			result, err := store.Execution().CompleteRuntimeToolCall(ctx, completion)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			completedParts = result.ResultContentParts
-			if _, err := store.Execution().CompleteRuntimeToolCall(ctx, completion); err != nil {
-				t.Fatal(err)
-			}
+			_, err = store.Execution().CompleteRuntimeToolCall(ctx, completion)
+			require.NoError(t, err)
 		} else {
 			result, err := store.Execution().CompleteCustomToolCall(ctx, executionstore.CompleteCustomToolCallInput{
 				ProjectID:     testProjectID,
@@ -294,9 +241,7 @@ func TestToolOverflowCompletionAndReplay(t *testing.T) {
 				Outcome:       executionstore.ToolResultOutcomeSucceeded,
 				ContentBlocks: parts,
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			completedParts = result.ContentBlocks
 		}
 		if !strings.Contains(string(completedParts), "/artifacts/") || len(completedParts) > 50*1024 {
@@ -320,28 +265,21 @@ func TestToolOverflowExcludesProcessReadReplay(t *testing.T) {
 	}, executionstore.CreateProcessActionInput{
 		ProcessID: process.ID, ActionKind: executionstore.ProcessActionKindRead, Payload: json.RawMessage(`{"max_bytes":65536}`),
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	_, found, err := store.Execution().AcceptDaemonProcessAction(ctx, executionstore.AcceptDaemonProcessActionInput{
 		Authority: fixture.authority(), ProcessID: process.ID, ID: action.ID,
 	})
-	if err != nil || !found {
-		t.Fatalf("accept read: found=%v err=%v", found, err)
-	}
+	require.NoError(t, err, "accept read")
+	require.True(t, found, "accept read")
 	blobs.beforeIO = func() {
-		if got := pool.Stat().AcquiredConns(); got != 0 {
-			t.Fatalf("blob I/O retained %d database connections", got)
-		}
+		require.Equal(t, int32(0), pool.Stat().AcquiredConns(), "blob I/O retained")
 	}
 	output := strings.Repeat("x", 60000)
 	raw, err := json.Marshal(map[string]any{
 		"process_id": publicResourceID(publicid.KindProcess, process.ID), "output": output,
 		"cursor": 0, "next_cursor": len(output), "truncated": false,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	input := executionstore.CompleteDaemonProcessActionInput{
 		ProjectID: testProjectID, AgentID: fixture.AgentID, ProcessID: process.ID,
 		ID: action.ID, Authority: fixture.authority(), Result: raw,
@@ -349,23 +287,18 @@ func TestToolOverflowExcludesProcessReadReplay(t *testing.T) {
 	blobs.fail = true
 	for range 2 {
 		result, err := store.Execution().ApplyDaemonProcessAction(ctx, input)
-		if err != nil || !result.ToolResultCommitted {
-			t.Fatalf("read completion: %+v, %v", result, err)
-		}
+		require.NoError(t, err, "read completion: %+v", result)
+		require.True(t, result.ToolResultCommitted, "read completion: %+v", result)
 		assertProcessDefaultOutputCursor(t, ctx, fixture, process.ID, 60000)
 	}
-	if blobs.puts != 0 {
-		t.Fatalf("uploads=%d, want 0", blobs.puts)
-	}
+	require.Equal(t, 0, blobs.puts, "uploads")
 	call, err := store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, callID)
-	if err != nil || !strings.Contains(string(call.ResultContentParts), output) {
-		t.Fatalf("process output was not retained inline: %v", err)
-	}
+	require.NoError(t, err, "process output was not retained inline")
+	require.Contains(t, string(call.ResultContentParts), output, "process output was not retained inline")
 	input.Result = json.RawMessage(strings.Replace(string(raw), output, "y"+output[1:], 1))
 	result, err := store.Execution().ApplyDaemonProcessAction(ctx, input)
-	if err != nil || result.ToolResultCommitted {
-		t.Fatalf("changed read replay accepted: %+v, %v", result, err)
-	}
+	require.NoError(t, err, "changed read replay accepted: %+v", result)
+	require.False(t, result.ToolResultCommitted, "changed read replay accepted: %+v", result)
 }
 
 func TestQuestionResponseSizeLimit(t *testing.T) {
@@ -389,9 +322,7 @@ func TestQuestionResponseSizeLimit(t *testing.T) {
 			ctx := context.Background()
 			pool := openIntegrationDB(t, ctx)
 			seedMigratedDB(t, ctx, pool)
-			blobs := &overflowBlobs{
-				beforeIO: func() { t.Fatal("question completion must not use blob storage") },
-			}
+			blobs := &overflowBlobs{beforeIO: func() { t.Fatal("question completion must not use blob storage") }}
 			store := newIntegrationStore(pool, storage.WithBlobStore(blobs))
 			user := mustCreateProjectOperatorUser(t, ctx, store, "bounded-question@example.com", "Question")
 			fixture := newProcessDaemonFixtureInStore(t, ctx, store, user.ID, "bounded_question", time.Now())
@@ -408,23 +339,16 @@ func TestQuestionResponseSizeLimit(t *testing.T) {
 					executionstore.CreateQuestionInteractionInput{Form: form},
 				), nil
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			interaction, ok := result.CommandResult.(executionstore.AgentInteractionRecord)
-			if !ok {
-				t.Fatalf("question command returned %T", result.CommandResult)
-			}
+			require.True(t, ok, "question command returned %T", result.CommandResult)
 			resultParts := func(answer string) json.RawMessage {
-				return mustTestRawJSON(
-					t,
-					[]map[string]any{{"type": "structured_data", "value": map[string]any{
-						"answers": []map[string]any{{
-							"question_index": 0, "question": form.Questions[0].Prompt, "text": answer,
-							"selected_options": []map[string]any{{"option_index": 0, "label": "Yes"}},
-						}},
-					}}},
-				)
+				return mustTestRawJSON(t, []map[string]any{{"type": "structured_data", "value": map[string]any{
+					"answers": []map[string]any{{
+						"question_index": 0, "question": form.Questions[0].Prompt, "text": answer,
+						"selected_options": []map[string]any{{"option_index": 0, "label": "Yes"}},
+					}},
+				}}})
 			}
 			answer := "answer"
 			if test.size != 0 {
@@ -446,45 +370,32 @@ func TestQuestionResponseSizeLimit(t *testing.T) {
 					`UPDATE agent_interactions SET state='resolved',resolution=$3,resolved_by_actor_id=$4,resolved_at=statement_timestamp() WHERE agent_id=$1 AND id=$2`,
 					fixture.AgentID,
 					interaction.ID,
-					mustTestRawJSON(t,
-						input.Resolution),
+					mustTestRawJSON(t, input.Resolution),
 					actorID); err != nil {
 					t.Fatal(err)
 				}
 				var blocks []struct{ Value json.RawMessage }
-				if err := json.Unmarshal(expectedParts, &blocks); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, json.Unmarshal(expectedParts, &blocks))
 				forceToolCallResultForTest(t, ctx, store, testProjectID, fixture.AgentID, callID,
 					executionstore.ToolResultOutcomeSucceeded, blocks[0].Value)
 			}
 			for range 2 {
-				if err := store.Execution().DeleteAgentWakeup(ctx, testProjectID, fixture.AgentID); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, store.Execution().DeleteAgentWakeup(ctx, testProjectID, fixture.AgentID))
 				resolved, err := store.Execution().ResolveAgentInteraction(ctx, input)
-				if err != nil || resolved.State != executionstore.AgentInteractionStateResolved {
-					t.Fatalf("question resolution: state=%s, error=%v", resolved.State, err)
-				}
+				require.NoError(t, err, "question resolution")
+				require.Equal(t, executionstore.AgentInteractionStateResolved, resolved.State, "question resolution")
 				assertJSONRawEqual(t, resolved.Resolution, string(mustTestRawJSON(t, input.Resolution)))
-				if got := countAgentWakeups(t, ctx, store, fixture.AgentID); got != 0 {
-					t.Fatalf("wakeups=%d, want 0 while owned", got)
-				}
+				require.Equal(t, 0, countAgentWakeups(t, ctx, store, fixture.AgentID), "wakeups")
 				call, err := store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, callID)
-				if err != nil || call.State != executionstore.ToolCallStateCompleted {
-					t.Fatalf("question completion: state=%s, error=%v", call.State, err)
-				}
+				require.NoError(t, err, "question completion")
+				require.Equal(t, executionstore.ToolCallStateCompleted, call.State, "question completion")
 				if test.wantFailed {
-					if call.Outcome != executionstore.ToolResultOutcomeFailed || len(call.ResultContentParts) > limit {
-						t.Fatalf("outcome=%s, bytes=%d", call.Outcome, len(call.ResultContentParts))
-					}
-					if !strings.Contains(string(call.ResultContentParts), "request a shorter answer") {
-						t.Fatalf("missing retry instructions: %s", call.ResultContentParts)
-					}
+					require.Equal(t, executionstore.ToolResultOutcomeFailed, call.Outcome, "outcome")
+					require.LessOrEqual(t, len(call.ResultContentParts), limit, "outcome")
+					require.Contains(t, string(call.ResultContentParts), "request a shorter answer",
+						"missing retry instructions: %s", call.ResultContentParts)
 				} else {
-					if call.Outcome != executionstore.ToolResultOutcomeSucceeded {
-						t.Fatalf("outcome=%s, want succeeded", call.Outcome)
-					}
+					require.Equal(t, executionstore.ToolResultOutcomeSucceeded, call.Outcome, "outcome")
 					assertJSONRawEqual(t, call.ResultContentParts, string(expectedParts))
 				}
 			}
@@ -505,33 +416,21 @@ func TestToolOverflowRechecksArchiveDuringUpload(t *testing.T) {
 	fixture := newProcessDaemonFixtureInStore(t, ctx, store, user.ID, "overflow_archive", time.Now())
 	callID := createToolCallForProcessTest(t, ctx, fixture, "overflow_archive_call", "web_fetch")
 	blobs.beforeIO = func() {
-		if got := pool.Stat().AcquiredConns(); got != 0 {
-			t.Fatalf("blob I/O retained %d database connections", got)
-		}
-		if _, _, err := store.Execution().ArchiveAgent(
-			ctx, testProjectID, fixture.AgentID, userPrincipal(user.ID),
-		); err != nil {
-			t.Fatal(err)
-		}
+		require.Equal(t, int32(0), pool.Stat().AcquiredConns(), "blob I/O retained")
+		_, _, err := store.Execution().ArchiveAgent(ctx, testProjectID, fixture.AgentID, userPrincipal(user.ID))
+		require.NoError(t, err)
 	}
 	parts, err := json.Marshal([]map[string]any{{"type": "text", "text": strings.Repeat("result", 10000)}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	_, err = store.Execution().CompleteToolCall(ctx, executionstore.CompleteToolCallInput{
 		ProjectID: testProjectID, AgentID: fixture.AgentID, ID: callID,
 		RuntimeLockID: fixture.Lock.ID, Outcome: executionstore.ToolResultOutcomeSucceeded, ResultContentParts: parts,
 	})
-	if !errors.Is(err, storeerr.ErrStateTransitionConflict) {
-		t.Fatalf("archived completion: %v", err)
-	}
+	require.ErrorIs(t, err, storeerr.ErrStateTransitionConflict, "archived completion: %v", err)
 	call, err := store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, callID)
-	if err != nil || call.Outcome != executionstore.ToolResultOutcomeCanceled {
-		t.Fatalf("archive outcome overwritten: %+v, %v", call, err)
-	}
-	if len(blobs.content) != 0 {
-		t.Fatal("rejected artifact upload was not cleaned up")
-	}
+	require.NoError(t, err, "archive outcome overwritten: %+v", call)
+	require.Equal(t, executionstore.ToolResultOutcomeCanceled, call.Outcome, "archive outcome overwritten: %+v", call)
+	require.Equal(t, 0, len(blobs.content), "rejected artifact upload was not cleaned up")
 }
 
 func TestToolOverflowStructuredReplayPreservesJSONEquality(t *testing.T) {
@@ -556,10 +455,7 @@ func TestToolOverflowStructuredReplayPreservesJSONEquality(t *testing.T) {
 				"type": "structured_data", "value": map[string]any{"number": 1, "text": strings.Repeat("result", 10000)},
 			}}
 			if name == "multiple large blocks" {
-				original = append(
-					original,
-					map[string]any{"type": "text", "text": strings.Repeat("TARGET é\n", 8000)},
-				)
+				original = append(original, map[string]any{"type": "text", "text": strings.Repeat("TARGET é\n", 8000)})
 			}
 			if name == "text with metadata" || name == "hidden text block" {
 				original = []map[string]any{
@@ -571,9 +467,7 @@ func TestToolOverflowStructuredReplayPreservesJSONEquality(t *testing.T) {
 				original[0]["metadata"] = map[string]string{"source": "crm", "omnara_hidden": "true"}
 			}
 			parts, err := json.Marshal(original)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			numbers := []string{"1", "1.0"}
 			if name == "inline boundary" || name == "runtime inline boundary" {
 				const empty = `[{"type":"structured_data","value":{"number":1,"text":""}}]`
@@ -584,9 +478,7 @@ func TestToolOverflowStructuredReplayPreservesJSONEquality(t *testing.T) {
 			ioCalls := 0
 			blobs.beforeIO = func() {
 				ioCalls++
-				if got := pool.Stat().AcquiredConns(); got != 0 {
-					t.Fatalf("blob I/O retained %d database connections", got)
-				}
+				require.Equal(t, int32(0), pool.Stat().AcquiredConns(), "blob I/O retained")
 			}
 			input := executionstore.CompleteToolCallInput{
 				ProjectID: testProjectID, AgentID: fixture.AgentID, ID: callID, RuntimeLockID: fixture.Lock.ID,
@@ -604,31 +496,21 @@ func TestToolOverflowStructuredReplayPreservesJSONEquality(t *testing.T) {
 				} else {
 					_, err = store.Execution().CompleteToolCall(ctx, input)
 				}
-				if err != nil {
-					t.Fatalf("completion with number=%s: %v", number, err)
-				}
+				require.NoError(t, err, "completion with number=%s", number)
 			}
 			if name == "hidden text block" {
 				var hiddenBlocks int
-				if err := pool.QueryRow(ctx, `
+				require.NoError(t, pool.QueryRow(ctx, `
 					SELECT count(*) FROM content_blocks block
 					JOIN tool_call_results result ON result.agent_id = block.agent_id
 					  AND result.id = block.owner_tool_call_result_id
 					WHERE result.agent_id = $1 AND result.tool_call_id = $2
 					  AND block.metadata->>'omnara_hidden' = 'true'
-				`, fixture.AgentID, callID).Scan(&hiddenBlocks); err != nil {
-					t.Fatal(err)
-				}
-				if hiddenBlocks != 2 {
-					t.Fatalf("stored hidden blocks=%d, want preview and attachment", hiddenBlocks)
-				}
+				`, fixture.AgentID, callID).Scan(&hiddenBlocks))
+				require.Equal(t, 2, hiddenBlocks, "stored hidden blocks")
 			}
-			if ioCalls != 1 {
-				t.Fatalf("blob I/O calls=%d, want one upload and no replay read", ioCalls)
-			}
-			if blobs.puts != 1 {
-				t.Fatalf("uploads=%d, want 1", blobs.puts)
-			}
+			require.Equal(t, 1, ioCalls, "blob I/O calls")
+			require.Equal(t, 1, blobs.puts, "uploads")
 		})
 	}
 }
@@ -642,9 +524,7 @@ func TestToolOverflowExcludesBoundedAndControlTools(t *testing.T) {
 	user := mustCreateProjectOperatorUser(t, ctx, store, "overflow-exclusions@example.com", "Overflow")
 	fixture := newProcessDaemonFixtureInStore(t, ctx, store, user.ID, "overflow_exclusions", time.Now())
 	parts, err := json.Marshal([]map[string]any{{"type": "text", "text": strings.Repeat("result", 10000)}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, name := range []string{
 		"storage_read", "storage_search", "run_command", "read_process", "list_processes", "write_process", "stop_process",
 		"storage_upload", "storage_download", "storage_list", "storage_write",
@@ -659,13 +539,10 @@ func TestToolOverflowExcludesBoundedAndControlTools(t *testing.T) {
 					ProjectID: testProjectID, AgentID: fixture.AgentID, ID: callID, RuntimeLockID: fixture.Lock.ID,
 					Outcome: outcome, ResultContentParts: parts,
 				})
-				if err != nil || result.State != executionstore.ToolCallStateCompleted {
-					t.Fatalf("excluded completion: %+v, %v", result, err)
-				}
+				require.NoError(t, err, "excluded completion: %+v", result)
+				require.Equal(t, executionstore.ToolCallStateCompleted, result.State, "excluded completion: %+v", result)
 				call, err := store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, callID)
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				assertJSONRawEqual(t, call.ResultContentParts, string(parts))
 			})
 		}

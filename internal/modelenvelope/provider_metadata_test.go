@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestProviderMetadataJSONShape(t *testing.T) {
@@ -20,11 +22,9 @@ func TestProviderMetadataJSONShape(t *testing.T) {
 			want:     `{"openrouter":{"provider":"Moonshot AI"}}`,
 		},
 		{
-			name: "provider with null character omitted",
-			metadata: ProviderMetadata{OpenRouter: OpenRouterMetadata{
-				Provider: "bad\x00provider",
-			}},
-			want: `{}`,
+			name:     "provider with null character omitted",
+			metadata: ProviderMetadata{OpenRouter: OpenRouterMetadata{Provider: "bad\x00provider"}},
+			want:     `{}`,
 		},
 		{
 			name: "oversized provider omitted",
@@ -36,26 +36,16 @@ func TestProviderMetadataJSONShape(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			encoded, err := json.Marshal(tc.metadata)
-			if err != nil {
-				t.Fatalf("marshal: %v", err)
-			}
-			if string(encoded) != tc.want {
-				t.Fatalf("encoded = %s, want %s", encoded, tc.want)
-			}
+			require.NoError(t, err, "marshal")
+			require.Equal(t, tc.want, string(encoded), "encoded = %s", encoded)
 			var decoded ProviderMetadata
-			if err := json.Unmarshal(encoded, &decoded); err != nil {
-				t.Fatalf("unmarshal: %v", err)
-			}
-			if reencoded, _ := json.Marshal(decoded); string(reencoded) != tc.want {
-				t.Fatalf("round trip = %s, want %s", reencoded, tc.want)
-			}
+			require.NoError(t, json.Unmarshal(encoded, &decoded), "unmarshal")
+			reencoded, _ := json.Marshal(decoded)
+			require.Equal(t, tc.want, string(reencoded), "round trip = %s", reencoded)
 		})
 	}
 	encoded, err := json.Marshal(ResponseEnvelope{})
-	if err != nil {
-		t.Fatalf("marshal envelope: %v", err)
-	}
-	if bytes.Contains(encoded, []byte("provider_metadata")) {
-		t.Fatalf("empty provider metadata must be omitted from the envelope: %s", encoded)
-	}
+	require.NoError(t, err, "marshal envelope")
+	require.False(t, bytes.Contains(encoded, []byte("provider_metadata")),
+		"empty provider metadata must be omitted from the envelope: %s", encoded)
 }

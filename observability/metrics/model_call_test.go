@@ -1,7 +1,6 @@
 package metrics
 
 import (
-	"strings"
 	"testing"
 	"time"
 )
@@ -14,8 +13,8 @@ func TestModelCallRecorderCountsAttemptsTokensAndLatency(t *testing.T) {
 		APIFormat: "anthropic-messages", APIVariant: "default", EndpointHost: "api.anthropic.com", Model: "claude-x",
 		Purpose: "agent_turn", Outcome: "success",
 		RequestBytes: 100 * 1024, UsageReported: true, InputTokens: 20000, CachedInputTokens: 15000, CacheReported: true,
-		OutputTokens: 50,
-		TTFT:         &ttft, Duration: 3 * time.Second,
+		CacheWriteTokens: 3000, OutputTokens: 50, ReasoningTokens: 30,
+		TTFT: &ttft, Duration: 3 * time.Second,
 	})
 	recorder.Observe(ModelCallSample{
 		APIFormat: "anthropic-messages", APIVariant: "default", EndpointHost: "api.anthropic.com", Model: "claude-x",
@@ -36,12 +35,12 @@ func TestModelCallRecorderCountsAttemptsTokensAndLatency(t *testing.T) {
 		`omnara_model_call_input_tokens_total{` + labels + model + ` 20000`,
 		`omnara_model_call_cached_input_tokens_total{` + labels + model + ` 15000`,
 		`omnara_model_call_cache_reported_input_tokens_total{` + labels + model + ` 20000`,
+		`omnara_model_call_cache_write_input_tokens_total{` + labels + model + ` 3000`,
 		`omnara_model_call_output_tokens_total{` + labels + model + ` 50`,
+		`omnara_model_call_reasoning_tokens_total{` + labels + model + ` 30`,
 		`omnara_model_call_usage_missing_total{` + labels + model + ` 1`,
 	} {
-		if !strings.Contains(body, want) {
-			t.Errorf("metrics missing %q", want)
-		}
+		requireSample(t, body, want)
 	}
 }
 
@@ -62,10 +61,10 @@ func TestModelCallRecorderCreatesEveryCounterOnTheFirstAttempt(t *testing.T) {
 		"omnara_model_call_input_tokens_total" + labels + " 0",
 		"omnara_model_call_cached_input_tokens_total" + labels + " 0",
 		"omnara_model_call_cache_reported_input_tokens_total" + labels + " 0",
+		"omnara_model_call_cache_write_input_tokens_total" + labels + " 0",
 		"omnara_model_call_output_tokens_total" + labels + " 0",
+		"omnara_model_call_reasoning_tokens_total" + labels + " 0",
 	} {
-		if !strings.Contains(body, want) {
-			t.Errorf("metrics missing %q", want)
-		}
+		requireSample(t, body, want)
 	}
 }

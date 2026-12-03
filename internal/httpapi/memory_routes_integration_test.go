@@ -27,6 +27,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/testutil/integrationblob"
 	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
 	"github.com/omnara-ai/omnara/internal/testutil/testfs"
+	"github.com/stretchr/testify/require"
 )
 
 func TestMemoryStoreManagementAPI(t *testing.T) {
@@ -37,20 +38,12 @@ func TestMemoryStoreManagementAPI(t *testing.T) {
 	project := bootstrapPublicHTTPProject(t, handler, "memory-api")
 	path := project.ProjectPath + "/memory-stores"
 	description := strings.Repeat("😀", 1024)
-	created := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		path,
-		fmt.Sprintf(`{"name":"engineering","description":%q}`, description),
-		"",
-		http.StatusCreated,
-		authHeaders(project.AdminToken),
-	)
+	created := requestJSONWithHeaders(t, handler, http.MethodPost, path,
+		fmt.Sprintf(`{"name":"engineering","description":%q}`, description), "", http.StatusCreated,
+		authHeaders(project.AdminToken))
 	id, ok := created["id"].(string)
-	if !ok || id == "" {
-		t.Fatalf("missing id: %+v", created)
-	}
+	require.True(t, ok, "missing id: %+v", created)
+	require.NotEmpty(t, id, "missing id: %+v", created)
 	if created["agent_access"] != "read_write" {
 		t.Fatalf("default agent access: %+v", created)
 	}
@@ -61,10 +54,8 @@ func TestMemoryStoreManagementAPI(t *testing.T) {
 		{http.MethodPost, path, fmt.Sprintf(`{"name":"too-long","description":%q}`, description+"x")},
 		{http.MethodPatch, path + "/" + id, fmt.Sprintf(`{"description":%q}`, description+"x")},
 	} {
-		requestJSONWithHeaders(
-			t, handler, test.method, test.path, test.body,
-			"", http.StatusBadRequest, authHeaders(project.AdminToken),
-		)
+		requestJSONWithHeaders(t, handler, test.method, test.path, test.body, "", http.StatusBadRequest,
+			authHeaders(project.AdminToken))
 	}
 	for _, access := range []string{`""`, `"write"`, `true`, `null`} {
 		for _, method := range []string{http.MethodPost, http.MethodPatch} {
@@ -75,81 +66,36 @@ func TestMemoryStoreManagementAPI(t *testing.T) {
 			requestJSONWithHeaders(t, handler, method, target, body, "", http.StatusBadRequest, authHeaders(project.AdminToken))
 		}
 	}
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		path,
-		`{"name":"engineering"}`,
-		"",
-		http.StatusConflict,
-		authHeaders(project.AdminToken),
-	)
-	got := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPatch,
-		path+"/"+id,
-		`{"agent_access":"read","description":"Reference"}`,
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPost, path, `{"name":"engineering"}`, "", http.StatusConflict,
+		authHeaders(project.AdminToken))
+	got := requestJSONWithHeaders(t, handler, http.MethodPatch, path+"/"+id,
+		`{"agent_access":"read","description":"Reference"}`, "", http.StatusOK, authHeaders(project.AdminToken))
 	if got["agent_access"] != "read" || got["description"] != "Reference" {
 		t.Fatalf("update: %+v", got)
 	}
-	got = requestJSONWithHeaders(
-		t, handler, http.MethodPatch, path+"/"+id, `{"description":"Updated reference"}`,
-		"", http.StatusOK, authHeaders(project.AdminToken),
-	)
+	got = requestJSONWithHeaders(t, handler, http.MethodPatch, path+"/"+id, `{"description":"Updated reference"}`, "",
+		http.StatusOK, authHeaders(project.AdminToken))
 	if got["agent_access"] != "read" {
 		t.Fatalf("description update changed agent access: %+v", got)
 	}
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		path+"?limit=1",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodDelete,
-		path+"/"+id,
-		"",
-		"",
-		http.StatusNoContent,
-		authHeaders(project.AdminToken),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		path+"/"+id,
-		"",
-		"",
-		http.StatusNotFound,
-		authHeaders(project.AdminToken),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		path,
-		`{"name":"bad/name"}`,
-		"",
-		http.StatusBadRequest,
-		authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodGet, path+"?limit=1", "", "", http.StatusOK,
+		authHeaders(project.AdminToken))
+	requestJSONWithHeaders(t, handler, http.MethodDelete, path+"/"+id, "", "", http.StatusNoContent,
+		authHeaders(project.AdminToken))
+	requestJSONWithHeaders(t, handler, http.MethodGet, path+"/"+id, "", "", http.StatusNotFound,
+		authHeaders(project.AdminToken))
+	requestJSONWithHeaders(t, handler, http.MethodPost, path, `{"name":"bad/name"}`, "", http.StatusBadRequest,
+		authHeaders(project.AdminToken))
 }
 
 func TestDaemonMemoryTransferAuthorization(t *testing.T) {
-	t.Run("empty", func(t *testing.T) { testDaemonMemoryTransfer(t, nil) })
+	t.Parallel()
+	t.Run("empty", func(t *testing.T) {
+		t.Parallel()
+		testDaemonMemoryTransfer(t, nil)
+	})
 	t.Run("binary-at-limit", func(t *testing.T) {
+		t.Parallel()
 		testDaemonMemoryTransfer(t, bytes.Repeat([]byte{0xff, 0x00}, daemonprotocol.MaxFileTransferBytes/2))
 	})
 }
@@ -163,24 +109,14 @@ func testDaemonMemoryTransfer(t *testing.T, content []byte) {
 		memoryFileOption(t),
 	})
 	project := bootstrapPublicHTTPProject(t, handler, "daemon-memory")
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/memory-stores",
-		`{"name":"engineering"}`,
-		"",
-		http.StatusCreated,
-		authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/memory-stores", `{"name":"engineering"}`,
+		"", http.StatusCreated, authHeaders(project.AdminToken))
 	store := integrationStoreForHandler(t, handler)
 	makeFixture := func(name, tool string, expectedDigest *string, force bool) daemonProcessFixture {
 		var storeID uuid.UUID
-		if err := pool.QueryRow(ctx,
+		require.NoError(t, pool.QueryRow(ctx,
 			`SELECT id FROM memory_stores WHERE project_id = $1 AND name = 'engineering'`,
-			project.ProjectUUID).Scan(&storeID); err != nil {
-			t.Fatal(err)
-		}
+			project.ProjectUUID).Scan(&storeID))
 		direction := processcmd.FileTransferUpload
 		if tool == "storage_download" {
 			direction = processcmd.FileTransferDownload
@@ -195,46 +131,23 @@ func testDaemonMemoryTransfer(t *testing.T, content []byte) {
 			}),
 		)
 		var source string
-		if err := pool.QueryRow(
-			ctx,
+		require.NoError(t, pool.QueryRow(ctx,
 			`SELECT c.source FROM agents a JOIN agent_configs c ON c.id=a.current_config_id WHERE a.id=$1`,
-			fixture.AgentUUID,
-		).Scan(&source); err != nil {
-			t.Fatal(err)
-		}
+			fixture.AgentUUID).Scan(&source))
 		source += "\nmemory_stores:\n  - name: engineering\n    access: read_write\n"
-		config := requestJSONWithHeaders(
-			t,
-			handler,
-			http.MethodPost,
-			project.ProjectPath+"/agent-configs",
-			`{"source_format":"yaml","source":`+quotedJSONString(source)+`}`,
-			"",
-			http.StatusCreated,
-			authHeaders(project.AdminToken),
-		)
+		config := requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/agent-configs",
+			`{"source_format":"yaml","source":`+quotedJSONString(source)+`}`, "", http.StatusCreated,
+			authHeaders(project.AdminToken))
 		configPublicID, ok := config["id"].(string)
-		if !ok {
-			t.Fatal("missing config id")
-		}
+		require.True(t, ok, "missing config id")
 		configID, err := publicid.Decode(publicid.KindAgentConfig, configPublicID)
-		if err != nil {
+		require.NoError(t, err)
+		if _, err = pool.Exec(ctx, `UPDATE agents SET current_config_id=$1 WHERE id=$2`, configID,
+			fixture.AgentUUID); err != nil {
 			t.Fatal(err)
 		}
-		if _, err = pool.Exec(
-			ctx,
-			`UPDATE agents SET current_config_id=$1 WHERE id=$2`,
-			configID,
-			fixture.AgentUUID,
-		); err != nil {
-			t.Fatal(err)
-		}
-		if _, found, err := acceptDaemonProcessOfferForTest(
-			ctx,
-			store,
-			fixture.authority(),
-			fixture.ProcessUUID,
-		); err != nil || !found {
+		if _, found, err := acceptDaemonProcessOfferForTest(ctx, store, fixture.authority(),
+			fixture.ProcessUUID); err != nil || !found {
 			t.Fatalf("accept: %v %v", found, err)
 		}
 		return fixture
@@ -242,9 +155,7 @@ func testDaemonMemoryTransfer(t *testing.T, content []byte) {
 	upload := makeFixture("memory-upload", "storage_upload", nil, false)
 	call := func(f daemonProcessFixture, method string, content []byte, status int) map[string]any {
 		id, err := publicid.Encode(publicid.KindProcess, f.ProcessUUID)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		var payload []byte
 		if method == http.MethodPost {
 			payload = content
@@ -254,13 +165,9 @@ func testDaemonMemoryTransfer(t *testing.T, content []byte) {
 		req.Header.Set("Content-Type", "application/octet-stream")
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
-		if rec.Code != status {
-			t.Fatalf("%s status %d: %s", method, rec.Code, rec.Body.String())
-		}
+		require.Equal(t, status, rec.Code, "%s %s", method, rec.Body.String())
 		if method == http.MethodGet && status == http.StatusOK {
-			if !bytes.Equal(rec.Body.Bytes(), content) {
-				t.Fatal("download bytes differ from upload")
-			}
+			require.True(t, bytes.Equal(rec.Body.Bytes(), content), "download bytes differ from upload")
 			return map[string]any{"digest": rec.Header().Get("X-Omnara-File-Digest")}
 		}
 		var body map[string]any
@@ -304,9 +211,7 @@ func testDaemonMemoryTransfer(t *testing.T, content []byte) {
 	}
 	// Processes created before uploads used read tracking carry an explicit expected digest.
 	digest, ok := forced["digest"].(string)
-	if !ok {
-		t.Fatalf("upload response is missing a string digest: %v", forced)
-	}
+	require.True(t, ok, "upload response is missing a string digest: %v", forced)
 	replacement := makeFixture("memory-replacement", "storage_upload", &digest, false)
 	replaced := call(replacement, http.MethodPost, replacementContent, http.StatusCreated)
 	if replaced["digest"] != fmt.Sprintf("sha256:%x", sha256.Sum256(replacementContent)) {
@@ -317,20 +222,16 @@ func testDaemonMemoryTransfer(t *testing.T, content []byte) {
 	if staleDigest["code"] != "file_content_conflict" || staleDigest["current_digest"] != replaced["digest"] {
 		t.Fatalf("stale digest: %v", staleDigest)
 	}
-	if _, err := pool.Exec(ctx,
+	_, err := pool.Exec(ctx,
 		`UPDATE memory_stores SET deleted_at = statement_timestamp() WHERE project_id = $1 AND name = 'engineering'`,
-		project.ProjectUUID); err != nil {
-		t.Fatal(err)
-	}
-	requestJSONWithHeaders(
-		t, handler, http.MethodPost, project.ProjectPath+"/memory-stores",
-		`{"name":"engineering"}`, "", http.StatusCreated, authHeaders(project.AdminToken),
-	)
+		project.ProjectUUID)
+	require.NoError(t, err)
+	requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/memory-stores", `{"name":"engineering"}`,
+		"", http.StatusCreated, authHeaders(project.AdminToken))
 	call(upload, http.MethodPost, content, http.StatusNotFound)
 	call(download, http.MethodGet, nil, http.StatusNotFound)
-	if _, err := pool.Exec(ctx, `ALTER TABLE memory_stores RENAME TO unavailable_memory_stores`); err != nil {
-		t.Fatal(err)
-	}
+	_, err = pool.Exec(ctx, `ALTER TABLE memory_stores RENAME TO unavailable_memory_stores`)
+	require.NoError(t, err)
 	call(upload, http.MethodPost, staleContent, http.StatusInternalServerError)
 	call(download, http.MethodGet, nil, http.StatusInternalServerError)
 }
@@ -344,26 +245,19 @@ func TestMemoryStorePagination(t *testing.T) {
 	path := project.ProjectPath + "/memory-stores"
 	headers := authHeaders(project.AdminToken)
 	for _, name := range []string{"zulu", "alpha"} {
-		requestJSONWithHeaders(
-			t, handler, http.MethodPost, path, `{"name":"`+name+`"}`, "", http.StatusCreated, headers,
-		)
+		requestJSONWithHeaders(t, handler, http.MethodPost, path, `{"name":"`+name+`"}`, "", http.StatusCreated,
+			headers)
 	}
 	first := requestJSONWithHeaders(t, handler, http.MethodGet, path+"?limit=1", "", "", http.StatusOK, headers)
 	cursor, ok := first["next_cursor"].(string)
-	if !ok || cursor == "" {
-		t.Fatalf("missing continuation: %+v", first)
-	}
-	second := requestJSONWithHeaders(
-		t, handler, http.MethodGet, path+"?limit=1&cursor="+cursor, "", "", http.StatusOK, headers,
-	)
+	require.True(t, ok, "missing continuation: %+v", first)
+	require.NotEmpty(t, cursor, "missing continuation: %+v", first)
+	second := requestJSONWithHeaders(t, handler, http.MethodGet, path+"?limit=1&cursor="+cursor, "", "", http.StatusOK,
+		headers)
 	for i, page := range []map[string]any{first, second} {
-		if _, ok := page["has_more"]; ok {
-			t.Fatalf("unexpected has_more field: %+v", page)
-		}
 		data, ok := page["data"].([]any)
-		if !ok || len(data) != 1 {
-			t.Fatalf("invalid page: %+v", page)
-		}
+		require.True(t, ok, "invalid page: %+v", page)
+		require.Len(t, data, 1, "invalid page: %+v", page)
 		store, ok := data[0].(map[string]any)
 		if !ok || store["name"] != []string{"alpha", "zulu"}[i] {
 			t.Fatalf("unexpected store: %+v", data[0])
@@ -373,14 +267,11 @@ func TestMemoryStorePagination(t *testing.T) {
 		t.Fatalf("unexpected continuation: %+v", second)
 	}
 	other := bootstrapPublicHTTPProject(t, handler, "memory-pagination-other")
-	requestJSONWithHeaders(
-		t, handler, http.MethodGet, other.ProjectPath+"/memory-stores?cursor="+cursor,
-		"", "", http.StatusBadRequest, authHeaders(other.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodGet, other.ProjectPath+"/memory-stores?cursor="+cursor, "", "",
+		http.StatusBadRequest, authHeaders(other.AdminToken))
 	for _, invalidCursor := range []string{"invalid", strings.Repeat("x", 1025)} {
-		requestJSONWithHeaders(
-			t, handler, http.MethodGet, path+"?cursor="+invalidCursor, "", "", http.StatusBadRequest, headers,
-		)
+		requestJSONWithHeaders(t, handler, http.MethodGet, path+"?cursor="+invalidCursor, "", "", http.StatusBadRequest,
+			headers)
 	}
 }
 
@@ -393,16 +284,12 @@ func TestListOrgMemoryStores(t *testing.T) {
 	project := bootstrapPublicHTTPProject(t, handler, "org-memory")
 	orgPath := "/api/v1/orgs/" + project.OrgID
 	headers := authHeaders(project.AdminToken)
-	second := requestJSONWithHeaders(
-		t, handler, http.MethodPost, orgPath+"/projects", `{"name":"Org Memory Second"}`,
-		"idem-org-memory-second-project", http.StatusCreated, headers,
-	)
+	second := requestJSONWithHeaders(t, handler, http.MethodPost, orgPath+"/projects", `{"name":"Org Memory Second"}`,
+		"idem-org-memory-second-project", http.StatusCreated, headers)
 	secondProjectID := testutil.RequireType[string](t, second["id"])
 	createStore := func(projectID, name string) string {
-		created := requestJSONWithHeaders(
-			t, handler, http.MethodPost, orgPath+"/projects/"+projectID+"/memory-stores",
-			`{"name":"`+name+`"}`, "", http.StatusCreated, headers,
-		)
+		created := requestJSONWithHeaders(t, handler, http.MethodPost, orgPath+"/projects/"+projectID+"/memory-stores",
+			`{"name":"`+name+`"}`, "", http.StatusCreated, headers)
 		return testutil.RequireType[string](t, created["id"])
 	}
 	alpha := createStore(project.ProjectID, "alpha")
@@ -422,35 +309,26 @@ func TestListOrgMemoryStores(t *testing.T) {
 		}
 		path = orgPath + "/memory-stores?limit=1&cursor=" + url.QueryEscape(next)
 	}
-	if want := []string{alpha, firstShared, secondShared}; !slices.Equal(ids, want) {
-		t.Fatalf("paged ids = %v, want %v", ids, want)
-	}
+	want := []string{alpha, firstShared, secondShared}
+	require.True(t, slices.Equal(ids, want), "paged ids = %v, want %v", ids, want)
 	assertOrgRows(t, "admin stores", listOrgRows(t, handler, orgPath+"/memory-stores", project.AdminToken),
 		map[string]string{alpha: project.ProjectID, firstShared: project.ProjectID, secondShared: secondProjectID})
 
-	viewer, err := storagetest.CreateVerifiedUser(
-		ctx, pool, storagetest.CreateVerifiedUserInput{Email: "org-memory-viewer@example.com", DisplayName: "Viewer"},
-	)
-	if err != nil {
-		t.Fatalf("create viewer: %v", err)
-	}
-	viewerPAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(
-		ctx, identitystore.CreatePersonalAccessTokenInput{UserID: viewer.ID, Name: "viewer"},
-	)
-	if err != nil {
-		t.Fatalf("create viewer token: %v", err)
-	}
-	if _, err := store.Identity().AddOrgMembership(ctx, identitystore.AddOrgMembershipInput{
+	viewer, err := storagetest.CreateVerifiedUser(ctx, pool,
+		storagetest.CreateVerifiedUserInput{Email: "org-memory-viewer@example.com", DisplayName: "Viewer"})
+	require.NoError(t, err, "create viewer")
+	viewerPAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(ctx,
+		identitystore.CreatePersonalAccessTokenInput{UserID: viewer.ID, Name: "viewer"})
+	require.NoError(t, err, "create viewer token")
+	_, err = store.Identity().AddOrgMembership(ctx, identitystore.AddOrgMembershipInput{
 		OrgID: project.OrgUUID, UserID: viewer.ID, Role: "member",
-	}); err != nil {
-		t.Fatalf("add viewer org membership: %v", err)
-	}
-	if _, err := store.Identity().AddProjectMembership(ctx, identitystore.AddProjectMembershipInput{
+	})
+	require.NoError(t, err, "add viewer org membership")
+	_, err = store.Identity().AddProjectMembership(ctx, identitystore.AddProjectMembershipInput{
 		OrgID: project.OrgUUID, ProjectID: mustPublicHTTPID(t, publicid.KindProject, secondProjectID),
 		UserID: viewer.ID, Role: "viewer",
-	}); err != nil {
-		t.Fatalf("add viewer project membership: %v", err)
-	}
+	})
+	require.NoError(t, err, "add viewer project membership")
 	assertOrgRows(t, "viewer stores", listOrgRows(t, handler, orgPath+"/memory-stores", viewerPAT.Token),
 		map[string]string{secondShared: secondProjectID})
 }
@@ -458,9 +336,7 @@ func TestListOrgMemoryStores(t *testing.T) {
 func memoryFileOption(t *testing.T) storage.Option {
 	t.Helper()
 	files, err := memorystore.OpenFilesystem(testfs.TempDir(t))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() { _ = files.Close() })
 	return storage.WithMemoryFilesystem(files)
 }

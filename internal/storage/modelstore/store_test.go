@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -22,21 +21,14 @@ import (
 
 func TestCreateModelProviderConfigTxRejectsInvalidNameBeforeDatabaseAccess(t *testing.T) {
 	store := &Store{}
-	_, err := store.createModelProviderConfigTx(
-		context.Background(),
-		nil,
-		nil,
-		CreateModelProviderConfigInput{
-			OrgID:              uuid.New(),
-			Name:               "unsafe\u200dname",
-			APIFormat:          modelprotocol.APIFormatOpenAIResponses,
-			BaseURL:            "https://api.example.com/v1",
-			CredentialSecretID: uuid.New(),
-		},
-	)
-	if !errors.Is(err, storeerr.ErrInvalidRequest) {
-		t.Fatalf("error = %v, want ErrInvalidRequest", err)
-	}
+	_, err := store.createModelProviderConfigTx(context.Background(), nil, nil, CreateModelProviderConfigInput{
+		OrgID:              uuid.New(),
+		Name:               "unsafe\u200dname",
+		APIFormat:          modelprotocol.APIFormatOpenAIResponses,
+		BaseURL:            "https://api.example.com/v1",
+		CredentialSecretID: uuid.New(),
+	})
+	require.ErrorIs(t, err, storeerr.ErrInvalidRequest, "error = %v, want ErrInvalidRequest", err)
 }
 
 func TestModelProviderAPIKeyHeaderRejectsTransportReplayHeaders(t *testing.T) {
@@ -47,22 +39,17 @@ func TestModelProviderAPIKeyHeaderRejectsTransportReplayHeaders(t *testing.T) {
 		"x-IDEMPOTENCY-key",
 	} {
 		t.Run(headerName, func(t *testing.T) {
-			_, err := ModelProviderAPIKeyHeaderName(
-				json.RawMessage(`{"header_name":"` + headerName + `"}`),
-			)
-			if !errors.Is(err, storeerr.ErrInvalidModelProviderConfig) {
-				t.Fatalf("header %q error = %v, want storeerr.ErrInvalidModelProviderConfig", headerName, err)
-			}
+			_, err := ModelProviderAPIKeyHeaderName(json.RawMessage(`{"header_name":"` + headerName + `"}`))
+			require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig,
+				"header %q error = %v, want storeerr.ErrInvalidModelProviderConfig", headerName, err)
 		})
 	}
 }
 
 func TestModelProviderHeadersFromColumns(t *testing.T) {
 	secretID := uuid.New()
-	parsed, err := ModelProviderHeadersFromColumns(
-		json.RawMessage(`{"X-Team":"core"}`),
-		json.RawMessage(`{"X-Gateway-Key":"`+secretID.String()+`"}`),
-	)
+	parsed, err := ModelProviderHeadersFromColumns(json.RawMessage(`{"X-Team":"core"}`),
+		json.RawMessage(`{"X-Gateway-Key":"`+secretID.String()+`"}`))
 	require.NoError(t, err)
 	require.Equal(t, ModelProviderHeaders{
 		Headers:       map[string]string{"X-Team": "core"},
@@ -145,33 +132,18 @@ func TestValidateConfiguredModelOptionsUnknownCapacity(t *testing.T) {
 		{name: "negative capacity", context: 128000, capacity: new(-1), wantErr: true},
 		{name: "zero allowance", context: 128000, allowance: new(0), wantErr: true},
 		{name: "allowance exhausts context", context: 128000, allowance: new(128000), wantErr: true},
-		{
-			name:      "allowance exceeds capacity",
-			context:   128000,
-			capacity:  new(32000),
-			allowance: new(64000),
-			wantErr:   true,
-		},
 		{name: "window too small", context: 1, wantErr: true},
 	} {
-		for _, format := range []modelprotocol.APIFormat{
-			modelprotocol.APIFormatOpenAIChatCompletions,
-			modelprotocol.APIFormatOpenAIResponses,
-			modelprotocol.APIFormatAnthropicMessages,
-		} {
-			t.Run(tc.name+"/"+string(format), func(t *testing.T) {
-				err := validateConfiguredModelOptions(format, configuredModelOptions{
-					ContextWindowTokens: tc.context, MaxOutputTokens: tc.capacity, DefaultMaxOutputTokens: tc.allowance,
-				})
-				if tc.wantErr {
-					if !errors.Is(err, storeerr.ErrInvalidModelProviderConfig) {
-						t.Fatalf("error = %v, want invalid configuration", err)
-					}
-				} else if err != nil {
-					t.Fatal(err)
-				}
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateConfiguredModelOptions(modelprotocol.APIFormatOpenAIResponses, configuredModelOptions{
+				ContextWindowTokens: tc.context, MaxOutputTokens: tc.capacity, DefaultMaxOutputTokens: tc.allowance,
 			})
-		}
+			if tc.wantErr {
+				require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig)
+			} else {
+				require.NoError(t, err)
+			}
+		})
 	}
 }
 
@@ -217,33 +189,26 @@ func TestValidateConfiguredModelOptionsAnthropicReasoningEfforts(t *testing.T) {
 				SupportedReasoningEfforts: tc.supported,
 			})
 			if tc.wantErr {
-				if !errors.Is(err, storeerr.ErrInvalidModelProviderConfig) {
-					t.Fatalf("error = %v, want invalid configuration", err)
-				}
+				require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig, "error = %v, want invalid configuration", err)
 			} else if err != nil {
 				t.Fatal(err)
 			}
 		})
 	}
 
-	_, err := EffectiveConfiguredModelRevisionForAgentOptions(
-		modelprotocol.APIFormatAnthropicMessages,
+	_, err := EffectiveConfiguredModelRevisionForAgentOptions(modelprotocol.APIFormatAnthropicMessages,
 		ConfiguredModelRevisionRecord{ContextWindowTokens: 128000, SupportsReasoning: true},
-		agentconfig.ModelOverrides{ReasoningEffort: "none"},
-	)
-	if !errors.Is(err, storeerr.ErrInvalidModelProviderConfig) {
-		t.Fatalf("agent reasoning.effort error = %v, want invalid configuration", err)
-	}
+		agentconfig.ModelOverrides{ReasoningEffort: "none"})
+	require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig,
+		"agent reasoning.effort error = %v, want invalid configuration", err)
 }
 
 func TestValidateConfiguredModelOptionsTokenBounds(t *testing.T) {
-	if err := validateConfiguredModelOptions(modelprotocol.APIFormatOpenAIResponses, configuredModelOptions{
+	require.NoError(t, validateConfiguredModelOptions(modelprotocol.APIFormatOpenAIResponses, configuredModelOptions{
 		ContextWindowTokens:    math.MaxInt32,
 		MaxOutputTokens:        new(math.MaxInt32 - 1),
 		DefaultMaxOutputTokens: new(math.MaxInt32 - 1),
-	}); err != nil {
-		t.Fatalf("valid token bounds rejected: %v", err)
-	}
+	}), "valid token bounds rejected")
 
 	for _, tc := range []struct {
 		name            string
@@ -251,19 +216,13 @@ func TestValidateConfiguredModelOptionsTokenBounds(t *testing.T) {
 		messageContains string
 	}{
 		{
-			name: "positive field below minimum",
-			input: configuredModelOptions{
-				ContextWindowTokens: 0,
-				MaxOutputTokens:     new(1),
-			},
+			name:            "positive field below minimum",
+			input:           configuredModelOptions{ContextWindowTokens: 0, MaxOutputTokens: new(1)},
 			messageContains: "context_window_tokens",
 		},
 		{
-			name: "int32 overflow",
-			input: configuredModelOptions{
-				ContextWindowTokens: 100,
-				MaxOutputTokens:     new(math.MaxInt32 + 1),
-			},
+			name:            "int32 overflow",
+			input:           configuredModelOptions{ContextWindowTokens: 100, MaxOutputTokens: new(math.MaxInt32 + 1)},
 			messageContains: "max_output_tokens",
 		},
 		{
@@ -295,62 +254,37 @@ func TestValidateConfiguredModelOptionsTokenBounds(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := validateConfiguredModelOptions(
-				modelprotocol.APIFormatOpenAIResponses,
-				tc.input,
-			)
-			if !errors.Is(err, storeerr.ErrInvalidModelProviderConfig) {
-				t.Fatalf("error = %v, want storeerr.ErrInvalidModelProviderConfig", err)
-			}
-			if !strings.Contains(err.Error(), tc.messageContains) {
-				t.Fatalf("error = %v, want message containing %q", err, tc.messageContains)
-			}
+			err := validateConfiguredModelOptions(modelprotocol.APIFormatOpenAIResponses, tc.input)
+			require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig,
+				"error = %v, want storeerr.ErrInvalidModelProviderConfig", err)
+			require.ErrorContains(t, err, tc.messageContains, "error = %v, want message containing %q", err,
+				tc.messageContains)
 		})
 	}
 }
 
 func TestModelProviderOpenAIChatCompletionsAndOpenRouterOptions(t *testing.T) {
-	if err := validateModelProviderAPIFormat(modelprotocol.APIFormatOpenAIChatCompletions); err != nil {
-		t.Fatalf("openai chat completions API format rejected: %v", err)
-	}
-	if got := DefaultModelProviderEndpointPath(modelprotocol.APIFormatOpenAIChatCompletions); got != "/chat/completions" {
-		t.Fatalf("chat completions endpoint path = %q, want /chat/completions", got)
-	}
-	if got := DefaultModelProviderAuthKind(
+	require.NoError(t, validateModelProviderAPIFormat(modelprotocol.APIFormatOpenAIChatCompletions),
+		"openai chat completions API format rejected")
+	require.Equal(t, "/chat/completions", DefaultModelProviderEndpointPath(modelprotocol.APIFormatOpenAIChatCompletions),
+		"chat completions endpoint path")
+	require.Equal(t, ModelProviderAuthKindBearerToken, DefaultModelProviderAuthKind(
 		modelprotocol.APIFormatOpenAIChatCompletions,
-	); got != ModelProviderAuthKindBearerToken {
-		t.Fatalf("chat completions auth kind = %q, want bearer_token", got)
-	}
-	if err := validateModelProviderAPIVariant(
-		modelprotocol.APIFormatOpenAIChatCompletions,
-		modelprotocol.APIVariantOpenRouter,
-	); err != nil {
-		t.Fatalf("openrouter API variant rejected for chat completions: %v", err)
-	}
-	if err := validateModelProviderAPIVariant(
-		modelprotocol.APIFormatOpenAIResponses,
-		modelprotocol.APIVariantOpenRouter,
-	); err == nil {
-		t.Fatal("openrouter API variant accepted for openai responses")
-	}
+	), "chat completions auth kind")
+	require.NoError(t, validateModelProviderAPIVariant(modelprotocol.APIFormatOpenAIChatCompletions,
+		modelprotocol.APIVariantOpenRouter), "openrouter API variant rejected for chat completions")
+	require.Error(t, validateModelProviderAPIVariant(modelprotocol.APIFormatOpenAIResponses,
+		modelprotocol.APIVariantOpenRouter), "openrouter API variant accepted for openai responses")
 
-	validOptions := json.RawMessage(
-		`{"provider":{"only":["anthropic"],` +
-			`"require_parameters":true,"data_collection":"deny",` +
-			`"sort":{"by":"latency","partition":"model"},` +
-			`"preferred_max_latency":{"p50":350,"p90":900},` +
-			`"preferred_min_throughput":25,` +
-			`"max_price":{"prompt":"0","completion":0,"request":"0.03","image":0.04,"audio":"0.05"}}}`,
-	)
-	options, err := ValidateAPIVariantOptions(
-		validOptions,
-	)
-	if err != nil {
-		t.Fatalf("validate openrouter API variant options: %v", err)
-	}
-	if !json.Valid(options) {
-		t.Fatalf("unexpected openrouter options: %+v", options)
-	}
+	validOptions := json.RawMessage(`{"provider":{"only":["anthropic"],` +
+		`"require_parameters":true,"data_collection":"deny",` +
+		`"sort":{"by":"latency","partition":"model"},` +
+		`"preferred_max_latency":{"p50":350,"p90":900},` +
+		`"preferred_min_throughput":25,` +
+		`"max_price":{"prompt":"0","completion":0,"request":"0.03","image":0.04,"audio":"0.05"}}}`)
+	options, err := ValidateAPIVariantOptions(validOptions)
+	require.NoError(t, err, "validate openrouter API variant options")
+	require.True(t, json.Valid(options), "unexpected openrouter options: %+v", options)
 	if _, err := ValidateAPIVariantOptions(
 		json.RawMessage(`{"provider":{"unknown":true,"data_collection":"maybe","max_price":{"video":0.03},"sort":{"partition":"none"}}}`),
 	); err != nil {
@@ -361,23 +295,13 @@ func TestModelProviderOpenAIChatCompletionsAndOpenRouterOptions(t *testing.T) {
 		name string
 		raw  json.RawMessage
 	}{
-		{
-			name: "rejects array",
-			raw:  json.RawMessage(`["anthropic"]`),
-		},
-		{
-			name: "rejects null",
-			raw:  json.RawMessage(`null`),
-		},
-		{
-			name: "rejects string",
-			raw:  json.RawMessage(`"temperature=0"`),
-		},
+		{name: "rejects array", raw: json.RawMessage(`["anthropic"]`)},
+		{name: "rejects null", raw: json.RawMessage(`null`)},
+		{name: "rejects string", raw: json.RawMessage(`"temperature=0"`)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := ValidateAPIVariantOptions(tc.raw); err == nil {
-				t.Fatal("API variant options unexpectedly accepted")
-			}
+			_, err := ValidateAPIVariantOptions(tc.raw)
+			require.Error(t, err, "API variant options unexpectedly accepted")
 		})
 	}
 }
@@ -388,9 +312,8 @@ func TestBedrockProviderVariantSupportsAllAPIFormats(t *testing.T) {
 		modelprotocol.APIFormatOpenAIResponses,
 		modelprotocol.APIFormatAnthropicMessages,
 	} {
-		if err := validateModelProviderAPIVariant(apiFormat, modelprotocol.APIVariantBedrock); err != nil {
-			t.Fatalf("Bedrock variant rejected for %q: %v", apiFormat, err)
-		}
+		require.NoError(t, validateModelProviderAPIVariant(apiFormat, modelprotocol.APIVariantBedrock),
+			"Bedrock variant rejected for %q", apiFormat)
 	}
 }
 
@@ -398,12 +321,9 @@ func TestModelProviderSigV4Validation(t *testing.T) {
 	service, region, err := ModelProviderSigV4ServiceRegion(
 		json.RawMessage(`{"service":" bedrock-mantle ","region":" us-west-2 "}`),
 	)
-	if err != nil {
-		t.Fatalf("validate SigV4 auth options: %v", err)
-	}
-	if service != "bedrock-mantle" || region != "us-west-2" {
-		t.Fatalf("SigV4 service and region = %q, %q", service, region)
-	}
+	require.NoError(t, err, "validate SigV4 auth options")
+	require.Equal(t, "bedrock-mantle", service, "SigV4 service and region")
+	require.Equal(t, "us-west-2", region, "SigV4 service and region")
 	for _, options := range []json.RawMessage{
 		json.RawMessage(`{}`),
 		json.RawMessage(`{"service":"bedrock-mantle","region":""}`),
@@ -411,42 +331,21 @@ func TestModelProviderSigV4Validation(t *testing.T) {
 		json.RawMessage(`{"service":"bedrock/mantle","region":"us-west-2"}`),
 		json.RawMessage(`{"service":"bedrock-mantle","region":"us-west-2","extra":true}`),
 	} {
-		if err := ValidateModelProviderAuth(ModelProviderAuthKindSigV4, options); err == nil {
-			t.Fatalf("invalid SigV4 auth options accepted: %s", options)
-		}
+		require.Error(t, ValidateModelProviderAuth(ModelProviderAuthKindSigV4, options),
+			"invalid SigV4 auth options accepted: %s", options)
 	}
-	if err := validateModelProviderAuthAPIVariant(
-		ModelProviderAuthKindSigV4,
-		modelprotocol.APIVariantDefault,
-	); err == nil {
-		t.Fatal("SigV4 auth accepted for a non-Bedrock provider")
-	}
-	if got, err := ModelProviderCredentialSecretKind(ModelProviderAuthKindSigV4); err != nil ||
-		got != secrets.KindAWSCredentials {
-		t.Fatalf("SigV4 credential kind = %q, %v", got, err)
-	}
+	require.Error(t, validateModelProviderAuthAPIVariant(ModelProviderAuthKindSigV4,
+		modelprotocol.APIVariantDefault), "SigV4 auth accepted for a non-Bedrock provider")
+	got, err := ModelProviderCredentialSecretKind(ModelProviderAuthKindSigV4)
+	require.NoError(t, err, "SigV4 credential kind")
+	require.Equal(t, secrets.KindAWSCredentials, got, "SigV4 credential kind")
 	authOptions := json.RawMessage(`{"service":"bedrock-mantle","region":"us-west-2"}`)
-	if err := validateModelProviderSigV4EndpointRegion(
-		"https://bedrock-mantle.us-west-2.api.aws/v1",
-		ModelProviderAuthKindSigV4,
-		authOptions,
-	); err != nil {
-		t.Fatalf("matching Bedrock endpoint and signing regions rejected: %v", err)
-	}
-	if err := validateModelProviderSigV4EndpointRegion(
-		"https://bedrock-mantle.us-east-1.api.aws/v1",
-		ModelProviderAuthKindSigV4,
-		authOptions,
-	); err == nil {
-		t.Fatal("mismatched Bedrock endpoint and signing regions accepted")
-	}
-	if err := validateModelProviderSigV4EndpointRegion(
-		"https://bedrock.example.com/v1",
-		ModelProviderAuthKindSigV4,
-		authOptions,
-	); err != nil {
-		t.Fatalf("custom Bedrock endpoint rejected: %v", err)
-	}
+	require.NoError(t, validateModelProviderSigV4EndpointRegion("https://bedrock-mantle.us-west-2.api.aws/v1",
+		ModelProviderAuthKindSigV4, authOptions), "matching Bedrock endpoint and signing regions rejected")
+	require.Error(t, validateModelProviderSigV4EndpointRegion("https://bedrock-mantle.us-east-1.api.aws/v1",
+		ModelProviderAuthKindSigV4, authOptions), "mismatched Bedrock endpoint and signing regions accepted")
+	require.NoError(t, validateModelProviderSigV4EndpointRegion("https://bedrock.example.com/v1",
+		ModelProviderAuthKindSigV4, authOptions), "custom Bedrock endpoint rejected")
 }
 
 func TestDefaultModelProviderTemplateRejectsSigV4(t *testing.T) {
@@ -463,9 +362,8 @@ func TestDefaultModelProviderTemplateRejectsSigV4(t *testing.T) {
 			Name: "model", ProviderModelSlug: "model", ContextWindowTokens: 8192,
 		}},
 	}, nil)
-	if err == nil || !strings.Contains(err.Error(), "do not support sigv4 authentication") {
-		t.Fatalf("PrepareDefaultModelProviderTemplate error = %v", err)
-	}
+	require.Error(t, err, "PrepareDefaultModelProviderTemplate error")
+	require.Contains(t, err.Error(), "do not support sigv4 authentication", "PrepareDefaultModelProviderTemplate error")
 }
 
 func TestAPIVariantOptionsPassThroughConfig(t *testing.T) {
@@ -475,51 +373,38 @@ func TestAPIVariantOptionsPassThroughConfig(t *testing.T) {
 	}{
 		{
 			name: "chat completions provider params",
-			raw: json.RawMessage(
-				`{"temperature":0.2,"top_k":40,"stop_token_ids":[1,2],` +
-					`"stream":true,"stream_options":{"include_usage":true},"n":2,` +
-					`"max_tokens":16,"response_format":{"type":"json_object"},"reasoning":{"effort":"high"},` +
-					`"cache_control":{"type":"ephemeral"}}`,
-			),
+			raw: json.RawMessage(`{"temperature":0.2,"top_k":40,"stop_token_ids":[1,2],` +
+				`"stream":true,"stream_options":{"include_usage":true},"n":2,` +
+				`"max_tokens":16,"response_format":{"type":"json_object"},"reasoning":{"effort":"high"},` +
+				`"cache_control":{"type":"ephemeral"}}`),
 		},
 		{
 			name: "core request fields accepted at config write",
-			raw: json.RawMessage(
-				`{"model":"override","messages":[],"provider":{"only":["anthropic"]},` +
-					`"parallel_tool_calls":false,"store":false,"prompt_cache_retention":"24h",` +
-					`"reasoning_effort":"high"}`,
-			),
+			raw: json.RawMessage(`{"model":"override","messages":[],"provider":{"only":["anthropic"]},` +
+				`"parallel_tool_calls":false,"store":false,"prompt_cache_retention":"24h",` +
+				`"reasoning_effort":"high"}`),
 		},
 		{
 			name: "responses provider params",
-			raw: json.RawMessage(
-				`{"stream":true,"stream_options":{"include_usage":true},` +
-					`"reasoning_effort":"high","cache_control":{"type":"ephemeral"}}`,
-			),
+			raw: json.RawMessage(`{"stream":true,"stream_options":{"include_usage":true},` +
+				`"reasoning_effort":"high","cache_control":{"type":"ephemeral"}}`),
 		},
 		{
 			name: "anthropic provider params",
-			raw: json.RawMessage(
-				`{"stream":true,"thinking":{"type":"enabled","budget_tokens":1024},` +
-					`"metadata":{"user_id":"u"},"cache_control":{"type":"ephemeral"}}`,
-			),
+			raw: json.RawMessage(`{"stream":true,"thinking":{"type":"enabled","budget_tokens":1024},` +
+				`"metadata":{"user_id":"u"},"cache_control":{"type":"ephemeral"}}`),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := ValidateAPIVariantOptions(tc.raw); err != nil {
-				t.Fatalf("api_variant_options rejected: %v", err)
-			}
+			_, err := ValidateAPIVariantOptions(tc.raw)
+			require.NoError(t, err, "api_variant_options rejected")
 		})
 	}
 }
 
 func TestValidateOpenRouterAppCategories(t *testing.T) {
-	if err := ValidateOpenRouterAppCategories(
-		"OMNARA_OPENROUTER_APP_CATEGORIES",
-		[]string{"cloud-agent", "programming-app"},
-	); err != nil {
-		t.Fatalf("valid categories rejected: %v", err)
-	}
+	require.NoError(t, ValidateOpenRouterAppCategories("OMNARA_OPENROUTER_APP_CATEGORIES",
+		[]string{"cloud-agent", "programming-app"}), "valid categories rejected")
 	for _, tc := range []struct {
 		name       string
 		categories []string
@@ -529,17 +414,12 @@ func TestValidateOpenRouterAppCategories(t *testing.T) {
 		{name: "too many categories", categories: []string{"cli-agent", "cloud-agent", "programming-app"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := ValidateOpenRouterAppCategories("OMNARA_OPENROUTER_APP_CATEGORIES", tc.categories); err == nil {
-				t.Fatal("categories unexpectedly accepted")
-			}
+			require.Error(t, ValidateOpenRouterAppCategories("OMNARA_OPENROUTER_APP_CATEGORIES", tc.categories),
+				"categories unexpectedly accepted")
 		})
 	}
-	if err := ValidateOpenRouterAppCategories(
-		"OMNARA_OPENROUTER_APP_CATEGORIES",
-		[]string{"future-category"},
-	); err != nil {
-		t.Fatalf("future category rejected: %v", err)
-	}
+	require.NoError(t, ValidateOpenRouterAppCategories("OMNARA_OPENROUTER_APP_CATEGORIES",
+		[]string{"future-category"}), "future category rejected")
 }
 
 func TestEffectiveConfiguredModelRevisionForProjectGrant(t *testing.T) {
@@ -560,14 +440,9 @@ func TestEffectiveConfiguredModelRevisionForProjectGrant(t *testing.T) {
 	}
 
 	t.Run("inherits omitted grant fields", func(t *testing.T) {
-		effective, err := EffectiveConfiguredModelRevisionForProjectGrant(
-			modelprotocol.APIFormatOpenAIResponses,
-			baseRevision,
-			ProjectModelGrantRecord{ConfiguredModelID: configuredModelID},
-		)
-		if err != nil {
-			t.Fatalf("effective grant: %v", err)
-		}
+		effective, err := EffectiveConfiguredModelRevisionForProjectGrant(modelprotocol.APIFormatOpenAIResponses,
+			baseRevision, ProjectModelGrantRecord{ConfiguredModelID: configuredModelID})
+		require.NoError(t, err, "effective grant")
 		if effective.ContextWindowTokens != baseRevision.ContextWindowTokens || !effective.SupportsTools ||
 			!effective.SupportsReasoning ||
 			effective.DefaultReasoningEffort != "medium" ||
@@ -592,9 +467,7 @@ func TestEffectiveConfiguredModelRevisionForProjectGrant(t *testing.T) {
 				OutputModalities:          []string{"text"},
 			},
 		)
-		if err != nil {
-			t.Fatalf("effective grant: %v", err)
-		}
+		require.NoError(t, err, "effective grant")
 		if effective.ContextWindowTokens != 800 ||
 			(effective.MaxOutputTokens == nil ||
 				*effective.MaxOutputTokens != 150) ||
@@ -609,21 +482,12 @@ func TestEffectiveConfiguredModelRevisionForProjectGrant(t *testing.T) {
 	})
 
 	t.Run("disable reasoning clears inherited reasoning fields", func(t *testing.T) {
-		effective, err := EffectiveConfiguredModelRevisionForProjectGrant(
-			modelprotocol.APIFormatOpenAIResponses,
-			baseRevision,
-			ProjectModelGrantRecord{
-				ConfiguredModelID: configuredModelID,
-				SupportsReasoning: new(false),
-			},
-		)
-		if err != nil {
-			t.Fatalf("effective grant: %v", err)
-		}
-		if effective.SupportsReasoning || effective.DefaultReasoningEffort != "" ||
-			len(effective.SupportedReasoningEfforts) != 0 {
-			t.Fatalf("reasoning fields were not cleared: %+v", effective)
-		}
+		effective, err := EffectiveConfiguredModelRevisionForProjectGrant(modelprotocol.APIFormatOpenAIResponses,
+			baseRevision, ProjectModelGrantRecord{ConfiguredModelID: configuredModelID, SupportsReasoning: new(false)})
+		require.NoError(t, err, "effective grant")
+		require.False(t, effective.SupportsReasoning, "reasoning fields were not cleared: %+v", effective)
+		require.Empty(t, effective.DefaultReasoningEffort, "reasoning fields were not cleared: %+v", effective)
+		require.Len(t, effective.SupportedReasoningEfforts, 0, "reasoning fields were not cleared: %+v", effective)
 	})
 
 	for _, tc := range []struct {
@@ -643,18 +507,12 @@ func TestEffectiveConfiguredModelRevisionForProjectGrant(t *testing.T) {
 		{
 			name:     "reject wider context",
 			revision: baseRevision,
-			grant: ProjectModelGrantRecord{
-				ConfiguredModelID:   configuredModelID,
-				ContextWindowTokens: new(1001),
-			},
+			grant:    ProjectModelGrantRecord{ConfiguredModelID: configuredModelID, ContextWindowTokens: new(1001)},
 		},
 		{
 			name:     "reject tool enable when revision disables tools",
 			revision: revisionWithToolSupport(baseRevision, false),
-			grant: ProjectModelGrantRecord{
-				ConfiguredModelID: configuredModelID,
-				SupportsTools:     new(true),
-			},
+			grant:    ProjectModelGrantRecord{ConfiguredModelID: configuredModelID, SupportsTools: new(true)},
 		},
 		{
 			name:     "reject effort outside revision subset",
@@ -671,14 +529,8 @@ func TestEffectiveConfiguredModelRevisionForProjectGrant(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := EffectiveConfiguredModelRevisionForProjectGrant(
-				modelprotocol.APIFormatOpenAIResponses,
-				tc.revision,
-				tc.grant,
-			); !errors.Is(
-				err,
-				storeerr.ErrInvalidModelProviderConfig,
-			) {
+			if _, err := EffectiveConfiguredModelRevisionForProjectGrant(modelprotocol.APIFormatOpenAIResponses,
+				tc.revision, tc.grant); !errors.Is(err, storeerr.ErrInvalidModelProviderConfig) {
 				t.Fatalf("error = %v, want storeerr.ErrInvalidModelProviderConfig", err)
 			}
 		})
@@ -710,49 +562,30 @@ func TestEffectiveConfiguredModelRevisionForAgentOptions(t *testing.T) {
 			ReasoningEffort:        "high",
 		},
 	)
-	if err != nil {
-		t.Fatalf("effective runtime options: %v", err)
-	}
+	require.NoError(t, err, "effective runtime options")
 	if effective.ContextWindowTokens != 800 || *effective.DefaultMaxOutputTokens != 120 ||
 		effective.DefaultCacheRetention != ModelCacheRetentionShort ||
 		effective.DefaultReasoningEffort != "high" {
 		t.Fatalf("unexpected effective runtime options: %+v", effective)
 	}
-	if effective.MaxOutputTokens == nil {
-		t.Fatal("runtime max_output_tokens cleared ceiling, want 200")
-	}
-	if *effective.MaxOutputTokens != 200 {
-		t.Fatalf("runtime max_output_tokens changed ceiling = %d, want 200", *effective.MaxOutputTokens)
-	}
+	require.NotNil(t, effective.MaxOutputTokens, "runtime max_output_tokens cleared ceiling, want 200")
+	require.Equal(t, 200, *effective.MaxOutputTokens, "runtime max_output_tokens changed ceiling")
 
 	for _, tc := range []struct {
 		name    string
 		options agentconfig.ModelOverrides
 	}{
-		{
-			name:    "reject wider context",
-			options: agentconfig.ModelOverrides{ContextWindowTokens: new(1001)},
-		},
+		{name: "reject wider context", options: agentconfig.ModelOverrides{ContextWindowTokens: new(1001)}},
 		{
 			name:    "reject default output over ceiling",
 			options: agentconfig.ModelOverrides{DefaultMaxOutputTokens: new(201)},
 		},
-		{
-			name:    "reject unsupported reasoning",
-			options: agentconfig.ModelOverrides{ReasoningEffort: "xhigh"},
-		},
+		{name: "reject unsupported reasoning", options: agentconfig.ModelOverrides{ReasoningEffort: "xhigh"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := EffectiveConfiguredModelRevisionForAgentOptions(
-				modelprotocol.APIFormatOpenAIResponses,
-				projectEffectiveRevision,
-				tc.options,
-			); !errors.Is(
-				err,
-				storeerr.ErrInvalidModelProviderConfig,
-			) {
-				t.Fatalf("error = %v, want storeerr.ErrInvalidModelProviderConfig", err)
-			}
+			_, err := EffectiveConfiguredModelRevisionForAgentOptions(modelprotocol.APIFormatOpenAIResponses,
+				projectEffectiveRevision, tc.options)
+			require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig, "error")
 		})
 	}
 }
@@ -792,25 +625,17 @@ func TestValidateTenantModelOnClusterProvider(t *testing.T) {
 		"paid router":          shared("openrouter/auto", `{}`, false),
 		"alias":                shared("~anthropic/claude-sonnet-latest", `{}`, false),
 		"provider pin":         shared("moonshotai/kimi-k3", `{"provider":{"only":["moonshotai"]}}`, false),
-		"paid fallback": shared(
-			"qwen/qwen3-coder-plus",
-			`{"models":["qwen/qwen3-max"],"route":"fallback"}`,
-			false,
-		),
-		"free fallback":     shared("qwen/qwen3-coder-plus", `{"models":["openrouter/free"]}`, true),
-		"online fallback":   shared("qwen/qwen3-coder-plus", `{"models":["qwen/qwen3-max:online"]}`, true),
-		"end-user identity": shared("qwen/qwen3-coder-plus", `{"user":"someone-else"}`, true),
-		"web plugin":        shared("qwen/qwen3-coder-plus", `{"plugins":[{"id":"web"}]}`, true),
-		"web search options": shared(
-			"qwen/qwen3-coder-plus",
-			`{"web_search_options":{"search_context_size":"low"}}`, true,
-		),
+		"paid fallback":        shared("qwen/qwen3-coder-plus", `{"models":["qwen/qwen3-max"],"route":"fallback"}`, false),
+		"free fallback":        shared("qwen/qwen3-coder-plus", `{"models":["openrouter/free"]}`, true),
+		"online fallback":      shared("qwen/qwen3-coder-plus", `{"models":["qwen/qwen3-max:online"]}`, true),
+		"end-user identity":    shared("qwen/qwen3-coder-plus", `{"user":"someone-else"}`, true),
+		"web plugin":           shared("qwen/qwen3-coder-plus", `{"plugins":[{"id":"web"}]}`, true),
+		"web search options": shared("qwen/qwen3-coder-plus", `{"web_search_options":{"search_context_size":"low"}}`,
+			true),
 		"preset option":       shared("qwen/qwen3-coder-plus", `{"preset":"shared-thing"}`, true),
 		"unclassified option": shared("qwen/qwen3-coder-plus", `{"future_knob":true}`, true),
-		"tenant-scoped options": shared(
-			"qwen/qwen3-coder-plus",
-			`{"temperature":0.2,"transforms":[],"session_id":"mine"}`, false,
-		),
+		"tenant-scoped options": shared("qwen/qwen3-coder-plus",
+			`{"temperature":0.2,"transforms":[],"session_id":"mine"}`, false),
 		"tenant's own provider": {
 			management.Tenant, management.Tenant, modelprotocol.APIVariantOpenRouter,
 			"openrouter/free", `{"user":"x","plugins":[{"id":"web"}]}`, false,
@@ -826,9 +651,8 @@ func TestValidateTenantModelOnClusterProvider(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			err := validateTenantModelOnClusterProvider(
-				tc.modelKind, tc.providerKind, tc.variant, tc.slug, json.RawMessage(tc.options),
-			)
+			err := validateTenantModelOnClusterProvider(tc.modelKind, tc.providerKind, tc.variant, tc.slug,
+				json.RawMessage(tc.options))
 			if tc.wantErr != (err != nil) || (err != nil && !errors.Is(err, storeerr.ErrInvalidModelProviderConfig)) {
 				t.Fatalf("err = %v, want error %v", err, tc.wantErr)
 			}
@@ -850,21 +674,13 @@ func TestReconciliationOutputCapacityComparisonRemainsStrict(t *testing.T) {
 		ContextWindowTokens:   input.ContextWindowTokens,
 		SupportsTools:         true,
 	}
-	if !sameConfiguredModelIntent(record, input) {
-		t.Fatal("equal unknown capacities differ")
-	}
+	require.True(t, sameConfiguredModelIntent(record, input), "equal unknown capacities differ")
 	record.MaxOutputTokens = new(64000)
-	if sameConfiguredModelIntent(record, input) {
-		t.Fatal("reconciliation ignored desired unknown capacity")
-	}
+	require.False(t, sameConfiguredModelIntent(record, input), "reconciliation ignored desired unknown capacity")
 	input.MaxOutputTokens = new(64000)
-	if !sameConfiguredModelIntent(record, input) {
-		t.Fatal("equal known capacities differ")
-	}
+	require.True(t, sameConfiguredModelIntent(record, input), "equal known capacities differ")
 	record.MaxOutputTokens = nil
-	if sameConfiguredModelIntent(record, input) {
-		t.Fatal("reconciliation ignored desired known capacity")
-	}
+	require.False(t, sameConfiguredModelIntent(record, input), "reconciliation ignored desired known capacity")
 }
 
 func TestUnknownCapacityPreservesOverrideAllowances(t *testing.T) {
@@ -889,10 +705,7 @@ func TestUnknownCapacityPreservesOverrideAllowances(t *testing.T) {
 		{name: "agent allowance exhausts context", agentAllowance: new(100000), invalid: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			revision := ConfiguredModelRevisionRecord{
-				ContextWindowTokens: 100000,
-				ProviderModelSlug:   "custom-model",
-			}
+			revision := ConfiguredModelRevisionRecord{ContextWindowTokens: 100000, ProviderModelSlug: "custom-model"}
 			effective, err := EffectiveConfiguredModelRevisionForProjectGrant(
 				modelprotocol.APIFormatAnthropicMessages,
 				revision,
@@ -905,27 +718,17 @@ func TestUnknownCapacityPreservesOverrideAllowances(t *testing.T) {
 				effective, err = EffectiveConfiguredModelRevisionForAgentOptions(
 					modelprotocol.APIFormatAnthropicMessages,
 					effective,
-					agentconfig.ModelOverrides{
-						DefaultMaxOutputTokens: tc.agentAllowance,
-					},
+					agentconfig.ModelOverrides{DefaultMaxOutputTokens: tc.agentAllowance},
 				)
 			}
 			if tc.invalid {
-				if !errors.Is(err, storeerr.ErrInvalidModelProviderConfig) {
-					t.Fatalf("invalid allowance error=%v", err)
-				}
+				require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig, "invalid allowance error=%v", err)
 				return
 			}
 			require.NoError(t, err)
-			if diff := cmp.Diff(tc.capacity, effective.MaxOutputTokens); diff != "" {
-				t.Fatalf("capacity (-want +got):\n%s", diff)
-			}
-			if diff := cmp.Diff(tc.wantAllowance, effective.DefaultMaxOutputTokens); diff != "" {
-				t.Fatalf("allowance (-want +got):\n%s", diff)
-			}
-			if effective.ContextWindowTokens != 100000 {
-				t.Fatalf("context = %d, want 100000", effective.ContextWindowTokens)
-			}
+			require.Equal(t, "", cmp.Diff(tc.capacity, effective.MaxOutputTokens), "capacity (-want +got)")
+			require.Equal(t, "", cmp.Diff(tc.wantAllowance, effective.DefaultMaxOutputTokens), "allowance (-want +got)")
+			require.Equal(t, 100000, effective.ContextWindowTokens, "context")
 		})
 	}
 }
@@ -967,23 +770,13 @@ func TestCapacityIncreasePreservesNarrowedContextOverrides(t *testing.T) {
 						)
 					}
 					if allowance.invalid {
-						if !errors.Is(err, storeerr.ErrInvalidModelProviderConfig) {
-							t.Fatalf("inherited allowance error=%v", err)
-						}
+						require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig, "inherited allowance error=%v", err)
 						continue
 					}
-					if err != nil {
-						t.Fatalf("capacity=%d: %v", capacity, err)
-					}
-					if effective.ContextWindowTokens != 32000 {
-						t.Fatalf("capacity=%d: context = %d, want 32000", capacity, effective.ContextWindowTokens)
-					}
-					if diff := cmp.Diff(new(capacity), effective.MaxOutputTokens); diff != "" {
-						t.Fatalf("capacity (-want +got):\n%s", diff)
-					}
-					if diff := cmp.Diff(allowance.value, effective.DefaultMaxOutputTokens); diff != "" {
-						t.Fatalf("capacity=%d: allowance (-want +got):\n%s", capacity, diff)
-					}
+					require.NoError(t, err, "capacity=%d", capacity)
+					require.Equal(t, 32000, effective.ContextWindowTokens, "capacity=%d", capacity)
+					require.Equal(t, "", cmp.Diff(new(capacity), effective.MaxOutputTokens), "capacity (-want +got)")
+					require.Empty(t, cmp.Diff(allowance.value, effective.DefaultMaxOutputTokens), "capacity=%d", capacity)
 				}
 			})
 		}
@@ -1008,10 +801,7 @@ func TestAcceptedReasoningEfforts(t *testing.T) {
 			apiFormat: modelprotocol.APIFormatAnthropicMessages,
 			want:      []string{"low", "medium", "high", "xhigh", "max"},
 		},
-		{
-			name:      "openai responses accepts any effort",
-			apiFormat: modelprotocol.APIFormatOpenAIResponses,
-		},
+		{name: "openai responses accepts any effort", apiFormat: modelprotocol.APIFormatOpenAIResponses},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

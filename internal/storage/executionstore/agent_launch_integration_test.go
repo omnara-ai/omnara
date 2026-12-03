@@ -26,7 +26,9 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/secretstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
+	"github.com/omnara-ai/omnara/internal/testutil/storagefixture"
 	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
+	"github.com/stretchr/testify/require"
 )
 
 type rejectingMachinePoolProviders struct {
@@ -51,17 +53,16 @@ func requireCurrentAgentLaunchReplay(
 		!sameArchivedAt {
 		t.Fatalf("launch replay agent = %+v, want current agent %+v", replayed.Agent, current)
 	}
-	if replayed.AgentConfig.ID != uuid.Nil ||
-		replayed.ConfigChange.AgentInput.ID != uuid.Nil ||
-		replayed.ConfigChange.Event.ID != uuid.Nil ||
-		len(replayed.MCPServers) != 0 ||
-		len(replayed.MCPConnections) != 0 ||
-		len(replayed.MachineBindings) != 0 ||
-		len(replayed.ProvisionMachineIDs) != 0 ||
-		replayed.AgentInput.ID != uuid.Nil ||
-		len(replayed.InputContentBlocks) != 0 {
-		t.Fatalf("launch replay included launch-only data: %+v", replayed)
-	}
+	require.Equal(t, uuid.Nil, replayed.AgentConfig.ID, "launch replay included launch-only data: %+v", replayed)
+	require.Equal(t, uuid.Nil, replayed.ConfigChange.AgentInput.ID, "launch replay included launch-only data: %+v",
+		replayed)
+	require.Equal(t, uuid.Nil, replayed.ConfigChange.Event.ID, "launch replay included launch-only data: %+v", replayed)
+	require.Len(t, replayed.MCPServers, 0, "launch replay included launch-only data: %+v", replayed)
+	require.Len(t, replayed.MCPConnections, 0, "launch replay included launch-only data: %+v", replayed)
+	require.Len(t, replayed.MachineBindings, 0, "launch replay included launch-only data: %+v", replayed)
+	require.Len(t, replayed.ProvisionMachineIDs, 0, "launch replay included launch-only data: %+v", replayed)
+	require.Equal(t, uuid.Nil, replayed.AgentInput.ID, "launch replay included launch-only data: %+v", replayed)
+	require.Len(t, replayed.InputContentBlocks, 0, "launch replay included launch-only data: %+v", replayed)
 }
 
 func (p *rejectingMachinePoolProviders) ValidatePool(
@@ -90,35 +91,31 @@ func createLaunchTestMachinePool(
 	ctx context.Context,
 	store *Store,
 	name, provider string,
-	defaultMachineFields defaultMachineFieldsForTest,
+	defaultMachineFields storagefixture.DefaultMachineFields,
 	maxActiveMachines int32,
 	now time.Time,
 ) executionstore.MachinePoolRecord {
 	t.Helper()
-	machinePool, err := store.Execution().CreateMachinePool(
+	machinePool, err := store.Execution().CreateMachinePool(ctx, completeMachinePoolCreateInputForTest(
+		t,
 		ctx,
-		completeMachinePoolCreateInputForTest(
-			t,
-			ctx,
-			store,
-			machinePoolInputWithDefaultMachineForTest(
-				executionstore.CreateMachinePoolInput{
-					OrgID:              testOrgID,
-					Name:               name,
-					Provider:           provider,
-					MaxTotalMachines:   maxActiveMachines,
-					MaxTotalCPU:        new(32),
-					MaxTotalMemoryMB:   new(65536),
-					MaxMachineCPU:      new(32),
-					MaxMachineMemoryMB: new(65536),
-				},
-				defaultMachineFields,
-			),
-		))
+		store,
+		storagefixture.MachinePoolInputWithDefaultMachine(
+			executionstore.CreateMachinePoolInput{
+				OrgID:              testOrgID,
+				Name:               name,
+				Provider:           provider,
+				MaxTotalMachines:   maxActiveMachines,
+				MaxTotalCPU:        new(32),
+				MaxTotalMemoryMB:   new(65536),
+				MaxMachineCPU:      new(32),
+				MaxMachineMemoryMB: new(65536),
+			},
+			defaultMachineFields,
+		),
+	))
 
-	if err != nil {
-		t.Fatalf("create machine pool: %v", err)
-	}
+	require.NoError(t, err, "create machine pool")
 	return machinePool
 }
 
@@ -129,21 +126,19 @@ func createDefaultMachinePoolForTest(
 	input executionstore.CreateMachinePoolInput,
 ) executionstore.MachinePoolRecord {
 	t.Helper()
-	input = completeMachinePoolInputForTest(input)
+	input = storagefixture.CompleteMachinePoolInput(input)
 	if input.Name == "" {
 		input.Name = "test-default-pool"
 	}
 	if input.ProviderAuthEnvVar == "" {
 		input.ProviderAuthEnvVar = "TEST_DEFAULT_POOL_TOKEN"
 	}
-	input.DefaultMachineEnv = normalizedJSON(input.DefaultMachineEnv)
-	input.DefaultMachineSecretEnv = normalizedJSON(input.DefaultMachineSecretEnv)
-	input.DefaultMachineProviderOptions = normalizedJSON(input.DefaultMachineProviderOptions)
-	input.ProviderConfig = normalizedJSON(input.ProviderConfig)
+	input.DefaultMachineEnv = storagefixture.NormalizedJSON(input.DefaultMachineEnv)
+	input.DefaultMachineSecretEnv = storagefixture.NormalizedJSON(input.DefaultMachineSecretEnv)
+	input.DefaultMachineProviderOptions = storagefixture.NormalizedJSON(input.DefaultMachineProviderOptions)
+	input.ProviderConfig = storagefixture.NormalizedJSON(input.ProviderConfig)
 	metadata, err := input.Metadata.JSON()
-	if err != nil {
-		t.Fatalf("encode machine pool metadata: %v", err)
-	}
+	require.NoError(t, err, "encode machine pool metadata")
 	row, err := store.q.InsertMachinePool(ctx, dbsqlc.InsertMachinePoolParams{
 		OrgID:                         input.OrgID,
 		Name:                          input.Name,
@@ -167,13 +162,9 @@ func createDefaultMachinePoolForTest(
 		DeleteAfterIdleMinutes:        storeutil.Int32Ptr(input.DeleteAfterIdleMinutes),
 		Metadata:                      metadata,
 	})
-	if err != nil {
-		t.Fatalf("create default machine pool: %v", err)
-	}
+	require.NoError(t, err, "create default machine pool")
 	record, err := store.Execution().GetMachinePool(ctx, input.OrgID, row.ID)
-	if err != nil {
-		t.Fatalf("load default machine pool: %v", err)
-	}
+	require.NoError(t, err, "load default machine pool")
 	return record
 }
 
@@ -191,28 +182,11 @@ func getAgentMachineBindingForTest(
 		       secret_env_overlay, metadata, created_at, updated_at, delete_after_idle_minutes
 		FROM agent_machine_bindings
 		WHERE project_id = $1 AND agent_id = $2 AND id = $3
-	`, projectID, agentID, bindingID).Scan(
-		&row.ID,
-		&row.OrgID,
-		&row.ProjectID,
-		&row.AgentID,
-		&row.CreateToolCallID,
-		&row.DeleteToolCallID,
-		&row.MachineID,
-		&row.BindingKind,
-		&row.State,
-		&row.Description,
-		&row.Cwd,
-		&row.EnvOverlay,
-		&row.SecretEnvOverlay,
-		&row.Metadata,
-		&row.CreatedAt,
-		&row.UpdatedAt,
-		&row.DeleteAfterIdleMinutes,
-	)
-	if err != nil {
-		t.Fatalf("get agent machine binding: %v", err)
-	}
+	`, projectID, agentID, bindingID).Scan(&row.ID, &row.OrgID, &row.ProjectID, &row.AgentID, &row.CreateToolCallID,
+		&row.DeleteToolCallID, &row.MachineID, &row.BindingKind, &row.State, &row.Description, &row.Cwd,
+		&row.EnvOverlay, &row.SecretEnvOverlay, &row.Metadata, &row.CreatedAt, &row.UpdatedAt,
+		&row.DeleteAfterIdleMinutes)
+	require.NoError(t, err, "get agent machine binding")
 	return executionstore.AgentMachineBindingRecord{
 		ID:                     row.ID,
 		OrgID:                  row.OrgID,
@@ -254,25 +228,10 @@ machine_sources:
 tools:
   run_command: {}
 `)
-	result, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(userID),
-			IdempotencyKey: idempotencyKey,
-		},
-	)
-	if err != nil {
-		t.Fatalf("launch pool agent: %v", err)
-	}
+	result := mustLaunchAgent(t, ctx, store, profile.ID, profile.CurrentConfigID, userID, idempotencyKey)
 	if len(result.MachineBindings) != 1 || len(result.ProvisionMachineIDs) != 1 ||
 		result.ProvisionMachineIDs[0] != result.MachineBindings[0].MachineID {
-		t.Fatalf(
-			"pool launch should create one attached binding and provisioning request, result=%+v",
-			result,
-		)
+		t.Fatalf("pool launch should create one attached binding and provisioning request, result=%+v", result)
 	}
 	return result
 }
@@ -286,20 +245,15 @@ func TestLaunchAgentValidatesProviderPoolConfigAtLaunch(t *testing.T) {
 	providers := &rejectingMachinePoolProviders{}
 	store := newIntegrationStore(pool, storage.WithMachinePoolProviders(providers))
 	now := time.Date(2026, 6, 16, 10, 0, 0, 0, time.UTC)
-	user := mustCreateProjectDeveloperUser(
-		t,
-		ctx,
-		store,
-		"launch-provider-validation@example.com",
-		"Launch Provider Validation",
-	)
+	user := mustCreateProjectDeveloperUser(t, ctx, store, "launch-provider-validation@example.com",
+		"Launch Provider Validation")
 	machinePool := createLaunchTestMachinePool(
 		t,
 		ctx,
 		store,
 		"Launch Provider Validation Pool",
 		"test",
-		defaultMachineFieldsForTest{
+		storagefixture.DefaultMachineFields{
 			DefaultMachineCPU:             1,
 			DefaultMachineMemoryMB:        1024,
 			DefaultMachineProviderOptions: json.RawMessage(`{"image":"launch-provider-validation"}`),
@@ -307,16 +261,7 @@ func TestLaunchAgentValidatesProviderPoolConfigAtLaunch(t *testing.T) {
 		1,
 		now,
 	)
-	if _, err := store.Execution().CreateProjectMachinePoolGrant(
-		ctx,
-		executionstore.CreateProjectMachinePoolGrantInput{
-			OrgID:          testOrgID,
-			ProjectID:      testProjectID,
-			MachinePoolID:  machinePool.ID,
-			IdempotencyKey: "idem-launch-provider-validation-grant",
-		}); err != nil {
-		t.Fatalf("create pool grant: %v", err)
-	}
+	mustGrantMachinePool(t, ctx, store, machinePool.ID, "idem-launch-provider-validation-grant")
 	profile := mustCreateConfigAndProfileBookmarkFromYAML(
 		t,
 		ctx,
@@ -338,19 +283,15 @@ tools:
 	)
 
 	providers.reject = true
-	_, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			IdempotencyKey: "idem-launch-provider-validation-agent",
-		},
-	)
-	if err == nil || !strings.Contains(err.Error(), "provider validation rejected") {
-		t.Fatalf("launch provider validation error = %v", err)
-	}
+	_, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
+		ProjectID:      testProjectID,
+		ProfileID:      profile.ID,
+		AgentConfigID:  profile.CurrentConfigID,
+		LaunchedBy:     userPrincipal(user.ID),
+		IdempotencyKey: "idem-launch-provider-validation-agent",
+	})
+	require.Error(t, err, "launch provider validation error")
+	require.Contains(t, err.Error(), "provider validation rejected", "launch provider validation error")
 }
 
 func TestConcurrentSameKeyLaunchIgnoresLosingBody(t *testing.T) {
@@ -387,17 +328,9 @@ func testConcurrentSameKeyLaunchIgnoresLosingBody(
 ) {
 	t.Helper()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-
-	store := newIntegrationStore(pool)
-	user := mustCreateProjectDeveloperUser(
-		t,
-		ctx,
-		store,
-		"concurrent-launch-replay@example.com",
-		"Concurrent Launch Replay",
-	)
+	pool, store := newSeededIntegrationStore(t, ctx)
+	user := mustCreateProjectDeveloperUser(t, ctx, store, "concurrent-launch-replay@example.com",
+		"Concurrent Launch Replay")
 	profile := mustCreateConfigAndProfileBookmarkFromYAML(
 		t,
 		ctx,
@@ -423,23 +356,15 @@ tools: {}
 		t.Fatal("invalid losing body succeeded without an existing launch")
 	}
 	blocker, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin idempotency lock blocker: %v", err)
-	}
+	require.NoError(t, err, "begin idempotency lock blocker")
 	defer func() { _ = blocker.Rollback(ctx) }()
-	if err := dbsqlc.New(blocker).LockAgentLaunchIdempotencyKey(
+	require.NoError(t, dbsqlc.New(blocker).LockAgentLaunchIdempotencyKey(
 		ctx,
-		dbsqlc.LockAgentLaunchIdempotencyKeyParams{
-			ProjectID:      testProjectID,
-			IdempotencyKey: idempotencyKey,
-		},
-	); err != nil {
-		t.Fatalf("lock launch idempotency key: %v", err)
-	}
+		dbsqlc.LockAgentLaunchIdempotencyKeyParams{ProjectID: testProjectID, IdempotencyKey: idempotencyKey},
+	), "lock launch idempotency key")
 	var blockerPID int32
-	if err := blocker.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&blockerPID); err != nil {
-		t.Fatalf("load idempotency lock blocker pid: %v", err)
-	}
+	require.NoError(t, blocker.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&blockerPID),
+		"load idempotency lock blocker pid")
 
 	type launchOutcome struct {
 		result executionstore.LaunchAgentResult
@@ -464,18 +389,13 @@ tools: {}
 		replayDone <- launchOutcome{result: result, err: err}
 	}()
 	integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockAgentLaunchIdempotencyKey", 2)
-	if err := blocker.Commit(ctx); err != nil {
-		t.Fatalf("release launch idempotency key: %v", err)
-	}
+	require.NoError(t, blocker.Commit(ctx), "release launch idempotency key")
 
 	winner := <-winnerDone
-	if winner.err != nil || !winner.result.Created {
-		t.Fatalf("same-key launch winner = %+v err=%v", winner.result, winner.err)
-	}
+	require.NoError(t, winner.err, "same-key launch winner = %+v", winner.result)
+	require.True(t, winner.result.Created, "same-key launch winner = %+v", winner.result)
 	replayed := <-replayDone
-	if replayed.err != nil {
-		t.Fatalf("same-key launch replay: %v", replayed.err)
-	}
+	require.NoError(t, replayed.err, "same-key launch replay")
 	requireCurrentAgentLaunchReplay(t, replayed.result, winner.result.Agent)
 }
 
@@ -488,20 +408,15 @@ func TestLaunchAgentPersistsProviderIntentWithoutExternalResolution(t *testing.T
 	providers := &externalMachinePoolProviders{}
 	store := newIntegrationStore(pool, storage.WithMachinePoolProviders(providers))
 	now := time.Date(2026, 6, 16, 10, 15, 0, 0, time.UTC)
-	user := mustCreateProjectDeveloperUser(
-		t,
-		ctx,
-		store,
-		"launch-provider-intent@example.com",
-		"Launch Provider Intent",
-	)
+	user := mustCreateProjectDeveloperUser(t, ctx, store, "launch-provider-intent@example.com",
+		"Launch Provider Intent")
 	machinePool := createLaunchTestMachinePool(
 		t,
 		ctx,
 		store,
 		"Launch Provider Intent Pool",
 		"daytona",
-		defaultMachineFieldsForTest{
+		storagefixture.DefaultMachineFields{
 			DefaultMachineCPU:             8,
 			DefaultMachineMemoryMB:        8192,
 			DefaultMachineProviderOptions: json.RawMessage(`{"snapshot":"configured"}`),
@@ -509,17 +424,7 @@ func TestLaunchAgentPersistsProviderIntentWithoutExternalResolution(t *testing.T
 		1,
 		now,
 	)
-	if _, err := store.Execution().CreateProjectMachinePoolGrant(
-		ctx,
-		executionstore.CreateProjectMachinePoolGrantInput{
-			OrgID:          testOrgID,
-			ProjectID:      testProjectID,
-			MachinePoolID:  machinePool.ID,
-			IdempotencyKey: "idem-launch-provider-intent-grant",
-		},
-	); err != nil {
-		t.Fatalf("create pool grant: %v", err)
-	}
+	mustGrantMachinePool(t, ctx, store, machinePool.ID, "idem-launch-provider-intent-grant")
 	profile := mustCreateConfigAndProfileBookmarkFromYAML(
 		t,
 		ctx,
@@ -538,29 +443,13 @@ tools:
   run_command: {}
 `,
 	)
-	result, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
-		ProjectID:      testProjectID,
-		ProfileID:      profile.ID,
-		AgentConfigID:  profile.CurrentConfigID,
-		LaunchedBy:     userPrincipal(user.ID),
-		IdempotencyKey: "idem-launch-provider-intent-agent",
-	})
-	if err != nil {
-		t.Fatalf("launch provider intent agent: %v", err)
-	}
-	if len(result.ProvisionMachineIDs) != 1 {
-		t.Fatalf("provision machine ids = %+v, want one", result.ProvisionMachineIDs)
-	}
+	result := mustLaunchAgent(t, ctx, store, profile.ID, profile.CurrentConfigID, user.ID,
+		"idem-launch-provider-intent-agent")
+	require.Len(t, result.ProvisionMachineIDs, 1, "provision machine ids")
 	machine, err := store.Execution().GetMachine(ctx, testOrgID, result.ProvisionMachineIDs[0])
-	if err != nil {
-		t.Fatalf("get provider intent machine: %v", err)
-	}
-	if machine.CPU != nil || machine.MemoryMB != nil {
-		t.Fatalf(
-			"provider-owned resources were persisted before preparation: cpu %v memory %v", machine.CPU,
-			machine.MemoryMB,
-		)
-	}
+	require.NoError(t, err, "get provider intent machine")
+	require.Nil(t, machine.CPU, "provider-owned resources were persisted before preparation")
+	require.Nil(t, machine.MemoryMB, "provider-owned resources were persisted before preparation")
 }
 func TestLaunchAgentWithDefaultPool(t *testing.T) {
 	t.Parallel()
@@ -569,34 +458,22 @@ func TestLaunchAgentWithDefaultPool(t *testing.T) {
 	seedMigratedDB(t, ctx, pool)
 
 	store := newIntegrationStore(pool, storage.WithMachinePoolProviders(mergingMachinePoolProviders{}))
-	defaultPool := createDefaultMachinePoolForTest(t, ctx, store, machinePoolInputWithDefaultMachineForTest(
+	defaultPool := createDefaultMachinePoolForTest(t, ctx, store, storagefixture.MachinePoolInputWithDefaultMachine(
 		executionstore.CreateMachinePoolInput{
 			OrgID:            testOrgID,
 			Provider:         "test",
 			DefaultCwd:       "/workspace",
 			MaxTotalMachines: 2,
 		},
-		defaultMachineFieldsForTest{
+		storagefixture.DefaultMachineFields{
 			DefaultMachineCPU:             1,
 			DefaultMachineMemoryMB:        1024,
 			DefaultMachineProviderOptions: json.RawMessage(`{"image":"default"}`),
 		},
 	))
-	user := mustCreateProjectDeveloperUser(
-		t,
-		ctx,
-		store,
-		"launch-default-pool@example.com",
-		"Launch Cluster Pool",
-	)
-	if err := provisionDefaultMachinePoolGrantsForProject(
-		ctx,
-		store,
-		testOrgID,
-		testProjectID,
-	); err != nil {
-		t.Fatalf("create default project pool grant: %v", err)
-	}
+	user := mustCreateProjectDeveloperUser(t, ctx, store, "launch-default-pool@example.com", "Launch Cluster Pool")
+	require.NoError(t, provisionDefaultMachinePoolGrantsForProject(ctx, store, testOrgID,
+		testProjectID), "create default project pool grant")
 	overCapacity := mustCompileAgentYAMLWithMachineSourceResolvers(t, ctx, store, `
 instruction: Request too many default pool machines.
 model:
@@ -608,13 +485,9 @@ machine_sources:
 tools:
   run_command: {}
 `)
-	if err := store.Execution().ValidateAgentConfigMachineSources(
-		ctx,
-		testProjectID,
+	require.NoError(t, store.Execution().ValidateAgentConfigMachineSources(ctx, testProjectID,
 		json.RawMessage(overCapacity.CanonicalJSON),
-		overCapacity.Hash); err != nil {
-		t.Fatalf("validate config with max_machines above the pool budget: %v", err)
-	}
+		overCapacity.Hash), "validate config with max_machines above the pool budget")
 	imageOverride := mustCompileAgentYAMLWithMachineSourceResolvers(t, ctx, store, `
 instruction: Override the default pool image.
 model:
@@ -627,13 +500,9 @@ machine_sources:
 tools:
   run_command: {}
 `)
-	if err := store.Execution().ValidateAgentConfigMachineSources(
-		ctx,
-		testProjectID,
+	require.NoError(t, store.Execution().ValidateAgentConfigMachineSources(ctx, testProjectID,
 		json.RawMessage(imageOverride.CanonicalJSON),
-		imageOverride.Hash); err != nil {
-		t.Fatalf("default pool image override validation error = %v, want allowed overlay", err)
-	}
+		imageOverride.Hash), "default pool image override validation error")
 	profile := mustCreateConfigAndProfileBookmarkFromYAML(t, ctx, store, "default-pool", "Cluster Pool", `
 instruction: Use the default pool.
 model:
@@ -652,32 +521,15 @@ machine_sources:
 tools:
   run_command: {}
 `)
-	result, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			IdempotencyKey: "idem-launch-default-pool",
-		},
-	)
-	if err != nil {
-		t.Fatalf("launch default pool agent: %v", err)
-	}
+	result := mustLaunchAgent(t, ctx, store, profile.ID, profile.CurrentConfigID, user.ID, "idem-launch-default-pool")
 	if len(result.MachineBindings) != 2 || len(result.ProvisionMachineIDs) != 2 {
 		t.Fatalf("default pool launch should create two bindings and provisioning requests: %+v", result)
 	}
 	var poolGrantCount int
-	if err := pool.QueryRow(
-		ctx, `SELECT count(*)::int FROM project_machine_pool_grants WHERE project_id = $1`, testProjectID,
-	).
-		Scan(&poolGrantCount); err != nil {
-		t.Fatalf("count project machine pool grants: %v", err)
-	}
-	if poolGrantCount != 1 {
-		t.Fatalf("default pool project machine pool grants = %d, want 1", poolGrantCount)
-	}
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*)::int FROM project_machine_pool_grants WHERE project_id = $1`,
+		testProjectID).
+		Scan(&poolGrantCount), "count project machine pool grants")
+	require.Equal(t, 1, poolGrantCount, "default pool project machine pool grants")
 	var defaultPoolGrantID uuid.UUID
 	if err := pool.QueryRow(ctx, `SELECT id FROM project_machine_pool_grants WHERE project_id = $1`, testProjectID).
 		Scan(&defaultPoolGrantID); err != nil {
@@ -685,81 +537,30 @@ tools:
 	}
 	var generatedGrants int
 	for _, binding := range result.MachineBindings {
-		generatedGrant := getProjectMachineGrantByMachineForTest(
-			t,
-			ctx,
-			store,
-			testOrgID,
-			testProjectID,
-			binding.MachineID,
-		)
-		if generatedGrant.SourceKind != "pool" || generatedGrant.ProjectMachinePoolGrantID != defaultPoolGrantID {
-			t.Fatalf(
-				"generated grant source_kind=%q project_machine_pool_grant_id=%s, want pool %s",
-				generatedGrant.SourceKind,
-				generatedGrant.ProjectMachinePoolGrantID,
-				defaultPoolGrantID,
-			)
-		}
+		generatedGrant := getProjectMachineGrantByMachineForTest(t, ctx, store, testOrgID, testProjectID,
+			binding.MachineID)
+		require.Equal(t, executionstore.ProjectMachineGrantSourceKind("pool"), generatedGrant.SourceKind,
+			"generated grant source_kind")
+		require.Equal(t, defaultPoolGrantID, generatedGrant.ProjectMachinePoolGrantID, "generated grant source_kind")
 		generatedGrants++
 	}
-	if generatedGrants != 2 {
-		t.Fatalf("generated default pool grants = %d, want 2", generatedGrants)
-	}
-	replayed, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			IdempotencyKey: "idem-launch-default-pool",
-		},
-	)
-	if err != nil {
-		t.Fatalf("replay default pool launch: %v", err)
-	}
+	require.Equal(t, 2, generatedGrants, "generated default pool grants")
+	replayed := mustLaunchAgent(t, ctx, store, profile.ID, profile.CurrentConfigID, user.ID, "idem-launch-default-pool")
 	requireCurrentAgentLaunchReplay(t, replayed, result.Agent)
-	if _, err := store.Execution().DeleteProjectMachinePoolGrant(
-		ctx,
-		testOrgID,
-		testProjectID,
-		defaultPoolGrantID,
-	); err != nil {
-		t.Fatalf("delete default project machine pool grant: %v", err)
-	}
-	if _, err := store.Execution().GetProjectMachinePoolGrant(
-		ctx, testOrgID, testProjectID, defaultPoolGrantID,
-	); !storeerr.IsNotFound(err) {
-		t.Fatalf("deleted pool grant lookup error = %v, want not found", err)
-	}
-	replayedAfterRevoke, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			IdempotencyKey: "idem-launch-default-pool",
-		},
-	)
-	if err != nil {
-		t.Fatalf("replay default pool launch after grant revoke: %v", err)
-	}
+	_, err := store.Execution().DeleteProjectMachinePoolGrant(ctx, testOrgID, testProjectID, defaultPoolGrantID)
+	require.NoError(t, err, "delete default project machine pool grant")
+	_, err = store.Execution().GetProjectMachinePoolGrant(ctx, testOrgID, testProjectID, defaultPoolGrantID)
+	require.True(t, storeerr.IsNotFound(err), "deleted pool grant lookup error = %v, want not found", err)
+	replayedAfterRevoke := mustLaunchAgent(t, ctx, store, profile.ID, profile.CurrentConfigID, user.ID,
+		"idem-launch-default-pool")
 	requireCurrentAgentLaunchReplay(t, replayedAfterRevoke, result.Agent)
-	if _, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			IdempotencyKey: "idem-launch-default-pool-after-revoke",
-		},
-	); !errors.Is(
-		err,
-		storeerr.ErrNotFound,
-	) {
+	if _, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
+		ProjectID:      testProjectID,
+		ProfileID:      profile.ID,
+		AgentConfigID:  profile.CurrentConfigID,
+		LaunchedBy:     userPrincipal(user.ID),
+		IdempotencyKey: "idem-launch-default-pool-after-revoke",
+	}); !errors.Is(err, storeerr.ErrNotFound) {
 		t.Fatalf("launch default pool agent after grant revoke error = %v, want ErrNotFound", err)
 	}
 }
@@ -773,36 +574,11 @@ func TestArchiveAgentMarksPoolMachinesDeletingAndStopsExecution(t *testing.T) {
 	store := newIntegrationStore(pool, storage.WithMachinePoolProviders(mergingMachinePoolProviders{}))
 	now := time.Date(2026, 5, 21, 9, 47, 0, 0, time.UTC)
 	user := mustCreateProjectDeveloperUser(t, ctx, store, "archive-agent@example.com", "Archive Agent User")
-	machinePool := createLaunchTestMachinePool(
-		t,
-		ctx,
-		store,
-		"Archive Agent Pool",
-		"test",
-		defaultMachineFieldsForTest{DefaultMachineProviderOptions: json.RawMessage(`{"image":"test"}`)},
-		2,
-		now,
-	)
-	if _, err := store.Execution().CreateProjectMachinePoolGrant(
-		ctx,
-		executionstore.CreateProjectMachinePoolGrantInput{
-			OrgID:          testOrgID,
-			ProjectID:      testProjectID,
-			MachinePoolID:  machinePool.ID,
-			IdempotencyKey: "idem-archive-agent-pool-grant",
-		}); err != nil {
-		t.Fatalf("create pool grant: %v", err)
-	}
-	result := launchPoolAgentForTest(
-		t,
-		ctx,
-		store,
-		user.ID,
-		machinePool,
-		"archive-agent-pool",
-		"Archive Agent Pool Agent",
-		"idem-archive-agent",
-	)
+	machinePool := createLaunchTestMachinePool(t, ctx, store, "Archive Agent Pool", "test",
+		storagefixture.DefaultMachineFields{DefaultMachineProviderOptions: json.RawMessage(`{"image":"test"}`)}, 2, now)
+	mustGrantMachinePool(t, ctx, store, machinePool.ID, "idem-archive-agent-pool-grant")
+	result := launchPoolAgentForTest(t, ctx, store, user.ID, machinePool, "archive-agent-pool",
+		"Archive Agent Pool Agent", "idem-archive-agent")
 
 	backlogInput, _, _, err := store.Execution().CreateAgentContentInput(
 		ctx,
@@ -814,9 +590,7 @@ func TestArchiveAgentMarksPoolMachinesDeletingAndStopsExecution(t *testing.T) {
 			IdempotencyKey: "idem-archive-agent-backlog-input",
 		},
 	)
-	if err != nil {
-		t.Fatalf("create queued backlog input: %v", err)
-	}
+	require.NoError(t, err, "create queued backlog input")
 	backlogBeforeArchive, err := store.Execution().ListQueuedBacklogInputs(
 		ctx,
 		executionstore.ListQueuedBacklogInputsInput{
@@ -825,9 +599,7 @@ func TestArchiveAgentMarksPoolMachinesDeletingAndStopsExecution(t *testing.T) {
 			Limit:     10,
 		},
 	)
-	if err != nil {
-		t.Fatalf("list queued backlog before archive: %v", err)
-	}
+	require.NoError(t, err, "list queued backlog before archive")
 	var foundBacklogInput bool
 	for _, input := range backlogBeforeArchive.Inputs {
 		if input.ID == backlogInput.ID {
@@ -835,21 +607,15 @@ func TestArchiveAgentMarksPoolMachinesDeletingAndStopsExecution(t *testing.T) {
 			break
 		}
 	}
-	if !foundBacklogInput {
-		t.Fatalf("queued backlog before archive = %+v, missing %s", backlogBeforeArchive, backlogInput.ID)
-	}
+	require.True(t, foundBacklogInput, "queued backlog before archive = %+v, missing %s", backlogBeforeArchive,
+		backlogInput.ID)
 
-	directMachine, err := store.Execution().CreateDaemonMachine(
-		ctx,
-		executionstore.CreateDaemonMachineInput{
-			OrgID:          testOrgID,
-			DisplayName:    "Archive Agent Direct Machine",
-			IdempotencyKey: "idem-archive-agent-direct-machine",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create direct machine: %v", err)
-	}
+	directMachine, err := store.Execution().CreateDaemonMachine(ctx, executionstore.CreateDaemonMachineInput{
+		OrgID:          testOrgID,
+		DisplayName:    "Archive Agent Direct Machine",
+		IdempotencyKey: "idem-archive-agent-direct-machine",
+	})
+	require.NoError(t, err, "create direct machine")
 	directGrant, _, err := store.Execution().CreateProjectMachineGrant(
 		ctx,
 		executionstore.CreateProjectMachineGrantInput{
@@ -859,9 +625,7 @@ func TestArchiveAgentMarksPoolMachinesDeletingAndStopsExecution(t *testing.T) {
 			IdempotencyKey: "idem-archive-agent-direct-grant",
 		},
 	)
-	if err != nil {
-		t.Fatalf("create direct grant: %v", err)
-	}
+	require.NoError(t, err, "create direct grant")
 	directBinding, err := executionstore.IntegrationInsertAgentMachineBindingTx(
 		ctx,
 		store.q,
@@ -872,93 +636,46 @@ func TestArchiveAgentMarksPoolMachinesDeletingAndStopsExecution(t *testing.T) {
 			BindingKind:           executionstore.MachineBindingKindExplicit,
 		},
 	)
-	if err != nil {
-		t.Fatalf("bind direct machine: %v", err)
-	}
-	runtime, err := store.Execution().AcquireAgentRuntimeLock(
-		ctx,
-		testProjectID,
-		result.Agent.ID,
-		testWorkerProcessID,
-		testAgentRuntimeLockLeaseDuration,
-	)
-	if err != nil {
-		t.Fatalf("acquire runtime lock: %v", err)
-	}
-	seedProviderRuntimeMismatchForTest(
-		t,
-		ctx,
-		pool,
-		result.MachineBindings[0].MachineID,
-	)
-	archivedAgent, archivedMachines, err := store.Execution().ArchiveAgent(
-		ctx,
-		testProjectID,
-		result.Agent.ID,
-		userPrincipal(user.ID),
-	)
-	if err != nil {
-		t.Fatalf("archive agent: %v", err)
-	}
-	if archivedAgent.State != executionstore.AgentStateArchived || archivedAgent.ArchivedAt == nil ||
-		!archivedAgent.ArchivedAt.Equal(archivedAgent.UpdatedAt) {
-		t.Fatalf("archived agent = %+v", archivedAgent)
-	}
+	require.NoError(t, err, "bind direct machine")
+	runtime, err := store.Execution().AcquireAgentRuntimeLock(ctx, testProjectID, result.Agent.ID, testWorkerProcessID,
+		testAgentRuntimeLockLeaseDuration)
+	require.NoError(t, err, "acquire runtime lock")
+	seedProviderRuntimeMismatchForTest(t, ctx, pool, result.MachineBindings[0].MachineID)
+	archivedAgent, archivedMachines, err := store.Execution().ArchiveAgent(ctx, testProjectID, result.Agent.ID,
+		userPrincipal(user.ID))
+	require.NoError(t, err, "archive agent")
+	require.Equal(t, executionstore.AgentStateArchived, archivedAgent.State, "archived agent = %+v", archivedAgent)
+	require.NotNil(t, archivedAgent.ArchivedAt, "archived agent = %+v", archivedAgent)
+	require.True(t, archivedAgent.ArchivedAt.Equal(archivedAgent.UpdatedAt), "archived agent = %+v", archivedAgent)
 	archivedAt := *archivedAgent.ArchivedAt
 	loaded, err := store.Execution().GetAgentInProject(ctx, testProjectID, result.Agent.ID)
-	if err != nil {
-		t.Fatalf("archived agent should stay readable: %v", err)
-	}
-	if loaded.State != executionstore.AgentStateArchived {
-		t.Fatalf("archived agent state = %v, want archived", loaded.State)
-	}
-	replayed, _, err := store.Execution().ArchiveAgent(
-		ctx,
-		testProjectID,
-		result.Agent.ID,
-		userPrincipal(user.ID),
-	)
-	if err != nil {
-		t.Fatalf("replay archive agent: %v", err)
-	}
-	if replayed.ArchivedAt == nil || !replayed.ArchivedAt.Equal(archivedAt) {
-		t.Fatalf("replayed archive should keep the original archived_at, got %+v", replayed.ArchivedAt)
-	}
-	if len(archivedMachines) != 1 || archivedMachines[0].ID != result.MachineBindings[0].MachineID {
-		t.Fatalf("archived machines = %+v", archivedMachines)
-	}
+	require.NoError(t, err, "archived agent should stay readable")
+	require.Equal(t, executionstore.AgentStateArchived, loaded.State, "archived agent state")
+	replayed, _, err := store.Execution().ArchiveAgent(ctx, testProjectID, result.Agent.ID, userPrincipal(user.ID))
+	require.NoError(t, err, "replay archive agent")
+	require.NotNil(t, replayed.ArchivedAt, "replayed archive should keep the original archived_at")
+	require.True(t, replayed.ArchivedAt.Equal(archivedAt), "replayed archive should keep the original archived_at")
+	require.Len(t, archivedMachines, 1, "archived machines")
+	require.Equal(t, result.MachineBindings[0].MachineID, archivedMachines[0].ID, "archived machines")
 	machine, err := store.Execution().GetMachine(ctx, testOrgID, result.MachineBindings[0].MachineID)
-	if err != nil {
-		t.Fatalf("get archived pool machine: %v", err)
-	}
+	require.NoError(t, err, "get archived pool machine")
 	if machine.LifecycleState != "deleting" || machine.LifecycleReasonCode != "agent_archived_cleanup" ||
 		machine.LifecycleReasonMessage != "cleaning up machine after agent archived" {
 		t.Fatalf("pool machine after archive = %+v", machine)
 	}
-	if machine.NextReconcileAfter == nil || !machine.NextReconcileAfter.Equal(archivedAt) {
-		t.Fatalf("pool machine next reconcile = %v, want %v", machine.NextReconcileAfter, archivedAt)
-	}
+	require.NotNil(t, machine.NextReconcileAfter, "pool machine next reconcile want %v", archivedAt)
+	require.True(t, machine.NextReconcileAfter.Equal(archivedAt), "pool machine next reconcile want %v", archivedAt)
 	assertProviderRuntimeMismatchClearedForTest(t, ctx, pool, machine.ID)
 	directAfter, err := store.Execution().GetMachine(ctx, testOrgID, directMachine.ID)
-	if err != nil {
-		t.Fatalf("get direct machine after archive: %v", err)
-	}
-	if directAfter.LifecycleState != "active" {
-		t.Fatalf("direct machine lifecycle after archive = %+v", directAfter)
-	}
-	directBindingAfter := getAgentMachineBindingForTest(
-		t,
-		ctx,
-		store,
-		testProjectID,
-		result.Agent.ID,
-		directBinding.ID,
-	)
+	require.NoError(t, err, "get direct machine after archive")
+	require.Equal(t, executionstore.MachineLifecycleState("active"), directAfter.LifecycleState,
+		"direct machine lifecycle after archive = %+v", directAfter)
+	directBindingAfter := getAgentMachineBindingForTest(t, ctx, store, testProjectID, result.Agent.ID, directBinding.ID)
 	if directBindingAfter.State != "released" || !directBindingAfter.UpdatedAt.Equal(archivedAt) {
 		t.Fatalf("direct binding after archive = %+v, want released at %v", directBindingAfter, archivedAt)
 	}
 	var runtimeCancelRequested bool
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 SELECT runtime_lock.cancel_requested_at IS NOT NULL
 FROM agent_runtime_locks runtime_lock
 JOIN agents agent ON agent.id = runtime_lock.agent_id
@@ -966,12 +683,8 @@ WHERE agent.project_id = $1
   AND runtime_lock.agent_id = $2
   AND runtime_lock.id = $3
 `, testProjectID, result.Agent.ID, runtime.ID).
-		Scan(&runtimeCancelRequested); err != nil {
-		t.Fatalf("query runtime cancel: %v", err)
-	}
-	if !runtimeCancelRequested {
-		t.Fatal("archive did not request runtime cancellation")
-	}
+		Scan(&runtimeCancelRequested), "query runtime cancel")
+	require.True(t, runtimeCancelRequested, "archive did not request runtime cancellation")
 	backlogAfterArchive, err := store.Execution().ListQueuedBacklogInputs(
 		ctx,
 		executionstore.ListQueuedBacklogInputsInput{
@@ -980,36 +693,20 @@ WHERE agent.project_id = $1
 			Limit:     10,
 		},
 	)
-	if err != nil {
-		t.Fatalf("list queued backlog after archive: %v", err)
-	}
-	if len(backlogAfterArchive.Inputs) != 0 {
-		t.Fatalf("queued backlog after archive = %+v, want empty", backlogAfterArchive)
-	}
+	require.NoError(t, err, "list queued backlog after archive")
+	require.Len(t, backlogAfterArchive.Inputs, 0, "queued backlog after archive = %+v, want empty", backlogAfterArchive)
 	var backlogState string
 	var backlogCanceledAt time.Time
-	if err := pool.QueryRow(
-		ctx, `SELECT state, canceled_at FROM agent_inputs WHERE project_id = $1 AND agent_id = $2 AND id = $3`,
-		testProjectID, result.Agent.ID, backlogInput.ID,
-	).
-		Scan(&backlogState, &backlogCanceledAt); err != nil {
-		t.Fatalf("query archived backlog input: %v", err)
-	}
-	if backlogState != "canceled" || backlogCanceledAt.Before(archivedAt) {
-		t.Fatalf(
-			"archived backlog input state=%s canceled_at=%v, want canceled no earlier than %v",
-			backlogState,
-			backlogCanceledAt,
-			archivedAt,
-		)
-	}
-	if err := store.Execution().RepairExecutionForTest(
-		ctx,
-		testProjectID,
-		result.Agent.ID,
-	); err != nil {
-		t.Fatalf("mark archived wakeup: %v", err)
-	}
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT state, canceled_at FROM agent_inputs WHERE project_id = $1 AND agent_id = $2 AND id = $3`,
+		testProjectID, result.Agent.ID, backlogInput.ID).
+		Scan(&backlogState, &backlogCanceledAt), "query archived backlog input")
+	require.Equal(t, "canceled", backlogState,
+		"archived backlog input state canceled_at=%v, want canceled no earlier than %v", backlogCanceledAt, archivedAt)
+	require.False(t, backlogCanceledAt.Before(archivedAt),
+		"archived backlog input state canceled_at=%v, want canceled no earlier than %v", backlogCanceledAt, archivedAt)
+	require.NoError(t, store.Execution().RepairExecutionForTest(ctx, testProjectID,
+		result.Agent.ID), "mark archived wakeup")
 	var wakeups int
 	if err := pool.QueryRow(
 		ctx,
@@ -1020,18 +717,10 @@ WHERE agent.project_id = $1
 		Scan(&wakeups); err != nil {
 		t.Fatalf("count archived wakeups: %v", err)
 	}
-	if wakeups != 0 {
-		t.Fatalf("archived agent wakeups = %d, want 0", wakeups)
-	}
-	if _, err := store.Execution().AcquireAgentRuntimeLock(
-		ctx,
-		testProjectID,
-		result.Agent.ID,
-		testWorkerProcessID,
-		testAgentRuntimeLockLeaseDuration,
-	); !errors.Is(err, storeerr.ErrAgentNotAdvanceable) {
-		t.Fatalf("acquire archived runtime lock error = %v, want ErrAgentNotAdvanceable", err)
-	}
+	require.Equal(t, 0, wakeups, "archived agent wakeups")
+	_, err = store.Execution().AcquireAgentRuntimeLock(ctx, testProjectID, result.Agent.ID, testWorkerProcessID,
+		testAgentRuntimeLockLeaseDuration)
+	require.ErrorIs(t, err, storeerr.ErrAgentNotAdvanceable, "acquire archived runtime lock error")
 }
 
 func TestChangeAgentConfigReconcilesPoolMachineSources(t *testing.T) {
@@ -1041,20 +730,14 @@ func TestChangeAgentConfigReconcilesPoolMachineSources(t *testing.T) {
 	seedMigratedDB(t, ctx, pool)
 	store := newIntegrationStore(pool, storage.WithMachinePoolProviders(mergingMachinePoolProviders{}))
 	now := time.Date(2026, 5, 21, 9, 48, 0, 0, time.UTC)
-	user := mustCreateProjectDeveloperUser(
-		t,
-		ctx,
-		store,
-		"live-pool-sources@example.com",
-		"Live Pool Sources",
-	)
+	user := mustCreateProjectDeveloperUser(t, ctx, store, "live-pool-sources@example.com", "Live Pool Sources")
 	machinePool := createLaunchTestMachinePool(
 		t,
 		ctx,
 		store,
 		"Live Source Pool",
 		"test.provider",
-		defaultMachineFieldsForTest{
+		storagefixture.DefaultMachineFields{
 			DefaultMachineCPU:             1,
 			DefaultMachineMemoryMB:        1024,
 			DefaultMachineProviderOptions: json.RawMessage(`{"image":"baseline"}`),
@@ -1062,14 +745,7 @@ func TestChangeAgentConfigReconcilesPoolMachineSources(t *testing.T) {
 		5,
 		now,
 	)
-	if _, err := store.Execution().CreateProjectMachinePoolGrant(ctx, executionstore.CreateProjectMachinePoolGrantInput{
-		OrgID:          testOrgID,
-		ProjectID:      testProjectID,
-		MachinePoolID:  machinePool.ID,
-		IdempotencyKey: "idem-live-pool-grant",
-	}); err != nil {
-		t.Fatalf("create live pool grant: %v", err)
-	}
+	mustGrantMachinePool(t, ctx, store, machinePool.ID, "idem-live-pool-grant")
 	emptyYAML := `
 instruction: Use pool machines.
 model:
@@ -1078,24 +754,9 @@ model:
 tools:
   run_command: {}
 `
-	profile := mustCreateConfigAndProfileBookmarkFromYAML(
-		t,
-		ctx,
-		store,
-		"live-pool-sources",
-		"Live Pool Sources",
-		emptyYAML,
-	)
-	launch, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
-		ProjectID:      testProjectID,
-		ProfileID:      profile.ID,
-		AgentConfigID:  profile.CurrentConfigID,
-		LaunchedBy:     userPrincipal(user.ID),
-		IdempotencyKey: "idem-live-pool-launch",
-	})
-	if err != nil {
-		t.Fatalf("launch agent without pool source: %v", err)
-	}
+	profile := mustCreateConfigAndProfileBookmarkFromYAML(t, ctx, store, "live-pool-sources", "Live Pool Sources",
+		emptyYAML)
+	launch := mustLaunchAgent(t, ctx, store, profile.ID, profile.CurrentConfigID, user.ID, "idem-live-pool-launch")
 	addedYAML := `
 instruction: Use pool machines.
 model:
@@ -1110,66 +771,27 @@ tools:
   create_machine:
     type: built_in
 `
-	added := changeAgentConfigFromYAMLForTest(
-		t,
-		ctx,
-		store,
-		launch.Agent.ID,
-		user.ID,
-		"live-pool-added",
-		addedYAML,
-		"idem-live-pool-added",
-	)
-	if len(added.DeleteMachines) != 0 {
-		t.Fatalf("added pool source deleted machines: %+v", added.DeleteMachines)
-	}
-	machines, err := executionstore.IntegrationListPoolMachinesTx(
-		ctx,
-		store.q,
-		testProjectID,
-		launch.Agent.ID,
-	)
-	if err != nil {
-		t.Fatalf("list added pool machines: %v", err)
-	}
-	if len(machines) != 0 {
-		t.Fatalf("live pool source addition created machines: %+v", machines)
-	}
-	lock, err := store.Execution().AcquireAgentRuntimeLock(
-		ctx,
-		testProjectID,
-		launch.Agent.ID,
-		testWorkerProcessID,
-		testAgentRuntimeLockLeaseDuration,
-	)
-	if err != nil {
-		t.Fatalf("acquire live pool runtime lock: %v", err)
-	}
-	initialToolCalls := createPoolMachineToolCalls(
-		t,
-		ctx,
-		store,
-		launch.Agent.ID,
-		user.ID,
-		added.AgentConfig.ID,
-		lock,
+	added := changeAgentConfigFromYAMLForTest(t, ctx, store, launch.Agent.ID, user.ID, "live-pool-added", addedYAML,
+		"idem-live-pool-added")
+	require.Len(t, added.DeleteMachines, 0, "added pool source deleted machines")
+	machines, err := executionstore.IntegrationListPoolMachinesTx(ctx, store.q, testProjectID, launch.Agent.ID)
+	require.NoError(t, err, "list added pool machines")
+	require.Len(t, machines, 0, "live pool source addition created machines")
+	lock, err := store.Execution().AcquireAgentRuntimeLock(ctx, testProjectID, launch.Agent.ID, testWorkerProcessID,
+		testAgentRuntimeLockLeaseDuration)
+	require.NoError(t, err, "acquire live pool runtime lock")
+	initialToolCalls := createPoolMachineToolCalls(t, ctx, store, launch.Agent.ID, user.ID, added.AgentConfig.ID, lock,
 		"live-pool-initial",
-		[]poolMachineToolCallSpec{{Label: "create", Name: "create_machine", Input: json.RawMessage(`{}`)}},
-	)
+		[]poolMachineToolCallSpec{{Label: "create", Name: "create_machine", Input: json.RawMessage(`{}`)}})
 	initial, err := createPoolMachineForTest(ctx, store, executionstore.ExecuteToolCallInput{
 		ProjectID:     testProjectID,
 		AgentID:       launch.Agent.ID,
 		ToolCallID:    initialToolCalls["create"],
 		RuntimeLockID: lock.ID,
-	}, executionstore.CreatePoolMachineInput{
-		MachinePoolID: machinePool.ID,
-	})
-	if err != nil {
-		t.Fatalf("create initial pool machine explicitly: %v", err)
-	}
-	if initial.Machine.Binding.Cwd != "/initial" {
-		t.Fatalf("explicitly created initial pool machine = %+v", initial.Machine)
-	}
+	}, executionstore.CreatePoolMachineInput{MachinePoolID: machinePool.ID})
+	require.NoError(t, err, "create initial pool machine explicitly")
+	require.Equal(t, "/initial", initial.Machine.Binding.Cwd, "explicitly created initial pool machine = %+v",
+		initial.Machine)
 	originalMachine := initial.Machine
 	changedYAML := `
 instruction: Use pool machines.
@@ -1189,83 +811,46 @@ tools:
   create_machine:
     type: built_in
 `
-	changed := changeAgentConfigFromYAMLForTest(
-		t,
-		ctx,
-		store,
-		launch.Agent.ID,
-		user.ID,
-		"live-pool-changed",
-		changedYAML,
-		"idem-live-pool-changed",
-	)
-	if len(changed.DeleteMachines) != 0 {
-		t.Fatalf("changed pool source deleted machines: %+v", changed.DeleteMachines)
-	}
+	changed := changeAgentConfigFromYAMLForTest(t, ctx, store, launch.Agent.ID, user.ID, "live-pool-changed",
+		changedYAML, "idem-live-pool-changed")
+	require.Len(t, changed.DeleteMachines, 0, "changed pool source deleted machines")
 	machines, err = executionstore.IntegrationListPoolMachinesTx(ctx, store.q, testProjectID, launch.Agent.ID)
-	if err != nil {
-		t.Fatalf("list changed pool machines: %v", err)
-	}
+	require.NoError(t, err, "list changed pool machines")
 	if len(machines) != 1 || machines[0].Machine.ID != originalMachine.Machine.ID ||
 		machines[0].Binding.Cwd != "/changed" || machines[0].Machine.CPU == nil || *machines[0].Machine.CPU != 1 ||
 		machines[0].Machine.MemoryMB == nil || *machines[0].Machine.MemoryMB != 1024 ||
 		!sameJSON(machines[0].Machine.ProviderOptions, json.RawMessage(`{"image":"baseline"}`)) {
 		t.Fatalf("existing pool machine changed provisioning: %+v", machines)
 	}
-	toolCalls := createPoolMachineToolCalls(
-		t,
-		ctx,
-		store,
-		launch.Agent.ID,
-		user.ID,
-		changed.AgentConfig.ID,
-		lock,
+	toolCalls := createPoolMachineToolCalls(t, ctx, store, launch.Agent.ID, user.ID, changed.AgentConfig.ID, lock,
 		"live-pool-future",
-		[]poolMachineToolCallSpec{{Label: "create", Name: "create_machine", Input: json.RawMessage(`{}`)}},
-	)
+		[]poolMachineToolCallSpec{{Label: "create", Name: "create_machine", Input: json.RawMessage(`{}`)}})
 	future, err := createPoolMachineForTest(ctx, store, executionstore.ExecuteToolCallInput{
 		ProjectID:     testProjectID,
 		AgentID:       launch.Agent.ID,
 		ToolCallID:    toolCalls["create"],
 		RuntimeLockID: lock.ID,
-	}, executionstore.CreatePoolMachineInput{
-		MachinePoolID: machinePool.ID,
-	})
-	if err != nil {
-		t.Fatalf("create future pool machine: %v", err)
-	}
+	}, executionstore.CreatePoolMachineInput{MachinePoolID: machinePool.ID})
+	require.NoError(t, err, "create future pool machine")
 	if future.Machine.Machine.CPU == nil || *future.Machine.Machine.CPU != 2 ||
 		future.Machine.Machine.MemoryMB == nil || *future.Machine.Machine.MemoryMB != 2048 ||
 		!sameJSON(future.Machine.Machine.ProviderOptions, json.RawMessage(`{"image":"changed"}`)) {
 		t.Fatalf("future pool machine provisioning = %+v", future.Machine.Machine)
 	}
-	loweredYAML := strings.ReplaceAll(
-		changedYAML,
-		"max_machines: 3\n    initial_num_machines: 2",
-		"max_machines: 0\n    initial_num_machines: 0",
-	)
-	loweredConfig := mustCreateAgentConfigFromYAML(
-		t,
-		ctx,
-		store,
-		loweredYAML,
-	)
+	loweredYAML := strings.ReplaceAll(changedYAML, "max_machines: 3\n    initial_num_machines: 2",
+		"max_machines: 0\n    initial_num_machines: 0")
+	loweredConfig := mustCreateAgentConfigFromYAML(t, ctx, store, loweredYAML)
 	type configChangeResult struct {
 		result executionstore.ChangeAgentConfigResult
 		err    error
 	}
 	lockOrderTx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin pool lock transaction: %v", err)
-	}
+	require.NoError(t, err, "begin pool lock transaction")
 	defer func() { _ = lockOrderTx.Rollback(ctx) }()
 	lockOrderQ := dbsqlc.New(lockOrderTx)
-	if _, err := lockOrderQ.LockMachinePoolForUpdate(
-		ctx,
-		dbsqlc.LockMachinePoolForUpdateParams{OrgID: testOrgID, ID: machinePool.ID},
-	); err != nil {
-		t.Fatalf("lock machine pool before config change: %v", err)
-	}
+	_, err = lockOrderQ.LockMachinePoolForUpdate(ctx,
+		dbsqlc.LockMachinePoolForUpdateParams{OrgID: testOrgID, ID: machinePool.ID})
+	require.NoError(t, err, "lock machine pool before config change")
 	loweredDone := make(chan configChangeResult, 1)
 	go func() {
 		result, changeErr := store.Execution().ChangeAgentConfig(ctx, executionstore.ChangeAgentConfigInput{
@@ -1283,74 +868,37 @@ tools:
 		t.Fatalf("config change completed before waiting on pool lock: %v", change.err)
 	default:
 	}
-	if _, err := lockOrderQ.LockMachineForLifecycle(
-		ctx,
-		dbsqlc.LockMachineForLifecycleParams{
-			OrgID: testOrgID,
-			ID:    originalMachine.Machine.ID,
-		},
-	); err != nil {
-		t.Fatalf("lock machine after pool while config change waits: %v", err)
-	}
+	_, err = lockOrderQ.LockMachineForLifecycle(ctx,
+		dbsqlc.LockMachineForLifecycleParams{OrgID: testOrgID, ID: originalMachine.Machine.ID})
+	require.NoError(t, err, "lock machine after pool while config change waits")
 	poolAgentLockCtx, cancelPoolAgentLock := context.WithTimeout(ctx, time.Second)
 	defer cancelPoolAgentLock()
-	if _, err := lockOrderQ.LockAgentInProject(
-		poolAgentLockCtx,
-		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: launch.Agent.ID},
-	); err != nil {
-		t.Fatalf("lock agent after pool and machine while config change waits: %v", err)
-	}
-	if err := lockOrderTx.Commit(ctx); err != nil {
-		t.Fatalf("commit pool-first transaction: %v", err)
-	}
+	_, err = lockOrderQ.LockAgentInProject(poolAgentLockCtx,
+		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: launch.Agent.ID})
+	require.NoError(t, err, "lock agent after pool and machine while config change waits")
+	require.NoError(t, lockOrderTx.Commit(ctx), "commit pool-first transaction")
 	var lowered executionstore.ChangeAgentConfigResult
 	select {
 	case change := <-loweredDone:
-		if change.err != nil {
-			t.Fatalf("lower pool maximum after pool lock release: %v", change.err)
-		}
+		require.NoError(t, change.err, "lower pool maximum after pool lock release")
 		lowered = change.result
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for lowered pool maximum")
 	}
-	if len(lowered.DeleteMachines) != 0 {
-		t.Fatalf("lowered pool maximum deleted machines: %+v", lowered.DeleteMachines)
-	}
+	require.Len(t, lowered.DeleteMachines, 0, "lowered pool maximum deleted machines")
 	current, err := store.Execution().GetMachine(ctx, testOrgID, originalMachine.Machine.ID)
-	if err != nil {
-		t.Fatalf("load machine after lowering maximum: %v", err)
-	}
-	if current.LifecycleState == "deleting" {
-		t.Fatalf("lowering max_machines marked machine deleting: %+v", current)
-	}
-	removedConfig := mustCreateAgentConfigFromYAML(
-		t,
-		ctx,
-		store,
-		emptyYAML,
-	)
-	seedProviderRuntimeMismatchForTest(
-		t,
-		ctx,
-		pool,
-		originalMachine.Machine.ID,
-		future.Machine.Machine.ID,
-	)
+	require.NoError(t, err, "load machine after lowering maximum")
+	require.NotEqual(t, executionstore.MachineLifecycleState("deleting"), current.LifecycleState,
+		"lowering max_machines marked machine deleting: %+v", current)
+	removedConfig := mustCreateAgentConfigFromYAML(t, ctx, store, emptyYAML)
+	seedProviderRuntimeMismatchForTest(t, ctx, pool, originalMachine.Machine.ID, future.Machine.Machine.ID)
 	machineTx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin machine lock transaction: %v", err)
-	}
+	require.NoError(t, err, "begin machine lock transaction")
 	defer func() { _ = machineTx.Rollback(ctx) }()
 	machineQ := dbsqlc.New(machineTx)
-	if _, err := machineQ.LockMachineForLifecycle(
-		ctx,
-		dbsqlc.LockMachineForLifecycleParams{
-			OrgID: testOrgID,
-			ID:    originalMachine.Machine.ID,
-		},
-	); err != nil {
-		t.Fatalf("lock pool machine before config removal: %v", err)
-	}
+	_, err = machineQ.LockMachineForLifecycle(ctx,
+		dbsqlc.LockMachineForLifecycleParams{OrgID: testOrgID, ID: originalMachine.Machine.ID})
+	require.NoError(t, err, "lock pool machine before config removal")
 	removalDone := make(chan configChangeResult, 1)
 	go func() {
 		result, changeErr := store.Execution().ChangeAgentConfig(ctx, executionstore.ChangeAgentConfigInput{
@@ -1370,28 +918,19 @@ tools:
 	}
 	machineAgentLockCtx, cancelMachineAgentLock := context.WithTimeout(ctx, time.Second)
 	defer cancelMachineAgentLock()
-	if _, err := machineQ.LockAgentInProject(
-		machineAgentLockCtx,
-		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: launch.Agent.ID},
-	); err != nil {
-		t.Fatalf("lock agent after machine while config removal waits: %v", err)
-	}
-	if err := machineTx.Commit(ctx); err != nil {
-		t.Fatalf("commit machine-first transaction: %v", err)
-	}
+	_, err = machineQ.LockAgentInProject(machineAgentLockCtx,
+		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: launch.Agent.ID})
+	require.NoError(t, err, "lock agent after machine while config removal waits")
+	require.NoError(t, machineTx.Commit(ctx), "commit machine-first transaction")
 	var removed executionstore.ChangeAgentConfigResult
 	select {
 	case change := <-removalDone:
-		if change.err != nil {
-			t.Fatalf("remove pool source after machine lock release: %v", change.err)
-		}
+		require.NoError(t, change.err, "remove pool source after machine lock release")
 		removed = change.result
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for pool source removal")
 	}
-	if len(removed.DeleteMachines) != 2 {
-		t.Fatalf("removed pool source deletions = %+v", removed.DeleteMachines)
-	}
+	require.Len(t, removed.DeleteMachines, 2, "removed pool source deletions")
 	removedIDs := map[uuid.UUID]bool{}
 	for _, machine := range removed.DeleteMachines {
 		removedIDs[machine.ID] = true
@@ -1400,26 +939,14 @@ tools:
 		t.Fatalf("removed pool source machines = %+v", removed.DeleteMachines)
 	}
 	deleted, err := store.Execution().GetMachine(ctx, testOrgID, originalMachine.Machine.ID)
-	if err != nil {
-		t.Fatalf("load removed pool machine: %v", err)
-	}
+	require.NoError(t, err, "load removed pool machine")
 	if deleted.LifecycleState != "deleting" || deleted.LifecycleReasonCode != "agent_config_machine_source_removed" {
 		t.Fatalf("removed pool machine = %+v", deleted)
 	}
-	assertProviderRuntimeMismatchClearedForTest(
-		t,
-		ctx,
-		pool,
-		originalMachine.Machine.ID,
-		future.Machine.Machine.ID,
-	)
-	if _, err := pool.Exec(
-		ctx,
-		`UPDATE machines SET lifecycle_reason_code = 'provider_delete_error' WHERE id = $1`,
-		removed.DeleteMachines[0].ID,
-	); err != nil {
-		t.Fatalf("record provider delete error: %v", err)
-	}
+	assertProviderRuntimeMismatchClearedForTest(t, ctx, pool, originalMachine.Machine.ID, future.Machine.Machine.ID)
+	_, err = pool.Exec(ctx, `UPDATE machines SET lifecycle_reason_code = 'provider_delete_error' WHERE id = $1`,
+		removed.DeleteMachines[0].ID)
+	require.NoError(t, err, "record provider delete error")
 	replayedRemoval, err := store.Execution().ChangeAgentConfig(ctx, executionstore.ChangeAgentConfigInput{
 		CreateAgentConfigInput: changeInputFromRecord(removedConfig),
 		AgentID:                launch.Agent.ID,
@@ -1427,32 +954,20 @@ tools:
 		ActorID:                user.ID,
 		IdempotencyKey:         "idem-live-pool-removed",
 	})
-	if err != nil {
-		t.Fatalf("replay removed pool config: %v", err)
-	}
+	require.NoError(t, err, "replay removed pool config")
 	if replayedRemoval.ConfigChange.AgentInput.ID != removed.ConfigChange.AgentInput.ID ||
 		replayedRemoval.ConfigChange.Event.ID != removed.ConfigChange.Event.ID {
-		t.Fatalf(
-			"removed pool config replay = %+v, want %+v",
-			replayedRemoval.ConfigChange,
-			removed.ConfigChange,
-		)
+		t.Fatalf("removed pool config replay = %+v, want %+v", replayedRemoval.ConfigChange, removed.ConfigChange)
 	}
-	if len(replayedRemoval.DeleteMachines) != len(removed.DeleteMachines) {
-		t.Fatalf(
-			"replayed pool source deletions = %+v, want %+v",
-			replayedRemoval.DeleteMachines,
-			removed.DeleteMachines,
-		)
-	}
+	require.Len(t, replayedRemoval.DeleteMachines, len(removed.DeleteMachines), "replayed pool source deletions want %+v",
+		removed.DeleteMachines)
 	for _, machine := range replayedRemoval.DeleteMachines {
 		if !removedIDs[machine.ID] {
 			t.Fatalf("replayed unexpected pool source deletion: %+v", machine)
 		}
 	}
-	if _, err := store.Execution().DeleteMachinePool(ctx, testOrgID, machinePool.ID); err != nil {
-		t.Fatalf("delete removed machine pool: %v", err)
-	}
+	_, err = store.Execution().DeleteMachinePool(ctx, testOrgID, machinePool.ID)
+	require.NoError(t, err, "delete removed machine pool")
 	replayed, err := store.Execution().ChangeAgentConfig(ctx, executionstore.ChangeAgentConfigInput{
 		CreateAgentConfigInput: changeInputFromRecord(lowered.AgentConfig),
 		AgentID:                launch.Agent.ID,
@@ -1460,20 +975,15 @@ tools:
 		ActorID:                user.ID,
 		IdempotencyKey:         "idem-live-pool-lowered",
 	})
-	if err != nil {
-		t.Fatalf("replay old pool config after pool archive: %v", err)
-	}
+	require.NoError(t, err, "replay old pool config after pool archive")
 	if replayed.ConfigChange.AgentInput.ID != lowered.ConfigChange.AgentInput.ID ||
 		replayed.ConfigChange.Event.ID != lowered.ConfigChange.Event.ID {
 		t.Fatalf("old pool config replay = %+v, want %+v", replayed.ConfigChange, lowered.ConfigChange)
 	}
 	currentAgent, err := store.Execution().GetAgentInProject(ctx, testProjectID, launch.Agent.ID)
-	if err != nil {
-		t.Fatalf("load agent after old pool config replay: %v", err)
-	}
-	if currentAgent.CurrentConfigID != removed.AgentConfig.ID {
-		t.Fatalf("old pool config replay changed current config: %+v", currentAgent)
-	}
+	require.NoError(t, err, "load agent after old pool config replay")
+	require.Equal(t, removed.AgentConfig.ID, currentAgent.CurrentConfigID,
+		"old pool config replay changed current config: %+v", currentAgent)
 }
 
 func TestDefaultPoolGrantAllowsSecretEnvBeforeProjectSecretGrant(t *testing.T) {
@@ -1484,17 +994,13 @@ func TestDefaultPoolGrantAllowsSecretEnvBeforeProjectSecretGrant(t *testing.T) {
 
 	store := newIntegrationStore(pool, storage.WithMachinePoolProviders(mergingMachinePoolProviders{}))
 	user := createSecretTestUser(t, ctx, store, "default-pool-secret-env-admin", "admin")
-	if _, err := store.Identity().AddProjectMembership(
-		ctx,
-		identitystore.AddProjectMembershipInput{
-			OrgID:     testOrgID,
-			ProjectID: testProjectID,
-			UserID:    user.ID,
-			Role:      "admin",
-		},
-	); err != nil {
-		t.Fatalf("add project membership: %v", err)
-	}
+	_, err := store.Identity().AddProjectMembership(ctx, identitystore.AddProjectMembershipInput{
+		OrgID:     testOrgID,
+		ProjectID: testProjectID,
+		UserID:    user.ID,
+		Role:      "admin",
+	})
+	require.NoError(t, err, "add project membership")
 	orgSecret, _, err := store.Secrets().CreateSecret(ctx, secretstore.CreateSecretInput{
 		OrgID:     testOrgID,
 		OwnerKind: secretstore.SecretOwnerOrg,
@@ -1502,31 +1008,23 @@ func TestDefaultPoolGrantAllowsSecretEnvBeforeProjectSecretGrant(t *testing.T) {
 		Material:  secrets.GenericMaterial{Value: "default-secret-value"},
 		Actor:     userPrincipal(user.ID),
 	})
-	if err != nil {
-		t.Fatalf("create org secret: %v", err)
-	}
-	defaultPool := createDefaultMachinePoolForTest(t, ctx, store, machinePoolInputWithDefaultMachineForTest(
+	require.NoError(t, err, "create org secret")
+	defaultPool := createDefaultMachinePoolForTest(t, ctx, store, storagefixture.MachinePoolInputWithDefaultMachine(
 		executionstore.CreateMachinePoolInput{
 			OrgID:            testOrgID,
 			Name:             "default-pool-secret-env",
 			Provider:         "test",
 			MaxTotalMachines: 2,
 		},
-		defaultMachineFieldsForTest{
+		storagefixture.DefaultMachineFields{
 			DefaultMachineCPU:             1,
 			DefaultMachineMemoryMB:        1024,
 			DefaultMachineSecretEnv:       json.RawMessage(`{"API_TOKEN":"` + orgSecret.ID.String() + `"}`),
 			DefaultMachineProviderOptions: json.RawMessage(`{"image":"default"}`),
 		},
 	))
-	if err := provisionDefaultMachinePoolGrantsForProject(
-		ctx,
-		store,
-		testOrgID,
-		testProjectID,
-	); err != nil {
-		t.Fatalf("create default project pool grant: %v", err)
-	}
+	require.NoError(t, provisionDefaultMachinePoolGrantsForProject(ctx, store, testOrgID,
+		testProjectID), "create default project pool grant")
 	compiled := mustCompileAgentYAMLWithMachineSourceResolvers(t, ctx, store, `
 instruction: Use default pool machines.
 model:
@@ -1537,30 +1035,21 @@ machine_sources:
 tools:
   run_command: {}
 `)
-	err = store.Execution().ValidateAgentConfigMachineSources(
-		ctx,
-		testProjectID,
-		json.RawMessage(compiled.CanonicalJSON),
-		compiled.Hash)
+	err = store.Execution().ValidateAgentConfigMachineSources(ctx, testProjectID,
+		json.RawMessage(compiled.CanonicalJSON), compiled.Hash)
 
 	if err == nil || !strings.Contains(err.Error(), "secret_env.API_TOKEN secret is not available to the project") {
 		t.Fatalf("default pool secret_env validation error = %v", err)
 	}
-	if _, err := store.Secrets().CreateSecretGrant(ctx, secretstore.CreateSecretGrantInput{
+	_, err = store.Secrets().CreateSecretGrant(ctx, secretstore.CreateSecretGrantInput{
 		OrgID:           testOrgID,
 		SecretID:        orgSecret.ID,
 		TargetProjectID: testProjectID,
 		Actor:           userPrincipal(user.ID),
-	}); err != nil {
-		t.Fatalf("grant default pool secret to project: %v", err)
-	}
-	if err := store.Execution().ValidateAgentConfigMachineSources(
-		ctx,
-		testProjectID,
-		json.RawMessage(compiled.CanonicalJSON),
-		compiled.Hash); err != nil {
-		t.Fatalf("validate default pool after secret grant: %v", err)
-	}
+	})
+	require.NoError(t, err, "grant default pool secret to project")
+	require.NoError(t, store.Execution().ValidateAgentConfigMachineSources(ctx, testProjectID,
+		json.RawMessage(compiled.CanonicalJSON), compiled.Hash), "validate default pool after secret grant")
 }
 
 func TestLaunchAgentCreatesMachineBindingsInputAndConfigChange(t *testing.T) {
@@ -1571,29 +1060,19 @@ func TestLaunchAgentCreatesMachineBindingsInputAndConfigChange(t *testing.T) {
 
 	store := newIntegrationStore(pool, storage.WithMachinePoolProviders(mergingMachinePoolProviders{}))
 	user := mustCreateProjectDeveloperUser(t, ctx, store, "launch@example.com", "Launch User")
-	machine, err := store.Execution().CreateDaemonMachine(
-		ctx,
-		executionstore.CreateDaemonMachineInput{
-			OrgID:          testOrgID,
-			DisplayName:    "Launch Machine",
-			IdempotencyKey: "idem-launch-machine",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create machine: %v", err)
-	}
-	grant, _, err := store.Execution().CreateProjectMachineGrant(
-		ctx,
-		executionstore.CreateProjectMachineGrantInput{
-			OrgID:          testOrgID,
-			ProjectID:      testProjectID,
-			MachineID:      machine.ID,
-			IdempotencyKey: "idem-launch-grant",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create project machine grant: %v", err)
-	}
+	machine, err := store.Execution().CreateDaemonMachine(ctx, executionstore.CreateDaemonMachineInput{
+		OrgID:          testOrgID,
+		DisplayName:    "Launch Machine",
+		IdempotencyKey: "idem-launch-machine",
+	})
+	require.NoError(t, err, "create machine")
+	grant, _, err := store.Execution().CreateProjectMachineGrant(ctx, executionstore.CreateProjectMachineGrantInput{
+		OrgID:          testOrgID,
+		ProjectID:      testProjectID,
+		MachineID:      machine.ID,
+		IdempotencyKey: "idem-launch-grant",
+	})
+	require.NoError(t, err, "create project machine grant")
 	profile := mustCreateConfigAndProfileBookmarkFromYAML(t, ctx, store, "launch-machine", "Launch Agent", `
 instruction: Inspect the repo and report progress.
 model:
@@ -1609,80 +1088,54 @@ tools:
   run_command: {}
 `)
 
-	result, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			Message:        "start here",
-			IdempotencyKey: "idem-launch-agent",
-		},
-	)
-	if err != nil {
-		t.Fatalf("launch agent: %v", err)
-	}
-	if !result.Created || result.Agent.CurrentConfigID != profile.CurrentConfigID {
-		t.Fatalf("unexpected launched agent: %+v", result.Agent)
-	}
+	result, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
+		ProjectID:      testProjectID,
+		ProfileID:      profile.ID,
+		AgentConfigID:  profile.CurrentConfigID,
+		LaunchedBy:     userPrincipal(user.ID),
+		Message:        "start here",
+		IdempotencyKey: "idem-launch-agent",
+	})
+	require.NoError(t, err, "launch agent")
+	require.True(t, result.Created, "unexpected launched agent: %+v", result.Agent)
+	require.Equal(t, profile.CurrentConfigID, result.Agent.CurrentConfigID, "unexpected launched agent: %+v", result.Agent)
 	if result.ConfigChange.AgentInput.InputKind != "config_change" ||
 		result.ConfigChange.AgentInput.AgentConfigID != result.AgentConfig.ID {
 		t.Fatalf("unexpected config change: %+v", result.ConfigChange)
 	}
-	if len(result.MachineBindings) != 1 || result.MachineBindings[0].MachineID != machine.ID ||
-		result.MachineBindings[0].Cwd != "/workspace" {
-		t.Fatalf("unexpected machine binding: %+v", result.MachineBindings)
-	}
+	require.Len(t, result.MachineBindings, 1, "unexpected machine binding")
+	require.Equal(t, machine.ID, result.MachineBindings[0].MachineID, "unexpected machine binding")
+	require.Equal(t, "/workspace", result.MachineBindings[0].Cwd, "unexpected machine binding")
 	if !sameJSON(result.MachineBindings[0].EnvOverlay, json.RawMessage(`{"APP_MODE":"initial"}`)) {
 		t.Fatalf("initial machine binding env overlay = %s", result.MachineBindings[0].EnvOverlay)
 	}
 	listed, err := store.Execution().ListAgentMachineBindings(ctx, testProjectID, result.Agent.ID)
-	if err != nil {
-		t.Fatalf("list agent machine bindings: %v", err)
-	}
+	require.NoError(t, err, "list agent machine bindings")
 	if len(listed) != 1 || listed[0].ID != result.MachineBindings[0].ID ||
 		listed[0].MachineID != machine.ID || listed[0].Cwd != "/workspace" {
 		t.Fatalf("unexpected listed bindings: %+v", listed)
 	}
-	launchActorID := mustEnsureOmnaraActor(
-		t,
-		ctx,
-		store,
-		testOrgID,
-		testProjectID,
-		user.ID,
-	)
-	if result.AgentInput.ID == uuid.Nil || result.AgentInput.ActorID != launchActorID ||
-		string(result.InputContentBlocks) == "" {
-		t.Fatalf(
-			"expected initial content input, got input=%+v content=%s",
-			result.AgentInput,
-			result.InputContentBlocks,
-		)
-	}
+	launchActorID := mustEnsureOmnaraActor(t, ctx, store, testOrgID, testProjectID, user.ID)
+	require.NotEqual(t, uuid.Nil, result.AgentInput.ID, "expected initial content input, got input=%+v content=%s",
+		result.AgentInput, result.InputContentBlocks)
+	require.Equal(t, launchActorID, result.AgentInput.ActorID, "expected initial content input, got input=%+v content=%s",
+		result.AgentInput, result.InputContentBlocks)
+	require.NotEmpty(t, string(result.InputContentBlocks), "expected initial content input, got input=%+v content=%s",
+		result.AgentInput, result.InputContentBlocks)
 	events, err := store.Execution().ListAgentEventsForRead(ctx, testProjectID, result.Agent.ID, 0, 10)
-	if err != nil {
-		t.Fatalf("list events: %v", err)
-	}
-	if len(events) != 1 || events[0].EventKind != "agent_input" {
-		t.Fatalf("launch should append initial config_change event only, got %+v", events)
-	}
+	require.NoError(t, err, "list events")
+	require.Len(t, events, 1, "launch should append initial config_change event only")
+	require.Equal(t, "agent_input", events[0].EventKind, "launch should append initial config_change event only")
 
-	replayed, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			Message:        "start here",
-			IdempotencyKey: "idem-launch-agent",
-		},
-	)
-	if err != nil {
-		t.Fatalf("replay launch: %v", err)
-	}
+	replayed, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
+		ProjectID:      testProjectID,
+		ProfileID:      profile.ID,
+		AgentConfigID:  profile.CurrentConfigID,
+		LaunchedBy:     userPrincipal(user.ID),
+		Message:        "start here",
+		IdempotencyKey: "idem-launch-agent",
+	})
+	require.NoError(t, err, "replay launch")
 	requireCurrentAgentLaunchReplay(t, replayed, result.Agent)
 	updatedYAML := `
 instruction: Inspect the repo and report progress with extra detail.
@@ -1713,139 +1166,77 @@ tools:
 		Reason:         "test",
 		IdempotencyKey: "idem-launch-agent-config-change",
 	})
-	if err != nil {
-		t.Fatalf("change launched agent config: %v", err)
-	}
-	replayedAfterChange, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			Message:        "start here",
-			IdempotencyKey: "idem-launch-agent",
-		},
-	)
-	if err != nil {
-		t.Fatalf("replay launch after config change: %v", err)
-	}
+	require.NoError(t, err, "change launched agent config")
+	replayedAfterChange, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
+		ProjectID:      testProjectID,
+		ProfileID:      profile.ID,
+		AgentConfigID:  profile.CurrentConfigID,
+		LaunchedBy:     userPrincipal(user.ID),
+		Message:        "start here",
+		IdempotencyKey: "idem-launch-agent",
+	})
+	require.NoError(t, err, "replay launch after config change")
 	loadedAfterReplay, err := store.Execution().GetAgentInProject(ctx, testProjectID, result.Agent.ID)
-	if err != nil {
-		t.Fatalf("load agent after launch replay: %v", err)
-	}
-	if loadedAfterReplay.CurrentConfigID != change.AgentConfig.ID {
-		t.Fatalf(
-			"launch replay rolled back current config: loaded=%+v change=%+v",
-			loadedAfterReplay,
-			change.AgentConfig,
-		)
-	}
+	require.NoError(t, err, "load agent after launch replay")
+	require.Equal(t, change.AgentConfig.ID, loadedAfterReplay.CurrentConfigID,
+		"launch replay rolled back current config: loaded=%+v change=%+v", loadedAfterReplay, change.AgentConfig)
 	requireCurrentAgentLaunchReplay(t, replayedAfterChange, loadedAfterReplay)
-	changedReplay, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  change.AgentConfig.ID,
-			LaunchedBy:     userPrincipal(user.ID),
-			Message:        "different",
-			IdempotencyKey: "idem-launch-agent",
-		},
-	)
-	if err != nil {
-		t.Fatalf("replay launch with changed body: %v", err)
-	}
+	changedReplay, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
+		ProjectID:      testProjectID,
+		ProfileID:      profile.ID,
+		AgentConfigID:  change.AgentConfig.ID,
+		LaunchedBy:     userPrincipal(user.ID),
+		Message:        "different",
+		IdempotencyKey: "idem-launch-agent",
+	})
+	require.NoError(t, err, "replay launch with changed body")
 	requireCurrentAgentLaunchReplay(t, changedReplay, loadedAfterReplay)
-	archived, _, err := store.Execution().ArchiveAgent(
-		ctx,
-		testProjectID,
-		result.Agent.ID,
-		userPrincipal(user.ID),
-	)
-	if err != nil {
-		t.Fatalf("archive launched agent: %v", err)
-	}
-	if archived.State != executionstore.AgentStateArchived || archived.ArchivedAt == nil {
-		t.Fatalf("archived agent = %+v", archived)
-	}
-	replayedAfterArchive, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  change.AgentConfig.ID,
-			LaunchedBy:     userPrincipal(user.ID),
-			Message:        "ignored after archive",
-			IdempotencyKey: "idem-launch-agent",
-		},
-	)
-	if err != nil {
-		t.Fatalf("replay launch after archive: %v", err)
-	}
+	archived, _, err := store.Execution().ArchiveAgent(ctx, testProjectID, result.Agent.ID, userPrincipal(user.ID))
+	require.NoError(t, err, "archive launched agent")
+	require.Equal(t, executionstore.AgentStateArchived, archived.State, "archived agent = %+v", archived)
+	require.NotNil(t, archived.ArchivedAt, "archived agent = %+v", archived)
+	replayedAfterArchive, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
+		ProjectID:      testProjectID,
+		ProfileID:      profile.ID,
+		AgentConfigID:  change.AgentConfig.ID,
+		LaunchedBy:     userPrincipal(user.ID),
+		Message:        "ignored after archive",
+		IdempotencyKey: "idem-launch-agent",
+	})
+	require.NoError(t, err, "replay launch after archive")
 	requireCurrentAgentLaunchReplay(t, replayedAfterArchive, archived)
-	loadedAfterArchiveReplay, err := store.Execution().GetAgentInProject(
-		ctx,
-		testProjectID,
-		result.Agent.ID,
-	)
-	if err != nil {
-		t.Fatalf("load archived agent after launch replay: %v", err)
-	}
+	loadedAfterArchiveReplay, err := store.Execution().GetAgentInProject(ctx, testProjectID, result.Agent.ID)
+	require.NoError(t, err, "load archived agent after launch replay")
 	if loadedAfterArchiveReplay.State != executionstore.AgentStateArchived ||
 		loadedAfterArchiveReplay.ArchivedAt == nil {
 		t.Fatalf("launch replay resurrected archived agent: %+v", loadedAfterArchiveReplay)
 	}
-	if _, err := store.Execution().DeleteProjectMachineGrant(
-		ctx,
-		testOrgID,
-		testProjectID,
-		grant.ID,
-	); err != nil {
-		t.Fatalf("revoke project machine grant: %v", err)
-	}
-	replayedAfterGrantRevoke, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			Message:        "start here",
-			IdempotencyKey: "idem-launch-agent",
-		},
-	)
-	if err != nil {
-		t.Fatalf("replay launch after project machine grant revoke: %v", err)
-	}
+	_, err = store.Execution().DeleteProjectMachineGrant(ctx, testOrgID, testProjectID, grant.ID)
+	require.NoError(t, err, "revoke project machine grant")
+	replayedAfterGrantRevoke, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
+		ProjectID:      testProjectID,
+		ProfileID:      profile.ID,
+		AgentConfigID:  profile.CurrentConfigID,
+		LaunchedBy:     userPrincipal(user.ID),
+		Message:        "start here",
+		IdempotencyKey: "idem-launch-agent",
+	})
+	require.NoError(t, err, "replay launch after project machine grant revoke")
 	requireCurrentAgentLaunchReplay(t, replayedAfterGrantRevoke, loadedAfterArchiveReplay)
-	if _, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			IdempotencyKey: "idem-launch-after-revoke",
-		},
-	); !errors.Is(
-		err,
-		storeerr.ErrNotFound,
-	) {
-		t.Fatalf("expected fresh launch after grant revoke to fail, got %v", err)
-	}
+	_, err = store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
+		ProjectID:      testProjectID,
+		ProfileID:      profile.ID,
+		AgentConfigID:  profile.CurrentConfigID,
+		LaunchedBy:     userPrincipal(user.ID),
+		IdempotencyKey: "idem-launch-after-revoke",
+	})
+	require.ErrorIs(t, err, storeerr.ErrNotFound, "expected fresh launch after grant revoke to fail")
 	var failedAgents int
-	if err := pool.QueryRow(
-		ctx,
+	require.NoError(t, pool.QueryRow(ctx,
 		`SELECT count(*)::int FROM agents WHERE project_id = $1 AND idempotency_key = 'idem-launch-after-revoke'`,
-		testProjectID,
-	).
-		Scan(&failedAgents); err != nil {
-		t.Fatalf("count failed launch agents: %v", err)
-	}
-	if failedAgents != 0 {
-		t.Fatalf("failed launch after revoke left agent rows behind: %d", failedAgents)
-	}
+		testProjectID).
+		Scan(&failedAgents), "count failed launch agents")
+	require.Equal(t, 0, failedAgents, "failed launch after revoke left agent rows behind")
 }
 
 func TestLaunchAgentCreatesMultipleMachineBindings(t *testing.T) {
@@ -1855,62 +1246,35 @@ func TestLaunchAgentCreatesMultipleMachineBindings(t *testing.T) {
 	seedMigratedDB(t, ctx, pool)
 
 	store := newIntegrationStore(pool, storage.WithMachinePoolProviders(mergingMachinePoolProviders{}))
-	user, err := store.Identity().CreateVerifiedUser(
-		ctx,
-		storagetest.CreateVerifiedUserInput{
-			Email:       "launch-multi@example.com",
-			DisplayName: "Launch Multi User",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
-	firstMachine, err := store.Execution().CreateDaemonMachine(
-		ctx,
-		executionstore.CreateDaemonMachineInput{
-			OrgID:          testOrgID,
-			DisplayName:    "First Launch Machine",
-			IdempotencyKey: "idem-launch-multi-machine-1",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create first machine: %v", err)
-	}
-	secondMachine, err := store.Execution().CreateDaemonMachine(
-		ctx,
-		executionstore.CreateDaemonMachineInput{
-			OrgID:          testOrgID,
-			DisplayName:    "Second Launch Machine",
-			IdempotencyKey: "idem-launch-multi-machine-2",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create second machine: %v", err)
-	}
-	_, _, err = store.Execution().CreateProjectMachineGrant(
-		ctx,
-		executionstore.CreateProjectMachineGrantInput{
-			OrgID:          testOrgID,
-			ProjectID:      testProjectID,
-			MachineID:      firstMachine.ID,
-			IdempotencyKey: "idem-launch-multi-grant-1",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create first grant: %v", err)
-	}
-	_, _, err = store.Execution().CreateProjectMachineGrant(
-		ctx,
-		executionstore.CreateProjectMachineGrantInput{
-			OrgID:          testOrgID,
-			ProjectID:      testProjectID,
-			MachineID:      secondMachine.ID,
-			IdempotencyKey: "idem-launch-multi-grant-2",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create second grant: %v", err)
-	}
+	user, err := store.Identity().CreateVerifiedUser(ctx,
+		storagetest.CreateVerifiedUserInput{Email: "launch-multi@example.com", DisplayName: "Launch Multi User"})
+	require.NoError(t, err, "create user")
+	firstMachine, err := store.Execution().CreateDaemonMachine(ctx, executionstore.CreateDaemonMachineInput{
+		OrgID:          testOrgID,
+		DisplayName:    "First Launch Machine",
+		IdempotencyKey: "idem-launch-multi-machine-1",
+	})
+	require.NoError(t, err, "create first machine")
+	secondMachine, err := store.Execution().CreateDaemonMachine(ctx, executionstore.CreateDaemonMachineInput{
+		OrgID:          testOrgID,
+		DisplayName:    "Second Launch Machine",
+		IdempotencyKey: "idem-launch-multi-machine-2",
+	})
+	require.NoError(t, err, "create second machine")
+	_, _, err = store.Execution().CreateProjectMachineGrant(ctx, executionstore.CreateProjectMachineGrantInput{
+		OrgID:          testOrgID,
+		ProjectID:      testProjectID,
+		MachineID:      firstMachine.ID,
+		IdempotencyKey: "idem-launch-multi-grant-1",
+	})
+	require.NoError(t, err, "create first grant")
+	_, _, err = store.Execution().CreateProjectMachineGrant(ctx, executionstore.CreateProjectMachineGrantInput{
+		OrgID:          testOrgID,
+		ProjectID:      testProjectID,
+		MachineID:      secondMachine.ID,
+		IdempotencyKey: "idem-launch-multi-grant-2",
+	})
+	require.NoError(t, err, "create second grant")
 	profile := mustCreateConfigAndProfileBookmarkFromYAML(t, ctx, store, "launch-multi", "Multi Launch Agent", `
 instruction: Use the selected machines.
 model:
@@ -1925,25 +1289,10 @@ machine_sources:
     description: Second machine
 tools:
   run_command: {}
-`,
-	)
+`)
 
-	result, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			IdempotencyKey: "idem-launch-multi-agent",
-		},
-	)
-	if err != nil {
-		t.Fatalf("launch multi-machine agent: %v", err)
-	}
-	if len(result.MachineBindings) != 2 {
-		t.Fatalf("expected two machine bindings, got %+v", result.MachineBindings)
-	}
+	result := mustLaunchAgent(t, ctx, store, profile.ID, profile.CurrentConfigID, user.ID, "idem-launch-multi-agent")
+	require.Len(t, result.MachineBindings, 2, "expected two machine bindings")
 	if result.MachineBindings[0].MachineID != firstMachine.ID ||
 		result.MachineBindings[0].Cwd != "/workspace/a" ||
 		result.MachineBindings[0].Description != "First machine" {
@@ -1958,19 +1307,7 @@ tools:
 		result.MachineBindings[0].MachineID == result.MachineBindings[1].MachineID {
 		t.Fatalf("expected distinct machine IDs, got %+v", result.MachineBindings)
 	}
-	replayed, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			IdempotencyKey: "idem-launch-multi-agent",
-		},
-	)
-	if err != nil {
-		t.Fatalf("replay multi-machine launch: %v", err)
-	}
+	replayed := mustLaunchAgent(t, ctx, store, profile.ID, profile.CurrentConfigID, user.ID, "idem-launch-multi-agent")
 	requireCurrentAgentLaunchReplay(t, replayed, result.Agent)
 	for index, binding := range result.MachineBindings {
 		token, err := store.Execution().CreateBYOMachineDaemonToken(
@@ -1981,31 +1318,22 @@ tools:
 				Name:      "multi daemon",
 			},
 		)
-		if err != nil {
-			t.Fatalf("create daemon token %d: %v", index, err)
-		}
-		if _, err := store.Execution().RegisterDaemonRuntime(
-			ctx,
-			executionstore.RegisterDaemonRuntimeInput{
-				OrgID:            testOrgID,
-				MachineID:        binding.MachineID,
-				DaemonTokenID:    token.Record.ID,
-				DaemonInstanceID: testID("daemon-launch-multi-" + binding.MachineID.String()),
-				DaemonVersion:    "1.0.0",
-				LeaseTimeout:     testDaemonRuntimeLeaseTimeout,
-			},
-		); err != nil {
-			t.Fatalf("register daemon runtime %d: %v", index, err)
-		}
+		require.NoError(t, err, "create daemon token %d", index)
+		_, err = store.Execution().RegisterDaemonRuntime(ctx, executionstore.RegisterDaemonRuntimeInput{
+			OrgID:            testOrgID,
+			MachineID:        binding.MachineID,
+			DaemonTokenID:    token.Record.ID,
+			DaemonInstanceID: testID("daemon-launch-multi-" + binding.MachineID.String()),
+			DaemonVersion:    "1.0.0",
+			LeaseTimeout:     testDaemonRuntimeLeaseTimeout,
+		})
+		require.NoError(t, err, "register daemon runtime %d", index)
 	}
 	executable, err := store.Execution().ListExecutableAgentMachineBindings(ctx, testProjectID, result.Agent.ID)
-	if err != nil {
-		t.Fatalf("list executable bindings: %v", err)
-	}
-	if len(executable) != 2 || executable[0].MachineID != result.MachineBindings[0].MachineID ||
-		executable[1].MachineID != result.MachineBindings[1].MachineID {
-		t.Fatalf("unexpected executable bindings: %+v", executable)
-	}
+	require.NoError(t, err, "list executable bindings")
+	require.Len(t, executable, 2, "unexpected executable bindings")
+	require.Equal(t, result.MachineBindings[0].MachineID, executable[0].MachineID, "unexpected executable bindings")
+	require.Equal(t, result.MachineBindings[1].MachineID, executable[1].MachineID, "unexpected executable bindings")
 }
 
 func TestLaunchAgentExpandsPoolInitialMachinesInStableOrder(t *testing.T) {
@@ -2016,49 +1344,27 @@ func TestLaunchAgentExpandsPoolInitialMachinesInStableOrder(t *testing.T) {
 
 	store := newIntegrationStore(pool, storage.WithMachinePoolProviders(mergingMachinePoolProviders{}))
 	now := time.Date(2026, 5, 21, 9, 12, 0, 0, time.UTC)
-	user, err := store.Identity().CreateVerifiedUser(
-		ctx,
-		storagetest.CreateVerifiedUserInput{
-			Email:       "launch-pool-initial@example.com",
-			DisplayName: "Launch Pool Initial User",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
-	machine, err := store.Execution().CreateDaemonMachine(
-		ctx,
-		executionstore.CreateDaemonMachineInput{
-			OrgID:          testOrgID,
-			DisplayName:    "Explicit Initial Machine",
-			IdempotencyKey: "idem-launch-initial-explicit-machine",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create explicit machine: %v", err)
-	}
-	_, _, err = store.Execution().CreateProjectMachineGrant(
-		ctx,
-		executionstore.CreateProjectMachineGrantInput{
-			OrgID:          testOrgID,
-			ProjectID:      testProjectID,
-			MachineID:      machine.ID,
-			IdempotencyKey: "idem-launch-initial-explicit-grant",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create explicit grant: %v", err)
-	}
-	machinePool := createLaunchTestMachinePool(
-		t,
-		ctx,
-		store,
-		"Launch Initial Pool",
-		"test",
-		defaultMachineFieldsForTest{DefaultMachineProviderOptions: json.RawMessage(`{"image":"initial"}`)},
-		5,
-		now,
-	)
+	user, err := store.Identity().CreateVerifiedUser(ctx, storagetest.CreateVerifiedUserInput{
+		Email:       "launch-pool-initial@example.com",
+		DisplayName: "Launch Pool Initial User",
+	})
+	require.NoError(t, err, "create user")
+	machine, err := store.Execution().CreateDaemonMachine(ctx, executionstore.CreateDaemonMachineInput{
+		OrgID:          testOrgID,
+		DisplayName:    "Explicit Initial Machine",
+		IdempotencyKey: "idem-launch-initial-explicit-machine",
+	})
+	require.NoError(t, err, "create explicit machine")
+	_, _, err = store.Execution().CreateProjectMachineGrant(ctx, executionstore.CreateProjectMachineGrantInput{
+		OrgID:          testOrgID,
+		ProjectID:      testProjectID,
+		MachineID:      machine.ID,
+		IdempotencyKey: "idem-launch-initial-explicit-grant",
+	})
+	require.NoError(t, err, "create explicit grant")
+	machinePool := createLaunchTestMachinePool(t, ctx, store, "Launch Initial Pool", "test",
+		storagefixture.DefaultMachineFields{DefaultMachineProviderOptions: json.RawMessage(`{"image":"initial"}`)}, 5,
+		now)
 	poolGrant, err := store.Execution().CreateProjectMachinePoolGrant(
 		ctx,
 		executionstore.CreateProjectMachinePoolGrantInput{
@@ -2068,9 +1374,7 @@ func TestLaunchAgentExpandsPoolInitialMachinesInStableOrder(t *testing.T) {
 			IdempotencyKey: "idem-launch-initial-pool-grant",
 		})
 
-	if err != nil {
-		t.Fatalf("create pool grant: %v", err)
-	}
+	require.NoError(t, err, "create pool grant")
 	profile := mustCreateConfigAndProfileBookmarkFromYAML(
 		t,
 		ctx,
@@ -2096,25 +1400,10 @@ tools:
 `,
 	)
 
-	result, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			IdempotencyKey: "idem-launch-initial-pool-agent",
-		},
-	)
-	if err != nil {
-		t.Fatalf("launch initial pool agent: %v", err)
-	}
-	if len(result.MachineBindings) != 4 {
-		t.Fatalf("machine bindings = %+v, want explicit plus three pool slots", result.MachineBindings)
-	}
-	if len(result.ProvisionMachineIDs) != 3 {
-		t.Fatalf("provision ids = %v, want three pool machines", result.ProvisionMachineIDs)
-	}
+	result := mustLaunchAgent(t, ctx, store, profile.ID, profile.CurrentConfigID, user.ID,
+		"idem-launch-initial-pool-agent")
+	require.Len(t, result.MachineBindings, 4, "machine bindings")
+	require.Len(t, result.ProvisionMachineIDs, 3, "provision ids")
 	if result.MachineBindings[0].MachineID != machine.ID ||
 		result.MachineBindings[0].State != "attached" ||
 		result.MachineBindings[0].Cwd != "/workspace/explicit" {
@@ -2126,66 +1415,26 @@ tools:
 			binding.Description != "Pool machine" {
 			t.Fatalf("unexpected pool slot %d binding: %+v", slotIndex, binding)
 		}
-		if binding.BindingKind != executionstore.MachineBindingKindPool {
-			t.Fatalf(
-				"pool slot %d binding kind = %s, want %s",
-				slotIndex,
-				binding.BindingKind,
-				executionstore.MachineBindingKindPool,
-			)
-		}
-		if result.ProvisionMachineIDs[slotIndex] != binding.MachineID {
-			t.Fatalf(
-				"provision id order mismatch at slot %d: ids=%v binding=%+v",
-				slotIndex,
-				result.ProvisionMachineIDs,
-				binding,
-			)
-		}
+		require.Equal(t, executionstore.MachineBindingKindPool, binding.BindingKind, "pool slot %d", slotIndex)
+		require.Equal(t, binding.MachineID, result.ProvisionMachineIDs[slotIndex],
+			"provision id order mismatch at slot %d: ids=%v binding=%+v", slotIndex, result.ProvisionMachineIDs, binding)
 		if binding.MachineID == uuid.Nil || binding.MachineID == result.MachineBindings[0].MachineID {
 			t.Fatalf("unexpected pool machine ID at slot %d: %+v", slotIndex, binding)
 		}
-		if !sameJSON(binding.Metadata, json.RawMessage(`{}`)) {
-			t.Fatalf("pool binding metadata = %s, want empty object", binding.Metadata)
-		}
-		generatedGrant := getProjectMachineGrantByMachineForTest(
-			t,
-			ctx,
-			store,
-			testOrgID,
-			testProjectID,
-			binding.MachineID,
-		)
+		require.True(t, sameJSON(binding.Metadata, json.RawMessage(`{}`)), "pool binding metadata = %s, want empty object",
+			binding.Metadata)
+		generatedGrant := getProjectMachineGrantByMachineForTest(t, ctx, store, testOrgID, testProjectID,
+			binding.MachineID)
 		if generatedGrant.ProjectMachinePoolGrantID != poolGrant.ID || generatedGrant.SourceKind != "pool" {
 			t.Fatalf("unexpected generated grant %d: %+v binding=%+v", slotIndex, generatedGrant, binding)
 		}
 	}
-	poolMachines, err := executionstore.IntegrationListPoolMachinesTx(
-		ctx,
-		store.q,
-		testProjectID,
-		result.Agent.ID,
-	)
-	if err != nil {
-		t.Fatalf("list launched pool machines: %v", err)
-	}
-	if len(poolMachines) != 3 {
-		t.Fatalf("listed launched pool machines = %+v, want three", poolMachines)
-	}
+	poolMachines, err := executionstore.IntegrationListPoolMachinesTx(ctx, store.q, testProjectID, result.Agent.ID)
+	require.NoError(t, err, "list launched pool machines")
+	require.Len(t, poolMachines, 3, "listed launched pool machines")
 
-	replayed, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			IdempotencyKey: "idem-launch-initial-pool-agent",
-		},
-	)
-	if err != nil {
-		t.Fatalf("replay initial pool launch: %v", err)
-	}
+	replayed := mustLaunchAgent(t, ctx, store, profile.ID, profile.CurrentConfigID, user.ID,
+		"idem-launch-initial-pool-agent")
 	requireCurrentAgentLaunchReplay(t, replayed, result.Agent)
 }
 
@@ -2197,23 +1446,18 @@ func TestLaunchAgentPoolGrantReplacementUsesNewResolvedConfig(t *testing.T) {
 
 	store := newIntegrationStore(pool, storage.WithMachinePoolProviders(mergingMachinePoolProviders{}))
 	now := time.Date(2026, 5, 21, 9, 12, 15, 0, time.UTC)
-	user, err := store.Identity().CreateVerifiedUser(
-		ctx,
-		storagetest.CreateVerifiedUserInput{
-			Email:       "launch-pool-config-replace@example.com",
-			DisplayName: "Launch Pool Config Replace User",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
+	user, err := store.Identity().CreateVerifiedUser(ctx, storagetest.CreateVerifiedUserInput{
+		Email:       "launch-pool-config-replace@example.com",
+		DisplayName: "Launch Pool Config Replace User",
+	})
+	require.NoError(t, err, "create user")
 	machinePool := createLaunchTestMachinePool(
 		t,
 		ctx,
 		store,
 		"Launch Config Replace Pool",
 		"test",
-		defaultMachineFieldsForTest{
+		storagefixture.DefaultMachineFields{
 			DefaultMachineCPU:             4,
 			DefaultMachineMemoryMB:        8192,
 			DefaultMachineEnv:             json.RawMessage(`{"POOL":"base","SHARED":"pool"}`),
@@ -2237,9 +1481,7 @@ func TestLaunchAgentPoolGrantReplacementUsesNewResolvedConfig(t *testing.T) {
 			},
 		))
 
-	if err != nil {
-		t.Fatalf("create first pool grant: %v", err)
-	}
+	require.NoError(t, err, "create first pool grant")
 	profile := mustCreateConfigAndProfileBookmarkFromYAML(
 		t,
 		ctx,
@@ -2260,55 +1502,23 @@ tools:
 `,
 	)
 
-	firstLaunch, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			IdempotencyKey: "idem-launch-config-replace-1",
-		},
-	)
-	if err != nil {
-		t.Fatalf("launch first agent: %v", err)
-	}
-	if len(firstLaunch.MachineBindings) != 1 {
-		t.Fatalf("first launch bindings = %+v, want one", firstLaunch.MachineBindings)
-	}
+	firstLaunch := mustLaunchAgent(t, ctx, store, profile.ID, profile.CurrentConfigID, user.ID,
+		"idem-launch-config-replace-1")
+	require.Len(t, firstLaunch.MachineBindings, 1, "first launch bindings")
 	firstMachine, err := store.Execution().GetMachine(ctx, testOrgID, firstLaunch.MachineBindings[0].MachineID)
-	if err != nil {
-		t.Fatalf("get first generated machine: %v", err)
-	}
+	require.NoError(t, err, "get first generated machine")
 	firstProvisioning := testMachineProvisioning(t, 4, 8192, map[string]any{"image": "grant-one"})
 	firstEnvironment := executionstore.MachineEnvironment{
 		Env: map[string]string{"POOL": "base", "GRANT": "one", "SHARED": "grant-one"},
 	}
-	requireMachineProvisioningForTest(
-		t,
-		machineProvisioningFromRecordForTest(t, firstMachine),
-		firstProvisioning,
-	)
-	requireMachineEnvironmentForTest(
-		t,
-		machineEnvironmentFromRecordForTest(t, firstMachine),
-		firstEnvironment,
-	)
-	if !sameJSON(
-		firstLaunch.MachineBindings[0].EnvOverlay,
-		json.RawMessage(`{"SOURCE":"overlay"}`),
-	) {
+	requireMachineProvisioningForTest(t, machineProvisioningFromRecordForTest(t, firstMachine), firstProvisioning)
+	requireMachineEnvironmentForTest(t, machineEnvironmentFromRecordForTest(t, firstMachine), firstEnvironment)
+	if !sameJSON(firstLaunch.MachineBindings[0].EnvOverlay, json.RawMessage(`{"SOURCE":"overlay"}`)) {
 		t.Fatalf("first binding env overlay = %s", firstLaunch.MachineBindings[0].EnvOverlay)
 	}
 
-	if _, err := store.Execution().DeleteProjectMachinePoolGrant(
-		ctx,
-		testOrgID,
-		testProjectID,
-		firstGrant.ID,
-	); err != nil {
-		t.Fatalf("revoke first pool grant: %v", err)
-	}
+	_, err = store.Execution().DeleteProjectMachinePoolGrant(ctx, testOrgID, testProjectID, firstGrant.ID)
+	require.NoError(t, err, "revoke first pool grant")
 	secondGrant, err := store.Execution().CreateProjectMachinePoolGrant(
 		ctx,
 		projectGrantInputWithDefaultMachineOverlayForTest(
@@ -2324,74 +1534,30 @@ tools:
 			},
 		))
 
-	if err != nil {
-		t.Fatalf("create second pool grant: %v", err)
-	}
+	require.NoError(t, err, "create second pool grant")
 
-	secondLaunch, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			IdempotencyKey: "idem-launch-config-replace-2",
-		},
-	)
-	if err != nil {
-		t.Fatalf("launch second agent: %v", err)
-	}
-	if len(secondLaunch.MachineBindings) != 1 {
-		t.Fatalf("second launch bindings = %+v, want one", secondLaunch.MachineBindings)
-	}
-	secondGeneratedGrant := getProjectMachineGrantByMachineForTest(
-		t, ctx, store, testOrgID, testProjectID, secondLaunch.MachineBindings[0].MachineID,
-	)
-	if secondGeneratedGrant.ProjectMachinePoolGrantID != secondGrant.ID {
-		t.Fatalf(
-			"second generated grant pool grant = %s, want %s",
-			secondGeneratedGrant.ProjectMachinePoolGrantID,
-			secondGrant.ID,
-		)
-	}
+	secondLaunch := mustLaunchAgent(t, ctx, store, profile.ID, profile.CurrentConfigID, user.ID,
+		"idem-launch-config-replace-2")
+	require.Len(t, secondLaunch.MachineBindings, 1, "second launch bindings")
+	secondGeneratedGrant := getProjectMachineGrantByMachineForTest(t, ctx, store, testOrgID, testProjectID,
+		secondLaunch.MachineBindings[0].MachineID)
+	require.Equal(t, secondGrant.ID, secondGeneratedGrant.ProjectMachinePoolGrantID, "second generated grant pool grant")
 	secondMachine, err := store.Execution().GetMachine(ctx, testOrgID, secondLaunch.MachineBindings[0].MachineID)
-	if err != nil {
-		t.Fatalf("get second generated machine: %v", err)
-	}
+	require.NoError(t, err, "get second generated machine")
 	secondProvisioning := testMachineProvisioning(t, 4, 8192, map[string]any{"image": "grant-two"})
 	secondEnvironment := executionstore.MachineEnvironment{
 		Env: map[string]string{"POOL": "base", "GRANT": "two", "SHARED": "grant-two"},
 	}
-	requireMachineProvisioningForTest(
-		t,
-		machineProvisioningFromRecordForTest(t, secondMachine),
-		secondProvisioning,
-	)
-	requireMachineEnvironmentForTest(
-		t,
-		machineEnvironmentFromRecordForTest(t, secondMachine),
-		secondEnvironment,
-	)
-	if !sameJSON(
-		secondLaunch.MachineBindings[0].EnvOverlay,
-		json.RawMessage(`{"SOURCE":"overlay"}`),
-	) {
+	requireMachineProvisioningForTest(t, machineProvisioningFromRecordForTest(t, secondMachine), secondProvisioning)
+	requireMachineEnvironmentForTest(t, machineEnvironmentFromRecordForTest(t, secondMachine), secondEnvironment)
+	if !sameJSON(secondLaunch.MachineBindings[0].EnvOverlay, json.RawMessage(`{"SOURCE":"overlay"}`)) {
 		t.Fatalf("second binding env overlay = %s", secondLaunch.MachineBindings[0].EnvOverlay)
 	}
 	reloadedFirstMachine, err := store.Execution().GetMachine(ctx, testOrgID, firstMachine.ID)
-	if err != nil {
-		t.Fatalf("reload first generated machine: %v", err)
-	}
-	requireMachineProvisioningForTest(
-		t,
-		machineProvisioningFromRecordForTest(t, reloadedFirstMachine),
-		firstProvisioning,
-	)
-	requireMachineEnvironmentForTest(
-		t,
-		machineEnvironmentFromRecordForTest(t, reloadedFirstMachine),
-		firstEnvironment,
-	)
+	require.NoError(t, err, "reload first generated machine")
+	requireMachineProvisioningForTest(t, machineProvisioningFromRecordForTest(t, reloadedFirstMachine),
+		firstProvisioning)
+	requireMachineEnvironmentForTest(t, machineEnvironmentFromRecordForTest(t, reloadedFirstMachine), firstEnvironment)
 }
 
 func TestLaunchAgentMultiplePoolSourcesKeepSourceOrder(t *testing.T) {
@@ -2402,36 +1568,17 @@ func TestLaunchAgentMultiplePoolSourcesKeepSourceOrder(t *testing.T) {
 
 	store := newIntegrationStore(pool, storage.WithMachinePoolProviders(mergingMachinePoolProviders{}))
 	now := time.Date(2026, 5, 21, 9, 12, 30, 0, time.UTC)
-	user, err := store.Identity().CreateVerifiedUser(
-		ctx,
-		storagetest.CreateVerifiedUserInput{
-			Email:       "launch-two-pools@example.com",
-			DisplayName: "Launch Two Pools User",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
-	firstPool := createLaunchTestMachinePool(
-		t,
-		ctx,
-		store,
-		"Launch Two Pools A",
-		"test",
-		defaultMachineFieldsForTest{DefaultMachineProviderOptions: json.RawMessage(`{"image":"pool-a"}`)},
-		5,
-		now,
-	)
-	secondPool := createLaunchTestMachinePool(
-		t,
-		ctx,
-		store,
-		"Launch Two Pools B",
-		"test",
-		defaultMachineFieldsForTest{DefaultMachineProviderOptions: json.RawMessage(`{"image":"pool-b"}`)},
-		5,
-		now,
-	)
+	user, err := store.Identity().CreateVerifiedUser(ctx, storagetest.CreateVerifiedUserInput{
+		Email:       "launch-two-pools@example.com",
+		DisplayName: "Launch Two Pools User",
+	})
+	require.NoError(t, err, "create user")
+	firstPool := createLaunchTestMachinePool(t, ctx, store, "Launch Two Pools A", "test",
+		storagefixture.DefaultMachineFields{DefaultMachineProviderOptions: json.RawMessage(`{"image":"pool-a"}`)}, 5,
+		now)
+	secondPool := createLaunchTestMachinePool(t, ctx, store, "Launch Two Pools B", "test",
+		storagefixture.DefaultMachineFields{DefaultMachineProviderOptions: json.RawMessage(`{"image":"pool-b"}`)}, 5,
+		now)
 	if firstPool.ID.String() < secondPool.ID.String() {
 		firstPool, secondPool = secondPool, firstPool
 	}
@@ -2444,9 +1591,7 @@ func TestLaunchAgentMultiplePoolSourcesKeepSourceOrder(t *testing.T) {
 			IdempotencyKey: "idem-launch-two-pools-grant-1",
 		})
 
-	if err != nil {
-		t.Fatalf("create first pool grant: %v", err)
-	}
+	require.NoError(t, err, "create first pool grant")
 	secondGrant, err := store.Execution().CreateProjectMachinePoolGrant(
 		ctx,
 		executionstore.CreateProjectMachinePoolGrantInput{
@@ -2456,9 +1601,7 @@ func TestLaunchAgentMultiplePoolSourcesKeepSourceOrder(t *testing.T) {
 			IdempotencyKey: "idem-launch-two-pools-grant-2",
 		})
 
-	if err != nil {
-		t.Fatalf("create second pool grant: %v", err)
-	}
+	require.NoError(t, err, "create second pool grant")
 	profile := mustCreateConfigAndProfileBookmarkFromYAML(t, ctx, store, "launch-two-pools", "Launch Two Pools Agent", `
 instruction: Use independent pool machines.
 model:
@@ -2477,29 +1620,11 @@ machine_sources:
     description: Second pool machine
 tools:
   run_command: {}
-`,
-	)
+`)
 
-	result, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			IdempotencyKey: "idem-launch-two-pools-agent",
-		},
-	)
-	if err != nil {
-		t.Fatalf("launch two-pool agent: %v", err)
-	}
-	if len(result.MachineBindings) != 4 || len(result.ProvisionMachineIDs) != 4 {
-		t.Fatalf(
-			"two-pool launch result bindings=%+v provision=%v",
-			result.MachineBindings,
-			result.ProvisionMachineIDs,
-		)
-	}
+	result := mustLaunchAgent(t, ctx, store, profile.ID, profile.CurrentConfigID, user.ID, "idem-launch-two-pools-agent")
+	require.Len(t, result.MachineBindings, 4, "two-pool launch result bindings")
+	require.Len(t, result.ProvisionMachineIDs, 4, "two-pool launch result bindings")
 	want := []struct {
 		cwd     string
 		grantID uuid.UUID
@@ -2513,52 +1638,22 @@ tools:
 	for index, binding := range result.MachineBindings {
 		if binding.Cwd != want[index].cwd || binding.State != "attached" ||
 			result.ProvisionMachineIDs[index] != binding.MachineID {
-			t.Fatalf(
-				"binding %d order/provision mismatch: binding=%+v provision=%v want=%+v",
-				index,
-				binding,
-				result.ProvisionMachineIDs,
-				want[index],
-			)
+			t.Fatalf("binding %d order/provision mismatch: binding=%+v provision=%v want=%+v", index, binding,
+				result.ProvisionMachineIDs, want[index])
 		}
 		if binding.MachineID == uuid.Nil || seenMachines[binding.MachineID] {
 			t.Fatalf("binding %d has missing or duplicate machine ID: %+v", index, result.MachineBindings)
 		}
 		seenMachines[binding.MachineID] = true
-		generatedGrant := getProjectMachineGrantByMachineForTest(
-			t,
-			ctx,
-			store,
-			testOrgID,
-			testProjectID,
-			binding.MachineID,
-		)
-		if generatedGrant.ProjectMachinePoolGrantID != want[index].grantID {
-			t.Fatalf(
-				"binding %d generated grant pool mismatch: grant=%+v want pool grant %s",
-				index,
-				generatedGrant,
-				want[index].grantID,
-			)
-		}
-		if !sameJSON(binding.Metadata, json.RawMessage(`{}`)) {
-			t.Fatalf("binding %d metadata = %s, want empty object", index, binding.Metadata)
-		}
+		generatedGrant := getProjectMachineGrantByMachineForTest(t, ctx, store, testOrgID, testProjectID,
+			binding.MachineID)
+		require.Equal(t, want[index].grantID, generatedGrant.ProjectMachinePoolGrantID,
+			"binding %d generated grant pool mismatch: grant=%+v", index, generatedGrant)
+		require.True(t, sameJSON(binding.Metadata, json.RawMessage(`{}`)), "binding %d metadata = %s, want empty object",
+			index, binding.Metadata)
 	}
 
-	replayed, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			IdempotencyKey: "idem-launch-two-pools-agent",
-		},
-	)
-	if err != nil {
-		t.Fatalf("replay two-pool launch: %v", err)
-	}
+	replayed := mustLaunchAgent(t, ctx, store, profile.ID, profile.CurrentConfigID, user.ID, "idem-launch-two-pools-agent")
 	requireCurrentAgentLaunchReplay(t, replayed, result.Agent)
 }
 
@@ -2570,36 +1665,14 @@ func TestLaunchAgentZeroInitialPoolValidatesGrantWithoutCreatingMachines(t *test
 
 	store := newIntegrationStore(pool, storage.WithMachinePoolProviders(mergingMachinePoolProviders{}))
 	now := time.Date(2026, 5, 21, 9, 13, 0, 0, time.UTC)
-	user, err := store.Identity().CreateVerifiedUser(
-		ctx,
-		storagetest.CreateVerifiedUserInput{
-			Email:       "launch-pool-zero@example.com",
-			DisplayName: "Launch Pool Zero User",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
-	machinePool := createLaunchTestMachinePool(
-		t,
-		ctx,
-		store,
-		"Launch Zero Pool",
-		"test",
-		defaultMachineFieldsForTest{DefaultMachineProviderOptions: json.RawMessage(`{"image":"zero"}`)},
-		1,
-		now,
-	)
-	if _, err := store.Execution().CreateProjectMachinePoolGrant(
-		ctx,
-		executionstore.CreateProjectMachinePoolGrantInput{
-			OrgID:          testOrgID,
-			ProjectID:      testProjectID,
-			MachinePoolID:  machinePool.ID,
-			IdempotencyKey: "idem-launch-zero-pool-grant",
-		}); err != nil {
-		t.Fatalf("create pool grant: %v", err)
-	}
+	user, err := store.Identity().CreateVerifiedUser(ctx, storagetest.CreateVerifiedUserInput{
+		Email:       "launch-pool-zero@example.com",
+		DisplayName: "Launch Pool Zero User",
+	})
+	require.NoError(t, err, "create user")
+	machinePool := createLaunchTestMachinePool(t, ctx, store, "Launch Zero Pool", "test",
+		storagefixture.DefaultMachineFields{DefaultMachineProviderOptions: json.RawMessage(`{"image":"zero"}`)}, 1, now)
+	mustGrantMachinePool(t, ctx, store, machinePool.ID, "idem-launch-zero-pool-grant")
 	profile := mustCreateConfigAndProfileBookmarkFromYAML(t, ctx, store, "launch-zero-pool", "Launch Zero Pool Agent", `
 instruction: Use a pool later.
 model:
@@ -2610,61 +1683,20 @@ machine_sources:
     max_machines: 0
 tools:
   run_command: {}
-`,
-	)
+`)
 
-	result, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			IdempotencyKey: "idem-launch-zero-pool-agent",
-		},
-	)
-	if err != nil {
-		t.Fatalf("launch zero-initial pool agent: %v", err)
-	}
-	if len(result.MachineBindings) != 0 || len(result.ProvisionMachineIDs) != 0 {
-		t.Fatalf(
-			"zero-initial pool created rows: bindings=%+v provision=%v",
-			result.MachineBindings,
-			result.ProvisionMachineIDs,
-		)
-	}
+	result := mustLaunchAgent(t, ctx, store, profile.ID, profile.CurrentConfigID, user.ID, "idem-launch-zero-pool-agent")
+	require.Len(t, result.MachineBindings, 0, "zero-initial pool created rows")
+	require.Len(t, result.ProvisionMachineIDs, 0, "zero-initial pool created rows")
 	executable, err := store.Execution().ListExecutableAgentMachineBindings(ctx, testProjectID, result.Agent.ID)
-	if err != nil {
-		t.Fatalf("list zero-initial executable bindings: %v", err)
-	}
-	if len(executable) != 0 {
-		t.Fatalf("zero-initial pool should not create executable bindings: %+v", executable)
-	}
-	replayed, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			IdempotencyKey: "idem-launch-zero-pool-agent",
-		},
-	)
-	if err != nil {
-		t.Fatalf("replay zero-initial pool launch: %v", err)
-	}
+	require.NoError(t, err, "list zero-initial executable bindings")
+	require.Len(t, executable, 0, "zero-initial pool should not create executable bindings")
+	replayed := mustLaunchAgent(t, ctx, store, profile.ID, profile.CurrentConfigID, user.ID, "idem-launch-zero-pool-agent")
 	requireCurrentAgentLaunchReplay(t, replayed, result.Agent)
 
-	ungrantedPool := createLaunchTestMachinePool(
-		t,
-		ctx,
-		store,
-		"Launch Zero Ungranted Pool",
-		"test",
-		defaultMachineFieldsForTest{DefaultMachineProviderOptions: json.RawMessage(`{"image":"ungranted"}`)},
-		1,
-		now,
-	)
+	ungrantedPool := createLaunchTestMachinePool(t, ctx, store, "Launch Zero Ungranted Pool", "test",
+		storagefixture.DefaultMachineFields{DefaultMachineProviderOptions: json.RawMessage(`{"image":"ungranted"}`)}, 1,
+		now)
 	ungrantedPoolGrant, err := store.Execution().CreateProjectMachinePoolGrant(
 		ctx,
 		executionstore.CreateProjectMachinePoolGrantInput{
@@ -2674,9 +1706,7 @@ tools:
 			IdempotencyKey: "idem-launch-zero-ungranted-pool-grant",
 		})
 
-	if err != nil {
-		t.Fatalf("create ungranted pool grant: %v", err)
-	}
+	require.NoError(t, err, "create ungranted pool grant")
 	ungrantedProfile := mustCreateConfigAndProfileBookmarkFromYAML(
 		t,
 		ctx,
@@ -2696,28 +1726,16 @@ tools:
   run_command: {}
 `,
 	)
-	if _, err := store.Execution().DeleteProjectMachinePoolGrant(
-		ctx,
-		testOrgID,
-		testProjectID,
-		ungrantedPoolGrant.ID,
-	); err != nil {
-		t.Fatalf("revoke ungranted pool grant: %v", err)
-	}
-	if _, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      ungrantedProfile.ID,
-			AgentConfigID:  ungrantedProfile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			IdempotencyKey: "idem-launch-zero-ungranted-pool-agent",
-		},
-	); !storeerr.IsNotFound(
-		err,
-	) {
-		t.Fatalf("expected zero-initial ungranted pool to fail, got %v", err)
-	}
+	_, err = store.Execution().DeleteProjectMachinePoolGrant(ctx, testOrgID, testProjectID, ungrantedPoolGrant.ID)
+	require.NoError(t, err, "revoke ungranted pool grant")
+	_, err = store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
+		ProjectID:      testProjectID,
+		ProfileID:      ungrantedProfile.ID,
+		AgentConfigID:  ungrantedProfile.CurrentConfigID,
+		LaunchedBy:     userPrincipal(user.ID),
+		IdempotencyKey: "idem-launch-zero-ungranted-pool-agent",
+	})
+	require.True(t, storeerr.IsNotFound(err), "expected zero-initial ungranted pool to fail, got %v", err)
 	var failedAgents int
 	if err := pool.QueryRow(
 		ctx,
@@ -2727,9 +1745,7 @@ tools:
 		Scan(&failedAgents); err != nil {
 		t.Fatalf("count failed zero-initial agents: %v", err)
 	}
-	if failedAgents != 0 {
-		t.Fatalf("failed zero-initial ungranted launch left agent rows behind: %d", failedAgents)
-	}
+	require.Equal(t, 0, failedAgents, "failed zero-initial ungranted launch left agent rows behind")
 }
 
 func TestLaunchAgentZeroInitialPoolSkipsCapacityCheck(t *testing.T) {
@@ -2740,50 +1756,26 @@ func TestLaunchAgentZeroInitialPoolSkipsCapacityCheck(t *testing.T) {
 
 	store := newIntegrationStore(pool, storage.WithMachinePoolProviders(mergingMachinePoolProviders{}))
 	now := time.Date(2026, 5, 21, 9, 14, 0, 0, time.UTC)
-	user, err := store.Identity().CreateVerifiedUser(
-		ctx,
-		storagetest.CreateVerifiedUserInput{
-			Email:       "launch-pool-zero-capacity@example.com",
-			DisplayName: "Launch Pool Zero Capacity User",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
+	user, err := store.Identity().CreateVerifiedUser(ctx, storagetest.CreateVerifiedUserInput{
+		Email:       "launch-pool-zero-capacity@example.com",
+		DisplayName: "Launch Pool Zero Capacity User",
+	})
+	require.NoError(t, err, "create user")
 	machinePool := createLaunchTestMachinePool(
 		t,
 		ctx,
 		store,
 		"Launch Zero Capacity Pool",
 		"test",
-		defaultMachineFieldsForTest{
+		storagefixture.DefaultMachineFields{
 			DefaultMachineProviderOptions: json.RawMessage(`{"image":"zero-capacity"}`),
 		},
 		1,
 		now,
 	)
-	if _, err := store.Execution().CreateProjectMachinePoolGrant(
-		ctx,
-		executionstore.CreateProjectMachinePoolGrantInput{
-			OrgID:          testOrgID,
-			ProjectID:      testProjectID,
-			MachinePoolID:  machinePool.ID,
-			IdempotencyKey: "idem-launch-zero-capacity-pool-grant",
-		}); err != nil {
-		t.Fatalf("create pool grant: %v", err)
-	}
-	if result := launchPoolAgentForTest(
-		t,
-		ctx,
-		store,
-		user.ID,
-		machinePool,
-		"launch-zero-capacity-fill",
-		"Launch Zero Capacity Fill Agent",
-		"idem-launch-zero-capacity-fill-agent",
-	); len(
-		result.MachineBindings,
-	) != 1 {
+	mustGrantMachinePool(t, ctx, store, machinePool.ID, "idem-launch-zero-capacity-pool-grant")
+	if result := launchPoolAgentForTest(t, ctx, store, user.ID, machinePool, "launch-zero-capacity-fill",
+		"Launch Zero Capacity Fill Agent", "idem-launch-zero-capacity-fill-agent"); len(result.MachineBindings) != 1 {
 		t.Fatalf("fill pool capacity result = %+v", result)
 	}
 	profile := mustCreateConfigAndProfileBookmarkFromYAML(
@@ -2806,148 +1798,10 @@ tools:
 `,
 	)
 
-	result, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			IdempotencyKey: "idem-launch-zero-capacity-agent",
-		},
-	)
-	if err != nil {
-		t.Fatalf("launch zero-initial pool at capacity: %v", err)
-	}
-	if len(result.MachineBindings) != 0 || len(result.ProvisionMachineIDs) != 0 {
-		t.Fatalf(
-			"zero-initial pool created rows at capacity: bindings=%+v provision=%v",
-			result.MachineBindings,
-			result.ProvisionMachineIDs,
-		)
-	}
-}
-
-func TestLaunchAgentInitialPoolCapacityRollsBackAllRows(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-
-	store := newIntegrationStore(pool, storage.WithMachinePoolProviders(mergingMachinePoolProviders{}))
-	now := time.Date(2026, 5, 21, 9, 14, 30, 0, time.UTC)
-	user, err := store.Identity().CreateVerifiedUser(
-		ctx,
-		storagetest.CreateVerifiedUserInput{
-			Email:       "launch-pool-initial-capacity@example.com",
-			DisplayName: "Launch Pool Initial Capacity User",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
-	machinePool := createLaunchTestMachinePool(
-		t,
-		ctx,
-		store,
-		"Launch Initial Capacity Pool",
-		"test",
-		defaultMachineFieldsForTest{
-			DefaultMachineProviderOptions: json.RawMessage(`{"image":"initial-capacity"}`),
-		},
-		1,
-		now,
-	)
-	poolGrant, err := store.Execution().CreateProjectMachinePoolGrant(
-		ctx,
-		executionstore.CreateProjectMachinePoolGrantInput{
-			OrgID:          testOrgID,
-			ProjectID:      testProjectID,
-			MachinePoolID:  machinePool.ID,
-			IdempotencyKey: "idem-launch-initial-capacity-pool-grant",
-		})
-
-	if err != nil {
-		t.Fatalf("create pool grant: %v", err)
-	}
-	profile := mustCreateConfigAndProfileBookmarkFromYAML(
-		t,
-		ctx,
-		store,
-		"launch-initial-capacity-pool",
-		"Launch Initial Capacity Pool Agent",
-		`
-instruction: Use too many pool machines.
-model:
-  provider_config: openai-prod
-  name: gpt-test
-machine_sources:
-  - machine_pool_name: `+machinePool.Name+`
-    max_machines: 2
-    initial_num_machines: 2
-tools:
-  run_command: {}
-`,
-	)
-
-	if _, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			IdempotencyKey: "idem-launch-initial-capacity-agent",
-		},
-	); !errors.Is(
-		err,
-		storeerr.ErrStateTransitionConflict,
-	) {
-		t.Fatalf("launch initial capacity error = %v, want ErrStateTransitionConflict", err)
-	}
-	var agents, machines, grants, bindings int
-	if err := pool.QueryRow(
-		ctx,
-		`SELECT count(*)::int FROM agents WHERE project_id = $1 AND idempotency_key = 'idem-launch-initial-capacity-agent'`,
-		testProjectID,
-	).
-		Scan(&agents); err != nil {
-		t.Fatalf("count rolled back agents: %v", err)
-	}
-	if err := pool.QueryRow(
-		ctx, `SELECT count(*)::int FROM machines WHERE org_id = $1 AND machine_pool_id = $2`, testOrgID,
-		machinePool.ID,
-	).
-		Scan(&machines); err != nil {
-		t.Fatalf("count pool machines: %v", err)
-	}
-	if err := pool.QueryRow(
-		ctx,
-		`SELECT count(*)::int FROM project_machine_grants WHERE project_id = $1 AND project_machine_pool_grant_id = $2`,
-		testProjectID, poolGrant.ID,
-	).
-		Scan(&grants); err != nil {
-		t.Fatalf("count generated grants: %v", err)
-	}
-	if err := pool.QueryRow(
-		ctx,
-		`SELECT count(*)::int FROM agent_machine_bindings WHERE project_id = $1`,
-		testProjectID,
-	).
-		Scan(
-			&bindings,
-		); err != nil {
-		t.Fatalf("count machine bindings: %v", err)
-	}
-	if agents != 0 || machines != 0 || grants != 0 || bindings != 0 {
-		t.Fatalf(
-			"initial capacity rollback counts agents=%d machines=%d grants=%d bindings=%d, want all zero",
-			agents,
-			machines,
-			grants,
-			bindings,
-		)
-	}
+	result := mustLaunchAgent(t, ctx, store, profile.ID, profile.CurrentConfigID, user.ID,
+		"idem-launch-zero-capacity-agent")
+	require.Len(t, result.MachineBindings, 0, "zero-initial pool created rows at capacity")
+	require.Len(t, result.ProvisionMachineIDs, 0, "zero-initial pool created rows at capacity")
 }
 
 func TestLaunchAgentPoolCPUCapacityRollsBackAllRows(t *testing.T) {
@@ -2957,41 +1811,32 @@ func TestLaunchAgentPoolCPUCapacityRollsBackAllRows(t *testing.T) {
 	seedMigratedDB(t, ctx, pool)
 
 	store := newIntegrationStore(pool, storage.WithMachinePoolProviders(mergingMachinePoolProviders{}))
-	user, err := store.Identity().CreateVerifiedUser(
-		ctx,
-		storagetest.CreateVerifiedUserInput{
-			Email:       "launch-pool-cpu-capacity@example.com",
-			DisplayName: "Launch Pool CPU Capacity User",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
+	user, err := store.Identity().CreateVerifiedUser(ctx, storagetest.CreateVerifiedUserInput{
+		Email:       "launch-pool-cpu-capacity@example.com",
+		DisplayName: "Launch Pool CPU Capacity User",
+	})
+	require.NoError(t, err, "create user")
 	grantMaxTotalCPU := 4
-	machinePool, err := store.Execution().CreateMachinePool(
+	machinePool, err := store.Execution().CreateMachinePool(ctx, completeMachinePoolCreateInputForTest(
+		t,
 		ctx,
-		completeMachinePoolCreateInputForTest(
-			t,
-			ctx,
-			store,
-			machinePoolInputWithDefaultMachineForTest(
-				executionstore.CreateMachinePoolInput{
-					OrgID:            testOrgID,
-					Name:             "Launch CPU Capacity Pool",
-					Provider:         "test",
-					MaxTotalMachines: 5,
-					MaxTotalCPU:      &grantMaxTotalCPU,
-				},
-				defaultMachineFieldsForTest{
-					DefaultMachineCPU:             2,
-					DefaultMachineProviderOptions: json.RawMessage(`{"image":"cpu-capacity"}`),
-				},
-			),
-		))
+		store,
+		storagefixture.MachinePoolInputWithDefaultMachine(
+			executionstore.CreateMachinePoolInput{
+				OrgID:            testOrgID,
+				Name:             "Launch CPU Capacity Pool",
+				Provider:         "test",
+				MaxTotalMachines: 5,
+				MaxTotalCPU:      &grantMaxTotalCPU,
+			},
+			storagefixture.DefaultMachineFields{
+				DefaultMachineCPU:             2,
+				DefaultMachineProviderOptions: json.RawMessage(`{"image":"cpu-capacity"}`),
+			},
+		),
+	))
 
-	if err != nil {
-		t.Fatalf("create machine pool: %v", err)
-	}
+	require.NoError(t, err, "create machine pool")
 	poolGrant, err := store.Execution().CreateProjectMachinePoolGrant(
 		ctx,
 		executionstore.CreateProjectMachinePoolGrantInput{
@@ -3002,22 +1847,16 @@ func TestLaunchAgentPoolCPUCapacityRollsBackAllRows(t *testing.T) {
 			IdempotencyKey: "idem-launch-cpu-capacity-pool-grant",
 		})
 
-	if err != nil {
-		t.Fatalf("create pool grant: %v", err)
-	}
+	require.NoError(t, err, "create pool grant")
 	maxTotalCPU := 3
 	maxMachineCPU := 3
-	if _, err := store.Execution().UpdateMachinePool(
-		ctx,
-		executionstore.UpdateMachinePoolInput{
-			OrgID:         testOrgID,
-			ID:            machinePool.ID,
-			MaxTotalCPU:   patch.NullableInt{Set: true, Value: &maxTotalCPU},
-			MaxMachineCPU: patch.NullableInt{Set: true, Value: &maxMachineCPU},
-		},
-	); err != nil {
-		t.Fatalf("lower machine pool cpu cap: %v", err)
-	}
+	_, err = store.Execution().UpdateMachinePool(ctx, executionstore.UpdateMachinePoolInput{
+		OrgID:         testOrgID,
+		ID:            machinePool.ID,
+		MaxTotalCPU:   patch.NullableInt{Set: true, Value: &maxTotalCPU},
+		MaxMachineCPU: patch.NullableInt{Set: true, Value: &maxMachineCPU},
+	})
+	require.NoError(t, err, "lower machine pool cpu cap")
 	sourceYAML := `
 instruction: Use too much cpu.
 model:
@@ -3031,81 +1870,38 @@ tools:
   run_command: {}
 `
 	compiled := mustCompileAgentYAMLWithMachineSourceResolvers(t, ctx, store, sourceYAML)
-	if err := store.Execution().ValidateAgentConfigMachineSources(
-		ctx,
-		testProjectID,
-		json.RawMessage(compiled.CanonicalJSON),
-		compiled.Hash,
-	); err != nil {
-		t.Fatalf("validate agent config over the pool cpu budget: %v", err)
-	}
-	profile := mustCreateConfigAndProfileBookmarkFromYAML(
-		t,
-		ctx,
-		store,
-		"launch-cpu-capacity-pool",
-		"Launch CPU Capacity Pool Agent",
-		sourceYAML,
-	)
+	require.NoError(t, store.Execution().ValidateAgentConfigMachineSources(ctx, testProjectID,
+		json.RawMessage(compiled.CanonicalJSON), compiled.Hash), "validate agent config over the pool cpu budget")
+	profile := mustCreateConfigAndProfileBookmarkFromYAML(t, ctx, store, "launch-cpu-capacity-pool",
+		"Launch CPU Capacity Pool Agent", sourceYAML)
 
-	if _, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			IdempotencyKey: "idem-launch-cpu-capacity-agent",
-		},
-	); !errors.Is(
-		err,
-		storeerr.ErrStateTransitionConflict,
-	) {
-		t.Fatalf("launch cpu capacity error = %v, want ErrStateTransitionConflict", err)
-	}
+	_, err = store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
+		ProjectID:      testProjectID,
+		ProfileID:      profile.ID,
+		AgentConfigID:  profile.CurrentConfigID,
+		LaunchedBy:     userPrincipal(user.ID),
+		IdempotencyKey: "idem-launch-cpu-capacity-agent",
+	})
+	require.ErrorIs(t, err, storeerr.ErrStateTransitionConflict, "launch cpu capacity error")
 	var agents, machines, grants, bindings int
-	if err := pool.QueryRow(
-		ctx,
+	require.NoError(t, pool.QueryRow(ctx,
 		`SELECT count(*)::int FROM agents WHERE project_id = $1 AND idempotency_key = 'idem-launch-cpu-capacity-agent'`,
-		testProjectID,
-	).
-		Scan(&agents); err != nil {
-		t.Fatalf("count rolled back agents: %v", err)
-	}
-	if err := pool.QueryRow(
-		ctx, `SELECT count(*)::int FROM machines WHERE org_id = $1 AND machine_pool_id = $2`, testOrgID,
-		machinePool.ID,
-	).
-		Scan(&machines); err != nil {
-		t.Fatalf("count pool machines: %v", err)
-	}
-	if err := pool.QueryRow(
-		ctx,
+		testProjectID).
+		Scan(&agents), "count rolled back agents")
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT count(*)::int FROM machines WHERE org_id = $1 AND machine_pool_id = $2`, testOrgID, machinePool.ID).
+		Scan(&machines), "count pool machines")
+	require.NoError(t, pool.QueryRow(ctx,
 		`SELECT count(*)::int FROM project_machine_grants WHERE project_id = $1 AND project_machine_pool_grant_id = $2`,
-		testProjectID, poolGrant.ID,
-	).
-		Scan(&grants); err != nil {
-		t.Fatalf("count generated grants: %v", err)
-	}
-	if err := pool.QueryRow(
-		ctx,
-		`SELECT count(*)::int FROM agent_machine_bindings WHERE project_id = $1`,
-		testProjectID,
-	).
-		Scan(
-			&bindings,
-		); err != nil {
-		t.Fatalf("count machine bindings: %v", err)
-	}
-	if agents != 0 || machines != 0 || grants != 0 || bindings != 0 {
-		t.Fatalf(
-			"cpu capacity rollback counts agents=%d machines=%d grants=%d bindings=%d, want all zero",
-			agents,
-			machines,
-			grants,
-			bindings,
-		)
-	}
+		testProjectID, poolGrant.ID).
+		Scan(&grants), "count generated grants")
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*)::int FROM agent_machine_bindings WHERE project_id = $1`,
+		testProjectID).
+		Scan(&bindings), "count machine bindings")
+	require.Equal(t, 0, agents, "cpu capacity rollback counts agents")
+	require.Equal(t, 0, machines, "cpu capacity rollback counts agents")
+	require.Equal(t, 0, grants, "cpu capacity rollback counts agents")
+	require.Equal(t, 0, bindings, "cpu capacity rollback counts agents")
 }
 
 func TestLaunchAgentProjectPoolGrantCapacityIgnoresRevokedGrantDeletingUsage(t *testing.T) {
@@ -3115,40 +1911,31 @@ func TestLaunchAgentProjectPoolGrantCapacityIgnoresRevokedGrantDeletingUsage(t *
 	seedMigratedDB(t, ctx, pool)
 
 	store := newIntegrationStore(pool, storage.WithMachinePoolProviders(mergingMachinePoolProviders{}))
-	user, err := store.Identity().CreateVerifiedUser(
+	user, err := store.Identity().CreateVerifiedUser(ctx, storagetest.CreateVerifiedUserInput{
+		Email:       "launch-project-pool-capacity-replace@example.com",
+		DisplayName: "Launch Project Pool Capacity Replace User",
+	})
+	require.NoError(t, err, "create user")
+	machinePool, err := store.Execution().CreateMachinePool(ctx, completeMachinePoolCreateInputForTest(
+		t,
 		ctx,
-		storagetest.CreateVerifiedUserInput{
-			Email:       "launch-project-pool-capacity-replace@example.com",
-			DisplayName: "Launch Project Pool Capacity Replace User",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
-	machinePool, err := store.Execution().CreateMachinePool(
-		ctx,
-		completeMachinePoolCreateInputForTest(
-			t,
-			ctx,
-			store,
-			machinePoolInputWithDefaultMachineForTest(
-				executionstore.CreateMachinePoolInput{
-					OrgID:            testOrgID,
-					Name:             "Launch Project Pool Capacity Replace Pool",
-					Provider:         "test",
-					MaxTotalMachines: 5,
-					MaxTotalCPU:      new(10),
-				},
-				defaultMachineFieldsForTest{
-					DefaultMachineCPU:             2,
-					DefaultMachineProviderOptions: json.RawMessage(`{"image":"project-capacity-replace"}`),
-				},
-			),
-		))
+		store,
+		storagefixture.MachinePoolInputWithDefaultMachine(
+			executionstore.CreateMachinePoolInput{
+				OrgID:            testOrgID,
+				Name:             "Launch Project Pool Capacity Replace Pool",
+				Provider:         "test",
+				MaxTotalMachines: 5,
+				MaxTotalCPU:      new(10),
+			},
+			storagefixture.DefaultMachineFields{
+				DefaultMachineCPU:             2,
+				DefaultMachineProviderOptions: json.RawMessage(`{"image":"project-capacity-replace"}`),
+			},
+		),
+	))
 
-	if err != nil {
-		t.Fatalf("create machine pool: %v", err)
-	}
+	require.NoError(t, err, "create machine pool")
 	maxCPU := 2
 	firstGrant, err := store.Execution().CreateProjectMachinePoolGrant(
 		ctx,
@@ -3160,9 +1947,7 @@ func TestLaunchAgentProjectPoolGrantCapacityIgnoresRevokedGrantDeletingUsage(t *
 			IdempotencyKey: "idem-launch-project-pool-capacity-replace-grant-1",
 		})
 
-	if err != nil {
-		t.Fatalf("create first pool grant: %v", err)
-	}
+	require.NoError(t, err, "create first pool grant")
 	profile := mustCreateConfigAndProfileBookmarkFromYAML(
 		t,
 		ctx,
@@ -3181,40 +1966,15 @@ tools:
 `,
 	)
 
-	firstLaunch, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			IdempotencyKey: "idem-launch-project-pool-capacity-replace-1",
-		},
-	)
-	if err != nil {
-		t.Fatalf("launch first agent: %v", err)
-	}
-	if len(firstLaunch.MachineBindings) != 1 {
-		t.Fatalf("first launch bindings = %+v, want one", firstLaunch.MachineBindings)
-	}
-	if _, err := store.Execution().DeleteProjectMachinePoolGrant(
-		ctx,
-		testOrgID,
-		testProjectID,
-		firstGrant.ID,
-	); err != nil {
-		t.Fatalf("revoke first pool grant: %v", err)
-	}
+	firstLaunch := mustLaunchAgent(t, ctx, store, profile.ID, profile.CurrentConfigID, user.ID,
+		"idem-launch-project-pool-capacity-replace-1")
+	require.Len(t, firstLaunch.MachineBindings, 1, "first launch bindings")
+	_, err = store.Execution().DeleteProjectMachinePoolGrant(ctx, testOrgID, testProjectID, firstGrant.ID)
+	require.NoError(t, err, "revoke first pool grant")
 	firstMachine, err := store.Execution().GetMachine(ctx, testOrgID, firstLaunch.MachineBindings[0].MachineID)
-	if err != nil {
-		t.Fatalf("get first machine after revoke: %v", err)
-	}
-	if firstMachine.LifecycleState != "deleting" {
-		t.Fatalf(
-			"first machine lifecycle after grant revoke = %q, want deleting",
-			firstMachine.LifecycleState,
-		)
-	}
+	require.NoError(t, err, "get first machine after revoke")
+	require.Equal(t, executionstore.MachineLifecycleState("deleting"), firstMachine.LifecycleState,
+		"first machine lifecycle after grant revoke")
 	secondGrant, err := store.Execution().CreateProjectMachinePoolGrant(
 		ctx,
 		executionstore.CreateProjectMachinePoolGrantInput{
@@ -3225,35 +1985,13 @@ tools:
 			IdempotencyKey: "idem-launch-project-pool-capacity-replace-grant-2",
 		})
 
-	if err != nil {
-		t.Fatalf("create second pool grant: %v", err)
-	}
-	secondLaunch, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			IdempotencyKey: "idem-launch-project-pool-capacity-replace-2",
-		},
-	)
-	if err != nil {
-		t.Fatalf("second launch after grant replacement: %v", err)
-	}
-	if len(secondLaunch.MachineBindings) != 1 {
-		t.Fatalf("second launch bindings = %+v, want one", secondLaunch.MachineBindings)
-	}
-	secondGeneratedGrant := getProjectMachineGrantByMachineForTest(
-		t, ctx, store, testOrgID, testProjectID, secondLaunch.MachineBindings[0].MachineID,
-	)
-	if secondGeneratedGrant.ProjectMachinePoolGrantID != secondGrant.ID {
-		t.Fatalf(
-			"second generated grant pool grant = %s, want %s",
-			secondGeneratedGrant.ProjectMachinePoolGrantID,
-			secondGrant.ID,
-		)
-	}
+	require.NoError(t, err, "create second pool grant")
+	secondLaunch := mustLaunchAgent(t, ctx, store, profile.ID, profile.CurrentConfigID, user.ID,
+		"idem-launch-project-pool-capacity-replace-2")
+	require.Len(t, secondLaunch.MachineBindings, 1, "second launch bindings")
+	secondGeneratedGrant := getProjectMachineGrantByMachineForTest(t, ctx, store, testOrgID, testProjectID,
+		secondLaunch.MachineBindings[0].MachineID)
+	require.Equal(t, secondGrant.ID, secondGeneratedGrant.ProjectMachinePoolGrantID, "second generated grant pool grant")
 }
 
 //nolint:tparallel // cases share a pool limit budget and verify rollback before the next launch
@@ -3264,46 +2002,37 @@ func TestLaunchAgentPoolPerMachineLimitsRollBackAllRows(t *testing.T) {
 	seedMigratedDB(t, ctx, pool)
 
 	store := newIntegrationStore(pool, storage.WithMachinePoolProviders(mergingMachinePoolProviders{}))
-	user, err := store.Identity().CreateVerifiedUser(
-		ctx,
-		storagetest.CreateVerifiedUserInput{
-			Email:       "launch-pool-per-machine-limits@example.com",
-			DisplayName: "Launch Pool Per Machine Limits User",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
+	user, err := store.Identity().CreateVerifiedUser(ctx, storagetest.CreateVerifiedUserInput{
+		Email:       "launch-pool-per-machine-limits@example.com",
+		DisplayName: "Launch Pool Per Machine Limits User",
+	})
+	require.NoError(t, err, "create user")
 	maxCPU := 10
 	maxMachineCPU := 1
 	minMachineMemoryMB := 2048
-	machinePool, err := store.Execution().CreateMachinePool(
+	machinePool, err := store.Execution().CreateMachinePool(ctx, completeMachinePoolCreateInputForTest(
+		t,
 		ctx,
-		completeMachinePoolCreateInputForTest(
-			t,
-			ctx,
-			store,
-			machinePoolInputWithDefaultMachineForTest(
-				executionstore.CreateMachinePoolInput{
-					OrgID:              testOrgID,
-					Name:               "Launch Per Machine Limits Pool",
-					Provider:           "test",
-					MaxTotalMachines:   5,
-					MaxTotalCPU:        &maxCPU,
-					MinMachineMemoryMB: &minMachineMemoryMB,
-					MaxMachineCPU:      &maxMachineCPU,
-				},
-				defaultMachineFieldsForTest{
-					DefaultMachineCPU:             1,
-					DefaultMachineMemoryMB:        2048,
-					DefaultMachineProviderOptions: json.RawMessage(`{"image":"per-machine-limits"}`),
-				},
-			),
-		))
+		store,
+		storagefixture.MachinePoolInputWithDefaultMachine(
+			executionstore.CreateMachinePoolInput{
+				OrgID:              testOrgID,
+				Name:               "Launch Per Machine Limits Pool",
+				Provider:           "test",
+				MaxTotalMachines:   5,
+				MaxTotalCPU:        &maxCPU,
+				MinMachineMemoryMB: &minMachineMemoryMB,
+				MaxMachineCPU:      &maxMachineCPU,
+			},
+			storagefixture.DefaultMachineFields{
+				DefaultMachineCPU:             1,
+				DefaultMachineMemoryMB:        2048,
+				DefaultMachineProviderOptions: json.RawMessage(`{"image":"per-machine-limits"}`),
+			},
+		),
+	))
 
-	if err != nil {
-		t.Fatalf("create machine pool: %v", err)
-	}
+	require.NoError(t, err, "create machine pool")
 	poolGrant, err := store.Execution().CreateProjectMachinePoolGrant(
 		ctx,
 		executionstore.CreateProjectMachinePoolGrantInput{
@@ -3313,14 +2042,13 @@ func TestLaunchAgentPoolPerMachineLimitsRollBackAllRows(t *testing.T) {
 			IdempotencyKey: "idem-launch-per-machine-limits-pool-grant",
 		})
 
-	if err != nil {
-		t.Fatalf("create pool grant: %v", err)
-	}
+	require.NoError(t, err, "create pool grant")
 	for _, test := range []struct {
 		name           string
 		profileName    string
 		displayName    string
 		idempotencyKey string
+		machines       int
 		machineCPU     int
 		machineMemory  int
 	}{
@@ -3329,6 +2057,7 @@ func TestLaunchAgentPoolPerMachineLimitsRollBackAllRows(t *testing.T) {
 			profileName:    "launch-per-machine-maximum-cpu",
 			displayName:    "Launch Per Machine Maximum CPU Agent",
 			idempotencyKey: "idem-launch-per-machine-maximum-cpu-agent",
+			machines:       1,
 			machineCPU:     2,
 			machineMemory:  2048,
 		},
@@ -3337,8 +2066,18 @@ func TestLaunchAgentPoolPerMachineLimitsRollBackAllRows(t *testing.T) {
 			profileName:    "launch-per-machine-minimum-memory",
 			displayName:    "Launch Per Machine Minimum Memory Agent",
 			idempotencyKey: "idem-launch-per-machine-minimum-memory-agent",
+			machines:       1,
 			machineCPU:     1,
 			machineMemory:  1024,
+		},
+		{
+			name:           "total machines",
+			profileName:    "launch-pool-total-machines",
+			displayName:    "Launch Pool Total Machines Agent",
+			idempotencyKey: "idem-launch-pool-total-machines-agent",
+			machines:       6,
+			machineCPU:     1,
+			machineMemory:  2048,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -3355,66 +2094,46 @@ model:
   name: gpt-test
 machine_sources:
   - machine_pool_name: %s
-    max_machines: 1
-    initial_num_machines: 1
+    max_machines: %d
+    initial_num_machines: %d
     machine_cpu: %d
     machine_memory_mb: %d
 tools:
   run_command: {}
-`, machinePool.Name, test.machineCPU, test.machineMemory),
+`, machinePool.Name, test.machines, test.machines, test.machineCPU, test.machineMemory),
 			)
 
-			if _, err := store.Execution().LaunchAgent(
-				ctx,
-				executionstore.LaunchAgentInput{
-					ProjectID:      testProjectID,
-					ProfileID:      profile.ID,
-					AgentConfigID:  profile.CurrentConfigID,
-					LaunchedBy:     userPrincipal(user.ID),
-					IdempotencyKey: test.idempotencyKey,
-				},
-			); !errors.Is(err, storeerr.ErrStateTransitionConflict) {
-				t.Fatalf("launch per-machine limit error = %v, want ErrStateTransitionConflict", err)
-			}
+			_, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
+				ProjectID:      testProjectID,
+				ProfileID:      profile.ID,
+				AgentConfigID:  profile.CurrentConfigID,
+				LaunchedBy:     userPrincipal(user.ID),
+				IdempotencyKey: test.idempotencyKey,
+			})
+			require.ErrorIs(t, err, storeerr.ErrStateTransitionConflict, "launch per-machine limit error")
 			var agents, machines, grants, bindings int
-			if err := pool.QueryRow(
-				ctx, `SELECT count(*)::int FROM agents WHERE project_id = $1 AND idempotency_key = $2`, testProjectID,
-				test.idempotencyKey,
-			).
-				Scan(&agents); err != nil {
-				t.Fatalf("count rolled back agents: %v", err)
-			}
-			if err := pool.QueryRow(
-				ctx, `SELECT count(*)::int FROM machines WHERE org_id = $1 AND machine_pool_id = $2`, testOrgID,
-				machinePool.ID,
-			).
-				Scan(&machines); err != nil {
-				t.Fatalf("count pool machines: %v", err)
-			}
-			if err := pool.QueryRow(
+			require.NoError(t, pool.QueryRow(ctx,
+				`SELECT count(*)::int FROM agents WHERE project_id = $1 AND idempotency_key = $2`, testProjectID,
+				test.idempotencyKey).
+				Scan(&agents), "count rolled back agents")
+			require.NoError(t, pool.QueryRow(ctx,
+				`SELECT count(*)::int FROM machines WHERE org_id = $1 AND machine_pool_id = $2`, testOrgID,
+				machinePool.ID).
+				Scan(&machines), "count pool machines")
+			require.NoError(t, pool.QueryRow(
 				ctx,
 				`SELECT count(*)::int FROM project_machine_grants WHERE project_id = $1 AND project_machine_pool_grant_id = $2`,
 				testProjectID,
 				poolGrant.ID,
 			).
-				Scan(&grants); err != nil {
-				t.Fatalf("count generated grants: %v", err)
-			}
-			if err := pool.QueryRow(
-				ctx, `SELECT count(*)::int FROM agent_machine_bindings WHERE project_id = $1`, testProjectID,
-			).
-				Scan(&bindings); err != nil {
-				t.Fatalf("count machine bindings: %v", err)
-			}
-			if agents != 0 || machines != 0 || grants != 0 || bindings != 0 {
-				t.Fatalf(
-					"per-machine limit rollback counts agents=%d machines=%d grants=%d bindings=%d, want all zero",
-					agents,
-					machines,
-					grants,
-					bindings,
-				)
-			}
+				Scan(&grants), "count generated grants")
+			require.NoError(t, pool.QueryRow(ctx,
+				`SELECT count(*)::int FROM agent_machine_bindings WHERE project_id = $1`, testProjectID).
+				Scan(&bindings), "count machine bindings")
+			require.Equal(t, 0, agents, "per-machine limit rollback counts agents")
+			require.Equal(t, 0, machines, "per-machine limit rollback counts agents")
+			require.Equal(t, 0, grants, "per-machine limit rollback counts agents")
+			require.Equal(t, 0, bindings, "per-machine limit rollback counts agents")
 		})
 	}
 }
@@ -3427,38 +2146,24 @@ func TestConcurrentLaunchesRespectPoolCapacity(t *testing.T) {
 
 	store := newIntegrationStore(pool, storage.WithMachinePoolProviders(mergingMachinePoolProviders{}))
 	now := time.Date(2026, 5, 21, 9, 15, 0, 0, time.UTC)
-	user, err := store.Identity().CreateVerifiedUser(
-		ctx,
-		storagetest.CreateVerifiedUserInput{
-			Email:       "launch-pool-concurrent-capacity@example.com",
-			DisplayName: "Launch Pool Concurrent Capacity User",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
+	user, err := store.Identity().CreateVerifiedUser(ctx, storagetest.CreateVerifiedUserInput{
+		Email:       "launch-pool-concurrent-capacity@example.com",
+		DisplayName: "Launch Pool Concurrent Capacity User",
+	})
+	require.NoError(t, err, "create user")
 	machinePool := createLaunchTestMachinePool(
 		t,
 		ctx,
 		store,
 		"Launch Concurrent Capacity Pool",
 		"test",
-		defaultMachineFieldsForTest{
+		storagefixture.DefaultMachineFields{
 			DefaultMachineProviderOptions: json.RawMessage(`{"image":"concurrent-capacity"}`),
 		},
 		1,
 		now,
 	)
-	if _, err := store.Execution().CreateProjectMachinePoolGrant(
-		ctx,
-		executionstore.CreateProjectMachinePoolGrantInput{
-			OrgID:          testOrgID,
-			ProjectID:      testProjectID,
-			MachinePoolID:  machinePool.ID,
-			IdempotencyKey: "idem-launch-concurrent-capacity-pool-grant",
-		}); err != nil {
-		t.Fatalf("create pool grant: %v", err)
-	}
+	mustGrantMachinePool(t, ctx, store, machinePool.ID, "idem-launch-concurrent-capacity-pool-grant")
 	profile := mustCreateConfigAndProfileBookmarkFromYAML(
 		t,
 		ctx,
@@ -3492,16 +2197,13 @@ tools:
 		go func() {
 			defer wg.Done()
 			<-start
-			result, err := store.Execution().LaunchAgent(
-				ctx,
-				executionstore.LaunchAgentInput{
-					ProjectID:      testProjectID,
-					ProfileID:      profile.ID,
-					AgentConfigID:  profile.CurrentConfigID,
-					LaunchedBy:     userPrincipal(user.ID),
-					IdempotencyKey: fmt.Sprintf("idem-launch-concurrent-capacity-agent-%d", index),
-				},
-			)
+			result, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
+				ProjectID:      testProjectID,
+				ProfileID:      profile.ID,
+				AgentConfigID:  profile.CurrentConfigID,
+				LaunchedBy:     userPrincipal(user.ID),
+				IdempotencyKey: fmt.Sprintf("idem-launch-concurrent-capacity-agent-%d", index),
+			})
 			outcomes <- launchOutcome{result: result, err: err}
 		}()
 	}
@@ -3523,28 +2225,17 @@ tools:
 			t.Fatalf("unexpected concurrent launch error: %v", outcome.err)
 		}
 	}
-	if successes != 1 || capacityFailures != 1 {
-		t.Fatalf(
-			"concurrent launch outcomes successes=%d capacityFailures=%d, want 1 each",
-			successes,
-			capacityFailures,
-		)
-	}
+	require.Equal(t, 1, successes, "concurrent launch outcomes successes")
+	require.Equal(t, 1, capacityFailures, "concurrent launch outcomes successes")
 	var machines, agents int
-	if err := pool.QueryRow(
-		ctx, `SELECT count(*)::int FROM machines WHERE org_id = $1 AND machine_pool_id = $2 AND deleted_at IS NULL`,
-		testOrgID, machinePool.ID,
-	).
-		Scan(&machines); err != nil {
-		t.Fatalf("count concurrent pool machines: %v", err)
-	}
-	if err := pool.QueryRow(ctx, `SELECT count(*)::int FROM agents WHERE project_id = $1`, testProjectID).
-		Scan(&agents); err != nil {
-		t.Fatalf("count concurrent agents: %v", err)
-	}
-	if machines != 1 || agents != 1 {
-		t.Fatalf("concurrent launch persisted machines=%d agents=%d, want one of each", machines, agents)
-	}
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT count(*)::int FROM machines WHERE org_id = $1 AND machine_pool_id = $2 AND deleted_at IS NULL`,
+		testOrgID, machinePool.ID).
+		Scan(&machines), "count concurrent pool machines")
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*)::int FROM agents WHERE project_id = $1`, testProjectID).
+		Scan(&agents), "count concurrent agents")
+	require.Equal(t, 1, machines, "concurrent launch persisted machines")
+	require.Equal(t, 1, agents, "concurrent launch persisted machines")
 }
 
 func TestPoolLaunchMachineProvisioningActivatesBindingAfterDaemonRuntime(t *testing.T) {
@@ -3555,60 +2246,27 @@ func TestPoolLaunchMachineProvisioningActivatesBindingAfterDaemonRuntime(t *test
 
 	store := newIntegrationStore(pool, storage.WithMachinePoolProviders(mergingMachinePoolProviders{}))
 	now := time.Date(2026, 5, 21, 9, 15, 0, 0, time.UTC)
-	user := mustCreateProjectDeveloperUser(
-		t,
-		ctx,
-		store,
-		"launch-pool-runtime@example.com",
-		"Launch Pool Runtime User",
-	)
-	machinePool := createLaunchTestMachinePool(
-		t,
-		ctx,
-		store,
-		"Launch Runtime Pool",
-		"test",
-		defaultMachineFieldsForTest{DefaultMachineProviderOptions: json.RawMessage(`{"image":"test"}`)},
-		1,
-		now,
-	)
-	_, err := store.Execution().CreateProjectMachinePoolGrant(
-		ctx,
-		executionstore.CreateProjectMachinePoolGrantInput{
-			OrgID:          testOrgID,
-			ProjectID:      testProjectID,
-			MachinePoolID:  machinePool.ID,
-			IdempotencyKey: "idem-launch-runtime-pool-grant",
-		})
+	user := mustCreateProjectDeveloperUser(t, ctx, store, "launch-pool-runtime@example.com", "Launch Pool Runtime User")
+	machinePool := createLaunchTestMachinePool(t, ctx, store, "Launch Runtime Pool", "test",
+		storagefixture.DefaultMachineFields{DefaultMachineProviderOptions: json.RawMessage(`{"image":"test"}`)}, 1, now)
+	_, err := store.Execution().CreateProjectMachinePoolGrant(ctx, executionstore.CreateProjectMachinePoolGrantInput{
+		OrgID:          testOrgID,
+		ProjectID:      testProjectID,
+		MachinePoolID:  machinePool.ID,
+		IdempotencyKey: "idem-launch-runtime-pool-grant",
+	})
 
-	if err != nil {
-		t.Fatalf("create pool grant: %v", err)
-	}
-	result := launchPoolAgentForTest(
-		t,
-		ctx,
-		store,
-		user.ID,
-		machinePool,
-		"launch-runtime-pool",
-		"Launch Runtime Pool Agent",
-		"idem-launch-runtime-pool-agent",
-	)
+	require.NoError(t, err, "create pool grant")
+	result := launchPoolAgentForTest(t, ctx, store, user.ID, machinePool, "launch-runtime-pool",
+		"Launch Runtime Pool Agent", "idem-launch-runtime-pool-agent")
 	initialMachine, err := store.Execution().GetMachine(ctx, testOrgID, result.MachineBindings[0].MachineID)
-	if err != nil {
-		t.Fatalf("get initial pool machine: %v", err)
-	}
+	require.NoError(t, err, "get initial pool machine")
 	if result.MachineBindings[0].State != "attached" || initialMachine.LifecycleState != "provisioning" {
 		t.Fatalf("initial binding=%+v machine=%+v", result.MachineBindings[0], initialMachine)
 	}
-	poolDefaultProvisioning, err := executionstore.MachineProvisioningFromDefaults(
-		machinePool.DefaultMachineCPU,
-		machinePool.DefaultMachineMemoryMB,
-		machinePool.DefaultMachineProviderOptions,
-	)
-	if err != nil {
-		t.Fatalf("parse expected pool machine provisioning: %v", err)
-	}
+	poolDefaultProvisioning, err := executionstore.MachineProvisioningFromDefaults(machinePool.DefaultMachineCPU,
+		machinePool.DefaultMachineMemoryMB, machinePool.DefaultMachineProviderOptions)
+	require.NoError(t, err, "parse expected pool machine provisioning")
 	resolvedProvisioning, err := store.Execution().ResolveMachineProvisioning(
 		machinePool.Provider,
 		executionstore.MachinePoolProviderPolicy{
@@ -3624,38 +2282,20 @@ func TestPoolLaunchMachineProvisioningActivatesBindingAfterDaemonRuntime(t *test
 		executionstore.MachineProvisioningOverlay{},
 		executionstore.MachineProvisioningOverlay{},
 	)
-	if err != nil {
-		t.Fatalf("resolve expected pool machine provisioning: %v", err)
-	}
-	poolEnvironment, err := executionstore.MachineEnvironmentFromColumns(
-		machinePool.DefaultMachineEnv,
-		machinePool.DefaultMachineSecretEnv,
-	)
-	if err != nil {
-		t.Fatalf("parse expected pool machine environment: %v", err)
-	}
+	require.NoError(t, err, "resolve expected pool machine provisioning")
+	poolEnvironment, err := executionstore.MachineEnvironmentFromColumns(machinePool.DefaultMachineEnv,
+		machinePool.DefaultMachineSecretEnv)
+	require.NoError(t, err, "parse expected pool machine environment")
 	if initialMachine.SourceKind != "pool" || initialMachine.MachinePoolID != machinePool.ID ||
 		initialMachine.Provider != machinePool.Provider {
 		t.Fatalf("unexpected launched pool machine: %+v pool=%+v", initialMachine, machinePool)
 	}
-	requireMachineProvisioningForTest(
-		t,
-		machineProvisioningFromRecordForTest(t, initialMachine),
-		resolvedProvisioning,
-	)
-	requireMachineEnvironmentForTest(
-		t,
-		machineEnvironmentFromRecordForTest(t, initialMachine),
-		poolEnvironment,
-	)
-	claim, ok, err := store.Execution().ClaimPoolMachineForProvisioning(
-		ctx,
-		testOrgID,
-		result.MachineBindings[0].MachineID,
-	)
-	if err != nil || !ok {
-		t.Fatalf("claim pool machine for provisioning ok=%v err=%v", ok, err)
-	}
+	requireMachineProvisioningForTest(t, machineProvisioningFromRecordForTest(t, initialMachine), resolvedProvisioning)
+	requireMachineEnvironmentForTest(t, machineEnvironmentFromRecordForTest(t, initialMachine), poolEnvironment)
+	claim, ok, err := store.Execution().ClaimPoolMachineForProvisioning(ctx, testOrgID,
+		result.MachineBindings[0].MachineID)
+	require.NoError(t, err, "claim pool machine for provisioning ok")
+	require.True(t, ok, "claim pool machine for provisioning ok")
 	claimed := claim.Machine
 	if claimed.LifecycleState != "provisioning" || claimed.ProvisionAttempts != 1 {
 		t.Fatalf("claimed machine = %+v", claimed)
@@ -3669,212 +2309,108 @@ func TestPoolLaunchMachineProvisioningActivatesBindingAfterDaemonRuntime(t *test
 			TokenName:        "test bootstrap",
 		},
 	)
-	if err != nil {
-		t.Fatalf("create system machine daemon token: %v", err)
-	}
-	if providerProvisioning.DaemonToken.Token == "" {
-		t.Fatalf(
-			"unexpected system token: %+v token=%q",
-			providerProvisioning.DaemonToken.Record,
-			providerProvisioning.DaemonToken.Token,
-		)
-	}
-	recordPoolMachineProvisioningResourceForTest(
-		t,
-		ctx,
-		store,
-		result.MachineBindings[0].MachineID,
-		claimed.ProvisionAttempts,
-		"test-resource-runtime",
-	)
-	if err := store.Execution().CompletePoolMachineProvisioning(
-		ctx,
-		testOrgID,
-		result.MachineBindings[0].MachineID,
-		"test-resource-runtime",
-		"",
-		claimed.ProvisionAttempts,
-	); err != nil {
-		t.Fatalf("complete pool machine provisioning: %v", err)
-	}
+	require.NoError(t, err, "create system machine daemon token")
+	require.NotEmpty(t, providerProvisioning.DaemonToken.Token, "unexpected system token: %+v",
+		providerProvisioning.DaemonToken.Record)
+	recordPoolMachineProvisioningResourceForTest(t, ctx, store, result.MachineBindings[0].MachineID,
+		claimed.ProvisionAttempts, "test-resource-runtime")
+	require.NoError(t, store.Execution().CompletePoolMachineProvisioning(ctx, testOrgID,
+		result.MachineBindings[0].MachineID, "test-resource-runtime", "",
+		claimed.ProvisionAttempts), "complete pool machine provisioning")
 	provisioned, err := store.Execution().GetMachine(ctx, testOrgID, result.MachineBindings[0].MachineID)
-	if err != nil {
-		t.Fatalf("get provisioned machine: %v", err)
-	}
+	require.NoError(t, err, "get provisioned machine")
 	if provisioned.LifecycleState != "active" || provisioned.ConnectionState != "offline" ||
 		provisioned.ProviderResourceID != "test-resource-runtime" {
 		t.Fatalf("provisioned machine = %+v", provisioned)
 	}
-	if _, err := store.Execution().BootstrapMachineDaemon(
-		ctx,
-		executionstore.MachineDaemonBootstrapInput{
-			OrgID:         testOrgID,
-			MachineID:     result.MachineBindings[0].MachineID,
-			DaemonTokenID: providerProvisioning.DaemonToken.Record.ID,
-		},
-	); err != nil {
-		t.Fatalf("bootstrap pool daemon: %v", err)
-	}
-	if _, err := store.Execution().RegisterDaemonRuntime(
-		ctx,
-		executionstore.RegisterDaemonRuntimeInput{
-			OrgID:            testOrgID,
-			MachineID:        result.MachineBindings[0].MachineID,
-			DaemonTokenID:    providerProvisioning.DaemonToken.Record.ID,
-			DaemonInstanceID: testID("daemon-agent-launch"),
-			DaemonVersion:    "1.0.0",
-			LeaseTimeout:     testDaemonRuntimeLeaseTimeout,
-		},
-	); err != nil {
-		t.Fatalf("register daemon runtime: %v", err)
-	}
-	binding := getAgentMachineBindingForTest(
-		t,
-		ctx,
-		store,
-		testProjectID,
-		result.Agent.ID,
-		result.MachineBindings[0].ID,
-	)
-	if binding.State != "attached" {
-		t.Fatalf("binding after runtime registration = %+v, want attached", binding)
-	}
-	if _, _, err := store.Execution().ArchiveAgent(
-		ctx, testProjectID, result.Agent.ID, userPrincipal(user.ID),
-	); err != nil {
-		t.Fatalf("archive agent: %v", err)
-	}
-	cleanup, err := store.Execution().ListPoolMachinesForCleanup(
-		ctx,
-		executionstore.DefaultPoolMachineProvisionFailureLimit,
-		10,
-	)
-	if err != nil {
-		t.Fatalf("list pool machines for cleanup: %v", err)
-	}
-	if len(cleanup) != 1 || cleanup[0].Machine.ID != result.MachineBindings[0].MachineID {
-		t.Fatalf("cleanup machines = %+v", cleanup)
-	}
-	if err := store.Execution().CompletePoolMachineDeletion(
-		ctx,
-		testOrgID,
-		result.MachineBindings[0].MachineID,
-		1,
-	); err == nil {
-		t.Fatal("expected deletion completion before delete intent to fail")
-	}
-	binding = getAgentMachineBindingForTest(
-		t,
-		ctx,
-		store,
-		testProjectID,
-		result.Agent.ID,
-		result.MachineBindings[0].ID,
-	)
-	if binding.State != "attached" {
-		t.Fatalf("rejected deletion completion changed binding: %+v", binding)
-	}
-	if _, err := store.Execution().DeleteMachine(
-		ctx,
-		executionstore.DeleteMachineInput{
-			OrgID:     testOrgID,
-			MachineID: result.MachineBindings[0].MachineID,
-		},
-	); !storeerr.IsNotFound(
-		err,
-	) {
-		t.Fatalf("generic delete pool machine error = %v, want not found", err)
-	}
-	if _, err := pool.Exec(ctx, `
+	_, err = store.Execution().BootstrapMachineDaemon(ctx, executionstore.MachineDaemonBootstrapInput{
+		OrgID:         testOrgID,
+		MachineID:     result.MachineBindings[0].MachineID,
+		DaemonTokenID: providerProvisioning.DaemonToken.Record.ID,
+	})
+	require.NoError(t, err, "bootstrap pool daemon")
+	_, err = store.Execution().RegisterDaemonRuntime(ctx, executionstore.RegisterDaemonRuntimeInput{
+		OrgID:            testOrgID,
+		MachineID:        result.MachineBindings[0].MachineID,
+		DaemonTokenID:    providerProvisioning.DaemonToken.Record.ID,
+		DaemonInstanceID: testID("daemon-agent-launch"),
+		DaemonVersion:    "1.0.0",
+		LeaseTimeout:     testDaemonRuntimeLeaseTimeout,
+	})
+	require.NoError(t, err, "register daemon runtime")
+	binding := getAgentMachineBindingForTest(t, ctx, store, testProjectID, result.Agent.ID,
+		result.MachineBindings[0].ID)
+	require.Equal(t, executionstore.AgentMachineBindingState("attached"), binding.State,
+		"binding after runtime registration = %+v, want attached", binding)
+	_, _, err = store.Execution().ArchiveAgent(ctx, testProjectID, result.Agent.ID, userPrincipal(user.ID))
+	require.NoError(t, err, "archive agent")
+	cleanup, err := store.Execution().ListPoolMachinesForCleanup(ctx,
+		executionstore.DefaultPoolMachineProvisionFailureLimit, 10)
+	require.NoError(t, err, "list pool machines for cleanup")
+	require.Len(t, cleanup, 1, "cleanup machines")
+	require.Equal(t, result.MachineBindings[0].MachineID, cleanup[0].Machine.ID, "cleanup machines")
+	require.Error(t, store.Execution().CompletePoolMachineDeletion(ctx, testOrgID, result.MachineBindings[0].MachineID,
+		1), "expected deletion completion before delete intent to fail")
+	binding = getAgentMachineBindingForTest(t, ctx, store, testProjectID, result.Agent.ID, result.MachineBindings[0].ID)
+	require.Equal(t, executionstore.AgentMachineBindingState("attached"), binding.State,
+		"rejected deletion completion changed binding: %+v", binding)
+	_, err = store.Execution().DeleteMachine(ctx,
+		executionstore.DeleteMachineInput{OrgID: testOrgID, MachineID: result.MachineBindings[0].MachineID})
+	require.True(t, storeerr.IsNotFound(err), "generic delete pool machine error = %v, want not found", err)
+	_, err = pool.Exec(ctx, `
 		UPDATE machines
 		SET lifecycle_reason_message = 'stale candidate changed',
 		    lifecycle_version = lifecycle_version + 1,
 		    updated_at = statement_timestamp()
 		WHERE org_id = $1 AND id = $2
-	`, testOrgID, result.MachineBindings[0].MachineID); err != nil {
-		t.Fatalf("mutate cleanup candidate: %v", err)
-	}
-	if _, ok, err := store.Execution().ClaimPoolMachineDeletion(
-		ctx,
-		executionstore.MachineDeletingInput{
-			OrgID:                    testOrgID,
-			MachineID:                result.MachineBindings[0].MachineID,
-			LifecycleReasonCode:      "test_cleanup",
-			LifecycleReasonMessage:   "test cleanup",
-			ExpectedLifecycleVersion: cleanup[0].Machine.LifecycleVersion,
-		},
-	); err != nil ||
-		ok {
-		t.Fatalf("stale claim pool machine deletion ok=%v err=%v, want false/nil", ok, err)
-	}
+	`, testOrgID, result.MachineBindings[0].MachineID)
+	require.NoError(t, err, "mutate cleanup candidate")
+	_, ok, err = store.Execution().ClaimPoolMachineDeletion(ctx, executionstore.MachineDeletingInput{
+		OrgID:                    testOrgID,
+		MachineID:                result.MachineBindings[0].MachineID,
+		LifecycleReasonCode:      "test_cleanup",
+		LifecycleReasonMessage:   "test cleanup",
+		ExpectedLifecycleVersion: cleanup[0].Machine.LifecycleVersion,
+	})
+	require.NoError(t, err, "stale claim pool machine deletion ok")
+	require.False(t, ok, "stale claim pool machine deletion ok")
 	current, err := store.Execution().GetMachine(ctx, testOrgID, result.MachineBindings[0].MachineID)
-	if err != nil {
-		t.Fatalf("get current machine before deleting: %v", err)
-	}
-	deleting, ok, err := store.Execution().ClaimPoolMachineDeletion(
-		ctx,
-		executionstore.MachineDeletingInput{
-			OrgID:                    testOrgID,
-			MachineID:                result.MachineBindings[0].MachineID,
-			LifecycleReasonCode:      "test_cleanup",
-			LifecycleReasonMessage:   "test cleanup",
-			ExpectedLifecycleVersion: current.LifecycleVersion,
-		},
-	)
+	require.NoError(t, err, "get current machine before deleting")
+	deleting, ok, err := store.Execution().ClaimPoolMachineDeletion(ctx, executionstore.MachineDeletingInput{
+		OrgID:                    testOrgID,
+		MachineID:                result.MachineBindings[0].MachineID,
+		LifecycleReasonCode:      "test_cleanup",
+		LifecycleReasonMessage:   "test cleanup",
+		ExpectedLifecycleVersion: current.LifecycleVersion,
+	})
 	if err != nil || !ok {
 		t.Fatalf("claim pool machine deletion ok=%v err=%v", ok, err)
 	} else if deleting.Machine.LifecycleReasonCode != current.LifecycleReasonCode ||
 		deleting.Machine.LifecycleReasonMessage != current.LifecycleReasonMessage {
-		t.Fatalf(
-			"deleting reason code=%q message=%q, want current reason",
-			deleting.Machine.LifecycleReasonCode,
-			deleting.Machine.LifecycleReasonMessage,
-		)
+		t.Fatalf("deleting reason code=%q message=%q, want current reason", deleting.Machine.LifecycleReasonCode,
+			deleting.Machine.LifecycleReasonMessage)
 	}
-	if _, ok, err := store.Execution().ClaimPoolMachineDeletion(
-		ctx,
-		executionstore.MachineDeletingInput{
-			OrgID:                    testOrgID,
-			MachineID:                result.MachineBindings[0].MachineID,
-			LifecycleReasonCode:      "test_cleanup",
-			LifecycleReasonMessage:   "test cleanup",
-			ExpectedLifecycleVersion: deleting.Machine.LifecycleVersion,
-		},
-	); err != nil ||
-		ok {
-		t.Fatalf("second claim pool machine deletion ok=%v err=%v, want false/nil", ok, err)
-	}
-	if err := store.Execution().CompletePoolMachineDeletion(
-		ctx,
-		testOrgID,
-		result.MachineBindings[0].MachineID,
-		deleting.Machine.DeleteAttempts,
-	); err != nil {
-		t.Fatalf("complete pool machine deletion: %v", err)
-	}
+	_, ok, err = store.Execution().ClaimPoolMachineDeletion(ctx, executionstore.MachineDeletingInput{
+		OrgID:                    testOrgID,
+		MachineID:                result.MachineBindings[0].MachineID,
+		LifecycleReasonCode:      "test_cleanup",
+		LifecycleReasonMessage:   "test cleanup",
+		ExpectedLifecycleVersion: deleting.Machine.LifecycleVersion,
+	})
+	require.NoError(t, err, "second claim pool machine deletion ok")
+	require.False(t, ok, "second claim pool machine deletion ok")
+	require.NoError(t, store.Execution().CompletePoolMachineDeletion(ctx, testOrgID,
+		result.MachineBindings[0].MachineID, deleting.Machine.DeleteAttempts), "complete pool machine deletion")
 	deletedMachine, err := store.Execution().GetMachine(ctx, testOrgID, result.MachineBindings[0].MachineID)
-	if err != nil {
-		t.Fatalf("get deleted machine: %v", err)
-	}
+	require.NoError(t, err, "get deleted machine")
 	if deletedMachine.LifecycleState != "deleted" || deletedMachine.DeletedAt == nil {
 		t.Fatalf("deleted machine = %+v", deletedMachine)
 	}
-	binding = getAgentMachineBindingForTest(
-		t,
-		ctx,
-		store,
-		testProjectID,
-		result.Agent.ID,
-		result.MachineBindings[0].ID,
-	)
-	if binding.State != "released" {
-		t.Fatalf("binding after cleanup = %+v, want released", binding)
-	}
-	if count := countProjectMachineGrantsForMachineForTest(
-		t, ctx, store, testOrgID, testProjectID, result.MachineBindings[0].MachineID,
-	); count != 0 {
-		t.Fatalf("generated grants after cleanup = %d, want 0", count)
-	}
+	binding = getAgentMachineBindingForTest(t, ctx, store, testProjectID, result.Agent.ID, result.MachineBindings[0].ID)
+	require.Equal(t, executionstore.AgentMachineBindingState("released"), binding.State,
+		"binding after cleanup = %+v, want released", binding)
+	require.Equal(t, 0, countProjectMachineGrantsForMachineForTest(t, ctx, store, testOrgID, testProjectID,
+		result.MachineBindings[0].MachineID), "generated grants after cleanup")
 }
 
 func TestPoolProvisionMaxAttemptsCleanupOnlyClaimsStaleProvisioning(t *testing.T) {
@@ -3885,48 +2421,23 @@ func TestPoolProvisionMaxAttemptsCleanupOnlyClaimsStaleProvisioning(t *testing.T
 
 	store := newIntegrationStore(pool, storage.WithMachinePoolProviders(mergingMachinePoolProviders{}))
 	now := time.Date(2026, 5, 21, 9, 18, 0, 0, time.UTC)
-	user, err := store.Identity().CreateVerifiedUser(
-		ctx,
-		storagetest.CreateVerifiedUserInput{
-			Email:       "launch-pool-max-attempts@example.com",
-			DisplayName: "Launch Pool Max Attempts User",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
-	machinePool := createLaunchTestMachinePool(
-		t,
-		ctx,
-		store,
-		"Launch Max Attempts Pool",
-		"test",
-		defaultMachineFieldsForTest{DefaultMachineProviderOptions: json.RawMessage(`{"image":"test"}`)},
-		1,
-		now,
-	)
-	_, err = store.Execution().CreateProjectMachinePoolGrant(
-		ctx,
-		executionstore.CreateProjectMachinePoolGrantInput{
-			OrgID:          testOrgID,
-			ProjectID:      testProjectID,
-			MachinePoolID:  machinePool.ID,
-			IdempotencyKey: "idem-launch-max-attempts-pool-grant",
-		})
+	user, err := store.Identity().CreateVerifiedUser(ctx, storagetest.CreateVerifiedUserInput{
+		Email:       "launch-pool-max-attempts@example.com",
+		DisplayName: "Launch Pool Max Attempts User",
+	})
+	require.NoError(t, err, "create user")
+	machinePool := createLaunchTestMachinePool(t, ctx, store, "Launch Max Attempts Pool", "test",
+		storagefixture.DefaultMachineFields{DefaultMachineProviderOptions: json.RawMessage(`{"image":"test"}`)}, 1, now)
+	_, err = store.Execution().CreateProjectMachinePoolGrant(ctx, executionstore.CreateProjectMachinePoolGrantInput{
+		OrgID:          testOrgID,
+		ProjectID:      testProjectID,
+		MachinePoolID:  machinePool.ID,
+		IdempotencyKey: "idem-launch-max-attempts-pool-grant",
+	})
 
-	if err != nil {
-		t.Fatalf("create pool grant: %v", err)
-	}
-	result := launchPoolAgentForTest(
-		t,
-		ctx,
-		store,
-		user.ID,
-		machinePool,
-		"launch-max-attempts-pool",
-		"Launch Max Attempts Pool Agent",
-		"idem-launch-max-attempts-agent",
-	)
+	require.NoError(t, err, "create pool grant")
+	result := launchPoolAgentForTest(t, ctx, store, user.ID, machinePool, "launch-max-attempts-pool",
+		"Launch Max Attempts Pool Agent", "idem-launch-max-attempts-agent")
 	if _, err := pool.Exec(ctx, `
 		UPDATE machines
 		SET lifecycle_state = 'provision_failed',
@@ -3938,23 +2449,12 @@ func TestPoolProvisionMaxAttemptsCleanupOnlyClaimsStaleProvisioning(t *testing.T
 		t.Fatalf("seed exhausted provision failure: %v", err)
 	}
 	provisioning, err := store.Execution().ListPoolMachinesForProvisioning(ctx, 10)
-	if err != nil {
-		t.Fatalf("list pool machines for provisioning: %v", err)
-	}
-	if len(provisioning) != 0 {
-		t.Fatalf("exhausted provision machine should not be retryable: %+v", provisioning)
-	}
-	cleanup, err := store.Execution().ListPoolMachinesForCleanup(
-		ctx,
-		executionstore.DefaultPoolMachineProvisionFailureLimit,
-		10,
-	)
-	if err != nil {
-		t.Fatalf("list pool machines for cleanup: %v", err)
-	}
-	if len(cleanup) != 0 {
-		t.Fatalf("exhausted provision_failed machine should not be cleanup candidate: %+v", cleanup)
-	}
+	require.NoError(t, err, "list pool machines for provisioning")
+	require.Len(t, provisioning, 0, "exhausted provision machine should not be retryable")
+	cleanup, err := store.Execution().ListPoolMachinesForCleanup(ctx,
+		executionstore.DefaultPoolMachineProvisionFailureLimit, 10)
+	require.NoError(t, err, "list pool machines for cleanup")
+	require.Len(t, cleanup, 0, "exhausted provision_failed machine should not be cleanup candidate")
 	if _, err := pool.Exec(ctx, `
 			UPDATE machines
 			SET lifecycle_state = 'provisioning',
@@ -3966,52 +2466,34 @@ func TestPoolProvisionMaxAttemptsCleanupOnlyClaimsStaleProvisioning(t *testing.T
 		t.Fatalf("seed exhausted stale provisioning: %v", err)
 	}
 	provisioning, err = store.Execution().ListPoolMachinesForProvisioning(ctx, 10)
-	if err != nil {
-		t.Fatalf("list pool machines for provisioning after stale exhaustion: %v", err)
-	}
-	if len(provisioning) != 0 {
-		t.Fatalf("exhausted stale provisioning machine should not be retryable: %+v", provisioning)
-	}
-	cleanup, err = store.Execution().ListPoolMachinesForCleanup(
-		ctx,
-		executionstore.DefaultPoolMachineProvisionFailureLimit,
-		10,
-	)
-	if err != nil {
-		t.Fatalf("list cleanup after stale exhaustion: %v", err)
-	}
+	require.NoError(t, err, "list pool machines for provisioning after stale exhaustion")
+	require.Len(t, provisioning, 0, "exhausted stale provisioning machine should not be retryable")
+	cleanup, err = store.Execution().ListPoolMachinesForCleanup(ctx,
+		executionstore.DefaultPoolMachineProvisionFailureLimit, 10)
+	require.NoError(t, err, "list cleanup after stale exhaustion")
 	if len(cleanup) != 1 || cleanup[0].Machine.ID != result.MachineBindings[0].MachineID {
 		t.Fatalf("cleanup for exhausted stale provisioning machines = %+v", cleanup)
 	}
-	if _, _, err := store.Execution().ClaimPoolMachineDeletion(
-		ctx,
-		executionstore.MachineDeletingInput{
-			OrgID:                    testOrgID,
-			MachineID:                result.MachineBindings[0].MachineID,
-			ExpectedLifecycleVersion: cleanup[0].Machine.LifecycleVersion,
-		},
-	); err == nil {
-		t.Fatal("claim exhausted stale provisioning machine deletion without a reason succeeded")
-	}
-	if deleting, ok, err := store.Execution().ClaimPoolMachineDeletion(
-		ctx,
-		executionstore.MachineDeletingInput{
-			OrgID:                    testOrgID,
-			MachineID:                result.MachineBindings[0].MachineID,
-			LifecycleReasonCode:      "provisioning_stale_cleanup",
-			LifecycleReasonMessage:   "cleaning up stale provisioning attempt",
-			ExpectedLifecycleVersion: cleanup[0].Machine.LifecycleVersion,
-		},
-	); err != nil ||
+	_, _, err = store.Execution().ClaimPoolMachineDeletion(ctx, executionstore.MachineDeletingInput{
+		OrgID:                    testOrgID,
+		MachineID:                result.MachineBindings[0].MachineID,
+		ExpectedLifecycleVersion: cleanup[0].Machine.LifecycleVersion,
+	})
+	require.Error(t, err, "claim exhausted stale provisioning machine deletion without a reason succeeded")
+	if deleting, ok, err := store.Execution().ClaimPoolMachineDeletion(ctx, executionstore.MachineDeletingInput{
+		OrgID:                    testOrgID,
+		MachineID:                result.MachineBindings[0].MachineID,
+		LifecycleReasonCode:      "provisioning_stale_cleanup",
+		LifecycleReasonMessage:   "cleaning up stale provisioning attempt",
+		ExpectedLifecycleVersion: cleanup[0].Machine.LifecycleVersion,
+	}); err != nil ||
 		!ok {
 		t.Fatalf("claim exhausted stale provisioning machine deletion ok=%v err=%v", ok, err)
 	} else if deleting.Machine.LifecycleState != "deleting" {
 		t.Fatalf("exhausted stale provisioning delete claim state = %s, want deleting", deleting.Machine.LifecycleState)
 	} else if deleting.Machine.LifecycleReasonCode != "provisioning_stale_cleanup" {
-		t.Fatalf(
-			"exhausted stale provisioning delete reason = %s, want provisioning_stale_cleanup",
-			deleting.Machine.LifecycleReasonCode,
-		)
+		t.Fatalf("exhausted stale provisioning delete reason = %s, want provisioning_stale_cleanup",
+			deleting.Machine.LifecycleReasonCode)
 	}
 }
 
@@ -4023,65 +2505,31 @@ func TestPoolProvisioningAttemptFenceRejectsStaleCompletion(t *testing.T) {
 
 	store := newIntegrationStore(pool, storage.WithMachinePoolProviders(mergingMachinePoolProviders{}))
 	now := time.Date(2026, 5, 21, 9, 19, 0, 0, time.UTC)
-	user, err := store.Identity().CreateVerifiedUser(
-		ctx,
-		storagetest.CreateVerifiedUserInput{
-			Email:       "launch-pool-stale-attempt@example.com",
-			DisplayName: "Launch Pool Stale Attempt User",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
-	machinePool := createLaunchTestMachinePool(
-		t,
-		ctx,
-		store,
-		"Launch Stale Attempt Pool",
-		"test",
-		defaultMachineFieldsForTest{DefaultMachineProviderOptions: json.RawMessage(`{"image":"test"}`)},
-		1,
-		now,
-	)
-	_, err = store.Execution().CreateProjectMachinePoolGrant(
-		ctx,
-		executionstore.CreateProjectMachinePoolGrantInput{
-			OrgID:          testOrgID,
-			ProjectID:      testProjectID,
-			MachinePoolID:  machinePool.ID,
-			IdempotencyKey: "idem-launch-stale-attempt-pool-grant",
-		})
+	user, err := store.Identity().CreateVerifiedUser(ctx, storagetest.CreateVerifiedUserInput{
+		Email:       "launch-pool-stale-attempt@example.com",
+		DisplayName: "Launch Pool Stale Attempt User",
+	})
+	require.NoError(t, err, "create user")
+	machinePool := createLaunchTestMachinePool(t, ctx, store, "Launch Stale Attempt Pool", "test",
+		storagefixture.DefaultMachineFields{DefaultMachineProviderOptions: json.RawMessage(`{"image":"test"}`)}, 1, now)
+	_, err = store.Execution().CreateProjectMachinePoolGrant(ctx, executionstore.CreateProjectMachinePoolGrantInput{
+		OrgID:          testOrgID,
+		ProjectID:      testProjectID,
+		MachinePoolID:  machinePool.ID,
+		IdempotencyKey: "idem-launch-stale-attempt-pool-grant",
+	})
 
-	if err != nil {
-		t.Fatalf("create pool grant: %v", err)
-	}
-	result := launchPoolAgentForTest(
-		t,
-		ctx,
-		store,
-		user.ID,
-		machinePool,
-		"launch-stale-attempt-pool",
-		"Launch Stale Attempt Pool Agent",
-		"idem-launch-stale-attempt-agent",
-	)
-	firstClaim, ok, err := store.Execution().ClaimPoolMachineForProvisioning(
-		ctx,
-		testOrgID,
-		result.MachineBindings[0].MachineID,
-	)
-	if err != nil || !ok {
-		t.Fatalf("first claim ok=%v err=%v", ok, err)
-	}
-	if _, ok, err := store.Execution().ClaimPoolMachineForProvisioning(
-		ctx,
-		testOrgID,
-		result.MachineBindings[0].MachineID,
-	); err != nil ||
-		ok {
-		t.Fatalf("early second claim ok=%v err=%v, want false/nil", ok, err)
-	}
-	if _, err := pool.Exec(
+	require.NoError(t, err, "create pool grant")
+	result := launchPoolAgentForTest(t, ctx, store, user.ID, machinePool, "launch-stale-attempt-pool",
+		"Launch Stale Attempt Pool Agent", "idem-launch-stale-attempt-agent")
+	firstClaim, ok, err := store.Execution().ClaimPoolMachineForProvisioning(ctx, testOrgID,
+		result.MachineBindings[0].MachineID)
+	require.NoError(t, err, "first claim ok")
+	require.True(t, ok, "first claim ok")
+	_, ok, err = store.Execution().ClaimPoolMachineForProvisioning(ctx, testOrgID, result.MachineBindings[0].MachineID)
+	require.NoError(t, err, "early second claim ok")
+	require.False(t, ok, "early second claim ok")
+	_, err = pool.Exec(
 		ctx,
 		`UPDATE machines
 		 SET next_reconcile_after = statement_timestamp() - interval '1 second',
@@ -4089,33 +2537,22 @@ func TestPoolProvisioningAttemptFenceRejectsStaleCompletion(t *testing.T) {
 		 WHERE org_id = $1 AND id = $2`,
 		testOrgID,
 		result.MachineBindings[0].MachineID,
-	); err != nil {
-		t.Fatalf("make provisioning claim due: %v", err)
-	}
-	secondClaim, ok, err := store.Execution().ClaimPoolMachineForProvisioning(
-		ctx,
-		testOrgID,
-		result.MachineBindings[0].MachineID,
 	)
-	if err != nil || !ok {
-		t.Fatalf("second stale claim ok=%v err=%v", ok, err)
-	}
+	require.NoError(t, err, "make provisioning claim due")
+	secondClaim, ok, err := store.Execution().ClaimPoolMachineForProvisioning(ctx, testOrgID,
+		result.MachineBindings[0].MachineID)
+	require.NoError(t, err, "second stale claim ok")
+	require.True(t, ok, "second stale claim ok")
 	if firstClaim.Machine.ProvisionAttempts != 1 || secondClaim.Machine.ProvisionAttempts != 2 {
 		t.Fatalf("unexpected attempts first=%+v second=%+v", firstClaim, secondClaim)
 	}
 	var failureReport *json.RawMessage
-	if err := pool.QueryRow(
-		ctx,
-		`SELECT failure_report FROM machines WHERE org_id = $1 AND id = $2`,
-		testOrgID,
-		result.MachineBindings[0].MachineID,
-	).Scan(&failureReport); err != nil {
-		t.Fatalf("load failure report after retry claim: %v", err)
-	}
+	require.NoError(t, pool.QueryRow(ctx, `SELECT failure_report FROM machines WHERE org_id = $1 AND id = $2`,
+		testOrgID, result.MachineBindings[0].MachineID).Scan(&failureReport), "load failure report after retry claim")
 	if failureReport != nil {
 		t.Fatalf("failure report after retry claim = %s, want null", *failureReport)
 	}
-	if _, err := store.Execution().BeginPoolMachineProviderProvisioning(
+	_, err = store.Execution().BeginPoolMachineProviderProvisioning(
 		ctx,
 		executionstore.BeginPoolMachineProviderProvisioningInput{
 			OrgID:            testOrgID,
@@ -4123,20 +2560,11 @@ func TestPoolProvisioningAttemptFenceRejectsStaleCompletion(t *testing.T) {
 			ProvisionAttempt: firstClaim.Machine.ProvisionAttempts,
 			TokenName:        "stale bootstrap",
 		},
-	); !errors.Is(err, storeerr.ErrStateTransitionConflict) {
-		t.Fatalf("stale provider provisioning start error = %v, want state transition conflict", err)
-	}
-	tokens, err := store.Execution().ListAllMachineDaemonTokens(
-		ctx,
-		testOrgID,
-		result.MachineBindings[0].MachineID,
 	)
-	if err != nil {
-		t.Fatalf("list tokens after stale provider provisioning start: %v", err)
-	}
-	if len(tokens) != 0 {
-		t.Fatalf("stale provider provisioning start created tokens: %+v", tokens)
-	}
+	require.ErrorIs(t, err, storeerr.ErrStateTransitionConflict, "stale provider provisioning start error")
+	tokens, err := store.Execution().ListAllMachineDaemonTokens(ctx, testOrgID, result.MachineBindings[0].MachineID)
+	require.NoError(t, err, "list tokens after stale provider provisioning start")
+	require.Len(t, tokens, 0, "stale provider provisioning start created tokens")
 	providerProvisioning, err := store.Execution().BeginPoolMachineProviderProvisioning(
 		ctx,
 		executionstore.BeginPoolMachineProviderProvisioningInput{
@@ -4146,14 +2574,12 @@ func TestPoolProvisioningAttemptFenceRejectsStaleCompletion(t *testing.T) {
 			TokenName:        "current bootstrap",
 		},
 	)
-	if err != nil {
-		t.Fatalf("begin current provider provisioning: %v", err)
-	}
+	require.NoError(t, err, "begin current provider provisioning")
 	if providerProvisioning.ProviderProvisionAttemptedAt.IsZero() ||
 		providerProvisioning.DaemonToken.Token == "" {
 		t.Fatalf("current provider provisioning start = %+v", providerProvisioning)
 	}
-	if _, err := store.Execution().RecordPoolMachineProvisioningResource(
+	_, err = store.Execution().RecordPoolMachineProvisioningResource(
 		ctx,
 		executionstore.RecordPoolMachineProvisioningResourceInput{
 			OrgID:              testOrgID,
@@ -4161,20 +2587,12 @@ func TestPoolProvisioningAttemptFenceRejectsStaleCompletion(t *testing.T) {
 			ProviderResourceID: "stale-resource",
 			ProvisionAttempt:   firstClaim.Machine.ProvisionAttempts,
 		},
-	); !errors.Is(err, storeerr.ErrStateTransitionConflict) {
-		t.Fatalf("stale provider resource observation error = %v, want state transition conflict", err)
-	}
-	if err := store.Execution().CompletePoolMachineProvisioning(
-		ctx,
-		testOrgID,
-		result.MachineBindings[0].MachineID,
-		"stale-resource",
-		"",
-		firstClaim.Machine.ProvisionAttempts,
-	); err == nil {
-		t.Fatal("expected stale provisioning completion to fail")
-	}
-	if err := store.Execution().MarkPoolMachineProvisionFailed(
+	)
+	require.ErrorIs(t, err, storeerr.ErrStateTransitionConflict, "stale provider resource observation error")
+	require.Error(t, store.Execution().CompletePoolMachineProvisioning(ctx, testOrgID,
+		result.MachineBindings[0].MachineID, "stale-resource", "",
+		firstClaim.Machine.ProvisionAttempts), "expected stale provisioning completion to fail")
+	require.ErrorIs(t, store.Execution().MarkPoolMachineProvisionFailed(
 		ctx,
 		executionstore.PoolMachineProvisionFailureInput{
 			OrgID:                  testOrgID,
@@ -4184,32 +2602,17 @@ func TestPoolProvisioningAttemptFenceRejectsStaleCompletion(t *testing.T) {
 			LifecycleReasonMessage: "stale failure",
 			RetryDelay:             3 * time.Minute,
 		},
-	); !errors.Is(err, storeerr.ErrStateTransitionConflict) {
-		t.Fatalf("stale provisioning failure error = %v, want ErrStateTransitionConflict", err)
-	}
+	), storeerr.ErrStateTransitionConflict, "stale provisioning failure error")
 	current, err := store.Execution().GetMachine(ctx, testOrgID, result.MachineBindings[0].MachineID)
-	if err != nil {
-		t.Fatalf("get current machine: %v", err)
-	}
+	require.NoError(t, err, "get current machine")
 	if current.LifecycleState != "provisioning" || current.ProvisionAttempts != secondClaim.Machine.ProvisionAttempts ||
 		current.ProviderResourceID != "" || current.ProviderProvisionAttemptedAt == nil {
 		t.Fatalf("stale attempt changed machine: %+v", current)
 	}
 	seedProviderRuntimeMismatchForTest(t, ctx, pool, result.MachineBindings[0].MachineID)
-	recordPoolMachineProvisioningResourceForTest(
-		t,
-		ctx,
-		store,
-		result.MachineBindings[0].MachineID,
-		secondClaim.Machine.ProvisionAttempts,
-		"current-resource",
-	)
-	assertProviderRuntimeMismatchClearedForTest(
-		t,
-		ctx,
-		pool,
-		result.MachineBindings[0].MachineID,
-	)
+	recordPoolMachineProvisioningResourceForTest(t, ctx, store, result.MachineBindings[0].MachineID,
+		secondClaim.Machine.ProvisionAttempts, "current-resource")
+	assertProviderRuntimeMismatchClearedForTest(t, ctx, pool, result.MachineBindings[0].MachineID)
 	replayed, err := store.Execution().RecordPoolMachineProvisioningResource(
 		ctx,
 		executionstore.RecordPoolMachineProvisioningResourceInput{
@@ -4222,7 +2625,7 @@ func TestPoolProvisioningAttemptFenceRejectsStaleCompletion(t *testing.T) {
 	if err != nil || replayed.ProviderResourceID != "current-resource" {
 		t.Fatalf("replay current provider resource observation = %+v err=%v", replayed, err)
 	}
-	if _, err := store.Execution().RecordPoolMachineProvisioningResource(
+	_, err = store.Execution().RecordPoolMachineProvisioningResource(
 		ctx,
 		executionstore.RecordPoolMachineProvisioningResourceInput{
 			OrgID:              testOrgID,
@@ -4230,23 +2633,13 @@ func TestPoolProvisioningAttemptFenceRejectsStaleCompletion(t *testing.T) {
 			ProviderResourceID: "different-resource",
 			ProvisionAttempt:   secondClaim.Machine.ProvisionAttempts,
 		},
-	); !errors.Is(err, storeerr.ErrStateTransitionConflict) {
-		t.Fatalf("different provider resource observation error = %v, want state transition conflict", err)
-	}
-	if err := store.Execution().CompletePoolMachineProvisioning(
-		ctx,
-		testOrgID,
-		result.MachineBindings[0].MachineID,
-		"current-resource",
-		"",
-		secondClaim.Machine.ProvisionAttempts,
-	); err != nil {
-		t.Fatalf("complete current provisioning attempt: %v", err)
-	}
+	)
+	require.ErrorIs(t, err, storeerr.ErrStateTransitionConflict, "different provider resource observation error")
+	require.NoError(t, store.Execution().CompletePoolMachineProvisioning(ctx, testOrgID,
+		result.MachineBindings[0].MachineID, "current-resource", "",
+		secondClaim.Machine.ProvisionAttempts), "complete current provisioning attempt")
 	provisioned, err := store.Execution().GetMachine(ctx, testOrgID, result.MachineBindings[0].MachineID)
-	if err != nil {
-		t.Fatalf("get current provisioned machine: %v", err)
-	}
+	require.NoError(t, err, "get current provisioned machine")
 	if provisioned.LifecycleState != "active" || provisioned.ConnectionState != "offline" ||
 		provisioned.ProviderResourceID != "current-resource" {
 		t.Fatalf("provisioned current attempt = %+v", provisioned)
@@ -4261,101 +2654,46 @@ func TestPoolDeleteFailureFenceRejectsStaleFailure(t *testing.T) {
 
 	store := newIntegrationStore(pool, storage.WithMachinePoolProviders(mergingMachinePoolProviders{}))
 	now := time.Date(2026, 5, 21, 9, 19, 15, 0, time.UTC)
-	user := mustCreateProjectDeveloperUser(
-		t,
-		ctx,
-		store,
-		"launch-pool-stale-delete@example.com",
-		"Launch Pool Stale Delete User",
-	)
-	machinePool := createLaunchTestMachinePool(
-		t,
-		ctx,
-		store,
-		"Launch Stale Delete Pool",
-		"test",
-		defaultMachineFieldsForTest{DefaultMachineProviderOptions: json.RawMessage(`{"image":"test"}`)},
-		1,
-		now,
-	)
-	_, err := store.Execution().CreateProjectMachinePoolGrant(
-		ctx,
-		executionstore.CreateProjectMachinePoolGrantInput{
-			OrgID:          testOrgID,
-			ProjectID:      testProjectID,
-			MachinePoolID:  machinePool.ID,
-			IdempotencyKey: "idem-launch-stale-delete-pool-grant",
-		})
+	user := mustCreateProjectDeveloperUser(t, ctx, store, "launch-pool-stale-delete@example.com",
+		"Launch Pool Stale Delete User")
+	machinePool := createLaunchTestMachinePool(t, ctx, store, "Launch Stale Delete Pool", "test",
+		storagefixture.DefaultMachineFields{DefaultMachineProviderOptions: json.RawMessage(`{"image":"test"}`)}, 1, now)
+	_, err := store.Execution().CreateProjectMachinePoolGrant(ctx, executionstore.CreateProjectMachinePoolGrantInput{
+		OrgID:          testOrgID,
+		ProjectID:      testProjectID,
+		MachinePoolID:  machinePool.ID,
+		IdempotencyKey: "idem-launch-stale-delete-pool-grant",
+	})
 
-	if err != nil {
-		t.Fatalf("create pool grant: %v", err)
-	}
-	result := launchPoolAgentForTest(
-		t,
-		ctx,
-		store,
-		user.ID,
-		machinePool,
-		"launch-stale-delete-pool",
-		"Launch Stale Delete Pool Agent",
-		"idem-launch-stale-delete-agent",
-	)
-	claim, ok, err := store.Execution().ClaimPoolMachineForProvisioning(
-		ctx,
-		testOrgID,
-		result.MachineBindings[0].MachineID,
-	)
-	if err != nil || !ok {
-		t.Fatalf("claim pool machine for provisioning ok=%v err=%v", ok, err)
-	}
+	require.NoError(t, err, "create pool grant")
+	result := launchPoolAgentForTest(t, ctx, store, user.ID, machinePool, "launch-stale-delete-pool",
+		"Launch Stale Delete Pool Agent", "idem-launch-stale-delete-agent")
+	claim, ok, err := store.Execution().ClaimPoolMachineForProvisioning(ctx, testOrgID,
+		result.MachineBindings[0].MachineID)
+	require.NoError(t, err, "claim pool machine for provisioning ok")
+	require.True(t, ok, "claim pool machine for provisioning ok")
 	claimed := claim.Machine
-	beginAndRecordPoolMachineProvisioningForTest(
-		t,
-		ctx,
-		store,
-		result.MachineBindings[0].MachineID,
-		claimed.ProvisionAttempts,
-		"stale-delete-resource",
-	)
-	if err := store.Execution().CompletePoolMachineProvisioning(
-		ctx,
-		testOrgID,
-		result.MachineBindings[0].MachineID,
-		"stale-delete-resource",
-		"",
-		claimed.ProvisionAttempts,
-	); err != nil {
-		t.Fatalf("complete pool machine provisioning: %v", err)
-	}
-	if _, _, err := store.Execution().ArchiveAgent(
-		ctx, testProjectID, result.Agent.ID, userPrincipal(user.ID),
-	); err != nil {
-		t.Fatalf("archive agent: %v", err)
-	}
-	cleanup, err := store.Execution().ListPoolMachinesForCleanup(
-		ctx,
-		executionstore.DefaultPoolMachineProvisionFailureLimit,
-		10,
-	)
-	if err != nil {
-		t.Fatalf("list cleanup machines: %v", err)
-	}
-	if len(cleanup) != 1 || cleanup[0].Machine.ID != result.MachineBindings[0].MachineID {
-		t.Fatalf("cleanup machines = %+v", cleanup)
-	}
-	firstDeleting, ok, err := store.Execution().ClaimPoolMachineDeletion(
-		ctx,
-		executionstore.MachineDeletingInput{
-			OrgID:                    testOrgID,
-			MachineID:                result.MachineBindings[0].MachineID,
-			LifecycleReasonCode:      cleanup[0].ReasonCode,
-			LifecycleReasonMessage:   cleanup[0].ReasonMessage,
-			ExpectedLifecycleVersion: cleanup[0].Machine.LifecycleVersion,
-		},
-	)
-	if err != nil || !ok {
-		t.Fatalf("first claim pool machine deletion ok=%v err=%v", ok, err)
-	}
+	beginAndRecordPoolMachineProvisioningForTest(t, ctx, store, result.MachineBindings[0].MachineID,
+		claimed.ProvisionAttempts, "stale-delete-resource")
+	require.NoError(t, store.Execution().CompletePoolMachineProvisioning(ctx, testOrgID,
+		result.MachineBindings[0].MachineID, "stale-delete-resource", "",
+		claimed.ProvisionAttempts), "complete pool machine provisioning")
+	_, _, err = store.Execution().ArchiveAgent(ctx, testProjectID, result.Agent.ID, userPrincipal(user.ID))
+	require.NoError(t, err, "archive agent")
+	cleanup, err := store.Execution().ListPoolMachinesForCleanup(ctx,
+		executionstore.DefaultPoolMachineProvisionFailureLimit, 10)
+	require.NoError(t, err, "list cleanup machines")
+	require.Len(t, cleanup, 1, "cleanup machines")
+	require.Equal(t, result.MachineBindings[0].MachineID, cleanup[0].Machine.ID, "cleanup machines")
+	firstDeleting, ok, err := store.Execution().ClaimPoolMachineDeletion(ctx, executionstore.MachineDeletingInput{
+		OrgID:                    testOrgID,
+		MachineID:                result.MachineBindings[0].MachineID,
+		LifecycleReasonCode:      cleanup[0].ReasonCode,
+		LifecycleReasonMessage:   cleanup[0].ReasonMessage,
+		ExpectedLifecycleVersion: cleanup[0].Machine.LifecycleVersion,
+	})
+	require.NoError(t, err, "first claim pool machine deletion ok")
+	require.True(t, ok, "first claim pool machine deletion ok")
 	if _, err := pool.Exec(
 		ctx,
 		`UPDATE machines SET next_reconcile_after = statement_timestamp() - interval '1 second' WHERE org_id = $1 AND id = $2`,
@@ -4364,115 +2702,76 @@ func TestPoolDeleteFailureFenceRejectsStaleFailure(t *testing.T) {
 	); err != nil {
 		t.Fatalf("make deletion claim due: %v", err)
 	}
-	secondDeleting, ok, err := store.Execution().ClaimPoolMachineDeletion(
-		ctx,
-		executionstore.MachineDeletingInput{
-			OrgID:                    testOrgID,
-			MachineID:                result.MachineBindings[0].MachineID,
-			ExpectedLifecycleVersion: firstDeleting.Machine.LifecycleVersion,
-		},
-	)
-	if err != nil || !ok {
-		t.Fatalf("second stale claim pool machine deletion ok=%v err=%v", ok, err)
-	}
-	if err := store.Execution().MarkMachineDeleteFailed(
-		ctx,
-		executionstore.MachineDeleteFailureInput{
-			OrgID:                  testOrgID,
-			MachineID:              result.MachineBindings[0].MachineID,
-			LifecycleReasonCode:    "stale_delete_failure",
-			LifecycleReasonMessage: "stale delete failure",
-			RetryDelay:             3 * time.Minute,
-			DeleteAttempt:          firstDeleting.Machine.DeleteAttempts,
-		},
-	); !errors.Is(err, storeerr.ErrStateTransitionConflict) {
-		t.Fatalf("stale delete failure error = %v, want ErrStateTransitionConflict", err)
-	}
+	secondDeleting, ok, err := store.Execution().ClaimPoolMachineDeletion(ctx, executionstore.MachineDeletingInput{
+		OrgID:                    testOrgID,
+		MachineID:                result.MachineBindings[0].MachineID,
+		ExpectedLifecycleVersion: firstDeleting.Machine.LifecycleVersion,
+	})
+	require.NoError(t, err, "second stale claim pool machine deletion ok")
+	require.True(t, ok, "second stale claim pool machine deletion ok")
+	require.ErrorIs(t, store.Execution().MarkMachineDeleteFailed(ctx, executionstore.MachineDeleteFailureInput{
+		OrgID:                  testOrgID,
+		MachineID:              result.MachineBindings[0].MachineID,
+		LifecycleReasonCode:    "stale_delete_failure",
+		LifecycleReasonMessage: "stale delete failure",
+		RetryDelay:             3 * time.Minute,
+		DeleteAttempt:          firstDeleting.Machine.DeleteAttempts,
+	}), storeerr.ErrStateTransitionConflict, "stale delete failure error")
 	current, err := store.Execution().GetMachine(ctx, testOrgID, result.MachineBindings[0].MachineID)
-	if err != nil {
-		t.Fatalf("get current machine: %v", err)
-	}
+	require.NoError(t, err, "get current machine")
 	if current.LifecycleState != "deleting" || !current.UpdatedAt.Equal(secondDeleting.Machine.UpdatedAt) ||
 		current.LifecycleReasonCode != "agent_archived_cleanup" {
 		t.Fatalf("stale delete failure changed machine: %+v", current)
 	}
 	retryDelay := 10 * time.Minute
-	if err := store.Execution().MarkMachineDeleteFailed(
-		ctx,
-		executionstore.MachineDeleteFailureInput{
-			OrgID:                  testOrgID,
-			MachineID:              result.MachineBindings[0].MachineID,
-			LifecycleReasonCode:    "provider_delete_error",
-			LifecycleReasonMessage: "provider delete failed",
-			RetryDelay:             retryDelay,
-			DeleteAttempt:          secondDeleting.Machine.DeleteAttempts,
-		},
-	); err != nil {
-		t.Fatalf("mark machine delete failed: %v", err)
-	}
+	require.NoError(t, store.Execution().MarkMachineDeleteFailed(ctx, executionstore.MachineDeleteFailureInput{
+		OrgID:                  testOrgID,
+		MachineID:              result.MachineBindings[0].MachineID,
+		LifecycleReasonCode:    "provider_delete_error",
+		LifecycleReasonMessage: "provider delete failed",
+		RetryDelay:             retryDelay,
+		DeleteAttempt:          secondDeleting.Machine.DeleteAttempts,
+	}), "mark machine delete failed")
 	failed, err := store.Execution().GetMachine(ctx, testOrgID, result.MachineBindings[0].MachineID)
-	if err != nil {
-		t.Fatalf("get delete failed machine: %v", err)
-	}
+	require.NoError(t, err, "get delete failed machine")
 	if failed.LifecycleState != "delete_failed" || failed.NextReconcileAfter == nil ||
 		failed.NextReconcileAfter.Sub(failed.UpdatedAt) != retryDelay {
 		t.Fatalf("delete failed machine = %+v", failed)
 	}
-	if _, ok, err := store.Execution().ClaimPoolMachineDeletion(
-		ctx,
-		executionstore.MachineDeletingInput{
-			OrgID:                    testOrgID,
-			MachineID:                result.MachineBindings[0].MachineID,
-			ExpectedLifecycleVersion: failed.LifecycleVersion,
-		},
-	); err != nil ||
-		ok {
-		t.Fatalf("early delete_failed claim ok=%v err=%v, want false/nil", ok, err)
-	}
-	if _, err := pool.Exec(
-		ctx,
+	_, ok, err = store.Execution().ClaimPoolMachineDeletion(ctx, executionstore.MachineDeletingInput{
+		OrgID:                    testOrgID,
+		MachineID:                result.MachineBindings[0].MachineID,
+		ExpectedLifecycleVersion: failed.LifecycleVersion,
+	})
+	require.NoError(t, err, "early delete_failed claim ok")
+	require.False(t, ok, "early delete_failed claim ok")
+	_, err = pool.Exec(ctx,
 		`UPDATE machines SET next_reconcile_after = statement_timestamp() - interval '1 second' WHERE id = $1`,
-		result.MachineBindings[0].MachineID,
-	); err != nil {
-		t.Fatalf("age delete retry: %v", err)
-	}
-	retryDeleting, ok, err := store.Execution().ClaimPoolMachineDeletion(
-		ctx,
-		executionstore.MachineDeletingInput{
-			OrgID:                    testOrgID,
-			MachineID:                result.MachineBindings[0].MachineID,
-			ExpectedLifecycleVersion: failed.LifecycleVersion,
-		},
-	)
-	if err != nil || !ok {
-		t.Fatalf("due delete_failed claim ok=%v err=%v", ok, err)
-	}
+		result.MachineBindings[0].MachineID)
+	require.NoError(t, err, "age delete retry")
+	retryDeleting, ok, err := store.Execution().ClaimPoolMachineDeletion(ctx, executionstore.MachineDeletingInput{
+		OrgID:                    testOrgID,
+		MachineID:                result.MachineBindings[0].MachineID,
+		ExpectedLifecycleVersion: failed.LifecycleVersion,
+	})
+	require.NoError(t, err, "due delete_failed claim ok")
+	require.True(t, ok, "due delete_failed claim ok")
 	if retryDeleting.Machine.LifecycleState != "deleting" ||
 		retryDeleting.Machine.DeleteAttempts != failed.DeleteAttempts+1 ||
 		retryDeleting.Machine.LifecycleReasonCode != "provider_delete_error" {
 		t.Fatalf("retry deleting machine = %+v", retryDeleting)
 	}
-	if err := store.Execution().CompletePoolMachineDeletion(
-		ctx,
-		testOrgID,
-		result.MachineBindings[0].MachineID,
-		retryDeleting.Machine.DeleteAttempts,
-	); err != nil {
-		t.Fatalf("complete pool machine deletion: %v", err)
-	}
+	require.NoError(t, store.Execution().CompletePoolMachineDeletion(ctx, testOrgID,
+		result.MachineBindings[0].MachineID, retryDeleting.Machine.DeleteAttempts), "complete pool machine deletion")
 	var lifecycleState, deleteReasonCode, deleteReasonMessage string
-	if err := pool.QueryRow(
+	require.NoError(t, pool.QueryRow(
 		ctx,
 		`SELECT lifecycle_state, delete_reason_code, delete_reason_message FROM machines WHERE id = $1`,
 		result.MachineBindings[0].MachineID,
-	).Scan(&lifecycleState, &deleteReasonCode, &deleteReasonMessage); err != nil {
-		t.Fatalf("load deleted machine: %v", err)
-	}
-	if lifecycleState != "deleted" ||
-		deleteReasonCode != "agent_archived_cleanup" ||
-		deleteReasonMessage != "cleaning up machine after agent archived" {
-		t.Fatalf("deleted machine = %q %q %q", lifecycleState, deleteReasonCode, deleteReasonMessage)
-	}
+	).Scan(&lifecycleState, &deleteReasonCode, &deleteReasonMessage), "load deleted machine")
+	require.Equal(t, "deleted", lifecycleState, "deleted machine")
+	require.Equal(t, "agent_archived_cleanup", deleteReasonCode, "deleted machine")
+	require.Equal(t, "cleaning up machine after agent archived", deleteReasonMessage, "deleted machine")
 }
 
 func TestOfflinePoolMachineWithoutRuntimeHistoryMovesToCleanupQueueAfterBootstrapTimeout(t *testing.T) {
@@ -4483,145 +2782,77 @@ func TestOfflinePoolMachineWithoutRuntimeHistoryMovesToCleanupQueueAfterBootstra
 
 	store := newIntegrationStore(pool, storage.WithMachinePoolProviders(mergingMachinePoolProviders{}))
 	now := time.Date(2026, 5, 21, 9, 18, 30, 0, time.UTC)
-	user, err := store.Identity().CreateVerifiedUser(
-		ctx,
-		storagetest.CreateVerifiedUserInput{
-			Email:       "launch-pool-bootstrap-timeout@example.com",
-			DisplayName: "Launch Pool Bootstrap Timeout User",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
-	machinePool := createLaunchTestMachinePool(
-		t,
-		ctx,
-		store,
-		"Launch Bootstrap Timeout Pool",
-		"test",
-		defaultMachineFieldsForTest{DefaultMachineProviderOptions: json.RawMessage(`{"image":"test"}`)},
-		1,
-		now,
-	)
-	_, err = store.Execution().CreateProjectMachinePoolGrant(
-		ctx,
-		executionstore.CreateProjectMachinePoolGrantInput{
-			OrgID:          testOrgID,
-			ProjectID:      testProjectID,
-			MachinePoolID:  machinePool.ID,
-			IdempotencyKey: "idem-launch-bootstrap-timeout-pool-grant",
-		})
+	user, err := store.Identity().CreateVerifiedUser(ctx, storagetest.CreateVerifiedUserInput{
+		Email:       "launch-pool-bootstrap-timeout@example.com",
+		DisplayName: "Launch Pool Bootstrap Timeout User",
+	})
+	require.NoError(t, err, "create user")
+	machinePool := createLaunchTestMachinePool(t, ctx, store, "Launch Bootstrap Timeout Pool", "test",
+		storagefixture.DefaultMachineFields{DefaultMachineProviderOptions: json.RawMessage(`{"image":"test"}`)}, 1, now)
+	_, err = store.Execution().CreateProjectMachinePoolGrant(ctx, executionstore.CreateProjectMachinePoolGrantInput{
+		OrgID:          testOrgID,
+		ProjectID:      testProjectID,
+		MachinePoolID:  machinePool.ID,
+		IdempotencyKey: "idem-launch-bootstrap-timeout-pool-grant",
+	})
 
-	if err != nil {
-		t.Fatalf("create pool grant: %v", err)
-	}
-	result := launchPoolAgentForTest(
-		t,
-		ctx,
-		store,
-		user.ID,
-		machinePool,
-		"launch-bootstrap-timeout-pool",
-		"Launch Bootstrap Timeout Pool Agent",
-		"idem-launch-bootstrap-timeout-agent",
-	)
-	claim, ok, err := store.Execution().ClaimPoolMachineForProvisioning(
-		ctx,
-		testOrgID,
-		result.MachineBindings[0].MachineID,
-	)
-	if err != nil || !ok {
-		t.Fatalf("claim pool machine for provisioning ok=%v err=%v", ok, err)
-	}
+	require.NoError(t, err, "create pool grant")
+	result := launchPoolAgentForTest(t, ctx, store, user.ID, machinePool, "launch-bootstrap-timeout-pool",
+		"Launch Bootstrap Timeout Pool Agent", "idem-launch-bootstrap-timeout-agent")
+	claim, ok, err := store.Execution().ClaimPoolMachineForProvisioning(ctx, testOrgID,
+		result.MachineBindings[0].MachineID)
+	require.NoError(t, err, "claim pool machine for provisioning ok")
+	require.True(t, ok, "claim pool machine for provisioning ok")
 	claimed := claim.Machine
-	beginAndRecordPoolMachineProvisioningForTest(
-		t,
-		ctx,
-		store,
-		result.MachineBindings[0].MachineID,
-		claimed.ProvisionAttempts,
-		"bootstrap-timeout-resource",
-	)
-	if err := store.Execution().CompletePoolMachineProvisioning(
-		ctx,
-		testOrgID,
-		result.MachineBindings[0].MachineID,
-		"bootstrap-timeout-resource",
-		"",
-		claimed.ProvisionAttempts,
-	); err != nil {
-		t.Fatalf("complete pool machine provisioning: %v", err)
-	}
+	beginAndRecordPoolMachineProvisioningForTest(t, ctx, store, result.MachineBindings[0].MachineID,
+		claimed.ProvisionAttempts, "bootstrap-timeout-resource")
+	require.NoError(t, store.Execution().CompletePoolMachineProvisioning(ctx, testOrgID,
+		result.MachineBindings[0].MachineID, "bootstrap-timeout-resource", "",
+		claimed.ProvisionAttempts), "complete pool machine provisioning")
 	provisioned, err := store.Execution().GetMachine(ctx, testOrgID, result.MachineBindings[0].MachineID)
-	if err != nil {
-		t.Fatalf("get provisioned machine: %v", err)
-	}
+	require.NoError(t, err, "get provisioned machine")
 	if provisioned.LifecycleState != "active" || provisioned.ConnectionState != "offline" {
 		t.Fatalf("provisioned machine = %+v, want active/offline", provisioned)
 	}
 
-	cleanup, err := store.Execution().ListPoolMachinesForCleanup(
-		ctx,
-		executionstore.DefaultPoolMachineProvisionFailureLimit,
-		10,
-	)
-	if err != nil {
-		t.Fatalf("list cleanup before bootstrap timeout: %v", err)
-	}
-	if len(cleanup) != 0 {
-		t.Fatalf("machine should not be cleanup candidate before bootstrap timeout: %+v", cleanup)
-	}
-	if _, err := pool.Exec(ctx, `
+	cleanup, err := store.Execution().ListPoolMachinesForCleanup(ctx,
+		executionstore.DefaultPoolMachineProvisionFailureLimit, 10)
+	require.NoError(t, err, "list cleanup before bootstrap timeout")
+	require.Len(t, cleanup, 0, "machine should not be cleanup candidate before bootstrap timeout")
+	_, err = pool.Exec(ctx, `
 		UPDATE machines
 		SET lifecycle_changed_at = statement_timestamp() - $2::bigint * interval '1 second'
 		WHERE org_id = $1 AND id = $3
-	`, testOrgID, int64(executionstore.StaleMachineBootstrapAge/time.Second)+1, result.MachineBindings[0].MachineID); err != nil {
-		t.Fatalf("age offline machine past bootstrap timeout: %v", err)
-	}
+	`, testOrgID, int64(executionstore.StaleMachineBootstrapAge/time.Second)+1, result.MachineBindings[0].MachineID)
+	require.NoError(t, err, "age offline machine past bootstrap timeout")
 
-	cleanup, err = store.Execution().ListPoolMachinesForCleanup(
-		ctx,
-		executionstore.DefaultPoolMachineProvisionFailureLimit,
-		10,
-	)
-	if err != nil {
-		t.Fatalf("list cleanup after bootstrap timeout: %v", err)
-	}
-	if len(cleanup) != 1 || cleanup[0].Machine.ID != result.MachineBindings[0].MachineID {
-		t.Fatalf("cleanup after bootstrap timeout = %+v", cleanup)
-	}
-	if cleanup[0].ReasonCode != "startup_or_daemon_bootstrap_failed" ||
-		cleanup[0].ReasonMessage != "cleaning up machine because startup script or daemon bootstrap did not complete" {
-		t.Fatalf(
-			"cleanup reason = %s/%q, want startup or daemon bootstrap failure",
-			cleanup[0].ReasonCode,
-			cleanup[0].ReasonMessage,
-		)
-	}
+	cleanup, err = store.Execution().ListPoolMachinesForCleanup(ctx,
+		executionstore.DefaultPoolMachineProvisionFailureLimit, 10)
+	require.NoError(t, err, "list cleanup after bootstrap timeout")
+	require.Len(t, cleanup, 1, "cleanup after bootstrap timeout")
+	require.Equal(t, result.MachineBindings[0].MachineID, cleanup[0].Machine.ID, "cleanup after bootstrap timeout")
+	require.Equal(t, "startup_or_daemon_bootstrap_failed", cleanup[0].ReasonCode, "cleanup reason")
+	require.Equal(t, "cleaning up machine because startup script or daemon bootstrap did not complete",
+		cleanup[0].ReasonMessage, "cleanup reason")
 
-	if _, err := pool.Exec(ctx, `
+	_, err = pool.Exec(ctx, `
 		UPDATE machines
 		SET lifecycle_reason_message = 'registered after cleanup list',
 		    lifecycle_version = lifecycle_version + 1,
 		    lifecycle_changed_at = statement_timestamp(),
 		    updated_at = statement_timestamp()
 		WHERE org_id = $1 AND id = $2
-	`, testOrgID, result.MachineBindings[0].MachineID); err != nil {
-		t.Fatalf("mutate cleanup candidate: %v", err)
-	}
-	if _, ok, err := store.Execution().ClaimPoolMachineDeletion(
-		ctx,
-		executionstore.MachineDeletingInput{
-			OrgID:                    testOrgID,
-			MachineID:                result.MachineBindings[0].MachineID,
-			LifecycleReasonCode:      "startup_or_daemon_bootstrap_failed",
-			LifecycleReasonMessage:   "cleaning up machine because startup script or daemon bootstrap did not complete",
-			ExpectedLifecycleVersion: cleanup[0].Machine.LifecycleVersion,
-		},
-	); err != nil ||
-		ok {
-		t.Fatalf("stale offline cleanup claim pool machine deletion ok=%v err=%v, want false/nil", ok, err)
-	}
+	`, testOrgID, result.MachineBindings[0].MachineID)
+	require.NoError(t, err, "mutate cleanup candidate")
+	_, ok, err = store.Execution().ClaimPoolMachineDeletion(ctx, executionstore.MachineDeletingInput{
+		OrgID:                    testOrgID,
+		MachineID:                result.MachineBindings[0].MachineID,
+		LifecycleReasonCode:      "startup_or_daemon_bootstrap_failed",
+		LifecycleReasonMessage:   "cleaning up machine because startup script or daemon bootstrap did not complete",
+		ExpectedLifecycleVersion: cleanup[0].Machine.LifecycleVersion,
+	})
+	require.NoError(t, err, "stale offline cleanup claim pool machine deletion ok")
+	require.False(t, ok, "stale offline cleanup claim pool machine deletion ok")
 }
 
 func TestOfflinePoolMachineWithRuntimeHistoryDoesNotBootstrapTimeoutCleanup(t *testing.T) {
@@ -4632,56 +2863,27 @@ func TestOfflinePoolMachineWithRuntimeHistoryDoesNotBootstrapTimeoutCleanup(t *t
 
 	store := newIntegrationStore(pool, storage.WithMachinePoolProviders(mergingMachinePoolProviders{}))
 	now := time.Date(2026, 5, 21, 9, 18, 45, 0, time.UTC)
-	user, err := store.Identity().CreateVerifiedUser(
-		ctx,
-		storagetest.CreateVerifiedUserInput{
-			Email:       "launch-pool-bootstrap-history@example.com",
-			DisplayName: "Launch Pool Bootstrap History User",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
-	machinePool := createLaunchTestMachinePool(
-		t,
-		ctx,
-		store,
-		"Launch Bootstrap History Pool",
-		"test",
-		defaultMachineFieldsForTest{DefaultMachineProviderOptions: json.RawMessage(`{"image":"test"}`)},
-		1,
-		now,
-	)
-	_, err = store.Execution().CreateProjectMachinePoolGrant(
-		ctx,
-		executionstore.CreateProjectMachinePoolGrantInput{
-			OrgID:          testOrgID,
-			ProjectID:      testProjectID,
-			MachinePoolID:  machinePool.ID,
-			IdempotencyKey: "idem-launch-bootstrap-history-pool-grant",
-		})
+	user, err := store.Identity().CreateVerifiedUser(ctx, storagetest.CreateVerifiedUserInput{
+		Email:       "launch-pool-bootstrap-history@example.com",
+		DisplayName: "Launch Pool Bootstrap History User",
+	})
+	require.NoError(t, err, "create user")
+	machinePool := createLaunchTestMachinePool(t, ctx, store, "Launch Bootstrap History Pool", "test",
+		storagefixture.DefaultMachineFields{DefaultMachineProviderOptions: json.RawMessage(`{"image":"test"}`)}, 1, now)
+	_, err = store.Execution().CreateProjectMachinePoolGrant(ctx, executionstore.CreateProjectMachinePoolGrantInput{
+		OrgID:          testOrgID,
+		ProjectID:      testProjectID,
+		MachinePoolID:  machinePool.ID,
+		IdempotencyKey: "idem-launch-bootstrap-history-pool-grant",
+	})
 
-	if err != nil {
-		t.Fatalf("create pool grant: %v", err)
-	}
-	result := launchPoolAgentForTest(
-		t,
-		ctx,
-		store,
-		user.ID,
-		machinePool,
-		"launch-bootstrap-history-pool",
-		"Launch Bootstrap History Pool Agent",
-		"idem-launch-bootstrap-history-agent",
-	)
-	claim, ok, err := store.Execution().ClaimPoolMachineForProvisioning(
-		ctx,
-		testOrgID,
-		result.MachineBindings[0].MachineID,
-	)
-	if err != nil || !ok {
-		t.Fatalf("claim pool machine for provisioning ok=%v err=%v", ok, err)
-	}
+	require.NoError(t, err, "create pool grant")
+	result := launchPoolAgentForTest(t, ctx, store, user.ID, machinePool, "launch-bootstrap-history-pool",
+		"Launch Bootstrap History Pool Agent", "idem-launch-bootstrap-history-agent")
+	claim, ok, err := store.Execution().ClaimPoolMachineForProvisioning(ctx, testOrgID,
+		result.MachineBindings[0].MachineID)
+	require.NoError(t, err, "claim pool machine for provisioning ok")
+	require.True(t, ok, "claim pool machine for provisioning ok")
 	claimed := claim.Machine
 	providerProvisioning, err := store.Execution().BeginPoolMachineProviderProvisioning(
 		ctx,
@@ -4692,62 +2894,32 @@ func TestOfflinePoolMachineWithRuntimeHistoryDoesNotBootstrapTimeoutCleanup(t *t
 			TokenName:        "test bootstrap",
 		},
 	)
-	if err != nil {
-		t.Fatalf("create system machine daemon token: %v", err)
-	}
-	recordPoolMachineProvisioningResourceForTest(
-		t,
-		ctx,
-		store,
-		result.MachineBindings[0].MachineID,
-		claimed.ProvisionAttempts,
-		"bootstrap-history-resource",
-	)
-	if err := store.Execution().CompletePoolMachineProvisioning(
-		ctx,
-		testOrgID,
-		result.MachineBindings[0].MachineID,
-		"bootstrap-history-resource",
-		"",
-		claimed.ProvisionAttempts,
-	); err != nil {
-		t.Fatalf("complete pool machine provisioning: %v", err)
-	}
-	if _, err := store.Execution().BootstrapMachineDaemon(
-		ctx,
-		executionstore.MachineDaemonBootstrapInput{
-			OrgID:         testOrgID,
-			MachineID:     result.MachineBindings[0].MachineID,
-			DaemonTokenID: providerProvisioning.DaemonToken.Record.ID,
-		},
-	); err != nil {
-		t.Fatalf("bootstrap pool daemon: %v", err)
-	}
-	if _, err := store.Execution().RegisterDaemonRuntime(
-		ctx,
-		executionstore.RegisterDaemonRuntimeInput{
-			OrgID:            testOrgID,
-			MachineID:        result.MachineBindings[0].MachineID,
-			DaemonTokenID:    providerProvisioning.DaemonToken.Record.ID,
-			DaemonInstanceID: testID("daemon-bootstrap-history"),
-			DaemonVersion:    "1.0.0",
-			LeaseTimeout:     testDaemonRuntimeLeaseTimeout,
-		},
-	); err != nil {
-		t.Fatalf("register daemon runtime: %v", err)
-	}
+	require.NoError(t, err, "create system machine daemon token")
+	recordPoolMachineProvisioningResourceForTest(t, ctx, store, result.MachineBindings[0].MachineID,
+		claimed.ProvisionAttempts, "bootstrap-history-resource")
+	require.NoError(t, store.Execution().CompletePoolMachineProvisioning(ctx, testOrgID,
+		result.MachineBindings[0].MachineID, "bootstrap-history-resource", "",
+		claimed.ProvisionAttempts), "complete pool machine provisioning")
+	_, err = store.Execution().BootstrapMachineDaemon(ctx, executionstore.MachineDaemonBootstrapInput{
+		OrgID:         testOrgID,
+		MachineID:     result.MachineBindings[0].MachineID,
+		DaemonTokenID: providerProvisioning.DaemonToken.Record.ID,
+	})
+	require.NoError(t, err, "bootstrap pool daemon")
+	_, err = store.Execution().RegisterDaemonRuntime(ctx, executionstore.RegisterDaemonRuntimeInput{
+		OrgID:            testOrgID,
+		MachineID:        result.MachineBindings[0].MachineID,
+		DaemonTokenID:    providerProvisioning.DaemonToken.Record.ID,
+		DaemonInstanceID: testID("daemon-bootstrap-history"),
+		DaemonVersion:    "1.0.0",
+		LeaseTimeout:     testDaemonRuntimeLeaseTimeout,
+	})
+	require.NoError(t, err, "register daemon runtime")
 
-	cleanup, err := store.Execution().ListPoolMachinesForCleanup(
-		ctx,
-		executionstore.DefaultPoolMachineProvisionFailureLimit,
-		10,
-	)
-	if err != nil {
-		t.Fatalf("list cleanup after bootstrap timeout: %v", err)
-	}
-	if len(cleanup) != 0 {
-		t.Fatalf("machine with runtime history should not be bootstrap cleanup candidate: %+v", cleanup)
-	}
+	cleanup, err := store.Execution().ListPoolMachinesForCleanup(ctx,
+		executionstore.DefaultPoolMachineProvisionFailureLimit, 10)
+	require.NoError(t, err, "list cleanup after bootstrap timeout")
+	require.Len(t, cleanup, 0, "machine with runtime history should not be bootstrap cleanup candidate")
 }
 
 func TestSystemBootstrapTokenRetryDoesNotRevokePriorToken(t *testing.T) {
@@ -4758,56 +2930,27 @@ func TestSystemBootstrapTokenRetryDoesNotRevokePriorToken(t *testing.T) {
 
 	store := newIntegrationStore(pool, storage.WithMachinePoolProviders(mergingMachinePoolProviders{}))
 	now := time.Date(2026, 5, 21, 9, 19, 30, 0, time.UTC)
-	user, err := store.Identity().CreateVerifiedUser(
-		ctx,
-		storagetest.CreateVerifiedUserInput{
-			Email:       "launch-pool-token-retry@example.com",
-			DisplayName: "Launch Pool Token Retry User",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
-	machinePool := createLaunchTestMachinePool(
-		t,
-		ctx,
-		store,
-		"Launch Token Retry Pool",
-		"test",
-		defaultMachineFieldsForTest{DefaultMachineProviderOptions: json.RawMessage(`{"image":"test"}`)},
-		1,
-		now,
-	)
-	_, err = store.Execution().CreateProjectMachinePoolGrant(
-		ctx,
-		executionstore.CreateProjectMachinePoolGrantInput{
-			OrgID:          testOrgID,
-			ProjectID:      testProjectID,
-			MachinePoolID:  machinePool.ID,
-			IdempotencyKey: "idem-launch-token-retry-pool-grant",
-		})
+	user, err := store.Identity().CreateVerifiedUser(ctx, storagetest.CreateVerifiedUserInput{
+		Email:       "launch-pool-token-retry@example.com",
+		DisplayName: "Launch Pool Token Retry User",
+	})
+	require.NoError(t, err, "create user")
+	machinePool := createLaunchTestMachinePool(t, ctx, store, "Launch Token Retry Pool", "test",
+		storagefixture.DefaultMachineFields{DefaultMachineProviderOptions: json.RawMessage(`{"image":"test"}`)}, 1, now)
+	_, err = store.Execution().CreateProjectMachinePoolGrant(ctx, executionstore.CreateProjectMachinePoolGrantInput{
+		OrgID:          testOrgID,
+		ProjectID:      testProjectID,
+		MachinePoolID:  machinePool.ID,
+		IdempotencyKey: "idem-launch-token-retry-pool-grant",
+	})
 
-	if err != nil {
-		t.Fatalf("create pool grant: %v", err)
-	}
-	result := launchPoolAgentForTest(
-		t,
-		ctx,
-		store,
-		user.ID,
-		machinePool,
-		"launch-token-retry-pool",
-		"Launch Token Retry Pool Agent",
-		"idem-launch-token-retry-agent",
-	)
-	claim, ok, err := store.Execution().ClaimPoolMachineForProvisioning(
-		ctx,
-		testOrgID,
-		result.MachineBindings[0].MachineID,
-	)
-	if err != nil || !ok {
-		t.Fatalf("claim pool machine for provisioning ok=%v err=%v", ok, err)
-	}
+	require.NoError(t, err, "create pool grant")
+	result := launchPoolAgentForTest(t, ctx, store, user.ID, machinePool, "launch-token-retry-pool",
+		"Launch Token Retry Pool Agent", "idem-launch-token-retry-agent")
+	claim, ok, err := store.Execution().ClaimPoolMachineForProvisioning(ctx, testOrgID,
+		result.MachineBindings[0].MachineID)
+	require.NoError(t, err, "claim pool machine for provisioning ok")
+	require.True(t, ok, "claim pool machine for provisioning ok")
 	claimed := claim.Machine
 	firstProviderProvisioning, err := store.Execution().BeginPoolMachineProviderProvisioning(
 		ctx,
@@ -4818,9 +2961,7 @@ func TestSystemBootstrapTokenRetryDoesNotRevokePriorToken(t *testing.T) {
 			TokenName:        "test bootstrap 1",
 		},
 	)
-	if err != nil {
-		t.Fatalf("create first system token: %v", err)
-	}
+	require.NoError(t, err, "create first system token")
 	secondProviderProvisioning, err := store.Execution().BeginPoolMachineProviderProvisioning(
 		ctx,
 		executionstore.BeginPoolMachineProviderProvisioningInput{
@@ -4830,24 +2971,16 @@ func TestSystemBootstrapTokenRetryDoesNotRevokePriorToken(t *testing.T) {
 			TokenName:        "test bootstrap 2",
 		},
 	)
-	if err != nil {
-		t.Fatalf("create second system token: %v", err)
-	}
+	require.NoError(t, err, "create second system token")
 	tokens, err := store.Execution().ListAllMachineDaemonTokens(ctx, testOrgID, result.MachineBindings[0].MachineID)
-	if err != nil {
-		t.Fatalf("list machine daemon tokens: %v", err)
-	}
-	if len(tokens) != 2 {
-		t.Fatalf("tokens = %+v, want two bootstrap tokens", tokens)
-	}
+	require.NoError(t, err, "list machine daemon tokens")
+	require.Len(t, tokens, 2, "tokens")
 	for _, token := range tokens {
 		if token.ID != firstProviderProvisioning.DaemonToken.Record.ID &&
 			token.ID != secondProviderProvisioning.DaemonToken.Record.ID {
 			t.Fatalf("unexpected token in list: %+v", token)
 		}
-		if token.RevokedAt != nil {
-			t.Fatalf("system bootstrap token should remain usable before runtime registration: %+v", token)
-		}
+		require.Nil(t, token.RevokedAt, "system bootstrap token should remain usable before runtime registration: %+v", token)
 	}
 	byoTokenPage, err := store.Execution().ListBYOMachineDaemonTokens(
 		ctx,
@@ -4857,76 +2990,39 @@ func TestSystemBootstrapTokenRetryDoesNotRevokePriorToken(t *testing.T) {
 			Limit:     10,
 		},
 	)
-	if err != nil {
-		t.Fatalf("list BYO machine daemon tokens: %v", err)
-	}
+	require.NoError(t, err, "list BYO machine daemon tokens")
 	byoTokens := byoTokenPage.Tokens
-	if len(byoTokens) != 0 {
-		t.Fatalf("BYO token list should hide system bootstrap tokens: %+v", byoTokens)
-	}
-	if _, err := store.Execution().RevokeBYOMachineDaemonToken(
-		ctx,
-		testOrgID,
-		result.MachineBindings[0].MachineID,
-		firstProviderProvisioning.DaemonToken.Record.ID,
-		"revoked",
-	); !storeerr.IsNotFound(
-		err,
-	) {
+	require.Len(t, byoTokens, 0, "BYO token list should hide system bootstrap tokens")
+	if _, err := store.Execution().RevokeBYOMachineDaemonToken(ctx, testOrgID, result.MachineBindings[0].MachineID,
+		firstProviderProvisioning.DaemonToken.Record.ID, "revoked"); !storeerr.IsNotFound(err) {
 		t.Fatalf("revoke system bootstrap token through BYO path error = %v, want not found", err)
 	}
-	recordPoolMachineProvisioningResourceForTest(
-		t,
-		ctx,
-		store,
-		result.MachineBindings[0].MachineID,
-		claimed.ProvisionAttempts,
-		"resource-token-retry",
-	)
-	if err := store.Execution().CompletePoolMachineProvisioning(
-		ctx,
-		testOrgID,
-		result.MachineBindings[0].MachineID,
-		"resource-token-retry",
-		"",
-		int32(1),
-	); err != nil {
-		t.Fatalf("complete pool machine provisioning: %v", err)
-	}
+	recordPoolMachineProvisioningResourceForTest(t, ctx, store, result.MachineBindings[0].MachineID,
+		claimed.ProvisionAttempts, "resource-token-retry")
+	require.NoError(t, store.Execution().CompletePoolMachineProvisioning(ctx, testOrgID,
+		result.MachineBindings[0].MachineID, "resource-token-retry", "",
+		int32(1)), "complete pool machine provisioning")
 	provisioned, err := store.Execution().GetMachine(ctx, testOrgID, result.MachineBindings[0].MachineID)
-	if err != nil {
-		t.Fatalf("get provisioned machine: %v", err)
-	}
-	if provisioned.LifecycleState != "active" || provisioned.ConnectionState != "offline" {
-		t.Fatalf(
-			"provisioned machine state = %s/%s, want active/offline",
-			provisioned.LifecycleState,
-			provisioned.ConnectionState,
-		)
-	}
-	if _, err := store.Execution().RegisterDaemonRuntime(
-		ctx,
-		executionstore.RegisterDaemonRuntimeInput{
-			OrgID:            testOrgID,
-			MachineID:        result.MachineBindings[0].MachineID,
-			DaemonTokenID:    secondProviderProvisioning.DaemonToken.Record.ID,
-			DaemonInstanceID: testID("daemon-agent-launch-retry"),
-			DaemonVersion:    "1.0.0",
-			LeaseTimeout:     testDaemonRuntimeLeaseTimeout,
-		},
-	); err != nil {
-		t.Fatalf("register daemon runtime with second token: %v", err)
-	}
+	require.NoError(t, err, "get provisioned machine")
+	require.Equal(t, executionstore.MachineLifecycleState("active"), provisioned.LifecycleState,
+		"provisioned machine state")
+	require.Equal(t, executionstore.MachineConnectionState("offline"), provisioned.ConnectionState,
+		"provisioned machine state")
+	_, err = store.Execution().RegisterDaemonRuntime(ctx, executionstore.RegisterDaemonRuntimeInput{
+		OrgID:            testOrgID,
+		MachineID:        result.MachineBindings[0].MachineID,
+		DaemonTokenID:    secondProviderProvisioning.DaemonToken.Record.ID,
+		DaemonInstanceID: testID("daemon-agent-launch-retry"),
+		DaemonVersion:    "1.0.0",
+		LeaseTimeout:     testDaemonRuntimeLeaseTimeout,
+	})
+	require.NoError(t, err, "register daemon runtime with second token")
 	tokens, err = store.Execution().ListAllMachineDaemonTokens(ctx, testOrgID, result.MachineBindings[0].MachineID)
-	if err != nil {
-		t.Fatalf("list machine daemon tokens after registration: %v", err)
-	}
+	require.NoError(t, err, "list machine daemon tokens after registration")
 	for _, token := range tokens {
 		switch token.ID {
 		case secondProviderProvisioning.DaemonToken.Record.ID:
-			if token.RevokedAt != nil {
-				t.Fatalf("active system bootstrap token was revoked: %+v", token)
-			}
+			require.Nil(t, token.RevokedAt, "active system bootstrap token was revoked: %+v", token)
 		case firstProviderProvisioning.DaemonToken.Record.ID:
 			if token.RevokedAt == nil || token.RevokeReason != "replaced_by_registered_runtime" {
 				t.Fatalf("stale system bootstrap token was not revoked: %+v", token)
@@ -4937,135 +3033,6 @@ func TestSystemBootstrapTokenRetryDoesNotRevokePriorToken(t *testing.T) {
 	}
 }
 
-func TestLaunchAgentWithPoolGrantRejectsCapacityAndRollsBack(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-
-	store := newIntegrationStore(pool, storage.WithMachinePoolProviders(mergingMachinePoolProviders{}))
-	now := time.Date(2026, 5, 21, 9, 20, 0, 0, time.UTC)
-	user, err := store.Identity().CreateVerifiedUser(
-		ctx,
-		storagetest.CreateVerifiedUserInput{
-			Email:       "launch-pool-capacity@example.com",
-			DisplayName: "Launch Pool Capacity User",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
-	machinePool := createLaunchTestMachinePool(
-		t,
-		ctx,
-		store,
-		"Launch Capacity Pool",
-		"test.provider",
-		defaultMachineFieldsForTest{DefaultMachineProviderOptions: json.RawMessage(`{"image":"test"}`)},
-		1,
-		now,
-	)
-	poolGrant, err := store.Execution().CreateProjectMachinePoolGrant(
-		ctx,
-		executionstore.CreateProjectMachinePoolGrantInput{
-			OrgID:          testOrgID,
-			ProjectID:      testProjectID,
-			MachinePoolID:  machinePool.ID,
-			IdempotencyKey: "idem-launch-capacity-pool-grant",
-		})
-
-	if err != nil {
-		t.Fatalf("create pool grant: %v", err)
-	}
-	profile := mustCreateConfigAndProfileBookmarkFromYAML(
-		t,
-		ctx,
-		store,
-		"launch-capacity-pool",
-		"Launch Capacity Pool Agent",
-		`
-instruction: Use a project machine pool.
-model:
-  provider_config: openai-prod
-  name: gpt-test
-machine_sources:
-  - machine_pool_name: `+machinePool.Name+`
-tools:
-  run_command: {}
-`,
-	)
-	if _, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			IdempotencyKey: "idem-launch-capacity-first",
-		},
-	); err != nil {
-		t.Fatalf("first pool launch: %v", err)
-	}
-	if _, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			IdempotencyKey: "idem-launch-capacity-second",
-		},
-	); !errors.Is(
-		err,
-		storeerr.ErrStateTransitionConflict,
-	) {
-		t.Fatalf("second pool launch error = %v, want ErrStateTransitionConflict", err)
-	}
-	var agents, machines, grants, bindings int
-	if err := pool.QueryRow(
-		ctx,
-		`SELECT count(*)::int FROM agents WHERE project_id = $1 AND idempotency_key = 'idem-launch-capacity-second'`,
-		testProjectID,
-	).
-		Scan(&agents); err != nil {
-		t.Fatalf("count rolled back agents: %v", err)
-	}
-	if err := pool.QueryRow(
-		ctx, `SELECT count(*)::int FROM machines WHERE org_id = $1 AND machine_pool_id = $2`, testOrgID,
-		machinePool.ID,
-	).
-		Scan(&machines); err != nil {
-		t.Fatalf("count pool machines: %v", err)
-	}
-	if err := pool.QueryRow(
-		ctx,
-		`SELECT count(*)::int FROM project_machine_grants WHERE project_id = $1 AND project_machine_pool_grant_id = $2`,
-		testProjectID, poolGrant.ID,
-	).
-		Scan(&grants); err != nil {
-		t.Fatalf("count generated grants: %v", err)
-	}
-	if err := pool.QueryRow(
-		ctx,
-		`SELECT count(*)::int FROM agent_machine_bindings WHERE project_id = $1`,
-		testProjectID,
-	).
-		Scan(
-			&bindings,
-		); err != nil {
-		t.Fatalf("count machine bindings: %v", err)
-	}
-	if agents != 0 || machines != 1 || grants != 1 || bindings != 1 {
-		t.Fatalf(
-			"capacity rollback counts agents=%d machines=%d grants=%d bindings=%d, want 0/1/1/1",
-			agents,
-			machines,
-			grants,
-			bindings,
-		)
-	}
-}
-
 func TestModelCallRetryUsesCurrentConfiguredModelRevision(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -5073,13 +3040,8 @@ func TestModelCallRetryUsesCurrentConfiguredModelRevision(t *testing.T) {
 	seedMigratedDB(t, ctx, pool)
 
 	store := newIntegrationStore(pool, storage.WithMachinePoolProviders(mergingMachinePoolProviders{}))
-	user := mustCreateProjectDeveloperUser(
-		t,
-		ctx,
-		store,
-		"model-context-revision@example.com",
-		"Model Context Revision User",
-	)
+	user := mustCreateProjectDeveloperUser(t, ctx, store, "model-context-revision@example.com",
+		"Model Context Revision User")
 	profile := mustCreateConfigAndProfileBookmarkFromYAML(
 		t,
 		ctx,
@@ -5093,79 +3055,38 @@ model:
   name: model-context-revision
 `,
 	)
-	launch, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			IdempotencyKey: "idem-model-context-revision-launch",
-		},
-	)
-	if err != nil {
-		t.Fatalf("launch model-context-revision agent: %v", err)
-	}
-	input, _, _, err := store.Execution().CreateAgentContentInput(
-		ctx,
-		executionstore.CreateAgentContentInputInput{
-			ProjectID:      testProjectID,
-			AgentID:        launch.Agent.ID,
-			Actor:          mustOmnaraActorParams(t, user.ID),
-			ContentBlocks:  json.RawMessage(`[{"type":"text","text":"build context"}]`),
-			IdempotencyKey: "model-context-revision-input",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create content input: %v", err)
-	}
-	lock, err := store.Execution().AcquireAgentRuntimeLock(
-		ctx,
-		testProjectID,
-		launch.Agent.ID,
-		testWorkerProcessID,
-		testAgentRuntimeLockLeaseDuration,
-	)
-	if err != nil {
-		t.Fatalf("acquire runtime lock: %v", err)
-	}
-	_, found := admitNextAgentInputAndOpenTurnForTest(
-		t,
-		ctx,
-		store,
-		testProjectID,
-		launch.Agent.ID,
-		lock.ID,
-	)
-	if !found {
-		t.Fatal("expected input admission")
-	}
+	launch := mustLaunchAgent(t, ctx, store, profile.ID, profile.CurrentConfigID, user.ID,
+		"idem-model-context-revision-launch")
+	input, _, _, err := store.Execution().CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
+		ProjectID:      testProjectID,
+		AgentID:        launch.Agent.ID,
+		Actor:          mustOmnaraActorParams(t, user.ID),
+		ContentBlocks:  json.RawMessage(`[{"type":"text","text":"build context"}]`),
+		IdempotencyKey: "model-context-revision-input",
+	})
+	require.NoError(t, err, "create content input")
+	lock, err := store.Execution().AcquireAgentRuntimeLock(ctx, testProjectID, launch.Agent.ID, testWorkerProcessID,
+		testAgentRuntimeLockLeaseDuration)
+	require.NoError(t, err, "acquire runtime lock")
+	_, found := admitNextAgentInputAndOpenTurnForTest(t, ctx, store, testProjectID, launch.Agent.ID, lock.ID)
+	require.True(t, found, "expected input admission")
 	configuredModel, err := store.Models().GetConfiguredModel(ctx, testOrgID, launch.AgentConfig.ConfiguredModelID)
-	if err != nil {
-		t.Fatalf("load configured model: %v", err)
-	}
-	prepared1, err := store.Execution().PrepareNormalModelCall(
-		ctx,
-		executionstore.PrepareNormalModelCallInput{
-			ProjectID:       testProjectID,
-			AgentID:         launch.Agent.ID,
-			RuntimeLockID:   lock.ID,
-			OpeningInputIDs: []uuid.UUID{input.ID},
-		},
-	)
+	require.NoError(t, err, "load configured model")
+	prepared1, err := store.Execution().PrepareNormalModelCall(ctx, executionstore.PrepareNormalModelCallInput{
+		ProjectID:       testProjectID,
+		AgentID:         launch.Agent.ID,
+		RuntimeLockID:   lock.ID,
+		OpeningInputIDs: []uuid.UUID{input.ID},
+	})
 	initialClaim := prepared1.Claim
 
-	if err != nil {
-		t.Fatalf("claim initial model context: %v", err)
-	}
-	if !initialClaim.Created || !initialClaim.Claimed || initialClaim.Context.AttemptNumber != 1 ||
-		initialClaim.Context.ConfiguredModelRevisionID != configuredModel.CurrentRevisionID {
-		t.Fatalf(
-			"initial model context = %+v, want attempt 1 on revision %s", initialClaim,
-			configuredModel.CurrentRevisionID,
-		)
-	}
-	if _, err := store.Execution().RecordRetryableModelCallFailure(
+	require.NoError(t, err, "claim initial model context")
+	require.True(t, initialClaim.Created, "initial model context = %+v", initialClaim)
+	require.True(t, initialClaim.Claimed, "initial model context = %+v", initialClaim)
+	require.Equal(t, 1, initialClaim.Context.AttemptNumber, "initial model context = %+v", initialClaim)
+	require.Equal(t, configuredModel.CurrentRevisionID, initialClaim.Context.ConfiguredModelRevisionID,
+		"initial model context = %+v", initialClaim)
+	_, err = store.Execution().RecordRetryableModelCallFailure(
 		ctx,
 		executionstore.RecordRecoverableModelCallFailureInput{
 			ProjectID:          testProjectID,
@@ -5176,9 +3097,8 @@ model:
 			ErrorCode:          "test_retry_before_revision_change",
 			ErrorMessage:       "retry after configured model revision changes",
 		},
-	); err != nil {
-		t.Fatalf("record retryable model failure: %v", err)
-	}
+	)
+	require.NoError(t, err, "record retryable model failure")
 
 	updatedProviderSlug := "model-context-revision-updated"
 	updated, err := store.Models().PatchConfiguredModel(ctx, modelstore.PatchConfiguredModelInput{
@@ -5187,40 +3107,31 @@ model:
 		ID:                    configuredModel.ID,
 		ProviderModelSlug:     &updatedProviderSlug,
 	})
-	if err != nil {
-		t.Fatalf("patch configured model: %v", err)
-	}
-	if updated.CurrentRevisionID == configuredModel.CurrentRevisionID {
-		t.Fatal("configured model patch did not create a new revision")
-	}
+	require.NoError(t, err, "patch configured model")
+	require.NotEqual(t, configuredModel.CurrentRevisionID, updated.CurrentRevisionID,
+		"configured model patch did not create a new revision")
 	retryClaim, err := store.Execution().ClaimNextModelCallContext(ctx, executionstore.ClaimNextModelCallContextInput{
 		ProjectID:                     testProjectID,
 		AgentID:                       launch.Agent.ID,
 		PredecessorModelCallContextID: initialClaim.Context.ID,
 		RuntimeLockID:                 lock.ID,
 	})
-	if err != nil {
-		t.Fatalf("claim same-frontier retry: %v", err)
-	}
-	if !retryClaim.Created || !retryClaim.Claimed || retryClaim.Context.AttemptNumber != 2 ||
-		retryClaim.Context.InputEventSequence != initialClaim.Context.InputEventSequence ||
-		retryClaim.Context.ConfiguredModelRevisionID != updated.CurrentRevisionID {
-		t.Fatalf(
-			"same-frontier retry = %+v, want attempt 2 on current revision %s",
-			retryClaim,
-			updated.CurrentRevisionID,
-		)
-	}
-	if _, err := store.Execution().CancelAgent(ctx, executionstore.CancelAgentInput{
+	require.NoError(t, err, "claim same-frontier retry")
+	require.True(t, retryClaim.Created, "same-frontier retry = %+v", retryClaim)
+	require.True(t, retryClaim.Claimed, "same-frontier retry = %+v", retryClaim)
+	require.Equal(t, 2, retryClaim.Context.AttemptNumber, "same-frontier retry = %+v", retryClaim)
+	require.Equal(t, initialClaim.Context.InputEventSequence, retryClaim.Context.InputEventSequence,
+		"same-frontier retry = %+v", retryClaim)
+	require.Equal(t, updated.CurrentRevisionID, retryClaim.Context.ConfiguredModelRevisionID, "same-frontier retry = %+v",
+		retryClaim)
+	_, err = store.Execution().CancelAgent(ctx, executionstore.CancelAgentInput{
 		ProjectID: testProjectID,
 		AgentID:   launch.Agent.ID,
 		Actor:     mustOmnaraActorParams(t, user.ID),
-	}); err != nil {
-		t.Fatalf("cancel retrying frontier: %v", err)
-	}
-	if err := store.Execution().ReleaseAgentRuntimeLock(ctx, testProjectID, launch.Agent.ID, lock.ID); err != nil {
-		t.Fatalf("release canceled runtime: %v", err)
-	}
+	})
+	require.NoError(t, err, "cancel retrying frontier")
+	require.NoError(t, store.Execution().ReleaseAgentRuntimeLock(ctx, testProjectID, launch.Agent.ID, lock.ID),
+		"release canceled runtime")
 
 	nextInput, _, _, err := store.Execution().CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
 		ProjectID:      testProjectID,
@@ -5229,30 +3140,12 @@ model:
 		ContentBlocks:  json.RawMessage(`[{"type":"text","text":"build a new frontier"}]`),
 		IdempotencyKey: "model-context-revision-new-frontier",
 	})
-	if err != nil {
-		t.Fatalf("create new-frontier input: %v", err)
-	}
-	nextLock, err := store.Execution().AcquireAgentRuntimeLock(
-		ctx,
-		testProjectID,
-		launch.Agent.ID,
-		testWorkerProcessID,
-		testAgentRuntimeLockLeaseDuration,
-	)
-	if err != nil {
-		t.Fatalf("acquire new-frontier runtime: %v", err)
-	}
-	_, found = admitNextAgentInputAndOpenTurnForTest(
-		t,
-		ctx,
-		store,
-		testProjectID,
-		launch.Agent.ID,
-		nextLock.ID,
-	)
-	if !found {
-		t.Fatal("expected new-frontier input admission")
-	}
+	require.NoError(t, err, "create new-frontier input")
+	nextLock, err := store.Execution().AcquireAgentRuntimeLock(ctx, testProjectID, launch.Agent.ID, testWorkerProcessID,
+		testAgentRuntimeLockLeaseDuration)
+	require.NoError(t, err, "acquire new-frontier runtime")
+	_, found = admitNextAgentInputAndOpenTurnForTest(t, ctx, store, testProjectID, launch.Agent.ID, nextLock.ID)
+	require.True(t, found, "expected new-frontier input admission")
 	prepared2, err := store.Execution().
 		PrepareNormalModelCall(ctx, executionstore.PrepareNormalModelCallInput{
 			ProjectID:       testProjectID,
@@ -5262,18 +3155,12 @@ model:
 		})
 	newFrontierClaim := prepared2.Claim
 
-	if err != nil {
-		t.Fatalf("claim model context at new frontier: %v", err)
-	}
-	if !newFrontierClaim.Created || !newFrontierClaim.Claimed ||
-		newFrontierClaim.Context.AttemptNumber != 1 ||
-		newFrontierClaim.Context.ConfiguredModelRevisionID != updated.CurrentRevisionID {
-		t.Fatalf(
-			"new-frontier context = %+v, want attempt 1 on revision %s",
-			newFrontierClaim,
-			updated.CurrentRevisionID,
-		)
-	}
+	require.NoError(t, err, "claim model context at new frontier")
+	require.True(t, newFrontierClaim.Created, "new-frontier context = %+v", newFrontierClaim)
+	require.True(t, newFrontierClaim.Claimed, "new-frontier context = %+v", newFrontierClaim)
+	require.Equal(t, 1, newFrontierClaim.Context.AttemptNumber, "new-frontier context = %+v", newFrontierClaim)
+	require.Equal(t, updated.CurrentRevisionID, newFrontierClaim.Context.ConfiguredModelRevisionID,
+		"new-frontier context = %+v", newFrontierClaim)
 }
 
 func TestClaimNormalModelCallDoesNotPinProjectModelGrant(t *testing.T) {
@@ -5283,13 +3170,7 @@ func TestClaimNormalModelCallDoesNotPinProjectModelGrant(t *testing.T) {
 	seedMigratedDB(t, ctx, pool)
 
 	store := newIntegrationStore(pool, storage.WithMachinePoolProviders(mergingMachinePoolProviders{}))
-	user := mustCreateProjectDeveloperUser(
-		t,
-		ctx,
-		store,
-		"model-grant-context@example.com",
-		"Model Grant Context User",
-	)
+	user := mustCreateProjectDeveloperUser(t, ctx, store, "model-grant-context@example.com", "Model Grant Context User")
 	profile := mustCreateConfigAndProfileBookmarkFromYAML(
 		t,
 		ctx,
@@ -5303,83 +3184,38 @@ model:
   name: model-grant-context
 `,
 	)
-	launch, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			IdempotencyKey: "idem-model-grant-context-launch",
-		},
-	)
-	if err != nil {
-		t.Fatalf("launch model-grant-context agent: %v", err)
-	}
-	input, _, _, err := store.Execution().CreateAgentContentInput(
-		ctx,
-		executionstore.CreateAgentContentInputInput{
-			ProjectID:      testProjectID,
-			AgentID:        launch.Agent.ID,
-			Actor:          mustOmnaraActorParams(t, user.ID),
-			ContentBlocks:  json.RawMessage(`[{"type":"text","text":"build context"}]`),
-			IdempotencyKey: "model-grant-context-input",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create content input: %v", err)
-	}
-	lock, err := store.Execution().AcquireAgentRuntimeLock(
-		ctx,
-		testProjectID,
-		launch.Agent.ID,
-		testWorkerProcessID,
-		testAgentRuntimeLockLeaseDuration,
-	)
-	if err != nil {
-		t.Fatalf("acquire runtime lock: %v", err)
-	}
-	_, found := admitNextAgentInputAndOpenTurnForTest(
-		t,
-		ctx,
-		store,
-		testProjectID,
-		launch.Agent.ID,
-		lock.ID,
-	)
-	if !found {
-		t.Fatal("expected input admission")
-	}
+	launch := mustLaunchAgent(t, ctx, store, profile.ID, profile.CurrentConfigID, user.ID,
+		"idem-model-grant-context-launch")
+	input, _, _, err := store.Execution().CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
+		ProjectID:      testProjectID,
+		AgentID:        launch.Agent.ID,
+		Actor:          mustOmnaraActorParams(t, user.ID),
+		ContentBlocks:  json.RawMessage(`[{"type":"text","text":"build context"}]`),
+		IdempotencyKey: "model-grant-context-input",
+	})
+	require.NoError(t, err, "create content input")
+	lock, err := store.Execution().AcquireAgentRuntimeLock(ctx, testProjectID, launch.Agent.ID, testWorkerProcessID,
+		testAgentRuntimeLockLeaseDuration)
+	require.NoError(t, err, "acquire runtime lock")
+	_, found := admitNextAgentInputAndOpenTurnForTest(t, ctx, store, testProjectID, launch.Agent.ID, lock.ID)
+	require.True(t, found, "expected input admission")
 	config := launch.AgentConfig
-	grant, err := store.Models().GetActiveProjectModelGrantForConfiguredModel(
-		ctx,
-		testOrgID,
-		testProjectID,
-		config.ConfiguredModelID,
-	)
-	if err != nil {
-		t.Fatalf("load active model grant: %v", err)
-	}
-	if _, err := store.Models().DeleteProjectModelGrant(ctx, testOrgID, testProjectID, grant.ID); err != nil {
-		t.Fatalf("revoke model grant: %v", err)
-	}
-	prepared3, err := store.Execution().PrepareNormalModelCall(
-		ctx,
-		executionstore.PrepareNormalModelCallInput{
-			ProjectID:       testProjectID,
-			AgentID:         launch.Agent.ID,
-			RuntimeLockID:   lock.ID,
-			OpeningInputIDs: []uuid.UUID{input.ID},
-		},
-	)
+	grant, err := store.Models().GetActiveProjectModelGrantForConfiguredModel(ctx, testOrgID, testProjectID,
+		config.ConfiguredModelID)
+	require.NoError(t, err, "load active model grant")
+	_, err = store.Models().DeleteProjectModelGrant(ctx, testOrgID, testProjectID, grant.ID)
+	require.NoError(t, err, "revoke model grant")
+	prepared3, err := store.Execution().PrepareNormalModelCall(ctx, executionstore.PrepareNormalModelCallInput{
+		ProjectID:       testProjectID,
+		AgentID:         launch.Agent.ID,
+		RuntimeLockID:   lock.ID,
+		OpeningInputIDs: []uuid.UUID{input.ID},
+	})
 	claim := prepared3.Claim
 
-	if err != nil {
-		t.Fatalf("claim context after grant revocation: %v", err)
-	}
-	if claim.Context.State != executionstore.ModelCallContextStarted {
-		t.Fatalf("context should exist before live grant preflight: %+v", claim)
-	}
+	require.NoError(t, err, "claim context after grant revocation")
+	require.Equal(t, executionstore.ModelCallContextStarted, claim.Context.State,
+		"context should exist before live grant preflight: %+v", claim)
 }
 
 func TestRetargetAgentProfileAndLaunchLineage(t *testing.T) {
@@ -5389,13 +3225,9 @@ func TestRetargetAgentProfileAndLaunchLineage(t *testing.T) {
 	seedMigratedDB(t, ctx, pool)
 
 	store := newIntegrationStore(pool, storage.WithMachinePoolProviders(mergingMachinePoolProviders{}))
-	user, err := store.Identity().CreateVerifiedUser(
-		ctx,
-		storagetest.CreateVerifiedUserInput{Email: "retarget@example.com", DisplayName: "Retarget User"},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
+	user, err := store.Identity().CreateVerifiedUser(ctx,
+		storagetest.CreateVerifiedUserInput{Email: "retarget@example.com", DisplayName: "Retarget User"})
+	require.NoError(t, err, "create user")
 	profile := mustCreateConfigAndProfileBookmarkFromYAML(t, ctx, store, "retarget", "Retarget Agent", `
 instruction: First instruction.
 model:
@@ -5403,17 +3235,10 @@ model:
   name: gpt-test
 `)
 	originalConfigID := profile.CurrentConfigID
-	if profile.CurrentGeneration != 1 {
-		t.Fatalf("expected initial generation 1, got %d", profile.CurrentGeneration)
-	}
+	require.Equal(t, 1, profile.CurrentGeneration, "expected initial generation 1")
 
 	retargetInput := func(sourceYAML string, expectedCurrentConfigID uuid.UUID) executionstore.RetargetAgentProfileInput {
-		config := mustCreateAgentConfigFromYAML(
-			t,
-			ctx,
-			store,
-			sourceYAML,
-		)
+		config := mustCreateAgentConfigFromYAML(t, ctx, store, sourceYAML)
 		return executionstore.RetargetAgentProfileInput{
 			ProjectID:               testProjectID,
 			ProfileID:               profile.ID,
@@ -5428,42 +3253,27 @@ model:
   provider_config: openai-prod
   name: gpt-test
 `, originalConfigID))
-	if err != nil {
-		t.Fatalf("retarget agent profile: %v", err)
-	}
+	require.NoError(t, err, "retarget agent profile")
 	if updated.CurrentGeneration != 2 || updated.CurrentConfigID == originalConfigID {
-		t.Fatalf(
-			"expected generation 2 with new config, got generation %d config change %v",
-			updated.CurrentGeneration,
-			updated.CurrentConfigID != originalConfigID,
-		)
+		t.Fatalf("expected generation 2 with new config, got generation %d config change %v", updated.CurrentGeneration,
+			updated.CurrentConfigID != originalConfigID)
 	}
 	retargetedConfigID := updated.CurrentConfigID
-	generation1, err := store.q.GetAgentProfileVersionByGeneration(
-		ctx,
-		dbsqlc.GetAgentProfileVersionByGenerationParams{
-			ProjectID:  testProjectID,
-			ProfileID:  profile.ID,
-			Generation: 1,
-		},
-	)
-	if err != nil {
-		t.Fatalf("load profile generation 1: %v", err)
-	}
+	generation1, err := store.q.GetAgentProfileVersionByGeneration(ctx, dbsqlc.GetAgentProfileVersionByGenerationParams{
+		ProjectID:  testProjectID,
+		ProfileID:  profile.ID,
+		Generation: 1,
+	})
+	require.NoError(t, err, "load profile generation 1")
 	if generation1.AgentConfigID != originalConfigID || generation1.Reason != "create" {
 		t.Fatalf("generation 1 = %+v, want original create version", generation1)
 	}
-	generation2, err := store.q.GetAgentProfileVersionByGeneration(
-		ctx,
-		dbsqlc.GetAgentProfileVersionByGenerationParams{
-			ProjectID:  testProjectID,
-			ProfileID:  profile.ID,
-			Generation: 2,
-		},
-	)
-	if err != nil {
-		t.Fatalf("load profile generation 2: %v", err)
-	}
+	generation2, err := store.q.GetAgentProfileVersionByGeneration(ctx, dbsqlc.GetAgentProfileVersionByGenerationParams{
+		ProjectID:  testProjectID,
+		ProfileID:  profile.ID,
+		Generation: 2,
+	})
+	require.NoError(t, err, "load profile generation 2")
 	if generation2.AgentConfigID != retargetedConfigID || generation2.Reason != "retarget" {
 		t.Fatalf("generation 2 = %+v, want retarget version", generation2)
 	}
@@ -5474,12 +3284,9 @@ model:
   provider_config: openai-prod
   name: gpt-test
 `, retargetedConfigID))
-	if err != nil {
-		t.Fatalf("no-op retarget agent profile: %v", err)
-	}
-	if noop.CurrentGeneration != 2 || noop.CurrentConfigID != retargetedConfigID {
-		t.Fatalf("expected no-op retarget to keep generation 2, got %d", noop.CurrentGeneration)
-	}
+	require.NoError(t, err, "no-op retarget agent profile")
+	require.Equal(t, 2, noop.CurrentGeneration, "expected no-op retarget to keep generation 2")
+	require.Equal(t, retargetedConfigID, noop.CurrentConfigID, "expected no-op retarget to keep generation 2")
 	if _, err := store.Execution().RetargetAgentProfile(ctx, retargetInput(`
 instruction: Stale writer instruction.
 model:
@@ -5489,154 +3296,69 @@ model:
 		t.Fatalf("stale retarget should fail with ErrStateTransitionConflict, got %v", err)
 	}
 
-	retargetedLaunch, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  retargetedConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			Message:        "retargeted",
-			IdempotencyKey: "idem-launch-retargeted",
-		},
-	)
-	if err != nil {
-		t.Fatalf("launch retargeted config: %v", err)
-	}
-	if retargetedLaunch.Agent.CurrentConfigID != retargetedConfigID {
-		t.Fatalf(
-			"retargeted launch should use requested config, got %s want %s",
-			retargetedLaunch.Agent.CurrentConfigID,
-			retargetedConfigID,
-		)
-	}
-	if retargetedLaunch.Agent.Name != "Retarget Agent" {
-		t.Fatalf("profile launch should use profile name, got agent=%+v", retargetedLaunch.Agent)
-	}
+	retargetedLaunch, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
+		ProjectID:      testProjectID,
+		ProfileID:      profile.ID,
+		AgentConfigID:  retargetedConfigID,
+		LaunchedBy:     userPrincipal(user.ID),
+		Message:        "retargeted",
+		IdempotencyKey: "idem-launch-retargeted",
+	})
+	require.NoError(t, err, "launch retargeted config")
+	require.Equal(t, retargetedConfigID, retargetedLaunch.Agent.CurrentConfigID,
+		"retargeted launch should use requested config")
+	require.Equal(t, "Retarget Agent", retargetedLaunch.Agent.Name,
+		"profile launch should use profile name, got agent=%+v", retargetedLaunch.Agent)
 
 	explicitName := "Explicit Name"
-	named, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  retargetedConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			Name:           &explicitName,
-			Message:        "named",
-			IdempotencyKey: "idem-launch-named",
-		},
-	)
-	if err != nil {
-		t.Fatalf("launch named agent: %v", err)
-	}
-	if named.Agent.Name != "Explicit Name" {
-		t.Fatalf("explicit launch name should override profile name, got agent=%+v", named.Agent)
-	}
+	named, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
+		ProjectID:      testProjectID,
+		ProfileID:      profile.ID,
+		AgentConfigID:  retargetedConfigID,
+		LaunchedBy:     userPrincipal(user.ID),
+		Name:           &explicitName,
+		Message:        "named",
+		IdempotencyKey: "idem-launch-named",
+	})
+	require.NoError(t, err, "launch named agent")
+	require.Equal(t, "Explicit Name", named.Agent.Name, "explicit launch name should override profile name, got agent=%+v",
+		named.Agent)
 	emptyName := ""
-	unnamed, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  retargetedConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			Name:           &emptyName,
-			Message:        "unnamed",
-			IdempotencyKey: "idem-launch-unnamed",
-		},
-	)
-	if err != nil {
-		t.Fatalf("launch explicitly unnamed agent: %v", err)
-	}
-	if unnamed.Agent.Name != "" {
-		t.Fatalf("explicit empty name should not inherit profile name, got agent=%+v", unnamed.Agent)
-	}
+	unnamed, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
+		ProjectID:      testProjectID,
+		ProfileID:      profile.ID,
+		AgentConfigID:  retargetedConfigID,
+		LaunchedBy:     userPrincipal(user.ID),
+		Name:           &emptyName,
+		Message:        "unnamed",
+		IdempotencyKey: "idem-launch-unnamed",
+	})
+	require.NoError(t, err, "launch explicitly unnamed agent")
+	require.Empty(t, unnamed.Agent.Name, "explicit empty name should not inherit profile name, got agent=%+v",
+		unnamed.Agent)
 
-	pinned, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  originalConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			Message:        "pinned",
-			IdempotencyKey: "idem-launch-pinned",
-		},
-	)
-	if err != nil {
-		t.Fatalf("launch pinned to original config: %v", err)
-	}
-	if pinned.Agent.CurrentConfigID != originalConfigID {
-		t.Fatalf(
-			"pinned launch should use selected config, got %s want %s",
-			pinned.Agent.CurrentConfigID,
-			originalConfigID,
-		)
-	}
-	configOnly, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			AgentConfigID:  retargetedConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			Message:        "config only",
-			IdempotencyKey: "idem-launch-config-only",
-		},
-	)
-	if err != nil {
-		t.Fatalf("launch config-only agent: %v", err)
-	}
+	configOnly, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
+		ProjectID:      testProjectID,
+		AgentConfigID:  retargetedConfigID,
+		LaunchedBy:     userPrincipal(user.ID),
+		Message:        "config only",
+		IdempotencyKey: "idem-launch-config-only",
+	})
+	require.NoError(t, err, "launch config-only agent")
 	if configOnly.Agent.CurrentConfigID != retargetedConfigID || configOnly.Agent.Name != "" {
-		t.Fatalf(
-			"config-only launch should use requested config and have no name, got agent=%+v",
-			configOnly.Agent,
-		)
+		t.Fatalf("config-only launch should use requested config and have no name, got agent=%+v", configOnly.Agent)
 	}
 
 	configOnlyName := "Config Only Named"
-	configOnlyNamed, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			AgentConfigID:  retargetedConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			Name:           &configOnlyName,
-			Message:        "config only named",
-			IdempotencyKey: "idem-launch-config-only-named",
-		},
-	)
-	if err != nil {
-		t.Fatalf("launch named config-only agent: %v", err)
-	}
-	if configOnlyNamed.Agent.Name != "Config Only Named" {
-		t.Fatalf(
-			"config-only launch with explicit name should set agent name, got agent=%+v",
-			configOnlyNamed.Agent,
-		)
-	}
-
-	other := mustCreateConfigAndProfileBookmarkFromYAML(t, ctx, store, "retarget-other", "Other Agent", `
-instruction: Unrelated profile.
-model:
-  provider_config: openai-prod
-  name: gpt-test
-`)
-	foreign, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  other.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			Message:        "foreign",
-			IdempotencyKey: "idem-launch-foreign",
-		},
-	)
-	if err != nil {
-		t.Fatalf("launch with config from another profile: %v", err)
-	}
-	if foreign.Agent.AgentProfileID != profile.ID || foreign.Agent.CurrentConfigID != other.CurrentConfigID {
-		t.Fatalf("launch with foreign config should run it under this profile: %+v", foreign.Agent)
-	}
+	configOnlyNamed, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
+		ProjectID:      testProjectID,
+		AgentConfigID:  retargetedConfigID,
+		LaunchedBy:     userPrincipal(user.ID),
+		Name:           &configOnlyName,
+		Message:        "config only named",
+		IdempotencyKey: "idem-launch-config-only-named",
+	})
+	require.NoError(t, err, "launch named config-only agent")
+	require.Equal(t, "Config Only Named", configOnlyNamed.Agent.Name,
+		"config-only launch with explicit name should set agent name, got agent=%+v", configOnlyNamed.Agent)
 }

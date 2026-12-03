@@ -31,6 +31,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/testutil"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
 	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
+	"github.com/stretchr/testify/require"
 )
 
 type publicHTTPProject struct {
@@ -103,28 +104,13 @@ func requestJSONWithHeaders(
 		req.Header.Set(key, value)
 	}
 	rec := performRequest(handler, req)
-	if rec.Code != wantStatus {
-		t.Fatalf(
-			"%s %s status=%d want=%d body=%s",
-			method,
-			path,
-			rec.Code,
-			wantStatus,
-			rec.Body.String(),
-		)
-	}
+	require.Equal(t, wantStatus, rec.Code, "%s %s body=%s", method, path, rec.Body.String())
 	if rec.Body.Len() == 0 {
 		return map[string]any{}
 	}
 	var out map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
-		t.Fatalf(
-			"decode response for %s %s: %v body=%s",
-			method,
-			path,
-			err,
-			rec.Body.String(),
-		)
+		t.Fatalf("decode response for %s %s: %v body=%s", method, path, err, rec.Body.String())
 	}
 	return out
 }
@@ -138,25 +124,12 @@ func requestJSONFieldWithHeaders(
 	field string,
 ) any {
 	t.Helper()
-	return requestJSONWithHeaders(
-		t,
-		handler,
-		method,
-		path,
-		body,
-		idempotencyKey,
-		wantStatus,
-		headers,
-	)[field]
+	return requestJSONWithHeaders(t, handler, method, path, body, idempotencyKey, wantStatus, headers)[field]
 }
 
 func integrationKeyWrapper() secrets.KeyWrapper {
-	keyWrapper, err := secrets.NewLocalKeyWrapper(
-		"http-test-key",
-		map[string][]byte{
-			"http-test-key": []byte("0123456789abcdef0123456789abcdef"),
-		},
-	)
+	keyWrapper, err := secrets.NewLocalKeyWrapper("http-test-key",
+		map[string][]byte{"http-test-key": []byte("0123456789abcdef0123456789abcdef")})
 	if err != nil {
 		panic(err)
 	}
@@ -164,11 +137,8 @@ func integrationKeyWrapper() secrets.KeyWrapper {
 }
 
 func newIntegrationStore(pool *pgxpool.Pool) *storage.Store {
-	return storage.NewStore(
-		pool,
-		storage.WithSecretKeyWrapper(integrationKeyWrapper()),
-		storage.WithMachinePoolProviders(machinepool.DefaultCatalog()),
-	)
+	return storage.NewStore(pool, storage.WithSecretKeyWrapper(integrationKeyWrapper()),
+		storage.WithMachinePoolProviders(machinepool.DefaultCatalog()))
 }
 
 func httpUserPrincipal(userID uuid.UUID) identitystore.PrincipalRecord {
@@ -189,18 +159,15 @@ func httpOmnaraActorID(
 		ProviderTenantID: params.ProviderTenantID,
 		ProviderUserID:   params.ProviderUserID,
 	})
-	if err != nil || len(actors) != 1 {
-		t.Fatalf("lookup omnara actor: actors=%d err=%v", len(actors), err)
-	}
+	require.NoError(t, err, "lookup omnara actor")
+	require.Len(t, actors, 1, "lookup omnara actor")
 	return actors[0].ID
 }
 
 func httpOmnaraActorParams(t *testing.T, orgID, userID uuid.UUID) *executionstore.ActorParams {
 	t.Helper()
 	params, err := executionstore.OmnaraActorParams(orgID, httpUserPrincipal(userID))
-	if err != nil {
-		t.Fatalf("omnara actor params: %v", err)
-	}
+	require.NoError(t, err, "omnara actor params")
 	return params
 }
 
@@ -211,11 +178,7 @@ func httpOmnaraActorPublicID(
 	orgID, projectID, userID uuid.UUID,
 ) string {
 	t.Helper()
-	return testPublicID(
-		t,
-		publicid.KindActor,
-		httpOmnaraActorID(t, ctx, store, orgID, projectID, userID),
-	)
+	return testPublicID(t, publicid.KindActor, httpOmnaraActorID(t, ctx, store, orgID, projectID, userID))
 }
 
 type integrationHTTPHandler struct {
@@ -245,18 +208,16 @@ func newIntegrationHTTPHandler(
 func integrationStoreForHandler(t testing.TB, handler http.Handler) *storage.Store {
 	t.Helper()
 	integrationHandler, ok := handler.(*integrationHTTPHandler)
-	if !ok || integrationHandler.store == nil {
-		t.Fatal("integration handler does not carry a store")
-	}
+	require.True(t, ok, "integration handler does not carry a store")
+	require.NotNil(t, integrationHandler.store, "integration handler does not carry a store")
 	return integrationHandler.store
 }
 
 func integrationPoolForHandler(t testing.TB, handler http.Handler) *pgxpool.Pool {
 	t.Helper()
 	integrationHandler, ok := handler.(*integrationHTTPHandler)
-	if !ok || integrationHandler.pool == nil {
-		t.Fatal("integration handler does not carry a database pool")
-	}
+	require.True(t, ok, "integration handler does not carry a database pool")
+	require.NotNil(t, integrationHandler.pool, "integration handler does not carry a database pool")
 	return integrationHandler.pool
 }
 
@@ -300,11 +261,8 @@ func newIntegrationServerWithStoreOptions(
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 		})
 	}
-	return newIntegrationHTTPHandler(
-		withDefaultRequestOrigin(server.Handler(), defaultRequestOrigin(server.publicURL)),
-		pool,
-		store,
-	)
+	return newIntegrationHTTPHandler(withDefaultRequestOrigin(server.Handler(), defaultRequestOrigin(server.publicURL)),
+		pool, store)
 }
 
 func defaultRequestOrigin(publicURL string) string {
@@ -348,9 +306,7 @@ func mustNewServer(t testing.TB, store *storage.Store, opts ...Option) *Server {
 		opts...,
 	)
 	server, err := New(testLogger(), store, serverOpts...)
-	if err != nil {
-		t.Fatalf("create http api server: %v", err)
-	}
+	require.NoError(t, err, "create http api server")
 	t.Cleanup(server.Close)
 	return server
 }
@@ -367,47 +323,24 @@ func bootstrapPublicHTTPProject(
 	t.Helper()
 	store := integrationStoreForHandler(t, handler)
 	pool := integrationPoolForHandler(t, handler)
-	admin, err := storagetest.CreateVerifiedUser(
-		context.Background(), pool,
-		storagetest.CreateVerifiedUserInput{Email: seed + "-owner@example.com", DisplayName: "Owner"},
-	)
-	if err != nil {
-		t.Fatalf("create owner user: %v", err)
-	}
-	adminPAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(
-		context.Background(),
-		identitystore.CreatePersonalAccessTokenInput{
-			UserID: admin.ID,
-			Name:   "test owner",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create owner PAT: %v", err)
-	}
+	admin, err := storagetest.CreateVerifiedUser(context.Background(), pool,
+		storagetest.CreateVerifiedUserInput{Email: seed + "-owner@example.com", DisplayName: "Owner"})
+	require.NoError(t, err, "create owner user")
+	adminPAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(context.Background(),
+		identitystore.CreatePersonalAccessTokenInput{UserID: admin.ID, Name: "test owner"})
+	require.NoError(t, err, "create owner PAT")
 	adminToken := adminPAT.Token
 	adminSession := seed + "-admin-session"
 	adminCSRF := seed + "-admin-csrf"
-	if _, err := store.Identity().CreateBrowserSession(
-		context.Background(),
-		identitystore.CreateBrowserSessionInput{
-			UserID:    admin.ID,
-			Token:     adminSession,
-			CSRFToken: adminCSRF,
-			TTL:       time.Hour,
-		},
-	); err != nil {
-		t.Fatalf("create owner browser session: %v", err)
-	}
-	created := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/orgs",
-		`{"name":"`+seed+` Org"}`,
-		"idem-"+seed+"-org",
-		http.StatusCreated,
-		authHeaders(adminToken),
-	)
+	_, err = store.Identity().CreateBrowserSession(context.Background(), identitystore.CreateBrowserSessionInput{
+		UserID:    admin.ID,
+		Token:     adminSession,
+		CSRFToken: adminCSRF,
+		TTL:       time.Hour,
+	})
+	require.NoError(t, err, "create owner browser session")
+	created := requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs", `{"name":"`+seed+` Org"}`,
+		"idem-"+seed+"-org", http.StatusCreated, authHeaders(adminToken))
 	org := testutil.RequireType[map[string]any](t, created["org"])
 	project := testutil.RequireType[map[string]any](t, created["project"])
 	orgID := testutil.RequireType[string](t, org["id"])
@@ -416,9 +349,7 @@ func bootstrapPublicHTTPProject(
 	orgUUID := mustPublicHTTPID(t, publicid.KindOrganization, orgID)
 	projectUUID := mustPublicHTTPID(t, publicid.KindProject, projectID)
 	adminUserID, err := publicid.Encode(publicid.KindUser, admin.ID)
-	if err != nil {
-		t.Fatalf("encode admin user id: %v", err)
-	}
+	require.NoError(t, err, "encode admin user id")
 	return publicHTTPProject{
 		OrgID:         orgID,
 		ProjectID:     projectID,
@@ -437,28 +368,18 @@ func bootstrapPublicHTTPProject(
 func createdModelProviderConfig(t *testing.T, response map[string]any) map[string]any {
 	t.Helper()
 	config, ok := response["config"].(map[string]any)
-	if !ok {
-		t.Fatalf("create model provider response has no config: %+v", response)
-	}
-	if _, ok := response["model_catalog"].(map[string]any); !ok {
-		t.Fatalf("create model provider response has no model_catalog: %+v", response)
-	}
+	require.True(t, ok, "create model provider response has no config: %+v", response)
+	_, ok = response["model_catalog"].(map[string]any)
+	require.True(t, ok, "create model provider response has no model_catalog: %+v", response)
 	return config
 }
 
 func bootstrapDefaultPublicHTTPModelProvider(t *testing.T, handler http.Handler, orgID, projectID, adminToken string) {
 	t.Helper()
 	projectPath := "/api/v1/orgs/" + orgID + "/projects/" + projectID
-	secret := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/orgs/"+orgID+"/secrets",
+	secret := requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs/"+orgID+"/secrets",
 		`{"owner":{"kind":"org"},"name":"default-openai-provider-key","material":{"kind":"generic","value":"sk-test"}}`,
-		"",
-		http.StatusCreated,
-		authHeaders(adminToken),
-	)
+		"", http.StatusCreated, authHeaders(adminToken))
 	providerConfig := requestJSONWithHeaders(
 		t,
 		handler,
@@ -479,16 +400,9 @@ func bootstrapDefaultPublicHTTPModelProvider(t *testing.T, handler http.Handler,
 		http.StatusCreated,
 		authHeaders(adminToken),
 	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		projectPath+"/model-grants",
-		`{"configured_model_id":"`+testutil.RequireType[string](t, configuredModel["id"])+`"}`,
-		"",
-		http.StatusCreated,
-		authHeaders(adminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPost, projectPath+"/model-grants",
+		`{"configured_model_id":"`+testutil.RequireType[string](t, configuredModel["id"])+`"}`, "", http.StatusCreated,
+		authHeaders(adminToken))
 }
 
 func grantDefaultPublicHTTPModelToProject(
@@ -498,38 +412,17 @@ func grantDefaultPublicHTTPModelToProject(
 	projectID, adminToken string,
 ) {
 	t.Helper()
-	providerConfig, err := project.Store.Models().GetModelProviderConfigByName(
-		context.Background(),
-		project.OrgUUID,
-		"openai-prod",
-	)
-	if err != nil {
-		t.Fatalf("load default model provider config: %v", err)
-	}
-	configuredModel, err := project.Store.Models().GetConfiguredModelByName(
-		context.Background(),
-		project.OrgUUID,
-		providerConfig.ID,
-		"gpt-test",
-	)
-	if err != nil {
-		t.Fatalf("load default configured model: %v", err)
-	}
+	providerConfig, err := project.Store.Models().GetModelProviderConfigByName(context.Background(), project.OrgUUID,
+		"openai-prod")
+	require.NoError(t, err, "load default model provider config")
+	configuredModel, err := project.Store.Models().GetConfiguredModelByName(context.Background(), project.OrgUUID,
+		providerConfig.ID, "gpt-test")
+	require.NoError(t, err, "load default configured model")
 	configuredModelID, err := publicid.Encode(publicid.KindConfiguredModel, configuredModel.ID)
-	if err != nil {
-		t.Fatalf("encode default configured model id: %v", err)
-	}
+	require.NoError(t, err, "encode default configured model id")
 	path := "/api/v1/orgs/" + project.OrgID + "/projects/" + projectID + "/model-grants"
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		path,
-		`{"configured_model_id":"`+configuredModelID+`"}`,
-		"",
-		http.StatusCreated,
-		authHeaders(adminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPost, path, `{"configured_model_id":"`+configuredModelID+`"}`, "",
+		http.StatusCreated, authHeaders(adminToken))
 }
 
 func createPublicHTTPAgent(
@@ -543,16 +436,8 @@ func createPublicHTTPAgent(
 	sourceYAML := "instruction: Help the user make progress (" + seed +
 		").\nmodel:\n  provider_config: openai-prod\n  name: gpt-test\n"
 	config := createPublicHTTPAgentConfig(t, handler, project, seed, "yaml", sourceYAML, token, http.StatusCreated)
-	return createPublicHTTPAgentProfile(
-		t,
-		handler,
-		project,
-		seed,
-		seed+" Agent",
-		testutil.RequireType[string](t, config["id"]),
-		token,
-		http.StatusCreated,
-	)
+	return createPublicHTTPAgentProfile(t, handler, project, seed, seed+" Agent",
+		testutil.RequireType[string](t, config["id"]), token, http.StatusCreated)
 }
 
 func createPublicHTTPAgentConfig(
@@ -563,18 +448,9 @@ func createPublicHTTPAgentConfig(
 	wantStatus int,
 ) map[string]any {
 	t.Helper()
-	return requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agent-configs",
-		`{"source_format":"`+sourceFormat+`","source":`+quotedJSONString(
-			source,
-		)+`}`,
-		"",
-		wantStatus,
-		authHeaders(token),
-	)
+	return requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/agent-configs",
+		`{"source_format":"`+sourceFormat+`","source":`+quotedJSONString(source)+`}`, "", wantStatus,
+		authHeaders(token))
 }
 
 func createPublicHTTPAgentProfile(
@@ -585,16 +461,8 @@ func createPublicHTTPAgentProfile(
 	wantStatus int,
 ) map[string]any {
 	t.Helper()
-	return requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agent-profiles",
-		`{"name":"`+name+`","config":"`+configID+`"}`,
-		"idem-"+seed+"-agent-profile",
-		wantStatus,
-		authHeaders(token),
-	)
+	return requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/agent-profiles",
+		`{"name":"`+name+`","config":"`+configID+`"}`, "idem-"+seed+"-agent-profile", wantStatus, authHeaders(token))
 }
 
 func launchPublicHTTPAgent(
@@ -609,16 +477,8 @@ func launchPublicHTTPAgent(
 	profile := createPublicHTTPAgent(t, handler, project, seed, token)
 	profileID := testutil.RequireType[string](t, profile["id"])
 	configID := testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, profile["current_config"])["id"])
-	return requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agents",
-		`{"profile":"`+profileID+`","config":"`+configID+`"}`,
-		"idem-"+seed+"-agent",
-		wantStatus,
-		authHeaders(token),
-	)
+	return requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/agents",
+		`{"profile":"`+profileID+`","config":"`+configID+`"}`, "idem-"+seed+"-agent", wantStatus, authHeaders(token))
 }
 
 func quotedJSONString(value string) string {
@@ -636,17 +496,12 @@ func mustPublicHTTPID(
 ) uuid.UUID {
 	t.Helper()
 	id, err := publicid.Decode(kind, value)
-	if err != nil {
-		t.Fatalf("decode %s public id %q: %v", kind, value, err)
-	}
+	require.NoError(t, err, "decode %s public id %q", kind, value)
 	return id
 }
 
 func httpTestID(seed string) uuid.UUID {
-	return uuid.NewSHA1(
-		uuid.NameSpaceOID,
-		[]byte("omnara-http-integration:"+seed),
-	)
+	return uuid.NewSHA1(uuid.NameSpaceOID, []byte("omnara-http-integration:"+seed))
 }
 
 func httpTestClaimInput() executionstore.ClaimNextAgentWorkInput {

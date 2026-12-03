@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/omnara-ai/omnara/internal/storage/internal/storeutil"
 	log "github.com/omnara-ai/omnara/observability/wideevent"
+	"github.com/stretchr/testify/require"
 )
 
 func TestRetryTransactionRetriesPostgresTransactionConflicts(t *testing.T) {
@@ -26,12 +27,9 @@ func TestRetryTransactionRetriesPostgresTransactionConflicts(t *testing.T) {
 				}
 				return "committed", nil
 			})
-			if err != nil {
-				t.Fatalf("RetryTransaction() error = %v", err)
-			}
-			if result != "committed" || attempts != 3 {
-				t.Fatalf("result=%q attempts=%d", result, attempts)
-			}
+			require.NoError(t, err, "RetryTransaction() error")
+			require.Equal(t, "committed", result, "result")
+			require.Equal(t, 3, attempts, "result")
 		})
 	}
 }
@@ -45,9 +43,8 @@ func TestRetryTransactionStopsOnNonRetryableError(t *testing.T) {
 			attempts++
 			return struct{}{}, wantErr
 		})
-		if !errors.Is(err, wantErr) || attempts != 1 {
-			t.Fatalf("error=%v attempts=%d", err, attempts)
-		}
+		require.ErrorIs(t, err, wantErr, "error")
+		require.Equal(t, 1, attempts, "error")
 	}
 }
 
@@ -72,9 +69,8 @@ func TestRetryTransactionHonorsContextCancellation(t *testing.T) {
 		cancel()
 		return struct{}{}, &pgconn.PgError{Code: "40P01"}
 	})
-	if !errors.Is(err, context.Canceled) || attempts != 1 {
-		t.Fatalf("error=%v attempts=%d", err, attempts)
-	}
+	require.ErrorIs(t, err, context.Canceled, "error")
+	require.Equal(t, 1, attempts, "error")
 }
 
 func TestRetryTransactionDoesNotLogSuccessOnPanic(t *testing.T) {
@@ -100,12 +96,9 @@ func TestRetryTransactionDoesNotLogSuccessOnPanic(t *testing.T) {
 		Attempts int    `json:"db.transaction.attempts"`
 		Outcome  string `json:"db.transaction.outcome"`
 	}
-	if err := json.Unmarshal(output.Bytes(), &summary); err != nil {
-		t.Fatalf("decode retry summary: %v", err)
-	}
-	if summary.Attempts != 2 || summary.Outcome != "error" {
-		t.Fatalf("panic retry summary = %+v, want two attempts and error", summary)
-	}
+	require.NoError(t, json.Unmarshal(output.Bytes(), &summary), "decode retry summary")
+	require.Equal(t, 2, summary.Attempts, "panic retry summary = %+v, want two attempts and error", summary)
+	require.Equal(t, "error", summary.Outcome, "panic retry summary = %+v, want two attempts and error", summary)
 }
 
 func TestRetryTransactionLogsOneBoundedSummary(t *testing.T) {
@@ -144,18 +137,13 @@ func TestRetryTransactionLogsOneBoundedSummary(t *testing.T) {
 				}
 				return struct{}{}, &pgconn.PgError{Code: code, Message: "private database error detail"}
 			})
-			if attempts != len(tc.codes) {
-				t.Fatalf("attempts = %d, want %d", attempts, len(tc.codes))
-			}
+			require.Equal(t, len(tc.codes), attempts, "attempts")
 			if tc.outcome == "" {
-				if output.Len() != 0 {
-					t.Fatalf("transaction without conflicts logged %s", output.String())
-				}
+				require.Equal(t, 0, output.Len(), "transaction without conflicts logged %s", output.String())
 				return
 			}
-			if strings.Count(output.String(), "\n") != 1 || strings.Contains(output.String(), "private database") {
-				t.Fatalf("want one summary without raw database error, got %s", output.String())
-			}
+			require.Equal(t, 1, strings.Count(output.String(), "\n"), "want one summary without raw database error")
+			require.NotContains(t, output.String(), "private database", "want one summary without raw database error")
 			var summary struct {
 				Operation string `json:"db.transaction.operation"`
 				Attempts  int    `json:"db.transaction.attempts"`
@@ -166,9 +154,7 @@ func TestRetryTransactionLogsOneBoundedSummary(t *testing.T) {
 					SQLState string `json:"sqlstate"`
 				} `json:"db.transaction.conflicts"`
 			}
-			if err := json.Unmarshal(output.Bytes(), &summary); err != nil {
-				t.Fatalf("decode retry summary: %v", err)
-			}
+			require.NoError(t, json.Unmarshal(output.Bytes(), &summary), "decode retry summary")
 			if summary.Operation != "begin_machine_wake" || summary.Attempts != attempts ||
 				summary.Outcome != tc.outcome || summary.Parent != "parent" {
 				t.Fatalf("unexpected retry summary: %+v", summary)
@@ -182,14 +168,11 @@ func TestRetryTransactionLogsOneBoundedSummary(t *testing.T) {
 					t.Fatalf("missing conflict at attempt %d: %+v", i+1, summary)
 				}
 				conflict := summary.Conflicts[wantConflicts]
-				if conflict.Attempt != i+1 || conflict.SQLState != code {
-					t.Fatalf("unexpected conflict at attempt %d: %+v", i+1, conflict)
-				}
+				require.Equal(t, i+1, conflict.Attempt, "unexpected conflict at attempt %+v", conflict)
+				require.Equal(t, code, conflict.SQLState, "unexpected conflict at attempt %+v", conflict)
 				wantConflicts++
 			}
-			if len(summary.Conflicts) != wantConflicts {
-				t.Fatalf("conflicts = %d, want %d", len(summary.Conflicts), wantConflicts)
-			}
+			require.Equal(t, wantConflicts, len(summary.Conflicts), "conflicts")
 		})
 	}
 }

@@ -64,10 +64,7 @@ func TestScheduledPlanKeepsIntegrationAndConversationAuthority(t *testing.T) {
 			}
 			content, err := integrationdefinition.AppendInputContext("daily", root, json.RawMessage(`[{"type":"text","text":"Summarize activity."}]`))
 			require.NoError(t, err)
-			recipient := map[string]any{
-				"launch_claim": claim,
-				"launch":       map[string]any{"profile_id": profileID},
-			}
+			recipient := map[string]any{"launch_claim": claim, "launch": map[string]any{"profile_id": profileID}}
 			plan := map[string]any{integrationdefinition.ScheduledLaunchKey: recipient}
 			if scenario == "extra recipient" {
 				plan["another"] = recipient

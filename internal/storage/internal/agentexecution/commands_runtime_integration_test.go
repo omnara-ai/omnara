@@ -16,6 +16,7 @@ import (
 )
 
 func TestExecutionClaimRenewAcceptRelease(t *testing.T) {
+	t.Parallel()
 	f, a, oldLease := commandFixture(t)
 	_, err := f.pool.Exec(t.Context(), `DELETE FROM agent_runtime_locks WHERE id=$1`, oldLease)
 	require.NoError(t, err)
@@ -52,8 +53,10 @@ func TestExecutionClaimRenewAcceptRelease(t *testing.T) {
 }
 
 func TestExecutionRecoveryExhaustion(t *testing.T) {
+	t.Parallel()
 	for _, compact := range []bool{false, true} {
 		t.Run(map[bool]string{false: "normal", true: "compaction"}[compact], func(t *testing.T) {
+			t.Parallel()
 			f, a, lease := commandFixture(t)
 			u, h := f.handle(t, a)
 			receiveCommand(t, h, "queued", "exhaustion")
@@ -72,12 +75,11 @@ func TestExecutionRecoveryExhaustion(t *testing.T) {
 				prepared = start.Model
 			}
 			for range 8 {
-				_, err = h.FailModel(t.Context(),
-					agentexecution.ModelFailure{ContextID: prepared.Context.ID,
-						RuntimeLockID: lease,
-						Recovery:      agentexecution.RecoveryRetry,
-						ErrorKind:     "transient",
-						ErrorMessage:  "retry"})
+				_, err = h.FailModel(t.Context(), agentexecution.ModelFailure{ContextID: prepared.Context.ID,
+					RuntimeLockID: lease,
+					Recovery:      agentexecution.RecoveryRetry,
+					ErrorKind:     "transient",
+					ErrorMessage:  "retry"})
 				require.NoError(t, err)
 				prepared = prepareCommand(t, h, lease)
 			}
@@ -92,10 +94,8 @@ func TestExecutionRecoveryExhaustion(t *testing.T) {
  AND error_code='runtime_released_before_model_result_acceptance'`, prepared.Context.ID).Scan(&terminal))
 			require.Equal(t, 1, terminal)
 			var outputs int
-			require.NoError(t,
-				u.DB().QueryRow(t.Context(),
-					`SELECT count(*) FROM model_outputs WHERE agent_id=$1 AND stop_reason='error'`,
-					a).Scan(&outputs))
+			require.NoError(t, u.DB().QueryRow(t.Context(),
+				`SELECT count(*) FROM model_outputs WHERE agent_id=$1 AND stop_reason='error'`, a).Scan(&outputs))
 			require.Equal(t, 1, outputs)
 			reaped, err := h.Reap(t.Context(), lease)
 			require.NoError(t, err)
@@ -110,8 +110,10 @@ func TestExecutionRecoveryExhaustion(t *testing.T) {
 }
 
 func TestExecutionClaimInvalidLease(t *testing.T) {
+	t.Parallel()
 	for _, duration := range []time.Duration{time.Second, time.Hour} {
 		t.Run(duration.String(), func(t *testing.T) {
+			t.Parallel()
 			f, a, _ := commandFixture(t)
 			_, h := f.handle(t, a)
 			_, err := h.Claim(t.Context(), uuid.New(), duration)
@@ -121,6 +123,7 @@ func TestExecutionClaimInvalidLease(t *testing.T) {
 }
 
 func TestExecutionCompactionExcerptRecoveryUsesRetryCount(t *testing.T) {
+	t.Parallel()
 	f, agent, lease := commandFixture(t)
 	unit, handle := f.handle(t, agent)
 	receiveCommand(t, handle, "steering", "first")

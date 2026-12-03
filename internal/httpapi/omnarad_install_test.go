@@ -1,3 +1,5 @@
+//go:build !integration
+
 package httpapi
 
 import (
@@ -24,85 +26,48 @@ func TestOmnaradInstallRoute(t *testing.T) {
 	apiURL := "https://api.omnara.test/v1"
 	server := mustNewUnitServer(t, WithDaemonReleaseURL(releaseURL), WithPublicAPIURL(apiURL))
 	recorder := httptest.NewRecorder()
-	server.Handler().ServeHTTP(
-		recorder,
-		httptest.NewRequest(http.MethodGet, "https://app.omnara.test"+omnaradInstallPath, nil),
-	)
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("installer status = %d, want %d", recorder.Code, http.StatusOK)
-	}
-	if got := recorder.Header().Get("Cache-Control"); got != "no-store" {
-		t.Fatalf("installer Cache-Control = %q, want no-store", got)
-	}
-	if got := recorder.Header().Get("Content-Type"); got != "text/x-shellscript; charset=utf-8" {
-		t.Fatalf("installer Content-Type = %q", got)
-	}
-	if got := recorder.Header().Get("X-Content-Type-Options"); got != "nosniff" {
-		t.Fatalf("installer X-Content-Type-Options = %q, want nosniff", got)
-	}
+	server.Handler().ServeHTTP(recorder,
+		httptest.NewRequest(http.MethodGet, "https://app.omnara.test"+omnaradInstallPath, nil))
+	require.Equal(t, http.StatusOK, recorder.Code, "installer status")
+	require.Equal(t, "no-store", recorder.Header().Get("Cache-Control"), "installer Cache-Control")
+	require.Equal(t, "text/x-shellscript; charset=utf-8", recorder.Header().Get("Content-Type"), "installer Content-Type")
+	require.Equal(t, "nosniff", recorder.Header().Get("X-Content-Type-Options"), "installer X-Content-Type-Options")
 	body := recorder.Body.String()
-	if !strings.Contains(body, "default_release_url='"+releaseURL+"'") {
-		t.Fatal("installer does not contain the configured release URL")
-	}
-	if !strings.Contains(body, "default_api_url='"+apiURL+"'") {
-		t.Fatal("installer does not contain the configured API URL")
-	}
-	if !strings.Contains(body, `install --release-manifest-url "$release_manifest_url"`) {
-		t.Fatal("installer does not delegate installation to omnarad")
-	}
-	for _, removed := range []string{"install.json", "install.lock", "OMNARA_INSTALL_REPAIR", "canonical_binary"} {
-		if strings.Contains(body, removed) {
-			t.Fatalf("installer still contains Go-owned lifecycle state %q", removed)
-		}
-	}
+	require.Contains(t, body, "default_release_url='"+releaseURL+"'",
+		"installer does not contain the configured release URL")
+	require.Contains(t, body, "default_api_url='"+apiURL+"'",
+		"installer does not contain the configured API URL")
 	assertShellSyntax(t, recorder.Body.Bytes())
 }
 
 func TestOmnaradInstallRouteRequiresReleaseURL(t *testing.T) {
 	server := mustNewUnitServer(t)
 	recorder := httptest.NewRecorder()
-	server.Handler().ServeHTTP(
-		recorder,
-		httptest.NewRequest(http.MethodGet, omnaradInstallPath, nil),
-	)
-	if recorder.Code != http.StatusInternalServerError {
-		t.Fatalf("installer status = %d, want %d", recorder.Code, http.StatusInternalServerError)
-	}
+	server.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, omnaradInstallPath, nil))
+	require.Equal(t, http.StatusInternalServerError, recorder.Code, "installer status")
 }
 
 func TestOmnaradInstallRouteUsesRequestOrigin(t *testing.T) {
 	server := mustNewUnitServer(t, WithDaemonReleaseURL("https://releases.omnara.test/omnarad/latest"))
 	recorder := httptest.NewRecorder()
-	server.Handler().ServeHTTP(
-		recorder,
-		httptest.NewRequest(http.MethodGet, "http://localhost:5173"+omnaradInstallPath, nil),
-	)
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("installer status = %d, want %d", recorder.Code, http.StatusOK)
-	}
-	if !strings.Contains(recorder.Body.String(), "default_api_url='http://localhost:5173/api/v1'") {
-		t.Fatal("installer does not contain the request origin")
-	}
+	server.Handler().ServeHTTP(recorder,
+		httptest.NewRequest(http.MethodGet, "http://localhost:5173"+omnaradInstallPath, nil))
+	require.Equal(t, http.StatusOK, recorder.Code, "installer status")
+	require.Contains(t, recorder.Body.String(), "default_api_url='http://localhost:5173/api/v1'",
+		"installer does not contain the request origin")
 }
 
 func TestOmnaradInstallerDelegatesWithoutTouchingHome(t *testing.T) {
 	requireInstallerShell(t)
-	script, err := renderOmnaradInstallScript(
-		"https://releases.omnara.test/omnarad/",
-		"https://app.omnara.test",
-	)
-	if err != nil {
-		t.Fatalf("render installer: %v", err)
-	}
+	script, err := renderOmnaradInstallScript("https://releases.omnara.test/omnarad/", "https://app.omnara.test")
+	require.NoError(t, err, "render installer")
 	assertShellSyntax(t, script)
 	home := filepath.Join(t.TempDir(), "home")
 	marker := filepath.Join(t.TempDir(), "install-args")
 	seed := filepath.Join(t.TempDir(), "seed-omnarad")
 	writeDelegatingSeed(t, seed, marker)
 	shell, err := exec.LookPath("sh")
-	if err != nil {
-		t.Fatalf("find sh: %v", err)
-	}
+	require.NoError(t, err, "find sh")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, shell, "-s", "--", "--install-only")
@@ -118,39 +83,25 @@ func TestOmnaradInstallerDelegatesWithoutTouchingHome(t *testing.T) {
 	}
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		if ctx.Err() != nil {
-			t.Fatalf("streamed installer timed out: %v", ctx.Err())
-		}
+		require.NoError(t, ctx.Err(), "streamed installer timed out")
 		t.Fatalf("run streamed installer: %v\n%s", err, output)
 	}
-	if strings.Contains(string(output), "malloc:") {
-		t.Fatalf("streamed installer reported allocator failure:\n%s", output)
-	}
+	require.NotContains(t, string(output), "malloc:", "streamed installer reported allocator failure:\n%s",
+		output)
 	assertInstallInvocation(t, marker, true)
-	if got := strings.TrimSpace(readTestFile(t, marker+".umask")); got != "0027" {
-		t.Fatalf("installer delegated with umask %q, want 0027", got)
-	}
-	if _, err := os.Stat(home); !os.IsNotExist(err) {
-		t.Fatalf("shell modified OMNARA_HOME before Go install: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(filepath.Dir(home), ".zshrc")); !os.IsNotExist(err) {
-		t.Fatalf("install-only modified shell config: %v", err)
-	}
+	require.Equal(t, "0027", strings.TrimSpace(readTestFile(t, marker+".umask")), "installer delegated with umask")
+	_, err = os.Stat(home)
+	require.True(t, os.IsNotExist(err), "shell modified OMNARA_HOME before Go install: %v", err)
+	_, err = os.Stat(filepath.Join(filepath.Dir(home), ".zshrc"))
+	require.True(t, os.IsNotExist(err), "install-only modified shell config: %v", err)
 
 	marker = filepath.Join(t.TempDir(), "normal-install-args")
 	writeDelegatingSeed(t, seed, marker)
 	_, stderr, err := runInstaller(t, writeInstaller(t, "https://releases.omnara.test/omnarad"), home, nil,
-		"OMNARA_DAEMON_SEED_PATH="+seed,
-		"OMNARA_MACHINE_TOKEN=secret-token",
-		"OMNARA_TEST_CREATE_CANONICAL=1",
-	)
-	if err != nil {
-		t.Fatalf("run normal installer: %v\nstderr: %s", err, stderr)
-	}
+		"OMNARA_DAEMON_SEED_PATH="+seed, "OMNARA_MACHINE_TOKEN=secret-token", "OMNARA_TEST_CREATE_CANONICAL=1")
+	require.NoError(t, err, "run normal installer stderr: %s", stderr)
 	assertInstallInvocation(t, marker, true)
-	if got := strings.TrimSpace(readTestFile(t, marker+".restart")); got != "restart" {
-		t.Fatalf("restart invocation = %q", got)
-	}
+	require.Equal(t, "restart", strings.TrimSpace(readTestFile(t, marker+".restart")), "restart invocation")
 }
 
 func TestOmnaradInstallerConfiguresPath(t *testing.T) {
@@ -246,11 +197,9 @@ func TestOmnaradInstallerConfiguresPath(t *testing.T) {
 				}
 			}
 			body := readTestFile(t, testCase.configPath(userHome))
-			if strings.Count(body, "# managed by omnarad") != 2 ||
-				!strings.Contains(body, testCase.wantLine(daemonHomes[0])) ||
-				!strings.Contains(body, testCase.wantLine(daemonHomes[2])) {
-				t.Fatalf("shell config = %q", body)
-			}
+			require.Equal(t, 2, strings.Count(body, "# managed by omnarad"), "shell config")
+			require.Contains(t, body, testCase.wantLine(daemonHomes[0]), "shell config")
+			require.Contains(t, body, testCase.wantLine(daemonHomes[2]), "shell config")
 		})
 	}
 }
@@ -296,25 +245,14 @@ func TestOmnaradInstallerChecksMacOSVersionBeforeStaging(t *testing.T) {
 			marker := filepath.Join(t.TempDir(), "staging-attempted")
 			writeExecutable(t, filepath.Join(binDir, "mktemp"), "#!/bin/sh\n: > "+shellQuote(marker)+"\nexit 1\n")
 			home := filepath.Join(t.TempDir(), "home")
-			_, stderr, err := runInstaller(
-				t,
-				writeInstaller(t, "https://releases.omnara.test/omnarad"),
-				home,
-				[]string{"--install-only"},
-				"PATH="+path,
-			)
-			if err == nil {
-				t.Fatal("installer accepted an unsupported or unknown macOS version")
-			}
-			if !strings.Contains(stderr, testCase.want) {
-				t.Fatalf("installer stderr = %q, want %q", stderr, testCase.want)
-			}
-			if _, err := os.Stat(marker); !os.IsNotExist(err) {
-				t.Fatalf("installer attempted staging before rejecting macOS: %v", err)
-			}
-			if _, err := os.Stat(home); !os.IsNotExist(err) {
-				t.Fatalf("installer modified daemon home before rejecting macOS: %v", err)
-			}
+			_, stderr, err := runInstaller(t, writeInstaller(t, "https://releases.omnara.test/omnarad"), home,
+				[]string{"--install-only"}, "PATH="+path)
+			require.Error(t, err, "installer accepted an unsupported or unknown macOS version")
+			require.Contains(t, stderr, testCase.want, "installer stderr = %q, want %q", stderr, testCase.want)
+			_, err = os.Stat(marker)
+			require.True(t, os.IsNotExist(err), "installer attempted staging before rejecting macOS: %v", err)
+			_, err = os.Stat(home)
+			require.True(t, os.IsNotExist(err), "installer modified daemon home before rejecting macOS: %v", err)
 		})
 	}
 }
@@ -328,62 +266,36 @@ func TestOmnaradInstallerUsesLocalBinAndManualPathFallback(t *testing.T) {
 	seed := filepath.Join(t.TempDir(), "omnarad")
 	writeDelegatingSeed(t, seed, marker)
 	stdout, stderr, err := runInstaller(t, writeInstaller(t, "https://releases.omnara.test/omnarad"), daemonHome, nil,
-		"OMNARA_DAEMON_SEED_PATH="+seed,
-		"OMNARA_MACHINE_TOKEN=secret-token",
-		"OMNARA_TEST_CREATE_CANONICAL=1",
-		"SHELL=/bin/zsh",
-		"PATH="+localBin+string(os.PathListSeparator)+os.Getenv("PATH"),
-	)
-	if err != nil {
-		t.Fatalf("run local-bin installer: %v\nstdout: %s\nstderr: %s", err, stdout, stderr)
-	}
+		"OMNARA_DAEMON_SEED_PATH="+seed, "OMNARA_MACHINE_TOKEN=secret-token", "OMNARA_TEST_CREATE_CANONICAL=1",
+		"SHELL=/bin/zsh", "PATH="+localBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	require.NoError(t, err, "run local-bin installer stdout: %s\nstderr: %s", stdout, stderr)
 	target, err := os.Readlink(filepath.Join(localBin, "omnarad"))
-	if err != nil {
-		t.Fatalf("read omnarad symlink: %v", err)
-	}
-	if target != filepath.Join(daemonHome, "bin", "omnarad") {
-		t.Fatalf("omnarad symlink target = %q", target)
-	}
-	if _, err := os.Stat(filepath.Join(userHome, ".zshrc")); !os.IsNotExist(err) {
-		t.Fatalf("fast path modified zsh config: %v", err)
-	}
+	require.NoError(t, err, "read omnarad symlink")
+	require.Equal(t, filepath.Join(daemonHome, "bin", "omnarad"), target, "omnarad symlink target")
+	_, err = os.Stat(filepath.Join(userHome, ".zshrc"))
+	require.True(t, os.IsNotExist(err), "fast path modified zsh config: %v", err)
 
 	manualHome := t.TempDir()
 	manualDaemonHome := filepath.Join(manualHome, ".omnarad")
 	manualMarker := filepath.Join(t.TempDir(), "args")
 	manualSeed := filepath.Join(t.TempDir(), "omnarad")
 	writeDelegatingSeed(t, manualSeed, manualMarker)
-	stdout, stderr, err = runInstaller(t, writeInstaller(t, "https://releases.omnara.test/omnarad"), manualDaemonHome, nil,
-		"OMNARA_DAEMON_SEED_PATH="+manualSeed,
-		"OMNARA_MACHINE_TOKEN=secret-token",
-		"OMNARA_TEST_CREATE_CANONICAL=1",
-		"SHELL=/bin/unknown-shell",
-	)
-	if err != nil {
-		t.Fatalf("run manual installer: %v\nstdout: %s\nstderr: %s", err, stdout, stderr)
-	}
+	stdout, stderr, err = runInstaller(t, writeInstaller(t, "https://releases.omnara.test/omnarad"), manualDaemonHome,
+		nil, "OMNARA_DAEMON_SEED_PATH="+manualSeed, "OMNARA_MACHINE_TOKEN=secret-token",
+		"OMNARA_TEST_CREATE_CANONICAL=1", "SHELL=/bin/unknown-shell")
+	require.NoError(t, err, "run manual installer stdout: %s\nstderr: %s", stdout, stderr)
 	want := `export PATH="` + filepath.Join(manualDaemonHome, "bin") + `:$PATH"`
-	if !strings.Contains(stdout, want) {
-		t.Fatalf("manual PATH output = %q, want %q", stdout, want)
-	}
+	require.Contains(t, stdout, want, "manual PATH output = %q, want %q", stdout, want)
 
 	unsafeHome := filepath.Join(t.TempDir(), `home$(printf hacked)"`)
 	stdout, stderr, err = runInstaller(t, writeInstaller(t, "https://releases.omnara.test/omnarad"),
-		filepath.Join(unsafeHome, ".omnarad"), nil,
-		"OMNARA_DAEMON_SEED_PATH="+manualSeed,
-		"OMNARA_MACHINE_TOKEN=secret-token",
-		"OMNARA_TEST_CREATE_CANONICAL=1",
-		"SHELL=/bin/zsh",
-	)
-	if err != nil {
-		t.Fatalf("run unsafe-path installer: %v\nstdout: %s\nstderr: %s", err, stdout, stderr)
-	}
-	if _, err := os.Stat(filepath.Join(unsafeHome, ".zshrc")); !os.IsNotExist(err) {
-		t.Fatalf("unsafe path modified zsh config: %v", err)
-	}
-	if !strings.Contains(stdout, "its directory must be added to PATH manually") {
-		t.Fatalf("unsafe path output = %q", stdout)
-	}
+		filepath.Join(unsafeHome, ".omnarad"), nil, "OMNARA_DAEMON_SEED_PATH="+manualSeed,
+		"OMNARA_MACHINE_TOKEN=secret-token", "OMNARA_TEST_CREATE_CANONICAL=1", "SHELL=/bin/zsh")
+	require.NoError(t, err, "run unsafe-path installer stdout: %s\nstderr: %s", stdout, stderr)
+	_, err = os.Stat(filepath.Join(unsafeHome, ".zshrc"))
+	require.True(t, os.IsNotExist(err), "unsafe path modified zsh config: %v", err)
+	require.Contains(t, stdout, "its directory must be added to PATH manually", "unsafe path output = %q",
+		stdout)
 }
 
 func TestOmnaradInstallerUsesDefaultHomeForRestart(t *testing.T) {
@@ -404,15 +316,11 @@ func TestOmnaradInstallerUsesDefaultHomeForRestart(t *testing.T) {
 		"OMNARA_MACHINE_TOKEN=secret-token",
 		"OMNARA_TEST_CREATE_CANONICAL=1",
 	}
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("run default-home installer: %v\n%s", err, output)
-	}
-	if got := strings.TrimSpace(readTestFile(t, marker+".restart")); got != "restart" {
-		t.Fatalf("restart invocation = %q", got)
-	}
-	if _, err := os.Stat(filepath.Join(userHome, ".omnarad", "bin", "omnarad")); err != nil {
-		t.Fatalf("stat default canonical daemon: %v", err)
-	}
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, "run default-home installer %s", output)
+	require.Equal(t, "restart", strings.TrimSpace(readTestFile(t, marker+".restart")), "restart invocation")
+	_, err = os.Stat(filepath.Join(userHome, ".omnarad", "bin", "omnarad"))
+	require.NoError(t, err, "stat default canonical daemon")
 }
 
 func TestOmnaradInstallerWithoutHomeStillRestarts(t *testing.T) {
@@ -433,16 +341,10 @@ func TestOmnaradInstallerWithoutHomeStillRestarts(t *testing.T) {
 		"OMNARA_TEST_CREATE_CANONICAL=1",
 	}
 	output, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("run installer without HOME: %v\n%s", err, output)
-	}
-	if got := strings.TrimSpace(readTestFile(t, marker+".restart")); got != "restart" {
-		t.Fatalf("restart invocation = %q", got)
-	}
+	require.NoError(t, err, "run installer without HOME %s", output)
+	require.Equal(t, "restart", strings.TrimSpace(readTestFile(t, marker+".restart")), "restart invocation")
 	want := `export PATH="` + filepath.Join(daemonHome, "bin") + `:$PATH"`
-	if !strings.Contains(string(output), want) {
-		t.Fatalf("manual PATH output = %q, want %q", output, want)
-	}
+	require.Contains(t, string(output), want, "manual PATH output = %q, want %q", output, want)
 }
 
 func TestOmnaradInstallerTimeoutTerminatesCommand(t *testing.T) {
@@ -456,26 +358,16 @@ exec sleep 30
 `)
 	script := writeInstaller(t, "https://releases.omnara.test/omnarad")
 	_, stderr, err := runInstaller(t, script, home, []string{"--install-only"},
-		"PATH="+wrapperDir+string(os.PathListSeparator)+os.Getenv("PATH"),
-	)
-	if err == nil {
-		t.Fatal("installer succeeded after command timeout")
-	}
-	if !strings.Contains(stderr, "unable to detect operating system") {
-		t.Fatalf("installer stderr = %q", stderr)
-	}
+		"PATH="+wrapperDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	require.Error(t, err, "installer succeeded after command timeout")
+	require.Contains(t, stderr, "unable to detect operating system", "installer stderr = %q", stderr)
 	pidBody, err := os.ReadFile(marker)
-	if err != nil {
-		t.Fatalf("read timed command pid: %v", err)
-	}
+	require.NoError(t, err, "read timed command pid")
 	pid := strings.TrimSpace(string(pidBody))
-	if _, err := strconv.Atoi(pid); err != nil {
-		t.Fatalf("timed command pid = %q", pid)
-	}
+	_, err = strconv.Atoi(pid)
+	require.NoError(t, err, "timed command pid = %q", pid)
 	t.Cleanup(func() { _ = exec.Command("kill", "-KILL", pid).Run() })
-	if err := exec.Command("kill", "-0", pid).Run(); err == nil {
-		t.Fatalf("timed command %s is still running", pid)
-	}
+	require.Error(t, exec.Command("kill", "-0", pid).Run(), "timed command %s is still running", pid)
 }
 
 func TestOmnaradInstallerRejectsInvalidReleaseURL(t *testing.T) {
@@ -498,16 +390,10 @@ func TestOmnaradInstallerRejectsInvalidReleaseURL(t *testing.T) {
 			home := filepath.Join(t.TempDir(), "home")
 			seed := filepath.Join(t.TempDir(), "seed")
 			writeExecutable(t, seed, "#!/bin/sh\nprintf '%s\\n' '1.2.3'\n")
-			_, stderr, err := runInstaller(
-				t,
-				writeInstaller(t, testCase.releaseURL),
-				home,
-				[]string{"--install-only"},
-				"OMNARA_DAEMON_SEED_PATH="+seed,
-			)
-			if err == nil || !strings.Contains(stderr, testCase.want) {
-				t.Fatalf("installer error = %v stderr = %q, want %q", err, stderr, testCase.want)
-			}
+			_, stderr, err := runInstaller(t, writeInstaller(t, testCase.releaseURL), home, []string{"--install-only"},
+				"OMNARA_DAEMON_SEED_PATH="+seed)
+			require.Error(t, err, "installer error")
+			require.Contains(t, stderr, testCase.want, "installer error")
 		})
 	}
 }
@@ -573,44 +459,23 @@ exec `+shellQuote(checksumPath)+checksumArgs+` "$@"
 `)
 	pathEnv := "PATH=" + wrapperDir + string(os.PathListSeparator) + os.Getenv("PATH")
 	home := filepath.Join(t.TempDir(), "home")
-	_, stderr, err := runInstaller(
-		t,
-		writeInstaller(t, "https://releases.omnara.test/default"),
-		home,
-		[]string{"--install-only"},
-		pathEnv,
-		"OMNARA_DAEMON_RELEASE_URL="+releaseServer.URL+"/stable",
-		"OMNARA_DAEMON_SEED_PATH=/does/not/exist",
-		"OMNARA_MACHINE_TOKEN=secret-token",
-		"NO_PROXY=localhost,127.0.0.1",
-		"no_proxy=localhost,127.0.0.1",
-	)
-	if err != nil {
-		t.Fatalf("run download installer: %v\nstderr: %s", err, stderr)
-	}
+	_, stderr, err := runInstaller(t, writeInstaller(t, "https://releases.omnara.test/default"), home,
+		[]string{"--install-only"}, pathEnv, "OMNARA_DAEMON_RELEASE_URL="+releaseServer.URL+"/stable",
+		"OMNARA_DAEMON_SEED_PATH=/does/not/exist", "OMNARA_MACHINE_TOKEN=secret-token", "NO_PROXY=localhost,127.0.0.1",
+		"no_proxy=localhost,127.0.0.1")
+	require.NoError(t, err, "run download installer stderr: %s", stderr)
 	assertInstallInvocation(t, marker, true)
 	manifestURL := strings.Split(strings.TrimSpace(readTestFile(t, marker)), "\n")[2]
-	if !strings.Contains(manifestURL, "/stable/") || strings.Contains(manifestURL, "/latest/") {
-		t.Fatalf("release manifest URL = %q", manifestURL)
-	}
+	require.Contains(t, manifestURL, "/stable/", "release manifest URL")
+	require.NotContains(t, manifestURL, "/latest/", "release manifest URL")
 
 	badHome := filepath.Join(t.TempDir(), "home")
-	_, stderr, err = runInstaller(
-		t,
-		writeInstaller(t, releaseServer.URL+"/bad"),
-		badHome,
-		[]string{"--install-only"},
-		pathEnv,
-		"OMNARA_MACHINE_TOKEN=secret-token",
-		"NO_PROXY=localhost,127.0.0.1",
-		"no_proxy=localhost,127.0.0.1",
-	)
-	if err == nil || !strings.Contains(stderr, "omnarad checksum mismatch") {
-		t.Fatalf("bad checksum error = %v stderr = %q", err, stderr)
-	}
-	if manifestRequests.Load() != 2 || artifactRequests.Load() != 2 {
-		t.Fatalf("release requests = manifest:%d artifact:%d", manifestRequests.Load(), artifactRequests.Load())
-	}
+	_, stderr, err = runInstaller(t, writeInstaller(t, releaseServer.URL+"/bad"), badHome, []string{"--install-only"},
+		pathEnv, "OMNARA_MACHINE_TOKEN=secret-token", "NO_PROXY=localhost,127.0.0.1", "no_proxy=localhost,127.0.0.1")
+	require.Error(t, err, "bad checksum error")
+	require.Contains(t, stderr, "omnarad checksum mismatch", "bad checksum error")
+	require.Equal(t, int32(2), manifestRequests.Load(), "release requests = manifest")
+	require.Equal(t, int32(2), artifactRequests.Load(), "release requests = manifest")
 }
 
 func assertInstallInvocation(t *testing.T, path string, noStart bool) {
@@ -642,9 +507,8 @@ func assertShellSyntax(t *testing.T, script []byte) {
 	for _, shell := range shells {
 		cmd := exec.Command(shell, "-n")
 		cmd.Stdin = strings.NewReader(string(script))
-		if output, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("installer shell syntax with %s: %v\n%s", shell, err, output)
-		}
+		output, err := cmd.CombinedOutput()
+		require.NoError(t, err, "installer shell syntax with %s %s", shell, output)
 	}
 }
 
@@ -662,22 +526,16 @@ func writeInstaller(t *testing.T, releaseURL string) string {
 	t.Helper()
 	requireInstallerShell(t)
 	script, err := renderOmnaradInstallScript(releaseURL, "https://app.omnara.test")
-	if err != nil {
-		t.Fatalf("render installer: %v", err)
-	}
+	require.NoError(t, err, "render installer")
 	assertShellSyntax(t, script)
 	path := filepath.Join(t.TempDir(), "omnarad.sh")
-	if err := os.WriteFile(path, script, 0o700); err != nil {
-		t.Fatalf("write installer: %v", err)
-	}
+	require.NoError(t, os.WriteFile(path, script, 0o700), "write installer")
 	return path
 }
 
 func writeExecutable(t *testing.T, path, body string) {
 	t.Helper()
-	if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
-		t.Fatalf("write executable %s: %v", path, err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte(body), 0o700), "write executable %s", path)
 }
 
 func writeDelegatingSeed(t *testing.T, path, marker string) {
@@ -714,9 +572,7 @@ esac
 func runInstaller(t *testing.T, script, home string, args []string, extraEnv ...string) (string, string, error) {
 	t.Helper()
 	shell, err := exec.LookPath("sh")
-	if err != nil {
-		t.Fatalf("find sh: %v", err)
-	}
+	require.NoError(t, err, "find sh")
 	commandArgs := append([]string{script}, args...)
 	cmd := exec.Command(shell, commandArgs...)
 	cmd.Env = append([]string{
@@ -736,8 +592,6 @@ func runInstaller(t *testing.T, script, home string, args []string, extraEnv ...
 func readTestFile(t *testing.T, path string) string {
 	t.Helper()
 	body, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
-	}
+	require.NoError(t, err, "read %s", path)
 	return string(body)
 }

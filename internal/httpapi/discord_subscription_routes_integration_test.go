@@ -12,6 +12,7 @@ import (
 )
 
 func TestDiscordSubscriptionHTTPThreadIDOnly(t *testing.T) {
+	t.Parallel()
 	pool := openIntegrationDB(t, t.Context())
 	handler := newIntegrationServer(pool, WithDiscordClientConfig(discordSetupTestConfig(t)))
 	project := bootstrapPublicHTTPProject(t, handler, "discord-thread-subscription")
@@ -28,20 +29,15 @@ func TestDiscordSubscriptionHTTPThreadIDOnly(t *testing.T) {
 	agentID := testutil.RequireType[map[string]any](t, launched["agent"])["id"]
 	path := project.ProjectPath + "/integrations/" +
 		testPublicID(t, publicid.KindIntegration, integration.ID) + "/subscriptions"
-	body := map[string]any{
-		"agent_id":     agentID,
-		"conversation": map[string]any{"thread_id": "301"},
-	}
+	body := map[string]any{"agent_id": agentID, "conversation": map[string]any{"thread_id": "301"}}
 	first := requestJSONWithHeaders(t, handler, http.MethodPost, path,
 		integrationHTTPJSON(t, body), "", http.StatusCreated, headers)
 	require.Equal(t, map[string]any{"thread_id": "301"}, first["conversation"])
-	subscriptionID := mustPublicHTTPID(
-		t, publicid.KindIntegrationSubscription, testutil.RequireType[string](t, first["id"]),
-	)
+	subscriptionID := mustPublicHTTPID(t, publicid.KindIntegrationSubscription,
+		testutil.RequireType[string](t, first["id"]))
 	var kind, ref string
 	require.NoError(t, pool.QueryRow(t.Context(),
-		`SELECT scope_kind, scope_ref FROM integration_subscriptions WHERE id=$1`,
-		subscriptionID).Scan(&kind, &ref))
+		`SELECT scope_kind, scope_ref FROM integration_subscriptions WHERE id=$1`, subscriptionID).Scan(&kind, &ref))
 	require.Equal(t, "thread", kind)
 	require.Equal(t, "301", ref)
 	body["conversation"] = map[string]any{"guild_id": "500", "channel_id": "300", "thread_id": "301"}

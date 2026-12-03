@@ -31,8 +31,7 @@ func sendGitHubDeploymentWebhook(
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	t.Cleanup(cancel)
-	r, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		server.URL+GitHubEventsPath, strings.NewReader(raw))
+	r, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+GitHubEventsPath, strings.NewReader(raw))
 	require.NoError(t, err)
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("X-Github-Hook-Installation-Target-Id", "123")
@@ -67,6 +66,7 @@ func waitGitHubDeploymentResponse(t *testing.T, done <-chan githubDeploymentResp
 }
 
 func TestGitHubHTTPDeploymentDrainPreservesReceipts(t *testing.T) {
+	t.Parallel()
 	f := newGitHubHTTPJourney(t, "github-deployment-drain")
 	ctx := t.Context()
 	pool := integrationPoolForHandler(t, f.handler)
@@ -166,6 +166,7 @@ func (w *githubLostDeploymentResponse) Write(body []byte) (int, error) {
 }
 
 func TestGitHubHTTPDeploymentLostResponseReplayDeduplicates(t *testing.T) {
+	t.Parallel()
 	f := newGitHubHTTPJourney(t, "github-deployment-lost-response")
 	pool := integrationPoolForHandler(t, f.handler)
 	dropped := make(chan error, 1)

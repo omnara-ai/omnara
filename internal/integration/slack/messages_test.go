@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestConversationURI(t *testing.T) {
@@ -33,24 +35,12 @@ func TestConversationURI(t *testing.T) {
 			providerRef: "C 123:1712345678.000100",
 			want:        "https://slack.com/app_redirect?channel=C+123&team=T+123",
 		},
-		{
-			name:        "missing workspace",
-			workspaceID: "",
-			providerRef: "C123:1712345678.000100",
-			want:        "",
-		},
-		{
-			name:        "missing conversation",
-			workspaceID: "T123",
-			providerRef: ":1712345678.000100",
-			want:        "",
-		},
+		{name: "missing workspace", workspaceID: "", providerRef: "C123:1712345678.000100", want: ""},
+		{name: "missing conversation", workspaceID: "T123", providerRef: ":1712345678.000100", want: ""},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := ConversationURI(test.workspaceID, test.providerRef); got != test.want {
-				t.Fatalf("ConversationURI() = %q, want %q", got, test.want)
-			}
+			require.Equal(t, test.want, ConversationURI(test.workspaceID, test.providerRef), "ConversationURI()")
 		})
 	}
 }
@@ -104,11 +94,9 @@ func TestReconcileMessagePaginatesReadback(t *testing.T) {
 				}
 				if requests == 1 {
 					writeSlackTestJSON(w, map[string]any{
-						"ok":       true,
-						"messages": []any{},
-						"response_metadata": map[string]any{
-							"next_cursor": "page-2",
-						},
+						"ok":                true,
+						"messages":          []any{},
+						"response_metadata": map[string]any{"next_cursor": "page-2"},
 					})
 					return
 				}
@@ -134,23 +122,13 @@ func TestReconcileMessagePaginatesReadback(t *testing.T) {
 			}))
 			defer server.Close()
 
-			messageID, found, result, err := ReconcileMessage(
-				context.Background(),
-				slackTestClient(server),
-				test.target,
-				"agt-test",
-				"call-test",
-				time.Unix(1_700_000_000, 0),
-			)
-			if err != nil {
-				t.Fatalf("reconcile message: %v", err)
-			}
+			messageID, found, result, err := ReconcileMessage(context.Background(), slackTestClient(server),
+				test.target, "agt-test", "call-test", time.Unix(1_700_000_000, 0))
+			require.NoError(t, err, "reconcile message")
 			if !found || messageID != "C123:222.333" || result.DeliveryUnknown {
 				t.Fatalf("reconcile result message=%q found=%v result=%+v", messageID, found, result)
 			}
-			if requests != 2 {
-				t.Fatalf("requests = %d, want 2", requests)
-			}
+			require.Equal(t, 2, requests, "requests")
 		})
 	}
 }
@@ -188,32 +166,20 @@ func TestReconcileMessageReturnsUnknownAtPageLimit(t *testing.T) {
 					return
 				}
 				writeSlackTestJSON(w, map[string]any{
-					"ok":       true,
-					"messages": []any{},
-					"response_metadata": map[string]any{
-						"next_cursor": "more",
-					},
+					"ok":                true,
+					"messages":          []any{},
+					"response_metadata": map[string]any{"next_cursor": "more"},
 				})
 			}))
 			defer server.Close()
 
-			messageID, found, result, err := ReconcileMessage(
-				context.Background(),
-				slackTestClient(server),
-				test.target,
-				"agt-test",
-				"call-test",
-				time.Unix(1_700_000_000, 0),
-			)
-			if err != nil {
-				t.Fatalf("reconcile message: %v", err)
-			}
+			messageID, found, result, err := ReconcileMessage(context.Background(), slackTestClient(server),
+				test.target, "agt-test", "call-test", time.Unix(1_700_000_000, 0))
+			require.NoError(t, err, "reconcile message")
 			if found || messageID != "" || !result.DeliveryUnknown {
 				t.Fatalf("reconcile result message=%q found=%v result=%+v", messageID, found, result)
 			}
-			if requests != readbackMaxPages {
-				t.Fatalf("requests = %d, want %d", requests, readbackMaxPages)
-			}
+			require.Equal(t, readbackMaxPages, requests, "requests")
 		})
 	}
 }

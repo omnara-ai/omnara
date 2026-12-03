@@ -1,6 +1,10 @@
 package daemonversion
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
 
 func TestParseRelease(t *testing.T) {
 	t.Parallel()
@@ -24,9 +28,7 @@ func TestParseRelease(t *testing.T) {
 		t.Run(test.raw, func(t *testing.T) {
 			t.Parallel()
 			_, err := ParseRelease(test.raw)
-			if (err == nil) != test.valid {
-				t.Fatalf("parse release error = %v, valid = %t", err, test.valid)
-			}
+			require.Equal(t, test.valid, err == nil, "parse release error = %v", err)
 		})
 	}
 }
@@ -43,17 +45,13 @@ func TestCompare(t *testing.T) {
 		{left: Release{1, 3, 0}, right: Release{1, 2, 9}, want: 1},
 		{left: Release{1, 2, 4}, right: Release{1, 2, 5}, want: -1},
 	} {
-		if got := Compare(test.left, test.right); got != test.want {
-			t.Fatalf("Compare(%v, %v) = %d, want %d", test.left, test.right, got, test.want)
-		}
+		require.Equal(t, test.want, Compare(test.left, test.right), "Compare(%v, %v)", test.left, test.right)
 	}
 }
 
 func TestValidateDevelopment(t *testing.T) {
 	t.Parallel()
-	if err := Validate(Development); err != nil {
-		t.Fatalf("Validate(%q): %v", Development, err)
-	}
+	require.NoError(t, Validate(Development), "Validate(%q)", Development)
 }
 
 func TestAtLeast(t *testing.T) {
@@ -68,8 +66,6 @@ func TestAtLeast(t *testing.T) {
 		{version: Development, want: true},
 		{version: "", want: false},
 	} {
-		if got := AtLeast(test.version, "0.2.11"); got != test.want {
-			t.Fatalf("AtLeast(%q, 0.2.11) = %t, want %t", test.version, got, test.want)
-		}
+		require.Equal(t, test.want, AtLeast(test.version, "0.2.11"), "AtLeast(%q", test.version)
 	}
 }

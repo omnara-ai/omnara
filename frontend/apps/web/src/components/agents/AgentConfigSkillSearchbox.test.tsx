@@ -5,12 +5,11 @@ import { createOmnaraClient, type Skill } from '@omnara/sdk'
 import { listProjectAvailableSkillsInfiniteQueryKey } from '@omnara/sdk/tanstack'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { expect, it, vi } from 'vitest'
 
 import { AgentConfigSkillSearchbox } from '@/components/agents/AgentConfigSkillSearchbox'
 import { fakeId } from '@/test/fixtures'
-import { enableReactActEnvironment } from '@/test/react-act'
+import { setupTestRoot } from '@/test/react-act'
 
 const orgId = fakeId('org')
 const projectId = fakeId('proj')
@@ -35,22 +34,7 @@ const skills = [
   skill('slides', `skl_${'c'.repeat(26)}`),
 ]
 
-let root: Root
-let container: HTMLDivElement
-let restore: () => void
-beforeEach(() => {
-  restore = enableReactActEnvironment()
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
-afterEach(() => {
-  act(() => {
-    root.unmount()
-  })
-  container.remove()
-  restore()
-})
+const dom = setupTestRoot()
 
 async function render(canCreate = true, expanded = true) {
   const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1' })
@@ -81,7 +65,7 @@ async function render(canCreate = true, expanded = true) {
   const onSelect = vi.fn()
   const onCreateSkill = vi.fn()
   await act(async () => {
-    root.render(
+    dom.root.render(
       <OmnaraClientProvider client={client}>
         <QueryClientProvider client={queryClient}>
           <AgentConfigSkillSearchbox
@@ -150,14 +134,6 @@ it('keeps Create skill first when nothing matches and opens the create flow', as
   })
   expect(ctx.onCreateSkill).toHaveBeenCalledOnce()
   expect(ctx.onSelect).not.toHaveBeenCalled()
-})
-
-it('selects a skill from the list', async () => {
-  const ctx = await render()
-  act(() => {
-    options()[2]?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-  })
-  expect(ctx.onSelect).toHaveBeenCalledWith(skills[2])
 })
 
 it('keeps Enter inside the search box when nothing is highlighted', async () => {

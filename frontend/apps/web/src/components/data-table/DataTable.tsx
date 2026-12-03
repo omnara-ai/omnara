@@ -50,7 +50,7 @@ export function DataTable<TData>({
   rowExpanded?: (item: TData) => ReactNode
   /** Row click handler for rows that navigate instead of expanding. */
   onRowClick?: (item: TData) => void
-  /** Cursor-style paging controls (see usePagedQuery / useArrayPagination). */
+  /** Cursor-style paging controls (see usePagedQuery). */
   pagination?: PaginationControls
   /** Whether the caller's search is narrowing `data`, so an empty table means "no results". */
   isFiltered?: boolean

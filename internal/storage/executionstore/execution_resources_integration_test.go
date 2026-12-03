@@ -5,8 +5,6 @@ package executionstore_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +16,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
 	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
+	"github.com/stretchr/testify/require"
 )
 
 func TestInstallationIsSeededSingleton(t *testing.T) {
@@ -27,44 +26,29 @@ func TestInstallationIsSeededSingleton(t *testing.T) {
 	seedMigratedDB(t, ctx, pool)
 
 	var installationID uuid.UUID
-	if err := pool.QueryRow(ctx, `SELECT id FROM installation WHERE singleton_key = 1`).Scan(&installationID); err != nil {
-		t.Fatalf("get installation: %v", err)
-	}
-	if installationID == uuid.Nil {
-		t.Fatal("installation id is empty")
-	}
-	if _, err := pool.Exec(ctx, `INSERT INTO installation DEFAULT VALUES`); err == nil {
-		t.Fatal("second installation was inserted")
-	}
+	require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM installation WHERE singleton_key = 1`).Scan(&installationID),
+		"get installation")
+	require.NotEqual(t, uuid.Nil, installationID, "installation id is empty")
+	_, err := pool.Exec(ctx, `INSERT INTO installation DEFAULT VALUES`)
+	require.Error(t, err, "second installation was inserted")
 	var count int
-	if err := pool.QueryRow(ctx, `SELECT count(*)::int FROM installation`).Scan(&count); err != nil {
-		t.Fatalf("count installations: %v", err)
-	}
-	if count != 1 {
-		t.Fatalf("installation count = %d, want 1", count)
-	}
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*)::int FROM installation`).Scan(&count), "count installations")
+	require.Equal(t, 1, count, "installation count")
 }
 
 func TestInsertAgentMachineBindingRejectsDuplicateBinding(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
+	_, store := newSeededIntegrationStore(t, ctx)
 	now := time.Date(2026, 5, 18, 12, 45, 0, 0, time.UTC)
-	user, err := store.Identity().CreateVerifiedUser(
-		ctx,
-		storagetest.CreateVerifiedUserInput{
-			Email:       "agent-machine-binding-replay@example.com",
-			DisplayName: "Agent Machine Binding Replay Tester",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
+	user, err := store.Identity().CreateVerifiedUser(ctx, storagetest.CreateVerifiedUserInput{
+		Email:       "agent-machine-binding-replay@example.com",
+		DisplayName: "Agent Machine Binding Replay Tester",
+	})
+	require.NoError(t, err, "create user")
 	agentID := mustCreateAgent(t, ctx, store)
 	machine := createContextMachine(t, ctx, store, testID("agent_machine_binding_replay"), user.ID, now)
-	if _, err := executionstore.IntegrationInsertAgentMachineBindingTx(
+	_, err = executionstore.IntegrationInsertAgentMachineBindingTx(
 		ctx,
 		store.q,
 		executionstore.IntegrationInsertAgentMachineBindingInput{
@@ -75,10 +59,9 @@ func TestInsertAgentMachineBindingRejectsDuplicateBinding(t *testing.T) {
 			Description:           "primary",
 			Cwd:                   "/work",
 		},
-	); err != nil {
-		t.Fatalf("bind machine: %v", err)
-	}
-	if _, err := executionstore.IntegrationInsertAgentMachineBindingTx(
+	)
+	require.NoError(t, err, "bind machine")
+	_, err = executionstore.IntegrationInsertAgentMachineBindingTx(
 		ctx,
 		store.q,
 		executionstore.IntegrationInsertAgentMachineBindingInput{
@@ -89,18 +72,11 @@ func TestInsertAgentMachineBindingRejectsDuplicateBinding(t *testing.T) {
 			Description:           "primary",
 			Cwd:                   "/work",
 		},
-	); !errors.Is(err, storeerr.ErrIdempotencyConflict) {
-		t.Fatalf("duplicate binding error = %v, want ErrIdempotencyConflict", err)
-	}
-	if _, err := store.Execution().DeleteProjectMachineGrant(
-		ctx,
-		testOrgID,
-		testProjectID,
-		machine.GrantID,
-	); err != nil {
-		t.Fatalf("revoke grant: %v", err)
-	}
-	if _, err := executionstore.IntegrationInsertAgentMachineBindingTx(
+	)
+	require.ErrorIs(t, err, storeerr.ErrIdempotencyConflict, "duplicate binding error")
+	_, err = store.Execution().DeleteProjectMachineGrant(ctx, testOrgID, testProjectID, machine.GrantID)
+	require.NoError(t, err, "revoke grant")
+	_, err = executionstore.IntegrationInsertAgentMachineBindingTx(
 		ctx,
 		store.q,
 		executionstore.IntegrationInsertAgentMachineBindingInput{
@@ -111,34 +87,22 @@ func TestInsertAgentMachineBindingRejectsDuplicateBinding(t *testing.T) {
 			Description:           "primary",
 			Cwd:                   "/work",
 		},
-	); !errors.Is(err, storeerr.ErrIdempotencyConflict) {
-		t.Fatalf("duplicate binding after grant revoke error = %v, want ErrIdempotencyConflict", err)
-	}
+	)
+	require.ErrorIs(t, err, storeerr.ErrIdempotencyConflict, "duplicate binding after grant revoke error")
 }
 
 func TestAgentMachineObservationsTrackAttachedBYOGrantAvailability(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
+	_, store := newSeededIntegrationStore(t, ctx)
 	now := time.Date(2026, 8, 17, 12, 0, 0, 0, time.UTC)
 	user, err := store.Identity().CreateVerifiedUser(ctx, storagetest.CreateVerifiedUserInput{
 		Email:       "agent-machine-observation@example.com",
 		DisplayName: "Agent Machine Observation Tester",
 	})
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
+	require.NoError(t, err, "create user")
 	agentID := mustCreateAgent(t, ctx, store)
-	machine := createContextMachine(
-		t,
-		ctx,
-		store,
-		testID("agent_machine_observation"),
-		user.ID,
-		now,
-	)
+	machine := createContextMachine(t, ctx, store, testID("agent_machine_observation"), user.ID, now)
 	binding, err := executionstore.IntegrationInsertAgentMachineBindingTx(
 		ctx,
 		store.q,
@@ -151,17 +115,11 @@ func TestAgentMachineObservationsTrackAttachedBYOGrantAvailability(t *testing.T)
 			Cwd:                   "/workspace",
 		},
 	)
-	if err != nil {
-		t.Fatalf("bind BYO machine: %v", err)
-	}
+	require.NoError(t, err, "bind BYO machine")
 
 	observations, err := store.Execution().ListAgentMachineObservations(ctx, testProjectID, agentID)
-	if err != nil {
-		t.Fatalf("list offline BYO observation: %v", err)
-	}
-	if len(observations) != 1 {
-		t.Fatalf("offline BYO observations = %+v, want one", observations)
-	}
+	require.NoError(t, err, "list offline BYO observation")
+	require.Len(t, observations, 1, "offline BYO observations")
 	offline := observations[0]
 	if offline.MachineID != binding.MachineID || offline.SourceKind != executionstore.MachineSourceKindBYO ||
 		offline.BindingKind != executionstore.MachineBindingKindExplicit ||
@@ -172,146 +130,84 @@ func TestAgentMachineObservationsTrackAttachedBYOGrantAvailability(t *testing.T)
 		t.Fatalf("offline BYO observation = %+v", offline)
 	}
 
-	token, err := store.Execution().CreateBYOMachineDaemonToken(
-		ctx,
-		executionstore.CreateBYOMachineDaemonTokenInput{
-			OrgID:     testOrgID,
-			MachineID: machine.Machine.ID,
-			Name:      "observation daemon",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create BYO daemon token: %v", err)
-	}
-	if _, err := store.Execution().RegisterDaemonRuntime(
-		ctx,
-		executionstore.RegisterDaemonRuntimeInput{
-			OrgID:            testOrgID,
-			MachineID:        machine.Machine.ID,
-			DaemonTokenID:    token.Record.ID,
-			DaemonInstanceID: testID("daemon_agent_machine_observation"),
-			DaemonVersion:    "1.0.0",
-			LeaseTimeout:     testDaemonRuntimeLeaseTimeout,
-		},
-	); err != nil {
-		t.Fatalf("register BYO daemon runtime: %v", err)
-	}
-	online, err := executionstore.IntegrationGetAgentMachineObservationByMachineID(
-		ctx,
-		store.q,
-		testProjectID,
-		agentID,
-		binding.MachineID,
-	)
-	if err != nil {
-		t.Fatalf("inspect online BYO observation: %v", err)
-	}
+	token, err := store.Execution().CreateBYOMachineDaemonToken(ctx, executionstore.CreateBYOMachineDaemonTokenInput{
+		OrgID:     testOrgID,
+		MachineID: machine.Machine.ID,
+		Name:      "observation daemon",
+	})
+	require.NoError(t, err, "create BYO daemon token")
+	_, err = store.Execution().RegisterDaemonRuntime(ctx, executionstore.RegisterDaemonRuntimeInput{
+		OrgID:            testOrgID,
+		MachineID:        machine.Machine.ID,
+		DaemonTokenID:    token.Record.ID,
+		DaemonInstanceID: testID("daemon_agent_machine_observation"),
+		DaemonVersion:    "1.0.0",
+		LeaseTimeout:     testDaemonRuntimeLeaseTimeout,
+	})
+	require.NoError(t, err, "register BYO daemon runtime")
+	online, err := executionstore.IntegrationGetAgentMachineObservationByMachineID(ctx, store.q, testProjectID, agentID,
+		binding.MachineID)
+	require.NoError(t, err, "inspect online BYO observation")
 	if online.ConnectionState != executionstore.MachineConnectionStateOnline || !online.Executable {
 		t.Fatalf("online BYO observation = %+v", online)
 	}
 
-	if _, err := store.Execution().DeleteProjectMachineGrant(
-		ctx,
-		testOrgID,
-		testProjectID,
-		machine.GrantID,
-	); err != nil {
-		t.Fatalf("revoke BYO machine grant: %v", err)
-	}
+	_, err = store.Execution().DeleteProjectMachineGrant(ctx, testOrgID, testProjectID, machine.GrantID)
+	require.NoError(t, err, "revoke BYO machine grant")
 	observations, err = store.Execution().ListAgentMachineObservations(ctx, testProjectID, agentID)
-	if err != nil {
-		t.Fatalf("list BYO observations after grant revoke: %v", err)
-	}
-	if len(observations) != 1 || !observations[0].ProjectGrantMissing {
-		t.Fatalf("revoked BYO observations = %+v, want one grant-missing binding", observations)
-	}
-	revoked, err := executionstore.IntegrationGetAgentMachineObservationByMachineID(
-		ctx,
-		store.q,
-		testProjectID,
-		agentID,
-		binding.MachineID,
-	)
-	if err != nil {
-		t.Fatalf("inspect BYO observation after grant revoke: %v", err)
-	}
+	require.NoError(t, err, "list BYO observations after grant revoke")
+	require.Len(t, observations, 1, "revoked BYO observations")
+	require.True(t, observations[0].ProjectGrantMissing, "revoked BYO observations")
+	revoked, err := executionstore.IntegrationGetAgentMachineObservationByMachineID(ctx, store.q, testProjectID,
+		agentID, binding.MachineID)
+	require.NoError(t, err, "inspect BYO observation after grant revoke")
 	if revoked.BindingState != executionstore.AgentMachineBindingStateAttached ||
 		!revoked.ProjectGrantMissing || revoked.Executable {
 		t.Fatalf("revoked BYO observation = %+v", revoked)
 	}
 
-	if _, _, err := store.Execution().CreateProjectMachineGrant(
-		ctx,
-		executionstore.CreateProjectMachineGrantInput{
-			OrgID:          testOrgID,
-			ProjectID:      testProjectID,
-			MachineID:      machine.Machine.ID,
-			IdempotencyKey: "idem-agent-machine-observation-regrant",
-		},
-	); err != nil {
-		t.Fatalf("regrant BYO machine: %v", err)
-	}
-	regranted, err := executionstore.IntegrationGetAgentMachineObservationByMachineID(
-		ctx,
-		store.q,
-		testProjectID,
-		agentID,
-		binding.MachineID,
-	)
-	if err != nil {
-		t.Fatalf("inspect BYO observation after regrant: %v", err)
-	}
-	if regranted.ProjectGrantMissing || !regranted.Executable {
-		t.Fatalf("regranted BYO observation = %+v, want executable", regranted)
-	}
+	_, _, err = store.Execution().CreateProjectMachineGrant(ctx, executionstore.CreateProjectMachineGrantInput{
+		OrgID:          testOrgID,
+		ProjectID:      testProjectID,
+		MachineID:      machine.Machine.ID,
+		IdempotencyKey: "idem-agent-machine-observation-regrant",
+	})
+	require.NoError(t, err, "regrant BYO machine")
+	regranted, err := executionstore.IntegrationGetAgentMachineObservationByMachineID(ctx, store.q, testProjectID,
+		agentID, binding.MachineID)
+	require.NoError(t, err, "inspect BYO observation after regrant")
+	require.False(t, regranted.ProjectGrantMissing, "regranted BYO observation = %+v, want executable", regranted)
+	require.True(t, regranted.Executable, "regranted BYO observation = %+v, want executable", regranted)
 
-	released, err := store.q.ReleaseExplicitAgentMachineBinding(
-		ctx,
-		dbsqlc.ReleaseExplicitAgentMachineBindingParams{
-			ProjectID: testProjectID,
-			AgentID:   agentID,
-			MachineID: machine.Machine.ID,
-		},
-	)
-	if err != nil || released != 1 {
-		t.Fatalf("release explicit binding: rows=%d err=%v", released, err)
-	}
+	released, err := store.q.ReleaseExplicitAgentMachineBinding(ctx, dbsqlc.ReleaseExplicitAgentMachineBindingParams{
+		ProjectID: testProjectID,
+		AgentID:   agentID,
+		MachineID: machine.Machine.ID,
+	})
+	require.NoError(t, err, "release explicit binding")
+	require.Equal(t, int64(1), released, "release explicit binding")
 	observations, err = store.Execution().ListAgentMachineObservations(ctx, testProjectID, agentID)
-	if err != nil {
-		t.Fatalf("list BYO observations after release: %v", err)
-	}
-	if len(observations) != 0 {
-		t.Fatalf("released BYO observations = %+v, want none", observations)
-	}
-	if _, err := executionstore.IntegrationGetAgentMachineObservationByMachineID(
-		ctx,
-		store.q,
-		testProjectID,
-		agentID,
-		binding.MachineID,
-	); !errors.Is(err, storeerr.ErrNotFound) {
-		t.Fatalf("inspect released BYO observation error = %v, want not found", err)
-	}
+	require.NoError(t, err, "list BYO observations after release")
+	require.Len(t, observations, 0, "released BYO observations")
+	_, err = executionstore.IntegrationGetAgentMachineObservationByMachineID(ctx, store.q, testProjectID, agentID,
+		binding.MachineID)
+	require.ErrorIs(t, err, storeerr.ErrNotFound, "inspect released BYO observation error")
 }
 
 func TestReleasedAgentMachineBindingCanReattach(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
+	pool, store := newSeededIntegrationStore(t, ctx)
 	now := time.Date(2026, 5, 18, 12, 46, 0, 0, time.UTC)
 	user, err := store.Identity().CreateVerifiedUser(ctx, storagetest.CreateVerifiedUserInput{
 		Email:       "agent-machine-binding-history@example.com",
 		DisplayName: "Agent Machine Binding History Tester",
 	})
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
+	require.NoError(t, err, "create user")
 	firstAgentID := mustCreateAgent(t, ctx, store)
 	secondAgentID := mustCreateAgent(t, ctx, store)
 	machine := createContextMachine(t, ctx, store, testID("agent_machine_binding_history"), user.ID, now)
-	if _, err := executionstore.IntegrationInsertAgentMachineBindingTx(
+	_, err = executionstore.IntegrationInsertAgentMachineBindingTx(
 		ctx,
 		store.q,
 		executionstore.IntegrationInsertAgentMachineBindingInput{
@@ -320,9 +216,8 @@ func TestReleasedAgentMachineBindingCanReattach(t *testing.T) {
 			ProjectMachineGrantID: machine.GrantID,
 			BindingKind:           "pool",
 		},
-	); !errors.Is(err, storeerr.ErrIdempotencyConflict) {
-		t.Fatalf("pool binding to BYO machine error = %v, want ErrIdempotencyConflict", err)
-	}
+	)
+	require.ErrorIs(t, err, storeerr.ErrIdempotencyConflict, "pool binding to BYO machine error")
 	first, err := executionstore.IntegrationInsertAgentMachineBindingTx(
 		ctx,
 		store.q,
@@ -333,9 +228,7 @@ func TestReleasedAgentMachineBindingCanReattach(t *testing.T) {
 			BindingKind:           "explicit",
 		},
 	)
-	if err != nil {
-		t.Fatalf("bind first agent: %v", err)
-	}
+	require.NoError(t, err, "bind first agent")
 	second, err := executionstore.IntegrationInsertAgentMachineBindingTx(
 		ctx,
 		store.q,
@@ -346,17 +239,14 @@ func TestReleasedAgentMachineBindingCanReattach(t *testing.T) {
 			BindingKind:           "explicit",
 		},
 	)
-	if err != nil {
-		t.Fatalf("bind second agent to shared machine: %v", err)
-	}
+	require.NoError(t, err, "bind second agent to shared machine")
 	updated, err := store.q.ReleaseExplicitAgentMachineBinding(ctx, dbsqlc.ReleaseExplicitAgentMachineBindingParams{
 		ProjectID: testProjectID,
 		AgentID:   firstAgentID,
 		MachineID: machine.Machine.ID,
 	})
-	if err != nil || updated != 1 {
-		t.Fatalf("release first binding: updated=%d err=%v", updated, err)
-	}
+	require.NoError(t, err, "release first binding")
+	require.Equal(t, int64(1), updated, "release first binding")
 	rebound, err := executionstore.IntegrationInsertAgentMachineBindingTx(
 		ctx,
 		store.q,
@@ -367,86 +257,58 @@ func TestReleasedAgentMachineBindingCanReattach(t *testing.T) {
 			BindingKind:           "explicit",
 		},
 	)
-	if err != nil {
-		t.Fatalf("reattach first agent: %v", err)
-	}
+	require.NoError(t, err, "reattach first agent")
 	if rebound.ID == first.ID || rebound.MachineID != first.MachineID {
 		t.Fatalf("reattached binding reused history: first=%+v rebound=%+v", first, rebound)
 	}
 	released := getAgentMachineBindingForTest(t, ctx, store, testProjectID, firstAgentID, first.ID)
 	shared := getAgentMachineBindingForTest(t, ctx, store, testProjectID, secondAgentID, second.ID)
-	if released.State != "released" || shared.State != "attached" {
-		t.Fatalf("binding states after reattach: released=%s shared=%s", released.State, shared.State)
-	}
+	require.Equal(t, executionstore.AgentMachineBindingState("released"), released.State, "binding states after reattach")
+	require.Equal(t, executionstore.AgentMachineBindingState("attached"), shared.State, "binding states after reattach")
 	var historyCount int
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 		SELECT count(*)::integer
 		FROM agent_machine_bindings
 		WHERE project_id = $1 AND agent_id = $2 AND machine_id = $3
-	`, testProjectID, firstAgentID, machine.Machine.ID).Scan(&historyCount); err != nil {
-		t.Fatalf("count binding history: %v", err)
-	}
-	if historyCount != 2 {
-		t.Fatalf("binding history count = %d, want 2", historyCount)
-	}
+	`, testProjectID, firstAgentID, machine.Machine.ID).Scan(&historyCount), "count binding history")
+	require.Equal(t, 2, historyCount, "binding history count")
 }
 
 func TestUpdateMachineRejectsBindingEnvironmentConflict(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
-	secretID := createMachinePoolProviderAuthSecretForTest(
-		t,
-		ctx,
-		store,
-		"secret-value",
-	)
+	pool, store := newSeededIntegrationStore(t, ctx)
+	secretID := createMachinePoolProviderAuthSecretForTest(t, ctx, store, "secret-value")
 	machine, err := store.Execution().CreateDaemonMachine(ctx, executionstore.CreateDaemonMachineInput{
 		OrgID:          testOrgID,
 		DisplayName:    "Machine Binding Conflict",
 		IdempotencyKey: "idem-machine-binding-conflict",
 	})
-	if err != nil {
-		t.Fatalf("create machine: %v", err)
-	}
+	require.NoError(t, err, "create machine")
 	_, _, err = store.Execution().CreateProjectMachineGrant(ctx, executionstore.CreateProjectMachineGrantInput{
 		OrgID:          testOrgID,
 		ProjectID:      testProjectID,
 		MachineID:      machine.ID,
 		IdempotencyKey: "idem-machine-binding-conflict-grant",
 	})
-	if err != nil {
-		t.Fatalf("grant machine: %v", err)
-	}
+	require.NoError(t, err, "grant machine")
 	agentID := mustCreateAgent(t, ctx, store)
 	bindingTx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin binding transaction: %v", err)
-	}
+	require.NoError(t, err, "begin binding transaction")
 	defer func() { _ = bindingTx.Rollback(ctx) }()
 	qtx := dbsqlc.New(bindingTx)
 	literal := "binding"
 	sources := []executionstore.IntegrationLaunchMachineSource{{
-		Index: 0,
-		Contract: agentconfig.RuntimeMachine{
-			MachineID:  machine.ID,
-			EnvOverlay: map[string]*string{"TOKEN": &literal},
-		},
+		Index:    0,
+		Contract: agentconfig.RuntimeMachine{MachineID: machine.ID, EnvOverlay: map[string]*string{"TOKEN": &literal}},
 	}}
-	if err := store.Execution().IntegrationResolveLaunchMachineSourcesTx(
-		ctx, bindingTx, qtx, testOrgID, testProjectID, sources,
-	); err != nil {
-		t.Fatalf("resolve binding environment: %v", err)
-	}
+	require.NoError(t, store.Execution().IntegrationResolveLaunchMachineSourcesTx(ctx, bindingTx, qtx, testOrgID,
+		testProjectID, sources), "resolve binding environment")
 	envOverlay, secretEnvOverlay, err := executionstore.MachineEnvironmentOverlayToColumns(
 		sources[0].BindingConfig.EnvironmentOverlay,
 	)
-	if err != nil {
-		t.Fatalf("prepare binding environment: %v", err)
-	}
-	if _, err := executionstore.IntegrationInsertAgentMachineBindingTx(
+	require.NoError(t, err, "prepare binding environment")
+	_, err = executionstore.IntegrationInsertAgentMachineBindingTx(
 		ctx,
 		qtx,
 		executionstore.IntegrationInsertAgentMachineBindingInput{
@@ -457,9 +319,8 @@ func TestUpdateMachineRejectsBindingEnvironmentConflict(t *testing.T) {
 			EnvOverlay:            envOverlay,
 			SecretEnvOverlay:      secretEnvOverlay,
 		},
-	); err != nil {
-		t.Fatalf("bind machine: %v", err)
-	}
+	)
+	require.NoError(t, err, "bind machine")
 	secretEnv := json.RawMessage(`{"TOKEN":"` + secretID.String() + `"}`)
 	updateDone := make(chan error, 1)
 	go func() {
@@ -476,43 +337,30 @@ func TestUpdateMachineRejectsBindingEnvironmentConflict(t *testing.T) {
 		t.Fatalf("machine update completed before binding commit: %v", updateErr)
 	default:
 	}
-	if err := bindingTx.Commit(ctx); err != nil {
-		t.Fatalf("commit binding: %v", err)
-	}
+	require.NoError(t, bindingTx.Commit(ctx), "commit binding")
 	select {
 	case updateErr := <-updateDone:
-		if updateErr == nil || !strings.Contains(updateErr.Error(), "env and secret_env cannot both set key") {
-			t.Fatalf("conflicting baseline update error = %v", updateErr)
-		}
+		require.Error(t, updateErr, "conflicting baseline update error")
+		require.Contains(t, updateErr.Error(), "env and secret_env cannot both set key", "conflicting baseline update error")
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for machine update after binding commit")
 	}
 	unchanged, err := store.Execution().GetMachine(ctx, testOrgID, machine.ID)
-	if err != nil {
-		t.Fatalf("load machine after rejected update: %v", err)
-	}
-	if !sameJSON(unchanged.SecretEnv, json.RawMessage(`{}`)) {
-		t.Fatalf("rejected baseline update persisted secret_env %s", unchanged.SecretEnv)
-	}
+	require.NoError(t, err, "load machine after rejected update")
+	require.True(t, sameJSON(unchanged.SecretEnv, json.RawMessage(`{}`)),
+		"rejected baseline update persisted secret_env %s", unchanged.SecretEnv)
 }
 
 func TestReleasedAgentMachineBindingRejectsReplay(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
+	_, store := newSeededIntegrationStore(t, ctx)
 	now := time.Date(2026, 5, 18, 12, 47, 0, 0, time.UTC)
-	user, err := store.Identity().CreateVerifiedUser(
-		ctx,
-		storagetest.CreateVerifiedUserInput{
-			Email:       "agent-machine-binding-released-replay@example.com",
-			DisplayName: "Agent Machine Binding Released Replay Tester",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
+	user, err := store.Identity().CreateVerifiedUser(ctx, storagetest.CreateVerifiedUserInput{
+		Email:       "agent-machine-binding-released-replay@example.com",
+		DisplayName: "Agent Machine Binding Released Replay Tester",
+	})
+	require.NoError(t, err, "create user")
 	agentID := mustCreateAgent(t, ctx, store)
 	machine := createContextMachine(t, ctx, store, testID("agent_machine_binding_released_replay"), user.ID, now)
 	binding, err := executionstore.IntegrationInsertAgentMachineBindingTx(
@@ -527,37 +375,21 @@ func TestReleasedAgentMachineBindingRejectsReplay(t *testing.T) {
 			Cwd:                   "/work",
 		},
 	)
-	if err != nil {
-		t.Fatalf("bind machine: %v", err)
-	}
-	if _, err := store.Execution().DeleteMachine(
-		ctx,
-		executionstore.DeleteMachineInput{
-			OrgID:     testOrgID,
-			MachineID: machine.Machine.ID,
-		},
-	); err != nil {
-		t.Fatalf("delete machine: %v", err)
-	}
+	require.NoError(t, err, "bind machine")
+	_, err = store.Execution().DeleteMachine(ctx,
+		executionstore.DeleteMachineInput{OrgID: testOrgID, MachineID: machine.Machine.ID})
+	require.NoError(t, err, "delete machine")
 	deleted, err := store.Execution().GetMachine(ctx, testOrgID, machine.Machine.ID)
-	if err != nil {
-		t.Fatalf("get deleted machine: %v", err)
-	}
-	if deleted.DeletedAt == nil {
-		t.Fatalf("deleted machine has no deleted_at: %+v", deleted)
-	}
+	require.NoError(t, err, "get deleted machine")
+	require.NotNil(t, deleted.DeletedAt, "deleted machine has no deleted_at: %+v", deleted)
 	deletedAt := *deleted.DeletedAt
 	released := getAgentMachineBindingForTest(t, ctx, store, testProjectID, agentID, binding.ID)
-	if released.State != "released" || released.UpdatedAt.Before(deletedAt) {
-		t.Fatalf(
-			"released binding state/updated_at = %s/%s, want released no earlier than %s",
-			released.State,
-			released.UpdatedAt,
-			deletedAt,
-		)
-	}
+	require.Equal(t, executionstore.AgentMachineBindingState("released"), released.State,
+		"released binding state/updated_at /%s, want released no earlier than %s", released.UpdatedAt, deletedAt)
+	require.False(t, released.UpdatedAt.Before(deletedAt),
+		"released binding state/updated_at /%s, want released no earlier than %s", released.UpdatedAt, deletedAt)
 	releasedAt := released.UpdatedAt
-	if _, err := executionstore.IntegrationInsertAgentMachineBindingTx(
+	_, err = executionstore.IntegrationInsertAgentMachineBindingTx(
 		ctx,
 		store.q,
 		executionstore.IntegrationInsertAgentMachineBindingInput{
@@ -568,93 +400,54 @@ func TestReleasedAgentMachineBindingRejectsReplay(t *testing.T) {
 			Description:           "primary",
 			Cwd:                   "/work",
 		},
-	); !errors.Is(
-		err,
-		storeerr.ErrIdempotencyConflict,
-	) {
-		t.Fatalf("released binding replay error = %v, want ErrIdempotencyConflict", err)
-	}
+	)
+	require.ErrorIs(t, err, storeerr.ErrIdempotencyConflict, "released binding replay error")
 	afterReplay := getAgentMachineBindingForTest(t, ctx, store, testProjectID, agentID, binding.ID)
-	if afterReplay.State != "released" || !afterReplay.UpdatedAt.Equal(releasedAt) {
-		t.Fatalf(
-			"binding after replay state/updated_at = %s/%s, want released/%s",
-			afterReplay.State,
-			afterReplay.UpdatedAt,
-			releasedAt,
-		)
-	}
+	require.Equal(t, executionstore.AgentMachineBindingState("released"), afterReplay.State,
+		"binding after replay state/updated_at /%s, want released/%s", afterReplay.UpdatedAt, releasedAt)
+	require.True(t, afterReplay.UpdatedAt.Equal(releasedAt), "binding after replay state/updated_at /%s, want released/%s",
+		afterReplay.UpdatedAt, releasedAt)
 }
 
 func TestCreateProjectMachineGrantMissingMachineReturnsNotFound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
+	_, store := newSeededIntegrationStore(t, ctx)
 
-	_, _, err := store.Execution().CreateProjectMachineGrant(
-		ctx,
-		executionstore.CreateProjectMachineGrantInput{
-			OrgID:          testOrgID,
-			ProjectID:      testProjectID,
-			MachineID:      testID("missing_project_machine_grant_machine"),
-			IdempotencyKey: "idem-missing-project-machine-grant-machine",
-		},
-	)
-	if !errors.Is(err, storeerr.ErrNotFound) {
-		t.Fatalf("create project machine grant error = %v, want ErrNotFound", err)
-	}
+	_, _, err := store.Execution().CreateProjectMachineGrant(ctx, executionstore.CreateProjectMachineGrantInput{
+		OrgID:          testOrgID,
+		ProjectID:      testProjectID,
+		MachineID:      testID("missing_project_machine_grant_machine"),
+		IdempotencyKey: "idem-missing-project-machine-grant-machine",
+	})
+	require.ErrorIs(t, err, storeerr.ErrNotFound, "create project machine grant error = %v, want ErrNotFound", err)
 }
 
 func TestCreateProjectMachineGrantDoesNotMutateExistingBindings(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
+	_, store := newSeededIntegrationStore(t, ctx)
 	now := time.Date(2026, 5, 18, 12, 48, 0, 0, time.UTC)
-	user, err := store.Identity().CreateVerifiedUser(
-		ctx,
-		storagetest.CreateVerifiedUserInput{
-			Email:       "agent-machine-binding-retarget-scope@example.com",
-			DisplayName: "Agent Machine Binding Retarget Scope Tester",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
-	if _, err := store.Identity().AddOrgMembership(
-		ctx,
-		identitystore.AddOrgMembershipInput{OrgID: testOrgID, UserID: user.ID, Role: "owner"},
-	); err != nil {
-		t.Fatalf("add org membership: %v", err)
-	}
-	otherProject, err := store.Identity().CreateProjectForPrincipal(
-		ctx,
-		identitystore.CreateProjectForPrincipalInput{
-			OrgID:          testOrgID,
-			Creator:        userPrincipal(user.ID),
-			Name:           "Retarget Scope Project",
-			IdempotencyKey: "idem-retarget-scope-project",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create other project: %v", err)
-	}
+	user, err := store.Identity().CreateVerifiedUser(ctx, storagetest.CreateVerifiedUserInput{
+		Email:       "agent-machine-binding-retarget-scope@example.com",
+		DisplayName: "Agent Machine Binding Retarget Scope Tester",
+	})
+	require.NoError(t, err, "create user")
+	_, err = store.Identity().AddOrgMembership(ctx,
+		identitystore.AddOrgMembershipInput{OrgID: testOrgID, UserID: user.ID, Role: "owner"})
+	require.NoError(t, err, "add org membership")
+	otherProject, err := store.Identity().CreateProjectForPrincipal(ctx, identitystore.CreateProjectForPrincipalInput{
+		OrgID:          testOrgID,
+		Creator:        userPrincipal(user.ID),
+		Name:           "Retarget Scope Project",
+		IdempotencyKey: "idem-retarget-scope-project",
+	})
+	require.NoError(t, err, "create other project")
 	agentID := mustCreateAgent(t, ctx, store)
-	otherConfigID := mustCreateAgentConfig(
-		t,
-		ctx,
-		store,
-		otherProject.ID,
-	)
-	otherAgent, err := store.Execution().CreateAgentFixture(
-		ctx,
-		executionstore.AgentFixtureInput{ProjectID: otherProject.ID, CurrentConfigID: otherConfigID},
-	)
-	if err != nil {
-		t.Fatalf("create other project agent: %v", err)
-	}
+	otherConfigID := mustCreateAgentConfig(t, ctx, store, otherProject.ID)
+	otherAgent, err := store.Execution().CreateAgentFixture(ctx,
+		executionstore.AgentFixtureInput{ProjectID: otherProject.ID, CurrentConfigID: otherConfigID})
+	require.NoError(t, err, "create other project agent")
 	machine := createContextMachine(t, ctx, store, testID("agent_machine_binding_retarget_scope"), user.ID, now)
 	otherGrant, _, err := store.Execution().CreateProjectMachineGrant(
 		ctx,
@@ -665,9 +458,7 @@ func TestCreateProjectMachineGrantDoesNotMutateExistingBindings(t *testing.T) {
 			IdempotencyKey: "idem-retarget-scope-other-grant",
 		},
 	)
-	if err != nil {
-		t.Fatalf("create other project grant: %v", err)
-	}
+	require.NoError(t, err, "create other project grant")
 	binding, err := executionstore.IntegrationInsertAgentMachineBindingTx(
 		ctx,
 		store.q,
@@ -680,9 +471,7 @@ func TestCreateProjectMachineGrantDoesNotMutateExistingBindings(t *testing.T) {
 			Cwd:                   "/work",
 		},
 	)
-	if err != nil {
-		t.Fatalf("bind machine: %v", err)
-	}
+	require.NoError(t, err, "bind machine")
 	otherBinding, err := executionstore.IntegrationInsertAgentMachineBindingTx(
 		ctx,
 		store.q,
@@ -695,17 +484,9 @@ func TestCreateProjectMachineGrantDoesNotMutateExistingBindings(t *testing.T) {
 			Cwd:                   "/other",
 		},
 	)
-	if err != nil {
-		t.Fatalf("bind other project machine: %v", err)
-	}
-	if _, err := store.Execution().DeleteProjectMachineGrant(
-		ctx,
-		testOrgID,
-		testProjectID,
-		machine.GrantID,
-	); err != nil {
-		t.Fatalf("revoke default project grant: %v", err)
-	}
+	require.NoError(t, err, "bind other project machine")
+	_, err = store.Execution().DeleteProjectMachineGrant(ctx, testOrgID, testProjectID, machine.GrantID)
+	require.NoError(t, err, "revoke default project grant")
 	replacement, _, err := store.Execution().CreateProjectMachineGrant(
 		ctx,
 		executionstore.CreateProjectMachineGrantInput{
@@ -715,38 +496,25 @@ func TestCreateProjectMachineGrantDoesNotMutateExistingBindings(t *testing.T) {
 			IdempotencyKey: "idem-retarget-scope-replacement",
 		},
 	)
-	if err != nil {
-		t.Fatalf("create replacement grant: %v", err)
-	}
-	if replacement.ID == machine.GrantID {
-		t.Fatalf("replacement grant reused original grant id %s", replacement.ID)
-	}
+	require.NoError(t, err, "create replacement grant")
+	require.NotEqual(t, machine.GrantID, replacement.ID, "replacement grant reused original grant id")
 	afterReplacement := getAgentMachineBindingForTest(t, ctx, store, testProjectID, agentID, binding.ID)
 	if afterReplacement.State != "attached" ||
 		afterReplacement.MachineID != machine.Machine.ID ||
 		!afterReplacement.UpdatedAt.Equal(binding.UpdatedAt) {
 		t.Fatalf("binding after replacement grant = %+v, want unchanged binding %+v", afterReplacement, binding)
 	}
-	otherAfterReplacement := getAgentMachineBindingForTest(
-		t,
-		ctx,
-		store,
-		otherProject.ID,
-		otherAgent.ID,
-		otherBinding.ID,
-	)
-	if otherAfterReplacement.State != "attached" ||
-		otherAfterReplacement.MachineID != machine.Machine.ID ||
-		!otherAfterReplacement.UpdatedAt.Equal(otherBinding.UpdatedAt) {
-		t.Fatalf(
-			"other project binding after replacement grant = state %s machine %s updated_at %s, want attached machine %s updated_at %s",
-			otherAfterReplacement.State,
-			otherAfterReplacement.MachineID,
-			otherAfterReplacement.UpdatedAt,
-			machine.Machine.ID,
-			otherBinding.UpdatedAt,
-		)
-	}
+	otherAfterReplacement := getAgentMachineBindingForTest(t, ctx, store, otherProject.ID, otherAgent.ID,
+		otherBinding.ID)
+	require.Equal(t, executionstore.AgentMachineBindingState("attached"), otherAfterReplacement.State,
+		"other project binding after replacement grant = state updated_at %s updated_at %s", otherAfterReplacement.UpdatedAt,
+		otherBinding.UpdatedAt)
+	require.Equal(t, machine.Machine.ID, otherAfterReplacement.MachineID,
+		"other project binding after replacement grant = state updated_at %s updated_at %s", otherAfterReplacement.UpdatedAt,
+		otherBinding.UpdatedAt)
+	require.True(t, otherAfterReplacement.UpdatedAt.Equal(otherBinding.UpdatedAt),
+		"other project binding after replacement grant = state updated_at %s updated_at %s", otherAfterReplacement.UpdatedAt,
+		otherBinding.UpdatedAt)
 }
 
 type contextMachine struct {
@@ -763,29 +531,19 @@ func createContextMachine(
 	now time.Time,
 ) contextMachine {
 	t.Helper()
-	machine, err := store.Execution().CreateDaemonMachine(
-		ctx,
-		executionstore.CreateDaemonMachineInput{
-			OrgID:          testOrgID,
-			DisplayName:    id.String(),
-			IdempotencyKey: "idem-" + id.String(),
-		},
-	)
-	if err != nil {
-		t.Fatalf("create machine %s: %v", id, err)
-	}
+	machine, err := store.Execution().CreateDaemonMachine(ctx, executionstore.CreateDaemonMachineInput{
+		OrgID:          testOrgID,
+		DisplayName:    id.String(),
+		IdempotencyKey: "idem-" + id.String(),
+	})
+	require.NoError(t, err, "create machine %s", id)
 	grantID := testID("project_machine_grant_" + id.String())
-	grant, _, err := store.Execution().CreateProjectMachineGrant(
-		ctx,
-		executionstore.CreateProjectMachineGrantInput{
-			OrgID:          testOrgID,
-			ProjectID:      testProjectID,
-			MachineID:      machine.ID,
-			IdempotencyKey: "idem-" + grantID.String(),
-		},
-	)
-	if err != nil {
-		t.Fatalf("grant machine %s: %v", id, err)
-	}
+	grant, _, err := store.Execution().CreateProjectMachineGrant(ctx, executionstore.CreateProjectMachineGrantInput{
+		OrgID:          testOrgID,
+		ProjectID:      testProjectID,
+		MachineID:      machine.ID,
+		IdempotencyKey: "idem-" + grantID.String(),
+	})
+	require.NoError(t, err, "grant machine %s", id)
 	return contextMachine{Machine: machine, GrantID: grant.ID}
 }

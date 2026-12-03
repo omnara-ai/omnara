@@ -31,27 +31,18 @@ import (
 func TestAgentLaunchRequiresConfigAndCanRecordProfile(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-
-	store := newIntegrationStore(pool)
-	user, err := store.Identity().CreateVerifiedUser(
-		ctx,
-		storagetest.CreateVerifiedUserInput{
-			Email:       "agent-profile-launch@example.com",
-			DisplayName: "Agent Profile Launch",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
+	_, store := newSeededIntegrationStore(t, ctx)
+	user, err := store.Identity().CreateVerifiedUser(ctx, storagetest.CreateVerifiedUserInput{
+		Email:       "agent-profile-launch@example.com",
+		DisplayName: "Agent Profile Launch",
+	})
+	require.NoError(t, err, "create user")
 	profile := mustCreateConfigAndProfileBookmarkFromYAML(t, ctx, store, "agent-profile-launch", "Launch Profile", `
 instruction: Start with the saved profile config.
 model:
   provider_config: openai-prod
   name: profile-launch
-`,
-	)
+`)
 
 	launch, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
 		ProjectID:      testProjectID,
@@ -61,33 +52,21 @@ model:
 		Message:        "start",
 		IdempotencyKey: "idem-profile-launch",
 	})
-	if err != nil {
-		t.Fatalf("launch with profile and config: %v", err)
-	}
+	require.NoError(t, err, "launch with profile and config")
 	if !launch.Created || launch.Agent.CurrentConfigID != profile.CurrentConfigID {
 		t.Fatalf("unexpected launched agent/config: agent=%+v profile=%+v", launch.Agent, profile)
 	}
-	if launch.Agent.AgentProfileID != profile.ID {
-		t.Fatalf("launched agent profile = %s, want %s", launch.Agent.AgentProfileID, profile.ID)
-	}
-	if launch.Agent.State != "active" {
-		t.Fatalf("launched agent state = %s, want active", launch.Agent.State)
-	}
+	require.Equal(t, profile.ID, launch.Agent.AgentProfileID, "launched agent profile")
+	require.Equal(t, executionstore.AgentState("active"), launch.Agent.State, "launched agent state")
 	requireAgentWakeupCoverage(t, ctx, store, testProjectID, launch.Agent.ID)
 	if launch.ConfigChange.AgentInput.InputKind != "config_change" || launch.ConfigChange.AgentInput.State != "resolved" ||
 		launch.ConfigChange.AgentInput.AgentConfigID != launch.AgentConfig.ID {
-		t.Fatalf(
-			"initial config change should be resolved with launch config: %+v",
-			launch.ConfigChange.AgentInput,
-		)
+		t.Fatalf("initial config change should be resolved with launch config: %+v", launch.ConfigChange.AgentInput)
 	}
 	events, err := store.Execution().ListAgentEventsForRead(ctx, testProjectID, launch.Agent.ID, 0, 10)
-	if err != nil {
-		t.Fatalf("list events: %v", err)
-	}
-	if len(events) != 1 || events[0].EventKind != "agent_input" {
-		t.Fatalf("launch should append exactly initial config_change event, got %+v", events)
-	}
+	require.NoError(t, err, "list events")
+	require.Len(t, events, 1, "launch should append exactly initial config_change event")
+	require.Equal(t, "agent_input", events[0].EventKind, "launch should append exactly initial config_change event")
 	replayed, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
 		ProjectID:      testProjectID,
 		AgentConfigID:  profile.CurrentConfigID,
@@ -95,13 +74,10 @@ model:
 		Message:        "changed request body",
 		IdempotencyKey: "idem-profile-launch",
 	})
-	if err != nil {
-		t.Fatalf("replay launch: %v", err)
-	}
+	require.NoError(t, err, "replay launch")
 	requireCurrentAgentLaunchReplay(t, replayed, launch.Agent)
-	if err := store.Execution().DeleteAgentProfile(ctx, testProjectID, profile.ID, true); err != nil {
-		t.Fatalf("delete profile after launch: %v", err)
-	}
+	require.NoError(t, store.Execution().DeleteAgentProfile(ctx, testProjectID, profile.ID, true),
+		"delete profile after launch")
 	replayedAfterProfileDelete, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
 		ProjectID:      testProjectID,
 		ProfileID:      profile.ID,
@@ -110,9 +86,7 @@ model:
 		Message:        "start",
 		IdempotencyKey: "idem-profile-launch",
 	})
-	if err != nil {
-		t.Fatalf("replay launch after profile delete: %v", err)
-	}
+	require.NoError(t, err, "replay launch after profile delete")
 	requireCurrentAgentLaunchReplay(t, replayedAfterProfileDelete, launch.Agent)
 	configOnly, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
 		ProjectID:      testProjectID,
@@ -120,27 +94,16 @@ model:
 		LaunchedBy:     userPrincipal(user.ID),
 		IdempotencyKey: "idem-config-only-launch",
 	})
-	if err != nil {
-		t.Fatalf("launch config only: %v", err)
-	}
-	if configOnly.Agent.CurrentConfigID != profile.CurrentConfigID {
-		t.Fatalf(
-			"config-only launch current config = %s, want %s",
-			configOnly.Agent.CurrentConfigID,
-			profile.CurrentConfigID,
-		)
-	}
-	if configOnly.Agent.AgentProfileID != uuid.Nil {
-		t.Fatalf("config-only launch profile = %s, want nil", configOnly.Agent.AgentProfileID)
-	}
-	if _, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
+	require.NoError(t, err, "launch config only")
+	require.Equal(t, profile.CurrentConfigID, configOnly.Agent.CurrentConfigID, "config-only launch current config")
+	require.Equal(t, uuid.Nil, configOnly.Agent.AgentProfileID, "config-only launch profile")
+	_, err = store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
 		ProjectID:      testProjectID,
 		ProfileID:      profile.ID,
 		LaunchedBy:     userPrincipal(user.ID),
 		IdempotencyKey: "idem-deleted-profile-only-launch",
-	}); !errors.Is(err, storeerr.ErrNotFound) {
-		t.Fatalf("profile-only launch from deleted profile error = %v, want ErrNotFound", err)
-	}
+	})
+	require.ErrorIs(t, err, storeerr.ErrNotFound, "profile-only launch from deleted profile error")
 	if _, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
 		ProjectID:      testProjectID,
 		LaunchedBy:     userPrincipal(user.ID),
@@ -153,17 +116,10 @@ model:
 func TestAgentLaunchFromProfileResolvesCurrentConfigOrAcceptsAnyConfig(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-
-	store := newIntegrationStore(pool)
-	user, err := store.Identity().CreateVerifiedUser(
-		ctx,
-		storagetest.CreateVerifiedUserInput{Email: "agent-profile-only@example.com", DisplayName: "Agent Profile Only"},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
+	_, store := newSeededIntegrationStore(t, ctx)
+	user, err := store.Identity().CreateVerifiedUser(ctx,
+		storagetest.CreateVerifiedUserInput{Email: "agent-profile-only@example.com", DisplayName: "Agent Profile Only"})
+	require.NoError(t, err, "create user")
 	profile := mustCreateConfigAndProfileBookmarkFromYAML(t, ctx, store, "agent-profile-only", "Profile Only", `
 instruction: Launch from the profile's current config.
 model:
@@ -176,25 +132,13 @@ model:
 		LaunchedBy:     userPrincipal(user.ID),
 		IdempotencyKey: "idem-profile-only-launch",
 	})
-	if err != nil {
-		t.Fatalf("profile-only launch: %v", err)
-	}
-	if profileOnly.Agent.CurrentConfigID != profile.CurrentConfigID || profileOnly.Agent.AgentProfileID != profile.ID {
-		t.Fatalf("profile-only launch agent = %+v, want profile %s on config %s",
-			profileOnly.Agent, profile.ID, profile.CurrentConfigID)
-	}
+	require.NoError(t, err, "profile-only launch")
+	require.Equal(t, profile.CurrentConfigID, profileOnly.Agent.CurrentConfigID, "profile-only launch agent = %+v",
+		profileOnly.Agent)
+	require.Equal(t, profile.ID, profileOnly.Agent.AgentProfileID, "profile-only launch agent = %+v", profileOnly.Agent)
 
 	unrelatedConfigID := mustCreateAgentConfig(t, ctx, store, testProjectID)
-	custom, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
-		ProjectID:      testProjectID,
-		ProfileID:      profile.ID,
-		AgentConfigID:  unrelatedConfigID,
-		LaunchedBy:     userPrincipal(user.ID),
-		IdempotencyKey: "idem-profile-custom-config-launch",
-	})
-	if err != nil {
-		t.Fatalf("profile launch with unrelated config: %v", err)
-	}
+	custom := mustLaunchAgent(t, ctx, store, profile.ID, unrelatedConfigID, user.ID, "idem-profile-custom-config-launch")
 	if custom.Agent.CurrentConfigID != unrelatedConfigID || custom.Agent.AgentProfileID != profile.ID {
 		t.Fatalf("profile launch with unrelated config agent = %+v, want profile %s on config %s",
 			custom.Agent, profile.ID, unrelatedConfigID)
@@ -215,62 +159,38 @@ model:
 func TestProjectScopedAgentStorageHidesCrossProjectResources(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
+	_, store := newSeededIntegrationStore(t, ctx)
 	agentID := mustCreateAgent(t, ctx, store)
 	otherProjectID := testID("cross_project_agent_storage")
 
-	if _, err := store.Execution().ListAgentEventsForRead(
-		ctx, otherProjectID, agentID, 0, 10,
-	); !errors.Is(err, storeerr.ErrNotFound) {
-		t.Fatalf("list cross-project events error = %v, want ErrNotFound", err)
-	}
-	if _,
+	_, err := store.Execution().ListAgentEventsForRead(ctx, otherProjectID, agentID, 0, 10)
+	require.ErrorIs(t, err, storeerr.ErrNotFound, "list cross-project events error = %v, want ErrNotFound", err)
+	_,
 		_,
-		_, err := store.Execution().CreateAgentContentInput(ctx,
-		executionstore.CreateAgentContentInputInput{
-			ProjectID:      otherProjectID,
-			AgentID:        agentID,
-			ContentBlocks:  json.RawMessage(`[{"type":"text","text":"cross-project input"}]`),
-			IdempotencyKey: "cross-project-input",
-		}); !errors.Is(
-		err,
-		storeerr.ErrNotFound,
-	) {
-		t.Fatalf("create cross-project agent input error = %v, want ErrNotFound", err)
-	}
+		_, err = store.Execution().CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
+		ProjectID:      otherProjectID,
+		AgentID:        agentID,
+		ContentBlocks:  json.RawMessage(`[{"type":"text","text":"cross-project input"}]`),
+		IdempotencyKey: "cross-project-input",
+	})
+	require.ErrorIs(t, err, storeerr.ErrNotFound, "create cross-project agent input error = %v, want ErrNotFound", err)
 }
 
 func TestSystemConfigChangeHasNoActor(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-
-	store := newIntegrationStore(pool)
+	_, store := newSeededIntegrationStore(t, ctx)
 	configID := mustCreateAgentConfig(t, ctx, store, testProjectID)
 	agent, err := store.Execution().CreateAgentFixture(ctx, executionstore.AgentFixtureInput{
 		ProjectID:       testProjectID,
 		CurrentConfigID: configID,
 	})
-	if err != nil {
-		t.Fatalf("create agent: %v", err)
-	}
-	events, err := store.Execution().ListAgentEventsForRead(ctx, testProjectID, agent.ID, 0, 10)
-	if err != nil {
-		t.Fatalf("list events: %v", err)
-	}
-	if len(events) != 1 || events[0].EventKind != "agent_input" {
-		t.Fatalf("create agent should append one config_change event, got %+v", events)
-	}
+	require.NoError(t, err, "create agent")
 	readEvents, err := store.Execution().ListAgentEventsForRead(ctx, testProjectID, agent.ID, 0, 10)
-	if err != nil {
-		t.Fatalf("list read events: %v", err)
-	}
-	if len(readEvents) != 1 || readEvents[0].ActorID != uuid.Nil {
-		t.Fatalf("system config_change read record = %+v, want actorless", readEvents)
-	}
+	require.NoError(t, err, "list read events")
+	require.Len(t, readEvents, 1, "system config_change read record")
+	require.Equal(t, "agent_input", readEvents[0].EventKind, "create agent should append one config_change event")
+	require.Equal(t, uuid.Nil, readEvents[0].ActorID, "system config_change read record")
 }
 
 func TestAgentIdentityIsImmutable(t *testing.T) {
@@ -282,95 +202,40 @@ func TestAgentIdentityIsImmutable(t *testing.T) {
 	store := NewStore(pool)
 	agentID := mustCreateAgent(t, ctx, store)
 	for _, column := range []string{"id", "org_id", "project_id"} {
-		_, err := pool.Exec(
-			ctx,
-			fmt.Sprintf("UPDATE agents SET %s = $1 WHERE project_id = $2 AND id = $3", column),
-			testID("immutable_agent_"+column),
-			testProjectID,
-			agentID,
-		)
+		_, err := pool.Exec(ctx, fmt.Sprintf("UPDATE agents SET %s = $1 WHERE project_id = $2 AND id = $3", column),
+			testID("immutable_agent_"+column), testProjectID, agentID)
 		var databaseError *pgconn.PgError
-		if !errors.As(err, &databaseError) || databaseError.Code != "25006" {
-			t.Fatalf("update agent %s error = %v, want immutable-identity SQLSTATE 25006", column, err)
-		}
+		require.ErrorAs(t, err, &databaseError, "update agent %s", column)
+		require.Equal(t, "25006", databaseError.Code, "update agent %s", column)
 	}
-	for _, update := range []string{
-		"idempotency_key = 'changed'",
-		"created_at = created_at + interval '1 second'",
-	} {
-		_, err := pool.Exec(
-			ctx,
-			fmt.Sprintf("UPDATE agents SET %s WHERE project_id = $1 AND id = $2", update),
-			testProjectID,
-			agentID,
-		)
+	for _, update := range []string{"idempotency_key = 'changed'", "created_at = created_at + interval '1 second'"} {
+		_, err := pool.Exec(ctx, fmt.Sprintf("UPDATE agents SET %s WHERE project_id = $1 AND id = $2", update),
+			testProjectID, agentID)
 		var databaseError *pgconn.PgError
-		if !errors.As(err, &databaseError) || databaseError.Code != "25006" {
-			t.Fatalf("update agent with %q error = %v, want immutable-identity SQLSTATE 25006", update, err)
-		}
+		require.ErrorAs(t, err, &databaseError, "update agent with %q", update)
+		require.Equal(t, "25006", databaseError.Code, "update agent with %q", update)
 	}
 
 	var retainedID, retainedOrgID, retainedProjectID uuid.UUID
-	if err := pool.QueryRow(
-		ctx,
-		`SELECT id, org_id, project_id FROM agents WHERE id = $1`,
-		agentID,
-	).Scan(&retainedID, &retainedOrgID, &retainedProjectID); err != nil {
-		t.Fatalf("read retained agent scope: %v", err)
-	}
-	if retainedID != agentID || retainedOrgID != testOrgID || retainedProjectID != testProjectID {
-		t.Fatalf(
-			"agent scope after rejected updates = (%s, %s, %s), want (%s, %s, %s)",
-			retainedID,
-			retainedOrgID,
-			retainedProjectID,
-			agentID,
-			testOrgID,
-			testProjectID,
-		)
-	}
+	require.NoError(t, pool.QueryRow(ctx, `SELECT id, org_id, project_id FROM agents WHERE id = $1`,
+		agentID).Scan(&retainedID, &retainedOrgID, &retainedProjectID), "read retained agent scope")
+	require.Equal(t, agentID, retainedID, "agent scope after rejected updates")
+	require.Equal(t, testOrgID, retainedOrgID, "agent scope after rejected updates")
+	require.Equal(t, testProjectID, retainedProjectID, "agent scope after rejected updates")
 }
 
 func TestAgentConfigHistoryTablesAreImmutable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-
-	store := newIntegrationStore(pool)
-	user := mustCreateProjectDeveloperUser(
-		t,
-		ctx,
-		store,
-		"history-immutable@example.com",
-		"History Immutable",
-	)
-	profile := mustCreateConfigAndProfileBookmarkFromYAML(
-		t,
-		ctx,
-		store,
-		"history-immutable",
-		"History Immutable",
-		`
+	pool, store := newSeededIntegrationStore(t, ctx)
+	user := mustCreateProjectDeveloperUser(t, ctx, store, "history-immutable@example.com", "History Immutable")
+	profile := mustCreateConfigAndProfileBookmarkFromYAML(t, ctx, store, "history-immutable", "History Immutable", `
 instruction: Initial immutable history config.
 model:
   provider_config: openai-prod
   name: history-immutable
-`,
-	)
-	launch, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			IdempotencyKey: "idem-history-immutable-launch",
-		},
-	)
-	if err != nil {
-		t.Fatalf("launch agent: %v", err)
-	}
+`)
+	launch := mustLaunchAgent(t, ctx, store, profile.ID, profile.CurrentConfigID, user.ID, "idem-history-immutable-launch")
 	alternateConfig := mustCreateAgentConfigFromYAML(t, ctx, store, `
 instruction: Alternate immutable history config.
 model:
@@ -378,80 +243,40 @@ model:
   name: history-immutable
 `)
 	pinnedConfig, found, err := store.Execution().GetAgentConfig(ctx, testProjectID, profile.CurrentConfigID)
-	if err != nil || !found {
-		t.Fatalf("load pinned agent config: found=%v err=%v", found, err)
-	}
+	require.NoError(t, err, "load pinned agent config")
+	require.True(t, found, "load pinned agent config")
 
-	if _, err := pool.Exec(
-		ctx,
-		`UPDATE agent_configs SET source = source || 'mutated' WHERE project_id = $1 AND id = $2`,
-		testProjectID,
-		profile.CurrentConfigID,
-	); !isPgCode(
-		err,
-		"25006",
-	) {
-		t.Fatalf("mutate agent config error = %v, want SQLSTATE 25006", err)
-	}
-	if _, err := pool.Exec(
-		ctx,
-		`DELETE FROM agent_configs WHERE project_id = $1 AND id = $2`,
-		testProjectID,
-		profile.CurrentConfigID,
-	); !isPgCode(
-		err,
-		"25006",
-	) {
-		t.Fatalf("delete agent config error = %v, want SQLSTATE 25006", err)
-	}
-	if _, err := pool.Exec(
+	_, err = pool.Exec(ctx, `UPDATE agent_configs SET source = source || 'mutated' WHERE project_id = $1 AND id = $2`,
+		testProjectID, profile.CurrentConfigID)
+	require.True(t, isPgCode(err, "25006"), "mutate agent config error = %v, want SQLSTATE 25006", err)
+	_, err = pool.Exec(ctx, `DELETE FROM agent_configs WHERE project_id = $1 AND id = $2`, testProjectID,
+		profile.CurrentConfigID)
+	require.True(t, isPgCode(err, "25006"), "delete agent config error = %v, want SQLSTATE 25006", err)
+	_, err = pool.Exec(
 		ctx,
 		`UPDATE agent_profile_versions SET reason = 'mutated' WHERE project_id = $1 AND profile_id = $2 AND generation = 1`,
 		testProjectID,
 		profile.ID,
-	); !isPgCode(
-		err,
-		"25006",
-	) {
-		t.Fatalf("mutate agent profile version error = %v, want SQLSTATE 25006", err)
-	}
-	if _, err := pool.Exec(
-		ctx,
+	)
+	require.True(t, isPgCode(err, "25006"), "mutate agent profile version error = %v, want SQLSTATE 25006", err)
+	_, err = pool.Exec(ctx,
 		`DELETE FROM agent_profile_versions WHERE project_id = $1 AND profile_id = $2 AND generation = 1`,
-		testProjectID,
-		profile.ID,
-	); !isPgCode(
-		err,
-		"25006",
-	) {
-		t.Fatalf("direct delete agent profile version error = %v, want SQLSTATE 25006", err)
-	}
+		testProjectID, profile.ID)
+	require.True(t, isPgCode(err, "25006"), "direct delete agent profile version error = %v, want SQLSTATE 25006", err)
 	otherProfile, err := store.Execution().CreateAgentProfile(ctx, executionstore.CreateAgentProfileInput{
 		ProjectID:       testProjectID,
 		Name:            "Other Immutable Profile",
 		CurrentConfigID: alternateConfig.ID,
 		IdempotencyKey:  "other-immutable-profile",
 	})
-	if err != nil {
-		t.Fatalf("create other profile: %v", err)
-	}
+	require.NoError(t, err, "create other profile")
 	var currentVersionID, otherVersionID uuid.UUID
-	if err := pool.QueryRow(
-		ctx,
-		`SELECT current_version_id FROM agent_profiles WHERE project_id = $1 AND id = $2`,
-		testProjectID,
-		profile.ID,
-	).Scan(&currentVersionID); err != nil {
-		t.Fatalf("read current profile version: %v", err)
-	}
-	if err := pool.QueryRow(
-		ctx,
-		`SELECT current_version_id FROM agent_profiles WHERE project_id = $1 AND id = $2`,
-		testProjectID,
-		otherProfile.ID,
-	).Scan(&otherVersionID); err != nil {
-		t.Fatalf("read other profile version: %v", err)
-	}
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT current_version_id FROM agent_profiles WHERE project_id = $1 AND id = $2`, testProjectID,
+		profile.ID).Scan(&currentVersionID), "read current profile version")
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT current_version_id FROM agent_profiles WHERE project_id = $1 AND id = $2`, testProjectID,
+		otherProfile.ID).Scan(&otherVersionID), "read other profile version")
 	if _, err := pool.Exec(
 		ctx,
 		`UPDATE agent_profile_versions SET deleted_at = statement_timestamp()
@@ -462,86 +287,45 @@ model:
 	); !isPgCode(err, "25006") {
 		t.Fatalf("soft-delete current live profile version error = %v, want SQLSTATE 25006", err)
 	}
-	if _, err := pool.Exec(
-		ctx,
-		`UPDATE agent_profiles SET current_version_id = $1 WHERE project_id = $2 AND id = $3`,
-		otherVersionID,
-		testProjectID,
-		profile.ID,
-	); !isPgCode(err, "23503") {
+	if _, err := pool.Exec(ctx, `UPDATE agent_profiles SET current_version_id = $1 WHERE project_id = $2 AND id = $3`,
+		otherVersionID, testProjectID, profile.ID); !isPgCode(err, "23503") {
 		t.Fatalf("point profile at another profile version error = %v, want foreign-key violation", err)
 	}
-	if _, err := pool.Exec(
-		ctx,
+	_, err = pool.Exec(ctx,
 		`UPDATE agent_inputs SET agent_config_id = $1 WHERE project_id = $2 AND agent_id = $3 AND id = $4`,
-		alternateConfig.ID,
-		testProjectID,
-		launch.Agent.ID,
-		launch.ConfigChange.AgentInput.ID,
-	); !isPgCode(
-		err,
-		"25006",
-	) {
-		t.Fatalf("mutate config-change input config error = %v, want SQLSTATE 25006", err)
-	}
-	if _, err := pool.Exec(
-		ctx,
+		alternateConfig.ID, testProjectID, launch.Agent.ID, launch.ConfigChange.AgentInput.ID)
+	require.True(t, isPgCode(err, "25006"), "mutate config-change input config error = %v, want SQLSTATE 25006", err)
+	if _, err := pool.Exec(ctx,
 		`UPDATE agent_inputs SET admitted_event_id = NULL WHERE project_id = $1 AND agent_id = $2 AND id = $3`,
-		testProjectID,
-		launch.Agent.ID,
-		launch.ConfigChange.AgentInput.ID,
-	); !isPgCode(
-		err,
-		"25006",
-	) {
+		testProjectID, launch.Agent.ID, launch.ConfigChange.AgentInput.ID); !isPgCode(err, "25006") {
 		t.Fatalf("mutate resolved config-change input event error = %v, want SQLSTATE 25006", err)
 	}
-	if _, err := pool.Exec(
-		ctx,
+	if _, err := pool.Exec(ctx,
 		`UPDATE agent_inputs SET input_rank = input_rank + 1 WHERE project_id = $1 AND agent_id = $2 AND id = $3`,
-		testProjectID,
-		launch.Agent.ID,
-		launch.ConfigChange.AgentInput.ID,
-	); !isPgCode(err, "25006") {
+		testProjectID, launch.Agent.ID, launch.ConfigChange.AgentInput.ID); !isPgCode(err, "25006") {
 		t.Fatalf("mutate resolved config-change input rank error = %v, want SQLSTATE 25006", err)
 	}
 	pinnedConfiguredModel, err := store.Models().GetConfiguredModel(ctx, testOrgID, pinnedConfig.ConfiguredModelID)
-	if err != nil {
-		t.Fatalf("load pinned configured model: %v", err)
-	}
+	require.NoError(t, err, "load pinned configured model")
 	if _, err := pool.Exec(
 		ctx,
 		`UPDATE configured_model_revisions SET provider_model_slug = provider_model_slug || '-mutated' WHERE org_id = $1 AND configured_model_id = $2 AND id = $3`,
 		testOrgID,
 		pinnedConfiguredModel.ID,
 		pinnedConfiguredModel.CurrentRevisionID,
-	); !isPgCode(
-		err,
-		"25006",
-	) {
+	); !isPgCode(err, "25006") {
 		t.Fatalf("mutate configured model revision error = %v, want SQLSTATE 25006", err)
 	}
-	if _, err := pool.Exec(
-		ctx,
-		`DELETE FROM configured_model_revisions WHERE org_id = $1 AND configured_model_id = $2 AND id = $3`,
-		testOrgID,
-		pinnedConfiguredModel.ID,
-		pinnedConfiguredModel.CurrentRevisionID,
-	); !isPgCode(
-		err,
-		"25006",
-	) {
-		t.Fatalf("delete configured model revision error = %v, want SQLSTATE 25006", err)
-	}
+	_, err = pool.Exec(ctx,
+		`DELETE FROM configured_model_revisions WHERE org_id = $1 AND configured_model_id = $2 AND id = $3`, testOrgID,
+		pinnedConfiguredModel.ID, pinnedConfiguredModel.CurrentRevisionID)
+	require.True(t, isPgCode(err, "25006"), "delete configured model revision error = %v, want SQLSTATE 25006", err)
 }
 
 func TestDeleteAgentProfileCascadesVersionsButKeepsConfigsAndAgents(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-
-	store := newIntegrationStore(pool)
+	pool, store := newSeededIntegrationStore(t, ctx)
 	user := mustCreateProjectDeveloperUser(t, ctx, store, "delete-profile@example.com", "Delete Profile")
 	profile := mustCreateConfigAndProfileBookmarkFromYAML(t, ctx, store, "delete-profile", "Delete Profile", `
 instruction: Deletable helper profile.
@@ -549,71 +333,39 @@ model:
   provider_config: openai-prod
   name: delete-profile
 `)
-	launch, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			IdempotencyKey: "idem-delete-profile-launch",
-		},
-	)
-	if err != nil {
-		t.Fatalf("launch agent: %v", err)
-	}
-	if err := store.Execution().DeleteAgentProfile(ctx, testProjectID, profile.ID, true); err != nil {
-		t.Fatalf("delete profile: %v", err)
-	}
-	if _, err := store.Execution().GetAgentProfile(ctx, testProjectID, profile.ID); !storeerr.IsNotFound(
-		err,
-	) {
-		t.Fatalf("deleted profile lookup error = %v, want not found", err)
-	}
+	launch := mustLaunchAgent(t, ctx, store, profile.ID, profile.CurrentConfigID, user.ID, "idem-delete-profile-launch")
+	require.NoError(t, store.Execution().DeleteAgentProfile(ctx, testProjectID, profile.ID, true), "delete profile")
+	_, err := store.Execution().GetAgentProfile(ctx, testProjectID, profile.ID)
+	require.True(t, storeerr.IsNotFound(err), "deleted profile lookup error = %v, want not found", err)
 	var versionCount, deletedVersionCount int
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 SELECT count(*), count(*) FILTER (WHERE deleted_at IS NOT NULL)
 FROM agent_profile_versions
 WHERE project_id = $1 AND profile_id = $2
 `, testProjectID, profile.ID).
-		Scan(&versionCount, &deletedVersionCount); err != nil {
-		t.Fatalf("count profile versions: %v", err)
-	}
-	if versionCount == 0 || deletedVersionCount != versionCount {
-		t.Fatalf(
-			"profile versions were not soft-deleted: total=%d deleted=%d",
-			versionCount,
-			deletedVersionCount,
-		)
-	}
-	if _, err := store.Execution().GetAgentInProject(ctx, testProjectID, launch.Agent.ID); err != nil {
-		t.Fatalf("launched agent should survive profile deletion: %v", err)
-	}
-	if _, found, err := store.Execution().GetAgentConfig(
-		ctx, testProjectID, profile.CurrentConfigID,
-	); err != nil || !found {
+		Scan(&versionCount, &deletedVersionCount), "count profile versions")
+	require.NotEqual(t, 0, versionCount, "profile versions were not soft-deleted")
+	require.Equal(t, versionCount, deletedVersionCount, "profile versions were not soft-deleted")
+	_, err = store.Execution().GetAgentInProject(ctx, testProjectID, launch.Agent.ID)
+	require.NoError(t, err, "launched agent should survive profile deletion")
+	if _, found, err := store.Execution().GetAgentConfig(ctx, testProjectID,
+		profile.CurrentConfigID); err != nil || !found {
 		t.Fatalf("profile config should survive profile deletion: %v", err)
 	}
-	if err := store.Execution().DeleteAgentProfile(ctx, testProjectID, profile.ID, true); !storeerr.IsNotFound(
-		err,
-	) {
-		t.Fatalf("second delete profile error = %v, want not found", err)
-	}
+	err = store.Execution().DeleteAgentProfile(ctx, testProjectID, profile.ID, true)
+	require.True(t, storeerr.IsNotFound(err), "second delete profile error = %v, want not found", err)
 }
 
 func TestDeleteAgentProfileSerializesWithRetarget(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
+	pool, store := newSeededIntegrationStore(t, ctx)
 	profile := mustCreateConfigAndProfileBookmarkFromYAML(t, ctx, store, "delete-retarget", "Delete Retarget", `
 instruction: Initial profile.
 model:
   provider_config: openai-prod
   name: delete-retarget
-`,
-	)
+`)
 	retargetConfig := mustCreateAgentConfigFromYAML(t, ctx, store, `
 instruction: Retargeted profile.
 model:
@@ -622,80 +374,54 @@ model:
 `)
 
 	blockingTx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin profile retarget blocker: %v", err)
-	}
+	require.NoError(t, err, "begin profile retarget blocker")
 	defer func() { _ = blockingTx.Rollback(ctx) }()
 	var blockingPID int32
-	if err := blockingTx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&blockingPID); err != nil {
-		t.Fatalf("get profile retarget blocker backend: %v", err)
-	}
+	require.NoError(t, blockingTx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&blockingPID),
+		"get profile retarget blocker backend")
 	qtx := dbsqlc.New(blockingTx)
-	if _, err := qtx.LockAgentProfile(
-		ctx,
-		dbsqlc.LockAgentProfileParams{ProjectID: testProjectID, ProfileID: profile.ID},
-	); err != nil {
-		t.Fatalf("lock profile for retarget: %v", err)
-	}
+	_, err = qtx.LockAgentProfile(ctx, dbsqlc.LockAgentProfileParams{ProjectID: testProjectID, ProfileID: profile.ID})
+	require.NoError(t, err, "lock profile for retarget")
 	deleteDone := make(chan error, 1)
 	go func() {
 		deleteDone <- store.Execution().DeleteAgentProfile(context.Background(), testProjectID, profile.ID, true)
 	}()
 	integrationdb.WaitForLockWaitBlockedBy(t, ctx, pool, "-- name: LockAgentProfile", blockingPID)
 
-	if _, err := qtx.RetargetAgentProfile(ctx, dbsqlc.RetargetAgentProfileParams{
+	_, err = qtx.RetargetAgentProfile(ctx, dbsqlc.RetargetAgentProfileParams{
 		CurrentConfigID:         retargetConfig.ID,
 		ExpectedCurrentConfigID: profile.CurrentConfigID,
 		ProjectID:               testProjectID,
 		ProfileID:               profile.ID,
 		Reason:                  "retarget",
-	}); err != nil {
-		t.Fatalf("retarget profile while delete waits: %v", err)
-	}
+	})
+	require.NoError(t, err, "retarget profile while delete waits")
 	var releaseFloor time.Time
-	if err := blockingTx.QueryRow(ctx, `SELECT statement_timestamp()`).Scan(&releaseFloor); err != nil {
-		t.Fatalf("read profile lock release floor: %v", err)
-	}
-	if err := blockingTx.Commit(ctx); err != nil {
-		t.Fatalf("commit profile retarget blocker: %v", err)
-	}
-	if err := <-deleteDone; err != nil {
-		t.Fatalf("delete profile after retarget: %v", err)
-	}
+	require.NoError(t, blockingTx.QueryRow(ctx, `SELECT statement_timestamp()`).Scan(&releaseFloor),
+		"read profile lock release floor")
+	require.NoError(t, blockingTx.Commit(ctx), "commit profile retarget blocker")
+	require.NoError(t, <-deleteDone, "delete profile after retarget")
 
 	var liveVersions int
 	var deletedAt time.Time
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 SELECT count(*) FILTER (WHERE version.deleted_at IS NULL), profile.deleted_at
 FROM agent_profiles profile
 JOIN agent_profile_versions version
   ON version.project_id = profile.project_id AND version.profile_id = profile.id
 WHERE profile.project_id = $1 AND profile.id = $2
 GROUP BY profile.deleted_at
-`, testProjectID, profile.ID).Scan(&liveVersions, &deletedAt); err != nil {
-		t.Fatalf("read deleted profile lineage: %v", err)
-	}
-	if liveVersions != 0 {
-		t.Fatalf("live profile versions after delete = %d, want 0", liveVersions)
-	}
-	if deletedAt.Before(releaseFloor) {
-		t.Fatalf("profile deleted_at = %s, want at or after lock release floor %s", deletedAt, releaseFloor)
-	}
+`, testProjectID, profile.ID).Scan(&liveVersions, &deletedAt), "read deleted profile lineage")
+	require.Equal(t, 0, liveVersions, "live profile versions after delete")
+	require.False(t, deletedAt.Before(releaseFloor), "profile deleted_at = %s, want at or after lock release floor %s",
+		deletedAt, releaseFloor)
 }
 
 func TestAgentLaunchSerializesWithProfileDeletion(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
-	user := mustCreateProjectDeveloperUser(
-		t,
-		ctx,
-		store,
-		"launch-profile-delete@example.com",
-		"Launch Profile Delete",
-	)
+	pool, store := newSeededIntegrationStore(t, ctx)
+	user := mustCreateProjectDeveloperUser(t, ctx, store, "launch-profile-delete@example.com", "Launch Profile Delete")
 	profile := mustCreateConfigAndProfileBookmarkFromYAML(
 		t,
 		ctx,
@@ -711,18 +437,15 @@ model:
 	)
 
 	blockingTx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin profile-version blocker: %v", err)
-	}
+	require.NoError(t, err, "begin profile-version blocker")
 	defer func() { _ = blockingTx.Rollback(ctx) }()
-	if _, err := blockingTx.Exec(ctx, `
+	_, err = blockingTx.Exec(ctx, `
 SELECT id
 FROM agent_profile_versions
 WHERE project_id = $1 AND profile_id = $2 AND deleted_at IS NULL
 FOR UPDATE
-`, testProjectID, profile.ID); err != nil {
-		t.Fatalf("lock profile version: %v", err)
-	}
+`, testProjectID, profile.ID)
+	require.NoError(t, err, "lock profile version")
 	deleteDone := make(chan error, 1)
 	go func() {
 		deleteDone <- store.Execution().DeleteAgentProfile(context.Background(), testProjectID, profile.ID, true)
@@ -742,36 +465,20 @@ FOR UPDATE
 	}()
 	integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockAgentProfileForLaunch", 1)
 
-	if err := blockingTx.Commit(ctx); err != nil {
-		t.Fatalf("release profile-version blocker: %v", err)
-	}
-	if err := <-deleteDone; err != nil {
-		t.Fatalf("delete profile: %v", err)
-	}
-	if err := <-launchDone; !storeerr.IsNotFound(err) {
-		t.Fatalf("launch after concurrent profile deletion error = %v, want not found", err)
-	}
+	require.NoError(t, blockingTx.Commit(ctx), "release profile-version blocker")
+	require.NoError(t, <-deleteDone, "delete profile")
+	err = <-launchDone
+	require.True(t, storeerr.IsNotFound(err), "launch after concurrent profile deletion error = %v, want not found", err)
 	var agents int
-	if err := pool.QueryRow(
-		ctx,
-		`SELECT count(*) FROM agents WHERE project_id = $1 AND idempotency_key = $2`,
-		testProjectID,
-		"launch-profile-delete-race",
-	).Scan(&agents); err != nil {
-		t.Fatalf("count raced launches: %v", err)
-	}
-	if agents != 0 {
-		t.Fatalf("agents created from deleted profile = %d, want 0", agents)
-	}
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM agents WHERE project_id = $1 AND idempotency_key = $2`,
+		testProjectID, "launch-profile-delete-race").Scan(&agents), "count raced launches")
+	require.Equal(t, 0, agents, "agents created from deleted profile")
 }
 
 func TestRenameAgentProfile(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-
-	store := newIntegrationStore(pool)
+	_, store := newSeededIntegrationStore(t, ctx)
 	sourceYAML := `
 instruction: Profiles can be renamed.
 model:
@@ -784,59 +491,46 @@ model:
 		Name:            "Rename Me",
 		CurrentConfigID: config.ID,
 	})
-	if err != nil {
-		t.Fatalf("create profile: %v", err)
-	}
+	require.NoError(t, err, "create profile")
 	taken, err := store.Execution().CreateAgentProfile(ctx, executionstore.CreateAgentProfileInput{
 		ProjectID:       testProjectID,
 		Name:            "Rename Taken",
 		CurrentConfigID: config.ID,
 	})
-	if err != nil {
-		t.Fatalf("create second profile: %v", err)
-	}
+	require.NoError(t, err, "create second profile")
 
 	renamed, err := store.Execution().RenameAgentProfile(ctx, executionstore.RenameAgentProfileInput{
 		ProjectID: testProjectID,
 		ProfileID: profile.ID,
 		Name:      "Renamed Profile",
 	})
-	if err != nil {
-		t.Fatalf("rename profile: %v", err)
-	}
-	if renamed.Name != "Renamed Profile" {
-		t.Fatalf("renamed profile name = %q, want %q", renamed.Name, "Renamed Profile")
-	}
+	require.NoError(t, err, "rename profile")
+	require.Equal(t, "Renamed Profile", renamed.Name, "renamed profile name")
 	if renamed.CurrentConfigID != profile.CurrentConfigID ||
 		renamed.CurrentGeneration != profile.CurrentGeneration {
 		t.Fatalf("rename changed config head: before=%+v after=%+v", profile, renamed)
 	}
 
-	if _, err := store.Execution().RenameAgentProfile(ctx, executionstore.RenameAgentProfileInput{
+	_, err = store.Execution().RenameAgentProfile(ctx, executionstore.RenameAgentProfileInput{
 		ProjectID: testProjectID,
 		ProfileID: profile.ID,
 		Name:      taken.Name,
-	}); !errors.Is(err, storeerr.ErrConflict) {
-		t.Fatalf("rename to taken name error = %v, want ErrConflict", err)
-	}
+	})
+	require.ErrorIs(t, err, storeerr.ErrConflict, "rename to taken name error")
 
 	crossProjectID := testID("rename_other_project")
-	if _, err := store.Execution().RenameAgentProfile(ctx, executionstore.RenameAgentProfileInput{
+	_, err = store.Execution().RenameAgentProfile(ctx, executionstore.RenameAgentProfileInput{
 		ProjectID: crossProjectID,
 		ProfileID: profile.ID,
 		Name:      "Cross Project Rename",
-	}); !errors.Is(err, storeerr.ErrNotFound) {
-		t.Fatalf("cross-project rename error = %v, want ErrNotFound", err)
-	}
+	})
+	require.ErrorIs(t, err, storeerr.ErrNotFound, "cross-project rename error")
 }
 
 func TestCreateAgentProfileIdempotentReplayReturnsExistingProfile(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-
-	store := newIntegrationStore(pool)
+	_, store := newSeededIntegrationStore(t, ctx)
 	sourceYAML := `
 instruction: Profile creation should replay cleanly.
 model:
@@ -851,40 +545,25 @@ model:
 		IdempotencyKey:  "profile-replay",
 	}
 	first, err := store.Execution().CreateAgentProfile(ctx, input)
-	if err != nil {
-		t.Fatalf("create profile: %v", err)
-	}
+	require.NoError(t, err, "create profile")
 	replayed, err := store.Execution().CreateAgentProfile(ctx, input)
-	if err != nil {
-		t.Fatalf("replay create profile: %v", err)
-	}
-	if replayed.Created {
-		t.Fatalf("replayed profile should not be marked created")
-	}
+	require.NoError(t, err, "replay create profile")
+	require.False(t, replayed.Created, "replayed profile should not be marked created")
 	if replayed.ID != first.ID || replayed.CurrentConfigID != first.CurrentConfigID ||
 		replayed.CurrentConfig.ID != first.CurrentConfig.ID {
 		t.Fatalf("unexpected replayed profile: first=%+v replayed=%+v", first, replayed)
 	}
 	duplicateNameInput := input
 	duplicateNameInput.IdempotencyKey = "profile-replay-duplicate-name"
-	if _, err := store.Execution().CreateAgentProfile(ctx, duplicateNameInput); !errors.Is(
-		err,
-		storeerr.ErrConflict,
-	) {
-		t.Fatalf("duplicate profile name error = %v, want ErrConflict", err)
-	}
+	_, err = store.Execution().CreateAgentProfile(ctx, duplicateNameInput)
+	require.ErrorIs(t, err, storeerr.ErrConflict, "duplicate profile name error")
 	retargetYAML := `
 instruction: Retargeted profile head.
 model:
   provider_config: openai-prod
   name: profile-replay
 `
-	retargetConfig := mustCreateAgentConfigFromYAML(
-		t,
-		ctx,
-		store,
-		retargetYAML,
-	)
+	retargetConfig := mustCreateAgentConfigFromYAML(t, ctx, store, retargetYAML)
 	retargeted, err := store.Execution().RetargetAgentProfile(ctx, executionstore.RetargetAgentProfileInput{
 		ProjectID:               testProjectID,
 		ProfileID:               first.ID,
@@ -892,9 +571,7 @@ model:
 		IdempotencyKey:          "idem-retarget-profile-replay",
 		ConfigID:                retargetConfig.ID,
 	})
-	if err != nil {
-		t.Fatalf("retarget profile before create replay: %v", err)
-	}
+	require.NoError(t, err, "retarget profile before create replay")
 	replayedRetarget, err := store.Execution().RetargetAgentProfile(ctx, executionstore.RetargetAgentProfileInput{
 		ProjectID:               testProjectID,
 		ProfileID:               first.ID,
@@ -902,9 +579,7 @@ model:
 		IdempotencyKey:          "idem-retarget-profile-replay",
 		ConfigID:                retargetConfig.ID,
 	})
-	if err != nil {
-		t.Fatalf("replay retarget profile: %v", err)
-	}
+	require.NoError(t, err, "replay retarget profile")
 	if replayedRetarget.ID != retargeted.ID || replayedRetarget.CurrentConfigID != retargeted.CurrentConfigID ||
 		replayedRetarget.CurrentGeneration != retargeted.CurrentGeneration {
 		t.Fatalf("unexpected replayed retarget: retargeted=%+v replayed=%+v", retargeted, replayedRetarget)
@@ -915,62 +590,34 @@ model:
   provider_config: openai-prod
   name: profile-replay
 `
-	conflictingRetargetConfig := mustCreateAgentConfigFromYAML(
-		t,
-		ctx,
-		store,
-		conflictingRetargetYAML,
-	)
-	if _, err := store.Execution().RetargetAgentProfile(ctx, executionstore.RetargetAgentProfileInput{
+	conflictingRetargetConfig := mustCreateAgentConfigFromYAML(t, ctx, store, conflictingRetargetYAML)
+	_, err = store.Execution().RetargetAgentProfile(ctx, executionstore.RetargetAgentProfileInput{
 		ProjectID:               testProjectID,
 		ProfileID:               first.ID,
 		ExpectedCurrentConfigID: first.CurrentConfigID,
 		IdempotencyKey:          "idem-retarget-profile-replay",
 		ConfigID:                conflictingRetargetConfig.ID,
-	}); !errors.Is(err, storeerr.ErrIdempotencyConflict) {
-		t.Fatalf("conflicting retarget replay should conflict, got %v", err)
-	}
+	})
+	require.ErrorIs(t, err, storeerr.ErrIdempotencyConflict, "conflicting retarget replay should conflict")
 	replayedAfterRetarget, err := store.Execution().CreateAgentProfile(ctx, input)
-	if err != nil {
-		t.Fatalf("replay create profile after retarget: %v", err)
-	}
+	require.NoError(t, err, "replay create profile after retarget")
 	if replayedAfterRetarget.ID != first.ID || replayedAfterRetarget.CurrentConfigID != retargeted.CurrentConfigID ||
 		replayedAfterRetarget.CurrentConfig.ID != retargeted.CurrentConfigID {
-		t.Fatalf(
-			"replay after retarget should return existing profile head: retargeted=%+v replayed=%+v",
-			retargeted,
-			replayedAfterRetarget,
-		)
+		t.Fatalf("replay after retarget should return existing profile head: retargeted=%+v replayed=%+v", retargeted,
+			replayedAfterRetarget)
 	}
 }
 
 func TestChangeAgentConfigCreatesConfigChangeEventAndIsIdempotent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
+	pool, store := newSeededIntegrationStore(t, ctx)
 
-	store := newIntegrationStore(pool)
-
-	user := mustCreateProjectDeveloperUser(
-		t,
-		ctx,
-		store,
-		"agent-config-change@example.com",
-		"Agent Config Change",
-	)
-	otherUser := mustCreateProjectDeveloperUser(
-		t,
-		ctx,
-		store,
-		"agent-config-change-other@example.com",
+	user := mustCreateProjectDeveloperUser(t, ctx, store, "agent-config-change@example.com", "Agent Config Change")
+	otherUser := mustCreateProjectDeveloperUser(t, ctx, store, "agent-config-change-other@example.com",
 		"Agent Config Change Other")
 
-	operator := mustCreateProjectOperatorUser(
-		t,
-		ctx,
-		store,
-		"agent-config-change-operator@example.com",
+	operator := mustCreateProjectOperatorUser(t, ctx, store, "agent-config-change-operator@example.com",
 		"Agent Config Change Operator")
 
 	profile := mustCreateConfigAndProfileBookmarkFromYAML(t, ctx, store, "agent-config-change", "Change Profile", `
@@ -978,21 +625,8 @@ instruction: Original instruction.
 model:
   provider_config: openai-prod
   name: config-change
-`,
-	)
-	launch, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			IdempotencyKey: "idem-config-change-launch",
-		},
-	)
-	if err != nil {
-		t.Fatalf("launch with config: %v", err)
-	}
+`)
+	launch := mustLaunchAgent(t, ctx, store, profile.ID, profile.CurrentConfigID, user.ID, "idem-config-change-launch")
 	if _, err := store.Execution().ChangeAgentConfig(ctx, executionstore.ChangeAgentConfigInput{
 		CreateAgentConfigInput: changeInputFromRecord(launch.AgentConfig),
 		AgentID:                launch.Agent.ID,
@@ -1024,19 +658,13 @@ model:
 		Reason:         "user_update",
 		IdempotencyKey: "idem-config-change",
 	})
-	if err != nil {
-		t.Fatalf("change config: %v", err)
-	}
-	if change.AgentConfig.ID == launch.Agent.CurrentConfigID {
-		t.Fatalf("config change reused initial config unexpectedly: %s", change.AgentConfig.ID)
-	}
+	require.NoError(t, err, "change config")
+	require.NotEqual(t, launch.Agent.CurrentConfigID, change.AgentConfig.ID,
+		"config change reused initial config unexpectedly")
 	loaded, err := store.Execution().GetAgentInProject(ctx, testProjectID, launch.Agent.ID)
-	if err != nil {
-		t.Fatalf("load changed agent: %v", err)
-	}
-	if loaded.CurrentConfigID != change.AgentConfig.ID {
-		t.Fatalf("agent current config not advanced: agent=%+v change=%+v", loaded, change)
-	}
+	require.NoError(t, err, "load changed agent")
+	require.Equal(t, change.AgentConfig.ID, loaded.CurrentConfigID,
+		"agent current config not advanced: agent=%+v change=%+v", loaded, change)
 	replayed, err := store.Execution().ChangeAgentConfig(ctx, executionstore.ChangeAgentConfigInput{
 		CreateAgentConfigInput: changeInputFromRecord(change.AgentConfig),
 		AgentID:                launch.Agent.ID,
@@ -1045,9 +673,7 @@ model:
 		Reason:                 "user_update",
 		IdempotencyKey:         "idem-config-change",
 	})
-	if err != nil {
-		t.Fatalf("replay config change: %v", err)
-	}
+	require.NoError(t, err, "replay config change")
 	if replayed.AgentConfig.ID != change.AgentConfig.ID ||
 		replayed.ConfigChange.AgentInput.ID != change.ConfigChange.AgentInput.ID ||
 		replayed.ConfigChange.Event.ID != change.ConfigChange.Event.ID {
@@ -1084,9 +710,7 @@ model:
 		Reason:         "user_update",
 		IdempotencyKey: "idem-config-change-second",
 	})
-	if err != nil {
-		t.Fatalf("second config change: %v", err)
-	}
+	require.NoError(t, err, "second config change")
 	replayedOld, err := store.Execution().ChangeAgentConfig(ctx, executionstore.ChangeAgentConfigInput{
 		CreateAgentConfigInput: changeInputFromRecord(change.AgentConfig),
 		AgentID:                launch.Agent.ID,
@@ -1095,28 +719,17 @@ model:
 		Reason:                 "user_update",
 		IdempotencyKey:         "idem-config-change",
 	})
-	if err != nil {
-		t.Fatalf("replay old config change after second change: %v", err)
-	}
-	if replayedOld.ConfigChange.AgentInput.ID != change.ConfigChange.AgentInput.ID ||
-		replayedOld.ConfigChange.Event.ID != change.ConfigChange.Event.ID {
-		t.Fatalf(
-			"old replay should return original config change: original=%+v replay=%+v",
-			change.ConfigChange,
-			replayedOld.ConfigChange,
-		)
-	}
+	require.NoError(t, err, "replay old config change after second change")
+	require.Equal(t, change.ConfigChange.AgentInput.ID, replayedOld.ConfigChange.AgentInput.ID,
+		"old replay should return original config change: original=%+v replay=%+v", change.ConfigChange,
+		replayedOld.ConfigChange)
+	require.Equal(t, change.ConfigChange.Event.ID, replayedOld.ConfigChange.Event.ID,
+		"old replay should return original config change: original=%+v replay=%+v", change.ConfigChange,
+		replayedOld.ConfigChange)
 	loadedAfterOldReplay, err := store.Execution().GetAgentInProject(ctx, testProjectID, launch.Agent.ID)
-	if err != nil {
-		t.Fatalf("load agent after old replay: %v", err)
-	}
-	if loadedAfterOldReplay.CurrentConfigID != secondChange.AgentConfig.ID {
-		t.Fatalf(
-			"old replay rolled back current config: agent=%+v second=%+v",
-			loadedAfterOldReplay,
-			secondChange,
-		)
-	}
+	require.NoError(t, err, "load agent after old replay")
+	require.Equal(t, secondChange.AgentConfig.ID, loadedAfterOldReplay.CurrentConfigID,
+		"old replay rolled back current config: agent=%+v second=%+v", loadedAfterOldReplay, secondChange)
 	retried, err = store.Execution().ChangeAgentConfig(ctx, executionstore.ChangeAgentConfigInput{
 		CreateAgentConfigInput: changeInputFromRecord(secondChange.AgentConfig),
 		AgentID:                launch.Agent.ID,
@@ -1137,49 +750,27 @@ model:
 		testProjectID,
 		user.ID)
 	require.NoError(t, err)
-	_, err = store.Execution().ChangeAgentConfig(ctx,
-		executionstore.ChangeAgentConfigInput{
-			CreateAgentConfigInput: executionstore.CreateAgentConfigInput{ProjectID: testProjectID},
-			AgentID:                launch.Agent.ID,
-			ActorType:              identitystore.PrincipalTypeUser,
-			ActorID:                user.ID,
-			IdempotencyKey:         "idem-config-change"})
+	_, err = store.Execution().ChangeAgentConfig(ctx, executionstore.ChangeAgentConfigInput{
+		CreateAgentConfigInput: executionstore.CreateAgentConfigInput{ProjectID: testProjectID},
+		AgentID:                launch.Agent.ID,
+		ActorType:              identitystore.PrincipalTypeUser,
+		ActorID:                user.ID,
+		IdempotencyKey:         "idem-config-change"})
 	require.ErrorIs(t, err, storeerr.ErrUnauthorized)
 }
 
 func TestChangeAgentConfigExpectedCurrentConfigGuard(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-
-	store := newIntegrationStore(pool)
-	user := mustCreateProjectDeveloperUser(
-		t,
-		ctx,
-		store,
-		"agent-config-expected@example.com",
-		"Agent Config Expected")
+	_, store := newSeededIntegrationStore(t, ctx)
+	user := mustCreateProjectDeveloperUser(t, ctx, store, "agent-config-expected@example.com", "Agent Config Expected")
 	profile := mustCreateConfigAndProfileBookmarkFromYAML(t, ctx, store, "agent-config-expected", "Expected Profile", `
 instruction: Original instruction.
 model:
   provider_config: openai-prod
   name: config-expected
-`,
-	)
-	launch, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			IdempotencyKey: "idem-config-expected-launch",
-		},
-	)
-	if err != nil {
-		t.Fatalf("launch with config: %v", err)
-	}
+`)
+	launch := mustLaunchAgent(t, ctx, store, profile.ID, profile.CurrentConfigID, user.ID, "idem-config-expected-launch")
 	updatedYAML := `
 instruction: Updated instruction.
 model:
@@ -1203,9 +794,7 @@ model:
 		Reason:                  "user_update",
 		IdempotencyKey:          "idem-config-expected-change",
 	})
-	if err != nil {
-		t.Fatalf("change config with matching expected id: %v", err)
-	}
+	require.NoError(t, err, "change config with matching expected id")
 	staleYAML := `
 instruction: Stale editor instruction.
 model:
@@ -1213,7 +802,7 @@ model:
   name: config-expected
 `
 	staleCompiled := mustCompileAgentYAMLResolved(t, ctx, store, staleYAML)
-	if _, err := store.Execution().ChangeAgentConfig(ctx, executionstore.ChangeAgentConfigInput{
+	_, err = store.Execution().ChangeAgentConfig(ctx, executionstore.ChangeAgentConfigInput{
 		CreateAgentConfigInput: executionstore.CreateAgentConfigInput{
 			ProjectID:               testProjectID,
 			Source:                  staleYAML,
@@ -1227,9 +816,8 @@ model:
 		ActorID:                 user.ID,
 		Reason:                  "user_update",
 		IdempotencyKey:          "idem-config-expected-stale",
-	}); !errors.Is(err, storeerr.ErrStateTransitionConflict) {
-		t.Fatalf("stale expected id should conflict, got %v", err)
-	}
+	})
+	require.ErrorIs(t, err, storeerr.ErrStateTransitionConflict, "stale expected id should conflict")
 	replayed, err := store.Execution().ChangeAgentConfig(ctx, executionstore.ChangeAgentConfigInput{
 		CreateAgentConfigInput:  updatedInput,
 		AgentID:                 launch.Agent.ID,
@@ -1239,9 +827,7 @@ model:
 		Reason:                  "user_update",
 		IdempotencyKey:          "idem-config-expected-change",
 	})
-	if err != nil {
-		t.Fatalf("replay with stale expected id should pass, since its config is already active: %v", err)
-	}
+	require.NoError(t, err, "replay with stale expected id should pass, since its config is already active")
 	if replayed.AgentConfig.ID != change.AgentConfig.ID ||
 		replayed.ConfigChange.Event.ID != change.ConfigChange.Event.ID {
 		t.Fatalf("unexpected replayed change: original=%+v replay=%+v", change, replayed)
@@ -1251,58 +837,33 @@ model:
 func TestCaptureAgentConfigForModelContextSeesEventsCommittedBeforeLock(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-
-	store := newIntegrationStore(pool)
+	pool, store := newSeededIntegrationStore(t, ctx)
 	now := time.Date(2026, 4, 29, 16, 20, 0, 0, time.UTC)
-	user, err := store.Identity().CreateVerifiedUser(
-		ctx,
-		storagetest.CreateVerifiedUserInput{
-			Email:       "agent-config-capture@example.com",
-			DisplayName: "Agent Config Capture",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
+	user, err := store.Identity().CreateVerifiedUser(ctx, storagetest.CreateVerifiedUserInput{
+		Email:       "agent-config-capture@example.com",
+		DisplayName: "Agent Config Capture",
+	})
+	require.NoError(t, err, "create user")
 	profile := mustCreateConfigAndProfileBookmarkFromYAML(t, ctx, store, "agent-config-capture", "Capture Profile", `
 instruction: Original instruction.
 model:
   provider_config: openai-prod
   name: config-capture
-`,
-	)
-	launch, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			IdempotencyKey: "idem-config-capture-launch",
-		},
-	)
-	if err != nil {
-		t.Fatalf("launch with config: %v", err)
-	}
+`)
+	launch := mustLaunchAgent(t, ctx, store, profile.ID, profile.CurrentConfigID, user.ID, "idem-config-capture-launch")
 	actorID := mustEnsureOmnaraActor(t, ctx, store, testOrgID, testProjectID, user.ID)
 
 	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin lock tx: %v", err)
-	}
+	require.NoError(t, err, "begin lock tx")
 	defer func() { _ = tx.Rollback(ctx) }()
 	var locked uuid.UUID
-	if err := tx.QueryRow(ctx, `
+	require.NoError(t, tx.QueryRow(ctx, `
 SELECT id
 FROM agents
 WHERE project_id = $1 AND id = $2
 FOR UPDATE
 `, testProjectID, launch.Agent.ID).
-		Scan(&locked); err != nil {
-		t.Fatalf("lock agent: %v", err)
-	}
+		Scan(&locked), "lock agent")
 
 	type captureResult struct {
 		snapshot executionstore.AgentConfigSnapshotRecord
@@ -1319,49 +880,38 @@ FOR UPDATE
 	integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockAgentInProject", 1)
 	select {
 	case result := <-resultCh:
-		t.Fatalf(
-			"capture returned before the held agent lock was released: snapshot=%+v err=%v",
-			result.snapshot,
-			result.err,
-		)
+		t.Fatalf("capture returned before the held agent lock was released: snapshot=%+v err=%v", result.snapshot,
+			result.err)
 	default:
 	}
 
 	var sequence int64
-	if err := tx.QueryRow(ctx, `
+	require.NoError(t, tx.QueryRow(ctx, `
 SELECT next_event_sequence
 FROM agents
 WHERE project_id = $1 AND id = $2
 `, testProjectID, launch.Agent.ID).
-		Scan(&sequence); err != nil {
-		t.Fatalf("read locked agent sequence: %v", err)
-	}
+		Scan(&sequence), "read locked agent sequence")
 	eventAt := now.Add(2 * time.Second)
 	var inputID uuid.UUID
-	if err := tx.QueryRow(ctx, `
+	require.NoError(t, tx.QueryRow(ctx, `
 INSERT INTO agent_inputs(
 	id, project_id, agent_id, state, input_rank, actor_id,
 	input_kind, delivery_mode, queued_at, metadata
 )
 VALUES (uuidv7(), $1, $2, 'received', 1024, $3, 'content', 'queued', $4, '{}'::jsonb)
-RETURNING id`, testProjectID, launch.Agent.ID, actorID, eventAt).Scan(&inputID); err != nil {
-		t.Fatalf("insert blocked input: %v", err)
-	}
+RETURNING id`, testProjectID, launch.Agent.ID, actorID, eventAt).Scan(&inputID), "insert blocked input")
 	var turnID uuid.UUID
-	if err := tx.QueryRow(ctx, `SELECT uuidv7()`).Scan(&turnID); err != nil {
-		t.Fatalf("generate blocked turn id: %v", err)
-	}
+	require.NoError(t, tx.QueryRow(ctx, `SELECT uuidv7()`).Scan(&turnID), "generate blocked turn id")
 	var eventID uuid.UUID
-	if err := tx.QueryRow(ctx, `
+	require.NoError(t, tx.QueryRow(ctx, `
 INSERT INTO agent_events(id, agent_id, turn_id, sequence, event_kind, idempotency_key, agent_input_id,
     is_opening_event, created_at)
 VALUES (uuidv7(), $1, $2, $3, 'agent_input', $4, $5, true, $6)
 RETURNING id`, launch.Agent.ID, turnID, sequence, "agent_input:"+inputID.String(), inputID, eventAt).Scan(
 		&eventID,
-	); err != nil {
-		t.Fatalf("insert blocked event: %v", err)
-	}
-	if _, err := tx.Exec(
+	), "insert blocked event")
+	_, err = tx.Exec(
 		ctx,
 		`
 UPDATE agent_inputs
@@ -1373,9 +923,8 @@ WHERE project_id = $3 AND agent_id = $4 AND id = $5
 		testProjectID,
 		launch.Agent.ID,
 		inputID,
-	); err != nil {
-		t.Fatalf("resolve blocked input: %v", err)
-	}
+	)
+	require.NoError(t, err, "resolve blocked input")
 	var turnSequence int64
 	if err := tx.QueryRow(
 		ctx,
@@ -1385,37 +934,25 @@ WHERE project_id = $3 AND agent_id = $4 AND id = $5
 		Scan(&turnSequence); err != nil {
 		t.Fatalf("next blocked turn sequence: %v", err)
 	}
-	if _, err := tx.Exec(ctx, `
+	_, err = tx.Exec(ctx, `
 	INSERT INTO agent_turns(id, agent_id, turn_sequence, latest_event_id, latest_semantic_event_id)
 	VALUES ($1, $2, $3, $4, $4)
-	`, turnID, launch.Agent.ID, turnSequence, eventID); err != nil {
-		t.Fatalf("insert blocked turn: %v", err)
-	}
-	if _, err := tx.Exec(
+	`, turnID, launch.Agent.ID, turnSequence, eventID)
+	require.NoError(t, err, "insert blocked turn")
+	_, err = tx.Exec(
 		ctx,
 		`UPDATE agents SET next_event_sequence = next_event_sequence + 1, updated_at = $1 WHERE project_id = $2 AND id = $3`,
 		eventAt,
 		testProjectID,
 		launch.Agent.ID,
-	); err != nil {
-		t.Fatalf("advance event sequence: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit lock tx: %v", err)
-	}
+	)
+	require.NoError(t, err, "advance event sequence")
+	require.NoError(t, tx.Commit(ctx), "commit lock tx")
 
 	select {
 	case result := <-resultCh:
-		if result.err != nil {
-			t.Fatalf("capture after lock release: %v", result.err)
-		}
-		if result.snapshot.InputEventSequence != sequence {
-			t.Fatalf(
-				"capture watermark = %d, want committed event sequence %d",
-				result.snapshot.InputEventSequence,
-				sequence,
-			)
-		}
+		require.NoError(t, result.err, "capture after lock release")
+		require.Equal(t, sequence, result.snapshot.InputEventSequence, "capture watermark")
 	case <-time.After(5 * time.Second):
 		t.Fatal("capture did not complete after releasing the agent lock")
 	}
@@ -1424,34 +961,17 @@ WHERE project_id = $3 AND agent_id = $4 AND id = $5
 func TestCaptureAgentConfigForEventWatermarkUsesConfigActiveAtSequence(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-
-	store := newIntegrationStore(pool)
+	_, store := newSeededIntegrationStore(t, ctx)
 	user := mustCreateProjectDeveloperUser(t, ctx, store, "watermark-config@example.com", "Watermark Config")
 	profile := mustCreateConfigAndProfileBookmarkFromYAML(t, ctx, store, "watermark-config", "Watermark Config", `
 instruction: First watermark config.
 model:
   provider_config: openai-prod
   name: watermark
-`,
-	)
-	launch, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			IdempotencyKey: "idem-watermark-launch",
-		},
-	)
-	if err != nil {
-		t.Fatalf("launch agent: %v", err)
-	}
+`)
+	launch := mustLaunchAgent(t, ctx, store, profile.ID, profile.CurrentConfigID, user.ID, "idem-watermark-launch")
 	changed, err := store.Execution().ChangeAgentConfig(ctx, executionstore.ChangeAgentConfigInput{
-		CreateAgentConfigInput: changeInputFromRecord(
-			mustCreateAgentConfigFromYAML(t, ctx, store, `
+		CreateAgentConfigInput: changeInputFromRecord(mustCreateAgentConfigFromYAML(t, ctx, store, `
 instruction: Second watermark config.
 model:
   provider_config: openai-prod
@@ -1462,34 +982,16 @@ model:
 		ActorID:        user.ID,
 		IdempotencyKey: "idem-watermark-change",
 	})
-	if err != nil {
-		t.Fatalf("change agent config: %v", err)
-	}
+	require.NoError(t, err, "change agent config")
 
-	before, err := store.Execution().CaptureAgentConfigForEventWatermark(
-		ctx,
-		testProjectID,
-		launch.Agent.ID,
-		changed.ConfigChange.Event.Sequence-1,
-	)
-	if err != nil {
-		t.Fatalf("capture before config change: %v", err)
-	}
-	if before.AgentConfig.ID != launch.AgentConfig.ID {
-		t.Fatalf("before boundary snapshot = %+v, want launch config %s", before, launch.AgentConfig.ID)
-	}
-	at, err := store.Execution().CaptureAgentConfigForEventWatermark(
-		ctx,
-		testProjectID,
-		launch.Agent.ID,
-		changed.ConfigChange.Event.Sequence,
-	)
-	if err != nil {
-		t.Fatalf("capture at config change: %v", err)
-	}
-	if at.AgentConfig.ID != changed.AgentConfig.ID {
-		t.Fatalf("at boundary snapshot = %+v, want changed config %s", at, changed.AgentConfig.ID)
-	}
+	before, err := store.Execution().CaptureAgentConfigForEventWatermark(ctx, testProjectID, launch.Agent.ID,
+		changed.ConfigChange.Event.Sequence-1)
+	require.NoError(t, err, "capture before config change")
+	require.Equal(t, launch.AgentConfig.ID, before.AgentConfig.ID, "before boundary snapshot = %+v", before)
+	at, err := store.Execution().CaptureAgentConfigForEventWatermark(ctx, testProjectID, launch.Agent.ID,
+		changed.ConfigChange.Event.Sequence)
+	require.NoError(t, err, "capture at config change")
+	require.Equal(t, changed.AgentConfig.ID, at.AgentConfig.ID, "at boundary snapshot = %+v", at)
 }
 
 func isPgCode(err error, code string) bool {
@@ -1500,43 +1002,15 @@ func isPgCode(err error, code string) bool {
 func TestChangeAgentConfigAcceptsLiveMCPDiffs(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-
-	store := newIntegrationStore(pool)
-	user := mustCreateProjectDeveloperUser(
-		t,
-		ctx,
-		store,
-		"agent-config-policy@example.com",
-		"Agent Config Policy",
-	)
-	profile := mustCreateConfigAndProfileBookmarkFromYAML(
-		t,
-		ctx,
-		store,
-		"agent-config-policy",
-		"Policy Profile",
-		`
+	_, store := newSeededIntegrationStore(t, ctx)
+	user := mustCreateProjectDeveloperUser(t, ctx, store, "agent-config-policy@example.com", "Agent Config Policy")
+	profile := mustCreateConfigAndProfileBookmarkFromYAML(t, ctx, store, "agent-config-policy", "Policy Profile", `
 instruction: Original instruction.
 model:
   provider_config: openai-prod
   name: config-policy
-`,
-	)
-	launch, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      testProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     userPrincipal(user.ID),
-			IdempotencyKey: "idem-config-policy-launch",
-		},
-	)
-	if err != nil {
-		t.Fatalf("launch with config: %v", err)
-	}
+`)
+	launch := mustLaunchAgent(t, ctx, store, profile.ID, profile.CurrentConfigID, user.ID, "idem-config-policy-launch")
 	yaml := `
 instruction: Add MCP.
 model:
@@ -1561,34 +1035,19 @@ mcp:
 		Reason:         "policy-test",
 		IdempotencyKey: "idem-config-policy-mcp",
 	})
-	if err != nil {
-		t.Fatalf("change config: %v", err)
-	}
+	require.NoError(t, err, "change config")
 	loaded, err := store.Execution().GetAgentInProject(ctx, testProjectID, launch.Agent.ID)
-	if err != nil {
-		t.Fatalf("load agent after change: %v", err)
-	}
-	if loaded.CurrentConfigID != changed.AgentConfig.ID {
-		t.Fatalf("current config = %s, want %s", loaded.CurrentConfigID, changed.AgentConfig.ID)
-	}
+	require.NoError(t, err, "load agent after change")
+	require.Equal(t, changed.AgentConfig.ID, loaded.CurrentConfigID, "current config")
 	currentConfig, found, err := store.Execution().GetAgentConfig(ctx, testProjectID, loaded.CurrentConfigID)
-	if err != nil {
-		t.Fatalf("load current config: %v", err)
-	}
-	if !found {
-		t.Fatal("current config not found")
-	}
-	contract, err := agentconfig.RuntimeContractFromCompiled(
-		currentConfig.CompiledDefinition,
-		currentConfig.EffectiveDefinitionHash,
-	)
-	if err != nil {
-		t.Fatalf("load current runtime contract: %v", err)
-	}
-	if len(contract.MCPServers) != 1 || contract.MCPServers[0].ServerKey != "docs" ||
-		contract.MCPServers[0].URL != "https://mcp.example.com" {
-		t.Fatalf("current MCP servers = %+v, want docs at https://mcp.example.com", contract.MCPServers)
-	}
+	require.NoError(t, err, "load current config")
+	require.True(t, found, "current config not found")
+	contract, err := agentconfig.RuntimeContractFromCompiled(currentConfig.CompiledDefinition,
+		currentConfig.EffectiveDefinitionHash)
+	require.NoError(t, err, "load current runtime contract")
+	require.Len(t, contract.MCPServers, 1, "current MCP servers")
+	require.Equal(t, "docs", contract.MCPServers[0].ServerKey, "current MCP servers")
+	require.Equal(t, "https://mcp.example.com", contract.MCPServers[0].URL, "current MCP servers")
 }
 
 func TestChangeAgentConfigReconcilesExplicitMachineSources(t *testing.T) {
@@ -1599,13 +1058,7 @@ func TestChangeAgentConfigReconcilesExplicitMachineSources(t *testing.T) {
 	publisher := &recordingPostCommitPublisher{}
 	store := newIntegrationStore(pool, storage.WithPostCommitPublisher(publisher))
 	now := time.Date(2026, 4, 29, 16, 35, 0, 0, time.UTC)
-	user := mustCreateProjectDeveloperUser(
-		t,
-		ctx,
-		store,
-		"agent-config-machines@example.com",
-		"Agent Config Machines",
-	)
+	user := mustCreateProjectDeveloperUser(t, ctx, store, "agent-config-machines@example.com", "Agent Config Machines")
 	secret, _, err := store.Secrets().CreateSecret(ctx, secretstore.CreateSecretInput{
 		OrgID:          testOrgID,
 		OwnerKind:      secretstore.SecretOwnerProject,
@@ -1614,35 +1067,28 @@ func TestChangeAgentConfigReconcilesExplicitMachineSources(t *testing.T) {
 		Material:       secrets.GenericMaterial{Value: "secret-value"},
 		Actor:          userPrincipal(user.ID),
 	})
-	if err != nil {
-		t.Fatalf("create machine source secret: %v", err)
-	}
+	require.NoError(t, err, "create machine source secret")
 	firstMachine, err := store.Execution().CreateDaemonMachine(ctx, executionstore.CreateDaemonMachineInput{
 		OrgID:          testOrgID,
 		DisplayName:    "Live Explicit First",
 		Env:            json.RawMessage(`{"Base":"machine"}`),
 		IdempotencyKey: "idem-live-explicit-first",
 	})
-	if err != nil {
-		t.Fatalf("create first machine: %v", err)
-	}
+	require.NoError(t, err, "create first machine")
 	secondMachine, err := store.Execution().CreateDaemonMachine(ctx, executionstore.CreateDaemonMachineInput{
 		OrgID:          testOrgID,
 		DisplayName:    "Live Explicit Second",
 		IdempotencyKey: "idem-live-explicit-second",
 	})
-	if err != nil {
-		t.Fatalf("create second machine: %v", err)
-	}
+	require.NoError(t, err, "create second machine")
 	for index, machine := range []executionstore.MachineRecord{firstMachine, secondMachine} {
-		if _, _, err := store.Execution().CreateProjectMachineGrant(ctx, executionstore.CreateProjectMachineGrantInput{
+		_, _, err := store.Execution().CreateProjectMachineGrant(ctx, executionstore.CreateProjectMachineGrantInput{
 			OrgID:          testOrgID,
 			ProjectID:      testProjectID,
 			MachineID:      machine.ID,
 			IdempotencyKey: fmt.Sprintf("idem-live-explicit-grant-%d", index),
-		}); err != nil {
-			t.Fatalf("grant machine %d: %v", index, err)
-		}
+		})
+		require.NoError(t, err, "grant machine %d", index)
 	}
 	initialYAML := `
 instruction: Use explicit machines.
@@ -1657,14 +1103,8 @@ machine_sources:
 tools:
   run_command: {}
 `
-	profile := mustCreateConfigAndProfileBookmarkFromYAML(
-		t,
-		ctx,
-		store,
-		"live-explicit",
-		"Live Explicit Sources",
-		initialYAML,
-	)
+	profile := mustCreateConfigAndProfileBookmarkFromYAML(t, ctx, store, "live-explicit", "Live Explicit Sources",
+		initialYAML)
 	launchInput := executionstore.LaunchAgentInput{
 		ProjectID:      testProjectID,
 		ProfileID:      profile.ID,
@@ -1673,26 +1113,12 @@ tools:
 		IdempotencyKey: "idem-live-explicit-launch",
 	}
 	launch, err := store.Execution().LaunchAgent(ctx, launchInput)
-	if err != nil {
-		t.Fatalf("launch first agent: %v", err)
-	}
-	shared, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
-		ProjectID:      testProjectID,
-		ProfileID:      profile.ID,
-		AgentConfigID:  profile.CurrentConfigID,
-		LaunchedBy:     userPrincipal(user.ID),
-		IdempotencyKey: "idem-live-explicit-shared-launch",
-	})
-	if err != nil {
-		t.Fatalf("launch second agent on shared machine: %v", err)
-	}
+	require.NoError(t, err, "launch first agent")
+	shared := mustLaunchAgent(t, ctx, store, profile.ID, profile.CurrentConfigID, user.ID,
+		"idem-live-explicit-shared-launch")
 	if shared.MachineBindings[0].MachineID != firstMachine.ID ||
 		shared.MachineBindings[0].ID == launch.MachineBindings[0].ID {
-		t.Fatalf(
-			"shared machine bindings = first %+v second %+v",
-			launch.MachineBindings,
-			shared.MachineBindings,
-		)
+		t.Fatalf("shared machine bindings = first %+v second %+v", launch.MachineBindings, shared.MachineBindings)
 	}
 	invalidYAML := `
 instruction: Use explicit machines.
@@ -1721,9 +1147,7 @@ tools:
 		CurrentConfigID: invalidConfig.ID,
 		IdempotencyKey:  "profile-live-explicit-invalid",
 	})
-	if err != nil {
-		t.Fatalf("create invalid machine source profile: %v", err)
-	}
+	require.NoError(t, err, "create invalid machine source profile")
 	if _, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
 		ProjectID:      testProjectID,
 		ProfileID:      invalidProfile.ID,
@@ -1743,12 +1167,8 @@ tools:
 		t.Fatalf("invalid baseline overlay change error = %v", err)
 	}
 	afterInvalid, err := store.Execution().GetAgentInProject(ctx, testProjectID, launch.Agent.ID)
-	if err != nil {
-		t.Fatalf("load agent after invalid change: %v", err)
-	}
-	if afterInvalid.CurrentConfigID != launch.AgentConfig.ID {
-		t.Fatalf("invalid reconciliation advanced config to %s", afterInvalid.CurrentConfigID)
-	}
+	require.NoError(t, err, "load agent after invalid change")
+	require.Equal(t, launch.AgentConfig.ID, afterInvalid.CurrentConfigID, "invalid reconciliation advanced config to")
 	validYAML := `
 instruction: Use explicit machines.
 model:
@@ -1769,19 +1189,9 @@ machine_sources:
 tools:
   run_command: {}
 `
-	changed := changeAgentConfigFromYAMLForTest(
-		t,
-		ctx,
-		store,
-		launch.Agent.ID,
-		user.ID,
-		"live-explicit-valid",
-		validYAML,
-		"idem-live-explicit-valid",
-	)
-	if len(changed.DeleteMachines) != 0 {
-		t.Fatalf("explicit change deleted machines: %+v", changed.DeleteMachines)
-	}
+	changed := changeAgentConfigFromYAMLForTest(t, ctx, store, launch.Agent.ID, user.ID, "live-explicit-valid",
+		validYAML, "idem-live-explicit-valid")
+	require.Len(t, changed.DeleteMachines, 0, "explicit change deleted machines")
 	bindingForMachine := func(machineID uuid.UUID) executionstore.AgentMachineBindingRecord {
 		t.Helper()
 		row, err := store.q.GetAgentMachineBindingByMachine(ctx, dbsqlc.GetAgentMachineBindingByMachineParams{
@@ -1790,9 +1200,7 @@ tools:
 			MachineID:   machineID,
 			BindingKind: string(executionstore.MachineBindingKindExplicit),
 		})
-		if err != nil {
-			t.Fatalf("load active binding for %s: %v", machineID, err)
-		}
+		require.NoError(t, err, "load active binding for %s", machineID)
 		return executionstore.IntegrationAgentMachineBindingRecordFromSQLC(row)
 	}
 	firstBinding := bindingForMachine(firstMachine.ID)
@@ -1800,27 +1208,19 @@ tools:
 	assertCurrentAgentReplay := func(stage string) {
 		t.Helper()
 		current, err := store.Execution().GetAgentInProject(ctx, testProjectID, launch.Agent.ID)
-		if err != nil {
-			t.Fatalf("load current agent %s: %v", stage, err)
-		}
+		require.NoError(t, err, "load current agent %s", stage)
 		replayed, err := store.Execution().LaunchAgent(ctx, launchInput)
-		if err != nil {
-			t.Fatalf("replay launch %s: %v", stage, err)
-		}
+		require.NoError(t, err, "replay launch %s", stage)
 		requireCurrentAgentLaunchReplay(t, replayed, current)
 	}
 	if firstBinding.ID != launch.MachineBindings[0].ID || firstBinding.Cwd != "/changed" ||
 		firstBinding.Description != "changed first" || secondBinding.Cwd != "/second" {
 		t.Fatalf("reconciled bindings = first %+v second %+v", firstBinding, secondBinding)
 	}
-	if !sameJSON(firstBinding.EnvOverlay, json.RawMessage(`{"APP":"changed","Base":null,"UNUSED":null}`)) ||
-		!sameJSON(firstBinding.SecretEnvOverlay, json.RawMessage(`{"BASE":"`+secret.ID.String()+`"}`)) {
-		t.Fatalf(
-			"reconciled first binding environment = %s / %s",
-			firstBinding.EnvOverlay,
-			firstBinding.SecretEnvOverlay,
-		)
-	}
+	require.True(t, sameJSON(firstBinding.EnvOverlay, json.RawMessage(`{"APP":"changed","Base":null,"UNUSED":null}`)),
+		"reconciled first binding environment = %s / %s", firstBinding.EnvOverlay, firstBinding.SecretEnvOverlay)
+	require.True(t, sameJSON(firstBinding.SecretEnvOverlay, json.RawMessage(`{"BASE":"`+secret.ID.String()+`"}`)),
+		"reconciled first binding environment = %s / %s", firstBinding.EnvOverlay, firstBinding.SecretEnvOverlay)
 	reorderedYAML := `
 instruction: Use explicit machines.
 model:
@@ -1841,42 +1241,21 @@ machine_sources:
 tools:
   run_command: {}
 `
-	changeAgentConfigFromYAMLForTest(
-		t,
-		ctx,
-		store,
-		launch.Agent.ID,
-		user.ID,
-		"live-explicit-reordered",
-		reorderedYAML,
-		"idem-live-explicit-reordered",
-	)
-	if reorderedFirst := bindingForMachine(firstMachine.ID); !reorderedFirst.UpdatedAt.Equal(
-		firstBinding.UpdatedAt,
-	) {
-		t.Fatalf(
-			"source reorder updated first binding at %v, want %v",
-			reorderedFirst.UpdatedAt,
-			firstBinding.UpdatedAt,
-		)
-	}
-	if reorderedSecond := bindingForMachine(secondMachine.ID); !reorderedSecond.UpdatedAt.Equal(
+	changeAgentConfigFromYAMLForTest(t, ctx, store, launch.Agent.ID, user.ID, "live-explicit-reordered", reorderedYAML,
+		"idem-live-explicit-reordered")
+	reorderedFirst := bindingForMachine(firstMachine.ID)
+	require.True(t, reorderedFirst.UpdatedAt.Equal(firstBinding.UpdatedAt),
+		"source reorder updated first binding at %v, want %v", reorderedFirst.UpdatedAt, firstBinding.UpdatedAt)
+	reorderedSecond := bindingForMachine(secondMachine.ID)
+	require.True(t, reorderedSecond.UpdatedAt.Equal(
 		secondBinding.UpdatedAt,
-	) {
-		t.Fatalf(
-			"source reorder updated second binding at %v, want %v",
-			reorderedSecond.UpdatedAt,
-			secondBinding.UpdatedAt,
-		)
-	}
+	), "source reorder updated second binding at %v, want %v", reorderedSecond.UpdatedAt, secondBinding.UpdatedAt)
 	token, err := store.Execution().CreateBYOMachineDaemonToken(ctx, executionstore.CreateBYOMachineDaemonTokenInput{
 		OrgID:     testOrgID,
 		MachineID: firstMachine.ID,
 		Name:      "live source removal",
 	})
-	if err != nil {
-		t.Fatalf("create live source removal daemon token: %v", err)
-	}
+	require.NoError(t, err, "create live source removal daemon token")
 	runtime, err := store.Execution().RegisterDaemonRuntime(ctx, executionstore.RegisterDaemonRuntimeInput{
 		OrgID:            testOrgID,
 		MachineID:        firstMachine.ID,
@@ -1885,29 +1264,13 @@ tools:
 		DaemonVersion:    "1.0.0",
 		LeaseTimeout:     time.Hour,
 	})
-	if err != nil {
-		t.Fatalf("register live source removal daemon runtime: %v", err)
-	}
-	firstLock, err := store.Execution().AcquireAgentRuntimeLock(
-		ctx,
-		testProjectID,
-		launch.Agent.ID,
-		testWorkerProcessID,
-		testAgentRuntimeLockLeaseDuration,
-	)
-	if err != nil {
-		t.Fatalf("acquire first live source removal runtime lock: %v", err)
-	}
-	sharedLock, err := store.Execution().AcquireAgentRuntimeLock(
-		ctx,
-		testProjectID,
-		shared.Agent.ID,
-		testWorkerProcessID,
-		testAgentRuntimeLockLeaseDuration,
-	)
-	if err != nil {
-		t.Fatalf("acquire shared live source removal runtime lock: %v", err)
-	}
+	require.NoError(t, err, "register live source removal daemon runtime")
+	firstLock, err := store.Execution().AcquireAgentRuntimeLock(ctx, testProjectID, launch.Agent.ID,
+		testWorkerProcessID, testAgentRuntimeLockLeaseDuration)
+	require.NoError(t, err, "acquire first live source removal runtime lock")
+	sharedLock, err := store.Execution().AcquireAgentRuntimeLock(ctx, testProjectID, shared.Agent.ID,
+		testWorkerProcessID, testAgentRuntimeLockLeaseDuration)
+	require.NoError(t, err, "acquire shared live source removal runtime lock")
 	startRunningProcess := func(
 		testName string,
 		agentID, bindingID uuid.UUID,
@@ -1937,34 +1300,17 @@ tools:
 			ExecutionSpec:         processcmd.ForShell("sleep 3600", "sh", ""),
 			AgentMachineBindingID: bindingID,
 		})
-		if err != nil {
-			t.Fatalf("start %s process: %v", testName, err)
-		}
-		if _, found, err := acceptDaemonProcessForTest(
-			ctx,
-			store,
-			testOrgID,
-			firstMachine.ID,
-			runtime.ID,
-			process.ID,
-		); err != nil || !found {
+		require.NoError(t, err, "start %s process", testName)
+		if _, found, err := acceptDaemonProcessForTest(ctx, store, testOrgID, firstMachine.ID, runtime.ID,
+			process.ID); err != nil || !found {
 			t.Fatalf("accept %s process found=%v err=%v", testName, found, err)
 		}
 		markProcessStartedForTest(t, ctx, fixture, process, processAt.Add(200*time.Millisecond))
 		return process
 	}
-	firstProcess := startRunningProcess(
-		"live_explicit_source_removed",
-		launch.Agent.ID,
-		firstBinding.ID,
-		firstLock,
-	)
-	sharedProcess := startRunningProcess(
-		"live_explicit_source_shared",
-		shared.Agent.ID,
-		shared.MachineBindings[0].ID,
-		sharedLock,
-	)
+	firstProcess := startRunningProcess("live_explicit_source_removed", launch.Agent.ID, firstBinding.ID, firstLock)
+	sharedProcess := startRunningProcess("live_explicit_source_shared", shared.Agent.ID, shared.MachineBindings[0].ID,
+		sharedLock)
 	secondOnlyYAML := `
 instruction: Use explicit machines.
 model:
@@ -1976,111 +1322,70 @@ machine_sources:
 tools:
   run_command: {}
 `
-	removalConfig := mustCreateAgentConfigFromYAML(
-		t,
-		ctx,
-		store,
-		secondOnlyYAML,
-	)
+	removalConfig := mustCreateAgentConfigFromYAML(t, ctx, store, secondOnlyYAML)
 	// A source removal must lock only its own agent, even when another agent
 	// shares the grant. Locking all grant agents here can invert their order
 	// against a concurrent source removal that already holds the other agent.
 	sharedTx := integrationdb.BeginTx(t, ctx, pool)
-	if _, err := dbsqlc.New(sharedTx).LockAgentInProject(ctx, dbsqlc.LockAgentInProjectParams{
+	_, err = dbsqlc.New(sharedTx).LockAgentInProject(ctx, dbsqlc.LockAgentInProjectParams{
 		ProjectID: testProjectID, ID: shared.Agent.ID,
-	}); err != nil {
-		t.Fatalf("lock shared machine's other agent: %v", err)
-	}
+	})
+	require.NoError(t, err, "lock shared machine's other agent")
 	removalCtx, cancelRemoval := context.WithTimeout(ctx, 2*time.Second)
 	defer cancelRemoval()
-	if _, err := store.Execution().IntegrationChangeAgentConfigOnce(removalCtx, executionstore.ChangeAgentConfigInput{
+	_, err = store.Execution().IntegrationChangeAgentConfigOnce(removalCtx, executionstore.ChangeAgentConfigInput{
 		CreateAgentConfigInput: changeInputFromRecord(removalConfig),
 		AgentID:                launch.Agent.ID,
 		ActorType:              identitystore.PrincipalTypeUser,
 		ActorID:                user.ID,
 		IdempotencyKey:         "idem-live-explicit-remove",
-	}); err != nil {
-		t.Fatalf("remove explicit source while another grant agent is locked: %v", err)
-	}
-	if err := sharedTx.Commit(ctx); err != nil {
-		t.Fatalf("release shared machine's other agent: %v", err)
-	}
+	})
+	require.NoError(t, err, "remove explicit source while another grant agent is locked")
+	require.NoError(t, sharedTx.Commit(ctx), "release shared machine's other agent")
 	released := getAgentMachineBindingForTest(t, ctx, store, testProjectID, launch.Agent.ID, firstBinding.ID)
-	if released.State != "released" {
-		t.Fatalf("removed explicit binding state = %s, want released", released.State)
-	}
+	require.Equal(t, executionstore.AgentMachineBindingState("released"), released.State, "removed explicit binding state")
 	assertCurrentAgentReplay("after release")
 	removedProcess, err := store.Execution().GetProcess(ctx, testProjectID, launch.Agent.ID, firstProcess.ID)
-	if err != nil {
-		t.Fatalf("load removed explicit source process: %v", err)
-	}
+	require.NoError(t, err, "load removed explicit source process")
 	if removedProcess.State != executionstore.ProcessStateUnknown ||
 		removedProcess.StateReasonCode != "agent_config_machine_source_removed" ||
 		removedProcess.StateChangedAt.IsZero() {
 		t.Fatalf("removed explicit source process = %+v", removedProcess)
 	}
-	if !publisher.hasProcessTermination(firstMachine.ID, firstProcess.ID) {
-		t.Fatalf("removed explicit source did not publish termination for process %s", firstProcess.ID)
-	}
+	require.True(t, publisher.hasProcessTermination(firstMachine.ID, firstProcess.ID),
+		"removed explicit source did not publish termination for process %s", firstProcess.ID)
 	remainingProcess, err := store.Execution().GetProcess(ctx, testProjectID, shared.Agent.ID, sharedProcess.ID)
-	if err != nil {
-		t.Fatalf("load shared explicit source process: %v", err)
-	}
+	require.NoError(t, err, "load shared explicit source process")
 	if remainingProcess.State != executionstore.ProcessStateRunning || remainingProcess.SourceEndedAt != nil {
 		t.Fatalf("shared explicit source process changed: %+v", remainingProcess)
 	}
-	if publisher.hasProcessTermination(firstMachine.ID, sharedProcess.ID) {
-		t.Fatalf("removed explicit source terminated shared process %s", sharedProcess.ID)
-	}
-	changeAgentConfigFromYAMLForTest(
-		t,
-		ctx,
-		store,
-		launch.Agent.ID,
-		user.ID,
-		"live-explicit-readd",
-		reorderedYAML,
-		"idem-live-explicit-readd",
-	)
+	require.False(t, publisher.hasProcessTermination(firstMachine.ID, sharedProcess.ID),
+		"removed explicit source terminated shared process %s", sharedProcess.ID)
+	changeAgentConfigFromYAMLForTest(t, ctx, store, launch.Agent.ID, user.ID, "live-explicit-readd", reorderedYAML,
+		"idem-live-explicit-readd")
 	rebound := bindingForMachine(firstMachine.ID)
 	if rebound.ID == firstBinding.ID || rebound.MachineID != firstBinding.MachineID {
 		t.Fatalf("re-added explicit source reused binding history: old=%+v new=%+v", firstBinding, rebound)
 	}
 	assertCurrentAgentReplay("after reattachment")
-	if updated, err := store.q.ReleaseExplicitAgentMachineBinding(
-		ctx,
-		dbsqlc.ReleaseExplicitAgentMachineBindingParams{
-			ProjectID: testProjectID,
-			AgentID:   launch.Agent.ID,
-			MachineID: firstMachine.ID,
-		},
-	); err != nil || updated != 1 {
+	if updated, err := store.q.ReleaseExplicitAgentMachineBinding(ctx, dbsqlc.ReleaseExplicitAgentMachineBindingParams{
+		ProjectID: testProjectID,
+		AgentID:   launch.Agent.ID,
+		MachineID: firstMachine.ID,
+	}); err != nil || updated != 1 {
 		t.Fatalf("release binding before source removal: updated=%d err=%v", updated, err)
 	}
-	changeAgentConfigFromYAMLForTest(
-		t,
-		ctx,
-		store,
-		launch.Agent.ID,
-		user.ID,
-		"live-explicit-remove-released",
-		secondOnlyYAML,
-		"idem-live-explicit-remove-released",
-	)
+	changeAgentConfigFromYAMLForTest(t, ctx, store, launch.Agent.ID, user.ID, "live-explicit-remove-released",
+		secondOnlyYAML, "idem-live-explicit-remove-released")
 }
 
 func TestAgentConfigDedupesOnlyEquivalentAuthoredConfigs(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-
-	store := newIntegrationStore(pool)
+	_, store := newSeededIntegrationStore(t, ctx)
 	first := mustCreateAgentConfig(t, ctx, store, testProjectID)
 	second := mustCreateAgentConfig(t, ctx, store, testProjectID)
-	if first != second {
-		t.Fatalf("equivalent test configs should dedupe by hash: first=%s second=%s", first, second)
-	}
+	require.Equal(t, second, first, "equivalent test configs should dedupe by hash: first")
 	sourceA := `
 instruction: test
 model:
@@ -2095,15 +1400,10 @@ instruction: test
 `
 	compiledA := mustCompileAgentYAMLResolved(t, ctx, store, sourceA)
 	compiledB := mustCompileAgentYAMLResolved(t, ctx, store, sourceB)
-	if compiledA.Hash != compiledB.Hash || string(compiledA.CanonicalJSON) != string(compiledB.CanonicalJSON) {
-		t.Fatalf(
-			"test sources should compile to equivalent config: hash %q/%q json %s/%s",
-			compiledA.Hash,
-			compiledB.Hash,
-			compiledA.CanonicalJSON,
-			compiledB.CanonicalJSON,
-		)
-	}
+	require.Equal(t, compiledB.Hash, compiledA.Hash, "test sources should compile to equivalent config json %s/%s",
+		compiledA.CanonicalJSON, compiledB.CanonicalJSON)
+	require.Equal(t, string(compiledB.CanonicalJSON), string(compiledA.CanonicalJSON),
+		"test sources should compile to equivalent config json %s/%s", compiledA.CanonicalJSON, compiledB.CanonicalJSON)
 	equivalentModelID := parseConfiguredModelID(t, compiledA)
 	equivalentA, err := store.Execution().CreateAgentConfig(ctx, executionstore.CreateAgentConfigInput{
 		ProjectID:               testProjectID,
@@ -2112,9 +1412,7 @@ instruction: test
 		CompiledDefinition:      json.RawMessage(compiledA.CanonicalJSON),
 		EffectiveDefinitionHash: compiledA.Hash,
 	})
-	if err != nil {
-		t.Fatalf("create equivalent source A config: %v", err)
-	}
+	require.NoError(t, err, "create equivalent source A config")
 	equivalentB, err := store.Execution().CreateAgentConfig(ctx, executionstore.CreateAgentConfigInput{
 		ProjectID:               testProjectID,
 		Source:                  sourceB,
@@ -2122,22 +1420,11 @@ instruction: test
 		CompiledDefinition:      json.RawMessage(compiledB.CanonicalJSON),
 		EffectiveDefinitionHash: compiledB.Hash,
 	})
-	if err != nil {
-		t.Fatalf("create equivalent source B config: %v", err)
-	}
-	if equivalentA.ID == equivalentB.ID {
-		t.Fatalf(
-			"same behavior with different authored source should keep distinct config rows: %s",
-			equivalentA.ID,
-		)
-	}
-	if equivalentA.EffectiveDefinitionHash != equivalentB.EffectiveDefinitionHash {
-		t.Fatalf(
-			"distinct authored config rows should still share behavior hash: %q/%q",
-			equivalentA.EffectiveDefinitionHash,
-			equivalentB.EffectiveDefinitionHash,
-		)
-	}
+	require.NoError(t, err, "create equivalent source B config")
+	require.NotEqual(t, equivalentB.ID, equivalentA.ID,
+		"same behavior with different authored source should keep distinct config rows")
+	require.Equal(t, equivalentB.EffectiveDefinitionHash, equivalentA.EffectiveDefinitionHash,
+		"distinct authored config rows should still share behavior hash")
 	replayedA, err := store.Execution().CreateAgentConfig(ctx, executionstore.CreateAgentConfigInput{
 		ProjectID:               testProjectID,
 		Source:                  sourceA,
@@ -2145,16 +1432,11 @@ instruction: test
 		CompiledDefinition:      json.RawMessage(compiledA.CanonicalJSON),
 		EffectiveDefinitionHash: compiledA.Hash,
 	})
-	if err != nil {
-		t.Fatalf("replay equivalent source A config: %v", err)
-	}
-	if replayedA.ID != equivalentA.ID || replayedA.Source != sourceA {
-		t.Fatalf(
-			"identical authored config should dedupe to source-preserving row: original=%+v replay=%+v",
-			equivalentA,
-			replayedA,
-		)
-	}
+	require.NoError(t, err, "replay equivalent source A config")
+	require.Equal(t, equivalentA.ID, replayedA.ID,
+		"identical authored config should dedupe to source-preserving row: original=%+v replay=%+v", equivalentA, replayedA)
+	require.Equal(t, sourceA, replayedA.Source,
+		"identical authored config should dedupe to source-preserving row: original=%+v replay=%+v", equivalentA, replayedA)
 }
 
 func mustCreateConfigAndProfileBookmarkFromYAML(
@@ -2164,18 +1446,15 @@ func mustCreateConfigAndProfileBookmarkFromYAML(
 	key, name, sourceYAML string,
 ) executionstore.AgentProfileRecord {
 	t.Helper()
-	config := storagefixture.SeedAgentConfig(
-		t, ctx, store.Models(), store.Execution(), testOrgID, testProjectID, sourceYAML,
-	)
+	config := storagefixture.SeedAgentConfig(t, ctx, store.Models(), store.Execution(), testOrgID, testProjectID,
+		sourceYAML)
 	profile, err := store.Execution().CreateAgentProfile(ctx, executionstore.CreateAgentProfileInput{
 		ProjectID:       testProjectID,
 		Name:            name,
 		CurrentConfigID: config.ID,
 		IdempotencyKey:  "profile-" + key,
 	})
-	if err != nil {
-		t.Fatalf("create agent profile %s: %v", key, err)
-	}
+	require.NoError(t, err, "create agent profile %s", key)
 	return profile
 }
 
@@ -2186,21 +1465,14 @@ func mustCreateAgentConfigFromYAML(
 	sourceYAML string,
 ) executionstore.AgentConfigRecord {
 	t.Helper()
-	return storagefixture.SeedAgentConfig(
-		t, ctx, store.Models(), store.Execution(), testOrgID, testProjectID, sourceYAML,
-	)
+	return storagefixture.SeedAgentConfig(t, ctx, store.Models(), store.Execution(), testOrgID, testProjectID,
+		sourceYAML)
 }
 
 func mustCompileAgentYAML(t *testing.T, sourceYAML string) agentconfig.Result {
 	t.Helper()
-	compiled, err := agentconfig.Compile(
-		agentconfig.SourceFormatYAML,
-		[]byte(sourceYAML),
-		agentconfig.CompileOptions{},
-	)
-	if err != nil {
-		t.Fatalf("compile agent yaml: %v", err)
-	}
+	compiled, err := agentconfig.Compile(agentconfig.SourceFormatYAML, []byte(sourceYAML), agentconfig.CompileOptions{})
+	require.NoError(t, err, "compile agent yaml")
 	return compiled
 }
 
@@ -2240,8 +1512,6 @@ func changeAgentConfigFromYAMLForTest(
 		ActorID:                actorID,
 		IdempotencyKey:         idempotencyKey,
 	})
-	if err != nil {
-		t.Fatalf("change agent config %s: %v", key, err)
-	}
+	require.NoError(t, err, "change agent config %s", key)
 	return result
 }

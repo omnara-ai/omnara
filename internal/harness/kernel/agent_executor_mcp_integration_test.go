@@ -26,17 +26,13 @@ import (
 )
 
 func TestAgentExecutorInitializesMCPConnectionsBeforeGeneration(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	now := fixture.Now
-	user, err := storagetest.CreateVerifiedUser(
-		ctx,
-		fixture.Pool,
-		storagetest.CreateVerifiedUserInput{Email: "kernel-mcp@example.com", DisplayName: "Kernel MCP User"},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
+	user, err := storagetest.CreateVerifiedUser(ctx, fixture.Pool,
+		storagetest.CreateVerifiedUserInput{Email: "kernel-mcp@example.com", DisplayName: "Kernel MCP User"})
+	require.NoError(t, err, "create user")
 	sourceYAML := `
 instruction: Use MCP tools later.
 model:
@@ -49,19 +45,14 @@ mcp:
       mode: always_allow
 `
 	agent := fixture.createConfigAndProfileBookmark(t, ctx, "Kernel MCP", "kernel-mcp-agent", sourceYAML)
-	launch, err := fixture.Store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      kernelTestProjectID,
-			ProfileID:      agent.ID,
-			AgentConfigID:  agent.CurrentConfigID,
-			LaunchedBy:     kernelTestUserPrincipal(user.ID),
-			IdempotencyKey: "kernel-mcp-agent",
-		},
-	)
-	if err != nil {
-		t.Fatalf("launch agent: %v", err)
-	}
+	launch, err := fixture.Store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
+		ProjectID:      kernelTestProjectID,
+		ProfileID:      agent.ID,
+		AgentConfigID:  agent.CurrentConfigID,
+		LaunchedBy:     kernelTestUserPrincipal(user.ID),
+		IdempotencyKey: "kernel-mcp-agent",
+	})
+	require.NoError(t, err, "launch agent")
 	if len(launch.MCPConnections) != 1 || launch.MCPConnections[0].State != executionstore.MCPConnectionStateInitializing {
 		t.Fatalf("expected initializing mcp connection from launch, got %+v", launch.MCPConnections)
 	}
@@ -83,9 +74,7 @@ mcp:
 		tools: []*sdkmcp.Tool{{
 			Name:        "greet",
 			Description: "say hi",
-			InputSchema: map[string]any{
-				"type": "object",
-			},
+			InputSchema: map[string]any{"type": "object"},
 		}},
 		failInitializeSequences: map[string][]error{
 			"https://example.com/mcp": {
@@ -101,108 +90,63 @@ mcp:
 		Now:                      func() time.Time { return now.Add(3 * time.Millisecond) },
 		MCPInitializationBackoff: func(int) time.Duration { return 0 },
 	}
-	if err := executor.ExecuteModelWork(ctx, input); err != nil {
-		t.Fatalf("execute turn: %v", err)
-	}
-	if mcpClient.initializeCount != 3 || mcpClient.notifyCount != 1 || mcpClient.listToolsCount != 1 {
-		t.Fatalf(
-			"unexpected mcp calls: initialize=%d notify=%d list=%d",
-			mcpClient.initializeCount,
-			mcpClient.notifyCount,
-			mcpClient.listToolsCount,
-		)
-	}
-	if modelClient.preparedCount() != 1 {
-		t.Fatalf("expected one model prepare after mcp init, got %d", modelClient.preparedCount())
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, input), "execute turn")
+	require.Equal(t, 3, mcpClient.initializeCount, "unexpected mcp calls")
+	require.Equal(t, 1, mcpClient.notifyCount, "unexpected mcp calls")
+	require.Equal(t, 1, mcpClient.listToolsCount, "unexpected mcp calls")
+	require.Equal(t, 1, modelClient.preparedCount(), "expected one model prepare after mcp init")
 	requireKernelToolNames(t, modelClient.prepared[0].ToolSpecs,
 		toolcatalog.ToolNameStorageList, toolcatalog.ToolNameStorageRead, toolcatalog.ToolNameStorageSearch,
 		toolcatalog.MCPRuntimeToolName("docs", "greet"))
 	conn, found, err := fixture.Store.Execution().GetMCPConnection(ctx, kernelTestProjectID, launch.Agent.ID, "docs")
-	if err != nil {
-		t.Fatalf("load mcp connection: %v", err)
-	}
-	if !found {
-		t.Fatal("expected mcp connection")
-	}
+	require.NoError(t, err, "load mcp connection")
+	require.True(t, found, "expected mcp connection")
 	if conn.State != executionstore.MCPConnectionStateReady || conn.MCPSessionID != "remote-session" ||
 		conn.ProtocolVersion != mcp.LegacyProtocolVersion {
 		t.Fatalf("unexpected initialized mcp connection: %+v", conn)
 	}
-	if conn.RequestSequence != 2 {
-		t.Fatalf("request sequence = %d, want 2 after tools/list", conn.RequestSequence)
-	}
+	require.Equal(t, int64(2), conn.RequestSequence, "request sequence")
 	var snapshot []struct {
 		Name        string         `json:"name"`
 		Description string         `json:"description"`
 		InputSchema map[string]any `json:"inputSchema"`
 	}
-	if err := json.Unmarshal(conn.ToolsSnapshot, &snapshot); err != nil {
-		t.Fatalf("decode tools snapshot: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(conn.ToolsSnapshot, &snapshot), "decode tools snapshot")
 	if len(snapshot) != 1 || snapshot[0].Name != "greet" || snapshot[0].Description != "say hi" {
 		t.Fatalf("unexpected tools snapshot: %s", conn.ToolsSnapshot)
 	}
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		kernelTestProjectID,
-		launch.Agent.ID,
-		input.RuntimeLockID,
-	); err != nil {
-		t.Fatalf("release runtime before mcp config removal: %v", err)
-	}
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, kernelTestProjectID, launch.Agent.ID,
+		input.RuntimeLockID), "release runtime before mcp config removal")
 	nextConfig := fixture.kernelAgentConfigInput(t, ctx, "Kernel MCP Without MCP", "test-model")
-	if _, err := fixture.Store.Execution().ChangeAgentConfig(ctx, executionstore.ChangeAgentConfigInput{
+	_, err = fixture.Store.Execution().ChangeAgentConfig(ctx, executionstore.ChangeAgentConfigInput{
 		CreateAgentConfigInput: nextConfig,
 		AgentID:                launch.Agent.ID,
 		Reason:                 "test_remove_mcp",
 		IdempotencyKey:         "kernel-mcp-remove-live",
-	}); err != nil {
-		t.Fatalf("remove mcp config: %v", err)
-	}
-	if _, _, _, err := fixture.Store.Execution().CreateAgentContentInput(
-		ctx,
-		executionstore.CreateAgentContentInputInput{
-			ProjectID:      kernelTestProjectID,
-			AgentID:        launch.Agent.ID,
-			Actor:          kernelTestOmnaraActorParams(t, kernelTestUserID),
-			ContentBlocks:  mustKernelJSON([]map[string]string{{"type": "text", "text": "continue"}}),
-			IdempotencyKey: "kernel-mcp-remove-input",
-		},
-	); err != nil {
-		t.Fatalf("create input after mcp config removal: %v", err)
-	}
-	claim, found, err := fixture.Store.Execution().ClaimNextAgentWork(
-		ctx,
-		kernelTestClaimInput(input.Now.Add(3*time.Second)),
-	)
-	if err != nil {
-		t.Fatalf("claim mcp config removal work: %v", err)
-	}
+	})
+	require.NoError(t, err, "remove mcp config")
+	_, _, _, err = fixture.Store.Execution().CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
+		ProjectID:      kernelTestProjectID,
+		AgentID:        launch.Agent.ID,
+		Actor:          kernelTestOmnaraActorParams(t, kernelTestUserID),
+		ContentBlocks:  mustKernelJSON([]map[string]string{{"type": "text", "text": "continue"}}),
+		IdempotencyKey: "kernel-mcp-remove-input",
+	})
+	require.NoError(t, err, "create input after mcp config removal")
+	claim, found, err := fixture.Store.Execution().ClaimNextAgentWork(ctx,
+		kernelTestClaimInput(input.Now.Add(3*time.Second)))
+	require.NoError(t, err, "claim mcp config removal work")
 	if !found || claim.AgentID != launch.Agent.ID || claim.Kind != executionstore.AgentWorkModel {
 		t.Fatalf("unexpected mcp config removal work: found=%t claim=%+v", found, claim)
 	}
 	next := modelWorkExecutionFromClaimForKernelTest(claim, input.Now.Add(4*time.Second))
-	if err := executor.ExecuteModelWork(ctx, next); err != nil {
-		t.Fatalf("execute mcp config removal work: %v", err)
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, next), "execute mcp config removal work")
 	require.Equal(t, 2, modelClient.preparedCount())
 	requireKernelToolNames(t, modelClient.prepared[1].ToolSpecs)
-	if mcpClient.initializeCount != 3 {
-		t.Fatalf("initialize count after mcp removal = %d, want 3", mcpClient.initializeCount)
-	}
-	removed, found, err := fixture.Store.Execution().GetMCPConnection(
-		ctx,
-		kernelTestProjectID,
-		launch.Agent.ID,
-		"docs",
-	)
-	if err != nil {
-		t.Fatalf("load removed mcp connection: %v", err)
-	}
-	if !found {
-		t.Fatal("expected removed mcp connection history")
-	}
+	require.Equal(t, 3, mcpClient.initializeCount, "initialize count after mcp removal")
+	removed, found, err := fixture.Store.Execution().GetMCPConnection(ctx, kernelTestProjectID, launch.Agent.ID, "docs")
+	require.NoError(t, err, "load removed mcp connection")
+	require.True(t, found, "expected removed mcp connection history")
 	if removed.State != executionstore.MCPConnectionStateExpired || removed.MCPSessionID != "" ||
 		string(removed.ToolsSnapshot) != "[]" || removed.Generation != conn.Generation+1 {
 		t.Fatalf("unexpected removed mcp connection: %+v", removed)
@@ -210,20 +154,15 @@ mcp:
 }
 
 func TestAgentExecutorModelRetryDoesNotReinitializeFailedMCPConnection(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	now := fixture.Now
-	user, err := storagetest.CreateVerifiedUser(
-		ctx,
-		fixture.Pool,
-		storagetest.CreateVerifiedUserInput{
-			Email:       "kernel-mcp-connect-retry@example.com",
-			DisplayName: "Kernel MCP Connect Retry User",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
+	user, err := storagetest.CreateVerifiedUser(ctx, fixture.Pool, storagetest.CreateVerifiedUserInput{
+		Email:       "kernel-mcp-connect-retry@example.com",
+		DisplayName: "Kernel MCP Connect Retry User",
+	})
+	require.NoError(t, err, "create user")
 	sourceYAML := `
 instruction: Continue even if MCP cannot connect.
 model:
@@ -235,26 +174,16 @@ mcp:
     permission:
       mode: always_allow
 `
-	agent := fixture.createConfigAndProfileBookmark(
-		t,
-		ctx,
-		"Kernel MCP Connect Retry",
-		"kernel-mcp-connect-retry-agent",
-		sourceYAML,
-	)
-	launch, err := fixture.Store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      kernelTestProjectID,
-			ProfileID:      agent.ID,
-			AgentConfigID:  agent.CurrentConfigID,
-			LaunchedBy:     kernelTestUserPrincipal(user.ID),
-			IdempotencyKey: "kernel-mcp-connect-retry-agent",
-		},
-	)
-	if err != nil {
-		t.Fatalf("launch agent: %v", err)
-	}
+	agent := fixture.createConfigAndProfileBookmark(t, ctx, "Kernel MCP Connect Retry",
+		"kernel-mcp-connect-retry-agent", sourceYAML)
+	launch, err := fixture.Store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
+		ProjectID:      kernelTestProjectID,
+		ProfileID:      agent.ID,
+		AgentConfigID:  agent.CurrentConfigID,
+		LaunchedBy:     kernelTestUserPrincipal(user.ID),
+		IdempotencyKey: "kernel-mcp-connect-retry-agent",
+	})
+	require.NoError(t, err, "launch agent")
 	input := fixture.admitContentInputTurn(t, ctx, launch.Agent.ID, kernelTestUserID, "hello", now.Add(2*time.Millisecond))
 	modelClient := &sequenceKernelModel{
 		providerModelSlug: "test-model",
@@ -290,31 +219,21 @@ mcp:
 		MCPInitializationBackoff: func(int) time.Duration { return 0 },
 		ModelRetryDelay:          immediateKernelModelRetryDelay,
 	}
-	if err := executor.ExecuteModelWork(ctx, input); err != nil {
-		t.Fatalf("execute first model attempt: %v", err)
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, input), "execute first model attempt")
 	retry := continueTurnOnNewLeaseForKernelTest(t, ctx, fixture, input, now.Add(time.Hour))
 	currentNow = retry.Now
-	if err := executor.ExecuteModelWork(ctx, retry); err != nil {
-		t.Fatalf("execute retried model call: %v", err)
-	}
-	if mcpClient.initializeCount != 3 || mcpClient.notifyCount != 0 || mcpClient.listToolsCount != 0 {
-		t.Fatalf(
-			"unexpected mcp calls: initialize=%d notify=%d list=%d",
-			mcpClient.initializeCount,
-			mcpClient.notifyCount,
-			mcpClient.listToolsCount,
-		)
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, retry), "execute retried model call")
+	require.Equal(t, 3, mcpClient.initializeCount, "unexpected mcp calls")
+	require.Equal(t, 0, mcpClient.notifyCount, "unexpected mcp calls")
+	require.Equal(t, 0, mcpClient.listToolsCount, "unexpected mcp calls")
 	require.Equal(t, 2, modelClient.preparedCount())
 	for _, prepared := range modelClient.prepared {
 		requireKernelToolNames(t, prepared.ToolSpecs,
 			toolcatalog.ToolNameStorageList, toolcatalog.ToolNameStorageRead, toolcatalog.ToolNameStorageSearch)
 	}
 	conn, found, err := fixture.Store.Execution().GetMCPConnection(ctx, kernelTestProjectID, launch.Agent.ID, "docs")
-	if err != nil || !found {
-		t.Fatalf("load mcp connection: found=%t err=%v", found, err)
-	}
+	require.NoError(t, err, "load mcp connection")
+	require.True(t, found, "load mcp connection")
 	if conn.State != executionstore.MCPConnectionStateFailed ||
 		!strings.Contains(conn.InitializeError, "unexpected HTTP status 503") {
 		t.Fatalf("mcp connection should store exhausted retry failure, got %+v", conn)
@@ -322,20 +241,15 @@ mcp:
 }
 
 func TestAgentExecutorMCPInitializationFailsWhenListToolsFails(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	now := fixture.Now
-	user, err := storagetest.CreateVerifiedUser(
-		ctx,
-		fixture.Pool,
-		storagetest.CreateVerifiedUserInput{
-			Email:       "kernel-mcp-list-tools-failure@example.com",
-			DisplayName: "Kernel MCP List Tools Failure User",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
+	user, err := storagetest.CreateVerifiedUser(ctx, fixture.Pool, storagetest.CreateVerifiedUserInput{
+		Email:       "kernel-mcp-list-tools-failure@example.com",
+		DisplayName: "Kernel MCP List Tools Failure User",
+	})
+	require.NoError(t, err, "create user")
 	sourceYAML := `
 instruction: Continue even if MCP tools/list fails.
 model:
@@ -347,26 +261,16 @@ mcp:
     permission:
       mode: always_allow
 `
-	agent := fixture.createConfigAndProfileBookmark(
-		t,
-		ctx,
-		"Kernel MCP List Tools Failure",
-		"kernel-mcp-list-tools-failure-agent",
-		sourceYAML,
-	)
-	launch, err := fixture.Store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      kernelTestProjectID,
-			ProfileID:      agent.ID,
-			AgentConfigID:  agent.CurrentConfigID,
-			LaunchedBy:     kernelTestUserPrincipal(user.ID),
-			IdempotencyKey: "kernel-mcp-list-tools-failure-agent",
-		},
-	)
-	if err != nil {
-		t.Fatalf("launch agent: %v", err)
-	}
+	agent := fixture.createConfigAndProfileBookmark(t, ctx, "Kernel MCP List Tools Failure",
+		"kernel-mcp-list-tools-failure-agent", sourceYAML)
+	launch, err := fixture.Store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
+		ProjectID:      kernelTestProjectID,
+		ProfileID:      agent.ID,
+		AgentConfigID:  agent.CurrentConfigID,
+		LaunchedBy:     kernelTestUserPrincipal(user.ID),
+		IdempotencyKey: "kernel-mcp-list-tools-failure-agent",
+	})
+	require.NoError(t, err, "launch agent")
 	input := fixture.admitContentInputTurn(t, ctx, launch.Agent.ID, kernelTestUserID, "hello", now.Add(2*time.Millisecond))
 	modelClient := &sequenceKernelModel{
 		providerModelSlug: "test-model",
@@ -394,24 +298,16 @@ mcp:
 		Now:                      func() time.Time { return now.Add(3 * time.Millisecond) },
 		MCPInitializationBackoff: func(int) time.Duration { return 0 },
 	}
-	if err := executor.ExecuteModelWork(ctx, input); err != nil {
-		t.Fatalf("execute turn: %v", err)
-	}
-	if mcpClient.initializeCount != 3 || mcpClient.notifyCount != 3 || mcpClient.listToolsCount != 3 {
-		t.Fatalf(
-			"unexpected mcp calls: initialize=%d notify=%d list=%d",
-			mcpClient.initializeCount,
-			mcpClient.notifyCount,
-			mcpClient.listToolsCount,
-		)
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, input), "execute turn")
+	require.Equal(t, 3, mcpClient.initializeCount, "unexpected mcp calls")
+	require.Equal(t, 3, mcpClient.notifyCount, "unexpected mcp calls")
+	require.Equal(t, 3, mcpClient.listToolsCount, "unexpected mcp calls")
 	require.Equal(t, 1, modelClient.preparedCount())
 	requireKernelToolNames(t, modelClient.prepared[0].ToolSpecs,
 		toolcatalog.ToolNameStorageList, toolcatalog.ToolNameStorageRead, toolcatalog.ToolNameStorageSearch)
 	conn, found, err := fixture.Store.Execution().GetMCPConnection(ctx, kernelTestProjectID, launch.Agent.ID, "docs")
-	if err != nil || !found {
-		t.Fatalf("load mcp connection: found=%t err=%v", found, err)
-	}
+	require.NoError(t, err, "load mcp connection")
+	require.True(t, found, "load mcp connection")
 	if conn.State != executionstore.MCPConnectionStateFailed ||
 		!strings.Contains(conn.InitializeError, "list mcp tools") ||
 		!strings.Contains(conn.InitializeError, "unexpected HTTP status 503") {
@@ -420,6 +316,7 @@ mcp:
 }
 
 func TestAgentExecutorRecoversMCPConnectionBeforeContinuation(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name            string
 		retryError      error
@@ -437,6 +334,8 @@ func TestAgentExecutorRecoversMCPConnectionBeforeContinuation(t *testing.T) {
 		{name: "initialization storage failure", retryError: mcp.ErrSessionExpired, failBegin: true, wantInitializes: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			ctx := context.Background()
 			fixture := newKernelFixture(t, ctx)
 			profile := fixture.createConfigAndProfileBookmark(t, ctx, "MCP Recovery", "mcp-recovery", `
@@ -485,14 +384,12 @@ mcp:
 				conn, found, err := fixture.Store.Execution().GetMCPConnection(ctx, kernelTestProjectID, launch.Agent.ID, "docs")
 				require.NoError(t, err)
 				require.True(t, found)
-				_, changed, err := fixture.Store.Execution().MarkMCPConnectionExpired(
-					ctx, kernelTestProjectID, launch.Agent.ID, conn.ID, conn.Generation,
-				)
+				_, changed, err := fixture.Store.Execution().MarkMCPConnectionExpired(ctx, kernelTestProjectID,
+					launch.Agent.ID, conn.ID, conn.Generation)
 				require.NoError(t, err)
 				require.True(t, changed)
-				_, changed, err = fixture.Store.Execution().BeginMCPConnectionInitialization(
-					ctx, kernelTestProjectID, launch.Agent.ID, conn.ID,
-				)
+				_, changed, err = fixture.Store.Execution().BeginMCPConnectionInitialization(ctx, kernelTestProjectID,
+					launch.Agent.ID, conn.ID)
 				require.NoError(t, err)
 				require.True(t, changed)
 			}
@@ -533,6 +430,7 @@ mcp:
 }
 
 func TestAgentExecutorAppliesMCPConfigChangeAfterPendingTool(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	now := fixture.Now
@@ -547,13 +445,8 @@ mcp:
     permission:
       mode: always_allow
 `
-	profile := fixture.createConfigAndProfileBookmark(
-		t,
-		ctx,
-		"Kernel MCP Config Change",
-		"kernel-mcp-config-change",
-		oldSource,
-	)
+	profile := fixture.createConfigAndProfileBookmark(t, ctx, "Kernel MCP Config Change", "kernel-mcp-config-change",
+		oldSource)
 	launch, err := fixture.Store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
 		ProjectID:      kernelTestProjectID,
 		ProfileID:      profile.ID,
@@ -561,9 +454,7 @@ mcp:
 		LaunchedBy:     kernelTestUserPrincipal(kernelTestUserID),
 		IdempotencyKey: "kernel-mcp-config-change-launch",
 	})
-	if err != nil {
-		t.Fatalf("launch agent: %v", err)
-	}
+	require.NoError(t, err, "launch agent")
 	newSource := strings.Replace(oldSource, "https://old.example.com/mcp", "https://new.example.com/mcp", 1)
 	compiled := fixture.compileAgentYAMLResolved(t, ctx, newSource)
 	nextConfig := executionstore.CreateAgentConfigInput{
@@ -608,12 +499,10 @@ mcp:
 	mcpClient := &fakeKernelMCPClient{
 		protocolVersion:    mcp.LegacyProtocolVersion,
 		initializeAgentIDs: []string{"remote-session-1", "remote-session-2"},
-		tools: []*sdkmcp.Tool{
-			{Name: "greet", Description: "say hi", InputSchema: map[string]any{"type": "object"}},
-		},
-		callToolResult: &sdkmcp.CallToolResult{
-			Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: "hello"}},
-		},
+		tools: []*sdkmcp.Tool{{
+			Name: "greet", Description: "say hi", InputSchema: map[string]any{"type": "object"},
+		}},
+		callToolResult: &sdkmcp.CallToolResult{Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: "hello"}}},
 	}
 	executor := AgentExecutor{
 		Store:         fixture.Store,
@@ -622,39 +511,20 @@ mcp:
 		ToolExecutor:  tools.Executor{Store: fixture.Store, MCP: mcpClient},
 		Now:           func() time.Time { return now.Add(3 * time.Millisecond) },
 	}
-	input := fixture.admitContentInputTurn(
-		t,
-		ctx,
-		launch.Agent.ID,
-		kernelTestUserID,
-		"use mcp while its config changes",
-		now.Add(2*time.Millisecond),
-	)
+	input := fixture.admitContentInputTurn(t, ctx, launch.Agent.ID, kernelTestUserID,
+		"use mcp while its config changes", now.Add(2*time.Millisecond))
 	executeAsyncToolTurn(t, ctx, fixture, executor, input)
-	if changeErr != nil {
-		t.Fatalf("change mcp config: %v", changeErr)
-	}
-	if mcpClient.initializeCount != 2 || mcpClient.callToolCount != 1 || len(mcpClient.callToolConns) != 1 {
-		t.Fatalf(
-			"unexpected mcp calls: initialize=%d call=%d conns=%+v",
-			mcpClient.initializeCount,
-			mcpClient.callToolCount,
-			mcpClient.callToolConns,
-		)
-	}
+	require.NoError(t, changeErr, "change mcp config")
+	require.Equal(t, 2, mcpClient.initializeCount, "unexpected mcp calls")
+	require.Equal(t, 1, mcpClient.callToolCount, "unexpected mcp calls")
+	require.Len(t, mcpClient.callToolConns, 1, "unexpected mcp calls")
 	called := mcpClient.callToolConns[0]
 	if called.EndpointURL != "https://old.example.com/mcp" || called.MCPSessionID != "remote-session-1" {
 		t.Fatalf("pending tool used changed mcp connection: %+v", called)
 	}
-	conn, found, err := fixture.Store.Execution().GetMCPConnection(
-		ctx,
-		kernelTestProjectID,
-		launch.Agent.ID,
-		"docs",
-	)
-	if err != nil || !found {
-		t.Fatalf("load changed mcp connection: found=%t err=%v", found, err)
-	}
+	conn, found, err := fixture.Store.Execution().GetMCPConnection(ctx, kernelTestProjectID, launch.Agent.ID, "docs")
+	require.NoError(t, err, "load changed mcp connection")
+	require.True(t, found, "load changed mcp connection")
 	if conn.EndpointURL != "https://new.example.com/mcp" || conn.State != executionstore.MCPConnectionStateReady ||
 		conn.MCPSessionID != "remote-session-2" {
 		t.Fatalf("new model round did not initialize changed mcp connection: %+v", conn)
@@ -662,20 +532,15 @@ mcp:
 }
 
 func TestAgentExecutorMCPRefreshFailureCompletesToolAndRemovesMCPTools(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	now := fixture.Now
-	user, err := storagetest.CreateVerifiedUser(
-		ctx,
-		fixture.Pool,
-		storagetest.CreateVerifiedUserInput{
-			Email:       "kernel-mcp-refresh-failure@example.com",
-			DisplayName: "Kernel MCP Refresh Failure User",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
+	user, err := storagetest.CreateVerifiedUser(ctx, fixture.Pool, storagetest.CreateVerifiedUserInput{
+		Email:       "kernel-mcp-refresh-failure@example.com",
+		DisplayName: "Kernel MCP Refresh Failure User",
+	})
+	require.NoError(t, err, "create user")
 	sourceYAML := `
 instruction: Use MCP tools.
 model:
@@ -687,34 +552,18 @@ mcp:
     permission:
       mode: always_allow
 `
-	agent := fixture.createConfigAndProfileBookmark(
-		t,
-		ctx,
-		"Kernel MCP Refresh Failure",
-		"kernel-mcp-refresh-failure-agent",
-		sourceYAML,
-	)
-	launch, err := fixture.Store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      kernelTestProjectID,
-			ProfileID:      agent.ID,
-			AgentConfigID:  agent.CurrentConfigID,
-			LaunchedBy:     kernelTestUserPrincipal(user.ID),
-			IdempotencyKey: "kernel-mcp-refresh-failure-agent",
-		},
-	)
-	if err != nil {
-		t.Fatalf("launch agent: %v", err)
-	}
-	input := fixture.admitContentInputTurn(
-		t,
-		ctx,
-		launch.Agent.ID,
-		kernelTestUserID,
-		"use mcp failure",
-		now.Add(2*time.Millisecond),
-	)
+	agent := fixture.createConfigAndProfileBookmark(t, ctx, "Kernel MCP Refresh Failure",
+		"kernel-mcp-refresh-failure-agent", sourceYAML)
+	launch, err := fixture.Store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
+		ProjectID:      kernelTestProjectID,
+		ProfileID:      agent.ID,
+		AgentConfigID:  agent.CurrentConfigID,
+		LaunchedBy:     kernelTestUserPrincipal(user.ID),
+		IdempotencyKey: "kernel-mcp-refresh-failure-agent",
+	})
+	require.NoError(t, err, "launch agent")
+	input := fixture.admitContentInputTurn(t, ctx, launch.Agent.ID, kernelTestUserID, "use mcp failure",
+		now.Add(2*time.Millisecond))
 	modelClient := &sequenceKernelModel{
 		providerModelSlug: "test-model",
 		errs: []error{
@@ -749,9 +598,9 @@ mcp:
 		agentID:            "remote-session-recovered",
 		protocolVersion:    mcp.LegacyProtocolVersion,
 		initializeAgentIDs: []string{"remote-session-1"},
-		tools: []*sdkmcp.Tool{
-			{Name: "greet", Description: "say hi", InputSchema: map[string]any{"type": "object"}},
-		},
+		tools: []*sdkmcp.Tool{{
+			Name: "greet", Description: "say hi", InputSchema: map[string]any{"type": "object"},
+		}},
 		callToolErrors: []error{mcp.ErrSessionExpired},
 		failInitializeSequences: map[string][]error{
 			"https://example.com/mcp": {nil, &mcp.HTTPError{Status: http.StatusUnauthorized}},
@@ -767,16 +616,10 @@ mcp:
 		ModelRetryDelay: immediateKernelModelRetryDelay,
 	}
 	continuation := executeAsyncToolTurn(t, ctx, fixture, executor, input)
-	retry := continueTurnOnNewLeaseForKernelTest(
-		t, ctx, fixture, continuation, now.Add(time.Hour),
-	)
+	retry := continueTurnOnNewLeaseForKernelTest(t, ctx, fixture, continuation, now.Add(time.Hour))
 	currentNow = retry.Now
-	if err := executor.ExecuteModelWork(ctx, retry); err != nil {
-		t.Fatalf("execute retried continuation: %v", err)
-	}
-	if modelClient.preparedCount() != 3 {
-		t.Fatalf("prepared %d requests, want tool call and two continuation attempts", modelClient.preparedCount())
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, retry), "execute retried continuation")
+	require.Equal(t, 3, modelClient.preparedCount(), "prepared")
 	requireKernelToolNames(t, modelClient.prepared[0].ToolSpecs,
 		toolcatalog.ToolNameStorageList, toolcatalog.ToolNameStorageRead, toolcatalog.ToolNameStorageSearch,
 		toolcatalog.MCPRuntimeToolName("docs", "greet"))
@@ -784,22 +627,14 @@ mcp:
 		requireKernelToolNames(t, prepared.ToolSpecs,
 			toolcatalog.ToolNameStorageList, toolcatalog.ToolNameStorageRead, toolcatalog.ToolNameStorageSearch)
 	}
-	if mcpClient.initializeCount != 2 {
-		t.Fatalf(
-			"same-turn model retry reinitialized failed mcp connection: initialize=%d, want 2",
-			mcpClient.initializeCount,
-		)
-	}
+	require.Equal(t, 2, mcpClient.initializeCount, "same-turn model retry reinitialized failed mcp connection: initialize")
 	conn, found, err := fixture.Store.Execution().GetMCPConnection(ctx, kernelTestProjectID, launch.Agent.ID, "docs")
-	if err != nil || !found {
-		t.Fatalf("load failed mcp connection: found=%t err=%v", found, err)
-	}
-	if conn.State != executionstore.MCPConnectionStateFailed ||
-		!strings.Contains(conn.InitializeError, "unexpected HTTP status 401") {
-		t.Fatalf("unexpected failed mcp connection: %+v", conn)
-	}
+	require.NoError(t, err, "load failed mcp connection")
+	require.True(t, found, "load failed mcp connection")
+	require.Equal(t, executionstore.MCPConnectionStateFailed, conn.State, "unexpected failed mcp connection: %+v", conn)
+	require.Contains(t, conn.InitializeError, "unexpected HTTP status 401", "unexpected failed mcp connection: %+v", conn)
 	var toolResult string
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT block.structured_data::text
 FROM tool_call_read_projection call
 JOIN tool_call_results result
@@ -815,9 +650,7 @@ WHERE call.project_id = $1
   AND call.state = 'completed'
 ORDER BY block.ordinal
 LIMIT 1
-`, kernelTestProjectID, launch.Agent.ID).Scan(&toolResult); err != nil {
-		t.Fatalf("load mcp failure tool result: %v", err)
-	}
+`, kernelTestProjectID, launch.Agent.ID).Scan(&toolResult), "load mcp failure tool result")
 	if !strings.Contains(toolResult, `"error_code": "mcp_connection_failed"`) &&
 		!strings.Contains(toolResult, `"error_code":"mcp_connection_failed"`) {
 		t.Fatalf("tool result should report mcp connection failure, got %s", toolResult)
@@ -825,20 +658,15 @@ LIMIT 1
 }
 
 func TestAgentExecutorMCPInitializationFailuresStoreConnectionErrorWithoutBlocking(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	now := fixture.Now
-	user, err := storagetest.CreateVerifiedUser(
-		ctx,
-		fixture.Pool,
-		storagetest.CreateVerifiedUserInput{
-			Email:       "kernel-mcp-failure@example.com",
-			DisplayName: "Kernel MCP Failure User",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
+	user, err := storagetest.CreateVerifiedUser(ctx, fixture.Pool, storagetest.CreateVerifiedUserInput{
+		Email:       "kernel-mcp-failure@example.com",
+		DisplayName: "Kernel MCP Failure User",
+	})
+	require.NoError(t, err, "create user")
 	sourceYAML := `
 instruction: Continue even if one MCP server fails.
 model:
@@ -854,29 +682,17 @@ mcp:
     permission:
       mode: always_allow
 `
-	agent := fixture.createConfigAndProfileBookmark(
-		t,
-		ctx,
-		"Kernel MCP Failure",
-		"kernel-mcp-failure-agent",
-		sourceYAML,
-	)
-	launch, err := fixture.Store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      kernelTestProjectID,
-			ProfileID:      agent.ID,
-			AgentConfigID:  agent.CurrentConfigID,
-			LaunchedBy:     kernelTestUserPrincipal(user.ID),
-			IdempotencyKey: "kernel-mcp-failure-agent",
-		},
-	)
-	if err != nil {
-		t.Fatalf("launch agent: %v", err)
-	}
-	if len(launch.MCPConnections) != 2 {
-		t.Fatalf("expected two mcp connections, got %+v", launch.MCPConnections)
-	}
+	agent := fixture.createConfigAndProfileBookmark(t, ctx, "Kernel MCP Failure", "kernel-mcp-failure-agent",
+		sourceYAML)
+	launch, err := fixture.Store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
+		ProjectID:      kernelTestProjectID,
+		ProfileID:      agent.ID,
+		AgentConfigID:  agent.CurrentConfigID,
+		LaunchedBy:     kernelTestUserPrincipal(user.ID),
+		IdempotencyKey: "kernel-mcp-failure-agent",
+	})
+	require.NoError(t, err, "launch agent")
+	require.Len(t, launch.MCPConnections, 2, "expected two mcp connections")
 	input := fixture.admitContentInputTurn(t, ctx, launch.Agent.ID, kernelTestUserID, "hello", now.Add(2*time.Millisecond))
 	modelClient := &sequenceKernelModel{
 		providerModelSlug: "test-model",
@@ -891,9 +707,9 @@ mcp:
 	mcpClient := &fakeKernelMCPClient{
 		agentID:         "remote-session",
 		protocolVersion: mcp.LegacyProtocolVersion,
-		tools: []*sdkmcp.Tool{
-			{Name: "greet", Description: "say hi", InputSchema: map[string]any{"type": "object"}},
-		},
+		tools: []*sdkmcp.Tool{{
+			Name: "greet", Description: "say hi", InputSchema: map[string]any{"type": "object"},
+		}},
 		failInitializeEndpoints: map[string]error{
 			"https://example.com/bad-mcp": &mcp.HTTPError{Status: http.StatusUnauthorized},
 		},
@@ -904,67 +720,47 @@ mcp:
 		MCP:           mcpClient,
 		Now:           func() time.Time { return now.Add(3 * time.Millisecond) },
 	}
-	if err := executor.ExecuteModelWork(ctx, input); err != nil {
-		t.Fatalf("execute turn: %v", err)
-	}
-	if modelClient.preparedCount() != 1 {
-		t.Fatalf("expected model generation to continue, got %d prepares", modelClient.preparedCount())
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, input), "execute turn")
+	require.Equal(t, 1, modelClient.preparedCount(), "expected model generation to continue")
 	requireKernelToolNames(t, modelClient.prepared[0].ToolSpecs,
 		toolcatalog.ToolNameStorageList, toolcatalog.ToolNameStorageRead, toolcatalog.ToolNameStorageSearch,
 		toolcatalog.MCPRuntimeToolName("good", "greet"))
-	if mcpClient.initializeCount != 2 {
-		t.Fatalf(
-			"non-retryable auth failure should only be attempted once per server, got initialize=%d",
-			mcpClient.initializeCount,
-		)
-	}
+	require.Equal(t, 2, mcpClient.initializeCount,
+		"non-retryable auth failure should only be attempted once per server, got initialize")
 	good, found, err := fixture.Store.Execution().GetMCPConnection(ctx, kernelTestProjectID, launch.Agent.ID, "good")
-	if err != nil || !found {
-		t.Fatalf("load good mcp connection: found=%t err=%v", found, err)
-	}
-	if good.State != executionstore.MCPConnectionStateReady {
-		t.Fatalf("good mcp connection should be ready, got %+v", good)
-	}
+	require.NoError(t, err, "load good mcp connection")
+	require.True(t, found, "load good mcp connection")
+	require.Equal(t, executionstore.MCPConnectionStateReady, good.State, "good mcp connection should be ready, got %+v",
+		good)
 	bad, found, err := fixture.Store.Execution().GetMCPConnection(ctx, kernelTestProjectID, launch.Agent.ID, "bad")
-	if err != nil || !found {
-		t.Fatalf("load bad mcp connection: found=%t err=%v", found, err)
-	}
+	require.NoError(t, err, "load bad mcp connection")
+	require.True(t, found, "load bad mcp connection")
 	if bad.State != executionstore.MCPConnectionStateFailed ||
 		!strings.Contains(bad.InitializeError, "unexpected HTTP status 401") {
 		t.Fatalf("bad mcp connection should store initialize failure, got %+v", bad)
 	}
 	var count int
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT count(*)
 	FROM agent_events event
 	JOIN agents agent ON agent.id = event.agent_id
 	WHERE agent.project_id = $1
 	  AND event.agent_id = $2
 	  AND event.event_kind NOT IN ('agent_input', 'model_output', 'tool_result')
-`, kernelTestProjectID, launch.Agent.ID).Scan(&count); err != nil {
-		t.Fatalf("query unsupported agent events: %v", err)
-	}
-	if count != 0 {
-		t.Fatalf("mcp initialization failure should not append unsupported inline error events, got %d", count)
-	}
+`, kernelTestProjectID, launch.Agent.ID).Scan(&count), "query unsupported agent events")
+	require.Equal(t, 0, count, "mcp initialization failure should not append unsupported inline error events")
 }
 
 func TestAgentExecutorSharesStatelessCatalogAcrossAgents(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	now := fixture.Now
-	user, err := storagetest.CreateVerifiedUser(
-		ctx,
-		fixture.Pool,
-		storagetest.CreateVerifiedUserInput{
-			Email:       "kernel-mcp-stateless@example.com",
-			DisplayName: "Kernel MCP Stateless User",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
+	user, err := storagetest.CreateVerifiedUser(ctx, fixture.Pool, storagetest.CreateVerifiedUserInput{
+		Email:       "kernel-mcp-stateless@example.com",
+		DisplayName: "Kernel MCP Stateless User",
+	})
+	require.NoError(t, err, "create user")
 	sourceYAML := `
 instruction: Use MCP tools.
 model:
@@ -988,9 +784,7 @@ mcp:
 				},
 			}},
 		},
-		callToolResult: &sdkmcp.CallToolResult{
-			Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: "hello"}},
-		},
+		callToolResult: &sdkmcp.CallToolResult{Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: "hello"}}},
 	}
 	launchAgent := func(name, key string) executionstore.LaunchAgentResult {
 		t.Helper()
@@ -1002,17 +796,14 @@ mcp:
 			LaunchedBy:     kernelTestUserPrincipal(user.ID),
 			IdempotencyKey: key,
 		})
-		if err != nil {
-			t.Fatalf("launch %s: %v", name, err)
-		}
+		require.NoError(t, err, "launch %s", name)
 		return launch
 	}
 	first := launchAgent("Kernel MCP Stateless A", "kernel-mcp-stateless-a")
 	second := launchAgent("Kernel MCP Stateless B", "kernel-mcp-stateless-b")
 
-	firstInput := fixture.admitContentInputTurn(
-		t, ctx, first.Agent.ID, kernelTestUserID, "use mcp", now.Add(2*time.Millisecond),
-	)
+	firstInput := fixture.admitContentInputTurn(t, ctx, first.Agent.ID, kernelTestUserID, "use mcp",
+		now.Add(2*time.Millisecond))
 	firstModel := &sequenceKernelModel{
 		providerModelSlug: "test-model",
 		responses: []model.Response{
@@ -1043,35 +834,29 @@ mcp:
 	}
 	_ = executeAsyncToolTurn(t, ctx, fixture, firstExecutor, firstInput)
 
-	if mcpClient.discoverCount != 1 || mcpClient.listToolsCount != 1 || mcpClient.initializeCount != 0 ||
-		mcpClient.notifyCount != 0 || mcpClient.callToolCount != 1 {
-		t.Fatalf(
-			"unexpected mcp calls after first agent: discover=%d list=%d initialize=%d notify=%d call=%d",
-			mcpClient.discoverCount, mcpClient.listToolsCount, mcpClient.initializeCount,
-			mcpClient.notifyCount, mcpClient.callToolCount,
-		)
-	}
-	if len(mcpClient.callToolConns) != 1 || mcpClient.callToolConns[0].MCPSessionID != "" ||
-		!mcpClient.callToolConns[0].Stateless() {
-		t.Fatalf("stateless tool call used a session: %+v", mcpClient.callToolConns)
-	}
+	require.Equal(t, 1, mcpClient.discoverCount, "unexpected mcp calls after first agent")
+	require.Equal(t, 1, mcpClient.listToolsCount, "unexpected mcp calls after first agent")
+	require.Equal(t, 0, mcpClient.initializeCount, "unexpected mcp calls after first agent")
+	require.Equal(t, 0, mcpClient.notifyCount, "unexpected mcp calls after first agent")
+	require.Equal(t, 1, mcpClient.callToolCount, "unexpected mcp calls after first agent")
+	require.Len(t, mcpClient.callToolConns, 1, "stateless tool call used a session")
+	require.Empty(t, mcpClient.callToolConns[0].MCPSessionID, "stateless tool call used a session")
+	require.True(t, mcpClient.callToolConns[0].Stateless(), "stateless tool call used a session")
 	call := mcpClient.callToolCalls[0]
 	if call.Name != "greet" || len(call.Headers) != 1 || call.Headers[0].Name != "Region" {
 		t.Fatalf("stateless tool call did not carry header annotations: %+v", call)
 	}
 	firstConn, found, err := fixture.Store.Execution().GetMCPConnection(ctx, kernelTestProjectID, first.Agent.ID, "docs")
-	if err != nil || !found {
-		t.Fatalf("load first connection: found=%t err=%v", found, err)
-	}
+	require.NoError(t, err, "load first connection")
+	require.True(t, found, "load first connection")
 	if firstConn.State != executionstore.MCPConnectionStateReady || firstConn.MCPSessionID != "" ||
 		firstConn.ProtocolVersion != mcp.StatelessProtocolVersion || !firstConn.UsesCatalog() ||
 		firstConn.RequestSequence != 1 || firstConn.Instructions != "fake stateless server" {
 		t.Fatalf("unexpected stateless connection: %+v", firstConn)
 	}
 
-	secondInput := fixture.admitContentInputTurn(
-		t, ctx, second.Agent.ID, kernelTestUserID, "hello", now.Add(4*time.Millisecond),
-	)
+	secondInput := fixture.admitContentInputTurn(t, ctx, second.Agent.ID, kernelTestUserID, "hello",
+		now.Add(4*time.Millisecond))
 	secondModel := &sequenceKernelModel{
 		providerModelSlug: "test-model",
 		responses: []model.Response{
@@ -1088,23 +873,16 @@ mcp:
 		MCP:           mcpClient,
 		Now:           func() time.Time { return now.Add(5 * time.Millisecond) },
 	}
-	if err := secondExecutor.ExecuteModelWork(ctx, secondInput); err != nil {
-		t.Fatalf("execute second agent turn: %v", err)
-	}
-	if mcpClient.discoverCount != 1 || mcpClient.listToolsCount != 1 {
-		t.Fatalf(
-			"second agent should reuse the cached catalog: discover=%d list=%d",
-			mcpClient.discoverCount, mcpClient.listToolsCount,
-		)
-	}
+	require.NoError(t, secondExecutor.ExecuteModelWork(ctx, secondInput), "execute second agent turn")
+	require.Equal(t, 1, mcpClient.discoverCount, "second agent should reuse the cached catalog")
+	require.Equal(t, 1, mcpClient.listToolsCount, "second agent should reuse the cached catalog")
 	require.Equal(t, 1, secondModel.preparedCount())
 	requireKernelToolNames(t, secondModel.prepared[0].ToolSpecs,
 		toolcatalog.ToolNameStorageList, toolcatalog.ToolNameStorageRead, toolcatalog.ToolNameStorageSearch,
 		toolcatalog.MCPRuntimeToolName("docs", "greet"))
 	secondConn, found, err := fixture.Store.Execution().GetMCPConnection(ctx, kernelTestProjectID, second.Agent.ID, "docs")
-	if err != nil || !found {
-		t.Fatalf("load second connection: found=%t err=%v", found, err)
-	}
+	require.NoError(t, err, "load second connection")
+	require.True(t, found, "load second connection")
 	if !secondConn.UsesCatalog() || *secondConn.CatalogID != *firstConn.CatalogID ||
 		secondConn.State != executionstore.MCPConnectionStateReady {
 		t.Fatalf("second agent bound a different catalog: first=%+v second=%+v", firstConn, secondConn)
@@ -1115,17 +893,11 @@ func TestAgentExecutorSharesSessionBasedCatalogAcrossAgents(t *testing.T) {
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	now := fixture.Now
-	user, err := storagetest.CreateVerifiedUser(
-		ctx,
-		fixture.Pool,
-		storagetest.CreateVerifiedUserInput{
-			Email:       "kernel-mcp-legacy-shared@example.com",
-			DisplayName: "Kernel MCP Legacy Shared User",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
+	user, err := storagetest.CreateVerifiedUser(ctx, fixture.Pool, storagetest.CreateVerifiedUserInput{
+		Email:       "kernel-mcp-legacy-shared@example.com",
+		DisplayName: "Kernel MCP Legacy Shared User",
+	})
+	require.NoError(t, err, "create user")
 	sourceYAML := `
 instruction: Use MCP tools.
 model:
@@ -1141,9 +913,9 @@ mcp:
 		agentID:            "shared-session",
 		initializeAgentIDs: []string{"session-a", "session-b"},
 		protocolVersion:    mcp.LegacyProtocolVersion,
-		tools: []*sdkmcp.Tool{
-			{Name: "greet", Description: "say hi", InputSchema: map[string]any{"type": "object"}},
-		},
+		tools: []*sdkmcp.Tool{{
+			Name: "greet", Description: "say hi", InputSchema: map[string]any{"type": "object"},
+		}},
 	}
 	runAgent := func(name, key string, at time.Duration) executionstore.MCPConnectionRecord {
 		t.Helper()
@@ -1155,9 +927,7 @@ mcp:
 			LaunchedBy:     kernelTestUserPrincipal(user.ID),
 			IdempotencyKey: key,
 		})
-		if err != nil {
-			t.Fatalf("launch %s: %v", name, err)
-		}
+		require.NoError(t, err, "launch %s", name)
 		input := fixture.admitContentInputTurn(t, ctx, launch.Agent.ID, kernelTestUserID, "hello", now.Add(at))
 		modelClient := &sequenceKernelModel{
 			providerModelSlug: "test-model",
@@ -1175,61 +945,46 @@ mcp:
 			MCP:           mcpClient,
 			Now:           func() time.Time { return now.Add(at + time.Millisecond) },
 		}
-		if err := executor.ExecuteModelWork(ctx, input); err != nil {
-			t.Fatalf("execute %s: %v", name, err)
-		}
+		require.NoError(t, executor.ExecuteModelWork(ctx, input), "execute %s", name)
 		require.Equal(t, 1, modelClient.preparedCount(), name)
 		requireKernelToolNames(t, modelClient.prepared[0].ToolSpecs,
 			toolcatalog.ToolNameStorageList, toolcatalog.ToolNameStorageRead, toolcatalog.ToolNameStorageSearch,
 			toolcatalog.MCPRuntimeToolName("docs", "greet"))
 		conn, found, err := fixture.Store.Execution().GetMCPConnection(ctx, kernelTestProjectID, launch.Agent.ID, "docs")
-		if err != nil || !found {
-			t.Fatalf("load %s connection: found=%t err=%v", name, found, err)
-		}
+		require.NoError(t, err, "load %s", name)
+		require.True(t, found, "load %s", name)
 		return conn
 	}
 	first := runAgent("Kernel MCP Legacy A", "kernel-mcp-legacy-a", 2*time.Millisecond)
 	second := runAgent("Kernel MCP Legacy B", "kernel-mcp-legacy-b", 4*time.Millisecond)
 
-	if mcpClient.discoverCount != 2 || mcpClient.initializeCount != 2 || mcpClient.notifyCount != 2 ||
-		mcpClient.listToolsCount != 1 {
-		t.Fatalf(
-			"unexpected mcp calls: discover=%d initialize=%d notify=%d list=%d",
-			mcpClient.discoverCount, mcpClient.initializeCount, mcpClient.notifyCount, mcpClient.listToolsCount,
-		)
-	}
-	if first.MCPSessionID != "session-a" || second.MCPSessionID != "session-b" {
-		t.Fatalf("each agent must keep its own session: first=%q second=%q", first.MCPSessionID, second.MCPSessionID)
-	}
+	require.Equal(t, 2, mcpClient.discoverCount, "unexpected mcp calls")
+	require.Equal(t, 2, mcpClient.initializeCount, "unexpected mcp calls")
+	require.Equal(t, 2, mcpClient.notifyCount, "unexpected mcp calls")
+	require.Equal(t, 1, mcpClient.listToolsCount, "unexpected mcp calls")
+	require.Equal(t, "session-a", first.MCPSessionID, "each agent must keep its own session")
+	require.Equal(t, "session-b", second.MCPSessionID, "each agent must keep its own session")
 	if !first.UsesCatalog() || !second.UsesCatalog() || *first.CatalogID != *second.CatalogID {
 		t.Fatalf("agents did not share the catalog: first=%+v second=%+v", first, second)
 	}
-	if first.RequestSequence != 2 || second.RequestSequence != 1 {
-		t.Fatalf(
-			"request sequences: first=%d want 2 (tools/list), second=%d want 1 (cached)",
-			first.RequestSequence, second.RequestSequence,
-		)
-	}
+	require.Equal(t, int64(2), first.RequestSequence, "request sequences")
+	require.Equal(t, int64(1), second.RequestSequence, "request sequences")
 
 	catalogRefreshError := func(t *testing.T) string {
 		t.Helper()
 		var refreshError string
-		if err := fixture.Pool.QueryRow(
-			ctx, `SELECT refresh_error FROM mcp_server_catalogs WHERE id = $1`, *first.CatalogID,
-		).Scan(&refreshError); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, fixture.Pool.QueryRow(ctx, `SELECT refresh_error FROM mcp_server_catalogs WHERE id = $1`,
+			*first.CatalogID).Scan(&refreshError))
 		return refreshError
 	}
 	expireCatalogTools := func(t *testing.T) {
 		t.Helper()
-		if _, err := fixture.Pool.Exec(ctx,
+		_, err := fixture.Pool.Exec(ctx,
 			`UPDATE mcp_server_catalogs
 			 SET tools_expires_at = statement_timestamp() - interval '1 second'
 			 WHERE id = $1`, *first.CatalogID,
-		); err != nil {
-			t.Fatal(err)
-		}
+		)
+		require.NoError(t, err)
 	}
 	agent, err := fixture.Store.Execution().GetAgentInProject(ctx, kernelTestProjectID, first.AgentID)
 	if err != nil {
@@ -1243,9 +998,8 @@ mcp:
 		Backoff:   func(int) time.Duration { return 0 },
 	}
 	ensure := func(ctx context.Context, conn executionstore.MCPConnectionRecord) (mcp.ConnectionResult, error) {
-		return manager.EnsureConnection(
-			ctx, kernelTestOrgID, kernelTestProjectID, conn.AgentID, conn, server, mcp.TriggerTurnStart,
-		)
+		return manager.EnsureConnection(ctx, kernelTestOrgID, kernelTestProjectID, conn.AgentID, conn, server,
+			mcp.TriggerTurnStart)
 	}
 
 	t.Run("expired session during a turn-start refresh reopens the session", func(t *testing.T) {
@@ -1254,21 +1008,14 @@ mcp:
 		mcpClient.listToolsErrors = []error{mcp.ErrSessionExpired}
 		initializations, lists := mcpClient.initializeCount, mcpClient.listToolsCount
 		result, err := ensure(ctx, first)
-		if err != nil || !result.Ready {
-			t.Fatalf("ensure after session expiry: %+v %v", result, err)
-		}
+		require.NoError(t, err, "ensure after session expiry: %+v", result)
+		require.True(t, result.Ready, "ensure after session expiry: %+v", result)
 		if result.Conn.MCPSessionID != "session-a2" || result.Conn.State != executionstore.MCPConnectionStateReady {
 			t.Fatalf("session was not reopened: %+v", result.Conn)
 		}
-		if mcpClient.initializeCount != initializations+1 || mcpClient.listToolsCount != lists+2 {
-			t.Fatalf(
-				"initializes = %d lists = %d, want %d and %d",
-				mcpClient.initializeCount, mcpClient.listToolsCount, initializations+1, lists+2,
-			)
-		}
-		if refreshError := catalogRefreshError(t); refreshError != "" {
-			t.Fatalf("session expiry was recorded against the shared catalog: %q", refreshError)
-		}
+		require.Equal(t, initializations+1, mcpClient.initializeCount, "initializes")
+		require.Equal(t, lists+2, mcpClient.listToolsCount, "initializes")
+		require.Equal(t, "", catalogRefreshError(t), "session expiry was recorded against the shared catalog")
 		first = result.Conn
 	})
 
@@ -1284,13 +1031,10 @@ mcp:
 		if _, err := ensure(callerCtx, first); err != nil && !errors.Is(err, context.Canceled) {
 			t.Fatalf("canceled caller: %v", err)
 		}
-		if refreshError := catalogRefreshError(t); refreshError != "" {
-			t.Fatalf("caller cancellation was recorded against the shared catalog: %q", refreshError)
-		}
+		require.Equal(t, "", catalogRefreshError(t), "caller cancellation was recorded against the shared catalog")
 		result, err := ensure(ctx, second)
-		if err != nil || !result.Ready {
-			t.Fatalf("other agent after canceled refresh: %+v %v", result, err)
-		}
+		require.NoError(t, err, "other agent after canceled refresh: %+v", result)
+		require.True(t, result.Ready, "other agent after canceled refresh: %+v", result)
 	})
 }
 
@@ -1316,9 +1060,7 @@ mcp:
 		LaunchedBy:     kernelTestUserPrincipal(kernelTestUserID),
 		IdempotencyKey: "mcp-cutover",
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	client := &fakeKernelMCPClient{
 		agentID:         "legacy-session",
 		protocolVersion: mcp.LegacyProtocolVersion,
@@ -1346,22 +1088,19 @@ mcp:
 	load := func(t *testing.T) executionstore.MCPConnectionRecord {
 		t.Helper()
 		conn, found, err := fixture.Store.Execution().GetMCPConnection(ctx, kernelTestProjectID, launch.Agent.ID, "docs")
-		if err != nil || !found {
-			t.Fatalf("load connection: found=%v err=%v", found, err)
-		}
+		require.NoError(t, err, "load connection")
+		require.True(t, found, "load connection")
 		return conn
 	}
 	ensure := func(conn executionstore.MCPConnectionRecord) (mcp.ConnectionResult, error) {
-		return manager.EnsureConnection(
-			ctx, kernelTestOrgID, kernelTestProjectID, launch.Agent.ID, conn, server, mcp.TriggerTurnStart,
-		)
+		return manager.EnsureConnection(ctx, kernelTestOrgID, kernelTestProjectID, launch.Agent.ID, conn, server,
+			mcp.TriggerTurnStart)
 	}
 	ensureReady := func(t *testing.T, conn executionstore.MCPConnectionRecord) mcp.ConnectionResult {
 		t.Helper()
 		result, err := ensure(conn)
-		if err != nil || !result.Ready {
-			t.Fatalf("ensure ready: %+v %v", result, err)
-		}
+		require.NoError(t, err, "ensure ready: %+v", result)
+		require.True(t, result.Ready, "ensure ready: %+v", result)
 		return result
 	}
 	ensureFailed := func(t *testing.T, conn executionstore.MCPConnectionRecord, wantError string) {
@@ -1370,20 +1109,15 @@ mcp:
 		if err == nil || result.Ready || result.Conn.State != executionstore.MCPConnectionStateFailed {
 			t.Fatalf("ensure failed: %+v %v", result, err)
 		}
-		if got := load(t).InitializeError; !strings.Contains(got, wantError) {
-			t.Fatalf("initialize error = %q, want containing %q", got, wantError)
-		}
+		require.Contains(t, load(t).InitializeError, wantError, "initialize error")
 	}
 	var legacy executionstore.MCPConnectionRecord
 
 	t.Run("legacy initialize drops null tools and bounds the fetch", func(t *testing.T) {
 		legacy = ensureReady(t, launch.MCPConnections[0]).Conn
-		if legacy.MCPSessionID != "legacy-session" {
-			t.Fatalf("session = %q", legacy.MCPSessionID)
-		}
-		if strings.Contains(string(legacy.ToolsSnapshot), "null") {
-			t.Fatalf("null tool persisted: %s", legacy.ToolsSnapshot)
-		}
+		require.Equal(t, "legacy-session", legacy.MCPSessionID, "session")
+		require.NotContains(t, string(legacy.ToolsSnapshot), "null", "null tool persisted: %s",
+			legacy.ToolsSnapshot)
 		if client.listToolsDeadline.IsZero() || time.Until(client.listToolsDeadline) > 15*time.Second {
 			t.Fatalf("catalog fetch bypassed 15s timeout: %v", client.listToolsDeadline)
 		}
@@ -1393,21 +1127,17 @@ mcp:
 		client.stateless = true
 		expireTools()
 		upgraded := ensureReady(t, legacy).Conn
-		if upgraded.ProtocolVersion != mcp.StatelessProtocolVersion || upgraded.MCPSessionID != "" {
-			t.Fatalf("upgrade legacy: %+v", upgraded)
-		}
+		require.Equal(t, mcp.StatelessProtocolVersion, upgraded.ProtocolVersion, "upgrade legacy: %+v", upgraded)
+		require.Empty(t, upgraded.MCPSessionID, "upgrade legacy: %+v", upgraded)
 	})
 
 	t.Run("stale legacy record adopts the upgrade without listing tools", func(t *testing.T) {
 		restoreClock()
 		lists := client.listToolsCount
 		adopted := ensureReady(t, legacy).Conn
-		if adopted.ProtocolVersion != mcp.StatelessProtocolVersion || adopted.MCPSessionID != "" {
-			t.Fatalf("adopt existing upgrade: %+v", adopted)
-		}
-		if client.listToolsCount != lists {
-			t.Fatalf("lists = %d, want %d", client.listToolsCount, lists)
-		}
+		require.Equal(t, mcp.StatelessProtocolVersion, adopted.ProtocolVersion, "adopt existing upgrade: %+v", adopted)
+		require.Empty(t, adopted.MCPSessionID, "adopt existing upgrade: %+v", adopted)
+		require.Equal(t, lists, client.listToolsCount, "lists")
 	})
 
 	t.Run("rollback to legacy fails without opening a session", func(t *testing.T) {
@@ -1415,9 +1145,7 @@ mcp:
 		expireTools()
 		initializations := client.initializeCount
 		ensureFailed(t, load(t), "no longer speaks a stateless")
-		if client.initializeCount != initializations {
-			t.Fatalf("initializes = %d, want %d", client.initializeCount, initializations)
-		}
+		require.Equal(t, initializations, client.initializeCount, "initializes")
 	})
 
 	t.Run("recovers once the server is stateless again", func(t *testing.T) {
@@ -1429,67 +1157,48 @@ mcp:
 	t.Run("preview failure supersedes the cached snapshot for every reader", func(t *testing.T) {
 		client.listToolsErrors = []error{&mcp.HTTPError{Status: http.StatusUnauthorized, Body: []byte("token revoked")}}
 		_, err := manager.DiscoverTools(ctx, kernelTestOrgID, kernelTestProjectID, server.URL, nil)
-		if err == nil || !strings.Contains(err.Error(), "token revoked") {
-			t.Fatalf("preview hid failure: %v", err)
-		}
+		require.Error(t, err, "preview hid failure")
+		require.Contains(t, err.Error(), "token revoked", "preview hid failure")
 		failed := load(t)
-		if failed.State != executionstore.MCPConnectionStateFailed ||
-			!strings.Contains(failed.InitializeError, "token revoked") ||
-			string(failed.ToolsSnapshot) != "[]" {
-			t.Fatalf("newer error did not supersede catalog: %+v", failed)
-		}
-		if recovered := ensureReady(t, failed).Conn; recovered.InitializeError != "" {
-			t.Fatalf("recover newer catalog: %+v", recovered)
-		}
+		require.Equal(t, executionstore.MCPConnectionStateFailed, failed.State, "newer error did not supersede catalog: %+v",
+			failed)
+		require.Contains(t, failed.InitializeError, "token revoked", "newer error did not supersede catalog: %+v", failed)
+		require.Equal(t, "[]", string(failed.ToolsSnapshot), "newer error did not supersede catalog: %+v", failed)
+		recovered := ensureReady(t, failed).Conn
+		require.Empty(t, recovered.InitializeError, "recover newer catalog: %+v", recovered)
 	})
 
 	t.Run("detached connection reconnects instead of using an empty tool set", func(t *testing.T) {
-		if _, err := fixture.Pool.Exec(
-			ctx, `DELETE FROM mcp_server_catalogs WHERE id = $1`, *load(t).CatalogID,
-		); err != nil {
-			t.Fatal(err)
-		}
+		_, err := fixture.Pool.Exec(ctx, `DELETE FROM mcp_server_catalogs WHERE id = $1`, *load(t).CatalogID)
+		require.NoError(t, err)
 		detached := load(t)
-		if detached.UsesCatalog() {
-			t.Fatal("catalog was not detached")
-		}
-		if reconnected := ensureReady(t, detached).Conn; !reconnected.UsesCatalog() {
-			t.Fatalf("reconnect orphan: %+v", reconnected)
-		}
+		require.False(t, detached.UsesCatalog(), "catalog was not detached")
+		reconnected := ensureReady(t, detached).Conn
+		require.True(t, reconnected.UsesCatalog(), "reconnect orphan: %+v", reconnected)
 	})
 
 	t.Run("executor surfaces a recorded refresh failure on an established connection", func(t *testing.T) {
-		reconciled, err := fixture.Store.Execution().ReconcileAgentMCPConnections(
-			ctx, kernelTestProjectID, launch.Agent.ID, []agentconfig.RuntimeMCPServer{server},
-		)
-		if err != nil {
-			t.Fatal(err)
-		}
+		reconciled, err := fixture.Store.Execution().ReconcileAgentMCPConnections(ctx, kernelTestProjectID,
+			launch.Agent.ID, []agentconfig.RuntimeMCPServer{server})
+		require.NoError(t, err)
 		established := ensureReady(t, reconciled[0]).Conn
-		if _, err := fixture.Pool.Exec(ctx,
+		_, err = fixture.Pool.Exec(ctx,
 			`UPDATE mcp_server_catalogs
 			 SET tools_expires_at = statement_timestamp() - interval '1 second'
 			 WHERE id = $1`, *established.CatalogID,
-		); err != nil {
-			t.Fatal(err)
-		}
+		)
+		require.NoError(t, err)
 		client.listToolsErrors = []error{
 			&mcp.HTTPError{Status: http.StatusUnauthorized, Body: []byte("credentials rejected")},
 		}
 		executor := AgentExecutor{Store: fixture.Store, MCP: client}
-		err = executor.ensureMCPConnections(
-			ctx,
-			kernelTestOrgID,
+		err = executor.ensureMCPConnections(ctx, kernelTestOrgID,
 			ModelWorkExecution{ProjectID: kernelTestProjectID, AgentID: launch.Agent.ID},
-			agentconfig.RuntimeContract{MCPServers: []agentconfig.RuntimeMCPServer{server}},
-			mcp.TriggerTurnStart,
-		)
-		if err == nil || !strings.Contains(err.Error(), "credentials rejected") {
-			t.Fatalf("executor hid an established connection failure: %v", err)
-		}
-		if failed := load(t); failed.State != executionstore.MCPConnectionStateFailed {
-			t.Fatalf("failure not recorded: %+v", failed)
-		}
+			agentconfig.RuntimeContract{MCPServers: []agentconfig.RuntimeMCPServer{server}}, mcp.TriggerTurnStart)
+		require.Error(t, err, "executor hid an established connection failure")
+		require.Contains(t, err.Error(), "credentials rejected", "executor hid an established connection failure")
+		failed := load(t)
+		require.Equal(t, executionstore.MCPConnectionStateFailed, failed.State, "failure not recorded: %+v", failed)
 		ensureReady(t, load(t))
 	})
 
@@ -1499,18 +1208,11 @@ mcp:
 		nextClockSkews = []time.Duration{mcp.DefaultCatalogMinFreshness + time.Minute}
 		lists := client.listToolsCount
 		adopted := ensureReady(t, ready).Conn
-		if len(nextClockSkews) != 0 {
-			t.Fatal("stale clock reading was not consumed")
-		}
-		if client.listToolsCount != lists {
-			t.Fatalf("lists = %d, want %d", client.listToolsCount, lists)
-		}
-		if adopted.CatalogRevision != ready.CatalogRevision {
-			t.Fatalf("revision = %d, want %d", adopted.CatalogRevision, ready.CatalogRevision)
-		}
-		if catalog := load(t); catalog.State != executionstore.MCPConnectionStateReady {
-			t.Fatalf("connection = %+v", catalog)
-		}
+		require.Equal(t, 0, len(nextClockSkews), "stale clock reading was not consumed")
+		require.Equal(t, lists, client.listToolsCount, "lists")
+		require.Equal(t, ready.CatalogRevision, adopted.CatalogRevision, "revision")
+		catalog := load(t)
+		require.Equal(t, executionstore.MCPConnectionStateReady, catalog.State, "connection = %+v", catalog)
 	})
 
 	t.Run("header mismatch retries only after the catalog changes", func(t *testing.T) {
@@ -1530,39 +1232,31 @@ mcp:
 				Arguments: json.RawMessage(`{}`),
 			})
 		}
-		if _, err := fixture.Pool.Exec(ctx,
+		_, err := fixture.Pool.Exec(ctx,
 			`UPDATE mcp_server_catalogs
 			 SET refresh_owner_token = $2,
 			     refresh_lease_expires_at = statement_timestamp() + interval '1 minute'
 			 WHERE id = $1`, *ready.CatalogID, uuid.New(),
-		); err != nil {
-			t.Fatal(err)
-		}
+		)
+		require.NoError(t, err)
 		client.callToolErrors = []error{mismatch}
 		calls, lists := client.callToolCount, client.listToolsCount
-		if _, err := call(t); !errors.Is(err, mismatch) {
-			t.Fatalf("call with a held refresh lease: %v", err)
-		}
-		if client.callToolCount != calls+1 || client.listToolsCount != lists {
-			t.Fatalf("calls = %d lists = %d, want %d and %d", client.callToolCount, client.listToolsCount, calls+1, lists)
-		}
-		if _, err := fixture.Pool.Exec(ctx,
+		_, err = call(t)
+		require.ErrorIs(t, err, mismatch, "call with a held refresh lease")
+		require.Equal(t, calls+1, client.callToolCount, "calls")
+		require.Equal(t, lists, client.listToolsCount, "calls")
+		_, err = fixture.Pool.Exec(ctx,
 			`UPDATE mcp_server_catalogs
 			 SET refresh_owner_token = NULL, refresh_lease_expires_at = NULL
 			 WHERE id = $1`, *ready.CatalogID,
-		); err != nil {
-			t.Fatal(err)
-		}
+		)
+		require.NoError(t, err)
 		client.callToolErrors = []error{mismatch}
-		if _, err := call(t); err != nil {
-			t.Fatalf("call after refresh: %v", err)
-		}
-		if client.callToolCount != calls+3 || client.listToolsCount != lists+1 {
-			t.Fatalf("calls = %d lists = %d, want %d and %d", client.callToolCount, client.listToolsCount, calls+3, lists+1)
-		}
-		if refreshed := load(t); refreshed.CatalogRevision != ready.CatalogRevision+1 {
-			t.Fatalf("revision = %d, want %d", refreshed.CatalogRevision, ready.CatalogRevision+1)
-		}
+		_, err = call(t)
+		require.NoError(t, err, "call after refresh")
+		require.Equal(t, calls+3, client.callToolCount, "calls")
+		require.Equal(t, lists+1, client.listToolsCount, "calls")
+		require.Equal(t, ready.CatalogRevision+1, load(t).CatalogRevision, "revision")
 	})
 
 	t.Run("missing credential on a ready connection is recorded", func(t *testing.T) {

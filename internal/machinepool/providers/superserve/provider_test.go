@@ -16,6 +16,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/stretchr/testify/require"
 )
 
 func provisionTestMachine(
@@ -26,9 +27,8 @@ func provisionTestMachine(
 	machineEnv map[string]string,
 ) (providers.ProvisionMachineResult, error) {
 	t.Helper()
-	return newTestProvider(api).ProvisionMachine(
-		context.Background(), installationID, machineID, machineProvisioning, "machine-token", machineEnv, true,
-	)
+	return newTestProvider(api).ProvisionMachine(context.Background(), installationID, machineID, machineProvisioning,
+		"machine-token", machineEnv, true)
 }
 
 func provisionLaterAttempt(
@@ -38,9 +38,8 @@ func provisionLaterAttempt(
 	machineProvisioning executionstore.MachineProvisioningConfig,
 ) (providers.ProvisionMachineResult, error) {
 	t.Helper()
-	return newTestProvider(api).ProvisionMachine(
-		context.Background(), installationID, machineID, machineProvisioning, "machine-token", nil, false,
-	)
+	return newTestProvider(api).ProvisionMachine(context.Background(), installationID, machineID, machineProvisioning,
+		"machine-token", nil, false)
 }
 
 func sizedProvisioning(t *testing.T, templateName string, cpu, memoryMB int) executionstore.MachineProvisioningConfig {
@@ -54,9 +53,7 @@ func sizedProvisioning(t *testing.T, templateName string, cpu, memoryMB int) exe
 func TestSuperservePrepareProvisioningKeepsConfiguredResources(t *testing.T) {
 	api := newFakeAPI()
 	facts, err := newTestProvider(api).PrepareProvisioning(context.Background(), sizedProvisioning(t, "", 4, 8192))
-	if err != nil {
-		t.Fatalf("prepare provisioning: %v", err)
-	}
+	require.NoError(t, err, "prepare provisioning")
 	if facts.CPU == nil || *facts.CPU != 4 || facts.MemoryMB == nil || *facts.MemoryMB != 8192 ||
 		len(api.templateQueries) != 0 {
 		t.Fatalf("resource facts = %+v queries = %v, want the configured values without a lookup",
@@ -75,40 +72,29 @@ func TestSuperserveCheckConnectionOnlyChecksAPIAccess(t *testing.T) {
 	api = newFakeAPI()
 	api.templatesErr = apiError{StatusCode: http.StatusUnauthorized}
 	err = newTestProvider(api).CheckConnection(context.Background(), testMachineProvisioning(t, "", ""))
-	if !errors.Is(err, api.templatesErr) {
-		t.Fatalf("check connection with a rejected key = %v", err)
-	}
+	require.ErrorIs(t, err, api.templatesErr, "check connection with a rejected key = %v", err)
 }
 
 func TestSuperservePrepareProvisioningResolvesTheTemplateShape(t *testing.T) {
 	api := newFakeAPI()
 	api.templates = []template{
-		{Name: defaultTemplate, Status: templateStatusReady, VCPU: 2, MemoryMiB: 4096},
+		{Name: "superserve/omnara", Status: templateStatusReady, VCPU: 2, MemoryMiB: 4096},
 		{Name: "acme/agent-box", Status: templateStatusReady, VCPU: 2, MemoryMiB: 2048},
 		{Name: "acme/agent-box-v2", Status: templateStatusReady, VCPU: 4, MemoryMiB: 4096},
 	}
 	for _, test := range []struct {
 		templateName string
 		want         [2]int
-	}{
-		{"", [2]int{2, 4096}},
-		{"acme/agent-box", [2]int{2, 2048}},
-		{"acme/agent-box-v2", [2]int{4, 4096}},
-	} {
-		facts, err := newTestProvider(api).PrepareProvisioning(
-			context.Background(),
-			testMachineProvisioning(t, test.templateName, ""),
-		)
-		if err != nil {
-			t.Fatalf("prepare provisioning %q: %v", test.templateName, err)
-		}
+	}{{"", [2]int{2, 4096}}, {"acme/agent-box", [2]int{2, 2048}}, {"acme/agent-box-v2", [2]int{4, 4096}}} {
+		facts, err := newTestProvider(api).PrepareProvisioning(context.Background(),
+			testMachineProvisioning(t, test.templateName, ""))
+		require.NoError(t, err, "prepare provisioning %q", test.templateName)
 		if facts.CPU == nil || *facts.CPU != test.want[0] || facts.MemoryMB == nil || *facts.MemoryMB != test.want[1] {
 			t.Fatalf("%q resource facts = %+v, want %v", test.templateName, facts, test.want)
 		}
 	}
-	if !slices.Equal(api.templateQueries, []string{defaultTemplate, "acme/agent-box", "acme/agent-box-v2"}) {
-		t.Fatalf("template queries = %v, want the template searched by name", api.templateQueries)
-	}
+	require.Equal(t, []string{"superserve/omnara", "acme/agent-box", "acme/agent-box-v2"}, api.templateQueries,
+		"template searched by name")
 }
 
 func TestSuperservePrepareProvisioningRejectsUnusableTemplates(t *testing.T) {
@@ -142,9 +128,8 @@ func TestSuperservePrepareProvisioningClassifiesProviderFailures(t *testing.T) {
 		api := newFakeAPI()
 		api.templatesErr = test.err
 		_, err := newTestProvider(api).PrepareProvisioning(context.Background(), testMachineProvisioning(t, "", ""))
-		if err == nil || errors.Is(err, storeerr.ErrMachineProviderUnavailable) != test.unavailable {
-			t.Fatalf("%s: prepare provisioning error = %v, want unavailable %t", name, err, test.unavailable)
-		}
+		require.Error(t, err, "%s", name)
+		require.Equal(t, test.unavailable, errors.Is(err, storeerr.ErrMachineProviderUnavailable), "%s", name)
 	}
 }
 
@@ -152,21 +137,14 @@ func TestSuperserveProvisionMachineCreatesActivatesAndStartsTheDaemon(t *testing
 	api := newFakeAPI()
 	installationID := uuid.New()
 	machineID := uuid.New()
-	result, err := provisionTestMachine(
-		t, api, installationID, machineID,
-		sizedProvisioning(t, "acme/agent-box", 1, 1024),
-		map[string]string{"TEAM": "platform", "my-var": "dropped"},
-	)
-	if err != nil {
-		t.Fatalf("provision machine: %v", err)
-	}
+	result, err := provisionTestMachine(t, api, installationID, machineID,
+		sizedProvisioning(t, "acme/agent-box", 1, 1024), map[string]string{"TEAM": "platform", "my-var": "dropped"})
+	require.NoError(t, err, "provision machine")
 	if result.ProviderResourceID != "sb-123" || result.SandboxURL != "" {
 		t.Fatalf("provision result = %+v, want sb-123 without a sandbox url", result)
 	}
 	name, err := providers.MachineAllocationName(installationID, machineID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	request := api.createRequest
 	metadata := mustOwnershipMetadata(t, installationID, machineID)
 	if api.createCalls != 1 || request.Name != name || request.FromTemplate != "acme/agent-box" ||
@@ -174,10 +152,8 @@ func TestSuperserveProvisionMachineCreatesActivatesAndStartsTheDaemon(t *testing
 		request.Metadata[machineLabel] != metadata[machineLabel] || len(request.Metadata) != 2 {
 		t.Fatalf("create calls = %d request = %+v", api.createCalls, request)
 	}
-	if api.activateCalls != 0 || api.execCalls != 1 {
-		t.Fatalf("activate calls = %d exec calls = %d, want the create token reused for one exec",
-			api.activateCalls, api.execCalls)
-	}
+	require.Equal(t, 0, api.activateCalls, "activate calls")
+	require.Equal(t, 1, api.execCalls, "activate calls")
 	session := api.execSessions[0]
 	if session.SandboxID != "sb-123" || session.AccessToken != "create-token" || session.RoutingHint != "create-hint" {
 		t.Fatalf("exec session = %+v, want the credentials create returned", session)
@@ -193,9 +169,7 @@ func TestSuperserveProvisionMachineCreatesActivatesAndStartsTheDaemon(t *testing
 		providers.ManagedBootstrapScriptEnvVar: providers.ManagedBootScriptPayload(),
 		"TEAM":                                 "platform",
 	} {
-		if exec.Env[key] != want {
-			t.Fatalf("exec env %s = %q, want %q", key, exec.Env[key], want)
-		}
+		require.Equal(t, want, exec.Env[key], "exec env %s", key)
 	}
 	if _, ok := exec.Env["my-var"]; ok || len(exec.Env) != 4 {
 		t.Fatalf("exec env = %v, want only shell-compatible names without the machine token", exec.Env)
@@ -206,24 +180,20 @@ func TestSuperserveProvisionMachineCreatesActivatesAndStartsTheDaemon(t *testing
 		Hosts: []string{"api.omnara.test"},
 		Auth:  secretAuth{Type: "bearer"},
 	}
-	if len(api.secretRequests) != 1 || !reflect.DeepEqual(api.secretRequests[0], wantSecret) {
-		t.Fatalf("secret requests = %+v, want %+v", api.secretRequests, wantSecret)
-	}
+	require.Len(t, api.secretRequests, 1, "secret requests want %+v", wantSecret)
+	require.True(t, reflect.DeepEqual(api.secretRequests[0], wantSecret), "secret requests want %+v", wantSecret)
 	wantAttach := attachSecretRequest{EnvKey: "OMNARA_MACHINE_TOKEN", SecretName: name}
 	if len(api.attachRequests) != 1 || api.attachSandboxes[0] != "sb-123" || api.attachRequests[0] != wantAttach {
 		t.Fatalf("attach requests = %+v on %v, want %+v on sb-123", api.attachRequests, api.attachSandboxes, wantAttach)
 	}
-	if want := []string{"create-secret", "attach-secret", "exec"}; !slices.Equal(api.calls, want) {
-		t.Fatalf("calls = %v, want %v", api.calls, want)
-	}
+	want := []string{"create-secret", "attach-secret", "exec"}
+	require.True(t, slices.Equal(api.calls, want), "calls = %v, want %v", api.calls, want)
 }
 
 func TestSuperserveProvisionMachineStartsTheDaemonOnlyOnceTheTokenIsBound(t *testing.T) {
 	installationID, machineID := uuid.New(), uuid.New()
 	name, err := providers.MachineAllocationName(installationID, machineID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	bound := []sandboxSecret{{EnvKey: "OMNARA_MACHINE_TOKEN", SecretName: name}}
 	for _, test := range []struct {
 		name      string
@@ -255,36 +225,27 @@ func TestSuperserveProvisionMachineRejectsAnAPIURLThatCannotBeInjected(t *testin
 	api := newFakeAPI()
 	provider := newTestProvider(api)
 	provider.omnaraAPIURL = "http://localhost:8080"
-	_, err := provider.ProvisionMachine(
-		context.Background(), uuid.New(), uuid.New(), testMachineProvisioning(t, "", "echo ready\n"),
-		"machine-token", nil, true,
-	)
-	if !errors.Is(err, providers.ErrPermanent) || api.createCalls != 0 || len(api.secretRequests) != 0 {
-		t.Fatalf("error = %v creates = %d secrets = %d, want a permanent error before any sandbox",
-			err, api.createCalls, len(api.secretRequests))
-	}
+	_, err := provider.ProvisionMachine(context.Background(), uuid.New(), uuid.New(),
+		testMachineProvisioning(t, "", "echo ready\n"), "machine-token", nil, true)
+	require.ErrorIs(t, err, providers.ErrPermanent, "error")
+	require.Equal(t, 0, api.createCalls, "error")
+	require.Len(t, api.secretRequests, 0, "error")
 }
 
 func TestSuperserveProvisionMachineRunsTheStartupScriptWithoutTheSecretProxy(t *testing.T) {
 	api := newFakeAPI()
 	startupScript := "echo ready\n"
 	_, err := provisionTestMachine(t, api, uuid.New(), uuid.New(), testMachineProvisioning(t, "", startupScript), nil)
-	if err != nil {
-		t.Fatalf("provision machine: %v", err)
-	}
+	require.NoError(t, err, "provision machine")
 	want := base64.StdEncoding.EncodeToString([]byte(providers.StartupScriptWithoutProxyEnv(startupScript)))
-	if got := api.execRequests[0].Env[testStartupScriptEnvVar]; got != want {
-		t.Fatalf("startup payload = %q, want %q", got, want)
-	}
+	require.Equal(t, want, api.execRequests[0].Env[testStartupScriptEnvVar], "startup payload")
 }
 
 func TestSuperserveProvisionMachineActivatesWhenCreateReturnsNoToken(t *testing.T) {
 	api := newFakeAPI()
 	api.createNoToken = true
 	result, err := provisionTestMachine(t, api, uuid.New(), uuid.New(), testMachineProvisioning(t, "", ""), nil)
-	if err != nil {
-		t.Fatalf("provision machine: %v", err)
-	}
+	require.NoError(t, err, "provision machine")
 	if result.ProviderResourceID != "sb-123" || api.activateCalls != 1 || api.execCalls != 1 ||
 		api.execSessions[0].AccessToken != "token-1" || api.execSessions[0].RoutingHint != "hint-token-1" {
 		t.Fatalf("result = %+v activate calls = %d sessions = %+v, want one activate for the token",
@@ -312,13 +273,10 @@ func TestSuperserveDaemonLauncherScriptIsIdempotentAndDetached(t *testing.T) {
 		`cat "$d/log" >&2`,
 		"exit 1",
 	} {
-		if !strings.Contains(script, want) {
-			t.Fatalf("launcher script %q does not contain %q", script, want)
-		}
+		require.Contains(t, script, want, "launcher script %q does not contain %q", script, want)
 	}
-	if strings.Contains(script, launcher[2]) {
-		t.Fatal("launcher script embeds the launcher command instead of taking it as an argument")
-	}
+	require.NotContains(t, script, launcher[2],
+		"launcher script embeds the launcher command instead of taking it as an argument")
 }
 
 func TestSuperserveProvisionMachineAdoptsAnOwnedSandbox(t *testing.T) {
@@ -331,9 +289,7 @@ func TestSuperserveProvisionMachineAdoptsAnOwnedSandbox(t *testing.T) {
 	}
 	api.created = api.sandboxes[1]
 	result, err := provisionLaterAttempt(t, api, installationID, machineID, testMachineProvisioning(t, "", ""))
-	if err != nil {
-		t.Fatalf("provision machine: %v", err)
-	}
+	require.NoError(t, err, "provision machine")
 	if result.ProviderResourceID != "sb-existing" || api.createCalls != 0 || api.activateCalls != 1 || api.execCalls != 1 {
 		t.Fatalf("result = %+v create calls = %d activate calls = %d exec calls = %d, want adoption without create",
 			result, api.createCalls, api.activateCalls, api.execCalls)
@@ -348,10 +304,8 @@ func TestSuperserveLostCreateResponseNeverCreatesADuplicate(t *testing.T) {
 	api.createErrCreates = true
 	p := newTestProvider(api)
 	provision := func(firstAttempt bool) (providers.ProvisionMachineResult, error) {
-		return p.ProvisionMachine(
-			context.Background(), installationID, machineID, testMachineProvisioning(t, "", ""),
-			"machine-token", nil, firstAttempt,
-		)
+		return p.ProvisionMachine(context.Background(), installationID, machineID, testMachineProvisioning(t, "", ""),
+			"machine-token", nil, firstAttempt)
 	}
 	if _, err := provision(true); err == nil || !strings.Contains(err.Error(), "connection reset") ||
 		api.listCalls != 0 {
@@ -370,9 +324,8 @@ func TestSuperserveLostCreateResponseNeverCreatesADuplicate(t *testing.T) {
 		t.Fatalf("result = %+v error = %v create calls = %d exec calls = %d, want the created sandbox adopted",
 			result, err, api.createCalls, api.execCalls)
 	}
-	if _, err := newTestProvider(api).ProvisionMachine(
-		context.Background(), uuid.New(), uuid.New(), testMachineProvisioning(t, "", ""), "machine-token", nil, false,
-	); err == nil || api.createCalls != 1 {
+	if _, err := newTestProvider(api).ProvisionMachine(context.Background(), uuid.New(), uuid.New(),
+		testMachineProvisioning(t, "", ""), "machine-token", nil, false); err == nil || api.createCalls != 1 {
 		t.Fatalf("later attempt error = %v create calls = %d, want no create", err, api.createCalls)
 	}
 }
@@ -397,33 +350,26 @@ func TestSuperserveProvisionMachineClassifiesCreateFailures(t *testing.T) {
 		api.createErr = test.err
 		installationID, machineID := uuid.New(), uuid.New()
 		p := newTestProvider(api)
-		result, err := p.ProvisionMachine(
-			context.Background(), installationID, machineID, testMachineProvisioning(t, "", ""),
-			"machine-token", nil, true,
-		)
+		result, err := p.ProvisionMachine(context.Background(), installationID, machineID,
+			testMachineProvisioning(t, "", ""), "machine-token", nil, true)
 		if !errors.Is(err, test.err) || result.ProviderResourceID != "" || api.execCalls != 0 {
 			t.Fatalf("%s: result = %+v error = %v exec calls = %d", name, result, err, api.execCalls)
 		}
-		if errors.Is(err, providers.ErrPermanent) != test.permanent {
-			t.Fatalf("%s: error = %v, want permanent %t", name, err, test.permanent)
-		}
+		require.Equal(t, test.permanent, errors.Is(err, providers.ErrPermanent), "%s: error = %v", name, err)
 		if name == "capacity" {
 			if delay, ok := providers.RetryAfter(err); !ok || delay != 30*time.Second {
 				t.Fatalf("%s: retry after = %v %v, want the hint preserved", name, delay, ok)
 			}
 		}
 		api.createErr = nil
-		_, err = p.ProvisionMachine(
-			context.Background(), installationID, machineID, testMachineProvisioning(t, "", ""),
-			"machine-token", nil, true,
-		)
+		_, err = p.ProvisionMachine(context.Background(), installationID, machineID, testMachineProvisioning(t, "", ""),
+			"machine-token", nil, true)
 		wantCreates := 1
 		if test.recreates {
 			wantCreates = 2
 		}
-		if api.createCalls != wantCreates || test.recreates != (err == nil) {
-			t.Fatalf("%s: retry error = %v create calls = %d, want %d", name, err, api.createCalls, wantCreates)
-		}
+		require.Equal(t, wantCreates, api.createCalls, "%s: retry error = %v", name, err)
+		require.Equal(t, err == nil, test.recreates, "%s: retry error = %v", name, err)
 	}
 }
 
@@ -442,9 +388,7 @@ func TestSuperserveProvisionMachineWaitsForAResumingSandbox(t *testing.T) {
 	api.activateResults = []sandbox{resuming}
 	api.getResults = []sandbox{resuming, active}
 	result, err := provisionLaterAttempt(t, api, installationID, machineID, sizedProvisioning(t, "", 1, 1024))
-	if err != nil {
-		t.Fatalf("provision machine: %v", err)
-	}
+	require.NoError(t, err, "provision machine")
 	if result.ProviderResourceID != "sb-paused" || api.createCalls != 0 || api.execCalls != 1 ||
 		api.execSessions[0].AccessToken != "get-token" {
 		t.Fatalf("result = %+v create calls = %d exec calls = %d sessions = %+v, want the sandbox awaited until active",
@@ -463,37 +407,30 @@ func TestSuperserveProvisionMachineRidesOutTransientActivateFailures(t *testing.
 		apiError{StatusCode: http.StatusTooManyRequests, Code: "too_many_sandboxes"},
 	}
 	result, err := provisionTestMachine(t, api, uuid.New(), uuid.New(), testMachineProvisioning(t, "", ""), nil)
-	if err != nil {
-		t.Fatalf("provision machine: %v", err)
-	}
-	if result.ProviderResourceID != "sb-123" || api.activateCalls != 3 || api.execCalls != 1 {
-		t.Fatalf("result = %+v activate calls = %d exec calls = %d, want activate retried",
-			result, api.activateCalls, api.execCalls)
-	}
+	require.NoError(t, err, "provision machine")
+	require.Equal(t, "sb-123", result.ProviderResourceID, "result = %+v", result)
+	require.Equal(t, 3, api.activateCalls, "result = %+v", result)
+	require.Equal(t, 1, api.execCalls, "result = %+v", result)
 
 	api = newFakeAPI()
 	api.created.Status = sandboxStatusPaused
 	api.activateErrs = []error{apiError{StatusCode: http.StatusPaymentRequired}}
 	result, err = provisionTestMachine(t, api, uuid.New(), uuid.New(), testMachineProvisioning(t, "", ""), nil)
-	if apiStatusCode(err) != http.StatusPaymentRequired || result.ProviderResourceID != "sb-123" || api.execCalls != 0 {
-		t.Fatalf("result = %+v error = %v exec calls = %d, want the owned id kept with the failure",
-			result, err, api.execCalls)
-	}
+	require.Equal(t, http.StatusPaymentRequired, apiStatusCode(err), "result = %+v error = %v", result, err)
+	require.Equal(t, "sb-123", result.ProviderResourceID, "result = %+v error = %v", result, err)
+	require.Equal(t, 0, api.execCalls, "result = %+v error = %v", result, err)
 }
 
 func TestSuperserveProvisionMachineHonorsRetryAfterFromLookups(t *testing.T) {
 	api := newFakeAPI()
 	api.created.Status = sandboxStatusStarting
-	rateLimited := providers.WithResponse(
-		apiError{StatusCode: http.StatusTooManyRequests, Code: "rate_limited"},
-		providers.HTTPResponse{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"30"}}},
-	)
+	rateLimited := providers.WithResponse(apiError{StatusCode: http.StatusTooManyRequests, Code: "rate_limited"},
+		providers.HTTPResponse{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"30"}}})
 	api.getErrs = []error{rateLimited}
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
-	result, err := newTestProvider(api).ProvisionMachine(
-		ctx, uuid.New(), uuid.New(), testMachineProvisioning(t, "", ""), "machine-token", nil, true,
-	)
+	result, err := newTestProvider(api).ProvisionMachine(ctx, uuid.New(), uuid.New(),
+		testMachineProvisioning(t, "", ""), "machine-token", nil, true)
 	if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, rateLimited) ||
 		len(api.getLookups) != 1 || api.activateCalls != 0 || result.ProviderResourceID != "sb-123" {
 		t.Fatalf("result = %+v error = %v lookups = %d activate calls = %d, want the Retry-After wait honored",
@@ -506,9 +443,8 @@ func TestSuperserveProvisionMachineBoundsTheWaitByContext(t *testing.T) {
 	api.created.Status = sandboxStatusPausing
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	result, err := newTestProvider(api).ProvisionMachine(
-		ctx, uuid.New(), uuid.New(), testMachineProvisioning(t, "", ""), "t", nil, true,
-	)
+	result, err := newTestProvider(api).ProvisionMachine(ctx, uuid.New(), uuid.New(),
+		testMachineProvisioning(t, "", ""), "t", nil, true)
 	if !errors.Is(err, context.DeadlineExceeded) || result.ProviderResourceID != "sb-123" || api.execCalls != 0 ||
 		api.activateCalls != 0 || len(api.getLookups) < 2 {
 		t.Fatalf("result = %+v error = %v exec calls = %d activate calls = %d lookups = %d, "+
@@ -542,10 +478,9 @@ func TestSuperserveProvisionMachineFailsPermanentlyOnAFailedSandbox(t *testing.T
 	failed.Status = sandboxStatusFailed
 	api.getResults = []sandbox{failed}
 	result, err = provisionTestMachine(t, api, uuid.New(), uuid.New(), testMachineProvisioning(t, "", ""), nil)
-	if !errors.Is(err, providers.ErrPermanent) || result.ProviderResourceID != "sb-123" || api.deleteCalls != 0 {
-		t.Fatalf("result = %+v error = %v delete calls = %d, want a sandbox that failed to start kept for cleanup",
-			result, err, api.deleteCalls)
-	}
+	require.ErrorIs(t, err, providers.ErrPermanent, "result = %+v", result)
+	require.Equal(t, "sb-123", result.ProviderResourceID, "result = %+v", result)
+	require.Equal(t, 0, api.deleteCalls, "result = %+v", result)
 }
 
 func TestSuperserveProvisionMachineReportsASandboxThatDisappears(t *testing.T) {
@@ -605,9 +540,7 @@ func TestSuperserveProvisionMachineRetriesTheDaemonExecWithAFreshToken(t *testin
 		api := newFakeAPI()
 		api.execErrs = []error{apiError{StatusCode: status}}
 		_, err := provisionTestMachine(t, api, uuid.New(), uuid.New(), testMachineProvisioning(t, "", ""), nil)
-		if err != nil {
-			t.Fatalf("%s: provision machine: %v", name, err)
-		}
+		require.NoError(t, err, "%s: provision machine", name)
 		if api.execCalls != 2 || api.activateCalls != 1 || api.execSessions[0].AccessToken != "create-token" ||
 			api.execSessions[1].AccessToken != "token-1" {
 			t.Fatalf("%s: exec calls = %d activate calls = %d sessions = %+v, want one retry with a fresh token",
@@ -619,9 +552,8 @@ func TestSuperserveProvisionMachineRetriesTheDaemonExecWithAFreshToken(t *testin
 	api.execErrs = []error{apiError{StatusCode: http.StatusServiceUnavailable}}
 	api.activateErrs = []error{apiError{StatusCode: http.StatusTooManyRequests}}
 	result, err := provisionTestMachine(t, api, uuid.New(), uuid.New(), testMachineProvisioning(t, "", ""), nil)
-	if err == nil || result.ProviderResourceID != "sb-123" {
-		t.Fatalf("result = %+v error = %v, want the failed retry reported with the owned id", result, err)
-	}
+	require.Error(t, err, "result = %+v", result)
+	require.Equal(t, "sb-123", result.ProviderResourceID, "result = %+v", result)
 }
 
 func TestSuperserveProvisionMachineReportsDaemonLauncherFailures(t *testing.T) {
@@ -645,9 +577,8 @@ func TestSuperserveInspectMachineChecksOwnership(t *testing.T) {
 	installationID := uuid.New()
 	machineID := uuid.New()
 	inspect := func(api *fakeAPI, resourceID string) (string, bool, error) {
-		return newTestProvider(api).InspectMachine(
-			context.Background(), installationID, machineID, executionstore.MachineProvisioningConfig{}, resourceID,
-		)
+		return newTestProvider(api).InspectMachine(context.Background(), installationID, machineID,
+			executionstore.MachineProvisioningConfig{}, resourceID)
 	}
 
 	api := newFakeAPI()
@@ -691,24 +622,18 @@ func TestSuperserveDeleteMachine(t *testing.T) {
 	installationID := uuid.New()
 	machineID := uuid.New()
 	deleteMachine := func(api *fakeAPI, resourceID string) error {
-		return newTestProvider(api).DeleteMachine(
-			context.Background(), installationID, machineID, executionstore.MachineProvisioningConfig{}, resourceID,
-		)
+		return newTestProvider(api).DeleteMachine(context.Background(), installationID, machineID,
+			executionstore.MachineProvisioningConfig{}, resourceID)
 	}
 
-	if err := deleteMachine(newFakeAPI(), ""); err == nil {
-		t.Fatal("delete machine accepted an empty resource id")
-	}
+	require.Error(t, deleteMachine(newFakeAPI(), ""), "delete machine accepted an empty resource id")
 
 	name, err := providers.MachineAllocationName(installationID, machineID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	api := newFakeAPI()
 	api.created = ownedSandbox(t, "sb-123", sandboxStatusFailed, installationID, machineID)
-	if err := deleteMachine(api, "sb-123"); err != nil || api.deletedID != "sb-123" {
-		t.Fatalf("delete owned sandbox error = %v deleted %q", err, api.deletedID)
-	}
+	require.NoError(t, deleteMachine(api, "sb-123"), "delete owned sandbox error")
+	require.Equal(t, "sb-123", api.deletedID, "delete owned sandbox error")
 	if want := []string{"delete-sandbox", "delete-secret"}; !slices.Equal(api.calls, want) ||
 		!slices.Equal(api.deletedSecrets, []string{name}) {
 		t.Fatalf("calls = %v deleted secrets = %v, want the machine token secret deleted after the sandbox",
@@ -717,31 +642,26 @@ func TestSuperserveDeleteMachine(t *testing.T) {
 
 	api = newFakeAPI()
 	api.created = ownedSandbox(t, "sb-123", sandboxStatusActive, uuid.New(), machineID)
-	if err := deleteMachine(api, "sb-123"); err == nil || api.deleteCalls != 0 {
-		t.Fatalf("delete foreign sandbox error = %v delete calls %d, want a refusal", err, api.deleteCalls)
-	}
+	require.Error(t, deleteMachine(api, "sb-123"), "delete foreign sandbox error")
+	require.Equal(t, 0, api.deleteCalls, "delete foreign sandbox error")
 
 	api = newFakeAPI()
 	api.getFound = false
 	api.sandboxes = []sandbox{ownedSandbox(t, "sb-replacement", sandboxStatusActive, installationID, machineID)}
-	if err := deleteMachine(api, "sb-stale"); err != nil || api.deletedID != "sb-replacement" {
-		t.Fatalf("delete by ownership fallback error = %v deleted %q", err, api.deletedID)
-	}
+	require.NoError(t, deleteMachine(api, "sb-stale"), "delete by ownership fallback error")
+	require.Equal(t, "sb-replacement", api.deletedID, "delete by ownership fallback error")
 
 	api = newFakeAPI()
 	api.created = ownedSandbox(t, "sb-123", sandboxStatusActive, installationID, machineID)
 	api.deleteSecretErr = apiError{StatusCode: http.StatusInternalServerError}
-	if err := deleteMachine(api, "sb-123"); err == nil || api.deletedID != "sb-123" {
-		t.Fatalf("delete with a failing secret API error = %v deleted %q, want the sandbox deleted and the error retried",
-			err, api.deletedID)
-	}
+	require.Error(t, deleteMachine(api, "sb-123"), "delete with a failing secret API error")
+	require.Equal(t, "sb-123", api.deletedID, "delete with a failing secret API error")
 
 	api = newFakeAPI()
 	api.getFound = false
-	if err := deleteMachine(api, "sb-gone"); err != nil || api.deleteCalls != 0 || len(api.deletedSecrets) != 1 {
-		t.Fatalf("delete missing sandbox error = %v delete calls %d secrets %v, want only the secret deleted",
-			err, api.deleteCalls, api.deletedSecrets)
-	}
+	require.NoError(t, deleteMachine(api, "sb-gone"), "delete missing sandbox error")
+	require.Equal(t, 0, api.deleteCalls, "delete missing sandbox error")
+	require.Len(t, api.deletedSecrets, 1, "delete missing sandbox error")
 
 	api = newFakeAPI()
 	api.getErrs = []error{errors.New("permission denied")}

@@ -19,21 +19,11 @@ func TestProcessReadCursorAdvancesOnlyForCommittedImplicitResults(t *testing.T) 
 	t.Parallel()
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "read_cursor")
-	process := startRunningProcessForReadTest(
-		t,
-		ctx,
-		fixture,
-		"read_cursor",
-		json.RawMessage(`{"output":"boot","cursor":0,"next_cursor":4,"truncated":false}`),
-	)
+	process := startRunningProcessForReadTest(t, ctx, fixture, "read_cursor",
+		json.RawMessage(`{"output":"boot","cursor":0,"next_cursor":4,"truncated":false}`))
 	assertProcessDefaultOutputCursor(t, ctx, fixture, process.ID, 4)
 
-	implicitToolCallID := createToolCallForProcessActionTest(
-		t,
-		ctx,
-		fixture,
-		"read_cursor_implicit",
-	)
+	implicitToolCallID := createToolCallForProcessActionTest(t, ctx, fixture, "read_cursor_implicit")
 	implicit, err := createProcessActionForTest(
 		ctx,
 		fixture.Store,
@@ -58,18 +48,14 @@ func TestProcessReadCursorAdvancesOnlyForCommittedImplicitResults(t *testing.T) 
 			ID:        implicit.ID,
 		},
 	)
-	if err != nil || !found {
-		t.Fatalf("accept implicit read found=%t err=%v", found, err)
-	}
-	if implicitGrant.DefaultOutputCursor != 4 ||
-		implicitGrant.ProcessState != executionstore.ProcessStateRunning {
-		t.Fatalf("implicit read grant = %+v", implicitGrant)
-	}
+	require.NoError(t, err, "accept implicit read found")
+	require.True(t, found, "accept implicit read found")
+	require.Equal(t, int64(4), implicitGrant.DefaultOutputCursor, "implicit read grant = %+v", implicitGrant)
+	require.Equal(t, executionstore.ProcessStateRunning, implicitGrant.ProcessState, "implicit read grant = %+v",
+		implicitGrant)
 	publicProcessID := publicResourceID(publicid.KindProcess, process.ID)
-	implicitResult := json.RawMessage(
-		`{"process_id":"` + publicProcessID +
-			`","output":"next","cursor":4,"next_cursor":8,"truncated":false}`,
-	)
+	implicitResult := json.RawMessage(`{"process_id":"` + publicProcessID +
+		`","output":"next","cursor":4,"next_cursor":8,"truncated":false}`)
 	applied, err := fixture.Store.Execution().ApplyDaemonProcessAction(
 		ctx,
 		executionstore.CompleteDaemonProcessActionInput{
@@ -81,9 +67,8 @@ func TestProcessReadCursorAdvancesOnlyForCommittedImplicitResults(t *testing.T) 
 			Result:    implicitResult,
 		},
 	)
-	if err != nil || !applied.ToolResultCommitted {
-		t.Fatalf("apply implicit read = %+v err=%v", applied, err)
-	}
+	require.NoError(t, err, "apply implicit read = %+v", applied)
+	require.True(t, applied.ToolResultCommitted, "apply implicit read = %+v", applied)
 	assertProcessDefaultOutputCursor(t, ctx, fixture, process.ID, 8)
 
 	replayed, err := fixture.Store.Execution().ApplyDaemonProcessAction(
@@ -97,19 +82,13 @@ func TestProcessReadCursorAdvancesOnlyForCommittedImplicitResults(t *testing.T) 
 			Result:    implicitResult,
 		},
 	)
-	if err != nil ||
-		!replayed.ToolResultCommitted ||
-		replayed.Action.State != executionstore.ProcessActionStateApplied {
-		t.Fatalf("replay implicit read = %+v err=%v", replayed, err)
-	}
+	require.NoError(t, err, "replay implicit read = %+v", replayed)
+	require.True(t, replayed.ToolResultCommitted, "replay implicit read = %+v", replayed)
+	require.Equal(t, executionstore.ProcessActionStateApplied, replayed.Action.State, "replay implicit read = %+v",
+		replayed)
 	assertProcessDefaultOutputCursor(t, ctx, fixture, process.ID, 8)
 
-	explicitToolCallID := createToolCallForProcessActionTest(
-		t,
-		ctx,
-		fixture,
-		"read_cursor_explicit",
-	)
+	explicitToolCallID := createToolCallForProcessActionTest(t, ctx, fixture, "read_cursor_explicit")
 	explicit, err := createProcessActionForTest(
 		ctx,
 		fixture.Store,
@@ -136,10 +115,8 @@ func TestProcessReadCursorAdvancesOnlyForCommittedImplicitResults(t *testing.T) 
 	); err != nil || !found {
 		t.Fatalf("accept explicit read found=%t err=%v", found, err)
 	}
-	explicitResult := json.RawMessage(
-		`{"process_id":"` + publicProcessID +
-			`","output":"allbytes","cursor":0,"next_cursor":8,"truncated":false}`,
-	)
+	explicitResult := json.RawMessage(`{"process_id":"` + publicProcessID +
+		`","output":"allbytes","cursor":0,"next_cursor":8,"truncated":false}`)
 	if application, err := fixture.Store.Execution().ApplyDaemonProcessAction(
 		ctx,
 		executionstore.CompleteDaemonProcessActionInput{
@@ -157,29 +134,20 @@ func TestProcessReadCursorAdvancesOnlyForCommittedImplicitResults(t *testing.T) 
 
 	exitCode := 7
 	endedAt := fixture.Now.Add(10 * time.Second)
-	if _, err := fixture.Store.Execution().CompleteDaemonProcess(
-		ctx,
-		executionstore.CompleteDaemonProcessInput{
-			ProjectID:          testProjectID,
-			AgentID:            fixture.AgentID,
-			ID:                 process.ID,
-			Authority:          fixture.authority(),
-			State:              executionstore.ProcessStateExited,
-			ExitCode:           &exitCode,
-			StateReasonCode:    "command_failed",
-			StateReasonMessage: "command exited with status 7",
-			SourceEndedAt:      endedAt,
-		},
-	); err != nil {
-		t.Fatal(err)
-	}
+	_, err = fixture.Store.Execution().CompleteDaemonProcess(ctx, executionstore.CompleteDaemonProcessInput{
+		ProjectID:          testProjectID,
+		AgentID:            fixture.AgentID,
+		ID:                 process.ID,
+		Authority:          fixture.authority(),
+		State:              executionstore.ProcessStateExited,
+		ExitCode:           &exitCode,
+		StateReasonCode:    "command_failed",
+		StateReasonMessage: "command exited with status 7",
+		SourceEndedAt:      endedAt,
+	})
+	require.NoError(t, err)
 	assertProcessDefaultOutputCursor(t, ctx, fixture, process.ID, 8)
-	terminalToolCallID := createToolCallForProcessActionTest(
-		t,
-		ctx,
-		fixture,
-		"read_cursor_terminal",
-	)
+	terminalToolCallID := createToolCallForProcessActionTest(t, ctx, fixture, "read_cursor_terminal")
 	terminalRead, err := createProcessActionForTest(
 		ctx,
 		fixture.Store,
@@ -204,17 +172,13 @@ func TestProcessReadCursorAdvancesOnlyForCommittedImplicitResults(t *testing.T) 
 			ID:        terminalRead.ID,
 		},
 	)
-	if err != nil || !found {
-		t.Fatalf("accept terminal read found=%t err=%v", found, err)
-	}
-	if terminalGrant.ProcessState != executionstore.ProcessStateExited ||
-		terminalGrant.DefaultOutputCursor != 8 {
-		t.Fatalf("terminal read grant = %+v", terminalGrant)
-	}
-	terminalObservation := json.RawMessage(
-		`{"process_id":"` + publicProcessID +
-			`","state":"running","output":"tail","cursor":8,"next_cursor":12,"truncated":false,"done":false}`,
-	)
+	require.NoError(t, err, "accept terminal read found")
+	require.True(t, found, "accept terminal read found")
+	require.Equal(t, executionstore.ProcessStateExited, terminalGrant.ProcessState, "terminal read grant = %+v",
+		terminalGrant)
+	require.Equal(t, int64(8), terminalGrant.DefaultOutputCursor, "terminal read grant = %+v", terminalGrant)
+	terminalObservation := json.RawMessage(`{"process_id":"` + publicProcessID +
+		`","state":"running","output":"tail","cursor":8,"next_cursor":12,"truncated":false,"done":false}`)
 	if application, err := fixture.Store.Execution().ApplyDaemonProcessAction(
 		ctx,
 		executionstore.CompleteDaemonProcessActionInput{
@@ -230,20 +194,9 @@ func TestProcessReadCursorAdvancesOnlyForCommittedImplicitResults(t *testing.T) 
 	}
 	assertProcessDefaultOutputCursor(t, ctx, fixture, process.ID, 12)
 
-	toolCall, err := fixture.Store.Execution().GetToolCall(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		terminalToolCallID,
-	)
+	toolCall, err := fixture.Store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, terminalToolCallID)
 	require.NoError(t, err)
-	completed := completedToolCallForTest(
-		t,
-		fixture.Store,
-		fixture.AgentID,
-		toolCall.TurnID,
-		terminalToolCallID,
-	)
+	completed := completedToolCallForTest(t, fixture.Store, fixture.AgentID, toolCall.TurnID, terminalToolCallID)
 	var parts []struct {
 		Type  string `json:"type"`
 		Value struct {
@@ -268,21 +221,11 @@ func TestLateImplicitReadDoesNotAdvanceCursorWhenAnotherResultWon(t *testing.T) 
 	t.Parallel()
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "read_cursor_result_race")
-	process := startRunningProcessForReadTest(
-		t,
-		ctx,
-		fixture,
-		"read_cursor_result_race",
-		json.RawMessage(`{"output":"boot","cursor":0,"next_cursor":4,"truncated":false}`),
-	)
+	process := startRunningProcessForReadTest(t, ctx, fixture, "read_cursor_result_race",
+		json.RawMessage(`{"output":"boot","cursor":0,"next_cursor":4,"truncated":false}`))
 	assertProcessDefaultOutputCursor(t, ctx, fixture, process.ID, 4)
 
-	toolCallID := createToolCallForProcessActionTest(
-		t,
-		ctx,
-		fixture,
-		"read_cursor_result_race_action",
-	)
+	toolCallID := createToolCallForProcessActionTest(t, ctx, fixture, "read_cursor_result_race_action")
 	action, err := createProcessActionForTest(
 		ctx,
 		fixture.Store,
@@ -309,13 +252,7 @@ func TestLateImplicitReadDoesNotAdvanceCursorWhenAnotherResultWon(t *testing.T) 
 	); err != nil || !found {
 		t.Fatalf("accept implicit read found=%t err=%v", found, err)
 	}
-	forceToolCallResultForTest(
-		t,
-		ctx,
-		fixture.Store,
-		testProjectID,
-		fixture.AgentID,
-		toolCallID,
+	forceToolCallResultForTest(t, ctx, fixture.Store, testProjectID, fixture.AgentID, toolCallID,
 		executionstore.ToolResultOutcomeCanceled,
 		json.RawMessage(`{"reason":"canceled before the read report arrived"}`))
 
@@ -328,42 +265,26 @@ func TestLateImplicitReadDoesNotAdvanceCursorWhenAnotherResultWon(t *testing.T) 
 			ProcessID: process.ID,
 			ID:        action.ID,
 			Authority: fixture.authority(),
-			Result: json.RawMessage(
-				`{"process_id":"` + publicProcessID +
-					`","output":"next","cursor":4,"next_cursor":8,"truncated":false}`,
-			),
+			Result: json.RawMessage(`{"process_id":"` + publicProcessID +
+				`","output":"next","cursor":4,"next_cursor":8,"truncated":false}`),
 		},
 	)
 	require.NoError(t, err)
-	if application.ToolResultCommitted ||
-		application.Action.State != executionstore.ProcessActionStateApplied {
-		t.Fatalf("late implicit read application = %+v", application)
-	}
+	require.False(t, application.ToolResultCommitted, "late implicit read application = %+v", application)
+	require.Equal(t, executionstore.ProcessActionStateApplied, application.Action.State,
+		"late implicit read application = %+v", application)
 	assertProcessDefaultOutputCursor(t, ctx, fixture, process.ID, 4)
 
-	toolCall, err := fixture.Store.Execution().GetToolCall(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		toolCallID,
-	)
+	toolCall, err := fixture.Store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, toolCallID)
 	require.NoError(t, err)
-	if toolCall.Outcome != executionstore.ToolResultOutcomeCanceled {
-		t.Fatalf("winning tool call outcome = %q, want canceled", toolCall.Outcome)
-	}
+	require.Equal(t, executionstore.ToolResultOutcomeCanceled, toolCall.Outcome, "winning tool call outcome")
 }
 
 func TestFastTerminalResultAdvancesInitialOutputCursor(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "fast_terminal_cursor")
-	toolCallID := createToolCallForProcessTest(
-		t,
-		ctx,
-		fixture,
-		"fast_terminal_cursor",
-		"run_command",
-	)
+	toolCallID := createToolCallForProcessTest(t, ctx, fixture, "fast_terminal_cursor", "run_command")
 	process, err := startProcessForTest(
 		ctx,
 		fixture.Store,
@@ -380,15 +301,7 @@ func TestFastTerminalResultAdvancesInitialOutputCursor(t *testing.T) {
 		},
 	)
 	require.NoError(t, err)
-	if _, found, err := acceptDaemonProcessForTest(
-		ctx,
-		fixture.Store,
-		fixture.OrgID,
-		fixture.MachineID,
-		fixture.RuntimeID,
-		process.ID); err != nil || !found {
-		t.Fatalf("accept process found=%t err=%v", found, err)
-	}
+	fixture.mustAcceptProcess(t, ctx, process.ID)
 	exitCode := 0
 	input := executionstore.CompleteDaemonProcessInput{
 		ProjectID:       testProjectID,
@@ -402,14 +315,12 @@ func TestFastTerminalResultAdvancesInitialOutputCursor(t *testing.T) {
 		SourceEndedAt:   fixture.Now.Add(2 * time.Second),
 	}
 	first, err := fixture.Store.Execution().CompleteDaemonProcess(ctx, input)
-	if err != nil || !first.ToolResultCommitted {
-		t.Fatalf("complete fast process = %+v err=%v", first, err)
-	}
+	require.NoError(t, err, "complete fast process = %+v", first)
+	require.True(t, first.ToolResultCommitted, "complete fast process = %+v", first)
 	assertProcessDefaultOutputCursor(t, ctx, fixture, process.ID, 5)
 	replayed, err := fixture.Store.Execution().CompleteDaemonProcess(ctx, input)
-	if err != nil || !replayed.ToolResultCommitted {
-		t.Fatalf("replay fast process = %+v err=%v", replayed, err)
-	}
+	require.NoError(t, err, "replay fast process = %+v", replayed)
+	require.True(t, replayed.ToolResultCommitted, "replay fast process = %+v", replayed)
 	assertProcessDefaultOutputCursor(t, ctx, fixture, process.ID, 5)
 }
 
@@ -417,21 +328,9 @@ func TestImplicitReadObservationBeforeGrantedCursorIsRejected(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "invalid_read_cursor")
-	process := startRunningProcessForReadTest(
-		t,
-		ctx,
-		fixture,
-		"invalid_read_cursor",
-		json.RawMessage(
-			`{"output":"boot","cursor":0,"next_cursor":4,"truncated":false}`,
-		),
-	)
-	toolCallID := createToolCallForProcessActionTest(
-		t,
-		ctx,
-		fixture,
-		"invalid_read_cursor_action",
-	)
+	process := startRunningProcessForReadTest(t, ctx, fixture, "invalid_read_cursor",
+		json.RawMessage(`{"output":"boot","cursor":0,"next_cursor":4,"truncated":false}`))
+	toolCallID := createToolCallForProcessActionTest(t, ctx, fixture, "invalid_read_cursor_action")
 	action, err := createProcessActionForTest(
 		ctx,
 		fixture.Store,
@@ -456,12 +355,9 @@ func TestImplicitReadObservationBeforeGrantedCursorIsRejected(t *testing.T) {
 			ID:        action.ID,
 		},
 	)
-	if err != nil || !found {
-		t.Fatalf("accept read found=%t err=%v", found, err)
-	}
-	if grant.DefaultOutputCursor != 4 {
-		t.Fatalf("implicit read grant cursor = %d, want 4", grant.DefaultOutputCursor)
-	}
+	require.NoError(t, err, "accept read found")
+	require.True(t, found, "accept read found")
+	require.Equal(t, int64(4), grant.DefaultOutputCursor, "implicit read grant cursor")
 	publicProcessID := publicResourceID(publicid.KindProcess, process.ID)
 	application, err := fixture.Store.Execution().ApplyDaemonProcessAction(
 		ctx,
@@ -471,10 +367,8 @@ func TestImplicitReadObservationBeforeGrantedCursorIsRejected(t *testing.T) {
 			ProcessID: process.ID,
 			ID:        action.ID,
 			Authority: fixture.authority(),
-			Result: json.RawMessage(
-				`{"process_id":"` + publicProcessID +
-					`","output":"boot","cursor":0,"next_cursor":4,"truncated":false}`,
-			),
+			Result: json.RawMessage(`{"process_id":"` + publicProcessID +
+				`","output":"boot","cursor":0,"next_cursor":4,"truncated":false}`),
 		},
 	)
 	require.NoError(t, err)
@@ -490,38 +384,24 @@ func TestFailedTerminalReadPreservesProcessFactsAndCursor(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "read_output_unavailable")
-	process := startRunningProcessForReadTest(
-		t,
-		ctx,
-		fixture,
-		"read_output_unavailable",
-		json.RawMessage(`{"output":"","cursor":0,"next_cursor":0,"truncated":false}`),
-	)
+	process := startRunningProcessForReadTest(t, ctx, fixture, "read_output_unavailable",
+		json.RawMessage(`{"output":"","cursor":0,"next_cursor":0,"truncated":false}`))
 	exitCode := 9
 	endedAt := fixture.Now.Add(3 * time.Second)
-	if _, err := fixture.Store.Execution().CompleteDaemonProcess(
-		ctx,
-		executionstore.CompleteDaemonProcessInput{
-			ProjectID:          testProjectID,
-			AgentID:            fixture.AgentID,
-			ID:                 process.ID,
-			Authority:          fixture.authority(),
-			State:              executionstore.ProcessStateExited,
-			ExitCode:           &exitCode,
-			StateReasonCode:    "command_failed",
-			StateReasonMessage: "command exited with status 9",
-			SourceEndedAt:      endedAt,
-		},
-	); err != nil {
-		t.Fatal(err)
-	}
+	_, err := fixture.Store.Execution().CompleteDaemonProcess(ctx, executionstore.CompleteDaemonProcessInput{
+		ProjectID:          testProjectID,
+		AgentID:            fixture.AgentID,
+		ID:                 process.ID,
+		Authority:          fixture.authority(),
+		State:              executionstore.ProcessStateExited,
+		ExitCode:           &exitCode,
+		StateReasonCode:    "command_failed",
+		StateReasonMessage: "command exited with status 9",
+		SourceEndedAt:      endedAt,
+	})
+	require.NoError(t, err)
 
-	toolCallID := createToolCallForProcessActionTest(
-		t,
-		ctx,
-		fixture,
-		"read_output_unavailable_action",
-	)
+	toolCallID := createToolCallForProcessActionTest(t, ctx, fixture, "read_output_unavailable_action")
 	action, err := createProcessActionForTest(
 		ctx,
 		fixture.Store,
@@ -558,29 +438,16 @@ func TestFailedTerminalReadPreservesProcessFactsAndCursor(t *testing.T) {
 		StateReasonMessage: "the retained output file is missing",
 	}
 	first, err := fixture.Store.Execution().FailDaemonProcessAction(ctx, input)
-	if err != nil || !first.ToolResultCommitted {
-		t.Fatalf("fail terminal read = %+v err=%v", first, err)
-	}
+	require.NoError(t, err, "fail terminal read = %+v", first)
+	require.True(t, first.ToolResultCommitted, "fail terminal read = %+v", first)
 	replayed, err := fixture.Store.Execution().FailDaemonProcessAction(ctx, input)
-	if err != nil || !replayed.ToolResultCommitted {
-		t.Fatalf("replay failed terminal read = %+v err=%v", replayed, err)
-	}
+	require.NoError(t, err, "replay failed terminal read = %+v", replayed)
+	require.True(t, replayed.ToolResultCommitted, "replay failed terminal read = %+v", replayed)
 	assertProcessDefaultOutputCursor(t, ctx, fixture, process.ID, 0)
 
-	toolCall, err := fixture.Store.Execution().GetToolCall(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		toolCallID,
-	)
+	toolCall, err := fixture.Store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, toolCallID)
 	require.NoError(t, err)
-	completed := completedToolCallForTest(
-		t,
-		fixture.Store,
-		fixture.AgentID,
-		toolCall.TurnID,
-		toolCallID,
-	)
+	completed := completedToolCallForTest(t, fixture.Store, fixture.AgentID, toolCall.TurnID, toolCallID)
 	var parts []struct {
 		Type  string `json:"type"`
 		Value struct {
@@ -614,13 +481,7 @@ func startRunningProcessForReadTest(
 	result json.RawMessage,
 ) executionstore.ProcessRecord {
 	t.Helper()
-	toolCallID := createToolCallForProcessTest(
-		t,
-		ctx,
-		fixture,
-		name+"_process",
-		"run_command",
-	)
+	toolCallID := createToolCallForProcessTest(t, ctx, fixture, name+"_process", "run_command")
 	process, err := startProcessForTest(
 		ctx,
 		fixture.Store,
@@ -637,30 +498,17 @@ func startRunningProcessForReadTest(
 		},
 	)
 	require.NoError(t, err)
-	if _, found, err := acceptDaemonProcessForTest(
-		ctx,
-		fixture.Store,
-		fixture.OrgID,
-		fixture.MachineID,
-		fixture.RuntimeID,
-		process.ID); err != nil || !found {
-		t.Fatalf("accept process found=%t err=%v", found, err)
-	}
-	application, err := fixture.Store.Execution().MarkProcessStarted(
-		ctx,
-		executionstore.MarkProcessStartedInput{
-			ProjectID:       testProjectID,
-			AgentID:         fixture.AgentID,
-			ID:              process.ID,
-			Authority:       fixture.authority(),
-			Result:          result,
-			SourceStartedAt: fixture.Now.Add(2 * time.Second),
-		},
-	)
+	fixture.mustAcceptProcess(t, ctx, process.ID)
+	application, err := fixture.Store.Execution().MarkProcessStarted(ctx, executionstore.MarkProcessStartedInput{
+		ProjectID:       testProjectID,
+		AgentID:         fixture.AgentID,
+		ID:              process.ID,
+		Authority:       fixture.authority(),
+		Result:          result,
+		SourceStartedAt: fixture.Now.Add(2 * time.Second),
+	})
 	require.NoError(t, err)
-	if !application.ToolResultCommitted {
-		t.Fatalf("started process result was not committed: %+v", application)
-	}
+	require.True(t, application.ToolResultCommitted, "started process result was not committed: %+v", application)
 	return application.Process
 }
 
@@ -672,18 +520,7 @@ func assertProcessDefaultOutputCursor(
 	want int64,
 ) {
 	t.Helper()
-	process, err := fixture.Store.Execution().GetProcess(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		processID,
-	)
+	process, err := fixture.Store.Execution().GetProcess(ctx, testProjectID, fixture.AgentID, processID)
 	require.NoError(t, err)
-	if process.DefaultOutputCursor != want {
-		t.Fatalf(
-			"process default output cursor = %d, want %d",
-			process.DefaultOutputCursor,
-			want,
-		)
-	}
+	require.Equal(t, want, process.DefaultOutputCursor, "process default output cursor")
 }

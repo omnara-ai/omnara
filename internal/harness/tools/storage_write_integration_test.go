@@ -22,6 +22,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/memorystore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
+	"github.com/stretchr/testify/require"
 )
 
 func TestWriteMemoryWithoutMachine(t *testing.T) {
@@ -32,9 +33,7 @@ func TestWriteMemoryWithoutMachine(t *testing.T) {
 		OrgID: toolsTestOrgID, ProjectID: toolsTestProjectID, Principal: toolsTestUserPrincipal(fixture.User.ID),
 	}
 	store, err := memories.Resolve(ctx, scope.ProjectID, "engineering")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	source := strings.ReplaceAll(fixture.AgentConfig.Source, "access: read\n", "access: read_write\n")
 	compiled := compileToolsAgentYAMLResolved(t, ctx, fixture.Store, fixture.User.ID, source)
 	config, err := fixture.Store.Execution().CreateAgentConfig(ctx, executionstore.CreateAgentConfigInput{
@@ -42,15 +41,11 @@ func TestWriteMemoryWithoutMachine(t *testing.T) {
 		ConfiguredModelID: parseConfiguredModelID(t, compiled), CompiledDefinition: compiled.CanonicalJSON,
 		EffectiveDefinitionHash: compiled.Hash,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	agent, err := fixture.Store.Execution().CreateAgentFixture(ctx, executionstore.AgentFixtureInput{
 		ProjectID: scope.ProjectID, CurrentConfigID: config.ID,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	call := asyncToolContext{Executor: Executor{Store: fixture.Store}, Turn: fixture.turn()}
 	call.Turn.AgentID = agent.ID
 	write := func(request map[string]any) (string, error) {
@@ -91,18 +86,13 @@ func TestWriteMemoryWithoutMachine(t *testing.T) {
 	toolPath := os.Getenv("PATH")
 	t.Setenv("PATH", t.TempDir())
 	first, err := write(map[string]any{"path": path, "content": "é😀", "append": true})
-	if err != nil || first != blobstore.ContentDigest([]byte("é😀")) {
-		t.Fatalf("create: %s, %v", first, err)
-	}
+	require.NoError(t, err, "create")
+	require.Equal(t, blobstore.ContentDigest([]byte("é😀")), first, "create")
 	second, err := write(map[string]any{"path": path, "content": " tail", "append": true, "force": true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	check("é😀 tail")
 	_, err = write(map[string]any{"path": path, "script": "d", "force": true})
-	if !errors.Is(err, errFileToolUnavailable) {
-		t.Fatalf("disabled scripted edit: %v", err)
-	}
+	require.ErrorIs(t, err, errFileToolUnavailable, "disabled scripted edit: %v", err)
 	check("é😀 tail")
 	t.Setenv("PATH", toolPath)
 	for _, input := range []map[string]any{
@@ -141,37 +131,30 @@ func TestWriteMemoryWithoutMachine(t *testing.T) {
 		t.Fatalf("parallel append content: %q, %d wins, %v", content, wins, err)
 	}
 	if runtime.GOOS == "linux" || runtime.GOOS == "windows" {
-		if _, err := write(map[string]any{"path": path, "script": "s/tail[AB]+/done/", "force": true}); err != nil {
-			t.Fatal(err)
-		}
+		_, err := write(map[string]any{"path": path, "script": "s/tail[AB]+/done/", "force": true})
+		require.NoError(t, err)
 		check("é😀 done")
 		for _, script := range []string{"s/[//", "r /etc/passwd", "s/done/secret/e", "s/done/\\x00/", "s/done/\\xFF/", "Q1"} {
-			if _, err := write(map[string]any{"path": path, "script": script, "force": true}); err == nil {
-				t.Fatalf("invalid script accepted: %q", script)
-			}
+			_, err := write(map[string]any{"path": path, "script": script, "force": true})
+			require.Error(t, err, "invalid script accepted: %q", script)
 			check("é😀 done")
 		}
 	}
-	if _, err := write(map[string]any{"path": "/memory/engineering/empty.txt", "content": ""}); err != nil {
-		t.Fatal(err)
-	}
+	_, err = write(map[string]any{"path": "/memory/engineering/empty.txt", "content": ""})
+	require.NoError(t, err)
 	private, err := memories.Create(ctx, scope, "private", "", agentconfig.MemoryStoreAccessReadWrite)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := write(map[string]any{
+	require.NoError(t, err)
+	_, err = write(map[string]any{
 		"path": "/memory/" + private.Name + "/note.txt", "content": "x",
-	}); !storeerr.IsNotFound(err) {
-		t.Fatalf("unattached store write: %v", err)
-	}
+	})
+	require.True(t, storeerr.IsNotFound(err), "unattached store write: %v", err)
 	for _, name := range []string{private.Name, "nonexistent"} {
 		_, err := write(map[string]any{
 			"path": "/memory/" + name + "/note.txt", "content": "x", "append": true, "force": true,
 		})
-		if !storeerr.IsNotFound(err) || err.Error() != "memory store is unavailable: not found" ||
-			storeerr.FileErrorCode(err) != "" {
-			t.Fatalf("unavailable store %s: %v", name, err)
-		}
+		require.True(t, storeerr.IsNotFound(err), "unavailable store %s: %v", name, err)
+		require.Equal(t, "memory store is unavailable: not found", err.Error(), "unavailable store %s: %v", name, err)
+		require.Empty(t, storeerr.FileErrorCode(err), "unavailable store %s: %v", name, err)
 	}
 	call.Turn.AgentID = fixture.Agent.ID
 	if _, err := write(map[string]any{
@@ -182,9 +165,8 @@ func TestWriteMemoryWithoutMachine(t *testing.T) {
 	}
 	call.Turn.AgentID = agent.ID
 	agentAccess := agentconfig.MemoryStoreAccessRead
-	if _, err := memories.Update(ctx, scope, store.ID, nil, &agentAccess); err != nil {
-		t.Fatal(err)
-	}
+	_, err = memories.Update(ctx, scope, store.ID, nil, &agentAccess)
+	require.NoError(t, err)
 	if _, err := write(map[string]any{
 		"path": path, "content": "x", "force": true,
 	}); !errors.Is(err, storeerr.ErrConflict) || storeerr.FileErrorCode(err) != "file_read_only" {
@@ -194,9 +176,7 @@ func TestWriteMemoryWithoutMachine(t *testing.T) {
 
 func TestEditFileTextLimits(t *testing.T) {
 	setupSandbox(t)
-	if err := CheckScriptEditSupport(t.Context()); err != nil {
-		t.Fatalf("file tool support: %v", err)
-	}
+	require.NoError(t, CheckScriptEditSupport(t.Context()), "file tool support")
 	for _, test := range []struct {
 		name, script, input, want string
 		failure                   string
@@ -258,7 +238,6 @@ func TestEditFileTextLimits(t *testing.T) {
 		script = "y/x/y/"
 	}
 	output, err := editFileText(ctx, large, script)
-	if err != nil || !bytes.Equal(output, bytes.Repeat([]byte("y"), len(large))) {
-		t.Fatalf("maximum file transform: %v", err)
-	}
+	require.NoError(t, err, "maximum file transform")
+	require.True(t, bytes.Equal(output, bytes.Repeat([]byte("y"), len(large))), "maximum file transform")
 }

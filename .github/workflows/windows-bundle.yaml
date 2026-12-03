@@ -2,6 +2,11 @@ name: Build Windows bundle
 
 on:
   workflow_call:
+    inputs:
+      mcp-registry-snapshot:
+        description: Bundle this MCP registry snapshot instead of fetching the public registry.
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -35,7 +40,9 @@ jobs:
 
       - name: Build native executables and embedded dashboard
         shell: powershell
-        run: .\deploy\windows\Build-Windows.ps1 -OutputDirectory "$env:RUNNER_TEMP\omnara-windows-bundle\bin"
+        env:
+          MCP_REGISTRY_SNAPSHOT: ${{ inputs.mcp-registry-snapshot }}
+        run: .\deploy\windows\Build-Windows.ps1 -OutputDirectory "$env:RUNNER_TEMP\omnara-windows-bundle\bin" -McpRegistrySnapshot "$env:MCP_REGISTRY_SNAPSHOT"
 
       - name: Package download
         # Current .NET writes portable ZIP paths; Windows PowerShell uses legacy backslashes.

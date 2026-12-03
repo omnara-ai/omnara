@@ -14,6 +14,7 @@ import (
 )
 
 func TestExecutionBatchConsumption(t *testing.T) {
+	t.Parallel()
 	f, a, lease := commandFixture(t)
 	u, h := f.handle(t, a)
 	receiveCommand(t, h, "queued", "initial")
@@ -88,6 +89,7 @@ func TestExecutionBatchConsumption(t *testing.T) {
 }
 
 func TestExecutionSteeringAcrossPreparationAndRetry(t *testing.T) {
+	t.Parallel()
 	f, a, lease := commandFixture(t)
 	u, h := f.handle(t, a)
 	initial := receiveCommand(t, h, "queued", "initial")

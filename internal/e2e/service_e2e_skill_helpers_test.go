@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/testutil"
+	"github.com/stretchr/testify/require"
 )
 
 func buildSkillTarGz(t *testing.T, skillName, canaryToken string) []byte {
@@ -32,19 +33,12 @@ func buildSkillTarGz(t *testing.T, skillName, canaryToken string) []byte {
 	tw := tar.NewWriter(gz)
 	for name, body := range files {
 		hdr := &tar.Header{Name: name, Mode: 0o644, Size: int64(len(body)), Typeflag: tar.TypeReg}
-		if err := tw.WriteHeader(hdr); err != nil {
-			t.Fatalf("skill tar header %q: %v", name, err)
-		}
-		if _, err := tw.Write([]byte(body)); err != nil {
-			t.Fatalf("skill tar write %q: %v", name, err)
-		}
+		require.NoError(t, tw.WriteHeader(hdr), "skill tar header %q", name)
+		_, err := tw.Write([]byte(body))
+		require.NoError(t, err, "skill tar write %q", name)
 	}
-	if err := tw.Close(); err != nil {
-		t.Fatalf("skill tar close: %v", err)
-	}
-	if err := gz.Close(); err != nil {
-		t.Fatalf("skill gzip close: %v", err)
-	}
+	require.NoError(t, tw.Close(), "skill tar close")
+	require.NoError(t, gz.Close(), "skill gzip close")
 	return buf.Bytes()
 }
 
@@ -61,59 +55,38 @@ func (p *deterministicProject) uploadProjectSkill(
 	ownerHeader.Set("Content-Disposition", `form-data; name="owner"`)
 	ownerHeader.Set("Content-Type", "application/json")
 	owner, err := writer.CreatePart(ownerHeader)
-	if err != nil {
-		t.Fatalf("create multipart owner: %v", err)
-	}
+	require.NoError(t, err, "create multipart owner")
 	ownerJSON := `{"kind":"project","project_id":"` + p.projectID + `"}`
-	if _, err := owner.Write([]byte(ownerJSON)); err != nil {
-		t.Fatalf("write multipart owner: %v", err)
-	}
+	_, err = owner.Write([]byte(ownerJSON))
+	require.NoError(t, err, "write multipart owner")
 	part, err := writer.CreateFormFile("archive", skillName+".tar.gz")
-	if err != nil {
-		t.Fatalf("create multipart archive part: %v", err)
-	}
-	if _, err := part.Write(archive); err != nil {
-		t.Fatalf("write multipart archive: %v", err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("close multipart writer: %v", err)
-	}
+	require.NoError(t, err, "create multipart archive part")
+	_, err = part.Write(archive)
+	require.NoError(t, err, "write multipart archive")
+	require.NoError(t, writer.Close(), "close multipart writer")
 	orgPath := strings.Split(p.projectPath, "/projects/")[0]
 	req, err := p.env.newAPIRequest(ctx, http.MethodPost, orgPath+"/skills", &body)
-	if err != nil {
-		t.Fatalf("new upload request: %v", err)
-	}
+	require.NoError(t, err, "new upload request")
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	req.Header.Set("Authorization", "Bearer "+p.adminToken)
 	req.Header.Set("Idempotency-Key", "idem-"+idemSeed+"-skill")
 	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("upload skill: %v", err)
-	}
+	require.NoError(t, err, "upload skill")
 	defer resp.Body.Close()
 	data, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatalf("read upload response: %v", err)
-	}
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("upload skill status=%d body=%s", resp.StatusCode, string(data))
-	}
+	require.NoError(t, err, "read upload response")
+	require.Equal(t, http.StatusCreated, resp.StatusCode, "upload skill status body=%s", string(data))
 	var out map[string]any
-	if err := json.Unmarshal(data, &out); err != nil {
-		t.Fatalf("decode upload response: %v body=%s", err, string(data))
-	}
+	require.NoError(t, json.Unmarshal(data, &out), "decode upload response body=%s", string(data))
 	id, ok := out["id"].(string)
-	if !ok || id == "" {
-		t.Fatalf("upload response missing id: %s", string(data))
-	}
+	require.True(t, ok, "upload response missing id: %s", string(data))
+	require.NotEmpty(t, id, "upload response missing id: %s", string(data))
 	revisionID, ok := out["revision_id"].(string)
-	if !ok || revisionID == "" {
-		t.Fatalf("upload response missing revision_id: %s", string(data))
-	}
+	require.True(t, ok, "upload response missing revision_id: %s", string(data))
+	require.NotEmpty(t, revisionID, "upload response missing revision_id: %s", string(data))
 	revision, ok := out["revision"].(float64)
-	if !ok || revision < 1 {
-		t.Fatalf("upload response missing revision: %s", string(data))
-	}
+	require.True(t, ok, "upload response missing revision: %s", string(data))
+	require.GreaterOrEqual(t, revision, float64(1), "upload response missing revision: %s", string(data))
 	return uploadedProjectSkill{ID: id, RevisionID: revisionID, Revision: int(revision)}
 }
 
@@ -154,10 +127,8 @@ func (p *deterministicProject) updateAgentProfileConfigWithMachineAndSkill(
 	}
 	sourceYAML := strings.Join(lines, "\n") + "\n"
 	sum := sha256.Sum256([]byte(sourceYAML))
-	config := p.env.requestJSON(
-		t, ctx, http.MethodPost, p.projectPath+"/agent-configs",
-		map[string]any{"source_format": "yaml", "source": sourceYAML}, "", p.adminToken, http.StatusCreated,
-	)
+	config := p.env.requestJSON(t, ctx, http.MethodPost, p.projectPath+"/agent-configs",
+		map[string]any{"source_format": "yaml", "source": sourceYAML}, "", p.adminToken, http.StatusCreated)
 	updated := p.env.requestJSON(
 		t,
 		ctx,

@@ -18,12 +18,8 @@ import (
 
 func TestStructuredToolResultKeepsEmptyObject(t *testing.T) {
 	parts, err := ToolResultContentParts(json.RawMessage(`{}`))
-	if err != nil {
-		t.Fatalf("convert empty object tool result: %v", err)
-	}
-	if string(parts) != `[{"type":"structured_data","value":{}}]` {
-		t.Fatalf("empty object tool result = %s", parts)
-	}
+	require.NoError(t, err, "convert empty object tool result")
+	require.Equal(t, `[{"type":"structured_data","value":{}}]`, string(parts), "empty object tool result = %s", parts)
 }
 
 func TestCommandTerminalToolResultUsesCanonicalProcessID(t *testing.T) {
@@ -45,11 +41,7 @@ func TestCommandTerminalToolResultUsesCanonicalProcessID(t *testing.T) {
 			input: json.RawMessage(`{"cursor":3,"done":true,"next_cursor":9}`),
 			want:  `{"done":true,"next_offset_byte":9,"offset_byte":3,"process_id":"` + publicProcessID + `"}`,
 		},
-		{
-			name:  "empty object",
-			input: json.RawMessage(`{}`),
-			want:  `{"process_id":"` + publicProcessID + `"}`,
-		},
+		{name: "empty object", input: json.RawMessage(`{}`), want: `{"process_id":"` + publicProcessID + `"}`},
 		{name: "array", input: json.RawMessage(`["done"]`), wantFail: true},
 		{name: "string", input: json.RawMessage(`"done"`), wantFail: true},
 		{name: "invalid", input: json.RawMessage(`{"done":true`), wantFail: true},
@@ -58,17 +50,11 @@ func TestCommandTerminalToolResultUsesCanonicalProcessID(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := commandTerminalToolResult(processID, tt.input)
 			if tt.wantFail {
-				if err == nil {
-					t.Fatalf("commandTerminalToolResult succeeded, want failure")
-				}
+				require.Error(t, err, "commandTerminalToolResult succeeded, want failure")
 				return
 			}
-			if err != nil {
-				t.Fatalf("commandTerminalToolResult: %v", err)
-			}
-			if string(got) != tt.want {
-				t.Fatalf("result = %s, want %s", got, tt.want)
-			}
+			require.NoError(t, err, "commandTerminalToolResult")
+			require.Equal(t, tt.want, string(got), "result = %s", got)
 		})
 	}
 }
@@ -79,19 +65,12 @@ func TestStartedProcessToolResultKeepsProcessFactsAuthoritative(t *testing.T) {
 		ID:            uuid.New(),
 		State:         ProcessStateRunning,
 	}
-	result, err := processresult.Started(
-		process.resultFacts(),
-		json.RawMessage(
-			`{"state":"exited","command":"other","next_action":"stop","output":"ready","cursor":0,"next_cursor":5}`,
-		),
-	)
-	if err != nil {
-		t.Fatalf("startedProcessToolResult: %v", err)
-	}
+	result, err := processresult.Started(process.resultFacts(), json.RawMessage(
+		`{"state":"exited","command":"other","next_action":"stop","output":"ready","cursor":0,"next_cursor":5}`,
+	))
+	require.NoError(t, err, "startedProcessToolResult")
 	var body map[string]any
-	if err := json.Unmarshal(result, &body); err != nil {
-		t.Fatalf("decode started process result: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(result, &body), "decode started process result")
 	if body["state"] != string(ProcessStateRunning) ||
 		body["command"] != nil ||
 		body["next_action"] != nil ||
@@ -150,9 +129,8 @@ func TestFileTransferToolResultContentParts(t *testing.T) {
 						State:    ProcessStateExited,
 						ExitCode: &exitCode,
 					}
-					outcome, got, err := fileTransferToolResultContentParts(
-						context.Background(), dbsqlc.New(memoryTransferNameDB{}), process, result,
-					)
+					outcome, got, err := fileTransferToolResultContentParts(context.Background(),
+						dbsqlc.New(memoryTransferNameDB{}), process, result)
 					require.NoError(t, err)
 					if tc.wantOK {
 						require.Equal(t, ToolResultOutcomeSucceeded, outcome)
@@ -205,9 +183,8 @@ func TestFileTransferFailureResult(t *testing.T) {
 				ExitCode:        &tc.exitCode,
 			}
 			result := `{"output":"diagnostics", "file_transfer":{"error":` + tc.metadata + `}}`
-			outcome, got, err := fileTransferToolResultContentParts(
-				context.Background(), nil, process, json.RawMessage(result),
-			)
+			outcome, got, err := fileTransferToolResultContentParts(context.Background(), nil, process,
+				json.RawMessage(result))
 			require.NoError(t, err)
 			require.Equal(t, ToolResultOutcomeFailed, outcome)
 			want := result

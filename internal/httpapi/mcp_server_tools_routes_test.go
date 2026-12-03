@@ -20,6 +20,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/ssrf"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/stretchr/testify/require"
 )
 
 type fakeMCPToolServer struct {
@@ -102,11 +103,8 @@ func (f fakeMCPToolServer) handler() http.Handler {
 }
 
 func mcpServerToolsTestContext() context.Context {
-	return withProjectScope(
-		context.Background(),
-		identitystore.OrgRecord{ID: uuid.New()},
-		identitystore.ProjectRecord{ID: uuid.New()},
-	)
+	return withProjectScope(context.Background(), identitystore.OrgRecord{ID: uuid.New()},
+		identitystore.ProjectRecord{ID: uuid.New()})
 }
 
 func mcpServerToolsTestServer(t *testing.T) *Server {
@@ -117,13 +115,12 @@ func mcpServerToolsTestServer(t *testing.T) *Server {
 func mcpServerAuthNone(t *testing.T) openapi.MCPServerAuth {
 	t.Helper()
 	var auth openapi.MCPServerAuth
-	if err := auth.FromMCPServerAuthNone(openapi.MCPServerAuthNone{Type: "none"}); err != nil {
-		t.Fatalf("build auth: %v", err)
-	}
+	require.NoError(t, auth.FromMCPServerAuthNone(openapi.MCPServerAuthNone{Type: "none"}), "build auth")
 	return auth
 }
 
 func TestListMCPServerToolsReturnsDiscoveredTools(t *testing.T) {
+	t.Parallel()
 	upstream := httptest.NewServer(fakeMCPToolServer{
 		t:        t,
 		pageSize: 1,
@@ -146,23 +143,15 @@ func TestListMCPServerToolsReturnsDiscoveredTools(t *testing.T) {
 			Body: &openapi.MCPServerToolsRequest{Url: upstream.URL + "/mcp", Auth: mcpServerAuthNone(t)},
 		},
 	)
-	if err != nil {
-		t.Fatalf("list tools: %v", err)
-	}
+	require.NoError(t, err, "list tools")
 	result, ok := response.(openapi.ListMCPServerTools200JSONResponse)
-	if !ok {
-		t.Fatalf("response type = %T", response)
-	}
-	if result.ProtocolVersion != "2025-06-18" {
-		t.Fatalf("protocol_version = %q", result.ProtocolVersion)
-	}
+	require.True(t, ok, "response type = %T", response)
+	require.Equal(t, "2025-06-18", result.ProtocolVersion, "protocol_version")
 	if result.ServerInfo.Name != "weather" || result.ServerInfo.Version != "1.2.3" ||
 		result.ServerInfo.Title == nil || *result.ServerInfo.Title != "Weather" {
 		t.Fatalf("server_info = %+v", result.ServerInfo)
 	}
-	if len(result.Tools) != 2 {
-		t.Fatalf("tools = %+v", result.Tools)
-	}
+	require.Len(t, result.Tools, 2, "tools")
 	forecast := result.Tools[0]
 	if forecast.Name != "get_forecast" || forecast.Title == nil || *forecast.Title != "Get forecast" ||
 		forecast.Description == nil || *forecast.Description != "Forecast for a city." {
@@ -182,12 +171,15 @@ func TestListMCPServerToolsReturnsDiscoveredTools(t *testing.T) {
 }
 
 func TestListMCPServerToolsRejectsInvalidURL(t *testing.T) {
+	t.Parallel()
 	for name, rawURL := range map[string]string{
 		"scheme":      "ftp://example.com/mcp",
 		"credentials": "https://user:pass@example.com/mcp",
 		"empty":       "",
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
 			_, err := strictOpenAPIServer{server: mcpServerToolsTestServer(t)}.ListMCPServerTools(
 				mcpServerToolsTestContext(),
 				openapi.ListMCPServerToolsRequestObject{
@@ -195,26 +187,22 @@ func TestListMCPServerToolsRejectsInvalidURL(t *testing.T) {
 				},
 			)
 			var apiErr apierror.ResponseError
-			if !errors.As(err, &apiErr) || apiErr.Code != openapi.ErrorCodeInvalidRequest {
-				t.Fatalf("err = %v, want invalid_request", err)
-			}
+			require.ErrorAs(t, err, &apiErr, "err")
+			require.Equal(t, openapi.ErrorCodeInvalidRequest, apiErr.Code, "err")
 		})
 	}
 }
 
 func TestMCPClientsUseEndpointAllowlist(t *testing.T) {
+	t.Parallel()
 	upstream := httptest.NewServer(fakeMCPToolServer{
 		t: t, tools: []map[string]any{{"name": "bare", "inputSchema": map[string]any{"type": "object"}}},
 	}.handler())
 	defer upstream.Close()
 	_, port, err := net.SplitHostPort(upstream.Listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	listed, err := ssrf.ParseAllowlist([]string{"127.0.0.1:" + port})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, allowlist := range []*ssrf.Allowlist{listed, nil} {
 		server := mustNewUnitServer(t, WithEndpointAllowlist(allowlist))
 		response, _ := strictOpenAPIServer{server: server}.ListMCPServerTools(
@@ -223,21 +211,20 @@ func TestMCPClientsUseEndpointAllowlist(t *testing.T) {
 				Body: &openapi.MCPServerToolsRequest{Url: upstream.URL + "/mcp", Auth: mcpServerAuthNone(t)},
 			},
 		)
-		if _, ok := response.(openapi.ListMCPServerTools200JSONResponse); ok != (allowlist != nil) {
-			t.Fatalf("listed=%v: response = %T %+v", allowlist != nil, response, response)
-		}
+		_, ok := response.(openapi.ListMCPServerTools200JSONResponse)
+		require.Equal(t, allowlist != nil, ok, "listed response = %T %+v", response, response)
 	}
 	server := mustNewUnitServer(t, WithEndpointAllowlist(listed))
 	response, err := server.mcpAuth.HTTPClient.Get(upstream.URL)
 	if err == nil {
 		_ = response.Body.Close()
 	}
-	if !errors.Is(err, ssrf.ErrBlockedAddress) {
-		t.Fatalf("OAuth plain HTTP to a listed address error = %v, want ErrBlockedAddress", err)
-	}
+	require.ErrorIs(t, err, ssrf.ErrBlockedAddress,
+		"OAuth plain HTTP to a listed address error = %v, want ErrBlockedAddress", err)
 }
 
 func TestListMCPServerToolsReportsBearerRequiredWithoutOAuthMetadata(t *testing.T) {
+	t.Parallel()
 	upstream := httptest.NewServer(fakeMCPToolServer{t: t, wantAuth: "Bearer expected"}.handler())
 	defer upstream.Close()
 
@@ -247,63 +234,69 @@ func TestListMCPServerToolsReportsBearerRequiredWithoutOAuthMetadata(t *testing.
 			Body: &openapi.MCPServerToolsRequest{Url: upstream.URL + "/mcp", Auth: mcpServerAuthNone(t)},
 		},
 	)
-	if err != nil {
-		t.Fatalf("list tools: %v", err)
-	}
+	require.NoError(t, err, "list tools")
 	hint, ok := response.(openapi.ListMCPServerTools422JSONResponse)
-	if !ok {
-		t.Fatalf("response type = %T", response)
-	}
+	require.True(t, ok, "response type = %T", response)
 	if hint.Auth.Type != openapi.MCPServerAuthHintTypeBearer || hint.Code != "unprocessable" || hint.Error == "" {
 		t.Fatalf("response = %+v, want bearer hint", hint)
 	}
 }
 
 func TestListMCPServerToolsReportsOAuthRequiredFromServerMetadata(t *testing.T) {
-	mux := http.NewServeMux()
-	upstream := httptest.NewServer(mux)
-	defer upstream.Close()
-	issuer := upstream.URL + "/issuer"
-	mux.HandleFunc("/mcp", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+upstream.URL+`/prm"`)
-		w.WriteHeader(http.StatusUnauthorized)
-	})
-	mux.HandleFunc("/prm", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"resource":              upstream.URL + "/mcp",
-			"authorization_servers": []string{issuer},
-		})
-	})
-	mux.HandleFunc("/.well-known/oauth-authorization-server/issuer", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"issuer":                           issuer,
-			"authorization_endpoint":           upstream.URL + "/authorize",
-			"token_endpoint":                   upstream.URL + "/token",
-			"response_types_supported":         []string{"code"},
-			"code_challenge_methods_supported": []string{"S256"},
-		})
-	})
-
-	response, err := strictOpenAPIServer{server: mcpServerToolsTestServer(t)}.ListMCPServerTools(
-		mcpServerToolsTestContext(),
-		openapi.ListMCPServerToolsRequestObject{
-			Body: &openapi.MCPServerToolsRequest{Url: upstream.URL + "/mcp", Auth: mcpServerAuthNone(t)},
+	t.Parallel()
+	for name, unauthorized := range map[string]func(http.ResponseWriter){
+		"empty_401": func(w http.ResponseWriter) { w.WriteHeader(http.StatusUnauthorized) },
+		"jsonrpc_401": func(w http.ResponseWriter) {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{
+				"jsonrpc": "2.0", "id": -2,
+				"error": map[string]any{"code": -32001, "message": "unauthorized"},
+			})
 		},
-	)
-	if err != nil {
-		t.Fatalf("list tools: %v", err)
-	}
-	hint, ok := response.(openapi.ListMCPServerTools422JSONResponse)
-	if !ok {
-		t.Fatalf("response type = %T", response)
-	}
-	if hint.Auth.Type != openapi.MCPServerAuthHintTypeOauth ||
-		hint.Auth.AuthorizationServer == nil || *hint.Auth.AuthorizationServer != issuer {
-		t.Fatalf("response = %+v, want oauth hint for %s", hint, issuer)
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			mux := http.NewServeMux()
+			upstream := httptest.NewServer(mux)
+			defer upstream.Close()
+			issuer := upstream.URL + "/issuer"
+			mux.HandleFunc("/mcp", func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+upstream.URL+`/prm"`)
+				unauthorized(w)
+			})
+			mux.HandleFunc("/prm", func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"resource":              upstream.URL + "/mcp",
+					"authorization_servers": []string{issuer},
+				})
+			})
+			mux.HandleFunc("/.well-known/oauth-authorization-server/issuer", func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"issuer":                           issuer,
+					"authorization_endpoint":           upstream.URL + "/authorize",
+					"token_endpoint":                   upstream.URL + "/token",
+					"response_types_supported":         []string{"code"},
+					"code_challenge_methods_supported": []string{"S256"},
+				})
+			})
+
+			response, err := strictOpenAPIServer{server: mcpServerToolsTestServer(t)}.ListMCPServerTools(
+				mcpServerToolsTestContext(),
+				openapi.ListMCPServerToolsRequestObject{
+					Body: &openapi.MCPServerToolsRequest{Url: upstream.URL + "/mcp", Auth: mcpServerAuthNone(t)},
+				},
+			)
+			require.NoError(t, err, "list tools")
+			hint, ok := response.(openapi.ListMCPServerTools422JSONResponse)
+			require.True(t, ok, "response type = %T", response)
+			require.Equal(t, openapi.MCPServerAuthHintTypeOauth, hint.Auth.Type, "response = %+v", hint)
+			require.NotNil(t, hint.Auth.AuthorizationServer, "response = %+v", hint)
+			require.Equal(t, issuer, *hint.Auth.AuthorizationServer, "response = %+v", hint)
+		})
 	}
 }
 
 func TestListMCPServerToolsDoesNotGuessBearerWhenProbeReturnsForbidden(t *testing.T) {
+	t.Parallel()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 	}))
@@ -315,16 +308,14 @@ func TestListMCPServerToolsDoesNotGuessBearerWhenProbeReturnsForbidden(t *testin
 			Body: &openapi.MCPServerToolsRequest{Url: upstream.URL + "/mcp", Auth: mcpServerAuthNone(t)},
 		},
 	)
-	if err != nil {
-		t.Fatalf("ListMCPServerTools() error = %v", err)
-	}
+	require.NoError(t, err, "ListMCPServerTools() error")
 	unreachable, ok := response.(openapi.ListMCPServerTools422JSONResponse)
-	if !ok || unreachable.Auth != nil {
-		t.Fatalf("response = %+v, want 422 without an auth hint", response)
-	}
+	require.True(t, ok, "response = %+v, want 422 without an auth hint", response)
+	require.Nil(t, unreachable.Auth, "response = %+v, want 422 without an auth hint", response)
 }
 
 func TestListMCPServerToolsReportsUpstreamUnavailableForTransientErrors(t *testing.T) {
+	t.Parallel()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
@@ -337,15 +328,13 @@ func TestListMCPServerToolsReportsUpstreamUnavailableForTransientErrors(t *testi
 		},
 	)
 	var apiErr apierror.ResponseError
-	if !errors.As(err, &apiErr) || apiErr.Code != openapi.ErrorCodeUpstreamUnavailable {
-		t.Fatalf("ListMCPServerTools() error = %v, want upstream_unavailable", err)
-	}
-	if apiErr.Status != http.StatusFailedDependency {
-		t.Fatalf("status = %d, want 424", apiErr.Status)
-	}
+	require.ErrorAs(t, err, &apiErr, "ListMCPServerTools() error")
+	require.Equal(t, openapi.ErrorCodeUpstreamUnavailable, apiErr.Code, "ListMCPServerTools() error")
+	require.Equal(t, http.StatusFailedDependency, apiErr.Status, "status")
 }
 
 func TestListMCPServerToolsReportsUpstreamUnavailableForMalformedServerInfo(t *testing.T) {
+	t.Parallel()
 	upstream := httptest.NewServer(fakeMCPToolServer{t: t, serverInfo: map[string]any{"name": 1}}.handler())
 	defer upstream.Close()
 
@@ -356,15 +345,13 @@ func TestListMCPServerToolsReportsUpstreamUnavailableForMalformedServerInfo(t *t
 		},
 	)
 	var apiErr apierror.ResponseError
-	if !errors.As(err, &apiErr) || apiErr.Code != openapi.ErrorCodeUpstreamUnavailable {
-		t.Fatalf("ListMCPServerTools() error = %v, want upstream_unavailable", err)
-	}
-	if apiErr.Status != http.StatusFailedDependency {
-		t.Fatalf("status = %d, want 424", apiErr.Status)
-	}
+	require.ErrorAs(t, err, &apiErr, "ListMCPServerTools() error")
+	require.Equal(t, openapi.ErrorCodeUpstreamUnavailable, apiErr.Code, "ListMCPServerTools() error")
+	require.Equal(t, http.StatusFailedDependency, apiErr.Status, "status")
 }
 
 func TestListMCPServerToolsReportsUnprocessableForNonMCPResponses(t *testing.T) {
+	t.Parallel()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
 		_, _ = w.Write([]byte("<html>not mcp</html>"))
@@ -377,16 +364,14 @@ func TestListMCPServerToolsReportsUnprocessableForNonMCPResponses(t *testing.T) 
 			Body: &openapi.MCPServerToolsRequest{Url: upstream.URL + "/mcp", Auth: mcpServerAuthNone(t)},
 		},
 	)
-	if err != nil {
-		t.Fatalf("ListMCPServerTools() error = %v", err)
-	}
+	require.NoError(t, err, "ListMCPServerTools() error")
 	unreachable, ok := response.(openapi.ListMCPServerTools422JSONResponse)
-	if !ok || unreachable.Auth != nil {
-		t.Fatalf("response = %+v, want 422 without an auth hint", response)
-	}
+	require.True(t, ok, "response = %+v, want 422 without an auth hint", response)
+	require.Nil(t, unreachable.Auth, "response = %+v, want 422 without an auth hint", response)
 }
 
 func TestListMCPServerToolsReportsUpstreamUnavailableWhenAuthProbeFailsTransiently(t *testing.T) {
+	t.Parallel()
 	var probes int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		if atomic.AddInt32(&probes, 1) == 1 {
@@ -404,18 +389,16 @@ func TestListMCPServerToolsReportsUpstreamUnavailableWhenAuthProbeFailsTransient
 		},
 	)
 	var apiErr apierror.ResponseError
-	if !errors.As(err, &apiErr) || apiErr.Code != openapi.ErrorCodeUpstreamUnavailable {
-		t.Fatalf("ListMCPServerTools() error = %v, want upstream_unavailable", err)
-	}
+	require.ErrorAs(t, err, &apiErr, "ListMCPServerTools() error")
+	require.Equal(t, openapi.ErrorCodeUpstreamUnavailable, apiErr.Code, "ListMCPServerTools() error")
 }
 
 func TestListMCPServerToolsRequiresStoreForSecretAuth(t *testing.T) {
+	t.Parallel()
 	var auth openapi.MCPServerAuth
-	if err := auth.FromMCPServerAuthBearer(openapi.MCPServerAuthBearer{
+	require.NoError(t, auth.FromMCPServerAuthBearer(openapi.MCPServerAuthBearer{
 		Type: "bearer", SecretId: "sec_ceirceircfardairceirceirce",
-	}); err != nil {
-		t.Fatalf("build auth: %v", err)
-	}
+	}), "build auth")
 	_, err := strictOpenAPIServer{server: mcpServerToolsTestServer(t)}.ListMCPServerTools(
 		mcpServerToolsTestContext(),
 		openapi.ListMCPServerToolsRequestObject{
@@ -423,56 +406,8 @@ func TestListMCPServerToolsRequiresStoreForSecretAuth(t *testing.T) {
 		},
 	)
 	var apiErr apierror.ResponseError
-	if !errors.As(err, &apiErr) || apiErr.Code != openapi.ErrorCodeServiceUnavailable {
-		t.Fatalf("err = %v, want service_unavailable", err)
-	}
-}
-
-func TestListMCPServerToolsReportsAuthRequiredFromJSONRPCUnauthorizedBody(t *testing.T) {
-	mux := http.NewServeMux()
-	upstream := httptest.NewServer(mux)
-	defer upstream.Close()
-	issuer := upstream.URL + "/issuer"
-	mux.HandleFunc("/mcp", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+upstream.URL+`/prm"`)
-		writeJSON(w, http.StatusUnauthorized, map[string]any{
-			"jsonrpc": "2.0", "id": -2,
-			"error": map[string]any{"code": -32001, "message": "unauthorized"},
-		})
-	})
-	mux.HandleFunc("/prm", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"resource":              upstream.URL + "/mcp",
-			"authorization_servers": []string{issuer},
-		})
-	})
-	mux.HandleFunc("/.well-known/oauth-authorization-server/issuer", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"issuer":                           issuer,
-			"authorization_endpoint":           upstream.URL + "/authorize",
-			"token_endpoint":                   upstream.URL + "/token",
-			"response_types_supported":         []string{"code"},
-			"code_challenge_methods_supported": []string{"S256"},
-		})
-	})
-
-	response, err := strictOpenAPIServer{server: mcpServerToolsTestServer(t)}.ListMCPServerTools(
-		mcpServerToolsTestContext(),
-		openapi.ListMCPServerToolsRequestObject{
-			Body: &openapi.MCPServerToolsRequest{Url: upstream.URL + "/mcp", Auth: mcpServerAuthNone(t)},
-		},
-	)
-	if err != nil {
-		t.Fatalf("list tools: %v", err)
-	}
-	hint, ok := response.(openapi.ListMCPServerTools422JSONResponse)
-	if !ok {
-		t.Fatalf("response type = %T", response)
-	}
-	if hint.Auth.Type != openapi.MCPServerAuthHintTypeOauth ||
-		hint.Auth.AuthorizationServer == nil || *hint.Auth.AuthorizationServer != issuer {
-		t.Fatalf("response = %+v, want oauth hint for %s", hint, issuer)
-	}
+	require.ErrorAs(t, err, &apiErr, "err")
+	require.Equal(t, openapi.ErrorCodeServiceUnavailable, apiErr.Code, "err")
 }
 
 func TestMCPServerToolsFailureMapsErrorOrigins(t *testing.T) {
@@ -515,11 +450,8 @@ func TestMCPServerToolsFailureMapsErrorOrigins(t *testing.T) {
 		},
 		{
 			name: "credential refresh transient",
-			err: fmt.Errorf(
-				"%w: refresh mcp oauth token: %w",
-				mcp.ErrCredential,
-				&mcp.HTTPError{Status: http.StatusServiceUnavailable},
-			),
+			err: fmt.Errorf("%w: refresh mcp oauth token: %w", mcp.ErrCredential,
+				&mcp.HTTPError{Status: http.StatusServiceUnavailable}),
 			wantCode:   openapi.ErrorCodeUpstreamUnavailable,
 			wantStatus: http.StatusFailedDependency,
 		},
@@ -528,40 +460,31 @@ func TestMCPServerToolsFailureMapsErrorOrigins(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := server.mcpServerToolsFailure(mcpServerToolsTestContext(), "https://mcp.example.com/mcp", tt.err)
 			var apiErr apierror.ResponseError
-			if !errors.As(err, &apiErr) {
-				t.Fatalf("mcpServerToolsFailure() error = %v, want ResponseError", err)
-			}
-			if apiErr.Code != tt.wantCode || apiErr.Status != tt.wantStatus {
-				t.Fatalf("code=%q status=%d, want %q %d", apiErr.Code, apiErr.Status, tt.wantCode, tt.wantStatus)
-			}
+			require.ErrorAs(t, err, &apiErr, "mcpServerToolsFailure() error = %v, want ResponseError", err)
+			require.Equal(t, tt.wantCode, apiErr.Code, "code")
+			require.Equal(t, tt.wantStatus, apiErr.Status, "code")
 		})
 	}
 }
 
 func TestMCPServerToolsFailureUpstreamInternalErrorIsUpstreamUnavailable(t *testing.T) {
+	t.Parallel()
 	server := strictOpenAPIServer{server: mcpServerToolsTestServer(t)}
 	cause := &mcp.RPCError{Code: jsonrpc.CodeInternalError, Message: "missing upstream api key", HTTPStatus: http.StatusOK}
 	_, err := server.mcpServerToolsFailure(mcpServerToolsTestContext(), "https://mcp.example.com/mcp", cause)
 	var apiErr apierror.ResponseError
-	if !errors.As(err, &apiErr) || apiErr.Code != openapi.ErrorCodeUpstreamUnavailable {
-		t.Fatalf("mcpServerToolsFailure() error = %v, want upstream_unavailable", err)
-	}
-	if apiErr.Status != http.StatusFailedDependency {
-		t.Fatalf("status = %d, want 424", apiErr.Status)
-	}
+	require.ErrorAs(t, err, &apiErr, "mcpServerToolsFailure() error")
+	require.Equal(t, openapi.ErrorCodeUpstreamUnavailable, apiErr.Code, "mcpServerToolsFailure() error")
+	require.Equal(t, http.StatusFailedDependency, apiErr.Status, "status")
 }
 
 func TestMCPServerToolsFailureUnauthorizedCredentialHintsOAuthWithoutProbing(t *testing.T) {
+	t.Parallel()
 	server := strictOpenAPIServer{server: mcpServerToolsTestServer(t)}
-	cause := fmt.Errorf(
-		"%w: refresh mcp oauth token: %w",
-		mcp.ErrCredential,
-		&mcp.HTTPError{Status: http.StatusUnauthorized},
-	)
+	cause := fmt.Errorf("%w: refresh mcp oauth token: %w", mcp.ErrCredential,
+		&mcp.HTTPError{Status: http.StatusUnauthorized})
 	response, err := server.mcpServerToolsFailure(mcpServerToolsTestContext(), "https://mcp.example.com/mcp", cause)
-	if err != nil {
-		t.Fatalf("mcpServerToolsFailure() error = %v", err)
-	}
+	require.NoError(t, err, "mcpServerToolsFailure() error")
 	rejected, ok := response.(openapi.ListMCPServerTools422JSONResponse)
 	if !ok || rejected.Auth == nil || rejected.Auth.Type != openapi.MCPServerAuthHintTypeOauth {
 		t.Fatalf("response = %+v, want 422 with an oauth hint", response)
@@ -569,6 +492,7 @@ func TestMCPServerToolsFailureUnauthorizedCredentialHintsOAuthWithoutProbing(t *
 }
 
 func TestMCPServerToolsFailureRejectedRefreshGrantHintsOAuth(t *testing.T) {
+	t.Parallel()
 	tokenEndpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
@@ -582,16 +506,12 @@ func TestMCPServerToolsFailureRejectedRefreshGrantHintsOAuth(t *testing.T) {
 		Resource:      "https://mcp.example.com/mcp",
 		HTTPClient:    tokenEndpoint.Client(),
 	})
-	if refreshErr == nil {
-		t.Fatal("RefreshOAuthToken() error = nil, want invalid_grant")
-	}
+	require.Error(t, refreshErr, "RefreshOAuthToken() error = nil, want invalid_grant")
 	cause := fmt.Errorf("%w: refresh mcp oauth token: %w", mcp.ErrCredential, refreshErr)
 
 	server := strictOpenAPIServer{server: mcpServerToolsTestServer(t)}
 	response, err := server.mcpServerToolsFailure(mcpServerToolsTestContext(), "https://mcp.example.com/mcp", cause)
-	if err != nil {
-		t.Fatalf("mcpServerToolsFailure() error = %v", err)
-	}
+	require.NoError(t, err, "mcpServerToolsFailure() error")
 	rejected, ok := response.(openapi.ListMCPServerTools422JSONResponse)
 	if !ok || rejected.Auth == nil || rejected.Auth.Type != openapi.MCPServerAuthHintTypeOauth {
 		t.Fatalf("response = %+v, want 422 with an oauth hint", response)
@@ -599,6 +519,7 @@ func TestMCPServerToolsFailureRejectedRefreshGrantHintsOAuth(t *testing.T) {
 }
 
 func TestMCPServerAuthRequiredReportsCanceledProbe(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(mcpServerToolsTestContext())
 	cancel()
 	server := strictOpenAPIServer{server: mcpServerToolsTestServer(t)}
@@ -610,14 +531,12 @@ func TestMCPServerAuthRequiredReportsCanceledProbe(t *testing.T) {
 }
 
 func TestMCPServerToolsFailureUnusableCredentialHasNoHint(t *testing.T) {
+	t.Parallel()
 	server := strictOpenAPIServer{server: mcpServerToolsTestServer(t)}
 	cause := fmt.Errorf("%w: mcp oauth secret is expired and has no refresh token", mcp.ErrCredential)
 	response, err := server.mcpServerToolsFailure(mcpServerToolsTestContext(), "https://mcp.example.com/mcp", cause)
-	if err != nil {
-		t.Fatalf("mcpServerToolsFailure() error = %v", err)
-	}
+	require.NoError(t, err, "mcpServerToolsFailure() error")
 	rejected, ok := response.(openapi.ListMCPServerTools422JSONResponse)
-	if !ok || rejected.Auth != nil {
-		t.Fatalf("response = %+v, want 422 without an auth hint", response)
-	}
+	require.True(t, ok, "response = %+v, want 422 without an auth hint", response)
+	require.Nil(t, rejected.Auth, "response = %+v, want 422 without an auth hint", response)
 }

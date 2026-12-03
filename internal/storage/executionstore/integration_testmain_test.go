@@ -25,6 +25,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
 	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
 	"github.com/omnara-ai/omnara/internal/toolpermission"
+	"github.com/stretchr/testify/require"
 )
 
 type Store struct {
@@ -43,12 +44,8 @@ func TestMain(m *testing.M) {
 }
 
 func newIntegrationKeyWrapper() secrets.KeyWrapper {
-	keyWrapper, err := secrets.NewLocalKeyWrapper(
-		"storage-integration-key",
-		map[string][]byte{
-			"storage-integration-key": []byte("0123456789abcdef0123456789abcdef"),
-		},
-	)
+	keyWrapper, err := secrets.NewLocalKeyWrapper("storage-integration-key",
+		map[string][]byte{"storage-integration-key": []byte("0123456789abcdef0123456789abcdef")})
 	if err != nil {
 		panic(err)
 	}
@@ -63,11 +60,7 @@ func newIntegrationStore(pool *pgxpool.Pool, opts ...storage.Option) *Store {
 }
 
 func NewStore(pool *pgxpool.Pool, opts ...storage.Option) *Store {
-	return &Store{
-		Store: storage.NewStore(pool, opts...),
-		pool:  pool,
-		q:     dbsqlc.New(pool),
-	}
+	return &Store{Store: storage.NewStore(pool, opts...), pool: pool, q: dbsqlc.New(pool)}
 }
 
 func (s *Store) Identity() *IdentityStore {
@@ -82,10 +75,8 @@ func (s *IdentityStore) CreateVerifiedUser(
 }
 
 func newSecretIntegrationKeyWrapper() secrets.KeyWrapper {
-	keyWrapper, err := secrets.NewLocalKeyWrapper(
-		"test-key",
-		map[string][]byte{"test-key": []byte("0123456789abcdef0123456789abcdef")},
-	)
+	keyWrapper, err := secrets.NewLocalKeyWrapper("test-key",
+		map[string][]byte{"test-key": []byte("0123456789abcdef0123456789abcdef")})
 	if err != nil {
 		panic(err)
 	}
@@ -108,23 +99,11 @@ func createSecretTestUser(
 	name, orgRole string,
 ) identitystore.UserRecord {
 	t.Helper()
-	user, err := store.Identity().CreateUser(
-		ctx,
-		identitystore.CreateUserInput{DisplayName: name},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
-	if _, err := store.Identity().AddOrgMembership(
-		ctx,
-		identitystore.AddOrgMembershipInput{
-			OrgID:  testOrgID,
-			UserID: user.ID,
-			Role:   orgRole,
-		},
-	); err != nil {
-		t.Fatalf("add org membership: %v", err)
-	}
+	user, err := store.Identity().CreateUser(ctx, identitystore.CreateUserInput{DisplayName: name})
+	require.NoError(t, err, "create user")
+	_, err = store.Identity().AddOrgMembership(ctx,
+		identitystore.AddOrgMembershipInput{OrgID: testOrgID, UserID: user.ID, Role: orgRole})
+	require.NoError(t, err, "add org membership")
 	return user
 }
 
@@ -135,20 +114,12 @@ func waitForDatabaseTime(
 	target time.Time,
 ) {
 	t.Helper()
-	if _, err := pool.Exec(ctx, `SELECT pg_sleep_until($1)`, target); err != nil {
-		t.Fatalf("wait for database time: %v", err)
-	}
+	_, err := pool.Exec(ctx, `SELECT pg_sleep_until($1)`, target)
+	require.NoError(t, err, "wait for database time")
 }
 
 func userPrincipal(id uuid.UUID) identitystore.PrincipalRecord {
 	return identitystore.PrincipalRecord{Type: identitystore.PrincipalTypeUser, ID: id}
-}
-
-func normalizedJSON(value json.RawMessage) json.RawMessage {
-	if len(value) == 0 {
-		return json.RawMessage(`{}`)
-	}
-	return value
 }
 
 func sameJSON(a, b json.RawMessage) bool {
@@ -157,9 +128,7 @@ func sameJSON(a, b json.RawMessage) bool {
 
 func assertJSONRawEqual(t *testing.T, got json.RawMessage, want string) {
 	t.Helper()
-	if !sameJSON(got, json.RawMessage(want)) {
-		t.Fatalf("json = %s, want %s", got, want)
-	}
+	require.True(t, sameJSON(got, json.RawMessage(want)), "json = %s, want %s", got, want)
 }
 
 type mergingMachinePoolProviders struct{}
@@ -215,26 +184,16 @@ func requireMachineProvisioningForTest(
 	want executionstore.MachineProvisioningConfig,
 ) {
 	t.Helper()
-	if diff := cmp.Diff(want.CPU, got.CPU); diff != "" {
-		t.Fatalf("machine provisioning cpu (-want +got):\n%s", diff)
-	}
-	if diff := cmp.Diff(want.MemoryMB, got.MemoryMB); diff != "" {
-		t.Fatalf("machine provisioning memory_mb (-want +got):\n%s", diff)
-	}
+	require.Equal(t, "", cmp.Diff(want.CPU, got.CPU), "machine provisioning cpu (-want +got)")
+	require.Equal(t, "", cmp.Diff(want.MemoryMB, got.MemoryMB), "machine provisioning memory_mb (-want +got)")
 	if len(got.ProviderOptions) != len(want.ProviderOptions) {
-		t.Fatalf(
-			"machine provisioning provider_options keys = %v, want %v",
-			slices.Sorted(maps.Keys(got.ProviderOptions)), slices.Sorted(maps.Keys(want.ProviderOptions)),
-		)
+		t.Fatalf("machine provisioning provider_options keys = %v, want %v",
+			slices.Sorted(maps.Keys(got.ProviderOptions)), slices.Sorted(maps.Keys(want.ProviderOptions)))
 	}
 	for key, wantValue := range want.ProviderOptions {
 		if !sameJSON(got.ProviderOptions[key], wantValue) {
-			t.Fatalf(
-				"machine provisioning provider_options[%s] = %s, want %s",
-				key,
-				got.ProviderOptions[key],
-				wantValue,
-			)
+			t.Fatalf("machine provisioning provider_options[%s] = %s, want %s", key, got.ProviderOptions[key],
+				wantValue)
 		}
 	}
 }
@@ -244,17 +203,13 @@ func requireMachineEnvironmentForTest(
 	got, want executionstore.MachineEnvironment,
 ) {
 	t.Helper()
-	if diff := cmp.Diff(want, got, cmpopts.EquateEmpty()); diff != "" {
-		t.Fatalf("machine environment (-want +got):\n%s", diff)
-	}
+	require.Equal(t, "", cmp.Diff(want, got, cmpopts.EquateEmpty()), "machine environment (-want +got)")
 }
 
 func mustTestRawJSON(t *testing.T, value any) json.RawMessage {
 	t.Helper()
 	raw, err := json.Marshal(value)
-	if err != nil {
-		t.Fatalf("marshal json: %v", err)
-	}
+	require.NoError(t, err, "marshal json")
 	return raw
 }
 
@@ -282,49 +237,28 @@ func setManagedWorkAdmissionForTest(
 	allowed bool,
 ) {
 	t.Helper()
-	if _, err := pool.Exec(ctx, `
+	_, err := pool.Exec(ctx, `
 INSERT INTO org_managed_work_admission(org_id, new_managed_work_allowed)
 VALUES ($1, $2)
 ON CONFLICT (org_id) DO UPDATE
 SET new_managed_work_allowed = EXCLUDED.new_managed_work_allowed
-`, orgID, allowed); err != nil {
-		t.Fatalf("set managed work admission: %v", err)
-	}
+`, orgID, allowed)
+	require.NoError(t, err, "set managed work admission")
 }
 
 func permissionRequestForStorageTest(t *testing.T, toolName string) json.RawMessage {
 	t.Helper()
-	authorization, err := toolpermission.NewAuthorization(
-		toolName,
-		json.RawMessage(`{}`),
-	)
-	if err != nil {
-		t.Fatalf("authorization: %v", err)
-	}
-	mode, ok := toolpermission.FindMode(
-		toolpermission.CommonModeDescriptors(),
-		toolpermission.ModeAlwaysAsk,
-	)
-	if !ok {
-		t.Fatal("always_ask mode missing")
-	}
+	authorization, err := toolpermission.NewAuthorization(toolName, json.RawMessage(`{}`))
+	require.NoError(t, err, "authorization")
+	mode, ok := toolpermission.FindMode(toolpermission.CommonModeDescriptors(), toolpermission.ModeAlwaysAsk)
+	require.True(t, ok, "always_ask mode missing")
 	value, err := toolpermission.NewAllowDenyForm("Permission requested", nil)
-	if err != nil {
-		t.Fatalf("interaction form: %v", err)
-	}
-	request, err := toolpermission.NewRequest(
-		mode,
-		toolpermission.DefaultSelection(toolpermission.ModeAlwaysAsk),
-		authorization,
-		value,
-	)
-	if err != nil {
-		t.Fatalf("request: %v", err)
-	}
+	require.NoError(t, err, "interaction form")
+	request, err := toolpermission.NewRequest(mode, toolpermission.DefaultSelection(toolpermission.ModeAlwaysAsk),
+		authorization, value)
+	require.NoError(t, err, "request")
 	raw, err := json.Marshal(request)
-	if err != nil {
-		t.Fatalf("marshal request: %v", err)
-	}
+	require.NoError(t, err, "marshal request")
 	return raw
 }
 

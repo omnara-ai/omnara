@@ -76,9 +76,7 @@ func (t rejectActionReportTransport) SendReport(
 			err:    "test action rejection",
 		}, nil
 	}
-	return daemonReportAck{
-		status: daemonprotocol.AckStatusCommitted,
-	}, nil
+	return daemonReportAck{status: daemonprotocol.AckStatusCommitted}, nil
 }
 
 func TestOutboxForcedReportKeepsLifecycleOrder(t *testing.T) {
@@ -89,12 +87,7 @@ func TestOutboxForcedReportKeepsLifecycleOrder(t *testing.T) {
 		supervisorToken      = "supervisor-token-outbox"
 	)
 	dbPath := filepath.Join(t.TempDir(), "state.sqlite")
-	store, err := statedb.Open(
-		ctx,
-		dbPath,
-		"ins_outbox",
-		"mch_outbox",
-	)
+	store, err := statedb.Open(ctx, dbPath, "ins_outbox", "mch_outbox")
 	require.NoError(t, err)
 	defer store.Close()
 	process := statedb.Process{
@@ -105,73 +98,40 @@ func TestOutboxForcedReportKeepsLifecycleOrder(t *testing.T) {
 	require.NoError(t, store.ReserveProcess(ctx, process))
 	require.NoError(t, store.MarkPrepared(ctx, processID, supervisorInstanceID))
 	require.NoError(t, store.MarkAccepted(ctx, processID, supervisorInstanceID))
-	supervisor, err := statedb.OpenSupervisor(
-		ctx,
-		dbPath,
-		"ins_outbox",
-		"mch_outbox",
-		processID,
-		supervisorInstanceID,
-		supervisorToken,
-	)
+	supervisor, err := statedb.OpenSupervisor(ctx, dbPath, "ins_outbox", "mch_outbox", processID, supervisorInstanceID,
+		supervisorToken)
 	require.NoError(t, err)
 	defer supervisor.Close()
-	if execute, err := supervisor.AuthorizeSpawnOnce(
-		ctx,
-	); err != nil || !execute {
+	if execute, err := supervisor.AuthorizeSpawnOnce(ctx); err != nil || !execute {
 		t.Fatalf("commit execution: execute=%t err=%v", execute, err)
 	}
-	require.NoError(t, supervisor.RecordSpawned(
-		ctx,
-		"process_group",
-		"123",
-	))
+	require.NoError(t, supervisor.RecordSpawned(ctx, "process_group", "123"))
 
-	started := freezeOutboxReport(
-		t,
-		supervisor.FreezeStartedReport,
-		ctx,
-		statedb.Report{
-			ProcessID: processID,
-			Kind:      statedb.ReportProcessStarted,
-			Body: mustOutboxJSON(t, map[string]any{
-				"type":        "process_started",
-				"process_id":  processID,
-				"started_at":  "2026-07-27T11:59:59Z",
-				"observed_at": "2026-07-27T12:00:00Z",
-				"result": map[string]any{
-					"output":      "",
-					"next_cursor": 0,
-				},
-			}),
-		},
-	)
-	action := statedb.Action{
-		ID:        "act_outbox",
+	started := freezeOutboxReport(t, supervisor.FreezeStartedReport, ctx, statedb.Report{
 		ProcessID: processID,
-		Kind:      "write",
-		Seq:       1,
-	}
-	if decision, _, err := supervisor.ApplyOnce(
-		ctx,
-		action,
-	); err != nil || decision != statedb.ApplyExecute {
+		Kind:      statedb.ReportProcessStarted,
+		Body: mustOutboxJSON(t, map[string]any{
+			"type":        "process_started",
+			"process_id":  processID,
+			"started_at":  "2026-07-27T11:59:59Z",
+			"observed_at": "2026-07-27T12:00:00Z",
+			"result":      map[string]any{"output": "", "next_cursor": 0},
+		}),
+	})
+	action := statedb.Action{ID: "act_outbox", ProcessID: processID, Kind: "write", Seq: 1}
+	if decision, _, err := supervisor.ApplyOnce(ctx, action); err != nil || decision != statedb.ApplyExecute {
 		t.Fatalf("apply action: decision=%v err=%v", decision, err)
 	}
-	actionReport, err := supervisor.FreezeActionReport(
-		ctx,
-		action.ID,
-		statedb.Report{
-			ProcessID: processID,
-			ActionID:  action.ID,
-			Kind:      statedb.ReportActionTerminal,
-			Body: mustOutboxJSON(t, map[string]any{
-				"type":              "process_action_applied",
-				"process_id":        processID,
-				"process_action_id": action.ID,
-			}),
-		},
-	)
+	actionReport, err := supervisor.FreezeActionReport(ctx, action.ID, statedb.Report{
+		ProcessID: processID,
+		ActionID:  action.ID,
+		Kind:      statedb.ReportActionTerminal,
+		Body: mustOutboxJSON(t, map[string]any{
+			"type":              "process_action_applied",
+			"process_id":        processID,
+			"process_action_id": action.ID,
+		}),
+	})
 	require.NoError(t, err)
 
 	sent := make(chan statedb.Report, 2)
@@ -182,9 +142,7 @@ func TestOutboxForcedReportKeepsLifecycleOrder(t *testing.T) {
 		supervisorInstanceID: supervisorInstanceID,
 		cleanupOnly:          true,
 	})
-	if !client.daemonIdle(ctx) {
-		t.Fatal("server-resolved storage cleanup prevented idleness")
-	}
+	require.True(t, client.daemonIdle(ctx), "server-resolved storage cleanup prevented idleness")
 	client.removeProcessInstance(processID, supervisorInstanceID)
 	client.transport = rejectingReportTransport{sent: sent}
 	replayCtx, cancelReplay := context.WithCancel(ctx)
@@ -195,9 +153,7 @@ func TestOutboxForcedReportKeepsLifecycleOrder(t *testing.T) {
 	}()
 	select {
 	case report := <-sent:
-		if report.ID != started.ID {
-			t.Fatalf("first delivered report = %s, want %s", report.ID, started.ID)
-		}
+		require.Equal(t, started.ID, report.ID, "first delivered report")
 	case <-time.After(time.Second):
 		t.Fatal("outbox did not deliver its report frontier")
 	}
@@ -215,29 +171,16 @@ func TestOutboxForcedReportKeepsLifecycleOrder(t *testing.T) {
 
 	reports, err := client.outboxReports(ctx, nil)
 	require.NoError(t, err)
-	if len(reports) != 0 {
-		t.Fatalf(
-			"unforced rejected predecessor did not block later reports: %+v",
-			reports,
-		)
-	}
-	reports, err = client.outboxReports(
-		ctx,
-		map[string]struct{}{started.ID: {}},
-	)
+	require.Len(t, reports, 0, "unforced rejected predecessor did not block later reports")
+	reports, err = client.outboxReports(ctx, map[string]struct{}{started.ID: {}})
 	require.NoError(t, err)
-	if len(reports) != 2 ||
-		reports[0].ID != started.ID ||
-		reports[1].ID != actionReport.ID {
-		t.Fatalf("forced outbox order = %+v", reports)
-	}
+	require.Len(t, reports, 2, "forced outbox order")
+	require.Equal(t, started.ID, reports[0].ID, "forced outbox order")
+	require.Equal(t, actionReport.ID, reports[1].ID, "forced outbox order")
 
 	forced := map[string]struct{}{started.ID: {}}
 	redelivered := make(chan statedb.Report)
-	client.transport = closeStateRejectingReportTransport{
-		store: store,
-		sent:  redelivered,
-	}
+	client.transport = closeStateRejectingReportTransport{store: store, sent: redelivered}
 	replayCtx, cancelReplay = context.WithCancel(ctx)
 	replayDone = make(chan struct{})
 	go func() {
@@ -246,9 +189,7 @@ func TestOutboxForcedReportKeepsLifecycleOrder(t *testing.T) {
 	}()
 	select {
 	case report := <-redelivered:
-		if report.ID != started.ID {
-			t.Fatalf("redelivered report = %s, want %s", report.ID, started.ID)
-		}
+		require.Equal(t, started.ID, report.ID, "redelivered report")
 	case <-time.After(time.Second):
 		t.Fatal("forced rejected report was not redelivered")
 	}
@@ -258,9 +199,8 @@ func TestOutboxForcedReportKeepsLifecycleOrder(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("outbox did not stop after local database failure")
 	}
-	if _, retained := forced[started.ID]; !retained {
-		t.Fatal("failed local settlement consumed the forced report retry")
-	}
+	_, retained := forced[started.ID]
+	require.True(t, retained, "failed local settlement consumed the forced report retry")
 }
 
 func TestRejectedActionReportDoesNotBlockProcessTerminalReport(t *testing.T) {
@@ -271,84 +211,54 @@ func TestRejectedActionReportDoesNotBlockProcessTerminalReport(t *testing.T) {
 		supervisorToken      = "supervisor-token-rejected-action-terminal"
 	)
 	dbPath := filepath.Join(t.TempDir(), "state.sqlite")
-	store, err := statedb.Open(
-		ctx,
-		dbPath,
-		"ins_rejected_action_terminal",
-		"mch_rejected_action_terminal",
-	)
+	store, err := statedb.Open(ctx, dbPath, "ins_rejected_action_terminal", "mch_rejected_action_terminal")
 	require.NoError(t, err)
 	defer store.Close()
-	require.NoError(t, store.ReserveProcess(
-		ctx,
-		statedb.Process{
-			ProcessID:            processID,
-			SupervisorInstanceID: supervisorInstanceID,
-			SupervisorToken:      supervisorToken,
-		}))
+	require.NoError(t, store.ReserveProcess(ctx, statedb.Process{
+		ProcessID:            processID,
+		SupervisorInstanceID: supervisorInstanceID,
+		SupervisorToken:      supervisorToken,
+	}))
 	require.NoError(t, store.MarkPrepared(ctx, processID, supervisorInstanceID))
 	require.NoError(t, store.MarkAccepted(ctx, processID, supervisorInstanceID))
-	supervisor, err := statedb.OpenSupervisor(
-		ctx,
-		dbPath,
-		"ins_rejected_action_terminal",
-		"mch_rejected_action_terminal",
-		processID,
-		supervisorInstanceID,
-		supervisorToken,
-	)
+	supervisor, err := statedb.OpenSupervisor(ctx, dbPath, "ins_rejected_action_terminal",
+		"mch_rejected_action_terminal", processID, supervisorInstanceID, supervisorToken)
 	require.NoError(t, err)
 	defer supervisor.Close()
-	if execute, err := supervisor.AuthorizeSpawnOnce(
-		ctx,
-	); err != nil || !execute {
+	if execute, err := supervisor.AuthorizeSpawnOnce(ctx); err != nil || !execute {
 		t.Fatalf("commit execution: execute=%t err=%v", execute, err)
 	}
-	require.NoError(t, supervisor.RecordSpawned(
-		ctx,
-		"process_group",
-		"123",
-	))
+	require.NoError(t, supervisor.RecordSpawned(ctx, "process_group", "123"))
 	action := statedb.Action{
 		ID:        "act_rejected_action_terminal",
 		ProcessID: processID,
 		Kind:      "write",
 		Seq:       1,
 	}
-	if decision, _, err := supervisor.ApplyOnce(
-		ctx,
-		action,
-	); err != nil || decision != statedb.ApplyExecute {
+	if decision, _, err := supervisor.ApplyOnce(ctx, action); err != nil || decision != statedb.ApplyExecute {
 		t.Fatalf("apply action: decision=%v err=%v", decision, err)
 	}
-	actionReport, err := supervisor.FreezeActionReport(
-		ctx,
-		action.ID,
-		statedb.Report{
-			ProcessID: processID,
-			ActionID:  action.ID,
-			Kind:      statedb.ReportActionTerminal,
-			Body: mustOutboxJSON(t, map[string]any{
-				"type":              "process_action_applied",
-				"process_id":        processID,
-				"process_action_id": action.ID,
-			}),
-		},
-	)
+	actionReport, err := supervisor.FreezeActionReport(ctx, action.ID, statedb.Report{
+		ProcessID: processID,
+		ActionID:  action.ID,
+		Kind:      statedb.ReportActionTerminal,
+		Body: mustOutboxJSON(t, map[string]any{
+			"type":              "process_action_applied",
+			"process_id":        processID,
+			"process_action_id": action.ID,
+		}),
+	})
 	require.NoError(t, err)
-	terminalReport, err := supervisor.FreezeTerminalReport(
-		ctx,
-		statedb.Report{
-			ProcessID: processID,
-			Kind:      statedb.ReportProcessTerminal,
-			Body: mustOutboxJSON(t, map[string]any{
-				"type":       "process_finished",
-				"process_id": processID,
-				"state":      "exited",
-				"ended_at":   "2026-07-27T12:00:02Z",
-			}),
-		},
-	)
+	terminalReport, err := supervisor.FreezeTerminalReport(ctx, statedb.Report{
+		ProcessID: processID,
+		Kind:      statedb.ReportProcessTerminal,
+		Body: mustOutboxJSON(t, map[string]any{
+			"type":       "process_finished",
+			"process_id": processID,
+			"state":      "exited",
+			"ended_at":   "2026-07-27T12:00:02Z",
+		}),
+	})
 	require.NoError(t, err)
 
 	const (
@@ -356,55 +266,32 @@ func TestRejectedActionReportDoesNotBlockProcessTerminalReport(t *testing.T) {
 		barrierInstanceID  = "supervisor-instance-settlement-barrier"
 		barrierSupervisorT = "supervisor-token-settlement-barrier"
 	)
-	require.NoError(t, store.ReserveProcess(
-		ctx,
-		statedb.Process{
-			ProcessID:            barrierProcessID,
-			SupervisorInstanceID: barrierInstanceID,
-			SupervisorToken:      barrierSupervisorT,
-		}))
+	require.NoError(t, store.ReserveProcess(ctx, statedb.Process{
+		ProcessID:            barrierProcessID,
+		SupervisorInstanceID: barrierInstanceID,
+		SupervisorToken:      barrierSupervisorT,
+	}))
 	require.NoError(t, store.MarkPrepared(ctx, barrierProcessID, barrierInstanceID))
 	require.NoError(t, store.MarkAccepted(ctx, barrierProcessID, barrierInstanceID))
-	barrierSupervisor, err := statedb.OpenSupervisor(
-		ctx,
-		dbPath,
-		"ins_rejected_action_terminal",
-		"mch_rejected_action_terminal",
-		barrierProcessID,
-		barrierInstanceID,
-		barrierSupervisorT,
-	)
+	barrierSupervisor, err := statedb.OpenSupervisor(ctx, dbPath, "ins_rejected_action_terminal",
+		"mch_rejected_action_terminal", barrierProcessID, barrierInstanceID, barrierSupervisorT)
 	require.NoError(t, err)
 	defer barrierSupervisor.Close()
-	if execute, err := barrierSupervisor.AuthorizeSpawnOnce(
-		ctx,
-	); err != nil || !execute {
+	if execute, err := barrierSupervisor.AuthorizeSpawnOnce(ctx); err != nil || !execute {
 		t.Fatalf("commit barrier execution: execute=%t err=%v", execute, err)
 	}
-	require.NoError(t, barrierSupervisor.RecordSpawned(
-		ctx,
-		"process_group",
-		"456",
-	))
-	barrierReport := freezeOutboxReport(
-		t,
-		barrierSupervisor.FreezeStartedReport,
-		ctx,
-		statedb.Report{
-			ProcessID: barrierProcessID,
-			Kind:      statedb.ReportProcessStarted,
-			Body: mustOutboxJSON(t, map[string]any{
-				"type":        "process_started",
-				"process_id":  barrierProcessID,
-				"started_at":  "2026-07-27T11:59:59Z",
-				"observed_at": "2026-07-27T12:00:00Z",
-				"result": map[string]any{
-					"output":      "",
-					"next_cursor": 0,
-				},
-			}),
-		},
-	)
+	require.NoError(t, barrierSupervisor.RecordSpawned(ctx, "process_group", "456"))
+	barrierReport := freezeOutboxReport(t, barrierSupervisor.FreezeStartedReport, ctx, statedb.Report{
+		ProcessID: barrierProcessID,
+		Kind:      statedb.ReportProcessStarted,
+		Body: mustOutboxJSON(t, map[string]any{
+			"type":        "process_started",
+			"process_id":  barrierProcessID,
+			"started_at":  "2026-07-27T11:59:59Z",
+			"observed_at": "2026-07-27T12:00:00Z",
+			"result":      map[string]any{"output": "", "next_cursor": 0},
+		}),
+	})
 
 	sent := make(chan statedb.Report, 3)
 	client := New(Config{RetryInterval: 10 * time.Millisecond}, nil, nil)
@@ -416,20 +303,10 @@ func TestRejectedActionReportDoesNotBlockProcessTerminalReport(t *testing.T) {
 		client.replayReportOutbox(replayCtx, nil)
 		close(replayDone)
 	}()
-	for _, expected := range []statedb.Report{
-		actionReport,
-		terminalReport,
-		barrierReport,
-	} {
+	for _, expected := range []statedb.Report{actionReport, terminalReport, barrierReport} {
 		select {
 		case report := <-sent:
-			if report.ID != expected.ID {
-				t.Fatalf(
-					"delivered report = %s, want %s",
-					report.ID,
-					expected.ID,
-				)
-			}
+			require.Equal(t, expected.ID, report.ID, "delivered report")
 		case <-time.After(time.Second):
 			t.Fatalf("outbox did not deliver report %s", expected.ID)
 		}
@@ -441,38 +318,18 @@ func TestRejectedActionReportDoesNotBlockProcessTerminalReport(t *testing.T) {
 		t.Fatal("outbox did not stop")
 	}
 
-	rejected, found, err := store.ReportBySlot(
-		ctx,
-		statedb.ReportActionTerminal,
-		processID,
-		action.ID,
-	)
-	if err != nil || !found {
-		t.Fatalf("read rejected action report: found=%t err=%v", found, err)
-	}
-	if rejected.State != statedb.ReportRejected {
-		t.Fatalf("action report state = %s, want rejected", rejected.State)
-	}
-	terminal, found, err := store.ReportBySlot(
-		ctx,
-		statedb.ReportProcessTerminal,
-		processID,
-		"",
-	)
-	if err != nil || !found {
-		t.Fatalf("read terminal report: found=%t err=%v", found, err)
-	}
-	if terminal.State != statedb.ReportAcknowledged {
-		t.Fatalf(
-			"terminal report state = %s, want acknowledged",
-			terminal.State,
-		)
-	}
+	rejected, found, err := store.ReportBySlot(ctx, statedb.ReportActionTerminal, processID, action.ID)
+	require.NoError(t, err, "read rejected action report")
+	require.True(t, found, "read rejected action report")
+	require.Equal(t, statedb.ReportRejected, rejected.State, "action report state")
+	terminal, found, err := store.ReportBySlot(ctx, statedb.ReportProcessTerminal, processID, "")
+	require.NoError(t, err, "read terminal report")
+	require.True(t, found, "read terminal report")
+	require.Equal(t, statedb.ReportAcknowledged, terminal.State, "terminal report state")
 	actions, err := store.Actions(ctx, processID)
 	require.NoError(t, err)
-	if len(actions) != 1 || actions[0].ID != action.ID {
-		t.Fatalf("rejected action evidence was released: %+v", actions)
-	}
+	require.Len(t, actions, 1, "rejected action evidence was released")
+	require.Equal(t, action.ID, actions[0].ID, "rejected action evidence was released")
 }
 
 func TestOutboxBatchLooksPastAPageOfBlockedReports(t *testing.T) {
@@ -483,8 +340,7 @@ func TestOutboxBatchLooksPastAPageOfBlockedReports(t *testing.T) {
 	defer store.Close()
 
 	blocked := spawnedOutboxProcess(t, ctx, store, dbPath, "prc_outbox_a")
-	rejected := freezeOutboxReport(t, blocked.FreezeStartedReport, ctx,
-		outboxStartedReport(t, "prc_outbox_a"))
+	rejected := freezeOutboxReport(t, blocked.FreezeStartedReport, ctx, outboxStartedReport(t, "prc_outbox_a"))
 	require.NoError(t, store.RejectReport(ctx, rejected.ID, "test_reject", "rejected"))
 	for seq := int64(1); seq <= outboxCandidatePage+10; seq++ {
 		result := mustOutboxJSON(t, daemonprotocol.OutputMatchResult{Lines: []string{"ready"}})
@@ -502,16 +358,14 @@ func TestOutboxBatchLooksPastAPageOfBlockedReports(t *testing.T) {
 		})
 	}
 	ready := spawnedOutboxProcess(t, ctx, store, dbPath, "prc_outbox_b")
-	started := freezeOutboxReport(t, ready.FreezeStartedReport, ctx,
-		outboxStartedReport(t, "prc_outbox_b"))
+	started := freezeOutboxReport(t, ready.FreezeStartedReport, ctx, outboxStartedReport(t, "prc_outbox_b"))
 
 	client := New(Config{}, nil, nil)
 	client.state = store
 	reports, err := client.outboxReports(ctx, nil)
 	require.NoError(t, err)
 	require.Len(t, reports, 1)
-	require.Equal(t, started.ID, reports[0].ID,
-		"reports behind a page of blocked ones are still delivered")
+	require.Equal(t, started.ID, reports[0].ID, "reports behind a page of blocked ones are still delivered")
 }
 
 func spawnedOutboxProcess(
@@ -550,10 +404,7 @@ func outboxStartedReport(t *testing.T, processID string) statedb.Report {
 			"process_id":  processID,
 			"started_at":  "2026-07-27T11:59:59Z",
 			"observed_at": "2026-07-27T12:00:00Z",
-			"result": map[string]any{
-				"output":      "",
-				"next_cursor": 0,
-			},
+			"result":      map[string]any{"output": "", "next_cursor": 0},
 		}),
 	}
 }

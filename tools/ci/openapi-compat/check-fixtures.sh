@@ -19,6 +19,7 @@ expect_breaking() {
 	local description=$1
 	local base=$2
 	local head=$3
+	local id=$4
 	local output
 	local status
 
@@ -30,8 +31,12 @@ expect_breaking() {
 		printf '%s\nexpected %s fixture to exit 1, got %s\n' "$output" "$description" "$status"
 		exit 1
 	fi
+	if [[ $output != *"[$id]"* ]]; then
+		printf '%s\nexpected %s fixture to report [%s]\n' "$output" "$description" "$id"
+		exit 1
+	fi
 }
 
-expect_breaking 'added response pattern' base.yaml pattern-breaking-head.yaml
-expect_breaking 'changed response pattern' pattern-v1-base.yaml pattern-v2-head.yaml
-expect_breaking 'removed route' base.yaml route-breaking-head.yaml
+expect_breaking 'added response pattern' base.yaml pattern-breaking-head.yaml response-property-pattern-added
+expect_breaking 'changed response pattern' pattern-v1-base.yaml pattern-v2-head.yaml response-property-pattern-changed
+expect_breaking 'removed route' base.yaml route-breaking-head.yaml api-path-removed-without-deprecation

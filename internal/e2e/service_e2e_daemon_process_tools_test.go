@@ -30,32 +30,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-var processToolNames = []string{
-	"run_command",
-	"write_process",
-	"read_process",
-	"stop_process",
-	"list_processes",
-}
+var processToolNames = []string{"run_command", "write_process", "read_process", "stop_process", "list_processes"}
 
-var processToolsRequiringApproval = map[string]struct{}{
-	"run_command":   {},
-	"write_process": {},
-	"stop_process":  {},
-}
+var processToolsRequiringApproval = map[string]struct{}{"run_command": {}, "write_process": {}, "stop_process": {}}
 
 func TestServiceE2EDockerDaemonProcessToolsDeterministic(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	env := newServiceE2EEnvironment(t, ctx, "docker-daemon-process-tools")
 	api := env.startAPI(t, ctx)
-	project := env.bootstrapProjectViaAPIWithTools(
-		t,
-		ctx,
-		"docker-daemon-process-tools",
-		"openai-prod",
-		"service-e2e-local",
-		processToolNames...)
+	project := env.bootstrapProjectViaAPIWithTools(t, ctx, "docker-daemon-process-tools", "openai-prod",
+		"service-e2e-local", processToolNames...)
 	nonce := "DOCKER_DAEMON_PROCESS_TOOLS_" + strings.ToUpper(strings.ReplaceAll(env.seed, "-", "_"))
 	literalEnv := "literal_" + nonce
 	secretEnv := "secret_" + nonce
@@ -67,15 +53,9 @@ func TestServiceE2EDockerDaemonProcessToolsDeterministic(t *testing.T) {
 			http.MethodPost,
 			"/api/v1/orgs/"+project.orgID+"/secrets",
 			map[string]any{
-				"owner": map[string]any{
-					"kind":       "project",
-					"project_id": project.projectID,
-				},
-				"name": name,
-				"material": map[string]string{
-					"kind":  "generic",
-					"value": secretEnv,
-				},
+				"owner":    map[string]any{"kind": "project", "project_id": project.projectID},
+				"name":     name,
+				"material": map[string]string{"kind": "generic", "value": secretEnv},
 			},
 			"",
 			project.adminToken,
@@ -105,20 +85,14 @@ func TestServiceE2EDockerDaemonProcessToolsDeterministic(t *testing.T) {
 		processToolNames...)
 	agentID := project.createAgent(t, ctx)
 	deleteRequest, err := env.newAPIRequest(ctx, http.MethodDelete,
-		"/api/v1/orgs/"+project.orgID+"/secrets/"+secretIDs["deleted-process-environment"],
-		nil)
+		"/api/v1/orgs/"+project.orgID+"/secrets/"+secretIDs["deleted-process-environment"], nil)
 	require.NoError(t, err)
 	deleteRequest.Header.Set("Authorization", "Bearer "+project.adminToken)
 	deleteResponse, err := http.DefaultClient.Do(deleteRequest)
 	require.NoError(t, err)
 	require.NoError(t, deleteResponse.Body.Close())
 	require.Equal(t, http.StatusNoContent, deleteResponse.StatusCode)
-	daemon := env.startDaemonContainer(
-		t,
-		ctx,
-		machine.daemonToken,
-		machine.workdir,
-	)
+	daemon := env.startDaemonContainer(t, ctx, machine.daemonToken, machine.workdir)
 	waitForDaemonRuntime(t, ctx, env, project.orgID, machine.machineID)
 	waitForDockerMachineOnline(t, ctx, env, project.orgID, machine.machineID)
 
@@ -161,31 +135,11 @@ func TestServiceE2EDockerDaemonProcessToolsDeterministic(t *testing.T) {
 			if !fakeModelRequestContainsTools(w, body, failModelRequest, processToolNames...) {
 				return
 			}
-			writeOpenAIFunctionCall(
-				w,
-				failModelRequest,
-				"resp_invalid_cwd",
-				"call_invalid_cwd",
-				"run_command",
-				map[string]any{
-					"command": "echo should-not-run",
-					"cwd":     missingCwd,
-				},
-			)
+			writeOpenAIFunctionCall(w, failModelRequest, "resp_invalid_cwd", "call_invalid_cwd", "run_command",
+				map[string]any{"command": "echo should-not-run", "cwd": missingCwd})
 		case 2:
-			if !fakeModelProcessToolResult(
-				w,
-				body,
-				failModelRequest,
-				"call_invalid_cwd",
-				"failed",
-			) || !fakeModelToolOutputContains(
-				w,
-				body,
-				failModelRequest,
-				"call_invalid_cwd",
-				missingCwd,
-			) {
+			if !fakeModelProcessToolResult(w, body, failModelRequest, "call_invalid_cwd",
+				"failed") || !fakeModelToolOutputContains(w, body, failModelRequest, "call_invalid_cwd", missingCwd) {
 				return
 			}
 			writeOpenAIFunctionCall(w, failModelRequest, "resp_run_command", "call_run_command", "run_command", map[string]any{
@@ -212,27 +166,15 @@ func TestServiceE2EDockerDaemonProcessToolsDeterministic(t *testing.T) {
 			if !fakeModelWaitForProcessGrantedToDaemon(ctx, w, env, failModelRequest, project.projectID, agentID, id) {
 				return
 			}
-			writeOpenAIFunctionCall(
-				w,
-				failModelRequest,
-				"resp_write_create",
-				"call_write_create",
-				"write_process",
-				map[string]any{"process_id": id, "data": "CREATE\n"},
-			)
+			writeOpenAIFunctionCall(w, failModelRequest, "resp_write_create", "call_write_create", "write_process",
+				map[string]any{"process_id": id, "data": "CREATE\n"})
 		case 5:
 			if !fakeModelProcessActionAccepted(w, body, failModelRequest, "call_write_create") {
 				return
 			}
 			id := currentProcessID(&mu, &processID)
-			writeOpenAIFunctionCall(
-				w,
-				failModelRequest,
-				"resp_read_create",
-				"call_read_create",
-				"read_process",
-				map[string]any{"process_id": id, "offset_byte": 0, "wait_ms": 1000},
-			)
+			writeOpenAIFunctionCall(w, failModelRequest, "resp_read_create", "call_read_create", "read_process",
+				map[string]any{"process_id": id, "offset_byte": 0, "wait_ms": 1000})
 		case 6:
 			result, ok := fakeModelProcessResult(w, body, failModelRequest, "call_read_create")
 			if !ok || result.Output != "C" || result.NextOffsetByte == nil {
@@ -245,14 +187,8 @@ func TestServiceE2EDockerDaemonProcessToolsDeterministic(t *testing.T) {
 			processOffset = *result.NextOffsetByte
 			id := processID
 			mu.Unlock()
-			writeOpenAIFunctionCall(
-				w,
-				failModelRequest,
-				"resp_write_delete",
-				"call_write_delete",
-				"write_process",
-				map[string]any{"process_id": id, "data": "DELETE\n"},
-			)
+			writeOpenAIFunctionCall(w, failModelRequest, "resp_write_delete", "call_write_delete", "write_process",
+				map[string]any{"process_id": id, "data": "DELETE\n"})
 		case 7:
 			if !fakeModelProcessActionAccepted(w, body, failModelRequest, "call_write_delete") {
 				return
@@ -261,14 +197,8 @@ func TestServiceE2EDockerDaemonProcessToolsDeterministic(t *testing.T) {
 			id := processID
 			offset := processOffset
 			mu.Unlock()
-			writeOpenAIFunctionCall(
-				w,
-				failModelRequest,
-				"resp_read_delete",
-				"call_read_delete",
-				"read_process",
-				map[string]any{"process_id": id, "offset_byte": offset, "wait_ms": 1000},
-			)
+			writeOpenAIFunctionCall(w, failModelRequest, "resp_read_delete", "call_read_delete", "read_process",
+				map[string]any{"process_id": id, "offset_byte": offset, "wait_ms": 1000})
 		case 8:
 			result, ok := fakeModelProcessResult(w, body, failModelRequest, "call_read_delete")
 			if !ok || result.Output != "D" || result.NextOffsetByte == nil {
@@ -282,18 +212,8 @@ func TestServiceE2EDockerDaemonProcessToolsDeterministic(t *testing.T) {
 			id := processID
 			offset := processOffset
 			mu.Unlock()
-			writeOpenAIFunctionCall(
-				w,
-				failModelRequest,
-				"resp_wait_running",
-				"call_wait_running",
-				"read_process",
-				map[string]any{
-					"process_id":  id,
-					"offset_byte": offset,
-					"wait_ms":     100,
-				},
-			)
+			writeOpenAIFunctionCall(w, failModelRequest, "resp_wait_running", "call_wait_running", "read_process",
+				map[string]any{"process_id": id, "offset_byte": offset, "wait_ms": 100})
 		case 9:
 			result, ok := fakeModelProcessResult(w, body, failModelRequest, "call_wait_running")
 			if !ok || result.State != "running" || result.NextOffsetByte == nil {
@@ -306,14 +226,8 @@ func TestServiceE2EDockerDaemonProcessToolsDeterministic(t *testing.T) {
 			processOffset = *result.NextOffsetByte
 			id := processID
 			mu.Unlock()
-			writeOpenAIFunctionCall(
-				w,
-				failModelRequest,
-				"resp_end_input",
-				"call_end_input",
-				"write_process",
-				map[string]any{"process_id": id, "data": "END\n"},
-			)
+			writeOpenAIFunctionCall(w, failModelRequest, "resp_end_input", "call_end_input", "write_process",
+				map[string]any{"process_id": id, "data": "END\n"})
 		case 10:
 			if !fakeModelProcessActionAccepted(w, body, failModelRequest, "call_end_input") {
 				return
@@ -322,18 +236,8 @@ func TestServiceE2EDockerDaemonProcessToolsDeterministic(t *testing.T) {
 			id := processID
 			offset := processOffset
 			mu.Unlock()
-			writeOpenAIFunctionCall(
-				w,
-				failModelRequest,
-				"resp_read_terminal",
-				"call_read_terminal",
-				"read_process",
-				map[string]any{
-					"process_id":  id,
-					"offset_byte": offset,
-					"wait_ms":     1000,
-				},
-			)
+			writeOpenAIFunctionCall(w, failModelRequest, "resp_read_terminal", "call_read_terminal", "read_process",
+				map[string]any{"process_id": id, "offset_byte": offset, "wait_ms": 1000})
 		case 11:
 			if !fakeModelProcessToolResult(w, body, failModelRequest, "call_read_terminal", "exited") {
 				return
@@ -358,14 +262,8 @@ func TestServiceE2EDockerDaemonProcessToolsDeterministic(t *testing.T) {
 			if !fakeModelWaitForProcessGrantedToDaemon(ctx, w, env, failModelRequest, project.projectID, agentID, id) {
 				return
 			}
-			writeOpenAIFunctionCall(
-				w,
-				failModelRequest,
-				"resp_read_ready",
-				"call_read_ready",
-				"read_process",
-				map[string]any{"process_id": id, "offset_byte": 0, "wait_ms": 1000},
-			)
+			writeOpenAIFunctionCall(w, failModelRequest, "resp_read_ready", "call_read_ready", "read_process",
+				map[string]any{"process_id": id, "offset_byte": 0, "wait_ms": 1000})
 		case 13:
 			if !fakeModelToolOutputContains(w, body, failModelRequest, "call_read_ready", "R") {
 				return
@@ -374,14 +272,8 @@ func TestServiceE2EDockerDaemonProcessToolsDeterministic(t *testing.T) {
 			if !ok {
 				return
 			}
-			writeOpenAIFunctionCall(
-				w,
-				failModelRequest,
-				"resp_interrupt",
-				"call_interrupt",
-				"stop_process",
-				map[string]any{"process_id": id, "mode": "interrupt"},
-			)
+			writeOpenAIFunctionCall(w, failModelRequest, "resp_interrupt", "call_interrupt", "stop_process",
+				map[string]any{"process_id": id, "mode": "interrupt"})
 		case 14:
 			if !fakeModelProcessActionAccepted(w, body, failModelRequest, "call_interrupt") {
 				return
@@ -406,14 +298,8 @@ func TestServiceE2EDockerDaemonProcessToolsDeterministic(t *testing.T) {
 			if !fakeModelWaitForProcessGrantedToDaemon(ctx, w, env, failModelRequest, project.projectID, agentID, id) {
 				return
 			}
-			writeOpenAIFunctionCall(
-				w,
-				failModelRequest,
-				"resp_terminate",
-				"call_terminate",
-				"stop_process",
-				map[string]any{"process_id": id, "mode": "terminate"},
-			)
+			writeOpenAIFunctionCall(w, failModelRequest, "resp_terminate", "call_terminate", "stop_process",
+				map[string]any{"process_id": id, "mode": "terminate"})
 		case 16:
 			if !fakeModelProcessActionAccepted(w, body, failModelRequest, "call_terminate") {
 				return
@@ -432,12 +318,8 @@ func TestServiceE2EDockerDaemonProcessToolsDeterministic(t *testing.T) {
 
 	project.createInput(t, ctx, agentID, "exercise every daemon-backed process tool")
 	project.startPermissionAutoApprover(t, ctx, agentID)
-	worker := env.startWorker(
-		t,
-		ctx,
-		project.projectID,
-		serviceWorkerOptions{ProviderConfig: "openai-prod", BaseURL: openai.URL},
-	)
+	worker := env.startWorker(t, ctx, project.projectID,
+		serviceWorkerOptions{ProviderConfig: "openai-prod", BaseURL: openai.URL})
 	projectUUID := mustDecodeServiceE2EPublicID(t, publicid.KindProject, project.projectID)
 	agentUUID := mustDecodeServiceE2EPublicID(t, publicid.KindAgent, agentID)
 
@@ -469,9 +351,8 @@ func TestServiceE2EDockerDaemonProcessToolsDeterministic(t *testing.T) {
 			Scan(&wakeups)
 		_ = env.db.QueryRow(ctx, scopedAgentRuntimeLockCountSQL, projectUUID, agentUUID).
 			Scan(&locks)
-		_ = env.db.QueryRow(
-			ctx, `SELECT count(*) FROM agent_inputs WHERE project_id = $1 AND agent_id = $2`, projectUUID, agentUUID,
-		).
+		_ = env.db.QueryRow(ctx, `SELECT count(*) FROM agent_inputs WHERE project_id = $1 AND agent_id = $2`,
+			projectUUID, agentUUID).
 			Scan(&inputs)
 		var toolStates, interactionStates, processStates string
 		_ = env.db.QueryRow(ctx, `
@@ -514,17 +395,8 @@ WHERE call.project_id = $1 AND call.agent_id = $2
 			daemon.logExcerpt(),
 		)
 	})
-	assertDockerDaemonProcessEvidence(
-		t,
-		ctx,
-		env,
-		project.projectID,
-		agentID,
-		machine.machineID,
-		machine.workdir,
-		quickCommandOutput,
-		missingCwd,
-	)
+	assertDockerDaemonProcessEvidence(t, ctx, env, project.projectID, agentID, machine.machineID, machine.workdir,
+		quickCommandOutput, missingCwd)
 	waitForServiceE2ECondition(t, ctx, func() (bool, string) {
 		var locks, wakeups int
 		if err := env.db.QueryRow(ctx, scopedAgentRuntimeLockCountSQL, projectUUID, agentUUID).
@@ -541,9 +413,7 @@ WHERE call.project_id = $1 AND call.agent_id = $2
 		}
 		return locks == 0 && wakeups == 0, "runtime lock or wakeup still present; daemon logs=" + daemon.logExcerpt()
 	})
-	if got := requestCount.Load(); got != 17 {
-		t.Fatalf("deterministic OpenAI server saw %d requests, want 17", got)
-	}
+	require.Equal(t, int64(17), requestCount.Load(), "deterministic OpenAI server saw")
 	select {
 	case failure := <-modelFailures:
 		t.Fatalf("deterministic fake model assertion failed: %s", failure)
@@ -594,36 +464,13 @@ func TestServiceE2ECancelAcceptedRunCommandStopsProcessWithoutReoffer(
 	)
 	env := newServiceE2EEnvironment(t, ctx, seed)
 	api := env.startAPI(t, ctx)
-	project := env.bootstrapProjectViaAPIWithTools(
-		t,
-		ctx,
-		seed,
-		"openai-prod",
-		"service-e2e-local",
-		"run_command",
-	)
+	project := env.bootstrapProjectViaAPIWithTools(t, ctx, seed, "openai-prod", "service-e2e-local", "run_command")
 	machine := project.bootstrapDockerMachine(t, ctx, seed+"-machine")
-	project.updateAgentProfileConfigWithMachine(
-		t,
-		ctx,
-		seed+"-config",
-		"openai-prod",
-		"service-e2e-local",
-		machine.machineName,
-		"/work",
-		nil,
-		processToolsRequiringApproval,
-		"run_command",
-	)
+	project.updateAgentProfileConfigWithMachine(t, ctx, seed+"-config", "openai-prod", "service-e2e-local",
+		machine.machineName, "/work", nil, processToolsRequiringApproval, "run_command")
 	agentID := project.createAgent(t, ctx)
 	stateVolume := env.createDockerVolume(t, "daemon-state")
-	daemon := env.startDaemonContainerWithStateVolume(
-		t,
-		ctx,
-		machine.daemonToken,
-		machine.workdir,
-		stateVolume,
-	)
+	daemon := env.startDaemonContainerWithStateVolume(t, ctx, machine.daemonToken, machine.workdir, stateVolume)
 	waitForDaemonRuntime(t, ctx, env, project.orgID, machine.machineID)
 	waitForDockerMachineOnline(t, ctx, env, project.orgID, machine.machineID)
 
@@ -652,30 +499,14 @@ func TestServiceE2ECancelAcceptedRunCommandStopsProcessWithoutReoffer(
 		}
 		var body map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			failModelRequest(
-				w,
-				http.StatusBadRequest,
-				"decode OpenAI request: %v",
-				err,
-			)
+			failModelRequest(w, http.StatusBadRequest, "decode OpenAI request: %v", err)
 			return
 		}
 		if step := requestCount.Add(1); step != 1 {
-			failModelRequest(
-				w,
-				http.StatusTeapot,
-				"unexpected OpenAI request %d: %s",
-				step,
-				mustJSONString(body),
-			)
+			failModelRequest(w, http.StatusTeapot, "unexpected OpenAI request %d: %s", step, mustJSONString(body))
 			return
 		}
-		if !fakeModelRequestContainsTools(
-			w,
-			body,
-			failModelRequest,
-			"run_command",
-		) {
+		if !fakeModelRequestContainsTools(w, body, failModelRequest, "run_command") {
 			return
 		}
 		writeOpenAIFunctionCall(
@@ -697,22 +528,10 @@ func TestServiceE2ECancelAcceptedRunCommandStopsProcessWithoutReoffer(
 	}))
 	defer openai.Close()
 
-	project.createInput(
-		t,
-		ctx,
-		agentID,
-		"start the command and wait for its result",
-	)
+	project.createInput(t, ctx, agentID, "start the command and wait for its result")
 	project.startPermissionAutoApprover(t, ctx, agentID)
-	worker := env.startWorker(
-		t,
-		ctx,
-		project.projectID,
-		serviceWorkerOptions{
-			ProviderConfig: "openai-prod",
-			BaseURL:        openai.URL,
-		},
-	)
+	worker := env.startWorker(t, ctx, project.projectID,
+		serviceWorkerOptions{ProviderConfig: "openai-prod", BaseURL: openai.URL})
 	markerPath := filepath.Join(machine.workdir, "cancel-effect.txt")
 	waitForServiceE2ECondition(t, ctx, func() (bool, string) {
 		body, err := os.ReadFile(markerPath)
@@ -722,64 +541,22 @@ func TestServiceE2ECancelAcceptedRunCommandStopsProcessWithoutReoffer(
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return false, err.Error()
 		}
-		return false, fmt.Sprintf(
-			"accepted command has not started; api=%s worker=%s daemon=%s",
-			api.logExcerpt(),
-			worker.logExcerpt(),
-			daemon.logExcerpt(),
-		)
+		return false, fmt.Sprintf("accepted command has not started; api=%s worker=%s daemon=%s", api.logExcerpt(),
+			worker.logExcerpt(), daemon.logExcerpt())
 	})
-	processID, priorRuntimeID := waitForServiceE2EGrantedProcess(
-		t,
-		ctx,
-		env,
-		project.projectID,
-		agentID,
-	)
+	processID, priorRuntimeID := waitForServiceE2EGrantedProcess(t, ctx, env, project.projectID, agentID)
 
-	cancelResponse := env.requestJSON(
-		t,
-		ctx,
-		http.MethodPost,
-		project.projectPath+"/agents/"+agentID+"/cancel",
-		map[string]any{},
-		"",
-		project.adminToken,
-		http.StatusOK,
-	)
+	cancelResponse := env.requestJSON(t, ctx, http.MethodPost, project.projectPath+"/agents/"+agentID+"/cancel",
+		map[string]any{}, "", project.adminToken, http.StatusOK)
 	if cancelResponse["affected"] != true {
-		t.Fatalf(
-			"cancel response = %+v, want affected cancellation",
-			cancelResponse,
-		)
+		t.Fatalf("cancel response = %+v, want affected cancellation", cancelResponse)
 	}
-	waitForServiceE2EProcessState(
-		t,
-		ctx,
-		env,
-		project.projectID,
-		agentID,
-		processID,
-		"unknown",
-		"agent_canceled_after_grant",
-	)
-	waitForServiceE2ECanceledToolCall(
-		t,
-		ctx,
-		env,
-		project.projectID,
-		agentID,
-		providerCallID,
-	)
+	waitForServiceE2EProcessState(t, ctx, env, project.projectID, agentID, processID, "unknown",
+		"agent_canceled_after_grant")
+	waitForServiceE2ECanceledToolCall(t, ctx, env, project.projectID, agentID, providerCallID)
 
-	parentPID := readServiceE2EPID(
-		t,
-		filepath.Join(machine.workdir, "cancel-parent.pid"),
-	)
-	childPID := readServiceE2EPID(
-		t,
-		filepath.Join(machine.workdir, "cancel-child.pid"),
-	)
+	parentPID := readServiceE2EPID(t, filepath.Join(machine.workdir, "cancel-parent.pid"))
+	childPID := readServiceE2EPID(t, filepath.Join(machine.workdir, "cancel-child.pid"))
 	waitForServiceE2ECondition(t, ctx, func() (bool, string) {
 		script := `
 not_running() {
@@ -789,68 +566,24 @@ not_running() {
 }
 not_running "$1" && not_running "$2"
 `
-		output, err := exec.CommandContext(
-			ctx,
-			"docker",
-			"exec",
-			daemon.containerName,
-			"sh",
-			"-ceu",
-			script,
-			"cancel-accepted-run-command",
-			parentPID,
-			childPID,
-		).CombinedOutput()
+		output, err := exec.CommandContext(ctx, "docker", "exec", daemon.containerName, "sh", "-ceu", script,
+			"cancel-accepted-run-command", parentPID, childPID).CombinedOutput()
 		if err == nil {
 			return true, ""
 		}
-		return false, fmt.Sprintf(
-			"canceled command tree still exists parent=%s child=%s output=%s",
-			parentPID,
-			childPID,
-			output,
-		)
+		return false, fmt.Sprintf("canceled command tree still exists parent=%s child=%s output=%s", parentPID,
+			childPID, output)
 	})
 	assertServiceE2EEffectOnce(t, markerPath)
 
 	daemon.crashContainer(t, ctx)
-	daemon = env.startDaemonContainerWithStateVolume(
-		t,
-		ctx,
-		machine.daemonToken,
-		machine.workdir,
-		stateVolume,
-	)
-	waitForReplacementServiceE2EDaemonRuntime(
-		t,
-		ctx,
-		env,
-		project.orgID,
-		machine.machineID,
-		priorRuntimeID,
-	)
-	waitForServiceE2EProcessState(
-		t,
-		ctx,
-		env,
-		project.projectID,
-		agentID,
-		processID,
-		"unknown",
-		"agent_canceled_after_grant",
-	)
-	assertServiceE2ESingleProcess(
-		t,
-		ctx,
-		env,
-		project.projectID,
-		agentID,
-		"unknown",
-	)
+	daemon = env.startDaemonContainerWithStateVolume(t, ctx, machine.daemonToken, machine.workdir, stateVolume)
+	waitForReplacementServiceE2EDaemonRuntime(t, ctx, env, project.orgID, machine.machineID, priorRuntimeID)
+	waitForServiceE2EProcessState(t, ctx, env, project.projectID, agentID, processID, "unknown",
+		"agent_canceled_after_grant")
+	assertServiceE2ESingleProcess(t, ctx, env, project.projectID, agentID, "unknown")
 	assertServiceE2EEffectOnce(t, markerPath)
-	if got := requestCount.Load(); got != 1 {
-		t.Fatalf("deterministic OpenAI server saw %d requests, want 1", got)
-	}
+	require.Equal(t, int64(1), requestCount.Load(), "deterministic OpenAI server saw")
 	select {
 	case failure := <-modelFailures:
 		t.Fatalf("deterministic fake model assertion failed: %s", failure)
@@ -859,6 +592,7 @@ not_running "$1" && not_running "$2"
 }
 
 func TestServiceE2EManagedDaemonCrashRecoversAcceptedProcess(t *testing.T) {
+	t.Parallel()
 	runServiceE2ERecoveryFaultJourney(t, serviceE2ERecoveryFaultScenario{
 		seed: "managed-daemon-crash-recovery",
 		command: "printf x >> /work/recovery-effect.txt; " +
@@ -917,40 +651,14 @@ func runServiceE2ERecoveryFaultJourney(
 
 	env := newServiceE2EEnvironment(t, ctx, scenario.seed)
 	api := env.startAPI(t, ctx)
-	project := env.bootstrapProjectViaAPIWithTools(
-		t,
-		ctx,
-		scenario.seed,
-		"openai-prod",
-		"service-e2e-local",
-		"run_command",
-	)
-	machine := project.bootstrapDockerMachine(
-		t,
-		ctx,
-		scenario.seed+"-machine",
-	)
-	project.updateAgentProfileConfigWithMachine(
-		t,
-		ctx,
-		scenario.seed+"-config",
-		"openai-prod",
-		"service-e2e-local",
-		machine.machineName,
-		"/work",
-		nil,
-		processToolsRequiringApproval,
-		"run_command",
-	)
+	project := env.bootstrapProjectViaAPIWithTools(t, ctx, scenario.seed, "openai-prod", "service-e2e-local",
+		"run_command")
+	machine := project.bootstrapDockerMachine(t, ctx, scenario.seed+"-machine")
+	project.updateAgentProfileConfigWithMachine(t, ctx, scenario.seed+"-config", "openai-prod", "service-e2e-local",
+		machine.machineName, "/work", nil, processToolsRequiringApproval, "run_command")
 	agentID := project.createAgent(t, ctx)
 	stateVolume := env.createDockerVolume(t, "daemon-state")
-	daemon := env.startDaemonContainerWithStateVolume(
-		t,
-		ctx,
-		machine.daemonToken,
-		machine.workdir,
-		stateVolume,
-	)
+	daemon := env.startDaemonContainerWithStateVolume(t, ctx, machine.daemonToken, machine.workdir, stateVolume)
 	waitForDaemonRuntime(t, ctx, env, project.orgID, machine.machineID)
 	waitForDockerMachineOnline(t, ctx, env, project.orgID, machine.machineID)
 
@@ -979,120 +687,47 @@ func runServiceE2ERecoveryFaultJourney(
 		}
 		var body map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			failModelRequest(
-				w,
-				http.StatusBadRequest,
-				"decode OpenAI request: %v",
-				err,
-			)
+			failModelRequest(w, http.StatusBadRequest, "decode OpenAI request: %v", err)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		switch step := requestCount.Add(1); step {
 		case 1:
-			if !fakeModelRequestContainsTools(
-				w,
-				body,
-				failModelRequest,
-				"run_command",
-			) {
+			if !fakeModelRequestContainsTools(w, body, failModelRequest, "run_command") {
 				return
 			}
-			writeOpenAIFunctionCall(
-				w,
-				failModelRequest,
-				"resp_recovery_process",
-				"call_recovery_process",
-				"run_command",
-				map[string]any{
-					"command": scenario.command,
-					"shell":   "sh",
-					"cwd":     "/work",
-				},
-			)
+			writeOpenAIFunctionCall(w, failModelRequest, "resp_recovery_process", "call_recovery_process",
+				"run_command", map[string]any{"command": scenario.command, "shell": "sh", "cwd": "/work"})
 		case 2:
-			if !fakeModelProcessToolResult(
-				w,
-				body,
-				failModelRequest,
-				"call_recovery_process",
-				scenario.wantProcessState,
-			) {
+			if !fakeModelProcessToolResult(w, body, failModelRequest, "call_recovery_process",
+				scenario.wantProcessState) {
 				return
 			}
 			if scenario.freshWork != nil {
-				writeOpenAIFunctionCall(
-					w,
-					failModelRequest,
-					"resp_recovery_fresh_work",
-					"call_recovery_fresh_work",
-					"run_command",
-					map[string]any{
-						"command": scenario.freshWork.command,
-						"shell":   "sh",
-						"cwd":     "/work",
-					},
-				)
+				writeOpenAIFunctionCall(w, failModelRequest, "resp_recovery_fresh_work", "call_recovery_fresh_work",
+					"run_command", map[string]any{"command": scenario.freshWork.command, "shell": "sh", "cwd": "/work"})
 				return
 			}
-			writeOpenAIMessage(
-				w,
-				failModelRequest,
-				"resp_recovery_done",
-				scenario.finalText,
-			)
+			writeOpenAIMessage(w, failModelRequest, "resp_recovery_done", scenario.finalText)
 		case 3:
 			if scenario.freshWork == nil {
-				failModelRequest(
-					w,
-					http.StatusTeapot,
-					"unexpected extra OpenAI request: %s",
-					mustJSONString(body),
-				)
+				failModelRequest(w, http.StatusTeapot, "unexpected extra OpenAI request: %s", mustJSONString(body))
 				return
 			}
-			if !fakeModelProcessToolResult(
-				w,
-				body,
-				failModelRequest,
-				"call_recovery_fresh_work",
-				"exited",
-			) {
+			if !fakeModelProcessToolResult(w, body, failModelRequest, "call_recovery_fresh_work", "exited") {
 				return
 			}
-			writeOpenAIMessage(
-				w,
-				failModelRequest,
-				"resp_recovery_done",
-				scenario.finalText,
-			)
+			writeOpenAIMessage(w, failModelRequest, "resp_recovery_done", scenario.finalText)
 		default:
-			failModelRequest(
-				w,
-				http.StatusTeapot,
-				"unexpected extra OpenAI request: %s",
-				mustJSONString(body),
-			)
+			failModelRequest(w, http.StatusTeapot, "unexpected extra OpenAI request: %s", mustJSONString(body))
 		}
 	}))
 	defer openai.Close()
 
-	project.createInput(
-		t,
-		ctx,
-		agentID,
-		"run the command exactly once across the injected daemon fault",
-	)
+	project.createInput(t, ctx, agentID, "run the command exactly once across the injected daemon fault")
 	project.startPermissionAutoApprover(t, ctx, agentID)
-	worker := env.startWorker(
-		t,
-		ctx,
-		project.projectID,
-		serviceWorkerOptions{
-			ProviderConfig: "openai-prod",
-			BaseURL:        openai.URL,
-		},
-	)
+	worker := env.startWorker(t, ctx, project.projectID,
+		serviceWorkerOptions{ProviderConfig: "openai-prod", BaseURL: openai.URL})
 	markerPath := filepath.Join(machine.workdir, "recovery-effect.txt")
 	waitForServiceE2ECondition(t, ctx, func() (bool, string) {
 		body, err := os.ReadFile(markerPath)
@@ -1102,151 +737,49 @@ func runServiceE2ERecoveryFaultJourney(
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return false, err.Error()
 		}
-		return false, fmt.Sprintf(
-			"accepted process has not crossed its external effect; api=%s worker=%s daemon=%s",
-			api.logExcerpt(),
-			worker.logExcerpt(),
-			daemon.logExcerpt(),
-		)
+		return false, fmt.Sprintf("accepted process has not crossed its external effect; api=%s worker=%s daemon=%s",
+			api.logExcerpt(), worker.logExcerpt(), daemon.logExcerpt())
 	})
-	processID, priorRuntimeID := waitForServiceE2EGrantedProcess(
-		t,
-		ctx,
-		env,
-		project.projectID,
-		agentID,
-	)
+	processID, priorRuntimeID := waitForServiceE2EGrantedProcess(t, ctx, env, project.projectID, agentID)
 
 	switch scenario.fault {
 	case serviceE2ECrashDaemonContainer:
 		daemon.crashContainer(t, ctx)
-		daemon = env.startDaemonContainerWithStateVolume(
-			t,
-			ctx,
-			machine.daemonToken,
-			machine.workdir,
-			stateVolume,
-		)
-		waitForReplacementServiceE2EDaemonRuntime(
-			t,
-			ctx,
-			env,
-			project.orgID,
-			machine.machineID,
-			priorRuntimeID,
-		)
+		daemon = env.startDaemonContainerWithStateVolume(t, ctx, machine.daemonToken, machine.workdir, stateVolume)
+		waitForReplacementServiceE2EDaemonRuntime(t, ctx, env, project.orgID, machine.machineID, priorRuntimeID)
 	case serviceE2ECrashManagedDaemon:
 		daemon.crashManagedDaemon(t, ctx)
-		if err := os.WriteFile(
-			filepath.Join(machine.workdir, "release-process"),
-			[]byte("release"),
-			0o600,
-		); err != nil {
-			t.Fatalf("release recovered process: %v", err)
-		}
-		waitForReplacementServiceE2EDaemonRuntime(
-			t,
-			ctx,
-			env,
-			project.orgID,
-			machine.machineID,
-			priorRuntimeID,
-		)
+		require.NoError(t, os.WriteFile(filepath.Join(machine.workdir, "release-process"), []byte("release"),
+			0o600), "release recovered process")
+		waitForReplacementServiceE2EDaemonRuntime(t, ctx, env, project.orgID, machine.machineID, priorRuntimeID)
 	case serviceE2ECrashProcessSupervisor:
 		daemon.crashProcessSupervisor(t, ctx, processID)
 	case serviceE2ELoseDaemonState:
 		daemon.crashContainer(t, ctx)
 		env.recreateDockerVolume(t, stateVolume)
-		daemon = env.startDaemonContainerWithStateVolume(
-			t,
-			ctx,
-			machine.daemonToken,
-			machine.workdir,
-			stateVolume,
-		)
-		waitForReplacementServiceE2EDaemonRuntime(
-			t,
-			ctx,
-			env,
-			project.orgID,
-			machine.machineID,
-			priorRuntimeID,
-		)
+		daemon = env.startDaemonContainerWithStateVolume(t, ctx, machine.daemonToken, machine.workdir, stateVolume)
+		waitForReplacementServiceE2EDaemonRuntime(t, ctx, env, project.orgID, machine.machineID, priorRuntimeID)
 	default:
 		t.Fatalf("unsupported recovery fault %d", scenario.fault)
 	}
-	waitForServiceE2ERecoveryAssistantText(
-		t,
-		ctx,
-		env,
-		project.projectID,
-		agentID,
-		scenario.finalText,
-		modelFailures,
-		requestCount.Load,
-		api,
-		worker,
-		daemon,
-	)
-	waitForServiceE2EProcessState(
-		t,
-		ctx,
-		env,
-		project.projectID,
-		agentID,
-		processID,
-		scenario.wantProcessState,
-		scenario.wantReasonCode,
-	)
+	waitForServiceE2ERecoveryAssistantText(t, ctx, env, project.projectID, agentID, scenario.finalText, modelFailures,
+		requestCount.Load, api, worker, daemon)
+	waitForServiceE2EProcessState(t, ctx, env, project.projectID, agentID, processID, scenario.wantProcessState,
+		scenario.wantReasonCode)
 	if scenario.fault == serviceE2ECrashProcessSupervisor {
-		waitForServiceE2EActiveDaemonRuntime(
-			t,
-			ctx,
-			env,
-			project.orgID,
-			machine.machineID,
-			priorRuntimeID,
-		)
+		waitForServiceE2EActiveDaemonRuntime(t, ctx, env, project.orgID, machine.machineID, priorRuntimeID)
 	}
 	assertServiceE2EEffectOnce(t, markerPath)
-	assertServiceE2EProcessToolResult(
-		t,
-		ctx,
-		env,
-		project.projectID,
-		agentID,
-		"call_recovery_process",
-		scenario.wantProcessState,
-	)
+	assertServiceE2EProcessToolResult(t, ctx, env, project.projectID, agentID, "call_recovery_process",
+		scenario.wantProcessState)
 	wantRequests := int64(2)
 	if scenario.freshWork == nil {
-		assertServiceE2ESingleProcess(
-			t,
-			ctx,
-			env,
-			project.projectID,
-			agentID,
-			scenario.wantProcessState,
-		)
+		assertServiceE2ESingleProcess(t, ctx, env, project.projectID, agentID, scenario.wantProcessState)
 	} else {
 		wantRequests = 3
-		assertServiceE2EFreshWork(
-			t,
-			ctx,
-			env,
-			project.projectID,
-			agentID,
-			machine.workdir,
-			*scenario.freshWork,
-		)
+		assertServiceE2EFreshWork(t, ctx, env, project.projectID, agentID, machine.workdir, *scenario.freshWork)
 	}
-	if got := requestCount.Load(); got != wantRequests {
-		t.Fatalf(
-			"deterministic OpenAI server saw %d requests, want %d",
-			got,
-			wantRequests,
-		)
-	}
+	require.Equal(t, wantRequests, requestCount.Load(), "deterministic OpenAI server saw")
 	select {
 	case failure := <-modelFailures:
 		t.Fatalf("deterministic fake model assertion failed: %s", failure)
@@ -1261,16 +794,8 @@ func waitForServiceE2EGrantedProcess(
 	projectID, agentID string,
 ) (string, string) {
 	t.Helper()
-	projectUUID := mustDecodeServiceE2EPublicID(
-		t,
-		publicid.KindProject,
-		projectID,
-	)
-	agentUUID := mustDecodeServiceE2EPublicID(
-		t,
-		publicid.KindAgent,
-		agentID,
-	)
+	projectUUID := mustDecodeServiceE2EPublicID(t, publicid.KindProject, projectID)
+	agentUUID := mustDecodeServiceE2EPublicID(t, publicid.KindAgent, agentID)
 	var processUUID uuid.UUID
 	var currentRuntimeID string
 	waitForServiceE2ECondition(t, ctx, func() (bool, string) {
@@ -1299,9 +824,7 @@ LIMIT 1
 		)
 	})
 	processID, err := publicid.Encode(publicid.KindProcess, processUUID)
-	if err != nil {
-		t.Fatalf("encode process public ID: %v", err)
-	}
+	require.NoError(t, err, "encode process public ID")
 	return processID, currentRuntimeID
 }
 
@@ -1312,15 +835,7 @@ func waitForServiceE2EActiveDaemonRuntime(
 	orgID, machineID, wantRuntimeID string,
 ) {
 	t.Helper()
-	waitForServiceE2EDaemonRuntime(
-		t,
-		ctx,
-		env,
-		orgID,
-		machineID,
-		wantRuntimeID,
-		false,
-	)
+	waitForServiceE2EDaemonRuntime(t, ctx, env, orgID, machineID, wantRuntimeID, false)
 }
 
 func waitForReplacementServiceE2EDaemonRuntime(
@@ -1330,15 +845,7 @@ func waitForReplacementServiceE2EDaemonRuntime(
 	orgID, machineID, previousRuntimeID string,
 ) {
 	t.Helper()
-	waitForServiceE2EDaemonRuntime(
-		t,
-		ctx,
-		env,
-		orgID,
-		machineID,
-		previousRuntimeID,
-		true,
-	)
+	waitForServiceE2EDaemonRuntime(t, ctx, env, orgID, machineID, previousRuntimeID, true)
 }
 
 func waitForServiceE2EDaemonRuntime(
@@ -1349,16 +856,8 @@ func waitForServiceE2EDaemonRuntime(
 	wantReplacement bool,
 ) {
 	t.Helper()
-	orgUUID := mustDecodeServiceE2EPublicID(
-		t,
-		publicid.KindOrganization,
-		orgID,
-	)
-	machineUUID := mustDecodeServiceE2EPublicID(
-		t,
-		publicid.KindMachine,
-		machineID,
-	)
+	orgUUID := mustDecodeServiceE2EPublicID(t, publicid.KindOrganization, orgID)
+	machineUUID := mustDecodeServiceE2EPublicID(t, publicid.KindMachine, machineID)
 	waitForServiceE2ECondition(t, ctx, func() (bool, string) {
 		var count int
 		var runtimeID string
@@ -1378,13 +877,8 @@ WHERE org_id = $1 AND machine_id = $2
 		if wantReplacement {
 			expectation = "replacement"
 		}
-		return false, fmt.Sprintf(
-			"online daemon runtimes=%d active=%q, want %s of %q",
-			count,
-			runtimeID,
-			expectation,
-			comparedRuntimeID,
-		)
+		return false, fmt.Sprintf("online daemon runtimes=%d active=%q, want %s of %q", count, runtimeID, expectation,
+			comparedRuntimeID)
 	})
 }
 
@@ -1398,23 +892,12 @@ func waitForServiceE2ERecoveryAssistantText(
 	api, worker, daemon serviceProcess,
 ) {
 	t.Helper()
-	projectUUID := mustDecodeServiceE2EPublicID(
-		t,
-		publicid.KindProject,
-		projectID,
-	)
-	agentUUID := mustDecodeServiceE2EPublicID(
-		t,
-		publicid.KindAgent,
-		agentID,
-	)
+	projectUUID := mustDecodeServiceE2EPublicID(t, publicid.KindProject, projectID)
+	agentUUID := mustDecodeServiceE2EPublicID(t, publicid.KindAgent, agentID)
 	waitForServiceE2ECondition(t, ctx, func() (bool, string) {
 		select {
 		case failure := <-modelFailures:
-			t.Fatalf(
-				"deterministic fake model assertion failed: %s",
-				failure,
-			)
+			t.Fatalf("deterministic fake model assertion failed: %s", failure)
 		default:
 		}
 		var completed int
@@ -1437,13 +920,8 @@ WHERE agent.project_id = $1
 		if completed == 1 {
 			return true, ""
 		}
-		return false, fmt.Sprintf(
-			"recovery result unresolved requests=%d api=%s worker=%s daemon=%s",
-			requestCount(),
-			api.logExcerpt(),
-			worker.logExcerpt(),
-			daemon.logExcerpt(),
-		)
+		return false, fmt.Sprintf("recovery result unresolved requests=%d api=%s worker=%s daemon=%s", requestCount(),
+			api.logExcerpt(), worker.logExcerpt(), daemon.logExcerpt())
 	})
 }
 
@@ -1454,21 +932,9 @@ func waitForServiceE2EProcessState(
 	projectID, agentID, processID, wantState, wantReasonCode string,
 ) {
 	t.Helper()
-	projectUUID := mustDecodeServiceE2EPublicID(
-		t,
-		publicid.KindProject,
-		projectID,
-	)
-	agentUUID := mustDecodeServiceE2EPublicID(
-		t,
-		publicid.KindAgent,
-		agentID,
-	)
-	processUUID := mustDecodeServiceE2EPublicID(
-		t,
-		publicid.KindProcess,
-		processID,
-	)
+	projectUUID := mustDecodeServiceE2EPublicID(t, publicid.KindProject, projectID)
+	agentUUID := mustDecodeServiceE2EPublicID(t, publicid.KindAgent, agentID)
+	processUUID := mustDecodeServiceE2EPublicID(t, publicid.KindProcess, processID)
 	waitForServiceE2ECondition(t, ctx, func() (bool, string) {
 		var state, reasonCode string
 		err := env.db.QueryRow(ctx, `
@@ -1482,13 +948,8 @@ WHERE project_id = $1 AND agent_id = $2 AND id = $3
 		if state == wantState && reasonCode == wantReasonCode {
 			return true, ""
 		}
-		return false, fmt.Sprintf(
-			"process state=%q reason=%q, want %q/%q",
-			state,
-			reasonCode,
-			wantState,
-			wantReasonCode,
-		)
+		return false, fmt.Sprintf("process state=%q reason=%q, want %q/%q", state, reasonCode, wantState,
+			wantReasonCode)
 	})
 }
 
@@ -1499,12 +960,7 @@ func assertServiceE2EEffectOnce(
 	t.Helper()
 	body, err := os.ReadFile(markerPath)
 	require.NoError(t, err)
-	if string(body) != "x" {
-		t.Fatalf(
-			"accepted process external effect = %q, want exactly one x",
-			body,
-		)
-	}
+	require.Equal(t, "x", string(body), "accepted process external effect = %q, want exactly one x", body)
 }
 
 func assertServiceE2EFreshWork(
@@ -1521,12 +977,7 @@ func assertServiceE2EFreshWork(
 		if err == nil && string(body) == fresh.effect {
 			return true, ""
 		}
-		return false, fmt.Sprintf(
-			"fresh-work effect = %q err=%v, want %q",
-			body,
-			err,
-			fresh.effect,
-		)
+		return false, fmt.Sprintf("fresh-work effect = %q err=%v, want %q", body, err, fresh.effect)
 	})
 	projectUUID := mustDecodeServiceE2EPublicID(t, publicid.KindProject, projectID)
 	agentUUID := mustDecodeServiceE2EPublicID(t, publicid.KindAgent, agentID)
@@ -1540,23 +991,9 @@ FROM processes
 WHERE project_id = $1 AND agent_id = $2
 `, projectUUID, agentUUID).Scan(&total, &exited, &unknown, &granted))
 	if total != 2 || exited != 1 || unknown != 1 || granted != 2 {
-		t.Fatalf(
-			"processes total=%d exited=%d unknown=%d granted=%d, want 2/1/1/2",
-			total,
-			exited,
-			unknown,
-			granted,
-		)
+		t.Fatalf("processes total=%d exited=%d unknown=%d granted=%d, want 2/1/1/2", total, exited, unknown, granted)
 	}
-	assertServiceE2EProcessToolResult(
-		t,
-		ctx,
-		env,
-		projectID,
-		agentID,
-		"call_recovery_fresh_work",
-		"exited",
-	)
+	assertServiceE2EProcessToolResult(t, ctx, env, projectID, agentID, "call_recovery_fresh_work", "exited")
 }
 
 func assertServiceE2ESingleProcess(
@@ -1566,16 +1003,8 @@ func assertServiceE2ESingleProcess(
 	projectID, agentID, wantState string,
 ) {
 	t.Helper()
-	projectUUID := mustDecodeServiceE2EPublicID(
-		t,
-		publicid.KindProject,
-		projectID,
-	)
-	agentUUID := mustDecodeServiceE2EPublicID(
-		t,
-		publicid.KindAgent,
-		agentID,
-	)
+	projectUUID := mustDecodeServiceE2EPublicID(t, publicid.KindProject, projectID)
+	agentUUID := mustDecodeServiceE2EPublicID(t, publicid.KindAgent, agentID)
 	var processCount int
 	var processState string
 	require.NoError(t, env.db.QueryRow(ctx, `
@@ -1583,14 +1012,8 @@ SELECT count(*), coalesce(min(state), '')
 FROM processes
 WHERE project_id = $1 AND agent_id = $2
 `, projectUUID, agentUUID).Scan(&processCount, &processState))
-	if processCount != 1 || processState != wantState {
-		t.Fatalf(
-			"recovery process rows = %d state=%q, want one %s",
-			processCount,
-			processState,
-			wantState,
-		)
-	}
+	require.Equal(t, 1, processCount, "recovery process rows")
+	require.Equal(t, wantState, processState, "recovery process rows")
 }
 
 func assertServiceE2EProcessToolResult(
@@ -1600,16 +1023,8 @@ func assertServiceE2EProcessToolResult(
 	projectID, agentID, providerCallID, wantState string,
 ) {
 	t.Helper()
-	projectUUID := mustDecodeServiceE2EPublicID(
-		t,
-		publicid.KindProject,
-		projectID,
-	)
-	agentUUID := mustDecodeServiceE2EPublicID(
-		t,
-		publicid.KindAgent,
-		agentID,
-	)
+	projectUUID := mustDecodeServiceE2EPublicID(t, publicid.KindProject, projectID)
+	agentUUID := mustDecodeServiceE2EPublicID(t, publicid.KindAgent, agentID)
 	var resultCount int
 	var resultJSON, resultOutcome string
 	require.NoError(t, env.db.QueryRow(ctx, `
@@ -1629,36 +1044,16 @@ WHERE tool_call.project_id = $1
   AND tool_call.provider_call_id = $3
 `, projectUUID, agentUUID, providerCallID).
 		Scan(&resultCount, &resultJSON, &resultOutcome))
-	if resultCount != 1 {
-		t.Fatalf(
-			"tool call %q result rows = %d, want 1",
-			providerCallID,
-			resultCount,
-		)
-	}
+	require.Equal(t, 1, resultCount, "tool call %q", providerCallID)
 	wantOutcome := "failed"
 	if wantState == "exited" {
 		wantOutcome = "succeeded"
 	}
-	if resultOutcome != wantOutcome {
-		t.Fatalf(
-			"tool call %q outcome = %q, want %q",
-			providerCallID,
-			resultOutcome,
-			wantOutcome,
-		)
-	}
-	if err := validateServiceE2EProcessToolResult(
+	require.Equal(t, wantOutcome, resultOutcome, "tool call %q", providerCallID)
+	require.NoError(t, validateServiceE2EProcessToolResult(
 		fmt.Sprintf("{\"outcome\":%q}\n%s", resultOutcome, resultJSON),
 		wantState,
-	); err != nil {
-		t.Fatalf(
-			"tool call %q result is invalid: %v; result=%s",
-			providerCallID,
-			err,
-			resultJSON,
-		)
-	}
+	), "tool call %q result=%s", providerCallID, resultJSON)
 }
 
 func waitForServiceE2ECanceledToolCall(
@@ -1668,16 +1063,8 @@ func waitForServiceE2ECanceledToolCall(
 	projectID, agentID, providerCallID string,
 ) {
 	t.Helper()
-	projectUUID := mustDecodeServiceE2EPublicID(
-		t,
-		publicid.KindProject,
-		projectID,
-	)
-	agentUUID := mustDecodeServiceE2EPublicID(
-		t,
-		publicid.KindAgent,
-		agentID,
-	)
+	projectUUID := mustDecodeServiceE2EPublicID(t, publicid.KindProject, projectID)
+	agentUUID := mustDecodeServiceE2EPublicID(t, publicid.KindAgent, agentID)
 	waitForServiceE2ECondition(t, ctx, func() (bool, string) {
 		var state, outcome string
 		var results, events int
@@ -1707,22 +1094,15 @@ GROUP BY tool_call.state, result.outcome
 			results == 1 && events == 1 {
 			return true, ""
 		}
-		return false, fmt.Sprintf(
-			"tool call state=%q outcome=%q results=%d events=%d, want completed/canceled/1/1",
-			state,
-			outcome,
-			results,
-			events,
-		)
+		return false, fmt.Sprintf("tool call state=%q outcome=%q results=%d events=%d, want completed/canceled/1/1",
+			state, outcome, results, events)
 	})
 }
 
 func readServiceE2EPID(t *testing.T, path string) string {
 	t.Helper()
 	body, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read process PID %s: %v", path, err)
-	}
+	require.NoError(t, err, "read process PID %s", path)
 	pid := strings.TrimSpace(string(body))
 	if matched, err := regexp.MatchString(`^[1-9][0-9]*$`, pid); err != nil {
 		t.Fatal(err)
@@ -1746,49 +1126,18 @@ func (p *deterministicProject) bootstrapDockerMachine(
 ) serviceBYOMachine {
 	t.Helper()
 	machineName := seed + " machine"
-	machine := p.env.requestJSON(
-		t,
-		ctx,
-		http.MethodPost,
-		"/api/v1/orgs/"+p.orgID+"/machines",
-		map[string]any{"display_name": machineName},
-		"idem-"+seed+"-machine",
-		p.adminToken,
-		http.StatusCreated,
-	)
+	machine := p.env.requestJSON(t, ctx, http.MethodPost, "/api/v1/orgs/"+p.orgID+"/machines",
+		map[string]any{"display_name": machineName}, "idem-"+seed+"-machine", p.adminToken, http.StatusCreated)
 	machineID := testutil.RequireType[string](t, machine["id"])
-	tokenResponse := p.env.requestBrowserJSON(
-		t,
-		ctx,
-		http.MethodPost,
-		"/api/v1/orgs/"+p.orgID+"/machines/"+machineID+"/daemon-tokens",
-		map[string]any{"name": seed + " daemon"},
-		"",
-		p.adminSession,
-		p.adminCSRF,
-		http.StatusCreated,
-	)
+	tokenResponse := p.env.requestBrowserJSON(t, ctx, http.MethodPost,
+		"/api/v1/orgs/"+p.orgID+"/machines/"+machineID+"/daemon-tokens", map[string]any{"name": seed + " daemon"}, "",
+		p.adminSession, p.adminCSRF, http.StatusCreated)
 	token := testutil.RequireType[string](t, tokenResponse["token"])
-	p.env.requestJSON(
-		t,
-		ctx,
-		http.MethodPost,
-		p.projectPath+"/machine-grants",
-		map[string]any{"machine_id": machineID},
-		"idem-"+seed+"-machine-grant",
-		p.adminToken,
-		http.StatusCreated,
-	)
+	p.env.requestJSON(t, ctx, http.MethodPost, p.projectPath+"/machine-grants", map[string]any{"machine_id": machineID},
+		"idem-"+seed+"-machine-grant", p.adminToken, http.StatusCreated)
 	workdir := filepath.Join(p.env.root, "machine-"+sanitizeDockerName(seed))
-	if err := os.MkdirAll(workdir, 0o700); err != nil {
-		t.Fatalf("create docker machine workdir: %v", err)
-	}
-	return serviceBYOMachine{
-		machineID:   machineID,
-		machineName: machineName,
-		daemonToken: token,
-		workdir:     workdir,
-	}
+	require.NoError(t, os.MkdirAll(workdir, 0o700), "create docker machine workdir")
+	return serviceBYOMachine{machineID: machineID, machineName: machineName, daemonToken: token, workdir: workdir}
 }
 
 func (p *deterministicProject) updateAgentProfileConfigWithMachine(
@@ -1818,11 +1167,7 @@ func (p *deterministicProject) updateAgentProfileConfigWithMachine(
 		lines = append(lines, "tools:")
 		for _, name := range tools {
 			if _, requiresApproval := toolsRequiringApproval[name]; requiresApproval {
-				lines = append(lines,
-					"  "+name+":",
-					"    permission:",
-					"      mode: always_ask",
-				)
+				lines = append(lines, "  "+name+":", "    permission:", "      mode: always_ask")
 				continue
 			}
 			lines = append(lines, "  "+name+": {}")
@@ -1830,16 +1175,8 @@ func (p *deterministicProject) updateAgentProfileConfigWithMachine(
 	}
 	sourceYAML := strings.Join(lines, "\n") + "\n"
 	sum := sha256.Sum256([]byte(sourceYAML))
-	config := p.env.requestJSON(
-		t,
-		ctx,
-		http.MethodPost,
-		p.projectPath+"/agent-configs",
-		map[string]any{"source_format": "yaml", "source": sourceYAML},
-		"",
-		p.adminToken,
-		http.StatusCreated,
-	)
+	config := p.env.requestJSON(t, ctx, http.MethodPost, p.projectPath+"/agent-configs",
+		map[string]any{"source_format": "yaml", "source": sourceYAML}, "", p.adminToken, http.StatusCreated)
 	updated := p.env.requestJSON(
 		t,
 		ctx,
@@ -1923,16 +1260,10 @@ func (p *deterministicProject) listOpenInteractions(ctx context.Context, agentID
 
 func (p *deterministicProject) resolvePermissionInteraction(ctx context.Context, agentID, interactionID string) bool {
 	body := bytes.NewReader(mustJSON(map[string]any{
-		"answers": []map[string]any{{
-			"option_indices": []int{toolpermission.AllowOptionIndex},
-		}},
+		"answers": []map[string]any{{"option_indices": []int{toolpermission.AllowOptionIndex}}},
 	}))
-	req, err := p.env.newAPIRequest(
-		ctx,
-		http.MethodPost,
-		p.projectPath+"/agents/"+agentID+"/interactions/"+interactionID+"/resolve",
-		body,
-	)
+	req, err := p.env.newAPIRequest(ctx, http.MethodPost,
+		p.projectPath+"/agents/"+agentID+"/interactions/"+interactionID+"/resolve", body)
 	if err != nil {
 		return false
 	}
@@ -1953,10 +1284,9 @@ func waitForDaemonRuntime(t *testing.T, ctx context.Context, env *serviceE2EEnvi
 	machineUUID := mustDecodeServiceE2EPublicID(t, publicid.KindMachine, machineID)
 	waitForServiceE2ECondition(t, ctx, func() (bool, string) {
 		var count int
-		err := env.db.QueryRow(
-			ctx, `SELECT count(*) FROM daemon_runtimes WHERE org_id = $1 AND machine_id = $2 AND state = 'active'`,
-			orgUUID, machineUUID,
-		).
+		err := env.db.QueryRow(ctx,
+			`SELECT count(*) FROM daemon_runtimes WHERE org_id = $1 AND machine_id = $2 AND state = 'active'`, orgUUID,
+			machineUUID).
 			Scan(&count)
 		if err != nil {
 			return false, err.Error()
@@ -2004,24 +1334,13 @@ func assertDockerDaemonProcessEvidence(
 	machineUUID := mustDecodeServiceE2EPublicID(t, publicid.KindMachine, machineID)
 	quickCommandPath := filepath.Join(workdir, "quick-command.txt")
 	data, err := os.ReadFile(quickCommandPath)
-	if err != nil {
-		t.Fatalf("read quick-command file from Docker workdir: %v", err)
-	}
-	if strings.TrimSpace(string(data)) != quickCommandOutput {
-		t.Fatalf("quick-command file content = %q, want %q", string(data), quickCommandOutput)
-	}
-	if _, err := os.Stat(filepath.Join(workdir, "stdin-file.txt")); !os.IsNotExist(err) {
-		t.Fatalf("stdin-created file should have been deleted, stat err=%v", err)
-	}
-	interruptMarker, err := os.ReadFile(
-		filepath.Join(workdir, "interrupted.txt"),
-	)
-	if err != nil {
-		t.Fatalf("read interrupt marker from Docker workdir: %v", err)
-	}
-	if string(interruptMarker) != "interrupted" {
-		t.Fatalf("interrupt marker = %q, want interrupted", interruptMarker)
-	}
+	require.NoError(t, err, "read quick-command file from Docker workdir")
+	require.Equal(t, quickCommandOutput, strings.TrimSpace(string(data)), "quick-command file content = %q", string(data))
+	_, err = os.Stat(filepath.Join(workdir, "stdin-file.txt"))
+	require.True(t, os.IsNotExist(err), "stdin-created file should have been deleted, stat err=%v", err)
+	interruptMarker, err := os.ReadFile(filepath.Join(workdir, "interrupted.txt"))
+	require.NoError(t, err, "read interrupt marker from Docker workdir")
+	require.Equal(t, "interrupted", string(interruptMarker), "interrupt marker = %q, want interrupted", interruptMarker)
 	waitForServiceE2ECondition(t, ctx, func() (bool, string) {
 		var processCount, terminal int
 		if err := env.db.QueryRow(
@@ -2045,7 +1364,7 @@ func assertDockerDaemonProcessEvidence(
 		failedSourceStartedAt *time.Time
 		failedGrantedAt       *time.Time
 	)
-	if err := env.db.QueryRow(ctx, `
+	require.NoError(t, env.db.QueryRow(ctx, `
 SELECT state,
        state_reason_code,
        state_reason_message,
@@ -2056,29 +1375,13 @@ WHERE project_id = $1
   AND agent_id = $2
   AND machine_id = $3
   AND cwd = $4
-`, projectUUID, agentUUID, machineUUID, missingCwd).Scan(
-		&failedState,
-		&failedReasonCode,
-		&failedReason,
-		&failedSourceStartedAt,
-		&failedGrantedAt,
-	); err != nil {
-		t.Fatalf("query invalid-command process evidence: %v", err)
-	}
-	if failedState != "failed" ||
-		failedReasonCode != "start_failed" ||
-		!strings.Contains(failedReason, missingCwd) ||
-		failedSourceStartedAt != nil ||
-		failedGrantedAt == nil {
-		t.Fatalf(
-			"invalid-command process evidence state=%q reason_code=%q reason=%q source_started_at=%v granted_at=%v",
-			failedState,
-			failedReasonCode,
-			failedReason,
-			failedSourceStartedAt,
-			failedGrantedAt,
-		)
-	}
+`, projectUUID, agentUUID, machineUUID, missingCwd).Scan(&failedState, &failedReasonCode, &failedReason,
+		&failedSourceStartedAt, &failedGrantedAt), "query invalid-command process evidence")
+	require.Equal(t, "failed", failedState, "invalid-command process evidence state")
+	require.Equal(t, "start_failed", failedReasonCode, "invalid-command process evidence state")
+	require.Contains(t, failedReason, missingCwd, "invalid-command process evidence state")
+	require.Nil(t, failedSourceStartedAt, "invalid-command process evidence state")
+	require.NotNil(t, failedGrantedAt, "invalid-command process evidence state")
 	waitForServiceE2ECondition(t, ctx, func() (bool, string) {
 		var missing []string
 		for _, kind := range []string{"write", "interrupt", "terminate", "read"} {
@@ -2097,16 +1400,8 @@ WHERE project_id = $1
 			}
 		}
 		if len(missing) > 0 {
-			return false, "missing applied process actions: " + strings.Join(
-				missing,
-				",",
-			) + "; actions=" + processActionEvidence(
-				t,
-				ctx,
-				env,
-				projectUUID,
-				agentUUID,
-			)
+			return false, "missing applied process actions: " + strings.Join(missing,
+				",") + "; actions=" + processActionEvidence(t, ctx, env, projectUUID, agentUUID)
 		}
 		return true, ""
 	})
@@ -2121,12 +1416,8 @@ WHERE call.project_id = $1
   AND call.state = 'completed'
 `, projectUUID, agentUUID, name).
 			Scan(&count)
-		if err != nil {
-			t.Fatalf("query tool call %s evidence: %v", name, err)
-		}
-		if count == 0 {
-			t.Fatalf("no completed tool call recorded for %s", name)
-		}
+		require.NoError(t, err, "query tool call %s evidence", name)
+		require.NotEqual(t, 0, count, "no completed tool call recorded for %s", name)
 		var authorityCount int
 		err = env.db.QueryRow(ctx, `
 SELECT count(*)
@@ -2141,12 +1432,8 @@ WHERE tc.project_id = $1
   AND tc.name = $3
   AND tc.state = 'completed'
 `, projectUUID, agentUUID, name).Scan(&authorityCount)
-		if err != nil {
-			t.Fatalf("query typed tool result authority for %s: %v", name, err)
-		}
-		if authorityCount != count {
-			t.Fatalf("typed tool result authority for %s = %d, completed tool calls = %d", name, authorityCount, count)
-		}
+		require.NoError(t, err, "query typed tool result authority for %s", name)
+		require.Equal(t, count, authorityCount, "typed tool result authority for %s", name)
 	}
 	expectedApprovals := map[string]int{
 		"run_command":    5,
@@ -2163,24 +1450,15 @@ WHERE tc.project_id = $1
 			projectUUID, agentUUID, name,
 		).
 			Scan(&got)
-		if err != nil {
-			t.Fatalf("query permission approval evidence for %s: %v", name, err)
-		}
-		if got != want {
-			t.Fatalf("allowed permission interactions for %s = %d, want %d", name, got, want)
-		}
+		require.NoError(t, err, "query permission approval evidence for %s", name)
+		require.Equal(t, want, got, "allowed permission interactions for %s", name)
 	}
 	var resolved int
-	if err := env.db.QueryRow(
-		ctx, `SELECT count(*) FROM agent_inputs WHERE project_id = $1 AND agent_id = $2 AND state = 'resolved'`,
-		projectUUID, agentUUID,
-	).
-		Scan(&resolved); err != nil {
-		t.Fatalf("query resolved inputs: %v", err)
-	}
-	if resolved == 0 {
-		t.Fatalf("expected at least one resolved agent input")
-	}
+	require.NoError(t, env.db.QueryRow(ctx,
+		`SELECT count(*) FROM agent_inputs WHERE project_id = $1 AND agent_id = $2 AND state = 'resolved'`, projectUUID,
+		agentUUID).
+		Scan(&resolved), "query resolved inputs")
+	require.NotEqual(t, 0, resolved, "expected at least one resolved agent input")
 }
 
 func processActionEvidence(
@@ -2209,9 +1487,7 @@ WHERE project_id = $1
 func mustDecodeServiceE2EPublicID(t *testing.T, kind publicid.Kind, value string) string {
 	t.Helper()
 	id, err := publicid.Decode(kind, value)
-	if err != nil {
-		t.Fatalf("decode %s public id %q: %v", kind, value, err)
-	}
+	require.NoError(t, err, "decode %s public id %q", kind, value)
 	return id.String()
 }
 
@@ -2259,14 +1535,8 @@ func fakeModelToolOutputContains(
 	callID, contains string,
 ) bool {
 	if !requestContainsToolResult(body, callID, contains) {
-		fail(
-			w,
-			http.StatusBadRequest,
-			"request did not include tool result %s containing %q: %s",
-			callID,
-			contains,
-			mustJSONString(body),
-		)
+		fail(w, http.StatusBadRequest, "request did not include tool result %s containing %q: %s", callID, contains,
+			mustJSONString(body))
 		return false
 	}
 	return true
@@ -2280,27 +1550,11 @@ func fakeModelProcessToolResult(
 ) bool {
 	output := toolResultOutputForCall(body, callID)
 	if output == "" {
-		fail(
-			w,
-			http.StatusBadRequest,
-			"request did not include tool result %s: %s",
-			callID,
-			mustJSONString(body),
-		)
+		fail(w, http.StatusBadRequest, "request did not include tool result %s: %s", callID, mustJSONString(body))
 		return false
 	}
-	if err := validateServiceE2EProcessToolResult(
-		output,
-		wantState,
-	); err != nil {
-		fail(
-			w,
-			http.StatusBadRequest,
-			"tool result %s is invalid: %v; body=%s",
-			callID,
-			err,
-			mustJSONString(body),
-		)
+	if err := validateServiceE2EProcessToolResult(output, wantState); err != nil {
+		fail(w, http.StatusBadRequest, "tool result %s is invalid: %v; body=%s", callID, err, mustJSONString(body))
 		return false
 	}
 	return true
@@ -2314,14 +1568,8 @@ func fakeModelProcessResult(
 ) (serviceE2EProcessResult, bool) {
 	result, err := decodeServiceE2EProcessResult(toolResultOutputForCall(body, callID))
 	if err != nil {
-		fail(
-			w,
-			http.StatusBadRequest,
-			"tool result %s is not a process result: %v; body=%s",
-			callID,
-			err,
-			mustJSONString(body),
-		)
+		fail(w, http.StatusBadRequest, "tool result %s is not a process result: %v; body=%s", callID, err,
+			mustJSONString(body))
 		return serviceE2EProcessResult{}, false
 	}
 	return result, true
@@ -2387,10 +1635,7 @@ func decodeServiceE2EProcessResult(raw string) (serviceE2EProcessResult, error) 
 			return result, nil
 		}
 		if err != nil {
-			return serviceE2EProcessResult{}, fmt.Errorf(
-				"decode structured process result: %w",
-				err,
-			)
+			return serviceE2EProcessResult{}, fmt.Errorf("decode structured process result: %w", err)
 		}
 	}
 }
@@ -2406,15 +1651,9 @@ func fakeModelProcessActionAccepted(
 		return false
 	}
 	if result.Outcome != "succeeded" || result.State != "applied" {
-		fail(
-			w,
-			http.StatusBadRequest,
-			"tool result %s = outcome:%q state:%q, want outcome:succeeded state:applied body=%s",
-			callID,
-			result.Outcome,
-			result.State,
-			mustJSONString(body),
-		)
+		fail(w, http.StatusBadRequest,
+			"tool result %s = outcome:%q state:%q, want outcome:succeeded state:applied body=%s", callID,
+			result.Outcome, result.State, mustJSONString(body))
 		return false
 	}
 	return true
@@ -2455,21 +1694,14 @@ func fakeModelWaitForProcessGrantedToDaemon(
 	for time.Now().Before(deadline) {
 		select {
 		case <-ctx.Done():
-			fail(
-				w,
-				http.StatusGatewayTimeout,
-				"context canceled while waiting for process %s daemon assignment: %v",
-				processID,
-				ctx.Err(),
-			)
+			fail(w, http.StatusGatewayTimeout, "context canceled while waiting for process %s daemon assignment: %v",
+				processID, ctx.Err())
 			return false
 		default:
 		}
 		var state string
-		err := env.db.QueryRow(
-			ctx, `SELECT state FROM processes WHERE project_id = $1 AND agent_id = $2 AND id = $3`, projectUUID,
-			agentUUID, processUUID,
-		).
+		err := env.db.QueryRow(ctx, `SELECT state FROM processes WHERE project_id = $1 AND agent_id = $2 AND id = $3`,
+			projectUUID, agentUUID, processUUID).
 			Scan(&state)
 		if err != nil {
 			last = err.Error()
@@ -2480,13 +1712,8 @@ func fakeModelWaitForProcessGrantedToDaemon(
 		}
 		select {
 		case <-ctx.Done():
-			fail(
-				w,
-				http.StatusGatewayTimeout,
-				"context canceled while waiting for process %s daemon assignment: %v",
-				processID,
-				ctx.Err(),
-			)
+			fail(w, http.StatusGatewayTimeout, "context canceled while waiting for process %s daemon assignment: %v",
+				processID, ctx.Err())
 			return false
 		case <-time.After(25 * time.Millisecond):
 		}
@@ -2590,11 +1817,7 @@ func writeOpenAIFunctionCall(
 	responseID, callID, name string,
 	args map[string]any,
 ) {
-	writeOpenAIFunctionCalls(w, fail, responseID, fakeOpenAIFunctionCall{
-		CallID: callID,
-		Name:   name,
-		Args:   args,
-	})
+	writeOpenAIFunctionCalls(w, fail, responseID, fakeOpenAIFunctionCall{CallID: callID, Name: name, Args: args})
 }
 
 type fakeOpenAIFunctionCall struct {
@@ -2653,12 +1876,9 @@ func writeOpenAIMessageWithStatus(
 		"id":     responseID,
 		"status": status,
 		"output": []map[string]any{{
-			"id":   responseID + "_message",
-			"type": "message",
-			"content": []map[string]any{{
-				"type": "output_text",
-				"text": text,
-			}},
+			"id":      responseID + "_message",
+			"type":    "message",
+			"content": []map[string]any{{"type": "output_text", "text": text}},
 		}},
 		"usage": map[string]any{"input_tokens": 10, "output_tokens": 5},
 	}

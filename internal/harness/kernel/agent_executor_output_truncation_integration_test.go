@@ -29,6 +29,7 @@ func truncatedKernelResponse() model.Response {
 }
 
 func TestLargeOutputCompactsWithinAvailableContextAndContinues(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name             string
 		sourceStopReason model.StopReason
@@ -39,6 +40,8 @@ func TestLargeOutputCompactsWithinAvailableContextAndContinues(t *testing.T) {
 		{name: "partial summary after completed answer", sourceStopReason: model.StopReasonEndTurn, partialSummary: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			ctx := context.Background()
 			fixture := newKernelFixture(t, ctx)
 			agentID, userID := fixture.createAgentWithModelOptions(t, ctx, "openai/large-output", fixture.Now,
@@ -71,11 +74,8 @@ Finish any remaining work and provide a concise completion message.`
 			})
 			client := &sequenceKernelModel{
 				providerModelSlug: "large-output",
-				capabilities: model.Capabilities{
-					ContextWindowTokens: 32_000,
-					MaxOutputTokens:     new(24_000),
-				},
-				responses: responses,
+				capabilities:      model.Capabilities{ContextWindowTokens: 32_000, MaxOutputTokens: new(24_000)},
+				responses:         responses,
 			}
 			executor := AgentExecutor{
 				Store:         fixture.Store,
@@ -87,26 +87,14 @@ Finish any remaining work and provide a concise completion message.`
 				require.NoError(t, executor.ExecuteModelWork(ctx, work))
 				fixture.releaseModelRuntimeLock(t, ctx, work)
 				if step == 0 && tc.sourceStopReason == model.StopReasonEndTurn {
-					work = fixture.admitContentInputTurn(
-						t,
-						ctx,
-						agentID,
-						userID,
-						"Continue the task.",
-						fixture.Now.Add(time.Second),
-					)
+					work = fixture.admitContentInputTurn(t, ctx, agentID, userID, "Continue the task.",
+						fixture.Now.Add(time.Second))
 					continue
 				}
 				if pendingModelWork(t, ctx, fixture, agentID) == 0 {
 					break
 				}
-				claim := claimNextAgentWorkForKernelTest(
-					t,
-					ctx,
-					fixture,
-					agentID,
-					executionstore.AgentWorkModel,
-				)
+				claim := claimNextAgentWorkForKernelTest(t, ctx, fixture, agentID, executionstore.AgentWorkModel)
 				work = modelWorkExecutionFromClaimForKernelTest(claim, work.Now.Add(time.Second))
 			}
 			wantRequests := 3
@@ -119,7 +107,7 @@ Finish any remaining work and provide a concise completion message.`
 			for _, request := range client.responded[1 : wantRequests-1] {
 				require.True(t, isCompactionRequestBundle(request.Bundle))
 			}
-			require.True(t, strings.Contains(string(largeSummary.ProviderRequest), strings.TrimSpace(largeText)),
+			require.Contains(t, string(largeSummary.ProviderRequest), strings.TrimSpace(largeText),
 				"summary request must retain the complete large output")
 			require.Positive(t, largeSummary.Policy.MaxOutputTokens)
 			require.Less(t, largeSummary.Policy.MaxOutputTokens, 16_000)
@@ -162,6 +150,7 @@ Finish any remaining work and provide a concise completion message.`
 }
 
 func TestOutputLimitContinuesAcrossClaimsUntilEndTurn(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		content []model.ResponsePart
@@ -172,6 +161,8 @@ func TestOutputLimitContinuesAcrossClaimsUntilEndTurn(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
 			ctx := context.Background()
 			fixture := newKernelFixture(t, ctx)
 			agentID, userID := fixture.createAgent(t, ctx, "openai/output-recovery", fixture.Now)
@@ -208,13 +199,7 @@ func TestOutputLimitContinuesAcrossClaimsUntilEndTurn(t *testing.T) {
 				fixture.releaseModelRuntimeLock(t, ctx, work)
 				if attempt < responseCount-1 {
 					require.Equal(t, 1, pendingModelWork(t, ctx, fixture, agentID))
-					claim := claimNextAgentWorkForKernelTest(
-						t,
-						ctx,
-						fixture,
-						agentID,
-						executionstore.AgentWorkModel,
-					)
+					claim := claimNextAgentWorkForKernelTest(t, ctx, fixture, agentID, executionstore.AgentWorkModel)
 					next := modelWorkExecutionFromClaimForKernelTest(claim, fixture.Now.Add(time.Second))
 					require.Equal(t, executionstore.ModelWorkContinue, next.Kind)
 					require.Equal(t, work.TurnID, next.TurnID)
@@ -236,21 +221,22 @@ func TestOutputLimitContinuesAcrossClaimsUntilEndTurn(t *testing.T) {
 }
 
 func TestCancelOutputContinuationBeforeAndAfterRuntimeClaim(t *testing.T) {
+	t.Parallel()
 	for _, afterClaim := range []bool{false, true} {
 		name := "before claim"
 		if afterClaim {
 			name = "after claim"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
 			ctx := context.Background()
 			fixture := newKernelFixture(t, ctx)
 			agentID, userID := fixture.createAgent(t, ctx, "openai/cancel-output-recovery", fixture.Now)
 			work := fixture.admitContentInputTurn(t, ctx, agentID, userID, "complete the task", fixture.Now)
 			client := &sequenceKernelModel{
 				providerModelSlug: "cancel-output-recovery",
-				responses: []model.Response{
-					truncatedKernelResponse(),
-				},
+				responses:         []model.Response{truncatedKernelResponse()},
 			}
 			executor := AgentExecutor{
 				Store:         fixture.Store,
@@ -260,59 +246,39 @@ func TestCancelOutputContinuationBeforeAndAfterRuntimeClaim(t *testing.T) {
 			fixture.releaseModelRuntimeLock(t, ctx, work)
 			if afterClaim {
 				work = modelWorkExecutionFromClaimForKernelTest(
-					claimNextAgentWorkForKernelTest(
-						t,
-						ctx,
-						fixture,
-						agentID,
-						executionstore.AgentWorkModel,
-					),
+					claimNextAgentWorkForKernelTest(t, ctx, fixture, agentID, executionstore.AgentWorkModel),
 					fixture.Now,
 				)
 			}
-			canceled, err := fixture.Store.Execution().CancelAgent(
-				ctx,
-				executionstore.CancelAgentInput{
-					ProjectID: kernelTestProjectID,
-					AgentID:   agentID,
-					Actor: kernelTestOmnaraActorParams(
-						t,
-						userID,
-					),
-				},
-			)
-			if err != nil || !canceled.Affected {
-				t.Fatalf("cancel=%+v err=%v", canceled, err)
-			}
+			canceled, err := fixture.Store.Execution().CancelAgent(ctx, executionstore.CancelAgentInput{
+				ProjectID: kernelTestProjectID,
+				AgentID:   agentID,
+				Actor:     kernelTestOmnaraActorParams(t, userID),
+			})
+			require.NoError(t, err, "cancel=%+v", canceled)
+			require.True(t, canceled.Affected, "cancel=%+v", canceled)
 			if afterClaim {
 				err := executor.ExecuteModelWork(ctx, work)
-				if err == nil {
-					t.Fatal("canceled claimed work was executable")
-				}
+				require.Error(t, err, "canceled claimed work was executable")
 			}
 			next := pendingModelWork(t, ctx, fixture, agentID)
-			if next != 0 || client.respondedCount() != 1 {
-				t.Fatalf("work=%d sends=%d", next, client.respondedCount())
-			}
+			require.Equal(t, 0, next, "work")
+			require.Equal(t, 1, client.respondedCount(), "work")
 		})
 	}
 }
 
 func TestOutputContinuationIsConsumedBySuccessorTerminalFailure(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	agentID, userID := fixture.createAgent(t, ctx, "openai/failed-output-recovery", fixture.Now)
 	work := fixture.admitContentInputTurn(t, ctx, agentID, userID, "complete the task", fixture.Now)
 	client := &sequenceKernelModel{
 		providerModelSlug: "failed-output-recovery",
-		responses: []model.Response{
-			truncatedKernelResponse(),
-		},
+		responses:         []model.Response{truncatedKernelResponse()},
 	}
-	executor := AgentExecutor{
-		Store:         fixture.Store,
-		ModelResolver: liveTestModelResolver(fixture.Store, client),
-	}
+	executor := AgentExecutor{Store: fixture.Store, ModelResolver: liveTestModelResolver(fixture.Store, client)}
 	require.NoError(t, executor.ExecuteModelWork(ctx, work))
 	fixture.releaseModelRuntimeLock(t, ctx, work)
 	client = &sequenceKernelModel{
@@ -328,23 +294,23 @@ func TestOutputContinuationIsConsumedBySuccessorTerminalFailure(t *testing.T) {
 	fixture.releaseModelRuntimeLock(t, ctx, work)
 	var failures int
 	next := pendingModelWork(t, ctx, fixture, agentID)
-	require.NoError(t, fixture.Pool.QueryRow(
-		ctx,
-		`SELECT count(*) FROM model_outputs WHERE agent_id=$1 AND stop_reason='error'`,
-		agentID,
-	).Scan(&failures))
+	require.NoError(t, fixture.Pool.QueryRow(ctx,
+		`SELECT count(*) FROM model_outputs WHERE agent_id=$1 AND stop_reason='error'`, agentID).Scan(&failures))
 	if next != 0 || failures != 1 || client.respondedCount() != 0 {
 		t.Fatalf("work=%d failures=%d sends=%d", next, failures, client.respondedCount())
 	}
 }
 
 func TestOutputContinuationSurvivesRetryAndCompaction(t *testing.T) {
+	t.Parallel()
 	for _, compact := range []bool{false, true} {
 		name := "retry"
 		if compact {
 			name = "compaction"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
 			ctx := context.Background()
 			fixture := newKernelFixture(t, ctx)
 			agentID, userID := fixture.createAgent(t, ctx, "openai/recovery-retry", fixture.Now)
@@ -352,49 +318,25 @@ func TestOutputContinuationSurvivesRetryAndCompaction(t *testing.T) {
 				{
 					ID:         "seed",
 					StopReason: model.StopReasonMaxTokens,
-					Content: []model.ResponsePart{
-						{
-							Type: "text",
-							Text: "seed history",
-						},
-					},
+					Content:    []model.ResponsePart{{Type: "text", Text: "seed history"}},
 				},
 				truncatedKernelResponse(),
 			}}
 			executor := AgentExecutor{
-				Store: fixture.Store,
-				ModelResolver: liveTestModelResolver(
-					fixture.Store,
-					client,
-				),
+				Store:           fixture.Store,
+				ModelResolver:   liveTestModelResolver(fixture.Store, client),
 				ModelRetryDelay: immediateKernelModelRetryDelay,
 			}
-			work := fixture.admitContentInputTurn(
-				t,
-				ctx,
-				agentID,
-				userID,
-				"establish earlier history",
-				fixture.Now,
-			)
+			work := fixture.admitContentInputTurn(t, ctx, agentID, userID, "establish earlier history", fixture.Now)
 			require.NoError(t, executor.ExecuteModelWork(ctx, work))
 			fixture.releaseModelRuntimeLock(t, ctx, work)
-			work = fixture.admitSteeringInputsTurn(
-				t,
-				ctx,
-				agentID,
-				userID,
-				[]string{"complete the task"},
-				fixture.Now.Add(time.Second),
-			)
+			work = fixture.admitSteeringInputsTurn(t, ctx, agentID, userID, []string{"complete the task"},
+				fixture.Now.Add(time.Second))
 			require.NoError(t, executor.ExecuteModelWork(ctx, work))
 			fixture.releaseModelRuntimeLock(t, ctx, work)
 			client = &sequenceKernelModel{
 				providerModelSlug: "recovery-retry",
-				responses: []model.Response{
-					truncatedKernelResponse(),
-					truncatedKernelResponse(),
-				},
+				responses:         []model.Response{truncatedKernelResponse(), truncatedKernelResponse()},
 			}
 			if compact {
 				client.responses = append([]model.Response{
@@ -402,20 +344,12 @@ func TestOutputContinuationSurvivesRetryAndCompaction(t *testing.T) {
 					{
 						ID:         "summary",
 						StopReason: model.StopReasonEndTurn,
-						Content: []model.ResponsePart{
-							{
-								Type: "text",
-								Text: "Earlier history established the task.",
-							},
-						},
+						Content:    []model.ResponsePart{{Type: "text", Text: "Earlier history established the task."}},
 					},
 				}, client.responses...)
 			} else {
 				client.errs = []error{
-					model.ProviderError{
-						Kind:    model.ErrorKindTransient,
-						Message: "temporary provider failure",
-					},
+					model.ProviderError{Kind: model.ErrorKindTransient, Message: "temporary provider failure"},
 				}
 			}
 			executor.ModelResolver = liveTestModelResolver(fixture.Store, client)
@@ -431,18 +365,11 @@ func TestOutputContinuationSurvivesRetryAndCompaction(t *testing.T) {
 			work = executeNextModelWork(t, ctx, fixture, executor, work)
 			fixture.releaseModelRuntimeLock(t, ctx, work)
 			var outputs, checkpoints int
-			require.NoError(t, fixture.Pool.QueryRow(
-				ctx,
+			require.NoError(t, fixture.Pool.QueryRow(ctx,
 				`SELECT count(*) FROM model_outputs WHERE agent_id=$1 AND stop_reason='max_tokens'`,
-				agentID,
-			).Scan(
-				&outputs,
-			))
-			require.NoError(t, fixture.Pool.QueryRow(
-				ctx,
-				`SELECT count(*) FROM context_checkpoints WHERE agent_id=$1`,
-				agentID,
-			).Scan(&checkpoints))
+				agentID).Scan(&outputs))
+			require.NoError(t, fixture.Pool.QueryRow(ctx, `SELECT count(*) FROM context_checkpoints WHERE agent_id=$1`,
+				agentID).Scan(&checkpoints))
 			next := pendingModelWork(t, ctx, fixture, agentID)
 			wantCheckpoints, wantSends := 0, 3
 			if compact {
@@ -463,42 +390,28 @@ func TestOutputContinuationSurvivesRetryAndCompaction(t *testing.T) {
 				require.NotEmpty(t, request.Input)
 				var checkpointText string
 				require.NoError(t, json.Unmarshal(request.Input[0].Content, &checkpointText))
-				require.Contains(
-					t,
-					checkpointText,
-					"</context_checkpoint>\n\n[Automatic Omnara harness notice]",
-				)
+				require.Contains(t, checkpointText, "</context_checkpoint>\n\n[Automatic Omnara harness notice]")
 				require.Greater(t, len(request.Input), 1)
 				require.Contains(t, string(request.Input[1].Content), "complete the task")
 
 			}
-			if outputs != 4 ||
-				checkpoints != wantCheckpoints ||
-				next != 1 ||
-				client.respondedCount() != wantSends {
-				t.Fatalf(
-					"outputs=%d checkpoints=%d next=%d sends=%d",
-					outputs,
-					checkpoints,
-					next,
-					client.respondedCount(),
-				)
-			}
+			require.Equal(t, 4, outputs, "outputs")
+			require.Equal(t, wantCheckpoints, checkpoints, "outputs")
+			require.Equal(t, 1, next, "outputs")
+			require.Equal(t, wantSends, client.respondedCount(), "outputs")
 		})
 	}
 }
 
 func TestNewInputSupersedesOutputContinuation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	agentID, userID := fixture.createAgent(t, ctx, "openai/recovery-steering", fixture.Now)
 	client := &sequenceKernelModel{providerModelSlug: "recovery-steering", responses: []model.Response{
 		truncatedKernelResponse(), {ID: "done", StopReason: model.StopReasonEndTurn},
 	}}
-	executor := AgentExecutor{
-		Store:         fixture.Store,
-		ModelResolver: liveTestModelResolver(fixture.Store, client),
-	}
+	executor := AgentExecutor{Store: fixture.Store, ModelResolver: liveTestModelResolver(fixture.Store, client)}
 	work := fixture.admitContentInputTurn(t, ctx, agentID, userID, "complete the task", fixture.Now)
 	require.NoError(t, executor.ExecuteModelWork(ctx, work))
 	fixture.releaseModelRuntimeLock(t, ctx, work)

@@ -32,17 +32,13 @@ func TestBindToolCallsUsesProviderEnvelopeAsCanonicalSource(t *testing.T) {
 		ProviderCallID: "call_1",
 		Type:           toolcatalog.ToolTypeCustom,
 	}})
-	if err != nil {
-		t.Fatalf("bind tool calls: %v", err)
-	}
-	if len(calls) != 1 ||
-		calls[0].ID != id ||
-		calls[0].ProviderCallID != "call_1" ||
-		calls[0].Name != "lookup_customer" ||
-		string(calls[0].Input) != `{"email":"ada@example.com"}` ||
-		calls[0].Type != toolcatalog.ToolTypeCustom {
-		t.Fatalf("bound tool call = %+v", calls)
-	}
+	require.NoError(t, err, "bind tool calls")
+	require.Len(t, calls, 1, "bound tool call")
+	require.Equal(t, id, calls[0].ID, "bound tool call")
+	require.Equal(t, "call_1", calls[0].ProviderCallID, "bound tool call")
+	require.Equal(t, "lookup_customer", calls[0].Name, "bound tool call")
+	require.Equal(t, `{"email":"ada@example.com"}`, string(calls[0].Input), "bound tool call")
+	require.Equal(t, toolcatalog.ToolTypeCustom, calls[0].Type, "bound tool call")
 }
 
 func TestBindToolCallsRequiresExactProviderCallCoverage(t *testing.T) {
@@ -57,24 +53,14 @@ func TestBindToolCallsRequiresExactProviderCallCoverage(t *testing.T) {
 		},
 	}
 	for _, bindings := range [][]ToolProposal{
-		{{
-			ProviderCallID: "call_other",
-			Type:           toolcatalog.ToolTypeBuiltIn,
-		}},
+		{{ProviderCallID: "call_other", Type: toolcatalog.ToolTypeBuiltIn}},
 		{
-			{
-				ProviderCallID: "call_1",
-				Type:           toolcatalog.ToolTypeBuiltIn,
-			},
-			{
-				ProviderCallID: "call_extra",
-				Type:           toolcatalog.ToolTypeBuiltIn,
-			},
+			{ProviderCallID: "call_1", Type: toolcatalog.ToolTypeBuiltIn},
+			{ProviderCallID: "call_extra", Type: toolcatalog.ToolTypeBuiltIn},
 		},
 	} {
-		if _, _, err := outputParts(envelope, bindings); err == nil {
-			t.Fatalf("bindings %+v did not fail", bindings)
-		}
+		_, _, err := outputParts(envelope, bindings)
+		require.Error(t, err, "bindings %+v did not fail", bindings)
 	}
 }
 
@@ -100,9 +86,7 @@ func TestBindToolCallsRejectsInvalidToolInput(t *testing.T) {
 			ProviderCallID: "call_1",
 			Type:           toolcatalog.ToolTypeBuiltIn,
 		}})
-		if err == nil {
-			t.Fatalf("outputParts accepted input %s", input)
-		}
+		require.Error(t, err, "outputParts accepted input %s", input)
 	}
 }
 
@@ -152,14 +136,12 @@ func TestEvidenceIdentityAndCost(t *testing.T) {
 		require.Error(t, err)
 	}
 	for _, cost := range []modelenvelope.ProviderReportedCostUSD{"", "0", "0.0000125", "100"} {
-		columns, err := evidenceParams(
-			ModelEvidence{
-				APIFormat:  "openai-responses",
-				APIVariant: "default",
-				Cost:       cost,
-				Usage:      modelenvelope.Usage{InputTokens: 10, UncachedInputTokens: 10, OutputTokens: 4},
-			},
-		)
+		columns, err := evidenceParams(ModelEvidence{
+			APIFormat:  "openai-responses",
+			APIVariant: "default",
+			Cost:       cost,
+			Usage:      modelenvelope.Usage{InputTokens: 10, UncachedInputTokens: 10, OutputTokens: 4},
+		})
 		require.NoError(t, err)
 		require.EqualValues(t, cost, storeutil.ValueOrZero(columns.Cost))
 		require.EqualValues(t, 10, *columns.InputTokens)

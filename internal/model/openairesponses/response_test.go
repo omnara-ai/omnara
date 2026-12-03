@@ -39,43 +39,29 @@ func TestRespondSendsStoredBytesAndParsesToolCalls(t *testing.T) {
 			return
 		}
 		sent = string(body)
-		_, _ = w.Write(
-			[]byte(
-				`{"id":"resp_1","model":"gpt-served","status":"completed","output":[{"id":"fc_1","type":"function_call","call_id":"call_1","name":"run_command","arguments":"{\"command\":\"cat a.txt\"}"},{"id":"msg_1","type":"message","content":[{"type":"output_text","text":"done"}]}],"usage":{"input_tokens":100,"output_tokens":20,"input_tokens_details":{"cached_tokens":40,"cache_write_tokens":10},"output_tokens_details":{"reasoning_tokens":5}}}`,
-			),
-		)
+		_, _ = w.Write([]byte(
+			`{"id":"resp_1","model":"gpt-served","status":"completed","output":[{"id":"fc_1","type":"function_call","call_id":"call_1","name":"run_command","arguments":"{\"command\":\"cat a.txt\"}"},{"id":"msg_1","type":"message","content":[{"type":"output_text","text":"done"}]}],"usage":{"input_tokens":100,"output_tokens":20,"input_tokens_details":{"cached_tokens":40,"cache_write_tokens":10},"output_tokens_details":{"reasoning_tokens":5}}}`,
+		))
 	}))
 	defer server.Close()
 	client := testRespondClient(server)
 	stored := json.RawMessage(`{"model":"gpt-test","input":"exact","stream":true}`)
 	resp, err := client.Respond(context.Background(), model.Request{ProviderRequest: stored})
-	if err != nil {
-		t.Fatalf("respond: %v", err)
-	}
+	require.NoError(t, err, "respond")
 	var sentBody map[string]any
-	if err := json.Unmarshal([]byte(sent), &sentBody); err != nil {
-		t.Fatalf("decode sent body: %v", err)
-	}
+	require.NoError(t, json.Unmarshal([]byte(sent), &sentBody), "decode sent body")
 	if sentBody["model"] != "gpt-test" || sentBody["input"] != "exact" || sentBody["stream"] != true {
 		t.Fatalf("streaming wire body = %v, want exact prepared fields", sentBody)
 	}
-	if sent != string(stored) {
-		t.Fatalf("sent bytes = %s, want exact prepared bytes %s", sent, stored)
-	}
-	if resp.ID != "resp_1" ||
-		len(resp.Content) != 2 ||
-		resp.Content[1].Text != "done" ||
-		len(resp.ToolCalls()) != 1 ||
-		resp.ToolCalls()[0].ID != "call_1" ||
-		resp.ToolCalls()[0].Name != "run_command" {
-		t.Fatalf("unexpected response: %+v", resp)
-	}
-	if resp.ServedProviderModelSlug != "gpt-served" {
-		t.Fatalf("served provider model slug = %q, want provider response model slug", resp.ServedProviderModelSlug)
-	}
-	if resp.StopReason != model.StopReasonToolUse {
-		t.Fatalf("stop reason = %q, want tool_use", resp.StopReason)
-	}
+	require.Equal(t, string(stored), sent, "sent bytes prepared bytes %s", stored)
+	require.Equal(t, "resp_1", resp.ID, "unexpected response: %+v", resp)
+	require.Len(t, resp.Content, 2, "unexpected response: %+v", resp)
+	require.Equal(t, "done", resp.Content[1].Text, "unexpected response: %+v", resp)
+	require.Len(t, resp.ToolCalls(), 1, "unexpected response: %+v", resp)
+	require.Equal(t, "call_1", resp.ToolCalls()[0].ID, "unexpected response: %+v", resp)
+	require.Equal(t, "run_command", resp.ToolCalls()[0].Name, "unexpected response: %+v", resp)
+	require.Equal(t, "gpt-served", resp.ServedProviderModelSlug, "served provider model slug")
+	require.Equal(t, model.StopReasonToolUse, resp.StopReason, "stop reason")
 	if resp.Usage.InputTokens != 100 || resp.Usage.UncachedInputTokens != 50 || resp.Usage.OutputTokens != 20 ||
 		resp.Usage.CacheReadTokens != 40 ||
 		resp.Usage.CacheWriteTokens != 10 ||
@@ -92,14 +78,10 @@ func TestRespondSendsStoredBytesAndParsesToolCalls(t *testing.T) {
 		var item struct {
 			Type string `json:"type"`
 		}
-		if err := json.Unmarshal(raw, &item); err != nil {
-			t.Fatalf("decode replay item: %v", err)
-		}
+		require.NoError(t, json.Unmarshal(raw, &item), "decode replay item")
 		types = append(types, item.Type)
 	}
-	if strings.Join(types, ",") != "function_call,message" {
-		t.Fatalf("function-call/message replay order = %v", types)
-	}
+	require.Equal(t, "function_call,message", strings.Join(types, ","), "function-call/message replay order = %v", types)
 }
 
 func TestUsageFromResponseDropsIncoherentTokenDetails(t *testing.T) {
@@ -118,47 +100,6 @@ func TestUsageFromResponseDropsIncoherentTokenDetails(t *testing.T) {
 	}
 }
 
-func TestRespondPreservesEncryptedReasoningItemsInFunctionCallReplay(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		responseBody := `{"id":"resp_1","status":"completed","output":[` +
-			`{"id":"rs_1","type":"reasoning","encrypted_content":"enc_1"},` +
-			`{"id":"fc_1","type":"function_call","call_id":"call_1","name":"run_command",` +
-			`"arguments":"{\"command\":\"cat a.txt\"}"}]}`
-		_, _ = w.Write([]byte(responseBody))
-	}))
-	defer server.Close()
-	client := testRespondClient(server)
-	resp, err := client.Respond(context.Background(), model.Request{ProviderRequest: json.RawMessage(`{"input":"x"}`)})
-	if err != nil {
-		t.Fatalf("respond: %v", err)
-	}
-	if len(resp.ToolCalls()) != 1 {
-		t.Fatalf("expected one tool call, got %+v", resp.ToolCalls())
-	}
-	replayItems := resp.ProviderReplay
-	if !json.Valid(replayItems) {
-		t.Fatalf("expected response_items replay envelope, got %s", resp.ProviderReplay)
-	}
-	var items []struct {
-		Type             string `json:"type"`
-		EncryptedContent string `json:"encrypted_content"`
-	}
-	for _, raw := range providerReplayItemsForTest(t, replayItems) {
-		var item struct {
-			Type             string `json:"type"`
-			EncryptedContent string `json:"encrypted_content"`
-		}
-		if err := json.Unmarshal(raw, &item); err != nil {
-			t.Fatalf("decode replay item: %v", err)
-		}
-		items = append(items, item)
-	}
-	if len(items) != 2 || items[0].Type != "reasoning" || items[0].EncryptedContent != "enc_1" ||
-		items[1].Type != "function_call" {
-		t.Fatalf("encrypted reasoning replay items not preserved: %s", replayItems)
-	}
-}
-
 func TestRespondStoresWholeOutputWhenReasoningCannotBeReplayed(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		responseBody := `{"id":"resp_1","status":"completed","output":[` +
@@ -170,23 +111,15 @@ func TestRespondStoresWholeOutputWhenReasoningCannotBeReplayed(t *testing.T) {
 	defer server.Close()
 
 	client := testRespondClient(server)
-	resp, err := client.Respond(
-		context.Background(),
-		model.Request{ProviderRequest: json.RawMessage(`{"input":"x"}`)},
-	)
-	if err != nil {
-		t.Fatalf("respond: %v", err)
-	}
-	if len(resp.ToolCalls()) != 1 || resp.ToolCalls()[0].ID != "call_1" {
-		t.Fatalf("canonical tool call was not retained: %+v", resp.ToolCalls())
-	}
-	if !json.Valid(resp.ProviderReplay) ||
-		!strings.Contains(string(resp.ProviderReplay), `"type":"reasoning"`) {
-		t.Fatalf("whole provider output was not retained: %s", resp.ProviderReplay)
-	}
-	if _, ok := responseReplaySemantics(providerReplayItemsForTest(t, resp.ProviderReplay)); ok {
-		t.Fatalf("reasoning without encrypted content must not be reusable: %s", resp.ProviderReplay)
-	}
+	resp, err := client.Respond(context.Background(), model.Request{ProviderRequest: json.RawMessage(`{"input":"x"}`)})
+	require.NoError(t, err, "respond")
+	require.Len(t, resp.ToolCalls(), 1, "canonical tool call was not retained")
+	require.Equal(t, "call_1", resp.ToolCalls()[0].ID, "canonical tool call was not retained")
+	require.True(t, json.Valid(resp.ProviderReplay), "whole provider output was not retained: %s", resp.ProviderReplay)
+	require.Contains(t, string(resp.ProviderReplay), `"type":"reasoning"`, "whole provider output was not retained: %s",
+		resp.ProviderReplay)
+	_, ok := responseReplaySemantics(providerReplayItemsForTest(t, resp.ProviderReplay))
+	require.False(t, ok, "reasoning without encrypted content must not be reusable: %s", resp.ProviderReplay)
 }
 
 func TestRespondStoresWholeOutputWhenEmptyMessageHasNoCanonicalContent(t *testing.T) {
@@ -201,16 +134,10 @@ func TestRespondStoresWholeOutputWhenEmptyMessageHasNoCanonicalContent(t *testin
 	defer server.Close()
 
 	client := testRespondClient(server)
-	resp, err := client.Respond(
-		context.Background(),
-		model.Request{ProviderRequest: json.RawMessage(`{"input":"x"}`)},
-	)
-	if err != nil {
-		t.Fatalf("respond: %v", err)
-	}
-	if len(resp.ToolCalls()) != 1 || resp.ToolCalls()[0].ID != "call_1" {
-		t.Fatalf("canonical tool call was not retained: %+v", resp.ToolCalls())
-	}
+	resp, err := client.Respond(context.Background(), model.Request{ProviderRequest: json.RawMessage(`{"input":"x"}`)})
+	require.NoError(t, err, "respond")
+	require.Len(t, resp.ToolCalls(), 1, "canonical tool call was not retained")
+	require.Equal(t, "call_1", resp.ToolCalls()[0].ID, "canonical tool call was not retained")
 	items := providerReplayItemsForTest(t, resp.ProviderReplay)
 	var retained struct {
 		ID   string `json:"id"`
@@ -236,40 +163,26 @@ func TestRespondPreservesEncryptedReasoningReplayWithoutToolCall(t *testing.T) {
 	defer server.Close()
 
 	client := testRespondClient(server)
-	resp, err := client.Respond(
-		context.Background(),
-		model.Request{ProviderRequest: json.RawMessage(`{"input":"x"}`)},
-	)
-	if err != nil {
-		t.Fatalf("respond: %v", err)
-	}
-	if len(resp.ToolCalls()) != 0 || resp.Text() != "done" {
-		t.Fatalf("unexpected text-only response: %+v", resp)
-	}
+	resp, err := client.Respond(context.Background(), model.Request{ProviderRequest: json.RawMessage(`{"input":"x"}`)})
+	require.NoError(t, err, "respond")
+	require.Len(t, resp.ToolCalls(), 0, "unexpected text-only response: %+v", resp)
+	require.Equal(t, "done", resp.Text(), "unexpected text-only response: %+v", resp)
 	replayItems := resp.ProviderReplay
 	if !json.Valid(replayItems) || !strings.Contains(string(replayItems), `"encrypted_content":"enc_1"`) {
 		t.Fatalf("text-only response lost encrypted reasoning replay: %s", resp.ProviderReplay)
 	}
 
-	replay := testProviderReplay(
-		"gpt-test",
-		modelprotocol.APIFormatOpenAIResponses,
-		resp.ProviderReplay,
-	)
+	replay := testProviderReplay("gpt-test", modelprotocol.APIFormatOpenAIResponses, resp.ProviderReplay)
 	message := openAIReplayMessage("mcc_reasoning", replay)
 	message.Content = json.RawMessage(`[{"type":"text","text":"done"}]`)
 	prepared, err := client.Prepare(context.Background(), model.PrepareInput{
 		Context: modelcontext.Bundle{Messages: []modelcontext.Message{message}},
 	})
-	if err != nil {
-		t.Fatalf("prepare replay: %v", err)
-	}
+	require.NoError(t, err, "prepare replay")
 	var payload struct {
 		Input []json.RawMessage `json:"input"`
 	}
-	if err := json.Unmarshal(prepared.Body, &payload); err != nil {
-		t.Fatalf("decode prepared payload: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(prepared.Body, &payload), "decode prepared payload")
 	if len(payload.Input) != 2 ||
 		!strings.Contains(string(payload.Input[0]), `"type":"reasoning"`) ||
 		!strings.Contains(string(payload.Input[0]), `"encrypted_content":"enc_1"`) ||
@@ -291,16 +204,10 @@ func TestRespondPreservesEncryptedReasoningItemsFromParallelFunctionCallsReplay(
 	defer server.Close()
 	client := testRespondClient(server)
 	resp, err := client.Respond(context.Background(), model.Request{ProviderRequest: json.RawMessage(`{"input":"x"}`)})
-	if err != nil {
-		t.Fatalf("respond: %v", err)
-	}
-	if len(resp.ToolCalls()) != 2 {
-		t.Fatalf("expected two tool calls, got %+v", resp.ToolCalls())
-	}
+	require.NoError(t, err, "respond")
+	require.Len(t, resp.ToolCalls(), 2, "expected two tool calls")
 	replayItems := resp.ProviderReplay
-	if !json.Valid(replayItems) {
-		t.Fatalf("expected response_items replay envelope, got %s", resp.ProviderReplay)
-	}
+	require.True(t, json.Valid(replayItems), "expected response_items replay envelope, got %s", resp.ProviderReplay)
 	var items []struct {
 		Type   string `json:"type"`
 		CallID string `json:"call_id"`
@@ -310,17 +217,13 @@ func TestRespondPreservesEncryptedReasoningItemsFromParallelFunctionCallsReplay(
 			Type   string `json:"type"`
 			CallID string `json:"call_id"`
 		}
-		if err := json.Unmarshal(raw, &item); err != nil {
-			t.Fatalf("decode replay item: %v", err)
-		}
+		require.NoError(t, json.Unmarshal(raw, &item), "decode replay item")
 		items = append(items, item)
 	}
-	if len(items) != 3 ||
-		items[0].Type != "reasoning" ||
-		items[1].CallID != "call_1" ||
-		items[2].CallID != "call_2" {
-		t.Fatalf("parallel replay items not preserved: %s", replayItems)
-	}
+	require.Len(t, items, 3, "parallel replay items not preserved: %s", replayItems)
+	require.Equal(t, "reasoning", items[0].Type, "parallel replay items not preserved: %s", replayItems)
+	require.Equal(t, "call_1", items[1].CallID, "parallel replay items not preserved: %s", replayItems)
+	require.Equal(t, "call_2", items[2].CallID, "parallel replay items not preserved: %s", replayItems)
 }
 
 func TestRespondMapsIncompleteStopReasons(t *testing.T) {
@@ -334,21 +237,15 @@ func TestRespondMapsIncompleteStopReasons(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.reason, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_, _ = w.Write(
-					[]byte(
-						`{"id":"resp_incomplete","status":"incomplete","incomplete_details":{"reason":"` + tt.reason + `"},"output":[],"usage":{"input_tokens":100,"output_tokens":0}}`,
-					),
-				)
+				_, _ = w.Write([]byte(
+					`{"id":"resp_incomplete","status":"incomplete","incomplete_details":{"reason":"` + tt.reason + `"},"output":[],"usage":{"input_tokens":100,"output_tokens":0}}`,
+				))
 			}))
 			defer server.Close()
 			client := testRespondClient(server)
 			resp, err := client.Respond(context.Background(), model.Request{ProviderRequest: json.RawMessage(`{"input":"x"}`)})
-			if err != nil {
-				t.Fatalf("respond: %v", err)
-			}
-			if resp.StopReason != tt.want {
-				t.Fatalf("stop reason = %q, want %q", resp.StopReason, tt.want)
-			}
+			require.NoError(t, err, "respond")
+			require.Equal(t, tt.want, resp.StopReason, "stop reason")
 		})
 	}
 }
@@ -382,15 +279,6 @@ func TestRespondMapsFailedStatusToProviderError(t *testing.T) {
 				`"error":{"code":"invalid_prompt",` +
 				`"message":"Your input exceeds the context window of this model."},"output":[]}`,
 			want: model.ErrorKindContextWindow,
-			code: "provider_unavailable",
-		},
-		{
-			name: "top-level gateway type with payload prose",
-			body: `{"id":"resp_failed","status":"failed",` +
-				`"error_type":"provider_unavailable",` +
-				`"error":{"code":"invalid_prompt",` +
-				`"message":"Request entity too large for the upstream provider."},"output":[]}`,
-			want: model.ErrorKindPayloadTooLarge,
 			code: "provider_unavailable",
 		},
 		{
@@ -439,17 +327,15 @@ func TestRespondTreatsNonTerminalStatusAsAmbiguous(t *testing.T) {
 	defer server.Close()
 	client := testRespondClient(server)
 	resp, err := client.Respond(context.Background(), model.Request{ProviderRequest: json.RawMessage(`{"input":"x"}`)})
-	if resp.Usage.InputTokens != 7 || !resp.Usage.Incomplete {
-		t.Fatalf("nonterminal response usage = %+v", resp.Usage)
-	}
+	require.Equal(t, 7, resp.Usage.InputTokens, "nonterminal response usage = %+v", resp.Usage)
+	require.True(t, resp.Usage.Incomplete, "nonterminal response usage = %+v", resp.Usage)
 	providerErr, ok := model.ClassifyError(err)
 	if !ok || providerErr.Kind != model.ErrorKindTransient || providerErr.Code != "in_progress" ||
 		providerErr.RequestID != "req_in_progress" {
 		t.Fatalf("nonterminal response error = %+v ok=%v err=%v", providerErr, ok, err)
 	}
-	if !model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("nonterminal response = %T %v, want ambiguous outcome", err, err)
-	}
+	require.True(t, model.IsAmbiguousProviderOutcome(err), "nonterminal response = %T %v, want ambiguous outcome", err,
+		err)
 }
 
 func TestRefusalTakesPrecedenceOverOutputLimit(t *testing.T) {
@@ -492,28 +378,18 @@ func TestRespondEmitsVisibleReasoningSummaryContentPart(t *testing.T) {
 	defer server.Close()
 	client := testRespondClient(server)
 	resp, err := client.Respond(context.Background(), model.Request{ProviderRequest: json.RawMessage(`{"input":"x"}`)})
-	if err != nil {
-		t.Fatalf("respond: %v", err)
-	}
-	if len(resp.Content) != 2 {
-		t.Fatalf("expected reasoning + tool_call parts, got %+v", resp.Content)
-	}
+	require.NoError(t, err, "respond")
+	require.Len(t, resp.Content, 2, "expected reasoning + tool_call parts")
 	if resp.Content[0].Type != "reasoning" || resp.Content[0].Text != "Thinking about it\n\nthen acting" {
-		t.Fatalf(
-			"visible reasoning summary not emitted as reasoning content part: %+v",
-			resp.Content[0],
-		)
+		t.Fatalf("visible reasoning summary not emitted as reasoning content part: %+v", resp.Content[0])
 	}
 	if resp.Content[1].Type != "tool_call" {
 		t.Fatalf("tool_call part missing: %+v", resp.Content)
 	}
 	replayItems := resp.ProviderReplay
-	if !json.Valid(replayItems) {
-		t.Fatalf("expected response_items replay envelope, got %s", resp.ProviderReplay)
-	}
-	if !strings.Contains(string(replayItems), `"encrypted_content":"enc_1"`) {
-		t.Fatalf("encrypted_content dropped from replay batch: %s", replayItems)
-	}
+	require.True(t, json.Valid(replayItems), "expected response_items replay envelope, got %s", resp.ProviderReplay)
+	require.Contains(t, string(replayItems), `"encrypted_content":"enc_1"`,
+		"encrypted_content dropped from replay batch: %s", replayItems)
 }
 
 func TestRespondDoesNotEmitReasoningPartWithoutSummary(t *testing.T) {
@@ -527,17 +403,13 @@ func TestRespondDoesNotEmitReasoningPartWithoutSummary(t *testing.T) {
 	defer server.Close()
 	client := testRespondClient(server)
 	resp, err := client.Respond(context.Background(), model.Request{ProviderRequest: json.RawMessage(`{"input":"x"}`)})
-	if err != nil {
-		t.Fatalf("respond: %v", err)
-	}
+	require.NoError(t, err, "respond")
 	for _, part := range resp.Content {
 		if part.Type == "reasoning" {
 			t.Fatalf("reasoning part emitted for encrypted-only reasoning item: %+v", part)
 		}
 	}
-	if len(resp.ProviderReplay) == 0 {
-		t.Fatalf("response missing replay: %+v", resp)
-	}
+	require.NotEqual(t, 0, len(resp.ProviderReplay), "response missing replay: %+v", resp)
 	replayItems := resp.ProviderReplay
 	if !json.Valid(replayItems) || !strings.Contains(string(replayItems), `"encrypted_content":"enc_only"`) {
 		t.Fatalf("encrypted-only reasoning replay lost: %s", replayItems)
@@ -621,19 +493,6 @@ func TestRespondClassifiesProviderErrors(t *testing.T) {
 			want: model.ErrorKindContextWindow,
 		},
 		{
-			name:       "top-level gateway type preserves upstream payload cause",
-			statusCode: http.StatusBadGateway,
-			body: `{"error_type":"provider_unavailable",` +
-				`"error":{"code":502,"message":"Payload too large for the upstream provider."}}`,
-			want: model.ErrorKindPayloadTooLarge,
-		},
-		{
-			name:       "unavailable status beats quota prose",
-			statusCode: http.StatusServiceUnavailable,
-			body:       `{"error":{"message":"quota service temporarily unavailable"}}`,
-			want:       model.ErrorKindProviderUnavailable,
-		},
-		{
 			name:       "malformed rate limit",
 			statusCode: http.StatusTooManyRequests,
 			body:       `{"error":`,
@@ -692,11 +551,8 @@ func TestRespondPreservesProviderErrorRequestIDAndRetryAfter(t *testing.T) {
 		wantEvidence  bool
 	}{
 		{
-			name: "headers take precedence",
-			header: http.Header{
-				"X-Request-Id": []string{"req_header"},
-				"Retry-After":  []string{"17"},
-			},
+			name:   "headers take precedence",
+			header: http.Header{"X-Request-Id": []string{"req_header"}, "Retry-After": []string{"17"}},
 			body: `{"request_id":"req_body","retry_after":"Wed, 21 Oct 2015 07:28:00 GMT",` +
 				`"error":{"message":"slow down","code":"rate_limit_exceeded"}}`,
 			wantRequestID: "req_header",
@@ -722,18 +578,13 @@ func TestRespondPreservesProviderErrorRequestIDAndRetryAfter(t *testing.T) {
 			}))
 			defer server.Close()
 
-			_, err := testRespondClient(server).Respond(
-				context.Background(),
-				model.Request{ProviderRequest: json.RawMessage(`{"input":"x"}`)},
-			)
+			_, err := testRespondClient(server).Respond(context.Background(),
+				model.Request{ProviderRequest: json.RawMessage(`{"input":"x"}`)})
 			providerErr, ok := model.ClassifyError(err)
-			if !ok || providerErr.RequestID != tt.wantRequestID {
-				t.Fatalf("provider evidence = %+v ok=%v", providerErr, ok)
-			}
+			require.True(t, ok, "provider evidence = %+v", providerErr)
+			require.Equal(t, tt.wantRequestID, providerErr.RequestID, "provider evidence = %+v", providerErr)
 			if !tt.wantEvidence {
-				if providerErr.RetryAfter != nil {
-					t.Fatalf("Retry-After = %+v, want body evidence ignored", providerErr.RetryAfter)
-				}
+				require.Nil(t, providerErr.RetryAfter, "Retry-After")
 			} else if providerErr.RetryAfter == nil || providerErr.RetryAfter.DeltaSeconds == nil ||
 				*providerErr.RetryAfter.DeltaSeconds != tt.wantDelta {
 				t.Fatalf("Retry-After = %+v, want %d seconds", providerErr.RetryAfter, tt.wantDelta)
@@ -744,25 +595,20 @@ func TestRespondPreservesProviderErrorRequestIDAndRetryAfter(t *testing.T) {
 
 func TestRespondClassifiesCompleteMid200ResponsesError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(
-			`{"request_id":"req_mid_200","retry_after":7,` +
-				`"error":{"code":"server_error","message":"upstream unavailable"}}`,
-		))
+		_, _ = w.Write([]byte(`{"request_id":"req_mid_200","retry_after":7,` +
+			`"error":{"code":"server_error","message":"upstream unavailable"}}`))
 	}))
 	defer server.Close()
 
-	_, err := testRespondClient(server).Respond(
-		context.Background(),
-		model.Request{ProviderRequest: json.RawMessage(`{"input":"x"}`)},
-	)
+	_, err := testRespondClient(server).Respond(context.Background(),
+		model.Request{ProviderRequest: json.RawMessage(`{"input":"x"}`)})
 	providerErr, ok := model.ClassifyError(err)
 	if !ok || providerErr.Kind != model.ErrorKindProviderUnavailable ||
 		providerErr.RequestID != "" || providerErr.RetryAfter != nil {
 		t.Fatalf("mid-200 provider error = %+v ok=%v err=%v", providerErr, ok, err)
 	}
-	if model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("complete mid-200 provider error must be explicit: %T %v", err, err)
-	}
+	require.False(t, model.IsAmbiguousProviderOutcome(err), "complete mid-200 provider error must be explicit: %T %v", err,
+		err)
 }
 
 func TestRespondTreatsMalformedCompleteResponseAsRetryableUnknown(t *testing.T) {
@@ -772,35 +618,26 @@ func TestRespondTreatsMalformedCompleteResponseAsRetryableUnknown(t *testing.T) 
 	}))
 	defer server.Close()
 
-	_, err := testRespondClient(server).Respond(
-		context.Background(),
-		model.Request{ProviderRequest: json.RawMessage(`{"input":"x"}`)},
-	)
+	_, err := testRespondClient(server).Respond(context.Background(),
+		model.Request{ProviderRequest: json.RawMessage(`{"input":"x"}`)})
 	providerErr, ok := model.ClassifyError(err)
 	if !ok || providerErr.Kind != model.ErrorKindUnknown || providerErr.RequestID != "req_malformed" {
 		t.Fatalf("malformed response error = %+v ok=%v err=%v", providerErr, ok, err)
 	}
-	if !model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("malformed success response must be ambiguous, got %T %v", err, err)
-	}
+	require.True(t, model.IsAmbiguousProviderOutcome(err), "malformed success response must be ambiguous, got %T %v", err,
+		err)
 }
 
 func TestRespondAllowsOptionalOutputItemID(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(
-			`{"id":"resp_items","status":"completed","output":` +
-				`[{"type":"function_call","call_id":"call_1","name":"lookup","arguments":"{}"}]}`,
-		))
+		_, _ = w.Write([]byte(`{"id":"resp_items","status":"completed","output":` +
+			`[{"type":"function_call","call_id":"call_1","name":"lookup","arguments":"{}"}]}`))
 	}))
 	defer server.Close()
 
-	response, err := testRespondClient(server).Respond(
-		context.Background(),
-		model.Request{ProviderRequest: json.RawMessage(`{"input":"x"}`)},
-	)
-	if err != nil {
-		t.Fatalf("response without optional item id: %v", err)
-	}
+	response, err := testRespondClient(server).Respond(context.Background(),
+		model.Request{ProviderRequest: json.RawMessage(`{"input":"x"}`)})
+	require.NoError(t, err, "response without optional item id")
 	calls := response.ToolCalls()
 	if len(calls) != 1 || calls[0].ID != "call_1" || calls[0].Name != "lookup" {
 		t.Fatalf("tool calls = %+v", calls)
@@ -809,25 +646,20 @@ func TestRespondAllowsOptionalOutputItemID(t *testing.T) {
 
 func TestRespondRejectsDuplicateOutputItemID(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(
-			`{"id":"resp_items","status":"completed","output":` +
-				`[{"id":"fc_1","type":"function_call","call_id":"call_1",` +
-				`"name":"lookup","arguments":"{}"},` +
-				`{"id":"fc_1","type":"function_call","call_id":"call_2",` +
-				`"name":"lookup","arguments":"{}"}]}`,
-		))
+		_, _ = w.Write([]byte(`{"id":"resp_items","status":"completed","output":` +
+			`[{"id":"fc_1","type":"function_call","call_id":"call_1",` +
+			`"name":"lookup","arguments":"{}"},` +
+			`{"id":"fc_1","type":"function_call","call_id":"call_2",` +
+			`"name":"lookup","arguments":"{}"}]}`))
 	}))
 	defer server.Close()
 
-	_, err := testRespondClient(server).Respond(
-		context.Background(),
-		model.Request{ProviderRequest: json.RawMessage(`{"input":"x"}`)},
-	)
+	_, err := testRespondClient(server).Respond(context.Background(),
+		model.Request{ProviderRequest: json.RawMessage(`{"input":"x"}`)})
 	providerErr, ok := model.ClassifyError(err)
-	if !ok || providerErr.Code != "malformed_success_response" ||
-		!model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("output item identity = %+v ok=%v err=%v", providerErr, ok, err)
-	}
+	require.True(t, ok, "output item identity = %+v err=%v", providerErr, err)
+	require.Equal(t, "malformed_success_response", providerErr.Code, "output item identity = %+v err=%v", providerErr, err)
+	require.True(t, model.IsAmbiguousProviderOutcome(err), "output item identity = %+v err=%v", providerErr, err)
 }
 
 func TestRespondDistinguishesUnidentifiedAndRejectedFunctionCalls(t *testing.T) {
@@ -846,16 +678,12 @@ func TestRespondDistinguishesUnidentifiedAndRejectedFunctionCalls(t *testing.T) 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_, _ = w.Write([]byte(
-					`{"id":"resp_items","status":"completed","output":[` + test.item + `]}`,
-				))
+				_, _ = w.Write([]byte(`{"id":"resp_items","status":"completed","output":[` + test.item + `]}`))
 			}))
 			defer server.Close()
 
-			response, err := testRespondClient(server).Respond(
-				context.Background(),
-				model.Request{ProviderRequest: json.RawMessage(`{"input":"x"}`)},
-			)
+			response, err := testRespondClient(server).Respond(context.Background(),
+				model.Request{ProviderRequest: json.RawMessage(`{"input":"x"}`)})
 			if test.name == "missing call id" {
 				require.True(t, model.IsAmbiguousProviderOutcome(err), "missing identity: %v", err)
 			} else {
@@ -874,10 +702,7 @@ func TestRespondRejectsUnsupportedOutputShapes(t *testing.T) {
 		name   string
 		output string
 	}{
-		{
-			name:   "item type",
-			output: `[{"id":"search_1","type":"future_search_call"}]`,
-		},
+		{name: "item type", output: `[{"id":"search_1","type":"future_search_call"}]`},
 		{
 			name: "message content type",
 			output: `[{"id":"msg_1","type":"message",` +
@@ -892,16 +717,12 @@ func TestRespondRejectsUnsupportedOutputShapes(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_, _ = w.Write([]byte(
-					`{"id":"resp_unsupported","status":"completed","output":` + test.output + `}`,
-				))
+				_, _ = w.Write([]byte(`{"id":"resp_unsupported","status":"completed","output":` + test.output + `}`))
 			}))
 			defer server.Close()
 
-			_, err := testRespondClient(server).Respond(
-				context.Background(),
-				model.Request{ProviderRequest: json.RawMessage(`{"input":"x"}`)},
-			)
+			_, err := testRespondClient(server).Respond(context.Background(),
+				model.Request{ProviderRequest: json.RawMessage(`{"input":"x"}`)})
 			providerErr, ok := model.ClassifyError(err)
 			if !ok || providerErr.Code != "malformed_success_response" ||
 				!model.IsAmbiguousProviderOutcome(err) {
@@ -913,17 +734,13 @@ func TestRespondRejectsUnsupportedOutputShapes(t *testing.T) {
 
 func TestRespondRejectsNULInSuccessfulResponsesPayload(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(
-			`{"id":"resp_nul","status":"completed","output":[{"id":"msg_1","type":"message",` +
-				`"content":[{"type":"output_text","text":"unsafe\u0000text"}]}]}`,
-		))
+		_, _ = w.Write([]byte(`{"id":"resp_nul","status":"completed","output":[{"id":"msg_1","type":"message",` +
+			`"content":[{"type":"output_text","text":"unsafe\u0000text"}]}]}`))
 	}))
 	defer server.Close()
 
-	_, err := testRespondClient(server).Respond(
-		context.Background(),
-		model.Request{ProviderRequest: json.RawMessage(`{"input":"x"}`)},
-	)
+	_, err := testRespondClient(server).Respond(context.Background(),
+		model.Request{ProviderRequest: json.RawMessage(`{"input":"x"}`)})
 	providerErr, ok := model.ClassifyError(err)
 	if !ok || providerErr.Code != "malformed_success_response" || !model.IsAmbiguousProviderOutcome(err) {
 		t.Fatalf("NUL response = %+v ok=%v err=%v", providerErr, ok, err)

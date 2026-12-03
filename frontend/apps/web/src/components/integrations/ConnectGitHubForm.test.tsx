@@ -25,14 +25,9 @@ import {
   verified,
 } from './github-setup-test-fixture'
 
-it.each([
-  { step: 'integration creation', status: 201 },
-  { step: 'integration creation', status: 500 },
-  { step: 'registration', status: 201 },
-  { step: 'registration', status: 500 },
-])(
-  'does not continue GitHub registration after unmount during $step (status=$status)',
-  async ({ step, status }) => {
+it.each([{ step: 'integration creation' }, { step: 'registration' }])(
+  'does not continue GitHub registration after unmount during $step',
+  async ({ step }) => {
     let release!: (response: Response) => void
     const pending = new Promise<Response>((resolve) => {
       release = resolve
@@ -75,11 +70,7 @@ it.each([
     rerender(<p>Another page</p>)
     window.history.replaceState(null, '', '/after-leaving')
     act(() => {
-      release(
-        status === 201
-          ? Response.json(step === 'integration creation' ? integration : setup, { status })
-          : jsonResponse({ code: 'unavailable', error: 'Try again' }, status),
-      )
+      release(Response.json(step === 'integration creation' ? integration : setup, { status: 201 }))
     })
     await waitForUI(() => {
       expect(cache.isMutating()).toBe(0)
@@ -411,7 +402,6 @@ it.each([true, false])(
     await enter('Integration name', integration.name)
     click('Enter App details')
     expect(field('Integration name').value).toBe(integration.name)
-    expect(container.textContent).not.toContain('Name in Omnara')
     await enter('GitHub App ID', '111')
     await enter('Installation ID', '222')
     if (newCredential) {

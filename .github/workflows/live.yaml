@@ -115,7 +115,9 @@ jobs:
             configured=true
           fi
           if { [ -n "$BL_API_KEY" ] && [ -n "$BL_WORKSPACE" ]; } || \
-             [ -n "$BOXD_API_KEY" ] || [ -n "$DAYTONA_API_KEY" ] || [ -n "$UNIKRAFT_API_KEY" ]; then
+             [ -n "$BOXD_API_KEY" ] || [ -n "$DAYTONA_API_KEY" ] || [ -n "$UNIKRAFT_API_KEY" ] || \
+             [ -n "$ARKER_API_KEY" ] || [ -n "$E2B_API_KEY" ] || [ -n "$SUPERSERVE_API_KEY" ] || \
+             [ -n "$NOVITA_API_KEY" ] || { [ -n "$MODAL_TOKEN_ID" ] && [ -n "$MODAL_TOKEN_SECRET" ]; }; then
             echo "sandboxes=true" >> "$GITHUB_OUTPUT"
             configured=true
           else
@@ -144,14 +146,20 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: steps.secrets.outputs.configured == 'true'
         with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-${{ runner.os }}-${{ runner.arch }}-live-${{ hashFiles('**/go.mod', '**/go.sum') }}
-          restore-keys: go-${{ runner.os }}-${{ runner.arch }}-live-
+          path: ~/go/pkg/mod/cache/download
+          key: go-mod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: go-mod-${{ runner.os }}-${{ runner.arch }}-
+
+      - id: go-build-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.secrets.outputs.configured == 'true'
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ runner.os }}-${{ runner.arch }}-live-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: go-build-${{ runner.os }}-${{ runner.arch }}-live-
 
       - uses: ./.github/actions/setup-test-db
         id: testdb
@@ -184,14 +192,54 @@ jobs:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 
+      - name: Start TLS Docker host
+        id: docker-host
+        if: ${{ !cancelled() && steps.go.outcome == 'success' && steps.secrets.outputs.sandboxes == 'true' }}
+        run: |
+          docker run -d --name omnara-live-docker --privileged -e DOCKER_TLS_CERTDIR=/certs \
+            -p 127.0.0.1:2376:2376 docker:29-dind
+          timeout 60 sh -c 'until docker exec omnara-live-docker docker version >/dev/null 2>&1; do sleep 1; done'
+          docker cp omnara-live-docker:/certs/client "$RUNNER_TEMP/docker-certs"
+          credential="$(jq -c -n --rawfile ca "$RUNNER_TEMP/docker-certs/ca.pem" \
+            --rawfile cert "$RUNNER_TEMP/docker-certs/cert.pem" --rawfile key "$RUNNER_TEMP/docker-certs/key.pem" \
+            '{ca: $ca, cert: $cert, key: $key}')"
+          echo "::add-mask::$credential"
+          echo "host=https://localhost:2376" >> "$GITHUB_OUTPUT"
+          echo "credential=$credential" >> "$GITHUB_OUTPUT"
+
       - run: make test-live-sandbox-providers || { echo "::warning::make test-live-sandbox-providers failed, retrying once"; make test-live-sandbox-providers; }
         if: ${{ !cancelled() && steps.go.outcome == 'success' && steps.secrets.outputs.sandboxes == 'true' }}
         env:
+          OMNARA_DOCKER_TEST_HOST: ${{ steps.docker-host.outputs.host }}
+          OMNARA_DOCKER_TEST_CREDENTIAL: ${{ steps.docker-host.outputs.credential }}
           BL_API_KEY: ${{ secrets.BL_API_KEY }}
           BL_WORKSPACE: ${{ secrets.BL_WORKSPACE }}
           BOXD_API_KEY: ${{ secrets.BOXD_API_KEY }}
           DAYTONA_API_KEY: ${{ secrets.DAYTONA_API_KEY }}
           UNIKRAFT_API_KEY: ${{ secrets.UNIKRAFT_API_KEY }}
+          ARKER_API_KEY: ${{ secrets.ARKER_API_KEY }}
+          E2B_API_KEY: ${{ secrets.E2B_API_KEY }}
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+          OMNARA_MODAL_TEST_APP: omnara-live-tests
+          NOVITA_API_KEY: ${{ secrets.NOVITA_API_KEY }}
+          SUPERSERVE_API_KEY: ${{ secrets.SUPERSERVE_API_KEY }}
+
+      - name: Memory NFS test
+        if: ${{ !cancelled() && steps.go.outcome == 'success' }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nfs-kernel-server
+          sudo mkdir -p /srv/omnara-nfs /mnt/omnara-nfs-a /mnt/omnara-nfs-b
+          sudo chown "$(id -u):$(id -g)" /srv/omnara-nfs
+          echo "/srv/omnara-nfs 127.0.0.1(rw,sync,no_subtree_check)" | sudo tee /etc/exports
+          sudo exportfs -ra
+          for client in a b; do
+            sudo mount -t nfs -o vers=4.2,nosharecache 127.0.0.1:/srv/omnara-nfs "/mnt/omnara-nfs-$client"
+          done
+          OMNARA_TEST_MEMORY_NFS_A=/mnt/omnara-nfs-a OMNARA_TEST_MEMORY_NFS_B=/mnt/omnara-nfs-b \
+            OMNARA_TEST_MEMORY_NFS_SERVER=/srv/omnara-nfs \
+            go test -count=1 -v -run '^TestNFSMissingPaths$' ./internal/storage/internal/memoryops
 
       - name: Install cloudflared
         if: ${{ !cancelled() && steps.testdb.outcome == 'success' && steps.secrets.outputs.machines == 'true' }}
@@ -213,6 +261,12 @@ jobs:
           MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
           NOVITA_API_KEY: ${{ secrets.NOVITA_API_KEY }}
           SUPERSERVE_API_KEY: ${{ secrets.SUPERSERVE_API_KEY }}
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.secrets.outputs.configured == 'true' && steps.go-build-cache.outputs.cache-hit != 'true'
+        with:
+          path: ~/.cache/go-build
+          key: ${{ steps.go-build-cache.outputs.cache-primary-key }}
 
       - name: Show database logs on failure
         if: failure() && (steps.secrets.outputs.openai == 'true' || steps.secrets.outputs.openrouter == 'true' || steps.secrets.outputs.anthropic == 'true' || steps.secrets.outputs.machines == 'true')

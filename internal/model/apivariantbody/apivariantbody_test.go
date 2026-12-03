@@ -2,55 +2,36 @@ package apivariantbody
 
 import (
 	"encoding/json"
-	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestMarshalWithAPIVariantOptionsRejectsNonObjectAtRequestBuild(t *testing.T) {
-	_, err := MarshalWithAPIVariantOptions(
-		json.RawMessage(`["runtime","will","decide"]`),
-		struct {
-			Model string `json:"model"`
-		}{Model: "gpt-test"},
-	)
-	if err == nil {
-		t.Fatal("non-object api_variant_options was accepted")
-	}
-	if !strings.Contains(err.Error(), "api_variant_options") {
-		t.Fatalf("error %q does not name api_variant_options", err)
-	}
+	_, err := MarshalWithAPIVariantOptions(json.RawMessage(`["runtime","will","decide"]`), struct {
+		Model string `json:"model"`
+	}{Model: "gpt-test"})
+	require.Error(t, err, "non-object api_variant_options was accepted")
+	require.ErrorContains(t, err, "api_variant_options", "error %q does not name api_variant_options",
+		err)
 }
 
 func TestMarshalWithAPIVariantOptionsTreatsNullAsNoop(t *testing.T) {
-	body, err := MarshalWithAPIVariantOptions(
-		json.RawMessage(`null`),
-		struct {
-			Model string `json:"model"`
-		}{Model: "gpt-test"},
-	)
-	if err != nil {
-		t.Fatalf("marshal with null api_variant_options: %v", err)
-	}
-	if string(body) != `{"model":"gpt-test"}` {
-		t.Fatalf("body = %s, want base payload", body)
-	}
+	body, err := MarshalWithAPIVariantOptions(json.RawMessage(`null`), struct {
+		Model string `json:"model"`
+	}{Model: "gpt-test"})
+	require.NoError(t, err, "marshal with null api_variant_options")
+	require.Equal(t, `{"model":"gpt-test"}`, string(body), "body = %s, want base payload", body)
 }
 
 func TestMarshalWithAPIVariantOptionsLetsUnownedOptionsOverrideBase(t *testing.T) {
-	body, err := MarshalWithAPIVariantOptions(
-		json.RawMessage(`{"store":true,"temperature":0.2}`),
-		struct {
-			Model string `json:"model"`
-			Store bool   `json:"store"`
-		}{Model: "gpt-test", Store: false},
-	)
-	if err != nil {
-		t.Fatalf("marshal with api_variant_options: %v", err)
-	}
+	body, err := MarshalWithAPIVariantOptions(json.RawMessage(`{"store":true,"temperature":0.2}`), struct {
+		Model string `json:"model"`
+		Store bool   `json:"store"`
+	}{Model: "gpt-test", Store: false})
+	require.NoError(t, err, "marshal with api_variant_options")
 	var payload map[string]json.RawMessage
-	if err := json.Unmarshal(body, &payload); err != nil {
-		t.Fatalf("decode payload: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(body, &payload), "decode payload")
 	if string(payload["store"]) != `true` {
 		t.Fatalf("store = %s, want passthrough override", payload["store"])
 	}
@@ -72,16 +53,11 @@ func TestMarshalWithAPIVariantOptionsKeepsOwnedBaseFields(t *testing.T) {
 		"model",
 		"stream",
 	)
-	if err != nil {
-		t.Fatalf("marshal with api_variant_options: %v", err)
-	}
+	require.NoError(t, err, "marshal with api_variant_options")
 	var payload map[string]json.RawMessage
-	if err := json.Unmarshal(body, &payload); err != nil {
-		t.Fatalf("decode payload: %v", err)
-	}
-	if string(payload["model"]) != `"gpt-test"` || string(payload["stream"]) != `false` {
-		t.Fatalf("owned fields were overwritten: %s", body)
-	}
+	require.NoError(t, json.Unmarshal(body, &payload), "decode payload")
+	require.Equal(t, `"gpt-test"`, string(payload["model"]), "owned fields were overwritten: %s", body)
+	require.Equal(t, `false`, string(payload["stream"]), "owned fields were overwritten: %s", body)
 	if string(payload["temperature"]) != `0.2` {
 		t.Fatalf("temperature = %s, want passthrough option", payload["temperature"])
 	}
@@ -95,16 +71,11 @@ func TestMarshalWithAPIVariantOptionsSkipsOwnedFieldsAbsentFromBase(t *testing.T
 		}{Model: "gpt-test"},
 		"tools",
 	)
-	if err != nil {
-		t.Fatalf("marshal with api_variant_options: %v", err)
-	}
+	require.NoError(t, err, "marshal with api_variant_options")
 	var payload map[string]json.RawMessage
-	if err := json.Unmarshal(body, &payload); err != nil {
-		t.Fatalf("decode payload: %v", err)
-	}
-	if _, ok := payload["tools"]; ok {
-		t.Fatalf("owned absent field was injected: %s", body)
-	}
+	require.NoError(t, json.Unmarshal(body, &payload), "decode payload")
+	_, ok := payload["tools"]
+	require.False(t, ok, "owned absent field was injected: %s", body)
 	if string(payload["temperature"]) != `0.2` {
 		t.Fatalf("temperature = %s, want passthrough option", payload["temperature"])
 	}
@@ -112,9 +83,7 @@ func TestMarshalWithAPIVariantOptionsSkipsOwnedFieldsAbsentFromBase(t *testing.T
 
 func TestSetsReportsTopLevelKeys(t *testing.T) {
 	options := json.RawMessage(`{"provider":{"only":["moonshotai"]},"prompt_cache_key":"pinned"}`)
-	if !Sets(options, "session_id", "prompt_cache_key") {
-		t.Fatal("expected prompt_cache_key to be reported as set")
-	}
+	require.True(t, Sets(options, "session_id", "prompt_cache_key"), "expected prompt_cache_key to be reported as set")
 	if Sets(options, "session_id") || Sets(nil, "provider") || Sets(json.RawMessage(`[]`), "provider") {
 		t.Fatal("unset, empty, and non-object options must not report keys")
 	}

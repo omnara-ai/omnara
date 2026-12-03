@@ -172,9 +172,11 @@ func newGitHubFeedbackFixture(t *testing.T) (*githubFeedbackFixture, *GitHubInte
 }
 
 func TestGitHubNotifyInboxFailureHumanSources(t *testing.T) {
+	t.Parallel()
 	for _, eventType := range []string{"issue_comment", "pull_request_review_comment", "pull_request_review"} {
 		for _, source := range []string{"unplanned mention", "planned followup"} {
 			t.Run(eventType+"/"+source, func(t *testing.T) {
+				t.Parallel()
 				f, p := newGitHubFeedbackFixture(t)
 				event := githubEventFixture(eventType)
 				if source == "planned followup" {
@@ -261,18 +263,15 @@ func TestGitHubNotifyInboxFailureSkipsAutomaticAndBotEvents(t *testing.T) {
 	}
 	event := githubEventFixture("issue_comment")
 	event.Comment.User.Type = "Bot"
-	require.NoError(t,
-		p.NotifyInboxFailure(
-			t.Context(),
-			integration,
-			feedbackReceipt(integration, githubEventJSON(t, event)),
-			inboxFailureMessage,
-		))
+	require.NoError(t, p.NotifyInboxFailure(t.Context(), integration,
+		feedbackReceipt(integration, githubEventJSON(t, event)), inboxFailureMessage))
 }
 
 func TestGitHubNotifyInboxFailureAuthorityAndScope(t *testing.T) {
+	t.Parallel()
 	for _, change := range []string{"revision", "credential version", "revoked", "wrong App", "wrong repository"} {
 		t.Run(change, func(t *testing.T) {
+			t.Parallel()
 			f, p := newGitHubFeedbackFixture(t)
 			integration := f.integration
 			switch change {
@@ -319,16 +318,13 @@ func TestGitHubNotifyInboxFailureDoesNotRetryUnknownSend(t *testing.T) {
 }
 
 func TestGitHubWriteAccessGatesInputsAndFailureMessages(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		permission string
 		allowed    bool
-	}{
-		{"none", false},
-		{"read", false},
-		{"write", true},
-		{"admin", true},
-	} {
+	}{{"none", false}, {"read", false}, {"write", true}, {"admin", true}} {
 		t.Run(tc.permission, func(t *testing.T) {
+			t.Parallel()
 			f, p := newGitHubFeedbackFixture(t)
 			f.permission = tc.permission
 			f.integration.Settings = json.RawMessage(`{}`)

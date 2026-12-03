@@ -2,13 +2,13 @@ package httpapi
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
 	"github.com/omnara-ai/omnara/internal/httpapi/apierror"
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
 	"github.com/omnara-ai/omnara/internal/mcpregistry"
+	"github.com/stretchr/testify/require"
 )
 
 func testMCPRegistry(t *testing.T) *mcpregistry.Registry {
@@ -32,13 +32,12 @@ func testMCPRegistry(t *testing.T) *mcpregistry.Registry {
 			Remotes: []mcpregistry.Remote{{Type: "streamable-http", URL: "https://weather.example/mcp"}},
 		},
 	}, updatedAt))
-	if err != nil {
-		t.Fatalf("new registry: %v", err)
-	}
+	require.NoError(t, err, "new registry")
 	return registry
 }
 
 func TestListMCPServersFiltersAndShape(t *testing.T) {
+	t.Parallel()
 	server := mustNewUnitServer(t, WithMCPRegistry(testMCPRegistry(t)))
 	query, remoteURL := "github", "https://api.githubcopilot.com/mcp/"
 	limit := openapi.PageLimit(25)
@@ -48,23 +47,16 @@ func TestListMCPServersFiltersAndShape(t *testing.T) {
 			Params: openapi.ListMCPServersParams{Q: &query, RemoteUrl: &remoteURL, Limit: &limit},
 		},
 	)
-	if err != nil {
-		t.Fatalf("list: %v", err)
-	}
+	require.NoError(t, err, "list")
 	page, ok := response.(openapi.ListMCPServers200JSONResponse)
-	if !ok {
-		t.Fatalf("response type = %T", response)
-	}
-	if len(page.Data) != 1 {
-		t.Fatalf("data = %+v", page.Data)
-	}
+	require.True(t, ok, "response type = %T", response)
+	require.Len(t, page.Data, 1, "data")
 	got := page.Data[0]
 	if got.Name != "com.github/github-mcp-server" || got.Title == nil || *got.Title != "GitHub MCP Server" {
 		t.Fatalf("server = %+v", got)
 	}
-	if got.WebsiteUrl == nil || *got.WebsiteUrl != "https://github.com" {
-		t.Fatalf("website_url = %v", got.WebsiteUrl)
-	}
+	require.NotNil(t, got.WebsiteUrl, "website_url")
+	require.Equal(t, "https://github.com", *got.WebsiteUrl, "website_url")
 	if len(got.Remotes) != 1 || got.Remotes[0].Headers == nil || (*got.Remotes[0].Headers)[0].Name != "Authorization" {
 		t.Fatalf("remotes = %+v", got.Remotes)
 	}
@@ -78,63 +70,45 @@ func TestListMCPServersFiltersAndShape(t *testing.T) {
 }
 
 func TestListMCPServersPaginates(t *testing.T) {
+	t.Parallel()
 	server := mustNewUnitServer(t, WithMCPRegistry(testMCPRegistry(t)))
 	limit := openapi.PageLimit(1)
-	first, err := strictOpenAPIServer{server: server}.ListMCPServers(
-		context.Background(),
-		openapi.ListMCPServersRequestObject{Params: openapi.ListMCPServersParams{Limit: &limit}},
-	)
-	if err != nil {
-		t.Fatalf("first page: %v", err)
-	}
+	first, err := strictOpenAPIServer{server: server}.ListMCPServers(context.Background(),
+		openapi.ListMCPServersRequestObject{Params: openapi.ListMCPServersParams{Limit: &limit}})
+	require.NoError(t, err, "first page")
 	firstPage, ok := first.(openapi.ListMCPServers200JSONResponse)
-	if !ok {
-		t.Fatalf("first response type = %T", first)
-	}
+	require.True(t, ok, "first response type = %T", first)
 	cursor, err := firstPage.NextCursor.Get()
-	if err != nil || cursor == "" {
-		t.Fatalf("next_cursor = %q, err = %v", cursor, err)
-	}
-	second, err := strictOpenAPIServer{server: server}.ListMCPServers(
-		context.Background(),
-		openapi.ListMCPServersRequestObject{Params: openapi.ListMCPServersParams{Limit: &limit, Cursor: &cursor}},
-	)
-	if err != nil {
-		t.Fatalf("second page: %v", err)
-	}
+	require.NoError(t, err, "next_cursor")
+	require.NotEmpty(t, cursor, "next_cursor")
+	second, err := strictOpenAPIServer{server: server}.ListMCPServers(context.Background(),
+		openapi.ListMCPServersRequestObject{Params: openapi.ListMCPServersParams{Limit: &limit, Cursor: &cursor}})
+	require.NoError(t, err, "second page")
 	secondPage, ok := second.(openapi.ListMCPServers200JSONResponse)
-	if !ok {
-		t.Fatalf("second response type = %T", second)
-	}
+	require.True(t, ok, "second response type = %T", second)
 	if len(firstPage.Data) != 1 || len(secondPage.Data) != 1 || firstPage.Data[0].Name == secondPage.Data[0].Name {
 		t.Fatalf("pages = %+v / %+v", firstPage.Data, secondPage.Data)
 	}
-	if !secondPage.NextCursor.IsNull() {
-		t.Fatalf("second page should be last")
-	}
+	require.True(t, secondPage.NextCursor.IsNull(), "second page should be last")
 }
 
 func TestListMCPServersWithoutSnapshotIsInternalError(t *testing.T) {
+	t.Parallel()
 	server := mustNewUnitServer(t)
-	_, err := strictOpenAPIServer{server: server}.ListMCPServers(
-		context.Background(),
-		openapi.ListMCPServersRequestObject{},
-	)
+	_, err := strictOpenAPIServer{server: server}.ListMCPServers(context.Background(),
+		openapi.ListMCPServersRequestObject{})
 	var responseErr apierror.ResponseError
-	if !errors.As(err, &responseErr) || responseErr.Code != openapi.ErrorCodeInternalError {
-		t.Fatalf("err = %v", err)
-	}
+	require.ErrorAs(t, err, &responseErr, "err")
+	require.Equal(t, openapi.ErrorCodeInternalError, responseErr.Code, "err")
 }
 
 func TestListMCPServersRejectsInvalidCursor(t *testing.T) {
+	t.Parallel()
 	server := mustNewUnitServer(t, WithMCPRegistry(testMCPRegistry(t)))
 	cursor := openapi.PageCursor("not-a-cursor!")
-	_, err := strictOpenAPIServer{server: server}.ListMCPServers(
-		context.Background(),
-		openapi.ListMCPServersRequestObject{Params: openapi.ListMCPServersParams{Cursor: &cursor}},
-	)
+	_, err := strictOpenAPIServer{server: server}.ListMCPServers(context.Background(),
+		openapi.ListMCPServersRequestObject{Params: openapi.ListMCPServersParams{Cursor: &cursor}})
 	var responseErr apierror.ResponseError
-	if !errors.As(err, &responseErr) || responseErr.Code != openapi.ErrorCodeInvalidRequest {
-		t.Fatalf("err = %v", err)
-	}
+	require.ErrorAs(t, err, &responseErr, "err")
+	require.Equal(t, openapi.ErrorCodeInvalidRequest, responseErr.Code, "err")
 }

@@ -74,7 +74,7 @@ func expireAgentRuntimeLockForTest(
 	runtimeLockID uuid.UUID,
 ) {
 	t.Helper()
-	if _, err := store.pool.Exec(
+	_, err := store.pool.Exec(
 		ctx,
 		`UPDATE agent_runtime_locks
 SET started_at = statement_timestamp() - interval '3 minutes',
@@ -82,9 +82,8 @@ SET started_at = statement_timestamp() - interval '3 minutes',
     lease_expires_at = statement_timestamp() - interval '1 minute'
 WHERE id = $1`,
 		runtimeLockID,
-	); err != nil {
-		t.Fatalf("expire agent runtime lock: %v", err)
-	}
+	)
+	require.NoError(t, err, "expire agent runtime lock")
 }
 
 func openIntegrationDB(t *testing.T, ctx context.Context) *pgxpool.Pool {
@@ -98,9 +97,7 @@ func machineProvisioningFromRecordForTest(
 ) executionstore.MachineProvisioningConfig {
 	t.Helper()
 	machineProvisioning, err := executionstore.MachineProvisioningFromRecord(machine)
-	if err != nil {
-		t.Fatalf("build machine provisioning: %v", err)
-	}
+	require.NoError(t, err, "build machine provisioning")
 	return machineProvisioning
 }
 
@@ -110,9 +107,7 @@ func machineEnvironmentFromRecordForTest(
 ) executionstore.MachineEnvironment {
 	t.Helper()
 	environment, err := executionstore.MachineEnvironmentFromColumns(machine.Env, machine.SecretEnv)
-	if err != nil {
-		t.Fatalf("build machine environment: %v", err)
-	}
+	require.NoError(t, err, "build machine environment")
 	return environment
 }
 
@@ -125,7 +120,7 @@ func recordPoolMachineProvisioningResourceForTest(
 	providerResourceID string,
 ) {
 	t.Helper()
-	if _, err := store.Execution().RecordPoolMachineProvisioningResource(
+	_, err := store.Execution().RecordPoolMachineProvisioningResource(
 		ctx,
 		executionstore.RecordPoolMachineProvisioningResourceInput{
 			OrgID:              testOrgID,
@@ -133,9 +128,8 @@ func recordPoolMachineProvisioningResourceForTest(
 			ProviderResourceID: providerResourceID,
 			ProvisionAttempt:   provisionAttempt,
 		},
-	); err != nil {
-		t.Fatalf("record pool machine provider resource: %v", err)
-	}
+	)
+	require.NoError(t, err, "record pool machine provider resource")
 }
 
 func beginAndRecordPoolMachineProvisioningForTest(
@@ -147,7 +141,7 @@ func beginAndRecordPoolMachineProvisioningForTest(
 	providerResourceID string,
 ) {
 	t.Helper()
-	if _, err := store.Execution().BeginPoolMachineProviderProvisioning(
+	_, err := store.Execution().BeginPoolMachineProviderProvisioning(
 		ctx,
 		executionstore.BeginPoolMachineProviderProvisioningInput{
 			OrgID:            testOrgID,
@@ -155,17 +149,9 @@ func beginAndRecordPoolMachineProvisioningForTest(
 			ProvisionAttempt: provisionAttempt,
 			TokenName:        "test bootstrap",
 		},
-	); err != nil {
-		t.Fatalf("begin pool machine provider provisioning: %v", err)
-	}
-	recordPoolMachineProvisioningResourceForTest(
-		t,
-		ctx,
-		store,
-		machineID,
-		provisionAttempt,
-		providerResourceID,
 	)
+	require.NoError(t, err, "begin pool machine provider provisioning")
+	recordPoolMachineProvisioningResourceForTest(t, ctx, store, machineID, provisionAttempt, providerResourceID)
 }
 
 func seedMigratedDB(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
@@ -184,20 +170,16 @@ func getProjectMachineGrantByMachineForTest(
 	t.Helper()
 	var grant executionstore.ProjectMachineGrantRecord
 	var poolGrantID *uuid.UUID
-	if err := store.pool.QueryRow(ctx, `
+	require.NoError(t, store.pool.QueryRow(ctx, `
 SELECT id, org_id, project_id, machine_id, source_kind, project_machine_pool_grant_id,
        description, metadata, created_at, updated_at
 FROM project_machine_grants
 WHERE org_id = $1 AND project_id = $2 AND machine_id = $3
 ORDER BY created_at DESC, id DESC
 LIMIT 1
-`, orgID, projectID, machineID).Scan(
-		&grant.ID, &grant.OrgID, &grant.ProjectID, &grant.MachineID,
-		&grant.SourceKind, &poolGrantID, &grant.Description,
-		&grant.Metadata, &grant.CreatedAt, &grant.UpdatedAt,
-	); err != nil {
-		t.Fatalf("load project machine grant for machine %s: %v", machineID, err)
-	}
+`, orgID, projectID, machineID).Scan(&grant.ID, &grant.OrgID, &grant.ProjectID, &grant.MachineID, &grant.SourceKind,
+		&poolGrantID, &grant.Description, &grant.Metadata, &grant.CreatedAt,
+		&grant.UpdatedAt), "load project machine grant for machine %s", machineID)
 	if poolGrantID != nil {
 		grant.ProjectMachinePoolGrantID = *poolGrantID
 	}
@@ -214,12 +196,10 @@ func countProjectMachineGrantsForMachineForTest(
 ) int {
 	t.Helper()
 	var count int
-	if err := store.pool.QueryRow(ctx, `
+	require.NoError(t, store.pool.QueryRow(ctx, `
 SELECT count(*) FROM project_machine_grants
 WHERE org_id = $1 AND project_id = $2 AND machine_id = $3
-`, orgID, projectID, machineID).Scan(&count); err != nil {
-		t.Fatalf("count project machine grants for machine %s: %v", machineID, err)
-	}
+`, orgID, projectID, machineID).Scan(&count), "count project machine grants for machine %s", machineID)
 	return count
 }
 
@@ -269,10 +249,7 @@ func parseConfiguredModelID(t *testing.T, compiled agentconfig.Result) uuid.UUID
 
 func resolvedTestModelSelection(configuredModel modelstore.ConfiguredModelRecord) agentconfig.ResolvedModelSelection {
 	supportsTools := configuredModel.SupportsTools
-	return agentconfig.ResolvedModelSelection{
-		ConfiguredModelID: configuredModel.ID,
-		SupportsTools:     &supportsTools,
-	}
+	return agentconfig.ResolvedModelSelection{ConfiguredModelID: configuredModel.ID, SupportsTools: &supportsTools}
 }
 
 func mustCompileAgentYAMLResolved(
@@ -282,9 +259,8 @@ func mustCompileAgentYAMLResolved(
 	sourceYAML string,
 ) agentconfig.Result {
 	t.Helper()
-	return storagefixture.SeedModelAndCompileAgentYAML(
-		t, ctx, store.Models(), store.Execution(), testOrgID, testProjectID, sourceYAML,
-	)
+	return storagefixture.SeedModelAndCompileAgentYAML(t, ctx, store.Models(), store.Execution(), testOrgID,
+		testProjectID, sourceYAML)
 }
 
 func mustCreateAgent(t *testing.T, ctx context.Context, store *Store) uuid.UUID {
@@ -294,9 +270,7 @@ func mustCreateAgent(t *testing.T, ctx context.Context, store *Store) uuid.UUID 
 		ProjectID:       testProjectID,
 		CurrentConfigID: configID,
 	})
-	if err != nil {
-		t.Fatalf("create agent: %v", err)
-	}
+	require.NoError(t, err, "create agent")
 	return agent.ID
 }
 
@@ -307,9 +281,8 @@ func mustCreateAgentConfig(
 	projectID uuid.UUID,
 ) uuid.UUID {
 	t.Helper()
-	config := storagefixture.SeedAgentConfig(
-		t, ctx, store.Models(), store.Execution(), testOrgID, projectID, testAgentConfigYAML(),
-	)
+	config := storagefixture.SeedAgentConfig(t, ctx, store.Models(), store.Execution(), testOrgID, projectID,
+		testAgentConfigYAML())
 	return config.ID
 }
 
@@ -330,18 +303,15 @@ func createLaunchTestAgent(
 	sourceYAML string,
 ) executionstore.AgentProfileRecord {
 	t.Helper()
-	config := storagefixture.SeedAgentConfig(
-		t, ctx, store.Models(), store.Execution(), testOrgID, testProjectID, sourceYAML,
-	)
+	config := storagefixture.SeedAgentConfig(t, ctx, store.Models(), store.Execution(), testOrgID, testProjectID,
+		sourceYAML)
 	profile, err := store.Execution().CreateAgentProfile(ctx, executionstore.CreateAgentProfileInput{
 		ProjectID:       testProjectID,
 		Name:            "Launch Agent",
 		CurrentConfigID: config.ID,
 		IdempotencyKey:  key,
 	})
-	if err != nil {
-		t.Fatalf("create launch agent profile: %v", err)
-	}
+	require.NoError(t, err, "create launch agent profile")
 	return profile
 }
 
@@ -354,4 +324,34 @@ func mustIntegrationActorParams(
 	actor, err := executionstore.IntegrationActorParams(integration, userID, nil)
 	require.NoError(t, err)
 	return &actor
+}
+
+func newSeededIntegrationStore(t *testing.T, ctx context.Context) (*pgxpool.Pool, *Store) {
+	t.Helper()
+	pool := openIntegrationDB(t, ctx)
+	seedMigratedDB(t, ctx, pool)
+	return pool, newIntegrationStore(pool)
+}
+
+func mustLaunchAgent(
+	t *testing.T, ctx context.Context, store *Store, profileID, configID, userID uuid.UUID, key string,
+) executionstore.LaunchAgentResult {
+	t.Helper()
+	launch, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
+		ProjectID: testProjectID, ProfileID: profileID, AgentConfigID: configID,
+		LaunchedBy: userPrincipal(userID), IdempotencyKey: key,
+	})
+	require.NoError(t, err, "launch agent")
+	return launch
+}
+
+func mustGrantMachinePool(
+	t *testing.T, ctx context.Context, store *Store, poolID uuid.UUID, key string,
+) executionstore.ProjectMachinePoolGrantRecord {
+	t.Helper()
+	grant, err := store.Execution().CreateProjectMachinePoolGrant(ctx, executionstore.CreateProjectMachinePoolGrantInput{
+		OrgID: testOrgID, ProjectID: testProjectID, MachinePoolID: poolID, IdempotencyKey: key,
+	})
+	require.NoError(t, err, "grant machine pool")
+	return grant
 }

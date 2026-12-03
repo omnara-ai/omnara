@@ -23,12 +23,9 @@ func TestResolveAgentConfigTools(t *testing.T) {
 	request := func(body map[string]any, token string, status int) map[string]any {
 		t.Helper()
 		raw, err := json.Marshal(body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return requestJSONWithHeaders(
-			t, handler, http.MethodPost, project.ProjectPath+"/agent-configs/tools", string(raw), "", status, authHeaders(token),
-		)
+		require.NoError(t, err)
+		return requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/agent-configs/tools",
+			string(raw), "", status, authHeaders(token))
 	}
 	yaml := "machine_sources: [{machine_pool_name: not-created-yet}]\n" +
 		"subagents: {worker: {type: profile, profile: not-created-yet}}\n" +
@@ -40,31 +37,25 @@ func TestResolveAgentConfigTools(t *testing.T) {
 		`"input_schema":{"type":"object"},"enabled":false,"permission":{"mode":"always_ask"}}}}`
 	preview := request(map[string]any{"source": yaml, "source_format": "yaml"}, project.AdminToken, http.StatusOK)
 	for _, source := range []any{jsonSource, json.RawMessage(jsonSource)} {
-		jsonPreview := request(
-			map[string]any{"source": source, "source_format": "json"}, project.AdminToken, http.StatusOK,
-		)
-		if diff := cmp.Diff(preview, jsonPreview); diff != "" {
-			t.Fatal(diff)
+		jsonPreview := request(map[string]any{"source": source, "source_format": "json"}, project.AdminToken,
+			http.StatusOK)
+		require.Empty(t, cmp.Diff(preview, jsonPreview))
+	}
+	tools := previewToolsByName(t, preview)
+	require.Len(t, tools, 20, "expected 12 pool tools, 5 subagent tools, and 3 retrieval tools")
+	require.NotContains(t, tools, toolcatalog.ToolNameListInteractionHandlers, "interaction tools are explicit")
+	require.NotContains(t, tools, toolcatalog.ToolNameSetInteractionHandler, "interaction tools are explicit")
+	for name, tool := range tools {
+		if name != toolcatalog.ToolNameRunCommand {
+			require.Equal(t, toolcatalog.ToolTypeBuiltIn, tool["type"], "%s type", name)
 		}
 	}
-	tools := testutil.RequireType[[]any](t, preview["tools"])
-	if len(tools) != 20 {
-		t.Fatalf("expected 12 pool tools, 5 subagent tools, and 3 retrieval tools, got %v", tools)
-	}
-	for _, item := range tools {
-		tool := testutil.RequireType[map[string]any](t, item)
-		require.NotEqual(t, toolcatalog.ToolNameListInteractionHandlers, tool["name"], "interaction tools are explicit")
-		require.NotEqual(t, toolcatalog.ToolNameSetInteractionHandler, tool["name"], "interaction tools are explicit")
-		if tool["name"] == "run_command" {
-			require.Equal(t, toolcatalog.ToolTypeCustom, tool["type"])
-			permission := testutil.RequireType[map[string]any](t, tool["permission"])
-			if tool["enabled"] != false || permission["mode"] != "always_ask" {
-				t.Fatalf("lost explicit override: %v", tool)
-			}
-		} else {
-			require.Equal(t, toolcatalog.ToolTypeBuiltIn, tool["type"])
-		}
-	}
+	runCommand, ok := tools[toolcatalog.ToolNameRunCommand]
+	require.True(t, ok, "preview is missing run_command: %v", tools)
+	require.Equal(t, toolcatalog.ToolTypeCustom, runCommand["type"], "run_command type")
+	require.Equal(t, false, runCommand["enabled"], "run_command enabled override")
+	require.Equal(t, "always_ask", testutil.RequireType[map[string]any](t, runCommand["permission"])["mode"],
+		"run_command permission override")
 	empty := map[string]any{
 		"source":        map[string]any{"instruction": "", "model": map[string]any{}},
 		"source_format": "json",
@@ -109,30 +100,30 @@ func TestResolveAgentConfigToolsWithIntegration(t *testing.T) {
 	preview := func(scope publicHTTPProject, status int) map[string]any {
 		t.Helper()
 		return requestJSONWithHeaders(t, handler, http.MethodPost, scope.ProjectPath+"/agent-configs/tools",
-			integrationHTTPJSON(
-				t,
-				map[string]any{"source_format": "json", "source": integrationHTTPJSON(t, source)},
-			),
+			integrationHTTPJSON(t, map[string]any{"source_format": "json", "source": integrationHTTPJSON(t, source)}),
 			"", status, authHeaders(scope.AdminToken))
 	}
-	toolsByName := func(response map[string]any) map[string]map[string]any {
-		t.Helper()
-		result := map[string]map[string]any{}
-		for _, item := range testutil.RequireType[[]any](t, response["tools"]) {
-			tool := testutil.RequireType[map[string]any](t, item)
-			result[testutil.RequireType[string](t, tool["name"])] = tool
-		}
-		return result
-	}
-	tools := toolsByName(preview(project, http.StatusOK))
+	tools := previewToolsByName(t, preview(project, http.StatusOK))
 	require.Equal(t, true, tools[name]["enabled"])
 	require.NotContains(t, tools, "int__"+integration.Name+"__post_message")
 	entry["enabled"] = false
 	entry["permission"] = map[string]any{"mode": "always_deny"}
-	tools = toolsByName(preview(project, http.StatusOK))
+	tools = previewToolsByName(t, preview(project, http.StatusOK))
 	require.Equal(t, false, tools[name]["enabled"])
 	require.Equal(t, "always_deny", testutil.RequireType[map[string]any](t, tools[name]["permission"])["mode"])
 	other := integrationHTTPSecondProject(t, handler, project)
 	rejected := preview(other, http.StatusBadRequest)
 	require.Contains(t, integrationHTTPJSON(t, rejected), "/tools/"+name)
+}
+
+func previewToolsByName(t *testing.T, response map[string]any) map[string]map[string]any {
+	t.Helper()
+	result := map[string]map[string]any{}
+	for _, item := range testutil.RequireType[[]any](t, response["tools"]) {
+		tool := testutil.RequireType[map[string]any](t, item)
+		name := testutil.RequireType[string](t, tool["name"])
+		require.NotContains(t, result, name, "preview listed %s twice", name)
+		result[name] = tool
+	}
+	return result
 }

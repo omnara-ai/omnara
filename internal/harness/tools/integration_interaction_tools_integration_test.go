@@ -26,10 +26,8 @@ func activateInteractionToolHandlers(
 	keys ...string,
 ) executionstore.AgentConfigRecord {
 	t.Helper()
-	source, err := agentconfig.ParseSource(
-		agentconfig.SourceFormat(f.AgentConfig.SourceFormat),
-		[]byte(f.AgentConfig.Source),
-	)
+	source, err := agentconfig.ParseSource(agentconfig.SourceFormat(f.AgentConfig.SourceFormat),
+		[]byte(f.AgentConfig.Source))
 	require.NoError(t, err)
 	if source.Tools == nil {
 		source.Tools = map[string]agentconfig.AgentConfigToolSource{}
@@ -58,10 +56,7 @@ func newInteractionToolFixture(
 	t.Helper()
 	f := newIntegrationToolFixture(t, ctx, label)
 	config := activateInteractionToolHandlers(t, ctx, f, keys...)
-	actor, err := executionstore.OmnaraActorParams(
-		toolsTestOrgID,
-		toolsTestUserPrincipal(f.User.ID),
-	)
+	actor, err := executionstore.OmnaraActorParams(toolsTestOrgID, toolsTestUserPrincipal(f.User.ID))
 	require.NoError(t, err)
 	launch, err := f.Store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
 		ProjectID:      toolsTestProjectID,
@@ -80,35 +75,17 @@ func newInteractionToolFixture(
 	require.True(t, found)
 	require.Equal(t, executionstore.AgentWorkModel, claim.Kind)
 	require.Equal(t, launch.AgentInput.ID, claim.Model.AdmittedInputTurn.Inputs[0].ID)
-	modelCall := claimNormalModelCallForToolsTest(
-		t,
-		ctx,
-		f.Store,
-		toolsTestProjectID,
-		launch.Agent.ID,
-		claim.RuntimeLock,
-		[]uuid.UUID{
-			launch.AgentInput.ID,
-		},
-		config.ID,
-		claim.Model.AdmittedInputTurn.Events[0].Sequence,
-		uuid.Nil,
-	)
+	modelCall := claimNormalModelCallForToolsTest(t, ctx, f.Store, toolsTestProjectID, launch.Agent.ID,
+		claim.RuntimeLock, []uuid.UUID{launch.AgentInput.ID}, config.ID,
+		claim.Model.AdmittedInputTurn.Events[0].Sequence, uuid.Nil)
 	f.Agent, f.AgentConfig, f.Lock = launch.Agent, config, claim.RuntimeLock
 	f.ModelCallContextID, f.ModelOutputEventID = modelCall.Context.ID, uuid.Nil
 	f.Target = launch.IntegrationTarget
 	for _, key := range keys {
 		integration, err := f.Store.Integrations().GetIntegrationByName(ctx, toolsTestProjectID, key)
 		require.NoError(t, err)
-		target := seedToolContext(
-			t,
-			ctx,
-			f.Pool,
-			f.Store,
-			f.Agent,
-			integration,
-			integrationstore.ConversationAddress{Kind: "thread", Ref: "C123:111.222"},
-		)
+		target := seedToolContext(t, ctx, f.Pool, f.Store, f.Agent, integration,
+			integrationstore.ConversationAddress{Kind: "thread", Ref: "C123:111.222"})
 		if key == f.Install.Name {
 			f.Target = target
 		}
@@ -156,11 +133,7 @@ func TestInteractionToolListSetClearAndReplay(t *testing.T) {
 		`SELECT count(*) FROM integration_targets WHERE agent_id=$1`, f.Agent.ID).Scan(&targets))
 	require.Equal(t, 2, targets)
 	calls := []model.ToolCall{
-		{
-			ID:    "list-before",
-			Name:  toolcatalog.ToolNameListInteractionHandlers,
-			Input: json.RawMessage(`{}`),
-		},
+		{ID: "list-before", Name: toolcatalog.ToolNameListInteractionHandlers, Input: json.RawMessage(`{}`)},
 		{ID: "set", Name: toolcatalog.ToolNameSetInteractionHandler,
 			Input: json.RawMessage(`{"handler":"overlap","args":{}}`)},
 		{
@@ -192,11 +165,7 @@ func TestInteractionToolListSetClearAndReplay(t *testing.T) {
 		require.True(t, ok)
 		require.Equal(t, key, choice["handler"])
 		require.NotNil(t, choice["input_schema"])
-		require.Equal(
-			t,
-			map[string]any{"channel_id": "C123", "thread_ts": "111.222"},
-			choice["destination"],
-		)
+		require.Equal(t, map[string]any{"channel_id": "C123", "thread_ts": "111.222"}, choice["destination"])
 	}
 	dispatchInteractionHandler(t, ctx, f, turn, calls[1])
 	selected := map[string]any{"handler": "overlap", "args": map[string]any{}}
@@ -220,11 +189,7 @@ func TestInteractionToolListSetClearAndReplay(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, selected["handler"], listed["handler"])
 	require.Equal(t, selected["args"], listed["args"])
-	require.Equal(
-		t,
-		map[string]any{"channel_id": "C123", "thread_ts": "111.222"},
-		listed["destination"],
-	)
+	require.Equal(t, map[string]any{"channel_id": "C123", "thread_ts": "111.222"}, listed["destination"])
 	publicIntegrationID, err := publicid.Encode(publicid.KindIntegration, overlap.ID)
 	require.NoError(t, err)
 	require.Equal(t, publicIntegrationID, listed["integration_id"])
@@ -272,11 +237,7 @@ func TestInteractionToolListsOnlyAssignedHandlers(t *testing.T) {
 	handler, ok := handlers[0].(map[string]any)
 	require.True(t, ok)
 	require.Equal(t, "chat", handler["handler"])
-	require.Equal(
-		t,
-		map[string]any{"channel_id": "C123", "thread_ts": "111.222"},
-		handler["destination"],
-	)
+	require.Equal(t, map[string]any{"channel_id": "C123", "thread_ts": "111.222"}, handler["destination"])
 	require.Equal(t, false, page["has_more"])
 	require.NotContains(t, page, "next_offset")
 	require.Nil(t, page["selection"])
@@ -295,9 +256,8 @@ func TestInteractionToolRejectsUnavailableChoiceWithoutMutation(t *testing.T) {
 	}
 	f.recordToolCalls(t, ctx, []model.ToolCall{call, list}, f.Now)
 	activateInteractionToolHandlers(t, ctx, f)
-	result, err := (Executor{Store: f.Store}).Dispatch(
-		ctx, interactionToolTurn(f, toolpermission.ModeAlwaysAllow), call,
-	)
+	result, err := (Executor{Store: f.Store}).Dispatch(ctx, interactionToolTurn(f, toolpermission.ModeAlwaysAllow),
+		call)
 	require.NoError(t, err)
 	require.Contains(t, string(result.ContentParts), "interaction_handler_unavailable")
 	selection, err := f.Store.Execution().
@@ -308,12 +268,7 @@ func TestInteractionToolRejectsUnavailableChoiceWithoutMutation(t *testing.T) {
 		GetToolCall(ctx, toolsTestProjectID, f.Agent.ID, f.toolCallID(t, ctx, call.ID))
 	require.NoError(t, err)
 	require.Equal(t, executionstore.ToolCallStateCompleted, record.State)
-	require.Equal(
-		t,
-		executionstore.ToolResultOutcomeFailed,
-		record.Outcome,
-		"failed command cannot commit success",
-	)
+	require.Equal(t, executionstore.ToolResultOutcomeFailed, record.Outcome, "failed command cannot commit success")
 	dispatchInteractionHandler(t, ctx, f, interactionToolTurn(f, toolpermission.ModeAlwaysAllow), list)
 	page := interactionToolResult(t, ctx, f, list)
 	require.Equal(t, []any{}, page["handlers"])
@@ -324,20 +279,11 @@ func TestInteractionToolAlwaysAskUsesOriginalAuthorizationInput(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	f := newInteractionToolFixture(t, ctx, "interaction-approval", "chat")
-	call := f.recordPendingToolCall(
-		t,
-		ctx,
-		"set-approved",
-		toolcatalog.ToolNameSetInteractionHandler,
-		`{"handler":"chat","args":{}}`,
-		f.Now,
-	)
+	call := f.recordPendingToolCall(t, ctx, "set-approved", toolcatalog.ToolNameSetInteractionHandler,
+		`{"handler":"chat","args":{}}`, f.Now)
 	turn := interactionToolTurn(f, toolpermission.ModeAlwaysAsk)
 	permission := turn.Tools[call.Name].Permission
-	descriptor, found := toolpermission.FindMode(
-		toolpermission.CommonModeDescriptors(),
-		permission.Mode,
-	)
+	descriptor, found := toolpermission.FindMode(toolpermission.CommonModeDescriptors(), permission.Mode)
 	require.True(t, found)
 	request, err := genericPermissionChallenge(ctx, Executor{}, turn, call,
 		permissionModeContext{selection: permission, descriptor: descriptor})
@@ -351,18 +297,13 @@ func TestInteractionToolAlwaysAskUsesOriginalAuthorizationInput(t *testing.T) {
 	}
 	interaction, err := f.Store.Execution().CreatePermissionInteraction(ctx, permissionInput)
 	require.NoError(t, err)
-	actor, err := executionstore.OmnaraActorParams(
-		toolsTestOrgID,
-		toolsTestUserPrincipal(f.User.ID),
-	)
+	actor, err := executionstore.OmnaraActorParams(toolsTestOrgID, toolsTestUserPrincipal(f.User.ID))
 	require.NoError(t, err)
 	_, err = f.Store.Execution().
 		ResolveAgentInteraction(ctx, executionstore.ResolveAgentInteractionInput{
 			ProjectID: toolsTestProjectID, AgentID: f.Agent.ID, ID: interaction.ID, Actor: actor,
 			Resolution: interactionform.Resolution{
-				Answers: []interactionform.Answer{
-					{OptionIndices: []int{toolpermission.AllowOptionIndex}},
-				},
+				Answers: []interactionform.Answer{{OptionIndices: []int{toolpermission.AllowOptionIndex}}},
 			},
 		})
 	require.NoError(t, err)
@@ -371,25 +312,12 @@ func TestInteractionToolAlwaysAskUsesOriginalAuthorizationInput(t *testing.T) {
 	implementation, found, err := toolImplementationFor(toolcatalog.ToolTypeBuiltIn, call.Name)
 	require.NoError(t, err)
 	require.True(t, found)
-	_, err = (Executor{Store: f.Store}).dispatchToolHandler(
-		ctx,
-		turn,
-		changed,
-		f.toolCallID(t, ctx, call.ID),
-		implementation.handler,
-	)
-	require.ErrorIs(
-		t,
-		err,
-		ErrToolAuthorizationInvalidated,
-		"approval authorizes the exact requested selection",
-	)
+	_, err = (Executor{Store: f.Store}).dispatchToolHandler(ctx, turn, changed, f.toolCallID(t, ctx, call.ID),
+		implementation.handler)
+	require.ErrorIs(t, err, ErrToolAuthorizationInvalidated, "approval authorizes the exact requested selection")
 	dispatchInteractionHandler(t, ctx, f, turn, call)
-	require.Equal(
-		t,
-		map[string]any{"handler": "chat", "args": map[string]any{}},
-		interactionToolResult(t, ctx, f, call)["selection"],
-	)
+	require.Equal(t, map[string]any{"handler": "chat", "args": map[string]any{}},
+		interactionToolResult(t, ctx, f, call)["selection"])
 }
 
 func prepareInteractionPromptFixture(t *testing.T, ctx context.Context, f integrationToolFixture) {
@@ -401,23 +329,17 @@ func prepareInteractionPromptFixture(t *testing.T, ctx context.Context, f integr
 	address := integrationstore.ConversationAddress{Kind: f.Target.ScopeKind, Ref: f.Target.ScopeRef}
 	require.NoError(t, integrationstore.LockIntegrationsTx(ctx, tx, toolsTestProjectID, nil, f.Install.ID))
 	require.NoError(t, integrationstore.LockConversationTx(ctx, tx, toolsTestProjectID, f.Install.ID, address))
-	_, err = tx.Exec(
-		ctx,
-		"SELECT id FROM agents WHERE project_id = $1 AND id = $2 FOR UPDATE",
-		toolsTestProjectID,
-		f.Agent.ID,
-	)
+	_, err = tx.Exec(ctx, "SELECT id FROM agents WHERE project_id = $1 AND id = $2 FOR UPDATE", toolsTestProjectID,
+		f.Agent.ID)
 	require.NoError(t, err)
-	assigned, found, err := integrationstore.GetAgentIntegrationConversationTargetTx(
-		ctx, tx, toolsTestProjectID, f.Agent.ID, f.Install.ID,
-	)
+	assigned, found, err := integrationstore.GetAgentIntegrationConversationTargetTx(ctx, tx, toolsTestProjectID,
+		f.Agent.ID, f.Install.ID)
 	require.NoError(t, err)
 	if found {
 		require.Equal(t, f.Target.ID, assigned.ID)
 	} else {
-		require.NoError(t, f.Store.Integrations().AssignAgentIntegrationConversationTx(
-			ctx, tx, toolsTestProjectID, f.Agent.ID, f.Install.ID, address,
-		))
+		require.NoError(t, f.Store.Integrations().AssignAgentIntegrationConversationTx(ctx, tx, toolsTestProjectID,
+			f.Agent.ID, f.Install.ID, address))
 	}
 	changed, err := tx.Exec(ctx, `UPDATE agents
 		SET interaction_target_id=$3, interaction_handler_key='chat', interaction_auto_select=true

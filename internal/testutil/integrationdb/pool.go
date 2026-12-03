@@ -181,11 +181,8 @@ func migratedTemplateDatabase(
 	defer templateDatabaseMu.Unlock()
 	if templateDatabase != "" {
 		if templateDatabaseKey != templateKey {
-			t.Fatalf(
-				"integration test process already initialized migrated template %q, got %q",
-				templateDatabaseKey,
-				templateKey,
-			)
+			t.Fatalf("integration test process already initialized migrated template %q, got %q", templateDatabaseKey,
+				templateKey)
 		}
 		return templateDatabase
 	}
@@ -194,12 +191,7 @@ func migratedTemplateDatabase(
 	createTestDatabase(t, ctx, dsn, databaseName)
 	pool := openPoolForDatabase(t, ctx, dsn, databaseName)
 	db := stdlib.OpenDBFromPool(pool)
-	err = dbmigrate.ApplyPostgres(
-		ctx,
-		db,
-		os.DirFS(migrationsDir),
-		schemamigrations.GoMigrations()...,
-	)
+	err = dbmigrate.ApplyPostgres(ctx, db, os.DirFS(migrationsDir), schemamigrations.GoMigrations()...)
 	_ = db.Close()
 	if err != nil {
 		pool.Close()
@@ -214,13 +206,8 @@ func migratedTemplateDatabase(
 }
 
 func nextTemplateDatabaseName() string {
-	return fmt.Sprintf(
-		"%s%s_%s_%d_template",
-		generatedDatabasePrefix,
-		testDatabaseRun.startedAt,
-		testDatabaseRun.token,
-		os.Getpid(),
-	)
+	return fmt.Sprintf("%s%s_%s_%d_template", generatedDatabasePrefix, testDatabaseRun.startedAt, testDatabaseRun.token,
+		os.Getpid())
 }
 
 func initTestDatabaseRun() databaseRun {
@@ -253,14 +240,8 @@ func isHexRunID(runID string) bool {
 }
 
 func nextTestDatabaseName() string {
-	return fmt.Sprintf(
-		"%s%s_%s_%d_%d",
-		generatedDatabasePrefix,
-		testDatabaseRun.startedAt,
-		testDatabaseRun.token,
-		os.Getpid(),
-		atomic.AddUint64(&testDatabaseCounter, 1),
-	)
+	return fmt.Sprintf("%s%s_%s_%d_%d", generatedDatabasePrefix, testDatabaseRun.startedAt, testDatabaseRun.token,
+		os.Getpid(), atomic.AddUint64(&testDatabaseCounter, 1))
 }
 
 func createTestDatabase(t testing.TB, ctx context.Context, dsn, databaseName string) {
@@ -475,14 +456,46 @@ func openAdminConnFromDSN(ctx context.Context, dsn string) (*pgx.Conn, error) {
 	return conn, nil
 }
 
+func CreateDatabase(ctx context.Context, dsn string) (string, error) {
+	if err := validateTestDatabaseURL(dsn); err != nil {
+		return "", err
+	}
+	generatedDBOpened.Store(true)
+	databaseName := nextTestDatabaseName()
+	conn, err := openAdminConnFromDSN(ctx, dsn)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	if _, err := conn.Exec(ctx, "CREATE DATABASE "+pgx.Identifier{databaseName}.Sanitize()); err != nil {
+		return "", fmt.Errorf("create integration database %s: %w", databaseName, err)
+	}
+	return databaseName, nil
+}
+
+func CreateDatabaseFromTemplate(t testing.TB, ctx context.Context, dsn, templateName string) string {
+	t.Helper()
+	AssertTestDatabaseURL(t, dsn)
+	generatedDBOpened.Store(true)
+	databaseName := nextTestDatabaseName()
+	t.Cleanup(func() { dropTestDatabase(t, ctx, dsn, databaseName) })
+	createTestDatabaseFromTemplate(t, ctx, dsn, databaseName, templateName)
+	return databaseName
+}
+
+func DropRunDatabases(ctx context.Context, dsn string) error {
+	_, err := dropGeneratedDatabases(ctx, dsn, true, func(databaseName string) bool {
+		return generatedDatabaseHasRunIDAndPID(databaseName, testDatabaseRun.token, os.Getpid())
+	})
+	return err
+}
+
 func RunTestMain(m *testing.M) {
 	code := m.Run()
 	dsn := os.Getenv(databaseURLEnv)
 	if dsn != "" && generatedDBOpened.Load() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		_, err := dropGeneratedDatabases(ctx, dsn, true, func(databaseName string) bool {
-			return generatedDatabaseHasRunIDAndPID(databaseName, testDatabaseRun.token, os.Getpid())
-		})
+		err := DropRunDatabases(ctx, dsn)
 		cancel()
 		if err != nil {
 			_, _ = fmt.Fprintf(os.Stderr, "cleanup generated integration databases: %v\n", err)

@@ -5,7 +5,6 @@ package tools
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -92,31 +91,21 @@ func TestSearchMemoryScopesAndLimits(t *testing.T) {
 		OrgID: toolsTestOrgID, ProjectID: toolsTestProjectID, Principal: toolsTestUserPrincipal(fixture.User.ID),
 	}
 	engineering, err := fixture.Store.Memories().Resolve(ctx, scope.ProjectID, "engineering")
-	if err != nil {
-		t.Fatal(err)
-	}
-	secondary, err := fixture.Store.Memories().Create(
-		ctx, scope, "secondary", "", agentconfig.MemoryStoreAccessReadWrite,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	secondary, err := fixture.Store.Memories().Create(ctx, scope, "secondary", "",
+		agentconfig.MemoryStoreAccessReadWrite)
+	require.NoError(t, err)
 	private, err := fixture.Store.Memories().Create(ctx, scope, "private", "", agentconfig.MemoryStoreAccessReadWrite)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	source := fixture.AgentConfig.Source + "  - name: secondary\n    access: read\n"
 	for i := range searchStoreBatchSize + 1 {
 		name := fmt.Sprintf("batch-%02d", i)
 		store, err := fixture.Store.Memories().Create(ctx, scope, name, "", agentconfig.MemoryStoreAccessReadWrite)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := fixture.Store.Memories().Write(ctx, memorystore.WriteInput{
+		require.NoError(t, err)
+		_, err = fixture.Store.Memories().Write(ctx, memorystore.WriteInput{
 			Scope: scope, StoreID: store.ID, Path: "n.txt", Content: []byte("TARGET\n"),
-		}); err != nil {
-			t.Fatal(err)
-		}
+		})
+		require.NoError(t, err)
 		source += "  - name: " + name + "\n    access: read\n"
 	}
 	compiled := compileToolsAgentYAMLResolved(t, ctx, fixture.Store, fixture.User.ID, source)
@@ -125,23 +114,17 @@ func TestSearchMemoryScopesAndLimits(t *testing.T) {
 		ConfiguredModelID: parseConfiguredModelID(t, compiled), CompiledDefinition: compiled.CanonicalJSON,
 		EffectiveDefinitionHash: compiled.Hash,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	agent, err := fixture.Store.Execution().CreateAgentFixture(ctx, executionstore.AgentFixtureInput{
 		ProjectID: scope.ProjectID, CurrentConfigID: config.ID,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	write := func(storeID uuid.UUID, path, content string) {
 		t.Helper()
 		_, err := fixture.Store.Memories().Write(ctx, memorystore.WriteInput{
 			Scope: scope, StoreID: storeID, Path: path, Content: []byte(content),
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 	}
 	write(engineering.ID, "a.md", "TARGET\nTARGET\nTARGET\n")
 	write(engineering.ID, "a/note.md", "TARGET\nTARGET\nTARGET\n")
@@ -161,45 +144,36 @@ func TestSearchMemoryScopesAndLimits(t *testing.T) {
 			request["offset_line"] = offset
 		}
 		input, err := json.Marshal(request)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		call.Call = model.ToolCall{Name: toolcatalog.ToolNameStorageSearch, Input: input}
 		result, err := runStorageSearchAsync(ctx, call)
 		views, cleanupErr := os.ReadDir(temporary)
-		if cleanupErr != nil || len(views) != 0 {
-			t.Fatalf("search left temporary views: %v %v", views, cleanupErr)
-		}
+		require.NoError(t, cleanupErr, "search left temporary views")
+		require.Len(t, views, 0, "search left temporary views")
 		if err != nil {
 			return searchResult{}, err
 		}
 		var parts []struct {
 			Value searchResult `json:"value"`
 		}
-		if err := json.Unmarshal(asyncCompletionContent(t, result), &parts); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, json.Unmarshal(asyncCompletionContent(t, result), &parts))
 		return parts[0].Value, nil
 	}
 	for _, path := range []string{"/memory/engineering/missing.md", "/memory/engineering/missing/notes.md"} {
-		if _, err := search(path, []string{"-e", "TARGET"}, 20, 0); !errors.Is(err, storeerr.ErrPathNotFound) {
-			t.Fatalf("missing memory %s: %v", path, err)
-		}
+		_, err := search(path, []string{"-e", "TARGET"}, 20, 0)
+		require.ErrorIs(t, err, storeerr.ErrPathNotFound, "missing memory %s", path)
 	}
 	result, err := search("/memory/**/*.md", []string{"-e", "TARGET"}, 2, 0)
 	if err != nil || result.MatchCount != 2 || !result.Truncated || result.IncompleteReason == "" {
 		t.Fatalf("missing bounded results: %+v, %v", result, err)
 	}
 	result, err = search("/memory/**/*.md", []string{"-e", "TARGET"}, 100, 0)
-	if err != nil || result.Truncated {
-		t.Fatalf("broad search: %+v, %v", result, err)
-	}
+	require.NoError(t, err, "broad search: %+v", result)
+	require.False(t, result.Truncated, "broad search: %+v", result)
 	paths := make(map[string]int)
 	for _, match := range result.Lines {
 		paths[match.Path]++
-		if strings.Contains(match.Path, "private") {
-			t.Fatalf("searched unauthorized content: %+v", match)
-		}
+		require.NotContains(t, match.Path, "private", "searched unauthorized content: %+v", match)
 	}
 	wantPaths := map[string]int{
 		"/memory/engineering/a/note.md": 3,
@@ -209,9 +183,7 @@ func TestSearchMemoryScopesAndLimits(t *testing.T) {
 	for i := range 10 {
 		wantPaths[fmt.Sprintf("/memory/engineering/z%02d.md", i)] = 1
 	}
-	if !maps.Equal(paths, wantPaths) {
-		t.Fatalf("wrong search results: %v", paths)
-	}
+	require.True(t, maps.Equal(paths, wantPaths), "wrong search results: %v", paths)
 	for _, mode := range []string{"-l", "-c"} {
 		result, err := search("/memory/**/*.md", []string{mode, "-e", "TARGET"}, 100, 0)
 		if err != nil || len(result.Files) != 13 || result.MatchCount != 13 {
@@ -234,9 +206,8 @@ func TestSearchMemoryScopesAndLimits(t *testing.T) {
 			t.Fatalf("recursive store selection %s: %+v, %v", pattern, result, err)
 		}
 	}
-	if _, err := search("/memory/engineering/binary*.md", []string{"-e", "["}, 100, 0); err == nil {
-		t.Fatal("all-binary search accepted an invalid regular expression")
-	}
+	_, err = search("/memory/engineering/binary*.md", []string{"-e", "["}, 100, 0)
+	require.Error(t, err, "all-binary search accepted an invalid regular expression")
 	// Windows reads bounded files before launching rg, so a NUL anywhere in a
 	// glob-matched file excludes the entire file, including earlier matches.
 	if runtime.GOOS == "windows" {
@@ -251,51 +222,35 @@ func TestSearchMemoryScopesAndLimits(t *testing.T) {
 		t.Fatalf("recursive root search: %+v, %v", result, err)
 	}
 	var lastStorePath string
-	if err := fixture.Store.Memories().VisitSearchStores(ctx, scope.ProjectID, agent.ID,
+	require.NoError(t, fixture.Store.Memories().VisitSearchStores(ctx, scope.ProjectID, agent.ID,
 		fmt.Sprintf("/memory/batch-%02d/n.txt", searchStoreBatchSize), func(store memorystore.SearchStore) error {
 			lastStorePath = store.Root.Name()
 			return nil
-		}); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(lastStorePath, lastStorePath+"-moved"); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(lastStorePath+"-moved", lastStorePath); err != nil {
-		t.Fatal(err)
-	}
+		}))
+	require.NoError(t, os.Rename(lastStorePath, lastStorePath+"-moved"))
+	require.NoError(t, os.Symlink(lastStorePath+"-moved", lastStorePath))
 	result, err = search("/memory/batch-*/*.txt", []string{"-e", "TARGET"}, 1, 0)
 	if err != nil || result.MatchCount != 1 || !result.Truncated {
 		t.Fatalf("opened later batch after reaching the limit: %+v, %v", result, err)
 	}
-	if _, err := search("/memory/batch-*/*.txt", []string{"-e", "TARGET"}, 100, 0); err == nil {
-		t.Fatal("searched a store replaced by a symlink")
-	}
+	_, err = search("/memory/batch-*/*.txt", []string{"-e", "TARGET"}, 100, 0)
+	require.Error(t, err, "searched a store replaced by a symlink")
 	for _, test := range []struct {
 		pattern string
 		matches int
-	}{
-		{"/memory/*ary/**", 2},
-		{"/memory/batch-?0/n.txt", 4},
-		{"/memory/*", 0},
-		{"/memory/batch-*", 0},
-	} {
+	}{{"/memory/*ary/**", 2}, {"/memory/batch-?0/n.txt", 4}, {"/memory/*", 0}, {"/memory/batch-*", 0}} {
 		result, err := search(test.pattern, []string{"-e", "TARGET"}, 100, 0)
 		if err != nil || result.Truncated || result.MatchCount != test.matches {
 			t.Fatalf("opened an excluded store for %s: %+v, %v", test.pattern, result, err)
 		}
 	}
-	if _, err := fixture.Pool.Exec(
-		ctx, "UPDATE agents SET current_config_id = $1 WHERE id = $2", fixture.AgentConfig.ID, agent.ID,
-	); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := search("/memory/secondary/notes.md", []string{"-e", "TARGET"}, 1, 0); err == nil {
-		t.Fatal("search bypassed revoked attachment")
-	}
-	if _, err := search("/memory/private/secret.md", []string{"-e", "TARGET"}, 1, 0); err == nil {
-		t.Fatal("exact search bypassed attachment")
-	}
+	_, err = fixture.Pool.Exec(ctx, "UPDATE agents SET current_config_id = $1 WHERE id = $2", fixture.AgentConfig.ID,
+		agent.ID)
+	require.NoError(t, err)
+	_, err = search("/memory/secondary/notes.md", []string{"-e", "TARGET"}, 1, 0)
+	require.Error(t, err, "search bypassed revoked attachment")
+	_, err = search("/memory/private/secret.md", []string{"-e", "TARGET"}, 1, 0)
+	require.Error(t, err, "exact search bypassed attachment")
 	var physicalPath string
 	err = fixture.Store.Memories().VisitSearchStores(
 		ctx, scope.ProjectID, agent.ID, "/memory/engineering/a.md",
@@ -304,20 +259,13 @@ func TestSearchMemoryScopesAndLimits(t *testing.T) {
 			return nil
 		},
 	)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	privateID, err := publicid.Encode(publicid.KindMemoryStore, private.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	link := filepath.Join(filepath.Dir(physicalPath), "link.md")
-	if err := os.Symlink(filepath.Join("..", privateID, "secret.md"), link); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := search("/memory/engineering/link.md", []string{"-e", "SECRET"}, 1, 0); err == nil {
-		t.Fatal("searched a symlink outside the store")
-	}
+	require.NoError(t, os.Symlink(filepath.Join("..", privateID, "secret.md"), link))
+	_, err = search("/memory/engineering/link.md", []string{"-e", "SECRET"}, 1, 0)
+	require.Error(t, err, "searched a symlink outside the store")
 	longPath := strings.Repeat(strings.Repeat("&", 250)+"/", 3) + strings.Repeat("&", 250) + ".md"
 	write(engineering.ID, longPath, "TARGET\nTARGET\n")
 	result, err = search("/memory/engineering/"+longPath, []string{"-C", "5", "-e", "TARGET"}, 1, 0)
@@ -344,7 +292,6 @@ func TestSearchMemoryScopesAndLimits(t *testing.T) {
 		t.Fatalf("Unicode glob: %+v, %v", result, err)
 	}
 	call.Turn.ProjectID = uuid.New()
-	if _, err := search("/memory/engineering/a.md", []string{"-e", "TARGET"}, 1, 0); err == nil {
-		t.Fatal("cross-project search succeeded")
-	}
+	_, err = search("/memory/engineering/a.md", []string{"-e", "TARGET"}, 1, 0)
+	require.Error(t, err, "cross-project search succeeded")
 }

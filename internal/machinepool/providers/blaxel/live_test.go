@@ -9,7 +9,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
+	"github.com/omnara-ai/omnara/internal/testutil"
 	"github.com/omnara-ai/omnara/internal/testutil/providercontract"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestBlaxelProviderLiveSmoke(t *testing.T) {
@@ -38,34 +41,23 @@ func TestBlaxelProviderLiveSmoke(t *testing.T) {
 		"image": image, "region": region,
 	})
 	machineProvider, err := (Definition{}).NewProvider(
-		mustRawJSON(t, map[string]any{
+		testutil.MustRawJSON(t, map[string]any{
 			"workspace":       workspace,
 			"allowed_images":  []string{image},
 			"allowed_regions": []string{region},
 		}),
-		providers.RuntimeConfig{
-			OmnaraAPIURL:      omnaraPublicAPIURL,
-			ProviderAuthToken: token,
-		},
+		providers.RuntimeConfig{OmnaraAPIURL: omnaraPublicAPIURL, ProviderAuthToken: token},
 	)
-	if err != nil {
-		t.Fatalf("new blaxel provider: %v", err)
-	}
+	require.NoError(t, err, "new blaxel provider")
 	concreteProvider, ok := machineProvider.(*provider)
-	if !ok {
-		t.Fatal("Blaxel provider has an unexpected implementation")
-	}
+	require.True(t, ok, "Blaxel provider has an unexpected implementation")
 	providerAPI := concreteProvider.apiClient()
 	lister, ok := providerAPI.(sandboxLister)
-	if !ok {
-		t.Fatal("blaxel API client does not implement sandbox listing")
-	}
+	require.True(t, ok, "blaxel API client does not implement sandbox listing")
 	concreteProvider.api = liveTestAPI{apiClient: providerAPI, sandboxLister: lister}
 	machineID := uuid.New()
 	providerResourceID, err := providers.MachineAllocationName(testInstallationID(), machineID)
-	if err != nil {
-		t.Fatalf("build live blaxel sandbox name: %v", err)
-	}
+	require.NoError(t, err, "build live blaxel sandbox name")
 	deleted := false
 	t.Cleanup(func() {
 		if deleted {
@@ -73,78 +65,33 @@ func TestBlaxelProviderLiveSmoke(t *testing.T) {
 		}
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cleanupCancel()
-		if err := machineProvider.DeleteMachine(
-			cleanupCtx,
-			testInstallationID(),
-			machineID,
-			machineProvisioning,
-			providerResourceID,
-		); err != nil {
-			t.Errorf("delete live blaxel sandbox: %v", err)
-		}
+		assert.NoError(t, machineProvider.DeleteMachine(cleanupCtx, testInstallationID(), machineID,
+			machineProvisioning, providerResourceID), "delete live blaxel sandbox")
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	bootstrap := "live-smoke-token"
-	firstResourceID, err := machineProvider.ProvisionMachine(
-		ctx,
-		testInstallationID(),
-		machineID,
-		machineProvisioning,
-		bootstrap,
-		nil,
-		true,
-	)
-	if err != nil {
-		t.Fatalf("provision live blaxel sandbox: %v", err)
-	}
-	if firstResourceID.ProviderResourceID != providerResourceID {
-		t.Fatalf("provider resource id = %q, want %q", firstResourceID.ProviderResourceID, providerResourceID)
-	}
+	firstResourceID, err := machineProvider.ProvisionMachine(ctx, testInstallationID(), machineID, machineProvisioning,
+		bootstrap, nil, true)
+	require.NoError(t, err, "provision live blaxel sandbox")
+	require.Equal(t, providerResourceID, firstResourceID.ProviderResourceID, "provider resource id")
 	created, found, err := concreteProvider.apiClient().GetSandbox(ctx, providerResourceID)
-	if err != nil || !found {
-		t.Fatalf("get marked live Blaxel sandbox = found %v error %v", found, err)
-	}
-	if created.Metadata.Labels[providercontract.LiveResourceLabel] != providercontract.LiveResourceValue {
-		t.Fatalf("live Blaxel sandbox is missing its test marker: %+v", created.Metadata.Labels)
-	}
-	secondResourceID, err := machineProvider.ProvisionMachine(
-		ctx,
-		testInstallationID(),
-		machineID,
-		machineProvisioning,
-		bootstrap,
-		nil,
-		true,
-	)
-	if err != nil {
-		t.Fatalf("reprovision live blaxel sandbox: %v", err)
-	}
-	if secondResourceID.ProviderResourceID != providerResourceID {
-		t.Fatalf(
-			"reprovisioned resource id = %q, want %q",
-			secondResourceID.ProviderResourceID,
-			providerResourceID,
-		)
-	}
-	inspectedResourceID, found, err := machineProvider.InspectMachine(
-		ctx,
-		testInstallationID(),
-		machineID,
-		machineProvisioning,
-		providerResourceID,
-	)
-	if err != nil {
-		t.Fatalf("inspect live blaxel sandbox: %v", err)
-	}
-	if !found || inspectedResourceID != providerResourceID {
-		t.Fatalf("inspect live blaxel sandbox = (%q, %t), want (%q, true)", inspectedResourceID, found, providerResourceID)
-	}
+	require.NoError(t, err, "get marked live Blaxel sandbox = found")
+	require.True(t, found, "get marked live Blaxel sandbox = found")
+	require.Equal(t, providercontract.LiveResourceValue, created.Metadata.Labels[providercontract.LiveResourceLabel],
+		"live Blaxel sandbox is missing its test marker: %+v", created.Metadata.Labels)
+	secondResourceID, err := machineProvider.ProvisionMachine(ctx, testInstallationID(), machineID, machineProvisioning,
+		bootstrap, nil, true)
+	require.NoError(t, err, "reprovision live blaxel sandbox")
+	require.Equal(t, providerResourceID, secondResourceID.ProviderResourceID, "reprovisioned resource id")
+	inspectedResourceID, found, err := machineProvider.InspectMachine(ctx, testInstallationID(), machineID,
+		machineProvisioning, providerResourceID)
+	require.NoError(t, err, "inspect live blaxel sandbox")
+	require.True(t, found, "inspect live blaxel sandbox")
+	require.Equal(t, providerResourceID, inspectedResourceID, "inspect live blaxel sandbox")
 	observer, ok := machineProvider.(providers.RuntimeStateObserver)
-	if !ok {
-		t.Fatal("blaxel provider does not implement runtime observation")
-	}
+	require.True(t, ok, "blaxel provider does not implement runtime observation")
 	runtimeTarget := providers.RuntimeTarget{
 		InstallationID:      testInstallationID(),
 		MachineID:           machineID,
@@ -172,59 +119,27 @@ func TestBlaxelProviderLiveSmoke(t *testing.T) {
 		}
 		matches := listed[runtimeTarget.ProviderResourceID]
 		observation := runtimeTarget.UnknownObservation()
-		if len(matches) == 1 && sandboxOwnedBy(
-			matches[0],
-			runtimeTarget.ProviderResourceID,
-			runtimeTarget.InstallationID,
-			runtimeTarget.MachineID,
-		) {
+		if len(matches) == 1 && sandboxOwnedBy(matches[0], runtimeTarget.ProviderResourceID,
+			runtimeTarget.InstallationID, runtimeTarget.MachineID) {
 			observation.State = normalizedSandboxRuntimeState(matches[0])
 		}
 		return observation, nil
 	})
 	observations, err := observer.ObserveRuntimeStates(ctx, bulkTargets)
-	if err != nil {
-		t.Fatalf("bulk observe live Blaxel sandbox runtime: %v", err)
-	}
-	if len(observations) != len(bulkTargets) {
-		t.Fatal(
-			"Blaxel bulk runtime observation returned an unexpected result count",
-		)
-	}
-	providercontract.AssertRuntimeObservation(
-		t,
-		runtimeTarget,
-		observations[0],
-		providers.RuntimeStateRunning,
-		providers.RuntimeStateInactive,
-	)
+	require.NoError(t, err, "bulk observe live Blaxel sandbox runtime")
+	require.Equal(t, len(bulkTargets), len(observations),
+		"Blaxel bulk runtime observation returned an unexpected result count")
+	providercontract.AssertRuntimeObservation(t, runtimeTarget, observations[0], providers.RuntimeStateRunning,
+		providers.RuntimeStateInactive)
 	for index := 1; index < len(observations); index++ {
-		providercontract.AssertRuntimeObservation(
-			t,
-			bulkTargets[index],
-			observations[index],
-			providers.RuntimeStateUnknown,
-		)
+		providercontract.AssertRuntimeObservation(t, bulkTargets[index], observations[index],
+			providers.RuntimeStateUnknown)
 	}
 	missingObservation, err := observer.ObserveRuntimeState(ctx, bulkTargets[1])
-	if err != nil {
-		t.Fatalf("exact observe missing live Blaxel sandbox: %v", err)
-	}
-	providercontract.AssertRuntimeObservation(
-		t,
-		bulkTargets[1],
-		missingObservation,
-		providers.RuntimeStateTerminated,
-	)
-	if err := machineProvider.DeleteMachine(
-		ctx,
-		testInstallationID(),
-		machineID,
-		machineProvisioning,
-		providerResourceID,
-	); err != nil {
-		t.Fatalf("delete live blaxel sandbox: %v", err)
-	}
+	require.NoError(t, err, "exact observe missing live Blaxel sandbox")
+	providercontract.AssertRuntimeObservation(t, bulkTargets[1], missingObservation, providers.RuntimeStateTerminated)
+	require.NoError(t, machineProvider.DeleteMachine(ctx, testInstallationID(), machineID, machineProvisioning,
+		providerResourceID), "delete live blaxel sandbox")
 	deleted = true
 }
 
@@ -255,9 +170,7 @@ func liveBulkRuntimeTargets(
 	for index := 1; index < len(targets); index++ {
 		machineID := uuid.New()
 		name, err := providers.MachineAllocationName(existing.InstallationID, machineID)
-		if err != nil {
-			t.Fatalf("build live Blaxel bulk target: %v", err)
-		}
+		require.NoError(t, err, "build live Blaxel bulk target")
 		targets[index] = providers.RuntimeTarget{
 			InstallationID:     existing.InstallationID,
 			MachineID:          machineID,

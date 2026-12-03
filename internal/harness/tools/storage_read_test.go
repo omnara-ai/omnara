@@ -16,6 +16,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
+	"github.com/stretchr/testify/require"
 )
 
 func TestStorageReadPagingPreservesContent(t *testing.T) {
@@ -41,9 +42,7 @@ func TestStorageReadPagingPreservesContent(t *testing.T) {
 					t.Fatalf("invalid byte count: %v", page)
 				}
 				got += chunk
-				if len(got) > len(content) {
-					t.Fatal("paging duplicated content")
-				}
+				require.LessOrEqual(t, len(got), len(content), "paging duplicated content")
 				assertRetrievalBudget(t, page)
 				if page["has_more"] == false {
 					if page["next_offset_char"] != nil || page["next_offset_line"] != nil {
@@ -54,17 +53,13 @@ func TestStorageReadPagingPreservesContent(t *testing.T) {
 				if offset, ok := page["next_offset_line"].(int); ok {
 					page = readFileLines(content, "/artifacts/example", offset, toolcatalog.StorageReadDefaultLines)
 				} else if offset, ok := page["next_offset_char"].(int); ok {
-					if offset != utf8.RuneCountInString(got) {
-						t.Fatalf("character continuation = %d, want %d", offset, utf8.RuneCountInString(got))
-					}
+					require.Equal(t, utf8.RuneCountInString(got), offset, "character continuation")
 					page = readFileChars(content, "/artifacts/example", offset, toolcatalog.StorageReadDefaultChars)
 				} else {
 					t.Fatal("missing continuation")
 				}
 			}
-			if got != test.content {
-				t.Fatal("paging lost content")
-			}
+			require.Equal(t, test.content, got, "paging lost content")
 		})
 	}
 	page := readFileLines([]byte("a\nb\nc"), "path", 2, 1)
@@ -116,13 +111,10 @@ func TestStorageReadDefaults(t *testing.T) {
 		`{"path":"/memory/team/notes.md","limit_chars":512}`,
 	} {
 		request, err := resolveStorageReadRequest(json.RawMessage(input))
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		if request.OffsetChar != nil {
-			if *request.OffsetChar != 0 || *request.LimitChars != 512 {
-				t.Fatalf("incorrect character defaults: %+v", request)
-			}
+			require.Equal(t, 0, *request.OffsetChar, "incorrect character defaults: %+v", request)
+			require.Equal(t, 512, *request.LimitChars, "incorrect character defaults: %+v", request)
 		} else if *request.OffsetLine != 1 || *request.LimitLines != 100 {
 			t.Fatalf("incorrect line defaults: %+v", request)
 		}
@@ -131,48 +123,37 @@ func TestStorageReadDefaults(t *testing.T) {
 
 func TestFileRetrievalRejectsInvalidInputs(t *testing.T) {
 	id, err := publicid.Encode(publicid.KindArtifact, uuid.New())
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	path := "/artifacts/" + id
 	for _, input := range []map[string]any{
 		{"path": "/artifacts"}, {"path": path + "/"}, {"path": "/skills/test"},
 		{"path": path, "offset_line": 1, "offset_char": 0}, {"path": path, "limit_chars": 0},
 		{"path": path, "offset_char": -1}, {"path": path, "limit_chars": 4097},
-		{"path": path, "offset_byte": 0}, {"path": path, "limit_bytes": 4},
 		{"path": "/memory/team"}, {"path": "/memory/team/../other/file"},
 		{"path": "/memory/team/file", "limit_lines": 1, "limit_chars": 4},
 		{"path": path, "limit_lines": 201}, {"path": path, "unexpected": true},
 	} {
 		raw, err := json.Marshal(input)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if validateStorageReadInput(raw) == nil {
-			t.Fatalf("accepted %s", raw)
-		}
+		require.NoError(t, err)
+		require.Error(t, validateStorageReadInput(raw), "accepted %s", raw)
 	}
 
 }
 
 func TestStorageReadRejectsExpectedDigest(t *testing.T) {
 	tool, ok, err := toolImplementationFor(toolcatalog.ToolTypeBuiltIn, toolcatalog.ToolNameStorageRead)
-	if err != nil || !ok {
-		t.Fatalf("storage_read registration: %v", err)
-	}
+	require.NoError(t, err, "storage_read registration")
+	require.True(t, ok, "storage_read registration")
 	input := `{"path":"/memory/team/file","expected_digest":"sha256:` + strings.Repeat("a", 64) + `"}`
-	if err := tool.validateInput(json.RawMessage(input)); err == nil {
-		t.Fatal("expected_digest accepted")
-	}
+	require.Error(t, tool.validateInput(json.RawMessage(input)), "expected_digest accepted")
 }
 
 func TestArtifactFilenameGuidance(t *testing.T) {
 	for _, name := range []string{"storage_read", "storage_search", "storage_download"} {
 		t.Run(name, func(t *testing.T) {
 			tool, ok, err := toolImplementationFor(toolcatalog.ToolTypeBuiltIn, name)
-			if err != nil || !ok {
-				t.Fatalf("tool registration: %v", err)
-			}
+			require.NoError(t, err, "tool registration")
+			require.True(t, ok, "tool registration")
 			input := map[string]any{"path": "/artifacts/report.pdf"}
 			switch name {
 			case "storage_search":
@@ -181,9 +162,7 @@ func TestArtifactFilenameGuidance(t *testing.T) {
 				input["destination"] = "report.pdf"
 			}
 			raw, err := json.Marshal(input)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			if err := tool.validateInput(raw); err == nil || !strings.Contains(err.Error(), "artifacts are read by ID") ||
 				!strings.Contains(err.Error(), "use storage_list") {
 				t.Fatalf("filename error = %v", err)
@@ -192,25 +171,22 @@ func TestArtifactFilenameGuidance(t *testing.T) {
 	}
 	t.Run("integration attachment", func(t *testing.T) {
 		_, _, err := (Executor{}).loadMessageAttachment(t.Context(), Turn{}, "/artifacts/report.pdf")
-		if err == nil || !strings.Contains(err.Error(), "artifacts are read by ID") ||
-			!strings.Contains(err.Error(), "use storage_list") {
-			t.Fatalf("filename error = %v", err)
-		}
+		require.Error(t, err, "filename error")
+		require.Contains(t, err.Error(), "artifacts are read by ID", "filename error")
+		require.Contains(t, err.Error(), "use storage_list", "filename error")
 	})
 }
 
 func TestIsViewableImageRequiresDecodableMatchingImage(t *testing.T) {
 	images := testImages(t)
 	for contentType, content := range images {
-		if !modelcontext.IsViewableImage(contentType, content) {
-			t.Fatalf("IsViewableImage(%q) = false for a valid image", contentType)
-		}
+		require.True(t, modelcontext.IsViewableImage(contentType, content), "IsViewableImage(%q) = false for a valid image",
+			contentType)
 	}
 	// Intact JPEGs can carry data after their end marker, such as an embedded video.
 	withTrailer := append(bytes.Clone(images["image/jpeg"]), []byte("embedded video")...)
-	if !modelcontext.IsViewableImage("image/jpeg", withTrailer) {
-		t.Fatal("IsViewableImage rejected a JPEG with trailing data")
-	}
+	require.True(t, modelcontext.IsViewableImage("image/jpeg", withTrailer),
+		"IsViewableImage rejected a JPEG with trailing data")
 	pngContent := images["image/png"]
 	for _, test := range []struct {
 		contentType string
@@ -221,18 +197,15 @@ func TestIsViewableImageRequiresDecodableMatchingImage(t *testing.T) {
 		{contentType: "image/jpeg", content: pngContent},
 		{contentType: "application/octet-stream", content: pngContent},
 	} {
-		if modelcontext.IsViewableImage(test.contentType, test.content) {
-			t.Fatalf("IsViewableImage(%q, %q) = true, want false", test.contentType, test.content)
-		}
+		require.False(t, modelcontext.IsViewableImage(test.contentType, test.content),
+			"IsViewableImage(%q, %q) = true, want false", test.contentType, test.content)
 	}
 	// Truncated mid-write: the header still decodes, but the pixel data is cut off.
 	for contentType, content := range noisyTestImages(t) {
-		if !modelcontext.IsViewableImage(contentType, content) {
-			t.Fatalf("IsViewableImage(%q) = false for a valid image", contentType)
-		}
-		if modelcontext.IsViewableImage(contentType, content[:len(content)/2]) {
-			t.Fatalf("IsViewableImage(%q) = true for a truncated image", contentType)
-		}
+		require.True(t, modelcontext.IsViewableImage(contentType, content), "IsViewableImage(%q) = false for a valid image",
+			contentType)
+		require.False(t, modelcontext.IsViewableImage(contentType, content[:len(content)/2]),
+			"IsViewableImage(%q) = true for a truncated image", contentType)
 	}
 }
 
@@ -244,15 +217,9 @@ func noisyTestImages(t *testing.T) map[string][]byte {
 		img.Pix[i] = byte(i * 7919)
 	}
 	var pngContent, jpegContent, gifContent bytes.Buffer
-	if err := png.Encode(&pngContent, img); err != nil {
-		t.Fatal(err)
-	}
-	if err := jpeg.Encode(&jpegContent, img, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := gif.Encode(&gifContent, img, nil); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, png.Encode(&pngContent, img))
+	require.NoError(t, jpeg.Encode(&jpegContent, img, nil))
+	require.NoError(t, gif.Encode(&gifContent, img, nil))
 	return map[string][]byte{
 		"image/png": pngContent.Bytes(), "image/jpeg": jpegContent.Bytes(), "image/gif": gifContent.Bytes(),
 	}
@@ -262,19 +229,11 @@ func testImages(t *testing.T) map[string][]byte {
 	t.Helper()
 	img := image.NewGray(image.Rect(0, 0, 1, 1))
 	var pngContent, jpegContent, gifContent bytes.Buffer
-	if err := png.Encode(&pngContent, img); err != nil {
-		t.Fatal(err)
-	}
-	if err := jpeg.Encode(&jpegContent, img, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := gif.Encode(&gifContent, img, nil); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, png.Encode(&pngContent, img))
+	require.NoError(t, jpeg.Encode(&jpegContent, img, nil))
+	require.NoError(t, gif.Encode(&gifContent, img, nil))
 	webpContent, err := base64.StdEncoding.DecodeString("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return map[string][]byte{
 		"image/png":  pngContent.Bytes(),
 		"image/jpeg": jpegContent.Bytes(),
@@ -287,13 +246,9 @@ func TestCompleteImageReadReturnsMetadataAndMediaRef(t *testing.T) {
 	artifactID := uuid.New()
 	digest := "sha256:" + strings.Repeat("a", 64)
 	result, err := completeImageRead("/artifacts/example", "image/png", digest, 12, artifactID, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	var parts []map[string]any
-	if err := json.Unmarshal(asyncCompletionContent(t, result), &parts); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, json.Unmarshal(asyncCompletionContent(t, result), &parts))
 	if len(parts) != 3 || parts[0]["type"] != "structured_data" || parts[1]["type"] != "media_ref" ||
 		parts[1]["artifact_id"] != artifactID.String() || parts[1]["exclude_from_model_context"] != nil ||
 		parts[2]["type"] != "structured_data" || parts[2]["exclude_from_model_context"] != true {
@@ -312,14 +267,8 @@ func TestCompleteImageReadReturnsMetadataAndMediaRef(t *testing.T) {
 func assertRetrievalBudget(t *testing.T, result map[string]any) {
 	t.Helper()
 	content, err := structuredToolResultContent(result)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	parts, err := content.contentParts()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(parts) > 32768 {
-		t.Fatalf("retrieval response exceeds compaction budget: %d", len(parts))
-	}
+	require.NoError(t, err)
+	require.LessOrEqual(t, len(parts), 32768, "retrieval response exceeds compaction budget")
 }

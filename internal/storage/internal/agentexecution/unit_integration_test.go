@@ -58,10 +58,7 @@ func TestUnitCommitLifecycle(t *testing.T) {
 			require.NoError(t, ctx.Err())
 			require.Nil(t, ctx.Done())
 			var phases []string
-			require.NoError(
-				t,
-				pool.QueryRow(ctx, `SELECT array_agg(phase ORDER BY id) FROM unit_probe`).Scan(&phases),
-			)
+			require.NoError(t, pool.QueryRow(ctx, `SELECT array_agg(phase ORDER BY id) FROM unit_probe`).Scan(&phases))
 			require.Equal(t, []string{"write"}, phases)
 			published = append(published, intent)
 		}},
@@ -89,10 +86,7 @@ func TestUnitCommitLifecycle(t *testing.T) {
 	require.NoError(t, u.Commit(ctx, "probe"))
 	require.Len(t, published, 1)
 	var agents []uuid.UUID
-	require.NoError(
-		t,
-		pool.QueryRow(ctx, `SELECT array_agg(agent_id ORDER BY id) FROM unit_probe`).Scan(&agents),
-	)
+	require.NoError(t, pool.QueryRow(ctx, `SELECT array_agg(agent_id ORDER BY id) FROM unit_probe`).Scan(&agents))
 	require.Equal(t, []uuid.UUID{lower}, agents)
 	_, err = u.handles[lower].Route()
 	require.ErrorIs(t, err, ErrUnitClosed)
@@ -100,15 +94,14 @@ func TestUnitCommitLifecycle(t *testing.T) {
 }
 
 func TestUnitFailuresSuppressPublication(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"rollback", "deferred commit", "aborted SQL", "cancel"} {
 		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
 			ctx := t.Context()
-			cell, pool := unitTestCell(
-				t,
-				unitPublisher{publish: func(context.Context, notifications.PostCommitIntent) {
-					t.Error("notification from failed transaction")
-				}},
-			)
+			cell, pool := unitTestCell(t, unitPublisher{publish: func(context.Context, notifications.PostCommitIntent) {
+				t.Error("notification from failed transaction")
+			}})
 			u, err := BeginTestUnit(ctx, cell)
 			require.NoError(t, err)
 			defer func() { _ = u.Rollback(ctx) }()
@@ -187,11 +180,8 @@ func TestUnitExpandsLockPlanAndRollsBackAttempt(t *testing.T) {
 		uuid.MustParse("ffffffff-ffff-4fff-8fff-ffffffffffff")
 	_,
 		err := pool.Exec(ctx,
-		`INSERT INTO agents(id,project_id,org_id,root_agent_id) VALUES($1,$3,$4,$1),($2,$3,$4,$2)`,
-		low,
-		high,
-		project,
-		org)
+		`INSERT INTO agents(id,project_id,org_id,root_agent_id) VALUES($1,$3,$4,$1),($2,$3,$4,$2)`, low, high,
+		project, org)
 	require.NoError(t, err)
 	for _, first := range []uuid.UUID{low, high} {
 		t.Run(first.String(), func(t *testing.T) {
@@ -347,8 +337,10 @@ func (tx uncertainCommitTx) Commit(ctx context.Context) error {
 }
 
 func TestUnitUnknownCommitOutcome(t *testing.T) {
+	t.Parallel()
 	for _, committed := range []bool{false, true} {
 		t.Run(strconv.FormatBool(committed), func(t *testing.T) {
+			t.Parallel()
 			cell, pool := unitTestCell(t, nil)
 			u, err := BeginTestUnit(t.Context(), cell)
 			require.NoError(t, err)
@@ -366,6 +358,7 @@ func TestUnitUnknownCommitOutcome(t *testing.T) {
 }
 
 func TestUnitCommitErrorClassification(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []struct {
 		name    string
 		cause   error
@@ -378,6 +371,7 @@ func TestUnitCommitErrorClassification(t *testing.T) {
 		{"shutdown", &pgconn.PgError{Severity: "FATAL", Code: "57P01"}, true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
 			cell, _ := unitTestCell(t, nil)
 			u, err := BeginTestUnit(t.Context(), cell)
 			require.NoError(t, err)

@@ -17,6 +17,8 @@ import (
 	"github.com/omnara-ai/omnara/internal/sandbox"
 	"github.com/omnara-ai/omnara/internal/storage"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestSearchStoreBatchSize(t *testing.T) {
@@ -31,9 +33,8 @@ func TestSearchStoreBatchSize(t *testing.T) {
 func setupSandbox(t *testing.T) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
-		if _, err := exec.LookPath("rg"); err != nil {
-			t.Fatalf("Windows search tests require rg on PATH: %v", err)
-		}
+		_, err := exec.LookPath("rg")
+		require.NoError(t, err, "Windows search tests require rg on PATH")
 	} else if runtime.GOOS != "linux" {
 		t.Skip("file search confinement requires Linux")
 	}
@@ -47,11 +48,9 @@ func buildSandboxLauncher(t *testing.T) {
 		name += ".exe"
 	}
 	dir := t.TempDir()
-	build := exec.CommandContext(t.Context(), "go", "build",
-		"-o", filepath.Join(dir, name), "../../../cmd/sandbox")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build sandbox launcher: %s, %v", output, err)
-	}
+	build := exec.CommandContext(t.Context(), "go", "build", "-o", filepath.Join(dir, name), "../../../cmd/sandbox")
+	output, err := build.CombinedOutput()
+	require.NoError(t, err, "build sandbox launcher: %s", output)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
@@ -70,13 +69,9 @@ func TestCheckFileSearchSupportFailure(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			dir := t.TempDir()
-			if err := os.WriteFile(filepath.Join(dir, "rg"), []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "rg"), []byte("#!/bin/sh\nexit 0\n"), 0700))
 			if test.launcher != "" {
-				if err := os.WriteFile(filepath.Join(dir, "omnara-sandbox"), []byte(test.launcher), 0700); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "omnara-sandbox"), []byte(test.launcher), 0700))
 			}
 			t.Setenv("PATH", dir)
 			temp := t.TempDir()
@@ -94,13 +89,9 @@ func TestCheckFileSearchSupportFailure(t *testing.T) {
 func searchRequestForTest(t *testing.T, args []string, limit int) storageSearchRequest {
 	t.Helper()
 	data, err := json.Marshal(map[string]any{"path": "/memory/team/file.txt", "args": args, "limit": limit})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	input, err := resolveStorageSearchRequest(data)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return input
 }
 
@@ -129,18 +120,14 @@ func TestStorageSearchModes(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			input := searchRequestForTest(t, test.args, 20)
 			page := (&searchOutput{input: input})
-			if err := page.search(t.Context(), searchSource{path: input.Path, content: []byte(test.text)}); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, page.search(t.Context(), searchSource{path: input.Path, content: []byte(test.text)}))
 			var lines []int
 			for _, match := range page.result.Lines {
 				if match.IsMatch {
 					lines = append(lines, match.LineNumber)
 				}
 			}
-			if !reflect.DeepEqual(lines, test.lines) {
-				t.Fatalf("lines = %v, want %v", lines, test.lines)
-			}
+			require.True(t, reflect.DeepEqual(lines, test.lines), "lines = %v, want %v", lines, test.lines)
 			if test.files && (len(page.result.Files) != 1 || page.result.Files[0].Path != input.Path) {
 				t.Fatalf("files = %+v", page.result.Files)
 			}
@@ -181,13 +168,10 @@ func TestStorageSearchContextAndLimits(t *testing.T) {
 			var lines []int
 			for _, line := range output.result.Lines {
 				lines = append(lines, line.LineNumber)
-				if line.Text != strings.Split(text, "\n")[line.LineNumber-1] {
-					t.Fatalf("incorrect text: %+v", line)
-				}
+				require.Equal(t, strings.Split(text, "\n")[line.LineNumber-1], line.Text, "incorrect text: %+v", line)
 			}
-			if !slices.Equal(lines, test.lines) || output.result.MatchCount != test.matches {
-				t.Fatalf("incorrect results: %+v", output.result)
-			}
+			require.True(t, slices.Equal(lines, test.lines), "incorrect results: %+v", output.result)
+			require.Equal(t, test.matches, output.result.MatchCount, "incorrect results: %+v", output.result)
 		})
 	}
 }
@@ -205,23 +189,18 @@ func TestStorageSearchLimitAcrossSources(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			input := searchRequestForTest(t, test.args, 1)
 			output := &searchOutput{input: input}
-			if err := output.search(t.Context(), searchSource{
+			require.NoError(t, output.search(t.Context(), searchSource{
 				path: input.Path, content: []byte("before\nTARGET\nafter1\nafter2\n"),
-			}); err != nil {
-				t.Fatalf("exact limit: %v", err)
-			}
+			}), "exact limit")
 			if output.result.MatchCount != 1 || input.mode == "" && len(output.result.Lines) != 4 {
 				t.Fatalf("missing match or context: %+v", output.result)
 			}
 			before := output.result
-			if err := output.search(t.Context(), searchSource{
+			require.ErrorIs(t, output.search(t.Context(), searchSource{
 				path: "/memory/team/other.txt", content: []byte("TARGET\n"),
-			}); !errors.Is(err, errSearchResultLimit) {
-				t.Fatalf("next match: %v", err)
-			}
-			if !reflect.DeepEqual(before, output.result) {
-				t.Fatalf("next match changed results: before=%+v after=%+v", before, output.result)
-			}
+			}), errSearchResultLimit, "next match")
+			require.True(t, reflect.DeepEqual(before, output.result), "next match changed results: before=%+v after=%+v", before,
+				output.result)
 		})
 	}
 }
@@ -244,21 +223,14 @@ func TestStorageSearchTextAndOutputBounds(t *testing.T) {
 	text := strings.Repeat(strings.Repeat("é", 5000)+"\n", 5) + "TARGET" +
 		strings.Repeat("x", 5000) + "\n" + strings.Repeat("after\n", 5)
 	page := (&searchOutput{input: input})
-	if err := page.search(t.Context(), searchSource{path: input.Path, content: []byte(text)}); err != nil {
-		t.Fatal(err)
-	}
-	if page.result.MatchCount != 1 || page.used > toolcatalog.FilePageBytes {
-		t.Fatalf("missing or oversized match: %+v", page.result)
-	}
+	require.NoError(t, page.search(t.Context(), searchSource{path: input.Path, content: []byte(text)}))
+	require.Equal(t, 1, page.result.MatchCount, "missing or oversized match: %+v", page.result)
+	require.LessOrEqual(t, page.used, toolcatalog.FilePageBytes, "missing or oversized match: %+v", page.result)
 	for _, line := range page.result.Lines {
-		if !utf8.ValidString(line.Text) {
-			t.Fatal("invalid UTF-8 snippet")
-		}
+		require.True(t, utf8.ValidString(line.Text), "invalid UTF-8 snippet")
 	}
 	input = searchRequestForTest(t, []string{"-e", "["}, 20)
-	if (&searchOutput{input: input}).search(t.Context(), searchSource{}) == nil {
-		t.Fatal("accepted invalid regex")
-	}
+	require.Error(t, (&searchOutput{input: input}).search(t.Context(), searchSource{}), "accepted invalid regex")
 }
 
 func TestStorageSearchNativeBinaryContent(t *testing.T) {
@@ -274,9 +246,7 @@ func TestStorageSearchNativeBinaryContent(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			input := searchRequestForTest(t, []string{"-e", "TARGET"}, 20)
 			page := &searchOutput{input: input}
-			if err := page.search(t.Context(), searchSource{path: input.Path, content: []byte(test.content)}); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, page.search(t.Context(), searchSource{path: input.Path, content: []byte(test.content)}))
 			if page.result.MatchCount != 1 || len(page.result.Lines) != 1 || page.result.Lines[0].Text != test.snippet ||
 				page.result.Truncated != test.binary || test.binary && page.result.IncompleteReason == "" {
 				t.Fatalf("incorrect native content result: %+v", page.result)
@@ -309,19 +279,15 @@ func TestStorageSearchMatchSnippets(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			input := searchRequestForTest(t, []string{"-U", "-e", test.pattern}, 20)
 			output := &searchOutput{input: input}
-			if err := output.search(t.Context(), searchSource{path: input.Path, content: []byte(test.content)}); err != nil {
-				t.Fatal(err)
-			}
-			if len(output.result.Lines) != 1 || output.result.MatchCount != 1 {
-				t.Fatalf("unexpected results: %+v", output.result)
-			}
+			require.NoError(t, output.search(t.Context(), searchSource{path: input.Path, content: []byte(test.content)}))
+			require.Len(t, output.result.Lines, 1, "unexpected results: %+v", output.result)
+			require.Equal(t, 1, output.result.MatchCount, "unexpected results: %+v", output.result)
 			line := output.result.Lines[0]
 			if !strings.Contains(line.Text, test.want) || len(line.Text) > searchLineBytes || !utf8.ValidString(line.Text) {
 				t.Fatalf("invalid snippet: %q", line.Text)
 			}
-			if strings.HasPrefix(line.Text, "…") != test.prefix || strings.HasSuffix(line.Text, "…") != test.suffix {
-				t.Fatalf("incorrect clipping markers: %q", line.Text)
-			}
+			require.Equal(t, test.prefix, strings.HasPrefix(line.Text, "…"), "incorrect clipping markers: %q", line.Text)
+			require.Equal(t, test.suffix, strings.HasSuffix(line.Text, "…"), "incorrect clipping markers: %q", line.Text)
 			if line.LineNumber != 1 || line.EndLine != 1+strings.Count(strings.TrimSuffix(test.content, "\n"), "\n") {
 				t.Fatalf("incorrect line numbers: %+v", line)
 			}
@@ -336,9 +302,8 @@ func TestStorageSearchRejectsUnsafeArguments(t *testing.T) {
 		{"--json", "-e", "x"}, {"-e"}, {"-C", "6", "-e", "x"}, {"-l", "-c", "-e", "x"},
 		{"-e", strings.Repeat("x", 1025)}, {"-e", ""}, {"-e", "a\x00b"},
 	} {
-		if _, err := parseSearchArgs(args); err == nil {
-			t.Fatalf("accepted unsafe args: %q", args)
-		}
+		_, err := parseSearchArgs(args)
+		require.Error(t, err, "accepted unsafe args: %q", args)
 	}
 	for _, data := range []string{
 		`{"path":"/memory/team/../private/*","args":["-e","x"]}`,
@@ -348,9 +313,7 @@ func TestStorageSearchRejectsUnsafeArguments(t *testing.T) {
 		`{"path":"/memory/team/file","args":["-e","x"],"cursor":"bad"}`,
 		`{"path":"/memory/team/file","pattern":"x"}`,
 	} {
-		if validateStorageSearchInput(json.RawMessage(data)) == nil {
-			t.Fatalf("accepted invalid input: %s", data)
-		}
+		require.Error(t, validateStorageSearchInput(json.RawMessage(data)), "accepted invalid input: %s", data)
 	}
 }
 
@@ -375,9 +338,7 @@ func TestStorageSearchOversizedEvents(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			input := searchRequestForTest(t, []string{"-e", "TARGET"}, 20)
 			output := &searchOutput{input: input}
-			if err := output.search(t.Context(), searchSource{path: input.Path, content: []byte(test.content)}); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, output.search(t.Context(), searchSource{path: input.Path, content: []byte(test.content)}))
 			var lines []int
 			for _, line := range output.result.Lines {
 				lines = append(lines, line.LineNumber)
@@ -397,9 +358,7 @@ func TestStorageSearchCancellation(t *testing.T) {
 	page := &searchOutput{input: input}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := page.search(ctx, searchSource{}); !errors.Is(err, context.Canceled) {
-		t.Fatalf("ignored cancellation: %v", err)
-	}
+	require.ErrorIs(t, page.search(ctx, searchSource{}), context.Canceled, "ignored cancellation")
 }
 
 func TestMemorySearchGlob(t *testing.T) {
@@ -413,12 +372,8 @@ func TestMemorySearchGlob(t *testing.T) {
 	}
 	for _, name := range names {
 		path := filepath.Join(root, "memory", "team", name)
-		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, nil, 0600); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+		require.NoError(t, os.WriteFile(path, nil, 0600))
 	}
 	for _, pattern := range []string{
 		"/memory/team/*.md", "/memory/team/?.md", "/memory/*/**/*.md", "/memory/**/team/*.md",
@@ -430,9 +385,7 @@ func TestMemorySearchGlob(t *testing.T) {
 	} {
 		t.Run(pattern, func(t *testing.T) {
 			matcher, err := storage.CompileFilePattern(pattern)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			var want []string
 			for _, name := range names {
 				if matcher.MatchString("/memory/team/" + name) {
@@ -443,9 +396,7 @@ func TestMemorySearchGlob(t *testing.T) {
 			command := exec.CommandContext(t.Context(), "rg", append(args, "--", "memory/team")...)
 			command.Dir = root
 			output, err := command.Output()
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			var got []string
 			for _, name := range strings.Split(strings.TrimSuffix(string(output), "\n"), "\n") {
 				name = strings.TrimPrefix(name, "./")
@@ -455,9 +406,7 @@ func TestMemorySearchGlob(t *testing.T) {
 			}
 			slices.Sort(want)
 			slices.Sort(got)
-			if !slices.Equal(got, want) {
-				t.Fatalf("got %v, want %v", got, want)
-			}
+			require.True(t, slices.Equal(got, want), "got %v, want %v", got, want)
 		})
 	}
 }
@@ -470,32 +419,21 @@ func TestMemorySearchPrunesDirectories(t *testing.T) {
 	store := filepath.Join(root, "memory", "team")
 	for _, name := range []string{"unrelated", "reports/deeper"} {
 		dir := filepath.Join(store, name)
-		if err := os.MkdirAll(dir, 0700); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.MkdirAll(dir, 0700))
 		t.Cleanup(func() {
-			if err := os.Chmod(dir, 0700); err != nil {
-				t.Error(err)
-			}
+			assert.NoError(t, os.Chmod(dir, 0700))
 		})
-		if err := os.Chmod(dir, 0); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.Chmod(dir, 0))
 	}
-	if err := os.WriteFile(filepath.Join(store, "reports/a.md"), []byte("TARGET\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(store, "reports/other.txt"), []byte("TARGET\n"), 0); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(store, "reports/a.md"), []byte("TARGET\n"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(store, "reports/other.txt"), []byte("TARGET\n"), 0))
 	args := append([]string{"--no-config", "--hidden", "--no-ignore", "--with-filename", "-e", "TARGET"},
 		memorySearchArgs("/memory/team/reports/*.md")...)
 	command := exec.CommandContext(t.Context(), "rg", append(args, "--", "memory/team")...)
 	command.Dir = root
 	output, err := command.CombinedOutput()
-	if err != nil || string(output) != "memory/team/reports/a.md:TARGET\n" {
-		t.Fatalf("search visited an excluded path: %s, %v", output, err)
-	}
+	require.NoError(t, err, "search visited an excluded path: %s", output)
+	require.Equal(t, "memory/team/reports/a.md:TARGET\n", string(output), "search visited an excluded path: %s", output)
 }
 
 func TestSearchViewRequiresWritableTempDirectory(t *testing.T) {

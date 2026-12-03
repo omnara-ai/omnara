@@ -51,14 +51,8 @@ func (f agentConversationFixture) assign(integrationID uuid.UUID, address integr
 	if err := lifecyclelock.Agents(f.ctx, tx, agents); err != nil {
 		return err
 	}
-	if err := f.store.AssignAgentIntegrationConversationTx(
-		f.ctx,
-		tx,
-		f.project,
-		f.agentID,
-		integrationID,
-		address,
-	); err != nil {
+	if err := f.store.AssignAgentIntegrationConversationTx(f.ctx, tx, f.project, f.agentID, integrationID,
+		address); err != nil {
 		return err
 	}
 	return tx.Commit(f.ctx)

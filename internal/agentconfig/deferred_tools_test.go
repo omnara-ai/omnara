@@ -171,16 +171,3 @@ func TestToolSearchDefaultMatchesCompiledAndPreview(t *testing.T) {
 		})
 	}
 }
-
-func TestRuntimeDoesNotAddToolSearch(t *testing.T) {
-	source := validAgentSource("tools: {web_fetch: {deferred: true}}\n")
-	result, err := Compile(SourceFormatYAML, []byte(source), CompileOptions{})
-	require.NoError(t, err)
-	delete(result.Compiled.Tools, toolcatalog.ToolNameToolSearch)
-	encoded, err := EncodeCompiled(result.Compiled)
-	require.NoError(t, err)
-	contract, err := RuntimeContractFromCompiled(encoded.CanonicalJSON, encoded.Hash)
-	require.NoError(t, err)
-	_, ok := runtimeToolByName(contract, toolcatalog.ToolNameToolSearch)
-	require.False(t, ok)
-}

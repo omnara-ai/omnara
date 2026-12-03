@@ -18,6 +18,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/daemonprotocol"
 	"github.com/omnara-ai/omnara/internal/processcmd"
 	"github.com/omnara-ai/omnara/internal/publicid"
+	"github.com/stretchr/testify/require"
 )
 
 func TestFileTransferUploadSupportsAbsoluteRelativeAndHomePaths(t *testing.T) {
@@ -55,47 +56,29 @@ func TestFileTransferUploadSupportsAbsoluteRelativeAndHomePaths(t *testing.T) {
 	connection := testFileTransferConnection(server.URL)
 	fileDir := t.TempDir()
 	path := filepath.Join(fileDir, "shot.png")
-	if err := os.WriteFile(path, []byte("artifact bytes"), 0o600); err != nil {
-		t.Fatalf("write artifact: %v", err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte("artifact bytes"), 0o600), "write artifact")
 	workingDirectory, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("get working directory: %v", err)
-	}
+	require.NoError(t, err, "get working directory")
 	relativePath, err := filepath.Rel(workingDirectory, path)
-	if err != nil {
-		t.Fatalf("build relative path: %v", err)
-	}
+	require.NoError(t, err, "build relative path")
 	home := t.TempDir()
 	homePath := filepath.Join(home, "home-shot.png")
-	if err := os.WriteFile(homePath, []byte("artifact bytes"), 0o600); err != nil {
-		t.Fatalf("write home artifact: %v", err)
-	}
+	require.NoError(t, os.WriteFile(homePath, []byte("artifact bytes"), 0o600), "write home artifact")
 	t.Setenv("HOME", home)
 
 	tests := []struct {
 		name string
 		path string
-	}{
-		{name: "absolute", path: path},
-		{name: "relative", path: relativePath},
-		{name: "home", path: "~/home-shot.png"},
-	}
+	}{{name: "absolute", path: path}, {name: "relative", path: relativePath}, {name: "home", path: "~/home-shot.png"}}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			wantName.Store(filepath.Base(test.path))
 			var result bytes.Buffer
-			err := runFileTransfer(context.Background(),
-				processcmd.FileTransferUpload,
-				processID,
-				test.path, connection, &result)
-			if err != nil {
-				t.Fatalf("upload artifact: %v", err)
-			}
+			err := runFileTransfer(context.Background(), processcmd.FileTransferUpload, processID, test.path,
+				connection, &result)
+			require.NoError(t, err, "upload artifact")
 			want := `{"path":"/artifacts/` + artifactID + `","digest":"` + digest + `"}` + "\n"
-			if result.String() != want {
-				t.Fatalf("result = %q, want %q", result.String(), want)
-			}
+			require.Equal(t, want, result.String(), "result")
 		})
 	}
 }
@@ -122,20 +105,14 @@ func TestFileTransferUploadResendsTheWholeFileAfterRateLimit(t *testing.T) {
 	defer server.Close()
 	connection := testFileTransferConnection(server.URL)
 	path := filepath.Join(t.TempDir(), "shot.png")
-	if err := os.WriteFile(path, []byte("artifact bytes"), 0o600); err != nil {
-		t.Fatalf("write artifact: %v", err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte("artifact bytes"), 0o600), "write artifact")
 
 	var result bytes.Buffer
-	if err := runFileTransfer(
-		context.Background(), processcmd.FileTransferUpload, processID, path, connection, &result,
-	); err != nil {
-		t.Fatalf("upload artifact: %v", err)
-	}
+	require.NoError(t, runFileTransfer(context.Background(), processcmd.FileTransferUpload, processID, path, connection,
+		&result), "upload artifact")
 	want := `{"path":"/artifacts/` + artifactID + `","digest":"` + digest + `"}` + "\n"
-	if result.String() != want || attempts.Load() != 2 {
-		t.Fatalf("result = %q after %d attempts, want %q after 2", result.String(), attempts.Load(), want)
-	}
+	require.Equal(t, want, result.String(), "result")
+	require.Equal(t, int32(2), attempts.Load(), "result")
 }
 
 func TestFileTransferUploadRejectsInvalidFiles(t *testing.T) {
@@ -156,15 +133,9 @@ func TestFileTransferUploadRejectsInvalidFiles(t *testing.T) {
 			path: func(t *testing.T) string {
 				path := filepath.Join(t.TempDir(), "large")
 				file, err := os.Create(path)
-				if err != nil {
-					t.Fatalf("create large file: %v", err)
-				}
-				if err := file.Truncate(daemonprotocol.MaxFileTransferBytes + 1); err != nil {
-					t.Fatalf("truncate large file: %v", err)
-				}
-				if err := file.Close(); err != nil {
-					t.Fatalf("close large file: %v", err)
-				}
+				require.NoError(t, err, "create large file")
+				require.NoError(t, file.Truncate(daemonprotocol.MaxFileTransferBytes+1), "truncate large file")
+				require.NoError(t, file.Close(), "close large file")
 				return path
 			},
 			want: "exceeds",
@@ -186,17 +157,12 @@ func TestFileTransferUploadRejectsInvalidFiles(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			path := test.path(t)
 			var result bytes.Buffer
-			err := runFileTransfer(context.Background(),
-				processcmd.FileTransferUpload,
-				processID,
-				path, connection, &result)
-			if err == nil || !strings.Contains(err.Error(), test.want) {
-				t.Fatalf("error = %v, want %q", err, test.want)
-			}
+			err := runFileTransfer(context.Background(), processcmd.FileTransferUpload, processID, path, connection,
+				&result)
+			require.Error(t, err, "error")
+			require.Contains(t, err.Error(), test.want, "error")
 			var metadata daemonprotocol.FileTransferResult
-			if err := json.Unmarshal(result.Bytes(), &metadata); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, json.Unmarshal(result.Bytes(), &metadata))
 			if metadata.Error == nil || metadata.Error.Code != "file_transfer_failed" || metadata.Error.Message != err.Error() {
 				t.Fatalf("unexpected failure result: %s", &result)
 			}
@@ -207,9 +173,7 @@ func TestFileTransferUploadRejectsInvalidFiles(t *testing.T) {
 func TestFileTransferUploadRejectsRedirectAndOversizedResponse(t *testing.T) {
 	processID := fileTransferTestPublicID(t, publicid.KindProcess)
 	path := filepath.Join(t.TempDir(), "shot.png")
-	if err := os.WriteFile(path, []byte("artifact bytes"), 0o600); err != nil {
-		t.Fatalf("write artifact: %v", err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte("artifact bytes"), 0o600), "write artifact")
 
 	var followed atomic.Bool
 	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
@@ -223,12 +187,8 @@ func TestFileTransferUploadRejectsRedirectAndOversizedResponse(t *testing.T) {
 	connection := testFileTransferConnection(redirect.URL)
 	direction := processcmd.FileTransferUpload
 	err := runFileTransfer(context.Background(), direction, processID, path, connection, io.Discard)
-	if err == nil {
-		t.Fatal("redirected upload succeeded")
-	}
-	if followed.Load() {
-		t.Fatal("artifact upload followed redirect")
-	}
+	require.Error(t, err, "redirected upload succeeded")
+	require.False(t, followed.Load(), "artifact upload followed redirect")
 
 	largeResponse := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, strings.Repeat("x", daemonprotocol.MaxMessageBytes+1))
@@ -236,7 +196,6 @@ func TestFileTransferUploadRejectsRedirectAndOversizedResponse(t *testing.T) {
 	defer largeResponse.Close()
 	connection = testFileTransferConnection(largeResponse.URL)
 	err = runFileTransfer(context.Background(), direction, processID, path, connection, io.Discard)
-	if err == nil || !strings.Contains(err.Error(), "response is too large") {
-		t.Fatalf("oversized response error = %v", err)
-	}
+	require.Error(t, err, "oversized response error")
+	require.Contains(t, err.Error(), "response is too large", "oversized response error")
 }

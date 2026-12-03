@@ -12,7 +12,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/testutil"
 	"github.com/omnara-ai/omnara/internal/testutil/providercontract"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestSuperserveProviderLiveSmoke(t *testing.T) {
@@ -21,7 +24,7 @@ func TestSuperserveProviderLiveSmoke(t *testing.T) {
 		t.Skip("a Superserve API key is required")
 	}
 	templateName := strings.TrimSpace(os.Getenv("OMNARA_SUPERSERVE_TEST_TEMPLATE"))
-	config := mustRawJSON(t, map[string]any{"allowed_templates": []string{"*"}})
+	config := testutil.MustRawJSON(t, map[string]any{"allowed_templates": []string{"*"}})
 	provisional := executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, templateName, "")}
 	omnaraPublicURL := strings.TrimSpace(os.Getenv("OMNARA_PUBLIC_URL"))
 	if omnaraPublicURL == "" {
@@ -31,22 +34,14 @@ func TestSuperserveProviderLiveSmoke(t *testing.T) {
 	if omnaraPublicAPIURL == "" {
 		omnaraPublicAPIURL = omnaraPublicURL + "/api/v1"
 	}
-	machineProvider, err := (Definition{}).NewProvider(
-		config,
-		providers.RuntimeConfig{OmnaraAPIURL: omnaraPublicAPIURL, ProviderAuthToken: apiKey},
-	)
-	if err != nil {
-		t.Fatalf("new live superserve provider: %v", err)
-	}
+	machineProvider, err := (Definition{}).NewProvider(config,
+		providers.RuntimeConfig{OmnaraAPIURL: omnaraPublicAPIURL, ProviderAuthToken: apiKey})
+	require.NoError(t, err, "new live superserve provider")
 	concreteProvider, ok := machineProvider.(*provider)
-	if !ok {
-		t.Fatal("Superserve provider has an unexpected implementation")
-	}
+	require.True(t, ok, "Superserve provider has an unexpected implementation")
 	concreteProvider.api = liveTestAPI{apiClient: concreteProvider.api}
 	facts, err := machineProvider.PrepareProvisioning(context.Background(), provisional)
-	if err != nil {
-		t.Fatalf("prepare live superserve provisioning: %v", err)
-	}
+	require.NoError(t, err, "prepare live superserve provisioning")
 	provisioning := provisional
 	provisioning.CPU = facts.CPU
 	provisioning.MemoryMB = facts.MemoryMB
@@ -77,42 +72,29 @@ func TestSuperserveProviderLiveSmoke(t *testing.T) {
 		if id == "" {
 			return
 		}
-		if err := machineProvider.DeleteMachine(cleanupCtx, installationID, machineID, provisioning, id); err != nil {
-			t.Errorf("delete live superserve sandbox: %v", err)
-		}
+		assert.NoError(t, machineProvider.DeleteMachine(cleanupCtx, installationID, machineID, provisioning, id),
+			"delete live superserve sandbox")
 	})
 	provisionCtx, provisionCancel := context.WithTimeout(context.Background(), provisioningTimeout)
-	result, err := machineProvider.ProvisionMachine(
-		provisionCtx, installationID, machineID, provisioning, "live-smoke-token", nil, true,
-	)
+	result, err := machineProvider.ProvisionMachine(provisionCtx, installationID, machineID, provisioning,
+		"live-smoke-token", nil, true)
 	provisionCancel()
 	cleanupResourceID = result.ProviderResourceID
-	if err != nil {
-		t.Fatalf("provision live superserve sandbox: %v", err)
-	}
+	require.NoError(t, err, "provision live superserve sandbox")
 	reprovisionCtx, reprovisionCancel := context.WithTimeout(context.Background(), provisioningTimeout)
-	reprovisioned, err := machineProvider.ProvisionMachine(
-		reprovisionCtx, installationID, machineID, provisioning, "live-smoke-token", nil, false,
-	)
+	reprovisioned, err := machineProvider.ProvisionMachine(reprovisionCtx, installationID, machineID, provisioning,
+		"live-smoke-token", nil, false)
 	reprovisionCancel()
-	if err != nil {
-		t.Fatalf("reprovision live superserve sandbox: %v", err)
-	}
-	if reprovisioned.ProviderResourceID != result.ProviderResourceID {
-		t.Fatalf("reprovisioned resource id = %q, want %q", reprovisioned.ProviderResourceID, result.ProviderResourceID)
-	}
+	require.NoError(t, err, "reprovision live superserve sandbox")
+	require.Equal(t, result.ProviderResourceID, reprovisioned.ProviderResourceID, "reprovisioned resource id")
 	inspectCtx, inspectCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer inspectCancel()
-	_, found, err := machineProvider.InspectMachine(
-		inspectCtx, installationID, machineID, provisioning, result.ProviderResourceID,
-	)
-	if err != nil || !found {
-		t.Fatalf("inspect live superserve sandbox = found %v error %v", found, err)
-	}
+	_, found, err := machineProvider.InspectMachine(inspectCtx, installationID, machineID, provisioning,
+		result.ProviderResourceID)
+	require.NoError(t, err, "inspect live superserve sandbox = found")
+	require.True(t, found, "inspect live superserve sandbox = found")
 	observer, ok := machineProvider.(providers.RuntimeStateObserver)
-	if !ok {
-		t.Fatal("superserve provider does not implement runtime observation")
-	}
+	require.True(t, ok, "superserve provider does not implement runtime observation")
 	runtimeTarget := providers.RuntimeTarget{
 		InstallationID:      installationID,
 		MachineID:           machineID,
@@ -149,22 +131,14 @@ func TestSuperserveProviderLiveSmoke(t *testing.T) {
 	missingCtx, missingCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer missingCancel()
 	missingObservation, err := observer.ObserveRuntimeState(missingCtx, missingTarget)
-	if err != nil {
-		t.Fatalf("observe missing live superserve sandbox: %v", err)
-	}
+	require.NoError(t, err, "observe missing live superserve sandbox")
 	providercontract.AssertRuntimeObservation(t, missingTarget, missingObservation, providers.RuntimeStateTerminated)
 	deleteCtx, deleteCancel := context.WithTimeout(context.Background(), time.Minute)
 	defer deleteCancel()
-	if err := machineProvider.DeleteMachine(
-		deleteCtx, uuid.New(), machineID, provisioning, result.ProviderResourceID,
-	); err == nil {
-		t.Fatal("delete live superserve sandbox with another installation succeeded")
-	}
-	if err := machineProvider.DeleteMachine(
-		deleteCtx, installationID, machineID, provisioning, result.ProviderResourceID,
-	); err != nil {
-		t.Fatalf("delete live superserve sandbox: %v", err)
-	}
+	require.Error(t, machineProvider.DeleteMachine(deleteCtx, uuid.New(), machineID, provisioning,
+		result.ProviderResourceID), "delete live superserve sandbox with another installation succeeded")
+	require.NoError(t, machineProvider.DeleteMachine(deleteCtx, installationID, machineID, provisioning,
+		result.ProviderResourceID), "delete live superserve sandbox")
 	for {
 		observation, err := observer.ObserveRuntimeState(deleteCtx, runtimeTarget)
 		if err == nil && observation.State == providers.RuntimeStateTerminated {
@@ -176,11 +150,8 @@ func TestSuperserveProviderLiveSmoke(t *testing.T) {
 		case <-time.After(time.Second):
 		}
 	}
-	if err := machineProvider.DeleteMachine(
-		deleteCtx, installationID, machineID, provisioning, result.ProviderResourceID,
-	); err != nil {
-		t.Fatalf("delete terminated live superserve sandbox again: %v", err)
-	}
+	require.NoError(t, machineProvider.DeleteMachine(deleteCtx, installationID, machineID, provisioning,
+		result.ProviderResourceID), "delete terminated live superserve sandbox again")
 }
 
 type liveTestAPI struct {

@@ -3,7 +3,6 @@ package model_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"strings"
 	"testing"
 
@@ -17,14 +16,7 @@ func TestPreparedOutputAllowanceUsesAdapterWireFields(t *testing.T) {
 	content, err := json.Marshal([]map[string]string{{"type": "text", "text": strings.Repeat("input detail ", 6000)}})
 	require.NoError(t, err)
 	bundle := modelcontext.Bundle{
-		Messages: []modelcontext.Message{
-			{
-				ID:       "input",
-				Sequence: 1,
-				Role:     modelprotocol.RoleUser,
-				Content:  content,
-			},
-		},
+		Messages: []modelcontext.Message{{ID: "input", Sequence: 1, Role: modelprotocol.RoleUser, Content: content}},
 	}
 	for _, known := range []bool{false, true} {
 		caps := model.Capabilities{ContextWindowTokens: 100000}
@@ -37,33 +29,25 @@ func TestPreparedOutputAllowanceUsesAdapterWireFields(t *testing.T) {
 				label = "known"
 			}
 			t.Run(tc.name+"/"+label, func(t *testing.T) {
-				prepared, err := model.PrepareForSend(
-					context.Background(),
-					tc.client,
-					model.PrepareForSendInput{
-						Context:     bundle,
-						Policy:      model.RequestPolicyFromCapabilities(caps),
-						ErrorSource: tc.name,
-					},
-				)
+				prepared, err := model.PrepareForSend(context.Background(), tc.client, model.PrepareForSendInput{
+					Context:     bundle,
+					Policy:      model.RequestPolicyFromCapabilities(caps),
+					ErrorSource: tc.name,
+				})
 				if !known && tc.client.APIFormat() == modelprotocol.APIFormatAnthropicMessages {
 					var providerErr model.ProviderError
-					if !errors.As(err, &providerErr) || providerErr.Code != model.OutputTokenLimitRequiredCode {
-						t.Fatalf("required allowance error=%v", err)
-					}
+					require.ErrorAs(t, err, &providerErr, "required allowance error")
+					require.Equal(t, model.OutputTokenLimitRequiredCode, providerErr.Code, "required allowance error")
 					return
 				}
 				require.NoError(t, err)
-				if !prepared.InputBudget.Fits() {
-					t.Fatalf("budget=%+v", prepared.InputBudget)
-				}
+				require.True(t, prepared.InputBudget.Fits(), "budget=%+v", prepared.InputBudget)
 				var wire map[string]json.RawMessage
 				require.NoError(t, json.Unmarshal(prepared.Body, &wire))
 				if !known {
 					for _, field := range []string{"max_tokens", "max_output_tokens", "max_completion_tokens"} {
-						if _, found := wire[field]; found {
-							t.Fatalf("unknown allowance serialized as %s", field)
-						}
+						_, found := wire[field]
+						require.False(t, found, "unknown allowance serialized as %s", field)
 					}
 					return
 				}
@@ -71,13 +55,11 @@ func TestPreparedOutputAllowanceUsesAdapterWireFields(t *testing.T) {
 				require.NoError(t, json.Unmarshal(wire[tc.field], &allowance))
 				remaining := caps.ContextWindowTokens -
 					modelcontext.DefaultSafetyMarginTokens(caps.ContextWindowTokens) - prepared.InputTokenEstimate
-				if allowance <= 32768 ||
-					allowance >= 90000 ||
-					allowance > remaining ||
-					remaining-allowance > 1 ||
-					allowance != prepared.MaxOutputTokens {
-					t.Fatalf("allowance=%d remaining=%d recorded=%d", allowance, remaining, prepared.MaxOutputTokens)
-				}
+				require.Greater(t, allowance, 32768, "allowance")
+				require.Less(t, allowance, 90000, "allowance")
+				require.LessOrEqual(t, allowance, remaining, "allowance")
+				require.LessOrEqual(t, remaining-allowance, 1, "allowance")
+				require.Equal(t, prepared.MaxOutputTokens, allowance, "allowance")
 				smaller, err := model.PrepareForSend(t.Context(), tc.client, model.PrepareForSendInput{
 					Context: modelcontext.Bundle{SystemPrompt: "Small setup context."},
 					Policy:  model.RequestPolicyFromCapabilities(caps),
@@ -119,17 +101,11 @@ func TestAdaptersProjectOutputLimitNoticeAfterPartialAssistant(t *testing.T) {
 						StopReason:         model.StopReasonMaxTokens,
 					},
 				}}
-				prepared, err := model.PrepareForSend(
-					context.Background(),
-					tc.client,
-					model.PrepareForSendInput{
-						Context: bundle,
-						Policy: model.RequestPolicy{
-							MaxOutputTokens: 64000,
-						},
-						ErrorSource: tc.name,
-					},
-				)
+				prepared, err := model.PrepareForSend(context.Background(), tc.client, model.PrepareForSendInput{
+					Context:     bundle,
+					Policy:      model.RequestPolicy{MaxOutputTokens: 64000},
+					ErrorSource: tc.name,
+				})
 				require.NoError(t, err)
 				var wire map[string]json.RawMessage
 				require.NoError(t, json.Unmarshal(prepared.Body, &wire))
@@ -152,21 +128,12 @@ func TestAdaptersProjectOutputLimitNoticeAfterPartialAssistant(t *testing.T) {
 				if strings.Contains(partial, "partial answer") {
 					wantAssistant = 1
 				}
-				if assistantCount != wantAssistant {
-					t.Fatalf("assistant messages=%d want=%d", assistantCount, wantAssistant)
-				}
+				require.Equal(t, wantAssistant, assistantCount, "assistant messages")
 				last := messages[len(messages)-1]
-				if last.Role != "user" || !strings.Contains(string(last.Content), "Automatic Omnara harness notice") {
-					t.Fatalf("last message=%+v", last)
-				}
-				if strings.Contains(
-					partial,
-					"partial answer",
-				) &&
-					!strings.Contains(
-						string(prepared.Body),
-						"partial answer",
-					) {
+				require.Equal(t, "user", last.Role, "last message=%+v", last)
+				require.Contains(t, string(last.Content), "Automatic Omnara harness notice", "last message=%+v", last)
+				if strings.Contains(partial, "partial answer") &&
+					!strings.Contains(string(prepared.Body), "partial answer") {
 					t.Fatal("partial answer lost")
 				}
 			})

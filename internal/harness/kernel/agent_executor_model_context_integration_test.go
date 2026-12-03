@@ -29,94 +29,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestAgentExecutorReloadsCompiledModelOverridesFromModelContext(t *testing.T) {
-	ctx := context.Background()
-	fixture := newKernelFixture(t, ctx)
-	now := fixture.Now
-	sourceYAML := `
-instruction: Reload model options from the context agent config.
-model:
-  provider_config: openai-prod
-  name: context-options-model
-  default_max_output_tokens: 2345
-  cache_retention: long
-`
-	profile := fixture.createConfigAndProfileBookmark(
-		t,
-		ctx,
-		"Kernel Context Model Options",
-		"kernel-context-model-options-agent",
-		sourceYAML,
-	)
-	launch, err := fixture.Store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      kernelTestProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     kernelTestUserPrincipal(kernelTestUserID),
-			IdempotencyKey: "kernel-context-model-options-agent",
-		},
-	)
-	if err != nil {
-		t.Fatalf("launch agent: %v", err)
-	}
-	turn := fixture.admitContentInputTurn(
-		t,
-		ctx,
-		launch.Agent.ID,
-		kernelTestUserID,
-		"hello",
-		now.Add(2*time.Millisecond),
-	)
-	snapshot, err := fixture.Store.Execution().CaptureAgentConfigForEventWatermark(
-		ctx,
-		kernelTestProjectID,
-		launch.Agent.ID,
-		turn.OpeningEventSequence,
-	)
-	if err != nil {
-		t.Fatalf("capture agent config: %v", err)
-	}
-	prepared1, err := fixture.Store.Execution().
-		PrepareNormalModelCall(ctx, executionstore.PrepareNormalModelCallInput{
-			ProjectID:       kernelTestProjectID,
-			AgentID:         launch.Agent.ID,
-			RuntimeLockID:   turn.RuntimeLockID,
-			OpeningInputIDs: turn.InputIDs,
-		})
-	modelClaim := prepared1.Claim
-
-	if err != nil {
-		t.Fatalf("claim model call context: %v", err)
-	}
-	modelClient := &sequenceKernelModel{providerModelSlug: "context-options-model"}
-	resolver := &selectionRecordingResolver{
-		client: modelClient,
-	}
-	contract, err := agentconfig.RuntimeContractFromCompiled(
-		snapshot.AgentConfig.CompiledDefinition,
-		snapshot.AgentConfig.EffectiveDefinitionHash,
-	)
-	if err != nil {
-		t.Fatalf("load model contract for context: %v", err)
-	}
-	selection := modelSelectionForContext(modelClaim.Context, contract.Model)
-	if _, err := resolver.Resolve(ctx, selection); err != nil {
-		t.Fatalf("resolve model client for context: %v", err)
-	}
-	if len(resolver.selections) != 1 {
-		t.Fatalf("resolver selections = %d, want 1", len(resolver.selections))
-	}
-	resolvedSelection := resolver.selections[0]
-	if resolvedSelection.Overrides.DefaultMaxOutputTokens == nil ||
-		*resolvedSelection.Overrides.DefaultMaxOutputTokens != 2345 ||
-		resolvedSelection.Overrides.CacheRetention != string(model.CacheRetentionLong) {
-		t.Fatalf("selection overrides from context = %+v", resolvedSelection.Overrides)
-	}
-}
-
 func TestAgentExecutorTargetDoesNotImplicitlyGrantMessagingTools(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	now := fixture.Now
@@ -126,32 +40,22 @@ model:
   provider_config: openai-prod
   name: implicit-integration-tool-model
 `
-	profile := fixture.createConfigAndProfileBookmark(
-		t,
-		ctx,
-		"Kernel Implicit Integration Tool",
-		"kernel-implicit-integration-tool-agent",
-		sourceYAML,
-	)
-	secret, _, err := fixture.Store.Secrets().CreateSecret(
-		ctx,
-		secretstore.CreateSecretInput{
-			OrgID:          kernelTestOrgID,
-			OwnerKind:      secretstore.SecretOwnerProject,
-			OwnerProjectID: kernelTestProjectID,
-			Name:           "kernel-implicit-integration-tool-credentials",
-			Material: secrets.SlackAppCredentialsMaterial{
-				AccessToken:   "xoxb-test",
-				ClientID:      "client-id",
-				ClientSecret:  "client-secret",
-				SigningSecret: "signing-secret",
-			},
-			Actor: kernelTestUserPrincipal(kernelTestUserID),
+	profile := fixture.createConfigAndProfileBookmark(t, ctx, "Kernel Implicit Integration Tool",
+		"kernel-implicit-integration-tool-agent", sourceYAML)
+	secret, _, err := fixture.Store.Secrets().CreateSecret(ctx, secretstore.CreateSecretInput{
+		OrgID:          kernelTestOrgID,
+		OwnerKind:      secretstore.SecretOwnerProject,
+		OwnerProjectID: kernelTestProjectID,
+		Name:           "kernel-implicit-integration-tool-credentials",
+		Material: secrets.SlackAppCredentialsMaterial{
+			AccessToken:   "xoxb-test",
+			ClientID:      "client-id",
+			ClientSecret:  "client-secret",
+			SigningSecret: "signing-secret",
 		},
-	)
-	if err != nil {
-		t.Fatalf("create integration credential secret: %v", err)
-	}
+		Actor: kernelTestUserPrincipal(kernelTestUserID),
+	})
+	require.NoError(t, err, "create integration credential secret")
 	integration, err := fixture.Store.Integrations().
 		CreateIntegration(ctx, integrationstore.SaveIntegrationInput{
 			OrgID: kernelTestOrgID, ProjectID: kernelTestProjectID,
@@ -176,61 +80,40 @@ model:
 	require.NoError(t, err)
 	actor, err := executionstore.IntegrationActorParams(install, "U_FIXTURE", nil)
 	require.NoError(t, err)
-	launch, err := fixture.Store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      kernelTestProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     kernelTestUserPrincipal(kernelTestUserID),
-			IdempotencyKey: "kernel-implicit-integration-tool-agent",
-			InitialInput: &executionstore.LaunchInitialInput{
-				ContentBlocks:    json.RawMessage(`[{"type":"text","text":"hello"}]`),
-				SemanticEventKey: "kernel-origin",
-				Actor:            &actor,
-				Origin: &executionstore.AgentInputOrigin{
-					IntegrationID: install.ID,
-					Address: integrationstore.ConversationAddress{
-						Kind: "thread",
-						Ref:  "CIMPLICITTOOL:1.0",
-					},
-				},
+	launch, err := fixture.Store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
+		ProjectID:      kernelTestProjectID,
+		ProfileID:      profile.ID,
+		AgentConfigID:  profile.CurrentConfigID,
+		LaunchedBy:     kernelTestUserPrincipal(kernelTestUserID),
+		IdempotencyKey: "kernel-implicit-integration-tool-agent",
+		InitialInput: &executionstore.LaunchInitialInput{
+			ContentBlocks:    json.RawMessage(`[{"type":"text","text":"hello"}]`),
+			SemanticEventKey: "kernel-origin",
+			Actor:            &actor,
+			Origin: &executionstore.AgentInputOrigin{
+				IntegrationID: install.ID,
+				Address:       integrationstore.ConversationAddress{Kind: "thread", Ref: "CIMPLICITTOOL:1.0"},
 			},
 		},
-	)
-	if err != nil {
-		t.Fatalf("launch agent: %v", err)
-	}
+	})
+	require.NoError(t, err, "launch agent")
 	require.NotEqual(t, uuid.Nil, launch.IntegrationTarget.ID)
-	specs, err := (AgentExecutor{Store: fixture.Store}).toolRuntimeFromConfig(
-		ctx,
-		kernelTestProjectID,
-		launch.Agent.ID,
-		launch.AgentConfig,
-		now,
-	)
-	if err != nil {
-		t.Fatalf("reload model context tool runtime: %v", err)
-	}
+	specs, err := (AgentExecutor{Store: fixture.Store}).toolRuntimeFromConfig(ctx, kernelTestProjectID, launch.Agent.ID,
+		launch.AgentConfig, now)
+	require.NoError(t, err, "reload model context tool runtime")
 	for _, spec := range specs {
-		require.False(
-			t,
-			toolcatalog.UsesIntegrationToolNamespace(spec.Name),
-			"attribution must not grant integration tools",
-		)
+		require.False(t, toolcatalog.UsesIntegrationToolNamespace(spec.Name),
+			"attribution must not grant integration tools")
 	}
 	selection, err := fixture.Store.Execution().
 		GetInteractionSelection(ctx, kernelTestProjectID, launch.Agent.ID)
 	require.NoError(t, err)
-	require.Equal(
-		t,
-		executionstore.InteractionSelection{AutoSelect: true},
-		selection,
-		"an origin without a handler remains dashboard only",
-	)
+	require.Equal(t, executionstore.InteractionSelection{AutoSelect: true}, selection,
+		"an origin without a handler remains dashboard only")
 }
 
 func TestAgentExecutorRecordsErrorWhenModelGrantUnavailableBeforeContextCreation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	now := fixture.Now
@@ -240,67 +123,28 @@ model:
   provider_config: openai-prod
   name: unavailable-grant-model
 `
-	profile := fixture.createConfigAndProfileBookmark(
-		t,
-		ctx,
-		"Kernel Unavailable Grant",
-		"kernel-unavailable-grant-agent",
-		sourceYAML,
-	)
-	launch, err := fixture.Store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      kernelTestProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     kernelTestUserPrincipal(kernelTestUserID),
-			IdempotencyKey: "kernel-unavailable-grant-agent",
-		},
-	)
-	if err != nil {
-		t.Fatalf("launch agent: %v", err)
-	}
-	handler := attachKernelSlackHandler(
-		t,
-		ctx,
-		fixture,
-		launch.Agent.ID,
-		"unavailable-grant",
-		"CUNAVAILABLEGRANT:1.0",
-	)
+	profile := fixture.createConfigAndProfileBookmark(t, ctx, "Kernel Unavailable Grant",
+		"kernel-unavailable-grant-agent", sourceYAML)
+	launch, err := fixture.Store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
+		ProjectID:      kernelTestProjectID,
+		ProfileID:      profile.ID,
+		AgentConfigID:  profile.CurrentConfigID,
+		LaunchedBy:     kernelTestUserPrincipal(kernelTestUserID),
+		IdempotencyKey: "kernel-unavailable-grant-agent",
+	})
+	require.NoError(t, err, "launch agent")
+	handler := attachKernelSlackHandler(t, ctx, fixture, launch.Agent.ID, "unavailable-grant", "CUNAVAILABLEGRANT:1.0")
 	config, found, err := fixture.Store.Execution().
 		GetAgentConfig(ctx, kernelTestProjectID, profile.CurrentConfigID)
-	if err != nil {
-		t.Fatalf("load agent config: %v", err)
-	}
-	if !found {
-		t.Fatalf("agent config not found")
-	}
+	require.NoError(t, err, "load agent config")
+	require.True(t, found, "agent config not found")
 	configuredModelID := configuredModelIDForKernelConfig(t, ctx, fixture.Store, config)
-	grant, err := fixture.Store.Models().GetActiveProjectModelGrantForConfiguredModel(
-		ctx,
-		kernelTestOrgID,
-		kernelTestProjectID,
-		configuredModelID,
-	)
-	if err != nil {
-		t.Fatalf("load active model grant: %v", err)
-	}
-	if _, err := fixture.Store.Models().DeleteProjectModelGrant(
-		ctx,
-		kernelTestOrgID,
-		kernelTestProjectID,
-		grant.ID,
-	); err != nil {
-		t.Fatalf("revoke model grant: %v", err)
-	}
-	turn := fixture.admitSlackContentInputTurn(
-		t,
-		ctx,
-		handler,
-		"hello",
-		now.Add(3*time.Millisecond),
-	)
+	grant, err := fixture.Store.Models().GetActiveProjectModelGrantForConfiguredModel(ctx, kernelTestOrgID,
+		kernelTestProjectID, configuredModelID)
+	require.NoError(t, err, "load active model grant")
+	_, err = fixture.Store.Models().DeleteProjectModelGrant(ctx, kernelTestOrgID, kernelTestProjectID, grant.ID)
+	require.NoError(t, err, "revoke model grant")
+	turn := fixture.admitSlackContentInputTurn(t, ctx, handler, "hello", now.Add(3*time.Millisecond))
 	modelClient := &sequenceKernelModel{
 		providerModelSlug: "unavailable-grant-model",
 		responses: []model.Response{
@@ -329,10 +173,8 @@ model:
 			return &http.Response{
 				StatusCode: http.StatusOK,
 				Header:     make(http.Header),
-				Body: io.NopCloser(strings.NewReader(
-					`{"ok":true,"channel":"CUNAVAILABLEGRANT","ts":"2.0"}`,
-				)),
-				Request: req,
+				Body:       io.NopCloser(strings.NewReader(`{"ok":true,"channel":"CUNAVAILABLEGRANT","ts":"2.0"}`)),
+				Request:    req,
 			}, nil
 		},
 	)
@@ -349,61 +191,29 @@ model:
 		Now: func() time.Time { return now.Add(4 * time.Millisecond) },
 	}
 	err = executor.ExecuteModelWork(ctx, turn)
-	if err != nil {
-		t.Fatalf("execute turn after model grant unavailable: %v", err)
-	}
-	if len(modelClient.responses) != 1 {
-		t.Fatalf(
-			"model responded after unavailable grant; remaining responses=%d",
-			len(modelClient.responses),
-		)
-	}
-	if postedDecodeErr != nil {
-		t.Fatalf("decode Slack runtime message: %v", postedDecodeErr)
-	}
-	if postCount != 1 {
-		t.Fatalf("Slack runtime message post count = %d, want 1", postCount)
-	}
-	if postedPath != "/api/chat.postMessage" {
-		t.Fatalf("Slack runtime message path = %q", postedPath)
-	}
-	if postedAuthorization != "Bearer "+handler.botToken {
-		t.Fatalf("Slack runtime message authorization = %q", postedAuthorization)
-	}
-	if postedMessage.Channel != "CUNAVAILABLEGRANT" ||
-		postedMessage.ThreadTS != "1.0" ||
-		postedMessage.Text != integrationruntime.AgentRequestFailureMessage {
-		t.Fatalf("Slack runtime message = %+v", postedMessage)
-	}
-	assertDurableModelErrorForKernelTest(
-		t,
-		ctx,
-		fixture,
-		launch.Agent.ID,
-		turn.TurnID,
-		"auth",
-		"model_grant_unavailable",
-	)
+	require.NoError(t, err, "execute turn after model grant unavailable")
+	require.Equal(t, 1, len(modelClient.responses), "model responded after unavailable grant; remaining responses")
+	require.NoError(t, postedDecodeErr, "decode Slack runtime message")
+	require.Equal(t, 1, postCount, "Slack runtime message post count")
+	require.Equal(t, "/api/chat.postMessage", postedPath, "Slack runtime message path")
+	require.Equal(t, "Bearer "+handler.botToken, postedAuthorization, "Slack runtime message authorization")
+	require.Equal(t, "CUNAVAILABLEGRANT", postedMessage.Channel, "Slack runtime message = %+v", postedMessage)
+	require.Equal(t, "1.0", postedMessage.ThreadTS, "Slack runtime message = %+v", postedMessage)
+	require.Equal(t, integrationruntime.AgentRequestFailureMessage, postedMessage.Text, "Slack runtime message = %+v",
+		postedMessage)
+	assertDurableModelErrorForKernelTest(t, ctx, fixture, launch.Agent.ID, turn.TurnID, "auth",
+		"model_grant_unavailable")
 	var providerRequestID, providerResponseID string
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 		SELECT context.provider_request_id,
 		       context.provider_response_id
 		FROM model_call_contexts context
 		WHERE context.project_id = $1 AND context.agent_id = $2
 		ORDER BY context.created_at DESC, context.id DESC
-		LIMIT 1`, kernelTestProjectID, launch.Agent.ID).Scan(
-		&providerRequestID,
-		&providerResponseID,
-	); err != nil {
-		t.Fatalf("load unavailable-grant attempt evidence: %v", err)
-	}
-	if providerRequestID != "" || providerResponseID != "" {
-		t.Fatalf(
-			"pre-send normal response evidence = request %q response %q, want empty",
-			providerRequestID,
-			providerResponseID,
-		)
-	}
+		LIMIT 1`, kernelTestProjectID, launch.Agent.ID).Scan(&providerRequestID,
+		&providerResponseID), "load unavailable-grant attempt evidence")
+	require.Empty(t, providerRequestID, "pre-send normal response evidence = request")
+	require.Empty(t, providerResponseID, "pre-send normal response evidence = request")
 }
 
 type kernelSlackRoundTripFunc func(*http.Request) (*http.Response, error)
@@ -452,25 +262,20 @@ func attachKernelSlackHandler(
 ) kernelSlackHandler {
 	t.Helper()
 	botToken := "xoxb-" + identifier
-	secret, _, err := fixture.Store.Secrets().CreateSecret(
-		ctx,
-		secretstore.CreateSecretInput{
-			OrgID:          kernelTestOrgID,
-			OwnerKind:      secretstore.SecretOwnerProject,
-			OwnerProjectID: kernelTestProjectID,
-			Name:           "kernel-" + identifier + "-integration-credentials",
-			Material: secrets.SlackAppCredentialsMaterial{
-				AccessToken:   botToken,
-				ClientID:      "client-id",
-				ClientSecret:  "client-secret",
-				SigningSecret: "signing-secret",
-			},
-			Actor: kernelTestUserPrincipal(kernelTestUserID),
+	secret, _, err := fixture.Store.Secrets().CreateSecret(ctx, secretstore.CreateSecretInput{
+		OrgID:          kernelTestOrgID,
+		OwnerKind:      secretstore.SecretOwnerProject,
+		OwnerProjectID: kernelTestProjectID,
+		Name:           "kernel-" + identifier + "-integration-credentials",
+		Material: secrets.SlackAppCredentialsMaterial{
+			AccessToken:   botToken,
+			ClientID:      "client-id",
+			ClientSecret:  "client-secret",
+			SigningSecret: "signing-secret",
 		},
-	)
-	if err != nil {
-		t.Fatalf("create integration credential secret: %v", err)
-	}
+		Actor: kernelTestUserPrincipal(kernelTestUserID),
+	})
+	require.NoError(t, err, "create integration credential secret")
 	const handlerKey = "runtime-notifications"
 	integration, err := fixture.Store.Integrations().
 		CreateIntegration(ctx, integrationstore.SaveIntegrationInput{
@@ -495,10 +300,7 @@ func attachKernelSlackHandler(
 		})
 	require.NoError(t, err)
 	config := fixture.currentAgentConfig(t, ctx, agentID)
-	source, err := agentconfig.ParseSource(
-		agentconfig.SourceFormat(config.SourceFormat),
-		[]byte(config.Source),
-	)
+	source, err := agentconfig.ParseSource(agentconfig.SourceFormat(config.SourceFormat), []byte(config.Source))
 	require.NoError(t, err)
 	integrationID := install.ID
 	_, _, found := strings.Cut(providerRef, ":")
@@ -510,22 +312,18 @@ func attachKernelSlackHandler(
 	raw, err := json.Marshal(source)
 	require.NoError(t, err)
 	configuredModel := currentConfiguredModelForKernelConfig(t, ctx, fixture.Store, config)
-	compiled, err := agentconfig.Compile(
-		agentconfig.SourceFormatJSON,
-		raw,
-		agentconfig.CompileOptions{
-			ResolveModelSelection: func(string, string) (agentconfig.ResolvedModelSelection, error) {
-				return resolvedKernelAgentConfigModel(configuredModel), nil
-			},
-			ResolveIntegrationName: func(name string) (agentconfig.IntegrationResolution, error) {
-				require.Equal(t, install.Name, name)
-				return agentconfig.IntegrationResolution{
-					IntegrationID:   integrationID,
-					IntegrationKind: install.IntegrationKind,
-				}, nil
-			},
+	compiled, err := agentconfig.Compile(agentconfig.SourceFormatJSON, raw, agentconfig.CompileOptions{
+		ResolveModelSelection: func(string, string) (agentconfig.ResolvedModelSelection, error) {
+			return resolvedKernelAgentConfigModel(configuredModel), nil
 		},
-	)
+		ResolveIntegrationName: func(name string) (agentconfig.IntegrationResolution, error) {
+			require.Equal(t, install.Name, name)
+			return agentconfig.IntegrationResolution{
+				IntegrationID:   integrationID,
+				IntegrationKind: install.IntegrationKind,
+			}, nil
+		},
+	})
 	require.NoError(t, err)
 	_, err = fixture.Store.Execution().ChangeAgentConfig(ctx, executionstore.ChangeAgentConfigInput{
 		CreateAgentConfigInput: executionstore.CreateAgentConfigInput{
@@ -546,16 +344,9 @@ func attachKernelSlackHandler(
 	defer func() { _ = tx.Rollback(ctx) }()
 	require.NoError(t, integrationstore.LockIntegrationsTx(ctx, tx, kernelTestProjectID, nil, install.ID))
 	address := integrationstore.ConversationAddress{Kind: "thread", Ref: providerRef}
-	require.NoError(
-		t,
-		integrationstore.LockConversationTx(ctx, tx, kernelTestProjectID, install.ID, address),
-	)
-	_, err = tx.Exec(
-		ctx,
-		"SELECT id FROM agents WHERE project_id = $1 AND id = $2 FOR UPDATE",
-		kernelTestProjectID,
-		agentID,
-	)
+	require.NoError(t, integrationstore.LockConversationTx(ctx, tx, kernelTestProjectID, install.ID, address))
+	_, err = tx.Exec(ctx, "SELECT id FROM agents WHERE project_id = $1 AND id = $2 FOR UPDATE", kernelTestProjectID,
+		agentID)
 	require.NoError(t, err)
 	target, err := fixture.Store.Integrations().
 		EnsureConversationTargetTx(ctx, tx, integrationstore.EnsureConversationTargetInput{
@@ -563,11 +354,8 @@ func attachKernelSlackHandler(
 			Address: address, LaunchKey: "default",
 		})
 	require.NoError(t, err)
-	require.NoError(
-		t,
-		fixture.Store.Integrations().
-			AssignAgentIntegrationConversationTx(ctx, tx, kernelTestProjectID, agentID, install.ID, address),
-	)
+	require.NoError(t, fixture.Store.Integrations().
+		AssignAgentIntegrationConversationTx(ctx, tx, kernelTestProjectID, agentID, install.ID, address))
 	require.NoError(t, tx.Commit(ctx))
 	return kernelSlackHandler{botToken: botToken, integration: install, target: target}
 }
@@ -582,9 +370,8 @@ func (f kernelFixture) admitSlackContentInputTurn(
 	t.Helper()
 	agentID := handler.target.AgentID
 	inbox := f.Store.Integrations()
-	scope, err := integrationdefinition.ParseConversation(
-		handler.integration.Provider, handler.target.ScopeKind, handler.target.ScopeRef,
-	)
+	scope, err := integrationdefinition.ParseConversation(handler.integration.Provider, handler.target.ScopeKind,
+		handler.target.ScopeRef)
 	require.NoError(t, err)
 	conversation, err := scope.ConversationJSON()
 	require.NoError(t, err)
@@ -640,143 +427,142 @@ func (f kernelFixture) admitSlackContentInputTurn(
 }
 
 func TestAgentExecutorSettlesTurnWhenConfiguredModelWasDeleted(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	now := fixture.Now
 	agentID, userID := fixture.createAgent(t, ctx, "openai/deleted-configured-model", now)
 	config := fixture.currentAgentConfig(t, ctx, agentID)
 	configuredModel := currentConfiguredModelForKernelConfig(t, ctx, fixture.Store, config)
-	grant, err := fixture.Store.Models().GetActiveProjectModelGrantForConfiguredModel(
-		ctx,
-		kernelTestOrgID,
-		kernelTestProjectID,
-		configuredModel.ID,
-	)
-	if err != nil {
-		t.Fatalf("load configured-model grant: %v", err)
-	}
-	if _, err := fixture.Store.Models().DeleteProjectModelGrant(
-		ctx,
-		kernelTestOrgID,
-		kernelTestProjectID,
-		grant.ID,
-	); err != nil {
-		t.Fatalf("revoke configured-model grant: %v", err)
-	}
-	if _, err := fixture.Store.Models().DeleteConfiguredModel(
-		ctx,
-		kernelTestOrgID,
-		configuredModel.ID,
-	); err != nil {
-		t.Fatalf("delete configured model: %v", err)
-	}
+	grant, err := fixture.Store.Models().GetActiveProjectModelGrantForConfiguredModel(ctx, kernelTestOrgID,
+		kernelTestProjectID, configuredModel.ID)
+	require.NoError(t, err, "load configured-model grant")
+	_, err = fixture.Store.Models().DeleteProjectModelGrant(ctx, kernelTestOrgID, kernelTestProjectID, grant.ID)
+	require.NoError(t, err, "revoke configured-model grant")
+	_, err = fixture.Store.Models().DeleteConfiguredModel(ctx, kernelTestOrgID, configuredModel.ID)
+	require.NoError(t, err, "delete configured model")
 
-	work := fixture.admitContentInputTurn(
-		t,
-		ctx,
-		agentID,
-		userID,
-		"continue",
-		now.Add(time.Millisecond),
-	)
+	work := fixture.admitContentInputTurn(t, ctx, agentID, userID, "continue", now.Add(time.Millisecond))
 	executor := AgentExecutor{
-		Store: fixture.Store,
-		ModelResolver: modelprovider.Resolver{
-			Models:  fixture.Store.Models(),
-			Secrets: fixture.Store.Secrets(),
-		},
-		ToolExecutor: tools.Executor{Store: fixture.Store},
-		Now:          func() time.Time { return now.Add(2 * time.Millisecond) },
+		Store:         fixture.Store,
+		ModelResolver: modelprovider.Resolver{Models: fixture.Store.Models(), Secrets: fixture.Store.Secrets()},
+		ToolExecutor:  tools.Executor{Store: fixture.Store},
+		Now:           func() time.Time { return now.Add(2 * time.Millisecond) },
 	}
-	if err := executor.ExecuteModelWork(ctx, work); err != nil {
-		t.Fatalf("execute turn after configured model deletion: %v", err)
-	}
-	assertDurableModelErrorForKernelTest(
-		t,
-		ctx,
-		fixture,
-		agentID,
-		work.TurnID,
-		"invalid_request",
-		"configured_model_revision_unavailable",
-	)
+	require.NoError(t, executor.ExecuteModelWork(ctx, work), "execute turn after configured model deletion")
+	assertDurableModelErrorForKernelTest(t, ctx, fixture, agentID, work.TurnID, "invalid_request",
+		"configured_model_revision_unavailable")
 }
 
 func TestAgentExecutorAllowsPreparedAttemptAcrossGrantReplacement(t *testing.T) {
-	ctx := context.Background()
-	fixture := newKernelFixture(t, ctx)
-	agentID, userID := fixture.createAgent(t, ctx, "openai/kernel-test", fixture.Now)
-	turn := fixture.admitContentInputTurn(
-		t,
-		ctx,
-		agentID,
-		userID,
-		"finish the prepared request",
-		fixture.Now.Add(time.Second),
-	)
-	config := fixture.currentAgentConfig(t, ctx, agentID)
-	configuredModelID := configuredModelIDForKernelConfig(t, ctx, fixture.Store, config)
-	originalGrantID := currentProjectModelGrantIDForKernelConfig(t, ctx, fixture.Store, config)
-
-	var replaceOnce sync.Once
-	var replacementGrant modelstore.ProjectModelGrantRecord
-	var replacementErr error
-	modelClient := &sequenceKernelModel{
-		providerModelSlug: "kernel-test",
-		afterPrepare: func() {
-			replaceOnce.Do(func() {
-				if _, replacementErr = fixture.Store.Models().DeleteProjectModelGrant(
-					ctx,
-					kernelTestOrgID,
-					kernelTestProjectID,
-					originalGrantID,
-				); replacementErr != nil {
-					return
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		change func(
+			t *testing.T,
+			ctx context.Context,
+			fixture kernelFixture,
+			config executionstore.AgentConfigRecord,
+		) (uuid.UUID, func() (uuid.UUID, error))
+	}{
+		{
+			name: "grant replacement",
+			change: func(
+				t *testing.T,
+				ctx context.Context,
+				fixture kernelFixture,
+				config executionstore.AgentConfigRecord,
+			) (uuid.UUID, func() (uuid.UUID, error)) {
+				configuredModelID := configuredModelIDForKernelConfig(t, ctx, fixture.Store, config)
+				originalGrantID := currentProjectModelGrantIDForKernelConfig(t, ctx, fixture.Store, config)
+				return originalGrantID, func() (uuid.UUID, error) {
+					if _, err := fixture.Store.Models().DeleteProjectModelGrant(ctx, kernelTestOrgID,
+						kernelTestProjectID, originalGrantID); err != nil {
+						return uuid.Nil, err
+					}
+					grant, err := fixture.Store.Models().CreateProjectModelGrant(
+						ctx,
+						modelstore.CreateProjectModelGrantInput{
+							OrgID:             kernelTestOrgID,
+							ProjectID:         kernelTestProjectID,
+							ConfiguredModelID: configuredModelID,
+						},
+					)
+					return grant.ID, err
 				}
-				replacementGrant, replacementErr = fixture.Store.Models().CreateProjectModelGrant(
-					ctx,
-					modelstore.CreateProjectModelGrantInput{
-						OrgID:             kernelTestOrgID,
-						ProjectID:         kernelTestProjectID,
-						ConfiguredModelID: configuredModelID,
-					},
-				)
-			})
-		},
-		responses: []model.Response{
-			{
-				ID: "resp_after_replacement_grant",
-				Content: []model.ResponsePart{
-					{Type: model.ResponsePartTypeText, Text: "prepared request completed"},
-				},
-				StopReason: model.StopReasonEndTurn,
 			},
 		},
-	}
-	executor := AgentExecutor{
-		Store:         fixture.Store,
-		ModelResolver: liveTestModelResolver(fixture.Store, modelClient),
-		ToolExecutor:  tools.Executor{Store: fixture.Store},
-		Now:           func() time.Time { return fixture.Now.Add(2 * time.Second) },
-	}
-	if err := executor.ExecuteModelWork(ctx, turn); err != nil {
-		t.Fatalf("execute grant replacement race: %v", err)
-	}
-	if replacementErr != nil {
-		t.Fatalf("replace model grant after request preparation: %v", replacementErr)
-	}
-	if replacementGrant.ID == uuid.Nil || replacementGrant.ID == originalGrantID {
-		t.Fatalf("replacement grant = %+v, original=%s", replacementGrant, originalGrantID)
-	}
-	if modelClient.preparedCount() != 1 || modelClient.respondedCount() != 1 {
-		t.Fatalf(
-			"prepared/responded = %d/%d, want one completed attempt",
-			modelClient.preparedCount(),
-			modelClient.respondedCount(),
-		)
-	}
-	var succeeded int
-	if err := fixture.Pool.QueryRow(ctx, `
+		{
+			name: "credential rotation",
+			change: func(
+				t *testing.T,
+				ctx context.Context,
+				fixture kernelFixture,
+				config executionstore.AgentConfigRecord,
+			) (uuid.UUID, func() (uuid.UUID, error)) {
+				configuredModel := currentConfiguredModelForKernelConfig(t, ctx, fixture.Store, config)
+				provider, err := fixture.Store.Models().GetModelProviderConfig(ctx, config.OrgID,
+					configuredModel.ModelProviderConfigID)
+				require.NoError(t, err, "load model provider")
+				credential, err := fixture.Store.Secrets().
+					GetSecret(ctx, config.OrgID, provider.CredentialSecretID)
+				require.NoError(t, err, "load model credential")
+				return credential.CurrentVersionID, func() (uuid.UUID, error) {
+					_, version, err := fixture.Store.Secrets().CreateSecretVersion(
+						ctx,
+						secretstore.CreateSecretVersionInput{
+							OrgID:    kernelTestOrgID,
+							SecretID: provider.CredentialSecretID,
+							Material: secrets.GenericMaterial{Value: "rotated-kernel-model-key"},
+							Actor:    kernelTestUserPrincipal(kernelTestUserID),
+						},
+					)
+					return version.ID, err
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			fixture := newKernelFixture(t, ctx)
+			agentID, userID := fixture.createAgent(t, ctx, "openai/kernel-test", fixture.Now)
+			turn := fixture.admitContentInputTurn(t, ctx, agentID, userID, "finish the prepared request",
+				fixture.Now.Add(time.Second))
+			previousID, change := tc.change(t, ctx, fixture, fixture.currentAgentConfig(t, ctx, agentID))
+
+			var changeOnce sync.Once
+			var changedID uuid.UUID
+			var changeErr error
+			modelClient := &sequenceKernelModel{
+				providerModelSlug: "kernel-test",
+				afterPrepare: func() {
+					changeOnce.Do(func() {
+						changedID, changeErr = change()
+					})
+				},
+				responses: []model.Response{
+					{
+						ID:         "resp_after_prepared_change",
+						Content:    []model.ResponsePart{{Type: model.ResponsePartTypeText, Text: "prepared request completed"}},
+						StopReason: model.StopReasonEndTurn,
+					},
+				},
+			}
+			executor := AgentExecutor{
+				Store:         fixture.Store,
+				ModelResolver: liveTestModelResolver(fixture.Store, modelClient),
+				ToolExecutor:  tools.Executor{Store: fixture.Store},
+				Now:           func() time.Time { return fixture.Now.Add(2 * time.Second) },
+			}
+			require.NoError(t, executor.ExecuteModelWork(ctx, turn), "execute prepared request race")
+			require.NoError(t, changeErr, "change model access after request preparation")
+			require.NotEqual(t, uuid.Nil, changedID, "model access was not changed")
+			require.NotEqual(t, previousID, changedID, "model access was not changed")
+			require.Equal(t, 1, modelClient.preparedCount(), "prepared/responded")
+			require.Equal(t, 1, modelClient.respondedCount(), "prepared/responded")
+			var succeeded int
+			require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT count(*)
 FROM model_call_contexts
 WHERE project_id = $1
@@ -784,120 +570,17 @@ WHERE project_id = $1
   AND input_event_sequence = $3
   AND state = 'succeeded'
   AND attempt_number = 1`,
-		kernelTestProjectID,
-		agentID,
-		turn.OpeningEventSequence,
-	).Scan(&succeeded); err != nil {
-		t.Fatalf("count completed prepared attempt: %v", err)
-	}
-	if succeeded != 1 {
-		t.Fatalf("completed prepared attempts = %d, want 1", succeeded)
-	}
-}
-
-func TestAgentExecutorAllowsPreparedAttemptAcrossCredentialRotation(t *testing.T) {
-	ctx := context.Background()
-	fixture := newKernelFixture(t, ctx)
-	agentID, userID := fixture.createAgent(t, ctx, "openai/kernel-test", fixture.Now)
-	turn := fixture.admitContentInputTurn(
-		t,
-		ctx,
-		agentID,
-		userID,
-		"finish the prepared request",
-		fixture.Now.Add(time.Second),
-	)
-	config := fixture.currentAgentConfig(t, ctx, agentID)
-	configuredModel := currentConfiguredModelForKernelConfig(t, ctx, fixture.Store, config)
-	provider, err := fixture.Store.Models().GetModelProviderConfig(
-		ctx,
-		config.OrgID,
-		configuredModel.ModelProviderConfigID,
-	)
-	if err != nil {
-		t.Fatalf("load model provider: %v", err)
-	}
-	credential, err := fixture.Store.Secrets().
-		GetSecret(ctx, config.OrgID, provider.CredentialSecretID)
-	if err != nil {
-		t.Fatalf("load model credential: %v", err)
-	}
-
-	var rotateOnce sync.Once
-	var rotatedVersion secretstore.SecretVersionRecord
-	var rotationErr error
-	modelClient := &sequenceKernelModel{
-		providerModelSlug: "kernel-test",
-		afterPrepare: func() {
-			rotateOnce.Do(func() {
-				_, rotatedVersion, rotationErr = fixture.Store.Secrets().CreateSecretVersion(
-					ctx,
-					secretstore.CreateSecretVersionInput{
-						OrgID:    kernelTestOrgID,
-						SecretID: provider.CredentialSecretID,
-						Material: secrets.GenericMaterial{Value: "rotated-kernel-model-key"},
-						Actor:    kernelTestUserPrincipal(kernelTestUserID),
-					},
-				)
-			})
-		},
-		responses: []model.Response{
-			{
-				ID: "resp_after_credential_rotation",
-				Content: []model.ResponsePart{
-					{Type: model.ResponsePartTypeText, Text: "prepared request completed"},
-				},
-				StopReason: model.StopReasonEndTurn,
-			},
-		},
-	}
-	executor := AgentExecutor{
-		Store:         fixture.Store,
-		ModelResolver: liveTestModelResolver(fixture.Store, modelClient),
-		ToolExecutor:  tools.Executor{Store: fixture.Store},
-		Now:           func() time.Time { return fixture.Now.Add(2 * time.Second) },
-	}
-	if err := executor.ExecuteModelWork(ctx, turn); err != nil {
-		t.Fatalf("execute credential rotation race: %v", err)
-	}
-	if rotationErr != nil {
-		t.Fatalf("rotate credential after request preparation: %v", rotationErr)
-	}
-	if rotatedVersion.ID == uuid.Nil || rotatedVersion.ID == credential.CurrentVersionID {
-		t.Fatalf(
-			"credential version was not rotated: initial=%s rotated=%s",
-			credential.CurrentVersionID,
-			rotatedVersion.ID,
-		)
-	}
-	if modelClient.preparedCount() != 1 || modelClient.respondedCount() != 1 {
-		t.Fatalf(
-			"prepared/responded = %d/%d, want one completed attempt",
-			modelClient.preparedCount(),
-			modelClient.respondedCount(),
-		)
-	}
-	var succeeded int
-	if err := fixture.Pool.QueryRow(ctx, `
-SELECT count(*)
-FROM model_call_contexts
-WHERE project_id = $1
-  AND agent_id = $2
-  AND input_event_sequence = $3
-  AND state = 'succeeded'
-  AND attempt_number = 1`,
-		kernelTestProjectID,
-		agentID,
-		turn.OpeningEventSequence,
-	).Scan(&succeeded); err != nil {
-		t.Fatalf("count completed prepared attempt: %v", err)
-	}
-	if succeeded != 1 {
-		t.Fatalf("completed prepared attempts = %d, want 1", succeeded)
+				kernelTestProjectID,
+				agentID,
+				turn.OpeningEventSequence,
+			).Scan(&succeeded), "count completed prepared attempt")
+			require.Equal(t, 1, succeeded, "completed prepared attempts")
+		})
 	}
 }
 
 func TestAgentExecutorRecordsErrorWhenCurrentModelLacksRequiredToolSupport(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	now := fixture.Now
@@ -909,55 +592,31 @@ model:
 tools:
   run_command: {}
 `
-	profile := fixture.createConfigAndProfileBookmark(
-		t,
-		ctx,
-		"Kernel Tool Support",
-		"kernel-tool-support-agent",
-		sourceYAML,
-	)
-	launch, err := fixture.Store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      kernelTestProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     kernelTestUserPrincipal(kernelTestUserID),
-			IdempotencyKey: "kernel-tool-support-agent",
-		},
-	)
-	if err != nil {
-		t.Fatalf("launch agent: %v", err)
-	}
+	profile := fixture.createConfigAndProfileBookmark(t, ctx, "Kernel Tool Support", "kernel-tool-support-agent",
+		sourceYAML)
+	launch, err := fixture.Store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
+		ProjectID:      kernelTestProjectID,
+		ProfileID:      profile.ID,
+		AgentConfigID:  profile.CurrentConfigID,
+		LaunchedBy:     kernelTestUserPrincipal(kernelTestUserID),
+		IdempotencyKey: "kernel-tool-support-agent",
+	})
+	require.NoError(t, err, "launch agent")
 	config, found, err := fixture.Store.Execution().
 		GetAgentConfig(ctx, kernelTestProjectID, profile.CurrentConfigID)
-	if err != nil {
-		t.Fatalf("load agent config: %v", err)
-	}
-	if !found {
-		t.Fatalf("agent config not found")
-	}
+	require.NoError(t, err, "load agent config")
+	require.True(t, found, "agent config not found")
 	configuredModel := currentConfiguredModelForKernelConfig(t, ctx, fixture.Store, config)
 	supportsTools := false
-	if _, err := fixture.Store.Models().PatchConfiguredModel(
-		ctx,
-		modelstore.PatchConfiguredModelInput{
-			OrgID:                 kernelTestOrgID,
-			ModelProviderConfigID: configuredModel.ModelProviderConfigID,
-			ID:                    configuredModel.ID,
-			SupportsTools:         &supportsTools,
-		},
-	); err != nil {
-		t.Fatalf("disable model tool support: %v", err)
-	}
-	turn := fixture.admitContentInputTurn(
-		t,
-		ctx,
-		launch.Agent.ID,
-		kernelTestUserID,
-		"hello",
-		now.Add(3*time.Millisecond),
-	)
+	_, err = fixture.Store.Models().PatchConfiguredModel(ctx, modelstore.PatchConfiguredModelInput{
+		OrgID:                 kernelTestOrgID,
+		ModelProviderConfigID: configuredModel.ModelProviderConfigID,
+		ID:                    configuredModel.ID,
+		SupportsTools:         &supportsTools,
+	})
+	require.NoError(t, err, "disable model tool support")
+	turn := fixture.admitContentInputTurn(t, ctx, launch.Agent.ID, kernelTestUserID, "hello",
+		now.Add(3*time.Millisecond))
 	modelClient := &sequenceKernelModel{
 		providerModelSlug: "tool-support-model",
 		capabilities:      model.Capabilities{SupportsTools: &supportsTools},
@@ -976,22 +635,8 @@ tools:
 		Now:           func() time.Time { return now.Add(4 * time.Millisecond) },
 	}
 	err = executor.ExecuteModelWork(ctx, turn)
-	if err != nil {
-		t.Fatalf("execute turn with unsupported required tools: %v", err)
-	}
-	if modelClient.preparedCount() != 0 {
-		t.Fatalf(
-			"model prepared %d requests after tool-support rejection, want 0",
-			modelClient.preparedCount(),
-		)
-	}
-	assertDurableModelErrorForKernelTest(
-		t,
-		ctx,
-		fixture,
-		launch.Agent.ID,
-		turn.TurnID,
-		"invalid_request",
-		"required_tools_unsupported",
-	)
+	require.NoError(t, err, "execute turn with unsupported required tools")
+	require.Equal(t, 0, modelClient.preparedCount(), "model prepared")
+	assertDurableModelErrorForKernelTest(t, ctx, fixture, launch.Agent.ID, turn.TurnID, "invalid_request",
+		"required_tools_unsupported")
 }

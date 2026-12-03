@@ -17,6 +17,7 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/daemonprotocol"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
+	"github.com/stretchr/testify/require"
 )
 
 func sleepOptions(sleepAfterMS string) map[string]json.RawMessage {
@@ -29,44 +30,31 @@ func TestArkerProvisionWithSleepStartsADetachedDaemon(t *testing.T) {
 	fake := &fakeArker{}
 	server := fake.start(t, testAllocationName(t))
 
-	result, err := newTestProvider(server.URL).ProvisionMachine(
-		context.Background(), testInstallationID, testMachineID,
-		testProvisioning(sleepOptions("45000")), "tok-1", nil, true,
-	)
-	if err != nil {
-		t.Fatalf("provision: %v", err)
-	}
-	if result.SandboxURL != server.URL {
-		t.Fatalf("sandbox url = %q, want %q", result.SandboxURL, server.URL)
-	}
+	result, err := newTestProvider(server.URL).ProvisionMachine(context.Background(), testInstallationID, testMachineID,
+		testProvisioning(sleepOptions("45000")), "tok-1", nil, true)
+	require.NoError(t, err, "provision")
+	require.Equal(t, server.URL, result.SandboxURL, "sandbox url")
 	_, _, env, command := fake.snapshot()
-	if env[daemonprotocol.SleepAfterEnvVar] != "45000" ||
-		env[daemonprotocol.WakeListenAddrEnvVar] != ":"+strconv.Itoa(daemonprotocol.WakeListenerPort) ||
-		env[daemonprotocol.SleepPlatformEnvVar] != daemonprotocol.SleepPlatformArker {
-		t.Fatalf("session env = %v", env)
-	}
-	if command != sleepBootCommand {
-		t.Fatalf("daemon run = %q, want the sleep boot command", command)
-	}
+	require.Equal(t, "45000", env[daemonprotocol.SleepAfterEnvVar], "session env = %v", env)
+	require.Equal(t, ":"+strconv.Itoa(daemonprotocol.WakeListenerPort), env[daemonprotocol.WakeListenAddrEnvVar],
+		"session env = %v", env)
+	require.Equal(t, daemonprotocol.SleepPlatformArker, env[daemonprotocol.SleepPlatformEnvVar], "session env = %v", env)
+	require.Equal(t, sleepBootCommand, command, "daemon run")
 }
 
 func TestArkerProvisionWithoutSleepSetsNoSleepEnv(t *testing.T) {
 	fake := &fakeArker{}
-	if _, err := newTestProvider(fake.start(t, testAllocationName(t)).URL).ProvisionMachine(
-		context.Background(), testInstallationID, testMachineID,
-		testProvisioning(testOptions()), "tok-1", nil, true,
-	); err != nil {
-		t.Fatalf("provision: %v", err)
-	}
+	_, err := newTestProvider(fake.start(t, testAllocationName(t)).URL).ProvisionMachine(context.Background(),
+		testInstallationID, testMachineID, testProvisioning(testOptions()), "tok-1", nil, true)
+	require.NoError(t, err, "provision")
 	_, _, env, _ := fake.snapshot()
 	for _, key := range []string{
 		daemonprotocol.SleepAfterEnvVar,
 		daemonprotocol.WakeListenAddrEnvVar,
 		daemonprotocol.SleepPlatformEnvVar,
 	} {
-		if _, ok := env[key]; ok {
-			t.Fatalf("session env has %s without sleep enabled", key)
-		}
+		_, ok := env[key]
+		require.False(t, ok, "session env has %s without sleep enabled", key)
 	}
 }
 
@@ -74,21 +62,17 @@ func TestArkerWakeMachineRunsTheWakeCommandInTheWakeSession(t *testing.T) {
 	fake := &fakeArker{}
 	server := fake.start(t, testAllocationName(t))
 
-	if err := newTestProvider(server.URL).WakeMachine(context.Background(), providers.WakeMachineInput{
+	require.NoError(t, newTestProvider(server.URL).WakeMachine(context.Background(), providers.WakeMachineInput{
 		ProviderResourceID: testVMID,
 		SandboxURL:         server.URL,
-	}); err != nil {
-		t.Fatalf("wake: %v", err)
-	}
+	}), "wake")
 	var command, sessionID string
 	var sessionIdx *int
 	fake.record(func() { command, sessionID, sessionIdx = fake.runCommand, fake.runSessionID, fake.runSessionIdx })
 	if command != wakeCommand || sessionID != "" || sessionIdx == nil || *sessionIdx != wakeSessionIdx {
 		t.Fatalf("wake run = %q in session %q / %v", command, sessionID, sessionIdx)
 	}
-	if fake.sessions.Load() != 0 {
-		t.Fatal("wake must not create a session")
-	}
+	require.Equal(t, int64(0), fake.sessions.Load(), "wake must not create a session")
 }
 
 func TestArkerWakeMachineFailsWhenTheWakeRunIsNotRunning(t *testing.T) {
@@ -99,33 +83,28 @@ func TestArkerWakeMachineFailsWhenTheWakeRunIsNotRunning(t *testing.T) {
 		ProviderResourceID: testVMID,
 		SandboxURL:         server.URL,
 	})
-	if err == nil || !strings.Contains(err.Error(), "failed") {
-		t.Fatalf("wake with a failed run = %v, want an error", err)
-	}
+	require.Error(t, err, "wake with a failed run")
+	require.Contains(t, err.Error(), "failed", "wake with a failed run")
 }
 
 func TestArkerWakeMachineRequiresSandboxURL(t *testing.T) {
-	if err := (&provider{}).WakeMachine(context.Background(), providers.WakeMachineInput{}); err == nil {
-		t.Fatal("missing sandbox url must fail")
-	}
+	require.Error(t, (&provider{}).WakeMachine(context.Background(), providers.WakeMachineInput{}),
+		"missing sandbox url must fail")
 }
 
 func TestArkerSleepAfterBounds(t *testing.T) {
 	for _, value := range []string{"29999", "1.5", `"30000"`} {
-		if _, err := parseProviderOptions(sleepOptions(value)); err == nil {
-			t.Fatalf("sleep_after_ms %s was accepted", value)
-		}
+		_, err := parseProviderOptions(sleepOptions(value))
+		require.Error(t, err, "sleep_after_ms %s was accepted", value)
 	}
-	if _, err := parseProviderOptions(sleepOptions("30000")); err != nil {
-		t.Fatalf("minimum sleep_after_ms rejected: %v", err)
-	}
+	_, err := parseProviderOptions(sleepOptions("30000"))
+	require.NoError(t, err, "minimum sleep_after_ms rejected")
 }
 
 func TestArkerSleepCommandsAreValidShell(t *testing.T) {
 	for _, command := range []string{sleepBootCommand, wakeCommand} {
-		if output, err := exec.Command("/bin/sh", "-n", "-c", command).CombinedOutput(); err != nil {
-			t.Fatalf("%q does not parse: %v %s", command, err, output)
-		}
+		output, err := exec.Command("/bin/sh", "-n", "-c", command).CombinedOutput()
+		require.NoError(t, err, "%q %s", command, output)
 	}
 }
 
@@ -137,28 +116,19 @@ func TestArkerWakeCommandHoldsTheRunWhileTheDaemonIsAwake(t *testing.T) {
 	dir := t.TempDir()
 	controlPath := filepath.Join(dir, "awake")
 	pidPath := filepath.Join(dir, "pid")
-	loop := strings.NewReplacer(
-		daemonprotocol.ArkerAwakeControlFilePath, controlPath,
-		daemonPIDPath, pidPath,
+	loop := strings.NewReplacer(daemonprotocol.ArkerAwakeControlFilePath, controlPath, daemonPIDPath, pidPath,
 		"omnara_wake_port="+strconv.Itoa(daemonprotocol.WakeListenerPort),
-		"omnara_wake_port="+wakePort,
-	).Replace(wakeCommand)
+		"omnara_wake_port="+wakePort).Replace(wakeCommand)
 	write := func(path, value string) {
 		t.Helper()
-		if err := os.WriteFile(path, []byte(value), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.WriteFile(path, []byte(value), 0o600))
 	}
 	startLoop := func() <-chan error {
 		t.Helper()
 		cmd := exec.Command("/bin/sh", "-c", loop)
-		cmd.Env = append(
-			os.Environ(),
-			"http_proxy=http://127.0.0.1:9", "HTTP_PROXY=http://127.0.0.1:9", "no_proxy=", "NO_PROXY=",
-		)
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
+		cmd.Env = append(os.Environ(), "http_proxy=http://127.0.0.1:9", "HTTP_PROXY=http://127.0.0.1:9", "no_proxy=",
+			"NO_PROXY=")
+		require.NoError(t, cmd.Start())
 		t.Cleanup(func() { _ = cmd.Process.Kill() })
 		done := make(chan error, 1)
 		go func() { done <- cmd.Wait() }()
@@ -176,25 +146,19 @@ func TestArkerWakeCommandHoldsTheRunWhileTheDaemonIsAwake(t *testing.T) {
 		t.Helper()
 		select {
 		case err := <-done:
-			if err != nil {
-				t.Fatalf("loop failed after %s: %v", why, err)
-			}
+			require.NoError(t, err, "loop failed after %s", why)
 		case <-time.After(5 * time.Second):
 			t.Fatalf("loop kept running after %s", why)
 		}
 	}
 	daemon := exec.Command("sleep", "60")
-	if err := daemon.Start(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, daemon.Start())
 	t.Cleanup(func() { _ = daemon.Process.Kill() })
 
 	write(controlPath, "=0")
 	done := startLoop()
 	expectRunning(done, "the daemon was starting")
-	if pokes.Load() != 1 {
-		t.Fatalf("wake listener pokes = %d, want 1", pokes.Load())
-	}
+	require.Equal(t, int64(1), pokes.Load(), "wake listener pokes")
 	write(pidPath, strconv.Itoa(daemon.Process.Pid))
 	expectRunning(done, "the daemon was awake")
 	write(controlPath, "=0")

@@ -50,53 +50,25 @@ func newIntegrationInteractionFixture(t *testing.T) integrationInteractionFixtur
 	f := integrationInteractionFixture{ctx: ctx, store: store, user: user, profile: profile}
 	f.integration = f.createIntegration(t, "chat")
 	f.otherIntegration = f.createIntegration(t, "other")
-	f.process = newProcessDaemonFixtureInStore(
-		t,
-		f.ctx,
-		f.store,
-		f.user.ID,
-		"integration-interaction",
-		time.Now().UTC(),
-	)
+	f.process = newProcessDaemonFixtureInStore(t, f.ctx, f.store, f.user.ID, "integration-interaction",
+		time.Now().UTC())
 	f.handlers = map[string]agentconfig.IntegrationCapabilityCompiled{
-		"chat": {
-			IntegrationID: f.integration.ID,
-		},
-		"other": {
-			IntegrationID: f.otherIntegration.ID,
-		},
+		"chat":  {IntegrationID: f.integration.ID},
+		"other": {IntegrationID: f.otherIntegration.ID},
 	}
 	f.change(t, f.handlers)
 	f.a = f.target(t, f.process.AgentID, "C123:111.222")
 	f.b = f.target(t, f.process.AgentID, "C456:333.444")
 	tx := integrationdb.BeginTx(t, ctx, f.store.pool)
 	require.NoError(t, lifecyclelock.EnterActiveProject(ctx, tx, testOrgID, testProjectID))
-	require.NoError(
-		t,
-		integrationstore.LockIntegrationsTx(
-			ctx,
-			tx,
-			testProjectID,
-			[]uuid.UUID{f.integration.ID, f.otherIntegration.ID},
-		),
-	)
-	require.NoError(
-		t,
-		lifecyclelock.Agents(
-			ctx,
-			tx,
-			[]lifecyclelock.AgentRef{{ProjectID: testProjectID, AgentID: f.process.AgentID}},
-		),
-	)
+	require.NoError(t, integrationstore.LockIntegrationsTx(ctx, tx, testProjectID,
+		[]uuid.UUID{f.integration.ID, f.otherIntegration.ID}))
+	require.NoError(t,
+		lifecyclelock.Agents(ctx, tx, []lifecyclelock.AgentRef{{ProjectID: testProjectID, AgentID: f.process.AgentID}}))
 	for _, target := range []integrationstore.IntegrationTargetRecord{f.a, f.b} {
-		require.NoError(
-			t,
-			f.store.Integrations().
-				AssignAgentIntegrationConversationTx(
-					ctx, tx, testProjectID, f.process.AgentID, target.IntegrationID,
-					integrationstore.ConversationAddress{Kind: target.ScopeKind, Ref: target.ScopeRef},
-				),
-		)
+		require.NoError(t, f.store.Integrations().
+			AssignAgentIntegrationConversationTx(ctx, tx, testProjectID, f.process.AgentID, target.IntegrationID,
+				integrationstore.ConversationAddress{Kind: target.ScopeKind, Ref: target.ScopeRef}))
 	}
 	require.NoError(t, tx.Commit(ctx))
 	return f
@@ -114,18 +86,9 @@ func (f integrationInteractionFixture) target(
 	require.NoError(t, lifecyclelock.EnterActiveProject(f.ctx, tx, testOrgID, testProjectID))
 	require.NoError(t, integrationstore.LockIntegrationsTx(f.ctx, tx, testProjectID, nil, integrationID))
 	conversation := integrationstore.ConversationAddress{Kind: "thread", Ref: address}
-	require.NoError(
-		t,
-		integrationstore.LockConversationTx(f.ctx, tx, testProjectID, integrationID, conversation),
-	)
-	require.NoError(
-		t,
-		lifecyclelock.Agents(
-			f.ctx,
-			tx,
-			[]lifecyclelock.AgentRef{{ProjectID: testProjectID, AgentID: agentID}},
-		),
-	)
+	require.NoError(t, integrationstore.LockConversationTx(f.ctx, tx, testProjectID, integrationID, conversation))
+	require.NoError(t,
+		lifecyclelock.Agents(f.ctx, tx, []lifecyclelock.AgentRef{{ProjectID: testProjectID, AgentID: agentID}}))
 	target, err := f.store.Integrations().
 		EnsureConversationTargetTx(f.ctx, tx, integrationstore.EnsureConversationTargetInput{
 			ProjectID: testProjectID, AgentID: agentID, IntegrationID: integrationID,
@@ -144,12 +107,9 @@ func (f integrationInteractionFixture) createIntegration(
 	credential := createIntegrationCredential(t, f.ctx, f.store, testProjectID, f.user.ID, name)
 	secret, err := f.store.Secrets().GetSecret(f.ctx, testOrgID, credential)
 	require.NoError(t, err)
-	integration, err := f.store.Integrations().CreateIntegration(
-		f.ctx,
-		integrationstore.SaveIntegrationInput{
-			OrgID: testOrgID, ProjectID: testProjectID, Name: name, IntegrationKind: integrationdefinition.SlackThread,
-		},
-	)
+	integration, err := f.store.Integrations().CreateIntegration(f.ctx, integrationstore.SaveIntegrationInput{
+		OrgID: testOrgID, ProjectID: testProjectID, Name: name, IntegrationKind: integrationdefinition.SlackThread,
+	})
 	require.NoError(t, err)
 	integration, err = f.store.Integrations().
 		ConfigureIntegration(f.ctx, integrationstore.ConfigureIntegrationInput{
@@ -214,13 +174,8 @@ func (f integrationInteractionFixture) change(
 func (f integrationInteractionFixture) disable(t *testing.T) {
 	t.Helper()
 	changed, err := f.store.Integrations().
-		DisconnectIntegration(
-			f.ctx,
-			integrationstore.DisconnectIntegrationInput{
-				ProjectID:     testProjectID,
-				IntegrationID: f.integration.ID,
-			},
-		)
+		DisconnectIntegration(f.ctx,
+			integrationstore.DisconnectIntegrationInput{ProjectID: testProjectID, IntegrationID: f.integration.ID})
 	require.NoError(t, err)
 	require.True(t, changed)
 }
@@ -235,9 +190,8 @@ func (f integrationInteractionFixture) selectOrigin(
 	defer func() { _ = txUnit.Rollback(f.ctx) }()
 	_, err := agentexecution.LockTestAgent(f.ctx, txUnit, testProjectID, f.process.AgentID, nil)
 	require.NoError(t, err)
-	selection, err := executionstore.IntegrationSelectInteractionDestinationForOriginTx(
-		f.ctx, txUnit, testProjectID, f.process.AgentID, targetID,
-	)
+	selection, err := executionstore.IntegrationSelectInteractionDestinationForOriginTx(f.ctx, txUnit, testProjectID,
+		f.process.AgentID, targetID)
 	require.NoError(t, err)
 	require.NoError(t, txUnit.Commit(f.ctx, "fixture admission"))
 	stored, err := f.store.Execution().
@@ -282,13 +236,11 @@ func (f integrationInteractionFixture) callback(
 ) executionstore.ResolveAgentInteractionFromHandlerInput {
 	return executionstore.ResolveAgentInteractionFromHandlerInput{
 		ResolveAgentInteractionInput: executionstore.ResolveAgentInteractionInput{
-			ProjectID: testProjectID,
-			AgentID:   f.process.AgentID,
-			ID:        record.ID,
-			Resolution: interactionform.Resolution{
-				Answers: []interactionform.Answer{{OptionIndices: []int{0}}},
-			},
-			Actor: mustIntegrationActorParams(t, f.integration, user),
+			ProjectID:  testProjectID,
+			AgentID:    f.process.AgentID,
+			ID:         record.ID,
+			Resolution: interactionform.Resolution{Answers: []interactionform.Answer{{OptionIndices: []int{0}}}},
+			Actor:      mustIntegrationActorParams(t, f.integration, user),
 		},
 		IntegrationID: f.integration.ID, IntegrationKind: integrationdefinition.SlackThread,
 		Address: integrationstore.ConversationAddress{Kind: "thread", Ref: f.a.ScopeRef},
@@ -345,9 +297,8 @@ func TestIntegrationInteractionsSelectionAndCapturedQuestion(t *testing.T) {
 	_, err = f.store.Execution().
 		GetAgentInteractionForPresentation(f.ctx, testProjectID, f.process.AgentID, question.ID)
 	require.NoError(t, err, "changing selection does not revoke the captured conversation")
-	resolved, err := f.store.Execution().ResolveAgentInteractionFromHandler(
-		f.ctx, f.callback(t, question, "U_DIFFERENT_PARTICIPANT"),
-	)
+	resolved, err := f.store.Execution().ResolveAgentInteractionFromHandler(f.ctx,
+		f.callback(t, question, "U_DIFFERENT_PARTICIPANT"))
 	require.NoError(t, err)
 	require.Equal(t, executionstore.AgentInteractionStateResolved, resolved.State)
 	_, err = f.store.Execution().
@@ -359,12 +310,7 @@ func TestIntegrationInteractionsSelectionAndCapturedQuestion(t *testing.T) {
 	afterResponse, err := f.store.Execution().
 		GetInteractionSelection(f.ctx, testProjectID, f.process.AgentID)
 	require.NoError(t, err)
-	require.Equal(
-		t,
-		selection,
-		afterResponse,
-		"an answer to an older prompt does not change current selection",
-	)
+	require.Equal(t, selection, afterResponse, "an answer to an older prompt does not change current selection")
 }
 
 func TestIntegrationInteractionsOriginAmbiguityAndExplicitChoice(t *testing.T) {
@@ -375,13 +321,7 @@ func TestIntegrationInteractionsOriginAmbiguityAndExplicitChoice(t *testing.T) {
 	f.change(t, f.handlers)
 	require.Equal(t, executionstore.InteractionSelection{AutoSelect: true}, f.selectOrigin(t, f.a.ID),
 		"ambiguous origin clears the selection")
-	toolID := createToolCallForProcessTest(
-		t,
-		f.ctx,
-		f.process,
-		"select-destination",
-		"set_interaction_handler",
-	)
+	toolID := createToolCallForProcessTest(t, f.ctx, f.process, "select-destination", "set_interaction_handler")
 	input := executionstore.ExecuteToolCallInput{
 		ProjectID:     testProjectID,
 		AgentID:       f.process.AgentID,
@@ -391,10 +331,7 @@ func TestIntegrationInteractionsOriginAmbiguityAndExplicitChoice(t *testing.T) {
 	selectCommand := func(key string) executionstore.ToolCallPlan {
 		return func(*executionstore.ToolCallReader) (executionstore.ToolCallCommand, error) {
 			return executionstore.SetInteractionHandlerForToolCall(
-				executionstore.SelectInteractionHandlerInput{
-					HandlerKey: key,
-					Args:       json.RawMessage(`{}`),
-				},
+				executionstore.SelectInteractionHandlerInput{HandlerKey: key, Args: json.RawMessage(`{}`)},
 				func(executionstore.InteractionSelection) (executionstore.ToolCallCompletionInput, error) {
 					return executionstore.ToolCallCompletionInput{
 						Outcome:            executionstore.ToolResultOutcomeSucceeded,
@@ -415,11 +352,8 @@ func TestIntegrationInteractionsOriginAmbiguityAndExplicitChoice(t *testing.T) {
 	require.Equal(t, executionstore.InteractionSelection{AutoSelect: true}, f.selectOrigin(t, uuid.Nil))
 	unsupported := f.target(t, f.process.AgentID, "C789:555.666")
 	require.Equal(t, executionstore.InteractionSelection{AutoSelect: true}, f.selectOrigin(t, unsupported.ID))
-	require.Empty(
-		t,
-		f.questionForOrigin(t, unsupported.ID).Destination,
-		"unsupported origin does not fall back to a prior handler",
-	)
+	require.Empty(t, f.questionForOrigin(t, unsupported.ID).Destination,
+		"unsupported origin does not fall back to a prior handler")
 }
 
 func TestIntegrationInteractionsRevocationPreservesDashboardAndSnapshot(t *testing.T) {
@@ -439,30 +373,22 @@ func TestIntegrationInteractionsRevocationPreservesDashboardAndSnapshot(t *testi
 			case "integration disconnected":
 				f.disable(t)
 			case "integration deleted":
-				_, err := f.store.pool.Exec(
-					f.ctx,
-					`UPDATE integrations SET deleted_at=now() WHERE id=$1`,
-					f.integration.ID,
-				)
+				_, err := f.store.pool.Exec(f.ctx, `UPDATE integrations SET deleted_at=now() WHERE id=$1`,
+					f.integration.ID)
 				require.NoError(t, err)
 			case "assignment removed":
-				_, err := f.store.pool.Exec(
-					f.ctx,
+				_, err := f.store.pool.Exec(f.ctx,
 					`DELETE FROM integration_states WHERE integration_id=$1 AND kind='agent_conversation'`,
-					f.integration.ID,
-				)
+					f.integration.ID)
 				require.NoError(t, err)
 			case "assignment malformed", "assignment changed":
 				data := `{"unexpected":true}`
 				if revoke == "assignment changed" {
 					data = `{"kind":"thread","ref":"C999:777.888"}`
 				}
-				_, err := f.store.pool.Exec(
-					f.ctx,
+				_, err := f.store.pool.Exec(f.ctx,
 					`UPDATE integration_states SET data=$2 WHERE integration_id=$1 AND kind='agent_conversation'`,
-					f.integration.ID,
-					data,
-				)
+					f.integration.ID, data)
 				require.NoError(t, err)
 
 			}
@@ -473,15 +399,13 @@ func TestIntegrationInteractionsRevocationPreservesDashboardAndSnapshot(t *testi
 				ProjectID: testProjectID, ID: f.process.AgentID,
 			})
 			require.NoError(t, err)
-			selection, err := f.store.Execution().ReconcileInteractionSelectionInUnit(
-				f.ctx, unit, testProjectID, f.process.AgentID,
-			)
+			selection, err := f.store.Execution().ReconcileInteractionSelectionInUnit(f.ctx, unit, testProjectID,
+				f.process.AgentID)
 			require.NoError(t, err)
 			require.Equal(t, executionstore.InteractionSelection{AutoSelect: true}, selection)
 			require.NoError(t, unit.Commit(f.ctx, "selection reconciliation"))
-			_, err = f.store.Execution().GetAgentInteractionForPresentation(
-				f.ctx, testProjectID, f.process.AgentID, question.ID,
-			)
+			_, err = f.store.Execution().GetAgentInteractionForPresentation(f.ctx, testProjectID, f.process.AgentID,
+				question.ID)
 			require.ErrorIs(t, err, storeerr.ErrUnauthorized)
 			_, err = f.store.Execution().
 				ResolveAgentInteractionFromHandler(f.ctx, f.callback(t, question, "U_OTHER"))
@@ -534,9 +458,8 @@ func TestIntegrationInteractionsRejectForeignCallbackAndTarget(t *testing.T) {
 	defer func() { _ = txUnit.Rollback(f.ctx) }()
 	_, err := agentexecution.LockTestAgent(f.ctx, txUnit, testProjectID, f.process.AgentID, nil)
 	require.NoError(t, err)
-	selection, err := executionstore.IntegrationSelectInteractionDestinationForOriginTx(
-		f.ctx, txUnit, testProjectID, f.process.AgentID, foreign.ID,
-	)
+	selection, err := executionstore.IntegrationSelectInteractionDestinationForOriginTx(f.ctx, txUnit, testProjectID,
+		f.process.AgentID, foreign.ID)
 	require.NoError(t, err)
 	require.Equal(t, executionstore.InteractionSelection{AutoSelect: true}, selection,
 		"another agent's target is ineligible and must clear automatic selection")
@@ -570,18 +493,13 @@ func TestIntegrationInteractionsIdentityCannotRedirectCapturedPrompt(t *testing.
 				)
 				require.NoError(t, err)
 			}
-			_, err := f.store.Execution().GetAgentInteractionForPresentation(
-				f.ctx, testProjectID, f.process.AgentID, question.ID,
-			)
+			_, err := f.store.Execution().GetAgentInteractionForPresentation(f.ctx, testProjectID, f.process.AgentID,
+				question.ID)
 			require.ErrorIs(t, err, storeerr.ErrUnauthorized)
 			_, err = f.store.Execution().
 				ResolveAgentInteractionFromHandler(f.ctx, f.callback(t, question, "U_OTHER"))
 			require.ErrorIs(t, err, storeerr.ErrUnauthorized)
-			require.JSONEq(
-				t,
-				string(question.Destination),
-				string(f.read(t, question.ID).Destination),
-			)
+			require.JSONEq(t, string(question.Destination), string(f.read(t, question.ID).Destination))
 		})
 	}
 }
@@ -589,14 +507,8 @@ func TestIntegrationInteractionsIdentityCannotRedirectCapturedPrompt(t *testing.
 func TestIntegrationInteractionsCaptureUsesLockedCurrentSelectionWithoutIntegrationGate(t *testing.T) {
 	t.Parallel()
 	f := newIntegrationInteractionFixture(t)
-	toolID := createToolCallForProcessTestWithPermission(
-		t,
-		f.ctx,
-		f.process,
-		"captured-permission",
-		"run_command",
-		false,
-	)
+	toolID := createToolCallForProcessTestWithPermission(t, f.ctx, f.process, "captured-permission", "run_command",
+		false)
 	f.selectOrigin(t, f.a.ID)
 	request, err := toolpermission.ParseRequest(permissionRequestForStorageTest(t, "run_command"))
 	require.NoError(t, err)
@@ -616,16 +528,12 @@ func TestIntegrationInteractionsCaptureUsesLockedCurrentSelectionWithoutIntegrat
 			})
 	})
 	integrationdb.WaitForNamedLockWaiters(t, f.ctx, f.store.pool, "LockAgentInProject", 1)
-	_, err = executionstore.IntegrationSelectInteractionDestinationForOriginTx(
-		f.ctx, selectionTxUnit, testProjectID, f.process.AgentID, f.b.ID,
-	)
+	_, err = executionstore.IntegrationSelectInteractionDestinationForOriginTx(f.ctx, selectionTxUnit, testProjectID,
+		f.process.AgentID, f.b.ID)
 	require.NoError(t, err)
 	require.NoError(t, selectionTxUnit.Commit(f.ctx, "fixture admission"))
-	interaction := integrationdb.AwaitSuccess(
-		t,
-		done,
-		"capture without acquiring an integration gate after the agent lock",
-	)
+	interaction := integrationdb.AwaitSuccess(t, done,
+		"capture without acquiring an integration gate after the agent lock")
 	destination, err := interaction.CapturedDestination()
 	require.NoError(t, err)
 	require.Equal(t, f.b.ID, destination.IntegrationTargetID)
@@ -665,25 +573,15 @@ func TestIntegrationInteractionsCallbackFencesRevocationBeforeAgentLock(t *testi
 		return f.store.Execution().
 			ResolveAgentInteractionFromHandler(f.ctx, doneInput)
 	})
-	integrationdb.WaitForNamedLockWaiters(
-		t,
-		f.ctx,
-		f.store.pool,
-		"LockIntegrationLifecycleShared",
-		1,
-	)
+	integrationdb.WaitForNamedLockWaiters(t, f.ctx, f.store.pool, "LockIntegrationLifecycleShared", 1)
 	lockCtx, cancel := context.WithTimeout(f.ctx, 2*time.Second)
 	defer cancel()
 	_, err := q.LockAgentInProject(lockCtx, dbsqlc.LockAgentInProjectParams{
 		ProjectID: testProjectID, ID: f.process.AgentID,
 	})
 	require.NoError(t, err, "callback must not hold the agent while waiting for its integration")
-	_, err = revocation.Exec(
-		f.ctx,
-		`UPDATE integrations SET state='disconnected' WHERE project_id=$1 AND id=$2`,
-		testProjectID,
-		f.integration.ID,
-	)
+	_, err = revocation.Exec(f.ctx, `UPDATE integrations SET state='disconnected' WHERE project_id=$1 AND id=$2`,
+		testProjectID, f.integration.ID)
 	require.NoError(t, err)
 	require.NoError(t, revocation.Commit(f.ctx))
 	result := integrationdb.Await(t, done, "callback after integration revocation")
@@ -703,19 +601,10 @@ func TestIntegrationInteractionsCallbackFencesVerifiedSetupRevision(t *testing.T
 	done := integrationdb.RunAsync(func() (executionstore.AgentInteractionRecord, error) {
 		return f.store.Execution().ResolveAgentInteractionFromHandler(f.ctx, input)
 	})
-	integrationdb.WaitForNamedLockWaiters(
-		t,
-		f.ctx,
-		f.store.pool,
-		"LockIntegrationLifecycleShared",
-		1,
-	)
-	_, err := rotation.Exec(
-		f.ctx,
-		`UPDATE integrations SET setup_revision=setup_revision+1 WHERE project_id=$1 AND id=$2`,
-		testProjectID,
-		f.integration.ID,
-	)
+	integrationdb.WaitForNamedLockWaiters(t, f.ctx, f.store.pool, "LockIntegrationLifecycleShared", 1)
+	_, err := rotation.Exec(f.ctx,
+		`UPDATE integrations SET setup_revision=setup_revision+1 WHERE project_id=$1 AND id=$2`, testProjectID,
+		f.integration.ID)
 	require.NoError(t, err)
 	require.NoError(t, rotation.Commit(f.ctx))
 	result := integrationdb.Await(t, done, "callback verified before integration setup revision changed")
@@ -747,11 +636,7 @@ func TestIntegrationInteractionsReceiptCancelRaceAndLateConfirmation(t *testing.
 				require.NoError(t, err)
 				f.disable(t)
 				_, err = f.store.Execution().RecordInteractionPresentationReceipt(f.ctx, input)
-				require.NoError(
-					t,
-					err,
-					"confirmed receipt survives cancellation and integration revocation",
-				)
+				require.NoError(t, err, "confirmed receipt survives cancellation and integration revocation")
 			} else {
 				barrier := integrationdb.BeginTx(t, f.ctx, f.store.pool)
 				_, err := dbsqlc.New(barrier).
@@ -759,24 +644,14 @@ func TestIntegrationInteractionsReceiptCancelRaceAndLateConfirmation(t *testing.
 						ProjectID: testProjectID, ID: f.process.AgentID,
 					})
 				require.NoError(t, err)
-				receipt := integrationdb.RunAsync(
-					func() (executionstore.AgentInteractionRecord, error) {
-						return f.store.Execution().
-							RecordInteractionPresentationReceipt(f.ctx, input)
-					},
-				)
-				canceled := integrationdb.RunAsync(
-					func() (executionstore.CancelAgentResult, error) {
-						return f.store.Execution().CancelAgent(f.ctx, cancelInput)
-					},
-				)
-				integrationdb.WaitForNamedLockWaiters(
-					t,
-					f.ctx,
-					f.store.pool,
-					"LockAgentInProject",
-					2,
-				)
+				receipt := integrationdb.RunAsync(func() (executionstore.AgentInteractionRecord, error) {
+					return f.store.Execution().
+						RecordInteractionPresentationReceipt(f.ctx, input)
+				})
+				canceled := integrationdb.RunAsync(func() (executionstore.CancelAgentResult, error) {
+					return f.store.Execution().CancelAgent(f.ctx, cancelInput)
+				})
+				integrationdb.WaitForNamedLockWaiters(t, f.ctx, f.store.pool, "LockAgentInProject", 2)
 				require.NoError(t, barrier.Commit(f.ctx))
 				integrationdb.AwaitSuccess(t, receipt, "receipt racing cancellation")
 				integrationdb.AwaitSuccess(t, canceled, "cancellation racing receipt")
@@ -794,11 +669,7 @@ func TestIntegrationInteractionsReceiptCancelRaceAndLateConfirmation(t *testing.
 				})
 			require.NoError(t, err)
 			require.Len(t, listed.Interactions, 1)
-			require.JSONEq(
-				t,
-				string(input.Receipt),
-				string(listed.Interactions[0].PresentationReceipt),
-			)
+			require.JSONEq(t, string(input.Receipt), string(listed.Interactions[0].PresentationReceipt))
 			input.Receipt = json.RawMessage(`{"message_ts":"different"}`)
 			_, err = f.store.Execution().RecordInteractionPresentationReceipt(f.ctx, input)
 			require.ErrorIs(t, err, storeerr.ErrIdempotencyConflict)
@@ -842,13 +713,9 @@ func TestIntegrationInteractionsConcurrentParticipantsResolveOnce(t *testing.T) 
 	}
 	require.Equal(t, 1, winners)
 	var responses int
-	require.NoError(t, f.store.pool.QueryRow(
-		f.ctx,
+	require.NoError(t, f.store.pool.QueryRow(f.ctx,
 		`SELECT count(*) FROM agent_inputs WHERE project_id=$1 AND agent_id=$2 AND target_interaction_id=$3`,
-		testProjectID,
-		f.process.AgentID,
-		question.ID,
-	).Scan(&responses))
+		testProjectID, f.process.AgentID, question.ID).Scan(&responses))
 	require.Equal(t, 0, responses)
 	record := f.read(t, question.ID)
 	require.Equal(t, executionstore.AgentInteractionStateResolved, record.State)
@@ -878,13 +745,8 @@ func TestIntegrationInteractionsCallbackRechecksConfigAfterAgentLockWait(t *test
 			ResolveAgentInteractionFromHandler(f.ctx, doneInput)
 	})
 	integrationdb.WaitForNamedLockWaiters(t, f.ctx, f.store.pool, "LockAgentInProject", 1)
-	_, err = activation.DB().Exec(
-		f.ctx,
-		`UPDATE agents SET current_config_id=$3 WHERE project_id=$1 AND id=$2`,
-		testProjectID,
-		f.process.AgentID,
-		config.ID,
-	)
+	_, err = activation.DB().Exec(f.ctx, `UPDATE agents SET current_config_id=$3 WHERE project_id=$1 AND id=$2`,
+		testProjectID, f.process.AgentID, config.ID)
 	require.NoError(t, err)
 	_, err = f.store.Execution().
 		ReconcileInteractionSelectionInUnit(f.ctx, activation, testProjectID, f.process.AgentID)
@@ -905,12 +767,8 @@ func TestIntegrationInteractionsDatabaseKeepsSnapshotAndLifecycleImmutable(t *te
 		`presentation_receipt = '{}', request = '{}'`,
 		`presentation_receipt = '{}', state = 'canceled', resolved_at = statement_timestamp()`,
 	} {
-		_, err := f.store.pool.Exec(
-			f.ctx,
-			`UPDATE agent_interactions SET `+update+` WHERE agent_id=$1 AND id=$2`,
-			f.process.AgentID,
-			question.ID,
-		)
+		_, err := f.store.pool.Exec(f.ctx, `UPDATE agent_interactions SET `+update+` WHERE agent_id=$1 AND id=$2`,
+			f.process.AgentID, question.ID)
 		require.True(t, isPgReadOnlySQLTransaction(err), "update %s: %v", update, err)
 	}
 	input := receiptForIntegrationInteraction(t, question)
@@ -918,17 +776,15 @@ func TestIntegrationInteractionsDatabaseKeepsSnapshotAndLifecycleImmutable(t *te
 		`[]`, `{"huge":"` + strings.Repeat("x", executionstore.InteractionReceiptMaxBytes) + `"}`,
 	} {
 		_, err := f.store.pool.Exec(f.ctx,
-			`UPDATE agent_interactions SET presentation_receipt=$3 WHERE agent_id=$1 AND id=$2`,
-			f.process.AgentID, question.ID, receipt,
-		)
+			`UPDATE agent_interactions SET presentation_receipt=$3 WHERE agent_id=$1 AND id=$2`, f.process.AgentID,
+			question.ID, receipt)
 		require.True(t, isPgCheckViolation(err), "receipt check: %v", err)
 	}
 	_, err := f.store.Execution().RecordInteractionPresentationReceipt(f.ctx, input)
 	require.NoError(t, err)
 	_, err = f.store.pool.Exec(f.ctx,
-		`UPDATE agent_interactions SET presentation_receipt=NULL WHERE agent_id=$1 AND id=$2`,
-		f.process.AgentID, question.ID,
-	)
+		`UPDATE agent_interactions SET presentation_receipt=NULL WHERE agent_id=$1 AND id=$2`, f.process.AgentID,
+		question.ID)
 	require.True(t, isPgReadOnlySQLTransaction(err))
 	for _, test := range []struct {
 		destination string
@@ -950,9 +806,7 @@ func TestIntegrationInteractionsDatabaseKeepsSnapshotAndLifecycleImmutable(t *te
 		require.True(t, isPgCheckViolation(err), "insert destination=%d receipt=%v: %v",
 			len(test.destination), test.receipt, err)
 	}
-	input.Receipt = json.RawMessage(
-		`{"huge":"` + strings.Repeat("x", executionstore.InteractionReceiptMaxBytes) + `"}`,
-	)
+	input.Receipt = json.RawMessage(`{"huge":"` + strings.Repeat("x", executionstore.InteractionReceiptMaxBytes) + `"}`)
 	_, err = f.store.Execution().RecordInteractionPresentationReceipt(f.ctx, input)
 	require.ErrorIs(t, err, storeerr.ErrInvalidRequest)
 }

@@ -287,10 +287,8 @@ func TestTurnTraceLeavesProgramToolCallsToTheirCommand(t *testing.T) {
 		ResultContentParts: json.RawMessage(`[{"type":"text","text":"done"}]`)})
 	require.NoError(t, err)
 	exitCode := 0
-	_, err = execution.CompleteProcess(ctx, executionstore.CompleteProcessInput{ProjectID: testProjectID,
-		AgentID: fixture.AgentID, ID: process.ID, RuntimeLockID: fixture.Lock.ID,
-		State: executionstore.ProcessStateExited, ExitCode: &exitCode, SourceEndedAt: fixture.Now.Add(2 * time.Second)})
-	require.NoError(t, err)
+	fixture.mustCompleteProcess(t, ctx, process.ID, executionstore.ProcessStateExited, &exitCode, nil,
+		fixture.Now.Add(2*time.Second))
 
 	parentRecord, err := execution.GetToolCall(ctx, testProjectID, fixture.AgentID, parent)
 	require.NoError(t, err)

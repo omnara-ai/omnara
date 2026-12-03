@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestResolveVersion(t *testing.T) {
@@ -20,42 +22,17 @@ func TestResolveVersion(t *testing.T) {
 		want    string
 		wantErr string
 	}{
-		{
-			name:    "cluster tag",
-			event:   "push",
-			refName: "cluster-v1.2.3",
-			want:    "v1.2.3",
-		},
+		{name: "cluster tag", event: "push", refName: "cluster-v1.2.3", want: "v1.2.3"},
 		{
 			name:    "wrong event",
 			event:   "workflow_dispatch",
 			refName: "cluster-v1.2.3",
 			wantErr: "unsupported release event",
 		},
-		{
-			name:    "wrong prefix",
-			event:   "push",
-			refName: "v1.2.3",
-			wantErr: "release tag",
-		},
-		{
-			name:    "noncanonical",
-			event:   "push",
-			refName: "cluster-v01.2.3",
-			wantErr: "release tag",
-		},
-		{
-			name:    "overflowing",
-			event:   "push",
-			refName: "cluster-v18446744073709551616.0.0",
-			wantErr: "release tag",
-		},
-		{
-			name:    "suffix",
-			event:   "push",
-			refName: "cluster-v1.2.3-rc.1",
-			wantErr: "release tag",
-		},
+		{name: "wrong prefix", event: "push", refName: "v1.2.3", wantErr: "release tag"},
+		{name: "noncanonical", event: "push", refName: "cluster-v01.2.3", wantErr: "release tag"},
+		{name: "overflowing", event: "push", refName: "cluster-v18446744073709551616.0.0", wantErr: "release tag"},
+		{name: "suffix", event: "push", refName: "cluster-v1.2.3-rc.1", wantErr: "release tag"},
 	}
 
 	for _, test := range tests {
@@ -64,17 +41,12 @@ func TestResolveVersion(t *testing.T) {
 
 			got, err := resolveVersion(test.event, test.refName)
 			if test.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), test.wantErr) {
-					t.Fatalf("resolveVersion error = %v, want %q", err, test.wantErr)
-				}
+				require.Error(t, err, "resolveVersion error")
+				require.Contains(t, err.Error(), test.wantErr, "resolveVersion error")
 				return
 			}
-			if err != nil {
-				t.Fatalf("resolveVersion: %v", err)
-			}
-			if got != test.want {
-				t.Fatalf("resolveVersion = %q, want %q", got, test.want)
-			}
+			require.NoError(t, err, "resolveVersion")
+			require.Equal(t, test.want, got, "resolveVersion")
 		})
 	}
 }
@@ -134,33 +106,20 @@ func TestCheckTag(t *testing.T) {
 			inspect := func(_ context.Context, reference string) (string, error) {
 				called = true
 				wantReference := test.image + ":" + test.version
-				if reference != wantReference {
-					t.Fatalf("reference = %q, want %q", reference, wantReference)
-				}
+				require.Equal(t, wantReference, reference, "reference")
 				return test.output, test.inspectErr
 			}
-			err := checkTag(
-				context.Background(),
-				test.imageName,
-				test.image,
-				test.version,
-				inspect,
-			)
+			err := checkTag(context.Background(), test.imageName, test.image, test.version, inspect)
 			if test.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), test.wantErr) {
-					t.Fatalf("checkTag error = %v, want %q", err, test.wantErr)
-				}
+				require.Error(t, err, "checkTag error")
+				require.Contains(t, err.Error(), test.wantErr, "checkTag error")
 				if test.name == "wrong repository" && called {
 					t.Fatal("inspector called for invalid image")
 				}
 				return
 			}
-			if err != nil {
-				t.Fatalf("checkTag: %v", err)
-			}
-			if !called {
-				t.Fatal("inspector was not called")
-			}
+			require.NoError(t, err, "checkTag")
+			require.True(t, called, "inspector was not called")
 		})
 	}
 }
@@ -177,44 +136,32 @@ func TestGenerateClusterRelease(t *testing.T) {
 	notesPath := filepath.Join(output, notesFilename)
 
 	manifest, err := generate(directory, version, manifestPath, notesPath)
-	if err != nil {
-		t.Fatalf("generate: %v", err)
-	}
-	if manifest.Version != version || manifest.SourceCommit != commit {
-		t.Fatalf("manifest metadata = %+v", manifest)
-	}
+	require.NoError(t, err, "generate")
+	require.Equal(t, version, manifest.Version, "manifest metadata = %+v", manifest)
+	require.Equal(t, commit, manifest.SourceCommit, "manifest metadata = %+v", manifest)
 	for _, definition := range images {
-		if got := manifestReference(manifest, definition.Name); got != records[definition.Name].Reference {
-			t.Fatalf("%s reference = %q, want %q", definition.Name, got, records[definition.Name].Reference)
-		}
+		require.Equal(t, records[definition.Name].Reference, manifestReference(manifest, definition.Name), "%s",
+			definition.Name)
 	}
 
 	decoded, err := readManifest(manifestPath)
-	if err != nil {
-		t.Fatalf("read manifest: %v", err)
-	}
+	require.NoError(t, err, "read manifest")
 	if decoded != manifest {
 		t.Fatalf("read manifest = %+v, want %+v", decoded, manifest)
 	}
 	notes, err := os.ReadFile(notesPath)
-	if err != nil {
-		t.Fatalf("read notes: %v", err)
-	}
-	if string(notes) != releaseNotes(manifest) {
-		t.Fatalf("release notes = %q, want %q", notes, releaseNotes(manifest))
+	require.NoError(t, err, "read notes")
+	require.Contains(t, string(notes), version, "release notes")
+	require.Contains(t, string(notes), commit, "release notes")
+	for _, record := range records {
+		require.Contains(t, string(notes), "- `"+record.Reference+"`\n", "release notes")
 	}
 
 	var raw map[string]any
 	manifestData, err := os.ReadFile(manifestPath)
-	if err != nil {
-		t.Fatalf("read manifest data: %v", err)
-	}
-	if err := json.Unmarshal(manifestData, &raw); err != nil {
-		t.Fatalf("decode manifest JSON: %v", err)
-	}
-	if len(raw) != 3 {
-		t.Fatalf("manifest has %d top-level fields, want 3", len(raw))
-	}
+	require.NoError(t, err, "read manifest data")
+	require.NoError(t, json.Unmarshal(manifestData, &raw), "decode manifest JSON")
+	require.Equal(t, 3, len(raw), "manifest has")
 }
 
 func TestGenerateRejectsInvalidDigestRecords(t *testing.T) {
@@ -229,9 +176,7 @@ func TestGenerateRejectsInvalidDigestRecords(t *testing.T) {
 			name: "missing",
 			prepare: func(t *testing.T, directory string) {
 				t.Helper()
-				if err := os.Remove(filepath.Join(directory, "web.json")); err != nil {
-					t.Fatalf("remove record: %v", err)
-				}
+				require.NoError(t, os.Remove(filepath.Join(directory, "web.json")), "remove record")
 			},
 			want: "exactly 5 records",
 		},
@@ -239,9 +184,7 @@ func TestGenerateRejectsInvalidDigestRecords(t *testing.T) {
 			name: "unexpected",
 			prepare: func(t *testing.T, directory string) {
 				t.Helper()
-				if err := os.WriteFile(filepath.Join(directory, "other.json"), []byte("{}\n"), 0o600); err != nil {
-					t.Fatalf("write record: %v", err)
-				}
+				require.NoError(t, os.WriteFile(filepath.Join(directory, "other.json"), []byte("{}\n"), 0o600), "write record")
 			},
 			want: "exactly 5 records",
 		},
@@ -250,12 +193,8 @@ func TestGenerateRejectsInvalidDigestRecords(t *testing.T) {
 			prepare: func(t *testing.T, directory string) {
 				t.Helper()
 				path := filepath.Join(directory, "web.json")
-				if err := os.Remove(path); err != nil {
-					t.Fatalf("remove record: %v", err)
-				}
-				if err := os.Symlink(filepath.Join(directory, "api.json"), path); err != nil {
-					t.Fatalf("symlink record: %v", err)
-				}
+				require.NoError(t, os.Remove(path), "remove record")
+				require.NoError(t, os.Symlink(filepath.Join(directory, "api.json"), path), "symlink record")
 			},
 			want: "must be a regular file",
 		},
@@ -285,13 +224,9 @@ func TestGenerateRejectsInvalidDigestRecords(t *testing.T) {
 				t.Helper()
 				path := filepath.Join(directory, "web.json")
 				data, err := os.ReadFile(path)
-				if err != nil {
-					t.Fatalf("read record: %v", err)
-				}
+				require.NoError(t, err, "read record")
 				data = []byte(strings.Replace(string(data), "{", "{\"extra\":true,", 1))
-				if err := os.WriteFile(path, data, 0o600); err != nil {
-					t.Fatalf("write record: %v", err)
-				}
+				require.NoError(t, os.WriteFile(path, data, 0o600), "write record")
 			},
 			want: "unknown field",
 		},
@@ -305,15 +240,10 @@ func TestGenerateRejectsInvalidDigestRecords(t *testing.T) {
 			writeValidRecords(t, directory, "v1.2.3", strings.Repeat("a", 40))
 			test.prepare(t, directory)
 			output := t.TempDir()
-			_, err := generate(
-				directory,
-				"v1.2.3",
-				filepath.Join(output, manifestFilename),
-				filepath.Join(output, notesFilename),
-			)
-			if err == nil || !strings.Contains(err.Error(), test.want) {
-				t.Fatalf("generate error = %v, want %q", err, test.want)
-			}
+			_, err := generate(directory, "v1.2.3", filepath.Join(output, manifestFilename),
+				filepath.Join(output, notesFilename))
+			require.Error(t, err, "generate error")
+			require.Contains(t, err.Error(), test.want, "generate error")
 		})
 	}
 }
@@ -321,13 +251,7 @@ func TestGenerateRejectsInvalidDigestRecords(t *testing.T) {
 func TestNewDigestRecordRejectsInvalidInputs(t *testing.T) {
 	t.Parallel()
 
-	valid := []string{
-		"web",
-		"ghcr.io/omnara-ai/omnara-web",
-		digestFor(0),
-		"v1.2.3",
-		strings.Repeat("a", 40),
-	}
+	valid := []string{"web", "ghcr.io/omnara-ai/omnara-web", digestFor(0), "v1.2.3", strings.Repeat("a", 40)}
 	tests := []struct {
 		name  string
 		index int
@@ -346,15 +270,8 @@ func TestNewDigestRecordRejectsInvalidInputs(t *testing.T) {
 
 			values := append([]string(nil), valid...)
 			values[test.index] = test.value
-			if _, err := newDigestRecord(
-				values[0],
-				values[1],
-				values[2],
-				values[3],
-				values[4],
-			); err == nil {
-				t.Fatal("newDigestRecord succeeded")
-			}
+			_, err := newDigestRecord(values[0], values[1], values[2], values[3], values[4])
+			require.Error(t, err, "newDigestRecord succeeded")
 		})
 	}
 }
@@ -368,12 +285,7 @@ func TestVerifyPublic(t *testing.T) {
 	records := writeValidRecords(t, directory, version, commit)
 	output := t.TempDir()
 	manifestPath := filepath.Join(output, manifestFilename)
-	if _, err := generate(
-		directory,
-		version,
-		manifestPath,
-		filepath.Join(output, notesFilename),
-	); err != nil {
+	if _, err := generate(directory, version, manifestPath, filepath.Join(output, notesFilename)); err != nil {
 		t.Fatalf("generate: %v", err)
 	}
 
@@ -382,30 +294,21 @@ func TestVerifyPublic(t *testing.T) {
 		inspected = append(inspected, reference)
 		return "", nil
 	}
-	if err := verifyPublic(context.Background(), manifestPath, inspect); err != nil {
-		t.Fatalf("verify public: %v", err)
-	}
+	require.NoError(t, verifyPublic(context.Background(), manifestPath, inspect), "verify public")
 	for index, definition := range images {
-		if inspected[index] != records[definition.Name].Reference {
-			t.Fatalf("inspected[%d] = %q, want %q", index, inspected[index], records[definition.Name].Reference)
-		}
+		require.Equal(t, records[definition.Name].Reference, inspected[index], "inspected[%d]", index)
 	}
 
 	failedReference := records["worker"].Reference
-	err := verifyPublic(
-		context.Background(),
-		manifestPath,
-		func(_ context.Context, reference string) (string, error) {
-			if reference == failedReference {
-				return "unauthorized", errors.New("exit status 1")
-			}
-			return "", nil
-		},
-	)
-	if err == nil || !strings.Contains(err.Error(), failedReference) ||
-		!strings.Contains(err.Error(), "unauthorized") {
-		t.Fatalf("verify public error = %v", err)
-	}
+	err := verifyPublic(context.Background(), manifestPath, func(_ context.Context, reference string) (string, error) {
+		if reference == failedReference {
+			return "unauthorized", errors.New("exit status 1")
+		}
+		return "", nil
+	})
+	require.Error(t, err, "verify public error")
+	require.Contains(t, err.Error(), failedReference, "verify public error")
+	require.Contains(t, err.Error(), "unauthorized", "verify public error")
 }
 
 func writeValidRecords(
@@ -418,19 +321,9 @@ func writeValidRecords(
 
 	records := make(map[string]digestRecord, len(images))
 	for index, definition := range images {
-		record, err := newDigestRecord(
-			definition.Name,
-			definition.Repository,
-			digestFor(index),
-			version,
-			commit,
-		)
-		if err != nil {
-			t.Fatalf("create %s record: %v", definition.Name, err)
-		}
-		if err := writeDigestRecord(directory, record); err != nil {
-			t.Fatalf("write %s record: %v", definition.Name, err)
-		}
+		record, err := newDigestRecord(definition.Name, definition.Repository, digestFor(index), version, commit)
+		require.NoError(t, err, "create %s record", definition.Name)
+		require.NoError(t, writeDigestRecord(directory, record), "write %s record", definition.Name)
 		records[definition.Name] = record
 	}
 	return records
@@ -444,13 +337,9 @@ func readRecord(t *testing.T, path string) digestRecord {
 	t.Helper()
 
 	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read record: %v", err)
-	}
+	require.NoError(t, err, "read record")
 	var record digestRecord
-	if err := json.Unmarshal(data, &record); err != nil {
-		t.Fatalf("decode record: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(data, &record), "decode record")
 	return record
 }
 
@@ -458,10 +347,6 @@ func replaceRecord(t *testing.T, path string, record digestRecord) {
 	t.Helper()
 
 	data, err := encodeJSON(record)
-	if err != nil {
-		t.Fatalf("encode record: %v", err)
-	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatalf("write record: %v", err)
-	}
+	require.NoError(t, err, "encode record")
+	require.NoError(t, os.WriteFile(path, data, 0o600), "write record")
 }

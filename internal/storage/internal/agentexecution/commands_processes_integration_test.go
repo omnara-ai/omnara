@@ -51,6 +51,7 @@ func processOwner(
 }
 
 func TestExecutionDurableProcessCustody(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"started",
 		"terminal",
 		"terminal-null",
@@ -60,6 +61,7 @@ func TestExecutionDurableProcessCustody(t *testing.T) {
 		"archive",
 		"revoke"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			f, a, lease := commandFixture(t)
 			u, h := f.handle(t, a)
 			ref := toolCommand(t, h, lease, "built_in")
@@ -118,12 +120,9 @@ func TestExecutionDurableProcessCustody(t *testing.T) {
 			case "release":
 				require.NoError(t, h.Release(t.Context(), lease))
 				var state string
-				require.NoError(
-					t,
-					u.DB().
-						QueryRow(t.Context(), `SELECT state FROM processes WHERE id=$1`, process).
-						Scan(&state),
-				)
+				require.NoError(t, u.DB().
+					QueryRow(t.Context(), `SELECT state FROM processes WHERE id=$1`, process).
+					Scan(&state))
 				require.Equal(t, "queued", state)
 			case "reap":
 				_, err = u.DB().
@@ -135,10 +134,8 @@ func TestExecutionDurableProcessCustody(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, reaped)
 			case "cancel":
-				_, err = h.Cancel(
-					t.Context(),
-					agentexecution.CancelInput{Reason: "agent_canceled", Message: "canceled"},
-				)
+				_, err = h.Cancel(t.Context(),
+					agentexecution.CancelInput{Reason: "agent_canceled", Message: "canceled"})
 				require.NoError(t, err)
 			case "archive":
 				archived, err := h.Archive(t.Context(), uuid.Nil)
@@ -155,6 +152,7 @@ func TestExecutionDurableProcessCustody(t *testing.T) {
 }
 
 func TestExecutionRejectsMissingDurableOwner(t *testing.T) {
+	t.Parallel()
 	f, a, lease := commandFixture(t)
 	u, h := f.handle(t, a)
 	ref := toolCommand(t, h, lease, "built_in")
@@ -172,6 +170,7 @@ func TestExecutionRejectsMissingDurableOwner(t *testing.T) {
 }
 
 func TestExecutionActionReports(t *testing.T) {
+	t.Parallel()
 	f, a, lease := commandFixture(t)
 	u, h := f.handle(t, a)
 	receiveCommand(t, h, "queued", "actions")
@@ -182,26 +181,20 @@ func TestExecutionActionReports(t *testing.T) {
 	response.Normalized.Content = nil
 	var bindings []agentexecution.ToolProposal
 	for _, id := range []string{"start", "one", "two"} {
-		response.Normalized.Content = append(
-			response.Normalized.Content,
-			modelenvelope.ResponsePart{
-				Type:           "tool_call",
-				ProviderCallID: id,
-				ToolName:       "tool",
-				ToolInput:      json.RawMessage(`{}`),
-			},
-		)
+		response.Normalized.Content = append(response.Normalized.Content, modelenvelope.ResponsePart{
+			Type:           "tool_call",
+			ProviderCallID: id,
+			ToolName:       "tool",
+			ToolInput:      json.RawMessage(`{}`),
+		})
 		bindings = append(bindings, agentexecution.ToolProposal{ProviderCallID: id, Type: "built_in"})
 	}
-	output, err := h.AcceptOutput(
-		t.Context(),
-		agentexecution.AcceptOutputInput{
-			RuntimeLockID: lease,
-			ContextID:     prepared.Context.ID,
-			Response:      response,
-			Tools:         bindings,
-		},
-	)
+	output, err := h.AcceptOutput(t.Context(), agentexecution.AcceptOutputInput{
+		RuntimeLockID: lease,
+		ContextID:     prepared.Context.ID,
+		Response:      response,
+		Tools:         bindings,
+	})
 	require.NoError(t, err)
 	refs := make([]agentexecution.ToolRef, 3)
 	for i, tool := range output.Tools {
@@ -234,37 +227,26 @@ func TestExecutionActionReports(t *testing.T) {
 	)
 	require.NoError(t, u.Commit(t.Context(), "before rejected command"))
 	u, h = f.handle(t, a)
-	_, err = h.CompleteProcessAction(
-		t.Context(),
-		agentexecution.ActionResult{ID: actions[1], Observed: observed},
-	)
+	_, err = h.CompleteProcessAction(t.Context(), agentexecution.ActionResult{ID: actions[1], Observed: observed})
 	require.ErrorIs(t, err, storeerr.ErrProcessActionReportBlocked)
 	require.NoError(t, u.Rollback(t.Context()))
 	u, h = f.handle(t, a)
 	_, err = u.DB().Exec(t.Context(), `UPDATE process_actions SET state='applied' WHERE id=$1`, actions[0])
 	require.NoError(t, err)
-	first, err := h.CompleteProcessAction(
-		t.Context(),
-		agentexecution.ActionResult{ID: actions[0], Observed: observed},
-	)
+	first, err := h.CompleteProcessAction(t.Context(), agentexecution.ActionResult{ID: actions[0], Observed: observed})
 	require.NoError(t, err)
 	require.True(t, first.Tool.Changed)
 	assertCommandState(t, u, h)
 	var cursor int64
-	require.NoError(
-		t,
-		u.DB().
-			QueryRow(t.Context(), `SELECT default_output_cursor FROM processes WHERE id=$1`, process).
-			Scan(&cursor),
-	)
+	require.NoError(t, u.DB().
+		QueryRow(t.Context(), `SELECT default_output_cursor FROM processes WHERE id=$1`, process).
+		Scan(&cursor))
 	require.EqualValues(t, 2, cursor)
 	observedTwo := json.RawMessage(
 		`{"process_id":"` + pid + `","output":"cd","cursor":2,"next_cursor":4,"truncated":false}`,
 	)
-	second, err := h.CompleteProcessAction(
-		t.Context(),
-		agentexecution.ActionResult{ID: actions[1], Observed: observedTwo},
-	)
+	second, err := h.CompleteProcessAction(t.Context(),
+		agentexecution.ActionResult{ID: actions[1], Observed: observedTwo})
 	require.NoError(t, err)
 	require.True(t, second.Matches)
 	_, err = u.DB().
@@ -272,17 +254,12 @@ func TestExecutionActionReports(t *testing.T) {
 			`UPDATE processes SET state='exited',source_ended_at=statement_timestamp(),exit_code=0 WHERE id=$1`,
 			process)
 	require.NoError(t, err)
-	replay, err := h.CompleteProcessAction(
-		t.Context(),
-		agentexecution.ActionResult{ID: actions[0], Observed: observed},
-	)
+	replay, err := h.CompleteProcessAction(t.Context(), agentexecution.ActionResult{ID: actions[0], Observed: observed})
 	require.NoError(t, err)
 	require.True(t, replay.Matches)
 	require.False(t, replay.Tool.Changed)
-	conflict, err := h.CompleteProcessAction(
-		t.Context(),
-		agentexecution.ActionResult{ID: actions[0], Observed: observedTwo},
-	)
+	conflict, err := h.CompleteProcessAction(t.Context(),
+		agentexecution.ActionResult{ID: actions[0], Observed: observedTwo})
 	require.NoError(t, err)
 	require.False(t, conflict.Matches)
 	assertCommandState(t, u, h)
@@ -291,11 +268,10 @@ func TestExecutionActionReports(t *testing.T) {
 		prepared = prepareCommand(t, h, lease)
 		response.Normalized.Content = response.Normalized.Content[:1]
 		failedOutput,
-			err := h.AcceptOutput(t.Context(),
-			agentexecution.AcceptOutputInput{RuntimeLockID: lease,
-				ContextID: prepared.Context.ID,
-				Response:  response,
-				Tools:     bindings[:1]})
+			err := h.AcceptOutput(t.Context(), agentexecution.AcceptOutputInput{RuntimeLockID: lease,
+			ContextID: prepared.Context.ID,
+			Response:  response,
+			Tools:     bindings[:1]})
 		require.NoError(t, err)
 		ref := agentexecution.ToolRef{ID: failedOutput.Tools[0].ID, RuntimeLockID: lease}
 		_, err = h.AuthorizeTool(t.Context(), ref)
@@ -325,10 +301,8 @@ func TestExecutionActionReports(t *testing.T) {
 		require.True(t, repeated.Matches)
 		require.False(t, repeated.Tool.Changed)
 		var outcome string
-		require.NoError(t,
-			u.DB().QueryRow(t.Context(),
-				`SELECT outcome FROM tool_call_results WHERE id=$1`,
-				completion.Tool.ResultID).Scan(&outcome))
+		require.NoError(t, u.DB().QueryRow(t.Context(), `SELECT outcome FROM tool_call_results WHERE id=$1`,
+			completion.Tool.ResultID).Scan(&outcome))
 		require.Equal(t, "failed", outcome)
 		assertCommandState(t, u, h)
 	}
@@ -336,6 +310,7 @@ func TestExecutionActionReports(t *testing.T) {
 }
 
 func TestExecutionOldTurnLateToolResult(t *testing.T) {
+	t.Parallel()
 	f, a, lease := commandFixture(t)
 	u, h := f.handle(t, a)
 	receiveCommand(t, h, "queued", "old turn")
@@ -350,26 +325,19 @@ func TestExecutionOldTurnLateToolResult(t *testing.T) {
 	response.Normalized.Content = []modelenvelope.ResponsePart{
 		{Type: "tool_call", ProviderCallID: "late", ToolName: "tool", ToolInput: json.RawMessage(`{}`)},
 	}
-	output, err := h.AcceptOutput(
-		t.Context(),
-		agentexecution.AcceptOutputInput{
-			RuntimeLockID: lease,
-			ContextID:     old.Context.ID,
-			Response:      response,
-			Tools:         []agentexecution.ToolProposal{{ProviderCallID: "late", Type: "custom"}},
-		},
-	)
+	output, err := h.AcceptOutput(t.Context(), agentexecution.AcceptOutputInput{
+		RuntimeLockID: lease,
+		ContextID:     old.Context.ID,
+		Response:      response,
+		Tools:         []agentexecution.ToolProposal{{ProviderCallID: "late", Type: "custom"}},
+	})
 	require.NoError(t, err)
 	ref := agentexecution.ToolRef{ID: output.Tools[0].ID, RuntimeLockID: lease}
 	_, err = h.AuthorizeTool(t.Context(), ref)
 	require.NoError(t, err)
 	before := assertCommandState(t, u, h)
-	completed, err := h.CompleteCustomTool(
-		t.Context(),
-		ref.ID,
-		"succeeded",
-		[]agentexecution.Content{{Kind: "text", Text: "late"}},
-	)
+	completed, err := h.CompleteCustomTool(t.Context(), ref.ID, "succeeded",
+		[]agentexecution.Content{{Kind: "text", Text: "late"}})
 	require.NoError(t, err)
 	require.Equal(t, old.Context.TurnID, completed.Event.TurnID)
 	after := assertCommandState(t, u, h)

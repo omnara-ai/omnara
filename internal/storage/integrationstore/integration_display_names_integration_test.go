@@ -52,10 +52,8 @@ func TestConversationDisplayNameReusesLatestLiveLabelAcrossAgents(t *testing.T) 
 	require.Empty(t, read(uuid.New(), f.integrationID, address))
 	require.Empty(t, read(f.project, uuid.New(), address))
 	require.Empty(t, read(f.project, f.integrationID, integrationstore.ConversationAddress{Kind: "dm", Ref: address.Ref}))
-	require.Empty(
-		t,
-		read(f.project, f.integrationID, integrationstore.ConversationAddress{Kind: "thread", Ref: "C456:1.2"}),
-	)
+	require.Empty(t,
+		read(f.project, f.integrationID, integrationstore.ConversationAddress{Kind: "thread", Ref: "C456:1.2"}))
 	f.exec(t, `UPDATE integration_targets SET deleted_at=now() WHERE id=$1`, targets[1])
 	require.Equal(t, "old", read(f.project, f.integrationID, address))
 	f.exec(t, `UPDATE integration_targets SET deleted_at=now() WHERE id=$1`, targets[0])

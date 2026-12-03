@@ -8,6 +8,7 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/httpapi/apierror"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/stretchr/testify/require"
 )
 
 func TestCreateOrganizationStorageErrorIsDomainSpecificAndOpaque(t *testing.T) {
@@ -46,15 +47,10 @@ func TestCreateOrganizationStorageErrorIsDomainSpecificAndOpaque(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			err := createOrganizationStorageError(context.Background(), "test organization storage", test.err)
 			var responseError apierror.ResponseError
-			if !errors.As(err, &responseError) {
-				t.Fatalf("error = %T %v, want api response error", err, err)
-			}
-			if responseError.Status != test.wantStatus || responseError.Message != test.wantMessage {
-				t.Fatalf("response error = %+v, want status=%d message=%q", responseError, test.wantStatus, test.wantMessage)
-			}
-			if !errors.Is(err, test.err) {
-				t.Fatalf("response error does not preserve cause %v", test.err)
-			}
+			require.ErrorAs(t, err, &responseError, "error = %T %v, want api response error", err, err)
+			require.Equal(t, test.wantStatus, responseError.Status, "response error = %+v", responseError)
+			require.Equal(t, test.wantMessage, responseError.Message, "response error = %+v", responseError)
+			require.ErrorIs(t, err, test.err, "response error does not preserve cause %v", test.err)
 		})
 	}
 }

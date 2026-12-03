@@ -22,25 +22,16 @@ import (
 )
 
 func TestSlackInboxUsesGrantedCredentialsAndStopsAfterRevocation(t *testing.T) {
+	t.Parallel()
 	pool, _, ids, integrationID := integrationWorkerFixture(t)
 	ctx := t.Context()
-	wrapper, err := secrets.NewLocalKeyWrapper(
-		"slack-inbox",
-		map[string][]byte{"slack-inbox": []byte("0123456789abcdef0123456789abcdef")},
-	)
+	wrapper, err := secrets.NewLocalKeyWrapper("slack-inbox",
+		map[string][]byte{"slack-inbox": []byte("0123456789abcdef0123456789abcdef")})
 	require.NoError(t, err)
 	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(wrapper))
 	ownerProject := uuid.New()
-	storagefixture.InsertProject(
-		t,
-		ctx,
-		pool,
-		ids.OrgID,
-		ownerProject,
-		"credential-owner",
-		"credential-owner",
-		time.Now(),
-	)
+	storagefixture.InsertProject(t, ctx, pool, ids.OrgID, ownerProject, "credential-owner", "credential-owner",
+		time.Now())
 	actor := identitystore.NewUserPrincipal(ids.ProviderAdminUserID)
 	credential, version, err := store.Secrets().CreateSecret(ctx, secretstore.CreateSecretInput{
 		OrgID:          ids.OrgID,
@@ -57,15 +48,12 @@ func TestSlackInboxUsesGrantedCredentialsAndStopsAfterRevocation(t *testing.T) {
 	})
 	require.NoError(t, err)
 	grant, err := store.Secrets().
-		CreateSecretGrant(
-			ctx,
-			secretstore.CreateSecretGrantInput{
-				OrgID:           ids.OrgID,
-				SecretID:        credential.ID,
-				TargetProjectID: ids.ProjectID,
-				Actor:           actor,
-			},
-		)
+		CreateSecretGrant(ctx, secretstore.CreateSecretGrantInput{
+			OrgID:           ids.OrgID,
+			SecretID:        credential.ID,
+			TargetProjectID: ids.ProjectID,
+			Actor:           actor,
+		})
 	require.NoError(t, err)
 	integrationSetup, err := store.Integrations().GetIntegration(ctx, ids.ProjectID, integrationID)
 	require.NoError(t, err)
@@ -91,31 +79,22 @@ func TestSlackInboxUsesGrantedCredentialsAndStopsAfterRevocation(t *testing.T) {
 		_, _ = w.Write([]byte(`{"ok":true,"user":{"profile":{"display_name":"Alex"}},"channel":{"name":"reviews"}}`))
 	}))
 	defer server.Close()
-	provider := NewSlackIntegrationInboxProvider(
-		slack.OAuthConfig{APIURL: server.URL, HTTPClient: server.Client()},
-		store.Secrets(),
-		store.Integrations(),
-		store.Execution(),
-	)
-	payload := slackInboxTestPayload(
-		t,
-		slack.Event{Type: "message", Channel: "C123", TS: "1.2", User: "U123", Text: "hello"},
-	)
+	provider := NewSlackIntegrationInboxProvider(slack.OAuthConfig{APIURL: server.URL, HTTPClient: server.Client()},
+		store.Secrets(), store.Integrations(), store.Execution())
+	payload := slackInboxTestPayload(t,
+		slack.Event{Type: "message", Channel: "C123", TS: "1.2", User: "U123", Text: "hello"})
 	expanded, err := provider.Expand(ctx, integrationSetup, payload)
 	require.NoError(t, err)
 	require.NotNil(t, expanded.Event)
 	before := requests.Load()
 	require.Positive(t, before)
 	_, err = store.Secrets().
-		DeleteSecretGrant(
-			ctx,
-			secretstore.DeleteSecretGrantInput{
-				OrgID:    ids.OrgID,
-				SecretID: credential.ID,
-				GrantID:  grant.ID,
-				Actor:    actor,
-			},
-		)
+		DeleteSecretGrant(ctx, secretstore.DeleteSecretGrantInput{
+			OrgID:    ids.OrgID,
+			SecretID: credential.ID,
+			GrantID:  grant.ID,
+			Actor:    actor,
+		})
 	require.NoError(t, err)
 	_, err = provider.Expand(ctx, integrationSetup, payload)
 	require.Error(t, err)

@@ -189,6 +189,10 @@ memory_stores:
 			}
 		})
 	}
+	failing := sourceNames
+	failing.Machine = func(uuid.UUID) (string, error) { return "", fmt.Errorf("machine lookup failed") }
+	_, err = SourceFromCompiled(authored.Compiled, failing)
+	require.ErrorContains(t, err, "machine lookup failed")
 }
 
 func unsetCompiledFields(compiled Compiled) []string {

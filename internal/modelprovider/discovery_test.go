@@ -11,6 +11,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/model/route"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/storage/modelstore"
+	"github.com/stretchr/testify/require"
 )
 
 var discoverWithLoopback = NewDiscoverer(nil, true, nil)
@@ -34,18 +35,10 @@ func TestDiscoveryRejectsOversizedResponse(t *testing.T) {
 	}))
 	defer server.Close()
 
-	_, err := getDiscoveryEndpoint(
-		context.Background(),
-		server.Client(),
-		server.URL,
-		"/models",
-		"models endpoint",
-		route.Headers{},
-		discoveryMaxResponseSize,
-	)
-	if err == nil || !strings.Contains(err.Error(), "response exceeds the byte limit") {
-		t.Fatalf("discovery error = %v, want response limit error", err)
-	}
+	_, err := getDiscoveryEndpoint(context.Background(), server.Client(), server.URL, "/models", "models endpoint",
+		route.Headers{}, discoveryMaxResponseSize)
+	require.Error(t, err, "discovery error")
+	require.Contains(t, err.Error(), "response exceeds the byte limit", "discovery error")
 }
 
 func TestDiscoverModelsOpenAIBearer(t *testing.T) {
@@ -76,16 +69,10 @@ func TestDiscoverModelsOpenAIBearer(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	config := discoveryProviderConfig(
-		server.URL+"/v1",
-		modelprotocol.APIFormatOpenAIResponses,
-		modelstore.ModelProviderAuthKindBearerToken,
-		`{}`,
-	)
+	config := discoveryProviderConfig(server.URL+"/v1", modelprotocol.APIFormatOpenAIResponses,
+		modelstore.ModelProviderAuthKindBearerToken, `{}`)
 	models, err := discoverWithLoopback(context.Background(), config, "sk-good", nil)
-	if err != nil {
-		t.Fatalf("DiscoverModels: %v", err)
-	}
+	require.NoError(t, err, "DiscoverModels")
 	if len(models) != 3 || models[0].Slug != "gpt-b" || models[1].Slug != "gpt-c" || models[2].Slug != "gpt-a" {
 		t.Fatalf("unexpected models: %+v", models)
 	}
@@ -106,16 +93,11 @@ func TestDiscoverModelsSendsProviderHeadersWithoutOverridingAuth(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	config := discoveryProviderConfig(
-		server.URL+"/v1",
-		modelprotocol.APIFormatOpenAIResponses,
-		modelstore.ModelProviderAuthKindBearerToken,
-		`{}`,
-	)
+	config := discoveryProviderConfig(server.URL+"/v1", modelprotocol.APIFormatOpenAIResponses,
+		modelstore.ModelProviderAuthKindBearerToken, `{}`)
 	headers := map[string]string{"X-Gateway-Key": "gw-secret", "Authorization": "Bearer custom"}
-	if _, err := discoverWithLoopback(context.Background(), config, "sk-good", headers); err != nil {
-		t.Fatalf("DiscoverModels: %v", err)
-	}
+	_, err := discoverWithLoopback(context.Background(), config, "sk-good", headers)
+	require.NoError(t, err, "DiscoverModels")
 }
 
 func TestBedrockDiscoveryValidatesSharedCatalogWithoutReturningModels(t *testing.T) {
@@ -139,18 +121,9 @@ func TestBedrockDiscoveryValidatesSharedCatalogWithoutReturningModels(t *testing
 		apiFormat modelprotocol.APIFormat
 		basePath  string
 	}{
-		{
-			apiFormat: modelprotocol.APIFormatOpenAIChatCompletions,
-			basePath:  "/v1",
-		},
-		{
-			apiFormat: modelprotocol.APIFormatOpenAIResponses,
-			basePath:  "/openai/v1",
-		},
-		{
-			apiFormat: modelprotocol.APIFormatAnthropicMessages,
-			basePath:  "/anthropic/v1",
-		},
+		{apiFormat: modelprotocol.APIFormatOpenAIChatCompletions, basePath: "/v1"},
+		{apiFormat: modelprotocol.APIFormatOpenAIResponses, basePath: "/openai/v1"},
+		{apiFormat: modelprotocol.APIFormatAnthropicMessages, basePath: "/anthropic/v1"},
 	} {
 		t.Run(string(tc.apiFormat), func(t *testing.T) {
 			t.Parallel()
@@ -158,19 +131,13 @@ func TestBedrockDiscoveryValidatesSharedCatalogWithoutReturningModels(t *testing
 				server.URL+tc.basePath,
 				tc.apiFormat,
 				modelstore.DefaultModelProviderAuthKind(tc.apiFormat),
-				string(modelstore.DefaultModelProviderAuthOptions(
-					tc.apiFormat,
-					modelstore.DefaultModelProviderAuthKind(tc.apiFormat),
-				)),
+				string(modelstore.DefaultModelProviderAuthOptions(tc.apiFormat,
+					modelstore.DefaultModelProviderAuthKind(tc.apiFormat))),
 			)
 			config.APIVariant = modelprotocol.APIVariantBedrock
 			models, err := discoverWithLoopback(context.Background(), config, "bedrock-key", nil)
-			if err != nil {
-				t.Fatalf("DiscoverModels: %v", err)
-			}
-			if len(models) != 0 {
-				t.Fatalf("models = %+v, want none", models)
-			}
+			require.NoError(t, err, "DiscoverModels")
+			require.Len(t, models, 0, "models")
 		})
 	}
 }
@@ -189,16 +156,10 @@ func TestDiscoverModelsNormalizesMalformedLimitsAndDuplicateSlugs(t *testing.T) 
 	}))
 	defer server.Close()
 
-	config := discoveryProviderConfig(
-		server.URL,
-		modelprotocol.APIFormatOpenAIResponses,
-		modelstore.ModelProviderAuthKindBearerToken,
-		`{}`,
-	)
+	config := discoveryProviderConfig(server.URL, modelprotocol.APIFormatOpenAIResponses,
+		modelstore.ModelProviderAuthKindBearerToken, `{}`)
 	models, err := discoverWithLoopback(context.Background(), config, "sk", nil)
-	if err != nil {
-		t.Fatalf("DiscoverModels: %v", err)
-	}
+	require.NoError(t, err, "DiscoverModels")
 	if len(models) != 3 || models[0].Slug != "gpt-duplicate" ||
 		models[1].Slug != "gpt-malformed" || models[2].Slug != "gpt-out-of-range" {
 		t.Fatalf("normalized models = %+v", models)
@@ -207,9 +168,8 @@ func TestDiscoverModelsNormalizesMalformedLimitsAndDuplicateSlugs(t *testing.T) 
 		t.Fatalf("newest duplicate was not retained: %+v", models[0])
 	}
 	for _, model := range models[1:] {
-		if model.ContextWindowTokens != nil || model.MaxOutputTokens != nil {
-			t.Fatalf("unusable optional limits were not omitted: %+v", model)
-		}
+		require.Nil(t, model.ContextWindowTokens, "unusable optional limits were not omitted: %+v", model)
+		require.Nil(t, model.MaxOutputTokens, "unusable optional limits were not omitted: %+v", model)
 	}
 }
 
@@ -239,16 +199,10 @@ func TestDiscoverModelsAnthropicHeadersAndDisplayNames(t *testing.T) {
 	}))
 	defer server.Close()
 
-	config := discoveryProviderConfig(
-		server.URL+"/v1",
-		modelprotocol.APIFormatAnthropicMessages,
-		modelstore.ModelProviderAuthKindAPIKeyHeader,
-		`{"header_name":"x-api-key"}`,
-	)
+	config := discoveryProviderConfig(server.URL+"/v1", modelprotocol.APIFormatAnthropicMessages,
+		modelstore.ModelProviderAuthKindAPIKeyHeader, `{"header_name":"x-api-key"}`)
 	models, err := discoverWithLoopback(context.Background(), config, "sk-ant", nil)
-	if err != nil {
-		t.Fatalf("DiscoverModels: %v", err)
-	}
+	require.NoError(t, err, "DiscoverModels")
 	if len(models) != 2 || models[0].Slug != "claude-y" || models[1].Slug != "claude-x" ||
 		models[1].DisplayName != "Claude X" {
 		t.Fatalf("expected newest-first anthropic models: %+v", models)
@@ -281,19 +235,11 @@ func TestDiscoverModelsAnthropicReasoningEfforts(t *testing.T) {
 	}))
 	defer server.Close()
 
-	config := discoveryProviderConfig(
-		server.URL+"/v1",
-		modelprotocol.APIFormatAnthropicMessages,
-		modelstore.ModelProviderAuthKindAPIKeyHeader,
-		`{"header_name":"x-api-key"}`,
-	)
+	config := discoveryProviderConfig(server.URL+"/v1", modelprotocol.APIFormatAnthropicMessages,
+		modelstore.ModelProviderAuthKindAPIKeyHeader, `{"header_name":"x-api-key"}`)
 	models, err := discoverWithLoopback(context.Background(), config, "sk-ant", nil)
-	if err != nil {
-		t.Fatalf("DiscoverModels: %v", err)
-	}
-	if len(models) != 4 {
-		t.Fatalf("unexpected anthropic models: %+v", models)
-	}
+	require.NoError(t, err, "DiscoverModels")
+	require.Len(t, models, 4, "unexpected anthropic models")
 	if models[0].SupportsReasoning == nil || !*models[0].SupportsReasoning ||
 		!slices.Equal(models[0].SupportedReasoningEfforts, []string{"low", "medium", "high", "max"}) {
 		t.Fatalf("adaptive model should list its supported efforts: %+v", models[0])
@@ -345,17 +291,11 @@ func TestDiscoverModelsOpenRouterCapabilityMetadata(t *testing.T) {
 	}))
 	defer server.Close()
 
-	config := discoveryProviderConfig(
-		server.URL+"/api/v1",
-		modelprotocol.APIFormatOpenAIChatCompletions,
-		modelstore.ModelProviderAuthKindBearerToken,
-		`{}`,
-	)
+	config := discoveryProviderConfig(server.URL+"/api/v1", modelprotocol.APIFormatOpenAIChatCompletions,
+		modelstore.ModelProviderAuthKindBearerToken, `{}`)
 	config.APIVariant = modelprotocol.APIVariantOpenRouter
 	models, err := discoverWithLoopback(context.Background(), config, "sk-or", nil)
-	if err != nil {
-		t.Fatalf("DiscoverModels: %v", err)
-	}
+	require.NoError(t, err, "DiscoverModels")
 	if len(models) != 3 || models[0].Slug != "maker/new-tools" ||
 		models[1].Slug != "maker/equal-limits" || models[2].Slug != "maker/old-tools" {
 		t.Fatalf("unexpected openrouter models: %+v", models)
@@ -374,9 +314,8 @@ func TestDiscoverModelsOpenRouterCapabilityMetadata(t *testing.T) {
 		pricing.CacheReadInputUSDPerMillion != "0.3" || pricing.CacheWriteInputUSDPerMillion != "3.75" {
 		t.Fatalf("unexpected OpenRouter pricing: %+v", models[0].Pricing)
 	}
-	if models[1].Pricing != nil || models[2].Pricing != nil {
-		t.Fatalf("expected no pricing without a pricing object: %+v %+v", models[1].Pricing, models[2].Pricing)
-	}
+	require.Nil(t, models[1].Pricing, "expected no pricing without a pricing object")
+	require.Nil(t, models[2].Pricing, "expected no pricing without a pricing object")
 	if models[0].SupportsReasoning == nil || !*models[0].SupportsReasoning ||
 		!slices.Equal(models[0].SupportedReasoningEfforts, []string{"high", "low"}) {
 		t.Fatalf("unexpected OpenRouter reasoning support: %+v", models[0])
@@ -406,15 +345,10 @@ func TestDiscoverModelsRejectsUnrecognizedResponse(t *testing.T) {
 			}))
 			defer server.Close()
 
-			config := discoveryProviderConfig(
-				server.URL+"/v1",
-				modelprotocol.APIFormatOpenAIChatCompletions,
-				modelstore.ModelProviderAuthKindBearerToken,
-				`{}`,
-			)
-			if _, err := discoverWithLoopback(context.Background(), config, "sk", nil); err == nil {
-				t.Fatalf("expected error for response %s", response)
-			}
+			config := discoveryProviderConfig(server.URL+"/v1", modelprotocol.APIFormatOpenAIChatCompletions,
+				modelstore.ModelProviderAuthKindBearerToken, `{}`)
+			_, err := discoverWithLoopback(context.Background(), config, "sk", nil)
+			require.Error(t, err, "expected error for response %s", response)
 		})
 	}
 }
@@ -426,19 +360,12 @@ func TestDiscoverModelsAcceptsEmptyDataArray(t *testing.T) {
 	}))
 	defer server.Close()
 
-	config := discoveryProviderConfig(
-		server.URL+"/v1",
-		modelprotocol.APIFormatOpenAIChatCompletions,
-		modelstore.ModelProviderAuthKindBearerToken,
-		`{}`,
-	)
+	config := discoveryProviderConfig(server.URL+"/v1", modelprotocol.APIFormatOpenAIChatCompletions,
+		modelstore.ModelProviderAuthKindBearerToken, `{}`)
 	models, err := discoverWithLoopback(context.Background(), config, "sk", nil)
-	if err != nil {
-		t.Fatalf("DiscoverModels: %v", err)
-	}
-	if models == nil || len(models) != 0 {
-		t.Fatalf("models = %#v, want non-nil empty slice", models)
-	}
+	require.NoError(t, err, "DiscoverModels")
+	require.NotNil(t, models, "models")
+	require.Len(t, models, 0, "models")
 }
 
 func TestDiscoverModelsBlocksLoopbackWithoutInsecureDev(t *testing.T) {
@@ -448,13 +375,8 @@ func TestDiscoverModelsBlocksLoopbackWithoutInsecureDev(t *testing.T) {
 	}))
 	defer server.Close()
 
-	config := discoveryProviderConfig(
-		server.URL+"/v1",
-		modelprotocol.APIFormatOpenAIResponses,
-		modelstore.ModelProviderAuthKindBearerToken,
-		`{}`,
-	)
-	if _, err := NewDiscoverer(nil, false, nil)(context.Background(), config, "sk", nil); err == nil {
-		t.Fatal("expected loopback models endpoint to be blocked outside insecure dev mode")
-	}
+	config := discoveryProviderConfig(server.URL+"/v1", modelprotocol.APIFormatOpenAIResponses,
+		modelstore.ModelProviderAuthKindBearerToken, `{}`)
+	_, err := NewDiscoverer(nil, false, nil)(context.Background(), config, "sk", nil)
+	require.Error(t, err, "expected loopback models endpoint to be blocked outside insecure dev mode")
 }

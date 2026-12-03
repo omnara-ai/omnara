@@ -13,9 +13,11 @@ import (
 	"time"
 
 	"github.com/omnara-ai/omnara/internal/publicid"
+	"github.com/stretchr/testify/require"
 )
 
 func TestServiceE2EMaintenanceRecoversCrashedModelCall(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, "maintenance-recovers-crashed-model-call")
@@ -42,12 +44,10 @@ func TestServiceE2EMaintenanceRecoversCrashedModelCall(t *testing.T) {
 			<-r.Context().Done()
 		case 2:
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(
-				`{"id":"resp_maintenance_recovery","status":"completed","output":[` +
-					`{"id":"msg_maintenance_recovery","type":"message","content":[` +
-					`{"type":"output_text","text":"` + recoveredText + `"}]}],` +
-					`"usage":{"input_tokens":8,"output_tokens":6}}`,
-			))
+			_, _ = w.Write([]byte(`{"id":"resp_maintenance_recovery","status":"completed","output":[` +
+				`{"id":"msg_maintenance_recovery","type":"message","content":[` +
+				`{"type":"output_text","text":"` + recoveredText + `"}]}],` +
+				`"usage":{"input_tokens":8,"output_tokens":6}}`))
 		default:
 			t.Errorf("unexpected extra maintenance recovery request: %+v", body)
 			http.Error(w, "unexpected request", http.StatusTeapot)
@@ -92,9 +92,7 @@ WHERE context.project_id = $1 AND context.agent_id = $2
 			fmt.Sprintf("started contexts/locks = %d/%d, want 1/1", startedContexts, locks)
 	})
 
-	if err := firstWorker.cmd.Process.Kill(); err != nil {
-		t.Fatalf("kill first worker during provider request: %v", err)
-	}
+	require.NoError(t, firstWorker.cmd.Process.Kill(), "kill first worker during provider request")
 	<-firstWorker.exited()
 	select {
 	case <-firstRequestStopped:
@@ -144,14 +142,8 @@ WHERE project_id = $1 AND agent_id = $2
 			return false, err.Error()
 		}
 		return recoveredContexts == 1 && contextRows == 1 && locks == 0 && wakeups == 1,
-			fmt.Sprintf(
-				"maintenance recovery contexts/rows/locks/wakeups = %d/%d/%d/%d, want 1/1/0/1; logs=%s",
-				recoveredContexts,
-				contextRows,
-				locks,
-				wakeups,
-				maintenance.logExcerpt(),
-			)
+			fmt.Sprintf("maintenance recovery contexts/rows/locks/wakeups = %d/%d/%d/%d, want 1/1/0/1; logs=%s",
+				recoveredContexts, contextRows, locks, wakeups, maintenance.logExcerpt())
 	})
 
 	secondWorker := env.startWorker(t, ctx, project.projectID, serviceWorkerOptions{
@@ -216,18 +208,8 @@ FROM model_call_contexts context
 WHERE context.project_id = $1
   AND context.agent_id = $2
   AND context.operation_kind = 'normal'
-`, projectUUID, agentUUID).Scan(
-			&recoveredContexts,
-			&succeededContexts,
-			&contextRows,
-			&distinctFrontiers,
-			&distinctConfigs,
-			&firstAttempt,
-			&lastAttempt,
-			&producerOutputs,
-			&locks,
-			&wakeups,
-		); err != nil {
+`, projectUUID, agentUUID).Scan(&recoveredContexts, &succeededContexts, &contextRows, &distinctFrontiers,
+			&distinctConfigs, &firstAttempt, &lastAttempt, &producerOutputs, &locks, &wakeups); err != nil {
 			return false, err.Error()
 		}
 		complete := outputs == 1 &&
@@ -258,7 +240,5 @@ WHERE context.project_id = $1
 				secondWorker.logExcerpt(),
 			)
 	})
-	if got := requestCount.Load(); got != 2 {
-		t.Fatalf("provider requests after maintenance recovery = %d, want 2", got)
-	}
+	require.Equal(t, int64(2), requestCount.Load(), "provider requests after maintenance recovery")
 }

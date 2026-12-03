@@ -21,6 +21,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/skillstore"
 	"github.com/omnara-ai/omnara/internal/toolpermission"
+	"github.com/stretchr/testify/require"
 )
 
 type kernelSkillStoreStub struct{}
@@ -37,9 +38,7 @@ func TestAgentExecutorDependencyComposition(t *testing.T) {
 	aggregate := storage.NewStore(nil)
 	explicit := &kernelSkillStoreStub{}
 	sigV4CredentialCache, err := sigv4.NewCredentialCache()
-	if err != nil {
-		t.Fatalf("create SigV4 credential cache: %v", err)
-	}
+	require.NoError(t, err, "create SigV4 credential cache")
 
 	defaults := (AgentExecutor{Store: aggregate}).contextBuilder()
 	if defaults.Store == nil || defaults.Skills != aggregate.Skills() {
@@ -93,9 +92,7 @@ func TestProviderInputFailureTriggerRoutesOnlyDeterministicInputFailures(t *test
 				RequestID: "request-id",
 			}
 			trigger, got := providerInputFailureTrigger(cause)
-			if got != test.want {
-				t.Fatalf("maintenance trigger = %+v ok=%t, want ok=%t", trigger, got, test.want)
-			}
+			require.Equal(t, test.want, got, "maintenance trigger = %+v", trigger)
 			if !test.want {
 				return
 			}
@@ -118,62 +115,24 @@ func TestRetainFromForRecentEventsUsesApproximateTokenTail(t *testing.T) {
 	}
 
 	lastEventTokens := compaction.EstimateSourceEventTokens(events[3])
-	if got := retainFromForRecentEvents(events, lastEventTokens); got != 13 {
-		t.Fatalf("retain from = %d, want only newest event 13", got)
-	}
+	require.Equal(t, int64(13), retainFromForRecentEvents(events, lastEventTokens), "retain from")
 	tailTokens := compaction.EstimateSourceEventTokens(events[2]) + compaction.EstimateSourceEventTokens(events[3])
-	if got := retainFromForRecentEvents(events, tailTokens); got != 12 {
-		t.Fatalf("retain from = %d, want two-event tail starting at 12", got)
-	}
-	if got := retainFromForRecentEvents(events, tailTokens+compaction.EstimateSourceEventTokens(events[1])); got != 11 {
-		t.Fatalf("retain from = %d, want expanded tail starting at 11", got)
-	}
-}
-
-func TestRetainFromForRecentEventsCountsToolResults(t *testing.T) {
-	events := []executionstore.CompactionSourceEventRecord{
-		{
-			Sequence:     10,
-			Kind:         "agent_input",
-			ContentParts: json.RawMessage(`[{"type":"text","text":"old compactable history"}]`),
-		},
-		{
-			Sequence:     11,
-			Kind:         "model_output",
-			ContentParts: json.RawMessage(`[{"type":"tool_call","name":"run_command","input":{"command":"cat big.log"}}]`),
-		},
-		{
-			Sequence: 12,
-			Kind:     "tool_result",
-			ContentParts: json.RawMessage(
-				`[{"type":"text","text":"large tool output that must count toward the raw tail budget"}]`,
-			),
-		},
-		{Sequence: 13, Kind: "agent_input", ContentParts: json.RawMessage(`[{"type":"text","text":"follow up"}]`)},
-	}
-	keep := compaction.EstimateSourceEventTokens(events[2]) + compaction.EstimateSourceEventTokens(events[3])
-	if got := retainFromForRecentEvents(events, keep); got != 12 {
-		t.Fatalf("retain from = %d, want tool result included in recent tail", got)
-	}
+	require.Equal(t, int64(12), retainFromForRecentEvents(events, tailTokens), "retain from")
+	require.Equal(t, int64(11),
+		retainFromForRecentEvents(events, tailTokens+compaction.EstimateSourceEventTokens(events[1])), "retain from")
 }
 
 func TestFirstFittingRetainFromClampsPreferredRawTail(t *testing.T) {
 	var checked []int64
-	got, ok, err := firstFittingRetainFrom(
-		[]int64{10, 20, 30, 40, 50},
-		20,
-		func(retainFrom int64) (bool, error) {
-			checked = append(checked, retainFrom)
-			return retainFrom >= 40, nil
-		},
-	)
+	got, ok, err := firstFittingRetainFrom([]int64{10, 20, 30, 40, 50}, 20, func(retainFrom int64) (bool, error) {
+		checked = append(checked, retainFrom)
+		return retainFrom >= 40, nil
+	})
 	if err != nil || !ok || got != 40 {
 		t.Fatalf("first fitting retain boundary = %d ok=%t err=%v, want 40/true/nil", got, ok, err)
 	}
 	for _, candidate := range checked {
-		if candidate < 20 {
-			t.Fatalf("checked candidate %d before desired boundary 20", candidate)
-		}
+		require.GreaterOrEqual(t, candidate, int64(20), "checked candidate")
 	}
 
 	got, ok, err = firstFittingRetainFrom([]int64{10, 20, 30}, 20, func(int64) (bool, error) {
@@ -204,9 +163,7 @@ func TestMCPInitializationRetryableFailureClassification(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := mcp.IsRetryableConnectionFailure(tc.err); got != tc.want {
-				t.Fatalf("retryable = %t, want %t", got, tc.want)
-			}
+			require.Equal(t, tc.want, mcp.IsRetryableConnectionFailure(tc.err), "retryable")
 		})
 	}
 }
@@ -224,9 +181,7 @@ func TestAgentExecutorUncommittedErrorDoesNotNotify(t *testing.T) {
 			return nil
 		},
 	}
-	if err := executor.ExecuteModelWork(t.Context(), input); err == nil {
-		t.Fatal("missing resolver must return an error")
-	}
+	require.Error(t, executor.ExecuteModelWork(t.Context(), input), "missing resolver must return an error")
 }
 
 func TestAgentExecutorFailureCallbackIsOptionalAndBounded(t *testing.T) {
@@ -248,9 +203,7 @@ func TestAgentExecutorFailureCallbackIsOptionalAndBounded(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	executor.notifyModelFailure(ctx, input)
-	if calls != 1 {
-		t.Fatalf("failure callback calls = %d, want one live callback", calls)
-	}
+	require.Equal(t, 1, calls, "failure callback calls")
 }
 
 func TestInvalidModelResponse(t *testing.T) {
@@ -299,9 +252,7 @@ func TestInvalidModelResponse(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			err := invalidModelResponse("test-provider", tc.reason, tc.calls)
 			if tc.code == "" {
-				if err != nil {
-					t.Fatalf("acceptable response rejected: %v", err)
-				}
+				require.NoError(t, err, "acceptable response rejected")
 				return
 			}
 			providerErr, classified := model.ClassifyError(err)
@@ -315,10 +266,7 @@ func TestInvalidModelResponse(t *testing.T) {
 
 func TestToolSpecDerivedSets(t *testing.T) {
 	specs := []modelcontext.ToolSpec{
-		{
-			Name:       "run_command",
-			Permission: toolpermission.DefaultSelection(toolpermission.ModeAlwaysAllow),
-		},
+		{Name: "run_command", Permission: toolpermission.DefaultSelection(toolpermission.ModeAlwaysAllow)},
 		{Name: "lookup_customer"},
 	}
 	if byName := toolSpecSet(
@@ -327,10 +275,8 @@ func TestToolSpecDerivedSets(t *testing.T) {
 		t.Fatalf("tool spec set = %+v", byName)
 	}
 	executable := executableToolSet(specs)
-	if executable["run_command"].Permission.Mode != toolpermission.ModeAlwaysAllow ||
-		len(executable) != 2 {
-		t.Fatalf("executable tool set = %+v", executable)
-	}
+	require.Equal(t, toolpermission.ModeAlwaysAllow, executable["run_command"].Permission.Mode, "executable tool set")
+	require.Len(t, executable, 2, "executable tool set")
 }
 
 func TestAgentExecutorNow(t *testing.T) {

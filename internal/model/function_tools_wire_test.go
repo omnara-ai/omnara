@@ -100,10 +100,7 @@ func TestFunctionToolsPreserveNonStrictSchemas(t *testing.T) {
 		t.Run(string(client.APIFormat())+"/"+string(client.ModelAPIVariant()), func(t *testing.T) {
 			prepared, err := client.Prepare(t.Context(), model.PrepareInput{
 				Context: modelcontext.Bundle{
-					ToolSpecs: []modelcontext.ToolSpec{
-						{Name: "search", InputSchema: schema},
-						{Name: "ping"},
-					},
+					ToolSpecs: []modelcontext.ToolSpec{{Name: "search", InputSchema: schema}, {Name: "ping"}},
 				},
 			})
 			require.NoError(t, err)

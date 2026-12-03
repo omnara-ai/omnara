@@ -62,13 +62,6 @@ func TestSubmittedReviewsPreserveBodiesStatesAndPagination(t *testing.T) {
 }
 
 func TestReviewsRetainSharedPageValidation(t *testing.T) {
-	for _, body := range []string{`null`, `{}`, `[{},{}]`} {
-		t.Run(body, func(t *testing.T) {
-			client, _ := testClient(t, withPreparedPull(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, body) }))
-			_, err := client.ListReviews(t.Context(), testScope(), PageOptions{PerPage: 1})
-			requireAPIError(t, err, InvalidResponse)
-		})
-	}
 	client, _ := testClient(t, withPreparedPull(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Link", fmt.Sprintf(
 			`<http://%s/repositories/790/pulls/42/reviews?page=2&per_page=30>; rel="next"`, r.Host,

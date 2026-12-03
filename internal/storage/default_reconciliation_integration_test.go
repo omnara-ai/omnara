@@ -25,6 +25,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/secretstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
+	"github.com/omnara-ai/omnara/internal/testutil/storagefixture"
 	"github.com/stretchr/testify/require"
 )
 
@@ -58,7 +59,7 @@ func TestReconcileDefaults(t *testing.T) {
 			MaxTotalMachines:   1,
 			MaxTotalMemoryMB:   new(1024),
 		},
-		defaultMachineFieldsForTest{
+		storagefixture.DefaultMachineFields{
 			DefaultMachineCPU:             1,
 			DefaultMachineMemoryMB:        512,
 			DefaultMachineEnv:             json.RawMessage(`{"OLD":"value"}`),
@@ -115,12 +116,8 @@ func TestReconcileDefaults(t *testing.T) {
 		DefaultMachinePools:           []executionstore.DefaultMachinePoolTemplate{initialPool},
 		ProvisionDefaultModelProvider: true,
 	})
-	if err != nil {
-		t.Fatalf("create org: %v", err)
-	}
-	mustCompleteDefaultModelProviderProvisioning(
-		t, ctx, store, created.Org.ID, initialProvider, "provider-token",
-	)
+	require.NoError(t, err, "create org")
+	mustCompleteDefaultModelProviderProvisioning(t, ctx, store, created.Org.ID, initialProvider, "provider-token")
 	providerInvalidPool := initialPool
 	providerInvalidPool.MaxTotalCPU = new(99)
 	if _, err := store.Organizations().ReconcileDefaults(ctx, orglifecycle.ReconcileDefaultsInput{
@@ -130,36 +127,30 @@ func TestReconcileDefaults(t *testing.T) {
 	}
 	missingPool := initialPool
 	missingPool.Name = "missing-pool"
-	if _, err := store.Organizations().ReconcileDefaults(ctx, orglifecycle.ReconcileDefaultsInput{
+	_, err = store.Organizations().ReconcileDefaults(ctx, orglifecycle.ReconcileDefaultsInput{
 		DefaultMachinePools: []executionstore.DefaultMachinePoolTemplate{missingPool},
-	}); err == nil {
-		t.Fatal("plan with missing machine pool succeeded")
-	}
+	})
+	require.Error(t, err, "plan with missing machine pool succeeded")
 	missingProvider := initialProvider
 	missingProvider.Name = "missing-provider"
-	if _, err := store.Organizations().ReconcileDefaults(ctx, orglifecycle.ReconcileDefaultsInput{
+	_, err = store.Organizations().ReconcileDefaults(ctx, orglifecycle.ReconcileDefaultsInput{
 		DefaultModelProvider: &missingProvider,
-	}); err == nil {
-		t.Fatal("plan with missing model provider succeeded")
-	}
+	})
+	require.Error(t, err, "plan with missing model provider succeeded")
 	providerDriftPool := initialPool
 	providerDriftPool.Provider = "unikraft"
-	if _, err := store.Organizations().ReconcileDefaults(ctx, orglifecycle.ReconcileDefaultsInput{
+	_, err = store.Organizations().ReconcileDefaults(ctx, orglifecycle.ReconcileDefaultsInput{
 		DefaultMachinePools: []executionstore.DefaultMachinePoolTemplate{providerDriftPool},
-	}); err == nil {
-		t.Fatal("plan with changed machine pool provider succeeded")
-	}
+	})
+	require.Error(t, err, "plan with changed machine pool provider succeeded")
 	authEnvDriftPool := initialPool
 	authEnvDriftPool.ProviderAuthEnvVar = "OTHER_POOL_TOKEN"
-	if _, err := store.Organizations().ReconcileDefaults(ctx, orglifecycle.ReconcileDefaultsInput{
+	_, err = store.Organizations().ReconcileDefaults(ctx, orglifecycle.ReconcileDefaultsInput{
 		DefaultMachinePools: []executionstore.DefaultMachinePoolTemplate{authEnvDriftPool},
-	}); err == nil {
-		t.Fatal("plan with changed machine pool provider auth env var succeeded")
-	}
+	})
+	require.Error(t, err, "plan with changed machine pool provider auth env var succeeded")
 	provider, err := store.Models().GetModelProviderConfigByName(ctx, created.Org.ID, initialProvider.Name)
-	if err != nil {
-		t.Fatalf("get provider: %v", err)
-	}
+	require.NoError(t, err, "get provider")
 
 	tenantCredential, _, err := store.Secrets().CreateSecret(ctx, secretstore.CreateSecretInput{
 		OrgID: created.Org.ID, OwnerKind: secretstore.SecretOwnerOrg, Name: "tenant-timeout-key",
@@ -173,20 +164,12 @@ func TestReconcileDefaults(t *testing.T) {
 	})
 	require.NoError(t, err)
 	updateModel, err := store.Models().GetConfiguredModelByName(ctx, created.Org.ID, provider.ID, "update-model")
-	if err != nil {
-		t.Fatalf("get update model: %v", err)
-	}
-	updateModelGrant, err := store.Models().GetActiveProjectModelGrantForConfiguredModel(
-		ctx, created.Org.ID, created.Project.ID, updateModel.ID,
-	)
-	if err != nil {
-		t.Fatalf("get update model default grant: %v", err)
-	}
-	if _, err := store.Models().DeleteProjectModelGrant(
-		ctx, created.Org.ID, created.Project.ID, updateModelGrant.ID,
-	); err != nil {
-		t.Fatalf("delete update model default grant: %v", err)
-	}
+	require.NoError(t, err, "get update model")
+	updateModelGrant, err := store.Models().GetActiveProjectModelGrantForConfiguredModel(ctx, created.Org.ID,
+		created.Project.ID, updateModel.ID)
+	require.NoError(t, err, "get update model default grant")
+	_, err = store.Models().DeleteProjectModelGrant(ctx, created.Org.ID, created.Project.ID, updateModelGrant.ID)
+	require.NoError(t, err, "delete update model default grant")
 	createAgentConfig := func(model modelstore.ConfiguredModelRecord) executionstore.AgentConfigRecord {
 		t.Helper()
 		source := `
@@ -195,18 +178,12 @@ model:
   provider_config: ` + initialProvider.Name + `
   name: ` + model.Name + `
 `
-		compiled, err := agentconfig.Compile(
-			agentconfig.SourceFormatYAML,
-			[]byte(source),
-			agentconfig.CompileOptions{
-				ResolveModelSelection: func(string, string) (agentconfig.ResolvedModelSelection, error) {
-					return resolvedTestModelSelection(model), nil
-				},
+		compiled, err := agentconfig.Compile(agentconfig.SourceFormatYAML, []byte(source), agentconfig.CompileOptions{
+			ResolveModelSelection: func(string, string) (agentconfig.ResolvedModelSelection, error) {
+				return resolvedTestModelSelection(model), nil
 			},
-		)
-		if err != nil {
-			t.Fatalf("compile %s agent config: %v", model.Name, err)
-		}
+		})
+		require.NoError(t, err, "compile %s agent config", model.Name)
 		config, err := store.Execution().CreateAgentConfig(ctx, executionstore.CreateAgentConfigInput{
 			ProjectID:               created.Project.ID,
 			Source:                  source,
@@ -215,31 +192,22 @@ model:
 			CompiledDefinition:      json.RawMessage(compiled.CanonicalJSON),
 			EffectiveDefinitionHash: compiled.Hash,
 		})
-		if err != nil {
-			t.Fatalf("create %s agent config: %v", model.Name, err)
-		}
+		require.NoError(t, err, "create %s agent config", model.Name)
 		return config
 	}
 	removeModel, err := store.Models().GetConfiguredModelByName(ctx, created.Org.ID, provider.ID, "remove-model")
-	if err != nil {
-		t.Fatalf("get remove model: %v", err)
-	}
+	require.NoError(t, err, "get remove model")
 	historicalConfig := createAgentConfig(removeModel)
 	retainedModel, err := store.Models().GetConfiguredModelByName(ctx, created.Org.ID, provider.ID, "retained-model")
-	if err != nil {
-		t.Fatalf("get retained model: %v", err)
-	}
+	require.NoError(t, err, "get retained model")
 	manualProject, err := store.Identity().CreateProjectForPrincipal(ctx, identitystore.CreateProjectForPrincipalInput{
 		OrgID: created.Org.ID, Creator: userPrincipal(user.ID), Name: "Manual", IdempotencyKey: "manual",
 	})
-	if err != nil {
-		t.Fatalf("create manual project: %v", err)
-	}
-	if _, err := store.Models().CreateProjectModelGrant(ctx, modelstore.CreateProjectModelGrantInput{
+	require.NoError(t, err, "create manual project")
+	_, err = store.Models().CreateProjectModelGrant(ctx, modelstore.CreateProjectModelGrantInput{
 		OrgID: created.Org.ID, ProjectID: manualProject.ID, ConfiguredModelID: retainedModel.ID,
-	}); err != nil {
-		t.Fatalf("grant retained model: %v", err)
-	}
+	})
+	require.NoError(t, err, "grant retained model")
 	tenantModel, err := store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
 		OrgID:                 created.Org.ID,
 		ModelProviderConfigID: provider.ID,
@@ -248,27 +216,17 @@ model:
 		ContextWindowTokens:   8192,
 		MaxOutputTokens:       new(1024),
 	})
-	if err != nil {
-		t.Fatalf("create tenant model under default provider: %v", err)
-	}
-	activeAgentModel, err := store.Models().GetConfiguredModelByName(
-		ctx, created.Org.ID, provider.ID, "active-agent-model",
-	)
-	if err != nil {
-		t.Fatalf("get active agent model: %v", err)
-	}
+	require.NoError(t, err, "create tenant model under default provider")
+	activeAgentModel, err := store.Models().GetConfiguredModelByName(ctx, created.Org.ID, provider.ID,
+		"active-agent-model")
+	require.NoError(t, err, "get active agent model")
 	activeAgentConfig := createAgentConfig(activeAgentModel)
-	if _, err := store.Execution().CreateAgentFixture(ctx, executionstore.AgentFixtureInput{
+	_, err = store.Execution().CreateAgentFixture(ctx, executionstore.AgentFixtureInput{
 		ProjectID: created.Project.ID, CurrentConfigID: activeAgentConfig.ID,
-	}); err != nil {
-		t.Fatalf("create active agent using removed model: %v", err)
-	}
-	profileModel, err := store.Models().GetConfiguredModelByName(
-		ctx, created.Org.ID, provider.ID, "profile-model",
-	)
-	if err != nil {
-		t.Fatalf("get profile model: %v", err)
-	}
+	})
+	require.NoError(t, err, "create active agent using removed model")
+	profileModel, err := store.Models().GetConfiguredModelByName(ctx, created.Org.ID, provider.ID, "profile-model")
+	require.NoError(t, err, "get profile model")
 	profileConfig := createAgentConfig(profileModel)
 	preservedProfile, err := store.Execution().CreateAgentProfile(ctx, executionstore.CreateAgentProfileInput{
 		OrgID:           created.Org.ID,
@@ -277,9 +235,7 @@ model:
 		CurrentConfigID: profileConfig.ID,
 		IdempotencyKey:  "profile-using-removed-model",
 	})
-	if err != nil {
-		t.Fatalf("create profile using removed model: %v", err)
-	}
+	require.NoError(t, err, "create profile using removed model")
 	machineSecret, _, err := store.Secrets().CreateSecret(ctx, secretstore.CreateSecretInput{
 		OrgID:     created.Org.ID,
 		OwnerKind: secretstore.SecretOwnerOrg,
@@ -287,13 +243,9 @@ model:
 		Material:  secrets.GenericMaterial{Value: "organization-value"},
 		Actor:     userPrincipal(user.ID),
 	})
-	if err != nil {
-		t.Fatalf("create machine environment secret: %v", err)
-	}
-	organizationSecretEnv := mustTestRawJSON(t, map[string]string{
-		"ORG_SECRET": machineSecret.ID.String(),
-	})
-	if _, err := pool.Exec(ctx, `
+	require.NoError(t, err, "create machine environment secret")
+	organizationSecretEnv := mustTestRawJSON(t, map[string]string{"ORG_SECRET": machineSecret.ID.String()})
+	_, err = pool.Exec(ctx, `
 		UPDATE machine_pools
 		SET max_total_machines = 8,
 		    max_total_cpu = 16,
@@ -309,9 +261,8 @@ model:
 		    max_machine_memory_mb = 2048,
 		    delete_after_idle_minutes = 30
 		WHERE org_id = $1
-	`, created.Org.ID, string(organizationSecretEnv)); err != nil {
-		t.Fatalf("set pool organization fields and limits: %v", err)
-	}
+	`, created.Org.ID, string(organizationSecretEnv))
+	require.NoError(t, err, "set pool organization fields and limits")
 	machineID := testID("default-reconciliation-runtime-mismatch")
 	tag, err := pool.Exec(ctx, `
 		INSERT INTO machines(
@@ -327,12 +278,8 @@ model:
 		FROM machine_pools machine_pool
 		WHERE machine_pool.org_id = $2 AND machine_pool.name = $3 AND machine_pool.deleted_at IS NULL
 	`, machineID, created.Org.ID, initialPool.Name)
-	if err != nil {
-		t.Fatalf("seed runtime mismatch marker: %v", err)
-	}
-	if tag.RowsAffected() != 1 {
-		t.Fatalf("seed runtime mismatch marker rows = %d, want 1", tag.RowsAffected())
-	}
+	require.NoError(t, err, "seed runtime mismatch marker")
+	require.Equal(t, int64(1), tag.RowsAffected(), "seed runtime mismatch marker rows")
 	desiredPool := initialPool
 	desiredPool.Description = "new pool"
 	desiredPool.DefaultMachineEnv = json.RawMessage(`{"NEW":"value"}`)
@@ -379,43 +326,28 @@ model:
 	}
 	assertRetainedModelWarnings := func(label string, result orglifecycle.ReconcileDefaultsResult) {
 		t.Helper()
-		if len(result.Warnings) != 3 {
-			t.Fatalf(
-				"%s warnings = %v, want tenant collision and two retained-model warnings",
-				label,
-				result.Warnings,
-			)
-		}
+		require.Len(t, result.Warnings, 3, "%s", label)
 		warnings := strings.Join(result.Warnings, "\n")
 		for _, modelName := range []string{activeAgentModel.Name, profileModel.Name} {
 			expected := "cannot remove configured model \"" + modelName +
 				"\" because an active agent or current agent profile still references it"
-			if !strings.Contains(warnings, expected) {
-				t.Fatalf("%s warnings = %v, want warning containing %q", label, result.Warnings, expected)
-			}
+			require.Contains(t, warnings, expected, "%s warnings = %v, want warning containing %q", label,
+				result.Warnings, expected)
 		}
 	}
 	result, err := store.Organizations().ReconcileDefaults(ctx, input)
-	if err != nil {
-		t.Fatalf("plan defaults: %v", err)
-	}
-	if len(result.Changes) == 0 {
-		t.Fatal("plan reported no changes")
-	}
+	require.NoError(t, err, "plan defaults")
+	require.NotEqual(t, 0, len(result.Changes), "plan reported no changes")
 	assertRetainedModelWarnings("plan", result)
 
 	input.Apply = true
 	result, err = store.Organizations().ReconcileDefaults(ctx, input)
-	if err != nil {
-		t.Fatalf("apply defaults: %v", err)
-	}
+	require.NoError(t, err, "apply defaults")
 	assertRetainedModelWarnings("apply", result)
 	poolRecord, err := testQueries(store).GetMachinePoolByName(ctx, dbsqlc.GetMachinePoolByNameParams{
 		OrgID: created.Org.ID, Name: desiredPool.Name,
 	})
-	if err != nil {
-		t.Fatalf("get machine pool: %v", err)
-	}
+	require.NoError(t, err, "get machine pool")
 	if poolRecord.Description != desiredPool.Description ||
 		!poolRecord.RuntimeProtectionEnabled ||
 		poolRecord.MaxTotalMachines != 0 ||
@@ -432,28 +364,15 @@ model:
 	}
 	assertDecodedJSONEqual(t, poolRecord.DefaultMachineEnv, `{"ORG":"value"}`)
 	assertDecodedJSONEqual(t, poolRecord.DefaultMachineSecretEnv, string(organizationSecretEnv))
-	assertDecodedJSONEqual(
-		t,
-		poolRecord.DefaultMachineProviderOptions,
-		`{"image":"new","sleep_after_ms":30000}`,
-	)
+	assertDecodedJSONEqual(t, poolRecord.DefaultMachineProviderOptions, `{"image":"new","sleep_after_ms":30000}`)
 	var hasRuntimeMismatch bool
-	if err := pool.QueryRow(
-		ctx,
+	require.NoError(t, pool.QueryRow(ctx,
 		`SELECT provider_runtime_mismatch_since IS NOT NULL FROM machines WHERE org_id = $1 AND id = $2`,
-		created.Org.ID,
-		machineID,
-	).Scan(&hasRuntimeMismatch); err != nil {
-		t.Fatalf("load runtime mismatch marker: %v", err)
-	}
-	if hasRuntimeMismatch {
-		t.Fatal("runtime mismatch marker survived runtime protection change")
-	}
+		created.Org.ID, machineID).Scan(&hasRuntimeMismatch), "load runtime mismatch marker")
+	require.False(t, hasRuntimeMismatch, "runtime mismatch marker survived runtime protection change")
 
 	reconciledProvider, err := store.Models().GetModelProviderConfigByName(ctx, created.Org.ID, desiredProvider.Name)
-	if err != nil {
-		t.Fatalf("get reconciled provider: %v", err)
-	}
+	require.NoError(t, err, "get reconciled provider")
 	if reconciledProvider.BaseURL != desiredProvider.BaseURL || reconciledProvider.RequestTimeoutMS != 120000 ||
 		reconciledProvider.IdleTimeoutMS != 45000 ||
 		reconciledProvider.CredentialSecretID != provider.CredentialSecretID {
@@ -471,105 +390,73 @@ model:
 		updatedModel.CurrentRevisionID == updateModel.CurrentRevisionID {
 		t.Fatalf("default removal mutated history: %+v err=%v", historicalRevision, err)
 	}
-	if _, err := store.Models().GetActiveProjectModelGrantForConfiguredModel(
-		ctx, created.Org.ID, created.Project.ID, updatedModel.ID,
-	); !errors.Is(err, pgx.ErrNoRows) {
-		t.Fatalf("get update model default grant error = %v, want no rows", err)
-	}
+	_, err = store.Models().GetActiveProjectModelGrantForConfiguredModel(ctx, created.Org.ID, created.Project.ID,
+		updatedModel.ID)
+	require.ErrorIs(t, err, pgx.ErrNoRows, "get update model default grant error")
 	addedModel, err := store.Models().GetConfiguredModelByName(ctx, created.Org.ID, provider.ID, "add-model")
-	if err != nil {
-		t.Fatalf("get added model: %v", err)
-	}
-	if _, err := store.Models().GetActiveProjectModelGrantForConfiguredModel(
-		ctx, created.Org.ID, created.Project.ID, addedModel.ID,
-	); err != nil {
-		t.Fatalf("get added model default grant: %v", err)
-	}
-	if _, err := store.Models().GetConfiguredModelByName(
-		ctx, created.Org.ID, provider.ID, "remove-model",
-	); !errors.Is(err, pgx.ErrNoRows) {
-		t.Fatalf("get removed model error = %v, want no rows", err)
-	}
-	if _, err := store.Execution().CreateAgentProfile(ctx, executionstore.CreateAgentProfileInput{
+	require.NoError(t, err, "get added model")
+	_, err = store.Models().GetActiveProjectModelGrantForConfiguredModel(ctx, created.Org.ID, created.Project.ID,
+		addedModel.ID)
+	require.NoError(t, err, "get added model default grant")
+	_, err = store.Models().GetConfiguredModelByName(ctx, created.Org.ID, provider.ID, "remove-model")
+	require.ErrorIs(t, err, pgx.ErrNoRows, "get removed model error")
+	_, err = store.Execution().CreateAgentProfile(ctx, executionstore.CreateAgentProfileInput{
 		OrgID:           created.Org.ID,
 		ProjectID:       created.Project.ID,
 		Name:            "Deleted model profile",
 		CurrentConfigID: historicalConfig.ID,
 		IdempotencyKey:  "deleted-model-profile",
-	}); !errors.Is(err, storeerr.ErrNotFound) {
-		t.Fatalf("create profile from deleted model config error = %v, want ErrNotFound", err)
-	}
-	if _, err := store.Execution().RetargetAgentProfile(ctx, executionstore.RetargetAgentProfileInput{
+	})
+	require.ErrorIs(t, err, storeerr.ErrNotFound, "create profile from deleted model config error")
+	_, err = store.Execution().RetargetAgentProfile(ctx, executionstore.RetargetAgentProfileInput{
 		ProjectID:               created.Project.ID,
 		ProfileID:               preservedProfile.ID,
 		ExpectedCurrentConfigID: preservedProfile.CurrentConfigID,
 		ConfigID:                historicalConfig.ID,
 		Reason:                  "deleted model",
 		IdempotencyKey:          "deleted-model-retarget",
-	}); !errors.Is(err, storeerr.ErrNotFound) {
-		t.Fatalf("retarget profile to deleted model config error = %v, want ErrNotFound", err)
-	}
-	if _, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
+	})
+	require.ErrorIs(t, err, storeerr.ErrNotFound, "retarget profile to deleted model config error")
+	_, err = store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
 		ProjectID:      created.Project.ID,
 		AgentConfigID:  historicalConfig.ID,
 		LaunchedBy:     userPrincipal(user.ID),
 		IdempotencyKey: "deleted-model-launch",
-	}); !errors.Is(err, storeerr.ErrNotFound) {
-		t.Fatalf("launch agent from deleted model config error = %v, want ErrNotFound", err)
-	}
-	if _, err := store.Models().GetConfiguredModelByName(
-		ctx, created.Org.ID, provider.ID, "retained-model",
-	); !errors.Is(err, pgx.ErrNoRows) {
-		t.Fatalf("get manually granted removed model error = %v, want no rows", err)
-	}
-	if _, err := store.Models().GetActiveProjectModelGrantForConfiguredModel(
-		ctx, created.Org.ID, manualProject.ID, retainedModel.ID,
-	); !errors.Is(err, pgx.ErrNoRows) {
-		t.Fatalf("get removed model manual grant error = %v, want no rows", err)
-	}
-	if _, err := store.Models().GetConfiguredModelByName(
-		ctx, created.Org.ID, provider.ID, activeAgentModel.Name,
-	); err != nil {
-		t.Fatalf("get active-agent referenced model: %v", err)
-	}
-	if _, err := store.Models().GetConfiguredModelByName(
-		ctx, created.Org.ID, provider.ID, profileModel.Name,
-	); err != nil {
-		t.Fatalf("get profile referenced model: %v", err)
-	}
-	if _, err := store.Models().GetActiveProjectModelGrantForConfiguredModel(
-		ctx, created.Org.ID, created.Project.ID, profileModel.ID,
-	); err != nil {
-		t.Fatalf("get profile referenced model grant: %v", err)
-	}
-	preservedTenantModel, err := store.Models().GetConfiguredModelByName(
-		ctx, created.Org.ID, provider.ID, tenantModel.Name,
-	)
+	})
+	require.ErrorIs(t, err, storeerr.ErrNotFound, "launch agent from deleted model config error")
+	_, err = store.Models().GetConfiguredModelByName(ctx, created.Org.ID, provider.ID, "retained-model")
+	require.ErrorIs(t, err, pgx.ErrNoRows, "get manually granted removed model error")
+	_, err = store.Models().GetActiveProjectModelGrantForConfiguredModel(ctx, created.Org.ID, manualProject.ID,
+		retainedModel.ID)
+	require.ErrorIs(t, err, pgx.ErrNoRows, "get removed model manual grant error")
+	_, err = store.Models().GetConfiguredModelByName(ctx, created.Org.ID, provider.ID, activeAgentModel.Name)
+	require.NoError(t, err, "get active-agent referenced model")
+	_, err = store.Models().GetConfiguredModelByName(ctx, created.Org.ID, provider.ID, profileModel.Name)
+	require.NoError(t, err, "get profile referenced model")
+	_, err = store.Models().GetActiveProjectModelGrantForConfiguredModel(ctx, created.Org.ID, created.Project.ID,
+		profileModel.ID)
+	require.NoError(t, err, "get profile referenced model grant")
+	preservedTenantModel, err := store.Models().GetConfiguredModelByName(ctx, created.Org.ID, provider.ID,
+		tenantModel.Name)
 	if err != nil || preservedTenantModel.ManagementKind != management.Tenant ||
 		preservedTenantModel.ProviderModelSlug != tenantModel.ProviderModelSlug {
 		t.Fatalf("get tenant model after reconciliation = %+v, %v", preservedTenantModel, err)
 	}
-	if _, err := store.Secrets().DeleteSecret(ctx, secretstore.DeleteSecretInput{
+	_, err = store.Secrets().DeleteSecret(ctx, secretstore.DeleteSecretInput{
 		OrgID: created.Org.ID, SecretID: machineSecret.ID, Actor: userPrincipal(user.ID),
-	}); err != nil {
-		t.Fatalf("delete machine environment secret: %v", err)
-	}
+	})
+	require.NoError(t, err, "delete machine environment secret")
 
 	result, err = store.Organizations().ReconcileDefaults(ctx, input)
-	if err != nil {
-		t.Fatalf("second apply: %v", err)
-	}
-	if len(result.Changes) != 0 {
-		t.Fatalf("second apply changes = %v, want none", result.Changes)
-	}
+	require.NoError(t, err, "second apply")
+	require.Len(t, result.Changes, 0, "second apply changes")
 	assertRetainedModelWarnings("second apply", result)
 	// Restoring omitted template fields selects current defaults for managed
 	// providers while leaving organization-owned values intact.
 	desiredProvider.RequestTimeoutMS, desiredProvider.IdleTimeoutMS = 0, 0
 	result, err = store.Organizations().ReconcileDefaults(ctx, input)
-	if err != nil || len(result.Changes) != 1 {
-		t.Fatalf("reconcile timeout defaults=%+v error=%v", result, err)
-	}
+	require.NoError(t, err, "reconcile timeout defaults=%+v", result)
+	require.Len(t, result.Changes, 1, "reconcile timeout defaults=%+v", result)
 	managed, err := store.Models().GetModelProviderConfig(ctx, created.Org.ID, provider.ID)
 	if err != nil || managed.RequestTimeoutMS != 3600000 || managed.IdleTimeoutMS != 300000 {
 		t.Fatalf("managed timeouts=%+v error=%v", managed, err)
@@ -579,14 +466,8 @@ model:
 		t.Fatalf("tenant timeouts=%+v error=%v", tenant, err)
 	}
 
-	if _, err := store.Organizations().DeleteProject(
-		ctx,
-		created.Org.ID,
-		created.Project.ID,
-		userPrincipal(user.ID),
-	); err != nil {
-		t.Fatalf("delete default project: %v", err)
-	}
+	_, err = store.Organizations().DeleteProject(ctx, created.Org.ID, created.Project.ID, userPrincipal(user.ID))
+	require.NoError(t, err, "delete default project")
 	desiredPool.Description = "pool without default project"
 	desiredProvider.Models = []modelstore.DefaultConfiguredModelTemplate{
 		{Name: "update-model", ProviderModelSlug: "example/without-project", ContextWindowTokens: 16384},
@@ -600,41 +481,27 @@ model:
 	input.DefaultMachinePools = []executionstore.DefaultMachinePoolTemplate{desiredPool}
 	input.DefaultModelProvider = &desiredProvider
 	result, err = store.Organizations().ReconcileDefaults(ctx, input)
-	if err != nil {
-		t.Fatalf("apply without default project: %v", err)
-	}
+	require.NoError(t, err, "apply without default project")
 	if len(result.Changes) != 6 || len(result.Warnings) != 0 {
 		t.Fatalf("apply without default project result = %+v, want six changes and no warnings", result)
 	}
 	poolRecord, err = testQueries(store).GetMachinePoolByName(ctx, dbsqlc.GetMachinePoolByNameParams{
 		OrgID: created.Org.ID, Name: desiredPool.Name,
 	})
-	if err != nil {
-		t.Fatalf("get machine pool after default project deletion: %v", err)
-	}
-	if poolRecord.Description != desiredPool.Description {
-		t.Fatalf("machine pool description = %q, want %q", poolRecord.Description, desiredPool.Description)
-	}
+	require.NoError(t, err, "get machine pool after default project deletion")
+	require.Equal(t, desiredPool.Description, poolRecord.Description, "machine pool description")
 	assertDecodedJSONEqual(t, poolRecord.DefaultMachineSecretEnv, string(organizationSecretEnv))
 	updatedModel, err = store.Models().GetConfiguredModelByName(ctx, created.Org.ID, provider.ID, "update-model")
 	if err != nil || updatedModel.ProviderModelSlug != "example/without-project" ||
 		updatedModel.MaxOutputTokens != nil {
 		t.Fatalf("unexpected model updated without default project: %+v, err %v", updatedModel, err)
 	}
-	if _, err := store.Models().GetConfiguredModelByName(
-		ctx, created.Org.ID, provider.ID, "missing-project-model",
-	); err != nil {
-		t.Fatalf("get model added without default project: %v", err)
-	}
-	if _, err := store.Models().GetConfiguredModelByName(
-		ctx, created.Org.ID, provider.ID, "add-model",
-	); !errors.Is(err, pgx.ErrNoRows) {
-		t.Fatalf("get model removed without default project error = %v, want no rows", err)
-	}
+	_, err = store.Models().GetConfiguredModelByName(ctx, created.Org.ID, provider.ID, "missing-project-model")
+	require.NoError(t, err, "get model added without default project")
+	_, err = store.Models().GetConfiguredModelByName(ctx, created.Org.ID, provider.ID, "add-model")
+	require.ErrorIs(t, err, pgx.ErrNoRows, "get model removed without default project error")
 	result, err = store.Organizations().ReconcileDefaults(ctx, input)
-	if err != nil {
-		t.Fatalf("second apply without default project: %v", err)
-	}
+	require.NoError(t, err, "second apply without default project")
 	if len(result.Changes) != 0 || len(result.Warnings) != 0 {
 		t.Fatalf("second apply without default project result = %+v, want no changes or warnings", result)
 	}
@@ -658,7 +525,7 @@ func TestReconcileDefaultsContinuesAfterOrganizationFailure(t *testing.T) {
 				MaxTotalMemoryMB:   new(4096),
 				MaxMachineMemoryMB: new(2048),
 			},
-			defaultMachineFieldsForTest{
+			storagefixture.DefaultMachineFields{
 				DefaultMachineCPU:             1,
 				DefaultMachineMemoryMB:        512,
 				DefaultMachineProviderOptions: json.RawMessage(`{"image":"old"}`),
@@ -677,9 +544,7 @@ func TestReconcileDefaultsContinuesAfterOrganizationFailure(t *testing.T) {
 			IdempotencyKey:      key,
 			DefaultMachinePools: initialPools,
 		})
-		if err != nil {
-			t.Fatalf("create org %q: %v", name, err)
-		}
+		require.NoError(t, err, "create org %q", name)
 		return created
 	}
 	orgA := createOrg("Defaults Org A", "defaults-org-a")
@@ -688,71 +553,49 @@ func TestReconcileDefaultsContinuesAfterOrganizationFailure(t *testing.T) {
 	if failingOrg.Org.ID.String() > successfulOrg.Org.ID.String() {
 		failingOrg, successfulOrg = successfulOrg, failingOrg
 	}
-	if _, err := pool.Exec(ctx, `
+	_, err := pool.Exec(ctx, `
 		ALTER TABLE machine_pools DISABLE TRIGGER machine_pools_authority_immutable;
 		UPDATE machine_pools
 		SET provider_auth_env_var = 'OTHER_POOL_TOKEN'
 		WHERE org_id = $1 AND name = $2;
 		ALTER TABLE machine_pools ENABLE TRIGGER machine_pools_authority_immutable
-	`, pgx.QueryExecModeSimpleProtocol, failingOrg.Org.ID, initialPools[1].Name); err != nil {
-		t.Fatalf("change failing org pool auth env var: %v", err)
-	}
+	`, pgx.QueryExecModeSimpleProtocol, failingOrg.Org.ID, initialPools[1].Name)
+	require.NoError(t, err, "change failing org pool auth env var")
 
 	desiredPools := append([]executionstore.DefaultMachinePoolTemplate(nil), initialPools...)
 	desiredPools[0].Description = "new"
 	desiredPools[1].MaxTotalMemoryMB = new(8192)
 	input := orglifecycle.ReconcileDefaultsInput{Apply: true, DefaultMachinePools: desiredPools}
 	result, err := store.Organizations().ReconcileDefaults(ctx, input)
-	if err == nil || !strings.Contains(err.Error(), failingOrg.Org.ID.String()) {
-		t.Fatalf("partial apply error = %v, want failing org ID", err)
-	}
-	if len(result.Changes) != 2 {
-		t.Fatalf("partial apply changes = %v, want two successful-org changes", result.Changes)
-	}
+	require.Error(t, err, "partial apply error")
+	require.Contains(t, err.Error(), failingOrg.Org.ID.String(), "partial apply error")
+	require.Len(t, result.Changes, 2, "partial apply changes")
 	queries := testQueries(store)
 	successfulPoolA, err := queries.GetMachinePoolByName(ctx, dbsqlc.GetMachinePoolByNameParams{
 		OrgID: successfulOrg.Org.ID, Name: initialPools[0].Name,
 	})
-	if err != nil {
-		t.Fatalf("get successful org pool: %v", err)
-	}
+	require.NoError(t, err, "get successful org pool")
 	failingPoolA, err := queries.GetMachinePoolByName(ctx, dbsqlc.GetMachinePoolByNameParams{
 		OrgID: failingOrg.Org.ID, Name: initialPools[0].Name,
 	})
-	if err != nil {
-		t.Fatalf("get failing org pool: %v", err)
-	}
-	if successfulPoolA.Description != "new" || failingPoolA.Description != "old" {
-		t.Fatalf(
-			"pool descriptions after partial apply = successful %q, failing %q",
-			successfulPoolA.Description,
-			failingPoolA.Description,
-		)
-	}
+	require.NoError(t, err, "get failing org pool")
+	require.Equal(t, "new", successfulPoolA.Description, "pool descriptions after partial apply = successful")
+	require.Equal(t, "old", failingPoolA.Description, "pool descriptions after partial apply = successful")
 
-	if _, err := pool.Exec(ctx, `
+	_, err = pool.Exec(ctx, `
 		ALTER TABLE machine_pools DISABLE TRIGGER machine_pools_authority_immutable;
 		UPDATE machine_pools
 		SET provider_auth_env_var = 'RECONCILE_POOL_TOKEN'
 		WHERE org_id = $1 AND name = $2;
 		ALTER TABLE machine_pools ENABLE TRIGGER machine_pools_authority_immutable
-	`, pgx.QueryExecModeSimpleProtocol, failingOrg.Org.ID, initialPools[1].Name); err != nil {
-		t.Fatalf("restore failing org pool auth env var: %v", err)
-	}
+	`, pgx.QueryExecModeSimpleProtocol, failingOrg.Org.ID, initialPools[1].Name)
+	require.NoError(t, err, "restore failing org pool auth env var")
 	result, err = store.Organizations().ReconcileDefaults(ctx, input)
-	if err != nil {
-		t.Fatalf("retry apply: %v", err)
-	}
-	if len(result.Changes) != 2 {
-		t.Fatalf("retry changes = %v, want two recovered-org changes", result.Changes)
-	}
+	require.NoError(t, err, "retry apply")
+	require.Len(t, result.Changes, 2, "retry changes")
 	result, err = store.Organizations().ReconcileDefaults(ctx, input)
-	if err != nil {
-		t.Fatalf("idempotent apply: %v", err)
-	}
-	if len(result.Changes) != 0 {
-		t.Fatalf("idempotent apply changes = %v, want none", result.Changes)
-	}
+	require.NoError(t, err, "idempotent apply")
+	require.Len(t, result.Changes, 0, "idempotent apply changes")
 }
 
 func TestReconcileDefaultsWaitingBehindOrganizationDeletionRejectsInactiveOrganization(t *testing.T) {
@@ -767,66 +610,40 @@ func TestReconcileDefaultsWaitingBehindOrganizationDeletionRejectsInactiveOrgani
 		IdempotencyKey:      "reconcile-org-delete",
 		DefaultMachinePools: []executionstore.DefaultMachinePoolTemplate{poolTemplate},
 	})
-	if err != nil {
-		t.Fatalf("create organization: %v", err)
-	}
-	poolRow, err := testQueries(store).GetMachinePoolByName(
-		ctx,
-		dbsqlc.GetMachinePoolByNameParams{OrgID: created.Org.ID, Name: poolTemplate.Name},
-	)
-	if err != nil {
-		t.Fatalf("get default machine pool: %v", err)
-	}
+	require.NoError(t, err, "create organization")
+	poolRow, err := testQueries(store).GetMachinePoolByName(ctx,
+		dbsqlc.GetMachinePoolByNameParams{OrgID: created.Org.ID, Name: poolTemplate.Name})
+	require.NoError(t, err, "get default machine pool")
 	controlTx := integrationdb.BeginTx(t, ctx, pool)
-	if _, err := dbsqlc.New(controlTx).LockMachinePoolForLifecycle(
-		ctx,
-		dbsqlc.LockMachinePoolForLifecycleParams{OrgID: created.Org.ID, ID: poolRow.ID},
-	); err != nil {
-		t.Fatalf("lock machine pool: %v", err)
-	}
+	_, err = dbsqlc.New(controlTx).LockMachinePoolForLifecycle(ctx,
+		dbsqlc.LockMachinePoolForLifecycleParams{OrgID: created.Org.ID, ID: poolRow.ID})
+	require.NoError(t, err, "lock machine pool")
 	deleteDone := integrationdb.RunAsyncError(func() error {
-		_, deleteErr := store.Organizations().DeleteOrganizationOnceForIntegration(
-			ctx,
-			created.Org.ID,
-			userPrincipal(user.ID),
-		)
+		_, deleteErr := store.Organizations().DeleteOrganizationOnceForIntegration(ctx, created.Org.ID,
+			userPrincipal(user.ID))
 		return deleteErr
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockMachinePoolForLifecycle", 1)
 	desiredPool := poolTemplate
 	desiredPool.Description = "must not be applied"
 	reconcileDone := integrationdb.RunAsyncError(func() error {
-		_, reconcileErr := store.Organizations().ReconcileDefaults(
-			ctx,
-			orglifecycle.ReconcileDefaultsInput{
-				Apply: true, DefaultMachinePools: []executionstore.DefaultMachinePoolTemplate{desiredPool},
-			},
-		)
+		_, reconcileErr := store.Organizations().ReconcileDefaults(ctx, orglifecycle.ReconcileDefaultsInput{
+			Apply: true, DefaultMachinePools: []executionstore.DefaultMachinePoolTemplate{desiredPool},
+		})
 		return reconcileErr
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockOrganizationLifecycleShared", 1)
-	if err := controlTx.Commit(ctx); err != nil {
-		t.Fatalf("release control transaction: %v", err)
-	}
-	if err := integrationdb.Await(t, deleteDone, "organization deletion"); err != nil {
-		t.Fatalf("delete organization: %v", err)
-	}
-	if err := integrationdb.Await(t, reconcileDone, "reconciliation"); !errors.Is(err, storeerr.ErrNotFound) {
-		t.Fatalf("reconciliation error = %v, want not found", err)
-	}
+	require.NoError(t, controlTx.Commit(ctx), "release control transaction")
+	require.NoError(t, integrationdb.Await(t, deleteDone, "organization deletion"), "delete organization")
+	require.ErrorIs(t, integrationdb.Await(t, reconcileDone, "reconciliation"), storeerr.ErrNotFound,
+		"reconciliation error")
 	var description string
 	var deleted bool
-	if err := pool.QueryRow(
-		ctx,
-		`SELECT description, deleted_at IS NOT NULL FROM machine_pools WHERE org_id = $1 AND id = $2`,
-		created.Org.ID,
-		poolRow.ID,
-	).Scan(&description, &deleted); err != nil {
-		t.Fatalf("load deleted machine pool: %v", err)
-	}
-	if description != poolTemplate.Description || !deleted {
-		t.Fatalf("machine pool after deletion = description %q, deleted %t", description, deleted)
-	}
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT description, deleted_at IS NOT NULL FROM machine_pools WHERE org_id = $1 AND id = $2`, created.Org.ID,
+		poolRow.ID).Scan(&description, &deleted), "load deleted machine pool")
+	require.Equal(t, poolTemplate.Description, description, "machine pool after deletion = description")
+	require.True(t, deleted, "machine pool after deletion = description")
 }
 
 func TestReconcileDefaultsWaitingBehindProjectDeletionCreatesNoModel(t *testing.T) {
@@ -841,41 +658,20 @@ func TestReconcileDefaultsWaitingBehindProjectDeletionCreatesNoModel(t *testing.
 		IdempotencyKey:                "reconcile-project-delete",
 		ProvisionDefaultModelProvider: true,
 	})
-	if err != nil {
-		t.Fatalf("create organization: %v", err)
-	}
-	mustCompleteDefaultModelProviderProvisioning(
-		t, ctx, store, created.Org.ID, providerTemplate, "provider-token",
-	)
-	provider, err := store.Models().GetModelProviderConfigByName(
-		ctx,
-		created.Org.ID,
-		providerTemplate.Name,
-	)
-	if err != nil {
-		t.Fatalf("get default model provider: %v", err)
-	}
+	require.NoError(t, err, "create organization")
+	mustCompleteDefaultModelProviderProvisioning(t, ctx, store, created.Org.ID, providerTemplate, "provider-token")
+	provider, err := store.Models().GetModelProviderConfigByName(ctx, created.Org.ID, providerTemplate.Name)
+	require.NoError(t, err, "get default model provider")
 	controlTx := integrationdb.BeginTx(t, ctx, pool)
 	var grantID uuid.UUID
-	if err := controlTx.QueryRow(
-		ctx,
-		`SELECT id FROM project_model_grants WHERE org_id = $1 AND project_id = $2 LIMIT 1 FOR UPDATE`,
-		created.Org.ID,
-		created.Project.ID,
-	).Scan(&grantID); err != nil {
-		t.Fatalf("lock default project model grant: %v", err)
-	}
+	require.NoError(t, controlTx.QueryRow(ctx,
+		`SELECT id FROM project_model_grants WHERE org_id = $1 AND project_id = $2 LIMIT 1 FOR UPDATE`, created.Org.ID,
+		created.Project.ID).Scan(&grantID), "lock default project model grant")
 	actor, err := executionstore.OmnaraActorParams(created.Org.ID, userPrincipal(user.ID))
-	if err != nil {
-		t.Fatalf("build deletion actor: %v", err)
-	}
+	require.NoError(t, err, "build deletion actor")
 	deleteDone := integrationdb.RunAsyncError(func() error {
-		_, deleteErr := store.Organizations().DeleteProjectOnceForIntegration(
-			ctx,
-			created.Org.ID,
-			created.Project.ID,
-			actor,
-		)
+		_, deleteErr := store.Organizations().DeleteProjectOnceForIntegration(ctx, created.Org.ID, created.Project.ID,
+			actor)
 		return deleteErr
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "DeleteProjectModelGrantsForProjectDeletion", 1)
@@ -888,30 +684,17 @@ func TestReconcileDefaultsWaitingBehindProjectDeletionCreatesNoModel(t *testing.
 		},
 	)
 	reconcileDone := integrationdb.RunAsyncError(func() error {
-		_, reconcileErr := store.Organizations().ReconcileDefaults(
-			ctx,
-			orglifecycle.ReconcileDefaultsInput{Apply: true, DefaultModelProvider: &desiredProvider},
-		)
+		_, reconcileErr := store.Organizations().ReconcileDefaults(ctx,
+			orglifecycle.ReconcileDefaultsInput{Apply: true, DefaultModelProvider: &desiredProvider})
 		return reconcileErr
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockProjectLifecycleShared", 1)
-	if err := controlTx.Commit(ctx); err != nil {
-		t.Fatalf("release control transaction: %v", err)
-	}
-	if err := integrationdb.Await(t, deleteDone, "project deletion"); err != nil {
-		t.Fatalf("delete project: %v", err)
-	}
-	if err := integrationdb.Await(t, reconcileDone, "reconciliation"); !errors.Is(err, storeerr.ErrNotFound) {
-		t.Fatalf("reconciliation error = %v, want not found", err)
-	}
-	if _, err := store.Models().GetConfiguredModelByName(
-		ctx,
-		created.Org.ID,
-		provider.ID,
-		"must-not-be-created",
-	); !errors.Is(err, pgx.ErrNoRows) {
-		t.Fatalf("get rejected configured model error = %v, want no rows", err)
-	}
+	require.NoError(t, controlTx.Commit(ctx), "release control transaction")
+	require.NoError(t, integrationdb.Await(t, deleteDone, "project deletion"), "delete project")
+	require.ErrorIs(t, integrationdb.Await(t, reconcileDone, "reconciliation"), storeerr.ErrNotFound,
+		"reconciliation error")
+	_, err = store.Models().GetConfiguredModelByName(ctx, created.Org.ID, provider.ID, "must-not-be-created")
+	require.ErrorIs(t, err, pgx.ErrNoRows, "get rejected configured model error")
 }
 
 func TestReconcileDefaultsLocksAllPoolsBeforeAffectedMachines(t *testing.T) {
@@ -927,26 +710,16 @@ func TestReconcileDefaultsLocksAllPoolsBeforeAffectedMachines(t *testing.T) {
 		IdempotencyKey:      "reconcile-pool-order",
 		DefaultMachinePools: []executionstore.DefaultMachinePoolTemplate{poolA, poolB},
 	})
-	if err != nil {
-		t.Fatalf("create organization: %v", err)
-	}
+	require.NoError(t, err, "create organization")
 	queries := testQueries(store)
-	poolARow, err := queries.GetMachinePoolByName(
-		ctx,
-		dbsqlc.GetMachinePoolByNameParams{OrgID: created.Org.ID, Name: poolA.Name},
-	)
-	if err != nil {
-		t.Fatalf("get first default machine pool: %v", err)
-	}
-	poolBRow, err := queries.GetMachinePoolByName(
-		ctx,
-		dbsqlc.GetMachinePoolByNameParams{OrgID: created.Org.ID, Name: poolB.Name},
-	)
-	if err != nil {
-		t.Fatalf("get second default machine pool: %v", err)
-	}
+	poolARow, err := queries.GetMachinePoolByName(ctx,
+		dbsqlc.GetMachinePoolByNameParams{OrgID: created.Org.ID, Name: poolA.Name})
+	require.NoError(t, err, "get first default machine pool")
+	poolBRow, err := queries.GetMachinePoolByName(ctx,
+		dbsqlc.GetMachinePoolByNameParams{OrgID: created.Org.ID, Name: poolB.Name})
+	require.NoError(t, err, "get second default machine pool")
 	machineID := testID("reconcile-pool-order-machine")
-	if _, err := pool.Exec(ctx, `
+	_, err = pool.Exec(ctx, `
 INSERT INTO machines(
     id, org_id, machine_pool_id, source_kind, display_name, provider,
     lifecycle_state, lifecycle_changed_at, provider_resource_id,
@@ -958,31 +731,21 @@ INSERT INTO machines(
     statement_timestamp(), 1, 512, '', '{}'::jsonb, '{}'::jsonb,
     '{}'::jsonb, statement_timestamp(), '{}'::jsonb, statement_timestamp(), statement_timestamp()
 )
-`, machineID, created.Org.ID, poolARow.ID); err != nil {
-		t.Fatalf("seed pool machine: %v", err)
-	}
+`, machineID, created.Org.ID, poolARow.ID)
+	require.NoError(t, err, "seed pool machine")
 	controlTx := integrationdb.BeginTx(t, ctx, pool)
-	if _, err := dbsqlc.New(controlTx).LockMachineForLifecycle(
-		ctx,
-		dbsqlc.LockMachineForLifecycleParams{OrgID: created.Org.ID, ID: machineID},
-	); err != nil {
-		t.Fatalf("lock pool machine: %v", err)
-	}
+	_, err = dbsqlc.New(controlTx).LockMachineForLifecycle(ctx,
+		dbsqlc.LockMachineForLifecycleParams{OrgID: created.Org.ID, ID: machineID})
+	require.NoError(t, err, "lock pool machine")
 	desiredA := poolA
 	desiredA.RuntimeProtectionEnabled = true
 	desiredB := poolB
 	desiredB.Description = "updated before deletion"
 	reconcileDone := integrationdb.RunAsyncError(func() error {
-		_, reconcileErr := store.Organizations().ReconcileDefaults(
-			ctx,
-			orglifecycle.ReconcileDefaultsInput{
-				Apply: true,
-				DefaultMachinePools: []executionstore.DefaultMachinePoolTemplate{
-					desiredB,
-					desiredA,
-				},
-			},
-		)
+		_, reconcileErr := store.Organizations().ReconcileDefaults(ctx, orglifecycle.ReconcileDefaultsInput{
+			Apply:               true,
+			DefaultMachinePools: []executionstore.DefaultMachinePoolTemplate{desiredB, desiredA},
+		})
 		return reconcileErr
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockMachineForLifecycle", 1)
@@ -992,30 +755,19 @@ INSERT INTO machines(
 			return deleteErr
 		}
 		defer func() { _ = deleteTx.Rollback(ctx) }()
-		_, deleteErr = store.Execution().DeleteMachinePoolInUnit(
-			ctx,
-			deleteTx,
-			created.Org.ID,
-			poolBRow.ID,
-		)
+		_, deleteErr = store.Execution().DeleteMachinePoolInUnit(ctx, deleteTx, created.Org.ID, poolBRow.ID)
 		if deleteErr == nil {
 			deleteErr = deleteTx.Commit(ctx, "delete pool")
 		}
 		return deleteErr
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockMachinePoolForUpdate", 1)
-	if err := controlTx.Commit(ctx); err != nil {
-		t.Fatalf("release control transaction: %v", err)
-	}
-	if err := integrationdb.Await(t, reconcileDone, "reconciliation"); err != nil {
-		t.Fatalf("reconcile defaults: %v", err)
-	}
-	if err := integrationdb.Await(t, deleteDone, "machine pool deletion"); err != nil {
-		t.Fatalf("delete machine pool: %v", err)
-	}
+	require.NoError(t, controlTx.Commit(ctx), "release control transaction")
+	require.NoError(t, integrationdb.Await(t, reconcileDone, "reconciliation"), "reconcile defaults")
+	require.NoError(t, integrationdb.Await(t, deleteDone, "machine pool deletion"), "delete machine pool")
 	var runtimeProtectionEnabled bool
 	var mismatchCleared bool
-	if err := pool.QueryRow(
+	require.NoError(t, pool.QueryRow(
 		ctx,
 		`SELECT pool.runtime_protection_enabled, machine.provider_runtime_mismatch_since IS NULL
 FROM machine_pools pool
@@ -1024,28 +776,14 @@ WHERE pool.org_id = $1 AND pool.id = $2 AND machine.id = $3`,
 		created.Org.ID,
 		poolARow.ID,
 		machineID,
-	).Scan(&runtimeProtectionEnabled, &mismatchCleared); err != nil {
-		t.Fatalf("load reconciled runtime protection: %v", err)
-	}
-	if !runtimeProtectionEnabled || !mismatchCleared {
-		t.Fatalf(
-			"runtime protection after reconciliation = enabled %t, mismatch cleared %t",
-			runtimeProtectionEnabled,
-			mismatchCleared,
-		)
-	}
+	).Scan(&runtimeProtectionEnabled, &mismatchCleared), "load reconciled runtime protection")
+	require.True(t, runtimeProtectionEnabled, "runtime protection after reconciliation = enabled")
+	require.True(t, mismatchCleared, "runtime protection after reconciliation = enabled")
 	var deleted bool
-	if err := pool.QueryRow(
-		ctx,
-		`SELECT deleted_at IS NOT NULL FROM machine_pools WHERE org_id = $1 AND id = $2`,
-		created.Org.ID,
-		poolBRow.ID,
-	).Scan(&deleted); err != nil {
-		t.Fatalf("load deleted machine pool: %v", err)
-	}
-	if !deleted {
-		t.Fatal("second machine pool remained active")
-	}
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT deleted_at IS NOT NULL FROM machine_pools WHERE org_id = $1 AND id = $2`, created.Org.ID,
+		poolBRow.ID).Scan(&deleted), "load deleted machine pool")
+	require.True(t, deleted, "second machine pool remained active")
 }
 
 func TestReconcileDefaultsSerializesModelBeforePoolForAgentWorkflows(t *testing.T) {
@@ -1062,32 +800,16 @@ func TestReconcileDefaultsSerializesModelBeforePoolForAgentWorkflows(t *testing.
 		DefaultMachinePools:           []executionstore.DefaultMachinePoolTemplate{poolTemplate},
 		ProvisionDefaultModelProvider: true,
 	})
-	if err != nil {
-		t.Fatalf("create organization: %v", err)
-	}
-	mustCompleteDefaultModelProviderProvisioning(
-		t, ctx, store, created.Org.ID, providerTemplate, "provider-token",
-	)
-	poolRow, err := testQueries(store).GetMachinePoolByName(
-		ctx,
-		dbsqlc.GetMachinePoolByNameParams{OrgID: created.Org.ID, Name: poolTemplate.Name},
-	)
-	if err != nil {
-		t.Fatalf("get default machine pool: %v", err)
-	}
+	require.NoError(t, err, "create organization")
+	mustCompleteDefaultModelProviderProvisioning(t, ctx, store, created.Org.ID, providerTemplate, "provider-token")
+	poolRow, err := testQueries(store).GetMachinePoolByName(ctx,
+		dbsqlc.GetMachinePoolByNameParams{OrgID: created.Org.ID, Name: poolTemplate.Name})
+	require.NoError(t, err, "get default machine pool")
 	provider, err := store.Models().GetModelProviderConfigByName(ctx, created.Org.ID, providerTemplate.Name)
-	if err != nil {
-		t.Fatalf("get default model provider: %v", err)
-	}
-	configuredModel, err := store.Models().GetConfiguredModelByName(
-		ctx,
-		created.Org.ID,
-		provider.ID,
-		providerTemplate.Models[0].Name,
-	)
-	if err != nil {
-		t.Fatalf("get default configured model: %v", err)
-	}
+	require.NoError(t, err, "get default model provider")
+	configuredModel, err := store.Models().GetConfiguredModelByName(ctx, created.Org.ID, provider.ID,
+		providerTemplate.Models[0].Name)
+	require.NoError(t, err, "get default configured model")
 	compileConfig := func(source string) agentconfig.Result {
 		t.Helper()
 		compiled, compileErr := agentconfig.Compile(
@@ -1102,9 +824,7 @@ func TestReconcileDefaultsSerializesModelBeforePoolForAgentWorkflows(t *testing.
 				},
 			},
 		)
-		if compileErr != nil {
-			t.Fatalf("compile agent config: %v", compileErr)
-		}
+		require.NoError(t, compileErr, "compile agent config")
 		return compiled
 	}
 	initialSource := `
@@ -1121,9 +841,7 @@ model:
 		CompiledDefinition:      json.RawMessage(initialCompiled.CanonicalJSON),
 		EffectiveDefinitionHash: initialCompiled.Hash,
 	})
-	if err != nil {
-		t.Fatalf("create launch config: %v", err)
-	}
+	require.NoError(t, err, "create launch config")
 	configOrderAgentName := "Reconcile Config Order Agent"
 	launched, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
 		ProjectID:     created.Project.ID,
@@ -1131,9 +849,7 @@ model:
 		LaunchedBy:    userPrincipal(user.ID),
 		Name:          &configOrderAgentName,
 	})
-	if err != nil {
-		t.Fatalf("launch agent: %v", err)
-	}
+	require.NoError(t, err, "launch agent")
 	nextSource := `
 instruction: Exercise model and pool lock ordering.
 model:
@@ -1151,29 +867,21 @@ machine_sources:
 		EffectiveDefinitionHash: nextCompiled.Hash,
 	}
 	nextConfig, err := store.Execution().CreateAgentConfig(ctx, nextConfigInput)
-	if err != nil {
-		t.Fatalf("create pool-backed config: %v", err)
-	}
+	require.NoError(t, err, "create pool-backed config")
 	controlTx := integrationdb.BeginTx(t, ctx, pool)
-	if _, err := dbsqlc.New(controlTx).LockMachinePoolForLifecycle(
-		ctx,
-		dbsqlc.LockMachinePoolForLifecycleParams{OrgID: created.Org.ID, ID: poolRow.ID},
-	); err != nil {
-		t.Fatalf("lock machine pool: %v", err)
-	}
+	_, err = dbsqlc.New(controlTx).LockMachinePoolForLifecycle(ctx,
+		dbsqlc.LockMachinePoolForLifecycleParams{OrgID: created.Org.ID, ID: poolRow.ID})
+	require.NoError(t, err, "lock machine pool")
 	desiredPool := poolTemplate
 	desiredPool.Description = "reconciled"
 	desiredProvider := providerTemplate
 	desiredProvider.BaseURL = "https://reconciled.example.com/v1"
 	reconcileDone := integrationdb.RunAsyncError(func() error {
-		_, reconcileErr := store.Organizations().ReconcileDefaults(
-			ctx,
-			orglifecycle.ReconcileDefaultsInput{
-				Apply:                true,
-				DefaultMachinePools:  []executionstore.DefaultMachinePoolTemplate{desiredPool},
-				DefaultModelProvider: &desiredProvider,
-			},
-		)
+		_, reconcileErr := store.Organizations().ReconcileDefaults(ctx, orglifecycle.ReconcileDefaultsInput{
+			Apply:                true,
+			DefaultMachinePools:  []executionstore.DefaultMachinePoolTemplate{desiredPool},
+			DefaultModelProvider: &desiredProvider,
+		})
 		return reconcileErr
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockMachinePoolForLifecycle", 1)
@@ -1187,42 +895,23 @@ machine_sources:
 		})
 		return changeErr
 	})
-	waitForDefaultReconciliationLockWaiter(
-		t,
-		ctx,
-		pool,
-		"LockConfiguredModelForUse",
-		"agent config change",
-		changeDone,
-	)
-	if err := controlTx.Commit(ctx); err != nil {
-		t.Fatalf("release control transaction: %v", err)
-	}
-	if err := integrationdb.Await(t, reconcileDone, "reconciliation"); err != nil {
-		t.Fatalf("reconcile defaults: %v", err)
-	}
-	if err := integrationdb.Await(t, changeDone, "agent config change"); err != nil {
-		t.Fatalf("change agent config: %v", err)
-	}
+	waitForDefaultReconciliationLockWaiter(t, ctx, pool, "LockConfiguredModelForUse", "agent config change", changeDone)
+	require.NoError(t, controlTx.Commit(ctx), "release control transaction")
+	require.NoError(t, integrationdb.Await(t, reconcileDone, "reconciliation"), "reconcile defaults")
+	require.NoError(t, integrationdb.Await(t, changeDone, "agent config change"), "change agent config")
 
 	launchControlTx := integrationdb.BeginTx(t, ctx, pool)
-	if _, err := dbsqlc.New(launchControlTx).LockMachinePoolForLifecycle(
-		ctx,
-		dbsqlc.LockMachinePoolForLifecycleParams{OrgID: created.Org.ID, ID: poolRow.ID},
-	); err != nil {
-		t.Fatalf("lock machine pool for launch: %v", err)
-	}
+	_, err = dbsqlc.New(launchControlTx).LockMachinePoolForLifecycle(ctx,
+		dbsqlc.LockMachinePoolForLifecycleParams{OrgID: created.Org.ID, ID: poolRow.ID})
+	require.NoError(t, err, "lock machine pool for launch")
 	desiredPool.Description = "reconciled for launch"
 	desiredProvider.BaseURL = "https://launch-reconciled.example.com/v1"
 	reconcileDone = integrationdb.RunAsyncError(func() error {
-		_, reconcileErr := store.Organizations().ReconcileDefaults(
-			ctx,
-			orglifecycle.ReconcileDefaultsInput{
-				Apply:                true,
-				DefaultMachinePools:  []executionstore.DefaultMachinePoolTemplate{desiredPool},
-				DefaultModelProvider: &desiredProvider,
-			},
-		)
+		_, reconcileErr := store.Organizations().ReconcileDefaults(ctx, orglifecycle.ReconcileDefaultsInput{
+			Apply:                true,
+			DefaultMachinePools:  []executionstore.DefaultMachinePoolTemplate{desiredPool},
+			DefaultModelProvider: &desiredProvider,
+		})
 		return reconcileErr
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockMachinePoolForLifecycle", 1)
@@ -1237,23 +926,10 @@ machine_sources:
 		})
 		return launchErr
 	})
-	waitForDefaultReconciliationLockWaiter(
-		t,
-		ctx,
-		pool,
-		"LockConfiguredModelForUse",
-		"agent launch",
-		launchDone,
-	)
-	if err := launchControlTx.Commit(ctx); err != nil {
-		t.Fatalf("release launch control transaction: %v", err)
-	}
-	if err := integrationdb.Await(t, reconcileDone, "launch reconciliation"); err != nil {
-		t.Fatalf("reconcile defaults for launch: %v", err)
-	}
-	if err := integrationdb.Await(t, launchDone, "agent launch"); err != nil {
-		t.Fatalf("launch agent: %v", err)
-	}
+	waitForDefaultReconciliationLockWaiter(t, ctx, pool, "LockConfiguredModelForUse", "agent launch", launchDone)
+	require.NoError(t, launchControlTx.Commit(ctx), "release launch control transaction")
+	require.NoError(t, integrationdb.Await(t, reconcileDone, "launch reconciliation"), "reconcile defaults for launch")
+	require.NoError(t, integrationdb.Await(t, launchDone, "agent launch"), "launch agent")
 }
 
 func defaultReconciliationPoolTemplate(name string) executionstore.DefaultMachinePoolTemplate {
@@ -1266,7 +942,7 @@ func defaultReconciliationPoolTemplate(name string) executionstore.DefaultMachin
 			MaxTotalMachines:   2,
 			MaxTotalMemoryMB:   new(4096),
 		},
-		defaultMachineFieldsForTest{
+		storagefixture.DefaultMachineFields{
 			DefaultMachineCPU:             1,
 			DefaultMachineMemoryMB:        512,
 			DefaultMachineProviderOptions: json.RawMessage(`{"image":"default"}`),

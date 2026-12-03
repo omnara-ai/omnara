@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/interactionform"
+	"github.com/stretchr/testify/require"
 )
 
 func TestAlwaysAskResolutionUsesInteractionFormAnswer(t *testing.T) {
@@ -33,21 +34,16 @@ func TestAlwaysAskResolutionUsesInteractionFormAnswer(t *testing.T) {
 			wantReason:   "not allowed",
 		},
 		{
-			name: "unknown option",
-			response: interactionform.Resolution{Answers: []interactionform.Answer{{
-				OptionIndices: []int{2},
-			}}},
-			wantErr: true,
+			name:     "unknown option",
+			response: interactionform.Resolution{Answers: []interactionform.Answer{{OptionIndices: []int{2}}}},
+			wantErr:  true,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			resolution, err := Resolve(request, test.response)
-			if (err != nil) != test.wantErr {
-				t.Fatalf("Resolve() error = %v, wantErr %v", err, test.wantErr)
-			}
-			if resolution.Decision != test.wantDecision || resolution.Reason != test.wantReason {
-				t.Fatalf("Resolve() = %+v, want decision %q reason %q", resolution, test.wantDecision, test.wantReason)
-			}
+			require.Equal(t, test.wantErr, err != nil, "Resolve() error = %v", err)
+			require.Equal(t, test.wantDecision, resolution.Decision, "Resolve() = %+v", resolution)
+			require.Equal(t, test.wantReason, resolution.Reason, "Resolve() = %+v", resolution)
 		})
 	}
 }
@@ -56,13 +52,9 @@ func TestParseRequestNormalizesAuthorizationInput(t *testing.T) {
 	request := interactionTestRequest(t)
 	request.Authorization.Input = json.RawMessage(`{"value":9007199254740993,"a":2}`)
 	raw, err := json.Marshal(request)
-	if err != nil {
-		t.Fatalf("marshal request: %v", err)
-	}
+	require.NoError(t, err, "marshal request")
 	parsed, err := ParseRequest(raw)
-	if err != nil {
-		t.Fatalf("parse request: %v", err)
-	}
+	require.NoError(t, err, "parse request")
 	if got, want := string(parsed.Authorization.Input), `{"a":2,"value":9007199254740993}`; got != want {
 		t.Fatalf("authorization input = %s, want %s", got, want)
 	}
@@ -70,29 +62,13 @@ func TestParseRequestNormalizesAuthorizationInput(t *testing.T) {
 
 func interactionTestRequest(t *testing.T) Request {
 	t.Helper()
-	authorization, err := NewAuthorization(
-		"test_tool",
-		json.RawMessage(`{}`),
-	)
-	if err != nil {
-		t.Fatalf("authorization: %v", err)
-	}
+	authorization, err := NewAuthorization("test_tool", json.RawMessage(`{}`))
+	require.NoError(t, err, "authorization")
 	mode, ok := FindMode(CommonModeDescriptors(), ModeAlwaysAsk)
-	if !ok {
-		t.Fatal("always_ask mode missing")
-	}
+	require.True(t, ok, "always_ask mode missing")
 	value, err := NewAllowDenyForm("Permission requested", nil)
-	if err != nil {
-		t.Fatalf("interaction form: %v", err)
-	}
-	request, err := NewRequest(
-		mode,
-		DefaultSelection(ModeAlwaysAsk),
-		authorization,
-		value,
-	)
-	if err != nil {
-		t.Fatalf("request: %v", err)
-	}
+	require.NoError(t, err, "interaction form")
+	request, err := NewRequest(mode, DefaultSelection(ModeAlwaysAsk), authorization, value)
+	require.NoError(t, err, "request")
 	return request
 }

@@ -17,6 +17,7 @@ import (
 )
 
 func TestServiceE2ECustomIntegrationWorkerJourney(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
 	defer cancel()
 	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, "custom-integration-worker")
@@ -52,19 +53,9 @@ func TestServiceE2ECustomIntegrationWorkerJourney(t *testing.T) {
 			writeOpenAIMessage(w, fail, "resp_custom_done", finalText)
 		case 3:
 			requests <- body
-			writeOpenAIMessage(
-				w,
-				fail,
-				"resp_customer_reply",
-				"The customer reply has been received.",
-			)
+			writeOpenAIMessage(w, fail, "resp_customer_reply", "The customer reply has been received.")
 		default:
-			fail(
-				w,
-				http.StatusInternalServerError,
-				"unexpected extra model request: %s",
-				mustJSONString(body),
-			)
+			fail(w, http.StatusInternalServerError, "unexpected extra model request: %s", mustJSONString(body))
 		}
 	}))
 	defer model.Close()
@@ -108,32 +99,12 @@ tools:
 	require.Equal(t, project.configID, derived["id"])
 	require.Equal(t, derived["id"], agent["current_config_id"])
 	require.NotEmpty(t, testutil.RequireType[map[string]any](t, created["agent_input"])["id"])
-	replay := env.requestJSON(
-		t,
-		ctx,
-		http.MethodPost,
-		project.projectPath+"/agents",
-		launchBody,
-		"ticket-event-42",
-		project.adminToken,
-		http.StatusOK,
-	)
+	replay := env.requestJSON(t, ctx, http.MethodPost, project.projectPath+"/agents", launchBody, "ticket-event-42",
+		project.adminToken, http.StatusOK)
 	require.Equal(t, agentID, testutil.RequireType[map[string]any](t, replay["agent"])["id"])
-	profile := env.requestJSON(
-		t,
-		ctx,
-		http.MethodGet,
-		project.projectPath+"/agent-profiles/"+project.agentID,
-		nil,
-		"",
-		project.adminToken,
-		http.StatusOK,
-	)
-	require.Equal(
-		t,
-		project.configID,
-		testutil.RequireType[map[string]any](t, profile["current_config"])["id"],
-	)
+	profile := env.requestJSON(t, ctx, http.MethodGet, project.projectPath+"/agent-profiles/"+project.agentID, nil, "",
+		project.adminToken, http.StatusOK)
+	require.Equal(t, project.configID, testutil.RequireType[map[string]any](t, profile["current_config"])["id"])
 	worker := env.startWorker(t, ctx, project.projectID,
 		serviceWorkerOptions{ProviderConfig: "openai-prod", BaseURL: model.URL})
 
@@ -154,30 +125,15 @@ tools:
 	first := <-requests
 	require.True(t, requestContainsTool(first, toolName), "worker omitted the custom tool")
 	interactionID := testutil.RequireType[string](t, interaction["id"])
-	resolved := env.requestJSON(
-		t,
-		ctx,
-		http.MethodPost,
-		agentPath+"/interactions/"+interactionID+"/resolve",
-		map[string]any{"answers": []any{map[string]any{"option_indices": []int{0}}}},
-		"",
-		project.adminToken,
-		http.StatusOK,
-	)
+	resolved := env.requestJSON(t, ctx, http.MethodPost, agentPath+"/interactions/"+interactionID+"/resolve",
+		map[string]any{"answers": []any{map[string]any{"option_indices": []int{0}}}}, "", project.adminToken,
+		http.StatusOK)
 	require.Equal(t, "resolved", resolved["state"])
 	require.NotContains(t, resolved, "destination")
 	var toolID string
 	waitForServiceE2ECondition(t, ctx, func() (bool, string) {
-		listed := env.requestJSON(
-			t,
-			ctx,
-			http.MethodGet,
-			agentPath+"/tool-calls?type=custom&state=ready",
-			nil,
-			"",
-			project.adminToken,
-			http.StatusOK,
-		)
+		listed := env.requestJSON(t, ctx, http.MethodGet, agentPath+"/tool-calls?type=custom&state=ready", nil, "",
+			project.adminToken, http.StatusOK)
 		items := testutil.RequireType[[]any](t, listed["data"])
 		if len(items) != 1 {
 			return false, "waiting for authorized custom call; " + worker.logExcerpt()
@@ -200,20 +156,12 @@ tools:
 		project.adminToken,
 		http.StatusCreated,
 	)
-	require.Equal(
-		t,
-		"completed",
-		testutil.RequireType[map[string]any](t, completed["tool_call"])["state"],
-	)
+	require.Equal(t, "completed", testutil.RequireType[map[string]any](t, completed["tool_call"])["state"])
 	projectUUID := mustDecodeServiceE2EPublicID(t, publicid.KindProject, project.projectID)
 	agentUUID := mustDecodeServiceE2EPublicID(t, publicid.KindAgent, agentID)
 	waitForAssistantText(t, ctx, env, projectUUID, agentUUID, finalText)
 	second := <-requests
-	require.True(
-		t,
-		requestContainsToolResult(second, callID, resultText),
-		"continuation omitted the custom result",
-	)
+	require.True(t, requestContainsToolResult(second, callID, resultText), "continuation omitted the custom result")
 	waitForServiceE2ECondition(t, ctx, func() (bool, string) {
 		var locks int
 		if err := env.db.QueryRow(ctx, scopedAgentRuntimeLockCountSQL, projectUUID, agentUUID).
@@ -224,9 +172,7 @@ tools:
 	})
 	require.EqualValues(t, 2, requestCount.Load())
 	followup := map[string]any{
-		"content_blocks": []any{
-			map[string]any{"type": "text", "text": "The customer replied: thank you."},
-		},
+		"content_blocks": []any{map[string]any{"type": "text", "text": "The customer replied: thank you."}},
 	}
 	next := env.requestJSON(t, ctx, http.MethodPost, agentPath+"/inputs", followup,
 		"customer-reply-43", project.adminToken, http.StatusCreated)
@@ -234,14 +180,7 @@ tools:
 		"customer-reply-43", project.adminToken, http.StatusOK)
 	require.Equal(t, testutil.RequireType[map[string]any](t, next["agent_input"])["id"],
 		testutil.RequireType[map[string]any](t, repeated["agent_input"])["id"])
-	waitForAssistantText(
-		t,
-		ctx,
-		env,
-		projectUUID,
-		agentUUID,
-		"The customer reply has been received.",
-	)
+	waitForAssistantText(t, ctx, env, projectUUID, agentUUID, "The customer reply has been received.")
 	third := <-requests
 	require.Contains(t, mustJSONString(third), "The customer replied: thank you.")
 	require.EqualValues(t, 3, requestCount.Load())

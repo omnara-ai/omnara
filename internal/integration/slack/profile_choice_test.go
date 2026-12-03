@@ -108,6 +108,9 @@ func TestProfileChoicePromptRejectsInvalidMenu(t *testing.T) {
 				options = options[:1]
 			case "seventeen":
 				options = make([]ProfileChoiceOption, 17)
+				for i := range options {
+					options[i] = ProfileChoiceOption{Key: fmt.Sprintf("profile-%d", i), Name: fmt.Sprintf("Profile %d", i)}
+				}
 			case "duplicate":
 				options[1].Key = options[0].Key
 			case "empty key":

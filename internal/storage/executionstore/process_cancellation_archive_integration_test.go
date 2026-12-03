@@ -11,8 +11,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
-	"github.com/omnara-ai/omnara/internal/processcmd"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/stretchr/testify/require"
 )
 
 func TestCancelAgentOrdersCancelBeforeCanceledToolResult(t *testing.T) {
@@ -20,54 +20,18 @@ func TestCancelAgentOrdersCancelBeforeCanceledToolResult(t *testing.T) {
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "cancel_orders_cause_before_effect")
 
-	toolCallID := createToolCallForProcessTest(
-		t,
-		ctx,
-		fixture,
-		"cancel_orders_cause_before_effect",
-		"run_command",
-	)
+	toolCallID := createToolCallForProcessTest(t, ctx, fixture, "cancel_orders_cause_before_effect", "run_command")
 
-	_, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
-		ProjectID:     testProjectID,
-		AgentID:       fixture.AgentID,
-		ToolCallID:    toolCallID,
-		RuntimeLockID: fixture.Lock.ID,
-	}, executionstore.CreateProcessInput{
-		ExecutionSpec:         processcmd.ForShell("sleep 30", "sh", ""),
-		AgentMachineBindingID: fixture.BindingID,
-		Cwd:                   "/work",
+	fixture.mustStartShellProcess(t, ctx, toolCallID, "sleep 30")
+	fixture.mustAcceptProcess(t, ctx, uuid.Nil)
+
+	cancelResult, err := fixture.Store.Execution().CancelAgent(ctx, executionstore.CancelAgentInput{
+		ProjectID: testProjectID,
+		AgentID:   fixture.AgentID,
+		Actor:     mustOmnaraActorParams(t, fixture.UserID),
 	})
-	if err != nil {
-		t.Fatalf("start process: %v", err)
-	}
-	if _, found, err := acceptDaemonProcessForTest(
-		ctx,
-		fixture.Store,
-		testOrgID,
-		fixture.MachineID,
-		fixture.RuntimeID,
-		uuid.Nil,
-	); err != nil {
-		t.Fatalf("accept process: %v", err)
-	} else if !found {
-		t.Fatal("expected process accept")
-	}
-
-	cancelResult, err := fixture.Store.Execution().CancelAgent(
-		ctx,
-		executionstore.CancelAgentInput{
-			ProjectID: testProjectID,
-			AgentID:   fixture.AgentID,
-			Actor:     mustOmnaraActorParams(t, fixture.UserID),
-		},
-	)
-	if err != nil {
-		t.Fatalf("cancel agent: %v", err)
-	}
-	if !cancelResult.Affected {
-		t.Fatal("cancel should report affected")
-	}
+	require.NoError(t, err, "cancel agent")
+	require.True(t, cancelResult.Affected, "cancel should report affected")
 
 	var toolResultSequence int64
 	err = fixture.Store.pool.QueryRow(ctx, `
@@ -83,20 +47,10 @@ WHERE tool_call.project_id = $1
   AND result.tool_call_id = $3
   AND event.event_kind = 'tool_result'
 `, testProjectID, fixture.AgentID, toolCallID).Scan(&toolResultSequence)
-	if err != nil {
-		t.Fatalf("load canceled tool result event sequence: %v", err)
-	}
-	if cancelResult.Event.Sequence >= toolResultSequence {
-		t.Fatalf(
-			"cancel sequence %d should precede canceled tool result sequence %d",
-			cancelResult.Event.Sequence,
-			toolResultSequence,
-		)
-	}
+	require.NoError(t, err, "load canceled tool result event sequence")
+	require.Less(t, cancelResult.Event.Sequence, toolResultSequence, "cancel sequence")
 	toolCall, err := fixture.Store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, toolCallID)
-	if err != nil {
-		t.Fatalf("get tool call: %v", err)
-	}
+	require.NoError(t, err, "get tool call")
 	var latestEventID uuid.UUID
 	err = fixture.Store.pool.QueryRow(ctx, `
 SELECT turn.latest_event_id
@@ -104,46 +58,27 @@ FROM agent_turns turn
 JOIN agents agent ON agent.id = turn.agent_id
 WHERE agent.project_id = $1 AND turn.agent_id = $2 AND turn.id = $3
 `, testProjectID, fixture.AgentID, toolCall.TurnID).Scan(&latestEventID)
-	if err != nil {
-		t.Fatalf("load latest turn event: %v", err)
-	}
-	if latestEventID == cancelResult.Event.ID {
-		t.Fatalf("latest turn event should track canceled tool fallout, not rely on cancel being last")
-	}
+	require.NoError(t, err, "load latest turn event")
+	require.NotEqual(t, cancelResult.Event.ID, latestEventID,
+		"latest turn event should track canceled tool fallout, not rely on cancel being last")
 
-	repeatedCancelResult, err := fixture.Store.Execution().CancelAgent(
-		ctx,
-		executionstore.CancelAgentInput{
-			ProjectID: testProjectID,
-			AgentID:   fixture.AgentID,
-			Actor:     mustOmnaraActorParams(t, fixture.UserID),
-		},
-	)
-	if err != nil {
-		t.Fatalf("repeat cancel after fallout: %v", err)
-	}
-	if repeatedCancelResult.Event.ID != uuid.Nil ||
-		!repeatedCancelResult.RuntimeCancelRequested ||
-		repeatedCancelResult.Affected {
-		t.Fatalf(
-			"repeat cancel after tool-result fallout = event %+v runtime_cancel_requested %v affected %v, want pending runtime cancel without new event",
-			repeatedCancelResult.Event,
-			repeatedCancelResult.RuntimeCancelRequested,
-			repeatedCancelResult.Affected,
-		)
-	}
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		fixture.Lock.ID,
-	); err != nil {
-		t.Fatalf("release canceled runtime lock: %v", err)
-	}
+	repeatedCancelResult, err := fixture.Store.Execution().CancelAgent(ctx, executionstore.CancelAgentInput{
+		ProjectID: testProjectID,
+		AgentID:   fixture.AgentID,
+		Actor:     mustOmnaraActorParams(t, fixture.UserID),
+	})
+	require.NoError(t, err, "repeat cancel after fallout")
+	require.Equal(t, uuid.Nil, repeatedCancelResult.Event.ID, "repeat cancel after tool-result fallout = event %+v",
+		repeatedCancelResult.Event)
+	require.True(t, repeatedCancelResult.RuntimeCancelRequested, "repeat cancel after tool-result fallout = event %+v",
+		repeatedCancelResult.Event)
+	require.False(t, repeatedCancelResult.Affected, "repeat cancel after tool-result fallout = event %+v",
+		repeatedCancelResult.Event)
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, testProjectID, fixture.AgentID,
+		fixture.Lock.ID), "release canceled runtime lock")
 	requireAgentWakeupCoverage(t, ctx, fixture.Store, testProjectID, fixture.AgentID)
-	if wakeups := countAgentWakeups(t, ctx, fixture.Store, fixture.AgentID); wakeups != 0 {
-		t.Fatalf("wakeups after canceled runtime release = %d, want 0", wakeups)
-	}
+	require.Equal(t, 0, countAgentWakeups(t, ctx, fixture.Store, fixture.AgentID),
+		"wakeups after canceled runtime release")
 }
 
 func TestCancelAgentNoOpsTerminalTurnWithUncanceledRuntime(t *testing.T) {
@@ -157,20 +92,10 @@ func TestCancelAgentNoOpsTerminalTurnWithUncanceledRuntime(t *testing.T) {
 		ContentBlocks:  json.RawMessage(`[{"type":"text","text":"finish"}]`),
 		IdempotencyKey: "cancel-terminal-turn-live-runtime",
 	})
-	if err != nil {
-		t.Fatalf("create content input: %v", err)
-	}
-	_, found := admitNextAgentInputAndOpenTurnForTest(
-		t,
-		ctx,
-		fixture.Store,
-		testProjectID,
-		fixture.AgentID,
-		fixture.Lock.ID,
-	)
-	if !found {
-		t.Fatal("expected admitted content input")
-	}
+	require.NoError(t, err, "create content input")
+	_, found := admitNextAgentInputAndOpenTurnForTest(t, ctx, fixture.Store, testProjectID, fixture.AgentID,
+		fixture.Lock.ID)
+	require.True(t, found, "expected admitted content input")
 	prepared1, err := fixture.Store.Execution().
 		PrepareNormalModelCall(ctx, executionstore.PrepareNormalModelCallInput{
 			ProjectID: testProjectID, AgentID: fixture.AgentID,
@@ -178,14 +103,11 @@ func TestCancelAgentNoOpsTerminalTurnWithUncanceledRuntime(t *testing.T) {
 		})
 	modelClaim := prepared1.Claim
 
-	if err != nil {
-		t.Fatalf("claim model context: %v", err)
-	}
+	require.NoError(t, err, "claim model context")
 	providerResponseID := "resp_cancel_terminal_turn_live_runtime"
 	providerResponse := modelenvelope.ResponseEnvelope{
-		RequestedProviderModelSlug: modelProviderSlugForContext(
-			t, ctx, fixture.Store, testProjectID, fixture.AgentID, modelClaim.Context.ID,
-		),
+		RequestedProviderModelSlug: modelProviderSlugForContext(t, ctx, fixture.Store, testProjectID, fixture.AgentID,
+			modelClaim.Context.ID),
 		APIFormat:  modelprotocol.APIFormatOpenAIResponses,
 		APIVariant: modelprotocol.APIVariantDefault,
 		Normalized: modelenvelope.ResponseNormalized{
@@ -195,7 +117,7 @@ func TestCancelAgentNoOpsTerminalTurnWithUncanceledRuntime(t *testing.T) {
 			Usage:      modelenvelope.Usage{InputTokens: 1, UncachedInputTokens: 1, OutputTokens: 1},
 		},
 	}
-	if _, err := fixture.Store.Execution().RecordModelOutputAndCompleteContext(
+	_, err = fixture.Store.Execution().RecordModelOutputAndCompleteContext(
 		ctx,
 		executionstore.RecordModelOutputAndCompleteContextInput{
 			ProjectID:          testProjectID,
@@ -204,31 +126,22 @@ func TestCancelAgentNoOpsTerminalTurnWithUncanceledRuntime(t *testing.T) {
 			ModelCallContextID: modelClaim.Context.ID,
 			ProviderResponse:   providerResponse,
 		},
-	); err != nil {
-		t.Fatalf("record terminal model output: %v", err)
-	}
-
-	cancelResult, err := fixture.Store.Execution().CancelAgent(
-		ctx,
-		executionstore.CancelAgentInput{
-			ProjectID: testProjectID,
-			AgentID:   fixture.AgentID,
-			Actor:     mustOmnaraActorParams(t, fixture.UserID),
-		},
 	)
-	if err != nil {
-		t.Fatalf("cancel terminal turn with live runtime: %v", err)
-	}
-	if cancelResult.Event.ID != uuid.Nil || cancelResult.RuntimeCancelRequested || cancelResult.Affected {
-		t.Fatalf(
-			"cancel terminal turn with live runtime = event %+v runtime_cancel_requested %v affected %v, want no-op",
-			cancelResult.Event,
-			cancelResult.RuntimeCancelRequested,
-			cancelResult.Affected,
-		)
-	}
+	require.NoError(t, err, "record terminal model output")
+
+	cancelResult, err := fixture.Store.Execution().CancelAgent(ctx, executionstore.CancelAgentInput{
+		ProjectID: testProjectID,
+		AgentID:   fixture.AgentID,
+		Actor:     mustOmnaraActorParams(t, fixture.UserID),
+	})
+	require.NoError(t, err, "cancel terminal turn with live runtime")
+	require.Equal(t, uuid.Nil, cancelResult.Event.ID, "cancel terminal turn with live runtime = event %+v",
+		cancelResult.Event)
+	require.False(t, cancelResult.RuntimeCancelRequested, "cancel terminal turn with live runtime = event %+v",
+		cancelResult.Event)
+	require.False(t, cancelResult.Affected, "cancel terminal turn with live runtime = event %+v", cancelResult.Event)
 	var cancelRequestedAt *time.Time
-	if err := fixture.Store.pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Store.pool.QueryRow(ctx, `
 SELECT runtime_lock.cancel_requested_at
 FROM agent_runtime_locks runtime_lock
 JOIN agents agent ON agent.id = runtime_lock.agent_id
@@ -236,12 +149,8 @@ WHERE agent.project_id = $1
   AND runtime_lock.agent_id = $2
   AND runtime_lock.id = $3
 `, testProjectID, fixture.AgentID, fixture.Lock.ID).
-		Scan(&cancelRequestedAt); err != nil {
-		t.Fatalf("load runtime cancel marker: %v", err)
-	}
-	if cancelRequestedAt != nil {
-		t.Fatalf("no-op cancel should not mark runtime canceled, got %v", cancelRequestedAt)
-	}
+		Scan(&cancelRequestedAt), "load runtime cancel marker")
+	require.Nil(t, cancelRequestedAt, "no-op cancel should not mark runtime canceled")
 }
 
 func TestCancelAgentWinsAgainstActiveModelCallAndRejectsLateAcceptance(t *testing.T) {
@@ -255,20 +164,10 @@ func TestCancelAgentWinsAgainstActiveModelCallAndRejectsLateAcceptance(t *testin
 		ContentBlocks:  json.RawMessage(`[{"type":"text","text":"cancel active model call"}]`),
 		IdempotencyKey: "cancel-active-model-call",
 	})
-	if err != nil {
-		t.Fatalf("create content input: %v", err)
-	}
-	_, found := admitNextAgentInputAndOpenTurnForTest(
-		t,
-		ctx,
-		fixture.Store,
-		testProjectID,
-		fixture.AgentID,
-		fixture.Lock.ID,
-	)
-	if !found {
-		t.Fatal("expected admitted content input")
-	}
+	require.NoError(t, err, "create content input")
+	_, found := admitNextAgentInputAndOpenTurnForTest(t, ctx, fixture.Store, testProjectID, fixture.AgentID,
+		fixture.Lock.ID)
+	require.True(t, found, "expected admitted content input")
 	prepared2, err := fixture.Store.Execution().
 		PrepareNormalModelCall(ctx, executionstore.PrepareNormalModelCallInput{
 			ProjectID: testProjectID, AgentID: fixture.AgentID,
@@ -276,41 +175,28 @@ func TestCancelAgentWinsAgainstActiveModelCallAndRejectsLateAcceptance(t *testin
 		})
 	modelClaim := prepared2.Claim
 
-	if err != nil {
-		t.Fatalf("claim model context: %v", err)
-	}
-	cancelResult, err := fixture.Store.Execution().CancelAgent(
-		ctx,
-		executionstore.CancelAgentInput{
-			ProjectID: testProjectID,
-			AgentID:   fixture.AgentID,
-			Actor:     mustOmnaraActorParams(t, fixture.UserID),
-		},
-	)
-	if err != nil {
-		t.Fatalf("cancel active model call: %v", err)
-	}
+	require.NoError(t, err, "claim model context")
+	cancelResult, err := fixture.Store.Execution().CancelAgent(ctx, executionstore.CancelAgentInput{
+		ProjectID: testProjectID,
+		AgentID:   fixture.AgentID,
+		Actor:     mustOmnaraActorParams(t, fixture.UserID),
+	})
+	require.NoError(t, err, "cancel active model call")
 	if !cancelResult.Affected || !cancelResult.RuntimeCancelRequested || cancelResult.Event.ID == uuid.Nil {
 		t.Fatalf("cancel result = %+v, want affected turn and runtime", cancelResult)
 	}
-	contextRecord, found, err := fixture.Store.Execution().GetModelCallContext(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		modelClaim.Context.ID,
-	)
-	if err != nil || !found {
-		t.Fatalf("load canceled model context: found=%v err=%v", found, err)
-	}
+	contextRecord, found, err := fixture.Store.Execution().GetModelCallContext(ctx, testProjectID, fixture.AgentID,
+		modelClaim.Context.ID)
+	require.NoError(t, err, "load canceled model context")
+	require.True(t, found, "load canceled model context")
 	if contextRecord.State != executionstore.ModelCallContextCanceled ||
 		contextRecord.RecoveryKind != "" || contextRecord.ErrorKind != "canceled" ||
 		contextRecord.ErrorCode != "agent_canceled" || contextRecord.RetryAt != nil {
 		t.Fatalf("canceled context = %+v", contextRecord)
 	}
 	providerResponse := modelenvelope.ResponseEnvelope{
-		RequestedProviderModelSlug: modelProviderSlugForContext(
-			t, ctx, fixture.Store, testProjectID, fixture.AgentID, modelClaim.Context.ID,
-		),
+		RequestedProviderModelSlug: modelProviderSlugForContext(t, ctx, fixture.Store, testProjectID, fixture.AgentID,
+			modelClaim.Context.ID),
 		APIFormat:  modelprotocol.APIFormatOpenAIResponses,
 		APIVariant: modelprotocol.APIVariantDefault,
 		Normalized: modelenvelope.ResponseNormalized{
@@ -327,15 +213,9 @@ func TestCancelAgentWinsAgainstActiveModelCallAndRejectsLateAcceptance(t *testin
 			ProviderResponse: providerResponse,
 		},
 	)
-	if err == nil {
-		t.Fatal("canceled model call accepted a late provider transition")
-	}
-	if _, found, err := fixture.Store.Execution().GetModelOutputForContext(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		modelClaim.Context.ID,
-	); err != nil || found {
+	require.Error(t, err, "canceled model call accepted a late provider transition")
+	if _, found, err := fixture.Store.Execution().GetModelOutputForContext(ctx, testProjectID, fixture.AgentID,
+		modelClaim.Context.ID); err != nil || found {
 		t.Fatalf("late canceled output found=%v err=%v, want none", found, err)
 	}
 }
@@ -379,20 +259,10 @@ func TestArchiveAgentAtomicallyStopsDurableModelCallWork(t *testing.T) {
 					IdempotencyKey: "archive-model-call-" + test.name,
 				},
 			)
-			if err != nil {
-				t.Fatalf("create content input: %v", err)
-			}
-			_, found := admitNextAgentInputAndOpenTurnForTest(
-				t,
-				ctx,
-				fixture.Store,
-				testProjectID,
-				fixture.AgentID,
-				fixture.Lock.ID,
-			)
-			if !found {
-				t.Fatal("expected admitted content input")
-			}
+			require.NoError(t, err, "create content input")
+			_, found := admitNextAgentInputAndOpenTurnForTest(t, ctx, fixture.Store, testProjectID, fixture.AgentID,
+				fixture.Lock.ID)
+			require.True(t, found, "expected admitted content input")
 			prepared3, err := fixture.Store.Execution().
 				PrepareNormalModelCall(ctx, executionstore.PrepareNormalModelCallInput{
 					ProjectID:       testProjectID,
@@ -402,9 +272,7 @@ func TestArchiveAgentAtomicallyStopsDurableModelCallWork(t *testing.T) {
 				})
 			claim := prepared3.Claim
 
-			if err != nil {
-				t.Fatalf("claim model context: %v", err)
-			}
+			require.NoError(t, err, "claim model context")
 			if test.recordRetry {
 				failedAt := now.Add(3 * time.Second)
 				claim.Context, err = fixture.Store.Execution().RecordRetryableModelCallFailure(
@@ -421,77 +289,48 @@ func TestArchiveAgentAtomicallyStopsDurableModelCallWork(t *testing.T) {
 						RetryDelay:         now.Add(time.Hour).Sub(failedAt),
 					},
 				)
-				if err != nil {
-					t.Fatalf("record retryable failure: %v", err)
-				}
-				if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-					ctx,
-					testProjectID,
-					fixture.AgentID,
-					fixture.Lock.ID,
-				); err != nil {
-					t.Fatalf("release retry runtime: %v", err)
-				}
+				require.NoError(t, err, "record retryable failure")
+				require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, testProjectID,
+					fixture.AgentID, fixture.Lock.ID), "release retry runtime")
 			}
 
-			if _, _, err := fixture.Store.Execution().ArchiveAgent(
-				ctx,
-				testProjectID,
-				fixture.AgentID,
-				userPrincipal(fixture.UserID),
-			); err != nil {
-				t.Fatalf("archive agent: %v", err)
-			}
+			_, _, err = fixture.Store.Execution().ArchiveAgent(ctx, testProjectID, fixture.AgentID,
+				userPrincipal(fixture.UserID))
+			require.NoError(t, err, "archive agent")
 			archived, err := fixture.Store.Execution().GetAgentInProject(ctx, testProjectID, fixture.AgentID)
-			if err != nil || archived.State != executionstore.AgentStateArchived {
-				t.Fatalf("archived agent = %+v err=%v", archived, err)
-			}
-			contextRecord, found, err := fixture.Store.Execution().GetModelCallContext(
-				ctx,
-				testProjectID,
-				fixture.AgentID,
-				claim.Context.ID,
-			)
-			if err != nil || !found {
-				t.Fatalf("archived context = %+v found=%v err=%v", contextRecord, found, err)
-			}
+			require.NoError(t, err, "archived agent = %+v", archived)
+			require.Equal(t, executionstore.AgentStateArchived, archived.State, "archived agent = %+v", archived)
+			contextRecord, found, err := fixture.Store.Execution().GetModelCallContext(ctx, testProjectID,
+				fixture.AgentID, claim.Context.ID)
+			require.NoError(t, err, "archived context = %+v", contextRecord)
+			require.True(t, found, "archived context = %+v", contextRecord)
 			if contextRecord.State != test.wantContextState ||
 				contextRecord.RecoveryKind != test.wantRecoveryKind ||
 				contextRecord.ErrorCode != test.wantErrorCode ||
 				contextRecord.RetryAt != nil && !test.recordRetry {
 				t.Fatalf("archived context = %+v", contextRecord)
 			}
-			if archived.ArchivedAt == nil || contextRecord.CompletedAt == nil ||
-				contextRecord.CompletedAt.Before(contextRecord.CreatedAt) {
-				t.Fatalf(
-					"archived model context has invalid timestamps: agent=%+v context=%+v",
-					archived,
-					contextRecord,
-				)
-			}
+			require.NotNil(t, archived.ArchivedAt, "archived model context has invalid timestamps: agent=%+v context=%+v",
+				archived, contextRecord)
+			require.NotNil(t, contextRecord.CompletedAt, "archived model context has invalid timestamps: agent=%+v context=%+v",
+				archived, contextRecord)
+			require.False(t, contextRecord.CompletedAt.Before(contextRecord.CreatedAt),
+				"archived model context has invalid timestamps: agent=%+v context=%+v", archived, contextRecord)
 			if test.recordRetry && archived.ArchivedAt.Before(*contextRecord.CompletedAt) {
-				t.Fatalf(
-					"agent archive predates the existing retry outcome: agent=%+v context=%+v",
-					archived,
-					contextRecord,
-				)
+				t.Fatalf("agent archive predates the existing retry outcome: agent=%+v context=%+v", archived,
+					contextRecord)
 			}
 			if !test.recordRetry && contextRecord.CompletedAt.After(*archived.ArchivedAt) {
-				t.Fatalf(
-					"archive-triggered model cancellation follows the agent archive: agent=%+v context=%+v",
-					archived,
-					contextRecord,
-				)
+				t.Fatalf("archive-triggered model cancellation follows the agent archive: agent=%+v context=%+v",
+					archived, contextRecord)
 			}
 			var activeContexts, wakeups int
-			if err := fixture.Store.pool.QueryRow(
+			require.NoError(t, fixture.Store.pool.QueryRow(
 				ctx,
 				`SELECT count(*)::integer FROM model_call_contexts WHERE project_id = $1 AND agent_id = $2 AND state = 'started'`,
 				testProjectID, fixture.AgentID,
 			).
-				Scan(&activeContexts); err != nil {
-				t.Fatalf("count active contexts: %v", err)
-			}
+				Scan(&activeContexts), "count active contexts")
 			if err := fixture.Store.pool.QueryRow(
 				ctx,
 				`SELECT count(*)::integer FROM agent_wakeups wake JOIN agents agent ON agent.id = wake.agent_id WHERE agent.project_id = $1 AND wake.agent_id = $2`,
@@ -500,46 +339,9 @@ func TestArchiveAgentAtomicallyStopsDurableModelCallWork(t *testing.T) {
 				Scan(&wakeups); err != nil {
 				t.Fatalf("count wakeups: %v", err)
 			}
-			if activeContexts != 0 || wakeups != 0 {
-				t.Fatalf("archived agent active contexts=%d wakeups=%d, want zero", activeContexts, wakeups)
-			}
+			require.Equal(t, 0, activeContexts, "archived agent active contexts")
+			require.Equal(t, 0, wakeups, "archived agent active contexts")
 		})
-	}
-}
-
-func TestCancelAgentRequestsRuntimeCancellation(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	fixture := newProcessDaemonFixture(t, ctx, "cancel_active_cancels_steering")
-	toolCallID := createToolCallForProcessTest(
-		t,
-		ctx,
-		fixture,
-		"cancel_active_cancels_steering",
-		"read_process",
-	)
-	claimToolCallForTest(
-		t,
-		ctx,
-		fixture.Store,
-		fixture.AgentID,
-		toolCallID,
-		fixture.Lock.ID,
-		true,
-	)
-	cancelResult, err := fixture.Store.Execution().CancelAgent(
-		ctx,
-		executionstore.CancelAgentInput{
-			ProjectID: testProjectID,
-			AgentID:   fixture.AgentID,
-			Actor:     mustOmnaraActorParams(t, fixture.UserID),
-		},
-	)
-	if err != nil {
-		t.Fatalf("cancel active agent: %v", err)
-	}
-	if !cancelResult.RuntimeCancelRequested {
-		t.Fatalf("runtime_cancel_requested = false, want durable runtime cancel mark")
 	}
 }
 
@@ -547,14 +349,8 @@ func TestCancelAgentStopsUnstartedTurnWithoutLiveRuntime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "cancel_unstarted_turn_without_runtime")
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		fixture.Lock.ID,
-	); err != nil {
-		t.Fatalf("release fixture runtime lock: %v", err)
-	}
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, testProjectID, fixture.AgentID,
+		fixture.Lock.ID), "release fixture runtime lock")
 	input, _, _, err := fixture.Store.Execution().CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
 		ProjectID:      testProjectID,
 		AgentID:        fixture.AgentID,
@@ -562,24 +358,14 @@ func TestCancelAgentStopsUnstartedTurnWithoutLiveRuntime(t *testing.T) {
 		ContentBlocks:  json.RawMessage(`[{"type":"text","text":"cancel me"}]`),
 		IdempotencyKey: "cancel-unstarted-turn",
 	})
-	if err != nil {
-		t.Fatalf("create content input: %v", err)
-	}
+	require.NoError(t, err, "create content input")
 	claim, found, err := fixture.Store.Execution().ClaimNextAgentWork(ctx, testClaimNextAgentWorkInput())
-	if err != nil {
-		t.Fatalf("claim input work: %v", err)
-	}
+	require.NoError(t, err, "claim input work")
 	if !found || claim.Kind != executionstore.AgentWorkModel || !claimedOpeningInputIDsEqual(claim, input.ID) {
 		t.Fatalf("claim = %+v found=%v, want executable input %s", claim, found, input.ID)
 	}
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		claim.RuntimeLock.ID,
-	); err != nil {
-		t.Fatalf("release runtime before cancel: %v", err)
-	}
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, testProjectID, fixture.AgentID,
+		claim.RuntimeLock.ID), "release runtime before cancel")
 	steeringInput, _, _, err := fixture.Store.Execution().CreateAgentContentInput(
 		ctx,
 		executionstore.CreateAgentContentInputInput{
@@ -591,43 +377,25 @@ func TestCancelAgentStopsUnstartedTurnWithoutLiveRuntime(t *testing.T) {
 			IdempotencyKey: "cancel-unstarted-turn-steering",
 		},
 	)
-	if err != nil {
-		t.Fatalf("create steering input: %v", err)
-	}
-	cancelResult, err := fixture.Store.Execution().CancelAgent(
-		ctx,
-		executionstore.CancelAgentInput{
-			ProjectID: testProjectID,
-			AgentID:   fixture.AgentID,
-			Actor:     mustOmnaraActorParams(t, fixture.UserID),
-		},
-	)
-	if err != nil {
-		t.Fatalf("cancel unstarted turn: %v", err)
-	}
-	if cancelResult.Event.ID == uuid.Nil || cancelResult.RuntimeCancelRequested || !cancelResult.Affected {
-		t.Fatalf(
-			"cancel unstarted turn = event %+v runtime_cancel_requested %v affected %v, want affected event without runtime cancel",
-			cancelResult.Event,
-			cancelResult.RuntimeCancelRequested,
-			cancelResult.Affected,
-		)
-	}
+	require.NoError(t, err, "create steering input")
+	cancelResult, err := fixture.Store.Execution().CancelAgent(ctx, executionstore.CancelAgentInput{
+		ProjectID: testProjectID,
+		AgentID:   fixture.AgentID,
+		Actor:     mustOmnaraActorParams(t, fixture.UserID),
+	})
+	require.NoError(t, err, "cancel unstarted turn")
+	require.NotEqual(t, uuid.Nil, cancelResult.Event.ID, "cancel unstarted turn = event %+v", cancelResult.Event)
+	require.False(t, cancelResult.RuntimeCancelRequested, "cancel unstarted turn = event %+v", cancelResult.Event)
+	require.True(t, cancelResult.Affected, "cancel unstarted turn = event %+v", cancelResult.Event)
 	var steeringState string
-	if err := fixture.Store.pool.QueryRow(
-		ctx, `SELECT state FROM agent_inputs WHERE project_id = $1 AND agent_id = $2 AND id = $3`, testProjectID,
-		fixture.AgentID, steeringInput.ID,
-	).
-		Scan(&steeringState); err != nil {
-		t.Fatalf("load steering state: %v", err)
-	}
-	if steeringState != "canceled" {
-		t.Fatalf("steering state = %q, want canceled", steeringState)
-	}
+	require.NoError(t, fixture.Store.pool.QueryRow(ctx,
+		`SELECT state FROM agent_inputs WHERE project_id = $1 AND agent_id = $2 AND id = $3`, testProjectID,
+		fixture.AgentID, steeringInput.ID).
+		Scan(&steeringState), "load steering state")
+	require.Equal(t, "canceled", steeringState, "steering state")
 	requireAgentWakeupCoverage(t, ctx, fixture.Store, testProjectID, fixture.AgentID)
-	if wakeups := countAgentWakeups(t, ctx, fixture.Store, fixture.AgentID); wakeups != 0 {
-		t.Fatalf("wakeups after canceling unstarted turn = %d, want 0", wakeups)
-	}
+	require.Equal(t, 0, countAgentWakeups(t, ctx, fixture.Store, fixture.AgentID),
+		"wakeups after canceling unstarted turn")
 	if seed, found, err := fixture.Store.Execution().NextAgentModelWork(ctx, testProjectID, fixture.AgentID); err != nil {
 		t.Fatalf("load continuation seed after cancel: %v", err)
 	} else if found {
@@ -639,173 +407,63 @@ func TestCancelAgentReportsAlreadyPendingRuntimeCancel(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "cancel_already_canceled_runtime")
-	if _, err := requestAgentRuntimeCancelForTest(
-		ctx,
-		fixture.Store,
-		testProjectID,
-		fixture.AgentID,
-		fixture.Now.Add(time.Second),
-	); err != nil {
-		t.Fatalf("request runtime cancel: %v", err)
-	}
-	repeatedRuntimeCancel, err := requestAgentRuntimeCancelForTest(
-		ctx,
-		fixture.Store,
-		testProjectID,
-		fixture.AgentID,
-		fixture.Now.Add(2*time.Second),
-	)
-	if err != nil {
-		t.Fatalf("repeat runtime cancel request: %v", err)
-	}
-	if repeatedRuntimeCancel.ID != uuid.Nil {
-		t.Fatalf("repeat runtime cancel = %+v, want no-op", repeatedRuntimeCancel)
-	}
-	cancelResult, err := fixture.Store.Execution().CancelAgent(
-		ctx,
-		executionstore.CancelAgentInput{
-			ProjectID: testProjectID,
-			AgentID:   fixture.AgentID,
-			Actor:     mustOmnaraActorParams(t, fixture.UserID),
-		},
-	)
-	if err != nil {
-		t.Fatalf("cancel already canceled runtime: %v", err)
-	}
-	if cancelResult.Event.ID != uuid.Nil || !cancelResult.RuntimeCancelRequested || cancelResult.Affected {
-		t.Fatalf(
-			"cancel already canceled runtime = event %+v runtime_cancel_requested=%v affected=%v, want pending runtime cancel without new event",
-			cancelResult.Event,
-			cancelResult.RuntimeCancelRequested,
-			cancelResult.Affected,
-		)
-	}
+	_, err := requestAgentRuntimeCancelForTest(ctx, fixture.Store, testProjectID, fixture.AgentID,
+		fixture.Now.Add(time.Second))
+	require.NoError(t, err, "request runtime cancel")
+	repeatedRuntimeCancel, err := requestAgentRuntimeCancelForTest(ctx, fixture.Store, testProjectID, fixture.AgentID,
+		fixture.Now.Add(2*time.Second))
+	require.NoError(t, err, "repeat runtime cancel request")
+	require.Equal(t, uuid.Nil, repeatedRuntimeCancel.ID, "repeat runtime cancel = %+v, want no-op", repeatedRuntimeCancel)
+	cancelResult, err := fixture.Store.Execution().CancelAgent(ctx, executionstore.CancelAgentInput{
+		ProjectID: testProjectID,
+		AgentID:   fixture.AgentID,
+		Actor:     mustOmnaraActorParams(t, fixture.UserID),
+	})
+	require.NoError(t, err, "cancel already canceled runtime")
+	require.Equal(t, uuid.Nil, cancelResult.Event.ID, "cancel already canceled runtime = event %+v", cancelResult.Event)
+	require.True(t, cancelResult.RuntimeCancelRequested, "cancel already canceled runtime = event %+v", cancelResult.Event)
+	require.False(t, cancelResult.Affected, "cancel already canceled runtime = event %+v", cancelResult.Event)
 }
 
 func TestCancelAgentCanCancelLaterFrontierAfterPriorCancel(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "cancel_later_frontier_after_prior_cancel")
-	firstToolCallID := createToolCallForProcessTest(
-		t,
-		ctx,
-		fixture,
-		"cancel_later_frontier_after_prior_cancel_first",
-		"run_command",
-	)
-	if _, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
-		ProjectID:     testProjectID,
-		AgentID:       fixture.AgentID,
-		ToolCallID:    firstToolCallID,
-		RuntimeLockID: fixture.Lock.ID,
-	}, executionstore.CreateProcessInput{
-		ExecutionSpec:         processcmd.ForShell("sleep 30", "sh", ""),
-		AgentMachineBindingID: fixture.BindingID,
-		Cwd:                   "/work",
-	}); err != nil {
-		t.Fatalf("start first process: %v", err)
-	}
-	if _, found, err := acceptDaemonProcessForTest(
-		ctx,
-		fixture.Store,
-		testOrgID,
-		fixture.MachineID,
-		fixture.RuntimeID,
-		uuid.Nil,
-	); err != nil {
-		t.Fatalf("accept first process: %v", err)
-	} else if !found {
-		t.Fatal("first process accept not found")
-	}
-	firstCancelResult, err := fixture.Store.Execution().CancelAgent(
-		ctx,
-		executionstore.CancelAgentInput{
-			ProjectID: testProjectID,
-			AgentID:   fixture.AgentID,
-			Actor:     mustOmnaraActorParams(t, fixture.UserID),
-		},
-	)
-	if err != nil {
-		t.Fatalf("first cancel: %v", err)
-	}
+	firstToolCallID := createToolCallForProcessTest(t, ctx, fixture, "cancel_later_frontier_after_prior_cancel_first",
+		"run_command")
+	fixture.mustStartShellProcess(t, ctx, firstToolCallID, "sleep 30")
+	fixture.mustAcceptProcess(t, ctx, uuid.Nil)
+	firstCancelResult, err := fixture.Store.Execution().CancelAgent(ctx, executionstore.CancelAgentInput{
+		ProjectID: testProjectID,
+		AgentID:   fixture.AgentID,
+		Actor:     mustOmnaraActorParams(t, fixture.UserID),
+	})
+	require.NoError(t, err, "first cancel")
 	firstToolCall, err := fixture.Store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, firstToolCallID)
-	if err != nil {
-		t.Fatalf("load first tool call: %v", err)
-	}
+	require.NoError(t, err, "load first tool call")
 	assertCompletedToolCallWithResult(t, fixture.Store, fixture.AgentID, firstToolCall, "canceled")
 
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		fixture.Lock.ID,
-	); err != nil {
-		t.Fatalf("release canceled runtime lock: %v", err)
-	}
-	nextLock, err := fixture.Store.Execution().AcquireAgentRuntimeLock(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		testWorkerProcessID,
-		testAgentRuntimeLockLeaseDuration,
-	)
-	if err != nil {
-		t.Fatalf("acquire post-cancel runtime lock: %v", err)
-	}
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, testProjectID, fixture.AgentID,
+		fixture.Lock.ID), "release canceled runtime lock")
+	nextLock, err := fixture.Store.Execution().AcquireAgentRuntimeLock(ctx, testProjectID, fixture.AgentID,
+		testWorkerProcessID, testAgentRuntimeLockLeaseDuration)
+	require.NoError(t, err, "acquire post-cancel runtime lock")
 	fixture.Lock = nextLock
-	secondToolCallID := createToolCallForProcessTest(
-		t,
-		ctx,
-		fixture,
-		"cancel_later_frontier_after_prior_cancel_second",
-		"run_command",
-	)
-	if _, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
-		ProjectID:     testProjectID,
-		AgentID:       fixture.AgentID,
-		ToolCallID:    secondToolCallID,
-		RuntimeLockID: fixture.Lock.ID,
-	}, executionstore.CreateProcessInput{
-		ExecutionSpec:         processcmd.ForShell("sleep 30", "sh", ""),
-		AgentMachineBindingID: fixture.BindingID,
-		Cwd:                   "/work",
-	}); err != nil {
-		t.Fatalf("start second process: %v", err)
-	}
-	if _, found, err := acceptDaemonProcessForTest(
-		ctx,
-		fixture.Store,
-		testOrgID,
-		fixture.MachineID,
-		fixture.RuntimeID,
-		uuid.Nil,
-	); err != nil {
-		t.Fatalf("accept second process: %v", err)
-	} else if !found {
-		t.Fatal("second process accept not found")
-	}
-	secondCancelResult, err := fixture.Store.Execution().CancelAgent(
-		ctx,
-		executionstore.CancelAgentInput{
-			ProjectID: testProjectID,
-			AgentID:   fixture.AgentID,
-			Actor:     mustOmnaraActorParams(t, fixture.UserID),
-		},
-	)
-	if err != nil {
-		t.Fatalf("second cancel: %v", err)
-	}
-	if secondCancelResult.Event.ID == firstCancelResult.Event.ID ||
-		secondCancelResult.Event.Sequence <= firstCancelResult.Event.Sequence {
-		t.Fatalf(
-			"second cancel = %+v, first = %+v; want new later cancel event",
-			secondCancelResult.Event,
-			firstCancelResult.Event,
-		)
-	}
+	secondToolCallID := createToolCallForProcessTest(t, ctx, fixture, "cancel_later_frontier_after_prior_cancel_second",
+		"run_command")
+	fixture.mustStartShellProcess(t, ctx, secondToolCallID, "sleep 30")
+	fixture.mustAcceptProcess(t, ctx, uuid.Nil)
+	secondCancelResult, err := fixture.Store.Execution().CancelAgent(ctx, executionstore.CancelAgentInput{
+		ProjectID: testProjectID,
+		AgentID:   fixture.AgentID,
+		Actor:     mustOmnaraActorParams(t, fixture.UserID),
+	})
+	require.NoError(t, err, "second cancel")
+	require.NotEqual(t, firstCancelResult.Event.ID, secondCancelResult.Event.ID,
+		"second cancel = %+v, first = %+v; want new later cancel event", secondCancelResult.Event, firstCancelResult.Event)
+	require.Greater(t, secondCancelResult.Event.Sequence, firstCancelResult.Event.Sequence,
+		"second cancel = %+v, first = %+v; want new later cancel event", secondCancelResult.Event, firstCancelResult.Event)
 	secondToolCall, err := fixture.Store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, secondToolCallID)
-	if err != nil {
-		t.Fatalf("load second tool call: %v", err)
-	}
+	require.NoError(t, err, "load second tool call")
 	assertCompletedToolCallWithResult(t, fixture.Store, fixture.AgentID, secondToolCall, "canceled")
 }

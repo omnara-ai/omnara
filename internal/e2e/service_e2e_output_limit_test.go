@@ -57,22 +57,16 @@ func TestServiceE2EOpenRouterOutputLimitContinuesThroughToolsAndText(t *testing.
 				"role": "assistant", "content": "Checking machines.",
 				"tool_calls": []any{
 					map[string]any{
-						"index": 0,
-						"id":    "complete-call",
-						"type":  "function",
-						"function": map[string]any{
-							"name":      "list_machines",
-							"arguments": "{}",
-						},
+						"index":    0,
+						"id":       "complete-call",
+						"type":     "function",
+						"function": map[string]any{"name": "list_machines", "arguments": "{}"},
 					},
 					map[string]any{
-						"index": 1,
-						"id":    "partial-call",
-						"type":  "function",
-						"function": map[string]any{
-							"name":      "list_machines",
-							"arguments": "{\"unused\":",
-						},
+						"index":    1,
+						"id":       "partial-call",
+						"type":     "function",
+						"function": map[string]any{"name": "list_machines", "arguments": "{\"unused\":"},
 					},
 				},
 			}, "tool_calls", "")
@@ -97,13 +91,10 @@ func TestServiceE2EOpenRouterOutputLimitContinuesThroughToolsAndText(t *testing.
 
 			writeOutputLimitChatChunk(w, map[string]any{"role": "assistant", "tool_calls": []any{
 				map[string]any{
-					"index": 0,
-					"id":    "accepted-call",
-					"type":  "function",
-					"function": map[string]any{
-						"name":      "list_machines",
-						"arguments": "{}",
-					},
+					"index":    0,
+					"id":       "accepted-call",
+					"type":     "function",
+					"function": map[string]any{"name": "list_machines", "arguments": "{}"},
 				},
 			}}, "tool_calls", "")
 			_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
@@ -161,15 +152,8 @@ func TestServiceE2EOpenRouterOutputLimitContinuesThroughToolsAndText(t *testing.
 	)
 	agentID := project.createAgent(t, ctx)
 	project.createInput(t, ctx, agentID, "Check available machines.")
-	worker := env.startWorker(
-		t,
-		ctx,
-		project.projectID,
-		serviceWorkerOptions{
-			ProviderConfig: "openrouter-prod",
-			BaseURL:        router.URL,
-		},
-	)
+	worker := env.startWorker(t, ctx, project.projectID,
+		serviceWorkerOptions{ProviderConfig: "openrouter-prod", BaseURL: router.URL})
 	projectUUID := mustDecodeServiceE2EPublicID(t, publicid.KindProject, project.projectID)
 	agentUUID := mustDecodeServiceE2EPublicID(t, publicid.KindAgent, agentID)
 	waitForServiceE2ETextOutput(t, ctx, env, projectUUID, agentUUID, finalText, failures, worker)
@@ -182,11 +166,7 @@ func TestServiceE2EOpenRouterOutputLimitContinuesThroughToolsAndText(t *testing.
     AND NOT EXISTS (SELECT 1 FROM model_outputs output WHERE output.model_call_context_id=context.id))
 FROM model_call_contexts context WHERE agent_id=$1`,
 		agentUUID,
-	).Scan(
-		&succeeded,
-		&failed,
-		&retriedWithoutOutput,
-	))
+	).Scan(&succeeded, &failed, &retriedWithoutOutput))
 	require.NoError(t, env.db.QueryRow(
 		ctx,
 		`SELECT count(*) FROM model_outputs output
@@ -195,27 +175,14 @@ WHERE output.agent_id=$1 AND output.stop_reason='max_tokens' AND output.provider
               WHERE call.agent_id=output.agent_id AND call.model_output_id=output.id)`,
 		agentUUID,
 	).Scan(&truncated))
-	require.NoError(t, env.db.QueryRow(
-		ctx,
-		`SELECT count(*) FROM tool_calls WHERE agent_id=$1`,
-		agentUUID,
-	).Scan(&calls))
-	if requests.Load() != 5 ||
-		succeeded != 4 ||
-		failed != 1 ||
-		retriedWithoutOutput != 1 ||
-		truncated != 1 ||
-		calls != 3 {
-		t.Fatalf(
-			"requests=%d succeeded=%d failed=%d retried_without_output=%d truncated=%d calls=%d",
-			requests.Load(),
-			succeeded,
-			failed,
-			retriedWithoutOutput,
-			truncated,
-			calls,
-		)
-	}
+	require.NoError(t, env.db.QueryRow(ctx, `SELECT count(*) FROM tool_calls WHERE agent_id=$1`,
+		agentUUID).Scan(&calls))
+	require.Equal(t, int64(5), requests.Load(), "requests")
+	require.Equal(t, 4, succeeded, "requests")
+	require.Equal(t, 1, failed, "requests")
+	require.Equal(t, 1, retriedWithoutOutput, "requests")
+	require.Equal(t, 1, truncated, "requests")
+	require.Equal(t, 3, calls, "requests")
 }
 
 func writeOutputLimitChatChunk(w http.ResponseWriter, delta map[string]any, finish, native string) {

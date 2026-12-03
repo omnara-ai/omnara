@@ -55,12 +55,15 @@ func newQuestionPresentationRunner(t *testing.T, ctx context.Context) (Backgroun
 }
 
 func TestQuestionWaitSurvivesUndeliveredPromptAndRuntimeExpiry(t *testing.T) {
+	t.Parallel()
 	for _, accepted := range []bool{false, true} {
 		name := "runner-shutdown"
 		if accepted {
 			name = "worker-stopped"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
 			ctx := t.Context()
 			f := newIntegrationToolFixture(t, ctx, "question-"+name)
 			prepareInteractionPromptFixture(t, ctx, f)
@@ -114,6 +117,7 @@ func TestQuestionWaitSurvivesUndeliveredPromptAndRuntimeExpiry(t *testing.T) {
 }
 
 func TestQuestionPersistsBeforeWaitingForPresentationCapacity(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	f := newIntegrationToolFixture(t, ctx, "question-saturation")
 	prepareInteractionPromptFixture(t, ctx, f)
@@ -220,8 +224,11 @@ func resolveDashboardQuestion(
 }
 
 func TestQuestionPresentationReplayAndTakeoverDoNotResend(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"sent", "provider_failure", "uncertain_publication", "receipt_write_failure"} {
 		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+
 			ctx := t.Context()
 			f := newIntegrationToolFixture(t, ctx, "replay-"+scenario)
 			prepareInteractionPromptFixture(t, ctx, f)
@@ -305,9 +312,8 @@ func TestQuestionPresentationReplayAndTakeoverDoNotResend(t *testing.T) {
 			} else {
 				require.Zero(t, readbacks.Load())
 			}
-			interaction := integrationToolInteraction(
-				t, ctx, f, f.toolCallID(t, ctx, call.ID), executionstore.AgentInteractionKindQuestion,
-			)
+			interaction := integrationToolInteraction(t, ctx, f, f.toolCallID(t, ctx, call.ID),
+				executionstore.AgentInteractionKindQuestion)
 			require.Equal(t, executionstore.AgentInteractionStateOpen, interaction.State)
 			require.Equal(t, scenario == "sent", len(interaction.PresentationReceipt) != 0)
 			assertDispatchTestToolState(t, ctx, f, call.ID, "waiting", false)

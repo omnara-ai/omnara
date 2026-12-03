@@ -55,10 +55,8 @@ func TestCompactionPolicyPreservesResolvedReasoningAtProviderWireBoundary(t *tes
 				ProviderModelSlug: "gpt-test",
 				ModelCapabilities: highReasoning,
 			},
-			outputField: "max_completion_tokens",
-			wantFields: map[string]string{
-				"reasoning_effort": `"high"`,
-			},
+			outputField:      "max_completion_tokens",
+			wantFields:       map[string]string{"reasoning_effort": `"high"`},
 			wantAbsentFields: []string{"reasoning"},
 		},
 		{
@@ -69,10 +67,8 @@ func TestCompactionPolicyPreservesResolvedReasoningAtProviderWireBoundary(t *tes
 				ModelCapabilities: opaqueReasoning,
 				APIVariant:        modelprotocol.APIVariantOpenRouter,
 			},
-			outputField: "max_completion_tokens",
-			wantFields: map[string]string{
-				"reasoning": `{"effort":"vendor-deep"}`,
-			},
+			outputField:      "max_completion_tokens",
+			wantFields:       map[string]string{"reasoning": `{"effort":"vendor-deep"}`},
 			wantAbsentFields: []string{"reasoning_effort"},
 		},
 		{
@@ -82,10 +78,8 @@ func TestCompactionPolicyPreservesResolvedReasoningAtProviderWireBoundary(t *tes
 				ProviderModelSlug: "gpt-test",
 				ModelCapabilities: highReasoning,
 			},
-			outputField: "max_output_tokens",
-			wantFields: map[string]string{
-				"reasoning": `{"effort":"high"}`,
-			},
+			outputField:      "max_output_tokens",
+			wantFields:       map[string]string{"reasoning": `{"effort":"high"}`},
 			wantAbsentFields: []string{"reasoning_effort"},
 		},
 		{
@@ -95,10 +89,8 @@ func TestCompactionPolicyPreservesResolvedReasoningAtProviderWireBoundary(t *tes
 				ProviderModelSlug: "gpt-test",
 				ModelCapabilities: explicitNone,
 			},
-			outputField: "max_completion_tokens",
-			wantFields: map[string]string{
-				"reasoning_effort": `"none"`,
-			},
+			outputField:      "max_completion_tokens",
+			wantFields:       map[string]string{"reasoning_effort": `"none"`},
 			wantAbsentFields: []string{"reasoning"},
 		},
 		{
@@ -110,10 +102,8 @@ func TestCompactionPolicyPreservesResolvedReasoningAtProviderWireBoundary(t *tes
 				APIVariant:        modelprotocol.APIVariantOpenRouter,
 				APIVariantOptions: json.RawMessage(`{"reasoning":{"enabled":false}}`),
 			},
-			outputField: "max_completion_tokens",
-			wantFields: map[string]string{
-				"reasoning": `{"enabled":false}`,
-			},
+			outputField:      "max_completion_tokens",
+			wantFields:       map[string]string{"reasoning": `{"enabled":false}`},
 			wantAbsentFields: []string{"reasoning_effort"},
 		},
 		{
@@ -178,37 +168,18 @@ func TestCompactionPolicyPreservesResolvedReasoningAtProviderWireBoundary(t *tes
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			summaryClient, compactionPolicy, err := compactionModel(test.client, "test")
-			if err != nil {
-				t.Fatalf("compaction request policy: %v", err)
-			}
-			compactionBody := preparePolicyWireBody(
-				t,
-				summaryClient,
-				bundle,
-				compactionPolicy,
-			)
-			normalBody := preparePolicyWireBody(
-				t,
-				test.client,
-				bundle,
-				model.RequestPolicyFromCapabilities(model.CapabilitiesForClient(test.client)),
-			)
-			if got := string(compactionBody[test.outputField]); got != "2048" {
-				t.Fatalf("wire %s = %s, want 2048", test.outputField, got)
-			}
+			require.NoError(t, err, "compaction request policy")
+			compactionBody := preparePolicyWireBody(t, summaryClient, bundle, compactionPolicy)
+			normalBody := preparePolicyWireBody(t, test.client, bundle,
+				model.RequestPolicyFromCapabilities(model.CapabilitiesForClient(test.client)))
+			require.Equal(t, "2048", string(compactionBody[test.outputField]), "wire %s", test.outputField)
 			for _, field := range []string{"reasoning", "reasoning_effort", "include", "thinking"} {
 				compactionValue, compactionHasField := compactionBody[field]
 				normalValue, normalHasField := normalBody[field]
-				if compactionHasField != normalHasField || string(compactionValue) != string(normalValue) {
-					t.Fatalf(
-						"compaction %s = %s (present=%v), normal = %s (present=%v)",
-						field,
-						compactionValue,
-						compactionHasField,
-						normalValue,
-						normalHasField,
-					)
-				}
+				require.Equal(t, normalHasField, compactionHasField, "compaction %s = %s normal = %s", field, compactionValue,
+					normalValue)
+				require.Equal(t, string(normalValue), string(compactionValue), "compaction %s = %s normal = %s", field,
+					compactionValue, normalValue)
 			}
 			for field, want := range test.wantFields {
 				require.JSONEq(t, want, string(compactionBody[field]), "wire field %s", field)
@@ -269,10 +240,8 @@ func TestCompactionPolicyUsesReconciledOutputLimitForWireAndAdmission(t *testing
 				ProviderModelSlug: "anthropic/claude-sonnet-4",
 				ModelCapabilities: capabilities,
 				APIVariant:        modelprotocol.APIVariantOpenRouter,
-				APIVariantOptions: json.RawMessage(
-					`{"models":["~anthropic/claude-opus-4"],"max_tokens":10000,` +
-						`"max_completion_tokens":11000,"reasoning":{"max_tokens":24576}}`,
-				),
+				APIVariantOptions: json.RawMessage(`{"models":["~anthropic/claude-opus-4"],"max_tokens":10000,` +
+					`"max_completion_tokens":11000,"reasoning":{"max_tokens":24576}}`),
 			},
 			outputField: "max_completion_tokens",
 			absentField: "max_tokens",
@@ -288,55 +257,30 @@ func TestCompactionPolicyUsesReconciledOutputLimitForWireAndAdmission(t *testing
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			summaryClient, policy, err := compactionModel(test.client, "test")
-			if err != nil {
-				t.Fatalf("compaction request policy: %v", err)
-			}
-			if policy.MaxOutputTokens != test.wantOutput {
-				t.Fatalf("max output = %d, want %d", policy.MaxOutputTokens, test.wantOutput)
-			}
-			prepared, err := model.PrepareForSend(
-				context.Background(),
-				summaryClient,
-				model.PrepareForSendInput{
-					Context:     bundle,
-					Policy:      policy,
-					ErrorSource: "test",
-				},
-			)
-			if err != nil {
-				t.Fatalf("prepare reconciled request: %v", err)
-			}
+			require.NoError(t, err, "compaction request policy")
+			require.Equal(t, test.wantOutput, policy.MaxOutputTokens, "max output")
+			prepared, err := model.PrepareForSend(context.Background(), summaryClient,
+				model.PrepareForSendInput{Context: bundle, Policy: policy, ErrorSource: "test"})
+			require.NoError(t, err, "prepare reconciled request")
 			var body map[string]json.RawMessage
-			if err := json.Unmarshal(prepared.Body, &body); err != nil {
-				t.Fatalf("decode provider request: %v", err)
-			}
+			require.NoError(t, json.Unmarshal(prepared.Body, &body), "decode provider request")
 			wantOutput := fmt.Sprintf("%d", test.wantOutput)
-			if got := string(body[test.outputField]); got != wantOutput {
-				t.Fatalf("wire %s = %s, want %s", test.outputField, got, wantOutput)
-			}
+			require.Equal(t, wantOutput, string(body[test.outputField]), "wire %s", test.outputField)
 			if test.absentField != "" {
-				if _, found := body[test.absentField]; found {
-					t.Fatalf("alternate output field %s remained on wire: %s", test.absentField, prepared.Body)
-				}
+				_, found := body[test.absentField]
+				require.False(t, found, "alternate output field %s remained on wire: %s", test.absentField, prepared.Body)
 			}
 			if _, found := body[test.optionField]; test.optionField != "" && !found {
 				t.Fatalf("provider-owned %s option was removed: %s", test.optionField, prepared.Body)
 			}
 			if test.absentField == "thinking" {
 				normalBody := preparePolicyWireBody(t, test.client, bundle, model.RequestPolicyFromCapabilities(capabilities))
-				if _, found := normalBody["thinking"]; !found {
-					t.Fatal("compaction mutated the ordinary client's thinking configuration")
-				}
+				_, found := normalBody["thinking"]
+				require.True(t, found, "compaction mutated the ordinary client's thinking configuration")
 			}
 			wantUsable := model.UsableInputTokensForRequest(capabilities, policy)
-			if prepared.InputBudget.UsableInputTokens != wantUsable ||
-				prepared.InputBudget.EstimatedInputTokens <= 0 {
-				t.Fatalf(
-					"admission = %+v, want exact wire policy usable input %d",
-					prepared.InputBudget,
-					wantUsable,
-				)
-			}
+			require.Equal(t, wantUsable, prepared.InputBudget.UsableInputTokens, "admission = %+v", prepared.InputBudget)
+			require.Greater(t, prepared.InputBudget.EstimatedInputTokens, 0, "admission = %+v", prepared.InputBudget)
 		})
 	}
 }
@@ -348,17 +292,10 @@ func preparePolicyWireBody(
 	policy model.RequestPolicy,
 ) map[string]json.RawMessage {
 	t.Helper()
-	prepared, err := client.Prepare(
-		context.Background(),
-		model.PrepareInput{Context: bundle, Policy: policy},
-	)
-	if err != nil {
-		t.Fatalf("prepare wire request: %v", err)
-	}
+	prepared, err := client.Prepare(context.Background(), model.PrepareInput{Context: bundle, Policy: policy})
+	require.NoError(t, err, "prepare wire request")
 	var body map[string]json.RawMessage
-	if err := json.Unmarshal(prepared.Body, &body); err != nil {
-		t.Fatalf("decode wire request: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(prepared.Body, &body), "decode wire request")
 	return body
 }
 
@@ -427,10 +364,8 @@ func TestFirstClaudeRequestAfterCompactionKeepsSignedThinking(t *testing.T) {
 						Role:     modelprotocol.RoleAssistant,
 						Sequence: 20,
 						Content:  json.RawMessage(`[{"type":"text","text":"kept answer"}]`),
-						ProviderReplay: json.RawMessage(
-							`[{"type":"thinking","thinking":"","signature":"sig_kept"},` +
-								`{"type":"text","text":"kept answer"}]`,
-						),
+						ProviderReplay: json.RawMessage(`[{"type":"thinking","thinking":"","signature":"sig_kept"},` +
+							`{"type":"text","text":"kept answer"}]`),
 						ProviderReplaySource: model.ProviderReplayIdentityForClient("mpc_1", source),
 					},
 					{
@@ -444,11 +379,8 @@ func TestFirstClaudeRequestAfterCompactionKeepsSignedThinking(t *testing.T) {
 			policy.ProviderReplayCutoffEventSequence = test.replayCutoff
 			body := preparePolicyWireBody(t, client, bundle, policy)
 
-			require.JSONEq(
-				t,
-				`{"type":"adaptive","block_binding":{"prefix_mismatch_behavior":"drop_block"}}`,
-				string(body["thinking"]),
-			)
+			require.JSONEq(t, `{"type":"adaptive","block_binding":{"prefix_mismatch_behavior":"drop_block"}}`,
+				string(body["thinking"]))
 			var messages []struct {
 				Role    string `json:"role"`
 				Content []struct {
@@ -514,26 +446,17 @@ func TestCompactionPolicyDisablesPromptCacheControls(t *testing.T) {
 	for _, client := range clients {
 		t.Run(string(client.APIFormat())+"/"+string(client.ModelAPIVariant()), func(t *testing.T) {
 			summaryClient, compactionPolicy, err := compactionModel(client, "test")
-			if err != nil {
-				t.Fatalf("compaction request policy: %v", err)
-			}
-			normalBody := wireBodyText(t, preparePolicyWireBody(
-				t,
-				client,
-				bundle,
-				model.RequestPolicyFromCapabilities(capabilities),
-			))
+			require.NoError(t, err, "compaction request policy")
+			normalBody := wireBodyText(t, preparePolicyWireBody(t, client, bundle,
+				model.RequestPolicyFromCapabilities(capabilities)))
 			compactionBody := wireBodyText(t, preparePolicyWireBody(t, summaryClient, bundle, compactionPolicy))
 			normalHasCacheField := false
 			for _, field := range cacheFields {
 				normalHasCacheField = normalHasCacheField || strings.Contains(normalBody, field)
-				if strings.Contains(compactionBody, field) {
-					t.Fatalf("compaction request carries %s: %s", field, compactionBody)
-				}
+				require.NotContains(t, compactionBody, field, "compaction request carries %s: %s", field,
+					compactionBody)
 			}
-			if !normalHasCacheField {
-				t.Fatalf("normal request should carry cache controls: %s", normalBody)
-			}
+			require.True(t, normalHasCacheField, "normal request should carry cache controls: %s", normalBody)
 		})
 	}
 }
@@ -541,8 +464,6 @@ func TestCompactionPolicyDisablesPromptCacheControls(t *testing.T) {
 func wireBodyText(t *testing.T, body map[string]json.RawMessage) string {
 	t.Helper()
 	encoded, err := json.Marshal(body)
-	if err != nil {
-		t.Fatalf("encode wire body: %v", err)
-	}
+	require.NoError(t, err, "encode wire body")
 	return string(encoded)
 }

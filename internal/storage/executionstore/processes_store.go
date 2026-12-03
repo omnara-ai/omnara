@@ -12,9 +12,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/daemonprotocol"
 	"github.com/omnara-ai/omnara/internal/processcmd"
-	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution"
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
-	"github.com/omnara-ai/omnara/internal/storage/internal/storeutil"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 )
 
@@ -325,61 +323,4 @@ func machineReachableForProjectMachineTx(
 		return uuid.Nil, false, fmt.Errorf("machine reachable for project machine: %w", err)
 	}
 	return row, true, nil
-}
-
-func (s *Store) CompleteProcess(ctx context.Context, input CompleteProcessInput) (ProcessRecord, error) {
-	if input.ProjectID == uuid.Nil || input.AgentID == uuid.Nil ||
-		input.ID == uuid.Nil || input.RuntimeLockID == uuid.Nil {
-		return ProcessRecord{}, errors.New("project, agent, process, and runtime lock are required")
-	}
-	if input.SourceEndedAt.IsZero() {
-		return ProcessRecord{}, errors.New("source ended at is required")
-	}
-	input.SourceEndedAt = canonicalSourceTime(input.SourceEndedAt)
-	return agentexecution.Retry(ctx,
-		"complete_process",
-		func(ctx context.Context) (ProcessRecord, error) {
-			unit, err := s.cell.Begin(ctx)
-			if err != nil {
-				return ProcessRecord{}, err
-			}
-			defer func() { _ = unit.Rollback(ctx) }()
-			tx := unit.DB()
-
-			qtx := dbsqlc.New(tx)
-			if _, err := lockExecution(ctx, unit, input.ProjectID, input.AgentID, false, uuid.Nil); err != nil {
-				return ProcessRecord{}, fmt.Errorf("lock agent for process completion: %w", err)
-			}
-			row, err := qtx.CompleteProcess(
-				ctx,
-				dbsqlc.CompleteProcessParams{
-					ProjectID:          input.ProjectID,
-					AgentID:            input.AgentID,
-					ID:                 input.ID,
-					RuntimeLockID:      input.RuntimeLockID,
-					State:              string(input.State),
-					SourceEndedAt:      input.SourceEndedAt,
-					ExitCode:           storeutil.Int32Ptr(input.ExitCode),
-					ExitSignal:         input.ExitSignal,
-					StateReasonCode:    storeutil.TextFromEmpty(input.StateReasonCode),
-					StateReasonMessage: input.StateReasonMessage,
-				},
-			)
-			if err != nil {
-				return ProcessRecord{}, fmt.Errorf("complete process: %w", err)
-			}
-			process := processRecordFromCompleteSQLC(row)
-			if err := completeQueuedProcessActionsForTerminalProcessTx(
-				ctx,
-				unit,
-				qtx,
-				process,
-			); err != nil {
-				return ProcessRecord{}, err
-			}
-			if err := unit.Commit(ctx, "complete process"); err != nil {
-				return ProcessRecord{}, err
-			}
-			return process, nil
-		})
 }

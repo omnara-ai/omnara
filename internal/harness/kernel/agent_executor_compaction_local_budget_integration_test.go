@@ -16,29 +16,20 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 	"github.com/omnara-ai/omnara/internal/testutil/storagefixture"
+	"github.com/stretchr/testify/require"
 )
 
 func TestAgentExecutorSendsFittingRequestAfterHighUsageTruncation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
-	agentID, userID := fixture.createAgentWithModelOptions(
-		t,
-		ctx,
-		"openai/kernel-test",
-		fixture.Now,
-		kernelConfiguredModelOptions{
-			ContextWindowTokens: new(10_000),
-			MaxOutputTokens:     new(6_000),
-		},
-	)
+	agentID, userID := fixture.createAgentWithModelOptions(t, ctx, "openai/kernel-test", fixture.Now,
+		kernelConfiguredModelOptions{ContextWindowTokens: new(10_000), MaxOutputTokens: new(6_000)})
 
 	const replayMarker = "preserved-reasoning-replay"
 	firstModel := &sequenceKernelModel{
 		providerModelSlug: "kernel-test",
-		capabilities: model.Capabilities{
-			ContextWindowTokens: 10_000,
-			MaxOutputTokens:     new(6_000),
-		},
+		capabilities:      model.Capabilities{ContextWindowTokens: 10_000, MaxOutputTokens: new(6_000)},
 		responses: []model.Response{{
 			ID:                      "resp_large_hidden_reasoning",
 			ServedProviderModelSlug: "router/fallback-model",
@@ -48,76 +39,45 @@ func TestAgentExecutorSendsFittingRequestAfterHighUsageTruncation(t *testing.T) 
 			),
 			Content:    []model.ResponsePart{{Type: "text", Text: "short visible truncated response"}},
 			StopReason: model.StopReasonMaxTokens,
-			Usage: model.Usage{
-				InputTokens:     1_450,
-				OutputTokens:    5_000,
-				ReasoningTokens: 4_990,
-			},
+			Usage:      model.Usage{InputTokens: 1_450, OutputTokens: 5_000, ReasoningTokens: 4_990},
 		}},
 	}
-	firstTurn := fixture.admitContentInputTurn(
-		t,
-		ctx,
-		agentID,
-		userID,
+	firstTurn := fixture.admitContentInputTurn(t, ctx, agentID, userID,
 		"seed a response with provider usage that is much larger than its visible content",
-		fixture.Now.Add(time.Second),
-	)
+		fixture.Now.Add(time.Second))
 	firstExecutor := AgentExecutor{
 		Store:         fixture.Store,
 		ModelResolver: liveTestModelResolver(fixture.Store, firstModel),
 		ToolExecutor:  tools.Executor{Store: fixture.Store},
 		Now:           func() time.Time { return fixture.Now.Add(2 * time.Second) },
 	}
-	if err := firstExecutor.ExecuteModelWork(ctx, firstTurn); err != nil {
-		t.Fatalf("execute first turn: %v", err)
-	}
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		kernelTestProjectID,
-		agentID,
-		firstTurn.RuntimeLockID,
-	); err != nil {
-		t.Fatalf("release first runtime lock: %v", err)
-	}
+	require.NoError(t, firstExecutor.ExecuteModelWork(ctx, firstTurn), "execute first turn")
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, kernelTestProjectID, agentID,
+		firstTurn.RuntimeLockID), "release first runtime lock")
 
 	currentModel := &sequenceKernelModel{
 		providerModelSlug:           "kernel-test",
 		preparedInputTokenEstimator: func(modelcontext.Bundle) int { return 500 },
-		capabilities: model.Capabilities{
-			ContextWindowTokens: 10_000,
-			MaxOutputTokens:     new(6_000),
-		},
+		capabilities:                model.Capabilities{ContextWindowTokens: 10_000, MaxOutputTokens: new(6_000)},
 		responses: []model.Response{{
 			ID:         "resp_current_request",
 			Content:    []model.ResponsePart{{Type: "text", Text: "current fitting request was sent"}},
 			StopReason: model.StopReasonEndTurn,
 		}},
 	}
-	currentTurn := fixture.admitSteeringInputsTurn(
-		t,
-		ctx,
-		agentID,
-		userID,
-		[]string{"continue with the current fitting request"},
-		fixture.Now.Add(3*time.Second),
-	)
+	currentTurn := fixture.admitSteeringInputsTurn(t, ctx, agentID, userID,
+		[]string{"continue with the current fitting request"}, fixture.Now.Add(3*time.Second))
 	executor := AgentExecutor{
 		Store:         fixture.Store,
 		ModelResolver: liveTestModelResolver(fixture.Store, currentModel),
 		ToolExecutor:  tools.Executor{Store: fixture.Store},
 		Now:           func() time.Time { return fixture.Now.Add(4 * time.Second) },
 	}
-	if err := executor.ExecuteModelWork(ctx, currentTurn); err != nil {
-		t.Fatalf("execute current fitting turn: %v", err)
-	}
-	if currentModel.respondedCount() != 1 {
-		t.Fatalf("current turn sent %d requests, want one normal provider call", currentModel.respondedCount())
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, currentTurn), "execute current fitting turn")
+	require.Equal(t, 1, currentModel.respondedCount(), "current turn sent")
 	request := currentModel.responded[0]
-	if len(request.ProviderReplays) != 1 || !strings.Contains(string(request.ProviderReplays[0]), replayMarker) {
-		t.Fatalf("max-token replay was not preserved: %s", request.ProviderReplays)
-	}
+	require.Len(t, request.ProviderReplays, 1, "max-token replay was not preserved")
+	require.Contains(t, string(request.ProviderReplays[0]), replayMarker, "max-token replay was not preserved")
 	if body := string(request.ProviderRequest); !strings.Contains(body, "short visible truncated response") ||
 		!strings.Contains(body, "continue with the current fitting request") {
 		t.Fatalf("current prepared request contains the wrong prior surface: %s", body)
@@ -145,17 +105,11 @@ func TestAgentExecutorSendsFittingRequestAfterHighUsageTruncation(t *testing.T) 
 	).Scan(&priorInput, &priorOutput, &priorReasoning, &priorReplayPreserved, &servedModel); err != nil {
 		t.Fatalf("load prior provider evidence: %v", err)
 	}
-	if priorInput != 1_450 || priorOutput != 5_000 || priorReasoning != 4_990 ||
-		!priorReplayPreserved || servedModel != "router/fallback-model" {
-		t.Fatalf(
-			"prior evidence = input:%d output:%d reasoning:%d replay_preserved:%v served:%q",
-			priorInput,
-			priorOutput,
-			priorReasoning,
-			priorReplayPreserved,
-			servedModel,
-		)
-	}
+	require.Equal(t, 1_450, priorInput, "prior evidence = input")
+	require.Equal(t, 5_000, priorOutput, "prior evidence = input")
+	require.Equal(t, 4_990, priorReasoning, "prior evidence = input")
+	require.True(t, priorReplayPreserved, "prior evidence = input")
+	require.Equal(t, "router/fallback-model", servedModel, "prior evidence = input")
 
 	var compactionContexts, checkpoints, finalOutputs int
 	if err := fixture.Pool.QueryRow(ctx, `
@@ -166,15 +120,13 @@ func TestAgentExecutorSendsFittingRequestAfterHighUsageTruncation(t *testing.T) 
 		  AND context.operation_kind = 'compaction'`, kernelTestProjectID, agentID).Scan(&compactionContexts); err != nil {
 		t.Fatalf("count unexpected compaction contexts: %v", err)
 	}
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 		SELECT count(*)
 		FROM context_checkpoints checkpoint
 		JOIN agents agent ON agent.id = checkpoint.agent_id
 		WHERE agent.project_id = $1 AND checkpoint.agent_id = $2`, kernelTestProjectID, agentID).Scan(
 		&checkpoints,
-	); err != nil {
-		t.Fatalf("count unexpected checkpoints: %v", err)
-	}
+	), "count unexpected checkpoints")
 	if err := fixture.Pool.QueryRow(
 		ctx,
 		`SELECT count(*) FROM agent_events event JOIN agents agent ON agent.id = event.agent_id JOIN content_blocks block ON block.agent_id = event.agent_id AND block.owner_model_output_id = event.model_output_id WHERE agent.project_id = $1 AND event.agent_id = $2 AND event.turn_id = $3 AND block.block_kind = 'text' AND block.text_content = 'current fitting request was sent'`,
@@ -183,17 +135,13 @@ func TestAgentExecutorSendsFittingRequestAfterHighUsageTruncation(t *testing.T) 
 		Scan(&finalOutputs); err != nil {
 		t.Fatalf("count current output: %v", err)
 	}
-	if compactionContexts != 0 || checkpoints != 0 || finalOutputs != 1 {
-		t.Fatalf(
-			"current request state compactions=%d checkpoints=%d outputs=%d, want 0/0/1",
-			compactionContexts,
-			checkpoints,
-			finalOutputs,
-		)
-	}
+	require.Equal(t, 0, compactionContexts, "current request state compactions")
+	require.Equal(t, 0, checkpoints, "current request state compactions")
+	require.Equal(t, 1, finalOutputs, "current request state compactions")
 }
 
 func TestAgentExecutorCompactionKeepsRecentRawTail(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	providerName := "openai-keep-recent-prod"
@@ -214,9 +162,7 @@ func TestAgentExecutorCompactionKeepsRecentRawTail(t *testing.T) {
 			return resolvedKernelAgentConfigModel(configuredModel), nil
 		},
 	})
-	if err != nil {
-		t.Fatalf("compile keep-recent config: %v", err)
-	}
+	require.NoError(t, err, "compile keep-recent config")
 	config, err := fixture.Store.Execution().CreateAgentConfig(ctx, executionstore.CreateAgentConfigInput{
 		ProjectID:               kernelTestProjectID,
 		Source:                  sourceYAML,
@@ -225,40 +171,28 @@ func TestAgentExecutorCompactionKeepsRecentRawTail(t *testing.T) {
 		CompiledDefinition:      json.RawMessage(compiled.CanonicalJSON),
 		EffectiveDefinitionHash: compiled.Hash,
 	})
-	if err != nil {
-		t.Fatalf("create keep-recent agent config: %v", err)
-	}
+	require.NoError(t, err, "create keep-recent agent config")
 	profile, err := fixture.Store.Execution().CreateAgentProfile(ctx, executionstore.CreateAgentProfileInput{
 		ProjectID:       kernelTestProjectID,
 		Name:            "Kernel Keep Recent",
 		CurrentConfigID: config.ID,
 		IdempotencyKey:  "kernel-keep-recent-profile",
 	})
-	if err != nil {
-		t.Fatalf("create keep-recent profile: %v", err)
-	}
-	launch, err := fixture.Store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      kernelTestProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  config.ID,
-			LaunchedBy:     kernelTestUserPrincipal(kernelTestUserID),
-			IdempotencyKey: "kernel-keep-recent-launch",
-		},
-	)
-	if err != nil {
-		t.Fatalf("launch keep-recent agent: %v", err)
-	}
+	require.NoError(t, err, "create keep-recent profile")
+	launch, err := fixture.Store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
+		ProjectID:      kernelTestProjectID,
+		ProfileID:      profile.ID,
+		AgentConfigID:  config.ID,
+		LaunchedBy:     kernelTestUserPrincipal(kernelTestUserID),
+		IdempotencyKey: "kernel-keep-recent-launch",
+	})
+	require.NoError(t, err, "launch keep-recent agent")
 	agentID, userID := launch.Agent.ID, kernelTestUserID
 
 	oldNeedle := "OLD_HISTORY_TO_SUMMARIZE " + strings.Repeat("compactable old payload ", 400)
 	oldModel := &sequenceKernelModel{
 		providerModelSlug: configuredModelName,
-		capabilities: model.Capabilities{
-			ContextWindowTokens: 10000,
-			MaxOutputTokens:     new(64),
-		},
+		capabilities:      model.Capabilities{ContextWindowTokens: 10000, MaxOutputTokens: new(64)},
 		responses: []model.Response{{
 			ID:         "resp_old_history",
 			Content:    []model.ResponsePart{{Type: "text", Text: "old history accepted"}},
@@ -272,25 +206,14 @@ func TestAgentExecutorCompactionKeepsRecentRawTail(t *testing.T) {
 		ToolExecutor:  tools.Executor{Store: fixture.Store},
 		Now:           func() time.Time { return fixture.Now.Add(2 * time.Second) },
 	}
-	if err := oldExecutor.ExecuteModelWork(ctx, oldTurn); err != nil {
-		t.Fatalf("execute old history turn: %v", err)
-	}
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		kernelTestProjectID,
-		agentID,
-		oldTurn.RuntimeLockID,
-	); err != nil {
-		t.Fatalf("release old history lock: %v", err)
-	}
+	require.NoError(t, oldExecutor.ExecuteModelWork(ctx, oldTurn), "execute old history turn")
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, kernelTestProjectID, agentID,
+		oldTurn.RuntimeLockID), "release old history lock")
 
 	recentNeedle := "RECENT_RAW_TAIL_MUST_REMAIN_VISIBLE " + strings.Repeat("recent detail ", 80)
 	recentModel := &sequenceKernelModel{
 		providerModelSlug: configuredModelName,
-		capabilities: model.Capabilities{
-			ContextWindowTokens: 10000,
-			MaxOutputTokens:     new(64),
-		},
+		capabilities:      model.Capabilities{ContextWindowTokens: 10000, MaxOutputTokens: new(64)},
 		responses: []model.Response{{
 			ID:         "resp_recent_tail",
 			Content:    []model.ResponsePart{{Type: "text", Text: "recent tail accepted"}},
@@ -304,17 +227,9 @@ func TestAgentExecutorCompactionKeepsRecentRawTail(t *testing.T) {
 		ToolExecutor:  tools.Executor{Store: fixture.Store},
 		Now:           func() time.Time { return fixture.Now.Add(4 * time.Second) },
 	}
-	if err := recentExecutor.ExecuteModelWork(ctx, recentTurn); err != nil {
-		t.Fatalf("execute recent tail turn: %v", err)
-	}
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		kernelTestProjectID,
-		agentID,
-		recentTurn.RuntimeLockID,
-	); err != nil {
-		t.Fatalf("release recent tail lock: %v", err)
-	}
+	require.NoError(t, recentExecutor.ExecuteModelWork(ctx, recentTurn), "execute recent tail turn")
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, kernelTestProjectID, agentID,
+		recentTurn.RuntimeLockID), "release recent tail lock")
 
 	retryModel := &sequenceKernelModel{
 		providerModelSlug: configuredModelName,
@@ -324,10 +239,7 @@ func TestAgentExecutorCompactionKeepsRecentRawTail(t *testing.T) {
 			}
 			return 4_000
 		},
-		capabilities: model.Capabilities{
-			ContextWindowTokens: 3500,
-			MaxOutputTokens:     new(64),
-		},
+		capabilities: model.Capabilities{ContextWindowTokens: 3500, MaxOutputTokens: new(64)},
 		responses: []model.Response{
 			{
 				ID:         "resp_recent_tail_summary",
@@ -341,61 +253,32 @@ func TestAgentExecutorCompactionKeepsRecentRawTail(t *testing.T) {
 			},
 		},
 	}
-	retryTurn := fixture.admitContentInputTurn(
-		t,
-		ctx,
-		agentID,
-		userID,
-		"continue with the recent detail "+strings.Repeat("final pressure ", 100),
-		fixture.Now.Add(5*time.Second),
-	)
+	retryTurn := fixture.admitContentInputTurn(t, ctx, agentID, userID,
+		"continue with the recent detail "+strings.Repeat("final pressure ", 100), fixture.Now.Add(5*time.Second))
 	executor := AgentExecutor{
 		Store:         fixture.Store,
 		ModelResolver: liveTestModelResolver(fixture.Store, retryModel),
 		ToolExecutor:  tools.Executor{Store: fixture.Store},
 		Now:           func() time.Time { return fixture.Now.Add(6 * time.Second) },
 	}
-	if err := executor.ExecuteModelWork(ctx, retryTurn); err != nil {
-		t.Fatalf("execute keep-recent retry turn: %v", err)
-	}
-	if retryModel.respondedCount() != 1 {
-		t.Fatalf(
-			"keep-recent retry prepared %d requests on first lease, want compaction summary",
-			retryModel.respondedCount(),
-		)
-	}
-	finalTurn := continueTurnOnNewLeaseForKernelTest(
-		t,
-		ctx,
-		fixture,
-		retryTurn,
-		fixture.Now.Add(7*time.Second),
-	)
-	if err := executor.ExecuteModelWork(ctx, finalTurn); err != nil {
-		t.Fatalf("execute keep-recent post-compaction turn: %v", err)
-	}
-	if retryModel.respondedCount() != 2 {
-		t.Fatalf(
-			"keep-recent retry prepared %d requests across leases, want compaction summary and final retry",
-			retryModel.respondedCount(),
-		)
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, retryTurn), "execute keep-recent retry turn")
+	require.Equal(t, 1, retryModel.respondedCount(), "keep-recent retry prepared")
+	finalTurn := continueTurnOnNewLeaseForKernelTest(t, ctx, fixture, retryTurn, fixture.Now.Add(7*time.Second))
+	require.NoError(t, executor.ExecuteModelWork(ctx, finalTurn), "execute keep-recent post-compaction turn")
+	require.Equal(t, 2, retryModel.respondedCount(), "keep-recent retry prepared")
 	summaryRequest := string(retryModel.responded[0].ProviderRequest)
-	if !strings.Contains(summaryRequest, "OLD_HISTORY_TO_SUMMARIZE") {
-		t.Fatalf("summary request did not include old compactable history: %s", summaryRequest)
-	}
-	if strings.Contains(summaryRequest, recentNeedle) || strings.Contains(summaryRequest, "recent tail accepted") {
-		t.Fatalf("summary request compacted recent raw tail: %s", summaryRequest)
-	}
+	require.Contains(t, summaryRequest, "OLD_HISTORY_TO_SUMMARIZE",
+		"summary request did not include old compactable history: %s", summaryRequest)
+	require.NotContains(t, summaryRequest, recentNeedle, "summary request compacted recent raw tail")
+	require.NotContains(t, summaryRequest, "recent tail accepted", "summary request compacted recent raw tail")
 	retryRequest := string(retryModel.responded[1].ProviderRequest)
 	if !strings.Contains(retryRequest, "The old compactable payload was summarized.") ||
 		!strings.Contains(retryRequest, recentNeedle) ||
 		!strings.Contains(retryRequest, "recent tail accepted") {
 		t.Fatalf("retry request did not include summary plus complete recent raw turn: %s", retryRequest)
 	}
-	if strings.Contains(retryRequest, "OLD_HISTORY_TO_SUMMARIZE") {
-		t.Fatalf("retry request retained compacted old history raw: %s", retryRequest)
-	}
+	require.NotContains(t, retryRequest, "OLD_HISTORY_TO_SUMMARIZE",
+		"retry request retained compacted old history raw: %s", retryRequest)
 
 	var summarizedThrough, recentInputSequence int64
 	if err := fixture.Pool.QueryRow(
@@ -414,16 +297,11 @@ func TestAgentExecutorCompactionKeepsRecentRawTail(t *testing.T) {
 		Scan(&recentInputSequence); err != nil {
 		t.Fatalf("load recent input sequence: %v", err)
 	}
-	if summarizedThrough >= recentInputSequence {
-		t.Fatalf(
-			"checkpoint summarized through %d, should keep recent input sequence %d raw",
-			summarizedThrough,
-			recentInputSequence,
-		)
-	}
+	require.Less(t, summarizedThrough, recentInputSequence, "checkpoint summarized through")
 }
 
 func TestAgentExecutorCompactsMultiInputTurnAfterLocalBudgetOverflow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	agentID, userID := fixture.createAgent(t, ctx, "openai/kernel-test", fixture.Now)
@@ -444,24 +322,13 @@ func TestAgentExecutorCompactsMultiInputTurnAfterLocalBudgetOverflow(t *testing.
 		ToolExecutor:  tools.Executor{Store: fixture.Store},
 		Now:           func() time.Time { return fixture.Now.Add(2 * time.Second) },
 	}
-	if err := firstExecutor.ExecuteModelWork(ctx, firstTurn); err != nil {
-		t.Fatalf("execute first turn: %v", err)
-	}
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		kernelTestProjectID,
-		agentID,
-		firstTurn.RuntimeLockID,
-	); err != nil {
-		t.Fatalf("release first runtime lock: %v", err)
-	}
+	require.NoError(t, firstExecutor.ExecuteModelWork(ctx, firstTurn), "execute first turn")
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, kernelTestProjectID, agentID,
+		firstTurn.RuntimeLockID), "release first runtime lock")
 
 	retryModel := &sequenceKernelModel{
 		providerModelSlug: "kernel-test",
-		capabilities: model.Capabilities{
-			ContextWindowTokens: 1300,
-			MaxOutputTokens:     new(64),
-		},
+		capabilities:      model.Capabilities{ContextWindowTokens: 1300, MaxOutputTokens: new(64)},
 		responses: []model.Response{
 			{
 				ID: "resp_multi_budget_summary",
@@ -494,34 +361,14 @@ func TestAgentExecutorCompactsMultiInputTurnAfterLocalBudgetOverflow(t *testing.
 		ToolExecutor:  tools.Executor{Store: fixture.Store},
 		Now:           func() time.Time { return fixture.Now.Add(4 * time.Second) },
 	}
-	if err := executor.ExecuteModelWork(ctx, retryTurn); err != nil {
-		t.Fatalf("execute multi-input budget retry turn: %v", err)
-	}
-	if retryModel.respondedCount() != 1 {
-		t.Fatalf(
-			"multi-input budget retry prepared %d requests on first lease, want compaction summary",
-			retryModel.respondedCount(),
-		)
-	}
-	finalTurn := continueTurnOnNewLeaseForKernelTest(
-		t,
-		ctx,
-		fixture,
-		retryTurn,
-		fixture.Now.Add(5*time.Second),
-	)
-	if err := executor.ExecuteModelWork(ctx, finalTurn); err != nil {
-		t.Fatalf("execute multi-input post-compaction turn: %v", err)
-	}
-	if retryModel.respondedCount() != 2 {
-		t.Fatalf(
-			"multi-input budget retry prepared %d requests across leases, want compaction summary and final retry",
-			retryModel.respondedCount(),
-		)
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, retryTurn), "execute multi-input budget retry turn")
+	require.Equal(t, 1, retryModel.respondedCount(), "multi-input budget retry prepared")
+	finalTurn := continueTurnOnNewLeaseForKernelTest(t, ctx, fixture, retryTurn, fixture.Now.Add(5*time.Second))
+	require.NoError(t, executor.ExecuteModelWork(ctx, finalTurn), "execute multi-input post-compaction turn")
+	require.Equal(t, 2, retryModel.respondedCount(), "multi-input budget retry prepared")
 
 	var compactionWatermark int64
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 			SELECT mcc.input_event_sequence
 			FROM context_checkpoints checkpoint
 			JOIN model_call_contexts mcc ON mcc.agent_id = checkpoint.agent_id
@@ -539,12 +386,8 @@ func TestAgentExecutorCompactsMultiInputTurnAfterLocalBudgetOverflow(t *testing.
 			  AND checkpoint.agent_id = $2
 		  AND context_turn.turn_id = $3`, kernelTestProjectID, agentID, retryTurn.TurnID).Scan(
 		&compactionWatermark,
-	); err != nil {
-		t.Fatalf("load compaction model context watermark: %v", err)
-	}
-	if compactionWatermark <= 0 {
-		t.Fatalf("compaction model context watermark = %d, want positive", compactionWatermark)
-	}
+	), "load compaction model context watermark")
+	require.Greater(t, compactionWatermark, int64(0), "compaction model context watermark")
 	var finalOutputs int
 	if err := fixture.Pool.QueryRow(
 		ctx,
@@ -554,25 +397,15 @@ func TestAgentExecutorCompactsMultiInputTurnAfterLocalBudgetOverflow(t *testing.
 		Scan(&finalOutputs); err != nil {
 		t.Fatalf("count final multi-input budget output: %v", err)
 	}
-	if finalOutputs != 1 {
-		t.Fatalf("final multi-input budget output count = %d, want 1", finalOutputs)
-	}
+	require.Equal(t, 1, finalOutputs, "final multi-input budget output count")
 }
 
 func TestAgentExecutorCompactionKeepsToolCallResultGroupRaw(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
-	agentID, userID := fixture.createAgentWithModelOptions(
-		t,
-		ctx,
-		"openai/kernel-test",
-		fixture.Now,
-		kernelConfiguredModelOptions{
-			ContextWindowTokens: new(1600),
-			MaxOutputTokens:     new(64),
-		},
-		"run_command",
-	)
+	agentID, userID := fixture.createAgentWithModelOptions(t, ctx, "openai/kernel-test", fixture.Now,
+		kernelConfiguredModelOptions{ContextWindowTokens: new(1600), MaxOutputTokens: new(64)}, "run_command")
 	userNeedle := "pre-tool user instruction " + strings.Repeat("compactable user history ", 120)
 	commandNeedle := "TOOL_GROUP_MUST_STAY_RAW"
 	toolInput := json.RawMessage(`{"command":"printf '` + commandNeedle + `\n' ` + strings.Repeat("&& true ", 80) + `"}`)
@@ -587,10 +420,7 @@ func TestAgentExecutorCompactionKeepsToolCallResultGroupRaw(t *testing.T) {
 			}
 			return 500
 		},
-		capabilities: model.Capabilities{
-			ContextWindowTokens: 1600,
-			MaxOutputTokens:     new(64),
-		},
+		capabilities: model.Capabilities{ContextWindowTokens: 1600, MaxOutputTokens: new(64)},
 		responses: []model.Response{
 			{
 				ID:         "resp_tool_call_before_compaction",
@@ -624,51 +454,25 @@ func TestAgentExecutorCompactionKeepsToolCallResultGroupRaw(t *testing.T) {
 		ToolExecutor:  tools.Executor{Store: fixture.Store},
 		Now:           func() time.Time { return fixture.Now.Add(2 * time.Second) },
 	}
-	if err := executor.ExecuteModelWork(ctx, turn); err != nil {
-		t.Fatalf("execute split-turn compaction: %v", err)
-	}
-	if modelClient.respondedCount() != 1 {
-		t.Fatalf("prepared %d requests on first lease, want the initial tool call", modelClient.respondedCount())
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, turn), "execute split-turn compaction")
+	require.Equal(t, 1, modelClient.respondedCount(), "prepared")
 	scope := executeNextToolWork(t, ctx, fixture, executor, turn)
 	select {
 	case <-scope.Done():
 	case <-time.After(15 * time.Second):
 		t.Fatal("split-turn tool work did not finish")
 	}
-	if err := scope.Err(); err != nil {
-		t.Fatalf("execute split-turn tool work: %v", err)
-	}
+	require.NoError(t, scope.Err(), "execute split-turn tool work")
 	compactionTurn := executeNextModelWork(t, ctx, fixture, executor, turn)
-	if modelClient.respondedCount() != 2 {
-		t.Fatalf(
-			"prepared %d requests across two leases, want tool call and compaction summary",
-			modelClient.respondedCount(),
-		)
-	}
-	finalTurn := continueTurnOnNewLeaseForKernelTest(
-		t,
-		ctx,
-		fixture,
-		compactionTurn,
-		fixture.Now.Add(4*time.Second),
-	)
-	if err := executor.ExecuteModelWork(ctx, finalTurn); err != nil {
-		t.Fatalf("execute split-turn post-compaction call: %v", err)
-	}
-	if modelClient.respondedCount() != 3 {
-		t.Fatalf(
-			"prepared %d requests across leases, want initial tool call, compaction summary, retry",
-			modelClient.respondedCount(),
-		)
-	}
+	require.Equal(t, 2, modelClient.respondedCount(), "prepared")
+	finalTurn := continueTurnOnNewLeaseForKernelTest(t, ctx, fixture, compactionTurn, fixture.Now.Add(4*time.Second))
+	require.NoError(t, executor.ExecuteModelWork(ctx, finalTurn), "execute split-turn post-compaction call")
+	require.Equal(t, 3, modelClient.respondedCount(), "prepared")
 	summaryRequest := string(modelClient.responded[1].ProviderRequest)
-	if !strings.Contains(summaryRequest, "compactable user history") {
-		t.Fatalf("summary request did not include compactable user history: %s", summaryRequest)
-	}
-	if strings.Contains(summaryRequest, commandNeedle) {
-		t.Fatalf("summary request split tool group into checkpoint source: %s", summaryRequest)
-	}
+	require.Contains(t, summaryRequest, "compactable user history",
+		"summary request did not include compactable user history: %s", summaryRequest)
+	require.NotContains(t, summaryRequest, commandNeedle,
+		"summary request split tool group into checkpoint source: %s", summaryRequest)
 	retryRequest := string(modelClient.responded[2].ProviderRequest)
 	if !strings.Contains(retryRequest, "The compacted user instruction") ||
 		!strings.Contains(retryRequest, commandNeedle) ||
@@ -676,15 +480,13 @@ func TestAgentExecutorCompactionKeepsToolCallResultGroupRaw(t *testing.T) {
 		t.Fatalf("retry request did not contain summary plus raw tool group/result: %s", retryRequest)
 	}
 	var summarizedThrough int64
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT summarized_through_event_sequence
 	FROM context_checkpoints checkpoint
 	JOIN agents agent ON agent.id = checkpoint.agent_id
 	WHERE agent.project_id = $1 AND checkpoint.agent_id = $2
 `, kernelTestProjectID, agentID).
-		Scan(&summarizedThrough); err != nil {
-		t.Fatalf("load split-turn checkpoint: %v", err)
-	}
+		Scan(&summarizedThrough), "load split-turn checkpoint")
 	var toolCallEventSequence, toolResultEventSequence int64
 	if err := fixture.Pool.QueryRow(ctx, `
 SELECT min(CASE WHEN event.event_kind = 'model_output' THEN event.sequence END),
@@ -695,14 +497,8 @@ SELECT min(CASE WHEN event.event_kind = 'model_output' THEN event.sequence END),
 `, kernelTestProjectID, agentID, turn.TurnID).Scan(&toolCallEventSequence, &toolResultEventSequence); err != nil {
 		t.Fatalf("load tool group event sequences: %v", err)
 	}
-	if summarizedThrough != toolCallEventSequence-1 {
-		t.Fatalf(
-			"checkpoint summarized through %d, want closed range before raw tool group %d..%d",
-			summarizedThrough,
-			toolCallEventSequence,
-			toolResultEventSequence,
-		)
-	}
+	require.Equal(t, toolCallEventSequence-1, summarizedThrough,
+		"checkpoint summarized through range before raw tool group %d..%d", toolCallEventSequence, toolResultEventSequence)
 	var finalOutputs int
 	if err := fixture.Pool.QueryRow(
 		ctx,
@@ -712,12 +508,11 @@ SELECT min(CASE WHEN event.event_kind = 'model_output' THEN event.sequence END),
 		Scan(&finalOutputs); err != nil {
 		t.Fatalf("count split-turn final output: %v", err)
 	}
-	if finalOutputs != 1 {
-		t.Fatalf("final output count = %d, want 1", finalOutputs)
-	}
+	require.Equal(t, 1, finalOutputs, "final output count")
 }
 
 func TestAgentExecutorStopsWhenCompactionLeavesOversizedUnansweredOpening(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	agentID, userID := fixture.createAgent(t, ctx, "openai/kernel-test", fixture.Now)
@@ -725,55 +520,29 @@ func TestAgentExecutorStopsWhenCompactionLeavesOversizedUnansweredOpening(t *tes
 	seedModel := &sequenceKernelModel{
 		providerModelSlug: "kernel-test",
 		responses: []model.Response{{
-			ID: "resp_serialized_candidate_seed",
-			Content: []model.ResponsePart{{
-				Type: "text",
-				Text: "seed output " + strings.Repeat("durable detail ", 50),
-			}},
+			ID:         "resp_serialized_candidate_seed",
+			Content:    []model.ResponsePart{{Type: "text", Text: "seed output " + strings.Repeat("durable detail ", 50)}},
 			StopReason: model.StopReasonEndTurn,
 		}},
 	}
-	seedTurn := fixture.admitContentInputTurn(
-		t,
-		ctx,
-		agentID,
-		userID,
-		"seed input "+strings.Repeat("serialized candidate history ", 50),
-		fixture.Now.Add(time.Second),
-	)
+	seedTurn := fixture.admitContentInputTurn(t, ctx, agentID, userID,
+		"seed input "+strings.Repeat("serialized candidate history ", 50), fixture.Now.Add(time.Second))
 	seedExecutor := AgentExecutor{
 		Store:         fixture.Store,
 		ModelResolver: liveTestModelResolver(fixture.Store, seedModel),
 		ToolExecutor:  tools.Executor{Store: fixture.Store},
 		Now:           func() time.Time { return fixture.Now.Add(2 * time.Second) },
 	}
-	if err := seedExecutor.ExecuteModelWork(ctx, seedTurn); err != nil {
-		t.Fatalf("execute serialized-candidate seed: %v", err)
-	}
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		kernelTestProjectID,
-		agentID,
-		seedTurn.RuntimeLockID,
-	); err != nil {
-		t.Fatalf("release serialized-candidate seed runtime: %v", err)
-	}
+	require.NoError(t, seedExecutor.ExecuteModelWork(ctx, seedTurn), "execute serialized-candidate seed")
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, kernelTestProjectID, agentID,
+		seedTurn.RuntimeLockID), "release serialized-candidate seed runtime")
 
-	turn := fixture.admitContentInputTurn(
-		t,
-		ctx,
-		agentID,
-		userID,
-		"current input "+strings.Repeat("must remain semantically represented ", 50),
-		fixture.Now.Add(3*time.Second),
-	)
+	turn := fixture.admitContentInputTurn(t, ctx, agentID, userID,
+		"current input "+strings.Repeat("must remain semantically represented ", 50), fixture.Now.Add(3*time.Second))
 	watermark, err := fixture.Store.Execution().MaxEventSequence(ctx, kernelTestProjectID, agentID)
-	if err != nil {
-		t.Fatalf("load serialized-candidate watermark: %v", err)
-	}
-	if watermark != 4 || turn.OpeningEventSequence != 4 {
-		t.Fatalf("serialized-candidate watermark/opening = %d/%d, want 4", watermark, turn.OpeningEventSequence)
-	}
+	require.NoError(t, err, "load serialized-candidate watermark")
+	require.Equal(t, int64(4), watermark, "serialized-candidate watermark/opening")
+	require.Equal(t, int64(4), turn.OpeningEventSequence, "serialized-candidate watermark/opening")
 
 	compactionModel := &sequenceKernelModel{
 		providerModelSlug: "kernel-test",
@@ -793,9 +562,7 @@ func TestAgentExecutorStopsWhenCompactionLeavesOversizedUnansweredOpening(t *tes
 			}
 			return 9_000
 		},
-		responses: []model.Response{
-			completeProgressiveSummaryResponse("Earlier seed history remains relevant."),
-		},
+		responses: []model.Response{completeProgressiveSummaryResponse("Earlier seed history remains relevant.")},
 	}
 	runNow := fixture.Now.Add(4 * time.Second)
 	executor := AgentExecutor{
@@ -807,47 +574,28 @@ func TestAgentExecutorStopsWhenCompactionLeavesOversizedUnansweredOpening(t *tes
 		ToolExecutor:  tools.Executor{Store: fixture.Store},
 		Now:           func() time.Time { return runNow },
 	}
-	if err := executor.ExecuteModelWork(ctx, turn); err != nil {
-		t.Fatalf("execute oversized unanswered opening: %v", err)
-	}
-	if compactionModel.respondedCount() != 1 {
-		t.Fatalf("serialized-candidate provider calls = %d, want 1", compactionModel.respondedCount())
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, turn), "execute oversized unanswered opening")
+	require.Equal(t, 1, compactionModel.respondedCount(), "serialized-candidate provider calls")
 	turn = continueTurnOnNewLeaseForKernelTest(t, ctx, fixture, turn, runNow.Add(time.Second))
-	if err := executor.ExecuteModelWork(ctx, turn); err != nil {
-		t.Fatalf("execute normal request after checkpoint: %v", err)
-	}
-	if compactionModel.respondedCount() != 1 {
-		t.Fatal("oversized normal request must not bypass compaction")
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, turn), "execute normal request after checkpoint")
+	require.Equal(t, 1, compactionModel.respondedCount(), "oversized normal request must not bypass compaction")
 	var errorCode string
-	if err := fixture.Pool.QueryRow(ctx, `SELECT error_code FROM model_call_contexts
-		WHERE agent_id=$1 AND state='failed' AND recovery_kind IS NULL`, agentID).Scan(&errorCode); err != nil {
-		t.Fatal(err)
-	}
-	if errorCode != contextMaintenanceErrorCodeCannotCompact || pendingModelWork(t, ctx, fixture, agentID) != 0 {
-		t.Fatalf("expected bounded terminal overflow, got %q", errorCode)
-	}
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `SELECT error_code FROM model_call_contexts
+		WHERE agent_id=$1 AND state='failed' AND recovery_kind IS NULL`, agentID).Scan(&errorCode))
+	require.Equal(t, contextMaintenanceErrorCodeCannotCompact, errorCode, "expected bounded terminal overflow")
+	require.Equal(t, 0, pendingModelWork(t, ctx, fixture, agentID), "expected bounded terminal overflow")
 	currentInput := "current input " + strings.Repeat("must remain semantically represented ", 50)
 	var preserved int
-	if err := fixture.Pool.QueryRow(ctx, `SELECT count(*) FROM content_blocks
-		WHERE agent_id=$1 AND text_content=$2`, agentID, currentInput).Scan(&preserved); err != nil {
-		t.Fatal(err)
-	}
-	if preserved != 1 {
-		t.Fatal("unanswered opening must remain stored verbatim")
-	}
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `SELECT count(*) FROM content_blocks
+		WHERE agent_id=$1 AND text_content=$2`, agentID, currentInput).Scan(&preserved))
+	require.Equal(t, 1, preserved, "unanswered opening must remain stored verbatim")
 	var checkpoints int
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 		SELECT count(*)
 			FROM context_checkpoints checkpoint
 			JOIN agents agent ON agent.id = checkpoint.agent_id
 			WHERE agent.project_id = $1 AND checkpoint.agent_id = $2`, kernelTestProjectID, agentID).Scan(
 		&checkpoints,
-	); err != nil {
-		t.Fatalf("count serialized-candidate checkpoints: %v", err)
-	}
-	if checkpoints != 1 {
-		t.Fatalf("serialized-candidate checkpoint count = %d, want 1", checkpoints)
-	}
+	), "count serialized-candidate checkpoints")
+	require.Equal(t, 1, checkpoints, "serialized-candidate checkpoint count")
 }

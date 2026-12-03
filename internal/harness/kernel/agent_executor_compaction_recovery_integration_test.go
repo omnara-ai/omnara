@@ -53,12 +53,15 @@ func compactionRecoveryClient(responses ...model.Response) *sequenceKernelModel 
 }
 
 func TestAgentExecutorCompactionTriggersShareRetryAndCompletionFlow(t *testing.T) {
+	t.Parallel()
 	for _, providerOverflow := range []bool{false, true} {
 		name := "local input budget"
 		if providerOverflow {
 			name = "provider overflow"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
 			ctx := t.Context()
 			fixture, agentID, userID := seedCompactionHistory(t, ctx)
 			client := compactionRecoveryClient(
@@ -109,8 +112,11 @@ func TestAgentExecutorCompactionTriggersShareRetryAndCompletionFlow(t *testing.T
 }
 
 func TestAgentExecutorOverflowWithoutCompactableHistoryEndsAfterOneCall(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []model.ErrorKind{model.ErrorKindContextWindow, model.ErrorKindPayloadTooLarge} {
 		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+
 			ctx := context.Background()
 			fixture := newKernelFixture(t, ctx)
 			agentID, userID := fixture.createAgentWithModelOptions(t, ctx, "openai/output-recovery", fixture.Now,
@@ -158,7 +164,6 @@ func assertNoTerminalContextErrors(t *testing.T, ctx context.Context, fixture ke
 	t.Helper()
 	var errors int
 	require.NoError(t, fixture.Pool.QueryRow(ctx,
-		`SELECT count(*) FROM model_outputs WHERE agent_id = $1 AND stop_reason = 'error'`, agentID,
-	).Scan(&errors))
+		`SELECT count(*) FROM model_outputs WHERE agent_id = $1 AND stop_reason = 'error'`, agentID).Scan(&errors))
 	require.Zero(t, errors)
 }

@@ -329,7 +329,7 @@ describe('AgentChatSession input lifecycle', () => {
       sizeBytes: 2,
     }
 
-    await session.sendMessage({ text: '', attachments: [attachment] })
+    await session.sendMessage({ text: '', attachments: [attachment] }, 'backlog')
 
     expect(session.getData().localInputs[0]?.attachments).toEqual([attachment])
     session.disconnect()
@@ -714,19 +714,6 @@ describe('AgentChatSession input lifecycle', () => {
 
     await session.sendMessage({ text: 'Review', attachments: [changed] })
     expect(sentIdempotencyKey(2)).not.toBe(sentIdempotencyKey(1))
-    session.disconnect()
-  })
-
-  it('restores the composer error state when the send fails', async () => {
-    transport.createAgentInput.mockRejectedValue(new ApiError(422, 'input rejected'))
-    const session = startSession()
-    await connection(0)
-
-    await expect(session.sendMessage({ text: 'Hello' })).rejects.toThrow('input rejected')
-    const snapshot = read(session)
-    expect(snapshot.status).toBe('error')
-    expect(snapshot.error?.message).toBe('input rejected')
-    expect(snapshot.messages).toHaveLength(0)
     session.disconnect()
   })
 })

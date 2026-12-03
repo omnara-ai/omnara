@@ -4,11 +4,7 @@ package e2e
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -30,7 +26,6 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/integrationstore"
 	"github.com/omnara-ai/omnara/internal/storage/modelstore"
 	"github.com/omnara-ai/omnara/internal/storage/orglifecycle"
-	"github.com/omnara-ai/omnara/internal/testutil"
 	"github.com/stretchr/testify/require"
 )
 
@@ -49,37 +44,23 @@ func TestWebE2E(t *testing.T) {
 
 	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, "web")
 	apiURL, err := url.Parse(env.apiURL)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	proxy := httptest.NewTLSServer(httputil.NewSingleHostReverseProxy(apiURL))
 	t.Cleanup(proxy.Close)
 	env.publicURL = strings.Replace(proxy.URL, "127.0.0.1", "app.omnara.test", 1)
 	env.publicURLHost = strings.TrimPrefix(env.publicURL, "https://")
 	env.startEmbeddedWebAPI(t, ctx)
 
-	project := env.bootstrapProjectViaAPI(
-		t,
-		ctx,
-		"web",
-		webE2EProviderConfig,
-		webE2EModelName,
-	)
+	project := env.bootstrapProjectViaAPI(t, ctx, "web", webE2EProviderConfig, webE2EModelName)
 	orgID, err := publicid.Decode(publicid.KindOrganization, project.orgID)
-	if err != nil {
-		t.Fatalf("decode organization id: %v", err)
-	}
+	require.NoError(t, err, "decode organization id")
 	projectID, err := publicid.Decode(publicid.KindProject, project.projectID)
-	if err != nil {
-		t.Fatalf("decode project id: %v", err)
-	}
+	require.NoError(t, err, "decode project id")
 	store := storage.NewStore(env.db)
 	provider, err := store.Models().GetModelProviderConfigByName(ctx, orgID, webE2EProviderConfig)
-	if err != nil {
-		t.Fatalf("get web e2e model provider: %v", err)
-	}
+	require.NoError(t, err, "get web e2e model provider")
 	defaultMaxOutputTokens := 4096
-	if _, err := store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
+	_, err = store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
 		OrgID:                  orgID,
 		ModelProviderConfigID:  provider.ID,
 		Name:                   webE2EUngrantedModel,
@@ -87,128 +68,60 @@ func TestWebE2E(t *testing.T) {
 		ContextWindowTokens:    128000,
 		MaxOutputTokens:        new(8192),
 		DefaultMaxOutputTokens: &defaultMaxOutputTokens,
-	}); err != nil {
-		t.Fatalf("create ungranted web e2e model: %v", err)
-	}
+	})
+	require.NoError(t, err, "create ungranted web e2e model")
 	adminEmail := "web-admin-" + env.seed + "@example.com"
 	viewerEmail := "web-viewer-" + env.seed + "@example.com"
 	inviteeEmail := "web-invitee-" + env.seed + "@example.com"
-	adminUserID := createWebE2EUser(
-		t,
-		ctx,
-		store,
-		orgID,
-		projectID,
-		adminEmail,
-		authz.OrgRoleAdmin,
-		authz.ProjectRoleAdmin,
-	)
+	adminUserID := createWebE2EUser(t, ctx, store, orgID, projectID, adminEmail, authz.OrgRoleAdmin,
+		authz.ProjectRoleAdmin)
 	providerFixture := webE2EVerifiedIntegrationSetupFixture(t, store, orgID, projectID, adminUserID)
-	createWebE2EUser(
-		t,
-		ctx,
-		store,
-		orgID,
-		projectID,
-		viewerEmail,
-		authz.OrgRoleMember,
-		authz.ProjectRoleViewer,
-	)
-	createWebE2EUser(
-		t,
-		ctx,
-		store,
-		orgID,
-		projectID,
-		inviteeEmail,
-		authz.OrgRoleMember,
-		authz.ProjectRoleViewer,
-	)
-	onboardingProject := env.bootstrapProjectViaAPI(
-		t,
-		ctx,
-		"web-onboarding",
-		webE2EProviderConfig,
-		webE2EModelName,
-	)
+	createWebE2EUser(t, ctx, store, orgID, projectID, viewerEmail, authz.OrgRoleMember, authz.ProjectRoleViewer)
+	createWebE2EUser(t, ctx, store, orgID, projectID, inviteeEmail, authz.OrgRoleMember, authz.ProjectRoleViewer)
+	onboardingProject := env.bootstrapProjectViaAPI(t, ctx, "web-onboarding", webE2EProviderConfig, webE2EModelName)
 	onboardingOrgID, err := publicid.Decode(publicid.KindOrganization, onboardingProject.orgID)
-	if err != nil {
-		t.Fatalf("decode onboarding organization id: %v", err)
-	}
+	require.NoError(t, err, "decode onboarding organization id")
 	onboardingProjectID, err := publicid.Decode(publicid.KindProject, onboardingProject.projectID)
-	if err != nil {
-		t.Fatalf("decode onboarding project id: %v", err)
-	}
-	onboardingProfileID, err := publicid.Decode(
-		publicid.KindAgentProfile,
-		onboardingProject.agentID,
-	)
-	if err != nil {
-		t.Fatalf("decode onboarding profile id: %v", err)
-	}
-	if err := store.Execution().
-		DeleteAgentProfile(ctx, onboardingProjectID, onboardingProfileID, true); err != nil {
-		t.Fatalf("delete bootstrapped onboarding profile: %v", err)
-	}
+	require.NoError(t, err, "decode onboarding project id")
+	onboardingProfileID, err := publicid.Decode(publicid.KindAgentProfile, onboardingProject.agentID)
+	require.NoError(t, err, "decode onboarding profile id")
+	require.NoError(t, store.Execution().
+		DeleteAgentProfile(ctx, onboardingProjectID, onboardingProfileID, true), "delete bootstrapped onboarding profile")
 	onboardingEmail := "web-onboarding-" + env.seed + "@example.com"
-	createWebE2EUser(
-		t,
-		ctx,
-		store,
-		onboardingOrgID,
-		onboardingProjectID,
-		onboardingEmail,
-		authz.OrgRoleAdmin,
-		authz.ProjectRoleAdmin,
-	)
+	createWebE2EUser(t, ctx, store, onboardingOrgID, onboardingProjectID, onboardingEmail, authz.OrgRoleAdmin,
+		authz.ProjectRoleAdmin)
 	switchOrg, err := store.Organizations().
 		CreateOrgForUser(ctx, orglifecycle.CreateOrgForUserInput{
 			UserID:         adminUserID,
 			Name:           webE2ESwitchOrgName,
 			IdempotencyKey: "web-switch-target-org",
 		})
-	if err != nil {
-		t.Fatalf("create web e2e switch target organization: %v", err)
-	}
-	secondInvitationOrg, err := store.Organizations().CreateOrgForUser(
-		ctx,
-		orglifecycle.CreateOrgForUserInput{
-			UserID:         adminUserID,
-			Name:           "zz web invitation target two",
-			IdempotencyKey: "web-invitation-target-two",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create second web e2e invitation organization: %v", err)
-	}
-	thirdInvitationOrg, err := store.Organizations().CreateOrgForUser(
-		ctx,
-		orglifecycle.CreateOrgForUserInput{
-			UserID:         adminUserID,
-			Name:           "zz web invitation target three",
-			IdempotencyKey: "web-invitation-target-three",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create third web e2e invitation organization: %v", err)
-	}
+	require.NoError(t, err, "create web e2e switch target organization")
+	secondInvitationOrg, err := store.Organizations().CreateOrgForUser(ctx, orglifecycle.CreateOrgForUserInput{
+		UserID:         adminUserID,
+		Name:           "zz web invitation target two",
+		IdempotencyKey: "web-invitation-target-two",
+	})
+	require.NoError(t, err, "create second web e2e invitation organization")
+	thirdInvitationOrg, err := store.Organizations().CreateOrgForUser(ctx, orglifecycle.CreateOrgForUserInput{
+		UserID:         adminUserID,
+		Name:           "zz web invitation target three",
+		IdempotencyKey: "web-invitation-target-three",
+	})
+	require.NoError(t, err, "create third web e2e invitation organization")
 	for _, invitationOrgID := range []uuid.UUID{
 		switchOrg.Org.ID,
 		secondInvitationOrg.Org.ID,
 		thirdInvitationOrg.Org.ID,
 	} {
-		if _, err := store.Identity().
+		_, err := store.Identity().
 			CreateOrgInvitation(ctx, identitystore.CreateOrgInvitationInput{
-				OrgID: invitationOrgID,
-				Email: inviteeEmail,
-				Role:  authz.OrgRoleMember,
-				ActorPrincipal: identitystore.PrincipalRecord{
-					Type: identitystore.PrincipalTypeUser,
-					ID:   adminUserID,
-				},
-			}); err != nil {
-			t.Fatalf("create web e2e pending organization invitation: %v", err)
-		}
+				OrgID:          invitationOrgID,
+				Email:          inviteeEmail,
+				Role:           authz.OrgRoleMember,
+				ActorPrincipal: identitystore.PrincipalRecord{Type: identitystore.PrincipalTypeUser, ID: adminUserID},
+			})
+		require.NoError(t, err, "create web e2e pending organization invitation")
 	}
 
 	cmd := exec.CommandContext(ctx, "pnpm", "--filter", "@omnara/web", "run", "test:e2e")
@@ -217,25 +130,15 @@ func TestWebE2E(t *testing.T) {
 	}
 	cmd.WaitDelay = 5 * time.Second
 	cmd.Dir = filepath.Join(env.repoRoot, "frontend")
-	cmd.Env = serviceProcessEnv(
-		"OMNARA_WEB_E2E_BASE_URL="+env.publicURL,
-		"OMNARA_WEB_E2E_PROJECT_ID="+project.projectID,
-		"OMNARA_WEB_E2E_ORG_NAME="+webE2EOrgName,
-		"OMNARA_WEB_E2E_SWITCH_ORG_NAME="+webE2ESwitchOrgName,
-		"OMNARA_WEB_E2E_ADMIN_EMAIL="+adminEmail,
-		"OMNARA_WEB_E2E_VIEWER_EMAIL="+viewerEmail,
-		"OMNARA_WEB_E2E_INVITEE_EMAIL="+inviteeEmail,
-		"OMNARA_WEB_E2E_ONBOARDING_EMAIL="+onboardingEmail,
-		"OMNARA_WEB_E2E_PASSWORD="+webE2EPassword,
-		"OMNARA_WEB_E2E_PROVIDER_CONFIG="+webE2EProviderConfig,
-		"OMNARA_WEB_E2E_MODEL_NAME="+webE2EModelName,
-		"OMNARA_WEB_E2E_UNGRANTED_MODEL="+webE2EUngrantedModel,
-		"OMNARA_WEB_E2E_PROVIDER_FIXTURE="+providerFixture,
-	)
+	cmd.Env = serviceProcessEnv("OMNARA_WEB_E2E_BASE_URL="+env.publicURL,
+		"OMNARA_WEB_E2E_PROJECT_ID="+project.projectID, "OMNARA_WEB_E2E_ORG_NAME="+webE2EOrgName,
+		"OMNARA_WEB_E2E_SWITCH_ORG_NAME="+webE2ESwitchOrgName, "OMNARA_WEB_E2E_ADMIN_EMAIL="+adminEmail,
+		"OMNARA_WEB_E2E_VIEWER_EMAIL="+viewerEmail, "OMNARA_WEB_E2E_INVITEE_EMAIL="+inviteeEmail,
+		"OMNARA_WEB_E2E_ONBOARDING_EMAIL="+onboardingEmail, "OMNARA_WEB_E2E_PASSWORD="+webE2EPassword,
+		"OMNARA_WEB_E2E_PROVIDER_CONFIG="+webE2EProviderConfig, "OMNARA_WEB_E2E_MODEL_NAME="+webE2EModelName,
+		"OMNARA_WEB_E2E_UNGRANTED_MODEL="+webE2EUngrantedModel, "OMNARA_WEB_E2E_PROVIDER_FIXTURE="+providerFixture)
 	output, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("run Playwright: %v\n%s", err, output)
-	}
+	require.NoError(t, err, "run Playwright %s", output)
 	t.Logf("Playwright output:\n%s", output)
 }
 
@@ -254,11 +157,7 @@ func webE2EVerifiedIntegrationSetupFixture(
 		}
 		integration, err := store.Integrations().GetIntegration(r.Context(), projectID, integrationID)
 		if err != nil || integration.OrgID != orgID {
-			http.Error(
-				w,
-				"browser integration was not persisted in the fixture project",
-				http.StatusNotFound,
-			)
+			http.Error(w, "browser integration was not persisted in the fixture project", http.StatusNotFound)
 			return
 		}
 		var body openapi.ConfigureIntegrationRequest
@@ -333,124 +232,6 @@ func webE2EVerifiedIntegrationSetupFixture(
 	return fixture.URL
 }
 
-func TestWebE2EVerifiedIntegrationSetupFixture(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
-	defer cancel()
-	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, "web-integration-setup-fixture")
-	env.startAPI(t, ctx)
-	project := env.bootstrapProjectViaAPI(
-		t,
-		ctx,
-		"web-integration-setup-fixture",
-		webE2EProviderConfig,
-		webE2EModelName,
-	)
-	fixtureURL := webE2EVerifiedIntegrationSetupFixture(t, storage.NewStore(env.db),
-		uuid.MustParse(mustDecodeServiceE2EPublicID(t, publicid.KindOrganization, project.orgID)),
-		uuid.MustParse(mustDecodeServiceE2EPublicID(t, publicid.KindProject, project.projectID)),
-		uuid.MustParse(mustDecodeServiceE2EPublicID(t, publicid.KindUser, project.adminUserID)))
-	for _, test := range []struct{ provider, integrationKind string }{
-		{"github", "github_pr"},
-		{"discord", "discord_thread"},
-	} {
-		provider := test.provider
-		integration := env.requestJSON(t, ctx, http.MethodPost, project.projectPath+"/integrations", map[string]any{
-			"name":             "browser-" + provider,
-			"integration_kind": test.integrationKind,
-			"settings":         map[string]any{},
-		}, "", project.adminToken, http.StatusCreated)
-		integrationID := testutil.RequireType[string](t, integration["id"])
-		material := map[string]any{"kind": "generic", "value": "local-discord-token"}
-		if provider == "github" {
-			key, err := rsa.GenerateKey(rand.Reader, 2048)
-			require.NoError(t, err)
-			material = map[string]any{
-				"kind":           "github_app_credentials",
-				"app_id":         "111",
-				"webhook_secret": "local-webhook-secret",
-				"private_key": string(
-					pem.EncodeToMemory(
-						&pem.Block{
-							Type:  "RSA PRIVATE KEY",
-							Bytes: x509.MarshalPKCS1PrivateKey(key),
-						},
-					),
-				),
-			}
-		}
-		secret := env.requestJSON(
-			t,
-			ctx,
-			http.MethodPost,
-			"/api/v1/orgs/"+project.orgID+"/secrets",
-			map[string]any{
-				"name":     provider + "-browser-credentials",
-				"owner":    map[string]any{"kind": "project", "project_id": project.projectID},
-				"material": material,
-			},
-			"",
-			project.adminToken,
-			http.StatusCreated,
-		)
-		setup := map[string]any{
-			"expected_setup_revision": integration["setup_revision"], "credential_secret_id": secret["id"],
-			"provider_tenant_id": "111", "provider_account_ref": "222",
-		}
-		if provider == "discord" {
-			delete(setup, "provider_account_ref")
-			setup["provider_config"] = map[string]any{
-				"public_key": strings.Repeat("ab", 32),
-			}
-		}
-		request, err := http.NewRequestWithContext(
-			ctx,
-			http.MethodPost,
-			fixtureURL+"/integrations/"+integrationID+"/setup",
-			strings.NewReader(string(mustJSON(setup))),
-		)
-		require.NoError(t, err)
-		result := doServiceJSONRequest(t, request, http.StatusOK)
-		require.Equal(t, integrationID, result["id"])
-		configured := env.requestJSON(
-			t,
-			ctx,
-			http.MethodGet,
-			project.projectPath+"/integrations/"+integrationID,
-			nil,
-			"",
-			project.adminToken,
-			http.StatusOK,
-		)
-		require.Equal(t, "active", configured["state"])
-		require.Equal(t, test.integrationKind, configured["integration_kind"])
-		require.Equal(t, secret["id"], configured["credential_secret_id"])
-		require.Equal(t, float64(2), configured["setup_revision"])
-		if provider == "discord" {
-			require.Equal(
-				t,
-				strings.Repeat("ab", 32),
-				testutil.RequireType[map[string]any](t, configured["provider_config"])["public_key"],
-			)
-		}
-		stale, err := http.NewRequestWithContext(
-			ctx,
-			http.MethodPost,
-			fixtureURL+"/integrations/"+integrationID+"/setup",
-			strings.NewReader(string(mustJSON(setup))),
-		)
-		require.NoError(t, err)
-		response, err := http.DefaultClient.Do(stale)
-		require.NoError(t, err)
-		require.NoError(t, response.Body.Close())
-		require.Equal(
-			t,
-			http.StatusConflict,
-			response.StatusCode,
-			"fixture must fence an old browser setup revision",
-		)
-	}
-}
-
 func createWebE2EUser(
 	t *testing.T,
 	ctx context.Context,
@@ -459,51 +240,26 @@ func createWebE2EUser(
 	email, orgRole, projectRole string,
 ) uuid.UUID {
 	t.Helper()
-	start, err := store.Identity().StartPasswordSignup(
-		ctx,
-		identitystore.PasswordSignupStartInput{Email: email},
-	)
-	if err != nil {
-		t.Fatalf("start password signup for %s: %v", email, err)
-	}
+	start, err := store.Identity().StartPasswordSignup(ctx, identitystore.PasswordSignupStartInput{Email: email})
+	require.NoError(t, err, "start password signup for %s", email)
 	passwordHash, err := authn.HashPassword(webE2EPassword)
-	if err != nil {
-		t.Fatalf("hash password for %s: %v", email, err)
-	}
-	completed, err := store.Identity().CompletePasswordSignup(
-		ctx,
-		identitystore.CompletePasswordSignupInput{
-			Token:        start.Token,
-			PasswordHash: passwordHash,
-			DisplayName:  email,
-		},
-	)
-	if err != nil {
-		t.Fatalf("complete password signup for %s: %v", email, err)
-	}
-	if !completed.Verified {
-		t.Fatalf("password signup for %s was not verified", email)
-	}
-	if _, err := store.Identity().AddOrgMembership(
-		ctx,
-		identitystore.AddOrgMembershipInput{
-			OrgID:  orgID,
-			UserID: completed.User.ID,
-			Role:   orgRole,
-		},
-	); err != nil {
-		t.Fatalf("add organization membership for %s: %v", email, err)
-	}
-	if _, err := store.Identity().AddProjectMembership(
-		ctx,
-		identitystore.AddProjectMembershipInput{
-			OrgID:     orgID,
-			ProjectID: projectID,
-			UserID:    completed.User.ID,
-			Role:      projectRole,
-		},
-	); err != nil {
-		t.Fatalf("add project membership for %s: %v", email, err)
-	}
+	require.NoError(t, err, "hash password for %s", email)
+	completed, err := store.Identity().CompletePasswordSignup(ctx, identitystore.CompletePasswordSignupInput{
+		Token:        start.Token,
+		PasswordHash: passwordHash,
+		DisplayName:  email,
+	})
+	require.NoError(t, err, "complete password signup for %s", email)
+	require.True(t, completed.Verified, "password signup for %s was not verified", email)
+	_, err = store.Identity().AddOrgMembership(ctx,
+		identitystore.AddOrgMembershipInput{OrgID: orgID, UserID: completed.User.ID, Role: orgRole})
+	require.NoError(t, err, "add organization membership for %s", email)
+	_, err = store.Identity().AddProjectMembership(ctx, identitystore.AddProjectMembershipInput{
+		OrgID:     orgID,
+		ProjectID: projectID,
+		UserID:    completed.User.ID,
+		Role:      projectRole,
+	})
+	require.NoError(t, err, "add project membership for %s", email)
 	return completed.User.ID
 }

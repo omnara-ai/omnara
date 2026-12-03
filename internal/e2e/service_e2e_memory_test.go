@@ -17,9 +17,11 @@ import (
 	"github.com/omnara-ai/omnara/internal/blobstore"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/testutil"
+	"github.com/stretchr/testify/require"
 )
 
 func TestServiceE2EMemoryFileRoundTrip(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, "memory-file-round-trip")
@@ -36,9 +38,7 @@ func TestServiceE2EMemoryFileRoundTrip(t *testing.T) {
 	)
 	fileURL := project.projectPath + "/memory-stores/" + storeID + "/file?path=nested/status.txt"
 	upload, err := env.newAPIRequest(ctx, http.MethodPut, fileURL, strings.NewReader(original))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	upload.Header.Set("Authorization", "Bearer "+project.adminToken)
 	upload.Header.Set("Content-Type", "application/octet-stream")
 	written := doServiceJSONRequest(t, upload, http.StatusOK)
@@ -57,9 +57,8 @@ memory_stores:
 			"config":                     testutil.RequireType[string](t, config["id"]),
 			"expected_current_config_id": project.configID,
 		}, "memory-config", project.adminToken, http.StatusOK)
-	project.configID = testutil.RequireType[string](
-		t, testutil.RequireType[map[string]any](t, profile["current_config"])["id"],
-	)
+	project.configID = testutil.RequireType[string](t,
+		testutil.RequireType[map[string]any](t, profile["current_config"])["id"])
 
 	var requests atomic.Int64
 	modelFailures := make(chan string, 1)
@@ -151,21 +150,14 @@ memory_stores:
 	project.createInput(t, ctx, agentID, "Read the note, find pending status, and mark it complete.")
 	worker := env.startWorker(t, ctx, project.projectID,
 		serviceWorkerOptions{ProviderConfig: "openai-prod", BaseURL: model.URL})
-	waitForServiceE2ETextOutput(t, ctx, env,
-		mustDecodeServiceE2EPublicID(t, publicid.KindProject, project.projectID),
+	waitForServiceE2ETextOutput(t, ctx, env, mustDecodeServiceE2EPublicID(t, publicid.KindProject, project.projectID),
 		mustDecodeServiceE2EPublicID(t, publicid.KindAgent, agentID), finalOutput, modelFailures, worker)
-	if requests.Load() != 4 {
-		t.Fatalf("model requests = %d, want 4", requests.Load())
-	}
+	require.Equal(t, int64(4), requests.Load(), "model requests")
 	download, err := env.newAPIRequest(ctx, http.MethodGet, fileURL, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	download.Header.Set("Authorization", "Bearer "+project.adminToken)
 	response, err := http.DefaultClient.Do(download)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer response.Body.Close()
 	content, err := io.ReadAll(response.Body)
 	if err != nil || response.StatusCode != http.StatusOK || string(content) != updated {

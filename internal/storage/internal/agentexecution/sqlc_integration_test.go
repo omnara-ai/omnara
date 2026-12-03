@@ -13,6 +13,7 @@ import (
 )
 
 func TestExecutionSQLCPrepare(t *testing.T) {
+	t.Parallel()
 	pool := integrationdb.OpenMigratedPool(t, t.Context(), "../../../../migrations")
 	command := exec.CommandContext(t.Context(), "go", "tool", "-modfile=tools/ci/go.mod",
 		"github.com/sqlc-dev/sqlc/cmd/sqlc", "vet", "-f", "sqlc.vet-db.yaml")

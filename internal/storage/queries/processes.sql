@@ -202,24 +202,6 @@ WHERE process.project_id = sqlc.arg(project_id)
   AND process.state IN ('starting', 'running')
 RETURNING process.id, process.org_id, process.project_id, process.agent_id, process.tool_call_id, process.runtime_lock_id, process.agent_machine_binding_id, process.machine_id, process.execution_granted_at, process.cwd, process.env, process.secret_env, process.timeout_seconds, process.initial_wait_ms, process.default_output_cursor, process.state, process.state_reason_code, process.state_reason_message, process.source_started_at, process.source_ended_at, process.state_changed_at, process.exit_code, process.exit_signal, process.created_at, process.updated_at, process.last_activity_at, process.execution_spec, process.exit_notice_decided, process.supervisor_daemon_version;
 
--- name: CompleteProcess :one
-UPDATE processes
-SET state = sqlc.arg(state),
-    source_ended_at = sqlc.arg(source_ended_at)::timestamptz,
-    exit_code = sqlc.narg(exit_code),
-    exit_signal = sqlc.arg(exit_signal),
-    state_reason_code = sqlc.narg(state_reason_code),
-    state_reason_message = sqlc.arg(state_reason_message),
-    state_changed_at = statement_timestamp(),
-    last_activity_at = statement_timestamp(),
-    updated_at = statement_timestamp()
-WHERE project_id = sqlc.arg(project_id)
-  AND agent_id = sqlc.arg(agent_id)
-  AND id = sqlc.arg(id)
-  AND runtime_lock_id = sqlc.arg(runtime_lock_id)
-  AND state IN ('starting', 'running')
-RETURNING id, org_id, project_id, agent_id, tool_call_id, runtime_lock_id, agent_machine_binding_id, machine_id, execution_granted_at, cwd, env, secret_env, timeout_seconds, initial_wait_ms, default_output_cursor, state, state_reason_code, state_reason_message, source_started_at, source_ended_at, state_changed_at, exit_code, exit_signal, created_at, updated_at, last_activity_at, execution_spec, exit_notice_decided, supervisor_daemon_version;
-
 -- name: CompleteDaemonObservedProcess :one
 UPDATE processes process
 SET state = sqlc.arg(state),
