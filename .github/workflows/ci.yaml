@@ -40,7 +40,7 @@ jobs:
         run: for module in $(git ls-files ':(glob)**/go.mod' | xargs -n1 dirname); do go -C "$module" mod download; done
 
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: (github.ref == 'refs/heads/main' || github.event.pull_request.number == 950) && steps.go-mod-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.go-mod-cache.outputs.cache-hit != 'true'
         with:
           path: ~/go/pkg/mod/cache/download
           key: ${{ steps.go-mod-cache.outputs.cache-primary-key }}
@@ -77,7 +77,7 @@ jobs:
       - run: make govulncheck
 
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: (github.ref == 'refs/heads/main' || github.event.pull_request.number == 950) && steps.go-build-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.go-build-cache.outputs.cache-hit != 'true'
         with:
           path: |
             ~/.cache/go-build
@@ -122,7 +122,7 @@ jobs:
       - run: make ${{ matrix.target }}
 
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: (github.ref == 'refs/heads/main' || github.event.pull_request.number == 950) && steps.go-build-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.go-build-cache.outputs.cache-hit != 'true'
         with:
           path: ~/.cache/go-build
           key: ${{ steps.go-build-cache.outputs.cache-primary-key }}
@@ -183,7 +183,7 @@ jobs:
             go test -count=1 -v -run '^TestNFSMissingPaths$' ./internal/storage/internal/memoryops
 
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: (github.ref == 'refs/heads/main' || github.event.pull_request.number == 950) && steps.go-build-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.go-build-cache.outputs.cache-hit != 'true'
         with:
           path: ~/.cache/go-build
           key: ${{ steps.go-build-cache.outputs.cache-primary-key }}
@@ -413,7 +413,7 @@ jobs:
       - run: make build-api-from-dist
 
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: (github.ref == 'refs/heads/main' || github.event.pull_request.number == 950) && steps.go-build-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.go-build-cache.outputs.cache-hit != 'true'
         with:
           path: ~/.cache/go-build
           key: ${{ steps.go-build-cache.outputs.cache-primary-key }}
@@ -481,7 +481,7 @@ jobs:
       - run: make ${{ matrix.target }}
 
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: (github.ref == 'refs/heads/main' || github.event.pull_request.number == 950) && steps.go-build-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.go-build-cache.outputs.cache-hit != 'true'
         with:
           path: ~/.cache/go-build
           key: ${{ steps.go-build-cache.outputs.cache-primary-key }}
@@ -538,7 +538,7 @@ jobs:
       - run: make test-service-e2e SERVICE_E2E_SHARD_INDEX=${{ matrix.shard }} SERVICE_E2E_SHARD_TOTAL=3
 
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: (github.ref == 'refs/heads/main' || github.event.pull_request.number == 950) && steps.go-build-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.go-build-cache.outputs.cache-hit != 'true'
         with:
           path: ~/.cache/go-build
           key: ${{ steps.go-build-cache.outputs.cache-primary-key }}
