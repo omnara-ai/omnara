@@ -1,6 +1,3 @@
-// The demo's server: the guide route from ../guide/server.ts, plus an anonymous sign-in.
-// It only uses web-standard APIs, so the same app runs under Vite in development, on
-// Cloudflare Workers (default export below) and on Vercel (../api/index.ts).
 import { Hono } from 'hono'
 
 import { createGuideHandler, type GuideUser } from '../guide/server.js'
@@ -16,8 +13,6 @@ export function createDemoApp(env: DemoEnv) {
   const app = new Hono()
   const missing = REQUIRED.filter((name) => !env[name])
 
-  // Each browser is one anonymous visitor: a random ID in a signed, HTTP-only cookie.
-  // A real app uses its own session here instead.
   const secret = env.GUIDE_SESSION_SECRET || env.OMNARA_API_KEY || ''
   const enc = new TextEncoder()
   let key: Promise<CryptoKey> | undefined
@@ -34,7 +29,6 @@ export function createDemoApp(env: DemoEnv) {
     const [id, sig] = (cookie?.slice(COOKIE.length + 1) ?? '').split('.')
     if (!id || !sig || !VISITOR_ID.test(id)) return null
     const expected = await sign(id)
-    // Compare without stopping at the first difference.
     let diff = expected.length ^ sig.length
     for (let i = 0; i < Math.min(expected.length, sig.length); i++) diff |= expected.charCodeAt(i) ^ sig.charCodeAt(i)
     return diff === 0 ? id : null
@@ -81,8 +75,6 @@ export function createDemoApp(env: DemoEnv) {
   return app
 }
 
-// Cloudflare Workers entry point. Static files in dist/ are served by Workers assets;
-// requests under /api/ come here first (see wrangler.jsonc).
 let cached: { env: DemoEnv; app: Hono } | undefined
 
 export default {

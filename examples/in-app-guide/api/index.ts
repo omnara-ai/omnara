@@ -1,5 +1,3 @@
-// Vercel Function entry point. vercel.json rewrites /api/<path> to /api?path=<path>,
-// and this puts the original path back before the app routes the request.
 import type { Hono } from 'hono'
 
 import { createDemoApp } from '../server/app.js'

@@ -2,8 +2,6 @@ import { getRequestListener } from '@hono/node-server'
 import react from '@vitejs/plugin-react'
 import { defineConfig, loadEnv, type Plugin } from 'vite'
 
-// In development, requests under /api/ go to the same Hono app the deployments run,
-// with the variables from .env.
 function api(env: Record<string, string>): Plugin {
   return {
     name: 'demo-api',

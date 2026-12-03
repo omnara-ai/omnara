@@ -1,4 +1,3 @@
-// Runs the receiver as a local Node server: `pnpm start`.
 import { serve } from '@hono/node-server'
 
 import { createWebhookAppFromEnv } from './app.js'
@@ -15,8 +14,6 @@ const server = serve(
   },
 )
 
-// Stop accepting webhooks and let requests in progress finish. Anything cut off is
-// redelivered by Omnara.
 const close = () => server.close()
 process.once('SIGTERM', close)
 process.once('SIGINT', close)
