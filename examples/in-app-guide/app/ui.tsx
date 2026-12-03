@@ -1,11 +1,5 @@
 import { useEffect, useId, useRef, type ReactNode } from 'react'
 
-/**
- * A modal dialog built from plain elements. A native <dialog> opened with showModal()
- * makes the rest of the page inert, including the guide's panel, so the guide could not
- * walk a user through it. Radix, Headless UI and most component libraries behave like
- * this one.
- */
 export function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   const titleId = useId()
   const ref = useRef<HTMLDivElement>(null)

@@ -27,12 +27,6 @@ const textLength: CustomToolHandler = async ({ input }) =>
         content_blocks: [{ type: 'text', text: 'text must be a string' }],
       }
 
-/**
- * Runs each ready call before answering the webhook. A 2xx tells Omnara the result is in;
- * a 5xx (or no answer within Omnara's five-second request timeout) makes Omnara deliver the
- * notification again, with backoff, for up to ten minutes. The redelivery recomputes the
- * result, which is safe for text_length; Omnara keeps only the first result for a call.
- */
 export function createWebhookApp(options: {
   client: OmnaraClient
   orgID: string
@@ -61,7 +55,6 @@ export function createWebhookApp(options: {
     }
     if (payload.event !== 'tool_call_update') return c.body(null, 204)
     try {
-      // Bound the whole fetch + handler + submit flow inside Omnara's 5-second webhook timeout.
       await worker.handle(payload.data, { signal: AbortSignal.timeout(4_500) })
     } catch (error) {
       if (
@@ -69,7 +62,6 @@ export function createWebhookApp(options: {
         error.cause instanceof ApiError &&
         [400, 413, 422].includes(error.cause.status)
       ) {
-        // Recomputing gives the same rejected result, so a redelivery can't help.
         console.error(
           `Result rejected for ${error.call.toolCallID}; inspect the payload and submit a corrected or explicit failed result.`,
           error.cause,
@@ -86,7 +78,6 @@ export function createWebhookApp(options: {
 
 type Env = Record<string, string | undefined>
 
-/** Builds the app from environment variables, for every runtime this example deploys to. */
 export function createWebhookAppFromEnv(env: Env) {
   function required(name: string) {
     const value = env[name]
@@ -97,7 +88,6 @@ export function createWebhookAppFromEnv(env: Env) {
     client: createOmnaraClient({
       baseUrl: env.OMNARA_API_URL || 'https://api.omnara.com/v1',
       auth: bearerToken(required('OMNARA_API_KEY')),
-      // Let Omnara's webhook redelivery handle retries instead of exceeding the 5-second timeout.
       maxRetries: 0,
       timeoutMs: 4_500,
     }),
@@ -108,7 +98,6 @@ export function createWebhookAppFromEnv(env: Env) {
   })
 }
 
-// Default export runs directly on Cloudflare Workers (c.env) and Vercel's Hono preset (process.env).
 let cached: { env: Env; app: Hono } | undefined
 const entrypoint = new Hono<{ Bindings: Env }>()
 entrypoint.all('*', (c) => {

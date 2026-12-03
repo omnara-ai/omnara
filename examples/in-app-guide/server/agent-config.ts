@@ -1,8 +1,3 @@
-// The demo's agent config: ../agent.yaml filled in the way SKILL.md describes, for the
-// Acme demo app. The product knowledge is a few notes written into the instruction, so a
-// deploy needs no docs site or memory store. It is a string here, not a .yaml file, so
-// every runtime this deploys to bundles it without a loader.
-
 export function agentConfig(model: { providerConfig: string; name: string }) {
   return `version: v1
 instruction: |
@@ -83,8 +78,6 @@ model:
   provider_config: ${model.providerConfig}
   name: ${model.name}
 tools:
-  # Custom tools have no code on Omnara's side. Omnara holds each call until the guide
-  # widget in the user's browser runs it and posts the result.
   show_step:
     type: custom
     description: >-

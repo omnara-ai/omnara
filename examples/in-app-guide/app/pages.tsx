@@ -295,7 +295,6 @@ export function SettingsPage({ notify }: { notify: Notify }) {
           {newSecret ? (
             <>
               <p>This is the only time the key is shown.</p>
-              {/* The guide sees that this box is here but never sends what is in it. */}
               <div className="secret" data-guide-private>
                 <code>{newSecret}</code>
               </div>

@@ -34,7 +34,6 @@ export function App() {
   const [me, setMe] = useState<Me | null>(null)
   const clearToast = useCallback(() => setToast(null), [])
 
-  // Signs this browser in as an anonymous visitor (a cookie) before the guide mounts.
   useEffect(() => {
     fetch('/api/me', { method: 'POST' })
       .then((res) => res.json() as Promise<Me>)

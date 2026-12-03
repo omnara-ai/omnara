@@ -8,6 +8,4 @@
     "run_worker_first": ["/api/*"]
   },
   "observability": { "enabled": true }
-  // Secrets are listed in .env.example. Optional variables: GUIDE_MODEL_PROVIDER_CONFIG,
-  // GUIDE_MODEL, GUIDE_SHOW_ONLY, OMNARA_API_URL.
 }

@@ -1,5 +1,3 @@
-// The demo's data. There is no database: each browser keeps its own copy in
-// localStorage, so visitors can change things without affecting each other.
 import { useSyncExternalStore } from 'react'
 
 export type Role = 'Admin' | 'Member' | 'Viewer'
@@ -38,7 +36,6 @@ function load(): State {
     const saved = localStorage.getItem(KEY)
     if (saved) return JSON.parse(saved) as State
   } catch {
-    // Fall through to the seed data.
   }
   return seed()
 }
