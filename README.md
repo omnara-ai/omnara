@@ -407,7 +407,7 @@ expectations.
 
 [Discord](https://discord.gg/Dc46sYk6e3) ·
 [GitHub Issues](https://github.com/omnara-ai/omnara/issues) ·
-[X](https://x.com/omnaraai) ·
+[X](https://x.com/omnara) ·
 [Security](SECURITY.md)
 
 ## License
