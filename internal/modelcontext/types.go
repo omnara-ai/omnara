@@ -125,12 +125,14 @@ type Message struct {
 }
 
 type ToolSpec struct {
-	Name        string                   `json:"name"`
-	Description string                   `json:"description"`
-	InputSchema json.RawMessage          `json:"input_schema"`
-	Deferred    bool                     `json:"deferred,omitempty"`
-	Type        string                   `json:"-"`
-	Permission  toolpermission.Selection `json:"-"`
+	Name         string                   `json:"name"`
+	Description  string                   `json:"description"`
+	InputSchema  json.RawMessage          `json:"input_schema"`
+	OutputSchema json.RawMessage          `json:"-"`
+	Deferred     bool                     `json:"deferred,omitempty"`
+	Type         string                   `json:"-"`
+	Permission   toolpermission.Selection `json:"-"`
+	CodeMode     bool                     `json:"-"`
 }
 
 type ToolResultRef struct {
@@ -142,6 +144,7 @@ type ToolResultRef struct {
 	ModelCallContextID  string                           `json:"-"`
 	ProviderCallID      string                           `json:"-"`
 	Name                string                           `json:"name"`
+	Type                string                           `json:"-"`
 	Input               json.RawMessage                  `json:"input"`
 	Outcome             executionstore.ToolResultOutcome `json:"-"`
 	ContentParts        json.RawMessage                  `json:"content_parts"`

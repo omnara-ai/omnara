@@ -58,6 +58,7 @@ func TestBuildKeepsAllMessagesAndCrossTurnToolResultsThroughWatermark(t *testing
 			ProviderCallID:          "tool_750",
 			TurnID:                  testIDN(301),
 			Name:                    "run_command",
+			Type:                    toolcatalog.ToolTypeCustom,
 			Input:                   contextFixtureJSON(t, map[string]string{"command": "echo 750"}),
 			ModelCallContextID:      testIDN(749),
 			ToolCallResultID:        testIDN(1750),
@@ -76,6 +77,7 @@ func TestBuildKeepsAllMessagesAndCrossTurnToolResultsThroughWatermark(t *testing
 			ProviderCallID:          "tool_760",
 			TurnID:                  turnID,
 			Name:                    "run_command",
+			Type:                    toolcatalog.ToolTypeBuiltIn,
 			Input:                   json.RawMessage(`{}`),
 			ModelCallContextID:      testIDN(759),
 			ToolCallResultID:        testIDN(1760),
@@ -120,6 +122,10 @@ func TestBuildKeepsAllMessagesAndCrossTurnToolResultsThroughWatermark(t *testing
 		bundle.ToolResults[1].ToolCallID != testIDN(760).String() {
 		t.Fatalf("expected retained prior- and current-turn tool results, got %+v", bundle.ToolResults)
 	}
+	if bundle.ToolResults[0].Type != toolcatalog.ToolTypeCustom ||
+		bundle.ToolResults[1].Type != toolcatalog.ToolTypeBuiltIn {
+		t.Fatalf("tool results lost their stored types: %+v", bundle.ToolResults)
+	}
 	if bundle.ToolResults[0].Outcome != executionstore.ToolResultOutcomeSucceeded ||
 		!strings.HasPrefix(
 			string(bundle.ToolResults[0].ContentParts),
@@ -155,6 +161,8 @@ func TestBuildKeepsAllMessagesAndCrossTurnToolResultsThroughWatermark(t *testing
 		"provider_call_id",
 		"tool_call_id",
 		"durable_id",
+		`"type":"custom"`,
+		`"type":"built_in"`,
 		testIDN(750).String(),
 		testIDN(760).String(),
 		testIDN(1750).String(),
@@ -675,6 +683,12 @@ func TestBuildUsesEffectiveSkillToolConfiguration(t *testing.T) {
 			wantPermission: toolpermission.ModeAlwaysAllow,
 		},
 		{
+			name: "custom skill",
+			toolConfig: "tools: {skill: {type: custom, description: External, " +
+				"input_schema: {type: object}, permission: {mode: always_ask}}}\n",
+			wantTool: true, wantPermission: toolpermission.ModeAlwaysAsk,
+		},
+		{
 			name:       "explicit approval",
 			toolConfig: "tools: {skill: {permission: {mode: always_ask}}}\n",
 			wantTool:   true, wantCatalog: true, wantPermission: toolpermission.ModeAlwaysAsk,
@@ -775,6 +789,12 @@ func TestBuildIncludesReadyMCPToolSpecs(t *testing.T) {
 							"name": map[string]any{"type": "string"},
 						},
 					},
+					"outputSchema": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"greeting": map[string]any{"type": "string"},
+						},
+					},
 				}, {
 					"name":        "disabled",
 					"description": "not exposed",
@@ -814,7 +834,8 @@ func TestBuildIncludesReadyMCPToolSpecs(t *testing.T) {
 	if spec.Name != "mcp__docs__greet" ||
 		spec.Type != toolcatalog.ToolTypeMCP ||
 		spec.Permission.Mode != toolpermission.ModeAlwaysAllow ||
-		!strings.Contains(spec.Description, "say hello") {
+		!strings.Contains(spec.Description, "say hello") ||
+		string(spec.OutputSchema) != `{"properties":{"greeting":{"type":"string"}},"type":"object"}` {
 		t.Fatalf("unexpected mcp tool spec: %+v", spec)
 	}
 }

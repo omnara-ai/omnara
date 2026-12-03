@@ -6,8 +6,10 @@ export function docsUrl(path: string) {
 
 export const guides = {
   agents: 'agents/overview',
+  agentCommunication: 'tools/built-in#agents-and-subagents',
   agentProfiles: 'agents/configuration',
   apiTokens: 'api/authentication',
+  costs: 'organization/costs',
   machinePools: 'machines/pools',
   machines: 'machines/connect',
   members: 'organization/members',

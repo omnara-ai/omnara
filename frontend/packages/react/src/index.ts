@@ -53,6 +53,7 @@ export {
   useRenameAgentProfile,
   useUpdateAgentProfile,
 } from './domains/agent-profiles'
+export { useAgentTurns, useTurnTrace } from './domains/agent-traces'
 export {
   type AgentListFilters,
   type AgentListOptions,
@@ -68,6 +69,7 @@ export {
   useOrgAgents,
   useUpdateAgentConfig,
 } from './domains/agents'
+export { useBudgets, useCreateBudget, useDeleteBudget, useUpdateBudget } from './domains/budgets'
 export {
   type CronTriggerListFilters,
   type CronTriggerListOptions,
@@ -218,12 +220,20 @@ export {
   useOrgMembers,
   useOrgOverview,
 } from './domains/orgs'
+export {
+  useCreateOtelExporter,
+  useDeleteOtelExporter,
+  useOrgOtelExporters,
+  useOtelExporters,
+  useUpdateOtelExporter,
+} from './domains/otel-exporters'
 export { cursorPaginated } from './domains/pagination'
 export {
   useCreatePersonalAccessToken,
   usePersonalAccessTokens,
   useRevokePersonalAccessToken,
 } from './domains/personal-access-tokens'
+export { useProgramToolCalls } from './domains/program-tool-calls'
 export {
   type ProjectMachineGrantListFilters,
   type ProjectMachineGrantListOptions,

@@ -468,6 +468,44 @@ func lockAgentConfigForUseTx(
 	return nil
 }
 
+func (s *Store) ValidateAgentConfigAccess(
+	ctx context.Context, projectID uuid.UUID, access agentconfig.AgentAccess[uuid.UUID],
+) error {
+	if len(access.AgentIDs) > 0 {
+		rows, err := s.q.GetAgentConfigRecipientStates(ctx, dbsqlc.GetAgentConfigRecipientStatesParams{
+			ProjectID: projectID, AgentIds: access.AgentIDs,
+		})
+		if err != nil {
+			return fmt.Errorf("load agent config recipients: %w", err)
+		}
+		states := make(map[uuid.UUID]AgentState, len(rows))
+		for _, row := range rows {
+			states[row.ID] = AgentState(row.State)
+		}
+		for i, id := range access.AgentIDs {
+			state, found := states[id]
+			if !found {
+				return agentconfig.NewIssue(fmt.Sprintf("/agents/agent_ids/%d", i),
+					errors.New("expected a top-level agent in this project"))
+			}
+			if state != AgentStateActive {
+				return agentconfig.NewIssue(fmt.Sprintf("/agents/agent_ids/%d", i), errors.New("agent is archived"))
+			}
+		}
+	}
+	profiles, err := s.GetAgentProfileDisplayNames(ctx, projectID, access.AgentProfileIDs)
+	if err != nil {
+		return err
+	}
+	for i, id := range access.AgentProfileIDs {
+		if _, found := profiles[id]; !found {
+			return agentconfig.NewIssue(fmt.Sprintf("/agents/agent_profile_ids/%d", i),
+				errors.New("agent profile not found in this project"))
+		}
+	}
+	return nil
+}
+
 func (s *Store) ValidateAgentConfigMachineSources(
 	ctx context.Context,
 	projectID uuid.UUID,

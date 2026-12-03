@@ -135,9 +135,6 @@ Existing machine configs gain missing machine-tool defaults only when saved agai
 Create a project integration first, then reference its tools as
 `tools.int__<integration-name>__<operation>`. Tool entries contain enabled state, deferred
 loading and permissions; handler entries use `interaction_handlers: {integration-name: {}}`.
-The shipped tools use immutable integration-agent context established by a provider or
-scheduled launch. They fail before provider I/O if no conversation is assigned. Their interaction handlers use the same assigned conversation and accept empty
-selection arguments.
 Incoming subscriptions belong to the integration and are attached through launch requests
 or the integration subscriptions API, not config. Removing a tool or changing config does
 not remove subscriptions.
@@ -168,24 +165,62 @@ setup and daemon requirements.
 GitHub launchers add this capability automatically. An explicit profile choice
 wins as a whole, even when it references a different GitHub integration. Spawned
 subagents do not receive Git credentials, including those configured in their
-selected profile.
+selected profile. Agents bound to the same machine run commands as the same OS user,
+so any of them can reach credentials issued to another.
 
 ### Deferred tools
 
-Set `deferred: true` on any tool (built-in, custom, or MCP) to keep its definition out of the model's context until the model asks for it. Deferring a tool implicitly enables the built-in `tool_search` tool, which the model calls with a regular expression to load matching deferred tools by name, description, and argument names. Keep the tools the agent needs on almost every turn loaded; defer large or rarely used tool sets.
+Set `deferred: true` on any tool (built-in, custom, or MCP) to keep its definition out of the model's context until the model asks for it. Deferring a tool implicitly enables the built-in `tool_search` tool, which the model calls with a regular expression to find matching deferred tools by name, description, and argument names. Keep the tools the agent needs on almost every turn loaded; defer large or rarely used tool sets.
 
 ```yaml
 tools:
   web_search: {}                # always loaded
   web_fetch:
-    deferred: true              # loaded only after a tool_search match
+    deferred: true              # reached only after a tool_search match
 ```
 
-Deferred loading keeps the provider's prompt cache intact on Anthropic Messages and OpenAI Responses. On Chat Completions the model calls loaded tools through `call_deferred_tool` with the tool's name and arguments, so `call_deferred_tool` is a reserved tool name.
+Deferred loading keeps the provider's prompt cache intact on Anthropic Messages and OpenAI Responses. On Chat Completions the model calls loaded tools through `call_deferred_tool` with the tool's name and arguments. The names `tool_search` and `call_deferred_tool` identify protocol operations: search results load tool definitions, and the Chat Completions wrapper routes calls to those tools. Both names are reserved so provider adapters can interpret them unambiguously.
+
+### Code mode
+
+Code mode lets commands started with `run_command` call the agent's tools with [`omnarad call`](/tools/built-in#calling-tools-from-commands). Results go to the command, not into the model's context, so the agent can loop over a tool, filter what comes back, and print only what it needs.
+
+```yaml
+code_mode:
+  enabled: true                 # default: off
+```
+
+The tools that support code mode are MCP tools, [custom tools](/tools/custom#calls-from-commands), `storage_read`, `storage_list`, `storage_search`, `web_search`, `web_fetch`, and integration `read` tools. With code mode on, commands can call each of them the agent has, unless you say otherwise:
+
+```yaml
+code_mode:
+  enabled: true
+  default_allowed: false        # default: true
+tools:
+  web_fetch:
+    code_mode: true             # overrides default_allowed for this tool
+mcp:
+  linear:
+    url: https://mcp.linear.app/mcp
+    code_mode: true             # default for this server's tools
+    tools:
+      delete_issue:
+        code_mode: false        # overrides the server's setting
+```
+
+`code_mode.default_allowed` is the default for every tool that supports code mode. A tool's own `code_mode` overrides it; for an MCP tool, the tool's setting overrides its server's, which overrides the default. Setting `code_mode` on a tool that doesn't support it, such as `run_command`, is a config error.
+
+Code mode only decides what commands can call. It is independent of [`deferred`](#deferred-tools) and never changes the model's own tools: the model calls a loaded tool as usual and loads a deferred one with `tool_search`, whether or not commands can call it.
+
+<Warning>
+Agents bound to the same machine run commands as the same OS user, so with code mode on each can call the others' tools. Use it on machines dedicated to one agent or to agents you trust equally.
+</Warning>
+
+Each call is checked against the agent's current config, so a change to its tools or permissions, or turning code mode off, applies to commands that are already running. Turning code mode on applies to commands started afterwards: a command started without it has no `omnarad` to call. A spawned subagent keeps the setting of the config it is built from: its parent's for a `self` subagent, its profile's otherwise. In the Builder, it is **Code mode** under **Advanced**.
 
 ### Custom tools
 
-A custom tool describes an operation that your system performs. Its `description` tells the model when to use it, and its `input_schema` defines the arguments.
+A custom tool uses its configured name directly and declares `type: custom`. An explicit custom definition replaces any ordinary built-in of the same name in that configuration, including tools normally added by default. The routing prefixes `mcp__` and `int__` and the deferred-tool protocol names `tool_search` and `call_deferred_tool` are reserved. A custom tool describes an operation that your system performs. Its `description` tells the model when to use it, and its `input_schema` defines the arguments.
 
 The full example above defines `create_ticket` as a custom tool. When the agent calls it, Omnara waits for your system to submit the result. [Custom tools](/tools/custom) walks through that workflow.
 
@@ -226,9 +261,16 @@ Environment names beginning with `OMNARA_` are reserved case-insensitively and c
 
 `skills` attaches reusable instructions and files that the agent can load with the `skill` tool. The project must own or hold a [grant](/tools/skills#grant-it-to-projects) for each referenced skill.
 
-## Subagents
+## Agents and subagents
 
-`subagents` declares the helpers an agent may spawn, keyed by a name the agent passes to the `spawn_agent` tool. Declaring at least one key adds missing entries for the five subagent tools (`spawn_agent`, `read_agent`, `send_agent_message`, `stop_agent`, `list_agents`) to the compiled config without changing source; existing entries keep their enablement and permissions. `spawn_agent` requires at least one key, but the other four can be listed under `tools` without any keys, so an agent whose config dropped its `subagents` can still read, message, and stop the subagents it already has.
+Open **Agents → +** in the builder. There are two ways for an agent to work with another agent.
+
+- Under **Subagents**, choose **Add subagent** to set up a helper this agent can start when it has a task to hand off. The subagent automatically sends its final answer back.
+- Under **Agent messaging**, choose who this agent can contact in the project. It sends a message to an agent that already exists. For that agent to reply, it needs permission to message the sender.
+
+### Subagents
+
+Each entry under `subagents` names a kind of helper the agent can spawn. Once the helper starts, its parent can check its progress, send it more instructions, or stop its work. In this example, `researcher` starts a new subagent from a profile. Choosing `fork` starts one from the parent's own config.
 
 ```yaml
 subagents:
@@ -264,9 +306,36 @@ max_depth: 2
 | `max_subagents` | Top-level cap on active subagents across every key. |
 | `max_depth` | Top-level cap on how many levels of subagents can nest below this agent, at most 8. Defaults to 1, so subagents cannot spawn their own. The value is carried into every subagent config in the tree and cannot be raised by a subagent or by a profile it launches from. |
 
-Subagents start with a clean context: only the `task` passed to `spawn_agent` reaches them. Each subagent launches from a new config derived from its base with the key's overrides applied; a subagent at the tree's `max_depth` has `subagents` and `spawn_agent` removed. Subagents share the parent's attached machines, including its pool machines, instead of provisioning from the base config's `machine_sources`. A subagent's final answer, question, or failure arrives in the parent's timeline as a message from the subagent; `read_agent` reads its timeline on demand. Subagents appear in the console and API as agents with a `parent_agent_id`; listing agents returns top-level agents unless `include_subagents` or `parent_agent_id` is set. Archiving a parent archives its subagents.
+The subagent starts with the task its parent sends it. It has its own conversation and shares the parent's attached machines, including pool machines. A subagent launched from a profile also uses the parent’s machines. Its profile’s `machine_sources` do not provision additional machines. Questions, failures, and the final answer appear in the parent's timeline. Archiving a parent also archives its subagents.
 
-For a complete example you can deploy, with a `self` subagent whose copies each work in their own `git worktree` on the parent's machine, see [Coding agent in Slack](/examples/slack-coding-agent).
+Declaring a subagent adds the spawn, stop, list, read, and message tools by default. Settings under `tools` take precedence.
+
+<Accordion title="If you remove the last subagent entry">
+  Existing subagents can keep working. To keep managing them, explicitly enable the actions you need under `tools`: `stop_agent`, `list_agents`, `read_agent`, or `send_agent_message`. An **Agent messaging** selection already supplies the last three by default.
+
+  Remove `max_subagents` and any built-in `spawn_agent` entry from the config. Both require at least one subagent entry.
+</Accordion>
+
+In the console and API, a subagent has a `parent_agent_id`. The project’s **List agents** API returns top-level agents by default. Pass `include_subagents` to include their children or `parent_agent_id` to see one parent's children.
+
+For a working example that gives each subagent its own Git worktree on the parent’s machine, see [Coding agent in Slack](/examples/slack-coding-agent).
+
+### Agent messaging
+
+A message goes into the recipient’s own conversation. Access is one-way. If you want two agents to exchange messages, give each permission to message the other. Only agents launched directly in the project can contact each other this way. A subagent can reach only subagents it spawned itself.
+
+In the builder, choose **Specific agent**, **Agents from a profile**, or **All other agents in this project**. In YAML, these choices go under `agents`. To reach agents launched from a profile, use its ID (`aprf_…`). The `profile` field for spawning a subagent takes the profile’s name.
+
+```yaml
+agents:
+  agent_profile_ids: [aprf_aaaaaaaaaaaaaaaaaaaaaaaaae]
+```
+
+Use `agent_ids` to select individual agents, or `all_project_agents: true` to allow all other agents launched directly in this project. You can combine up to 100 agent IDs and 100 profile IDs. A match in either list grants access.
+
+Choosing a recipient enables three tools by default. This agent can find the recipient with `list_agents`, read its timeline with `read_agent`, and contact it with `send_agent_message`. Under **Tools**, you can disable any of the three or require approval. For example, if you turn off `send_agent_message`, this agent can’t send messages to its own subagents either. See [Agents and subagents in the tool reference](/tools/built-in#agents-and-subagents).
+
+Each selected agent or profile must belong to this project, and individually selected agents must be active when you save. You can select a profile before any agents have launched from it. If a selected agent is later archived, its timeline stays readable. Remove that agent from the selection before saving again.
 
 ## Memory stores
 
@@ -355,7 +424,7 @@ Updating a profile points it to a new immutable config. Future launches use the 
 
 To launch from a profile, click **Launch** on its card under **Agents → Profiles**, pass `--profile` to `omnara agents launch`, or pass `profile` to the API. Add `config` or `config_source` to run a different config under the profile's name. See [Launch an agent](/agents/overview#launch-an-agent).
 
-Deleting a profile removes the profile and its version history, but agents launched from it keep running. In the dashboard, open the profile's **Configuration** tab and click **Delete profile**, or run `omnara profiles delete {agent-profile-id}`. Integration settings can retain its public ID; future launches report the profile as unavailable until you choose an available profile. See [Delete agent profile](/api-reference/endpoints/configs-and-profiles/delete-agent-profile).
+Deleting a profile removes the profile and its version history, but agents launched from it keep running. If the profile has budgets, only an org admin can delete it, and its budgets are deleted with it. In the dashboard, open the profile's **Configuration** tab and click **Delete profile**, or run `omnara profiles delete {agent-profile-id}`. Integration settings can retain its public ID; future launches report the profile as unavailable until you choose an available profile. See [Delete agent profile](/api-reference/endpoints/configs-and-profiles/delete-agent-profile).
 
 ## Next
 

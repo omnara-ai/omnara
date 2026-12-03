@@ -2,6 +2,7 @@ package tools
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -60,18 +61,21 @@ func TestReadAgentTimelinePreservesEventContent(t *testing.T) {
 }
 
 func TestReadAgentTimelinePages(t *testing.T) {
-	status := executionstore.SubagentStatus{
-		AgentID: uuid.New(), Name: "Researcher", Key: "research", State: "working", LastActivityAt: time.Now(),
+	status := executionstore.AgentToolTarget{
+		ParentID: uuid.New(), ID: uuid.New(), Name: "Researcher", Key: "research",
+		State: "working", LastActivityAt: time.Now(),
 	}
+	summary, err := agentSummaryFromTarget(status)
+	require.NoError(t, err)
 	event := readAgentEventFixture("agent_input")
-	event.AgentID = status.AgentID
+	event.AgentID = status.ID
 	answer := readAgentEventFixture("model_output")
 	answer.Sequence = 8
 	answer.ContentBlocks = json.RawMessage(`[{"type":"text","text":"The build failed because a dependency is missing"}]`)
 	checkpoint := readAgentEventFixture("context_checkpoint")
 	checkpoint.Sequence = 9
 	turn := executionstore.AgentTurnReadRecord{
-		AgentTurnRecord: executionstore.AgentTurnRecord{ID: event.TurnID, AgentID: status.AgentID, TurnSequence: 3},
+		AgentTurnRecord: executionstore.AgentTurnRecord{ID: event.TurnID, AgentID: status.ID, TurnSequence: 3},
 		EventCount:      4, StartedAt: event.CreatedAt, UpdatedAt: event.CreatedAt,
 		OpeningEvents: []executionstore.AgentEventReadRecord{event}, LatestEvent: checkpoint, LatestSemanticEvent: answer,
 	}
@@ -82,17 +86,17 @@ func TestReadAgentTimelinePages(t *testing.T) {
 	oldest.ID = uuid.New()
 	oldest.TurnSequence = 1
 
-	content, err := readAgentTurnsContent(status, []executionstore.AgentTurnReadRecord{turn, older, oldest}, 2)
+	content, err := readAgentTurnsContent(summary, []executionstore.AgentTurnReadRecord{turn, older, oldest}, 2)
 	require.NoError(t, err)
 	value := readAgentStructuredValue(t, content)
 	var page struct {
-		Agent subagentSummary              `json:"agent"`
+		Agent agentSummary                 `json:"agent"`
 		Turns []map[string]json.RawMessage `json:"turns"`
 		Next  *int64                       `json:"next_before_turn_sequence"`
 	}
 	require.NoError(t, json.Unmarshal(value, &page))
 	require.Equal(t, "Researcher", page.Agent.Name)
-	id, err := publicid.Encode(publicid.KindAgent, status.AgentID)
+	id, err := publicid.Encode(publicid.KindAgent, status.ID)
 	require.NoError(t, err)
 	require.Equal(t, id, page.Agent.AgentID)
 	require.Len(t, page.Turns, 2)
@@ -115,11 +119,11 @@ func TestReadAgentTimelinePages(t *testing.T) {
 	}
 	turnID, err := publicid.Encode(publicid.KindAgentTurn, event.TurnID)
 	require.NoError(t, err)
-	content, err = readAgentTurnEventsContent(status, turnID, events, 2)
+	content, err = readAgentTurnEventsContent(summary, turnID, events, 2)
 	require.NoError(t, err)
 	var eventPage struct {
-		Agent  subagentSummary `json:"agent"`
-		TurnID string          `json:"turn_id"`
+		Agent  agentSummary `json:"agent"`
+		TurnID string       `json:"turn_id"`
 		Events []struct {
 			Sequence int64 `json:"sequence"`
 		} `json:"events"`
@@ -136,13 +140,15 @@ func TestReadAgentTimelinePages(t *testing.T) {
 }
 
 func TestReadAgentEmptyTimelinePages(t *testing.T) {
-	status := executionstore.SubagentStatus{AgentID: uuid.New()}
-	turns, err := readAgentTurnsContent(status, nil, 10)
+	status := executionstore.AgentToolTarget{ID: uuid.New()}
+	summary, err := agentSummaryFromTarget(status)
+	require.NoError(t, err)
+	turns, err := readAgentTurnsContent(summary, nil, 10)
 	require.NoError(t, err)
 	fields := readAgentJSONFields(t, readAgentStructuredValue(t, turns))
 	require.JSONEq(t, `[]`, string(fields["turns"]))
 	require.JSONEq(t, `null`, string(fields["next_before_turn_sequence"]))
-	events, err := readAgentTurnEventsContent(status, "trn_example", nil, 20)
+	events, err := readAgentTurnEventsContent(summary, "trn_example", nil, 20)
 	require.NoError(t, err)
 	fields = readAgentJSONFields(t, readAgentStructuredValue(t, events))
 	require.JSONEq(t, `[]`, string(fields["events"]))
@@ -157,7 +163,9 @@ func TestReadAgentTurnSummaryIncludesEachEventOnce(t *testing.T) {
 	answer.ContentBlocks = json.RawMessage(`[{"type":"text","text":"Finished answer"}]`)
 	checkpoint := readAgentEventFixture("context_checkpoint")
 	checkpoint.Sequence = answer.Sequence + 1
-	status := executionstore.SubagentStatus{AgentID: opening.AgentID}
+	status := executionstore.AgentToolTarget{ID: opening.AgentID}
+	summary, err := agentSummaryFromTarget(status)
+	require.NoError(t, err)
 	for _, test := range []struct {
 		name             string
 		latest, semantic executionstore.AgentEventReadRecord
@@ -173,7 +181,7 @@ func TestReadAgentTurnSummaryIncludesEachEventOnce(t *testing.T) {
 				OpeningEvents:   []executionstore.AgentEventReadRecord{opening},
 				LatestEvent:     test.latest, LatestSemanticEvent: test.semantic,
 			}
-			content, err := readAgentTurnsContent(status, []executionstore.AgentTurnReadRecord{turn}, 10)
+			content, err := readAgentTurnsContent(summary, []executionstore.AgentTurnReadRecord{turn}, 10)
 			require.NoError(t, err)
 			value := readAgentStructuredValue(t, content)
 			var result struct {
@@ -284,5 +292,127 @@ func TestReadAgentTimelineRejectsInvalidEvents(t *testing.T) {
 			_, err := readAgentEventFromRecord(record)
 			require.ErrorContains(t, err, test.want)
 		})
+	}
+}
+
+func TestReadAgentProjectsOnlyBlockMetadata(t *testing.T) {
+	for _, kind := range []string{"agent_input", "model_output", "tool_result"} {
+		record := readAgentEventFixture(kind)
+		record.ContentBlocks = json.RawMessage(`[{"type":"text","text":"shown","metadata":{"tag":"host-only"}},` +
+			`{"type":"text","text":"hidden","exclude_from_model_context":true}]`)
+		if kind == "tool_result" {
+			record.ContentBlocks = json.RawMessage(`[{"type":"structured_data","value":{"metadata":"user payload"},` +
+				`"metadata":{"tag":"host-only"}}]`)
+		}
+		event, err := readAgentEventFromRecord(record)
+		require.NoError(t, err)
+		raw, err := json.Marshal(event)
+		require.NoError(t, err)
+		require.NotContains(t, string(raw), "host-only")
+		require.NotContains(t, string(raw), "hidden")
+		if kind == "tool_result" {
+			require.Contains(t, string(raw), `"metadata":"user payload"`)
+		} else {
+			require.Contains(t, string(raw), "shown")
+		}
+	}
+}
+
+func TestReadAgentTimelineBytePagination(t *testing.T) {
+	records := make([]executionstore.AgentEventReadRecord, 5)
+	turns := make([]executionstore.AgentTurnReadRecord, len(records))
+	for i := range records {
+		e := readAgentEventFixture("agent_input")
+		e.Sequence = int64(i + 1)
+		size := 19000
+		if i == 2 {
+			size = executionstore.ToolResultInlineBudgetBytes
+		}
+		blocks, err := json.Marshal([]map[string]string{{"type": "text", "text": strings.Repeat("界", size/3+1)}})
+		require.NoError(t, err)
+		e.ContentBlocks = blocks
+		records[i] = e
+		turns[len(records)-1-i] = executionstore.AgentTurnReadRecord{
+			AgentTurnRecord: executionstore.AgentTurnRecord{ID: uuid.New(), TurnSequence: e.Sequence},
+			OpeningEvents:   []executionstore.AgentEventReadRecord{e},
+		}
+	}
+	summary := agentSummary{
+		Relation: "peer", AgentID: "agt_test", State: "idle", LastActivityAt: time.Now().UTC().Format(time.RFC3339)}
+	schema := builtInOutputSchema(t, "read_agent")
+	for _, turnPage := range []bool{false, true} {
+		seen := map[int64]bool{}
+		before := int64(len(records) + 1)
+		for before > 1 {
+			var content toolResultContent
+			var err error
+			if turnPage {
+				content, err = readAgentTurnsContent(summary, turns[len(turns)-int(before)+1:], 20)
+			} else {
+				content, err = readAgentTurnEventsContent(summary, "trn_test", records[:before-1], 20)
+			}
+			require.NoError(t, err)
+			requireMatchesOutputSchema(t, schema, readAgentStructuredValue(t, content))
+			parts, err := content.contentParts()
+			require.NoError(t, err)
+			require.LessOrEqual(t, len(parts), executionstore.ToolResultInlineBudgetBytes)
+			var page struct {
+				Events []struct {
+					Sequence    int64
+					Truncated   bool
+					Preview     string
+					PreviewType string `json:"preview_type"`
+					SizeBytes   int    `json:"size_bytes"`
+				}
+				Turns []struct {
+					Sequence  int64 `json:"turn_sequence"`
+					Truncated bool
+					ID        string
+				}
+				NextEvent *int64 `json:"next_before_sequence"`
+				NextTurn  *int64 `json:"next_before_turn_sequence"`
+			}
+			require.NoError(t, json.Unmarshal(readAgentStructuredValue(t, content), &page))
+			var seqs []int64
+			next := page.NextEvent
+			if turnPage {
+				next = page.NextTurn
+				for _, row := range page.Turns {
+					seqs = append(seqs, row.Sequence)
+					require.Equal(t, row.Sequence == 3, row.Truncated)
+					require.NotEmpty(t, row.ID)
+				}
+			} else {
+				for _, row := range page.Events {
+					seqs = append(seqs, row.Sequence)
+					require.Equal(t, row.Sequence == 3, row.Truncated)
+					if row.Truncated {
+						require.Equal(t, "text", row.PreviewType)
+						require.Greater(t, row.SizeBytes, executionstore.ToolResultInlineBudgetBytes)
+						require.Greater(t, len(row.Preview), 2048)
+						require.Equal(t, strings.Repeat("界", len(row.Preview)/3), row.Preview)
+					}
+				}
+			}
+			require.NotEmpty(t, seqs)
+			for i, seq := range seqs {
+				require.False(t, seen[seq])
+				seen[seq] = true
+				if i > 0 {
+					if turnPage {
+						require.Less(t, seq, seqs[i-1])
+					} else {
+						require.Greater(t, seq, seqs[i-1])
+					}
+				}
+			}
+			if next == nil {
+				break
+			}
+			require.Less(t, *next, before)
+			require.Equal(t, slices.Min(seqs), *next)
+			before = *next
+		}
+		require.Len(t, seen, len(records))
 	}
 }

@@ -387,6 +387,7 @@ func TestOpenAPISpecialRouteContracts(t *testing.T) {
 	}
 	machineOnlyMutations := map[string]bool{
 		"post /daemon/processes/{processID}/git-credentials": true,
+		"post /daemon/processes/{processID}/tool-calls":      true,
 		"post /daemon/bootstrap":                             true,
 		"post /daemon/failures":                              true,
 		"post /daemon/runtimes":                              true,
@@ -492,6 +493,7 @@ func TestOpenAPINamePropertiesUseExplicitContracts(t *testing.T) {
 		"ModelOutputToolUseStreamBlock.tool_name":                 "",
 		"ModelToolCallContentBlock.name":                          "",
 		"OrgMember.display_name":                                  "",
+		"OtelExporterAuthOptions.header_name":                     "",
 		"ToolCall.name":                                           "",
 		"ToolCallUpdate.name":                                     "",
 		"ToolCatalogEntry.name":                                   "",
@@ -1127,6 +1129,18 @@ func TestOpenAPIRequestValidatorEnforcesMachinePoolProviderShape(t *testing.T) {
 		{
 			name: "e2b missing cpu limit",
 			body: `{"provider":"e2b",` + common +
+				`,"max_total_memory_mb":8192,"max_machine_cpu":2,"max_machine_memory_mb":4096}`,
+			want: http.StatusBadRequest,
+		},
+		{
+			name: "novita",
+			body: `{"provider":"novita",` + common +
+				`,"max_total_cpu":4,"max_total_memory_mb":8192,"max_machine_cpu":2,"max_machine_memory_mb":4096}`,
+			want: http.StatusNoContent,
+		},
+		{
+			name: "novita missing cpu limit",
+			body: `{"provider":"novita",` + common +
 				`,"max_total_memory_mb":8192,"max_machine_cpu":2,"max_machine_memory_mb":4096}`,
 			want: http.StatusBadRequest,
 		},

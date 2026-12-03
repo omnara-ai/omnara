@@ -9,6 +9,14 @@ export type ClientOptions = {
  */
 export type AgentConfigDefinition = {
     /**
+     * Choose additional agents in this project to list, read, or message. Direct subagents are already in scope.
+     */
+    agents?: AgentConfigDefinitionAgents;
+    /**
+     * Lets commands the agent runs call its tools with `omnarad call`. Off by default.
+     */
+    code_mode?: AgentConfigDefinitionCodeMode;
+    /**
      * GitHub integration whose credentials the agent's machine processes use for Git and gh. Not passed to subagents.
      */
     git_credentials?: AgentConfigDefinitionGitCredentials;
@@ -66,6 +74,10 @@ export type AgentConfigDefinition = {
  * The parts of an agent config definition that determine its effective tools. Other fields are ignored.
  */
 export type AgentConfigToolsDefinition = {
+    /**
+     * Choose additional agents in this project to list, read, or message. Direct subagents are already in scope.
+     */
+    agents?: AgentConfigDefinitionAgents;
     git_credentials?: AgentConfigDefinitionGitCredentials;
     interaction_handlers?: AgentConfigDefinitionInteractionHandlers;
     machine_sources?: AgentConfigDefinitionMachineSources;
@@ -75,6 +87,38 @@ export type AgentConfigToolsDefinition = {
     subagents?: AgentConfigDefinitionSubagents;
     tools?: AgentConfigDefinitionTools;
     [key: string]: unknown;
+};
+
+/**
+ * Additional agents in this project that a top-level agent can list, read, or message. Its own direct subagents are always in scope for those tools when enabled.
+ */
+export type AgentConfigDefinitionAgents = {
+    /**
+     * Allow all other top-level agents in the project. Defaults to false.
+     */
+    all_project_agents?: boolean;
+    /**
+     * Grant access to these top-level agents in this project, in addition to profile grants.
+     */
+    agent_ids?: Array<string>;
+    /**
+     * Grant access to top-level agents launched from these profiles in this project, in addition to agent ID grants.
+     */
+    agent_profile_ids?: Array<string>;
+};
+
+/**
+ * Code mode lets commands started by run_command call the agent's tools with `omnarad call <tool> '<json input>'`; results go to the command, not to the model. The tools that support this are MCP tools, custom tools, storage_read, storage_list, storage_search, web_search, web_fetch and integration read tools. Commands can call each of them unless `default_allowed` or the tool's own `code_mode` setting says otherwise. A call to a custom tool waits for the result its runner submits, even after the command that made it times out, disconnects or exits. Code mode is independent of `deferred` and never changes which tools the model can call or load. A subagent keeps the setting of the config it is built from.
+ */
+export type AgentConfigDefinitionCodeMode = {
+    /**
+     * Whether commands can call tools that support code mode when the tool or its MCP server does not set `code_mode`. Defaults to true.
+     */
+    default_allowed?: boolean | null;
+    /**
+     * Whether commands the agent runs can call its tools with `omnarad call`.
+     */
+    enabled: boolean;
 };
 
 /**
@@ -90,7 +134,7 @@ export type AgentConfigDefinitionGitCredentials = {
      */
     repository_ids?: Array<number>;
     /**
-     * Prevents pushing and opening or approving pull requests, even if the integration allows it.
+     * Prevents writes through this agent's GitHub credentials, even if the integration allows them.
      */
     read_only?: boolean;
 };
@@ -134,6 +178,10 @@ export type AgentConfigDefinitionMcpServer = {
      */
     auth?: AgentConfigDefinitionMcpAuth;
     /**
+     * Whether commands can call the server's tools with `omnarad call` when code mode is on. Null follows code_mode.default_allowed.
+     */
+    code_mode?: boolean | null;
+    /**
      * Whether tools are enabled unless overridden in tools. Defaults to true.
      */
     default_enabled?: boolean | null;
@@ -162,6 +210,10 @@ export type AgentConfigDefinitionMcpServers = {
 } | null;
 
 export type AgentConfigDefinitionMcpTool = {
+    /**
+     * Overrides the server's code_mode setting. Null inherits it.
+     */
+    code_mode?: boolean | null;
     /**
      * Overrides the server's deferred setting. Null inherits it.
      */
@@ -362,6 +414,10 @@ export type AgentConfigDefinitionSubagents = {
 
 export type AgentConfigDefinitionTool = {
     /**
+     * Whether commands can call the tool with `omnarad call` when code mode is on. Only for tools that support code mode. Null follows code_mode.default_allowed.
+     */
+    code_mode?: boolean | null;
+    /**
      * Keep the tool out of context until tool_search loads it. Defaults to false.
      */
     deferred?: boolean;
@@ -505,7 +561,7 @@ export type Error = {
 /**
  * Known error codes.
  */
-export type ErrorCode = 'invalid_request' | 'unauthorized' | 'forbidden' | 'not_found' | 'conflict' | 'file_content_conflict' | 'file_read_only' | 'expected_digest_required' | 'not_a_file' | 'path_not_found' | 'gone' | 'request_too_large' | 'unsupported_media_type' | 'unprocessable' | 'upstream_unavailable' | 'rate_limited' | 'internal_error' | 'service_unavailable' | 'idempotency_key_conflict' | 'agent_backlog_full' | 'state_transition_conflict' | 'tool_call_already_completed' | 'managed_work_admission_denied' | 'pending_work' | 'not_wake_capable' | 'daemon_runtime_unregistered' | 'validation_failed' | 'csrf_check_failed' | 'authentication_unavailable';
+export type ErrorCode = 'invalid_request' | 'unauthorized' | 'forbidden' | 'not_found' | 'conflict' | 'file_content_conflict' | 'file_read_only' | 'expected_digest_required' | 'not_a_file' | 'path_not_found' | 'gone' | 'request_too_large' | 'unsupported_media_type' | 'unprocessable' | 'upstream_unavailable' | 'rate_limited' | 'internal_error' | 'service_unavailable' | 'idempotency_key_conflict' | 'agent_backlog_full' | 'state_transition_conflict' | 'tool_call_already_completed' | 'managed_work_admission_denied' | 'pending_work' | 'not_wake_capable' | 'daemon_runtime_unregistered' | 'validation_failed' | 'csrf_check_failed' | 'authentication_unavailable' | 'machine_token_not_injected' | 'edit_conflict';
 
 /**
  * Stable error code carried by 4XX statuses. Subset of the Error code enum whose statuses are client errors.
@@ -634,6 +690,129 @@ export type EventWebhook = {
 
 export type ListEventWebhooksResponse = {
     data: Array<EventWebhook>;
+    next_cursor: string | null;
+};
+
+export type OtelExporterId = string;
+
+/**
+ * Which backend-specific attributes are added on top of the GenAI semantic conventions. otel adds none.
+ */
+export type OtelTraceVariant = 'otel' | 'langfuse' | 'braintrust' | 'langsmith';
+
+/**
+ * OTLP/HTTP request body encoding. protobuf sends application/x-protobuf and is accepted by every OTLP/HTTP endpoint; json sends application/json and is available for the otel and langfuse variants only.
+ */
+export type OtelExporterEncoding = 'protobuf' | 'json';
+
+/**
+ * An OTLP ExportTraceServiceRequest in its JSON encoding. Field names follow the OTLP specification.
+ */
+export type OtelTrace = {
+    resourceSpans: Array<{
+        [key: string]: unknown;
+    }>;
+};
+
+/**
+ * How the exporter authenticates to the endpoint: none, Authorization Bearer token, a custom API key header named by auth_options.header_name, or HTTP Basic auth with auth_options.username and the secret password.
+ */
+export type OtelExporterAuthKind = 'none' | 'bearer_token' | 'api_key_header' | 'basic';
+
+/**
+ * Non-secret authentication settings. Must be empty for none and bearer_token. With api_key_header, set {"header_name":"..."}. With basic, set {"username":"..."} (for Langfuse, use the public key).
+ */
+export type OtelExporterAuthOptions = {
+    /**
+     * Header that carries the API key when auth_kind is api_key_header.
+     */
+    header_name?: string;
+    /**
+     * Non-secret username for HTTP Basic auth when auth_kind is basic (for Langfuse, the public key).
+     */
+    username?: string;
+};
+
+/**
+ * Plain request headers sent with every export, by header name. Values are stored and returned as plain text, so Authorization is not accepted here; use auth_kind or secret_headers for credentials.
+ */
+export type OtelExporterHeaders = {
+    [key: string]: string;
+};
+
+/**
+ * Extra request headers whose values come from generic secrets available to the project, by header name. Prefer auth_kind and credential_secret_id for primary endpoint credentials.
+ */
+export type OtelExporterSecretHeaders = {
+    [key: string]: SecretId;
+};
+
+/**
+ * Percentage of turns exported. The decision is made once per turn, so a trace is exported whole or not at all.
+ */
+export type OtelExporterSamplePercent = number;
+
+export type CreateOtelExporterRequest = {
+    /**
+     * Full OTLP/HTTP traces URL, used exactly as given (for example a URL ending in /v1/traces).
+     */
+    endpoint: string;
+    variant?: OtelTraceVariant;
+    encoding?: OtelExporterEncoding;
+    auth_kind?: OtelExporterAuthKind;
+    auth_options?: OtelExporterAuthOptions;
+    /**
+     * Generic secret available to the project, required when auth_kind is bearer_token, api_key_header, or basic.
+     */
+    credential_secret_id?: SecretId;
+    headers?: OtelExporterHeaders;
+    secret_headers?: OtelExporterSecretHeaders;
+    sample_percent?: OtelExporterSamplePercent;
+};
+
+export type UpdateOtelExporterRequest = {
+    /**
+     * Full OTLP/HTTP traces URL, used exactly as given.
+     */
+    endpoint?: string;
+    variant?: OtelTraceVariant;
+    encoding?: OtelExporterEncoding;
+    auth_kind?: OtelExporterAuthKind;
+    auth_options?: OtelExporterAuthOptions;
+    /**
+     * Generic secret available to the project for the selected auth_kind. Omit to preserve, or set to null when switching auth_kind to none.
+     */
+    credential_secret_id?: SecretId | null;
+    headers?: OtelExporterHeaders;
+    secret_headers?: OtelExporterSecretHeaders;
+    sample_percent?: OtelExporterSamplePercent;
+};
+
+export type OtelExporter = {
+    id: OtelExporterId;
+    org_id: OrganizationId;
+    project_id: ProjectId;
+    /**
+     * Full OTLP/HTTP traces URL.
+     */
+    endpoint: string;
+    variant: OtelTraceVariant;
+    encoding: OtelExporterEncoding;
+    auth_kind: OtelExporterAuthKind;
+    auth_options: OtelExporterAuthOptions;
+    /**
+     * Generic secret available to the project, used for authentication. Omitted when auth_kind is none.
+     */
+    credential_secret_id?: SecretId;
+    headers: OtelExporterHeaders;
+    secret_headers: OtelExporterSecretHeaders;
+    sample_percent: OtelExporterSamplePercent;
+    created_at: string;
+    updated_at: string;
+};
+
+export type ListOtelExportersResponse = {
+    data: Array<OtelExporter>;
     next_cursor: string | null;
 };
 
@@ -941,6 +1120,9 @@ export type DiscoveredProviderModel = {
      * Reasoning effort values the model accepts, when reported.
      */
     supported_reasoning_efforts?: Array<string>;
+    /**
+     * Provider-advertised list prices, present only when the provider publishes pricing in its model catalog (OpenRouter).
+     */
     pricing?: DiscoveredModelPricing;
 };
 
@@ -952,6 +1134,28 @@ export type DiscoveredModelPricing = {
     cache_read_input_usd_per_million?: string;
     cache_write_input_usd_per_million?: string;
     output_usd_per_million: string;
+};
+
+/**
+ * Your own prices in USD per million tokens, as exact decimal strings, named like genai-prices catalog entries. Missing cache prices use the input price.
+ */
+export type ModelPricing = {
+    /**
+     * USD per million input tokens.
+     */
+    input_mtok: string;
+    /**
+     * USD per million input tokens read from the prompt cache.
+     */
+    cache_read_mtok?: string;
+    /**
+     * USD per million input tokens written to the prompt cache.
+     */
+    cache_write_mtok?: string;
+    /**
+     * USD per million output tokens.
+     */
+    output_mtok: string;
 };
 
 export type ModelProviderConfigList = {
@@ -1006,6 +1210,10 @@ export type CreateConfiguredModelRequest = {
      */
     output_modalities?: Array<string>;
     api_variant_options?: ModelApiVariantOptions;
+    /**
+     * Your own prices for this model. Calls on it are priced from these instead of the provider-reported cost or list prices. Missing cache prices use the input price.
+     */
+    pricing?: ModelPricing;
 };
 
 /**
@@ -1058,6 +1266,10 @@ export type UpdateConfiguredModelRequest = {
      */
     output_modalities?: Array<string>;
     api_variant_options?: ModelApiVariantOptions;
+    /**
+     * Your own prices for this model. Omit to keep them, or set to null to remove them.
+     */
+    pricing?: ModelPricing | null;
 };
 
 export type ConfiguredModel = {
@@ -1112,6 +1324,10 @@ export type ConfiguredModel = {
      */
     output_modalities: Array<string>;
     api_variant_options: ModelApiVariantOptions;
+    /**
+     * Your own prices for this model, when set.
+     */
+    pricing?: ModelPricing;
     created_at: Timestamp;
     updated_at: Timestamp;
     revision_created_at: Timestamp;
@@ -1731,11 +1947,133 @@ export type ResolveAgentConfigToolsRequest = {
     source_format: 'yaml' | 'json';
 };
 
+export type EditAgentConfigsRequest = {
+    targets: Array<AgentConfigEditTarget>;
+    /**
+     * Applied in order.
+     */
+    edits: Array<AgentConfigEdit>;
+    /**
+     * continue keeps going after a failed target; ignore also saves a target's matching edits when others miss; stop skips the targets after the first failure.
+     */
+    on_failed_edit?: 'continue' | 'ignore' | 'stop';
+};
+
+export type AgentConfigEditTarget = ({
+    type: 'profile';
+} & AgentConfigEditProfileTarget) | ({
+    type: 'agent';
+} & AgentConfigEditAgentTarget);
+
+/**
+ * At least one of apply_to_profile and apply_to_instances must be true.
+ */
+export type AgentConfigEditProfileTarget = {
+    type: 'profile';
+    agent_profile_id: AgentProfileId;
+    /**
+     * Edit the profile's own config, which new agents launch with.
+     */
+    apply_to_profile?: boolean;
+    /**
+     * Edit the active top-level agents launched from the profile.
+     */
+    apply_to_instances?: boolean;
+};
+
+export type AgentConfigEditAgentTarget = {
+    type: 'agent';
+    agent_id: AgentId;
+};
+
+/**
+ * JSON Pointer into the config source, such as /instruction or /tools/web_search. Missing or null top-level sections count as empty.
+ */
+export type AgentConfigEditPath = string;
+
+/**
+ * Any JSON value, including null.
+ */
+export type AgentConfigEditValue = unknown | null;
+
+export type AgentConfigEdit = ({
+    type: 'set';
+} & SetAgentConfigEdit) | ({
+    type: 'remove';
+} & RemoveAgentConfigEdit) | ({
+    type: 'add_item';
+} & AddItemAgentConfigEdit) | ({
+    type: 'remove_item';
+} & RemoveItemAgentConfigEdit) | ({
+    type: 'replace_text';
+} & ReplaceTextAgentConfigEdit);
+
+export type SetAgentConfigEdit = {
+    type: 'set';
+    path: AgentConfigEditPath;
+    value: AgentConfigEditValue;
+};
+
+export type RemoveAgentConfigEdit = {
+    type: 'remove';
+    path: AgentConfigEditPath;
+};
+
+/**
+ * Appends value to the list at path unless an equal item is already there.
+ */
+export type AddItemAgentConfigEdit = {
+    type: 'add_item';
+    path: AgentConfigEditPath;
+    value: AgentConfigEditValue;
+};
+
+/**
+ * Removes every item equal to value from the list at path.
+ */
+export type RemoveItemAgentConfigEdit = {
+    type: 'remove_item';
+    path: AgentConfigEditPath;
+    value: AgentConfigEditValue;
+};
+
+/**
+ * Replaces every occurrence of find in the text at path.
+ */
+export type ReplaceTextAgentConfigEdit = {
+    type: 'replace_text';
+    path: AgentConfigEditPath;
+    find: string;
+    replace: string;
+};
+
+export type EditAgentConfigsResponse = {
+    data: Array<AgentConfigEditResult>;
+};
+
+export type AgentConfigEditResult = {
+    target: AgentConfigEditTarget;
+    /**
+     * unchanged also covers targets where no edit matched; skipped means stop skipped the target.
+     */
+    status: 'updated' | 'unchanged' | 'failed' | 'skipped';
+    previous_config_id?: AgentConfigId;
+    current_config_id?: AgentConfigId;
+    current_generation?: number;
+    /**
+     * One entry per request edit, in order. unchanged means the edit was already satisfied; not_applied means it would have changed a target that wasn't saved. Omitted for replayed results, for server errors (the target may have been saved, so retry with the same Idempotency-Key), and for targets that failed or were skipped before all edits ran.
+     */
+    edits?: Array<'applied' | 'unchanged' | 'text_not_found' | 'path_not_found' | 'not_applied'>;
+    code?: ErrorCode;
+    error?: string;
+};
+
 export type ResolvedAgentConfigTools = {
     tools: Array<ResolvedAgentConfigTool>;
 };
 
 export type ResolvedAgentConfigTool = {
+    type?: ToolCallType;
     name: string;
     enabled: boolean;
     permission: ToolPermissionSelection;
@@ -2080,6 +2418,7 @@ export type AgentConfigModel = {
  * Read-only saved compiled configuration, including default tools and derived subagent overrides.
  */
 export type CompiledAgentConfig = {
+    agents?: AgentConfigDefinitionAgents;
     version?: string;
     instruction: string;
     model: CompiledAgentModel;
@@ -2094,6 +2433,7 @@ export type CompiledAgentConfig = {
         [key: string]: CompiledIntegrationCapability;
     };
     git_credentials?: CompiledGitCredentials;
+    code_mode?: CompiledCodeMode;
     skills?: Array<CompiledSkill>;
     memory_stores?: Array<CompiledMemoryStore>;
     subagents?: {
@@ -2142,6 +2482,10 @@ export type CompiledTool = {
     type?: 'built_in' | 'custom';
     permission: ToolPermissionSelection;
     deferred?: boolean;
+    /**
+     * The tool's own code mode setting. Absent follows the agent default.
+     */
+    code_mode?: boolean;
     description?: string;
     input_schema?: {
         [key: string]: unknown;
@@ -2162,12 +2506,27 @@ export type CompiledGitCredentials = {
     read_only?: boolean;
 };
 
+/**
+ * Present when commands started by run_command can call the agent's tools.
+ */
+export type CompiledCodeMode = {
+    enabled: boolean;
+    /**
+     * Present and false when commands can call only the tools that set code_mode to true.
+     */
+    default_allowed?: boolean;
+};
+
 export type CompiledMcpServer = {
     url: string;
     auth?: CompiledMcpAuth;
     default_enabled: boolean;
     permission: ToolPermissionSelection;
     deferred?: boolean;
+    /**
+     * The server's code mode setting. Absent follows the agent default.
+     */
+    code_mode?: boolean;
     tools?: {
         [key: string]: CompiledMcpTool;
     };
@@ -2202,6 +2561,7 @@ export type CompiledMcpTool = {
     enabled?: boolean;
     permission?: ToolPermissionSelection;
     deferred?: boolean;
+    code_mode?: boolean;
 };
 
 export type CompiledSkill = {
@@ -2281,6 +2641,10 @@ export type AgentConfigGeneratedSource = {
 export type CreateAgentProfileRequest = {
     name: ResourceName;
     config: AgentConfigId;
+    /**
+     * Budgets for the new profile, created atomically with it, one per interval. Requires organization management permission. Replay never adds budgets.
+     */
+    budgets?: Array<BudgetAttachment>;
 };
 
 export type UpdateAgentProfileRequest = {
@@ -2536,6 +2900,10 @@ export type CreateAgentRequest = ({
      * Integration-owned conversation subscriptions attached atomically with launch and initial input. Requires project management permission. Subscriptions alone preserve the pinned config. Launch replay never adds or restores subscriptions.
      */
     subscriptions?: Array<IntegrationSubscriptionAttachment>;
+    /**
+     * Budgets for the new agent, created atomically with launch, one per interval. Requires organization management permission. Launch replay never adds budgets.
+     */
+    budgets?: Array<BudgetAttachment>;
     /**
      * Additional integration interaction handlers, keyed by immutable integration name with empty object values. Slack and Discord handlers require an assigned conversation and accept empty runtime args. Adding a handler does not assign a conversation. Existing entries win unchanged. Requires project management permission.
      */
@@ -3007,13 +3375,18 @@ export type ToolCallState = 'awaiting_authorization' | 'awaiting_permission' | '
 export type ToolCallOutcome = 'succeeded' | 'failed' | 'denied' | 'canceled';
 
 /**
- * A model-emitted tool call together with its current lifecycle state.
+ * A tool call together with its current lifecycle state. Calls the model emits have caller model; calls a run_command process makes with `omnarad call` have caller program, a parent_tool_call_id naming that run_command call, and never enter the model's context.
  */
 export type ToolCall = {
     id: ToolCallId;
     agent_id: AgentId;
     turn_id: AgentTurnId;
     provider_call_id: string;
+    caller: ToolCallCaller;
+    /**
+     * The run_command call whose process made this call. Present only when caller is program.
+     */
+    parent_tool_call_id?: ToolCallId;
     name: string;
     input: ToolInput;
     type: ToolCallType;
@@ -3046,6 +3419,10 @@ export type ToolCallUpdate = {
      * The top-level agent in the emitting agent's tree. Equals agent_id for a top-level agent.
      */
     root_agent_id: AgentId;
+    /**
+     * The run_command call whose process made this call with `omnarad call`. Present on event stream frames for program calls.
+     */
+    parent_tool_call_id?: ToolCallId;
     state: ToolCallState;
     /**
      * The tool name. Present when a custom tool call becomes ready.
@@ -3060,6 +3437,11 @@ export type ToolCallUpdate = {
      */
     interaction_update?: AgentInteractionUpdate;
 };
+
+/**
+ * Who made the call. model is the agent's model; program is a run_command process using `omnarad call`.
+ */
+export type ToolCallCaller = 'model' | 'program';
 
 export type AgentInteractionUpdate = {
     id: AgentInteractionId;
@@ -3084,7 +3466,10 @@ export type SubmitToolCallResultRequest = {
 };
 
 export type ToolResult = {
-    event_id: AgentEventId;
+    /**
+     * The agent event that records the result. Absent for a call with caller program: its result goes to the command that made it and never becomes an agent event.
+     */
+    event_id?: AgentEventId;
     agent_id: AgentId;
     tool_call_id: ToolCallId;
     outcome: ToolCallOutcome;
@@ -3608,9 +3993,13 @@ export type AgentInteraction = {
     destination?: AgentInteractionDestination;
     presentation_receipt?: InteractionPresentationReceipt;
     /**
-     * The agent input that resolved the interaction — the submitted response, the content input that superseded it, or the cancel control input. Absent on open interactions and on resolutions without an attributed input. The input's actor_id attributes the resolution.
+     * The agent input that canceled the interaction — the content input that superseded it, or the cancel control input. Absent on open interactions and on resolutions that were answered directly. Present only when the interaction was canceled or superseded.
      */
     resolved_by_input_id?: AgentInputId;
+    /**
+     * The actor who resolved the interaction. Present on resolved interactions; absent on open or canceled interactions.
+     */
+    resolved_by_actor_id?: ActorId;
     created_at: Timestamp;
     resolved_at?: Timestamp;
 };
@@ -4011,6 +4400,10 @@ export type ListSecretGrantsResponse = {
 
 export type CreateOrganizationRequest = {
     name: ResourceName;
+    /**
+     * Budgets for the new organization, created atomically with it, one per interval. Replay never adds budgets.
+     */
+    budgets?: Array<BudgetAttachment>;
 };
 
 export type CreateOrganizationResponse = {
@@ -4187,7 +4580,7 @@ export type CreateMachinePoolRequest = CreateMachinePoolRequestBase & ({
     max_machine_cpu: number;
     max_machine_memory_mb: number;
 } | {
-    provider: 'boxd' | 'createos' | 'daytona' | 'e2b' | 'superserve';
+    provider: 'boxd' | 'createos' | 'daytona' | 'e2b' | 'novita' | 'superserve';
     max_total_cpu: number;
     max_total_memory_mb: number;
     max_machine_cpu: number;
@@ -5220,6 +5613,10 @@ export type BootstrapDaemonResponse = {
 
 export type CreateProjectRequest = {
     name: ResourceName;
+    /**
+     * Budgets for the new project, created atomically with it, one per interval. Replay never adds budgets.
+     */
+    budgets?: Array<BudgetAttachment>;
 };
 
 export type UpdateProjectRequest = {
@@ -5310,10 +5707,108 @@ export type OrgOverviewAgentProfileReference = {
     agent_count: number;
 };
 
+export type BudgetId = string;
+
+export type BudgetScopeType = 'org' | 'project' | 'profile' | 'agent';
+
+export type OrgBudgetScope = {
+    type: 'org';
+};
+
+export type ProjectBudgetScope = {
+    type: 'project';
+    project_id: ProjectId;
+};
+
+/**
+ * Counts the profile's top-level agents and their subagents.
+ */
+export type AgentProfileBudgetScope = {
+    type: 'profile';
+    project_id: ProjectId;
+    agent_profile_id: AgentProfileId;
+};
+
+/**
+ * Counts a top-level agent and its subagents.
+ */
+export type AgentBudgetScope = {
+    type: 'agent';
+    project_id: ProjectId;
+    agent_id: AgentId;
+};
+
+export type BudgetScope = ({
+    type: 'org';
+} & OrgBudgetScope) | ({
+    type: 'project';
+} & ProjectBudgetScope) | ({
+    type: 'profile';
+} & AgentProfileBudgetScope) | ({
+    type: 'agent';
+} & AgentBudgetScope);
+
+export type BudgetAttachment = {
+    /**
+     * How often the budget resets.
+     */
+    interval: BudgetInterval;
+    /**
+     * Spend limit in US dollars for each interval.
+     */
+    amount_usd: BudgetAmount;
+};
+
+/**
+ * How often spend resets, in UTC: day at midnight, week on Monday, month on the 1st. lifetime never resets and counts spend recorded since budgets became available.
+ */
+export type BudgetInterval = 'day' | 'week' | 'month' | 'lifetime';
+
+/**
+ * Amount in USD as a positive decimal string.
+ */
+export type BudgetAmount = string;
+
+export type BudgetUsage = {
+    /**
+     * Model spend in USD in the current interval. Each call counts the model's own pricing when set, otherwise the provider-reported cost, otherwise a list-price estimate. Calls that could not be priced contribute nothing.
+     */
+    amount_usd: string;
+};
+
+export type Budget = {
+    id: BudgetId;
+    org_id: OrganizationId;
+    scope: BudgetScope;
+    interval: BudgetInterval;
+    amount_usd: BudgetAmount;
+    /**
+     * Spend in the current interval. Populated when the budget is returned by the list or get endpoint.
+     */
+    usage?: BudgetUsage;
+    created_at: string;
+    updated_at: string;
+};
+
+export type CreateBudgetRequest = {
+    scope: BudgetScope;
+    interval: BudgetInterval;
+    amount_usd: BudgetAmount;
+};
+
+export type UpdateBudgetRequest = {
+    amount_usd: BudgetAmount;
+};
+
+export type ListBudgetsResponse = {
+    data: Array<Budget>;
+    next_cursor: string | null;
+};
+
 export type UsageTimeseriesInterval = 'hour' | 'day' | 'week' | 'month';
 
 /**
- * `sum_tokens` is input plus output tokens. `sum_cost` is provider-reported cost in USD. `count_model_calls` counts model calls that recorded usage.
+ * `sum_tokens` is input plus output tokens. `sum_cost` is cost in USD: the model's own pricing when set, otherwise the provider-reported cost, otherwise a list-price estimate; calls that could not be priced contribute nothing. `count_model_calls` counts model calls that recorded usage.
  */
 export type UsageTimeseriesMetric = 'sum_tokens' | 'sum_input_tokens' | 'sum_output_tokens' | 'sum_cost' | 'count_model_calls';
 
@@ -5398,6 +5893,11 @@ export type UsageCostTotals = {
      */
     provider_reported_usd: string;
     model_calls_with_reported_cost: number;
+    /**
+     * Decimal sum in USD of the cost Omnara counts for each tallied model call: the model's own pricing when set, otherwise the provider-reported cost, otherwise a list-price estimate. Calls that could not be priced contribute nothing; compare model_calls_with_effective_cost against model_calls to see how complete the figure is.
+     */
+    effective_usd: string;
+    model_calls_with_effective_cost: number;
 };
 
 export type UsageTotals = {
@@ -5538,7 +6038,7 @@ export type GitHubIntegrationSettings = {
     /**
      * Let agents push code
      *
-     * Git credentials can push and open or approve pull requests. Off by default: read-only.
+     * Allows Git and gh writes unless the agent sets read_only. Off by default; built-in PR tools work without this.
      */
     code_write?: boolean;
 };
@@ -5669,7 +6169,7 @@ export type ConfigureIntegrationRequest = {
 export type IntegrationCapabilityDefinition = {
     description?: string;
     /**
-     * Static argument schema for this operation or interaction handler. Shipped integration tools accept action arguments and use the conversation assigned at launch; execution fails if no conversation is assigned. Shipped interaction handlers use the assigned conversation and accept empty arguments.
+     * Static argument schema for this operation or interaction handler. Shipped integration tools accept action arguments and, except standalone tools, use one of the agent's conversations; execution fails if it has none. Shipped interaction handlers use the assigned conversation and accept empty arguments.
      */
     input_schema: {
         [key: string]: unknown;
@@ -5801,6 +6301,11 @@ export type UsageExcludeProjectIds = Array<ProjectId>;
  * Idempotency key for replay-safe mutating requests.
  */
 export type IdempotencyKey = string;
+
+/**
+ * W3C Trace Context `traceparent` of the calling span. In the `otel` trace variant, the turn this request's input opens is exported as part of that trace, with its `invoke_agent` span a child of the calling span. A malformed value is ignored.
+ */
+export type TraceParent = string;
 
 /**
  * Maximum number of items to return in one page.
@@ -6223,6 +6728,434 @@ export type UpdateEventWebhookResponses = {
 };
 
 export type UpdateEventWebhookResponse = UpdateEventWebhookResponses[keyof UpdateEventWebhookResponses];
+
+export type ListOrgOtelExportersData = {
+    body?: never;
+    path: {
+        orgID: OrganizationId;
+    };
+    query?: {
+        /**
+         * Maximum number of items to return in one page.
+         */
+        limit?: number;
+        /**
+         * Opaque pagination cursor from a previous response's next_cursor. Omit for the first page.
+         */
+        cursor?: string;
+    };
+    url: '/orgs/{orgID}/otel-exporters';
+};
+
+export type ListOrgOtelExportersErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type ListOrgOtelExportersError = ListOrgOtelExportersErrors[keyof ListOrgOtelExportersErrors];
+
+export type ListOrgOtelExportersResponses = {
+    /**
+     * Exporters across the caller's readable projects.
+     */
+    200: ListOtelExportersResponse;
+};
+
+export type ListOrgOtelExportersResponse = ListOrgOtelExportersResponses[keyof ListOrgOtelExportersResponses];
+
+export type ListOtelExportersData = {
+    body?: never;
+    path: {
+        orgID: OrganizationId;
+        projectID: ProjectId;
+    };
+    query?: {
+        /**
+         * Maximum number of items to return in one page.
+         */
+        limit?: number;
+        /**
+         * Opaque pagination cursor from a previous response's next_cursor. Omit for the first page.
+         */
+        cursor?: string;
+    };
+    url: '/orgs/{orgID}/projects/{projectID}/otel-exporters';
+};
+
+export type ListOtelExportersErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type ListOtelExportersError = ListOtelExportersErrors[keyof ListOtelExportersErrors];
+
+export type ListOtelExportersResponses = {
+    /**
+     * The project's exporters.
+     */
+    200: ListOtelExportersResponse;
+};
+
+export type ListOtelExportersResponse2 = ListOtelExportersResponses[keyof ListOtelExportersResponses];
+
+export type CreateOtelExporterData = {
+    body: CreateOtelExporterRequest;
+    path: {
+        orgID: OrganizationId;
+        projectID: ProjectId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/projects/{projectID}/otel-exporters';
+};
+
+export type CreateOtelExporterErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type CreateOtelExporterError = CreateOtelExporterErrors[keyof CreateOtelExporterErrors];
+
+export type CreateOtelExporterResponses = {
+    /**
+     * Exporter created.
+     */
+    201: OtelExporter;
+};
+
+export type CreateOtelExporterResponse = CreateOtelExporterResponses[keyof CreateOtelExporterResponses];
+
+export type DeleteOtelExporterData = {
+    body?: never;
+    path: {
+        orgID: OrganizationId;
+        projectID: ProjectId;
+        exporterID: OtelExporterId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/projects/{projectID}/otel-exporters/{exporterID}';
+};
+
+export type DeleteOtelExporterErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type DeleteOtelExporterError = DeleteOtelExporterErrors[keyof DeleteOtelExporterErrors];
+
+export type DeleteOtelExporterResponses = {
+    /**
+     * Exporter deleted.
+     */
+    204: void;
+};
+
+export type DeleteOtelExporterResponse = DeleteOtelExporterResponses[keyof DeleteOtelExporterResponses];
+
+export type GetOtelExporterData = {
+    body?: never;
+    path: {
+        orgID: OrganizationId;
+        projectID: ProjectId;
+        exporterID: OtelExporterId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/projects/{projectID}/otel-exporters/{exporterID}';
+};
+
+export type GetOtelExporterErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type GetOtelExporterError = GetOtelExporterErrors[keyof GetOtelExporterErrors];
+
+export type GetOtelExporterResponses = {
+    /**
+     * The exporter.
+     */
+    200: OtelExporter;
+};
+
+export type GetOtelExporterResponse = GetOtelExporterResponses[keyof GetOtelExporterResponses];
+
+export type UpdateOtelExporterData = {
+    body: UpdateOtelExporterRequest;
+    path: {
+        orgID: OrganizationId;
+        projectID: ProjectId;
+        exporterID: OtelExporterId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/projects/{projectID}/otel-exporters/{exporterID}';
+};
+
+export type UpdateOtelExporterErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type UpdateOtelExporterError = UpdateOtelExporterErrors[keyof UpdateOtelExporterErrors];
+
+export type UpdateOtelExporterResponses = {
+    /**
+     * Exporter updated.
+     */
+    200: OtelExporter;
+};
+
+export type UpdateOtelExporterResponse = UpdateOtelExporterResponses[keyof UpdateOtelExporterResponses];
 
 export type ListPersonalAccessTokensData = {
     body?: never;
@@ -7144,6 +8077,357 @@ export type GetOrgOverviewResponses = {
 };
 
 export type GetOrgOverviewResponse = GetOrgOverviewResponses[keyof GetOrgOverviewResponses];
+
+export type ListBudgetsData = {
+    body?: never;
+    path: {
+        orgID: OrganizationId;
+    };
+    query?: {
+        scope_type?: BudgetScopeType;
+        project_id?: ProjectId;
+        agent_profile_id?: AgentProfileId;
+        agent_id?: AgentId;
+        /**
+         * Maximum number of items to return in one page.
+         */
+        limit?: number;
+        /**
+         * Opaque pagination cursor from a previous response's next_cursor. Omit for the first page.
+         */
+        cursor?: string;
+    };
+    url: '/orgs/{orgID}/budgets';
+};
+
+export type ListBudgetsErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type ListBudgetsError = ListBudgetsErrors[keyof ListBudgetsErrors];
+
+export type ListBudgetsResponses = {
+    /**
+     * Budgets matching the requested scope.
+     */
+    200: ListBudgetsResponse;
+};
+
+export type ListBudgetsResponse2 = ListBudgetsResponses[keyof ListBudgetsResponses];
+
+export type CreateBudgetData = {
+    body: CreateBudgetRequest;
+    path: {
+        orgID: OrganizationId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/budgets';
+};
+
+export type CreateBudgetErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type CreateBudgetError = CreateBudgetErrors[keyof CreateBudgetErrors];
+
+export type CreateBudgetResponses = {
+    /**
+     * Budget created.
+     */
+    201: Budget;
+};
+
+export type CreateBudgetResponse = CreateBudgetResponses[keyof CreateBudgetResponses];
+
+export type DeleteBudgetData = {
+    body?: never;
+    path: {
+        orgID: OrganizationId;
+        budgetID: BudgetId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/budgets/{budgetID}';
+};
+
+export type DeleteBudgetErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type DeleteBudgetError = DeleteBudgetErrors[keyof DeleteBudgetErrors];
+
+export type DeleteBudgetResponses = {
+    /**
+     * Budget deleted.
+     */
+    204: void;
+};
+
+export type DeleteBudgetResponse = DeleteBudgetResponses[keyof DeleteBudgetResponses];
+
+export type GetBudgetData = {
+    body?: never;
+    path: {
+        orgID: OrganizationId;
+        budgetID: BudgetId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/budgets/{budgetID}';
+};
+
+export type GetBudgetErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type GetBudgetError = GetBudgetErrors[keyof GetBudgetErrors];
+
+export type GetBudgetResponses = {
+    /**
+     * The budget.
+     */
+    200: Budget;
+};
+
+export type GetBudgetResponse = GetBudgetResponses[keyof GetBudgetResponses];
+
+export type UpdateBudgetData = {
+    body: UpdateBudgetRequest;
+    path: {
+        orgID: OrganizationId;
+        budgetID: BudgetId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/budgets/{budgetID}';
+};
+
+export type UpdateBudgetErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type UpdateBudgetError = UpdateBudgetErrors[keyof UpdateBudgetErrors];
+
+export type UpdateBudgetResponses = {
+    /**
+     * Budget updated.
+     */
+    200: Budget;
+};
+
+export type UpdateBudgetResponse = UpdateBudgetResponses[keyof UpdateBudgetResponses];
 
 export type GetOrgUsageData = {
     body?: never;
@@ -11869,6 +13153,82 @@ export type ResolveAgentConfigToolsResponses = {
 
 export type ResolveAgentConfigToolsResponse = ResolveAgentConfigToolsResponses[keyof ResolveAgentConfigToolsResponses];
 
+export type EditAgentConfigsData = {
+    body: EditAgentConfigsRequest;
+    headers?: {
+        /**
+         * Idempotency key for replay-safe mutating requests.
+         */
+        'Idempotency-Key'?: string;
+    };
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: OrganizationId;
+        /**
+         * Project ID (proj_...).
+         */
+        projectID: ProjectId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/projects/{projectID}/agent-configs/edit';
+};
+
+export type EditAgentConfigsErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type EditAgentConfigsError = EditAgentConfigsErrors[keyof EditAgentConfigsErrors];
+
+export type EditAgentConfigsResponses = {
+    /**
+     * One result per target.
+     */
+    200: EditAgentConfigsResponse;
+};
+
+export type EditAgentConfigsResponse2 = EditAgentConfigsResponses[keyof EditAgentConfigsResponses];
+
 export type CreateAgentConfigData = {
     body: CreateAgentConfigRequest;
     path: {
@@ -13731,6 +15091,10 @@ export type CreateAgentData = {
          * Idempotency key for replay-safe mutating requests.
          */
         'Idempotency-Key'?: string;
+        /**
+         * W3C Trace Context `traceparent` of the calling span. In the `otel` trace variant, the turn this request's input opens is exported as part of that trace, with its `invoke_agent` span a child of the calling span. A malformed value is ignored.
+         */
+        traceparent?: string;
     };
     path: {
         /**
@@ -14134,6 +15498,10 @@ export type CreateAgentInputData = {
          * Idempotency key for replay-safe mutating requests.
          */
         'Idempotency-Key'?: string;
+        /**
+         * W3C Trace Context `traceparent` of the calling span. In the `otel` trace variant, the turn this request's input opens is exported as part of that trace, with its `invoke_agent` span a child of the calling span. A malformed value is ignored.
+         */
+        traceparent?: string;
     };
     path: {
         /**
@@ -14326,6 +15694,10 @@ export type ListToolCallsData = {
     query?: {
         state?: ToolCallState;
         type?: ToolCallType;
+        /**
+         * Return only the calls a run_command call's process made with `omnarad call`, by that run_command call's ID.
+         */
+        parent_tool_call_id?: ToolCallId;
         /**
          * Also return tool calls from this agent's subagents at every depth. Each row's agent_id says which agent made the call.
          */
@@ -14725,6 +16097,89 @@ export type ListTurnEventsResponses = {
 };
 
 export type ListTurnEventsResponse2 = ListTurnEventsResponses[keyof ListTurnEventsResponses];
+
+export type GetTurnTraceData = {
+    body?: never;
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: string;
+        /**
+         * Project ID (proj_...).
+         */
+        projectID: string;
+        /**
+         * Agent ID (agt_...).
+         */
+        agentID: string;
+        /**
+         * Turn ID (trn_...).
+         */
+        turnID: string;
+    };
+    query?: {
+        /**
+         * Adds the attributes one tracing backend reads for fields the shared conventions do not cover. Defaults to otel, which adds none.
+         */
+        variant?: OtelTraceVariant;
+    };
+    url: '/orgs/{orgID}/projects/{projectID}/agents/{agentID}/turns/{turnID}/trace';
+};
+
+export type GetTurnTraceErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type GetTurnTraceError = GetTurnTraceErrors[keyof GetTurnTraceErrors];
+
+export type GetTurnTraceResponses = {
+    /**
+     * The turn's trace.
+     */
+    200: OtelTrace;
+};
+
+export type GetTurnTraceResponse = GetTurnTraceResponses[keyof GetTurnTraceResponses];
 
 export type ListEventsData = {
     body?: never;

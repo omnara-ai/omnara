@@ -126,15 +126,19 @@ func (r toolImplementationRegistry) Lookup(name string) (toolImplementation, boo
 	return implementation, ok
 }
 
-func toolImplementationFor(name string) (toolImplementation, bool, error) {
+func toolImplementationFor(toolType, name string) (toolImplementation, bool, error) {
+	if toolType == toolcatalog.ToolTypeMCP {
+		implementation, ok := mcpToolImplementation(name)
+		return implementation, ok, nil
+	}
+	if toolType != toolcatalog.ToolTypeBuiltIn {
+		return toolImplementation{}, false, nil
+	}
 	registry, err := loadBuiltInToolImplementations()
 	if err != nil {
 		return toolImplementation{}, false, err
 	}
 	if implementation, ok := integrationToolImplementation(name); ok {
-		return implementation, true, nil
-	}
-	if implementation, ok := mcpToolImplementation(name); ok {
 		return implementation, true, nil
 	}
 	implementation, ok := registry.Lookup(name)
@@ -302,13 +306,13 @@ func builtInToolRegistrations() []toolRegistration {
 			name:                   toolcatalog.ToolNameReadAgent,
 			semanticInputValidator: validateReadAgentInput,
 			handler:                toolHandler{Transactional: readAgent},
-			permissionModes:        commonPermissionModeHandlers(genericPermissionChallenge),
+			permissionModes:        commonPermissionModeHandlers(agentTargetPermissionChallenge),
 		},
 		{
 			name:                   toolcatalog.ToolNameSendAgentMessage,
 			semanticInputValidator: validateSendAgentMessageInput,
 			handler:                toolHandler{Transactional: sendAgentMessage},
-			permissionModes:        commonPermissionModeHandlers(genericPermissionChallenge),
+			permissionModes:        commonPermissionModeHandlers(agentTargetPermissionChallenge),
 		},
 		{
 			name:                   toolcatalog.ToolNameStopAgent,
@@ -320,10 +324,9 @@ func builtInToolRegistrations() []toolRegistration {
 			permissionModes: commonPermissionModeHandlers(genericPermissionChallenge),
 		},
 		{
-			name:                   toolcatalog.ToolNameListAgents,
-			semanticInputValidator: validateListAgentsInput,
-			handler:                toolHandler{Transactional: listAgents},
-			permissionModes:        commonPermissionModeHandlers(genericPermissionChallenge),
+			name:            toolcatalog.ToolNameListAgents,
+			handler:         toolHandler{Transactional: listAgents},
+			permissionModes: commonPermissionModeHandlers(listAgentsPermissionChallenge),
 		},
 		{
 			name:                   toolcatalog.ToolNameGetCurrentTime,

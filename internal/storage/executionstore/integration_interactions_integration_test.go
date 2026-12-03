@@ -642,8 +642,7 @@ func TestIntegrationInteractionsCaptureUsesLockedCurrentSelectionWithoutIntegrat
 	require.NoError(t, f.store.pool.QueryRow(f.ctx, `
 SELECT actor.provider, actor.provider_tenant_id, actor.provider_user_id
 FROM agent_interactions interaction
-JOIN agent_inputs input ON input.id=interaction.resolved_by_input_id
-JOIN actors actor ON actor.id=input.actor_id
+JOIN actors actor ON actor.id=interaction.resolved_by_actor_id
 WHERE interaction.id=$1`, interaction.ID).Scan(&provider, &tenant, &sender))
 	require.Equal(t, string(executionstore.ActorProviderIntegration), provider)
 	require.Equal(t, callback.Actor.ProviderTenantID, tenant)
@@ -850,9 +849,10 @@ func TestIntegrationInteractionsConcurrentParticipantsResolveOnce(t *testing.T) 
 		f.process.AgentID,
 		question.ID,
 	).Scan(&responses))
-	require.Equal(t, 1, responses)
+	require.Equal(t, 0, responses)
 	record := f.read(t, question.ID)
 	require.Equal(t, executionstore.AgentInteractionStateResolved, record.State)
+	require.NotEqual(t, uuid.Nil, record.ResolvedByActorID)
 	_, err = f.store.Execution().
 		RecordInteractionPresentationReceipt(f.ctx, receiptForIntegrationInteraction(t, record))
 	require.NoError(t, err, "a confirmed send may arrive after either terminal state")

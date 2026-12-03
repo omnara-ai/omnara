@@ -3,6 +3,23 @@
 import * as z from 'zod';
 
 /**
+ * Additional agents in this project that a top-level agent can list, read, or message. Its own direct subagents are always in scope for those tools when enabled.
+ */
+export const zAgentConfigDefinitionAgents = z.object({
+    all_project_agents: z.boolean().optional(),
+    agent_ids: z.array(z.string().regex(/^agt_[a-z2-7]{25}[aeimquy4]$/)).max(100).optional(),
+    agent_profile_ids: z.array(z.string().regex(/^aprf_[a-z2-7]{25}[aeimquy4]$/)).max(100).optional()
+});
+
+/**
+ * Code mode lets commands started by run_command call the agent's tools with `omnarad call <tool> '<json input>'`; results go to the command, not to the model. The tools that support this are MCP tools, custom tools, storage_read, storage_list, storage_search, web_search, web_fetch and integration read tools. Commands can call each of them unless `default_allowed` or the tool's own `code_mode` setting says otherwise. A call to a custom tool waits for the result its runner submits, even after the command that made it times out, disconnects or exits. Code mode is independent of `deferred` and never changes which tools the model can call or load. A subagent keeps the setting of the config it is built from.
+ */
+export const zAgentConfigDefinitionCodeMode = z.object({
+    default_allowed: z.boolean().nullish(),
+    enabled: z.boolean()
+});
+
+/**
  * Integration whose git credentials the agent's machines use.
  */
 export const zAgentConfigDefinitionGitCredentials = z.object({
@@ -53,6 +70,7 @@ export const zAgentConfigDefinitionToolPermission = z.object({
 });
 
 export const zAgentConfigDefinitionMcpTool = z.object({
+    code_mode: z.boolean().nullish(),
     deferred: z.boolean().nullish(),
     enabled: z.boolean().nullish(),
     permission: zAgentConfigDefinitionToolPermission.optional()
@@ -60,6 +78,7 @@ export const zAgentConfigDefinitionMcpTool = z.object({
 
 export const zAgentConfigDefinitionMcpServer = z.object({
     auth: zAgentConfigDefinitionMcpAuth.optional(),
+    code_mode: z.boolean().nullish(),
     default_enabled: z.boolean().nullish(),
     deferred: z.boolean().optional(),
     permission: zAgentConfigDefinitionToolPermission.optional(),
@@ -70,6 +89,7 @@ export const zAgentConfigDefinitionMcpServer = z.object({
 export const zAgentConfigDefinitionMcpServers = z.record(z.string(), zAgentConfigDefinitionMcpServer).nullable();
 
 export const zAgentConfigDefinitionTool = z.object({
+    code_mode: z.boolean().nullish(),
     deferred: z.boolean().optional(),
     description: z.string().min(1).optional(),
     enabled: z.boolean().nullish(),
@@ -183,6 +203,8 @@ export const zAgentConfigDefinitionMemoryStores = z.array(zAgentConfigDefinition
  * An agent config as a JSON object. This schema is the source of truth for agent configs: the server compiles YAML and JSON configs against it.
  */
 export const zAgentConfigDefinition = z.object({
+    agents: zAgentConfigDefinitionAgents.optional(),
+    code_mode: zAgentConfigDefinitionCodeMode.optional(),
     git_credentials: zAgentConfigDefinitionGitCredentials.optional(),
     instruction: z.string().min(1).regex(/\S/),
     interaction_handlers: zAgentConfigDefinitionInteractionHandlers.optional(),
@@ -202,6 +224,7 @@ export const zAgentConfigDefinition = z.object({
  * The parts of an agent config definition that determine its effective tools. Other fields are ignored.
  */
 export const zAgentConfigToolsDefinition = z.looseObject({
+    agents: zAgentConfigDefinitionAgents.optional(),
     git_credentials: zAgentConfigDefinitionGitCredentials.optional(),
     interaction_handlers: zAgentConfigDefinitionInteractionHandlers.optional(),
     machine_sources: zAgentConfigDefinitionMachineSources.optional(),
@@ -280,7 +303,9 @@ export const zErrorCode = z.enum([
     'daemon_runtime_unregistered',
     'validation_failed',
     'csrf_check_failed',
-    'authentication_unavailable'
+    'authentication_unavailable',
+    'machine_token_not_injected',
+    'edit_conflict'
 ]);
 
 /**
@@ -364,6 +389,58 @@ export const zEventWebhookEventType = z.enum([
     'context_checkpoint',
     'tool_call_update'
 ]);
+
+export const zOtelExporterId = z.string().regex(/^otx_[a-z2-7]{26}$/);
+
+/**
+ * Which backend-specific attributes are added on top of the GenAI semantic conventions. otel adds none.
+ */
+export const zOtelTraceVariant = z.enum([
+    'otel',
+    'langfuse',
+    'braintrust',
+    'langsmith'
+]);
+
+/**
+ * OTLP/HTTP request body encoding. protobuf sends application/x-protobuf and is accepted by every OTLP/HTTP endpoint; json sends application/json and is available for the otel and langfuse variants only.
+ */
+export const zOtelExporterEncoding = z.enum(['protobuf', 'json']);
+
+/**
+ * An OTLP ExportTraceServiceRequest in its JSON encoding. Field names follow the OTLP specification.
+ */
+export const zOtelTrace = z.object({
+    resourceSpans: z.array(z.record(z.string(), z.unknown()))
+});
+
+/**
+ * How the exporter authenticates to the endpoint: none, Authorization Bearer token, a custom API key header named by auth_options.header_name, or HTTP Basic auth with auth_options.username and the secret password.
+ */
+export const zOtelExporterAuthKind = z.enum([
+    'none',
+    'bearer_token',
+    'api_key_header',
+    'basic'
+]);
+
+/**
+ * Non-secret authentication settings. Must be empty for none and bearer_token. With api_key_header, set {"header_name":"..."}. With basic, set {"username":"..."} (for Langfuse, use the public key).
+ */
+export const zOtelExporterAuthOptions = z.object({
+    header_name: z.string().min(1).optional(),
+    username: z.string().min(1).max(1024).optional()
+});
+
+/**
+ * Plain request headers sent with every export, by header name. Values are stored and returned as plain text, so Authorization is not accepted here; use auth_kind or secret_headers for credentials.
+ */
+export const zOtelExporterHeaders = z.record(z.string(), z.string().min(1).max(8192));
+
+/**
+ * Percentage of turns exported. The decision is made once per turn, so a trace is exported whole or not at all.
+ */
+export const zOtelExporterSamplePercent = z.number().gte(0).lte(100);
 
 export const zCronTriggerId = z.string().regex(/^cron_[a-z2-7]{26}$/);
 
@@ -469,6 +546,16 @@ export const zModelCatalog = z.object({
     error: z.string().optional()
 });
 
+/**
+ * Your own prices in USD per million tokens, as exact decimal strings, named like genai-prices catalog entries. Missing cache prices use the input price.
+ */
+export const zModelPricing = z.object({
+    input_mtok: z.string().max(31).regex(/^(0|[1-9][0-9]*)(\.[0-9]{1,15})?$/),
+    cache_read_mtok: z.string().max(31).regex(/^(0|[1-9][0-9]*)(\.[0-9]{1,15})?$/).optional(),
+    cache_write_mtok: z.string().max(31).regex(/^(0|[1-9][0-9]*)(\.[0-9]{1,15})?$/).optional(),
+    output_mtok: z.string().max(31).regex(/^(0|[1-9][0-9]*)(\.[0-9]{1,15})?$/)
+});
+
 export const zCreateConfiguredModelRequest = z.object({
     name: zResourceName,
     provider_model_slug: z.string().min(1),
@@ -482,7 +569,8 @@ export const zCreateConfiguredModelRequest = z.object({
     supported_reasoning_efforts: z.array(z.string()).optional(),
     input_modalities: z.array(z.string()).optional(),
     output_modalities: z.array(z.string()).optional(),
-    api_variant_options: zModelApiVariantOptions.optional()
+    api_variant_options: zModelApiVariantOptions.optional(),
+    pricing: zModelPricing.optional()
 });
 
 /**
@@ -501,7 +589,8 @@ export const zUpdateConfiguredModelRequest = z.object({
     supported_reasoning_efforts: z.array(z.string()).optional(),
     input_modalities: z.array(z.string()).optional(),
     output_modalities: z.array(z.string()).optional(),
-    api_variant_options: zModelApiVariantOptions.optional()
+    api_variant_options: zModelApiVariantOptions.optional(),
+    pricing: zModelPricing.nullish()
 });
 
 /**
@@ -604,6 +693,57 @@ export const zEventWebhook = z.object({
 
 export const zListEventWebhooksResponse = z.object({
     data: z.array(zEventWebhook),
+    next_cursor: z.string().nullable()
+});
+
+/**
+ * Extra request headers whose values come from generic secrets available to the project, by header name. Prefer auth_kind and credential_secret_id for primary endpoint credentials.
+ */
+export const zOtelExporterSecretHeaders = z.record(z.string(), zSecretId);
+
+export const zCreateOtelExporterRequest = z.object({
+    endpoint: z.string().min(1).max(2048),
+    variant: zOtelTraceVariant.optional(),
+    encoding: zOtelExporterEncoding.optional().default('protobuf'),
+    auth_kind: zOtelExporterAuthKind.optional().default('none'),
+    auth_options: zOtelExporterAuthOptions.optional(),
+    credential_secret_id: zSecretId.optional(),
+    headers: zOtelExporterHeaders.optional(),
+    secret_headers: zOtelExporterSecretHeaders.optional(),
+    sample_percent: zOtelExporterSamplePercent.optional().default(100)
+});
+
+export const zUpdateOtelExporterRequest = z.object({
+    endpoint: z.string().min(1).max(2048).optional(),
+    variant: zOtelTraceVariant.optional(),
+    encoding: zOtelExporterEncoding.optional(),
+    auth_kind: zOtelExporterAuthKind.optional(),
+    auth_options: zOtelExporterAuthOptions.optional(),
+    credential_secret_id: zSecretId.nullish(),
+    headers: zOtelExporterHeaders.optional(),
+    secret_headers: zOtelExporterSecretHeaders.optional(),
+    sample_percent: zOtelExporterSamplePercent.optional()
+});
+
+export const zOtelExporter = z.object({
+    id: zOtelExporterId,
+    org_id: zOrganizationId,
+    project_id: zProjectId,
+    endpoint: z.string().min(1).max(2048),
+    variant: zOtelTraceVariant,
+    encoding: zOtelExporterEncoding,
+    auth_kind: zOtelExporterAuthKind,
+    auth_options: zOtelExporterAuthOptions,
+    credential_secret_id: zSecretId.optional(),
+    headers: zOtelExporterHeaders,
+    secret_headers: zOtelExporterSecretHeaders,
+    sample_percent: zOtelExporterSamplePercent,
+    created_at: z.iso.datetime({ offset: true }),
+    updated_at: z.iso.datetime({ offset: true })
+});
+
+export const zListOtelExportersResponse = z.object({
+    data: z.array(zOtelExporter),
     next_cursor: z.string().nullable()
 });
 
@@ -721,6 +861,7 @@ export const zConfiguredModel = z.object({
     input_modalities: z.array(z.string()),
     output_modalities: z.array(z.string()),
     api_variant_options: zModelApiVariantOptions,
+    pricing: zModelPricing.optional(),
     created_at: zTimestamp,
     updated_at: zTimestamp,
     revision_created_at: zTimestamp
@@ -1047,6 +1188,119 @@ export const zResolveAgentConfigToolsRequest = z.object({
 });
 
 /**
+ * At least one of apply_to_profile and apply_to_instances must be true.
+ */
+export const zAgentConfigEditProfileTarget = z.object({
+    type: z.enum(['profile']),
+    agent_profile_id: zAgentProfileId,
+    apply_to_profile: z.boolean().optional().default(true),
+    apply_to_instances: z.boolean().optional().default(false)
+});
+
+export const zAgentConfigEditAgentTarget = z.object({
+    type: z.enum(['agent']),
+    agent_id: zAgentId
+});
+
+export const zAgentConfigEditTarget = z.discriminatedUnion('type', [
+    zAgentConfigEditProfileTarget.extend({ type: z.literal('profile') }),
+    zAgentConfigEditAgentTarget.extend({ type: z.literal('agent') })
+]);
+
+/**
+ * JSON Pointer into the config source, such as /instruction or /tools/web_search. Missing or null top-level sections count as empty.
+ */
+export const zAgentConfigEditPath = z.string().min(2).max(1024).regex(/^\//);
+
+/**
+ * Any JSON value, including null.
+ */
+export const zAgentConfigEditValue = z.unknown().nullable();
+
+export const zSetAgentConfigEdit = z.object({
+    type: z.enum(['set']),
+    path: zAgentConfigEditPath,
+    value: zAgentConfigEditValue
+});
+
+export const zRemoveAgentConfigEdit = z.object({
+    type: z.enum(['remove']),
+    path: zAgentConfigEditPath
+});
+
+/**
+ * Appends value to the list at path unless an equal item is already there.
+ */
+export const zAddItemAgentConfigEdit = z.object({
+    type: z.enum(['add_item']),
+    path: zAgentConfigEditPath,
+    value: zAgentConfigEditValue
+});
+
+/**
+ * Removes every item equal to value from the list at path.
+ */
+export const zRemoveItemAgentConfigEdit = z.object({
+    type: z.enum(['remove_item']),
+    path: zAgentConfigEditPath,
+    value: zAgentConfigEditValue
+});
+
+/**
+ * Replaces every occurrence of find in the text at path.
+ */
+export const zReplaceTextAgentConfigEdit = z.object({
+    type: z.enum(['replace_text']),
+    path: zAgentConfigEditPath,
+    find: z.string().min(1),
+    replace: z.string()
+});
+
+export const zAgentConfigEdit = z.discriminatedUnion('type', [
+    zSetAgentConfigEdit.extend({ type: z.literal('set') }),
+    zRemoveAgentConfigEdit.extend({ type: z.literal('remove') }),
+    zAddItemAgentConfigEdit.extend({ type: z.literal('add_item') }),
+    zRemoveItemAgentConfigEdit.extend({ type: z.literal('remove_item') }),
+    zReplaceTextAgentConfigEdit.extend({ type: z.literal('replace_text') })
+]);
+
+export const zEditAgentConfigsRequest = z.object({
+    targets: z.array(zAgentConfigEditTarget).min(1).max(500),
+    edits: z.array(zAgentConfigEdit).min(1).max(100),
+    on_failed_edit: z.enum([
+        'continue',
+        'ignore',
+        'stop'
+    ]).optional().default('continue')
+});
+
+export const zAgentConfigEditResult = z.object({
+    target: zAgentConfigEditTarget,
+    status: z.enum([
+        'updated',
+        'unchanged',
+        'failed',
+        'skipped'
+    ]),
+    previous_config_id: zAgentConfigId.optional(),
+    current_config_id: zAgentConfigId.optional(),
+    current_generation: z.int().optional(),
+    edits: z.array(z.enum([
+        'applied',
+        'unchanged',
+        'text_not_found',
+        'path_not_found',
+        'not_applied'
+    ])).optional(),
+    code: zErrorCode.optional(),
+    error: z.string().optional()
+});
+
+export const zEditAgentConfigsResponse = z.object({
+    data: z.array(zAgentConfigEditResult)
+});
+
+/**
  * Agent config source as YAML or JSON text, or, with source_format json, as a JSON object.
  */
 export const zAgentConfigSourceInput = z.union([
@@ -1074,16 +1328,6 @@ export const zUpdateAgentConfigRequest = z.object({
 export const zToolPermissionSelection = z.object({
     mode: z.string(),
     parameters: z.record(z.string(), z.unknown())
-});
-
-export const zResolvedAgentConfigTool = z.object({
-    name: z.string(),
-    enabled: z.boolean(),
-    permission: zToolPermissionSelection
-});
-
-export const zResolvedAgentConfigTools = z.object({
-    tools: z.array(zResolvedAgentConfigTool)
 });
 
 export const zToolPermissionMode = z.object({
@@ -1275,6 +1519,14 @@ export const zCompiledMachineSource = z.object({
     description: z.string().optional()
 });
 
+/**
+ * Present when commands started by run_command can call the agent's tools.
+ */
+export const zCompiledCodeMode = z.object({
+    enabled: z.boolean(),
+    default_allowed: z.boolean().optional()
+});
+
 export const zCompiledMcpAuthBearer = z.object({
     type: z.enum(['bearer']),
     secret_id: zSecretId
@@ -1301,7 +1553,8 @@ export const zCompiledMcpAuth = z.discriminatedUnion('type', [
 export const zCompiledMcpTool = z.object({
     enabled: z.boolean().optional(),
     permission: zToolPermissionSelection.optional(),
-    deferred: z.boolean().optional()
+    deferred: z.boolean().optional(),
+    code_mode: z.boolean().optional()
 });
 
 export const zCompiledMcpServer = z.object({
@@ -1310,6 +1563,7 @@ export const zCompiledMcpServer = z.object({
     default_enabled: z.boolean(),
     permission: zToolPermissionSelection,
     deferred: z.boolean().optional(),
+    code_mode: z.boolean().optional(),
     tools: z.record(z.string(), zCompiledMcpTool).optional()
 });
 
@@ -1368,11 +1622,6 @@ export const zAgentConfigSummary = z.object({
 
 export const zAgentConfigGeneratedSource = z.object({
     source: z.string()
-});
-
-export const zCreateAgentProfileRequest = z.object({
-    name: zResourceName,
-    config: zAgentConfigId
 });
 
 export const zUpdateAgentProfileRequest = z.object({
@@ -1748,6 +1997,17 @@ export const zToolCallType = z.enum([
     'mcp'
 ]);
 
+export const zResolvedAgentConfigTool = z.object({
+    type: zToolCallType.optional(),
+    name: z.string(),
+    enabled: z.boolean(),
+    permission: zToolPermissionSelection
+});
+
+export const zResolvedAgentConfigTools = z.object({
+    tools: z.array(zResolvedAgentConfigTool)
+});
+
 export const zModelToolCallContentBlock = z.object({
     type: z.enum(['tool_call']),
     tool_call_id: zToolCallId,
@@ -1788,13 +2048,20 @@ export const zToolCallOutcome = z.enum([
 ]);
 
 /**
- * A model-emitted tool call together with its current lifecycle state.
+ * Who made the call. model is the agent's model; program is a run_command process using `omnarad call`.
+ */
+export const zToolCallCaller = z.enum(['model', 'program']);
+
+/**
+ * A tool call together with its current lifecycle state. Calls the model emits have caller model; calls a run_command process makes with `omnarad call` have caller program, a parent_tool_call_id naming that run_command call, and never enter the model's context.
  */
 export const zToolCall = z.object({
     id: zToolCallId,
     agent_id: zAgentId,
     turn_id: zAgentTurnId,
     provider_call_id: z.string(),
+    caller: zToolCallCaller,
+    parent_tool_call_id: zToolCallId.optional(),
     name: z.string(),
     input: zToolInput,
     type: zToolCallType,
@@ -1815,7 +2082,7 @@ export const zSubmitToolCallResultRequest = z.object({
 });
 
 export const zToolResult = z.object({
-    event_id: zAgentEventId,
+    event_id: zAgentEventId.optional(),
     agent_id: zAgentId,
     tool_call_id: zToolCallId,
     outcome: zToolCallOutcome,
@@ -2149,6 +2416,7 @@ export const zToolCallUpdate = z.object({
     agent_profile_id: zAgentProfileId.nullable(),
     parent_agent_id: zAgentId.nullable(),
     root_agent_id: zAgentId,
+    parent_tool_call_id: zToolCallId.optional(),
     state: zToolCallState,
     name: z.string().optional(),
     input: zToolInput.optional(),
@@ -2432,10 +2700,6 @@ export const zSecretGrant = z.object({
     created_at: zTimestamp
 });
 
-export const zCreateOrganizationRequest = z.object({
-    name: zResourceName
-});
-
 export const zOrganization = z.object({
     id: zOrganizationId,
     name: zResourceName,
@@ -2602,6 +2866,7 @@ export const zCreateMachinePoolRequest = zCreateMachinePoolRequestBase.and(z.uni
             'createos',
             'daytona',
             'e2b',
+            'novita',
             'superserve'
         ]),
         max_total_cpu: z.int().min(-2147483648, { error: 'Invalid value: Expected int32 to be >= -2147483648' }).max(2147483647, { error: 'Invalid value: Expected int32 to be <= 2147483647' }),
@@ -3061,10 +3326,6 @@ export const zBootstrapDaemonResponse = z.object({
     machine_id: zMachineId
 });
 
-export const zCreateProjectRequest = z.object({
-    name: zResourceName
-});
-
 export const zUpdateProjectRequest = z.object({
     name: zResourceName
 });
@@ -3135,6 +3396,115 @@ export const zOrgOverviewAgentProfileReference = z.object({
     agent_count: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' })
 });
 
+export const zBudgetId = z.string().regex(/^bdg_[a-z2-7]{26}$/);
+
+export const zBudgetScopeType = z.enum([
+    'org',
+    'project',
+    'profile',
+    'agent'
+]);
+
+export const zOrgBudgetScope = z.object({
+    type: z.enum(['org'])
+});
+
+export const zProjectBudgetScope = z.object({
+    type: z.enum(['project']),
+    project_id: zProjectId
+});
+
+/**
+ * Counts the profile's top-level agents and their subagents.
+ */
+export const zAgentProfileBudgetScope = z.object({
+    type: z.enum(['profile']),
+    project_id: zProjectId,
+    agent_profile_id: zAgentProfileId
+});
+
+/**
+ * Counts a top-level agent and its subagents.
+ */
+export const zAgentBudgetScope = z.object({
+    type: z.enum(['agent']),
+    project_id: zProjectId,
+    agent_id: zAgentId
+});
+
+export const zBudgetScope = z.discriminatedUnion('type', [
+    zOrgBudgetScope.extend({ type: z.literal('org') }),
+    zProjectBudgetScope.extend({ type: z.literal('project') }),
+    zAgentProfileBudgetScope.extend({ type: z.literal('profile') }),
+    zAgentBudgetScope.extend({ type: z.literal('agent') })
+]);
+
+/**
+ * How often spend resets, in UTC: day at midnight, week on Monday, month on the 1st. lifetime never resets and counts spend recorded since budgets became available.
+ */
+export const zBudgetInterval = z.enum([
+    'day',
+    'week',
+    'month',
+    'lifetime'
+]);
+
+/**
+ * Amount in USD as a positive decimal string.
+ */
+export const zBudgetAmount = z.string().regex(/^(0|[1-9][0-9]{0,14})(\.[0-9]{1,15})?$/);
+
+export const zBudgetAttachment = z.object({
+    interval: zBudgetInterval,
+    amount_usd: zBudgetAmount
+});
+
+export const zCreateAgentProfileRequest = z.object({
+    name: zResourceName,
+    config: zAgentConfigId,
+    budgets: z.array(zBudgetAttachment).max(4).optional()
+});
+
+export const zCreateOrganizationRequest = z.object({
+    name: zResourceName,
+    budgets: z.array(zBudgetAttachment).max(4).optional()
+});
+
+export const zCreateProjectRequest = z.object({
+    name: zResourceName,
+    budgets: z.array(zBudgetAttachment).max(4).optional()
+});
+
+export const zBudgetUsage = z.object({
+    amount_usd: z.string().regex(/^(0|[1-9][0-9]*)(\.[0-9]+)?$/)
+});
+
+export const zBudget = z.object({
+    id: zBudgetId,
+    org_id: zOrganizationId,
+    scope: zBudgetScope,
+    interval: zBudgetInterval,
+    amount_usd: zBudgetAmount,
+    usage: zBudgetUsage.optional(),
+    created_at: z.iso.datetime({ offset: true }),
+    updated_at: z.iso.datetime({ offset: true })
+});
+
+export const zCreateBudgetRequest = z.object({
+    scope: zBudgetScope,
+    interval: zBudgetInterval,
+    amount_usd: zBudgetAmount
+});
+
+export const zUpdateBudgetRequest = z.object({
+    amount_usd: zBudgetAmount
+});
+
+export const zListBudgetsResponse = z.object({
+    data: z.array(zBudget),
+    next_cursor: z.string().nullable()
+});
+
 export const zUsageTimeseriesInterval = z.enum([
     'hour',
     'day',
@@ -3143,7 +3513,7 @@ export const zUsageTimeseriesInterval = z.enum([
 ]);
 
 /**
- * `sum_tokens` is input plus output tokens. `sum_cost` is provider-reported cost in USD. `count_model_calls` counts model calls that recorded usage.
+ * `sum_tokens` is input plus output tokens. `sum_cost` is cost in USD: the model's own pricing when set, otherwise the provider-reported cost, otherwise a list-price estimate; calls that could not be priced contribute nothing. `count_model_calls` counts model calls that recorded usage.
  */
 export const zUsageTimeseriesMetric = z.enum([
     'sum_tokens',
@@ -3185,7 +3555,9 @@ export const zUsageTokenTotals = z.object({
 
 export const zUsageCostTotals = z.object({
     provider_reported_usd: z.string().regex(/^(0|[1-9][0-9]*)(\.[0-9]+)?$/),
-    model_calls_with_reported_cost: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' })
+    model_calls_with_reported_cost: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
+    effective_usd: z.string().regex(/^(0|[1-9][0-9]*)(\.[0-9]+)?$/),
+    model_calls_with_effective_cost: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' })
 });
 
 export const zUsageTotals = z.object({
@@ -3352,6 +3724,7 @@ export const zCompiledTool = z.object({
     type: z.enum(['built_in', 'custom']).optional(),
     permission: zToolPermissionSelection,
     deferred: z.boolean().optional(),
+    code_mode: z.boolean().optional(),
     description: z.string().optional(),
     input_schema: z.record(z.string(), z.unknown()).optional()
 });
@@ -3478,6 +3851,7 @@ export const zCompiledGitCredentials = z.object({
  * Read-only saved compiled configuration, including default tools and derived subagent overrides.
  */
 export const zCompiledAgentConfig = z.object({
+    agents: zAgentConfigDefinitionAgents.optional(),
     version: z.string().optional(),
     instruction: z.string(),
     model: zCompiledAgentModel,
@@ -3486,6 +3860,7 @@ export const zCompiledAgentConfig = z.object({
     mcp: z.record(z.string(), zCompiledMcpServer).optional(),
     interaction_handlers: z.record(z.string(), zCompiledIntegrationCapability).optional(),
     git_credentials: zCompiledGitCredentials.optional(),
+    code_mode: zCompiledCodeMode.optional(),
     skills: z.array(zCompiledSkill).optional(),
     memory_stores: z.array(zCompiledMemoryStore).optional(),
     subagents: z.record(z.string(), zCompiledSubagent).optional(),
@@ -3634,6 +4009,7 @@ export const zAgentInteraction = z.object({
     destination: zAgentInteractionDestination.optional(),
     presentation_receipt: zInteractionPresentationReceipt.optional(),
     resolved_by_input_id: zAgentInputId.optional(),
+    resolved_by_actor_id: zActorId.optional(),
     created_at: zTimestamp,
     resolved_at: zTimestamp.optional()
 });
@@ -3673,7 +4049,8 @@ export const zCreateAgentRequest = z.intersection(z.union([
     name: zAgentName.optional(),
     message: z.string().optional(),
     tools: z.record(z.string(), zAgentConfigDefinitionTool).optional(),
-    subscriptions: z.array(zIntegrationSubscriptionAttachment).max(100).optional(),
+    subscriptions: z.array(zIntegrationSubscriptionAttachment).max(16).optional(),
+    budgets: z.array(zBudgetAttachment).max(4).optional(),
     interaction_handlers: z.record(z.string(), zAgentConfigDefinitionInteractionHandler).optional(),
     initial_input: zAgentLaunchInitialInput.optional()
 }));
@@ -3790,6 +4167,11 @@ export const zUsageExcludeProjectIds = z.array(zProjectId).min(1).max(100);
  * Idempotency key for replay-safe mutating requests.
  */
 export const zIdempotencyKey = z.string().min(1).max(255);
+
+/**
+ * W3C Trace Context `traceparent` of the calling span. In the `otel` trace variant, the turn this request's input opens is exported as part of that trace, with its `invoke_agent` span a child of the calling span. A malformed value is ignored.
+ */
+export const zTraceParent = z.string();
 
 /**
  * Maximum number of items to return in one page.
@@ -3929,6 +4311,82 @@ export const zUpdateEventWebhookPath = z.object({
  */
 export const zUpdateEventWebhookResponse = zEventWebhook;
 
+export const zListOrgOtelExportersPath = z.object({
+    orgID: zOrganizationId
+});
+
+export const zListOrgOtelExportersQuery = z.object({
+    limit: z.int().gte(1).lte(100).optional().default(50),
+    cursor: z.string().max(1024).optional()
+});
+
+/**
+ * Exporters across the caller's readable projects.
+ */
+export const zListOrgOtelExportersResponse = zListOtelExportersResponse;
+
+export const zListOtelExportersPath = z.object({
+    orgID: zOrganizationId,
+    projectID: zProjectId
+});
+
+export const zListOtelExportersQuery = z.object({
+    limit: z.int().gte(1).lte(100).optional().default(50),
+    cursor: z.string().max(1024).optional()
+});
+
+/**
+ * The project's exporters.
+ */
+export const zListOtelExportersResponse2 = zListOtelExportersResponse;
+
+export const zCreateOtelExporterBody = zCreateOtelExporterRequest;
+
+export const zCreateOtelExporterPath = z.object({
+    orgID: zOrganizationId,
+    projectID: zProjectId
+});
+
+/**
+ * Exporter created.
+ */
+export const zCreateOtelExporterResponse = zOtelExporter;
+
+export const zDeleteOtelExporterPath = z.object({
+    orgID: zOrganizationId,
+    projectID: zProjectId,
+    exporterID: zOtelExporterId
+});
+
+/**
+ * Exporter deleted.
+ */
+export const zDeleteOtelExporterResponse = z.void();
+
+export const zGetOtelExporterPath = z.object({
+    orgID: zOrganizationId,
+    projectID: zProjectId,
+    exporterID: zOtelExporterId
+});
+
+/**
+ * The exporter.
+ */
+export const zGetOtelExporterResponse = zOtelExporter;
+
+export const zUpdateOtelExporterBody = zUpdateOtelExporterRequest;
+
+export const zUpdateOtelExporterPath = z.object({
+    orgID: zOrganizationId,
+    projectID: zProjectId,
+    exporterID: zOtelExporterId
+});
+
+/**
+ * Exporter updated.
+ */
+export const zUpdateOtelExporterResponse = zOtelExporter;
+
 export const zListPersonalAccessTokensQuery = z.object({
     limit: z.int().gte(1).lte(100).optional().default(50),
     cursor: z.string().max(1024).optional()
@@ -4053,6 +4511,67 @@ export const zGetOrgOverviewPath = z.object({
  * Overview data for the organization.
  */
 export const zGetOrgOverviewResponse = zOrgOverviewResponse;
+
+export const zListBudgetsPath = z.object({
+    orgID: zOrganizationId
+});
+
+export const zListBudgetsQuery = z.object({
+    scope_type: zBudgetScopeType.optional(),
+    project_id: zProjectId.optional(),
+    agent_profile_id: zAgentProfileId.optional(),
+    agent_id: zAgentId.optional(),
+    limit: z.int().gte(1).lte(100).optional().default(50),
+    cursor: z.string().max(1024).optional()
+});
+
+/**
+ * Budgets matching the requested scope.
+ */
+export const zListBudgetsResponse2 = zListBudgetsResponse;
+
+export const zCreateBudgetBody = zCreateBudgetRequest;
+
+export const zCreateBudgetPath = z.object({
+    orgID: zOrganizationId
+});
+
+/**
+ * Budget created.
+ */
+export const zCreateBudgetResponse = zBudget;
+
+export const zDeleteBudgetPath = z.object({
+    orgID: zOrganizationId,
+    budgetID: zBudgetId
+});
+
+/**
+ * Budget deleted.
+ */
+export const zDeleteBudgetResponse = z.void();
+
+export const zGetBudgetPath = z.object({
+    orgID: zOrganizationId,
+    budgetID: zBudgetId
+});
+
+/**
+ * The budget.
+ */
+export const zGetBudgetResponse = zBudget;
+
+export const zUpdateBudgetBody = zUpdateBudgetRequest;
+
+export const zUpdateBudgetPath = z.object({
+    orgID: zOrganizationId,
+    budgetID: zBudgetId
+});
+
+/**
+ * Budget updated.
+ */
+export const zUpdateBudgetResponse = zBudget;
 
 export const zGetOrgUsagePath = z.object({
     orgID: zOrganizationId
@@ -4843,6 +5362,22 @@ export const zResolveAgentConfigToolsPath = z.object({
  */
 export const zResolveAgentConfigToolsResponse = zResolvedAgentConfigTools;
 
+export const zEditAgentConfigsBody = zEditAgentConfigsRequest;
+
+export const zEditAgentConfigsHeaders = z.object({
+    'Idempotency-Key': z.string().min(1).max(255).optional()
+});
+
+export const zEditAgentConfigsPath = z.object({
+    orgID: zOrganizationId,
+    projectID: zProjectId
+});
+
+/**
+ * One result per target.
+ */
+export const zEditAgentConfigsResponse2 = zEditAgentConfigsResponse;
+
 export const zCreateAgentConfigBody = zCreateAgentConfigRequest;
 
 export const zCreateAgentConfigPath = z.object({
@@ -5163,7 +5698,8 @@ export const zListAgentsResponse2 = zListAgentsResponse;
 export const zCreateAgentBody = zCreateAgentRequest;
 
 export const zCreateAgentHeaders = z.object({
-    'Idempotency-Key': z.string().min(1).max(255).optional()
+    'Idempotency-Key': z.string().min(1).max(255).optional(),
+    traceparent: z.string().optional()
 });
 
 export const zCreateAgentPath = z.object({
@@ -5235,7 +5771,8 @@ export const zUpdateAgentConfigResponse2 = zUpdateAgentConfigResponse;
 export const zCreateAgentInputBody = zCreateAgentInputRequest;
 
 export const zCreateAgentInputHeaders = z.object({
-    'Idempotency-Key': z.string().min(1).max(255).optional()
+    'Idempotency-Key': z.string().min(1).max(255).optional(),
+    traceparent: z.string().optional()
 });
 
 export const zCreateAgentInputPath = z.object({
@@ -5283,6 +5820,7 @@ export const zListToolCallsPath = z.object({
 export const zListToolCallsQuery = z.object({
     state: zToolCallState.optional(),
     type: zToolCallType.optional(),
+    parent_tool_call_id: zToolCallId.optional(),
     include_subagents: z.boolean().optional(),
     limit: z.int().gte(1).lte(100).optional().default(50),
     cursor: z.string().max(1024).optional()
@@ -5351,6 +5889,22 @@ export const zListTurnEventsQuery = z.object({
  * Turn events.
  */
 export const zListTurnEventsResponse2 = zListTurnEventsResponse;
+
+export const zGetTurnTracePath = z.object({
+    orgID: z.string().regex(/^org_[a-z2-7]{26}$/),
+    projectID: z.string().regex(/^proj_[a-z2-7]{26}$/),
+    agentID: z.string().regex(/^agt_[a-z2-7]{26}$/),
+    turnID: z.string().regex(/^trn_[a-z2-7]{26}$/)
+});
+
+export const zGetTurnTraceQuery = z.object({
+    variant: zOtelTraceVariant.optional()
+});
+
+/**
+ * The turn's trace.
+ */
+export const zGetTurnTraceResponse = zOtelTrace;
 
 export const zListEventsPath = z.object({
     orgID: z.string().regex(/^org_[a-z2-7]{26}$/),

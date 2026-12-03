@@ -85,12 +85,17 @@ machine_sources:
     machine_cpu: 4
     machine_memory_mb: 2048
     machine_provider_options_overlay: {image: custom}
+agents:
+  all_project_agents: true
+  agent_ids: [agt_aaaaaaaaaaaaaaaaaaaaaaaaae]
+  agent_profile_ids: [aprf_aaaaaaaaaaaaaaaaaaaaaaaaai]
 tools:
   run_command: {permission: {mode: always_ask}}
-  web_fetch: {enabled: false}
+  web_fetch: {enabled: false, code_mode: true}
   lookup_order:
     type: custom
     description: Look up an <order>.
+    code_mode: true
     input_schema: {type: object, properties: {id: {type: string}}}
   int__engineering-team__post_message: {deferred: true}
 mcp:
@@ -99,13 +104,15 @@ mcp:
     default_enabled: false
     permission: {mode: always_allow}
     deferred: true
+    code_mode: true
     auth: {type: sigv4, secret_id: `+secretID+`, service: execute-api, region: us-east-1}
-    tools: {search: {enabled: true, permission: {mode: always_allow}, deferred: false}}
+    tools: {search: {enabled: true, permission: {mode: always_allow}, deferred: false, code_mode: false}}
   search:
     url: https://example.com/search
 interaction_handlers:
   engineering-team: {}
 git_credentials: {integration: reviews, repository_ids: [123], read_only: true}
+code_mode: {enabled: true, default_allowed: false}
 skills: [`+testMachineSourcePublicID(t, publicid.KindSkill, "test-skill")+`]
 subagents:
   helper:
@@ -147,9 +154,11 @@ memory_stores:
 		wantPrefix string
 	}{
 		{
-			name:      "authored",
-			compiled:  authored.Compiled,
-			wantTools: []string{"int__engineering-team__post_message", "lookup_order", "run_command", "web_fetch"},
+			name:     "authored",
+			compiled: authored.Compiled,
+			wantTools: []string{
+				"int__engineering-team__post_message", "lookup_order", "run_command", "web_fetch",
+			},
 			wantPrefix: "version: v1\ninstruction: |-\n  Help the user.\n  Be concise.\nmodel:\n" +
 				"  provider_config: openai-prod\n  name: gpt-test\n  context_window_tokens: 1000000\n",
 		},

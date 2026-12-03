@@ -2,10 +2,10 @@ package agentconfig
 
 import (
 	"fmt"
-	"github.com/google/uuid"
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/stretchr/testify/require"
 )
@@ -160,21 +160,6 @@ tools:
 			want: "requires at least one entry under subagents",
 		},
 		{
-			name: "custom tool named like a subagent tool",
-			extra: `
-tools:
-  list_agents:
-    type: custom
-    description: mine
-    input_schema:
-      type: object
-subagents:
-  fork:
-    type: self
-`,
-			want: "collides with a built-in tool",
-		},
-		{
 			name: "max_subagents without subagents",
 			extra: `
 max_subagents: 3
@@ -194,8 +179,28 @@ max_subagents: 3
 	}
 }
 
+func TestSelfSubagentInheritsCustomOverridesAtDepthLimit(t *testing.T) {
+	names := []string{"spawn_agent", "list_interaction_handlers", "set_interaction_handler", "list_github_repositories"}
+	source := "subagents: {fork: {type: self}}\ntools:\n"
+	for _, name := range names {
+		source += "  " + name + ": {type: custom, description: External, input_schema: {type: object}}\n"
+	}
+	result, err := Compile(SourceFormatYAML, []byte(validAgentSource(source)), CompileOptions{})
+	require.NoError(t, err)
+	child := SubagentCompiledFrom(result.Compiled, result.Compiled.Subagents["fork"],
+		SubagentDepth{Depth: MaxSubagentDepth})
+	require.Empty(t, child.Subagents)
+	for _, name := range names {
+		require.Equal(t, toolcatalog.ToolTypeCustom, child.Tools[name].Type, name)
+	}
+}
+
 func TestSubagentCompiledFromStripsSpawningFromSelfForks(t *testing.T) {
 	result, err := Compile(SourceFormatYAML, []byte(validAgentSource(`
+agents:
+  all_project_agents: true
+  agent_ids: [agt_aaaaaaaaaaaaaaaaaaaaaaaaae]
+  agent_profile_ids: [aprf_aaaaaaaaaaaaaaaaaaaaaaaaae]
 tools:
   run_command: {}
   spawn_agent:
@@ -216,6 +221,8 @@ max_subagents: 2
 	}
 	base := result.Compiled
 	child := SubagentCompiledFrom(base, base.Subagents["fork"], SubagentDepth{Depth: 1})
+	require.True(t, base.Agents.HasPeers())
+	require.Nil(t, child.Agents)
 	if child.Subagents != nil || child.MaxSubagents != nil {
 		t.Fatalf("self fork kept subagents: %+v", child)
 	}
@@ -238,6 +245,7 @@ max_subagents: 2
 	deeper := SubagentCompiledFrom(
 		base, SubagentCompiled{Type: SubagentTypeProfile}, SubagentDepth{MaxDepth: &maxDepth, Depth: 1},
 	)
+	require.Nil(t, deeper.Agents)
 	if deeper.Subagents == nil || deeper.MaxDepth == nil || *deeper.MaxDepth != 2 || deeper.Model != base.Model {
 		t.Fatalf("children below the depth limit keep subagents and carry max_depth: %+v", deeper)
 	}

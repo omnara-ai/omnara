@@ -113,7 +113,7 @@ func (b Builder) Build(ctx context.Context, input BuildInput) (Bundle, error) {
 		return Bundle{}, err
 	}
 	var catalogSkills []skillstore.SkillRecord
-	if HasTool(toolSpecs, toolcatalog.ToolNameSkill) {
+	if hasBuiltInTool(toolSpecs, toolcatalog.ToolNameSkill) {
 		if b.Skills == nil {
 			return Bundle{}, fmt.Errorf("modelcontext skill store is required")
 		}
@@ -164,6 +164,7 @@ func (b Builder) Build(ctx context.Context, input BuildInput) (Bundle, error) {
 			ModelCallContextID:  toolCall.ModelCallContextID.String(),
 			ProviderCallID:      toolCall.ProviderCallID,
 			Name:                toolCall.Name,
+			Type:                toolCall.Type,
 			Input:               toolCall.Input,
 			Outcome:             toolCall.Outcome,
 			ContentParts:        parts,
@@ -182,12 +183,13 @@ func (b Builder) Build(ctx context.Context, input BuildInput) (Bundle, error) {
 }
 
 func HasTool(specs []ToolSpec, name string) bool {
-	for _, spec := range specs {
-		if spec.Name == name {
-			return true
-		}
-	}
-	return false
+	_, ok := ToolSpecByName(specs, name)
+	return ok
+}
+
+func hasBuiltInTool(specs []ToolSpec, name string) bool {
+	spec, ok := ToolSpecByName(specs, name)
+	return ok && spec.Type == toolcatalog.ToolTypeBuiltIn
 }
 
 func defaultSystemPromptForContract(
@@ -196,7 +198,7 @@ func defaultSystemPromptForContract(
 	skills []skillstore.SkillRecord,
 ) string {
 	parts := []string{DefaultSystemPrompt()}
-	if guidance := capabilityGuidance(toolSpecs, contract.GitCredentials != nil); guidance != "" {
+	if guidance := capabilityGuidance(toolSpecs, contract); guidance != "" {
 		parts = append(parts, guidance)
 	}
 	if instruction := strings.TrimSpace(contract.Instruction); instruction != "" {

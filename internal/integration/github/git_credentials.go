@@ -118,7 +118,7 @@ func (c *Client) InstallationGitCredentials(
 		RepositoryIDs []int64           `json:"repository_ids,omitempty"`
 	}{map[string]string{
 		"contents": permission, "pull_requests": permission, "metadata": "read",
-		"checks": "read", "statuses": "read", "actions": "read", "issues": "read",
+		"checks": "read", "statuses": "read", "actions": "read", "issues": permission,
 	}, repositoryIDs}
 	path := "/app/installations/" + strconv.FormatInt(c.installationID, 10)
 	_, err = c.doJSON(ctx, http.MethodPost, path+"/access_tokens", jwt, input, &result, false)

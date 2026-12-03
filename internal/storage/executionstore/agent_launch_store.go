@@ -39,7 +39,12 @@ type LaunchAgentInput struct {
 	Subagent                *SubagentLaunch
 	InitialInput            *LaunchInitialInput
 	Subscriptions           []integrationstore.IntegrationSubscriptionAttachment
-	admission               *launchAdmission
+	Budgets                 []identitystore.BudgetAttachment
+	// TraceParent is the W3C traceparent of the launching request. The turn the
+	// initial input opens joins that trace.
+	TraceParent           string
+	admission             *launchAdmission
+	spawnSourceToolCallID uuid.UUID
 }
 
 type LaunchAgentResult struct {
@@ -347,6 +352,11 @@ func (s *Store) launchAgentTx(
 	if _, err := integrationstore.RegisterIntegrationSubscriptionsTx(ctx, tx, subscriptions); err != nil {
 		return LaunchAgentResult{}, err
 	}
+	if err := identitystore.CreateBudgetsTx(ctx, tx, identitystore.CreateBudgetInput{
+		OrgID: project.OrgID, ProjectID: &input.ProjectID, AgentID: &agent.ID,
+	}, input.Budgets); err != nil {
+		return LaunchAgentResult{}, err
+	}
 
 	result.MCPConnections, err = createAgentMCPConnectionsTx(
 		ctx,
@@ -583,7 +593,7 @@ func createAgentMCPConnectionsTx(
 	}
 	out := make([]MCPConnectionRecord, 0, len(servers))
 	for _, server := range servers {
-		configHash, err := mcpServerConfigHash(server)
+		configHash, err := MCPServerConfigHash(server)
 		if err != nil {
 			return nil, fmt.Errorf("hash mcp server %q config: %w", server.ServerKey, err)
 		}

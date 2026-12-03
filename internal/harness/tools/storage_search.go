@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,6 +25,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/textutil"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
+	"github.com/omnara-ai/omnara/internal/tooloutput"
 )
 
 const searchLineBytes = 256
@@ -175,6 +177,11 @@ func runStorageSearchAsync(ctx context.Context, call asyncToolContext) (asyncPha
 		}
 		err = call.Executor.Store.Memories().VisitSearchStores(searchCtx, call.Turn.ProjectID, call.Turn.AgentID,
 			input.Path, func(store memorystore.SearchStore) error {
+				if runtime.GOOS == "windows" {
+					visited, err := output.searchStoreContents(searchCtx, store)
+					searched = searched || visited
+					return err
+				}
 				root, err := store.Root.Open(".")
 				if err != nil {
 					return err
@@ -212,7 +219,7 @@ func runStorageSearchAsync(ctx context.Context, call asyncToolContext) (asyncPha
 		if output.result.IncompleteReason == "" {
 			output.result.IncompleteReason = "search result limit reached; narrow the search"
 		}
-	} else if errors.Is(err, context.DeadlineExceeded) {
+	} else if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, memorystore.ErrFileTraversalLimit) {
 		output.result.Truncated = true
 		if output.result.IncompleteReason == "" {
 			output.result.IncompleteReason = "search resource limit reached; narrow the search"
@@ -223,26 +230,25 @@ func runStorageSearchAsync(ctx context.Context, call asyncToolContext) (asyncPha
 	return completeFileTool(output.result)
 }
 
-type searchLine struct {
-	Path       string `json:"path"`
-	LineNumber int    `json:"line_number"`
-	EndLine    int    `json:"end_line"`
-	Text       string `json:"text"`
-	IsMatch    bool   `json:"is_match"`
+func (output *searchOutput) searchStoreContents(ctx context.Context, store memorystore.SearchStore) (bool, error) {
+	searched := false
+	input := output.input
+	err := store.VisitContents(ctx, input.Path, input.matcher, func(path string, content []byte) error {
+		// rg treats explicit stdin differently from recursive file search.
+		if strings.ContainsAny(input.Path, "*?") && bytes.IndexByte(content, 0) >= 0 {
+			return nil
+		}
+		searched = true
+		return output.search(ctx, searchSource{path: path, content: content})
+	})
+	return searched, err
 }
 
-type searchFileResult struct {
-	Path  string  `json:"path"`
-	Count *uint64 `json:"count,omitempty"`
-}
+type searchLine = tooloutput.StorageSearchLine
 
-type searchResult struct {
-	Lines            []searchLine       `json:"lines,omitempty"`
-	Files            []searchFileResult `json:"files,omitempty"`
-	MatchCount       int                `json:"match_count"`
-	Truncated        bool               `json:"truncated"`
-	IncompleteReason string             `json:"incomplete_reason,omitempty"`
-}
+type searchFileResult = tooloutput.StorageSearchFile
+
+type searchResult = tooloutput.StorageSearch
 
 type searchOutput struct {
 	input  storageSearchRequest
@@ -265,10 +271,11 @@ func (output *searchOutput) search(ctx context.Context, source searchSource) err
 			_ = os.RemoveAll(view.Name())
 		}()
 	}
-	command, err := newSearchCommand(commandCtx, output.input, source, view)
+	command, cleanup, err := newSearchCommand(commandCtx, output.input, source, view)
 	if err != nil {
 		return fileToolUnavailable(ctx, fileSearchUnavailableMessage, err)
 	}
+	defer cleanup()
 	command.WaitDelay = time.Second
 	command.Env = []string{"LANG=C.UTF-8"}
 	var stderr boundedStderrBuffer
@@ -326,7 +333,7 @@ func newSearchView(stores []searchStore) (_ *os.File, err error) {
 
 func newSearchCommand(
 	ctx context.Context, input storageSearchRequest, source searchSource, view *os.File,
-) (*exec.Cmd, error) {
+) (*exec.Cmd, func(), error) {
 	args := []string{"--no-config", "--no-mmap", "--threads", "1", "--color", "never",
 		"--engine", "default", "--regex-size-limit", "10M", "--dfa-size-limit", "10M", "--encoding", "none"}
 	args = append(args, input.Args...)
@@ -355,15 +362,16 @@ func newSearchCommand(
 	}
 	binary, err := exec.LookPath("rg")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	command := exec.CommandContext(ctx, "omnara-sandbox",
-		append([]string{strconv.Itoa(len(source.stores)), binary}, args...)...)
-	command.ExtraFiles = roots
+	command, cleanup, err := newFileSearchCommand(ctx, binary, args, roots, len(source.stores))
+	if err != nil {
+		return nil, nil, err
+	}
 	if len(source.stores) == 0 {
 		command.Stdin = bytes.NewReader(source.content)
 	}
-	return command, nil
+	return command, cleanup, nil
 }
 
 type searchEvent struct {

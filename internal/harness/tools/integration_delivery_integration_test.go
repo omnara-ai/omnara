@@ -35,6 +35,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 	"github.com/omnara-ai/omnara/internal/testutil/storagefixture"
 	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
+	"github.com/omnara-ai/omnara/internal/testutil/testfs"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/omnara-ai/omnara/internal/toolpermission"
 	"github.com/stretchr/testify/require"
@@ -55,6 +56,7 @@ type integrationToolFixture struct {
 	Now                time.Time
 	WithMCP            bool
 	IntegrationTools   map[string]ToolSpec
+	Machine            executableBindingFixture
 }
 
 func toolsTestUserPrincipal(userID uuid.UUID) identitystore.PrincipalRecord {
@@ -882,6 +884,7 @@ func newIntegrationToolFixtureWithMCP(
 
 type toolFixtureOptions struct {
 	withMCP                bool
+	mcpDeferred            bool
 	withSubagents          bool
 	withMemory             bool
 	memoryReadWrite        bool
@@ -893,6 +896,12 @@ type toolFixtureOptions struct {
 	withToolContext        bool
 	toolContextAddress     integrationstore.ConversationAddress
 	slackPermission        string
+	withMachine            bool
+	machineName            string
+	extraTools             string
+	extraYAML              string
+	// extraMCPServers adds servers after docs in the mcp block, indented as its entries.
+	extraMCPServers string
 }
 
 func newIntegrationToolFixtureWithOptions(
@@ -911,7 +920,7 @@ func newIntegrationToolFixtureWithOptions(
 	}
 	options = append(options, storeOptions...)
 	if fixtureOptions.withMemory {
-		files, err := memorystore.OpenFilesystem(t.TempDir())
+		files, err := memorystore.OpenFilesystem(testfs.TempDir(t))
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = files.Close() })
 		options = append(options, storage.WithMemoryFilesystem(files))
@@ -963,6 +972,11 @@ VALUES ($1, $2, 'Tools Integration Project', $3, $4, $4)
 		install = createGitHubToolIntegration(t, ctx, store, user.ID)
 	} else {
 		install = createSlackToolIntegration(t, ctx, store, user.ID, "chat", label)
+	}
+	var machine executableBindingFixture
+	if fixtureOptions.withMachine {
+		machine = createExecutableBinding(t, ctx, store, user.ID, label, now)
+		fixtureOptions.machineName = machine.DisplayName
 	}
 	profile := createIntegrationToolProfile(t, ctx, store, user.ID, label, fixtureOptions)
 	address := integrationstore.ConversationAddress{Kind: "thread", Ref: "C123:111.222"}
@@ -1067,6 +1081,7 @@ VALUES ($1, $2, 'Tools Integration Project', $3, $4, $4)
 		Now:                now,
 		WithMCP:            withMCP,
 		IntegrationTools:   integrationTools,
+		Machine:            machine,
 	}
 }
 
@@ -1191,7 +1206,9 @@ func (f *integrationToolFixture) recordPendingToolCalls(
 	bindings := make([]executionstore.ToolCallBindingInput, 0, len(calls))
 	for _, call := range calls {
 		toolType := toolcatalog.ToolTypeBuiltIn
-		if toolcatalog.IsMCPRuntimeToolName(call.Name) {
+		if spec, ok := f.IntegrationTools[call.Name]; ok && spec.Type != "" {
+			toolType = spec.Type
+		} else if toolcatalog.IsMCPRuntimeToolName(call.Name) {
 			toolType = toolcatalog.ToolTypeMCP
 		}
 		bindings = append(bindings, executionstore.ToolCallBindingInput{
@@ -1285,14 +1302,19 @@ tools:
 		}
 		for _, operation := range []string{
 			"read", "discussion_comment", "review_comment", "reply", "start_review", "submit_review", "discard_review",
-			"resolve_thread",
+			"resolve_thread", "attach_pull_request", "detach_pull_request", "list_attached_pull_requests",
 		} {
 			sourceYAML += "  int__chat__" + operation + ":\n    permission: {mode: " + permission + "}\n"
 		}
 	}
+	sourceYAML += fixtureOptions.extraTools
 	if fixtureOptions.gitCredentials != "" {
 		sourceYAML += "git_credentials: " + fixtureOptions.gitCredentials + "\n"
 	}
+	if fixtureOptions.machineName != "" {
+		sourceYAML += "machine_sources:\n  - machine_name: " + fixtureOptions.machineName + "\n"
+	}
+	sourceYAML += fixtureOptions.extraYAML
 	if withMCP {
 		sourceYAML += `mcp:
   docs:
@@ -1301,6 +1323,10 @@ tools:
       mode: always_allow
       parameters: {}
 `
+		if fixtureOptions.mcpDeferred {
+			sourceYAML += "    deferred: true\n"
+		}
+		sourceYAML += fixtureOptions.extraMCPServers
 	}
 	if fixtureOptions.withSubagents {
 		sourceYAML += `subagents:

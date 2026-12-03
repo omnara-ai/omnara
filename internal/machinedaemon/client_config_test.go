@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -92,8 +93,11 @@ func TestSanitizedRunnerEnvDoesNotPropagateDaemonCredentials(t *testing.T) {
 		t.Fatalf("sanitized env retained ambient PATH: %q", got)
 	}
 	if !strings.Contains(got, "PATH=/runner/bin:/usr/bin") || !strings.Contains(got, "HOME=/tmp/home") ||
-		!strings.Contains(got, "ComSpec=") || !strings.Contains(got, "OMNARA_HOME=/tmp/home/.omnara") {
+		!strings.Contains(got, "OMNARA_HOME=/tmp/home/.omnara") {
 		t.Fatalf("sanitized env dropped expected baseline vars: %q", got)
+	}
+	if strings.Contains(got, "ComSpec=") != (runtime.GOOS == "windows") {
+		t.Fatalf("sanitized env ComSpec handling on %s: %q", runtime.GOOS, got)
 	}
 	pathCount := 0
 	for _, entry := range env {
@@ -127,7 +131,10 @@ func TestProcessRunnerEnvAppliesConfiguredEnvironment(t *testing.T) {
 		"/bin",
 		map[string]string{"path": "/custom/bin", "APP_ENV": "test", "OMNARA_HOME": "/tmp/home/.omnara"},
 	)
-	const want = "APP_ENV=test\nHOME=/tmp/home\nOMNARA_HOME=/tmp/home/.omnara\nPATH=/custom/bin"
+	want := "APP_ENV=test\nHOME=/tmp/home\nOMNARA_HOME=/tmp/home/.omnara\nPATH=/bin\npath=/custom/bin"
+	if runtime.GOOS == "windows" {
+		want = "APP_ENV=test\nHOME=/tmp/home\nOMNARA_HOME=/tmp/home/.omnara\nPATH=/custom/bin"
+	}
 	if got := strings.Join(env, "\n"); got != want {
 		t.Fatalf("process runner env = %q, want %q", got, want)
 	}

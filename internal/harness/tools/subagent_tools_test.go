@@ -21,6 +21,11 @@ func TestSubagentStorageFailurePreservesInfrastructureError(t *testing.T) {
 }
 
 func TestSubagentToolInputValidation(t *testing.T) {
+	caller := uuid.New()
+	validateListAgentsInput := func(raw json.RawMessage) error {
+		_, err := agentListPage(raw, caller)
+		return err
+	}
 	for _, test := range []struct {
 		name     string
 		validate func(json.RawMessage) error
@@ -40,75 +45,79 @@ func TestSubagentToolInputValidation(t *testing.T) {
 			input:    `{"agent":"fork","task":"x","extra":1}`,
 			wantErr:  "unknown field",
 		},
-		{name: "read ok", validate: validateReadAgentInput, input: `{"agent_id":"agt_abcdefghijklmnopqrstuvwxyz"}`},
+		{name: "read ok", validate: validateReadAgentInput, input: `{"agent_id":"agt_aaaaaaaaaaaaaaaaaaaaaaaaae"}`},
 		{
 			name:     "read ok turns paged",
 			validate: validateReadAgentInput,
-			input:    `{"agent_id":"agt_abcdefghijklmnopqrstuvwxyz","before_turn_sequence":5,"limit":10}`,
+			input:    `{"agent_id":"agt_aaaaaaaaaaaaaaaaaaaaaaaaae","before_turn_sequence":5,"limit":10}`,
 		},
 		{
 			name:     "read ok turn events",
 			validate: validateReadAgentInput,
-			input: `{"agent_id":"agt_abcdefghijklmnopqrstuvwxyz","turn_id":"trn_abcdefghijklmnopqrstuvwxyz",` +
+			input: `{"agent_id":"agt_aaaaaaaaaaaaaaaaaaaaaaaaae","turn_id":"trn_aaaaaaaaaaaaaaaaaaaaaaaaae",` +
 				`"before_sequence":9,"limit":200}`,
 		},
 		{name: "read missing id", validate: validateReadAgentInput, input: `{}`, wantErr: "agent_id is required"},
 		{
 			name:     "read before_sequence without turn",
 			validate: validateReadAgentInput,
-			input:    `{"agent_id":"agt_abcdefghijklmnopqrstuvwxyz","before_sequence":3}`,
+			input:    `{"agent_id":"agt_aaaaaaaaaaaaaaaaaaaaaaaaae","before_sequence":3}`,
 			wantErr:  "requires turn_id",
 		},
 		{
 			name:     "read before_turn_sequence with turn",
 			validate: validateReadAgentInput,
-			input: `{"agent_id":"agt_abcdefghijklmnopqrstuvwxyz","turn_id":"trn_abcdefghijklmnopqrstuvwxyz",` +
+			input: `{"agent_id":"agt_aaaaaaaaaaaaaaaaaaaaaaaaae","turn_id":"trn_aaaaaaaaaaaaaaaaaaaaaaaaae",` +
 				`"before_turn_sequence":3}`,
 			wantErr: "before_turn_sequence",
 		},
 		{
 			name:     "read bad limit",
 			validate: validateReadAgentInput,
-			input:    `{"agent_id":"agt_abcdefghijklmnopqrstuvwxyz","limit":0}`,
+			input:    `{"agent_id":"agt_aaaaaaaaaaaaaaaaaaaaaaaaae","limit":0}`,
 			wantErr:  "limit",
 		},
 		{
 			name:     "read turn limit too high",
 			validate: validateReadAgentInput,
-			input:    `{"agent_id":"agt_abcdefghijklmnopqrstuvwxyz","limit":200}`,
+			input:    `{"agent_id":"agt_aaaaaaaaaaaaaaaaaaaaaaaaae","limit":200}`,
 			wantErr:  "limit",
 		},
 		{
 			name:     "read unknown field",
 			validate: validateReadAgentInput,
-			input:    `{"agent_id":"agt_abcdefghijklmnopqrstuvwxyz","after_sequence":1}`,
+			input:    `{"agent_id":"agt_aaaaaaaaaaaaaaaaaaaaaaaaae","after_sequence":1}`,
 			wantErr:  "unknown field",
 		},
 		{
 			name:     "send ok",
 			validate: validateSendAgentMessageInput,
-			input:    `{"agent_id":"agt_abcdefghijklmnopqrstuvwxyz","message":"hi"}`,
+			input:    `{"agent_id":"agt_aaaaaaaaaaaaaaaaaaaaaaaaae","message":"hi"}`,
 		},
 		{
 			name:     "send extra",
 			validate: validateSendAgentMessageInput,
-			input:    `{"agent_id":"agt_abcdefghijklmnopqrstuvwxyz","message":"hi","interaction_id":"x"}`,
+			input:    `{"agent_id":"agt_aaaaaaaaaaaaaaaaaaaaaaaaae","message":"hi","interaction_id":"x"}`,
 			wantErr:  "unknown field",
 		},
-		{name: "stop ok", validate: validateStopAgentInput, input: `{"agent_id":"agt_abcdefghijklmnopqrstuvwxyz"}`},
+		{name: "stop ok", validate: validateStopAgentInput, input: `{"agent_id":"agt_aaaaaaaaaaaaaaaaaaaaaaaaae"}`},
 		{name: "stop missing", validate: validateStopAgentInput, input: `{}`, wantErr: "agent_id is required"},
 		{
 			name:     "stop archive",
 			validate: validateStopAgentInput,
-			input:    `{"agent_id":"agt_abcdefghijklmnopqrstuvwxyz","archive":true}`,
+			input:    `{"agent_id":"agt_aaaaaaaaaaaaaaaaaaaaaaaaae","archive":true}`,
 		},
 		{
 			name:     "stop archive not boolean",
 			validate: validateStopAgentInput,
-			input:    `{"agent_id":"agt_abcdefghijklmnopqrstuvwxyz","archive":"yes"}`,
+			input:    `{"agent_id":"agt_aaaaaaaaaaaaaaaaaaaaaaaaae","archive":"yes"}`,
 			wantErr:  "archive",
 		},
 		{name: "list ok", validate: validateListAgentsInput, input: `{}`},
+		{name: "list subagents", validate: validateListAgentsInput, input: `{"relation":"subagent","limit":1}`},
+		{name: "list invalid relation", validate: validateListAgentsInput,
+			input: `{"relation":"descendant"}`, wantErr: "relation"},
+		{name: "list null relation", validate: validateListAgentsInput, input: `{"relation":null}`, wantErr: "relation"},
 		{name: "list extra", validate: validateListAgentsInput, input: `{"x":1}`, wantErr: "unknown field"},
 	} {
 		t.Run(test.name, func(t *testing.T) {

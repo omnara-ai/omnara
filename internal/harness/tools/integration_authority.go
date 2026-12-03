@@ -2,8 +2,10 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/agentconfig"
@@ -46,10 +48,6 @@ func (e Executor) resolveIntegrationToolAuthority(
 			errors.New("integration tool model context is unavailable"),
 		)
 	}
-	original, err := e.integrationRuntimeContract(ctx, turn.ProjectID, model.AgentConfigID)
-	if err != nil {
-		return integrationToolAccess{}, err
-	}
 	agent, err := e.Store.Execution().GetAgentInProject(ctx, turn.ProjectID, turn.AgentID)
 	if err != nil {
 		return integrationToolAccess{}, err
@@ -57,12 +55,19 @@ func (e Executor) resolveIntegrationToolAuthority(
 	if agent.State != executionstore.AgentStateActive {
 		return integrationToolAccess{}, integrationToolPreparationFailure(errors.New("agent is inactive"))
 	}
-	current := original
-	if agent.CurrentConfigID != model.AgentConfigID {
+	var original, current agentconfig.RuntimeContract
+	if turn.contract != nil {
+		original = *turn.contract
 		current, err = e.integrationRuntimeContract(ctx, turn.ProjectID, agent.CurrentConfigID)
-		if err != nil {
-			return integrationToolAccess{}, err
+	} else {
+		original, err = e.integrationRuntimeContract(ctx, turn.ProjectID, model.AgentConfigID)
+		current = original
+		if err == nil && agent.CurrentConfigID != model.AgentConfigID {
+			current, err = e.integrationRuntimeContract(ctx, turn.ProjectID, agent.CurrentConfigID)
 		}
+	}
+	if err != nil {
+		return integrationToolAccess{}, err
 	}
 	pinned, ok := original.IntegrationTools[tool.Name]
 	if !ok {
@@ -108,7 +113,7 @@ func (e Executor) resolveIntegrationToolAuthority(
 }
 
 func (e Executor) integrationToolConversation(
-	ctx context.Context, turn Turn, access integrationToolAccess,
+	ctx context.Context, turn Turn, access integrationToolAccess, tool executionstore.ToolCallRecord,
 ) (integrationdefinition.Scope, error) {
 	switch access.Authority.Definition.Scope {
 	case toolcatalog.IntegrationToolScopeIntegration:
@@ -116,6 +121,9 @@ func (e Executor) integrationToolConversation(
 	case toolcatalog.IntegrationToolScopeConversation:
 	default:
 		return integrationdefinition.Scope{}, errors.New("integration tool requires an explicit scope")
+	}
+	if access.Integration.IntegrationKind == integrationdefinition.GitHubPR {
+		return e.resolveGitHubToolPullRequest(ctx, turn, access, tool)
 	}
 	address, found, err := e.Store.Integrations().GetAgentIntegrationConversation(
 		ctx,
@@ -138,6 +146,87 @@ func (e Executor) integrationToolConversation(
 	return conversation, nil
 }
 
+func (e Executor) resolveGitHubToolPullRequest(
+	ctx context.Context, turn Turn, access integrationToolAccess, tool executionstore.ToolCallRecord,
+) (integrationdefinition.Scope, error) {
+	var target integrationdefinition.GitHubScope
+	if err := json.Unmarshal(tool.Input, &target); err != nil {
+		return integrationdefinition.Scope{}, integrationToolPreparationFailure(err)
+	}
+	if target.RepositoryID != 0 {
+		attached, err := e.listAgentGitHubPullRequests(ctx, turn, access.Integration, nil)
+		if err != nil {
+			return integrationdefinition.Scope{}, err
+		}
+		if !slices.Contains(attached, target) {
+			return integrationdefinition.Scope{}, integrationToolPreparationFailure(fmt.Errorf(
+				"pull request %d in repository %d is not attached to this agent", target.PullRequest, target.RepositoryID))
+		}
+		return integrationdefinition.Scope{GitHub: &target}, nil
+	}
+	integrationName, _, _ := toolcatalog.SplitIntegrationToolName(tool.Name)
+	changing, err := e.Store.Execution().HasSiblingToolCall(ctx, turn.ProjectID, turn.AgentID, tool.ID, []string{
+		toolcatalog.IntegrationToolName(integrationName, toolcatalog.IntegrationOperationAttachPullRequest),
+		toolcatalog.IntegrationToolName(integrationName, toolcatalog.IntegrationOperationDetachPullRequest),
+	})
+	if err != nil {
+		return integrationdefinition.Scope{}, err
+	}
+	if changing {
+		return integrationdefinition.Scope{}, integrationToolPreparationFailure(errors.New(
+			"repository_id and pull_request are required when this response attaches or detaches pull requests"))
+	}
+	known, err := e.listAgentGitHubPullRequests(ctx, turn, access.Integration, &tool.ID)
+	if err != nil {
+		return integrationdefinition.Scope{}, err
+	}
+	switch len(known) {
+	case 1:
+		return integrationdefinition.Scope{GitHub: &known[0]}, nil
+	case 0:
+		attached, err := e.listAgentGitHubPullRequests(ctx, turn, access.Integration, nil)
+		if err != nil {
+			return integrationdefinition.Scope{}, err
+		}
+		if len(attached) == 0 {
+			return integrationdefinition.Scope{}, integrationToolPreparationFailure(fmt.Errorf(
+				"integration \"%s\" has no assigned or attached pull request for this agent", access.Integration.Name))
+		}
+		return integrationdefinition.Scope{}, integrationToolPreparationFailure(errors.New(
+			"repository_id and pull_request are required for pull requests attached after this call"))
+	default:
+		return integrationdefinition.Scope{}, integrationToolPreparationFailure(errors.New(
+			"repository_id and pull_request are required when multiple pull requests are attached"))
+	}
+}
+
+func (e Executor) listAgentGitHubPullRequests(
+	ctx context.Context, turn Turn, integration integrationstore.IntegrationRecord, attachedByToolCall *uuid.UUID,
+) ([]integrationdefinition.GitHubScope, error) {
+	addresses, err := e.Store.Integrations().
+		ListAgentIntegrationSubscriptions(ctx, turn.ProjectID, turn.AgentID, integration.ID, attachedByToolCall)
+	if err != nil {
+		return nil, err
+	}
+	assigned, found, err := e.Store.Integrations().
+		GetAgentIntegrationConversation(ctx, turn.ProjectID, turn.AgentID, integration.ID)
+	if err != nil {
+		return nil, err
+	}
+	if found && !slices.Contains(addresses, assigned) {
+		addresses = append([]integrationstore.ConversationAddress{assigned}, addresses...)
+	}
+	pullRequests := make([]integrationdefinition.GitHubScope, 0, len(addresses))
+	for _, address := range addresses {
+		scope, err := integrationdefinition.ParseConversation(integration.Provider, address.Kind, address.Ref)
+		if err != nil {
+			return nil, err
+		}
+		pullRequests = append(pullRequests, *scope.GitHub)
+	}
+	return pullRequests, nil
+}
+
 func (e Executor) resolveIntegrationToolAccess(
 	ctx context.Context,
 	turn Turn,
@@ -147,13 +236,13 @@ func (e Executor) resolveIntegrationToolAccess(
 	if err != nil {
 		return integrationToolAccess{}, err
 	}
-	return e.prepareIntegrationToolAccess(ctx, turn, access)
+	return e.prepareIntegrationToolAccess(ctx, turn, access, tool)
 }
 
 func (e Executor) prepareIntegrationToolAccess(
-	ctx context.Context, turn Turn, access integrationToolAccess,
+	ctx context.Context, turn Turn, access integrationToolAccess, tool executionstore.ToolCallRecord,
 ) (integrationToolAccess, error) {
-	conversation, err := e.integrationToolConversation(ctx, turn, access)
+	conversation, err := e.integrationToolConversation(ctx, turn, access, tool)
 	if err != nil {
 		return integrationToolAccess{}, err
 	}
@@ -212,31 +301,31 @@ func (e Executor) recheckIntegrationToolAccess(
 	if errors.Is(err, integrationruntime.ErrCredentialAccessChanged) {
 		return fmt.Errorf("%w: %w; submit a new call", ErrToolAuthorizationInvalidated, err)
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	target := access.Conversation.GitHub
+	if target == nil {
+		return nil
+	}
+	pullRequests, err := e.listAgentGitHubPullRequests(ctx, turn, access.Integration, nil)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(pullRequests, *target) {
+		return fmt.Errorf("pull request %d in repository %d is no longer attached to this agent",
+			target.PullRequest, target.RepositoryID)
+	}
+	return nil
 }
 
 func (e Executor) integrationRuntimeContract(
 	ctx context.Context,
 	projectID, configID uuid.UUID,
 ) (agentconfig.RuntimeContract, error) {
-	config, found, err := e.Store.Execution().GetAgentConfig(ctx, projectID, configID)
-	if err != nil {
-		return agentconfig.RuntimeContract{}, err
-	}
-	if !found {
-		return agentconfig.RuntimeContract{}, errors.New("integration tool config is unavailable")
-	}
-	return agentconfig.RuntimeContractFromCompiled(
-		config.CompiledDefinition,
-		config.EffectiveDefinitionHash,
-	)
+	return agentConfigContract(ctx, e.Store, projectID, configID)
 }
 
 func (e Executor) ensureIntegrationPostOwnership(ctx context.Context, turn Turn) error {
-	return e.Store.Execution().EnsureRuntimeLockActive(
-		ctx,
-		turn.ProjectID,
-		turn.AgentID,
-		turn.RuntimeLockID,
-	)
+	return turn.toolAuthority().ensureActive(ctx, e, turn)
 }

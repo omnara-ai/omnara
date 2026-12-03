@@ -368,7 +368,7 @@ func TestInteractionToolAlwaysAskUsesOriginalAuthorizationInput(t *testing.T) {
 	require.NoError(t, err)
 	changed := call
 	changed.Input = json.RawMessage(`{"handler":null,"args":{}}`)
-	implementation, found, err := toolImplementationFor(call.Name)
+	implementation, found, err := toolImplementationFor(toolcatalog.ToolTypeBuiltIn, call.Name)
 	require.NoError(t, err)
 	require.True(t, found)
 	_, err = (Executor{Store: f.Store}).dispatchToolHandler(

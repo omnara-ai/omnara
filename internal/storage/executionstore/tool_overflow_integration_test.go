@@ -442,26 +442,13 @@ func TestQuestionResponseSizeLimit(t *testing.T) {
 			}
 			if test.legacy {
 				actorID := fixture.omnaraActorID(t, ctx)
-				responseID := uuid.New()
 				if _, err := pool.Exec(ctx,
-					`INSERT INTO agent_inputs(id,agent_id,input_kind,state,target_interaction_id,actor_id,project_id,idempotency_scope,input_idempotency_key,metadata,queued_at,delivery_mode)
-VALUES($1,$2,'interaction_response','received',$3,$4,$6,'agent_interaction_response',$5,
-'{}',statement_timestamp(),'immediate')`,
-					responseID,
-					fixture.AgentID,
-					interaction.ID,
-					actorID,
-					interaction.ID.String(),
-					testProjectID); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := pool.Exec(ctx,
-					`UPDATE agent_interactions SET state='resolved',resolution=$3,resolved_by_input_id=$4,resolved_at=statement_timestamp() WHERE agent_id=$1 AND id=$2`,
+					`UPDATE agent_interactions SET state='resolved',resolution=$3,resolved_by_actor_id=$4,resolved_at=statement_timestamp() WHERE agent_id=$1 AND id=$2`,
 					fixture.AgentID,
 					interaction.ID,
 					mustTestRawJSON(t,
 						input.Resolution),
-					responseID); err != nil {
+					actorID); err != nil {
 					t.Fatal(err)
 				}
 				var blocks []struct{ Value json.RawMessage }

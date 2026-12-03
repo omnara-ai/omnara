@@ -30,6 +30,7 @@ func toolSearchResult() modelcontext.ToolResultRef {
 		ModelCallContextID: "mcc_1",
 		ProviderCallID:     "call_search",
 		Name:               toolcatalog.ToolNameToolSearch,
+		Type:               toolcatalog.ToolTypeBuiltIn,
 		Input:              json.RawMessage(`{"pattern":"weather"}`),
 		Outcome:            executionstore.ToolResultOutcomeSucceeded,
 		ContentParts: json.RawMessage(`[{"type":"structured_data","value":{"outcome":"succeeded"}},` +
@@ -269,8 +270,10 @@ func TestClientToolSearchFailureReportsErrorAfterEmptyToolSearchOutput(t *testin
 	}
 	require.NoError(t, json.Unmarshal(prepared.Body, &body))
 	require.Len(t, body.Input, 4)
+	require.Equal(t, "tool_search_call", body.Input[1].Type)
+	require.Equal(t, "call_search", body.Input[1].CallID)
 	require.Equal(t, "tool_search_output", body.Input[2].Type)
-	require.Equal(t, "call_search", body.Input[2].CallID)
+	require.Equal(t, body.Input[1].CallID, body.Input[2].CallID)
 	require.Empty(t, body.Input[2].Tools)
 	require.Equal(t, "user", body.Input[3].Role)
 	require.Len(t, body.Input[3].Content, 1)
@@ -318,7 +321,7 @@ func TestClientToolSearchOutputUsesCurrentDeferredDefinitions(t *testing.T) {
 	require.JSONEq(t, `{"type":"object","properties":{"city":{"type":"string"}}}`, string(output.Tools[0].Parameters))
 }
 
-func TestClientToolSearchReplayFallsBackWhenDeferralModeChanges(t *testing.T) {
+func TestClientToolSearchReplayUsesStoredTypeAndCurrentDeferralMode(t *testing.T) {
 	client := Client{
 		ModelProviderConfigID: testModelProviderConfigID,
 		EndpointPath:          testEndpointPath,
@@ -337,13 +340,16 @@ func TestClientToolSearchReplayFallsBackWhenDeferralModeChanges(t *testing.T) {
 	withoutDeferred := deferredToolSpecs()[1:]
 	cases := []struct {
 		name       string
+		toolType   string
 		replay     providerReplayFixture
 		specs      []modelcontext.ToolSpec
+		wantItemID string
 		wantCall   string
 		wantResult string
 	}{
 		{
 			name:       "client item replayed without deferred tools",
+			toolType:   toolcatalog.ToolTypeBuiltIn,
 			replay:     searchAsClientItem,
 			specs:      withoutDeferred,
 			wantCall:   "function_call",
@@ -351,23 +357,43 @@ func TestClientToolSearchReplayFallsBackWhenDeferralModeChanges(t *testing.T) {
 		},
 		{
 			name:       "function replayed with deferred tools",
+			toolType:   toolcatalog.ToolTypeBuiltIn,
 			replay:     searchAsFunction,
 			specs:      deferredToolSpecs(),
 			wantCall:   "tool_search_call",
 			wantResult: "tool_search_output",
+		},
+		{
+			name:       "custom function replay retained with deferred tools",
+			toolType:   toolcatalog.ToolTypeCustom,
+			replay:     searchAsFunction,
+			specs:      deferredToolSpecs(),
+			wantItemID: "fc_1",
+			wantCall:   "function_call",
+			wantResult: "function_call_output",
+		},
+		{
+			name:       "client item rebuilt for stored custom function",
+			toolType:   toolcatalog.ToolTypeCustom,
+			replay:     searchAsClientItem,
+			specs:      deferredToolSpecs(),
+			wantCall:   "function_call",
+			wantResult: "function_call_output",
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			assistant := withToolCallLinks(openAIReplayMessage("mcc_1", tc.replay), "tcl_1")
 			assistant.Sequence = 2
+			result := toolSearchResult()
+			result.Type = tc.toolType
 			prepared, err := client.Prepare(context.Background(), model.PrepareInput{Context: modelcontext.Bundle{
 				Messages: []modelcontext.Message{
 					{Role: modelprotocol.RoleUser, Sequence: 1, Content: json.RawMessage(`[{"type":"text","text":"weather?"}]`)},
 					assistant,
 				},
 				ToolSpecs:   tc.specs,
-				ToolResults: []modelcontext.ToolResultRef{toolSearchResult()},
+				ToolResults: []modelcontext.ToolResultRef{result},
 			}})
 			require.NoError(t, err)
 			var body struct {
@@ -378,14 +404,12 @@ func TestClientToolSearchReplayFallsBackWhenDeferralModeChanges(t *testing.T) {
 				} `json:"input"`
 			}
 			require.NoError(t, json.Unmarshal(prepared.Body, &body))
-			var types []string
-			for _, item := range body.Input {
-				if item.CallID == "call_search" {
-					require.Empty(t, item.ID)
-					types = append(types, item.Type)
-				}
-			}
-			require.Equal(t, []string{tc.wantCall, tc.wantResult}, types)
+			require.Len(t, body.Input, 3)
+			require.Equal(t, tc.wantItemID, body.Input[1].ID)
+			require.Equal(t, tc.wantCall, body.Input[1].Type)
+			require.Equal(t, tc.wantResult, body.Input[2].Type)
+			require.Equal(t, "call_search", body.Input[1].CallID)
+			require.Equal(t, body.Input[1].CallID, body.Input[2].CallID)
 		})
 	}
 }

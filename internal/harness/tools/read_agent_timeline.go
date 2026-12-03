@@ -1,8 +1,12 @@
 package tools
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"iter"
+	"math"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -13,16 +17,16 @@ import (
 )
 
 type readAgentTurnsResult struct {
-	Agent                  subagentSummary `json:"agent"`
-	Turns                  []readAgentTurn `json:"turns"`
-	NextBeforeTurnSequence *int64          `json:"next_before_turn_sequence"`
+	Agent                  agentSummary      `json:"agent"`
+	Turns                  []json.RawMessage `json:"turns"`
+	NextBeforeTurnSequence *int64            `json:"next_before_turn_sequence"`
 }
 
 type readAgentTurnEventsResult struct {
-	Agent              subagentSummary  `json:"agent"`
-	TurnID             string           `json:"turn_id"`
-	Events             []readAgentEvent `json:"events"`
-	NextBeforeSequence *int64           `json:"next_before_sequence"`
+	Agent              agentSummary      `json:"agent"`
+	TurnID             string            `json:"turn_id"`
+	Events             []json.RawMessage `json:"events"`
+	NextBeforeSequence *int64            `json:"next_before_sequence"`
 }
 
 type readAgentTurn struct {
@@ -75,47 +79,145 @@ type readAgentCheckpointEvent struct {
 }
 
 func readAgentTurnsContent(
-	status executionstore.SubagentStatus,
+	summary agentSummary,
 	records []executionstore.AgentTurnReadRecord,
 	limit int32,
 ) (toolResultContent, error) {
-	summary, err := subagentSummaryFromStatus(status)
+	result := readAgentTurnsResult{
+		Agent: summary, Turns: []json.RawMessage{}, NextBeforeTurnSequence: new(int64(math.MaxInt64)),
+	}
+	rows, next, err := boundedTimelinePage(slices.All(records), limit, result,
+		func(r executionstore.AgentTurnReadRecord) (int64, any, error) {
+			turn, err := readAgentTurnFromRecord(r)
+			return r.TurnSequence, turn, err
+		}, func(r executionstore.AgentTurnReadRecord, _ json.RawMessage) (any, error) {
+			id, err := publicid.Encode(publicid.KindAgentTurn, r.ID)
+			return map[string]any{"id": id, "turn_sequence": r.TurnSequence, "event_count": r.EventCount, "truncated": true}, err
+		})
 	if err != nil {
 		return toolResultContent{}, err
 	}
-	result := readAgentTurnsResult{Agent: summary, Turns: make([]readAgentTurn, 0, min(len(records), int(limit)))}
-	if len(records) > int(limit) {
-		records = records[:limit]
-		result.NextBeforeTurnSequence = &records[len(records)-1].TurnSequence
-	}
-	for _, record := range records {
-		turn, err := readAgentTurnFromRecord(record)
-		if err != nil {
-			return toolResultContent{}, err
-		}
-		result.Turns = append(result.Turns, turn)
-	}
+	result.Turns, result.NextBeforeTurnSequence = rows, next
 	return structuredToolResultContent(result)
 }
 
 func readAgentTurnEventsContent(
-	status executionstore.SubagentStatus,
-	turnID string,
-	records []executionstore.AgentEventReadRecord,
-	limit int32,
+	summary agentSummary, turnID string, records []executionstore.AgentEventReadRecord, limit int32,
 ) (toolResultContent, error) {
-	summary, err := subagentSummaryFromStatus(status)
+	result := readAgentTurnEventsResult{
+		Agent: summary, TurnID: turnID, Events: []json.RawMessage{}, NextBeforeSequence: new(int64(math.MaxInt64)),
+	}
+	rows, next, err := boundedTimelinePage(slices.Backward(records), limit, result,
+		func(r executionstore.AgentEventReadRecord) (int64, any, error) {
+			event, err := readAgentEventFromRecord(r)
+			return r.Sequence, event, err
+		}, truncatedTimelineEvent)
 	if err != nil {
 		return toolResultContent{}, err
 	}
-	records, next := publicevents.TrimEventsBeforePage(records, limit)
-	events, err := readAgentEventsFromRecords(records)
-	if err != nil {
-		return toolResultContent{}, err
+	slices.Reverse(rows)
+	result.Events, result.NextBeforeSequence = rows, next
+	return structuredToolResultContent(result)
+}
+
+func truncatedTimelineEvent(record executionstore.AgentEventReadRecord, raw json.RawMessage) (any, error) {
+	var content struct {
+		Summary       string
+		ContentBlocks []struct {
+			Type, Text, Name string
+			ArtifactID       string `json:"artifact_id"`
+			Value            json.RawMessage
+		} `json:"content_blocks"`
 	}
-	return structuredToolResultContent(readAgentTurnEventsResult{
-		Agent: summary, TurnID: turnID, Events: events, NextBeforeSequence: next,
-	})
+	if err := json.Unmarshal(raw, &content); err != nil {
+		return nil, err
+	}
+	kind, text := "summary", content.Summary
+	for _, block := range content.ContentBlocks {
+		if (block.Type == "text" || block.Type == "error") && block.Text != "" {
+			kind, text = block.Type, block.Text
+			break
+		}
+		if text != "" {
+			continue
+		}
+		kind = block.Type
+		switch block.Type {
+		case "structured_data":
+			text = string(block.Value)
+		case "tool_call":
+			text = block.Name
+		case "media_ref":
+			text = block.ArtifactID
+		default:
+			text = block.Text
+		}
+	}
+	preview, err := executionstore.InlineToolResultPreview(text)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"event_kind": record.EventKind, "sequence": record.Sequence, "created_at": record.CreatedAt,
+		"truncated": true, "size_bytes": len(raw), "preview_type": kind, "preview": preview,
+	}, nil
+}
+
+func boundedTimelinePage[R any](
+	newestFirst iter.Seq2[int, R], limit int32, emptyPage any,
+	encode func(R) (int64, any, error), truncated func(R, json.RawMessage) (any, error),
+) ([]json.RawMessage, *int64, error) {
+	empty, err := structuredToolResultContent(emptyPage)
+	if err != nil {
+		return nil, nil, err
+	}
+	parts, err := empty.contentParts()
+	if err != nil {
+		return nil, nil, err
+	}
+	budget := executionstore.ToolResultInlineBudgetBytes - len(parts)
+	if budget <= 0 {
+		return nil, nil, fmt.Errorf("timeline header exceeds inline limit")
+	}
+	rows := make([]json.RawMessage, 0)
+	remaining := budget
+	var last int64
+	for _, record := range newestFirst {
+		if len(rows) == int(limit) {
+			return rows, &last, nil
+		}
+		sequence, item, err := encode(record)
+		if err != nil {
+			return nil, nil, err
+		}
+		raw, err := json.Marshal(item)
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(raw) > budget {
+			preview, err := truncated(record, raw)
+			if err != nil {
+				return nil, nil, err
+			}
+			raw, err = json.Marshal(preview)
+			if err != nil {
+				return nil, nil, err
+			}
+			if len(raw) > budget {
+				return nil, nil, fmt.Errorf("timeline preview exceeds inline limit")
+			}
+		}
+		if len(rows) > 0 {
+			remaining--
+		}
+		if len(raw) > remaining {
+			return rows, &last, nil
+		}
+		rows = append(rows, raw)
+		remaining -= len(raw)
+		last = sequence
+	}
+	return rows, nil, nil
 }
 
 func readAgentTurnFromRecord(record executionstore.AgentTurnReadRecord) (readAgentTurn, error) {
@@ -171,21 +273,17 @@ func readAgentEventFromRecord(record executionstore.AgentEventReadRecord) (readA
 		return nil, fmt.Errorf("%s cannot open a turn", record.EventKind)
 	}
 	if len(record.ContentBlocks) > 0 {
-		var blocks []json.RawMessage
+		var blocks []map[string]json.RawMessage
 		if err := json.Unmarshal(record.ContentBlocks, &blocks); err != nil {
-			return nil, fmt.Errorf("decode model-facing content: %w", err)
+			return nil, fmt.Errorf("decode timeline content: %w", err)
 		}
-		visible := make([]json.RawMessage, 0, len(blocks))
+		visible := blocks[:0]
 		for _, block := range blocks {
-			var visibility struct {
-				Exclude bool `json:"exclude_from_model_context"`
+			if bytes.Equal(block["exclude_from_model_context"], []byte("true")) {
+				continue
 			}
-			if err := json.Unmarshal(block, &visibility); err != nil {
-				return nil, fmt.Errorf("decode content visibility: %w", err)
-			}
-			if !visibility.Exclude {
-				visible = append(visible, block)
-			}
+			delete(block, "metadata")
+			visible = append(visible, block)
 		}
 		var err error
 		record.ContentBlocks, err = json.Marshal(visible)

@@ -42,7 +42,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: true
@@ -89,6 +89,7 @@ jobs:
           E2B_API_KEY: ${{ secrets.E2B_API_KEY }}
           MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
           MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+          NOVITA_API_KEY: ${{ secrets.NOVITA_API_KEY }}
           SUPERSERVE_API_KEY: ${{ secrets.SUPERSERVE_API_KEY }}
         run: |
           configured=false
@@ -123,7 +124,8 @@ jobs:
           fi
           if [ -n "$ARKER_API_KEY" ] || { [ -n "$BL_API_KEY" ] && [ -n "$BL_WORKSPACE" ]; } || \
              [ -n "$DAYTONA_API_KEY" ] || [ -n "$E2B_API_KEY" ] || \
-             { [ -n "$MODAL_TOKEN_ID" ] && [ -n "$MODAL_TOKEN_SECRET" ]; } || [ -n "$SUPERSERVE_API_KEY" ]; then
+             { [ -n "$MODAL_TOKEN_ID" ] && [ -n "$MODAL_TOKEN_SECRET" ]; } || [ -n "$NOVITA_API_KEY" ] || \
+             [ -n "$SUPERSERVE_API_KEY" ]; then
             echo "machines=true" >> "$GITHUB_OUTPUT"
             configured=true
           else
@@ -135,7 +137,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.secrets.outputs.configured == 'true'
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         id: go
         if: steps.secrets.outputs.configured == 'true'
         with:
@@ -209,6 +211,7 @@ jobs:
           E2B_API_KEY: ${{ secrets.E2B_API_KEY }}
           MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
           MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+          NOVITA_API_KEY: ${{ secrets.NOVITA_API_KEY }}
           SUPERSERVE_API_KEY: ${{ secrets.SUPERSERVE_API_KEY }}
 
       - name: Show database logs on failure

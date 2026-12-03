@@ -54,13 +54,7 @@ export function AgentConfigToolsSection({
           entry={editing === 'new' ? undefined : editing}
           configurationDirty={form.dirty}
           format={form.sourceFormat}
-          reservedNames={[
-            ...(catalog?.built_in_tools.map((tool) => tool.name) ?? []),
-            ...form.tools.map((tool) => tool.name),
-            ...form.advancedEntries
-              .filter((entry) => entry.path[0] === 'tools' && !entry.removed)
-              .map((entry) => entry.path[1] ?? ''),
-          ]}
+          reservedNames={[...form.tools.map((tool) => tool.name), ...form.reservedToolNames]}
           onClose={() => {
             setEditing(null)
           }}

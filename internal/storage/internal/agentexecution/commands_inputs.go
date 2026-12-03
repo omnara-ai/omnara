@@ -24,6 +24,12 @@ type ReceiveContentInput struct {
 	Metadata            json.RawMessage
 	Content             []Content
 	SourceScheduledFor  *time.Time
+	SourceLinkKind      string
+	SourceToolCallID    uuid.UUID
+	SourceModelOutputID uuid.UUID
+	// TraceParent is the normalized W3C traceparent of the request that sent
+	// the input.
+	TraceParent string
 }
 
 type ReceivedContent struct {
@@ -111,7 +117,11 @@ func (h *Handle) ReceiveContent(ctx context.Context, input ReceiveContentInput) 
 				input.IntegrationTargetID,
 			), Mode: input.DeliveryMode, Kind: "content", Metadata: metadata,
 			Scope: storeutil.TextFromEmpty(input.IdempotencyScope), Key: storeutil.TextFromEmpty(input.IdempotencyKey),
-			ScheduledFor: input.SourceScheduledFor})
+			ScheduledFor:        input.SourceScheduledFor,
+			SourceLinkKind:      storeutil.TextFromEmpty(input.SourceLinkKind),
+			SourceToolCallID:    storeutil.IDFromNil(input.SourceToolCallID),
+			SourceModelOutputID: storeutil.IDFromNil(input.SourceModelOutputID),
+			TraceParent:         storeutil.TextFromEmpty(input.TraceParent)})
 		if err != nil {
 			return ReceivedContent{}, err
 		}
@@ -213,6 +223,7 @@ func (h *Handle) admitInputs(
 		return InputAdmission{}, err
 	}
 	loaded := m.loaded
+	h.exportReplacedTurn(m)
 	m.openTurn(result.TurnID)
 	if loaded == nil {
 		return result, nil

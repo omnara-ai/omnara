@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -252,7 +253,7 @@ func TestWriteDaemonConfigRejectsBindingChange(t *testing.T) {
 func TestWriteDaemonConfigRejectsInvalidAuthAtAPIURLOverride(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "home")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "rejected", http.StatusUnauthorized)
+		http.Error(w, `{"code":"unauthorized","error":"rejected"}`, http.StatusUnauthorized)
 	}))
 	defer server.Close()
 	writeTestDaemonConfig(t, home, daemonConfig{
@@ -286,7 +287,7 @@ func TestWriteDaemonConfigRejectsInvalidAuthAtAPIURLOverride(t *testing.T) {
 func TestWriteDaemonConfigRejectsInvalidAuthWithoutWriting(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "home")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "rejected", http.StatusUnauthorized)
+		http.Error(w, `{"code":"unauthorized","error":"rejected"}`, http.StatusUnauthorized)
 	}))
 	defer server.Close()
 	setDaemonEnvironment(t, home, testAPIBaseURL(server.URL), "bad-token")
@@ -827,7 +828,7 @@ func bootstrapServer(
 			return
 		}
 		if got := r.Header.Get("Authorization"); got != "Bearer "+token {
-			http.Error(w, "bad token", http.StatusUnauthorized)
+			http.Error(w, `{"code":"unauthorized","error":"bad token"}`, http.StatusUnauthorized)
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]string{
@@ -877,4 +878,23 @@ func testAPIBaseURL(origin string) string {
 
 func discardLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+func TestApplyRuntimeEnvironmentCapturesProviderEnv(t *testing.T) {
+	config := machinedaemon.Config{}
+	t.Setenv("HTTPS_PROXY", "http://localhost:49152")
+	t.Setenv("SSL_CERT_FILE", "/etc/ssl/certs/sandbox-ca-bundle.crt")
+	if err := applyRuntimeEnvironment(&config); err != nil || config.ProviderEnv != nil {
+		t.Fatalf("provider env = %+v, %v; want none by default", config.ProviderEnv, err)
+	}
+	t.Setenv("https_proxy", "http://localhost:49152")
+	t.Setenv(daemonprotocol.ProviderEnvVar, "HTTPS_PROXY,https_proxy,SSL_CERT_FILE,NOT_SET")
+	want := map[string]string{
+		"HTTPS_PROXY":   "http://localhost:49152",
+		"https_proxy":   "http://localhost:49152",
+		"SSL_CERT_FILE": "/etc/ssl/certs/sandbox-ca-bundle.crt",
+	}
+	if err := applyRuntimeEnvironment(&config); err != nil || !maps.Equal(config.ProviderEnv, want) {
+		t.Fatalf("provider env = %+v, %v; want %+v", config.ProviderEnv, err, want)
+	}
 }

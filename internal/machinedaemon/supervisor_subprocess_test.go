@@ -6,14 +6,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -656,7 +659,7 @@ func TestAuthenticationRejectionStopsDetachedAcceptedProcess(
 
 	rejectingServer := httptest.NewServer(http.HandlerFunc(
 		func(w http.ResponseWriter, _ *http.Request) {
-			http.Error(w, "machine token rejected", http.StatusUnauthorized)
+			http.Error(w, `{"code":"unauthorized","error":"machine token rejected"}`, http.StatusUnauthorized)
 		},
 	))
 	defer rejectingServer.Close()
@@ -695,6 +698,74 @@ func TestAuthenticationRejectionStopsDetachedAcceptedProcess(
 		"best-effort local process shutdown was incomplete",
 	) {
 		t.Fatalf("clean authority-loss shutdown warning = %q", got)
+	}
+}
+
+func TestMachineTokenNotInjectedKeepsDetachedProcessRunning(
+	t *testing.T,
+) {
+	if runtime.GOOS == "windows" {
+		t.Skip("detached process containment is not complete on Windows")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	fixture := newDetachedSupervisorTestFixture(t, ctx, ProcessAssignment{
+		ID: "prc_machine_token_not_injected",
+		Process: Process{
+			ExecutionSpec: processcmd.ForShell("sleep 30", "default", "pipe"),
+			Cwd:           t.TempDir(),
+		},
+	})
+	fixture.acceptAndStart(t, ctx)
+
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(
+		func(w http.ResponseWriter, _ *http.Request) {
+			requests.Add(1)
+			http.Error(
+				w,
+				`{"code":"`+daemonprotocol.ErrorCodeMachineTokenNotInjected+`"}`,
+				http.StatusUnauthorized,
+			)
+		},
+	))
+	defer server.Close()
+	restarted := New(
+		Config{
+			APIURL:                 server.URL,
+			MachineToken:           daemonprotocol.ProviderInjectedMachineToken,
+			OmnaraHome:             fixture.client.cfg.OmnaraHome,
+			ExpectedInstallationID: fixture.client.bootstrap.InstallationID,
+			ExpectedMachineID:      fixture.client.bootstrap.MachineID,
+			RunnerPath:             os.Getenv("PATH"),
+			RetryInterval:          time.Millisecond,
+		},
+		nil,
+		nil,
+	)
+	runCtx, stop := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- restarted.Run(runCtx) }()
+	for requests.Load() < 3 {
+		select {
+		case err := <-done:
+			t.Fatalf("daemon stopped instead of retrying when the machine token was not injected: %v", err)
+		case <-ctx.Done():
+			t.Fatal("daemon did not keep retrying when the machine token was not injected")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	stop()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("daemon run error = %v, want context canceled", err)
+	}
+	if fixture.runtime.runner.IsDone() {
+		t.Fatal("a machine token that was not injected stopped the process supervisor")
+	}
+	machine, err := restarted.machineStore()
+	require.NoError(t, err)
+	if _, err := os.Stat(machine.MachineDir()); err != nil {
+		t.Fatalf("local machine state was removed: %v", err)
 	}
 }
 
@@ -1599,5 +1670,98 @@ func TestDetachedStalledPTYWriteTerminatesAndReconciles(t *testing.T) {
 		startup.Claims[0].Phase != statedb.ProcessTerminal ||
 		startup.Claims[0].SupervisorLive {
 		t.Fatalf("stalled PTY registration claim = %+v", startup.Claims)
+	}
+}
+
+func TestProviderProxyReachesPlainHTTPCurl(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell")
+	}
+	if _, err := exec.LookPath("curl"); err != nil {
+		t.Skip("curl is not installed")
+	}
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Host != "allowed.invalid" {
+			http.Error(w, "not a proxied request", http.StatusBadRequest)
+			return
+		}
+		_, _ = io.WriteString(w, "reached through proxy")
+	}))
+	t.Cleanup(proxy.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	fixture := newDetachedSupervisorTestFixtureWithConfig(t, ctx, Config{
+		ProviderEnv: map[string]string{"HTTP_PROXY": proxy.URL, "http_proxy": proxy.URL},
+	}, ProcessAssignment{
+		ID: "prc_provider_proxy_curl",
+		Process: Process{
+			ExecutionSpec: processcmd.ForShell("curl -q -sS -m 10 http://allowed.invalid/", "default", "pipe"),
+			Cwd:           t.TempDir(),
+		},
+	})
+	fixture.acceptAndStart(t, ctx)
+	fixture.waitForOutput(t, ctx, "reached through proxy")
+}
+
+func TestStaleLowercaseDaemonEnvDoesNotReachCommands(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell")
+	}
+	t.Setenv("lang", "revoked-secret")
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	fixture := newDetachedSupervisorTestFixtureWithConfig(t, ctx, Config{}, ProcessAssignment{
+		ID: "prc_stale_lowercase_env",
+		Process: Process{
+			ExecutionSpec: processcmd.ForShell(
+				`printf 'LANG=%s lang=%s\n' "${LANG:-unset}" "${lang:-unset}"`, "default", "pipe",
+			),
+			Cwd: t.TempDir(),
+		},
+		Env: map[string]string{"LANG": "C"},
+	})
+	fixture.acceptAndStart(t, ctx)
+	fixture.waitForOutput(t, ctx, "LANG=C lang=unset")
+}
+
+func TestProviderEnvReachesWorkloadsOnlyWhenSet(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell")
+	}
+	t.Setenv("https_proxy", "http://stale:1")
+	t.Setenv("STALE_SECRET", "revoked")
+	providerEnv := map[string]string{
+		"HTTP_PROXY": "http://localhost:49152", "http_proxy": "http://localhost:49152",
+		"HTTPS_PROXY": "http://localhost:49152", "https_proxy": "http://localhost:49152",
+	}
+	for _, set := range []bool{true, false} {
+		t.Run(strconv.FormatBool(set), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			config := Config{}
+			if set {
+				config.ProviderEnv = providerEnv
+			}
+			fixture := newDetachedSupervisorTestFixtureWithConfig(t, ctx, config, ProcessAssignment{
+				ID: "prc_provider_env_" + strconv.FormatBool(set),
+				Process: Process{
+					ExecutionSpec: processcmd.ForShell(
+						`printf 'https_proxy=%s HTTPS_PROXY=%s http_proxy=%s HTTP_PROXY=%s STALE_SECRET=%s\n' `+
+							`"${https_proxy:-unset}" "${HTTPS_PROXY:-unset}" "${http_proxy:-unset}" "${HTTP_PROXY:-unset}" `+
+							`"${STALE_SECRET:-unset}"`,
+						"default", "pipe",
+					),
+					Cwd: t.TempDir(),
+				},
+				Env: map[string]string{"http_proxy": "configured", "HTTPS_PROXY": "upper", "https_proxy": "lower"},
+			})
+			fixture.acceptAndStart(t, ctx)
+			want := "https_proxy=lower HTTPS_PROXY=upper http_proxy=configured HTTP_PROXY=unset STALE_SECRET=unset"
+			if set {
+				want = "https_proxy=lower HTTPS_PROXY=upper http_proxy=configured HTTP_PROXY=http://localhost:49152 " +
+					"STALE_SECRET=unset"
+			}
+			fixture.waitForOutput(t, ctx, want)
+		})
 	}
 }

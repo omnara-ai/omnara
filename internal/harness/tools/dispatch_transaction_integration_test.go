@@ -1054,7 +1054,7 @@ func TestAsyncFileFailureCodes(t *testing.T) {
 		{"file_content_conflict", conflict},
 		{"not_a_file", storeerr.InvalidRequest(storeerr.ErrNotAFile)},
 		{"operation_unavailable", errFileToolUnavailable},
-		{"async_tool_interrupted", context.Canceled},
+		{"outcome_unknown", context.Canceled},
 	} {
 		t.Run(test.code, func(t *testing.T) {
 			ctx := t.Context()

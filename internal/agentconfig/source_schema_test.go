@@ -257,10 +257,12 @@ func TestSourceSchemaIsAtLeastAsStrictAsGoStructs(t *testing.T) {
 		"AgentConfigDefinitionMCPAuth":             reflect.TypeOf(AgentConfigMCPAuthSource{}),
 		"AgentConfigDefinitionMCPTool":             reflect.TypeOf(AgentConfigMCPToolSource{}),
 		"AgentConfigDefinitionToolPermission":      reflect.TypeOf(toolpermission.Selection{}),
+		"AgentConfigDefinitionAgents":              reflect.TypeOf(AgentAccess[string]{}),
 		"AgentConfigDefinitionSubagent":            reflect.TypeOf(AgentConfigSubagentSource{}),
 		"AgentConfigDefinitionSubagentModel":       reflect.TypeOf(AgentConfigSubagentModelSource{}),
 		"AgentConfigDefinitionSubagentInstruction": reflect.TypeOf(AgentConfigSubagentInstructionSource{}),
 		"AgentConfigDefinitionMemoryStore":         reflect.TypeOf(MemoryStoreSource{}),
+		"AgentConfigDefinitionCodeMode":            reflect.TypeOf(CodeModeSource{}),
 	}
 	openDefs := map[string]bool{
 		"AgentConfigDefinitionToolInputSchema":     true,

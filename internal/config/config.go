@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -45,8 +46,9 @@ const defaultMigrationTimeout = 30 * time.Minute
 const defaultWorkerDrainTimeout = 20 * time.Second
 
 const (
-	DaemonReleaseURLEnv     = "OMNARA_DAEMON_RELEASE_URL"
-	DefaultDaemonReleaseURL = "https://releases.omnara.com/omnarad/latest"
+	DaemonReleaseURLEnv         = "OMNARA_DAEMON_RELEASE_URL"
+	DefaultDaemonReleaseURL     = "https://releases.omnara.com/omnarad/latest"
+	DaemonExtraDownloadHostsEnv = "OMNARA_DAEMON_EXTRA_DOWNLOAD_HOSTS"
 )
 
 const (
@@ -75,6 +77,8 @@ type Config struct {
 	WorkerDiscordCapacity             int
 	WorkerAsyncToolCapacity           int
 	WorkerBackgroundToolCapacity      int
+	APIProgramToolCapacity            int
+	APIProgramToolPendingLimit        int
 	WorkerDrainTimeout                time.Duration
 	DaemonSocketFallbackDrainInterval time.Duration
 	DaemonSocketFallbackDrainJitter   time.Duration
@@ -101,6 +105,7 @@ type Config struct {
 	APIRateLimitWritesPerHour         int
 	APIRateLimitBurst                 int
 	DaemonReleaseURL                  string
+	DaemonExtraDownloadHosts          []string
 	DockerPoolsEnabled                bool
 	WebServing                        WebServingMode
 	SecretEncryptionKeys              string
@@ -122,6 +127,8 @@ type Config struct {
 	HostedAPIURL                      string
 	HostedAPIToken                    string
 	MCPRegistrySnapshotPath           string
+	ModelPricesURL                    string
+	ModelPricesRefreshEnabled         bool
 }
 
 type AuthConnectorConfig struct {
@@ -223,6 +230,10 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	modelPricesRefreshEnabled, err := getenvBool("OMNARA_MODEL_PRICES_REFRESH_ENABLED", true)
+	if err != nil {
+		return Config{}, err
+	}
 	authConnectors, err := getenvAuthConnectors("OMNARA_AUTH_CONNECTORS_JSON")
 	if err != nil {
 		return Config{}, err
@@ -259,6 +270,14 @@ func Load() (Config, error) {
 		"OMNARA_WORKER_BACKGROUND_TOOL_CAPACITY",
 		8,
 	)
+	if err != nil {
+		return Config{}, err
+	}
+	apiProgramToolCapacity, err := getenvInt("OMNARA_API_PROGRAM_TOOL_CAPACITY", 64)
+	if err != nil {
+		return Config{}, err
+	}
+	apiProgramToolPendingLimit, err := getenvInt("OMNARA_API_PROGRAM_TOOL_PENDING_LIMIT", 1024)
 	if err != nil {
 		return Config{}, err
 	}
@@ -309,6 +328,8 @@ func Load() (Config, error) {
 		WorkerDiscordCapacity:             workerDiscordCapacity,
 		WorkerAsyncToolCapacity:           workerAsyncToolCapacity,
 		WorkerBackgroundToolCapacity:      workerBackgroundToolCapacity,
+		APIProgramToolCapacity:            apiProgramToolCapacity,
+		APIProgramToolPendingLimit:        apiProgramToolPendingLimit,
 		WorkerDrainTimeout:                defaultWorkerDrainTimeout,
 		DaemonSocketFallbackDrainInterval: defaultDaemonSocketFallbackDrainInterval,
 		DaemonSocketFallbackDrainJitter:   defaultDaemonSocketFallbackDrainJitter,
@@ -333,6 +354,7 @@ func Load() (Config, error) {
 		APIRateLimitWritesPerHour:         apiRateLimitWritesPerHour,
 		APIRateLimitBurst:                 apiRateLimitBurst,
 		DaemonReleaseURL:                  getenv(DaemonReleaseURLEnv, DefaultDaemonReleaseURL),
+		DaemonExtraDownloadHosts:          getenvCSV(DaemonExtraDownloadHostsEnv),
 		DockerPoolsEnabled:                dockerPoolsEnabled,
 		WebServing:                        WebServingMode(getenv("OMNARA_WEB_SERVING", string(WebServingDisabled))),
 		SecretEncryptionKeys:              getenv("OMNARA_SECRET_ENCRYPTION_KEYS", ""),
@@ -352,6 +374,8 @@ func Load() (Config, error) {
 		HostedAPIURL:                      getenv("OMNARA_HOSTED_API_URL", ""),
 		HostedAPIToken:                    getenv("OMNARA_HOSTED_API_TOKEN", ""),
 		MCPRegistrySnapshotPath:           getenv("OMNARA_MCP_REGISTRY_SNAPSHOT_PATH", "/app/mcp-registry/mcp-registry.json"),
+		ModelPricesURL:                    strings.TrimSpace(getenv("OMNARA_MODEL_PRICES_URL", "")),
+		ModelPricesRefreshEnabled:         modelPricesRefreshEnabled,
 	}
 	cfg.EndpointAllowlist, err = ssrf.ParseAllowlist(getenvCSV("OMNARA_PRIVATE_ENDPOINT_CIDRS"))
 	if err != nil {
@@ -519,6 +543,12 @@ func (cfg Config) ValidateAPI() error {
 	if err := validateSkillDownloadSigningKeyConfig(cfg); err != nil {
 		return err
 	}
+	if cfg.APIProgramToolCapacity <= 0 {
+		return errors.New("OMNARA_API_PROGRAM_TOOL_CAPACITY must be positive")
+	}
+	if cfg.APIProgramToolPendingLimit <= 0 {
+		return errors.New("OMNARA_API_PROGRAM_TOOL_PENDING_LIMIT must be positive")
+	}
 	if !filepath.IsAbs(cfg.MemoryDir) {
 		return errors.New("OMNARA_MEMORY_DIR must be an absolute path")
 	}
@@ -571,7 +601,7 @@ func (cfg Config) ValidateAPI() error {
 	if cfg.APIRateLimitBurst < 1 || cfg.APIRateLimitBurst > 1_000_000 {
 		return fmt.Errorf("OMNARA_API_RATE_LIMIT_BURST must be between 1 and 1000000")
 	}
-	if err := validateExternalHTTPSURL(DaemonReleaseURLEnv, cfg.DaemonReleaseURL); err != nil {
+	if err := cfg.validateDaemonDownloads(); err != nil {
 		return err
 	}
 	if cfg.BillingURL != "" {
@@ -744,7 +774,7 @@ func (cfg Config) ValidateWorker() error {
 	if err := validateSkillDownloadSigningKeyConfig(cfg); err != nil {
 		return err
 	}
-	return nil
+	return cfg.validateDaemonDownloads()
 }
 
 func (cfg Config) ValidateMigrate() error {
@@ -863,6 +893,11 @@ func (cfg Config) ValidateMaintenance() error {
 	if cfg.MaintenanceInterval <= 0 {
 		return fmt.Errorf("OMNARA_MAINTENANCE_INTERVAL must be positive")
 	}
+	if cfg.ModelPricesRefreshEnabled && cfg.ModelPricesURL != "" {
+		if err := validateHTTPURL("OMNARA_MODEL_PRICES_URL", cfg.ModelPricesURL); err != nil {
+			return err
+		}
+	}
 	if !filepath.IsAbs(cfg.MemoryDir) {
 		return errors.New("OMNARA_MEMORY_DIR must be an absolute path")
 	}
@@ -872,7 +907,33 @@ func (cfg Config) ValidateMaintenance() error {
 	if err := cfg.validateHostedAPIConfig(); err != nil {
 		return err
 	}
+	return cfg.validateDaemonDownloads()
+}
+
+func (cfg Config) validateDaemonDownloads() error {
+	if err := validateExternalHTTPSURL(DaemonReleaseURLEnv, cfg.DaemonReleaseURL); err != nil {
+		return err
+	}
+	for _, host := range cfg.DaemonExtraDownloadHosts {
+		parsed, err := url.Parse("https://" + host + "/")
+		if err != nil || parsed.Host != host || parsed.Port() != "" || strings.Contains(host, "*") {
+			return fmt.Errorf("%s entry %q must be a hostname", DaemonExtraDownloadHostsEnv, host)
+		}
+	}
 	return nil
+}
+
+func (cfg Config) DaemonDownloadURLs() []string {
+	downloadURLs := make([]string, 0, 1+len(cfg.DaemonExtraDownloadHosts))
+	if release, err := url.Parse(cfg.DaemonReleaseURL); err == nil && release.Host != "" {
+		release.Path = strings.TrimSuffix(path.Dir("/"+strings.Trim(release.Path, "/")), "/") + "/"
+		release.RawPath = ""
+		downloadURLs = append(downloadURLs, release.String())
+	}
+	for _, host := range cfg.DaemonExtraDownloadHosts {
+		downloadURLs = append(downloadURLs, "https://"+host+"/")
+	}
+	return downloadURLs
 }
 
 func (cfg Config) validateDefaultModelProviderTemplateWireSize() error {
