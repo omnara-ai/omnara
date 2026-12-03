@@ -314,8 +314,6 @@ func (s *Server) executeProgramToolCall(
 		}
 	}()
 	scope := tools.NewAsyncExecutionScope(nil)
-	// The executor notes in the report what the phase failed to do, its own and an async
-	// handler's, whatever cancellation it was joined with, so its returned error adds nothing.
 	report, _ := s.programToolExecutor.RunProgramToolCall(tools.WithAsyncExecutionScope(ctx, scope),
 		claim, programToolCallLease)
 	scope.Seal()

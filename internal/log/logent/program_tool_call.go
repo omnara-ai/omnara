@@ -9,8 +9,6 @@ import (
 	log "github.com/omnara-ai/omnara/observability/wideevent"
 )
 
-// ProgramToolCallOfferFields describes how the API answered a daemon's offer of a tool call a
-// command made through omnarad call. Name and ProcessID are empty unless well formed.
 type ProgramToolCallOfferFields struct {
 	OrgID, MachineID  uuid.UUID
 	ProcessID, Name   string
@@ -19,8 +17,6 @@ type ProgramToolCallOfferFields struct {
 	Ref               executionstore.ProgramToolCallRef
 }
 
-// ProgramToolCallOffer logs an offer's answer. It carries no rejection message or tool input:
-// those can quote what the command sent or what a remote MCP server reported.
 func ProgramToolCallOffer(ctx context.Context, offer ProgramToolCallOfferFields) {
 	fields := log.Fields{
 		"org.id":                   offer.OrgID,
@@ -49,16 +45,13 @@ func ProgramToolCallOffer(ctx context.Context, offer ProgramToolCallOfferFields)
 	case "created", "resumed", "listed":
 		event.Level(log.DebugLevel)
 	case "machine_limit", "server_limit", "agent_limit", "shutting_down", "storage_error":
-		// A storage failure's error is logged once, where the rejection is built.
 		event.Level(log.WarnLevel)
 	default:
-		// Other rejections answer the command's request, not an Omnara failure.
 		event.Level(log.InfoLevel)
 	}
 	event.Done(ctx)
 }
 
-// ProgramToolCallExecution opens the event for one claimed phase of a program tool call.
 func ProgramToolCallExecution(
 	ctx context.Context, claim executionstore.ProgramToolCallClaim, phase string, startDelay time.Duration,
 ) (context.Context, *log.Event) {
@@ -81,8 +74,6 @@ func ProgramToolCallExecution(
 	return log.WithEvent(ctx, event), event
 }
 
-// ProgramToolCallExecutionResult records how the phase ended: the call's outcome once the
-// phase completed it, what it waits for next, or why the phase stopped.
 func ProgramToolCallExecutionResult(ctx context.Context, result string, err error) {
 	log.Attach(ctx, log.Fields{"program_tool_call.result": result})
 	log.Error(ctx, err)

@@ -358,7 +358,6 @@ func (e Executor) completeAsyncToolFailure(
 		}
 	}
 	err := e.completeAsyncToolResult(ctx, turn, toolCallID, content, executionstore.ToolResultOutcomeFailed)
-	// A fenced fallback save doesn't hide the failure to save the result it stood in for.
 	if onlyRuntimeLockInactive(err) {
 		return nil
 	}

@@ -40,8 +40,7 @@ type ProgramTool struct {
 	ClaimID   uuid.UUID
 	ResultID  uuid.UUID
 	Created   bool
-	// Applied reports that this command made its transition, rather than finding it made.
-	Applied bool
+	Applied   bool
 }
 
 type ProgramToolRef struct {
@@ -489,7 +488,6 @@ func (h *Handle) ReleaseProgramTool(ctx context.Context, ref ProgramToolRef) err
 		if !programToolClaimedBy(row, ref.ClaimID) {
 			return struct{}{}, storeerr.ErrProgramToolCallClaimLost
 		}
-		// A call still waiting for authorization goes back to waiting for it, unclaimed.
 		next := "ready"
 		switch row.State {
 		case "ready", "running":
@@ -501,8 +499,6 @@ func (h *Handle) ReleaseProgramTool(ctx context.Context, ref ProgramToolRef) err
 		if err = h.transitionProgramTool(ctx, row, next, uuid.Nil, 0); err != nil {
 			return struct{}{}, err
 		}
-		// Only a running call becomes ready again; a call released while still waiting for
-		// authorization was never announced ready and is not now.
 		if row.State == "running" {
 			h.readyProgramToolNotification(row, nil)
 		}

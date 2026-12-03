@@ -62,7 +62,6 @@ func TestProgramPhaseReportNotesFailuresJoinedWithCancellation(t *testing.T) {
 }
 
 func TestProgramPhaseReportNotesFailuresWrappedWithCancellation(t *testing.T) {
-	// A commit whose outcome is unknown wraps the join of the two, as Unit.Commit does.
 	report := &ProgramPhaseReport{}
 	report.failed(fmt.Errorf("commit complete: %w", errors.Join(storeerr.ErrCommitOutcomeUnknown, context.Canceled)))
 	require.ErrorIs(t, report.Failure(), storeerr.ErrCommitOutcomeUnknown)

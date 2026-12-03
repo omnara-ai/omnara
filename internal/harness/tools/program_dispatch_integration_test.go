@@ -108,7 +108,6 @@ func (f programToolFixture) claim(
 	return claim
 }
 
-// run runs the claimed phase and returns what its report says the phase committed.
 func (f programToolFixture) run(
 	t *testing.T, ctx context.Context, executor Executor, claim executionstore.ProgramToolCallClaim,
 ) string {

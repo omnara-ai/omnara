@@ -66,13 +66,8 @@ type ToolCall struct {
 	CompletedAt    time.Time
 	// Links point from a call that sent another agent input at the turn that
 	// received it.
-	Links []Link
-	// ParentToolCallID is set on a call a command made through omnarad call: it
-	// names the run_command call that started the command's process, whose span
-	// the call's span nests under.
-	ParentToolCallID uuid.UUID
-	// ResultContentBlocks is a command's call's result, which has no
-	// tool_result event to read it from.
+	Links               []Link
+	ParentToolCallID    uuid.UUID
 	ResultContentBlocks json.RawMessage
 }
 
@@ -326,8 +321,7 @@ func Build(turn Turn, variant Variant) ptrace.Traces {
 	}
 
 	for _, call := range turn.ToolCalls {
-		// The result event is absent only when the turn's events were truncated, or
-		// when a command made the call, which records its result without an event.
+		// The result event is absent only when the turn's events were truncated.
 		result := results[call.ID]
 		if call.ParentToolCallID != uuid.Nil {
 			result.ContentBlocks = call.ResultContentBlocks
@@ -337,7 +331,6 @@ func Build(turn Turn, variant Variant) ptrace.Traces {
 		attributes := span.Attributes()
 		if call.ParentToolCallID != uuid.Nil {
 			attributes.PutStr("omnara.tool_call.caller", "program")
-			// A parent dropped by truncation leaves the call under the turn.
 			if traced[call.ParentToolCallID] {
 				span.SetParentSpanID(spanID("tool_call", call.ParentToolCallID))
 			}

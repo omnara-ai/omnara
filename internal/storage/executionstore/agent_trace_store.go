@@ -45,8 +45,6 @@ func (s *Store) LoadTurnTrace(ctx context.Context, projectID, agentID, turnID uu
 	return s.loadTurnTrace(ctx, &projectID, agentID, turnID, nil)
 }
 
-// loadTurnTrace loads the turn's trace. programCompletedBy, when set, leaves out calls that
-// commands made and that finished after it, since a command can outlive its turn.
 func (s *Store) loadTurnTrace(
 	ctx context.Context, requiredProjectID *uuid.UUID, agentID, turnID uuid.UUID, programCompletedBy *time.Time,
 ) (oteltrace.Turn, error) {

@@ -9,10 +9,8 @@ import (
 )
 
 type toolResultContent struct {
-	parts []toolResultPart
-	isSet bool
-	// outcomeUnknown marks a failure Omnara reports because it could not learn whether the
-	// tool's action took effect, not a result the tool returned.
+	parts          []toolResultPart
+	isSet          bool
 	outcomeUnknown bool
 }
 

@@ -120,20 +120,13 @@ type programClaimAuthority struct {
 	report  *ProgramPhaseReport
 }
 
-// Program phase results other than a completed call's outcome.
 const (
 	ProgramPhaseAwaitingApproval = "awaiting_approval"
 	ProgramPhaseAwaitingResult   = "awaiting_result"
 	ProgramPhaseRequeued         = "requeued"
-	// ProgramPhaseOutcomeUnknown is a failure Omnara recorded because it could not learn
-	// whether the tool's action took effect, such as a timeout or a lost MCP response.
-	ProgramPhaseOutcomeUnknown = "outcome_unknown"
+	ProgramPhaseOutcomeUnknown   = "outcome_unknown"
 )
 
-// ProgramPhaseReport is what a claimed program tool call phase committed. The executor fills
-// it as the phase's transitions commit, including those an async handler commits after
-// RunProgramToolCall returns, so read it once the phase's async execution scope is done. Only
-// transitions this phase made are recorded, not ones it found another actor had made.
 type ProgramPhaseReport struct {
 	mu      sync.Mutex
 	result  string
@@ -141,8 +134,6 @@ type ProgramPhaseReport struct {
 	failure error
 }
 
-// Result is the phase's last committed transition: the call's outcome once completed, or what
-// the call waits for next. ok is false when the phase committed none.
 func (r *ProgramPhaseReport) Result() (result string, ok bool) {
 	if r == nil {
 		return "", false
@@ -152,8 +143,6 @@ func (r *ProgramPhaseReport) Result() (result string, ok bool) {
 	return r.result, r.result != ""
 }
 
-// Lost reports that the phase found its claim, or the process that made the call, no longer
-// its to act on, including when a caller went on without that error.
 func (r *ProgramPhaseReport) Lost() bool {
 	if r == nil {
 		return false
@@ -163,10 +152,6 @@ func (r *ProgramPhaseReport) Lost() bool {
 	return r.lost
 }
 
-// Failure is Omnara's own failure to save the phase's result or hand an interrupted call back
-// for another run, after any retries. A caller may have joined it with the cancellation that
-// interrupted the phase, or returned it from an async handler, so it is noted here at its
-// source.
 func (r *ProgramPhaseReport) Failure() error {
 	if r == nil {
 		return nil
@@ -185,8 +170,6 @@ func (r *ProgramPhaseReport) record(result string) {
 	r.result = result
 }
 
-// markOutcomeUnknown classifies the failure the phase just committed as Omnara's own report
-// that the tool's outcome is unknown. It leaves any other result as it is.
 func (r *ProgramPhaseReport) markOutcomeUnknown() {
 	if r == nil {
 		return
@@ -208,8 +191,6 @@ func (r *ProgramPhaseReport) authorityError(err error) error {
 	return err
 }
 
-// failed notes what err holds: Omnara's own failure, or a loss of authority, which it notes as
-// lost instead. The cancellation that interrupted the phase is neither.
 func (r *ProgramPhaseReport) failed(err error) {
 	if r == nil || err == nil {
 		return
@@ -223,10 +204,6 @@ func (r *ProgramPhaseReport) failed(err error) {
 	}
 }
 
-// programErrorParts reports whether err holds a failure of Omnara's own, and whether it holds a
-// loss of authority. It looks into each error that err joins, however deeply it is wrapped, since
-// errors.Is would match a cancellation joined with a real failure, such as a commit whose
-// outcome is unknown, and miss the failure.
 func programErrorParts(err error) (failure, lost bool) {
 	for e := err; e != nil; e = errors.Unwrap(e) {
 		if joined, ok := e.(interface{ Unwrap() []error }); ok {
@@ -247,23 +224,17 @@ func programErrorParts(err error) (failure, lost bool) {
 	return true, false
 }
 
-// onlyRuntimeLockInactive reports whether err is a lost runtime lock, with no failure of
-// Omnara's own joined to it.
 func onlyRuntimeLockInactive(err error) bool {
 	failure, _ := programErrorParts(err)
 	return !failure && errors.Is(err, storeerr.ErrRuntimeLockInactive)
 }
 
-// noteAsyncFailure notes what an async handler's run of a program tool call failed to do once
-// its retries were spent.
 func (t Turn) noteAsyncFailure(err error) {
 	if a, ok := t.authority.(programClaimAuthority); ok {
 		a.report.failed(err)
 	}
 }
 
-// markOutcomeUnknown notes that the failure the phase just saved is Omnara's own report that
-// the tool's outcome is unknown, not a result the tool returned.
 func (t Turn) markOutcomeUnknown() {
 	if a, ok := t.authority.(programClaimAuthority); ok {
 		a.report.markOutcomeUnknown()

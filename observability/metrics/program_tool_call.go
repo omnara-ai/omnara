@@ -8,7 +8,6 @@ import (
 
 const SubsystemProgramToolCall = "program_tool_call"
 
-// ProgramToolCallGauges reads the API's code-mode execution capacity when metrics are scraped.
 type ProgramToolCallGauges struct {
 	Capacity     int
 	Running      func() int
@@ -16,9 +15,6 @@ type ProgramToolCallGauges struct {
 	Pending      func() int
 }
 
-// ProgramToolCallRecorder measures tool calls that commands make through omnarad call. The
-// tool label is a built-in tool's name, or a class (mcp, integration, other) for tools whose
-// names come from configuration, so it stays bounded.
 type ProgramToolCallRecorder struct {
 	offersTotal       *prometheus.CounterVec
 	executionsTotal   *prometheus.CounterVec
@@ -82,7 +78,6 @@ func NewProgramToolCallRecorder(set *Set, gauges ProgramToolCallGauges) *Program
 	return m
 }
 
-// RecordOffer counts one offer's answer: created, resumed, listed, or a rejection reason.
 func (m *ProgramToolCallRecorder) RecordOffer(tool, result string) {
 	if m != nil {
 		m.offersTotal.WithLabelValues(tool, result).Inc()
@@ -95,7 +90,6 @@ func (m *ProgramToolCallRecorder) StartWaiting() {
 	}
 }
 
-// RecordStartDelay ends a wait that got an execution slot.
 func (m *ProgramToolCallRecorder) RecordStartDelay(delay time.Duration) {
 	if m != nil {
 		m.waiting.Dec()
@@ -103,7 +97,6 @@ func (m *ProgramToolCallRecorder) RecordStartDelay(delay time.Duration) {
 	}
 }
 
-// StopWaiting ends a wait for an execution slot that never got one.
 func (m *ProgramToolCallRecorder) StopWaiting() {
 	if m != nil {
 		m.waiting.Dec()

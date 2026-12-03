@@ -73,8 +73,6 @@ func ProgramToolSearch(
 	return modelcontext.SearchTools(specs, request.Pattern, request.MaxResults)
 }
 
-// RunProgramToolCall runs one claimed phase of a call a command made. The report it returns
-// fills in as the phase's transitions commit; read it once the async execution scope is done.
 func (e Executor) RunProgramToolCall(
 	ctx context.Context, claim executionstore.ProgramToolCallClaim, lease time.Duration,
 ) (*ProgramPhaseReport, error) {
@@ -102,8 +100,6 @@ func (e Executor) runProgramToolCall(
 		return err
 	}
 	if ctx.Err() != nil {
-		// What an interrupted phase failed to do is put down to the interruption, unless it
-		// committed a transition whose outcome is unknown.
 		if errors.Is(err, storeerr.ErrCommitOutcomeUnknown) {
 			report.failed(err)
 		}

@@ -56,9 +56,7 @@ type ProgramToolCallRecord struct {
 	ProcessID uuid.UUID
 	ClaimID   uuid.UUID
 	Created   bool
-	// Applied reports that the authorization or completion that returned this record made its
-	// transition, rather than finding the call already past it.
-	Applied bool
+	Applied   bool
 }
 
 type ProgramToolCallClaim struct {
@@ -200,8 +198,6 @@ func (s *Store) AuthorizeProgramToolCall(
 		})
 }
 
-// ProgramPermissionInteraction is a program tool call's permission request. Created reports
-// that this request opened it, rather than finding it open.
 type ProgramPermissionInteraction struct {
 	AgentInteractionRecord
 	Created bool

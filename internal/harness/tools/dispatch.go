@@ -398,8 +398,6 @@ func (e Executor) startAsyncTool(
 		defer func() {
 			reservation.Done(completionErr)
 		}()
-		// Noted before the reservation is done, so a program phase's report is complete once
-		// its async execution scope is.
 		defer func() {
 			call.Turn.noteAsyncFailure(completionErr)
 		}()

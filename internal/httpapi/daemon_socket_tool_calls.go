@@ -66,9 +66,7 @@ type toolCallRejectedError struct {
 	status  daemonprotocol.AckStatus
 	code    string
 	message string
-	// reason is a bounded label for metrics and logs; code alone does not tell apart, say,
-	// a tool code mode cannot call from one the agent does not have.
-	reason string
+	reason  string
 }
 
 func (r toolCallRejectedError) Error() string { return r.message }
@@ -663,7 +661,6 @@ func (s *Server) offerProgramToolCall(
 		return ref, nil, err
 	}
 	if !record.Created {
-		// A concurrent offer of the same call created it first.
 		answer = "resumed"
 	}
 	return executionstore.ProgramToolCallRef{ProjectID: program.ProjectID, AgentID: program.AgentID,
@@ -789,8 +786,6 @@ func programToolCallRejection(s *Server, err error) toolCallRejectedError {
 	return rejection
 }
 
-// classifyProgramToolCallError maps an offer's error to the rejection sent to the daemon. It
-// reports false for Omnara's own failures, which are retried and not explained to the caller.
 func classifyProgramToolCallError(err error) (toolCallRejectedError, bool) {
 	var rejection toolCallRejectedError
 	permanent := func(reason, code, message string) toolCallRejectedError {

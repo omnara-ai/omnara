@@ -402,7 +402,6 @@ func TestBuildNestsCommandToolCallsUnderTheirRunCommand(t *testing.T) {
 	turn.ToolCalls = append(turn.ToolCalls,
 		ToolCall{ID: runCommand, Name: "run_command", ProviderCallID: "call_2", Input: json.RawMessage(`{}`),
 			Outcome: "succeeded", StartedAt: at(0), CompletedAt: at(1)},
-		// A background command's call can outlast the run_command call that started it.
 		ToolCall{ID: fetch, Name: "web_fetch", ProviderCallID: "key-1", Input: json.RawMessage(`{"url":"u"}`),
 			Outcome: "succeeded", StartedAt: at(0), CompletedAt: at(3), ParentToolCallID: runCommand,
 			ResultContentBlocks: json.RawMessage(`[{"type":"structured_data","value":{"status":200}}]`)},

@@ -182,8 +182,6 @@ func TestProgramToolCallsStore(t *testing.T) {
 	require.Equal(t, "program", executed.Completed.Caller)
 
 	third := create("third")
-	// A server interrupted before authorizing a call hands it back still awaiting authorization,
-	// and another can claim it at once.
 	ref = claim(executionstore.ProgramToolCallPhaseAuthorize, third.ID)
 	publisher := &recordingPostCommitPublisher{}
 	recorded := newIntegrationStore(store.pool, storage.WithPostCommitPublisher(publisher))
@@ -348,7 +346,6 @@ func TestTurnTraceNestsProgramToolCallsUnderTheirCommand(t *testing.T) {
 	require.JSONEq(t, result, string(programCall.ResultContentBlocks))
 	require.False(t, turn.ContentTruncated)
 
-	// An export sees the turn as it was queued, leaving out command calls that finished later.
 	exported, err := execution.LoadTurnTraceForExport(ctx, executionstore.OtelExportDelivery{
 		AgentID: fixture.AgentID, TurnID: parentRecord.TurnID, CreatedAt: call.CreatedAt.Add(-time.Second)})
 	require.NoError(t, err)
@@ -361,9 +358,6 @@ func TestTurnTraceNestsProgramToolCallsUnderTheirCommand(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, exported.ToolCalls, len(turn.ToolCalls))
 
-	// A result is measured as the JSON it returns: one exactly at the per-value limit is whole,
-	// one over it is clipped to within it, and the row says so; one past the cumulative budget
-	// builds none of it.
 	row := func(rows []dbsqlc.ListTurnTraceToolCallsRow, id uuid.UUID) dbsqlc.ListTurnTraceToolCallsRow {
 		for _, candidate := range rows {
 			if candidate.ID == id {
@@ -386,7 +380,6 @@ func TestTurnTraceNestsProgramToolCallsUnderTheirCommand(t *testing.T) {
 	require.NoError(t, err)
 	clipped := row(rows, call.ID)
 	require.True(t, clipped.ResultTruncated)
-	// Each of the two blocks gets half the limit: (256 - 84) / 6 = 28 characters.
 	require.JSONEq(t, `[{"type":"text","text":"done with every file. done w"},{"type":"text","text":"second"}]`,
 		string(clipped.ResultContentBlocks))
 	require.LessOrEqual(t, len(clipped.ResultContentBlocks), 512)
@@ -398,8 +391,7 @@ func TestTurnTraceNestsProgramToolCallsUnderTheirCommand(t *testing.T) {
 	require.True(t, overBudget.ResultTruncated)
 	require.JSONEq(t, `[]`, string(overBudget.ResultContentBlocks))
 
-	// A turn started by a call a command made links to its run_command call's span, which every
-	// export of the parent turn has, even one that leaves out the call itself.
+	// A turn started by a call a command made links to the span of that command's run_command call.
 	other := newProcessDaemonFixtureInStore(
 		t, ctx, store, fixture.UserID, "program-tool-call-trace-child", time.Now().UTC())
 	input, _, _, err := other.Store.Execution().CreateAgentContentInput(ctx,

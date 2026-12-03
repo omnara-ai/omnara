@@ -13,13 +13,10 @@ import (
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
 )
 
-// WithProgramToolCallMetrics measures code-mode tool calls served by this API.
 func WithProgramToolCallMetrics(set *metrics.Set) Option {
 	return func(s *Server) { s.programToolMetricSet = set }
 }
 
-// programToolMetricName names a tool for metric labels: a built-in tool by its name, and other
-// tools, whose names come from agent configuration, by their kind.
 func programToolMetricName(name string) string {
 	switch {
 	case toolcatalog.IsMCPRuntimeToolName(name):
@@ -51,11 +48,6 @@ func programToolPhaseName(phase executionstore.ProgramToolCallPhase) string {
 	return "unknown"
 }
 
-// recordProgramToolOffer counts and logs how an offer was answered. Its log carries only the
-// bounded answer and wire error code, never the rejection's message, which can quote the
-// tool's input or a remote MCP server's diagnostic; that goes to the daemon alone. A daemon
-// sends the tool name and process ID, so the name is logged only once it names a built-in
-// tool or a call the agent accepted, and the process ID only once it is well formed.
 func (s *Server) recordProgramToolOffer(
 	ctx context.Context, authority executionstore.DaemonRuntimeAuthority, offer daemonprotocol.ToolCallOffer,
 	answer, errorCode string, ref executionstore.ProgramToolCallRef,
@@ -72,9 +64,6 @@ func (s *Server) recordProgramToolOffer(
 	})
 }
 
-// programToolLogName is a tool name a daemon sent, as it may be logged: a built-in tool's name,
-// or the name of a call the agent accepted, which its configuration resolved. Any other name is
-// left out, since it is whatever a command passed and could be anything.
 func programToolLogName(name string, accepted bool) string {
 	if accepted || programToolBuiltIn(name) {
 		return name
@@ -82,10 +71,6 @@ func programToolLogName(name string, accepted bool) string {
 	return ""
 }
 
-// programToolExecutionResult names how a claimed phase ended. A phase that committed a
-// transition reports it, even if its claim was lost afterwards: the call's outcome once
-// completed, or what it waits for next. Omnara's own failure is reported as error, whatever
-// the phase recorded for the call in its place.
 func programToolExecutionResult(committed string, ok bool, failure error, lost, interrupted bool) string {
 	switch {
 	case failure != nil:
