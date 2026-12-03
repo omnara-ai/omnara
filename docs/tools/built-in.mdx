@@ -431,7 +431,7 @@ automatic-selection mode.
 
 **Agent messaging** lets an agent contact an existing agent in the same project. You choose who it can contact. A recipient can reply only if its own settings allow it to message the sender. This is available to agents launched directly in the project. Subagents can use these tools only with their own direct subagents.
 
-An agent uses the same three tools with both groups. It can list agents, read their timelines, and send messages. Each action has its own permission under **Tools**. See how to [configure subagents](/agents/configuration#subagents) or [choose who an agent can message](/agents/configuration#agent-messaging).
+Selecting a messaging recipient enables listing, timeline reads, and sending messages by default. These tools also work with direct subagents. You can change each action’s permissions under **Tools**. See how to [configure subagents](/agents/configuration#subagents) or [choose who an agent can message](/agents/configuration#agent-messaging).
 
 ### `spawn_agent`
 
@@ -450,7 +450,7 @@ Reads an agent's timeline, including messages, tool calls, and results. Pass the
 
 Set `limit` to change the page size. A page also has a 50 KiB size limit. If a turn summary is too large, it comes back marked `truncated`. Pass its turn ID to read the events. If a single event is too large, you get its size (`size_bytes`) and a preview of up to 8 KiB. The `preview_type` tells you what the preview contains. A `null` next cursor means you’ve reached the beginning.
 
-A turn summary includes opening events, the latest event, and the latest meaningful event. Each appears only once. A checkpoint event includes its summary.
+A turn summary starts with `opening_events`. The `latest_event` and `latest_semantic_event` fields appear only when they add an event you haven’t already seen in that summary. A checkpoint event includes its summary.
 
 ### `send_agent_message`
 
@@ -469,7 +469,7 @@ Returns the active agents this agent can see, oldest first. Each entry includes 
 - `subagent` means this agent spawned it. Its `key` identifies the subagent entry it was spawned from.
 - `peer` means it is a top-level agent this agent can reach through **Agent messaging**.
 
-Omit `relation` to list both groups, or pass `subagent` or `peer` to see just one. Set `limit` to 1–100. A page can be shorter if it reaches 50 KiB. To continue, pass `next_cursor` as `cursor` with the same relation and calling agent. Entries also include work counts when nonzero.
+Omit `relation` to list both groups, or pass `subagent` or `peer` to see just one. Set `limit` to 1–100. A page can be shorter if it reaches 50 KiB. To continue, pass `next_cursor` as `cursor` and keep the same relation. Only the agent that received the cursor can use it. Entries also include work counts when nonzero.
 
 Here’s how the two kinds appear in a result.
 

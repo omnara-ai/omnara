@@ -2,7 +2,7 @@
   "$defs": {
     "AgentConfigDefinitionAgents": {
       "additionalProperties": false,
-      "description": "Additional project agents a top-level agent can list, read, or message. Each enabled tool can always reach the caller's direct subagents.",
+      "description": "Additional agents in this project that a top-level agent can list, read, or message. Its own direct subagents are always in scope for those tools when enabled.",
       "properties": {
         "agent_ids": {
           "description": "Grant access to these top-level agents in this project, in addition to profile grants.",
@@ -870,8 +870,7 @@
   "description": "An agent config as a JSON object. This schema is the source of truth for agent configs: the server compiles YAML and JSON configs against it.",
   "properties": {
     "agents": {
-      "$ref": "#/$defs/AgentConfigDefinitionAgents",
-      "description": "Access shared by list_agents, read_agent, and send_agent_message. Defaults to own direct subagents."
+      "$ref": "#/$defs/AgentConfigDefinitionAgents"
     },
     "code_mode": {
       "$ref": "#/$defs/AgentConfigDefinitionCodeMode",

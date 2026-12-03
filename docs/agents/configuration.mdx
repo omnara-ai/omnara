@@ -306,9 +306,15 @@ max_depth: 2
 | `max_subagents` | Top-level cap on active subagents across every key. |
 | `max_depth` | Top-level cap on how many levels of subagents can nest below this agent, at most 8. Defaults to 1, so subagents cannot spawn their own. The value is carried into every subagent config in the tree and cannot be raised by a subagent or by a profile it launches from. |
 
-The subagent starts with the task its parent sends it. It has its own conversation and shares the parent's attached machines, including pool machines. Questions, failures, and the final answer appear in the parent's timeline. Archiving a parent also archives its subagents.
+The subagent starts with the task its parent sends it. It has its own conversation and shares the parent's attached machines, including pool machines. A subagent launched from a profile also uses the parent’s machines. Its profile’s `machine_sources` do not provision additional machines. Questions, failures, and the final answer appear in the parent's timeline. Archiving a parent also archives its subagents.
 
-Declaring a subagent adds the spawn, stop, list, read, and message tools by default. Settings under `tools` take precedence. If you later remove every subagent entry, the agent can still work with subagents it already spawned if you keep the relevant tools enabled.
+Declaring a subagent adds the spawn, stop, list, read, and message tools by default. Settings under `tools` take precedence.
+
+<Accordion title="If you remove the last subagent entry">
+  Existing subagents can keep working. To keep managing them, explicitly enable the actions you need under `tools`: `stop_agent`, `list_agents`, `read_agent`, or `send_agent_message`. An **Agent messaging** selection already supplies the last three by default.
+
+  Remove `max_subagents` and any built-in `spawn_agent` entry from the config. Both require at least one subagent entry.
+</Accordion>
 
 In the console and API, a subagent has a `parent_agent_id`. The project’s **List agents** API returns top-level agents by default. Pass `include_subagents` to include their children or `parent_agent_id` to see one parent's children.
 
@@ -318,7 +324,7 @@ For a working example that gives each subagent its own Git worktree on the paren
 
 A message goes into the recipient’s own conversation. Access is one-way. If you want two agents to exchange messages, give each permission to message the other. Only agents launched directly in the project can contact each other this way. A subagent can reach only subagents it spawned itself.
 
-In the builder, choose **Specific agent**, **Agents from a profile**, or **All other agents in this project**. In YAML, these choices go under `agents`. This example allows contact with agents launched from one profile.
+In the builder, choose **Specific agent**, **Agents from a profile**, or **All other agents in this project**. In YAML, these choices go under `agents`. To reach agents launched from a profile, use its ID (`aprf_…`). The `profile` field for spawning a subagent takes the profile’s name.
 
 ```yaml
 agents:
@@ -327,7 +333,7 @@ agents:
 
 Use `agent_ids` to select individual agents, or `all_project_agents: true` to allow all other agents launched directly in this project. You can combine up to 100 agent IDs and 100 profile IDs. A match in either list grants access.
 
-These choices apply to listing agents, reading their timelines, and sending messages. Under **Tools**, you can turn off any of those actions or require approval for it. Whatever you choose there also applies when this agent uses that tool with its own direct subagents. See [Agents and subagents in the tool reference](/tools/built-in#agents-and-subagents).
+Choosing a recipient enables three tools by default. This agent can find the recipient with `list_agents`, read its timeline with `read_agent`, and contact it with `send_agent_message`. Under **Tools**, you can disable any of the three or require approval. Each tool’s settings also apply to this agent’s direct subagents. See [Agents and subagents in the tool reference](/tools/built-in#agents-and-subagents).
 
 Each selected agent or profile must belong to this project, and individually selected agents must be active when you save. You can select a profile before any agents have launched from it. If a selected agent is later archived, its timeline stays readable. Remove that agent from the selection before saving again.
 

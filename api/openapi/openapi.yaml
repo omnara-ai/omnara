@@ -10277,7 +10277,6 @@ components:
       required: [instruction, model]
       properties:
         agents:
-          description: Access shared by list_agents, read_agent, and send_agent_message. Defaults to own direct subagents.
           $ref: '#/components/schemas/AgentConfigDefinitionAgents'
         code_mode:
           description: Lets commands the agent runs call its tools with `omnarad call`. Off by default.
@@ -10341,7 +10340,6 @@ components:
       additionalProperties: true
       properties:
         agents:
-          description: Access shared by list_agents, read_agent, and send_agent_message. Defaults to own direct subagents.
           $ref: '#/components/schemas/AgentConfigDefinitionAgents'
         git_credentials:
           $ref: '#/components/schemas/AgentConfigDefinitionGitCredentials'
@@ -10361,7 +10359,7 @@ components:
           $ref: '#/components/schemas/AgentConfigDefinitionTools'
       x-go-type: json.RawMessage
     AgentConfigDefinitionAgents:
-      description: Additional project agents a top-level agent can list, read, or message. Each enabled tool can always reach the caller's direct subagents.
+      description: Additional agents in this project that a top-level agent can list, read, or message. Its own direct subagents are always in scope for those tools when enabled.
       type: object
       additionalProperties: false
       properties:

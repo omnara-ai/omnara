@@ -8,9 +8,6 @@ export type ClientOptions = {
  * An agent config as a JSON object. This schema is the source of truth for agent configs: the server compiles YAML and JSON configs against it.
  */
 export type AgentConfigDefinition = {
-    /**
-     * Access shared by list_agents, read_agent, and send_agent_message. Defaults to own direct subagents.
-     */
     agents?: AgentConfigDefinitionAgents;
     /**
      * Lets commands the agent runs call its tools with `omnarad call`. Off by default.
@@ -74,9 +71,6 @@ export type AgentConfigDefinition = {
  * The parts of an agent config definition that determine its effective tools. Other fields are ignored.
  */
 export type AgentConfigToolsDefinition = {
-    /**
-     * Access shared by list_agents, read_agent, and send_agent_message. Defaults to own direct subagents.
-     */
     agents?: AgentConfigDefinitionAgents;
     git_credentials?: AgentConfigDefinitionGitCredentials;
     interaction_handlers?: AgentConfigDefinitionInteractionHandlers;
@@ -90,7 +84,7 @@ export type AgentConfigToolsDefinition = {
 };
 
 /**
- * Additional project agents a top-level agent can list, read, or message. Each enabled tool can always reach the caller's direct subagents.
+ * Additional agents in this project that a top-level agent can list, read, or message. Its own direct subagents are always in scope for those tools when enabled.
  */
 export type AgentConfigDefinitionAgents = {
     /**

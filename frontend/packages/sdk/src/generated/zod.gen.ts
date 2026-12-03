@@ -3,7 +3,7 @@
 import * as z from 'zod';
 
 /**
- * Additional project agents a top-level agent can list, read, or message. Each enabled tool can always reach the caller's direct subagents.
+ * Additional agents in this project that a top-level agent can list, read, or message. Its own direct subagents are always in scope for those tools when enabled.
  */
 export const zAgentConfigDefinitionAgents = z.object({
     all_project_agents: z.boolean().optional(),
