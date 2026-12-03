@@ -333,7 +333,7 @@ agents:
 
 Use `agent_ids` to select individual agents, or `all_project_agents: true` to allow all other agents launched directly in this project. You can combine up to 100 agent IDs and 100 profile IDs. A match in either list grants access.
 
-Choosing a recipient enables three tools by default. This agent can find the recipient with `list_agents`, read its timeline with `read_agent`, and contact it with `send_agent_message`. Under **Tools**, you can disable any of the three or require approval. Each tool’s settings also apply to this agent’s direct subagents. See [Agents and subagents in the tool reference](/tools/built-in#agents-and-subagents).
+Choosing a recipient enables three tools by default. This agent can find the recipient with `list_agents`, read its timeline with `read_agent`, and contact it with `send_agent_message`. Under **Tools**, you can disable any of the three or require approval. For example, if you turn off `send_agent_message`, this agent can’t send messages to its own subagents either. See [Agents and subagents in the tool reference](/tools/built-in#agents-and-subagents).
 
 Each selected agent or profile must belong to this project, and individually selected agents must be active when you save. You can select a profile before any agents have launched from it. If a selected agent is later archived, its timeline stays readable. Remove that agent from the selection before saving again.
 
