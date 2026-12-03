@@ -28,7 +28,7 @@
     "dist"
   ],
   "scripts": {
-    "build": "esbuild src/bin.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/bin.js --banner:js='#!/usr/bin/env node' --external:@clack/prompts --external:@tanstack/react-query --external:commander --external:ink --external:jsonc-parser --external:react --external:tar --external:yaml --external:zod",
+    "build": "esbuild src/bin.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/bin.js --banner:js='#!/usr/bin/env node' --external:@clack/prompts --external:@tanstack/react-query --external:commander --external:ink --external:jsonc-parser --external:modern-tar --external:react --external:yaml --external:zod",
     "prepublishOnly": "pnpm build",
     "omnara": "tsx src/bin.ts",
     "test": "vitest run",
@@ -39,8 +39,8 @@
     "@tanstack/react-query": "^5.108.3",
     "commander": "^15.1.0",
     "ink": "^8.0.0",
+    "modern-tar": "^0.8.6",
     "react": "^19.2.8",
-    "tar": "^8.0.2",
     "yaml": "^2.9.1",
     "zod": "^4.6.7",
     "jsonc-parser": "^3.3.1"

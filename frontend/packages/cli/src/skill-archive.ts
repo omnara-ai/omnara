@@ -1,8 +1,11 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { basename, dirname, join, resolve } from 'node:path'
+import { readFileSync, statSync } from 'node:fs'
+import { basename, resolve } from 'node:path'
+import { arrayBuffer } from 'node:stream/consumers'
+import { pipeline } from 'node:stream/promises'
+import { createGzip } from 'node:zlib'
 
 import { zSkillOwnerInput } from '@omnara/sdk/zod'
-import * as tar from 'tar'
+import { packTar } from 'modern-tar/fs'
 import * as z from 'zod'
 
 import { CliInputError } from './output.ts'
@@ -17,24 +20,22 @@ export const zCreateSkillCliBody = z.object({
 
 const ARCHIVE_SUFFIXES = ['.zip', '.tar.gz', '.tgz']
 
-function assertPackable(dir: string): void {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const fullPath = join(dir, entry.name)
-    if (entry.isSymbolicLink()) {
-      throw new CliInputError(`cannot pack ${fullPath}: symlinks are not allowed in skill archives`)
-    }
-    if (entry.isDirectory()) assertPackable(fullPath)
-    else if (!entry.isFile()) throw new CliInputError(`cannot pack ${fullPath}: not a regular file`)
-  }
-}
-
-async function packDirectory(dir: string): Promise<Buffer> {
+async function packDirectory(dir: string): Promise<File> {
   const root = resolve(dir)
-  assertPackable(root)
-  const stream = tar.create({ cwd: dirname(root), gzip: true, portable: true }, [basename(root)])
-  const chunks: Buffer[] = []
-  for await (const chunk of stream) chunks.push(chunk)
-  return Buffer.concat(chunks)
+  const name = basename(root)
+  const archive = packTar([{ type: 'directory', source: root, target: name, uid: 0, gid: 0 }], {
+    filter(path, stat) {
+      if (stat.isSymbolicLink()) {
+        throw new CliInputError(`cannot pack ${path}: symlinks are not allowed in skill archives`)
+      }
+      if (!stat.isFile() && !stat.isDirectory()) {
+        throw new CliInputError(`cannot pack ${path}: not a regular file`)
+      }
+      return true
+    },
+  })
+  const compressed = await pipeline(archive, createGzip(), arrayBuffer)
+  return new File([compressed], `${name}.tar.gz`)
 }
 
 export async function loadSkillArchive(archivePath: string): Promise<File> {
@@ -44,10 +45,7 @@ export async function loadSkillArchive(archivePath: string): Promise<File> {
   } catch {
     throw new CliInputError(`archive path not found: ${archivePath}`)
   }
-  if (isDirectory) {
-    const buffer = await packDirectory(archivePath)
-    return new File([new Uint8Array(buffer)], `${basename(resolve(archivePath))}.tar.gz`)
-  }
+  if (isDirectory) return packDirectory(archivePath)
   const filename = basename(archivePath)
   if (!ARCHIVE_SUFFIXES.some((suffix) => filename.toLowerCase().endsWith(suffix))) {
     throw new CliInputError(
