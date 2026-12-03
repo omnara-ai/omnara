@@ -486,10 +486,19 @@ func (h *Handle) ReleaseProgramTool(ctx context.Context, ref ProgramToolRef) err
 		if err != nil {
 			return struct{}{}, err
 		}
-		if (row.State != "ready" && row.State != "running") || !programToolClaimedBy(row, ref.ClaimID) {
+		if !programToolClaimedBy(row, ref.ClaimID) {
 			return struct{}{}, storeerr.ErrProgramToolCallClaimLost
 		}
-		if err = h.transitionProgramTool(ctx, row, "ready", uuid.Nil, 0); err != nil {
+		// A call still waiting for authorization goes back to waiting for it, unclaimed.
+		next := "ready"
+		switch row.State {
+		case "ready", "running":
+		case "awaiting_authorization":
+			next = row.State
+		default:
+			return struct{}{}, storeerr.ErrProgramToolCallClaimLost
+		}
+		if err = h.transitionProgramTool(ctx, row, next, uuid.Nil, 0); err != nil {
 			return struct{}{}, err
 		}
 		if row.State != "ready" {

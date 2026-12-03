@@ -97,7 +97,7 @@ func (e Executor) runProgramToolCall(
 	}
 	if ctx.Err() != nil {
 		releaseErr := e.releaseInterruptedProgramToolCall(ctx, turn, claim)
-		report.releaseFailed(releaseErr)
+		report.failed(releaseErr)
 		return errors.Join(err, releaseErr)
 	}
 	parts, contentErr := structuredParts(map[string]any{

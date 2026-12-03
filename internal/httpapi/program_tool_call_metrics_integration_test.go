@@ -25,6 +25,9 @@ func TestDaemonSocketProgramToolCallMetrics(t *testing.T) {
 		func(*storage.Store) Option { return WithProgramToolCapacity(3) },
 		func(*storage.Store) Option { return WithProgramToolPendingLimit(5) })
 	f.acceptProcess(t)
+	// Stop recovery so it can't claim the offered call first, which would skip the wait for a
+	// slot this test measures.
+	f.server.programToolDriver.close()
 	ctx := t.Context()
 	socket := f.socket()
 	offer := func(key, name, input string) daemonprotocol.ToolCallReport {

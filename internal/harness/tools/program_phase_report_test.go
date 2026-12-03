@@ -1,7 +1,9 @@
 package tools
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
@@ -36,13 +38,26 @@ func TestProgramPhaseReportNotesLostAuthority(t *testing.T) {
 	require.ErrorIs(t, err, storeerr.ErrRuntimeLockInactive)
 	require.True(t, report.Lost())
 
-	release := errors.New("release failed")
-	report.releaseFailed(nil)
-	require.NoError(t, report.ReleaseErr())
-	report.releaseFailed(release)
-	require.ErrorIs(t, report.ReleaseErr(), release)
-
 	var none *ProgramPhaseReport
 	require.False(t, none.Lost())
-	require.NoError(t, none.ReleaseErr())
+	require.NoError(t, none.Failure())
+}
+
+func TestProgramPhaseReportNotesFailuresJoinedWithCancellation(t *testing.T) {
+	report := &ProgramPhaseReport{}
+	report.failed(nil)
+	report.failed(context.Canceled)
+	require.NoError(t, report.Failure())
+	require.False(t, report.Lost())
+
+	requeue := errors.New("requeue failed")
+	report.failed(errors.Join(context.Canceled, requeue))
+	require.ErrorIs(t, report.Failure(), requeue, "the cleanup failure survives the cancellation it is joined with")
+	require.NotErrorIs(t, report.Failure(), context.Canceled)
+	require.False(t, report.Lost())
+
+	lost := &ProgramPhaseReport{}
+	lost.failed(errors.Join(context.Canceled, fmt.Errorf("persist: %w", storeerr.ErrProgramToolCallClaimLost)))
+	require.NoError(t, lost.Failure())
+	require.True(t, lost.Lost())
 }

@@ -4,6 +4,7 @@ package executionstore_test
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -179,6 +180,14 @@ func TestProgramToolCallsStore(t *testing.T) {
 	require.Equal(t, "program", executed.Completed.Caller)
 
 	third := create("third")
+	// A server interrupted before authorizing a call hands it back still awaiting authorization,
+	// and another can claim it at once.
+	ref = claim(executionstore.ProgramToolCallPhaseAuthorize, third.ID)
+	require.NoError(t, execution.ReleaseProgramToolCallClaim(ctx, ref))
+	released, err := execution.GetToolCall(ctx, testProjectID, fixture.AgentID, third.ID)
+	require.NoError(t, err)
+	require.Equal(t, executionstore.ToolCallStateAwaitingAuthorization, released.State)
+	require.ErrorIs(t, execution.ReleaseProgramToolCallClaim(ctx, ref), storeerr.ErrProgramToolCallClaimLost)
 	ref = claim(executionstore.ProgramToolCallPhaseAuthorize, third.ID)
 	request, err := toolpermission.ParseRequest(permissionRequestForStorageTest(t, "storage_read"))
 	require.NoError(t, err)
@@ -299,7 +308,7 @@ func TestTurnTraceNestsProgramToolCallsUnderTheirCommand(t *testing.T) {
 	require.True(t, found)
 	_, err = execution.AuthorizeProgramToolCall(ctx, ref, time.Minute)
 	require.NoError(t, err)
-	result := `[{"type":"text","text":"done with every file, and then more words to clip"},` +
+	result := `[{"type":"text","text":"` + strings.Repeat("done with every file. ", 24) + `"},` +
 		`{"type":"text","text":"second"}]`
 	_, err = execution.CompleteProgramToolCall(ctx, executionstore.CompleteProgramToolCallInput{
 		ProgramToolCallRef: ref, Outcome: executionstore.ToolResultOutcomeSucceeded,
@@ -343,8 +352,9 @@ func TestTurnTraceNestsProgramToolCallsUnderTheirCommand(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, exported.ToolCalls, len(turn.ToolCalls))
 
-	// A result over the per-value limit is clipped, and the row says so; one past the
-	// cumulative budget builds none of it.
+	// A result is measured as the JSON it returns: one exactly at the per-value limit is whole,
+	// one over it is clipped to within it, and the row says so; one past the cumulative budget
+	// builds none of it.
 	row := func(rows []dbsqlc.ListTurnTraceToolCallsRow, id uuid.UUID) dbsqlc.ListTurnTraceToolCallsRow {
 		for _, candidate := range rows {
 			if candidate.ID == id {
@@ -354,15 +364,23 @@ func TestTurnTraceNestsProgramToolCallsUnderTheirCommand(t *testing.T) {
 		t.Fatalf("call %s not traced", id)
 		return dbsqlc.ListTurnTraceToolCallsRow{}
 	}
+	encoded := len(programCall.ResultContentBlocks)
 	params := dbsqlc.ListTurnTraceToolCallsParams{AgentID: fixture.AgentID, TurnID: parentRecord.TurnID,
-		RowLimit: 10, MaxValueBytes: 128, MaxValueChars: 1024, MaxTotalBytes: 1024 * 1024}
+		RowLimit: 10, MaxValueBytes: int32(encoded), MaxValueChars: 1024, MaxTotalBytes: 1024 * 1024}
 	rows, err := dbsqlc.New(store.pool).ListTurnTraceToolCalls(ctx, params)
+	require.NoError(t, err)
+	whole := row(rows, call.ID)
+	require.False(t, whole.ResultTruncated)
+	require.JSONEq(t, result, string(whole.ResultContentBlocks))
+	params.MaxValueBytes = 512
+	rows, err = dbsqlc.New(store.pool).ListTurnTraceToolCalls(ctx, params)
 	require.NoError(t, err)
 	clipped := row(rows, call.ID)
 	require.True(t, clipped.ResultTruncated)
-	// The encoded result is over 128 bytes, so it keeps one block, clipped to 128/4 characters.
-	require.JSONEq(t, `[{"type":"text","text":"done with every file, and then m"}]`,
+	// Each of the two blocks gets half the limit: (256 - 84) / 6 = 28 characters.
+	require.JSONEq(t, `[{"type":"text","text":"done with every file. done w"},{"type":"text","text":"second"}]`,
 		string(clipped.ResultContentBlocks))
+	require.LessOrEqual(t, len(clipped.ResultContentBlocks), 512)
 	require.False(t, row(rows, parent).ResultTruncated, "a model call's result comes from its event")
 	params.MaxValueBytes, params.MaxTotalBytes = 1024, 8
 	rows, err = dbsqlc.New(store.pool).ListTurnTraceToolCalls(ctx, params)

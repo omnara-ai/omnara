@@ -135,10 +135,10 @@ const (
 // RunProgramToolCall returns, so read it once the phase's async execution scope is done. Only
 // transitions this phase made are recorded, not ones it found another actor had made.
 type ProgramPhaseReport struct {
-	mu         sync.Mutex
-	result     string
-	lost       bool
-	releaseErr error
+	mu      sync.Mutex
+	result  string
+	lost    bool
+	failure error
 }
 
 // Result is the phase's last committed transition: the call's outcome once completed, or what
@@ -163,15 +163,17 @@ func (r *ProgramPhaseReport) Lost() bool {
 	return r.lost
 }
 
-// ReleaseErr is the error from handing an interrupted call back for another run, if that
-// failed.
-func (r *ProgramPhaseReport) ReleaseErr() error {
+// Failure is Omnara's own failure to save the phase's result or hand an interrupted call back
+// for another run, after any retries. A caller may have joined it with the cancellation that
+// interrupted the phase, or returned it from an async handler, so it is noted here at its
+// source.
+func (r *ProgramPhaseReport) Failure() error {
 	if r == nil {
 		return nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.releaseErr
+	return r.failure
 }
 
 func (r *ProgramPhaseReport) record(result string) {
@@ -206,13 +208,38 @@ func (r *ProgramPhaseReport) authorityError(err error) error {
 	return err
 }
 
-func (r *ProgramPhaseReport) releaseFailed(err error) {
+// failed notes the parts of err that are Omnara's failure: not the cancellation that
+// interrupted the phase, and not a loss of authority, which it notes as lost instead.
+func (r *ProgramPhaseReport) failed(err error) {
 	if r == nil || err == nil {
 		return
 	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, part := range joined.Unwrap() {
+			r.failed(part)
+		}
+		return
+	}
+	if errors.Is(err, context.Canceled) {
+		return
+	}
+	lost := errors.Is(err, storeerr.ErrRuntimeLockInactive) || errors.Is(err, storeerr.ErrProgramToolCallClaimLost) ||
+		errors.Is(err, storeerr.ErrProcessTerminal)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.releaseErr = errors.Join(r.releaseErr, err)
+	if lost {
+		r.lost = true
+		return
+	}
+	r.failure = errors.Join(r.failure, err)
+}
+
+// noteAsyncFailure notes what an async handler's run of a program tool call failed to do once
+// its retries were spent.
+func (t Turn) noteAsyncFailure(err error) {
+	if a, ok := t.authority.(programClaimAuthority); ok {
+		a.report.failed(err)
+	}
 }
 
 // markOutcomeUnknown notes that the failure the phase just saved is Omnara's own report that

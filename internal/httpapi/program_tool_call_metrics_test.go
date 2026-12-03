@@ -19,6 +19,7 @@ func TestProgramToolLogNameLeavesOutUnresolvedNames(t *testing.T) {
 	require.Equal(t, mcpName, programToolLogName(mcpName, true), "the agent's configuration resolved it")
 	require.Empty(t, programToolLogName(mcpName, false))
 	require.Empty(t, programToolLogName("sk-live.secret:token", false))
+	require.Empty(t, programToolLogName("other", false), "a metric bucket's name isn't a tool's")
 }
 
 func TestProgramToolMetricNameKeepsLabelsBounded(t *testing.T) {

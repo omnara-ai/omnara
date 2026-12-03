@@ -28,13 +28,19 @@ func programToolMetricName(name string) string {
 		return "mcp"
 	case toolcatalog.UsesIntegrationToolNamespace(name):
 		return "integration"
-	}
-	if catalog, err := toolcatalog.Default(); err == nil {
-		if _, ok := catalog.Lookup(name); ok {
-			return name
-		}
+	case programToolBuiltIn(name):
+		return name
 	}
 	return "other"
+}
+
+func programToolBuiltIn(name string) bool {
+	catalog, err := toolcatalog.Default()
+	if err != nil {
+		return false
+	}
+	_, ok := catalog.Lookup(name)
+	return ok
 }
 
 func programToolPhaseName(phase executionstore.ProgramToolCallPhase) string {
@@ -72,7 +78,7 @@ func (s *Server) recordProgramToolOffer(
 // or the name of a call the agent accepted, which its configuration resolved. Any other name is
 // left out, since it is whatever a command passed and could be anything.
 func programToolLogName(name string, accepted bool) string {
-	if accepted || programToolMetricName(name) == name {
+	if accepted || programToolBuiltIn(name) {
 		return name
 	}
 	return ""

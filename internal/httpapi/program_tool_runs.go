@@ -320,17 +320,17 @@ func (s *Server) executeProgramToolCall(
 	scope.Seal()
 	<-scope.Done()
 	interrupted := ctx.Err() != nil
-	// Failing to hand an interrupted call back is Omnara's failure, though it is joined with
-	// the cancellation that interrupted the phase.
-	failure := report.ReleaseErr()
-	for _, err := range []error{err, scope.Err()} {
-		switch {
-		case err == nil, errors.Is(err, context.Canceled):
-		case programToolAuthorityLost(err):
-			lost.Store(true)
-		case !interrupted:
-			failure = errors.Join(failure, err)
-		}
+	// The executor notes its own failures to save a result or hand an interrupted call back,
+	// including an async handler's, since a caller may have joined them with the cancellation
+	// that interrupted the phase. The phase's own error is a failure only if it wasn't
+	// interrupted.
+	failure := report.Failure()
+	switch {
+	case err == nil, errors.Is(err, context.Canceled):
+	case programToolAuthorityLost(err):
+		lost.Store(true)
+	case !interrupted:
+		failure = errors.Join(failure, err)
 	}
 	cancel()
 	<-renewed

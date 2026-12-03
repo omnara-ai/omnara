@@ -388,7 +388,8 @@ type GetTraceLinkToolCallRow struct {
 
 // A link from a call made by a command points at the span of the run_command call whose
 // command made it. The call's own span is left out of an export when it completes after the
-// turn's delivery was queued, but the run_command span is always there.
+// turn's delivery was queued, while the run_command span is there unless the turn has more
+// calls than the export's row limit.
 func (q *Queries) GetTraceLinkToolCall(ctx context.Context, arg GetTraceLinkToolCallParams) (GetTraceLinkToolCallRow, error) {
 	row := q.db.QueryRow(ctx, getTraceLinkToolCall, arg.ProjectID, arg.ToolCallID)
 	var i GetTraceLinkToolCallRow
@@ -967,13 +968,14 @@ WITH recent AS (
            coalesce(result_size.encoded_bytes, 0) AS result_bytes
     FROM recent
     LEFT JOIN LATERAL (
-        -- A block's JSON envelope is about 40 bytes, and a media reference's about 80.
+        -- The returned array is its blocks, each followed by ", " but the last, in "[]".
         SELECT count(*) AS block_count,
-               sum(CASE
-                   WHEN block.block_kind = 'artifact' THEN 80
-                   ELSE 40 + octet_length(coalesce(to_jsonb(block.text_content)::text,
-                                                   block.structured_data::text, ''))
-               END) AS encoded_bytes
+               sum(octet_length((CASE
+                   WHEN block.block_kind = 'text' THEN jsonb_build_object('type', 'text', 'text', block.text_content)
+                   WHEN block.block_kind = 'structured_data'
+                       THEN jsonb_build_object('type', 'structured_data', 'value', block.structured_data)
+                   ELSE jsonb_build_object('type', 'media_ref', 'artifact_id', block.artifact_id::text)
+               END)::text) + 2) AS encoded_bytes
         FROM content_blocks block
         WHERE recent.caller = 'program'
           AND block.agent_id = $4
@@ -988,9 +990,13 @@ WITH recent AS (
                    THEN least(result_block_count, $2::integer / 128)
                ELSE result_block_count
            END::integer AS result_block_limit,
-           least($3::integer,
-                 $2::integer / 4 / greatest(
-                     least(result_block_count, $2::integer / 128), 1))::integer AS block_chars,
+           -- A clipped block is at most an 80-byte envelope and its separator plus 6 bytes for each
+           -- character (an escaped control character), so a share of the limit less 84 bytes,
+           -- divided by 6, keeps the array within the limit.
+           least($3::integer, greatest(0,
+                 ($2::integer / greatest(
+                     least(result_block_count, $2::integer / 128), 1) - 84) / 6))::integer
+               AS block_chars,
            sum(least(input_bytes, $2::integer)
                + least(result_bytes, $2::integer))
                OVER (ORDER BY created_at DESC, id DESC) AS cumulative_bytes
@@ -1078,11 +1084,11 @@ type ListTurnTraceToolCallsRow struct {
 // belong to the turn of the run_command call that started their process, and
 // name that call as their parent. They have no tool_result event, so their
 // result blocks are read here: each call's result is measured first, at the
-// size of its encoded blocks (escaped text, JSON keys and media references
-// included), and charged to the same cumulative budget as arguments, and only
-// calls within the budget build theirs. A result over the per-value limit
-// keeps at most one block per 128 bytes of it, each with its text or value
-// clipped to an equal share. A command can still be
+// exact size of the JSON array it returns, and charged to the same cumulative
+// budget as arguments, and only calls within the budget build theirs. A result
+// over the per-value limit keeps at most one block per 128 bytes of it, each
+// with its text or value clipped so the array stays within the limit, and is
+// charged the limit. A command can still be
 // calling tools after its turn finishes, so an export passes the time the turn
 // was queued and leaves out command calls that finished later, keeping every
 // attempt and exporter's trace the same.
