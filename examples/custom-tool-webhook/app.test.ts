@@ -4,7 +4,7 @@ import { test } from 'node:test'
 
 import { createOmnaraClient } from '@omnara/sdk'
 
-import { createWebhookApp } from './server.ts'
+import { createWebhookApp } from './app.js'
 
 const secret = Buffer.alloc(32, 7).toString('base64')
 const agentID = 'agt_5n6a2bfgik7mv4qtrwz3jehcyd'
@@ -61,8 +61,8 @@ function accepted() {
   )
 }
 
-function receiver(apiFetch: typeof fetch, signal?: AbortSignal) {
-  const { app, recover, drain } = createWebhookApp({
+function receiver(apiFetch: typeof fetch) {
+  const app = createWebhookApp({
     client: createOmnaraClient({
       baseUrl: 'https://api.example.com/v1',
       fetch: apiFetch,
@@ -71,9 +71,8 @@ function receiver(apiFetch: typeof fetch, signal?: AbortSignal) {
     orgID: 'org_5n6a2bfgik7mv4qtrwz3jehcyd',
     projectID: 'proj_5n6a2bfgik7mv4qtrwz3jehcyd',
     signingSecret: secret,
-    signal,
   })
-  const post = async (body: unknown = payload, valid = true, age = 0) => {
+  return async (body: unknown = payload, valid = true, age = 0) => {
     const raw = JSON.stringify(body)
     const timestamp = String(Math.floor(Date.now() / 1000) - age)
     const signature = createHmac('sha256', Buffer.from(secret, 'base64'))
@@ -89,14 +88,13 @@ function receiver(apiFetch: typeof fetch, signal?: AbortSignal) {
       },
     })
   }
-  return { post, recover, drain }
 }
 
 test(
   'rejects bad signatures and invalid payloads before calling the API',
   { timeout: 5000 },
   async () => {
-    const { post } = receiver(async () => {
+    const post = receiver(async () => {
       throw new Error('API must not be called')
     })
     assert.equal((await post(payload, false)).status, 400)
@@ -106,68 +104,20 @@ test(
   },
 )
 
-test('acknowledges without waiting for result submission', { timeout: 5000 }, async () => {
-  let release: () => void = () => {}
-  const acceptedLater = new Promise<void>((resolve) => {
-    release = resolve
-  })
-  let completed = false
-  let submit: (body: unknown) => void = () => {}
-  const submitted = new Promise((resolve) => {
-    submit = resolve
-  })
-  const { post, drain } = receiver(async (url, init) => {
+test('submits the result before acknowledging the webhook', { timeout: 5000 }, async () => {
+  const submitted: unknown[] = []
+  const post = receiver(async (url, init) => {
     const request = new Request(url, init)
     if (request.method === 'GET') return Response.json(readyCall())
-    assert.equal(request.method, 'POST')
-    submit(await request.json())
-    await acceptedLater
-    completed = true
+    submitted.push(await request.json())
     return accepted()
   })
   assert.equal((await post()).status, 204)
-  assert.equal(completed, false)
-  assert.deepEqual(await submitted, result)
-  release()
-  await drain()
-  assert.equal(completed, true)
-})
-
-test('visits every recovery page promptly and sequentially', { timeout: 5000 }, async () => {
-  const calls = Array.from({ length: 101 }, (_, i) => ({
-    ...readyCall(),
-    id: `tcl_${String.fromCharCode(97 + Math.floor(i / 26))}${String.fromCharCode(97 + (i % 26))}${'a'.repeat(24)}`,
-  }))
-  const submitted: string[] = []
-  let lists = 0
-  const { recover } = receiver(async (url, init) => {
-    const request = new Request(url, init)
-    const parsed = new URL(request.url)
-    if (request.method === 'GET') {
-      assert.ok(parsed.pathname.endsWith('/tool-calls'), 'discovery must not refetch each call')
-      const start = Number(parsed.searchParams.get('cursor') ?? 0)
-      assert.equal(submitted.length, start, 'finish the previous page before listing the next')
-      lists++
-      const limit = Number(parsed.searchParams.get('limit'))
-      return Response.json({
-        data: calls.slice(start, start + limit),
-        next_cursor: start + limit < calls.length ? String(start + limit) : null,
-      })
-    }
-    assert.deepEqual(await request.json(), result)
-    submitted.push(parsed.pathname.split('/').at(-2) ?? '')
-    return accepted()
-  })
-  await recover()
-  assert.equal(lists, 3)
-  assert.deepEqual(
-    submitted,
-    calls.map((call) => call.id),
-  )
+  assert.deepEqual(submitted, [result])
 })
 
 test(
-  'recovers an explicitly reported delivery failure on the next application check',
+  'fails the webhook when the result is not delivered, so the redelivery submits it',
   { timeout: 5000 },
   async (context) => {
     const errors: unknown[][] = []
@@ -175,32 +125,25 @@ test(
       errors.push(args)
     })
     let submissions = 0
-    const { post, recover, drain } = receiver(async (url, init) => {
+    const post = receiver(async (url, init) => {
       const request = new Request(url, init)
-      if (request.method === 'GET')
-        return Response.json(
-          new URL(request.url).pathname.endsWith('/tool-calls')
-            ? { data: [readyCall()], next_cursor: null }
-            : readyCall(),
-        )
+      if (request.method === 'GET') return Response.json(readyCall())
       submissions++
       assert.deepEqual(await request.json(), result)
       return submissions === 1
         ? Response.json({ code: 'service_unavailable', error: 'try again' }, { status: 503 })
         : accepted()
     })
-    assert.equal((await post()).status, 204)
-    await drain()
-    assert.equal(submissions, 1)
+    assert.equal((await post()).status, 500)
     assert.equal(errors.length, 1)
-    assert.match(String(errors[0]?.[0]), /next recovery pass will safely recompute/)
-    await recover()
+    assert.match(String(errors[0]?.[0]), /Omnara will redeliver/)
+    assert.equal((await post()).status, 204)
     assert.equal(submissions, 2)
   },
 )
 
 test(
-  'reports permanent payload rejection as an application repair task',
+  'acknowledges a permanent payload rejection, since a redelivery cannot fix it',
   { timeout: 5000 },
   async (context) => {
     const errors: unknown[][] = []
@@ -208,7 +151,7 @@ test(
       errors.push(args)
     })
     let submissions = 0
-    const { post, drain } = receiver(async (url, init) => {
+    const post = receiver(async (url, init) => {
       const request = new Request(url, init)
       if (request.method === 'GET') return Response.json(readyCall())
       submissions++
@@ -218,31 +161,20 @@ test(
       )
     })
     assert.equal((await post()).status, 204)
-    await drain()
     assert.equal(submissions, 1)
     assert.equal(errors.length, 1)
     assert.match(String(errors[0]?.[0]), /submit a corrected or explicit failed result/)
   },
 )
 
-test('stops a recovery pass when canceled between pages', { timeout: 5000 }, async (context) => {
-  const stop = new AbortController()
-  const reason = new Error('application stopped')
-  let lists = 0
-  const { recover } = receiver(async (url, init) => {
+test('treats a result another delivery already submitted as done', { timeout: 5000 }, async () => {
+  const post = receiver(async (url, init) => {
     const request = new Request(url, init)
-    if (request.method === 'GET') {
-      lists++
-      return Response.json({ data: [readyCall()], next_cursor: 'more' })
-    }
-    stop.abort(reason)
-    return accepted()
-  }, stop.signal)
-  const errors: unknown[] = []
-  context.mock.method(console, 'error', (...args: unknown[]) => {
-    errors.push(args)
+    if (request.method === 'GET') return Response.json(readyCall())
+    return Response.json(
+      { code: 'tool_call_already_completed', error: 'custom tool call is already completed' },
+      { status: 409 },
+    )
   })
-  await assert.rejects(recover(), reason)
-  assert.equal(lists, 1)
-  assert.equal(errors.length, 1)
+  assert.equal((await post()).status, 204)
 })

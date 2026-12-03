@@ -1,0 +1,6 @@
+node_modules
+dist
+.env
+.dev.vars
+.wrangler
+.vercel

@@ -12,6 +12,48 @@ Unlike the other examples, this agent is for your customers, not your team. Ever
 of your app gets their own agent profile on Omnara and their own conversation history,
 and you can read every conversation step by step in the dashboard.
 
+## Try the demo app
+
+This folder is also a small app, Acme: a team workspace with members, projects and
+settings, with the guide built in. Deploy it to see the guide working before you add it
+to your own app.
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/omnara-ai/omnara/tree/main/examples/in-app-guide)
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fomnara-ai%2Fomnara%2Ftree%2Fmain%2Fexamples%2Fin-app-guide&project-name=omnara-in-app-guide-demo&repository-name=omnara-in-app-guide-demo&env=OMNARA_API_KEY,OMNARA_ORG_ID,OMNARA_PROJECT_ID,GUIDE_SESSION_SECRET&envDescription=An%20Omnara%20API%20key%20with%20the%20developer%20role%20on%20a%20project%2C%20the%20org%20and%20project%20IDs%2C%20and%20a%20random%20session%20secret.&envLink=https%3A%2F%2Fgithub.com%2Fomnara-ai%2Fomnara%2Ftree%2Fmain%2Fexamples%2Fin-app-guide%23try-the-demo-app)
+
+Both ask for these values:
+
+| Variable | Value |
+| --- | --- |
+| `OMNARA_API_KEY` | An organization API token. In the Omnara dashboard, choose **All projects**, open **API Tokens**, create a token with the **Member** role, then grant it the **developer** role on the guide's project only. |
+| `OMNARA_ORG_ID`, `OMNARA_PROJECT_ID` | The organization and project the guide's agents run in. |
+| `GUIDE_SESSION_SECRET` | A random value, e.g. from `openssl rand -base64 32`. It signs visitor cookies and conversation tokens. |
+
+The guide uses `anthropic/claude-sonnet-5.5` on `omnara-openrouter`, so grant that model
+to the project, or set `GUIDE_MODEL_PROVIDER_CONFIG` and `GUIDE_MODEL` to one that is.
+Set `GUIDE_SHOW_ONLY=true` to turn off "Do it for me".
+
+There is no sign-in: each browser is an anonymous visitor with an ID in a signed cookie,
+and gets its own agent profile ("Acme demo · Demo visitor · …") in your project. Anyone
+with the URL can use the guide, and every conversation runs on your Omnara credits.
+Acme's data lives in each visitor's browser, so nothing they change reaches anyone else.
+
+To run it locally (Node 22+, pnpm):
+
+```sh
+cd examples/in-app-guide
+pnpm install
+cp .env.example .env   # fill in the values above
+pnpm dev
+```
+
+Open the URL Vite prints and click **Ask Acme**. The app's own code is in [`app/`](app)
+(the pages) and [`server/`](server): `app.ts` mounts `createGuideHandler` at
+`/api/guide` and signs visitors in, and `agent-config.ts` is [agent.yaml](agent.yaml)
+filled in for Acme, with its product notes written into the instruction.
+[`worker.ts`](worker.ts) and [`api/index.ts`](api/index.ts) run that same server on
+Cloudflare Workers and Vercel.
+
 ## What you need
 
 - An Omnara account ([app.omnara.com](https://app.omnara.com)) and a project for the
