@@ -228,8 +228,8 @@ func testPoolMachineManagerProvisioningScenario(t *testing.T, scenario poolMachi
 	provider := &captureProvider{
 		provisionResourceID: "resource-1",
 		prepare: func(provisioning executionstore.MachineProvisioningConfig) (executionstore.MachineResourceFacts, error) {
-			require.Nil(t, provisioning.CPU, "preparation input resources = cpu")
-			require.Nil(t, provisioning.MemoryMB, "preparation input resources = cpu")
+			require.Nil(t, provisioning.CPU, "preparation input resources")
+			require.Nil(t, provisioning.MemoryMB, "preparation input resources")
 			return executionstore.MachineResourceFacts{CPU: new(1), MemoryMB: new(1024)}, nil
 		},
 	}

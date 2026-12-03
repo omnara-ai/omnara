@@ -84,8 +84,8 @@ func TestAgentExecutorRecoversInterruptedRetryCompaction(t *testing.T) {
 		InputEventSequence:      watermark,
 		RetainFromEventSequence: watermark,
 	})
-	require.NoError(t, err, "plan interrupted compaction = ok")
-	require.True(t, ok, "plan interrupted compaction = ok")
+	require.NoError(t, err, "plan interrupted compaction")
+	require.True(t, ok, "plan interrupted compaction")
 	handoff, err := fixture.Store.Execution().RecordModelCallFailureAndClaimCompaction(
 		ctx,
 		executionstore.RecordModelCallFailureAndClaimCompactionInput{
@@ -454,9 +454,9 @@ func TestAgentExecutorConfigChangePreemptsSmallerCompactionCreatedFromTruncatedS
 		changeResult.AgentConfig.ID,
 	).Scan(&freshConfigID, &freshAttempt), "load changed-config model context")
 	require.Equal(t, 1, compactionCount, "compactions")
-	require.Equal(t, 1, sourceAdjustedCompactions, "compactions")
-	require.Equal(t, changeResult.AgentConfig.ID, freshConfigID, "compactions")
-	require.Equal(t, 1, freshAttempt, "compactions")
+	require.Equal(t, 1, sourceAdjustedCompactions, "source-adjusted compactions")
+	require.Equal(t, changeResult.AgentConfig.ID, freshConfigID, "fresh context config")
+	require.Equal(t, 1, freshAttempt, "fresh context attempt")
 }
 
 func TestAgentExecutorSteeringStartsFreshFrontierDuringCompactionRetry(t *testing.T) {

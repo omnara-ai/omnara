@@ -131,16 +131,16 @@ func TestDaemonUpdateDiscoveryAndStaging(t *testing.T) {
 	}, 0o600), "write install receipt")
 
 	status, _, err := discoverDaemonUpdate(context.Background(), home, canonical, "1.2.3")
-	require.NoError(t, err, "unchanged discovery = status")
-	require.Equal(t, updateUnchanged, status, "unchanged discovery = status")
+	require.NoError(t, err, "unchanged discovery")
+	require.Equal(t, updateUnchanged, status, "unchanged discovery")
 	require.Equal(t, int32(0), artifactRequests.Load(), "unchanged discovery downloaded artifact")
 
 	manifestVersion = "1.2.4"
 	status, update, err := discoverDaemonUpdate(context.Background(), home, canonical, "1.2.3")
-	require.NoError(t, err, "available discovery = status")
-	require.Equal(t, updateAvailable, status, "available discovery = status")
-	require.Equal(t, int32(2), manifestRequests.Load(), "release requests = manifest")
-	require.Equal(t, int32(0), artifactRequests.Load(), "release requests = manifest")
+	require.NoError(t, err, "available discovery")
+	require.Equal(t, updateAvailable, status, "available discovery")
+	require.Equal(t, int32(2), manifestRequests.Load(), "release requests")
+	require.Equal(t, int32(0), artifactRequests.Load(), "release requests")
 	stalePath := filepath.Join(binDir, updateStagingDirName, "stale")
 	require.NoError(t, os.MkdirAll(filepath.Dir(stalePath), 0o700), "create stale update stage")
 	require.NoError(t, os.WriteFile(stalePath, []byte("stale"), 0o600), "write stale update stage")
@@ -162,12 +162,12 @@ func TestDaemonUpdateDiscoveryAndStaging(t *testing.T) {
 			versionEnv)
 	}
 	valid, err := revalidateDaemonUpdate(context.Background(), home, canonical, "1.2.3", staged)
-	require.NoError(t, err, "revalidate staged update = valid")
-	require.True(t, valid, "revalidate staged update = valid")
+	require.NoError(t, err, "revalidate staged update")
+	require.True(t, valid, "revalidate staged update")
 	writeTestExecutable(t, canonical, "#!/bin/sh\nprintf '1.2.5\\n'\n")
 	valid, err = revalidateDaemonUpdate(context.Background(), home, canonical, "1.2.3", staged)
-	require.NoError(t, err, "revalidate after canonical replacement = valid")
-	require.False(t, valid, "revalidate after canonical replacement = valid")
+	require.NoError(t, err, "revalidate after canonical replacement")
+	require.False(t, valid, "revalidate after canonical replacement")
 }
 
 func TestDownloadPublicReleaseRejectsInsecureRedirect(t *testing.T) {

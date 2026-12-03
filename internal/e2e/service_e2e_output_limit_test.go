@@ -178,11 +178,11 @@ WHERE output.agent_id=$1 AND output.stop_reason='max_tokens' AND output.provider
 	require.NoError(t, env.db.QueryRow(ctx, `SELECT count(*) FROM tool_calls WHERE agent_id=$1`,
 		agentUUID).Scan(&calls))
 	require.Equal(t, int64(5), requests.Load(), "requests")
-	require.Equal(t, 4, succeeded, "requests")
-	require.Equal(t, 1, failed, "requests")
-	require.Equal(t, 1, retriedWithoutOutput, "requests")
-	require.Equal(t, 1, truncated, "requests")
-	require.Equal(t, 3, calls, "requests")
+	require.Equal(t, 4, succeeded, "succeeded model calls")
+	require.Equal(t, 1, failed, "failed model calls")
+	require.Equal(t, 1, retriedWithoutOutput, "retries without output")
+	require.Equal(t, 1, truncated, "truncated outputs with tool calls")
+	require.Equal(t, 3, calls, "tool calls")
 }
 
 func writeOutputLimitChatChunk(w http.ResponseWriter, delta map[string]any, finish, native string) {

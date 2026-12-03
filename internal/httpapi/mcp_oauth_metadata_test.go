@@ -58,7 +58,7 @@ func TestMCPUpstreamFailureMapsErrorOrigins(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			apiErr := mcpUpstreamFailure(tt.err, "transient: ", "rejected: ")
 			require.Equal(t, tt.wantCode, apiErr.Code, "code")
-			require.Equal(t, tt.wantStatus, apiErr.Status, "code")
+			require.Equal(t, tt.wantStatus, apiErr.Status, "status")
 		})
 	}
 }

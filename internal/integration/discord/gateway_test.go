@@ -298,7 +298,7 @@ func TestGatewayDisconnectsNeverAutoReconnect(t *testing.T) {
 			})
 			var stopped *GatewayError
 			require.ErrorAs(t, err, &stopped, "error")
-			require.Equal(t, int32(1), connections.Load(), "error")
+			require.Equal(t, int32(1), connections.Load(), "connections")
 			wantReset := mode == "op9 false" || mode == "4007" || mode == "4009"
 			wantFatal := mode == "4004" || mode == "4014"
 			if stopped.ResetSession != wantReset || stopped.Fatal != wantFatal || strings.Contains(err.Error(), "private") {

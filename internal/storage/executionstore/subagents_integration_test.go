@@ -167,8 +167,8 @@ func TestLaunchSubagentLinksParentAndEnforcesLimits(t *testing.T) {
 	child, err := spawnSubagentForTest(t, ctx, store, parent, profile.CurrentConfigID, "worker-1",
 		"subagent-launch-child-1", intPtrForSubagentTest(1))
 	require.NoError(t, err, "spawn subagent")
-	require.Equal(t, parent.ID, child.Agent.ParentAgentID, "child linkage = parent")
-	require.Equal(t, "fork", child.Agent.SubagentKey, "child linkage = parent")
+	require.Equal(t, parent.ID, child.Agent.ParentAgentID, "child linkage")
+	require.Equal(t, "fork", child.Agent.SubagentKey, "child linkage")
 	require.NotEqual(t, uuid.Nil, child.AgentInput.ID, "child launch did not queue the task input")
 
 	_, err = spawnSubagentForTest(t, ctx, store, parent, profile.CurrentConfigID, "worker-2", "subagent-launch-child-2",

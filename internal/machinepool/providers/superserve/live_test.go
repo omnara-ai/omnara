@@ -91,8 +91,8 @@ func TestSuperserveProviderLiveSmoke(t *testing.T) {
 	defer inspectCancel()
 	_, found, err := machineProvider.InspectMachine(inspectCtx, installationID, machineID, provisioning,
 		result.ProviderResourceID)
-	require.NoError(t, err, "inspect live superserve sandbox = found")
-	require.True(t, found, "inspect live superserve sandbox = found")
+	require.NoError(t, err, "inspect live superserve sandbox")
+	require.True(t, found, "inspect live superserve sandbox")
 	observer, ok := machineProvider.(providers.RuntimeStateObserver)
 	require.True(t, ok, "superserve provider does not implement runtime observation")
 	runtimeTarget := providers.RuntimeTarget{

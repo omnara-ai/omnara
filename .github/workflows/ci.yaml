@@ -127,6 +127,67 @@ jobs:
           path: ~/.cache/go-build
           key: ${{ steps.go-build-cache.outputs.cache-primary-key }}
 
+  host-tests:
+    name: Docker and NFS Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/pkg/mod/cache/download
+          key: go-mod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: go-mod-${{ runner.os }}-${{ runner.arch }}-
+
+      - id: go-build-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ runner.os }}-${{ runner.arch }}-host-tests-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: go-build-${{ runner.os }}-${{ runner.arch }}-host-tests-
+
+      - name: Docker provider smoke test
+        run: |
+          docker run -d --name omnara-test-docker --privileged -e DOCKER_TLS_CERTDIR=/certs -p 127.0.0.1:2376:2376 \
+            docker:29.10.1-dind@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679
+          timeout 60 sh -c 'until docker exec omnara-test-docker docker version >/dev/null 2>&1; do sleep 1; done'
+          docker cp omnara-test-docker:/certs/client "$RUNNER_TEMP/docker-certs"
+          OMNARA_DOCKER_TEST_CREDENTIAL="$(jq -c -n --rawfile ca "$RUNNER_TEMP/docker-certs/ca.pem" \
+            --rawfile cert "$RUNNER_TEMP/docker-certs/cert.pem" --rawfile key "$RUNNER_TEMP/docker-certs/key.pem" \
+            '{ca: $ca, cert: $cert, key: $key}')"
+          export OMNARA_DOCKER_TEST_CREDENTIAL OMNARA_DOCKER_TEST_HOST=https://localhost:2376
+          go test -count=1 -v -run '^TestDockerProviderLiveSmoke$' ./internal/machinepool/providers/docker
+
+      - name: Memory NFS test
+        if: ${{ !cancelled() }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nfs-kernel-server
+          sudo mkdir -p /srv/omnara-nfs /mnt/omnara-nfs-a /mnt/omnara-nfs-b
+          sudo chown "$(id -u):$(id -g)" /srv/omnara-nfs
+          echo "/srv/omnara-nfs 127.0.0.1(rw,sync,no_subtree_check)" | sudo tee /etc/exports
+          sudo exportfs -ra
+          for client in a b; do
+            sudo mount -t nfs -o vers=4.2,nosharecache 127.0.0.1:/srv/omnara-nfs "/mnt/omnara-nfs-$client"
+          done
+          OMNARA_TEST_MEMORY_NFS_A=/mnt/omnara-nfs-a OMNARA_TEST_MEMORY_NFS_B=/mnt/omnara-nfs-b \
+            OMNARA_TEST_MEMORY_NFS_SERVER=/srv/omnara-nfs \
+            go test -count=1 -v -run '^TestNFSMissingPaths$' ./internal/storage/internal/memoryops
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.go-build-cache.outputs.cache-hit != 'true'
+        with:
+          path: ~/.cache/go-build
+          key: ${{ steps.go-build-cache.outputs.cache-primary-key }}
+
   container-images:
     name: Container Images
     runs-on: ubuntu-latest

@@ -136,8 +136,8 @@ func TestResolvedInteractionCreatesWakeup(t *testing.T) {
 	resolvedToolCall, err := fixture.Store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, toolCallID)
 	require.NoError(t, err, "get resolved question tool call")
 	require.Equal(t, executionstore.ToolCallState("completed"), resolvedToolCall.State,
-		"ask_question tool call after resolving question = state")
-	require.NotNil(t, resolvedToolCall.CompletedAt, "ask_question tool call after resolving question = state")
+		"ask_question tool call after resolving question")
+	require.NotNil(t, resolvedToolCall.CompletedAt, "ask_question tool call after resolving question")
 	requireAgentWakeupCoverage(t, ctx, fixture.Store, testProjectID, fixture.AgentID)
 	require.Equal(t, 1, countAgentWakeups(t, ctx, fixture.Store, fixture.AgentID), "resolved-interaction wakeups")
 }

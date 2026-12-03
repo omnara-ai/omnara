@@ -250,7 +250,7 @@ func TestRunBoundedReconcileReturnsTaskPanic(t *testing.T) {
 		return nil
 	})
 	require.Equal(t, 3, count, "count")
-	require.Equal(t, 2, failed, "count")
+	require.Equal(t, 2, failed, "failed")
 	require.ErrorIs(t, err, failure, "err")
 	require.Contains(t, err.Error(), "machine reconciliation 1 panicked: provider failure", "err")
 }

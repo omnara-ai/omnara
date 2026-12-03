@@ -949,9 +949,9 @@ func TestCreatePoolMachineReplayMaxAndDeleteLifecycle(t *testing.T) {
 	require.Equal(t, created.Machine.Binding.ID, replayedCreateAfterDelete.Machine.Binding.ID,
 		"replay create after delete = %+v, want same machine/binding as %+v", replayedCreateAfterDelete, created)
 	require.Equal(t, createTransaction.ToolCallID, replayedCreateAfterDelete.Machine.Binding.CreateToolCallID,
-		"replay create after delete binding tool calls = create")
+		"replay create after delete binding tool calls")
 	require.Equal(t, toolCalls["delete"], replayedCreateAfterDelete.Machine.Binding.DeleteToolCallID,
-		"replay create after delete binding tool calls = create")
+		"replay create after delete binding tool calls")
 	cleanup, err := store.Execution().ListPoolMachinesForCleanup(ctx,
 		executionstore.DefaultPoolMachineProvisionFailureLimit, 10)
 	require.NoError(t, err, "list cleanup")

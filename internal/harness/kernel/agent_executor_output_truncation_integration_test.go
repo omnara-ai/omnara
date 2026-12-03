@@ -262,8 +262,8 @@ func TestCancelOutputContinuationBeforeAndAfterRuntimeClaim(t *testing.T) {
 				require.Error(t, err, "canceled claimed work was executable")
 			}
 			next := pendingModelWork(t, ctx, fixture, agentID)
-			require.Equal(t, 0, next, "work")
-			require.Equal(t, 1, client.respondedCount(), "work")
+			require.Equal(t, 0, next, "pending work")
+			require.Equal(t, 1, client.respondedCount(), "provider responses")
 		})
 	}
 }
@@ -396,9 +396,9 @@ func TestOutputContinuationSurvivesRetryAndCompaction(t *testing.T) {
 
 			}
 			require.Equal(t, 4, outputs, "outputs")
-			require.Equal(t, wantCheckpoints, checkpoints, "outputs")
-			require.Equal(t, 1, next, "outputs")
-			require.Equal(t, wantSends, client.respondedCount(), "outputs")
+			require.Equal(t, wantCheckpoints, checkpoints, "checkpoints")
+			require.Equal(t, 1, next, "pending work")
+			require.Equal(t, wantSends, client.respondedCount(), "provider responses")
 		})
 	}
 }

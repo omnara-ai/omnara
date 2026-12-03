@@ -444,12 +444,12 @@ func openAdminConn(t testing.TB, ctx context.Context, dsn string) *pgx.Conn {
 }
 
 func openAdminConnFromDSN(ctx context.Context, dsn string) (*pgx.Conn, error) {
-	cfg, err := pgx.ParseConfig(dsn)
+	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("parse integration database admin url: %w", err)
 	}
-	cfg.Database = "postgres"
-	conn, err := pgx.ConnectConfig(ctx, cfg)
+	cfg.ConnConfig.Database = "postgres"
+	conn, err := pgx.ConnectConfig(ctx, cfg.ConnConfig)
 	if err != nil {
 		return nil, fmt.Errorf("connect integration database admin connection: %w", err)
 	}

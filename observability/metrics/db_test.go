@@ -366,5 +366,5 @@ func TestDBQueryResultNonTimeoutNetworkError(t *testing.T) {
 	err := fmt.Errorf("write failed: %w", &net.OpError{Op: "write", Net: "tcp", Err: io.ErrClosedPipe})
 	result, kind, _ := dbQueryResult(err)
 	require.Equal(t, "error", result, "result")
-	require.Equal(t, "other", kind, "result")
+	require.Equal(t, "other", kind, "kind")
 }

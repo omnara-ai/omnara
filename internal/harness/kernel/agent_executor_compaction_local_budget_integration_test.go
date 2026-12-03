@@ -105,11 +105,11 @@ func TestAgentExecutorSendsFittingRequestAfterHighUsageTruncation(t *testing.T) 
 	).Scan(&priorInput, &priorOutput, &priorReasoning, &priorReplayPreserved, &servedModel); err != nil {
 		t.Fatalf("load prior provider evidence: %v", err)
 	}
-	require.Equal(t, 1_450, priorInput, "prior evidence = input")
-	require.Equal(t, 5_000, priorOutput, "prior evidence = input")
-	require.Equal(t, 4_990, priorReasoning, "prior evidence = input")
-	require.True(t, priorReplayPreserved, "prior evidence = input")
-	require.Equal(t, "router/fallback-model", servedModel, "prior evidence = input")
+	require.Equal(t, 1_450, priorInput, "prior evidence")
+	require.Equal(t, 5_000, priorOutput, "prior evidence")
+	require.Equal(t, 4_990, priorReasoning, "prior evidence")
+	require.True(t, priorReplayPreserved, "prior evidence")
+	require.Equal(t, "router/fallback-model", servedModel, "prior evidence")
 
 	var compactionContexts, checkpoints, finalOutputs int
 	if err := fixture.Pool.QueryRow(ctx, `

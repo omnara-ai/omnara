@@ -61,7 +61,7 @@ func TestSyncerRetriesWithBackoffAndRetryAfter(t *testing.T) {
 	servers, err := syncer.Fetch(context.Background())
 	require.NoError(t, err, "fetch")
 	require.Len(t, servers, 1, "servers")
-	require.Equal(t, 4, attempts, "servers")
+	require.Equal(t, 4, attempts, "attempts")
 	require.Len(t, recorder.delays, 3, "delays")
 	if recorder.delays[0] != 7*time.Second {
 		t.Fatalf("retry-after seconds delay = %s, want 7s", recorder.delays[0])

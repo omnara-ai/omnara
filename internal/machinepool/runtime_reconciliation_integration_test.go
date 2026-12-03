@@ -58,11 +58,11 @@ FROM machines
 WHERE org_id = $1 AND id = $2
 `, fixture.orgID, fixture.machineID).Scan(&lifecycleState, &reasonCode, &deleteReasonCode, &deletedAt,
 		&mismatchSince), "load reconciled machine")
-	require.Equal(t, string(executionstore.MachineLifecycleStateDeleted), lifecycleState, "reconciled machine = state")
-	require.NotNil(t, deletedAt, "reconciled machine = state")
-	require.Equal(t, "provider_deleted", reasonCode, "reconciled machine = state")
-	require.Equal(t, "provider_runtime_mismatch", deleteReasonCode, "reconciled machine = state")
-	require.NotNil(t, mismatchSince, "reconciled machine = state")
+	require.Equal(t, string(executionstore.MachineLifecycleStateDeleted), lifecycleState, "reconciled machine")
+	require.NotNil(t, deletedAt, "reconciled machine")
+	require.Equal(t, "provider_deleted", reasonCode, "reconciled machine")
+	require.Equal(t, "provider_runtime_mismatch", deleteReasonCode, "reconciled machine")
+	require.NotNil(t, mismatchSince, "reconciled machine")
 	var revokedAt *time.Time
 	require.NoError(t, fixture.pool.QueryRow(ctx,
 		`SELECT revoked_at FROM machine_daemon_tokens WHERE org_id = $1 AND id = $2`, fixture.orgID,

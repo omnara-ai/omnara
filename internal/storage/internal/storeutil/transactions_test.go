@@ -29,7 +29,7 @@ func TestRetryTransactionRetriesPostgresTransactionConflicts(t *testing.T) {
 			})
 			require.NoError(t, err, "RetryTransaction() error")
 			require.Equal(t, "committed", result, "result")
-			require.Equal(t, 3, attempts, "result")
+			require.Equal(t, 3, attempts, "attempts")
 		})
 	}
 }
@@ -44,7 +44,7 @@ func TestRetryTransactionStopsOnNonRetryableError(t *testing.T) {
 			return struct{}{}, wantErr
 		})
 		require.ErrorIs(t, err, wantErr, "error")
-		require.Equal(t, 1, attempts, "error")
+		require.Equal(t, 1, attempts, "attempts")
 	}
 }
 
@@ -70,7 +70,7 @@ func TestRetryTransactionHonorsContextCancellation(t *testing.T) {
 		return struct{}{}, &pgconn.PgError{Code: "40P01"}
 	})
 	require.ErrorIs(t, err, context.Canceled, "error")
-	require.Equal(t, 1, attempts, "error")
+	require.Equal(t, 1, attempts, "attempts")
 }
 
 func TestRetryTransactionDoesNotLogSuccessOnPanic(t *testing.T) {

@@ -85,7 +85,7 @@ func TestMemoryConcurrentWritesAndReplay(t *testing.T) {
 	close(results)
 	close(failures)
 	require.Len(t, results, 1, "successes")
-	require.Len(t, failures, 1, "successes")
+	require.Len(t, failures, 1, "failures")
 	for e := range failures {
 		require.ErrorIs(t, e, storeerr.ErrConflict)
 	}

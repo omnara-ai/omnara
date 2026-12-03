@@ -119,7 +119,7 @@ func TestFetchExtractsMarkdownFromHTML(t *testing.T) {
 		t.Fatalf("unexpected title %q", result.Title)
 	}
 	require.NotEqual(t, int64(0), result.Bytes, "bytes")
-	require.False(t, result.Truncated, "bytes")
+	require.False(t, result.Truncated, "truncated")
 	require.Equal(t, http.StatusOK, result.StatusCode, "status code")
 }
 

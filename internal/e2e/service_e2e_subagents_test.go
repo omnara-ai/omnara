@@ -207,10 +207,10 @@ func TestServiceE2EDeterministicSubagentResultArrivesAsMessage(t *testing.T) {
 	project := env.bootstrapProjectViaAPIWithSource(t, ctx, "deterministic-subagent-result", subagentServiceE2ESourceYAML)
 	agentID := project.createAgent(t, ctx)
 	project.createInput(t, ctx, agentID, "delegate the summary to a helper")
-	env.startWorker(t, ctx, project.projectID, serviceWorkerOptions{ProviderConfig: "openai-prod", BaseURL: openai.URL})
 	projectUUID := mustDecodeServiceE2EPublicID(t, publicid.KindProject, project.projectID)
 	agentUUID := mustDecodeServiceE2EPublicID(t, publicid.KindAgent, agentID)
 	parentIdentity.Store([2]string{projectUUID, agentUUID})
+	env.startWorker(t, ctx, project.projectID, serviceWorkerOptions{ProviderConfig: "openai-prod", BaseURL: openai.URL})
 
 	waitForAssistantText(t, ctx, env, projectUUID, agentUUID, delegatedText)
 	waitForAssistantText(t, ctx, env, projectUUID, agentUUID, parentText)
@@ -423,10 +423,10 @@ func TestServiceE2EDeterministicProfileSubagentLinksProfile(t *testing.T) {
 		"",
 	}, "\n"))
 	project.createInput(t, ctx, agentID, "delegate to the helper profile")
-	env.startWorker(t, ctx, project.projectID, serviceWorkerOptions{ProviderConfig: "openai-prod", BaseURL: openai.URL})
 	projectUUID := mustDecodeServiceE2EPublicID(t, publicid.KindProject, project.projectID)
 	agentUUID := mustDecodeServiceE2EPublicID(t, publicid.KindAgent, agentID)
 	parentIdentity.Store([2]string{projectUUID, agentUUID})
+	env.startWorker(t, ctx, project.projectID, serviceWorkerOptions{ProviderConfig: "openai-prod", BaseURL: openai.URL})
 
 	waitForAssistantText(t, ctx, env, projectUUID, agentUUID, delegatedText)
 	waitForAssistantText(t, ctx, env, projectUUID, agentUUID, parentText)

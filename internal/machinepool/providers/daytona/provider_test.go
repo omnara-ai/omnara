@@ -137,10 +137,10 @@ func TestDaytonaProviderProvisionConvergesOnExistingSession(t *testing.T) {
 	resourceID, err := provider.ProvisionMachine(context.Background(), uuid.New(), uuid.New(),
 		testMachineProvisioning(t, "team-snapshot", "us", ""), "machine-token", nil, true)
 	require.NoError(t, err, "provision existing daytona sandbox")
-	require.Equal(t, api.sandbox.ID, resourceID.ProviderResourceID, "existing session result = resource")
-	require.Equal(t, 1, api.getSandboxCalls, "existing session result = resource")
-	require.Equal(t, 0, api.executeCalls, "existing session result = resource")
-	require.Equal(t, 0, api.createSessionCalls, "existing session result = resource")
+	require.Equal(t, api.sandbox.ID, resourceID.ProviderResourceID, "existing session result")
+	require.Equal(t, 1, api.getSandboxCalls, "existing session result")
+	require.Equal(t, 0, api.executeCalls, "existing session result")
+	require.Equal(t, 0, api.createSessionCalls, "existing session result")
 }
 
 func TestDaytonaProviderProvisionRejectsUnexpectedOwnership(t *testing.T) {
@@ -161,11 +161,11 @@ func TestDaytonaProviderProvisionReplacesExitedSession(t *testing.T) {
 	api.createSessionErr = apiError{StatusCode: http.StatusConflict}
 	resourceID, err := newTestProvider(api).ProvisionMachine(context.Background(), uuid.New(), uuid.New(),
 		testMachineProvisioning(t, "team-snapshot", "us", ""), "machine-token", nil, true)
-	require.NoError(t, err, "replace session = resource")
-	require.Equal(t, api.sandbox.ID, resourceID.ProviderResourceID, "replace session = resource")
-	require.Equal(t, 1, api.deleteSessionCalls, "replace session = resource")
-	require.Equal(t, 1, api.createSessionCalls, "replace session = resource")
-	require.Equal(t, 1, api.executeCalls, "replace session = resource")
+	require.NoError(t, err, "replace session")
+	require.Equal(t, api.sandbox.ID, resourceID.ProviderResourceID, "replace session")
+	require.Equal(t, 1, api.deleteSessionCalls, "replace session")
+	require.Equal(t, 1, api.createSessionCalls, "replace session")
+	require.Equal(t, 1, api.executeCalls, "replace session")
 }
 
 func TestDaytonaProviderProvisionHandlesUnusableSandbox(t *testing.T) {
@@ -176,10 +176,10 @@ func TestDaytonaProviderProvisionHandlesUnusableSandbox(t *testing.T) {
 		provider := newTestProvider(api)
 		resourceID, err := provider.ProvisionMachine(context.Background(), uuid.New(), uuid.New(),
 			testMachineProvisioning(t, "team-snapshot", "us", ""), "token", nil, true)
-		require.NoError(t, err, "transitional result = resource")
-		require.Equal(t, api.sandbox.ID, resourceID.ProviderResourceID, "transitional result = resource")
-		require.Equal(t, 2, api.getSandboxCalls, "transitional result = resource")
-		require.Equal(t, 0, api.deleteCalls, "transitional result = resource")
+		require.NoError(t, err, "transitional result")
+		require.Equal(t, api.sandbox.ID, resourceID.ProviderResourceID, "transitional result")
+		require.Equal(t, 2, api.getSandboxCalls, "transitional result")
+		require.Equal(t, 0, api.deleteCalls, "transitional result")
 	})
 	t.Run("transitional timeout", func(t *testing.T) {
 		api := newFakeAPI()
@@ -189,9 +189,9 @@ func TestDaytonaProviderProvisionHandlesUnusableSandbox(t *testing.T) {
 		defer cancel()
 		result, err := provider.ProvisionMachine(ctx, uuid.New(), uuid.New(),
 			testMachineProvisioning(t, "team-snapshot", "us", ""), "token", nil, true)
-		require.ErrorIs(t, err, context.DeadlineExceeded, "transitional timeout = resource")
-		require.Equal(t, api.sandbox.ID, result.ProviderResourceID, "transitional timeout = resource")
-		require.Equal(t, 0, api.deleteCalls, "transitional timeout = resource")
+		require.ErrorIs(t, err, context.DeadlineExceeded, "transitional timeout")
+		require.Equal(t, api.sandbox.ID, result.ProviderResourceID, "transitional timeout")
+		require.Equal(t, 0, api.deleteCalls, "transitional timeout")
 	})
 	t.Run("terminal", func(t *testing.T) {
 		api := newFakeAPI()
@@ -199,8 +199,8 @@ func TestDaytonaProviderProvisionHandlesUnusableSandbox(t *testing.T) {
 		provider := newTestProvider(api)
 		_, err := provider.ProvisionMachine(context.Background(), uuid.New(), uuid.New(),
 			testMachineProvisioning(t, "team-snapshot", "us", ""), "token", nil, true)
-		require.ErrorIs(t, err, providers.ErrResourceReplaced, "terminal result = error")
-		require.Equal(t, 1, api.deleteCalls, "terminal result = error")
+		require.ErrorIs(t, err, providers.ErrResourceReplaced, "terminal result")
+		require.Equal(t, 1, api.deleteCalls, "terminal result")
 	})
 	t.Run("resource mismatch", func(t *testing.T) {
 		api := newFakeAPI()

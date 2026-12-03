@@ -195,7 +195,7 @@ func TestGitHubHTTPIntakeFiltersOnlyVerifiedIrrelevantEvents(t *testing.T) {
 			response := httptest.NewRecorder()
 			h.ServeHTTP(response, request)
 			require.Equal(t, http.StatusNoContent, response.Code, "status")
-			require.Len(t, f.accepted, tc.queued, "status")
+			require.Len(t, f.accepted, tc.queued, "queued events")
 			request = githubIntakeRequest(t, f, tc.body)
 			request.Header.Set(github.SignatureHeader, "sha256=invalid")
 			response = httptest.NewRecorder()
@@ -422,7 +422,7 @@ func TestGitHubHTTPIntakeBoundsAndWiring(t *testing.T) {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, githubIntakeRequest(t, f, tc.body))
 		require.Equal(t, tc.status, w.Code, "status")
-		require.Len(t, f.accepted, 0, "status")
+		require.Len(t, f.accepted, 0, "queued events")
 	}
 	r := githubIntakeRequest(t, f, githubIntakeBody)
 	r.Method = http.MethodGet

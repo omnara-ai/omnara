@@ -212,8 +212,8 @@ model:
 		ORDER BY context.created_at DESC, context.id DESC
 		LIMIT 1`, kernelTestProjectID, launch.Agent.ID).Scan(&providerRequestID,
 		&providerResponseID), "load unavailable-grant attempt evidence")
-	require.Empty(t, providerRequestID, "pre-send normal response evidence = request")
-	require.Empty(t, providerResponseID, "pre-send normal response evidence = request")
+	require.Empty(t, providerRequestID, "pre-send normal response evidence")
+	require.Empty(t, providerResponseID, "pre-send normal response evidence")
 }
 
 type kernelSlackRoundTripFunc func(*http.Request) (*http.Response, error)

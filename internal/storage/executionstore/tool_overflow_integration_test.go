@@ -391,7 +391,7 @@ func TestQuestionResponseSizeLimit(t *testing.T) {
 				require.Equal(t, executionstore.ToolCallStateCompleted, call.State, "question completion")
 				if test.wantFailed {
 					require.Equal(t, executionstore.ToolResultOutcomeFailed, call.Outcome, "outcome")
-					require.LessOrEqual(t, len(call.ResultContentParts), limit, "outcome")
+					require.LessOrEqual(t, len(call.ResultContentParts), limit, "result parts")
 					require.Contains(t, string(call.ResultContentParts), "request a shorter answer",
 						"missing retry instructions: %s", call.ResultContentParts)
 				} else {

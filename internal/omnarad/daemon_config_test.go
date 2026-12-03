@@ -132,8 +132,8 @@ func TestWriteDaemonConfigUpdatesAPIURLAfterValidatingExistingBinding(t *testing
 
 	require.NoError(t, writeDaemonConfig(context.Background(), nil, io.Discard, discardLogger()),
 		"configure daemon with API URL override")
-	require.Equal(t, 0, originalRequests, "bootstrap requests = original")
-	require.Equal(t, 1, proposedRequests, "bootstrap requests = original")
+	require.Equal(t, 0, originalRequests, "bootstrap requests")
+	require.Equal(t, 1, proposedRequests, "bootstrap requests")
 	config, err := loadDaemonConfig(home)
 	require.NoError(t, err, "load updated daemon config")
 	if config.APIURL != proposed.URL+"/api/v1" || config.MachineToken != "stored-token" ||
@@ -197,8 +197,8 @@ func TestWriteDaemonConfigRejectsBindingChange(t *testing.T) {
 	err = writeDaemonConfig(context.Background(), nil, io.Discard, discardLogger())
 	require.Error(t, err, "configure daemon error")
 	require.Contains(t, err.Error(), "does not match configured machine", "configure daemon error")
-	require.Equal(t, 0, originalRequests, "bootstrap requests = original")
-	require.Equal(t, 1, proposedRequests, "bootstrap requests = original")
+	require.Equal(t, 0, originalRequests, "bootstrap requests")
+	require.Equal(t, 1, proposedRequests, "bootstrap requests")
 	after, err := os.ReadFile(filepath.Join(home, daemonConfigFileName))
 	require.NoError(t, err, "read config after")
 	require.Equal(t, string(before), string(after), "binding mismatch changed daemon config")

@@ -89,8 +89,8 @@ func TestBoxdProviderLiveSmoke(t *testing.T) {
 	defer inspectCancel()
 	_, found, err := machineProvider.InspectMachine(inspectCtx, installationID, machineID, provisioning,
 		resourceID.ProviderResourceID)
-	require.NoError(t, err, "inspect live boxd machine = found")
-	require.True(t, found, "inspect live boxd machine = found")
+	require.NoError(t, err, "inspect live boxd machine")
+	require.True(t, found, "inspect live boxd machine")
 	observer, ok := machineProvider.(providers.RuntimeStateObserver)
 	require.True(t, ok, "boxd provider does not implement runtime observation")
 	runtimeTarget := providers.RuntimeTarget{

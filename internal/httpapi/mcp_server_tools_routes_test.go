@@ -462,7 +462,7 @@ func TestMCPServerToolsFailureMapsErrorOrigins(t *testing.T) {
 			var apiErr apierror.ResponseError
 			require.ErrorAs(t, err, &apiErr, "mcpServerToolsFailure() error = %v, want ResponseError", err)
 			require.Equal(t, tt.wantCode, apiErr.Code, "code")
-			require.Equal(t, tt.wantStatus, apiErr.Status, "code")
+			require.Equal(t, tt.wantStatus, apiErr.Status, "status")
 		})
 	}
 }

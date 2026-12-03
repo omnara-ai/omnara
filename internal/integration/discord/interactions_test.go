@@ -123,7 +123,7 @@ func TestInteractionsRejectUnverifiedOrWrongIdentity(t *testing.T) {
 			w := httptest.NewRecorder()
 			handler.Serve(w, r, []byte(payload))
 			require.Equal(t, want, w.Code, "status")
-			require.Equal(t, 0, calls, "status")
+			require.Equal(t, 0, calls, "calls")
 		})
 	}
 }

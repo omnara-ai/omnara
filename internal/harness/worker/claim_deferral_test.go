@@ -30,6 +30,6 @@ func TestClaimDeferralDoesNotBackOff(t *testing.T) {
 		start := time.Now()
 		w.claimLoop(ctx, ctx, make(chan struct{}, 1), &sync.WaitGroup{})
 		require.Equal(t, 4, calls, "claims")
-		require.Equal(t, time.Duration(0), time.Since(start), "claims")
+		require.Equal(t, time.Duration(0), time.Since(start), "elapsed")
 	})
 }

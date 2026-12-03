@@ -17,6 +17,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func (o *processOutput) Slice(cursor int64, maxBytes int) (string, int64, int64, bool, error) {
+	window, err := o.Window(cursor, maxBytes, 0)
+	return window.Output, window.Start, window.Next, window.Truncated, err
+}
+
 func TestTerminalResultMakesOutputReadFailureExplicit(t *testing.T) {
 	t.Parallel()
 

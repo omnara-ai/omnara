@@ -297,8 +297,11 @@ it('blocks the models page without project read access', async () => {
   })
 })
 
-it('requires org management to change machine grants', async () => {
-  await renderAt(`/projects/${projectId}/machines`, { access: adminAccess, role: 'member' })
+it.each([
+  { who: 'project developers', access: developerAccess },
+  { who: 'project access managers', access: adminAccess },
+])('shows shared machines without grant actions to org members who are $who', async ({ access }) => {
+  await renderAt(`/projects/${projectId}/machines`, { access, role: 'member' })
 
   await vi.waitFor(() => {
     expect(dom.container.textContent).toContain('shared-pool')

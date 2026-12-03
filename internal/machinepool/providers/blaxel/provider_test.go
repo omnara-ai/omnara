@@ -320,9 +320,9 @@ func TestBlaxelProviderProvisionRetryConvergesOnExistingSandbox(t *testing.T) {
 	result, err := provider.ProvisionMachine(context.Background(), testInstallationID(), machineID,
 		testMachineProvisioning(t, nil), "retry-token", nil, true)
 	require.NoError(t, err, "provision existing blaxel machine")
-	require.Equal(t, name, result.ProviderResourceID, "result")
-	require.Len(t, api.sandboxesByName, 1, "result")
-	require.Len(t, api.processRequests, 0, "result")
+	require.Equal(t, name, result.ProviderResourceID, "resource id")
+	require.Len(t, api.sandboxesByName, 1, "sandboxes")
+	require.Len(t, api.processRequests, 0, "process requests")
 }
 
 func TestBlaxelProviderProvisionRejectsMissingCreateConflict(t *testing.T) {
@@ -335,8 +335,8 @@ func TestBlaxelProviderProvisionRejectsMissingCreateConflict(t *testing.T) {
 	require.Error(t, err, "provision error")
 	require.Contains(t, err.Error(), "create conflicted but the sandbox is not usable", "provision error")
 	require.Len(t, api.createRequests, 1, "creates")
-	require.Len(t, api.processRequests, 0, "creates")
-	require.Len(t, api.deletedNames, 0, "creates")
+	require.Len(t, api.processRequests, 0, "process requests")
+	require.Len(t, api.deletedNames, 0, "deletes")
 }
 
 func TestBlaxelProviderProvisionReturnsDaemonStartError(t *testing.T) {
@@ -488,16 +488,16 @@ func TestBlaxelProviderProvisionReplacesUnusableSandbox(t *testing.T) {
 			require.ErrorIs(t, err, providers.ErrResourceReplaced, "first provision after %s conflict error = %v", status, err)
 			require.Len(t, api.deletedNames, 1, "deleted")
 			require.Equal(t, name, api.deletedNames[0], "deleted")
-			require.Len(t, api.createRequests, 1, "deleted")
-			require.Len(t, api.processRequests, 0, "deleted")
+			require.Len(t, api.createRequests, 1, "creates")
+			require.Len(t, api.processRequests, 0, "process requests")
 
 			result, err := provider.ProvisionMachine(context.Background(), testInstallationID(), machineID,
 				testMachineProvisioning(t, nil), "machine-token", nil, true)
 			require.NoError(t, err, "retry provision after %s conflict", status)
-			require.Equal(t, name, result.ProviderResourceID, "result")
-			require.Len(t, api.deletedNames, 1, "result")
-			require.Len(t, api.createRequests, 2, "result")
-			require.Len(t, api.processRequests, 1, "result")
+			require.Equal(t, name, result.ProviderResourceID, "resource id")
+			require.Len(t, api.deletedNames, 1, "deleted")
+			require.Len(t, api.createRequests, 2, "creates")
+			require.Len(t, api.processRequests, 1, "process requests")
 		})
 	}
 }
@@ -597,7 +597,7 @@ func TestBlaxelProviderProvisionRejectsNonReadySandbox(t *testing.T) {
 			require.Error(t, err, "provision error")
 			require.Contains(t, err.Error(), "not ready", "provision error")
 			require.Len(t, api.deletedNames, 0, "deleted")
-			require.Len(t, api.processRequests, 0, "deleted")
+			require.Len(t, api.processRequests, 0, "process requests")
 		})
 	}
 }
@@ -627,7 +627,7 @@ func TestBlaxelProviderProvisionRejectsNameCollision(t *testing.T) {
 			require.Error(t, err, "provision collision error")
 			require.Contains(t, err.Error(), "ownership label", "provision collision error")
 			require.Len(t, api.deletedNames, 0, "deleted")
-			require.Len(t, api.processRequests, 0, "deleted")
+			require.Len(t, api.processRequests, 0, "process requests")
 		})
 	}
 }

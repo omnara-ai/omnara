@@ -136,8 +136,8 @@ func TestRunnerSchedulesPendingRetry(t *testing.T) {
 	}), testProvisioningTemplate())
 
 	attempted, _, err := runner.RunNext(context.Background())
-	require.True(t, attempted, "run next = attempted")
-	require.ErrorIs(t, err, modelprovider.ErrHostedCredentialPending, "run next = attempted")
+	require.True(t, attempted, "run next")
+	require.ErrorIs(t, err, modelprovider.ErrHostedCredentialPending, "run next")
 	require.Equal(t, claim.ClaimToken, retry.Claim.ClaimToken, "retry = %+v, want pending delay", retry)
 	require.Equal(t, pendingRetryDelay, retry.Delay, "retry = %+v, want pending delay", retry)
 }
@@ -183,8 +183,8 @@ func TestRunnerRetriesCompletionFailure(t *testing.T) {
 	}), testProvisioningTemplate())
 
 	attempted, _, err := runner.RunNext(context.Background())
-	require.True(t, attempted, "run next = attempted")
-	require.ErrorIs(t, err, completeErr, "run next = attempted")
+	require.True(t, attempted, "run next")
+	require.ErrorIs(t, err, completeErr, "run next")
 	require.Equal(t, claim.ClaimToken, retry.Claim.ClaimToken, "retry = %+v, want initial retry delay", retry)
 	require.Equal(t, initialRetryDelay, retry.Delay, "retry = %+v, want initial retry delay", retry)
 }
@@ -213,8 +213,8 @@ func TestRunnerDoesNotRetryTerminalCompletion(t *testing.T) {
 			}), testProvisioningTemplate())
 
 			attempted, _, err := runner.RunNext(context.Background())
-			require.True(t, attempted, "run next = attempted")
-			require.ErrorIs(t, err, completionErr, "run next = attempted")
+			require.True(t, attempted, "run next")
+			require.ErrorIs(t, err, completionErr, "run next")
 		})
 	}
 }

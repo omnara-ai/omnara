@@ -353,7 +353,7 @@ func TestReapedModelCallWorkerCannotPublishAfterReplacementClaim(t *testing.T) {
 		)
 		require.NoError(t, err, "replacement checkpoint publication")
 		require.Equal(t, replacementClaim.Context.ID, checkpoint.ProducerModelCallContextID,
-			"replacement checkpoint producer = context")
+			"replacement checkpoint producer")
 		assertModelCallContextState(t, ctx, fixture, oldClaim.Context.ID, executionstore.ModelCallContextFailed)
 		assertModelCallContextState(t, ctx, fixture, replacementClaim.Context.ID,
 			executionstore.ModelCallContextSucceeded)

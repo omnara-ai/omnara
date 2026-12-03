@@ -24,6 +24,7 @@ export function setupTestRoot() {
   })
   afterEach(() => {
     const { root, container, restore } = current()
+    mounted = undefined
     act(() => {
       root.unmount()
     })

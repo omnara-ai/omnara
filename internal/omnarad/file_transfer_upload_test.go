@@ -112,7 +112,7 @@ func TestFileTransferUploadResendsTheWholeFileAfterRateLimit(t *testing.T) {
 		&result), "upload artifact")
 	want := `{"path":"/artifacts/` + artifactID + `","digest":"` + digest + `"}` + "\n"
 	require.Equal(t, want, result.String(), "result")
-	require.Equal(t, int32(2), attempts.Load(), "result")
+	require.Equal(t, int32(2), attempts.Load(), "attempts")
 }
 
 func TestFileTransferUploadRejectsInvalidFiles(t *testing.T) {

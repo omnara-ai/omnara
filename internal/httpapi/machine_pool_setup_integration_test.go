@@ -697,10 +697,10 @@ func TestPublicBlaxelMachinePoolOmitsCPU(t *testing.T) {
 	poolUUID := mustPublicHTTPID(t, publicid.KindMachinePool, poolID)
 	stored, err := store.Execution().GetMachinePool(ctx, project.OrgUUID, poolUUID)
 	require.NoError(t, err, "get blaxel machine pool")
-	require.Nil(t, stored.DefaultMachineCPU, "stored blaxel cpu fields = default")
-	require.Nil(t, stored.MaxTotalCPU, "stored blaxel cpu fields = default")
-	require.Nil(t, stored.MinMachineCPU, "stored blaxel cpu fields = default")
-	require.Nil(t, stored.MaxMachineCPU, "stored blaxel cpu fields = default")
+	require.Nil(t, stored.DefaultMachineCPU, "stored blaxel cpu fields")
+	require.Nil(t, stored.MaxTotalCPU, "stored blaxel cpu fields")
+	require.Nil(t, stored.MinMachineCPU, "stored blaxel cpu fields")
+	require.Nil(t, stored.MaxMachineCPU, "stored blaxel cpu fields")
 	unsupportedCap := requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/machine-pool-grants",
 		`{"machine_pool_id":"`+poolID+`","max_total_cpu":1}`, "", http.StatusBadRequest,
 		authHeaders(project.AdminToken))

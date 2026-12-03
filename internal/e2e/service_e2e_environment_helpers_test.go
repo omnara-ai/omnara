@@ -159,7 +159,7 @@ func serviceE2ETemplateDatabase(t *testing.T, repoRoot, baseURL string) string {
 			serviceE2ETemplate.err = err
 			return
 		}
-		migratePath, err := buildServiceE2EBinary(repoRoot, "migrate", "./cmd/migrate", nil)
+		migratePath, err := buildServiceE2EBinary(ctx, repoRoot, "migrate", "./cmd/migrate", nil)
 		if err != nil {
 			serviceE2ETemplate.err = fmt.Errorf("build migrate: %w", err)
 			return

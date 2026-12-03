@@ -143,8 +143,8 @@ func TestDaytonaBuildIntentLeavesSnapshotResourcesUnresolved(t *testing.T) {
 		ProviderOptions: testOptions(t, "snap-large", "us", ""),
 	})
 	require.NoError(t, err, "build snapshot-derived intent")
-	require.Nil(t, intent.CPU, "snapshot intent resources = cpu")
-	require.Nil(t, intent.MemoryMB, "snapshot intent resources = cpu")
+	require.Nil(t, intent.CPU, "snapshot intent resources")
+	require.Nil(t, intent.MemoryMB, "snapshot intent resources")
 }
 
 func TestDaytonaValidatePoolRejectsDisallowedSnapshot(t *testing.T) {

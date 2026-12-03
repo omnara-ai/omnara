@@ -228,8 +228,8 @@ func TestSuperserveProvisionMachineRejectsAnAPIURLThatCannotBeInjected(t *testin
 	_, err := provider.ProvisionMachine(context.Background(), uuid.New(), uuid.New(),
 		testMachineProvisioning(t, "", "echo ready\n"), "machine-token", nil, true)
 	require.ErrorIs(t, err, providers.ErrPermanent, "error")
-	require.Equal(t, 0, api.createCalls, "error")
-	require.Len(t, api.secretRequests, 0, "error")
+	require.Equal(t, 0, api.createCalls, "creates")
+	require.Len(t, api.secretRequests, 0, "secret requests")
 }
 
 func TestSuperserveProvisionMachineRunsTheStartupScriptWithoutTheSecretProxy(t *testing.T) {

@@ -201,8 +201,8 @@ func TestUnikraftRESTClientNameLookupRejectsTopLevelErrors(t *testing.T) {
 	client, err := newTestRESTClient(server.URL, "test-token", server.Client())
 	require.NoError(t, err, "new rest client")
 	_, found, err := client.GetInstanceByName(context.Background(), "omnara-missing")
-	require.Error(t, err, "lookup with top-level errors = found")
-	require.False(t, found, "lookup with top-level errors = found")
+	require.Error(t, err, "lookup with top-level errors")
+	require.False(t, found, "lookup with top-level errors")
 }
 
 func TestUnikraftRESTClientNameLookupRejectsAmbiguousResponses(t *testing.T) {
@@ -249,8 +249,8 @@ func TestUnikraftRESTClientNameLookupRejectsAmbiguousResponses(t *testing.T) {
 			client, err := newTestRESTClient(server.URL, "test-token", server.Client())
 			require.NoError(t, err, "new rest client")
 			_, found, err := client.GetInstanceByName(context.Background(), "omnara-duplicate")
-			require.Error(t, err, "ambiguous lookup = found")
-			require.False(t, found, "ambiguous lookup = found")
+			require.Error(t, err, "ambiguous lookup")
+			require.False(t, found, "ambiguous lookup")
 		})
 	}
 }
@@ -407,8 +407,8 @@ func TestUnikraftRESTClientUUIDLookupRejectsMismatchedNotFoundIdentity(t *testin
 			client, err := newTestRESTClient(server.URL, "test-token", server.Client())
 			require.NoError(t, err, "new rest client")
 			_, found, err := client.GetInstanceByUUID(context.Background(), "uuid-wanted")
-			require.Error(t, err, "ambiguous not-found lookup = found")
-			require.False(t, found, "ambiguous not-found lookup = found")
+			require.Error(t, err, "ambiguous not-found lookup")
+			require.False(t, found, "ambiguous not-found lookup")
 		})
 	}
 }

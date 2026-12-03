@@ -80,8 +80,8 @@ WHERE agent.project_id = $1
   AND turn.id = $3
 `, testProjectID, fixture.AgentID, producerTurnID).Scan(&latestEventID,
 		&latestSemanticEventID), "load checkpoint turn projection")
-	require.Equal(t, checkpoint.CheckpointEventID, latestEventID, "turn event pointers = latest")
-	require.Equal(t, semanticEventID, latestSemanticEventID, "turn event pointers = latest")
+	require.Equal(t, checkpoint.CheckpointEventID, latestEventID, "turn event pointers")
+	require.Equal(t, semanticEventID, latestSemanticEventID, "turn event pointers")
 	eventsForRead, err := fixture.Store.Execution().ListTurnEventsForRead(ctx, testProjectID, fixture.AgentID,
 		producerTurnID, 0, 100)
 	require.NoError(t, err, "list checkpoint turn events")

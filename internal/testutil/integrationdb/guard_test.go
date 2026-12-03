@@ -7,10 +7,15 @@ import (
 )
 
 func TestValidateTestDatabaseURL(t *testing.T) {
+	t.Setenv("PGHOST", "localhost")
+	t.Setenv("PGPORT", "55432")
+	t.Setenv("PGUSER", "omnara")
+	t.Setenv("PGDATABASE", "omnara")
 	valid := []string{
 		"postgres://omnara:omnara@localhost:55432/omnara?sslmode=disable",
 		"postgres://omnara:secret@127.0.0.1:55432/omnara",
 		"postgres://omnara:secret@127.0.0.1:56432/omnara",
+		"postgres://omnara:omnara@127.0.0.1:55432/omnara?sslmode=disable&pool_max_conns=4",
 	}
 	for _, databaseURL := range valid {
 		require.NoError(t, validateTestDatabaseURL(databaseURL), "expected %q to be accepted", databaseURL)
@@ -19,22 +24,24 @@ func TestValidateTestDatabaseURL(t *testing.T) {
 	invalid := []string{
 		"postgres://omnara:omnara@localhost:5432/omnara",
 		"postgres://omnara:omnara@localhost/omnara",
+		"postgres://omnara:omnara@:55432/omnara",
+		"postgres://localhost:55432/omnara",
+		"postgres://omnara:omnara@localhost:55432",
+		"postgres://omnara:p#ss@localhost:55432/omnara",
 		"postgres://omnara:omnara@db.internal:55432/omnara",
 		"postgres://app:omnara@localhost:55432/omnara",
 		"postgres://omnara:omnara@localhost:55432/prod",
+		"postgres://omnara:omnara@localhost:55432/omnara?host=db.internal",
+		"postgres://omnara:omnara@localhost:55432/omnara?port=5432",
+		"postgres://omnara:omnara@localhost:55432,db.internal:55432/omnara",
+		"postgres://omnara:omnara@localhost:55432/omnara?user=app",
+		"postgres://omnara:omnara@localhost:55432/omnara?dbname=prod",
 		"mysql://omnara:omnara@localhost:55432/omnara",
 		"://bad",
 	}
 	for _, databaseURL := range invalid {
 		require.Error(t, validateTestDatabaseURL(databaseURL), "expected %q to be rejected", databaseURL)
 	}
-}
-
-func TestRedactDatabaseURL(t *testing.T) {
-	redacted := redactDatabaseURL("postgres://omnara:secret@localhost:55432/omnara?sslmode=disable")
-	require.NotContains(t, redacted, "secret", "unexpected redaction")
-	require.Contains(t, redacted, "@localhost:55432/omnara", "unexpected redaction")
-	require.Equal(t, "not-a-url", redactDatabaseURL("not-a-url"), "expected URL without credentials to pass through")
 }
 
 func TestSanitizeRunID(t *testing.T) {

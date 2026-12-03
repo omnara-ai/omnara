@@ -80,8 +80,8 @@ func TestMachineProvisioningFromRecordAllowsUnresolvedProviderResources(t *testi
 		ProviderOptions: json.RawMessage(`{"snapshot":"team"}`),
 	})
 	require.NoError(t, err, "read unresolved machine provisioning")
-	require.Nil(t, provisioning.CPU, "unresolved resources = cpu")
-	require.Nil(t, provisioning.MemoryMB, "unresolved resources = cpu")
+	require.Nil(t, provisioning.CPU, "unresolved resources")
+	require.Nil(t, provisioning.MemoryMB, "unresolved resources")
 }
 
 func mustTestRawJSON(t *testing.T, value any) json.RawMessage {

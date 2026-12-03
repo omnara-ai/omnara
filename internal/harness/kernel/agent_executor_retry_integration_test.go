@@ -408,8 +408,8 @@ WHERE context.project_id = $1
 	require.Equal(t, executionstore.ModelCallContextFailed, state, "provider error evidence")
 	require.Equal(t, executionstore.ModelCallRecoveryRetry, recoveryKind, "provider error evidence")
 	require.Empty(t, responseID, "provider error evidence")
-	require.Equal(t, 0, inputTokens, "bounded provider error usage = input")
-	require.Equal(t, 0, outputTokens, "bounded provider error usage = input")
+	require.Equal(t, 0, inputTokens, "bounded provider error usage")
+	require.Equal(t, 0, outputTokens, "bounded provider error usage")
 }
 
 func TestAgentExecutorPreservesRetryAfterEvidenceWhenAttemptsAreExhausted(t *testing.T) {
@@ -479,11 +479,11 @@ WHERE context.project_id = $1
   AND context.attempt_number = $4
 `, kernelTestProjectID, agentID, openingEventSequence, maxAttempts).Scan(&contextState, &recoveryKind,
 		&retryAfterStored, &retryAt, &stopReason), "load exhausted rate-limit outcome")
-	require.Equal(t, executionstore.ModelCallContextFailed, contextState, "exhausted outcome = context")
-	require.Empty(t, recoveryKind, "exhausted outcome = context")
-	require.Equal(t, retryAfterSeconds, retryAfterStored, "exhausted outcome = context")
-	require.Nil(t, retryAt, "exhausted outcome = context")
-	require.Equal(t, "error", stopReason, "exhausted outcome = context")
+	require.Equal(t, executionstore.ModelCallContextFailed, contextState, "exhausted outcome")
+	require.Empty(t, recoveryKind, "exhausted outcome")
+	require.Equal(t, retryAfterSeconds, retryAfterStored, "exhausted outcome")
+	require.Nil(t, retryAt, "exhausted outcome")
+	require.Equal(t, "error", stopReason, "exhausted outcome")
 }
 
 func TestAgentExecutorSteeringStartsFreshFrontierWithFreshRetryBudget(t *testing.T) {

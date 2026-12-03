@@ -103,8 +103,8 @@ func TestBoxdProviderWakeMachinePokesTheDaemon(t *testing.T) {
 	require.Nil(t, api.execStdin, "wake exec = calls stdin %d bytes", len(api.execStdin))
 	require.Contains(t, api.execCommand, "127.0.0.1:8377", "wake poke does not target the daemon wake listener")
 	require.NoError(t, provider.WakeMachine(context.Background(),
-		providers.WakeMachineInput{ProviderResourceID: "vm-123"}), "repeat wake = error")
-	require.Equal(t, 2, api.execCalls, "repeat wake = error")
+		providers.WakeMachineInput{ProviderResourceID: "vm-123"}), "repeat wake")
+	require.Equal(t, 2, api.execCalls, "repeat wake")
 	err := provider.WakeMachine(context.Background(), providers.WakeMachineInput{})
 	require.Error(t, err, "wake without a resource id")
 	require.Contains(t, err.Error(), "provider resource id", "wake without a resource id")
@@ -119,8 +119,8 @@ func TestBoxdProviderWakeMachineRetriesWhileTheGuestResumes(t *testing.T) {
 		nil,
 	}
 	require.NoError(t, newTestProvider(api).WakeMachine(context.Background(),
-		providers.WakeMachineInput{ProviderResourceID: "vm-123"}), "wake through resume = error")
-	require.Equal(t, 3, api.execCalls, "wake through resume = error")
+		providers.WakeMachineInput{ProviderResourceID: "vm-123"}), "wake through resume")
+	require.Equal(t, 3, api.execCalls, "wake through resume")
 	api = newFakeAPI()
 	api.execErrs = []error{apiError{Code: codes.PermissionDenied, Message: "VM not accessible"}}
 	err := newTestProvider(api).WakeMachine(context.Background(),
@@ -336,8 +336,8 @@ func TestBoxdProviderInspectAndDelete(t *testing.T) {
 	}
 	err = provider.DeleteMachine(context.Background(), installationID, machineID, provisioning, resourceID)
 	require.NoError(t, err, "delete boxd machine")
-	require.Equal(t, 1, api.destroyCalls, "destroy = calls")
-	require.Equal(t, resourceID, api.destroyedRef, "destroy = calls")
+	require.Equal(t, 1, api.destroyCalls, "destroy")
+	require.Equal(t, resourceID, api.destroyedRef, "destroy")
 	api.vm.Name = "someone-else"
 	err = provider.DeleteMachine(context.Background(), installationID, machineID, provisioning, resourceID)
 	if err == nil || !strings.Contains(err.Error(), "allocation name") || api.destroyCalls != 1 {
@@ -347,8 +347,8 @@ func TestBoxdProviderInspectAndDelete(t *testing.T) {
 	api.missing = map[string]bool{"stale": true}
 	require.NoError(t, provider.DeleteMachine(context.Background(), installationID, machineID, provisioning, "stale"),
 		"delete by allocation name")
-	require.Equal(t, 2, api.destroyCalls, "delete by name = calls")
-	require.Equal(t, resourceID, api.destroyedRef, "delete by name = calls")
+	require.Equal(t, 2, api.destroyCalls, "delete by name")
+	require.Equal(t, resourceID, api.destroyedRef, "delete by name")
 	api.missing = map[string]bool{"already-absent": true, name: true}
 	require.NoError(t, provider.DeleteMachine(context.Background(), installationID, machineID, provisioning,
 		"already-absent"), "delete already absent machine")

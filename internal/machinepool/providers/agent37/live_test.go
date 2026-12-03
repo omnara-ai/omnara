@@ -101,8 +101,8 @@ func TestAgent37ProviderLiveSmoke(t *testing.T) {
 	defer inspectCancel()
 	_, found, err := machineProvider.InspectMachine(inspectCtx, installationID, machineID, provisioning,
 		result.ProviderResourceID)
-	require.NoError(t, err, "inspect live agent37 instance = found")
-	require.True(t, found, "inspect live agent37 instance = found")
+	require.NoError(t, err, "inspect live agent37 instance")
+	require.True(t, found, "inspect live agent37 instance")
 	observer, ok := machineProvider.(providers.RuntimeStateObserver)
 	require.True(t, ok, "agent37 provider does not implement runtime observation")
 	runtimeTarget := providers.RuntimeTarget{

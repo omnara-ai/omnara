@@ -3754,7 +3754,7 @@ func TestPasswordSignupConcurrentVerificationFirstCommitWins(t *testing.T) {
 			result.record)
 	}
 	require.Equal(t, 1, verified, "verified")
-	require.Equal(t, 1, losing, "verified")
+	require.Equal(t, 1, losing, "losing")
 	_, err = authenticatePasswordForTest(t, ctx, store, "race-signup@bücher.example", winningPassword)
 	require.NoError(t, err, "authenticate winning password")
 }
@@ -4719,8 +4719,8 @@ func TestMemberRemovalFencesUserOwnedSecretAndSkillCreation(t *testing.T) {
 		  (SELECT count(*) FROM secrets WHERE owner_user_id = $1 AND deleted_at IS NULL),
 		  (SELECT count(*) FROM skills WHERE owner_user_id = $1 AND deleted_at IS NULL)
 	`, member.ID).Scan(&activeSecrets, &activeSkills), "count user-owned resources")
-	require.Equal(t, 0, activeSecrets, "active resources after member removal = secrets")
-	require.Equal(t, 0, activeSkills, "active resources after member removal = secrets")
+	require.Equal(t, 0, activeSecrets, "active resources after member removal")
+	require.Equal(t, 0, activeSkills, "active resources after member removal")
 }
 
 func TestUserTeardownLocksMembershipsBeforeOwnedResources(t *testing.T) {

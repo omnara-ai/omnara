@@ -24,8 +24,8 @@ func TestBoxdDefinitionCreatesProviderFromConfig(t *testing.T) {
 	if !ok {
 		t.Fatalf("api client type = %T, want *grpcClient", concrete.api)
 	}
-	require.Equal(t, authURL, client.authURL, "client config = auth")
-	require.Equal(t, "bxd_token", client.apiKey, "client config = auth")
+	require.Equal(t, authURL, client.authURL, "client config")
+	require.Equal(t, "bxd_token", client.apiKey, "client config")
 	require.Equal(t, "https://api.omnara.test/v1", concrete.omnaraAPIURL, "omnara API URL")
 }
 
@@ -170,8 +170,8 @@ func TestBoxdBuildIntentLeavesResourcesUnresolved(t *testing.T) {
 		},
 	)
 	require.NoError(t, err, "build intent")
-	require.Nil(t, intent.CPU, "intent resources = cpu")
-	require.Nil(t, intent.MemoryMB, "intent resources = cpu")
+	require.Nil(t, intent.CPU, "intent resources")
+	require.Nil(t, intent.MemoryMB, "intent resources")
 }
 
 func TestBoxdPrepareProvisioningResolvesSize(t *testing.T) {

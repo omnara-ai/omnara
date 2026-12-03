@@ -175,9 +175,9 @@ func TestAgentExecutorCompactsRetryWhenReplacementGrantShrinksWindow(t *testing.
 		contextID,
 	).Scan(&secondContextID, &secondState, &secondRecoveryKind,
 		&secondErrorCode), "load compacting retry under replacement grant")
-	require.Equal(t, executionstore.ModelCallContextFailed, secondState, "replacement retry = state")
-	require.Equal(t, executionstore.ModelCallRecoveryCompact, secondRecoveryKind, "replacement retry = state")
-	require.Equal(t, "configured_input_budget_exceeded", secondErrorCode, "replacement retry = state")
+	require.Equal(t, executionstore.ModelCallContextFailed, secondState, "replacement retry")
+	require.Equal(t, executionstore.ModelCallRecoveryCompact, secondRecoveryKind, "replacement retry")
+	require.Equal(t, "configured_input_budget_exceeded", secondErrorCode, "replacement retry")
 	var replacementCompactions int
 	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 		SELECT count(*)

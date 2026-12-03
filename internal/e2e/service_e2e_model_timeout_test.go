@@ -136,8 +136,8 @@ WHERE agent_id=$1 AND stop_reason='max_tokens'`, agentUUID).
 	require.NoError(t, env.db.QueryRow(ctx, `SELECT count(*) FROM tool_calls WHERE agent_id=$1`, agentUUID).
 		Scan(&toolCalls))
 	require.Equal(t, int64(2), requests.Load(), "requests")
-	require.Equal(t, 1, failed, "requests")
-	require.Equal(t, 1, succeeded, "requests")
-	require.Equal(t, 0, continued, "requests")
-	require.Equal(t, 0, toolCalls, "requests")
+	require.Equal(t, 1, failed, "idle-timeout retries")
+	require.Equal(t, 1, succeeded, "succeeded model calls")
+	require.Equal(t, 0, continued, "max_tokens outputs")
+	require.Equal(t, 0, toolCalls, "tool calls")
 }

@@ -579,8 +579,8 @@ func TestReconcileDefaultsContinuesAfterOrganizationFailure(t *testing.T) {
 		OrgID: failingOrg.Org.ID, Name: initialPools[0].Name,
 	})
 	require.NoError(t, err, "get failing org pool")
-	require.Equal(t, "new", successfulPoolA.Description, "pool descriptions after partial apply = successful")
-	require.Equal(t, "old", failingPoolA.Description, "pool descriptions after partial apply = successful")
+	require.Equal(t, "new", successfulPoolA.Description, "pool descriptions after partial apply")
+	require.Equal(t, "old", failingPoolA.Description, "pool descriptions after partial apply")
 
 	_, err = pool.Exec(ctx, `
 		ALTER TABLE machine_pools DISABLE TRIGGER machine_pools_authority_immutable;
@@ -642,8 +642,8 @@ func TestReconcileDefaultsWaitingBehindOrganizationDeletionRejectsInactiveOrgani
 	require.NoError(t, pool.QueryRow(ctx,
 		`SELECT description, deleted_at IS NOT NULL FROM machine_pools WHERE org_id = $1 AND id = $2`, created.Org.ID,
 		poolRow.ID).Scan(&description, &deleted), "load deleted machine pool")
-	require.Equal(t, poolTemplate.Description, description, "machine pool after deletion = description")
-	require.True(t, deleted, "machine pool after deletion = description")
+	require.Equal(t, poolTemplate.Description, description, "machine pool after deletion")
+	require.True(t, deleted, "machine pool after deletion")
 }
 
 func TestReconcileDefaultsWaitingBehindProjectDeletionCreatesNoModel(t *testing.T) {
@@ -777,8 +777,8 @@ WHERE pool.org_id = $1 AND pool.id = $2 AND machine.id = $3`,
 		poolARow.ID,
 		machineID,
 	).Scan(&runtimeProtectionEnabled, &mismatchCleared), "load reconciled runtime protection")
-	require.True(t, runtimeProtectionEnabled, "runtime protection after reconciliation = enabled")
-	require.True(t, mismatchCleared, "runtime protection after reconciliation = enabled")
+	require.True(t, runtimeProtectionEnabled, "runtime protection after reconciliation")
+	require.True(t, mismatchCleared, "runtime protection after reconciliation")
 	var deleted bool
 	require.NoError(t, pool.QueryRow(ctx,
 		`SELECT deleted_at IS NOT NULL FROM machine_pools WHERE org_id = $1 AND id = $2`, created.Org.ID,

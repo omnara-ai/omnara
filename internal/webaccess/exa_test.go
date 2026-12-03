@@ -281,7 +281,7 @@ func TestExaProviderRetriesServerErrorsOnce(t *testing.T) {
 	resp, err := provider.Search(context.Background(), SearchRequest{Query: "q", NumResults: 1})
 	require.NoError(t, err, "search after retry")
 	require.Equal(t, 2, attempts, "attempts")
-	require.Len(t, resp.Results, 1, "attempts")
+	require.Len(t, resp.Results, 1, "results")
 }
 
 func TestExaProviderTruncatesSnippetsOnRuneBoundary(t *testing.T) {

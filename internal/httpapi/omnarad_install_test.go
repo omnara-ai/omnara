@@ -474,8 +474,8 @@ exec `+shellQuote(checksumPath)+checksumArgs+` "$@"
 		pathEnv, "OMNARA_MACHINE_TOKEN=secret-token", "NO_PROXY=localhost,127.0.0.1", "no_proxy=localhost,127.0.0.1")
 	require.Error(t, err, "bad checksum error")
 	require.Contains(t, stderr, "omnarad checksum mismatch", "bad checksum error")
-	require.Equal(t, int32(2), manifestRequests.Load(), "release requests = manifest")
-	require.Equal(t, int32(2), artifactRequests.Load(), "release requests = manifest")
+	require.Equal(t, int32(2), manifestRequests.Load(), "release requests")
+	require.Equal(t, int32(2), artifactRequests.Load(), "release requests")
 }
 
 func assertInstallInvocation(t *testing.T, path string, noStart bool) {

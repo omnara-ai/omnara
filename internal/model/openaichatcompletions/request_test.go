@@ -288,8 +288,8 @@ func TestAPIVariantOptionsDoNotOverrideAdapterFields(t *testing.T) {
 	require.Equal(t, "gpt-test", payload.Model, "model")
 	require.NotEqual(t, 0, len(payload.Messages), "messages were overwritten by api_variant_options: %s", prepared.Body)
 	require.Equal(t, 1, payload.N, "n")
-	require.Nil(t, payload.MaxTokens, "output limits = max_tokens")
-	require.Equal(t, 64, payload.MaxOutput, "output limits = max_tokens")
+	require.Nil(t, payload.MaxTokens, "output limits")
+	require.Equal(t, 64, payload.MaxOutput, "output limits")
 	require.Equal(t, 0.2, payload.Temperature, "temperature")
 	var raw map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(prepared.Body, &raw), "decode raw payload")

@@ -1162,8 +1162,8 @@ func TestAgentExecutorRecordsErrorWhenModelGrantDisappearsBeforeCompaction(t *te
 		ORDER BY context.attempt_number DESC
 		LIMIT 1`, kernelTestProjectID, agentID).Scan(&providerRequestID,
 		&providerResponseID), "load pre-send compaction evidence")
-	require.Empty(t, providerRequestID, "pre-send compaction response evidence = request")
-	require.Empty(t, providerResponseID, "pre-send compaction response evidence = request")
+	require.Empty(t, providerRequestID, "pre-send compaction response evidence")
+	require.Empty(t, providerResponseID, "pre-send compaction response evidence")
 	var failedNormalContexts, failedCompactionContexts, normalContexts, compactionContexts int
 	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 		SELECT count(DISTINCT context.id) FILTER (

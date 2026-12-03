@@ -164,6 +164,16 @@ func TestSnapshotRoundTripsThroughFile(t *testing.T) {
 	require.ErrorIs(t, err, os.ErrNotExist, "staging file left behind")
 }
 
+func TestCIFixtureSnapshotMatchesBuildSnapshot(t *testing.T) {
+	registry, err := LoadSnapshot(filepath.Join("..", "..", "testdata", "mcp-registry.json"))
+	require.NoError(t, err, "load fixture")
+	servers := make([]Server, 0, len(registry.snapshot.Servers))
+	for _, server := range registry.snapshot.Servers {
+		servers = append(servers, server.Server)
+	}
+	require.Equal(t, BuildSnapshot(servers, registry.snapshot.GeneratedAt), registry.snapshot, "fixture snapshot")
+}
+
 func TestLoadSnapshotErrors(t *testing.T) {
 	dir := t.TempDir()
 	_, err := LoadSnapshot(filepath.Join(dir, "missing.json"))

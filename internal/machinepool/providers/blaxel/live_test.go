@@ -77,8 +77,8 @@ func TestBlaxelProviderLiveSmoke(t *testing.T) {
 	require.NoError(t, err, "provision live blaxel sandbox")
 	require.Equal(t, providerResourceID, firstResourceID.ProviderResourceID, "provider resource id")
 	created, found, err := concreteProvider.apiClient().GetSandbox(ctx, providerResourceID)
-	require.NoError(t, err, "get marked live Blaxel sandbox = found")
-	require.True(t, found, "get marked live Blaxel sandbox = found")
+	require.NoError(t, err, "get marked live Blaxel sandbox")
+	require.True(t, found, "get marked live Blaxel sandbox")
 	require.Equal(t, providercontract.LiveResourceValue, created.Metadata.Labels[providercontract.LiveResourceLabel],
 		"live Blaxel sandbox is missing its test marker: %+v", created.Metadata.Labels)
 	secondResourceID, err := machineProvider.ProvisionMachine(ctx, testInstallationID(), machineID, machineProvisioning,

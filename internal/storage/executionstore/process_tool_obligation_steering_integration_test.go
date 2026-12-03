@@ -211,6 +211,6 @@ func TestPromoteQueuedInputCanCancelCurrentTurnInteractions(t *testing.T) {
 	}
 	unrelated, err := fixture.Store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, toolCallIDs[2])
 	require.NoError(t, err, "load unrelated sibling tool call")
-	require.Equal(t, executionstore.ToolCallStateReady, unrelated.State, "unrelated sibling after promotion = state")
-	require.Empty(t, unrelated.Outcome, "unrelated sibling after promotion = state")
+	require.Equal(t, executionstore.ToolCallStateReady, unrelated.State, "unrelated sibling after promotion")
+	require.Empty(t, unrelated.Outcome, "unrelated sibling after promotion")
 }

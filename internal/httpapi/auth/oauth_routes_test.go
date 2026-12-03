@@ -46,7 +46,7 @@ func TestExternalLoginServerErrorRedirectsToLogin(t *testing.T) {
 			rec := httptest.NewRecorder()
 			mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://example.com"+tc.path, nil))
 			require.Equal(t, http.StatusFound, rec.Code, "status")
-			require.Equal(t, tc.want, rec.Header().Get("Location"), "status")
+			require.Equal(t, tc.want, rec.Header().Get("Location"), "location")
 		})
 	}
 }

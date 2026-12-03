@@ -111,16 +111,16 @@ WHERE context.project_id = $1
 `, kernelTestProjectID, agentID, openingEventSequence).Scan(&terminalContextState, &operationFrontiers, &attempts,
 		&retryingAttempts, &stoppedAttempts, &outputs, &stopReason, &terminalCode,
 		&terminalRetries), "load exhausted pre-send outcome")
-	require.Equal(t, executionstore.ModelCallContextFailed, terminalContextState, "pre-send terminal outcome = state")
-	require.Equal(t, 1, operationFrontiers, "pre-send terminal outcome = state")
-	require.Equal(t, maxAttempts, attempts, "pre-send terminal outcome = state")
+	require.Equal(t, executionstore.ModelCallContextFailed, terminalContextState, "pre-send terminal outcome")
+	require.Equal(t, 1, operationFrontiers, "pre-send terminal outcome")
+	require.Equal(t, maxAttempts, attempts, "pre-send terminal outcome")
 	require.Equal(t, executionpolicy.MaxModelCallRetriesPerOperation, retryingAttempts,
-		"pre-send terminal outcome = state")
-	require.Equal(t, 1, stoppedAttempts, "pre-send terminal outcome = state")
-	require.Equal(t, 1, outputs, "pre-send terminal outcome = state")
-	require.Equal(t, "error", stopReason, "pre-send terminal outcome = state")
-	require.Equal(t, "resolver_temporarily_unavailable", terminalCode, "pre-send terminal outcome = state")
-	require.Equal(t, 0, terminalRetries, "pre-send terminal outcome = state")
+		"pre-send terminal outcome")
+	require.Equal(t, 1, stoppedAttempts, "pre-send terminal outcome")
+	require.Equal(t, 1, outputs, "pre-send terminal outcome")
+	require.Equal(t, "error", stopReason, "pre-send terminal outcome")
+	require.Equal(t, "resolver_temporarily_unavailable", terminalCode, "pre-send terminal outcome")
+	require.Equal(t, 0, terminalRetries, "pre-send terminal outcome")
 	var wakeups int
 	if err := fixture.Pool.QueryRow(
 		ctx,

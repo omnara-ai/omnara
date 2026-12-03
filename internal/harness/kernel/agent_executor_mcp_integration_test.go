@@ -1014,7 +1014,7 @@ mcp:
 			t.Fatalf("session was not reopened: %+v", result.Conn)
 		}
 		require.Equal(t, initializations+1, mcpClient.initializeCount, "initializes")
-		require.Equal(t, lists+2, mcpClient.listToolsCount, "initializes")
+		require.Equal(t, lists+2, mcpClient.listToolsCount, "tool lists")
 		require.Equal(t, "", catalogRefreshError(t), "session expiry was recorded against the shared catalog")
 		first = result.Conn
 	})
@@ -1244,7 +1244,7 @@ mcp:
 		_, err = call(t)
 		require.ErrorIs(t, err, mismatch, "call with a held refresh lease")
 		require.Equal(t, calls+1, client.callToolCount, "calls")
-		require.Equal(t, lists, client.listToolsCount, "calls")
+		require.Equal(t, lists, client.listToolsCount, "tool lists")
 		_, err = fixture.Pool.Exec(ctx,
 			`UPDATE mcp_server_catalogs
 			 SET refresh_owner_token = NULL, refresh_lease_expires_at = NULL
@@ -1255,7 +1255,7 @@ mcp:
 		_, err = call(t)
 		require.NoError(t, err, "call after refresh")
 		require.Equal(t, calls+3, client.callToolCount, "calls")
-		require.Equal(t, lists+1, client.listToolsCount, "calls")
+		require.Equal(t, lists+1, client.listToolsCount, "tool lists")
 		require.Equal(t, ready.CatalogRevision+1, load(t).CatalogRevision, "revision")
 	})
 

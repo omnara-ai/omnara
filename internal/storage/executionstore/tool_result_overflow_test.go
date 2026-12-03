@@ -110,7 +110,7 @@ func TestToolResultOverflowPreservesContentAndAttachments(t *testing.T) {
 			result, err := overflow.contentParts(artifactID)
 			require.NoError(t, err)
 			require.GreaterOrEqual(t, len(saved), ToolResultInlineBudgetBytes, "saved")
-			require.LessOrEqual(t, len(result), ToolResultInlineBudgetBytes, "saved")
+			require.LessOrEqual(t, len(result), ToolResultInlineBudgetBytes, "inline result")
 			blocks, err := parseToolResultContentBlocks(result)
 			require.NoError(t, err)
 			if len(blocks) < 2 || blocks[1].ArtifactID != artifactID || !blocks[1].ExcludeFromModelContext {

@@ -8,6 +8,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
+if ($McpRegistrySnapshot) { $McpRegistrySnapshot = (Resolve-Path -LiteralPath $McpRegistrySnapshot).ProviderPath }
 if ((Test-Path -LiteralPath $OutputDirectory) -and @(Get-ChildItem -LiteralPath $OutputDirectory -Force).Count -gt 0) {
     throw 'OutputDirectory must be empty to avoid mixing release artifacts.'
 }

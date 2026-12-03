@@ -73,8 +73,8 @@ func TestDaytonaProviderLiveSmoke(t *testing.T) {
 	markerCtx, markerCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	created, found, err := concreteProvider.api.GetSandbox(markerCtx, cleanupResourceID)
 	markerCancel()
-	require.NoError(t, err, "get marked live Daytona sandbox = found")
-	require.True(t, found, "get marked live Daytona sandbox = found")
+	require.NoError(t, err, "get marked live Daytona sandbox")
+	require.True(t, found, "get marked live Daytona sandbox")
 	require.Equal(t, providercontract.LiveResourceValue, created.Labels[providercontract.LiveResourceLabel],
 		"live Daytona sandbox is missing its test marker: %+v", created.Labels)
 	reprovisionCtx, reprovisionCancel := context.WithTimeout(context.Background(), provisioningTimeout)
@@ -88,8 +88,8 @@ func TestDaytonaProviderLiveSmoke(t *testing.T) {
 	defer inspectCancel()
 	_, found, err = machineProvider.InspectMachine(inspectCtx, installationID, machineID, provisioning,
 		resourceID.ProviderResourceID)
-	require.NoError(t, err, "inspect live daytona sandbox = found")
-	require.True(t, found, "inspect live daytona sandbox = found")
+	require.NoError(t, err, "inspect live daytona sandbox")
+	require.True(t, found, "inspect live daytona sandbox")
 	observer, ok := machineProvider.(providers.RuntimeStateObserver)
 	require.True(t, ok, "daytona provider does not implement runtime observation")
 	runtimeTarget := providers.RuntimeTarget{

@@ -320,8 +320,8 @@ func TestBoxdGRPCClientExchangesAPIKeyOnceAndAuthenticatesCalls(t *testing.T) {
 	if err != nil || size.VCPU != 2 || size.MemoryBytes != 8192*mebibyte {
 		t.Fatalf("org defaults = %+v, error %v", size, err)
 	}
-	require.NoError(t, client.DestroyVM(ctx, "vm-omnara-mch-a"), "destroy = error")
-	require.Len(t, server.destroyed, 1, "destroy = error")
+	require.NoError(t, client.DestroyVM(ctx, "vm-omnara-mch-a"), "destroy")
+	require.Len(t, server.destroyed, 1, "destroy")
 	require.NoError(t, client.DestroyVM(ctx, "missing"), "destroy missing")
 	require.Equal(t, 1, exchange.calls, "exchange calls keys %v, want one exchange", exchange.apiKeys)
 	require.Equal(t, "bxd_test_key", exchange.apiKeys[0], "exchange calls keys %v, want one exchange", exchange.apiKeys)

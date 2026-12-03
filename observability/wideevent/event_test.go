@@ -259,7 +259,7 @@ func TestResponseRecorder(t *testing.T) {
 		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/events", nil))
 
 		require.Equal(t, http.StatusOK, rec.StatusCode(), "status")
-		require.Equal(t, int64(len(": ok\n\n")), rec.BytesWritten(), "status")
+		require.Equal(t, int64(len(": ok\n\n")), rec.BytesWritten(), "bytes written")
 		require.True(t, raw.Flushed, "underlying response recorder was not flushed")
 		if rec.Unwrap() != raw {
 			t.Fatal("Unwrap did not return underlying response writer")

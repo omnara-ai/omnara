@@ -593,8 +593,8 @@ WHERE context.project_id = $1
 	require.Equal(t, "malformed_success_response", errorCode, "semantically malformed response attempt")
 	require.Equal(t, "resp-malformed-semantic", responseID, "semantically malformed response attempt")
 	require.True(t, kernelModelCallOutcomeAmbiguous(t, errorDetails), "semantically malformed response attempt")
-	require.Equal(t, 17, inputTokens, "malformed response usage = input")
-	require.Equal(t, 5, outputTokens, "malformed response usage = input")
+	require.Equal(t, 17, inputTokens, "malformed response usage")
+	require.Equal(t, 5, outputTokens, "malformed response usage")
 	require.Equal(t, "test-provider", servingProvider, "malformed response serving provider")
 }
 

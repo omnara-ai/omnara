@@ -82,8 +82,8 @@ func TestCreateOSProviderLiveSmoke(t *testing.T) {
 	defer inspectCancel()
 	_, found, err := machineProvider.InspectMachine(inspectCtx, installationID, machineID, provisioning,
 		result.ProviderResourceID)
-	require.NoError(t, err, "inspect live createos sandbox = found")
-	require.True(t, found, "inspect live createos sandbox = found")
+	require.NoError(t, err, "inspect live createos sandbox")
+	require.True(t, found, "inspect live createos sandbox")
 	observer, ok := machineProvider.(providers.RuntimeStateObserver)
 	require.True(t, ok, "createos provider does not implement runtime observation")
 	runtimeTarget := providers.RuntimeTarget{

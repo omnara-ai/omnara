@@ -149,10 +149,10 @@ pools:
 	cfg, err := Load()
 	require.NoError(t, err, "load blaxel default pool template")
 	loaded := cfg.DefaultMachinePools[0]
-	require.Nil(t, loaded.DefaultMachineCPU, "blaxel default pool cpu fields = default")
-	require.Nil(t, loaded.MaxTotalCPU, "blaxel default pool cpu fields = default")
-	require.Nil(t, loaded.MinMachineCPU, "blaxel default pool cpu fields = default")
-	require.Nil(t, loaded.MaxMachineCPU, "blaxel default pool cpu fields = default")
+	require.Nil(t, loaded.DefaultMachineCPU, "blaxel default pool cpu fields")
+	require.Nil(t, loaded.MaxTotalCPU, "blaxel default pool cpu fields")
+	require.Nil(t, loaded.MinMachineCPU, "blaxel default pool cpu fields")
+	require.Nil(t, loaded.MaxMachineCPU, "blaxel default pool cpu fields")
 }
 
 func TestLoadDefaultMachinePoolTemplateAllowsZeroTotalCaps(t *testing.T) {
