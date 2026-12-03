@@ -34,15 +34,12 @@ func TestConfiguredAgentIDSchemaMatchesPublicIDs(t *testing.T) {
 
 func TestAgentAccessSuppliesMissingActions(t *testing.T) {
 	for _, scope := range []struct {
-		source   string
-		children bool
-		peers    bool
+		source string
+		peers  bool
 	}{
-		{"{}", true, false}, {"{include_own_subagents: false}", false, false},
-		{"{all_project_agents: true}", true, true},
-		{"{include_own_subagents: false, all_project_agents: true}", false, true},
-		{"{agent_ids: [agt_aaaaaaaaaaaaaaaaaaaaaaaaae]}", true, true},
-		{"{agent_profile_ids: [aprf_aaaaaaaaaaaaaaaaaaaaaaaaae]}", true, true},
+		{"{}", false}, {"{all_project_agents: true}", true},
+		{"{agent_ids: [agt_aaaaaaaaaaaaaaaaaaaaaaaaae]}", true},
+		{"{agent_profile_ids: [aprf_aaaaaaaaaaaaaaaaaaaaaaaaae]}", true},
 	} {
 		for _, templates := range []bool{false, true} {
 			source := "agents: " + scope.source
@@ -55,7 +52,7 @@ func TestAgentAccessSuppliesMissingActions(t *testing.T) {
 			preview, err := ToolsFromSource(SourceFormatYAML, src, CompileOptions{})
 			require.NoError(t, err)
 			for _, name := range toolcatalog.SubagentToolNames() {
-				want := scope.peers || (templates && scope.children)
+				want := scope.peers || templates
 				if name == "spawn_agent" || name == "stop_agent" {
 					want = templates
 				}
@@ -86,13 +83,15 @@ func TestAgentToolTargetsRequireOriginalAndCurrentAccess(t *testing.T) {
 			Permission: toolpermission.DefaultSelection(toolpermission.ModeAlwaysAllow),
 		}}}
 	}
-	original := makeContract(AgentAccess[uuid.UUID]{IncludeOwnSubagents: new(true), AgentIDs: []uuid.UUID{a, b}})
+	original := makeContract(AgentAccess[uuid.UUID]{AgentIDs: []uuid.UUID{a, b}})
 	current := makeContract(AgentAccess[uuid.UUID]{AgentIDs: []uuid.UUID{b}, AgentProfileIDs: []uuid.UUID{profile}})
 	for _, order := range [][2]RuntimeContract{{original, current}, {current, original}} {
 		policy, err := ResolveAgentToolPolicy(order[0], order[1], "send_agent_message", uuid.Nil)
 		require.NoError(t, err)
 		require.True(t, policy.Allows(caller, a, uuid.Nil, profile))
 		require.True(t, policy.Allows(caller, b, uuid.Nil, uuid.Nil))
+		require.True(t, policy.Allows(caller, uuid.New(), caller, uuid.Nil))
+		require.False(t, policy.Allows(caller, a, b, profile))
 		require.False(t, policy.Allows(caller, a, uuid.Nil, uuid.Nil))
 		require.False(t, policy.Allows(caller, uuid.New(), uuid.Nil, profile))
 	}

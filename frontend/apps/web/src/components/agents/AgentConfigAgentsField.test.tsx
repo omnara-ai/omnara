@@ -97,7 +97,7 @@ it('keeps the guide link available when the pointer leaves the info button', asy
   expect(link.isConnected).toBe(true)
 })
 
-it('edits messaging recipients while preserving missing targets and YAML subagent settings', async () => {
+it('edits messaging recipients while preserving missing targets', async () => {
   const id = 'agt_aaaaaaaaaaaaaaaaaaaaaaaaae'
   const missing = 'agt_aaaaaaaaaaaaaaaaaaaaaaaaai'
   const profile = 'aprf_aaaaaaaaaaaaaaaaaaaaaaaaae'
@@ -168,7 +168,6 @@ it('edits messaging recipients while preserving missing targets and YAML subagen
     },
   ])
   const initial = {
-    include_own_subagents: false,
     agent_ids: [id, missing],
     agent_profile_ids: [profile],
   }
@@ -220,7 +219,6 @@ it('edits messaging recipients while preserving missing targets and YAML subagen
     container.querySelector<HTMLButtonElement>('[aria-label="Remove profile Research"]')?.click(),
   )
   expect(onChange).toHaveBeenLastCalledWith({
-    include_own_subagents: false,
     agent_ids: [id, missing, candidate.id],
   })
 })
@@ -232,12 +230,12 @@ it.each(['yaml', 'json'] as const)(
       instruction: 'Coordinate',
       tools: { send_agent_message: { enabled: false } },
       model: { provider_config: 'openai', name: 'primary' },
-      agents: { include_own_subagents: false, agent_ids: ['agt_aaaaaaaaaaaaaaaaaaaaaaaaae'] },
+      agents: { agent_ids: ['agt_aaaaaaaaaaaaaaaaaaaaaaaaae'] },
     }
     const source =
       format === 'json'
         ? JSON.stringify(definition)
-        : '# preserved\ninstruction: Coordinate\ntools: {send_agent_message: {enabled: false}}\nmodel: {provider_config: openai, name: primary}\nagents: {include_own_subagents: false, agent_ids: [agt_aaaaaaaaaaaaaaaaaaaaaaaaae]}\n'
+        : '# preserved\ninstruction: Coordinate\ntools: {send_agent_message: {enabled: false}}\nmodel: {provider_config: openai, name: primary}\nagents: {agent_ids: [agt_aaaaaaaaaaaaaaaaaaaaaaaaae]}\n'
     const session = createBasicConfigSession(source, format)
     const draft = session.initialDraft
     if (!draft) throw new Error('expected an editable source')

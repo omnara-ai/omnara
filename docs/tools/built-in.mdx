@@ -427,19 +427,18 @@ automatic-selection mode.
 
 ## Agents and subagents
 
-Declaring [subagents](/agents/configuration#subagents) adds `spawn_agent` and `stop_agent` automatically. It also adds `list_agents`, `read_agent`, and `send_agent_message` when own-subagent access is enabled (the default). Granting access to peers adds those same three tools. Explicit tool entries take precedence, including disabled tools and custom definitions.
+Declaring [subagents](/agents/configuration#subagents) adds the tools to spawn, stop, list, read, and message them. Granting access to additional agents enables `list_agents`, `read_agent`, and `send_agent_message` by default. Explicit tool entries take precedence, including disabled tools and custom definitions.
 
-The root `agents` section sets a shared scope for listing, reading, and messaging. Each tool has its own enablement and permissions. This example permits listing and reading the top-level agents of one profile and disables messaging.
+Each enabled tool can reach the agent’s own direct subagents. The root `agents` section lets a top-level agent reach additional agents in the same project. In this example, the agent can list and read both its own direct subagents and top-level agents launched from one profile. The agent can’t send messages to either group.
 
 ```yaml
 agents:
-  include_own_subagents: false
   agent_profile_ids: [aprf_aaaaaaaaaaaaaaaaaaaaaaaaae]
 tools:
   send_agent_message: {enabled: false}
 ```
 
-By default, these tools can reach only the caller's direct children. Set `include_own_subagents: false` to exclude them. Only top-level agents can also reach peers. To grant access to other top-level agents in the same project, set `all_project_agents: true` or select up to 100 distinct `agent_ids` and 100 `agent_profile_ids`. Either selector can grant access. A pending call requires the target to match both the original and current scopes.
+To grant access to other top-level agents in the same project, set `all_project_agents: true` or select up to 100 distinct `agent_ids` and 100 `agent_profile_ids`. Either selector can grant access. A pending call requires the target to match both the original and current scopes.
 
 A subagent can use these tools only for its own direct children. This applies whether it was spawned from `self` or from a profile with peer access. A subagent's final answer still goes to its parent automatically. Only the parent can stop its child, and spawning requires a declared subagent key.
 

@@ -26,3 +26,17 @@ func TestRuntimeContractPreservesExactValues(t *testing.T) {
 	_, err = RuntimeContractFromCompiled(stored, DefinitionHash(changed))
 	require.ErrorContains(t, err, "hash mismatch")
 }
+
+func TestRetiredOwnSubagentSetting(t *testing.T) {
+	source := validAgentSource("agents: {all_project_agents: true, include_own_subagents: false}")
+	_, err := ParseSource(SourceFormatYAML, []byte(source))
+	require.ErrorContains(t, err, "include_own_subagents")
+
+	stored := json.RawMessage(`{"agents":{"all_project_agents":true,"include_own_subagents":false}}`)
+	contract, err := RuntimeContractFromCompiled(stored, hashJSON(t, stored))
+	require.NoError(t, err)
+	require.True(t, contract.Agents.AllProjectAgents)
+	unknown := bytes.Replace(stored, []byte("include_own_subagents"), []byte("unknown_setting"), 1)
+	_, err = RuntimeContractFromCompiled(unknown, hashJSON(t, unknown))
+	require.ErrorContains(t, err, "unknown field")
+}

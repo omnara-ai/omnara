@@ -72,9 +72,7 @@ func SubagentCompiledFrom(
 	depth SubagentDepth,
 ) Compiled {
 	child := base
-	if base.Agents != nil {
-		child.Agents = new(base.Agents.ownSubagentsOnly())
-	}
+	child.Agents = nil
 	child.Tools = copyTools(base.Tools)
 	child.InteractionHandlers = nil
 	child.GitCredentials = nil

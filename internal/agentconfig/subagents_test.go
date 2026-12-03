@@ -201,7 +201,6 @@ agents:
   all_project_agents: true
   agent_ids: [agt_aaaaaaaaaaaaaaaaaaaaaaaaae]
   agent_profile_ids: [aprf_aaaaaaaaaaaaaaaaaaaaaaaaae]
-  include_own_subagents: false
 tools:
   run_command: {}
   spawn_agent:
@@ -223,8 +222,7 @@ max_subagents: 2
 	base := result.Compiled
 	child := SubagentCompiledFrom(base, base.Subagents["fork"], SubagentDepth{Depth: 1})
 	require.True(t, base.Agents.HasPeers())
-	require.False(t, child.Agents.HasPeers())
-	require.False(t, child.Agents.AllowsOwnSubagents())
+	require.Nil(t, child.Agents)
 	if child.Subagents != nil || child.MaxSubagents != nil {
 		t.Fatalf("self fork kept subagents: %+v", child)
 	}
@@ -247,8 +245,7 @@ max_subagents: 2
 	deeper := SubagentCompiledFrom(
 		base, SubagentCompiled{Type: SubagentTypeProfile}, SubagentDepth{MaxDepth: &maxDepth, Depth: 1},
 	)
-	require.False(t, deeper.Agents.HasPeers())
-	require.False(t, deeper.Agents.AllowsOwnSubagents())
+	require.Nil(t, deeper.Agents)
 	if deeper.Subagents == nil || deeper.MaxDepth == nil || *deeper.MaxDepth != 2 || deeper.Model != base.Model {
 		t.Fatalf("children below the depth limit keep subagents and carry max_depth: %+v", deeper)
 	}

@@ -50,15 +50,14 @@ func TestSpawnAgentToolSpecInjectsKeys(t *testing.T) {
 
 func TestAgentToolDescriptionsReflectAvailableRelationships(t *testing.T) {
 	for _, tc := range []struct {
-		name                  string
-		own, templates, peers bool
+		name             string
+		templates, peers bool
 	}{
-		{"children", true, true, false}, {"peers", false, true, true}, {"both", true, true, true},
-		{"no targets", false, false, false}, {"no templates", true, false, false},
+		{"children", true, false}, {"peers", false, true}, {"both", true, true}, {"no templates or grants", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			contract := agentconfig.RuntimeContract{
-				Agents: agentconfig.AgentAccess[uuid.UUID]{IncludeOwnSubagents: &tc.own, AllProjectAgents: tc.peers}}
+				Agents: agentconfig.AgentAccess[uuid.UUID]{AllProjectAgents: tc.peers}}
 			if tc.templates {
 				contract.Subagents = map[string]agentconfig.SubagentCompiled{"worker": {Type: agentconfig.SubagentTypeSelf}}
 			}
@@ -76,7 +75,7 @@ func TestAgentToolDescriptionsReflectAvailableRelationships(t *testing.T) {
 				require.True(t, ok)
 				require.Equal(t, spec, got)
 				description := strings.ToLower(spec.Description)
-				require.Equal(t, tc.own && tc.templates, strings.Contains(description, "direct subagents"))
+				require.Equal(t, tc.templates, strings.Contains(description, "direct subagents"))
 				require.Equal(t, tc.peers, strings.Contains(description, "peer"))
 			}
 			contract.Tools[2] = agentconfig.RuntimeTool{

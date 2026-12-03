@@ -87,7 +87,6 @@ machine_sources:
     machine_provider_options_overlay: {image: custom}
 agents:
   all_project_agents: true
-  include_own_subagents: false
   agent_ids: [agt_aaaaaaaaaaaaaaaaaaaaaaaaae]
   agent_profile_ids: [aprf_aaaaaaaaaaaaaaaaaaaaaaaaai]
 tools:

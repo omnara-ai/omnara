@@ -90,17 +90,13 @@ export type AgentConfigToolsDefinition = {
 };
 
 /**
- * Targets for the agent's list_agents, read_agent, and send_agent_message tools in its project. Only top-level agents can reach peers. Subagents can reach their own direct children.
+ * Additional project agents a top-level agent can list, read, or message. Each enabled tool can always reach the caller's direct subagents.
  */
 export type AgentConfigDefinitionAgents = {
     /**
      * Allow all other top-level agents in the project. Defaults to false.
      */
     all_project_agents?: boolean;
-    /**
-     * Allow the caller's own direct children. Defaults to true.
-     */
-    include_own_subagents?: boolean;
     /**
      * Grant access to these top-level agents in this project, in addition to profile grants.
      */

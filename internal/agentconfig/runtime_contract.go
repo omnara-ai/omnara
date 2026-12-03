@@ -101,10 +101,18 @@ func RuntimeContractFromCompiled(
 	if err != nil {
 		return RuntimeContract{}, err
 	}
-	var compiled Compiled
+	// Stored definitions are immutable. Accept the retired field in old snapshots
+	// while keeping strict decoding for the rest of the definition.
+	var stored struct {
+		Compiled
+		Agents *struct {
+			AgentAccess[uuid.UUID]
+			RetiredIncludeOwnSubagents *bool `json:"include_own_subagents"`
+		} `json:"agents"`
+	}
 	decoder := json.NewDecoder(bytes.NewReader(canonical))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&compiled); err != nil {
+	if err := decoder.Decode(&stored); err != nil {
 		return RuntimeContract{}, fmt.Errorf("parse compiled agent config: %w", err)
 	}
 	var extra any
@@ -113,6 +121,10 @@ func RuntimeContractFromCompiled(
 			return RuntimeContract{}, errors.New("parse compiled agent config: trailing JSON value")
 		}
 		return RuntimeContract{}, fmt.Errorf("parse compiled agent config: %w", err)
+	}
+	compiled := stored.Compiled
+	if stored.Agents != nil {
+		compiled.Agents = &stored.Agents.AgentAccess
 	}
 	if err := validateCompiledIntegrations(compiled); err != nil {
 		return RuntimeContract{}, fmt.Errorf("compiled integration capabilities: %w", err)

@@ -124,7 +124,7 @@ tools:
 
 Permission modes decide whether a tool runs immediately, asks a person first, or is denied. See [Tools & permissions](/tools/permissions) for defaults and supported modes.
 
-The optional [`agents` section](/tools/built-in#agents-and-subagents) controls which agents the list, read, and message tools can reach. Granting peer access adds these three tools. Only top-level agents can use them to reach peers. A subagent can use them to reach its own direct children. Override or disable individual actions under `tools`.
+An agent can list, read, and message its own direct subagents. The optional [`agents` section](/tools/built-in#agents-and-subagents) lets a top-level agent use those same tools with additional agents in its project. Adding a grant enables all three tools by default. Set permissions or disable individual actions under `tools`.
 
 In the builder, open **Agents → +**. Choose **Add subagent** to delegate work. Under **Agent messaging**, choose a specific agent, agents from a profile, or all other agents launched directly in this project. A recipient needs its own permission to message this agent back. The same recipients apply to listing and reading timelines when those tools are enabled.
 
@@ -269,7 +269,7 @@ Environment names beginning with `OMNARA_` are reserved case-insensitively and c
 
 ## Subagents
 
-`subagents` declares the helpers an agent may spawn, keyed by a name the agent passes to the `spawn_agent` tool. Declaring at least one key adds missing entries for `spawn_agent` and `stop_agent`, plus `read_agent`, `send_agent_message`, and `list_agents` when own-subagent access is enabled (the default). Compilation leaves the source unchanged; existing entries keep their enablement and permissions. `spawn_agent` requires at least one key, but the other four can be listed under `tools` without any keys, so an agent whose config dropped its `subagents` can still read, message, and stop the subagents it already has, subject to its [agent access settings](/tools/built-in#agents-and-subagents).
+`subagents` declares the helpers an agent may spawn, keyed by a name the agent passes to the `spawn_agent` tool. Declaring at least one key adds missing entries for `spawn_agent`, `stop_agent`, `read_agent`, `send_agent_message`, and `list_agents`. Explicit tool settings take precedence. `spawn_agent` requires at least one key, but the other four can be listed under `tools` without any keys, so an agent whose config dropped its `subagents` can still read, message, and stop the subagents it already has, when the corresponding tools are enabled.
 
 ```yaml
 subagents:

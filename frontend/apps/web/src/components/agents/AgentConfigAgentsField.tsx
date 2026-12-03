@@ -190,11 +190,8 @@ function AddAgentMenu({
         {onAddSubagent && (
           <DropdownMenuGroup aria-label="Subagents">
             <AgentMenuHeading title="Subagents">
-              Choose which subagents this agent can spawn for a task.{' '}
-              {value.include_own_subagents !== false
-                ? 'It can message them by default.'
-                : 'Messaging its subagents is turned off in this config.'}{' '}
-              Each subagent automatically sends its final answer back to this agent.
+              Choose which subagents this agent can spawn for a task. It can message them by
+              default. Each subagent automatically sends its final answer back to this agent.
             </AgentMenuHeading>
             <DropdownMenuItem onSelect={onAddSubagent}>Add subagent</DropdownMenuItem>
           </DropdownMenuGroup>

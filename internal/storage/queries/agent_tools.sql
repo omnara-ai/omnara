@@ -18,7 +18,7 @@ WITH candidates AS NOT MATERIALIZED (
   WHERE sqlc.arg(include_peers)::boolean AND parent_agent_id IS NULL
 ), page AS MATERIALIZED (
   (SELECT id, created_at FROM candidates
-   WHERE sqlc.arg(include_own_subagents)::boolean AND parent_agent_id = sqlc.arg(caller_agent_id)
+   WHERE sqlc.arg(include_subagents)::boolean AND parent_agent_id = sqlc.arg(caller_agent_id)
    ORDER BY created_at, id LIMIT sqlc.arg(row_limit)::integer)
   UNION
   (SELECT id, created_at FROM peers
