@@ -97,6 +97,7 @@ func TestPerMessageEffortModelSupport(t *testing.T) {
 		"openai/gpt-6.2-sol":            true,
 		"openai/gpt-6.2-sol-pro":        false,
 		"google/gemini-4-argon":         false,
+		"google/gemini-4-carbon":        false,
 		"openai/gpt-6-sol-pro":          false,
 		"openai/gpt-5.5":                false,
 		"google/gemini-3-pro":           false,

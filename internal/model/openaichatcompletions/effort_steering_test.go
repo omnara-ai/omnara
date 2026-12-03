@@ -70,6 +70,8 @@ func TestOpenRouterRetryEndsWithConfigurationUpdate(t *testing.T) {
 			effort: "high", retries: 1},
 		{name: "gemini argon unsupported", client: Client{ProviderModelSlug: "google/gemini-4-argon"},
 			effort: "high", retries: 1},
+		{name: "gemini carbon unsupported", client: Client{ProviderModelSlug: "google/gemini-4-carbon"},
+			effort: "high", retries: 1},
 		{name: "claude model default", client: Client{ProviderModelSlug: "anthropic/claude-fable-5.2"},
 			retries: 2, wantEffort: "low"},
 		{name: "options-supplied low is never raised", retries: 1, client: Client{
