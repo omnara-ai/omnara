@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -148,12 +149,13 @@ func serviceE2ETemplateDatabase(t *testing.T, repoRoot, baseURL string) string {
 	serviceE2ETemplate.once.Do(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
+		serviceE2ETemplate.baseURL = baseURL
 		name, err := integrationdb.CreateDatabase(ctx, baseURL)
 		if err != nil {
 			serviceE2ETemplate.err = fmt.Errorf("create template database: %w", err)
 			return
 		}
-		serviceE2ETemplate.baseURL, serviceE2ETemplate.name = baseURL, name
+		serviceE2ETemplate.name = name
 		templateURL, err := databaseURLWithName(baseURL, name)
 		if err != nil {
 			serviceE2ETemplate.err = err
@@ -176,15 +178,38 @@ func serviceE2ETemplateDatabase(t *testing.T, repoRoot, baseURL string) string {
 	return serviceE2ETemplate.name
 }
 
+func TestDatabaseURLWithName(t *testing.T) {
+	got, err := databaseURLWithName(
+		"postgres://omnara:omnara@127.0.0.1:55432/omnara? db%6Eame=omnara&options=-c%20a%3Db+c&sslmode=disable", "clone")
+	require.NoError(t, err, "rename database")
+	require.Equal(t, "postgres://omnara:omnara@127.0.0.1:55432/clone?options=-c%20a%3Db+c&sslmode=disable", got,
+		"renamed URL")
+	_, err = databaseURLWithName("postgres://omnara:omnara@127.0.0.1:55432/omnara?application_name=x#&dbname=omnara",
+		"clone")
+	require.Error(t, err, "fragment dbname override")
+}
+
 func databaseURLWithName(databaseURL, name string) (string, error) {
 	parsed, err := url.Parse(databaseURL)
 	if err != nil {
 		return "", fmt.Errorf("parse database URL: %w", err)
 	}
 	parsed.Path = "/" + name
-	query := parsed.Query()
-	query.Del("dbname")
-	query.Del("database")
-	parsed.RawQuery = query.Encode()
-	return parsed.String(), nil
+	var query []string
+	for pair := range strings.SplitSeq(parsed.RawQuery, "&") {
+		rawKey, _, _ := strings.Cut(pair, "=")
+		if key, err := url.PathUnescape(strings.Trim(rawKey, " ")); err != nil || (key != "dbname" && key != "database") {
+			query = append(query, pair)
+		}
+	}
+	parsed.RawQuery = strings.Join(query, "&")
+	namedURL := parsed.String()
+	cfg, err := pgxpool.ParseConfig(namedURL)
+	if err != nil {
+		return "", fmt.Errorf("parse database URL: %w", err)
+	}
+	if cfg.ConnConfig.Database != name {
+		return "", errors.New("database URL must not override the database name")
+	}
+	return namedURL, nil
 }

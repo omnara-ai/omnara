@@ -326,9 +326,11 @@ func TestServiceE2EDeterministicSubagentStopAbortsChild(t *testing.T) {
 		if childState != "archived" {
 			return false, "subagent state is " + childState
 		}
-		return locks == 0, "subagent runtime lock still present"
+		if locks != 0 {
+			return false, "subagent runtime lock still present"
+		}
+		return childRequestAborted.Load(), "stopping the subagent did not abort its in-flight model call"
 	})
-	require.True(t, childRequestAborted.Load(), "stopping the subagent did not abort its in-flight model call")
 }
 
 func TestServiceE2EDeterministicProfileSubagentLinksProfile(t *testing.T) {

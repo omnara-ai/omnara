@@ -300,16 +300,19 @@ it('blocks the models page without project read access', async () => {
 it.each([
   { who: 'project developers', access: developerAccess },
   { who: 'project access managers', access: adminAccess },
-])('shows shared machines without grant actions to org members who are $who', async ({ access }) => {
-  await renderAt(`/projects/${projectId}/machines`, { access, role: 'member' })
+])(
+  'shows shared machines without grant actions to org members who are $who',
+  async ({ access }) => {
+    await renderAt(`/projects/${projectId}/machines`, { access, role: 'member' })
 
-  await vi.waitFor(() => {
-    expect(dom.container.textContent).toContain('shared-pool')
-    expect(dom.container.textContent).toContain('shared-machine')
-  })
-  expect(buttonsLabelled('Row actions')).toHaveLength(0)
-  expect(hasButtonText('Share pool')).toBe(false)
-})
+    await vi.waitFor(() => {
+      expect(dom.container.textContent).toContain('shared-pool')
+      expect(dom.container.textContent).toContain('shared-machine')
+    })
+    expect(buttonsLabelled('Row actions')).toHaveLength(0)
+    expect(hasButtonText('Share pool')).toBe(false)
+  },
+)
 
 it('lets org admins with project access edit and stop sharing machine grants', async () => {
   await renderAt(`/projects/${projectId}/machines`, { access: adminAccess, role: 'admin' })

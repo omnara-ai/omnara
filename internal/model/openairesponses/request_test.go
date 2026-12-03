@@ -54,12 +54,13 @@ func TestPrepareBuildsStoredResponsesPayload(t *testing.T) {
 	})
 	require.NoError(t, err, "prepare")
 	var payload struct {
-		Model        string            `json:"model"`
-		Instructions string            `json:"instructions"`
-		Store        bool              `json:"store"`
-		Include      []string          `json:"include"`
-		Input        []json.RawMessage `json:"input"`
-		Tools        []struct {
+		Model          string            `json:"model"`
+		Instructions   string            `json:"instructions"`
+		Store          *bool             `json:"store"`
+		PromptCacheKey json.RawMessage   `json:"prompt_cache_key"`
+		Include        []string          `json:"include"`
+		Input          []json.RawMessage `json:"input"`
+		Tools          []struct {
 			Type string `json:"type"`
 			Name string `json:"name"`
 		} `json:"tools"`
@@ -68,7 +69,8 @@ func TestPrepareBuildsStoredResponsesPayload(t *testing.T) {
 	require.Equal(t, "gpt-5-mini", payload.Model, "unexpected payload header: %+v", payload)
 	require.True(t, strings.HasPrefix(payload.Instructions, "sys\n\n"), "unexpected payload header: %+v", payload)
 	require.Contains(t, payload.Instructions, "<context_checkpoint>", "unexpected payload header: %+v", payload)
-	require.False(t, payload.Store, "unexpected payload header: %+v", payload)
+	require.Equal(t, new(false), payload.Store, "unexpected payload header: %s", prepared.Body)
+	require.Nil(t, payload.PromptCacheKey, "prompt_cache_key without an agent: %s", prepared.Body)
 	require.Len(t, payload.Include, 0,
 		"Responses payload should not request reasoning replay without a configured capability")
 	if len(payload.Tools) != 1 || payload.Tools[0].Type != "function" || payload.Tools[0].Name != "run_command" {

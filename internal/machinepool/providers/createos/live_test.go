@@ -58,13 +58,31 @@ func TestCreateOSProviderLiveSmoke(t *testing.T) {
 	machineID := uuid.New()
 	cleanupResourceID := ""
 	t.Cleanup(func() {
-		if cleanupResourceID == "" {
-			return
-		}
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cleanupCancel()
-		assert.NoError(t, machineProvider.DeleteMachine(cleanupCtx, installationID, machineID, provisioning,
-			cleanupResourceID), "delete live createos sandbox")
+		id := cleanupResourceID
+		for attempt := 0; id == "" && attempt < 10; attempt++ {
+			if attempt > 0 {
+				select {
+				case <-cleanupCtx.Done():
+					return
+				case <-time.After(2 * time.Second):
+				}
+			}
+			foundID, found, err := machineProvider.InspectMachine(cleanupCtx, installationID, machineID, provisioning, "")
+			if err != nil {
+				t.Errorf("find live createos sandbox for cleanup: %v", err)
+				return
+			}
+			if found {
+				id = foundID
+			}
+		}
+		if id == "" {
+			return
+		}
+		assert.NoError(t, machineProvider.DeleteMachine(cleanupCtx, installationID, machineID, provisioning, id),
+			"delete live createos sandbox")
 	})
 	provisionCtx, provisionCancel := context.WithTimeout(context.Background(), provisioningTimeout)
 	result, err := machineProvider.ProvisionMachine(provisionCtx, installationID, machineID, provisioning,

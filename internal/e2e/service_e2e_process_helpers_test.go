@@ -779,6 +779,7 @@ func compileServiceE2EBinary(ctx context.Context, repoRoot, name, pkg string, en
 	}
 	path := serviceBinaryPath(dir, name)
 	build := exec.CommandContext(ctx, goBin(repoRoot), "build", "-o", path, pkg)
+	build.WaitDelay = 5 * time.Second
 	build.Dir = repoRoot
 	if len(env) > 0 {
 		build.Env = serviceProcessEnv(env...)

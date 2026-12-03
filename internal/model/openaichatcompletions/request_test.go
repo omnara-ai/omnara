@@ -219,6 +219,8 @@ func TestPrepareBuildsOpenRouterPayload(t *testing.T) {
 	require.False(t, ok, "openrouter payload should omit store: %s", prepared.Body)
 	_, ok = payload["prompt_cache_retention"]
 	require.False(t, ok, "openrouter payload should omit prompt_cache_retention: %s", prepared.Body)
+	require.NotContains(t, payload, "session_id", "session_id without an agent: %s", prepared.Body)
+	require.NotContains(t, payload, "prompt_cache_key", "prompt_cache_key without an agent: %s", prepared.Body)
 	if _, ok := payload["max_tokens"]; ok {
 		t.Fatalf("openrouter payload should use max_completion_tokens, not deprecated max_tokens: %s", prepared.Body)
 	}

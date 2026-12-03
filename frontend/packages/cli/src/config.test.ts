@@ -47,10 +47,10 @@ describe('resolveUrls', () => {
   it('ignores blank environment overrides and keeps the saved or hosted URL', () => {
     expect(
       resolveUrls(
-        { api_url: 'https://file.example/api/v1', issuer_url: 'https://file.example' },
+        { api_url: 'https://api.file.example/v1', issuer_url: 'https://file.example' },
         { OMNARA_API_URL: '', OMNARA_ISSUER_URL: ' \t' },
       ),
-    ).toEqual({ apiUrl: 'https://file.example/api/v1', issuerUrl: 'https://file.example' })
+    ).toEqual({ apiUrl: 'https://api.file.example/v1', issuerUrl: 'https://file.example' })
     expect(resolveUrls({}, { OMNARA_API_URL: '', OMNARA_ISSUER_URL: '' })).toEqual({
       apiUrl: DEFAULT_API_URL,
       issuerUrl: DEFAULT_ISSUER_URL,
