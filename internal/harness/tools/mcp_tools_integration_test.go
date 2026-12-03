@@ -30,10 +30,11 @@ import (
 )
 
 type ownedMCPToolClient struct {
-	initializeCount atomic.Int32
-	callToolCount   atomic.Int32
-	callTool        func(context.Context) (*sdkmcp.CallToolResult, error)
-	initialize      func() error
+	initializeCount  atomic.Int32
+	initializeBudget atomic.Int64
+	callToolCount    atomic.Int32
+	callTool         func(context.Context) (*sdkmcp.CallToolResult, error)
+	initialize       func() error
 	// initializeConn, when set, decides each server's initialization by its connection.
 	initializeConn func(mcp.Conn) error
 }
@@ -46,11 +47,14 @@ func (*ownedMCPToolClient) Discover(context.Context, mcp.Conn, string) (mcp.Disc
 }
 
 func (c *ownedMCPToolClient) Initialize(
-	_ context.Context,
+	ctx context.Context,
 	conn mcp.Conn,
 	_ string,
 ) (string, mcp.InitializeResult, error) {
 	c.initializeCount.Add(1)
+	if deadline, ok := ctx.Deadline(); ok {
+		c.initializeBudget.Store(int64(time.Until(deadline)))
+	}
 	if c.initializeConn != nil {
 		if err := c.initializeConn(conn); err != nil {
 			return "", mcp.InitializeResult{}, err
@@ -692,6 +696,59 @@ func TestMCPDispatchRejectsInactiveRuntimeBeforeExternalCall(t *testing.T) {
 	}
 	if client.callToolCount.Load() != 0 {
 		t.Fatalf("MCP tool calls = %d, want 0", client.callToolCount.Load())
+	}
+}
+
+func TestMCPDispatchBoundsSessionRefreshButNotTheRetriedToolCall(t *testing.T) {
+	ctx := context.Background()
+	fixture := newIntegrationToolFixtureWithMCP(t, ctx, "mcp-refresh-budget", true)
+	markIntegrationMCPConnectionReady(t, ctx, fixture)
+	call := fixture.recordToolCall(
+		t,
+		ctx,
+		"call_mcp_refresh_budget",
+		toolcatalog.MCPRuntimeToolName("docs", "greet"),
+		`{"name":"Ada"}`,
+		fixture.Now.Add(20*time.Second),
+	)
+
+	var retryBudget atomic.Int64
+	client := &ownedMCPToolClient{}
+	client.callTool = func(ctx context.Context) (*sdkmcp.CallToolResult, error) {
+		if client.callToolCount.Load() == 1 {
+			return nil, mcp.ErrSessionExpired
+		}
+		if deadline, ok := ctx.Deadline(); ok {
+			retryBudget.Store(int64(time.Until(deadline)))
+		}
+		return &sdkmcp.CallToolResult{
+			Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: "hello Ada"}},
+		}, nil
+	}
+	executor := Executor{Store: fixture.Store, MCP: client}
+	scope := NewAsyncExecutionScope(nil)
+	result, err := executor.Dispatch(WithAsyncExecutionScope(ctx, scope), fixture.turn(), call)
+	if err != nil {
+		t.Fatalf("dispatch MCP tool: %v", err)
+	}
+	if result.Disposition != DispatchDeferred {
+		t.Fatalf("MCP dispatch result = %+v, want deferred", result)
+	}
+	toolCallID := fixture.toolCallID(t, ctx, call.ID)
+	settleIntegrationAsyncDispatch(t, scope)
+	assertIntegrationToolCallState(t, ctx, fixture, toolCallID, "completed")
+	if client.callToolCount.Load() != 2 || client.initializeCount.Load() != 1 {
+		t.Fatalf(
+			"MCP tool calls = %d, refreshes = %d; want 2 and 1",
+			client.callToolCount.Load(),
+			client.initializeCount.Load(),
+		)
+	}
+	if budget := time.Duration(client.initializeBudget.Load()); budget <= 0 || budget > 15*time.Second {
+		t.Fatalf("session refresh budget = %s, want at most 15s", budget)
+	}
+	if budget := time.Duration(retryBudget.Load()); budget <= time.Minute {
+		t.Fatalf("retried tool call budget = %s, want the tool call's own budget", budget)
 	}
 }
 

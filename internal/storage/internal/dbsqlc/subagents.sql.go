@@ -254,6 +254,105 @@ func (q *Queries) ListAgentDescendants(ctx context.Context, arg ListAgentDescend
 	return items, nil
 }
 
+const listAgentInteractionsForAgent = `-- name: ListAgentInteractionsForAgent :many
+SELECT interaction.id, interaction.project_id, interaction.agent_id, interaction.turn_id,
+       interaction.model_call_context_id, interaction.tool_call_id, interaction.provider_call_id,
+       interaction.interaction_kind, interaction.state, interaction.request, interaction.resolution,
+       interaction.resolved_by_input_id, interaction.created_at, interaction.resolved_at,
+       interaction.destination, interaction.presentation_receipt, interaction.resolved_by_actor_id,
+       agent.name AS agent_name, agent.subagent_key
+FROM agent_interaction_read_projection interaction
+JOIN agents agent ON agent.project_id = interaction.project_id
+  AND agent.id = interaction.agent_id
+WHERE interaction.project_id = $1
+  AND interaction.agent_id = $2
+  AND ($3::text = '' OR interaction.state = $3)
+  AND (
+    $4::timestamptz IS NULL
+    OR (interaction.created_at, interaction.id) > ($4::timestamptz, $5::uuid)
+  )
+ORDER BY interaction.created_at ASC, interaction.id ASC
+LIMIT $6::bigint
+`
+
+type ListAgentInteractionsForAgentParams struct {
+	ProjectID       uuid.UUID
+	AgentID         uuid.UUID
+	State           string
+	CursorCreatedAt *time.Time
+	CursorID        *uuid.UUID
+	RowLimit        int64
+}
+
+type ListAgentInteractionsForAgentRow struct {
+	ID                  uuid.UUID
+	ProjectID           uuid.UUID
+	AgentID             uuid.UUID
+	TurnID              uuid.UUID
+	ModelCallContextID  uuid.UUID
+	ToolCallID          uuid.UUID
+	ProviderCallID      string
+	InteractionKind     string
+	State               string
+	Request             json.RawMessage
+	Resolution          json.RawMessage
+	ResolvedByInputID   *uuid.UUID
+	CreatedAt           time.Time
+	ResolvedAt          *time.Time
+	Destination         *json.RawMessage
+	PresentationReceipt *json.RawMessage
+	ResolvedByActorID   *uuid.UUID
+	AgentName           string
+	SubagentKey         string
+}
+
+func (q *Queries) ListAgentInteractionsForAgent(ctx context.Context, arg ListAgentInteractionsForAgentParams) ([]ListAgentInteractionsForAgentRow, error) {
+	rows, err := q.db.Query(ctx, listAgentInteractionsForAgent,
+		arg.ProjectID,
+		arg.AgentID,
+		arg.State,
+		arg.CursorCreatedAt,
+		arg.CursorID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAgentInteractionsForAgentRow{}
+	for rows.Next() {
+		var i ListAgentInteractionsForAgentRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.AgentID,
+			&i.TurnID,
+			&i.ModelCallContextID,
+			&i.ToolCallID,
+			&i.ProviderCallID,
+			&i.InteractionKind,
+			&i.State,
+			&i.Request,
+			&i.Resolution,
+			&i.ResolvedByInputID,
+			&i.CreatedAt,
+			&i.ResolvedAt,
+			&i.Destination,
+			&i.PresentationReceipt,
+			&i.ResolvedByActorID,
+			&i.AgentName,
+			&i.SubagentKey,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAgentInteractionsForAgents = `-- name: ListAgentInteractionsForAgents :many
 SELECT interaction.id, interaction.project_id, interaction.agent_id, interaction.turn_id,
        interaction.model_call_context_id, interaction.tool_call_id, interaction.provider_call_id,

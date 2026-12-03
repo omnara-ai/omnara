@@ -419,56 +419,63 @@ WITH scoped_process AS MATERIALIZED (
          candidate.execution_granted_at, candidate.state
   FROM processes candidate
   WHERE candidate.id = sqlc.arg(process_id)
-)
-SELECT process.project_id, process.agent_id,
-       (original_definition.compiled_definition->'git_credentials')::jsonb AS git_credentials
-FROM scoped_process process
-JOIN orgs org ON org.id = process.org_id AND org.deleted_at IS NULL
-JOIN projects project ON project.org_id = process.org_id AND project.id = process.project_id
-  AND project.deleted_at IS NULL
-JOIN machines machine ON machine.org_id = process.org_id AND machine.id = process.machine_id
-  AND machine.deleted_at IS NULL AND machine.lifecycle_state = 'active'
-JOIN agents agent ON agent.org_id = process.org_id AND agent.project_id = process.project_id
-  AND agent.id = process.agent_id AND agent.state = 'active'
-JOIN agent_machine_bindings binding ON binding.org_id = process.org_id
-  AND binding.project_id = process.project_id AND binding.agent_id = process.agent_id
-  AND binding.id = process.agent_machine_binding_id AND binding.machine_id = process.machine_id
-  AND binding.state = 'attached'
-JOIN project_machine_grants pmgrant ON pmgrant.org_id = process.org_id
-  AND pmgrant.project_id = process.project_id AND pmgrant.machine_id = process.machine_id
-JOIN tool_calls tool_call ON tool_call.agent_id = process.agent_id AND tool_call.id = process.tool_call_id
-JOIN model_outputs output ON output.agent_id = tool_call.agent_id AND output.id = tool_call.model_output_id
-JOIN model_call_contexts context ON context.agent_id = output.agent_id
-  AND context.id = output.model_call_context_id
-JOIN agent_configs original_config ON original_config.project_id = process.project_id
-  AND original_config.id = context.agent_config_id
-JOIN agent_config_definitions original_definition ON original_definition.project_id = original_config.project_id
-  AND original_definition.id = original_config.definition_id
-WHERE process.org_id = sqlc.arg(org_id)::uuid
-  AND process.machine_id = sqlc.arg(machine_id)::uuid
-  AND process.execution_spec->>'kind' = 'shell'
-  AND process.execution_granted_at IS NOT NULL
-  AND process.state IN ('starting', 'running')
-  -- Credentials are scoped only while the agent's current config still grants them. Each
-  -- step of the current config lookup is a key probe.
-  AND original_definition.compiled_definition->'git_credentials' = (
-    SELECT current_definition.compiled_definition->'git_credentials'
-    FROM agent_config_definitions current_definition
-    WHERE current_definition.project_id = agent.project_id
-      AND current_definition.id = (
-        SELECT current_config.definition_id
-        FROM agent_configs current_config
-        WHERE current_config.project_id = agent.project_id
-          AND current_config.id = agent.current_config_id
-      )
-  )
-  AND EXISTS (
+), scope AS MATERIALIZED (
+  SELECT process.project_id, process.agent_id, process.tool_call_id, agent.current_config_id
+  FROM scoped_process process
+  JOIN orgs org ON org.id = process.org_id AND org.deleted_at IS NULL
+  JOIN projects project ON project.org_id = process.org_id AND project.id = process.project_id
+    AND project.deleted_at IS NULL
+  JOIN machines machine ON machine.org_id = process.org_id AND machine.id = process.machine_id
+    AND machine.deleted_at IS NULL AND machine.lifecycle_state = 'active'
+  JOIN agents agent ON agent.org_id = process.org_id AND agent.project_id = process.project_id
+    AND agent.id = process.agent_id AND agent.state = 'active'
+  JOIN agent_machine_bindings binding ON binding.org_id = process.org_id
+    AND binding.project_id = process.project_id AND binding.agent_id = process.agent_id
+    AND binding.id = process.agent_machine_binding_id AND binding.machine_id = process.machine_id
+    AND binding.state = 'attached'
+  JOIN project_machine_grants pmgrant ON pmgrant.org_id = process.org_id
+    AND pmgrant.project_id = process.project_id AND pmgrant.machine_id = process.machine_id
+  WHERE process.org_id = sqlc.arg(org_id)::uuid
+    AND process.machine_id = sqlc.arg(machine_id)::uuid
+    AND process.execution_spec->>'kind' = 'shell'
+    AND process.execution_granted_at IS NOT NULL
+    AND process.state IN ('starting', 'running')
+), source AS MATERIALIZED (
+  SELECT scope.project_id, scope.agent_id, scope.current_config_id,
+         context.agent_config_id AS original_config_id
+  FROM scope
+  JOIN tool_calls tool_call ON tool_call.agent_id = scope.agent_id AND tool_call.id = scope.tool_call_id
+  JOIN model_outputs output ON output.agent_id = tool_call.agent_id AND output.id = tool_call.model_output_id
+  JOIN model_call_contexts context ON context.agent_id = output.agent_id
+    AND context.id = output.model_call_context_id
+  WHERE EXISTS (
     SELECT 1
     FROM agent_events source_event
     WHERE source_event.agent_id = output.agent_id
       AND source_event.model_output_id = output.id
       AND source_event.event_kind = 'model_output'
-  );
+  )
+)
+SELECT source.project_id, source.agent_id,
+       (original_definition.compiled_definition->'git_credentials')::jsonb AS git_credentials
+FROM source
+JOIN agent_configs original_config ON original_config.project_id = source.project_id
+  AND original_config.id = source.original_config_id
+JOIN agent_config_definitions original_definition ON original_definition.project_id = original_config.project_id
+  AND original_definition.id = original_config.definition_id
+-- Credentials are scoped only while the agent's current config still grants them. Each
+-- step of the current config lookup is a key probe.
+WHERE original_definition.compiled_definition->'git_credentials' = (
+  SELECT current_definition.compiled_definition->'git_credentials'
+  FROM agent_config_definitions current_definition
+  WHERE current_definition.project_id = source.project_id
+    AND current_definition.id = (
+      SELECT current_config.definition_id
+      FROM agent_configs current_config
+      WHERE current_config.project_id = source.project_id
+        AND current_config.id = source.current_config_id
+    )
+);
 
 -- name: GetDaemonProgramToolScope :one
 WITH scoped_process AS MATERIALIZED (

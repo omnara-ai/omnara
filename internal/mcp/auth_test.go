@@ -124,6 +124,17 @@ func TestDetectAuthDoesNotFollowDiscoveryRedirects(t *testing.T) {
 	}
 }
 
+func TestNewAuthOptionsEndpointClientLeavesResponseDeadlinesToCallers(t *testing.T) {
+	opts := mcp.NewAuthOptions(false, nil)
+	cloner, ok := opts.EndpointHTTPClient.Transport.(interface{ Clone() *http.Transport })
+	if !ok {
+		t.Fatalf("transport = %T, want an http.Transport", opts.EndpointHTTPClient.Transport)
+	}
+	if timeout := cloner.Clone().ResponseHeaderTimeout; timeout != 0 {
+		t.Fatalf("response header timeout = %s, want disabled for long-running tool calls", timeout)
+	}
+}
+
 func TestDetectAuthNoChallengeMeansAuthNotRequired(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

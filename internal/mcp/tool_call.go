@@ -34,7 +34,11 @@ func (m Manager) CallTool(ctx context.Context, input ToolCallInput) (*sdkmcp.Cal
 		if err := m.beforeSend(ctx, input); err != nil {
 			return nil, err
 		}
-		refresh, refreshErr := m.refreshExpired(ctx, input.OrgID, input.ProjectID, input.AgentID, input.Conn, input.Server)
+		refreshCtx, cancel := context.WithTimeout(ctx, operationTimeout)
+		refresh, refreshErr := m.refreshExpired(
+			refreshCtx, input.OrgID, input.ProjectID, input.AgentID, input.Conn, input.Server,
+		)
+		cancel()
 		if refreshErr != nil {
 			return nil, refreshErr
 		}
