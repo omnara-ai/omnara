@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/stretchr/testify/require"
 )
 
 func TestProjectionNormalizerAcceptsAssistantMessageRole(t *testing.T) {
@@ -25,9 +26,7 @@ func TestProjectionNormalizerAcceptsAssistantMessageRole(t *testing.T) {
 			},
 		},
 	}
-	if err := (ProjectionNormalizer{}).Normalize(bundle); err != nil {
-		t.Fatalf("normalize assistant message role: %v", err)
-	}
+	require.NoError(t, (ProjectionNormalizer{}).Normalize(bundle), "normalize assistant message role")
 }
 
 func TestProjectionNormalizerEnforcesOwnerSpecificContentBlocks(t *testing.T) {
@@ -106,9 +105,7 @@ func TestProjectionNormalizerEnforcesOwnerSpecificContentBlocks(t *testing.T) {
 			bundle := base
 			bundle.Messages = test.messages
 			bundle.ToolResults = test.toolResults
-			if err := (ProjectionNormalizer{}).Normalize(bundle); err == nil {
-				t.Fatal("expected owner-specific content validation to fail")
-			}
+			require.Error(t, (ProjectionNormalizer{}).Normalize(bundle), "expected owner-specific content validation to fail")
 		})
 	}
 }
@@ -134,9 +131,7 @@ func TestProjectionNormalizerPreservesStructuredDataValue(t *testing.T) {
 				`"runtime_lock_id":"domain-value","items":[1,true,null]}}]`),
 		}},
 	}
-	if err := (ProjectionNormalizer{}).Normalize(bundle); err != nil {
-		t.Fatalf("normalize structured tool result: %v", err)
-	}
+	require.NoError(t, (ProjectionNormalizer{}).Normalize(bundle), "normalize structured tool result")
 }
 
 func TestProjectionNormalizerRejectsCoreProjectionInvariantBreaks(t *testing.T) {
@@ -265,9 +260,7 @@ func TestProjectionNormalizerRejectsCoreProjectionInvariantBreaks(t *testing.T) 
 			bundle := base
 			bundle.Messages = append([]Message(nil), base.Messages...)
 			tt.mutate(&bundle)
-			if err := (ProjectionNormalizer{}).Normalize(bundle); err == nil {
-				t.Fatal("expected invalid projection to fail")
-			}
+			require.Error(t, (ProjectionNormalizer{}).Normalize(bundle), "expected invalid projection to fail")
 		})
 	}
 }

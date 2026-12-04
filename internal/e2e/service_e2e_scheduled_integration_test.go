@@ -71,10 +71,7 @@ tools:
 	triggerID := mustDecodeServiceE2EPublicID(t, publicid.KindCronTrigger,
 		testutil.RequireType[string](t, trigger["id"]))
 
-	dueTimes := []time.Time{
-		time.Date(2025, 1, 2, 7, 30, 0, 0, time.UTC),
-		time.Date(2025, 1, 3, 7, 30, 0, 0, time.UTC),
-	}
+	dueTimes := []time.Time{time.Date(2025, 1, 2, 7, 30, 0, 0, time.UTC), time.Date(2025, 1, 3, 7, 30, 0, 0, time.UTC)}
 	dates := []string{"2025-01-01", "2025-01-02"}
 	roots := []string{"111.100", "222.100"}
 	reports := []string{"First scheduled report.", "Second scheduled report."}
@@ -232,9 +229,7 @@ tools:
 	for i, dueAt := range dueTimes {
 		if i == 1 {
 			env.requestJSON(t, ctx, http.MethodPut, project.projectPath+"/integrations/"+integrationID, map[string]any{
-				"settings": map[string]any{"launcher": map[string]any{
-					"profiles": []any{profile["id"]},
-				}},
+				"settings": map[string]any{"launcher": map[string]any{"profiles": []any{profile["id"]}}},
 			}, "", project.adminToken, http.StatusOK)
 		}
 		_, err := env.db.Exec(ctx, `UPDATE cron_triggers SET next_fire_after=$2 WHERE id=$1`, triggerID, dueAt)
@@ -250,19 +245,15 @@ tools:
 			require.Zero(t, modelCalls.Load())
 		}
 		var receiptID uuid.UUID
-		require.NoError(t, env.db.QueryRow(
-			ctx, `SELECT last_integration_receipt_id FROM cron_triggers WHERE id=$1`, triggerID,
-		).Scan(&receiptID))
+		require.NoError(t, env.db.QueryRow(ctx, `SELECT last_integration_receipt_id FROM cron_triggers WHERE id=$1`,
+			triggerID).Scan(&receiptID))
 		require.NotEqual(t, previousReceipt, receiptID)
 		receipt, err := store.Integrations().GetIntegrationInbox(ctx, projectID, receiptID)
 		require.NoError(t, err)
 		event, err := receipt.ScheduledEvent()
 		require.NoError(t, err)
-		launch, err := integrationdefinition.PrepareThreadSchedule(
-			integrationdefinition.SlackThread,
-			event.Settings,
-			event.Occurrence,
-		)
+		launch, err := integrationdefinition.PrepareThreadSchedule(integrationdefinition.SlackThread, event.Settings,
+			event.Occurrence)
 		require.NoError(t, err)
 		require.Equal(t, "Daily update — "+dates[i], launch.OpeningMessage)
 		require.Equal(t, "Prepare the update for "+dates[i]+".", launch.Message)
@@ -351,9 +342,8 @@ WHERE integration_id=$1 AND scope_ref='C123:333.100'`, integration.ID).Scan(&men
 		return err == nil, fmt.Sprintf("waiting for mention launch: %v %s", err, logs.Excerpt(20))
 	})
 	waitForAssistantText(t, ctx, env, projectID.String(), mentionAgent.String(), mentionDone)
-	listed := env.requestJSON(
-		t, ctx, http.MethodGet, project.projectPath+"/agents", nil, "", project.adminToken, http.StatusOK,
-	)
+	listed := env.requestJSON(t, ctx, http.MethodGet, project.projectPath+"/agents", nil, "", project.adminToken,
+		http.StatusOK)
 	require.Len(t, testutil.RequireType[[]any](t, listed["data"]), 3,
 		"two occurrences and one mention create exactly three agents")
 	require.EqualValues(t, 7, modelCalls.Load())

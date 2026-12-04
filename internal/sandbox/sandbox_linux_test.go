@@ -2,7 +2,6 @@ package sandbox
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,6 +13,7 @@ import (
 
 	seccomp "github.com/elastic/go-seccomp-bpf"
 	"github.com/omnara-ai/omnara/internal/daemonprotocol"
+	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 )
 
@@ -23,12 +23,10 @@ func TestSandboxWithoutLandlock(t *testing.T) {
 		return
 	}
 	runtime.LockOSThread()
-	if err := seccomp.LoadFilter(seccomp.Filter{NoNewPrivs: true, Policy: seccomp.Policy{
+	require.NoError(t, seccomp.LoadFilter(seccomp.Filter{NoNewPrivs: true, Policy: seccomp.Policy{
 		DefaultAction: seccomp.ActionAllow,
 		Syscalls:      []seccomp.SyscallGroup{{Names: []string{"landlock_create_ruleset"}, Action: seccomp.ActionErrno}},
-	}}); err != nil {
-		t.Fatal(err)
-	}
+	}}))
 	args := os.Args[index+1:]
 	if err := unix.Exec(args[0], args, os.Environ()); err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, err)
@@ -42,9 +40,8 @@ func sandboxLauncher(t *testing.T) string {
 	if launcher == "" {
 		launcher = filepath.Join(t.TempDir(), "omnara-sandbox")
 		build := exec.CommandContext(t.Context(), "go", "build", "-o", launcher, "../../cmd/sandbox")
-		if output, err := build.CombinedOutput(); err != nil {
-			t.Fatalf("build sandbox launcher: %s, %v", output, err)
-		}
+		output, err := build.CombinedOutput()
+		require.NoError(t, err, "build sandbox launcher: %s", output)
 	}
 	return launcher
 }
@@ -54,36 +51,25 @@ func TestSandboxSeccomp(t *testing.T) {
 	probe := filepath.Join(t.TempDir(), "seccomp-probe")
 	if compiled := os.Getenv("OMNARA_TEST_SECCOMP_PROBE"); compiled != "" {
 		content, err := os.ReadFile(compiled)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(probe, content, 0700); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(probe, content, 0700))
 	} else {
 		build := exec.CommandContext(t.Context(), "cc", "-Wall", "-Wextra", "-Werror",
 			"-o", probe, "testdata/seccomp_probe.c")
-		if output, err := build.CombinedOutput(); err != nil {
-			t.Fatalf("build seccomp probe: %s, %v", output, err)
-		}
+		output, err := build.CombinedOutput()
+		require.NoError(t, err, "build seccomp probe: %s", output)
 	}
 	for _, mode := range []string{"unrestricted", "confined"} {
 		t.Run(mode, func(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, "allowed.txt")
 			const content = "preserved"
-			if err := os.WriteFile(path, []byte(content), 0600); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, os.WriteFile(path, []byte(content), 0600))
 			root, err := os.Open(dir)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer func() { _ = root.Close() }()
 			writable, err := os.OpenFile(path, os.O_RDWR, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer func() { _ = writable.Close() }()
 			args := []string{mode, path, "5"}
 			command := exec.CommandContext(t.Context(), probe, args...)
@@ -91,14 +77,12 @@ func TestSandboxSeccomp(t *testing.T) {
 				command = exec.CommandContext(t.Context(), launcher, append([]string{"1", probe}, args...)...)
 			}
 			command.ExtraFiles = []*os.File{root, root, writable}
-			if output, err := command.CombinedOutput(); err != nil {
-				t.Fatalf("seccomp probe: %s, %v", output, err)
-			}
+			output, err := command.CombinedOutput()
+			require.NoError(t, err, "seccomp probe: %s", output)
 			if mode == "confined" {
 				got, err := os.ReadFile(path)
-				if err != nil || string(got) != content {
-					t.Fatalf("file changed: %q, %v", got, err)
-				}
+				require.NoError(t, err, "file changed: %q", got)
+				require.Equal(t, content, string(got), "file changed: %q", got)
 			}
 		})
 	}
@@ -107,14 +91,10 @@ func TestSandboxSeccomp(t *testing.T) {
 func TestSandboxArtifactConfinement(t *testing.T) {
 	launcher := sandboxLauncher(t)
 	rg, err := exec.LookPath("rg")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	const content = "TARGET\nEND\n"
 	private := filepath.Join(t.TempDir(), "private.txt")
-	if err := os.WriteFile(private, []byte(content), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(private, []byte(content), 0600))
 	large := bytes.Repeat([]byte("padding\n"), daemonprotocol.MaxFileDownloadBytes/8)
 	copy(large[len(large)-len(content):], content)
 	for _, test := range []struct {
@@ -127,16 +107,14 @@ func TestSandboxArtifactConfinement(t *testing.T) {
 		{name: "filesystem denied", operand: private, deny: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			command := exec.CommandContext(t.Context(), launcher, "0", rg,
-				"--no-config", "--no-mmap", "--threads", "1", "--json", "--encoding", "none",
-				"-U", "-e", `TARGET\nEND`, "--", test.operand)
+			command := exec.CommandContext(t.Context(), launcher, "0", rg, "--no-config", "--no-mmap", "--threads", "1",
+				"--json", "--encoding", "none", "-U", "-e", `TARGET\nEND`, "--", test.operand)
 			command.Stdin = bytes.NewReader(test.content)
 			output, err := command.CombinedOutput()
 			if test.deny {
-				if err == nil || !strings.Contains(string(output), "Permission denied") ||
-					strings.Contains(string(output), `"type":"match"`) {
-					t.Fatalf("filesystem access was not denied: %s, %v", output, err)
-				}
+				require.Error(t, err, "filesystem access was not denied: %s", output)
+				require.Contains(t, string(output), "Permission denied", "filesystem access was not denied: %s", output)
+				require.NotContains(t, string(output), `"type":"match"`, "filesystem access was not denied: %s", output)
 			} else if err != nil || strings.Count(string(output), `"type":"match"`) != 1 {
 				t.Fatalf("stdin search failed: %s, %v", output, err)
 			}
@@ -148,56 +126,37 @@ func TestSandboxArtifactConfinement(t *testing.T) {
 		command.Stdin = strings.NewReader(content)
 		output, err := command.CombinedOutput()
 		var exit *exec.ExitError
-		if !errors.As(err, &exit) || exit.ExitCode() != SetupFailureExitCode ||
-			!strings.Contains(string(output), "missing kernel Landlock support") ||
-			strings.Contains(string(output), "TARGET") {
-			t.Fatalf("did not fail closed: %s, %v", output, err)
-		}
+		require.ErrorAs(t, err, &exit, "did not fail closed: %s", output)
+		require.Equal(t, SetupFailureExitCode, exit.ExitCode(), "did not fail closed: %s", output)
+		require.Contains(t, string(output), "missing kernel Landlock support", "did not fail closed: %s", output)
+		require.NotContains(t, string(output), "TARGET", "did not fail closed: %s", output)
 	})
 }
 
 func TestSandboxConfinement(t *testing.T) {
 	launcher := sandboxLauncher(t)
 	rg, err := exec.LookPath("rg")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	base := t.TempDir()
 	for _, name := range []string{"allowed/first.md", "allowed/nested/second.md", "second/other.md", "private/secret.md"} {
 		path := filepath.Join(base, name)
-		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte("TARGET "+name+"\n"), 0600); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+		require.NoError(t, os.WriteFile(path, []byte("TARGET "+name+"\n"), 0600))
 	}
-	if err := os.Symlink("../private", filepath.Join(base, "allowed", "escape")); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Symlink("../private", filepath.Join(base, "allowed", "escape")))
 	root, err := os.Open(filepath.Join(base, "allowed"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer func() { _ = root.Close() }()
 	second, err := os.Open(filepath.Join(base, "second"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer func() { _ = second.Close() }()
 	viewPath := t.TempDir()
-	if err := os.Mkdir(filepath.Join(viewPath, "memory"), 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Mkdir(filepath.Join(viewPath, "memory"), 0700))
 	for i, name := range []string{"allowed", "second"} {
-		if err := os.Symlink(fmt.Sprintf("/proc/self/fd/%d", i+4), filepath.Join(viewPath, "memory", name)); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.Symlink(fmt.Sprintf("/proc/self/fd/%d", i+4), filepath.Join(viewPath, "memory", name)))
 	}
 	view, err := os.Open(viewPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer func() { _ = view.Close() }()
 	for _, test := range []struct {
 		name string
@@ -217,10 +176,9 @@ func TestSandboxConfinement(t *testing.T) {
 			command.Env = []string{"LANG=C.UTF-8"}
 			output, err := command.CombinedOutput()
 			if test.deny {
-				if err == nil || !strings.Contains(string(output), "Permission denied") ||
-					strings.Contains(string(output), "TARGET private") {
-					t.Fatalf("access was not denied: %s, %v", output, err)
-				}
+				require.Error(t, err, "access was not denied: %s", output)
+				require.Contains(t, string(output), "Permission denied", "access was not denied: %s", output)
+				require.NotContains(t, string(output), "TARGET private", "access was not denied: %s", output)
 			} else if err != nil ||
 				strings.Count(string(output), `"type":"match"`) != 3 {
 				t.Fatalf("whole-store search failed: %s, %v", output, err)
@@ -228,26 +186,18 @@ func TestSandboxConfinement(t *testing.T) {
 		})
 	}
 	t.Run("pinned directory", func(t *testing.T) {
-		if err := os.Rename(filepath.Join(base, "allowed"), filepath.Join(base, "moved")); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Mkdir(filepath.Join(base, "allowed"), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(
-			filepath.Join(base, "allowed", "secret.md"), []byte("TARGET REPLACEMENT\n"), 0600,
-		); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.Rename(filepath.Join(base, "allowed"), filepath.Join(base, "moved")))
+		require.NoError(t, os.Mkdir(filepath.Join(base, "allowed"), 0700))
+		require.NoError(t, os.WriteFile(filepath.Join(base, "allowed", "secret.md"), []byte("TARGET REPLACEMENT\n"),
+			0600))
 		command := exec.CommandContext(t.Context(), launcher, "2", rg,
 			"--json", "--no-config", "--no-mmap", "--threads", "1", "-e", "TARGET", "memory/allowed", "memory/second")
 		command.ExtraFiles = []*os.File{view, root, second}
 		command.Env = []string{"LANG=C.UTF-8"}
 		output, err := command.CombinedOutput()
-		if err != nil || strings.Contains(string(output), "REPLACEMENT") ||
-			strings.Count(string(output), `"type":"match"`) != 3 {
-			t.Fatalf("searched replacement directory: %s, %v", output, err)
-		}
+		require.NoError(t, err, "searched replacement directory: %s", output)
+		require.NotContains(t, string(output), "REPLACEMENT", "searched replacement directory: %s", output)
+		require.Equal(t, 3, strings.Count(string(output), `"type":"match"`), "searched replacement directory: %s", output)
 	})
 	t.Run("confinement required", func(t *testing.T) {
 		command := exec.CommandContext(t.Context(), os.Args[0],
@@ -255,10 +205,9 @@ func TestSandboxConfinement(t *testing.T) {
 		command.ExtraFiles = []*os.File{view, root}
 		command.Env = []string{"LANG=C.UTF-8"}
 		output, err := command.CombinedOutput()
-		if err == nil || !strings.Contains(string(output), "missing kernel Landlock support") ||
-			strings.Contains(string(output), "TARGET") {
-			t.Fatalf("did not fail closed: %s, %v", output, err)
-		}
+		require.Error(t, err, "did not fail closed: %s", output)
+		require.Contains(t, string(output), "missing kernel Landlock support", "did not fail closed: %s", output)
+		require.NotContains(t, string(output), "TARGET", "did not fail closed: %s", output)
 	})
 	t.Run("GC before exec", func(t *testing.T) {
 		for i := range 20 {
@@ -268,10 +217,8 @@ func TestSandboxConfinement(t *testing.T) {
 			command.ExtraFiles = []*os.File{view, root, second}
 			command.Env = []string{"LANG=C.UTF-8", "GOGC=1"}
 			output, err := command.CombinedOutput()
-			if err != nil ||
-				strings.Count(string(output), `"type":"match"`) != 3 {
-				t.Fatalf("launch %d with GC pressure: %s, %v", i, output, err)
-			}
+			require.NoError(t, err, "launch %d with GC pressure: %s", i, output)
+			require.Equal(t, 3, strings.Count(string(output), `"type":"match"`), "launch %d with GC pressure: %s", i, output)
 		}
 	})
 }

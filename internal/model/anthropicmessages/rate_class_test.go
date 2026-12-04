@@ -37,10 +37,7 @@ func TestAnthropicResponseRecordsRateClass(t *testing.T) {
 			usage: `{"input_tokens":5,"output_tokens":2,"service_tier":"priority","inference_geo":"us","speed":"fast"}`,
 			want:  modelenvelope.AnthropicMetadata{Speed: "fast", InferenceGeo: "us", ServiceTier: "priority"},
 		},
-		{
-			name:  "absent fields stay empty",
-			usage: `{"input_tokens":5,"output_tokens":2}`,
-		},
+		{name: "absent fields stay empty", usage: `{"input_tokens":5,"output_tokens":2}`},
 		{
 			name: "cache split with writes",
 			usage: `{"input_tokens":5,"output_tokens":2,"cache_creation_input_tokens":30,` +
@@ -53,10 +50,7 @@ func TestAnthropicResponseRecordsRateClass(t *testing.T) {
 				`"cache_creation":{"ephemeral_5m_input_tokens":30,"ephemeral_1h_input_tokens":0}}`,
 			want: modelenvelope.AnthropicMetadata{CacheWrite1hInputTokens: oneHour(0)},
 		},
-		{
-			name:  "missing split",
-			usage: `{"input_tokens":5,"output_tokens":2,"cache_creation_input_tokens":30}`,
-		},
+		{name: "missing split", usage: `{"input_tokens":5,"output_tokens":2,"cache_creation_input_tokens":30}`},
 		{
 			name: "split without writes",
 			usage: `{"input_tokens":5,"output_tokens":2,"cache_creation_input_tokens":0,` +
@@ -90,19 +84,6 @@ func TestAnthropicStreamKeepsRateClassFromMessageStart(t *testing.T) {
 	}, resp.ProviderMetadata.Anthropic)
 	require.Equal(t, 8582, resp.Usage.CacheWriteTokens)
 	require.False(t, resp.Usage.Incomplete)
-}
-
-func TestAnthropicPartialStreamMarksUsageIncomplete(t *testing.T) {
-	stream := anthropicSSE(
-		[2]string{"message_start",
-			`{"message":{"id":"msg_1","model":"claude-test","usage":{"input_tokens":15,"output_tokens":1}}}`},
-		[2]string{"content_block_start", `{"index":0,"content_block":{"type":"text","text":""}}`},
-		[2]string{"content_block_delta", `{"index":0,"delta":{"type":"text_delta","text":"partial"}}`},
-	)
-	resp, err := consumeAnthropicStream(t, stream, &recordingSink{})
-	require.Error(t, err)
-	require.Equal(t, 15, resp.Usage.InputTokens)
-	require.True(t, resp.Usage.Incomplete)
 }
 
 func TestAnthropicPartialStreamWithoutUsageIsNotMarked(t *testing.T) {

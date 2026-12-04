@@ -42,13 +42,16 @@ func seedProgressiveHistory(
 }
 
 func TestAgentExecutorProgressiveCompactionCompletesWithoutReexpandingSource(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	seedText := "PROGRESSIVE_SEED_HISTORY " + strings.Repeat("durable seed detail ", 120)
 	secondSeedText := "SECOND_PROGRESSIVE_SEED " + strings.Repeat("second durable seed detail ", 120)
+	estimator := &fixedCostEstimator{cost: "0.1"}
 	fixture, agentID, userID := seedProgressiveHistory(t, ctx, []progressiveSeedTurn{
 		{input: seedText, output: "first seed history accepted"},
 		{input: secondSeedText, output: "second seed history accepted"},
-	})
+	}, storage.WithModelCostEstimator(estimator))
+	usage := model.Usage{InputTokens: 10, UncachedInputTokens: 10, OutputTokens: 5}
 
 	const (
 		intermediateSummary = "INTERMEDIATE_PROGRESSIVE_CHECKPOINT Preserve the earlier seed request."
@@ -68,43 +71,40 @@ func TestAgentExecutorProgressiveCompactionCompletesWithoutReexpandingSource(t *
 			}
 			return 200_000
 		},
-		capabilities: model.Capabilities{
-			ContextWindowTokens: 128000,
-			MaxOutputTokens:     new(256),
-		},
+		capabilities: model.Capabilities{ContextWindowTokens: 128000, MaxOutputTokens: new(256)},
 		responses: []model.Response{
 			{
-				ID:         "resp_progressive_truncated",
-				Content:    []model.ResponsePart{{Type: "text", Text: "truncated summary"}},
-				StopReason: model.StopReasonMaxTokens,
+				ID:                      "resp_progressive_truncated",
+				ServedProviderModelSlug: "served-truncated",
+				Usage:                   usage,
+				Content:                 []model.ResponsePart{{Type: "text", Text: "truncated summary"}},
+				StopReason:              model.StopReasonMaxTokens,
 			},
 			{
-				ID:         "resp_progressive_intermediate",
-				Content:    []model.ResponsePart{{Type: "text", Text: intermediateSummary}},
-				StopReason: model.StopReasonEndTurn,
+				ID:                      "resp_progressive_intermediate",
+				ServedProviderModelSlug: "served-intermediate",
+				Usage:                   usage,
+				Content:                 []model.ResponsePart{{Type: "text", Text: intermediateSummary}},
+				StopReason:              model.StopReasonEndTurn,
 			},
 			{
-				ID:         "resp_progressive_final_summary",
-				Content:    []model.ResponsePart{{Type: "text", Text: finalSummary}},
-				StopReason: model.StopReasonEndTurn,
+				ID:                      "resp_progressive_final_summary",
+				ServedProviderModelSlug: "served-final",
+				Usage:                   usage,
+				Content:                 []model.ResponsePart{{Type: "text", Text: finalSummary}},
+				StopReason:              model.StopReasonEndTurn,
 			},
 			{
-				ID: "resp_after_progressive_compaction",
-				Content: []model.ResponsePart{
-					{Type: "text", Text: "continued after progressive compaction"},
-				},
-				StopReason: model.StopReasonEndTurn,
+				ID:                      "resp_after_progressive_compaction",
+				ServedProviderModelSlug: "served-continuation",
+				Usage:                   usage,
+				Content:                 []model.ResponsePart{{Type: "text", Text: "continued after progressive compaction"}},
+				StopReason:              model.StopReasonEndTurn,
 			},
 		},
 	}
-	turn := fixture.admitContentInputTurn(
-		t,
-		ctx,
-		agentID,
-		userID,
-		"CURRENT_PROGRESSIVE_REQUEST "+strings.Repeat("current request detail ", 80),
-		fixture.Now.Add(5*time.Second),
-	)
+	turn := fixture.admitContentInputTurn(t, ctx, agentID, userID,
+		"CURRENT_PROGRESSIVE_REQUEST "+strings.Repeat("current request detail ", 80), fixture.Now.Add(5*time.Second))
 	executor := AgentExecutor{
 		Store:         fixture.Store,
 		ModelResolver: liveTestModelResolver(fixture.Store, progressiveModel),
@@ -114,9 +114,8 @@ func TestAgentExecutorProgressiveCompactionCompletesWithoutReexpandingSource(t *
 	work := turn
 	for lease, expectedCalls := range []int{2, 3, 4} {
 		if lease > 0 {
-			work = continueTurnOnNewLeaseForKernelTest(
-				t, ctx, fixture, work, fixture.Now.Add(time.Duration(6+lease)*time.Second),
-			)
+			work = continueTurnOnNewLeaseForKernelTest(t, ctx, fixture, work,
+				fixture.Now.Add(time.Duration(6+lease)*time.Second))
 		}
 		require.NoError(t, executor.ExecuteModelWork(ctx, work))
 		require.Equal(t, expectedCalls, progressiveModel.respondedCount(), "lease %d", lease)
@@ -124,6 +123,8 @@ func TestAgentExecutorProgressiveCompactionCompletesWithoutReexpandingSource(t *
 	for index, request := range progressiveModel.responded {
 		require.Equal(t, index < 3, isCompactionRequestBundle(request.Bundle), "request %d", index)
 	}
+	require.Equal(t, []string{"served-truncated", "served-intermediate", "served-final", "served-continuation"},
+		servedModelsForKernelTest(t, estimator))
 
 	rows, err := fixture.Pool.Query(ctx, `
 		SELECT checkpoint.id
@@ -134,53 +135,33 @@ func TestAgentExecutorProgressiveCompactionCompletesWithoutReexpandingSource(t *
 		JOIN agents agent ON agent.id = checkpoint.agent_id
 		WHERE agent.project_id = $1 AND checkpoint.agent_id = $2
 		ORDER BY event.sequence`, kernelTestProjectID, agentID)
-	if err != nil {
-		t.Fatalf("list progressive checkpoints: %v", err)
-	}
+	require.NoError(t, err, "list progressive checkpoints")
 	defer rows.Close()
 	var checkpointIDs []uuid.UUID
 	for rows.Next() {
 		var checkpointID uuid.UUID
-		if err := rows.Scan(&checkpointID); err != nil {
-			t.Fatalf("scan progressive checkpoint id: %v", err)
-		}
+		require.NoError(t, rows.Scan(&checkpointID), "scan progressive checkpoint id")
 		checkpointIDs = append(checkpointIDs, checkpointID)
 	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate progressive checkpoints: %v", err)
-	}
-	if len(checkpointIDs) != 2 {
-		t.Fatalf("progressive checkpoints = %v, want two", checkpointIDs)
-	}
-	firstCheckpoint, found, err := fixture.Store.Execution().GetContextCheckpoint(
-		ctx,
-		kernelTestProjectID,
-		agentID,
-		checkpointIDs[0],
-	)
-	if err != nil || !found {
-		t.Fatalf("load first progressive checkpoint: found=%v err=%v", found, err)
-	}
-	finalCheckpoint, found, err := fixture.Store.Execution().GetContextCheckpoint(
-		ctx,
-		kernelTestProjectID,
-		agentID,
-		checkpointIDs[1],
-	)
-	if err != nil || !found {
-		t.Fatalf("load final progressive checkpoint: found=%v err=%v", found, err)
-	}
-	if firstCheckpoint.SummarizedThroughEventSequence != 2 ||
-		firstCheckpoint.Summary != intermediateSummary {
-		t.Fatalf("first progressive checkpoint = %+v", firstCheckpoint)
-	}
-	if finalCheckpoint.SummarizedThroughEventSequence != 3 ||
-		finalCheckpoint.Summary != finalSummary {
-		t.Fatalf("final progressive checkpoint = %+v", finalCheckpoint)
-	}
+	require.NoError(t, rows.Err(), "iterate progressive checkpoints")
+	require.Len(t, checkpointIDs, 2, "progressive checkpoints")
+	firstCheckpoint, found, err := fixture.Store.Execution().GetContextCheckpoint(ctx, kernelTestProjectID, agentID,
+		checkpointIDs[0])
+	require.NoError(t, err, "load first progressive checkpoint")
+	require.True(t, found, "load first progressive checkpoint")
+	finalCheckpoint, found, err := fixture.Store.Execution().GetContextCheckpoint(ctx, kernelTestProjectID, agentID,
+		checkpointIDs[1])
+	require.NoError(t, err, "load final progressive checkpoint")
+	require.True(t, found, "load final progressive checkpoint")
+	require.Equal(t, int64(2), firstCheckpoint.SummarizedThroughEventSequence, "first progressive checkpoint = %+v",
+		firstCheckpoint)
+	require.Equal(t, intermediateSummary, firstCheckpoint.Summary, "first progressive checkpoint = %+v", firstCheckpoint)
+	require.Equal(t, int64(3), finalCheckpoint.SummarizedThroughEventSequence, "final progressive checkpoint = %+v",
+		finalCheckpoint)
+	require.Equal(t, finalSummary, finalCheckpoint.Summary, "final progressive checkpoint = %+v", finalCheckpoint)
 
 	var reexpandedContexts, compactedParents int
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 		SELECT count(*)
 		FROM model_call_contexts
 		WHERE project_id = $1
@@ -192,9 +173,7 @@ func TestAgentExecutorProgressiveCompactionCompletesWithoutReexpandingSource(t *
 		agentID,
 		firstCheckpoint.CheckpointEventSequence,
 		firstCheckpoint.SummarizedThroughEventSequence,
-	).Scan(&reexpandedContexts); err != nil {
-		t.Fatalf("count reexpanded progressive source contexts: %v", err)
-	}
+	).Scan(&reexpandedContexts), "count reexpanded progressive source contexts")
 	if err := fixture.Pool.QueryRow(ctx, `
 		SELECT count(*)
 		FROM model_call_contexts
@@ -205,22 +184,16 @@ func TestAgentExecutorProgressiveCompactionCompletesWithoutReexpandingSource(t *
 		  AND recovery_kind = 'compact'`, kernelTestProjectID, agentID).Scan(&compactedParents); err != nil {
 		t.Fatalf("count progressive parent contexts: %v", err)
 	}
-	if reexpandedContexts != 0 || compactedParents != 2 {
-		t.Fatalf(
-			"reexpanded source contexts / compacted parents = %d/%d, want 0/2",
-			reexpandedContexts,
-			compactedParents,
-		)
-	}
+	require.Equal(t, 0, reexpandedContexts, "reexpanded source contexts / compacted parents")
+	require.Equal(t, 2, compactedParents, "reexpanded source contexts / compacted parents")
 	finalRequest := string(progressiveModel.responded[3].ProviderRequest)
-	if !strings.Contains(finalRequest, finalSummary) ||
-		!strings.Contains(finalRequest, "CURRENT_PROGRESSIVE_REQUEST") ||
-		!strings.Contains(finalRequest, secondSeedText) ||
-		strings.Contains(finalRequest, seedText) {
-		t.Fatalf("final progressive request did not preserve the recent raw turn: %s", finalRequest)
-	}
+	require.Contains(t, finalRequest, finalSummary, "final progressive request did not preserve the recent raw turn")
+	require.Contains(t, finalRequest, "CURRENT_PROGRESSIVE_REQUEST",
+		"final progressive request did not preserve the recent raw turn")
+	require.Contains(t, finalRequest, secondSeedText, "final progressive request did not preserve the recent raw turn")
+	require.NotContains(t, finalRequest, seedText, "final progressive request did not preserve the recent raw turn")
 	var finalOutputs int
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 		SELECT count(*)
 		FROM agent_events event
 		JOIN agents agent ON agent.id = event.agent_id
@@ -235,15 +208,12 @@ func TestAgentExecutorProgressiveCompactionCompletesWithoutReexpandingSource(t *
 		kernelTestProjectID,
 		agentID,
 		turn.TurnID,
-	).Scan(&finalOutputs); err != nil {
-		t.Fatalf("count progressive final outputs: %v", err)
-	}
-	if finalOutputs != 1 {
-		t.Fatalf("progressive final output count = %d, want 1", finalOutputs)
-	}
+	).Scan(&finalOutputs), "count progressive final outputs")
+	require.Equal(t, 1, finalOutputs, "progressive final output count")
 }
 
 func TestProgressiveCompactionAdvancesBeyondThreeCheckpointsBeforeNormalWork(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	var seeds []progressiveSeedTurn
 	for index := range 4 {
@@ -254,25 +224,12 @@ func TestProgressiveCompactionAdvancesBeyondThreeCheckpointsBeforeNormalWork(t *
 	}
 	fixture, agentID, userID := seedProgressiveHistory(t, ctx, seeds)
 
-	turn := fixture.admitContentInputTurn(
-		t,
-		ctx,
-		agentID,
-		userID,
-		"current request after progressive exhaustion seeds",
-		fixture.Now.Add(20*time.Second),
-	)
+	turn := fixture.admitContentInputTurn(t, ctx, agentID, userID, "current request after progressive exhaustion seeds",
+		fixture.Now.Add(20*time.Second))
 	watermark, err := fixture.Store.Execution().MaxEventSequence(ctx, kernelTestProjectID, agentID)
-	if err != nil {
-		t.Fatalf("load progressive exhaustion watermark: %v", err)
-	}
-	if watermark != turn.OpeningEventSequence || watermark != 10 {
-		t.Fatalf(
-			"progressive exhaustion watermark/opening = %d/%d, want 10",
-			watermark,
-			turn.OpeningEventSequence,
-		)
-	}
+	require.NoError(t, err, "load progressive exhaustion watermark")
+	require.Equal(t, turn.OpeningEventSequence, watermark, "progressive exhaustion watermark/opening")
+	require.Equal(t, int64(10), watermark, "progressive exhaustion watermark/opening")
 
 	client := &sequenceKernelModel{
 		providerModelSlug: "kernel-test",
@@ -302,9 +259,8 @@ func TestProgressiveCompactionAdvancesBeyondThreeCheckpointsBeforeNormalWork(t *
 	work := turn
 	for lease := range 5 {
 		if lease > 0 {
-			work = continueTurnOnNewLeaseForKernelTest(
-				t, ctx, fixture, work, fixture.Now.Add(time.Duration(21+lease)*time.Second),
-			)
+			work = continueTurnOnNewLeaseForKernelTest(t, ctx, fixture, work,
+				fixture.Now.Add(time.Duration(21+lease)*time.Second))
 		}
 		require.NoError(t, executor.ExecuteModelWork(ctx, work))
 		require.Equal(t, lease+1, client.respondedCount(), "lease %d", lease)

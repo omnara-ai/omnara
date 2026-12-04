@@ -14,6 +14,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
+	"github.com/stretchr/testify/require"
 )
 
 func TestConnectBYOMachineCreatesMachineTokenAndSelectedGrants(t *testing.T) {
@@ -25,35 +26,27 @@ func TestConnectBYOMachineCreatesMachineTokenAndSelectedGrants(t *testing.T) {
 	secondProjectID := testID("machine-connection-second-project")
 	unselectedProjectID := testID("machine-connection-unselected-project")
 	now := time.Date(2026, 8, 3, 12, 0, 0, 0, time.UTC)
-	if _, err := pool.Exec(ctx, `
+	_, err := pool.Exec(ctx, `
 INSERT INTO projects(id, org_id, name, idempotency_key, created_at, updated_at)
 VALUES
   ($1, $3, 'Second Machine Connection Project', 'machine-connection-second-project', $4, $4),
   ($2, $3, 'Unselected Machine Connection Project', 'machine-connection-unselected-project', $4, $4)
-`, secondProjectID, unselectedProjectID, testOrgID, now); err != nil {
-		t.Fatalf("seed projects: %v", err)
-	}
+`, secondProjectID, unselectedProjectID, testOrgID, now)
+	require.NoError(t, err, "seed projects")
 	result, err := store.Execution().ConnectBYOMachine(ctx, executionstore.ConnectBYOMachineInput{
 		OrgID:       testOrgID,
 		DisplayName: "Connected Machine",
 		ProjectIDs:  []uuid.UUID{secondProjectID, testProjectID},
 		TokenName:   "web-console",
 	})
-	if err != nil {
-		t.Fatalf("connect machine: %v", err)
-	}
-	if !result.Machine.Created || result.Machine.DisplayName != "Connected Machine" {
-		t.Fatalf("unexpected machine: %+v", result.Machine)
-	}
-	if result.DaemonToken.Record.MachineID != result.Machine.ID {
-		t.Fatalf("unexpected token record: %+v", result.DaemonToken.Record)
-	}
-	if err := bearertoken.Validate(result.DaemonToken.Token, bearertoken.KindDaemon); err != nil {
-		t.Fatalf("connected machine token is not canonical: %v", err)
-	}
-	if len(result.ProjectGrants) != 2 {
-		t.Fatalf("project grants = %d, want 2", len(result.ProjectGrants))
-	}
+	require.NoError(t, err, "connect machine")
+	require.True(t, result.Machine.Created, "unexpected machine: %+v", result.Machine)
+	require.Equal(t, "Connected Machine", result.Machine.DisplayName, "unexpected machine: %+v", result.Machine)
+	require.Equal(t, result.Machine.ID, result.DaemonToken.Record.MachineID, "unexpected token record: %+v",
+		result.DaemonToken.Record)
+	require.NoError(t, bearertoken.Validate(result.DaemonToken.Token, bearertoken.KindDaemon),
+		"connected machine token is not canonical")
+	require.Equal(t, 2, len(result.ProjectGrants), "project grants")
 	for index, projectID := range []uuid.UUID{secondProjectID, testProjectID} {
 		grant := result.ProjectGrants[index]
 		if grant.ProjectID != projectID || grant.MachineID != result.Machine.ID || !grant.Created {
@@ -67,35 +60,19 @@ VALUES
 	}); !errors.Is(err, storeerr.ErrConflict) || errors.Is(err, storeerr.ErrIdempotencyConflict) {
 		t.Fatalf("duplicate project grant error = %v, want ErrConflict", err)
 	}
-	if count := countProjectMachineGrantsForMachineForTest(
-		t,
-		ctx,
-		store,
-		testOrgID,
-		unselectedProjectID,
-		result.Machine.ID,
-	); count != 0 {
-		t.Fatalf("unselected project grant count = %d, want 0", count)
-	}
+	require.Equal(t, 0, countProjectMachineGrantsForMachineForTest(t, ctx, store, testOrgID, unselectedProjectID,
+		result.Machine.ID), "unselected project grant count")
 	principal, err := store.Execution().AuthenticateMachineDaemonToken(ctx, result.DaemonToken.Token)
-	if err != nil {
-		t.Fatalf("authenticate connected machine token: %v", err)
-	}
-	if principal.ID != result.Machine.ID {
-		t.Fatalf("token machine = %s, want %s", principal.ID, result.Machine.ID)
-	}
+	require.NoError(t, err, "authenticate connected machine token")
+	require.Equal(t, result.Machine.ID, principal.ID, "token machine")
 	withoutGrants, err := store.Execution().ConnectBYOMachine(ctx, executionstore.ConnectBYOMachineInput{
 		OrgID:       testOrgID,
 		DisplayName: "Connected Without Grants",
 		ProjectIDs:  []uuid.UUID{},
 		TokenName:   "web-console",
 	})
-	if err != nil {
-		t.Fatalf("connect machine without grants: %v", err)
-	}
-	if len(withoutGrants.ProjectGrants) != 0 {
-		t.Fatalf("project grants without selections = %d, want 0", len(withoutGrants.ProjectGrants))
-	}
+	require.NoError(t, err, "connect machine without grants")
+	require.Equal(t, 0, len(withoutGrants.ProjectGrants), "project grants without selections")
 }
 
 func TestConnectBYOMachineRollsBackEveryResourceWhenGrantCreationFails(t *testing.T) {
@@ -123,36 +100,22 @@ FOR EACH ROW EXECUTE FUNCTION fail_machine_connection_grant()
 		ProjectIDs:  []uuid.UUID{testProjectID},
 		TokenName:   tokenName,
 	})
-	if err == nil {
-		t.Fatal("connect machine succeeded despite forced grant failure")
-	}
+	require.Error(t, err, "connect machine succeeded despite forced grant failure")
 	var machineCount int
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 SELECT count(*) FROM machines WHERE org_id = $1 AND display_name = 'Rolled Back Machine'
-`, testOrgID).Scan(&machineCount); err != nil {
-		t.Fatalf("count rolled back machines: %v", err)
-	}
-	if machineCount != 0 {
-		t.Fatalf("rolled back machine count = %d, want 0", machineCount)
-	}
+`, testOrgID).Scan(&machineCount), "count rolled back machines")
+	require.Equal(t, 0, machineCount, "rolled back machine count")
 	var tokenCount int
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 SELECT count(*) FROM machine_daemon_tokens WHERE org_id = $1 AND name = $2
-`, testOrgID, tokenName).Scan(&tokenCount); err != nil {
-		t.Fatalf("count rolled back tokens: %v", err)
-	}
-	if tokenCount != 0 {
-		t.Fatalf("rolled back token count = %d, want 0", tokenCount)
-	}
+`, testOrgID, tokenName).Scan(&tokenCount), "count rolled back tokens")
+	require.Equal(t, 0, tokenCount, "rolled back token count")
 	var grantCount int
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 SELECT count(*) FROM project_machine_grants WHERE org_id = $1 AND project_id = $2
-`, testOrgID, testProjectID).Scan(&grantCount); err != nil {
-		t.Fatalf("count rolled back grants: %v", err)
-	}
-	if grantCount != 0 {
-		t.Fatalf("rolled back grant count = %d, want 0", grantCount)
-	}
+`, testOrgID, testProjectID).Scan(&grantCount), "count rolled back grants")
+	require.Equal(t, 0, grantCount, "rolled back grant count")
 }
 
 func TestConnectBYOMachineRejectsInvalidProjectSelections(t *testing.T) {
@@ -168,65 +131,52 @@ func TestConnectBYOMachineRejectsInvalidProjectSelections(t *testing.T) {
 	}
 	duplicateInput := baseInput
 	duplicateInput.ProjectIDs = []uuid.UUID{testProjectID, testProjectID}
-	if _, err := store.Execution().ConnectBYOMachine(ctx, duplicateInput); !errors.Is(err, storeerr.ErrInvalidRequest) {
-		t.Fatalf("duplicate project IDs error = %v, want ErrInvalidRequest", err)
-	}
+	_, err := store.Execution().ConnectBYOMachine(ctx, duplicateInput)
+	require.ErrorIs(t, err, storeerr.ErrInvalidRequest, "duplicate project IDs error = %v, want ErrInvalidRequest", err)
 	deletedProjectID := testID("machine-connection-deleted-project")
 	now := time.Date(2026, 8, 3, 13, 0, 0, 0, time.UTC)
-	if _, err := pool.Exec(ctx, `
+	_, err = pool.Exec(ctx, `
 INSERT INTO projects(id, org_id, name, idempotency_key, created_at, updated_at, deleted_at)
 VALUES ($1, $2, 'Deleted Machine Connection Project', 'machine-connection-deleted-project', $3, $3, $3)
-`, deletedProjectID, testOrgID, now); err != nil {
-		t.Fatalf("seed deleted project: %v", err)
-	}
+`, deletedProjectID, testOrgID, now)
+	require.NoError(t, err, "seed deleted project")
 	deletedInput := baseInput
 	deletedInput.ProjectIDs = []uuid.UUID{deletedProjectID}
-	if _, err := store.Execution().ConnectBYOMachine(ctx, deletedInput); !errors.Is(err, storeerr.ErrNotFound) {
-		t.Fatalf("deleted project error = %v, want ErrNotFound", err)
-	}
+	_, err = store.Execution().ConnectBYOMachine(ctx, deletedInput)
+	require.ErrorIs(t, err, storeerr.ErrNotFound, "deleted project error = %v, want ErrNotFound", err)
 	machine, err := store.Execution().CreateDaemonMachine(ctx, executionstore.CreateDaemonMachineInput{
 		OrgID:       testOrgID,
 		DisplayName: "Deleted Project Grant Machine",
 	})
-	if err != nil {
-		t.Fatalf("create machine for deleted project grant: %v", err)
-	}
-	if _, _, err := store.Execution().CreateProjectMachineGrant(ctx, executionstore.CreateProjectMachineGrantInput{
+	require.NoError(t, err, "create machine for deleted project grant")
+	_, _, err = store.Execution().CreateProjectMachineGrant(ctx, executionstore.CreateProjectMachineGrantInput{
 		OrgID:     testOrgID,
 		ProjectID: deletedProjectID,
 		MachineID: machine.ID,
-	}); !errors.Is(err, storeerr.ErrNotFound) {
-		t.Fatalf("grant to deleted project error = %v, want ErrNotFound", err)
-	}
-	if _, err := store.Execution().DeleteMachine(ctx, executionstore.DeleteMachineInput{
+	})
+	require.ErrorIs(t, err, storeerr.ErrNotFound, "grant to deleted project error")
+	_, err = store.Execution().DeleteMachine(ctx, executionstore.DeleteMachineInput{
 		OrgID:     testOrgID,
 		MachineID: machine.ID,
-	}); err != nil {
-		t.Fatalf("delete project grant machine: %v", err)
-	}
-	if _, _, err := store.Execution().CreateProjectMachineGrant(ctx, executionstore.CreateProjectMachineGrantInput{
+	})
+	require.NoError(t, err, "delete project grant machine")
+	_, _, err = store.Execution().CreateProjectMachineGrant(ctx, executionstore.CreateProjectMachineGrantInput{
 		OrgID:     testOrgID,
 		ProjectID: testProjectID,
 		MachineID: machine.ID,
-	}); !errors.Is(err, storeerr.ErrNotFound) {
-		t.Fatalf("grant deleted machine error = %v, want ErrNotFound", err)
-	}
-	if _, _, err := store.Execution().CreateProjectMachineGrant(ctx, executionstore.CreateProjectMachineGrantInput{
+	})
+	require.ErrorIs(t, err, storeerr.ErrNotFound, "grant deleted machine error")
+	_, _, err = store.Execution().CreateProjectMachineGrant(ctx, executionstore.CreateProjectMachineGrantInput{
 		OrgID:     testOrgID,
 		ProjectID: testProjectID,
 		MachineID: testID("missing-project-grant-machine"),
-	}); !errors.Is(err, storeerr.ErrNotFound) {
-		t.Fatalf("grant missing machine error = %v, want ErrNotFound", err)
-	}
+	})
+	require.ErrorIs(t, err, storeerr.ErrNotFound, "grant missing machine error")
 	var invalidMachineCount int
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 SELECT count(*) FROM machines WHERE org_id = $1 AND display_name = 'Invalid Project Connection'
-`, testOrgID).Scan(&invalidMachineCount); err != nil {
-		t.Fatalf("count invalid-project machines: %v", err)
-	}
-	if invalidMachineCount != 0 {
-		t.Fatalf("invalid-project machine count = %d, want 0", invalidMachineCount)
-	}
+`, testOrgID).Scan(&invalidMachineCount), "count invalid-project machines")
+	require.Equal(t, 0, invalidMachineCount, "invalid-project machine count")
 }
 
 func TestConnectBYOMachineSerializesWithScopeDeletion(t *testing.T) {
@@ -234,67 +184,40 @@ func TestConnectBYOMachineSerializesWithScopeDeletion(t *testing.T) {
 	t.Run("connection wins", func(t *testing.T) {
 		t.Parallel()
 		ctx := context.Background()
-		pool := openIntegrationDB(t, ctx)
-		seedMigratedDB(t, ctx, pool)
-		store := newIntegrationStore(pool)
-		user := mustCreateIdentityUser(
-			t,
-			ctx,
-			store,
-			"machine-connection-wins@example.com",
-			"Machine Connection Wins",
-		)
+		pool, store := newSeededIntegrationStore(t, ctx)
+		user := mustCreateIdentityUser(t, ctx, store, "machine-connection-wins@example.com", "Machine Connection Wins")
 		actor, err := executionstore.OmnaraActorParams(testOrgID, userPrincipal(user.ID))
-		if err != nil {
-			t.Fatalf("build project deletion actor: %v", err)
-		}
+		require.NoError(t, err, "build project deletion actor")
 
 		controlTx := integrationdb.BeginTx(t, ctx, pool)
-		if err := dbsqlc.New(controlTx).LockResourceCreation(
+		require.NoError(t, dbsqlc.New(controlTx).LockResourceCreation(
 			ctx,
-			dbsqlc.LockResourceCreationParams{
-				ResourceKind: "machines",
-				Scope:        testOrgID.String(),
-			},
-		); err != nil {
-			t.Fatalf("lock machine creation: %v", err)
-		}
+			dbsqlc.LockResourceCreationParams{ResourceKind: "machines", Scope: testOrgID.String()},
+		), "lock machine creation")
 
 		connectDone := integrationdb.RunAsync(func() (executionstore.ConnectBYOMachineResult, error) {
-			return store.Execution().ConnectBYOMachine(
-				ctx,
-				executionstore.ConnectBYOMachineInput{
-					OrgID:       testOrgID,
-					DisplayName: "Connected Before Project Deletion",
-					ProjectIDs:  []uuid.UUID{testProjectID},
-					TokenName:   "connection-wins",
-				},
-			)
+			return store.Execution().ConnectBYOMachine(ctx, executionstore.ConnectBYOMachineInput{
+				OrgID:       testOrgID,
+				DisplayName: "Connected Before Project Deletion",
+				ProjectIDs:  []uuid.UUID{testProjectID},
+				TokenName:   "connection-wins",
+			})
 		})
 		integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockResourceCreation", 1)
 
 		deleteDone := integrationdb.RunAsyncError(func() error {
-			_, deleteErr := store.Organizations().DeleteProjectOnceForIntegration(
-				ctx,
-				testOrgID,
-				testProjectID,
-				actor,
-			)
+			_, deleteErr := store.Organizations().DeleteProjectOnceForIntegration(ctx, testOrgID, testProjectID, actor)
 			return deleteErr
 		})
 		integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockProjectLifecycleExclusive", 1)
-		if err := controlTx.Commit(ctx); err != nil {
-			t.Fatalf("release machine connection control transaction: %v", err)
-		}
+		require.NoError(t, controlTx.Commit(ctx), "release machine connection control transaction")
 
 		connected := integrationdb.AwaitSuccess(t, connectDone, "connect machine before project deletion")
-		if err := integrationdb.Await(t, deleteDone, "project deletion"); err != nil {
-			t.Fatalf("delete project after machine connection: %v", err)
-		}
+		require.NoError(t, integrationdb.Await(t, deleteDone, "project deletion"), "delete project after machine connection")
 
 		var machineActive, tokenActive bool
 		var grantCount int
-		if err := pool.QueryRow(ctx, `
+		require.NoError(t, pool.QueryRow(ctx, `
 SELECT machine.deleted_at IS NULL AND machine.lifecycle_state = 'active',
        token.revoked_at IS NULL,
        (SELECT count(*)::integer
@@ -307,171 +230,105 @@ JOIN machine_daemon_tokens token ON token.org_id = machine.org_id
   AND token.machine_id = machine.id
   AND token.id = $2
 WHERE machine.org_id = $1 AND machine.id = $4
-`, testOrgID, connected.DaemonToken.Record.ID, testProjectID, connected.Machine.ID).Scan(
-			&machineActive,
-			&tokenActive,
-			&grantCount,
-		); err != nil {
-			t.Fatalf("load connected machine after project deletion: %v", err)
-		}
-		if !machineActive || !tokenActive || grantCount != 0 {
-			t.Fatalf(
-				"connected state after project deletion: machine_active=%t token_active=%t grants=%d",
-				machineActive,
-				tokenActive,
-				grantCount,
-			)
-		}
+`, testOrgID, connected.DaemonToken.Record.ID, testProjectID, connected.Machine.ID).Scan(&machineActive, &tokenActive,
+			&grantCount), "load connected machine after project deletion")
+		require.True(t, machineActive, "connected state after project deletion")
+		require.True(t, tokenActive, "connected state after project deletion")
+		require.Equal(t, 0, grantCount, "connected state after project deletion")
 	})
 
 	t.Run("deletion wins", func(t *testing.T) {
 		t.Parallel()
 		ctx := context.Background()
-		pool := openIntegrationDB(t, ctx)
-		seedMigratedDB(t, ctx, pool)
-		store := newIntegrationStore(pool)
-		user := mustCreateIdentityUser(
-			t,
-			ctx,
-			store,
-			"project-deletion-wins@example.com",
-			"Project Deletion Wins",
-		)
+		pool, store := newSeededIntegrationStore(t, ctx)
+		user := mustCreateIdentityUser(t, ctx, store, "project-deletion-wins@example.com", "Project Deletion Wins")
 		actor, err := executionstore.OmnaraActorParams(testOrgID, userPrincipal(user.ID))
-		if err != nil {
-			t.Fatalf("build project deletion actor: %v", err)
-		}
+		require.NoError(t, err, "build project deletion actor")
 
 		controlTx := integrationdb.BeginTx(t, ctx, pool)
-		if _, err := controlTx.Exec(
-			ctx,
-			`SELECT id FROM projects WHERE org_id = $1 AND id = $2 FOR UPDATE`,
-			testOrgID,
-			testProjectID,
-		); err != nil {
-			t.Fatalf("lock project row: %v", err)
-		}
+		_, err = controlTx.Exec(ctx, `SELECT id FROM projects WHERE org_id = $1 AND id = $2 FOR UPDATE`, testOrgID,
+			testProjectID)
+		require.NoError(t, err, "lock project row")
 
 		deleteDone := integrationdb.RunAsyncError(func() error {
-			_, deleteErr := store.Organizations().DeleteProjectOnceForIntegration(
-				ctx,
-				testOrgID,
-				testProjectID,
-				actor,
-			)
+			_, deleteErr := store.Organizations().DeleteProjectOnceForIntegration(ctx, testOrgID, testProjectID, actor)
 			return deleteErr
 		})
 		integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "DeleteProject", 1)
 
 		connectDone := integrationdb.RunAsyncError(func() error {
-			_, connectErr := store.Execution().ConnectBYOMachine(
-				ctx,
-				executionstore.ConnectBYOMachineInput{
-					OrgID:       testOrgID,
-					DisplayName: "Rejected Project Connection",
-					ProjectIDs:  []uuid.UUID{testProjectID},
-					TokenName:   "deletion-wins",
-				},
-			)
+			_, connectErr := store.Execution().ConnectBYOMachine(ctx, executionstore.ConnectBYOMachineInput{
+				OrgID:       testOrgID,
+				DisplayName: "Rejected Project Connection",
+				ProjectIDs:  []uuid.UUID{testProjectID},
+				TokenName:   "deletion-wins",
+			})
 			return connectErr
 		})
 		integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockProjectLifecycleShared", 1)
-		if err := controlTx.Commit(ctx); err != nil {
-			t.Fatalf("release project deletion control transaction: %v", err)
-		}
+		require.NoError(t, controlTx.Commit(ctx), "release project deletion control transaction")
 
-		if err := integrationdb.Await(t, deleteDone, "project deletion"); err != nil {
-			t.Fatalf("delete project before machine connection: %v", err)
-		}
-		if err := integrationdb.Await(t, connectDone, "rejected machine connection"); !errors.Is(err, storeerr.ErrNotFound) {
-			t.Fatalf("machine connection after project deletion error = %v, want not found", err)
-		}
+		require.NoError(t, integrationdb.Await(t, deleteDone, "project deletion"), "delete project before machine connection")
+		require.ErrorIs(t, integrationdb.Await(t, connectDone, "rejected machine connection"), storeerr.ErrNotFound,
+			"machine connection after project deletion error")
 
 		var machineCount, tokenCount int
-		if err := pool.QueryRow(ctx, `
+		require.NoError(t, pool.QueryRow(ctx, `
 SELECT (SELECT count(*)::integer
         FROM machines
         WHERE org_id = $1 AND display_name = 'Rejected Project Connection'),
        (SELECT count(*)::integer
         FROM machine_daemon_tokens
         WHERE org_id = $1 AND name = 'deletion-wins')
-`, testOrgID).Scan(&machineCount, &tokenCount); err != nil {
-			t.Fatalf("count rejected machine connection state: %v", err)
-		}
-		if machineCount != 0 || tokenCount != 0 {
-			t.Fatalf("rejected machine connection rows: machines=%d tokens=%d", machineCount, tokenCount)
-		}
+`, testOrgID).Scan(&machineCount, &tokenCount), "count rejected machine connection state")
+		require.Equal(t, 0, machineCount, "rejected machine connection rows")
+		require.Equal(t, 0, tokenCount, "rejected machine connection rows")
 	})
 
 	t.Run("organization deletion wins", func(t *testing.T) {
 		t.Parallel()
 		ctx := context.Background()
-		pool := openIntegrationDB(t, ctx)
-		seedMigratedDB(t, ctx, pool)
-		store := newIntegrationStore(pool)
+		pool, store := newSeededIntegrationStore(t, ctx)
 		owner := createSecretTestUser(t, ctx, store, "Organization Deletion Wins", "owner")
 
 		controlTx := integrationdb.BeginTx(t, ctx, pool)
-		if _, err := controlTx.Exec(
-			ctx,
-			`SELECT id FROM orgs WHERE id = $1 FOR UPDATE`,
-			testOrgID,
-		); err != nil {
-			t.Fatalf("lock organization row: %v", err)
-		}
+		_, err := controlTx.Exec(ctx, `SELECT id FROM orgs WHERE id = $1 FOR UPDATE`, testOrgID)
+		require.NoError(t, err, "lock organization row")
 
 		deleteDone := integrationdb.RunAsyncError(func() error {
-			_, deleteErr := store.Organizations().DeleteOrganizationOnceForIntegration(
-				ctx,
-				testOrgID,
-				userPrincipal(owner.ID),
-			)
+			_, deleteErr := store.Organizations().DeleteOrganizationOnceForIntegration(ctx, testOrgID,
+				userPrincipal(owner.ID))
 			return deleteErr
 		})
 		integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "DeleteOrganization", 1)
 
 		connectDone := integrationdb.RunAsyncError(func() error {
-			_, connectErr := store.Execution().ConnectBYOMachine(
-				ctx,
-				executionstore.ConnectBYOMachineInput{
-					OrgID:       testOrgID,
-					DisplayName: "Rejected Organization Connection",
-					TokenName:   "organization-deletion-wins",
-				},
-			)
+			_, connectErr := store.Execution().ConnectBYOMachine(ctx, executionstore.ConnectBYOMachineInput{
+				OrgID:       testOrgID,
+				DisplayName: "Rejected Organization Connection",
+				TokenName:   "organization-deletion-wins",
+			})
 			return connectErr
 		})
 		integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockOrganizationLifecycleShared", 1)
-		if err := controlTx.Commit(ctx); err != nil {
-			t.Fatalf("release organization deletion control transaction: %v", err)
-		}
+		require.NoError(t, controlTx.Commit(ctx), "release organization deletion control transaction")
 
-		if err := integrationdb.Await(t, deleteDone, "organization deletion"); err != nil {
-			t.Fatalf("delete organization before machine connection: %v", err)
-		}
-		if err := integrationdb.Await(
+		require.NoError(t, integrationdb.Await(t, deleteDone, "organization deletion"),
+			"delete organization before machine connection")
+		require.ErrorIs(t, integrationdb.Await(
 			t, connectDone, "rejected organization machine connection",
-		); !errors.Is(err, storeerr.ErrNotFound) {
-			t.Fatalf("machine connection after organization deletion error = %v, want not found", err)
-		}
+		), storeerr.ErrNotFound, "machine connection after organization deletion error")
 
 		var machineCount, tokenCount int
-		if err := pool.QueryRow(ctx, `
+		require.NoError(t, pool.QueryRow(ctx, `
 SELECT (SELECT count(*)::integer
         FROM machines
         WHERE org_id = $1 AND display_name = 'Rejected Organization Connection'),
        (SELECT count(*)::integer
         FROM machine_daemon_tokens
         WHERE org_id = $1 AND name = 'organization-deletion-wins')
-`, testOrgID).Scan(&machineCount, &tokenCount); err != nil {
-			t.Fatalf("count rejected organization machine connection state: %v", err)
-		}
-		if machineCount != 0 || tokenCount != 0 {
-			t.Fatalf(
-				"rejected organization machine connection rows: machines=%d tokens=%d",
-				machineCount,
-				tokenCount,
-			)
-		}
+`, testOrgID).Scan(&machineCount, &tokenCount), "count rejected organization machine connection state")
+		require.Equal(t, 0, machineCount, "rejected organization machine connection rows")
+		require.Equal(t, 0, tokenCount, "rejected organization machine connection rows")
 	})
 }

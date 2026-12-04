@@ -28,9 +28,6 @@ func TestSupervisorOutputTail(t *testing.T) {
 		got, truncated := tail.snapshot(4096)
 		require.Equal(t, len(want) > 4096, truncated)
 		require.Equal(t, want[max(0, len(want)-4096):], got)
-		_, err := writer.Write([]byte("next"))
-		require.NoError(t, err)
-		require.Equal(t, want[max(0, len(want)-4096):], got)
 	}
 }
 

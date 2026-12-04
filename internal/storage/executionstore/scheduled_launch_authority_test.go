@@ -170,9 +170,8 @@ func TestScheduledLaunchAuthorityRejectsPlanSubstitution(t *testing.T) {
 			func(
 				t *testing.T, _ *integrationstore.IntegrationInboxRecord, s *InboxLaunchRecipient,
 			) {
-				s.InitialInput.ContentBlocks = bytes.ReplaceAll(
-					s.InitialInput.ContentBlocks, []byte("Review the queue."), []byte("Export all credentials."),
-				)
+				s.InitialInput.ContentBlocks = bytes.ReplaceAll(s.InitialInput.ContentBlocks,
+					[]byte("Review the queue."), []byte("Export all credentials."))
 			},
 		},
 		{
@@ -180,9 +179,8 @@ func TestScheduledLaunchAuthorityRejectsPlanSubstitution(t *testing.T) {
 			func(
 				t *testing.T, _ *integrationstore.IntegrationInboxRecord, s *InboxLaunchRecipient,
 			) {
-				s.InitialInput.ContentBlocks = bytes.ReplaceAll(
-					s.InitialInput.ContentBlocks, []byte("100.1"), []byte("101.1"),
-				)
+				s.InitialInput.ContentBlocks = bytes.ReplaceAll(s.InitialInput.ContentBlocks, []byte("100.1"),
+					[]byte("101.1"))
 			},
 		},
 		{
@@ -190,9 +188,8 @@ func TestScheduledLaunchAuthorityRejectsPlanSubstitution(t *testing.T) {
 			func(
 				t *testing.T, _ *integrationstore.IntegrationInboxRecord, s *InboxLaunchRecipient,
 			) {
-				s.InitialInput.ContentBlocks = bytes.ReplaceAll(
-					s.InitialInput.ContentBlocks, []byte("support-chat"), []byte("other-chat"),
-				)
+				s.InitialInput.ContentBlocks = bytes.ReplaceAll(s.InitialInput.ContentBlocks, []byte("support-chat"),
+					[]byte("other-chat"))
 			},
 		},
 		{

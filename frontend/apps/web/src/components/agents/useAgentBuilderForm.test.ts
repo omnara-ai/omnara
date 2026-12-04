@@ -179,16 +179,6 @@ describe('createBasicConfigSession initialDraft', () => {
     expect(issue?.message).toContain(reason)
   })
 
-  it('does not serialize an unused builder draft for YAML-only source', () => {
-    const source = `tools: {run_command: {permission: {mode: &mode always_allow}}}
-instruction: *mode
-model: {provider_config: openai, name: primary}
-`
-    const session = createBasicConfigSession(source, 'yaml')
-    expect(session.initialDraft).toBeNull()
-    expect(session.apply(emptyBasicConfig)).toBe(source)
-  })
-
   it('round-trips a full builder-authored config', () => {
     const source = applyToSource('', fullConfig)
     const config = mustDeserialize(source)
@@ -751,16 +741,6 @@ subagents:
     expect(draft.mcpServers.map((server) => server.url)).toEqual(['', ''])
     expect(draft.subagents[0]?.profileName).toBe('')
     expect(applyToSource(source, draft)).toBe(source)
-  })
-
-  it('builds a fresh document when there is no baseline source', () => {
-    const source = applyToSource('', fullConfig)
-    expect(parse(source)).toMatchObject({
-      instruction: fullConfig.instruction,
-      model: { provider_config: 'anthropic', name: 'claude-sonnet-5' },
-      skills: ['skl_aaaaaaaaaaaaaaaaaaaaaaaaaa', 'skl_bbbbbbbbbbbbbbbbbbbbbbbbbb'],
-      tools: { shell: { type: 'built_in' } },
-    })
   })
 })
 

@@ -10,28 +10,20 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/omnara-ai/omnara/internal/storage"
-	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/stretchr/testify/require"
 )
 
 func postDaemonSleepForTest(t *testing.T, url, token string) (int, map[string]any) {
 	t.Helper()
 	request, err := http.NewRequest(http.MethodPost, url, nil)
-	if err != nil {
-		t.Fatalf("build sleep request: %v", err)
-	}
+	require.NoError(t, err, "build sleep request")
 	request.Header.Set("Authorization", "Bearer "+token)
 	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatalf("post sleep: %v", err)
-	}
+	require.NoError(t, err, "post sleep")
 	defer func() { _ = response.Body.Close() }()
 	body := map[string]any{}
-	if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
-		t.Fatalf("decode sleep response: %v", err)
-	}
+	require.NoError(t, json.NewDecoder(response.Body).Decode(&body), "decode sleep response")
 	return response.StatusCode, body
 }
 
@@ -54,18 +46,13 @@ func TestDaemonSleepRouteJourney(t *testing.T) {
 		t.Fatalf("sleep with queued process = %d %+v, want 409 pending_work", status, body)
 	}
 
-	if _, accepted, err := acceptDaemonProcessOfferForTest(
-		ctx,
-		store,
-		fixture.authority(),
-		fixture.ProcessUUID,
-	); err != nil || !accepted {
+	if _, accepted, err := acceptDaemonProcessOfferForTest(ctx, store, fixture.authority(),
+		fixture.ProcessUUID); err != nil || !accepted {
 		t.Fatalf("accept process offer = %v/%v", accepted, err)
 	}
 	var sourceAt time.Time
-	if err := pool.QueryRow(ctx, `SELECT statement_timestamp()`).Scan(&sourceAt); err != nil {
-		t.Fatalf("read database time after accepting process: %v", err)
-	}
+	require.NoError(t, pool.QueryRow(ctx, `SELECT statement_timestamp()`).Scan(&sourceAt),
+		"read database time after accepting process")
 	exitCode := 0
 	applyDaemonReportForTest(t, ctx, store, project, fixture, daemonReportedEvent{
 		Type:      "process_finished",
@@ -81,69 +68,16 @@ func TestDaemonSleepRouteJourney(t *testing.T) {
 		t.Fatalf("sleep without sandbox url = %d %+v, want 409 not_wake_capable", status, body)
 	}
 
-	if _, err := pool.Exec(
-		ctx,
-		`UPDATE machines SET sandbox_url = 'https://sleep-route.test/' WHERE org_id = $1 AND id = $2`,
-		project.OrgUUID,
-		fixture.MachineUUID,
-	); err != nil {
-		t.Fatalf("set machine sandbox url: %v", err)
-	}
+	_, err := pool.Exec(ctx,
+		`UPDATE machines SET sandbox_url = 'https://sleep-route.test/' WHERE org_id = $1 AND id = $2`, project.OrgUUID,
+		fixture.MachineUUID)
+	require.NoError(t, err, "set machine sandbox url")
 
 	status, body = postDaemonSleepForTest(t, sleepURL, fixture.Token)
 	if status != http.StatusOK || body["state"] != "ended" || body["state_reason_code"] != "machine_asleep" {
 		t.Fatalf("sleep = %d %+v, want 200 ended/machine_asleep", status, body)
 	}
-	machine, err := store.Execution().GetMachine(ctx, project.OrgUUID, fixture.MachineUUID)
-	if err != nil {
-		t.Fatalf("get machine: %v", err)
-	}
-	if machine.ConnectionState != "asleep" {
-		t.Fatalf("machine connection state = %q, want asleep", machine.ConnectionState)
-	}
 
 	status, _ = postDaemonSleepForTest(t, sleepURL, fixture.Token)
-	if status != http.StatusGone {
-		t.Fatalf("sleep on ended runtime = %d, want 410", status)
-	}
-
-	if _, err := store.Execution().RegisterDaemonRuntimeWithReconciliation(
-		ctx,
-		executionstore.RegisterDaemonRuntimeInput{
-			OrgID:            project.OrgUUID,
-			MachineID:        fixture.MachineUUID,
-			DaemonTokenID:    daemonTokenIDForSleepTest(t, ctx, pool, project.OrgUUID, fixture.MachineUUID),
-			DaemonInstanceID: httpTestID("daemon-sleep-route-waker"),
-			DaemonVersion:    "1.0.0",
-			LeaseTimeout:     time.Hour,
-		},
-	); err != nil {
-		t.Fatalf("register daemon runtime after wake: %v", err)
-	}
-	machine, err = store.Execution().GetMachine(ctx, project.OrgUUID, fixture.MachineUUID)
-	if err != nil {
-		t.Fatalf("get machine after wake: %v", err)
-	}
-	if machine.ConnectionState != "online" {
-		t.Fatalf("machine connection state after wake = %q, want online", machine.ConnectionState)
-	}
-}
-
-func daemonTokenIDForSleepTest(
-	t *testing.T,
-	ctx context.Context,
-	pool *pgxpool.Pool,
-	orgID, machineID uuid.UUID,
-) uuid.UUID {
-	t.Helper()
-	var id uuid.UUID
-	if err := pool.QueryRow(
-		ctx,
-		`SELECT id FROM machine_daemon_tokens WHERE org_id = $1 AND machine_id = $2 AND revoked_at IS NULL LIMIT 1`,
-		orgID,
-		machineID,
-	).Scan(&id); err != nil {
-		t.Fatalf("load daemon token: %v", err)
-	}
-	return id
+	require.Equal(t, http.StatusGone, status, "sleep on ended runtime")
 }

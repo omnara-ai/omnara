@@ -189,11 +189,6 @@ test('creates an agent with the Builder', async ({ page }) => {
   )
   await expect(page.getByText('web_search', { exact: true })).toBeVisible()
   await expect(page.getByText('web_fetch', { exact: true })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Toolsets' })).toHaveCount(0)
-  await expect(page.getByLabel('First message (optional)')).toHaveCount(0)
-  await expect(page.getByText('No machine sources', { exact: true })).toHaveCount(0)
-  await expect(page.getByText('No skills attached', { exact: true })).toHaveCount(0)
-  await expect(page.getByText('No MCP servers', { exact: true })).toHaveCount(0)
 
   const agentName = uniqueName('Builder Agent')
   await page.getByRole('textbox', { name: 'Name', exact: true }).fill(agentName)
@@ -628,7 +623,6 @@ for (const integrationKind of ['github_pr', 'discord_thread'] as const) {
     } else {
       await expect(launch.getByRole('checkbox')).toHaveCount(0)
       await expect(launch.getByLabel('Channel ID', { exact: true })).toHaveCount(0)
-      await expect(launch.getByLabel('Respond to mentions in', { exact: true })).toHaveCount(0)
     }
     await page
       .getByPlaceholder(

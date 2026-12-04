@@ -33,12 +33,6 @@ const actorLabelCases: {
   },
   {
     provider: 'integration',
-    metadata: { source_label: 'GitHub' },
-    name: 'Pat',
-    label: 'Pat · GitHub',
-  },
-  {
-    provider: 'integration',
     metadata: { source_label: ' Future Platform ' },
     name: 'Pat',
     label: 'Pat · Future Platform',
@@ -127,6 +121,7 @@ it('collapses a turn of tool calls and reasoning into one line across steps', ()
     fetch: () => Promise.reject(new Error('unexpected request')),
   })
   const queryClient = new QueryClient()
+  queryClient.setQueryDefaults(['web-config'], { enabled: false })
   queryClient.setQueryData(['web-config'], {})
   const activeOrg = currentUserOrg({ id: 'org_test' })
   const tool = (id: string, toolName: string) =>

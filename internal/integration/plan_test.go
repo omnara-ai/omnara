@@ -204,11 +204,8 @@ func TestIntegrationPlanPinsFullProfileMembershipAndCompiledPolicy(t *testing.T)
 		subscription := recipient.Launch.Subscriptions[0]
 		require.Equal(t, integration.ID, subscription.IntegrationID)
 		require.JSONEq(t, `{"channel_id":"C123","thread_ts":"1.2"}`, string(subscription.Conversation))
-		require.Equal(
-			t,
-			integration.ID,
-			compiled.Tools[toolcatalog.IntegrationToolName(integration.Name, "read")].IntegrationID,
-		)
+		require.Equal(t, integration.ID,
+			compiled.Tools[toolcatalog.IntegrationToolName(integration.Name, "read")].IntegrationID)
 		require.Equal(t, integration.ID, compiled.InteractionHandlers[integration.Name].IntegrationID)
 		raw, err := json.Marshal(recipient)
 		require.NoError(t, err)
@@ -248,14 +245,8 @@ func TestIntegrationPlanDiscordThreadRequiresExactSubscription(t *testing.T) {
 	require.NoError(t, err)
 	parent, exact := uuid.New(), uuid.New()
 	request.candidates.Subscriptions = []integrationstore.IntegrationSubscriptionRecord{
-		{
-			AgentID: parent,
-			Address: integrationstore.ConversationAddress{Kind: "channel", Ref: "300"},
-		},
-		{
-			AgentID: exact,
-			Address: integrationstore.ConversationAddress{Kind: "thread", Ref: "500"},
-		},
+		{AgentID: parent, Address: integrationstore.ConversationAddress{Kind: "channel", Ref: "300"}},
+		{AgentID: exact, Address: integrationstore.ConversationAddress{Kind: "thread", Ref: "500"}},
 	}
 	applyTestIntegrationLaunchPolicy(t, integrations.receipt, integrations.integrationSetup, &request)
 	plan, err := router.buildIntegrationPlan(t.Context(), integrations.receipt, integrations.integrationSetup, request)
@@ -658,8 +649,7 @@ func TestIntegrationPlanRecipientAllowanceCoversSupportedFacts(t *testing.T) {
 	}
 	for range 8 {
 		recipient.Subscription.Alternatives = append(recipient.Subscription.Alternatives,
-			integrationstore.ConversationAddress{Kind: strings.Repeat("x", 128), Ref: strings.Repeat("C", 2048)},
-		)
+			integrationstore.ConversationAddress{Kind: strings.Repeat("x", 128), Ref: strings.Repeat("C", 2048)})
 	}
 	for range 20 {
 		recipient.ArtifactIDs = append(recipient.ArtifactIDs, uuid.Must(uuid.NewV7()))

@@ -1,6 +1,10 @@
 package httpapi
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
 
 func TestValidateSlackSetupPublicURL(t *testing.T) {
 	for _, raw := range []string{
@@ -9,9 +13,7 @@ func TestValidateSlackSetupPublicURL(t *testing.T) {
 		" https://app.example.com/ ",
 	} {
 		t.Run("valid "+raw, func(t *testing.T) {
-			if err := validateSlackSetupPublicURL(raw); err != nil {
-				t.Fatalf("validateSlackSetupPublicURL(%q): %v", raw, err)
-			}
+			require.NoError(t, validateSlackSetupPublicURL(raw), "validateSlackSetupPublicURL(%q)", raw)
 		})
 	}
 
@@ -31,9 +33,7 @@ func TestValidateSlackSetupPublicURL(t *testing.T) {
 		"https://198.51.100.10",
 	} {
 		t.Run("invalid "+raw, func(t *testing.T) {
-			if err := validateSlackSetupPublicURL(raw); err == nil {
-				t.Fatalf("validateSlackSetupPublicURL(%q) succeeded", raw)
-			}
+			require.Error(t, validateSlackSetupPublicURL(raw), "validateSlackSetupPublicURL(%q) succeeded", raw)
 		})
 	}
 }

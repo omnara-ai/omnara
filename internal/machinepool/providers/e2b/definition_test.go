@@ -66,11 +66,8 @@ func TestDefinitionAllowlistsTemplates(t *testing.T) {
 	definition := Definition{}
 	require.NoError(t, definition.ValidatePool(testPolicy(t, map[string]any{}, "claude")))
 	machine := executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, "codex")}
-	require.ErrorContains(
-		t,
-		definition.ValidateMachineProvisioning(testPolicy(t, map[string]any{}, "claude"), machine),
-		"allowed_templates",
-	)
+	require.ErrorContains(t, definition.ValidateMachineProvisioning(testPolicy(t, map[string]any{}, "claude"), machine),
+		"allowed_templates")
 	allowAll := testPolicy(t, map[string]any{"allowed_templates": []string{"*"}}, "claude")
 	require.NoError(t, definition.ValidateMachineProvisioning(allowAll, machine))
 	_, err := Definition{}.BuildMachineProvisioningIntent(

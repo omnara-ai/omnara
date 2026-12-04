@@ -22,6 +22,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/omnara-ai/omnara/internal/toolpermission"
+	"github.com/stretchr/testify/require"
 )
 
 type requeueingToolWorkExecutor struct {
@@ -31,6 +32,7 @@ type requeueingToolWorkExecutor struct {
 }
 
 func TestAgentExecutorDefaultsSkillStoreForPromptAndExecution(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	skill, err := fixture.Store.Skills().CreateSkillRevision(ctx, skillstore.CreateSkillInput{
@@ -43,13 +45,9 @@ func TestAgentExecutorDefaultsSkillStoreForPromptAndExecution(t *testing.T) {
 		ArchiveBytes:   []byte("release checklist archive"),
 		Actor:          kernelTestUserPrincipal(kernelTestUserID),
 	})
-	if err != nil {
-		t.Fatalf("create skill: %v", err)
-	}
+	require.NoError(t, err, "create skill")
 	skillPublicID, err := publicid.Encode(publicid.KindSkill, skill.ID)
-	if err != nil {
-		t.Fatalf("encode skill id: %v", err)
-	}
+	require.NoError(t, err, "encode skill id")
 	profile := fixture.createConfigAndProfileBookmark(
 		t,
 		ctx,
@@ -70,9 +68,7 @@ skills:
 		LaunchedBy:     kernelTestUserPrincipal(kernelTestUserID),
 		IdempotencyKey: "kernel-skill-defaults-launch",
 	})
-	if err != nil {
-		t.Fatalf("launch skill agent: %v", err)
-	}
+	require.NoError(t, err, "launch skill agent")
 	modelClient := &sequenceKernelModel{
 		providerModelSlug: "kernel-skill-defaults",
 		responses: []model.Response{{
@@ -85,49 +81,28 @@ skills:
 			}}),
 		}},
 	}
-	input := fixture.admitContentInputTurn(
-		t,
-		ctx,
-		launch.Agent.ID,
-		kernelTestUserID,
-		"check the release",
-		fixture.Now.Add(time.Second),
-	)
+	input := fixture.admitContentInputTurn(t, ctx, launch.Agent.ID, kernelTestUserID, "check the release",
+		fixture.Now.Add(time.Second))
 	executor := AgentExecutor{
 		Store:         fixture.Store,
 		ModelResolver: liveTestModelResolver(fixture.Store, modelClient),
 		Now:           func() time.Time { return fixture.Now.Add(2 * time.Second) },
 	}
-	if err := executor.ExecuteModelWork(ctx, input); err != nil {
-		t.Fatalf("execute skill-enabled model work: %v", err)
-	}
-	if modelClient.preparedCount() != 1 {
-		t.Fatalf("expected one skill-enabled model prepare, got %d", modelClient.preparedCount())
-	}
-	requireKernelToolNames(t, modelClient.prepared[0].ToolSpecs,
-		toolcatalog.ToolNameStorageList, toolcatalog.ToolNameStorageRead, toolcatalog.ToolNameStorageSearch,
-		toolcatalog.ToolNameSkill)
+	require.NoError(t, executor.ExecuteModelWork(ctx, input), "execute skill-enabled model work")
+	require.Equal(t, 1, modelClient.preparedCount(), "expected one skill-enabled model prepare")
+	requireKernelToolNames(t, modelClient.prepared[0].ToolSpecs, toolcatalog.ToolNameStorageList,
+		toolcatalog.ToolNameStorageRead, toolcatalog.ToolNameStorageSearch, toolcatalog.ToolNameSkill)
 	scope := executeNextToolWork(t, ctx, fixture, executor, input)
 	<-scope.Done()
-	if err := scope.Err(); err != nil {
-		t.Fatalf("execute skill tool: %v", err)
-	}
-	completed, err := storagetest.ListCompletedToolCallsForTurn(
-		ctx,
-		fixture.Store,
-		kernelTestProjectID,
-		launch.Agent.ID,
-		input.TurnID,
-	)
-	if err != nil {
-		t.Fatalf("list completed skill calls: %v", err)
-	}
-	if len(completed) != 1 ||
-		completed[0].ProviderCallID != "call_skill_defaults" ||
-		completed[0].Outcome != executionstore.ToolResultOutcomeSucceeded ||
-		!strings.Contains(string(completed[0].ResultContentParts), "Confirm the default skill store is available.") {
-		t.Fatalf("completed skill calls = %+v, want successful skill content", completed)
-	}
+	require.NoError(t, scope.Err(), "execute skill tool")
+	completed, err := storagetest.ListCompletedToolCallsForTurn(ctx, fixture.Store, kernelTestProjectID,
+		launch.Agent.ID, input.TurnID)
+	require.NoError(t, err, "list completed skill calls")
+	require.Len(t, completed, 1, "completed skill calls")
+	require.Equal(t, "call_skill_defaults", completed[0].ProviderCallID, "completed skill calls")
+	require.Equal(t, executionstore.ToolResultOutcomeSucceeded, completed[0].Outcome, "completed skill calls")
+	require.Contains(t, string(completed[0].ResultContentParts), "Confirm the default skill store is available.",
+		"completed skill calls")
 }
 
 func (e *requeueingToolWorkExecutor) DispatchRecordedToolCall(
@@ -145,13 +120,8 @@ func (e *requeueingToolWorkExecutor) Dispatch(
 	if call.ID != e.requeueProviderCallID || e.dispatches[call.ID] > 1 {
 		return e.Executor.Dispatch(ctx, turn, call)
 	}
-	record, found, err := e.Store.Execution().GetToolCallByProviderCall(
-		ctx,
-		turn.ProjectID,
-		turn.AgentID,
-		turn.ModelCallContextID,
-		call.ID,
-	)
+	record, found, err := e.Store.Execution().GetToolCallByProviderCall(ctx, turn.ProjectID, turn.AgentID,
+		turn.ModelCallContextID, call.ID)
 	if err != nil {
 		return tools.Result{}, err
 	}
@@ -172,34 +142,22 @@ func (e *requeueingToolWorkExecutor) Dispatch(
 	); err != nil {
 		return tools.Result{}, err
 	}
-	if err := e.Store.Execution().RequeueRuntimeToolCall(
-		ctx,
-		executionstore.RequeueRuntimeToolCallInput{
-			ProjectID:     turn.ProjectID,
-			AgentID:       turn.AgentID,
-			ToolCallID:    record.ID,
-			RuntimeLockID: turn.RuntimeLockID,
-		},
-	); err != nil {
+	if err := e.Store.Execution().RequeueRuntimeToolCall(ctx, executionstore.RequeueRuntimeToolCallInput{
+		ProjectID:     turn.ProjectID,
+		AgentID:       turn.AgentID,
+		ToolCallID:    record.ID,
+		RuntimeLockID: turn.RuntimeLockID,
+	}); err != nil {
 		return tools.Result{}, err
 	}
-	return tools.Result{
-		ToolCallID:  call.ID,
-		Name:        call.Name,
-		Disposition: tools.DispatchDeferred,
-	}, nil
+	return tools.Result{ToolCallID: call.ID, Name: call.Name, Disposition: tools.DispatchDeferred}, nil
 }
 
 func TestToolWorkDefersRequeuedAsyncCallToNextClaim(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
-	agentID, userID := fixture.createAgent(
-		t,
-		ctx,
-		"openai/kernel-test",
-		fixture.Now,
-		"list_processes",
-	)
+	agentID, userID := fixture.createAgent(t, ctx, "openai/kernel-test", fixture.Now, "list_processes")
 	modelClient := &sequenceKernelModel{
 		providerModelSlug: "kernel-test",
 		responses: []model.Response{{
@@ -211,47 +169,29 @@ func TestToolWorkDefersRequeuedAsyncCallToNextClaim(t *testing.T) {
 					Name:  "list_processes",
 					Input: json.RawMessage(`{}`),
 				},
-				{
-					ID:    "call_sibling_after_requeue",
-					Name:  "list_processes",
-					Input: json.RawMessage(`{}`),
-				},
+				{ID: "call_sibling_after_requeue", Name: "list_processes", Input: json.RawMessage(`{}`)},
 			}),
 		}},
 	}
-	input := fixture.admitContentInputTurn(
-		t,
-		ctx,
-		agentID,
-		userID,
-		"exercise a preflight requeue",
-		fixture.Now.Add(time.Second),
-	)
+	input := fixture.admitContentInputTurn(t, ctx, agentID, userID, "exercise a preflight requeue",
+		fixture.Now.Add(time.Second))
 	executor := AgentExecutor{
 		Store:         fixture.Store,
 		ModelResolver: liveTestModelResolver(fixture.Store, modelClient),
 		Now:           func() time.Time { return fixture.Now.Add(2 * time.Second) },
 	}
-	if err := executor.ExecuteModelWork(ctx, input); err != nil {
-		t.Fatalf("persist tool work: %v", err)
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, input), "persist tool work")
 	work := nextToolWorkExecution(t, ctx, fixture, input)
 	coordinator := &requeueingToolWorkExecutor{
 		Executor:              tools.Executor{Store: fixture.Store},
 		requeueProviderCallID: "call_requeued_between_dispatch_and_reload",
 		dispatches:            make(map[string]int),
 	}
-	if err := executor.executeToolWork(ctx, work, coordinator); err != nil {
-		t.Fatalf("execute tool work: %v", err)
-	}
-	if got := coordinator.dispatches["call_requeued_between_dispatch_and_reload"]; got != 1 {
-		t.Fatalf("requeued tool dispatches = %d, want 1 in this claim", got)
-	}
-	if got := coordinator.dispatches["call_sibling_after_requeue"]; got != 1 {
-		t.Fatalf("sibling tool dispatches = %d, want 1", got)
-	}
+	require.NoError(t, executor.executeToolWork(ctx, work, coordinator), "execute tool work")
+	require.Equal(t, 1, coordinator.dispatches["call_requeued_between_dispatch_and_reload"], "requeued tool dispatches")
+	require.Equal(t, 1, coordinator.dispatches["call_sibling_after_requeue"], "sibling tool dispatches")
 	var requeuedState, siblingState string
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT
   max(call.state) FILTER (
     WHERE call.provider_call_id = 'call_requeued_between_dispatch_and_reload'
@@ -263,33 +203,12 @@ FROM tool_call_read_projection call
 WHERE call.project_id = $1
   AND call.agent_id = $2
   AND call.model_output_id = $3
-`, input.ProjectID, input.AgentID, work.ModelOutputID).Scan(
-		&requeuedState,
-		&siblingState,
-	); err != nil {
-		t.Fatalf("load tool call states: %v", err)
-	}
-	if requeuedState != "ready" {
-		t.Fatalf("requeued tool state = %q, want ready for the next claim", requeuedState)
-	}
-	if siblingState != "completed" {
-		t.Fatalf("sibling tool state = %q, want completed", siblingState)
-	}
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		input.ProjectID,
-		input.AgentID,
-		work.RuntimeLockID,
-	); err != nil {
-		t.Fatalf("release first tool-work claim: %v", err)
-	}
-	claim := claimNextAgentWorkForKernelTest(
-		t,
-		ctx,
-		fixture,
-		work.AgentID,
-		executionstore.AgentWorkTool,
-	)
+`, input.ProjectID, input.AgentID, work.ModelOutputID).Scan(&requeuedState, &siblingState), "load tool call states")
+	require.Equal(t, "ready", requeuedState, "requeued tool state")
+	require.Equal(t, "completed", siblingState, "sibling tool state")
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, input.ProjectID, input.AgentID,
+		work.RuntimeLockID), "release first tool-work claim")
+	claim := claimNextAgentWorkForKernelTest(t, ctx, fixture, work.AgentID, executionstore.AgentWorkTool)
 	if claim.ProjectID != work.ProjectID ||
 		claim.AgentID != work.AgentID ||
 		claim.Tool.TurnID != work.TurnID ||
@@ -310,51 +229,35 @@ WHERE call.project_id = $1
 		RuntimeLockID:      claim.RuntimeLock.ID,
 		Now:                work.Now.Add(2 * time.Second),
 	}
-	if err := executor.executeToolWork(ctx, nextWork, coordinator); err != nil {
-		t.Fatalf("execute next tool-work claim: %v", err)
-	}
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		nextWork.ProjectID,
-		nextWork.AgentID,
-		nextWork.RuntimeLockID,
-	); err != nil {
-		t.Fatalf("release second tool-work claim: %v", err)
-	}
-	if got := coordinator.dispatches["call_requeued_between_dispatch_and_reload"]; got != 2 {
-		t.Fatalf("requeued tool dispatches across claims = %d, want 2", got)
-	}
-	if got := coordinator.dispatches["call_sibling_after_requeue"]; got != 1 {
-		t.Fatalf("sibling tool dispatches across claims = %d, want 1", got)
-	}
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, executor.executeToolWork(ctx, nextWork, coordinator), "execute next tool-work claim")
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, nextWork.ProjectID, nextWork.AgentID,
+		nextWork.RuntimeLockID), "release second tool-work claim")
+	require.Equal(t, 2, coordinator.dispatches["call_requeued_between_dispatch_and_reload"],
+		"requeued tool dispatches across claims")
+	require.Equal(t, 1, coordinator.dispatches["call_sibling_after_requeue"], "sibling tool dispatches across claims")
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT call.state
 FROM tool_call_read_projection call
 WHERE call.project_id = $1
   AND call.agent_id = $2
   AND call.provider_call_id = 'call_requeued_between_dispatch_and_reload'
-`, input.ProjectID, input.AgentID).Scan(&requeuedState); err != nil {
-		t.Fatalf("load requeued tool after next claim: %v", err)
-	}
-	if requeuedState != "completed" {
-		t.Fatalf("requeued tool state after next claim = %q, want completed", requeuedState)
-	}
+`, input.ProjectID, input.AgentID).Scan(&requeuedState), "load requeued tool after next claim")
+	require.Equal(t, "completed", requeuedState, "requeued tool state after next claim")
 }
 
 func TestAgentExecutorStreamsTurnIDAndPreMintedToolCallIdentity(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ label, name string }{
 		{"unknown", "not_a_tool"}, {"empty", ""}, {"whitespace", " \t"},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
+			t.Parallel()
+
 			name := tc.name
 			ctx := context.Background()
 			fixture := newKernelFixture(t, ctx)
 			agentID, userID := fixture.createAgent(t, ctx, "openai/kernel-test", fixture.Now, "run_command")
-			toolCall := model.ToolCall{
-				ID:    "call_streamed_tool",
-				Name:  name,
-				Input: json.RawMessage(`{}`),
-			}
+			toolCall := model.ToolCall{ID: "call_streamed_tool", Name: name, Input: json.RawMessage(`{}`)}
 			modelClient := &sequenceKernelModel{
 				providerModelSlug: "kernel-test",
 				streamEvents: []model.StreamEvent{
@@ -383,14 +286,8 @@ func TestAgentExecutorStreamsTurnIDAndPreMintedToolCallIdentity(t *testing.T) {
 					},
 				},
 			}
-			turn := fixture.admitContentInputTurn(
-				t,
-				ctx,
-				agentID,
-				userID,
-				"exercise streamed tool identity",
-				fixture.Now.Add(time.Second),
-			)
+			turn := fixture.admitContentInputTurn(t, ctx, agentID, userID, "exercise streamed tool identity",
+				fixture.Now.Add(time.Second))
 			publisher := &capturingStreamPublisher{}
 			executor := AgentExecutor{
 				Store:           fixture.Store,
@@ -399,59 +296,37 @@ func TestAgentExecutorStreamsTurnIDAndPreMintedToolCallIdentity(t *testing.T) {
 				StreamPublisher: publisher,
 				Now:             func() time.Time { return fixture.Now.Add(2 * time.Second) },
 			}
-			if err := executor.ExecuteModelWork(ctx, turn); err != nil {
-				t.Fatalf("execute turn: %v", err)
-			}
+			require.NoError(t, executor.ExecuteModelWork(ctx, turn), "execute turn")
 
 			wantTurnID, err := publicid.Encode(publicid.KindAgentTurn, turn.TurnID)
-			if err != nil {
-				t.Fatalf("encode public turn id: %v", err)
-			}
+			require.NoError(t, err, "encode public turn id")
 			envelopes := publisher.envelopes(t)
-			if len(envelopes) == 0 {
-				t.Fatal("expected published stream delta envelopes")
-			}
+			require.NotEqual(t, 0, len(envelopes), "expected published stream delta envelopes")
 			var framePublicToolCallID string
 			for _, envelope := range envelopes {
-				if envelope.TurnID != wantTurnID {
-					t.Fatalf("envelope turn id = %q, want %q", envelope.TurnID, wantTurnID)
-				}
+				require.Equal(t, wantTurnID, envelope.TurnID, "envelope turn id")
 				if envelope.Event.Block != nil && envelope.Event.Block.Kind == model.StreamBlockToolUse {
 					framePublicToolCallID = envelope.Event.Block.ToolCallID
 					wantName := name
 					if strings.TrimSpace(wantName) == "" {
 						wantName = model.UnparseableToolCallName
 					}
-					if envelope.Event.Block.ToolName != wantName {
-						t.Fatalf("streamed tool name=%q want=%q", envelope.Event.Block.ToolName, wantName)
-					}
+					require.Equal(t, wantName, envelope.Event.Block.ToolName, "streamed tool name")
 				}
 			}
-			if framePublicToolCallID == "" {
-				t.Fatalf("no tool_use block_start frame published: %+v", envelopes)
-			}
+			require.NotEmpty(t, framePublicToolCallID, "no tool_use block_start frame published: %+v", envelopes)
 			frameToolCallID, err := publicid.Decode(publicid.KindToolCall, framePublicToolCallID)
-			if err != nil {
-				t.Fatalf("frame tool call id %q is not a public tool call id: %v", framePublicToolCallID, err)
-			}
+			require.NoError(t, err, "frame tool call id %q is not a public tool call id", framePublicToolCallID)
 			var matched int
-			if err := fixture.Pool.QueryRow(ctx, `
+			require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT count(*)
 FROM tool_call_read_projection
 WHERE project_id = $1
   AND agent_id = $2
   AND provider_call_id = $3
   AND id = $4
-`, kernelTestProjectID, agentID, toolCall.ID, frameToolCallID).Scan(&matched); err != nil {
-				t.Fatalf("count pre-minted tool call rows: %v", err)
-			}
-			if matched != 1 {
-				t.Fatalf(
-					"tool_calls rows with pre-minted id %s = %d, want 1",
-					frameToolCallID,
-					matched,
-				)
-			}
+`, kernelTestProjectID, agentID, toolCall.ID, frameToolCallID).Scan(&matched), "count pre-minted tool call rows")
+			require.Equal(t, 1, matched, "tool_calls rows with pre-minted id %s", frameToolCallID)
 			if strings.TrimSpace(name) == "" {
 				call, err := fixture.Store.Execution().GetToolCall(ctx, kernelTestProjectID, agentID, frameToolCallID)
 				if err != nil || call.State != executionstore.ToolCallStateCompleted ||
@@ -464,29 +339,24 @@ WHERE project_id = $1
 }
 
 func TestAgentExecutorCompletesInvalidToolCallsAndContinues(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name     string
 		toolCall model.ToolCall
 	}{
 		{
-			name: "unsupported",
-			toolCall: model.ToolCall{
-				ID:    "call_unsupported_tool",
-				Name:  "not_a_tool",
-				Input: json.RawMessage(`{}`),
-			},
+			name:     "unsupported",
+			toolCall: model.ToolCall{ID: "call_unsupported_tool", Name: "not_a_tool", Input: json.RawMessage(`{}`)},
 		},
 		{
-			name: "malformed",
-			toolCall: model.ToolCall{
-				ID:    "call_malformed_tool",
-				Name:  "run_command",
-				Input: json.RawMessage(`{}`),
-			},
+			name:     "malformed",
+			toolCall: model.ToolCall{ID: "call_malformed_tool", Name: "run_command", Input: json.RawMessage(`{}`)},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
 			ctx := context.Background()
 			fixture := newKernelFixture(t, ctx)
 			agentID, userID := fixture.createAgent(t, ctx, "openai/kernel-test", fixture.Now, "run_command")
@@ -505,34 +375,22 @@ func TestAgentExecutorCompletesInvalidToolCallsAndContinues(t *testing.T) {
 					},
 				},
 			}
-			turn := fixture.admitContentInputTurn(
-				t,
-				ctx,
-				agentID,
-				userID,
-				"exercise "+tt.name+" tool call",
-				fixture.Now.Add(time.Second),
-			)
+			turn := fixture.admitContentInputTurn(t, ctx, agentID, userID, "exercise "+tt.name+" tool call",
+				fixture.Now.Add(time.Second))
 			executor := AgentExecutor{
 				Store:         fixture.Store,
 				ModelResolver: liveTestModelResolver(fixture.Store, modelClient),
 				ToolExecutor:  tools.Executor{Store: fixture.Store},
 				Now:           func() time.Time { return fixture.Now.Add(2 * time.Second) },
 			}
-			if err := executor.ExecuteModelWork(ctx, turn); err != nil {
-				t.Fatalf("execute turn: %v", err)
-			}
+			require.NoError(t, executor.ExecuteModelWork(ctx, turn), "execute turn")
 			scope := executeNextToolWork(t, ctx, fixture, executor, turn)
 			<-scope.Done()
-			if err := scope.Err(); err != nil {
-				t.Fatalf("execute invalid tool work: %v", err)
-			}
+			require.NoError(t, scope.Err(), "execute invalid tool work")
 			executeNextModelWork(t, ctx, fixture, executor, turn)
-			if modelClient.preparedCount() != 2 {
-				t.Fatalf("prepared %d requests, want invalid tool call plus continuation", modelClient.preparedCount())
-			}
+			require.Equal(t, 2, modelClient.preparedCount(), "prepared")
 			var resultEvents int
-			if err := fixture.Pool.QueryRow(ctx, `
+			require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT count(*)
 FROM tool_call_read_projection call
 JOIN tool_call_results result
@@ -552,14 +410,10 @@ WHERE call.project_id = $1
 	  AND result.outcome = 'failed'
 	  AND coalesce(block.structured_data->>'error', '') <> ''
 	  AND event.event_kind = 'tool_result'
-`, kernelTestProjectID, agentID, tt.toolCall.ID).Scan(&resultEvents); err != nil {
-				t.Fatalf("count invalid tool result events: %v", err)
-			}
-			if resultEvents != 1 {
-				t.Fatalf("invalid tool result events = %d, want 1", resultEvents)
-			}
+`, kernelTestProjectID, agentID, tt.toolCall.ID).Scan(&resultEvents), "count invalid tool result events")
+			require.Equal(t, 1, resultEvents, "invalid tool result events")
 			var finalOutputs int
-			if err := fixture.Pool.QueryRow(ctx, `
+			require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT count(*)
 FROM agent_events event
 JOIN content_blocks block
@@ -571,48 +425,32 @@ WHERE agent.project_id = $1
   AND event.event_kind = 'model_output'
   AND block.block_kind = 'text'
   AND block.text_content = $3
-`, kernelTestProjectID, agentID, tt.name+" tool result continued").Scan(&finalOutputs); err != nil {
-				t.Fatalf("count final output: %v", err)
-			}
-			if finalOutputs != 1 {
-				t.Fatalf("final outputs = %d, want 1", finalOutputs)
-			}
+`, kernelTestProjectID, agentID, tt.name+" tool result continued").Scan(&finalOutputs), "count final output")
+			require.Equal(t, 1, finalOutputs, "final outputs")
 		})
 	}
 }
 
 func TestAgentExecutorUsesConfigChangedDuringInFlightModelCallForNextRound(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	agentID, userID := fixture.createAgent(t, ctx, "openai/kernel-test", fixture.Now)
-	configManager, err := storagetest.CreateVerifiedUser(
-		ctx,
-		fixture.Pool,
-		storagetest.CreateVerifiedUserInput{
-			Email:       "kernel-config-manager@example.com",
-			DisplayName: "Kernel Config Manager",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create config manager: %v", err)
-	}
-	if _, err := fixture.Store.Identity().AddOrgMembership(
-		ctx,
-		identitystore.AddOrgMembershipInput{OrgID: kernelTestOrgID, UserID: configManager.ID, Role: "member"},
-	); err != nil {
-		t.Fatalf("add config manager org membership: %v", err)
-	}
-	if _, err := fixture.Store.Identity().AddProjectMembership(
-		ctx,
-		identitystore.AddProjectMembershipInput{
-			OrgID:     kernelTestOrgID,
-			ProjectID: kernelTestProjectID,
-			UserID:    configManager.ID,
-			Role:      "developer",
-		},
-	); err != nil {
-		t.Fatalf("add config manager project membership: %v", err)
-	}
+	configManager, err := storagetest.CreateVerifiedUser(ctx, fixture.Pool, storagetest.CreateVerifiedUserInput{
+		Email:       "kernel-config-manager@example.com",
+		DisplayName: "Kernel Config Manager",
+	})
+	require.NoError(t, err, "create config manager")
+	_, err = fixture.Store.Identity().AddOrgMembership(ctx,
+		identitystore.AddOrgMembershipInput{OrgID: kernelTestOrgID, UserID: configManager.ID, Role: "member"})
+	require.NoError(t, err, "add config manager org membership")
+	_, err = fixture.Store.Identity().AddProjectMembership(ctx, identitystore.AddProjectMembershipInput{
+		OrgID:     kernelTestOrgID,
+		ProjectID: kernelTestProjectID,
+		UserID:    configManager.ID,
+		Role:      "developer",
+	})
+	require.NoError(t, err, "add config manager project membership")
 	nextConfig := fixture.kernelAgentConfigInput(t, ctx, "Kernel Test", "kernel-test-next")
 	currentConfig := fixture.currentAgentConfig(t, ctx, agentID)
 	currentRevisionID := currentRevisionIDForKernelConfig(t, ctx, fixture.Store, currentConfig)
@@ -658,60 +496,38 @@ func TestAgentExecutorUsesConfigChangedDuringInFlightModelCallForNextRound(t *te
 			},
 		},
 	}
-	turn := fixture.admitContentInputTurn(
-		t,
-		ctx,
-		agentID,
-		userID,
-		"change config while first model call is in flight",
-		fixture.Now.Add(time.Second),
-	)
+	turn := fixture.admitContentInputTurn(t, ctx, agentID, userID, "change config while first model call is in flight",
+		fixture.Now.Add(time.Second))
 	executor := AgentExecutor{
 		Store: fixture.Store,
 		ModelResolver: staticTestModelResolver{Clients: []model.ResolvedClient{
-			{
-				Client:                    firstModel,
-				ConfiguredModelRevisionID: currentRevisionID.String(),
-			},
+			{Client: firstModel, ConfiguredModelRevisionID: currentRevisionID.String()},
 			{Client: secondModel, ConfiguredModelRevisionID: nextRevisionID.String()},
 		}},
 		ToolExecutor: tools.Executor{Store: fixture.Store},
 		Now:          func() time.Time { return fixture.Now.Add(2 * time.Second) },
 	}
 	if err := executor.ExecuteModelWork(ctx, turn); err != nil {
-		if changeErr != nil {
-			t.Fatalf("change config from in-flight hook: %v", changeErr)
-		}
+		require.NoError(t, changeErr, "change config from in-flight hook")
 		t.Fatalf("execute turn: %v", err)
 	}
 	scope := executeNextToolWork(t, ctx, fixture, executor, turn)
 	<-scope.Done()
-	if err := scope.Err(); err != nil {
-		t.Fatalf("execute unsupported tool work: %v", err)
-	}
+	require.NoError(t, scope.Err(), "execute unsupported tool work")
 	var unsupportedToolType string
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT type
 FROM tool_call_read_projection
 WHERE project_id = $1
   AND agent_id = $2
   AND provider_call_id = 'call_inflight_config_unsupported'
-`, kernelTestProjectID, agentID).Scan(&unsupportedToolType); err != nil {
-		t.Fatalf("load unsupported mcp tool call: %v", err)
-	}
-	if unsupportedToolType != toolcatalog.ToolTypeMCP {
-		t.Fatalf("unsupported mcp tool type = %q, want %q", unsupportedToolType, toolcatalog.ToolTypeMCP)
-	}
+`, kernelTestProjectID, agentID).Scan(&unsupportedToolType), "load unsupported mcp tool call")
+	require.Equal(t, toolcatalog.ToolTypeMCP, unsupportedToolType, "unsupported mcp tool type")
 	executeNextModelWork(t, ctx, fixture, executor, turn)
-	if changeErr != nil {
-		t.Fatalf("change config from in-flight hook: %v", changeErr)
-	}
-	if !changed {
-		t.Fatal("model hook did not change the agent config")
-	}
-	if firstModel.preparedCount() != 1 || secondModel.preparedCount() != 1 {
-		t.Fatalf("prepared counts first=%d second=%d, want 1/1", firstModel.preparedCount(), secondModel.preparedCount())
-	}
+	require.NoError(t, changeErr, "change config from in-flight hook")
+	require.True(t, changed, "model hook did not change the agent config")
+	require.Equal(t, 1, firstModel.preparedCount(), "first model prepared count")
+	require.Equal(t, 1, secondModel.preparedCount(), "second model prepared count")
 	rows, err := fixture.Pool.Query(ctx, `
 	SELECT context.input_event_sequence, provider_config.api_format, revision.provider_model_slug, context.agent_config_id
 	FROM model_call_contexts context
@@ -725,9 +541,7 @@ WHERE project_id = $1
   AND context.agent_id = $2
 ORDER BY context.input_event_sequence, context.attempt_number
 `, kernelTestProjectID, agentID)
-	if err != nil {
-		t.Fatalf("query model contexts: %v", err)
-	}
+	require.NoError(t, err, "query model contexts")
 	defer rows.Close()
 	type contextConfig struct {
 		sequence          int64
@@ -738,17 +552,12 @@ ORDER BY context.input_event_sequence, context.attempt_number
 	var contexts []contextConfig
 	for rows.Next() {
 		var row contextConfig
-		if err := rows.Scan(&row.sequence, &row.apiFormat, &row.providerModelSlug, &row.configID); err != nil {
-			t.Fatalf("scan model context: %v", err)
-		}
+		require.NoError(t, rows.Scan(&row.sequence, &row.apiFormat, &row.providerModelSlug, &row.configID),
+			"scan model context")
 		contexts = append(contexts, row)
 	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate model contexts: %v", err)
-	}
-	if len(contexts) != 2 {
-		t.Fatalf("model contexts = %+v, want two rounds", contexts)
-	}
+	require.NoError(t, rows.Err(), "iterate model contexts")
+	require.Len(t, contexts, 2, "model contexts")
 	if contexts[0].sequence >= contexts[1].sequence || contexts[0].apiFormat != "openai-responses" ||
 		contexts[0].providerModelSlug != "kernel-test" {
 		t.Fatalf("first model context = %+v, want launch config provider model slug", contexts[0])
@@ -764,7 +573,7 @@ ORDER BY context.input_event_sequence, context.attempt_number
 		t.Fatalf("second model context config = %+v, want changed config %s", contexts[1], changeResult.AgentConfig.ID)
 	}
 	var finalOutputs int
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT count(*)
 FROM agent_events event
 JOIN content_blocks block
@@ -776,12 +585,8 @@ WHERE agent.project_id = $1
   AND event.event_kind = 'model_output'
   AND block.block_kind = 'text'
   AND block.text_content = 'continued with changed config'
-`, kernelTestProjectID, agentID).Scan(&finalOutputs); err != nil {
-		t.Fatalf("count changed-config final output: %v", err)
-	}
-	if finalOutputs != 1 {
-		t.Fatalf("changed-config final outputs = %d, want 1", finalOutputs)
-	}
+`, kernelTestProjectID, agentID).Scan(&finalOutputs), "count changed-config final output")
+	require.Equal(t, 1, finalOutputs, "changed-config final outputs")
 }
 
 func (f kernelFixture) kernelAgentConfigInput(
@@ -805,6 +610,7 @@ func (f kernelFixture) kernelAgentConfigInput(
 }
 
 func TestAgentExecutorBlocksForCustomToolAndContinuesAfterResult(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	sourceYAML := `instruction: Use the custom tool when needed.
@@ -846,18 +652,14 @@ tools:
 		CompiledDefinition:      json.RawMessage(compiled.CanonicalJSON),
 		EffectiveDefinitionHash: compiled.Hash,
 	})
-	if err != nil {
-		t.Fatalf("create custom tool config: %v", err)
-	}
+	require.NoError(t, err, "create custom tool config")
 	agent, err := fixture.Store.Execution().CreateAgentProfile(ctx, executionstore.CreateAgentProfileInput{
 		ProjectID:       kernelTestProjectID,
 		Name:            "Kernel Custom Tool Test",
 		CurrentConfigID: config.ID,
 		IdempotencyKey:  "kernel-custom-tool-agent",
 	})
-	if err != nil {
-		t.Fatalf("create custom tool agent: %v", err)
-	}
+	require.NoError(t, err, "create custom tool agent")
 	launch, err := fixture.Store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
 		ProjectID:      kernelTestProjectID,
 		ProfileID:      agent.ID,
@@ -865,9 +667,7 @@ tools:
 		LaunchedBy:     kernelTestUserPrincipal(kernelTestUserID),
 		IdempotencyKey: "kernel-custom-tool-launch",
 	})
-	if err != nil {
-		t.Fatalf("launch agent: %v", err)
-	}
+	require.NoError(t, err, "launch agent")
 	runtimeAgent := launch.Agent
 	modelClient := &sequenceKernelModel{
 		providerModelSlug: "kernel-test",
@@ -881,16 +681,8 @@ tools:
 						Name:  "lookup_customer",
 						Input: json.RawMessage(`{"email":"ada@example.com"}`),
 					},
-					{
-						ID:    "call_notify_sales",
-						Name:  "notify_sales",
-						Input: json.RawMessage(`{}`),
-					},
-					{
-						ID:    "call_run_command",
-						Name:  "run_command",
-						Input: json.RawMessage(`{}`),
-					},
+					{ID: "call_notify_sales", Name: "notify_sales", Input: json.RawMessage(`{}`)},
+					{ID: "call_run_command", Name: "run_command", Input: json.RawMessage(`{}`)},
 				}),
 			},
 			{
@@ -900,78 +692,43 @@ tools:
 			},
 		},
 	}
-	turn := fixture.admitContentInputTurn(
-		t,
-		ctx,
-		runtimeAgent.ID,
-		kernelTestUserID,
-		"look up Ada",
-		fixture.Now.Add(time.Second),
-	)
+	turn := fixture.admitContentInputTurn(t, ctx, runtimeAgent.ID, kernelTestUserID, "look up Ada",
+		fixture.Now.Add(time.Second))
 	executor := AgentExecutor{
 		Store:         fixture.Store,
 		ModelResolver: liveTestModelResolver(fixture.Store, modelClient),
 		ToolExecutor:  tools.Executor{Store: fixture.Store},
 		Now:           func() time.Time { return fixture.Now.Add(2 * time.Second) },
 	}
-	if err := executor.ExecuteModelWork(ctx, turn); err != nil {
-		t.Fatalf("persist custom tool output: %v", err)
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, turn), "persist custom tool output")
 	scope := executeNextToolWork(t, ctx, fixture, executor, turn)
 	<-scope.Done()
-	if err := scope.Err(); err != nil {
-		t.Fatalf("execute custom tool work: %v", err)
-	}
+	require.NoError(t, scope.Err(), "execute custom tool work")
 	var callID uuid.UUID
 	var callName, callType, callState string
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT call.id, call.name, call.type, call.state
 FROM tool_call_read_projection call
 WHERE call.project_id = $1
   AND call.agent_id = $2
   AND call.provider_call_id = 'call_lookup_customer'
-	`, kernelTestProjectID, runtimeAgent.ID).Scan(
-		&callID,
-		&callName,
-		&callType,
-		&callState,
-	); err != nil {
-		t.Fatalf("load custom tool call: %v", err)
-	}
-	if callName != "lookup_customer" || callType != toolcatalog.ToolTypeCustom ||
-		callState != string(executionstore.ToolCallStateAwaitingPermission) {
-		t.Fatalf(
-			"custom call name=%q type=%q state=%q",
-			callName,
-			callType,
-			callState,
-		)
-	}
+	`, kernelTestProjectID, runtimeAgent.ID).Scan(&callID, &callName, &callType, &callState), "load custom tool call")
+	require.Equal(t, "lookup_customer", callName, "custom call name")
+	require.Equal(t, toolcatalog.ToolTypeCustom, callType, "custom call type")
+	require.Equal(t, string(executionstore.ToolCallStateAwaitingPermission), callState, "custom call state")
 	var fallbackCallID uuid.UUID
 	var fallbackName, fallbackType, fallbackState string
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT call.id, call.name, call.type, call.state
 FROM tool_call_read_projection call
 WHERE call.project_id = $1
   AND call.agent_id = $2
   AND call.provider_call_id = 'call_notify_sales'
-	`, kernelTestProjectID, runtimeAgent.ID).Scan(
-		&fallbackCallID,
-		&fallbackName,
-		&fallbackType,
-		&fallbackState,
-	); err != nil {
-		t.Fatalf("load fallback custom tool call: %v", err)
-	}
-	if fallbackName != "notify_sales" || fallbackType != toolcatalog.ToolTypeCustom ||
-		fallbackState != string(executionstore.ToolCallStateReady) {
-		t.Fatalf(
-			"fallback custom call name=%q type=%q state=%q",
-			fallbackName,
-			fallbackType,
-			fallbackState,
-		)
-	}
+	`, kernelTestProjectID, runtimeAgent.ID).Scan(&fallbackCallID, &fallbackName, &fallbackType,
+		&fallbackState), "load fallback custom tool call")
+	require.Equal(t, "notify_sales", fallbackName, "fallback custom call name")
+	require.Equal(t, toolcatalog.ToolTypeCustom, fallbackType, "fallback custom call type")
+	require.Equal(t, string(executionstore.ToolCallStateReady), fallbackState, "fallback custom call state")
 	var builtInOrdinal int
 	var builtInState string
 	if err := fixture.Pool.QueryRow(ctx, `
@@ -986,27 +743,15 @@ WHERE call.project_id = $1
 	`, kernelTestProjectID, runtimeAgent.ID).Scan(&builtInOrdinal, &builtInState); err != nil {
 		t.Fatalf("load built-in tool call after custom call: %v", err)
 	}
-	if builtInOrdinal != 2 || builtInState != "completed" {
-		t.Fatalf("built-in call ordinal=%d state=%q, want ordinal 2 and completed", builtInOrdinal, builtInState)
-	}
-	interaction, found, err := fixture.Store.Execution().GetAgentInteractionByToolCallKind(
-		ctx,
-		kernelTestProjectID,
-		runtimeAgent.ID,
-		callID,
-		"permission",
-	)
-	if err != nil {
-		t.Fatalf("load custom tool permission interaction: %v", err)
-	}
-	if !found {
-		t.Fatal("custom tool permission interaction was not created")
-	}
+	require.Equal(t, 2, builtInOrdinal, "built-in call ordinal")
+	require.Equal(t, "completed", builtInState, "built-in call state")
+	interaction, found, err := fixture.Store.Execution().GetAgentInteractionByToolCallKind(ctx, kernelTestProjectID,
+		runtimeAgent.ID, callID, "permission")
+	require.NoError(t, err, "load custom tool permission interaction")
+	require.True(t, found, "custom tool permission interaction was not created")
 	resolvedBy, err := executionstore.OmnaraActorParams(kernelTestOrgID, kernelTestUserPrincipal(kernelTestUserID))
-	if err != nil {
-		t.Fatalf("omnara actor params: %v", err)
-	}
-	if _, err := fixture.Store.Execution().ResolveAgentInteraction(ctx, executionstore.ResolveAgentInteractionInput{
+	require.NoError(t, err, "omnara actor params")
+	_, err = fixture.Store.Execution().ResolveAgentInteraction(ctx, executionstore.ResolveAgentInteractionInput{
 		ProjectID: kernelTestProjectID,
 		AgentID:   runtimeAgent.ID,
 		ID:        interaction.ID,
@@ -1014,60 +759,36 @@ WHERE call.project_id = $1
 			OptionIndices: []int{toolpermission.AllowOptionIndex},
 		}}},
 		Actor: resolvedBy,
-	}); err != nil {
-		t.Fatalf("allow custom tool: %v", err)
-	}
-	allowedCall, err := fixture.Store.Execution().GetToolCall(
-		ctx,
-		kernelTestProjectID,
-		runtimeAgent.ID,
-		callID,
-	)
-	if err != nil {
-		t.Fatalf("load allowed custom tool call: %v", err)
-	}
-	if allowedCall.State != executionstore.ToolCallStateReady {
-		t.Fatalf(
-			"allowed custom call state=%q, want ready",
-			allowedCall.State,
-		)
-	}
-	fallbackCall, err := fixture.Store.Execution().GetToolCall(
-		ctx,
-		kernelTestProjectID,
-		runtimeAgent.ID,
-		fallbackCallID,
-	)
-	if err != nil {
-		t.Fatalf("load activated fallback custom tool call: %v", err)
-	}
-	if fallbackCall.State != executionstore.ToolCallStateReady {
-		t.Fatalf("fallback custom tool call = %+v, want ready", fallbackCall)
-	}
-	if _, err := fixture.Store.Execution().CompleteCustomToolCall(ctx, executionstore.CompleteCustomToolCallInput{
+	})
+	require.NoError(t, err, "allow custom tool")
+	allowedCall, err := fixture.Store.Execution().GetToolCall(ctx, kernelTestProjectID, runtimeAgent.ID, callID)
+	require.NoError(t, err, "load allowed custom tool call")
+	require.Equal(t, executionstore.ToolCallStateReady, allowedCall.State, "allowed custom call state")
+	fallbackCall, err := fixture.Store.Execution().GetToolCall(ctx, kernelTestProjectID, runtimeAgent.ID,
+		fallbackCallID)
+	require.NoError(t, err, "load activated fallback custom tool call")
+	require.Equal(t, executionstore.ToolCallStateReady, fallbackCall.State, "fallback custom tool call = %+v, want ready",
+		fallbackCall)
+	_, err = fixture.Store.Execution().CompleteCustomToolCall(ctx, executionstore.CompleteCustomToolCallInput{
 		ProjectID:     kernelTestProjectID,
 		AgentID:       runtimeAgent.ID,
 		ID:            callID,
 		Outcome:       executionstore.ToolResultOutcomeSucceeded,
 		ContentBlocks: json.RawMessage(`[{"type":"text","text":"Customer found."}]`),
-	}); err != nil {
-		t.Fatalf("complete custom tool call: %v", err)
-	}
-	if _, err := fixture.Store.Execution().CompleteCustomToolCall(ctx, executionstore.CompleteCustomToolCallInput{
+	})
+	require.NoError(t, err, "complete custom tool call")
+	_, err = fixture.Store.Execution().CompleteCustomToolCall(ctx, executionstore.CompleteCustomToolCallInput{
 		ProjectID:     kernelTestProjectID,
 		AgentID:       runtimeAgent.ID,
 		ID:            fallbackCallID,
 		Outcome:       executionstore.ToolResultOutcomeSucceeded,
 		ContentBlocks: json.RawMessage(`[{"type":"text","text":"Sales notified."}]`),
-	}); err != nil {
-		t.Fatalf("complete fallback custom tool call: %v", err)
-	}
+	})
+	require.NoError(t, err, "complete fallback custom tool call")
 	executeNextModelWork(t, ctx, fixture, executor, turn)
-	if modelClient.preparedCount() != 2 {
-		t.Fatalf("prepared %d requests, want initial custom call plus continuation", modelClient.preparedCount())
-	}
+	require.Equal(t, 2, modelClient.preparedCount(), "prepared")
 	var finalOutputs int
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT count(*)
 FROM agent_events event
 JOIN content_blocks block
@@ -1079,15 +800,12 @@ WHERE agent.project_id = $1
   AND event.event_kind = 'model_output'
   AND block.block_kind = 'text'
   AND block.text_content = 'customer lookup finished'
-	`, kernelTestProjectID, runtimeAgent.ID).Scan(&finalOutputs); err != nil {
-		t.Fatalf("count final output: %v", err)
-	}
-	if finalOutputs != 1 {
-		t.Fatalf("final outputs = %d, want 1", finalOutputs)
-	}
+	`, kernelTestProjectID, runtimeAgent.ID).Scan(&finalOutputs), "count final output")
+	require.Equal(t, 1, finalOutputs, "final outputs")
 }
 
 func TestAgentExecutorPersistsInterleavedToolCallOrdinals(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	agentID, userID := fixture.createAgent(t, ctx, "openai/kernel-test", fixture.Now, "run_command")
@@ -1123,23 +841,15 @@ func TestAgentExecutorPersistsInterleavedToolCallOrdinals(t *testing.T) {
 			},
 		},
 	}
-	turn := fixture.admitContentInputTurn(
-		t,
-		ctx,
-		agentID,
-		userID,
-		"exercise interleaved tool ordinals",
-		fixture.Now.Add(time.Second),
-	)
+	turn := fixture.admitContentInputTurn(t, ctx, agentID, userID, "exercise interleaved tool ordinals",
+		fixture.Now.Add(time.Second))
 	executor := AgentExecutor{
 		Store:         fixture.Store,
 		ModelResolver: liveTestModelResolver(fixture.Store, modelClient),
 		ToolExecutor:  tools.Executor{Store: fixture.Store},
 		Now:           func() time.Time { return fixture.Now.Add(2 * time.Second) },
 	}
-	if err := executor.ExecuteModelWork(ctx, turn); err != nil {
-		t.Fatalf("execute interleaved turn: %v", err)
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, turn), "execute interleaved turn")
 	rows, err := fixture.Pool.Query(ctx, `
 SELECT block.ordinal, block.block_kind, coalesce(block.text_content, ''), coalesce(call.provider_call_id, '')
 FROM agent_events event
@@ -1155,9 +865,7 @@ WHERE agent.project_id = $1
   AND event.event_kind = 'model_output'
 ORDER BY block.ordinal ASC
 `, kernelTestProjectID, agentID)
-	if err != nil {
-		t.Fatalf("query interleaved blocks: %v", err)
-	}
+	require.NoError(t, err, "query interleaved blocks")
 	defer rows.Close()
 	type blockRow struct {
 		Ordinal        int32
@@ -1168,23 +876,17 @@ ORDER BY block.ordinal ASC
 	var got []blockRow
 	for rows.Next() {
 		var b blockRow
-		if err := rows.Scan(&b.Ordinal, &b.BlockKind, &b.TextContent, &b.ProviderCallID); err != nil {
-			t.Fatalf("scan interleaved block: %v", err)
-		}
+		require.NoError(t, rows.Scan(&b.Ordinal, &b.BlockKind, &b.TextContent, &b.ProviderCallID), "scan interleaved block")
 		got = append(got, b)
 	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate interleaved blocks: %v", err)
-	}
+	require.NoError(t, rows.Err(), "iterate interleaved blocks")
 	want := []blockRow{
 		{Ordinal: 0, BlockKind: "text", TextContent: "thinking before first call"},
 		{Ordinal: 1, BlockKind: "tool_call", ProviderCallID: firstCallID},
 		{Ordinal: 2, BlockKind: "text", TextContent: "thinking between calls"},
 		{Ordinal: 3, BlockKind: "tool_call", ProviderCallID: secondCallID},
 	}
-	if len(got) != len(want) {
-		t.Fatalf("interleaved blocks = %+v, want %+v", got, want)
-	}
+	require.Len(t, got, len(want), "interleaved blocks want %+v", want)
 	for i := range want {
 		if got[i] != want[i] {
 			t.Fatalf("block[%d] = %+v, want %+v", i, got[i], want[i])

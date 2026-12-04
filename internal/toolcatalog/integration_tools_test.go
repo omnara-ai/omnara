@@ -171,11 +171,7 @@ func TestReviewCommentSelectsImmediateOrPendingPublication(t *testing.T) {
 	for _, selector := range []struct {
 		value string
 		valid bool
-	}{
-		{`,"commit_id":"abc"`, true},
-		{`,"review_id":42`, true},
-		{`,"review_id":0`, false},
-	} {
+	}{{`,"commit_id":"abc"`, true}, {`,"review_id":42`, true}, {`,"review_id":0`, false}} {
 		input := `{"body":"Finding","path":"a.go","line":7,"side":"RIGHT"` + selector.value + `}`
 		err := jsonschema.Validate(entry.InputSchema, []byte(input))
 		if selector.valid {

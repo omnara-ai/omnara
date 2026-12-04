@@ -70,8 +70,7 @@ func TestOutputLimitKeepsMixedCallsAndReasoning(t *testing.T) {
 				}
 				prepared, err := (Client{
 					ModelProviderConfigID: testModelProviderConfigID, EndpointPath: testEndpointPath, ProviderModelSlug: "gpt-test",
-				}).Prepare(
-					context.Background(), model.PrepareInput{Context: bundle})
+				}).Prepare(context.Background(), model.PrepareInput{Context: bundle})
 				require.NoError(t, err)
 				var request struct {
 					Input []json.RawMessage `json:"input"`

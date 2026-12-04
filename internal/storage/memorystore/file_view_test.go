@@ -15,26 +15,21 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/internal/memoryops"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/testutil/testfs"
+	"github.com/stretchr/testify/require"
 )
 
 func TestGlobFilesystem(t *testing.T) {
 	base := testfs.TempDir(t)
 	root, err := os.OpenRoot(base)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer func() { _ = root.Close() }()
 	names := []string{
 		".hidden.md", "root.md", "dir/deep/note.md", "dir/a.txt", "[x]{y}.md", "noise/a", "noise/b", "noise/a.txt/note.txt",
 	}
 	for _, name := range names {
 		full := filepath.Join(base, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(full, []byte(name), 0600); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.MkdirAll(filepath.Dir(full), 0700))
+		require.NoError(t, os.WriteFile(full, []byte(name), 0600))
 	}
 	for _, test := range []struct {
 		pattern string
@@ -61,13 +56,9 @@ func TestGlobFilesystem(t *testing.T) {
 				got = append(got, name)
 				return nil
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			slices.Sort(got)
-			if !slices.Equal(got, test.want) {
-				t.Fatalf("got %v want %v", got, test.want)
-			}
+			require.True(t, slices.Equal(got, test.want), "got %v want %v", got, test.want)
 		})
 	}
 	remaining := 0
@@ -78,20 +69,13 @@ func TestGlobFilesystem(t *testing.T) {
 			t.Fatalf("open %s: file=%v error=%v", name, file, err)
 		}
 	}
-	if err := globFiles(
-		t.Context(), filesystem, "dir/deep/note.md", func(string, fs.DirEntry) error { return nil },
-	); err != nil {
-		t.Fatalf("literal path walked tree: %v", err)
-	}
+	require.NoError(t, globFiles(t.Context(), filesystem, "dir/deep/note.md",
+		func(string, fs.DirEntry) error { return nil }), "literal path walked tree")
 	remaining = 2
-	if err := globFiles(
-		t.Context(), filesystem, "**/*.absent", func(string, fs.DirEntry) error {
-			t.Fatal("unexpected match")
-			return nil
-		},
-	); !errors.Is(err, ErrFileTraversalLimit) {
-		t.Fatalf("nonmatching traversal did not stop: %v", err)
-	}
+	require.ErrorIs(t, globFiles(t.Context(), filesystem, "**/*.absent", func(string, fs.DirEntry) error {
+		t.Fatal("unexpected match")
+		return nil
+	}), ErrFileTraversalLimit, "nonmatching traversal did not stop")
 	remaining = 2
 	if entries, err := filesystem.ReadDir("."); err != nil || len(entries) <= 2 || remaining >= 0 {
 		t.Fatalf("did not read a directory past the budget whole: %v, %v, remaining=%d", entries, err, remaining)
@@ -105,36 +89,25 @@ func TestGlobFilesystem(t *testing.T) {
 	if entries, err := skipping.ReadDir("."); len(entries) == 0 || err != nil || remaining != 0 {
 		t.Fatalf("charged reads before the offset: %v, %v, remaining=%d", entries, err, remaining)
 	}
-	if err := os.Symlink("dir", filepath.Join(base, "link")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(testfs.TempDir(t), filepath.Join(base, "escape")); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Symlink("dir", filepath.Join(base, "link")))
+	require.NoError(t, os.Symlink(testfs.TempDir(t), filepath.Join(base, "escape")))
 	for _, pattern := range []string{"link/deep/*", "escape/**"} {
 		remaining = 100
 		err := globFiles(t.Context(), filesystem, pattern, func(string, fs.DirEntry) error { return nil })
-		if !errors.Is(err, storeerr.ErrConflict) {
-			t.Fatalf("symlink prefix %s: %v", pattern, err)
-		}
+		require.ErrorIs(t, err, storeerr.ErrConflict, "symlink prefix %s: %v", pattern, err)
 	}
 	remaining = 100
 	err = globFiles(t.Context(), filesystem, "**", func(name string, _ fs.DirEntry) error {
-		if strings.HasPrefix(name, "link") || strings.HasPrefix(name, "escape") {
-			t.Fatalf("followed symlink %s", name)
-		}
+		require.False(t, strings.HasPrefix(name, "link"), "followed symlink %s", name)
+		require.False(t, strings.HasPrefix(name, "escape"), "followed symlink %s", name)
 		return nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 }
 
 func TestStoreFilesystem(t *testing.T) {
 	files, err := memoryops.OpenFilesystem(testfs.TempDir(t))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer func() { _ = files.Close() }()
 	remaining := 10000
 	orgID, projectID := uuid.New(), uuid.New()
@@ -151,17 +124,11 @@ func TestStoreFilesystem(t *testing.T) {
 			continue
 		}
 		ref, err := memoryops.NewStoreRef(orgID, projectID, store.ID, name)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		for _, path := range []string{"note.md", "nested/note.md"} {
 			staged, err := files.Stage(ref, []byte(name))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := files.Publish(t.Context(), ref, nil, path, staged); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
+			require.NoError(t, files.Publish(t.Context(), ref, nil, path, staged))
 			expected = append(expected, "memory/"+name+"/"+path)
 		}
 	}
@@ -172,9 +139,7 @@ func TestStoreFilesystem(t *testing.T) {
 	if _, err := fs.Stat(&view, "memory/a"); err != nil || view.root != nil {
 		t.Fatalf("store metadata opened files: %v", err)
 	}
-	if err := fstest.TestFS(&view, expected...); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, fstest.TestFS(&view, expected...))
 	for _, pattern := range []string{"/memory/*/**/*.md", "/**/**/*.md", "/**/*/*.md"} {
 		remaining = 100
 		var paths []string
@@ -206,22 +171,15 @@ func TestStoreFilesystem(t *testing.T) {
 			}
 			return nil
 		})
-		if err != nil || !slices.Equal(walked, wantOrder) {
-			t.Fatalf("traversal order: %v, %v", walked, err)
-		}
+		require.NoError(t, err, "traversal order: %v", walked)
+		require.True(t, slices.Equal(walked, wantOrder), "traversal order: %v", walked)
 	}
 	remaining = 100
 	root, err := view.openStore(view.stores[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := root.Symlink(testfs.TempDir(t), "escape"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := fs.ReadDir(&view, "memory/a/escape"); !errors.Is(err, storeerr.ErrConflict) {
-		t.Fatalf("followed symlink: %v", err)
-	}
-	if _, err := view.Open("memory/unattached/note.md"); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("opened unattached store: %v", err)
-	}
+	require.NoError(t, err)
+	require.NoError(t, root.Symlink(testfs.TempDir(t), "escape"))
+	_, err = fs.ReadDir(&view, "memory/a/escape")
+	require.ErrorIs(t, err, storeerr.ErrConflict, "followed symlink")
+	_, err = view.Open("memory/unattached/note.md")
+	require.ErrorIs(t, err, fs.ErrNotExist, "opened unattached store")
 }

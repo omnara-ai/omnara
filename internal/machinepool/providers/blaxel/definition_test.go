@@ -8,6 +8,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/daemonprotocol"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/stretchr/testify/require"
 )
 
 func TestBlaxelDefinitionValidation(t *testing.T) {
@@ -17,14 +18,9 @@ func TestBlaxelDefinitionValidation(t *testing.T) {
 	missingRegion := testMachineProvisioning(t, map[string]any{"region": ""})
 	sleeping := testMachineProvisioning(t, map[string]any{"sleep_after_ms": 30000})
 	sleepTooShort := testMachineProvisioning(t, map[string]any{"sleep_after_ms": 29999})
-	sleepTooLong := testMachineProvisioning(
-		t,
-		map[string]any{"sleep_after_ms": int(daemonprotocol.MaximumSleepAfterMS + 1)},
-	)
-	oversized := testMachineProvisioning(
-		t,
-		map[string]any{"startup_script": strings.Repeat("x", 64*1024+1)},
-	)
+	sleepTooLong := testMachineProvisioning(t,
+		map[string]any{"sleep_after_ms": int(daemonprotocol.MaximumSleepAfterMS + 1)})
+	oversized := testMachineProvisioning(t, map[string]any{"startup_script": strings.Repeat("x", 64*1024+1)})
 	for _, test := range []struct {
 		name              string
 		machine           executionstore.MachineProvisioningConfig
@@ -96,11 +92,7 @@ func TestBlaxelDefinitionValidation(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			err := validateProvisioningForTest(
-				valid,
-				test.machine,
-				json.RawMessage(test.providerConfig),
-			)
+			err := validateProvisioningForTest(valid, test.machine, json.RawMessage(test.providerConfig))
 			if test.wantErrorContains == "" && err != nil {
 				t.Fatalf("validate pool: %v", err)
 			}
@@ -112,14 +104,9 @@ func TestBlaxelDefinitionValidation(t *testing.T) {
 	}
 
 	otherImage := testMachineProvisioning(t, map[string]any{"image": "blaxel/other:latest"})
-	err := validateProvisioningForTest(
-		valid,
-		otherImage,
-		json.RawMessage(`{"workspace":"omnara"}`),
-	)
-	if err == nil || !strings.Contains(err.Error(), "allowed_images") {
-		t.Fatalf("default image allowlist error = %v", err)
-	}
+	err := validateProvisioningForTest(valid, otherImage, json.RawMessage(`{"workspace":"omnara"}`))
+	require.Error(t, err, "default image allowlist error")
+	require.Contains(t, err.Error(), "allowed_images", "default image allowlist error")
 }
 
 func validateProvisioningForTest(
@@ -142,16 +129,9 @@ func validateProvisioningForTest(
 }
 
 func TestDefinitionCreatesBlaxel(t *testing.T) {
-	runtimeProvider, err := (Definition{}).NewProvider(
-		json.RawMessage(`{"workspace":"omnara"}`),
-		providers.RuntimeConfig{
-			OmnaraAPIURL:      "https://api.omnara.test/v1",
-			ProviderAuthToken: "token",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create blaxel provider: %v", err)
-	}
+	runtimeProvider, err := (Definition{}).NewProvider(json.RawMessage(`{"workspace":"omnara"}`),
+		providers.RuntimeConfig{OmnaraAPIURL: "https://api.omnara.test/v1", ProviderAuthToken: "token"})
+	require.NoError(t, err, "create blaxel provider")
 	created, ok := runtimeProvider.(*provider)
 	if !ok || created.workspace != "omnara" || created.apiToken != "token" {
 		t.Fatalf("provider = %#v", runtimeProvider)

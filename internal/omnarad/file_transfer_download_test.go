@@ -15,6 +15,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/daemonprotocol"
 	"github.com/omnara-ai/omnara/internal/processcmd"
 	"github.com/omnara-ai/omnara/internal/publicid"
+	"github.com/stretchr/testify/require"
 )
 
 func TestFileTransferDownloadSupportsAbsoluteRelativeAndHomePaths(t *testing.T) {
@@ -38,14 +39,10 @@ func TestFileTransferDownloadSupportsAbsoluteRelativeAndHomePaths(t *testing.T) 
 	absolutePath := filepath.Join(absoluteDir, "absolute.txt")
 	longPath := filepath.Join(absoluteDir, strings.Repeat("a", 240))
 	workingDirectory, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("get working directory: %v", err)
-	}
+	require.NoError(t, err, "get working directory")
 	relativeDir := t.TempDir()
 	relativePath, err := filepath.Rel(workingDirectory, filepath.Join(relativeDir, "relative.txt"))
-	if err != nil {
-		t.Fatalf("build relative path: %v", err)
-	}
+	require.NoError(t, err, "build relative path")
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	homePath := filepath.Join(home, "home.txt")
@@ -62,30 +59,16 @@ func TestFileTransferDownloadSupportsAbsoluteRelativeAndHomePaths(t *testing.T) 
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if err := os.WriteFile(test.full, []byte("old bytes"), 0o600); err != nil {
-				t.Fatalf("write destination: %v", err)
-			}
-			if err := os.Chmod(test.full, 0o640); err != nil {
-				t.Fatalf("chmod destination: %v", err)
-			}
-			err := runFileTransfer(context.Background(),
-				processcmd.FileTransferDownload,
-				processID,
-				test.path, connection, io.Discard)
-			if err != nil {
-				t.Fatalf("download artifact: %v", err)
-			}
+			require.NoError(t, os.WriteFile(test.full, []byte("old bytes"), 0o600), "write destination")
+			require.NoError(t, os.Chmod(test.full, 0o640), "chmod destination")
+			err := runFileTransfer(context.Background(), processcmd.FileTransferDownload, processID, test.path,
+				connection, io.Discard)
+			require.NoError(t, err, "download artifact")
 			content, err := os.ReadFile(test.full)
-			if err != nil {
-				t.Fatalf("read destination: %v", err)
-			}
-			if string(content) != "artifact bytes" {
-				t.Fatalf("destination = %q", content)
-			}
+			require.NoError(t, err, "read destination")
+			require.Equal(t, "artifact bytes", string(content), "destination = %q", content)
 			info, err := os.Stat(test.full)
-			if err != nil {
-				t.Fatalf("stat destination: %v", err)
-			}
+			require.NoError(t, err, "stat destination")
 			if got := info.Mode().Perm(); got != 0o640 {
 				t.Fatalf("destination permissions = %v", got)
 			}
@@ -104,29 +87,19 @@ func TestFileTransferDownloadAcceptsSizeLimit(t *testing.T) {
 	defer server.Close()
 	connection := testFileTransferConnection(server.URL)
 	destination := filepath.Join(t.TempDir(), "large-artifact.txt")
-	err := runFileTransfer(context.Background(),
-		processcmd.FileTransferDownload,
-		processID,
-		destination, connection, io.Discard)
-	if err != nil {
-		t.Fatalf("download at size limit: %v", err)
-	}
+	err := runFileTransfer(context.Background(), processcmd.FileTransferDownload, processID, destination, connection,
+		io.Discard)
+	require.NoError(t, err, "download at size limit")
 	info, err := os.Stat(destination)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Size() != int64(len(content)) {
-		t.Fatalf("downloaded size = %d, want %d", info.Size(), len(content))
-	}
+	require.NoError(t, err)
+	require.Equal(t, int64(len(content)), info.Size(), "downloaded size want %d", len(content))
 }
 
 func TestFileTransferDownloadPreservesDestinationOnFailures(t *testing.T) {
 	processID := fileTransferTestPublicID(t, publicid.KindProcess)
 	destinationDir := t.TempDir()
 	destination := filepath.Join(destinationDir, "artifact.bin")
-	if err := os.WriteFile(destination, []byte("existing bytes"), 0o600); err != nil {
-		t.Fatalf("write destination: %v", err)
-	}
+	require.NoError(t, os.WriteFile(destination, []byte("existing bytes"), 0o600), "write destination")
 
 	var followed atomic.Bool
 	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
@@ -176,26 +149,19 @@ func TestFileTransferDownloadPreservesDestinationOnFailures(t *testing.T) {
 			server := httptest.NewServer(test.handler)
 			defer server.Close()
 			connection := testFileTransferConnection(server.URL)
-			err := runFileTransfer(context.Background(),
-				processcmd.FileTransferDownload,
-				processID,
-				destination, connection, io.Discard)
-			if err == nil || !strings.Contains(err.Error(), test.want) {
-				t.Fatalf("error = %v, want %q", err, test.want)
-			}
+			err := runFileTransfer(context.Background(), processcmd.FileTransferDownload, processID, destination,
+				connection, io.Discard)
+			require.Error(t, err, "error")
+			require.Contains(t, err.Error(), test.want, "error")
 			content, readErr := os.ReadFile(destination)
-			if readErr != nil || string(content) != "existing bytes" {
-				t.Fatalf("destination = %q err=%v", content, readErr)
-			}
+			require.NoError(t, readErr, "destination = %q", content)
+			require.Equal(t, "existing bytes", string(content), "destination = %q", content)
 			matches, globErr := filepath.Glob(filepath.Join(destinationDir, ".omnara-file-*"))
-			if globErr != nil || len(matches) != 0 {
-				t.Fatalf("temporary files = %v err=%v", matches, globErr)
-			}
+			require.NoError(t, globErr, "temporary files")
+			require.Len(t, matches, 0, "temporary files")
 		})
 	}
-	if followed.Load() {
-		t.Fatal("artifact download followed redirect")
-	}
+	require.False(t, followed.Load(), "artifact download followed redirect")
 }
 
 func TestFileTransferDownloadDoesNotCreateParentDirectory(t *testing.T) {
@@ -208,17 +174,11 @@ func TestFileTransferDownloadDoesNotCreateParentDirectory(t *testing.T) {
 	defer server.Close()
 	connection := testFileTransferConnection(server.URL)
 	destination := filepath.Join(t.TempDir(), "missing", "artifact.bin")
-	err := runFileTransfer(context.Background(),
-		processcmd.FileTransferDownload,
-		processID,
-		destination, connection, io.Discard)
-	if err == nil || !strings.Contains(err.Error(), "create temporary file") {
-		t.Fatalf("error = %v", err)
-	}
-	if _, err := os.Stat(filepath.Dir(destination)); !os.IsNotExist(err) {
-		t.Fatalf("parent directory was created: %v", err)
-	}
-	if requested.Load() {
-		t.Fatal("artifact was requested before validating the destination")
-	}
+	err := runFileTransfer(context.Background(), processcmd.FileTransferDownload, processID, destination, connection,
+		io.Discard)
+	require.Error(t, err, "error")
+	require.Contains(t, err.Error(), "create temporary file", "error")
+	_, err = os.Stat(filepath.Dir(destination))
+	require.True(t, os.IsNotExist(err), "parent directory was created: %v", err)
+	require.False(t, requested.Load(), "artifact was requested before validating the destination")
 }

@@ -23,6 +23,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/testutil"
 	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
+	"github.com/stretchr/testify/require"
 )
 
 type hostedCredentialProvisionerFunc func(
@@ -38,6 +39,7 @@ func (provision hostedCredentialProvisionerFunc) ProvisionHostedCredential(
 }
 
 func TestCreateOrganizationFallsBackToDefaultProviderMaintenance(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := openIntegrationDB(t, ctx)
 	template := testDefaultOpenRouterTemplate()
@@ -56,62 +58,43 @@ func TestCreateOrganizationFallsBackToDefaultProviderMaintenance(t *testing.T) {
 	store := integrationStoreForHandler(t, handler)
 	user, token := createOrgRouteUser(t, pool, store, "postcommit-default-provider")
 
-	created := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/orgs",
-		`{"name":"Postcommit Provider Org"}`,
-		"postcommit-provider-org",
-		http.StatusCreated,
-		authHeaders(token),
-	)
+	created := requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs", `{"name":"Postcommit Provider Org"}`,
+		"postcommit-provider-org", http.StatusCreated, authHeaders(token))
 	publicOrgID := testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, created["org"])["id"])
 	orgID, err := publicid.Decode(publicid.KindOrganization, publicOrgID)
-	if err != nil {
-		t.Fatalf("decode organization id: %v", err)
-	}
-	if _, err := store.Models().GetModelProviderConfigByName(ctx, orgID, template.Name); !storeerr.IsNotFound(err) {
-		t.Fatalf("provider before post-commit provisioning error = %v, want not found", err)
-	}
+	require.NoError(t, err, "decode organization id")
+	_, err = store.Models().GetModelProviderConfigByName(ctx, orgID, template.Name)
+	require.True(t, storeerr.IsNotFound(err), "provider before post-commit provisioning error = %v, want not found", err)
 	wantCreatorID, _ := publicid.Encode(publicid.KindUser, user.ID)
 	if provisionRequest.OrgID != publicOrgID || provisionRequest.CreatorUserID != wantCreatorID ||
 		provisionRequest.Template.Name != template.Name {
 		t.Fatalf("unexpected initial provision request: %+v", provisionRequest)
 	}
-	if _, err := pool.Exec(ctx, `
+	_, err = pool.Exec(ctx, `
 		UPDATE default_model_provider_provisioning_jobs
 		SET next_attempt_at = statement_timestamp()
 		WHERE organization_id = $1
-	`, orgID); err != nil {
-		t.Fatalf("make provisioning retry due: %v", err)
-	}
+	`, orgID)
+	require.NoError(t, err, "make provisioning retry due")
 
 	claim, found, err := store.Organizations().ClaimDefaultModelProviderProvisioning(ctx)
-	if err != nil || !found {
-		t.Fatalf("claim default provider provisioning: found=%t err=%v", found, err)
-	}
+	require.NoError(t, err, "claim default provider provisioning")
+	require.True(t, found, "claim default provider provisioning")
 	if claim.OrgID != orgID || claim.CreatorUserID != user.ID || claim.Attempt != 2 {
 		t.Fatalf("unexpected provisioning claim: %+v", claim)
 	}
-	if err := store.Organizations().CompleteDefaultModelProviderProvisioning(
+	require.NoError(t, store.Organizations().CompleteDefaultModelProviderProvisioning(
 		ctx,
 		orglifecycle.CompleteDefaultModelProviderProvisioningInput{
 			Claim:           claim,
 			Template:        template,
 			CredentialValue: "sk-cluster-openrouter",
 		},
-	); err != nil {
-		t.Fatalf("complete default provider provisioning: %v", err)
-	}
+	), "complete default provider provisioning")
 	provider, err := store.Models().GetModelProviderConfigByName(ctx, orgID, template.Name)
-	if err != nil {
-		t.Fatalf("get provisioned model provider: %v", err)
-	}
+	require.NoError(t, err, "get provisioned model provider")
 	credential, err := store.Secrets().GetSecret(ctx, orgID, provider.CredentialSecretID)
-	if err != nil {
-		t.Fatalf("get provisioned credential: %v", err)
-	}
+	require.NoError(t, err, "get provisioned credential")
 	if provider.ManagementKind != management.Cluster || credential.ManagementKind != management.Cluster ||
 		credential.OwnerKind != secretstore.SecretOwnerOrg ||
 		!strings.HasPrefix(credential.Name, template.CredentialSecretName+"-") {
@@ -124,16 +107,8 @@ func TestCreateOrganizationFallsBackToDefaultProviderMaintenance(t *testing.T) {
 		t.Fatalf("credential payload = %+v err=%v", payload.Payload, err)
 	}
 
-	replayed := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/orgs",
-		`{"name":"Postcommit Provider Org"}`,
-		"postcommit-provider-org",
-		http.StatusOK,
-		authHeaders(token),
-	)
+	replayed := requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs",
+		`{"name":"Postcommit Provider Org"}`, "postcommit-provider-org", http.StatusOK, authHeaders(token))
 	if testutil.RequireType[map[string]any](t, replayed["org"])["id"] != publicOrgID {
 		t.Fatalf("replayed organization = %+v, want %s", replayed["org"], publicOrgID)
 	}
@@ -143,6 +118,7 @@ func TestCreateOrganizationFallsBackToDefaultProviderMaintenance(t *testing.T) {
 }
 
 func TestCreateOrganizationProvisionsDefaultProviderImmediately(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := openIntegrationDB(t, ctx)
 	template := testDefaultOpenRouterTemplate()
@@ -155,57 +131,35 @@ func TestCreateOrganizationProvisionsDefaultProviderImmediately(t *testing.T) {
 			modelprovider.HostedCredentialRequest,
 		) (modelprovider.ProvisionHostedCredentialResponse, error) {
 			calls++
-			return modelprovider.ProvisionHostedCredentialResponse{
-				CredentialValue: "sk-immediate-openrouter",
-			}, nil
+			return modelprovider.ProvisionHostedCredentialResponse{CredentialValue: "sk-immediate-openrouter"}, nil
 		})),
 	)
 	store := integrationStoreForHandler(t, handler)
 	_, token := createOrgRouteUser(t, pool, store, "immediate-default-provider")
 
-	created := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/orgs",
-		`{"name":"Immediate Provider Org"}`,
-		"immediate-provider-org",
-		http.StatusCreated,
-		authHeaders(token),
-	)
+	created := requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs", `{"name":"Immediate Provider Org"}`,
+		"immediate-provider-org", http.StatusCreated, authHeaders(token))
 	publicOrgID := testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, created["org"])["id"])
 	orgID, err := publicid.Decode(publicid.KindOrganization, publicOrgID)
-	if err != nil {
-		t.Fatalf("decode organization id: %v", err)
-	}
-	if _, err := store.Models().GetModelProviderConfigByName(ctx, orgID, template.Name); err != nil {
-		t.Fatalf("get immediately provisioned model provider: %v", err)
-	}
-	if calls != 1 {
-		t.Fatalf("credential provision calls = %d, want 1", calls)
-	}
+	require.NoError(t, err, "decode organization id")
+	_, err = store.Models().GetModelProviderConfigByName(ctx, orgID, template.Name)
+	require.NoError(t, err, "get immediately provisioned model provider")
+	require.Equal(t, 1, calls, "credential provision calls")
 	if _, found, err := store.Organizations().ClaimDefaultModelProviderProvisioning(ctx); err != nil || found {
 		t.Fatalf("claim after immediate provisioning: found=%t err=%v", found, err)
 	}
 }
 
 func TestCreateOrganizationWithoutDefaultProviderDoesNotQueueProvisioning(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := openIntegrationDB(t, ctx)
 	handler := newIntegrationServer(pool)
 	store := integrationStoreForHandler(t, handler)
 	_, token := createOrgRouteUser(t, pool, store, "no-default-provider")
 
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/orgs",
-		`{"name":"No Default Provider Org"}`,
-		"no-default-provider-org",
-		http.StatusCreated,
-		authHeaders(token),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs", `{"name":"No Default Provider Org"}`,
+		"no-default-provider-org", http.StatusCreated, authHeaders(token))
 	if _, found, err := store.Organizations().ClaimDefaultModelProviderProvisioning(ctx); err != nil || found {
 		t.Fatalf("claim without configured default provider: found=%t err=%v", found, err)
 	}
@@ -245,15 +199,9 @@ func createOrgRouteUser(
 	user, err := storagetest.CreateVerifiedUser(context.Background(), pool, storagetest.CreateVerifiedUserInput{
 		Email: seed + "@example.com", DisplayName: "Default Provider Owner",
 	})
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
-	pat, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(
-		context.Background(),
-		identitystore.CreatePersonalAccessTokenInput{UserID: user.ID, Name: "org creation"},
-	)
-	if err != nil {
-		t.Fatalf("create personal access token: %v", err)
-	}
+	require.NoError(t, err, "create user")
+	pat, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(context.Background(),
+		identitystore.CreatePersonalAccessTokenInput{UserID: user.ID, Name: "org creation"})
+	require.NoError(t, err, "create personal access token")
 	return user, pat.Token
 }

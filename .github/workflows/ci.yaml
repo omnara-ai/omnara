@@ -28,14 +28,31 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - id: go-mod-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/pkg/mod/cache/download
+          key: go-mod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: go-mod-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Download Go modules
+        if: steps.go-mod-cache.outputs.cache-hit != 'true'
+        run: for module in $(git ls-files ':(glob)**/go.mod' | xargs -n1 dirname); do go -C "$module" mod download; done
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.go-mod-cache.outputs.cache-hit != 'true'
+        with:
+          path: ~/go/pkg/mod/cache/download
+          key: ${{ steps.go-mod-cache.outputs.cache-primary-key }}
+
+      - id: go-build-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/go/pkg/mod
             ~/.cache/go-build
             ~/.cache/golangci-lint
-          key: go-${{ runner.os }}-${{ runner.arch }}-verify-${{ hashFiles('**/go.mod', '**/go.sum') }}
-          restore-keys: go-${{ runner.os }}-${{ runner.arch }}-verify-
+          key: go-build-${{ runner.os }}-${{ runner.arch }}-verify-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: go-build-${{ runner.os }}-${{ runner.arch }}-verify-
 
       - id: golangci-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -59,6 +76,14 @@ jobs:
 
       - run: make govulncheck
 
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.go-build-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/.cache/golangci-lint
+          key: ${{ steps.go-build-cache.outputs.cache-primary-key }}
+
   go-tests:
     name: ${{ matrix.label }}
     runs-on: ubuntu-latest
@@ -78,18 +103,90 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-${{ runner.os }}-${{ runner.arch }}-tests-${{ matrix.target }}-${{ hashFiles('**/go.mod', '**/go.sum') }}
-          restore-keys: go-${{ runner.os }}-${{ runner.arch }}-tests-${{ matrix.target }}-
+          path: ~/go/pkg/mod/cache/download
+          key: go-mod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: go-mod-${{ runner.os }}-${{ runner.arch }}-
+
+      - id: go-build-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ runner.os }}-${{ runner.arch }}-tests-${{ matrix.target }}-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: go-build-${{ runner.os }}-${{ runner.arch }}-tests-${{ matrix.target }}-
 
       - name: Install test tools
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ripgrep gcc libc6-dev
 
       - run: make ${{ matrix.target }}
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.go-build-cache.outputs.cache-hit != 'true'
+        with:
+          path: ~/.cache/go-build
+          key: ${{ steps.go-build-cache.outputs.cache-primary-key }}
+
+  host-tests:
+    name: Docker and NFS Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/pkg/mod/cache/download
+          key: go-mod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: go-mod-${{ runner.os }}-${{ runner.arch }}-
+
+      - id: go-build-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ runner.os }}-${{ runner.arch }}-host-tests-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: go-build-${{ runner.os }}-${{ runner.arch }}-host-tests-
+
+      - name: Docker provider smoke test
+        run: |
+          docker run -d --name omnara-test-docker --privileged -e DOCKER_TLS_CERTDIR=/certs -p 127.0.0.1:2376:2376 \
+            docker:29.10.1-dind@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679
+          timeout 60 sh -c 'until docker exec omnara-test-docker docker version >/dev/null 2>&1; do sleep 1; done'
+          docker cp omnara-test-docker:/certs/client "$RUNNER_TEMP/docker-certs"
+          OMNARA_DOCKER_TEST_CREDENTIAL="$(jq -c -n --rawfile ca "$RUNNER_TEMP/docker-certs/ca.pem" \
+            --rawfile cert "$RUNNER_TEMP/docker-certs/cert.pem" --rawfile key "$RUNNER_TEMP/docker-certs/key.pem" \
+            '{ca: $ca, cert: $cert, key: $key}')"
+          export OMNARA_DOCKER_TEST_CREDENTIAL OMNARA_DOCKER_TEST_HOST=https://localhost:2376
+          go test -count=1 -v -run '^TestDockerProviderLiveSmoke$' ./internal/machinepool/providers/docker
+
+      - name: Memory NFS test
+        if: ${{ !cancelled() }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nfs-kernel-server
+          sudo mkdir -p /srv/omnara-nfs /mnt/omnara-nfs-a /mnt/omnara-nfs-b
+          sudo chown "$(id -u):$(id -g)" /srv/omnara-nfs
+          echo "/srv/omnara-nfs 127.0.0.1(rw,sync,no_subtree_check)" | sudo tee /etc/exports
+          sudo exportfs -ra
+          for client in a b; do
+            sudo mount -t nfs -o vers=4.2,nosharecache 127.0.0.1:/srv/omnara-nfs "/mnt/omnara-nfs-$client"
+          done
+          OMNARA_TEST_MEMORY_NFS_A=/mnt/omnara-nfs-a OMNARA_TEST_MEMORY_NFS_B=/mnt/omnara-nfs-b \
+            OMNARA_TEST_MEMORY_NFS_SERVER=/srv/omnara-nfs \
+            go test -count=1 -v -run '^TestNFSMissingPaths$' ./internal/storage/internal/memoryops
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.go-build-cache.outputs.cache-hit != 'true'
+        with:
+          path: ~/.cache/go-build
+          key: ${{ steps.go-build-cache.outputs.cache-primary-key }}
 
   container-images:
     name: Container Image (${{ matrix.target }})
@@ -101,7 +198,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
-      - run: docker build --target ${{ matrix.target }} --tag omnara-${{ matrix.target }}:ci .
+      - name: Build image
+        run: |
+          mkdir -p "$RUNNER_TEMP/mcp-registry/out"
+          cp testdata/mcp-registry.json "$RUNNER_TEMP/mcp-registry/out/"
+          docker build --build-context mcp-registry-snapshot="$RUNNER_TEMP/mcp-registry" \
+            --target ${{ matrix.target }} --tag omnara-${{ matrix.target }}:ci .
 
       - name: Verify Compose web and gateway
         if: matrix.target == 'web'
@@ -250,6 +352,8 @@ jobs:
 
   windows-bundle:
     uses: ./.github/workflows/windows-bundle.yaml
+    with:
+      mcp-registry-snapshot: ${{ github.event_name == 'pull_request' && 'testdata/mcp-registry.json' || '' }}
 
   frontend:
     name: Frontend Checks
@@ -278,13 +382,18 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-${{ runner.os }}-${{ runner.arch }}-frontend-${{ hashFiles('**/go.mod', '**/go.sum') }}
-          restore-keys: go-${{ runner.os }}-${{ runner.arch }}-frontend-
+          path: ~/go/pkg/mod/cache/download
+          key: go-mod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: go-mod-${{ runner.os }}-${{ runner.arch }}-
+
+      - id: go-build-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ runner.os }}-${{ runner.arch }}-frontend-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: go-build-${{ runner.os }}-${{ runner.arch }}-frontend-
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
         with:
@@ -305,6 +414,12 @@ jobs:
 
       - run: make build-api-from-dist
 
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.go-build-cache.outputs.cache-hit != 'true'
+        with:
+          path: ~/.cache/go-build
+          key: ${{ steps.go-build-cache.outputs.cache-primary-key }}
+
       - name: Show database logs on failure
         if: failure()
         run: docker compose logs postgres redis
@@ -322,8 +437,10 @@ jobs:
         include:
           - label: Database Contract Checks
             target: test-database-contracts
-          - label: Storage Integration Tests
-            target: test-integration-storage
+          - label: Storage Integration Tests (core)
+            target: test-integration-storage-core
+          - label: Storage Integration Tests (stores)
+            target: test-integration-storage-stores
           - label: HTTP API Integration Tests
             target: test-integration-httpapi
           - label: Runtime Integration Tests
@@ -336,13 +453,18 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-${{ runner.os }}-${{ runner.arch }}-integration-${{ matrix.target }}-${{ hashFiles('**/go.mod', '**/go.sum') }}
-          restore-keys: go-${{ runner.os }}-${{ runner.arch }}-integration-${{ matrix.target }}-
+          path: ~/go/pkg/mod/cache/download
+          key: go-mod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: go-mod-${{ runner.os }}-${{ runner.arch }}-
+
+      - id: go-build-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ runner.os }}-${{ runner.arch }}-integration-${{ matrix.target }}-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: go-build-${{ runner.os }}-${{ runner.arch }}-integration-${{ matrix.target }}-
 
       - name: Install file tools
         if: matrix.target == 'test-integration-runtime'
@@ -361,6 +483,12 @@ jobs:
       - uses: ./.github/actions/setup-test-db
 
       - run: make ${{ matrix.target }}
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.go-build-cache.outputs.cache-hit != 'true'
+        with:
+          path: ~/.cache/go-build
+          key: ${{ steps.go-build-cache.outputs.cache-primary-key }}
 
       - name: Show database logs on failure
         if: failure()
@@ -391,13 +519,18 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-${{ runner.os }}-${{ runner.arch }}-service-e2e-${{ hashFiles('**/go.mod', '**/go.sum') }}
-          restore-keys: go-${{ runner.os }}-${{ runner.arch }}-service-e2e-
+          path: ~/go/pkg/mod/cache/download
+          key: go-mod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: go-mod-${{ runner.os }}-${{ runner.arch }}-
+
+      - id: go-build-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ runner.os }}-${{ runner.arch }}-service-e2e-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: go-build-${{ runner.os }}-${{ runner.arch }}-service-e2e-
 
       - name: Install file tools
         run: |
@@ -407,6 +540,12 @@ jobs:
       - uses: ./.github/actions/setup-test-db
 
       - run: make test-service-e2e SERVICE_E2E_SHARD_INDEX=${{ matrix.shard }} SERVICE_E2E_SHARD_TOTAL=3
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.go-build-cache.outputs.cache-hit != 'true'
+        with:
+          path: ~/.cache/go-build
+          key: ${{ steps.go-build-cache.outputs.cache-primary-key }}
 
       - name: Show database logs on failure
         if: failure()

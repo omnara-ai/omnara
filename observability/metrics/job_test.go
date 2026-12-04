@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestJobRecorder(t *testing.T) {
@@ -24,20 +26,15 @@ func TestJobRecorder(t *testing.T) {
 		`svc_maintenance_job_run_duration_seconds_bucket{job="meter",result="success",le="0.05"} 1`,
 		`svc_maintenance_job_items_total{job="meter",outcome="settled"} 3`,
 	} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("metrics missing %q:\n%s", want, body)
-		}
+		requireSample(t, body, want)
 	}
 	const lastSuccessSeries = `svc_maintenance_job_last_success_timestamp_seconds{job="meter"} `
 	_, value, _ := strings.Cut(body, lastSuccessSeries)
 	value, _, _ = strings.Cut(value, "\n")
 	lastSuccess, err := strconv.ParseFloat(value, 64)
-	if err != nil || lastSuccess < before {
-		t.Fatalf("last success = %v, want at least %v", lastSuccess, before)
-	}
-	if strings.Contains(body, `outcome="failed"`) {
-		t.Fatalf("zero item count created a series:\n%s", body)
-	}
+	require.NoError(t, err, "last success")
+	require.GreaterOrEqual(t, lastSuccess, before, "last success")
+	require.NotContains(t, body, `outcome="failed"`, "zero item count created a series:\n%s", body)
 }
 
 func TestNilJobRecorderIsNoop(t *testing.T) {
@@ -62,9 +59,7 @@ func TestHTTPRecorderStart(t *testing.T) {
 		`omnara_api_requests_total{code="418",method="unknown",route="unmatched"} 1`,
 		`omnara_api_requests_in_flight 0`,
 	} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("metrics missing %q:\n%s", want, body)
-		}
+		requireSample(t, body, want)
 	}
 }
 
@@ -75,14 +70,10 @@ func TestJobRecorderInitializeItems(t *testing.T) {
 	body := scrapeMetrics(t, set)
 	for _, outcome := range []string{"checked", "mismatch", "error"} {
 		want := `omnara_maintenance_job_items_total{job="execution_head_drift",outcome="` + outcome + `"} 0`
-		if !strings.Contains(body, want) {
-			t.Fatalf("metrics missing %q:\n%s", want, body)
-		}
+		requireSample(t, body, want)
 	}
 	recorder.RecordItems("execution_head_drift", "checked", 1)
 	recorder.InitializeItems("execution_head_drift", "checked")
-	if !strings.Contains(scrapeMetrics(t, set),
-		`omnara_maintenance_job_items_total{job="execution_head_drift",outcome="checked"} 1`) {
-		t.Fatal("initialization changed the existing counter")
-	}
+	requireSample(t, scrapeMetrics(t, set),
+		`omnara_maintenance_job_items_total{job="execution_head_drift",outcome="checked"} 1`)
 }

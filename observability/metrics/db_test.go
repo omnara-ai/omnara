@@ -11,13 +11,14 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	log "github.com/omnara-ai/omnara/observability/wideevent"
 )
@@ -30,27 +31,19 @@ func TestDBRecorder(t *testing.T) {
 		return now
 	}
 
-	ctx := recorder.TraceQueryStart(
-		context.Background(),
-		nil,
-		pgx.TraceQueryStartData{SQL: "-- name: GetAgent :one\nSELECT id FROM agents"},
-	)
+	ctx := recorder.TraceQueryStart(context.Background(), nil,
+		pgx.TraceQueryStartData{SQL: "-- name: GetAgent :one\nSELECT id FROM agents"})
 	now = now.Add(25 * time.Millisecond)
 	recorder.TraceQueryEnd(ctx, nil, pgx.TraceQueryEndData{})
-	ctx = recorder.TraceQueryStart(
-		context.Background(),
-		nil,
-		pgx.TraceQueryStartData{SQL: "-- name: InsertAgent :one\nINSERT INTO agents"},
-	)
+	ctx = recorder.TraceQueryStart(context.Background(), nil,
+		pgx.TraceQueryStartData{SQL: "-- name: InsertAgent :one\nINSERT INTO agents"})
 	now = now.Add(10 * time.Millisecond)
 	recorder.TraceQueryEnd(ctx, nil, pgx.TraceQueryEndData{Err: &pgconn.PgError{Severity: "FATAL"}})
 
 	req := httptest.NewRequest(http.MethodGet, ScrapePath, nil)
 	resp := httptest.NewRecorder()
 	set.Handler().ServeHTTP(resp, req)
-	if resp.Code != http.StatusOK {
-		t.Fatalf("scrape status=%d want=%d", resp.Code, http.StatusOK)
-	}
+	require.Equal(t, http.StatusOK, resp.Code, "scrape status")
 	body := resp.Body.String()
 	for _, want := range []string{
 		`omnara_db_queries_total{error_kind="none",error_severity="none",query_name="GetAgent",result="success"} 1`,
@@ -60,9 +53,7 @@ func TestDBRecorder(t *testing.T) {
 		`omnara_db_query_duration_seconds_count{error_kind="postgres",error_severity="fatal",` +
 			`query_name="InsertAgent",result="error"} 1`,
 	} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("metrics missing %q:\n%s", want, body)
-		}
+		requireSample(t, body, want)
 	}
 }
 
@@ -83,9 +74,7 @@ func TestDBRecorderAttachesWideEventQueryData(t *testing.T) {
 		SQL: "-- name: GetAgent :one\nSELECT id FROM agents",
 	})
 	now = now.Add(15 * time.Millisecond)
-	recorder.TraceQueryEnd(traceCtx, nil, pgx.TraceQueryEndData{
-		CommandTag: pgconn.NewCommandTag("SELECT 1"),
-	})
+	recorder.TraceQueryEnd(traceCtx, nil, pgx.TraceQueryEndData{CommandTag: pgconn.NewCommandTag("SELECT 1")})
 
 	traceCtx = recorder.TraceQueryStart(ctx, nil, pgx.TraceQueryStartData{
 		SQL: "-- name: InsertAgent :exec\nINSERT INTO agents",
@@ -99,9 +88,7 @@ func TestDBRecorderAttachesWideEventQueryData(t *testing.T) {
 	event.Done(context.Background())
 
 	var record map[string]any
-	if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &record); err != nil {
-		t.Fatalf("decode log record: %v\n%s", err, buf.String())
-	}
+	require.NoError(t, json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &record), "decode log record %s", buf.String())
 	assertJSONNumber(t, record, "db.queries.count", 2)
 	if got := record["db.queries.0.name"]; got != "GetAgent" {
 		t.Fatalf("db.queries.0.name = %v, want GetAgent", got)
@@ -125,12 +112,7 @@ func TestDBQueryResult(t *testing.T) {
 		wantKind     string
 		wantSeverity string
 	}{
-		{
-			name:         "success",
-			wantResult:   "success",
-			wantKind:     "none",
-			wantSeverity: "none",
-		},
+		{name: "success", wantResult: "success", wantKind: "none", wantSeverity: "none"},
 		{
 			name:         "canceled",
 			err:          context.Canceled,
@@ -177,17 +159,9 @@ func TestDBQueryResult(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			gotResult, gotKind, gotSeverity := dbQueryResult(tt.err)
-			if gotResult != tt.wantResult || gotKind != tt.wantKind || gotSeverity != tt.wantSeverity {
-				t.Fatalf(
-					"dbQueryResult()=(%q, %q, %q) want=(%q, %q, %q)",
-					gotResult,
-					gotKind,
-					gotSeverity,
-					tt.wantResult,
-					tt.wantKind,
-					tt.wantSeverity,
-				)
-			}
+			require.Equal(t, tt.wantResult, gotResult, "dbQueryResult()")
+			require.Equal(t, tt.wantKind, gotKind, "dbQueryResult()")
+			require.Equal(t, tt.wantSeverity, gotSeverity, "dbQueryResult()")
 		})
 	}
 }
@@ -246,16 +220,8 @@ func TestDBRecorderStructuredErrors(t *testing.T) {
 			kind: "postgres",
 			code: "22P02",
 		},
-		{
-			name: "unknown error",
-			err:  errors.New("customer_content"),
-			kind: "other",
-		},
-		{
-			name: "empty error",
-			err:  errors.New(""),
-			kind: "other",
-		},
+		{name: "unknown error", err: errors.New("customer_content"), kind: "other"},
+		{name: "empty error", err: errors.New(""), kind: "other"},
 		{
 			name:   "wrapped cancellation",
 			err:    fmt.Errorf("customer_content: %w", context.Canceled),
@@ -285,10 +251,7 @@ func TestDBRecorderStructuredErrors(t *testing.T) {
 			kind:   "context_canceled",
 			source: "unknown",
 		},
-		{
-			name:  "success after cancellation",
-			cause: log.ErrSSEShutdown,
-		},
+		{name: "success after cancellation", cause: log.ErrSSEShutdown},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -308,18 +271,12 @@ func TestDBRecorderStructuredErrors(t *testing.T) {
 			})
 			recorder.TraceQueryEnd(traceCtx, nil, pgx.TraceQueryEndData{Err: tt.err})
 			event.Done(ctx)
-			if strings.Contains(buf.String(), "customer_content") {
-				t.Fatalf("customer content leaked: %s", buf.String())
-			}
+			require.NotContains(t, buf.String(), "customer_content", "customer content leaked")
 			var record map[string]any
-			if err := json.Unmarshal(buf.Bytes(), &record); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, json.Unmarshal(buf.Bytes(), &record))
 			for key, want := range map[string]string{"error_kind": tt.kind, "sqlstate": tt.code, "cancel_source": tt.source} {
 				got, _ := record["db.queries.0."+key].(string)
-				if got != want {
-					t.Errorf("%s = %q, want %q", key, got, want)
-				}
+				assert.Equal(t, want, got, "%s", key)
 			}
 			wantCount := float64(0)
 			if tt.err != nil {
@@ -335,9 +292,7 @@ func TestDBRecorderStructuredErrors(t *testing.T) {
 func TestDBRecorderWrappedWriteTimeout(t *testing.T) {
 	client, server := net.Pipe()
 	defer func() { _ = client.Close(); _ = server.Close() }()
-	if err := client.SetWriteDeadline(time.Now().Add(-time.Second)); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, client.SetWriteDeadline(time.Now().Add(-time.Second)))
 	frontend := pgproto3.NewFrontend(nil, client)
 	frontend.Send(&pgproto3.Query{String: "customer_content"})
 	writeErr := frontend.Flush()
@@ -385,9 +340,7 @@ func TestDBRecorderWrappedWriteTimeout(t *testing.T) {
 			}
 			event.Done(ctx)
 			var record map[string]any
-			if err := json.Unmarshal(buf.Bytes(), &record); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, json.Unmarshal(buf.Bytes(), &record))
 			for key, want := range map[string]string{
 				"name": "AuthenticateBrowserSession", "error_kind": "driver_timeout",
 				"error_severity": "unknown",
@@ -400,13 +353,11 @@ func TestDBRecorderWrappedWriteTimeout(t *testing.T) {
 			if got := record["db.queries.0.request_canceled"]; got != tt.cancelRequest {
 				t.Errorf("request_canceled = %v, want %v", got, tt.cancelRequest)
 			}
-			if _, ok := record["db.queries.0.sqlstate"]; ok {
-				t.Error("network timeout must not have SQLSTATE")
-			}
+			_, ok := record["db.queries.0.sqlstate"]
+			assert.False(t, ok, "network timeout must not have SQLSTATE")
 			assertJSONNumber(t, record, "db.queries.error_count", 1)
-			if strings.Contains(buf.String(), "customer_content") || strings.Contains(buf.String(), writeErr.Error()) {
-				t.Fatalf("raw query or error leaked: %s", buf.String())
-			}
+			require.NotContains(t, buf.String(), "customer_content", "raw query or error leaked")
+			require.NotContains(t, buf.String(), writeErr.Error(), "raw query or error leaked")
 		})
 	}
 }
@@ -414,7 +365,6 @@ func TestDBRecorderWrappedWriteTimeout(t *testing.T) {
 func TestDBQueryResultNonTimeoutNetworkError(t *testing.T) {
 	err := fmt.Errorf("write failed: %w", &net.OpError{Op: "write", Net: "tcp", Err: io.ErrClosedPipe})
 	result, kind, _ := dbQueryResult(err)
-	if result != "error" || kind != "other" {
-		t.Fatalf("result=%q kind=%q", result, kind)
-	}
+	require.Equal(t, "error", result, "result")
+	require.Equal(t, "other", kind, "kind")
 }

@@ -33,6 +33,7 @@ services:
 
   postgres:
     image: postgres:18-alpine
+    command: ["postgres", "-c", "max_connections=250"]
     environment:
       POSTGRES_USER: omnara
       POSTGRES_PASSWORD: omnara

@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -22,9 +21,11 @@ import (
 	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
 	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
 	"github.com/omnara-ai/omnara/internal/toolpermission"
+	"github.com/stretchr/testify/require"
 )
 
 func TestRunCommandCommitsBeforeWakingAsleepMachine(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := integrationdb.OpenMigratedPool(t, ctx, "../../../migrations")
 	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(integrationToolKeyWrapper(t)))
@@ -46,96 +47,53 @@ func TestRunCommandCommitsBeforeWakingAsleepMachine(t *testing.T) {
 	); err != nil {
 		t.Fatalf("seed project: %v", err)
 	}
-	user, err := storagetest.CreateVerifiedUser(
-		ctx,
-		pool,
-		storagetest.CreateVerifiedUserInput{Email: "tools-sleep@example.com", DisplayName: "Tools Sleep"},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
+	user, err := storagetest.CreateVerifiedUser(ctx, pool,
+		storagetest.CreateVerifiedUserInput{Email: "tools-sleep@example.com", DisplayName: "Tools Sleep"})
+	require.NoError(t, err, "create user")
 	ensureToolsProjectOperator(t, ctx, store, user.ID, now)
 
 	binding := createExecutableBinding(t, ctx, store, user.ID, "asleep", now.Add(time.Second))
-	launch := createToolsRuntimeAgentWithMachineSources(
-		t,
-		ctx,
-		store,
-		user.ID,
-		"tools-sleep",
-		[]toolsAgentMachineSource{{MachineName: binding.DisplayName, Cwd: "/asleep"}},
-	)
-	if len(launch.MachineBindings) != 1 {
-		t.Fatalf("machine bindings = %+v, want one", launch.MachineBindings)
-	}
+	launch := createToolsRuntimeAgentWithMachineSources(t, ctx, store, user.ID, "tools-sleep",
+		[]toolsAgentMachineSource{{MachineName: binding.DisplayName, Cwd: "/asleep"}})
+	require.Len(t, launch.MachineBindings, 1, "machine bindings")
 	agent := launch.Agent
 	agentBinding := launch.MachineBindings[0]
 
-	if _, err := pool.Exec(
-		ctx,
-		`UPDATE machines SET sandbox_url = 'https://tools-sleep.test/' WHERE org_id = $1 AND id = $2`,
-		toolsTestOrgID,
-		binding.MachineID,
-	); err != nil {
-		t.Fatalf("set machine sandbox url: %v", err)
-	}
+	_, err = pool.Exec(ctx,
+		`UPDATE machines SET sandbox_url = 'https://tools-sleep.test/' WHERE org_id = $1 AND id = $2`, toolsTestOrgID,
+		binding.MachineID)
+	require.NoError(t, err, "set machine sandbox url")
 	var tokenID uuid.UUID
-	if err := pool.QueryRow(
-		ctx,
+	require.NoError(t, pool.QueryRow(ctx,
 		`SELECT id FROM machine_daemon_tokens WHERE org_id = $1 AND machine_id = $2 AND revoked_at IS NULL LIMIT 1`,
-		toolsTestOrgID,
-		binding.MachineID,
-	).Scan(&tokenID); err != nil {
-		t.Fatalf("load daemon token: %v", err)
-	}
-	if _, err := store.Execution().SleepDaemonRuntime(
-		ctx,
-		executionstore.DaemonRuntimeAuthority{
-			OrgID:           toolsTestOrgID,
-			MachineID:       binding.MachineID,
-			DaemonRuntimeID: binding.RuntimeID,
-			DaemonTokenID:   tokenID,
-		},
-	); err != nil {
-		t.Fatalf("sleep daemon runtime: %v", err)
-	}
+		toolsTestOrgID, binding.MachineID).Scan(&tokenID), "load daemon token")
+	_, err = store.Execution().SleepDaemonRuntime(ctx, executionstore.DaemonRuntimeAuthority{
+		OrgID:           toolsTestOrgID,
+		MachineID:       binding.MachineID,
+		DaemonRuntimeID: binding.RuntimeID,
+		DaemonTokenID:   tokenID,
+	})
+	require.NoError(t, err, "sleep daemon runtime")
 
 	executor := Executor{Store: store}
 	turn := Turn{ProjectID: toolsTestProjectID, AgentID: agent.ID}
 	resolved, err := executor.ResolveMachineExecutionTarget(ctx, turn, agentBinding.MachineID)
-	if err != nil {
-		t.Fatalf("resolve asleep machine execution target: %v", err)
-	}
-	if resolved.ID != agentBinding.ID || resolved.MachineID != binding.MachineID {
-		t.Fatalf("resolved binding = %+v, want asleep machine binding %s", resolved, agentBinding.ID)
-	}
+	require.NoError(t, err, "resolve asleep machine execution target")
+	require.Equal(t, agentBinding.ID, resolved.ID, "resolved binding = %+v", resolved)
+	require.Equal(t, binding.MachineID, resolved.MachineID, "resolved binding = %+v", resolved)
 
 	input := json.RawMessage(
 		`{"command":"pwd","machine_id":"` + machinePublicIDForTest(t, agentBinding.MachineID) + `","wait_ms":750}`,
 	)
-	toolCallID, lock, admitted, modelContext := createMachineToolCallForDirectStoreTest(
-		t,
-		ctx,
-		store,
-		launch.Agent.ID,
-		user.ID,
-		launch.AgentConfig.ID,
-		"wake-run",
-		"run_command",
-		input,
-		now.Add(5*time.Second),
-	)
+	toolCallID, lock, admitted, modelContext := createMachineToolCallForDirectStoreTest(t, ctx, store, launch.Agent.ID,
+		user.ID, launch.AgentConfig.ID, "wake-run", "run_command", input, now.Add(5*time.Second))
 	wakeCalls := make(chan uuid.UUID, 1)
 	manager := testPoolMachineManager{wake: func(
 		ctx context.Context,
 		orgID, machineID uuid.UUID,
 	) (bool, error) {
-		process, found, err := store.Execution().GetProcessByToolCall(
-			ctx,
-			toolsTestProjectID,
-			launch.Agent.ID,
-			toolCallID,
-		)
+		process, found, err := store.Execution().GetProcessByToolCall(ctx, toolsTestProjectID, launch.Agent.ID,
+			toolCallID)
 		if err != nil {
 			return false, err
 		}
@@ -162,43 +120,25 @@ func TestRunCommandCommitsBeforeWakingAsleepMachine(t *testing.T) {
 			RuntimeLockID:      lock.ID,
 			ModelCallContextID: modelContext.ID,
 			Tools: map[string]ToolSpec{
-				"run_command": {
-					Permission: toolpermission.DefaultSelection(toolpermission.ModeAlwaysAllow),
-				},
+				"run_command": {Permission: toolpermission.DefaultSelection(toolpermission.ModeAlwaysAllow)},
 			},
 		},
 		call,
 	)
-	if err != nil {
-		t.Fatalf("dispatch run_command: %v", err)
-	}
-	if result.Disposition != DispatchDeferred {
-		t.Fatalf(
-			"run_command disposition = %d, want deferred; content=%s",
-			result.Disposition,
-			result.ContentParts,
-		)
-	}
+	require.NoError(t, err, "dispatch run_command")
+	require.Equal(t, DispatchDeferred, result.Disposition, "run_command disposition content=%s", result.ContentParts)
 	select {
 	case machineID := <-wakeCalls:
-		if machineID != binding.MachineID {
-			t.Fatalf("wake machine = %s, want %s", machineID, binding.MachineID)
-		}
+		require.Equal(t, binding.MachineID, machineID, "wake machine")
 	default:
 		t.Fatal("wake manager was not called")
 	}
 	var toolState string
 	var runtimeReleased bool
-	if err := pool.QueryRow(
-		ctx,
-		`SELECT state, runtime_lock_id IS NULL FROM tool_calls WHERE id = $1`,
-		toolCallID,
-	).Scan(&toolState, &runtimeReleased); err != nil {
-		t.Fatalf("load tool call: %v", err)
-	}
-	if toolState != "waiting" || !runtimeReleased {
-		t.Fatalf("tool state = %s, runtime released = %v", toolState, runtimeReleased)
-	}
+	require.NoError(t, pool.QueryRow(ctx, `SELECT state, runtime_lock_id IS NULL FROM tool_calls WHERE id = $1`,
+		toolCallID).Scan(&toolState, &runtimeReleased), "load tool call")
+	require.Equal(t, "waiting", toolState, "tool state")
+	require.True(t, runtimeReleased, "tool state")
 
 	wakeCtx, cancelWake := context.WithCancel(ctx)
 	manager.wake = func(context.Context, uuid.UUID, uuid.UUID) (bool, error) {
@@ -210,9 +150,7 @@ func TestRunCommandCommitsBeforeWakingAsleepMachine(t *testing.T) {
 		Turn:       turn,
 		ToolCallID: toolCallID,
 	})
-	if !errors.Is(cleanupErr, context.Canceled) {
-		t.Fatalf("cleanup error = %v, want context canceled", cleanupErr)
-	}
+	require.ErrorIs(t, cleanupErr, context.Canceled, "cleanup error = %v, want context canceled", cleanupErr)
 	manager.wake = func(context.Context, uuid.UUID, uuid.UUID) (bool, error) {
 		return false, nil
 	}
@@ -221,19 +159,16 @@ func TestRunCommandCommitsBeforeWakingAsleepMachine(t *testing.T) {
 		Turn:       turn,
 		ToolCallID: toolCallID,
 	})
-	if !errors.Is(cleanupErr, storeerr.ErrMachineNotReachable) {
-		t.Fatalf("cleanup error = %v, want machine not reachable", cleanupErr)
-	}
+	require.ErrorIs(t, cleanupErr, storeerr.ErrMachineNotReachable, "cleanup error = %v, want machine not reachable",
+		cleanupErr)
 }
 
 func TestSkillToolBroadcastsExecutableBindingsAndReportsOutcomes(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pool := integrationdb.OpenMigratedPool(t, ctx, "../../../migrations")
-	store := storage.NewStore(
-		pool,
-		storage.WithBlobStore(integrationblob.MustOpen(t, ctx)),
-		storage.WithSecretKeyWrapper(integrationToolKeyWrapper(t)),
-	)
+	store := storage.NewStore(pool, storage.WithBlobStore(integrationblob.MustOpen(t, ctx)),
+		storage.WithSecretKeyWrapper(integrationToolKeyWrapper(t)))
 	now := time.Date(2026, 6, 6, 10, 0, 0, 0, time.UTC)
 	if _, err := pool.Exec(
 		ctx,
@@ -252,17 +187,11 @@ func TestSkillToolBroadcastsExecutableBindingsAndReportsOutcomes(t *testing.T) {
 	); err != nil {
 		t.Fatalf("seed project: %v", err)
 	}
-	user, err := storagetest.CreateVerifiedUser(
-		ctx,
-		pool,
-		storagetest.CreateVerifiedUserInput{
-			Email:       "tools-skill-wake@example.com",
-			DisplayName: "Tools Skill Wake",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
+	user, err := storagetest.CreateVerifiedUser(ctx, pool, storagetest.CreateVerifiedUserInput{
+		Email:       "tools-skill-wake@example.com",
+		DisplayName: "Tools Skill Wake",
+	})
+	require.NoError(t, err, "create user")
 	ensureToolsProjectOperator(t, ctx, store, user.ID, now)
 
 	first := createExecutableBinding(t, ctx, store, user.ID, "skill-wake-first", now.Add(time.Second))
@@ -277,13 +206,9 @@ func TestSkillToolBroadcastsExecutableBindingsAndReportsOutcomes(t *testing.T) {
 		ArchiveBytes:   []byte("wake skill archive"),
 		Actor:          toolsTestUserPrincipal(user.ID),
 	})
-	if err != nil {
-		t.Fatalf("create skill: %v", err)
-	}
+	require.NoError(t, err, "create skill")
 	skillPublicID, err := publicid.Encode(publicid.KindSkill, skill.ID)
-	if err != nil {
-		t.Fatalf("encode skill id: %v", err)
-	}
+	require.NoError(t, err, "encode skill id")
 	launch := createToolsRuntimeAgentWithMachineSourcesAndSkills(
 		t,
 		ctx,
@@ -296,18 +221,8 @@ func TestSkillToolBroadcastsExecutableBindingsAndReportsOutcomes(t *testing.T) {
 		},
 		[]string{skillPublicID},
 	)
-	_, _, _, modelContext := createMachineToolCallForDirectStoreTest(
-		t,
-		ctx,
-		store,
-		launch.Agent.ID,
-		user.ID,
-		launch.AgentConfig.ID,
-		"skill-wake",
-		"skill",
-		json.RawMessage(`{"name":"wake-skill"}`),
-		now.Add(5*time.Second),
-	)
+	_, _, _, modelContext := createMachineToolCallForDirectStoreTest(t, ctx, store, launch.Agent.ID, user.ID,
+		launch.AgentConfig.ID, "skill-wake", "skill", json.RawMessage(`{"name":"wake-skill"}`), now.Add(5*time.Second))
 
 	broadcastCalls := 0
 	broadcaster := skillBroadcasterFunc(func(
@@ -317,23 +232,18 @@ func TestSkillToolBroadcastsExecutableBindingsAndReportsOutcomes(t *testing.T) {
 		_ time.Duration,
 	) ([]skills.BroadcastOutcome, error) {
 		broadcastCalls++
-		if len(targets) != 2 ||
-			targets[0].OrgID != toolsTestOrgID ||
-			targets[0].MachineID != first.MachineID ||
-			targets[1].OrgID != toolsTestOrgID ||
-			targets[1].MachineID != second.MachineID {
-			t.Fatalf("broadcast targets = %+v", targets)
-		}
+		require.Len(t, targets, 2, "broadcast targets")
+		require.Equal(t, toolsTestOrgID, targets[0].OrgID, "broadcast targets")
+		require.Equal(t, first.MachineID, targets[0].MachineID, "broadcast targets")
+		require.Equal(t, toolsTestOrgID, targets[1].OrgID, "broadcast targets")
+		require.Equal(t, second.MachineID, targets[1].MachineID, "broadcast targets")
 		return []skills.BroadcastOutcome{
 			{Target: targets[0], State: skills.BroadcastStateReady},
 			{Target: targets[1], State: skills.BroadcastStateOffline, Error: "wake failed"},
 		}, nil
 	})
 	call := asyncToolContext{
-		Executor: Executor{
-			Store:            store,
-			SkillBroadcaster: broadcaster,
-		},
+		Executor: Executor{Store: store, SkillBroadcaster: broadcaster},
 		Turn: Turn{
 			ProjectID:          toolsTestProjectID,
 			AgentID:            launch.Agent.ID,
@@ -342,21 +252,13 @@ func TestSkillToolBroadcastsExecutableBindingsAndReportsOutcomes(t *testing.T) {
 		Call: model.ToolCall{Name: "skill", Input: json.RawMessage(`{"name":"wake-skill"}`)},
 	}
 	result, err := runSkillTool(ctx, call)
-	if err != nil {
-		t.Fatalf("run skill tool: %v", err)
-	}
+	require.NoError(t, err, "run skill tool")
 	completed, ok := result.(completeAsync)
-	if !ok {
-		t.Fatalf("skill result = %T, want completeAsync", result)
-	}
-	if broadcastCalls != 1 {
-		t.Fatalf("broadcast calls = %d, want 1", broadcastCalls)
-	}
+	require.True(t, ok, "skill result = %T, want completeAsync", result)
+	require.Equal(t, 1, broadcastCalls, "broadcast calls")
 	content := asyncCompletionContent(t, completed)
 	for _, want := range []string{"Installed on:", "Skill install failed"} {
-		if !strings.Contains(string(content), want) {
-			t.Fatalf("skill result missing %q: %s", want, content)
-		}
+		require.Contains(t, string(content), want, "skill result missing %q: %s", want, content)
 	}
 }
 

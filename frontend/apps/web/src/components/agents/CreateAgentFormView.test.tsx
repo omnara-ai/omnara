@@ -12,8 +12,7 @@ import {
   RouterProvider,
 } from '@tanstack/react-router'
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { expect, it } from 'vitest'
 
 import { agentTemplates } from '@/components/agents/agentTemplates'
 import { CreateAgentFormView } from '@/components/agents/CreateAgentFormView'
@@ -22,7 +21,7 @@ import { emptyBasicConfig } from '@/components/agents/useAgentBuilderForm'
 import { ActiveOrgContext } from '@/lib/active-org-context'
 import { type FakeApi, fakeApi, jsonResponse } from '@/test/fake-api'
 import { agentConfigModel, currentUserOrg, fakeId } from '@/test/fixtures'
-import { enableReactActEnvironment } from '@/test/react-act'
+import { setupTestRoot } from '@/test/react-act'
 import { button, enter, field, waitForUI } from '@/test/secret-editor'
 
 const timestamp = '2026-11-01T00:00:00Z'
@@ -42,22 +41,7 @@ const config: AgentConfig = {
   created_at: timestamp,
 }
 
-let root: Root
-let container: HTMLDivElement
-let restore: () => void
-beforeEach(() => {
-  restore = enableReactActEnvironment()
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
-afterEach(() => {
-  act(() => {
-    root.unmount()
-  })
-  container.remove()
-  restore()
-})
+const dom = setupTestRoot()
 
 function builderApi(profileReady: Promise<void> = Promise.resolve()) {
   return fakeApi([
@@ -147,7 +131,7 @@ async function render(api: FakeApi, activeOrg: CurrentUserOrg) {
   cache.setQueryDefaults(['web-config'], { enabled: false })
   cache.setQueryData(['web-config'], {})
   await act(async () => {
-    root.render(
+    dom.root.render(
       <OmnaraClientProvider client={client}>
         <QueryClientProvider client={cache}>
           <ActiveOrgContext.Provider
@@ -161,12 +145,12 @@ async function render(api: FakeApi, activeOrg: CurrentUserOrg) {
     await new Promise((resolve) => setTimeout(resolve, 0))
   })
   await waitForUI(() => {
-    expect(container.querySelector('#agent-config-name')).not.toBeNull()
+    expect(dom.container.querySelector('#agent-config-name')).not.toBeNull()
   })
 }
 
 function budgetLabels() {
-  return [...container.querySelectorAll('label')].filter(
+  return [...dom.container.querySelectorAll('label')].filter(
     (label) => label.textContent === 'Budget (USD)',
   )
 }
@@ -179,7 +163,7 @@ async function createProfile(api: FakeApi) {
     button('Create profile').click()
   })
   await waitForUI(() => {
-    expect(container.textContent).toContain('Profile page')
+    expect(dom.container.textContent).toContain('Profile page')
   })
   const [request] = api.requestsTo('POST', `${projectPath}/agent-profiles`)
   return zCreateAgentProfileRequest.parse(request?.body)
@@ -190,12 +174,12 @@ it('creates the profile with the budget an org admin enters', async () => {
   await render(api, currentUserOrg({ id: orgId, role: 'admin' }))
 
   await enter('Budget (USD)', '0')
-  expect(container.textContent).toContain('Enter an amount above 0 in US dollars.')
+  expect(dom.container.textContent).toContain('Enter an amount above 0 in US dollars.')
   act(() => {
     button('Create profile').click()
   })
   await waitForUI(() => {
-    expect(container.textContent).toContain('Enter a budget amount above 0 in US dollars.')
+    expect(dom.container.textContent).toContain('Enter a budget amount above 0 in US dollars.')
   })
   expect(api.requestsTo('POST', `${projectPath}/agent-profiles`)).toHaveLength(0)
 
@@ -249,10 +233,10 @@ it('locks the budget while its profile is created and after', async () => {
   await waitForUI(() => {
     expect(field('Budget (USD)').disabled).toBe(true)
   })
-  expect(container.textContent).not.toContain('This profile already exists.')
+  expect(dom.container.textContent).not.toContain('This profile already exists.')
   releaseProfile()
   await waitForUI(() => {
-    expect(container.textContent).toContain(
+    expect(dom.container.textContent).toContain(
       'This profile already exists. Change its budget on its Usage tab.',
     )
   })

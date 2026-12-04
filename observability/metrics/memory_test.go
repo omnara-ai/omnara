@@ -1,7 +1,6 @@
 package metrics
 
 import (
-	"strings"
 	"testing"
 )
 
@@ -13,12 +12,10 @@ func TestMemoryRecorderListingDuration(t *testing.T) {
 	body := scrapeMetrics(t, set)
 	for _, want := range []string{
 		"# TYPE omnara_memory_listing_duration_seconds histogram",
-		"omnara_memory_listing_duration_seconds_count 1\n",
-		`omnara_memory_listing_duration_seconds_bucket{le="120"}`,
+		"omnara_memory_listing_duration_seconds_count 1",
+		`omnara_memory_listing_duration_seconds_bucket{le="120"} 1`,
 	} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("metrics missing %q:\n%s", want, body)
-		}
+		requireSample(t, body, want)
 	}
 
 	var disabled *MemoryRecorder
@@ -33,12 +30,10 @@ func TestMemoryRecorderCleanupDuration(t *testing.T) {
 	body := scrapeMetrics(t, set)
 	for _, want := range []string{
 		"# TYPE omnara_memory_cleanup_duration_seconds histogram",
-		"omnara_memory_cleanup_duration_seconds_count 1\n",
-		`omnara_memory_cleanup_duration_seconds_bucket{le="600"}`,
+		"omnara_memory_cleanup_duration_seconds_count 1",
+		`omnara_memory_cleanup_duration_seconds_bucket{le="600"} 1`,
 	} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("metrics missing %q:\n%s", want, body)
-		}
+		requireSample(t, body, want)
 	}
 
 	var disabled *MemoryRecorder

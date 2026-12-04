@@ -61,9 +61,8 @@ func TestPreparedModelCallTranscriptIgnoresLaterEvents(t *testing.T) {
 			ProjectID: testProjectID, AgentID: f.AgentID, RuntimeLockID: f.Lock.ID,
 			ModelCallContextID: prepared.Claim.Context.ID,
 			ProviderResponse: modelenvelope.ResponseEnvelope{
-				RequestedProviderModelSlug: modelProviderSlugForContext(
-					t, ctx, f.Store, testProjectID, f.AgentID, prepared.Claim.Context.ID,
-				),
+				RequestedProviderModelSlug: modelProviderSlugForContext(t, ctx, f.Store, testProjectID, f.AgentID,
+					prepared.Claim.Context.ID),
 				APIFormat:  modelprotocol.APIFormatOpenAIResponses,
 				APIVariant: modelprotocol.APIVariantDefault,
 				Normalized: modelenvelope.ResponseNormalized{
@@ -207,8 +206,7 @@ const multiTenantTranscriptStatistics = `
 ALTER TABLE model_outputs ALTER COLUMN agent_id SET (n_distinct = -0.02);
 ALTER TABLE model_call_contexts ALTER COLUMN agent_id SET (n_distinct = -0.1),
   ALTER COLUMN project_id SET (n_distinct = -0.02);
-ANALYZE agents, agent_events, agent_inputs, model_outputs, model_call_contexts, tool_calls, tool_call_results,
-  content_blocks`
+ANALYZE`
 
 type longTranscript struct {
 	store         *Store

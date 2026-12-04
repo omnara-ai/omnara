@@ -2,11 +2,10 @@ package executionstore
 
 import (
 	"encoding/json"
-	"errors"
-	"strings"
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/stretchr/testify/require"
 )
 
 func TestToolResultContentBlocksCanonicalizeToPersistedShape(t *testing.T) {
@@ -18,19 +17,11 @@ func TestToolResultContentBlocksCanonicalizeToPersistedShape(t *testing.T) {
 		{"type":"text","text":"after"}
 	]`)
 	blocks, err := parseToolResultContentBlocks(input)
-	if err != nil {
-		t.Fatalf("parse tool result content blocks: %v", err)
-	}
-	if len(blocks) != 4 {
-		t.Fatalf("content blocks = %d, want 4", len(blocks))
-	}
+	require.NoError(t, err, "parse tool result content blocks")
+	require.Equal(t, 4, len(blocks), "content blocks")
 	canonical, err := marshalToolResultContentBlocks(blocks)
-	if err != nil {
-		t.Fatalf("marshal tool result content blocks: %v", err)
-	}
-	if !sameJSON(canonical, input) {
-		t.Fatalf("canonical content blocks = %s, want %s", canonical, input)
-	}
+	require.NoError(t, err, "marshal tool result content blocks")
+	require.True(t, sameJSON(canonical, input), "canonical content blocks = %s, want %s", canonical, input)
 }
 
 func TestContentBlockMetadataCanonicalizesToPersistedShape(t *testing.T) {
@@ -60,27 +51,18 @@ func TestContentBlockMetadataCanonicalizesToPersistedShape(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			blocks, err := test.parse(test.input)
-			if err != nil {
-				t.Fatalf("parse content blocks: %v", err)
-			}
+			require.NoError(t, err, "parse content blocks")
 			canonical, err := test.marshal(blocks)
-			if err != nil {
-				t.Fatalf("marshal content blocks: %v", err)
-			}
-			if !sameJSON(canonical, test.input) {
-				t.Fatalf("canonical content blocks = %s, want %s", canonical, test.input)
-			}
+			require.NoError(t, err, "marshal content blocks")
+			require.True(t, sameJSON(canonical, test.input), "canonical content blocks = %s, want %s", canonical, test.input)
 		})
 	}
 }
 
 func TestContentBlockMetadataRequiresObject(t *testing.T) {
-	_, err := parseAgentInputContentBlocks(json.RawMessage(
-		`[{"type":"text","text":"hello","metadata":true}]`,
-	))
-	if err == nil || !errors.Is(err, storeerr.ErrInvalidRequest) {
-		t.Fatalf("invalid metadata error = %v, want invalid request", err)
-	}
+	_, err := parseAgentInputContentBlocks(json.RawMessage(`[{"type":"text","text":"hello","metadata":true}]`))
+	require.Error(t, err, "invalid metadata error")
+	require.ErrorIs(t, err, storeerr.ErrInvalidRequest, "invalid metadata error")
 }
 
 func TestToolResultContentBlocksRejectUnpersistedEnvelopeFields(t *testing.T) {
@@ -89,10 +71,8 @@ func TestToolResultContentBlocksRejectUnpersistedEnvelopeFields(t *testing.T) {
 		input json.RawMessage
 	}{
 		{
-			name: "unknown field",
-			input: json.RawMessage(
-				`[{"type":"structured_data","value":{"ok":true},"transport_metadata":"discarded"}]`,
-			),
+			name:  "unknown field",
+			input: json.RawMessage(`[{"type":"structured_data","value":{"ok":true},"transport_metadata":"discarded"}]`),
 		},
 		{
 			name: "provider replay metadata",
@@ -110,9 +90,8 @@ func TestToolResultContentBlocksRejectUnpersistedEnvelopeFields(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			_, err := parseToolResultContentBlocks(test.input)
-			if err == nil || !errors.Is(err, storeerr.ErrInvalidRequest) {
-				t.Fatalf("invalid tool result field error = %v, want invalid request", err)
-			}
+			require.Error(t, err, "invalid tool result field error")
+			require.ErrorIs(t, err, storeerr.ErrInvalidRequest, "invalid tool result field error")
 		})
 	}
 }
@@ -120,13 +99,10 @@ func TestToolResultContentBlocksRejectUnpersistedEnvelopeFields(t *testing.T) {
 func TestToolResultContentBlocksAllowEmptyText(t *testing.T) {
 	input := json.RawMessage(`[{"type":"text","text":""}]`)
 	blocks, err := parseToolResultContentBlocks(input)
-	if err != nil {
-		t.Fatalf("parse empty text block: %v", err)
-	}
-	if len(blocks) != 1 || blocks[0].BlockKind != ContentBlockKindText ||
-		blocks[0].TextContent != "" {
-		t.Fatalf("empty text blocks = %+v, want one empty text block", blocks)
-	}
+	require.NoError(t, err, "parse empty text block")
+	require.Len(t, blocks, 1, "empty text blocks")
+	require.Equal(t, ContentBlockKindText, blocks[0].BlockKind, "empty text blocks")
+	require.Empty(t, blocks[0].TextContent, "empty text blocks")
 }
 
 func TestContentBlocksRejectDatabaseUnsafeStrings(t *testing.T) {
@@ -148,38 +124,28 @@ func TestContentBlocksRejectDatabaseUnsafeStrings(t *testing.T) {
 		{
 			name:  "structured data value",
 			parse: parseToolResultContentBlocks,
-			input: json.RawMessage(
-				`[{"type":"structured_data","value":{"nested":["before\u0000after"]}}]`,
-			),
+			input: json.RawMessage(`[{"type":"structured_data","value":{"nested":["before\u0000after"]}}]`),
 		},
 		{
 			name:  "structured data key",
 			parse: parseToolResultContentBlocks,
-			input: json.RawMessage(
-				`[{"type":"structured_data","value":{"before\u0000after":true}}]`,
-			),
+			input: json.RawMessage(`[{"type":"structured_data","value":{"before\u0000after":true}}]`),
 		},
 		{
 			name:  "metadata key",
 			parse: parseAgentInputContentBlocks,
-			input: json.RawMessage(
-				`[{"type":"text","text":"safe","metadata":{"before\u0000after":"value"}}]`,
-			),
+			input: json.RawMessage(`[{"type":"text","text":"safe","metadata":{"before\u0000after":"value"}}]`),
 		},
 		{
 			name:  "metadata value",
 			parse: parseToolResultContentBlocks,
-			input: json.RawMessage(
-				`[{"type":"text","text":"safe","metadata":{"key":"before\u0000after"}}]`,
-			),
+			input: json.RawMessage(`[{"type":"text","text":"safe","metadata":{"key":"before\u0000after"}}]`),
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			_, err := test.parse(test.input)
-			if !errors.Is(err, storeerr.ErrInvalidRequest) ||
-				!strings.Contains(err.Error(), "U+0000") {
-				t.Fatalf("database-unsafe content error = %v, want invalid request for U+0000", err)
-			}
+			require.ErrorIs(t, err, storeerr.ErrInvalidRequest, "database-unsafe content error")
+			require.Contains(t, err.Error(), "U+0000", "database-unsafe content error")
 		})
 	}
 }
@@ -188,9 +154,7 @@ func TestStructuredDataNormalizesUnpairedSurrogates(t *testing.T) {
 	blocks, err := parseToolResultContentBlocks(json.RawMessage(
 		`[{"type":"structured_data","value":{"\ud800":"before\ud800after"}}]`,
 	))
-	if err != nil {
-		t.Fatalf("parse structured data: %v", err)
-	}
+	require.NoError(t, err, "parse structured data")
 	var decoded map[string]string
 	if err := json.Unmarshal(blocks[0].StructuredData, &decoded); err != nil {
 		t.Fatalf("decode normalized structured data %s: %v", blocks[0].StructuredData, err)
@@ -201,15 +165,10 @@ func TestStructuredDataNormalizesUnpairedSurrogates(t *testing.T) {
 }
 
 func TestStructuredDataNormalizesInvalidUTF8(t *testing.T) {
-	input := append(
-		[]byte(`[{"type":"structured_data","value":{"message":"before`),
-		0xff,
-	)
+	input := append([]byte(`[{"type":"structured_data","value":{"message":"before`), 0xff)
 	input = append(input, []byte(`after"}}]`)...)
 	blocks, err := parseToolResultContentBlocks(input)
-	if err != nil {
-		t.Fatalf("parse structured data: %v", err)
-	}
+	require.NoError(t, err, "parse structured data")
 	var decoded map[string]string
 	if err := json.Unmarshal(blocks[0].StructuredData, &decoded); err != nil {
 		t.Fatalf("decode normalized structured data %s: %v", blocks[0].StructuredData, err)
@@ -226,9 +185,8 @@ func TestToolResultContentBlocksRequireTextString(t *testing.T) {
 		json.RawMessage(`[{"type":"text","text":7}]`),
 	} {
 		_, err := parseToolResultContentBlocks(input)
-		if err == nil || !errors.Is(err, storeerr.ErrInvalidRequest) {
-			t.Fatalf("invalid text block %s error = %v, want invalid request", input, err)
-		}
+		require.Error(t, err, "invalid text block %s", input)
+		require.ErrorIs(t, err, storeerr.ErrInvalidRequest, "invalid text block %s", input)
 	}
 }
 
@@ -246,9 +204,7 @@ func TestContentBlockInputsUseExactOwnerContracts(t *testing.T) {
 		{
 			name:  "agent input rejects inline media after ingestion",
 			parse: parseAgentInputContentBlocks,
-			input: json.RawMessage(
-				`[{"type":"media","media_type":"image/png","data":"aGVsbG8="}]`,
-			),
+			input: json.RawMessage(`[{"type":"media","media_type":"image/png","data":"aGVsbG8="}]`),
 		},
 		{
 			name:  "agent input rejects tool result data",
@@ -265,9 +221,7 @@ func TestContentBlockInputsUseExactOwnerContracts(t *testing.T) {
 		{
 			name:  "tool result rejects legacy media alias",
 			parse: parseToolResultContentBlocks,
-			input: json.RawMessage(
-				`[{"type":"media","artifact_id":"018ffc6b-7f1a-7828-8687-93aa210f5f4a"}]`,
-			),
+			input: json.RawMessage(`[{"type":"media","artifact_id":"018ffc6b-7f1a-7828-8687-93aa210f5f4a"}]`),
 		},
 		{
 			name:  "tool result rejects model reasoning",
@@ -277,9 +231,8 @@ func TestContentBlockInputsUseExactOwnerContracts(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if _, err := test.parse(test.input); !errors.Is(err, storeerr.ErrInvalidRequest) {
-				t.Fatalf("parse content blocks error = %v, want invalid request", err)
-			}
+			_, err := test.parse(test.input)
+			require.ErrorIs(t, err, storeerr.ErrInvalidRequest, "parse content blocks error = %v, want invalid request", err)
 		})
 	}
 }
@@ -288,7 +241,6 @@ func TestAgentInputContentBlocksRejectUnknownFields(t *testing.T) {
 	_, err := parseAgentInputContentBlocks(json.RawMessage(
 		`[{"type":"text","text":"hello","transport_metadata":"discarded"}]`,
 	))
-	if err == nil || !errors.Is(err, storeerr.ErrInvalidRequest) {
-		t.Fatalf("unknown agent input field error = %v, want invalid request", err)
-	}
+	require.Error(t, err, "unknown agent input field error")
+	require.ErrorIs(t, err, storeerr.ErrInvalidRequest, "unknown agent input field error")
 }

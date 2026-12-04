@@ -20,14 +20,13 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/omnara-ai/omnara/internal/toolpermission"
+	"github.com/stretchr/testify/require"
 )
 
 func contextFixtureJSON(t testing.TB, value any) json.RawMessage {
 	t.Helper()
 	body, err := json.Marshal(value)
-	if err != nil {
-		t.Fatalf("marshal model-context fixture JSON: %v", err)
-	}
+	require.NoError(t, err, "marshal model-context fixture JSON")
 	return body
 }
 
@@ -46,10 +45,8 @@ func contextTextEvent(t testing.TB, id uuid.UUID, sequence int64, text string) e
 func TestBuildKeepsAllMessagesAndCrossTurnToolResultsThroughWatermark(t *testing.T) {
 	store := &fakeContextStore{watermark: 760}
 	for i := 1; i <= 150; i++ {
-		store.messages = append(
-			store.messages,
-			contextTextEvent(t, testIDN(i), int64(i), fmt.Sprintf("message %03d", i)),
-		)
+		store.messages = append(store.messages,
+			contextTextEvent(t, testIDN(i), int64(i), fmt.Sprintf("message %03d", i)))
 	}
 	turnID := testIDN(300)
 	store.toolCalls = []executionstore.ToolCallRecord{
@@ -93,30 +90,18 @@ func TestBuildKeepsAllMessagesAndCrossTurnToolResultsThroughWatermark(t *testing
 		},
 	}
 
-	bundle, err := (Builder{Store: store}).Build(
-		context.Background(),
-		BuildInput{
-			ProjectID:       testProjectID,
-			AgentID:         testAgentID,
-			TurnID:          turnID,
-			OpeningInputIDs: []uuid.UUID{testInputID},
-			Now:             time.Date(2026, 5, 2, 12, 0, 0, 0, time.UTC),
-		},
-	)
-	if err != nil {
-		t.Fatalf("build context: %v", err)
-	}
-	if len(bundle.Messages) != 150 {
-		t.Fatalf("expected all messages after checkpoint, got %d", len(bundle.Messages))
-	}
-	if bundle.Messages[0].ID != testIDN(1).String() ||
-		bundle.Messages[len(bundle.Messages)-1].ID != testIDN(150).String() {
-		t.Fatalf(
-			"expected message range msg_001..msg_150, got %s..%s",
-			bundle.Messages[0].ID,
-			bundle.Messages[len(bundle.Messages)-1].ID,
-		)
-	}
+	bundle, err := (Builder{Store: store}).Build(context.Background(), BuildInput{
+		ProjectID:       testProjectID,
+		AgentID:         testAgentID,
+		TurnID:          turnID,
+		OpeningInputIDs: []uuid.UUID{testInputID},
+		Now:             time.Date(2026, 5, 2, 12, 0, 0, 0, time.UTC),
+	})
+	require.NoError(t, err, "build context")
+	require.Equal(t, 150, len(bundle.Messages), "expected all messages after checkpoint")
+	require.Equal(t, testIDN(1).String(), bundle.Messages[0].ID, "expected message range msg_001..msg_150")
+	require.Equal(t, testIDN(150).String(), bundle.Messages[len(bundle.Messages)-1].ID,
+		"expected message range msg_001..msg_150")
 	if len(bundle.ToolResults) != 2 ||
 		bundle.ToolResults[0].ToolCallID != testIDN(750).String() ||
 		bundle.ToolResults[1].ToolCallID != testIDN(760).String() {
@@ -127,10 +112,8 @@ func TestBuildKeepsAllMessagesAndCrossTurnToolResultsThroughWatermark(t *testing
 		t.Fatalf("tool results lost their stored types: %+v", bundle.ToolResults)
 	}
 	if bundle.ToolResults[0].Outcome != executionstore.ToolResultOutcomeSucceeded ||
-		!strings.HasPrefix(
-			string(bundle.ToolResults[0].ContentParts),
-			`[{"type":"structured_data","value":{"outcome":"succeeded"}}`,
-		) {
+		!strings.HasPrefix(string(bundle.ToolResults[0].ContentParts),
+			`[{"type":"structured_data","value":{"outcome":"succeeded"}}`) {
 		t.Fatalf("tool result omitted its outcome: %+v", bundle.ToolResults[0])
 	}
 	if bundle.ToolResults[0].EventID != testIDN(2750).String() ||
@@ -138,20 +121,14 @@ func TestBuildKeepsAllMessagesAndCrossTurnToolResultsThroughWatermark(t *testing
 		bundle.ToolResults[0].SourceEventSequence != 149 {
 		t.Fatalf("tool result lost its durable source identity: %+v", bundle.ToolResults[0])
 	}
-	if store.completedToolCallWatermark != 760 {
-		t.Fatalf("completed tool calls loaded at watermark %d, want 760", store.completedToolCallWatermark)
-	}
-	if !strings.Contains(bundle.SystemPrompt, "Help the user make progress.") {
-		t.Fatalf("expected system prompt to include agent instruction, got %q", bundle.SystemPrompt)
-	}
+	require.Equal(t, int64(760), store.completedToolCallWatermark, "completed tool calls loaded at watermark")
+	require.Contains(t, bundle.SystemPrompt, "Help the user make progress.",
+		"expected system prompt to include agent instruction, got %q", bundle.SystemPrompt)
 	agentPublicID, err := publicid.Encode(publicid.KindAgent, testAgentID)
-	if err != nil {
-		t.Fatalf("encode agent public id: %v", err)
-	}
+	require.NoError(t, err, "encode agent public id")
 	// Instances of one agent config share the system prompt so they share its prompt-cache prefix.
-	if strings.Contains(bundle.SystemPrompt, agentPublicID) {
-		t.Fatalf("system prompt must not include the agent public id, got %q", bundle.SystemPrompt)
-	}
+	require.NotContains(t, bundle.SystemPrompt, agentPublicID,
+		"system prompt must not include the agent public id, got %q", bundle.SystemPrompt)
 	if string(bundle.ToolResults[0].Input) != `{"command":"echo 750"}` {
 		t.Fatalf("expected tool input to survive context projection, got %+v", bundle.ToolResults[0])
 	}
@@ -168,9 +145,8 @@ func TestBuildKeepsAllMessagesAndCrossTurnToolResultsThroughWatermark(t *testing
 		testIDN(1750).String(),
 		testIDN(1760).String(),
 	} {
-		if strings.Contains(serialized, internal) {
-			t.Fatalf("generic context JSON must not expose %s internals: %s", internal, serialized)
-		}
+		require.NotContains(t, serialized, internal, "generic context JSON must not expose %s internals: %s",
+			internal, serialized)
 	}
 }
 
@@ -192,28 +168,18 @@ func TestBuildPreservesCanonicalAgentInputTextVerbatim(t *testing.T) {
 		Sequence:     1,
 		ContentParts: contextFixtureJSON(t, []map[string]string{{"type": "text", "text": text}}),
 	}}
-	bundle, err := (Builder{Store: store}).Build(
-		context.Background(),
-		BuildInput{
-			ProjectID:       testProjectID,
-			AgentID:         testAgentID,
-			TurnID:          testTurnID,
-			OpeningInputIDs: []uuid.UUID{testInputID},
-			Now:             time.Date(2026, 5, 2, 12, 0, 0, 0, time.UTC),
-		},
-	)
-	if err != nil {
-		t.Fatalf("build context: %v", err)
-	}
-	if len(bundle.Messages) != 1 {
-		t.Fatalf("expected one message, got %+v", bundle.Messages)
-	}
+	bundle, err := (Builder{Store: store}).Build(context.Background(), BuildInput{
+		ProjectID:       testProjectID,
+		AgentID:         testAgentID,
+		TurnID:          testTurnID,
+		OpeningInputIDs: []uuid.UUID{testInputID},
+		Now:             time.Date(2026, 5, 2, 12, 0, 0, 0, time.UTC),
+	})
+	require.NoError(t, err, "build context")
+	require.Len(t, bundle.Messages, 1, "expected one message")
 	if string(bundle.Messages[0].Content) != string(store.messages[0].ContentParts) {
-		t.Fatalf(
-			"model-visible message content changed:\ngot  %s\nwant %s",
-			bundle.Messages[0].Content,
-			store.messages[0].ContentParts,
-		)
+		t.Fatalf("model-visible message content changed:\ngot  %s\nwant %s", bundle.Messages[0].Content,
+			store.messages[0].ContentParts)
 	}
 }
 
@@ -234,12 +200,8 @@ func TestContextEventsToMessagesPreservesDurableErrorAndReplayMetadata(t *testin
 		APIVariant:            "openai",
 		ProviderReplay:        replay,
 	}})
-	if err != nil {
-		t.Fatalf("project context events: %v", err)
-	}
-	if len(messages) != 1 {
-		t.Fatalf("messages = %+v, want one", messages)
-	}
+	require.NoError(t, err, "project context events")
+	require.Len(t, messages, 1, "messages")
 	message := messages[0]
 	if message.AgentInputID != inputID.String() ||
 		message.Role != modelprotocol.RoleAssistant ||
@@ -261,9 +223,8 @@ func TestContextEventsToMessagesRejectsMissingRole(t *testing.T) {
 		Sequence:     1,
 		ContentParts: json.RawMessage(`[{"type":"text","text":"ambiguous"}]`),
 	}})
-	if err == nil || !strings.Contains(err.Error(), "missing its model role") {
-		t.Fatalf("missing role error = %v", err)
-	}
+	require.Error(t, err, "missing role error")
+	require.Contains(t, err.Error(), "missing its model role", "missing role error")
 }
 
 func TestBuildDoesNotRewriteToolResultContentByFieldName(t *testing.T) {
@@ -294,27 +255,18 @@ func TestBuildDoesNotRewriteToolResultContentByFieldName(t *testing.T) {
 				"provider_metadata":        map[string]any{"raw": true},
 				"daemon_instance_id":       "din_secret",
 				"agent_machine_binding_id": "smb_internal",
-				"payload": map[string]any{
-					"lease_id": "lse_secret",
-					"raw":      "payload raw result",
-					"visible":  true,
-				},
+				"payload":                  map[string]any{"lease_id": "lse_secret", "raw": "payload raw result", "visible": true},
 			},
 		}}),
 	}}
-	bundle, err := (Builder{Store: store}).Build(
-		context.Background(),
-		BuildInput{
-			ProjectID:       testProjectID,
-			AgentID:         testAgentID,
-			TurnID:          testTurnID,
-			OpeningInputIDs: []uuid.UUID{testInputID},
-			Now:             time.Date(2026, 5, 2, 12, 0, 0, 0, time.UTC),
-		},
-	)
-	if err != nil {
-		t.Fatalf("build context: %v", err)
-	}
+	bundle, err := (Builder{Store: store}).Build(context.Background(), BuildInput{
+		ProjectID:       testProjectID,
+		AgentID:         testAgentID,
+		TurnID:          testTurnID,
+		OpeningInputIDs: []uuid.UUID{testInputID},
+		Now:             time.Date(2026, 5, 2, 12, 0, 0, 0, time.UTC),
+	})
+	require.NoError(t, err, "build context")
 	body := string(contextFixtureJSON(t, bundle))
 	for _, expected := range []string{
 		`"visible":true`,
@@ -338,9 +290,7 @@ func TestBuildDoesNotRewriteToolResultContentByFieldName(t *testing.T) {
 		"turn_id",
 		"Q2",
 	} {
-		if !strings.Contains(body, expected) {
-			t.Fatalf("model-visible tool result lost %q: %s", expected, body)
-		}
+		require.Contains(t, body, expected, "model-visible tool result lost %q: %s", expected, body)
 	}
 }
 
@@ -360,33 +310,22 @@ func TestBuildPreservesStructuredProcessResultValues(t *testing.T) {
 		State:                   executionstore.ToolCallStateCompleted,
 		Outcome:                 executionstore.ToolResultOutcomeSucceeded,
 		ResultContentParts: contextFixtureJSON(t, []map[string]any{{
-			"type": "structured_data",
-			"value": map[string]any{
-				"process_id":            "prc_visible",
-				"machine_connection_id": "mcn_internal",
-			},
+			"type":  "structured_data",
+			"value": map[string]any{"process_id": "prc_visible", "machine_connection_id": "mcn_internal"},
 		}}),
 	}}
-	bundle, err := (Builder{Store: store}).Build(
-		context.Background(),
-		BuildInput{
-			ProjectID:       testProjectID,
-			AgentID:         testAgentID,
-			TurnID:          testTurnID,
-			OpeningInputIDs: []uuid.UUID{testInputID},
-			Now:             time.Date(2026, 5, 2, 12, 0, 0, 0, time.UTC),
-		},
-	)
-	if err != nil {
-		t.Fatalf("build context: %v", err)
-	}
+	bundle, err := (Builder{Store: store}).Build(context.Background(), BuildInput{
+		ProjectID:       testProjectID,
+		AgentID:         testAgentID,
+		TurnID:          testTurnID,
+		OpeningInputIDs: []uuid.UUID{testInputID},
+		Now:             time.Date(2026, 5, 2, 12, 0, 0, 0, time.UTC),
+	})
+	require.NoError(t, err, "build context")
 	body := string(bundle.ToolResults[0].ContentParts)
-	if !strings.Contains(body, `"process_id":"prc_visible"`) {
-		t.Fatalf("process tool result lost process_id: %s", body)
-	}
-	if !strings.Contains(body, `"machine_connection_id":"mcn_internal"`) {
-		t.Fatalf("process tool result lost machine_connection_id: %s", body)
-	}
+	require.Contains(t, body, `"process_id":"prc_visible"`, "process tool result lost process_id: %s", body)
+	require.Contains(t, body, `"machine_connection_id":"mcn_internal"`,
+		"process tool result lost machine_connection_id: %s", body)
 }
 
 type fakeContextStore struct {
@@ -536,10 +475,8 @@ func (s *fakeContextStore) GetAgentIntegrationConversation(
 func (s *fakeContextStore) ResolveIntegrationDefinitions(
 	_ context.Context, projectID uuid.UUID, ids []uuid.UUID,
 ) (map[uuid.UUID]agentconfig.IntegrationResolution, error) {
-	s.integrationDefinitionRequests = append(
-		s.integrationDefinitionRequests,
-		integrationDefinitionRequest{projectID, append([]uuid.UUID(nil), ids...)},
-	)
+	s.integrationDefinitionRequests = append(s.integrationDefinitionRequests,
+		integrationDefinitionRequest{projectID, append([]uuid.UUID(nil), ids...)})
 	if s.integrationDefinitionsErr != nil {
 		return nil, s.integrationDefinitionsErr
 	}
@@ -635,40 +572,29 @@ func (s *fakeContextStore) MaxEventSequence(ctx context.Context, projectID, agen
 
 func TestBuildUsesAgentConfigEnabledToolSpecs(t *testing.T) {
 	store := &fakeContextStore{watermark: 1, hasConfig: true, config: testAgentConfigRecordWithTools(t, "run_command")}
-	store.messages = append(
-		store.messages,
-		executionstore.ContextEventRecord{
-			ID:           testIDN(930),
-			ProjectID:    testProjectID,
-			AgentID:      testAgentID,
-			Sequence:     1,
-			Role:         modelprotocol.RoleUser,
-			ContentParts: contextFixtureJSON(t, []map[string]string{{"type": "text", "text": "hi"}}),
-		},
-	)
-	bundle, err := (Builder{Store: store}).Build(
-		context.Background(),
-		BuildInput{
-			ProjectID:       testProjectID,
-			AgentID:         testAgentID,
-			TurnID:          testTurnID,
-			OpeningInputIDs: []uuid.UUID{testInputID},
-			Now:             time.Date(2026, 5, 2, 12, 0, 0, 0, time.UTC),
-		},
-	)
-	if err != nil {
-		t.Fatalf("build context: %v", err)
-	}
-	if len(bundle.ToolSpecs) != 4 || !HasTool(bundle.ToolSpecs, "run_command") {
-		t.Fatalf("expected run_command and retrieval tools from config, got %+v", bundle.ToolSpecs)
-	}
+	store.messages = append(store.messages, executionstore.ContextEventRecord{
+		ID:           testIDN(930),
+		ProjectID:    testProjectID,
+		AgentID:      testAgentID,
+		Sequence:     1,
+		Role:         modelprotocol.RoleUser,
+		ContentParts: contextFixtureJSON(t, []map[string]string{{"type": "text", "text": "hi"}}),
+	})
+	bundle, err := (Builder{Store: store}).Build(context.Background(), BuildInput{
+		ProjectID:       testProjectID,
+		AgentID:         testAgentID,
+		TurnID:          testTurnID,
+		OpeningInputIDs: []uuid.UUID{testInputID},
+		Now:             time.Date(2026, 5, 2, 12, 0, 0, 0, time.UTC),
+	})
+	require.NoError(t, err, "build context")
+	require.Len(t, bundle.ToolSpecs, 4, "expected run_command and retrieval tools from config")
+	require.True(t, HasTool(bundle.ToolSpecs, "run_command"), "expected run_command and retrieval tools from config")
 }
 
 func TestBuildUsesEffectiveSkillToolConfiguration(t *testing.T) {
 	skillID, err := publicid.Encode(publicid.KindSkill, testIDN(934))
-	if err != nil {
-		t.Fatalf("encode skill id: %v", err)
-	}
+	require.NoError(t, err, "encode skill id")
 	tests := []struct {
 		name           string
 		toolConfig     string
@@ -721,9 +647,7 @@ skills:
 					},
 				},
 			)
-			if err != nil {
-				t.Fatalf("compile skill config: %v", err)
-			}
+			require.NoError(t, err, "compile skill config")
 			store := &fakeContextStore{
 				watermark: 1,
 				hasConfig: true,
@@ -735,36 +659,23 @@ skills:
 				skills: map[string]skillstore.SkillRecord{
 					skillID: {Name: "pdf-tools", Description: "Work with PDF files."},
 				},
-				messages: []executionstore.ContextEventRecord{
-					contextTextEvent(t, testIDN(936), 1, "hello"),
-				},
+				messages: []executionstore.ContextEventRecord{contextTextEvent(t, testIDN(936), 1, "hello")},
 			}
-			bundle, err := (Builder{Store: store, Skills: store}).Build(
-				context.Background(),
-				BuildInput{
-					ProjectID:       testProjectID,
-					AgentID:         testAgentID,
-					TurnID:          testTurnID,
-					OpeningInputIDs: []uuid.UUID{testInputID},
-					Now:             time.Now().UTC(),
-				},
-			)
-			if err != nil {
-				t.Fatalf("build context: %v", err)
-			}
-			if got := HasTool(bundle.ToolSpecs, "skill"); got != test.wantTool {
-				t.Fatalf("skill tool present = %t, want %t", got, test.wantTool)
-			}
+			bundle, err := (Builder{Store: store, Skills: store}).Build(context.Background(), BuildInput{
+				ProjectID:       testProjectID,
+				AgentID:         testAgentID,
+				TurnID:          testTurnID,
+				OpeningInputIDs: []uuid.UUID{testInputID},
+				Now:             time.Now().UTC(),
+			})
+			require.NoError(t, err, "build context")
+			require.Equal(t, test.wantTool, HasTool(bundle.ToolSpecs, "skill"), "skill tool present")
 			if test.wantTool && requireToolSpec(t, bundle.ToolSpecs, "skill").Permission.Mode != test.wantPermission {
-				t.Fatalf(
-					"skill permission = %q, want %q",
-					requireToolSpec(t, bundle.ToolSpecs, "skill").Permission.Mode,
-					test.wantPermission,
-				)
+				t.Fatalf("skill permission = %q, want %q",
+					requireToolSpec(t, bundle.ToolSpecs, "skill").Permission.Mode, test.wantPermission)
 			}
-			if got := strings.Contains(bundle.SystemPrompt, "<available_skills>"); got != test.wantCatalog {
-				t.Fatalf("skill catalog present = %t, want %t", got, test.wantCatalog)
-			}
+			require.Equal(t, test.wantCatalog, strings.Contains(bundle.SystemPrompt, "<available_skills>"),
+				"skill catalog present")
 		})
 	}
 }
@@ -784,10 +695,8 @@ func TestBuildIncludesReadyMCPToolSpecs(t *testing.T) {
 					"name":        "greet",
 					"description": "say hello",
 					"inputSchema": map[string]any{
-						"type": "object",
-						"properties": map[string]any{
-							"name": map[string]any{"type": "string"},
-						},
+						"type":       "object",
+						"properties": map[string]any{"name": map[string]any{"type": "string"}},
 					},
 					"outputSchema": map[string]any{
 						"type": "object",
@@ -803,41 +712,30 @@ func TestBuildIncludesReadyMCPToolSpecs(t *testing.T) {
 			},
 		},
 	}
-	store.messages = append(
-		store.messages,
-		executionstore.ContextEventRecord{
-			ID:           testIDN(971),
-			ProjectID:    testProjectID,
-			AgentID:      testAgentID,
-			Sequence:     1,
-			Role:         modelprotocol.RoleUser,
-			ContentParts: contextFixtureJSON(t, []map[string]string{{"type": "text", "text": "hi"}}),
-		},
-	)
-	bundle, err := (Builder{Store: store}).Build(
-		context.Background(),
-		BuildInput{
-			ProjectID:       testProjectID,
-			AgentID:         testAgentID,
-			TurnID:          testTurnID,
-			OpeningInputIDs: []uuid.UUID{testInputID},
-			Now:             time.Date(2026, 5, 2, 12, 0, 0, 0, time.UTC),
-		},
-	)
-	if err != nil {
-		t.Fatalf("build context: %v", err)
-	}
-	if len(bundle.ToolSpecs) != 4 {
-		t.Fatalf("expected mcp and retrieval tool specs, got %+v", bundle.ToolSpecs)
-	}
+	store.messages = append(store.messages, executionstore.ContextEventRecord{
+		ID:           testIDN(971),
+		ProjectID:    testProjectID,
+		AgentID:      testAgentID,
+		Sequence:     1,
+		Role:         modelprotocol.RoleUser,
+		ContentParts: contextFixtureJSON(t, []map[string]string{{"type": "text", "text": "hi"}}),
+	})
+	bundle, err := (Builder{Store: store}).Build(context.Background(), BuildInput{
+		ProjectID:       testProjectID,
+		AgentID:         testAgentID,
+		TurnID:          testTurnID,
+		OpeningInputIDs: []uuid.UUID{testInputID},
+		Now:             time.Date(2026, 5, 2, 12, 0, 0, 0, time.UTC),
+	})
+	require.NoError(t, err, "build context")
+	require.Len(t, bundle.ToolSpecs, 4, "expected mcp and retrieval tool specs")
 	spec := requireToolSpec(t, bundle.ToolSpecs, "mcp__docs__greet")
-	if spec.Name != "mcp__docs__greet" ||
-		spec.Type != toolcatalog.ToolTypeMCP ||
-		spec.Permission.Mode != toolpermission.ModeAlwaysAllow ||
-		!strings.Contains(spec.Description, "say hello") ||
-		string(spec.OutputSchema) != `{"properties":{"greeting":{"type":"string"}},"type":"object"}` {
-		t.Fatalf("unexpected mcp tool spec: %+v", spec)
-	}
+	require.Equal(t, "mcp__docs__greet", spec.Name, "unexpected mcp tool spec: %+v", spec)
+	require.Equal(t, toolcatalog.ToolTypeMCP, spec.Type, "unexpected mcp tool spec: %+v", spec)
+	require.Equal(t, toolpermission.ModeAlwaysAllow, spec.Permission.Mode, "unexpected mcp tool spec: %+v", spec)
+	require.Contains(t, spec.Description, "say hello", "unexpected mcp tool spec: %+v", spec)
+	require.Equal(t, `{"properties":{"greeting":{"type":"string"}},"type":"object"}`, string(spec.OutputSchema),
+		"unexpected mcp tool spec: %+v", spec)
 }
 
 func TestRuntimeContractToolSpecsRejectDuplicateModelFacingNames(t *testing.T) {
@@ -868,16 +766,13 @@ func TestRuntimeContractToolSpecsRejectDuplicateModelFacingNames(t *testing.T) {
 		},
 		time.Time{},
 	)
-	if err == nil || !strings.Contains(err.Error(), `duplicate model-facing tool name "mcp__docs__search"`) {
-		t.Fatalf("error = %v, want duplicate model-facing tool name", err)
-	}
+	require.Error(t, err, "error")
+	require.Contains(t, err.Error(), `duplicate model-facing tool name "mcp__docs__search"`, "error")
 }
 
 func TestRuntimeContractToolSpecsDoesNotDuplicateExplicitSkillTool(t *testing.T) {
 	skillID, err := publicid.Encode(publicid.KindSkill, testIDN(1037))
-	if err != nil {
-		t.Fatalf("encode skill id: %v", err)
-	}
+	require.NoError(t, err, "encode skill id")
 	compiled, err := agentconfig.Compile(
 		agentconfig.SourceFormatYAML,
 		[]byte(`
@@ -898,50 +793,28 @@ skills:
 			},
 		},
 	)
-	if err != nil {
-		t.Fatalf("compile explicit skill config: %v", err)
-	}
-	contract, err := agentconfig.RuntimeContractFromCompiled(
-		compiled.CanonicalJSON,
-		compiled.Hash,
-	)
-	if err != nil {
-		t.Fatalf("load explicit skill runtime contract: %v", err)
-	}
-	specs, err := RuntimeContractToolSpecs(
-		context.Background(),
-		&fakeContextStore{},
-		testProjectID,
-		testAgentID,
-		contract,
-		time.Now().UTC(),
-	)
-	if err != nil {
-		t.Fatalf("build runtime tool specs: %v", err)
-	}
+	require.NoError(t, err, "compile explicit skill config")
+	contract, err := agentconfig.RuntimeContractFromCompiled(compiled.CanonicalJSON, compiled.Hash)
+	require.NoError(t, err, "load explicit skill runtime contract")
+	specs, err := RuntimeContractToolSpecs(context.Background(), &fakeContextStore{}, testProjectID, testAgentID,
+		contract, time.Now().UTC())
+	require.NoError(t, err, "build runtime tool specs")
 	skill := requireToolSpec(t, specs, "skill")
-	if len(specs) != 4 ||
-		skill.Permission.Mode != toolpermission.ModeAlwaysAsk ||
-		!strings.Contains(skill.Description, "available_skills catalog") {
-		t.Fatalf("runtime tool specs = %+v, want one explicit skill tool", specs)
-	}
+	require.Len(t, specs, 4, "runtime tool specs")
+	require.Equal(t, toolpermission.ModeAlwaysAsk, skill.Permission.Mode, "runtime tool specs")
+	require.Contains(t, skill.Description, "available_skills catalog", "runtime tool specs")
 }
 
 func TestBuildRequiresPinnedAgentConfig(t *testing.T) {
 	store := &fakeContextStore{watermark: 1, noConfig: true}
-	_, err := (Builder{Store: store}).Build(
-		context.Background(),
-		BuildInput{
-			ProjectID:       testProjectID,
-			AgentID:         testAgentID,
-			TurnID:          testTurnID,
-			OpeningInputIDs: []uuid.UUID{testInputID},
-			Now:             time.Date(2026, 5, 2, 12, 0, 0, 0, time.UTC),
-		},
-	)
-	if err == nil {
-		t.Fatal("expected missing pinned config to fail")
-	}
+	_, err := (Builder{Store: store}).Build(context.Background(), BuildInput{
+		ProjectID:       testProjectID,
+		AgentID:         testAgentID,
+		TurnID:          testTurnID,
+		OpeningInputIDs: []uuid.UUID{testInputID},
+		Now:             time.Date(2026, 5, 2, 12, 0, 0, 0, time.UTC),
+	})
+	require.Error(t, err, "expected missing pinned config to fail")
 }
 
 func TestBuildUsesCheckpointAndUnsummarizedTailAtSnapshotFrontier(t *testing.T) {
@@ -962,12 +835,10 @@ func TestBuildUsesCheckpointAndUnsummarizedTailAtSnapshotFrontier(t *testing.T) 
 			Summary: "published after the snapshot frontier",
 		},
 	}}
-	store.messages = append(store.messages,
-		contextTextEvent(t, testIDN(50), 50, "covered by old checkpoint"),
+	store.messages = append(store.messages, contextTextEvent(t, testIDN(50), 50, "covered by old checkpoint"),
 		contextTextEvent(t, testIDN(120), 120, "covered by middle checkpoint"),
 		contextTextEvent(t, testIDN(170), 170, "latest"),
-		contextTextEvent(t, testIDN(210), 210, "after the snapshot frontier"),
-	)
+		contextTextEvent(t, testIDN(210), 210, "after the snapshot frontier"))
 	store.toolCalls = []executionstore.ToolCallRecord{
 		{
 			ID:                      testIDN(943),
@@ -1017,18 +888,12 @@ func TestBuildUsesCheckpointAndUnsummarizedTailAtSnapshotFrontier(t *testing.T) 
 				OpeningInputIDs: []uuid.UUID{testInputID}, AgentConfigSnapshot: tc.snapshot,
 				Now: time.Date(2026, 5, 2, 12, 0, 0, 0, time.UTC),
 			})
-			if err != nil {
-				t.Fatalf("build context: %v", err)
-			}
-			if bundle.InputEventSequence != 200 {
-				t.Fatalf("context frontier = %d, want snapshot frontier 200", bundle.InputEventSequence)
-			}
-			if bundle.ContextCheckpoint == nil ||
-				bundle.ContextCheckpoint.ID != testIDN(942).String() ||
-				bundle.ContextCheckpoint.SummarizedThroughEventSequence != 160 ||
-				bundle.ContextCheckpoint.Summary != "cumulative middle" {
-				t.Fatalf("latest applicable checkpoint = %+v", bundle.ContextCheckpoint)
-			}
+			require.NoError(t, err, "build context")
+			require.Equal(t, int64(200), bundle.InputEventSequence, "context frontier")
+			require.NotNil(t, bundle.ContextCheckpoint, "latest applicable checkpoint")
+			require.Equal(t, testIDN(942).String(), bundle.ContextCheckpoint.ID, "latest applicable checkpoint")
+			require.Equal(t, int64(160), bundle.ContextCheckpoint.SummarizedThroughEventSequence, "latest applicable checkpoint")
+			require.Equal(t, "cumulative middle", bundle.ContextCheckpoint.Summary, "latest applicable checkpoint")
 			if len(bundle.Messages) != 1 || bundle.Messages[0].ID != testIDN(170).String() {
 				t.Fatalf("expected tail after latest checkpoint within snapshot, got %+v", bundle.Messages)
 			}
@@ -1069,9 +934,7 @@ tools:
 		source += "  " + name + ": {}\n"
 	}
 	result, err := agentconfig.Compile(agentconfig.SourceFormatYAML, []byte(source), agentconfig.CompileOptions{})
-	if err != nil {
-		t.Fatalf("compile test config: %v", err)
-	}
+	require.NoError(t, err, "compile test config")
 	return executionstore.AgentConfigRecord{
 		ID:                      testIDN(501),
 		CompiledDefinition:      json.RawMessage(result.CanonicalJSON),
@@ -1098,9 +961,7 @@ mcp:
       disabled:
         enabled: false
 `), agentconfig.CompileOptions{})
-	if err != nil {
-		t.Fatalf("compile mcp fixture config: %v", err)
-	}
+	require.NoError(t, err, "compile mcp fixture config")
 	return executionstore.AgentConfigRecord{
 		ID:                      testIDN(980),
 		CompiledDefinition:      json.RawMessage(result.CanonicalJSON),

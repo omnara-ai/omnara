@@ -18,10 +18,7 @@ func TestWindowsNamedTimeZonesWithoutGoInstallation(t *testing.T) {
 		for _, tc := range []struct {
 			month  time.Month
 			offset int
-		}{
-			{time.January, -5 * 60 * 60},
-			{time.July, -4 * 60 * 60},
-		} {
+		}{{time.January, -5 * 60 * 60}, {time.July, -4 * 60 * 60}} {
 			_, offset := time.Date(2026, tc.month, 15, 12, 0, 0, 0, location).Zone()
 			if offset != tc.offset {
 				t.Fatalf("%s UTC offset = %d, want %d", tc.month, offset, tc.offset)

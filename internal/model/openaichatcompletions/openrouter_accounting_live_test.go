@@ -15,6 +15,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/model/route"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/outboundhttp"
+	"github.com/stretchr/testify/require"
 )
 
 type liveOpenRouterResponseCapture struct {
@@ -36,10 +37,7 @@ func newLiveOpenRouterResponseCapture() (*http.Client, *liveOpenRouterResponseCa
 		response.Body = struct {
 			io.Reader
 			io.Closer
-		}{
-			Reader: io.TeeReader(response.Body, &capture.body),
-			Closer: response.Body,
-		}
+		}{Reader: io.TeeReader(response.Body, &capture.body), Closer: response.Body}
 		return response, nil
 	})
 	return client, capture
@@ -66,27 +64,17 @@ func assertLiveOpenRouterReportedCost(
 	usage := capturedLiveOpenRouterUsage(t, capture.body.Bytes())
 	baseCost := strings.TrimSpace(string(usage.Cost))
 	expected, valid := modelenvelope.ParseProviderReportedCostUSD(baseCost)
-	if !valid {
-		t.Fatalf("live OpenRouter response reported invalid cost %s", usage.Cost)
-	}
+	require.True(t, valid, "live OpenRouter response reported invalid cost %s", usage.Cost)
 	if usage.IsBYOK != nil && *usage.IsBYOK {
 		var details struct {
 			UpstreamInferenceCost json.RawMessage `json:"upstream_inference_cost"`
 		}
-		if err := json.Unmarshal(usage.CostDetails, &details); err != nil {
-			t.Fatalf("decode live OpenRouter cost details: %v", err)
-		}
-		expected, valid = modelenvelope.SumProviderReportedCostUSD(
-			baseCost,
-			strings.TrimSpace(string(details.UpstreamInferenceCost)),
-		)
-		if !valid {
-			t.Fatalf("live OpenRouter BYOK response did not report valid upstream cost: %s", usage.CostDetails)
-		}
+		require.NoError(t, json.Unmarshal(usage.CostDetails, &details), "decode live OpenRouter cost details")
+		expected, valid = modelenvelope.SumProviderReportedCostUSD(baseCost,
+			strings.TrimSpace(string(details.UpstreamInferenceCost)))
+		require.True(t, valid, "live OpenRouter BYOK response did not report valid upstream cost: %s", usage.CostDetails)
 	}
-	if actual != expected {
-		t.Fatalf("live OpenRouter reported cost = %q, want %q from provider accounting", actual, expected)
-	}
+	require.Equal(t, expected, actual, "live OpenRouter reported cost")
 	if usage.IsBYOK == nil {
 		t.Log("verified live OpenRouter cost (is_byok omitted)")
 		return nil
@@ -118,11 +106,7 @@ func capturedLiveOpenRouterUsage(t *testing.T, body []byte) liveOpenRouterUsage 
 		}
 		return nil
 	})
-	if err != nil {
-		t.Fatalf("decode captured live OpenRouter response: %v", err)
-	}
-	if !found {
-		t.Fatal("captured live OpenRouter response did not include usage")
-	}
+	require.NoError(t, err, "decode captured live OpenRouter response")
+	require.True(t, found, "captured live OpenRouter response did not include usage")
 	return usage
 }

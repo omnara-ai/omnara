@@ -134,11 +134,7 @@ func resolveJSONPointer(root any, pointer string) (any, bool) {
 }
 
 func responseStatusKey(responses map[string]any, status int) (string, bool) {
-	for _, key := range []string{
-		strconv.Itoa(status),
-		strconv.Itoa(status/100) + "XX",
-		"default",
-	} {
+	for _, key := range []string{strconv.Itoa(status), strconv.Itoa(status/100) + "XX", "default"} {
 		if _, ok := responses[key]; ok {
 			return key, true
 		}
@@ -339,17 +335,13 @@ func validateResponseContract(request *http.Request, recorder *responseContractR
 		return
 	}
 	if route.Operation.Responses.Status(recorder.status) == nil {
-		panic(fmt.Sprintf(
-			"openapi response contract violation: %s %s returned undeclared status %d\nresponse body: %s",
-			request.Method, request.URL.Path, recorder.status, recorder.body.Bytes(),
-		))
+		panic(fmt.Sprintf("openapi response contract violation: %s %s returned undeclared status %d\nresponse body: %s",
+			request.Method, request.URL.Path, recorder.status, recorder.body.Bytes()))
 	}
 	if !recorder.buffering {
 		if err := validateResponseContentType(route, recorder.status, recorder.Header().Get("Content-Type")); err != nil {
-			panic(fmt.Sprintf(
-				"openapi response contract violation: %s %s returned %d: %v",
-				request.Method, request.URL.Path, recorder.status, err,
-			))
+			panic(fmt.Sprintf("openapi response contract violation: %s %s returned %d: %v", request.Method,
+				request.URL.Path, recorder.status, err))
 		}
 		return
 	}
@@ -371,15 +363,11 @@ func validateResponseContract(request *http.Request, recorder *responseContractR
 	}
 	input.SetBodyBytes(recorder.body.Bytes())
 	if err := openapi3filter.ValidateResponse(context.Background(), input); err != nil {
-		panic(fmt.Sprintf(
-			"openapi response contract violation: %s %s returned %d: %v\nresponse body: %s",
-			request.Method, request.URL.Path, recorder.status, err, recorder.body.Bytes(),
-		))
+		panic(fmt.Sprintf("openapi response contract violation: %s %s returned %d: %v\nresponse body: %s",
+			request.Method, request.URL.Path, recorder.status, err, recorder.body.Bytes()))
 	}
 	if err := contract.body.validateBody(route.Path, request.Method, recorder.status, recorder.body.Bytes()); err != nil {
-		panic(fmt.Sprintf(
-			"openapi response contract violation: %s %s returned %d: %v\nresponse body: %s",
-			request.Method, request.URL.Path, recorder.status, err, recorder.body.Bytes(),
-		))
+		panic(fmt.Sprintf("openapi response contract violation: %s %s returned %d: %v\nresponse body: %s",
+			request.Method, request.URL.Path, recorder.status, err, recorder.body.Bytes()))
 	}
 }

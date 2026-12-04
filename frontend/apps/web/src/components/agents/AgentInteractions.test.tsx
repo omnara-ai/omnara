@@ -4,12 +4,11 @@ import { OmnaraClientProvider } from '@omnara/react'
 import { type AgentInteraction, createOmnaraClient } from '@omnara/sdk'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { expect, it } from 'vitest'
 
 import { fakeApi, jsonResponse } from '@/test/fake-api'
 import { fakeId } from '@/test/fixtures'
-import { enableReactActEnvironment } from '@/test/react-act'
+import { setupTestRoot } from '@/test/react-act'
 import { button, enter, field, waitForUI } from '@/test/secret-editor'
 
 import { AgentInteractions } from './AgentInteractions'
@@ -45,22 +44,7 @@ const interaction = {
 const agentPath = `/api/v1/orgs/${orgId}/projects/${projectId}/agents/${agentId}`
 const resolvePath = `${agentPath}/interactions/${interaction.id}/resolve`
 
-let root: Root
-let container: HTMLDivElement
-let restore: () => void
-beforeEach(() => {
-  restore = enableReactActEnvironment()
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
-afterEach(() => {
-  act(() => {
-    root.unmount()
-  })
-  container.remove()
-  restore()
-})
+const dom = setupTestRoot()
 
 async function render(record = interaction) {
   const api = fakeApi([
@@ -78,7 +62,7 @@ async function render(record = interaction) {
   const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', fetch: api.fetch })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   await act(async () => {
-    root.render(
+    dom.root.render(
       <OmnaraClientProvider client={client}>
         <QueryClientProvider client={queryClient}>
           <AgentInteractions orgID={orgId} projectID={projectId} agentID={agentId} canOperate />
@@ -98,8 +82,8 @@ it.each([
   { ownerID: `agt_${'b'.repeat(26)}`, label: 'From subagent Worker' },
 ])('labels interactions by owning agent $ownerID, not its name', async ({ ownerID, label }) => {
   await render({ ...interaction, agent_id: ownerID })
-  if (label == null) expect(container.textContent).not.toContain('From subagent')
-  else expect(container.textContent).toContain(label)
+  if (label == null) expect(dom.container.textContent).not.toContain('From subagent')
+  else expect(dom.container.textContent).toContain(label)
 })
 
 async function pressEnter(label: string, keyCode: number) {
@@ -113,7 +97,7 @@ async function pressEnter(label: string, keyCode: number) {
 
 it('allows a permission request in one click', async () => {
   const api = await render()
-  expect(container.textContent).not.toContain('Submit')
+  expect(dom.container.textContent).not.toContain('Submit')
   await act(async () => {
     button('Allow').click()
     await Promise.resolve()

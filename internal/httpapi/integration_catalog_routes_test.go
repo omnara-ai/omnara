@@ -14,16 +14,17 @@ import (
 )
 
 func TestIntegrationCatalogStaticArgumentSchemas(t *testing.T) {
-	response, err := (strictOpenAPIServer{}).ListIntegrationDefinitions(
-		t.Context(),
-		openapi.ListIntegrationDefinitionsRequestObject{},
-	)
+	t.Parallel()
+	response, err := (strictOpenAPIServer{}).ListIntegrationDefinitions(t.Context(),
+		openapi.ListIntegrationDefinitionsRequestObject{})
 	require.NoError(t, err)
 	catalog, ok := response.(openapi.ListIntegrationDefinitions200JSONResponse)
 	require.True(t, ok)
 	require.Len(t, catalog.Data, 3)
 	for _, definition := range catalog.Data {
 		t.Run(string(definition.IntegrationKind), func(t *testing.T) {
+			t.Parallel()
+
 			var destination json.RawMessage
 			var destinationFields []string
 			var operations []string
@@ -121,8 +122,7 @@ func TestIntegrationCatalogStaticArgumentSchemas(t *testing.T) {
 			schema, err := json.Marshal(handler.InputSchema)
 			require.NoError(t, err)
 			require.NoError(t, jsonschema.Validate(schema, json.RawMessage(`{}`)))
-			require.Error(t, jsonschema.Validate(schema, destination),
-				"handlers use the agent's assigned conversation")
+			require.Error(t, jsonschema.Validate(schema, destination), "handlers use the agent's assigned conversation")
 			require.Error(t, jsonschema.Validate(schema, json.RawMessage(`{"unexpected":true}`)))
 		})
 	}

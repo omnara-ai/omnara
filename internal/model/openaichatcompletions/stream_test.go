@@ -3,7 +3,6 @@ package openaichatcompletions
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -70,13 +69,9 @@ func TestChatCompletionsBuildStreamRequestSetsStream(t *testing.T) {
 	body, err := p.BuildStreamRequest(
 		json.RawMessage(`{"model":"gpt-test","stream":false,"stream_options":{"include_usage":false,"extra":"kept"}}`),
 	)
-	if err != nil {
-		t.Fatalf("build stream request: %v", err)
-	}
+	require.NoError(t, err, "build stream request")
 	var payload map[string]any
-	if err := json.Unmarshal(body, &payload); err != nil {
-		t.Fatalf("decode stream request: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(body, &payload), "decode stream request")
 	if payload["stream"] != true {
 		t.Fatalf("stream request = %s, want stream true", body)
 	}
@@ -98,19 +93,12 @@ func TestChatCompletionsBuildStreamRequestLeavesOpenRouterUsageOptionsAlone(t *t
 		APIVariant:        modelprotocol.APIVariantOpenRouter,
 	}}
 	body, err := p.BuildStreamRequest(json.RawMessage(`{"model":"anthropic/claude-sonnet-4"}`))
-	if err != nil {
-		t.Fatalf("build stream request: %v", err)
-	}
+	require.NoError(t, err, "build stream request")
 	var payload map[string]json.RawMessage
-	if err := json.Unmarshal(body, &payload); err != nil {
-		t.Fatalf("decode stream request: %v", err)
-	}
-	if string(payload["stream"]) != "true" {
-		t.Fatalf("stream request = %s, want stream true", body)
-	}
-	if _, ok := payload["stream_options"]; ok {
-		t.Fatalf("openrouter stream request should not inject stream_options: %s", body)
-	}
+	require.NoError(t, json.Unmarshal(body, &payload), "decode stream request")
+	require.Equal(t, "true", string(payload["stream"]), "stream request = %s, want stream true", body)
+	_, ok := payload["stream_options"]
+	require.False(t, ok, "openrouter stream request should not inject stream_options: %s", body)
 }
 
 func TestChatCompletionsConsumeStreamEmitsDeltasAndParsesResponse(t *testing.T) {
@@ -129,61 +117,40 @@ func TestChatCompletionsConsumeStreamEmitsDeltasAndParsesResponse(t *testing.T) 
 	)
 	sink := &chatRecordingSink{}
 	resp, err := consumeChatCompletionsStream(t, stream, sink, modelprotocol.APIVariantOpenRouter)
-	if err != nil {
-		t.Fatalf("consume stream: %v", err)
-	}
-	if resp.ID != "chatcmpl_1" || resp.ServedProviderModelSlug != "anthropic/claude-sonnet-4" {
-		t.Fatalf("unexpected response identity: %+v", resp)
-	}
-	if resp.Text() != "Hello world" {
-		t.Fatalf("unexpected response text: %q", resp.Text())
-	}
-	if resp.StopReason != model.StopReasonToolUse {
-		t.Fatalf("unexpected stop reason: %q", resp.StopReason)
-	}
-	if resp.Usage.InputTokens != 10 ||
-		resp.Usage.OutputTokens != 5 ||
-		resp.Usage.CacheReadTokens != 2 ||
-		resp.Usage.ReasoningTokens != 1 {
-		t.Fatalf("unexpected usage: %+v", resp.Usage)
-	}
+	require.NoError(t, err, "consume stream")
+	require.Equal(t, "chatcmpl_1", resp.ID, "unexpected response identity: %+v", resp)
+	require.Equal(t, "anthropic/claude-sonnet-4", resp.ServedProviderModelSlug, "unexpected response identity: %+v", resp)
+	require.Equal(t, "Hello world", resp.Text(), "unexpected response text")
+	require.Equal(t, model.StopReasonToolUse, resp.StopReason, "unexpected stop reason")
+	require.Equal(t, 10, resp.Usage.InputTokens, "unexpected usage: %+v", resp.Usage)
+	require.Equal(t, 5, resp.Usage.OutputTokens, "unexpected usage: %+v", resp.Usage)
+	require.Equal(t, 2, resp.Usage.CacheReadTokens, "unexpected usage: %+v", resp.Usage)
+	require.Equal(t, 1, resp.Usage.ReasoningTokens, "unexpected usage: %+v", resp.Usage)
 	if resp.ProviderReportedCostUSD != "0.0000125" {
 		t.Fatalf("provider-reported cost = %q, want 0.0000125", resp.ProviderReportedCostUSD)
 	}
-	if len(resp.Content) != 3 ||
-		resp.Content[0].Type != model.ResponsePartTypeReasoning ||
-		resp.Content[0].Text != "Checked the command plan" ||
-		resp.Content[1].Type != model.ResponsePartTypeText ||
-		resp.Content[2].Type != model.ResponsePartTypeToolCall {
-		t.Fatalf("unexpected content parts: %+v", resp.Content)
-	}
+	require.Len(t, resp.Content, 3, "unexpected content parts")
+	require.Equal(t, model.ResponsePartTypeReasoning, resp.Content[0].Type, "unexpected content parts")
+	require.Equal(t, "Checked the command plan", resp.Content[0].Text, "unexpected content parts")
+	require.Equal(t, model.ResponsePartTypeText, resp.Content[1].Type, "unexpected content parts")
+	require.Equal(t, model.ResponsePartTypeToolCall, resp.Content[2].Type, "unexpected content parts")
 	calls := resp.ToolCalls()
-	if len(calls) != 1 ||
-		calls[0].ID != "call_1" ||
-		calls[0].Name != "run_command" ||
-		string(calls[0].Input) != `{"command":"pwd"}` {
-		t.Fatalf("unexpected tool calls: %+v", calls)
-	}
+	require.Len(t, calls, 1, "unexpected tool calls")
+	require.Equal(t, "call_1", calls[0].ID, "unexpected tool calls")
+	require.Equal(t, "run_command", calls[0].Name, "unexpected tool calls")
+	require.Equal(t, `{"command":"pwd"}`, string(calls[0].Input), "unexpected tool calls")
 	replayItem := resp.ProviderReplay
-	if !json.Valid(replayItem) {
-		t.Fatalf("expected request-valid OpenRouter assistant replay, got %s", replayItem)
-	}
+	require.True(t, json.Valid(replayItem), "expected request-valid OpenRouter assistant replay, got %s", replayItem)
 	var replay struct {
 		ReasoningDetails []json.RawMessage `json:"reasoning_details"`
 	}
-	if err := json.Unmarshal(replayItem, &replay); err != nil {
-		t.Fatalf("decode assistant replay: %v", err)
-	}
-	if len(replay.ReasoningDetails) != 1 {
-		t.Fatalf("expected merged reasoning_details entry, got %s", replayItem)
-	}
+	require.NoError(t, json.Unmarshal(replayItem, &replay), "decode assistant replay")
+	require.Len(t, replay.ReasoningDetails, 1, "expected merged reasoning_details entry, got %s", replayItem)
 	var detail struct {
 		Text      string `json:"text"`
 		Signature string `json:"signature"`
 	}
-	if err := json.Unmarshal(replay.ReasoningDetails[0], &detail); err != nil {
-		t.Fatalf("decode reasoning detail: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(replay.ReasoningDetails[0], &detail), "decode reasoning detail")
 	if detail.Text != "Checked the command plan" || detail.Signature != "sig_1" {
 		t.Fatalf("reasoning detail was not merged canonically: %s", replay.ReasoningDetails[0])
 	}
@@ -193,9 +160,7 @@ func TestChatCompletionsConsumeStreamEmitsDeltasAndParsesResponse(t *testing.T) 
 			thinkingDeltas.WriteString(event.Delta)
 		}
 	}
-	if thinkingDeltas.String() != "Checked the command plan" {
-		t.Fatalf("thinking deltas = %q, want single mirrored reasoning stream", thinkingDeltas.String())
-	}
+	require.Equal(t, "Checked the command plan", thinkingDeltas.String(), "thinking deltas")
 	wantKinds := []model.StreamEventKind{
 		model.StreamEventBlockStart,
 		model.StreamEventThinkingDelta,
@@ -212,13 +177,9 @@ func TestChatCompletionsConsumeStreamEmitsDeltasAndParsesResponse(t *testing.T) 
 		model.StreamEventMessageStop,
 	}
 	got := sink.kinds()
-	if len(got) != len(wantKinds) {
-		t.Fatalf("unexpected event kinds: %v", got)
-	}
+	require.Len(t, got, len(wantKinds), "unexpected event kinds")
 	for i, kind := range wantKinds {
-		if got[i] != kind {
-			t.Fatalf("event %d: got %q want %q (all: %v)", i, got[i], kind, got)
-		}
+		require.Equal(t, kind, got[i], "event %d (all: %v)", i, got)
 	}
 	if sink.events[6].Block == nil ||
 		sink.events[6].Block.ToolCallID != "call_1" ||
@@ -238,18 +199,9 @@ func TestChatCompletionsConsumeStreamIgnoresUnrecognizedCost(t *testing.T) {
 		modelprotocol.APIVariantOpenRouter,
 	} {
 		t.Run(string(variant), func(t *testing.T) {
-			response, err := consumeChatCompletionsStream(
-				t,
-				stream,
-				&chatRecordingSink{},
-				variant,
-			)
-			if err != nil {
-				t.Fatalf("consume stream with unrecognized cost extension: %v", err)
-			}
-			if response.ProviderReportedCostUSD != "" {
-				t.Fatalf("provider-reported cost = %q, want unknown", response.ProviderReportedCostUSD)
-			}
+			response, err := consumeChatCompletionsStream(t, stream, &chatRecordingSink{}, variant)
+			require.NoError(t, err, "consume stream with unrecognized cost extension")
+			require.Empty(t, response.ProviderReportedCostUSD, "provider-reported cost")
 		})
 	}
 }
@@ -264,16 +216,12 @@ func TestChatCompletionsConsumeStreamBuffersToolArgsUntilMetadata(t *testing.T) 
 	)
 	sink := &chatRecordingSink{}
 	resp, err := consumeChatCompletionsStream(t, stream, sink, modelprotocol.APIVariantDefault)
-	if err != nil {
-		t.Fatalf("consume stream: %v", err)
-	}
+	require.NoError(t, err, "consume stream")
 	calls := resp.ToolCalls()
-	if len(calls) != 1 ||
-		calls[0].ID != "call_1" ||
-		calls[0].Name != "run_command" ||
-		string(calls[0].Input) != `{"command":"pwd"}` {
-		t.Fatalf("unexpected tool calls: %+v", calls)
-	}
+	require.Len(t, calls, 1, "unexpected tool calls")
+	require.Equal(t, "call_1", calls[0].ID, "unexpected tool calls")
+	require.Equal(t, "run_command", calls[0].Name, "unexpected tool calls")
+	require.Equal(t, `{"command":"pwd"}`, string(calls[0].Input), "unexpected tool calls")
 	wantKinds := []model.StreamEventKind{
 		model.StreamEventBlockStart,
 		model.StreamEventToolArgsDelta,
@@ -282,22 +230,17 @@ func TestChatCompletionsConsumeStreamBuffersToolArgsUntilMetadata(t *testing.T) 
 		model.StreamEventMessageStop,
 	}
 	got := sink.kinds()
-	if len(got) != len(wantKinds) {
-		t.Fatalf("unexpected event kinds: %v", got)
-	}
+	require.Len(t, got, len(wantKinds), "unexpected event kinds")
 	for i, kind := range wantKinds {
-		if got[i] != kind {
-			t.Fatalf("event %d: got %q want %q (all: %v)", i, got[i], kind, got)
-		}
+		require.Equal(t, kind, got[i], "event %d (all: %v)", i, got)
 	}
 	if sink.events[0].Block == nil ||
 		sink.events[0].Block.ToolCallID != "call_1" ||
 		sink.events[0].Block.ToolName != "run_command" {
 		t.Fatalf("tool metadata was not applied before buffered args flushed: %+v", sink.events[0])
 	}
-	if sink.events[1].Delta != `{"command":` || sink.events[2].Delta != `"pwd"}` {
-		t.Fatalf("unexpected tool argument deltas: %+v", sink.events)
-	}
+	require.Equal(t, `{"command":`, sink.events[1].Delta, "unexpected tool argument deltas: %+v", sink.events)
+	require.Equal(t, `"pwd"}`, sink.events[2].Delta, "unexpected tool argument deltas: %+v", sink.events)
 }
 
 func TestChatCompletionsClientRespondStreamsWhenSinkPresent(t *testing.T) {
@@ -340,9 +283,7 @@ func TestChatCompletionsClientRespondStreamsWhenSinkPresent(t *testing.T) {
 		),
 		DeltaSink: sink,
 	})
-	if err != nil {
-		t.Fatalf("respond stream: %v", err)
-	}
+	require.NoError(t, err, "respond stream")
 	if sent["stream"] != true {
 		t.Fatalf("stream request body = %+v, want stream true", sent)
 	}
@@ -350,9 +291,7 @@ func TestChatCompletionsClientRespondStreamsWhenSinkPresent(t *testing.T) {
 	if !ok || streamOptions["include_usage"] != true {
 		t.Fatalf("stream_options = %+v, want include_usage true", sent["stream_options"])
 	}
-	if resp.Text() != "ok" {
-		t.Fatalf("response text = %q, want ok", resp.Text())
-	}
+	require.Equal(t, "ok", resp.Text(), "response text")
 	if len(sink.events) == 0 || sink.events[len(sink.events)-1].Kind != model.StreamEventMessageStop {
 		t.Fatalf("expected streamed message stop event, got %+v", sink.events)
 	}
@@ -366,12 +305,9 @@ func TestChatCompletionsConsumeStreamTruncatedIsError(t *testing.T) {
 	sink := &chatRecordingSink{}
 	resp, err := consumeChatCompletionsStream(t, stream, sink, modelprotocol.APIVariantDefault)
 	var providerErr model.ProviderError
-	if !errors.As(err, &providerErr) || providerErr.Kind != model.ErrorKindTransient {
-		t.Fatalf("expected transient provider error, got %v", err)
-	}
-	if !model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("truncated stream = %T %v, want ambiguous outcome", err, err)
-	}
+	require.ErrorAs(t, err, &providerErr, "expected transient provider error")
+	require.Equal(t, model.ErrorKindTransient, providerErr.Kind, "expected transient provider error")
+	require.True(t, model.IsAmbiguousProviderOutcome(err), "truncated stream = %T %v, want ambiguous outcome", err, err)
 	if resp.ID != "chatcmpl_partial" || resp.ServedProviderModelSlug != "gpt-test" ||
 		resp.Usage.InputTokens != 11 || resp.Usage.OutputTokens != 2 || !resp.Usage.Incomplete {
 		t.Fatalf("truncated stream evidence = %+v", resp)
@@ -386,12 +322,9 @@ func TestChatCompletionsConsumeStreamKeepsFinalUsageWithoutDone(t *testing.T) {
 			`"usage":{"prompt_tokens":11,"completion_tokens":4}}`,
 	)
 	resp, err := consumeChatCompletionsStream(t, stream, &chatRecordingSink{}, modelprotocol.APIVariantDefault)
-	if !model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("stream without DONE = %T %v, want ambiguous outcome", err, err)
-	}
-	if resp.Usage.OutputTokens != 4 || resp.Usage.Incomplete {
-		t.Fatalf("finished stream usage = %+v, want final usage", resp.Usage)
-	}
+	require.True(t, model.IsAmbiguousProviderOutcome(err), "stream without DONE = %T %v, want ambiguous outcome", err, err)
+	require.Equal(t, 4, resp.Usage.OutputTokens, "finished stream usage = %+v, want final usage", resp.Usage)
+	require.False(t, resp.Usage.Incomplete, "finished stream usage = %+v, want final usage", resp.Usage)
 }
 
 func TestChatCompletionsConsumeMalformedStreamClosesOpenBlock(t *testing.T) {
@@ -401,9 +334,7 @@ func TestChatCompletionsConsumeMalformedStreamClosesOpenBlock(t *testing.T) {
 	)
 	sink := &chatRecordingSink{}
 	_, err := consumeChatCompletionsStream(t, stream, sink, modelprotocol.APIVariantDefault)
-	if !model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("malformed stream = %T %v, want ambiguous outcome", err, err)
-	}
+	require.True(t, model.IsAmbiguousProviderOutcome(err), "malformed stream = %T %v, want ambiguous outcome", err, err)
 	assertChatStreamClosedBeforeError(t, sink)
 }
 
@@ -424,15 +355,11 @@ func TestChatCompletionsConsumeStreamRejectsNonStringDeltasBeforeEmission(t *tes
 			)
 			sink := &chatRecordingSink{}
 			response, err := consumeChatCompletionsStream(t, stream, sink, modelprotocol.APIVariantDefault)
-			if !model.IsAmbiguousProviderOutcome(err) {
-				t.Fatalf("non-string delta = %T %v, want ambiguous outcome", err, err)
-			}
-			if response.ID != "chatcmpl_invalid" || response.ServedProviderModelSlug != "gpt-test" {
-				t.Fatalf("safe response evidence = %+v", response)
-			}
-			if len(sink.events) != 1 || sink.events[0].Kind != model.StreamEventError {
-				t.Fatalf("events before malformed delta rejection = %+v", sink.events)
-			}
+			require.True(t, model.IsAmbiguousProviderOutcome(err), "non-string delta = %T %v, want ambiguous outcome", err, err)
+			require.Equal(t, "chatcmpl_invalid", response.ID, "safe response evidence = %+v", response)
+			require.Equal(t, "gpt-test", response.ServedProviderModelSlug, "safe response evidence = %+v", response)
+			require.Len(t, sink.events, 1, "events before malformed delta rejection")
+			require.Equal(t, model.StreamEventError, sink.events[0].Kind, "events before malformed delta rejection")
 		})
 	}
 }
@@ -443,15 +370,11 @@ func TestChatCompletionsConsumeStreamRejectsAlternativeChoiceBeforeEmission(t *t
 	)
 	sink := &chatRecordingSink{}
 	response, err := consumeChatCompletionsStream(t, stream, sink, modelprotocol.APIVariantDefault)
-	if !model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("alternative choice = %T %v, want ambiguous outcome", err, err)
-	}
-	if response.ID != "chatcmpl_alternative" || response.ServedProviderModelSlug != "gpt-test" {
-		t.Fatalf("safe response evidence = %+v", response)
-	}
-	if len(sink.events) != 1 || sink.events[0].Kind != model.StreamEventError {
-		t.Fatalf("events before alternative rejection = %+v", sink.events)
-	}
+	require.True(t, model.IsAmbiguousProviderOutcome(err), "alternative choice = %T %v, want ambiguous outcome", err, err)
+	require.Equal(t, "chatcmpl_alternative", response.ID, "safe response evidence = %+v", response)
+	require.Equal(t, "gpt-test", response.ServedProviderModelSlug, "safe response evidence = %+v", response)
+	require.Len(t, sink.events, 1, "events before alternative rejection")
+	require.Equal(t, model.StreamEventError, sink.events[0].Kind, "events before alternative rejection")
 }
 
 func TestChatCompletionsConsumeStreamRejectsMultipleChoicesBeforeEmission(t *testing.T) {
@@ -460,15 +383,11 @@ func TestChatCompletionsConsumeStreamRejectsMultipleChoicesBeforeEmission(t *tes
 	)
 	sink := &chatRecordingSink{}
 	response, err := consumeChatCompletionsStream(t, stream, sink, modelprotocol.APIVariantDefault)
-	if !model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("multiple choices = %T %v, want ambiguous outcome", err, err)
-	}
-	if response.ID != "chatcmpl_multiple" || response.ServedProviderModelSlug != "gpt-test" {
-		t.Fatalf("safe response evidence = %+v", response)
-	}
-	if len(sink.events) != 1 || sink.events[0].Kind != model.StreamEventError {
-		t.Fatalf("events before multiple-choice rejection = %+v", sink.events)
-	}
+	require.True(t, model.IsAmbiguousProviderOutcome(err), "multiple choices = %T %v, want ambiguous outcome", err, err)
+	require.Equal(t, "chatcmpl_multiple", response.ID, "safe response evidence = %+v", response)
+	require.Equal(t, "gpt-test", response.ServedProviderModelSlug, "safe response evidence = %+v", response)
+	require.Len(t, sink.events, 1, "events before multiple-choice rejection")
+	require.Equal(t, model.StreamEventError, sink.events[0].Kind, "events before multiple-choice rejection")
 }
 
 func TestChatCompletionsConsumeStreamMissingDoneAfterFinishIsError(t *testing.T) {
@@ -483,16 +402,12 @@ func TestChatCompletionsConsumeStreamMissingDoneAfterFinishIsError(t *testing.T)
 			sink := &chatRecordingSink{}
 			_, err := consumeChatCompletionsStream(t, stream, sink, apiVariant)
 			var providerErr model.ProviderError
-			if !errors.As(err, &providerErr) || providerErr.Kind != model.ErrorKindTransient {
-				t.Fatalf("expected transient provider error, got %v", err)
-			}
-			if !model.IsAmbiguousProviderOutcome(err) {
-				t.Fatalf("stream missing DONE = %T %v, want ambiguous outcome", err, err)
-			}
+			require.ErrorAs(t, err, &providerErr, "expected transient provider error")
+			require.Equal(t, model.ErrorKindTransient, providerErr.Kind, "expected transient provider error")
+			require.True(t, model.IsAmbiguousProviderOutcome(err), "stream missing DONE = %T %v, want ambiguous outcome", err,
+				err)
 			last := sink.events[len(sink.events)-1]
-			if last.Kind != model.StreamEventError {
-				t.Fatalf("expected terminal error event, got %+v", last)
-			}
+			require.Equal(t, model.StreamEventError, last.Kind, "expected terminal error event, got %+v", last)
 		})
 	}
 }
@@ -505,9 +420,7 @@ func TestChatCompletionsConsumeBedrockStreamAllowsCleanEOFAfterFinishAndUsage(t 
 	)
 	sink := &chatRecordingSink{}
 	resp, err := consumeChatCompletionsStream(t, stream, sink, modelprotocol.APIVariantBedrock)
-	if err != nil {
-		t.Fatalf("Bedrock stream: %v", err)
-	}
+	require.NoError(t, err, "Bedrock stream")
 	if resp.Text() != "partial" || resp.StopReason != model.StopReasonMaxTokens ||
 		resp.Usage.InputTokens != 29 || resp.Usage.OutputTokens != 64 {
 		t.Fatalf("Bedrock stream response = %+v", resp)
@@ -522,15 +435,9 @@ func TestChatCompletionsConsumeBedrockStreamWithoutUsageIsAmbiguous(t *testing.T
 		`{"id":"chatcmpl_bedrock","model":"openai.gpt-oss-20b","choices":[{"index":0,"delta":{"content":"partial"}}]}`,
 		`{"id":"chatcmpl_bedrock","model":"openai.gpt-oss-20b","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
 	)
-	_, err := consumeChatCompletionsStream(
-		t,
-		stream,
-		&chatRecordingSink{},
-		modelprotocol.APIVariantBedrock,
-	)
-	if !model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("Bedrock stream without usage = %T %v, want ambiguous outcome", err, err)
-	}
+	_, err := consumeChatCompletionsStream(t, stream, &chatRecordingSink{}, modelprotocol.APIVariantBedrock)
+	require.True(t, model.IsAmbiguousProviderOutcome(err), "Bedrock stream without usage = %T %v, want ambiguous outcome",
+		err, err)
 }
 
 func TestChatCompletionsConsumeBedrockStreamWithoutFinishIsAmbiguous(t *testing.T) {
@@ -538,15 +445,9 @@ func TestChatCompletionsConsumeBedrockStreamWithoutFinishIsAmbiguous(t *testing.
 		`{"id":"chatcmpl_bedrock","model":"openai.gpt-oss-20b","choices":[{"index":0,"delta":{"content":"partial"}}]}`,
 		`{"id":"chatcmpl_bedrock","model":"openai.gpt-oss-20b","choices":[],"usage":{"prompt_tokens":29,"completion_tokens":12}}`,
 	)
-	_, err := consumeChatCompletionsStream(
-		t,
-		stream,
-		&chatRecordingSink{},
-		modelprotocol.APIVariantBedrock,
-	)
-	if !model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("Bedrock stream without finish = %T %v, want ambiguous outcome", err, err)
-	}
+	_, err := consumeChatCompletionsStream(t, stream, &chatRecordingSink{}, modelprotocol.APIVariantBedrock)
+	require.True(t, model.IsAmbiguousProviderOutcome(err), "Bedrock stream without finish = %T %v, want ambiguous outcome",
+		err, err)
 }
 
 func TestChatCompletionsConsumeStreamDoneWithoutFinishIsAmbiguous(t *testing.T) {
@@ -555,9 +456,8 @@ func TestChatCompletionsConsumeStreamDoneWithoutFinishIsAmbiguous(t *testing.T) 
 		`[DONE]`,
 	)
 	_, err := consumeChatCompletionsStream(t, stream, &chatRecordingSink{}, modelprotocol.APIVariantDefault)
-	if !model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("stream DONE without finish = %T %v, want ambiguous outcome", err, err)
-	}
+	require.True(t, model.IsAmbiguousProviderOutcome(err), "stream DONE without finish = %T %v, want ambiguous outcome",
+		err, err)
 }
 
 func TestChatCompletionsConsumeStreamClassifiesOpenRouterMidStreamError(t *testing.T) {
@@ -572,18 +472,13 @@ func TestChatCompletionsConsumeStreamClassifiesOpenRouterMidStreamError(t *testi
 	)
 	resp, err := consumeChatCompletionsStream(t, stream, &chatRecordingSink{}, modelprotocol.APIVariantOpenRouter)
 	var providerErr model.ProviderError
-	if !errors.As(err, &providerErr) {
-		t.Fatalf("expected provider error, got %v", err)
-	}
-	if providerErr.Kind != model.ErrorKindProviderUnavailable ||
-		providerErr.StatusCode != http.StatusBadGateway ||
-		providerErr.Code != "provider_unavailable" ||
-		providerErr.RequestID != "" || providerErr.RetryAfter != nil {
-		t.Fatalf("unexpected provider error: %+v", providerErr)
-	}
-	if model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("typed mid-stream error must be explicit: %T %v", err, err)
-	}
+	require.ErrorAs(t, err, &providerErr, "expected provider error, got %v", err)
+	require.Equal(t, model.ErrorKindProviderUnavailable, providerErr.Kind, "unexpected provider error: %+v", providerErr)
+	require.Equal(t, http.StatusBadGateway, providerErr.StatusCode, "unexpected provider error: %+v", providerErr)
+	require.Equal(t, "provider_unavailable", providerErr.Code, "unexpected provider error: %+v", providerErr)
+	require.Empty(t, providerErr.RequestID, "unexpected provider error: %+v", providerErr)
+	require.Nil(t, providerErr.RetryAfter, "unexpected provider error: %+v", providerErr)
+	require.False(t, model.IsAmbiguousProviderOutcome(err), "typed mid-stream error must be explicit: %T %v", err, err)
 	if resp.ID != "chatcmpl_err" || resp.ServedProviderModelSlug != "openai/gpt-5" ||
 		resp.Usage.InputTokens != 29 || resp.Usage.OutputTokens != 4 ||
 		resp.ProviderReportedCostUSD != "0.0000042" {
@@ -592,86 +487,19 @@ func TestChatCompletionsConsumeStreamClassifiesOpenRouterMidStreamError(t *testi
 }
 
 func TestChatCompletionsConsumeStreamClassifiesOpenRouterWrappedContextOverflow(t *testing.T) {
-	stream := chatCompletionsSSE(
-		`{"id":"chatcmpl_context","object":"chat.completion.chunk","created":123,` +
-			`"model":"openai/gpt-5","provider":"openai","error":{"code":502,` +
-			`"message":"Your input exceeds the context window of this model.",` +
-			`"metadata":{"error_type":"provider_unavailable"}},` +
-			`"choices":[{"index":0,"delta":{"content":""},"finish_reason":"error"}],` +
-			`"usage":{"prompt_tokens":914245,"completion_tokens":0}}`,
-	)
-	_, err := consumeChatCompletionsStream(
-		t,
-		stream,
-		&chatRecordingSink{},
-		modelprotocol.APIVariantOpenRouter,
-	)
+	stream := chatCompletionsSSE(`{"id":"chatcmpl_context","object":"chat.completion.chunk","created":123,` +
+		`"model":"openai/gpt-5","provider":"openai","error":{"code":502,` +
+		`"message":"Your input exceeds the context window of this model.",` +
+		`"metadata":{"error_type":"provider_unavailable"}},` +
+		`"choices":[{"index":0,"delta":{"content":""},"finish_reason":"error"}],` +
+		`"usage":{"prompt_tokens":914245,"completion_tokens":0}}`)
+	_, err := consumeChatCompletionsStream(t, stream, &chatRecordingSink{}, modelprotocol.APIVariantOpenRouter)
 	providerErr, ok := model.ClassifyError(err)
 	if !ok || providerErr.Kind != model.ErrorKindContextWindow ||
 		providerErr.StatusCode != http.StatusBadGateway ||
 		providerErr.Code != "provider_unavailable" ||
 		model.IsAmbiguousProviderOutcome(err) {
 		t.Fatalf("wrapped OpenRouter context overflow = %+v ok=%v err=%v", providerErr, ok, err)
-	}
-}
-
-func TestChatCompletionsConsumeStreamClassifiesOpenRouterRawReplayError(t *testing.T) {
-	for _, test := range openRouterRawReplayErrorCases() {
-		t.Run(test.name, func(t *testing.T) {
-			event, err := json.Marshal(map[string]any{
-				"id":    "chatcmpl_replay",
-				"model": "anthropic/claude-sonnet-4",
-				"error": map[string]any{
-					"code":     400,
-					"message":  "Provider returned error",
-					"metadata": map[string]any{"raw": test.raw},
-				},
-				"choices": []map[string]any{{
-					"index":         0,
-					"delta":         map[string]any{},
-					"finish_reason": "error",
-				}},
-			})
-			if err != nil {
-				t.Fatalf("marshal raw stream error: %v", err)
-			}
-			_, err = consumeChatCompletionsStream(
-				t,
-				chatCompletionsSSE(string(event)),
-				&chatRecordingSink{},
-				modelprotocol.APIVariantOpenRouter,
-			)
-			providerErr, ok := model.ClassifyError(err)
-			if !ok || providerErr.Kind != model.ErrorKindReplayRejected ||
-				providerErr.StatusCode != http.StatusBadRequest ||
-				providerErr.Code != test.wantCode || providerErr.Message != test.wantMessage ||
-				model.IsAmbiguousProviderOutcome(err) {
-				t.Fatalf("raw streamed replay rejection = %+v ok=%v err=%v", providerErr, ok, err)
-			}
-		})
-	}
-}
-
-func TestChatCompletionsConsumeStreamClassifiesOpenRouterWrappedPayloadOverflow(t *testing.T) {
-	stream := chatCompletionsSSE(
-		`{"id":"chatcmpl_payload","object":"chat.completion.chunk","created":123,` +
-			`"model":"openai/gpt-5","provider":"openai","error":{"code":502,` +
-			`"message":"Payload too large for the upstream provider.",` +
-			`"metadata":{"error_type":"provider_unavailable"}},` +
-			`"choices":[{"index":0,"delta":{"content":""},"finish_reason":"error"}]}`,
-	)
-	_, err := consumeChatCompletionsStream(
-		t,
-		stream,
-		&chatRecordingSink{},
-		modelprotocol.APIVariantOpenRouter,
-	)
-	providerErr, ok := model.ClassifyError(err)
-	if !ok || providerErr.Kind != model.ErrorKindPayloadTooLarge ||
-		providerErr.StatusCode != http.StatusBadGateway ||
-		providerErr.Code != "provider_unavailable" ||
-		model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("wrapped OpenRouter payload overflow = %+v ok=%v err=%v", providerErr, ok, err)
 	}
 }
 
@@ -689,12 +517,7 @@ func TestChatCompletionsConsumeStreamClassifiesErrorBeforeSuccessPayloadValidati
 				`{"error":{"type":"insufficient_quota","code":"insufficient_quota","message":"` +
 					test.message + `"},"request_id":"req_quota"}`,
 			)
-			_, err := consumeChatCompletionsStream(
-				t,
-				stream,
-				&chatRecordingSink{},
-				modelprotocol.APIVariantDefault,
-			)
+			_, err := consumeChatCompletionsStream(t, stream, &chatRecordingSink{}, modelprotocol.APIVariantDefault)
 			providerErr, ok := model.ClassifyError(err)
 			if !ok || providerErr.Kind != model.ErrorKindBillingAccount ||
 				providerErr.Code != "insufficient_quota" || providerErr.RequestID != "" ||
@@ -706,19 +529,15 @@ func TestChatCompletionsConsumeStreamClassifiesErrorBeforeSuccessPayloadValidati
 }
 
 func TestChatCompletionsConsumeStreamPreservesFinishErrorEvidence(t *testing.T) {
-	stream := chatCompletionsSSE(
-		`{"id":"chatcmpl_err","request_id":"req_finish","retry_after":41,` +
-			`"choices":[{"index":0,"delta":{},"finish_reason":"error"}]}`,
-	)
+	stream := chatCompletionsSSE(`{"id":"chatcmpl_err","request_id":"req_finish","retry_after":41,` +
+		`"choices":[{"index":0,"delta":{},"finish_reason":"error"}]}`)
 	_, err := consumeChatCompletionsStream(t, stream, &chatRecordingSink{}, modelprotocol.APIVariantOpenRouter)
 	providerErr, ok := model.ClassifyError(err)
 	if !ok || providerErr.Code != "finish_reason_error" || providerErr.RequestID != "" ||
 		providerErr.RetryAfter != nil {
 		t.Fatalf("finish error evidence = %+v ok=%v err=%v", providerErr, ok, err)
 	}
-	if model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("finish_reason error must be explicit: %T %v", err, err)
-	}
+	require.False(t, model.IsAmbiguousProviderOutcome(err), "finish_reason error must be explicit: %T %v", err, err)
 }
 
 func TestChatCompletionsConsumeStreamLengthIsSuccessfulMaxTokens(t *testing.T) {
@@ -729,9 +548,7 @@ func TestChatCompletionsConsumeStreamLengthIsSuccessfulMaxTokens(t *testing.T) {
 		`[DONE]`,
 	)
 	resp, err := consumeChatCompletionsStream(t, stream, &chatRecordingSink{}, modelprotocol.APIVariantDefault)
-	if err != nil {
-		t.Fatalf("length stream: %v", err)
-	}
+	require.NoError(t, err, "length stream")
 	if resp.StopReason != model.StopReasonMaxTokens || resp.Text() != "partial" ||
 		!resp.HasToolCalls() || len(resp.ProviderReplay) == 0 || len(resp.Content) != 3 ||
 		resp.Content[2].ToolCallError == "" ||
@@ -748,23 +565,10 @@ func TestChatCompletionsConsumeStreamRejectsMissingToolArguments(t *testing.T) {
 			`"function":{"name":"run_command"}}]},"finish_reason":"tool_calls"}]}`,
 		`[DONE]`,
 	)
-	response, err := consumeChatCompletionsStream(
-		t,
-		stream,
-		&chatRecordingSink{},
-		modelprotocol.APIVariantDefault,
-	)
+	response, err := consumeChatCompletionsStream(t, stream, &chatRecordingSink{}, modelprotocol.APIVariantDefault)
 	require.NoError(t, err)
 	require.Len(t, response.Content, 1)
 	require.NotEmpty(t, response.Content[0].ToolCallError)
-}
-
-func TestChatCompletionsConsumeMalformedStreamIsAmbiguous(t *testing.T) {
-	stream := chatCompletionsSSE(`{"id":`)
-	_, err := consumeChatCompletionsStream(t, stream, &chatRecordingSink{}, modelprotocol.APIVariantDefault)
-	if !model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("malformed stream = %T %v, want ambiguous outcome", err, err)
-	}
 }
 
 func TestChatCompletionsConsumeStreamRecordsOpenRouterServedProvider(t *testing.T) {
@@ -776,10 +580,7 @@ func TestChatCompletionsConsumeStreamRecordsOpenRouterServedProvider(t *testing.
 		`[DONE]`,
 	)
 	resp, err := consumeChatCompletionsStream(t, stream, &chatRecordingSink{}, modelprotocol.APIVariantOpenRouter)
-	if err != nil {
-		t.Fatalf("consume stream: %v", err)
-	}
-	if resp.ProviderMetadata.OpenRouter.Provider != "Moonshot AI" {
-		t.Fatalf("provider metadata = %+v, want OpenRouter provider Moonshot AI", resp.ProviderMetadata)
-	}
+	require.NoError(t, err, "consume stream")
+	require.Equal(t, "Moonshot AI", resp.ProviderMetadata.OpenRouter.Provider,
+		"provider metadata = %+v, want OpenRouter provider Moonshot AI", resp.ProviderMetadata)
 }

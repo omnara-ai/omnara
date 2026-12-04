@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -31,15 +30,8 @@ func TestAuthorityLossDeletesStateAndReportsUnresolvedContainment(
 
 	ctx := context.Background()
 	var logs bytes.Buffer
-	client := New(
-		Config{OmnaraHome: t.TempDir()},
-		nil,
-		slog.New(slog.NewTextHandler(&logs, nil)),
-	)
-	client.bootstrap = daemonBootstrap{
-		InstallationID: "ins_authority_loss",
-		MachineID:      "mch_authority_loss",
-	}
+	client := New(Config{OmnaraHome: t.TempDir()}, nil, slog.New(slog.NewTextHandler(&logs, nil)))
+	client.bootstrap = daemonBootstrap{InstallationID: "ins_authority_loss", MachineID: "mch_authority_loss"}
 	const (
 		processID            = "prc_authority_loss"
 		supervisorInstanceID = "supervisor-instance-authority-loss"
@@ -47,37 +39,24 @@ func TestAuthorityLossDeletesStateAndReportsUnresolvedContainment(
 	)
 	store, err := client.stateStore(ctx)
 	require.NoError(t, err)
-	require.NoError(t, store.ReserveProcess(
-		ctx,
-		statedb.Process{
-			ProcessID:            processID,
-			SupervisorInstanceID: supervisorInstanceID,
-			SupervisorToken:      supervisorToken,
-		}))
+	require.NoError(t, store.ReserveProcess(ctx, statedb.Process{
+		ProcessID:            processID,
+		SupervisorInstanceID: supervisorInstanceID,
+		SupervisorToken:      supervisorToken,
+	}))
 	require.NoError(t, store.MarkPrepared(ctx, processID, supervisorInstanceID))
 	require.NoError(t, store.MarkAccepted(ctx, processID, supervisorInstanceID))
 	machine, err := client.machineStore()
 	require.NoError(t, err)
-	supervisor, err := statedb.OpenSupervisor(
-		ctx,
-		machine.StateDBPath(),
-		client.bootstrap.InstallationID,
-		client.bootstrap.MachineID,
-		processID,
-		supervisorInstanceID,
-		supervisorToken,
-	)
+	supervisor, err := statedb.OpenSupervisor(ctx, machine.StateDBPath(), client.bootstrap.InstallationID,
+		client.bootstrap.MachineID, processID, supervisorInstanceID, supervisorToken)
 	require.NoError(t, err)
 	execute, err := supervisor.AuthorizeSpawnOnce(ctx)
 	if err != nil || !execute {
 		_ = supervisor.Close()
 		t.Fatalf("authorize spawn: execute=%t err=%v", execute, err)
 	}
-	if err := supervisor.RecordSpawned(
-		ctx,
-		processContainmentKind,
-		"4242",
-	); err != nil {
+	if err := supervisor.RecordSpawned(ctx, processContainmentKind, "4242"); err != nil {
 		_ = supervisor.Close()
 		t.Fatal(err)
 	}
@@ -90,15 +69,10 @@ func TestAuthorityLossDeletesStateAndReportsUnresolvedContainment(
 
 	client.shutdownAfterAuthorityLoss(ctx, "machine_deleted")
 
-	if _, err := os.Stat(machine.MachineDir()); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("decommissioned machine state still exists: %v", err)
-	}
-	if got := logs.String(); !strings.Contains(
-		got,
-		"could not confirm agent process prc_authority_loss stopped",
-	) {
-		t.Fatalf("authority-loss warning = %q", got)
-	}
+	_, err = os.Stat(machine.MachineDir())
+	require.ErrorIs(t, err, os.ErrNotExist, "decommissioned machine state still exists")
+	require.Contains(t, logs.String(), "could not confirm agent process prc_authority_loss stopped",
+		"authority-loss warning")
 }
 
 func TestStopLocalMachineRejectsMissingState(t *testing.T) {
@@ -112,16 +86,9 @@ func TestStopLocalMachineRejectsMissingState(t *testing.T) {
 	lock, err := localstore.TryAcquireLock(lockPath)
 	require.NoError(t, err)
 	defer lock.Release()
-	err = StopLocalMachine(
-		context.Background(),
-		home,
-		"ins_missing_state",
-		"mch_missing_state",
-		"daemon_uninstalled",
-	)
-	if err == nil || !strings.Contains(err.Error(), "local process state is missing") {
-		t.Fatalf("stop error = %v", err)
-	}
+	err = StopLocalMachine(context.Background(), home, "ins_missing_state", "mch_missing_state", "daemon_uninstalled")
+	require.Error(t, err, "stop error")
+	require.Contains(t, err.Error(), "local process state is missing", "stop error")
 }
 
 func TestStopLocalMachinePreservesStoppedState(t *testing.T) {
@@ -139,16 +106,9 @@ func TestStopLocalMachinePreservesStoppedState(t *testing.T) {
 	machine, err := client.machineStore()
 	require.NoError(t, err)
 	require.NoError(t, client.closeState())
-	require.NoError(t, StopLocalMachine(
-		ctx,
-		home,
-		"ins_stopped",
-		"mch_stopped",
-		"daemon_uninstalled",
-	))
-	if _, err := os.Stat(machine.StateDBPath()); err != nil {
-		t.Fatalf("stopped machine state was removed: %v", err)
-	}
+	require.NoError(t, StopLocalMachine(ctx, home, "ins_stopped", "mch_stopped", "daemon_uninstalled"))
+	_, err = os.Stat(machine.StateDBPath())
+	require.NoError(t, err, "stopped machine state was removed")
 }
 
 func TestDeleteStoppedLocalMachinePreservesStateWhileSupervisorLives(t *testing.T) {
@@ -160,9 +120,8 @@ func TestDeleteStoppedLocalMachinePreservesStateWhileSupervisorLives(t *testing.
 		ExpectedInstallationID: "ins_live",
 		ExpectedMachineID:      "mch_live",
 	}, nil, nil)
-	if _, err := client.stateStore(ctx); err != nil {
-		t.Fatal(err)
-	}
+	_, err := client.stateStore(ctx)
+	require.NoError(t, err)
 	machine, err := client.machineStore()
 	require.NoError(t, err)
 	lockPath, err := machine.LifetimeLockPath("prc_live")
@@ -172,12 +131,9 @@ func TestDeleteStoppedLocalMachinePreservesStateWhileSupervisorLives(t *testing.
 	defer lock.Release()
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	if err := client.deleteStoppedLocalMachine(canceled, machine); err == nil {
-		t.Fatal("delete stopped local machine succeeded")
-	}
-	if _, err := os.Stat(machine.StateDBPath()); err != nil {
-		t.Fatalf("live machine state was removed: %v", err)
-	}
+	require.Error(t, client.deleteStoppedLocalMachine(canceled, machine), "delete stopped local machine succeeded")
+	_, err = os.Stat(machine.StateDBPath())
+	require.NoError(t, err, "live machine state was removed")
 }
 
 func TestVerifyProcessSupervisorsUsesLifetimeLock(t *testing.T) {
@@ -192,30 +148,18 @@ func TestVerifyProcessSupervisorsUsesLifetimeLock(t *testing.T) {
 	runtime := &processRuntime{
 		processID:            "prc_supervisor_recovery",
 		supervisorInstanceID: "supervisor-instance-supervisor-recovery",
-		runner: &recordingProcessRunner{
-			statusErr: errors.New("injected transient supervisor status failure"),
-		},
+		runner:               &recordingProcessRunner{statusErr: errors.New("injected transient supervisor status failure")},
 	}
 	store, err := client.stateStore(ctx)
 	require.NoError(t, err)
 	defer client.closeState()
-	require.NoError(t, store.ReserveProcess(
-		ctx,
-		statedb.Process{
-			ProcessID:            runtime.processID,
-			SupervisorInstanceID: runtime.supervisorInstanceID,
-			SupervisorToken:      "supervisor-token-supervisor-recovery",
-		}))
-	require.NoError(t, store.MarkPrepared(
-		ctx,
-		runtime.processID,
-		runtime.supervisorInstanceID,
-	))
-	require.NoError(t, store.MarkAccepted(
-		ctx,
-		runtime.processID,
-		runtime.supervisorInstanceID,
-	))
+	require.NoError(t, store.ReserveProcess(ctx, statedb.Process{
+		ProcessID:            runtime.processID,
+		SupervisorInstanceID: runtime.supervisorInstanceID,
+		SupervisorToken:      "supervisor-token-supervisor-recovery",
+	}))
+	require.NoError(t, store.MarkPrepared(ctx, runtime.processID, runtime.supervisorInstanceID))
+	require.NoError(t, store.MarkAccepted(ctx, runtime.processID, runtime.supervisorInstanceID))
 	client.addProcess(runtime)
 
 	machine, err := client.machineStore()
@@ -224,44 +168,27 @@ func TestVerifyProcessSupervisorsUsesLifetimeLock(t *testing.T) {
 	require.NoError(t, err)
 	lock, err := localstore.TryAcquireLock(lockPath)
 	require.NoError(t, err)
-	if err := client.verifyProcessSupervisors(ctx); err != nil {
-		t.Fatalf("held supervisor lifetime lock: %v", err)
-	}
+	require.NoError(t, client.verifyProcessSupervisors(ctx), "held supervisor lifetime lock")
 
 	require.NoError(t, lock.Release())
-	if err := client.verifyProcessSupervisors(ctx); err == nil {
-		t.Fatal("released supervisor lifetime lock was treated as live")
-	}
+	require.Error(t, client.verifyProcessSupervisors(ctx), "released supervisor lifetime lock was treated as live")
 	require.NoError(t, os.Remove(lockPath))
-	if err := client.verifyProcessSupervisors(ctx); err == nil {
-		t.Fatal("missing supervisor lifetime lock was treated as live")
-	}
+	require.Error(t, client.verifyProcessSupervisors(ctx), "missing supervisor lifetime lock was treated as live")
 
 	client.removeProcessInstance(runtime.processID, runtime.supervisorInstanceID)
-	if err := client.verifyProcessSupervisors(ctx); err == nil {
-		t.Fatal("accepted durable process state disappeared with its routing cache")
-	}
+	require.Error(t, client.verifyProcessSupervisors(ctx),
+		"accepted durable process state disappeared with its routing cache")
 
-	supervisor, err := statedb.OpenSupervisor(
-		ctx,
-		machine.StateDBPath(),
-		client.bootstrap.InstallationID,
-		client.bootstrap.MachineID,
-		runtime.processID,
-		runtime.supervisorInstanceID,
-		"supervisor-token-supervisor-recovery",
-	)
+	supervisor, err := statedb.OpenSupervisor(ctx, machine.StateDBPath(), client.bootstrap.InstallationID,
+		client.bootstrap.MachineID, runtime.processID, runtime.supervisorInstanceID,
+		"supervisor-token-supervisor-recovery")
 	require.NoError(t, err)
 	execute, err := supervisor.AuthorizeSpawnOnce(ctx)
 	if err != nil || !execute {
 		_ = supervisor.Close()
 		t.Fatalf("commit orphaned execution: execute=%t err=%v", execute, err)
 	}
-	if err := supervisor.RecordSpawned(
-		ctx,
-		"process_group",
-		"424242",
-	); err != nil {
+	if err := supervisor.RecordSpawned(ctx, "process_group", "424242"); err != nil {
 		_ = supervisor.Close()
 		t.Fatal(err)
 	}
@@ -269,18 +196,11 @@ func TestVerifyProcessSupervisorsUsesLifetimeLock(t *testing.T) {
 	orphanLock, err := localstore.TryAcquireLock(lockPath)
 	require.NoError(t, err)
 	require.NoError(t, orphanLock.Release())
-	require.NoError(t, store.MarkServerReleased(
-		ctx,
-		runtime.processID,
-		runtime.supervisorInstanceID,
-	))
+	require.NoError(t, store.MarkServerReleased(ctx, runtime.processID, runtime.supervisorInstanceID))
 	client.addProcess(runtime)
-	if err := client.verifyProcessSupervisors(ctx); err != nil {
-		t.Fatalf("released process state poisoned daemon health: %v", err)
-	}
-	if _, found := client.localProcess(runtime.processID); found {
-		t.Fatal("released process state retained stale action routing")
-	}
+	require.NoError(t, client.verifyProcessSupervisors(ctx), "released process state poisoned daemon health")
+	_, found := client.localProcess(runtime.processID)
+	require.False(t, found, "released process state retained stale action routing")
 }
 
 func TestRejectedPreparationCleanupRetriesWithoutBlockingSleep(t *testing.T) {
@@ -325,55 +245,31 @@ func TestRejectedPreparationCleanupRetriesWithoutBlockingSleep(t *testing.T) {
 		}},
 		Runners:       make(map[string]*processRuntime),
 		ForcedReports: make(map[string]struct{}),
-		stoppedLocks: map[string]*localstore.Lock{
-			processID: lock,
-		},
+		stoppedLocks:  map[string]*localstore.Lock{processID: lock},
 		fencedRunners: make(map[string]*ipcProcessRunner),
 	}
-	require.NoError(t, statedbtest.SetProcessDeleteFailure(
-		ctx,
-		machine.StateDBPath(),
-		true,
-	))
-	if err := client.applyRegistrationReconciliation(
-		ctx,
-		&startup,
-		DaemonRuntimeReconciliation{
-			Processes: []ProcessReconciliationDirective{{
-				ProcessID:            processID,
-				SupervisorInstanceID: supervisorInstanceID,
-				Disposition:          daemonprotocol.ProcessDispositionClosePreparation,
-			}},
-		},
-	); err != nil {
-		t.Fatalf("registration cleanup failure = %v", err)
-	}
+	require.NoError(t, statedbtest.SetProcessDeleteFailure(ctx, machine.StateDBPath(), true))
+	require.NoError(t, client.applyRegistrationReconciliation(ctx, &startup, DaemonRuntimeReconciliation{
+		Processes: []ProcessReconciliationDirective{{
+			ProcessID:            processID,
+			SupervisorInstanceID: supervisorInstanceID,
+			Disposition:          daemonprotocol.ProcessDispositionClosePreparation,
+		}},
+	}), "registration cleanup failure")
 	runtime, found := client.localProcess(processID)
-	if !found || !runtime.cleanupOnly {
-		t.Fatalf("pending cleanup runtime = %+v, found=%t", runtime, found)
-	}
-	if _, err := os.Stat(processDir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("process artifacts remained before database deletion: %v", err)
-	}
+	require.True(t, found, "pending cleanup runtime = %+v", runtime)
+	require.True(t, runtime.cleanupOnly, "pending cleanup runtime = %+v", runtime)
+	_, err = os.Stat(processDir)
+	require.ErrorIs(t, err, os.ErrNotExist, "process artifacts remained before database deletion")
 	if _, found, err := store.Process(ctx, processID); err != nil || !found {
 		t.Fatalf("retained process row: found=%t err=%v", found, err)
 	}
 	retainedLock, err := localstore.TryAcquireExistingLock(lockPath)
-	if err != nil {
-		t.Fatalf("retained cleanup lock = %v", err)
-	}
+	require.NoError(t, err, "retained cleanup lock")
 	require.NoError(t, retainedLock.Release())
-	if err := client.verifyProcessSupervisors(ctx); err != nil {
-		t.Fatalf("pending cleanup poisoned heartbeat: %v", err)
-	}
-	if !client.daemonIdle(ctx) {
-		t.Fatal("pending cleanup prevented daemon idleness")
-	}
-	require.NoError(t, statedbtest.SetProcessDeleteFailure(
-		ctx,
-		machine.StateDBPath(),
-		false,
-	))
+	require.NoError(t, client.verifyProcessSupervisors(ctx), "pending cleanup poisoned heartbeat")
+	require.True(t, client.daemonIdle(ctx), "pending cleanup prevented daemon idleness")
+	require.NoError(t, statedbtest.SetProcessDeleteFailure(ctx, machine.StateDBPath(), false))
 	require.NoError(t, client.closeState())
 
 	restarted := New(Config{OmnaraHome: home}, nil, nil)
@@ -381,36 +277,27 @@ func TestRejectedPreparationCleanupRetriesWithoutBlockingSleep(t *testing.T) {
 	defer restarted.closeState()
 	restartedStartup, err := restarted.scanLocalProcessesForRegistrationOnce(ctx)
 	require.NoError(t, err)
-	if len(restartedStartup.Claims) != 1 ||
-		restartedStartup.Claims[0].ProcessID != processID ||
-		restartedStartup.stoppedLocks[processID] == nil {
-		t.Fatalf("restarted cleanup claim = %+v", restartedStartup.Claims)
-	}
-	require.NoError(t, restarted.applyRegistrationReconciliation(
-		ctx,
-		&restartedStartup,
-		DaemonRuntimeReconciliation{
-			Processes: []ProcessReconciliationDirective{{
-				ProcessID:            processID,
-				SupervisorInstanceID: supervisorInstanceID,
-				Disposition:          daemonprotocol.ProcessDispositionClosePreparation,
-			}},
-		},
-	))
+	require.Len(t, restartedStartup.Claims, 1, "restarted cleanup claim")
+	require.Equal(t, processID, restartedStartup.Claims[0].ProcessID, "restarted cleanup claim")
+	require.NotNil(t, restartedStartup.stoppedLocks[processID], "restarted cleanup claim")
+	require.NoError(t, restarted.applyRegistrationReconciliation(ctx, &restartedStartup, DaemonRuntimeReconciliation{
+		Processes: []ProcessReconciliationDirective{{
+			ProcessID:            processID,
+			SupervisorInstanceID: supervisorInstanceID,
+			Disposition:          daemonprotocol.ProcessDispositionClosePreparation,
+		}},
+	}))
 	reopened, err := restarted.stateStore(ctx)
 	require.NoError(t, err)
 	if _, found, err := reopened.Process(ctx, processID); err != nil || found {
 		t.Fatalf("finalized process row: found=%t err=%v", found, err)
 	}
-	if _, err := os.Stat(processDir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("finalized process artifacts: %v", err)
-	}
-	if _, err := os.Stat(lockPath); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("finalized lifetime lock: %v", err)
-	}
-	if _, found := restarted.localProcess(processID); found {
-		t.Fatal("finalized cleanup remained in memory")
-	}
+	_, err = os.Stat(processDir)
+	require.ErrorIs(t, err, os.ErrNotExist, "finalized process artifacts")
+	_, err = os.Stat(lockPath)
+	require.ErrorIs(t, err, os.ErrNotExist, "finalized lifetime lock")
+	_, found = restarted.localProcess(processID)
+	require.False(t, found, "finalized cleanup remained in memory")
 }
 
 func TestRejectedPreparationCleanupFailureDoesNotBlockFinalization(t *testing.T) {
@@ -425,13 +312,8 @@ func TestRejectedPreparationCleanupFailureDoesNotBlockFinalization(t *testing.T)
 		finalizedSupervisorInstanceID = "supervisor-instance-unrelated-finalization"
 	)
 	var logs bytes.Buffer
-	client := New(
-		Config{OmnaraHome: t.TempDir()},
-		nil,
-		slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{
-			Level: slog.LevelDebug,
-		})),
-	)
+	client := New(Config{OmnaraHome: t.TempDir()}, nil,
+		slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	client.bootstrap = daemonBootstrap{
 		InstallationID: "ins_cleanup_failure_isolation",
 		MachineID:      "mch_cleanup_failure_isolation",
@@ -458,25 +340,11 @@ func TestRejectedPreparationCleanupFailureDoesNotBlockFinalization(t *testing.T)
 		SupervisorInstanceID: finalizedSupervisorInstanceID,
 		SupervisorToken:      "supervisor-token-unrelated-finalization",
 	}))
-	require.NoError(t, store.MarkPrepared(
-		ctx,
-		finalizedProcessID,
-		finalizedSupervisorInstanceID,
-	))
-	require.NoError(t, store.MarkAccepted(
-		ctx,
-		finalizedProcessID,
-		finalizedSupervisorInstanceID,
-	))
-	supervisor, err := statedb.OpenSupervisor(
-		ctx,
-		machine.StateDBPath(),
-		client.bootstrap.InstallationID,
-		client.bootstrap.MachineID,
-		finalizedProcessID,
-		finalizedSupervisorInstanceID,
-		"supervisor-token-unrelated-finalization",
-	)
+	require.NoError(t, store.MarkPrepared(ctx, finalizedProcessID, finalizedSupervisorInstanceID))
+	require.NoError(t, store.MarkAccepted(ctx, finalizedProcessID, finalizedSupervisorInstanceID))
+	supervisor, err := statedb.OpenSupervisor(ctx, machine.StateDBPath(), client.bootstrap.InstallationID,
+		client.bootstrap.MachineID, finalizedProcessID, finalizedSupervisorInstanceID,
+		"supervisor-token-unrelated-finalization")
 	require.NoError(t, err)
 	terminalBody, err := json.Marshal(daemonReportedEvent{
 		Type:      daemonprotocol.EventProcessFinished,
@@ -504,17 +372,13 @@ func TestRejectedPreparationCleanupFailureDoesNotBlockFinalization(t *testing.T)
 		t.Fatalf("failed cleanup process state: found=%t err=%v", found, err)
 	}
 	runtime, found := client.localProcess(rejectedProcessID)
-	if !found || !runtime.cleanupOnly ||
-		runtime.supervisorInstanceID != cleanupSupervisorInstanceID {
-		t.Fatalf("retained cleanup runtime = %+v, found=%t", runtime, found)
-	}
-	if !client.daemonIdle(ctx) {
-		t.Fatal("failed cleanup prevented daemon idleness")
-	}
-	if got := logs.String(); !strings.Contains(got, "process cleanup failed") ||
-		!strings.Contains(got, rejectedProcessID) {
-		t.Fatalf("cleanup failure log = %q", got)
-	}
+	require.True(t, found, "retained cleanup runtime = %+v", runtime)
+	require.True(t, runtime.cleanupOnly, "retained cleanup runtime = %+v", runtime)
+	require.Equal(t, cleanupSupervisorInstanceID, runtime.supervisorInstanceID, "retained cleanup runtime = %+v", runtime)
+	require.True(t, client.daemonIdle(ctx), "failed cleanup prevented daemon idleness")
+	got := logs.String()
+	require.Contains(t, got, "process cleanup failed", "cleanup failure log")
+	require.Contains(t, got, rejectedProcessID, "cleanup failure log")
 }
 
 func TestRunnerTerminalClosureRetriesUntilAdmittedActionHasEvidence(
@@ -533,12 +397,7 @@ func TestRunnerTerminalClosureRetriesUntilAdmittedActionHasEvidence(
 		actionID             = "act_terminal_action_race"
 	)
 	path := filepath.Join(t.TempDir(), "state.sqlite")
-	store, err := statedb.Open(
-		ctx,
-		path,
-		installationID,
-		machineID,
-	)
+	store, err := statedb.Open(ctx, path, installationID, machineID)
 	require.NoError(t, err)
 	defer store.Close()
 	process := statedb.Process{
@@ -549,36 +408,18 @@ func TestRunnerTerminalClosureRetriesUntilAdmittedActionHasEvidence(
 	require.NoError(t, store.ReserveProcess(ctx, process))
 	require.NoError(t, store.MarkPrepared(ctx, processID, supervisorInstanceID))
 	require.NoError(t, store.MarkAccepted(ctx, processID, supervisorInstanceID))
-	supervisor, err := statedb.OpenSupervisor(
-		ctx,
-		path,
-		installationID,
-		machineID,
-		processID,
-		supervisorInstanceID,
-		supervisorToken,
-	)
+	supervisor, err := statedb.OpenSupervisor(ctx, path, installationID, machineID, processID, supervisorInstanceID,
+		supervisorToken)
 	require.NoError(t, err)
 	defer supervisor.Close()
 	execute, err := supervisor.AuthorizeSpawnOnce(ctx)
-	if err != nil || !execute {
-		t.Fatalf("commit execution: execute=%t err=%v", execute, err)
-	}
-	require.NoError(t, supervisor.RecordSpawned(
-		ctx,
-		"process_group",
-		"123",
-	))
-	action := statedb.Action{
-		ID:        actionID,
-		ProcessID: processID,
-		Kind:      "write",
-		Seq:       1,
-	}
+	require.NoError(t, err, "commit execution")
+	require.True(t, execute, "commit execution")
+	require.NoError(t, supervisor.RecordSpawned(ctx, "process_group", "123"))
+	action := statedb.Action{ID: actionID, ProcessID: processID, Kind: "write", Seq: 1}
 	decision, _, err := supervisor.ApplyOnce(ctx, action)
-	if err != nil || decision != statedb.ApplyExecute {
-		t.Fatalf("commit action effect: decision=%v err=%v", decision, err)
-	}
+	require.NoError(t, err, "commit action effect")
+	require.Equal(t, statedb.ApplyExecute, decision, "commit action effect")
 
 	endedAt := time.Now().UTC()
 	terminalBody, err := json.Marshal(daemonReportedEvent{
@@ -588,22 +429,11 @@ func TestRunnerTerminalClosureRetriesUntilAdmittedActionHasEvidence(
 		EndedAt:   endedAt,
 	})
 	require.NoError(t, err)
-	if _, err := supervisor.FreezeTerminalReport(
-		ctx,
-		statedb.Report{
-			ProcessID: processID,
-			Kind:      statedb.ReportProcessTerminal,
-			Body:      terminalBody,
-		},
-	); err != nil {
-		t.Fatal(err)
-	}
+	_, err = supervisor.FreezeTerminalReport(ctx,
+		statedb.Report{ProcessID: processID, Kind: statedb.ReportProcessTerminal, Body: terminalBody})
+	require.NoError(t, err)
 	require.NoError(t, supervisor.MarkContainmentEmpty(ctx))
-	if err := supervisor.MarkLocalClosed(
-		ctx,
-	); !errors.Is(err, statedb.ErrClosureBlocked) {
-		t.Fatalf("closure before action evidence error = %v", err)
-	}
+	require.ErrorIs(t, supervisor.MarkLocalClosed(ctx), statedb.ErrClosureBlocked, "closure before action evidence error")
 
 	shutdown := make(chan struct{})
 	var shutdownOnce sync.Once
@@ -636,18 +466,13 @@ func TestRunnerTerminalClosureRetriesUntilAdmittedActionHasEvidence(
 		ProcessActionID: actionID,
 	})
 	require.NoError(t, err)
-	if _, err := supervisor.FreezeActionReport(
-		ctx,
-		actionID,
-		statedb.Report{
-			ProcessID: processID,
-			ActionID:  actionID,
-			Kind:      statedb.ReportActionTerminal,
-			Body:      actionBody,
-		},
-	); err != nil {
-		t.Fatal(err)
-	}
+	_, err = supervisor.FreezeActionReport(ctx, actionID, statedb.Report{
+		ProcessID: processID,
+		ActionID:  actionID,
+		Kind:      statedb.ReportActionTerminal,
+		Body:      actionBody,
+	})
+	require.NoError(t, err)
 
 	select {
 	case err := <-closureDone:
@@ -661,12 +486,9 @@ func TestRunnerTerminalClosureRetriesUntilAdmittedActionHasEvidence(
 		t.Fatal("supervisor did not shut down after action evidence became durable")
 	}
 	stored, found, err := store.Process(ctx, processID)
-	if err != nil || !found {
-		t.Fatalf("read closed process state: found=%t err=%v", found, err)
-	}
-	if !stored.LocalClosed {
-		t.Fatal("terminal process state remained open after action evidence was durable")
-	}
+	require.NoError(t, err, "read closed process state")
+	require.True(t, found, "read closed process state")
+	require.True(t, stored.LocalClosed, "terminal process state remained open after action evidence was durable")
 }
 
 func TestFinalizationResumesAfterArtifactsWereAlreadyRemoved(t *testing.T) {
@@ -681,10 +503,7 @@ func TestFinalizationResumesAfterArtifactsWereAlreadyRemoved(t *testing.T) {
 		supervisorToken      = "supervisor-token-resumable-finalization"
 	)
 	client := New(Config{OmnaraHome: t.TempDir()}, nil, nil)
-	client.bootstrap = daemonBootstrap{
-		InstallationID: installationID,
-		MachineID:      machineID,
-	}
+	client.bootstrap = daemonBootstrap{InstallationID: installationID, MachineID: machineID}
 	store, err := client.stateStore(ctx)
 	require.NoError(t, err)
 	defer client.closeState()
@@ -706,25 +525,13 @@ func TestFinalizationResumesAfterArtifactsWereAlreadyRemoved(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(outputPath, []byte("durable output"), 0o600))
 
-	supervisor, err := statedb.OpenSupervisor(
-		ctx,
-		machine.StateDBPath(),
-		installationID,
-		machineID,
-		processID,
-		supervisorInstanceID,
-		supervisorToken,
-	)
+	supervisor, err := statedb.OpenSupervisor(ctx, machine.StateDBPath(), installationID, machineID, processID,
+		supervisorInstanceID, supervisorToken)
 	require.NoError(t, err)
 	execute, err := supervisor.AuthorizeSpawnOnce(ctx)
-	if err != nil || !execute {
-		t.Fatalf("commit execution: execute=%t err=%v", execute, err)
-	}
-	require.NoError(t, supervisor.RecordSpawned(
-		ctx,
-		"process_group",
-		"123",
-	))
+	require.NoError(t, err, "commit execution")
+	require.True(t, execute, "commit execution")
+	require.NoError(t, supervisor.RecordSpawned(ctx, "process_group", "123"))
 	terminalBody, err := json.Marshal(daemonReportedEvent{
 		Type:      "process_finished",
 		ProcessID: processID,
@@ -732,28 +539,18 @@ func TestFinalizationResumesAfterArtifactsWereAlreadyRemoved(t *testing.T) {
 		EndedAt:   time.Now().UTC(),
 	})
 	require.NoError(t, err)
-	terminal, err := supervisor.FreezeTerminalReport(
-		ctx,
-		statedb.Report{
-			ProcessID: processID,
-			Kind:      statedb.ReportProcessTerminal,
-			Body:      terminalBody,
-		},
-	)
+	terminal, err := supervisor.FreezeTerminalReport(ctx,
+		statedb.Report{ProcessID: processID, Kind: statedb.ReportProcessTerminal, Body: terminalBody})
 	require.NoError(t, err)
 	require.NoError(t, supervisor.MarkContainmentEmpty(ctx))
 	require.NoError(t, supervisor.MarkLocalClosed(ctx))
 	require.NoError(t, supervisor.Close())
-	require.NoError(t, store.AcknowledgeReport(
-		ctx,
-		terminal.ID,
-	))
+	require.NoError(t, store.AcknowledgeReport(ctx, terminal.ID))
 
 	require.NoError(t, client.releaseProcessRuntimeArtifacts(processID, supervisorInstanceID))
-	if output, err := os.ReadFile(outputPath); err != nil ||
-		string(output) != "durable output" {
-		t.Fatalf("retained process output = %q, err=%v", output, err)
-	}
+	output, err := os.ReadFile(outputPath)
+	require.NoError(t, err, "retained process output = %q", output)
+	require.Equal(t, "durable output", string(output), "retained process output = %q", output)
 	if _, found, err := store.Process(ctx, processID); err != nil || !found {
 		t.Fatalf("closed process state before resume: found=%t err=%v", found, err)
 	}
@@ -762,12 +559,9 @@ func TestFinalizationResumesAfterArtifactsWereAlreadyRemoved(t *testing.T) {
 		supervisorInstanceID: supervisorInstanceID,
 		runner:               &ipcProcessRunner{},
 	})
-	if err := client.verifyProcessSupervisors(ctx); err != nil {
-		t.Fatalf("locally closed process state failed heartbeat verification: %v", err)
-	}
-	if _, found := client.localProcess(processID); found {
-		t.Fatal("locally closed process state retained stale action routing")
-	}
+	require.NoError(t, client.verifyProcessSupervisors(ctx), "locally closed process state failed heartbeat verification")
+	_, found := client.localProcess(processID)
+	require.False(t, found, "locally closed process state retained stale action routing")
 	client.addProcess(&processRuntime{
 		processID:            processID,
 		supervisorInstanceID: supervisorInstanceID,
@@ -778,12 +572,9 @@ func TestFinalizationResumesAfterArtifactsWereAlreadyRemoved(t *testing.T) {
 	if _, found, err := store.Process(ctx, processID); err != nil || found {
 		t.Fatalf("process state after resumed finalization: found=%t err=%v", found, err)
 	}
-	if _, found := client.localProcess(processID); found {
-		t.Fatal("finalized process state left a stale in-memory process")
-	}
-	if err := client.verifyProcessSupervisors(ctx); err != nil {
-		t.Fatalf("finalized process state poisoned later heartbeats: %v", err)
-	}
+	_, found = client.localProcess(processID)
+	require.False(t, found, "finalized process state left a stale in-memory process")
+	require.NoError(t, client.verifyProcessSupervisors(ctx), "finalized process state poisoned later heartbeats")
 }
 
 func TestProcessCacheRemovalCannotDeleteReplacementSupervisorInstanceID(t *testing.T) {
@@ -795,10 +586,7 @@ func TestProcessCacheRemovalCannotDeleteReplacementSupervisorInstanceID(t *testi
 		supervisorInstanceID: "supervisor-instance-new",
 	}
 	client.addProcess(replacement)
-	client.removeProcessInstance(
-		replacement.processID,
-		"supervisor-instance-old",
-	)
+	client.removeProcessInstance(replacement.processID, "supervisor-instance-old")
 
 	current, found := client.localProcess(replacement.processID)
 	if !found || current != replacement {
@@ -843,17 +631,12 @@ func TestRegistrationPublishesProcessClaimsAsCompleteCache(t *testing.T) {
 		stoppedLocks:  make(map[string]*localstore.Lock),
 		fencedRunners: make(map[string]*ipcProcessRunner),
 	}
-	require.NoError(t, client.applyRegistrationReconciliation(
-		context.Background(),
-		&startup,
-		DaemonRuntimeReconciliation{},
-	))
+	require.NoError(t, client.applyRegistrationReconciliation(context.Background(), &startup,
+		DaemonRuntimeReconciliation{}))
 	client.processMu.RLock()
 	cached := len(client.processes)
 	client.processMu.RUnlock()
-	if cached != 0 {
-		t.Fatalf("registration retained %d stale cached processes", cached)
-	}
+	require.Equal(t, 0, cached, "registration retained")
 }
 
 func TestRegistrationReleasesNeverReceivedActionBehindPendingEvidence(
@@ -872,12 +655,7 @@ func TestRegistrationReleasesNeverReceivedActionBehindPendingEvidence(
 		secondActionID       = "act_registration_never_received"
 	)
 	path := filepath.Join(t.TempDir(), "state.sqlite")
-	store, err := statedb.Open(
-		ctx,
-		path,
-		installationID,
-		machineID,
-	)
+	store, err := statedb.Open(ctx, path, installationID, machineID)
 	require.NoError(t, err)
 	defer store.Close()
 	process := statedb.Process{
@@ -888,37 +666,16 @@ func TestRegistrationReleasesNeverReceivedActionBehindPendingEvidence(
 	require.NoError(t, store.ReserveProcess(ctx, process))
 	require.NoError(t, store.MarkPrepared(ctx, processID, supervisorInstanceID))
 	require.NoError(t, store.MarkAccepted(ctx, processID, supervisorInstanceID))
-	supervisor, err := statedb.OpenSupervisor(
-		ctx,
-		path,
-		installationID,
-		machineID,
-		processID,
-		supervisorInstanceID,
-		supervisorToken,
-	)
+	supervisor, err := statedb.OpenSupervisor(ctx, path, installationID, machineID, processID, supervisorInstanceID,
+		supervisorToken)
 	require.NoError(t, err)
 	defer supervisor.Close()
-	if execute, err := supervisor.AuthorizeSpawnOnce(
-		ctx,
-	); err != nil || !execute {
+	if execute, err := supervisor.AuthorizeSpawnOnce(ctx); err != nil || !execute {
 		t.Fatalf("commit execution: execute=%t err=%v", execute, err)
 	}
-	require.NoError(t, supervisor.RecordSpawned(
-		ctx,
-		"process_group",
-		"123",
-	))
-	first := statedb.Action{
-		ID:        firstActionID,
-		ProcessID: processID,
-		Kind:      "write",
-		Seq:       1,
-	}
-	if decision, _, err := supervisor.ApplyOnce(
-		ctx,
-		first,
-	); err != nil || decision != statedb.ApplyExecute {
+	require.NoError(t, supervisor.RecordSpawned(ctx, "process_group", "123"))
+	first := statedb.Action{ID: firstActionID, ProcessID: processID, Kind: "write", Seq: 1}
+	if decision, _, err := supervisor.ApplyOnce(ctx, first); err != nil || decision != statedb.ApplyExecute {
 		t.Fatalf("apply predecessor: decision=%v err=%v", decision, err)
 	}
 	body, err := json.Marshal(daemonReportedEvent{
@@ -927,16 +684,12 @@ func TestRegistrationReleasesNeverReceivedActionBehindPendingEvidence(
 		ProcessActionID: firstActionID,
 	})
 	require.NoError(t, err)
-	report, err := supervisor.FreezeActionReport(
-		ctx,
-		firstActionID,
-		statedb.Report{
-			ProcessID: processID,
-			ActionID:  firstActionID,
-			Kind:      statedb.ReportActionTerminal,
-			Body:      body,
-		},
-	)
+	report, err := supervisor.FreezeActionReport(ctx, firstActionID, statedb.Report{
+		ProcessID: processID,
+		ActionID:  firstActionID,
+		Kind:      statedb.ReportActionTerminal,
+		Body:      body,
+	})
 	require.NoError(t, err)
 
 	client := New(Config{}, nil, nil)
@@ -955,72 +708,42 @@ func TestRegistrationReleasesNeverReceivedActionBehindPendingEvidence(
 		Runners:       make(map[string]*processRuntime),
 		ForcedReports: make(map[string]struct{}),
 	}
-	require.NoError(t, client.applyRegistrationReconciliation(
-		ctx,
-		&startup,
-		DaemonRuntimeReconciliation{
-			Processes: []ProcessReconciliationDirective{{
-				ProcessID:            processID,
-				SupervisorInstanceID: supervisorInstanceID,
-				Disposition:          "retain",
-				Actions: []ProcessActionReconciliationDirective{
-					{
-						ProcessActionID: firstActionID,
-						ActionKind:      "write",
-						Seq:             1,
-						Disposition:     "settle",
-					},
-					{
-						ProcessActionID: secondActionID,
-						ActionKind:      "write",
-						Seq:             2,
-						Disposition:     "release",
-					},
+	require.NoError(t, client.applyRegistrationReconciliation(ctx, &startup, DaemonRuntimeReconciliation{
+		Processes: []ProcessReconciliationDirective{{
+			ProcessID:            processID,
+			SupervisorInstanceID: supervisorInstanceID,
+			Disposition:          "retain",
+			Actions: []ProcessActionReconciliationDirective{
+				{
+					ProcessActionID: firstActionID,
+					ActionKind:      "write",
+					Seq:             1,
+					Disposition:     "settle",
 				},
-			}},
-		},
-	))
-	if _, forced := startup.ForcedReports[report.ID]; !forced {
-		t.Fatal("registration did not force the pending predecessor report")
-	}
+				{
+					ProcessActionID: secondActionID,
+					ActionKind:      "write",
+					Seq:             2,
+					Disposition:     "release",
+				},
+			},
+		}},
+	}))
+	_, forced := startup.ForcedReports[report.ID]
+	require.True(t, forced, "registration did not force the pending predecessor report")
 	stored, found, err := store.Process(ctx, processID)
-	if err != nil || !found {
-		t.Fatalf("read process: found=%t err=%v", found, err)
+	require.NoError(t, err, "read process")
+	require.True(t, found, "read process")
+	require.Equal(t, int64(0), stored.ResolvedActionSeq, "never-received action advanced frontier to")
+	if storedReport, found, err := store.ReportBySlot(ctx, statedb.ReportActionTerminal, processID,
+		firstActionID); err != nil || !found || storedReport.ID != report.ID {
+		t.Fatalf("predecessor report after registration: found=%t report=%+v err=%v", found, storedReport, err)
 	}
-	if stored.ResolvedActionSeq != 0 {
-		t.Fatalf(
-			"never-received action advanced frontier to %d",
-			stored.ResolvedActionSeq,
-		)
-	}
-	if storedReport, found, err := store.ReportBySlot(
-		ctx,
-		statedb.ReportActionTerminal,
-		processID,
-		firstActionID,
-	); err != nil || !found || storedReport.ID != report.ID {
-		t.Fatalf(
-			"predecessor report after registration: found=%t report=%+v err=%v",
-			found,
-			storedReport,
-			err,
-		)
-	}
-	require.NoError(t, store.AcknowledgeReport(
-		ctx,
-		report.ID,
-	))
+	require.NoError(t, store.AcknowledgeReport(ctx, report.ID))
 	stored, found, err = store.Process(ctx, processID)
-	if err != nil || !found {
-		t.Fatalf("read acknowledged process: found=%t err=%v", found, err)
-	}
-	if stored.ResolvedActionSeq != first.Seq {
-		t.Fatalf(
-			"frontier after predecessor acknowledgement = %d, want %d",
-			stored.ResolvedActionSeq,
-			first.Seq,
-		)
-	}
+	require.NoError(t, err, "read acknowledged process")
+	require.True(t, found, "read acknowledged process")
+	require.Equal(t, first.Seq, stored.ResolvedActionSeq, "frontier after predecessor acknowledgement")
 }
 
 func TestExecutionBoundaryPersistenceFailurePreventsSpawn(t *testing.T) {
@@ -1034,22 +757,15 @@ func TestExecutionBoundaryPersistenceFailurePreventsSpawn(t *testing.T) {
 		command = `set /p =ran<nul > "%MARKER%"`
 	}
 	assignment := ProcessAssignment{
-		ID: bootstrap.ProcessID,
-		Process: Process{
-			ExecutionSpec: processcmd.ForShell(command, "default", "pipe"),
-			Cwd:           commandDir,
-		},
-		Env: map[string]string{"MARKER": markerPath},
+		ID:      bootstrap.ProcessID,
+		Process: Process{ExecutionSpec: processcmd.ForShell(command, "default", "pipe"), Cwd: commandDir},
+		Env:     map[string]string{"MARKER": markerPath},
 	}
 	runner, err := prepareLocalRunner(ctx, bootstrap, assignment)
-	if err != nil {
-		t.Fatalf("prepare command: %v", err)
-	}
+	require.NoError(t, err, "prepare command")
 	t.Cleanup(func() { _ = runner.output.Close() })
 
-	if err := supervisor.Close(); err != nil {
-		t.Fatalf("close execution ledger: %v", err)
-	}
+	require.NoError(t, supervisor.Close(), "close execution ledger")
 	state := &runnerServerState{
 		bootstrap:    bootstrap,
 		processState: supervisor,
@@ -1057,22 +773,15 @@ func TestExecutionBoundaryPersistenceFailurePreventsSpawn(t *testing.T) {
 		assignment:   assignment,
 	}
 	response := state.startOnce(ctx)
-	if response.OK || response.Error == "" {
-		t.Fatalf("start after persistence failure = %+v", response)
-	}
-	if runner.cmd.Process != nil {
-		t.Fatal("persistence failure still called the OS spawn primitive")
-	}
-	if _, err := os.Stat(markerPath); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("command ran after persistence failure: %v", err)
-	}
+	require.False(t, response.OK, "start after persistence failure = %+v", response)
+	require.NotEmpty(t, response.Error, "start after persistence failure = %+v", response)
+	require.Nil(t, runner.cmd.Process, "persistence failure still called the OS spawn primitive")
+	_, err = os.Stat(markerPath)
+	require.ErrorIs(t, err, os.ErrNotExist, "command ran after persistence failure")
 	process, found, err := store.Process(ctx, bootstrap.ProcessID)
-	if err != nil || !found {
-		t.Fatalf("read process state: found=%t err=%v", found, err)
-	}
-	if process.ExecCommitted {
-		t.Fatalf("failed execution boundary was recorded: %+v", process)
-	}
+	require.NoError(t, err, "read process state")
+	require.True(t, found, "read process state")
+	require.False(t, process.ExecCommitted, "failed execution boundary was recorded: %+v", process)
 }
 
 func TestActionBoundaryPersistenceFailurePreventsEffect(t *testing.T) {
@@ -1084,9 +793,7 @@ func TestActionBoundaryPersistenceFailurePreventsEffect(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = reader.Close() }()
 	runner := &localProcessRunner{
-		cmd: &exec.Cmd{
-			Process: &os.Process{Pid: os.Getpid()},
-		},
+		cmd:     &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}},
 		stdin:   writer,
 		stdinOK: true,
 	}
@@ -1095,34 +802,23 @@ func TestActionBoundaryPersistenceFailurePreventsEffect(t *testing.T) {
 		processState: supervisor,
 		prepared:     runner,
 		assignment: ProcessAssignment{
-			ID: bootstrap.ProcessID,
-			Process: Process{
-				ExecutionSpec: processcmd.ForShell("", "", "pipe"),
-			},
+			ID:      bootstrap.ProcessID,
+			Process: Process{ExecutionSpec: processcmd.ForShell("", "", "pipe")},
 		},
 	}
-	if err := supervisor.Close(); err != nil {
-		t.Fatalf("close action ledger: %v", err)
-	}
+	require.NoError(t, supervisor.Close(), "close action ledger")
 	action := ProcessAction{
 		ID:         "act_boundary_failure",
 		ActionKind: "write",
 		Seq:        1,
 		Payload:    json.RawMessage(`{"data":"must-not-write"}`),
 	}
-	if err := state.runApplyOnce(ctx, action); err == nil {
-		t.Fatal("action succeeded after its persistence boundary failed")
-	}
+	require.Error(t, state.runApplyOnce(ctx, action), "action succeeded after its persistence boundary failed")
 	require.NoError(t, writer.Close())
 	body, err := io.ReadAll(reader)
 	require.NoError(t, err)
-	if len(body) != 0 {
-		t.Fatalf("action effect reached stdin: %q", body)
-	}
-	if _, found, err := store.Action(
-		ctx,
-		action.ID,
-	); err != nil || found {
+	require.Len(t, body, 0, "action effect reached stdin")
+	if _, found, err := store.Action(ctx, action.ID); err != nil || found {
 		t.Fatalf("failed action boundary persisted: found=%t err=%v", found, err)
 	}
 }
@@ -1157,9 +853,7 @@ func TestActionAfterExecutionClosureFreezesNoEffectOutcome(t *testing.T) {
 			commitRunnerExecution(t, supervisor)
 			require.NoError(t, supervisor.CloseActionAdmission(ctx))
 			runner := &localProcessRunner{
-				cmd: &exec.Cmd{
-					Process: &os.Process{Pid: 999999999},
-				},
+				cmd:                 &exec.Cmd{Process: &os.Process{Pid: 999999999}},
 				terminalResultReady: make(chan struct{}),
 			}
 			state := runnerServerState{
@@ -1167,10 +861,8 @@ func TestActionAfterExecutionClosureFreezesNoEffectOutcome(t *testing.T) {
 				processState: supervisor,
 				prepared:     runner,
 				assignment: ProcessAssignment{
-					ID: bootstrap.ProcessID,
-					Process: Process{
-						ExecutionSpec: processcmd.ForShell("", "", "pipe"),
-					},
+					ID:      bootstrap.ProcessID,
+					Process: Process{ExecutionSpec: processcmd.ForShell("", "", "pipe")},
 				},
 			}
 			action := ProcessAction{
@@ -1183,38 +875,19 @@ func TestActionAfterExecutionClosureFreezesNoEffectOutcome(t *testing.T) {
 			runner.terminalMu.Lock()
 			override := runner.terminal
 			runner.terminalMu.Unlock()
-			if override.State != "" {
-				t.Fatalf("closed execution received terminal override: %+v", override)
-			}
-			report, found, err := store.ReportBySlot(
-				ctx,
-				statedb.ReportActionTerminal,
-				bootstrap.ProcessID,
-				action.ID,
-			)
-			if err != nil || !found {
-				t.Fatalf("read action outcome: found=%t err=%v", found, err)
-			}
+			require.Empty(t, override.State, "closed execution received terminal override: %+v", override)
+			report, found, err := store.ReportBySlot(ctx, statedb.ReportActionTerminal, bootstrap.ProcessID, action.ID)
+			require.NoError(t, err, "read action outcome")
+			require.True(t, found, "read action outcome")
 			var event daemonReportedEvent
 			require.NoError(t, json.Unmarshal(report.Body, &event))
-			if event.Type != test.wantEvent ||
-				event.StateReasonCode != test.wantReason {
-				t.Fatalf("closed action event = %+v", event)
-			}
-			if len(event.Result) != 0 {
-				t.Fatalf("daemon supplied canonical server result: %s", event.Result)
-			}
+			require.Equal(t, test.wantEvent, event.Type, "closed action event = %+v", event)
+			require.Equal(t, test.wantReason, event.StateReasonCode, "closed action event = %+v", event)
+			require.Len(t, event.Result, 0, "daemon supplied canonical server result")
 			stored, found, err := store.Action(ctx, action.ID)
-			if err != nil || !found {
-				t.Fatalf(
-					"read closed action boundary: found=%t err=%v",
-					found,
-					err,
-				)
-			}
-			if stored.EffectCommitted {
-				t.Fatalf("closed action crossed its effect boundary: %+v", stored)
-			}
+			require.NoError(t, err, "read closed action boundary")
+			require.True(t, found, "read closed action boundary")
+			require.False(t, stored.EffectCommitted, "closed action crossed its effect boundary: %+v", stored)
 		})
 	}
 }
@@ -1232,18 +905,9 @@ func acceptedRunnerServerState(
 		SupervisorInstanceID: "supervisor-instance-runner-state",
 		SupervisorToken:      "supervisor-token-runner-state",
 	}
-	machine, err := localstore.Machine(
-		bootstrap.OmnaraHome,
-		bootstrap.InstallationID,
-		bootstrap.MachineID,
-	)
+	machine, err := localstore.Machine(bootstrap.OmnaraHome, bootstrap.InstallationID, bootstrap.MachineID)
 	require.NoError(t, err)
-	store, err := statedb.Open(
-		ctx,
-		machine.StateDBPath(),
-		bootstrap.InstallationID,
-		bootstrap.MachineID,
-	)
+	store, err := statedb.Open(ctx, machine.StateDBPath(), bootstrap.InstallationID, bootstrap.MachineID)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 	process := statedb.Process{
@@ -1252,25 +916,10 @@ func acceptedRunnerServerState(
 		SupervisorToken:      bootstrap.SupervisorToken,
 	}
 	require.NoError(t, store.ReserveProcess(ctx, process))
-	require.NoError(t, store.MarkPrepared(
-		ctx,
-		process.ProcessID,
-		process.SupervisorInstanceID,
-	))
-	require.NoError(t, store.MarkAccepted(
-		ctx,
-		process.ProcessID,
-		process.SupervisorInstanceID,
-	))
-	supervisor, err := statedb.OpenSupervisor(
-		ctx,
-		machine.StateDBPath(),
-		bootstrap.InstallationID,
-		bootstrap.MachineID,
-		bootstrap.ProcessID,
-		bootstrap.SupervisorInstanceID,
-		bootstrap.SupervisorToken,
-	)
+	require.NoError(t, store.MarkPrepared(ctx, process.ProcessID, process.SupervisorInstanceID))
+	require.NoError(t, store.MarkAccepted(ctx, process.ProcessID, process.SupervisorInstanceID))
+	supervisor, err := statedb.OpenSupervisor(ctx, machine.StateDBPath(), bootstrap.InstallationID, bootstrap.MachineID,
+		bootstrap.ProcessID, bootstrap.SupervisorInstanceID, bootstrap.SupervisorToken)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = supervisor.Close() })
 	return bootstrap, store, supervisor
@@ -1279,12 +928,7 @@ func acceptedRunnerServerState(
 func commitRunnerExecution(t *testing.T, supervisor *statedb.Supervisor) {
 	t.Helper()
 	execute, err := supervisor.AuthorizeSpawnOnce(context.Background())
-	if err != nil || !execute {
-		t.Fatalf("commit test execution: execute=%t err=%v", execute, err)
-	}
-	require.NoError(t, supervisor.RecordSpawned(
-		context.Background(),
-		"process_group",
-		"123",
-	))
+	require.NoError(t, err, "commit test execution")
+	require.True(t, execute, "commit test execution")
+	require.NoError(t, supervisor.RecordSpawned(context.Background(), "process_group", "123"))
 }

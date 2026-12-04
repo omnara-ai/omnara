@@ -1,6 +1,10 @@
 package providererrors
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
 
 func TestUserFacingMessageRewritesDeferredToolsUnsupported(t *testing.T) {
 	tests := []struct {
@@ -21,19 +25,13 @@ func TestUserFacingMessageRewritesDeferredToolsUnsupported(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := UserFacingMessage(tt.message); got != tt.want {
-				t.Fatalf("UserFacingMessage(%q) = %q, want %q", tt.message, got, tt.want)
-			}
+			require.Equal(t, tt.want, UserFacingMessage(tt.message), "UserFacingMessage(%q)", tt.message)
 		})
 	}
 }
 
 func TestUserFacingCodeRewritesDeferredToolsUnsupported(t *testing.T) {
 	unsupported := "Tool 'tool_search' is not supported with gpt-5-mini."
-	if got := UserFacingCode("invalid_request_error", unsupported); got != DeferredToolsUnsupportedCode {
-		t.Fatalf("code = %q", got)
-	}
-	if got := UserFacingCode("invalid_request_error", "bad field"); got != "invalid_request_error" {
-		t.Fatalf("code = %q", got)
-	}
+	require.Equal(t, DeferredToolsUnsupportedCode, UserFacingCode("invalid_request_error", unsupported), "code")
+	require.Equal(t, "invalid_request_error", UserFacingCode("invalid_request_error", "bad field"), "code")
 }

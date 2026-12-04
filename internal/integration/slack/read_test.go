@@ -35,13 +35,9 @@ func TestReadMessagesUsesBoundedConversationCursor(t *testing.T) {
 				)
 			}))
 			defer server.Close()
-			page, status, err := ReadMessages(
-				t.Context(),
-				slackTestClient(server),
+			page, status, err := ReadMessages(t.Context(), slackTestClient(server),
 				MessageTarget{Channel: "C123", ThreadTS: thread, BotToken: "secret"},
-				"https://untrusted.example/cursor",
-				0,
-			)
+				"https://untrusted.example/cursor", 0)
 			assert.NoError(t, err)
 			assert.Equal(t, APIResult{}, status)
 			assert.Equal(t, "next", page.NextCursor)
@@ -116,14 +112,8 @@ func TestRequestCheckStopsReadbackAtRevocation(t *testing.T) {
 		}
 		return nil
 	})
-	_, _, _, err := ReconcileMessage(
-		t.Context(),
-		client,
-		MessageTarget{Channel: "C123", BotToken: "secret"},
-		"agent",
-		"call",
-		time.Now(),
-	)
+	_, _, _, err := ReconcileMessage(t.Context(), client, MessageTarget{Channel: "C123", BotToken: "secret"}, "agent",
+		"call", time.Now())
 	assert.ErrorIs(t, err, revoked)
 	assert.Equal(t, 1, requests, "revocation must prevent the second page from reaching Slack")
 	assert.Equal(t, 2, checks)

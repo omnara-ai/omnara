@@ -14,6 +14,8 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/omnara-ai/omnara/internal/mcp"
 	"github.com/omnara-ai/omnara/internal/testutil/mcptest"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func statelessConn(endpoint string) mcp.Conn {
@@ -29,31 +31,20 @@ func TestDiscoverAgainstStatelessServer(t *testing.T) {
 	client := newClient(t)
 
 	result, err := client.Discover(context.Background(), mcp.Conn{EndpointURL: ts.URL}, mcp.StatelessProtocolVersion)
-	if err != nil {
-		t.Fatalf("discover: %v", err)
-	}
-	if result.ProtocolVersion != mcp.StatelessProtocolVersion {
-		t.Fatalf("negotiated protocol version = %q", result.ProtocolVersion)
-	}
+	require.NoError(t, err, "discover")
+	require.Equal(t, mcp.StatelessProtocolVersion, result.ProtocolVersion, "negotiated protocol version")
 	var capabilities map[string]json.RawMessage
-	if err := json.Unmarshal(result.ServerCapabilities, &capabilities); err != nil {
-		t.Fatalf("decode capabilities: %v", err)
-	}
-	if _, ok := capabilities["tools"]; !ok {
-		t.Fatalf("capabilities = %s, want tools", result.ServerCapabilities)
-	}
+	require.NoError(t, json.Unmarshal(result.ServerCapabilities, &capabilities), "decode capabilities")
+	_, ok := capabilities["tools"]
+	require.True(t, ok, "capabilities = %s, want tools", result.ServerCapabilities)
 	var info struct {
 		Name string `json:"name"`
 	}
-	if err := json.Unmarshal(result.ServerInfo, &info); err != nil || info.Name != "mcptest" {
-		t.Fatalf("server info = %s (err %v), want mcptest", result.ServerInfo, err)
-	}
-	if result.Cache.TTLMs != 90_000 || result.Cache.CacheScope != "private" {
-		t.Fatalf("cache hint = %+v", result.Cache)
-	}
-	if ts.DiscoverCalls.Load() != 1 {
-		t.Fatalf("discover calls = %d", ts.DiscoverCalls.Load())
-	}
+	require.NoError(t, json.Unmarshal(result.ServerInfo, &info), "server info = %s", result.ServerInfo)
+	require.Equal(t, "mcptest", info.Name, "server info = %s", result.ServerInfo)
+	require.Equal(t, 90_000, result.Cache.TTLMs, "cache hint = %+v", result.Cache)
+	require.Equal(t, "private", result.Cache.CacheScope, "cache hint = %+v", result.Cache)
+	require.Equal(t, int64(1), ts.DiscoverCalls.Load(), "discover calls")
 }
 
 func TestStatelessListToolsAndCallTool(t *testing.T) {
@@ -64,9 +55,7 @@ func TestStatelessListToolsAndCallTool(t *testing.T) {
 			conn := statelessConn(ts.URL)
 
 			page, err := client.ListTools(silentCtx(), conn, 7, "")
-			if err != nil {
-				t.Fatalf("list tools: %v", err)
-			}
+			require.NoError(t, err, "list tools")
 			names := map[string]bool{}
 			for _, tool := range page.Tools {
 				names[tool.Name] = true
@@ -80,15 +69,10 @@ func TestStatelessListToolsAndCallTool(t *testing.T) {
 
 			args, _ := json.Marshal(map[string]any{"name": "Ada"})
 			result, err := client.CallTool(silentCtx(), conn, 8, mcp.ToolCall{Name: "greet", Arguments: args})
-			if err != nil {
-				t.Fatalf("call tool: %v", err)
-			}
-			if got := contentText(t, result); got != "Hi Ada" {
-				t.Fatalf("greet result = %q", got)
-			}
-			if ts.ListToolsCalls.Load() != 1 || ts.CallToolCalls.Load() != 1 {
-				t.Fatalf("calls: list=%d call=%d", ts.ListToolsCalls.Load(), ts.CallToolCalls.Load())
-			}
+			require.NoError(t, err, "call tool")
+			require.Equal(t, "Hi Ada", contentText(t, result), "greet result")
+			require.Equal(t, int64(1), ts.ListToolsCalls.Load(), "calls")
+			require.Equal(t, int64(1), ts.CallToolCalls.Load(), "calls")
 		})
 	}
 }
@@ -105,39 +89,29 @@ func TestStatelessRequestsCarryMetaAndHeaders(t *testing.T) {
 		_ = json.Unmarshal(raw, &body)
 		id := extractID(raw)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(
-			w,
+		_, _ = fmt.Fprintf(w,
 			`{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","tools":[],"ttlMs":5,"cacheScope":"public"}}`,
-			id,
-		)
+			id)
 	}))
 	t.Cleanup(ts.Close)
 
 	client := newClient(t)
 	conn := statelessConn(ts.URL)
 	conn.MCPSessionID = "must-not-be-sent"
-	if _, err := client.ListTools(context.Background(), conn, 3, ""); err != nil {
-		t.Fatalf("list tools: %v", err)
-	}
+	_, err := client.ListTools(context.Background(), conn, 3, "")
+	require.NoError(t, err, "list tools")
 	mu.Lock()
 	defer mu.Unlock()
-	if got := headers.Get("Mcp-Protocol-Version"); got != mcp.StatelessProtocolVersion {
-		t.Fatalf("MCP-Protocol-Version = %q", got)
-	}
-	if got := headers.Get("Mcp-Method"); got != "tools/list" {
-		t.Fatalf("Mcp-Method = %q", got)
-	}
-	if got := headers.Get("Mcp-Session-Id"); got != "" {
-		t.Fatalf("Mcp-Session-Id = %q, want none", got)
-	}
+	require.Equal(t, mcp.StatelessProtocolVersion, headers.Get("Mcp-Protocol-Version"), "MCP-Protocol-Version")
+	require.Equal(t, "tools/list", headers.Get("Mcp-Method"), "Mcp-Method")
+	require.Equal(t, "", headers.Get("Mcp-Session-Id"), "Mcp-Session-Id")
 	params, _ := body["params"].(map[string]any)
 	meta, _ := params["_meta"].(map[string]any)
 	if meta["io.modelcontextprotocol/protocolVersion"] != mcp.StatelessProtocolVersion {
 		t.Fatalf("_meta = %v", meta)
 	}
-	if _, ok := meta["io.modelcontextprotocol/clientCapabilities"].(map[string]any); !ok {
-		t.Fatalf("_meta clientCapabilities missing: %v", meta)
-	}
+	_, ok := meta["io.modelcontextprotocol/clientCapabilities"].(map[string]any)
+	require.True(t, ok, "_meta clientCapabilities missing: %v", meta)
 	info, _ := meta["io.modelcontextprotocol/clientInfo"].(map[string]any)
 	if info["name"] != "omnara-mcp" {
 		t.Fatalf("_meta clientInfo = %v", info)
@@ -154,11 +128,8 @@ func TestStatelessCallToolMirrorsNameAndParamHeaders(t *testing.T) {
 		raw, _ := readBody(r)
 		id := extractID(raw)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(
-			w,
-			`{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","content":[{"type":"text","text":"ok"}]}}`,
-			id,
-		)
+		_, _ = fmt.Fprintf(w,
+			`{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","content":[{"type":"text","text":"ok"}]}}`, id)
 	}))
 	t.Cleanup(ts.Close)
 
@@ -176,9 +147,7 @@ func TestStatelessCallToolMirrorsNameAndParamHeaders(t *testing.T) {
 			{Name: "Missing", Path: []string{"absent"}},
 		},
 	})
-	if err != nil {
-		t.Fatalf("call tool: %v", err)
-	}
+	require.NoError(t, err, "call tool")
 	mu.Lock()
 	defer mu.Unlock()
 	want := map[string]string{
@@ -190,13 +159,10 @@ func TestStatelessCallToolMirrorsNameAndParamHeaders(t *testing.T) {
 		"Mcp-Param-Flag":     "true",
 	}
 	for name, value := range want {
-		if got := headers.Get(name); got != value {
-			t.Errorf("%s = %q, want %q", name, got, value)
-		}
+		assert.Equal(t, value, headers.Get(name), "%s", name)
 	}
-	if _, present := headers["Mcp-Param-Missing"]; present {
-		t.Errorf("Mcp-Param-Missing should be omitted when the argument is absent")
-	}
+	_, present := headers["Mcp-Param-Missing"]
+	assert.False(t, present, "Mcp-Param-Missing should be omitted when the argument is absent")
 }
 
 func TestDiscoverAgainstLegacyServerIndicatesLegacy(t *testing.T) {
@@ -204,15 +170,9 @@ func TestDiscoverAgainstLegacyServerIndicatesLegacy(t *testing.T) {
 	client := newClient(t)
 
 	_, err := client.Discover(context.Background(), mcp.Conn{EndpointURL: ts.URL}, mcp.StatelessProtocolVersion)
-	if err == nil {
-		t.Fatal("expected legacy server to reject server/discover")
-	}
-	if mcp.IsStatelessProtocolError(err) {
-		t.Fatalf("legacy rejection classified as stateless protocol error: %v", err)
-	}
-	if !mcp.IndicatesLegacyServer(err) {
-		t.Fatalf("expected legacy server indication, got %v", err)
-	}
+	require.Error(t, err, "expected legacy server to reject server/discover")
+	require.False(t, mcp.IsStatelessProtocolError(err), "legacy rejection classified as stateless protocol error: %v", err)
+	require.True(t, mcp.IndicatesLegacyServer(err), "expected legacy server indication, got %v", err)
 }
 
 func TestUnsupportedProtocolVersionErrorIsDecoded(t *testing.T) {
@@ -232,16 +192,14 @@ func TestUnsupportedProtocolVersionErrorIsDecoded(t *testing.T) {
 
 	client := newClient(t)
 	_, err := client.Discover(context.Background(), mcp.Conn{EndpointURL: ts.URL}, mcp.StatelessProtocolVersion)
-	if !mcp.IsStatelessProtocolError(err) || mcp.IndicatesLegacyServer(err) {
-		t.Fatalf("error classification wrong for %v", err)
-	}
+	require.True(t, mcp.IsStatelessProtocolError(err), "error classification wrong for %v", err)
+	require.False(t, mcp.IndicatesLegacyServer(err), "error classification wrong for %v", err)
 	supported, ok := mcp.UnsupportedProtocolVersions(err)
 	if !ok || len(supported) != 2 || supported[1] != mcp.LegacyProtocolVersion {
 		t.Fatalf("supported versions = %v ok=%t", supported, ok)
 	}
-	if _, ok := mcp.NegotiateStatelessProtocolVersion(supported); ok {
-		t.Fatalf("expected no stateless overlap in %v", supported)
-	}
+	_, ok = mcp.NegotiateStatelessProtocolVersion(supported)
+	require.False(t, ok, "expected no stateless overlap in %v", supported)
 }
 
 func TestHeaderMismatchErrorIsDecoded(t *testing.T) {
@@ -260,9 +218,7 @@ func TestHeaderMismatchErrorIsDecoded(t *testing.T) {
 	if !errors.As(err, &rpcErr) || rpcErr.Code != mcp.CodeHeaderMismatch || rpcErr.HTTPStatus != http.StatusBadRequest {
 		t.Fatalf("expected header mismatch error, got %v", err)
 	}
-	if mcp.IsRetryableConnectionFailure(err) {
-		t.Fatalf("header mismatch must not be retryable: %v", err)
-	}
+	require.False(t, mcp.IsRetryableConnectionFailure(err), "header mismatch must not be retryable: %v", err)
 }
 
 func TestStatelessInputRequiredResultIsRejected(t *testing.T) {
@@ -276,9 +232,7 @@ func TestStatelessInputRequiredResultIsRejected(t *testing.T) {
 
 	client := newClient(t)
 	_, err := client.CallTool(context.Background(), statelessConn(ts.URL), 1, mcp.ToolCall{Name: "greet"})
-	if !errors.Is(err, mcp.ErrInputRequired) {
-		t.Fatalf("expected ErrInputRequired, got %v", err)
-	}
+	require.ErrorIs(t, err, mcp.ErrInputRequired, "expected ErrInputRequired, got %v", err)
 }
 
 func TestPlainTextServerErrorWithJSONRPCBodyKeepsRetryability(t *testing.T) {
@@ -293,12 +247,8 @@ func TestPlainTextServerErrorWithJSONRPCBodyKeepsRetryability(t *testing.T) {
 
 	client := newClient(t)
 	_, err := client.Discover(context.Background(), mcp.Conn{EndpointURL: ts.URL}, mcp.StatelessProtocolVersion)
-	if !mcp.IsRetryableConnectionFailure(err) {
-		t.Fatalf("503 with JSON-RPC body should stay retryable: %v", err)
-	}
-	if mcp.IndicatesLegacyServer(err) {
-		t.Fatalf("503 must not be read as a legacy server: %v", err)
-	}
+	require.True(t, mcp.IsRetryableConnectionFailure(err), "503 with JSON-RPC body should stay retryable: %v", err)
+	require.False(t, mcp.IndicatesLegacyServer(err), "503 must not be read as a legacy server: %v", err)
 }
 
 func TestEmptyStringHeaderAgainstSDKServer(t *testing.T) {
@@ -315,16 +265,10 @@ func TestEmptyStringHeaderAgainstSDKServer(t *testing.T) {
 		&sdkmcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true}))
 	defer ts.Close()
 	headers, err := mcp.ToolHeaders(tool)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	result, err := newClient(t).CallTool(silentCtx(), statelessConn(ts.URL), 1, mcp.ToolCall{
 		Name: "echo", Arguments: json.RawMessage(`{"region":""}`), Headers: headers,
 	})
-	if err != nil {
-		t.Fatalf("empty string rejected by SDK: %v", err)
-	}
-	if got := contentText(t, result); got != "ok" {
-		t.Fatalf("result = %q", got)
-	}
+	require.NoError(t, err, "empty string rejected by SDK")
+	require.Equal(t, "ok", contentText(t, result), "result")
 }

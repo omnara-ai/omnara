@@ -27,10 +27,8 @@ func TestInteractionSelectionBackgroundActorIdentity(t *testing.T) {
 	}
 	require.False(t, internalInputPreservesInteractionSelection(ActorProviderOmnara, "agt_aaaaaaaaaaaaaaaaaaaaaaaaaa"))
 	require.False(t, internalInputPreservesInteractionSelection(ActorProviderOmnara, "cron_aaaaaaaaaaaaaaaaaaaaaaaaaa"))
-	require.True(t, internalInputPreservesInteractionSelection(
-		ActorProviderOmnara, agentexecution.ProcessNotificationActorUserID,
-	))
-	require.False(t, internalInputPreservesInteractionSelection(
-		ActorProviderExternal, agentexecution.ProcessNotificationActorUserID,
-	))
+	require.True(t, internalInputPreservesInteractionSelection(ActorProviderOmnara,
+		agentexecution.ProcessNotificationActorUserID))
+	require.False(t, internalInputPreservesInteractionSelection(ActorProviderExternal,
+		agentexecution.ProcessNotificationActorUserID))
 }

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestExaProviderLiveKeylessSearch(t *testing.T) {
@@ -45,20 +47,14 @@ func TestExaProviderLiveDirectSearch(t *testing.T) {
 		Recency:    "year",
 		Domains:    []string{"go.dev"},
 	})
-	if err != nil {
-		t.Fatalf("live direct exa search: %v", err)
-	}
+	require.NoError(t, err, "live direct exa search")
 	assertLiveExaSearchResponse(t, response)
 }
 
 func assertLiveExaSearchResponse(t *testing.T, response SearchResponse) {
 	t.Helper()
-	if response.Provider != "exa" {
-		t.Fatalf("provider = %q, want exa", response.Provider)
-	}
-	if len(response.Results) == 0 {
-		t.Fatal("expected at least one live search result")
-	}
+	require.Equal(t, "exa", response.Provider, "provider")
+	require.NotEqual(t, 0, len(response.Results), "expected at least one live search result")
 	for _, result := range response.Results {
 		if strings.TrimSpace(result.Title) != "" || strings.TrimSpace(result.Snippet) != "" ||
 			strings.TrimSpace(result.URL) != "" {
@@ -75,18 +71,12 @@ func TestFetcherLiveFetchesOmnaraDocs(t *testing.T) {
 	fetcher := NewFetcher(FetcherOptions{})
 	for _, format := range []string{"markdown", "text"} {
 		result, err := fetcher.Fetch(ctx, FetchRequest{URL: "https://docs.omnara.com/", Format: format, TimeoutSeconds: 20})
-		if err != nil {
-			t.Fatalf("live %s fetch: %v", format, err)
-		}
-		if result.StatusCode != http.StatusOK {
-			t.Fatalf("%s status=%d, want 200", format, result.StatusCode)
-		}
-		if !strings.HasPrefix(result.FinalURL, "https://docs.omnara.com/") {
-			t.Fatalf("%s final url = %q, want docs.omnara.com https URL", format, result.FinalURL)
-		}
-		if result.Bytes == 0 || strings.TrimSpace(result.Content) == "" {
-			t.Fatalf("%s bytes=%d content=%q", format, result.Bytes, result.Content)
-		}
+		require.NoError(t, err, "live %s fetch", format)
+		require.Equal(t, http.StatusOK, result.StatusCode, "%s", format)
+		require.True(t, strings.HasPrefix(result.FinalURL, "https://docs.omnara.com/"),
+			"%s final url = %q, want docs.omnara.com https URL", format, result.FinalURL)
+		require.NotEqual(t, int64(0), result.Bytes, "%s content=%q", format, result.Content)
+		require.NotEmpty(t, strings.TrimSpace(result.Content), "%s content=%q", format, result.Content)
 		htmlTitled := strings.HasPrefix(result.ContentType, "text/html") && strings.Contains(result.Title, "Omnara")
 		if format == "text" && !htmlTitled {
 			t.Fatalf("text content type=%q title=%q, want text/html titled Omnara", result.ContentType, result.Title)

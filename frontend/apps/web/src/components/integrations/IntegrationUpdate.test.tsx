@@ -12,8 +12,7 @@ import {
   RouterProvider,
 } from '@tanstack/react-router'
 import { act, useState } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { expect, it, vi } from 'vitest'
 
 import { BreadcrumbSlotContext } from '@/components/layout/breadcrumb-slot-context'
 import { ActiveOrgContext } from '@/lib/active-org-context'
@@ -21,7 +20,7 @@ import { IntegrationDetail, IntegrationPage } from '@/routes/IntegrationPage'
 import { fakeApi, jsonResponse } from '@/test/fake-api'
 import { agentConfigModel, fakeId, integration as integrationFixture } from '@/test/fixtures'
 import { renderIntegration } from '@/test/integration-render'
-import { enableReactActEnvironment } from '@/test/react-act'
+import { setupTestRoot } from '@/test/react-act'
 import { button, field, waitForUI } from '@/test/secret-editor'
 
 import { IntegrationForm } from './IntegrationForm'
@@ -30,22 +29,8 @@ const orgId = fakeId('org'),
   projectId = fakeId('proj'),
   profileId = fakeId('aprf')
 const projectPath = `/api/v1/orgs/${orgId}/projects/${projectId}`
-let root: Root, container: HTMLDivElement, restore: () => void
 
-beforeEach(() => {
-  restore = enableReactActEnvironment()
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
-
-afterEach(() => {
-  act(() => {
-    root.unmount()
-  })
-  container.remove()
-  restore()
-})
+const dom = setupTestRoot()
 
 it.each(['same setup', 'new revision', 'disconnected'] as const)(
   'keeps confirmed launcher changes after a failed refresh and ignores an older GET (%s)',
@@ -131,7 +116,7 @@ it.each(['same setup', 'new revision', 'disconnected'] as const)(
       })),
     ])
     const { cache, client } = renderIntegration(
-      root,
+      dom.root,
       api,
       <IntegrationDetail
         orgId={orgId}
@@ -145,7 +130,7 @@ it.each(['same setup', 'new revision', 'disconnected'] as const)(
       client,
     })
     await waitForUI(() => {
-      expect(container.textContent).toContain(`Connection failed: ${failure.message}`)
+      expect(dom.container.textContent).toContain(`Connection failed: ${failure.message}`)
     })
     await waitForUI(() => {
       expect(button('Remove Support')).toBeDefined()
@@ -165,7 +150,7 @@ it.each(['same setup', 'new revision', 'disconnected'] as const)(
     })
     await waitForUI(() => {
       expect(button('Save changes').disabled).toBe(true)
-      expect(container.textContent).toContain('Could not refresh this integration.')
+      expect(dom.container.textContent).toContain('Could not refresh this integration.')
     })
     expect(api.requestsTo('PUT', integrationPath)[0]?.body).toEqual({
       settings: {},
@@ -182,8 +167,8 @@ it.each(['same setup', 'new revision', 'disconnected'] as const)(
     await waitForUI(() => {
       expect(button('Save changes').disabled).toBe(true)
       expect(() => button('Discard changes')).toThrow('Missing button')
-      expect(container.querySelector('[aria-label="Remove Support"]')).toBeNull()
-      expect(container.textContent.includes(`Connection failed: ${failure.message}`)).toBe(
+      expect(dom.container.querySelector('[aria-label="Remove Support"]')).toBeNull()
+      expect(dom.container.textContent.includes(`Connection failed: ${failure.message}`)).toBe(
         scenario === 'same setup',
       )
     })
@@ -265,7 +250,7 @@ it('keeps the loaded integration breadcrumb and settings during a transient refr
     }),
   })
   const { cache, client } = renderIntegration(
-    root,
+    dom.root,
     api,
     <ActiveOrgContext
       value={{
@@ -277,7 +262,7 @@ it('keeps the loaded integration breadcrumb and settings during a transient refr
       <RouterProvider router={router} />
     </ActiveOrgContext>,
   )
-  const breadcrumb = () => container.querySelector('header [aria-label="breadcrumb"]')
+  const breadcrumb = () => dom.container.querySelector('header [aria-label="breadcrumb"]')
   await waitForUI(() => {
     expect(breadcrumb()?.querySelector('[aria-current="page"]')?.textContent).toBe(
       'engineering-bot',
@@ -296,16 +281,16 @@ it('keeps the loaded integration breadcrumb and settings during a transient refr
     })
   })
   await waitForUI(() => {
-    expect(container.textContent).toContain('Could not refresh this integration.')
+    expect(dom.container.textContent).toContain('Could not refresh this integration.')
   })
   expect(breadcrumb()?.querySelector('[aria-current="page"]')?.textContent).toBe('engineering-bot')
-  expect(container.querySelector('h1')?.textContent).toBe('engineering-bot')
+  expect(dom.container.querySelector('h1')?.textContent).toBe('engineering-bot')
   failing = false
   act(() => {
     button('Retry refresh').click()
   })
   await waitForUI(() => {
-    expect(container.textContent).not.toContain('Could not refresh this integration.')
+    expect(dom.container.textContent).not.toContain('Could not refresh this integration.')
   })
   expect(breadcrumb()?.querySelector('[aria-current="page"]')?.textContent).toBe('engineering-bot')
 })
@@ -369,7 +354,7 @@ it.each(['before the PUT returns', 'during the save refresh'] as const)(
       })),
     ])
     const { cache, client } = renderIntegration(
-      root,
+      dom.root,
       api,
       <IntegrationDetail
         orgId={orgId}
@@ -385,7 +370,7 @@ it.each(['before the PUT returns', 'during the save refresh'] as const)(
     await waitForUI(() => {
       expect(button('Save changes').disabled).toBe(true)
     })
-    const form = container.querySelector('[aria-label="Pull requests"] form')
+    const form = dom.container.querySelector('[aria-label="Pull requests"] form')
     act(() => {
       field('Bot mentioned').click()
     })
@@ -431,10 +416,10 @@ it.each(['before the PUT returns', 'during the save refresh'] as const)(
       expect(button('Save changes').disabled).toBe(true)
       expect(field('PR opened')).toHaveProperty('checked', false)
       expect(field('Bot mentioned')).toHaveProperty('checked', true)
-      expect(container.textContent).toContain('Restricted to repository 456.')
+      expect(dom.container.textContent).toContain('Restricted to repository 456.')
     })
-    expect(container.querySelector('[aria-label="Pull requests"] form')).toBe(form)
-    expect(container.textContent).not.toContain('Integration changed.')
+    expect(dom.container.querySelector('[aria-label="Pull requests"] form')).toBe(form)
+    expect(dom.container.textContent).not.toContain('Integration changed.')
     expect(() => button('Discard changes')).toThrow('Missing button')
     expect(api.requestsTo('PUT', detailPath)[0]?.body).toEqual({ settings: saved.settings })
     act(() => {
@@ -446,7 +431,7 @@ it.each(['before the PUT returns', 'during the save refresh'] as const)(
     })
     expect(field('PR opened')).toHaveProperty('checked', false)
     expect(field('Bot mentioned')).toHaveProperty('checked', true)
-    expect(container.textContent).toContain('Restricted to repository 456.')
+    expect(dom.container.textContent).toContain('Restricted to repository 456.')
     expect(button('Save changes').disabled).toBe(true)
     expect(api.requestsTo('PUT', detailPath)).toHaveLength(1)
   },
@@ -527,7 +512,7 @@ it.each(['saved', 'newer'] as const)(
     ])
     const onSaved = vi.fn()
     const { cache, client } = renderIntegration(
-      root,
+      dom.root,
       api,
       <CachedIntegrationEditor integrationId={integration.id} onSaved={onSaved} />,
     )
@@ -535,11 +520,11 @@ it.each(['saved', 'newer'] as const)(
       path: { orgID: orgId, projectID: projectId, integrationID: integration.id },
       client,
     })
-    const observedRevision = () => container.querySelector('output')?.textContent
+    const observedRevision = () => dom.container.querySelector('output')?.textContent
     await waitForUI(() => {
       expect(observedRevision()).toBe(integration.updated_at)
     })
-    const form = container.querySelector('form')
+    const form = dom.container.querySelector('form')
     act(() => {
       field('Bot mentioned').click()
     })
@@ -555,7 +540,7 @@ it.each(['saved', 'newer'] as const)(
     expect(cache.isMutating()).toBe(1)
     expect(cache.getQueryState(queryKey)?.fetchStatus).toBe('fetching')
     expect(onSaved).not.toHaveBeenCalled()
-    expect(container.textContent).not.toContain('Integration changed.')
+    expect(dom.container.textContent).not.toContain('Integration changed.')
     expect(() => button('Reload settings')).toThrow('Missing button')
     expect(field('PR opened')).toHaveProperty('checked', true)
     expect(field('Bot mentioned')).toHaveProperty('checked', false)
@@ -573,9 +558,9 @@ it.each(['saved', 'newer'] as const)(
       expect(field('Bot mentioned')).toHaveProperty('checked', refreshRevision === 'newer')
       expect(button('Save changes').disabled).toBe(true)
     })
-    expect(container.querySelector('form')).toBe(form)
+    expect(dom.container.querySelector('form')).toBe(form)
     expect(cache.getQueryData(queryKey)).toEqual(refreshed)
-    expect(container.textContent).not.toContain('Integration changed.')
+    expect(dom.container.textContent).not.toContain('Integration changed.')
     expect(() => button('Discard changes')).toThrow('Missing button')
     expect(api.requestsTo('PUT', detailPath)[0]?.body).toEqual({ settings: saved.settings })
     act(() => {
@@ -586,7 +571,7 @@ it.each(['saved', 'newer'] as const)(
     })
     expect(field('PR opened')).toHaveProperty('checked', refreshRevision === 'saved')
     expect(field('Bot mentioned')).toHaveProperty('checked', refreshRevision === 'newer')
-    expect(container.textContent).toContain(
+    expect(dom.container.textContent).toContain(
       `Restricted to repository ${refreshed.settings.launcher.repository_id}.`,
     )
     expect(button('Save changes').disabled).toBe(true)

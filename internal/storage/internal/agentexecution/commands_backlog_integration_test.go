@@ -89,6 +89,7 @@ func TestExecutionBacklogOrderingAndReplay(t *testing.T) {
 }
 
 func TestExecutionBacklogDeliveryReplay(t *testing.T) {
+	t.Parallel()
 	f, a, _ := commandFixture(t)
 	u, h := f.handle(t, a)
 	first := receiveCommand(t, h, "queued", "first")
@@ -112,21 +113,15 @@ func TestExecutionBacklogDeliveryReplay(t *testing.T) {
 	require.False(t, changed)
 	require.Equal(t, rows, readCommandBacklog(t, u, a))
 	assertCommandState(t, u, h)
-	changed, err = h.ChangeBacklog(
-		t.Context(),
-		agentexecution.BacklogChange{
-			ID: third.ID, DeliveryMode: "queued"},
-	)
+	changed, err = h.ChangeBacklog(t.Context(), agentexecution.BacklogChange{
+		ID: third.ID, DeliveryMode: "queued"})
 	require.NoError(t, err)
 	require.True(t, changed)
 	assertCommandState(t, u, h)
 	require.NoError(t, u.Commit(t.Context(), "before rejected command"))
 	u, h = f.handle(t, a)
-	_, err = h.ChangeBacklog(
-		t.Context(),
-		agentexecution.BacklogChange{
-			ID: third.ID, DeliveryMode: "queued"},
-	)
+	_, err = h.ChangeBacklog(t.Context(), agentexecution.BacklogChange{
+		ID: third.ID, DeliveryMode: "queued"})
 
 	require.NoError(t, u.Rollback(t.Context()))
 	u, h = f.handle(t, a)
@@ -157,6 +152,7 @@ func TestExecutionBacklogDeliveryReplay(t *testing.T) {
 }
 
 func TestExecutionBacklogRepeatedGapRebalance(t *testing.T) {
+	t.Parallel()
 	f, a, _ := commandFixture(t)
 	other := f.create(t, uuid.New(), uuid.Nil)
 	ou, oh := f.handle(t, other)
@@ -224,8 +220,10 @@ func TestExecutionBacklogRepeatedGapRebalance(t *testing.T) {
 }
 
 func TestExecutionBacklogAnchorConcurrentInvalidation(t *testing.T) {
+	t.Parallel()
 	for _, operation := range []string{"cancel", "admit", "promote"} {
 		t.Run(operation, func(t *testing.T) {
+			t.Parallel()
 			f, a, _ := commandFixture(t)
 			u, h := f.handle(t, a)
 			anchor := receiveCommand(t, h, "queued", "anchor")
@@ -315,6 +313,7 @@ func TestExecutionAdmissionRemainingInputs(t *testing.T) {
 }
 
 func TestExecutionConfigInputDoesNotUseBacklogRank(t *testing.T) {
+	t.Parallel()
 	f, a, _ := commandFixture(t)
 	u, h := f.handle(t, a)
 	for _, mode := range []string{"queued", "steering"} {

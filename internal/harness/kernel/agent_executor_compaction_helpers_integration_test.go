@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/stretchr/testify/require"
 )
 
 func (f kernelFixture) admitSteeringInputsTurn(
@@ -21,9 +22,7 @@ func (f kernelFixture) admitSteeringInputsTurn(
 	now time.Time,
 ) ModelWorkExecution {
 	t.Helper()
-	if len(texts) == 0 {
-		t.Fatal("at least one steering input is required")
-	}
+	require.NotEqual(t, 0, len(texts), "at least one steering input is required")
 	inputs := make([]executionstore.AgentInputRecord, 0, len(texts))
 	for index, text := range texts {
 		input, _, _, err := f.Store.Execution().CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
@@ -34,30 +33,19 @@ func (f kernelFixture) admitSteeringInputsTurn(
 			DeliveryMode:   executionstore.DeliveryModeSteering,
 			IdempotencyKey: "kernel-steering-input-" + agentID.String() + "-" + text,
 		})
-		if err != nil {
-			t.Fatalf("create steering input %d: %v", index, err)
-		}
+		require.NoError(t, err, "create steering input %d", index)
 		inputs = append(inputs, input)
 	}
-	claim, found, err := f.Store.Execution().ClaimNextAgentWork(
-		ctx,
-		kernelTestClaimInput(now.Add(time.Second+time.Millisecond)),
-	)
-	if err != nil {
-		t.Fatalf("claim steering input work: %v", err)
-	}
+	claim, found, err := f.Store.Execution().ClaimNextAgentWork(ctx,
+		kernelTestClaimInput(now.Add(time.Second+time.Millisecond)))
+	require.NoError(t, err, "claim steering input work")
 	if !found || claim.Kind != executionstore.AgentWorkModel || len(claim.Model.InputIDs) != len(inputs) {
 		t.Fatalf("claimed steering inputs found=%v claim=%+v want %d inputs", found, claim, len(inputs))
 	}
 	for index := range inputs {
-		if claim.Model.InputIDs[index] != inputs[index].ID {
-			t.Fatalf("claimed input %d = %s, want %s", index, claim.Model.InputIDs[index], inputs[index].ID)
-		}
+		require.Equal(t, inputs[index].ID, claim.Model.InputIDs[index], "claimed input %d", index)
 	}
-	return modelWorkExecutionFromClaimForKernelTest(
-		claim,
-		now.Add(time.Second+2*time.Millisecond),
-	)
+	return modelWorkExecutionFromClaimForKernelTest(claim, now.Add(time.Second+2*time.Millisecond))
 }
 
 func completeProgressiveSummaryResponse(summary string) model.Response {

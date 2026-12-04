@@ -3,7 +3,6 @@ package metrics
 import (
 	"errors"
 	"math"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -27,7 +26,7 @@ func TestModelCostBacklogDistinguishesEmptyFailedAndStaleSamples(t *testing.T) {
 	}
 	pending, help := value("merge_backlog")
 	require.True(t, math.IsNaN(pending))
-	require.True(t, strings.Contains(help, "up to 100."), help)
+	require.Contains(t, help, "up to 100.", help)
 	lastSuccess, _ := value("merge_backlog_sample_last_success_timestamp_seconds")
 	require.Zero(t, lastSuccess)
 

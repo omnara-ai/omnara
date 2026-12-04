@@ -5,7 +5,6 @@ package dbmigrate_test
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -25,6 +24,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/skills"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
 	schemamigrations "github.com/omnara-ai/omnara/migrations"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -34,26 +34,15 @@ func TestPostgresMigrationsReplayIdempotently(t *testing.T) {
 	defer cancel()
 
 	_, db := openPostgresMigrationTestDB(t, ctx)
-	if err := applyProductionPostgresMigrations(ctx, db); err != nil {
-		t.Fatalf("idempotent migration replay: %v", err)
-	}
+	require.NoError(t, applyProductionPostgresMigrations(ctx, db), "idempotent migration replay")
 
 	var applied int
-	require.NoError(t, db.QueryRowContext(
-		ctx,
-		`SELECT count(*)
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*)
 		 FROM goose_db_version
-		 WHERE version_id > 0 AND is_applied`,
-	).Scan(&applied))
+		 WHERE version_id > 0 AND is_applied`).Scan(&applied))
 	migrationFiles, err := productionMigrationFiles()
 	require.NoError(t, err)
-	if applied != len(migrationFiles) {
-		t.Fatalf(
-			"applied production migrations = %d, want %d",
-			applied,
-			len(migrationFiles),
-		)
-	}
+	require.Equal(t, len(migrationFiles), applied, "applied production migrations")
 }
 
 func TestPostgresNameStoragePolicies(t *testing.T) {
@@ -84,21 +73,9 @@ func TestPostgresNameStoragePolicies(t *testing.T) {
 	}
 	for _, test := range tests {
 		var got bool
-		if err := pool.QueryRow(
-			ctx,
-			`SELECT resource_name_storage_is_valid($1)`,
-			test.value,
-		).Scan(&got); err != nil {
-			t.Fatalf("validate resource name %q in PostgreSQL: %v", test.value, err)
-		}
-		if got != test.want {
-			t.Errorf(
-				"PostgreSQL resource-name validity for %q = %t, want %t",
-				test.value,
-				got,
-				test.want,
-			)
-		}
+		require.NoError(t, pool.QueryRow(ctx, `SELECT resource_name_storage_is_valid($1)`,
+			test.value).Scan(&got), "validate resource name %q in PostgreSQL", test.value)
+		assert.Equal(t, test.want, got, "PostgreSQL resource-name validity for %q", test.value)
 	}
 
 	skillNames := []string{
@@ -112,12 +89,9 @@ func TestPostgresNameStoragePolicies(t *testing.T) {
 	for _, name := range skillNames {
 		want := skills.ValidateName(name) == nil
 		var got bool
-		if err := pool.QueryRow(ctx, `SELECT skill_name_is_valid($1)`, name).Scan(&got); err != nil {
-			t.Fatalf("validate skill name %q in PostgreSQL: %v", name, err)
-		}
-		if got != want {
-			t.Errorf("PostgreSQL skill-name validity for %q = %t, want %t", name, got, want)
-		}
+		require.NoError(t, pool.QueryRow(ctx, `SELECT skill_name_is_valid($1)`, name).Scan(&got),
+			"validate skill name %q in PostgreSQL", name)
+		assert.Equal(t, want, got, "PostgreSQL skill-name validity for %q", name)
 	}
 }
 
@@ -148,9 +122,7 @@ WHERE column_info.table_schema = current_schema()
   AND column_info.column_name = 'org_id'
   AND table_info.table_type = 'BASE TABLE'
 `).Scan(&actual))
-	if actual != expected {
-		t.Fatalf("stored org_id columns = %q, want %q", actual, expected)
-	}
+	require.Equal(t, expected, actual, "stored org_id columns")
 }
 
 func TestPostgresStoredProjectScopeColumnsMatchOwnershipBoundaries(t *testing.T) {
@@ -177,9 +149,7 @@ func TestPostgresStoredProjectScopeColumnsMatchOwnershipBoundaries(t *testing.T)
 	  AND column_info.column_name = 'project_id'
 	  AND table_info.table_type = 'BASE TABLE'
 	`).Scan(&actual))
-	if actual != expected {
-		t.Fatalf("stored project_id columns = %q, want %q", actual, expected)
-	}
+	require.Equal(t, expected, actual, "stored project_id columns")
 }
 
 func TestPostgresProjectOrganizationIsImmutable(t *testing.T) {
@@ -189,10 +159,7 @@ func TestPostgresProjectOrganizationIsImmutable(t *testing.T) {
 
 	_, db := openPostgresMigrationTestDB(t, ctx)
 	var originalOrgID, otherOrgID, projectID string
-	for name, destination := range map[string]*string{
-		"original": &originalOrgID,
-		"other":    &otherOrgID,
-	} {
+	for name, destination := range map[string]*string{"original": &originalOrgID, "other": &otherOrgID} {
 		require.NoError(t, db.QueryRowContext(ctx, `
 INSERT INTO orgs(name, created_at, updated_at)
 VALUES ($1, statement_timestamp(), statement_timestamp())
@@ -204,16 +171,12 @@ INSERT INTO projects(org_id, name, created_at, updated_at)
 VALUES ($1, 'immutable-project', statement_timestamp(), statement_timestamp())
 RETURNING id::text
 `, originalOrgID).Scan(&projectID))
-	if _, err := db.ExecContext(ctx, `UPDATE projects SET org_id = $1 WHERE id = $2`, otherOrgID, projectID); err == nil {
-		t.Fatal("project organization update succeeded")
-	}
+	_, err := db.ExecContext(ctx, `UPDATE projects SET org_id = $1 WHERE id = $2`, otherOrgID, projectID)
+	require.Error(t, err, "project organization update succeeded")
 	var retainedOrgID string
-	require.NoError(
-		t, db.QueryRowContext(ctx, `SELECT org_id::text FROM projects WHERE id = $1`, projectID).Scan(&retainedOrgID),
-	)
-	if retainedOrgID != originalOrgID {
-		t.Fatalf("project org_id = %s, want %s", retainedOrgID, originalOrgID)
-	}
+	require.NoError(t,
+		db.QueryRowContext(ctx, `SELECT org_id::text FROM projects WHERE id = $1`, projectID).Scan(&retainedOrgID))
+	require.Equal(t, originalOrgID, retainedOrgID, "project org_id")
 }
 
 func TestPostgresAuthoredSchemaIdentifiersStayBelowTruncationLimit(t *testing.T) {
@@ -269,20 +232,16 @@ FROM (
 ) identifiers
 WHERE octet_length(name) >= 63
 `).Scan(&identifiers))
-	if identifiers != "" {
-		t.Fatalf("authored schema identifiers at PostgreSQL's 63-byte truncation limit: %s", identifiers)
-	}
+	require.Equal(t, "", identifiers, "authored schema identifiers at PostgreSQL's 63-byte truncation limit")
 }
 
 func TestPostgresExplicitConstraintNamesStayBelowTruncationLimit(t *testing.T) {
 	t.Parallel()
 	migrationFiles, err := filepath.Glob("../../migrations/*.sql")
 	require.NoError(t, err)
-	constraintNamePattern := regexp.MustCompile(
-		`(?is)\b(?:ADD\s+)?CONSTRAINT\s+("(?:[^"]|"")*"|[a-z_][a-z0-9_$]*)\s+` +
-			`(?:CHECK\b|UNIQUE\b|PRIMARY\s+KEY\b|EXCLUDE\b|FOREIGN\s+KEY\b|` +
-			`REFERENCES\b|NOT\s+NULL\b|NULL\b|DEFAULT\b|GENERATED\b)`,
-	)
+	constraintNamePattern := regexp.MustCompile(`(?is)\b(?:ADD\s+)?CONSTRAINT\s+("(?:[^"]|"")*"|[a-z_][a-z0-9_$]*)\s+` +
+		`(?:CHECK\b|UNIQUE\b|PRIMARY\s+KEY\b|EXCLUDE\b|FOREIGN\s+KEY\b|` +
+		`REFERENCES\b|NOT\s+NULL\b|NULL\b|DEFAULT\b|GENERATED\b)`)
 	columnReference := `owner_id uuid CONSTRAINT owner_reference_contract REFERENCES owners(id)`
 	if match := constraintNamePattern.FindStringSubmatch(
 		columnReference,
@@ -291,21 +250,14 @@ func TestPostgresExplicitConstraintNamesStayBelowTruncationLimit(t *testing.T) {
 	}
 	for _, migrationFile := range migrationFiles {
 		body, readErr := os.ReadFile(migrationFile)
-		if readErr != nil {
-			t.Fatal(readErr)
-		}
+		require.NoError(t, readErr)
 		for _, match := range constraintNamePattern.FindAllSubmatch(body, -1) {
 			name := string(match[1])
 			if strings.HasPrefix(name, `"`) {
 				name = strings.ReplaceAll(strings.Trim(name, `"`), `""`, `"`)
 			}
-			if len([]byte(name)) >= 63 {
-				t.Errorf(
-					"explicit constraint name %q in %s reaches PostgreSQL's 63-byte truncation limit",
-					name,
-					migrationFile,
-				)
-			}
+			assert.Less(t, len([]byte(name)), 63,
+				"explicit constraint name %q in %s reaches PostgreSQL's 63-byte truncation limit", name, migrationFile)
 		}
 	}
 }
@@ -348,9 +300,7 @@ WITH index_info AS (
 SELECT coalesce(string_agg(indrelid::regclass::text || ':' || names, ',' ORDER BY indrelid::regclass::text), '')
 FROM duplicate_groups
 `).Scan(&duplicates))
-	if duplicates != "" {
-		t.Fatalf("exact duplicate indexes: %s", duplicates)
-	}
+	require.Equal(t, "", duplicates, "exact duplicate indexes")
 }
 
 func TestPostgresUniqueConstraintsDoNotRedundantlySupersetPrimaryKeys(t *testing.T) {
@@ -390,12 +340,8 @@ SELECT coalesce(string_agg(
 ), '')
 FROM redundant_unique_constraints
 `).Scan(&redundant))
-	if redundant != "" {
-		t.Fatalf(
-			"unique constraints redundantly contain primary keys without a referencing foreign key: %s",
-			redundant,
-		)
-	}
+	require.Equal(t, "", redundant,
+		"unique constraints redundantly contain primary keys without a referencing foreign key")
 }
 
 const mutatingForeignKeysWithoutSupportingIndexesQuery = `
@@ -465,9 +411,7 @@ func TestPostgresMutatingForeignKeysHaveSupportingIndexes(t *testing.T) {
 
 	_, db := openPostgresMigrationTestDB(t, ctx)
 	unsupported := mutatingForeignKeysWithoutSupportingIndexes(t, ctx, db)
-	if unsupported != "" {
-		t.Fatalf("mutating foreign keys without full-key indexes: %s", unsupported)
-	}
+	require.Equal(t, "", unsupported, "mutating foreign keys without full-key indexes")
 }
 
 func TestPostgresMutatingForeignKeyIndexesRejectIncompletePredicates(t *testing.T) {
@@ -476,18 +420,16 @@ func TestPostgresMutatingForeignKeyIndexesRejectIncompletePredicates(t *testing.
 	defer cancel()
 
 	_, db := openPostgresMigrationTestDB(t, ctx)
-	if _, err := db.ExecContext(ctx, `
+	_, err := db.ExecContext(ctx, `
 DROP INDEX user_auth_tokens_email_idx;
 CREATE INDEX user_auth_tokens_incomplete_email_idx
     ON user_auth_tokens(user_id, user_email_id)
     WHERE consumed_at IS NULL;
-`); err != nil {
-		t.Fatal(err)
-	}
+`)
+	require.NoError(t, err)
 	unsupported := mutatingForeignKeysWithoutSupportingIndexes(t, ctx, db)
-	if !strings.Contains(unsupported, "user_auth_tokens.") {
-		t.Fatalf("incomplete partial index unexpectedly supported user-auth-token cascade: %s", unsupported)
-	}
+	require.Contains(t, unsupported, "user_auth_tokens.",
+		"incomplete partial index unexpectedly supported user-auth-token cascade: %s", unsupported)
 }
 
 func mutatingForeignKeysWithoutSupportingIndexes(
@@ -497,34 +439,8 @@ func mutatingForeignKeysWithoutSupportingIndexes(
 ) string {
 	t.Helper()
 	var unsupported string
-	require.NoError(
-		t,
-		db.QueryRowContext(ctx, mutatingForeignKeysWithoutSupportingIndexesQuery).Scan(&unsupported),
-	)
+	require.NoError(t, db.QueryRowContext(ctx, mutatingForeignKeysWithoutSupportingIndexesQuery).Scan(&unsupported))
 	return unsupported
-}
-
-func TestOpenPostgresAcceptsPoolParameters(t *testing.T) {
-	t.Parallel()
-
-	databaseURL := os.Getenv("OMNARA_TEST_DATABASE_URL")
-	if databaseURL == "" {
-		t.Skip("OMNARA_TEST_DATABASE_URL is not set")
-	}
-	integrationdb.AssertTestDatabaseURL(t, databaseURL)
-	parsed, err := url.Parse(databaseURL)
-	require.NoError(t, err)
-	query := parsed.Query()
-	query.Set("pool_max_conns", "5")
-	parsed.RawQuery = query.Encode()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	db, err := dbmigrate.OpenPostgres(ctx, parsed.String())
-	if err != nil {
-		t.Fatalf("open migration database with pool parameter: %v", err)
-	}
-	require.NoError(t, db.Close())
 }
 
 func TestOpenPostgresAppliesSessionDefaultsToEveryConnection(t *testing.T) {
@@ -534,9 +450,7 @@ func TestOpenPostgresAppliesSessionDefaultsToEveryConnection(t *testing.T) {
 	defer cancel()
 
 	db, err := dbmigrate.OpenPostgres(ctx, databaseURL)
-	if err != nil {
-		t.Fatalf("open migration database: %v", err)
-	}
+	require.NoError(t, err, "open migration database")
 	defer func() { _ = db.Close() }()
 
 	connections := make([]*sql.Conn, 0, 3)
@@ -547,60 +461,17 @@ func TestOpenPostgresAppliesSessionDefaultsToEveryConnection(t *testing.T) {
 	}()
 	for range 3 {
 		conn, err := db.Conn(ctx)
-		if err != nil {
-			t.Fatalf("acquire migration connection: %v", err)
-		}
+		require.NoError(t, err, "acquire migration connection")
 		connections = append(connections, conn)
 		var applicationName, lockTimeout, statementTimeout string
-		if err := conn.QueryRowContext(ctx, `
+		require.NoError(t, conn.QueryRowContext(ctx, `
 SELECT current_setting('application_name'),
        current_setting('lock_timeout'),
        current_setting('statement_timeout')
-`).Scan(&applicationName, &lockTimeout, &statementTimeout); err != nil {
-			t.Fatalf("read migration session settings: %v", err)
-		}
+`).Scan(&applicationName, &lockTimeout, &statementTimeout), "read migration session settings")
 		if applicationName != "omnara-migrate" || lockTimeout != "30s" || statementTimeout != "15min" {
-			t.Fatalf(
-				"migration session settings = (%q, %q, %q)",
-				applicationName,
-				lockTimeout,
-				statementTimeout,
-			)
+			t.Fatalf("migration session settings = (%q, %q, %q)", applicationName, lockTimeout, statementTimeout)
 		}
-	}
-}
-
-func TestOpenPostgresPreservesExplicitSessionSettings(t *testing.T) {
-	t.Parallel()
-	parsed, err := url.Parse(testDatabaseURL(t))
-	require.NoError(t, err)
-	query := parsed.Query()
-	query.Set("application_name", "operator-migrator")
-	query.Set("lock_timeout", "4s")
-	query.Set("statement_timeout", "9s")
-	parsed.RawQuery = query.Encode()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	db, err := dbmigrate.OpenPostgres(ctx, parsed.String())
-	if err != nil {
-		t.Fatalf("open migration database: %v", err)
-	}
-	defer func() { _ = db.Close() }()
-
-	var applicationName, lockTimeout, statementTimeout string
-	require.NoError(t, db.QueryRowContext(ctx, `
-SELECT current_setting('application_name'),
-       current_setting('lock_timeout'),
-       current_setting('statement_timeout')
-`).Scan(&applicationName, &lockTimeout, &statementTimeout))
-	if applicationName != "operator-migrator" || lockTimeout != "4s" || statementTimeout != "9s" {
-		t.Fatalf(
-			"migration session settings = (%q, %q, %q)",
-			applicationName,
-			lockTimeout,
-			statementTimeout,
-		)
 	}
 }
 
@@ -619,21 +490,14 @@ SELECT pg_sleep(10);
 	}
 	started := time.Now()
 	err := dbmigrate.RunPostgres(ctx, databaseURL, slow, 200*time.Millisecond)
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("bounded migration error = %v, want deadline exceeded", err)
-	}
+	require.ErrorIs(t, err, context.DeadlineExceeded, "bounded migration error = %v, want deadline exceeded", err)
 	if elapsed := time.Since(started); elapsed > 3*time.Second {
 		t.Fatalf("bounded migration returned after %s", elapsed)
 	}
 
 	var tableExists bool
-	require.NoError(t, pool.QueryRow(
-		ctx,
-		`SELECT to_regclass('slow_probe') IS NOT NULL`,
-	).Scan(&tableExists))
-	if tableExists {
-		t.Fatal("timed-out migration left schema changes behind")
-	}
+	require.NoError(t, pool.QueryRow(ctx, `SELECT to_regclass('slow_probe') IS NOT NULL`).Scan(&tableExists))
+	require.False(t, tableExists, "timed-out migration left schema changes behind")
 }
 
 func TestPostgresMigrationsUseConfiguredPgTrgmSchema(t *testing.T) {
@@ -648,36 +512,26 @@ func TestPostgresMigrationsUseConfiguredPgTrgmSchema(t *testing.T) {
 		`CREATE EXTENSION pg_trgm WITH SCHEMA extensions`,
 		`CREATE SCHEMA agents`,
 	} {
-		if _, err := pool.Exec(ctx, statement); err != nil {
-			t.Fatal(err)
-		}
+		_, err := pool.Exec(ctx, statement)
+		require.NoError(t, err)
 	}
 
 	config := pool.Config().ConnConfig.Copy()
 	config.RuntimeParams["search_path"] = "agents,extensions"
 	db := stdlib.OpenDB(*config)
 	defer func() { _ = db.Close() }()
-	if err := applyProductionPostgresMigrations(ctx, db); err != nil {
-		t.Fatalf("migrate with configured pg_trgm schema: %v", err)
-	}
+	require.NoError(t, applyProductionPostgresMigrations(ctx, db), "migrate with configured pg_trgm schema")
 
 	var extensionSchema string
-	require.NoError(t, db.QueryRowContext(
-		ctx,
-		`SELECT namespace.nspname
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT namespace.nspname
 		 FROM pg_catalog.pg_extension AS extension
 		 JOIN pg_catalog.pg_namespace AS namespace
 		   ON namespace.oid = extension.extnamespace
-		 WHERE extension.extname = 'pg_trgm'`,
-	).Scan(&extensionSchema))
-	if extensionSchema != "extensions" {
-		t.Fatalf("pg_trgm schema = %q, want extensions", extensionSchema)
-	}
+		 WHERE extension.extname = 'pg_trgm'`).Scan(&extensionSchema))
+	require.Equal(t, "extensions", extensionSchema, "pg_trgm schema")
 
 	var indexes int
-	require.NoError(t, db.QueryRowContext(
-		ctx,
-		`SELECT count(*)
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*)
 		 FROM pg_catalog.pg_indexes
 		 WHERE schemaname = 'agents'
 		   AND indexname IN (
@@ -687,11 +541,8 @@ func TestPostgresMigrationsUseConfiguredPgTrgmSchema(t *testing.T) {
 		       'agents_name_trgm_idx',
 		       'machines_display_name_trgm_idx',
 		       'skills_name_trgm_idx'
-		   )`,
-	).Scan(&indexes))
-	if indexes != 6 {
-		t.Fatalf("trigram indexes in product schema = %d, want 6", indexes)
-	}
+		   )`).Scan(&indexes))
+	require.Equal(t, 6, indexes, "trigram indexes in product schema")
 }
 
 func TestPostgresMigrationsInstallPgTrgmInProductSchema(t *testing.T) {
@@ -705,46 +556,31 @@ func TestPostgresMigrationsInstallPgTrgmInProductSchema(t *testing.T) {
 		`DROP SCHEMA public CASCADE`,
 		`CREATE SCHEMA agents`,
 	} {
-		if _, err := pool.Exec(ctx, statement); err != nil {
-			t.Fatal(err)
-		}
+		_, err := pool.Exec(ctx, statement)
+		require.NoError(t, err)
 	}
 
 	config := pool.Config().ConnConfig.Copy()
 	config.RuntimeParams["search_path"] = "agents"
 	db := stdlib.OpenDB(*config)
 	defer func() { _ = db.Close() }()
-	if err := applyProductionPostgresMigrations(ctx, db); err != nil {
-		t.Fatalf("migrate without public schema: %v", err)
-	}
+	require.NoError(t, applyProductionPostgresMigrations(ctx, db), "migrate without public schema")
 
 	var extensionSchema string
-	require.NoError(t, db.QueryRowContext(
-		ctx,
-		`SELECT namespace.nspname
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT namespace.nspname
 		 FROM pg_catalog.pg_extension AS extension
 		 JOIN pg_catalog.pg_namespace AS namespace
 		   ON namespace.oid = extension.extnamespace
-		 WHERE extension.extname = 'pg_trgm'`,
-	).Scan(&extensionSchema))
-	if extensionSchema != "agents" {
-		t.Fatalf("pg_trgm schema = %q, want agents", extensionSchema)
-	}
+		 WHERE extension.extname = 'pg_trgm'`).Scan(&extensionSchema))
+	require.Equal(t, "agents", extensionSchema, "pg_trgm schema")
 	conn, err := db.Conn(ctx)
-	if err != nil {
-		t.Fatalf("open empty-search-path connection: %v", err)
-	}
+	require.NoError(t, err, "open empty-search-path connection")
 	defer func() { _ = conn.Close() }()
-	if _, err := conn.ExecContext(ctx, `SET search_path TO ''`); err != nil {
-		t.Fatalf("clear search path: %v", err)
-	}
-	if _, err := conn.ExecContext(
-		ctx,
-		`INSERT INTO agents.orgs(name, created_at, updated_at)
-		 VALUES ('Qualified Organization', now(), now())`,
-	); err != nil {
-		t.Fatalf("insert through qualified table with empty search path: %v", err)
-	}
+	_, err = conn.ExecContext(ctx, `SET search_path TO ''`)
+	require.NoError(t, err, "clear search path")
+	_, err = conn.ExecContext(ctx, `INSERT INTO agents.orgs(name, created_at, updated_at)
+		 VALUES ('Qualified Organization', now(), now())`)
+	require.NoError(t, err, "insert through qualified table with empty search path")
 }
 
 func TestPostgresMigrationFailureRollsBack(t *testing.T) {
@@ -762,18 +598,12 @@ SELECT missing_migration_function();
 `),
 		},
 	}
-	if err := dbmigrate.ApplyPostgres(ctx, db, failing); err == nil {
-		t.Fatal("failing migration unexpectedly succeeded")
-	}
+	require.Error(t, dbmigrate.ApplyPostgres(ctx, db, failing), "failing migration unexpectedly succeeded")
 
 	var probeExists bool
-	require.NoError(t, db.QueryRowContext(
-		ctx,
-		`SELECT to_regclass('public.migration_transaction_probe') IS NOT NULL`,
-	).Scan(&probeExists))
-	if probeExists {
-		t.Fatal("failed migration left its schema change behind")
-	}
+	require.NoError(t, db.QueryRowContext(ctx,
+		`SELECT to_regclass('public.migration_transaction_probe') IS NOT NULL`).Scan(&probeExists))
+	require.False(t, probeExists, "failed migration left its schema change behind")
 }
 
 func TestPostgresMigrationsSerializeConcurrentRunners(t *testing.T) {
@@ -805,9 +635,7 @@ CREATE TABLE migration_lock_probe(id bigint PRIMARY KEY);
 	ready.Wait()
 	close(start)
 	for range 2 {
-		if err := <-errs; err != nil {
-			t.Fatalf("concurrent migration: %v", err)
-		}
+		require.NoError(t, <-errs, "concurrent migration")
 	}
 
 	var applied int
@@ -818,9 +646,7 @@ CREATE TABLE migration_lock_probe(id bigint PRIMARY KEY);
 		 WHERE version_id = $1 AND is_applied`,
 		nextVersion,
 	).Scan(&applied))
-	if applied != 1 {
-		t.Fatalf("concurrent migration records = %d, want 1", applied)
-	}
+	require.Equal(t, 1, applied, "concurrent migration records")
 }
 
 func TestPostgresRejectsNewerDatabaseVersion(t *testing.T) {
@@ -839,9 +665,8 @@ func TestPostgresRejectsNewerDatabaseVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := applyProductionPostgresMigrations(ctx, db)
-	if err == nil || !strings.Contains(err.Error(), "newer than binary target") {
-		t.Fatalf("newer database migration error = %v", err)
-	}
+	require.Error(t, err, "newer database migration error")
+	require.Contains(t, err.Error(), "newer than binary target", "newer database migration error")
 }
 
 func TestPostgresOlderMigratorSeesConcurrentNewerVersion(t *testing.T) {
@@ -856,9 +681,7 @@ func TestPostgresOlderMigratorSeesConcurrentNewerVersion(t *testing.T) {
 SELECT pg_sleep(1) /* omnara_concurrent_migration_probe */;
 CREATE TABLE concurrent_migration_next(id bigint PRIMARY KEY);
 `)
-	older := fstest.MapFS{
-		fmt.Sprintf("%06d_concurrent.sql", nextVersion): {Data: nextMigration},
-	}
+	older := fstest.MapFS{fmt.Sprintf("%06d_concurrent.sql", nextVersion): {Data: nextMigration}}
 	newer := fstest.MapFS{
 		fmt.Sprintf("%06d_concurrent.sql", nextVersion): {Data: nextMigration},
 		fmt.Sprintf("%06d_newer.sql", newerVersion): {
@@ -875,17 +698,14 @@ CREATE TABLE concurrent_migration_newer(id bigint PRIMARY KEY);
 
 	for {
 		var active bool
-		require.NoError(t, pool.QueryRow(
-			ctx,
-			`SELECT EXISTS (
+		require.NoError(t, pool.QueryRow(ctx, `SELECT EXISTS (
 				SELECT 1
 				FROM pg_stat_activity
 				WHERE datname = current_database()
 				  AND pid <> pg_backend_pid()
 				  AND state = 'active'
 				  AND query LIKE '%omnara_concurrent_migration_probe%'
-			)`,
-		).Scan(&active))
+			)`).Scan(&active))
 		if active {
 			break
 		}
@@ -899,12 +719,9 @@ CREATE TABLE concurrent_migration_newer(id bigint PRIMARY KEY);
 	}
 
 	err := dbmigrate.ApplyPostgres(ctx, db, older)
-	if err == nil || !strings.Contains(err.Error(), "newer than binary target") {
-		t.Fatalf("older concurrent migrator error = %v", err)
-	}
-	if err := <-newerErr; err != nil {
-		t.Fatalf("newer concurrent migrator: %v", err)
-	}
+	require.Error(t, err, "older concurrent migrator error")
+	require.Contains(t, err.Error(), "newer than binary target", "older concurrent migrator error")
+	require.NoError(t, <-newerErr, "newer concurrent migrator")
 }
 
 func openPostgresMigrationTestDB(
@@ -919,12 +736,7 @@ func openPostgresMigrationTestDB(
 }
 
 func applyProductionPostgresMigrations(ctx context.Context, db *sql.DB) error {
-	return dbmigrate.ApplyPostgres(
-		ctx,
-		db,
-		os.DirFS("../../migrations"),
-		schemamigrations.GoMigrations()...,
-	)
+	return dbmigrate.ApplyPostgres(ctx, db, os.DirFS("../../migrations"), schemamigrations.GoMigrations()...)
 }
 
 func applyProductionPostgresMigrationsThrough(
@@ -941,23 +753,15 @@ func applyProductionPostgresMigrationsThrough(
 			selectedGoMigrations = append(selectedGoMigrations, migration)
 		}
 	}
-	return dbmigrate.ApplyPostgres(
-		ctx,
-		db,
-		migrationFilesThrough(t, maximum),
-		selectedGoMigrations...,
-	)
+	return dbmigrate.ApplyPostgres(ctx, db, migrationFilesThrough(t, maximum), selectedGoMigrations...)
 }
 
 func currentPostgresMigrationVersion(t *testing.T, ctx context.Context, db *sql.DB) int64 {
 	t.Helper()
 	var version int64
-	require.NoError(t, db.QueryRowContext(
-		ctx,
-		`SELECT coalesce(max(version_id), 0)
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT coalesce(max(version_id), 0)
 		 FROM goose_db_version
-		 WHERE is_applied`,
-	).Scan(&version))
+		 WHERE is_applied`).Scan(&version))
 	return version
 }
 

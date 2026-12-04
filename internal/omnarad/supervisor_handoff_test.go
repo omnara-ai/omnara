@@ -30,10 +30,7 @@ func TestFinishPublishedDaemonUpdateHandsOffOnlyToCapableSupervisor(t *testing.T
 		name    string
 		handoff bool
 		want    error
-	}{
-		{"capable_parent", true, errDaemonUpdateHandoff},
-		{"legacy_parent", false, nil},
-	} {
+	}{{"capable_parent", true, errDaemonUpdateHandoff}, {"legacy_parent", false, nil}} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := finishPublishedDaemonUpdate(canceled, missing, nil, tc.handoff, runServiceSubcommand)
 			if tc.want == nil {
@@ -66,9 +63,8 @@ func TestSupervisorHandoffExitWithoutReplacementIsCrash(t *testing.T) {
 	lock, err := localstore.TryAcquireLock(filepath.Join(t.TempDir(), "daemon.lock"))
 	require.NoError(t, err)
 	defer func() { _ = lock.Release() }()
-	require.NoError(t, runSupervisorLoop(
-		ctx, home, longBackoffDelay, make(chan os.Signal), io.Discard, io.Discard, discardLogger(), lock,
-	))
+	require.NoError(t, runSupervisorLoop(ctx, home, longBackoffDelay, make(chan os.Signal), io.Discard, io.Discard,
+		discardLogger(), lock))
 	require.EqualValues(t, 1, calls.Load())
 }
 
@@ -94,10 +90,8 @@ exit 7
 	require.NoError(t, err)
 	defer func() { _ = lock.Release() }()
 	output := newLineChannelWriter()
-	require.NoError(t, runSupervisorLoop(
-		ctx, home, 10*time.Millisecond,
-		make(chan os.Signal), output, io.Discard, discardLogger(), lock,
-	))
+	require.NoError(t, runSupervisorLoop(ctx, home, 10*time.Millisecond, make(chan os.Signal), output, io.Discard,
+		discardLogger(), lock))
 	waitForMarkerLine(t, output.lines, "child v1")
 	waitForMarkerLine(t, output.lines, "child v2")
 	require.EqualValues(t, 1, calls.Load())
@@ -241,9 +235,8 @@ exit 7
 
 func TestFinishPublishedDaemonUpdateLegacyFallbackReexecs(t *testing.T) {
 	if os.Getenv("OMNARA_LEGACY_FALLBACK_TEST") == "1" {
-		if err := finishPublishedDaemonUpdate(
-			context.Background(), os.Getenv("OMNARA_REEXEC_BINARY"), nil, false, runServiceSubcommand, supervisedServiceFlag,
-		); err != nil {
+		if err := finishPublishedDaemonUpdate(context.Background(), os.Getenv("OMNARA_REEXEC_BINARY"), nil, false,
+			runServiceSubcommand, supervisedServiceFlag); err != nil {
 			os.Exit(1)
 		}
 		os.Exit(2)
@@ -253,12 +246,8 @@ func TestFinishPublishedDaemonUpdateLegacyFallbackReexecs(t *testing.T) {
 	binaryPath := filepath.Join(dir, "omnarad")
 	writeTestExecutable(t, binaryPath, "#!/bin/sh\nprintf '%s\\n' \"$0\" \"$@\" > \"$OMNARA_REEXEC_OUTPUT\"\n")
 	cmd := exec.Command(os.Args[0], "-test.run=^TestFinishPublishedDaemonUpdateLegacyFallbackReexecs$")
-	cmd.Env = append(
-		os.Environ(),
-		"OMNARA_LEGACY_FALLBACK_TEST=1",
-		"OMNARA_REEXEC_BINARY="+binaryPath,
-		"OMNARA_REEXEC_OUTPUT="+outputPath,
-	)
+	cmd.Env = append(os.Environ(), "OMNARA_LEGACY_FALLBACK_TEST=1", "OMNARA_REEXEC_BINARY="+binaryPath,
+		"OMNARA_REEXEC_OUTPUT="+outputPath)
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(output))
 	require.Equal(t, binaryPath+"\nrun-service\n--supervised\n", readTestFile(t, outputPath))
@@ -268,20 +257,15 @@ func TestReexecUpdatedDaemonPreservesSupervisorCapability(t *testing.T) {
 	if os.Getenv("OMNARA_RECOVERY_REEXEC_TEST") == "1" {
 		handoff := os.Getenv(supervisorHandoffEnv) == "1"
 		require.NoError(t, os.Unsetenv(supervisorHandoffEnv))
-		require.NoError(t, reexecUpdatedDaemon(
-			context.Background(), os.Getenv("OMNARA_REEXEC_BINARY"), nil, handoff,
-			runServiceSubcommand, supervisedServiceFlag,
-		))
+		require.NoError(t, reexecUpdatedDaemon(context.Background(), os.Getenv("OMNARA_REEXEC_BINARY"), nil, handoff,
+			runServiceSubcommand, supervisedServiceFlag))
 		t.Fatal("reexec returned without replacing the process")
 	}
 	for _, tc := range []struct {
 		name    string
 		handoff string
 		want    string
-	}{
-		{"capable_parent", "1", "1"},
-		{"legacy_parent", "", "missing"},
-	} {
+	}{{"capable_parent", "1", "1"}, {"legacy_parent", "", "missing"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			outputPath := filepath.Join(dir, "result")
@@ -290,12 +274,8 @@ func TestReexecUpdatedDaemonPreservesSupervisorCapability(t *testing.T) {
 printf '%s\n' "${__OMNARA_SUPERVISOR_HANDOFF:-missing}" "$@" > "$OMNARA_REEXEC_OUTPUT"
 `)
 			cmd := exec.Command(os.Args[0], "-test.run=^TestReexecUpdatedDaemonPreservesSupervisorCapability$")
-			cmd.Env = append(os.Environ(),
-				"OMNARA_RECOVERY_REEXEC_TEST=1",
-				"OMNARA_REEXEC_BINARY="+binaryPath,
-				"OMNARA_REEXEC_OUTPUT="+outputPath,
-				supervisorHandoffEnv+"="+tc.handoff,
-			)
+			cmd.Env = append(os.Environ(), "OMNARA_RECOVERY_REEXEC_TEST=1", "OMNARA_REEXEC_BINARY="+binaryPath,
+				"OMNARA_REEXEC_OUTPUT="+outputPath, supervisorHandoffEnv+"="+tc.handoff)
 			output, err := cmd.CombinedOutput()
 			require.NoError(t, err, string(output))
 			require.Equal(t, tc.want+"\nrun-service\n--supervised\n", readTestFile(t, outputPath))

@@ -157,9 +157,8 @@ func TestReplacementWatchReportsExpiryWhenOldWatcherOutlastsIt(t *testing.T) {
 		}))
 		require.NoError(t, store.MarkPrepared(ctx, processID, supervisorInstanceID))
 		require.NoError(t, store.MarkAccepted(ctx, processID, supervisorInstanceID))
-		supervisor, err := statedb.OpenSupervisor(
-			ctx, path, installationID, machineID, processID, supervisorInstanceID, supervisorToken,
-		)
+		supervisor, err := statedb.OpenSupervisor(ctx, path, installationID, machineID, processID, supervisorInstanceID,
+			supervisorToken)
 		require.NoError(t, err)
 		defer supervisor.Close()
 		execute, err := supervisor.AuthorizeSpawnOnce(ctx)

@@ -9,6 +9,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/stretchr/testify/require"
 )
@@ -26,7 +27,7 @@ func toolSearchBundle() modelcontext.Bundle {
 		SystemPrompt: "sys",
 		Messages: []modelcontext.Message{
 			anthropicTextMessage(modelprotocol.RoleUser, "weather in Tokyo?"),
-			messageAtSequence(assistantToolCallMessage("mcc_1", "tcl_1"), 2),
+			messageAtSequence(modeltest.AssistantToolCallMessage("mcc_1", "tcl_1"), 2),
 		},
 		ToolSpecs: deferredToolSpecs(),
 		ToolResults: []modelcontext.ToolResultRef{{
@@ -88,11 +89,7 @@ func TestPrepareDefersToolsAndReturnsDiscoveredToolReferences(t *testing.T) {
 	require.Contains(t, result.ToolUseID, "mcc_1_toolu_search_")
 	require.NotEmpty(t, result.CacheControl)
 	require.Len(t, result.Content, 1)
-	require.JSONEq(
-		t,
-		`{"type":"tool_reference","tool_name":"get_weather"}`,
-		string(result.Content[0]),
-	)
+	require.JSONEq(t, `{"type":"tool_reference","tool_name":"get_weather"}`, string(result.Content[0]))
 	require.NotContains(t, string(prepared.Body), "tool_addition")
 }
 

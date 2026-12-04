@@ -3,7 +3,6 @@ package tools
 import (
 	"encoding/json"
 	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/integrationdefinition"
@@ -25,40 +24,21 @@ func TestBuiltInToolImplementationRegistryMatchesCatalog(t *testing.T) {
 			expected[name] = topology
 		}
 	}
-	add(
-		[]string{
-			"write_process",
-			"stop_process",
-			"watch_process",
-			"list_processes",
-		},
-		expectedTopology{transactional: true},
-	)
-	add(
-		[]string{"run_command", "read_process", "storage_upload", "storage_download"},
-		expectedTopology{transactional: true, background: true},
-	)
-	add(
-		[]string{"create_machine", "delete_machine", "stop_agent", "spawn_agent"},
-		expectedTopology{transactional: true, background: true},
-	)
+	add([]string{"write_process", "stop_process", "watch_process", "list_processes"},
+		expectedTopology{transactional: true})
+	add([]string{"run_command", "read_process", "storage_upload", "storage_download"},
+		expectedTopology{transactional: true, background: true})
+	add([]string{"create_machine", "delete_machine", "stop_agent", "spawn_agent"},
+		expectedTopology{transactional: true, background: true})
 	add(
 		[]string{"list_machines", "inspect_machine",
 			"list_interaction_handlers", "set_interaction_handler"},
 		expectedTopology{transactional: true},
 	)
-	add(
-		[]string{"ask_question"},
-		expectedTopology{transactional: true, background: true},
-	)
-	add(
-		[]string{"read_agent", "send_agent_message", "list_agents", "tool_search"},
-		expectedTopology{transactional: true},
-	)
-	add(
-		toolcatalog.ScheduledMessageToolNames(),
-		expectedTopology{transactional: true},
-	)
+	add([]string{"ask_question"}, expectedTopology{transactional: true, background: true})
+	add([]string{"read_agent", "send_agent_message", "list_agents", "tool_search"},
+		expectedTopology{transactional: true})
+	add(toolcatalog.ScheduledMessageToolNames(), expectedTopology{transactional: true})
 	add(
 		[]string{
 			"web_search", "web_fetch", "skill", "list_github_repositories",
@@ -68,62 +48,25 @@ func TestBuiltInToolImplementationRegistryMatchesCatalog(t *testing.T) {
 	)
 
 	catalog, err := toolcatalog.Default()
-	if err != nil {
-		t.Fatalf("build public tool catalog: %v", err)
-	}
+	require.NoError(t, err, "build public tool catalog")
 	implementations, err := loadBuiltInToolImplementations()
-	if err != nil {
-		t.Fatalf("build tool implementation registry: %v", err)
-	}
+	require.NoError(t, err, "build tool implementation registry")
 	entries := catalog.Entries()
-	if len(entries) != len(expected) {
-		t.Fatalf("public tool count = %d, want %d", len(entries), len(expected))
-	}
-	if len(implementations.tools) != len(expected) {
-		t.Fatalf(
-			"tool implementation count = %d, want %d",
-			len(implementations.tools),
-			len(expected),
-		)
-	}
+	require.Equal(t, len(expected), len(entries), "public tool count")
+	require.Equal(t, len(expected), len(implementations.tools), "tool implementation count")
 	for _, definition := range entries {
 		want, ok := expected[definition.Name]
-		if !ok {
-			t.Fatalf("public tool %q is missing from the expected implementation contract", definition.Name)
-		}
+		require.True(t, ok, "public tool %q is missing from the expected implementation contract", definition.Name)
 		got, ok := implementations.Lookup(definition.Name)
-		if !ok {
-			t.Fatalf("public tool %q has no implementation", definition.Name)
-		}
-		if got.inputSchemaValidator == nil {
-			t.Fatalf("tool %q has no compiled input schema", definition.Name)
-		}
-		if (got.handler.Transactional != nil) != want.transactional ||
-			(got.handler.Async != nil) != want.async ||
-			(got.handler.Background != nil) != want.background {
-			t.Fatalf(
-				"tool %q phases = transactional:%v async:%v background:%v, want transactional:%v async:%v background:%v",
-				definition.Name,
-				got.handler.Transactional != nil,
-				got.handler.Async != nil,
-				got.handler.Background != nil,
-				want.transactional,
-				want.async,
-				want.background,
-			)
-		}
-		if len(got.permissionModes) != len(definition.PermissionModes) {
-			t.Fatalf(
-				"tool %q permission handler count = %d, want %d",
-				definition.Name,
-				len(got.permissionModes),
-				len(definition.PermissionModes),
-			)
-		}
+		require.True(t, ok, "public tool %q has no implementation", definition.Name)
+		require.NotNil(t, got.inputSchemaValidator, "tool %q has no compiled input schema", definition.Name)
+		require.Equal(t, want.transactional, got.handler.Transactional != nil, "tool %q", definition.Name)
+		require.Equal(t, want.async, got.handler.Async != nil, "tool %q", definition.Name)
+		require.Equal(t, want.background, got.handler.Background != nil, "tool %q", definition.Name)
+		require.Len(t, got.permissionModes, len(definition.PermissionModes), "tool %q", definition.Name)
 		for _, mode := range definition.PermissionModes {
-			if got.permissionModes[mode.Name] == nil {
-				t.Fatalf("tool %q has no handler for permission mode %q", definition.Name, mode.Name)
-			}
+			require.NotNil(t, got.permissionModes[mode.Name], "tool %q has no handler for permission mode %q", definition.Name,
+				mode.Name)
 		}
 	}
 }
@@ -159,20 +102,12 @@ func TestProcessToolImplementationValidatorBindings(t *testing.T) {
 			valid:   json.RawMessage(`{"process_id":"prc","pattern":"ready","timeout_seconds":60}`),
 			invalid: json.RawMessage(`{"process_id":"prc","pattern":"("}`),
 		},
-		{
-			name:    "list_processes",
-			valid:   json.RawMessage(`{}`),
-			invalid: json.RawMessage(`{"offset_byte":0}`),
-		},
+		{name: "list_processes", valid: json.RawMessage(`{}`), invalid: json.RawMessage(`{"offset_byte":0}`)},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if err := validateRegisteredToolInput(test.name, test.valid); err != nil {
-				t.Fatalf("valid input rejected: %v", err)
-			}
-			if err := validateRegisteredToolInput(test.name, test.invalid); err == nil {
-				t.Fatal("tool-specific invalid input was accepted")
-			}
+			require.NoError(t, validateRegisteredToolInput(test.name, test.valid), "valid input rejected")
+			require.Error(t, validateRegisteredToolInput(test.name, test.invalid), "tool-specific invalid input was accepted")
 		})
 	}
 }
@@ -181,48 +116,27 @@ func TestStorageListImplementationValidatorBinding(t *testing.T) {
 	for _, limit := range []int{-1, 0, 1, 100, 101} {
 		input := json.RawMessage(fmt.Sprintf(`{"pattern":"/memory/*","limit":%d}`, limit))
 		err := validateRegisteredToolInput("storage_list", input)
-		if valid := limit >= 1 && limit <= 100; (err == nil) != valid {
-			t.Fatalf("limit %d: %v", limit, err)
-		}
+		require.Equal(t, limit >= 1 && limit <= 100, err == nil, "limit %d: %v", limit, err)
 	}
-	if err := validateRegisteredToolInput("storage_list", json.RawMessage(`{"pattern":"/memory/*"}`)); err != nil {
-		t.Fatalf("omitted limit rejected: %v", err)
-	}
+	require.NoError(t, validateRegisteredToolInput("storage_list", json.RawMessage(`{"pattern":"/memory/*"}`)),
+		"omitted limit rejected")
 }
 
 func TestAskQuestionImplementationValidatorBinding(t *testing.T) {
-	if err := validateRegisteredToolInput(
+	require.NoError(t, validateRegisteredToolInput(
 		"ask_question",
-		json.RawMessage(
-			`{"questions":[{"prompt":"Proceed?","options":[{"label":"Yes"},{"label":"No"}]}]}`,
-		),
-	); err != nil {
-		t.Fatalf("valid question rejected: %v", err)
-	}
-	if err := validateRegisteredToolInput(
+		json.RawMessage(`{"questions":[{"prompt":"Proceed?","options":[{"label":"Yes"},{"label":"No"}]}]}`),
+	), "valid question rejected")
+	require.Error(t, validateRegisteredToolInput(
 		"ask_question",
-		json.RawMessage(
-			`{"questions":[{"prompt":"","options":[{"label":"Yes"}]}]}`,
-		),
-	); err == nil {
-		t.Fatal("empty question prompt was accepted")
-	}
-	if err := validateRegisteredToolInput(
+		json.RawMessage(`{"questions":[{"prompt":"","options":[{"label":"Yes"}]}]}`),
+	), "empty question prompt was accepted")
+	require.Error(t, validateRegisteredToolInput("ask_question",
+		json.RawMessage(`{"questions":[{"prompt":"Proceed?","options":[]}]}`)), "optionless question was accepted")
+	require.Error(t, validateRegisteredToolInput(
 		"ask_question",
-		json.RawMessage(
-			`{"questions":[{"prompt":"Proceed?","options":[]}]}`,
-		),
-	); err == nil {
-		t.Fatal("optionless question was accepted")
-	}
-	if err := validateRegisteredToolInput(
-		"ask_question",
-		json.RawMessage(
-			`{"questions":[{"prompt":"Proceed?","options":[{"label":"Yes","allows_text":true}]}]}`,
-		),
-	); err == nil {
-		t.Fatal("model-provided text capability was accepted")
-	}
+		json.RawMessage(`{"questions":[{"prompt":"Proceed?","options":[{"label":"Yes","allows_text":true}]}]}`),
+	), "model-provided text capability was accepted")
 }
 
 func TestIntegrationMessageFileArguments(t *testing.T) {
@@ -230,10 +144,7 @@ func TestIntegrationMessageFileArguments(t *testing.T) {
 		kind     integrationdefinition.Kind
 		textKey  string
 		maxFiles int
-	}{
-		{integrationdefinition.SlackThread, "text", 20},
-		{integrationdefinition.DiscordThread, "content", 10},
-	} {
+	}{{integrationdefinition.SlackThread, "text", 20}, {integrationdefinition.DiscordThread, "content", 10}} {
 		t.Run(string(test.kind), func(t *testing.T) {
 			definition, ok := toolcatalog.LookupIntegrationTool(test.kind, toolcatalog.IntegrationOperationPostMessage)
 			require.True(t, ok)
@@ -278,25 +189,19 @@ func TestAskQuestionFormAddsTextCapableOtherOption(t *testing.T) {
 	value, err := askQuestionForm(json.RawMessage(
 		`{"questions":[{"prompt":"Database?","multiple":true,"options":[{"label":"Other"}]}]}`,
 	))
-	if err != nil {
-		t.Fatalf("askQuestionForm() error = %v", err)
-	}
+	require.NoError(t, err, "askQuestionForm() error")
 	options := value.Questions[0].Options
-	if !value.Questions[0].Multiple ||
-		len(options) != 2 ||
-		options[0].Label != "Other" ||
-		options[0].AllowsText ||
-		options[1].Label != "Other" ||
-		!options[1].AllowsText {
-		t.Fatalf("ask_question options = %+v", options)
-	}
+	require.True(t, value.Questions[0].Multiple, "ask_question options")
+	require.Len(t, options, 2, "ask_question options")
+	require.Equal(t, "Other", options[0].Label, "ask_question options")
+	require.False(t, options[0].AllowsText, "ask_question options")
+	require.Equal(t, "Other", options[1].Label, "ask_question options")
+	require.True(t, options[1].AllowsText, "ask_question options")
 }
 
 func TestToolImplementationRegistryRejectsInvalidConstruction(t *testing.T) {
 	catalog, err := toolcatalog.Default()
-	if err != nil {
-		t.Fatalf("build public tool catalog: %v", err)
-	}
+	require.NoError(t, err, "build public tool catalog")
 	tests := []struct {
 		name   string
 		change func([]toolRegistration) []toolRegistration
@@ -330,9 +235,7 @@ func TestToolImplementationRegistryRejectsInvalidConstruction(t *testing.T) {
 		{
 			name: "background-only topology",
 			change: func(registrations []toolRegistration) []toolRegistration {
-				registrations[0].handler = toolHandler{
-					Background: provisionMachineInBackground,
-				}
+				registrations[0].handler = toolHandler{Background: provisionMachineInBackground}
 				return registrations
 			},
 			want: "requires a transactional or async phase",
@@ -340,13 +243,9 @@ func TestToolImplementationRegistryRejectsInvalidConstruction(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			_, err := newToolImplementationRegistry(
-				catalog,
-				test.change(builtInToolRegistrations()),
-			)
-			if err == nil || !strings.Contains(err.Error(), test.want) {
-				t.Fatalf("error = %v, want containing %q", err, test.want)
-			}
+			_, err := newToolImplementationRegistry(catalog, test.change(builtInToolRegistrations()))
+			require.Error(t, err, "error")
+			require.Contains(t, err.Error(), test.want, "error")
 		})
 	}
 }
@@ -354,19 +253,12 @@ func TestToolImplementationRegistryRejectsInvalidConstruction(t *testing.T) {
 func TestMCPToolImplementationIsConstructedDynamically(t *testing.T) {
 	name := toolcatalog.MCPRuntimeToolName("docs", "search")
 	implementations, err := loadBuiltInToolImplementations()
-	if err != nil {
-		t.Fatalf("build tool implementation registry: %v", err)
-	}
-	if _, ok := implementations.Lookup(name); ok {
-		t.Fatal("dynamic MCP tool was registered as a static built-in")
-	}
+	require.NoError(t, err, "build tool implementation registry")
+	_, ok := implementations.Lookup(name)
+	require.False(t, ok, "dynamic MCP tool was registered as a static built-in")
 	implementation, ok, err := toolImplementationFor(toolcatalog.ToolTypeMCP, name)
-	if err != nil {
-		t.Fatalf("resolve dynamic MCP implementation: %v", err)
-	}
-	if !ok {
-		t.Fatal("dynamic MCP tool has no implementation")
-	}
+	require.NoError(t, err, "resolve dynamic MCP implementation")
+	require.True(t, ok, "dynamic MCP tool has no implementation")
 	if implementation.handler.Transactional != nil || implementation.handler.Async == nil ||
 		implementation.handler.Background != nil {
 		t.Fatalf("MCP phase topology = %+v, want async only", implementation.handler)
@@ -374,9 +266,7 @@ func TestMCPToolImplementationIsConstructedDynamically(t *testing.T) {
 	if implementation.inputSchemaValidator != nil || implementation.semanticInputValidator != nil {
 		t.Fatal("dynamic MCP arguments should be validated by the discovered tool contract and server")
 	}
-	if err := implementation.validateInput(json.RawMessage(`{"query":"test"}`)); err != nil {
-		t.Fatalf("validate dynamic MCP input: %v", err)
-	}
+	require.NoError(t, implementation.validateInput(json.RawMessage(`{"query":"test"}`)), "validate dynamic MCP input")
 	if _, ok, err := toolImplementationFor(toolcatalog.ToolTypeBuiltIn, "bash"); err != nil {
 		t.Fatalf("resolve unsupported tool: %v", err)
 	} else if ok {

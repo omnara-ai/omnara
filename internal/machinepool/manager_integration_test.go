@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"strings"
 	"testing"
 	"time"
 
@@ -28,6 +27,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
 	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
+	"github.com/stretchr/testify/require"
 )
 
 type poolMachineProvisioningScenario uint8
@@ -52,30 +52,17 @@ func TestPoolMachineManagerPersistsResolvedProviderFacts(t *testing.T) {
 func TestPoolMachineManagerFinishesProvisioningAfterManagedWorkAdmissionCloses(t *testing.T) {
 	ctx := context.Background()
 	pool := openManagerIntegrationDB(t, ctx)
-	store := storage.NewStore(
-		pool,
-		storage.WithSecretKeyWrapper(managerIntegrationKeyWrapper(t)),
-		storage.WithMachinePoolProviders(machinePoolProviderTestResolvers{}),
-	)
+	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(managerIntegrationKeyWrapper(t)),
+		storage.WithMachinePoolProviders(machinePoolProviderTestResolvers{}))
 	now := time.Date(2026, 8, 10, 9, 0, 0, 0, time.UTC)
 	orgID := seedManagerOrg(t, ctx, pool, "admitted-provision", now)
-	projectID, _ := seedManagerProjectActor(
-		t,
-		ctx,
-		pool,
-		store,
-		orgID,
-		"admitted-provision-project",
-		"admitted-provision@example.com",
-		now,
-	)
+	projectID, _ := seedManagerProjectActor(t, ctx, pool, store, orgID, "admitted-provision-project",
+		"admitted-provision@example.com", now)
 	t.Setenv("TEST_ADMITTED_PROVISION_TOKEN", "pool-token")
 	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin default pool provisioning: %v", err)
-	}
+	require.NoError(t, err, "begin default pool provisioning")
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := store.Execution().ProvisionOrganizationDefaultsTx(
+	require.NoError(t, store.Execution().ProvisionOrganizationDefaultsTx(
 		ctx,
 		tx,
 		orgID,
@@ -93,42 +80,20 @@ func TestPoolMachineManagerFinishesProvisioningAfterManagedWorkAdmissionCloses(t
 			MaxMachineCPU:                 new(1),
 			MaxMachineMemoryMB:            new(1024),
 		}},
-	); err != nil {
-		t.Fatalf("provision default pool: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit default pool provisioning: %v", err)
-	}
+	), "provision default pool")
+	require.NoError(t, tx.Commit(ctx), "commit default pool provisioning")
 	var machinePoolID uuid.UUID
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 SELECT id
 FROM machine_pools
 WHERE org_id = $1 AND name = 'Admitted Provision Pool' AND deleted_at IS NULL
-`, orgID).Scan(&machinePoolID); err != nil {
-		t.Fatalf("load default pool id: %v", err)
-	}
+`, orgID).Scan(&machinePoolID), "load default pool id")
 	machinePool, err := store.Execution().GetMachinePool(ctx, orgID, machinePoolID)
-	if err != nil {
-		t.Fatalf("load default pool: %v", err)
-	}
-	machineID := insertPoolMachineForManagerTest(
-		t,
-		ctx,
-		pool,
-		machinePool,
-		"provisioning",
-		"",
-		now,
-	)
-	poolGrant, err := store.Execution().GetActiveProjectMachinePoolGrantForMachinePool(
-		ctx,
-		projectID,
-		machinePool.ID,
-	)
-	if err != nil {
-		t.Fatalf("load default pool grant: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `
+	require.NoError(t, err, "load default pool")
+	machineID := insertPoolMachineForManagerTest(t, ctx, pool, machinePool, "provisioning", "", now)
+	poolGrant, err := store.Execution().GetActiveProjectMachinePoolGrantForMachinePool(ctx, projectID, machinePool.ID)
+	require.NoError(t, err, "load default pool grant")
+	_, err = pool.Exec(ctx, `
 INSERT INTO project_machine_grants(
     org_id,
     project_id,
@@ -140,15 +105,13 @@ INSERT INTO project_machine_grants(
     created_at,
     updated_at
 ) VALUES ($1, $2, $3, 'pool', $4, '', '{}'::jsonb, $5, $5)
-`, orgID, projectID, machineID, poolGrant.ID, now); err != nil {
-		t.Fatalf("grant admitted machine to project: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `
+`, orgID, projectID, machineID, poolGrant.ID, now)
+	require.NoError(t, err, "grant admitted machine to project")
+	_, err = pool.Exec(ctx, `
 INSERT INTO org_managed_work_admission(org_id, new_managed_work_allowed)
 VALUES ($1, false)
-`, orgID); err != nil {
-		t.Fatalf("close managed work admission: %v", err)
-	}
+`, orgID)
+	require.NoError(t, err, "close managed work admission")
 	provider := &captureProvider{provisionResourceID: "admitted-resource"}
 	manager := Manager{
 		Execution:    store.Execution(),
@@ -156,20 +119,13 @@ VALUES ($1, false)
 		Catalog:      testProviderCatalog(&testProviderDefinition{provider: provider}),
 		PublicAPIURL: "https://api.omnara.test/v1",
 	}
-	if err := manager.ProvisionMachine(ctx, orgID, machineID); err != nil {
-		t.Fatalf("finish admitted machine provisioning: %v", err)
-	}
-	if provider.provisioning == nil {
-		t.Fatal("provider was not called for admitted machine")
-	}
+	require.NoError(t, manager.ProvisionMachine(ctx, orgID, machineID), "finish admitted machine provisioning")
+	require.NotNil(t, provider.provisioning, "provider was not called for admitted machine")
 	machine, err := store.Execution().GetMachine(ctx, orgID, machineID)
-	if err != nil {
-		t.Fatalf("load provisioned machine: %v", err)
-	}
-	if machine.LifecycleState != executionstore.MachineLifecycleStateActive ||
-		machine.ProviderResourceID != "admitted-resource" {
-		t.Fatalf("provisioned machine = %+v", machine)
-	}
+	require.NoError(t, err, "load provisioned machine")
+	require.Equal(t, executionstore.MachineLifecycleStateActive, machine.LifecycleState, "provisioned machine = %+v",
+		machine)
+	require.Equal(t, "admitted-resource", machine.ProviderResourceID, "provisioned machine = %+v", machine)
 }
 
 func TestPoolMachineManagerRejectsResolvedFactsAbovePoolCapacity(t *testing.T) {
@@ -196,32 +152,14 @@ func testPoolMachineManagerProvisioningScenario(t *testing.T, scenario poolMachi
 	ctx := context.Background()
 	pool := openManagerIntegrationDB(t, ctx)
 
-	store := storage.NewStore(
-		pool,
-		storage.WithSecretKeyWrapper(managerIntegrationKeyWrapper(t)),
-		storage.WithMachinePoolProviders(machinePoolProviderTestResolvers{}),
-	)
+	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(managerIntegrationKeyWrapper(t)),
+		storage.WithMachinePoolProviders(machinePoolProviderTestResolvers{}))
 	now := time.Date(2026, 6, 2, 9, 0, 0, 0, time.UTC)
 	orgID := seedManagerOrg(t, ctx, pool, "provider-config-provision", now)
-	projectID, actorID := seedManagerProjectActor(
-		t,
-		ctx,
-		pool,
-		store,
-		orgID,
-		"provider-config-provision-project",
-		"provider-config-provision@example.com",
-		now,
-	)
-	providerAuthSecretID := createProviderAuthSecretForManagerTest(
-		t,
-		ctx,
-		pool,
-		store,
-		orgID,
-		"provision-provider-auth",
-		"pool-token",
-	)
+	projectID, actorID := seedManagerProjectActor(t, ctx, pool, store, orgID, "provider-config-provision-project",
+		"provider-config-provision@example.com", now)
+	providerAuthSecretID := createProviderAuthSecretForManagerTest(t, ctx, pool, store, orgID,
+		"provision-provider-auth", "pool-token")
 	machineSecret, _, err := store.Secrets().CreateSecret(ctx, secretstore.CreateSecretInput{
 		OrgID:     orgID,
 		OwnerKind: secretstore.SecretOwnerOrg,
@@ -229,9 +167,7 @@ func testPoolMachineManagerProvisioningScenario(t *testing.T, scenario poolMachi
 		Material:  secrets.GenericMaterial{Value: "runtime-secret"},
 		Actor:     managerUserPrincipal(actorID),
 	})
-	if err != nil {
-		t.Fatalf("create machine secret: %v", err)
-	}
+	require.NoError(t, err, "create machine secret")
 	machineSecretID := machineSecret.ID.String()
 	maxCPU, maxMemoryMB := 100, 1024*1024
 	machinePool, err := store.Execution().CreateMachinePool(ctx, machinePoolInputWithDefaultMachineForManagerTest(
@@ -255,17 +191,14 @@ func testPoolMachineManagerProvisioningScenario(t *testing.T, scenario poolMachi
 		map[string]any{},
 	))
 
-	if err != nil {
-		t.Fatalf("create machine pool: %v", err)
-	}
-	if _, err := store.Secrets().CreateSecretGrant(ctx, secretstore.CreateSecretGrantInput{
+	require.NoError(t, err, "create machine pool")
+	_, err = store.Secrets().CreateSecretGrant(ctx, secretstore.CreateSecretGrantInput{
 		OrgID:           orgID,
 		SecretID:        machineSecret.ID,
 		TargetProjectID: projectID,
 		Actor:           managerUserPrincipal(actorID),
-	}); err != nil {
-		t.Fatalf("grant machine secret: %v", err)
-	}
+	})
+	require.NoError(t, err, "grant machine secret")
 	poolGrant, err := store.Execution().CreateProjectMachinePoolGrant(
 		ctx,
 		executionstore.CreateProjectMachinePoolGrantInput{
@@ -275,24 +208,12 @@ func testPoolMachineManagerProvisioningScenario(t *testing.T, scenario poolMachi
 		},
 	)
 
-	if err != nil {
-		t.Fatalf("create project pool grant: %v", err)
-	}
+	require.NoError(t, err, "create project pool grant")
 	intent := defaultMachineProvisioningForManagerTest(t, machinePool)
 	intent.CPU = nil
 	intent.MemoryMB = nil
-	machineID := insertPoolMachineForManagerTestWithFields(
-		t,
-		ctx,
-		pool,
-		machinePool,
-		"provisioning",
-		"",
-		intent,
-		machinePool.DefaultMachineEnv,
-		machinePool.DefaultMachineSecretEnv,
-		now,
-	)
+	machineID := insertPoolMachineForManagerTestWithFields(t, ctx, pool, machinePool, "provisioning", "", intent,
+		machinePool.DefaultMachineEnv, machinePool.DefaultMachineSecretEnv, now)
 	if _, err := pool.Exec(
 		ctx,
 		`INSERT INTO project_machine_grants(org_id, project_id, machine_id, source_kind, project_machine_pool_grant_id, description, metadata, created_at, updated_at) VALUES ($1, $2, $3, 'pool', $4, 'secret resolution machine', '{}'::jsonb, $5, $5)`,
@@ -307,13 +228,9 @@ func testPoolMachineManagerProvisioningScenario(t *testing.T, scenario poolMachi
 	provider := &captureProvider{
 		provisionResourceID: "resource-1",
 		prepare: func(provisioning executionstore.MachineProvisioningConfig) (executionstore.MachineResourceFacts, error) {
-			if provisioning.CPU != nil || provisioning.MemoryMB != nil {
-				t.Fatalf("preparation input resources = cpu %v memory %v, want unresolved", provisioning.CPU, provisioning.MemoryMB)
-			}
-			return executionstore.MachineResourceFacts{
-				CPU:      new(1),
-				MemoryMB: new(1024),
-			}, nil
+			require.Nil(t, provisioning.CPU, "preparation input resources")
+			require.Nil(t, provisioning.MemoryMB, "preparation input resources")
+			return executionstore.MachineResourceFacts{CPU: new(1), MemoryMB: new(1024)}, nil
 		},
 	}
 	definition := &testProviderDefinition{provider: provider}
@@ -327,47 +244,28 @@ func testPoolMachineManagerProvisioningScenario(t *testing.T, scenario poolMachi
 
 	switch scenario {
 	case provisioningFacts:
-		if err := manager.ProvisionMachine(ctx, orgID, machineID); err != nil {
-			t.Fatalf("provision machine: %v", err)
-		}
+		require.NoError(t, manager.ProvisionMachine(ctx, orgID, machineID), "provision machine")
 		if got := providerConfigField(t, definition.rawConfig, "mode"); got != "provision" {
 			t.Fatalf("provider config = %s, want pool config", definition.rawConfig)
 		}
-		if definition.authToken != "pool-token" {
-			t.Fatalf("provider auth token = %q, want pool-token", definition.authToken)
-		}
+		require.Equal(t, "pool-token", definition.authToken, "provider auth token")
 		provisioning := provider.provisioning
-		if provisioning == nil {
-			t.Fatal("expected provider to be called with provision config")
-		}
-		if err := bearertoken.Validate(provider.machineToken, bearertoken.KindDaemon); err != nil {
-			t.Fatalf("managed provider machine token is not canonical: %v", err)
-		}
+		require.NotNil(t, provisioning, "expected provider to be called with provision config")
+		require.NoError(t, bearertoken.Validate(provider.machineToken, bearertoken.KindDaemon),
+			"managed provider machine token is not canonical")
 		if provisioning.CPU == nil || *provisioning.CPU != 1 ||
 			provisioning.MemoryMB == nil || *provisioning.MemoryMB != 1024 {
 			t.Fatalf("captured machine provisioning = %+v", provisioning)
 		}
-		if len(provider.machineEnv) != 2 || provider.machineEnv["PLAIN"] != "plain" ||
-			provider.machineEnv["API_TOKEN"] != "runtime-secret" {
-			t.Fatalf("captured machine env = %+v, want resolved env and secret env", provider.machineEnv)
-		}
+		require.Len(t, provider.machineEnv, 2, "captured machine env")
+		require.Equal(t, "plain", provider.machineEnv["PLAIN"], "captured machine env")
+		require.Equal(t, "runtime-secret", provider.machineEnv["API_TOKEN"], "captured machine env")
 		installationID, err := store.Identity().GetInstallationID(ctx)
-		if err != nil {
-			t.Fatalf("get installation id: %v", err)
-		}
-		if provider.installationID != installationID || provider.machineID != machineID {
-			t.Fatalf(
-				"provider identity = %s/%s, want %s/%s",
-				provider.installationID,
-				provider.machineID,
-				installationID,
-				machineID,
-			)
-		}
+		require.NoError(t, err, "get installation id")
+		require.Equal(t, installationID, provider.installationID, "provider identity")
+		require.Equal(t, machineID, provider.machineID, "provider identity")
 		machine, err := store.Execution().GetMachine(ctx, orgID, machineID)
-		if err != nil {
-			t.Fatalf("get machine: %v", err)
-		}
+		require.NoError(t, err, "get machine")
 		if machine.LifecycleState != "active" || machine.ConnectionState != "offline" ||
 			machine.ProviderResourceID != "resource-1" ||
 			machine.ProviderProvisionAttemptedAt == nil {
@@ -378,18 +276,8 @@ func testPoolMachineManagerProvisioningScenario(t *testing.T, scenario poolMachi
 		}
 
 	case provisioningCapacityRejection:
-		secondMachineID := insertPoolMachineForManagerTestWithFields(
-			t,
-			ctx,
-			pool,
-			machinePool,
-			"provisioning",
-			"",
-			intent,
-			machinePool.DefaultMachineEnv,
-			machinePool.DefaultMachineSecretEnv,
-			now,
-		)
+		secondMachineID := insertPoolMachineForManagerTestWithFields(t, ctx, pool, machinePool, "provisioning", "",
+			intent, machinePool.DefaultMachineEnv, machinePool.DefaultMachineSecretEnv, now)
 		if _, err := pool.Exec(
 			ctx,
 			`INSERT INTO project_machine_grants(org_id, project_id, machine_id, source_kind, project_machine_pool_grant_id, description, metadata, created_at, updated_at) VALUES ($1, $2, $3, 'pool', $4, 'over-cap preparation machine', '{}'::jsonb, $5, $5)`,
@@ -402,43 +290,23 @@ func testPoolMachineManagerProvisioningScenario(t *testing.T, scenario poolMachi
 			t.Fatalf("insert second project machine grant: %v", err)
 		}
 		provider.prepare = func(executionstore.MachineProvisioningConfig) (executionstore.MachineResourceFacts, error) {
-			return executionstore.MachineResourceFacts{
-				CPU:      new(1),
-				MemoryMB: new(2048),
-			}, nil
+			return executionstore.MachineResourceFacts{CPU: new(1), MemoryMB: new(2048)}, nil
 		}
 		provider.provisioning = nil
-		if err := manager.ProvisionMachine(
-			ctx, orgID, secondMachineID,
-		); !errors.Is(err, storeerr.ErrStateTransitionConflict) {
-			t.Fatalf("over-cap provisioning error = %v, want state transition conflict", err)
-		}
+		require.ErrorIs(t, manager.ProvisionMachine(ctx, orgID,
+			secondMachineID), storeerr.ErrStateTransitionConflict, "over-cap provisioning error")
 		secondMachine, err := store.Execution().GetMachine(ctx, orgID, secondMachineID)
-		if err != nil {
-			t.Fatalf("get over-cap machine: %v", err)
-		}
+		require.NoError(t, err, "get over-cap machine")
 		if secondMachine.LifecycleState != "provision_failed" ||
 			secondMachine.LifecycleReasonCode != "provisioning_admission_failed" ||
 			secondMachine.CPU != nil || secondMachine.MemoryMB != nil {
 			t.Fatalf("over-cap machine = %+v", secondMachine)
 		}
-		if provider.provisioning != nil {
-			t.Fatalf("provider provisioned over-cap machine with %+v", provider.provisioning)
-		}
+		require.Nil(t, provider.provisioning, "provider provisioned an over-cap machine")
 
 	case provisioningFactDrift:
-		driftMachineID := insertPoolMachineForManagerTestWithFields(
-			t,
-			ctx,
-			pool,
-			machinePool,
-			"provisioning",
-			"",
-			intent,
-			machinePool.DefaultMachineEnv,
-			machinePool.DefaultMachineSecretEnv,
-			now,
-		)
+		driftMachineID := insertPoolMachineForManagerTestWithFields(t, ctx, pool, machinePool, "provisioning", "",
+			intent, machinePool.DefaultMachineEnv, machinePool.DefaultMachineSecretEnv, now)
 		if _, err := pool.Exec(
 			ctx,
 			`INSERT INTO project_machine_grants(org_id, project_id, machine_id, source_kind, project_machine_pool_grant_id, description, metadata, created_at, updated_at) VALUES ($1, $2, $3, 'pool', $4, 'provider fact drift machine', '{}'::jsonb, $5, $5)`,
@@ -451,75 +319,45 @@ func testPoolMachineManagerProvisioningScenario(t *testing.T, scenario poolMachi
 			t.Fatalf("insert drift project machine grant: %v", err)
 		}
 		provider.prepare = func(executionstore.MachineProvisioningConfig) (executionstore.MachineResourceFacts, error) {
-			return executionstore.MachineResourceFacts{
-				CPU:      new(1),
-				MemoryMB: new(1024),
-			}, nil
+			return executionstore.MachineResourceFacts{CPU: new(1), MemoryMB: new(1024)}, nil
 		}
 		provider.provisionResourceID = ""
 		provider.provisionErr = provisionErr
-		if err := manager.ProvisionMachine(ctx, orgID, driftMachineID); !errors.Is(err, provisionErr) {
-			t.Fatalf("initial provider failure = %v, want provision failure", err)
-		}
+		require.ErrorIs(t, manager.ProvisionMachine(ctx, orgID, driftMachineID), provisionErr, "initial provider failure")
 		provider.prepare = func(executionstore.MachineProvisioningConfig) (executionstore.MachineResourceFacts, error) {
-			return executionstore.MachineResourceFacts{
-				CPU:      new(2),
-				MemoryMB: new(1024),
-			}, nil
+			return executionstore.MachineResourceFacts{CPU: new(2), MemoryMB: new(1024)}, nil
 		}
 		provider.provisionErr = nil
 		provider.provisioning = nil
 		makePoolMachineReadyForManagerReconcile(t, ctx, pool, orgID, driftMachineID)
-		if err := manager.ProvisionMachine(ctx, orgID, driftMachineID); !errors.Is(err, storeerr.ErrStateTransitionConflict) {
-			t.Fatalf("provider fact drift error = %v, want state transition conflict", err)
-		}
+		require.ErrorIs(t, manager.ProvisionMachine(ctx, orgID, driftMachineID), storeerr.ErrStateTransitionConflict,
+			"provider fact drift error")
 		driftMachine, err := store.Execution().GetMachine(ctx, orgID, driftMachineID)
-		if err != nil {
-			t.Fatalf("get provider fact drift machine: %v", err)
-		}
+		require.NoError(t, err, "get provider fact drift machine")
 		if driftMachine.LifecycleState != "provision_failed" ||
 			driftMachine.LifecycleReasonCode != "provisioning_admission_failed" ||
 			driftMachine.CPU == nil || *driftMachine.CPU != 1 ||
 			driftMachine.MemoryMB == nil || *driftMachine.MemoryMB != 1024 {
 			t.Fatalf("provider fact drift machine = %+v", driftMachine)
 		}
-		if provider.provisioning != nil {
-			t.Fatalf("provider provisioned machine after fact drift with %+v", provider.provisioning)
-		}
+		require.Nil(t, provider.provisioning, "provider provisioned a machine after fact drift")
 		provider.inspectResourceID = "resource-from-ambiguous-first-attempt"
 		provider.inspectFound = true
 		makePoolMachineReadyForManagerReconcile(t, ctx, pool, orgID, driftMachineID)
-		if err := manager.ProvisionMachine(ctx, orgID, driftMachineID); !errors.Is(err, storeerr.ErrStateTransitionConflict) {
-			t.Fatalf("final provider fact drift error = %v, want state transition conflict", err)
-		}
+		require.ErrorIs(t, manager.ProvisionMachine(ctx, orgID, driftMachineID), storeerr.ErrStateTransitionConflict,
+			"final provider fact drift error")
 		driftMachine, err = store.Execution().GetMachine(ctx, orgID, driftMachineID)
-		if err != nil {
-			t.Fatalf("get cleaned-up provider fact drift machine: %v", err)
-		}
+		require.NoError(t, err, "get cleaned-up provider fact drift machine")
 		if driftMachine.LifecycleState != "deleted" || driftMachine.DeletedAt == nil {
 			t.Fatalf("provider fact drift machine was not cleaned up: %+v", driftMachine)
 		}
-		if len(provider.deletedResourceIDs) != 1 ||
-			provider.deletedResourceIDs[0] != "resource-from-ambiguous-first-attempt" {
-			t.Fatalf(
-				"deleted resources after provider fact drift = %v, want prior ambiguous resource",
-				provider.deletedResourceIDs,
-			)
-		}
+		require.Len(t, provider.deletedResourceIDs, 1, "deleted resources after provider fact drift")
+		require.Equal(t, "resource-from-ambiguous-first-attempt", provider.deletedResourceIDs[0],
+			"deleted resources after provider fact drift")
 
 	case provisioningFinalFailure:
-		cleanupMachineID := insertPoolMachineForManagerTestWithFields(
-			t,
-			ctx,
-			pool,
-			machinePool,
-			"provisioning",
-			"",
-			intent,
-			machinePool.DefaultMachineEnv,
-			machinePool.DefaultMachineSecretEnv,
-			now,
-		)
+		cleanupMachineID := insertPoolMachineForManagerTestWithFields(t, ctx, pool, machinePool, "provisioning", "",
+			intent, machinePool.DefaultMachineEnv, machinePool.DefaultMachineSecretEnv, now)
 		if _, err := pool.Exec(
 			ctx,
 			`INSERT INTO project_machine_grants(org_id, project_id, machine_id, source_kind, project_machine_pool_grant_id, description, metadata, created_at, updated_at) VALUES ($1, $2, $3, 'pool', $4, 'final attempt cleanup machine', '{}'::jsonb, $5, $5)`,
@@ -531,57 +369,30 @@ func testPoolMachineManagerProvisioningScenario(t *testing.T, scenario poolMachi
 		); err != nil {
 			t.Fatalf("insert cleanup project machine grant: %v", err)
 		}
-		if _, err := pool.Exec(
-			ctx,
-			`UPDATE machines SET provision_attempts = $3 WHERE org_id = $1 AND id = $2`,
-			orgID,
-			cleanupMachineID,
-			executionstore.DefaultPoolMachineProvisionFailureLimit-1,
-		); err != nil {
-			t.Fatalf("seed final provisioning attempt: %v", err)
-		}
+		_, err := pool.Exec(ctx, `UPDATE machines SET provision_attempts = $3 WHERE org_id = $1 AND id = $2`, orgID,
+			cleanupMachineID, executionstore.DefaultPoolMachineProvisionFailureLimit-1)
+		require.NoError(t, err, "seed final provisioning attempt")
 		provider.prepare = func(executionstore.MachineProvisioningConfig) (executionstore.MachineResourceFacts, error) {
-			return executionstore.MachineResourceFacts{
-				CPU:      new(1),
-				MemoryMB: new(1024),
-			}, nil
+			return executionstore.MachineResourceFacts{CPU: new(1), MemoryMB: new(1024)}, nil
 		}
 		provider.provisionResourceID = "resource-returned-with-provider-error"
 		provider.provisionErr = provisionErr
 		provider.inspectResourceID = "resource-after-provider-error"
 		provider.inspectFound = true
 		provider.deletedResourceIDs = nil
-		if err := manager.ProvisionMachine(ctx, orgID, cleanupMachineID); !errors.Is(err, provisionErr) {
-			t.Fatalf("final provider failure = %v, want provision failure", err)
-		}
+		require.ErrorIs(t, manager.ProvisionMachine(ctx, orgID, cleanupMachineID), provisionErr, "final provider failure")
 		cleanupMachine, err := store.Execution().GetMachine(ctx, orgID, cleanupMachineID)
-		if err != nil {
-			t.Fatalf("get final attempt cleanup machine: %v", err)
-		}
+		require.NoError(t, err, "get final attempt cleanup machine")
 		if cleanupMachine.LifecycleState != "deleted" || cleanupMachine.DeletedAt == nil {
 			t.Fatalf("final attempt machine was not cleaned up: %+v", cleanupMachine)
 		}
-		if len(provider.deletedResourceIDs) != 1 ||
-			provider.deletedResourceIDs[0] != "resource-returned-with-provider-error" {
-			t.Fatalf("deleted resources = %v, want provider-returned resource", provider.deletedResourceIDs)
-		}
-		if provider.inspectMachineID != uuid.Nil {
-			t.Fatalf("provider resource was inspected despite checkpointed identity: %s", provider.inspectMachineID)
-		}
+		require.Len(t, provider.deletedResourceIDs, 1, "deleted resources")
+		require.Equal(t, "resource-returned-with-provider-error", provider.deletedResourceIDs[0], "deleted resources")
+		require.Equal(t, uuid.Nil, provider.inspectMachineID, "provider resource was inspected despite checkpointed identity")
 
 	case provisioningPermanentFailure:
-		permanentMachineID := insertPoolMachineForManagerTestWithFields(
-			t,
-			ctx,
-			pool,
-			machinePool,
-			"provisioning",
-			"",
-			intent,
-			machinePool.DefaultMachineEnv,
-			machinePool.DefaultMachineSecretEnv,
-			now,
-		)
+		permanentMachineID := insertPoolMachineForManagerTestWithFields(t, ctx, pool, machinePool, "provisioning", "",
+			intent, machinePool.DefaultMachineEnv, machinePool.DefaultMachineSecretEnv, now)
 		if _, err := pool.Exec(
 			ctx,
 			`INSERT INTO project_machine_grants(org_id, project_id, machine_id, source_kind, project_machine_pool_grant_id, description, metadata, created_at, updated_at) VALUES ($1, $2, $3, 'pool', $4, 'permanent failure machine', '{}'::jsonb, $5, $5)`,
@@ -597,69 +408,39 @@ func testPoolMachineManagerProvisioningScenario(t *testing.T, scenario poolMachi
 		provider.provisionResourceID = "resource-with-permanent-error"
 		provider.provisionErr = permanentErr
 		provider.deletedResourceIDs = nil
-		if err := manager.ProvisionMachine(ctx, orgID, permanentMachineID); !errors.Is(err, providers.ErrPermanent) {
-			t.Fatalf("permanent provider failure = %v, want permanent error", err)
-		}
+		require.ErrorIs(t, manager.ProvisionMachine(ctx, orgID, permanentMachineID), providers.ErrPermanent,
+			"permanent provider failure")
 		permanentMachine, err := store.Execution().GetMachine(ctx, orgID, permanentMachineID)
-		if err != nil {
-			t.Fatalf("get permanent failure machine: %v", err)
-		}
+		require.NoError(t, err, "get permanent failure machine")
 		if permanentMachine.LifecycleState != "deleted" || permanentMachine.ProvisionAttempts != 1 {
 			t.Fatalf("permanent failure machine was not cleaned up on its first attempt: %+v", permanentMachine)
 		}
-		if len(provider.deletedResourceIDs) != 1 ||
-			provider.deletedResourceIDs[0] != "resource-with-permanent-error" {
-			t.Fatalf("deleted resources = %v, want provider-returned resource", provider.deletedResourceIDs)
-		}
+		require.Len(t, provider.deletedResourceIDs, 1, "deleted resources")
+		require.Equal(t, "resource-with-permanent-error", provider.deletedResourceIDs[0], "deleted resources")
 
 	case provisioningAdmissionFinalFailure:
-		if _, err := pool.Exec(
-			ctx,
-			`UPDATE machines SET provision_attempts = $3 WHERE org_id = $1 AND id = $2`,
-			orgID,
-			machineID,
-			executionstore.DefaultPoolMachineProvisionFailureLimit-1,
-		); err != nil {
-			t.Fatalf("seed final admission attempt: %v", err)
-		}
+		_, err := pool.Exec(ctx, `UPDATE machines SET provision_attempts = $3 WHERE org_id = $1 AND id = $2`, orgID,
+			machineID, executionstore.DefaultPoolMachineProvisionFailureLimit-1)
+		require.NoError(t, err, "seed final admission attempt")
 		provider.prepare = func(executionstore.MachineProvisioningConfig) (executionstore.MachineResourceFacts, error) {
-			return executionstore.MachineResourceFacts{
-				CPU:      new(1),
-				MemoryMB: new(2048),
-			}, nil
+			return executionstore.MachineResourceFacts{CPU: new(1), MemoryMB: new(2048)}, nil
 		}
-		if err := manager.ProvisionMachine(ctx, orgID, machineID); !errors.Is(err, storeerr.ErrStateTransitionConflict) {
-			t.Fatalf("final admission error = %v, want state transition conflict", err)
-		}
+		require.ErrorIs(t, manager.ProvisionMachine(ctx, orgID, machineID), storeerr.ErrStateTransitionConflict,
+			"final admission error")
 		machine, err := store.Execution().GetMachine(ctx, orgID, machineID)
-		if err != nil {
-			t.Fatalf("get admission-rejected machine: %v", err)
-		}
+		require.NoError(t, err, "get admission-rejected machine")
 		if machine.LifecycleState != "deleted" || machine.DeletedAt == nil ||
 			machine.ProviderProvisionAttemptedAt != nil {
 			t.Fatalf("admission-rejected machine = %+v, want finalized without provider attempt", machine)
 		}
-		if provider.provisioning != nil || provider.inspectMachineID != uuid.Nil ||
-			len(provider.deletedResourceIDs) != 0 {
-			t.Fatalf(
-				"provider was used during admission cleanup: provisioning=%+v inspect=%s deleted=%v",
-				provider.provisioning,
-				provider.inspectMachineID,
-				provider.deletedResourceIDs,
-			)
-		}
+		require.Nil(t, provider.provisioning, "provider was used during admission cleanup")
+		require.Equal(t, uuid.Nil, provider.inspectMachineID, "provider was used during admission cleanup")
+		require.Len(t, provider.deletedResourceIDs, 0, "provider was used during admission cleanup")
 		var grantCount int
-		if err := pool.QueryRow(
-			ctx,
-			`SELECT count(*) FROM project_machine_grants WHERE org_id = $1 AND machine_id = $2`,
-			orgID,
-			machineID,
-		).Scan(&grantCount); err != nil {
-			t.Fatalf("load admission-rejected machine grant: %v", err)
-		}
-		if grantCount != 0 {
-			t.Fatalf("admission-rejected machine grants = %d, want 0", grantCount)
-		}
+		require.NoError(t, pool.QueryRow(ctx,
+			`SELECT count(*) FROM project_machine_grants WHERE org_id = $1 AND machine_id = $2`, orgID,
+			machineID).Scan(&grantCount), "load admission-rejected machine grant")
+		require.Equal(t, 0, grantCount, "admission-rejected machine grants")
 	default:
 		t.Fatalf("unknown provisioning scenario %d", scenario)
 	}
@@ -669,22 +450,12 @@ func TestManagerValidatesPoolPolicyBeforeProvisioning(t *testing.T) {
 	ctx := context.Background()
 	pool := openManagerIntegrationDB(t, ctx)
 
-	store := storage.NewStore(
-		pool,
-		storage.WithSecretKeyWrapper(managerIntegrationKeyWrapper(t)),
-		storage.WithMachinePoolProviders(machinePoolProviderTestResolvers{}),
-	)
+	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(managerIntegrationKeyWrapper(t)),
+		storage.WithMachinePoolProviders(machinePoolProviderTestResolvers{}))
 	now := time.Date(2026, 6, 2, 9, 15, 0, 0, time.UTC)
 	orgID := seedManagerOrg(t, ctx, pool, "provider-policy-provision", now)
-	providerAuthSecretID := createProviderAuthSecretForManagerTest(
-		t,
-		ctx,
-		pool,
-		store,
-		orgID,
-		"provider-policy-auth",
-		"pool-token",
-	)
+	providerAuthSecretID := createProviderAuthSecretForManagerTest(t, ctx, pool, store, orgID, "provider-policy-auth",
+		"pool-token")
 	machinePool, err := store.Execution().CreateMachinePool(ctx, machinePoolInputWithDefaultMachineForManagerTest(
 		t,
 		executionstore.CreateMachinePoolInput{
@@ -705,25 +476,10 @@ func TestManagerValidatesPoolPolicyBeforeProvisioning(t *testing.T) {
 		nil,
 		map[string]any{"image": "default"},
 	))
-	if err != nil {
-		t.Fatalf("create machine pool: %v", err)
-	}
-	machineID := insertPoolMachineForManagerTestWithFields(
-		t,
-		ctx,
-		pool,
-		machinePool,
-		"provisioning",
-		"",
-		machineProvisioningForManagerTest(t,
-			1,
-			1024,
-			map[string]any{"image": "other"},
-		),
-		json.RawMessage(`{}`),
-		json.RawMessage(`{}`),
-		now,
-	)
+	require.NoError(t, err, "create machine pool")
+	machineID := insertPoolMachineForManagerTestWithFields(t, ctx, pool, machinePool, "provisioning", "",
+		machineProvisioningForManagerTest(t, 1, 1024, map[string]any{"image": "other"}), json.RawMessage(`{}`),
+		json.RawMessage(`{}`), now)
 	provider := &captureProvider{provisionResourceID: "resource-1"}
 	policyErr := errors.New("provider policy rejected machine config")
 	definition := &testProviderDefinition{
@@ -749,16 +505,10 @@ func TestManagerValidatesPoolPolicyBeforeProvisioning(t *testing.T) {
 		PublicAPIURL: "https://api.omnara.test/v1",
 	}
 
-	if err := manager.ProvisionMachine(ctx, orgID, machineID); !errors.Is(err, policyErr) {
-		t.Fatalf("provision error = %v, want policy error", err)
-	}
-	if provider.provisioning != nil {
-		t.Fatalf("provider was called with policy-rejected config: %+v", provider.provisioning)
-	}
+	require.ErrorIs(t, manager.ProvisionMachine(ctx, orgID, machineID), policyErr, "provision error")
+	require.Nil(t, provider.provisioning, "provider was called with policy-rejected config")
 	machine, err := store.Execution().GetMachine(ctx, orgID, machineID)
-	if err != nil {
-		t.Fatalf("get machine: %v", err)
-	}
+	require.NoError(t, err, "get machine")
 	if machine.LifecycleState != "provision_failed" || machine.LifecycleReasonCode != "provider_config_invalid" {
 		t.Fatalf("unexpected machine failure state: %+v", machine)
 	}
@@ -770,32 +520,14 @@ func TestManagerProvisioningEnvironmentSecrets(t *testing.T) {
 			ctx := context.Background()
 			pool := openManagerIntegrationDB(t, ctx)
 
-			store := storage.NewStore(
-				pool,
-				storage.WithSecretKeyWrapper(managerIntegrationKeyWrapper(t)),
-				storage.WithMachinePoolProviders(machinePoolProviderTestResolvers{}),
-			)
+			store := storage.NewStore(pool, storage.WithSecretKeyWrapper(managerIntegrationKeyWrapper(t)),
+				storage.WithMachinePoolProviders(machinePoolProviderTestResolvers{}))
 			now := time.Date(2026, 6, 2, 9, 30, 0, 0, time.UTC)
 			orgID := seedManagerOrg(t, ctx, pool, "secret-resolution-failure", now)
-			projectID, actorID := seedManagerProjectActor(
-				t,
-				ctx,
-				pool,
-				store,
-				orgID,
-				"secret-resolution-project",
-				"secret-resolution@example.com",
-				now,
-			)
-			providerAuthSecretID := createProviderAuthSecretForManagerTest(
-				t,
-				ctx,
-				pool,
-				store,
-				orgID,
-				"secret-resolution-provider-auth",
-				"pool-token",
-			)
+			projectID, actorID := seedManagerProjectActor(t, ctx, pool, store, orgID, "secret-resolution-project",
+				"secret-resolution@example.com", now)
+			providerAuthSecretID := createProviderAuthSecretForManagerTest(t, ctx, pool, store, orgID,
+				"secret-resolution-provider-auth", "pool-token")
 			machineSecret, _, err := store.Secrets().CreateSecret(ctx, secretstore.CreateSecretInput{
 				OrgID:     orgID,
 				OwnerKind: secretstore.SecretOwnerOrg,
@@ -803,9 +535,7 @@ func TestManagerProvisioningEnvironmentSecrets(t *testing.T) {
 				Material:  secrets.GenericMaterial{Value: "runtime-secret"},
 				Actor:     managerUserPrincipal(actorID),
 			})
-			if err != nil {
-				t.Fatalf("create machine secret: %v", err)
-			}
+			require.NoError(t, err, "create machine secret")
 			machineSecretID := machineSecret.ID.String()
 			machinePool, err := store.Execution().CreateMachinePool(ctx, machinePoolInputWithDefaultMachineForManagerTest(
 				t,
@@ -828,18 +558,14 @@ func TestManagerProvisioningEnvironmentSecrets(t *testing.T) {
 				map[string]any{},
 			))
 
-			if err != nil {
-				t.Fatalf("create machine pool: %v", err)
-			}
+			require.NoError(t, err, "create machine pool")
 			secretGrant, err := store.Secrets().CreateSecretGrant(ctx, secretstore.CreateSecretGrantInput{
 				OrgID:           orgID,
 				SecretID:        machineSecret.ID,
 				TargetProjectID: projectID,
 				Actor:           managerUserPrincipal(actorID),
 			})
-			if err != nil {
-				t.Fatalf("grant machine secret: %v", err)
-			}
+			require.NoError(t, err, "grant machine secret")
 			poolGrant, err := store.Execution().CreateProjectMachinePoolGrant(
 				ctx,
 				executionstore.CreateProjectMachinePoolGrantInput{
@@ -849,9 +575,7 @@ func TestManagerProvisioningEnvironmentSecrets(t *testing.T) {
 				},
 			)
 
-			if err != nil {
-				t.Fatalf("create project pool grant: %v", err)
-			}
+			require.NoError(t, err, "create project pool grant")
 			machineID := insertPoolMachineForManagerTest(t, ctx, pool, machinePool, "provisioning", "", now)
 			if _, err := pool.Exec(
 				ctx,
@@ -880,9 +604,7 @@ func TestManagerProvisioningEnvironmentSecrets(t *testing.T) {
 					Material: secrets.GenericMaterial{Value: "invalid\x00value"}, Actor: managerUserPrincipal(actorID),
 				})
 			}
-			if err != nil {
-				t.Fatalf("change environment secret: %v", err)
-			}
+			require.NoError(t, err, "change environment secret")
 			provider := &captureProvider{provisionResourceID: "resource-1"}
 			definition := &testProviderDefinition{provider: provider}
 			manager := Manager{
@@ -894,19 +616,14 @@ func TestManagerProvisioningEnvironmentSecrets(t *testing.T) {
 
 			err = manager.ProvisionMachine(ctx, orgID, machineID)
 			if scenario == "invalid_value" {
-				if !errors.Is(err, storeerr.ErrPermanentEnvironment) || !strings.Contains(err.Error(), "secret_env.API_TOKEN") {
-					t.Fatalf("provision machine error = %v, want permanent environment failure", err)
-				}
+				require.ErrorIs(t, err, storeerr.ErrPermanentEnvironment, "provision machine error")
+				require.Contains(t, err.Error(), "secret_env.API_TOKEN", "provision machine error")
 			} else if err != nil {
 				t.Fatalf("provision machine with unavailable secret: %v", err)
 			}
 			machine, err := store.Execution().GetMachine(ctx, orgID, machineID)
-			if err != nil {
-				t.Fatalf("get machine: %v", err)
-			}
-			if machine.ProvisionAttempts != 1 {
-				t.Fatalf("provision attempts = %d, want 1", machine.ProvisionAttempts)
-			}
+			require.NoError(t, err, "get machine")
+			require.Equal(t, int32(1), machine.ProvisionAttempts, "provision attempts")
 			if scenario == "invalid_value" {
 				if machine.LifecycleState != "deleted" || machine.DeletedAt == nil ||
 					machine.ProviderProvisionAttemptedAt != nil || provider.provisioning != nil {
@@ -919,9 +636,8 @@ func TestManagerProvisioningEnvironmentSecrets(t *testing.T) {
 				machine.ProviderProvisionAttemptedAt == nil || provider.provisioning == nil {
 				t.Fatalf("machine was not provisioned: machine=%+v provider=%+v", machine, provider.provisioning)
 			}
-			if len(provider.machineEnv) != 1 || provider.machineEnv["PLAIN"] != "plain" {
-				t.Fatalf("provider environment = %+v, want literal variable only", provider.machineEnv)
-			}
+			require.Len(t, provider.machineEnv, 1, "provider environment")
+			require.Equal(t, "plain", provider.machineEnv["PLAIN"], "provider environment")
 		})
 	}
 }
@@ -930,61 +646,22 @@ func TestManagerUsesArchivedPoolProviderConfigForCleanup(t *testing.T) {
 	ctx := context.Background()
 	pool := openManagerIntegrationDB(t, ctx)
 
-	store := storage.NewStore(
-		pool,
-		storage.WithSecretKeyWrapper(managerIntegrationKeyWrapper(t)),
-		storage.WithMachinePoolProviders(machinePoolProviderTestResolvers{}),
-	)
+	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(managerIntegrationKeyWrapper(t)),
+		storage.WithMachinePoolProviders(machinePoolProviderTestResolvers{}))
 	now := time.Date(2026, 6, 2, 10, 0, 0, 0, time.UTC)
 	orgID := seedManagerOrg(t, ctx, pool, "provider-config-cleanup", now)
-	providerAuthSecretID := createProviderAuthSecretForManagerTest(
-		t,
-		ctx,
-		pool,
-		store,
-		orgID,
-		"cleanup-provider-auth",
-		"cleanup-token",
-	)
-	maxCPU, maxMemoryMB := 100, 1024*1024
-	machinePool, err := store.Execution().CreateMachinePool(ctx, machinePoolInputWithDefaultMachineForManagerTest(
-		t,
-		executionstore.CreateMachinePoolInput{
-			OrgID:                orgID,
-			Name:                 "Cleanup Pool",
-			Provider:             "capture",
-			ProviderConfig:       json.RawMessage(`{"mode":"cleanup"}`),
-			ProviderAuthSecretID: providerAuthSecretID,
-			MaxTotalMachines:     1,
-			MaxTotalCPU:          new(maxCPU),
-			MaxTotalMemoryMB:     new(maxMemoryMB),
-			MaxMachineCPU:        new(maxCPU),
-			MaxMachineMemoryMB:   new(maxMemoryMB),
-		},
-		1,
-		1024,
-		map[string]string{},
-		nil,
-		map[string]any{},
-	))
+	providerAuthSecretID := createProviderAuthSecretForManagerTest(t, ctx, pool, store, orgID, "cleanup-provider-auth",
+		"cleanup-token")
+	machinePool, err := createCleanupPoolForManagerTest(t, ctx, store, orgID, providerAuthSecretID, "Cleanup Pool",
+		`{"mode":"cleanup"}`, 1)
 
-	if err != nil {
-		t.Fatalf("create machine pool: %v", err)
-	}
+	require.NoError(t, err, "create machine pool")
 	machineID := insertPoolMachineForManagerTest(t, ctx, pool, machinePool, "active", "resource-cleanup", now)
-	if _, err := pool.Exec(
-		ctx,
-		`UPDATE machine_pools SET deleted_at = $3, updated_at = $3 WHERE org_id = $1 AND id = $2`,
-		orgID,
-		machinePool.ID,
-		now.Add(time.Second),
-	); err != nil {
-		t.Fatalf("archive machine pool: %v", err)
-	}
+	_, err = pool.Exec(ctx, `UPDATE machine_pools SET deleted_at = $3, updated_at = $3 WHERE org_id = $1 AND id = $2`,
+		orgID, machinePool.ID, now.Add(time.Second))
+	require.NoError(t, err, "archive machine pool")
 	machine, err := store.Execution().GetMachine(ctx, orgID, machineID)
-	if err != nil {
-		t.Fatalf("get machine: %v", err)
-	}
+	require.NoError(t, err, "get machine")
 	provider := &captureProvider{}
 	definition := &testProviderDefinition{provider: provider}
 	manager := Manager{
@@ -994,42 +671,23 @@ func TestManagerUsesArchivedPoolProviderConfigForCleanup(t *testing.T) {
 		PublicAPIURL: "https://api.omnara.test/v1",
 	}
 
-	if err := manager.DeleteMachine(
-		ctx,
-		executionstore.PoolMachineCleanupCandidate{
-			Machine:       machine,
-			ReasonCode:    "agent_archived_cleanup",
-			ReasonMessage: "cleaning up machine after agent archived",
-		},
-	); err != nil {
-		t.Fatalf("delete machine: %v", err)
-	}
+	require.NoError(t, manager.DeleteMachine(ctx, executionstore.PoolMachineCleanupCandidate{
+		Machine:       machine,
+		ReasonCode:    "agent_archived_cleanup",
+		ReasonMessage: "cleaning up machine after agent archived",
+	}), "delete machine")
 	if got := providerConfigField(t, definition.rawConfig, "mode"); got != "cleanup" {
 		t.Fatalf("provider config = %s, want archived pool config", definition.rawConfig)
 	}
-	if definition.authToken != "cleanup-token" {
-		t.Fatalf("provider auth token = %q, want cleanup-token", definition.authToken)
-	}
-	if len(provider.deletedResourceIDs) != 1 || provider.deletedResourceIDs[0] != "resource-cleanup" {
-		t.Fatalf("deleted resources = %v, want resource-cleanup", provider.deletedResourceIDs)
-	}
+	require.Equal(t, "cleanup-token", definition.authToken, "provider auth token")
+	require.Len(t, provider.deletedResourceIDs, 1, "deleted resources")
+	require.Equal(t, "resource-cleanup", provider.deletedResourceIDs[0], "deleted resources")
 	installationID, err := store.Identity().GetInstallationID(ctx)
-	if err != nil {
-		t.Fatalf("get installation id: %v", err)
-	}
-	if provider.deleteInstallationID != installationID || provider.deleteMachineID != machineID {
-		t.Fatalf(
-			"deleted identity = %s/%s, want %s/%s",
-			provider.deleteInstallationID,
-			provider.deleteMachineID,
-			installationID,
-			machineID,
-		)
-	}
+	require.NoError(t, err, "get installation id")
+	require.Equal(t, installationID, provider.deleteInstallationID, "deleted identity")
+	require.Equal(t, machineID, provider.deleteMachineID, "deleted identity")
 	machine, err = store.Execution().GetMachine(ctx, orgID, machineID)
-	if err != nil {
-		t.Fatalf("get deleted machine: %v", err)
-	}
+	require.NoError(t, err, "get deleted machine")
 	if machine.LifecycleState != "deleted" || machine.DeletedAt == nil {
 		t.Fatalf("machine was not deleted after cleanup: %+v", machine)
 	}
@@ -1055,23 +713,13 @@ func TestManagerWakeMachineRetriesDatabaseAndProviderWork(t *testing.T) {
 			pool := openManagerIntegrationDB(t, ctx)
 
 			publisher := &wakeNotificationRecorder{}
-			store := storage.NewStore(
-				pool,
-				storage.WithPostCommitPublisher(publisher),
+			store := storage.NewStore(pool, storage.WithPostCommitPublisher(publisher),
 				storage.WithSecretKeyWrapper(managerIntegrationKeyWrapper(t)),
-				storage.WithMachinePoolProviders(machinePoolProviderTestResolvers{}),
-			)
+				storage.WithMachinePoolProviders(machinePoolProviderTestResolvers{}))
 			now := time.Date(2026, 6, 2, 9, 30, 0, 0, time.UTC)
 			orgID := seedManagerOrg(t, ctx, pool, "provider-wake", now)
-			providerAuthSecretID := createProviderAuthSecretForManagerTest(
-				t,
-				ctx,
-				pool,
-				store,
-				orgID,
-				"provider-wake-auth",
-				"pool-token",
-			)
+			providerAuthSecretID := createProviderAuthSecretForManagerTest(t, ctx, pool, store, orgID,
+				"provider-wake-auth", "pool-token")
 			machinePool, err := store.Execution().CreateMachinePool(
 				ctx,
 				machinePoolInputWithDefaultMachineForManagerTest(
@@ -1095,18 +743,8 @@ func TestManagerWakeMachineRetriesDatabaseAndProviderWork(t *testing.T) {
 					map[string]any{},
 				),
 			)
-			if err != nil {
-				t.Fatalf("create machine pool: %v", err)
-			}
-			machineID := insertPoolMachineForManagerTest(
-				t,
-				ctx,
-				pool,
-				machinePool,
-				"active",
-				"resource-1",
-				now,
-			)
+			require.NoError(t, err, "create machine pool")
+			machineID := insertPoolMachineForManagerTest(t, ctx, pool, machinePool, "active", "resource-1", now)
 			sandboxURL := "https://sandbox.example.test"
 			wakeErr := errors.New("provider wake failed")
 			provider := &captureProvider{wakeErrors: []error{wakeErr, wakeErr}}
@@ -1118,18 +756,12 @@ func TestManagerWakeMachineRetriesDatabaseAndProviderWork(t *testing.T) {
 			}
 
 			shouldRetry, err := manager.WakeMachine(ctx, orgID, machineID)
-			if err != nil {
-				t.Fatalf("wake non-asleep machine: %v", err)
-			}
-			if shouldRetry {
-				t.Fatal("should retry = true for offline machine")
-			}
-			if len(provider.wakeInputs) != 0 {
-				t.Fatalf("offline wake attempts = %d, want 0", len(provider.wakeInputs))
-			}
+			require.NoError(t, err, "wake non-asleep machine")
+			require.False(t, shouldRetry, "should retry = true for offline machine")
+			require.Equal(t, 0, len(provider.wakeInputs), "offline wake attempts")
 
 			tokenID := uuid.New()
-			if _, err := pool.Exec(
+			_, err = pool.Exec(
 				ctx,
 				`INSERT INTO machine_daemon_tokens(id, org_id, machine_id, name, token_hash, created_at)
 		 VALUES ($1, $2, $3, 'provider-wake', $4, $5)`,
@@ -1138,9 +770,8 @@ func TestManagerWakeMachineRetriesDatabaseAndProviderWork(t *testing.T) {
 				machineID,
 				uuid.NewString(),
 				now,
-			); err != nil {
-				t.Fatalf("insert daemon token: %v", err)
-			}
+			)
+			require.NoError(t, err, "insert daemon token")
 			registration, err := store.Execution().RegisterDaemonRuntimeWithReconciliation(
 				ctx,
 				executionstore.RegisterDaemonRuntimeInput{
@@ -1151,39 +782,24 @@ func TestManagerWakeMachineRetriesDatabaseAndProviderWork(t *testing.T) {
 					DaemonVersion:    "1.0.0",
 				},
 			)
-			if err != nil {
-				t.Fatalf("register daemon runtime: %v", err)
-			}
+			require.NoError(t, err, "register daemon runtime")
 			runtime := registration.Runtime
 			shouldRetry, err = manager.WakeMachine(ctx, orgID, machineID)
-			if err != nil {
-				t.Fatalf("wake online machine: %v", err)
-			}
-			if !shouldRetry {
-				t.Fatal("should retry = false for online machine")
-			}
-			if len(provider.wakeInputs) != 0 {
-				t.Fatalf("online wake attempts = %d, want 0", len(provider.wakeInputs))
-			}
-			if _, err := store.Execution().EndDaemonRuntime(ctx, executionstore.DaemonRuntimeAuthority{
+			require.NoError(t, err, "wake online machine")
+			require.True(t, shouldRetry, "should retry = false for online machine")
+			require.Equal(t, 0, len(provider.wakeInputs), "online wake attempts")
+			_, err = store.Execution().EndDaemonRuntime(ctx, executionstore.DaemonRuntimeAuthority{
 				OrgID:           orgID,
 				MachineID:       machineID,
 				DaemonRuntimeID: runtime.ID,
 				DaemonTokenID:   tokenID,
-			}); err != nil {
-				t.Fatalf("end daemon runtime: %v", err)
-			}
+			})
+			require.NoError(t, err, "end daemon runtime")
 
-			if _, err := pool.Exec(
-				ctx,
-				`UPDATE machines SET sandbox_url = $1, asleep_since = $2 WHERE org_id = $3 AND id = $4`,
-				sandboxURL,
-				now,
-				orgID,
-				machineID,
-			); err != nil {
-				t.Fatalf("mark machine asleep: %v", err)
-			}
+			_, err = pool.Exec(ctx,
+				`UPDATE machines SET sandbox_url = $1, asleep_since = $2 WHERE org_id = $3 AND id = $4`, sandboxURL,
+				now, orgID, machineID)
+			require.NoError(t, err, "mark machine asleep")
 			// A deferred constraint trigger rejects the claim at commit, after its UPDATE.
 			// The sequence counts aborted attempts; the audit row commits only with the claim.
 			installWakeCommitFailure(t, ctx, pool, tc.sqlstate, tc.failures)
@@ -1204,15 +820,11 @@ FROM machines WHERE id = $1`, machineID).Scan(&committed); err != nil {
 			shouldRetry, err = manager.WakeMachine(ctx, orgID, machineID)
 			var attempts, commits int
 			var wakeExpiresAt *time.Time
-			if queryErr := pool.QueryRow(ctx, `
+			require.NoError(t, pool.QueryRow(ctx, `
 SELECT (SELECT last_value FROM test_wake_attempts),
        (SELECT count(*) FROM test_committed_wakes),
        wake_attempt_expires_at
-FROM machines WHERE id = $1`, machineID).Scan(
-				&attempts, &commits, &wakeExpiresAt,
-			); queryErr != nil {
-				t.Fatalf("read wake retry effects: %v", queryErr)
-			}
+FROM machines WHERE id = $1`, machineID).Scan(&attempts, &commits, &wakeExpiresAt), "read wake retry effects")
 			if attempts != tc.attempts || publisher.count != beforeNotifications {
 				t.Fatalf("wake attempts=%d notifications=%d; want %d, unchanged",
 					attempts, publisher.count-beforeNotifications, tc.attempts)
@@ -1222,95 +834,68 @@ FROM machines WHERE id = $1`, machineID).Scan(
 				if !errors.As(err, &pgErr) || pgErr.Code != tc.sqlstate || shouldRetry {
 					t.Fatalf("failed database wake = (%t, %v), want false/SQLSTATE %s", shouldRetry, err, tc.sqlstate)
 				}
-				if commits != 0 || wakeExpiresAt != nil || len(provider.wakeInputs) != 0 {
-					t.Fatalf("failed wake leaked effects: commits=%d marker=%v provider calls=%d",
-						commits, wakeExpiresAt, len(provider.wakeInputs))
-				}
+				require.Equal(t, 0, commits, "failed wake leaked effects")
+				require.Nil(t, wakeExpiresAt, "failed wake leaked effects")
+				require.Len(t, provider.wakeInputs, 0, "failed wake leaked effects")
 				return
 			}
-			if err != nil {
-				t.Fatalf("wake machine: %v", err)
-			}
-			if commits != 1 || wakeExpiresAt == nil {
-				t.Fatalf("successful wake commits=%d marker=%v, want one committed intent", commits, wakeExpiresAt)
-			}
-			if !shouldRetry {
-				t.Fatal("should retry = false after successful wake")
-			}
-			if len(provider.wakeInputs) != machineWakeAttempts {
-				t.Fatalf("wake attempts = %d, want %d", len(provider.wakeInputs), machineWakeAttempts)
-			}
+			require.NoError(t, err, "wake machine")
+			require.Equal(t, 1, commits, "successful wake commits")
+			require.NotNil(t, wakeExpiresAt, "successful wake commits")
+			require.True(t, shouldRetry, "should retry = false after successful wake")
+			require.Equal(t, machineWakeAttempts, len(provider.wakeInputs), "wake attempts")
 			for _, input := range provider.wakeInputs {
-				if input.ProviderResourceID != "resource-1" || input.SandboxURL != sandboxURL {
-					t.Fatalf("wake input = %+v", input)
-				}
+				require.Equal(t, "resource-1", input.ProviderResourceID, "wake input = %+v", input)
+				require.Equal(t, sandboxURL, input.SandboxURL, "wake input = %+v", input)
 			}
 			shouldRetry, err = manager.WakeMachine(ctx, orgID, machineID)
-			if err != nil || !shouldRetry {
-				t.Fatalf("repeat pending wake = (%t, %v), want true/nil", shouldRetry, err)
-			}
-			if len(provider.wakeInputs) != machineWakeAttempts {
-				t.Fatalf("pending wake made another provider call: %d attempts", len(provider.wakeInputs))
-			}
+			require.NoError(t, err, "repeat pending wake")
+			require.True(t, shouldRetry, "repeat pending wake")
+			require.Equal(t, machineWakeAttempts, len(provider.wakeInputs), "pending wake made another provider call")
 			var replayExpiresAt *time.Time
-			if err := pool.QueryRow(ctx, `SELECT wake_attempt_expires_at FROM machines WHERE id = $1`,
-				machineID).Scan(&replayExpiresAt); err != nil {
-				t.Fatalf("read pending wake marker: %v", err)
-			}
-			if replayExpiresAt == nil || !replayExpiresAt.Equal(*wakeExpiresAt) {
-				t.Fatalf("pending wake changed intent from %v to %v", wakeExpiresAt, replayExpiresAt)
-			}
+			require.NoError(t, pool.QueryRow(ctx, `SELECT wake_attempt_expires_at FROM machines WHERE id = $1`,
+				machineID).Scan(&replayExpiresAt), "read pending wake marker")
+			require.NotNil(t, replayExpiresAt, "pending wake changed intent from %v", wakeExpiresAt)
+			require.True(t, replayExpiresAt.Equal(*wakeExpiresAt), "pending wake changed intent from %v", wakeExpiresAt)
 
 			runtimeProtectionEnabled := true
-			if _, err := store.Execution().UpdateMachinePool(ctx, executionstore.UpdateMachinePoolInput{
+			_, err = store.Execution().UpdateMachinePool(ctx, executionstore.UpdateMachinePoolInput{
 				OrgID:                    orgID,
 				ID:                       machinePool.ID,
 				RuntimeProtectionEnabled: &runtimeProtectionEnabled,
-			}); err != nil {
-				t.Fatalf("enable runtime protection: %v", err)
-			}
-			if _, err := pool.Exec(ctx, `
+			})
+			require.NoError(t, err, "enable runtime protection")
+			_, err = pool.Exec(ctx, `
 UPDATE machines
 SET wake_attempt_expires_at = statement_timestamp() - interval '1 millisecond'
 WHERE org_id = $1 AND id = $2
-`, orgID, machineID); err != nil {
-				t.Fatalf("expire protected wake attempt: %v", err)
-			}
+`, orgID, machineID)
+			require.NoError(t, err, "expire protected wake attempt")
 			shouldRetry, err = manager.WakeMachine(ctx, orgID, machineID)
-			if !errors.Is(err, storeerr.ErrMachineWakeUnresolved) || shouldRetry {
-				t.Fatalf("unresolved protected wake = (%t, %v), want false/unresolved", shouldRetry, err)
-			}
-			if len(provider.wakeInputs) != machineWakeAttempts {
-				t.Fatalf("unresolved protected wake made another provider call: %d attempts", len(provider.wakeInputs))
-			}
+			require.ErrorIs(t, err, storeerr.ErrMachineWakeUnresolved, "unresolved protected wake")
+			require.False(t, shouldRetry, "unresolved protected wake")
+			require.Equal(t, machineWakeAttempts, len(provider.wakeInputs),
+				"unresolved protected wake made another provider call")
 			runtimeProtectionEnabled = false
-			if _, err := store.Execution().UpdateMachinePool(ctx, executionstore.UpdateMachinePoolInput{
+			_, err = store.Execution().UpdateMachinePool(ctx, executionstore.UpdateMachinePoolInput{
 				OrgID:                    orgID,
 				ID:                       machinePool.ID,
 				RuntimeProtectionEnabled: &runtimeProtectionEnabled,
-			}); err != nil {
-				t.Fatalf("disable runtime protection: %v", err)
-			}
+			})
+			require.NoError(t, err, "disable runtime protection")
 
 			provider.wakeInputs = nil
 			provider.wakeErrors = []error{wakeErr, wakeErr, wakeErr}
-			if _, err := pool.Exec(ctx, `
+			_, err = pool.Exec(ctx, `
 UPDATE machines
 SET wake_attempt_expires_at = statement_timestamp() - interval '5 minutes'
 WHERE org_id = $1 AND id = $2
-`, orgID, machineID); err != nil {
-				t.Fatalf("expire unprotected wake intent: %v", err)
-			}
+`, orgID, machineID)
+			require.NoError(t, err, "expire unprotected wake intent")
 			shouldRetry, err = manager.WakeMachine(ctx, orgID, machineID)
-			if !errors.Is(err, wakeErr) {
-				t.Fatalf("wake error = %v, want %v", err, wakeErr)
-			}
-			if shouldRetry {
-				t.Fatal("should retry = true after failed wake")
-			}
-			if len(provider.wakeInputs) != machineWakeAttempts {
-				t.Fatalf("failed wake attempts = %d, want %d", len(provider.wakeInputs), machineWakeAttempts)
-			}
+			require.ErrorIs(t, err, wakeErr, "wake error = %v, want %v", err, wakeErr)
+			require.False(t, shouldRetry, "should retry = true after failed wake")
+			require.Equal(t, machineWakeAttempts, len(provider.wakeInputs), "failed wake attempts")
 		})
 	}
 }
@@ -1319,86 +904,30 @@ func TestManagerDeletesMachineWithoutProviderProvisionAttempt(t *testing.T) {
 	ctx := context.Background()
 	pool := openManagerIntegrationDB(t, ctx)
 
-	store := storage.NewStore(
-		pool,
-		storage.WithSecretKeyWrapper(managerIntegrationKeyWrapper(t)),
-		storage.WithMachinePoolProviders(machinePoolProviderTestResolvers{}),
-	)
+	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(managerIntegrationKeyWrapper(t)),
+		storage.WithMachinePoolProviders(machinePoolProviderTestResolvers{}))
 	now := time.Date(2026, 6, 2, 10, 30, 0, 0, time.UTC)
 	orgID := seedManagerOrg(t, ctx, pool, "unattempted-deleting-no-provider", now)
-	providerAuthSecretID := createProviderAuthSecretForManagerTest(
-		t,
-		ctx,
-		pool,
-		store,
-		orgID,
-		"unattempted-delete-provider-auth",
-		"must-not-load",
-	)
-	maxCPU, maxMemoryMB := 100, 1024*1024
-	machinePool, err := store.Execution().CreateMachinePool(ctx, machinePoolInputWithDefaultMachineForManagerTest(
-		t,
-		executionstore.CreateMachinePoolInput{
-			OrgID:                orgID,
-			Name:                 "Unattempted Deleting Pool",
-			Provider:             "capture",
-			ProviderConfig:       json.RawMessage(`{"api_token":"must-not-load"}`),
-			ProviderAuthSecretID: providerAuthSecretID,
-			MaxTotalMachines:     1,
-			MaxTotalCPU:          new(maxCPU),
-			MaxTotalMemoryMB:     new(maxMemoryMB),
-			MaxMachineCPU:        new(maxCPU),
-			MaxMachineMemoryMB:   new(maxMemoryMB),
-		},
-		1,
-		1024,
-		map[string]string{},
-		nil,
-		map[string]any{},
-	))
+	providerAuthSecretID := createProviderAuthSecretForManagerTest(t, ctx, pool, store, orgID,
+		"unattempted-delete-provider-auth", "must-not-load")
+	machinePool, err := createCleanupPoolForManagerTest(t, ctx, store, orgID, providerAuthSecretID,
+		"Unattempted Deleting Pool", `{"api_token":"must-not-load"}`, 1)
 
-	if err != nil {
-		t.Fatalf("create machine pool: %v", err)
-	}
-	machineID := insertPoolMachineForManagerTestWithFields(
-		t,
-		ctx,
-		pool,
-		machinePool,
-		"deleting",
-		"",
+	require.NoError(t, err, "create machine pool")
+	machineID := insertPoolMachineForManagerTestWithFields(t, ctx, pool, machinePool, "deleting", "",
 		executionstore.MachineProvisioningConfig{ProviderOptions: map[string]json.RawMessage{}},
-		machinePool.DefaultMachineEnv,
-		machinePool.DefaultMachineSecretEnv,
-		now,
-	)
-	if _, err := pool.Exec(
-		ctx,
-		`UPDATE machines SET provision_attempts = $3 WHERE org_id = $1 AND id = $2`,
-		orgID,
-		machineID,
-		executionstore.DefaultPoolMachineProvisionFailureLimit,
-	); err != nil {
-		t.Fatalf("seed exhausted pre-provider attempts: %v", err)
-	}
-	bindingID, grantID := seedPoolMachineCleanupBindingForManagerTest(
-		t,
-		ctx,
-		pool,
-		orgID,
-		machinePool.ID,
-		machineID,
-		now,
-	)
+		machinePool.DefaultMachineEnv, machinePool.DefaultMachineSecretEnv, now)
+	_, err = pool.Exec(ctx, `UPDATE machines SET provision_attempts = $3 WHERE org_id = $1 AND id = $2`, orgID,
+		machineID, executionstore.DefaultPoolMachineProvisionFailureLimit)
+	require.NoError(t, err, "seed exhausted pre-provider attempts")
+	bindingID, grantID := seedPoolMachineCleanupBindingForManagerTest(t, ctx, pool, orgID, machinePool.ID, machineID,
+		now)
 	machine, err := store.Execution().GetMachine(ctx, orgID, machineID)
-	if err != nil {
-		t.Fatalf("get deleting machine: %v", err)
-	}
-	if machine.ProvisionAttempts != executionstore.DefaultPoolMachineProvisionFailureLimit ||
-		machine.ProviderResourceID != "" ||
-		machine.ProviderProvisionAttemptedAt != nil {
-		t.Fatalf("seeded machine = %+v, want no provider work", machine)
-	}
+	require.NoError(t, err, "get deleting machine")
+	require.Equal(t, int32(executionstore.DefaultPoolMachineProvisionFailureLimit), machine.ProvisionAttempts,
+		"seeded machine = %+v, want no provider work", machine)
+	require.Empty(t, machine.ProviderResourceID, "seeded machine = %+v, want no provider work", machine)
+	require.Nil(t, machine.ProviderProvisionAttemptedAt, "seeded machine = %+v, want no provider work", machine)
 	provider := &captureProvider{}
 	definition := &testProviderDefinition{provider: provider}
 	manager := Manager{
@@ -1408,96 +937,44 @@ func TestManagerDeletesMachineWithoutProviderProvisionAttempt(t *testing.T) {
 		PublicAPIURL: "https://api.omnara.test/v1",
 	}
 
-	if err := manager.DeleteMachine(
-		ctx,
-		executionstore.PoolMachineCleanupCandidate{
-			Machine:       machine,
-			ReasonCode:    "machine_tool_delete",
-			ReasonMessage: "deleted by machine tool",
-		},
-	); err != nil {
-		t.Fatalf("delete machine: %v", err)
-	}
-	if len(definition.rawConfig) != 0 {
-		t.Fatalf("provider config was loaded for unattempted delete: %s", definition.rawConfig)
-	}
-	if len(provider.deletedResourceIDs) != 0 {
-		t.Fatalf("deleted resources = %v, want none", provider.deletedResourceIDs)
-	}
+	require.NoError(t, manager.DeleteMachine(ctx, executionstore.PoolMachineCleanupCandidate{
+		Machine:       machine,
+		ReasonCode:    "machine_tool_delete",
+		ReasonMessage: "deleted by machine tool",
+	}), "delete machine")
+	require.Len(t, definition.rawConfig, 0, "provider config was loaded for unattempted delete")
+	require.Len(t, provider.deletedResourceIDs, 0, "deleted resources")
 	machine, err = store.Execution().GetMachine(ctx, orgID, machineID)
-	if err != nil {
-		t.Fatalf("get deleted machine: %v", err)
-	}
+	require.NoError(t, err, "get deleted machine")
 	if machine.LifecycleState != "deleted" || machine.DeletedAt == nil {
 		t.Fatalf("machine was not deleted after cleanup: %+v", machine)
 	}
 	var bindingState string
-	if err := pool.QueryRow(
-		ctx, `SELECT state FROM agent_machine_bindings WHERE org_id = $1 AND id = $2`, orgID, bindingID,
-	).
-		Scan(&bindingState); err != nil {
-		t.Fatalf("load binding state: %v", err)
-	}
-	if bindingState != "released" {
-		t.Fatalf("binding state = %q, want released", bindingState)
-	}
+	require.NoError(t, pool.QueryRow(ctx, `SELECT state FROM agent_machine_bindings WHERE org_id = $1 AND id = $2`,
+		orgID, bindingID).
+		Scan(&bindingState), "load binding state")
+	require.Equal(t, "released", bindingState, "binding state")
 	var grantRows int
-	if err := pool.QueryRow(
-		ctx, `SELECT count(*) FROM project_machine_grants WHERE org_id = $1 AND id = $2`, orgID, grantID,
-	).
-		Scan(&grantRows); err != nil {
-		t.Fatalf("count generated grant rows: %v", err)
-	}
-	if grantRows != 0 {
-		t.Fatalf("generated grant rows after teardown = %d, want 0", grantRows)
-	}
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM project_machine_grants WHERE org_id = $1 AND id = $2`,
+		orgID, grantID).
+		Scan(&grantRows), "count generated grant rows")
+	require.Equal(t, 0, grantRows, "generated grant rows after teardown")
 }
 
 func TestManagerRetriesDeletingAttemptedMachineWithoutResource(t *testing.T) {
 	ctx := context.Background()
 	pool := openManagerIntegrationDB(t, ctx)
 
-	store := storage.NewStore(
-		pool,
-		storage.WithSecretKeyWrapper(managerIntegrationKeyWrapper(t)),
-		storage.WithMachinePoolProviders(machinePoolProviderTestResolvers{}),
-	)
+	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(managerIntegrationKeyWrapper(t)),
+		storage.WithMachinePoolProviders(machinePoolProviderTestResolvers{}))
 	now := time.Date(2026, 6, 2, 11, 0, 0, 0, time.UTC)
 	orgID := seedManagerOrg(t, ctx, pool, "attempted-deleting-missing-resource", now)
-	providerAuthSecretID := createProviderAuthSecretForManagerTest(
-		t,
-		ctx,
-		pool,
-		store,
-		orgID,
-		"attempted-delete-provider-auth",
-		"attempted-delete-token",
-	)
-	maxCPU, maxMemoryMB := 100, 1024*1024
-	machinePool, err := store.Execution().CreateMachinePool(ctx, machinePoolInputWithDefaultMachineForManagerTest(
-		t,
-		executionstore.CreateMachinePoolInput{
-			OrgID:                orgID,
-			Name:                 "Attempted Cleanup Pool",
-			Provider:             "capture",
-			ProviderConfig:       json.RawMessage(`{}`),
-			ProviderAuthSecretID: providerAuthSecretID,
-			MaxTotalMachines:     1,
-			MaxTotalCPU:          new(maxCPU),
-			MaxTotalMemoryMB:     new(maxMemoryMB),
-			MaxMachineCPU:        new(maxCPU),
-			MaxMachineMemoryMB:   new(maxMemoryMB),
-		},
-		1,
-		1024,
-		map[string]string{},
-		nil,
-		map[string]any{},
-	))
+	providerAuthSecretID := createProviderAuthSecretForManagerTest(t, ctx, pool, store, orgID,
+		"attempted-delete-provider-auth", "attempted-delete-token")
+	machinePool, err := createCleanupPoolForManagerTest(t, ctx, store, orgID, providerAuthSecretID,
+		"Attempted Cleanup Pool", `{}`, 1)
 
-	if err != nil {
-		t.Fatalf("create machine pool: %v", err)
-	}
+	require.NoError(t, err, "create machine pool")
 	machineID := insertPoolMachineForManagerTest(t, ctx, pool, machinePool, "deleting", "", now)
 	if _, err := pool.Exec(
 		ctx,
@@ -1509,9 +986,7 @@ func TestManagerRetriesDeletingAttemptedMachineWithoutResource(t *testing.T) {
 		t.Fatalf("mark machine provider not configured: %v", err)
 	}
 	machine, err := store.Execution().GetMachine(ctx, orgID, machineID)
-	if err != nil {
-		t.Fatalf("get machine: %v", err)
-	}
+	require.NoError(t, err, "get machine")
 	provider := &captureProvider{}
 	definition := &testProviderDefinition{provider: provider}
 	manager := Manager{
@@ -1521,89 +996,40 @@ func TestManagerRetriesDeletingAttemptedMachineWithoutResource(t *testing.T) {
 		PublicAPIURL: "https://api.omnara.test/v1",
 	}
 
-	if err := manager.DeleteMachine(
-		ctx,
-		executionstore.PoolMachineCleanupCandidate{
-			Machine:       machine,
-			ReasonCode:    "machine_tool_delete",
-			ReasonMessage: "deleted by machine tool",
-		},
-	); err == nil {
-		t.Fatal("expected delete machine to retry missing provider resource")
-	}
+	require.Error(t, manager.DeleteMachine(ctx, executionstore.PoolMachineCleanupCandidate{
+		Machine:       machine,
+		ReasonCode:    "machine_tool_delete",
+		ReasonMessage: "deleted by machine tool",
+	}), "expected delete machine to retry missing provider resource")
 	installationID, err := store.Identity().GetInstallationID(ctx)
-	if err != nil {
-		t.Fatalf("get installation id: %v", err)
-	}
-	if provider.inspectInstallationID != installationID || provider.inspectMachineID != machineID {
-		t.Fatalf(
-			"inspected identity = %s/%s, want %s/%s",
-			provider.inspectInstallationID,
-			provider.inspectMachineID,
-			installationID,
-			machineID,
-		)
-	}
+	require.NoError(t, err, "get installation id")
+	require.Equal(t, installationID, provider.inspectInstallationID, "inspected identity")
+	require.Equal(t, machineID, provider.inspectMachineID, "inspected identity")
 	machine, err = store.Execution().GetMachine(ctx, orgID, machineID)
-	if err != nil {
-		t.Fatalf("get delete failed machine: %v", err)
-	}
+	require.NoError(t, err, "get delete failed machine")
 	if machine.LifecycleState != "delete_failed" || machine.LifecycleReasonCode != "provider_resource_not_found" ||
 		machine.DeleteAttempts != 1 {
 		t.Fatalf("machine did not enter provider missing-resource retry: %+v", machine)
 	}
-	if len(provider.deletedResourceIDs) != 0 {
-		t.Fatalf("deleted resources = %v, want none", provider.deletedResourceIDs)
-	}
+	require.Len(t, provider.deletedResourceIDs, 0, "deleted resources")
 }
 
 func TestManagerFinalizesStaleMissingProviderResource(t *testing.T) {
 	ctx := context.Background()
 	pool := openManagerIntegrationDB(t, ctx)
 
-	store := storage.NewStore(
-		pool,
-		storage.WithSecretKeyWrapper(managerIntegrationKeyWrapper(t)),
-		storage.WithMachinePoolProviders(machinePoolProviderTestResolvers{}),
-	)
+	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(managerIntegrationKeyWrapper(t)),
+		storage.WithMachinePoolProviders(machinePoolProviderTestResolvers{}))
 	now := time.Date(2026, 6, 2, 11, 30, 0, 0, time.UTC)
 	orgID := seedManagerOrg(t, ctx, pool, "stale-missing-provider-resource", now)
-	providerAuthSecretID := createProviderAuthSecretForManagerTest(
-		t,
-		ctx,
-		pool,
-		store,
-		orgID,
-		"stale-missing-provider-auth",
-		"stale-missing-token",
-	)
-	maxCPU, maxMemoryMB := 100, 1024*1024
-	machinePool, err := store.Execution().CreateMachinePool(ctx, machinePoolInputWithDefaultMachineForManagerTest(
-		t,
-		executionstore.CreateMachinePoolInput{
-			OrgID:                orgID,
-			Name:                 "Stale Missing Provider Resource Pool",
-			Provider:             "capture",
-			ProviderConfig:       json.RawMessage(`{}`),
-			ProviderAuthSecretID: providerAuthSecretID,
-			MaxTotalMachines:     1,
-			MaxTotalCPU:          new(maxCPU),
-			MaxTotalMemoryMB:     new(maxMemoryMB),
-			MaxMachineCPU:        new(maxCPU),
-			MaxMachineMemoryMB:   new(maxMemoryMB),
-		},
-		1,
-		1024,
-		map[string]string{},
-		nil,
-		map[string]any{},
-	))
+	providerAuthSecretID := createProviderAuthSecretForManagerTest(t, ctx, pool, store, orgID,
+		"stale-missing-provider-auth", "stale-missing-token")
+	machinePool, err := createCleanupPoolForManagerTest(t, ctx, store, orgID, providerAuthSecretID,
+		"Stale Missing Provider Resource Pool", `{}`, 1)
 
-	if err != nil {
-		t.Fatalf("create machine pool: %v", err)
-	}
+	require.NoError(t, err, "create machine pool")
 	machineID := insertPoolMachineForManagerTest(t, ctx, pool, machinePool, "deleting", "", now)
-	if _, err := pool.Exec(
+	_, err = pool.Exec(
 		ctx,
 		`UPDATE machines
 		 SET lifecycle_state = 'delete_failed',
@@ -1617,13 +1043,10 @@ func TestManagerFinalizesStaleMissingProviderResource(t *testing.T) {
 		 WHERE org_id = $1 AND id = $2`,
 		orgID,
 		machineID,
-	); err != nil {
-		t.Fatalf("mark stale missing provider resource: %v", err)
-	}
+	)
+	require.NoError(t, err, "mark stale missing provider resource")
 	machine, err := store.Execution().GetMachine(ctx, orgID, machineID)
-	if err != nil {
-		t.Fatalf("get stale delete failed machine: %v", err)
-	}
+	require.NoError(t, err, "get stale delete failed machine")
 	provider := &captureProvider{}
 	definition := &testProviderDefinition{provider: provider}
 	manager := Manager{
@@ -1633,74 +1056,34 @@ func TestManagerFinalizesStaleMissingProviderResource(t *testing.T) {
 		PublicAPIURL: "https://api.omnara.test/v1",
 	}
 
-	if err := manager.DeleteMachine(
-		ctx,
-		executionstore.PoolMachineCleanupCandidate{
-			Machine:       machine,
-			ReasonCode:    machine.LifecycleReasonCode,
-			ReasonMessage: machine.LifecycleReasonMessage,
-		},
-	); err != nil {
-		t.Fatalf("delete stale missing provider resource: %v", err)
-	}
+	require.NoError(t, manager.DeleteMachine(ctx, executionstore.PoolMachineCleanupCandidate{
+		Machine:       machine,
+		ReasonCode:    machine.LifecycleReasonCode,
+		ReasonMessage: machine.LifecycleReasonMessage,
+	}), "delete stale missing provider resource")
 	machine, err = store.Execution().GetMachine(ctx, orgID, machineID)
-	if err != nil {
-		t.Fatalf("get finalized machine: %v", err)
-	}
+	require.NoError(t, err, "get finalized machine")
 	if machine.LifecycleState != "deleted" || machine.DeletedAt == nil {
 		t.Fatalf("machine was not finalized after stale missing provider resource: %+v", machine)
 	}
-	if len(provider.deletedResourceIDs) != 0 {
-		t.Fatalf("deleted resources = %v, want none", provider.deletedResourceIDs)
-	}
+	require.Len(t, provider.deletedResourceIDs, 0, "deleted resources")
 }
 
 func TestManagerAbandonsUnreachableTenantProviderResource(t *testing.T) {
 	ctx := context.Background()
 	pool := openManagerIntegrationDB(t, ctx)
 
-	store := storage.NewStore(
-		pool,
-		storage.WithSecretKeyWrapper(managerIntegrationKeyWrapper(t)),
-		storage.WithMachinePoolProviders(machinePoolProviderTestResolvers{}),
-	)
+	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(managerIntegrationKeyWrapper(t)),
+		storage.WithMachinePoolProviders(machinePoolProviderTestResolvers{}))
 	now := time.Date(2026, 6, 2, 11, 30, 0, 0, time.UTC)
 	orgID := seedManagerOrg(t, ctx, pool, "abandon-provider-resource", now)
-	providerAuthSecretID := createProviderAuthSecretForManagerTest(
-		t,
-		ctx,
-		pool,
-		store,
-		orgID,
-		"abandon-provider-auth",
-		"abandon-token",
-	)
-	maxCPU, maxMemoryMB := 100, 1024*1024
-	tenantPool, err := store.Execution().CreateMachinePool(ctx, machinePoolInputWithDefaultMachineForManagerTest(
-		t,
-		executionstore.CreateMachinePoolInput{
-			OrgID:                orgID,
-			Name:                 "Tenant Pool",
-			Provider:             "capture",
-			ProviderConfig:       json.RawMessage(`{}`),
-			ProviderAuthSecretID: providerAuthSecretID,
-			MaxTotalMachines:     3,
-			MaxTotalCPU:          new(maxCPU),
-			MaxTotalMemoryMB:     new(maxMemoryMB),
-			MaxMachineCPU:        new(maxCPU),
-			MaxMachineMemoryMB:   new(maxMemoryMB),
-		},
-		1,
-		1024,
-		map[string]string{},
-		nil,
-		map[string]any{},
-	))
-	if err != nil {
-		t.Fatalf("create tenant machine pool: %v", err)
-	}
+	providerAuthSecretID := createProviderAuthSecretForManagerTest(t, ctx, pool, store, orgID, "abandon-provider-auth",
+		"abandon-token")
+	tenantPool, err := createCleanupPoolForManagerTest(t, ctx, store, orgID, providerAuthSecretID, "Tenant Pool",
+		`{}`, 3)
+	require.NoError(t, err, "create tenant machine pool")
 	var clusterPoolID uuid.UUID
-	if err := pool.QueryRow(
+	require.NoError(t, pool.QueryRow(
 		ctx,
 		`INSERT INTO machine_pools (
 		   org_id, name, management_kind, provider, provider_auth_env_var,
@@ -1710,13 +1093,9 @@ func TestManagerAbandonsUnreachableTenantProviderResource(t *testing.T) {
 		 RETURNING id`,
 		orgID,
 		now,
-	).Scan(&clusterPoolID); err != nil {
-		t.Fatalf("insert cluster machine pool: %v", err)
-	}
+	).Scan(&clusterPoolID), "insert cluster machine pool")
 	clusterPool, err := store.Execution().GetMachinePool(ctx, orgID, clusterPoolID)
-	if err != nil {
-		t.Fatalf("get cluster machine pool: %v", err)
-	}
+	require.NoError(t, err, "get cluster machine pool")
 	t.Setenv("OMNARA_TEST_CAPTURE_TOKEN", "cluster-token")
 
 	for _, test := range []struct {
@@ -1750,7 +1129,7 @@ func TestManagerAbandonsUnreachableTenantProviderResource(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			machineID := insertPoolMachineForManagerTest(t, ctx, pool, test.machinePool, "deleting", "", now)
-			if _, err := pool.Exec(
+			_, err := pool.Exec(
 				ctx,
 				`UPDATE machines
 				 SET lifecycle_state = 'delete_failed',
@@ -1765,13 +1144,10 @@ func TestManagerAbandonsUnreachableTenantProviderResource(t *testing.T) {
 				orgID,
 				machineID,
 				test.deleteAttempts,
-			); err != nil {
-				t.Fatalf("mark machine delete failed: %v", err)
-			}
+			)
+			require.NoError(t, err, "mark machine delete failed")
 			machine, err := store.Execution().GetMachine(ctx, orgID, machineID)
-			if err != nil {
-				t.Fatalf("get delete failed machine: %v", err)
-			}
+			require.NoError(t, err, "get delete failed machine")
 			manager := Manager{
 				Execution: store.Execution(),
 				Identity:  store.Identity(),
@@ -1781,32 +1157,17 @@ func TestManagerAbandonsUnreachableTenantProviderResource(t *testing.T) {
 				PublicAPIURL: "https://api.omnara.test/v1",
 			}
 
-			if err := manager.DeleteMachine(
-				ctx,
-				executionstore.PoolMachineCleanupCandidate{
-					Machine:       machine,
-					ReasonCode:    machine.LifecycleReasonCode,
-					ReasonMessage: machine.LifecycleReasonMessage,
-				},
-			); err == nil {
-				t.Fatal("expected delete machine to report the provider error")
-			}
+			require.Error(t, manager.DeleteMachine(ctx, executionstore.PoolMachineCleanupCandidate{
+				Machine:       machine,
+				ReasonCode:    machine.LifecycleReasonCode,
+				ReasonMessage: machine.LifecycleReasonMessage,
+			}), "expected delete machine to report the provider error")
 			machine, err = store.Execution().GetMachine(ctx, orgID, machineID)
-			if err != nil {
-				t.Fatalf("get machine: %v", err)
-			}
-			if string(machine.LifecycleState) != test.wantState ||
-				machine.LifecycleReasonCode != test.wantReasonCode ||
-				machine.LifecycleReasonMessage != "provider API returned HTTP 401" {
-				t.Fatalf(
-					"lifecycle = %q %q %q, want %q %q with the provider error",
-					machine.LifecycleState,
-					machine.LifecycleReasonCode,
-					machine.LifecycleReasonMessage,
-					test.wantState,
-					test.wantReasonCode,
-				)
-			}
+			require.NoError(t, err, "get machine")
+			require.Equal(t, test.wantState, string(machine.LifecycleState), "lifecycle = %q", machine.LifecycleState)
+			require.Equal(t, test.wantReasonCode, machine.LifecycleReasonCode, "lifecycle = %q", machine.LifecycleState)
+			require.Equal(t, "provider API returned HTTP 401", machine.LifecycleReasonMessage, "lifecycle = %q",
+				machine.LifecycleState)
 		})
 	}
 }
@@ -1815,61 +1176,21 @@ func TestManagerReconcilesDeletingMachineWithProviderResource(t *testing.T) {
 	ctx := context.Background()
 	pool := openManagerIntegrationDB(t, ctx)
 
-	store := storage.NewStore(
-		pool,
-		storage.WithSecretKeyWrapper(managerIntegrationKeyWrapper(t)),
-		storage.WithMachinePoolProviders(machinePoolProviderTestResolvers{}),
-	)
+	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(managerIntegrationKeyWrapper(t)),
+		storage.WithMachinePoolProviders(machinePoolProviderTestResolvers{}))
 	now := time.Date(2026, 6, 2, 12, 0, 0, 0, time.UTC)
 	orgID := seedManagerOrg(t, ctx, pool, "deleting-provider-resource", now)
-	providerAuthSecretID := createProviderAuthSecretForManagerTest(
-		t,
-		ctx,
-		pool,
-		store,
-		orgID,
-		"deleting-resource-provider-auth",
-		"deleting-resource-token",
-	)
-	maxCPU, maxMemoryMB := 100, 1024*1024
-	machinePool, err := store.Execution().CreateMachinePool(ctx, machinePoolInputWithDefaultMachineForManagerTest(
-		t,
-		executionstore.CreateMachinePoolInput{
-			OrgID:                orgID,
-			Name:                 "Deleting Resource Pool",
-			Provider:             "capture",
-			ProviderConfig:       json.RawMessage(`{"api_token":"deleting-token"}`),
-			ProviderAuthSecretID: providerAuthSecretID,
-			MaxTotalMachines:     1,
-			MaxTotalCPU:          new(maxCPU),
-			MaxTotalMemoryMB:     new(maxMemoryMB),
-			MaxMachineCPU:        new(maxCPU),
-			MaxMachineMemoryMB:   new(maxMemoryMB),
-		},
-		1,
-		1024,
-		map[string]string{},
-		nil,
-		map[string]any{},
-	))
+	providerAuthSecretID := createProviderAuthSecretForManagerTest(t, ctx, pool, store, orgID,
+		"deleting-resource-provider-auth", "deleting-resource-token")
+	machinePool, err := createCleanupPoolForManagerTest(t, ctx, store, orgID, providerAuthSecretID,
+		"Deleting Resource Pool", `{"api_token":"deleting-token"}`, 1)
 
-	if err != nil {
-		t.Fatalf("create machine pool: %v", err)
-	}
+	require.NoError(t, err, "create machine pool")
 	machineID := insertPoolMachineForManagerTest(t, ctx, pool, machinePool, "deleting", "resource-deleting", now)
-	bindingID, grantID := seedPoolMachineCleanupBindingForManagerTest(
-		t,
-		ctx,
-		pool,
-		orgID,
-		machinePool.ID,
-		machineID,
-		now,
-	)
+	bindingID, grantID := seedPoolMachineCleanupBindingForManagerTest(t, ctx, pool, orgID, machinePool.ID, machineID,
+		now)
 	machine, err := store.Execution().GetMachine(ctx, orgID, machineID)
-	if err != nil {
-		t.Fatalf("get deleting machine: %v", err)
-	}
+	require.NoError(t, err, "get deleting machine")
 	if machine.LifecycleState != "deleting" || machine.ProviderResourceID != "resource-deleting" {
 		t.Fatalf("seeded machine = %+v, want deleting with provider resource", machine)
 	}
@@ -1883,74 +1204,44 @@ func TestManagerReconcilesDeletingMachineWithProviderResource(t *testing.T) {
 	}
 
 	reconciled, err := manager.ReconcileCleanup(ctx, 10)
-	if err != nil {
-		t.Fatalf("reconcile cleanup: %v", err)
-	}
-	if reconciled != 1 {
-		t.Fatalf("reconciled cleanup count = %d, want 1", reconciled)
-	}
+	require.NoError(t, err, "reconcile cleanup")
+	require.Equal(t, 1, reconciled, "reconciled cleanup count")
 	if got := providerConfigField(t, definition.rawConfig, "api_token"); got != "deleting-token" {
 		t.Fatalf("provider config = %s, want deleting pool config", definition.rawConfig)
 	}
-	if len(provider.deletedResourceIDs) != 1 || provider.deletedResourceIDs[0] != "resource-deleting" {
-		t.Fatalf("deleted resources = %v, want resource-deleting", provider.deletedResourceIDs)
-	}
+	require.Len(t, provider.deletedResourceIDs, 1, "deleted resources")
+	require.Equal(t, "resource-deleting", provider.deletedResourceIDs[0], "deleted resources")
 	machine, err = store.Execution().GetMachine(ctx, orgID, machineID)
-	if err != nil {
-		t.Fatalf("get deleted machine: %v", err)
-	}
+	require.NoError(t, err, "get deleted machine")
 	if machine.LifecycleState != "deleted" || machine.DeletedAt == nil {
 		t.Fatalf("machine was not deleted after reconcile cleanup: %+v", machine)
 	}
 	var bindingState string
-	if err := pool.QueryRow(
-		ctx, `SELECT state FROM agent_machine_bindings WHERE org_id = $1 AND id = $2`, orgID, bindingID,
-	).
-		Scan(&bindingState); err != nil {
-		t.Fatalf("load binding state: %v", err)
-	}
-	if bindingState != "released" {
-		t.Fatalf("binding state = %q, want released", bindingState)
-	}
+	require.NoError(t, pool.QueryRow(ctx, `SELECT state FROM agent_machine_bindings WHERE org_id = $1 AND id = $2`,
+		orgID, bindingID).
+		Scan(&bindingState), "load binding state")
+	require.Equal(t, "released", bindingState, "binding state")
 	var grantRows int
-	if err := pool.QueryRow(
-		ctx, `SELECT count(*) FROM project_machine_grants WHERE org_id = $1 AND id = $2`, orgID, grantID,
-	).
-		Scan(&grantRows); err != nil {
-		t.Fatalf("count generated grant rows: %v", err)
-	}
-	if grantRows != 0 {
-		t.Fatalf("generated grant rows after teardown = %d, want 0", grantRows)
-	}
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM project_machine_grants WHERE org_id = $1 AND id = $2`,
+		orgID, grantID).
+		Scan(&grantRows), "count generated grant rows")
+	require.Equal(t, 0, grantRows, "generated grant rows after teardown")
 }
 
 func TestManagerDeletesManagedWorkDeniedMachine(t *testing.T) {
 	ctx := context.Background()
 	pool := openManagerIntegrationDB(t, ctx)
-	store := storage.NewStore(
-		pool,
-		storage.WithSecretKeyWrapper(managerIntegrationKeyWrapper(t)),
-		storage.WithMachinePoolProviders(machinePoolProviderTestResolvers{}),
-	)
+	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(managerIntegrationKeyWrapper(t)),
+		storage.WithMachinePoolProviders(machinePoolProviderTestResolvers{}))
 	now := time.Date(2026, 10, 21, 9, 0, 0, 0, time.UTC)
 	orgID := seedManagerOrg(t, ctx, pool, "managed-work-denied", now)
-	projectID, _ := seedManagerProjectActor(
-		t,
-		ctx,
-		pool,
-		store,
-		orgID,
-		"managed-work-denied-project",
-		"managed-work-denied@example.com",
-		now,
-	)
+	projectID, _ := seedManagerProjectActor(t, ctx, pool, store, orgID, "managed-work-denied-project",
+		"managed-work-denied@example.com", now)
 	t.Setenv("TEST_MANAGED_WORK_DENIED_TOKEN", "pool-token")
 	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin default pool provisioning: %v", err)
-	}
+	require.NoError(t, err, "begin default pool provisioning")
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := store.Execution().ProvisionOrganizationDefaultsTx(
+	require.NoError(t, store.Execution().ProvisionOrganizationDefaultsTx(
 		ctx,
 		tx,
 		orgID,
@@ -1968,33 +1259,24 @@ func TestManagerDeletesManagedWorkDeniedMachine(t *testing.T) {
 			MaxMachineCPU:                 new(1),
 			MaxMachineMemoryMB:            new(1024),
 		}},
-	); err != nil {
-		t.Fatalf("provision default pool: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit default pool provisioning: %v", err)
-	}
+	), "provision default pool")
+	require.NoError(t, tx.Commit(ctx), "commit default pool provisioning")
 	var machinePoolID uuid.UUID
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 SELECT id
 FROM machine_pools
 WHERE org_id = $1 AND name = 'Managed Work Denied Pool' AND deleted_at IS NULL
-`, orgID).Scan(&machinePoolID); err != nil {
-		t.Fatalf("load default pool id: %v", err)
-	}
+`, orgID).Scan(&machinePoolID), "load default pool id")
 	machinePool, err := store.Execution().GetMachinePool(ctx, orgID, machinePoolID)
-	if err != nil {
-		t.Fatalf("load default pool: %v", err)
-	}
+	require.NoError(t, err, "load default pool")
 	machineID := insertPoolMachineForManagerTest(t, ctx, pool, machinePool, "active", "resource-denied", now)
-	if _, err := pool.Exec(ctx, `
+	_, err = pool.Exec(ctx, `
 INSERT INTO org_managed_work_admission(
     org_id, new_managed_work_allowed, admission_changed_at, delete_machines_after_minutes
 )
 VALUES ($1, false, statement_timestamp() - interval '2 hours', 60)
-`, orgID); err != nil {
-		t.Fatalf("deny managed work: %v", err)
-	}
+`, orgID)
+	require.NoError(t, err, "deny managed work")
 	provider := &captureProvider{}
 	manager := Manager{
 		Execution:    store.Execution(),
@@ -2003,45 +1285,28 @@ VALUES ($1, false, statement_timestamp() - interval '2 hours', 60)
 		PublicAPIURL: "https://api.omnara.test/v1",
 	}
 
-	candidates, err := manager.ReconcileManagedWorkDeniedDeletion(
-		ctx,
-		slog.New(slog.NewTextHandler(io.Discard, nil)),
-		10,
-	)
-	if err != nil || candidates != 1 {
-		t.Fatalf("reconcile managed work denied deletion = (%d, %v), want (1, nil)", candidates, err)
-	}
+	candidates, err := manager.ReconcileManagedWorkDeniedDeletion(ctx, slog.New(slog.NewTextHandler(io.Discard, nil)),
+		10)
+	require.NoError(t, err, "reconcile managed work denied deletion")
+	require.Equal(t, 1, candidates, "reconcile managed work denied deletion")
 	machine, err := store.Execution().GetMachine(ctx, orgID, machineID)
-	if err != nil {
-		t.Fatalf("get marked machine: %v", err)
-	}
+	require.NoError(t, err, "get marked machine")
 	if machine.LifecycleState != "deleting" || machine.LifecycleReasonCode != "managed_work_admission_denied" {
 		t.Fatalf("marked machine = %+v, want deleting/managed_work_admission_denied", machine)
 	}
-	if _, err := manager.ReconcileCleanup(ctx, 10); err != nil {
-		t.Fatalf("reconcile cleanup: %v", err)
-	}
-	if len(provider.deletedResourceIDs) != 1 || provider.deletedResourceIDs[0] != "resource-denied" {
-		t.Fatalf("deleted resources = %v, want resource-denied", provider.deletedResourceIDs)
-	}
+	_, err = manager.ReconcileCleanup(ctx, 10)
+	require.NoError(t, err, "reconcile cleanup")
+	require.Len(t, provider.deletedResourceIDs, 1, "deleted resources")
+	require.Equal(t, "resource-denied", provider.deletedResourceIDs[0], "deleted resources")
 	machine, err = store.Execution().GetMachine(ctx, orgID, machineID)
-	if err != nil {
-		t.Fatalf("get deleted machine: %v", err)
-	}
+	require.NoError(t, err, "get deleted machine")
 	if machine.LifecycleState != "deleted" || machine.DeletedAt == nil {
 		t.Fatalf("machine was not deleted after reconcile cleanup: %+v", machine)
 	}
 	var deleteReasonCode string
-	if err := pool.QueryRow(
-		ctx,
-		`SELECT delete_reason_code FROM machines WHERE id = $1`,
-		machineID,
-	).Scan(&deleteReasonCode); err != nil {
-		t.Fatalf("load delete reason: %v", err)
-	}
-	if deleteReasonCode != "managed_work_admission_denied" {
-		t.Fatalf("delete reason = %q, want managed_work_admission_denied", deleteReasonCode)
-	}
+	require.NoError(t, pool.QueryRow(ctx, `SELECT delete_reason_code FROM machines WHERE id = $1`,
+		machineID).Scan(&deleteReasonCode), "load delete reason")
+	require.Equal(t, "managed_work_admission_denied", deleteReasonCode, "delete reason")
 }
 
 func openManagerIntegrationDB(t *testing.T, ctx context.Context) *pgxpool.Pool {
@@ -2058,16 +1323,10 @@ func seedManagerOrg(
 ) uuid.UUID {
 	t.Helper()
 	orgID := uuid.NewSHA1(uuid.NameSpaceOID, []byte("omnara-machinepool-integration:"+seed))
-	if _, err := pool.Exec(
-		ctx,
-		`INSERT INTO orgs(id, name, idempotency_key, created_at, updated_at) VALUES ($1, $2, $3, $4, $4)`,
-		orgID,
-		seed,
-		"idem-"+seed,
-		now,
-	); err != nil {
-		t.Fatalf("seed org: %v", err)
-	}
+	_, err := pool.Exec(ctx,
+		`INSERT INTO orgs(id, name, idempotency_key, created_at, updated_at) VALUES ($1, $2, $3, $4, $4)`, orgID, seed,
+		"idem-"+seed, now)
+	require.NoError(t, err, "seed org")
 	return orgID
 }
 
@@ -2082,7 +1341,7 @@ func seedManagerProjectActor(
 ) (uuid.UUID, uuid.UUID) {
 	t.Helper()
 	projectID := uuid.NewSHA1(uuid.NameSpaceOID, []byte("omnara-machinepool-integration:"+seed))
-	if _, err := pool.Exec(
+	_, err := pool.Exec(
 		ctx,
 		`INSERT INTO projects(id, org_id, name, idempotency_key, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $5)`,
 		projectID,
@@ -2090,39 +1349,25 @@ func seedManagerProjectActor(
 		seed,
 		"idem-"+seed,
 		now,
-	); err != nil {
-		t.Fatalf("seed project: %v", err)
-	}
-	actor, err := storagetest.CreateVerifiedUser(
-		ctx, pool, storagetest.CreateVerifiedUserInput{Email: email, DisplayName: seed},
 	)
-	if err != nil {
-		t.Fatalf("create actor: %v", err)
-	}
-	if _, err := store.Identity().AddOrgMembership(
-		ctx,
-		identitystore.AddOrgMembershipInput{OrgID: orgID, UserID: actor.ID, Role: "admin"},
-	); err != nil {
-		t.Fatalf("add actor org membership: %v", err)
-	}
-	if _, err := store.Identity().AddProjectMembership(
-		ctx,
-		identitystore.AddProjectMembershipInput{OrgID: orgID, ProjectID: projectID, UserID: actor.ID, Role: "admin"},
-	); err != nil {
-		t.Fatalf("add actor project membership: %v", err)
-	}
+	require.NoError(t, err, "seed project")
+	actor, err := storagetest.CreateVerifiedUser(ctx, pool,
+		storagetest.CreateVerifiedUserInput{Email: email, DisplayName: seed})
+	require.NoError(t, err, "create actor")
+	_, err = store.Identity().AddOrgMembership(ctx,
+		identitystore.AddOrgMembershipInput{OrgID: orgID, UserID: actor.ID, Role: "admin"})
+	require.NoError(t, err, "add actor org membership")
+	_, err = store.Identity().AddProjectMembership(ctx,
+		identitystore.AddProjectMembershipInput{OrgID: orgID, ProjectID: projectID, UserID: actor.ID, Role: "admin"})
+	require.NoError(t, err, "add actor project membership")
 	return projectID, actor.ID
 }
 
 func managerIntegrationKeyWrapper(t *testing.T) secrets.KeyWrapper {
 	t.Helper()
-	keyWrapper, err := secrets.NewLocalKeyWrapper(
-		"machine-pool-provider-test-key",
-		map[string][]byte{"machine-pool-provider-test-key": []byte("0123456789abcdef0123456789abcdef")},
-	)
-	if err != nil {
-		t.Fatalf("create key wrapper: %v", err)
-	}
+	keyWrapper, err := secrets.NewLocalKeyWrapper("machine-pool-provider-test-key",
+		map[string][]byte{"machine-pool-provider-test-key": []byte("0123456789abcdef0123456789abcdef")})
+	require.NoError(t, err, "create key wrapper")
 	return keyWrapper
 }
 
@@ -2135,18 +1380,12 @@ func createProviderAuthSecretForManagerTest(
 	name, value string,
 ) uuid.UUID {
 	t.Helper()
-	user, err := storagetest.CreateVerifiedUser(
-		ctx, pool, storagetest.CreateVerifiedUserInput{Email: name + "@example.com", DisplayName: name},
-	)
-	if err != nil {
-		t.Fatalf("create provider auth user: %v", err)
-	}
-	if _, err := store.Identity().AddOrgMembership(
-		ctx,
-		identitystore.AddOrgMembershipInput{OrgID: orgID, UserID: user.ID, Role: "admin"},
-	); err != nil {
-		t.Fatalf("add provider auth user org membership: %v", err)
-	}
+	user, err := storagetest.CreateVerifiedUser(ctx, pool,
+		storagetest.CreateVerifiedUserInput{Email: name + "@example.com", DisplayName: name})
+	require.NoError(t, err, "create provider auth user")
+	_, err = store.Identity().AddOrgMembership(ctx,
+		identitystore.AddOrgMembershipInput{OrgID: orgID, UserID: user.ID, Role: "admin"})
+	require.NoError(t, err, "add provider auth user org membership")
 	secret, _, err := store.Secrets().CreateSecret(ctx, secretstore.CreateSecretInput{
 		OrgID:     orgID,
 		OwnerKind: secretstore.SecretOwnerOrg,
@@ -2154,9 +1393,7 @@ func createProviderAuthSecretForManagerTest(
 		Material:  secrets.GenericMaterial{Value: value},
 		Actor:     managerUserPrincipal(user.ID),
 	})
-	if err != nil {
-		t.Fatalf("create provider auth secret: %v", err)
-	}
+	require.NoError(t, err, "create provider auth secret")
 	return secret.ID
 }
 
@@ -2169,18 +1406,9 @@ func insertPoolMachineForManagerTest(
 	now time.Time,
 ) uuid.UUID {
 	t.Helper()
-	return insertPoolMachineForManagerTestWithFields(
-		t,
-		ctx,
-		pool,
-		machinePool,
-		lifecycleState,
-		providerResourceID,
-		defaultMachineProvisioningForManagerTest(t, machinePool),
-		machinePool.DefaultMachineEnv,
-		machinePool.DefaultMachineSecretEnv,
-		now,
-	)
+	return insertPoolMachineForManagerTestWithFields(t, ctx, pool, machinePool, lifecycleState, providerResourceID,
+		defaultMachineProvisioningForManagerTest(t, machinePool), machinePool.DefaultMachineEnv,
+		machinePool.DefaultMachineSecretEnv, now)
 }
 
 func machinePoolInputWithDefaultMachineForManagerTest(
@@ -2234,12 +1462,8 @@ func makePoolMachineReadyForManagerReconcile(
 		orgID,
 		machineID,
 	)
-	if err != nil {
-		t.Fatalf("make pool machine ready for reconcile: %v", err)
-	}
-	if tag.RowsAffected() != 1 {
-		t.Fatalf("make pool machine ready for reconcile affected %d rows, want 1", tag.RowsAffected())
-	}
+	require.NoError(t, err, "make pool machine ready for reconcile")
+	require.Equal(t, int64(1), tag.RowsAffected(), "make pool machine ready for reconcile affected")
 }
 
 func defaultMachineProvisioningForManagerTest(
@@ -2247,14 +1471,9 @@ func defaultMachineProvisioningForManagerTest(
 	machinePool executionstore.MachinePoolRecord,
 ) executionstore.MachineProvisioningConfig {
 	t.Helper()
-	defaultMachineProvisioning, err := executionstore.MachineProvisioningFromDefaults(
-		machinePool.DefaultMachineCPU,
-		machinePool.DefaultMachineMemoryMB,
-		machinePool.DefaultMachineProviderOptions,
-	)
-	if err != nil {
-		t.Fatalf("default machine provisioning: %v", err)
-	}
+	defaultMachineProvisioning, err := executionstore.MachineProvisioningFromDefaults(machinePool.DefaultMachineCPU,
+		machinePool.DefaultMachineMemoryMB, machinePool.DefaultMachineProviderOptions)
+	require.NoError(t, err, "default machine provisioning")
 	return defaultMachineProvisioning
 }
 
@@ -2270,7 +1489,7 @@ func insertPoolMachineForManagerTestWithFields(
 ) uuid.UUID {
 	t.Helper()
 	var machineID uuid.UUID
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 			INSERT INTO machines(
 				org_id, machine_pool_id, source_kind, display_name, provider, lifecycle_state,
 				lifecycle_changed_at, provider_resource_id, provider_provision_attempted_at,
@@ -2302,9 +1521,7 @@ func insertPoolMachineForManagerTestWithFields(
 		secretEnv,
 		rawJSONForManagerTest(t, machineProvisioning.ProviderOptions),
 		now,
-	).Scan(&machineID); err != nil {
-		t.Fatalf("insert pool machine: %v", err)
-	}
+	).Scan(&machineID), "insert pool machine")
 	return machineID
 }
 
@@ -2324,18 +1541,14 @@ func rawJSONForManagerTest(t *testing.T, value any) json.RawMessage {
 		}
 	}
 	raw, err := json.Marshal(value)
-	if err != nil {
-		t.Fatalf("marshal JSON: %v", err)
-	}
+	require.NoError(t, err, "marshal JSON")
 	return raw
 }
 
 func providerConfigField(t *testing.T, raw json.RawMessage, key string) string {
 	t.Helper()
 	var decoded map[string]string
-	if err := json.Unmarshal(raw, &decoded); err != nil {
-		t.Fatalf("decode provider config: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(raw, &decoded), "decode provider config")
 	return decoded[key]
 }
 
@@ -2361,15 +1574,12 @@ func seedPoolMachineCleanupBindingForManagerTest(
 	bindingID := uuid.New()
 
 	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin seed pool machine cleanup binding: %v", err)
-	}
+	require.NoError(t, err, "begin seed pool machine cleanup binding")
 	defer func() { _ = tx.Rollback(ctx) }()
 	exec := func(label, query string, args ...any) {
 		t.Helper()
-		if _, err := tx.Exec(ctx, query, args...); err != nil {
-			t.Fatalf("%s: %v", label, err)
-		}
+		_, err := tx.Exec(ctx, query, args...)
+		require.NoError(t, err, "%s", label)
 	}
 
 	exec("insert cleanup user", `
@@ -2453,9 +1663,7 @@ INSERT INTO agent_machine_bindings(id, org_id, project_id, agent_id, machine_id,
 VALUES ($1, $2, $3, $4, $5, 'pool', 'attached', '{}'::jsonb, $6, $6)
 `, bindingID, orgID, projectID, agentID, machineID, now)
 
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit seed pool machine cleanup binding: %v", err)
-	}
+	require.NoError(t, tx.Commit(ctx), "commit seed pool machine cleanup binding")
 	return bindingID, grantID
 }
 
@@ -2601,9 +1809,7 @@ func (p *captureProvider) ProvisionMachine(
 	p.provisioning = &machineProvisioning
 	p.machineEnv = machineEnv
 	p.machineToken = machineToken
-	return providers.ProvisionMachineResult{
-		ProviderResourceID: p.provisionResourceID,
-	}, p.provisionErr
+	return providers.ProvisionMachineResult{ProviderResourceID: p.provisionResourceID}, p.provisionErr
 }
 
 func (p *captureProvider) ValidateMachineConfig(
@@ -2678,9 +1884,7 @@ CREATE CONSTRAINT TRIGGER test_wake_commit_failure
 AFTER UPDATE ON machines DEFERRABLE INITIALLY DEFERRED
 FOR EACH ROW WHEN (OLD.wake_attempt_expires_at IS NULL AND NEW.wake_attempt_expires_at IS NOT NULL)
 EXECUTE FUNCTION test_wake_commit_failure();`, failures, code))
-	if err != nil {
-		t.Fatalf("install wake commit failure: %v", err)
-	}
+	require.NoError(t, err, "install wake commit failure")
 }
 
 type wakeNotificationRecorder struct{ count int }
@@ -2697,4 +1901,36 @@ func (machinePoolProviderTestResolvers) ConfigurableMachineResources(
 
 func (*testProviderDefinition) ResourcePolicy() providers.MachineResourcePolicy {
 	return providers.MachineResourcePolicy{}
+}
+
+func createCleanupPoolForManagerTest(
+	t *testing.T,
+	ctx context.Context,
+	store *storage.Store,
+	orgID, providerAuthSecretID uuid.UUID,
+	name, providerConfig string,
+	maxMachines int32,
+) (executionstore.MachinePoolRecord, error) {
+	t.Helper()
+	maxCPU, maxMemoryMB := 100, 1024*1024
+	return store.Execution().CreateMachinePool(ctx, machinePoolInputWithDefaultMachineForManagerTest(
+		t,
+		executionstore.CreateMachinePoolInput{
+			OrgID:                orgID,
+			Name:                 name,
+			Provider:             "capture",
+			ProviderConfig:       json.RawMessage(providerConfig),
+			ProviderAuthSecretID: providerAuthSecretID,
+			MaxTotalMachines:     maxMachines,
+			MaxTotalCPU:          new(maxCPU),
+			MaxTotalMemoryMB:     new(maxMemoryMB),
+			MaxMachineCPU:        new(maxCPU),
+			MaxMachineMemoryMB:   new(maxMemoryMB),
+		},
+		1,
+		1024,
+		map[string]string{},
+		nil,
+		map[string]any{},
+	))
 }

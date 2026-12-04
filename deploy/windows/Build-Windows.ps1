@@ -1,10 +1,14 @@
 #Requires -Version 5.1
 [CmdletBinding()]
-param([string] $OutputDirectory = (Join-Path $PSScriptRoot '..\..\bin\windows'))
+param(
+    [string] $OutputDirectory = (Join-Path $PSScriptRoot '..\..\bin\windows'),
+    [string] $McpRegistrySnapshot = ''
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
+if ($McpRegistrySnapshot) { $McpRegistrySnapshot = (Resolve-Path -LiteralPath $McpRegistrySnapshot).ProviderPath }
 if ((Test-Path -LiteralPath $OutputDirectory) -and @(Get-ChildItem -LiteralPath $OutputDirectory -Force).Count -gt 0) {
     throw 'OutputDirectory must be empty to avoid mixing release artifacts.'
 }
@@ -36,8 +40,13 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Building omnara-$name.exe failed." }
     }
     Copy-Item -LiteralPath migrations -Destination (Join-Path $OutputDirectory 'migrations') -Recurse
-    & go run ./tools/mcp-registry-sync -out (Join-Path $OutputDirectory 'mcp-registry.json')
-    if ($LASTEXITCODE -ne 0) { throw 'MCP registry snapshot generation failed.' }
+    $snapshot = Join-Path $OutputDirectory 'mcp-registry.json'
+    if ($McpRegistrySnapshot) {
+        Copy-Item -LiteralPath $McpRegistrySnapshot -Destination $snapshot
+    } else {
+        & go run ./tools/mcp-registry-sync -out $snapshot
+        if ($LASTEXITCODE -ne 0) { throw 'MCP registry snapshot generation failed.' }
+    }
 } finally {
     foreach ($name in $originalEnvironment.Keys) { [Environment]::SetEnvironmentVariable($name, $originalEnvironment[$name], 'Process') }
     Pop-Location

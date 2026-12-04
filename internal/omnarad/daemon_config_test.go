@@ -3,7 +3,6 @@ package omnarad
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"log/slog"
 	"maps"
@@ -47,17 +46,12 @@ func TestCanonicalAPIURL(t *testing.T) {
 			t.Parallel()
 			got, err := canonicalAPIURL(tt.value)
 			if tt.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-					t.Fatalf("canonical API URL error = %v, want %q", err, tt.wantErr)
-				}
+				require.Error(t, err, "canonical API URL error")
+				require.Contains(t, err.Error(), tt.wantErr, "canonical API URL error")
 				return
 			}
-			if err != nil {
-				t.Fatalf("canonical API URL: %v", err)
-			}
-			if got != tt.want {
-				t.Fatalf("canonical API URL = %q, want %q", got, tt.want)
-			}
+			require.NoError(t, err, "canonical API URL")
+			require.Equal(t, tt.want, got, "canonical API URL")
 		})
 	}
 }
@@ -90,16 +84,10 @@ func TestWriteDaemonConfigWritesValidatedBinding(t *testing.T) {
 	t.Setenv("PATH", "/ambient/bin:/usr/bin")
 
 	err := writeDaemonConfig(context.Background(), nil, io.Discard, discardLogger())
-	if err != nil {
-		t.Fatalf("configure daemon: %v", err)
-	}
+	require.NoError(t, err, "configure daemon")
 	config, err := loadDaemonConfig(home)
-	if err != nil {
-		t.Fatalf("load daemon config: %v", err)
-	}
-	if config == nil {
-		t.Fatal("daemon config was not written")
-	}
+	require.NoError(t, err, "load daemon config")
+	require.NotNil(t, config, "daemon config was not written")
 	want := daemonConfig{
 		SchemaVersion:  daemonConfigVersion,
 		APIURL:         server.URL + "/base",
@@ -113,22 +101,15 @@ func TestWriteDaemonConfigWritesValidatedBinding(t *testing.T) {
 		t.Fatalf("daemon config = %+v, want %+v", *config, want)
 	}
 	info, err := os.Stat(filepath.Join(home, daemonConfigFileName))
-	if err != nil {
-		t.Fatalf("stat daemon config: %v", err)
-	}
+	require.NoError(t, err, "stat daemon config")
 	if info.Mode().Perm() != 0o600 {
 		t.Fatalf("daemon config mode = %o, want 600", info.Mode().Perm())
 	}
-	if err := writeDaemonConfig(context.Background(), nil, io.Discard, discardLogger()); err != nil {
-		t.Fatalf("reconfigure unchanged daemon: %v", err)
-	}
+	require.NoError(t, writeDaemonConfig(context.Background(), nil, io.Discard, discardLogger()),
+		"reconfigure unchanged daemon")
 	after, err := os.Stat(filepath.Join(home, daemonConfigFileName))
-	if err != nil {
-		t.Fatalf("stat unchanged daemon config: %v", err)
-	}
-	if !os.SameFile(info, after) {
-		t.Fatal("unchanged configuration replaced daemon.json")
-	}
+	require.NoError(t, err, "stat unchanged daemon config")
+	require.True(t, os.SameFile(info, after), "unchanged configuration replaced daemon.json")
 }
 
 func TestWriteDaemonConfigUpdatesAPIURLAfterValidatingExistingBinding(t *testing.T) {
@@ -149,16 +130,12 @@ func TestWriteDaemonConfigUpdatesAPIURLAfterValidatingExistingBinding(t *testing
 	})
 	setDaemonEnvironment(t, home, testAPIBaseURL(proposed.URL), "")
 
-	if err := writeDaemonConfig(context.Background(), nil, io.Discard, discardLogger()); err != nil {
-		t.Fatalf("configure daemon with API URL override: %v", err)
-	}
-	if originalRequests != 0 || proposedRequests != 1 {
-		t.Fatalf("bootstrap requests = original %d proposed %d, want 0 and 1", originalRequests, proposedRequests)
-	}
+	require.NoError(t, writeDaemonConfig(context.Background(), nil, io.Discard, discardLogger()),
+		"configure daemon with API URL override")
+	require.Equal(t, 0, originalRequests, "bootstrap requests")
+	require.Equal(t, 1, proposedRequests, "bootstrap requests")
 	config, err := loadDaemonConfig(home)
-	if err != nil {
-		t.Fatalf("load updated daemon config: %v", err)
-	}
+	require.NoError(t, err, "load updated daemon config")
 	if config.APIURL != proposed.URL+"/api/v1" || config.MachineToken != "stored-token" ||
 		config.InstallationID != "inst-a" || config.MachineID != "mch-a" {
 		t.Fatalf("updated daemon config = %+v", *config)
@@ -182,33 +159,18 @@ func TestWriteDaemonConfigRotatesTokenForSameBinding(t *testing.T) {
 	t.Setenv("PATH", "/incidental/bin")
 	t.Setenv("OMNARA_NO_UPDATE", "0")
 
-	if err := writeDaemonConfig(context.Background(), nil, io.Discard, discardLogger()); err != nil {
-		t.Fatalf("configure daemon: %v", err)
-	}
+	require.NoError(t, writeDaemonConfig(context.Background(), nil, io.Discard, discardLogger()), "configure daemon")
 	config, err := loadDaemonConfig(home)
-	if err != nil {
-		t.Fatalf("load daemon config: %v", err)
-	}
-	if config.MachineToken != "new-token" {
-		t.Fatalf("machine token = %q, want rotated token", config.MachineToken)
-	}
-	if config.RunnerPath != "/stored/bin" {
-		t.Fatalf("runner path = %q, want persisted path", config.RunnerPath)
-	}
-	if config.NoUpdate {
-		t.Fatal("no_update was not cleared by explicit 0")
-	}
+	require.NoError(t, err, "load daemon config")
+	require.Equal(t, "new-token", config.MachineToken, "machine token")
+	require.Equal(t, "/stored/bin", config.RunnerPath, "runner path")
+	require.False(t, config.NoUpdate, "no_update was not cleared by explicit 0")
 	t.Setenv("OMNARA_RUNNER_PATH", "/explicit/bin")
-	if err := writeDaemonConfig(context.Background(), nil, io.Discard, discardLogger()); err != nil {
-		t.Fatalf("configure daemon with runner override: %v", err)
-	}
+	require.NoError(t, writeDaemonConfig(context.Background(), nil, io.Discard, discardLogger()),
+		"configure daemon with runner override")
 	config, err = loadDaemonConfig(home)
-	if err != nil {
-		t.Fatalf("load daemon config after runner override: %v", err)
-	}
-	if config.RunnerPath != "/explicit/bin" {
-		t.Fatalf("runner path = %q, want explicit override", config.RunnerPath)
-	}
+	require.NoError(t, err, "load daemon config after runner override")
+	require.Equal(t, "/explicit/bin", config.RunnerPath, "runner path")
 }
 
 func TestWriteDaemonConfigRejectsBindingChange(t *testing.T) {
@@ -229,25 +191,17 @@ func TestWriteDaemonConfigRejectsBindingChange(t *testing.T) {
 	}
 	writeTestDaemonConfig(t, home, config)
 	before, err := os.ReadFile(filepath.Join(home, daemonConfigFileName))
-	if err != nil {
-		t.Fatalf("read config before: %v", err)
-	}
+	require.NoError(t, err, "read config before")
 	setDaemonEnvironment(t, home, testAPIBaseURL(proposed.URL), "new-token")
 
 	err = writeDaemonConfig(context.Background(), nil, io.Discard, discardLogger())
-	if err == nil || !strings.Contains(err.Error(), "does not match configured machine") {
-		t.Fatalf("configure daemon error = %v, want binding mismatch", err)
-	}
-	if originalRequests != 0 || proposedRequests != 1 {
-		t.Fatalf("bootstrap requests = original %d proposed %d, want 0 and 1", originalRequests, proposedRequests)
-	}
+	require.Error(t, err, "configure daemon error")
+	require.Contains(t, err.Error(), "does not match configured machine", "configure daemon error")
+	require.Equal(t, 0, originalRequests, "bootstrap requests")
+	require.Equal(t, 1, proposedRequests, "bootstrap requests")
 	after, err := os.ReadFile(filepath.Join(home, daemonConfigFileName))
-	if err != nil {
-		t.Fatalf("read config after: %v", err)
-	}
-	if string(after) != string(before) {
-		t.Fatal("binding mismatch changed daemon config")
-	}
+	require.NoError(t, err, "read config after")
+	require.Equal(t, string(before), string(after), "binding mismatch changed daemon config")
 }
 
 func TestWriteDaemonConfigRejectsInvalidAuthAtAPIURLOverride(t *testing.T) {
@@ -265,23 +219,16 @@ func TestWriteDaemonConfigRejectsInvalidAuthAtAPIURLOverride(t *testing.T) {
 		RunnerPath:     "/stored/bin",
 	})
 	before, err := os.ReadFile(filepath.Join(home, daemonConfigFileName))
-	if err != nil {
-		t.Fatalf("read config before: %v", err)
-	}
+	require.NoError(t, err, "read config before")
 	setDaemonEnvironment(t, home, testAPIBaseURL(server.URL), "")
 
 	err = writeDaemonConfig(context.Background(), nil, io.Discard, discardLogger())
 	want := "OMNARA_MACHINE_TOKEN was rejected by " + server.URL + "/api/v1"
-	if err == nil || err.Error() != want {
-		t.Fatalf("configure daemon error = %v, want %q", err, want)
-	}
+	require.Error(t, err, "configure daemon error")
+	require.Equal(t, want, err.Error(), "configure daemon error")
 	after, err := os.ReadFile(filepath.Join(home, daemonConfigFileName))
-	if err != nil {
-		t.Fatalf("read config after: %v", err)
-	}
-	if string(after) != string(before) {
-		t.Fatal("rejected API URL override changed daemon config")
-	}
+	require.NoError(t, err, "read config after")
+	require.Equal(t, string(before), string(after), "rejected API URL override changed daemon config")
 }
 
 func TestWriteDaemonConfigRejectsInvalidAuthWithoutWriting(t *testing.T) {
@@ -294,12 +241,10 @@ func TestWriteDaemonConfigRejectsInvalidAuthWithoutWriting(t *testing.T) {
 
 	err := writeDaemonConfig(context.Background(), nil, io.Discard, discardLogger())
 	want := "OMNARA_MACHINE_TOKEN was rejected by " + server.URL + "/api/v1"
-	if err == nil || err.Error() != want {
-		t.Fatalf("configure daemon error = %v, want %q", err, want)
-	}
-	if _, err := os.Stat(filepath.Join(home, daemonConfigFileName)); !os.IsNotExist(err) {
-		t.Fatalf("daemon config exists after rejected auth: %v", err)
-	}
+	require.Error(t, err, "configure daemon error")
+	require.Equal(t, want, err.Error(), "configure daemon error")
+	_, err = os.Stat(filepath.Join(home, daemonConfigFileName))
+	require.True(t, os.IsNotExist(err), "daemon config exists after rejected auth: %v", err)
 }
 
 func TestWriteDaemonConfigRejectsInvalidNoUpdateBeforeRequest(t *testing.T) {
@@ -313,21 +258,16 @@ func TestWriteDaemonConfigRejectsInvalidNoUpdateBeforeRequest(t *testing.T) {
 	t.Setenv("OMNARA_NO_UPDATE", "true")
 
 	err := writeDaemonConfig(context.Background(), nil, io.Discard, discardLogger())
-	if err == nil || err.Error() != "OMNARA_NO_UPDATE must be 0 or 1" {
-		t.Fatalf("configure daemon error = %v, want invalid no-update value", err)
-	}
-	if requests != 0 {
-		t.Fatalf("bootstrap requests = %d, want 0", requests)
-	}
+	require.Error(t, err, "configure daemon error")
+	require.Equal(t, "OMNARA_NO_UPDATE must be 0 or 1", err.Error(), "configure daemon error")
+	require.Equal(t, 0, requests, "bootstrap requests")
 }
 
 func TestWriteDaemonConfigRequiresAPIURLBeforeDurableRecovery(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "home")
 	machine, err := localstore.Machine(home, "inst-a", "mch-a")
 	require.NoError(t, err)
-	if err := os.MkdirAll(machine.MachineDir(), 0o700); err != nil {
-		t.Fatalf("create durable state: %v", err)
-	}
+	require.NoError(t, os.MkdirAll(machine.MachineDir(), 0o700), "create durable state")
 	t.Setenv("OMNARA_HOME", home)
 	t.Setenv("OMNARA_API_URL", "")
 	t.Setenv("OMNARA_MACHINE_TOKEN", "self-hosted-token")
@@ -335,9 +275,8 @@ func TestWriteDaemonConfigRequiresAPIURLBeforeDurableRecovery(t *testing.T) {
 	cancel()
 
 	err = writeDaemonConfig(ctx, nil, io.Discard, discardLogger())
-	if err == nil || !strings.Contains(err.Error(), "OMNARA_API_URL is required") {
-		t.Fatalf("configure daemon error = %v, want explicit API URL requirement", err)
-	}
+	require.Error(t, err, "configure daemon error")
+	require.Contains(t, err.Error(), "OMNARA_API_URL is required", "configure daemon error")
 }
 
 func TestWriteDaemonConfigRecoversOnlyMatchingDurableState(t *testing.T) {
@@ -345,34 +284,25 @@ func TestWriteDaemonConfigRecoversOnlyMatchingDurableState(t *testing.T) {
 		name    string
 		machine string
 		wantErr bool
-	}{
-		{name: "matching", machine: "mch-a"},
-		{name: "different", machine: "mch-b", wantErr: true},
-	} {
+	}{{name: "matching", machine: "mch-a"}, {name: "different", machine: "mch-b", wantErr: true}} {
 		t.Run(testCase.name, func(t *testing.T) {
 			home := filepath.Join(t.TempDir(), "home")
 			machine, err := localstore.Machine(home, "inst-a", testCase.machine)
 			require.NoError(t, err)
-			if err := os.MkdirAll(machine.MachineDir(), 0o700); err != nil {
-				t.Fatalf("create durable state: %v", err)
-			}
+			require.NoError(t, os.MkdirAll(machine.MachineDir(), 0o700), "create durable state")
 			server := bootstrapServer(t, "token-a", "inst-a", "mch-a")
 			defer server.Close()
 			setDaemonEnvironment(t, home, testAPIBaseURL(server.URL), "token-a")
 
 			err = writeDaemonConfig(context.Background(), nil, io.Discard, discardLogger())
 			if testCase.wantErr {
-				if err == nil || !strings.Contains(err.Error(), "does not match existing durable state") {
-					t.Fatalf("configure daemon error = %v, want durable-state mismatch", err)
-				}
+				require.Error(t, err, "configure daemon error")
+				require.Contains(t, err.Error(), "does not match existing durable state", "configure daemon error")
 				return
 			}
-			if err != nil {
-				t.Fatalf("recover daemon config: %v", err)
-			}
-			if _, err := loadDaemonConfig(home); err != nil {
-				t.Fatalf("load recovered daemon config: %v", err)
-			}
+			require.NoError(t, err, "recover daemon config")
+			_, err = loadDaemonConfig(home)
+			require.NoError(t, err, "load recovered daemon config")
 		})
 	}
 }
@@ -384,14 +314,8 @@ func TestWriteDaemonConfigTreatsCompleteStateDeletionAsFreshBootstrap(
 	oldServer := bootstrapServer(t, "old-token", "inst-old", "mch-old")
 	t.Cleanup(oldServer.Close)
 	setDaemonEnvironment(t, home, testAPIBaseURL(oldServer.URL), "old-token")
-	if err := writeDaemonConfig(
-		context.Background(),
-		nil,
-		io.Discard,
-		discardLogger(),
-	); err != nil {
-		t.Fatalf("configure original daemon: %v", err)
-	}
+	require.NoError(t, writeDaemonConfig(context.Background(), nil, io.Discard,
+		discardLogger()), "configure original daemon")
 	oldServer.Close()
 	oldMachine, err := localstore.Machine(home, "inst-old", "mch-old")
 	require.NoError(t, err)
@@ -399,20 +323,12 @@ func TestWriteDaemonConfigTreatsCompleteStateDeletionAsFreshBootstrap(
 	oldArtifact := filepath.Join(oldMachine.MachineDir(), "old-state")
 	require.NoError(t, os.WriteFile(oldArtifact, []byte("old"), 0o600))
 
-	if err := os.RemoveAll(home); err != nil {
-		t.Fatalf("remove complete daemon state: %v", err)
-	}
+	require.NoError(t, os.RemoveAll(home), "remove complete daemon state")
 	newServer := bootstrapServer(t, "new-token", "inst-new", "mch-new")
 	defer newServer.Close()
 	setDaemonEnvironment(t, home, testAPIBaseURL(newServer.URL), "new-token")
-	if err := writeDaemonConfig(
-		context.Background(),
-		nil,
-		io.Discard,
-		discardLogger(),
-	); err != nil {
-		t.Fatalf("configure fresh daemon after state deletion: %v", err)
-	}
+	require.NoError(t, writeDaemonConfig(context.Background(), nil, io.Discard,
+		discardLogger()), "configure fresh daemon after state deletion")
 	config, err := loadDaemonConfig(home)
 	require.NoError(t, err)
 	if config.InstallationID != "inst-new" ||
@@ -420,9 +336,8 @@ func TestWriteDaemonConfigTreatsCompleteStateDeletionAsFreshBootstrap(
 		config.MachineToken != "new-token" {
 		t.Fatalf("fresh daemon config = %+v", *config)
 	}
-	if _, err := os.Stat(oldArtifact); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("old local state survived complete reset: %v", err)
-	}
+	_, err = os.Stat(oldArtifact)
+	require.ErrorIs(t, err, os.ErrNotExist, "old local state survived complete reset")
 }
 
 func TestWriteDaemonConfigDoesNotUseInstallLock(t *testing.T) {
@@ -431,18 +346,12 @@ func TestWriteDaemonConfigDoesNotUseInstallLock(t *testing.T) {
 	defer server.Close()
 	setDaemonEnvironment(t, home, testAPIBaseURL(server.URL), "token-a")
 	lock, err := acquireInstallLock(context.Background(), home)
-	if err != nil {
-		t.Fatalf("acquire install lock: %v", err)
-	}
+	require.NoError(t, err, "acquire install lock")
 	defer func() {
-		if err := lock.Release(); err != nil {
-			t.Fatalf("release install lock: %v", err)
-		}
+		require.NoError(t, lock.Release(), "release install lock")
 	}()
 	err = writeDaemonConfig(context.Background(), nil, io.Discard, discardLogger())
-	if err != nil {
-		t.Fatalf("configure daemon while install lock is held: %v", err)
-	}
+	require.NoError(t, err, "configure daemon while install lock is held")
 }
 
 func TestLoadDaemonConfigRejectsUnsafeOrInvalidFiles(t *testing.T) {
@@ -489,16 +398,11 @@ func TestLoadDaemonConfigRejectsUnsafeOrInvalidFiles(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			home := t.TempDir()
 			path := filepath.Join(home, daemonConfigFileName)
-			if err := os.WriteFile(path, []byte(tt.body), tt.mode); err != nil {
-				t.Fatalf("write daemon config: %v", err)
-			}
-			if err := os.Chmod(path, tt.mode); err != nil {
-				t.Fatalf("chmod daemon config: %v", err)
-			}
+			require.NoError(t, os.WriteFile(path, []byte(tt.body), tt.mode), "write daemon config")
+			require.NoError(t, os.Chmod(path, tt.mode), "chmod daemon config")
 			_, err := loadDaemonConfig(home)
-			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-				t.Fatalf("load daemon config error = %v, want %q", err, tt.wantErr)
-			}
+			require.Error(t, err, "load daemon config error")
+			require.Contains(t, err.Error(), tt.wantErr, "load daemon config error")
 		})
 	}
 }
@@ -518,65 +422,32 @@ func TestLoadDaemonConfigRejectsSymlink(t *testing.T) {
 		t.Skipf("symlink unavailable: %v", err)
 	}
 	_, err := loadDaemonConfig(home)
-	if err == nil || !strings.Contains(err.Error(), "must not be a symlink") {
-		t.Fatalf("load daemon config error = %v, want symlink rejection", err)
-	}
+	require.Error(t, err, "load daemon config error")
+	require.Contains(t, err.Error(), "must not be a symlink", "load daemon config error")
 }
 
-func TestLoadDaemonConfigMigratesLegacyHostedAPIURL(t *testing.T) {
-	home := filepath.Join(t.TempDir(), "home")
-	writeTestDaemonConfig(t, home, daemonConfig{
-		SchemaVersion:  daemonConfigVersion,
-		APIURL:         legacyHostedAPIURL,
-		InstallationID: "inst-legacy",
-		MachineID:      "mch-legacy",
-		MachineToken:   "legacy-token",
-		RunnerPath:     "/bin",
-	})
-	config, err := loadDaemonConfig(home)
-	if err != nil {
-		t.Fatalf("load daemon config: %v", err)
-	}
-	if config.APIURL != defaultAPIURL {
-		t.Fatalf("api_url = %q, want %q", config.APIURL, defaultAPIURL)
-	}
-}
-
-func TestLoadDaemonConfigCompletesHostedAPIOrigin(t *testing.T) {
-	home := filepath.Join(t.TempDir(), "home")
-	writeTestDaemonConfig(t, home, daemonConfig{
-		SchemaVersion:  daemonConfigVersion,
-		APIURL:         hostedAPIOrigin,
-		InstallationID: "inst-hosted",
-		MachineID:      "mch-hosted",
-		MachineToken:   "hosted-token",
-		RunnerPath:     "/bin",
-	})
-	config, err := loadDaemonConfig(home)
-	if err != nil {
-		t.Fatalf("load daemon config: %v", err)
-	}
-	if config.APIURL != defaultAPIURL {
-		t.Fatalf("api_url = %q, want %q", config.APIURL, defaultAPIURL)
-	}
-}
-
-func TestLoadDaemonConfigMigratesLegacySelfHostedOriginAPIURL(t *testing.T) {
-	home := filepath.Join(t.TempDir(), "home")
-	writeTestDaemonConfig(t, home, daemonConfig{
-		SchemaVersion:  daemonConfigVersion,
-		APIURL:         "https://omnara.example.com",
-		InstallationID: "inst-legacy",
-		MachineID:      "mch-legacy",
-		MachineToken:   "legacy-token",
-		RunnerPath:     "/bin",
-	})
-	config, err := loadDaemonConfig(home)
-	if err != nil {
-		t.Fatalf("load daemon config: %v", err)
-	}
-	if config.APIURL != "https://omnara.example.com/api/v1" {
-		t.Fatalf("api_url = %q, want %q", config.APIURL, "https://omnara.example.com/api/v1")
+func TestLoadDaemonConfigMigratesLegacyAPIURLs(t *testing.T) {
+	for _, tc := range []struct {
+		name, stored, want string
+	}{
+		{name: "legacy hosted", stored: legacyHostedAPIURL, want: defaultAPIURL},
+		{name: "hosted origin", stored: hostedAPIOrigin, want: defaultAPIURL},
+		{name: "self-hosted origin", stored: "https://omnara.example.com", want: "https://omnara.example.com/api/v1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := filepath.Join(t.TempDir(), "home")
+			writeTestDaemonConfig(t, home, daemonConfig{
+				SchemaVersion:  daemonConfigVersion,
+				APIURL:         tc.stored,
+				InstallationID: "inst-legacy",
+				MachineID:      "mch-legacy",
+				MachineToken:   "legacy-token",
+				RunnerPath:     "/bin",
+			})
+			config, err := loadDaemonConfig(home)
+			require.NoError(t, err, "load daemon config")
+			require.Equal(t, tc.want, config.APIURL, "api_url")
+		})
 	}
 }
 
@@ -598,87 +469,55 @@ func TestLoadRuntimeConfigAppliesTemporaryEnvironment(t *testing.T) {
 	t.Setenv("OMNARA_RUNNER_PATH", "/environment/bin")
 
 	persisted, persistedNoUpdate, overridden, err := loadRuntimeConfig(false)
-	if err != nil {
-		t.Fatalf("load persisted runtime config: %v", err)
-	}
+	require.NoError(t, err, "load persisted runtime config")
 	if persisted.APIURL != "https://stored.example.com/base" ||
 		persisted.MachineToken != "stored-token" || persisted.RunnerPath != "/stored/bin" ||
 		!persistedNoUpdate || overridden {
-		t.Fatalf(
-			"persisted runtime config = %+v no_update=%t overridden=%t",
-			persisted,
-			persistedNoUpdate,
-			overridden,
-		)
+		t.Fatalf("persisted runtime config = %+v no_update=%t overridden=%t", persisted, persistedNoUpdate, overridden)
 	}
 
 	config, noUpdate, overridden, err := loadRuntimeConfig(true)
-	if err != nil {
-		t.Fatalf("load runtime config: %v", err)
-	}
+	require.NoError(t, err, "load runtime config")
 	if config.APIURL != "https://other.example.com/api/v1" || config.MachineToken != "environment-token" ||
 		config.DaemonVersion != version ||
 		config.ExpectedInstallationID != "inst-stored" || config.ExpectedMachineID != "mch-stored" ||
 		config.RunnerPath != "/environment/bin" {
 		t.Fatalf("runtime config = %+v", config)
 	}
-	if noUpdate {
-		t.Fatal("runtime update policy ignored environment override")
-	}
-	if !overridden {
-		t.Fatal("runtime environment override was not detected")
-	}
+	require.False(t, noUpdate, "runtime update policy ignored environment override")
+	require.True(t, overridden, "runtime environment override was not detected")
 }
 
 func TestApplyRuntimeEnvironmentSleepSettings(t *testing.T) {
 	t.Setenv(daemonprotocol.SleepAfterEnvVar, "5000")
-	if err := applyRuntimeEnvironment(&machinedaemon.Config{}); err == nil {
-		t.Fatal("sleep_after below the floor must be rejected")
-	}
+	require.Error(t, applyRuntimeEnvironment(&machinedaemon.Config{}), "sleep_after below the floor must be rejected")
 
 	t.Setenv(daemonprotocol.SleepAfterEnvVar, "30000")
 	t.Setenv(daemonprotocol.SleepPlatformEnvVar, daemonprotocol.SleepPlatformUnikraft)
 	config := machinedaemon.Config{}
-	if err := applyRuntimeEnvironment(&config); err != nil {
-		t.Fatalf("apply runtime environment: %v", err)
-	}
+	require.NoError(t, applyRuntimeEnvironment(&config), "apply runtime environment")
 	if config.SleepAfter != 30*time.Second ||
 		config.SleepPlatform != daemonprotocol.SleepPlatformUnikraft {
 		t.Fatalf("sleep config = %v/%q, want 30s/unikraft", config.SleepAfter, config.SleepPlatform)
 	}
 	defaultWakeListen := ":" + strconv.Itoa(daemonprotocol.WakeListenerPort)
-	if config.WakeListenAddr != defaultWakeListen {
-		t.Fatalf("wake listen addr = %q, want default %q", config.WakeListenAddr, defaultWakeListen)
-	}
+	require.Equal(t, defaultWakeListen, config.WakeListenAddr, "wake listen addr")
 
 	t.Setenv(daemonprotocol.WakeListenAddrEnvVar, ":9000")
 	config = machinedaemon.Config{}
-	if err := applyRuntimeEnvironment(&config); err != nil {
-		t.Fatalf("apply runtime environment with explicit wake address: %v", err)
-	}
-	if config.WakeListenAddr != ":9000" {
-		t.Fatalf("wake listen addr = %q, want :9000", config.WakeListenAddr)
-	}
+	require.NoError(t, applyRuntimeEnvironment(&config), "apply runtime environment with explicit wake address")
+	require.Equal(t, ":9000", config.WakeListenAddr, "wake listen addr")
 
-	t.Setenv(
-		daemonprotocol.SleepAfterEnvVar,
-		strconv.FormatInt(daemonprotocol.MaximumSleepAfterMS, 10),
-	)
+	t.Setenv(daemonprotocol.SleepAfterEnvVar, strconv.FormatInt(daemonprotocol.MaximumSleepAfterMS, 10))
 	config = machinedaemon.Config{}
-	if err := applyRuntimeEnvironment(&config); err != nil {
-		t.Fatalf("maximum sleep_after rejected: %v", err)
-	}
+	require.NoError(t, applyRuntimeEnvironment(&config), "maximum sleep_after rejected")
 	if config.SleepAfter != time.Duration(daemonprotocol.MaximumSleepAfterMS)*time.Millisecond {
 		t.Fatalf("maximum sleep_after = %v", config.SleepAfter)
 	}
 
-	t.Setenv(
-		daemonprotocol.SleepAfterEnvVar,
-		strconv.FormatInt(daemonprotocol.MaximumSleepAfterMS+1, 10),
-	)
-	if err := applyRuntimeEnvironment(&machinedaemon.Config{}); err == nil {
-		t.Fatal("sleep_after above the duration limit must be rejected")
-	}
+	t.Setenv(daemonprotocol.SleepAfterEnvVar, strconv.FormatInt(daemonprotocol.MaximumSleepAfterMS+1, 10))
+	require.Error(t, applyRuntimeEnvironment(&machinedaemon.Config{}),
+		"sleep_after above the duration limit must be rejected")
 }
 
 func TestRunGitCredentialHelperCommand(t *testing.T) {
@@ -703,29 +542,23 @@ func TestRunGitHubCLICommandForwardsFlagsAndReportsMissingGH(t *testing.T) {
 func TestRunVersionHelpAndUsage(t *testing.T) {
 	var stdout strings.Builder
 	var stderr strings.Builder
-	if code := Run(context.Background(), []string{"--version"}, nil, &stdout, &stderr, discardLogger()); code != 0 {
-		t.Fatalf("version exit code = %d", code)
-	}
-	if stdout.String() != version+"\n" || stderr.Len() != 0 {
-		t.Fatalf("version stdout=%q stderr=%q", stdout.String(), stderr.String())
-	}
+	require.Equal(t, 0, Run(context.Background(), []string{"--version"}, nil, &stdout, &stderr, discardLogger()),
+		"version exit code")
+	require.Equal(t, version+"\n", stdout.String(), "version stdout stderr=%q", stderr.String())
+	require.Equal(t, 0, stderr.Len(), "version stdout stderr=%q", stderr.String())
 	stdout.Reset()
-	if code := Run(context.Background(), []string{"--help"}, nil, &stdout, &stderr, discardLogger()); code != 0 {
-		t.Fatalf("help exit code = %d", code)
-	}
+	require.Equal(t, 0, Run(context.Background(), []string{"--help"}, nil, &stdout, &stderr, discardLogger()),
+		"help exit code")
 	if help := stdout.String(); !strings.Contains(help, "Usage: omnarad") ||
 		strings.Contains(help, "run-service") || strings.Contains(help, "__omnara_process_runner") ||
 		strings.Contains(help, "__omnara_file_transfer") {
 		t.Fatalf("help output = %q", help)
 	}
 	stdout.Reset()
-	if code := Run(context.Background(), []string{"unknown"}, nil, &stdout, &stderr, discardLogger()); code != 1 {
-		t.Fatalf("invalid command exit code = %d", code)
-	}
+	require.Equal(t, 1, Run(context.Background(), []string{"unknown"}, nil, &stdout, &stderr, discardLogger()),
+		"invalid command exit code")
 	const usage = "error: invalid subcommand: unknown\nUsage: omnarad [--version] <command> [<args>]\n"
-	if stderr.String() != usage {
-		t.Fatalf("invalid command stderr = %q, want %q", stderr.String(), usage)
-	}
+	require.Equal(t, usage, stderr.String(), "invalid command stderr")
 }
 
 func TestRunNoServiceBypassesServiceManager(t *testing.T) {
@@ -734,38 +567,23 @@ func TestRunNoServiceBypassesServiceManager(t *testing.T) {
 	defer server.Close()
 	setConfiguredDaemonEnvironment(t, home, server.URL, "/bin")
 	configBefore, err := os.ReadFile(filepath.Join(home, daemonConfigFileName))
-	if err != nil {
-		t.Fatalf("read daemon config before start: %v", err)
-	}
-	if err := os.MkdirAll(filepath.Join(home, "bin"), 0o700); err != nil {
-		t.Fatalf("create daemon bin: %v", err)
-	}
+	require.NoError(t, err, "read daemon config before start")
+	require.NoError(t, os.MkdirAll(filepath.Join(home, "bin"), 0o700), "create daemon bin")
 	writeTestExecutable(t, canonicalDaemonPath(home), "#!/bin/sh\nexit 0\n")
 	commandDir := t.TempDir()
 	writeTestExecutable(t, filepath.Join(commandDir, "launchctl"), "#!/bin/sh\necho 'Could not find domain' >&2\nexit 3\n")
-	writeTestExecutable(
-		t,
-		filepath.Join(commandDir, "systemctl"),
-		"#!/bin/sh\necho 'Failed to connect to bus: No medium found' >&2\nexit 1\n",
-	)
+	writeTestExecutable(t, filepath.Join(commandDir, "systemctl"),
+		"#!/bin/sh\necho 'Failed to connect to bus: No medium found' >&2\nexit 1\n")
 	t.Setenv("PATH", commandDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	var stdout strings.Builder
 	var stderr strings.Builder
-	if code := Run(
-		context.Background(), []string{"start", "--no-service"}, nil, &stdout, &stderr, discardLogger(),
-	); code != 0 {
-		t.Fatalf("no-service exit code = %d", code)
-	}
-	if stdout.Len() != 0 || stderr.Len() != 0 {
-		t.Fatalf("no-service stdout=%q stderr=%q", stdout.String(), stderr.String())
-	}
+	require.Equal(t, 0, Run(context.Background(), []string{"start", "--no-service"}, nil, &stdout, &stderr,
+		discardLogger()), "no-service exit code")
+	require.Equal(t, 0, stdout.Len(), "no-service stdout=%q stderr=%q", stdout.String(), stderr.String())
+	require.Equal(t, 0, stderr.Len(), "no-service stdout=%q stderr=%q", stdout.String(), stderr.String())
 	configAfter, err := os.ReadFile(filepath.Join(home, daemonConfigFileName))
-	if err != nil {
-		t.Fatalf("read daemon config after start: %v", err)
-	}
-	if string(configAfter) != string(configBefore) {
-		t.Fatal("start changed daemon config")
-	}
+	require.NoError(t, err, "read daemon config after start")
+	require.Equal(t, string(configBefore), string(configAfter), "start changed daemon config")
 }
 
 func TestRunServiceRejectsInvalidRetryInterval(t *testing.T) {
@@ -793,25 +611,16 @@ func TestWriteDaemonConfigDoesNotUseRuntimeLock(t *testing.T) {
 	writeTestDaemonConfig(t, home, existing)
 	setDaemonEnvironment(t, home, testAPIBaseURL(server.URL), "new-token")
 	store, err := localstore.New(home)
-	if err != nil {
-		t.Fatalf("open local store: %v", err)
-	}
+	require.NoError(t, err, "open local store")
 	lock, err := localstore.TryAcquireLock(store.DaemonLockPath())
-	if err != nil {
-		t.Fatalf("acquire daemon lock: %v", err)
-	}
+	require.NoError(t, err, "acquire daemon lock")
 	t.Cleanup(func() { _ = lock.Release() })
 
-	if err := writeDaemonConfig(context.Background(), nil, io.Discard, discardLogger()); err != nil {
-		t.Fatalf("configure daemon while runtime lock is held: %v", err)
-	}
+	require.NoError(t, writeDaemonConfig(context.Background(), nil, io.Discard, discardLogger()),
+		"configure daemon while runtime lock is held")
 	config, err := loadDaemonConfig(home)
-	if err != nil {
-		t.Fatalf("load daemon config: %v", err)
-	}
-	if config.MachineToken != "new-token" {
-		t.Fatalf("machine token = %q, want new-token", config.MachineToken)
-	}
+	require.NoError(t, err, "load daemon config")
+	require.Equal(t, "new-token", config.MachineToken, "machine token")
 }
 
 func bootstrapServer(
@@ -843,9 +652,8 @@ func bootstrapServer(
 
 func writeTestDaemonConfig(t *testing.T, home string, config daemonConfig) {
 	t.Helper()
-	if err := localstore.WriteJSONAtomic(filepath.Join(home, daemonConfigFileName), config, 0o600); err != nil {
-		t.Fatalf("write daemon config: %v", err)
-	}
+	require.NoError(t, localstore.WriteJSONAtomic(filepath.Join(home, daemonConfigFileName), config, 0o600),
+		"write daemon config")
 }
 
 func setDaemonEnvironment(t *testing.T, home, apiURL, token string) {

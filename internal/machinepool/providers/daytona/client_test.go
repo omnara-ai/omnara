@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestDaytonaRESTClientUsesMainAndToolboxAPIs(t *testing.T) {
@@ -82,9 +84,8 @@ func TestDaytonaRESTClientUsesMainAndToolboxAPIs(t *testing.T) {
 	}))
 	defer server.Close()
 	client := newRESTClient(server.URL, "test-token", server.Client())
-	if _, err := client.GetSnapshot(context.Background(), "team-snapshot"); err != nil {
-		t.Fatalf("get snapshot: %v", err)
-	}
+	_, err := client.GetSnapshot(context.Background(), "team-snapshot")
+	require.NoError(t, err, "get snapshot")
 	created, err := client.CreateSandbox(context.Background(), createSandboxRequest{
 		Name:               "machine-1",
 		Snapshot:           "team-snapshot",
@@ -94,26 +95,18 @@ func TestDaytonaRESTClientUsesMainAndToolboxAPIs(t *testing.T) {
 		AutoStopInterval:   0,
 		AutoDeleteInterval: -1,
 	})
-	if err != nil || created.ID != "sandbox-1" {
-		t.Fatalf("create sandbox = %+v error %v", created, err)
-	}
-	session, found, err := client.GetSession(
-		context.Background(),
-		sandbox{ID: "sandbox-1", ToolboxProxyURL: server.URL + "/toolbox"},
-		"session-1",
-	)
+	require.NoError(t, err, "create sandbox = %+v", created)
+	require.Equal(t, "sandbox-1", created.ID, "create sandbox = %+v", created)
+	session, found, err := client.GetSession(context.Background(),
+		sandbox{ID: "sandbox-1", ToolboxProxyURL: server.URL + "/toolbox"}, "session-1")
 	if err != nil || !found || len(session.Commands) != 0 {
 		t.Fatalf("get session = %+v found %v error %v", session, found, err)
 	}
-	executed, err := client.ExecuteSessionCommand(
-		context.Background(),
-		sandbox{ID: "sandbox-1", ToolboxProxyURL: server.URL + "/toolbox"},
-		"session-1",
-		sessionExecuteRequest{Command: "run daemon", RunAsync: true},
-	)
-	if err != nil || executed.CommandID != "command-1" {
-		t.Fatalf("execute session = %+v error %v", executed, err)
-	}
+	executed, err := client.ExecuteSessionCommand(context.Background(),
+		sandbox{ID: "sandbox-1", ToolboxProxyURL: server.URL + "/toolbox"}, "session-1",
+		sessionExecuteRequest{Command: "run daemon", RunAsync: true})
+	require.NoError(t, err, "execute session = %+v", executed)
+	require.Equal(t, "command-1", executed.CommandID, "execute session = %+v", executed)
 }
 
 func TestDaytonaRESTClientListsSandboxesWithCursorAndStateFilters(t *testing.T) {
@@ -168,9 +161,7 @@ func TestDaytonaRESTClientListsSandboxesWithCursorAndStateFilters(t *testing.T) 
 		Limit:  200,
 		States: []sandboxState{sandboxStateStarted, sandboxStateStopped},
 	})
-	if err != nil {
-		t.Fatalf("list sandboxes: %v", err)
-	}
+	require.NoError(t, err, "list sandboxes")
 	if len(page.Items) != 1 || page.Items[0].ID != "sandbox-1" ||
 		page.Items[0].Name != "omnara-mch-example" ||
 		page.Items[0].State != sandboxStateStarted ||
@@ -208,11 +199,9 @@ func TestDaytonaRESTClientManagesMachineTokenSecrets(t *testing.T) {
 	defer server.Close()
 	client := newRESTClient(server.URL, "test-token", server.Client())
 	ctx := context.Background()
-	if err := client.CreateSecret(ctx, createSecretRequest{
+	require.NoError(t, client.CreateSecret(ctx, createSecretRequest{
 		Name: "omnara-mch-a", Value: "token", Hosts: []string{"api.omnara.test"},
-	}); err != nil {
-		t.Fatalf("create secret: %v", err)
-	}
+	}), "create secret")
 	id, found, err := client.FindSecret(ctx, "omnara-mch-a")
 	if err != nil || !found || id != "id-a" {
 		t.Fatalf("find secret = %q %v %v, want the exact name match", id, found, err)

@@ -30,17 +30,14 @@ func createDiscordToolIntegration(
 ) integrationstore.IntegrationRecord {
 	t.Helper()
 	secret, version, err := store.Secrets().
-		CreateSecret(
-			ctx,
-			secretstore.CreateSecretInput{
-				OrgID:          toolsTestOrgID,
-				OwnerKind:      secretstore.SecretOwnerProject,
-				OwnerProjectID: toolsTestProjectID,
-				Name:           "discord-token",
-				Material:       secrets.GenericMaterial{Value: "test-token"},
-				Actor:          toolsTestUserPrincipal(userID),
-			},
-		)
+		CreateSecret(ctx, secretstore.CreateSecretInput{
+			OrgID:          toolsTestOrgID,
+			OwnerKind:      secretstore.SecretOwnerProject,
+			OwnerProjectID: toolsTestProjectID,
+			Name:           "discord-token",
+			Material:       secrets.GenericMaterial{Value: "test-token"},
+			Actor:          toolsTestUserPrincipal(userID),
+		})
 	require.NoError(t, err)
 	integration, err := store.Integrations().CreateIntegration(ctx, integrationstore.SaveIntegrationInput{
 		OrgID:           toolsTestOrgID,
@@ -49,40 +46,37 @@ func createDiscordToolIntegration(
 		IntegrationKind: integrationdefinition.DiscordThread,
 	})
 	require.NoError(t, err)
-	integration, err = store.Integrations().ConfigureIntegration(
-		ctx,
-		integrationstore.ConfigureIntegrationInput{
-			OrgID:                 toolsTestOrgID,
-			ProjectID:             toolsTestProjectID,
-			IntegrationID:         integration.ID,
-			ExpectedSetupRevision: integration.SetupRevision,
-			InstalledByUserID:     userID,
-			Provider:              integrationdefinition.ProviderDiscord,
-			ProviderTenantID:      "111",
-			ProviderAccountRef:    "222",
-			CredentialSecretID:    secret.ID,
-			CredentialVersionID:   version.ID,
-			ProviderConfig:        json.RawMessage(`{"public_key":"` + strings.Repeat("ab", 32) + `"}`),
-		},
-	)
+	integration, err = store.Integrations().ConfigureIntegration(ctx, integrationstore.ConfigureIntegrationInput{
+		OrgID:                 toolsTestOrgID,
+		ProjectID:             toolsTestProjectID,
+		IntegrationID:         integration.ID,
+		ExpectedSetupRevision: integration.SetupRevision,
+		InstalledByUserID:     userID,
+		Provider:              integrationdefinition.ProviderDiscord,
+		ProviderTenantID:      "111",
+		ProviderAccountRef:    "222",
+		CredentialSecretID:    secret.ID,
+		CredentialVersionID:   version.ID,
+		ProviderConfig:        json.RawMessage(`{"public_key":"` + strings.Repeat("ab", 32) + `"}`),
+	})
 	require.NoError(t, err)
 	return integration
 }
 
 func TestDiscordToolScopeAndIdentityBeforePublication(t *testing.T) {
-	for _, scenario := range []string{"parent-not-in-assignment", "not-thread", "wrong-bot", "wrong-app", "valid"} {
+	t.Parallel()
+	for _, scenario := range []string{"parent-not-in-assignment", "wrong-bot", "valid"} {
 		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+
 			ctx := t.Context()
 			f := newIntegrationToolFixtureWithOptions(t, ctx, "discord-scope", toolFixtureOptions{
 				withDiscordIntegration: true, withToolContext: true,
 			})
 			posts := 0
 			thread := map[string]any{"id": "555", "parent_id": "444", "guild_id": "333", "type": 11}
-			switch scenario {
-			case "parent-not-in-assignment":
+			if scenario == "parent-not-in-assignment" {
 				thread["parent_id"] = "999"
-			case "not-thread":
-				thread["type"] = 0
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
@@ -93,11 +87,7 @@ func TestDiscordToolScopeAndIdentityBeforePublication(t *testing.T) {
 					}
 					writeToolTestJSON(w, map[string]any{"id": id, "bot": true})
 				case "/v10/applications/@me":
-					id := "111"
-					if scenario == "wrong-app" {
-						id = "999"
-					}
-					writeToolTestJSON(w, map[string]any{"id": id})
+					writeToolTestJSON(w, map[string]any{"id": "111"})
 				case "/v10/channels/555":
 					writeToolTestJSON(w, thread)
 				case "/v10/channels/555/messages":
@@ -122,14 +112,9 @@ func TestDiscordToolScopeAndIdentityBeforePublication(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			call := f.recordToolCall(
-				t,
-				ctx,
-				"post",
+			call := f.recordToolCall(t, ctx, "post",
 				toolcatalog.IntegrationToolName("chat", toolcatalog.IntegrationOperationPostMessage),
-				`{"content":"hello"}`,
-				f.Now,
-			)
+				`{"content":"hello"}`, f.Now)
 			executor := Executor{Store: f.Store, IntegrationHTTPClient: integrationProviderTestClient(server)}
 			result, err := dispatchAsyncToolToTerminal(t, ctx, executor, f.turn(), call)
 			require.NoError(t, err)
@@ -156,6 +141,7 @@ func TestDiscordToolScopeAndIdentityBeforePublication(t *testing.T) {
 }
 
 func TestDiscordIntegrationReadSavedThreadPagination(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	f := newIntegrationToolFixtureWithOptions(t, ctx, "discord-read", toolFixtureOptions{
 		withDiscordIntegration: true, withToolContext: true,

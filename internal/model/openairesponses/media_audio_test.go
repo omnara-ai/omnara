@@ -3,11 +3,11 @@ package openairesponses
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
+	"github.com/stretchr/testify/require"
 )
 
 func TestAudioStaysAnArtifactReference(t *testing.T) {
@@ -25,16 +25,10 @@ func TestAudioStaysAnArtifactReference(t *testing.T) {
 		}},
 	}
 	client := Client{EndpointPath: testEndpointPath, ProviderModelSlug: "gpt-test"}
-	if rendered := client.ProjectRenderedMedia(bundle); len(rendered) != 0 {
-		t.Fatalf("rendered = %+v, want no audio", rendered)
-	}
+	require.Len(t, client.ProjectRenderedMedia(bundle), 0, "rendered")
 	prepared, err := client.Prepare(context.Background(), model.PrepareInput{Context: bundle})
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
+	require.NoError(t, err, "prepare")
 	body := string(prepared.Body)
-	if strings.Contains(body, "YXVkaW8gYnl0ZXM=") ||
-		!strings.Contains(body, mediaTestPublicID(artifactID)) {
-		t.Fatalf("audio was not preserved as a reference: %s", body)
-	}
+	require.NotContains(t, body, "YXVkaW8gYnl0ZXM=", "audio was not preserved as a reference")
+	require.Contains(t, body, mediaTestPublicID(artifactID), "audio was not preserved as a reference")
 }

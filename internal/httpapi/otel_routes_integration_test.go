@@ -60,7 +60,6 @@ func TestOtelExporterRoutes(t *testing.T) {
 	created := requestJSONWithHeaders(t, f.handler, http.MethodPost, endpoint, body, "", http.StatusCreated, admin)
 	require.Equal(t, f.project.OrgID, created["org_id"])
 	require.Equal(t, f.project.ProjectID, created["project_id"])
-	require.NotContains(t, created, "scope")
 	require.Equal(t, "langfuse", created["variant"])
 	require.Equal(t, "protobuf", created["encoding"])
 	require.Equal(t, "basic", created["auth_kind"])

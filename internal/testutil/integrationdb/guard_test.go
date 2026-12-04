@@ -1,77 +1,66 @@
 package integrationdb
 
 import (
-	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestValidateTestDatabaseURL(t *testing.T) {
+	t.Setenv("PGHOST", "localhost")
+	t.Setenv("PGPORT", "55432")
+	t.Setenv("PGUSER", "omnara")
+	t.Setenv("PGDATABASE", "omnara")
 	valid := []string{
 		"postgres://omnara:omnara@localhost:55432/omnara?sslmode=disable",
 		"postgres://omnara:secret@127.0.0.1:55432/omnara",
 		"postgres://omnara:secret@127.0.0.1:56432/omnara",
+		"postgres://omnara:omnara@127.0.0.1:55432/omnara?sslmode=disable&pool_max_conns=4",
 	}
 	for _, databaseURL := range valid {
-		if err := validateTestDatabaseURL(databaseURL); err != nil {
-			t.Fatalf("expected %q to be accepted: %v", databaseURL, err)
-		}
+		require.NoError(t, validateTestDatabaseURL(databaseURL), "expected %q to be accepted", databaseURL)
 	}
 
 	invalid := []string{
 		"postgres://omnara:omnara@localhost:5432/omnara",
 		"postgres://omnara:omnara@localhost/omnara",
+		"postgres://omnara:omnara@:55432/omnara",
+		"postgres://localhost:55432/omnara",
+		"postgres://omnara:omnara@localhost:55432",
+		"postgres://omnara:p#ss@localhost:55432/omnara",
 		"postgres://omnara:omnara@db.internal:55432/omnara",
 		"postgres://app:omnara@localhost:55432/omnara",
 		"postgres://omnara:omnara@localhost:55432/prod",
+		"postgres://omnara:omnara@localhost:55432/omnara?host=db.internal",
+		"postgres://omnara:omnara@localhost:55432/omnara?port=5432",
+		"postgres://omnara:omnara@localhost:55432,db.internal:55432/omnara",
+		"postgres://omnara:omnara@localhost:55432/omnara?user=app",
+		"postgres://omnara:omnara@localhost:55432/omnara?dbname=prod",
 		"mysql://omnara:omnara@localhost:55432/omnara",
 		"://bad",
 	}
 	for _, databaseURL := range invalid {
-		if err := validateTestDatabaseURL(databaseURL); err == nil {
-			t.Fatalf("expected %q to be rejected", databaseURL)
-		}
-	}
-}
-
-func TestRedactDatabaseURL(t *testing.T) {
-	redacted := redactDatabaseURL("postgres://omnara:secret@localhost:55432/omnara?sslmode=disable")
-	if strings.Contains(redacted, "secret") || !strings.Contains(redacted, "@localhost:55432/omnara") {
-		t.Fatalf("unexpected redaction: %s", redacted)
-	}
-	if got := redactDatabaseURL("not-a-url"); got != "not-a-url" {
-		t.Fatalf("expected URL without credentials to pass through, got %q", got)
+		require.Error(t, validateTestDatabaseURL(databaseURL), "expected %q to be rejected", databaseURL)
 	}
 }
 
 func TestSanitizeRunID(t *testing.T) {
-	if got := sanitizeRunID("ABC123"); got != "abc123" {
-		t.Fatalf("sanitizeRunID() = %q, want %q", got, "abc123")
-	}
-	if got := sanitizeRunID("0123456789abcdef"); got != "0123456789abcdef" {
-		t.Fatalf("sanitizeRunID() = %q, want %q", got, "0123456789abcdef")
-	}
-	if got := sanitizeRunID("0123456789abcdef0"); got != "" {
-		t.Fatalf("sanitizeRunID() = %q, want empty string", got)
-	}
-	if got := sanitizeRunID("not-hex"); got != "" {
-		t.Fatalf("sanitizeRunID() = %q, want empty string", got)
-	}
+	require.Equal(t, "abc123", sanitizeRunID("ABC123"), "sanitizeRunID()")
+	require.Equal(t, "0123456789abcdef", sanitizeRunID("0123456789abcdef"), "sanitizeRunID()")
+	require.Equal(t, "", sanitizeRunID("0123456789abcdef0"), "sanitizeRunID()")
+	require.Equal(t, "", sanitizeRunID("not-hex"), "sanitizeRunID()")
 }
 
 func TestGeneratedDatabaseHasRunIDAndPID(t *testing.T) {
 	newDatabaseName := generatedDatabasePrefix + "18be01bc68724a00_abc123_456_template"
-	if !generatedDatabaseHasRunIDAndPID(newDatabaseName, "abc123", 456) {
-		t.Fatalf("expected %s to match run id and pid", newDatabaseName)
-	}
-	if generatedDatabaseHasRunIDAndPID(newDatabaseName, "18be01bc68724a00", 456) {
-		t.Fatalf("expected %s not to match started-at as run id", newDatabaseName)
-	}
-	if generatedDatabaseHasRunIDAndPID(newDatabaseName, "abc123", 789) {
-		t.Fatalf("expected %s not to match another pid", newDatabaseName)
-	}
+	require.True(t, generatedDatabaseHasRunIDAndPID(newDatabaseName, "abc123", 456), "expected %s to match run id and pid",
+		newDatabaseName)
+	require.False(t, generatedDatabaseHasRunIDAndPID(newDatabaseName, "18be01bc68724a00", 456),
+		"expected %s not to match started-at as run id", newDatabaseName)
+	require.False(t, generatedDatabaseHasRunIDAndPID(newDatabaseName, "abc123", 789),
+		"expected %s not to match another pid", newDatabaseName)
 
 	legacyDatabaseName := generatedDatabasePrefix + "abc123_456_template"
-	if generatedDatabaseHasRunIDAndPID(legacyDatabaseName, "abc123", 456) {
-		t.Fatalf("expected %s not to match legacy run id and pid shape", legacyDatabaseName)
-	}
+	require.False(t, generatedDatabaseHasRunIDAndPID(legacyDatabaseName, "abc123", 456),
+		"expected %s not to match legacy run id and pid shape", legacyDatabaseName)
 }

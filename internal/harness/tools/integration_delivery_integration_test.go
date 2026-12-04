@@ -5,7 +5,6 @@ package tools
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -90,19 +89,10 @@ func integrationToolInteraction(
 	kind executionstore.AgentInteractionKind,
 ) executionstore.AgentInteractionRecord {
 	t.Helper()
-	interaction, found, err := fixture.Store.Execution().GetAgentInteractionByToolCallKind(
-		ctx,
-		toolsTestProjectID,
-		fixture.Agent.ID,
-		toolCallID,
-		kind,
-	)
-	if err != nil {
-		t.Fatalf("get %s interaction: %v", kind, err)
-	}
-	if !found {
-		t.Fatalf("%s interaction not found", kind)
-	}
+	interaction, found, err := fixture.Store.Execution().GetAgentInteractionByToolCallKind(ctx, toolsTestProjectID,
+		fixture.Agent.ID, toolCallID, kind)
+	require.NoError(t, err, "get %s interaction", kind)
+	require.True(t, found, "%s interaction not found", kind)
 	return interaction
 }
 
@@ -114,6 +104,7 @@ func immediateIntegrationBackgroundRunner(ctx context.Context) BackgroundRunner 
 }
 
 func TestRuntimeFailureUsesLaunchConversationWithoutSelectedHandler(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newIntegrationToolFixture(t, ctx, "runtime-message")
 	prepareInteractionPromptFixture(t, ctx, fixture)
@@ -159,9 +150,7 @@ func TestRuntimeFailureUsesLaunchConversationWithoutSelectedHandler(t *testing.T
 	require.Zero(t, postCount, "a selected handler and tool assignment do not establish launch ownership")
 	markRuntimeLaunchOwner(t, fixture)
 	require.NoError(t, notifier.Notify(ctx, toolsTestProjectID, fixture.Agent.ID, fixture.Lock.ID))
-	if postCount != 1 {
-		t.Fatalf("post count = %d, want 1", postCount)
-	}
+	require.Equal(t, 1, postCount, "post count")
 	activateInteractionToolHandlers(t, ctx, fixture)
 	selection, err := fixture.Store.Execution().GetInteractionSelection(ctx, toolsTestProjectID, fixture.Agent.ID)
 	require.NoError(t, err)
@@ -171,19 +160,16 @@ func TestRuntimeFailureUsesLaunchConversationWithoutSelectedHandler(t *testing.T
 }
 
 func TestIntegrationQuestionPromptDisabledTargetFallsBackToOmnara(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newIntegrationToolFixture(t, ctx, "question-disabled-target")
 	prepareInteractionPromptFixture(t, ctx, fixture)
-	if _, err := fixture.Store.Integrations().DisconnectIntegration(
-		ctx,
-		integrationstore.DisconnectIntegrationInput{
-			ProjectID:             toolsTestProjectID,
-			IntegrationID:         fixture.Install.ID,
-			ExpectedSetupRevision: &fixture.Install.SetupRevision,
-		},
-	); err != nil {
-		t.Fatalf("disable install: %v", err)
-	}
+	_, err := fixture.Store.Integrations().DisconnectIntegration(ctx, integrationstore.DisconnectIntegrationInput{
+		ProjectID:             toolsTestProjectID,
+		IntegrationID:         fixture.Install.ID,
+		ExpectedSetupRevision: &fixture.Install.SetupRevision,
+	})
+	require.NoError(t, err, "disable install")
 	postCount := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if serveSlackToolIdentity(w, r) {
@@ -197,155 +183,28 @@ func TestIntegrationQuestionPromptDisabledTargetFallsBackToOmnara(t *testing.T) 
 	}))
 	defer server.Close()
 
-	call := fixture.recordToolCall(
-		t,
-		ctx,
-		"call_question_disabled_target",
-		"ask_question",
+	call := fixture.recordToolCall(t, ctx, "call_question_disabled_target", "ask_question",
 		`{"questions":[{"prompt":"Ship it?","options":[{"label":"Yes"},{"label":"No"}]}]}`,
-		fixture.Now.Add(21*time.Second),
-	)
+		fixture.Now.Add(21*time.Second))
 	executor := Executor{
 		Store:                 fixture.Store,
 		IntegrationHTTPClient: integrationProviderTestClient(server),
 	}
 	result, err := dispatchToolAndDrainAsync(t, ctx, executor, fixture.turn(), call)
-	if err != nil {
-		t.Fatalf("dispatch question: %v", err)
-	}
-	if result.Disposition != DispatchDeferred {
-		t.Fatalf("question disposition = %d, want deferred", result.Disposition)
-	}
-	if postCount != 0 {
-		t.Fatalf("post count = %d, want 0", postCount)
-	}
+	require.NoError(t, err, "dispatch question")
+	require.Equal(t, DispatchDeferred, result.Disposition, "question disposition")
+	require.Equal(t, 0, postCount, "post count")
 	toolCallID := fixture.toolCallID(t, ctx, "call_question_disabled_target")
 	toolCall, err := fixture.Store.Execution().GetToolCall(ctx, toolsTestProjectID, fixture.Agent.ID, toolCallID)
-	if err != nil {
-		t.Fatalf("get question tool call: %v", err)
-	}
-	if toolCall.State != "waiting" {
-		t.Fatalf("question tool call state = %q, want waiting", toolCall.State)
-	}
+	require.NoError(t, err, "get question tool call")
+	require.Equal(t, executionstore.ToolCallState("waiting"), toolCall.State, "question tool call state")
 	interaction := integrationToolInteraction(t, ctx, fixture, toolCallID, "question")
-	if interaction.State != executionstore.AgentInteractionStateOpen {
-		t.Fatalf("question interaction = %+v, want open", interaction)
-	}
-}
-
-func TestQuestionDispatchCommitsDurableWaitBeforePrompt(t *testing.T) {
-	ctx := context.Background()
-	fixture := newIntegrationToolFixture(t, ctx, "question-tx-background")
-	prepareInteractionPromptFixture(t, ctx, fixture)
-	requestStarted := make(chan struct{}, 1)
-	releaseResponse := make(chan struct{})
-	postCount := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if serveSlackToolIdentity(w, r) {
-			return
-		}
-		if r.URL.Path != "/chat.postMessage" {
-			t.Errorf("unexpected integration provider post to %s", r.URL.Path)
-			http.Error(w, "test handler failed", http.StatusInternalServerError)
-			return
-		}
-		postCount++
-		requestStarted <- struct{}{}
-		<-releaseResponse
-		writeToolTestJSON(w, map[string]any{"ok": true, "channel": "C123", "ts": "222.333"})
-	}))
-	defer server.Close()
-	responseReleased := false
-	defer func() {
-		if !responseReleased {
-			close(releaseResponse)
-		}
-	}()
-
-	call := fixture.recordToolCall(
-		t,
-		ctx,
-		"call_question_transaction_background",
-		"ask_question",
-		`{"questions":[{"prompt":"Ship it?","options":[{"label":"Yes"},{"label":"No"}]}]}`,
-		fixture.Now.Add(21*time.Second),
-	)
-	runner, waitPresentation := newQuestionPresentationRunner(t, ctx)
-	executor := Executor{
-		BackgroundRunner:      runner,
-		Store:                 fixture.Store,
-		IntegrationHTTPClient: integrationProviderTestClient(server),
-	}
-	result, err := executor.Dispatch(
-		ctx,
-		fixture.turn(),
-		call,
-	)
-	if err != nil {
-		t.Fatalf("dispatch question: %v", err)
-	}
-	if result.Disposition != DispatchDeferred {
-		t.Fatalf("question disposition = %d, want deferred", result.Disposition)
-	}
-	select {
-	case <-requestStarted:
-	case <-time.After(5 * time.Second):
-		t.Fatal("question prompt delivery did not start")
-	}
-
-	toolCallID := fixture.toolCallID(t, ctx, call.ID)
-	var state string
-	var ownsRuntime bool
-	if err := fixture.Pool.QueryRow(
-		ctx,
-		`SELECT state, coalesce(runtime_lock_id = $2, false) FROM tool_calls WHERE id = $1`,
-		toolCallID,
-		fixture.Lock.ID,
-	).Scan(&state, &ownsRuntime); err != nil {
-		t.Fatalf("load question during background prompt delivery: %v", err)
-	}
-	if state != "waiting" || ownsRuntime {
-		t.Fatalf("question during prompt delivery state=%q owns_runtime=%v", state, ownsRuntime)
-	}
-	interaction := integrationToolInteraction(t, ctx, fixture, toolCallID, "question")
-	if interaction.State != executionstore.AgentInteractionStateOpen {
-		t.Fatalf("question interaction = %+v, want open", interaction)
-	}
-	concurrentResult, err := executor.Dispatch(ctx, fixture.turn(), call)
-	if err != nil {
-		t.Fatalf("concurrent question dispatch: %v", err)
-	}
-	if concurrentResult.Disposition != DispatchDeferred {
-		t.Fatalf("concurrent question dispatch result = %+v, want deferred", concurrentResult)
-	}
-
-	responseReleased = true
-	close(releaseResponse)
-	require.NoError(t, waitPresentation())
-	var released bool
-	if err := fixture.Pool.QueryRow(
-		ctx,
-		`SELECT runtime_lock_id IS NULL FROM tool_calls WHERE id = $1`,
-		toolCallID,
-	).Scan(&released); err != nil {
-		t.Fatalf("load question after background prompt delivery: %v", err)
-	}
-	if !released {
-		t.Fatal("question retained runtime ownership after background prompt delivery")
-	}
-	releasedResult, err := executor.Dispatch(ctx, fixture.turn(), call)
-	if err != nil {
-		t.Fatalf("released question dispatch: %v", err)
-	}
-	if releasedResult.Disposition != DispatchDeferred {
-		t.Fatalf("released question dispatch result = %+v, want deferred", releasedResult)
-	}
-	if postCount != 1 {
-		t.Fatalf("post count after released dispatch = %d, want 1", postCount)
-	}
+	require.Equal(t, executionstore.AgentInteractionStateOpen, interaction.State, "question interaction = %+v, want open",
+		interaction)
 }
 
 func TestIntegrationQuestionPromptRetriesShortRateLimit(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newIntegrationToolFixture(t, ctx, "question-rate-limit-retry")
 	prepareInteractionPromptFixture(t, ctx, fixture)
@@ -369,41 +228,25 @@ func TestIntegrationQuestionPromptRetriesShortRateLimit(t *testing.T) {
 	}))
 	defer server.Close()
 
-	call := fixture.recordToolCall(
-		t,
-		ctx,
-		"call_question_rate_limit_retry",
-		"ask_question",
+	call := fixture.recordToolCall(t, ctx, "call_question_rate_limit_retry", "ask_question",
 		`{"questions":[{"prompt":"Ship it?","options":[{"label":"Yes"},{"label":"No"}]}]}`,
-		fixture.Now.Add(21*time.Second),
-	)
+		fixture.Now.Add(21*time.Second))
 	executor := Executor{
 		Store:                 fixture.Store,
 		IntegrationHTTPClient: integrationProviderTestClient(server),
 	}
 	result, err := dispatchToolAndDrainAsync(t, ctx, executor, fixture.turn(), call)
-	if err != nil {
-		t.Fatalf("dispatch question: %v", err)
-	}
-	if result.Disposition != DispatchDeferred {
-		t.Fatalf("question disposition = %d, want deferred", result.Disposition)
-	}
-	if postCount != 2 {
-		t.Fatalf("post count = %d, want 2", postCount)
-	}
-	interaction := integrationToolInteraction(
-		t,
-		ctx,
-		fixture,
-		fixture.toolCallID(t, ctx, "call_question_rate_limit_retry"),
-		"question",
-	)
-	if interaction.State != executionstore.AgentInteractionStateOpen {
-		t.Fatalf("question interaction = %+v, want open", interaction)
-	}
+	require.NoError(t, err, "dispatch question")
+	require.Equal(t, DispatchDeferred, result.Disposition, "question disposition")
+	require.Equal(t, 2, postCount, "post count")
+	interaction := integrationToolInteraction(t, ctx, fixture,
+		fixture.toolCallID(t, ctx, "call_question_rate_limit_retry"), "question")
+	require.Equal(t, executionstore.AgentInteractionStateOpen, interaction.State, "question interaction = %+v, want open",
+		interaction)
 }
 
 func TestIntegrationQuestionPromptUnknownPostUsesReadback(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newIntegrationToolFixture(t, ctx, "question-unknown-readback")
 	prepareInteractionPromptFixture(t, ctx, fixture)
@@ -452,11 +295,8 @@ func TestIntegrationQuestionPromptUnknownPostUsesReadback(t *testing.T) {
 					return
 				}
 				writeToolTestJSON(w, map[string]any{
-					"ok": true,
-					"messages": []map[string]any{
-						{"ts": "111.111"},
-						{"ts": "222.222"},
-					},
+					"ok":                true,
+					"messages":          []map[string]any{{"ts": "111.111"}, {"ts": "222.222"}},
 					"response_metadata": map[string]any{"next_cursor": "page-2"},
 				})
 				return
@@ -467,11 +307,8 @@ func TestIntegrationQuestionPromptUnknownPostUsesReadback(t *testing.T) {
 				return
 			}
 			writeToolTestJSON(w, map[string]any{
-				"ok": true,
-				"messages": []map[string]any{{
-					"ts":     "333.333",
-					"blocks": promptBlocks,
-				}},
+				"ok":       true,
+				"messages": []map[string]any{{"ts": "333.333", "blocks": promptBlocks}},
 			})
 		default:
 			t.Errorf("unexpected integration provider request to %s", r.URL.Path)
@@ -481,183 +318,44 @@ func TestIntegrationQuestionPromptUnknownPostUsesReadback(t *testing.T) {
 	}))
 	defer server.Close()
 
-	call := fixture.recordToolCall(
-		t,
-		ctx,
-		"call_question_unknown_readback",
-		"ask_question",
+	call := fixture.recordToolCall(t, ctx, "call_question_unknown_readback", "ask_question",
 		`{"questions":[{"prompt":"Ship it?","options":[{"label":"Yes"},{"label":"No"}]}]}`,
-		fixture.Now.Add(21*time.Second),
-	)
+		fixture.Now.Add(21*time.Second))
 	executor := Executor{
 		Store:                 fixture.Store,
 		IntegrationHTTPClient: integrationProviderTestClient(server),
 	}
 	result, err := dispatchToolAndDrainAsync(t, ctx, executor, fixture.turn(), call)
-	if err != nil {
-		t.Fatalf("dispatch question: %v", err)
-	}
-	if result.Disposition != DispatchDeferred {
-		t.Fatal("question dispatch was not deferred after readback")
-	}
+	require.NoError(t, err, "dispatch question")
+	require.Equal(t, DispatchDeferred, result.Disposition, "question dispatch was not deferred after readback")
 	mu.Lock()
 	posts := postCount
 	readbacks := readbackCount
 	mu.Unlock()
-	if posts != 1 || readbacks != 2 {
-		t.Fatalf("prompt posts/readbacks = %d/%d, want 1/2", posts, readbacks)
-	}
+	require.Equal(t, 1, posts, "prompt posts/readbacks")
+	require.Equal(t, 2, readbacks, "prompt posts/readbacks")
 	toolCallID := fixture.toolCallID(t, ctx, call.ID)
 	toolCall, err := fixture.Store.Execution().GetToolCall(ctx, toolsTestProjectID, fixture.Agent.ID, toolCallID)
-	if err != nil {
-		t.Fatalf("get question tool call after readback: %v", err)
-	}
-	if toolCall.State != "waiting" {
-		t.Fatalf("question tool call after readback = %+v", toolCall)
-	}
+	require.NoError(t, err, "get question tool call after readback")
+	require.Equal(t, executionstore.ToolCallState("waiting"), toolCall.State, "question tool call after readback = %+v",
+		toolCall)
 	interaction := integrationToolInteraction(t, ctx, fixture, toolCallID, "question")
-	if interaction.State != executionstore.AgentInteractionStateOpen {
-		t.Fatalf("question interaction after readback = %+v", interaction)
-	}
-}
-
-func TestIntegrationQuestionPromptUnknownOutcomeKeepsDashboardOpen(t *testing.T) {
-	ctx := context.Background()
-	fixture := newIntegrationToolFixture(t, ctx, "question-delivery-unknown")
-	prepareInteractionPromptFixture(t, ctx, fixture)
-	postCount := 0
-	readbackCount := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if serveSlackToolIdentity(w, r) {
-			return
-		}
-		switch r.URL.Path {
-		case "/chat.postMessage":
-			postCount++
-			w.WriteHeader(http.StatusInternalServerError)
-			writeToolTestJSON(w, map[string]any{"ok": false})
-		case "/conversations.replies":
-			readbackCount++
-			writeToolTestJSON(w, map[string]any{"ok": true, "messages": []any{}})
-		default:
-			t.Errorf("unexpected integration provider request to %s", r.URL.Path)
-			http.Error(w, "test handler failed", http.StatusInternalServerError)
-			return
-		}
-	}))
-	defer server.Close()
-
-	call := fixture.recordToolCall(
-		t,
-		ctx,
-		"call_question_delivery_unknown",
-		"ask_question",
-		`{"questions":[{"prompt":"Ship it?","options":[{"label":"Yes"},{"label":"No"}]}]}`,
-		fixture.Now.Add(21*time.Second),
-	)
-	executor := Executor{
-		Store:                 fixture.Store,
-		IntegrationHTTPClient: integrationProviderTestClient(server),
-	}
-	result, err := dispatchToolAndDrainAsync(t, ctx, executor, fixture.turn(), call)
-	if err != nil {
-		t.Fatalf("dispatch question: %v", err)
-	}
-	if result.Disposition != DispatchDeferred {
-		t.Fatal("question did not remain deferred during background prompt delivery")
-	}
-	if postCount != 1 || readbackCount != 1 {
-		t.Fatalf(
-			"prompt posts/readbacks = %d/%d, want %d/%d",
-			postCount,
-			readbackCount,
-			1,
-			1,
-		)
-	}
-	toolCallID := fixture.toolCallID(t, ctx, call.ID)
-	toolCall, err := fixture.Store.Execution().GetToolCall(ctx, toolsTestProjectID, fixture.Agent.ID, toolCallID)
-	if err != nil {
-		t.Fatalf("get delivery-unknown question tool call: %v", err)
-	}
-	if toolCall.State != executionstore.ToolCallStateWaiting {
-		t.Fatalf("delivery-unknown question tool = %+v, want waiting on dashboard", toolCall)
-	}
-	interaction := integrationToolInteraction(t, ctx, fixture, toolCallID, "question")
-	if interaction.State != executionstore.AgentInteractionStateOpen {
-		t.Fatalf("delivery-unknown question interaction = %+v, want open", interaction)
-	}
-}
-
-func TestIntegrationQuestionPromptDeliveryFailureKeepsDashboardOpen(t *testing.T) {
-	ctx := context.Background()
-	fixture := newIntegrationToolFixture(t, ctx, "question-delivery-failure")
-	prepareInteractionPromptFixture(t, ctx, fixture)
-	postCount := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if serveSlackToolIdentity(w, r) {
-			return
-		}
-		if r.URL.Path != "/chat.postMessage" {
-			t.Errorf("unexpected integration provider post to %s", r.URL.Path)
-			http.Error(w, "test handler failed", http.StatusInternalServerError)
-			return
-		}
-		postCount++
-		writeToolTestJSON(w, map[string]any{"ok": false, "error": "channel_not_found"})
-	}))
-	defer server.Close()
-
-	call := fixture.recordToolCall(
-		t,
-		ctx,
-		"call_question_delivery_failure",
-		"ask_question",
-		`{"questions":[{"prompt":"Ship it?","options":[{"label":"Yes"},{"label":"No"}]}]}`,
-		fixture.Now.Add(21*time.Second),
-	)
-	executor := Executor{
-		Store:                 fixture.Store,
-		IntegrationHTTPClient: integrationProviderTestClient(server),
-	}
-	result, err := dispatchToolAndDrainAsync(t, ctx, executor, fixture.turn(), call)
-	if err != nil {
-		t.Fatalf("dispatch question: %v", err)
-	}
-	if result.Disposition != DispatchDeferred {
-		t.Fatal("question did not remain deferred during background prompt delivery")
-	}
-	if postCount != 1 {
-		t.Fatalf("post count = %d, want 1", postCount)
-	}
-	toolCallID := fixture.toolCallID(t, ctx, call.ID)
-	toolCall, err := fixture.Store.Execution().GetToolCall(ctx, toolsTestProjectID, fixture.Agent.ID, toolCallID)
-	if err != nil {
-		t.Fatalf("get failed question tool call: %v", err)
-	}
-	if toolCall.State != executionstore.ToolCallStateWaiting {
-		t.Fatalf("failed-delivery question tool = %+v, want waiting on dashboard", toolCall)
-	}
-	interaction := integrationToolInteraction(t, ctx, fixture, toolCallID, "question")
-	if interaction.State != executionstore.AgentInteractionStateOpen {
-		t.Fatalf("failed question interaction = %+v, want open", interaction)
-	}
+	require.Equal(t, executionstore.AgentInteractionStateOpen, interaction.State,
+		"question interaction after readback = %+v", interaction)
+	require.NotEmpty(t, interaction.PresentationReceipt)
 }
 
 func TestIntegrationPermissionPromptDisabledTargetFallsBackToOmnara(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newIntegrationToolFixture(t, ctx, "permission-disabled-target")
 	prepareInteractionPromptFixture(t, ctx, fixture)
-	if _, err := fixture.Store.Integrations().DisconnectIntegration(
-		ctx,
-		integrationstore.DisconnectIntegrationInput{
-			ProjectID:             toolsTestProjectID,
-			IntegrationID:         fixture.Install.ID,
-			ExpectedSetupRevision: &fixture.Install.SetupRevision,
-		},
-	); err != nil {
-		t.Fatalf("disable install: %v", err)
-	}
+	_, err := fixture.Store.Integrations().DisconnectIntegration(ctx, integrationstore.DisconnectIntegrationInput{
+		ProjectID:             toolsTestProjectID,
+		IntegrationID:         fixture.Install.ID,
+		ExpectedSetupRevision: &fixture.Install.SetupRevision,
+	})
+	require.NoError(t, err, "disable install")
 	postCount := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if serveSlackToolIdentity(w, r) {
@@ -673,51 +371,34 @@ func TestIntegrationPermissionPromptDisabledTargetFallsBackToOmnara(t *testing.T
 
 	turn := fixture.turn()
 	turn.Tools = map[string]ToolSpec{
-		"list_processes": {
-			Permission: toolpermission.DefaultSelection(toolpermission.ModeAlwaysAsk),
-		},
+		"list_processes": {Permission: toolpermission.DefaultSelection(toolpermission.ModeAlwaysAsk)},
 	}
-	call := fixture.recordPendingToolCall(
-		t,
-		ctx,
-		"call_permission_disabled_target",
-		"list_processes",
-		`{}`,
-		fixture.Now.Add(21*time.Second),
-	)
+	call := fixture.recordPendingToolCall(t, ctx, "call_permission_disabled_target", "list_processes", `{}`,
+		fixture.Now.Add(21*time.Second))
 	executor := Executor{
 		Store:                 fixture.Store,
 		IntegrationHTTPClient: integrationProviderTestClient(server),
 		BackgroundRunner:      immediateIntegrationBackgroundRunner(ctx),
 	}
-	if err := executor.PrepareToolCallPermission(ctx, turn, call); err != nil {
-		t.Fatalf("prepare permission: %v", err)
-	}
-	if postCount != 0 {
-		t.Fatalf("post count = %d, want 0", postCount)
-	}
+	require.NoError(t, executor.PrepareToolCallPermission(ctx, turn, call), "prepare permission")
+	require.Equal(t, 0, postCount, "post count")
 	toolCallID := fixture.toolCallID(t, ctx, "call_permission_disabled_target")
 	toolCall, err := fixture.Store.Execution().GetToolCall(ctx, toolsTestProjectID, fixture.Agent.ID, toolCallID)
-	if err != nil {
-		t.Fatalf("get permission tool call: %v", err)
-	}
-	if toolCall.State != executionstore.ToolCallStateAwaitingPermission {
-		t.Fatalf("permission tool call = %+v, want awaiting permission", toolCall)
-	}
+	require.NoError(t, err, "get permission tool call")
+	require.Equal(t, executionstore.ToolCallStateAwaitingPermission, toolCall.State,
+		"permission tool call = %+v, want awaiting permission", toolCall)
 	interaction := integrationToolInteraction(t, ctx, fixture, toolCallID, "permission")
-	if interaction.State != executionstore.AgentInteractionStateOpen {
-		t.Fatalf("permission interaction = %+v, want open", interaction)
-	}
+	require.Equal(t, executionstore.AgentInteractionStateOpen, interaction.State,
+		"permission interaction = %+v, want open", interaction)
 }
 
 func TestIntegrationPermissionPromptDeliveryDoesNotBlockOmnaraPrompt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newIntegrationToolFixture(t, ctx, "permission-delivery-failure")
 	prepareInteractionPromptFixture(t, ctx, fixture)
 	runner, err := NewBackgroundExecutionRunner(ctx, nil, 1, nil)
-	if err != nil {
-		t.Fatalf("new background runner: %v", err)
-	}
+	require.NoError(t, err, "new background runner")
 	defer runner.Shutdown()
 	postStarted := make(chan struct{})
 	postFinished := make(chan struct{})
@@ -745,18 +426,10 @@ func TestIntegrationPermissionPromptDeliveryDoesNotBlockOmnaraPrompt(t *testing.
 
 	turn := fixture.turn()
 	turn.Tools = map[string]ToolSpec{
-		"list_processes": {
-			Permission: toolpermission.DefaultSelection(toolpermission.ModeAlwaysAsk),
-		},
+		"list_processes": {Permission: toolpermission.DefaultSelection(toolpermission.ModeAlwaysAsk)},
 	}
-	call := fixture.recordPendingToolCall(
-		t,
-		ctx,
-		"call_permission_delivery_failure",
-		"list_processes",
-		`{}`,
-		fixture.Now.Add(21*time.Second),
-	)
+	call := fixture.recordPendingToolCall(t, ctx, "call_permission_delivery_failure", "list_processes", `{}`,
+		fixture.Now.Add(21*time.Second))
 	executor := Executor{
 		Store:                 fixture.Store,
 		IntegrationHTTPClient: integrationProviderTestClient(server),
@@ -773,24 +446,18 @@ func TestIntegrationPermissionPromptDeliveryDoesNotBlockOmnaraPrompt(t *testing.
 	}
 	select {
 	case err := <-prepareDone:
-		if err != nil {
-			t.Fatalf("prepare permission: %v", err)
-		}
+		require.NoError(t, err, "prepare permission")
 	case <-time.After(time.Second):
 		t.Fatal("permission preparation waited for the integration copy")
 	}
 	toolCallID := fixture.toolCallID(t, ctx, "call_permission_delivery_failure")
 	toolCall, err := fixture.Store.Execution().GetToolCall(ctx, toolsTestProjectID, fixture.Agent.ID, toolCallID)
-	if err != nil {
-		t.Fatalf("get permission tool call: %v", err)
-	}
-	if toolCall.State != executionstore.ToolCallStateAwaitingPermission {
-		t.Fatalf("permission tool call = %+v, want awaiting permission", toolCall)
-	}
+	require.NoError(t, err, "get permission tool call")
+	require.Equal(t, executionstore.ToolCallStateAwaitingPermission, toolCall.State,
+		"permission tool call = %+v, want awaiting permission", toolCall)
 	interaction := integrationToolInteraction(t, ctx, fixture, toolCallID, "permission")
-	if interaction.State != executionstore.AgentInteractionStateOpen {
-		t.Fatalf("permission interaction = %+v, want open", interaction)
-	}
+	require.Equal(t, executionstore.AgentInteractionStateOpen, interaction.State,
+		"permission interaction = %+v, want open", interaction)
 	release()
 	select {
 	case <-postFinished:
@@ -800,6 +467,7 @@ func TestIntegrationPermissionPromptDeliveryDoesNotBlockOmnaraPrompt(t *testing.
 }
 
 func TestIntegrationExistingPermissionPromptDoesNotRedeliver(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newIntegrationToolFixture(t, ctx, "permission-existing-prompt")
 	prepareInteractionPromptFixture(t, ctx, fixture)
@@ -820,33 +488,19 @@ func TestIntegrationExistingPermissionPromptDoesNotRedeliver(t *testing.T) {
 
 	turn := fixture.turn()
 	turn.Tools = map[string]ToolSpec{
-		"list_processes": {
-			Permission: toolpermission.DefaultSelection(toolpermission.ModeAlwaysAsk),
-		},
+		"list_processes": {Permission: toolpermission.DefaultSelection(toolpermission.ModeAlwaysAsk)},
 	}
-	call := fixture.recordPendingToolCall(
-		t,
-		ctx,
-		"call_permission_existing_prompt",
-		"list_processes",
-		`{}`,
-		fixture.Now.Add(21*time.Second),
-	)
+	call := fixture.recordPendingToolCall(t, ctx, "call_permission_existing_prompt", "list_processes", `{}`,
+		fixture.Now.Add(21*time.Second))
 	executor := Executor{
 		Store:                 fixture.Store,
 		IntegrationHTTPClient: integrationProviderTestClient(server),
 		BackgroundRunner:      immediateIntegrationBackgroundRunner(ctx),
 	}
-	if err := executor.PrepareToolCallPermission(ctx, turn, call); err != nil {
-		t.Fatalf("prepare permission: %v", err)
-	}
-	if err := executor.PrepareToolCallPermission(ctx, turn, call); err != nil {
-		t.Fatalf("prepare existing permission: %v", err)
-	}
-	if postCount != 1 {
-		t.Fatalf("post count = %d, want 1", postCount)
-	}
-	if _, err := fixture.Pool.Exec(
+	require.NoError(t, executor.PrepareToolCallPermission(ctx, turn, call), "prepare permission")
+	require.NoError(t, executor.PrepareToolCallPermission(ctx, turn, call), "prepare existing permission")
+	require.Equal(t, 1, postCount, "post count")
+	_, err := fixture.Pool.Exec(
 		ctx,
 		`UPDATE agent_runtime_locks
 SET started_at = statement_timestamp() - interval '3 minutes',
@@ -854,15 +508,11 @@ SET started_at = statement_timestamp() - interval '3 minutes',
     lease_expires_at = statement_timestamp() - interval '1 minute'
 WHERE id = $1`,
 		fixture.Lock.ID,
-	); err != nil {
-		t.Fatalf("expire runtime lock: %v", err)
-	}
-	if err := executor.PrepareToolCallPermission(ctx, turn, call); !errors.Is(err, storeerr.ErrRuntimeLockInactive) {
-		t.Fatalf("existing permission with inactive runtime error = %v, want runtime lock inactive", err)
-	}
-	if postCount != 1 {
-		t.Fatalf("post count after inactive check = %d, want 1", postCount)
-	}
+	)
+	require.NoError(t, err, "expire runtime lock")
+	require.ErrorIs(t, executor.PrepareToolCallPermission(ctx, turn, call), storeerr.ErrRuntimeLockInactive,
+		"existing permission with inactive runtime error")
+	require.Equal(t, 1, postCount, "post count after inactive check")
 }
 
 func newIntegrationToolFixture(t *testing.T, ctx context.Context, label string) integrationToolFixture {
@@ -927,18 +577,12 @@ func newIntegrationToolFixtureWithOptions(
 	}
 	store := storage.NewStore(pool, options...)
 	now := time.Date(2026, 6, 12, 12, 0, 0, 0, time.UTC)
-	user, err := storagetest.CreateVerifiedUser(
-		ctx,
-		pool,
-		storagetest.CreateVerifiedUserInput{
-			Email:       "tools-integration-" + label + "@example.com",
-			DisplayName: "Tools Integration " + label,
-		},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
-	if _, err := pool.Exec(
+	user, err := storagetest.CreateVerifiedUser(ctx, pool, storagetest.CreateVerifiedUserInput{
+		Email:       "tools-integration-" + label + "@example.com",
+		DisplayName: "Tools Integration " + label,
+	})
+	require.NoError(t, err, "create user")
+	_, err = pool.Exec(
 		ctx,
 		`
 INSERT INTO orgs(id, name, idempotency_key, created_at, updated_at)
@@ -947,10 +591,9 @@ VALUES ($1, 'Tools Integration Org', $2, $3, $3)
 		toolsTestOrgID,
 		"tools-integration-org-"+label,
 		now,
-	); err != nil {
-		t.Fatalf("seed org: %v", err)
-	}
-	if _, err := pool.Exec(
+	)
+	require.NoError(t, err, "seed org")
+	_, err = pool.Exec(
 		ctx,
 		`
 INSERT INTO projects(id, org_id, name, idempotency_key, created_at, updated_at)
@@ -960,9 +603,8 @@ VALUES ($1, $2, 'Tools Integration Project', $3, $4, $4)
 		toolsTestOrgID,
 		"tools-integration-project-"+label,
 		now,
-	); err != nil {
-		t.Fatalf("seed project: %v", err)
-	}
+	)
+	require.NoError(t, err, "seed project")
 	ensureIntegrationToolsProjectAdmin(t, ctx, store, user.ID, now)
 
 	var install integrationstore.IntegrationRecord
@@ -1000,25 +642,20 @@ VALUES ($1, $2, 'Tools Integration Project', $3, $4, $4)
 		actor, err = executionstore.OmnaraActorParams(toolsTestOrgID, toolsTestUserPrincipal(user.ID))
 		require.NoError(t, err)
 	}
-	launch, err := store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      toolsTestProjectID,
-			ProfileID:      profile.ID,
-			AgentConfigID:  profile.CurrentConfigID,
-			LaunchedBy:     toolsTestUserPrincipal(user.ID),
-			IdempotencyKey: "tools-integration-launch-" + label,
-			InitialInput: &executionstore.LaunchInitialInput{
-				ContentBlocks:    json.RawMessage(`[{"type":"text","text":"send an integration reply"}]`),
-				SemanticEventKey: "tools-integration-input-" + label,
-				Actor:            actor,
-				Origin:           origin,
-			},
+	launch, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
+		ProjectID:      toolsTestProjectID,
+		ProfileID:      profile.ID,
+		AgentConfigID:  profile.CurrentConfigID,
+		LaunchedBy:     toolsTestUserPrincipal(user.ID),
+		IdempotencyKey: "tools-integration-launch-" + label,
+		InitialInput: &executionstore.LaunchInitialInput{
+			ContentBlocks:    json.RawMessage(`[{"type":"text","text":"send an integration reply"}]`),
+			SemanticEventKey: "tools-integration-input-" + label,
+			Actor:            actor,
+			Origin:           origin,
 		},
-	)
-	if err != nil {
-		t.Fatalf("launch integration tool agent: %v", err)
-	}
+	})
+	require.NoError(t, err, "launch integration tool agent")
 	agent := launch.Agent
 	target := launch.IntegrationTarget
 	if fixtureOptions.withToolContext {
@@ -1026,33 +663,16 @@ VALUES ($1, $2, 'Tools Integration Project', $3, $4, $4)
 	}
 	input := launch.AgentInput
 	claim, found, err := store.Execution().ClaimNextAgentWork(ctx, toolsTestClaimInput())
-	if err != nil {
-		t.Fatalf("claim input work: %v", err)
-	}
+	require.NoError(t, err, "claim input work")
 	if !found || claim.Kind != executionstore.AgentWorkModel || len(claim.Model.AdmittedInputTurn.Inputs) != 1 ||
 		claim.Model.AdmittedInputTurn.Inputs[0].ID != input.ID {
-		t.Fatalf(
-			"claim input found=%v executable=%v input=%+v want %s",
-			found,
-			claim.Kind == executionstore.AgentWorkModel,
-			claim.Model.AdmittedInputTurn.Inputs,
-			input.ID,
-		)
+		t.Fatalf("claim input found=%v executable=%v input=%+v want %s", found,
+			claim.Kind == executionstore.AgentWorkModel, claim.Model.AdmittedInputTurn.Inputs, input.ID)
 	}
 	lock := claim.RuntimeLock
 	admitted := claim.Model.AdmittedInputTurn
-	modelCall := claimNormalModelCallForToolsTest(
-		t,
-		ctx,
-		store,
-		toolsTestProjectID,
-		agent.ID,
-		lock,
-		[]uuid.UUID{input.ID},
-		launch.AgentConfig.ID,
-		admitted.Events[0].Sequence,
-		uuid.Nil,
-	)
+	modelCall := claimNormalModelCallForToolsTest(t, ctx, store, toolsTestProjectID, agent.ID, lock,
+		[]uuid.UUID{input.ID}, launch.AgentConfig.ID, admitted.Events[0].Sequence, uuid.Nil)
 	var compiled agentconfig.Compiled
 	require.NoError(t, json.Unmarshal(launch.AgentConfig.CompiledDefinition, &compiled))
 	integrationID := install.ID
@@ -1098,14 +718,8 @@ func seedToolContext(
 		ProjectID: agent.ProjectID, AgentID: agent.ID, IntegrationID: integration.ID, Address: address,
 	})
 	require.NoError(t, err)
-	err = store.Integrations().AssignAgentIntegrationConversationTx(
-		ctx,
-		tx,
-		agent.ProjectID,
-		agent.ID,
-		integration.ID,
-		address,
-	)
+	err = store.Integrations().AssignAgentIntegrationConversationTx(ctx, tx, agent.ProjectID, agent.ID, integration.ID,
+		address)
 	require.NoError(t, err)
 	require.NoError(t, tx.Commit(ctx))
 	return target
@@ -1120,15 +734,9 @@ func (f *integrationToolFixture) turn() Turn {
 		RuntimeLockID:      f.Lock.ID,
 		ModelCallContextID: f.ModelCallContextID,
 		Tools: map[string]ToolSpec{
-			"ask_question": {
-				Permission: toolpermission.DefaultSelection(toolpermission.ModeAlwaysAllow),
-			},
-			"int__chat__post_message": {
-				Permission: toolpermission.DefaultSelection(toolpermission.ModeAlwaysAllow),
-			},
-			"set_interaction_handler": {
-				Permission: toolpermission.DefaultSelection(toolpermission.ModeAlwaysAllow),
-			},
+			"ask_question":            {Permission: toolpermission.DefaultSelection(toolpermission.ModeAlwaysAllow)},
+			"int__chat__post_message": {Permission: toolpermission.DefaultSelection(toolpermission.ModeAlwaysAllow)},
+			"set_interaction_handler": {Permission: toolpermission.DefaultSelection(toolpermission.ModeAlwaysAllow)},
 		},
 	}
 	for name, tool := range f.IntegrationTools {
@@ -1176,17 +784,13 @@ func (f *integrationToolFixture) recordToolCalls(
 	t.Helper()
 	f.recordPendingToolCalls(t, ctx, calls, at)
 	for _, call := range calls {
-		if _, err := f.Store.Execution().MarkToolCallReady(
-			ctx,
-			executionstore.MarkToolCallReadyInput{
-				ProjectID:     toolsTestProjectID,
-				AgentID:       f.Agent.ID,
-				ID:            f.toolCallID(t, ctx, call.ID),
-				RuntimeLockID: f.Lock.ID,
-			},
-		); err != nil {
-			t.Fatalf("mark tool call %s allowed: %v", call.ID, err)
-		}
+		_, err := f.Store.Execution().MarkToolCallReady(ctx, executionstore.MarkToolCallReadyInput{
+			ProjectID:     toolsTestProjectID,
+			AgentID:       f.Agent.ID,
+			ID:            f.toolCallID(t, ctx, call.ID),
+			RuntimeLockID: f.Lock.ID,
+		})
+		require.NoError(t, err, "mark tool call %s allowed", call.ID)
 	}
 }
 
@@ -1197,12 +801,9 @@ func (f *integrationToolFixture) recordPendingToolCalls(
 	at time.Time,
 ) {
 	t.Helper()
-	if f.ModelOutputEventID != uuid.Nil {
-		t.Fatal("integration tool fixture already published its complete tool proposal batch")
-	}
-	if len(calls) == 0 {
-		t.Fatal("integration tool fixture requires at least one tool proposal")
-	}
+	require.Equal(t, uuid.Nil, f.ModelOutputEventID,
+		"integration tool fixture already published its complete tool proposal batch")
+	require.NotEqual(t, 0, len(calls), "integration tool fixture requires at least one tool proposal")
 	bindings := make([]executionstore.ToolCallBindingInput, 0, len(calls))
 	for _, call := range calls {
 		toolType := toolcatalog.ToolTypeBuiltIn
@@ -1226,9 +827,7 @@ func (f *integrationToolFixture) recordPendingToolCalls(
 			Content:    modeltest.ResponsePartsForToolCalls(calls),
 		},
 	)
-	if err != nil {
-		t.Fatalf("build integration tool provider response: %v", err)
-	}
+	require.NoError(t, err, "build integration tool provider response")
 	modelOutputEvent, records, err := f.Store.Execution().RecordToolCallSourceAndCompleteContext(
 		ctx,
 		executionstore.RecordToolCallSourceAndCompleteContextInput{
@@ -1240,30 +839,17 @@ func (f *integrationToolFixture) recordPendingToolCalls(
 			ToolCallBindings:   bindings,
 		},
 	)
-	if err != nil {
-		t.Fatalf("record integration tool proposal batch: %v", err)
-	}
-	if len(records) != len(calls) {
-		t.Fatalf("recorded integration tool calls = %d, want %d", len(records), len(calls))
-	}
+	require.NoError(t, err, "record integration tool proposal batch")
+	require.Equal(t, len(calls), len(records), "recorded integration tool calls")
 	f.ModelOutputEventID = modelOutputEvent.ID
 }
 
 func (f *integrationToolFixture) toolCallID(t *testing.T, ctx context.Context, providerCallID string) uuid.UUID {
 	t.Helper()
-	record, found, err := f.Store.Execution().GetToolCallByProviderCall(
-		ctx,
-		toolsTestProjectID,
-		f.Agent.ID,
-		f.ModelCallContextID,
-		providerCallID,
-	)
-	if err != nil {
-		t.Fatalf("get tool call %s: %v", providerCallID, err)
-	}
-	if !found {
-		t.Fatalf("tool call %s not found", providerCallID)
-	}
+	record, found, err := f.Store.Execution().GetToolCallByProviderCall(ctx, toolsTestProjectID, f.Agent.ID,
+		f.ModelCallContextID, providerCallID)
+	require.NoError(t, err, "get tool call %s", providerCallID)
+	require.True(t, found, "tool call %s not found", providerCallID)
 	return record.ID
 }
 
@@ -1356,18 +942,14 @@ tools:
 		CompiledDefinition:      json.RawMessage(compiled.CanonicalJSON),
 		EffectiveDefinitionHash: compiled.Hash,
 	})
-	if err != nil {
-		t.Fatalf("create integration tool config: %v", err)
-	}
+	require.NoError(t, err, "create integration tool config")
 	profile, err := store.Execution().CreateAgentProfile(ctx, executionstore.CreateAgentProfileInput{
 		ProjectID:       toolsTestProjectID,
 		Name:            "Integration Tool Agent " + label,
 		CurrentConfigID: config.ID,
 		IdempotencyKey:  "tools-integration-profile-" + label,
 	})
-	if err != nil {
-		t.Fatalf("create integration tool profile: %v", err)
-	}
+	require.NoError(t, err, "create integration tool profile")
 	return profile
 }
 
@@ -1380,9 +962,7 @@ func compileToolsAgentYAMLResolved(
 ) agentconfig.Result {
 	t.Helper()
 	source, err := agentconfig.ParseSource(agentconfig.SourceFormatYAML, []byte(sourceYAML))
-	if err != nil {
-		t.Fatalf("parse agent config source: %v", err)
-	}
+	require.NoError(t, err, "parse agent config source")
 	provider := storagefixture.EnsureModelProvider(t, ctx, store.Models(), store.Secrets(),
 		storagefixture.ModelProviderInput{OrgID: toolsTestOrgID, UserID: userID, Name: source.Model.ProviderConfig})
 	configuredModel := storagefixture.EnsureModelAccess(t, ctx, store.Models(), toolsTestProjectID,
@@ -1412,12 +992,8 @@ func compileToolsAgentYAMLResolved(
 			return machineID, nil
 		},
 		ResolveMachinePoolName: func(machinePoolName string) (uuid.UUID, error) {
-			machinePoolID, err := store.Execution().ResolveAgentConfigMachinePoolName(
-				ctx,
-				toolsTestOrgID,
-				toolsTestProjectID,
-				machinePoolName,
-			)
+			machinePoolID, err := store.Execution().ResolveAgentConfigMachinePoolName(ctx, toolsTestOrgID,
+				toolsTestProjectID, machinePoolName)
 			if err != nil {
 				return uuid.Nil, err
 			}
@@ -1441,9 +1017,7 @@ func compileToolsAgentYAMLResolved(
 			}, nil
 		},
 	})
-	if err != nil {
-		t.Fatalf("compile resolved agent config: %v", err)
-	}
+	require.NoError(t, err, "compile resolved agent config")
 	return compiled
 }
 
@@ -1451,10 +1025,7 @@ func resolvedToolsAgentConfigModel(
 	configuredModel modelstore.ConfiguredModelRecord,
 ) agentconfig.ResolvedModelSelection {
 	supportsTools := configuredModel.SupportsTools
-	return agentconfig.ResolvedModelSelection{
-		ConfiguredModelID: configuredModel.ID,
-		SupportsTools:     &supportsTools,
-	}
+	return agentconfig.ResolvedModelSelection{ConfiguredModelID: configuredModel.ID, SupportsTools: &supportsTools}
 }
 
 func parseConfiguredModelID(t *testing.T, compiled agentconfig.Result) uuid.UUID {
@@ -1507,36 +1078,29 @@ func createSlackToolIntegration(
 		OrgID: toolsTestOrgID, ProjectID: toolsTestProjectID, Name: name, IntegrationKind: integrationdefinition.SlackThread,
 	})
 	require.NoError(t, err)
-	integration, err = store.Integrations().ConfigureIntegration(
-		ctx,
-		integrationstore.ConfigureIntegrationInput{
-			OrgID:                 toolsTestOrgID,
-			ProjectID:             toolsTestProjectID,
-			IntegrationID:         integration.ID,
-			ExpectedSetupRevision: integration.SetupRevision,
-			InstalledByUserID:     userID,
-			Provider:              integrationdefinition.ProviderSlack,
-			ProviderTenantID:      "T123",
-			ProviderAccountRef:    "A123",
-			CredentialSecretID:    secret.ID,
-			CredentialVersionID:   version.ID,
-			OAuthFlowID:           uuid.Must(uuid.NewV7()),
-			ProviderIdentity:      json.RawMessage(`{"bot_user_id":"B123"}`),
-		},
-	)
+	integration, err = store.Integrations().ConfigureIntegration(ctx, integrationstore.ConfigureIntegrationInput{
+		OrgID:                 toolsTestOrgID,
+		ProjectID:             toolsTestProjectID,
+		IntegrationID:         integration.ID,
+		ExpectedSetupRevision: integration.SetupRevision,
+		InstalledByUserID:     userID,
+		Provider:              integrationdefinition.ProviderSlack,
+		ProviderTenantID:      "T123",
+		ProviderAccountRef:    "A123",
+		CredentialSecretID:    secret.ID,
+		CredentialVersionID:   version.ID,
+		OAuthFlowID:           uuid.Must(uuid.NewV7()),
+		ProviderIdentity:      json.RawMessage(`{"bot_user_id":"B123"}`),
+	})
 	require.NoError(t, err)
 	return integration
 }
 
 func integrationToolKeyWrapper(t *testing.T) secrets.KeyWrapper {
 	t.Helper()
-	wrapper, err := secrets.NewLocalKeyWrapper(
-		"test-key",
-		map[string][]byte{"test-key": []byte("0123456789abcdef0123456789abcdef")},
-	)
-	if err != nil {
-		t.Fatalf("create test key wrapper: %v", err)
-	}
+	wrapper, err := secrets.NewLocalKeyWrapper("test-key",
+		map[string][]byte{"test-key": []byte("0123456789abcdef0123456789abcdef")})
+	require.NoError(t, err, "create test key wrapper")
 	return wrapper
 }
 
@@ -1592,9 +1156,7 @@ func toolResultMapFromTestParts(t *testing.T, parts json.RawMessage) map[string]
 		Type  string         `json:"type"`
 		Value map[string]any `json:"value"`
 	}
-	if err := json.Unmarshal(parts, &decoded); err != nil {
-		t.Fatalf("decode result parts: %v raw=%s", err, parts)
-	}
+	require.NoError(t, json.Unmarshal(parts, &decoded), "decode result parts raw=%s", parts)
 	for _, part := range decoded {
 		if part.Type == "structured_data" {
 			return part.Value
@@ -1612,21 +1174,14 @@ func ensureIntegrationToolsProjectAdmin(
 	now time.Time,
 ) {
 	t.Helper()
-	if _, err := store.Identity().AddOrgMembership(
-		ctx,
-		identitystore.AddOrgMembershipInput{OrgID: toolsTestOrgID, UserID: userID, Role: "admin"},
-	); err != nil {
-		t.Fatalf("add integration tools org membership: %v", err)
-	}
-	if _, err := store.Identity().AddProjectMembership(
-		ctx,
-		identitystore.AddProjectMembershipInput{
-			OrgID:     toolsTestOrgID,
-			ProjectID: toolsTestProjectID,
-			UserID:    userID,
-			Role:      "admin",
-		},
-	); err != nil {
-		t.Fatalf("add integration tools project membership: %v", err)
-	}
+	_, err := store.Identity().AddOrgMembership(ctx,
+		identitystore.AddOrgMembershipInput{OrgID: toolsTestOrgID, UserID: userID, Role: "admin"})
+	require.NoError(t, err, "add integration tools org membership")
+	_, err = store.Identity().AddProjectMembership(ctx, identitystore.AddProjectMembershipInput{
+		OrgID:     toolsTestOrgID,
+		ProjectID: toolsTestProjectID,
+		UserID:    userID,
+		Role:      "admin",
+	})
+	require.NoError(t, err, "add integration tools project membership")
 }

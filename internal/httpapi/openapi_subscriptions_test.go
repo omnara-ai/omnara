@@ -16,8 +16,7 @@ import (
 func TestGeneratedSubscriptionRequestsPreserveConversation(t *testing.T) {
 	const conversation = `{"repository_id":9007199254740993,"pull_request":42}`
 	var create openapi.CreateIntegrationSubscriptionRequest
-	require.NoError(t, json.Unmarshal(
-		[]byte(`{"agent_id":"agent","conversation":`+conversation+`}`), &create))
+	require.NoError(t, json.Unmarshal([]byte(`{"agent_id":"agent","conversation":`+conversation+`}`), &create))
 	require.JSONEq(t, conversation, string(create.Conversation))
 
 	var launch openapi.CreateAgentRequest
@@ -58,10 +57,7 @@ func TestSubscriptionRoutingOnlyContract(t *testing.T) {
 				name  string
 				extra map[string]any
 				valid bool
-			}{
-				{"routing address", nil, true},
-				{"unexpected property", map[string]any{"unexpected": true}, false},
-			} {
+			}{{"routing address", nil, true}, {"unexpected property", map[string]any{"unexpected": true}, false}} {
 				t.Run(tc.name, func(t *testing.T) {
 					body := map[string]any{
 						request.idKey:  request.idPrefix + strings.Repeat("a", 26),

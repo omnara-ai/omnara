@@ -28,6 +28,7 @@ const (
 )
 
 func TestServiceE2EParallelProcessActionsRecoverFIFOAfterDaemonRestart(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
 
@@ -37,42 +38,14 @@ func TestServiceE2EParallelProcessActionsRecoverFIFOAfterDaemonRestart(t *testin
 	)
 	env := newServiceE2EEnvironment(t, ctx, seed)
 	api := env.startAPI(t, ctx)
-	project := env.bootstrapProjectViaAPIWithTools(
-		t,
-		ctx,
-		seed,
-		"openai-prod",
-		"service-e2e-local",
-		"run_command",
-		"write_process",
-		"read_process",
-		"stop_process",
-	)
+	project := env.bootstrapProjectViaAPIWithTools(t, ctx, seed, "openai-prod", "service-e2e-local", "run_command",
+		"write_process", "read_process", "stop_process")
 	machine := project.bootstrapDockerMachine(t, ctx, seed+"-machine")
-	project.updateAgentProfileConfigWithMachine(
-		t,
-		ctx,
-		seed+"-config",
-		"openai-prod",
-		"service-e2e-local",
-		machine.machineName,
-		"/work",
-		nil,
-		nil,
-		"run_command",
-		"write_process",
-		"read_process",
-		"stop_process",
-	)
+	project.updateAgentProfileConfigWithMachine(t, ctx, seed+"-config", "openai-prod", "service-e2e-local",
+		machine.machineName, "/work", nil, nil, "run_command", "write_process", "read_process", "stop_process")
 	agentID := project.createAgent(t, ctx)
 	stateVolume := env.createDockerVolume(t, "daemon-state")
-	daemon := env.startDaemonContainerWithStateVolume(
-		t,
-		ctx,
-		machine.daemonToken,
-		machine.workdir,
-		stateVolume,
-	)
+	daemon := env.startDaemonContainerWithStateVolume(t, ctx, machine.daemonToken, machine.workdir, stateVolume)
 	waitForDaemonRuntime(t, ctx, env, project.orgID, machine.machineID)
 	waitForDockerMachineOnline(t, ctx, env, project.orgID, machine.machineID)
 
@@ -100,15 +73,8 @@ func TestServiceE2EParallelProcessActionsRecoverFIFOAfterDaemonRestart(t *testin
 		w.Header().Set("Content-Type", "application/json")
 		switch step := requestCount.Add(1); step {
 		case 1:
-			if !fakeModelRequestContainsTools(
-				w,
-				body,
-				failModelRequest,
-				"run_command",
-				"write_process",
-				"read_process",
-				"stop_process",
-			) {
+			if !fakeModelRequestContainsTools(w, body, failModelRequest, "run_command", "write_process", "read_process",
+				"stop_process") {
 				return
 			}
 			calls := make([]fakeOpenAIFunctionCall, 0, processCount)
@@ -129,14 +95,8 @@ func TestServiceE2EParallelProcessActionsRecoverFIFOAfterDaemonRestart(t *testin
 			ids := make([]string, processCount)
 			for i := range processCount {
 				callID := fmt.Sprintf("call_parallel_run_%d", i)
-				result, ok := expectServiceE2EProcessResult(
-					w,
-					body,
-					failModelRequest,
-					callID,
-					"running",
-					parallelServiceE2EReadyMarker,
-				)
+				result, ok := expectServiceE2EProcessResult(w, body, failModelRequest, callID, "running",
+					parallelServiceE2EReadyMarker)
 				if !ok {
 					return
 				}
@@ -144,22 +104,15 @@ func TestServiceE2EParallelProcessActionsRecoverFIFOAfterDaemonRestart(t *testin
 			}
 			calls := make([]fakeOpenAIFunctionCall, 0, 7)
 			for i, processID := range ids {
-				calls = append(calls, serviceE2EReadProcessCall(
-					fmt.Sprintf("call_parallel_gate_%d", i),
-					processID,
-					10000,
-				))
+				calls = append(calls, serviceE2EReadProcessCall(fmt.Sprintf("call_parallel_gate_%d", i), processID,
+					10000))
 			}
 			for _, write := range []struct {
 				process int
 				data    string
 			}{{0, "A\n"}, {1, "A\n"}, {0, "B\n"}, {2, "A\n"}} {
 				calls = append(calls, serviceE2EWriteProcessCall(
-					fmt.Sprintf(
-						"call_parallel_write_%d_%s",
-						write.process,
-						strings.TrimSpace(write.data),
-					),
+					fmt.Sprintf("call_parallel_write_%d_%s", write.process, strings.TrimSpace(write.data)),
 					ids[write.process],
 					write.data,
 				))
@@ -169,14 +122,8 @@ func TestServiceE2EParallelProcessActionsRecoverFIFOAfterDaemonRestart(t *testin
 		case 3:
 			ids := make([]string, processCount)
 			for i := range processCount {
-				result, ok := expectServiceE2EProcessResult(
-					w,
-					body,
-					failModelRequest,
-					fmt.Sprintf("call_parallel_gate_%d", i),
-					"running",
-					parallelServiceE2EReleasedMarker,
-				)
+				result, ok := expectServiceE2EProcessResult(w, body, failModelRequest,
+					fmt.Sprintf("call_parallel_gate_%d", i), "running", parallelServiceE2EReleasedMarker)
 				if !ok {
 					return
 				}
@@ -192,89 +139,49 @@ func TestServiceE2EParallelProcessActionsRecoverFIFOAfterDaemonRestart(t *testin
 					return
 				}
 			}
-			writeOpenAIFunctionCalls(
-				w,
-				failModelRequest,
-				"resp_parallel_observe_and_end",
+			writeOpenAIFunctionCalls(w, failModelRequest, "resp_parallel_observe_and_end",
 				serviceE2EReadProcessCall("call_parallel_observe_0", ids[0], 0),
 				serviceE2EReadProcessCall("call_parallel_observe_1", ids[1], 0),
 				serviceE2EReadProcessCall("call_parallel_observe_2", ids[2], 0),
 				serviceE2EWriteProcessCall("call_parallel_end_0", ids[0], "END\n"),
 				serviceE2EWriteProcessCall("call_parallel_end_1", ids[1], "END\n"),
-				serviceE2EStopProcessCall("call_parallel_interrupt_2", ids[2], "interrupt"),
-			)
+				serviceE2EStopProcessCall("call_parallel_interrupt_2", ids[2], "interrupt"))
 		case 4:
 			ids := make([]string, processCount)
 			for i := range processCount {
-				result, ok := expectServiceE2EProcessResult(
-					w,
-					body,
-					failModelRequest,
-					fmt.Sprintf("call_parallel_observe_%d", i),
-					"running",
-					"",
-				)
+				result, ok := expectServiceE2EProcessResult(w, body, failModelRequest,
+					fmt.Sprintf("call_parallel_observe_%d", i), "running", "")
 				if !ok {
 					return
 				}
 				ids[i] = result.ProcessID
 			}
-			for _, callID := range []string{
-				"call_parallel_end_0",
-				"call_parallel_end_1",
-				"call_parallel_interrupt_2",
-			} {
+			for _, callID := range []string{"call_parallel_end_0", "call_parallel_end_1", "call_parallel_interrupt_2"} {
 				if !fakeModelProcessActionAccepted(w, body, failModelRequest, callID) {
 					return
 				}
 			}
 			calls := make([]fakeOpenAIFunctionCall, 0, processCount)
 			for i, processID := range ids {
-				calls = append(calls, serviceE2EReadProcessCall(
-					fmt.Sprintf("call_parallel_terminal_%d", i),
-					processID,
-					10000,
-				))
+				calls = append(calls, serviceE2EReadProcessCall(fmt.Sprintf("call_parallel_terminal_%d", i), processID,
+					10000))
 			}
 			writeOpenAIFunctionCalls(w, failModelRequest, "resp_parallel_terminal_reads", calls...)
 		case 5:
 			for i := range processCount {
-				result, ok := expectServiceE2EProcessResult(
-					w,
-					body,
-					failModelRequest,
-					fmt.Sprintf("call_parallel_terminal_%d", i),
-					"",
-					"",
-				)
+				result, ok := expectServiceE2EProcessResult(w, body, failModelRequest,
+					fmt.Sprintf("call_parallel_terminal_%d", i), "", "")
 				if !ok {
 					return
 				}
 				if result.State != "exited" && result.State != "failed" && result.State != "killed" {
-					failModelRequest(
-						w,
-						http.StatusBadRequest,
-						"terminal read %d was not done: %+v",
-						i,
-						result,
-					)
+					failModelRequest(w, http.StatusBadRequest, "terminal read %d was not done: %+v", i, result)
 					return
 				}
 			}
-			writeOpenAIMessage(
-				w,
-				failModelRequest,
-				"resp_parallel_done",
-				"PARALLEL_DAEMON_RESTART_DONE",
-			)
+			writeOpenAIMessage(w, failModelRequest, "resp_parallel_done", "PARALLEL_DAEMON_RESTART_DONE")
 		default:
-			failModelRequest(
-				w,
-				http.StatusTeapot,
-				"unexpected OpenAI request %d: %s",
-				step,
-				mustJSONString(body),
-			)
+			failModelRequest(w, http.StatusTeapot, "unexpected OpenAI request %d: %s", step, mustJSONString(body))
 		}
 	}))
 	defer openai.Close()
@@ -294,69 +201,19 @@ func TestServiceE2EParallelProcessActionsRecoverFIFOAfterDaemonRestart(t *testin
 	case processIDs := <-actionBatchIssued:
 		ids = processIDs
 	}
-	_, priorRuntimeID := waitForServiceE2EGrantedProcess(
-		t,
-		ctx,
-		env,
-		project.projectID,
-		agentID,
-	)
-	waitForServiceE2EParallelActionBarrier(
-		t,
-		ctx,
-		env,
-		project.projectID,
-		agentID,
-		ids,
-	)
+	_, priorRuntimeID := waitForServiceE2EGrantedProcess(t, ctx, env, project.projectID, agentID)
+	waitForServiceE2EParallelActionBarrier(t, ctx, env, project.projectID, agentID, ids)
 	daemon.crashManagedDaemon(t, ctx)
-	waitForReplacementServiceE2EDaemonRuntime(
-		t,
-		ctx,
-		env,
-		project.orgID,
-		machine.machineID,
-		priorRuntimeID,
-	)
-	waitForServiceE2EParallelActionBarrier(
-		t,
-		ctx,
-		env,
-		project.projectID,
-		agentID,
-		ids,
-	)
+	waitForReplacementServiceE2EDaemonRuntime(t, ctx, env, project.orgID, machine.machineID, priorRuntimeID)
+	waitForServiceE2EParallelActionBarrier(t, ctx, env, project.projectID, agentID, ids)
 	for i := range processCount {
 		releasePath := filepath.Join(machine.workdir, fmt.Sprintf("parallel-release-%d", i))
-		if err := os.WriteFile(releasePath, []byte("release"), 0o600); err != nil {
-			t.Fatalf("release process %d: %v", i, err)
-		}
+		require.NoError(t, os.WriteFile(releasePath, []byte("release"), 0o600), "release process %d", i)
 	}
-	waitForServiceE2ERecoveryAssistantText(
-		t,
-		ctx,
-		env,
-		project.projectID,
-		agentID,
-		"PARALLEL_DAEMON_RESTART_DONE",
-		modelFailures,
-		requestCount.Load,
-		api,
-		worker,
-		daemon,
-	)
-	assertServiceE2EParallelJourney(
-		t,
-		ctx,
-		env,
-		project.projectID,
-		agentID,
-		ids,
-		machine.workdir,
-	)
-	if got := requestCount.Load(); got != 5 {
-		t.Fatalf("deterministic OpenAI server saw %d requests, want 5", got)
-	}
+	waitForServiceE2ERecoveryAssistantText(t, ctx, env, project.projectID, agentID, "PARALLEL_DAEMON_RESTART_DONE",
+		modelFailures, requestCount.Load, api, worker, daemon)
+	assertServiceE2EParallelJourney(t, ctx, env, project.projectID, agentID, ids, machine.workdir)
+	require.Equal(t, int64(5), requestCount.Load(), "deterministic OpenAI server saw")
 	select {
 	case failure := <-modelFailures:
 		t.Fatalf("deterministic fake model assertion failed: %s", failure)
@@ -383,17 +240,11 @@ func serviceE2EReadProcessCall(
 	callID, processID string,
 	waitMS int,
 ) fakeOpenAIFunctionCall {
-	args := map[string]any{
-		"process_id": processID,
-	}
+	args := map[string]any{"process_id": processID}
 	if waitMS > 0 {
 		args["wait_ms"] = waitMS
 	}
-	return fakeOpenAIFunctionCall{
-		CallID: callID,
-		Name:   "read_process",
-		Args:   args,
-	}
+	return fakeOpenAIFunctionCall{CallID: callID, Name: "read_process", Args: args}
 }
 
 func serviceE2EWriteProcessCall(
@@ -409,10 +260,7 @@ func serviceE2EStopProcessCall(
 	return fakeOpenAIFunctionCall{
 		CallID: callID,
 		Name:   "stop_process",
-		Args: map[string]any{
-			"process_id": processID,
-			"mode":       mode,
-		},
+		Args:   map[string]any{"process_id": processID, "mode": mode},
 	}
 }
 
@@ -429,15 +277,8 @@ func expectServiceE2EProcessResult(
 	if (wantState != "" && result.State != wantState) ||
 		(wantOutput != "" && !strings.Contains(result.Output, wantOutput)) ||
 		result.ProcessID == "" {
-		fail(
-			w,
-			http.StatusBadRequest,
-			"process result %s = %+v, want state=%q output containing %q",
-			callID,
-			result,
-			wantState,
-			wantOutput,
-		)
+		fail(w, http.StatusBadRequest, "process result %s = %+v, want state=%q output containing %q", callID, result,
+			wantState, wantOutput)
 		return serviceE2EProcessResult{}, false
 	}
 	return result, true
@@ -448,9 +289,7 @@ func serviceE2EProcessUUIDs(t *testing.T, processIDs []string) []uuid.UUID {
 	ids := make([]uuid.UUID, 0, len(processIDs))
 	for _, processID := range processIDs {
 		id, err := publicid.Decode(publicid.KindProcess, processID)
-		if err != nil {
-			t.Fatalf("decode process ID %q: %v", processID, err)
-		}
+		require.NoError(t, err, "decode process ID %q", processID)
 		ids = append(ids, id)
 	}
 	return ids
@@ -482,12 +321,7 @@ JOIN process_actions action
 WHERE process.project_id = $1
   AND process.agent_id = $2
   AND process.id = ANY($3::uuid[])
-`, projectUUID, agentUUID, processUUIDs).Scan(
-			&running,
-			&acceptedReads,
-			&queuedWrites,
-			&totalActions,
-		)
+`, projectUUID, agentUUID, processUUIDs).Scan(&running, &acceptedReads, &queuedWrites, &totalActions)
 		if err != nil {
 			return false, err.Error()
 		}
@@ -495,13 +329,8 @@ WHERE process.project_id = $1
 			totalActions == 7 {
 			return true, ""
 		}
-		return false, fmt.Sprintf(
-			"running=%d accepted_reads=%d queued_writes=%d actions=%d, want 3/3/4/7",
-			running,
-			acceptedReads,
-			queuedWrites,
-			totalActions,
-		)
+		return false, fmt.Sprintf("running=%d accepted_reads=%d queued_writes=%d actions=%d, want 3/3/4/7", running,
+			acceptedReads, queuedWrites, totalActions)
 	})
 }
 
@@ -518,23 +347,14 @@ func assertServiceE2EParallelJourney(
 		for _, file := range []struct {
 			name string
 			want string
-		}{
-			{fmt.Sprintf("parallel-start-%d.txt", i), "x"},
-			{fmt.Sprintf("parallel-input-%d.txt", i), want},
-		} {
+		}{{fmt.Sprintf("parallel-start-%d.txt", i), "x"}, {fmt.Sprintf("parallel-input-%d.txt", i), want}} {
 			path := filepath.Join(workdir, file.name)
 			waitForServiceE2ECondition(t, ctx, func() (bool, string) {
 				body, err := os.ReadFile(path)
 				if err == nil && string(body) == file.want {
 					return true, ""
 				}
-				return false, fmt.Sprintf(
-					"%s = %q err=%v, want %q",
-					path,
-					body,
-					err,
-					file.want,
-				)
+				return false, fmt.Sprintf("%s = %q err=%v, want %q", path, body, err, file.want)
 			})
 		}
 	}
@@ -547,22 +367,13 @@ SELECT count(*),
 FROM processes
 WHERE project_id = $1 AND agent_id = $2
 `, projectUUID, agentUUID).Scan(&total, &granted))
-	if total != 3 || granted != 3 {
-		t.Fatalf(
-			"processes total=%d granted=%d, want 3/3",
-			total,
-			granted,
-		)
-	}
+	require.Equal(t, 3, total, "processes total")
+	require.Equal(t, 3, granted, "processes total")
 	processUUIDs := serviceE2EProcessUUIDs(t, processIDs)
 	for i, want := range []struct {
 		state    string
 		exitCode int
-	}{
-		{"exited", 0},
-		{"exited", 0},
-		{"failed", 130},
-	} {
+	}{{"exited", 0}, {"exited", 0}, {"failed", 130}} {
 		var state string
 		var exitCode int
 		require.NoError(t, env.db.QueryRow(ctx, `
@@ -570,16 +381,8 @@ SELECT state, coalesce(exit_code, -1)
 FROM processes
 WHERE project_id = $1 AND agent_id = $2 AND id = $3
 `, projectUUID, agentUUID, processUUIDs[i]).Scan(&state, &exitCode))
-		if state != want.state || exitCode != want.exitCode {
-			t.Fatalf(
-				"process %d state/exit = %q/%d, want %q/%d",
-				i,
-				state,
-				exitCode,
-				want.state,
-				want.exitCode,
-			)
-		}
+		require.Equal(t, want.state, state, "process %d", i)
+		require.Equal(t, want.exitCode, exitCode, "process %d", i)
 	}
 	var actions, reads, writes, interrupts, applied int
 	require.NoError(t, env.db.QueryRow(ctx, `
@@ -590,22 +393,10 @@ SELECT count(*),
        count(*) FILTER (WHERE state = 'applied')
 FROM process_actions
 WHERE project_id = $1 AND agent_id = $2
-`, projectUUID, agentUUID).Scan(
-		&actions,
-		&reads,
-		&writes,
-		&interrupts,
-		&applied,
-	))
-	if actions != 16 || reads != 9 || writes != 6 || interrupts != 1 ||
-		applied != actions {
-		t.Fatalf(
-			"actions total=%d read=%d write=%d interrupt=%d applied=%d",
-			actions,
-			reads,
-			writes,
-			interrupts,
-			applied,
-		)
-	}
+`, projectUUID, agentUUID).Scan(&actions, &reads, &writes, &interrupts, &applied))
+	require.Equal(t, 16, actions, "actions total")
+	require.Equal(t, 9, reads, "actions total")
+	require.Equal(t, 6, writes, "actions total")
+	require.Equal(t, 1, interrupts, "actions total")
+	require.Equal(t, actions, applied, "actions total")
 }

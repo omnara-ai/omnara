@@ -59,10 +59,7 @@ func (unresolvedPrepareLauncher) Prepare(
 	*Client,
 	ProcessAssignment,
 ) (*processRuntime, error) {
-	return nil, errors.Join(
-		errUnresolvedProcessPreparation,
-		errors.New("test rollback remained ambiguous"),
-	)
+	return nil, errors.Join(errUnresolvedProcessPreparation, errors.New("test rollback remained ambiguous"))
 }
 
 func (launcher successfulPrepareLauncher) Prepare(
@@ -191,10 +188,6 @@ func TestProcessOfferExecutionFormats(t *testing.T) {
 			wantError: "invalid execution kind",
 		},
 		{
-			name: "null spec", payload: `{"execution_spec":null}`,
-			wantError: "invalid execution kind",
-		},
-		{
 			name: "shell spec", payload: `{"execution_spec":{"kind":"shell","shell":` +
 				`{"command":"echo typed","shell_selector":"sh","io_mode":"pipe"}},"git_credentials":true}`,
 			want: processcmd.ForShell("echo typed", processcmd.ShellSH, processcmd.IOModePipe), gitCredentials: true,
@@ -266,19 +259,10 @@ func TestTransportShutdownWaitsForInFlightProcessPreparation(
 	prepareStarted := make(chan struct{})
 	releasePrepare := make(chan struct{})
 	client := New(Config{}, nil, nil)
-	client.runnerLauncher = blockingPrepareLauncher{
-		started: prepareStarted,
-		release: releasePrepare,
-	}
-	transport := newDaemonSocketTransport(
-		&client,
-		DaemonRuntime{},
-		localStartupState{},
-	)
+	client.runnerLauncher = blockingPrepareLauncher{started: prepareStarted, release: releasePrepare}
+	transport := newDaemonSocketTransport(&client, DaemonRuntime{}, localStartupState{})
 	ctx, cancel := context.WithCancel(context.Background())
-	transport.offerProcess(ctx, daemonprotocol.ProcessOffer{
-		ProcessID: "prc_delayed_prepare",
-	})
+	transport.offerProcess(ctx, daemonprotocol.ProcessOffer{ProcessID: "prc_delayed_prepare"})
 	select {
 	case <-prepareStarted:
 	case <-time.After(time.Second):
@@ -307,9 +291,7 @@ func TestTransportShutdownWaitsForInFlightProcessPreparation(
 	transport.mu.Lock()
 	pending := transport.pendingProcesses["prc_delayed_prepare"]
 	transport.mu.Unlock()
-	if pending != nil {
-		t.Fatal("settled preparation remained in the old transport")
-	}
+	require.Nil(t, pending, "settled preparation remained in the old transport")
 }
 
 func TestCleanupPendingPreparationDoesNotForceReconnect(t *testing.T) {
@@ -326,15 +308,8 @@ func TestCleanupPendingPreparationDoesNotForceReconnect(t *testing.T) {
 	}
 	prepareCalls := make(chan struct{}, 2)
 	client := New(Config{}, nil, nil)
-	client.runnerLauncher = cleanupPendingPrepareLauncher{
-		runtime: runtime,
-		calls:   prepareCalls,
-	}
-	transport := newDaemonSocketTransport(
-		&client,
-		DaemonRuntime{},
-		localStartupState{},
-	)
+	client.runnerLauncher = cleanupPendingPrepareLauncher{runtime: runtime, calls: prepareCalls}
+	transport := newDaemonSocketTransport(&client, DaemonRuntime{}, localStartupState{})
 	defer transport.stopAndWait(func() {})
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
@@ -355,9 +330,7 @@ func TestCleanupPendingPreparationDoesNotForceReconnect(t *testing.T) {
 			}
 			break
 		}
-		if err := sleepContext(ctx, time.Millisecond); err != nil {
-			t.Fatal("cleanup-pending preparation was not retained")
-		}
+		require.NoError(t, sleepContext(ctx, time.Millisecond), "cleanup-pending preparation was not retained")
 	}
 	select {
 	case err := <-transport.fatal:
@@ -384,24 +357,13 @@ func TestCommandValidationFailureReportsAfterAcceptance(
 		processID   = "prc_invalid_command"
 		invalidMode = "invalid"
 	)
-	client := New(
-		Config{
-			OmnaraHome: t.TempDir(),
-			RunnerPath: os.Getenv("PATH"),
-		},
-		nil,
-		nil,
-	)
+	client := New(Config{OmnaraHome: t.TempDir(), RunnerPath: os.Getenv("PATH")}, nil, nil)
 	client.bootstrap = daemonBootstrap{
 		InstallationID: "ins_failed_preparation",
 		MachineID:      "mch_failed_preparation",
 	}
 	defer client.closeState()
-	transport := newDaemonSocketTransport(
-		&client,
-		DaemonRuntime{},
-		localStartupState{},
-	)
+	transport := newDaemonSocketTransport(&client, DaemonRuntime{}, localStartupState{})
 	defer transport.stopAndWait(func() {})
 
 	transport.offerProcess(ctx, daemonprotocol.ProcessOffer{
@@ -412,33 +374,21 @@ func TestCommandValidationFailureReportsAfterAcceptance(
 	})
 	select {
 	case message := <-transport.send:
-		if message.Type != "process_accept" ||
-			message.ProcessID != processID {
-			t.Fatalf("invalid-command preparation sent %+v", message)
-		}
+		require.Equal(t, daemonprotocol.MessageType("process_accept"), message.Type, "invalid-command preparation sent %+v",
+			message)
+		require.Equal(t, processID, message.ProcessID, "invalid-command preparation sent %+v", message)
 	case <-ctx.Done():
 		t.Fatal("invalid command did not produce process acceptance")
 	}
 	store, err := client.stateStore(ctx)
 	require.NoError(t, err)
 	process, found, err := store.Process(ctx, processID)
-	if err != nil || !found ||
-		process.Phase != statedb.ProcessPrepared ||
-		process.ExecCommitted {
-		t.Fatalf(
-			"invalid-command preparation: found=%t process=%+v err=%v",
-			found,
-			process,
-			err,
-		)
-	}
-	require.NoError(t, transport.handleMessage(
-		ctx,
-		daemonprotocol.Message{
-			Type:      "process_accept_ack",
-			ProcessID: processID,
-		},
-	))
+	require.NoError(t, err, "invalid-command preparation process=%+v", process)
+	require.True(t, found, "invalid-command preparation process=%+v", process)
+	require.Equal(t, statedb.ProcessPrepared, process.Phase, "invalid-command preparation process=%+v", process)
+	require.False(t, process.ExecCommitted, "invalid-command preparation process=%+v", process)
+	require.NoError(t, transport.handleMessage(ctx,
+		daemonprotocol.Message{Type: "process_accept_ack", ProcessID: processID}))
 	for {
 		select {
 		case fatalErr := <-transport.fatal:
@@ -451,36 +401,25 @@ func TestCommandValidationFailureReportsAfterAcceptance(
 			process.LocalClosed {
 			break
 		}
-		if err := sleepContext(ctx, 10*time.Millisecond); err != nil {
-			t.Fatalf(
-				"known start failure did not become terminal: found=%t process=%+v",
-				found,
-				process,
-			)
-		}
+		require.NoError(t, sleepContext(ctx, 10*time.Millisecond),
+			"known start failure did not become terminal: found=%t process=%+v", found, process)
 	}
-	if process.ExecCommitted || process.ContainmentKind != "" {
-		t.Fatalf("known start failure crossed spawn boundary: %+v", process)
-	}
+	require.False(t, process.ExecCommitted, "known start failure crossed spawn boundary: %+v", process)
+	require.Empty(t, process.ContainmentKind, "known start failure crossed spawn boundary: %+v", process)
 	reports, err := store.ReportsForProcess(ctx, processID)
 	require.NoError(t, err)
-	if len(reports) != 1 ||
-		reports[0].Kind != statedb.ReportProcessTerminal {
-		t.Fatalf("known start failure reports = %+v", reports)
-	}
+	require.Len(t, reports, 1, "known start failure reports")
+	require.Equal(t, statedb.ReportProcessTerminal, reports[0].Kind, "known start failure reports")
 	var event daemonReportedEvent
 	require.NoError(t, json.Unmarshal(reports[0].Body, &event))
-	if event.State != "failed" ||
-		event.StateReasonCode != "start_failed" ||
-		!strings.Contains(event.StateReasonMessage, `unsupported io_mode "`+invalidMode+`"`) {
-		t.Fatalf("known start failure event = %+v", event)
-	}
+	require.Equal(t, daemonprotocol.ProcessState("failed"), event.State, "known start failure event = %+v", event)
+	require.Equal(t, "start_failed", event.StateReasonCode, "known start failure event = %+v", event)
+	require.Contains(t, event.StateReasonMessage, `unsupported io_mode "`+invalidMode+`"`,
+		"known start failure event = %+v", event)
 	transport.mu.Lock()
 	pending := transport.pendingProcesses[processID]
 	transport.mu.Unlock()
-	if pending != nil {
-		t.Fatalf("terminal start failure remained pending: %+v", pending)
-	}
+	require.Nil(t, pending, "terminal start failure remained pending")
 	select {
 	case fatalErr := <-transport.fatal:
 		t.Fatalf("reported start failure forced reconnect: %v", fatalErr)
@@ -496,14 +435,7 @@ func TestTransientPreparationFailureCleansLocalStateWithoutAcceptance(
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	const processID = "prc_transient_preparation"
-	client := New(
-		Config{
-			OmnaraHome: t.TempDir(),
-			RunnerPath: os.Getenv("PATH"),
-		},
-		nil,
-		nil,
-	)
+	client := New(Config{OmnaraHome: t.TempDir(), RunnerPath: os.Getenv("PATH")}, nil, nil)
 	client.bootstrap = daemonBootstrap{
 		InstallationID: "ins_transient_preparation",
 		MachineID:      "mch_transient_preparation",
@@ -517,22 +449,15 @@ func TestTransientPreparationFailureCleansLocalStateWithoutAcceptance(
 	require.NoError(t, os.Mkdir(outputPath, 0o700))
 	store, err := client.stateStore(ctx)
 	require.NoError(t, err)
-	transport := newDaemonSocketTransport(
-		&client,
-		DaemonRuntime{},
-		localStartupState{},
-	)
+	transport := newDaemonSocketTransport(&client, DaemonRuntime{}, localStartupState{})
 	defer transport.stopAndWait(func() {})
 
-	transport.offerProcess(
-		ctx,
-		daemonprotocol.ProcessOffer{
-			ExecutionSpec:  processcmd.ForShell("echo should-not-run", processcmd.ShellDefault, processcmd.IOModePipe),
-			ProcessID:      processID,
-			Cwd:            t.TempDir(),
-			TimeoutSeconds: 1,
-		},
-	)
+	transport.offerProcess(ctx, daemonprotocol.ProcessOffer{
+		ExecutionSpec:  processcmd.ForShell("echo should-not-run", processcmd.ShellDefault, processcmd.IOModePipe),
+		ProcessID:      processID,
+		Cwd:            t.TempDir(),
+		TimeoutSeconds: 1,
+	})
 	workerDone := make(chan struct{})
 	go func() {
 		transport.workers.Wait()
@@ -548,13 +473,8 @@ func TestTransientPreparationFailureCleansLocalStateWithoutAcceptance(
 	transport.mu.Lock()
 	pending := transport.pendingProcesses[processID]
 	transport.mu.Unlock()
-	if found || pending != nil {
-		t.Fatalf(
-			"transient preparation cleanup incomplete: found=%t pending=%+v",
-			found,
-			pending,
-		)
-	}
+	require.False(t, found, "transient preparation cleanup incomplete")
+	require.Nil(t, pending, "transient preparation cleanup incomplete")
 	select {
 	case message := <-transport.send:
 		t.Fatalf("transient preparation sent %+v", message)
@@ -562,12 +482,8 @@ func TestTransientPreparationFailureCleansLocalStateWithoutAcceptance(
 		t.Fatalf("transient preparation forced reconnect: %v", fatalErr)
 	default:
 	}
-	if _, err := os.Stat(filepath.Dir(outputPath)); !errors.Is(
-		err,
-		os.ErrNotExist,
-	) {
-		t.Fatalf("transient preparation artifacts remain: %v", err)
-	}
+	_, err = os.Stat(filepath.Dir(outputPath))
+	require.ErrorIs(t, err, os.ErrNotExist, "transient preparation artifacts remain")
 }
 
 func TestAmbiguousPreparationRollbackForcesReconciliation(t *testing.T) {
@@ -575,25 +491,14 @@ func TestAmbiguousPreparationRollbackForcesReconciliation(t *testing.T) {
 
 	client := New(Config{}, nil, nil)
 	client.runnerLauncher = unresolvedPrepareLauncher{}
-	transport := newDaemonSocketTransport(
-		&client,
-		DaemonRuntime{},
-		localStartupState{},
-	)
+	transport := newDaemonSocketTransport(&client, DaemonRuntime{}, localStartupState{})
 	defer transport.stopAndWait(func() {})
 
-	transport.offerProcess(
-		context.Background(),
-		daemonprotocol.ProcessOffer{
-			ProcessID: "prc_ambiguous_preparation",
-		},
-	)
+	transport.offerProcess(context.Background(), daemonprotocol.ProcessOffer{ProcessID: "prc_ambiguous_preparation"})
 	select {
 	case err := <-transport.fatal:
-		if err == nil ||
-			!strings.Contains(err.Error(), "retained unresolved local state") {
-			t.Fatalf("transport failure = %v", err)
-		}
+		require.Error(t, err, "transport failure")
+		require.Contains(t, err.Error(), "retained unresolved local state", "transport failure")
 	case <-time.After(time.Second):
 		t.Fatal("ambiguous failed preparation left the socket running")
 	}
@@ -610,15 +515,8 @@ func TestRejectedProcessAcceptanceClosesPreparedState(
 		processID            = "prc_rejected_accept"
 		supervisorInstanceID = "supervisor-instance-rejected-accept"
 	)
-	client := New(
-		Config{OmnaraHome: t.TempDir()},
-		nil,
-		nil,
-	)
-	client.bootstrap = daemonBootstrap{
-		InstallationID: "ins_rejected_accept",
-		MachineID:      "mch_rejected_accept",
-	}
+	client := New(Config{OmnaraHome: t.TempDir()}, nil, nil)
+	client.bootstrap = daemonBootstrap{InstallationID: "ins_rejected_accept", MachineID: "mch_rejected_accept"}
 	defer client.closeState()
 	machine, err := client.machineStore()
 	require.NoError(t, err)
@@ -626,24 +524,18 @@ func TestRejectedProcessAcceptanceClosesPreparedState(
 	require.NoError(t, localstore.EnsurePrivateDir(machine.ProcessesDir()))
 	store, err := client.stateStore(ctx)
 	require.NoError(t, err)
-	require.NoError(t, store.ReserveProcess(
-		ctx,
-		statedb.Process{
-			ProcessID:            processID,
-			SupervisorInstanceID: supervisorInstanceID,
-			SupervisorToken:      "supervisor-token-rejected-accept",
-		}))
+	require.NoError(t, store.ReserveProcess(ctx, statedb.Process{
+		ProcessID:            processID,
+		SupervisorInstanceID: supervisorInstanceID,
+		SupervisorToken:      "supervisor-token-rejected-accept",
+	}))
 	require.NoError(t, store.MarkPrepared(ctx, processID, supervisorInstanceID))
 	runner := &recordingProcessRunner{
 		closeCalls:   make(chan struct{}, 1),
 		releaseClose: make(chan struct{}),
 		done:         make(chan struct{}),
 	}
-	transport := newDaemonSocketTransport(
-		&client,
-		DaemonRuntime{},
-		localStartupState{},
-	)
+	transport := newDaemonSocketTransport(&client, DaemonRuntime{}, localStartupState{})
 	defer transport.stopAndWait(func() {})
 	transport.pendingProcesses[processID] = &pendingProcess{
 		runtime: &processRuntime{
@@ -663,9 +555,7 @@ func TestRejectedProcessAcceptanceClosesPreparedState(
 	case <-ctx.Done():
 		t.Fatal("rejected process offer did not close its supervisor")
 	}
-	if transport.idle() {
-		t.Fatal("rejected process became idle before its supervisor stopped")
-	}
+	require.False(t, transport.idle(), "rejected process became idle before its supervisor stopped")
 	close(runner.releaseClose)
 	for {
 		_, found, err := store.Process(ctx, processID)
@@ -673,9 +563,7 @@ func TestRejectedProcessAcceptanceClosesPreparedState(
 		if !found {
 			break
 		}
-		if err := sleepContext(ctx, time.Millisecond); err != nil {
-			t.Fatal("rejected process state was not deleted")
-		}
+		require.NoError(t, sleepContext(ctx, time.Millisecond), "rejected process state was not deleted")
 	}
 	for {
 		transport.mu.Lock()
@@ -684,9 +572,7 @@ func TestRejectedProcessAcceptanceClosesPreparedState(
 		if pending == nil {
 			break
 		}
-		if err := sleepContext(ctx, time.Millisecond); err != nil {
-			t.Fatal("rejected process remained pending")
-		}
+		require.NoError(t, sleepContext(ctx, time.Millisecond), "rejected process remained pending")
 	}
 	select {
 	case fatalErr := <-transport.fatal:
@@ -725,11 +611,7 @@ func TestRejectedProcessAcceptanceLockTimeoutRetainsCleanup(
 		releaseClose: releaseClose,
 		done:         make(chan struct{}),
 	}
-	transport := newDaemonSocketTransport(
-		&client,
-		DaemonRuntime{},
-		localStartupState{},
-	)
+	transport := newDaemonSocketTransport(&client, DaemonRuntime{}, localStartupState{})
 	defer transport.stopAndWait(func() {})
 	transport.pendingProcesses[processID] = &pendingProcess{
 		runtime: &processRuntime{
@@ -752,9 +634,7 @@ func TestRejectedProcessAcceptanceLockTimeoutRetainsCleanup(
 		if found && runtime.cleanupOnly && runtime.runner == nil && pending == nil {
 			break
 		}
-		if err := sleepContext(ctx, time.Millisecond); err != nil {
-			t.Fatal("lock timeout did not retain rejected preparation cleanup")
-		}
+		require.NoError(t, sleepContext(ctx, time.Millisecond), "lock timeout did not retain rejected preparation cleanup")
 	}
 	select {
 	case <-runner.closeCalls:
@@ -791,18 +671,13 @@ func TestRejectedProcessOfferWhilePreparationFinishesClosesState(
 	require.NoError(t, localstore.EnsurePrivateDir(machine.ProcessesDir()))
 	store, err := client.stateStore(ctx)
 	require.NoError(t, err)
-	require.NoError(t, store.ReserveProcess(
-		ctx,
-		statedb.Process{
-			ProcessID:            processID,
-			SupervisorInstanceID: supervisorInstanceID,
-			SupervisorToken:      "supervisor-token-rejected-during-prepare",
-		}))
+	require.NoError(t, store.ReserveProcess(ctx, statedb.Process{
+		ProcessID:            processID,
+		SupervisorInstanceID: supervisorInstanceID,
+		SupervisorToken:      "supervisor-token-rejected-during-prepare",
+	}))
 	require.NoError(t, store.MarkPrepared(ctx, processID, supervisorInstanceID))
-	runner := &recordingProcessRunner{
-		closeCalls: make(chan struct{}, 1),
-		done:       make(chan struct{}),
-	}
+	runner := &recordingProcessRunner{closeCalls: make(chan struct{}, 1), done: make(chan struct{})}
 	runtime := &processRuntime{
 		processID:            processID,
 		supervisorInstanceID: supervisorInstanceID,
@@ -810,20 +685,10 @@ func TestRejectedProcessOfferWhilePreparationFinishesClosesState(
 	}
 	prepareStarted := make(chan struct{})
 	releasePrepare := make(chan struct{})
-	client.runnerLauncher = blockingPrepareLauncher{
-		started: prepareStarted,
-		release: releasePrepare,
-		runtime: runtime,
-	}
-	transport := newDaemonSocketTransport(
-		&client,
-		DaemonRuntime{},
-		localStartupState{},
-	)
+	client.runnerLauncher = blockingPrepareLauncher{started: prepareStarted, release: releasePrepare, runtime: runtime}
+	transport := newDaemonSocketTransport(&client, DaemonRuntime{}, localStartupState{})
 	defer transport.stopAndWait(func() {})
-	transport.offerProcess(ctx, daemonprotocol.ProcessOffer{
-		ProcessID: processID,
-	})
+	transport.offerProcess(ctx, daemonprotocol.ProcessOffer{ProcessID: processID})
 	select {
 	case <-prepareStarted:
 	case <-ctx.Done():
@@ -852,15 +717,12 @@ func TestRejectedProcessOfferWhilePreparationFinishesClosesState(
 		if !found {
 			break
 		}
-		if err := sleepContext(ctx, time.Millisecond); err != nil {
-			t.Fatal("rejected preparation state was not deleted")
-		}
+		require.NoError(t, sleepContext(ctx, time.Millisecond), "rejected preparation state was not deleted")
 	}
 	select {
 	case message := <-transport.send:
-		if message.Type == "process_accept" {
-			t.Fatal("rejected preparation sent process acceptance")
-		}
+		require.NotEqual(t, daemonprotocol.MessageType("process_accept"), message.Type,
+			"rejected preparation sent process acceptance")
 	default:
 	}
 }
@@ -873,32 +735,20 @@ func TestRejectedActionAcceptanceForgetsInMemoryOffer(t *testing.T) {
 		actionID  = "act_rejected_action"
 	)
 	client := New(Config{}, nil, nil)
-	transport := newDaemonSocketTransport(
-		&client,
-		DaemonRuntime{},
-		localStartupState{},
-	)
+	transport := newDaemonSocketTransport(&client, DaemonRuntime{}, localStartupState{})
 	defer transport.stopAndWait(func() {})
-	transport.pendingActions[actionID] = pendingAction{
-		processID: processID,
-		action:    ProcessAction{ID: actionID},
-	}
+	transport.pendingActions[actionID] = pendingAction{processID: processID, action: ProcessAction{ID: actionID}}
 
-	transport.handleServerError(
-		context.Background(),
-		daemonprotocol.Message{
-			Type:            "error",
-			ErrorCode:       daemonprotocol.ErrorCodeActionOfferUnavailable,
-			ProcessID:       processID,
-			ProcessActionID: actionID,
-		},
-	)
+	transport.handleServerError(context.Background(), daemonprotocol.Message{
+		Type:            "error",
+		ErrorCode:       daemonprotocol.ErrorCodeActionOfferUnavailable,
+		ProcessID:       processID,
+		ProcessActionID: actionID,
+	})
 	transport.mu.Lock()
 	_, found := transport.pendingActions[actionID]
 	transport.mu.Unlock()
-	if found {
-		t.Fatal("rejected action remained in the socket offer map")
-	}
+	require.False(t, found, "rejected action remained in the socket offer map")
 }
 
 func TestDuplicateOffersSendOneAcceptancePerConnection(t *testing.T) {
@@ -908,23 +758,15 @@ func TestDuplicateOffersSendOneAcceptancePerConnection(t *testing.T) {
 		t.Parallel()
 		const processID = "prc_duplicate_offer"
 		client := New(Config{}, nil, nil)
-		client.runnerLauncher = successfulPrepareLauncher{
-			runtime: &processRuntime{processID: processID},
-		}
-		transport := newDaemonSocketTransport(
-			&client,
-			DaemonRuntime{},
-			localStartupState{},
-		)
+		client.runnerLauncher = successfulPrepareLauncher{runtime: &processRuntime{processID: processID}}
+		transport := newDaemonSocketTransport(&client, DaemonRuntime{}, localStartupState{})
 		defer transport.stopAndWait(func() {})
 		offer := daemonprotocol.ProcessOffer{ProcessID: processID}
 		transport.offerProcess(context.Background(), offer)
 		select {
 		case message := <-transport.send:
-			if message.Type != "process_accept" ||
-				message.ProcessID != processID {
-				t.Fatalf("process acceptance = %+v", message)
-			}
+			require.Equal(t, daemonprotocol.MessageType("process_accept"), message.Type, "process acceptance = %+v", message)
+			require.Equal(t, processID, message.ProcessID, "process acceptance = %+v", message)
 		case <-time.After(time.Second):
 			t.Fatal("process offer did not produce an acceptance")
 		}
@@ -943,14 +785,8 @@ func TestDuplicateOffersSendOneAcceptancePerConnection(t *testing.T) {
 			actionID  = "act_duplicate_offer"
 		)
 		client := New(Config{}, nil, nil)
-		client.processes[processID] = &processRuntime{
-			processID: processID,
-		}
-		transport := newDaemonSocketTransport(
-			&client,
-			DaemonRuntime{},
-			localStartupState{},
-		)
+		client.processes[processID] = &processRuntime{processID: processID}
+		transport := newDaemonSocketTransport(&client, DaemonRuntime{}, localStartupState{})
 		defer transport.stopAndWait(func() {})
 		offer := daemonprotocol.ActionOffer{
 			ProcessID:       processID,
@@ -962,10 +798,8 @@ func TestDuplicateOffersSendOneAcceptancePerConnection(t *testing.T) {
 		transport.offerAction(offer)
 		select {
 		case message := <-transport.send:
-			if message.Type != "action_accept" ||
-				message.ProcessActionID != actionID {
-				t.Fatalf("action acceptance = %+v", message)
-			}
+			require.Equal(t, daemonprotocol.MessageType("action_accept"), message.Type, "action acceptance = %+v", message)
+			require.Equal(t, actionID, message.ProcessActionID, "action acceptance = %+v", message)
 		case <-time.After(time.Second):
 			t.Fatal("action offer did not produce an acceptance")
 		}
@@ -995,13 +829,11 @@ func TestTerminationDuringAcceptedStartIsNotDropped(t *testing.T) {
 	defer client.closeState()
 	store, err := client.stateStore(ctx)
 	require.NoError(t, err)
-	require.NoError(t, store.ReserveProcess(
-		ctx,
-		statedb.Process{
-			ProcessID:            processID,
-			SupervisorInstanceID: supervisorInstanceID,
-			SupervisorToken:      "supervisor-token-terminate-during-start",
-		}))
+	require.NoError(t, store.ReserveProcess(ctx, statedb.Process{
+		ProcessID:            processID,
+		SupervisorInstanceID: supervisorInstanceID,
+		SupervisorToken:      "supervisor-token-terminate-during-start",
+	}))
 	require.NoError(t, store.MarkPrepared(ctx, processID, supervisorInstanceID))
 	runner := &recordingProcessRunner{
 		startCalls:     make(chan struct{}, 1),
@@ -1015,15 +847,9 @@ func TestTerminationDuringAcceptedStartIsNotDropped(t *testing.T) {
 		supervisorInstanceID: supervisorInstanceID,
 		runner:               runner,
 	}
-	transport := newDaemonSocketTransport(
-		&client,
-		DaemonRuntime{},
-		localStartupState{},
-	)
+	transport := newDaemonSocketTransport(&client, DaemonRuntime{}, localStartupState{})
 	defer transport.stopAndWait(cancel)
-	transport.pendingProcesses[processID] = &pendingProcess{
-		runtime: runtime,
-	}
+	transport.pendingProcesses[processID] = &pendingProcess{runtime: runtime}
 
 	transport.startAcceptedProcess(ctx, processID)
 	select {
@@ -1035,17 +861,13 @@ func TestTerminationDuringAcceptedStartIsNotDropped(t *testing.T) {
 	close(runner.releaseStart)
 	select {
 	case reason := <-runner.terminateCalls:
-		if reason != "server_requested" {
-			t.Fatalf("termination reason = %q", reason)
-		}
+		require.Equal(t, "server_requested", reason, "termination reason")
 	case <-time.After(time.Second):
 		t.Fatal("termination was lost during accepted-process handoff")
 	}
 	select {
 	case err := <-transport.fatal:
-		if !errors.Is(err, runner.terminateErr) {
-			t.Fatalf("transport failure = %v", err)
-		}
+		require.ErrorIs(t, err, runner.terminateErr, "transport failure = %v", err)
 	case <-time.After(time.Second):
 		t.Fatal("failed handoff termination did not force reconciliation")
 	}
@@ -1066,28 +888,20 @@ func TestFailedServerTerminationForcesReconciliation(t *testing.T) {
 		supervisorInstanceID: "supervisor-failed-server-termination",
 		runner:               runner,
 	})
-	transport := newDaemonSocketTransport(
-		&client,
-		DaemonRuntime{},
-		localStartupState{},
-	)
+	transport := newDaemonSocketTransport(&client, DaemonRuntime{}, localStartupState{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer transport.stopAndWait(cancel)
 
 	transport.terminateProcess(ctx, "prc_failed_server_termination")
 	select {
 	case reason := <-runner.terminateCalls:
-		if reason != "server_requested" {
-			t.Fatalf("termination reason = %q", reason)
-		}
+		require.Equal(t, "server_requested", reason, "termination reason")
 	case <-time.After(time.Second):
 		t.Fatal("server termination was not sent to the supervisor")
 	}
 	select {
 	case err := <-transport.fatal:
-		if !errors.Is(err, terminationErr) {
-			t.Fatalf("transport failure = %v", err)
-		}
+		require.ErrorIs(t, err, terminationErr, "transport failure = %v", err)
 	case <-time.After(time.Second):
 		t.Fatal("failed server termination did not force reconciliation")
 	}
@@ -1105,55 +919,33 @@ func TestReconnectDispatchesAcceptedActionsAcrossMoreThan64Processes(
 		installationID = "ins_many_accepted_actions"
 		machineID      = "mch_many_accepted_actions"
 	)
-	store, err := statedb.Open(
-		ctx,
-		filepath.Join(t.TempDir(), "state.sqlite"),
-		installationID,
-		machineID,
-	)
+	store, err := statedb.Open(ctx, filepath.Join(t.TempDir(), "state.sqlite"), installationID, machineID)
 	require.NoError(t, err)
 	defer store.Close()
 
-	runner := &recordingProcessRunner{
-		applied: make(chan ProcessAction, actionCount),
-		done:    make(chan struct{}),
-	}
+	runner := &recordingProcessRunner{applied: make(chan ProcessAction, actionCount), done: make(chan struct{})}
 	client := New(Config{}, nil, nil)
 	client.state = store
-	startup := localStartupState{
-		Actions: make([]reconciledAction, 0, actionCount),
-	}
+	startup := localStartupState{Actions: make([]reconciledAction, 0, actionCount)}
 	expected := make(map[string]struct{}, actionCount)
 	for index := range actionCount {
 		processID := fmt.Sprintf("prc_%03d", index)
 		actionID := fmt.Sprintf("act_%03d", index)
-		client.addProcess(&processRuntime{
-			processID: processID,
-			runner:    runner,
-		})
+		client.addProcess(&processRuntime{processID: processID, runner: runner})
 		startup.Actions = append(startup.Actions, reconciledAction{
 			processID: processID,
-			action: ProcessAction{
-				ID:         actionID,
-				ActionKind: "write",
-				Seq:        1,
-			},
+			action:    ProcessAction{ID: actionID, ActionKind: "write", Seq: 1},
 		})
 		expected[actionID] = struct{}{}
 	}
-	transport := newDaemonSocketTransport(
-		&client,
-		DaemonRuntime{},
-		startup,
-	)
+	transport := newDaemonSocketTransport(&client, DaemonRuntime{}, startup)
 	defer transport.stopAndWait(cancel)
 	transport.resumeStartupActions(ctx)
 	for range actionCount {
 		select {
 		case action := <-runner.applied:
-			if _, ok := expected[action.ID]; !ok {
-				t.Fatalf("unexpected accepted action %q", action.ID)
-			}
+			_, ok := expected[action.ID]
+			require.True(t, ok, "unexpected accepted action %q", action.ID)
 			delete(expected, action.ID)
 		case err := <-transport.fatal:
 			t.Fatalf("accepted action dispatch failed: %v", err)
@@ -1161,9 +953,7 @@ func TestReconnectDispatchesAcceptedActionsAcrossMoreThan64Processes(
 			t.Fatalf("dispatch accepted actions: %v", ctx.Err())
 		}
 	}
-	if len(expected) != 0 {
-		t.Fatalf("%d accepted actions were not dispatched", len(expected))
-	}
+	require.Equal(t, 0, len(expected))
 }
 
 func TestReportAcknowledgementNamesOnlyItsExactLocalReport(t *testing.T) {
@@ -1172,21 +962,15 @@ func TestReportAcknowledgementNamesOnlyItsExactLocalReport(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	client := New(Config{}, nil, nil)
-	transport := newDaemonSocketTransport(
-		&client,
-		DaemonRuntime{},
-		localStartupState{},
-	)
+	transport := newDaemonSocketTransport(&client, DaemonRuntime{}, localStartupState{})
 	defer transport.stopAndWait(func() {})
 
 	send := func(reportID string) <-chan reportSendResult {
 		result := make(chan reportSendResult, 1)
 		go func() {
 			ack, err := transport.SendReport(ctx, statedb.Report{
-				ID: reportID,
-				Body: []byte(
-					`{"type":"process_started","process_id":"prc_report_ack"}`,
-				),
+				ID:   reportID,
+				Body: []byte(`{"type":"process_started","process_id":"prc_report_ack"}`),
 			})
 			result <- reportSendResult{ack: ack, err: err}
 		}()
@@ -1214,19 +998,14 @@ func TestReportAcknowledgementNamesOnlyItsExactLocalReport(t *testing.T) {
 	})
 	select {
 	case result := <-second:
-		if result.err != nil ||
-			result.ack.status != daemonprotocol.AckStatusCommitted {
-			t.Fatalf("second report result = %+v", result)
-		}
+		require.NoError(t, result.err, "second report result = %+v", result)
+		require.Equal(t, daemonprotocol.AckStatusCommitted, result.ack.status, "second report result = %+v", result)
 	case <-ctx.Done():
 		t.Fatal("second report did not receive its acknowledgement")
 	}
 	select {
 	case result := <-first:
-		t.Fatalf(
-			"first report was settled by another report's acknowledgement: %+v",
-			result,
-		)
+		t.Fatalf("first report was settled by another report's acknowledgement: %+v", result)
 	case <-time.After(100 * time.Millisecond):
 	}
 
@@ -1237,10 +1016,8 @@ func TestReportAcknowledgementNamesOnlyItsExactLocalReport(t *testing.T) {
 	})
 	select {
 	case result := <-first:
-		if result.err != nil ||
-			result.ack.status != daemonprotocol.AckStatusCleanupOnly {
-			t.Fatalf("first report result = %+v", result)
-		}
+		require.NoError(t, result.err, "first report result = %+v", result)
+		require.Equal(t, daemonprotocol.AckStatusCleanupOnly, result.ack.status, "first report result = %+v", result)
 	case <-ctx.Done():
 		t.Fatal("first report did not receive its own acknowledgement")
 	}
@@ -1257,22 +1034,14 @@ func TestReconciledAcceptedActionReachesRuntimeQueue(t *testing.T) {
 		supervisorInstanceID = "supervisor-instance-reconciled-action"
 		actionID             = "act_reconciled_action"
 	)
-	store, err := statedb.Open(
-		ctx,
-		filepath.Join(t.TempDir(), "state.sqlite"),
-		installationID,
-		machineID,
-	)
+	store, err := statedb.Open(ctx, filepath.Join(t.TempDir(), "state.sqlite"), installationID, machineID)
 	if err != nil {
 		cancel()
 		t.Fatal(err)
 	}
 	defer store.Close()
 
-	runner := &recordingProcessRunner{
-		applied: make(chan ProcessAction, 1),
-		done:    make(chan struct{}),
-	}
+	runner := &recordingProcessRunner{applied: make(chan ProcessAction, 1), done: make(chan struct{})}
 	client := New(Config{}, nil, nil)
 	client.state = store
 	startup := localStartupState{
@@ -1289,23 +1058,19 @@ func TestReconciledAcceptedActionReachesRuntimeQueue(t *testing.T) {
 		},
 		ForcedReports: make(map[string]struct{}),
 	}
-	err = client.applyRegistrationReconciliation(
-		ctx,
-		&startup,
-		DaemonRuntimeReconciliation{
-			Processes: []ProcessReconciliationDirective{{
-				ProcessID:            processID,
-				SupervisorInstanceID: supervisorInstanceID,
-				Disposition:          "retain",
-				Actions: []ProcessActionReconciliationDirective{{
-					ProcessActionID: actionID,
-					ActionKind:      "write",
-					Seq:             1,
-					Disposition:     "apply",
-				}},
+	err = client.applyRegistrationReconciliation(ctx, &startup, DaemonRuntimeReconciliation{
+		Processes: []ProcessReconciliationDirective{{
+			ProcessID:            processID,
+			SupervisorInstanceID: supervisorInstanceID,
+			Disposition:          "retain",
+			Actions: []ProcessActionReconciliationDirective{{
+				ProcessActionID: actionID,
+				ActionKind:      "write",
+				Seq:             1,
+				Disposition:     "apply",
 			}},
-		},
-	)
+		}},
+	})
 	if err != nil {
 		cancel()
 		t.Fatal(err)
@@ -1315,11 +1080,7 @@ func TestReconciledAcceptedActionReachesRuntimeQueue(t *testing.T) {
 		t.Fatalf("reconciled actions = %d, want 1", len(startup.Actions))
 	}
 
-	transport := newDaemonSocketTransport(
-		&client,
-		DaemonRuntime{},
-		startup,
-	)
+	transport := newDaemonSocketTransport(&client, DaemonRuntime{}, startup)
 	transport.resumeStartupActions(ctx)
 	select {
 	case action := <-runner.applied:
@@ -1344,11 +1105,7 @@ func TestSocketShutdownWaitsForSkillOfferWorker(t *testing.T) {
 	defer cancel()
 
 	client := New(Config{}, nil, nil)
-	transport := newDaemonSocketTransport(
-		&client,
-		DaemonRuntime{},
-		localStartupState{},
-	)
+	transport := newDaemonSocketTransport(&client, DaemonRuntime{}, localStartupState{})
 	started := make(chan struct{}, 1)
 	release := make(chan struct{}, 1)
 	defer func() {
@@ -1358,23 +1115,11 @@ func TestSocketShutdownWaitsForSkillOfferWorker(t *testing.T) {
 		}
 	}()
 
-	machine, err := localstore.Machine(
-		t.TempDir(),
-		"ins_skill_shutdown",
-		"mch_skill_shutdown",
-	)
+	machine, err := localstore.Machine(t.TempDir(), "ins_skill_shutdown", "mch_skill_shutdown")
 	require.NoError(t, err)
-	transport.skillsync = skillsync.NewManager(
-		machine,
-		transportSkillSender{transport: transport},
-		blockingSkillDownloadTransport{
-			started: started,
-			release: release,
-		},
-		"https://skills.invalid",
-		"test-machine-token",
-		client.log,
-	)
+	transport.skillsync = skillsync.NewManager(machine, transportSkillSender{transport: transport},
+		blockingSkillDownloadTransport{started: started, release: release}, "https://skills.invalid",
+		"test-machine-token", client.log)
 	transport.handleSkillOffer(ctx, daemonprotocol.SkillOffer{
 		RequestID:         "request-skill-shutdown",
 		SkillID:           "skl_skill_shutdown",

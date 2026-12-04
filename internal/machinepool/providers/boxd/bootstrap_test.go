@@ -3,6 +3,8 @@ package boxd
 import (
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestBootPayloadExportsEnvBeforeBootScript(t *testing.T) {
@@ -12,9 +14,7 @@ func TestBootPayloadExportsEnvBeforeBootScript(t *testing.T) {
 		"_OK1":  "",
 	}, "boot-script"))
 	exports := "export ALPHA='it'\\''s $HOME `x`'\nexport ZETA='last'\nexport _OK1=''\n"
-	if text != "#!/bin/sh\n"+exports+"\nboot-script\n" {
-		t.Fatalf("payload = %q", text)
-	}
+	require.Equal(t, "#!/bin/sh\n"+exports+"\nboot-script\n", text, "payload")
 }
 
 func TestBootPayloadSkipsNamesTheShellCannotExport(t *testing.T) {
@@ -38,14 +38,9 @@ func TestLauncherCommandDetachesBootScript(t *testing.T) {
 		"already running",
 		"</dev/null",
 	} {
-		if !strings.Contains(command, want) {
-			t.Fatalf("launcher command missing %q:\n%s", want, command)
-		}
+		require.Contains(t, command, want, "launcher command missing %q:\n%s", want, command)
 	}
-	if strings.Count(command, `rm -f "$b/boot"`) != 2 {
-		t.Fatalf("launcher command must remove the boot payload whether boot starts or exits early:\n%s", command)
-	}
-	if strings.HasSuffix(command, "\n") {
-		t.Fatal("launcher command must be trimmed")
-	}
+	require.Equal(t, 2, strings.Count(command, `rm -f "$b/boot"`),
+		"launcher command must remove the boot payload whether boot starts or exits early:\n%s", command)
+	require.False(t, strings.HasSuffix(command, "\n"), "launcher command must be trimmed")
 }

@@ -50,9 +50,7 @@ func newPendingLaunchJourney(t *testing.T, profiles int) (*choiceJourney, *pendi
 	t.Helper()
 	f := newChoiceJourney(t, profiles)
 	p := &pendingLaunchProvider{choiceTestProvider: f.provider, events: map[string]IntegrationEvent{}}
-	providers := map[integrationdefinition.Provider]IntegrationInboxProvider{
-		integrationdefinition.ProviderSlack: p,
-	}
+	providers := map[integrationdefinition.Provider]IntegrationInboxProvider{integrationdefinition.ProviderSlack: p}
 	router := NewIntegrationRouter(f.store.Execution(), f.store.Integrations())
 	launcher := NewChatIntegrationLauncher(f.store.Integrations(), f.store.Execution(), providers)
 	workflow := NewIntegrationLaunchWorkflow(router, map[integrationdefinition.Kind]IntegrationLauncher{

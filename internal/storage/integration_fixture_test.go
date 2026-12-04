@@ -4,7 +4,6 @@ package storage
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 	"time"
 
@@ -20,6 +19,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/secretstore"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
 	"github.com/omnara-ai/omnara/internal/testutil/storagefixture"
+	"github.com/stretchr/testify/require"
 )
 
 var (
@@ -52,7 +52,7 @@ func recordPoolMachineProvisioningResourceForTest(
 	providerResourceID string,
 ) {
 	t.Helper()
-	if _, err := store.Execution().RecordPoolMachineProvisioningResource(
+	_, err := store.Execution().RecordPoolMachineProvisioningResource(
 		ctx,
 		executionstore.RecordPoolMachineProvisioningResourceInput{
 			OrgID:              testOrgID,
@@ -60,9 +60,8 @@ func recordPoolMachineProvisioningResourceForTest(
 			ProviderResourceID: providerResourceID,
 			ProvisionAttempt:   provisionAttempt,
 		},
-	); err != nil {
-		t.Fatalf("record pool machine provider resource: %v", err)
-	}
+	)
+	require.NoError(t, err, "record pool machine provider resource")
 }
 
 func seedMigratedDB(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
@@ -80,12 +79,10 @@ func countProjectMachineGrantsForMachineForTest(
 ) int {
 	t.Helper()
 	var count int
-	if err := store.pool.QueryRow(ctx, `
+	require.NoError(t, store.pool.QueryRow(ctx, `
 SELECT count(*) FROM project_machine_grants
 WHERE org_id = $1 AND project_id = $2 AND machine_id = $3
-`, orgID, projectID, machineID).Scan(&count); err != nil {
-		t.Fatalf("count project machine grants for machine %s: %v", machineID, err)
-	}
+`, orgID, projectID, machineID).Scan(&count), "count project machine grants for machine %s", machineID)
 	return count
 }
 
@@ -135,10 +132,7 @@ func parseConfiguredModelID(t *testing.T, compiled agentconfig.Result) uuid.UUID
 
 func resolvedTestModelSelection(configuredModel modelstore.ConfiguredModelRecord) agentconfig.ResolvedModelSelection {
 	supportsTools := configuredModel.SupportsTools
-	return agentconfig.ResolvedModelSelection{
-		ConfiguredModelID: configuredModel.ID,
-		SupportsTools:     &supportsTools,
-	}
+	return agentconfig.ResolvedModelSelection{ConfiguredModelID: configuredModel.ID, SupportsTools: &supportsTools}
 }
 
 func mustCompileAgentYAMLResolved(
@@ -148,9 +142,8 @@ func mustCompileAgentYAMLResolved(
 	sourceYAML string,
 ) agentconfig.Result {
 	t.Helper()
-	return storagefixture.SeedModelAndCompileAgentYAML(
-		t, ctx, store.Models(), store.Execution(), testOrgID, testProjectID, sourceYAML,
-	)
+	return storagefixture.SeedModelAndCompileAgentYAML(t, ctx, store.Models(), store.Execution(), testOrgID,
+		testProjectID, sourceYAML)
 }
 
 func assertProjectAllowed(
@@ -168,12 +161,8 @@ func assertProjectAllowed(
 		ProjectID: testProjectID,
 		Action:    action,
 	})
-	if err != nil {
-		t.Fatalf("authorize project action %s for %+v: %v", action, principal, err)
-	}
-	if allowed != want {
-		t.Fatalf("authorize project action %s for %+v: expected %v, got %v", action, principal, want, allowed)
-	}
+	require.NoError(t, err, "authorize project action %s for %+v", action, principal)
+	require.Equal(t, want, allowed, "authorize project action %s for %+v", action, principal)
 }
 
 func assertOrgAllowed(
@@ -190,12 +179,8 @@ func assertOrgAllowed(
 		OrgID:     testOrgID,
 		Action:    action,
 	})
-	if err != nil {
-		t.Fatalf("authorize org action %s for %+v: %v", action, principal, err)
-	}
-	if allowed != want {
-		t.Fatalf("authorize org action %s for %+v: expected %v, got %v", action, principal, want, allowed)
-	}
+	require.NoError(t, err, "authorize org action %s for %+v", action, principal)
+	require.Equal(t, want, allowed, "authorize org action %s for %+v", action, principal)
 }
 
 func assertMachineAllowed(
@@ -214,12 +199,8 @@ func assertMachineAllowed(
 		MachineID: machineID,
 		Action:    action,
 	})
-	if err != nil {
-		t.Fatalf("authorize machine action %s for %+v: %v", action, principal, err)
-	}
-	if allowed != want {
-		t.Fatalf("authorize machine action %s for %+v: expected %v, got %v", action, principal, want, allowed)
-	}
+	require.NoError(t, err, "authorize machine action %s for %+v", action, principal)
+	require.Equal(t, want, allowed, "authorize machine action %s for %+v", action, principal)
 }
 
 func mustCreateAgent(t *testing.T, ctx context.Context, store *Store) uuid.UUID {
@@ -229,9 +210,7 @@ func mustCreateAgent(t *testing.T, ctx context.Context, store *Store) uuid.UUID 
 		ProjectID:       testProjectID,
 		CurrentConfigID: configID,
 	})
-	if err != nil {
-		t.Fatalf("create agent: %v", err)
-	}
+	require.NoError(t, err, "create agent")
 	return agent.ID
 }
 
@@ -242,9 +221,8 @@ func mustCreateAgentConfig(
 	projectID uuid.UUID,
 ) uuid.UUID {
 	t.Helper()
-	config := storagefixture.SeedAgentConfig(
-		t, ctx, store.Models(), store.Execution(), testOrgID, projectID, testAgentConfigYAML(),
-	)
+	config := storagefixture.SeedAgentConfig(t, ctx, store.Models(), store.Execution(), testOrgID, projectID,
+		testAgentConfigYAML())
 	return config.ID
 }
 
@@ -265,75 +243,21 @@ func createLaunchTestAgent(
 	sourceYAML string,
 ) executionstore.AgentProfileRecord {
 	t.Helper()
-	config := storagefixture.SeedAgentConfig(
-		t, ctx, store.Models(), store.Execution(), testOrgID, testProjectID, sourceYAML,
-	)
+	config := storagefixture.SeedAgentConfig(t, ctx, store.Models(), store.Execution(), testOrgID, testProjectID,
+		sourceYAML)
 	profile, err := store.Execution().CreateAgentProfile(ctx, executionstore.CreateAgentProfileInput{
 		ProjectID:       testProjectID,
 		Name:            "Launch Agent",
 		CurrentConfigID: config.ID,
 		IdempotencyKey:  key,
 	})
-	if err != nil {
-		t.Fatalf("create launch agent profile: %v", err)
-	}
+	require.NoError(t, err, "create launch agent profile")
 	return profile
-}
-
-func completeMachinePoolInputForTest(
-	input executionstore.CreateMachinePoolInput,
-) executionstore.CreateMachinePoolInput {
-	if input.DefaultMachineCPU == nil {
-		input.DefaultMachineCPU = new(1)
-	}
-	if input.DefaultMachineMemoryMB == nil {
-		input.DefaultMachineMemoryMB = new(1024)
-	}
-	input.DefaultMachineEnv = normalizedJSON(input.DefaultMachineEnv)
-	input.DefaultMachineSecretEnv = normalizedJSON(input.DefaultMachineSecretEnv)
-	input.DefaultMachineProviderOptions = normalizedJSON(input.DefaultMachineProviderOptions)
-	if input.MaxTotalCPU == nil {
-		input.MaxTotalCPU = new(32)
-	}
-	if input.MaxTotalMemoryMB == nil {
-		input.MaxTotalMemoryMB = new(65536)
-	}
-	if input.MaxMachineCPU == nil {
-		input.MaxMachineCPU = input.MaxTotalCPU
-	}
-	if input.MaxMachineMemoryMB == nil {
-		input.MaxMachineMemoryMB = input.MaxTotalMemoryMB
-	}
-	return input
-}
-
-type defaultMachineFieldsForTest struct {
-	DefaultMachineCPU             int
-	DefaultMachineMemoryMB        int
-	DefaultMachineEnv             json.RawMessage
-	DefaultMachineSecretEnv       json.RawMessage
-	DefaultMachineProviderOptions json.RawMessage
-}
-
-func machinePoolInputWithDefaultMachineForTest(
-	input executionstore.CreateMachinePoolInput,
-	fields defaultMachineFieldsForTest,
-) executionstore.CreateMachinePoolInput {
-	if fields.DefaultMachineCPU != 0 {
-		input.DefaultMachineCPU = new(fields.DefaultMachineCPU)
-	}
-	if fields.DefaultMachineMemoryMB != 0 {
-		input.DefaultMachineMemoryMB = new(fields.DefaultMachineMemoryMB)
-	}
-	input.DefaultMachineEnv = fields.DefaultMachineEnv
-	input.DefaultMachineSecretEnv = fields.DefaultMachineSecretEnv
-	input.DefaultMachineProviderOptions = fields.DefaultMachineProviderOptions
-	return input
 }
 
 func defaultMachinePoolTemplateWithDefaultMachineForTest(
 	template executionstore.DefaultMachinePoolTemplate,
-	fields defaultMachineFieldsForTest,
+	fields storagefixture.DefaultMachineFields,
 ) executionstore.DefaultMachinePoolTemplate {
 	if fields.DefaultMachineCPU != 0 {
 		template.DefaultMachineCPU = new(fields.DefaultMachineCPU)
@@ -354,14 +278,9 @@ func completeMachinePoolCreateInputForTest(
 	input executionstore.CreateMachinePoolInput,
 ) executionstore.CreateMachinePoolInput {
 	t.Helper()
-	input = completeMachinePoolInputForTest(input)
+	input = storagefixture.CompleteMachinePoolInput(input)
 	if input.ManagementKind != management.Cluster && input.ProviderAuthSecretID == uuid.Nil {
-		input.ProviderAuthSecretID = createMachinePoolProviderAuthSecretForTest(
-			t,
-			ctx,
-			store,
-			"test-token",
-		)
+		input.ProviderAuthSecretID = createMachinePoolProviderAuthSecretForTest(t, ctx, store, "test-token")
 	}
 	return input
 }
@@ -374,9 +293,7 @@ func createMachinePoolProviderAuthSecretForTest(
 ) uuid.UUID {
 	t.Helper()
 	suffix, err := uuid.NewV7()
-	if err != nil {
-		t.Fatalf("generate machine pool provider auth secret suffix: %v", err)
-	}
+	require.NoError(t, err, "generate machine pool provider auth secret suffix")
 	name := "machine-pool-auth-" + suffix.String()
 	admin := createSecretTestUser(t, ctx, store, name+" admin", "admin")
 	secret, _, err := store.Secrets().CreateSecret(ctx, secretstore.CreateSecretInput{
@@ -386,9 +303,7 @@ func createMachinePoolProviderAuthSecretForTest(
 		Material:  secrets.GenericMaterial{Value: value},
 		Actor:     userPrincipal(admin.ID),
 	})
-	if err != nil {
-		t.Fatalf("create machine pool provider auth secret: %v", err)
-	}
+	require.NoError(t, err, "create machine pool provider auth secret")
 	return secret.ID
 }
 
@@ -420,26 +335,17 @@ func mustCreateProjectRoleUser(
 ) identitystore.UserRecord {
 	t.Helper()
 	user, err := store.CreateVerifiedUser(ctx, CreateVerifiedUserInput{Email: email, DisplayName: displayName})
-	if err != nil {
-		t.Fatalf("create user %s: %v", email, err)
-	}
-	if _, err := store.Identity().AddOrgMembership(
-		ctx,
-		identitystore.AddOrgMembershipInput{OrgID: testOrgID, UserID: user.ID, Role: "member"},
-	); err != nil {
-		t.Fatalf("add org membership for %s: %v", email, err)
-	}
-	if _, err := store.Identity().AddProjectMembership(
-		ctx,
-		identitystore.AddProjectMembershipInput{
-			OrgID:     testOrgID,
-			ProjectID: testProjectID,
-			UserID:    user.ID,
-			Role:      projectRole,
-		},
-	); err != nil {
-		t.Fatalf("add project %s membership for %s: %v", projectRole, email, err)
-	}
+	require.NoError(t, err, "create user %s", email)
+	_, err = store.Identity().AddOrgMembership(ctx,
+		identitystore.AddOrgMembershipInput{OrgID: testOrgID, UserID: user.ID, Role: "member"})
+	require.NoError(t, err, "add org membership for %s", email)
+	_, err = store.Identity().AddProjectMembership(ctx, identitystore.AddProjectMembershipInput{
+		OrgID:     testOrgID,
+		ProjectID: testProjectID,
+		UserID:    user.ID,
+		Role:      projectRole,
+	})
+	require.NoError(t, err, "add project %s membership for %s", projectRole, email)
 	return user
 }
 
@@ -450,18 +356,15 @@ func mustCreateConfigAndProfileBookmarkFromYAML(
 	key, name, sourceYAML string,
 ) executionstore.AgentProfileRecord {
 	t.Helper()
-	config := storagefixture.SeedAgentConfig(
-		t, ctx, store.Models(), store.Execution(), testOrgID, testProjectID, sourceYAML,
-	)
+	config := storagefixture.SeedAgentConfig(t, ctx, store.Models(), store.Execution(), testOrgID, testProjectID,
+		sourceYAML)
 	profile, err := store.Execution().CreateAgentProfile(ctx, executionstore.CreateAgentProfileInput{
 		ProjectID:       testProjectID,
 		Name:            name,
 		CurrentConfigID: config.ID,
 		IdempotencyKey:  "profile-" + key,
 	})
-	if err != nil {
-		t.Fatalf("create agent profile %s: %v", key, err)
-	}
+	require.NoError(t, err, "create agent profile %s", key)
 	return profile
 }
 
@@ -472,9 +375,8 @@ func mustCreateAgentConfigFromYAML(
 	sourceYAML string,
 ) executionstore.AgentConfigRecord {
 	t.Helper()
-	return storagefixture.SeedAgentConfig(
-		t, ctx, store.Models(), store.Execution(), testOrgID, testProjectID, sourceYAML,
-	)
+	return storagefixture.SeedAgentConfig(t, ctx, store.Models(), store.Execution(), testOrgID, testProjectID,
+		sourceYAML)
 }
 
 func changeInputFromRecord(record executionstore.AgentConfigRecord) executionstore.CreateAgentConfigInput {
@@ -485,4 +387,11 @@ func changeInputFromRecord(record executionstore.AgentConfigRecord) executionsto
 		CompiledDefinition:      record.CompiledDefinition,
 		EffectiveDefinitionHash: record.EffectiveDefinitionHash,
 	}
+}
+
+func newSeededIntegrationStore(t *testing.T, ctx context.Context) (*pgxpool.Pool, *Store) {
+	t.Helper()
+	pool := openIntegrationDB(t, ctx)
+	seedMigratedDB(t, ctx, pool)
+	return pool, newIntegrationStore(pool)
 }

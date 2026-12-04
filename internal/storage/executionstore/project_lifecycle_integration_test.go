@@ -17,6 +17,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
 	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
+	"github.com/stretchr/testify/require"
 )
 
 func TestProjectChildAdmissionSerializesWithDeletion(t *testing.T) {
@@ -28,53 +29,35 @@ func TestProjectChildAdmissionSerializesWithDeletion(t *testing.T) {
 		actor := scopeDeletionActor(t, fixture)
 
 		controlTx := integrationdb.BeginTx(t, ctx, fixture.pool)
-		if err := dbsqlc.New(controlTx).LockResourceCreation(
+		require.NoError(t, dbsqlc.New(controlTx).LockResourceCreation(
 			ctx,
-			dbsqlc.LockResourceCreationParams{
-				ResourceKind: "agent_profiles",
-				Scope:        testProjectID.String(),
-			},
-		); err != nil {
-			t.Fatalf("lock project profile creation: %v", err)
-		}
+			dbsqlc.LockResourceCreationParams{ResourceKind: "agent_profiles", Scope: testProjectID.String()},
+		), "lock project profile creation")
 
 		profileDone := integrationdb.RunAsync(func() (executionstore.AgentProfileRecord, error) {
-			return fixture.store.Execution().CreateAgentProfile(
-				ctx,
-				executionstore.CreateAgentProfileInput{
-					ProjectID:       testProjectID,
-					Name:            "Concurrent Project Child",
-					CurrentConfigID: fixture.agent.CurrentConfigID,
-					IdempotencyKey:  "concurrent-project-child",
-				},
-			)
+			return fixture.store.Execution().CreateAgentProfile(ctx, executionstore.CreateAgentProfileInput{
+				ProjectID:       testProjectID,
+				Name:            "Concurrent Project Child",
+				CurrentConfigID: fixture.agent.CurrentConfigID,
+				IdempotencyKey:  "concurrent-project-child",
+			})
 		})
 		integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockResourceCreation", 1)
 
 		deleteDone := integrationdb.RunAsyncError(func() error {
-			_, deleteErr := fixture.store.Organizations().DeleteProjectOnceForIntegration(
-				ctx,
-				testOrgID,
-				testProjectID,
-				actor,
-			)
+			_, deleteErr := fixture.store.Organizations().DeleteProjectOnceForIntegration(ctx, testOrgID, testProjectID,
+				actor)
 			return deleteErr
 		})
 		integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockProjectLifecycleExclusive", 1)
-		if err := controlTx.Commit(ctx); err != nil {
-			t.Fatalf("release project child control transaction: %v", err)
-		}
+		require.NoError(t, controlTx.Commit(ctx), "release project child control transaction")
 
 		profileOutcome := integrationdb.Await(t, profileDone, "project child creation")
-		if profileOutcome.Err != nil {
-			t.Fatalf("create profile before project deletion: %v", profileOutcome.Err)
-		}
+		require.NoError(t, profileOutcome.Err, "create profile before project deletion")
 		created := profileOutcome.Value
-		if err := integrationdb.Await(t, deleteDone, "project deletion"); err != nil {
-			t.Fatalf("delete project after child creation: %v", err)
-		}
+		require.NoError(t, integrationdb.Await(t, deleteDone, "project deletion"), "delete project after child creation")
 		var activeProfileCount, deletedProfileCount int
-		if err := fixture.pool.QueryRow(
+		require.NoError(t, fixture.pool.QueryRow(
 			ctx,
 			`SELECT
 			   count(*) FILTER (WHERE deleted_at IS NULL)::integer,
@@ -82,16 +65,9 @@ func TestProjectChildAdmissionSerializesWithDeletion(t *testing.T) {
 			 FROM agent_profiles
 			 WHERE id = $1`,
 			created.ID,
-		).Scan(&activeProfileCount, &deletedProfileCount); err != nil {
-			t.Fatalf("count profile after project deletion: %v", err)
-		}
-		if activeProfileCount != 0 || deletedProfileCount != 1 {
-			t.Fatalf(
-				"profile rows after project deletion: active=%d deleted=%d, want active=0 deleted=1",
-				activeProfileCount,
-				deletedProfileCount,
-			)
-		}
+		).Scan(&activeProfileCount, &deletedProfileCount), "count profile after project deletion")
+		require.Equal(t, 0, activeProfileCount, "profile rows after project deletion")
+		require.Equal(t, 1, deletedProfileCount, "profile rows after project deletion")
 	})
 
 	t.Run("deletion wins", func(t *testing.T) {
@@ -101,61 +77,37 @@ func TestProjectChildAdmissionSerializesWithDeletion(t *testing.T) {
 		actor := scopeDeletionActor(t, fixture)
 
 		controlTx := integrationdb.BeginTx(t, ctx, fixture.pool)
-		if _, err := dbsqlc.New(controlTx).LockAgentInProject(
-			ctx,
-			dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: fixture.agent.ID},
-		); err != nil {
-			t.Fatalf("lock project agent: %v", err)
-		}
+		_, err := dbsqlc.New(controlTx).LockAgentInProject(ctx,
+			dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: fixture.agent.ID})
+		require.NoError(t, err, "lock project agent")
 
 		deleteDone := integrationdb.RunAsyncError(func() error {
-			_, deleteErr := fixture.store.Organizations().DeleteProjectOnceForIntegration(
-				ctx,
-				testOrgID,
-				testProjectID,
-				actor,
-			)
+			_, deleteErr := fixture.store.Organizations().DeleteProjectOnceForIntegration(ctx, testOrgID, testProjectID,
+				actor)
 			return deleteErr
 		})
 		integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockAgentInProject", 1)
 
 		profileDone := integrationdb.RunAsyncError(func() error {
-			_, createErr := fixture.store.Execution().CreateAgentProfile(
-				ctx,
-				executionstore.CreateAgentProfileInput{
-					ProjectID:       testProjectID,
-					Name:            "Rejected Project Child",
-					CurrentConfigID: fixture.agent.CurrentConfigID,
-					IdempotencyKey:  "rejected-project-child",
-				},
-			)
+			_, createErr := fixture.store.Execution().CreateAgentProfile(ctx, executionstore.CreateAgentProfileInput{
+				ProjectID:       testProjectID,
+				Name:            "Rejected Project Child",
+				CurrentConfigID: fixture.agent.CurrentConfigID,
+				IdempotencyKey:  "rejected-project-child",
+			})
 			return createErr
 		})
 		integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockProjectLifecycleShared", 1)
-		if err := controlTx.Commit(ctx); err != nil {
-			t.Fatalf("release project deletion control transaction: %v", err)
-		}
+		require.NoError(t, controlTx.Commit(ctx), "release project deletion control transaction")
 
-		if err := integrationdb.Await(t, deleteDone, "project deletion"); err != nil {
-			t.Fatalf("delete project before child creation: %v", err)
-		}
-		if err := integrationdb.Await(
-			t, profileDone, "rejected project child creation",
-		); !errors.Is(err, storeerr.ErrNotFound) {
-			t.Fatalf("profile creation after project deletion error = %v, want not found", err)
-		}
+		require.NoError(t, integrationdb.Await(t, deleteDone, "project deletion"), "delete project before child creation")
+		require.ErrorIs(t, integrationdb.Await(t, profileDone,
+			"rejected project child creation"), storeerr.ErrNotFound, "profile creation after project deletion error")
 		var profileCount int
-		if err := fixture.pool.QueryRow(
-			ctx,
-			`SELECT count(*)::integer FROM agent_profiles WHERE project_id = $1 AND name = $2`,
-			testProjectID,
-			"Rejected Project Child",
-		).Scan(&profileCount); err != nil {
-			t.Fatalf("count rejected project child: %v", err)
-		}
-		if profileCount != 0 {
-			t.Fatalf("rejected project child rows = %d, want zero", profileCount)
-		}
+		require.NoError(t, fixture.pool.QueryRow(ctx,
+			`SELECT count(*)::integer FROM agent_profiles WHERE project_id = $1 AND name = $2`, testProjectID,
+			"Rejected Project Child").Scan(&profileCount), "count rejected project child")
+		require.Equal(t, 0, profileCount, "rejected project child rows")
 	})
 }
 
@@ -175,7 +127,7 @@ func TestProjectGrantUpdatesSerializeWithDeletion(t *testing.T) {
 			actor := scopeDeletionActor(t, fixture)
 
 			var modelGrantID, configuredModelID uuid.UUID
-			if err := fixture.pool.QueryRow(
+			require.NoError(t, fixture.pool.QueryRow(
 				ctx,
 				`SELECT id, configured_model_id
 				 FROM project_model_grants
@@ -184,35 +136,19 @@ func TestProjectGrantUpdatesSerializeWithDeletion(t *testing.T) {
 				 LIMIT 1`,
 				testOrgID,
 				testProjectID,
-			).Scan(&modelGrantID, &configuredModelID); err != nil {
-				t.Fatalf("load model grant for contention: %v", err)
-			}
+			).Scan(&modelGrantID, &configuredModelID), "load model grant for contention")
 
 			controlTx := integrationdb.BeginTx(t, ctx, fixture.pool)
 			controlQ := dbsqlc.New(controlTx)
 			if updateWins {
-				if _, err := controlQ.LockMachinePoolForLifecycle(
-					ctx,
-					dbsqlc.LockMachinePoolForLifecycleParams{
-						OrgID: testOrgID,
-						ID:    fixture.machinePool.ID,
-					},
-				); err != nil {
-					t.Fatalf("lock machine pool for grant update contention: %v", err)
-				}
-				if _, err := controlQ.LockConfiguredModelForMutation(
-					ctx,
-					dbsqlc.LockConfiguredModelForMutationParams{
-						OrgID: testOrgID,
-						ID:    configuredModelID,
-					},
-				); err != nil {
-					t.Fatalf("lock configured model for grant update contention: %v", err)
-				}
-			} else if _, err := controlQ.LockAgentInProject(
-				ctx,
-				dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: fixture.agent.ID},
-			); err != nil {
+				_, err := controlQ.LockMachinePoolForLifecycle(ctx,
+					dbsqlc.LockMachinePoolForLifecycleParams{OrgID: testOrgID, ID: fixture.machinePool.ID})
+				require.NoError(t, err, "lock machine pool for grant update contention")
+				_, err = controlQ.LockConfiguredModelForMutation(ctx,
+					dbsqlc.LockConfiguredModelForMutationParams{OrgID: testOrgID, ID: configuredModelID})
+				require.NoError(t, err, "lock configured model for grant update contention")
+			} else if _, err := controlQ.LockAgentInProject(ctx,
+				dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: fixture.agent.ID}); err != nil {
 				t.Fatalf("lock agent for project deletion contention: %v", err)
 			}
 
@@ -236,13 +172,10 @@ func TestProjectGrantUpdatesSerializeWithDeletion(t *testing.T) {
 					_, updateErr := fixture.store.Models().UpdateProjectModelGrant(
 						context.Background(),
 						modelstore.UpdateProjectModelGrantInput{
-							OrgID:     testOrgID,
-							ProjectID: testProjectID,
-							ID:        modelGrantID,
-							SupportsTools: patch.NullableBool{
-								Set:   true,
-								Value: &supportsTools,
-							},
+							OrgID:         testOrgID,
+							ProjectID:     testProjectID,
+							ID:            modelGrantID,
+							SupportsTools: patch.NullableBool{Set: true, Value: &supportsTools},
 						},
 					)
 					return updateErr
@@ -252,12 +185,8 @@ func TestProjectGrantUpdatesSerializeWithDeletion(t *testing.T) {
 			var deleteDone <-chan error
 			startDelete := func() {
 				deleteDone = integrationdb.RunAsyncError(func() error {
-					_, deleteErr := fixture.store.Organizations().DeleteProjectOnceForIntegration(
-						context.Background(),
-						testOrgID,
-						testProjectID,
-						actor,
-					)
+					_, deleteErr := fixture.store.Organizations().DeleteProjectOnceForIntegration(context.Background(),
+						testOrgID, testProjectID, actor)
 					return deleteErr
 				})
 			}
@@ -275,9 +204,7 @@ func TestProjectGrantUpdatesSerializeWithDeletion(t *testing.T) {
 				integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockProjectLifecycleShared", 2)
 			}
 
-			if err := controlTx.Commit(ctx); err != nil {
-				t.Fatalf("release grant update control transaction: %v", err)
-			}
+			require.NoError(t, controlTx.Commit(ctx), "release grant update control transaction")
 			for label, done := range map[string]<-chan error{
 				"machine-pool grant update": poolUpdateDone,
 				"model grant update":        modelUpdateDone,
@@ -290,23 +217,18 @@ func TestProjectGrantUpdatesSerializeWithDeletion(t *testing.T) {
 					t.Fatalf("%s after deletion error = %v, want not found", label, err)
 				}
 			}
-			if err := integrationdb.Await(t, deleteDone, "project deletion"); err != nil {
-				t.Fatalf("delete project during grant updates: %v", err)
-			}
+			require.NoError(t, integrationdb.Await(t, deleteDone, "project deletion"), "delete project during grant updates")
 
 			var poolGrantCount, modelGrantCount int
-			if err := fixture.pool.QueryRow(
+			require.NoError(t, fixture.pool.QueryRow(
 				ctx,
 				`SELECT
 				   (SELECT count(*)::integer FROM project_machine_pool_grants WHERE project_id = $1),
 				   (SELECT count(*)::integer FROM project_model_grants WHERE project_id = $1)`,
 				testProjectID,
-			).Scan(&poolGrantCount, &modelGrantCount); err != nil {
-				t.Fatalf("count grants after project deletion: %v", err)
-			}
-			if poolGrantCount != 0 || modelGrantCount != 0 {
-				t.Fatalf("grants after project deletion: pools=%d models=%d", poolGrantCount, modelGrantCount)
-			}
+			).Scan(&poolGrantCount, &modelGrantCount), "count grants after project deletion")
+			require.Equal(t, 0, poolGrantCount, "grants after project deletion")
+			require.Equal(t, 0, modelGrantCount, "grants after project deletion")
 		})
 	}
 }
@@ -316,22 +238,12 @@ func TestProjectSecretDeletionSerializesWithProjectDeletion(t *testing.T) {
 	ctx := context.Background()
 	fixture := newMachineLifecycleLockOrderFixture(t, ctx, "project-secret-delete")
 	actor := scopeDeletionActor(t, fixture)
-	secretID := createIntegrationCredential(
-		t,
-		ctx,
-		fixture.store,
-		testProjectID,
-		fixture.userID,
-		"project-secret-delete",
-	)
+	secretID := createIntegrationCredential(t, ctx, fixture.store, testProjectID, fixture.userID,
+		"project-secret-delete")
 
 	controlTx := integrationdb.BeginTx(t, ctx, fixture.pool)
-	if _, err := dbsqlc.New(controlTx).LockSecret(
-		ctx,
-		dbsqlc.LockSecretParams{OrgID: testOrgID, ID: secretID},
-	); err != nil {
-		t.Fatalf("lock project secret: %v", err)
-	}
+	_, err := dbsqlc.New(controlTx).LockSecret(ctx, dbsqlc.LockSecretParams{OrgID: testOrgID, ID: secretID})
+	require.NoError(t, err, "lock project secret")
 
 	secretDone := integrationdb.RunAsyncError(func() error {
 		_, deleteErr := fixture.store.Secrets().DeleteSecretOnceForIntegration(
@@ -347,28 +259,18 @@ func TestProjectSecretDeletionSerializesWithProjectDeletion(t *testing.T) {
 	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockSecret", 1)
 
 	projectDone := integrationdb.RunAsyncError(func() error {
-		_, deleteErr := fixture.store.Organizations().DeleteProjectOnceForIntegration(
-			context.Background(),
-			testOrgID,
-			testProjectID,
-			actor,
-		)
+		_, deleteErr := fixture.store.Organizations().DeleteProjectOnceForIntegration(context.Background(), testOrgID,
+			testProjectID, actor)
 		return deleteErr
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockProjectLifecycleExclusive", 1)
-	if err := controlTx.Commit(ctx); err != nil {
-		t.Fatalf("release project secret control transaction: %v", err)
-	}
+	require.NoError(t, controlTx.Commit(ctx), "release project secret control transaction")
 
-	if err := integrationdb.Await(t, secretDone, "secret deletion"); err != nil {
-		t.Fatalf("delete secret before project deletion: %v", err)
-	}
-	if err := integrationdb.Await(t, projectDone, "project deletion"); err != nil {
-		t.Fatalf("delete project after secret deletion: %v", err)
-	}
+	require.NoError(t, integrationdb.Await(t, secretDone, "secret deletion"), "delete secret before project deletion")
+	require.NoError(t, integrationdb.Await(t, projectDone, "project deletion"), "delete project after secret deletion")
 
 	var activeSecretCount, versionCount int
-	if err := fixture.pool.QueryRow(
+	require.NoError(t, fixture.pool.QueryRow(
 		ctx,
 		`SELECT
 		   count(*) FILTER (WHERE deleted_at IS NULL)::integer,
@@ -376,16 +278,9 @@ func TestProjectSecretDeletionSerializesWithProjectDeletion(t *testing.T) {
 		 FROM secrets
 		 WHERE id = $1`,
 		secretID,
-	).Scan(&activeSecretCount, &versionCount); err != nil {
-		t.Fatalf("count project secret rows after deletion: %v", err)
-	}
-	if activeSecretCount != 0 || versionCount != 0 {
-		t.Fatalf(
-			"project secret rows after deletion: active=%d versions=%d, want both zero",
-			activeSecretCount,
-			versionCount,
-		)
-	}
+	).Scan(&activeSecretCount, &versionCount), "count project secret rows after deletion")
+	require.Equal(t, 0, activeSecretCount, "project secret rows after deletion")
+	require.Equal(t, 0, versionCount, "project secret rows after deletion")
 }
 
 func TestStandaloneActorWritesRejectDeletedProjectAfterWaiting(t *testing.T) {
@@ -400,37 +295,25 @@ func TestStandaloneActorWritesRejectDeletedProjectAfterWaiting(t *testing.T) {
 		ProviderUserID:   "existing-user",
 		DisplayName:      &before,
 	})
-	if err != nil {
-		t.Fatalf("create existing actor: %v", err)
-	}
+	require.NoError(t, err, "create existing actor")
 	controlTx := integrationdb.BeginTx(t, ctx, fixture.pool)
-	if _, err := dbsqlc.New(controlTx).LockAgentInProject(
-		ctx,
-		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: fixture.agent.ID},
-	); err != nil {
-		t.Fatalf("lock project agent: %v", err)
-	}
+	_, err = dbsqlc.New(controlTx).LockAgentInProject(ctx,
+		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: fixture.agent.ID})
+	require.NoError(t, err, "lock project agent")
 	deleteDone := integrationdb.RunAsyncError(func() error {
-		_, deleteErr := fixture.store.Organizations().DeleteProjectOnceForIntegration(
-			context.Background(),
-			testOrgID,
-			testProjectID,
-			actor,
-		)
+		_, deleteErr := fixture.store.Organizations().DeleteProjectOnceForIntegration(context.Background(), testOrgID,
+			testProjectID, actor)
 		return deleteErr
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockAgentInProject", 1)
 	putDone := integrationdb.RunAsyncError(func() error {
 		displayName := "Created too late"
-		_, putErr := fixture.store.Execution().PutActor(
-			context.Background(),
-			executionstore.PutActorInput{
-				ProjectID:        testProjectID,
-				ProviderTenantID: "actor-tenant",
-				ProviderUserID:   "new-user",
-				DisplayName:      &displayName,
-			},
-		)
+		_, putErr := fixture.store.Execution().PutActor(context.Background(), executionstore.PutActorInput{
+			ProjectID:        testProjectID,
+			ProviderTenantID: "actor-tenant",
+			ProviderUserID:   "new-user",
+			DisplayName:      &displayName,
+		})
 		return putErr
 	})
 	updateDone := integrationdb.RunAsyncError(func() error {
@@ -446,40 +329,21 @@ func TestStandaloneActorWritesRejectDeletedProjectAfterWaiting(t *testing.T) {
 		)
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockProjectLifecycleShared", 2)
-	if err := controlTx.Commit(ctx); err != nil {
-		t.Fatalf("release actor lifecycle control transaction: %v", err)
-	}
-	if err := integrationdb.Await(t, deleteDone, "project deletion"); err != nil {
-		t.Fatalf("delete project before actor writes: %v", err)
-	}
-	if err := integrationdb.Await(t, putDone, "actor creation"); !errors.Is(err, storeerr.ErrNotFound) {
-		t.Fatalf("put actor after project deletion error = %v, want not found", err)
-	}
-	if err := integrationdb.Await(t, updateDone, "actor update"); !errors.Is(err, storeerr.ErrNotFound) {
-		t.Fatalf("update actor after project deletion error = %v, want not found", err)
-	}
+	require.NoError(t, controlTx.Commit(ctx), "release actor lifecycle control transaction")
+	require.NoError(t, integrationdb.Await(t, deleteDone, "project deletion"), "delete project before actor writes")
+	require.ErrorIs(t, integrationdb.Await(t, putDone, "actor creation"), storeerr.ErrNotFound,
+		"put actor after project deletion error")
+	require.ErrorIs(t, integrationdb.Await(t, updateDone, "actor update"), storeerr.ErrNotFound,
+		"update actor after project deletion error")
 	var existingName string
-	if err := fixture.pool.QueryRow(
-		ctx,
-		`SELECT display_name FROM actors WHERE id = $1`,
-		existing.ID,
-	).Scan(&existingName); err != nil {
-		t.Fatalf("load existing actor after project deletion: %v", err)
-	}
-	if existingName != before {
-		t.Fatalf("existing actor display name = %q, want %q", existingName, before)
-	}
+	require.NoError(t, fixture.pool.QueryRow(ctx, `SELECT display_name FROM actors WHERE id = $1`,
+		existing.ID).Scan(&existingName), "load existing actor after project deletion")
+	require.Equal(t, before, existingName, "existing actor display name")
 	var newActorCount int
-	if err := fixture.pool.QueryRow(
-		ctx,
+	require.NoError(t, fixture.pool.QueryRow(ctx,
 		`SELECT count(*) FROM actors WHERE project_id = $1 AND provider_user_id = 'new-user'`,
-		testProjectID,
-	).Scan(&newActorCount); err != nil {
-		t.Fatalf("count actor created after project deletion: %v", err)
-	}
-	if newActorCount != 0 {
-		t.Fatalf("actors created after project deletion = %d, want 0", newActorCount)
-	}
+		testProjectID).Scan(&newActorCount), "count actor created after project deletion")
+	require.Equal(t, 0, newActorCount, "actors created after project deletion")
 }
 
 func TestOrganizationChildAdmissionSerializesWithDeletion(t *testing.T) {
@@ -491,61 +355,38 @@ func TestOrganizationChildAdmissionSerializesWithDeletion(t *testing.T) {
 		owner := createSecretTestUser(t, ctx, fixture.store, "Organization Child Owner", "owner")
 
 		controlTx := integrationdb.BeginTx(t, ctx, fixture.pool)
-		if err := dbsqlc.New(controlTx).LockResourceCreation(
+		require.NoError(t, dbsqlc.New(controlTx).LockResourceCreation(
 			ctx,
-			dbsqlc.LockResourceCreationParams{
-				ResourceKind: "org_invitations",
-				Scope:        testOrgID.String(),
-			},
-		); err != nil {
-			t.Fatalf("lock organization invitation creation: %v", err)
-		}
+			dbsqlc.LockResourceCreationParams{ResourceKind: "org_invitations", Scope: testOrgID.String()},
+		), "lock organization invitation creation")
 
 		invitationDone := integrationdb.RunAsync(func() (identitystore.OrgInvitationRecord, error) {
-			return fixture.store.Identity().CreateOrgInvitation(
-				ctx,
-				identitystore.CreateOrgInvitationInput{
-					OrgID:          testOrgID,
-					Email:          "concurrent-org-child@example.com",
-					Role:           "member",
-					ActorPrincipal: userPrincipal(owner.ID),
-				},
-			)
+			return fixture.store.Identity().CreateOrgInvitation(ctx, identitystore.CreateOrgInvitationInput{
+				OrgID:          testOrgID,
+				Email:          "concurrent-org-child@example.com",
+				Role:           "member",
+				ActorPrincipal: userPrincipal(owner.ID),
+			})
 		})
 		integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockResourceCreation", 1)
 
 		deleteDone := integrationdb.RunAsyncError(func() error {
-			_, deleteErr := fixture.store.Organizations().DeleteOrganizationOnceForIntegration(
-				ctx,
-				testOrgID,
-				userPrincipal(owner.ID),
-			)
+			_, deleteErr := fixture.store.Organizations().DeleteOrganizationOnceForIntegration(ctx, testOrgID,
+				userPrincipal(owner.ID))
 			return deleteErr
 		})
 		integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockOrganizationLifecycleExclusive", 1)
-		if err := controlTx.Commit(ctx); err != nil {
-			t.Fatalf("release organization child control transaction: %v", err)
-		}
+		require.NoError(t, controlTx.Commit(ctx), "release organization child control transaction")
 
 		invitationOutcome := integrationdb.Await(t, invitationDone, "organization child creation")
-		if invitationOutcome.Err != nil {
-			t.Fatalf("create invitation before organization deletion: %v", invitationOutcome.Err)
-		}
+		require.NoError(t, invitationOutcome.Err, "create invitation before organization deletion")
 		created := invitationOutcome.Value
-		if err := integrationdb.Await(t, deleteDone, "organization deletion"); err != nil {
-			t.Fatalf("delete organization after child creation: %v", err)
-		}
+		require.NoError(t, integrationdb.Await(t, deleteDone, "organization deletion"),
+			"delete organization after child creation")
 		var invitationCount int
-		if err := fixture.pool.QueryRow(
-			ctx,
-			`SELECT count(*)::integer FROM org_invitations WHERE id = $1`,
-			created.ID,
-		).Scan(&invitationCount); err != nil {
-			t.Fatalf("count invitation after organization deletion: %v", err)
-		}
-		if invitationCount != 0 {
-			t.Fatalf("invitation rows after organization deletion = %d, want zero", invitationCount)
-		}
+		require.NoError(t, fixture.pool.QueryRow(ctx, `SELECT count(*)::integer FROM org_invitations WHERE id = $1`,
+			created.ID).Scan(&invitationCount), "count invitation after organization deletion")
+		require.Equal(t, 0, invitationCount, "invitation rows after organization deletion")
 	})
 
 	t.Run("deletion wins", func(t *testing.T) {
@@ -555,60 +396,39 @@ func TestOrganizationChildAdmissionSerializesWithDeletion(t *testing.T) {
 		owner := createSecretTestUser(t, ctx, fixture.store, "Organization Child Owner", "owner")
 
 		controlTx := integrationdb.BeginTx(t, ctx, fixture.pool)
-		if _, err := dbsqlc.New(controlTx).LockAgentInProject(
-			ctx,
-			dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: fixture.agent.ID},
-		); err != nil {
-			t.Fatalf("lock organization agent: %v", err)
-		}
+		_, err := dbsqlc.New(controlTx).LockAgentInProject(ctx,
+			dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: fixture.agent.ID})
+		require.NoError(t, err, "lock organization agent")
 
 		deleteDone := integrationdb.RunAsyncError(func() error {
-			_, deleteErr := fixture.store.Organizations().DeleteOrganizationOnceForIntegration(
-				ctx,
-				testOrgID,
-				userPrincipal(owner.ID),
-			)
+			_, deleteErr := fixture.store.Organizations().DeleteOrganizationOnceForIntegration(ctx, testOrgID,
+				userPrincipal(owner.ID))
 			return deleteErr
 		})
 		integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockAgentInProject", 1)
 
 		invitationDone := integrationdb.RunAsyncError(func() error {
-			_, createErr := fixture.store.Identity().CreateOrgInvitation(
-				ctx,
-				identitystore.CreateOrgInvitationInput{
-					OrgID:          testOrgID,
-					Email:          "rejected-org-child@example.com",
-					Role:           "member",
-					ActorPrincipal: userPrincipal(owner.ID),
-				},
-			)
+			_, createErr := fixture.store.Identity().CreateOrgInvitation(ctx, identitystore.CreateOrgInvitationInput{
+				OrgID:          testOrgID,
+				Email:          "rejected-org-child@example.com",
+				Role:           "member",
+				ActorPrincipal: userPrincipal(owner.ID),
+			})
 			return createErr
 		})
 		integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockOrganizationLifecycleShared", 1)
-		if err := controlTx.Commit(ctx); err != nil {
-			t.Fatalf("release organization deletion control transaction: %v", err)
-		}
+		require.NoError(t, controlTx.Commit(ctx), "release organization deletion control transaction")
 
-		if err := integrationdb.Await(t, deleteDone, "organization deletion"); err != nil {
-			t.Fatalf("delete organization before child creation: %v", err)
-		}
-		if err := integrationdb.Await(
+		require.NoError(t, integrationdb.Await(t, deleteDone, "organization deletion"),
+			"delete organization before child creation")
+		require.ErrorIs(t, integrationdb.Await(
 			t, invitationDone, "rejected organization child creation",
-		); !errors.Is(err, storeerr.ErrNotFound) {
-			t.Fatalf("invitation creation after organization deletion error = %v, want not found", err)
-		}
+		), storeerr.ErrNotFound, "invitation creation after organization deletion error")
 		var invitationCount int
-		if err := fixture.pool.QueryRow(
-			ctx,
-			`SELECT count(*)::integer FROM org_invitations WHERE org_id = $1 AND normalized_email = $2`,
-			testOrgID,
-			"rejected-org-child@example.com",
-		).Scan(&invitationCount); err != nil {
-			t.Fatalf("count rejected organization child: %v", err)
-		}
-		if invitationCount != 0 {
-			t.Fatalf("rejected organization child rows = %d, want zero", invitationCount)
-		}
+		require.NoError(t, fixture.pool.QueryRow(ctx,
+			`SELECT count(*)::integer FROM org_invitations WHERE org_id = $1 AND normalized_email = $2`, testOrgID,
+			"rejected-org-child@example.com").Scan(&invitationCount), "count rejected organization child")
+		require.Equal(t, 0, invitationCount, "rejected organization child rows")
 	})
 }
 
@@ -617,13 +437,9 @@ func scopeDeletionActor(
 	fixture machineLifecycleLockOrderFixture,
 ) *executionstore.ActorParams {
 	t.Helper()
-	actor, err := executionstore.OmnaraActorParams(
-		testOrgID,
-		identitystore.PrincipalRecord{Type: identitystore.PrincipalTypeUser, ID: fixture.userID},
-	)
-	if err != nil {
-		t.Fatalf("build scope deletion actor: %v", err)
-	}
+	actor, err := executionstore.OmnaraActorParams(testOrgID,
+		identitystore.PrincipalRecord{Type: identitystore.PrincipalTypeUser, ID: fixture.userID})
+	require.NoError(t, err, "build scope deletion actor")
 	return actor
 }
 
@@ -636,43 +452,31 @@ func TestProjectMembershipAdmissionWaitingBehindDeletionRejectsInactiveProject(t
 		Email:       "project-membership-admission@example.com",
 		DisplayName: "Project Membership Admission",
 	})
-	if err != nil {
-		t.Fatalf("create target user: %v", err)
-	}
-	if _, err := fixture.store.Identity().AddOrgMembership(ctx, identitystore.AddOrgMembershipInput{
+	require.NoError(t, err, "create target user")
+	_, err = fixture.store.Identity().AddOrgMembership(ctx, identitystore.AddOrgMembershipInput{
 		OrgID:  testOrgID,
 		UserID: targetUser.ID,
 		Role:   "member",
-	}); err != nil {
-		t.Fatalf("create target user organization membership: %v", err)
-	}
+	})
+	require.NoError(t, err, "create target user organization membership")
 	targetKey, err := fixture.store.Identity().CreateOrgAPIKeyWithPlaintext(ctx, identitystore.CreateOrgAPIKeyInput{
 		OrgID:           testOrgID,
 		CreatedByUserID: fixture.userID,
 		Name:            "Project membership admission",
 		OrgRole:         "member",
 	})
-	if err != nil {
-		t.Fatalf("create target organization API key: %v", err)
-	}
+	require.NoError(t, err, "create target organization API key")
 
 	controlTx := integrationdb.BeginTx(t, ctx, fixture.pool)
 	controlQ := dbsqlc.New(controlTx)
-	if _, err := controlQ.LockAgentInProject(
-		ctx,
-		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: fixture.agent.ID},
-	); err != nil {
-		t.Fatalf("lock agent for project deletion: %v", err)
-	}
+	_, err = controlQ.LockAgentInProject(ctx,
+		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: fixture.agent.ID})
+	require.NoError(t, err, "lock agent for project deletion")
 
 	actor := scopeDeletionActor(t, fixture)
 	deleteDone := integrationdb.RunAsyncError(func() error {
-		_, deleteErr := fixture.store.Organizations().DeleteProjectOnceForIntegration(
-			ctx,
-			testOrgID,
-			testProjectID,
-			actor,
-		)
+		_, deleteErr := fixture.store.Organizations().DeleteProjectOnceForIntegration(ctx, testOrgID, testProjectID,
+			actor)
 		return deleteErr
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockAgentInProject", 1)
@@ -697,23 +501,17 @@ func TestProjectMembershipAdmissionWaitingBehindDeletionRejectsInactiveProject(t
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockProjectLifecycleShared", 2)
 
-	if err := controlTx.Commit(ctx); err != nil {
-		t.Fatalf("release source lock control transaction: %v", err)
-	}
-	if err := integrationdb.Await(t, deleteDone, "project deletion"); err != nil {
-		t.Fatalf("delete project: %v", err)
-	}
+	require.NoError(t, controlTx.Commit(ctx), "release source lock control transaction")
+	require.NoError(t, integrationdb.Await(t, deleteDone, "project deletion"), "delete project")
 	for label, done := range map[string]<-chan error{
 		"user project role":         userRoleDone,
 		"organization API key role": keyRoleDone,
 	} {
-		if err := integrationdb.Await(t, done, label); !errors.Is(err, storeerr.ErrNotFound) {
-			t.Fatalf("%s after project deletion error = %v, want not found", label, err)
-		}
+		require.ErrorIs(t, integrationdb.Await(t, done, label), storeerr.ErrNotFound, "%s", label)
 	}
 
 	var relationshipCount int
-	if err := fixture.pool.QueryRow(
+	require.NoError(t, fixture.pool.QueryRow(
 		ctx,
 		`SELECT count(*)::integer
 		 FROM project_memberships membership
@@ -726,10 +524,6 @@ func TestProjectMembershipAdmissionWaitingBehindDeletionRejectsInactiveProject(t
 		testProjectID,
 		targetUser.ID,
 		targetKey.Record.ID,
-	).Scan(&relationshipCount); err != nil {
-		t.Fatalf("count project roles beneath deleted project: %v", err)
-	}
-	if relationshipCount != 0 {
-		t.Fatalf("project roles beneath deleted project = %d, want zero", relationshipCount)
-	}
+	).Scan(&relationshipCount), "count project roles beneath deleted project")
+	require.Equal(t, 0, relationshipCount, "project roles beneath deleted project")
 }

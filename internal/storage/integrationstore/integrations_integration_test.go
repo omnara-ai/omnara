@@ -20,14 +20,8 @@ func TestIntegrationReferencesAndLifecycle(t *testing.T) {
 	s := integrationstore.New(f.pool, integrationstore.Config{})
 	execution := executionstore.New(f.pool, executionstore.Config{})
 	var configID uuid.UUID
-	require.NoError(
-		t,
-		f.pool.QueryRow(
-			f.ctx,
-			`SELECT id FROM agent_configs WHERE project_id=$1 ORDER BY id LIMIT 1`,
-			f.project,
-		).Scan(&configID),
-	)
+	require.NoError(t, f.pool.QueryRow(f.ctx, `SELECT id FROM agent_configs WHERE project_id=$1 ORDER BY id LIMIT 1`,
+		f.project).Scan(&configID))
 	profile, err := execution.CreateAgentProfile(f.ctx, executionstore.CreateAgentProfileInput{
 		OrgID: f.org, ProjectID: f.project, Name: "reviewer", CurrentConfigID: configID,
 	})
@@ -81,41 +75,28 @@ func TestIntegrationIndependentCapabilitiesAndPagination(t *testing.T) {
 	input.Name = "more-slack-settings"
 	second, err := s.CreateIntegration(f.ctx, input)
 	require.NoError(t, err)
-	page, err := s.ListIntegrations(
-		f.ctx,
-		integrationstore.ListIntegrationsInput{ProjectID: f.project, Limit: 1},
-	)
+	page, err := s.ListIntegrations(f.ctx, integrationstore.ListIntegrationsInput{ProjectID: f.project, Limit: 1})
 	require.NoError(t, err)
 	require.True(t, page.HasMore)
 	require.Equal(t, second.ID, page.Integrations[0].ID)
-	page, err = s.ListIntegrations(
-		f.ctx,
-		integrationstore.ListIntegrationsInput{ProjectID: f.project, Limit: 1, After: page.Next},
-	)
+	page, err = s.ListIntegrations(f.ctx,
+		integrationstore.ListIntegrationsInput{ProjectID: f.project, Limit: 1, After: page.Next})
 	require.NoError(t, err)
 	require.True(t, page.HasMore)
 	require.Equal(t, first.ID, page.Integrations[0].ID)
-	page, err = s.ListIntegrations(
-		f.ctx,
-		integrationstore.ListIntegrationsInput{ProjectID: f.project, Limit: 1, After: page.Next},
-	)
+	page, err = s.ListIntegrations(f.ctx,
+		integrationstore.ListIntegrationsInput{ProjectID: f.project, Limit: 1, After: page.Next})
 	require.NoError(t, err)
 	require.False(t, page.HasMore)
 	require.Equal(t, f.integrationID, page.Integrations[0].ID)
-	_, err = f.pool.Exec(
-		f.ctx,
-		`INSERT INTO org_resource_limit_overrides(org_id,max_active_integrations_per_project) VALUES($1,3)`,
-		f.org,
-	)
+	_, err = f.pool.Exec(f.ctx,
+		`INSERT INTO org_resource_limit_overrides(org_id,max_active_integrations_per_project) VALUES($1,3)`, f.org)
 	require.NoError(t, err)
 	input.Name = "over-limit"
 	_, err = s.CreateIntegration(f.ctx, input)
 	require.ErrorIs(t, err, storeerr.ErrConflict)
 	require.EqualError(t, err, "project integrations limit of 3 reached: resource conflict")
-	page, err = s.ListIntegrations(
-		f.ctx,
-		integrationstore.ListIntegrationsInput{ProjectID: f.project, Limit: 100},
-	)
+	page, err = s.ListIntegrations(f.ctx, integrationstore.ListIntegrationsInput{ProjectID: f.project, Limit: 100})
 	require.NoError(t, err)
 	require.Len(t, page.Integrations, 3)
 }

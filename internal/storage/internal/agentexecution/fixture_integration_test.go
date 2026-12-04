@@ -20,18 +20,14 @@ const executionFixtureSource = "instruction: test\nmodel:\n  provider_config: op
 
 func migratedExecutionFixture(t *testing.T) executionFixture {
 	t.Helper()
-	return seedExecutionFixture(
-		t,
-		integrationdb.OpenMigratedPool(t, t.Context(), "../../../../migrations"),
-		seedExecutionFixtureConfig(t),
-	)
+	return seedExecutionFixture(t, integrationdb.OpenMigratedPool(t, t.Context(), "../../../../migrations"),
+		seedExecutionFixtureConfig(t))
 }
 
 func seedExecutionFixtureConfig(t *testing.T) func(*storage.Store, storagefixture.ProjectIDs) (uuid.UUID, uuid.UUID) {
 	return func(store *storage.Store, ids storagefixture.ProjectIDs) (uuid.UUID, uuid.UUID) {
-		config := storagefixture.SeedAgentConfig(
-			t, t.Context(), store.Models(), store.Execution(), ids.OrgID, ids.ProjectID, executionFixtureSource,
-		)
+		config := storagefixture.SeedAgentConfig(t, t.Context(), store.Models(), store.Execution(), ids.OrgID,
+			ids.ProjectID, executionFixtureSource)
 		return config.ID, config.ConfiguredModelID
 	}
 }
@@ -63,9 +59,8 @@ func seedSchema52AgentConfig(
 )
 SELECT model.id, revision.supports_tools FROM model, revision`, ids.OrgID, ids.ProjectID).
 			Scan(&modelID, &supportsTools))
-		compiled := storagefixture.CompileAgentYAML(
-			t, ctx, store.Execution(), ids.OrgID, ids.ProjectID, executionFixtureSource, modelID, supportsTools,
-		)
+		compiled := storagefixture.CompileAgentYAML(t, ctx, store.Execution(), ids.OrgID, ids.ProjectID,
+			executionFixtureSource, modelID, supportsTools)
 		var configID uuid.UUID
 		require.NoError(t, pool.QueryRow(ctx, `INSERT INTO agent_configs(org_id,project_id,configured_model_id,
  source,source_format,source_hash,compiled_definition,effective_definition_hash,created_at)
@@ -95,13 +90,9 @@ func seedExecutionFixture(
 	storagefixture.SeedProject(t, ctx, pool, ids, now)
 	configID, configuredModelID := seedConfig(storage.NewStore(pool), ids)
 	var revision uuid.UUID
-	require.NoError(
-		t,
-		pool.QueryRow(ctx,
-			`SELECT current_revision_id FROM configured_models WHERE id=$1`,
-			configuredModelID).
-			Scan(&revision),
-	)
+	require.NoError(t, pool.QueryRow(ctx, `SELECT current_revision_id FROM configured_models WHERE id=$1`,
+		configuredModelID).
+		Scan(&revision))
 	return executionFixture{
 		pool:     pool,
 		org:      ids.OrgID,

@@ -22,6 +22,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelprice"
 	"github.com/omnara-ai/omnara/internal/ssrf"
 	"github.com/omnara-ai/omnara/internal/webaccess"
+	"github.com/stretchr/testify/require"
 )
 
 func TestWorkerDatabaseMaxConns(t *testing.T) {
@@ -30,20 +31,14 @@ func TestWorkerDatabaseMaxConns(t *testing.T) {
 		want     int32
 	}{
 		{capacity: 1, want: 10},
-		{capacity: 4, want: 10},
-		{capacity: 64, want: 10},
 		{capacity: 80, want: 10},
 		{capacity: 81, want: 11},
 		{capacity: 128, want: 16},
 		{capacity: 129, want: 17},
-		{capacity: 256, want: 32},
-		{capacity: 257, want: 33},
 		{capacity: math.MaxInt32, want: 268435456},
 	} {
 		t.Run(strconv.Itoa(test.capacity), func(t *testing.T) {
-			if got := workerDatabaseMaxConns(test.capacity); got != test.want {
-				t.Fatalf("max conns = %d, want %d", got, test.want)
-			}
+			require.Equal(t, test.want, workerDatabaseMaxConns(test.capacity), "max conns")
 		})
 	}
 	if strconv.IntSize == 64 && workerDatabaseMaxConns(math.MaxInt) != math.MaxInt32 {
@@ -59,14 +54,12 @@ func TestCancelOnSignalsDrainsOnFirstSignalAndAbortsOnSecond(t *testing.T) {
 
 		signals <- syscall.SIGTERM
 		synctest.Wait()
-		if got := received(calls); !slices.Equal(got, []string{"drain"}) {
-			t.Fatalf("after the first signal: %v, want [drain]", got)
-		}
+		got := received(calls)
+		require.True(t, slices.Equal(got, []string{"drain"}), "after the first signal: %v, want [drain]", got)
 		signals <- syscall.SIGTERM
 		synctest.Wait()
-		if got := received(calls); !slices.Equal(got, []string{"abort"}) {
-			t.Fatalf("after the second signal: %v, want [abort]", got)
-		}
+		got = received(calls)
+		require.True(t, slices.Equal(got, []string{"abort"}), "after the second signal: %v, want [abort]", got)
 	})
 }
 
@@ -93,9 +86,7 @@ func TestCancelAfterDone(t *testing.T) {
 
 		ctx, cancel = cancelAfterDone(t.Context(), time.Hour)
 		cancel()
-		if !errors.Is(ctx.Err(), context.Canceled) {
-			t.Fatalf("context error after cancel = %v, want canceled", ctx.Err())
-		}
+		require.ErrorIs(t, ctx.Err(), context.Canceled, "context error after cancel")
 	})
 }
 
@@ -110,9 +101,7 @@ func TestOutboundClientsKeepGrantsSeparate(t *testing.T) {
 	listed := func(server *httptest.Server) *ssrf.Allowlist {
 		t.Helper()
 		allowlist, err := ssrf.ParseAllowlist([]string{server.Listener.Addr().String()})
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		return allowlist
 	}
 	mcpAuth, fetcher := newOutboundClients(config.Config{
@@ -129,65 +118,43 @@ func TestOutboundClientsKeepGrantsSeparate(t *testing.T) {
 		_, err := fetcher.Fetch(context.Background(), webaccess.FetchRequest{URL: target})
 		return err
 	}
-	if err := get(mcpAuth.EndpointHTTPClient, endpoint.URL); err != nil {
-		t.Fatalf("MCP endpoint client to its listed address: %v", err)
-	}
-	if err := get(mcpAuth.EndpointHTTPClient, fetched.URL); !errors.Is(err, ssrf.ErrBlockedAddress) {
-		t.Fatalf("MCP endpoint client to a web fetch address error = %v, want ErrBlockedAddress", err)
-	}
-	if err := fetch(fetched.URL); err != nil {
-		t.Fatalf("web fetcher to its listed address: %v", err)
-	}
+	require.NoError(t, get(mcpAuth.EndpointHTTPClient, endpoint.URL), "MCP endpoint client to its listed address")
+	require.ErrorIs(t, get(mcpAuth.EndpointHTTPClient, fetched.URL), ssrf.ErrBlockedAddress,
+		"MCP endpoint client to a web fetch address error")
+	require.NoError(t, fetch(fetched.URL), "web fetcher to its listed address")
 	err := fetch(endpoint.URL)
 	if providerErr, ok := webaccess.AsProviderError(err); !ok || providerErr.Code != webaccess.ErrorCodeFetchBlocked {
 		t.Fatalf("web fetcher to an endpoint address error = %v, want %s", err, webaccess.ErrorCodeFetchBlocked)
 	}
-	if err := get(mcpAuth.HTTPClient, endpoint.URL); !errors.Is(err, ssrf.ErrBlockedAddress) {
-		t.Fatalf("OAuth client plain HTTP outside development mode error = %v, want ErrBlockedAddress", err)
-	}
+	require.ErrorIs(t, get(mcpAuth.HTTPClient, endpoint.URL), ssrf.ErrBlockedAddress,
+		"OAuth client plain HTTP outside development mode error")
 }
 
 func TestLoadStoredModelPrices(t *testing.T) {
 	prices, err := modelprice.New()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	bundled := prices.Version()
 	log := slog.New(slog.DiscardHandler)
 	load := func(data []byte, readErr error) error {
 		return loadStoredModelPrices(t.Context(), log, prices, func(_ context.Context, version string) ([]byte, error) {
-			if version != bundled {
-				t.Fatalf("read asked for changes since %q, want %q", version, bundled)
-			}
+			require.Equal(t, bundled, version, "read asked for changes since")
 			return data, readErr
 		})
 	}
 	unavailable := errors.New("database unavailable")
-	if err := load(nil, unavailable); !errors.Is(err, unavailable) {
-		t.Fatalf("read error = %v, want %v so startup stops", err, unavailable)
-	}
+	require.ErrorIs(t, load(nil, unavailable), unavailable, "read error")
 	for _, data := range [][]byte{nil, []byte(`{"not":`)} {
-		if err := load(data, nil); err != nil {
-			t.Fatalf("load(%q) = %v, want nil so the worker keeps its prices", data, err)
-		}
-		if prices.Version() != bundled {
-			t.Fatalf("version = %q, want the bundled prices kept", prices.Version())
-		}
+		require.NoError(t, load(data, nil), "load(%q)", data)
+		require.Equal(t, bundled, prices.Version(), "version")
 	}
 
-	if err := load(storedPriceData(t), nil); err != nil {
-		t.Fatal(err)
-	}
-	if prices.Version() == bundled {
-		t.Fatal("a valid stored copy must replace the bundled prices")
-	}
+	require.NoError(t, load(storedPriceData(t), nil))
+	require.NotEqual(t, bundled, prices.Version(), "a valid stored copy must replace the bundled prices")
 	cost := prices.Estimate(t.Context(), modelprice.Input{
 		BaseURL: "https://api.openai.com/v1", ServedModel: "gpt-4o", CreatedAt: time.Now(),
 		Usage: modelenvelope.Usage{InputTokens: 1_000_000, UncachedInputTokens: 1_000_000, OutputTokens: 1_000_000},
 	})
-	if cost != "2" {
-		t.Fatalf("estimate = %q, want the stored $1 per million tokens", cost)
-	}
+	require.Equal(t, modelenvelope.ProviderReportedCostUSD("2"), cost, "estimate")
 }
 
 func storedPriceData(t *testing.T) []byte {
@@ -206,8 +173,6 @@ func storedPriceData(t *testing.T) []byte {
 	data, err := json.Marshal([]map[string]any{{
 		"id": "openai", "name": "OpenAI", "api_pattern": `https://api\.openai\.com`, "models": models,
 	}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return data
 }

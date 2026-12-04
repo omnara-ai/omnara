@@ -16,6 +16,7 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/testutil"
+	"github.com/stretchr/testify/require"
 )
 
 const subagentServiceE2ESourceYAML = `instruction: Coordinate helpers and report the outcome.
@@ -123,6 +124,7 @@ func blockUntilAssistantText(
 }
 
 func TestServiceE2EDeterministicSubagentResultArrivesAsMessage(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, "deterministic-subagent-result")
@@ -205,58 +207,37 @@ func TestServiceE2EDeterministicSubagentResultArrivesAsMessage(t *testing.T) {
 	project := env.bootstrapProjectViaAPIWithSource(t, ctx, "deterministic-subagent-result", subagentServiceE2ESourceYAML)
 	agentID := project.createAgent(t, ctx)
 	project.createInput(t, ctx, agentID, "delegate the summary to a helper")
-	env.startWorker(
-		t,
-		ctx,
-		project.projectID,
-		serviceWorkerOptions{ProviderConfig: "openai-prod", BaseURL: openai.URL},
-	)
 	projectUUID := mustDecodeServiceE2EPublicID(t, publicid.KindProject, project.projectID)
 	agentUUID := mustDecodeServiceE2EPublicID(t, publicid.KindAgent, agentID)
 	parentIdentity.Store([2]string{projectUUID, agentUUID})
+	env.startWorker(t, ctx, project.projectID, serviceWorkerOptions{ProviderConfig: "openai-prod", BaseURL: openai.URL})
 
 	waitForAssistantText(t, ctx, env, projectUUID, agentUUID, delegatedText)
 	waitForAssistantText(t, ctx, env, projectUUID, agentUUID, parentText)
-	if got := parentRequests.Load(); got != 3 {
-		t.Fatalf("parent made %d model requests, want 3", got)
-	}
-	if got := childRequests.Load(); got != 2 {
-		t.Fatalf("child made %d model requests, want 2 (max_tokens continuation, then end_turn)", got)
-	}
+	require.Equal(t, int64(3), parentRequests.Load(), "parent made")
+	require.Equal(t, int64(2), childRequests.Load(), "child made")
 
 	var childName, childKey, childState string
-	if err := env.db.QueryRow(
-		ctx,
-		`SELECT name, subagent_key, state FROM agents WHERE project_id = $1 AND parent_agent_id = $2`,
-		projectUUID, agentUUID,
-	).Scan(&childName, &childKey, &childState); err != nil {
-		t.Fatalf("load spawned subagent: %v", err)
-	}
+	require.NoError(t, env.db.QueryRow(ctx,
+		`SELECT name, subagent_key, state FROM agents WHERE project_id = $1 AND parent_agent_id = $2`, projectUUID,
+		agentUUID).Scan(&childName, &childKey, &childState), "load spawned subagent")
 	if childName != "summarizer" || childKey != "helper" || childState != "active" {
 		t.Fatalf("subagent = %s/%s/%s, want summarizer/helper/active", childName, childKey, childState)
 	}
-	listed := env.requestJSON(
-		t, ctx, http.MethodGet, project.projectPath+"/agents", nil, "", project.adminToken, http.StatusOK,
-	)
+	listed := env.requestJSON(t, ctx, http.MethodGet, project.projectPath+"/agents", nil, "", project.adminToken,
+		http.StatusOK)
 	if items, _ := listed["data"].([]any); len(items) != 1 {
 		t.Fatalf("top-level agent list returned %d agents, want only the parent: %s", len(items), mustJSONString(listed))
 	}
-	listedWithChildren := env.requestJSON(
-		t,
-		ctx,
-		http.MethodGet,
-		project.projectPath+"/agents?include_subagents=true",
-		nil,
-		"",
-		project.adminToken,
-		http.StatusOK,
-	)
+	listedWithChildren := env.requestJSON(t, ctx, http.MethodGet, project.projectPath+"/agents?include_subagents=true",
+		nil, "", project.adminToken, http.StatusOK)
 	if items, _ := listedWithChildren["data"].([]any); len(items) != 2 {
 		t.Fatalf("agent list with subagents returned %d agents, want 2: %s", len(items), mustJSONString(listedWithChildren))
 	}
 }
 
 func TestServiceE2EDeterministicSubagentStopAbortsChild(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, "deterministic-subagent-stop")
@@ -323,22 +304,13 @@ func TestServiceE2EDeterministicSubagentStopAbortsChild(t *testing.T) {
 	project := env.bootstrapProjectViaAPIWithSource(t, ctx, "deterministic-subagent-stop", subagentServiceE2ESourceYAML)
 	agentID := project.createAgent(t, ctx)
 	project.createInput(t, ctx, agentID, "delegate to a helper, then stop it")
-	env.startWorker(
-		t,
-		ctx,
-		project.projectID,
-		serviceWorkerOptions{ProviderConfig: "openai-prod", BaseURL: openai.URL},
-	)
+	env.startWorker(t, ctx, project.projectID, serviceWorkerOptions{ProviderConfig: "openai-prod", BaseURL: openai.URL})
 	projectUUID := mustDecodeServiceE2EPublicID(t, publicid.KindProject, project.projectID)
 	agentUUID := mustDecodeServiceE2EPublicID(t, publicid.KindAgent, agentID)
 
 	waitForAssistantText(t, ctx, env, projectUUID, agentUUID, parentText)
-	if got := parentRequests.Load(); got != 3 {
-		t.Fatalf("parent made %d model requests, want 3", got)
-	}
-	if got := childRequests.Load(); got != 1 {
-		t.Fatalf("child made %d model requests, want 1", got)
-	}
+	require.Equal(t, int64(3), parentRequests.Load(), "parent made")
+	require.Equal(t, int64(1), childRequests.Load(), "child made")
 	waitForServiceE2ECondition(t, ctx, func() (bool, string) {
 		var childState string
 		var locks int
@@ -354,14 +326,15 @@ func TestServiceE2EDeterministicSubagentStopAbortsChild(t *testing.T) {
 		if childState != "archived" {
 			return false, "subagent state is " + childState
 		}
-		return locks == 0, "subagent runtime lock still present"
+		if locks != 0 {
+			return false, "subagent runtime lock still present"
+		}
+		return childRequestAborted.Load(), "stopping the subagent did not abort its in-flight model call"
 	})
-	if !childRequestAborted.Load() {
-		t.Fatal("stopping the subagent did not abort its in-flight model call")
-	}
 }
 
 func TestServiceE2EDeterministicProfileSubagentLinksProfile(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, "deterministic-subagent-profile")
@@ -433,16 +406,9 @@ func TestServiceE2EDeterministicProfileSubagentLinksProfile(t *testing.T) {
 		project.adminToken,
 		http.StatusCreated,
 	)
-	helperProfile := env.requestJSON(
-		t,
-		ctx,
-		http.MethodPost,
-		project.projectPath+"/agent-profiles",
+	helperProfile := env.requestJSON(t, ctx, http.MethodPost, project.projectPath+"/agent-profiles",
 		map[string]any{"name": "helper-profile", "config": testutil.RequireType[string](t, helperConfig["id"])},
-		"idem-deterministic-subagent-profile-helper",
-		project.adminToken,
-		http.StatusCreated,
-	)
+		"idem-deterministic-subagent-profile-helper", project.adminToken, http.StatusCreated)
 	helperProfileID := testutil.RequireType[string](t, helperProfile["id"])
 	agentID := project.createAgent(t, ctx)
 	project.updateConfig(t, ctx, agentID, strings.Join([]string{
@@ -459,43 +425,30 @@ func TestServiceE2EDeterministicProfileSubagentLinksProfile(t *testing.T) {
 		"",
 	}, "\n"))
 	project.createInput(t, ctx, agentID, "delegate to the helper profile")
-	env.startWorker(
-		t,
-		ctx,
-		project.projectID,
-		serviceWorkerOptions{ProviderConfig: "openai-prod", BaseURL: openai.URL},
-	)
 	projectUUID := mustDecodeServiceE2EPublicID(t, publicid.KindProject, project.projectID)
 	agentUUID := mustDecodeServiceE2EPublicID(t, publicid.KindAgent, agentID)
 	parentIdentity.Store([2]string{projectUUID, agentUUID})
+	env.startWorker(t, ctx, project.projectID, serviceWorkerOptions{ProviderConfig: "openai-prod", BaseURL: openai.URL})
 
 	waitForAssistantText(t, ctx, env, projectUUID, agentUUID, delegatedText)
 	waitForAssistantText(t, ctx, env, projectUUID, agentUUID, parentText)
-	if got := parentRequests.Load(); got != 3 {
-		t.Fatalf("parent made %d model requests, want 3", got)
-	}
-	if got := childRequests.Load(); got != 1 {
-		t.Fatalf("child made %d model requests, want 1", got)
-	}
+	require.Equal(t, int64(3), parentRequests.Load(), "parent made")
+	require.Equal(t, int64(1), childRequests.Load(), "child made")
 	var childProfileID, childConfigID string
-	if err := env.db.QueryRow(
+	require.NoError(t, env.db.QueryRow(
 		ctx,
 		`SELECT coalesce(agent_profile_id::text, ''), current_config_id::text
 		 FROM agents WHERE project_id = $1 AND parent_agent_id = $2`,
 		projectUUID, agentUUID,
-	).Scan(&childProfileID, &childConfigID); err != nil {
-		t.Fatalf("load profile subagent: %v", err)
-	}
-	if childProfileID != mustDecodeServiceE2EPublicID(t, publicid.KindAgentProfile, helperProfileID) {
-		t.Fatalf("profile subagent agent_profile_id = %q, want the helper profile", childProfileID)
-	}
+	).Scan(&childProfileID, &childConfigID), "load profile subagent")
+	require.Equal(t, mustDecodeServiceE2EPublicID(t, publicid.KindAgentProfile, helperProfileID), childProfileID,
+		"profile subagent agent_profile_id")
 	helperConfigID := testutil.RequireType[string](t, helperConfig["id"])
-	if childConfigID == mustDecodeServiceE2EPublicID(t, publicid.KindAgentConfig, helperConfigID) {
-		t.Fatalf("profile subagent config = %q, want a config derived from the helper profile", childConfigID)
-	}
+	require.NotEqual(t, mustDecodeServiceE2EPublicID(t, publicid.KindAgentConfig, helperConfigID), childConfigID,
+		"profile subagent config")
 	var noSource bool
 	var childInstruction string
-	if err := env.db.QueryRow(
+	require.NoError(t, env.db.QueryRow(
 		ctx,
 		`SELECT config.source IS NULL AND config.source_format IS NULL AND config.source_hash IS NULL,
 		        definition.compiled_definition->>'instruction'
@@ -504,13 +457,8 @@ func TestServiceE2EDeterministicProfileSubagentLinksProfile(t *testing.T) {
 		   AND definition.id = config.definition_id
 		 WHERE config.id = $1`,
 		childConfigID,
-	).Scan(&noSource, &childInstruction); err != nil {
-		t.Fatalf("load derived subagent config: %v", err)
-	}
-	if !noSource {
-		t.Fatal("derived subagent config retained authored source metadata")
-	}
-	if !strings.Contains(childInstruction, "Report back in one sentence.") {
-		t.Fatalf("derived subagent instruction = %q, want appended instruction", childInstruction)
-	}
+	).Scan(&noSource, &childInstruction), "load derived subagent config")
+	require.True(t, noSource, "derived subagent config retained authored source metadata")
+	require.Contains(t, childInstruction, "Report back in one sentence.",
+		"derived subagent instruction = %q, want appended instruction", childInstruction)
 }

@@ -146,11 +146,8 @@ func TestSlackNotifyInboxFailureRechecksAuthority(t *testing.T) {
 			receipt := feedbackReceipt(integration, slackInboxTestPayload(t, slack.Event{
 				Type: "app_mention", User: "U123", Channel: "C123", TS: "1.2",
 			}))
-			require.ErrorIs(
-				t,
-				p.NotifyInboxFailure(t.Context(), integration, receipt, inboxFailureMessage),
-				storeerr.ErrUnauthorized,
-			)
+			require.ErrorIs(t, p.NotifyInboxFailure(t.Context(), integration, receipt, inboxFailureMessage),
+				storeerr.ErrUnauthorized)
 			require.Zero(t, posts.Load())
 		})
 	}
@@ -219,11 +216,8 @@ func TestDiscordNotifyInboxFailureDestination(t *testing.T) {
 			receipt := feedbackReceipt(f.integrationSetup, discordInboxPayload(t, f.message))
 			wantText := inboxFailureMessage
 			if tc.selected {
-				event, ok, err := normalizeDiscordIntegrationEvent(
-					f.integrationSetup,
-					receipt.Payload,
-					f.channels[f.message.ChannelID],
-				)
+				event, ok, err := normalizeDiscordIntegrationEvent(f.integrationSetup, receipt.Payload,
+					f.channels[f.message.ChannelID])
 				require.NoError(t, err)
 				require.True(t, ok)
 				receipt.Source, receipt.IntegrationStateID = integrationstore.IntegrationInboxSourceState, uuid.New()
@@ -337,26 +331,20 @@ func TestInboxFailureSkipsUnknownScheduledOpeningsAndAutomatedMessages(t *testin
 			integrationstore.IntegrationInboxSourceScheduled
 		slackReceipt.Plan, discordReceipt.Plan = plan, plan
 		require.NoError(t, slackProvider.NotifyInboxFailure(t.Context(), slackIntegration, slackReceipt, inboxFailureMessage))
-		require.NoError(
-			t,
-			discordProvider.NotifyInboxFailure(t.Context(), discordIntegration, discordReceipt, inboxFailureMessage),
-		)
+		require.NoError(t,
+			discordProvider.NotifyInboxFailure(t.Context(), discordIntegration, discordReceipt, inboxFailureMessage))
 	}
 	unknownSlack, unknownDiscord := feedbackReceipt(slackIntegration, nil), feedbackReceipt(discordIntegration, nil)
 	unknownSlack.Source, unknownDiscord.Source = integrationstore.IntegrationInboxSourceScheduled,
 		integrationstore.IntegrationInboxSourceScheduled
-	unknownSlack.Plan = feedbackPlan(
-		t,
-		integrationdefinition.Scope{Slack: &integrationdefinition.SlackScope{ChannelID: "C123"}},
-	)
+	unknownSlack.Plan = feedbackPlan(t,
+		integrationdefinition.Scope{Slack: &integrationdefinition.SlackScope{ChannelID: "C123"}})
 	unknownDiscord.Plan = feedbackPlan(t, integrationdefinition.Scope{Discord: &integrationdefinition.DiscordScope{
 		GuildID: "100", ChannelID: "300",
 	}})
 	require.NoError(t, slackProvider.NotifyInboxFailure(t.Context(), slackIntegration, unknownSlack, inboxFailureMessage))
-	require.NoError(
-		t,
-		discordProvider.NotifyInboxFailure(t.Context(), discordIntegration, unknownDiscord, inboxFailureMessage),
-	)
+	require.NoError(t,
+		discordProvider.NotifyInboxFailure(t.Context(), discordIntegration, unknownDiscord, inboxFailureMessage))
 	slackReceipt := feedbackReceipt(slackIntegration, slackInboxTestPayload(t, slack.Event{
 		Type: "message", User: "UBOT", BotID: "B123", Channel: "C123", TS: "1.2",
 	}))
@@ -366,11 +354,9 @@ func TestInboxFailureSkipsUnknownScheduledOpeningsAndAutomatedMessages(t *testin
 	require.NoError(t, discordProvider.NotifyInboxFailure(t.Context(), discordIntegration,
 		feedbackReceipt(discordIntegration, discordInboxPayload(t, message)), inboxFailureMessage))
 	slackReceipt.IntegrationID = uuid.New()
-	require.ErrorIs(
-		t,
+	require.ErrorIs(t,
 		slackProvider.NotifyInboxFailure(t.Context(), slackIntegration, slackReceipt, inboxFailureMessage),
-		storeerr.ErrUnauthorized,
-	)
+		storeerr.ErrUnauthorized)
 }
 
 func feedbackChoice(

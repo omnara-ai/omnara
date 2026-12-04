@@ -19,18 +19,13 @@ func TestIntegrationConversationLaunchOwnershipRemainsIndependentOfSubscriptions
 	f := newInboxFixture(t)
 	execution := executionstore.New(f.pool, executionstore.Config{})
 	var configID uuid.UUID
-	require.NoError(
-		t,
-		f.pool.QueryRow(f.ctx, `SELECT id FROM agent_configs WHERE project_id=$1 LIMIT 1`, f.project).Scan(&configID),
-	)
-	launch, err := execution.LaunchAgent(
-		f.ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:     f.project,
-			AgentConfigID: configID,
-			LaunchedBy:    identitystore.NewUserPrincipal(f.user),
-		},
-	)
+	require.NoError(t,
+		f.pool.QueryRow(f.ctx, `SELECT id FROM agent_configs WHERE project_id=$1 LIMIT 1`, f.project).Scan(&configID))
+	launch, err := execution.LaunchAgent(f.ctx, executionstore.LaunchAgentInput{
+		ProjectID:     f.project,
+		AgentConfigID: configID,
+		LaunchedBy:    identitystore.NewUserPrincipal(f.user),
+	})
 	require.NoError(t, err)
 	store := integrationstore.New(f.pool, integrationstore.Config{})
 	createIntegration := func(name string) uuid.UUID {
@@ -65,14 +60,11 @@ func TestIntegrationConversationLaunchOwnershipRemainsIndependentOfSubscriptions
 	sharedAgent, err := ensure(input)
 	require.NoError(t, err)
 	require.NotEqual(t, first.ID, sharedAgent.ID)
-	secondLaunch, err := execution.LaunchAgent(
-		f.ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:     f.project,
-			AgentConfigID: configID,
-			LaunchedBy:    identitystore.NewUserPrincipal(f.user),
-		},
-	)
+	secondLaunch, err := execution.LaunchAgent(f.ctx, executionstore.LaunchAgentInput{
+		ProjectID:     f.project,
+		AgentConfigID: configID,
+		LaunchedBy:    identitystore.NewUserPrincipal(f.user),
+	})
 	require.NoError(t, err)
 	input.AgentID = secondLaunch.Agent.ID
 	_, err = ensure(input)
@@ -82,16 +74,8 @@ func TestIntegrationConversationLaunchOwnershipRemainsIndependentOfSubscriptions
 	require.NoError(t, err)
 	require.NotEqual(t, first.ID, second.ID)
 	var subscriptions int
-	require.NoError(
-		t,
-		f.pool.QueryRow(
-			f.ctx,
-			`SELECT count(*) FROM integration_subscriptions WHERE agent_id=$1`,
-			launch.Agent.ID,
-		).Scan(
-			&subscriptions,
-		),
-	)
+	require.NoError(t, f.pool.QueryRow(f.ctx, `SELECT count(*) FROM integration_subscriptions WHERE agent_id=$1`,
+		launch.Agent.ID).Scan(&subscriptions))
 	require.Zero(t, subscriptions)
 	input.LaunchKey = ""
 	attribution, err := ensure(input)
@@ -128,27 +112,16 @@ func TestIntegrationConversationLaunchOwnershipRemainsIndependentOfSubscriptions
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback(f.ctx) }()
 	require.NoError(t, lifecyclelock.EnterActiveProject(f.ctx, tx, f.org, f.project))
-	require.NoError(
-		t,
-		integrationstore.LockIntegrationsTx(f.ctx, tx, f.project, nil, first.IntegrationID, second.IntegrationID),
-	)
+	require.NoError(t,
+		integrationstore.LockIntegrationsTx(f.ctx, tx, f.project, nil, first.IntegrationID, second.IntegrationID))
 	require.NoError(t, integrationstore.LockConversationTx(f.ctx, tx, f.project, input.IntegrationID, input.Address))
-	candidates, err := store.IntegrationRoutingCandidatesTx(
-		f.ctx,
-		tx,
-		f.project,
-		input.IntegrationID,
-		input.Address,
-		[]integrationstore.ConversationAddress{input.Address},
-	)
+	candidates, err := store.IntegrationRoutingCandidatesTx(f.ctx, tx, f.project, input.IntegrationID, input.Address,
+		[]integrationstore.ConversationAddress{input.Address})
 	require.NoError(t, err)
 	require.Len(t, candidates.LaunchOwners, 2)
 	require.Empty(t, candidates.Subscriptions)
-	require.ElementsMatch(
-		t,
-		[]uuid.UUID{sharedAgent.ID, second.ID},
-		[]uuid.UUID{candidates.LaunchOwners[0].ID, candidates.LaunchOwners[1].ID},
-	)
+	require.ElementsMatch(t, []uuid.UUID{sharedAgent.ID, second.ID},
+		[]uuid.UUID{candidates.LaunchOwners[0].ID, candidates.LaunchOwners[1].ID})
 	require.NoError(t, integrationstore.LockConversationTx(f.ctx, tx, f.project, first.IntegrationID, input.Address))
 	other, err := store.IntegrationRoutingCandidatesTx(f.ctx, tx, f.project, first.IntegrationID, input.Address,
 		[]integrationstore.ConversationAddress{input.Address})
@@ -176,9 +149,8 @@ func (f inboxFixture) ensureConversationTarget(
 	if err := integrationstore.LockConversationTx(f.ctx, tx, f.project, input.IntegrationID, input.Address); err != nil {
 		return integrationstore.IntegrationTargetRecord{}, err
 	}
-	if err := lifecyclelock.Agents(
-		f.ctx, tx, []lifecyclelock.AgentRef{{ProjectID: f.project, AgentID: input.AgentID}},
-	); err != nil {
+	if err := lifecyclelock.Agents(f.ctx, tx,
+		[]lifecyclelock.AgentRef{{ProjectID: f.project, AgentID: input.AgentID}}); err != nil {
 		return integrationstore.IntegrationTargetRecord{}, err
 	}
 	record, err := f.store.EnsureConversationTargetTx(f.ctx, tx, input)

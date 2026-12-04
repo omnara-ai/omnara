@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/omnara-ai/omnara/internal/httpapi/apimcp"
 )
@@ -38,70 +40,49 @@ func assertServerCardCORS(t *testing.T, rec *httptest.ResponseRecorder) {
 		"Access-Control-Expose-Headers": "ETag",
 	}
 	for k, v := range want {
-		if got := rec.Header().Get(k); got != v {
-			t.Errorf("%s = %q, want %q", k, got, v)
-		}
+		assert.Equal(t, v, rec.Header().Get(k), "%s", k)
 	}
 }
 
 func TestMCPServerCardRoute(t *testing.T) {
+	t.Parallel()
 	server := mustNewUnitServer(t, WithPublicURL(serverCardTestPublicURL))
 	rec := serveServerCardRequest(t, server, http.MethodGet, mcpServerCardPath, nil)
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
-	}
-	if got := rec.Header().Get("Content-Type"); got != mcpServerCardMediaType {
-		t.Fatalf("Content-Type = %q", got)
-	}
-	if got := rec.Header().Get("Cache-Control"); got != "public, max-age=3600" {
-		t.Fatalf("Cache-Control = %q", got)
-	}
+	require.Equal(t, http.StatusOK, rec.Code, "status body=%s", rec.Body.String())
+	require.Equal(t, mcpServerCardMediaType, rec.Header().Get("Content-Type"), "Content-Type")
+	require.Equal(t, "public, max-age=3600", rec.Header().Get("Cache-Control"), "Cache-Control")
 	assertServerCardCORS(t, rec)
 
 	var card apimcp.ServerCard
-	if err := json.Unmarshal(rec.Body.Bytes(), &card); err != nil {
-		t.Fatalf("decode card: %v", err)
-	}
-	if card.Schema != "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json" {
-		t.Fatalf("$schema = %q", card.Schema)
-	}
-	if !regexp.MustCompile(`^[a-zA-Z0-9.-]+/[a-zA-Z0-9._-]+$`).MatchString(card.Name) {
-		t.Fatalf("name %q does not match the server card name pattern", card.Name)
-	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &card), "decode card")
+	require.Equal(t, "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json", card.Schema, "$schema")
+	require.True(t, regexp.MustCompile(`^[a-zA-Z0-9.-]+/[a-zA-Z0-9._-]+$`).MatchString(card.Name),
+		"name %q does not match the server card name pattern", card.Name)
 	if n := len(card.Description); n < 1 || n > 100 {
 		t.Fatalf("description length = %d, want 1..100", n)
 	}
-	if card.Version == "" {
-		t.Fatal("version is empty")
-	}
-	if len(card.Remotes) != 1 {
-		t.Fatalf("remotes = %+v", card.Remotes)
-	}
+	require.NotEmpty(t, card.Version, "version is empty")
+	require.Len(t, card.Remotes, 1, "remotes")
 	remote := card.Remotes[0]
 	if remote.Type != "streamable-http" || remote.URL != serverCardTestPublicURL+"/mcp" {
 		t.Fatalf("remote = %+v", remote)
 	}
-	if !slices.Equal(remote.SupportedProtocolVersions, mcp.SupportedProtocolVersions()) {
-		t.Fatalf("supportedProtocolVersions = %v", remote.SupportedProtocolVersions)
-	}
+	require.True(t, slices.Equal(remote.SupportedProtocolVersions, mcp.SupportedProtocolVersions()),
+		"supportedProtocolVersions = %v", remote.SupportedProtocolVersions)
 
 	etag := rec.Header().Get("ETag")
-	if etag == "" {
-		t.Fatal("missing ETag")
-	}
+	require.NotEmpty(t, etag, "missing ETag")
 	conditional := map[string]string{"If-None-Match": etag}
 	cached := serveServerCardRequest(t, server, http.MethodGet, mcpServerCardPath, conditional)
-	if cached.Code != http.StatusNotModified || cached.Body.Len() != 0 {
-		t.Fatalf("conditional GET status = %d body=%q", cached.Code, cached.Body.String())
-	}
+	require.Equal(t, http.StatusNotModified, cached.Code, "conditional GET status body=%q", cached.Body.String())
+	require.Equal(t, 0, cached.Body.Len(), "conditional GET status body=%q", cached.Body.String())
 }
 
 func TestMCPServerCardMatchesRegistryServerJSON(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile("../../server.json")
-	if err != nil {
-		t.Fatalf("read server.json: %v", err)
-	}
+	require.NoError(t, err, "read server.json")
 	var registry struct {
 		Name        string                      `json:"name"`
 		Title       string                      `json:"title"`
@@ -111,14 +92,10 @@ func TestMCPServerCardMatchesRegistryServerJSON(t *testing.T) {
 		Repository  apimcp.ServerCardRepository `json:"repository"`
 		Icons       []mcp.Icon                  `json:"icons"`
 	}
-	if err := json.Unmarshal(raw, &registry); err != nil {
-		t.Fatalf("decode server.json: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(raw, &registry), "decode server.json")
 	server := mustNewUnitServer(t, WithPublicURL(serverCardTestPublicURL))
 	card, ok := server.mcpServerCard(httptest.NewRequest(http.MethodGet, serverCardTestPublicURL+mcpServerCardPath, nil))
-	if !ok {
-		t.Fatal("card unavailable")
-	}
+	require.True(t, ok, "card unavailable")
 	if card.Name != registry.Name || card.Title != registry.Title || card.Description != registry.Description ||
 		card.Version != registry.Version || card.WebsiteURL != registry.WebsiteURL ||
 		*card.Repository != registry.Repository || len(card.Icons) != len(registry.Icons) ||
@@ -128,14 +105,13 @@ func TestMCPServerCardMatchesRegistryServerJSON(t *testing.T) {
 }
 
 func TestMCPServerCardPreflight(t *testing.T) {
+	t.Parallel()
 	server := mustNewUnitServer(t, WithPublicURL(serverCardTestPublicURL))
 	rec := serveServerCardRequest(t, server, http.MethodOptions, mcpServerCardPath, map[string]string{
 		"Origin":                         "https://client.example",
 		"Access-Control-Request-Method":  "GET",
 		"Access-Control-Request-Headers": "if-none-match",
 	})
-	if rec.Code != http.StatusNoContent {
-		t.Fatalf("preflight status = %d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusNoContent, rec.Code, "preflight status body=%s", rec.Body.String())
 	assertServerCardCORS(t, rec)
 }

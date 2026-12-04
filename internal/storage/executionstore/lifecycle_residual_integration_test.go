@@ -20,22 +20,18 @@ func TestOrganizationDeletionIncludesDeletedProjectPoolAgents(t *testing.T) {
 	_, err = f.store.Organizations().DeleteProject(ctx, testOrgID, testProjectID, userPrincipal(f.userID))
 	require.NoError(t, err)
 	var state string
-	require.NoError(t,
-		f.pool.QueryRow(ctx,
-			`SELECT lifecycle_state FROM machines WHERE id=$1`,
-			created.Machine.Machine.ID).Scan(&state))
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT lifecycle_state FROM machines WHERE id=$1`,
+		created.Machine.Machine.ID).Scan(&state))
 	require.Equal(t, "deleting", state)
 	project := uuid.MustParse("ffffffff-ffff-4fff-8fff-ffffffffffff")
 	_,
 		err = f.pool.Exec(ctx,
-		`INSERT INTO projects(id,org_id,name,created_at,updated_at) VALUES($1,$2,'remaining',now(),now())`,
-		project,
+		`INSERT INTO projects(id,org_id,name,created_at,updated_at) VALUES($1,$2,'remaining',now(),now())`, project,
 		testOrgID)
 	require.NoError(t, err)
 	var config uuid.UUID
-	require.NoError(t,
-		f.pool.QueryRow(ctx,
-			`WITH original AS (
+	require.NoError(t, f.pool.QueryRow(ctx,
+		`WITH original AS (
   SELECT config.org_id,config.source,config.source_format,config.source_hash,
          definition.configured_model_id,definition.compiled_definition,definition.effective_definition_hash
   FROM agent_configs config
@@ -51,11 +47,10 @@ func TestOrganizationDeletionIncludesDeletedProjectPoolAgents(t *testing.T) {
 INSERT INTO agent_configs(org_id,project_id,definition_id,source,source_format,source_hash,created_at)
 SELECT original.org_id,$1,definition.id,original.source,original.source_format,original.source_hash,now()
 FROM original, definition RETURNING id`,
-			project,
-			f.agent.CurrentConfigID).Scan(&config))
-	remaining, err := f.store.Execution().CreateAgentFixture(ctx,
-		executionstore.AgentFixtureInput{ProjectID: project,
-			CurrentConfigID: config})
+		project,
+		f.agent.CurrentConfigID).Scan(&config))
+	remaining, err := f.store.Execution().CreateAgentFixture(ctx, executionstore.AgentFixtureInput{ProjectID: project,
+		CurrentConfigID: config})
 	require.NoError(t, err)
 	owner := createSecretTestUser(t, ctx, f.store, "Residual Organization Owner", "owner")
 	_, err = f.store.Organizations().DeleteOrganization(ctx, testOrgID, userPrincipal(owner.ID))

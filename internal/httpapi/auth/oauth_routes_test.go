@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
+	"github.com/stretchr/testify/require"
 )
 
 func TestExternalLoginServerErrorRedirectsToLogin(t *testing.T) {
@@ -44,9 +45,8 @@ func TestExternalLoginServerErrorRedirectsToLogin(t *testing.T) {
 			New(tc.config).RegisterRoutes(mux)
 			rec := httptest.NewRecorder()
 			mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://example.com"+tc.path, nil))
-			if rec.Code != http.StatusFound || rec.Header().Get("Location") != tc.want {
-				t.Fatalf("status=%d location=%q, want 302 %q", rec.Code, rec.Header().Get("Location"), tc.want)
-			}
+			require.Equal(t, http.StatusFound, rec.Code, "status")
+			require.Equal(t, tc.want, rec.Header().Get("Location"), "location")
 		})
 	}
 }
@@ -71,16 +71,10 @@ func TestHTTPClientWithoutRedirects(t *testing.T) {
 	defer source.Close()
 
 	response, err := httpClientWithoutRedirects(source.Client()).Get(source.URL)
-	if err != nil {
-		t.Fatalf("request: %v", err)
-	}
+	require.NoError(t, err, "request")
 	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode != http.StatusTemporaryRedirect {
-		t.Fatalf("status = %d, want %d", response.StatusCode, http.StatusTemporaryRedirect)
-	}
-	if redirectedRequests.Load() != 0 {
-		t.Fatalf("redirected requests = %d, want 0", redirectedRequests.Load())
-	}
+	require.Equal(t, http.StatusTemporaryRedirect, response.StatusCode, "status")
+	require.Equal(t, int32(0), redirectedRequests.Load(), "redirected requests")
 }
 
 func TestRedirectAuthOutcome(t *testing.T) {
@@ -111,12 +105,8 @@ func TestRedirectAuthOutcome(t *testing.T) {
 			rec := httptest.NewRecorder()
 			req := httptest.NewRequest(http.MethodGet, "http://omnara.test/callback", nil)
 			redirectAuthOutcome(rec, req, tc.returnTo, tc.values)
-			if rec.Code != http.StatusFound {
-				t.Fatalf("status = %d, want %d", rec.Code, http.StatusFound)
-			}
-			if got := rec.Header().Get("Location"); got != tc.want {
-				t.Fatalf("location = %q, want %q", got, tc.want)
-			}
+			require.Equal(t, http.StatusFound, rec.Code, "status")
+			require.Equal(t, tc.want, rec.Header().Get("Location"), "location")
 		})
 	}
 }

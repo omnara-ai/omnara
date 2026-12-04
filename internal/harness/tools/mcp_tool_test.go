@@ -3,13 +3,13 @@ package tools
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/stretchr/testify/require"
 )
 
 func TestMCPToolResultContentPreservesOrderWithoutProtocolEnvelope(t *testing.T) {
@@ -17,10 +17,7 @@ func TestMCPToolResultContentPreservesOrderWithoutProtocolEnvelope(t *testing.T)
 	result := &sdkmcp.CallToolResult{
 		Meta: sdkmcp.Meta{"internal": "not model content"},
 		Content: []sdkmcp.Content{
-			&sdkmcp.TextContent{
-				Text: "first",
-				Meta: sdkmcp.Meta{"internal": "not model content"},
-			},
+			&sdkmcp.TextContent{Text: "first", Meta: sdkmcp.Meta{"internal": "not model content"}},
 			&sdkmcp.ResourceLink{
 				URI:      "file:///report.json",
 				Name:     "report",
@@ -33,28 +30,14 @@ func TestMCPToolResultContentPreservesOrderWithoutProtocolEnvelope(t *testing.T)
 		StructuredContent: map[string]any{"count": 2, "valid": true},
 	}
 
-	content, err := (Executor{}).mcpToolResultContent(
-		context.Background(),
-		Turn{},
-		uuid.New(),
-		"docs",
-		"search",
-		result,
-	)
-	if err != nil {
-		t.Fatalf("normalize MCP result: %v", err)
-	}
+	content, err := (Executor{}).mcpToolResultContent(context.Background(), Turn{}, uuid.New(), "docs", "search",
+		result)
+	require.NoError(t, err, "normalize MCP result")
 	raw, err := content.contentParts()
-	if err != nil {
-		t.Fatalf("marshal MCP result: %v", err)
-	}
+	require.NoError(t, err, "marshal MCP result")
 	var parts []map[string]any
-	if err := json.Unmarshal(raw, &parts); err != nil {
-		t.Fatalf("decode normalized MCP result: %v", err)
-	}
-	if len(parts) != 4 {
-		t.Fatalf("normalized MCP parts = %s, want four ordered parts", raw)
-	}
+	require.NoError(t, json.Unmarshal(raw, &parts), "decode normalized MCP result")
+	require.Len(t, parts, 4, "normalized MCP parts = %s, want four ordered parts", raw)
 	if parts[0]["type"] != "text" || parts[0]["text"] != "first" ||
 		parts[1]["type"] != "structured_data" ||
 		parts[2]["type"] != "text" || parts[2]["text"] != "last" ||
@@ -74,9 +57,8 @@ func TestMCPToolResultContentPreservesOrderWithoutProtocolEnvelope(t *testing.T)
 		t.Fatalf("normalized MCP structured content = %+v", parts[3])
 	}
 	for _, forbidden := range []string{"_meta", "structuredContent", "isError", `"content"`} {
-		if strings.Contains(string(raw), forbidden) {
-			t.Fatalf("normalized MCP content leaked protocol field %q: %s", forbidden, raw)
-		}
+		require.NotContains(t, string(raw), forbidden, "normalized MCP content leaked protocol field %q: %s",
+			forbidden, raw)
 	}
 }
 
@@ -88,66 +70,35 @@ func TestMCPToolResultContentReturnsFailureWithoutDiscardingContent(t *testing.T
 		"docs",
 		"search",
 		&sdkmcp.CallToolResult{
-			Content: []sdkmcp.Content{
-				&sdkmcp.TextContent{Text: "the query was rejected"},
-			},
+			Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: "the query was rejected"}},
 			IsError: true,
 		},
 	)
-	if err == nil || !strings.Contains(err.Error(), "isError=true") {
-		t.Fatalf("MCP error result error = %v, want isError failure", err)
-	}
+	require.Error(t, err, "MCP error result error")
+	require.Contains(t, err.Error(), "isError=true", "MCP error result error")
 	raw, marshalErr := content.contentParts()
-	if marshalErr != nil {
-		t.Fatalf("marshal MCP error result: %v", marshalErr)
-	}
-	if string(raw) != `[{"type":"text","text":"the query was rejected"}]` {
-		t.Fatalf("MCP error result content = %s", raw)
-	}
+	require.NoError(t, marshalErr, "marshal MCP error result")
+	require.Equal(t, `[{"type":"text","text":"the query was rejected"}]`, string(raw), "MCP error result content = %s",
+		raw)
 }
 
 func TestMCPToolResultContentReturnsEmptyFailureWithoutInventingContent(t *testing.T) {
-	content, err := (Executor{}).mcpToolResultContent(
-		context.Background(),
-		Turn{},
-		uuid.New(),
-		"docs",
-		"search",
-		&sdkmcp.CallToolResult{IsError: true},
-	)
-	if err == nil || !strings.Contains(err.Error(), "isError=true") {
-		t.Fatalf("MCP error result error = %v, want isError failure", err)
-	}
+	content, err := (Executor{}).mcpToolResultContent(context.Background(), Turn{}, uuid.New(), "docs", "search",
+		&sdkmcp.CallToolResult{IsError: true})
+	require.Error(t, err, "MCP error result error")
+	require.Contains(t, err.Error(), "isError=true", "MCP error result error")
 	raw, marshalErr := content.contentParts()
-	if marshalErr != nil {
-		t.Fatalf("marshal MCP error result: %v", marshalErr)
-	}
-	if string(raw) != `[]` {
-		t.Fatalf("MCP error result content = %s, want no invented content", raw)
-	}
+	require.NoError(t, marshalErr, "marshal MCP error result")
+	require.Equal(t, `[]`, string(raw), "MCP error result content = %s, want no invented content", raw)
 }
 
 func TestMCPToolResultContentPreservesEmptyText(t *testing.T) {
-	content, err := (Executor{}).mcpToolResultContent(
-		context.Background(),
-		Turn{},
-		uuid.New(),
-		"docs",
-		"search",
-		&sdkmcp.CallToolResult{
-			Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: ""}},
-		},
-	)
-	if err != nil {
-		t.Fatalf("normalize empty MCP text: %v", err)
-	}
+	content, err := (Executor{}).mcpToolResultContent(context.Background(), Turn{}, uuid.New(), "docs", "search",
+		&sdkmcp.CallToolResult{Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: ""}}})
+	require.NoError(t, err, "normalize empty MCP text")
 	raw, err := content.contentParts()
-	if err != nil {
-		t.Fatalf("marshal empty MCP text: %v", err)
-	}
-	if string(raw) != `[{"type":"text","text":""}]` {
-		t.Fatalf("normalized MCP content = %s", raw)
-	}
+	require.NoError(t, err, "marshal empty MCP text")
+	require.Equal(t, `[{"type":"text","text":""}]`, string(raw), "normalized MCP content = %s", raw)
 }
 
 func TestMCPToolResultContentDropsOnlyJSONEqualTextCopy(t *testing.T) {
@@ -170,34 +121,21 @@ func TestMCPToolResultContentDropsOnlyJSONEqualTextCopy(t *testing.T) {
 			StructuredContent: map[string]any{"count": 2, "valid": true},
 		},
 	)
-	if err != nil {
-		t.Fatalf("normalize MCP result: %v", err)
-	}
+	require.NoError(t, err, "normalize MCP result")
 	raw, err := result.contentParts()
-	if err != nil {
-		t.Fatalf("marshal MCP result: %v", err)
-	}
+	require.NoError(t, err, "marshal MCP result")
 	want := `[{"type":"text","text":"Found 2 results."},` +
 		`{"type":"text","text":"{\"count\":3,\"valid\":true}"},` +
 		`{"type":"text","text":"{\"count\":2,\"valid\":true}"},` +
 		`{"type":"structured_data","value":{"count":2,"valid":true}}]`
-	if string(raw) != want {
-		t.Fatalf("normalized MCP content = %s, want %s", raw, want)
-	}
+	require.Equal(t, want, string(raw), "normalized MCP content = %s", raw)
 }
 
 func TestMCPToolResultContentRejectsNonObjectStructuredContent(t *testing.T) {
-	_, err := (Executor{}).mcpToolResultContent(
-		context.Background(),
-		Turn{},
-		uuid.New(),
-		"docs",
-		"search",
-		&sdkmcp.CallToolResult{StructuredContent: []string{"invalid"}},
-	)
-	if err == nil || !strings.Contains(err.Error(), "must be a JSON object") {
-		t.Fatalf("non-object MCP structured content error = %v", err)
-	}
+	_, err := (Executor{}).mcpToolResultContent(context.Background(), Turn{}, uuid.New(), "docs", "search",
+		&sdkmcp.CallToolResult{StructuredContent: []string{"invalid"}})
+	require.Error(t, err, "non-object MCP structured content error")
+	require.Contains(t, err.Error(), "must be a JSON object", "non-object MCP structured content error")
 }
 
 func TestMCPToolResultContentPutsStructuredContentFirstForProgramCalls(t *testing.T) {

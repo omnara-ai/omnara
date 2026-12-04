@@ -12,6 +12,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/storage"
+	"github.com/stretchr/testify/require"
 )
 
 func TestWorkerReplacementHonorsDurableProviderRetryDeadline(t *testing.T) {
@@ -21,15 +22,7 @@ func TestWorkerReplacementHonorsDurableProviderRetryDeadline(t *testing.T) {
 	testStartedAt := time.Now().UTC()
 	seededAt := testStartedAt.Add(-time.Minute)
 	agentID, userID := createWorkerAgentWithUser(t, ctx, store, seededAt)
-	createWorkerInput(
-		t,
-		ctx,
-		store,
-		agentID,
-		userID,
-		"retry across worker replacement",
-		seededAt.Add(time.Second),
-	)
+	createWorkerInput(t, ctx, store, agentID, userID, "retry across worker replacement", seededAt.Add(time.Second))
 	retryAfterSeconds := int64(1)
 	modelClient := &retryThenSuccessModelClient{
 		sequenceModelClient: &sequenceModelClient{
@@ -41,13 +34,11 @@ func TestWorkerReplacementHonorsDurableProviderRetryDeadline(t *testing.T) {
 			}},
 		},
 		retryError: model.ProviderError{
-			Kind:    model.ErrorKindRateLimit,
-			Source:  "test-provider",
-			Code:    "rate_limited",
-			Message: "retry later",
-			RetryAfter: &model.RetryAfter{
-				DeltaSeconds: &retryAfterSeconds,
-			},
+			Kind:       model.ErrorKindRateLimit,
+			Source:     "test-provider",
+			Code:       "rate_limited",
+			Message:    "retry later",
+			RetryAfter: &model.RetryAfter{DeltaSeconds: &retryAfterSeconds},
 		},
 	}
 	executor := kernel.AgentExecutor{
@@ -62,17 +53,14 @@ func TestWorkerReplacementHonorsDurableProviderRetryDeadline(t *testing.T) {
 		Capacity:                 1,
 	})
 	worked, err := firstWorker.RunOnce(ctx)
-	if err != nil || !worked {
-		t.Fatalf("first worker retryable attempt worked=%v err=%v", worked, err)
-	}
-	if modelClient.calls != 1 {
-		t.Fatalf("provider calls after first worker = %d, want 1", modelClient.calls)
-	}
+	require.NoError(t, err, "first worker retryable attempt worked")
+	require.True(t, worked, "first worker retryable attempt worked")
+	require.Equal(t, 1, modelClient.calls, "provider calls after first worker")
 	waitNoRuntimeLock(t, ctx, pool, agentID)
 
 	var retryAt time.Time
 	var storedRetryAfter int64
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 SELECT context.retry_at,
        (context.error_details #>> '{retry_after,delta_seconds}')::bigint
 FROM model_call_contexts context
@@ -81,39 +69,26 @@ WHERE context.project_id = $1
   AND context.attempt_number = 1
   AND context.state = 'failed'
   AND context.recovery_kind = 'retry'
-`, workerTestProjectID, agentID).Scan(&retryAt, &storedRetryAfter); err != nil {
-		t.Fatalf("load durable provider retry: %v", err)
-	}
-	if storedRetryAfter != retryAfterSeconds || !retryAt.After(testStartedAt) {
-		t.Fatalf(
-			"durable retry_at=%s retry_after=%d, want a future deadline with provider hint %d",
-			retryAt,
-			storedRetryAfter,
-			retryAfterSeconds,
-		)
-	}
+`, workerTestProjectID, agentID).Scan(&retryAt, &storedRetryAfter), "load durable provider retry")
+	require.Equal(t, retryAfterSeconds, storedRetryAfter, "durable retry_at=%s", retryAt)
+	require.True(t, retryAt.After(testStartedAt), "durable retry_at=%s", retryAt)
 
 	replacementWorker := NewWorker(store.Execution(), executor, Options{
 		RuntimeLockLeaseDuration: 15 * time.Second,
 		Capacity:                 1,
 	})
 	worked, err = replacementWorker.RunOnce(ctx)
-	if err != nil || worked {
-		t.Fatalf("replacement worker before retry deadline worked=%v err=%v", worked, err)
-	}
-	if modelClient.calls != 1 {
-		t.Fatalf("provider calls before retry deadline = %d, want 1", modelClient.calls)
-	}
+	require.NoError(t, err, "replacement worker before retry deadline worked")
+	require.False(t, worked, "replacement worker before retry deadline worked")
+	require.Equal(t, 1, modelClient.calls, "provider calls before retry deadline")
 
 	requireWorkerClaim(t, ctx, replacementWorker, "replacement worker after retry deadline")
-	if modelClient.calls != 2 {
-		t.Fatalf("provider calls after replacement = %d, want 2", modelClient.calls)
-	}
+	require.Equal(t, 2, modelClient.calls, "provider calls after replacement")
 	waitNoRuntimeLock(t, ctx, pool, agentID)
 	assertAssistantEventRecorded(t, ctx, pool, agentID, "replacement worker completed")
 
 	var contexts, operationFrontiers, firstAttempt, lastAttempt int
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 SELECT
 	count(*),
 	count(DISTINCT context.input_event_sequence),
@@ -122,23 +97,12 @@ SELECT
 FROM model_call_contexts context
 WHERE context.project_id = $1
   AND context.agent_id = $2
-`, workerTestProjectID, agentID).Scan(
-		&contexts,
-		&operationFrontiers,
-		&firstAttempt,
-		&lastAttempt,
-	); err != nil {
-		t.Fatalf("load replacement-worker model lineage: %v", err)
-	}
-	if contexts != 2 || operationFrontiers != 1 || firstAttempt != 1 || lastAttempt != 2 {
-		t.Fatalf(
-			"model lineage contexts=%d frontiers=%d attempts=%d..%d, want two context rows at one frontier numbered 1..2",
-			contexts,
-			operationFrontiers,
-			firstAttempt,
-			lastAttempt,
-		)
-	}
+`, workerTestProjectID, agentID).Scan(&contexts, &operationFrontiers, &firstAttempt,
+		&lastAttempt), "load replacement-worker model lineage")
+	require.Equal(t, 2, contexts, "model lineage contexts")
+	require.Equal(t, 1, operationFrontiers, "model lineage contexts")
+	require.Equal(t, 1, firstAttempt, "model lineage contexts")
+	require.Equal(t, 2, lastAttempt, "model lineage contexts")
 }
 
 type retryThenSuccessModelClient struct {

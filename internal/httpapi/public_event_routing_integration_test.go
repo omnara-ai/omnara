@@ -42,10 +42,8 @@ func TestPublicEventRoutingUsesEmittingAgentContextAcrossTransports(t *testing.T
 	t.Cleanup(publisher.Close)
 	keyWrapper := integrationKeyWrapper()
 	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(keyWrapper), storage.WithPostCommitPublisher(publisher))
-	server := mustNewServer(t, store,
-		WithSecretKeyWrapper(keyWrapper), WithAgentEventWakeupSubscriber(bus),
-		WithAgentToolCallUpdateSubscriber(bus), WithAgentStreamDeltaSubscriber(bus),
-	)
+	server := mustNewServer(t, store, WithSecretKeyWrapper(keyWrapper), WithAgentEventWakeupSubscriber(bus),
+		WithAgentToolCallUpdateSubscriber(bus), WithAgentStreamDeltaSubscriber(bus))
 	handler := newIntegrationHTTPHandler(server.Handler(), pool, store)
 	project := bootstrapPublicHTTPProject(t, handler, "event-routing")
 	user := createHTTPInteractionUser(t, ctx, pool, store, project.OrgUUID, project.ProjectUUID, "event-routing")
@@ -65,12 +63,10 @@ func TestPublicEventRoutingUsesEmittingAgentContextAcrossTransports(t *testing.T
 		},
 	})
 	require.NoError(t, err)
-	noProfile := spawnHTTPSubagentForTest(
-		t, ctx, store, parent.Agent, parent.AgentConfig.ID, "routing-no-profile", "no-profile-child",
-	)
-	grandchild := spawnHTTPSubagentForTest(
-		t, ctx, store, child.Agent, child.AgentConfig.ID, "routing-grandchild", "grandchild",
-	)
+	noProfile := spawnHTTPSubagentForTest(t, ctx, store, parent.Agent, parent.AgentConfig.ID, "routing-no-profile",
+		"no-profile-child")
+	grandchild := spawnHTTPSubagentForTest(t, ctx, store, child.Agent, child.AgentConfig.ID, "routing-grandchild",
+		"grandchild")
 	require.Equal(t, parent.Agent.ID, parent.Agent.RootAgentID)
 	require.Equal(t, parent.Agent.ID, child.Agent.RootAgentID)
 	require.Equal(t, child.Agent.ID, grandchild.ParentAgentID)
@@ -184,9 +180,8 @@ func TestPublicEventRoutingUsesEmittingAgentContextAcrossTransports(t *testing.T
 			streamKind, streamEvent := nextRoutingEventFrame(t, scanner)
 			require.Equal(t, kind, streamKind)
 			require.Equal(t, event, streamEvent, "REST and durable SSE must expose the same routing fields")
-			webhookEvent, err := store.Execution().GetAgentEventForWebhook(
-				ctx, project.ProjectUUID, agent.ID, jsonInt64(t, event["sequence"]),
-			)
+			webhookEvent, err := store.Execution().GetAgentEventForWebhook(ctx, project.ProjectUUID, agent.ID,
+				jsonInt64(t, event["sequence"]))
 			require.NoError(t, err)
 			require.Equal(t, agent.AgentProfileID, webhookEvent.AgentProfileID)
 			require.Equal(t, agent.ParentAgentID, webhookEvent.ParentAgentID)

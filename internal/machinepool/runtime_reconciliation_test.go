@@ -9,33 +9,26 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/stretchr/testify/require"
 )
 
 func TestRuntimeReconciliationStateCooldownExpiresAndPrunes(t *testing.T) {
 	state := newRuntimeReconciliationState()
 	now := time.Date(2026, 8, 8, 12, 0, 0, 0, time.UTC)
-	err := providers.WithResponse(
-		errors.New("provider unavailable"),
-		providers.HTTPResponse{
-			StatusCode: http.StatusServiceUnavailable,
-			Header:     http.Header{"Retry-After": []string{"90"}},
-		},
-	)
+	err := providers.WithResponse(errors.New("provider unavailable"), providers.HTTPResponse{
+		StatusCode: http.StatusServiceUnavailable,
+		Header:     http.Header{"Retry-After": []string{"90"}},
+	})
 
 	state.recordFailure("scope-a", now, err)
-	if !state.coolingDown("scope-a", now.Add(89*time.Second)) {
-		t.Fatal("scope was not cooling down before Retry-After elapsed")
-	}
-	if state.coolingDown("scope-a", now.Add(90*time.Second)) {
-		t.Fatal("scope cooldown did not expire")
-	}
+	require.True(t, state.coolingDown("scope-a", now.Add(89*time.Second)),
+		"scope was not cooling down before Retry-After elapsed")
+	require.False(t, state.coolingDown("scope-a", now.Add(90*time.Second)), "scope cooldown did not expire")
 	state.pruneExpired(now.Add(90 * time.Second))
 	state.mu.Lock()
 	remaining := len(state.cooldowns)
 	state.mu.Unlock()
-	if remaining != 0 {
-		t.Fatalf("expired cooldown entries = %d, want 0", remaining)
-	}
+	require.Equal(t, 0, remaining, "expired cooldown entries")
 }
 
 func TestRuntimeReconciliationStateBoundsProviderRetryAfter(t *testing.T) {
@@ -50,20 +43,14 @@ func TestRuntimeReconciliationStateBoundsProviderRetryAfter(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			state := newRuntimeReconciliationState()
-			err := providers.WithResponse(
-				errors.New("provider unavailable"),
-				providers.HTTPResponse{
-					StatusCode: http.StatusServiceUnavailable,
-					Header:     http.Header{"Retry-After": []string{test.retryAfter}},
-				},
-			)
+			err := providers.WithResponse(errors.New("provider unavailable"), providers.HTTPResponse{
+				StatusCode: http.StatusServiceUnavailable,
+				Header:     http.Header{"Retry-After": []string{test.retryAfter}},
+			})
 			state.recordFailure("scope", now, err)
-			if !state.coolingDown("scope", now.Add(test.want-time.Nanosecond)) {
-				t.Fatalf("scope stopped cooling before %s", test.want)
-			}
-			if state.coolingDown("scope", now.Add(test.want)) {
-				t.Fatalf("scope remained cooling after %s", test.want)
-			}
+			require.True(t, state.coolingDown("scope", now.Add(test.want-time.Nanosecond)), "scope stopped cooling before %s",
+				test.want)
+			require.False(t, state.coolingDown("scope", now.Add(test.want)), "scope remained cooling after %s", test.want)
 		})
 	}
 }
@@ -83,9 +70,7 @@ func TestValidRuntimeObservationsRejectsDuplicatesAndWrongResources(t *testing.T
 			},
 		},
 	)
-	if len(valid) != 0 {
-		t.Fatalf("valid observations = %+v, want none", valid)
-	}
+	require.Len(t, valid, 0, "valid observations")
 }
 
 func TestRuntimeReconciliationStatsCountNormalizedStates(t *testing.T) {
@@ -142,9 +127,8 @@ func TestExactRuntimeObservationBoundary(t *testing.T) {
 				ProviderResourceID: candidate.ProviderResourceID,
 				State:              test.state,
 			}
-			if got := exactRuntimeObservationRequired(candidate, observation, test.found); got != test.wantExact {
-				t.Fatalf("exact observation required = %t, want %t", got, test.wantExact)
-			}
+			require.Equal(t, test.wantExact, exactRuntimeObservationRequired(candidate, observation, test.found),
+				"exact observation required")
 		})
 	}
 }
@@ -158,13 +142,9 @@ func TestExactRuntimeObservationTasksInterleaveScopes(t *testing.T) {
 	want := []executionstore.ProviderRuntimeScopeKey{
 		"first", "second", "third", "first", "second", "first",
 	}
-	if len(tasks) != len(want) {
-		t.Fatalf("exact runtime tasks = %d, want %d", len(tasks), len(want))
-	}
+	require.Equal(t, len(want), len(tasks), "exact runtime tasks")
 	for index, task := range tasks {
-		if task.scopeKey != want[index] {
-			t.Fatalf("exact runtime task %d scope = %q, want %q", index, task.scopeKey, want[index])
-		}
+		require.Equal(t, want[index], task.scopeKey, "exact runtime task %d", index)
 	}
 }
 
@@ -174,14 +154,8 @@ func TestRuntimeConfirmationStripeRotatesFairlyAcrossScopes(t *testing.T) {
 		candidates: runtimeCandidatesForTest("first", 3),
 		start:      2,
 	}
-	second := &runtimeConfirmationScope{
-		scopeKey:   "second",
-		candidates: runtimeCandidatesForTest("second", 2),
-	}
-	tasks := buildRuntimeConfirmationStripe(
-		[]*runtimeConfirmationScope{first, second},
-		4,
-	)
+	second := &runtimeConfirmationScope{scopeKey: "second", candidates: runtimeCandidatesForTest("second", 2)}
+	tasks := buildRuntimeConfirmationStripe([]*runtimeConfirmationScope{first, second}, 4)
 	want := []struct {
 		scope          executionstore.ProviderRuntimeScopeKey
 		candidateIndex int
@@ -191,24 +165,13 @@ func TestRuntimeConfirmationStripeRotatesFairlyAcrossScopes(t *testing.T) {
 		{scope: "first", candidateIndex: 0},
 		{scope: "second", candidateIndex: 1},
 	}
-	if len(tasks) != len(want) {
-		t.Fatalf("confirmation tasks = %d, want %d", len(tasks), len(want))
-	}
+	require.Equal(t, len(want), len(tasks), "confirmation tasks")
 	for index, task := range tasks {
-		if task.scope.scopeKey != want[index].scope || task.candidateIndex != want[index].candidateIndex {
-			t.Fatalf(
-				"confirmation task %d = %s/%d, want %s/%d",
-				index,
-				task.scope.scopeKey,
-				task.candidateIndex,
-				want[index].scope,
-				want[index].candidateIndex,
-			)
-		}
+		require.Equal(t, want[index].scope, task.scope.scopeKey, "confirmation task %d", index)
+		require.Equal(t, want[index].candidateIndex, task.candidateIndex, "confirmation task %d", index)
 	}
-	if first.next != 2 || second.next != 2 {
-		t.Fatalf("confirmation progress = first:%d second:%d, want 2/2", first.next, second.next)
-	}
+	require.Equal(t, 2, first.next, "first confirmation progress")
+	require.Equal(t, 2, second.next, "second confirmation progress")
 	tasks = buildRuntimeConfirmationStripe([]*runtimeConfirmationScope{first, second}, 4)
 	if len(tasks) != 1 || tasks[0].scope != first || tasks[0].candidateIndex != 1 || first.next != 3 {
 		t.Fatalf("remaining confirmation tasks = %+v, first next=%d", tasks, first.next)
@@ -231,26 +194,17 @@ func TestRuntimeConfirmationCursorResumesAfterLastAttempt(t *testing.T) {
 	candidates := runtimeCandidatesForTest("cursor", 3)
 	scopeKey := executionstore.ProviderRuntimeScopeKey("scope")
 	state.recordConfirmationCursor(scopeKey, candidates[1].MachineID)
-	if start := state.confirmationStart(scopeKey, candidates); start != 2 {
-		t.Fatalf("confirmation start = %d, want 2", start)
-	}
+	require.Equal(t, 2, state.confirmationStart(scopeKey, candidates), "confirmation start")
 	state.recordConfirmationCursor(scopeKey, candidates[2].MachineID)
-	if start := state.confirmationStart(scopeKey, candidates); start != 0 {
-		t.Fatalf("wrapped confirmation start = %d, want 0", start)
-	}
+	require.Equal(t, 0, state.confirmationStart(scopeKey, candidates), "wrapped confirmation start")
 	state.recordConfirmationCursor(scopeKey, uuid.New())
-	if start := state.confirmationStart(scopeKey, candidates); start != 0 {
-		t.Fatalf("missing-cursor confirmation start = %d, want 0", start)
-	}
+	require.Equal(t, 0, state.confirmationStart(scopeKey, candidates), "missing-cursor confirmation start")
 }
 
 func runtimeCandidatesForTest(seed string, count int) []executionstore.ProviderRuntimeCandidate {
 	candidates := make([]executionstore.ProviderRuntimeCandidate, count)
 	for index := range count {
-		candidates[index] = testRuntimeCandidate(
-			seed+string(rune('a'+index)),
-			seed+string(rune('a'+index)),
-		)
+		candidates[index] = testRuntimeCandidate(seed+string(rune('a'+index)), seed+string(rune('a'+index)))
 	}
 	return candidates
 }

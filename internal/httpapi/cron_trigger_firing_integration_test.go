@@ -4,7 +4,6 @@ package httpapi
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -16,6 +15,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/testutil"
+	"github.com/stretchr/testify/require"
 )
 
 func TestCronTriggerFiringAndCascade(t *testing.T) {
@@ -63,43 +63,26 @@ func TestCronTriggerFiringAndCascade(t *testing.T) {
 	}
 
 	idleStats, err := service.FireDueTriggers(ctx)
-	if err != nil {
-		t.Fatalf("fire with nothing due: %v", err)
-	}
-	if idleStats.Claimed != 0 {
-		t.Fatalf("expected no due triggers before backdating, got %+v", idleStats)
-	}
+	require.NoError(t, err, "fire with nothing due")
+	require.Equal(t, 0, idleStats.Claimed, "expected no due triggers before backdating, got %+v", idleStats)
 
 	for _, publicTriggerID := range []string{profileTriggerID, agentTriggerID} {
 		triggerUUID := mustPublicHTTPID(t, publicid.KindCronTrigger, publicTriggerID)
-		if _, err := pool.Exec(
-			ctx,
+		_, err := pool.Exec(ctx,
 			"UPDATE cron_triggers SET next_fire_after = transaction_timestamp() - interval '1 minute' WHERE id = $1",
-			triggerUUID,
-		); err != nil {
-			t.Fatalf("backdate cron trigger %s: %v", publicTriggerID, err)
-		}
+			triggerUUID)
+		require.NoError(t, err, "backdate cron trigger %s", publicTriggerID)
 	}
 
 	stats, err := service.FireDueTriggers(ctx)
-	if err != nil {
-		t.Fatalf("fire due triggers: %v", err)
-	}
+	require.NoError(t, err, "fire due triggers")
 	if stats.Claimed != 2 || stats.Launched != 1 || stats.Inputs != 1 ||
 		stats.Failures != 0 || stats.Disabled != 0 {
 		t.Fatalf("unexpected fire stats: %+v", stats)
 	}
 
-	fired := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		triggersPath+"/"+profileTriggerID,
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	fired := requestJSONWithHeaders(t, handler, http.MethodGet, triggersPath+"/"+profileTriggerID, "", "",
+		http.StatusOK, authHeaders(project.AdminToken))
 	if fired["last_fired_at"] == nil {
 		t.Fatalf("fired trigger should have last_fired_at: %+v", fired)
 	}
@@ -109,20 +92,10 @@ func TestCronTriggerFiringAndCascade(t *testing.T) {
 
 	assertCronBacklogMessage(t, ctx, pool, handler, project, agentID, "Nudge agent-nudge.")
 
-	agents := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		project.ProjectPath+"/agents",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	agents := requestJSONWithHeaders(t, handler, http.MethodGet, project.ProjectPath+"/agents", "", "", http.StatusOK,
+		authHeaders(project.AdminToken))
 	agentRows := testutil.RequireType[[]any](t, agents["data"])
-	if len(agentRows) != 2 {
-		t.Fatalf("profile trigger should launch one new agent, got %+v", agentRows)
-	}
+	require.Len(t, agentRows, 2, "profile trigger should launch one new agent")
 	launchedAgentID := ""
 	for _, raw := range agentRows {
 		row := testutil.RequireType[map[string]any](t, raw)
@@ -130,112 +103,61 @@ func TestCronTriggerFiringAndCascade(t *testing.T) {
 			launchedAgentID = testutil.RequireType[string](t, row["id"])
 		}
 	}
-	if launchedAgentID == "" {
-		t.Fatalf("could not find cron-launched agent in %+v", agentRows)
-	}
-	assertCronBacklogMessage(
-		t,
-		ctx,
-		pool,
-		handler,
-		project,
-		launchedAgentID,
-		"Triage daily-triage since [].",
-	)
+	require.NotEmpty(t, launchedAgentID, "could not find cron-launched agent in %+v", agentRows)
+	assertCronBacklogMessage(t, ctx, pool, handler, project, launchedAgentID, "Triage daily-triage since [].")
 
 	repeatStats, err := service.FireDueTriggers(ctx)
-	if err != nil {
-		t.Fatalf("refire after claim: %v", err)
-	}
-	if repeatStats.Claimed != 0 {
-		t.Fatalf("claimed triggers must not refire before their next schedule: %+v", repeatStats)
-	}
+	require.NoError(t, err, "refire after claim")
+	require.Equal(t, 0, repeatStats.Claimed, "claimed triggers must not refire before their next schedule: %+v",
+		repeatStats)
 
 	profileTriggerUUID := mustPublicHTTPID(t, publicid.KindCronTrigger, profileTriggerID)
-	if _, err := pool.Exec(
+	_, err = pool.Exec(
 		ctx,
 		"UPDATE cron_triggers SET next_fire_after = transaction_timestamp() - interval '1 minute',"+
 			" claimed_until = transaction_timestamp() + interval '5 minutes' WHERE id = $1",
 		profileTriggerUUID,
-	); err != nil {
-		t.Fatalf("lease cron trigger: %v", err)
-	}
+	)
+	require.NoError(t, err, "lease cron trigger")
 	leasedStats, err := service.FireDueTriggers(ctx)
-	if err != nil {
-		t.Fatalf("fire with active lease: %v", err)
-	}
-	if leasedStats.Claimed != 0 {
-		t.Fatalf("leased trigger must not be claimable: %+v", leasedStats)
-	}
-	if _, err := pool.Exec(
-		ctx,
+	require.NoError(t, err, "fire with active lease")
+	require.Equal(t, 0, leasedStats.Claimed, "leased trigger must not be claimable: %+v", leasedStats)
+	_, err = pool.Exec(ctx,
 		"UPDATE cron_triggers SET claimed_until = transaction_timestamp() - interval '1 second' WHERE id = $1",
-		profileTriggerUUID,
-	); err != nil {
-		t.Fatalf("expire cron trigger lease: %v", err)
-	}
+		profileTriggerUUID)
+	require.NoError(t, err, "expire cron trigger lease")
 	expiredStats, err := service.FireDueTriggers(ctx)
-	if err != nil {
-		t.Fatalf("fire after lease expiry: %v", err)
-	}
-	if expiredStats.Claimed != 1 || expiredStats.Launched != 1 {
-		t.Fatalf("expired lease must be reclaimed and fired: %+v", expiredStats)
-	}
+	require.NoError(t, err, "fire after lease expiry")
+	require.Equal(t, 1, expiredStats.Claimed, "expired lease must be reclaimed and fired: %+v", expiredStats)
+	require.Equal(t, 1, expiredStats.Launched, "expired lease must be reclaimed and fired: %+v", expiredStats)
 	var claimedUntil *string
-	if err := pool.QueryRow(
-		ctx,
-		"SELECT claimed_until::text FROM cron_triggers WHERE id = $1",
-		profileTriggerUUID,
-	).Scan(&claimedUntil); err != nil {
-		t.Fatalf("load cron trigger lease: %v", err)
-	}
+	require.NoError(t, pool.QueryRow(ctx, "SELECT claimed_until::text FROM cron_triggers WHERE id = $1",
+		profileTriggerUUID).Scan(&claimedUntil), "load cron trigger lease")
 	if claimedUntil != nil {
 		t.Fatalf("completed firing must clear the claim lease, got %q", *claimedUntil)
 	}
 
 	agentTriggerUUID := mustPublicHTTPID(t, publicid.KindCronTrigger, agentTriggerID)
-	beforeFailure := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		triggersPath+"/"+agentTriggerID,
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
-	if _, err := pool.Exec(
+	beforeFailure := requestJSONWithHeaders(t, handler, http.MethodGet, triggersPath+"/"+agentTriggerID, "", "",
+		http.StatusOK, authHeaders(project.AdminToken))
+	_, err = pool.Exec(
 		ctx,
 		"UPDATE cron_triggers SET message_template = '{{ .missing }}',"+
 			" next_fire_after = transaction_timestamp() - interval '1 minute' WHERE id = $1",
 		agentTriggerUUID,
-	); err != nil {
-		t.Fatalf("corrupt cron trigger template: %v", err)
-	}
+	)
+	require.NoError(t, err, "corrupt cron trigger template")
 	renderFailStats, err := service.FireDueTriggers(ctx)
-	if err != nil {
-		t.Fatalf("fire trigger with broken template: %v", err)
-	}
+	require.NoError(t, err, "fire trigger with broken template")
 	if renderFailStats.Claimed != 1 || renderFailStats.Failures != 1 || renderFailStats.Inputs != 0 {
 		t.Fatalf("broken template must fail without sending a message: %+v", renderFailStats)
 	}
-	renderFailed := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		triggersPath+"/"+agentTriggerID,
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	renderFailed := requestJSONWithHeaders(t, handler, http.MethodGet, triggersPath+"/"+agentTriggerID, "", "",
+		http.StatusOK, authHeaders(project.AdminToken))
 	renderReport, ok := renderFailed["failure_report"].(map[string]any)
-	if !ok {
-		t.Fatalf("render failure must be recorded in failure_report: %+v", renderFailed)
-	}
-	if !strings.Contains(testutil.RequireType[string](t, renderReport["message"]), "invalid message template") {
-		t.Fatalf("unexpected failure report message: %+v", renderReport)
-	}
+	require.True(t, ok, "render failure must be recorded in failure_report: %+v", renderFailed)
+	require.Contains(t, testutil.RequireType[string](t, renderReport["message"]), "invalid message template",
+		"unexpected failure report message: %+v", renderReport)
 	if renderReport["will_retry"] != false || renderReport["failed_at"] == nil {
 		t.Fatalf("render failure must be permanent with a timestamp: %+v", renderReport)
 	}
@@ -243,121 +165,61 @@ func TestCronTriggerFiringAndCascade(t *testing.T) {
 		t.Fatalf("permanent failure must still reschedule the trigger: %+v", renderFailed)
 	}
 	if renderFailed["last_fired_at"] != beforeFailure["last_fired_at"] {
-		t.Fatalf(
-			"failed firing must not update last_fired_at: %v -> %v",
-			beforeFailure["last_fired_at"],
-			renderFailed["last_fired_at"],
-		)
+		t.Fatalf("failed firing must not update last_fired_at: %v -> %v", beforeFailure["last_fired_at"],
+			renderFailed["last_fired_at"])
 	}
 	assertCronBacklogMessage(t, ctx, pool, handler, project, agentID, "Nudge agent-nudge.")
 
-	if _, err := pool.Exec(
+	_, err = pool.Exec(
 		ctx,
 		"UPDATE cron_triggers SET message_template = 'Recovered {{ .trigger.name }}.',"+
 			" next_fire_after = transaction_timestamp() - interval '3 minutes' WHERE id = $1",
 		agentTriggerUUID,
-	); err != nil {
-		t.Fatalf("repair cron trigger template: %v", err)
-	}
+	)
+	require.NoError(t, err, "repair cron trigger template")
 	recoveredStats, err := service.FireDueTriggers(ctx)
-	if err != nil {
-		t.Fatalf("fire trigger with repaired template: %v", err)
-	}
+	require.NoError(t, err, "fire trigger with repaired template")
 	if recoveredStats.Claimed != 1 || recoveredStats.Inputs != 1 || recoveredStats.Failures != 0 {
 		t.Fatalf("repaired template must fire cleanly: %+v", recoveredStats)
 	}
-	recovered := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		triggersPath+"/"+agentTriggerID,
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	recovered := requestJSONWithHeaders(t, handler, http.MethodGet, triggersPath+"/"+agentTriggerID, "", "",
+		http.StatusOK, authHeaders(project.AdminToken))
 	if recovered["failure_report"] != nil {
 		t.Fatalf("successful firing must clear failure_report: %+v", recovered)
 	}
 
-	if _, err := pool.Exec(
+	_, err = pool.Exec(
 		ctx,
 		"UPDATE cron_triggers SET cron_expression = '61 0 * * *',"+
 			" next_fire_after = transaction_timestamp() - interval '1 minute' WHERE id = $1",
 		agentTriggerUUID,
-	); err != nil {
-		t.Fatalf("corrupt cron trigger expression: %v", err)
-	}
-	disableStats, err := service.FireDueTriggers(ctx)
-	if err != nil {
-		t.Fatalf("fire trigger with broken schedule: %v", err)
-	}
-	if disableStats.Claimed != 0 || disableStats.Disabled != 1 {
-		t.Fatalf("broken schedule must disable the trigger: %+v", disableStats)
-	}
-	disabled := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		triggersPath+"/"+agentTriggerID,
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
 	)
+	require.NoError(t, err, "corrupt cron trigger expression")
+	disableStats, err := service.FireDueTriggers(ctx)
+	require.NoError(t, err, "fire trigger with broken schedule")
+	require.Equal(t, 0, disableStats.Claimed, "broken schedule must disable the trigger: %+v", disableStats)
+	require.Equal(t, 1, disableStats.Disabled, "broken schedule must disable the trigger: %+v", disableStats)
+	disabled := requestJSONWithHeaders(t, handler, http.MethodGet, triggersPath+"/"+agentTriggerID, "", "",
+		http.StatusOK, authHeaders(project.AdminToken))
 	if disabled["enabled"] != false || disabled["next_fire_at"] != nil {
 		t.Fatalf("broken schedule must leave the trigger disabled: %+v", disabled)
 	}
 	disableReport, ok := disabled["failure_report"].(map[string]any)
-	if !ok {
-		t.Fatalf("disable must be recorded in failure_report: %+v", disabled)
-	}
+	require.True(t, ok, "disable must be recorded in failure_report: %+v", disabled)
 	if !strings.Contains(testutil.RequireType[string](t, disableReport["message"]), "invalid cron expression") ||
 		disableReport["will_retry"] != false {
 		t.Fatalf("unexpected disable failure report: %+v", disableReport)
 	}
 
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodDelete,
-		project.ProjectPath+"/agent-profiles/"+profileID,
-		"",
-		"",
-		http.StatusNoContent,
-		authHeaders(project.AdminToken),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		triggersPath+"/"+profileTriggerID,
-		"",
-		"",
-		http.StatusNotFound,
-		authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodDelete, project.ProjectPath+"/agent-profiles/"+profileID, "", "",
+		http.StatusNoContent, authHeaders(project.AdminToken))
+	requestJSONWithHeaders(t, handler, http.MethodGet, triggersPath+"/"+profileTriggerID, "", "", http.StatusNotFound,
+		authHeaders(project.AdminToken))
 
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agents/"+agentID+"/archive",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		triggersPath+"/"+agentTriggerID,
-		"",
-		"",
-		http.StatusNotFound,
-		authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/agents/"+agentID+"/archive", "", "",
+		http.StatusOK, authHeaders(project.AdminToken))
+	requestJSONWithHeaders(t, handler, http.MethodGet, triggersPath+"/"+agentTriggerID, "", "", http.StatusNotFound,
+		authHeaders(project.AdminToken))
 
 	requestJSONWithHeaders(
 		t,
@@ -398,36 +260,28 @@ func TestCronTriggerFiringSteeringDelivery(t *testing.T) {
 		authHeaders(project.AdminToken),
 	)
 	triggerUUID := mustPublicHTTPID(t, publicid.KindCronTrigger, testutil.RequireType[string](t, trigger["id"]))
-	if _, err := pool.Exec(
-		ctx,
+	_, err := pool.Exec(ctx,
 		"UPDATE cron_triggers SET next_fire_after = transaction_timestamp() - interval '1 minute' WHERE id = $1",
-		triggerUUID,
-	); err != nil {
-		t.Fatalf("backdate cron trigger: %v", err)
-	}
+		triggerUUID)
+	require.NoError(t, err, "backdate cron trigger")
 
 	stats, err := service.FireDueTriggers(ctx)
-	if err != nil {
-		t.Fatalf("fire due triggers: %v", err)
-	}
+	require.NoError(t, err, "fire due triggers")
 	if stats.Claimed != 1 || stats.Inputs != 1 || stats.Failures != 0 {
 		t.Fatalf("unexpected fire stats: %+v", stats)
 	}
 
 	agentUUID := mustPublicHTTPID(t, publicid.KindAgent, agentID)
 	var deliveryMode, text string
-	if err := pool.QueryRow(
+	require.NoError(t, pool.QueryRow(
 		ctx,
 		"SELECT input.delivery_mode, block.text_content FROM agent_inputs input"+
 			" JOIN content_blocks block ON block.owner_agent_input_id = input.id AND block.block_kind = 'text'"+
 			" WHERE input.agent_id = $1 AND input.input_kind = 'content'",
 		agentUUID,
-	).Scan(&deliveryMode, &text); err != nil {
-		t.Fatalf("load cron input: %v", err)
-	}
-	if deliveryMode != "steering" || text != "Steer steer-nudge." {
-		t.Fatalf("cron input = (%q, %q), want steering delivery of the rendered message", deliveryMode, text)
-	}
+	).Scan(&deliveryMode, &text), "load cron input")
+	require.Equal(t, "steering", deliveryMode, "cron input")
+	require.Equal(t, "Steer steer-nudge.", text, "cron input")
 }
 
 func TestCronTriggerClaimFencing(t *testing.T) {
@@ -455,58 +309,36 @@ func TestCronTriggerClaimFencing(t *testing.T) {
 	)
 	triggerUUID := mustPublicHTTPID(t, publicid.KindCronTrigger, testutil.RequireType[string](t, trigger["id"]))
 
-	if _, err := pool.Exec(
-		ctx,
+	_, err := pool.Exec(ctx,
 		"UPDATE cron_triggers SET next_fire_after = transaction_timestamp() - interval '1 minute' WHERE id = $1",
-		triggerUUID,
-	); err != nil {
-		t.Fatalf("backdate cron trigger: %v", err)
-	}
+		triggerUUID)
+	require.NoError(t, err, "backdate cron trigger")
 	firstClaim, err := store.Execution().ClaimDueCronTriggers(ctx, 10)
-	if err != nil {
-		t.Fatalf("first claim: %v", err)
-	}
-	if len(firstClaim.Claimed) != 1 {
-		t.Fatalf("expected one claimed trigger, got %+v", firstClaim)
-	}
+	require.NoError(t, err, "first claim")
+	require.Len(t, firstClaim.Claimed, 1, "expected one claimed trigger, got %+v", firstClaim)
 	stale := firstClaim.Claimed[0]
 
-	if _, err := pool.Exec(
-		ctx,
+	_, err = pool.Exec(ctx,
 		"UPDATE cron_triggers SET claimed_until = transaction_timestamp() - interval '1 second' WHERE id = $1",
-		triggerUUID,
-	); err != nil {
-		t.Fatalf("expire cron trigger lease: %v", err)
-	}
+		triggerUUID)
+	require.NoError(t, err, "expire cron trigger lease")
 	secondClaim, err := store.Execution().ClaimDueCronTriggers(ctx, 10)
-	if err != nil {
-		t.Fatalf("second claim: %v", err)
-	}
-	if len(secondClaim.Claimed) != 1 {
-		t.Fatalf("expected the expired lease to be reclaimed, got %+v", secondClaim)
-	}
+	require.NoError(t, err, "second claim")
+	require.Len(t, secondClaim.Claimed, 1, "expected the expired lease to be reclaimed, got %+v", secondClaim)
 	current := secondClaim.Claimed[0]
-	if current.ClaimToken == stale.ClaimToken {
-		t.Fatal("reclaim must mint a fresh claim token")
-	}
+	require.NotEqual(t, stale.ClaimToken, current.ClaimToken, "reclaim must mint a fresh claim token")
 
 	staleDelivery := store.Execution().CreateCronTriggerAgentInput(ctx, executionstore.CreateCronTriggerAgentInputInput{
 		Trigger:        stale,
 		ContentBlocks:  []byte(`[{"type":"text","text":"Stale delivery."}]`),
 		IdempotencyKey: "cron-fence-stale-input",
 	})
-	if !errors.Is(staleDelivery, storeerr.ErrConflict) {
-		t.Fatalf("stale delivery must conflict, got %v", staleDelivery)
-	}
+	require.ErrorIs(t, staleDelivery, storeerr.ErrConflict, "stale delivery must conflict, got %v", staleDelivery)
 	var inputCount int
-	if err := pool.QueryRow(ctx,
+	require.NoError(t, pool.QueryRow(ctx,
 		"SELECT count(*) FROM agent_inputs WHERE agent_id = $1 AND input_kind = 'content'", stale.Target.ID,
-	).Scan(&inputCount); err != nil {
-		t.Fatalf("count inputs after stale delivery: %v", err)
-	}
-	if inputCount != 0 {
-		t.Fatalf("stale claim must not deliver an input, got %d", inputCount)
-	}
+	).Scan(&inputCount), "count inputs after stale delivery")
+	require.Equal(t, 0, inputCount, "stale claim must not deliver an input")
 
 	staleComplete := store.Execution().CompleteCronTriggerFiring(ctx, executionstore.CompleteCronTriggerFiringInput{
 		ProjectID:  stale.ProjectID,
@@ -514,9 +346,7 @@ func TestCronTriggerClaimFencing(t *testing.T) {
 		ClaimToken: stale.ClaimToken,
 		Fired:      true,
 	})
-	if !errors.Is(staleComplete, storeerr.ErrConflict) {
-		t.Fatalf("stale completion must conflict, got %v", staleComplete)
-	}
+	require.ErrorIs(t, staleComplete, storeerr.ErrConflict, "stale completion must conflict, got %v", staleComplete)
 	staleFailure := store.Execution().RecordCronTriggerFailure(ctx, executionstore.CronTriggerFailureParams{
 		ProjectID:  stale.ProjectID,
 		TriggerID:  stale.TriggerID,
@@ -524,39 +354,25 @@ func TestCronTriggerClaimFencing(t *testing.T) {
 		Message:    "stale worker failure",
 		WillRetry:  true,
 	})
-	if !errors.Is(staleFailure, storeerr.ErrConflict) {
-		t.Fatalf("stale failure recording must conflict, got %v", staleFailure)
-	}
+	require.ErrorIs(t, staleFailure, storeerr.ErrConflict, "stale failure recording must conflict, got %v", staleFailure)
 	var claimHeld, fireRecorded bool
-	if err := pool.QueryRow(
-		ctx,
+	require.NoError(t, pool.QueryRow(ctx,
 		"SELECT claimed_until IS NOT NULL, last_fired_at IS NOT NULL FROM cron_triggers WHERE id = $1",
-		triggerUUID,
-	).Scan(&claimHeld, &fireRecorded); err != nil {
-		t.Fatalf("load cron trigger claim state: %v", err)
-	}
-	if !claimHeld || fireRecorded {
-		t.Fatalf("stale writes must not touch the active claim: held=%v fired=%v", claimHeld, fireRecorded)
-	}
+		triggerUUID).Scan(&claimHeld, &fireRecorded), "load cron trigger claim state")
+	require.True(t, claimHeld, "stale writes must not touch the active claim")
+	require.False(t, fireRecorded, "stale writes must not touch the active claim")
 
-	if err := store.Execution().CompleteCronTriggerFiring(ctx, executionstore.CompleteCronTriggerFiringInput{
+	require.NoError(t, store.Execution().CompleteCronTriggerFiring(ctx, executionstore.CompleteCronTriggerFiringInput{
 		ProjectID:  current.ProjectID,
 		TriggerID:  current.TriggerID,
 		ClaimToken: current.ClaimToken,
 		Fired:      true,
-	}); err != nil {
-		t.Fatalf("current claim completion: %v", err)
-	}
-	if err := pool.QueryRow(
-		ctx,
+	}), "current claim completion")
+	require.NoError(t, pool.QueryRow(ctx,
 		"SELECT claimed_until IS NOT NULL, last_fired_at IS NOT NULL FROM cron_triggers WHERE id = $1",
-		triggerUUID,
-	).Scan(&claimHeld, &fireRecorded); err != nil {
-		t.Fatalf("load cron trigger completion state: %v", err)
-	}
-	if claimHeld || !fireRecorded {
-		t.Fatalf("holder completion must clear the claim and record the firing: held=%v fired=%v", claimHeld, fireRecorded)
-	}
+		triggerUUID).Scan(&claimHeld, &fireRecorded), "load cron trigger completion state")
+	require.False(t, claimHeld, "holder completion must clear the claim and record the firing")
+	require.True(t, fireRecorded, "holder completion must clear the claim and record the firing")
 }
 
 func assertCronBacklogMessage(
@@ -569,34 +385,16 @@ func assertCronBacklogMessage(
 	wantText string,
 ) {
 	t.Helper()
-	backlog := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		project.ProjectPath+"/agents/"+agentPublicID+"/inputs/backlog",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	backlog := requestJSONWithHeaders(t, handler, http.MethodGet,
+		project.ProjectPath+"/agents/"+agentPublicID+"/inputs/backlog", "", "", http.StatusOK,
+		authHeaders(project.AdminToken))
 	data := testutil.RequireType[[]any](t, backlog["data"])
-	if len(data) != 1 {
-		t.Fatalf("expected 1 queued cron input for %s, got %+v", agentPublicID, data)
-	}
-	inputUUID := mustPublicHTTPID(
-		t,
-		publicid.KindAgentInput,
-		testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, data[0])["id"]),
-	)
+	require.Len(t, data, 1, "expected 1 queued cron input for %s", agentPublicID)
+	inputUUID := mustPublicHTTPID(t, publicid.KindAgentInput,
+		testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, data[0])["id"]))
 	var text string
-	if err := pool.QueryRow(
-		ctx,
+	require.NoError(t, pool.QueryRow(ctx,
 		"SELECT text_content FROM content_blocks WHERE owner_agent_input_id = $1 AND block_kind = 'text'",
-		inputUUID,
-	).Scan(&text); err != nil {
-		t.Fatalf("load cron input content block: %v", err)
-	}
-	if text != wantText {
-		t.Fatalf("cron input text = %q, want %q", text, wantText)
-	}
+		inputUUID).Scan(&text), "load cron input content block")
+	require.Equal(t, wantText, text, "cron input text")
 }

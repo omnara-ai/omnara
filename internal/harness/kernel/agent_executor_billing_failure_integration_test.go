@@ -82,10 +82,7 @@ func TestBillingFailureSaysWhoseCreditsRanOut(t *testing.T) {
 			managed: true,
 			want:    `Model provider "operator-key-prod" returned a billing error: requires more credits`,
 		},
-		{
-			name: "own-key",
-			want: `Model provider "own-key-prod" returned a billing error: requires more credits`,
-		},
+		{name: "own-key", want: `Model provider "own-key-prod" returned a billing error: requires more credits`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()

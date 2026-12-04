@@ -75,24 +75,12 @@ func TestBlaxelSleepPlatformAwakeProcessLifecycle(t *testing.T) {
 		awakeProcessCommand: awakeProcessCommand,
 		processStartTime:    func(int) (string, error) { return supervisorStartTime, nil },
 	}
-	if err := platform.preventSleep(); err != nil {
-		t.Fatalf("create awake process: %v", err)
-	}
-	if err := platform.preventSleep(); err != nil {
-		t.Fatalf("adopt awake process: %v", err)
-	}
-	if postCalls != 1 {
-		t.Fatalf("awake process posts = %d, want 1", postCalls)
-	}
-	if err := platform.allowSleep(); err != nil {
-		t.Fatalf("stop awake process: %v", err)
-	}
-	if err := platform.allowSleep(); err != nil {
-		t.Fatalf("repeat awake process stop: %v", err)
-	}
-	if deleteCalls != 2 {
-		t.Fatalf("awake process deletes = %d, want 2", deleteCalls)
-	}
+	require.NoError(t, platform.preventSleep(), "create awake process")
+	require.NoError(t, platform.preventSleep(), "adopt awake process")
+	require.Equal(t, 1, postCalls, "awake process posts")
+	require.NoError(t, platform.allowSleep(), "stop awake process")
+	require.NoError(t, platform.allowSleep(), "repeat awake process stop")
+	require.Equal(t, 2, deleteCalls, "awake process deletes")
 }
 
 func TestBlaxelSleepPlatformReplacesNonKeepAliveProcess(t *testing.T) {
@@ -126,12 +114,9 @@ func TestBlaxelSleepPlatformReplacesNonKeepAliveProcess(t *testing.T) {
 		awakeProcessCommand: awakeProcessCommand,
 		processStartTime:    func(int) (string, error) { return supervisorStartTime, nil },
 	}
-	if err := platform.preventSleep(); err != nil {
-		t.Fatalf("replace awake process: %v", err)
-	}
-	if deleteCalls != 1 || postCalls != 1 {
-		t.Fatalf("awake process deletes=%d posts=%d, want 1 each", deleteCalls, postCalls)
-	}
+	require.NoError(t, platform.preventSleep(), "replace awake process")
+	require.Equal(t, 1, deleteCalls, "awake process deletes")
+	require.Equal(t, 1, postCalls, "awake process deletes")
 }
 
 func TestBlaxelSleepPlatformReconcilesAmbiguousAwakeProcessStart(t *testing.T) {
@@ -151,9 +136,7 @@ func TestBlaxelSleepPlatformReconcilesAmbiguousAwakeProcessStart(t *testing.T) {
 				return &http.Response{
 					StatusCode: http.StatusOK,
 					Header:     make(http.Header),
-					Body: io.NopCloser(strings.NewReader(
-						`{"status":"running","keepAlive":true}`,
-					)),
+					Body:       io.NopCloser(strings.NewReader(`{"status":"running","keepAlive":true}`)),
 				}, nil
 			default:
 				t.Fatalf("unexpected request: %s", request.Method)
@@ -161,12 +144,9 @@ func TestBlaxelSleepPlatformReconcilesAmbiguousAwakeProcessStart(t *testing.T) {
 			}
 		})},
 	}
-	if err := platform.startAwakeProcess(); err != nil {
-		t.Fatalf("reconcile awake process start: %v", err)
-	}
-	if postCalls != 1 || getCalls != 1 {
-		t.Fatalf("awake process posts=%d gets=%d, want 1 each", postCalls, getCalls)
-	}
+	require.NoError(t, platform.startAwakeProcess(), "reconcile awake process start")
+	require.Equal(t, 1, postCalls, "awake process posts")
+	require.Equal(t, 1, getCalls, "awake process posts")
 }
 
 func TestBlaxelSleepPlatformRejectsDeadSupervisor(t *testing.T) {
@@ -175,9 +155,7 @@ func TestBlaxelSleepPlatformRejectsDeadSupervisor(t *testing.T) {
 		supervisorStartTime: "987654",
 		processStartTime:    func(int) (string, error) { return "different", nil },
 	}
-	if err := platform.preventSleep(); err == nil {
-		t.Fatal("dead awake process supervisor must fail")
-	}
+	require.Error(t, platform.preventSleep(), "dead awake process supervisor must fail")
 }
 
 func TestBlaxelSleepPlatformPreservesSupervisorReadError(t *testing.T) {
@@ -187,41 +165,28 @@ func TestBlaxelSleepPlatformPreservesSupervisorReadError(t *testing.T) {
 		supervisorStartTime: "987654",
 		processStartTime:    func(int) (string, error) { return "", readErr },
 	}
-	if err := platform.preventSleep(); !errors.Is(err, readErr) {
-		t.Fatalf("prevent sleep error = %v, want %v", err, readErr)
-	}
+	require.ErrorIs(t, platform.preventSleep(), readErr, "prevent sleep error")
 }
 
 func TestBlaxelAwakeProcessCommand(t *testing.T) {
 	command, err := blaxelAwakeProcessCommand(321, "987654")
 	require.NoError(t, err)
-	for _, value := range []string{
-		"supervisor_pid=321",
-		"supervisor_start=987654",
-		"/proc/$supervisor_pid/stat",
-	} {
-		if !strings.Contains(command, value) {
-			t.Fatalf("process command %q does not contain %q", command, value)
-		}
+	for _, value := range []string{"supervisor_pid=321", "supervisor_start=987654", "/proc/$supervisor_pid/stat"} {
+		require.Contains(t, command, value, "process command %q does not contain %q", command, value)
 	}
-	if _, err := blaxelAwakeProcessCommand(0, "987654"); err == nil {
-		t.Fatal("zero supervisor pid must fail")
-	}
-	if _, err := blaxelAwakeProcessCommand(321, "not-numeric"); err == nil {
-		t.Fatal("non-numeric start time must fail")
-	}
+	_, err = blaxelAwakeProcessCommand(0, "987654")
+	require.Error(t, err, "zero supervisor pid must fail")
+	_, err = blaxelAwakeProcessCommand(321, "not-numeric")
+	require.Error(t, err, "non-numeric start time must fail")
 }
 
 func TestParseBlaxelProcessStartTime(t *testing.T) {
 	stat := "123 (process with spaces) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 987654 20"
 	startTime, err := parseBlaxelProcessStartTime(stat)
 	require.NoError(t, err)
-	if startTime != "987654" {
-		t.Fatalf("start time = %q, want 987654", startTime)
-	}
-	if _, err := parseBlaxelProcessStartTime("malformed"); err == nil {
-		t.Fatal("malformed process stat must fail")
-	}
+	require.Equal(t, "987654", startTime, "start time")
+	_, err = parseBlaxelProcessStartTime("malformed")
+	require.Error(t, err, "malformed process stat must fail")
 }
 
 type blaxelSleepRoundTripFunc func(*http.Request) (*http.Response, error)

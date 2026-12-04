@@ -11,6 +11,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/stretchr/testify/require"
 )
@@ -65,8 +66,8 @@ func TestPrepareRendersToolSearchResultWithDefinitionsAndWrapsDeferredCalls(t *t
 	prepared, err := client.Prepare(context.Background(), model.PrepareInput{Context: modelcontext.Bundle{
 		Messages: []modelcontext.Message{
 			userText(1, "weather?"),
-			messageAtSequence(assistantToolCallMessage("mcc_1", "tcl_1"), 2),
-			messageAtSequence(assistantToolCallMessage("mcc_2", "tcl_2"), 3),
+			messageAtSequence(modeltest.AssistantToolCallMessage("mcc_1", "tcl_1"), 2),
+			messageAtSequence(modeltest.AssistantToolCallMessage("mcc_2", "tcl_2"), 3),
 		},
 		ToolSpecs: deferredToolSpecs(),
 		ToolResults: []modelcontext.ToolResultRef{
@@ -121,11 +122,8 @@ func TestPrepareRendersToolSearchResultWithDefinitionsAndWrapsDeferredCalls(t *t
 	require.Equal(t, "assistant", payload.Messages[3].Role)
 	require.Len(t, payload.Messages[3].ToolCalls, 1)
 	require.Equal(t, toolcatalog.ToolNameCallDeferredTool, payload.Messages[3].ToolCalls[0].Function.Name)
-	require.JSONEq(
-		t,
-		`{"tool_name":"get_weather","arguments":{"city":"Tokyo"}}`,
-		payload.Messages[3].ToolCalls[0].Function.Arguments,
-	)
+	require.JSONEq(t, `{"tool_name":"get_weather","arguments":{"city":"Tokyo"}}`,
+		payload.Messages[3].ToolCalls[0].Function.Arguments)
 	require.Equal(t, "call_weather", payload.Messages[4].ToolCallID)
 }
 
@@ -186,17 +184,13 @@ func TestUnwrapDeferredToolCallLeavesMalformedWrappersAlone(t *testing.T) {
 }
 
 func TestUnwrapDeferredToolCallDecodesStringEncodedArguments(t *testing.T) {
-	name, arguments := unwrapDeferredToolCall(
-		toolcatalog.ToolNameCallDeferredTool,
-		json.RawMessage(`{"tool_name":"get_weather","arguments":"{\"city\":\"Tokyo\"}"}`),
-	)
+	name, arguments := unwrapDeferredToolCall(toolcatalog.ToolNameCallDeferredTool,
+		json.RawMessage(`{"tool_name":"get_weather","arguments":"{\"city\":\"Tokyo\"}"}`))
 	require.Equal(t, "get_weather", name)
 	require.JSONEq(t, `{"city":"Tokyo"}`, string(arguments))
 
-	name, arguments = unwrapDeferredToolCall(
-		toolcatalog.ToolNameCallDeferredTool,
-		json.RawMessage(`{"tool_name":"get_weather","arguments":""}`),
-	)
+	name, arguments = unwrapDeferredToolCall(toolcatalog.ToolNameCallDeferredTool,
+		json.RawMessage(`{"tool_name":"get_weather","arguments":""}`))
 	require.Equal(t, "get_weather", name)
 	require.JSONEq(t, `{}`, string(arguments))
 }

@@ -5,7 +5,6 @@ package identitystore
 import (
 	"encoding/json"
 	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -73,12 +72,11 @@ UNION ALL (SELECT * FROM principal_project_authorization_roles EXCEPT SELECT * F
 			require.NoError(t, err)
 			var raw json.RawMessage
 			require.NoError(t, tx.QueryRow(ctx,
-				"EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) EXECUTE "+name+"("+test.args+")",
-			).Scan(&raw))
+				"EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) EXECUTE "+name+"("+test.args+")").Scan(&raw))
 			t.Logf("%s %s: %s", test.name, principal, raw)
 			integrationdb.ReadPlan(t, raw).Walk(func(node integrationdb.PlanNode) {
 				if node.Relation == "orgs" || node.Relation == "projects" {
-					require.False(t, strings.Contains(node.Type, "Seq Scan"), test.name)
+					require.NotContains(t, node.Type, "Seq Scan", test.name)
 				}
 			})
 			_, err = tx.Exec(ctx, "DEALLOCATE "+name)

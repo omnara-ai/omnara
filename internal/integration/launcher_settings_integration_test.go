@@ -40,6 +40,7 @@ func launcherObserver(t *testing.T, f *choiceJourney) executionstore.AgentRecord
 }
 
 func TestLauncherReceiveOnlyObserverDoesNotSuppressLaunch(t *testing.T) {
+	t.Parallel()
 	f := newChoiceJourney(t, 1)
 	observer := launcherObserver(t, f)
 	results := f.receive("mention-with-observer", f.event)
@@ -60,13 +61,14 @@ func TestLauncherReceiveOnlyObserverDoesNotSuppressLaunch(t *testing.T) {
 }
 
 func TestLauncherDeletedProfilesFailClearlyWithoutNarrowingOrBlockingObservers(t *testing.T) {
+	t.Parallel()
 	for _, count := range []int{1, 2} {
 		t.Run(fmt.Sprintf("profiles=%d", count), func(t *testing.T) {
+			t.Parallel()
 			f := newChoiceJourney(t, count)
 			observer := launcherObserver(t, f)
-			require.NoError(t, f.store.Execution().DeleteAgentProfile(
-				t.Context(), f.ids.ProjectID, f.profiles[count-1].ID, true,
-			))
+			require.NoError(t, f.store.Execution().DeleteAgentProfile(t.Context(), f.ids.ProjectID,
+				f.profiles[count-1].ID, true))
 			results := f.receive("deleted-profile", f.event)
 			require.Len(t, results, 1)
 			require.Nil(t, results[0].Launch)
@@ -79,6 +81,7 @@ func TestLauncherDeletedProfilesFailClearlyWithoutNarrowingOrBlockingObservers(t
 }
 
 func TestLauncherMissingIntentProfileReportsUnavailable(t *testing.T) {
+	t.Parallel()
 	f := newChoiceJourney(t, 1)
 	f.consumer.launchers.launchers[integrationdefinition.SlackThread] = func(
 		_ context.Context, input IntegrationLaunchContext,
@@ -94,6 +97,7 @@ func TestLauncherMissingIntentProfileReportsUnavailable(t *testing.T) {
 }
 
 func TestLauncherArchivedOwnerWithScheduledKeyPreventsRespawn(t *testing.T) {
+	t.Parallel()
 	f := newChoiceJourney(t, 1)
 	results := f.receive("first-mention", f.event)
 	require.Len(t, results, 1)
@@ -117,6 +121,7 @@ func TestLauncherArchivedOwnerWithScheduledKeyPreventsRespawn(t *testing.T) {
 }
 
 func TestLauncherLateSiblingFindsScheduledOwnerWithoutSubscriptionOrLiveProfile(t *testing.T) {
+	t.Parallel()
 	f := newChoiceJourney(t, 2)
 	f.event.Sibling = &executionstore.InboxMessageSibling{Key: "late-files"}
 	require.Empty(t, f.receive("mention", f.event))
@@ -154,6 +159,7 @@ func TestLauncherLateSiblingFindsScheduledOwnerWithoutSubscriptionOrLiveProfile(
 }
 
 func TestLauncherReusedIntegrationNameReportsUnavailableAndStillForwards(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []struct {
 		name     string
 		profiles int
@@ -167,6 +173,7 @@ func TestLauncherReusedIntegrationNameReportsUnavailableAndStillForwards(t *test
 		{"direct intent", 1, false, true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
 			f := newChoiceJourney(t, scenario.profiles)
 			profile := f.profiles[len(f.profiles)-1]
 			oldIntegration := f.integration

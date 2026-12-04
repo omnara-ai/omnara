@@ -25,10 +25,7 @@ func prepareServiceProcess(t *testing.T, cmd *exec.Cmd) {
 	}
 	// A private console allows a targeted Ctrl+C even when tests run over SSH
 	// without a console. HideWindow keeps it out of interactive desktop sessions.
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CreationFlags: windows.CREATE_NEW_CONSOLE,
-		HideWindow:    true,
-	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_CONSOLE, HideWindow: true}
 }
 
 func signalServiceProcess(cmd *exec.Cmd, signal os.Signal) error {
@@ -50,6 +47,7 @@ func signalServiceProcess(cmd *exec.Cmd, signal os.Signal) error {
 }
 
 func TestServiceE2EWindowsStopHelper(t *testing.T) {
+	t.Parallel()
 	pidText := os.Getenv("OMNARA_E2E_STOP_PID")
 	if pidText == "" {
 		return
@@ -65,11 +63,7 @@ func TestServiceE2EWindowsStopHelper(t *testing.T) {
 	for _, call := range []struct {
 		name string
 		args []uintptr
-	}{
-		{"FreeConsole", nil},
-		{"AttachConsole", []uintptr{uintptr(pid)}},
-		{"SetConsoleCtrlHandler", []uintptr{0, 1}},
-	} {
+	}{{"FreeConsole", nil}, {"AttachConsole", []uintptr{uintptr(pid)}}, {"SetConsoleCtrlHandler", []uintptr{0, 1}}} {
 		if result, _, err := kernel32.NewProc(call.name).Call(call.args...); result == 0 {
 			t.Fatalf("%s: %v", call.name, err)
 		}

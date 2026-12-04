@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"errors"
 	"testing"
 
 	"github.com/google/uuid"
@@ -29,14 +28,11 @@ func TestResourceNameGlobToLike(t *testing.T) {
 			t.Parallel()
 			got, err := resourceNameGlobToLike(test.input)
 			if test.wantErr {
-				if !errors.Is(err, errInvalidListQuery) {
-					t.Fatalf("expected invalid query, got %v", err)
-				}
+				require.ErrorIs(t, err, errInvalidListQuery, "expected invalid query, got %v", err)
 				return
 			}
-			if err != nil || got != test.want {
-				t.Fatalf("got %q, %v; want %q", got, err, test.want)
-			}
+			require.NoError(t, err, "got")
+			require.Equal(t, test.want, got, "got")
 		})
 	}
 }
@@ -52,10 +48,8 @@ func TestResourceListCursorBindsScopeAndFilters(t *testing.T) {
 	options, err := parseResourceListQuery(base)
 	require.NoError(t, err)
 	id := uuid.MustParse("018f0f4d-48ac-7d7d-8d91-111111111111")
-	cursor, err := encodeResourceListNextCursor(
-		true, listing.Cursor{Set: true, Key: "alpha", ID: id},
-		options, base.ListKind, base.Scope, base.IDKind, base.Extra,
-	)
+	cursor, err := encodeResourceListNextCursor(true, listing.Cursor{Set: true, Key: "alpha", ID: id}, options,
+		base.ListKind, base.Scope, base.IDKind, base.Extra)
 	require.NoError(t, err)
 	base.Cursor = cursor
 	decoded, err := parseResourceListQuery(base)
@@ -64,12 +58,10 @@ func TestResourceListCursorBindsScopeAndFilters(t *testing.T) {
 		t.Fatalf("unexpected decoded cursor: %#v", decoded.After)
 	}
 	base.Scope = "org/project-b"
-	if _, err := parseResourceListQuery(base); !errors.Is(err, errMalformedCursor) {
-		t.Fatalf("expected scope mismatch, got %v", err)
-	}
+	_, err = parseResourceListQuery(base)
+	require.ErrorIs(t, err, errMalformedCursor, "expected scope mismatch")
 	base.Scope = "org/project-a"
 	base.Extra = []string{"archived"}
-	if _, err := parseResourceListQuery(base); !errors.Is(err, errMalformedCursor) {
-		t.Fatalf("expected filter mismatch, got %v", err)
-	}
+	_, err = parseResourceListQuery(base)
+	require.ErrorIs(t, err, errMalformedCursor, "expected filter mismatch")
 }

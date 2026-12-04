@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
+	"github.com/stretchr/testify/require"
 )
 
 func TestUsageTotalsExceedOneCallsRange(t *testing.T) {
@@ -17,11 +18,8 @@ func TestUsageTotalsExceedOneCallsRange(t *testing.T) {
 		EffectiveCostUSD:        modelenvelope.ProviderReportedCostUSD(largeTotal),
 	}
 	totals, err := sumModelUsageTotals([]ModelUsageTotals{item, item})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	const want = "3999999999999999.999999999999996"
-	if totals.ProviderReportedCostUSD != want || totals.EffectiveCostUSD != want {
-		t.Fatalf("totals = %q, %q; want %q", totals.ProviderReportedCostUSD, totals.EffectiveCostUSD, want)
-	}
+	require.Equal(t, modelenvelope.ProviderReportedCostUSD(want), totals.ProviderReportedCostUSD, "totals")
+	require.Equal(t, modelenvelope.ProviderReportedCostUSD(want), totals.EffectiveCostUSD, "totals")
 }

@@ -36,40 +36,27 @@ func TestBackgroundProcessExitNotifiesAgent(t *testing.T) {
 		Result:        json.RawMessage(`{"state":"exited","output":"building\nerror: missing semicolon\n","cursor":0,"next_cursor":34,"truncated":false,"done":true}`),
 		SourceEndedAt: fixture.Now.Add(65 * time.Second),
 	}
-	if _, err := fixture.Store.Execution().CompleteDaemonProcess(ctx, complete); err != nil {
-		t.Fatalf("complete background process: %v", err)
-	}
-	if _, err := fixture.Store.Execution().CompleteDaemonProcess(ctx, complete); err != nil {
-		t.Fatalf("replay background process completion: %v", err)
-	}
+	_, err := fixture.Store.Execution().CompleteDaemonProcess(ctx, complete)
+	require.NoError(t, err, "complete background process")
+	_, err = fixture.Store.Execution().CompleteDaemonProcess(ctx, complete)
+	require.NoError(t, err, "replay background process completion")
 
 	texts := processNotificationTexts(t, ctx, fixture)
-	if len(texts) != 1 {
-		t.Fatalf("process notifications = %d, want 1: %q", len(texts), texts)
-	}
+	require.Len(t, texts, 1, "process notifications")
 	processID, err := publicid.Encode(publicid.KindProcess, process.ID)
-	if err != nil {
-		t.Fatalf("encode process id: %v", err)
-	}
+	require.NoError(t, err, "encode process id")
 	for _, want := range []string{
 		"Background process " + processID + " (`sleep 60`) exited with code 1 after 1m3s.",
 		"Output: 34 bytes.",
 		"error: missing semicolon",
 	} {
-		if !strings.Contains(texts[0], want) {
-			t.Fatalf("notification %q does not contain %q", texts[0], want)
-		}
+		require.Contains(t, texts[0], want, "notification")
 	}
 	var readyAt *time.Time
-	if err := fixture.Store.pool.QueryRow(ctx,
+	require.NoError(t, fixture.Store.pool.QueryRow(ctx,
 		`SELECT logical_ready_at FROM agent_execution_state WHERE agent_id = $1`,
-		fixture.AgentID,
-	).Scan(&readyAt); err != nil {
-		t.Fatalf("load readiness: %v", err)
-	}
-	if readyAt == nil {
-		t.Fatal("process notification did not make the agent ready")
-	}
+		fixture.AgentID).Scan(&readyAt), "load readiness")
+	require.NotNil(t, readyAt, "process notification did not make the agent ready")
 }
 
 func TestFileTransferProcessExitDoesNotNotifyAgent(t *testing.T) {
@@ -84,21 +71,10 @@ func TestFileTransferProcessExitDoesNotNotifyAgent(t *testing.T) {
 		})})
 
 	exitCode := 0
-	if _, err := fixture.Store.Execution().CompleteDaemonProcess(ctx, executionstore.CompleteDaemonProcessInput{
-		ProjectID:     testProjectID,
-		AgentID:       fixture.AgentID,
-		ID:            process.ID,
-		Authority:     fixture.authority(),
-		State:         executionstore.ProcessStateExited,
-		ExitCode:      &exitCode,
-		Result:        json.RawMessage(`{"state":"exited","output":"","cursor":0,"next_cursor":0,"truncated":false,"done":true}`),
-		SourceEndedAt: fixture.Now.Add(65 * time.Second),
-	}); err != nil {
-		t.Fatalf("complete file transfer process: %v", err)
-	}
-	if texts := processNotificationTexts(t, ctx, fixture); len(texts) != 0 {
-		t.Fatalf("file transfer process sent notifications: %q", texts)
-	}
+	fixture.mustCompleteProcess(t, ctx, process.ID, executionstore.ProcessStateExited, &exitCode,
+		json.RawMessage(`{"state":"exited","output":"","cursor":0,"next_cursor":0,"truncated":false,"done":true}`),
+		fixture.Now.Add(65*time.Second))
+	require.Len(t, processNotificationTexts(t, ctx, fixture), 0, "file transfer process sent notifications")
 }
 
 func TestPendingReadSuppressesExitNotification(t *testing.T) {
@@ -108,19 +84,8 @@ func TestPendingReadSuppressesExitNotification(t *testing.T) {
 	process := startBackgroundProcessForTest(t, ctx, fixture, "pending_read_exit_silent")
 
 	readToolCallID := createToolCallForProcessTest(t, ctx, fixture, "pending_read_exit_silent_read", "read_process")
-	read, err := createProcessActionForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
-		ProjectID:     testProjectID,
-		AgentID:       fixture.AgentID,
-		ToolCallID:    readToolCallID,
-		RuntimeLockID: fixture.Lock.ID,
-	}, executionstore.CreateProcessActionInput{
-		ProcessID:  process.ID,
-		ActionKind: executionstore.ProcessActionKindRead,
-		Payload:    json.RawMessage(`{"wait_ms":300000}`),
-	})
-	if err != nil {
-		t.Fatalf("create read action: %v", err)
-	}
+	read := fixture.mustCreateProcessAction(t, ctx, readToolCallID, process.ID, executionstore.ProcessActionKindRead,
+		json.RawMessage(`{"wait_ms":300000}`))
 	accept := executionstore.AcceptDaemonProcessActionInput{
 		Authority: fixture.authority(),
 		ProcessID: process.ID,
@@ -141,14 +106,11 @@ func TestPendingReadSuppressesExitNotification(t *testing.T) {
 		Result:        json.RawMessage(`{"state":"exited","output":"done\n","cursor":0,"next_cursor":5,"truncated":false,"done":true}`),
 		SourceEndedAt: fixture.Now.Add(65 * time.Second),
 	}
-	if _, err := fixture.Store.Execution().CompleteDaemonProcess(ctx, completion); err != nil {
-		t.Fatalf("complete process: %v", err)
-	}
-	if texts := processNotificationTexts(t, ctx, fixture); len(texts) != 0 {
-		t.Fatalf("process with a pending read sent notifications: %q", texts)
-	}
+	_, err := fixture.Store.Execution().CompleteDaemonProcess(ctx, completion)
+	require.NoError(t, err, "complete process")
+	require.Len(t, processNotificationTexts(t, ctx, fixture), 0, "process with a pending read sent notifications")
 
-	if _, err := fixture.Store.Execution().FailDaemonProcessAction(ctx, executionstore.CompleteDaemonProcessActionInput{
+	_, err = fixture.Store.Execution().FailDaemonProcessAction(ctx, executionstore.CompleteDaemonProcessActionInput{
 		ProjectID:          testProjectID,
 		AgentID:            fixture.AgentID,
 		ProcessID:          process.ID,
@@ -156,15 +118,11 @@ func TestPendingReadSuppressesExitNotification(t *testing.T) {
 		Authority:          fixture.authority(),
 		StateReasonCode:    "output_unavailable",
 		StateReasonMessage: "the retained output file is missing",
-	}); err != nil {
-		t.Fatalf("finish read: %v", err)
-	}
-	if _, err := fixture.Store.Execution().CompleteDaemonProcess(ctx, completion); err != nil {
-		t.Fatalf("replay completion: %v", err)
-	}
-	if texts := processNotificationTexts(t, ctx, fixture); len(texts) != 0 {
-		t.Fatalf("replay after the read finished sent notifications: %q", texts)
-	}
+	})
+	require.NoError(t, err, "finish read")
+	_, err = fixture.Store.Execution().CompleteDaemonProcess(ctx, completion)
+	require.NoError(t, err, "replay completion")
+	require.Len(t, processNotificationTexts(t, ctx, fixture), 0, "replay after the read finished sent notifications")
 }
 
 func TestOnlyTerminateSuppressesExitNotification(t *testing.T) {
@@ -207,20 +165,13 @@ func TestOnlyTerminateSuppressesExitNotification(t *testing.T) {
 				AgentID:       fixture.AgentID,
 				ToolCallID:    stopToolCallID,
 				RuntimeLockID: fixture.Lock.ID,
-			}, executionstore.CreateProcessActionInput{
-				ProcessID:  process.ID,
-				ActionKind: tc.kind,
-			})
-			if err != nil {
-				t.Fatalf("create stop action: %v", err)
-			}
+			}, executionstore.CreateProcessActionInput{ProcessID: process.ID, ActionKind: tc.kind})
+			require.NoError(t, err, "create stop action")
 			if tc.update != "" {
-				if _, err := fixture.Store.pool.Exec(ctx,
-					`UPDATE process_actions SET `+tc.update+` WHERE agent_id = $1 AND id = $2`,
-					fixture.AgentID, action.ID,
-				); err != nil {
-					t.Fatalf("update stop action: %v", err)
-				}
+				_, err := fixture.Store.pool.Exec(ctx,
+					`UPDATE process_actions SET `+tc.update+` WHERE agent_id = $1 AND id = $2`, fixture.AgentID,
+					action.ID)
+				require.NoError(t, err, "update stop action")
 			}
 
 			exitCode := 0
@@ -234,26 +185,21 @@ func TestOnlyTerminateSuppressesExitNotification(t *testing.T) {
 				Result:        json.RawMessage(`{"state":"exited","output":"","cursor":0,"next_cursor":0,"truncated":false,"done":true}`),
 				SourceEndedAt: fixture.Now.Add(65 * time.Second),
 			}
-			if _, err := fixture.Store.Execution().CompleteDaemonProcess(ctx, completion); err != nil {
-				t.Fatalf("complete process: %v", err)
-			}
-			if texts := processNotificationTexts(t, ctx, fixture); (len(texts) == 1) != tc.notify {
-				t.Fatalf("notify = %v, notifications = %q", tc.notify, texts)
-			}
+			_, err = fixture.Store.Execution().CompleteDaemonProcess(ctx, completion)
+			require.NoError(t, err, "complete process")
+			texts := processNotificationTexts(t, ctx, fixture)
+			require.Equal(t, tc.notify, len(texts) == 1, "notify notifications = %q", texts)
 
-			if _, err := fixture.Store.pool.Exec(ctx,
+			_, err = fixture.Store.pool.Exec(ctx,
 				`UPDATE process_actions SET state = 'failed', updated_at = now() - interval '1 minute',
 				 state_reason_code = coalesce(state_reason_code, 'process_not_running')
 				 WHERE agent_id = $1 AND id = $2`, fixture.AgentID, action.ID,
-			); err != nil {
-				t.Fatalf("age stop action: %v", err)
-			}
-			if _, err := fixture.Store.Execution().CompleteDaemonProcess(ctx, completion); err != nil {
-				t.Fatalf("replay completion: %v", err)
-			}
-			if texts := processNotificationTexts(t, ctx, fixture); (len(texts) == 1) != tc.notify {
-				t.Fatalf("after replay notify = %v, notifications = %q", tc.notify, texts)
-			}
+			)
+			require.NoError(t, err, "age stop action")
+			_, err = fixture.Store.Execution().CompleteDaemonProcess(ctx, completion)
+			require.NoError(t, err, "replay completion")
+			texts = processNotificationTexts(t, ctx, fixture)
+			require.Equal(t, tc.notify, len(texts) == 1, "after replay notify notifications = %q", texts)
 		})
 	}
 }
@@ -288,24 +234,17 @@ func startBackgroundProcessWithInputForTest(
 		ToolCallID:    toolCallID,
 		RuntimeLockID: fixture.Lock.ID,
 	}, input)
-	if err != nil {
-		t.Fatalf("start process: %v", err)
-	}
-	if _, found, err := acceptDaemonProcessForTest(
-		ctx, fixture.Store, testOrgID, fixture.MachineID, fixture.RuntimeID, uuid.Nil,
-	); err != nil || !found {
-		t.Fatalf("accept process found=%v err=%v", found, err)
-	}
-	if _, err := fixture.Store.Execution().MarkProcessStarted(ctx, executionstore.MarkProcessStartedInput{
+	require.NoError(t, err, "start process")
+	fixture.mustAcceptProcess(t, ctx, uuid.Nil)
+	_, err = fixture.Store.Execution().MarkProcessStarted(ctx, executionstore.MarkProcessStartedInput{
 		ProjectID:       testProjectID,
 		AgentID:         fixture.AgentID,
 		ID:              process.ID,
 		Authority:       fixture.authority(),
 		SourceStartedAt: fixture.Now.Add(2 * time.Second),
 		Result:          json.RawMessage(`{"output":"","cursor":0,"next_cursor":0,"truncated":false,"done":false}`),
-	}); err != nil {
-		t.Fatalf("mark process started: %v", err)
-	}
+	})
+	require.NoError(t, err, "mark process started")
 	return process
 }
 
@@ -318,21 +257,15 @@ JOIN content_blocks block ON block.agent_id = input.agent_id AND block.owner_age
 WHERE input.project_id = $1 AND input.agent_id = $2 AND input.idempotency_scope = 'process_notification'
   AND input.delivery_mode = 'steering' AND input.state <> 'canceled'
 ORDER BY input.queued_at`, testProjectID, fixture.AgentID)
-	if err != nil {
-		t.Fatalf("query process notifications: %v", err)
-	}
+	require.NoError(t, err, "query process notifications")
 	defer rows.Close()
 	var texts []string
 	for rows.Next() {
 		var text string
-		if err := rows.Scan(&text); err != nil {
-			t.Fatalf("scan process notification: %v", err)
-		}
+		require.NoError(t, rows.Scan(&text), "scan process notification")
 		texts = append(texts, text)
 	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read process notifications: %v", err)
-	}
+	require.NoError(t, rows.Err(), "read process notifications")
 	return texts
 }
 
@@ -341,43 +274,29 @@ func TestAgentActivityListsRunningProcessWhileIdle(t *testing.T) {
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "background_activity")
 	process := startBackgroundProcessForTest(t, ctx, fixture, "background_activity")
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx, testProjectID, fixture.AgentID, fixture.Lock.ID,
-	); err != nil {
-		t.Fatalf("release runtime lock: %v", err)
-	}
-	if _, err := fixture.Store.pool.Exec(ctx, `
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, testProjectID, fixture.AgentID,
+		fixture.Lock.ID), "release runtime lock")
+	_, err := fixture.Store.pool.Exec(ctx, `
 UPDATE agent_execution_state SET logical_ready_at = NULL, incomplete_tools = false WHERE agent_id = $1;
-`, fixture.AgentID); err != nil {
-		t.Fatalf("settle agent: %v", err)
-	}
-	if _, err := fixture.Store.pool.Exec(ctx,
-		`DELETE FROM agent_wakeups WHERE agent_id = $1`, fixture.AgentID,
-	); err != nil {
-		t.Fatalf("clear wakeups: %v", err)
-	}
+`, fixture.AgentID)
+	require.NoError(t, err, "settle agent")
+	_, err = fixture.Store.pool.Exec(ctx, `DELETE FROM agent_wakeups WHERE agent_id = $1`, fixture.AgentID)
+	require.NoError(t, err, "clear wakeups")
 
 	activity, err := fixture.Store.Execution().GetAgentActivity(ctx, testProjectID, fixture.AgentID)
-	if err != nil {
-		t.Fatalf("get activity: %v", err)
-	}
+	require.NoError(t, err, "get activity")
 	if activity.State != executionstore.SubagentStateIdle || activity.RunningProcesses.Count != 1 ||
 		len(activity.RunningProcesses.IDs) != 1 || activity.RunningProcesses.IDs[0] != process.ID {
 		t.Fatalf("activity = %+v, want idle with process %s", activity, process.ID)
 	}
 
-	if _, err := fixture.Store.pool.Exec(ctx,
-		`UPDATE processes SET created_at = statement_timestamp() - interval '2 hours' WHERE id = $1`, process.ID,
-	); err != nil {
-		t.Fatalf("age process: %v", err)
-	}
+	_, err = fixture.Store.pool.Exec(ctx,
+		`UPDATE processes SET created_at = statement_timestamp() - interval '2 hours' WHERE id = $1`, process.ID)
+	require.NoError(t, err, "age process")
 	activity, err = fixture.Store.Execution().GetAgentActivity(ctx, testProjectID, fixture.AgentID)
-	if err != nil {
-		t.Fatalf("get activity: %v", err)
-	}
-	if activity.RunningProcesses.Count != 1 {
-		t.Fatalf("activity after two hours = %+v, want the process listed", activity)
-	}
+	require.NoError(t, err, "get activity")
+	require.Equal(t, 1, activity.RunningProcesses.Count, "activity after two hours = %+v, want the process listed",
+		activity)
 }
 
 func TestAgentActivityListsRunningProcessBesideOpenQuestion(t *testing.T) {
@@ -388,9 +307,7 @@ func TestAgentActivityListsRunningProcessBesideOpenQuestion(t *testing.T) {
 	questionCallID := createToolCallForProcessTest(t, ctx, fixture, "question_activity_question", "ask_question")
 	createQuestionInteractionForTest(t, ctx, fixture, questionCallID)
 	activity, err := fixture.Store.Execution().GetAgentActivity(ctx, testProjectID, fixture.AgentID)
-	if err != nil {
-		t.Fatalf("get activity: %v", err)
-	}
+	require.NoError(t, err, "get activity")
 	if activity.State != executionstore.SubagentStateWaitingOnInteraction ||
 		activity.OpenQuestionCount != 1 || activity.OpenPermissionRequestCount != 0 ||
 		activity.RunningProcesses.Count != 1 || activity.RunningProcesses.IDs[0] != process.ID {
@@ -413,39 +330,26 @@ func TestBackgroundProcessOutputMatchNotifiesAgent(t *testing.T) {
 		Sequence:  1,
 		Result:    outputMatchResultForTest(t, watchID, "listening|ERROR", `"lines":["listening on :3000"]`),
 	}
-	if err := fixture.Store.Execution().NotifyProcessOutputMatch(ctx, match); err != nil {
-		t.Fatalf("notify output match: %v", err)
-	}
-	if err := fixture.Store.Execution().NotifyProcessOutputMatch(ctx, match); err != nil {
-		t.Fatalf("replay output match: %v", err)
-	}
+	require.NoError(t, fixture.Store.Execution().NotifyProcessOutputMatch(ctx, match), "notify output match")
+	require.NoError(t, fixture.Store.Execution().NotifyProcessOutputMatch(ctx, match), "replay output match")
 	match.Sequence = 2
 	match.Result = outputMatchResultForTest(t, watchID, "listening|ERROR", `"lines":["ERROR boom"],"dropped":3`)
-	if err := fixture.Store.Execution().NotifyProcessOutputMatch(ctx, match); err != nil {
-		t.Fatalf("notify second output match: %v", err)
-	}
+	require.NoError(t, fixture.Store.Execution().NotifyProcessOutputMatch(ctx, match), "notify second output match")
 
 	texts := processNotificationTexts(t, ctx, fixture)
-	if len(texts) != 1 {
-		t.Fatalf("waiting process notifications = %d, want 1: %q", len(texts), texts)
-	}
-	if !strings.Contains(texts[0], "printed lines matching `listening|ERROR`") ||
-		!strings.Contains(texts[0], "listening on :3000\nERROR boom") ||
-		!strings.Contains(texts[0], "3 more matching lines") {
-		t.Fatalf("merged output match notification = %q", texts[0])
-	}
+	require.Len(t, texts, 1, "waiting process notifications")
+	require.Contains(t, texts[0], "printed lines matching `listening|ERROR`", "merged output match notification")
+	require.Contains(t, texts[0], "listening on :3000\nERROR boom", "merged output match notification")
+	require.Contains(t, texts[0], "3 more matching lines", "merged output match notification")
 	merged := texts[0]
-	admitted, found := admitNextAgentInputAndOpenTurnForTest(
-		t, ctx, fixture.Store, testProjectID, fixture.AgentID, fixture.Lock.ID,
-	)
+	admitted, found := admitNextAgentInputAndOpenTurnForTest(t, ctx, fixture.Store, testProjectID, fixture.AgentID,
+		fixture.Lock.ID)
 	require.True(t, found)
 	require.Len(t, admitted.Inputs, 1)
 
 	match.Sequence = 3
 	match.Result = outputMatchResultForTest(t, watchID, "listening|ERROR", `"lines":[],"expired":true`)
-	if err := fixture.Store.Execution().NotifyProcessOutputMatch(ctx, match); err != nil {
-		t.Fatalf("notify watch expiry: %v", err)
-	}
+	require.NoError(t, fixture.Store.Execution().NotifyProcessOutputMatch(ctx, match), "notify watch expiry")
 	texts = processNotificationTexts(t, ctx, fixture)
 	if len(texts) != 2 || texts[0] != merged || !strings.Contains(texts[1], "expired with no new matching lines") ||
 		strings.Contains(texts[1], "ERROR boom") {
@@ -585,9 +489,8 @@ func startWatchForTest(
 		Payload:    payload,
 	})
 	require.NoError(t, err)
-	_, found, err := acceptDaemonProcessActionForTest(
-		ctx, fixture.Store, fixture.OrgID, fixture.MachineID, fixture.RuntimeID, processID, uuid.Nil,
-	)
+	_, found, err := acceptDaemonProcessActionForTest(ctx, fixture.Store, fixture.OrgID, fixture.MachineID,
+		fixture.RuntimeID, processID, uuid.Nil)
 	require.NoError(t, err)
 	require.True(t, found)
 	_, err = fixture.Store.Execution().ApplyDaemonProcessAction(ctx, executionstore.CompleteDaemonProcessActionInput{
@@ -642,8 +545,7 @@ func TestWatchWithoutOffsetStartsAtTheLastReadCursor(t *testing.T) {
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "watch_read_cursor")
 	process := startBackgroundProcessForTest(t, ctx, fixture, "watch_read_cursor")
-	_, err := fixture.Store.pool.Exec(ctx,
-		`UPDATE processes SET default_output_cursor = 42 WHERE id = $1`, process.ID)
+	_, err := fixture.Store.pool.Exec(ctx, `UPDATE processes SET default_output_cursor = 42 WHERE id = $1`, process.ID)
 	require.NoError(t, err)
 	transaction := executionstore.ExecuteToolCallInput{
 		ProjectID:     testProjectID,
@@ -661,8 +563,7 @@ func TestWatchWithoutOffsetStartsAtTheLastReadCursor(t *testing.T) {
 	require.JSONEq(t, `{"pattern":"ready","timeout_seconds":60,"cursor":42}`, string(action.Payload),
 		"output written after the last read is matched")
 
-	_, err = fixture.Store.pool.Exec(ctx,
-		`UPDATE processes SET default_output_cursor = 50 WHERE id = $1`, process.ID)
+	_, err = fixture.Store.pool.Exec(ctx, `UPDATE processes SET default_output_cursor = 50 WHERE id = $1`, process.ID)
 	require.NoError(t, err)
 	replayed, err := createProcessActionForTest(ctx, fixture.Store, transaction, input)
 	require.NoError(t, err)
@@ -679,26 +580,18 @@ func TestAgentTreeStatesCountBackgroundProcessesAsWork(t *testing.T) {
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "tree_state_background_process")
 	startBackgroundProcessForTest(t, ctx, fixture, "tree_state_background_process")
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx, testProjectID, fixture.AgentID, fixture.Lock.ID,
-	); err != nil {
-		t.Fatalf("release runtime lock: %v", err)
-	}
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, testProjectID, fixture.AgentID,
+		fixture.Lock.ID), "release runtime lock")
 	for _, statement := range []string{
 		`DELETE FROM agent_wakeups WHERE agent_id = $1`,
 		`UPDATE agent_execution_state SET logical_ready_at = NULL, incomplete_tools = false WHERE agent_id = $1`,
 	} {
-		if _, err := fixture.Store.pool.Exec(ctx, statement, fixture.AgentID); err != nil {
-			t.Fatalf("clear agent work: %v", err)
-		}
+		_, err := fixture.Store.pool.Exec(ctx, statement, fixture.AgentID)
+		require.NoError(t, err, "clear agent work")
 	}
-	states, err := fixture.Store.Execution().ListAgentTreeStates(
-		ctx, []uuid.UUID{testProjectID}, []uuid.UUID{fixture.AgentID},
-	)
-	if err != nil {
-		t.Fatalf("list tree states: %v", err)
-	}
-	if got := states[fixture.AgentID]; got != executionstore.SubagentStateRunning {
-		t.Fatalf("tree state with only a background process = %q, want running", got)
-	}
+	states, err := fixture.Store.Execution().ListAgentTreeStates(ctx, []uuid.UUID{testProjectID},
+		[]uuid.UUID{fixture.AgentID})
+	require.NoError(t, err, "list tree states")
+	require.Equal(t, executionstore.SubagentStateRunning, states[fixture.AgentID],
+		"tree state with only a background process")
 }

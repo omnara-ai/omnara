@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"mime/multipart"
-	"strings"
 	"testing"
 	"time"
 
@@ -13,32 +12,26 @@ import (
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/skills"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/stretchr/testify/require"
 
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/omnara-ai/omnara/internal/storage/skillstore"
 )
 
 func TestSkillAPIErrorOnlyExposesFieldSpecificNameValidation(t *testing.T) {
-	nameErr := storeerr.Tag(
-		storeerr.ErrInvalidSkillName,
-		storeerr.InvalidRequest(errors.New("skill name must use lowercase segments")),
-	)
-	if got := skillAPIError(context.Background(), nameErr).Message; !strings.Contains(got, "skill name") {
-		t.Fatalf("skill name API error = %q, want field-specific detail", got)
-	}
+	nameErr := storeerr.Tag(storeerr.ErrInvalidSkillName,
+		storeerr.InvalidRequest(errors.New("skill name must use lowercase segments")))
+	require.Contains(t, skillAPIError(context.Background(), nameErr).Message, "skill name", "skill name API error")
 	generalErr := storeerr.InvalidRequest(errors.New("org and actor are required"))
-	if got := skillAPIError(context.Background(), generalErr).Message; strings.Contains(got, "org and actor") {
-		t.Fatalf("general skill API error exposed internal detail: %q", got)
-	}
+	require.NotContains(t, skillAPIError(context.Background(), generalErr).Message, "org and actor",
+		"general skill API error exposed internal detail")
 }
 
 func TestParseSkillOwner(t *testing.T) {
 	principal := identitystore.PrincipalRecord{ID: uuid.New(), Type: identitystore.PrincipalTypeUser}
 	projectUUID := uuid.New()
 	projectID, err := publicid.Encode(publicid.KindProject, projectUUID)
-	if err != nil {
-		t.Fatalf("encode project id: %v", err)
-	}
+	require.NoError(t, err, "encode project id")
 	tests := []struct {
 		name string
 		raw  string
@@ -59,9 +52,7 @@ func TestParseSkillOwner(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := parseSkillOwner([]byte(tc.raw), principal)
-			if err != nil {
-				t.Fatalf("parse owner: %v", err)
-			}
+			require.NoError(t, err, "parse owner")
 			if got != tc.want {
 				t.Fatalf("owner = %+v, want %+v", got, tc.want)
 			}
@@ -74,34 +65,22 @@ func TestReadSkillUploadIncludesExplicitOwner(t *testing.T) {
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
 	owner, err := writer.CreateFormField("owner")
-	if err != nil {
-		t.Fatalf("create owner field: %v", err)
-	}
-	if _, err := owner.Write([]byte(`{"kind":"user"}`)); err != nil {
-		t.Fatalf("write owner: %v", err)
-	}
+	require.NoError(t, err, "create owner field")
+	_, err = owner.Write([]byte(`{"kind":"user"}`))
+	require.NoError(t, err, "write owner")
 	archive, err := writer.CreateFormFile("archive", "skill.tar.gz")
-	if err != nil {
-		t.Fatalf("create archive field: %v", err)
-	}
-	if _, err := archive.Write([]byte("archive bytes")); err != nil {
-		t.Fatalf("write archive: %v", err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("close multipart writer: %v", err)
-	}
+	require.NoError(t, err, "create archive field")
+	_, err = archive.Write([]byte("archive bytes"))
+	require.NoError(t, err, "write archive")
+	require.NoError(t, writer.Close(), "close multipart writer")
 
 	reader := multipart.NewReader(bytes.NewReader(body.Bytes()), writer.Boundary())
 	upload, err := readSkillUpload(reader, principal)
-	if err != nil {
-		t.Fatalf("read skill upload: %v", err)
-	}
-	if upload.owner.Kind != skillstore.SkillOwnerUser || upload.owner.UserID != principal.ID {
-		t.Fatalf("owner = %+v", upload.owner)
-	}
-	if upload.filename != "skill.tar.gz" || string(upload.archive) != "archive bytes" {
-		t.Fatalf("upload = %+v", upload)
-	}
+	require.NoError(t, err, "read skill upload")
+	require.Equal(t, skillstore.SkillOwnerUser, upload.owner.Kind, "owner = %+v", upload.owner)
+	require.Equal(t, principal.ID, upload.owner.UserID, "owner = %+v", upload.owner)
+	require.Equal(t, "skill.tar.gz", upload.filename, "upload = %+v", upload)
+	require.Equal(t, "archive bytes", string(upload.archive), "upload = %+v", upload)
 }
 
 func TestSkillDownloadCapabilityIsBoundToAuthenticatedMachine(t *testing.T) {
@@ -110,41 +89,13 @@ func TestSkillDownloadCapabilityIsBoundToAuthenticatedMachine(t *testing.T) {
 	machineA := uuid.New()
 	machineB := uuid.New()
 	machineAPublicID, err := publicid.Encode(publicid.KindMachine, machineA)
-	if err != nil {
-		t.Fatalf("encode machine id: %v", err)
-	}
-	token, expiresAt, err := skills.MintDownloadToken(
-		key,
-		"skl_test",
-		"skr_test",
-		machineAPublicID,
-		now,
-	)
-	if err != nil {
-		t.Fatalf("mint token: %v", err)
-	}
+	require.NoError(t, err, "encode machine id")
+	token, expiresAt, err := skills.MintDownloadToken(key, "skl_test", "skr_test", machineAPublicID, now)
+	require.NoError(t, err, "mint token")
 	principal := identitystore.PrincipalRecord{Type: identitystore.PrincipalTypeMachineDaemon, ID: machineA}
-	if err := verifySkillDownloadCapability(
-		key,
-		principal,
-		"skl_test",
-		"skr_test",
-		token,
-		expiresAt,
-		now,
-	); err != nil {
-		t.Fatalf("verify matching machine: %v", err)
-	}
+	require.NoError(t, verifySkillDownloadCapability(key, principal, "skl_test", "skr_test", token, expiresAt,
+		now), "verify matching machine")
 	principal.ID = machineB
-	if err := verifySkillDownloadCapability(
-		key,
-		principal,
-		"skl_test",
-		"skr_test",
-		token,
-		expiresAt,
-		now,
-	); err == nil {
-		t.Fatal("capability minted for another machine was accepted")
-	}
+	require.Error(t, verifySkillDownloadCapability(key, principal, "skl_test", "skr_test", token, expiresAt,
+		now), "capability minted for another machine was accepted")
 }

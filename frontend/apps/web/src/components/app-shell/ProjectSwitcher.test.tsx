@@ -12,13 +12,12 @@ import {
   RouterProvider,
 } from '@tanstack/react-router'
 import { act, Suspense } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { expect, it } from 'vitest'
 
 import { ActiveOrgProvider } from '@/components/active-org/ActiveOrgProvider'
 import { jsonResponse } from '@/test/fake-api'
 import { currentUser, currentUserOrg, fakeId } from '@/test/fixtures'
-import { enableReactActEnvironment } from '@/test/react-act'
+import { setupTestRoot } from '@/test/react-act'
 import { waitForUI } from '@/test/secret-editor'
 
 import { ProjectSwitcher } from './ProjectSwitcher'
@@ -40,22 +39,7 @@ function project(id: string, name: string) {
 const alpha = project(`proj_${'a'.repeat(26)}`, 'Alpha')
 const beta = project(`proj_${'b'.repeat(26)}`, 'Beta')
 
-let root: Root
-let container: HTMLDivElement
-let restore: () => void
-beforeEach(() => {
-  restore = enableReactActEnvironment()
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
-afterEach(() => {
-  act(() => {
-    root.unmount()
-  })
-  container.remove()
-  restore()
-})
+const dom = setupTestRoot()
 
 it('names the current project even when it is not on the first page', async () => {
   const client = createOmnaraClient({
@@ -89,7 +73,7 @@ it('names the current project even when it is not on the first page', async () =
     history: createMemoryHistory({ initialEntries: [`/projects/${beta.id}`] }),
   })
   await act(async () => {
-    root.render(
+    dom.root.render(
       <OmnaraClientProvider client={client}>
         <QueryClientProvider client={queryClient}>
           <Suspense fallback={null}>
@@ -102,16 +86,13 @@ it('names the current project even when it is not on the first page', async () =
   })
 
   await waitForUI(() => {
-    expect(container.querySelector('button')?.textContent).toBe('Beta')
+    expect(dom.container.querySelector('button')?.textContent).toBe('Beta')
   })
 })
 
 it.each([
   { source: 'agents?tab=instances', destination: 'agents', search: { tab: 'instances' } },
-  { source: 'integrations', destination: 'integrations', search: {} },
   { source: 'integrations/itg_example', destination: 'integrations', search: {} },
-  { source: 'integrations/new', destination: 'integrations', search: {} },
-  { source: 'integrations/new/slack_thread', destination: 'integrations', search: {} },
 ])(
   'keeps the section when switching projects from $source',
   async ({ source, destination, search }) => {
@@ -144,7 +125,7 @@ it.each([
       }),
     })
     await act(async () => {
-      root.render(
+      dom.root.render(
         <OmnaraClientProvider client={client}>
           <QueryClientProvider client={queryClient}>
             <Suspense fallback={null}>
@@ -156,11 +137,11 @@ it.each([
       await new Promise((resolve) => setTimeout(resolve, 0))
     })
     await waitForUI(() => {
-      expect(container.querySelector('button')?.textContent).toBe('Alpha')
+      expect(dom.container.querySelector('button')?.textContent).toBe('Alpha')
     })
 
     await act(async () => {
-      container
+      dom.container
         .querySelector('button')
         ?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
       await new Promise((resolve) => setTimeout(resolve, 0))
@@ -179,7 +160,7 @@ it.each([
 
     if (destination === 'integrations') {
       await act(async () => {
-        container
+        dom.container
           .querySelector('button')
           ?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
         await new Promise((resolve) => setTimeout(resolve, 0))

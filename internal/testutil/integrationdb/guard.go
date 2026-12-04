@@ -1,36 +1,50 @@
 package integrationdb
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
-	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const generatedDatabasePrefix = "omnara_test_"
 
+var (
+	errNonLocalTestDatabase    = errors.New("refusing non-local test database URL")
+	errDefaultPortTestDatabase = errors.New("refusing local test database URL without an explicit non-default port")
+)
+
 func validateTestDatabaseURL(databaseURL string) error {
-	parsed, err := url.Parse(databaseURL)
+	if !strings.HasPrefix(databaseURL, "postgres://") {
+		return errNonLocalTestDatabase
+	}
+	cfg, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		return fmt.Errorf("parse local test database URL: %w", err)
 	}
-	user := ""
-	if parsed.User != nil {
-		user = parsed.User.Username()
+	parsed, err := url.Parse(databaseURL)
+	if err != nil {
+		return errNonLocalTestDatabase
 	}
-	host := parsed.Hostname()
-	port := parsed.Port()
-	database := strings.TrimPrefix(parsed.Path, "/")
-	localHost := host == "127.0.0.1" || host == "localhost"
-	if _, err := strconv.Atoi(port); err != nil || port == "5432" {
-		return fmt.Errorf(
-			"refusing local test database URL without an explicit non-default port: %s",
-			redactDatabaseURL(databaseURL),
-		)
+	if parsed.Port() == "" {
+		return errDefaultPortTestDatabase
 	}
-	if parsed.Scheme != "postgres" || !localHost || database != "omnara" || user != "omnara" {
-		return fmt.Errorf("refusing non-local test database URL: %s", redactDatabaseURL(databaseURL))
+	conn := cfg.ConnConfig
+	for _, target := range append([]*pgconn.FallbackConfig{{Host: conn.Host, Port: conn.Port}}, conn.Fallbacks...) {
+		if target.Port == 5432 {
+			return errDefaultPortTestDatabase
+		}
+		if target.Host != "127.0.0.1" && target.Host != "localhost" {
+			return errNonLocalTestDatabase
+		}
+	}
+	if parsed.Hostname() == "" || parsed.User.Username() == "" || strings.TrimPrefix(parsed.Path, "/") == "" ||
+		conn.Database != "omnara" || conn.User != "omnara" {
+		return errNonLocalTestDatabase
 	}
 	return nil
 }
@@ -40,11 +54,4 @@ func AssertTestDatabaseURL(t testing.TB, databaseURL string) {
 	if err := validateTestDatabaseURL(databaseURL); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func redactDatabaseURL(databaseURL string) string {
-	if at := strings.LastIndex(databaseURL, "@"); at >= 0 {
-		return "postgres://<redacted>" + databaseURL[at:]
-	}
-	return databaseURL
 }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/storage/modelstore"
+	"github.com/stretchr/testify/require"
 )
 
 const testHostedAPIToken = "test-hosted-api-token-with-at-least-32-bytes"
@@ -18,7 +19,7 @@ func TestLoadDefaultModelProviderTemplate(t *testing.T) {
 	t.Setenv("OMNARA_HOSTED_API_URL", "https://saas.example.test/private")
 	t.Setenv("OMNARA_HOSTED_API_TOKEN", testHostedAPIToken)
 	path := filepath.Join(t.TempDir(), "default-model-provider.yaml")
-	if err := os.WriteFile(path, []byte(`
+	require.NoError(t, os.WriteFile(path, []byte(`
 provisioner: " openrouter "
 name: "omnara-openrouter"
 credential_secret_name: "omnara-openrouter-key"
@@ -36,18 +37,12 @@ models:
     supported_reasoning_efforts: [low, medium, high]
     input_modalities: [text, image]
     output_modalities: [text]
-`), 0o600); err != nil {
-		t.Fatalf("write default model provider template: %v", err)
-	}
+`), 0o600), "write default model provider template")
 	t.Setenv("OMNARA_DEFAULT_MODEL_PROVIDER_TEMPLATE", path)
 
 	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	if cfg.DefaultModelProvider == nil {
-		t.Fatal("default model provider was not loaded")
-	}
+	require.NoError(t, err, "load config")
+	require.NotNil(t, cfg.DefaultModelProvider, "default model provider was not loaded")
 	template := *cfg.DefaultModelProvider
 	if template.Provisioner != "openrouter" ||
 		template.APIFormat != modelprotocol.APIFormatOpenAIChatCompletions ||
@@ -61,24 +56,17 @@ models:
 		template.IdleTimeoutMS != int(modelstore.DefaultModelProviderIdleTimeoutMS) {
 		t.Fatalf("unexpected template: %+v", template)
 	}
-	if len(template.Models) != 1 || template.Models[0].ProviderModelSlug != "anthropic/claude-sonnet-4.5" {
-		t.Fatalf("unexpected models: %+v", template.Models)
-	}
-	if cfg.HostedAPIURL != "https://saas.example.test/private" ||
-		cfg.HostedAPIToken != testHostedAPIToken {
-		t.Fatalf(
-			"unexpected hosted API config: url=%q token=%q",
-			cfg.HostedAPIURL,
-			cfg.HostedAPIToken,
-		)
-	}
+	require.Len(t, template.Models, 1, "unexpected models")
+	require.Equal(t, "anthropic/claude-sonnet-4.5", template.Models[0].ProviderModelSlug, "unexpected models")
+	require.Equal(t, "https://saas.example.test/private", cfg.HostedAPIURL, "unexpected hosted API config")
+	require.Equal(t, testHostedAPIToken, cfg.HostedAPIToken, "unexpected hosted API config")
 }
 
 func TestLoadDefaultModelProviderTemplateWithPrivateEndpoint(t *testing.T) {
 	t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
 	t.Setenv("OMNARA_PRIVATE_ENDPOINT_CIDRS", "10.0.5.0/24")
 	path := filepath.Join(t.TempDir(), "default-model-provider.yaml")
-	if err := os.WriteFile(path, []byte(`
+	require.NoError(t, os.WriteFile(path, []byte(`
 provisioner: openrouter
 name: private-vllm
 credential_secret_name: private-vllm-key
@@ -89,24 +77,19 @@ models:
     provider_model_slug: local-model
     context_window_tokens: 32000
     max_output_tokens: 4096
-`), 0o600); err != nil {
-		t.Fatalf("write default model provider template: %v", err)
-	}
+`), 0o600), "write default model provider template")
 	t.Setenv("OMNARA_DEFAULT_MODEL_PROVIDER_TEMPLATE", path)
 
 	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	if cfg.DefaultModelProvider == nil || cfg.DefaultModelProvider.BaseURL != "http://10.0.5.21:8000/v1" {
-		t.Fatalf("default model provider = %+v, want the private base URL", cfg.DefaultModelProvider)
-	}
+	require.NoError(t, err, "load config")
+	require.NotNil(t, cfg.DefaultModelProvider, "default model provider")
+	require.Equal(t, "http://10.0.5.21:8000/v1", cfg.DefaultModelProvider.BaseURL, "default model provider")
 }
 
 func TestDefaultModelProviderTemplateRequiresCredentialService(t *testing.T) {
 	t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
 	path := filepath.Join(t.TempDir(), "default-model-provider.yaml")
-	if err := os.WriteFile(path, []byte(`
+	require.NoError(t, os.WriteFile(path, []byte(`
 provisioner: openrouter
 name: omnara-openrouter
 credential_secret_name: omnara-openrouter-key
@@ -117,15 +100,11 @@ models:
   - name: glm-4.6
     provider_model_slug: z-ai/glm-4.6
     context_window_tokens: 128000
-`), 0o600); err != nil {
-		t.Fatalf("write default model provider template: %v", err)
-	}
+`), 0o600), "write default model provider template")
 	t.Setenv("OMNARA_DEFAULT_MODEL_PROVIDER_TEMPLATE", path)
 
 	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
+	require.NoError(t, err, "load config")
 	for name, validate := range map[string]func() error{
 		"API":         cfg.ValidateAPI,
 		"maintenance": cfg.ValidateMaintenance,
@@ -134,15 +113,10 @@ models:
 			t.Fatalf("Validate%s error = %v, want missing hosted API URL", name, err)
 		}
 	}
-	if cfg.DefaultModelProvider == nil ||
-		len(cfg.DefaultModelProvider.Models) != 1 ||
-		cfg.DefaultModelProvider.Models[0].MaxOutputTokens != nil ||
-		cfg.DefaultModelProvider.Models[0].DefaultMaxOutputTokens != nil {
-		t.Fatalf(
-			"default model output limits = %+v, want unknown capacity and no allowance",
-			cfg.DefaultModelProvider,
-		)
-	}
+	require.NotNil(t, cfg.DefaultModelProvider, "default model output limits")
+	require.Len(t, cfg.DefaultModelProvider.Models, 1, "default model output limits")
+	require.Nil(t, cfg.DefaultModelProvider.Models[0].MaxOutputTokens, "default model output limits")
+	require.Nil(t, cfg.DefaultModelProvider.Models[0].DefaultMaxOutputTokens, "default model output limits")
 }
 
 func TestHostedCredentialServiceRequiresDefaultModelProviderTemplate(t *testing.T) {
@@ -151,17 +125,14 @@ func TestHostedCredentialServiceRequiresDefaultModelProviderTemplate(t *testing.
 	t.Setenv("OMNARA_HOSTED_API_TOKEN", testHostedAPIToken)
 
 	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
+	require.NoError(t, err, "load config")
 	for name, validate := range map[string]func() error{
 		"API":         cfg.ValidateAPI,
 		"maintenance": cfg.ValidateMaintenance,
 	} {
-		if err := validate(); err == nil ||
-			!strings.Contains(err.Error(), "OMNARA_DEFAULT_MODEL_PROVIDER_TEMPLATE") {
-			t.Fatalf("Validate%s error = %v, want missing default model provider template", name, err)
-		}
+		err := validate()
+		require.Error(t, err, "Validate%s", name)
+		require.Contains(t, err.Error(), "OMNARA_DEFAULT_MODEL_PROVIDER_TEMPLATE", "Validate%s", name)
 	}
 }
 
@@ -285,9 +256,8 @@ models:
 			t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
 			t.Setenv("OMNARA_DEFAULT_MODEL_PROVIDER_TEMPLATE", path)
 			_, err := Load()
-			if err == nil || !strings.Contains(err.Error(), tt.want) {
-				t.Fatalf("Load error = %v, want %q", err, tt.want)
-			}
+			require.Error(t, err, "Load error")
+			require.Contains(t, err.Error(), tt.want, "Load error")
 		})
 	}
 }
@@ -310,9 +280,7 @@ models:
 	t.Setenv("OMNARA_HOSTED_API_URL", "https://saas.example.test")
 
 	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
+	require.NoError(t, err, "load config")
 	for name, validate := range map[string]func() error{
 		"API":         cfg.ValidateAPI,
 		"maintenance": cfg.ValidateMaintenance,
@@ -358,25 +326,20 @@ models:
 	t.Setenv("OMNARA_HOSTED_API_URL", "https://saas.example.test")
 	t.Setenv("OMNARA_HOSTED_API_TOKEN", testHostedAPIToken)
 	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
+	require.NoError(t, err, "Load")
 	for name, validate := range map[string]func() error{
 		"API":         cfg.ValidateAPI,
 		"maintenance": cfg.ValidateMaintenance,
 	} {
-		if err := validate(); err == nil ||
-			!strings.Contains(err.Error(), "hosted credential request exceeds size limit") {
-			t.Fatalf("Validate%s error = %v, want hosted request size limit", name, err)
-		}
+		err := validate()
+		require.Error(t, err, "Validate%s", name)
+		require.Contains(t, err.Error(), "hosted credential request exceeds size limit", "Validate%s", name)
 	}
 }
 
 func writeDefaultModelProviderTemplateTestFile(t *testing.T, body string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "default-model-provider.yaml")
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatalf("write default model provider template: %v", err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte(body), 0o600), "write default model provider template")
 	return path
 }

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/stretchr/testify/require"
 )
 
 func TestModelToolResultContentPartsAlwaysLeadWithOutcome(t *testing.T) {
@@ -15,13 +16,9 @@ func TestModelToolResultContentPartsAlwaysLeadWithOutcome(t *testing.T) {
 		executionstore.ToolResultOutcomeCanceled,
 	} {
 		t.Run(string(outcome), func(t *testing.T) {
-			parts, err := modelToolResultContentParts(
-				outcome,
-				json.RawMessage(`[{"type":"text","text":"domain result"}]`),
-			)
-			if err != nil {
-				t.Fatalf("project tool result: %v", err)
-			}
+			parts, err := modelToolResultContentParts(outcome,
+				json.RawMessage(`[{"type":"text","text":"domain result"}]`))
+			require.NoError(t, err, "project tool result")
 			var projected []struct {
 				Type  string `json:"type"`
 				Text  string `json:"text"`
@@ -29,35 +26,24 @@ func TestModelToolResultContentPartsAlwaysLeadWithOutcome(t *testing.T) {
 					Outcome executionstore.ToolResultOutcome `json:"outcome"`
 				} `json:"value"`
 			}
-			if err := json.Unmarshal(parts, &projected); err != nil {
-				t.Fatalf("decode projected parts: %v", err)
-			}
-			if len(projected) != 2 ||
-				projected[0].Type != "structured_data" ||
-				projected[0].Value.Outcome != outcome ||
-				projected[1].Type != "text" ||
-				projected[1].Text != "domain result" {
-				t.Fatalf("projected parts = %s", parts)
-			}
+			require.NoError(t, json.Unmarshal(parts, &projected), "decode projected parts")
+			require.Len(t, projected, 2, "projected parts = %s", parts)
+			require.Equal(t, "structured_data", projected[0].Type, "projected parts = %s", parts)
+			require.Equal(t, outcome, projected[0].Value.Outcome, "projected parts = %s", parts)
+			require.Equal(t, "text", projected[1].Type, "projected parts = %s", parts)
+			require.Equal(t, "domain result", projected[1].Text, "projected parts = %s", parts)
 		})
 	}
 }
 
 func TestModelToolResultContentPartsRejectsMissingOutcome(t *testing.T) {
-	if _, err := modelToolResultContentParts("", json.RawMessage(`[]`)); err == nil {
-		t.Fatal("missing terminal outcome was accepted")
-	}
+	_, err := modelToolResultContentParts("", json.RawMessage(`[]`))
+	require.Error(t, err, "missing terminal outcome was accepted")
 }
 
 func TestModelToolResultContentPartsNeedsNoDomainContent(t *testing.T) {
-	parts, err := modelToolResultContentParts(
-		executionstore.ToolResultOutcomeDenied,
-		json.RawMessage(`[]`),
-	)
-	if err != nil {
-		t.Fatalf("project outcome-only tool result: %v", err)
-	}
-	if string(parts) != `[{"type":"structured_data","value":{"outcome":"denied"}}]` {
-		t.Fatalf("outcome-only parts = %s", parts)
-	}
+	parts, err := modelToolResultContentParts(executionstore.ToolResultOutcomeDenied, json.RawMessage(`[]`))
+	require.NoError(t, err, "project outcome-only tool result")
+	require.Equal(t, `[{"type":"structured_data","value":{"outcome":"denied"}}]`, string(parts), "outcome-only parts = %s",
+		parts)
 }

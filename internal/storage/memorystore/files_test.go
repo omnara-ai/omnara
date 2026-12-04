@@ -9,17 +9,14 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/internal/memoryops"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/testutil/testfs"
+	"github.com/stretchr/testify/require"
 )
 
 func TestFileReadError(t *testing.T) {
 	dir := testfs.TempDir(t)
-	if err := os.WriteFile(filepath.Join(dir, "file"), []byte("content"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "file"), []byte("content"), 0600))
 	root, err := os.OpenRoot(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer func() { _ = root.Close() }()
 	for _, test := range []struct {
 		path          string

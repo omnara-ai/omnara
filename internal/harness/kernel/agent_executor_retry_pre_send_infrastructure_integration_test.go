@@ -12,21 +12,17 @@ import (
 	"github.com/omnara-ai/omnara/internal/harness/tools"
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/stretchr/testify/require"
 )
 
 func TestAgentExecutorStopsNinthConsecutivePreSendFailure(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	now := fixture.Now
 	agentID, userID := fixture.createAgent(t, ctx, "openai/pre-send-exhaustion-model", now)
-	turn := fixture.admitContentInputTurn(
-		t,
-		ctx,
-		agentID,
-		userID,
-		"exercise pre-send exhaustion",
-		now.Add(time.Millisecond),
-	)
+	turn := fixture.admitContentInputTurn(t, ctx, agentID, userID, "exercise pre-send exhaustion",
+		now.Add(time.Millisecond))
 	openingEventSequence := turn.OpeningEventSequence
 	currentNow := now.Add(2 * time.Millisecond)
 	executor := AgentExecutor{
@@ -44,54 +40,31 @@ func TestAgentExecutorStopsNinthConsecutivePreSendFailure(t *testing.T) {
 	var operationFrontier int64
 	maxAttempts := executionpolicy.MaxModelCallRetriesPerOperation + 1
 	for attemptNumber := 1; attemptNumber <= maxAttempts; attemptNumber++ {
-		if err := executor.ExecuteModelWork(ctx, turn); err != nil {
-			t.Fatalf("execute pre-send attempt %d: %v", attemptNumber, err)
-		}
+		require.NoError(t, executor.ExecuteModelWork(ctx, turn), "execute pre-send attempt %d", attemptNumber)
 		if attemptNumber == maxAttempts {
 			break
 		}
-		if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-			ctx,
-			kernelTestProjectID,
-			agentID,
-			turn.RuntimeLockID,
-		); err != nil {
-			t.Fatalf("release runtime after pre-send attempt %d: %v", attemptNumber, err)
-		}
+		require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, kernelTestProjectID, agentID,
+			turn.RuntimeLockID), "release runtime after pre-send attempt %d", attemptNumber)
 		currentNow = currentNow.Add(time.Minute)
-		claim, found, err := fixture.Store.Execution().ClaimNextAgentWork(
-			ctx,
-			kernelTestClaimInput(currentNow),
-		)
+		claim, found, err := fixture.Store.Execution().ClaimNextAgentWork(ctx, kernelTestClaimInput(currentNow))
 		if err != nil {
 			t.Fatalf("claim pre-send attempt %d: %v", attemptNumber+1, err)
 		}
 		if !found || claim.Kind != executionstore.AgentWorkModel || claim.Model.ModelCallContextID == uuid.Nil {
 			t.Fatalf("pre-send attempt %d claim = %+v found=%v", attemptNumber+1, claim, found)
 		}
-		predecessor, predecessorFound, loadErr := fixture.Store.Execution().GetModelCallContext(
-			ctx,
-			kernelTestProjectID,
-			agentID,
-			claim.Model.ModelCallContextID,
-		)
+		predecessor, predecessorFound, loadErr := fixture.Store.Execution().GetModelCallContext(ctx,
+			kernelTestProjectID, agentID, claim.Model.ModelCallContextID)
 		if loadErr != nil || !predecessorFound {
-			t.Fatalf(
-				"load pre-send attempt %d predecessor: found=%v err=%v",
-				attemptNumber+1,
-				predecessorFound,
-				loadErr,
-			)
+			t.Fatalf("load pre-send attempt %d predecessor: found=%v err=%v", attemptNumber+1, predecessorFound,
+				loadErr)
 		}
 		if operationFrontier == 0 {
 			operationFrontier = predecessor.InputEventSequence
 		} else if predecessor.InputEventSequence != operationFrontier {
-			t.Fatalf(
-				"pre-send attempt %d frontier = %d, want %d",
-				attemptNumber+1,
-				predecessor.InputEventSequence,
-				operationFrontier,
-			)
+			t.Fatalf("pre-send attempt %d frontier = %d, want %d", attemptNumber+1, predecessor.InputEventSequence,
+				operationFrontier)
 		}
 		turn = modelWorkExecutionFromClaimForKernelTest(claim, currentNow)
 	}
@@ -107,7 +80,7 @@ func TestAgentExecutorStopsNinthConsecutivePreSendFailure(t *testing.T) {
 		terminalCode         string
 		terminalRetries      int
 	)
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT coalesce(max(context.state) FILTER (
          WHERE context.state = 'failed' AND context.recovery_kind IS NULL
        ), ''),
@@ -135,38 +108,19 @@ WHERE context.project_id = $1
   AND context.agent_id = $2
   AND context.operation_kind = 'normal'
   AND context.input_event_sequence = $3
-`, kernelTestProjectID, agentID, openingEventSequence).Scan(
-		&terminalContextState,
-		&operationFrontiers,
-		&attempts,
-		&retryingAttempts,
-		&stoppedAttempts,
-		&outputs,
-		&stopReason,
-		&terminalCode,
-		&terminalRetries,
-	); err != nil {
-		t.Fatalf("load exhausted pre-send outcome: %v", err)
-	}
-	if terminalContextState != executionstore.ModelCallContextFailed || operationFrontiers != 1 ||
-		attempts != maxAttempts ||
-		retryingAttempts != executionpolicy.MaxModelCallRetriesPerOperation ||
-		stoppedAttempts != 1 || outputs != 1 ||
-		stopReason != "error" ||
-		terminalCode != "resolver_temporarily_unavailable" || terminalRetries != 0 {
-		t.Fatalf(
-			"pre-send terminal outcome = state %s frontiers=%d attempts=%d retry=%d stop=%d outputs=%d stop_reason=%q code=%q terminal_retries=%d",
-			terminalContextState,
-			operationFrontiers,
-			attempts,
-			retryingAttempts,
-			stoppedAttempts,
-			outputs,
-			stopReason,
-			terminalCode,
-			terminalRetries,
-		)
-	}
+`, kernelTestProjectID, agentID, openingEventSequence).Scan(&terminalContextState, &operationFrontiers, &attempts,
+		&retryingAttempts, &stoppedAttempts, &outputs, &stopReason, &terminalCode,
+		&terminalRetries), "load exhausted pre-send outcome")
+	require.Equal(t, executionstore.ModelCallContextFailed, terminalContextState, "pre-send terminal outcome")
+	require.Equal(t, 1, operationFrontiers, "pre-send terminal outcome")
+	require.Equal(t, maxAttempts, attempts, "pre-send terminal outcome")
+	require.Equal(t, executionpolicy.MaxModelCallRetriesPerOperation, retryingAttempts,
+		"pre-send terminal outcome")
+	require.Equal(t, 1, stoppedAttempts, "pre-send terminal outcome")
+	require.Equal(t, 1, outputs, "pre-send terminal outcome")
+	require.Equal(t, "error", stopReason, "pre-send terminal outcome")
+	require.Equal(t, "resolver_temporarily_unavailable", terminalCode, "pre-send terminal outcome")
+	require.Equal(t, 0, terminalRetries, "pre-send terminal outcome")
 	var wakeups int
 	if err := fixture.Pool.QueryRow(
 		ctx,
@@ -176,7 +130,5 @@ WHERE context.project_id = $1
 	).Scan(&wakeups); err != nil {
 		t.Fatalf("count wakeups after pre-send exhaustion: %v", err)
 	}
-	if wakeups != 0 {
-		t.Fatalf("wakeups after pre-send exhaustion = %d, want 0", wakeups)
-	}
+	require.Equal(t, 0, wakeups, "wakeups after pre-send exhaustion")
 }

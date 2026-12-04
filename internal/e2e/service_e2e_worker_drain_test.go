@@ -12,9 +12,11 @@ import (
 	"time"
 
 	"github.com/omnara-ai/omnara/internal/publicid"
+	"github.com/stretchr/testify/require"
 )
 
 func TestServiceE2EWorkerDrainCompletesInFlightModelCall(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, "worker-drain-completes-model-call")
@@ -36,12 +38,10 @@ func TestServiceE2EWorkerDrainCompletesInFlightModelCall(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(
-			`{"id":"resp_worker_drain","status":"completed","output":[` +
-				`{"id":"msg_worker_drain","type":"message","content":[` +
-				`{"type":"output_text","text":"` + drainedText + `"}]}],` +
-				`"usage":{"input_tokens":8,"output_tokens":6}}`,
-		))
+		_, _ = w.Write([]byte(`{"id":"resp_worker_drain","status":"completed","output":[` +
+			`{"id":"msg_worker_drain","type":"message","content":[` +
+			`{"type":"output_text","text":"` + drainedText + `"}]}],` +
+			`"usage":{"input_tokens":8,"output_tokens":6}}`))
 	}))
 	defer openai.Close()
 	defer release()
@@ -62,9 +62,7 @@ func TestServiceE2EWorkerDrainCompletesInFlightModelCall(t *testing.T) {
 		t.Fatalf("provider request did not start: %v", ctx.Err())
 	}
 
-	if err := signalServiceProcess(worker.cmd, syscall.SIGTERM); err != nil {
-		t.Fatalf("signal worker: %v", err)
-	}
+	require.NoError(t, signalServiceProcess(worker.cmd, syscall.SIGTERM), "signal worker")
 	waitForServiceE2ECondition(t, ctx, func() (bool, string) {
 		response, err := http.Get(env.workerURL + "/healthz")
 		if err != nil {
@@ -105,10 +103,8 @@ SELECT (SELECT count(*)
 `, projectUUID, agentUUID, drainedText).Scan(&outputs, &succeededContexts, &contexts, &locks); err != nil {
 		t.Fatalf("read drained model call: %v", err)
 	}
-	if outputs != 1 || succeededContexts != 1 || contexts != 1 || locks != 0 {
-		t.Fatalf(
-			"outputs/succeeded contexts/contexts/runtime locks = %d/%d/%d/%d, want 1/1/1/0",
-			outputs, succeededContexts, contexts, locks,
-		)
-	}
+	require.Equal(t, 1, outputs, "outputs/succeeded contexts/contexts/runtime locks")
+	require.Equal(t, 1, succeededContexts, "outputs/succeeded contexts/contexts/runtime locks")
+	require.Equal(t, 1, contexts, "outputs/succeeded contexts/contexts/runtime locks")
+	require.Equal(t, 0, locks, "outputs/succeeded contexts/contexts/runtime locks")
 }

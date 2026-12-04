@@ -7,26 +7,16 @@ import (
 	"time"
 
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/testutil"
 )
 
 const testStartupScriptEnvVar = "OMNARA_STARTUP_SCRIPT_PAYLOAD"
 
-func mustRawJSON(t *testing.T, value any) json.RawMessage {
-	t.Helper()
-	raw, err := json.Marshal(value)
-	if err != nil {
-		t.Fatalf("marshal json: %v", err)
-	}
-	return raw
-}
-
 func testOptions(t *testing.T, snapshot, startupScript string) map[string]json.RawMessage {
 	t.Helper()
-	options := map[string]json.RawMessage{
-		"startup_script": mustRawJSON(t, startupScript),
-	}
+	options := map[string]json.RawMessage{"startup_script": testutil.MustRawJSON(t, startupScript)}
 	if snapshot != "" {
-		options["snapshot"] = mustRawJSON(t, snapshot)
+		options["snapshot"] = testutil.MustRawJSON(t, snapshot)
 	}
 	return options
 }
@@ -34,7 +24,7 @@ func testOptions(t *testing.T, snapshot, startupScript string) map[string]json.R
 func testSleepOptions(t *testing.T, sleepAfterMS int) map[string]json.RawMessage {
 	t.Helper()
 	options := testOptions(t, "", "")
-	options["sleep_after_ms"] = mustRawJSON(t, sleepAfterMS)
+	options["sleep_after_ms"] = testutil.MustRawJSON(t, sleepAfterMS)
 	return options
 }
 
@@ -82,10 +72,7 @@ func boxdPolicyForTest(
 }
 
 func newTestProvider(api apiClient) *provider {
-	return &provider{
-		api:          api,
-		omnaraAPIURL: "https://api.omnara.test/v1",
-	}
+	return &provider{api: api, omnaraAPIURL: "https://api.omnara.test/v1"}
 }
 
 type fakeAPI struct {

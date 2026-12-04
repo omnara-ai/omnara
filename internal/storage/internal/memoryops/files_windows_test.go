@@ -91,10 +91,7 @@ func TestWindowsMemoryNamesAndAliases(t *testing.T) {
 	if directoryAlias == "long-directory-name" || fileAlias == "long-memory-file-name.txt" {
 		t.Skip("8.3 alias generation is disabled on the test volume")
 	}
-	for _, name := range []string{
-		"long-directory-name/" + fileAlias,
-		directoryAlias + "/long-memory-file-name.txt",
-	} {
+	for _, name := range []string{"long-directory-name/" + fileAlias, directoryAlias + "/long-memory-file-name.txt"} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := Read(root, name); !errors.Is(err, storeerr.ErrInvalidRequest) {
 				t.Fatalf("alias read: %v", err)

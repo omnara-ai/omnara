@@ -57,10 +57,7 @@ func TestDiscordHTTPCredentialReplacementCannotChangeIdentity(t *testing.T) {
 	require.JSONEq(t, string(f.integration.ProviderIdentity), string(current.ProviderIdentity))
 	require.JSONEq(t, string(f.integration.ProviderMetadata), string(current.ProviderMetadata))
 	f.body["provider_account_ref"] = "999"
-	f.update(
-		t,
-		http.StatusBadRequest,
-	)
+	f.update(t, http.StatusBadRequest)
 	require.Equal(t, "222", f.current(t).ProviderAccountRef)
 }
 
@@ -99,26 +96,21 @@ func TestDiscordHTTPSetupRejectsUnverifiedIdentity(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			provider := httptest.NewServer(
-				http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					assert.Equal(t, "Bot private-discord-token", r.Header.Get("Authorization"))
-					w.WriteHeader(tc.status)
-					if tc.status != http.StatusOK {
-						fmt.Fprint(w, `{"message":"private-discord-token","retry_after":60}`)
-					} else if r.URL.Path == "/api/v10/users/@me" {
-						fmt.Fprintf(w, `{"id":%q,"bot":%t}`, tc.bot, tc.botAccount)
-					} else {
-						fmt.Fprintf(w, `{"id":%q}`, tc.integration)
-					}
-				}),
-			)
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "Bot private-discord-token", r.Header.Get("Authorization"))
+				w.WriteHeader(tc.status)
+				if tc.status != http.StatusOK {
+					fmt.Fprint(w, `{"message":"private-discord-token","retry_after":60}`)
+				} else if r.URL.Path == "/api/v10/users/@me" {
+					fmt.Fprintf(w, `{"id":%q,"bot":%t}`, tc.bot, tc.botAccount)
+				} else {
+					fmt.Fprintf(w, `{"id":%q}`, tc.integration)
+				}
+			}))
 			t.Cleanup(provider.Close)
-			handler := newIntegrationServer(
-				openIntegrationDB(t, t.Context()),
-				WithDiscordClientConfig(discord.Config{
-					APIURL: provider.URL + "/api/v10", HTTPClient: provider.Client(),
-				}),
-			)
+			handler := newIntegrationServer(openIntegrationDB(t, t.Context()), WithDiscordClientConfig(discord.Config{
+				APIURL: provider.URL + "/api/v10", HTTPClient: provider.Client(),
+			}))
 			project := bootstrapPublicHTTPProject(t, handler, "discord-invalid-identity")
 			secretID := createIntegrationSetupHTTPSecret(t, handler, project, "discord-credentials",
 				map[string]any{"kind": "generic", "value": "private-discord-token"})
@@ -208,16 +200,8 @@ func configureDiscordHTTPIntegration(
 ) integrationstore.IntegrationRecord {
 	t.Helper()
 	integration := createSetupHTTPIntegration(t, handler, project, "discord", integrationdefinition.DiscordThread)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		integrationSetupPath(t, project, integration),
-		integrationHTTPJSON(t, body),
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPost, integrationSetupPath(t, project, integration),
+		integrationHTTPJSON(t, body), "", http.StatusOK, authHeaders(project.AdminToken))
 	integration, err := project.Store.Integrations().
 		GetIntegration(t.Context(), project.ProjectUUID, integration.ID)
 	require.NoError(t, err)

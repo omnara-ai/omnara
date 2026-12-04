@@ -12,14 +12,6 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 )
 
-func (s *Store) EnsureUserPrincipalStillActiveTx(
-	ctx context.Context,
-	tx dbsqlc.DBTX,
-	principal PrincipalRecord,
-) error {
-	return ensureUserPrincipalStillActive(ctx, dbsqlc.New(tx), principal)
-}
-
 func ensureUserPrincipalStillActive(
 	ctx context.Context,
 	q *dbsqlc.Queries,

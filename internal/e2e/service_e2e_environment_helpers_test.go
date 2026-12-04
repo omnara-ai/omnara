@@ -4,23 +4,24 @@ package e2e
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/omnara-ai/omnara/internal/storage"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
-	"github.com/omnara-ai/omnara/internal/testutil/integrationlock"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationredis"
 	"github.com/omnara-ai/omnara/internal/testutil/testfs"
+	"github.com/stretchr/testify/require"
 )
 
 type serviceE2EEnvironment struct {
@@ -38,9 +39,7 @@ type serviceE2EEnvironment struct {
 	maintenanceURL        string
 	maintenanceListenAddr string
 	containerAPIURL       string
-	baseDatabaseURL       string
 	databaseURL           string
-	databaseSchema        string
 	redisURL              string
 	secretEncryptionKey   string
 	db                    *pgxpool.Pool
@@ -54,6 +53,13 @@ func newDaemonOnlyServiceE2EEnvironment(t *testing.T, ctx context.Context, seed 
 	return newServiceE2EEnvironmentWithOptions(t, ctx, seed, false)
 }
 
+var serviceE2ETemplate struct {
+	once    sync.Once
+	baseURL string
+	name    string
+	err     error
+}
+
 func newServiceE2EEnvironmentWithOptions(
 	t *testing.T,
 	ctx context.Context,
@@ -64,11 +70,8 @@ func newServiceE2EEnvironmentWithOptions(
 	if requireDocker && runtime.GOOS == "windows" {
 		t.Skip("Linux machine-daemon containers are outside the native Windows control-plane suite")
 	}
-	integrationlock.Acquire(t)
 	repoRoot, err := filepath.Abs("../..")
-	if err != nil {
-		t.Fatalf("resolve repo root: %v", err)
-	}
+	require.NoError(t, err, "resolve repo root")
 	uniqueSeed := fmt.Sprintf("%s-%d", seed, time.Now().UnixNano())
 	tempBase := "/tmp"
 	if runtime.GOOS == "windows" {
@@ -76,9 +79,7 @@ func newServiceE2EEnvironmentWithOptions(
 	}
 	//nolint:usetesting // t.TempDir cleanup fails on Docker's root-owned files.
 	root, err := os.MkdirTemp(tempBase, "omnara-service-e2e-"+uniqueSeed+"-")
-	if err != nil {
-		t.Fatalf("create service e2e root: %v", err)
-	}
+	require.NoError(t, err, "create service e2e root")
 	t.Cleanup(func() { _ = os.RemoveAll(root) })
 	testfs.Prepare(t, root)
 	if requireDocker {
@@ -100,36 +101,13 @@ func newServiceE2EEnvironmentWithOptions(
 	}
 	redisURL := integrationredis.URL(t)
 	integrationdb.AssertTestDatabaseURL(t, databaseURL)
-	schema := serviceE2ESchemaName(uniqueSeed)
-	adminDB, err := storage.Open(ctx, databaseURL)
-	if err != nil {
-		t.Fatalf("open integration db: %v", err)
-	}
-	if _, err := adminDB.Exec(ctx, `DROP SCHEMA IF EXISTS `+schema+` CASCADE; CREATE SCHEMA `+schema+`;`); err != nil {
-		adminDB.Close()
-		t.Fatalf("reset integration schema: %v", err)
-	}
-	var extensionSchema string
-	if err := adminDB.QueryRow(ctx, `
-SELECT coalesce((
-    SELECT namespace.nspname
-    FROM pg_extension extension
-    JOIN pg_namespace namespace ON namespace.oid = extension.extnamespace
-    WHERE extension.extname = 'pg_trgm'
-), '')`).Scan(&extensionSchema); err != nil {
-		adminDB.Close()
-		t.Fatalf("load integration extension schema: %v", err)
-	}
-	adminDB.Close()
-	searchPath := schema
-	if extensionSchema != "" && extensionSchema != schema {
-		searchPath += "," + extensionSchema
-	}
-	schemaDatabaseURL := databaseURLWithSearchPath(t, databaseURL, searchPath)
-	db, err := storage.Open(ctx, schemaDatabaseURL)
-	if err != nil {
-		t.Fatalf("open schema integration db: %v", err)
-	}
+	template := serviceE2ETemplateDatabase(t, repoRoot, databaseURL)
+	databaseName := integrationdb.CreateDatabaseFromTemplate(t, ctx, databaseURL, template)
+	testDatabaseURL, err := databaseURLWithName(databaseURL, databaseName)
+	require.NoError(t, err, "build service e2e database URL")
+	db, err := storage.Open(ctx, testDatabaseURL)
+	require.NoError(t, err, "open service e2e database")
+	t.Cleanup(db.Close)
 	ports := freePorts(t, 3)
 	apiPort := ports[0]
 	apiMetricsPort := ports[1]
@@ -149,49 +127,89 @@ SELECT coalesce((
 		maintenanceURL:        "http://127.0.0.1:" + maintenancePort,
 		maintenanceListenAddr: "0.0.0.0:" + maintenancePort,
 		containerAPIURL:       containerAPIURL,
-		baseDatabaseURL:       databaseURL,
-		databaseURL:           schemaDatabaseURL,
-		databaseSchema:        schema,
+		databaseURL:           testDatabaseURL,
 		redisURL:              redisURL,
 		secretEncryptionKey:   "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
 		db:                    db,
 	}
-	t.Cleanup(env.cleanup)
-	env.runMigrations(t, ctx)
 	return env
 }
 
-func (e *serviceE2EEnvironment) cleanup() {
-	if e.db != nil {
-		e.db.Close()
+func dropServiceE2ERunDatabases() error {
+	if serviceE2ETemplate.baseURL == "" {
+		return nil
 	}
-	if e.baseDatabaseURL != "" && e.databaseSchema != "" {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if db, err := storage.Open(ctx, e.baseDatabaseURL); err == nil {
-			_, _ = db.Exec(ctx, `DROP SCHEMA IF EXISTS `+e.databaseSchema+` CASCADE;`)
-			db.Close()
-		}
-	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return integrationdb.DropRunDatabases(ctx, serviceE2ETemplate.baseURL)
 }
 
-func serviceE2ESchemaName(seed string) string {
-	re := regexp.MustCompile(`[^a-zA-Z0-9_]`)
-	name := strings.ToLower(re.ReplaceAllString(seed, "_"))
-	if len(name) > 48 {
-		name = name[:48]
-	}
-	return "e2e_" + name
-}
-
-func databaseURLWithSearchPath(t *testing.T, databaseURL, schema string) string {
+func serviceE2ETemplateDatabase(t *testing.T, repoRoot, baseURL string) string {
 	t.Helper()
+	serviceE2ETemplate.once.Do(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		serviceE2ETemplate.baseURL = baseURL
+		name, err := integrationdb.CreateDatabase(ctx, baseURL)
+		if err != nil {
+			serviceE2ETemplate.err = fmt.Errorf("create template database: %w", err)
+			return
+		}
+		serviceE2ETemplate.name = name
+		templateURL, err := databaseURLWithName(baseURL, name)
+		if err != nil {
+			serviceE2ETemplate.err = err
+			return
+		}
+		migratePath, err := buildServiceE2EBinary(ctx, repoRoot, "migrate", "./cmd/migrate", nil)
+		if err != nil {
+			serviceE2ETemplate.err = fmt.Errorf("build migrate: %w", err)
+			return
+		}
+		cmd := exec.CommandContext(ctx, migratePath)
+		cmd.Dir = repoRoot
+		cmd.Env = serviceProcessEnv("OMNARA_DATABASE_URL="+templateURL,
+			"OMNARA_MIGRATIONS_DIR="+filepath.Join(repoRoot, "migrations"))
+		if output, err := cmd.CombinedOutput(); err != nil {
+			serviceE2ETemplate.err = fmt.Errorf("run migrations: %w: %s", err, output)
+		}
+	})
+	require.NoError(t, serviceE2ETemplate.err, "prepare service e2e template database")
+	return serviceE2ETemplate.name
+}
+
+func TestDatabaseURLWithName(t *testing.T) {
+	got, err := databaseURLWithName(
+		"postgres://omnara:omnara@127.0.0.1:55432/omnara? db%6Eame=omnara&options=-c%20a%3Db+c&sslmode=disable", "clone")
+	require.NoError(t, err, "rename database")
+	require.Equal(t, "postgres://omnara:omnara@127.0.0.1:55432/clone?options=-c%20a%3Db+c&sslmode=disable", got,
+		"renamed URL")
+	_, err = databaseURLWithName("postgres://omnara:omnara@127.0.0.1:55432/omnara?application_name=x#&dbname=omnara",
+		"clone")
+	require.Error(t, err, "fragment dbname override")
+}
+
+func databaseURLWithName(databaseURL, name string) (string, error) {
 	parsed, err := url.Parse(databaseURL)
 	if err != nil {
-		t.Fatalf("parse database URL: %v", err)
+		return "", fmt.Errorf("parse database URL: %w", err)
 	}
-	query := parsed.Query()
-	query.Set("search_path", schema)
-	parsed.RawQuery = query.Encode()
-	return parsed.String()
+	parsed.Path = "/" + name
+	var query []string
+	for pair := range strings.SplitSeq(parsed.RawQuery, "&") {
+		rawKey, _, _ := strings.Cut(pair, "=")
+		if key, err := url.PathUnescape(strings.Trim(rawKey, " ")); err != nil || (key != "dbname" && key != "database") {
+			query = append(query, pair)
+		}
+	}
+	parsed.RawQuery = strings.Join(query, "&")
+	namedURL := parsed.String()
+	cfg, err := pgxpool.ParseConfig(namedURL)
+	if err != nil {
+		return "", fmt.Errorf("parse database URL: %w", err)
+	}
+	if cfg.ConnConfig.Database != name {
+		return "", errors.New("database URL must not override the database name")
+	}
+	return namedURL, nil
 }

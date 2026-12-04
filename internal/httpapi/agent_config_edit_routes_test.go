@@ -38,7 +38,6 @@ func TestEditAgentConfigTargetReportsPanicsPerTarget(t *testing.T) {
 	require.NoError(t, err)
 	agentID, err := publicID(publicid.KindAgent, id)
 	require.NoError(t, err)
-	require.Equal(t,
-		[]any{agentID, openapi.AgentConfigEditResultStatusFailed, openapi.ErrorCodeInternalError},
+	require.Equal(t, []any{agentID, openapi.AgentConfigEditResultStatusFailed, openapi.ErrorCodeInternalError},
 		[]any{target.AgentId, result.Status, *result.Code})
 }

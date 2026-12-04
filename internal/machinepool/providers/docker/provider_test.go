@@ -19,15 +19,8 @@ func provision(
 	installationID, machineID uuid.UUID,
 ) (providers.ProvisionMachineResult, error) {
 	t.Helper()
-	return newTestProvider(api).ProvisionMachine(
-		context.Background(),
-		installationID,
-		machineID,
-		testMachineProvisioning(t, testImage, 2, 4096),
-		"machine-token",
-		map[string]string{"APP_ENV": "test"},
-		true,
-	)
+	return newTestProvider(api).ProvisionMachine(context.Background(), installationID, machineID,
+		testMachineProvisioning(t, testImage, 2, 4096), "machine-token", map[string]string{"APP_ENV": "test"}, true)
 }
 
 func TestDockerProvisionStartsHardenedContainerOnItsOwnNetwork(t *testing.T) {
@@ -173,9 +166,8 @@ func TestDockerProvisionRefusesResourcesOwnedByAnotherMachine(t *testing.T) {
 	_, err = provision(t, api, installationID, machineID)
 	require.ErrorIs(t, err, errNotThisMachine)
 	require.Empty(t, api.containerCreates)
-	require.ErrorIs(t, newTestProvider(api).DeleteMachine(
-		context.Background(), installationID, machineID, testMachineProvisioning(t, testImage, 2, 4096), name,
-	), errNotThisMachine)
+	require.ErrorIs(t, newTestProvider(api).DeleteMachine(context.Background(), installationID, machineID,
+		testMachineProvisioning(t, testImage, 2, 4096), name), errNotThisMachine)
 	require.Contains(t, api.networks, name)
 }
 
@@ -187,14 +179,12 @@ func TestDockerCleanupFindsAndRemovesNetworkWithoutContainer(t *testing.T) {
 	require.Error(t, err)
 
 	machineProvisioning := testMachineProvisioning(t, testImage, 2, 4096)
-	resourceID, found, err := newTestProvider(api).InspectMachine(
-		context.Background(), installationID, machineID, machineProvisioning, "",
-	)
+	resourceID, found, err := newTestProvider(api).InspectMachine(context.Background(), installationID, machineID,
+		machineProvisioning, "")
 	require.NoError(t, err)
 	require.True(t, found)
-	require.NoError(t, newTestProvider(api).DeleteMachine(
-		context.Background(), installationID, machineID, machineProvisioning, resourceID,
-	))
+	require.NoError(t, newTestProvider(api).DeleteMachine(context.Background(), installationID, machineID,
+		machineProvisioning, resourceID))
 	require.Empty(t, api.networks)
 }
 
@@ -206,9 +196,8 @@ func TestDockerDeleteFinishesAfterPartialFailure(t *testing.T) {
 	api.removeNetworkErr = errors.New("docker unavailable")
 	machineProvisioning := testMachineProvisioning(t, testImage, 2, 4096)
 	deleteMachine := func() error {
-		return newTestProvider(api).DeleteMachine(
-			context.Background(), installationID, machineID, machineProvisioning, result.ProviderResourceID,
-		)
+		return newTestProvider(api).DeleteMachine(context.Background(), installationID, machineID, machineProvisioning,
+			result.ProviderResourceID)
 	}
 
 	require.Error(t, deleteMachine())

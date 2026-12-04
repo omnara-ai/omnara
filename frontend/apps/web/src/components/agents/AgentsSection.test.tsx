@@ -4,41 +4,17 @@ import { OmnaraClientProvider } from '@omnara/react'
 import { createOmnaraClient } from '@omnara/sdk'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
+import { expect, it, vi } from 'vitest'
 
 import { AgentsSection } from '@/components/agents/AgentsSection'
 import { fakeApi, jsonResponse } from '@/test/fake-api'
 import { fakeId } from '@/test/fixtures'
-import { enableReactActEnvironment } from '@/test/react-act'
+import { setupTestRoot } from '@/test/react-act'
 
 const orgId = fakeId('org')
 const projectId = fakeId('proj')
 
-let container: HTMLDivElement
-let root: Root
-let restoreActEnvironment: () => void
-
-beforeAll(() => {
-  restoreActEnvironment = enableReactActEnvironment()
-})
-
-afterAll(() => {
-  restoreActEnvironment()
-})
-
-beforeEach(() => {
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
-
-afterEach(() => {
-  act(() => {
-    root.unmount()
-  })
-  container.remove()
-})
+const dom = setupTestRoot()
 
 function menuItem(role: string, name: string) {
   const item = Array.from(document.querySelectorAll<HTMLElement>(`[role="${role}"]`)).find(
@@ -61,7 +37,7 @@ it('shows no results, not the empty copy, when a status filter matches nothing',
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 
   act(() => {
-    root.render(
+    dom.root.render(
       <OmnaraClientProvider client={client}>
         <QueryClientProvider client={queryClient}>
           <AgentsSection
@@ -76,11 +52,11 @@ it('shows no results, not the empty copy, when a status filter matches nothing',
     )
   })
   await vi.waitFor(() => {
-    expect(container.textContent).toContain('No agents yet.')
+    expect(dom.container.textContent).toContain('No agents yet.')
   })
-  expect(container.textContent).toContain('Launch an agent')
+  expect(dom.container.textContent).toContain('Launch an agent')
 
-  const filters = Array.from(container.querySelectorAll('button')).find((button) =>
+  const filters = Array.from(dom.container.querySelectorAll('button')).find((button) =>
     button.textContent.includes('Filters'),
   )
   if (!filters) throw new Error('No filters button')
@@ -98,9 +74,9 @@ it('shows no results, not the empty copy, when a status filter matches nothing',
   await vi.waitFor(() => {
     expect(api.requests.at(-1)?.url.searchParams.get('activity_state')).toBe('idle')
   })
-  expect(container.textContent).toContain('No results.')
-  expect(container.textContent).not.toContain('No agents yet.')
-  expect(container.textContent).not.toContain('Launch an agent')
+  expect(dom.container.textContent).toContain('No results.')
+  expect(dom.container.textContent).not.toContain('No agents yet.')
+  expect(dom.container.textContent).not.toContain('Launch an agent')
 })
 
 it('keeps polling an empty list while a live status filter is set', async () => {
@@ -122,7 +98,7 @@ it('keeps polling an empty list while a live status filter is set', async () => 
       ).length
 
     act(() => {
-      root.render(
+      dom.root.render(
         <OmnaraClientProvider client={client}>
           <QueryClientProvider client={queryClient}>
             <AgentsSection
@@ -136,11 +112,11 @@ it('keeps polling an empty list while a live status filter is set', async () => 
       )
     })
     await vi.waitFor(() => {
-      expect(container.textContent).toContain('No agents yet.')
+      expect(dom.container.textContent).toContain('No agents yet.')
     })
 
     const selectStatus = (name: string) => {
-      const filters = Array.from(container.querySelectorAll('button')).find((button) =>
+      const filters = Array.from(dom.container.querySelectorAll('button')).find((button) =>
         button.textContent.includes('Filters'),
       )
       if (!filters) throw new Error('No filters button')

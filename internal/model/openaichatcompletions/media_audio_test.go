@@ -9,6 +9,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
+	"github.com/stretchr/testify/require"
 )
 
 const mediaTestAudioID = "019b18be-0000-7000-8000-00000000c0a1"
@@ -46,13 +47,9 @@ func TestPrepareBuildsInputAudioParts(t *testing.T) {
 			ModelCapabilities: audioTestCapabilities,
 		}
 		bundle := audioTestBundle(mediaType)
-		if rendered := client.ProjectRenderedMedia(bundle); len(rendered) != 1 {
-			t.Fatalf("project %s: rendered = %+v", mediaType, rendered)
-		}
+		require.Len(t, client.ProjectRenderedMedia(bundle), 1, "project %s", mediaType)
 		prepared, err := client.Prepare(context.Background(), model.PrepareInput{Context: bundle})
-		if err != nil {
-			t.Fatalf("prepare %s: %v", mediaType, err)
-		}
+		require.NoError(t, err, "prepare %s", mediaType)
 		var payload struct {
 			Messages []struct {
 				Content []struct {
@@ -65,12 +62,9 @@ func TestPrepareBuildsInputAudioParts(t *testing.T) {
 				} `json:"content"`
 			} `json:"messages"`
 		}
-		if err := json.Unmarshal(prepared.Body, &payload); err != nil {
-			t.Fatalf("decode payload: %v", err)
-		}
-		if len(payload.Messages) != 1 || len(payload.Messages[0].Content) != 3 {
-			t.Fatalf("unexpected messages for %s: %s", mediaType, prepared.Body)
-		}
+		require.NoError(t, json.Unmarshal(prepared.Body, &payload), "decode payload")
+		require.Len(t, payload.Messages, 1, "unexpected messages for %s: %s", mediaType, prepared.Body)
+		require.Len(t, payload.Messages[0].Content, 3, "unexpected messages for %s: %s", mediaType, prepared.Body)
 		content := payload.Messages[0].Content
 		if content[1].Text != "artifact_id: "+mediaTestPublicID(mediaTestAudioID) ||
 			content[2].Type != "input_audio" || content[2].InputAudio.Format != format ||
@@ -97,9 +91,7 @@ func TestProjectRenderedMediaGatesAudioOnInputModalities(t *testing.T) {
 			ModelCapabilities: model.Capabilities{InputModalities: tc.modalities},
 		}
 		rendered := client.ProjectRenderedMedia(bundle)
-		if (len(rendered) == 1) != tc.want {
-			t.Fatalf("%s: rendered = %+v, want rendered=%t", tc.name, rendered, tc.want)
-		}
+		require.Equal(t, tc.want, len(rendered) == 1, "%s: rendered = %+v", tc.name, rendered)
 		if !tc.want {
 			continue
 		}
@@ -131,17 +123,12 @@ func TestProjectRenderedMediaGatesAudioFormatOnAPIVariant(t *testing.T) {
 			want := !openRouterOnly || variant == modelprotocol.APIVariantOpenRouter
 			bundle := audioTestBundle(mediaType)
 			rendered := client.ProjectRenderedMedia(bundle)
-			if (len(rendered) == 1) != want {
-				t.Fatalf("%s %s: rendered = %+v, want rendered=%t", variant, mediaType, rendered, want)
-			}
+			require.Equal(t, want, len(rendered) == 1, "%s %s: rendered = %+v", variant, mediaType, rendered)
 			// The request must apply the same gate even when the bytes are loaded.
 			prepared, err := client.Prepare(context.Background(), model.PrepareInput{Context: bundle})
-			if err != nil {
-				t.Fatalf("%s %s: prepare: %v", variant, mediaType, err)
-			}
-			if strings.Contains(string(prepared.Body), "input_audio") != want {
-				t.Fatalf("%s %s: body = %s, want input_audio=%t", variant, mediaType, prepared.Body, want)
-			}
+			require.NoError(t, err, "%s %s: prepare", variant, mediaType)
+			require.Equal(t, want, strings.Contains(string(prepared.Body), "input_audio"), "%s %s: body = %s", variant,
+				mediaType, prepared.Body)
 		}
 	}
 }
@@ -152,14 +139,10 @@ func TestProjectRenderedMediaOmitsToolResultAudio(t *testing.T) {
 	bundle.ToolResults = []modelcontext.ToolResultRef{{
 		Name:                "record",
 		SourceEventSequence: 2,
-		ContentParts: json.RawMessage(
-			`[{"type":"media_ref","artifact_id":"` + mediaTestAudioID + `"}]`,
-		),
+		ContentParts:        json.RawMessage(`[{"type":"media_ref","artifact_id":"` + mediaTestAudioID + `"}]`),
 	}}
 	client := Client{ProviderModelSlug: "google/gemini-test", ModelCapabilities: audioTestCapabilities}
-	if rendered := client.ProjectRenderedMedia(bundle); len(rendered) != 0 {
-		t.Fatalf("rendered = %+v, want no tool-result audio", rendered)
-	}
+	require.Len(t, client.ProjectRenderedMedia(bundle), 0, "rendered")
 }
 
 func TestPrepareOmitsLoadedAudioWithoutDeclaredAudioModality(t *testing.T) {
@@ -168,16 +151,10 @@ func TestPrepareOmitsLoadedAudioWithoutDeclaredAudioModality(t *testing.T) {
 		ProviderModelSlug: "byo-model",
 		APIVariant:        modelprotocol.APIVariantOpenRouter,
 	}
-	prepared, err := client.Prepare(
-		context.Background(),
-		model.PrepareInput{Context: audioTestBundle("audio/mpeg")},
-	)
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
-	if strings.Contains(string(prepared.Body), "input_audio") {
-		t.Fatalf("audio sent without a declared audio modality: %s", prepared.Body)
-	}
+	prepared, err := client.Prepare(context.Background(), model.PrepareInput{Context: audioTestBundle("audio/mpeg")})
+	require.NoError(t, err, "prepare")
+	require.NotContains(t, string(prepared.Body), "input_audio",
+		"audio sent without a declared audio modality: %s", prepared.Body)
 }
 
 func TestPrepareKeepsUnloadedAudioAsReference(t *testing.T) {
@@ -187,12 +164,8 @@ func TestPrepareKeepsUnloadedAudioAsReference(t *testing.T) {
 	bundle.ResolvedMedia[mediaTestAudioID] = resolved
 	client := Client{EndpointPath: testEndpointPath, ProviderModelSlug: "gpt-test"}
 	prepared, err := client.Prepare(context.Background(), model.PrepareInput{Context: bundle})
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
+	require.NoError(t, err, "prepare")
 	body := string(prepared.Body)
-	if strings.Contains(body, "input_audio") ||
-		!strings.Contains(body, mediaTestPublicID(mediaTestAudioID)) {
-		t.Fatalf("unloaded audio was not preserved as a reference: %s", body)
-	}
+	require.NotContains(t, body, "input_audio", "unloaded audio was not preserved as a reference")
+	require.Contains(t, body, mediaTestPublicID(mediaTestAudioID), "unloaded audio was not preserved as a reference")
 }

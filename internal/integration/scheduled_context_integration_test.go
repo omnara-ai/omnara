@@ -13,11 +13,13 @@ import (
 )
 
 func TestScheduledLaunchPreservesToolsAndSavesReplyContext(t *testing.T) {
+	t.Parallel()
 	for _, provider := range []integrationdefinition.Provider{
 		integrationdefinition.ProviderSlack,
 		integrationdefinition.ProviderDiscord,
 	} {
 		t.Run(string(provider), func(t *testing.T) {
+			t.Parallel()
 			f := newScheduledProviderJourney(t, provider)
 			base, found, err := f.store.Execution().GetAgentConfig(t.Context(), f.ids.ProjectID, f.profile.CurrentConfigID)
 			require.NoError(t, err)
@@ -57,9 +59,8 @@ tools:
 			require.NoError(t, err)
 			require.Len(t, results, 1)
 			launched := results[0].Launch
-			actualConfig, found, err := f.store.Execution().GetAgentConfig(
-				t.Context(), f.ids.ProjectID, launched.Agent.CurrentConfigID,
-			)
+			actualConfig, found, err := f.store.Execution().GetAgentConfig(t.Context(), f.ids.ProjectID,
+				launched.Agent.CurrentConfigID)
 			require.NoError(t, err)
 			require.True(t, found)
 			var actual agentconfig.Compiled
@@ -67,9 +68,8 @@ tools:
 			for _, name := range []string{"int__chat__read", "int__chat__post_message"} {
 				require.Equal(t, compiled.Compiled.Tools[name], actual.Tools[name], "explicit tool policy stays intact")
 			}
-			target, found, err := f.store.Integrations().GetAgentIntegrationConversation(
-				t.Context(), f.ids.ProjectID, launched.Agent.ID, f.integrationID,
-			)
+			target, found, err := f.store.Integrations().GetAgentIntegrationConversation(t.Context(), f.ids.ProjectID,
+				launched.Agent.ID, f.integrationID)
 			require.NoError(t, err)
 			require.True(t, found)
 			kind, ref, err := f.provider.root.Conversation()

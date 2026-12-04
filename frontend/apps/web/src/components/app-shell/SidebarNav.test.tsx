@@ -12,35 +12,19 @@ import {
   RouterProvider,
 } from '@tanstack/react-router'
 import { act, Suspense } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { expect, it } from 'vitest'
 
 import { ActiveOrgProvider } from '@/components/active-org/ActiveOrgProvider'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { webConfigQuery } from '@/lib/web-config'
 import { jsonResponse } from '@/test/fake-api'
 import { currentUser, currentUserOrg, fakeId } from '@/test/fixtures'
-import { enableReactActEnvironment } from '@/test/react-act'
+import { setupTestRoot } from '@/test/react-act'
 import { waitForUI } from '@/test/secret-editor'
 
 import { SidebarNav } from './SidebarNav'
 
-let root: Root
-let container: HTMLDivElement
-let restore: () => void
-beforeEach(() => {
-  restore = enableReactActEnvironment()
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
-afterEach(() => {
-  act(() => {
-    root.unmount()
-  })
-  container.remove()
-  restore()
-})
+const dom = setupTestRoot()
 
 async function renderAt(path: string, role: 'owner' | 'member') {
   const client = createOmnaraClient({
@@ -50,6 +34,7 @@ async function renderAt(path: string, role: 'owner' | 'member') {
   const org = currentUserOrg({ id: fakeId('org'), role })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   queryClient.setQueryData(getCurrentUserQueryKey({ client }), currentUser([org]))
+  queryClient.setQueryDefaults(webConfigQuery.queryKey, { enabled: false })
   queryClient.setQueryData(webConfigQuery.queryKey, { billingURL: 'https://billing.test' })
   const rootRoute = createRootRoute()
   const shell = () => (
@@ -81,7 +66,7 @@ async function renderAt(path: string, role: 'owner' | 'member') {
     history: createMemoryHistory({ initialEntries: [path] }),
   })
   await act(async () => {
-    root.render(
+    dom.root.render(
       <OmnaraClientProvider client={client}>
         <QueryClientProvider client={queryClient}>
           <Suspense fallback={null}>
@@ -98,7 +83,7 @@ async function renderAt(path: string, role: 'owner' | 'member') {
 const projectPath = `/projects/proj_${'a'.repeat(26)}`
 
 function links() {
-  return [...container.querySelectorAll('a')].map((link) => ({
+  return [...dom.container.querySelectorAll('a')].map((link) => ({
     label: link.textContent,
     href: link.getAttribute('href'),
   }))
@@ -155,7 +140,7 @@ it.each([
         ]),
       )
     })
-    const active = container.querySelector('[data-active="true"]')
+    const active = dom.container.querySelector('[data-active="true"]')
     expect(active?.textContent).toBe(label)
   },
 )

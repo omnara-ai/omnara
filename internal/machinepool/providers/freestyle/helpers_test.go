@@ -8,14 +8,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/stretchr/testify/require"
 )
 
 func rawJSON(t *testing.T, value any) json.RawMessage {
 	t.Helper()
 	raw, err := json.Marshal(value)
-	if err != nil {
-		t.Fatalf("marshal JSON: %v", err)
-	}
+	require.NoError(t, err, "marshal JSON")
 	return raw
 }
 
@@ -51,13 +50,9 @@ func ownedVM(t *testing.T, state string, cpu, memoryMB int) vm {
 func ownedVMFor(t *testing.T, machineID uuid.UUID, id, state string) vm {
 	t.Helper()
 	name, err := providers.MachineAllocationName(testInstallationID(), machineID)
-	if err != nil {
-		t.Fatalf("machine allocation name: %v", err)
-	}
+	require.NoError(t, err, "machine allocation name")
 	metadata, err := ownershipMetadata(testInstallationID(), machineID)
-	if err != nil {
-		t.Fatalf("ownership metadata: %v", err)
-	}
+	require.NoError(t, err, "ownership metadata")
 	return vm{ID: id, State: state, Slug: name, Metadata: metadata}
 }
 

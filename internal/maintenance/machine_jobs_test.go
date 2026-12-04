@@ -10,6 +10,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/machinepool"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/observability/metrics"
+	"github.com/stretchr/testify/require"
 )
 
 func TestProviderRuntimeResultUsesCompletedOutcome(t *testing.T) {
@@ -30,18 +31,13 @@ func TestProviderRuntimeResultUsesCompletedOutcome(t *testing.T) {
 			want:    metrics.ProviderRuntimeResultCanceled,
 		},
 		{
-			name: "failure during shutdown",
-			outcome: maintenanceOutcome{
-				interrupted: true,
-				err:         errors.New("provider failed"),
-			},
-			want: metrics.ProviderRuntimeResultError,
+			name:    "failure during shutdown",
+			outcome: maintenanceOutcome{interrupted: true, err: errors.New("provider failed")},
+			want:    metrics.ProviderRuntimeResultError,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := providerRuntimeResult(test.outcome); got != test.want {
-				t.Fatalf("provider runtime result = %q, want %q", got, test.want)
-			}
+			require.Equal(t, test.want, providerRuntimeResult(test.outcome), "provider runtime result")
 		})
 	}
 }
@@ -84,10 +80,9 @@ func TestArchiveIdleAgentsReturnsMachineDeletionFailure(t *testing.T) {
 	if result := run(t.Context(), nil, deleteFailure); !errors.Is(result.err, deleteFailure) || !result.retryScheduled {
 		t.Fatalf("failed machine deletion = %+v, want its error with the retry left to machine cleanup", result)
 	}
-	if result := run(t.Context(), archiveFailure, deleteFailure); !errors.Is(result.err, archiveFailure) ||
-		result.retryScheduled {
-		t.Fatalf("failed archive = %+v, want an early retry", result)
-	}
+	result := run(t.Context(), archiveFailure, deleteFailure)
+	require.ErrorIs(t, result.err, archiveFailure, "failed archive = %+v, want an early retry", result)
+	require.False(t, result.retryScheduled, "failed archive = %+v, want an early retry", result)
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
 	if result := run(canceled, nil, context.Canceled); result.err != nil || output.Len() > 0 {

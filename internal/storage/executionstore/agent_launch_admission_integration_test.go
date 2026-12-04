@@ -57,12 +57,8 @@ func TestLaunchInitialContentOriginAndReplay(t *testing.T) {
 	require.JSONEq(t, string(input.InitialInput.ContentBlocks), string(launch.InputContentBlocks))
 	require.Equal(t, launch.IntegrationTarget.ID, launch.AgentInput.IntegrationTargetID)
 	require.Empty(t, launch.IntegrationTarget.LaunchKey)
-	_, assigned, err := f.store.Integrations().GetAgentIntegrationConversation(
-		f.ctx,
-		testProjectID,
-		launch.Agent.ID,
-		f.integration.ID,
-	)
+	_, assigned, err := f.store.Integrations().GetAgentIntegrationConversation(f.ctx, testProjectID, launch.Agent.ID,
+		f.integration.ID)
 	require.NoError(t, err)
 	require.False(t, assigned, "an input origin and subscription do not assign a tool conversation")
 	require.Equal(t, "integration:slack:"+f.integration.ID.String(), launch.AgentInput.IdempotencyScope)
@@ -74,17 +70,9 @@ func TestLaunchInitialContentOriginAndReplay(t *testing.T) {
 	require.False(t, replayed.Created)
 	require.Equal(t, launch.Agent.ID, replayed.Agent.ID)
 	var count int
-	require.NoError(
-		t,
-		f.store.pool.QueryRow(
-			f.ctx,
-			`SELECT count(*) FROM agent_inputs WHERE agent_id=$1 AND input_kind='content'`,
-			launch.Agent.ID,
-		).
-			Scan(
-				&count,
-			),
-	)
+	require.NoError(t, f.store.pool.QueryRow(f.ctx,
+		`SELECT count(*) FROM agent_inputs WHERE agent_id=$1 AND input_kind='content'`, launch.Agent.ID).
+		Scan(&count))
 	require.Equal(t, 1, count)
 }
 
@@ -150,25 +138,15 @@ func TestLaunchPreparedArtifactMetadataReplayAndRollback(t *testing.T) {
 		SizeBytes:   5,
 	}
 	tx := integrationdb.BeginTx(t, f.ctx, f.store.pool)
-	records, err := artifactstore.InsertPreparedArtifactsTx(
-		f.ctx,
-		tx,
-		testProjectID,
-		launch.Agent.ID,
-		[]artifactstore.PreparedArtifact{file},
-	)
+	records, err := artifactstore.InsertPreparedArtifactsTx(f.ctx, tx, testProjectID, launch.Agent.ID,
+		[]artifactstore.PreparedArtifact{file})
 	require.NoError(t, err)
 	require.Len(t, records, 1)
 	require.True(t, records[0].Created)
 	require.NoError(t, tx.Commit(f.ctx))
 	tx = integrationdb.BeginTx(t, f.ctx, f.store.pool)
-	records, err = artifactstore.InsertPreparedArtifactsTx(
-		f.ctx,
-		tx,
-		testProjectID,
-		launch.Agent.ID,
-		[]artifactstore.PreparedArtifact{file},
-	)
+	records, err = artifactstore.InsertPreparedArtifactsTx(f.ctx, tx, testProjectID, launch.Agent.ID,
+		[]artifactstore.PreparedArtifact{file})
 	require.NoError(t, err)
 	require.False(t, records[0].Created)
 	require.NoError(t, tx.Commit(f.ctx))
@@ -177,13 +155,8 @@ func TestLaunchPreparedArtifactMetadataReplayAndRollback(t *testing.T) {
 	other.ID, err = uuid.NewV7()
 	require.NoError(t, err)
 	file.SizeBytes++
-	_, err = artifactstore.InsertPreparedArtifactsTx(
-		f.ctx,
-		tx,
-		testProjectID,
-		launch.Agent.ID,
-		[]artifactstore.PreparedArtifact{other, file},
-	)
+	_, err = artifactstore.InsertPreparedArtifactsTx(f.ctx, tx, testProjectID, launch.Agent.ID,
+		[]artifactstore.PreparedArtifact{other, file})
 	require.ErrorIs(t, err, storeerr.ErrIdempotencyConflict)
 	require.NoError(t, tx.Rollback(f.ctx))
 	_, err = f.store.Artifacts().GetArtifact(f.ctx, testProjectID, launch.Agent.ID, other.ID)
@@ -229,26 +202,20 @@ func newInboxLaunchFixtureForIntegration(
 	f.integration, err = f.store.Integrations().UpdateIntegration(f.ctx, f.integration.ID, setup)
 	require.NoError(t, err)
 	_, _, err = f.store.Integrations().
-		AcceptIntegrationReceipt(
-			f.ctx,
-			integrationstore.VerifiedIntegrationReceipt{
-				ProjectID:     testProjectID,
-				IntegrationID: f.integration.ID,
-				ReceiptKey:    "launch-event",
-				Payload:       []byte(`{"event":"message"}`),
-			},
-		)
+		AcceptIntegrationReceipt(f.ctx, integrationstore.VerifiedIntegrationReceipt{
+			ProjectID:     testProjectID,
+			IntegrationID: f.integration.ID,
+			ReceiptKey:    "launch-event",
+			Payload:       []byte(`{"event":"message"}`),
+		})
 	require.NoError(t, err)
 	var found bool
 	f.receipt, found, err = f.store.Integrations().
-		ClaimIntegrationInbox(
-			f.ctx,
-			integrationstore.ClaimIntegrationInboxInput{
-				ProjectID:     testProjectID,
-				IntegrationID: f.integration.ID,
-				LeaseDuration: leaseDuration,
-			},
-		)
+		ClaimIntegrationInbox(f.ctx, integrationstore.ClaimIntegrationInboxInput{
+			ProjectID:     testProjectID,
+			IntegrationID: f.integration.ID,
+			LeaseDuration: leaseDuration,
+		})
 	require.NoError(t, err)
 	require.True(t, found)
 	for _, key := range keys {
@@ -262,11 +229,9 @@ func newInboxLaunchFixtureForIntegration(
 		subscription.Conversation = json.RawMessage(`{"channel_id":"C123","thread_ts":"123.456"}`)
 		launch.Subscriptions = []integrationstore.IntegrationSubscriptionAttachment{subscription}
 		launch.InitialInput = &executionstore.LaunchInitialInput{
-			ContentBlocks: json.RawMessage(
-				`[{"type":"text","text":"First event"}]`,
-			),
-			Metadata: json.RawMessage(`{"event":"frozen-first"}`),
-			Actor:    mustIntegrationActorParams(t, f.integration, "U_LAUNCH"),
+			ContentBlocks: json.RawMessage(`[{"type":"text","text":"First event"}]`),
+			Metadata:      json.RawMessage(`{"event":"frozen-first"}`),
+			Actor:         mustIntegrationActorParams(t, f.integration, "U_LAUNCH"),
 			Origin: &executionstore.AgentInputOrigin{
 				IntegrationID: f.integration.ID,
 				Address:       integrationstore.ConversationAddress{Kind: "thread", Ref: "C123:123.456"},
@@ -300,15 +265,9 @@ func newInboxLaunchFixtureForIntegration(
 	}
 	plan, err := marshalInboxLaunchPlan(f.recipients)
 	require.NoError(t, err)
-	require.NoError(
-		t,
-		f.store.Integrations().
-			WithIntegrationInboxLease(
-				f.ctx,
-				f.receipt.Lease(),
-				func(work *integrationstore.IntegrationInboxLeaseTx) error { return work.FreezePlan(f.ctx, plan) },
-			),
-	)
+	require.NoError(t, f.store.Integrations().
+		WithIntegrationInboxLease(f.ctx, f.receipt.Lease(),
+			func(work *integrationstore.IntegrationInboxLeaseTx) error { return work.FreezePlan(f.ctx, plan) }))
 	return f
 }
 
@@ -381,9 +340,8 @@ func TestInboxLaunchFilesAtomicConcurrentAndReplay(t *testing.T) {
 	}
 	require.Equal(t, f.integration.ID, created.IntegrationTarget.IntegrationID)
 	require.Equal(t, "a", created.IntegrationTarget.LaunchKey)
-	conversation, found, err := f.store.Integrations().GetAgentIntegrationConversation(
-		f.ctx, testProjectID, created.Agent.ID, f.integration.ID,
-	)
+	conversation, found, err := f.store.Integrations().GetAgentIntegrationConversation(f.ctx, testProjectID,
+		created.Agent.ID, f.integration.ID)
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, f.recipients["a"].LaunchClaim.Address, conversation)
@@ -397,22 +355,11 @@ func TestInboxLaunchFilesAtomicConcurrentAndReplay(t *testing.T) {
 	require.Equal(t, "thread", subscriptions[0].ScopeKind)
 	require.Equal(t, "C123:123.456", subscriptions[0].ScopeRef)
 	var count int
-	require.NoError(
-		t,
-		f.store.pool.QueryRow(
-			f.ctx,
-			`SELECT count(*) FROM agent_inputs WHERE agent_id=$1 AND input_kind='content'`,
-			created.Agent.ID,
-		).
-			Scan(
-				&count,
-			),
-	)
+	require.NoError(t, f.store.pool.QueryRow(f.ctx,
+		`SELECT count(*) FROM agent_inputs WHERE agent_id=$1 AND input_kind='content'`, created.Agent.ID).
+		Scan(&count))
 	require.Equal(t, 1, count)
-	require.NoError(
-		t,
-		f.store.Execution().CompleteIntegrationInbox(f.ctx, f.receipt.Lease()),
-	)
+	require.NoError(t, f.store.Execution().CompleteIntegrationInbox(f.ctx, f.receipt.Lease()))
 	f.disable(t)
 	changed, err := f.store.Execution().
 		ChangeAgentConfig(f.ctx, f.changeInput(t, created.Agent.ID, "After launch", "after-launch"))
@@ -435,17 +382,11 @@ func TestInboxLaunchLeaseExpiryRollsBackAllAdmissionRows(t *testing.T) {
 	f := newInboxLaunchFixture(t, true, 2*time.Second, "a")
 
 	blocker := integrationdb.BeginTx(t, f.ctx, f.store.pool)
-	require.NoError(
-		t,
-		dbsqlc.New(blocker).
-			LockAgentLaunchIdempotencyKey(
-				f.ctx,
-				dbsqlc.LockAgentLaunchIdempotencyKeyParams{
-					ProjectID:      testProjectID,
-					IdempotencyKey: f.recipients["a"].Launch.IdempotencyKey,
-				},
-			),
-	)
+	require.NoError(t, dbsqlc.New(blocker).
+		LockAgentLaunchIdempotencyKey(f.ctx, dbsqlc.LockAgentLaunchIdempotencyKeyParams{
+			ProjectID:      testProjectID,
+			IdempotencyKey: f.recipients["a"].Launch.IdempotencyKey,
+		}))
 	done := integrationdb.RunAsync(func() (executionstore.LaunchAgentResult, error) {
 		return f.store.Execution().AdmitInboxLaunchRecipient(f.ctx, f.receipt.Lease(), "a", f.artifacts("a"))
 	})
@@ -471,14 +412,11 @@ func TestInboxLaunchLeaseExpiryRollsBackAllAdmissionRows(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 1, recovered)
 	reclaimed, found, err := f.store.Integrations().
-		ClaimIntegrationInbox(
-			f.ctx,
-			integrationstore.ClaimIntegrationInboxInput{
-				ProjectID:     testProjectID,
-				IntegrationID: f.integration.ID,
-				LeaseDuration: time.Minute,
-			},
-		)
+		ClaimIntegrationInbox(f.ctx, integrationstore.ClaimIntegrationInboxInput{
+			ProjectID:     testProjectID,
+			IntegrationID: f.integration.ID,
+			LeaseDuration: time.Minute,
+		})
 	require.NoError(t, err)
 	require.True(t, found)
 	require.Equal(t, receipt.ID, reclaimed.ID)
@@ -488,11 +426,7 @@ func TestInboxLaunchLeaseExpiryRollsBackAllAdmissionRows(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, admitted.Created)
 	require.Equal(t, f.recipients["a"].AgentID, admitted.Agent.ID)
-	require.Equal(
-		t,
-		f.recipients["a"].Launch.AgentConfigID,
-		admitted.AgentConfig.ID,
-	)
+	require.Equal(t, f.recipients["a"].Launch.AgentConfigID, admitted.AgentConfig.ID)
 	require.Len(t, admitted.Artifacts, 1)
 	require.Equal(t, f.recipients["a"].ArtifactIDs[0], admitted.Artifacts[0].ID)
 }
@@ -534,28 +468,20 @@ func TestInboxLaunchRetainsFrozenMembershipAcrossIntegrationEdit(t *testing.T) {
 	f.assertAbsent(t, "b")
 	settings := integrationtest.ChatSettings(uuid.New())
 	_, err = f.store.Integrations().
-		UpdateIntegration(
-			f.ctx,
-			f.integration.ID,
-			integrationstore.SaveIntegrationInput{
-				OrgID:           testOrgID,
-				ProjectID:       testProjectID,
-				Name:            f.integration.Name,
-				IntegrationKind: f.integration.IntegrationKind,
-				Settings:        settings,
-			},
-		)
+		UpdateIntegration(f.ctx, f.integration.ID, integrationstore.SaveIntegrationInput{
+			OrgID:           testOrgID,
+			ProjectID:       testProjectID,
+			Name:            f.integration.Name,
+			IntegrationKind: f.integration.IntegrationKind,
+			Settings:        settings,
+		})
 	require.NoError(t, err)
 
 	second, err := f.store.Execution().AdmitInboxLaunchRecipient(f.ctx, f.receipt.Lease(), "b", f.artifacts("b"))
 	require.NoError(t, err)
 	require.Equal(t, "b", second.IntegrationTarget.LaunchKey)
 	require.Equal(t, f.recipients["b"].AgentID, second.Agent.ID)
-	require.Equal(
-		t,
-		f.recipients["b"].Launch.AgentConfigID,
-		second.AgentConfig.ID,
-	)
+	require.Equal(t, f.recipients["b"].Launch.AgentConfigID, second.AgentConfig.ID)
 	require.NotEqual(t, first.Agent.ID, second.Agent.ID)
 	_, err = f.store.Execution().AdmitInboxLaunchRecipient(f.ctx, f.receipt.Lease(), "c", f.artifacts("c"))
 	require.ErrorIs(t, err, storeerr.ErrInvalidRequest)
@@ -578,12 +504,8 @@ func TestInboxLaunchLocksSecondaryIntegrationBeforeReceipt(t *testing.T) {
 	t.Parallel()
 	f := newInboxLaunchFixture(t, false, time.Minute, "a")
 	credential := createIntegrationCredential(t, f.ctx, f.store, testProjectID, f.user.ID, "secondary-launch")
-	secondary := mustCreateIntegration(
-		t,
-		f.ctx,
-		f.store,
-		slackIntegrationSetupInput(f.user.ID, credential, "A_SECONDARY", "T_SECONDARY"),
-	)
+	secondary := mustCreateIntegration(t, f.ctx, f.store,
+		slackIntegrationSetupInput(f.user.ID, credential, "A_SECONDARY", "T_SECONDARY"))
 	resource := f.attachment()
 	resource.IntegrationID = secondary.ID
 	resource.Conversation = json.RawMessage(`{"channel_id":"CSECOND","thread_ts":"456.789"}`)
@@ -606,57 +528,38 @@ func TestInboxLaunchLocksSecondaryIntegrationBeforeReceipt(t *testing.T) {
 	recipient.Launch.Subscriptions = []integrationstore.IntegrationSubscriptionAttachment{resource, primary}
 	recipient.Launch.IdempotencyKey = "secondary-launch"
 	_, _, err = f.store.Integrations().
-		AcceptIntegrationReceipt(
-			f.ctx,
-			integrationstore.VerifiedIntegrationReceipt{
-				ProjectID:     testProjectID,
-				IntegrationID: f.integration.ID,
-				ReceiptKey:    "secondary-event",
-				Payload:       []byte(`{}`),
-			},
-		)
+		AcceptIntegrationReceipt(f.ctx, integrationstore.VerifiedIntegrationReceipt{
+			ProjectID:     testProjectID,
+			IntegrationID: f.integration.ID,
+			ReceiptKey:    "secondary-event",
+			Payload:       []byte(`{}`),
+		})
 	require.NoError(t, err)
 	receipt, found, err := f.store.Integrations().
-		ClaimIntegrationInbox(
-			f.ctx,
-			integrationstore.ClaimIntegrationInboxInput{
-				ProjectID:     testProjectID,
-				IntegrationID: f.integration.ID,
-				LeaseDuration: time.Minute,
-			},
-		)
+		ClaimIntegrationInbox(f.ctx, integrationstore.ClaimIntegrationInboxInput{
+			ProjectID:     testProjectID,
+			IntegrationID: f.integration.ID,
+			LeaseDuration: time.Minute,
+		})
 	require.NoError(t, err)
 	require.True(t, found)
 	plan, err := marshalInboxLaunchPlan(map[string]executionstore.InboxLaunchRecipient{"a": recipient})
 	require.NoError(t, err)
-	require.NoError(
-		t,
-		f.store.Integrations().
-			WithIntegrationInboxLease(
-				f.ctx,
-				receipt.Lease(),
-				func(work *integrationstore.IntegrationInboxLeaseTx) error { return work.FreezePlan(f.ctx, plan) },
-			),
-	)
+	require.NoError(t, f.store.Integrations().
+		WithIntegrationInboxLease(f.ctx, receipt.Lease(),
+			func(work *integrationstore.IntegrationInboxLeaseTx) error { return work.FreezePlan(f.ctx, plan) }))
 	blocker := integrationdb.BeginTx(t, f.ctx, f.store.pool)
 	q := dbsqlc.New(blocker)
-	require.NoError(
-		t,
-		q.LockIntegrationLifecycleExclusive(
-			f.ctx,
-			dbsqlc.LockIntegrationLifecycleExclusiveParams{IntegrationID: secondary.ID},
-		),
-	)
+	require.NoError(t, q.LockIntegrationLifecycleExclusive(f.ctx,
+		dbsqlc.LockIntegrationLifecycleExclusiveParams{IntegrationID: secondary.ID}))
 	done := integrationdb.RunAsync(func() (executionstore.LaunchAgentResult, error) {
 		return f.store.Execution().AdmitInboxLaunchRecipient(f.ctx, receipt.Lease(), "a", f.artifacts("a"))
 	})
 	integrationdb.WaitForNamedLockWaiters(t, f.ctx, f.store.pool, "LockIntegrationLifecycleShared", 1)
 	lockCtx, cancel := context.WithTimeout(f.ctx, 2*time.Second)
 	defer cancel()
-	_, err = q.LockIntegrationInboxReceipt(
-		lockCtx,
-		dbsqlc.LockIntegrationInboxReceiptParams{ProjectID: testProjectID, ID: receipt.ID},
-	)
+	_, err = q.LockIntegrationInboxReceipt(lockCtx,
+		dbsqlc.LockIntegrationInboxReceiptParams{ProjectID: testProjectID, ID: receipt.ID})
 	require.NoError(t, err, "secondary integration gate must precede receipt lock")
 	require.NoError(t, blocker.Commit(f.ctx))
 	result := integrationdb.AwaitSuccess(t, done, "secondary integration admission")
@@ -770,8 +673,7 @@ func TestSavedDerivedLaunchRechecksMemoryStore(t *testing.T) {
 	require.Equal(t, config.ID, result.Agent.CurrentConfigID)
 	require.Len(t, f.subscriptions(t, result.Agent.ID), 1)
 
-	_, err = f.store.pool.Exec(f.ctx,
-		`UPDATE memory_stores SET deleted_at=statement_timestamp() WHERE id=$1`, memoryID)
+	_, err = f.store.pool.Exec(f.ctx, `UPDATE memory_stores SET deleted_at=statement_timestamp() WHERE id=$1`, memoryID)
 	require.NoError(t, err)
 	input.IdempotencyKey = "saved-derived-deleted-memory"
 	_, err = f.store.Execution().LaunchAgent(f.ctx, input)
@@ -799,13 +701,11 @@ func TestInboxConversationAuthorityRechecksSavedMemoryStore(t *testing.T) {
 	recipient := f.recipients["a"]
 	require.Equal(t, config.ID, recipient.Launch.DerivedBaseConfigID)
 	require.NotEqual(t, config.ID, recipient.Launch.AgentConfigID)
-	require.NoError(t, f.store.Execution().CheckInboxConversationAuthority(
-		f.ctx, f.receipt.Lease(), "a", recipient.LaunchClaim.Address,
-	))
+	require.NoError(t, f.store.Execution().CheckInboxConversationAuthority(f.ctx, f.receipt.Lease(), "a",
+		recipient.LaunchClaim.Address))
 	f.assertAbsent(t, "a")
 
-	_, err = f.store.pool.Exec(f.ctx,
-		`UPDATE memory_stores SET deleted_at=statement_timestamp() WHERE id=$1`, memoryID)
+	_, err = f.store.pool.Exec(f.ctx, `UPDATE memory_stores SET deleted_at=statement_timestamp() WHERE id=$1`, memoryID)
 	require.NoError(t, err)
 	err = f.store.Execution().CheckInboxConversationAuthority(f.ctx, f.receipt.Lease(), "a", recipient.LaunchClaim.Address)
 	require.ErrorIs(t, err, storeerr.ErrNotFound)
@@ -821,9 +721,8 @@ func TestInboxConversationAuthorityRechecksSavedModel(t *testing.T) {
 	t.Parallel()
 	f := newInboxLaunchFixture(t, false, time.Minute, "a")
 	recipient := f.recipients["a"]
-	require.NoError(t, f.store.Execution().CheckInboxConversationAuthority(
-		f.ctx, f.receipt.Lease(), "a", recipient.LaunchClaim.Address,
-	))
+	require.NoError(t, f.store.Execution().CheckInboxConversationAuthority(f.ctx, f.receipt.Lease(), "a",
+		recipient.LaunchClaim.Address))
 	modelID := f.profile.CurrentConfig.ConfiguredModelID
 	grant, err := f.store.Models().GetActiveProjectModelGrantForConfiguredModel(f.ctx, testOrgID, testProjectID, modelID)
 	require.NoError(t, err)
@@ -850,9 +749,8 @@ func TestInboxSavedConfigRechecksModelGrantAndRecovers(t *testing.T) {
 			f := newInboxLaunchFixture(t, false, time.Minute, "a")
 			recipient := f.recipients["a"]
 			modelID := f.profile.CurrentConfig.ConfiguredModelID
-			grant, err := f.store.Models().GetActiveProjectModelGrantForConfiguredModel(
-				f.ctx, testOrgID, testProjectID, modelID,
-			)
+			grant, err := f.store.Models().GetActiveProjectModelGrantForConfiguredModel(f.ctx, testOrgID, testProjectID,
+				modelID)
 			require.NoError(t, err)
 			if revoke {
 				_, err = f.store.Models().DeleteProjectModelGrant(f.ctx, testOrgID, testProjectID, grant.ID)
@@ -864,9 +762,8 @@ func TestInboxSavedConfigRechecksModelGrantAndRecovers(t *testing.T) {
 				})
 			}
 			require.NoError(t, err)
-			require.Error(t, f.store.Execution().CheckInboxConversationAuthority(
-				f.ctx, f.receipt.Lease(), "a", recipient.LaunchClaim.Address,
-			))
+			require.Error(t, f.store.Execution().CheckInboxConversationAuthority(f.ctx, f.receipt.Lease(), "a",
+				recipient.LaunchClaim.Address))
 			_, err = f.store.Execution().AdmitInboxLaunchRecipient(f.ctx, f.receipt.Lease(), "a", f.artifacts("a"))
 			require.Error(t, err)
 			f.assertAbsent(t, "a")
@@ -880,15 +777,13 @@ func TestInboxSavedConfigRechecksModelGrantAndRecovers(t *testing.T) {
 				})
 			}
 			require.NoError(t, err)
-			require.NoError(t, f.store.Execution().CheckInboxConversationAuthority(
-				f.ctx, f.receipt.Lease(), "a", recipient.LaunchClaim.Address,
-			))
+			require.NoError(t, f.store.Execution().CheckInboxConversationAuthority(f.ctx, f.receipt.Lease(), "a",
+				recipient.LaunchClaim.Address))
 			result, err := f.store.Execution().AdmitInboxLaunchRecipient(f.ctx, f.receipt.Lease(), "a", f.artifacts("a"))
 			require.NoError(t, err)
 			require.True(t, result.Created)
-			restored, err := f.store.Models().GetActiveProjectModelGrantForConfiguredModel(
-				f.ctx, testOrgID, testProjectID, modelID,
-			)
+			restored, err := f.store.Models().GetActiveProjectModelGrantForConfiguredModel(f.ctx, testOrgID,
+				testProjectID, modelID)
 			require.NoError(t, err)
 			_, err = f.store.Models().DeleteProjectModelGrant(f.ctx, testOrgID, testProjectID, restored.ID)
 			require.NoError(t, err)

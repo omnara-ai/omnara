@@ -72,9 +72,8 @@ func TestGitCredentialsSourceRequiresValidGitHubReference(t *testing.T) {
 		"{integration: reviews, read_only: 1}",
 	} {
 		t.Run(source, func(t *testing.T) {
-			_, err := Compile(
-				SourceFormatYAML, []byte(validAgentSource("git_credentials: "+source)), gitCredentialsTestOptions(t),
-			)
+			_, err := Compile(SourceFormatYAML, []byte(validAgentSource("git_credentials: "+source)),
+				gitCredentialsTestOptions(t))
 			require.Error(t, err)
 		})
 	}
@@ -130,9 +129,8 @@ func TestGitCredentialsCompiledRejectsInvalidAndConflictingPins(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			base := compileIntegrationTest(t,
-				"tools: {int__reviews__read: {enabled: false}}", gitCredentialsTestOptions(t),
-			).Compiled
+			base := compileIntegrationTest(t, "tools: {int__reviews__read: {enabled: false}}",
+				gitCredentialsTestOptions(t)).Compiled
 			base.GitCredentials = &test.credentials
 			encoded, err := EncodeCompiled(base)
 			require.NoError(t, err)

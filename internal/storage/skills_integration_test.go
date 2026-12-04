@@ -5,7 +5,6 @@ package storage
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -24,6 +23,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationblob"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
+	"github.com/stretchr/testify/require"
 )
 
 type coordinatedSkillBlobStore struct {
@@ -37,11 +37,7 @@ type coordinatedSkillBlobStore struct {
 }
 
 func newCoordinatedSkillBlobStore(delegate blobstore.Store) *coordinatedSkillBlobStore {
-	return &coordinatedSkillBlobStore{
-		delegate: delegate,
-		putKeys:  make(chan string, 4),
-		release:  make(chan struct{}),
-	}
+	return &coordinatedSkillBlobStore{delegate: delegate, putKeys: make(chan string, 4), release: make(chan struct{})}
 }
 
 func (s *coordinatedSkillBlobStore) PutBlob(
@@ -92,18 +88,16 @@ func TestSkillsStorageFlatOwnershipVisibilityAndPagination(t *testing.T) {
 	developer := createSecretTestUser(t, ctx, store, "Skills Developer", "member")
 	other := createSecretTestUser(t, ctx, store, "Skills Other", "member")
 	viewer := createSecretTestUser(t, ctx, store, "Skills Viewer", "member")
-	if _, err := store.Identity().AddProjectMembership(ctx, identitystore.AddProjectMembershipInput{
+	_, err := store.Identity().AddProjectMembership(ctx, identitystore.AddProjectMembershipInput{
 		OrgID: testOrgID, ProjectID: testProjectID, UserID: developer.ID,
 		Role: "admin",
-	}); err != nil {
-		t.Fatalf("add developer project membership: %v", err)
-	}
-	if _, err := store.Identity().AddProjectMembership(ctx, identitystore.AddProjectMembershipInput{
+	})
+	require.NoError(t, err, "add developer project membership")
+	_, err = store.Identity().AddProjectMembership(ctx, identitystore.AddProjectMembershipInput{
 		OrgID: testOrgID, ProjectID: testProjectID, UserID: viewer.ID,
 		Role: "viewer",
-	}); err != nil {
-		t.Fatalf("add viewer project membership: %v", err)
-	}
+	})
+	require.NoError(t, err, "add viewer project membership")
 
 	orgSkill := createIntegrationSkill(t, ctx, store, skillstore.CreateSkillInput{
 		OrgID: testOrgID, OwnerKind: skillstore.SkillOwnerOrg, Name: "org-skill",
@@ -118,53 +112,39 @@ func TestSkillsStorageFlatOwnershipVisibilityAndPagination(t *testing.T) {
 		Name: "user-skill", Actor: userPrincipal(developer.ID),
 	})
 	userSkillPublicID, err := publicSkillID(userSkill.ID)
-	if err != nil {
-		t.Fatalf("encode user skill id: %v", err)
-	}
+	require.NoError(t, err, "encode user skill id")
 	orgSkillPublicID, err := publicSkillID(orgSkill.ID)
-	if err != nil {
-		t.Fatalf("encode organization skill id: %v", err)
-	}
+	require.NoError(t, err, "encode organization skill id")
 	resolved, missing, err := store.Skills().GetSkillsByIDsForCompile(ctx, skillstore.GetSkillsByIDsInput{
 		OrgID: testOrgID, ProjectID: testProjectID, IDs: []string{orgSkillPublicID},
 	})
-	if err != nil {
-		t.Fatalf("resolve ungranted organization skill: %v", err)
-	}
+	require.NoError(t, err, "resolve ungranted organization skill")
 	if len(resolved) != 0 || len(missing) != 1 || missing[0] != orgSkillPublicID {
 		t.Fatalf("ungranted organization skill resolved=%+v missing=%+v", resolved, missing)
 	}
-	if _, err := store.Skills().GetSkillForDispatch(ctx, testProjectID, orgSkill.ID); !storeerr.IsNotFound(err) {
-		t.Fatalf("dispatch ungranted organization skill error = %v, want not found", err)
-	}
-	if _, err := store.Skills().CreateSkillGrant(ctx, skillstore.CreateSkillGrantInput{
+	_, err = store.Skills().GetSkillForDispatch(ctx, testProjectID, orgSkill.ID)
+	require.True(t, storeerr.IsNotFound(err), "dispatch ungranted organization skill error = %v, want not found", err)
+	_, err = store.Skills().CreateSkillGrant(ctx, skillstore.CreateSkillGrantInput{
 		OrgID: testOrgID, SkillID: orgSkill.ID, TargetProjectID: testID("missing-skill-grant-project"),
 		Actor: userPrincipal(admin.ID),
-	}); !errors.Is(err, storeerr.ErrNotFound) {
-		t.Fatalf("grant skill to missing project error = %v, want ErrNotFound", err)
-	}
+	})
+	require.ErrorIs(t, err, storeerr.ErrNotFound, "grant skill to missing project error")
 	orgGrant, err := store.Skills().CreateSkillGrant(ctx, skillstore.CreateSkillGrantInput{
 		OrgID: testOrgID, SkillID: orgSkill.ID, TargetProjectID: testProjectID,
 		Actor: userPrincipal(admin.ID),
 	})
-	if err != nil {
-		t.Fatalf("grant organization skill to project: %v", err)
-	}
+	require.NoError(t, err, "grant organization skill to project")
 	resolved, missing, err = store.Skills().GetSkillsByIDsForCompile(ctx, skillstore.GetSkillsByIDsInput{
 		OrgID: testOrgID, ProjectID: testProjectID, IDs: []string{orgSkillPublicID},
 	})
-	if err != nil {
-		t.Fatalf("resolve granted organization skill: %v", err)
-	}
+	require.NoError(t, err, "resolve granted organization skill")
 	if len(resolved) != 1 || resolved[0].ID != orgSkill.ID || len(missing) != 0 {
 		t.Fatalf("granted organization skill resolved=%+v missing=%+v", resolved, missing)
 	}
 	resolved, missing, err = store.Skills().GetSkillsByIDsForCompile(ctx, skillstore.GetSkillsByIDsInput{
 		OrgID: testOrgID, ProjectID: testProjectID, IDs: []string{userSkillPublicID},
 	})
-	if err != nil {
-		t.Fatalf("resolve ungranted user skill: %v", err)
-	}
+	require.NoError(t, err, "resolve ungranted user skill")
 	if len(resolved) != 0 || len(missing) != 1 || missing[0] != userSkillPublicID {
 		t.Fatalf("ungranted user skill resolved=%+v missing=%+v", resolved, missing)
 	}
@@ -172,34 +152,23 @@ func TestSkillsStorageFlatOwnershipVisibilityAndPagination(t *testing.T) {
 		OrgID: testOrgID, SkillID: userSkill.ID, TargetProjectID: testProjectID,
 		Actor: userPrincipal(developer.ID),
 	})
-	if err != nil {
-		t.Fatalf("grant user skill to project: %v", err)
-	}
+	require.NoError(t, err, "grant user skill to project")
 	resolved, missing, err = store.Skills().GetSkillsByIDsForCompile(ctx, skillstore.GetSkillsByIDsInput{
 		OrgID: testOrgID, ProjectID: testProjectID, IDs: []string{userSkillPublicID},
 	})
-	if err != nil {
-		t.Fatalf("resolve granted user skill: %v", err)
-	}
+	require.NoError(t, err, "resolve granted user skill")
 	if len(resolved) != 1 || resolved[0].ID != userSkill.ID || len(missing) != 0 {
 		t.Fatalf("granted user skill resolved=%+v missing=%+v", resolved, missing)
 	}
 	available, err := store.Skills().ListProjectAvailableSkills(ctx, skillstore.ListProjectAvailableSkillsInput{
 		OrgID: testOrgID, ProjectID: testProjectID, Limit: 10,
 	})
-	if err != nil {
-		t.Fatalf("list project available skills: %v", err)
-	}
+	require.NoError(t, err, "list project available skills")
 	wantAvailability := map[uuid.UUID]string{
 		orgSkill.ID: skillstore.SkillAvailabilityGrant, projectSkill.ID: skillstore.SkillAvailabilityDirect,
 		userSkill.ID: skillstore.SkillAvailabilityGrant,
 	}
-	if len(available.Accesses) != len(wantAvailability) {
-		t.Fatalf(
-			"project available skill count = %d, want %d: %+v", len(available.Accesses), len(wantAvailability),
-			available.Accesses,
-		)
-	}
+	require.Len(t, available.Accesses, len(wantAvailability), "project available skill count")
 	for _, access := range available.Accesses {
 		if got, ok := wantAvailability[access.Skill.ID]; !ok || got != access.Availability {
 			t.Fatalf("unexpected project skill access: %+v", access)
@@ -211,14 +180,12 @@ func TestSkillsStorageFlatOwnershipVisibilityAndPagination(t *testing.T) {
 			t.Fatalf("organization skill grant id = %s, want %s", access.GrantID, orgGrant.ID)
 		}
 	}
-	if dispatched, err := store.Skills().GetSkillForDispatch(
-		ctx, testProjectID, orgSkill.ID,
-	); err != nil || dispatched.ID != orgSkill.ID {
+	if dispatched, err := store.Skills().GetSkillForDispatch(ctx, testProjectID,
+		orgSkill.ID); err != nil || dispatched.ID != orgSkill.ID {
 		t.Fatalf("dispatch granted organization skill = %+v, err=%v", dispatched, err)
 	}
-	if dispatched, err := store.Skills().GetSkillForDispatch(
-		ctx, testProjectID, userSkill.ID,
-	); err != nil || dispatched.ID != userSkill.ID {
+	if dispatched, err := store.Skills().GetSkillForDispatch(ctx, testProjectID,
+		userSkill.ID); err != nil || dispatched.ID != userSkill.ID {
 		t.Fatalf("dispatch granted user skill = %+v, err=%v", dispatched, err)
 	}
 	grantPage, err := store.Skills().ListSkillGrants(ctx, skillstore.ListSkillGrantsInput{
@@ -231,21 +198,15 @@ func TestSkillsStorageFlatOwnershipVisibilityAndPagination(t *testing.T) {
 	visible, err := store.Skills().ListSkills(ctx, skillstore.ListSkillsInput{
 		OrgID: testOrgID, Actor: userPrincipal(developer.ID), Limit: 10,
 	})
-	if err != nil {
-		t.Fatalf("list developer skills: %v", err)
-	}
+	require.NoError(t, err, "list developer skills")
 	for _, id := range []uuid.UUID{orgSkill.ID, projectSkill.ID, userSkill.ID} {
-		if !containsSkill(visible.Skills, id) {
-			t.Fatalf("developer list missing skill %s: %+v", id, visible.Skills)
-		}
+		require.True(t, containsSkill(visible.Skills, id), "developer list missing skill %s: %+v", id, visible.Skills)
 	}
 
 	otherVisible, err := store.Skills().ListSkills(ctx, skillstore.ListSkillsInput{
 		OrgID: testOrgID, Actor: userPrincipal(other.ID), Limit: 10,
 	})
-	if err != nil {
-		t.Fatalf("list other skills: %v", err)
-	}
+	require.NoError(t, err, "list other skills")
 	if !containsSkill(otherVisible.Skills, orgSkill.ID) ||
 		containsSkill(otherVisible.Skills, projectSkill.ID) ||
 		containsSkill(otherVisible.Skills, userSkill.ID) {
@@ -255,80 +216,55 @@ func TestSkillsStorageFlatOwnershipVisibilityAndPagination(t *testing.T) {
 	first, err := store.Skills().ListSkills(ctx, skillstore.ListSkillsInput{
 		OrgID: testOrgID, Actor: userPrincipal(developer.ID), Limit: 1,
 	})
-	if err != nil {
-		t.Fatalf("list first page: %v", err)
-	}
-	if len(first.Skills) != 1 || !first.HasMore {
-		t.Fatalf("first page = %+v", first)
-	}
+	require.NoError(t, err, "list first page")
+	require.Len(t, first.Skills, 1, "first page = %+v", first)
+	require.True(t, first.HasMore, "first page = %+v", first)
 	second, err := store.Skills().ListSkills(ctx, skillstore.ListSkillsInput{
 		OrgID: testOrgID, Actor: userPrincipal(developer.ID), Limit: 1,
 		List: listing.Options{After: first.Next},
 	})
-	if err != nil {
-		t.Fatalf("list second page: %v", err)
-	}
-	if len(second.Skills) != 1 || second.Skills[0].ID == first.Skills[0].ID {
-		t.Fatalf("second page = %+v after first = %+v", second, first)
-	}
+	require.NoError(t, err, "list second page")
+	require.Len(t, second.Skills, 1, "second page = %+v after first = %+v", second, first)
+	require.NotEqual(t, first.Skills[0].ID, second.Skills[0].ID, "second page = %+v after first = %+v", second, first)
 
 	projectPublicID, err := publicSkillID(projectSkill.ID)
-	if err != nil {
-		t.Fatalf("encode project skill id: %v", err)
-	}
-	if _, err := store.Skills().GetVisibleSkill(
-		ctx, testOrgID, projectPublicID, userPrincipal(other.ID),
-	); !storeerr.IsNotFound(err) {
-		t.Fatalf("get project skill as non-member error = %v, want not found", err)
-	}
-	if err := store.Skills().DeleteSkill(ctx, skillstore.DeleteSkillInput{
+	require.NoError(t, err, "encode project skill id")
+	_, err = store.Skills().GetVisibleSkill(ctx, testOrgID, projectPublicID, userPrincipal(other.ID))
+	require.True(t, storeerr.IsNotFound(err), "get project skill as non-member error = %v, want not found", err)
+	err = store.Skills().DeleteSkill(ctx, skillstore.DeleteSkillInput{
 		OrgID: testOrgID, SkillID: userSkill.ID, Actor: userPrincipal(other.ID),
-	}); !storeerr.IsNotFound(err) {
-		t.Fatalf("delete another user's skill error = %v, want not found", err)
-	}
-	if _, err := store.Skills().CreateSkillRevision(ctx, skillstore.CreateSkillInput{
+	})
+	require.True(t, storeerr.IsNotFound(err), "delete another user's skill error = %v, want not found", err)
+	_, err = store.Skills().CreateSkillRevision(ctx, skillstore.CreateSkillInput{
 		OrgID: testOrgID, OwnerKind: skillstore.SkillOwnerProject, OwnerProjectID: testProjectID,
 		Name: "unauthorized", Description: "unauthorized", SkillMd: "# unauthorized",
 		ArchiveBytes: []byte("unauthorized"), Actor: userPrincipal(other.ID),
-	}); !errors.Is(err, storeerr.ErrUnauthorized) {
-		t.Fatalf("create project skill as non-member error = %v, want unauthorized", err)
-	}
-	if _, err := store.Skills().GetVisibleSkill(
-		ctx, testOrgID, userSkillPublicID, userPrincipal(viewer.ID),
-	); err != nil {
-		t.Fatalf("get shared user skill as target project viewer: %v", err)
-	}
-	if _, err := store.Skills().GetVisibleSkill(
-		ctx, testOrgID, userSkillPublicID, userPrincipal(other.ID),
-	); !storeerr.IsNotFound(err) {
-		t.Fatalf("get shared user skill as non-member error = %v, want not found", err)
-	}
-	if _, err := store.Skills().CreateSkillRevisionForSkill(ctx, skillstore.CreateSkillRevisionForSkillInput{
+	})
+	require.ErrorIs(t, err, storeerr.ErrUnauthorized, "create project skill as non-member error")
+	_, err = store.Skills().GetVisibleSkill(ctx, testOrgID, userSkillPublicID, userPrincipal(viewer.ID))
+	require.NoError(t, err, "get shared user skill as target project viewer")
+	_, err = store.Skills().GetVisibleSkill(ctx, testOrgID, userSkillPublicID, userPrincipal(other.ID))
+	require.True(t, storeerr.IsNotFound(err), "get shared user skill as non-member error = %v, want not found", err)
+	_, err = store.Skills().CreateSkillRevisionForSkill(ctx, skillstore.CreateSkillRevisionForSkillInput{
 		OrgID: testOrgID, SkillID: userSkill.ID, BaseRevisionID: userSkill.RevisionID,
 		Name: userSkill.Name, Description: "viewer edit", SkillMd: "# viewer edit",
 		ArchiveBytes: []byte("viewer edit"), Actor: userPrincipal(viewer.ID),
-	}); !storeerr.IsNotFound(err) {
-		t.Fatalf("revise shared user skill as viewer error = %v, want not found", err)
-	}
-	if _, err := store.Skills().DeleteSkillGrant(ctx, skillstore.DeleteSkillGrantInput{
+	})
+	require.True(t, storeerr.IsNotFound(err), "revise shared user skill as viewer error = %v, want not found", err)
+	_, err = store.Skills().DeleteSkillGrant(ctx, skillstore.DeleteSkillGrantInput{
 		OrgID: testOrgID, SkillID: userSkill.ID, GrantID: grant.ID, Actor: userPrincipal(developer.ID),
-	}); err != nil {
-		t.Fatalf("revoke user skill grant: %v", err)
-	}
-	if _, err := store.Skills().GetVisibleSkill(
-		ctx, testOrgID, userSkillPublicID, userPrincipal(viewer.ID),
-	); !storeerr.IsNotFound(err) {
-		t.Fatalf("get revoked user skill as viewer error = %v, want not found", err)
-	}
+	})
+	require.NoError(t, err, "revoke user skill grant")
+	_, err = store.Skills().GetVisibleSkill(ctx, testOrgID, userSkillPublicID, userPrincipal(viewer.ID))
+	require.True(t, storeerr.IsNotFound(err), "get revoked user skill as viewer error = %v, want not found", err)
 	resolved, missing, err = store.Skills().GetSkillsByIDsForCompile(ctx, skillstore.GetSkillsByIDsInput{
 		OrgID: testOrgID, ProjectID: testProjectID, IDs: []string{userSkillPublicID},
 	})
 	if err != nil || len(resolved) != 0 || len(missing) != 1 {
 		t.Fatalf("revoked user skill resolved=%+v missing=%+v err=%v", resolved, missing, err)
 	}
-	if _, err := store.Skills().GetSkillForDispatch(ctx, testProjectID, userSkill.ID); !storeerr.IsNotFound(err) {
-		t.Fatalf("dispatch revoked user skill error = %v, want not found", err)
-	}
+	_, err = store.Skills().GetSkillForDispatch(ctx, testProjectID, userSkill.ID)
+	require.True(t, storeerr.IsNotFound(err), "dispatch revoked user skill error = %v, want not found", err)
 }
 
 func TestDeleteSkillBlockedWhileActiveAgentReferencesIt(t *testing.T) {
@@ -344,9 +280,7 @@ func TestDeleteSkillBlockedWhileActiveAgentReferencesIt(t *testing.T) {
 		Name: "agent-referenced-skill", Actor: userPrincipal(admin.ID),
 	})
 	skillPublicID, err := publicSkillID(skill.ID)
-	if err != nil {
-		t.Fatalf("encode skill id: %v", err)
-	}
+	require.NoError(t, err, "encode skill id")
 	sourceYAML := `
 instruction: test
 model:
@@ -367,9 +301,7 @@ skills:
 			return agentconfig.SkillResolution{ID: uuid.Must(publicid.Decode(publicid.KindSkill, id)), Name: skill.Name}, nil
 		},
 	})
-	if err != nil {
-		t.Fatalf("compile agent yaml with skill: %v", err)
-	}
+	require.NoError(t, err, "compile agent yaml with skill")
 	config, err := store.Execution().CreateAgentConfig(ctx, executionstore.CreateAgentConfigInput{
 		ProjectID:               testProjectID,
 		Source:                  sourceYAML,
@@ -378,36 +310,25 @@ skills:
 		CompiledDefinition:      json.RawMessage(compiled.CanonicalJSON),
 		EffectiveDefinitionHash: compiled.Hash,
 	})
-	if err != nil {
-		t.Fatalf("create agent config with skill: %v", err)
-	}
+	require.NoError(t, err, "create agent config with skill")
 	agent, err := store.Execution().CreateAgentFixture(ctx, executionstore.AgentFixtureInput{
 		ProjectID: testProjectID, CurrentConfigID: config.ID,
 	})
-	if err != nil {
-		t.Fatalf("create agent: %v", err)
-	}
+	require.NoError(t, err, "create agent")
 
-	if err := store.Skills().DeleteSkill(ctx, skillstore.DeleteSkillInput{
+	require.ErrorIs(t, store.Skills().DeleteSkill(ctx, skillstore.DeleteSkillInput{
 		OrgID: testOrgID, SkillID: skill.ID, Actor: userPrincipal(admin.ID),
-	}); !errors.Is(err, storeerr.ErrConflict) {
-		t.Fatalf("delete referenced skill error = %v, want conflict", err)
-	}
-	if _, err := store.Skills().GetSkillByPublicID(ctx, testOrgID, skillPublicID); err != nil {
-		t.Fatalf("referenced skill should survive blocked delete: %v", err)
-	}
+	}), storeerr.ErrConflict, "delete referenced skill error")
+	_, err = store.Skills().GetSkillByPublicID(ctx, testOrgID, skillPublicID)
+	require.NoError(t, err, "referenced skill should survive blocked delete")
 
-	if _, _, err := store.Execution().ArchiveAgent(ctx, testProjectID, agent.ID, userPrincipal(admin.ID)); err != nil {
-		t.Fatalf("delete agent: %v", err)
-	}
-	if err := store.Skills().DeleteSkill(ctx, skillstore.DeleteSkillInput{
+	_, _, err = store.Execution().ArchiveAgent(ctx, testProjectID, agent.ID, userPrincipal(admin.ID))
+	require.NoError(t, err, "delete agent")
+	require.NoError(t, store.Skills().DeleteSkill(ctx, skillstore.DeleteSkillInput{
 		OrgID: testOrgID, SkillID: skill.ID, Actor: userPrincipal(admin.ID),
-	}); err != nil {
-		t.Fatalf("delete skill after agent deletion: %v", err)
-	}
-	if _, err := store.Skills().GetSkillByPublicID(ctx, testOrgID, skillPublicID); !storeerr.IsNotFound(err) {
-		t.Fatalf("deleted skill lookup error = %v, want not found", err)
-	}
+	}), "delete skill after agent deletion")
+	_, err = store.Skills().GetSkillByPublicID(ctx, testOrgID, skillPublicID)
+	require.True(t, storeerr.IsNotFound(err), "deleted skill lookup error = %v, want not found", err)
 }
 
 func TestSkillIdentityRequiresFirstRevision(t *testing.T) {
@@ -418,25 +339,18 @@ func TestSkillIdentityRequiresFirstRevision(t *testing.T) {
 	emptyID := testID("empty-skill-identity")
 
 	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin empty skill identity transaction: %v", err)
-	}
-	if _, err := tx.Exec(ctx, `
+	require.NoError(t, err, "begin empty skill identity transaction")
+	_, err = tx.Exec(ctx, `
 INSERT INTO skills(id, org_id, owner_kind, name, created_at)
 VALUES ($1, $2, 'org', 'repair-empty-identity', statement_timestamp())
-`, emptyID, testOrgID); err != nil {
-		t.Fatalf("insert empty skill identity: %v", err)
-	}
-	if err := tx.Commit(ctx); !isPgCode(err, "23514") {
-		t.Fatalf("commit empty skill identity error = %v, want check violation", err)
-	}
+`, emptyID, testOrgID)
+	require.NoError(t, err, "insert empty skill identity")
+	err = tx.Commit(ctx)
+	require.True(t, isPgCode(err, "23514"), "commit empty skill identity error = %v, want check violation", err)
 	var count int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM skills WHERE id = $1`, emptyID).Scan(&count); err != nil {
-		t.Fatalf("count empty skill identities: %v", err)
-	}
-	if count != 0 {
-		t.Fatalf("empty skill identity count = %d, want 0", count)
-	}
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM skills WHERE id = $1`, emptyID).Scan(&count),
+		"count empty skill identities")
+	require.Equal(t, 0, count, "empty skill identity count")
 }
 
 func TestConcurrentInitialSkillUploadsShareIdentity(t *testing.T) {
@@ -486,12 +400,9 @@ func TestConcurrentInitialSkillUploadsShareIdentity(t *testing.T) {
 
 	first := <-results
 	second := <-results
-	if first.err != nil || second.err != nil {
-		t.Fatalf("concurrent skill uploads errors = %v, %v", first.err, second.err)
-	}
-	if first.record.ID != second.record.ID {
-		t.Fatalf("concurrent skill identities = %s and %s, want one identity", first.record.ID, second.record.ID)
-	}
+	require.NoError(t, first.err, "concurrent skill uploads errors")
+	require.NoError(t, second.err, "concurrent skill uploads errors")
+	require.Equal(t, second.record.ID, first.record.ID, "concurrent skill identities")
 	if revisions := map[int32]bool{
 		first.record.Revision:  true,
 		second.record.Revision: true,
@@ -508,7 +419,7 @@ func TestConcurrentInitialSkillUploadsShareIdentity(t *testing.T) {
 	}
 
 	var identities, revisions int
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 SELECT count(DISTINCT skill.id), count(revision.id)
 FROM skills skill
 JOIN skill_revisions revision ON revision.skill_id = skill.id
@@ -517,12 +428,9 @@ WHERE skill.org_id = $1
   AND skill.name = 'concurrent-first-upload'
   AND skill.deleted_at IS NULL
   AND revision.deleted_at IS NULL
-`, testOrgID).Scan(&identities, &revisions); err != nil {
-		t.Fatalf("count concurrent skill identity and revisions: %v", err)
-	}
-	if identities != 1 || revisions != 2 {
-		t.Fatalf("concurrent skill identity/revision counts = %d/%d, want 1/2", identities, revisions)
-	}
+`, testOrgID).Scan(&identities, &revisions), "count concurrent skill identity and revisions")
+	require.Equal(t, 1, identities, "concurrent skill identity/revision counts")
+	require.Equal(t, 2, revisions, "concurrent skill identity/revision counts")
 }
 
 func TestSkillIdentityAndRevisionMutationPolicies(t *testing.T) {
@@ -544,9 +452,8 @@ func TestSkillIdentityAndRevisionMutationPolicies(t *testing.T) {
 		"revision delete":      `DELETE FROM skill_revisions WHERE skill_id = $1`,
 		"identity delete":      `DELETE FROM skills WHERE id = $1`,
 	} {
-		if _, err := pool.Exec(ctx, statement, skill.ID); !isPgCode(err, "25006") {
-			t.Fatalf("%s mutation error = %v, want SQLSTATE 25006", label, err)
-		}
+		_, err := pool.Exec(ctx, statement, skill.ID)
+		require.True(t, isPgCode(err, "25006"), "%s mutation error = %v, want SQLSTATE 25006", label, err)
 	}
 }
 
@@ -565,14 +472,9 @@ func TestProjectDeletionSoftDeletesSkillRevisionSet(t *testing.T) {
 		},
 	})
 
-	if _, err := store.Organizations().DeleteProject(
-		ctx,
-		testOrgID,
-		testProjectID,
-		identitystore.PrincipalRecord{Type: identitystore.PrincipalTypeUser, ID: admin.ID},
-	); err != nil {
-		t.Fatalf("delete project with owned skill: %v", err)
-	}
+	_, err := store.Organizations().DeleteProject(ctx, testOrgID, testProjectID,
+		identitystore.PrincipalRecord{Type: identitystore.PrincipalTypeUser, ID: admin.ID})
+	require.NoError(t, err, "delete project with owned skill")
 	assertSkillRevisionSetDeleted(t, ctx, pool, skill.ID)
 }
 
@@ -586,21 +488,15 @@ func TestOrganizationDeletionSoftDeletesSkillRevisionSet(t *testing.T) {
 	created, err := store.Organizations().CreateOrgForUser(ctx, orglifecycle.CreateOrgForUserInput{
 		UserID: owner.ID, Name: "Org Skill Delete", IdempotencyKey: "org-skill-delete",
 	})
-	if err != nil {
-		t.Fatalf("create organization for skill deletion: %v", err)
-	}
+	require.NoError(t, err, "create organization for skill deletion")
 	skill := createIntegrationSkill(t, ctx, store, skillstore.CreateSkillInput{
 		OrgID: created.Org.ID, OwnerKind: skillstore.SkillOwnerOrg, Name: "organization-deletion-skill",
 		Actor: identitystore.PrincipalRecord{Type: identitystore.PrincipalTypeUser, ID: owner.ID},
 	})
 
-	if _, err := store.Organizations().DeleteOrganization(
-		ctx,
-		created.Org.ID,
-		identitystore.PrincipalRecord{Type: identitystore.PrincipalTypeUser, ID: owner.ID},
-	); err != nil {
-		t.Fatalf("delete organization with owned skill: %v", err)
-	}
+	_, err = store.Organizations().DeleteOrganization(ctx, created.Org.ID,
+		identitystore.PrincipalRecord{Type: identitystore.PrincipalTypeUser, ID: owner.ID})
+	require.NoError(t, err, "delete organization with owned skill")
 	assertSkillRevisionSetDeleted(t, ctx, pool, skill.ID)
 }
 
@@ -608,23 +504,16 @@ func assertSkillRevisionSetDeleted(t *testing.T, ctx context.Context, pool *pgxp
 	t.Helper()
 	var identityDeleted bool
 	var liveRevisions int
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 SELECT skill.deleted_at IS NOT NULL,
        count(*) FILTER (WHERE revision.deleted_at IS NULL)
 FROM skills skill
 JOIN skill_revisions revision ON revision.skill_id = skill.id
 WHERE skill.id = $1
 GROUP BY skill.deleted_at
-`, skillID).Scan(&identityDeleted, &liveRevisions); err != nil {
-		t.Fatalf("read deleted skill revision set: %v", err)
-	}
-	if !identityDeleted || liveRevisions != 0 {
-		t.Fatalf(
-			"deleted skill revision set: identity_deleted=%v live_revisions=%d, want true/0",
-			identityDeleted,
-			liveRevisions,
-		)
-	}
+`, skillID).Scan(&identityDeleted, &liveRevisions), "read deleted skill revision set")
+	require.True(t, identityDeleted, "deleted skill revision set")
+	require.Equal(t, 0, liveRevisions, "deleted skill revision set")
 }
 
 func TestCreateSkillRevisionRechecksParentAfterLockWait(t *testing.T) {
@@ -640,22 +529,13 @@ func TestCreateSkillRevisionRechecksParentAfterLockWait(t *testing.T) {
 	})
 
 	blockingTx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin skill revision blocker: %v", err)
-	}
+	require.NoError(t, err, "begin skill revision blocker")
 	defer func() { _ = blockingTx.Rollback(ctx) }()
 	var blockingPID int32
-	if err := blockingTx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&blockingPID); err != nil {
-		t.Fatalf("get skill revision blocker backend: %v", err)
-	}
-	if _, err := blockingTx.Exec(
-		ctx,
-		`SELECT id FROM skills WHERE org_id = $1 AND id = $2 FOR UPDATE`,
-		testOrgID,
-		skill.ID,
-	); err != nil {
-		t.Fatalf("lock skill for revision: %v", err)
-	}
+	require.NoError(t, blockingTx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&blockingPID),
+		"get skill revision blocker backend")
+	_, err = blockingTx.Exec(ctx, `SELECT id FROM skills WHERE org_id = $1 AND id = $2 FOR UPDATE`, testOrgID, skill.ID)
+	require.NoError(t, err, "lock skill for revision")
 	done := make(chan error, 1)
 	go func() {
 		_, createErr := store.Skills().CreateSkillRevision(context.Background(), skillstore.CreateSkillInput{
@@ -666,40 +546,29 @@ func TestCreateSkillRevisionRechecksParentAfterLockWait(t *testing.T) {
 		done <- createErr
 	}()
 	integrationdb.WaitForLockWaitBlockedBy(t, ctx, pool, "-- name: LockSkill", blockingPID)
-	if _, err := blockingTx.Exec(
+	_, err = blockingTx.Exec(
 		ctx,
 		`UPDATE skills SET deleted_at = statement_timestamp()
 		 WHERE org_id = $1 AND id = $2 AND deleted_at IS NULL`,
 		testOrgID,
 		skill.ID,
-	); err != nil {
-		t.Fatalf("delete skill while revision creation waits: %v", err)
-	}
-	if _, err := blockingTx.Exec(
+	)
+	require.NoError(t, err, "delete skill while revision creation waits")
+	_, err = blockingTx.Exec(
 		ctx,
 		`UPDATE skill_revisions SET deleted_at = statement_timestamp()
 		 WHERE skill_id = $1 AND deleted_at IS NULL`,
 		skill.ID,
-	); err != nil {
-		t.Fatalf("delete skill revisions while creation waits: %v", err)
-	}
-	if err := blockingTx.Commit(ctx); err != nil {
-		t.Fatalf("commit skill deletion: %v", err)
-	}
-	if err := <-done; !storeerr.IsNotFound(err) {
-		t.Fatalf("create revision after skill deletion error = %v, want not found", err)
-	}
+	)
+	require.NoError(t, err, "delete skill revisions while creation waits")
+	require.NoError(t, blockingTx.Commit(ctx), "commit skill deletion")
+	err = <-done
+	require.True(t, storeerr.IsNotFound(err), "create revision after skill deletion error = %v, want not found", err)
 	var liveRevisions int
-	if err := pool.QueryRow(
-		ctx,
+	require.NoError(t, pool.QueryRow(ctx,
 		`SELECT count(*) FROM skill_revisions WHERE skill_id = $1 AND deleted_at IS NULL`,
-		skill.ID,
-	).Scan(&liveRevisions); err != nil {
-		t.Fatalf("count live revisions after skill deletion: %v", err)
-	}
-	if liveRevisions != 0 {
-		t.Fatalf("live revisions after skill deletion = %d, want 0", liveRevisions)
-	}
+		skill.ID).Scan(&liveRevisions), "count live revisions after skill deletion")
+	require.Equal(t, 0, liveRevisions, "live revisions after skill deletion")
 }
 
 func TestCreateSkillRevisionTimestampFollowsRevisionLockOrder(t *testing.T) {
@@ -715,22 +584,13 @@ func TestCreateSkillRevisionTimestampFollowsRevisionLockOrder(t *testing.T) {
 	})
 
 	blockingTx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin skill revision timestamp blocker: %v", err)
-	}
+	require.NoError(t, err, "begin skill revision timestamp blocker")
 	defer func() { _ = blockingTx.Rollback(ctx) }()
 	var blockingPID int32
-	if err := blockingTx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&blockingPID); err != nil {
-		t.Fatalf("get skill revision timestamp blocker backend: %v", err)
-	}
-	if _, err := blockingTx.Exec(
-		ctx,
-		`SELECT id FROM skills WHERE org_id = $1 AND id = $2 FOR UPDATE`,
-		testOrgID,
-		skill.ID,
-	); err != nil {
-		t.Fatalf("lock skill for revision timestamp: %v", err)
-	}
+	require.NoError(t, blockingTx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&blockingPID),
+		"get skill revision timestamp blocker backend")
+	_, err = blockingTx.Exec(ctx, `SELECT id FROM skills WHERE org_id = $1 AND id = $2 FOR UPDATE`, testOrgID, skill.ID)
+	require.NoError(t, err, "lock skill for revision timestamp")
 	type createResult struct {
 		record skillstore.SkillRecord
 		err    error
@@ -746,26 +606,14 @@ func TestCreateSkillRevisionTimestampFollowsRevisionLockOrder(t *testing.T) {
 	}()
 	integrationdb.WaitForLockWaitBlockedBy(t, ctx, pool, "-- name: LockSkill", blockingPID)
 	var lockReleaseFloor time.Time
-	if err := blockingTx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&lockReleaseFloor); err != nil {
-		t.Fatalf("read skill revision lock release floor: %v", err)
-	}
-	if err := blockingTx.Commit(ctx); err != nil {
-		t.Fatalf("release skill revision lock: %v", err)
-	}
+	require.NoError(t, blockingTx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&lockReleaseFloor),
+		"read skill revision lock release floor")
+	require.NoError(t, blockingTx.Commit(ctx), "release skill revision lock")
 	result := <-done
-	if result.err != nil {
-		t.Fatalf("create second skill revision: %v", result.err)
-	}
-	if result.record.Revision != 2 {
-		t.Fatalf("skill revision = %d, want 2", result.record.Revision)
-	}
-	if result.record.UpdatedAt.Before(lockReleaseFloor) {
-		t.Fatalf(
-			"second revision created_at = %s, before lock release floor %s",
-			result.record.UpdatedAt,
-			lockReleaseFloor,
-		)
-	}
+	require.NoError(t, result.err, "create second skill revision")
+	require.Equal(t, int32(2), result.record.Revision, "skill revision")
+	require.False(t, result.record.UpdatedAt.Before(lockReleaseFloor),
+		"second revision created_at = %s, before lock release floor %s", result.record.UpdatedAt, lockReleaseFloor)
 }
 
 func TestDeleteSkillIncludesRevisionCommittedBeforeParentLock(t *testing.T) {
@@ -781,22 +629,13 @@ func TestDeleteSkillIncludesRevisionCommittedBeforeParentLock(t *testing.T) {
 	})
 
 	blockingTx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin skill delete blocker: %v", err)
-	}
+	require.NoError(t, err, "begin skill delete blocker")
 	defer func() { _ = blockingTx.Rollback(ctx) }()
 	var blockingPID int32
-	if err := blockingTx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&blockingPID); err != nil {
-		t.Fatalf("get skill delete blocker backend: %v", err)
-	}
-	if _, err := blockingTx.Exec(
-		ctx,
-		`SELECT id FROM skills WHERE org_id = $1 AND id = $2 FOR UPDATE`,
-		testOrgID,
-		skill.ID,
-	); err != nil {
-		t.Fatalf("lock skill for delete: %v", err)
-	}
+	require.NoError(t, blockingTx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&blockingPID),
+		"get skill delete blocker backend")
+	_, err = blockingTx.Exec(ctx, `SELECT id FROM skills WHERE org_id = $1 AND id = $2 FOR UPDATE`, testOrgID, skill.ID)
+	require.NoError(t, err, "lock skill for delete")
 	done := make(chan error, 1)
 	go func() {
 		done <- store.Skills().DeleteSkill(context.Background(), skillstore.DeleteSkillInput{
@@ -804,43 +643,33 @@ func TestDeleteSkillIncludesRevisionCommittedBeforeParentLock(t *testing.T) {
 		})
 	}()
 	integrationdb.WaitForLockWaitBlockedBy(t, ctx, pool, "-- name: LockSkill", blockingPID)
-	if _, err := blockingTx.Exec(
+	_, err = blockingTx.Exec(
 		ctx,
 		`INSERT INTO skill_revisions(
 		   skill_id, revision, description, skill_md, archive_digest, created_at
 		 ) VALUES ($1, 2, 'second revision', '# Second revision', 'second-digest', statement_timestamp())`,
 		skill.ID,
-	); err != nil {
-		t.Fatalf("insert revision while delete waits: %v", err)
-	}
+	)
+	require.NoError(t, err, "insert revision while delete waits")
 	var releaseFloor time.Time
-	if err := blockingTx.QueryRow(ctx, `SELECT statement_timestamp()`).Scan(&releaseFloor); err != nil {
-		t.Fatalf("read skill lock release floor: %v", err)
-	}
-	if err := blockingTx.Commit(ctx); err != nil {
-		t.Fatalf("commit skill revision: %v", err)
-	}
-	if err := <-done; err != nil {
-		t.Fatalf("delete skill after revision: %v", err)
-	}
+	require.NoError(t, blockingTx.QueryRow(ctx, `SELECT statement_timestamp()`).Scan(&releaseFloor),
+		"read skill lock release floor")
+	require.NoError(t, blockingTx.Commit(ctx), "commit skill revision")
+	require.NoError(t, <-done, "delete skill after revision")
 
 	var revisionCount, liveRevisions int
 	var deletedAt time.Time
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 SELECT count(*), count(*) FILTER (WHERE revision.deleted_at IS NULL), skill.deleted_at
 FROM skills skill
 JOIN skill_revisions revision ON revision.skill_id = skill.id
 WHERE skill.org_id = $1 AND skill.id = $2
 GROUP BY skill.deleted_at
-`, testOrgID, skill.ID).Scan(&revisionCount, &liveRevisions, &deletedAt); err != nil {
-		t.Fatalf("read deleted skill revisions: %v", err)
-	}
-	if revisionCount != 2 || liveRevisions != 0 {
-		t.Fatalf("skill revisions total/live = %d/%d, want 2/0", revisionCount, liveRevisions)
-	}
-	if deletedAt.Before(releaseFloor) {
-		t.Fatalf("skill deleted_at = %s, want at or after lock release floor %s", deletedAt, releaseFloor)
-	}
+`, testOrgID, skill.ID).Scan(&revisionCount, &liveRevisions, &deletedAt), "read deleted skill revisions")
+	require.Equal(t, 2, revisionCount, "skill revisions total/live")
+	require.Equal(t, 0, liveRevisions, "skill revisions total/live")
+	require.False(t, deletedAt.Before(releaseFloor), "skill deleted_at = %s, want at or after lock release floor %s",
+		deletedAt, releaseFloor)
 }
 
 func createIntegrationSkill(
@@ -854,9 +683,7 @@ func createIntegrationSkill(
 	input.SkillMd = "# Integration skill"
 	input.ArchiveBytes = []byte("integration archive: " + input.Name)
 	record, err := store.Skills().CreateSkillRevision(ctx, input)
-	if err != nil {
-		t.Fatalf("create skill %q: %v", input.Name, err)
-	}
+	require.NoError(t, err, "create skill %q", input.Name)
 	return record
 }
 

@@ -43,6 +43,7 @@ func trackSubscribedGitHubCheck(
 }
 
 func TestGitHubCheckReconcilerReadsOnePagePerTick(t *testing.T) {
+	t.Parallel()
 	_, store, ids, integrationID := integrationProviderFixture(t, "github", "11", "22")
 	ctx := t.Context()
 	integrations := store.Integrations()
@@ -86,6 +87,7 @@ func TestGitHubCheckReconcilerReadsOnePagePerTick(t *testing.T) {
 }
 
 func TestGitHubCheckReconcilerRepublishesUnfinishedFinishedChecks(t *testing.T) {
+	t.Parallel()
 	_, store, ids, integrationID := integrationProviderFixture(t, "github", "11", "22")
 	ctx := t.Context()
 	integrations := store.Integrations()
@@ -118,6 +120,7 @@ func TestGitHubCheckReconcilerRepublishesUnfinishedFinishedChecks(t *testing.T) 
 }
 
 func TestGitHubCheckReconcilerPausesRateLimitedInstallations(t *testing.T) {
+	t.Parallel()
 	_, store, ids, integrationID := integrationProviderFixture(t, "github", "11", "22")
 	ctx := t.Context()
 	for pullRequest := range githubCheckRunConcurrency + 1 {
@@ -165,6 +168,7 @@ func TestGitHubCheckReconcilerPausesRateLimitedInstallations(t *testing.T) {
 }
 
 func TestGitHubCheckReconcilerPausesInstallationOnLastAttemptRateLimit(t *testing.T) {
+	t.Parallel()
 	_, store, ids, integrationID := integrationProviderFixture(t, "github", "11", "22")
 	ctx := t.Context()
 	integrations := store.Integrations()

@@ -4,13 +4,12 @@ import { OmnaraClientProvider } from '@omnara/react'
 import { createOmnaraClient } from '@omnara/sdk'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, useState } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest'
+import { expect, it } from 'vitest'
 
 import { fakeApi, jsonResponse } from '@/test/fake-api'
 import { fakeId } from '@/test/fixtures'
 import { addProject, openProjectMenu, projectOptions } from '@/test/project-share-chips'
-import { enableReactActEnvironment } from '@/test/react-act'
+import { setupTestRoot } from '@/test/react-act'
 import { button, waitForUI } from '@/test/secret-editor'
 
 import { ProjectShareChips } from './ProjectShareChips'
@@ -33,27 +32,7 @@ const projects = [
 }))
 const owner = projects[4]?.id ?? ''
 
-let container: HTMLDivElement
-let root: Root
-let restoreActEnvironment: () => void
-
-beforeAll(() => {
-  restoreActEnvironment = enableReactActEnvironment()
-})
-afterAll(() => {
-  restoreActEnvironment()
-})
-beforeEach(() => {
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
-afterEach(() => {
-  act(() => {
-    root.unmount()
-  })
-  container.remove()
-})
+const dom = setupTestRoot()
 
 /** Every selection the picker reported, latest last. */
 const selections: string[][] = []
@@ -86,7 +65,7 @@ async function render(failed?: string[]) {
   const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', fetch: api.fetch })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   await act(async () => {
-    root.render(
+    dom.root.render(
       <OmnaraClientProvider client={client}>
         <QueryClientProvider client={queryClient}>
           <Picker failed={failed} />

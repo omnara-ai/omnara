@@ -4,14 +4,13 @@ import { OmnaraClientProvider } from '@omnara/react'
 import { createOmnaraClient, type Secret } from '@omnara/sdk'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { expect, it } from 'vitest'
 
 import { AgentConfigMcpSecretCombobox } from '@/components/agents/AgentConfigMcpSecretCombobox'
 import type { BasicMcpServer } from '@/components/agents/useAgentBuilderForm'
 import { fakeApi, jsonResponse } from '@/test/fake-api'
 import { fakeId } from '@/test/fixtures'
-import { enableReactActEnvironment } from '@/test/react-act'
+import { setupTestRoot } from '@/test/react-act'
 import { waitForUI } from '@/test/secret-editor'
 
 const orgId = fakeId('org')
@@ -19,22 +18,7 @@ const projectId = fakeId('proj')
 const secretId = fakeId('sec')
 const projectPath = `/api/v1/orgs/${orgId}/projects/${projectId}`
 
-let root: Root
-let container: HTMLDivElement
-let restore: () => void
-beforeEach(() => {
-  restore = enableReactActEnvironment()
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
-afterEach(() => {
-  act(() => {
-    root.unmount()
-  })
-  container.remove()
-  restore()
-})
+const dom = setupTestRoot()
 
 it.each<{
   case: string
@@ -102,7 +86,7 @@ it.each<{
   }
 
   act(() => {
-    root.render(
+    dom.root.render(
       <OmnaraClientProvider client={client}>
         <QueryClientProvider client={queryClient}>
           <AgentConfigMcpSecretCombobox
@@ -123,7 +107,7 @@ it.each<{
   })
 
   expect(api.requestsTo('GET', `${projectPath}/secrets/${secretId}`)).toHaveLength(1)
-  const trigger = container.querySelector('[role="combobox"]')
+  const trigger = dom.container.querySelector('[role="combobox"]')
   expect(trigger?.textContent).toContain(label)
 
   act(() => {

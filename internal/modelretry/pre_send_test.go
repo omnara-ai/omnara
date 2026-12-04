@@ -6,6 +6,7 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/stretchr/testify/require"
 )
 
 func TestNormalizePreSendFailure(t *testing.T) {
@@ -24,11 +25,8 @@ func TestNormalizePreSendFailure(t *testing.T) {
 			wantCode: "model_grant_unavailable",
 		},
 		{
-			name: "already classified",
-			input: model.ProviderError{
-				Kind: model.ErrorKindRateLimit,
-				Code: "rate_limited",
-			},
+			name:     "already classified",
+			input:    model.ProviderError{Kind: model.ErrorKindRateLimit, Code: "rate_limited"},
 			wantKind: model.ErrorKindRateLimit,
 			wantCode: "rate_limited",
 		},
@@ -43,30 +41,14 @@ func TestNormalizePreSendFailure(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := NormalizePreSendFailure(
-				tt.input,
-				PreSendFailure{
-					Code:    "context_load_failed",
-					Message: "Omnara could not load the model context.",
-				},
-			)
+			got := NormalizePreSendFailure(tt.input,
+				PreSendFailure{Code: "context_load_failed", Message: "Omnara could not load the model context."})
 			classification, ok := model.ClassifyError(got)
-			if !ok {
-				t.Fatalf("normalized error %v is not classified", got)
-			}
-			if classification.Kind != tt.wantKind || classification.Code != tt.wantCode {
-				t.Fatalf(
-					"classification = %s/%s, want %s/%s",
-					classification.Kind,
-					classification.Code,
-					tt.wantKind,
-					tt.wantCode,
-				)
-			}
+			require.True(t, ok, "normalized error %v is not classified", got)
+			require.Equal(t, tt.wantKind, classification.Kind, "classification")
+			require.Equal(t, tt.wantCode, classification.Code, "classification")
 			if errors.Is(tt.input, storeerr.ErrModelGrantUnavailable) {
-				if !errors.Is(got, tt.input) {
-					t.Fatalf("normalized error %v does not retain cause %v", got, tt.input)
-				}
+				require.ErrorIs(t, got, tt.input, "normalized error %v does not retain cause %v", got, tt.input)
 			}
 		})
 	}

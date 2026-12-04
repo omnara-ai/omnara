@@ -51,8 +51,7 @@ func TestIntegrationSubscriptionConversationQuotaBoundaryAndReplay(t *testing.T)
 	replay, err = f.store.CreateIntegrationSubscription(f.ctx, sibling)
 	require.NoError(t, err, "lowering the independent per-agent quota must not invalidate replay")
 	require.Equal(t, siblingRow.ID, replay.ID)
-	_, err = f.store.CreateIntegrationSubscription(f.ctx,
-		subscriptionInput(f, agent.ID, `{"channel_id":"C789"}`))
+	_, err = f.store.CreateIntegrationSubscription(f.ctx, subscriptionInput(f, agent.ID, `{"channel_id":"C789"}`))
 	require.ErrorIs(t, err, storeerr.ErrConflict)
 	require.ErrorContains(t, err, "integration subscriptions limit of 1 reached")
 	var count int
@@ -63,15 +62,13 @@ func TestIntegrationSubscriptionConversationQuotaBoundaryAndReplay(t *testing.T)
 	require.NoError(t, f.store.DeleteIntegrationSubscription(
 		f.ctx, f.org, f.project, f.integrationID, subscriptions[0].ID))
 	replacement := subscriptionAgent(t, f)
-	_, err = f.store.CreateIntegrationSubscription(f.ctx,
-		subscriptionInput(f, replacement.ID, `{"channel_id":"C123"}`))
+	_, err = f.store.CreateIntegrationSubscription(f.ctx, subscriptionInput(f, replacement.ID, `{"channel_id":"C123"}`))
 	require.NoError(t, err, "detaching an agent frees a conversation slot")
 	_, _, err = executionstore.New(f.pool, executionstore.Config{}).ArchiveAgent(
 		f.ctx, f.project, subscriptions[1].AgentID, identitystore.NewUserPrincipal(f.user))
 	require.NoError(t, err)
 	replacement = subscriptionAgent(t, f)
-	_, err = f.store.CreateIntegrationSubscription(f.ctx,
-		subscriptionInput(f, replacement.ID, `{"channel_id":"C123"}`))
+	_, err = f.store.CreateIntegrationSubscription(f.ctx, subscriptionInput(f, replacement.ID, `{"channel_id":"C123"}`))
 	require.NoError(t, err, "archiving an agent frees a conversation slot")
 }
 
@@ -200,8 +197,7 @@ func TestIntegrationSubscriptionConversationQuotaLaunchBatchRollbackAndReplay(t 
 	for range 15 {
 		agent := subscriptionAgent(t, f)
 		configID = agent.CurrentConfigID
-		_, err := f.store.CreateIntegrationSubscription(f.ctx,
-			subscriptionInput(f, agent.ID, `{"channel_id":"C123"}`))
+		_, err := f.store.CreateIntegrationSubscription(f.ctx, subscriptionInput(f, agent.ID, `{"channel_id":"C123"}`))
 		require.NoError(t, err)
 	}
 	attachment := integrationstore.IntegrationSubscriptionAttachment{

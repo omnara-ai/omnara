@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
 )
 
@@ -23,13 +24,9 @@ func TestChrootSandboxWithoutPrivileges(t *testing.T) {
 		return
 	}
 	runtime.LockOSThread()
-	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))
 	args := os.Args[index+1:]
-	if err := unix.Exec(args[0], args, os.Environ()); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, unix.Exec(args[0], args, os.Environ()))
 }
 
 func TestChrootSandboxConfinement(t *testing.T) {
@@ -37,9 +34,7 @@ func TestChrootSandboxConfinement(t *testing.T) {
 	if launcher == "" {
 		t.Skip("run with the installed chroot sandbox in test-worker-image")
 	}
-	if os.Getuid() == 0 {
-		t.Fatal("confinement must be tested from a non-root parent")
-	}
+	require.NotEqual(t, 0, os.Getuid(), "confinement must be tested from a non-root parent")
 	for _, test := range []struct {
 		name, script, input, want, diagnostic string
 	}{
@@ -60,9 +55,8 @@ func TestChrootSandboxConfinement(t *testing.T) {
 			command.Stdin = strings.NewReader(test.input)
 			output, err := command.CombinedOutput()
 			if test.diagnostic != "" {
-				if err == nil || !strings.Contains(string(output), test.diagnostic) {
-					t.Fatalf("expected rejection: %q, %v", output, err)
-				}
+				require.Error(t, err, "expected rejection: %q", output)
+				require.Contains(t, string(output), test.diagnostic, "expected rejection: %q", output)
 			} else if err != nil || string(output) != test.want {
 				t.Fatalf("output = %q, error = %v; want %q", output, err, test.want)
 			}
@@ -73,9 +67,8 @@ func TestChrootSandboxConfinement(t *testing.T) {
 			command := exec.CommandContext(t.Context(), launcher, "s/foo/bar/;#"+strings.Repeat("x", 3000*i))
 			command.Stdin = strings.NewReader("foo\n")
 			output, err := command.CombinedOutput()
-			if err != nil || string(output) != "bar\n" {
-				t.Fatalf("script launch %d: %s, %v", i, output, err)
-			}
+			require.NoError(t, err, "script launch %d: %s", i, output)
+			require.Equal(t, "bar\n", string(output), "script launch %d: %s", i, output)
 		}
 	})
 	t.Run("extra argument", func(t *testing.T) {
@@ -97,18 +90,14 @@ func TestChrootSandboxConfinement(t *testing.T) {
 	})
 	t.Run("process boundary and cancellation", func(t *testing.T) {
 		outside, err := os.CreateTemp(t.TempDir(), "outside")
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		defer func() { _ = outside.Close() }()
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		command := exec.CommandContext(ctx, launcher, ":a;ba")
 		command.Stdin = strings.NewReader("x\n")
 		command.ExtraFiles = []*os.File{outside}
-		if err := command.Start(); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, command.Start())
 		t.Cleanup(func() {
 			if command.ProcessState == nil {
 				cancel()
@@ -119,9 +108,7 @@ func TestChrootSandboxConfinement(t *testing.T) {
 		var status []byte
 		for {
 			status, err = os.ReadFile(filepath.Join(proc, "status"))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			if strings.HasPrefix(string(status), "Name:\tsed\n") {
 				break
 			}
@@ -132,43 +119,30 @@ func TestChrootSandboxConfinement(t *testing.T) {
 			}
 		}
 		for _, field := range []string{"CapInh", "CapPrm", "CapEff", "CapAmb"} {
-			if !strings.Contains(string(status), field+":\t0000000000000000\n") {
-				t.Fatalf("retained capabilities: %s", status)
-			}
+			require.Contains(t, string(status), field+":\t0000000000000000\n", "retained capabilities: %s", status)
 		}
-		if !strings.Contains(string(status), "NoNewPrivs:\t1\n") {
-			t.Fatalf("no_new_privs missing: %s", status)
-		}
+		require.Contains(t, string(status), "NoNewPrivs:\t1\n", "no_new_privs missing: %s", status)
 		limits, err := os.ReadFile(filepath.Join(proc, "limits"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		lines := strings.Split(string(limits), "\n")
 		index := slices.IndexFunc(lines, func(line string) bool { return strings.HasPrefix(line, "Max data size") })
-		if index < 0 {
-			t.Fatalf("data limit missing: %s", limits)
-		}
+		require.GreaterOrEqual(t, index, 0, "data limit missing: %s", limits)
 		limit := strconv.Itoa(scriptMemoryLimitBytes)
 		if fields := strings.Fields(lines[index]); len(fields) != 6 || fields[3] != limit || fields[4] != limit {
 			t.Fatalf("script memory limit changed: %s", lines[index])
 		}
 		root, err := os.Readlink(filepath.Join(proc, "root"))
-		if err != nil || root != chrootDir {
-			t.Fatalf("root = %q, error = %v", root, err)
-		}
+		require.NoError(t, err, "root")
+		require.Equal(t, chrootDir, root, "root")
 		cwd, err := os.Readlink(filepath.Join(proc, "cwd"))
-		if err != nil || cwd != root {
-			t.Fatalf("working directory = %q, error = %v", cwd, err)
-		}
+		require.NoError(t, err, "working directory")
+		require.Equal(t, root, cwd, "working directory")
 		for _, path := range []string{outside.Name(), "/proc"} {
-			if _, err := os.Stat(filepath.Join(proc, "root") + path); !errors.Is(err, fs.ErrNotExist) {
-				t.Fatalf("unexpected path in jail %q: %v", path, err)
-			}
+			_, err := os.Stat(filepath.Join(proc, "root") + path)
+			require.ErrorIs(t, err, fs.ErrNotExist, "unexpected path in jail %q", path)
 		}
 		fds, err := os.ReadDir(filepath.Join(proc, "fd"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		for _, fd := range fds {
 			target, err := os.Readlink(filepath.Join(proc, "fd", fd.Name()))
 			if err != nil && !errors.Is(err, fs.ErrNotExist) {

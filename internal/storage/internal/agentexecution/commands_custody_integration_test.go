@@ -28,22 +28,21 @@ func toolCommand(
 	response.Normalized.Content = []modelenvelope.ResponsePart{
 		{Type: "tool_call", ProviderCallID: "call", ToolName: "tool", ToolInput: json.RawMessage(`{}`)},
 	}
-	output, err := h.AcceptOutput(
-		t.Context(),
-		agentexecution.AcceptOutputInput{
-			RuntimeLockID: lease,
-			ContextID:     prepared.Context.ID,
-			Response:      response,
-			Tools:         []agentexecution.ToolProposal{{ProviderCallID: "call", Type: kind}},
-		},
-	)
+	output, err := h.AcceptOutput(t.Context(), agentexecution.AcceptOutputInput{
+		RuntimeLockID: lease,
+		ContextID:     prepared.Context.ID,
+		Response:      response,
+		Tools:         []agentexecution.ToolProposal{{ProviderCallID: "call", Type: kind}},
+	})
 	require.NoError(t, err)
 	return agentexecution.ToolRef{ID: output.Tools[0].ID, RuntimeLockID: lease}
 }
 
 func TestExecutionToolCustody(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"built_in", "mcp", "custom"} {
 		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
 			f, a, lease := commandFixture(t)
 			u, h := f.handle(t, a)
 			ref := toolCommand(t, h, lease, kind)
@@ -79,10 +78,8 @@ func TestExecutionToolCustody(t *testing.T) {
 				if kind == "custom" {
 					return h.CompleteCustomTool(t.Context(), ref.ID, "succeeded", content)
 				}
-				return h.CompleteTool(
-					t.Context(),
-					agentexecution.ToolCompletion{ToolRef: ref, Outcome: "succeeded", Content: content},
-				)
+				return h.CompleteTool(t.Context(),
+					agentexecution.ToolCompletion{ToolRef: ref, Outcome: "succeeded", Content: content})
 			}
 			result, err := complete()
 			require.NoError(t, err)
@@ -124,8 +121,10 @@ func TestExecutionToolCustody(t *testing.T) {
 }
 
 func TestExecutionRuntimeRecoveryCommands(t *testing.T) {
+	t.Parallel()
 	for _, reap := range []bool{false, true} {
 		t.Run(map[bool]string{false: "release", true: "reap"}[reap], func(t *testing.T) {
+			t.Parallel()
 			f, a, lease := commandFixture(t)
 			u, h := f.handle(t, a)
 			receiveCommand(t, h, "queued", "input")
@@ -154,6 +153,7 @@ func TestExecutionRuntimeRecoveryCommands(t *testing.T) {
 }
 
 func TestExecutionCancelCommand(t *testing.T) {
+	t.Parallel()
 	f, a, lease := commandFixture(t)
 	u, h := f.handle(t, a)
 	toolCommand(t, h, lease, "built_in")

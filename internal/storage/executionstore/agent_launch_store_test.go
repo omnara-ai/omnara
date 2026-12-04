@@ -14,24 +14,16 @@ func TestExpandLaunchMachineBindingRequestsUsesCompiledIDs(t *testing.T) {
 	machinePoolID := uuid.MustParse("019535d9-3df7-79fb-b466-fa907fa17f9f")
 	requests, err := expandLaunchMachineBindingRequests([]launchMachineSource{
 		{Index: 0, Contract: agentconfig.RuntimeMachine{MachineID: machineID}},
-		{
-			Index:    1,
-			Contract: agentconfig.RuntimeMachine{MachinePoolID: machinePoolID, InitialNumMachines: 2},
-		},
+		{Index: 1, Contract: agentconfig.RuntimeMachine{MachinePoolID: machinePoolID, InitialNumMachines: 2}},
 	})
-	if err != nil {
-		t.Fatalf("expand launch machine binding requests: %v", err)
-	}
-	if len(requests) != 3 {
-		t.Fatalf("binding requests = %+v, want 3 requests", requests)
-	}
+	require.NoError(t, err, "expand launch machine binding requests")
+	require.Len(t, requests, 3, "binding requests")
 	if requests[0].Source.Contract.MachineID != machineID || requests[0].PoolSlotIndex != 0 {
 		t.Fatalf("unexpected machine request: %+v", requests[0])
 	}
-	if requests[1].Source.Contract.MachinePoolID != machinePoolID || requests[1].PoolSlotIndex != 0 ||
-		requests[2].PoolSlotIndex != 1 {
-		t.Fatalf("unexpected pool requests: %+v", requests)
-	}
+	require.Equal(t, machinePoolID, requests[1].Source.Contract.MachinePoolID, "unexpected pool requests: %+v", requests)
+	require.Equal(t, 0, requests[1].PoolSlotIndex, "unexpected pool requests: %+v", requests)
+	require.Equal(t, 1, requests[2].PoolSlotIndex, "unexpected pool requests: %+v", requests)
 }
 
 func TestDerivedLaunchAcceptsProfileWithOrWithoutBase(t *testing.T) {

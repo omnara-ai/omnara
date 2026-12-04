@@ -23,9 +23,7 @@ import (
 func cronIntegrationFixture(t *testing.T) (integrationInteractionFixture, executionstore.CronTriggerRecord) {
 	t.Helper()
 	ctx := t.Context()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
+	_, store := newSeededIntegrationStore(t, ctx)
 	user := createIntegrationProjectAdmin(t, ctx, store, "cron-integration@example.com")
 	profile := createIntegrationTestProfile(t, ctx, store, "cron-integration")
 	f := integrationInteractionFixture{ctx: ctx, store: store, user: user, profile: profile}
@@ -70,11 +68,8 @@ func claimCronIntegration(
 	id uuid.UUID,
 ) executionstore.ClaimedCronTrigger {
 	t.Helper()
-	_, err := f.store.pool.Exec(
-		f.ctx,
-		`UPDATE cron_triggers SET next_fire_after='2026-03-09T01:30:00Z' WHERE id=$1`,
-		id,
-	)
+	_, err := f.store.pool.Exec(f.ctx, `UPDATE cron_triggers SET next_fire_after='2026-03-09T01:30:00Z' WHERE id=$1`,
+		id)
 	require.NoError(t, err)
 	claimed, err := f.store.Execution().ClaimDueCronTriggers(f.ctx, 100)
 	require.NoError(t, err)
@@ -95,13 +90,10 @@ func cronIntegrationReceipt(
 	t.Helper()
 	var receipt uuid.UUID
 	var raw []byte
-	require.NoError(
-		t,
-		f.store.pool.QueryRow(f.ctx,
-			`SELECT inbox.id, inbox.payload FROM cron_triggers cron
+	require.NoError(t, f.store.pool.QueryRow(f.ctx,
+		`SELECT inbox.id, inbox.payload FROM cron_triggers cron
   JOIN integration_inbox inbox ON inbox.id=cron.last_integration_receipt_id WHERE cron.id=$1`, id).
-			Scan(&receipt, &raw),
-	)
+		Scan(&receipt, &raw))
 	event, err := (integrationstore.IntegrationInboxRecord{
 		Source: integrationstore.IntegrationInboxSourceScheduled, Payload: raw,
 	}).ScheduledEvent()
@@ -167,11 +159,8 @@ func TestCronIntegrationEventCurrentSnapshotReplayAndStats(t *testing.T) {
 	require.Equal(t, event, again)
 	second, err := f.store.Execution().CreateCronTrigger(f.ctx, cronIntegrationInput(t, f, "Second"))
 	require.NoError(t, err)
-	_, err = f.store.pool.Exec(
-		f.ctx,
-		`UPDATE cron_triggers SET next_fire_after=now()-interval '1 minute' WHERE id=$1`,
-		second.ID,
-	)
+	_, err = f.store.pool.Exec(f.ctx, `UPDATE cron_triggers SET next_fire_after=now()-interval '1 minute' WHERE id=$1`,
+		second.ID)
 	require.NoError(t, err)
 	stats, err := crontrigger.NewService(f.store.Execution(), nil, slog.Default()).FireDueTriggers(f.ctx)
 	require.NoError(t, err)
@@ -207,19 +196,12 @@ func TestCronIntegrationEventClaimFencingAndEdits(t *testing.T) {
 					})
 				require.NoError(t, err)
 			case "token":
-				_, err := f.store.pool.Exec(
-					f.ctx,
-					`UPDATE cron_triggers SET claim_token=$2 WHERE id=$1`,
-					record.ID,
-					uuid.New(),
-				)
+				_, err := f.store.pool.Exec(f.ctx, `UPDATE cron_triggers SET claim_token=$2 WHERE id=$1`, record.ID,
+					uuid.New())
 				require.NoError(t, err)
 			case "expired":
-				_, err := f.store.pool.Exec(
-					f.ctx,
-					`UPDATE cron_triggers SET claimed_until=now()-interval '1 second' WHERE id=$1`,
-					record.ID,
-				)
+				_, err := f.store.pool.Exec(f.ctx,
+					`UPDATE cron_triggers SET claimed_until=now()-interval '1 second' WHERE id=$1`, record.ID)
 				require.NoError(t, err)
 			case "deleted":
 				require.NoError(t, f.store.Execution().DeleteCronTrigger(f.ctx, testProjectID, record.ID))
@@ -272,10 +254,8 @@ func TestCronIntegrationEventLifecycle(t *testing.T) {
 					)
 				require.NoError(t, err)
 			case "delete_integration":
-				require.NoError(
-					t,
-					f.store.Integrations().DeleteIntegration(f.ctx, testOrgID, testProjectID, f.integration.ID),
-				)
+				require.NoError(t,
+					f.store.Integrations().DeleteIntegration(f.ctx, testOrgID, testProjectID, f.integration.ID))
 			case "delete_profile":
 				require.NoError(t, f.store.Execution().DeleteAgentProfile(f.ctx, testProjectID, f.profile.ID, true))
 			}
@@ -406,27 +386,16 @@ func TestCronIntegrationEventValidationListAndLastRun(t *testing.T) {
 	other := f.createIntegration(t, "other-integration")
 	for _, integrationID := range []uuid.UUID{other.ID, f.integration.ID} {
 		var wrong uuid.UUID
-		require.NoError(
-			t,
-			f.store.pool.QueryRow(f.ctx,
-				`INSERT INTO integration_inbox(project_id,integration_id,receipt_key,payload)
+		require.NoError(t, f.store.pool.QueryRow(f.ctx,
+			`INSERT INTO integration_inbox(project_id,integration_id,receipt_key,payload)
   VALUES ($1,$2,$3,convert_to('{}','UTF8')) RETURNING id`, testProjectID, integrationID, uuid.NewString()).
-				Scan(&wrong),
-		)
+			Scan(&wrong))
 		if integrationID != f.integration.ID {
-			_, err = f.store.pool.Exec(
-				f.ctx,
-				`UPDATE integration_inbox SET source='scheduled' WHERE id=$1`,
-				wrong,
-			)
+			_, err = f.store.pool.Exec(f.ctx, `UPDATE integration_inbox SET source='scheduled' WHERE id=$1`, wrong)
 			require.NoError(t, err)
 		}
-		_, err = f.store.pool.Exec(
-			f.ctx,
-			`UPDATE cron_triggers SET last_integration_receipt_id=$2 WHERE id=$1`,
-			record.ID,
-			wrong,
-		)
+		_, err = f.store.pool.Exec(f.ctx, `UPDATE cron_triggers SET last_integration_receipt_id=$2 WHERE id=$1`,
+			record.ID, wrong)
 		require.NoError(t, err)
 		current, err = f.store.Execution().GetCronTrigger(f.ctx, testProjectID, record.ID)
 		require.NoError(t, err)

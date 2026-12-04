@@ -43,12 +43,10 @@ func TestEventWebhookRoutes(t *testing.T) {
 		}
 		body := integrationHTTPJSON(t, map[string]any{"scope": scope,
 			"url": "https://example.com/events", "event_types": []string{"tool_call_update"}})
-		requestJSONWithHeaders(t, f.handler, http.MethodPost,
-			endpoint, body, "", http.StatusForbidden,
+		requestJSONWithHeaders(t, f.handler, http.MethodPost, endpoint, body, "", http.StatusForbidden,
 			authHeaders(operator))
 		token := f.launchToken
-		first := requestJSONWithHeaders(t, f.handler, http.MethodPost,
-			endpoint, body, "", http.StatusCreated,
+		first := requestJSONWithHeaders(t, f.handler, http.MethodPost, endpoint, body, "", http.StatusCreated,
 			authHeaders(token))
 		require.Equal(t, scope, first["scope"])
 		require.Equal(t, []any{"tool_call_update"}, first["event_types"])
@@ -78,9 +76,8 @@ func TestEventWebhookRoutes(t *testing.T) {
 		requestJSONWithHeaders(t, f.handler, http.MethodGet,
 			endpoint+query, "", "", http.StatusOK, authHeaders(operator))
 		if scopeType != "project" {
-			requestJSONWithHeaders(t, f.handler, http.MethodGet,
-				other.ProjectPath+"/event-webhooks"+query, "", "", http.StatusNotFound,
-				authHeaders(f.project.AdminToken))
+			requestJSONWithHeaders(t, f.handler, http.MethodGet, other.ProjectPath+"/event-webhooks"+query, "", "",
+				http.StatusNotFound, authHeaders(f.project.AdminToken))
 		}
 		for _, method := range []string{http.MethodPatch, http.MethodDelete} {
 			deniedBody := ""
@@ -102,8 +99,7 @@ func TestEventWebhookRoutes(t *testing.T) {
 			"", http.StatusConflict, authHeaders(token))
 		requestJSONWithHeaders(t, f.handler, http.MethodDelete,
 			endpoint+"/"+testutil.RequireType[string](t, second["id"]), "", "", http.StatusNoContent, authHeaders(token))
-		requestJSONWithHeaders(t, f.handler, http.MethodPatch,
-			endpoint+"/"+id, body, "", http.StatusOK,
+		requestJSONWithHeaders(t, f.handler, http.MethodPatch, endpoint+"/"+id, body, "", http.StatusOK,
 			authHeaders(token))
 		requestJSONWithHeaders(t, f.handler, http.MethodDelete,
 			endpoint+"/"+id, "", "", http.StatusNoContent, authHeaders(token))
@@ -152,9 +148,8 @@ func TestEventWebhookRoutes(t *testing.T) {
 		}), "", http.StatusNotFound, authHeaders(f.project.AdminToken))
 	require.NoError(t, f.project.Store.Execution().DeleteAgentProfile(t.Context(), f.project.ProjectUUID,
 		mustPublicHTTPID(t, publicid.KindAgentProfile, f.profileID), true))
-	requestJSONWithHeaders(t, f.handler, http.MethodGet,
-		endpoint+"?scope_type=profile&agent_profile_id="+f.profileID, "", "",
-		http.StatusNotFound, authHeaders(f.project.AdminToken))
+	requestJSONWithHeaders(t, f.handler, http.MethodGet, endpoint+"?scope_type=profile&agent_profile_id="+f.profileID,
+		"", "", http.StatusNotFound, authHeaders(f.project.AdminToken))
 }
 
 func TestEventWebhookSigningSecrets(t *testing.T) {
@@ -192,14 +187,12 @@ func TestEventWebhookSigningSecrets(t *testing.T) {
 			if i == 0 {
 				status = http.StatusBadRequest
 			}
-			response := requestJSONWithHeaders(t, handler, http.MethodPost,
-				endpoint, integrationHTTPJSON(t, body), "",
+			response := requestJSONWithHeaders(t, handler, http.MethodPost, endpoint, integrationHTTPJSON(t, body), "",
 				status, authHeaders(project.AdminToken))
 			if i == 1 {
 				id := testutil.RequireType[string](t, response["id"])
 				updated := requestJSONWithHeaders(t, handler, http.MethodPatch, endpoint+"/"+id,
-					`{"url":"https://example.com/events"}`,
-					"", http.StatusOK, authHeaders(project.AdminToken))
+					`{"url":"https://example.com/events"}`, "", http.StatusOK, authHeaders(project.AdminToken))
 				require.Equal(t, body["signing_secret_id"], updated["signing_secret_id"])
 				require.Equal(t, response["event_types"], updated["event_types"])
 				updated = requestJSONWithHeaders(t, handler, http.MethodPatch, endpoint+"/"+id,
@@ -282,10 +275,8 @@ func TestEventWebhookURLsFollowEndpointAllowlist(t *testing.T) {
 	t.Parallel()
 	listed, err := ssrf.ParseAllowlist([]string{"10.0.5.0/24"})
 	require.NoError(t, err)
-	handler := newIntegrationServerWithStoreOptions(
-		openIntegrationDB(t, t.Context()), []storage.Option{storage.WithEndpointAllowlist(listed)},
-		WithEndpointAllowlist(listed),
-	)
+	handler := newIntegrationServerWithStoreOptions(openIntegrationDB(t, t.Context()),
+		[]storage.Option{storage.WithEndpointAllowlist(listed)}, WithEndpointAllowlist(listed))
 	project := bootstrapPublicHTTPProject(t, handler, "webhook-allowlist")
 	for url, status := range map[string]int{
 		"http://10.0.5.21:8080/events": http.StatusCreated,

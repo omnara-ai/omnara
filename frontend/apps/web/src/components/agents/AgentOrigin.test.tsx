@@ -11,12 +11,11 @@ import {
   RouterProvider,
 } from '@tanstack/react-router'
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { expect, it } from 'vitest'
 
 import { fakeApi, jsonResponse } from '@/test/fake-api'
 import { fakeId } from '@/test/fixtures'
-import { enableReactActEnvironment } from '@/test/react-act'
+import { setupTestRoot } from '@/test/react-act'
 import { waitForUI } from '@/test/secret-editor'
 
 import { AgentOrigin } from './AgentOrigin'
@@ -47,25 +46,10 @@ function agent(agentProfileId: string): Agent {
   }
 }
 
-let root: Root
-let container: HTMLDivElement
-let restore: () => void
-beforeEach(() => {
-  restore = enableReactActEnvironment()
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
-afterEach(() => {
-  act(() => {
-    root.unmount()
-  })
-  container.remove()
-  restore()
-})
+const dom = setupTestRoot()
 
 function origin(id: string) {
-  const element = container.querySelector(`[data-case="${id}"]`)
+  const element = dom.container.querySelector(`[data-case="${id}"]`)
   return {
     text: element?.textContent ?? '',
     links: [...(element?.querySelectorAll('a') ?? [])].map((link) => link.getAttribute('href')),
@@ -131,7 +115,7 @@ it('links the project when listed across projects and the profile the agent came
     history: createMemoryHistory({ initialEntries: ['/'] }),
   })
   await act(async () => {
-    root.render(
+    dom.root.render(
       <OmnaraClientProvider client={client}>
         <QueryClientProvider client={queryClient}>
           <RouterProvider router={router} />

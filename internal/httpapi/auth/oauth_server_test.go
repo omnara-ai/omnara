@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 type oauthTestLimiter struct {
@@ -53,29 +55,13 @@ func TestOAuthRateLimitErrors(t *testing.T) {
 			recorder := httptest.NewRecorder()
 			request := httptest.NewRequest(http.MethodPost, "/api/auth/device/token", nil)
 
-			if handler.requireOAuthRateLimits(
-				recorder,
-				request,
-				"device_token",
-				"device-code",
-				1,
-				1,
-				1,
-				time.Minute,
-				tc.tokenEndpoint,
-			) {
-				t.Fatal("rate-limited request was allowed")
-			}
+			require.False(t, handler.requireOAuthRateLimits(recorder, request, "device_token", "device-code", 1, 1, 1,
+				time.Minute, tc.tokenEndpoint), "rate-limited request was allowed")
 			var response oauthErrorResponse
-			if err := json.NewDecoder(recorder.Body).Decode(&response); err != nil {
-				t.Fatalf("decode OAuth error: %v", err)
-			}
-			if recorder.Code != tc.wantStatus || response.Error != tc.wantCode {
-				t.Fatalf("OAuth rate limit response status=%d body=%s", recorder.Code, recorder.Body.String())
-			}
-			if recorder.Header().Get("Cache-Control") != "no-store" {
-				t.Fatalf("Cache-Control = %q, want no-store", recorder.Header().Get("Cache-Control"))
-			}
+			require.NoError(t, json.NewDecoder(recorder.Body).Decode(&response), "decode OAuth error")
+			require.Equal(t, tc.wantStatus, recorder.Code, "OAuth rate limit response status body=%s", recorder.Body.String())
+			require.Equal(t, tc.wantCode, response.Error, "OAuth rate limit response status body=%s", recorder.Body.String())
+			require.Equal(t, "no-store", recorder.Header().Get("Cache-Control"), "Cache-Control")
 		})
 	}
 }

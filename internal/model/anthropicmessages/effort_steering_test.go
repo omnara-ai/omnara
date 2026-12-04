@@ -10,6 +10,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
+	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 )
 
 type effortSteeringRequest struct {
@@ -167,7 +168,7 @@ func TestStoredOutputsReplayTheirEffortChanges(t *testing.T) {
 }
 
 func TestEffortRestoreFollowsToolResults(t *testing.T) {
-	output := messageAtSequence(assistantToolCallMessage("mcc_1", "tcl_1"), 2)
+	output := messageAtSequence(modeltest.AssistantToolCallMessage("mcc_1", "tcl_1"), 2)
 	output.OutputNoProgressRetries = 1
 	payload := prepareEffortSteeringRequest(t, Client{}, "high", modelcontext.Bundle{
 		Messages: []modelcontext.Message{steeringInput(1, "hi"), output},

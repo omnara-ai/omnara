@@ -14,6 +14,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/daemonprotocol"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/ssrf"
+	"github.com/stretchr/testify/require"
 )
 
 func sleepEnabledOverride(sleepAfterMS int) map[string]any {
@@ -34,42 +35,23 @@ func TestProvisionWithSleepEnabled(t *testing.T) {
 	api := &fakeAPI{
 		instancesByName: map[string]instance{},
 		instancesByUUID: map[string]instance{
-			"uuid-" + name: instanceWithFQDN(
-				"uuid-"+name,
-				name,
-				"sleepy-machine.fra0.unikraft.app.",
-			),
+			"uuid-" + name: instanceWithFQDN("uuid-"+name, name, "sleepy-machine.fra0.unikraft.app."),
 		},
 	}
 	provider := newTestProvider(api)
 
-	result, err := provider.ProvisionMachine(
-		context.Background(),
-		testInstallationID(),
-		machineID,
-		testMachineProvisioning(t, sleepEnabledOverride(45_000)),
-		"machine-token",
-		nil,
-		true,
-	)
-	if err != nil {
-		t.Fatalf("provision sleep-enabled machine: %v", err)
-	}
-	if result.SandboxURL != "https://sleepy-machine.fra0.unikraft.app/" {
-		t.Fatalf("sandbox url = %q", result.SandboxURL)
-	}
-	if len(api.createRequests) != 1 {
-		t.Fatalf("create requests = %d, want 1", len(api.createRequests))
-	}
+	result, err := provider.ProvisionMachine(context.Background(), testInstallationID(), machineID,
+		testMachineProvisioning(t, sleepEnabledOverride(45_000)), "machine-token", nil, true)
+	require.NoError(t, err, "provision sleep-enabled machine")
+	require.Equal(t, "https://sleepy-machine.fra0.unikraft.app/", result.SandboxURL, "sandbox url")
+	require.Equal(t, 1, len(api.createRequests), "create requests")
 	create := api.createRequests[0]
-	if create.ScaleToZero == nil || create.ScaleToZero.Policy != "on" ||
-		!create.ScaleToZero.Stateful ||
-		create.ScaleToZero.CooldownTimeMS != scaleToZeroCooldownMS {
-		t.Fatalf("scale_to_zero = %+v", create.ScaleToZero)
-	}
-	if create.ServiceGroup == nil || len(create.ServiceGroup.Services) != 1 {
-		t.Fatalf("service_group = %+v", create.ServiceGroup)
-	}
+	require.NotNil(t, create.ScaleToZero, "scale_to_zero")
+	require.Equal(t, "on", create.ScaleToZero.Policy, "scale_to_zero")
+	require.True(t, create.ScaleToZero.Stateful, "scale_to_zero")
+	require.Equal(t, scaleToZeroCooldownMS, create.ScaleToZero.CooldownTimeMS, "scale_to_zero")
+	require.NotNil(t, create.ServiceGroup, "service_group")
+	require.Len(t, create.ServiceGroup.Services, 1, "service_group")
 	service := create.ServiceGroup.Services[0]
 	if service.Port != 443 || service.DestinationPort != daemonprotocol.WakeListenerPort ||
 		len(service.Handlers) != 2 || service.Handlers[0] != "http" ||
@@ -86,15 +68,12 @@ func TestProvisionWithSleepEnabled(t *testing.T) {
 		t.Fatalf("create args = %#v, want shell command", create.Args)
 	}
 	command := create.Args[2]
-	if strings.ContainsAny(command, " \t\r\n") {
-		t.Fatalf("sleep-enabled launch command contains literal whitespace: %q", command)
-	}
-	if !strings.HasPrefix(command, unikraftScaleToZeroBootGuardScript()) {
-		t.Fatalf("launch command missing leading scale-to-zero guard: %s", command)
-	}
-	if output, err := exec.Command("/bin/sh", "-n", "-c", command).CombinedOutput(); err != nil {
-		t.Fatalf("invalid sleep-enabled launch command: %v\n%s", err, output)
-	}
+	require.False(t, strings.ContainsAny(command, " \t\r\n"),
+		"sleep-enabled launch command contains literal whitespace: %q", command)
+	require.True(t, strings.HasPrefix(command, unikraftScaleToZeroBootGuardScript()),
+		"launch command missing leading scale-to-zero guard: %s", command)
+	output, err := exec.Command("/bin/sh", "-n", "-c", command).CombinedOutput()
+	require.NoError(t, err, "invalid sleep-enabled launch command %s", output)
 }
 
 func TestProvisionWithSleepDisabledOmitsSleepSurface(t *testing.T) {
@@ -102,36 +81,22 @@ func TestProvisionWithSleepDisabledOmitsSleepSurface(t *testing.T) {
 	api := &fakeAPI{instancesByName: map[string]instance{}}
 	provider := newTestProvider(api)
 
-	result, err := provider.ProvisionMachine(
-		context.Background(),
-		testInstallationID(),
-		machineID,
-		testMachineProvisioning(t, nil),
-		"machine-token",
-		nil,
-		true,
-	)
-	if err != nil {
-		t.Fatalf("provision sleep-disabled machine: %v", err)
-	}
-	if result.SandboxURL != "" {
-		t.Fatalf("sandbox url = %q, want empty", result.SandboxURL)
-	}
+	result, err := provider.ProvisionMachine(context.Background(), testInstallationID(), machineID,
+		testMachineProvisioning(t, nil), "machine-token", nil, true)
+	require.NoError(t, err, "provision sleep-disabled machine")
+	require.Equal(t, "", result.SandboxURL, "sandbox url")
 	create := api.createRequests[0]
-	if create.ScaleToZero != nil || create.ServiceGroup != nil {
-		t.Fatalf("sleep surface = %+v/%+v", create.ScaleToZero, create.ServiceGroup)
-	}
-	if strings.Contains(create.Args[2], daemonprotocol.UnikraftScaleToZeroControlFilePath) {
-		t.Fatalf("sleep-disabled launch command contains scale-to-zero guard: %s", create.Args[2])
-	}
+	require.Nil(t, create.ScaleToZero, "sleep surface")
+	require.Nil(t, create.ServiceGroup, "sleep surface")
+	require.NotContains(t, create.Args[2], daemonprotocol.UnikraftScaleToZeroControlFilePath,
+		"sleep-disabled launch command contains scale-to-zero guard")
 	for _, key := range []string{
 		daemonprotocol.SleepAfterEnvVar,
 		daemonprotocol.WakeListenAddrEnvVar,
 		daemonprotocol.SleepPlatformEnvVar,
 	} {
-		if _, ok := create.Env[key]; ok {
-			t.Fatalf("env %s must be omitted: %+v", key, create.Env)
-		}
+		_, ok := create.Env[key]
+		require.False(t, ok, "env %s must be omitted: %+v", key, create.Env)
 	}
 }
 
@@ -139,38 +104,19 @@ func TestProvisionSleepRecoversSandboxURLForExistingInstance(t *testing.T) {
 	machineID := uuid.MustParse("00000000-0000-0000-0000-000000000017")
 	name := mustInstanceName(t, machineID)
 	api := &fakeAPI{
-		instancesByName: map[string]instance{
-			name: {UUID: "uuid-existing", Name: name},
-		},
+		instancesByName: map[string]instance{name: {UUID: "uuid-existing", Name: name}},
 		instancesByUUID: map[string]instance{
-			"uuid-existing": instanceWithFQDN(
-				"uuid-existing",
-				name,
-				"recovered.fra0.unikraft.app",
-			),
+			"uuid-existing": instanceWithFQDN("uuid-existing", name, "recovered.fra0.unikraft.app"),
 		},
 	}
 	provider := newTestProvider(api)
 
-	result, err := provider.ProvisionMachine(
-		context.Background(),
-		testInstallationID(),
-		machineID,
-		testMachineProvisioning(t, sleepEnabledOverride(30_000)),
-		"machine-token",
-		nil,
-		true,
-	)
-	if err != nil {
-		t.Fatalf("provision existing sleep-enabled machine: %v", err)
-	}
-	if len(api.createRequests) != 0 {
-		t.Fatalf("create requests = %d, want 0", len(api.createRequests))
-	}
-	if result.ProviderResourceID != "uuid-existing" ||
-		result.SandboxURL != "https://recovered.fra0.unikraft.app/" {
-		t.Fatalf("result = %+v", result)
-	}
+	result, err := provider.ProvisionMachine(context.Background(), testInstallationID(), machineID,
+		testMachineProvisioning(t, sleepEnabledOverride(30_000)), "machine-token", nil, true)
+	require.NoError(t, err, "provision existing sleep-enabled machine")
+	require.Equal(t, 0, len(api.createRequests), "create requests")
+	require.Equal(t, "uuid-existing", result.ProviderResourceID, "result = %+v", result)
+	require.Equal(t, "https://recovered.fra0.unikraft.app/", result.SandboxURL, "result = %+v", result)
 }
 
 func TestProvisionSleepFailsWithoutFQDN(t *testing.T) {
@@ -178,27 +124,15 @@ func TestProvisionSleepFailsWithoutFQDN(t *testing.T) {
 	name := mustInstanceName(t, machineID)
 	api := &fakeAPI{
 		instancesByName: map[string]instance{},
-		instancesByUUID: map[string]instance{
-			"uuid-" + name: {UUID: "uuid-" + name, Name: name},
-		},
+		instancesByUUID: map[string]instance{"uuid-" + name: {UUID: "uuid-" + name, Name: name}},
 	}
 	provider := newTestProvider(api)
 
-	result, err := provider.ProvisionMachine(
-		context.Background(),
-		testInstallationID(),
-		machineID,
-		testMachineProvisioning(t, sleepEnabledOverride(30_000)),
-		"machine-token",
-		nil,
-		true,
-	)
-	if err == nil || !strings.Contains(err.Error(), "fqdn") {
-		t.Fatalf("missing fqdn error = %v", err)
-	}
-	if result.ProviderResourceID != "uuid-"+name {
-		t.Fatalf("provider resource id = %q, want %q", result.ProviderResourceID, "uuid-"+name)
-	}
+	result, err := provider.ProvisionMachine(context.Background(), testInstallationID(), machineID,
+		testMachineProvisioning(t, sleepEnabledOverride(30_000)), "machine-token", nil, true)
+	require.Error(t, err, "missing fqdn error")
+	require.Contains(t, err.Error(), "fqdn", "missing fqdn error")
+	require.Equal(t, "uuid-"+name, result.ProviderResourceID, "provider resource id")
 }
 
 func TestSleepAfterBounds(t *testing.T) {
@@ -207,24 +141,14 @@ func TestSleepAfterBounds(t *testing.T) {
 	); err == nil || !strings.Contains(err.Error(), "sleep_after_ms") {
 		t.Fatalf("sleep floor error = %v", err)
 	}
+	_, err := parseProviderOptions(testMachineProvisioning(t, sleepEnabledOverride(30_000)).ProviderOptions)
+	require.NoError(t, err, "minimum sleep_after_ms rejected")
+	_, err = parseProviderOptions(
+		testMachineProvisioning(t, sleepEnabledOverride(int(daemonprotocol.MaximumSleepAfterMS))).ProviderOptions,
+	)
+	require.NoError(t, err, "maximum sleep_after_ms rejected")
 	if _, err := parseProviderOptions(
-		testMachineProvisioning(t, sleepEnabledOverride(30_000)).ProviderOptions,
-	); err != nil {
-		t.Fatalf("minimum sleep_after_ms rejected: %v", err)
-	}
-	if _, err := parseProviderOptions(
-		testMachineProvisioning(
-			t,
-			sleepEnabledOverride(int(daemonprotocol.MaximumSleepAfterMS)),
-		).ProviderOptions,
-	); err != nil {
-		t.Fatalf("maximum sleep_after_ms rejected: %v", err)
-	}
-	if _, err := parseProviderOptions(
-		testMachineProvisioning(
-			t,
-			sleepEnabledOverride(int(daemonprotocol.MaximumSleepAfterMS+1)),
-		).ProviderOptions,
+		testMachineProvisioning(t, sleepEnabledOverride(int(daemonprotocol.MaximumSleepAfterMS+1))).ProviderOptions,
 	); err == nil || !strings.Contains(err.Error(), "sleep_after_ms must be at most") {
 		t.Fatalf("sleep ceiling error = %v", err)
 	}
@@ -236,33 +160,18 @@ func TestProvisionSleepRecoversSandboxURLAfterCreateError(t *testing.T) {
 	api := &fakeAPI{
 		instancesByName: map[string]instance{},
 		instancesByUUID: map[string]instance{
-			"uuid-" + name: instanceWithFQDN(
-				"uuid-"+name,
-				name,
-				"raced.fra0.unikraft.app.",
-			),
+			"uuid-" + name: instanceWithFQDN("uuid-"+name, name, "raced.fra0.unikraft.app."),
 		},
 		createErr:                   errors.New("simulated create conflict"),
 		createErrStillCreatesRecord: true,
 	}
 	provider := newTestProvider(api)
 
-	result, err := provider.ProvisionMachine(
-		context.Background(),
-		testInstallationID(),
-		machineID,
-		testMachineProvisioning(t, sleepEnabledOverride(30_000)),
-		"machine-token",
-		nil,
-		true,
-	)
-	if err != nil {
-		t.Fatalf("provision after create error: %v", err)
-	}
-	if result.ProviderResourceID != "uuid-"+name ||
-		result.SandboxURL != "https://raced.fra0.unikraft.app/" {
-		t.Fatalf("result = %+v", result)
-	}
+	result, err := provider.ProvisionMachine(context.Background(), testInstallationID(), machineID,
+		testMachineProvisioning(t, sleepEnabledOverride(30_000)), "machine-token", nil, true)
+	require.NoError(t, err, "provision after create error")
+	require.Equal(t, "uuid-"+name, result.ProviderResourceID, "result = %+v", result)
+	require.Equal(t, "https://raced.fra0.unikraft.app/", result.SandboxURL, "result = %+v", result)
 }
 
 func TestWakeMachineRejectsRedirectWithoutFollowingIt(t *testing.T) {
@@ -273,19 +182,12 @@ func TestWakeMachineRejectsRedirectWithoutFollowingIt(t *testing.T) {
 	}))
 	defer server.Close()
 
-	err := (&provider{wakeTransport: server.Client().Transport}).WakeMachine(
-		context.Background(),
-		providers.WakeMachineInput{SandboxURL: server.URL},
-	)
-	if err == nil || !strings.Contains(err.Error(), "unexpected HTTP status 302") {
-		t.Fatalf("wake machine error = %v, want unexpected HTTP status 302", err)
-	}
-	if method := <-methods; method != http.MethodGet {
-		t.Fatalf("method = %s, want GET", method)
-	}
-	if requests := len(methods); requests != 0 {
-		t.Fatalf("follow-up requests = %d, want 0", requests)
-	}
+	err := (&provider{wakeTransport: server.Client().Transport}).WakeMachine(context.Background(),
+		providers.WakeMachineInput{SandboxURL: server.URL})
+	require.Error(t, err, "wake machine error")
+	require.Contains(t, err.Error(), "unexpected HTTP status 302", "wake machine error")
+	require.Equal(t, http.MethodGet, <-methods, "method")
+	require.Equal(t, 0, len(methods), "follow-up requests")
 }
 
 func TestWakeMachineAcceptsNoContent(t *testing.T) {
@@ -294,27 +196,16 @@ func TestWakeMachineAcceptsNoContent(t *testing.T) {
 	}))
 	defer server.Close()
 
-	if err := (&provider{wakeTransport: server.Client().Transport}).WakeMachine(
-		context.Background(),
-		providers.WakeMachineInput{SandboxURL: server.URL},
-	); err != nil {
-		t.Fatalf("wake machine: %v", err)
-	}
+	require.NoError(t, (&provider{wakeTransport: server.Client().Transport}).WakeMachine(context.Background(),
+		providers.WakeMachineInput{SandboxURL: server.URL}), "wake machine")
 }
 
 func TestWakeMachineRejectsLoopback(t *testing.T) {
-	err := (&provider{}).WakeMachine(
-		context.Background(),
-		providers.WakeMachineInput{SandboxURL: "http://127.0.0.1"},
-	)
-	if !errors.Is(err, ssrf.ErrBlockedAddress) {
-		t.Fatalf("wake machine error = %v, want ErrBlockedAddress", err)
-	}
+	err := (&provider{}).WakeMachine(context.Background(), providers.WakeMachineInput{SandboxURL: "http://127.0.0.1"})
+	require.ErrorIs(t, err, ssrf.ErrBlockedAddress, "wake machine error = %v, want ErrBlockedAddress", err)
 }
 
 func TestWakeMachineRequiresSandboxURL(t *testing.T) {
 	err := (&provider{}).WakeMachine(context.Background(), providers.WakeMachineInput{})
-	if err == nil {
-		t.Fatal("missing sandbox url must fail")
-	}
+	require.Error(t, err, "missing sandbox url must fail")
 }

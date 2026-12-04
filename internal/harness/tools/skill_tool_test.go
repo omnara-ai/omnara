@@ -11,6 +11,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/skills"
 	"github.com/omnara-ai/omnara/internal/storage"
 	"github.com/omnara-ai/omnara/internal/storage/skillstore"
+	"github.com/stretchr/testify/require"
 )
 
 type skillStoreStub struct{}
@@ -42,13 +43,9 @@ func TestExecutorSkillStoreResolution(t *testing.T) {
 }
 
 func TestValidateSkillInput(t *testing.T) {
-	valid := []model.ToolCall{
-		{Name: "skill", Input: json.RawMessage(`{"name":"deploy"}`)},
-	}
+	valid := []model.ToolCall{{Name: "skill", Input: json.RawMessage(`{"name":"deploy"}`)}}
 	for _, call := range valid {
-		if err := validateSkillInput(call.Input); err != nil {
-			t.Fatalf("validation failed for %s: %v", string(call.Input), err)
-		}
+		require.NoError(t, validateSkillInput(call.Input), "validation failed for %s", string(call.Input))
 	}
 
 	invalid := []struct {
@@ -68,44 +65,34 @@ func TestValidateSkillInput(t *testing.T) {
 	for _, tc := range invalid {
 		t.Run(tc.name, func(t *testing.T) {
 			err := validateSkillInput(tc.call.Input)
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("error = %v, want containing %q", err, tc.want)
-			}
+			require.Error(t, err, "error")
+			require.Contains(t, err.Error(), tc.want, "error")
 		})
 	}
 }
 
 func TestSkillInputValidatorIsRegistered(t *testing.T) {
 	call := model.ToolCall{Name: "skill", Input: json.RawMessage(`{"name":"deploy"}`)}
-	if err := validateRegisteredToolInput(call.Name, call.Input); err != nil {
-		t.Fatalf("registered validator rejected a valid skill call: %v", err)
-	}
-	malformed := model.ToolCall{Name: "skill", Input: json.RawMessage(`{}`)}
-	if err := validateRegisteredToolInput(malformed.Name, malformed.Input); err == nil {
-		t.Fatal("registered validator accepted a skill call missing `name`")
-	}
+	require.NoError(t, validateRegisteredToolInput(call.Name, call.Input),
+		"registered validator rejected a valid skill call")
+	malformed := model.ToolCall{Name: "skill", Input: json.RawMessage(`{"name":"Deploy"}`)}
+	require.Error(t, validateRegisteredToolInput(malformed.Name, malformed.Input),
+		"registered validator accepted a skill call with an invalid name")
 }
 
 func TestSkillInstallPathDoesNotDoubleOmnaraSegment(t *testing.T) {
 	got := SkillInstallPath("skl_abc", "skr_def")
 	want := "$OMNARA_HOME/installations/*/machines/*/skills/skl_abc/revisions/skr_def"
-	if got != want {
-		t.Fatalf("install path = %q, want %q", got, want)
-	}
+	require.Equal(t, want, got, "install path")
 }
 
 func TestWrapSkillContentKeepsBodyVerbatim(t *testing.T) {
 	body := "# Header\n\n```go\nif a < b && c > d {\n\tfmt.Println(\"x\")\n}\n```\n"
 	got, err := wrapSkillContent("docs", "skl_test", "skr_test", nil, nil, body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasPrefix(got, "<skill_content name=\"docs\">\n"+body) {
-		t.Fatalf("wrapper should carry the skill body verbatim: %q", got)
-	}
-	if !strings.HasSuffix(got, "</skill_content>") {
-		t.Fatalf("wrapper is missing its closing tag: %q", got)
-	}
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(got, "<skill_content name=\"docs\">\n"+body),
+		"wrapper should carry the skill body verbatim: %q", got)
+	require.True(t, strings.HasSuffix(got, "</skill_content>"), "wrapper is missing its closing tag: %q", got)
 }
 
 func TestWrapSkillContentHidesInstallFailureDetails(t *testing.T) {
@@ -122,16 +109,10 @@ func TestWrapSkillContentHidesInstallFailureDetails(t *testing.T) {
 		}},
 		"body",
 	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(got, "Skill install failed") {
-		t.Fatalf("wrapper should indicate installation failure: %s", got)
-	}
+	require.NoError(t, err)
+	require.Contains(t, got, "Skill install failed", "wrapper should indicate installation failure: %s", got)
 	for _, hidden := range []string{machinePublicIDForTest(t, machineID), "credential=top-secret"} {
-		if strings.Contains(got, hidden) {
-			t.Fatalf("wrapper exposed install failure detail %q: %s", hidden, got)
-		}
+		require.NotContains(t, got, hidden, "wrapper exposed install failure detail %q: %s", hidden, got)
 	}
 }
 
@@ -148,45 +129,30 @@ func TestWrapSkillContentInstallPathHintUsesRemotePath(t *testing.T) {
 		nil,
 		"body",
 	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(got, "Installed on: "+machinePublicIDForTest(t, machineID)) {
-		t.Fatalf("wrapper should identify the machine where the skill was installed: %s", got)
-	}
-	if !strings.Contains(got, "$OMNARA_HOME/installations/*/machines/*/skills/skl_hintcheck/revisions/skr_hintcheck") {
-		t.Fatalf("wrapper should include the on-machine install path for the skill: %s", got)
-	}
+	require.NoError(t, err)
+	require.Contains(t, got, "Installed on: "+machinePublicIDForTest(t, machineID),
+		"wrapper should identify the machine where the skill was installed: %s", got)
+	require.Contains(t, got, "$OMNARA_HOME/installations/*/machines/*/skills/skl_hintcheck/revisions/skr_hintcheck",
+		"wrapper should include the on-machine install path for the skill: %s", got)
 }
 
 func TestWrapSkillContentWithoutMachinesOmitsInstallPath(t *testing.T) {
 	got, err := wrapSkillContent("docs", "skl_test", "skr_test", nil, nil, "body")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(got, SkillInstallPath("skl_test", "skr_test")) {
-		t.Fatalf("machine-free skill should not advertise an install path: %s", got)
-	}
-	if !strings.Contains(got, "instructions are available without an install") {
-		t.Fatalf("machine-free skill should explain that no install is required: %s", got)
-	}
+	require.NoError(t, err)
+	require.NotContains(t, got, SkillInstallPath("skl_test", "skr_test"),
+		"machine-free skill should not advertise an install path: %s", got)
+	require.Contains(t, got, "instructions are available without an install",
+		"machine-free skill should explain that no install is required: %s", got)
 }
 
 func TestSkillToolFailureUsesFailedAsyncOutcome(t *testing.T) {
 	result, err := failSkillTool("skill is unavailable")
-	if err != nil {
-		t.Fatalf("failSkillTool: %v", err)
-	}
+	require.NoError(t, err, "failSkillTool")
 	failed, ok := result.(failAsync)
-	if !ok || failed.cause == nil {
-		t.Fatalf("skill failure result = %#v, want failed async outcome", result)
-	}
+	require.True(t, ok, "skill failure result = %#v, want failed async outcome", result)
+	require.Error(t, failed.cause, "skill failure result = %#v, want failed async outcome", result)
 	content, err := failed.content.contentParts()
-	if err != nil {
-		t.Fatalf("marshal skill failure content: %v", err)
-	}
-	if strings.Contains(string(content), `"ok"`) ||
-		!strings.Contains(string(content), "skill is unavailable") {
-		t.Fatalf("skill failure content = %s", content)
-	}
+	require.NoError(t, err, "marshal skill failure content")
+	require.NotContains(t, string(content), `"ok"`, "skill failure content = %s", content)
+	require.Contains(t, string(content), "skill is unavailable", "skill failure content = %s", content)
 }

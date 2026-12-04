@@ -13,8 +13,7 @@ import {
   RouterProvider,
 } from '@tanstack/react-router'
 import { act, Suspense } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { expect, it } from 'vitest'
 
 import { ActiveOrgProvider } from '@/components/active-org/ActiveOrgProvider'
 import { BudgetCard } from '@/components/usage/BudgetCard'
@@ -29,7 +28,7 @@ import {
   type RecordedRequest,
 } from '@/test/fake-api'
 import { currentUser, currentUserOrg, fakeId } from '@/test/fixtures'
-import { enableReactActEnvironment } from '@/test/react-act'
+import { setupTestRoot } from '@/test/react-act'
 import { button, choose, enter, field, submit, waitForUI } from '@/test/secret-editor'
 
 const orgId = fakeId('org')
@@ -50,22 +49,7 @@ function budget(interval: Budget['interval'], amount: string, spent = '0'): Budg
   }
 }
 
-let root: Root
-let container: HTMLDivElement
-let restore: () => void
-beforeEach(() => {
-  restore = enableReactActEnvironment()
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
-afterEach(() => {
-  act(() => {
-    root.unmount()
-  })
-  container.remove()
-  restore()
-})
+const dom = setupTestRoot()
 
 function budgetApi(initial: Budget[], extra: FakeRoute[] = []) {
   let budgets = initial
@@ -128,7 +112,7 @@ async function renderCard(
   queryClient.setQueryDefaults(['web-config'], { enabled: false })
   const activeOrg = currentUserOrg({ id: orgId, role: 'admin' })
   await act(async () => {
-    root.render(
+    dom.root.render(
       <OmnaraClientProvider client={clientFor(api)}>
         <QueryClientProvider client={queryClient}>
           <ActiveOrgContext.Provider
@@ -151,9 +135,9 @@ it('lists each interval with its spend, reset, and reached state', async () => {
   ])
   await renderCard(api)
   await waitForUI(() => {
-    expect(container.textContent).toContain('Monthly$3.00of $10.00')
+    expect(dom.container.textContent).toContain('Monthly$3.00of $10.00')
   })
-  const text = container.textContent
+  const text = dom.container.textContent
   expect(text.indexOf('Daily')).toBeLessThan(text.indexOf('Monthly'))
   expect(text.indexOf('Monthly')).toBeLessThan(text.indexOf('Lifetime'))
   expect(text).toContain('30% used')
@@ -180,7 +164,7 @@ it('adds a project budget for an interval without one', async () => {
   const api = budgetApi([])
   await renderCard(api, { type: 'project', project_id: projectId })
   await waitForUI(() => {
-    expect(container.textContent).toContain('No budgets set')
+    expect(dom.container.textContent).toContain('No budgets set')
   })
   expect([...(api.requestsTo('GET', budgetsPath)[0]?.url.searchParams ?? [])]).toEqual([
     ['scope_type', 'project'],
@@ -199,7 +183,7 @@ it('adds a project budget for an interval without one', async () => {
     { scope: { type: 'project', project_id: projectId }, interval: 'week', amount_usd: '25' },
   ])
   await waitForUI(() => {
-    expect(container.textContent).toContain('Weekly$0.00of $25.00')
+    expect(dom.container.textContent).toContain('Weekly$0.00of $25.00')
   })
 })
 
@@ -208,9 +192,9 @@ it('lists and adds budgets for an agent and its subagents in the sidebar', async
   const api = budgetApi([])
   await renderCard(api, scope, 'sidebar')
   await waitForUI(() => {
-    expect(container.textContent).toContain('No budgets')
+    expect(dom.container.textContent).toContain('No budgets')
   })
-  expect(container.textContent).not.toContain('Model calls only')
+  expect(dom.container.textContent).not.toContain('Model calls only')
   expect([...(api.requestsTo('GET', budgetsPath)[0]?.url.searchParams ?? [])]).toEqual([
     ['scope_type', 'agent'],
     ['project_id', projectId],
@@ -264,7 +248,7 @@ it('edits and removes a budget', async () => {
     { amount_usd: '25' },
   ])
   await waitForUI(() => {
-    expect(container.textContent).toContain('of $25.00')
+    expect(dom.container.textContent).toContain('of $25.00')
   })
   act(() => {
     button('Edit Monthly budget').click()
@@ -278,7 +262,7 @@ it('edits and removes a budget', async () => {
   })
   await waitForUI(() => {
     expect(api.requestsTo('DELETE', path)).toHaveLength(1)
-    expect(container.textContent).toContain('No budgets set')
+    expect(dom.container.textContent).toContain('No budgets set')
   })
 })
 
@@ -314,6 +298,7 @@ async function renderUsagePage(
   const client = clientFor(api)
   const org = currentUserOrg({ id: orgId, role })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  queryClient.setQueryDefaults(['web-config'], { enabled: false })
   queryClient.setQueryData(getCurrentUserQueryKey({ client }), currentUser([org]))
   const rootRoute = createRootRoute()
   const router = createRouter({
@@ -331,7 +316,7 @@ async function renderUsagePage(
     history: createMemoryHistory({ initialEntries: ['/'] }),
   })
   await act(async () => {
-    root.render(
+    dom.root.render(
       <OmnaraClientProvider client={client}>
         <QueryClientProvider client={queryClient}>
           <Suspense fallback={null}>
@@ -348,19 +333,18 @@ async function renderUsagePage(
 it('shows budgets to org admins only', async () => {
   const ownerApi = await renderUsagePage('owner')
   await waitForUI(() => {
-    expect(container.textContent).toContain('of $10.00')
+    expect(dom.container.textContent).toContain('of $10.00')
   })
   expect(ownerApi.requestsTo('GET', budgetsPath)).toHaveLength(1)
   act(() => {
-    root.unmount()
+    dom.root.render(null)
   })
-  root = createRoot(container)
 
   const memberApi = await renderUsagePage('member')
   await waitForUI(() => {
     expect(memberApi.requests.length).toBeGreaterThan(0)
   })
-  expect(container.textContent).not.toContain('Budgets')
+  expect(dom.container.textContent).not.toContain('Budgets')
   expect(memberApi.requestsTo('GET', budgetsPath)).toHaveLength(0)
 })
 
@@ -369,7 +353,7 @@ it('keeps budgets available when the usage report fails', async () => {
     jsonResponse({ code: 'invalid_request', error: 'usage unavailable' }, 400),
   )
   await waitForUI(() => {
-    expect(container.querySelector('[role="alert"]')?.textContent).toBeTruthy()
-    expect(container.textContent).toContain('of $10.00')
+    expect(dom.container.querySelector('[role="alert"]')?.textContent).toBeTruthy()
+    expect(dom.container.textContent).toContain('of $10.00')
   })
 })

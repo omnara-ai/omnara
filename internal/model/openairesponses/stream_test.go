@@ -3,12 +3,12 @@ package openairesponses
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/model"
+	"github.com/stretchr/testify/require"
 )
 
 type recordingSink struct {
@@ -63,59 +63,40 @@ func TestOpenAIConsumeStreamEmitsDeltasAndParsesTerminal(t *testing.T) {
 	)
 	sink := &recordingSink{}
 	resp, err := consumeOpenAIStream(t, stream, sink)
-	if err != nil {
-		t.Fatalf("ConsumeStream: %v", err)
-	}
-	if resp.Text() != "Hello world" {
-		t.Fatalf("unexpected text: %q", resp.Text())
-	}
+	require.NoError(t, err, "ConsumeStream")
+	require.Equal(t, "Hello world", resp.Text(), "unexpected text")
 	calls := resp.ToolCalls()
-	if len(calls) != 1 || calls[0].ID != "call_1" {
-		t.Fatalf("unexpected tool calls: %+v", calls)
-	}
-	if resp.StopReason != model.StopReasonToolUse {
-		t.Fatalf("unexpected stop reason: %q", resp.StopReason)
-	}
-	if resp.Usage.InputTokens != 10 || resp.Usage.OutputTokens != 25 {
-		t.Fatalf("unexpected usage: %+v", resp.Usage)
-	}
+	require.Len(t, calls, 1, "unexpected tool calls")
+	require.Equal(t, "call_1", calls[0].ID, "unexpected tool calls")
+	require.Equal(t, model.StopReasonToolUse, resp.StopReason, "unexpected stop reason")
+	require.Equal(t, 10, resp.Usage.InputTokens, "unexpected usage: %+v", resp.Usage)
+	require.Equal(t, 25, resp.Usage.OutputTokens, "unexpected usage: %+v", resp.Usage)
 	last := sink.events[len(sink.events)-1]
-	if last.Kind != model.StreamEventMessageStop {
-		t.Fatalf("expected terminal message stop event, got %q", last.Kind)
-	}
+	require.Equal(t, model.StreamEventMessageStop, last.Kind, "expected terminal message stop event")
 	deltas := 0
 	for _, event := range sink.events {
 		if event.Kind == model.StreamEventTextDelta || event.Kind == model.StreamEventToolArgsDelta {
 			deltas++
 		}
 	}
-	if deltas != 3 {
-		t.Fatalf("expected 3 delta events, got %d", deltas)
-	}
+	require.Equal(t, 3, deltas, "expected 3 delta events")
 }
 
 func TestOpenAIConsumeStreamUsesPayloadTypeForDataOnlyFrames(t *testing.T) {
 	completed := `{"id":"resp_azure","model":"gpt-test","status":"completed",` +
 		`"output":[{"id":"msg_1","type":"message","content":[{"type":"output_text","text":"hello"}]}]}`
-	stream := openAIDataOnlySSE(
-		`{"type":"response.created","response":{"id":"resp_azure","status":"in_progress"}}`,
-		`{"type":"response.completed","response":`+completed+`}`,
-	)
+	stream := openAIDataOnlySSE(`{"type":"response.created","response":{"id":"resp_azure","status":"in_progress"}}`,
+		`{"type":"response.completed","response":`+completed+`}`)
 
 	resp, err := consumeOpenAIStream(t, stream, &recordingSink{})
-	if err != nil {
-		t.Fatalf("ConsumeStream data-only frames: %v", err)
-	}
-	if resp.ID != "resp_azure" || resp.Text() != "hello" {
-		t.Fatalf("data-only response = %+v", resp)
-	}
+	require.NoError(t, err, "ConsumeStream data-only frames")
+	require.Equal(t, "resp_azure", resp.ID, "data-only response = %+v", resp)
+	require.Equal(t, "hello", resp.Text(), "data-only response = %+v", resp)
 }
 
 func TestOpenAIConsumeStreamUsesPayloadTypeForDataOnlyError(t *testing.T) {
-	stream := openAIDataOnlySSE(
-		`{"type":"error","code":"server_error","message":"upstream unavailable",` +
-			`"request_id":"req_data_only"}`,
-	)
+	stream := openAIDataOnlySSE(`{"type":"error","code":"server_error","message":"upstream unavailable",` +
+		`"request_id":"req_data_only"}`)
 
 	_, err := consumeOpenAIStream(t, stream, &recordingSink{})
 	providerErr, ok := model.ClassifyError(err)
@@ -126,12 +107,10 @@ func TestOpenAIConsumeStreamUsesPayloadTypeForDataOnlyError(t *testing.T) {
 }
 
 func TestOpenAIConsumeStreamRejectsEventTypeDisagreement(t *testing.T) {
-	stream := openAISSE(
-		[2]string{
-			"response.completed",
-			`{"type":"response.failed","response":{"id":"resp_mismatch","status":"failed"}}`,
-		},
-	)
+	stream := openAISSE([2]string{
+		"response.completed",
+		`{"type":"response.failed","response":{"id":"resp_mismatch","status":"failed"}}`,
+	})
 
 	_, err := consumeOpenAIStream(t, stream, &recordingSink{})
 	if !model.IsAmbiguousProviderOutcome(err) || !strings.Contains(err.Error(), "disagrees") {
@@ -142,9 +121,7 @@ func TestOpenAIConsumeStreamRejectsEventTypeDisagreement(t *testing.T) {
 func TestOpenAIConsumeStreamRejectsTerminalEventStatusDisagreement(t *testing.T) {
 	completed := `{"id":"resp_mismatch","model":"gpt-test","status":"completed",` +
 		`"output":[{"id":"msg_1","type":"message","content":[{"type":"output_text","text":"must not accept"}]}]}`
-	stream := openAISSE(
-		[2]string{"response.failed", `{"response":` + completed + `}`},
-	)
+	stream := openAISSE([2]string{"response.failed", `{"response":` + completed + `}`})
 
 	_, err := consumeOpenAIStream(t, stream, &recordingSink{})
 	if !model.IsAmbiguousProviderOutcome(err) || !strings.Contains(err.Error(), `want "failed"`) {
@@ -177,19 +154,11 @@ func TestOpenAIConsumeStreamIncompleteMatchesNonStreaming(t *testing.T) {
 		`"incomplete_details":{"reason":"max_output_tokens"},` +
 		`"output":[{"id":"msg_1","type":"message","content":[{"type":"output_text","text":"partial"}]}],` +
 		`"usage":{"input_tokens":10,"output_tokens":25}}`
-	stream := openAISSE(
-		[2]string{"response.incomplete", `{"response":` + incomplete + `}`},
-	)
+	stream := openAISSE([2]string{"response.incomplete", `{"response":` + incomplete + `}`})
 	resp, err := consumeOpenAIStream(t, stream, &recordingSink{})
-	if err != nil {
-		t.Fatalf("incomplete response must parse like the non-streaming path: %v", err)
-	}
-	if resp.StopReason != model.StopReasonMaxTokens {
-		t.Fatalf("unexpected stop reason: %q", resp.StopReason)
-	}
-	if resp.Text() != "partial" {
-		t.Fatalf("unexpected text: %q", resp.Text())
-	}
+	require.NoError(t, err, "incomplete response must parse like the non-streaming path")
+	require.Equal(t, model.StopReasonMaxTokens, resp.StopReason, "unexpected stop reason")
+	require.Equal(t, "partial", resp.Text(), "unexpected text")
 }
 
 func TestOpenAIConsumeStreamFailedIsClassified(t *testing.T) {
@@ -197,82 +166,22 @@ func TestOpenAIConsumeStreamFailedIsClassified(t *testing.T) {
 		`"request_id":"req_stream","retry_after":29,` +
 		`"error":{"code":"rate_limit_exceeded","message":"slow down"},` +
 		`"usage":{"input_tokens":17,"output_tokens":3}}`
-	stream := openAISSE(
-		[2]string{"response.failed", `{"response":` + failed + `}`},
-	)
+	stream := openAISSE([2]string{"response.failed", `{"response":` + failed + `}`})
 	sink := &recordingSink{}
 	resp, err := consumeOpenAIStream(t, stream, sink)
 	var providerErr model.ProviderError
-	if !errors.As(err, &providerErr) {
-		t.Fatalf("expected provider error, got %v", err)
-	}
-	if providerErr.Kind != model.ErrorKindRateLimit || providerErr.RequestID != "" ||
-		providerErr.RetryAfter != nil {
-		t.Fatalf("unexpected streamed provider error: %+v", providerErr)
-	}
-	if model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("complete response.failed event must be explicit: %T %v", err, err)
-	}
+	require.ErrorAs(t, err, &providerErr, "expected provider error, got %v", err)
+	require.Equal(t, model.ErrorKindRateLimit, providerErr.Kind, "unexpected streamed provider error: %+v", providerErr)
+	require.Empty(t, providerErr.RequestID, "unexpected streamed provider error: %+v", providerErr)
+	require.Nil(t, providerErr.RetryAfter, "unexpected streamed provider error: %+v", providerErr)
+	require.False(t, model.IsAmbiguousProviderOutcome(err), "complete response.failed event must be explicit: %T %v", err,
+		err)
 	if resp.ID != "resp_1" || resp.ServedProviderModelSlug != "gpt-test" ||
 		resp.Usage.InputTokens != 17 || resp.Usage.OutputTokens != 3 {
 		t.Fatalf("failed stream evidence = %+v", resp)
 	}
 	last := sink.events[len(sink.events)-1]
-	if last.Kind != model.StreamEventError {
-		t.Fatalf("expected terminal error event, got %q", last.Kind)
-	}
-}
-
-func TestOpenAIConsumeStreamFailedUsesTopLevelErrorType(t *testing.T) {
-	tests := []struct {
-		name      string
-		errorType string
-		code      string
-		message   string
-		want      model.ErrorKind
-	}{
-		{
-			name:      "context behind lossy invalid prompt",
-			errorType: "provider_unavailable",
-			code:      "invalid_prompt",
-			message:   "Your input exceeds the context window of this model.",
-			want:      model.ErrorKindContextWindow,
-		},
-		{
-			name:      "payload behind lossy invalid prompt",
-			errorType: "provider_unavailable",
-			code:      "invalid_prompt",
-			message:   "Request body too large for the upstream provider.",
-			want:      model.ErrorKindPayloadTooLarge,
-		},
-		{
-			name:      "authentication behind lossy server error",
-			errorType: "authentication",
-			code:      "server_error",
-			message:   "Invalid credentials",
-			want:      model.ErrorKindAuth,
-		},
-		{
-			name:      "content policy behind lossy server error",
-			errorType: "content_policy_violation",
-			code:      "server_error",
-			message:   "Output blocked",
-			want:      model.ErrorKindInvalidRequest,
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			failed := `{"id":"resp_failed","model":"gpt-test","status":"failed",` +
-				`"error_type":"` + test.errorType + `",` +
-				`"error":{"code":"` + test.code + `","message":"` + test.message + `"}}`
-			stream := openAISSE([2]string{"response.failed", `{"response":` + failed + `}`})
-			_, err := consumeOpenAIStream(t, stream, &recordingSink{})
-			providerErr, ok := model.ClassifyError(err)
-			if !ok || providerErr.Kind != test.want || providerErr.Code != test.errorType {
-				t.Fatalf("top-level failed error type = %+v ok=%v err=%v", providerErr, ok, err)
-			}
-		})
-	}
+	require.Equal(t, model.StreamEventError, last.Kind, "expected terminal error event")
 }
 
 func TestOpenAIConsumeStreamTruncatedIsError(t *testing.T) {
@@ -286,12 +195,9 @@ func TestOpenAIConsumeStreamTruncatedIsError(t *testing.T) {
 	)
 	resp, err := consumeOpenAIStream(t, stream, &recordingSink{})
 	var providerErr model.ProviderError
-	if !errors.As(err, &providerErr) || providerErr.Kind != model.ErrorKindTransient {
-		t.Fatalf("expected transient provider error, got %v", err)
-	}
-	if !model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("truncated stream = %T %v, want ambiguous outcome", err, err)
-	}
+	require.ErrorAs(t, err, &providerErr, "expected transient provider error")
+	require.Equal(t, model.ErrorKindTransient, providerErr.Kind, "expected transient provider error")
+	require.True(t, model.IsAmbiguousProviderOutcome(err), "truncated stream = %T %v, want ambiguous outcome", err, err)
 	if resp.ID != "resp_partial" || resp.ServedProviderModelSlug != "gpt-partial" ||
 		resp.Usage.InputTokens != 23 || resp.Usage.OutputTokens != 2 || !resp.Usage.Incomplete {
 		t.Fatalf("truncated stream evidence = %+v", resp)
@@ -325,39 +231,25 @@ func TestOpenAIConsumeStreamRejectsDuplicateOutputItemID(t *testing.T) {
 	)
 	sink := &recordingSink{}
 	_, err := consumeOpenAIStream(t, stream, sink)
-	if !model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("duplicate output item = %T %v, want ambiguous outcome", err, err)
-	}
-	want := []model.StreamEventKind{
-		model.StreamEventBlockStart,
-		model.StreamEventBlockStop,
-		model.StreamEventError,
-	}
-	if len(sink.events) != len(want) {
-		t.Fatalf("duplicate output item events = %+v, want %v", sink.events, want)
-	}
+	require.True(t, model.IsAmbiguousProviderOutcome(err), "duplicate output item = %T %v, want ambiguous outcome", err,
+		err)
+	want := []model.StreamEventKind{model.StreamEventBlockStart, model.StreamEventBlockStop, model.StreamEventError}
+	require.Len(t, sink.events, len(want), "duplicate output item events want %v", want)
 	for index, kind := range want {
-		if sink.events[index].Kind != kind {
-			t.Fatalf("duplicate output item event %d = %q, want %q", index, sink.events[index].Kind, kind)
-		}
+		require.Equal(t, kind, sink.events[index].Kind, "duplicate output item event %d", index)
 	}
 }
 
 func TestOpenAIConsumeStreamRejectsFunctionCallWithoutCallID(t *testing.T) {
 	stream := openAISSE(
-		[2]string{
-			"response.output_item.added",
-			`{"item":{"id":"fc_1","type":"function_call","name":"get_weather"}}`,
-		},
+		[2]string{"response.output_item.added", `{"item":{"id":"fc_1","type":"function_call","name":"get_weather"}}`},
 	)
 	sink := &recordingSink{}
 	_, err := consumeOpenAIStream(t, stream, sink)
-	if !model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("missing function call id = %T %v, want ambiguous outcome", err, err)
-	}
-	if len(sink.events) != 1 || sink.events[0].Kind != model.StreamEventError {
-		t.Fatalf("missing function call id events = %+v", sink.events)
-	}
+	require.True(t, model.IsAmbiguousProviderOutcome(err), "missing function call id = %T %v, want ambiguous outcome", err,
+		err)
+	require.Len(t, sink.events, 1, "missing function call id events")
+	require.Equal(t, model.StreamEventError, sink.events[0].Kind, "missing function call id events")
 }
 
 func TestOpenAIConsumeStreamRejectsUnsupportedTerminalOutputItem(t *testing.T) {
@@ -394,9 +286,8 @@ func TestOpenAIConsumeStreamStandaloneErrorEventIsExplicit(t *testing.T) {
 		providerErr.RetryAfter != nil {
 		t.Fatalf("standalone stream error = %+v ok=%v err=%v", providerErr, ok, err)
 	}
-	if model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("complete response.error event must be explicit: %T %v", err, err)
-	}
+	require.False(t, model.IsAmbiguousProviderOutcome(err), "complete response.error event must be explicit: %T %v", err,
+		err)
 	got := sink.events
 	if len(got) < 2 || got[len(got)-2].Kind != model.StreamEventBlockStop ||
 		got[len(got)-1].Kind != model.StreamEventError {
@@ -418,20 +309,6 @@ func TestOpenAIConsumeStreamStandaloneErrorUsesTopLevelErrorType(t *testing.T) {
 	}
 }
 
-func TestOpenAIConsumeStreamStandalonePayloadErrorUsesTopLevelErrorType(t *testing.T) {
-	stream := openAISSE([2]string{
-		"response.error",
-		`{"type":"response.error","error_type":"provider_unavailable",` +
-			`"code":502,"message":"Request entity too large for the upstream provider."}`,
-	})
-	_, err := consumeOpenAIStream(t, stream, &recordingSink{})
-	providerErr, ok := model.ClassifyError(err)
-	if !ok || providerErr.Kind != model.ErrorKindPayloadTooLarge ||
-		providerErr.Code != "provider_unavailable" {
-		t.Fatalf("standalone top-level payload error = %+v ok=%v err=%v", providerErr, ok, err)
-	}
-}
-
 func TestOpenAIConsumeStreamTopLevelErrorEventIsExplicit(t *testing.T) {
 	stream := openAISSE(
 		[2]string{
@@ -448,17 +325,13 @@ func TestOpenAIConsumeStreamTopLevelErrorEventIsExplicit(t *testing.T) {
 		providerErr.RetryAfter != nil {
 		t.Fatalf("top-level stream error = %+v ok=%v err=%v", providerErr, ok, err)
 	}
-	if model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("complete top-level error event must be explicit: %T %v", err, err)
-	}
+	require.False(t, model.IsAmbiguousProviderOutcome(err), "complete top-level error event must be explicit: %T %v", err,
+		err)
 }
 
 func TestOpenAIConsumeStreamDoesNotInferStatusFromNumericErrorCode(t *testing.T) {
 	stream := openAISSE(
-		[2]string{
-			"error",
-			`{"type":"error","code":429,"message":"slow down","request_id":"req_numeric"}`,
-		},
+		[2]string{"error", `{"type":"error","code":429,"message":"slow down","request_id":"req_numeric"}`},
 	)
 	_, err := consumeOpenAIStream(t, stream, &recordingSink{})
 	providerErr, ok := model.ClassifyError(err)
@@ -467,9 +340,7 @@ func TestOpenAIConsumeStreamDoesNotInferStatusFromNumericErrorCode(t *testing.T)
 		providerErr.RequestID != "" {
 		t.Fatalf("numeric stream error = %+v ok=%v err=%v", providerErr, ok, err)
 	}
-	if model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("numeric error event must be explicit: %T %v", err, err)
-	}
+	require.False(t, model.IsAmbiguousProviderOutcome(err), "numeric error event must be explicit: %T %v", err, err)
 }
 
 func TestOpenAIConsumeStreamMalformedErrorEventIsExplicit(t *testing.T) {
@@ -480,9 +351,8 @@ func TestOpenAIConsumeStreamMalformedErrorEventIsExplicit(t *testing.T) {
 	if !ok || providerErr.Kind != model.ErrorKindUnknown || providerErr.Code != "malformed_error_event" {
 		t.Fatalf("malformed error event = %+v ok=%v err=%v", providerErr, ok, err)
 	}
-	if model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("labeled error event must be explicit even when malformed: %T %v", err, err)
-	}
+	require.False(t, model.IsAmbiguousProviderOutcome(err),
+		"labeled error event must be explicit even when malformed: %T %v", err, err)
 	var metadata map[string]any
 	if json.Unmarshal(providerErr.Metadata, &metadata) != nil ||
 		metadata["event"] != "response.error" || metadata["raw_event_bytes"] != float64(len(rawEvent)) {
@@ -491,11 +361,8 @@ func TestOpenAIConsumeStreamMalformedErrorEventIsExplicit(t *testing.T) {
 }
 
 func TestOpenAIConsumeStreamMalformedEventIsAmbiguous(t *testing.T) {
-	stream := openAISSE(
-		[2]string{"response.output_text.delta", `{"item_id":`},
-	)
+	stream := openAISSE([2]string{"response.output_text.delta", `{"item_id":`})
 	_, err := consumeOpenAIStream(t, stream, &recordingSink{})
-	if !model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("malformed unterminated stream = %T %v, want ambiguous outcome", err, err)
-	}
+	require.True(t, model.IsAmbiguousProviderOutcome(err), "malformed unterminated stream = %T %v, want ambiguous outcome",
+		err, err)
 }

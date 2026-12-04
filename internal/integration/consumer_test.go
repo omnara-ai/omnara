@@ -83,10 +83,7 @@ func TestIntegrationConsumerRecoveryChecksFrozenContentBeforeUpload(t *testing.T
 		Digest:      blobstore.ContentDigest(content),
 		SizeBytes:   int64(len(content)),
 	}
-	recipient := IntegrationInboxRecipient{
-		AgentID:     uuid.Must(uuid.NewV7()),
-		ArtifactIDs: []uuid.UUID{id},
-	}
+	recipient := IntegrationInboxRecipient{AgentID: uuid.Must(uuid.NewV7()), ArtifactIDs: []uuid.UUID{id}}
 	message := executionstore.InboxMessage{
 		ContentBlocks: []byte(`[{"type":"media_ref","artifact_id":"` + id.String() + `"}]`),
 		Files:         []executionstore.InboxPlannedFile{{ArtifactID: id, ProviderFileID: "F123", Expected: &expected}},
@@ -95,29 +92,15 @@ func TestIntegrationConsumerRecoveryChecksFrozenContentBeforeUpload(t *testing.T
 	provider := &integrationConsumerProvider{file: file}
 	consumer := NewIntegrationInboxConsumer(nil, nil, uploads, nil, nil, testIntegrationLaunchWorkflow(nil))
 	cache := map[string]IntegrationInboxFile{}
-	prepared, err := consumer.prepareFiles(
-		t.Context(),
-		provider,
-		integrationstore.IntegrationRecord{},
-		nil,
-		message,
-		recipient,
-		cache,
-	)
+	prepared, err := consumer.prepareFiles(t.Context(), provider, integrationstore.IntegrationRecord{}, nil, message,
+		recipient, cache)
 	require.NoError(t, err)
 	require.Equal(t, []artifactstore.PreparedArtifact{expected}, prepared)
 	require.Equal(t, 1, provider.downloads)
 	require.Equal(t, content, uploads.content)
 	uploads.present = true
-	prepared, err = consumer.prepareFiles(
-		t.Context(),
-		nil,
-		integrationstore.IntegrationRecord{},
-		nil,
-		message,
-		recipient,
-		nil,
-	)
+	prepared, err = consumer.prepareFiles(t.Context(), nil, integrationstore.IntegrationRecord{}, nil, message,
+		recipient, nil)
 	require.NoError(t, err)
 	require.Equal(t, []artifactstore.PreparedArtifact{expected}, prepared)
 	require.Equal(t, 1, uploads.uploads)

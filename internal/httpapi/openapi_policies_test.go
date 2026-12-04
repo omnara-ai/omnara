@@ -8,36 +8,28 @@ import (
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
+	"github.com/stretchr/testify/require"
 )
 
 func TestBuildOpenAPIAuthorizerRequiresExactOperationCoverage(t *testing.T) {
-	policies := map[operationID]operationPolicy{
-		"One": userPolicy(noScope()),
-		"Two": userPolicy(noScope()),
-	}
-	if _, err := buildOpenAPIAuthorizer([]operationID{"One", "Two"}, policies); err != nil {
-		t.Fatalf("complete policy set should build: %v", err)
-	}
-	if _, err := buildOpenAPIAuthorizer([]operationID{"One", "Two", "Three"}, policies); err == nil {
-		t.Fatal("missing operation should fail")
-	}
-	if _, err := buildOpenAPIAuthorizer([]operationID{"One"}, policies); err == nil {
-		t.Fatal("unknown policy should fail")
-	}
+	policies := map[operationID]operationPolicy{"One": userPolicy(noScope()), "Two": userPolicy(noScope())}
+	_, err := buildOpenAPIAuthorizer([]operationID{"One", "Two"}, policies)
+	require.NoError(t, err, "complete policy set should build")
+	_, err = buildOpenAPIAuthorizer([]operationID{"One", "Two", "Three"}, policies)
+	require.Error(t, err, "missing operation should fail")
+	_, err = buildOpenAPIAuthorizer([]operationID{"One"}, policies)
+	require.Error(t, err, "unknown policy should fail")
 }
 
 func TestOpenAPIOperationPoliciesCoverEveryGeneratedOperation(t *testing.T) {
-	if _, err := newOpenAPIAuthorizer(); err != nil {
-		t.Fatal(err)
-	}
+	_, err := newOpenAPIAuthorizer()
+	require.NoError(t, err)
 }
 
 func TestProjectDeleteAndRenameRequireOrganizationManage(t *testing.T) {
 	for _, operation := range []operationID{operationDeleteProject, operationUpdateProject} {
 		policy := openAPIOperationPolicies[operation]
-		if policy.principal != principalKindAccount {
-			t.Fatalf("%s principal = %v, want account", operation, policy.principal)
-		}
+		require.Equal(t, principalKindAccount, policy.principal, "%s", operation)
 		if policy.scope.kind != scopeKindOrg || policy.scope.action != identitystore.OrgActionManage {
 			t.Fatalf("%s scope = %+v, want organization manage", operation, policy.scope)
 		}
@@ -49,9 +41,7 @@ func TestBudgetsRequireOrganizationManage(t *testing.T) {
 		operationListBudgets, operationCreateBudget, operationGetBudget, operationUpdateBudget, operationDeleteBudget,
 	} {
 		policy := openAPIOperationPolicies[operation]
-		if policy.principal != principalKindAccount {
-			t.Fatalf("%s principal = %v, want account", operation, policy.principal)
-		}
+		require.Equal(t, principalKindAccount, policy.principal, "%s", operation)
 		if policy.scope.kind != scopeKindOrg || policy.scope.action != identitystore.OrgActionManage {
 			t.Fatalf("%s scope = %+v, want organization manage", operation, policy.scope)
 		}
@@ -60,9 +50,7 @@ func TestBudgetsRequireOrganizationManage(t *testing.T) {
 
 func TestDeleteOrganizationRequiresOrganizationOwnership(t *testing.T) {
 	policy := openAPIOperationPolicies[operationDeleteOrganization]
-	if policy.principal != principalKindAccount {
-		t.Fatalf("delete organization principal = %v, want account", policy.principal)
-	}
+	require.Equal(t, principalKindAccount, policy.principal, "delete organization principal")
 	if policy.scope.kind != scopeKindOrg || policy.scope.action != identitystore.OrgActionOwn {
 		t.Fatalf("delete organization scope = %+v, want organization own", policy.scope)
 	}
@@ -70,29 +58,21 @@ func TestDeleteOrganizationRequiresOrganizationOwnership(t *testing.T) {
 
 func TestConnectBYOMachineRequiresAccountPrincipalAndOrganizationManage(t *testing.T) {
 	policy := openAPIOperationPolicies[operationConnectBYOMachine]
-	if policy.principal != principalKindAccount {
-		t.Fatalf("connect BYO machine principal = %v, want account", policy.principal)
-	}
+	require.Equal(t, principalKindAccount, policy.principal, "connect BYO machine principal")
 	if policy.scope.kind != scopeKindOrg || policy.scope.action != identitystore.OrgActionManage {
 		t.Fatalf("connect BYO machine scope = %+v, want organization manage", policy.scope)
 	}
 }
 
 func TestAuthorizeOperationPrincipalAllowsPublicWithoutPrincipal(t *testing.T) {
-	if err := authorizeOperationPrincipal(context.Background(), principalKindPublic); err != nil {
-		t.Fatalf("public operation without principal should be allowed: %v", err)
-	}
-	if err := authorizeOperationPrincipal(context.Background(), principalKindUser); err == nil {
-		t.Fatal("user operation without principal should be forbidden")
-	}
-	ctx := context.WithValue(
-		context.Background(),
-		principalContextKey{},
-		identitystore.PrincipalRecord{Type: identitystore.PrincipalTypeUser},
-	)
-	if err := authorizeOperationPrincipal(ctx, principalKindUser); err != nil {
-		t.Fatalf("user operation with user principal should be allowed: %v", err)
-	}
+	require.NoError(t, authorizeOperationPrincipal(context.Background(), principalKindPublic),
+		"public operation without principal should be allowed")
+	require.Error(t, authorizeOperationPrincipal(context.Background(), principalKindUser),
+		"user operation without principal should be forbidden")
+	ctx := context.WithValue(context.Background(), principalContextKey{},
+		identitystore.PrincipalRecord{Type: identitystore.PrincipalTypeUser})
+	require.NoError(t, authorizeOperationPrincipal(ctx, principalKindUser),
+		"user operation with user principal should be allowed")
 }
 
 func TestScopedOperationsDeclareAccountCompatiblePrincipal(t *testing.T) {
@@ -113,10 +93,9 @@ func TestScopedOperationsDeclareAccountCompatiblePrincipal(t *testing.T) {
 }
 
 func TestOpenAPIDocumentedSecuritySchemesMatchAuthorizationPolicies(t *testing.T) {
+	t.Parallel()
 	spec, err := openapi.GetSpec()
-	if err != nil {
-		t.Fatalf("load generated openapi spec: %v", err)
-	}
+	require.NoError(t, err, "load generated openapi spec")
 	for _, item := range spec.Paths.Map() {
 		for _, operation := range item.Operations() {
 			if operation == nil || operation.OperationID == "" {
@@ -180,9 +159,7 @@ func securityAllowsOnly(requirements openapi3.SecurityRequirements, names ...str
 func TestModelPricingLookupsRequireOnlyOrganizationRead(t *testing.T) {
 	for _, operation := range []operationID{operationListModelProviderConfigs, operationGetModelCatalog} {
 		policy := openAPIOperationPolicies[operation]
-		if policy.principal != principalKindAccount {
-			t.Fatalf("%s principal = %v, want account", operation, policy.principal)
-		}
+		require.Equal(t, principalKindAccount, policy.principal, "%s", operation)
 		if policy.scope.kind != scopeKindOrg || policy.scope.action != identitystore.OrgActionRead {
 			t.Fatalf("%s scope = %+v, want organization read", operation, policy.scope)
 		}
@@ -201,9 +178,7 @@ func TestProjectGrantReadsRequireOnlyProjectRead(t *testing.T) {
 		operationGetProjectMachineGrant,
 	} {
 		policy := openAPIOperationPolicies[operation]
-		if policy.principal != principalKindAccount {
-			t.Fatalf("%s principal = %v, want account", operation, policy.principal)
-		}
+		require.Equal(t, principalKindAccount, policy.principal, "%s", operation)
 		if policy.scope.kind != scopeKindProject || policy.scope.action != identitystore.ProjectActionRead {
 			t.Fatalf("%s scope = %+v, want project read", operation, policy.scope)
 		}
@@ -220,9 +195,7 @@ func TestProjectGrantMutationsRequireProjectAccessManage(t *testing.T) {
 		operationDeleteProjectMachinePoolGrant,
 	} {
 		policy := openAPIOperationPolicies[operation]
-		if policy.principal != principalKindAccount {
-			t.Fatalf("%s principal = %v, want account", operation, policy.principal)
-		}
+		require.Equal(t, principalKindAccount, policy.principal, "%s", operation)
 		if policy.scope.kind != scopeKindProject || policy.scope.action != identitystore.ProjectActionAccessManage {
 			t.Fatalf("%s scope = %+v, want project access manage", operation, policy.scope)
 		}

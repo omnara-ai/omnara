@@ -93,6 +93,7 @@ func githubPullRequestOwner(t *testing.T, f integrationToolFixture, ref string) 
 }
 
 func TestGitHubAttachPullRequest(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name        string
 		pullRequest int
@@ -141,6 +142,8 @@ func TestGitHubAttachPullRequest(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
 			ctx := t.Context()
 			f := newIntegrationToolFixtureWithOptions(t, ctx, "github-attach", toolFixtureOptions{
 				withGitHubIntegration: true, withToolContext: true,
@@ -172,8 +175,11 @@ func TestGitHubAttachPullRequest(t *testing.T) {
 }
 
 func TestGitHubAttachPullRequestRechecksAuthorityInTransaction(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"config changed", "lease lost"} {
 		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+
 			ctx := t.Context()
 			f := newIntegrationToolFixtureWithOptions(t, ctx, "github-assign-race", toolFixtureOptions{
 				withGitHubIntegration: true, withToolContext: true,
@@ -203,9 +209,8 @@ func TestGitHubAttachPullRequestRechecksAuthorityInTransaction(t *testing.T) {
 			}, 5*time.Second, 10*time.Millisecond, "attaching must wait on the conversation lock")
 			switch scenario {
 			case "config changed":
-				source, err := agentconfig.ParseSource(
-					agentconfig.SourceFormat(f.AgentConfig.SourceFormat), []byte(f.AgentConfig.Source),
-				)
+				source, err := agentconfig.ParseSource(agentconfig.SourceFormat(f.AgentConfig.SourceFormat),
+					[]byte(f.AgentConfig.Source))
 				require.NoError(t, err)
 				delete(source.Tools, call.Name)
 				changeIntegrationToolConfig(t, ctx, f, source)
@@ -230,6 +235,7 @@ func TestGitHubAttachPullRequestRechecksAuthorityInTransaction(t *testing.T) {
 }
 
 func TestGitHubAttachPullRequestRequiresCredentialAccess(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	f := newIntegrationToolFixtureWithOptions(t, ctx, "github-assign-credential", toolFixtureOptions{
 		withGitHubIntegration: true, withToolContext: true,
@@ -261,6 +267,7 @@ func githubCommentCall(id, target string) model.ToolCall {
 }
 
 func TestGitHubToolsChooseAttachedPullRequest(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	f := newIntegrationToolFixtureWithOptions(t, ctx, "github-choose-pr", toolFixtureOptions{
 		withGitHubIntegration: true, withToolContext: true,
@@ -312,6 +319,7 @@ func githubCheckRuns(t *testing.T, f integrationToolFixture) []integrationstore.
 }
 
 func TestGitHubToolStopsWhenItsPullRequestIsDetached(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	f := newIntegrationToolFixtureWithOptions(t, ctx, "github-detached-mid-call", toolFixtureOptions{
 		withGitHubIntegration: true, withToolContext: true,
@@ -341,6 +349,7 @@ func TestGitHubToolStopsWhenItsPullRequestIsDetached(t *testing.T) {
 }
 
 func TestGitHubCheckFollowsPullRequestOwner(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	f := newIntegrationToolFixtureWithOptions(t, ctx, "github-check-owner", toolFixtureOptions{
 		withGitHubIntegration: true, withToolContext: true,
@@ -354,6 +363,7 @@ func TestGitHubCheckFollowsPullRequestOwner(t *testing.T) {
 }
 
 func TestGitHubAttachRestartsTheAgentsCheck(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	f := newIntegrationToolFixtureWithOptions(t, ctx, "github-attach-restarts-check", toolFixtureOptions{
 		withGitHubIntegration: true, withToolContext: true,
@@ -372,6 +382,7 @@ func TestGitHubAttachRestartsTheAgentsCheck(t *testing.T) {
 }
 
 func TestGitHubListAttachedPullRequests(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	f := newIntegrationToolFixtureWithOptions(t, ctx, "github-list-attached", toolFixtureOptions{
 		withGitHubIntegration: true, withToolContext: true,
@@ -407,6 +418,7 @@ func TestGitHubListAttachedPullRequests(t *testing.T) {
 }
 
 func TestGitHubDetachPullRequest(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	f := newIntegrationToolFixtureWithOptions(t, ctx, "github-detach", toolFixtureOptions{
 		withGitHubIntegration: true, withToolContext: true,
@@ -443,6 +455,7 @@ func TestGitHubDetachPullRequest(t *testing.T) {
 }
 
 func TestGitHubUnnamedCallRejectsSiblingAttachmentChanges(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	f := newIntegrationToolFixtureWithOptions(t, ctx, "github-unnamed-siblings", toolFixtureOptions{
 		withGitHubIntegration: true,
@@ -475,6 +488,7 @@ func TestGitHubUnnamedCallRejectsSiblingAttachmentChanges(t *testing.T) {
 }
 
 func TestGitHubApprovedUnnamedCallKeepsItsPullRequest(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	f := newIntegrationToolFixtureWithOptions(t, ctx, "github-approval-keeps-pr", toolFixtureOptions{
 		withGitHubIntegration: true, withToolContext: true, githubPermission: toolpermission.ModeAlwaysAsk,
@@ -512,6 +526,7 @@ func TestGitHubApprovedUnnamedCallKeepsItsPullRequest(t *testing.T) {
 }
 
 func TestGitHubToolApprovalRejectsChangedDestination(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	f := newIntegrationToolFixtureWithOptions(t, ctx, "github-approval-destination", toolFixtureOptions{
 		withGitHubIntegration: true, withToolContext: true, githubPermission: toolpermission.ModeAlwaysAsk,

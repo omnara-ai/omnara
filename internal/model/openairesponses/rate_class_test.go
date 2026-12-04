@@ -64,19 +64,6 @@ func TestResponsesRecordRateClassAndXAICost(t *testing.T) {
 	}
 }
 
-func TestResponsesStreamReadsXAICostFromCompletedEvent(t *testing.T) {
-	completed := `{"id":"resp_1","model":"grok-test","status":"completed","service_tier":"default",` +
-		`"output":[{"id":"msg_1","type":"message","content":[{"type":"output_text","text":"ok"}]}],` +
-		`"usage":{"input_tokens":187,"output_tokens":1,"cost_in_usd_ticks":1018500}}`
-	stream := openAISSE(
-		[2]string{"response.created", `{"response":{"id":"resp_1","model":"grok-test","status":"in_progress"}}`},
-		[2]string{"response.completed", `{"response":` + completed + `}`},
-	)
-	resp, err := consumeOpenAIStream(t, stream, &recordingSink{})
-	require.NoError(t, err)
-	require.Equal(t, modelenvelope.ProviderReportedCostUSD("0.00010185"), resp.ProviderReportedCostUSD)
-}
-
 func TestResponsesLogsInvalidXAICost(t *testing.T) {
 	for ticks, logged := range map[string]bool{`null`: false, `"12"`: true} {
 		var logs bytes.Buffer

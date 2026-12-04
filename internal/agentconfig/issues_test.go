@@ -8,15 +8,15 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func compileIssues(t *testing.T, format SourceFormat, source string, opts CompileOptions) []Issue {
 	t.Helper()
 	_, err := Compile(format, []byte(source), opts)
 	var validationErr *ValidationError
-	if !errors.As(err, &validationErr) {
-		t.Fatalf("Compile error = %v, want ValidationError", err)
-	}
+	require.ErrorAs(t, err, &validationErr, "Compile error = %v, want ValidationError", err)
 	return validationErr.Issues
 }
 
@@ -48,24 +48,16 @@ bogus: 1
 }
 
 func TestCompileReportsYAMLSyntaxErrorLine(t *testing.T) {
-	issues := compileIssues(
-		t,
-		SourceFormatYAML,
-		"instruction: x\nmodel:\n  provider_config: a\n  name: [\n",
-		CompileOptions{},
-	)
+	issues := compileIssues(t, SourceFormatYAML, "instruction: x\nmodel:\n  provider_config: a\n  name: [\n",
+		CompileOptions{})
 	if len(issues) != 1 || issues[0].Line != 4 || issues[0].Path != "" || issues[0].Message == "" {
 		t.Fatalf("issues = %+v, want one root issue on line 4", issues)
 	}
 }
 
 func TestCompileReportsTrailingYAMLDocument(t *testing.T) {
-	issues := compileIssues(
-		t,
-		SourceFormatYAML,
-		"instruction: x\nmodel:\n  provider_config: a\n  name: b\n---\nmore: 1\n",
-		CompileOptions{},
-	)
+	issues := compileIssues(t, SourceFormatYAML,
+		"instruction: x\nmodel:\n  provider_config: a\n  name: b\n---\nmore: 1\n", CompileOptions{})
 	if len(issues) != 1 || issues[0].Message != "trailing document" || issues[0].Line != 6 {
 		t.Fatalf("issues = %+v, want trailing document on line 6", issues)
 	}
@@ -187,9 +179,7 @@ func TestValidationErrorMessageJoinsIssues(t *testing.T) {
 		{Path: "", Message: "trailing document"},
 	}}
 	want := "agent config is invalid: model.name: required field is missing; trailing document"
-	if err.Error() != want {
-		t.Fatalf("Error() = %q, want %q", err.Error(), want)
-	}
+	require.Equal(t, want, err.Error(), "Error()")
 }
 
 func TestDisplayPathUsesDotsAndIndexes(t *testing.T) {
@@ -203,17 +193,12 @@ func TestDisplayPathUsesDotsAndIndexes(t *testing.T) {
 		"/tools/needs quoting":                   `tools["needs quoting"]`,
 	}
 	for pointer, want := range tests {
-		if got := DisplayPath(pointer); got != want {
-			t.Errorf("DisplayPath(%q) = %q, want %q", pointer, got, want)
-		}
+		assert.Equal(t, want, DisplayPath(pointer), "DisplayPath(%q)", pointer)
 	}
 }
 
 func TestJSONPointerEscapesSegments(t *testing.T) {
-	if got := jsonPointer("mcp", "a/b~c", 0, "url"); got != "/mcp/a~1b~0c/0/url" {
-		t.Fatalf("jsonPointer = %q", got)
-	}
-	if got := pointerSegments("/mcp/a~1b~0c/0"); !reflect.DeepEqual(got, []string{"mcp", "a/b~c", "0"}) {
-		t.Fatalf("pointerSegments = %q", got)
-	}
+	require.Equal(t, "/mcp/a~1b~0c/0/url", jsonPointer("mcp", "a/b~c", 0, "url"), "jsonPointer")
+	got := pointerSegments("/mcp/a~1b~0c/0")
+	require.True(t, reflect.DeepEqual(got, []string{"mcp", "a/b~c", "0"}), "pointerSegments = %q", got)
 }

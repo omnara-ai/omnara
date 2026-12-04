@@ -39,34 +39,28 @@ func inboxInputIntegration(
 		},
 	})
 	require.NoError(t, err)
-	integration, err := f.store.Integrations().CreateIntegration(
-		f.ctx,
-		integrationstore.SaveIntegrationInput{
-			OrgID: testOrgID, ProjectID: testProjectID, Name: "github", IntegrationKind: integrationdefinition.GitHubPR,
-		},
-	)
+	integration, err := f.store.Integrations().CreateIntegration(f.ctx, integrationstore.SaveIntegrationInput{
+		OrgID: testOrgID, ProjectID: testProjectID, Name: "github", IntegrationKind: integrationdefinition.GitHubPR,
+	})
 	require.NoError(t, err)
-	integration, err = f.store.Integrations().ConfigureIntegration(
-		f.ctx,
-		integrationstore.ConfigureIntegrationInput{
+	integration, err = f.store.Integrations().ConfigureIntegration(f.ctx, integrationstore.ConfigureIntegrationInput{
 
-			OrgID:             testOrgID,
-			ProjectID:         testProjectID,
-			IntegrationID:     integration.ID,
-			InstalledByUserID: f.user.ID,
+		OrgID:             testOrgID,
+		ProjectID:         testProjectID,
+		IntegrationID:     integration.ID,
+		InstalledByUserID: f.user.ID,
 
-			Provider:           provider,
-			ProviderTenantID:   "123",
-			ProviderAccountRef: "456",
-			CredentialAppID:    123,
+		Provider:           provider,
+		ProviderTenantID:   "123",
+		ProviderAccountRef: "456",
+		CredentialAppID:    123,
 
-			CredentialSecretID:    secret.ID,
-			CredentialVersionID:   secret.CurrentVersionID,
-			ExpectedSetupRevision: integration.SetupRevision,
+		CredentialSecretID:    secret.ID,
+		CredentialVersionID:   secret.CurrentVersionID,
+		ExpectedSetupRevision: integration.SetupRevision,
 
-			ProviderIdentity: json.RawMessage(`{"bot_user_id":789,"bot_login":"kernel-test[bot]"}`),
-		},
-	)
+		ProviderIdentity: json.RawMessage(`{"bot_user_id":789,"bot_login":"kernel-test[bot]"}`),
+	})
 	require.NoError(t, err)
 	return integration
 }
@@ -113,25 +107,19 @@ func freezeInboxInput(
 ) integrationstore.IntegrationInboxRecord {
 	t.Helper()
 	_, _, err := f.store.Integrations().
-		AcceptIntegrationReceipt(
-			f.ctx,
-			integrationstore.VerifiedIntegrationReceipt{
-				ProjectID:     testProjectID,
-				IntegrationID: recipient.Input.Origin.IntegrationID,
-				ReceiptKey:    key,
-				Payload:       []byte(`{"verified":true}`),
-			},
-		)
+		AcceptIntegrationReceipt(f.ctx, integrationstore.VerifiedIntegrationReceipt{
+			ProjectID:     testProjectID,
+			IntegrationID: recipient.Input.Origin.IntegrationID,
+			ReceiptKey:    key,
+			Payload:       []byte(`{"verified":true}`),
+		})
 	require.NoError(t, err)
 	receipt, found, err := f.store.Integrations().
-		ClaimIntegrationInbox(
-			f.ctx,
-			integrationstore.ClaimIntegrationInboxInput{
-				ProjectID:     testProjectID,
-				IntegrationID: recipient.Input.Origin.IntegrationID,
-				LeaseDuration: lease,
-			},
-		)
+		ClaimIntegrationInbox(f.ctx, integrationstore.ClaimIntegrationInboxInput{
+			ProjectID:     testProjectID,
+			IntegrationID: recipient.Input.Origin.IntegrationID,
+			LeaseDuration: lease,
+		})
 	require.NoError(t, err)
 	require.True(t, found)
 	integration, err := f.store.Integrations().GetIntegration(f.ctx, testProjectID, recipient.Input.Origin.IntegrationID)
@@ -146,15 +134,9 @@ func freezeInboxInput(
 	}
 	plan, err := marshalInboxInputPlan(recipient)
 	require.NoError(t, err)
-	require.NoError(
-		t,
-		f.store.Integrations().
-			WithIntegrationInboxLease(
-				f.ctx,
-				receipt.Lease(),
-				func(w *integrationstore.IntegrationInboxLeaseTx) error { return w.FreezePlan(f.ctx, plan) },
-			),
-	)
+	require.NoError(t, f.store.Integrations().
+		WithIntegrationInboxLease(f.ctx, receipt.Lease(),
+			func(w *integrationstore.IntegrationInboxLeaseTx) error { return w.FreezePlan(f.ctx, plan) }))
 	return receipt
 }
 
@@ -212,16 +194,11 @@ func TestInboxInputGitHubCommentsSteerAndCancelAcrossProviders(t *testing.T) {
 			receipt := freezeInboxInput(t, f.activation(), recipient, "first", time.Minute)
 			before, err := f.store.Execution().GetAgentInProject(f.ctx, testProjectID, f.process.AgentID)
 			require.NoError(t, err)
-			result, err := f.store.Execution().AdmitInboxInputRecipient(
-				f.ctx, receipt.Lease(), "recipient", inboxInputArtifacts(recipient),
-			)
+			result, err := f.store.Execution().AdmitInboxInputRecipient(f.ctx, receipt.Lease(), "recipient",
+				inboxInputArtifacts(recipient))
 			require.NoError(t, err)
 			require.True(t, result.Created)
-			require.ElementsMatch(
-				t,
-				[]uuid.UUID{firstPrompt.ID, secondPrompt.ID},
-				result.CanceledInteractionIDs,
-			)
+			require.ElementsMatch(t, []uuid.UUID{firstPrompt.ID, secondPrompt.ID}, result.CanceledInteractionIDs)
 			for _, id := range result.CanceledInteractionIDs {
 				prompt := f.read(t, id)
 				require.Equal(t, executionstore.AgentInteractionStateCanceled, prompt.State)
@@ -263,10 +240,7 @@ func TestInboxInputGitHubCommentsSteerAndCancelAcrossProviders(t *testing.T) {
 			selection, err = f.store.Execution().GetInteractionSelection(f.ctx, testProjectID, f.process.AgentID)
 			require.NoError(t, err)
 			require.Equal(t, selected, selection)
-			require.NoError(
-				t,
-				f.store.Execution().CompleteIntegrationInbox(f.ctx, duplicate.Lease()),
-			)
+			require.NoError(t, f.store.Execution().CompleteIntegrationInbox(f.ctx, duplicate.Lease()))
 
 			recipient.Input.IdempotencyKey = "commit:abcdef"
 			recipient.Input.DeliveryMode = executionstore.DeliveryModeQueued
@@ -302,22 +276,13 @@ func TestInboxInputConcurrentMediaAndCompletedReplay(t *testing.T) {
 	admit := func(receipt integrationstore.IntegrationInboxRecord) func() (executionstore.InboxInputResult, error) {
 		return func() (executionstore.InboxInputResult, error) {
 			<-start
-			return f.store.Execution().AdmitInboxInputRecipient(
-				f.ctx, receipt.Lease(), "recipient", inboxInputArtifacts(recipient),
-			)
+			return f.store.Execution().AdmitInboxInputRecipient(f.ctx, receipt.Lease(), "recipient",
+				inboxInputArtifacts(recipient))
 		}
 	}
 	one, two := integrationdb.RunAsync(admit(first)), integrationdb.RunAsync(admit(second))
 	close(start)
-	a, b := integrationdb.AwaitSuccess(
-		t,
-		one,
-		"first event",
-	), integrationdb.AwaitSuccess(
-		t,
-		two,
-		"duplicate event",
-	)
+	a, b := integrationdb.AwaitSuccess(t, one, "first event"), integrationdb.AwaitSuccess(t, two, "duplicate event")
 	require.NotEqual(t, a.Created, b.Created)
 	require.Equal(t, a.AgentInput.ID, b.AgentInput.ID)
 	for _, table := range []string{"artifacts", "integration_targets"} {
@@ -330,10 +295,7 @@ func TestInboxInputConcurrentMediaAndCompletedReplay(t *testing.T) {
 		require.Equal(t, 1, count)
 	}
 	for _, receipt := range []integrationstore.IntegrationInboxRecord{first, second} {
-		require.NoError(
-			t,
-			f.store.Execution().CompleteIntegrationInbox(f.ctx, receipt.Lease()),
-		)
+		require.NoError(t, f.store.Execution().CompleteIntegrationInbox(f.ctx, receipt.Lease()))
 	}
 	f.disable(t)
 	replayed, err := f.store.Execution().AdmitInboxInputRecipient(f.ctx, first.Lease(), "recipient", nil)
@@ -356,23 +318,14 @@ func TestInboxInputExpiredLeaseRollsBackOriginMediaAndCancellation(t *testing.T)
 		LockAgentInProject(f.ctx, dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: f.process.AgentID})
 	require.NoError(t, err)
 	done := integrationdb.RunAsync(func() (executionstore.InboxInputResult, error) {
-		return f.store.Execution().AdmitInboxInputRecipient(
-			f.ctx, receipt.Lease(), "recipient", inboxInputArtifacts(recipient),
-		)
+		return f.store.Execution().AdmitInboxInputRecipient(f.ctx, receipt.Lease(), "recipient",
+			inboxInputArtifacts(recipient))
 	})
 	integrationdb.WaitForNamedLockWaiters(t, f.ctx, f.store.pool, "LockAgentInProject", 1)
-	require.Eventually(
-		t,
-		func() bool { return time.Now().After(*receipt.ClaimExpiresAt) },
-		3*time.Second,
-		10*time.Millisecond,
-	)
+	require.Eventually(t, func() bool { return time.Now().After(*receipt.ClaimExpiresAt) }, 3*time.Second,
+		10*time.Millisecond)
 	require.NoError(t, blocker.Commit(f.ctx))
-	require.ErrorIs(
-		t,
-		integrationdb.Await(t, done, "expired input").Err,
-		integrationstore.ErrIntegrationInboxLeaseLost,
-	)
+	require.ErrorIs(t, integrationdb.Await(t, done, "expired input").Err, integrationstore.ErrIntegrationInboxLeaseLost)
 	require.Equal(t, executionstore.AgentInteractionStateOpen, f.read(t, prompt.ID).State)
 	current, err := f.store.Execution().GetInteractionSelection(f.ctx, testProjectID, f.process.AgentID)
 	require.NoError(t, err)
@@ -383,31 +336,15 @@ func TestInboxInputExpiredLeaseRollsBackOriginMediaAndCancellation(t *testing.T)
 		f.store.pool.QueryRow(f.ctx, `SELECT count(*) FROM artifacts WHERE id=$1`, recipient.ArtifactIDs[0]).Scan(&count),
 	)
 	require.Zero(t, count)
-	require.NoError(
-		t,
-		f.store.pool.QueryRow(
-			f.ctx,
-			`SELECT count(*) FROM integration_targets WHERE agent_id=$1 AND scope_ref=$2`,
-			f.process.AgentID,
-			recipient.Input.Origin.Address.Ref,
-		).
-			Scan(
-				&count,
-			),
-	)
+	require.NoError(t, f.store.pool.QueryRow(f.ctx,
+		`SELECT count(*) FROM integration_targets WHERE agent_id=$1 AND scope_ref=$2`, f.process.AgentID,
+		recipient.Input.Origin.Address.Ref).
+		Scan(&count))
 	require.Zero(t, count)
-	require.NoError(
-		t,
-		f.store.pool.QueryRow(
-			f.ctx,
-			`SELECT count(*) FROM agent_inputs WHERE agent_id=$1 AND input_idempotency_key=$2`,
-			f.process.AgentID,
-			recipient.Input.IdempotencyKey,
-		).
-			Scan(
-				&count,
-			),
-	)
+	require.NoError(t, f.store.pool.QueryRow(f.ctx,
+		`SELECT count(*) FROM agent_inputs WHERE agent_id=$1 AND input_idempotency_key=$2`, f.process.AgentID,
+		recipient.Input.IdempotencyKey).
+		Scan(&count))
 	require.Zero(t, count)
 	record, err := f.store.Integrations().GetIntegrationInbox(f.ctx, testProjectID, receipt.ID)
 	require.NoError(t, err)
@@ -426,30 +363,19 @@ func TestInboxInputIntegrationGateBeforeReceiptAndAgent(t *testing.T) {
 	receipt := freezeInboxInput(t, f, recipient, "lock-event", time.Minute)
 	blocker := integrationdb.BeginTx(t, f.ctx, f.store.pool)
 	q := dbsqlc.New(blocker)
-	require.NoError(
-		t,
-		q.LockIntegrationLifecycleExclusive(
-			f.ctx,
-			dbsqlc.LockIntegrationLifecycleExclusiveParams{IntegrationID: f.integration.ID},
-		),
-	)
+	require.NoError(t, q.LockIntegrationLifecycleExclusive(f.ctx,
+		dbsqlc.LockIntegrationLifecycleExclusiveParams{IntegrationID: f.integration.ID}))
 	done := integrationdb.RunAsync(func() (executionstore.InboxInputResult, error) {
-		return f.store.Execution().AdmitInboxInputRecipient(
-			f.ctx, receipt.Lease(), "recipient", inboxInputArtifacts(recipient),
-		)
+		return f.store.Execution().AdmitInboxInputRecipient(f.ctx, receipt.Lease(), "recipient",
+			inboxInputArtifacts(recipient))
 	})
 	integrationdb.WaitForNamedLockWaiters(t, f.ctx, f.store.pool, "LockIntegrationLifecycleShared", 1)
 	ctx, cancel := context.WithTimeout(f.ctx, time.Second)
 	defer cancel()
-	_, err = q.LockIntegrationInboxReceipt(
-		ctx,
-		dbsqlc.LockIntegrationInboxReceiptParams{ProjectID: testProjectID, ID: receipt.ID},
-	)
+	_, err = q.LockIntegrationInboxReceipt(ctx,
+		dbsqlc.LockIntegrationInboxReceiptParams{ProjectID: testProjectID, ID: receipt.ID})
 	require.NoError(t, err)
-	_, err = q.LockAgentInProject(
-		ctx,
-		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: agent.Agent.ID},
-	)
+	_, err = q.LockAgentInProject(ctx, dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: agent.Agent.ID})
 	require.NoError(t, err)
 	require.NoError(t, blocker.Commit(f.ctx))
 	require.True(t, integrationdb.AwaitSuccess(t, done, "ordered input admission").Created)
@@ -465,10 +391,7 @@ func TestInboxInputSelectionChangesOnlyOnContentAdmission(t *testing.T) {
 			f := newIntegrationInteractionFixture(t)
 			before := f.selectOrigin(t, f.a.ID)
 			recipient := inboxInputPlan(t, f.process.AgentID, f.otherIntegration, "handler-origin")
-			recipient.Input.Origin.Address = integrationstore.ConversationAddress{
-				Kind: "thread",
-				Ref:  f.b.ScopeRef,
-			}
+			recipient.Input.Origin.Address = integrationstore.ConversationAddress{Kind: "thread", Ref: f.b.ScopeRef}
 			recipient.Input.DeliveryMode = mode
 			recipient.Input.CancelOpenInteractions = false
 			receipt := freezeInboxInput(t, f.activation(), recipient, "handler-origin", time.Minute)
@@ -477,12 +400,7 @@ func TestInboxInputSelectionChangesOnlyOnContentAdmission(t *testing.T) {
 			require.True(t, result.Created)
 			selected, err := f.store.Execution().GetInteractionSelection(f.ctx, testProjectID, f.process.AgentID)
 			require.NoError(t, err)
-			require.Equal(
-				t,
-				before,
-				selected,
-				"receiving an input must not change the current turn's destination",
-			)
+			require.Equal(t, before, selected, "receiving an input must not change the current turn's destination")
 			admitted, found := admitNextAgentInputAndOpenTurnForTest(
 				t, f.ctx, f.store, testProjectID, f.process.AgentID, f.process.Lock.ID)
 			require.True(t, found)
@@ -494,24 +412,14 @@ func TestInboxInputSelectionChangesOnlyOnContentAdmission(t *testing.T) {
 			require.Equal(t, f.b.ID, selected.IntegrationTargetID)
 
 			prepared, err := f.store.Execution().
-				PrepareNormalModelCall(f.ctx,
-					executionstore.PrepareNormalModelCallInput{ProjectID: testProjectID,
-						AgentID:         f.process.AgentID,
-						RuntimeLockID:   f.process.Lock.ID,
-						OpeningInputIDs: []uuid.UUID{admitted.Inputs[0].ID}})
+				PrepareNormalModelCall(f.ctx, executionstore.PrepareNormalModelCallInput{ProjectID: testProjectID,
+					AgentID:         f.process.AgentID,
+					RuntimeLockID:   f.process.Lock.ID,
+					OpeningInputIDs: []uuid.UUID{admitted.Inputs[0].ID}})
 			require.NoError(t, err)
 			contextID := prepared.Claim.Context.ID
-			createModelOutputEventForTurnTest(
-				t,
-				f.ctx,
-				f.process,
-				admitted.Turn.ID,
-				contextID,
-				"origin-done",
-				"end_turn",
-				"",
-				f.process.Now,
-			)
+			createModelOutputEventForTurnTest(t, f.ctx, f.process, admitted.Turn.ID, contextID, "origin-done",
+				"end_turn", "", f.process.Now)
 
 			dashboard, _, _, err := f.store.Execution().CreateAgentContentInput(
 				f.ctx, executionstore.CreateAgentContentInputInput{
@@ -567,12 +475,7 @@ func TestInboxSubscriptionInputDoesNotGrantInteractionDestination(t *testing.T) 
 	require.True(t, result.Created)
 	selected, err := f.store.Execution().GetInteractionSelection(f.ctx, testProjectID, f.process.AgentID)
 	require.NoError(t, err)
-	require.Equal(
-		t,
-		before,
-		selected,
-		"subscription receipt must wait for content admission to change selection",
-	)
+	require.Equal(t, before, selected, "subscription receipt must wait for content admission to change selection")
 	admitted, found := admitNextAgentInputAndOpenTurnForTest(
 		t, f.ctx, f.store, testProjectID, f.process.AgentID, f.process.Lock.ID)
 	require.True(t, found)
@@ -660,10 +563,7 @@ func TestInboxInputInvalidArtifactsOrActorLeavesNoAdmission(t *testing.T) {
 				LaunchAgent(f.ctx, f.launchInput(f.profile.CurrentConfigID, "invalid-recipient"))
 			require.NoError(t, err)
 			recipient := withInboxFile(t, inboxInputPlan(t, agent.Agent.ID, f.integration, "invalid-file"))
-			recipient.Input.Origin.Address = integrationstore.ConversationAddress{
-				Kind: "thread",
-				Ref:  "C123:111.222",
-			}
+			recipient.Input.Origin.Address = integrationstore.ConversationAddress{Kind: "thread", Ref: "C123:111.222"}
 			switch scenario {
 			case "external-actor":
 				recipient.Input.Actor.Provider = executionstore.ActorProviderExternal
@@ -712,10 +612,7 @@ func TestInboxMessageSiblingsConcurrentAndDelayedFiles(t *testing.T) {
 			t.Parallel()
 			f := newIntegrationInteractionFixture(t)
 			base := inboxInputPlan(t, f.process.AgentID, f.integration, "text-callback")
-			base.Input.Origin.Address = integrationstore.ConversationAddress{
-				Kind: "thread",
-				Ref:  "C123:111.222",
-			}
+			base.Input.Origin.Address = integrationstore.ConversationAddress{Kind: "thread", Ref: "C123:111.222"}
 			base.Sibling = &executionstore.InboxMessageSibling{Key: "file-callback"}
 			files := withInboxFile(t, base)
 			files.Input.IdempotencyKey = "file-callback"

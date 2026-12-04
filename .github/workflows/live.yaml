@@ -91,6 +91,10 @@ jobs:
           MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
           NOVITA_API_KEY: ${{ secrets.NOVITA_API_KEY }}
           SUPERSERVE_API_KEY: ${{ secrets.SUPERSERVE_API_KEY }}
+          AGENT37_API_KEY: ${{ secrets.AGENT37_API_KEY }}
+          CREATEOS_API_KEY: ${{ secrets.CREATEOS_API_KEY }}
+          FREESTYLE_API_KEY: ${{ secrets.FREESTYLE_API_KEY }}
+          TENKI_API_KEY: ${{ secrets.TENKI_API_KEY }}
         run: |
           configured=false
           if [ -z "$OPENAI_API_KEY" ]; then
@@ -115,7 +119,11 @@ jobs:
             configured=true
           fi
           if { [ -n "$BL_API_KEY" ] && [ -n "$BL_WORKSPACE" ]; } || \
-             [ -n "$BOXD_API_KEY" ] || [ -n "$DAYTONA_API_KEY" ] || [ -n "$UNIKRAFT_API_KEY" ]; then
+             [ -n "$BOXD_API_KEY" ] || [ -n "$DAYTONA_API_KEY" ] || [ -n "$UNIKRAFT_API_KEY" ] || \
+             [ -n "$ARKER_API_KEY" ] || [ -n "$E2B_API_KEY" ] || [ -n "$SUPERSERVE_API_KEY" ] || \
+             [ -n "$NOVITA_API_KEY" ] || { [ -n "$MODAL_TOKEN_ID" ] && [ -n "$MODAL_TOKEN_SECRET" ]; } || \
+             [ -n "$AGENT37_API_KEY" ] || [ -n "$CREATEOS_API_KEY" ] || [ -n "$FREESTYLE_API_KEY" ] || \
+             [ -n "$TENKI_API_KEY" ]; then
             echo "sandboxes=true" >> "$GITHUB_OUTPUT"
             configured=true
           else
@@ -144,14 +152,20 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: steps.secrets.outputs.configured == 'true'
         with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-${{ runner.os }}-${{ runner.arch }}-live-${{ hashFiles('**/go.mod', '**/go.sum') }}
-          restore-keys: go-${{ runner.os }}-${{ runner.arch }}-live-
+          path: ~/go/pkg/mod/cache/download
+          key: go-mod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: go-mod-${{ runner.os }}-${{ runner.arch }}-
+
+      - id: go-build-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.secrets.outputs.configured == 'true'
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ runner.os }}-${{ runner.arch }}-live-${{ hashFiles('**/go.mod', '**/go.sum') }}
+          restore-keys: go-build-${{ runner.os }}-${{ runner.arch }}-live-
 
       - uses: ./.github/actions/setup-test-db
         id: testdb
@@ -192,6 +206,17 @@ jobs:
           BOXD_API_KEY: ${{ secrets.BOXD_API_KEY }}
           DAYTONA_API_KEY: ${{ secrets.DAYTONA_API_KEY }}
           UNIKRAFT_API_KEY: ${{ secrets.UNIKRAFT_API_KEY }}
+          ARKER_API_KEY: ${{ secrets.ARKER_API_KEY }}
+          E2B_API_KEY: ${{ secrets.E2B_API_KEY }}
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+          OMNARA_MODAL_TEST_APP: omnara-live-tests
+          NOVITA_API_KEY: ${{ secrets.NOVITA_API_KEY }}
+          SUPERSERVE_API_KEY: ${{ secrets.SUPERSERVE_API_KEY }}
+          AGENT37_API_KEY: ${{ secrets.AGENT37_API_KEY }}
+          CREATEOS_API_KEY: ${{ secrets.CREATEOS_API_KEY }}
+          FREESTYLE_API_KEY: ${{ secrets.FREESTYLE_API_KEY }}
+          TENKI_API_KEY: ${{ secrets.TENKI_API_KEY }}
 
       - name: Install cloudflared
         if: ${{ !cancelled() && steps.testdb.outcome == 'success' && steps.secrets.outputs.machines == 'true' }}
@@ -213,6 +238,12 @@ jobs:
           MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
           NOVITA_API_KEY: ${{ secrets.NOVITA_API_KEY }}
           SUPERSERVE_API_KEY: ${{ secrets.SUPERSERVE_API_KEY }}
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.secrets.outputs.configured == 'true' && steps.go-build-cache.outputs.cache-hit != 'true'
+        with:
+          path: ~/.cache/go-build
+          key: ${{ steps.go-build-cache.outputs.cache-primary-key }}
 
       - name: Show database logs on failure
         if: failure() && (steps.secrets.outputs.openai == 'true' || steps.secrets.outputs.openrouter == 'true' || steps.secrets.outputs.anthropic == 'true' || steps.secrets.outputs.machines == 'true')

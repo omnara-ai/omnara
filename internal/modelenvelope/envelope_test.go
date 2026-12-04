@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
+	"github.com/stretchr/testify/require"
 )
 
 func TestNormalizeToolInput(t *testing.T) {
@@ -28,20 +29,12 @@ func TestNormalizeToolInput(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := NormalizeToolInput(tt.input)
 			if tt.wantErr {
-				if err == nil {
-					t.Fatalf("NormalizeToolInput(%s) succeeded", tt.input)
-				}
+				require.Error(t, err, "NormalizeToolInput(%s) succeeded", tt.input)
 				return
 			}
-			if err != nil {
-				t.Fatalf("NormalizeToolInput(%s): %v", tt.input, err)
-			}
-			if string(got) != tt.want {
-				t.Fatalf("NormalizeToolInput(%s) = %s, want %s", tt.input, got, tt.want)
-			}
-			if err := ValidateToolInput(got); err != nil {
-				t.Fatalf("normalized tool input is not canonical: %v", err)
-			}
+			require.NoError(t, err, "NormalizeToolInput(%s)", tt.input)
+			require.Equal(t, tt.want, string(got), "NormalizeToolInput(%s) = %s", tt.input, got)
+			require.NoError(t, ValidateToolInput(got), "normalized tool input is not canonical")
 		})
 	}
 }
@@ -54,15 +47,10 @@ func TestResponseEnvelopeValidationRejectsInvalidReplayPayload(t *testing.T) {
 		ProviderReplay:             json.RawMessage(`null`),
 		Normalized: ResponseNormalized{
 			StopReason: StopReasonEndTurn,
-			Content: []ResponsePart{{
-				Type: ResponsePartTypeText,
-				Text: "hello",
-			}},
+			Content:    []ResponsePart{{Type: ResponsePartTypeText, Text: "hello"}},
 		},
 	}
-	if err := envelope.Validate(); err == nil {
-		t.Fatal("response envelope accepted a null replay payload")
-	}
+	require.Error(t, envelope.Validate(), "response envelope accepted a null replay payload")
 }
 
 func TestReplayCompatibilityRequiresExactOrigin(t *testing.T) {
@@ -72,9 +60,7 @@ func TestReplayCompatibilityRequiresExactOrigin(t *testing.T) {
 		APIFormat:                  "openai-responses",
 		APIVariant:                 "default",
 	}
-	if !source.Matches(source) {
-		t.Fatal("replay source did not match itself")
-	}
+	require.True(t, source.Matches(source), "replay source did not match itself")
 	for _, mismatch := range []struct {
 		providerConfigID string
 		apiFormat        modelprotocol.APIFormat
@@ -86,13 +72,11 @@ func TestReplayCompatibilityRequiresExactOrigin(t *testing.T) {
 		{"00000000-0000-4000-8000-000000000001", "openai-responses", "other", "model"},
 		{"00000000-0000-4000-8000-000000000001", "openai-responses", "default", "other-model"},
 	} {
-		if source.Matches(ProviderReplayIdentity{
+		require.False(t, source.Matches(ProviderReplayIdentity{
 			ModelProviderConfigID:      mismatch.providerConfigID,
 			RequestedProviderModelSlug: mismatch.model,
 			APIFormat:                  mismatch.apiFormat,
 			APIVariant:                 mismatch.variant,
-		}) {
-			t.Fatalf("replay matched incompatible source: %+v", mismatch)
-		}
+		}), "replay matched incompatible source: %+v", mismatch)
 	}
 }

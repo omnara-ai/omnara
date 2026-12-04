@@ -258,11 +258,7 @@ func TestEstimatePricesFromBuiltInData(t *testing.T) {
 			}},
 			reason: "incomplete_usage",
 		},
-		{
-			name:   "no usage",
-			input:  Input{BaseURL: openAIURL, ServedModel: "gpt-4o"},
-			reason: "no_usage",
-		},
+		{name: "no usage", input: Input{BaseURL: openAIURL, ServedModel: "gpt-4o"}, reason: "no_usage"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

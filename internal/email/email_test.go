@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestSendGridSenderSendInviteBuildsRequest(t *testing.T) {
@@ -28,49 +30,24 @@ func TestSendGridSenderSendInviteBuildsRequest(t *testing.T) {
 		PublicURL: "https://app.example.com",
 		HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			seenRequest = req
-			return &http.Response{
-				StatusCode: http.StatusAccepted,
-				Body:       io.NopCloser(strings.NewReader("")),
-			}, nil
+			return &http.Response{StatusCode: http.StatusAccepted, Body: io.NopCloser(strings.NewReader(""))}, nil
 		})},
 	}
 
-	if err := sender.SendInvite(ctx, "User <user@example.com>", "Acme"); err != nil {
-		t.Fatalf("send invite: %v", err)
-	}
-	if seenRequest == nil {
-		t.Fatal("expected HTTP request")
-	}
-	if seenRequest.Method != http.MethodPost {
-		t.Fatalf("method = %s, want POST", seenRequest.Method)
-	}
-	if got := seenRequest.URL.String(); got != "https://api.sendgrid.com/v3/mail/send" {
-		t.Fatalf("url = %s", got)
-	}
-	if got := seenRequest.Header.Get("Authorization"); got != "Bearer sg-secret" {
-		t.Fatalf("authorization header = %q", got)
-	}
-	if got := seenRequest.Header.Get("Content-Type"); got != "application/json" {
-		t.Fatalf("content-type header = %q", got)
-	}
+	require.NoError(t, sender.SendInvite(ctx, "User <user@example.com>", "Acme"), "send invite")
+	require.NotNil(t, seenRequest, "expected HTTP request")
+	require.Equal(t, http.MethodPost, seenRequest.Method, "method")
+	require.Equal(t, "https://api.sendgrid.com/v3/mail/send", seenRequest.URL.String(), "url")
+	require.Equal(t, "Bearer sg-secret", seenRequest.Header.Get("Authorization"), "authorization header")
+	require.Equal(t, "application/json", seenRequest.Header.Get("Content-Type"), "content-type header")
 	if got := seenRequest.Context().Value(contextKey("request")); got != "marker" {
 		t.Fatalf("request context value = %v", got)
 	}
 
 	var body map[string]any
-	if err := json.NewDecoder(seenRequest.Body).Decode(&body); err != nil {
-		t.Fatalf("decode body: %v", err)
-	}
-	assertSendGridMessageBody(
-		t,
-		body,
-		"user@example.com",
-		"noreply@example.com",
-		"You have an Omnara invitation",
-		"Acme",
-		"https://app.example.com/invitations",
-		"accept or decline",
-	)
+	require.NoError(t, json.NewDecoder(seenRequest.Body).Decode(&body), "decode body")
+	assertSendGridMessageBody(t, body, "user@example.com", "noreply@example.com", "You have an Omnara invitation",
+		"Acme", "https://app.example.com/invitations", "accept or decline")
 	personalization := firstMapInSlice(t, body["personalizations"])
 	toEntry := firstMapInSlice(t, personalization["to"])
 	if got := toEntry["name"]; got != "User" {
@@ -91,35 +68,25 @@ func TestSendGridSenderSendInviteUsesDefaultInviteText(t *testing.T) {
 		APIKey: "sg-secret",
 		From:   "noreply@example.com",
 		HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
-				t.Fatalf("decode body: %v", err)
-			}
+			require.NoError(t, json.NewDecoder(req.Body).Decode(&body), "decode body")
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(""))}, nil
 		})},
 	}
 
-	if err := sender.SendInvite(context.Background(), "user@example.com", ""); err != nil {
-		t.Fatalf("send invite: %v", err)
-	}
+	require.NoError(t, sender.SendInvite(context.Background(), "user@example.com", ""), "send invite")
 
 	content := firstMapInSlice(t, body["content"])
 	value, _ := content["value"].(string)
-	if !strings.Contains(value, "join an organization in Omnara") {
-		t.Fatalf("invite body = %q, want default org text", value)
-	}
-	if strings.Contains(value, "Sign in at ") {
-		t.Fatalf("invite body = %q, should omit empty public URL", value)
-	}
+	require.Contains(t, value, "join an organization in Omnara", "invite body = %q, want default org text",
+		value)
+	require.NotContains(t, value, "Sign in at ", "invite body = %q, should omit empty public URL", value)
 }
 
 func TestInviteBodyNormalizesInvitationsURL(t *testing.T) {
 	value := inviteMessage("Acme", "https://app.example.com/").text
-	if !strings.Contains(value, "https://app.example.com/invitations") {
-		t.Fatalf("invite body = %q, want invitations URL", value)
-	}
-	if strings.Contains(value, "example.com//invitations") {
-		t.Fatalf("invite body = %q, contains double slash", value)
-	}
+	require.Contains(t, value, "https://app.example.com/invitations",
+		"invite body = %q, want invitations URL", value)
+	require.NotContains(t, value, "example.com//invitations", "invite body = %q, contains double slash", value)
 }
 
 func TestConsoleSenderInviteIncludesInvitationsURL(t *testing.T) {
@@ -129,21 +96,16 @@ func TestConsoleSenderInviteIncludesInvitationsURL(t *testing.T) {
 	output := captureStdout(t, func() {
 		sendErr = sender.SendInvite(context.Background(), "user@example.com", "Acme")
 	})
-	if sendErr != nil {
-		t.Fatalf("send invite: %v", sendErr)
-	}
+	require.NoError(t, sendErr, "send invite")
 
-	if !strings.Contains(output, "https://app.example.com/invitations") {
-		t.Fatalf("console invite = %q, want invitations URL", output)
-	}
+	require.Contains(t, output, "https://app.example.com/invitations",
+		"console invite = %q, want invitations URL", output)
 }
 
 func captureStdout(t *testing.T, fn func()) string {
 	t.Helper()
 	reader, writer, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("create stdout pipe: %v", err)
-	}
+	require.NoError(t, err, "create stdout pipe")
 	original := os.Stdout
 	os.Stdout = writer
 	defer func() {
@@ -153,13 +115,9 @@ func captureStdout(t *testing.T, fn func()) string {
 	}()
 
 	fn()
-	if err := writer.Close(); err != nil {
-		t.Fatalf("close stdout writer: %v", err)
-	}
+	require.NoError(t, writer.Close(), "close stdout writer")
 	output, err := io.ReadAll(reader)
-	if err != nil {
-		t.Fatalf("read stdout: %v", err)
-	}
+	require.NoError(t, err, "read stdout")
 	return string(output)
 }
 
@@ -210,15 +168,11 @@ func TestSendGridSenderAuthEmailBodies(t *testing.T) {
 				APIKey: "sg-secret",
 				From:   "noreply@example.com",
 				HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-					if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
-						t.Fatalf("decode body: %v", err)
-					}
+					require.NoError(t, json.NewDecoder(req.Body).Decode(&body), "decode body")
 					return &http.Response{StatusCode: http.StatusAccepted, Body: io.NopCloser(strings.NewReader(""))}, nil
 				})},
 			}
-			if err := tt.send(context.Background(), sender); err != nil {
-				t.Fatalf("send: %v", err)
-			}
+			require.NoError(t, tt.send(context.Background(), sender), "send")
 			assertSendGridMessageBody(t, body, "user@example.com", "noreply@example.com", tt.subject, tt.contains...)
 		})
 	}
@@ -260,18 +214,12 @@ func TestMessagesRenderBrandedHTML(t *testing.T) {
 			actionLabel: "Sign in to Omnara",
 			actionURL:   "https://app.example.com/login",
 		},
-		{
-			name:    "password changed",
-			message: passwordChangedMessage(),
-			heading: "Your password was changed",
-		},
+		{name: "password changed", message: passwordChangedMessage(), heading: "Your password was changed"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			rendered, err := tt.message.renderHTML("https://app.example.com")
-			if err != nil {
-				t.Fatalf("render HTML: %v", err)
-			}
+			require.NoError(t, err, "render HTML")
 			for _, want := range []string{
 				"<!doctype html>",
 				"https://app.example.com/omnara-logo-white.png",
@@ -292,14 +240,10 @@ func TestMessagesRenderBrandedHTML(t *testing.T) {
 				"line-height:160%",
 				tt.heading,
 			} {
-				if !strings.Contains(rendered, want) {
-					t.Fatalf("HTML missing %q: %s", want, rendered)
-				}
+				require.Contains(t, rendered, want, "HTML missing %q: %s", want, rendered)
 			}
 			if tt.actionURL == "" {
-				if strings.Contains(rendered, "<a ") {
-					t.Fatalf("HTML unexpectedly contains an action: %s", rendered)
-				}
+				require.NotContains(t, rendered, "<a ", "HTML unexpectedly contains an action: %s", rendered)
 				return
 			}
 			for _, want := range []string{
@@ -310,13 +254,9 @@ func TestMessagesRenderBrandedHTML(t *testing.T) {
 				"line-height:100%",
 				"mso-padding-alt:16px 32px",
 			} {
-				if !strings.Contains(rendered, want) {
-					t.Fatalf("HTML missing %q: %s", want, rendered)
-				}
+				require.Contains(t, rendered, want, "HTML missing %q: %s", want, rendered)
 			}
-			if strings.Contains(rendered, `>`+tt.actionURL+`<`) {
-				t.Fatalf("HTML exposes raw action URL: %s", rendered)
-			}
+			require.NotContains(t, rendered, `>`+tt.actionURL+`<`, "HTML exposes raw action URL: %s", rendered)
 		})
 	}
 }
@@ -325,46 +265,32 @@ func TestEmailVerificationHTMLMatchesApprovedCopy(t *testing.T) {
 	rendered, err := emailVerificationMessage("https://app.example.com/verify-email?token=verify").renderHTML(
 		"https://app.example.com",
 	)
-	if err != nil {
-		t.Fatalf("render HTML: %v", err)
-	}
+	require.NoError(t, err, "render HTML")
 	for _, want := range []string{
 		"Verify your email",
 		"Confirm your email address to finish setting up your Omnara account.",
 		"If you didn&#39;t request this, you can safely ignore this email.",
 	} {
-		if !strings.Contains(rendered, want) {
-			t.Fatalf("HTML missing %q: %s", want, rendered)
-		}
+		require.Contains(t, rendered, want, "HTML missing %q: %s", want, rendered)
 	}
 }
 
 func TestMessageHTMLWithoutPublicURLOmitsLogoImages(t *testing.T) {
 	rendered, err := passwordChangedMessage().renderHTML("")
-	if err != nil {
-		t.Fatalf("render HTML: %v", err)
-	}
-	if strings.Contains(rendered, "omnara-logo-") {
-		t.Fatalf("HTML contains a relative logo URL: %s", rendered)
-	}
-	if !strings.Contains(rendered, "Omnara") {
-		t.Fatalf("HTML missing brand name: %s", rendered)
-	}
+	require.NoError(t, err, "render HTML")
+	require.NotContains(t, rendered, "omnara-logo-", "HTML contains a relative logo URL: %s", rendered)
+	require.Contains(t, rendered, "Omnara", "HTML missing brand name: %s", rendered)
 }
 
 func TestMessageHTMLIsEscaped(t *testing.T) {
 	rendered, err := inviteMessage(`<script>alert("x")</script>`, "https://app.example.com").renderHTML(
 		"https://app.example.com",
 	)
-	if err != nil {
-		t.Fatalf("render HTML: %v", err)
-	}
-	if strings.Contains(rendered, `<script>alert("x")</script>`) {
-		t.Fatalf("HTML contains unescaped organization name: %s", rendered)
-	}
-	if !strings.Contains(rendered, `&lt;script&gt;alert(&#34;x&#34;)&lt;/script&gt;`) {
-		t.Fatalf("HTML missing escaped organization name: %s", rendered)
-	}
+	require.NoError(t, err, "render HTML")
+	require.NotContains(t, rendered, `<script>alert("x")</script>`,
+		"HTML contains unescaped organization name: %s", rendered)
+	require.Contains(t, rendered, `&lt;script&gt;alert(&#34;x&#34;)&lt;/script&gt;`,
+		"HTML missing escaped organization name: %s", rendered)
 }
 
 func TestSendGridSenderSendInviteRequiresConfig(t *testing.T) {
@@ -378,9 +304,8 @@ func TestSendGridSenderSendInviteRequiresConfig(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := tc.sender.SendInvite(context.Background(), "user@example.com", "Acme")
-			if err == nil || err.Error() != tc.want {
-				t.Fatalf("error = %v, want %q", err, tc.want)
-			}
+			require.Error(t, err, "error")
+			require.Equal(t, tc.want, err.Error(), "error")
 		})
 	}
 }
@@ -395,9 +320,8 @@ func TestSendGridSenderSendInviteReportsHTTPFailures(t *testing.T) {
 	}
 
 	err := sender.SendInvite(context.Background(), "user@example.com", "Acme")
-	if err == nil || !strings.Contains(err.Error(), "status 502") {
-		t.Fatalf("error = %v, want status 502", err)
-	}
+	require.Error(t, err, "error")
+	require.Contains(t, err.Error(), "status 502", "error")
 }
 
 func TestSendGridSenderDoesNotFollowRedirects(t *testing.T) {
@@ -416,33 +340,20 @@ func TestSendGridSenderDoesNotFollowRedirects(t *testing.T) {
 		})},
 	}
 
-	if err := sender.SendInvite(context.Background(), "user@example.com", "Acme"); err == nil {
-		t.Fatal("expected redirect response to fail")
-	}
-	if requests != 1 {
-		t.Fatalf("requests = %d, want 1", requests)
-	}
+	require.Error(t, sender.SendInvite(context.Background(), "user@example.com", "Acme"),
+		"expected redirect response to fail")
+	require.Equal(t, 1, requests, "requests")
 }
 
 func TestSendGridSenderValidatesAddresses(t *testing.T) {
 	sender := SendGridSender{APIKey: "sg-secret", From: "noreply@example.com"}
-	if err := sender.SendInvite(
-		context.Background(),
-		"bad <",
-		"Acme",
-	); err == nil ||
-		!strings.Contains(err.Error(), "parse email recipient") {
-		t.Fatalf("recipient error = %v, want parse email recipient", err)
-	}
+	err := sender.SendInvite(context.Background(), "bad <", "Acme")
+	require.Error(t, err, "recipient error")
+	require.Contains(t, err.Error(), "parse email recipient", "recipient error")
 	sender.From = "bad <"
-	if err := sender.SendInvite(
-		context.Background(),
-		"user@example.com",
-		"Acme",
-	); err == nil ||
-		!strings.Contains(err.Error(), "parse email from address") {
-		t.Fatalf("from error = %v, want parse email from address", err)
-	}
+	err = sender.SendInvite(context.Background(), "user@example.com", "Acme")
+	require.Error(t, err, "from error")
+	require.Contains(t, err.Error(), "parse email from address", "from error")
 }
 
 func TestSendGridSenderSendInviteWrapsClientError(t *testing.T) {
@@ -456,35 +367,19 @@ func TestSendGridSenderSendInviteWrapsClientError(t *testing.T) {
 	}
 
 	err := sender.SendInvite(context.Background(), "user@example.com", "Acme")
-	if !errors.Is(err, clientErr) {
-		t.Fatalf("error = %v, want wrapped client error", err)
-	}
+	require.ErrorIs(t, err, clientErr, "error = %v, want wrapped client error", err)
 }
 
 func TestMultipartAlternativeMessageBuildsMIMEMessage(t *testing.T) {
 	from, err := mail.ParseAddress("Omnara <noreply@example.com>")
-	if err != nil {
-		t.Fatalf("parse from: %v", err)
-	}
+	require.NoError(t, err, "parse from")
 	to, err := mail.ParseAddress("User <user@example.com>")
-	if err != nil {
-		t.Fatalf("parse to: %v", err)
-	}
-	message, err := multipartAlternativeMessage(
-		from,
-		to,
-		"Verify your Omnara email",
-		"line one\nline two",
-		"<p>line one</p><p>line two</p>",
-		time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
-	)
-	if err != nil {
-		t.Fatalf("multipart alternative message: %v", err)
-	}
+	require.NoError(t, err, "parse to")
+	message, err := multipartAlternativeMessage(from, to, "Verify your Omnara email", "line one\nline two",
+		"<p>line one</p><p>line two</p>", time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	require.NoError(t, err, "multipart alternative message")
 	parsed, err := mail.ReadMessage(bytes.NewReader(message))
-	if err != nil {
-		t.Fatalf("read message: %v", err)
-	}
+	require.NoError(t, err, "read message")
 	for header, want := range map[string]string{
 		"From":         "\"Omnara\" <noreply@example.com>",
 		"To":           "\"User\" <user@example.com>",
@@ -492,17 +387,11 @@ func TestMultipartAlternativeMessageBuildsMIMEMessage(t *testing.T) {
 		"Subject":      "Verify your Omnara email",
 		"MIME-Version": "1.0",
 	} {
-		if got := parsed.Header.Get(header); got != want {
-			t.Fatalf("%s = %q, want %q", header, got, want)
-		}
+		require.Equal(t, want, parsed.Header.Get(header), "%s", header)
 	}
 	mediaType, params, err := mime.ParseMediaType(parsed.Header.Get("Content-Type"))
-	if err != nil {
-		t.Fatalf("parse content type: %v", err)
-	}
-	if mediaType != "multipart/alternative" {
-		t.Fatalf("content type = %q, want multipart/alternative", mediaType)
-	}
+	require.NoError(t, err, "parse content type")
+	require.Equal(t, "multipart/alternative", mediaType, "content type")
 	reader := multipart.NewReader(parsed.Body, params["boundary"])
 	for index, want := range []struct {
 		contentType string
@@ -512,19 +401,11 @@ func TestMultipartAlternativeMessageBuildsMIMEMessage(t *testing.T) {
 		{contentType: "text/html; charset=utf-8", body: "<p>line one</p><p>line two</p>"},
 	} {
 		part, err := reader.NextPart()
-		if err != nil {
-			t.Fatalf("read part %d: %v", index, err)
-		}
-		if got := part.Header.Get("Content-Type"); got != want.contentType {
-			t.Fatalf("part %d content type = %q, want %q", index, got, want.contentType)
-		}
+		require.NoError(t, err, "read part %d", index)
+		require.Equal(t, want.contentType, part.Header.Get("Content-Type"), "part %d", index)
 		body, err := io.ReadAll(part)
-		if err != nil {
-			t.Fatalf("read part %d body: %v", index, err)
-		}
-		if got := strings.TrimSuffix(string(body), "\r\n"); got != want.body {
-			t.Fatalf("part %d body = %q, want %q", index, got, want.body)
-		}
+		require.NoError(t, err, "read part %d body", index)
+		require.Equal(t, want.body, strings.TrimSuffix(string(body), "\r\n"), "part %d", index)
 	}
 	if part, err := reader.NextPart(); !errors.Is(err, io.EOF) {
 		if part != nil {
@@ -537,16 +418,13 @@ func TestMultipartAlternativeMessageBuildsMIMEMessage(t *testing.T) {
 func TestMultipartAlternativeMessageRejectsSubjectNewline(t *testing.T) {
 	from, _ := mail.ParseAddress("noreply@example.com")
 	to, _ := mail.ParseAddress("user@example.com")
-	if _, err := multipartAlternativeMessage(from, to, "bad\r\nsubject", "text", "<p>html</p>", time.Now()); err == nil {
-		t.Fatal("expected subject newline error")
-	}
+	_, err := multipartAlternativeMessage(from, to, "bad\r\nsubject", "text", "<p>html</p>", time.Now())
+	require.Error(t, err, "expected subject newline error")
 }
 
 func TestSMTPSenderRequiresSTARTTLSWhenConfigured(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
+	require.NoError(t, err, "listen")
 	defer listener.Close()
 	done := make(chan struct{})
 	go func() {
@@ -565,9 +443,8 @@ func TestSMTPSenderRequiresSTARTTLSWhenConfigured(t *testing.T) {
 	}()
 	sender := SMTPSender{Addr: listener.Addr().String(), From: "noreply@example.com", RequireTLS: true}
 	err = sender.SendEmailVerification(context.Background(), "user@example.com", "https://app.example.com/verify")
-	if err == nil || !strings.Contains(err.Error(), "STARTTLS") {
-		t.Fatalf("error = %v, want STARTTLS requirement", err)
-	}
+	require.Error(t, err, "error")
+	require.Contains(t, err.Error(), "STARTTLS", "error")
 	<-done
 }
 
@@ -590,18 +467,14 @@ func assertSendGridMessageBody(t *testing.T, body map[string]any, to, from, subj
 		t.Fatalf("subject = %v, want %s", got, subject)
 	}
 	content := mapsInSlice(t, body["content"])
-	if len(content) != 2 {
-		t.Fatalf("content parts = %d, want 2", len(content))
-	}
+	require.Equal(t, 2, len(content), "content parts")
 	for index, contentType := range []string{"text/plain", "text/html"} {
 		if got := content[index]["type"]; got != contentType {
 			t.Fatalf("content %d type = %v, want %s", index, got, contentType)
 		}
 		value, _ := content[index]["value"].(string)
 		for _, want := range contains {
-			if !strings.Contains(value, want) {
-				t.Fatalf("content %d = %q, want %q", index, value, want)
-			}
+			require.Contains(t, value, want, "content %d = %q, want %q", index, value, want)
 		}
 	}
 }
@@ -616,15 +489,12 @@ func mapsInSlice(t *testing.T, value any) []map[string]any {
 	t.Helper()
 
 	items, ok := value.([]any)
-	if !ok || len(items) == 0 {
-		t.Fatalf("value = %#v, want non-empty array", value)
-	}
+	require.True(t, ok, "value = %#v, want non-empty array", value)
+	require.NotEqual(t, 0, len(items), "value = %#v, want non-empty array", value)
 	maps := make([]map[string]any, len(items))
 	for index, item := range items {
 		maps[index], ok = item.(map[string]any)
-		if !ok {
-			t.Fatalf("item %d = %#v, want object", index, item)
-		}
+		require.True(t, ok, "item %d = %#v, want object", index, item)
 	}
 	return maps
 }

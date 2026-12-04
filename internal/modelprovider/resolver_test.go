@@ -3,7 +3,6 @@ package modelprovider
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -24,20 +23,16 @@ import (
 
 func TestCapabilitiesForRevisionMapsRuntimePolicyFields(t *testing.T) {
 	record := modelstore.ConfiguredModelRevisionRecord{
-		ContextWindowTokens:    200000,
-		MaxOutputTokens:        new(64000),
-		DefaultMaxOutputTokens: new(32000),
-		DefaultCacheRetention:  modelstore.ModelCacheRetentionShort,
-		SupportsTools:          true,
-		SupportsReasoning:      true,
-		DefaultReasoningEffort: "high",
-		SupportedReasoningEfforts: []string{
-			"low",
-			"medium",
-			"high",
-		},
-		InputModalities:  []string{"text", "image"},
-		OutputModalities: []string{"text"},
+		ContextWindowTokens:       200000,
+		MaxOutputTokens:           new(64000),
+		DefaultMaxOutputTokens:    new(32000),
+		DefaultCacheRetention:     modelstore.ModelCacheRetentionShort,
+		SupportsTools:             true,
+		SupportsReasoning:         true,
+		DefaultReasoningEffort:    "high",
+		SupportedReasoningEfforts: []string{"low", "medium", "high"},
+		InputModalities:           []string{"text", "image"},
+		OutputModalities:          []string{"text"},
 	}
 
 	got := capabilitiesForRevision(record)
@@ -53,25 +48,17 @@ func TestCapabilitiesForRevisionMapsRuntimePolicyFields(t *testing.T) {
 		len(got.OutputModalities) != 1 || got.OutputModalities[0] != "text" {
 		t.Fatalf("capabilities = %+v", got)
 	}
-	if policy := model.RequestPolicyFromCapabilities(got); policy.MaxOutputTokens != 32000 {
-		t.Fatalf("request policy max_output_tokens = %d, want configured default 32000", policy.MaxOutputTokens)
-	}
+	require.Equal(t, 32000, model.RequestPolicyFromCapabilities(got).MaxOutputTokens, "request policy max_output_tokens")
 	*got.MaxOutputTokens = 1
-	if *record.MaxOutputTokens != 64000 {
-		t.Fatal("capability mutation changed source revision")
-	}
+	require.Equal(t, 64000, *record.MaxOutputTokens, "capability mutation changed source revision")
 }
 
 func TestCacheRetentionForModelDefaultsUnknownToNone(t *testing.T) {
-	if got := cacheRetentionForModel("future-retention"); got != model.CacheRetentionNone {
-		t.Fatalf("cache retention = %q, want %q", got, model.CacheRetentionNone)
-	}
+	require.Equal(t, model.CacheRetentionNone, cacheRetentionForModel("future-retention"), "cache retention")
 }
 
 func TestCacheRetentionForModelKeepsEmptyUnset(t *testing.T) {
-	if got := cacheRetentionForModel(""); got != model.CacheRetentionUnset {
-		t.Fatalf("cache retention = %q, want unset", got)
-	}
+	require.Equal(t, model.CacheRetentionUnset, cacheRetentionForModel(""), "cache retention")
 }
 
 func TestRouteAuthForProviderConfig(t *testing.T) {
@@ -79,32 +66,26 @@ func TestRouteAuthForProviderConfig(t *testing.T) {
 		AuthKind:    modelstore.ModelProviderAuthKindBearerToken,
 		AuthOptions: json.RawMessage(`{}`),
 	}, "sk-test")
-	if err != nil {
-		t.Fatalf("bearer route auth: %v", err)
-	}
+	require.NoError(t, err, "bearer route auth")
 	bearerAuth, ok := bearer.(route.BearerToken)
-	if !ok || bearerAuth.Token != "sk-test" {
-		t.Fatalf("bearer route auth = %#v", bearer)
-	}
+	require.True(t, ok, "bearer route auth = %#v", bearer)
+	require.Equal(t, "sk-test", bearerAuth.Token, "bearer route auth = %#v", bearer)
 
 	header, err := routeAuthForProviderConfig(modelstore.ModelProviderConfigRecord{
 		AuthKind:    modelstore.ModelProviderAuthKindAPIKeyHeader,
 		AuthOptions: json.RawMessage(`{"header_name":"api-key"}`),
 	}, "sk-test")
-	if err != nil {
-		t.Fatalf("header route auth: %v", err)
-	}
+	require.NoError(t, err, "header route auth")
 	headerAuth, ok := header.(route.HeaderAuth)
 	if !ok || headerAuth.Header != "api-key" || headerAuth.Value != "sk-test" {
 		t.Fatalf("header route auth = %#v", header)
 	}
 
-	if _, err := routeAuthForProviderConfig(modelstore.ModelProviderConfigRecord{
+	_, err = routeAuthForProviderConfig(modelstore.ModelProviderConfigRecord{
 		AuthKind:    modelstore.ModelProviderAuthKindAPIKeyHeader,
 		AuthOptions: json.RawMessage(`{"header_name":"Content-Type"}`),
-	}, "sk-test"); err == nil {
-		t.Fatal("reserved auth header should fail")
-	}
+	}, "sk-test")
+	require.Error(t, err, "reserved auth header should fail")
 }
 
 func TestRouteHeadersForProviderConfig(t *testing.T) {
@@ -119,19 +100,15 @@ func TestRouteHeadersForProviderConfig(t *testing.T) {
 		APIFormat:  modelprotocol.APIFormatOpenAIChatCompletions,
 		APIVariant: modelprotocol.APIVariantDefault,
 	})
-	if len(headers) != 0 {
-		t.Fatalf("default route headers = %+v, want none", headers)
-	}
+	require.Len(t, headers, 0, "default route headers")
 
 	headers = resolver.routeHeadersForProviderConfig(modelstore.ModelProviderConfigRecord{
 		APIFormat:  modelprotocol.APIFormatOpenAIChatCompletions,
 		APIVariant: modelprotocol.APIVariantOpenRouter,
 	})
-	if headers["HTTP-Referer"] != "https://omnara.com" ||
-		headers["X-OpenRouter-Title"] != "Omnara" ||
-		headers["X-OpenRouter-Categories"] != "cloud-agent" {
-		t.Fatalf("openrouter route headers = %+v", headers)
-	}
+	require.Equal(t, "https://omnara.com", headers["HTTP-Referer"], "openrouter route headers = %+v", headers)
+	require.Equal(t, "Omnara", headers["X-OpenRouter-Title"], "openrouter route headers = %+v", headers)
+	require.Equal(t, "cloud-agent", headers["X-OpenRouter-Categories"], "openrouter route headers = %+v", headers)
 }
 
 func TestHTTPClientForProviderConfigUsesEndpointTimeout(t *testing.T) {
@@ -139,9 +116,7 @@ func TestHTTPClientForProviderConfigUsesEndpointTimeout(t *testing.T) {
 		APIFormat:        modelprotocol.APIFormatOpenAIResponses,
 		RequestTimeoutMS: 2500,
 	})
-	if err != nil {
-		t.Fatalf("http client for provider config: %v", err)
-	}
+	require.NoError(t, err, "http client for provider config")
 	if client.Timeout != 2500*time.Millisecond {
 		t.Fatalf("timeout = %s, want 2.5s", client.Timeout)
 	}
@@ -152,35 +127,21 @@ func TestHTTPClientForProviderConfigReusesGuardedTransport(t *testing.T) {
 		APIFormat:        modelprotocol.APIFormatOpenAIResponses,
 		RequestTimeoutMS: 2500,
 	})
-	if err != nil {
-		t.Fatalf("first http client for provider config: %v", err)
-	}
+	require.NoError(t, err, "first http client for provider config")
 	second, err := (Resolver{}).httpClientForProviderConfig(modelstore.ModelProviderConfigRecord{
 		APIFormat:        modelprotocol.APIFormatAnthropicMessages,
 		RequestTimeoutMS: 5000,
 	})
-	if err != nil {
-		t.Fatalf("second http client for provider config: %v", err)
-	}
+	require.NoError(t, err, "second http client for provider config")
 	if first.Transport == nil || first.Transport != second.Transport {
-		t.Fatalf(
-			"transports not reused: first=%T/%p second=%T/%p",
-			first.Transport,
-			first.Transport,
-			second.Transport,
-			second.Transport,
-		)
+		t.Fatalf("transports not reused: first=%T/%p second=%T/%p", first.Transport, first.Transport, second.Transport,
+			second.Transport)
 	}
 	cloner, ok := first.Transport.(interface{ Clone() *http.Transport })
 	if !ok {
 		t.Fatalf("transport = %T, want an http.Transport", first.Transport)
 	}
-	if transport := cloner.Clone(); transport.ResponseHeaderTimeout != 0 {
-		t.Fatalf(
-			"response header timeout = %s, want disabled for model generation budget",
-			transport.ResponseHeaderTimeout,
-		)
-	}
+	require.Equal(t, time.Duration(0), cloner.Clone().ResponseHeaderTimeout, "response header timeout")
 	if first.Timeout != 2500*time.Millisecond || second.Timeout != 5*time.Second {
 		t.Fatalf("timeouts = %s/%s, want 2.5s/5s", first.Timeout, second.Timeout)
 	}
@@ -190,17 +151,11 @@ func TestHTTPClientForProviderConfigBlocksPrivateAddresses(t *testing.T) {
 	client, err := (Resolver{}).httpClientForProviderConfig(modelstore.ModelProviderConfigRecord{
 		APIFormat: modelprotocol.APIFormatOpenAIResponses,
 	})
-	if err != nil {
-		t.Fatalf("http client for provider config: %v", err)
-	}
+	require.NoError(t, err, "http client for provider config")
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://127.0.0.1:1/responses", nil)
-	if err != nil {
-		t.Fatalf("new request: %v", err)
-	}
+	require.NoError(t, err, "new request")
 	_, err = client.Do(req)
-	if !errors.Is(err, ssrf.ErrBlockedAddress) {
-		t.Fatalf("private address error = %v, want ssrf.ErrBlockedAddress", err)
-	}
+	require.ErrorIs(t, err, ssrf.ErrBlockedAddress, "private address error = %v, want ssrf.ErrBlockedAddress", err)
 }
 
 func TestHTTPClientForProviderConfigAllowsLoopbackInDevMode(t *testing.T) {
@@ -213,17 +168,11 @@ func TestHTTPClientForProviderConfigAllowsLoopbackInDevMode(t *testing.T) {
 	client, err := resolver.httpClientForProviderConfig(modelstore.ModelProviderConfigRecord{
 		APIFormat: modelprotocol.APIFormatOpenAIResponses,
 	})
-	if err != nil {
-		t.Fatalf("http client for provider config: %v", err)
-	}
+	require.NoError(t, err, "http client for provider config")
 	resp, err := client.Get(server.URL + "/responses")
-	if err != nil {
-		t.Fatalf("loopback request in dev mode: %v", err)
-	}
+	require.NoError(t, err, "loopback request in dev mode")
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusNoContent {
-		t.Fatalf("status = %d, want %d", resp.StatusCode, http.StatusNoContent)
-	}
+	require.Equal(t, http.StatusNoContent, resp.StatusCode, "status")
 }
 
 func TestHTTPClientForProviderConfigDefersRedirectHandlingToRoute(t *testing.T) {
@@ -246,12 +195,8 @@ func TestHTTPClientForProviderConfigDefersRedirectHandlingToRoute(t *testing.T) 
 				APIFormat:    modelprotocol.APIFormatOpenAIResponses,
 				EndpointPath: "/custom-responses",
 			})
-			if err != nil {
-				t.Fatalf("http client for provider config: %v", err)
-			}
-			if client.CheckRedirect != nil {
-				t.Fatal("resolver installed redirect policy; route owns redirect handling")
-			}
+			require.NoError(t, err, "http client for provider config")
+			require.Nil(t, client.CheckRedirect, "resolver installed redirect policy; route owns redirect handling")
 		})
 	}
 }
@@ -297,20 +242,15 @@ func TestEffectiveRevisionReachesAnthropicWire(t *testing.T) {
 			require.NoError(t, json.Unmarshal(prepared.Body, &wire))
 			want := 32000
 			if narrowed {
-				if caps.ContextWindowTokens != 32000 {
-					t.Fatalf("context = %d, want 32000", caps.ContextWindowTokens)
-				}
-				if diff := cmp.Diff(new(64000), caps.MaxOutputTokens); diff != "" {
-					t.Fatalf("inherited capacity (-want +got):\n%s", diff)
-				}
+				require.Equal(t, 32000, caps.ContextWindowTokens, "context")
+				require.Equal(t, "", cmp.Diff(new(64000), caps.MaxOutputTokens), "inherited capacity (-want +got)")
 				want = 32000 - modelcontext.DefaultSafetyMarginTokens(32000) - prepared.InputTokenEstimate
 			} else if caps.MaxOutputTokens != nil {
 				t.Fatalf("capacity = %d, want unknown", *caps.MaxOutputTokens)
 			}
-			if !prepared.InputBudget.Fits() || prepared.MaxOutputTokens != want || wire.MaxTokens != want {
-				t.Fatalf("budget=%+v recorded=%d wire=%d, want fitting allowance %d",
-					prepared.InputBudget, prepared.MaxOutputTokens, wire.MaxTokens, want)
-			}
+			require.True(t, prepared.InputBudget.Fits(), "budget=%+v", prepared.InputBudget)
+			require.Equal(t, want, prepared.MaxOutputTokens, "budget=%+v", prepared.InputBudget)
+			require.Equal(t, want, wire.MaxTokens, "budget=%+v", prepared.InputBudget)
 		})
 	}
 }

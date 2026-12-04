@@ -43,19 +43,13 @@ func createSetupHTTPIntegration(
 		handler,
 		http.MethodPost,
 		project.ProjectPath+"/integrations",
-		integrationHTTPJSON(
-			t,
-			map[string]any{"name": name, "integration_kind": integrationKind, "settings": map[string]any{}},
-		),
+		integrationHTTPJSON(t,
+			map[string]any{"name": name, "integration_kind": integrationKind, "settings": map[string]any{}}),
 		"",
 		http.StatusCreated,
 		authHeaders(project.AdminToken),
 	)
-	id := mustPublicHTTPID(
-		t,
-		publicid.KindIntegration,
-		testutil.RequireType[string](t, response["id"]),
-	)
+	id := mustPublicHTTPID(t, publicid.KindIntegration, testutil.RequireType[string](t, response["id"]))
 	integration, err := project.Store.Integrations().GetIntegration(t.Context(), project.ProjectUUID, id)
 	require.NoError(t, err)
 	require.Equal(t, integrationstore.IntegrationStateDisconnected, integration.State)
@@ -69,156 +63,60 @@ func integrationSetupPath(
 	integration integrationstore.IntegrationRecord,
 ) string {
 	t.Helper()
-	return project.ProjectPath + "/integrations/" + testPublicID(
-		t,
-		publicid.KindIntegration,
-		integration.ID,
-	) + "/setup"
+	return project.ProjectPath + "/integrations/" + testPublicID(t, publicid.KindIntegration, integration.ID) + "/setup"
 }
 
 func TestIntegrationCredentialSetupAndDisconnectAuthorization(t *testing.T) {
 	t.Parallel()
-	handler := newIntegrationServer(
-		openIntegrationDB(t, t.Context()),
-		WithDiscordClientConfig(integrationSetupDiscordConfig(t)),
-	)
+	handler := newIntegrationServer(openIntegrationDB(t, t.Context()),
+		WithDiscordClientConfig(integrationSetupDiscordConfig(t)))
 	project := bootstrapPublicHTTPProject(t, handler, "integration-setup-auth")
 	integration := createSetupHTTPIntegration(t, handler, project, "discord", integrationdefinition.DiscordThread)
 	body := integrationSetupDiscordBody(t, handler, project, "111")
 	path := integrationSetupPath(t, project, integration)
 	encoded := integrationHTTPJSON(t, body)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		path,
-		encoded,
-		"",
-		http.StatusUnauthorized,
-		nil,
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPost, path, encoded, "", http.StatusUnauthorized, nil)
 	other := bootstrapPublicHTTPProject(t, handler, "integration-setup-foreign")
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		path,
-		encoded,
-		"",
-		http.StatusNotFound,
-		authHeaders(other.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPost, path, encoded, "", http.StatusNotFound,
+		authHeaders(other.AdminToken))
 	for _, role := range []string{"viewer", "operator"} {
-		user, token := createHTTPOrgMemberToken(
-			t,
-			t.Context(),
-			integrationPoolForHandler(t, handler),
-			project.Store,
-			project.OrgUUID,
-			"setup-"+role,
-		)
+		user, token := createHTTPOrgMemberToken(t, t.Context(), integrationPoolForHandler(t, handler), project.Store,
+			project.OrgUUID, "setup-"+role)
 		_, err := project.Store.Identity().
 			AddProjectMembership(t.Context(), identitystore.AddProjectMembershipInput{
 				OrgID: project.OrgUUID, ProjectID: project.ProjectUUID, UserID: user.ID, Role: role,
 			})
 		require.NoError(t, err)
-		requestJSONWithHeaders(
-			t,
-			handler,
-			http.MethodPost,
-			path,
-			encoded,
-			"",
-			http.StatusForbidden,
-			authHeaders(token),
-		)
+		requestJSONWithHeaders(t, handler, http.MethodPost, path, encoded, "", http.StatusForbidden, authHeaders(token))
 	}
 	browser := project.adminBrowserAuthHeaders()
-	key := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/orgs/"+project.OrgID+"/api-keys",
-		`{"name":"setup-key","org_role":"admin"}`,
-		"",
-		http.StatusCreated,
-		browser,
-	)
+	key := requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs/"+project.OrgID+"/api-keys",
+		`{"name":"setup-key","org_role":"admin"}`, "", http.StatusCreated, browser)
 	keyHeaders := authHeaders(testutil.RequireType[string](t, key["token"]))
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		path,
-		encoded,
-		"",
-		http.StatusForbidden,
-		keyHeaders,
-	)
-	configured := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		path,
-		encoded,
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPost, path, encoded, "", http.StatusForbidden, keyHeaders)
+	configured := requestJSONWithHeaders(t, handler, http.MethodPost, path, encoded, "", http.StatusOK,
+		authHeaders(project.AdminToken))
 	require.Equal(t, "active", configured["state"])
 	require.Equal(t, float64(2), configured["setup_revision"])
 	require.NotContains(t, integrationHTTPJSON(t, configured), "bot_token")
-	disconnected := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		strings.TrimSuffix(path, "/setup")+"/disconnect",
-		"",
-		"",
-		http.StatusOK,
-		keyHeaders,
-	)
-	require.Equal(
-		t,
-		"disconnected",
-		disconnected["state"],
-		"management keys may disconnect without gaining credential-setup permission",
-	)
-	conflict := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		path,
-		encoded,
-		"",
-		http.StatusConflict,
-		authHeaders(project.AdminToken),
-	)
+	disconnected := requestJSONWithHeaders(t, handler, http.MethodPost,
+		strings.TrimSuffix(path, "/setup")+"/disconnect", "", "", http.StatusOK, keyHeaders)
+	require.Equal(t, "disconnected", disconnected["state"],
+		"management keys may disconnect without gaining credential-setup permission")
+	conflict := requestJSONWithHeaders(t, handler, http.MethodPost, path, encoded, "", http.StatusConflict,
+		authHeaders(project.AdminToken))
 	require.Equal(t, "conflict", conflict["code"])
-	require.Equal(
-		t,
-		"conflict: integration setup changed; refresh the integration and start setup again",
-		conflict["error"],
-	)
+	require.Equal(t, "conflict: integration setup changed; refresh the integration and start setup again",
+		conflict["error"])
 	body["expected_setup_revision"] = disconnected["setup_revision"]
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		path,
-		integrationHTTPJSON(t, body),
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPost, path, integrationHTTPJSON(t, body), "", http.StatusOK,
+		authHeaders(project.AdminToken))
 }
 
 func TestIntegrationSetupValidationAndConfigChanges(t *testing.T) {
 	t.Parallel()
-	handler := newIntegrationServer(
-		openIntegrationDB(t, t.Context()),
-		WithDiscordClientConfig(integrationSetupDiscordConfig(t)),
-	)
+	handler := newIntegrationServer(openIntegrationDB(t, t.Context()),
+		WithDiscordClientConfig(integrationSetupDiscordConfig(t)))
 	project := bootstrapPublicHTTPProject(t, handler, "integration-setup-validation")
 	integration := createSetupHTTPIntegration(t, handler, project, "discord", integrationdefinition.DiscordThread)
 	body := integrationSetupDiscordBody(t, handler, project, "111")
@@ -229,93 +127,38 @@ func TestIntegrationSetupValidationAndConfigChanges(t *testing.T) {
 		{"credentials": "must-not-persist"},
 	} {
 		body["provider_config"] = config
-		requestJSONWithHeaders(
-			t,
-			handler,
-			http.MethodPost,
-			path,
-			integrationHTTPJSON(t, body),
-			"",
-			http.StatusBadRequest,
-			authHeaders(project.AdminToken),
-		)
+		requestJSONWithHeaders(t, handler, http.MethodPost, path, integrationHTTPJSON(t, body), "",
+			http.StatusBadRequest, authHeaders(project.AdminToken))
 	}
-	body["provider_config"] = map[string]any{
-		"public_key": strings.Repeat("ab", 32),
-	}
-	first := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		path,
-		integrationHTTPJSON(t, body),
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	body["provider_config"] = map[string]any{"public_key": strings.Repeat("ab", 32)}
+	first := requestJSONWithHeaders(t, handler, http.MethodPost, path, integrationHTTPJSON(t, body), "", http.StatusOK,
+		authHeaders(project.AdminToken))
 	body["expected_setup_revision"] = first["setup_revision"]
 	body["provider_config"] = map[string]any{"public_key": strings.Repeat("cd", 32)}
-	second := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		path,
-		integrationHTTPJSON(t, body),
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
-	require.Greater(
-		t,
-		testutil.RequireType[float64](t, second["setup_revision"]),
-		testutil.RequireType[float64](t, first["setup_revision"]),
-	)
+	second := requestJSONWithHeaders(t, handler, http.MethodPost, path, integrationHTTPJSON(t, body), "", http.StatusOK,
+		authHeaders(project.AdminToken))
+	require.Greater(t, testutil.RequireType[float64](t, second["setup_revision"]),
+		testutil.RequireType[float64](t, first["setup_revision"]))
 	body["expected_setup_revision"] = second["setup_revision"]
 	body["provider_account_ref"] = "999"
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		path,
-		integrationHTTPJSON(t, body),
-		"",
-		http.StatusBadRequest,
-		authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPost, path, integrationHTTPJSON(t, body), "", http.StatusBadRequest,
+		authHeaders(project.AdminToken))
 	slackIntegration := createSetupHTTPIntegration(t, handler, project, "slack", integrationdefinition.SlackThread)
 	body["expected_setup_revision"] = slackIntegration.SetupRevision
-	rejected := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		integrationSetupPath(t, project, slackIntegration),
-		integrationHTTPJSON(t, body),
-		"",
-		http.StatusBadRequest,
-		authHeaders(project.AdminToken),
-	)
+	rejected := requestJSONWithHeaders(t, handler, http.MethodPost, integrationSetupPath(t, project, slackIntegration),
+		integrationHTTPJSON(t, body), "", http.StatusBadRequest, authHeaders(project.AdminToken))
 	require.Contains(t, integrationHTTPJSON(t, rejected), "OAuth")
 	duplicate := createSetupHTTPIntegration(t, handler, project, "another-discord", integrationdefinition.DiscordThread)
 	body["expected_setup_revision"], body["provider_account_ref"] = duplicate.SetupRevision, "111"
-	created := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		integrationSetupPath(t, project, duplicate),
-		integrationHTTPJSON(t, body),
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	created := requestJSONWithHeaders(t, handler, http.MethodPost, integrationSetupPath(t, project, duplicate),
+		integrationHTTPJSON(t, body), "", http.StatusOK, authHeaders(project.AdminToken))
 	require.Equal(t, testPublicID(t, publicid.KindIntegration, duplicate.ID), created["id"])
 }
 
 func TestIntegrationSetupCredentialScopeAndKind(t *testing.T) {
 	t.Parallel()
-	handler := newIntegrationServer(
-		openIntegrationDB(t, t.Context()),
-		WithDiscordClientConfig(integrationSetupDiscordConfig(t)),
-	)
+	handler := newIntegrationServer(openIntegrationDB(t, t.Context()),
+		WithDiscordClientConfig(integrationSetupDiscordConfig(t)))
 	project := bootstrapPublicHTTPProject(t, handler, "integration-credential-scope")
 	integration := createSetupHTTPIntegration(t, handler, project, "discord", integrationdefinition.DiscordThread)
 	other := integrationHTTPSecondProject(t, handler, project)
@@ -329,17 +172,11 @@ func TestIntegrationSetupCredentialScopeAndKind(t *testing.T) {
 	body["credential_secret_id"] = testPublicID(t, publicid.KindSecret, uuid.New())
 	requestJSONWithHeaders(t, handler, http.MethodPost, integrationSetupPath(t, project, integration),
 		integrationHTTPJSON(t, body), "", http.StatusNotFound, authHeaders(project.AdminToken))
-	body["credential_secret_id"] = createIntegrationSetupHTTPSecret(
-		t,
-		handler,
-		project,
-		"wrong-kind",
-		map[string]any{
-			"kind":              "aws_credentials",
-			"access_key_id":     "access",
-			"secret_access_key": "secret",
-		},
-	)
+	body["credential_secret_id"] = createIntegrationSetupHTTPSecret(t, handler, project, "wrong-kind", map[string]any{
+		"kind":              "aws_credentials",
+		"access_key_id":     "access",
+		"secret_access_key": "secret",
+	})
 	requestJSONWithHeaders(t, handler, http.MethodPost, integrationSetupPath(t, project, integration),
 		integrationHTTPJSON(t, body), "", http.StatusBadRequest, authHeaders(project.AdminToken))
 	current, err := project.Store.Integrations().
@@ -361,14 +198,11 @@ func createIntegrationSetupHTTPSecret(
 		handler,
 		http.MethodPost,
 		"/api/v1/orgs/"+project.OrgID+"/secrets",
-		integrationHTTPJSON(
-			t,
-			map[string]any{
-				"name":     name,
-				"owner":    map[string]any{"kind": "project", "project_id": project.ProjectID},
-				"material": material,
-			},
-		),
+		integrationHTTPJSON(t, map[string]any{
+			"name":     name,
+			"owner":    map[string]any{"kind": "project", "project_id": project.ProjectID},
+			"material": material,
+		}),
 		"",
 		http.StatusCreated,
 		authHeaders(project.AdminToken),
@@ -383,14 +217,12 @@ func createSlackHTTPIntegration(
 	appID, workspaceID, displayName string,
 ) integrationstore.IntegrationRecord {
 	t.Helper()
-	payload, err := slack.CredentialPayload(
-		slack.AppCredentials{
-			BotToken:      "xoxb-" + appID,
-			ClientID:      "client-" + appID,
-			ClientSecret:  "secret-" + appID,
-			SigningSecret: "signing-" + appID,
-		},
-	)
+	payload, err := slack.CredentialPayload(slack.AppCredentials{
+		BotToken:      "xoxb-" + appID,
+		ClientID:      "client-" + appID,
+		ClientSecret:  "secret-" + appID,
+		SigningSecret: "signing-" + appID,
+	})
 	require.NoError(t, err)
 	credential := createSlackHTTPInstallSecret(t, ctx, project, appID+"-credentials", payload)
 	secret, err := project.Store.Secrets().GetSecret(ctx, project.OrgUUID, credential)

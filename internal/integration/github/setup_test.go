@@ -15,6 +15,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 const setupAppJSON = `{"id":123,"slug":"helper","name":"Helper Bot",` +
@@ -37,18 +40,14 @@ func testSetupClient(t *testing.T, credentials Credentials, handler http.Handler
 	client, err := NewSetupClient(SetupConfig{
 		Credentials: credentials, APIURL: server.URL, HTTPClient: server.Client(),
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return client, server
 }
 
 func manifestFixture(t *testing.T, changes map[string]any) string {
 	t.Helper()
 	var body map[string]any
-	if err := json.Unmarshal([]byte(setupAppJSON), &body); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, json.Unmarshal([]byte(setupAppJSON), &body))
 	credential := testCredentials(t)
 	body["pem"], body["webhook_secret"] = credential.PrivateKeyPEM, credential.WebhookSecret
 	body["client_secret"] = "unused-oauth-secret"
@@ -56,9 +55,7 @@ func manifestFixture(t *testing.T, changes map[string]any) string {
 		body[key] = value
 	}
 	raw, err := json.Marshal(body)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return string(raw)
 }
 
@@ -83,9 +80,8 @@ func checkSetupJWT(t *testing.T, r *http.Request) {
 		return
 	}
 	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
-	if rsa.VerifyPKCS1v15(&key.PublicKey, crypto.SHA256, digest[:], signature) != nil {
-		t.Error("setup JWT signature is invalid")
-	}
+	assert.NoError(t, rsa.VerifyPKCS1v15(&key.PublicKey, crypto.SHA256, digest[:], signature),
+		"setup JWT signature is invalid")
 	if r.Header.Get("X-Github-Api-Version") != APIVersion || r.Header.Get("Accept") != jsonMediaType {
 		t.Error("setup requests must use versioned GitHub JSON")
 	}
@@ -216,9 +212,8 @@ func TestSetupConversionFailuresDoNotRetryOrLeak(t *testing.T) {
 			})
 			_, err := client.ConvertManifest(t.Context(), "private-code")
 			requireAPIError(t, err, tc.code)
-			if calls.Load() != 1 || strings.Contains(err.Error(), "private-") {
-				t.Fatalf("retried or leaked exchange: calls=%d err=%v", calls.Load(), err)
-			}
+			require.Equal(t, int32(1), calls.Load(), "retried or leaked exchange err=%v", err)
+			require.NotContains(t, err.Error(), "private-", "retried or leaked exchange err=%v", err)
 		})
 	}
 }
@@ -262,27 +257,21 @@ func TestSetupRejectsMissingCredentialsAndUnsafeCodesBeforeIO(t *testing.T) {
 		calls.Add(1)
 		w.WriteHeader(http.StatusInternalServerError)
 	})
-	if _, err := client.App(t.Context()); err == nil {
-		t.Error("App read accepted missing credentials")
-	}
-	if _, err := client.ListInstallations(t.Context(), PageOptions{}); err == nil {
-		t.Error("installation read accepted missing credentials")
-	}
+	_, err := client.App(t.Context())
+	assert.Error(t, err, "App read accepted missing credentials")
+	_, err = client.ListInstallations(t.Context(), PageOptions{})
+	assert.Error(t, err, "installation read accepted missing credentials")
 	for _, code := range []string{
 		"", "../other", "a/b", "a%2Fb", "code?token=secret", "code\r\n", strings.Repeat("a", 513),
 	} {
-		if _, err := client.ConvertManifest(t.Context(), code); err == nil {
-			t.Error("unsafe manifest code accepted")
-		}
+		_, err := client.ConvertManifest(t.Context(), code)
+		assert.Error(t, err, "unsafe manifest code accepted")
 	}
 	credentials := testCredentials(t)
 	credentials.WebhookSecret = ""
-	if _, err := NewSetupClient(SetupConfig{Credentials: credentials}); err == nil {
-		t.Error("partial credentials accepted an empty webhook secret")
-	}
-	if calls.Load() != 0 {
-		t.Fatal("invalid setup performed provider I/O")
-	}
+	_, err = NewSetupClient(SetupConfig{Credentials: credentials})
+	assert.Error(t, err, "partial credentials accepted an empty webhook secret")
+	require.Equal(t, int32(0), calls.Load(), "invalid setup performed provider I/O")
 }
 
 func TestSetupAppVerifiesIdentity(t *testing.T) {
@@ -444,13 +433,11 @@ func TestSetupAuthorityAndCancellation(t *testing.T) {
 	}
 	client.beforeRequest = func(context.Context) error { return context.Canceled }
 	_, err = client.ConvertManifest(t.Context(), "code")
-	if !errors.Is(err, context.Canceled) || calls.Load() != 1 {
-		t.Fatal("exchange bypassed revoked authority")
-	}
+	require.ErrorIs(t, err, context.Canceled, "exchange bypassed revoked authority")
+	require.Equal(t, int32(1), calls.Load(), "exchange bypassed revoked authority")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	_, err = client.ListInstallations(ctx, PageOptions{})
-	if !errors.Is(err, context.Canceled) || calls.Load() != 1 {
-		t.Fatal("listing bypassed cancellation")
-	}
+	require.ErrorIs(t, err, context.Canceled, "listing bypassed cancellation")
+	require.Equal(t, int32(1), calls.Load(), "listing bypassed cancellation")
 }

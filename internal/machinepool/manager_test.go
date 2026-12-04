@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,6 +19,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/ssrf"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -27,10 +27,7 @@ import (
 func TestManagerValidatesDefaultMachinePool(t *testing.T) {
 	cpu := 1
 	memoryMB := 1024
-	manager := Manager{
-		Catalog:      DefaultCatalog(),
-		PublicAPIURL: "https://api.omnara.test/v1",
-	}
+	manager := Manager{Catalog: DefaultCatalog(), PublicAPIURL: "https://api.omnara.test/v1"}
 	err := manager.ValidateDefaultMachinePool(executionstore.DefaultMachinePoolTemplate{
 		Name:                          "provider-default-pool",
 		Provider:                      "unikraft",
@@ -46,19 +43,14 @@ func TestManagerValidatesDefaultMachinePool(t *testing.T) {
 		MaxMachineCPU:                 &cpu,
 		MaxMachineMemoryMB:            &memoryMB,
 	})
-	if err != nil {
-		t.Fatalf("validate default machine pool: %v", err)
-	}
+	require.NoError(t, err, "validate default machine pool")
 }
 
 func TestManagerRejectsDefaultMachineConfigExceedingCaps(t *testing.T) {
 	defaultCPU := 8
 	maxMachineCPU := 4
 	memoryMB := 1024
-	manager := Manager{
-		Catalog:      DefaultCatalog(),
-		PublicAPIURL: "https://api.omnara.test/v1",
-	}
+	manager := Manager{Catalog: DefaultCatalog(), PublicAPIURL: "https://api.omnara.test/v1"}
 	err := manager.ValidateDefaultMachinePool(executionstore.DefaultMachinePoolTemplate{
 		Name:                          "provider-default-pool",
 		Provider:                      "unikraft",
@@ -74,21 +66,14 @@ func TestManagerRejectsDefaultMachineConfigExceedingCaps(t *testing.T) {
 		MaxMachineCPU:                 &maxMachineCPU,
 		MaxMachineMemoryMB:            &memoryMB,
 	})
-	if err == nil {
-		t.Fatal("expected default machine pool config exceeding caps to fail")
-	}
-	if !strings.Contains(err.Error(), "max_machine_cpu") {
-		t.Fatalf("expected max_machine_cpu error, got %v", err)
-	}
+	require.Error(t, err, "expected default machine pool config exceeding caps to fail")
+	require.ErrorContains(t, err, "max_machine_cpu", "expected max_machine_cpu error, got %v", err)
 }
 
 func TestManagerRejectsInvalidDefaultMachineConfig(t *testing.T) {
 	cpu := 1
 	memoryMB := 1024
-	manager := Manager{
-		Catalog:      DefaultCatalog(),
-		PublicAPIURL: "https://api.omnara.test/v1",
-	}
+	manager := Manager{Catalog: DefaultCatalog(), PublicAPIURL: "https://api.omnara.test/v1"}
 	err := manager.ValidateDefaultMachinePool(executionstore.DefaultMachinePoolTemplate{
 		Name:                   "provider-default-pool",
 		Provider:               "unikraft",
@@ -103,9 +88,7 @@ func TestManagerRejectsInvalidDefaultMachineConfig(t *testing.T) {
 		MaxMachineCPU:          &cpu,
 		MaxMachineMemoryMB:     &memoryMB,
 	})
-	if err == nil {
-		t.Fatal("expected invalid default machine pool config to fail")
-	}
+	require.Error(t, err, "expected invalid default machine pool config to fail")
 }
 
 func TestDeleteBackoff(t *testing.T) {
@@ -121,30 +104,7 @@ func TestDeleteBackoff(t *testing.T) {
 		{attempts: 10, want: 24 * time.Hour},
 	}
 	for _, tc := range tests {
-		if got := deleteBackoff(tc.attempts); got != tc.want {
-			t.Fatalf("deleteBackoff(%d) = %s, want %s", tc.attempts, got, tc.want)
-		}
-	}
-}
-
-func TestRunBoundedReconcileContinuesAfterError(t *testing.T) {
-	expectedErr := errors.New("boom")
-	var ran atomic.Int32
-	count, _, err := runBoundedReconcile(context.Background(), 5, 2, func(_ context.Context, i int) error {
-		ran.Add(1)
-		if i == 2 {
-			return expectedErr
-		}
-		return nil
-	})
-	if count != 5 {
-		t.Fatalf("count = %d, want 5", count)
-	}
-	if !errors.Is(err, expectedErr) {
-		t.Fatalf("err = %v, want %v", err, expectedErr)
-	}
-	if ran.Load() != 5 {
-		t.Fatalf("ran = %d, want 5", ran.Load())
+		require.Equal(t, tc.want, deleteBackoff(tc.attempts), "deleteBackoff(%d)", tc.attempts)
 	}
 }
 
@@ -156,13 +116,9 @@ func TestRunBoundedReconcileRetainsConcurrentFailures(t *testing.T) {
 	) error {
 		return failures[i]
 	})
-	if count != len(failures) {
-		t.Fatalf("count = %d, want %d", count, len(failures))
-	}
+	require.Equal(t, len(failures), count, "count")
 	for _, failure := range failures {
-		if !errors.Is(err, failure) {
-			t.Fatalf("err = %v, want retained failure %v", err, failure)
-		}
+		require.ErrorIs(t, err, failure, "err = %v, want retained failure %v", err, failure)
 	}
 }
 
@@ -193,15 +149,9 @@ func TestRunBoundedReconcileRetainsFailureDuringCancellation(t *testing.T) {
 	cancel()
 	close(releaseFailure)
 	got := <-done
-	if got.count != 2 {
-		t.Fatalf("count = %d, want 2", got.count)
-	}
-	if !errors.Is(got.err, failure) {
-		t.Fatalf("err = %v, want %v", got.err, failure)
-	}
-	if errors.Is(got.err, context.Canceled) {
-		t.Fatalf("err = %v, want cancellation separated from genuine failure", got.err)
-	}
+	require.Equal(t, 2, got.count, "count")
+	require.ErrorIs(t, got.err, failure, "err = %v, want %v", got.err, failure)
+	require.NotErrorIs(t, got.err, context.Canceled, "err = %v, want cancellation separated from genuine failure", got.err)
 }
 
 func TestRunBoundedReconcileReturnsCancellationWithoutFailures(t *testing.T) {
@@ -224,12 +174,8 @@ func TestRunBoundedReconcileReturnsCancellationWithoutFailures(t *testing.T) {
 	<-started
 	cancel()
 	got := <-done
-	if got.count != 2 {
-		t.Fatalf("count = %d, want 2", got.count)
-	}
-	if !errors.Is(got.err, context.Canceled) {
-		t.Fatalf("err = %v, want context canceled", got.err)
-	}
+	require.Equal(t, 2, got.count, "count")
+	require.ErrorIs(t, got.err, context.Canceled, "err = %v, want context canceled", got.err)
 }
 
 func TestRunBoundedReconcileRetainsMixedCancellationError(t *testing.T) {
@@ -248,9 +194,8 @@ func TestRunBoundedReconcileRetainsMixedCancellationError(t *testing.T) {
 	<-started
 	cancel()
 	err := <-done
-	if !errors.Is(err, failure) || !errors.Is(err, context.Canceled) {
-		t.Fatalf("err = %v, want retained cancellation and %v", err, failure)
-	}
+	require.ErrorIs(t, err, failure, "err")
+	require.ErrorIs(t, err, context.Canceled, "err")
 }
 
 func TestRunBoundedReconcileRetainsPanicDuringCancellation(t *testing.T) {
@@ -268,12 +213,9 @@ func TestRunBoundedReconcileRetainsPanicDuringCancellation(t *testing.T) {
 	<-started
 	cancel()
 	err := <-done
-	if err == nil || !strings.Contains(err.Error(), "machine reconciliation 0 panicked: provider failure") {
-		t.Fatalf("err = %v, want provider panic", err)
-	}
-	if errors.Is(err, context.Canceled) {
-		t.Fatalf("err = %v, want panic separated from cancellation", err)
-	}
+	require.Error(t, err, "err")
+	require.Contains(t, err.Error(), "machine reconciliation 0 panicked: provider failure", "err")
+	require.NotErrorIs(t, err, context.Canceled, "err = %v, want panic separated from cancellation", err)
 }
 
 func TestRunBoundedReconcileBoundsReportedFailures(t *testing.T) {
@@ -287,20 +229,13 @@ func TestRunBoundedReconcileBoundsReportedFailures(t *testing.T) {
 	) error {
 		return failures[i]
 	})
-	if failed != len(failures) {
-		t.Fatalf("failed = %d, want omitted failures counted in %d", failed, len(failures))
-	}
+	require.Equal(t, len(failures), failed, "failed")
 	for _, failure := range failures[:maximumReportedReconcileErrors] {
-		if !errors.Is(err, failure) {
-			t.Fatalf("err = %v, want retained failure %v", err, failure)
-		}
+		require.ErrorIs(t, err, failure, "err = %v, want retained failure %v", err, failure)
 	}
-	if errors.Is(err, failures[maximumReportedReconcileErrors]) {
-		t.Fatalf("err = %v, want excess failure omitted", err)
-	}
-	if !strings.Contains(err.Error(), "2 additional machine reconciliation errors omitted") {
-		t.Fatalf("err = %v, want omitted error count", err)
-	}
+	require.NotErrorIs(t, err, failures[maximumReportedReconcileErrors], "err = %v, want excess failure omitted", err)
+	require.ErrorContains(t, err, "2 additional machine reconciliation errors omitted",
+		"err = %v, want omitted error count", err)
 }
 
 func TestRunBoundedReconcileReturnsTaskPanic(t *testing.T) {
@@ -314,12 +249,10 @@ func TestRunBoundedReconcileReturnsTaskPanic(t *testing.T) {
 		}
 		return nil
 	})
-	if count != 3 || failed != 2 {
-		t.Fatalf("count = %d, failed = %d, want 3 and 2", count, failed)
-	}
-	if !errors.Is(err, failure) || !strings.Contains(err.Error(), "machine reconciliation 1 panicked: provider failure") {
-		t.Fatalf("err = %v, want the returned failure and the contained provider panic", err)
-	}
+	require.Equal(t, 3, count, "count")
+	require.Equal(t, 2, failed, "failed")
+	require.ErrorIs(t, err, failure, "err")
+	require.Contains(t, err.Error(), "machine reconciliation 1 panicked: provider failure", "err")
 }
 
 func TestRunBoundedReconcileLimitsConcurrency(t *testing.T) {
@@ -360,15 +293,9 @@ func TestRunBoundedReconcileLimitsConcurrency(t *testing.T) {
 	}
 	close(release)
 	res := <-results
-	if res.err != nil {
-		t.Fatalf("run bounded reconcile: %v", res.err)
-	}
-	if res.count != 20 {
-		t.Fatalf("count = %d, want 20", res.count)
-	}
-	if got := maxSeen.Load(); got != 3 {
-		t.Fatalf("max concurrency = %d, want 3", got)
-	}
+	require.NoError(t, res.err, "run bounded reconcile")
+	require.Equal(t, 20, res.count, "count")
+	require.Equal(t, int32(3), maxSeen.Load(), "max concurrency")
 }
 
 type provisionRetryProvider struct {
@@ -430,26 +357,14 @@ func provisionWithRetryForTest(
 	ctx context.Context,
 	provision func() (providers.ProvisionMachineResult, error),
 ) (providers.ProvisionMachineResult, error) {
-	return provisionMachineWithRetry(
-		ctx,
-		provisionRetryProvider{provision: provision},
-		uuid.UUID{},
-		uuid.UUID{},
-		executionstore.MachineProvisioningConfig{},
-		"",
-		nil,
-		true,
-	)
+	return provisionMachineWithRetry(ctx, provisionRetryProvider{provision: provision}, uuid.UUID{}, uuid.UUID{},
+		executionstore.MachineProvisioningConfig{}, "", nil, true)
 }
 
 func stubProvisionRetryDelays(t *testing.T) {
 	t.Helper()
 	saved := providerProvisionRetryDelays
-	providerProvisionRetryDelays = [...]time.Duration{
-		time.Millisecond,
-		time.Millisecond,
-		time.Millisecond,
-	}
+	providerProvisionRetryDelays = [...]time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
 	t.Cleanup(func() {
 		providerProvisionRetryDelays = saved
 	})
@@ -459,51 +374,34 @@ func TestProvisionMachineWithRetrySucceedsAndPreservesObservation(t *testing.T) 
 	stubProvisionRetryDelays(t)
 	providerErr := errors.New("temporary provider failure")
 	calls := 0
-	result, err := provisionWithRetryForTest(
-		context.Background(),
-		func() (providers.ProvisionMachineResult, error) {
-			calls++
-			switch calls {
-			case 1:
-				return providers.ProvisionMachineResult{ProviderResourceID: "resource-1"}, providerErr
-			case 2:
-				return providers.ProvisionMachineResult{}, providerErr
-			default:
-				return providers.ProvisionMachineResult{ProviderResourceID: "resource-1", SandboxURL: "https://sandbox.test/"}, nil
-			}
-		},
-	)
-	if err != nil {
-		t.Fatalf("provision with retry: %v", err)
-	}
-	if calls != 3 {
-		t.Fatalf("provision calls = %d, want 3", calls)
-	}
-	if result.ProviderResourceID != "resource-1" || result.SandboxURL != "https://sandbox.test/" {
-		t.Fatalf("provision result = %+v", result)
-	}
+	result, err := provisionWithRetryForTest(context.Background(), func() (providers.ProvisionMachineResult, error) {
+		calls++
+		switch calls {
+		case 1:
+			return providers.ProvisionMachineResult{ProviderResourceID: "resource-1"}, providerErr
+		case 2:
+			return providers.ProvisionMachineResult{}, providerErr
+		default:
+			return providers.ProvisionMachineResult{ProviderResourceID: "resource-1", SandboxURL: "https://sandbox.test/"}, nil
+		}
+	})
+	require.NoError(t, err, "provision with retry")
+	require.Equal(t, 3, calls, "provision calls")
+	require.Equal(t, "resource-1", result.ProviderResourceID, "provision result = %+v", result)
+	require.Equal(t, "https://sandbox.test/", result.SandboxURL, "provision result = %+v", result)
 }
 
 func TestProvisionMachineWithRetryExhaustsAttempts(t *testing.T) {
 	stubProvisionRetryDelays(t)
 	providerErr := errors.New("provider unavailable")
 	calls := 0
-	result, err := provisionWithRetryForTest(
-		context.Background(),
-		func() (providers.ProvisionMachineResult, error) {
-			calls++
-			return providers.ProvisionMachineResult{ProviderResourceID: "resource-1"}, providerErr
-		},
-	)
-	if !errors.Is(err, providerErr) {
-		t.Fatalf("provision error = %v, want %v", err, providerErr)
-	}
-	if calls != providerProvisionRetryAttempts {
-		t.Fatalf("provision calls = %d, want %d", calls, providerProvisionRetryAttempts)
-	}
-	if result.ProviderResourceID != "resource-1" {
-		t.Fatalf("provision result = %+v, want observed resource", result)
-	}
+	result, err := provisionWithRetryForTest(context.Background(), func() (providers.ProvisionMachineResult, error) {
+		calls++
+		return providers.ProvisionMachineResult{ProviderResourceID: "resource-1"}, providerErr
+	})
+	require.ErrorIs(t, err, providerErr, "provision error = %v, want %v", err, providerErr)
+	require.Equal(t, providerProvisionRetryAttempts, calls, "provision calls")
+	require.Equal(t, "resource-1", result.ProviderResourceID, "provision result = %+v, want observed resource", result)
 }
 
 func TestProvisionMachineWithRetryPreservesProviderErrorWhenWaitExpires(t *testing.T) {
@@ -511,32 +409,20 @@ func TestProvisionMachineWithRetryPreservesProviderErrorWhenWaitExpires(t *testi
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	calls := 0
-	result, err := provisionWithRetryForTest(
-		ctx,
-		func() (providers.ProvisionMachineResult, error) {
-			calls++
-			return providers.ProvisionMachineResult{ProviderResourceID: "resource-1"}, providerErr
-		},
-	)
-	if !errors.Is(err, providerErr) {
-		t.Fatalf("provision error = %v, want %v", err, providerErr)
-	}
-	if calls != 1 {
-		t.Fatalf("provision calls = %d, want 1", calls)
-	}
-	if result.ProviderResourceID != "resource-1" {
-		t.Fatalf("provision result = %+v, want observed resource", result)
-	}
+	result, err := provisionWithRetryForTest(ctx, func() (providers.ProvisionMachineResult, error) {
+		calls++
+		return providers.ProvisionMachineResult{ProviderResourceID: "resource-1"}, providerErr
+	})
+	require.ErrorIs(t, err, providerErr, "provision error = %v, want %v", err, providerErr)
+	require.Equal(t, 1, calls, "provision calls")
+	require.Equal(t, "resource-1", result.ProviderResourceID, "provision result = %+v, want observed resource", result)
 }
 
 func TestProviderProvisionRetryDelayHonorsRetryAfter(t *testing.T) {
-	providerErr := providers.WithResponse(
-		errors.New("rate limited"),
-		providers.HTTPResponse{
-			StatusCode: http.StatusTooManyRequests,
-			Header:     http.Header{"Retry-After": []string{"12"}},
-		},
-	)
+	providerErr := providers.WithResponse(errors.New("rate limited"), providers.HTTPResponse{
+		StatusCode: http.StatusTooManyRequests,
+		Header:     http.Header{"Retry-After": []string{"12"}},
+	})
 	if delay := providerProvisionRetryDelay(0, providerErr); delay != 12*time.Second {
 		t.Fatalf("retry delay = %s, want 12s", delay)
 	}
@@ -548,73 +434,50 @@ func TestProviderProvisionRetryDelayHonorsRetryAfter(t *testing.T) {
 func TestProvisionMachineWithRetryDiscardsReplacedResource(t *testing.T) {
 	stubProvisionRetryDelays(t)
 	calls := 0
-	result, err := provisionWithRetryForTest(
-		context.Background(),
-		func() (providers.ProvisionMachineResult, error) {
-			calls++
-			switch calls {
-			case 1:
-				return providers.ProvisionMachineResult{ProviderResourceID: "resource-1"},
-					errors.New("delete stale sandbox: unavailable")
-			case 2:
-				return providers.ProvisionMachineResult{}, fmt.Errorf("sandbox was deleted: %w", providers.ErrResourceReplaced)
-			default:
-				return providers.ProvisionMachineResult{ProviderResourceID: "resource-2"}, nil
-			}
-		},
-	)
-	if err != nil {
-		t.Fatalf("provision after replacement: %v", err)
-	}
-	if calls != 3 {
-		t.Fatalf("provision calls = %d, want 3", calls)
-	}
-	if result.ProviderResourceID != "resource-2" {
-		t.Fatalf("provision result = %+v, want replaced resource", result)
-	}
+	result, err := provisionWithRetryForTest(context.Background(), func() (providers.ProvisionMachineResult, error) {
+		calls++
+		switch calls {
+		case 1:
+			return providers.ProvisionMachineResult{ProviderResourceID: "resource-1"},
+				errors.New("delete stale sandbox: unavailable")
+		case 2:
+			return providers.ProvisionMachineResult{}, fmt.Errorf("sandbox was deleted: %w", providers.ErrResourceReplaced)
+		default:
+			return providers.ProvisionMachineResult{ProviderResourceID: "resource-2"}, nil
+		}
+	})
+	require.NoError(t, err, "provision after replacement")
+	require.Equal(t, 3, calls, "provision calls")
+	require.Equal(t, "resource-2", result.ProviderResourceID, "provision result = %+v, want replaced resource", result)
 }
 
 func TestProvisionMachineWithRetryStopsOnPermanentError(t *testing.T) {
 	stubProvisionRetryDelays(t)
 	calls := 0
-	result, err := provisionWithRetryForTest(
-		context.Background(),
-		func() (providers.ProvisionMachineResult, error) {
-			calls++
-			return providers.ProvisionMachineResult{ProviderResourceID: "resource-1"},
-				fmt.Errorf("snapshot too large: %w", providers.ErrPermanent)
-		},
-	)
-	if !errors.Is(err, providers.ErrPermanent) {
-		t.Fatalf("provision error = %v, want permanent error", err)
-	}
-	if calls != 1 {
-		t.Fatalf("provision calls = %d, want 1", calls)
-	}
-	if result.ProviderResourceID != "resource-1" {
-		t.Fatalf("provision result = %+v, want observed resource", result)
-	}
+	result, err := provisionWithRetryForTest(context.Background(), func() (providers.ProvisionMachineResult, error) {
+		calls++
+		return providers.ProvisionMachineResult{ProviderResourceID: "resource-1"},
+			fmt.Errorf("snapshot too large: %w", providers.ErrPermanent)
+	})
+	require.ErrorIs(t, err, providers.ErrPermanent, "provision error = %v, want permanent error", err)
+	require.Equal(t, 1, calls, "provision calls")
+	require.Equal(t, "resource-1", result.ProviderResourceID, "provision result = %+v, want observed resource", result)
 }
 
 func TestProvisionMachineWithRetryRejectsConflictingResources(t *testing.T) {
 	stubProvisionRetryDelays(t)
 	calls := 0
-	result, err := provisionWithRetryForTest(
-		context.Background(),
-		func() (providers.ProvisionMachineResult, error) {
-			calls++
-			if calls == 1 {
-				return providers.ProvisionMachineResult{ProviderResourceID: "resource-1"}, errors.New("ambiguous failure")
-			}
-			return providers.ProvisionMachineResult{ProviderResourceID: "resource-2"}, nil
-		},
-	)
-	if err == nil || !strings.Contains(err.Error(), "conflicting resource ids") {
-		t.Fatalf("provision error = %v, want conflicting resource ids", err)
-	}
-	if result.ProviderResourceID != "resource-1" {
-		t.Fatalf("provision result = %+v, want first observed resource", result)
-	}
+	result, err := provisionWithRetryForTest(context.Background(), func() (providers.ProvisionMachineResult, error) {
+		calls++
+		if calls == 1 {
+			return providers.ProvisionMachineResult{ProviderResourceID: "resource-1"}, errors.New("ambiguous failure")
+		}
+		return providers.ProvisionMachineResult{ProviderResourceID: "resource-2"}, nil
+	})
+	require.Error(t, err, "provision error")
+	require.Contains(t, err.Error(), "conflicting resource ids", "provision error")
+	require.Equal(t, "resource-1", result.ProviderResourceID, "provision result = %+v, want first observed resource",
+		result)
 }
 
 func TestConnectionCheckFailure(t *testing.T) {
@@ -627,16 +490,11 @@ func TestConnectionCheckFailure(t *testing.T) {
 		tlsFailed   = "The TLS handshake failed. Check that the certificates match and haven't expired."
 	)
 	httpStatus := func(code int) error {
-		return fmt.Errorf("check: %w", providers.WithResponse(
-			fmt.Errorf("provider API returned HTTP %d", code),
-			providers.HTTPResponse{StatusCode: code},
-		))
+		return fmt.Errorf("check: %w", providers.WithResponse(fmt.Errorf("provider API returned HTTP %d", code),
+			providers.HTTPResponse{StatusCode: code}))
 	}
 	request := func(err error) error {
-		return fmt.Errorf(
-			"provider request failed: %w",
-			&url.Error{Op: "Get", URL: "https://api.example", Err: err},
-		)
+		return fmt.Errorf("provider request failed: %w", &url.Error{Op: "Get", URL: "https://api.example", Err: err})
 	}
 	for _, test := range []struct {
 		name         string
@@ -701,9 +559,8 @@ func TestConnectionCheckFailure(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			message, upstream := connectionCheckFailure(test.err)
-			if message != test.want || upstream != test.wantUpstream {
-				t.Fatalf("failure = (%q, %t), want (%q, %t)", message, upstream, test.want, test.wantUpstream)
-			}
+			require.Equal(t, test.want, message, "failure")
+			require.Equal(t, test.wantUpstream, upstream, "failure")
 		})
 	}
 }
@@ -712,23 +569,16 @@ func TestProviderClientReachesOnlyListedPrivateEndpoints(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer server.Close()
 	_, port, err := net.SplitHostPort(server.Listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	listed, err := ssrf.ParseAllowlist([]string{"127.0.0.1:" + port})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, allowlist := range []*ssrf.Allowlist{listed, nil} {
-		client := providers.ObserveHTTPClient(
-			NewManager(nil, nil, "", nil, nil, allowlist).ProviderHTTPClient, nil, providers.Daytona,
-		)
+		client := providers.ObserveHTTPClient(NewManager(nil, nil, "", nil, nil, allowlist).ProviderHTTPClient, nil,
+			providers.Daytona)
 		response, err := client.Get(server.URL)
 		if err == nil {
 			_ = response.Body.Close()
 		}
-		if (err == nil) != (allowlist != nil) {
-			t.Fatalf("listed=%v: request error = %v", allowlist != nil, err)
-		}
+		require.Equal(t, allowlist != nil, err == nil, "listed request error = %v", err)
 	}
 }

@@ -1,6 +1,4 @@
-import type { CreateMachinePoolRequest, MachinePool } from '@omnara/sdk'
-
-import { providerOptionStrings } from '@/lib/provider-options'
+import type { CreateMachinePoolRequest } from '@omnara/sdk'
 
 interface MachinePoolProviderDefinition {
   label: string
@@ -43,17 +41,6 @@ interface MachinePoolProviderDefinition {
 
 export type MachinePoolProvider = CreateMachinePoolRequest['provider']
 export type MachinePoolResourceMode = 'configured' | 'provider-resolved' | 'unsupported'
-
-export function machinePoolScopeValue(
-  provider: MachinePoolProvider,
-  config: MachinePool['provider_config'],
-) {
-  const scope = machinePoolProviderDefinitions[provider].scope
-  const value = scope ? providerOptionStrings(config)[scope.key] : undefined
-  if (provider !== 'modal') return value
-  const app = value?.trim()
-  return app === undefined || app === '' ? 'omnara' : app
-}
 
 export function machinePoolCoreProviderOptions(
   provider: MachinePoolProvider,

@@ -31,12 +31,8 @@ func explainInboxQueryFile(t *testing.T, f inboxFixture, file, name string, para
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback(f.ctx) }()
 	var raw []byte
-	require.NoError(
-		t,
-		tx.QueryRow(f.ctx, "EXPLAIN (ANALYZE, FORMAT JSON) "+query, args...).Scan(&raw),
-		"explain %s",
-		name,
-	)
+	require.NoError(t, tx.QueryRow(f.ctx, "EXPLAIN (ANALYZE, FORMAT JSON) "+query, args...).Scan(&raw), "explain %s",
+		name)
 	var explained []struct{ Plan inboxQueryPlan }
 	require.NoError(t, json.Unmarshal(raw, &explained))
 	require.Len(t, explained, 1)
@@ -126,12 +122,8 @@ func TestInboxLaunchClaimAccessPathIgnoresHistoryAndOtherConversations(t *testin
 		walk = func(node inboxQueryPlan) {
 			if node.Index == "integration_inbox_launch_claim_idx" && node.Loops > 0 {
 				ginUsed = true
-				require.LessOrEqual(
-					t,
-					node.Rows*node.Loops,
-					maxInspected,
-					"GIN must identify only matching reservations",
-				)
+				require.LessOrEqual(t, node.Rows*node.Loops, maxInspected,
+					"GIN must identify only matching reservations")
 			}
 			for _, child := range node.Plans {
 				walk(child)

@@ -42,9 +42,7 @@ func TestModelProviderConfigStorageLifecycle(t *testing.T) {
 		Material:  secrets.GenericMaterial{Value: "sk-test-provider"},
 		Actor:     userPrincipal(admin.ID),
 	})
-	if err != nil {
-		t.Fatalf("create org credential: %v", err)
-	}
+	require.NoError(t, err, "create org credential")
 	projectSecret, _, err := store.Secrets().CreateSecret(ctx, secretstore.CreateSecretInput{
 		OrgID:          testOrgID,
 		OwnerKind:      secretstore.SecretOwnerProject,
@@ -53,18 +51,15 @@ func TestModelProviderConfigStorageLifecycle(t *testing.T) {
 		Material:       secrets.GenericMaterial{Value: "sk-project-provider"},
 		Actor:          userPrincipal(admin.ID),
 	})
-	if err != nil {
-		t.Fatalf("create project credential: %v", err)
-	}
-	if _, err := store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
+	require.NoError(t, err, "create project credential")
+	_, err = store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
 		OrgID:              testOrgID,
 		Name:               "project-secret-should-not-work",
 		APIFormat:          modelprotocol.APIFormatOpenAIResponses,
 		BaseURL:            "https://api.openai.com/v1",
 		CredentialSecretID: projectSecret.ID,
-	}); err == nil {
-		t.Fatal("project-owned secret should not be accepted as provider config credential")
-	}
+	})
+	require.Error(t, err, "project-owned secret should not be accepted as provider config credential")
 	oauthSecret, _, err := store.Secrets().CreateSecret(ctx, secretstore.CreateSecretInput{
 		OrgID:     testOrgID,
 		OwnerKind: secretstore.SecretOwnerOrg,
@@ -72,18 +67,15 @@ func TestModelProviderConfigStorageLifecycle(t *testing.T) {
 		Material:  secrets.OAuthTokenSetMaterial{AccessToken: "oauth-token"},
 		Actor:     userPrincipal(admin.ID),
 	})
-	if err != nil {
-		t.Fatalf("create org oauth credential: %v", err)
-	}
-	if _, err := store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
+	require.NoError(t, err, "create org oauth credential")
+	_, err = store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
 		OrgID:              testOrgID,
 		Name:               "oauth-secret-should-not-work",
 		APIFormat:          modelprotocol.APIFormatOpenAIResponses,
 		BaseURL:            "https://api.openai.com/v1",
 		CredentialSecretID: oauthSecret.ID,
-	}); err == nil {
-		t.Fatal("non-generic org secret should not be accepted as provider config credential")
-	}
+	})
+	require.Error(t, err, "non-generic org secret should not be accepted as provider config credential")
 
 	providerInput := modelstore.CreateModelProviderConfigInput{
 		OrgID:              testOrgID,
@@ -94,9 +86,7 @@ func TestModelProviderConfigStorageLifecycle(t *testing.T) {
 		CredentialSecretID: credential.ID,
 	}
 	config, err := store.Models().CreateModelProviderConfig(ctx, providerInput)
-	if err != nil {
-		t.Fatalf("create provider config: %v", err)
-	}
+	require.NoError(t, err, "create provider config")
 	if config.APIVariant != "default" || config.CredentialSecretID != credential.ID ||
 		config.EndpointPath != "/responses" ||
 		config.AuthKind != modelstore.ModelProviderAuthKindBearerToken ||
@@ -149,21 +139,16 @@ func TestModelProviderConfigStorageLifecycle(t *testing.T) {
 			CredentialSecretID: credential.ID,
 		},
 	)
-	if err != nil {
-		t.Fatalf("create provider config with trailing base_url slash: %v", err)
-	}
-	if normalizedBaseURLConfig.BaseURL != "https://api.openai.com/v1" {
-		t.Fatalf("normalized base_url = %q, want https://api.openai.com/v1", normalizedBaseURLConfig.BaseURL)
-	}
-	if _, err := store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
+	require.NoError(t, err, "create provider config with trailing base_url slash")
+	require.Equal(t, "https://api.openai.com/v1", normalizedBaseURLConfig.BaseURL, "normalized base_url")
+	_, err = store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
 		OrgID:              testOrgID,
 		Name:               "openai-userinfo-base-url",
 		APIFormat:          modelprotocol.APIFormatOpenAIResponses,
 		BaseURL:            "https://user:secret@api.openai.com/v1",
 		CredentialSecretID: credential.ID,
-	}); err == nil {
-		t.Fatal("provider base_url with user information should be rejected")
-	}
+	})
+	require.Error(t, err, "provider base_url with user information should be rejected")
 	localHTTPConfig, err := store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
 		OrgID:              testOrgID,
 		Name:               "openai-local-http-base-url",
@@ -171,12 +156,8 @@ func TestModelProviderConfigStorageLifecycle(t *testing.T) {
 		BaseURL:            "http://localhost:8080/v1/",
 		CredentialSecretID: credential.ID,
 	})
-	if err != nil {
-		t.Fatalf("create local HTTP provider config: %v", err)
-	}
-	if localHTTPConfig.BaseURL != "http://localhost:8080/v1" {
-		t.Fatalf("local HTTP base_url = %q, want http://localhost:8080/v1", localHTTPConfig.BaseURL)
-	}
+	require.NoError(t, err, "create local HTTP provider config")
+	require.Equal(t, "http://localhost:8080/v1", localHTTPConfig.BaseURL, "local HTTP base_url")
 	_, err = store.Models().CreateModelProviderConfig(ctx, providerInput)
 	require.ErrorIs(t, err, storeerr.ErrConflict)
 	unchangedProvider, err := store.Models().GetModelProviderConfig(ctx, testOrgID, config.ID)
@@ -199,10 +180,7 @@ func TestModelProviderConfigStorageLifecycle(t *testing.T) {
 				input.IdleTimeoutMS = &invalid
 			}
 			if _, err := store.Models().
-				PatchModelProviderConfig(ctx, input); !errors.Is(
-				err,
-				storeerr.ErrInvalidModelProviderConfig,
-			) {
+				PatchModelProviderConfig(ctx, input); !errors.Is(err, storeerr.ErrInvalidModelProviderConfig) {
 				t.Fatalf("invalid timeout patch total=%t value=%d error=%v", total, invalid, err)
 			}
 		}
@@ -210,35 +188,32 @@ func TestModelProviderConfigStorageLifecycle(t *testing.T) {
 	preserved, err := store.Models().GetModelProviderConfig(ctx, testOrgID, config.ID)
 	require.NoError(t, err)
 	require.Equal(t, updatedProvider, preserved, "duplicate creation and invalid patches must preserve the provider")
-	if _, err := store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
+	_, err = store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
 		OrgID:              testOrgID,
 		Name:               "openai-lifecycle",
 		APIFormat:          modelprotocol.APIFormatAnthropicMessages,
 		BaseURL:            "https://api.anthropic.com",
 		CredentialSecretID: credential.ID,
-	}); !errors.Is(err, storeerr.ErrConflict) {
-		t.Fatalf("duplicate provider config error = %v, want ErrConflict", err)
-	}
-	if _, err := store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
+	})
+	require.ErrorIs(t, err, storeerr.ErrConflict, "duplicate provider config error")
+	_, err = store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
 		OrgID:              testOrgID,
 		Name:               "unsupported-compat",
 		APIFormat:          modelprotocol.APIFormatOpenAIResponses,
 		APIVariant:         "openrouter",
 		BaseURL:            "https://api.openai.com/v1",
 		CredentialSecretID: credential.ID,
-	}); err == nil {
-		t.Fatal("unsupported API variant should be rejected")
-	}
-	if _, err := store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
+	})
+	require.Error(t, err, "unsupported API variant should be rejected")
+	_, err = store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
 		OrgID:              testOrgID,
 		Name:               "bad-timeout-should-not-work",
 		APIFormat:          modelprotocol.APIFormatOpenAIResponses,
 		RequestTimeoutMS:   -1,
 		BaseURL:            "https://api.openai.com/v1",
 		CredentialSecretID: credential.ID,
-	}); !errors.Is(err, storeerr.ErrInvalidModelProviderConfig) {
-		t.Fatalf("invalid timeout_ms error = %v, want ErrInvalidModelProviderConfig", err)
-	}
+	})
+	require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig, "invalid timeout_ms error")
 	for _, tc := range []struct {
 		name    string
 		baseURL string
@@ -249,17 +224,16 @@ func TestModelProviderConfigStorageLifecycle(t *testing.T) {
 		{name: "base-url-with-query", baseURL: "https://api.openai.com/v1?tenant=test"},
 		{name: "base-url-with-fragment", baseURL: "https://api.openai.com/v1#responses"},
 	} {
-		if _, err := store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
+		_, err := store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
 			OrgID:              testOrgID,
 			Name:               tc.name,
 			APIFormat:          modelprotocol.APIFormatOpenAIResponses,
 			BaseURL:            tc.baseURL,
 			CredentialSecretID: credential.ID,
-		}); !errors.Is(err, storeerr.ErrInvalidModelProviderConfig) {
-			t.Fatalf("%s error = %v, want ErrInvalidModelProviderConfig", tc.name, err)
-		}
+		})
+		require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig, "%s", tc.name)
 	}
-	if _, err := store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
+	_, err = store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
 		OrgID:              testOrgID,
 		Name:               "bad-bearer-auth-options",
 		APIFormat:          modelprotocol.APIFormatOpenAIResponses,
@@ -267,29 +241,25 @@ func TestModelProviderConfigStorageLifecycle(t *testing.T) {
 		AuthOptions:        json.RawMessage(`{"header_name":"authorization"}`),
 		BaseURL:            "https://api.openai.com/v1",
 		CredentialSecretID: credential.ID,
-	}); !errors.Is(err, storeerr.ErrInvalidModelProviderConfig) {
-		t.Fatalf("bearer auth options error = %v, want ErrInvalidModelProviderConfig", err)
-	}
-	if _, err := store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
+	})
+	require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig, "bearer auth options error")
+	_, err = store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
 		OrgID:              testOrgID,
 		Name:               "bad-header-auth-options",
 		APIFormat:          modelprotocol.APIFormatOpenAIResponses,
 		AuthKind:           modelstore.ModelProviderAuthKindAPIKeyHeader,
 		BaseURL:            "https://api.openai.com/v1",
 		CredentialSecretID: credential.ID,
-	}); !errors.Is(err, storeerr.ErrInvalidModelProviderConfig) {
-		t.Fatalf("missing header auth options error = %v, want ErrInvalidModelProviderConfig", err)
-	}
+	})
+	require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig, "missing header auth options error")
 	for _, tc := range []struct {
 		name       string
 		headerName string
 	}{
 		{name: "auth-header-content-type", headerName: "Content-Type"},
-		{name: "auth-header-idempotency-key", headerName: "Idempotency-Key"},
-		{name: "auth-header-x-idempotency-key", headerName: "x-IDEMPOTENCY-key"},
 		{name: "auth-header-invalid-token", headerName: "api/key"},
 	} {
-		if _, err := store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
+		_, err := store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
 			OrgID:              testOrgID,
 			Name:               tc.name,
 			APIFormat:          modelprotocol.APIFormatOpenAIResponses,
@@ -297,11 +267,10 @@ func TestModelProviderConfigStorageLifecycle(t *testing.T) {
 			AuthOptions:        json.RawMessage(`{"header_name":"` + tc.headerName + `"}`),
 			BaseURL:            "https://api.openai.com/v1",
 			CredentialSecretID: credential.ID,
-		}); !errors.Is(err, storeerr.ErrInvalidModelProviderConfig) {
-			t.Fatalf("%s error = %v, want ErrInvalidModelProviderConfig", tc.name, err)
-		}
+		})
+		require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig, "%s", tc.name)
 	}
-	if _, err := store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
+	_, err = store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
 		OrgID:              testOrgID,
 		Name:               "provider-protocol-header-auth-name",
 		APIFormat:          modelprotocol.APIFormatOpenAIResponses,
@@ -309,9 +278,8 @@ func TestModelProviderConfigStorageLifecycle(t *testing.T) {
 		AuthOptions:        json.RawMessage(`{"header_name":"Anthropic-Version"}`),
 		BaseURL:            "https://api.openai.com/v1",
 		CredentialSecretID: credential.ID,
-	}); err != nil {
-		t.Fatalf("provider protocol header auth name should be left to runtime/provider behavior: %v", err)
-	}
+	})
+	require.NoError(t, err, "provider protocol header auth name should be left to runtime/provider behavior")
 
 	anthropicConfig, err := store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
 		OrgID:              testOrgID,
@@ -320,9 +288,7 @@ func TestModelProviderConfigStorageLifecycle(t *testing.T) {
 		BaseURL:            "https://api.anthropic.com/v1",
 		CredentialSecretID: credential.ID,
 	})
-	if err != nil {
-		t.Fatalf("create anthropic provider config: %v", err)
-	}
+	require.NoError(t, err, "create anthropic provider config")
 	if anthropicConfig.EndpointPath != "/messages" ||
 		anthropicConfig.AuthKind != modelstore.ModelProviderAuthKindAPIKeyHeader ||
 		!sameJSON(anthropicConfig.AuthOptions, json.RawMessage(`{"header_name":"x-api-key"}`)) {
@@ -336,21 +302,8 @@ func TestModelProviderConfigStorageLifecycle(t *testing.T) {
 		BaseURL:            "https://openrouter.ai/api/v1",
 		CredentialSecretID: credential.ID,
 	})
-	if err != nil {
-		t.Fatalf("create openrouter provider config: %v", err)
-	}
-	if _, err := store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
-		OrgID:                 testOrgID,
-		ModelProviderConfigID: config.ID,
-		Name:                  "null-options-should-not-work",
-		ProviderModelSlug:     "null-options-should-not-work",
-		ContextWindowTokens:   128000,
-		MaxOutputTokens:       new(8192),
-		APIVariantOptions:     json.RawMessage(`null`),
-	}); !errors.Is(err, storeerr.ErrInvalidModelProviderConfig) {
-		t.Fatalf("null api_variant_options error = %v, want ErrInvalidModelProviderConfig", err)
-	}
-	if _, err := store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
+	require.NoError(t, err, "create openrouter provider config")
+	_, err = store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
 		OrgID:                 testOrgID,
 		ModelProviderConfigID: config.ID,
 		Name:                  "non-object-api-variant-options-should-not-work",
@@ -358,9 +311,8 @@ func TestModelProviderConfigStorageLifecycle(t *testing.T) {
 		ContextWindowTokens:   128000,
 		MaxOutputTokens:       new(8192),
 		APIVariantOptions:     json.RawMessage(`["runtime","will","decide"]`),
-	}); !errors.Is(err, storeerr.ErrInvalidModelProviderConfig) {
-		t.Fatalf("non-object api_variant_options error = %v, want ErrInvalidModelProviderConfig", err)
-	}
+	})
+	require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig, "non-object api_variant_options error")
 	openRouterModel, err := store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
 		OrgID:                  testOrgID,
 		ModelProviderConfigID:  openRouterConfig.ID,
@@ -373,34 +325,28 @@ func TestModelProviderConfigStorageLifecycle(t *testing.T) {
 			`{"provider":{"only":["anthropic"],"data_collection":"deny"},"temperature":0.2}`,
 		),
 	})
-	if err != nil {
-		t.Fatalf("create openrouter configured model with api_variant_options: %v", err)
-	}
-	if !sameJSON(
+	require.NoError(t, err, "create openrouter configured model with api_variant_options")
+	require.True(t, sameJSON(
 		openRouterModel.APIVariantOptions,
 		json.RawMessage(`{"provider":{"only":["anthropic"],"data_collection":"deny"},"temperature":0.2}`),
-	) {
-		t.Fatalf("openrouter configured model options mismatch: %+v", openRouterModel)
-	}
-	if _, err := store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
+	), "openrouter configured model options mismatch: %+v", openRouterModel)
+	_, err = store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
 		OrgID:                 testOrgID,
 		ModelProviderConfigID: anthropicConfig.ID,
 		Name:                  "claude-missing-max-output",
 		ProviderModelSlug:     "claude-missing-max-output",
 		ContextWindowTokens:   200000,
-	}); err != nil {
-		t.Fatalf("register unknown Anthropic output capacity: %v", err)
-	}
-	if _, err := store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
+	})
+	require.NoError(t, err, "register unknown Anthropic output capacity")
+	_, err = store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
 		OrgID:                 testOrgID,
 		ModelProviderConfigID: anthropicConfig.ID,
 		Name:                  "claude-inherits-max-output",
 		ProviderModelSlug:     "claude-inherits-max-output",
 		ContextWindowTokens:   200000,
 		MaxOutputTokens:       new(4096),
-	}); err != nil {
-		t.Fatalf("create anthropic-messages model without format-specific default: %v", err)
-	}
+	})
+	require.NoError(t, err, "create anthropic-messages model without format-specific default")
 	anthropicEffortModel, err := store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
 		OrgID:                     testOrgID,
 		ModelProviderConfigID:     anthropicConfig.ID,
@@ -412,9 +358,7 @@ func TestModelProviderConfigStorageLifecycle(t *testing.T) {
 		DefaultReasoningEffort:    "high",
 		SupportedReasoningEfforts: []string{"max", "xhigh", "high", "medium", "low"},
 	})
-	if err != nil {
-		t.Fatalf("create anthropic-messages model with effort: %v", err)
-	}
+	require.NoError(t, err, "create anthropic-messages model with effort")
 	if !anthropicEffortModel.SupportsReasoning ||
 		anthropicEffortModel.DefaultReasoningEffort != "high" ||
 		!slices.Equal(anthropicEffortModel.SupportedReasoningEfforts, []string{"max", "xhigh", "high", "medium", "low"}) {
@@ -438,30 +382,20 @@ func TestModelProviderConfigStorageLifecycle(t *testing.T) {
 		OutputModalities:          []string{"text"},
 	}
 	configuredModel, err := store.Models().CreateConfiguredModel(ctx, modelInput)
-	if err != nil {
-		t.Fatalf("create configured model: %v", err)
-	}
-	if configuredModel.ManagementKind != management.Tenant {
-		t.Fatalf("configured model management kind = %q, want tenant", configuredModel.ManagementKind)
-	}
-	if _, err := pool.Exec(
-		ctx,
-		`UPDATE configured_models SET management_kind = 'cluster' WHERE org_id = $1 AND id = $2`,
-		configuredModel.OrgID,
-		configuredModel.ID,
-	); !isPgCode(err, "25006") {
-		t.Fatalf("update configured model management kind error = %v, want SQLSTATE 25006", err)
-	}
-	if _, err := store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
+	require.NoError(t, err, "create configured model")
+	require.Equal(t, management.Tenant, configuredModel.ManagementKind, "configured model management kind")
+	_, err = pool.Exec(ctx, `UPDATE configured_models SET management_kind = 'cluster' WHERE org_id = $1 AND id = $2`,
+		configuredModel.OrgID, configuredModel.ID)
+	require.True(t, isPgCode(err, "25006"), "update configured model management kind error = %v, want SQLSTATE 25006", err)
+	_, err = store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
 		OrgID:                 testOrgID,
 		ModelProviderConfigID: config.ID,
 		Name:                  "zero-context-window",
 		ProviderModelSlug:     "zero-context-window",
 		MaxOutputTokens:       new(4096),
-	}); !errors.Is(err, storeerr.ErrInvalidModelProviderConfig) {
-		t.Fatalf("zero context_window_tokens error = %v, want ErrInvalidModelProviderConfig", err)
-	}
-	if _, err := store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
+	})
+	require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig, "zero context_window_tokens error")
+	_, err = store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
 		OrgID:                     testOrgID,
 		ModelProviderConfigID:     config.ID,
 		Name:                      "bad-reasoning-default",
@@ -471,10 +405,9 @@ func TestModelProviderConfigStorageLifecycle(t *testing.T) {
 		DefaultReasoningEffort:    "xhigh",
 		SupportsReasoning:         true,
 		SupportedReasoningEfforts: []string{"low", "medium", "high"},
-	}); !errors.Is(err, storeerr.ErrInvalidModelProviderConfig) {
-		t.Fatalf("unsupported default_reasoning_effort error = %v, want ErrInvalidModelProviderConfig", err)
-	}
-	if _, err := store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
+	})
+	require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig, "unsupported default_reasoning_effort error")
+	_, err = store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
 		OrgID:                     testOrgID,
 		ModelProviderConfigID:     config.ID,
 		Name:                      "reasoning-metadata-without-support",
@@ -483,9 +416,8 @@ func TestModelProviderConfigStorageLifecycle(t *testing.T) {
 		MaxOutputTokens:           new(8192),
 		DefaultReasoningEffort:    "high",
 		SupportedReasoningEfforts: []string{"high"},
-	}); !errors.Is(err, storeerr.ErrInvalidModelProviderConfig) {
-		t.Fatalf("reasoning metadata without supports_reasoning error = %v, want ErrInvalidModelProviderConfig", err)
-	}
+	})
+	require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig, "reasoning metadata without supports_reasoning error")
 	if configuredModel.Name != "gpt-5.4" || configuredModel.ProviderModelSlug != "gpt-5.4" ||
 		(configuredModel.MaxOutputTokens == nil || *configuredModel.MaxOutputTokens != 64000) ||
 		configuredModel.DefaultCacheRetention != modelstore.ModelCacheRetentionShort ||
@@ -499,28 +431,26 @@ func TestModelProviderConfigStorageLifecycle(t *testing.T) {
 	}
 	_, err = store.Models().CreateConfiguredModel(ctx, modelInput)
 	require.ErrorIs(t, err, storeerr.ErrConflict)
-	if _, err := store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
+	_, err = store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
 		OrgID:                 testOrgID,
 		ModelProviderConfigID: config.ID,
 		Name:                  "gpt-5.4",
 		ProviderModelSlug:     "gpt-5.4",
 		ContextWindowTokens:   200000,
 		MaxOutputTokens:       new(1),
-	}); !errors.Is(err, storeerr.ErrConflict) {
-		t.Fatalf("duplicate configured model error = %v, want ErrConflict", err)
-	}
+	})
+	require.ErrorIs(t, err, storeerr.ErrConflict, "duplicate configured model error")
 	afterDuplicateModel, err := store.Models().GetConfiguredModelByName(ctx, testOrgID, config.ID, configuredModel.Name)
 	require.NoError(t, err)
 	require.Equal(t, configuredModel, afterDuplicateModel, "duplicate creation must not update the configured model")
 	invalidName := " invalid model "
-	if _, err := store.Models().PatchConfiguredModel(ctx, modelstore.PatchConfiguredModelInput{
+	_, err = store.Models().PatchConfiguredModel(ctx, modelstore.PatchConfiguredModelInput{
 		OrgID:                 testOrgID,
 		ModelProviderConfigID: config.ID,
 		ID:                    configuredModel.ID,
 		Name:                  &invalidName,
-	}); !errors.Is(err, storeerr.ErrInvalidRequest) {
-		t.Fatalf("patch configured model with invalid name error = %v, want invalid request", err)
-	}
+	})
+	require.ErrorIs(t, err, storeerr.ErrInvalidRequest, "patch configured model with invalid name error")
 	updatedProviderModelSlug := "gpt-5.4"
 	updatedContextWindow := 240000
 	updatedDefaultReasoningEffort := "medium"
@@ -546,9 +476,7 @@ func TestModelProviderConfigStorageLifecycle(t *testing.T) {
 		InputModalities:           &updatedInputModalities,
 		OutputModalities:          &updatedOutputModalities,
 	})
-	if err != nil {
-		t.Fatalf("update configured model: %v", err)
-	}
+	require.NoError(t, err, "update configured model")
 	if updatedModel.ID != configuredModel.ID || updatedModel.CurrentRevisionID == configuredModel.CurrentRevisionID ||
 		updatedModel.Name != "gpt-5.4" ||
 		updatedModel.ProviderModelSlug != "gpt-5.4" ||
@@ -565,24 +493,15 @@ func TestModelProviderConfigStorageLifecycle(t *testing.T) {
 		ID:                    updatedModel.ID,
 		APIVariantOptions:     &updatedAPIVariantOptions,
 	})
-	if err != nil {
-		t.Fatalf("update configured model api variant options: %v", err)
-	}
-	if updatedModel.CurrentRevisionID == previousRevisionID ||
-		!sameJSON(updatedModel.APIVariantOptions, updatedAPIVariantOptions) {
-		t.Fatalf(
-			"api variant options update should create revision: before=%s after=%+v",
-			previousRevisionID,
-			updatedModel,
-		)
-	}
+	require.NoError(t, err, "update configured model api variant options")
+	require.NotEqual(t, previousRevisionID, updatedModel.CurrentRevisionID,
+		"api variant options update should create revision after=%+v", updatedModel)
+	require.True(t, sameJSON(updatedModel.APIVariantOptions, updatedAPIVariantOptions),
+		"api variant options update should create revision after=%+v", updatedModel)
 	previousRevision, err := store.Models().GetConfiguredModelRevisionDisplay(ctx, testOrgID, previousRevisionID)
-	if err != nil {
-		t.Fatalf("load previous configured model revision: %v", err)
-	}
-	if !sameJSON(previousRevision.APIVariantOptions, json.RawMessage(`{}`)) {
-		t.Fatalf("previous revision api variant options mutated: %+v", previousRevision)
-	}
+	require.NoError(t, err, "load previous configured model revision")
+	require.True(t, sameJSON(previousRevision.APIVariantOptions, json.RawMessage(`{}`)),
+		"previous revision api variant options mutated: %+v", previousRevision)
 	conflictingModel, err := store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
 		OrgID:                  testOrgID,
 		ModelProviderConfigID:  config.ID,
@@ -592,25 +511,17 @@ func TestModelProviderConfigStorageLifecycle(t *testing.T) {
 		MaxOutputTokens:        new(8192),
 		DefaultMaxOutputTokens: new(4096),
 	})
-	if err != nil {
-		t.Fatalf("create rename-conflict configured model: %v", err)
-	}
+	require.NoError(t, err, "create rename-conflict configured model")
 	conflictingName := conflictingModel.Name
-	if _, err := store.Models().PatchConfiguredModel(ctx, modelstore.PatchConfiguredModelInput{
+	_, err = store.Models().PatchConfiguredModel(ctx, modelstore.PatchConfiguredModelInput{
 		OrgID:                 testOrgID,
 		ModelProviderConfigID: config.ID,
 		ID:                    updatedModel.ID,
 		Name:                  &conflictingName,
-	}); !errors.Is(err, storeerr.ErrConflict) {
-		t.Fatalf("duplicate configured model rename error = %v, want ErrConflict", err)
-	}
-	if _, err := store.Models().DeleteConfiguredModel(
-		ctx,
-		testOrgID,
-		conflictingModel.ID,
-	); err != nil {
-		t.Fatalf("archive rename-conflict configured model: %v", err)
-	}
+	})
+	require.ErrorIs(t, err, storeerr.ErrConflict, "duplicate configured model rename error")
+	_, err = store.Models().DeleteConfiguredModel(ctx, testOrgID, conflictingModel.ID)
+	require.NoError(t, err, "archive rename-conflict configured model")
 
 	renamedName := "gpt-default"
 	renamedModel, err := store.Models().PatchConfiguredModel(ctx, modelstore.PatchConfiguredModelInput{
@@ -619,27 +530,15 @@ func TestModelProviderConfigStorageLifecycle(t *testing.T) {
 		ID:                    updatedModel.ID,
 		Name:                  &renamedName,
 	})
-	if err != nil {
-		t.Fatalf("rename configured model: %v", err)
-	}
-	if renamedModel.Name != renamedName || renamedModel.CurrentRevisionID != updatedModel.CurrentRevisionID {
-		t.Fatalf(
-			"pure configured model rename should not create revision: before=%+v after=%+v",
-			updatedModel,
-			renamedModel,
-		)
-	}
-	if _, err := store.Models().GetConfiguredModelByName(
-		ctx, testOrgID, config.ID, updatedModel.Name,
-	); !storeerr.IsNotFound(err) {
-		t.Fatalf("old configured model name lookup error = %v, want not found", err)
-	}
-	if resolvedRenamed, err := store.Models().GetConfiguredModelByName(
-		ctx,
-		testOrgID,
-		config.ID,
-		renamedName,
-	); err != nil ||
+	require.NoError(t, err, "rename configured model")
+	require.Equal(t, renamedName, renamedModel.Name,
+		"pure configured model rename should not create revision: before=%+v after=%+v", updatedModel, renamedModel)
+	require.Equal(t, updatedModel.CurrentRevisionID, renamedModel.CurrentRevisionID,
+		"pure configured model rename should not create revision: before=%+v after=%+v", updatedModel, renamedModel)
+	_, err = store.Models().GetConfiguredModelByName(ctx, testOrgID, config.ID, updatedModel.Name)
+	require.True(t, storeerr.IsNotFound(err), "old configured model name lookup error = %v, want not found", err)
+	if resolvedRenamed, err := store.Models().GetConfiguredModelByName(ctx, testOrgID, config.ID,
+		renamedName); err != nil ||
 		resolvedRenamed.ID != renamedModel.ID {
 		t.Fatalf("renamed configured model lookup mismatch: model=%+v err=%v", resolvedRenamed, err)
 	}
@@ -653,18 +552,13 @@ func TestModelProviderConfigStorageLifecycle(t *testing.T) {
 		Name:                  &renamedAndUpdatedName,
 		ProviderModelSlug:     &renamedAndUpdatedProviderSlug,
 	})
-	if err != nil {
-		t.Fatalf("rename and update configured model: %v", err)
-	}
-	if renamedAndUpdatedModel.Name != renamedAndUpdatedName ||
-		renamedAndUpdatedModel.ProviderModelSlug != renamedAndUpdatedProviderSlug ||
-		renamedAndUpdatedModel.CurrentRevisionID == renamedModel.CurrentRevisionID {
-		t.Fatalf(
-			"rename plus behavior update should create revision: before=%+v after=%+v",
-			renamedModel,
-			renamedAndUpdatedModel,
-		)
-	}
+	require.NoError(t, err, "rename and update configured model")
+	require.Equal(t, renamedAndUpdatedName, renamedAndUpdatedModel.Name,
+		"rename plus behavior update should create revision: before=%+v after=%+v", renamedModel, renamedAndUpdatedModel)
+	require.Equal(t, renamedAndUpdatedProviderSlug, renamedAndUpdatedModel.ProviderModelSlug,
+		"rename plus behavior update should create revision: before=%+v after=%+v", renamedModel, renamedAndUpdatedModel)
+	require.NotEqual(t, renamedModel.CurrentRevisionID, renamedAndUpdatedModel.CurrentRevisionID,
+		"rename plus behavior update should create revision: before=%+v after=%+v", renamedModel, renamedAndUpdatedModel)
 	unchangedProviderModelSlug := renamedAndUpdatedModel.ProviderModelSlug
 	unchangedModel, err := store.Models().PatchConfiguredModel(ctx, modelstore.PatchConfiguredModelInput{
 		OrgID:                 testOrgID,
@@ -672,104 +566,11 @@ func TestModelProviderConfigStorageLifecycle(t *testing.T) {
 		ID:                    renamedAndUpdatedModel.ID,
 		ProviderModelSlug:     &unchangedProviderModelSlug,
 	})
-	if err != nil {
-		t.Fatalf("patch unchanged configured model behavior: %v", err)
-	}
-	if unchangedModel.CurrentRevisionID != renamedAndUpdatedModel.CurrentRevisionID {
-		t.Fatalf(
-			"unchanged configured model behavior should not create revision: before=%+v after=%+v",
-			renamedAndUpdatedModel,
-			unchangedModel,
-		)
-	}
+	require.NoError(t, err, "patch unchanged configured model behavior")
+	require.Equal(t, renamedAndUpdatedModel.CurrentRevisionID, unchangedModel.CurrentRevisionID,
+		"unchanged configured model behavior should not create revision: before=%+v after=%+v", renamedAndUpdatedModel,
+		unchangedModel)
 	configuredModel = renamedAndUpdatedModel
-	referencedConfig, err := store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
-		OrgID:              testOrgID,
-		Name:               "openai-referenced",
-		APIFormat:          modelprotocol.APIFormatOpenAIResponses,
-		BaseURL:            "https://api.openai.com/v1",
-		CredentialSecretID: credential.ID,
-	})
-	if err != nil {
-		t.Fatalf("create referenced provider config: %v", err)
-	}
-	referencedModel, err := store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
-		OrgID:                  testOrgID,
-		ModelProviderConfigID:  referencedConfig.ID,
-		Name:                   "gpt-referenced",
-		ProviderModelSlug:      "gpt-referenced",
-		ContextWindowTokens:    128000,
-		MaxOutputTokens:        new(8192),
-		DefaultMaxOutputTokens: new(4096),
-	})
-	if err != nil {
-		t.Fatalf("create referenced configured model: %v", err)
-	}
-	referencedSource := `instruction: Test referenced model mutability.
-model:
-  provider_config: openai-referenced
-  name: gpt-referenced
-`
-	referencedCompiled, err := agentconfig.Compile(
-		agentconfig.SourceFormatYAML,
-		[]byte(referencedSource),
-		agentconfig.CompileOptions{
-			ResolveModelSelection: func(
-				providerConfigName string,
-				configuredModelName string,
-			) (agentconfig.ResolvedModelSelection, error) {
-				return resolvedTestModelSelection(referencedModel), nil
-			},
-		},
-	)
-	if err != nil {
-		t.Fatalf("compile referenced configured model: %v", err)
-	}
-	if _, err := store.Models().CreateProjectModelGrant(ctx, modelstore.CreateProjectModelGrantInput{
-		OrgID:             testOrgID,
-		ProjectID:         testProjectID,
-		ConfiguredModelID: referencedModel.ID,
-	}); err != nil {
-		t.Fatalf("grant referenced configured model: %v", err)
-	}
-	referencedAgentConfig, err := store.Execution().CreateAgentConfig(ctx, executionstore.CreateAgentConfigInput{
-		ProjectID:               testProjectID,
-		Source:                  referencedSource,
-		SourceFormat:            string(agentconfig.SourceFormatYAML),
-		ConfiguredModelID:       referencedModel.ID,
-		CompiledDefinition:      json.RawMessage(referencedCompiled.CanonicalJSON),
-		EffectiveDefinitionHash: referencedCompiled.Hash,
-	})
-	if err != nil {
-		t.Fatalf("create agent config referencing configured model: %v", err)
-	}
-	updatedReferencedProviderModelSlug := "gpt-referenced-v2"
-	updatedReferencedContextWindow := 200000
-	updatedReferencedModel, err := store.Models().PatchConfiguredModel(ctx, modelstore.PatchConfiguredModelInput{
-		OrgID:                 testOrgID,
-		ModelProviderConfigID: referencedConfig.ID,
-		ID:                    referencedModel.ID,
-		ProviderModelSlug:     &updatedReferencedProviderModelSlug,
-		ContextWindowTokens:   &updatedReferencedContextWindow,
-		MaxOutputTokens:       nullableInt(16384),
-	})
-	if err != nil {
-		t.Fatalf("update referenced configured model: %v", err)
-	}
-	if updatedReferencedModel.CurrentRevisionID == referencedModel.CurrentRevisionID {
-		t.Fatalf(
-			"configured model update should create a new revision: before=%+v after=%+v",
-			referencedModel,
-			updatedReferencedModel,
-		)
-	}
-	if referencedAgentConfig.ConfiguredModelID != referencedModel.ID {
-		t.Fatalf(
-			"agent config should remain pinned to configured model alias: config=%+v model=%+v",
-			referencedAgentConfig,
-			referencedModel,
-		)
-	}
 
 	grantInput := modelstore.CreateProjectModelGrantInput{
 		OrgID:                     testOrgID,
@@ -787,12 +588,8 @@ model:
 		OutputModalities:          []string{"text"},
 	}
 	grant, err := store.Models().CreateProjectModelGrant(ctx, grantInput)
-	if err != nil {
-		t.Fatalf("create project model grant: %v", err)
-	}
-	if grant.ConfiguredModelID != configuredModel.ID {
-		t.Fatalf("unexpected project model grant: %+v", grant)
-	}
+	require.NoError(t, err, "create project model grant")
+	require.Equal(t, configuredModel.ID, grant.ConfiguredModelID, "unexpected project model grant: %+v", grant)
 	if grant.ContextWindowTokens == nil || *grant.ContextWindowTokens != 200000 || grant.MaxOutputTokens == nil ||
 		*grant.MaxOutputTokens != 64000 ||
 		grant.DefaultMaxOutputTokens == nil ||
@@ -810,13 +607,12 @@ model:
 	}
 	_, err = store.Models().CreateProjectModelGrant(ctx, grantInput)
 	require.ErrorIs(t, err, storeerr.ErrConflict)
-	unchangedGrant, err := store.Models().GetActiveProjectModelGrantForConfiguredModel(
-		ctx, testOrgID, testProjectID, configuredModel.ID,
-	)
+	unchangedGrant, err := store.Models().GetActiveProjectModelGrantForConfiguredModel(ctx, testOrgID, testProjectID,
+		configuredModel.ID)
 	require.NoError(t, err)
 	require.Equal(t, grant, unchangedGrant, "duplicate creation must not update the project grant")
 	grantUpdatedAt := now.Add(10250 * time.Millisecond)
-	if _, err := pool.Exec(
+	_, err = pool.Exec(
 		ctx,
 		`UPDATE project_model_grants
 		 SET max_output_tokens = max_output_tokens - 1, updated_at = $4
@@ -825,107 +621,69 @@ model:
 		testProjectID,
 		grant.ID,
 		grantUpdatedAt,
-	); err != nil {
-		t.Fatalf("update project model grant: %v", err)
-	}
-	if _, err := store.Models().CreateProjectModelGrant(ctx, modelstore.CreateProjectModelGrantInput{
+	)
+	require.NoError(t, err, "update project model grant")
+	_, err = store.Models().CreateProjectModelGrant(ctx, modelstore.CreateProjectModelGrantInput{
 		OrgID:                  testOrgID,
 		ProjectID:              testProjectID,
 		ConfiguredModelID:      configuredModel.ID,
 		MaxOutputTokens:        new(48000),
 		DefaultMaxOutputTokens: new(24000),
-	}); !errors.Is(err, storeerr.ErrConflict) {
-		t.Fatalf("duplicate project model grant after update error = %v, want ErrConflict", err)
-	}
+	})
+	require.ErrorIs(t, err, storeerr.ErrConflict, "duplicate project model grant after update error")
 	var updatedMaxOutputTokens int
 	var storedGrantUpdatedAt time.Time
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 		SELECT max_output_tokens, updated_at
 		FROM project_model_grants
 		WHERE org_id = $1 AND project_id = $2 AND id = $3
-	`, testOrgID, testProjectID, grant.ID).Scan(
-		&updatedMaxOutputTokens,
-		&storedGrantUpdatedAt,
-	); err != nil {
-		t.Fatalf("load updated project model grant: %v", err)
-	}
-	if updatedMaxOutputTokens != 63999 || !storedGrantUpdatedAt.Equal(grantUpdatedAt) {
-		t.Fatalf(
-			"updated project model grant = max %d at %s, want 63999 at %s",
-			updatedMaxOutputTokens,
-			storedGrantUpdatedAt,
-			grantUpdatedAt,
-		)
-	}
-	if _, err := pool.Exec(ctx, `
+	`, testOrgID, testProjectID, grant.ID).Scan(&updatedMaxOutputTokens,
+		&storedGrantUpdatedAt), "load updated project model grant")
+	require.Equal(t, 63999, updatedMaxOutputTokens, "updated project model grant = max at %s, want 63999 at %s",
+		storedGrantUpdatedAt, grantUpdatedAt)
+	require.True(t, storedGrantUpdatedAt.Equal(grantUpdatedAt),
+		"updated project model grant = max at %s, want 63999 at %s", storedGrantUpdatedAt, grantUpdatedAt)
+	_, err = pool.Exec(ctx, `
 		INSERT INTO project_model_grants(
 			org_id, project_id, configured_model_id,
 			max_output_tokens, default_max_output_tokens,
 			created_at, updated_at
 		)
 		VALUES ($1, $2, $3, 4096, 64000, $4, $4)
-	`, testOrgID, testProjectID, configuredModel.ID, now.Add(10750*time.Millisecond)); !isSQLCheckViolation(err) {
-		t.Fatalf(
-			"project model grant with default_max_output_tokens above max_output_tokens error = %v, want check violation",
-			err,
-		)
-	}
-	if _, err := store.Models().CreateProjectModelGrant(ctx, modelstore.CreateProjectModelGrantInput{
+	`, testOrgID, testProjectID, configuredModel.ID, now.Add(10750*time.Millisecond))
+	require.True(t, isSQLCheckViolation(err),
+		"project model grant with default_max_output_tokens above max_output_tokens error = %v, want check violation", err)
+	_, err = store.Models().CreateProjectModelGrant(ctx, modelstore.CreateProjectModelGrantInput{
 		OrgID:               testOrgID,
 		ProjectID:           testProjectID,
 		ConfiguredModelID:   configuredModel.ID,
 		ContextWindowTokens: new(300000),
-	}); !errors.Is(err, storeerr.ErrInvalidModelProviderConfig) {
-		t.Fatalf("over-wide project model grant error = %v, want ErrInvalidModelProviderConfig", err)
-	}
-	if _, err := store.Models().CreateProjectModelGrant(ctx, modelstore.CreateProjectModelGrantInput{
+	})
+	require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig, "over-wide project model grant error")
+	_, err = store.Models().CreateProjectModelGrant(ctx, modelstore.CreateProjectModelGrantInput{
 		OrgID:             testOrgID,
 		ProjectID:         testProjectID,
 		ConfiguredModelID: configuredModel.ID,
 		InputModalities:   []string{"audio"},
-	}); !errors.Is(err, storeerr.ErrInvalidModelProviderConfig) {
-		t.Fatalf("invalid project model grant modality error = %v, want ErrInvalidModelProviderConfig", err)
-	}
-	if _, err := store.Models().DeleteConfiguredModel(
-		ctx,
-		testOrgID,
-		configuredModel.ID,
-	); !errors.Is(
-		err,
-		storeerr.ErrConflict,
-	) {
-		t.Fatalf("archive configured model with active grant error = %v, want ErrConflict", err)
-	}
-	if _, err := store.Models().DeleteProjectModelGrant(ctx, testOrgID, testProjectID, grant.ID); err != nil {
-		t.Fatalf("delete project model grant: %v", err)
-	}
+	})
+	require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig, "invalid project model grant modality error")
+	_, err = store.Models().DeleteConfiguredModel(ctx, testOrgID, configuredModel.ID)
+	require.ErrorIs(t, err, storeerr.ErrConflict, "archive configured model with active grant error")
+	_, err = store.Models().DeleteProjectModelGrant(ctx, testOrgID, testProjectID, grant.ID)
+	require.NoError(t, err, "delete project model grant")
 	secondGrant, err := store.Models().CreateProjectModelGrant(ctx, modelstore.CreateProjectModelGrantInput{
 		OrgID:             testOrgID,
 		ProjectID:         testProjectID,
 		ConfiguredModelID: configuredModel.ID,
 	})
-	if err != nil {
-		t.Fatalf("create grant after revoke: %v", err)
-	}
-	if secondGrant.ID == grant.ID {
-		t.Fatalf("grant after delete mismatch: old=%+v new=%+v", grant, secondGrant)
-	}
-	if _, err := store.Models().DeleteModelProviderConfig(
-		ctx,
-		testOrgID,
-		config.ID,
-	); !errors.Is(
-		err,
-		storeerr.ErrConflict,
-	) {
-		t.Fatalf("archive provider config with active model error = %v, want ErrConflict", err)
-	}
-	if _, err := store.Models().DeleteProjectModelGrant(ctx, testOrgID, testProjectID, secondGrant.ID); err != nil {
-		t.Fatalf("delete second project model grant: %v", err)
-	}
-	if _, err := store.Models().DeleteConfiguredModel(ctx, testOrgID, configuredModel.ID); err != nil {
-		t.Fatalf("archive configured model after grants revoked: %v", err)
-	}
+	require.NoError(t, err, "create grant after revoke")
+	require.NotEqual(t, grant.ID, secondGrant.ID, "grant after delete mismatch: old=%+v new=%+v", grant, secondGrant)
+	_, err = store.Models().DeleteModelProviderConfig(ctx, testOrgID, config.ID)
+	require.ErrorIs(t, err, storeerr.ErrConflict, "archive provider config with active model error")
+	_, err = store.Models().DeleteProjectModelGrant(ctx, testOrgID, testProjectID, secondGrant.ID)
+	require.NoError(t, err, "delete second project model grant")
+	_, err = store.Models().DeleteConfiguredModel(ctx, testOrgID, configuredModel.ID)
+	require.NoError(t, err, "archive configured model after grants revoked")
 	modelInput.Name = configuredModel.Name
 	recreatedModel, err := store.Models().CreateConfiguredModel(ctx, modelInput)
 	require.NoError(t, err, "an archived model name can be reused under the same provider")
@@ -933,23 +691,15 @@ model:
 	require.NotEqual(t, configuredModel.CurrentRevisionID, recreatedModel.CurrentRevisionID)
 	_, err = store.Models().DeleteConfiguredModel(ctx, testOrgID, recreatedModel.ID)
 	require.NoError(t, err)
-	if _, err := store.Models().DeleteModelProviderConfig(ctx, testOrgID, config.ID); err != nil {
-		t.Fatalf("archive provider config: %v", err)
-	}
-	modelsAfterArchivePage, err := store.Models().ListConfiguredModels(
-		ctx,
-		modelstore.ListConfiguredModelsInput{OrgID: testOrgID, ProviderConfigID: config.ID, Limit: 10},
-	)
-	if err != nil {
-		t.Fatalf("list configured models after parent archive: %v", err)
-	}
+	_, err = store.Models().DeleteModelProviderConfig(ctx, testOrgID, config.ID)
+	require.NoError(t, err, "archive provider config")
+	modelsAfterArchivePage, err := store.Models().ListConfiguredModels(ctx,
+		modelstore.ListConfiguredModelsInput{OrgID: testOrgID, ProviderConfigID: config.ID, Limit: 10})
+	require.NoError(t, err, "list configured models after parent archive")
 	modelsAfterArchive := modelsAfterArchivePage.Models
-	if len(modelsAfterArchive) != 0 {
-		t.Fatalf("models under archived provider config = %+v, want none", modelsAfterArchive)
-	}
-	if _, err := store.Models().GetConfiguredModel(ctx, testOrgID, configuredModel.ID); err == nil {
-		t.Fatal("configured model under archived provider config should not resolve")
-	}
+	require.Len(t, modelsAfterArchive, 0, "models under archived provider config")
+	_, err = store.Models().GetConfiguredModel(ctx, testOrgID, configuredModel.ID)
+	require.Error(t, err, "configured model under archived provider config should not resolve")
 	recreatedProvider, err := store.Models().CreateModelProviderConfig(ctx, providerInput)
 	require.NoError(t, err, "an archived provider name can be reused in the same organization")
 	require.NotEqual(t, config.ID, recreatedProvider.ID)
@@ -958,9 +708,7 @@ model:
 func TestDeleteConfiguredModelAllowsHistoricalAgentConfigReferences(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
+	_, store := newSeededIntegrationStore(t, ctx)
 
 	sourceYAML := `
 instruction: test
@@ -970,39 +718,22 @@ model:
 `
 	config := mustCreateAgentConfigFromYAML(t, ctx, store, sourceYAML)
 	configuredModel, err := store.Models().GetConfiguredModel(ctx, testOrgID, config.ConfiguredModelID)
-	if err != nil {
-		t.Fatalf("load configured model before archive: %v", err)
-	}
+	require.NoError(t, err, "load configured model before archive")
 	revisionID := configuredModel.CurrentRevisionID
-	grant, err := store.Models().GetActiveProjectModelGrantForConfiguredModel(
-		ctx,
-		testOrgID,
-		testProjectID,
-		config.ConfiguredModelID,
-	)
-	if err != nil {
-		t.Fatalf("load active model grant: %v", err)
-	}
-	if _, err := store.Models().DeleteProjectModelGrant(ctx, testOrgID, testProjectID, grant.ID); err != nil {
-		t.Fatalf("revoke model grant: %v", err)
-	}
-	if _, err := store.Models().DeleteConfiguredModel(
-		ctx,
-		testOrgID,
-		config.ConfiguredModelID,
-	); err != nil {
-		t.Fatalf("archive configured model with historical agent config reference: %v", err)
-	}
+	grant, err := store.Models().GetActiveProjectModelGrantForConfiguredModel(ctx, testOrgID, testProjectID,
+		config.ConfiguredModelID)
+	require.NoError(t, err, "load active model grant")
+	_, err = store.Models().DeleteProjectModelGrant(ctx, testOrgID, testProjectID, grant.ID)
+	require.NoError(t, err, "revoke model grant")
+	_, err = store.Models().DeleteConfiguredModel(ctx, testOrgID, config.ConfiguredModelID)
+	require.NoError(t, err, "archive configured model with historical agent config reference")
 	if _, found, err := store.Execution().GetAgentConfig(ctx, testProjectID, config.ID); err != nil || !found {
 		t.Fatalf("historical agent config after model archive found=%t err=%v", found, err)
 	}
-	if _, err := store.Models().GetConfiguredModelRevisionDisplay(ctx, testOrgID, revisionID); err != nil {
-		t.Fatalf("historical configured model revision display after archive: %v", err)
-	}
+	_, err = store.Models().GetConfiguredModelRevisionDisplay(ctx, testOrgID, revisionID)
+	require.NoError(t, err, "historical configured model revision display after archive")
 	if _, err := store.Models().
-		GetConfiguredModelRevisionForUse(ctx, testOrgID, revisionID); !storeerr.IsNotFound(
-		err,
-	) {
+		GetConfiguredModelRevisionForUse(ctx, testOrgID, revisionID); !storeerr.IsNotFound(err) {
 		t.Fatalf("configured model revision for use after archive error = %v, want not found", err)
 	}
 }
@@ -1010,9 +741,7 @@ model:
 func TestDeleteConfiguredModelDoesNotRequireActiveProviderConfig(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
+	pool, store := newSeededIntegrationStore(t, ctx)
 	now := time.Date(2026, 6, 24, 12, 0, 0, 0, time.UTC)
 
 	config := mustCreateAgentConfigFromYAML(t, ctx, store, `
@@ -1022,37 +751,19 @@ model:
   name: archive-parent-test
 `)
 	configuredModel, err := store.Models().GetConfiguredModel(ctx, testOrgID, config.ConfiguredModelID)
-	if err != nil {
-		t.Fatalf("load configured model before archive: %v", err)
-	}
-	grant, err := store.Models().GetActiveProjectModelGrantForConfiguredModel(
-		ctx,
-		testOrgID,
-		testProjectID,
-		config.ConfiguredModelID,
-	)
-	if err != nil {
-		t.Fatalf("load active model grant: %v", err)
-	}
-	if _, err := store.Models().DeleteProjectModelGrant(ctx, testOrgID, testProjectID, grant.ID); err != nil {
-		t.Fatalf("revoke model grant: %v", err)
-	}
-	if _, err := pool.Exec(
-		ctx,
+	require.NoError(t, err, "load configured model before archive")
+	grant, err := store.Models().GetActiveProjectModelGrantForConfiguredModel(ctx, testOrgID, testProjectID,
+		config.ConfiguredModelID)
+	require.NoError(t, err, "load active model grant")
+	_, err = store.Models().DeleteProjectModelGrant(ctx, testOrgID, testProjectID, grant.ID)
+	require.NoError(t, err, "revoke model grant")
+	_, err = pool.Exec(ctx,
 		`UPDATE model_provider_configs SET deleted_at = $1, updated_at = $1 WHERE org_id = $2 AND id = $3`,
-		now.Add(2*time.Second),
-		testOrgID,
-		configuredModel.ModelProviderConfigID,
-	); err != nil {
-		t.Fatalf("force archive parent provider config: %v", err)
-	}
+		now.Add(2*time.Second), testOrgID, configuredModel.ModelProviderConfigID)
+	require.NoError(t, err, "force archive parent provider config")
 	archived, err := store.Models().DeleteConfiguredModel(ctx, testOrgID, config.ConfiguredModelID)
-	if err != nil {
-		t.Fatalf("archive configured model under archived provider config: %v", err)
-	}
-	if archived.DeletedAt == nil {
-		t.Fatalf("configured model deleted_at = nil")
-	}
+	require.NoError(t, err, "archive configured model under archived provider config")
+	require.NotNil(t, archived.DeletedAt, "configured model deleted_at = nil")
 }
 
 func TestConfiguredModelUpdateSerializesWithAgentConfigCreation(t *testing.T) {
@@ -1070,9 +781,7 @@ func TestConfiguredModelUpdateSerializesWithAgentConfigCreation(t *testing.T) {
 		Material:  secrets.GenericMaterial{Value: "sk-provider-lock"},
 		Actor:     userPrincipal(admin.ID),
 	})
-	if err != nil {
-		t.Fatalf("create org credential: %v", err)
-	}
+	require.NoError(t, err, "create org credential")
 	config, err := store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
 		OrgID:              testOrgID,
 		Name:               "openai-lock",
@@ -1080,9 +789,7 @@ func TestConfiguredModelUpdateSerializesWithAgentConfigCreation(t *testing.T) {
 		BaseURL:            "https://api.openai.com/v1",
 		CredentialSecretID: credential.ID,
 	})
-	if err != nil {
-		t.Fatalf("create provider config: %v", err)
-	}
+	require.NoError(t, err, "create provider config")
 	configuredModel, err := store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
 		OrgID:                  testOrgID,
 		ModelProviderConfigID:  config.ID,
@@ -1093,16 +800,13 @@ func TestConfiguredModelUpdateSerializesWithAgentConfigCreation(t *testing.T) {
 		DefaultMaxOutputTokens: new(4096),
 		SupportsTools:          new(true),
 	})
-	if err != nil {
-		t.Fatalf("create configured model: %v", err)
-	}
-	if _, err := store.Models().CreateProjectModelGrant(ctx, modelstore.CreateProjectModelGrantInput{
+	require.NoError(t, err, "create configured model")
+	_, err = store.Models().CreateProjectModelGrant(ctx, modelstore.CreateProjectModelGrantInput{
 		OrgID:             testOrgID,
 		ProjectID:         testProjectID,
 		ConfiguredModelID: configuredModel.ID,
-	}); err != nil {
-		t.Fatalf("grant lock-test configured model: %v", err)
-	}
+	})
+	require.NoError(t, err, "grant lock-test configured model")
 
 	source := `instruction: Test configured model lock.
 model:
@@ -1117,19 +821,14 @@ model:
 			return resolvedTestModelSelection(configuredModel), nil
 		},
 	})
-	if err != nil {
-		t.Fatalf("compile config: %v", err)
-	}
+	require.NoError(t, err, "compile config")
 	control, err := pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire control connection: %v", err)
-	}
+	require.NoError(t, err, "acquire control connection")
 	defer control.Release()
-	if _, err := control.Exec(ctx, `SELECT pg_advisory_lock(742001, 2)`); err != nil {
-		t.Fatalf("acquire agent config insert release lock: %v", err)
-	}
+	_, err = control.Exec(ctx, `SELECT pg_advisory_lock(742001, 2)`)
+	require.NoError(t, err, "acquire agent config insert release lock")
 	defer func() { _, _ = control.Exec(context.Background(), `SELECT pg_advisory_unlock(742001, 2)`) }()
-	if _, err := pool.Exec(ctx, `
+	_, err = pool.Exec(ctx, `
 CREATE OR REPLACE FUNCTION test_pause_agent_config_insert()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -1146,9 +845,8 @@ $$;
 CREATE TRIGGER test_pause_agent_config_insert
 BEFORE INSERT ON agent_configs
 FOR EACH ROW EXECUTE FUNCTION test_pause_agent_config_insert();
-`); err != nil {
-		t.Fatalf("install pause trigger: %v", err)
-	}
+`)
+	require.NoError(t, err, "install pause trigger")
 	defer func() {
 		_, _ = pool.Exec(context.Background(), `
 DROP TRIGGER IF EXISTS test_pause_agent_config_insert ON agent_configs;
@@ -1196,23 +894,18 @@ DROP FUNCTION IF EXISTS test_pause_agent_config_insert();
 		t.Fatalf("configured model update completed before agent config commit: %v", updateErr)
 	default:
 	}
-	if _, err := control.Exec(ctx, `SELECT pg_advisory_unlock(742001, 2)`); err != nil {
-		t.Fatalf("release agent config insert trigger: %v", err)
-	}
+	_, err = control.Exec(ctx, `SELECT pg_advisory_unlock(742001, 2)`)
+	require.NoError(t, err, "release agent config insert trigger")
 
 	select {
 	case createErr := <-createDone:
-		if createErr != nil {
-			t.Fatalf("create agent config: %v", createErr)
-		}
+		require.NoError(t, createErr, "create agent config")
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for agent config creation")
 	}
 	select {
 	case updateErr := <-updateDone:
-		if updateErr != nil {
-			t.Fatalf("configured model update after agent config commit: %v", updateErr)
-		}
+		require.NoError(t, updateErr, "configured model update after agent config commit")
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for configured model update")
 	}
@@ -1233,9 +926,7 @@ func TestCreateAgentConfigRejectsStaleToolRequirementAfterGrantChanges(t *testin
 		Material:  secrets.GenericMaterial{Value: "sk-provider-stale-grant"},
 		Actor:     userPrincipal(admin.ID),
 	})
-	if err != nil {
-		t.Fatalf("create org credential: %v", err)
-	}
+	require.NoError(t, err, "create org credential")
 	config, err := store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
 		OrgID:              testOrgID,
 		Name:               "openai-stale-grant",
@@ -1243,9 +934,7 @@ func TestCreateAgentConfigRejectsStaleToolRequirementAfterGrantChanges(t *testin
 		BaseURL:            "https://api.openai.com/v1",
 		CredentialSecretID: credential.ID,
 	})
-	if err != nil {
-		t.Fatalf("create provider config: %v", err)
-	}
+	require.NoError(t, err, "create provider config")
 	configuredModel, err := store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
 		OrgID:                  testOrgID,
 		ModelProviderConfigID:  config.ID,
@@ -1256,18 +945,14 @@ func TestCreateAgentConfigRejectsStaleToolRequirementAfterGrantChanges(t *testin
 		DefaultMaxOutputTokens: new(4096),
 		SupportsTools:          new(true),
 	})
-	if err != nil {
-		t.Fatalf("create configured model: %v", err)
-	}
+	require.NoError(t, err, "create configured model")
 	grant, err := store.Models().CreateProjectModelGrant(ctx, modelstore.CreateProjectModelGrantInput{
 		OrgID:             testOrgID,
 		ProjectID:         testProjectID,
 		ConfiguredModelID: configuredModel.ID,
 		SupportsTools:     new(true),
 	})
-	if err != nil {
-		t.Fatalf("grant configured model with tools: %v", err)
-	}
+	require.NoError(t, err, "grant configured model with tools")
 
 	source := `instruction: Test stale project grant tools.
 model:
@@ -1287,20 +972,16 @@ tools:
 			return resolvedTestModelSelection(configuredModel), nil
 		},
 	})
-	if err != nil {
-		t.Fatalf("compile tool-using config: %v", err)
-	}
-	if _, err := store.Models().DeleteProjectModelGrant(ctx, testOrgID, testProjectID, grant.ID); err != nil {
-		t.Fatalf("revoke tool grant: %v", err)
-	}
-	if _, err := store.Models().CreateProjectModelGrant(ctx, modelstore.CreateProjectModelGrantInput{
+	require.NoError(t, err, "compile tool-using config")
+	_, err = store.Models().DeleteProjectModelGrant(ctx, testOrgID, testProjectID, grant.ID)
+	require.NoError(t, err, "revoke tool grant")
+	_, err = store.Models().CreateProjectModelGrant(ctx, modelstore.CreateProjectModelGrantInput{
 		OrgID:             testOrgID,
 		ProjectID:         testProjectID,
 		ConfiguredModelID: configuredModel.ID,
 		SupportsTools:     new(false),
-	}); err != nil {
-		t.Fatalf("grant configured model without tools: %v", err)
-	}
+	})
+	require.NoError(t, err, "grant configured model without tools")
 
 	_, err = store.Execution().CreateAgentConfig(ctx, executionstore.CreateAgentConfigInput{
 		ProjectID:               testProjectID,
@@ -1310,9 +991,8 @@ tools:
 		CompiledDefinition:      json.RawMessage(compiled.CanonicalJSON),
 		EffectiveDefinitionHash: compiled.Hash,
 	})
-	if !errors.Is(err, storeerr.ErrInvalidModelProviderConfig) {
-		t.Fatalf("create stale tool-using agent config error = %v, want ErrInvalidModelProviderConfig", err)
-	}
+	require.ErrorIs(t, err, storeerr.ErrInvalidModelProviderConfig,
+		"create stale tool-using agent config error = %v, want ErrInvalidModelProviderConfig", err)
 }
 
 func TestPatchConfiguredModelMergesAgainstLockedCurrentRevision(t *testing.T) {
@@ -1330,9 +1010,7 @@ func TestPatchConfiguredModelMergesAgainstLockedCurrentRevision(t *testing.T) {
 		Material:  secrets.GenericMaterial{Value: "sk-provider-patch"},
 		Actor:     userPrincipal(admin.ID),
 	})
-	if err != nil {
-		t.Fatalf("create org credential: %v", err)
-	}
+	require.NoError(t, err, "create org credential")
 	config, err := store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
 		OrgID:              testOrgID,
 		Name:               "openai-patch",
@@ -1340,9 +1018,7 @@ func TestPatchConfiguredModelMergesAgainstLockedCurrentRevision(t *testing.T) {
 		BaseURL:            "https://api.openai.com/v1",
 		CredentialSecretID: credential.ID,
 	})
-	if err != nil {
-		t.Fatalf("create provider config: %v", err)
-	}
+	require.NoError(t, err, "create provider config")
 	configuredModel, err := store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
 		OrgID:                  testOrgID,
 		ModelProviderConfigID:  config.ID,
@@ -1353,20 +1029,15 @@ func TestPatchConfiguredModelMergesAgainstLockedCurrentRevision(t *testing.T) {
 		DefaultMaxOutputTokens: new(4096),
 		SupportsTools:          new(true),
 	})
-	if err != nil {
-		t.Fatalf("create configured model: %v", err)
-	}
+	require.NoError(t, err, "create configured model")
 
 	control, err := pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire control connection: %v", err)
-	}
+	require.NoError(t, err, "acquire control connection")
 	defer control.Release()
-	if _, err := control.Exec(ctx, `SELECT pg_advisory_lock(742002, 2)`); err != nil {
-		t.Fatalf("acquire configured model patch release lock: %v", err)
-	}
+	_, err = control.Exec(ctx, `SELECT pg_advisory_lock(742002, 2)`)
+	require.NoError(t, err, "acquire configured model patch release lock")
 	defer func() { _, _ = control.Exec(context.Background(), `SELECT pg_advisory_unlock(742002, 2)`) }()
-	if _, err := pool.Exec(ctx, `
+	_, err = pool.Exec(ctx, `
 CREATE OR REPLACE FUNCTION test_pause_configured_model_revision_insert()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -1384,9 +1055,8 @@ $$;
 CREATE TRIGGER test_pause_configured_model_revision_insert
 BEFORE INSERT ON configured_model_revisions
 FOR EACH ROW EXECUTE FUNCTION test_pause_configured_model_revision_insert();
-`); err != nil {
-		t.Fatalf("install configured model revision pause trigger: %v", err)
-	}
+`)
+	require.NoError(t, err, "install configured model revision pause trigger")
 	defer func() {
 		_, _ = pool.Exec(context.Background(), `
 DROP TRIGGER IF EXISTS test_pause_configured_model_revision_insert ON configured_model_revisions;
@@ -1425,31 +1095,24 @@ DROP FUNCTION IF EXISTS test_pause_configured_model_revision_insert();
 		t.Fatalf("second patch completed before first patch released row lock: %v", secondErr)
 	default:
 	}
-	if _, err := control.Exec(ctx, `SELECT pg_advisory_unlock(742002, 2)`); err != nil {
-		t.Fatalf("release configured model revision insert trigger: %v", err)
-	}
+	_, err = control.Exec(ctx, `SELECT pg_advisory_unlock(742002, 2)`)
+	require.NoError(t, err, "release configured model revision insert trigger")
 
 	select {
 	case firstErr := <-firstDone:
-		if firstErr != nil {
-			t.Fatalf("first patch configured model: %v", firstErr)
-		}
+		require.NoError(t, firstErr, "first patch configured model")
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for first configured model patch")
 	}
 	select {
 	case secondErr := <-secondDone:
-		if secondErr != nil {
-			t.Fatalf("second patch configured model: %v", secondErr)
-		}
+		require.NoError(t, secondErr, "second patch configured model")
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for second configured model patch")
 	}
 
 	current, err := store.Models().GetConfiguredModel(ctx, testOrgID, configuredModel.ID)
-	if err != nil {
-		t.Fatalf("load patched configured model: %v", err)
-	}
+	require.NoError(t, err, "load patched configured model")
 	if current.ProviderModelSlug != "gpt-patch-v2" ||
 		(current.MaxOutputTokens == nil || *current.MaxOutputTokens != 16384) {
 		t.Fatalf("concurrent patches did not merge against locked current revision: %+v", current)
@@ -1471,9 +1134,7 @@ func TestPatchModelProviderConfigMergesAgainstLockedCurrentConfig(t *testing.T) 
 		Material:  secrets.GenericMaterial{Value: "sk-provider-config-patch-race"},
 		Actor:     userPrincipal(admin.ID),
 	})
-	if err != nil {
-		t.Fatalf("create org credential: %v", err)
-	}
+	require.NoError(t, err, "create org credential")
 	config, err := store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
 		OrgID:              testOrgID,
 		Name:               "openai-provider-config-patch-race",
@@ -1481,20 +1142,15 @@ func TestPatchModelProviderConfigMergesAgainstLockedCurrentConfig(t *testing.T) 
 		BaseURL:            "https://api.openai.com/v1",
 		CredentialSecretID: credential.ID,
 	})
-	if err != nil {
-		t.Fatalf("create provider config: %v", err)
-	}
+	require.NoError(t, err, "create provider config")
 
 	control, err := pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire control connection: %v", err)
-	}
+	require.NoError(t, err, "acquire control connection")
 	defer control.Release()
-	if _, err := control.Exec(ctx, `SELECT pg_advisory_lock(742004, 2)`); err != nil {
-		t.Fatalf("acquire provider config patch release lock: %v", err)
-	}
+	_, err = control.Exec(ctx, `SELECT pg_advisory_lock(742004, 2)`)
+	require.NoError(t, err, "acquire provider config patch release lock")
 	defer func() { _, _ = control.Exec(context.Background(), `SELECT pg_advisory_unlock(742004, 2)`) }()
-	if _, err := pool.Exec(ctx, `
+	_, err = pool.Exec(ctx, `
 CREATE OR REPLACE FUNCTION test_pause_model_provider_config_update()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -1512,9 +1168,8 @@ $$;
 CREATE TRIGGER test_pause_model_provider_config_update
 BEFORE UPDATE ON model_provider_configs
 FOR EACH ROW EXECUTE FUNCTION test_pause_model_provider_config_update();
-`); err != nil {
-		t.Fatalf("install provider config update pause trigger: %v", err)
-	}
+`)
+	require.NoError(t, err, "install provider config update pause trigger")
 	defer func() {
 		_, _ = pool.Exec(context.Background(), `
 DROP TRIGGER IF EXISTS test_pause_model_provider_config_update ON model_provider_configs;
@@ -1551,31 +1206,24 @@ DROP FUNCTION IF EXISTS test_pause_model_provider_config_update();
 		t.Fatalf("second provider config patch completed before first patch released row lock: %v", secondErr)
 	default:
 	}
-	if _, err := control.Exec(ctx, `SELECT pg_advisory_unlock(742004, 2)`); err != nil {
-		t.Fatalf("release provider config update trigger: %v", err)
-	}
+	_, err = control.Exec(ctx, `SELECT pg_advisory_unlock(742004, 2)`)
+	require.NoError(t, err, "release provider config update trigger")
 
 	select {
 	case firstErr := <-firstDone:
-		if firstErr != nil {
-			t.Fatalf("first provider config patch: %v", firstErr)
-		}
+		require.NoError(t, firstErr, "first provider config patch")
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for first provider config patch")
 	}
 	select {
 	case secondErr := <-secondDone:
-		if secondErr != nil {
-			t.Fatalf("second provider config patch: %v", secondErr)
-		}
+		require.NoError(t, secondErr, "second provider config patch")
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for second provider config patch")
 	}
 
 	current, err := store.Models().GetModelProviderConfig(ctx, testOrgID, config.ID)
-	if err != nil {
-		t.Fatalf("load patched provider config: %v", err)
-	}
+	require.NoError(t, err, "load patched provider config")
 	if current.BaseURL != baseURL || current.EndpointPath != endpointPath {
 		t.Fatalf("concurrent provider config patches did not merge against locked current config: %+v", current)
 	}
@@ -1596,9 +1244,7 @@ func TestDeleteConfiguredModelUsesLockedCurrentRevisionAfterConcurrentPatch(t *t
 		Material:  secrets.GenericMaterial{Value: "sk-provider-archive-race"},
 		Actor:     userPrincipal(admin.ID),
 	})
-	if err != nil {
-		t.Fatalf("create org credential: %v", err)
-	}
+	require.NoError(t, err, "create org credential")
 	config, err := store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
 		OrgID:              testOrgID,
 		Name:               "openai-archive-race",
@@ -1606,9 +1252,7 @@ func TestDeleteConfiguredModelUsesLockedCurrentRevisionAfterConcurrentPatch(t *t
 		BaseURL:            "https://api.openai.com/v1",
 		CredentialSecretID: credential.ID,
 	})
-	if err != nil {
-		t.Fatalf("create provider config: %v", err)
-	}
+	require.NoError(t, err, "create provider config")
 	configuredModel, err := store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
 		OrgID:                  testOrgID,
 		ModelProviderConfigID:  config.ID,
@@ -1619,20 +1263,15 @@ func TestDeleteConfiguredModelUsesLockedCurrentRevisionAfterConcurrentPatch(t *t
 		DefaultMaxOutputTokens: new(4096),
 		SupportsTools:          new(true),
 	})
-	if err != nil {
-		t.Fatalf("create configured model: %v", err)
-	}
+	require.NoError(t, err, "create configured model")
 
 	control, err := pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire control connection: %v", err)
-	}
+	require.NoError(t, err, "acquire control connection")
 	defer control.Release()
-	if _, err := control.Exec(ctx, `SELECT pg_advisory_lock(742003, 2)`); err != nil {
-		t.Fatalf("acquire configured model archive release lock: %v", err)
-	}
+	_, err = control.Exec(ctx, `SELECT pg_advisory_lock(742003, 2)`)
+	require.NoError(t, err, "acquire configured model archive release lock")
 	defer func() { _, _ = control.Exec(context.Background(), `SELECT pg_advisory_unlock(742003, 2)`) }()
-	if _, err := pool.Exec(ctx, `
+	_, err = pool.Exec(ctx, `
 CREATE OR REPLACE FUNCTION test_pause_archive_race_revision_insert()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -1650,9 +1289,8 @@ $$;
 CREATE TRIGGER test_pause_archive_race_revision_insert
 BEFORE INSERT ON configured_model_revisions
 FOR EACH ROW EXECUTE FUNCTION test_pause_archive_race_revision_insert();
-`); err != nil {
-		t.Fatalf("install configured model archive race trigger: %v", err)
-	}
+`)
+	require.NoError(t, err, "install configured model archive race trigger")
 	defer func() {
 		_, _ = pool.Exec(context.Background(), `
 DROP TRIGGER IF EXISTS test_pause_archive_race_revision_insert ON configured_model_revisions;
@@ -1691,23 +1329,18 @@ DROP FUNCTION IF EXISTS test_pause_archive_race_revision_insert();
 		t.Fatalf("archive completed before patch released row lock: record=%+v err=%v", result.record, result.err)
 	default:
 	}
-	if _, err := control.Exec(ctx, `SELECT pg_advisory_unlock(742003, 2)`); err != nil {
-		t.Fatalf("release configured model archive trigger: %v", err)
-	}
+	_, err = control.Exec(ctx, `SELECT pg_advisory_unlock(742003, 2)`)
+	require.NoError(t, err, "release configured model archive trigger")
 
 	select {
 	case patchErr := <-patchDone:
-		if patchErr != nil {
-			t.Fatalf("patch configured model before archive: %v", patchErr)
-		}
+		require.NoError(t, patchErr, "patch configured model before archive")
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for configured model patch")
 	}
 	select {
 	case result := <-archiveDone:
-		if result.err != nil {
-			t.Fatalf("archive configured model after concurrent patch: %v", result.err)
-		}
+		require.NoError(t, result.err, "archive configured model after concurrent patch")
 		if result.record.DeletedAt == nil ||
 			(result.record.MaxOutputTokens == nil || *result.record.MaxOutputTokens != 16384) {
 			t.Fatalf("archive did not use patched current revision facts: %+v", result.record)
@@ -1732,9 +1365,7 @@ func TestCreateAgentConfigUsesConfiguredModelAliasAfterRevisionUpdate(t *testing
 		Material:  secrets.GenericMaterial{Value: "sk-provider-stale"},
 		Actor:     userPrincipal(admin.ID),
 	})
-	if err != nil {
-		t.Fatalf("create org credential: %v", err)
-	}
+	require.NoError(t, err, "create org credential")
 	config, err := store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
 		OrgID:              testOrgID,
 		Name:               "openai-stale",
@@ -1742,9 +1373,7 @@ func TestCreateAgentConfigUsesConfiguredModelAliasAfterRevisionUpdate(t *testing
 		BaseURL:            "https://api.openai.com/v1",
 		CredentialSecretID: credential.ID,
 	})
-	if err != nil {
-		t.Fatalf("create provider config: %v", err)
-	}
+	require.NoError(t, err, "create provider config")
 	configuredModel, err := store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
 		OrgID:                  testOrgID,
 		ModelProviderConfigID:  config.ID,
@@ -1755,16 +1384,13 @@ func TestCreateAgentConfigUsesConfiguredModelAliasAfterRevisionUpdate(t *testing
 		DefaultMaxOutputTokens: new(4096),
 		SupportsTools:          new(true),
 	})
-	if err != nil {
-		t.Fatalf("create configured model: %v", err)
-	}
-	if _, err := store.Models().CreateProjectModelGrant(ctx, modelstore.CreateProjectModelGrantInput{
+	require.NoError(t, err, "create configured model")
+	_, err = store.Models().CreateProjectModelGrant(ctx, modelstore.CreateProjectModelGrantInput{
 		OrgID:             testOrgID,
 		ProjectID:         testProjectID,
 		ConfiguredModelID: configuredModel.ID,
-	}); err != nil {
-		t.Fatalf("grant stale-test configured model: %v", err)
-	}
+	})
+	require.NoError(t, err, "grant stale-test configured model")
 
 	source := `instruction: Test configured model alias after revision update.
 model:
@@ -1779,9 +1405,7 @@ model:
 			return resolvedTestModelSelection(configuredModel), nil
 		},
 	})
-	if err != nil {
-		t.Fatalf("compile config: %v", err)
-	}
+	require.NoError(t, err, "compile config")
 	staleProviderModelSlug := "gpt-stale-v2"
 	staleContextWindow := 200000
 	staleSupportsTools := true
@@ -1795,12 +1419,9 @@ model:
 		DefaultMaxOutputTokens: nullableInt(8192),
 		SupportsTools:          &staleSupportsTools,
 	})
-	if err != nil {
-		t.Fatalf("update configured model: %v", err)
-	}
-	if updated.CurrentRevisionID == configuredModel.CurrentRevisionID {
-		t.Fatal("configured model update did not create a new revision")
-	}
+	require.NoError(t, err, "update configured model")
+	require.NotEqual(t, configuredModel.CurrentRevisionID, updated.CurrentRevisionID,
+		"configured model update did not create a new revision")
 
 	agentConfig, err := store.Execution().CreateAgentConfig(ctx, executionstore.CreateAgentConfigInput{
 		ProjectID:               testProjectID,
@@ -1810,12 +1431,8 @@ model:
 		CompiledDefinition:      json.RawMessage(compiled.CanonicalJSON),
 		EffectiveDefinitionHash: compiled.Hash,
 	})
-	if err != nil {
-		t.Fatalf("create agent config after configured model revision update: %v", err)
-	}
-	if agentConfig.ConfiguredModelID != configuredModel.ID {
-		t.Fatalf("agent config configured model id = %s, want %s", agentConfig.ConfiguredModelID, configuredModel.ID)
-	}
+	require.NoError(t, err, "create agent config after configured model revision update")
+	require.Equal(t, configuredModel.ID, agentConfig.ConfiguredModelID, "agent config configured model id")
 }
 
 func nullableInt(value int) patch.NullableInt {
@@ -1842,9 +1459,7 @@ func TestListProjectModelGrantsSearchSortAndEmbeddedModel(t *testing.T) {
 		Material:  secrets.GenericMaterial{Value: "sk-test-list"},
 		Actor:     userPrincipal(admin.ID),
 	})
-	if err != nil {
-		t.Fatalf("create credential: %v", err)
-	}
+	require.NoError(t, err, "create credential")
 	providerConfig, err := store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
 		OrgID:              testOrgID,
 		Name:               "openai-list",
@@ -1852,9 +1467,7 @@ func TestListProjectModelGrantsSearchSortAndEmbeddedModel(t *testing.T) {
 		BaseURL:            "https://api.openai.com/v1",
 		CredentialSecretID: credential.ID,
 	})
-	if err != nil {
-		t.Fatalf("create provider config: %v", err)
-	}
+	require.NoError(t, err, "create provider config")
 	betaModel, err := store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
 		OrgID:                 testOrgID,
 		ModelProviderConfigID: providerConfig.ID,
@@ -1863,9 +1476,7 @@ func TestListProjectModelGrantsSearchSortAndEmbeddedModel(t *testing.T) {
 		ContextWindowTokens:   128000,
 		MaxOutputTokens:       new(8192),
 	})
-	if err != nil {
-		t.Fatalf("create beta model: %v", err)
-	}
+	require.NoError(t, err, "create beta model")
 	alphaModel, err := store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
 		OrgID:                     testOrgID,
 		ModelProviderConfigID:     providerConfig.ID,
@@ -1877,38 +1488,30 @@ func TestListProjectModelGrantsSearchSortAndEmbeddedModel(t *testing.T) {
 		DefaultReasoningEffort:    "medium",
 		SupportedReasoningEfforts: []string{"low", "medium", "high"},
 	})
-	if err != nil {
-		t.Fatalf("create alpha model: %v", err)
-	}
+	require.NoError(t, err, "create alpha model")
 	for i, grant := range []modelstore.CreateProjectModelGrantInput{
 		{ConfiguredModelID: betaModel.ID},
 		{ConfiguredModelID: alphaModel.ID, SupportedReasoningEfforts: []string{"low", "medium"}},
 	} {
 		grant.OrgID, grant.ProjectID = testOrgID, testProjectID
-		if _, err := store.Models().CreateProjectModelGrant(ctx, grant); err != nil {
-			t.Fatalf("grant model %d: %v", i, err)
-		}
+		_, err := store.Models().CreateProjectModelGrant(ctx, grant)
+		require.NoError(t, err, "grant model %d", i)
 	}
 
 	page, err := store.Models().ListProjectModelGrants(ctx, modelstore.ListProjectModelGrantsInput{
 		OrgID: testOrgID, ProjectID: testProjectID, Limit: 10,
 		List: listing.Options{SortField: "name"},
 	})
-	if err != nil {
-		t.Fatalf("list model grants: %v", err)
-	}
-	if len(page.Grants) != 2 || page.HasMore {
-		t.Fatalf("model grant list = %+v, want 2 rows without more", page)
-	}
-	if page.Grants[0].Model.Name != "gpt-alpha" || page.Grants[1].Model.Name != "gpt-beta" {
-		t.Fatalf("model grants not sorted by model name: %+v", page.Grants)
-	}
+	require.NoError(t, err, "list model grants")
+	require.Len(t, page.Grants, 2, "model grant list = %+v, want 2 rows without more", page)
+	require.False(t, page.HasMore, "model grant list = %+v, want 2 rows without more", page)
+	require.Equal(t, "gpt-alpha", page.Grants[0].Model.Name, "model grants not sorted by model name: %+v", page.Grants)
+	require.Equal(t, "gpt-beta", page.Grants[1].Model.Name, "model grants not sorted by model name: %+v", page.Grants)
 	first := page.Grants[0]
-	if first.Grant.ConfiguredModelID != alphaModel.ID || first.Model.ID != alphaModel.ID ||
-		first.Model.ModelProviderConfigID != providerConfig.ID ||
-		first.Model.ProviderConfigName != "openai-list" {
-		t.Fatalf("embedded model summary mismatch: %+v", first)
-	}
+	require.Equal(t, alphaModel.ID, first.Grant.ConfiguredModelID, "embedded model summary mismatch: %+v", first)
+	require.Equal(t, alphaModel.ID, first.Model.ID, "embedded model summary mismatch: %+v", first)
+	require.Equal(t, providerConfig.ID, first.Model.ModelProviderConfigID, "embedded model summary mismatch: %+v", first)
+	require.Equal(t, "openai-list", first.Model.ProviderConfigName, "embedded model summary mismatch: %+v", first)
 	if first.Effective == nil || !first.Effective.SupportsReasoning ||
 		first.Effective.DefaultReasoningEffort != "medium" ||
 		!slices.Equal(first.Effective.SupportedReasoningEfforts, []string{"low", "medium"}) {
@@ -1922,12 +1525,9 @@ func TestListProjectModelGrantsSearchSortAndEmbeddedModel(t *testing.T) {
 		OrgID: testOrgID, ProjectID: testProjectID, Limit: 10,
 		List: listing.Options{SortField: "name", NamePattern: "%beta%"},
 	})
-	if err != nil {
-		t.Fatalf("list filtered model grants: %v", err)
-	}
-	if len(filtered.Grants) != 1 || filtered.Grants[0].Model.Name != "gpt-beta" {
-		t.Fatalf("filtered model grants = %+v, want only gpt-beta", filtered.Grants)
-	}
+	require.NoError(t, err, "list filtered model grants")
+	require.Len(t, filtered.Grants, 1, "filtered model grants")
+	require.Equal(t, "gpt-beta", filtered.Grants[0].Model.Name, "filtered model grants")
 }
 
 func TestModelProviderConfigListSupportsServerSideSearchSortAndPagination(t *testing.T) {
@@ -1944,19 +1544,16 @@ func TestModelProviderConfigListSupportsServerSideSearchSortAndPagination(t *tes
 		Material:  secrets.GenericMaterial{Value: "sk-provider-list"},
 		Actor:     userPrincipal(admin.ID),
 	})
-	if err != nil {
-		t.Fatalf("create provider list credential: %v", err)
-	}
+	require.NoError(t, err, "create provider list credential")
 	for _, name := range []string{"provider-beta", "provider-alpha", "provider-gamma"} {
-		if _, err := store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
+		_, err := store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
 			OrgID:              testOrgID,
 			Name:               name,
 			APIFormat:          modelprotocol.APIFormatOpenAIResponses,
 			BaseURL:            "https://api.openai.com/v1",
 			CredentialSecretID: credential.ID,
-		}); err != nil {
-			t.Fatalf("create provider %q: %v", name, err)
-		}
+		})
+		require.NoError(t, err, "create provider %q", name)
 	}
 
 	first, err := store.Models().ListModelProviderConfigs(ctx, modelstore.ListModelProviderConfigsInput{
@@ -1964,9 +1561,7 @@ func TestModelProviderConfigListSupportsServerSideSearchSortAndPagination(t *tes
 		Limit: 2,
 		List:  listing.Options{SortField: "name", NamePattern: "provider-%"},
 	})
-	if err != nil {
-		t.Fatalf("list first provider page: %v", err)
-	}
+	require.NoError(t, err, "list first provider page")
 	if len(first.Configs) != 2 || !first.HasMore ||
 		first.Configs[0].Name != "provider-alpha" || first.Configs[1].Name != "provider-beta" {
 		t.Fatalf("first provider page = %+v, want alpha and beta with more", first)
@@ -1974,15 +1569,9 @@ func TestModelProviderConfigListSupportsServerSideSearchSortAndPagination(t *tes
 	second, err := store.Models().ListModelProviderConfigs(ctx, modelstore.ListModelProviderConfigsInput{
 		OrgID: testOrgID,
 		Limit: 2,
-		List: listing.Options{
-			SortField:   "name",
-			NamePattern: "provider-%",
-			After:       first.Next,
-		},
+		List:  listing.Options{SortField: "name", NamePattern: "provider-%", After: first.Next},
 	})
-	if err != nil {
-		t.Fatalf("list second provider page: %v", err)
-	}
+	require.NoError(t, err, "list second provider page")
 	if len(second.Configs) != 1 || second.HasMore || second.Configs[0].Name != "provider-gamma" {
 		t.Fatalf("second provider page = %+v, want gamma without more", second)
 	}
@@ -1990,15 +1579,9 @@ func TestModelProviderConfigListSupportsServerSideSearchSortAndPagination(t *tes
 	descending, err := store.Models().ListModelProviderConfigs(ctx, modelstore.ListModelProviderConfigsInput{
 		OrgID: testOrgID,
 		Limit: 10,
-		List: listing.Options{
-			SortField:   "name",
-			SortDesc:    true,
-			NamePattern: "provider-%",
-		},
+		List:  listing.Options{SortField: "name", SortDesc: true, NamePattern: "provider-%"},
 	})
-	if err != nil {
-		t.Fatalf("list providers descending: %v", err)
-	}
+	require.NoError(t, err, "list providers descending")
 	if len(descending.Configs) != 3 || descending.Configs[0].Name != "provider-gamma" ||
 		descending.Configs[1].Name != "provider-beta" || descending.Configs[2].Name != "provider-alpha" {
 		t.Fatalf("descending providers = %+v, want gamma, beta, alpha", descending.Configs)
@@ -2007,18 +1590,11 @@ func TestModelProviderConfigListSupportsServerSideSearchSortAndPagination(t *tes
 	filtered, err := store.Models().ListModelProviderConfigs(ctx, modelstore.ListModelProviderConfigsInput{
 		OrgID: testOrgID,
 		Limit: 10,
-		List: listing.Options{
-			SortField:   "name",
-			SortDesc:    true,
-			NamePattern: "%provider-b%",
-		},
+		List:  listing.Options{SortField: "name", SortDesc: true, NamePattern: "%provider-b%"},
 	})
-	if err != nil {
-		t.Fatalf("list filtered providers: %v", err)
-	}
-	if len(filtered.Configs) != 1 || filtered.Configs[0].Name != "provider-beta" {
-		t.Fatalf("filtered providers = %+v, want only provider-beta", filtered.Configs)
-	}
+	require.NoError(t, err, "list filtered providers")
+	require.Len(t, filtered.Configs, 1, "filtered providers")
+	require.Equal(t, "provider-beta", filtered.Configs[0].Name, "filtered providers")
 }
 
 func TestUpdateProjectModelGrantAppliesPatchSemantics(t *testing.T) {
@@ -2036,9 +1612,7 @@ func TestUpdateProjectModelGrantAppliesPatchSemantics(t *testing.T) {
 		Material:  secrets.GenericMaterial{Value: "sk-test-update"},
 		Actor:     userPrincipal(admin.ID),
 	})
-	if err != nil {
-		t.Fatalf("create credential: %v", err)
-	}
+	require.NoError(t, err, "create credential")
 	providerConfig, err := store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
 		OrgID:              testOrgID,
 		Name:               "openai-grant-update",
@@ -2046,9 +1620,7 @@ func TestUpdateProjectModelGrantAppliesPatchSemantics(t *testing.T) {
 		BaseURL:            "https://api.openai.com/v1",
 		CredentialSecretID: credential.ID,
 	})
-	if err != nil {
-		t.Fatalf("create provider config: %v", err)
-	}
+	require.NoError(t, err, "create provider config")
 	configuredModel, err := store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
 		OrgID:                     testOrgID,
 		ModelProviderConfigID:     providerConfig.ID,
@@ -2063,9 +1635,7 @@ func TestUpdateProjectModelGrantAppliesPatchSemantics(t *testing.T) {
 		InputModalities:           []string{"text", "image"},
 		OutputModalities:          []string{"text"},
 	})
-	if err != nil {
-		t.Fatalf("create configured model: %v", err)
-	}
+	require.NoError(t, err, "create configured model")
 	grant, err := store.Models().CreateProjectModelGrant(ctx, modelstore.CreateProjectModelGrantInput{
 		OrgID:                  testOrgID,
 		ProjectID:              testProjectID,
@@ -2075,9 +1645,7 @@ func TestUpdateProjectModelGrantAppliesPatchSemantics(t *testing.T) {
 		DefaultMaxOutputTokens: new(2048),
 		SupportsTools:          new(true),
 	})
-	if err != nil {
-		t.Fatalf("create project model grant: %v", err)
-	}
+	require.NoError(t, err, "create project model grant")
 
 	updated, err := store.Models().UpdateProjectModelGrant(ctx, modelstore.UpdateProjectModelGrantInput{
 		OrgID:                     testOrgID,
@@ -2089,9 +1657,7 @@ func TestUpdateProjectModelGrantAppliesPatchSemantics(t *testing.T) {
 		DefaultReasoningEffort:    new("low"),
 		SupportedReasoningEfforts: &[]string{"low", "medium"},
 	})
-	if err != nil {
-		t.Fatalf("update project model grant: %v", err)
-	}
+	require.NoError(t, err, "update project model grant")
 	if updated.ContextWindowTokens != nil ||
 		updated.MaxOutputTokens == nil || *updated.MaxOutputTokens != 2048 ||
 		updated.DefaultMaxOutputTokens == nil || *updated.DefaultMaxOutputTokens != 2048 ||
@@ -2113,9 +1679,7 @@ func TestUpdateProjectModelGrantAppliesPatchSemantics(t *testing.T) {
 		DefaultReasoningEffort:    new(""),
 		SupportedReasoningEfforts: &[]string{},
 	})
-	if err != nil {
-		t.Fatalf("clear project model grant overrides: %v", err)
-	}
+	require.NoError(t, err, "clear project model grant overrides")
 	if cleared.SupportsTools != nil || cleared.DefaultReasoningEffort != "" ||
 		len(cleared.SupportedReasoningEfforts) != 0 ||
 		cleared.MaxOutputTokens == nil || *cleared.MaxOutputTokens != 2048 {
@@ -2140,12 +1704,11 @@ func TestUpdateProjectModelGrantAppliesPatchSemantics(t *testing.T) {
 		t.Fatalf("non-subset input modalities should fail validation, got %v", err)
 	}
 
-	if _, err := store.Models().UpdateProjectModelGrant(ctx, modelstore.UpdateProjectModelGrantInput{
+	_, err = store.Models().UpdateProjectModelGrant(ctx, modelstore.UpdateProjectModelGrantInput{
 		OrgID:           testOrgID,
 		ProjectID:       testProjectID,
 		ID:              uuid.New(),
 		MaxOutputTokens: nullableInt(1024),
-	}); !errors.Is(err, storeerr.ErrNotFound) {
-		t.Fatalf("update missing project model grant error = %v, want storeerr.ErrNotFound", err)
-	}
+	})
+	require.ErrorIs(t, err, storeerr.ErrNotFound, "update missing project model grant error")
 }

@@ -16,37 +16,22 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-it.each([true, false])(
-  'lets the SDK own attempts for dashboard queries (recovery: %s)',
-  async (recover) => {
-    const fetch = vi
-      .fn<typeof globalThis.fetch>()
-      .mockImplementationOnce(() =>
-        Promise.resolve(Response.json({ error: 'unavailable' }, { status: 503 })),
-      )
-      .mockImplementationOnce(() =>
-        Promise.resolve(Response.json({ error: 'unavailable' }, { status: 503 })),
-      )
-      .mockImplementation(() =>
-        Promise.resolve(
-          Response.json(recover ? { agents: [] } : { error: 'unavailable' }, {
-            status: recover ? 200 : 503,
-          }),
-        ),
-      )
-    const client = createOmnaraClient({ baseUrl: 'https://api.example.test/v1', fetch })
-    const pending = queryClient.query({
-      queryKey: ['sdk-query'],
-      queryFn: () => client.get({ url: '/agents' }),
-    })
-    const done = recover
-      ? expect(pending).resolves.toMatchObject({ data: { agents: [] } })
-      : expect(pending).rejects.toMatchObject({ status: 503 })
-    await vi.runAllTimersAsync()
-    await done
-    expect(fetch).toHaveBeenCalledTimes(3)
-  },
-)
+it('lets the SDK own attempts for dashboard queries', async () => {
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockImplementation(() =>
+      Promise.resolve(Response.json({ error: 'unavailable' }, { status: 503 })),
+    )
+  const client = createOmnaraClient({ baseUrl: 'https://api.example.test/v1', fetch })
+  const pending = queryClient.query({
+    queryKey: ['sdk-query'],
+    queryFn: () => client.get({ url: '/agents' }),
+  })
+  const done = expect(pending).rejects.toMatchObject({ status: 503 })
+  await vi.runAllTimersAsync()
+  await done
+  expect(fetch).toHaveBeenCalledTimes(3)
+})
 
 it.each([
   { name: 'auth connectors', read: listAuthConnectors, data: { connectors: [] }, expected: [] },

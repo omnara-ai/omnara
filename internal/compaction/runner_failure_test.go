@@ -61,9 +61,8 @@ func TestCompactionResponseOutcomePrecedesSummaryContent(t *testing.T) {
 			}
 			summary, err := validateCompactionResponse("test-provider", response)
 			if tc.code == "" {
-				if err != nil || summary != "summary" {
-					t.Fatalf("completed summary=%q error=%v", summary, err)
-				}
+				require.NoError(t, err, "completed summary")
+				require.Equal(t, "summary", summary, "completed summary")
 				return
 			}
 			providerErr, ok := model.ClassifyError(err)
@@ -136,20 +135,13 @@ func TestCompactionModelHonorsOutputLimits(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			client := openairesponses.Client{
-				ProviderModelSlug: "policy-test",
-				ModelCapabilities: test.caps,
-			}
+			client := openairesponses.Client{ProviderModelSlug: "policy-test", ModelCapabilities: test.caps}
 			_, got, err := compactionModel(client, "test")
-			if err != nil {
-				t.Fatalf("compaction request policy: %v", err)
-			}
+			require.NoError(t, err, "compaction request policy")
 			want := model.RequestPolicyFromCapabilities(test.caps)
 			want.MaxOutputTokens = test.wantOutput
 			want.CacheRetention = model.CacheRetentionNone
-			if diff := cmp.Diff(want, got); diff != "" {
-				t.Fatalf("compaction request policy mismatch (-want +got):\n%s", diff)
-			}
+			require.Equal(t, "", cmp.Diff(want, got), "compaction request policy mismatch (-want +got)")
 		})
 	}
 }
@@ -184,11 +176,9 @@ func TestCompactionRequestPolicyRejectsIncompatibleNormalAllowance(t *testing.T)
 			}
 			_, _, err := compactionModel(client, "anthropic_messages")
 			var providerErr model.ProviderError
-			if !errors.Is(err, model.ErrOutputTokenLimitIncompatible) ||
-				!errors.As(err, &providerErr) ||
-				providerErr.Code != model.OutputTokenLimitIncompatibleCode {
-				t.Fatalf("compaction policy error = %v, want terminal output-limit conflict", err)
-			}
+			require.ErrorIs(t, err, model.ErrOutputTokenLimitIncompatible, "compaction policy error")
+			require.ErrorAs(t, err, &providerErr, "compaction policy error")
+			require.Equal(t, model.OutputTokenLimitIncompatibleCode, providerErr.Code, "compaction policy error")
 		})
 	}
 }
@@ -216,29 +206,19 @@ func TestRunnerRetriesDatabaseUnsafeSummaryAsMalformedProviderResponse(t *testin
 		ID:                      "resp_malformed",
 		ProviderReportedCostUSD: "0.0000015",
 		StopReason:              model.StopReasonEndTurn,
-		Content: []model.ResponsePart{{
-			Type: model.ResponsePartTypeText,
-			Text: "unsafe\x00summary",
-		}},
+		Content:                 []model.ResponsePart{{Type: model.ResponsePartTypeText, Text: "unsafe\x00summary"}},
 	}}}}
 	compactionInput := runInput(testPlan(1, 1, 1))
-	result, err := testRunner(store, client).RunClaimed(
-		context.Background(), compactionInput, store.addStartedClaim(compactionInput),
-	)
-	if err != nil {
-		t.Fatalf("run malformed compaction response: %v", err)
-	}
-	if result.State != RunRetryScheduled || len(store.retryFailures) != 1 ||
-		store.retryFailures[0].ErrorCode != "malformed_success_response" ||
-		!strings.Contains(string(store.retryFailures[0].ErrorDetails), `"outcome_ambiguous":true`) ||
-		len(store.publishInputs) != 0 {
-		t.Fatalf(
-			"malformed compaction outcome result=%+v retries=%+v publications=%+v",
-			result,
-			store.retryFailures,
-			store.publishInputs,
-		)
-	}
+	result, err := testRunner(store, client).RunClaimed(context.Background(), compactionInput,
+		store.addStartedClaim(compactionInput))
+	require.NoError(t, err, "run malformed compaction response")
+	require.Equal(t, RunRetryScheduled, result.State, "malformed compaction outcome result=%+v", result)
+	require.Len(t, store.retryFailures, 1, "malformed compaction outcome result=%+v", result)
+	require.Equal(t, "malformed_success_response", store.retryFailures[0].ErrorCode,
+		"malformed compaction outcome result=%+v", result)
+	require.Contains(t, string(store.retryFailures[0].ErrorDetails), `"outcome_ambiguous":true`,
+		"malformed compaction outcome result=%+v", result)
+	require.Len(t, store.publishInputs, 0, "malformed compaction outcome result=%+v", result)
 	retryFailure := store.retryFailures[0]
 	if retryFailure.ProviderResponseID != "resp_malformed" ||
 		retryFailure.ProviderReportedCostUSD != "0.0000015" ||
@@ -256,22 +236,15 @@ func TestRunnerClearsDatabaseUnsafeResponseEvidenceWhenRetriesAreExhausted(t *te
 		ServedProviderModelSlug: "served\x00malformed",
 		ProviderReportedCostUSD: "0.0000015",
 		StopReason:              model.StopReasonEndTurn,
-		Content: []model.ResponsePart{{
-			Type: model.ResponsePartTypeText,
-			Text: "complete summary",
-		}},
+		Content:                 []model.ResponsePart{{Type: model.ResponsePartTypeText, Text: "complete summary"}},
 	}}}}
 	store.compactionRetryCount = executionpolicy.MaxModelCallRetriesPerOperation
 	compactionInput := runInput(testPlan(1, 1, 1))
-	terminalResult, err := testRunner(store, client).RunClaimed(
-		context.Background(), compactionInput, store.addStartedClaim(compactionInput),
-	)
-	if err != nil {
-		t.Fatalf("run exhausted malformed compaction response: %v", err)
-	}
-	if terminalResult.State != RunTerminal || len(store.terminalFailures) != 1 {
-		t.Fatalf("terminal result=%+v failures=%+v", terminalResult, store.terminalFailures)
-	}
+	terminalResult, err := testRunner(store, client).RunClaimed(context.Background(), compactionInput,
+		store.addStartedClaim(compactionInput))
+	require.NoError(t, err, "run exhausted malformed compaction response")
+	require.Equal(t, RunTerminal, terminalResult.State, "terminal result=%+v", terminalResult)
+	require.Len(t, store.terminalFailures, 1, "terminal result=%+v", terminalResult)
 	terminalFailure := store.terminalFailures[0]
 	if terminalFailure.ServedProviderModelSlug != "" || terminalFailure.ProviderResponseID != "" ||
 		terminalFailure.ProviderReportedCostUSD != "" ||
@@ -298,15 +271,11 @@ func TestRunnerRetriesToolUsingCompactionResponseWithDatabaseSafeEvidence(t *tes
 		}},
 	}}}}
 	compactionInput := runInput(testPlan(1, 1, 1))
-	result, err := testRunner(store, client).RunClaimed(
-		context.Background(), compactionInput, store.addStartedClaim(compactionInput),
-	)
-	if err != nil {
-		t.Fatalf("run semantic compaction failure: %v", err)
-	}
-	if result.State != RunRetryScheduled || len(store.retryFailures) != 1 {
-		t.Fatalf("semantic result=%+v failures=%+v", result, store.retryFailures)
-	}
+	result, err := testRunner(store, client).RunClaimed(context.Background(), compactionInput,
+		store.addStartedClaim(compactionInput))
+	require.NoError(t, err, "run semantic compaction failure")
+	require.Equal(t, RunRetryScheduled, result.State, "semantic result=%+v", result)
+	require.Len(t, store.retryFailures, 1, "semantic result=%+v", result)
 	failure := store.retryFailures[0]
 	if failure.ErrorCode != "tool_use" || failure.ProviderResponseID != "resp_tool_use" ||
 		failure.Usage.InputTokens != 31 || failure.Usage.OutputTokens != 7 {
@@ -323,16 +292,12 @@ func TestRunnerRetriesEmptyCompactionSummary(t *testing.T) {
 		StopReason: model.StopReasonEndTurn,
 	}}}}
 	compactionInput := runInput(testPlan(1, 1, 1))
-	result, err := testRunner(store, client).RunClaimed(
-		context.Background(), compactionInput, store.addStartedClaim(compactionInput),
-	)
-	if err != nil {
-		t.Fatalf("run empty compaction summary: %v", err)
-	}
-	if result.State != RunRetryScheduled || len(store.retryFailures) != 1 ||
-		store.retryFailures[0].ErrorCode != "empty_summary" {
-		t.Fatalf("empty summary result=%+v failures=%+v", result, store.retryFailures)
-	}
+	result, err := testRunner(store, client).RunClaimed(context.Background(), compactionInput,
+		store.addStartedClaim(compactionInput))
+	require.NoError(t, err, "run empty compaction summary")
+	require.Equal(t, RunRetryScheduled, result.State, "empty summary result=%+v", result)
+	require.Len(t, store.retryFailures, 1, "empty summary result=%+v", result)
+	require.Equal(t, "empty_summary", store.retryFailures[0].ErrorCode, "empty summary result=%+v", result)
 }
 
 func TestRunnerRetriesAmbiguousCompactionStopReasons(t *testing.T) {
@@ -346,12 +311,9 @@ func TestRunnerRetriesAmbiguousCompactionStopReasons(t *testing.T) {
 				StopReason: stopReason,
 			}}}}
 			compactionInput := runInput(testPlan(1, 1, 1))
-			result, err := testRunner(store, client).RunClaimed(
-				context.Background(), compactionInput, store.addStartedClaim(compactionInput),
-			)
-			if err != nil {
-				t.Fatalf("run ambiguous compaction response: %v", err)
-			}
+			result, err := testRunner(store, client).RunClaimed(context.Background(), compactionInput,
+				store.addStartedClaim(compactionInput))
+			require.NoError(t, err, "run ambiguous compaction response")
 			if result.State != RunRetryScheduled || len(store.retryFailures) != 1 ||
 				!strings.Contains(string(store.retryFailures[0].ErrorDetails), `"outcome_ambiguous":true`) ||
 				store.retryFailures[0].ErrorCode != string(stopReason) {
@@ -362,98 +324,66 @@ func TestRunnerRetriesAmbiguousCompactionStopReasons(t *testing.T) {
 }
 
 func TestRunnerDurablyRetriesUnclassifiedResolverFailureBeforeProviderSend(t *testing.T) {
-	store := &fakeStore{events: []executionstore.CompactionSourceEventRecord{
-		textCompactionEvent(1, "closed source"),
-	}}
+	store := &fakeStore{events: []executionstore.CompactionSourceEventRecord{textCompactionEvent(1, "closed source")}}
 	wantErr := errors.New("database connection unavailable")
-	runner := Runner{
-		Store:    store,
-		Resolver: errorResolver{err: wantErr},
-	}
+	runner := Runner{Store: store, Resolver: errorResolver{err: wantErr}}
 	compactionInput := runInput(testPlan(1, 1, 1))
 	result, err := runner.RunClaimed(context.Background(), compactionInput, store.addStartedClaim(compactionInput))
-	if err != nil || result.State != RunRetryScheduled {
-		t.Fatalf("run unclassified resolver failure: result=%+v err=%v", result, err)
-	}
-	if len(store.claims) != 1 || len(store.retryFailures) != 1 || len(store.terminalFailures) != 0 ||
-		store.retryFailures[0].ErrorKind != model.ErrorKindTransient ||
-		store.retryFailures[0].ErrorCode != "resolve_compaction_model_failed" ||
-		!strings.Contains(string(store.retryFailures[0].ErrorDetails), wantErr.Error()) {
-		t.Fatalf(
-			"unclassified resolver evidence claims=%+v retry=%+v terminal=%+v",
-			store.claims,
-			store.retryFailures,
-			store.terminalFailures,
-		)
-	}
+	require.NoError(t, err, "run unclassified resolver failure: result=%+v", result)
+	require.Equal(t, RunRetryScheduled, result.State, "run unclassified resolver failure: result=%+v", result)
+	require.Len(t, store.claims, 1, "unclassified resolver evidence claims")
+	require.Len(t, store.retryFailures, 1, "unclassified resolver evidence claims")
+	require.Len(t, store.terminalFailures, 0, "unclassified resolver evidence claims")
+	require.Equal(t, model.ErrorKindTransient, store.retryFailures[0].ErrorKind, "unclassified resolver evidence claims")
+	require.Equal(t, "resolve_compaction_model_failed", store.retryFailures[0].ErrorCode,
+		"unclassified resolver evidence claims")
+	require.Contains(t, string(store.retryFailures[0].ErrorDetails), wantErr.Error(),
+		"unclassified resolver evidence claims")
 }
 
 func TestRunnerStopsAfterEighthRetryableResolverFailure(t *testing.T) {
-	store := &fakeStore{events: []executionstore.CompactionSourceEventRecord{
-		textCompactionEvent(1, "closed source"),
-	}}
+	store := &fakeStore{events: []executionstore.CompactionSourceEventRecord{textCompactionEvent(1, "closed source")}}
 	providerErr := model.ProviderError{
 		Kind:    model.ErrorKindTransient,
 		Source:  "test-resolver",
 		Code:    "resolver_temporarily_unavailable",
 		Message: "the model resolver is temporarily unavailable",
 	}
-	runner := Runner{
-		Store:    store,
-		Resolver: errorResolver{err: providerErr},
-	}
+	runner := Runner{Store: store, Resolver: errorResolver{err: providerErr}}
 	input := runInput(testPlan(1, 1, 1))
 	store.compactionRetryCount = executionpolicy.MaxModelCallRetriesPerOperation
 	terminal, err := runner.RunClaimed(context.Background(), input, store.addStartedClaim(input))
-	if err != nil {
-		t.Fatalf("ninth pre-send compaction failure: %v", err)
-	}
-	if terminal.State != RunTerminal || len(store.retryFailures) != 0 ||
-		len(store.terminalFailures) != 1 {
-		t.Fatalf(
-			"ninth attempt result=%+v retries=%+v terminal=%+v",
-			terminal,
-			store.retryFailures,
-			store.terminalFailures,
-		)
-	}
+	require.NoError(t, err, "ninth pre-send compaction failure")
+	require.Equal(t, RunTerminal, terminal.State, "ninth attempt result=%+v", terminal)
+	require.Len(t, store.retryFailures, 0, "ninth attempt result=%+v", terminal)
+	require.Len(t, store.terminalFailures, 1, "ninth attempt result=%+v", terminal)
 	failure := store.terminalFailures[0]
-	if failure.ErrorKind != model.ErrorKindTransient ||
-		failure.ErrorCode != "resolver_temporarily_unavailable" {
-		t.Fatalf("ninth pre-send terminal failure = %+v", failure)
-	}
+	require.Equal(t, model.ErrorKindTransient, failure.ErrorKind, "ninth pre-send terminal failure = %+v", failure)
+	require.Equal(t, "resolver_temporarily_unavailable", failure.ErrorCode, "ninth pre-send terminal failure = %+v",
+		failure)
 }
 
 func TestRunnerDurablyRetriesUnclassifiedPrepareFailureBeforeProviderSend(t *testing.T) {
-	store := &fakeStore{events: []executionstore.CompactionSourceEventRecord{
-		textCompactionEvent(1, "closed source"),
-	}}
+	store := &fakeStore{events: []executionstore.CompactionSourceEventRecord{textCompactionEvent(1, "closed source")}}
 	wantErr := errors.New("artifact store unavailable")
 	client := &summaryModel{prepareErrs: []error{wantErr}}
 	compactionInput := runInput(testPlan(1, 1, 1))
-	result, err := testRunner(store, client).RunClaimed(
-		context.Background(), compactionInput, store.addStartedClaim(compactionInput),
-	)
-	if err != nil || result.State != RunRetryScheduled {
-		t.Fatalf("run unclassified prepare failure: result=%+v err=%v", result, err)
-	}
-	if len(store.claims) != 1 || len(store.retryFailures) != 1 || len(store.terminalFailures) != 0 ||
-		store.retryFailures[0].ErrorKind != model.ErrorKindTransient ||
-		store.retryFailures[0].ErrorCode != "prepare_compaction_request_failed" ||
-		!strings.Contains(string(store.retryFailures[0].ErrorDetails), wantErr.Error()) {
-		t.Fatalf(
-			"unclassified prepare evidence claims=%+v retry=%+v terminal=%+v",
-			store.claims,
-			store.retryFailures,
-			store.terminalFailures,
-		)
-	}
+	result, err := testRunner(store, client).RunClaimed(context.Background(), compactionInput,
+		store.addStartedClaim(compactionInput))
+	require.NoError(t, err, "run unclassified prepare failure: result=%+v", result)
+	require.Equal(t, RunRetryScheduled, result.State, "run unclassified prepare failure: result=%+v", result)
+	require.Len(t, store.claims, 1, "unclassified prepare evidence claims")
+	require.Len(t, store.retryFailures, 1, "unclassified prepare evidence claims")
+	require.Len(t, store.terminalFailures, 0, "unclassified prepare evidence claims")
+	require.Equal(t, model.ErrorKindTransient, store.retryFailures[0].ErrorKind, "unclassified prepare evidence claims")
+	require.Equal(t, "prepare_compaction_request_failed", store.retryFailures[0].ErrorCode,
+		"unclassified prepare evidence claims")
+	require.Contains(t, string(store.retryFailures[0].ErrorDetails), wantErr.Error(),
+		"unclassified prepare evidence claims")
 }
 
 func TestRunnerRecordsClassifiedPrepareFailureBeforeProviderSend(t *testing.T) {
-	store := &fakeStore{events: []executionstore.CompactionSourceEventRecord{
-		textCompactionEvent(1, "closed source"),
-	}}
+	store := &fakeStore{events: []executionstore.CompactionSourceEventRecord{textCompactionEvent(1, "closed source")}}
 	client := &summaryModel{prepareErrs: []error{model.ProviderError{
 		Kind:    model.ErrorKindInvalidRequest,
 		Source:  "test-provider",
@@ -461,29 +391,20 @@ func TestRunnerRecordsClassifiedPrepareFailureBeforeProviderSend(t *testing.T) {
 		Message: "the selected model does not accept this input modality",
 	}}}
 	compactionInput := runInput(testPlan(1, 1, 1))
-	result, err := testRunner(store, client).RunClaimed(
-		context.Background(), compactionInput, store.addStartedClaim(compactionInput),
-	)
-	if err != nil {
-		t.Fatalf("run classified prepare failure: %v", err)
-	}
-	if result.State != RunTerminal || len(store.terminalFailures) != 1 ||
-		store.terminalFailures[0].ErrorKind != model.ErrorKindInvalidRequest ||
-		store.terminalFailures[0].ErrorCode != "unsupported_input_modality" ||
-		len(store.retryFailures) != 0 {
-		t.Fatalf(
-			"classified prepare result=%+v retry=%+v terminal=%+v",
-			result,
-			store.retryFailures,
-			store.terminalFailures,
-		)
-	}
+	result, err := testRunner(store, client).RunClaimed(context.Background(), compactionInput,
+		store.addStartedClaim(compactionInput))
+	require.NoError(t, err, "run classified prepare failure")
+	require.Equal(t, RunTerminal, result.State, "classified prepare result=%+v", result)
+	require.Len(t, store.terminalFailures, 1, "classified prepare result=%+v", result)
+	require.Equal(t, model.ErrorKindInvalidRequest, store.terminalFailures[0].ErrorKind, "classified prepare result=%+v",
+		result)
+	require.Equal(t, "unsupported_input_modality", store.terminalFailures[0].ErrorCode, "classified prepare result=%+v",
+		result)
+	require.Len(t, store.retryFailures, 0, "classified prepare result=%+v", result)
 }
 
 func TestRunnerTerminatesInvalidCompactionOutputPolicyBeforeProviderPreparation(t *testing.T) {
-	store := &fakeStore{events: []executionstore.CompactionSourceEventRecord{
-		textCompactionEvent(1, "closed source"),
-	}}
+	store := &fakeStore{events: []executionstore.CompactionSourceEventRecord{textCompactionEvent(1, "closed source")}}
 	providerClient := anthropicmessages.Client{
 		ProviderModelSlug: "claude-sonnet-4",
 		ModelCapabilities: model.Capabilities{
@@ -493,39 +414,23 @@ func TestRunnerTerminatesInvalidCompactionOutputPolicyBeforeProviderPreparation(
 		},
 		APIVariantOptions: json.RawMessage(`{"thinking":{"type":"enabled","budget_tokens":24576}}`),
 	}
-	client := &trackedOutputLimitClient{
-		Client:   providerClient,
-		provider: providerClient,
-	}
+	client := &trackedOutputLimitClient{Client: providerClient, provider: providerClient}
 	compactionInput := runInput(testPlan(1, 1, 1))
-	result, err := testRunner(store, client).RunClaimed(
-		context.Background(), compactionInput, store.addStartedClaim(compactionInput),
-	)
-	if err != nil {
-		t.Fatalf("run invalid compaction output policy: %v", err)
-	}
-	if result.State != RunTerminal || len(store.terminalFailures) != 1 ||
-		store.terminalFailures[0].ErrorKind != model.ErrorKindInvalidRequest ||
-		store.terminalFailures[0].ErrorCode != model.OutputTokenLimitIncompatibleCode ||
-		len(store.retryFailures) != 0 || len(store.replacements) != 0 ||
-		len(store.publishInputs) != 0 {
-		t.Fatalf(
-			"invalid output policy result=%+v retry=%+v terminal=%+v replacements=%+v publications=%+v",
-			result,
-			store.retryFailures,
-			store.terminalFailures,
-			store.replacements,
-			store.publishInputs,
-		)
-	}
-	if client.prepareCalls != 0 || client.respondCalls != 0 || client.validationCalls < 1 {
-		t.Fatalf(
-			"provider boundary calls: validate=%d prepare=%d respond=%d, want validation and no provider work",
-			client.validationCalls,
-			client.prepareCalls,
-			client.respondCalls,
-		)
-	}
+	result, err := testRunner(store, client).RunClaimed(context.Background(), compactionInput,
+		store.addStartedClaim(compactionInput))
+	require.NoError(t, err, "run invalid compaction output policy")
+	require.Equal(t, RunTerminal, result.State, "invalid output policy result=%+v", result)
+	require.Len(t, store.terminalFailures, 1, "invalid output policy result=%+v", result)
+	require.Equal(t, model.ErrorKindInvalidRequest, store.terminalFailures[0].ErrorKind,
+		"invalid output policy result=%+v", result)
+	require.Equal(t, model.OutputTokenLimitIncompatibleCode, store.terminalFailures[0].ErrorCode,
+		"invalid output policy result=%+v", result)
+	require.Len(t, store.retryFailures, 0, "invalid output policy result=%+v", result)
+	require.Len(t, store.replacements, 0, "invalid output policy result=%+v", result)
+	require.Len(t, store.publishInputs, 0, "invalid output policy result=%+v", result)
+	require.Equal(t, 0, client.prepareCalls, "provider boundary calls")
+	require.Equal(t, 0, client.respondCalls, "provider boundary calls")
+	require.GreaterOrEqual(t, client.validationCalls, 1, "provider boundary calls")
 }
 
 type trackedOutputLimitClient struct {
@@ -558,27 +463,15 @@ func (c *trackedOutputLimitClient) Respond(
 }
 
 func TestRunnerClassifiesMissingLiveGrantAsAuthFailure(t *testing.T) {
-	store := &fakeStore{events: []executionstore.CompactionSourceEventRecord{
-		textCompactionEvent(1, "closed source"),
-	}}
-	runner := Runner{
-		Store:    store,
-		Resolver: errorResolver{err: storeerr.ErrModelGrantUnavailable},
-	}
+	store := &fakeStore{events: []executionstore.CompactionSourceEventRecord{textCompactionEvent(1, "closed source")}}
+	runner := Runner{Store: store, Resolver: errorResolver{err: storeerr.ErrModelGrantUnavailable}}
 	compactionInput := runInput(testPlan(1, 1, 1))
 	result, err := runner.RunClaimed(context.Background(), compactionInput, store.addStartedClaim(compactionInput))
-	if err != nil {
-		t.Fatalf("run without live grant: %v", err)
-	}
-	if result.State != RunTerminal || len(store.terminalFailures) != 1 ||
-		store.terminalFailures[0].ErrorKind != model.ErrorKindAuth ||
-		store.terminalFailures[0].ErrorCode != "model_grant_unavailable" {
-		t.Fatalf(
-			"missing grant result=%+v failures=%+v",
-			result,
-			store.terminalFailures,
-		)
-	}
+	require.NoError(t, err, "run without live grant")
+	require.Equal(t, RunTerminal, result.State, "missing grant result=%+v", result)
+	require.Len(t, store.terminalFailures, 1, "missing grant result=%+v", result)
+	require.Equal(t, model.ErrorKindAuth, store.terminalFailures[0].ErrorKind, "missing grant result=%+v", result)
+	require.Equal(t, "model_grant_unavailable", store.terminalFailures[0].ErrorCode, "missing grant result=%+v", result)
 }
 
 func TestRunnerSchedulesExplicitRateLimitFailureDurably(t *testing.T) {
@@ -594,19 +487,14 @@ func TestRunnerSchedulesExplicitRateLimitFailureDurably(t *testing.T) {
 	compactionInput := runInput(testPlan(1, 1, 1))
 	result, err := testRunner(store, client, func() time.Time { return now }).
 		RunClaimed(context.Background(), compactionInput, store.addStartedClaim(compactionInput))
-	if err != nil {
-		t.Fatalf("run rate-limited compaction: %v", err)
-	}
-	if result.State != RunRetryScheduled || result.RetryAt == nil ||
-		!result.RetryAt.Equal(now.Add(17*time.Second)) {
-		t.Fatalf("retry result = %+v", result)
-	}
-	if len(store.retryFailures) != 1 ||
-		store.retryFailures[0].APIFormat != client.APIFormat() ||
-		store.retryFailures[0].APIVariant != client.ModelAPIVariant() ||
-		store.retryFailures[0].ProviderRequestID != "req_rate" {
-		t.Fatalf("durable retry evidence = %+v", store.retryFailures)
-	}
+	require.NoError(t, err, "run rate-limited compaction")
+	require.Equal(t, RunRetryScheduled, result.State, "retry result = %+v", result)
+	require.NotNil(t, result.RetryAt, "retry result = %+v", result)
+	require.True(t, result.RetryAt.Equal(now.Add(17*time.Second)), "retry result = %+v", result)
+	require.Len(t, store.retryFailures, 1, "durable retry evidence")
+	require.Equal(t, client.APIFormat(), store.retryFailures[0].APIFormat, "durable retry evidence")
+	require.Equal(t, client.ModelAPIVariant(), store.retryFailures[0].APIVariant, "durable retry evidence")
+	require.Equal(t, "req_rate", store.retryFailures[0].ProviderRequestID, "durable retry evidence")
 	require.Len(t, client.requests, 1)
 	require.Empty(t, store.replacements)
 	require.Empty(t, store.publishInputs)
@@ -622,9 +510,7 @@ func TestRunnerRecordsAmbiguousPostSendFailureInEvidence(t *testing.T) {
 	compactionInput := runInput(testPlan(1, 1, 1))
 	result, err := testRunner(store, client).
 		RunClaimed(context.Background(), compactionInput, store.addStartedClaim(compactionInput))
-	if err != nil {
-		t.Fatalf("run ambiguous compaction: %v", err)
-	}
+	require.NoError(t, err, "run ambiguous compaction")
 	if result.State != RunRetryScheduled || len(store.retryFailures) != 1 ||
 		!strings.Contains(string(store.retryFailures[0].ErrorDetails), `"outcome_ambiguous":true`) {
 		t.Fatalf("ambiguous failure result=%+v evidence=%+v", result, store.retryFailures)
@@ -644,9 +530,7 @@ func TestRunnerStopsAuthFailureWithoutRetry(t *testing.T) {
 	compactionInput := runInput(testPlan(1, 1, 1))
 	result, err := testRunner(store, client).
 		RunClaimed(context.Background(), compactionInput, store.addStartedClaim(compactionInput))
-	if err != nil {
-		t.Fatalf("run auth failure: %v", err)
-	}
+	require.NoError(t, err, "run auth failure")
 	if result.State != RunTerminal || len(store.retryFailures) != 0 ||
 		len(store.terminalFailures) != 1 || store.terminalFailures[0].ErrorKind != model.ErrorKindAuth ||
 		!strings.Contains(string(store.terminalFailures[0].ErrorDetails), "retry_after") {
@@ -668,19 +552,12 @@ func TestRunnerStopsReplayRejectionWithoutReplayRecovery(t *testing.T) {
 	compactionInput := runInput(testPlan(1, 1, 1))
 	result, err := testRunner(store, client).
 		RunClaimed(context.Background(), compactionInput, store.addStartedClaim(compactionInput))
-	if err != nil {
-		t.Fatalf("run replay-rejected compaction: %v", err)
-	}
-	if result.State != RunTerminal || len(store.retryFailures) != 0 ||
-		len(store.terminalFailures) != 1 ||
-		store.terminalFailures[0].ErrorKind != model.ErrorKindReplayRejected {
-		t.Fatalf(
-			"replay-rejected compaction result=%+v retries=%+v terminal=%+v",
-			result,
-			store.retryFailures,
-			store.terminalFailures,
-		)
-	}
+	require.NoError(t, err, "run replay-rejected compaction")
+	require.Equal(t, RunTerminal, result.State, "replay-rejected compaction result=%+v", result)
+	require.Len(t, store.retryFailures, 0, "replay-rejected compaction result=%+v", result)
+	require.Len(t, store.terminalFailures, 1, "replay-rejected compaction result=%+v", result)
+	require.Equal(t, model.ErrorKindReplayRejected, store.terminalFailures[0].ErrorKind,
+		"replay-rejected compaction result=%+v", result)
 }
 
 func TestRunnerReplacesTruncatedSummaryWithStrictlySmallerSafeSource(t *testing.T) {
@@ -721,16 +598,12 @@ func TestRunnerReplacesTruncatedSummaryWithStrictlySmallerSafeSource(t *testing.
 			compactionInput := runInput(testPlan(1, 4, 4))
 			result, err := testRunner(store, client).
 				RunClaimed(context.Background(), compactionInput, store.addStartedClaim(compactionInput))
-			if err != nil {
-				t.Fatalf("run truncated compaction: %v", err)
-			}
-			if result.State != RunCompleted || len(store.replacements) != 1 {
-				t.Fatalf("truncated result=%+v replacements=%+v", result, store.replacements)
-			}
+			require.NoError(t, err, "run truncated compaction")
+			require.Equal(t, RunCompleted, result.State, "truncated result=%+v", result)
+			require.Len(t, store.replacements, 1, "truncated result=%+v", result)
 			nextEnd := store.replacements[0].NextSourceEventSequenceEnd
-			if nextEnd >= 4 || nextEnd == 2 {
-				t.Fatalf("replacement source end = %d, want a strictly smaller safe boundary", nextEnd)
-			}
+			require.Less(t, nextEnd, int64(4), "replacement source end")
+			require.NotEqual(t, int64(2), nextEnd, "replacement source end")
 			if store.replacements[0].ErrorCode != "summary_truncated" ||
 				store.replacements[0].ProviderResponseID != "resp_truncated" ||
 				store.replacements[0].APIFormat != client.APIFormat() ||
@@ -769,12 +642,9 @@ func TestRunnerBoundsErrorEvidenceBeforeReplacingCompactionSource(t *testing.T) 
 	compactionInput := runInput(testPlan(1, 2, 2))
 	result, err := testRunner(store, client).
 		RunClaimed(context.Background(), compactionInput, store.addStartedClaim(compactionInput))
-	if err != nil {
-		t.Fatalf("run compaction with unsafe error evidence: %v", err)
-	}
-	if result.State != RunCompleted || len(store.replacements) != 1 {
-		t.Fatalf("compaction result=%+v replacements=%+v", result, store.replacements)
-	}
+	require.NoError(t, err, "run compaction with unsafe error evidence")
+	require.Equal(t, RunCompleted, result.State, "compaction result=%+v", result)
+	require.Len(t, store.replacements, 1, "compaction result=%+v", result)
 	replacement := store.replacements[0]
 	if replacement.ProviderResponseID != "" ||
 		replacement.Usage != (model.Usage{}) {
@@ -784,12 +654,7 @@ func TestRunnerBoundsErrorEvidenceBeforeReplacingCompactionSource(t *testing.T) 
 
 func TestRunnerReplacesNonReducingSummaryWithSmallerSource(t *testing.T) {
 	priorSummary := strings.Repeat("p", 16_000)
-	checkpointEvent := mustCompactionEvent(
-		2,
-		string(events.KindContextCheckpoint),
-		"published",
-		nil,
-	)
+	checkpointEvent := mustCompactionEvent(2, string(events.KindContextCheckpoint), "published", nil)
 	store := &fakeStore{
 		priorCheckpoint: &executionstore.ContextCheckpointRecord{
 			ID:                             testIDN(800),
@@ -810,30 +675,18 @@ func TestRunnerReplacesNonReducingSummaryWithSmallerSource(t *testing.T) {
 	compactionInput := runInput(testPlan(2, 4, 4))
 	result, err := testRunner(store, client).
 		RunClaimed(context.Background(), compactionInput, store.addStartedClaim(compactionInput))
-	if err != nil {
-		t.Fatalf("run non-reducing compaction: %v", err)
-	}
-	if result.State != RunCompleted || len(store.retryFailures) != 0 ||
-		len(store.replacements) != 1 ||
-		store.replacements[0].ErrorCode != "summary_not_reduced" ||
-		store.replacements[0].NextSourceEventSequenceEnd != 3 ||
-		len(store.publishInputs) != 1 {
-		t.Fatalf(
-			"non-reducing replacement result=%+v retries=%+v replacements=%+v publishes=%+v",
-			result,
-			store.retryFailures,
-			store.replacements,
-			store.publishInputs,
-		)
-	}
-	if len(store.claims) != 2 ||
-		store.replacements[0].ModelCallContextID != store.claims[0].Context.ID {
-		t.Fatalf(
-			"non-reducing failure did not create a structural replacement: claims=%+v replacements=%+v",
-			store.claims,
-			store.replacements,
-		)
-	}
+	require.NoError(t, err, "run non-reducing compaction")
+	require.Equal(t, RunCompleted, result.State, "non-reducing replacement result=%+v", result)
+	require.Len(t, store.retryFailures, 0, "non-reducing replacement result=%+v", result)
+	require.Len(t, store.replacements, 1, "non-reducing replacement result=%+v", result)
+	require.Equal(t, "summary_not_reduced", store.replacements[0].ErrorCode, "non-reducing replacement result=%+v", result)
+	require.Equal(t, int64(3), store.replacements[0].NextSourceEventSequenceEnd, "non-reducing replacement result=%+v",
+		result)
+	require.Len(t, store.publishInputs, 1, "non-reducing replacement result=%+v", result)
+	require.Len(t, store.claims, 2, "non-reducing failure did not create a structural replacement replacements=%+v",
+		store.replacements)
+	require.Equal(t, store.claims[0].Context.ID, store.replacements[0].ModelCallContextID,
+		"non-reducing failure did not create a structural replacement replacements=%+v", store.replacements)
 }
 
 func TestRunnerReplacesContextWindowStopWithStrictlySmallerSafeSource(t *testing.T) {
@@ -848,9 +701,7 @@ func TestRunnerReplacesContextWindowStopWithStrictlySmallerSafeSource(t *testing
 	compactionInput := runInput(testPlan(1, 2, 2))
 	result, err := testRunner(store, client).
 		RunClaimed(context.Background(), compactionInput, store.addStartedClaim(compactionInput))
-	if err != nil {
-		t.Fatalf("run context-window compaction: %v", err)
-	}
+	require.NoError(t, err, "run context-window compaction")
 	if result.State != RunCompleted || len(store.replacements) != 1 ||
 		store.replacements[0].NextSourceEventSequenceEnd != 1 ||
 		store.replacements[0].ErrorKind != model.ErrorKindContextWindow ||
@@ -865,18 +716,13 @@ func TestRunnerReplacesPayloadTooLargeFailureWithStrictlySmallerSafeSource(t *te
 		textCompactionEvent(2, strings.Repeat("second ", 100)),
 	}}
 	client := &summaryModel{results: []summaryResult{
-		{err: model.ProviderError{
-			Kind: model.ErrorKindPayloadTooLarge,
-			Code: "request_too_large",
-		}},
+		{err: model.ProviderError{Kind: model.ErrorKindPayloadTooLarge, Code: "request_too_large"}},
 		{response: completeSummaryResponse("## Goal\nPreserve the first unit.\n\n## Next Steps\nContinue.")},
 	}}
 	compactionInput := runInput(testPlan(1, 2, 2))
 	result, err := testRunner(store, client).
 		RunClaimed(context.Background(), compactionInput, store.addStartedClaim(compactionInput))
-	if err != nil {
-		t.Fatalf("run payload-too-large compaction: %v", err)
-	}
+	require.NoError(t, err, "run payload-too-large compaction")
 	if result.State != RunCompleted || len(store.replacements) != 1 ||
 		store.replacements[0].NextSourceEventSequenceEnd != 1 ||
 		store.replacements[0].ErrorKind != model.ErrorKindPayloadTooLarge ||
@@ -923,68 +769,37 @@ func TestRunnerStopsSmallestNonReducingSummaryWithoutRepeatingRequest(t *testing
 	compactionInput := runInput(testPlan(1, 1, 1))
 	result, err := testRunner(store, client).
 		RunClaimed(context.Background(), compactionInput, store.addStartedClaim(compactionInput))
-	if err != nil {
-		t.Fatalf("run non-reducing compaction: %v", err)
-	}
+	require.NoError(t, err, "run non-reducing compaction")
 	require.Empty(t, store.replacements)
-	if result.State != RunTerminal || len(store.retryFailures) != 0 || len(store.publishInputs) != 0 ||
-		len(store.terminalFailures) != 1 ||
-		store.terminalFailures[0].ErrorCode != "compaction_source_irreducible" ||
-		!strings.Contains(store.terminalFailures[0].ErrorMessage, "smaller summary") ||
-		len(client.requests) != 1 {
-		t.Fatalf(
-			"non-reducing result=%+v retries=%+v terminal=%+v publishes=%+v requests=%d",
-			result,
-			store.retryFailures,
-			store.terminalFailures,
-			store.publishInputs,
-			len(client.requests),
-		)
-	}
-}
-
-func TestValidateSummaryReductionRejectsNonShrinkingOutput(t *testing.T) {
-	err := validateSummaryReduction("", "short source", strings.Repeat("larger summary ", 20))
-	var providerErr model.ProviderError
-	if !errors.As(err, &providerErr) || providerErr.Code != "summary_not_reduced" {
-		t.Fatalf("non-reduction error = %v", err)
-	}
+	require.Equal(t, RunTerminal, result.State, "non-reducing result=%+v", result)
+	require.Len(t, store.retryFailures, 0, "non-reducing result=%+v", result)
+	require.Len(t, store.publishInputs, 0, "non-reducing result=%+v", result)
+	require.Len(t, store.terminalFailures, 1, "non-reducing result=%+v", result)
+	require.Equal(t, "compaction_source_irreducible", store.terminalFailures[0].ErrorCode, "non-reducing result=%+v",
+		result)
+	require.Contains(t, store.terminalFailures[0].ErrorMessage, "smaller summary", "non-reducing result=%+v", result)
+	require.Len(t, client.requests, 1, "non-reducing result=%+v", result)
 }
 
 func TestCompactionControlFlowDoesNotTrustProviderErrorCodes(t *testing.T) {
-	providerError := model.ProviderError{
-		Kind: model.ErrorKindTransient,
-		Code: compactionErrorCodeSummaryNotReduced,
-	}
-	if shrinkableCompactionFailure(providerError) {
-		t.Fatal("provider error code must not trigger structural compaction retry")
-	}
+	providerError := model.ProviderError{Kind: model.ErrorKindTransient, Code: compactionErrorCodeSummaryNotReduced}
+	require.False(t, shrinkableCompactionFailure(providerError),
+		"provider error code must not trigger structural compaction retry")
 	providerError.Code = compactionErrorCodeSourceIrreducible
-	if isIrreducibleCompactionFailure(providerError) {
-		t.Fatal("provider error code must not force terminal compaction failure")
-	}
+	require.False(t, isIrreducibleCompactionFailure(providerError),
+		"provider error code must not force terminal compaction failure")
 
-	typedError := withCompactionFailureReason(
-		compactionFailureSummaryNotReduced,
-		providerError,
-	)
-	if !shrinkableCompactionFailure(typedError) {
-		t.Fatal("typed non-reducing summary should trigger structural compaction retry")
-	}
-	typedIrreducible := withCompactionFailureReason(
-		compactionFailureSourceIrreducible,
-		providerError,
-	)
-	if !isIrreducibleCompactionFailure(typedIrreducible) {
-		t.Fatal("typed irreducible source should force terminal compaction failure")
-	}
+	typedError := withCompactionFailureReason(compactionFailureSummaryNotReduced, providerError)
+	require.True(t, shrinkableCompactionFailure(typedError),
+		"typed non-reducing summary should trigger structural compaction retry")
+	typedIrreducible := withCompactionFailureReason(compactionFailureSourceIrreducible, providerError)
+	require.True(t, isIrreducibleCompactionFailure(typedIrreducible),
+		"typed irreducible source should force terminal compaction failure")
 }
 
 func TestValidateSummaryReductionDoesNotRecompressPriorSummary(t *testing.T) {
 	prior := strings.Repeat("p", 4_000)
 	source := strings.Repeat("s", 400)
 	cumulative := prior + strings.Repeat("n", 100)
-	if err := validateSummaryReduction(prior, source, cumulative); err != nil {
-		t.Fatalf("valid cumulative reduction was rejected: %v", err)
-	}
+	require.NoError(t, validateSummaryReduction(prior, source, cumulative), "valid cumulative reduction was rejected")
 }

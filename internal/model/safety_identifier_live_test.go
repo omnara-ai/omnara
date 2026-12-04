@@ -17,15 +17,14 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/storage/modelstore"
 	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
+	"github.com/stretchr/testify/require"
 )
 
 // The existing live journeys cover OpenRouter Chat Completions. Exercise its
 // Responses and Messages endpoints too, which use different attribution fields.
 func TestLiveOpenRouterSafetyIdentifiers(t *testing.T) {
 	apiKey := strings.TrimSpace(os.Getenv("OPENROUTER_API_KEY"))
-	if apiKey == "" {
-		t.Fatal("OPENROUTER_API_KEY is required for live OpenRouter safety identifier tests")
-	}
+	require.NotEmpty(t, apiKey, "OPENROUTER_API_KEY is required for live OpenRouter safety identifier tests")
 	baseURL := os.Getenv("OPENROUTER_BASE_URL")
 	if baseURL == "" {
 		baseURL = "https://openrouter.ai/api/v1"
@@ -62,14 +61,10 @@ func TestLiveOpenRouterSafetyIdentifiers(t *testing.T) {
 				},
 				Policy: model.RequestPolicy{MaxOutputTokens: 1024},
 			})
-			if err != nil {
-				t.Fatalf("prepare: %v", err)
-			}
+			require.NoError(t, err, "prepare")
 			modeltest.RequireSafetyIdentifier(t, prepared.Body)
 			response, err := tc.client.Respond(ctx, model.Request{ProviderRequest: prepared.Body})
-			if err != nil {
-				t.Fatalf("respond with safety identifier: %v", err)
-			}
+			require.NoError(t, err, "respond with safety identifier")
 			if response.ID == "" || strings.TrimSpace(response.Text()) == "" {
 				t.Fatalf("expected a model response, got id=%q text=%q", response.ID, response.Text())
 			}

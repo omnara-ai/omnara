@@ -11,14 +11,16 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func requireAPIError(t *testing.T, err error, code ErrorCode) *APIError {
 	t.Helper()
 	var apiErr *APIError
-	if !errors.As(err, &apiErr) || apiErr.Code != code {
-		t.Fatalf("error = %v, want %s", err, code)
-	}
+	require.ErrorAs(t, err, &apiErr, "error")
+	require.Equal(t, code, apiErr.Code, "error")
 	return apiErr
 }
 
@@ -50,16 +52,13 @@ func TestBeforeRequestBlocksBeforeSending(t *testing.T) {
 					return nil
 				},
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			_, err = client.CreateDiscussionComment(t.Context(), testScope(), "hello")
 			if err != context.Canceled { //nolint:errorlint // The hook contract requires the exact error, without wrapping.
 				t.Fatalf("hook error = %v, want unchanged context.Canceled", err)
 			}
-			if checks != i+1 || requests.Load() != int32(i) {
-				t.Fatalf("checks = %d, requests = %d; want %d, %d", checks, requests.Load(), i+1, i)
-			}
+			require.Equal(t, i+1, checks, "checks %d", i)
+			require.Equal(t, int32(i), requests.Load(), "checks %d", i)
 		})
 	}
 }
@@ -126,9 +125,7 @@ func TestRetryClassification(t *testing.T) {
 				_, err = client.GetPullRequest(t.Context(), testScope())
 			}
 			requireAPIError(t, err, test.code)
-			if calls.Load() != test.calls {
-				t.Fatalf("requests = %d, want %d", calls.Load(), test.calls)
-			}
+			require.Equal(t, test.calls, calls.Load(), "requests")
 		})
 	}
 }
@@ -205,19 +202,14 @@ func TestContextBudgetAndAmbiguousTransportFailure(t *testing.T) {
 			if write {
 				_, err = client.CreateDiscussionComment(t.Context(), testScope(), "body")
 				requireAPIError(t, err, DeliveryUnknown)
-				if calls != 1 {
-					t.Fatal("retried ambiguous POST")
-				}
+				require.Equal(t, 1, calls, "retried ambiguous POST")
 			} else {
 				_, err = client.GetPullRequest(t.Context(), testScope())
 				requireAPIError(t, err, TransientFailure)
-				if calls != 3 {
-					t.Fatal("unbounded read retry")
-				}
+				require.Equal(t, 3, calls, "unbounded read retry")
 			}
-			if strings.Contains(err.Error(), "secret") || strings.Contains(fmt.Sprintf("%+v", err), "cached") {
-				t.Fatal("transport error disclosed private content")
-			}
+			require.NotContains(t, err.Error(), "secret", "transport error disclosed private content")
+			require.NotContains(t, fmt.Sprintf("%+v", err), "cached", "transport error disclosed private content")
 			calls = 0
 			client.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				if body := preparationJSON(r); body != "" {
@@ -231,14 +223,12 @@ func TestContextBudgetAndAmbiguousTransportFailure(t *testing.T) {
 			defer cancel()
 			_, err = client.CreateDiscussionComment(ctx, testScope(), "body")
 			requireAPIError(t, err, DeliveryUnknown)
-			if !errors.Is(err, context.DeadlineExceeded) || calls != 1 {
-				t.Fatalf("context deadline was lost: %v", err)
-			}
+			require.ErrorIs(t, err, context.DeadlineExceeded, "context deadline was lost")
+			require.Equal(t, 1, calls, "context deadline was lost")
 			calls = 0
 			_, err = client.CreateDiscussionComment(ctx, testScope(), "body")
-			if !errors.Is(err, context.DeadlineExceeded) || calls != 0 {
-				t.Fatal("canceled call attempted I/O")
-			}
+			require.ErrorIs(t, err, context.DeadlineExceeded, "canceled call attempted I/O")
+			require.Equal(t, 0, calls, "canceled call attempted I/O")
 		})
 	}
 }
@@ -266,17 +256,14 @@ func TestResponseBodiesBoundedAndSanitized(t *testing.T) {
 			return &http.Response{StatusCode: status, Header: http.Header{}, Body: body, Request: r}, nil
 		})
 		_, _, err := client.do(t.Context(), http.MethodPost, "/test", "token", jsonMediaType, nil, true)
-		if err == nil || !body.closed {
-			t.Fatal("expected closed bounded response")
-		}
+		require.Error(t, err, "expected closed bounded response")
+		require.True(t, body.closed, "expected closed bounded response")
 		limit := ErrorMaxBytes
 		if status == http.StatusOK {
 			limit = ResponseMaxBytes + 1
 			requireAPIError(t, err, DeliveryUnknown)
 		}
-		if body.read != limit {
-			t.Fatalf("read %d bytes, limit %d", body.read, limit)
-		}
+		require.Equal(t, limit, body.read, "read")
 	}
 	client, _ := testClient(t, withPreparedPull(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnprocessableEntity)
@@ -307,9 +294,7 @@ func TestRedirectsNeverForwardCredentials(t *testing.T) {
 			})
 		}
 	}
-	if hits.Load() != 0 {
-		t.Fatal("followed a token-bearing redirect")
-	}
+	require.Equal(t, int32(0), hits.Load(), "followed a token-bearing redirect")
 }
 
 func TestSafeRetrySuccessAndCancellation(t *testing.T) {
@@ -328,9 +313,8 @@ func TestSafeRetrySuccessAndCancellation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
 	defer cancel()
 	_, err := client.GetPullRequest(ctx, testScope())
-	if !errors.Is(err, context.DeadlineExceeded) || count.Load() != 1 {
-		t.Fatalf("retry backoff ignored deadline: %v", err)
-	}
+	require.ErrorIs(t, err, context.DeadlineExceeded, "retry backoff ignored deadline")
+	require.Equal(t, int32(1), count.Load(), "retry backoff ignored deadline")
 	count.Store(0)
 	client.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		count.Add(1)
@@ -379,9 +363,7 @@ func TestCanceledPostAfterProviderAcceptsIsUnknown(t *testing.T) {
 	}))
 	_, err := client.CreateDiscussionComment(ctx, testScope(), "accepted comment")
 	requireAPIError(t, err, DeliveryUnknown)
-	if calls.Load() != 1 {
-		t.Fatal("repeated a potentially accepted comment")
-	}
+	require.Equal(t, int32(1), calls.Load(), "repeated a potentially accepted comment")
 }
 
 func TestAuthAndAPICallShareOperationDeadline(t *testing.T) {
@@ -389,9 +371,7 @@ func TestAuthAndAPICallShareOperationDeadline(t *testing.T) {
 	var deadlines []time.Time
 	client.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		deadline, ok := r.Context().Deadline()
-		if !ok {
-			t.Error("missing request deadline")
-		}
+		assert.True(t, ok, "missing request deadline")
 		deadlines = append(deadlines, deadline)
 		body := `{"id":1}`
 		if strings.HasSuffix(r.URL.Path, "/access_tokens") {
@@ -403,16 +383,14 @@ func TestAuthAndAPICallShareOperationDeadline(t *testing.T) {
 			StatusCode: http.StatusCreated, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: r,
 		}, nil
 	})
-	if _, err := client.CreateDiscussionComment(t.Context(), testScope(), "comment"); err != nil {
-		t.Fatal(err)
-	}
+	_, err := client.CreateDiscussionComment(t.Context(), testScope(), "comment")
+	require.NoError(t, err)
 	if len(deadlines) != 4 || time.Until(deadlines[0]) > OperationTimeout {
 		t.Fatal("expected authentication, resolution, PR validation and comment within one budget")
 	}
 	for _, deadline := range deadlines[1:] {
-		if !deadlines[0].Equal(deadline) {
-			t.Fatal("authentication, resolution and comment did not share the bounded context")
-		}
+		require.True(t, deadlines[0].Equal(deadline),
+			"authentication, resolution and comment did not share the bounded context")
 	}
 }
 

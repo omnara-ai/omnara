@@ -9,12 +9,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"golang.org/x/net/dns/dnsmessage"
 )
 
@@ -24,12 +25,8 @@ func TestParseAllowlistEntries(t *testing.T) {
 		"10.0.5.21", "10.1.2.3/16", "10.0.5.21:8000", "10.0.0.0/8:8000", "[fd00::5]:8080", "fd00::/8",
 		"100.64.0.0/10", "169.254.0.0/15", "0.0.0.0/0", "::/127",
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !list.PermitsIP(net.ParseIP("10.1.200.1"), 443, false) {
-		t.Fatal("unmasked CIDR entry was not masked")
-	}
+	require.NoError(t, err)
+	require.True(t, list.PermitsIP(net.ParseIP("10.1.200.1"), 443, false), "unmasked CIDR entry was not masked")
 	invalid := []string{
 		"localhost:11434", "10.0.0.0/33", "10.0.5.21:0", "10.0.5.21:http", "[::1]", "fe80::1%eth0", "::ffff:10.0.5.21",
 		"169.254.169.254", "169.254.169.254:80", "169.254.0.0/16", "100.100.100.200", "fe80::/10", "fd00:ec2::254",
@@ -37,18 +34,15 @@ func TestParseAllowlistEntries(t *testing.T) {
 		"64:ff9b::10.0.5.21", "2002:a00:515::/48",
 	}
 	for _, raw := range invalid {
-		if _, err := ParseAllowlist([]string{raw}); err == nil {
-			t.Errorf("ParseAllowlist(%q) succeeded, want a parse error", raw)
-		}
+		_, err := ParseAllowlist([]string{raw})
+		assert.Error(t, err, "ParseAllowlist(%q) succeeded, want a parse error", raw)
 	}
 }
 
 func TestAllowlistPermits(t *testing.T) {
 	t.Parallel()
 	endpoints, err := ParseAllowlist([]string{"10.0.5.0/24", "192.168.1.10:8000", "169.254.0.0/15", "::/0"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 
 	tests := []struct {
 		name string
@@ -76,9 +70,8 @@ func TestAllowlistPermits(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			if got := endpoints.Contains(net.ParseIP(test.ip), test.port); got != test.want {
-				t.Fatalf("Contains(%s, %d) = %v, want %v", test.ip, test.port, got, test.want)
-			}
+			require.Equal(t, test.want, endpoints.Contains(net.ParseIP(test.ip), test.port), "Contains(%s, %d)", test.ip,
+				test.port)
 		})
 	}
 
@@ -86,28 +79,18 @@ func TestAllowlistPermits(t *testing.T) {
 	if !endpoints.PermitsIP(public, 443, false) || endpoints.Contains(public, 443) {
 		t.Fatal("PermitsIP should allow public addresses without listing them")
 	}
-	if (*Allowlist)(nil).PermitsIP(net.ParseIP("10.0.5.21"), 443, false) {
-		t.Fatal("no list reached a private address")
-	}
-	if IsAllowedIP(net.ParseIP("10.0.5.21"), false) {
-		t.Fatal("IsAllowedIP reached a listed range")
-	}
-	if !endpoints.PermitsIP(net.ParseIP("192.168.1.10"), 8000, false) ||
-		endpoints.PermitsIP(net.ParseIP("192.168.1.10"), 8001, false) {
-		t.Fatal("PermitsIP ignored the listed port")
-	}
+	require.False(t, (*Allowlist)(nil).PermitsIP(net.ParseIP("10.0.5.21"), 443, false),
+		"no list reached a private address")
+	require.False(t, IsAllowedIP(net.ParseIP("10.0.5.21"), false), "IsAllowedIP reached a listed range")
+	require.True(t, endpoints.PermitsIP(net.ParseIP("192.168.1.10"), 8000, false), "PermitsIP ignored the listed port")
+	require.False(t, endpoints.PermitsIP(net.ParseIP("192.168.1.10"), 8001, false), "PermitsIP ignored the listed port")
 	loopbackPort, err := ParseAllowlist([]string{"127.0.0.1:8080"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !loopbackPort.PermitsLocalhost(8080) || loopbackPort.PermitsLocalhost(80) {
-		t.Fatal("PermitsLocalhost ignored the listed loopback port")
-	}
+	require.NoError(t, err)
+	require.True(t, loopbackPort.PermitsLocalhost(8080), "PermitsLocalhost ignored the listed loopback port")
+	require.False(t, loopbackPort.PermitsLocalhost(80), "PermitsLocalhost ignored the listed loopback port")
 
 	catchAll, err := ParseAllowlist([]string{"0.0.0.0/0", "::/0"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, raw := range []string{
 		"169.254.170.2", "169.254.170.23", "100.100.100.200", "168.63.129.16", "fd00:ec2::23", "fd20:ce::254",
 		"fd00:c1::a9fe:a9fe", "fe80::a9fe:a9fe", "64:ff9b::169.254.170.2", "64:ff9b::a83f:8110", "64:ff9b:1::1",
@@ -126,17 +109,11 @@ func TestTransportEnforcesAllowlist(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer server.Close()
 	_, port, err := net.SplitHostPort(server.Listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	listed, err := ParseAllowlist([]string{"127.0.0.1:" + port})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	other, err := ParseAllowlist([]string{"10.0.3.0/24"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 
 	get := func(opts TransportOptions, target string) error {
 		response, err := (&http.Client{Transport: NewTransport(opts)}).Get(target)
@@ -145,93 +122,70 @@ func TestTransportEnforcesAllowlist(t *testing.T) {
 		}
 		return err
 	}
-	if err := get(TransportOptions{Allowlist: listed, PlainHTTP: PlainHTTPAllowlistOnly}, server.URL); err != nil {
-		t.Fatalf("plain HTTP to a listed address: %v", err)
-	}
+	require.NoError(t, get(TransportOptions{Allowlist: listed, PlainHTTP: PlainHTTPAllowlistOnly}, server.URL),
+		"plain HTTP to a listed address")
 	err = get(TransportOptions{Allowlist: other, PlainHTTP: PlainHTTPAllowlistOnly}, server.URL)
-	if !errors.Is(err, ErrBlockedAddress) || !strings.Contains(err.Error(), "needs an allowed private address") {
-		t.Fatalf("unlisted address error = %v, want a blocked error saying plain HTTP needs an allowed address", err)
-	}
+	require.ErrorIs(t, err, ErrBlockedAddress, "unlisted address error")
+	require.Contains(t, err.Error(), "needs an allowed private address", "unlisted address error")
 	for _, policy := range []PlainHTTPPolicy{PlainHTTPUnrestricted, PlainHTTPAllowlistOnly, PlainHTTPLoopbackOnly} {
-		if err := get(TransportOptions{PlainHTTP: policy}, server.URL); !errors.Is(err, ErrBlockedAddress) {
-			t.Fatalf("no list with policy %d error = %v, want ErrBlockedAddress", policy, err)
-		}
-		if err := get(TransportOptions{AllowLoopback: true, PlainHTTP: policy}, server.URL); err != nil {
-			t.Fatalf("dev mode loopback with policy %d: %v", policy, err)
-		}
+		require.ErrorIs(t, get(TransportOptions{PlainHTTP: policy}, server.URL), ErrBlockedAddress, "no list with policy %d",
+			policy)
+		require.NoError(t, get(TransportOptions{AllowLoopback: true, PlainHTTP: policy}, server.URL),
+			"dev mode loopback with policy %d", policy)
 	}
 	err = get(TransportOptions{Allowlist: listed, PlainHTTP: PlainHTTPLoopbackOnly}, server.URL)
-	if !errors.Is(err, ErrBlockedAddress) || strings.Contains(err.Error(), "allowed private address") {
-		t.Fatalf("HTTPS-only list error = %v, want a generic blocked error", err)
-	}
+	require.ErrorIs(t, err, ErrBlockedAddress, "HTTPS-only list error")
+	require.NotContains(t, err.Error(), "allowed private address", "HTTPS-only list error")
 
 	listedPort, err := ParseAllowlist([]string{"0.0.0.0/0:11434"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	err = get(TransportOptions{Allowlist: listedPort, PlainHTTP: PlainHTTPAllowlistOnly}, "http://93.184.216.34/")
-	if !errors.Is(err, ErrBlockedAddress) {
-		t.Fatalf("plain HTTP to an unlisted public port error = %v, want ErrBlockedAddress", err)
-	}
-	if err := get(TransportOptions{}, "http://93.184.216.34/"); !errors.Is(err, ErrBlockedAddress) {
-		t.Fatalf("default plain HTTP to a public address error = %v, want ErrBlockedAddress", err)
-	}
-	if _, marked := NewTransport(TransportOptions{PlainHTTP: PlainHTTPUnrestricted}).(plainHTTPMarker); marked {
-		t.Fatal("PlainHTTPUnrestricted still restricts plain HTTP")
-	}
+	require.ErrorIs(t, err, ErrBlockedAddress, "plain HTTP to an unlisted public port error = %v, want ErrBlockedAddress",
+		err)
+	require.ErrorIs(t, get(TransportOptions{}, "http://93.184.216.34/"), ErrBlockedAddress,
+		"default plain HTTP to a public address error")
+	_, marked := NewTransport(TransportOptions{PlainHTTP: PlainHTTPUnrestricted}).(plainHTTPMarker)
+	require.False(t, marked, "PlainHTTPUnrestricted still restricts plain HTTP")
 }
 
 func TestDialTriesResolvedAddressesWithinOneTimeout(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer server.Close()
 	_, port, err := net.SplitHostPort(server.Listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	closed, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	_, closedPort, err := net.SplitHostPort(closed.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	_ = closed.Close()
 	listed, err := ParseAllowlist(
 		[]string{"127.0.0.1:" + port, "[::1]:" + port, "127.0.0.1:" + closedPort, "192.0.2.0/24"},
 	)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	dialer := &net.Dialer{
 		Timeout:  300 * time.Millisecond,
 		Resolver: fakeResolver(net.ParseIP("10.0.9.9"), net.IPv6loopback, net.ParseIP("127.0.0.1")),
 	}
 	conn, err := dial(context.Background(), dialer, "tcp", "fallback.test:"+port, false, listed)
-	if err != nil {
-		t.Fatalf("dial after unlisted and refused addresses: %v", err)
-	}
+	require.NoError(t, err, "dial after unlisted and refused addresses")
 	_ = conn.Close()
 
 	dialer.Resolver = fakeResolver(net.ParseIP("127.0.0.2"), net.ParseIP("127.0.0.1"))
-	if _, err := dial(context.Background(), dialer, "tcp", "refused.test:"+closedPort, false, listed); err == nil ||
-		errors.Is(err, ErrBlockedAddress) {
-		t.Fatalf("refused listed address after an unlisted one: error = %v, want the connection error", err)
-	}
+	_, err = dial(context.Background(), dialer, "tcp", "refused.test:"+closedPort, false, listed)
+	require.Error(t, err, "refused listed address after an unlisted one")
+	require.NotErrorIs(t, err, ErrBlockedAddress, "refused listed address after an unlisted one")
 
 	var budgets []time.Duration
 	dialer.Timeout = 6 * time.Second
-	dialer.Resolver = fakeResolver(
-		net.ParseIP("192.0.2.1"), net.ParseIP("192.0.2.2"), net.ParseIP("192.0.2.3"), net.ParseIP("192.0.2.4"),
-	)
+	dialer.Resolver = fakeResolver(net.ParseIP("192.0.2.1"), net.ParseIP("192.0.2.2"), net.ParseIP("192.0.2.3"),
+		net.ParseIP("192.0.2.4"))
 	dialer.ControlContext = func(ctx context.Context, _, _ string, _ syscall.RawConn) error {
 		deadline, _ := ctx.Deadline()
 		budgets = append(budgets, time.Until(deadline).Round(time.Second))
 		return errors.New("unreachable")
 	}
-	if _, err := dial(context.Background(), dialer, "tcp", "unreachable.test:80", false, listed); err == nil {
-		t.Fatal("dial succeeded through a failing hook")
-	}
+	_, err = dial(context.Background(), dialer, "tcp", "unreachable.test:80", false, listed)
+	require.Error(t, err, "dial succeeded through a failing hook")
 	want := []time.Duration{2 * time.Second, 2 * time.Second, 3 * time.Second, 6 * time.Second}
 	if !slices.Equal(budgets, want) {
 		t.Fatalf("attempt budgets = %v, want %v shared from one %v timeout", budgets, want, dialer.Timeout)
@@ -245,12 +199,10 @@ func TestDialTriesResolvedAddressesWithinOneTimeout(t *testing.T) {
 			time.Sleep(time.Second) //nolint:omnaralint // Advance synctest's virtual clock.
 			return answer(ctx, network, address)
 		}
-		if _, err := dial(context.Background(), dialer, "tcp", "slow-dns.test:80", false, listed); err == nil {
-			t.Fatal("dial succeeded through a failing hook")
-		}
-		if len(budgets) != 1 || budgets[0] >= dialer.Timeout {
-			t.Fatalf("attempt budget after a slow lookup = %v, want DNS time taken from the %v timeout", budgets, dialer.Timeout)
-		}
+		_, err := dial(context.Background(), dialer, "tcp", "slow-dns.test:80", false, listed)
+		require.Error(t, err, "dial succeeded through a failing hook")
+		require.Len(t, budgets, 1, "attempt budget after a slow lookup")
+		require.Less(t, budgets[0], dialer.Timeout, "attempt budget after a slow lookup")
 	})
 }
 
@@ -329,7 +281,6 @@ func TestPlainHTTPMarkerReachesDial(t *testing.T) {
 			_ = response.Body.Close()
 		}
 	}
-	if want := []mark{{policy: PlainHTTPLoopbackOnly, marked: true}, {}}; !slices.Equal(seen, want) {
-		t.Fatalf("plain HTTP marks seen at dial = %+v, want %+v", seen, want)
-	}
+	want := []mark{{policy: PlainHTTPLoopbackOnly, marked: true}, {}}
+	require.True(t, slices.Equal(seen, want), "plain HTTP marks seen at dial = %+v, want %+v", seen, want)
 }

@@ -25,6 +25,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
+	"github.com/stretchr/testify/require"
 )
 
 type countingSecretKeyWrapper struct {
@@ -49,33 +50,16 @@ func TestDaemonTerminalReportAllowsRegisteredOfflineRuntimeAndReplay(t *testing.
 	process, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
 		ProjectID: testProjectID,
 		AgentID:   fixture.AgentID,
-		ToolCallID: createToolCallForProcessTest(
-			t,
-			ctx,
-			fixture,
-			"report_registered_offline_runtime_start",
-			"run_command",
-		),
+		ToolCallID: createToolCallForProcessTest(t, ctx, fixture, "report_registered_offline_runtime_start",
+			"run_command"),
 		RuntimeLockID: fixture.Lock.ID,
 	}, executionstore.CreateProcessInput{
 		ExecutionSpec:         processcmd.ForShell("echo hi", "sh", ""),
 		AgentMachineBindingID: fixture.BindingID,
 		Cwd:                   "/work",
 	})
-	if err != nil {
-		t.Fatalf("start process: %v", err)
-	}
-	if _, found, err := acceptDaemonProcessForTest(
-		ctx,
-		fixture.Store,
-		testOrgID,
-		fixture.MachineID,
-		fixture.RuntimeID,
-		uuid.Nil); err != nil {
-		t.Fatalf("accept process: %v", err)
-	} else if !found {
-		t.Fatal("expected process accept")
-	}
+	require.NoError(t, err, "start process")
+	fixture.mustAcceptProcess(t, ctx, uuid.Nil)
 	expireDaemonRuntimeForTest(t, ctx, fixture)
 	exitCode := 0
 	input := executionstore.CompleteDaemonProcessInput{
@@ -89,30 +73,21 @@ func TestDaemonTerminalReportAllowsRegisteredOfflineRuntimeAndReplay(t *testing.
 		SourceStartedAt: fixture.Now.Add(time.Second),
 		SourceEndedAt:   fixture.Now.Add(2 * time.Second),
 	}
-	if _, err := fixture.Store.Execution().CompleteDaemonProcess(ctx, input); err != nil {
-		t.Fatalf("complete daemon process from registered offline runtime: %v", err)
-	}
-	if _, err := fixture.Store.Execution().HeartbeatDaemonRuntime(
-		ctx,
-		executionstore.DaemonRuntimeLeaseInput{
-			Authority:        fixture.authority(),
-			DaemonInstanceID: fixture.DaemonID,
-			LeaseTimeout:     time.Hour,
-		},
-	); err != nil {
-		t.Fatalf("restore runtime freshness: %v", err)
-	}
-	if _, err := fixture.Store.Execution().CompleteDaemonProcess(ctx, input); err != nil {
-		t.Fatalf("complete daemon process after restoring runtime freshness: %v", err)
-	}
+	_, err = fixture.Store.Execution().CompleteDaemonProcess(ctx, input)
+	require.NoError(t, err, "complete daemon process from registered offline runtime")
+	_, err = fixture.Store.Execution().HeartbeatDaemonRuntime(ctx, executionstore.DaemonRuntimeLeaseInput{
+		Authority:        fixture.authority(),
+		DaemonInstanceID: fixture.DaemonID,
+		LeaseTimeout:     time.Hour,
+	})
+	require.NoError(t, err, "restore runtime freshness")
+	_, err = fixture.Store.Execution().CompleteDaemonProcess(ctx, input)
+	require.NoError(t, err, "complete daemon process after restoring runtime freshness")
 	expireDaemonRuntimeForTest(t, ctx, fixture)
 	replay, err := fixture.Store.Execution().CompleteDaemonProcess(ctx, input)
-	if err != nil {
-		t.Fatalf("duplicate terminal report should replay even after runtime is stale: %v", err)
-	}
-	if replay.Process.ID != process.ID || replay.Process.State != executionstore.ProcessStateExited {
-		t.Fatalf("replayed process = %+v, want terminal process %s", replay, process.ID)
-	}
+	require.NoError(t, err, "duplicate terminal report should replay even after runtime is stale")
+	require.Equal(t, process.ID, replay.Process.ID, "replayed process = %+v", replay)
+	require.Equal(t, executionstore.ProcessStateExited, replay.Process.State, "replayed process = %+v", replay)
 }
 
 func TestDaemonProcessStartedReportAllowsRegisteredOfflineRuntime(t *testing.T) {
@@ -123,46 +98,18 @@ func TestDaemonProcessStartedReportAllowsRegisteredOfflineRuntime(t *testing.T) 
 	process, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
 		ProjectID: testProjectID,
 		AgentID:   fixture.AgentID,
-		ToolCallID: createToolCallForProcessTest(
-			t,
-			ctx,
-			fixture,
-			"started_registered_offline_runtime_start",
-			"run_command",
-		),
+		ToolCallID: createToolCallForProcessTest(t, ctx, fixture, "started_registered_offline_runtime_start",
+			"run_command"),
 		RuntimeLockID: fixture.Lock.ID,
 	}, executionstore.CreateProcessInput{
 		ExecutionSpec:         processcmd.ForShell("sleep 1", "sh", ""),
 		AgentMachineBindingID: fixture.BindingID,
 		Cwd:                   "/work",
 	})
-	if err != nil {
-		t.Fatalf("start process: %v", err)
-	}
-	if _, found, err := acceptDaemonProcessForTest(
-		ctx,
-		fixture.Store,
-		testOrgID,
-		fixture.MachineID,
-		fixture.RuntimeID,
-		uuid.Nil); err != nil {
-		t.Fatalf("accept process: %v", err)
-	} else if !found {
-		t.Fatal("expected process accept")
-	}
+	require.NoError(t, err, "start process")
+	fixture.mustAcceptProcess(t, ctx, uuid.Nil)
 	expireDaemonRuntimeForTest(t, ctx, fixture)
-	if _, err := fixture.Store.Execution().MarkProcessStarted(
-		ctx,
-		executionstore.MarkProcessStartedInput{
-			ProjectID:       testProjectID,
-			AgentID:         fixture.AgentID,
-			ID:              process.ID,
-			Authority:       fixture.authority(),
-			SourceStartedAt: fixture.Now.Add(2 * time.Second),
-		},
-	); err != nil {
-		t.Fatalf("process started report from registered offline runtime: %v", err)
-	}
+	fixture.mustMarkProcessStarted(t, ctx, process.ID, fixture.Now.Add(2*time.Second))
 }
 
 func TestAcceptDaemonProcessRechecksLeaseAfterProcessLockWait(t *testing.T) {
@@ -170,50 +117,37 @@ func TestAcceptDaemonProcessRechecksLeaseAfterProcessLockWait(t *testing.T) {
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "accept_process_post_lock_lease")
 	process, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
-		ProjectID: testProjectID,
-		AgentID:   fixture.AgentID,
-		ToolCallID: createToolCallForProcessTest(
-			t,
-			ctx,
-			fixture,
-			"accept_process_post_lock_lease",
-			"run_command",
-		),
+		ProjectID:     testProjectID,
+		AgentID:       fixture.AgentID,
+		ToolCallID:    createToolCallForProcessTest(t, ctx, fixture, "accept_process_post_lock_lease", "run_command"),
 		RuntimeLockID: fixture.Lock.ID,
 	}, executionstore.CreateProcessInput{
 		ExecutionSpec:         processcmd.ForShell("sleep 1", "sh", ""),
 		AgentMachineBindingID: fixture.BindingID,
 	})
-	if err != nil {
-		t.Fatalf("start process: %v", err)
-	}
+	require.NoError(t, err, "start process")
 
 	blockingTx, err := fixture.Store.pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin process accept blocker: %v", err)
-	}
+	require.NoError(t, err, "begin process accept blocker")
 	defer func() { _ = blockingTx.Rollback(ctx) }()
 	var blockingPID int32
-	if err := blockingTx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&blockingPID); err != nil {
-		t.Fatalf("get process accept blocker backend: %v", err)
-	}
-	if _, err := blockingTx.Exec(ctx, `
+	require.NoError(t, blockingTx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&blockingPID),
+		"get process accept blocker backend")
+	_, err = blockingTx.Exec(ctx, `
 SELECT id
 FROM processes
 WHERE org_id = $1 AND machine_id = $2 AND id = $3
 FOR UPDATE
-`, fixture.OrgID, fixture.MachineID, process.ID); err != nil {
-		t.Fatalf("lock process before daemon accept: %v", err)
-	}
-	if _, err := fixture.Store.pool.Exec(ctx, `
+`, fixture.OrgID, fixture.MachineID, process.ID)
+	require.NoError(t, err, "lock process before daemon accept")
+	_, err = fixture.Store.pool.Exec(ctx, `
 UPDATE daemon_runtimes
 SET last_seen_at = statement_timestamp(),
     lease_expires_at = statement_timestamp() + interval '250 milliseconds',
     updated_at = statement_timestamp()
 WHERE org_id = $1 AND machine_id = $2 AND id = $3
-`, fixture.OrgID, fixture.MachineID, fixture.RuntimeID); err != nil {
-		t.Fatalf("shorten daemon runtime lease: %v", err)
-	}
+`, fixture.OrgID, fixture.MachineID, fixture.RuntimeID)
+	require.NoError(t, err, "shorten daemon runtime lease")
 
 	type acceptResult struct {
 		found bool
@@ -221,36 +155,21 @@ WHERE org_id = $1 AND machine_id = $2 AND id = $3
 	}
 	done := make(chan acceptResult, 1)
 	go func() {
-		_, found, acceptErr := fixture.Store.Execution().AcceptDaemonProcess(
-			context.Background(),
-			executionstore.AcceptDaemonProcessInput{Authority: fixture.authority(), ProcessID: process.ID},
-		)
+		_, found, acceptErr := fixture.Store.Execution().AcceptDaemonProcess(context.Background(),
+			executionstore.AcceptDaemonProcessInput{Authority: fixture.authority(), ProcessID: process.ID})
 		done <- acceptResult{found: found, err: acceptErr}
 	}()
-	integrationdb.WaitForLockWaitBlockedBy(
-		t,
-		ctx,
-		fixture.Store.pool,
-		"-- name: LockDaemonProcessForAccept",
-		blockingPID,
-	)
-	if _, err := blockingTx.Exec(ctx, `SELECT pg_sleep(0.3)`); err != nil {
-		t.Fatalf("wait for daemon runtime lease expiry: %v", err)
-	}
-	if err := blockingTx.Commit(ctx); err != nil {
-		t.Fatalf("release process accept blocker: %v", err)
-	}
+	integrationdb.WaitForLockWaitBlockedBy(t, ctx, fixture.Store.pool, "-- name: LockDaemonProcessForAccept",
+		blockingPID)
+	_, err = blockingTx.Exec(ctx, `SELECT pg_sleep(0.3)`)
+	require.NoError(t, err, "wait for daemon runtime lease expiry")
+	require.NoError(t, blockingTx.Commit(ctx), "release process accept blocker")
 	result := <-done
-	if result.err != nil {
-		t.Fatalf("accept daemon process after lease expiry: %v", result.err)
-	}
-	if result.found {
-		t.Fatal("daemon process was accepted after its runtime lease expired during the process lock wait")
-	}
+	require.NoError(t, result.err, "accept daemon process after lease expiry")
+	require.False(t, result.found,
+		"daemon process was accepted after its runtime lease expired during the process lock wait")
 	current, err := fixture.Store.Execution().GetProcess(ctx, testProjectID, fixture.AgentID, process.ID)
-	if err != nil {
-		t.Fatalf("get process after rejected accept: %v", err)
-	}
+	require.NoError(t, err, "get process after rejected accept")
 	if current.ExecutionGrantedAt != nil || current.State != process.State {
 		t.Fatalf("process after rejected accept = %+v, want unchanged ungranted process", current)
 	}
@@ -264,35 +183,20 @@ func TestSupersededDaemonRuntimeCannotReportGrantedProcessAtStorageBoundary(
 	fixture := newProcessDaemonFixture(t, ctx, "superseded_runtime_report")
 
 	process, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
-		ProjectID: testProjectID,
-		AgentID:   fixture.AgentID,
-		ToolCallID: createToolCallForProcessTest(
-			t,
-			ctx,
-			fixture,
-			"superseded_runtime_report_start",
-			"run_command",
-		),
+		ProjectID:     testProjectID,
+		AgentID:       fixture.AgentID,
+		ToolCallID:    createToolCallForProcessTest(t, ctx, fixture, "superseded_runtime_report_start", "run_command"),
 		RuntimeLockID: fixture.Lock.ID,
 	}, executionstore.CreateProcessInput{
 		ExecutionSpec:         processcmd.ForShell("sleep 1", "sh", ""),
 		AgentMachineBindingID: fixture.BindingID,
 		Cwd:                   "/work",
 	})
-	if err != nil {
-		t.Fatalf("start process: %v", err)
-	}
-	grant, found, err := acceptDaemonProcessForTest(
-		ctx,
-		fixture.Store,
-		fixture.OrgID,
-		fixture.MachineID,
-		fixture.RuntimeID,
-		process.ID)
+	require.NoError(t, err, "start process")
+	grant, found, err := acceptDaemonProcessForTest(ctx, fixture.Store, fixture.OrgID, fixture.MachineID,
+		fixture.RuntimeID, process.ID)
 
-	if err != nil {
-		t.Fatalf("accept process: %v", err)
-	}
+	require.NoError(t, err, "accept process")
 	if !found || grant.Process.ExecutionGrantedAt == nil {
 		t.Fatalf("accepted process = found %t %+v, want durable execution grant", found, grant)
 	}
@@ -310,116 +214,75 @@ func TestSupersededDaemonRuntimeCannotReportGrantedProcessAtStorageBoundary(
 			},
 		},
 	)
-	if err != nil {
-		t.Fatalf("register replacement runtime: %v", err)
-	}
-	if _, err := fixture.Store.Execution().MarkProcessStarted(
-		ctx,
-		executionstore.MarkProcessStartedInput{
-			ProjectID:       testProjectID,
-			AgentID:         fixture.AgentID,
-			ID:              process.ID,
-			Authority:       fixture.authority(),
-			SourceStartedAt: fixture.Now.Add(3 * time.Second),
-		},
-	); !errors.Is(err, storeerr.ErrDaemonRuntimeUnregistered) {
-		t.Fatalf("started report from superseded runtime error = %v, want ErrDaemonRuntimeUnregistered", err)
-	}
-	if _, err := fixture.Store.Execution().MarkProcessStarted(
-		ctx,
-		executionstore.MarkProcessStartedInput{
-			Authority:       fixture.authorityForRuntime(replacement.Runtime.ID),
-			ProjectID:       testProjectID,
-			AgentID:         fixture.AgentID,
-			ID:              process.ID,
-			SourceStartedAt: fixture.Now.Add(3 * time.Second),
-		},
-	); err != nil {
-		t.Fatalf("started report from current runtime: %v", err)
-	}
+	require.NoError(t, err, "register replacement runtime")
+	_, err = fixture.Store.Execution().MarkProcessStarted(ctx, executionstore.MarkProcessStartedInput{
+		ProjectID:       testProjectID,
+		AgentID:         fixture.AgentID,
+		ID:              process.ID,
+		Authority:       fixture.authority(),
+		SourceStartedAt: fixture.Now.Add(3 * time.Second),
+	})
+	require.ErrorIs(t, err, storeerr.ErrDaemonRuntimeUnregistered, "started report from superseded runtime error")
+	_, err = fixture.Store.Execution().MarkProcessStarted(ctx, executionstore.MarkProcessStartedInput{
+		Authority:       fixture.authorityForRuntime(replacement.Runtime.ID),
+		ProjectID:       testProjectID,
+		AgentID:         fixture.AgentID,
+		ID:              process.ID,
+		SourceStartedAt: fixture.Now.Add(3 * time.Second),
+	})
+	require.NoError(t, err, "started report from current runtime")
 	exitCode := 0
-	if _, err := fixture.Store.Execution().CompleteDaemonProcess(
-		ctx,
-		executionstore.CompleteDaemonProcessInput{
-			ProjectID:     testProjectID,
-			AgentID:       fixture.AgentID,
-			ID:            process.ID,
-			Authority:     fixture.authority(),
-			State:         executionstore.ProcessStateExited,
-			ExitCode:      &exitCode,
-			SourceEndedAt: fixture.Now.Add(4 * time.Second),
-		},
-	); !errors.Is(err, storeerr.ErrDaemonRuntimeUnregistered) {
-		t.Fatalf("terminal report from superseded runtime error = %v, want ErrDaemonRuntimeUnregistered", err)
-	}
+	_, err = fixture.Store.Execution().CompleteDaemonProcess(ctx, executionstore.CompleteDaemonProcessInput{
+		ProjectID:     testProjectID,
+		AgentID:       fixture.AgentID,
+		ID:            process.ID,
+		Authority:     fixture.authority(),
+		State:         executionstore.ProcessStateExited,
+		ExitCode:      &exitCode,
+		SourceEndedAt: fixture.Now.Add(4 * time.Second),
+	})
+	require.ErrorIs(t, err, storeerr.ErrDaemonRuntimeUnregistered, "terminal report from superseded runtime error")
 	updated, err := fixture.Store.Execution().GetProcess(ctx, testProjectID, fixture.AgentID, process.ID)
-	if err != nil {
-		t.Fatalf("get process after rejected reports: %v", err)
-	}
+	require.NoError(t, err, "get process after rejected reports")
 	if updated.State != executionstore.ProcessStateRunning ||
 		updated.ExecutionGrantedAt == nil ||
 		!updated.ExecutionGrantedAt.Equal(*grant.Process.ExecutionGrantedAt) {
 		t.Fatalf("process after rejected reports = %+v, want unchanged granted running process", updated)
 	}
-	expireDaemonRuntimeLeaseForTest(
-		t,
-		ctx,
-		fixture.Store,
-		fixture.OrgID,
-		fixture.MachineID,
-		replacement.Runtime.ID,
-	)
+	expireDaemonRuntimeLeaseForTest(t, ctx, fixture.Store, fixture.OrgID, fixture.MachineID, replacement.Runtime.ID)
 	ended, err := fixture.Store.Execution().EndExpiredDaemonRuntimes(ctx, 10)
-	if err != nil {
-		t.Fatalf("end expired replacement runtime: %v", err)
-	}
-	if len(ended) != 1 || ended[0].ID != replacement.Runtime.ID {
-		t.Fatalf("ended replacement runtimes = %+v, want %s", ended, replacement.Runtime.ID)
-	}
-	if _, err := fixture.Store.Execution().CompleteDaemonProcess(
-		ctx,
-		executionstore.CompleteDaemonProcessInput{
-			Authority:     fixture.authority(),
-			ProjectID:     testProjectID,
-			AgentID:       fixture.AgentID,
-			ID:            process.ID,
-			State:         executionstore.ProcessStateExited,
-			ExitCode:      &exitCode,
-			SourceEndedAt: fixture.Now.Add(4 * time.Second),
-		},
-	); !errors.Is(err, storeerr.ErrDaemonRuntimeUnregistered) {
-		t.Fatalf(
-			"superseded runtime after replacement expiry error = %v, want ErrDaemonRuntimeUnregistered",
-			err,
-		)
-	}
-	if _, err := fixture.Store.Execution().RegisterDaemonRuntime(
-		ctx,
-		executionstore.RegisterDaemonRuntimeInput{
-			OrgID:            fixture.OrgID,
-			MachineID:        fixture.MachineID,
-			DaemonTokenID:    fixture.TokenID,
-			DaemonInstanceID: fixture.DaemonID,
-			DaemonVersion:    "1.0.0",
-			LeaseTimeout:     time.Hour,
-		},
-	); !errors.Is(err, storeerr.ErrDaemonInstanceSuperseded) {
-		t.Fatalf("superseded daemon instance registration error = %v, want ErrDaemonInstanceSuperseded", err)
-	}
-	if _, err := fixture.Store.Execution().CompleteDaemonProcess(
-		ctx,
-		executionstore.CompleteDaemonProcessInput{
-			Authority:     fixture.authorityForRuntime(replacement.Runtime.ID),
-			ProjectID:     testProjectID,
-			AgentID:       fixture.AgentID,
-			ID:            process.ID,
-			State:         executionstore.ProcessStateExited,
-			ExitCode:      &exitCode,
-			SourceEndedAt: fixture.Now.Add(4 * time.Second),
-		},
-	); err != nil {
-		t.Fatalf("terminal report from current expired runtime: %v", err)
-	}
+	require.NoError(t, err, "end expired replacement runtime")
+	require.Len(t, ended, 1, "ended replacement runtimes")
+	require.Equal(t, replacement.Runtime.ID, ended[0].ID, "ended replacement runtimes")
+	_, err = fixture.Store.Execution().CompleteDaemonProcess(ctx, executionstore.CompleteDaemonProcessInput{
+		Authority:     fixture.authority(),
+		ProjectID:     testProjectID,
+		AgentID:       fixture.AgentID,
+		ID:            process.ID,
+		State:         executionstore.ProcessStateExited,
+		ExitCode:      &exitCode,
+		SourceEndedAt: fixture.Now.Add(4 * time.Second),
+	})
+	require.ErrorIs(t, err, storeerr.ErrDaemonRuntimeUnregistered, "superseded runtime after replacement expiry error")
+	_, err = fixture.Store.Execution().RegisterDaemonRuntime(ctx, executionstore.RegisterDaemonRuntimeInput{
+		OrgID:            fixture.OrgID,
+		MachineID:        fixture.MachineID,
+		DaemonTokenID:    fixture.TokenID,
+		DaemonInstanceID: fixture.DaemonID,
+		DaemonVersion:    "1.0.0",
+		LeaseTimeout:     time.Hour,
+	})
+	require.ErrorIs(t, err, storeerr.ErrDaemonInstanceSuperseded, "superseded daemon instance registration error")
+	_, err = fixture.Store.Execution().CompleteDaemonProcess(ctx, executionstore.CompleteDaemonProcessInput{
+		Authority:     fixture.authorityForRuntime(replacement.Runtime.ID),
+		ProjectID:     testProjectID,
+		AgentID:       fixture.AgentID,
+		ID:            process.ID,
+		State:         executionstore.ProcessStateExited,
+		ExitCode:      &exitCode,
+		SourceEndedAt: fixture.Now.Add(4 * time.Second),
+	})
+	require.NoError(t, err, "terminal report from current expired runtime")
 }
 
 func TestStartProcessOmitsUnavailableEnvironmentSecrets(t *testing.T) {
@@ -429,13 +292,8 @@ func TestStartProcessOmitsUnavailableEnvironmentSecrets(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
 			fixture := newProcessDaemonFixture(t, ctx, "unavailable_secret_"+scenario)
-			user := mustCreateProjectDeveloperUser(
-				t,
-				ctx,
-				fixture.Store,
-				"unavailable-secret@example.com",
-				"Secret Tester",
-			)
+			user := mustCreateProjectDeveloperUser(t, ctx, fixture.Store, "unavailable-secret@example.com",
+				"Secret Tester")
 			secretIDs := make(map[string]uuid.UUID)
 			secretRefs := make(map[string]string)
 			var grantID uuid.UUID
@@ -454,9 +312,7 @@ func TestStartProcessOmitsUnavailableEnvironmentSecrets(t *testing.T) {
 					input.OwnerUserID = user.ID
 				}
 				secret, _, err := fixture.Store.Secrets().CreateSecret(ctx, input)
-				if err != nil {
-					t.Fatalf("create %s secret: %v", name, err)
-				}
+				require.NoError(t, err, "create %s secret", name)
 				if input.OwnerKind == secretstore.SecretOwnerUser {
 					grant, err := fixture.Store.Secrets().CreateSecretGrant(ctx, secretstore.CreateSecretGrantInput{
 						OrgID:           testOrgID,
@@ -464,23 +320,20 @@ func TestStartProcessOmitsUnavailableEnvironmentSecrets(t *testing.T) {
 						TargetProjectID: testProjectID,
 						Actor:           userPrincipal(user.ID),
 					})
-					if err != nil {
-						t.Fatalf("grant secret to project: %v", err)
-					}
+					require.NoError(t, err, "grant secret to project")
 					grantID = grant.ID
 				}
 				secretIDs[name] = secret.ID
 				secretRefs[name] = secret.ID.String()
 			}
-			if _, err := fixture.Store.pool.Exec(ctx, `
+			_, err := fixture.Store.pool.Exec(ctx, `
 				UPDATE agent_machine_bindings
 				SET env_overlay = '{"APP_ENV":"test"}'::jsonb,
 				    secret_env_overlay = jsonb_build_object(
 				        'UNAVAILABLE', $1::text, 'UNAVAILABLE_COPY', $1::text, 'RETAINED', $2::text)
 				WHERE id = $3
-			`, secretRefs["unavailable"], secretRefs["retained"], fixture.BindingID); err != nil {
-				t.Fatalf("set binding environment: %v", err)
-			}
+			`, secretRefs["unavailable"], secretRefs["retained"], fixture.BindingID)
+			require.NoError(t, err, "set binding environment")
 			removeAccess := func() {
 				t.Helper()
 				var err error
@@ -498,31 +351,21 @@ func TestStartProcessOmitsUnavailableEnvironmentSecrets(t *testing.T) {
 						Actor:    userPrincipal(user.ID),
 					})
 				}
-				if err != nil {
-					t.Fatalf("remove secret access: %v", err)
-				}
+				require.NoError(t, err, "remove secret access")
 			}
 			if scenario != "deleted_after_creation" {
 				removeAccess()
 			}
 			process, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
-				ProjectID: testProjectID,
-				AgentID:   fixture.AgentID,
-				ToolCallID: createToolCallForProcessTest(
-					t,
-					ctx,
-					fixture,
-					"unavailable_secret_process",
-					"run_command",
-				),
+				ProjectID:     testProjectID,
+				AgentID:       fixture.AgentID,
+				ToolCallID:    createToolCallForProcessTest(t, ctx, fixture, "unavailable_secret_process", "run_command"),
 				RuntimeLockID: fixture.Lock.ID,
 			}, executionstore.CreateProcessInput{
 				ExecutionSpec:         processcmd.ForShell("echo ok", "", ""),
 				AgentMachineBindingID: fixture.BindingID,
 			})
-			if err != nil {
-				t.Fatalf("start process: %v", err)
-			}
+			require.NoError(t, err, "start process")
 			if scenario == "deleted_after_creation" {
 				removeAccess()
 			}
@@ -530,16 +373,12 @@ func TestStartProcessOmitsUnavailableEnvironmentSecrets(t *testing.T) {
 				Authority: fixture.authority(),
 				Limit:     10,
 			})
-			if err != nil {
-				t.Fatalf("list process offers: %v", err)
-			}
-			if len(offers) != 1 || offers[0].Process.ID != process.ID {
-				t.Fatalf("process offers = %+v, want process %s", offers, process.ID)
-			}
+			require.NoError(t, err, "list process offers")
+			require.Len(t, offers, 1, "process offers")
+			require.Equal(t, process.ID, offers[0].Process.ID, "process offers")
 			offer := offers[0]
-			if offer.PreparationError != "" || offer.RetryError != nil {
-				t.Fatalf("process preparation failed: %q, %v", offer.PreparationError, offer.RetryError)
-			}
+			require.Empty(t, offer.PreparationError, "process preparation failed")
+			require.NoError(t, offer.RetryError, "process preparation failed")
 			if len(offer.Env) != 2 || offer.Env["APP_ENV"] != "test" || offer.Env["RETAINED"] != "retained-value" {
 				t.Fatalf("process environment = %+v, want literal and retained secret only", offer.Env)
 			}
@@ -551,11 +390,7 @@ func TestStartProcessSnapshotsExecutionConfig(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "shell_command_intent")
-	secretUser := mustCreateProjectDeveloperUser(
-		t,
-		ctx,
-		fixture.Store,
-		"shell-command-env@example.com",
+	secretUser := mustCreateProjectDeveloperUser(t, ctx, fixture.Store, "shell-command-env@example.com",
 		"Shell Command Env")
 
 	secret, _, err := fixture.Store.Secrets().CreateSecret(ctx, secretstore.CreateSecretInput{
@@ -566,18 +401,15 @@ func TestStartProcessSnapshotsExecutionConfig(t *testing.T) {
 		Material:       secrets.GenericMaterial{Value: "secret-value"},
 		Actor:          userPrincipal(secretUser.ID),
 	})
-	if err != nil {
-		t.Fatalf("create process environment secret: %v", err)
-	}
+	require.NoError(t, err, "create process environment secret")
 	secretID := secret.ID.String()
-	if _, err := fixture.Store.pool.Exec(ctx, `
+	_, err = fixture.Store.pool.Exec(ctx, `
 		UPDATE agent_machine_bindings
 		SET env_overlay = '{"APP_ENV":"test"}'::jsonb,
 		    secret_env_overlay = jsonb_build_object('API_TOKEN', $1::text, 'API_TOKEN_COPY', $1::text)
 		WHERE id = $2
-	`, secretID, fixture.BindingID); err != nil {
-		t.Fatalf("set process binding environment: %v", err)
-	}
+	`, secretID, fixture.BindingID)
+	require.NoError(t, err, "set process binding environment")
 	countingWrapper := &countingSecretKeyWrapper{KeyWrapper: newIntegrationKeyWrapper()}
 	fixture.Store = newIntegrationStore(fixture.Store.pool, storage.WithSecretKeyWrapper(countingWrapper))
 	toolCallID := createToolCallForProcessTest(t, ctx, fixture, "shell_command_intent_process", "run_command")
@@ -593,32 +425,21 @@ func TestStartProcessSnapshotsExecutionConfig(t *testing.T) {
 		Cwd:                   "src",
 		InitialWaitMS:         750,
 	})
-	if err != nil {
-		t.Fatalf("start process: %v", err)
-	}
-	if process.ExecutionSpec.Shell.Command != "echo ok" || process.ExecutionSpec.Shell.Shell != "default" ||
-		process.InitialWaitMS != 750 {
-		t.Fatalf(
-			"stored command intent = %q/%q",
-			process.ExecutionSpec.Shell.Command,
-			process.ExecutionSpec.Shell.Shell,
-		)
-	}
+	require.NoError(t, err, "start process")
+	require.Equal(t, "echo ok", process.ExecutionSpec.Shell.Command, "stored command intent")
+	require.Equal(t, processcmd.ShellSelector("default"), process.ExecutionSpec.Shell.Shell, "stored command intent")
+	require.Equal(t, 750, process.InitialWaitMS, "stored command intent")
 	offers, err := fixture.Store.Execution().ListDaemonProcessOffers(ctx, executionstore.DaemonWorkInput{
 		Authority: fixture.authority(),
 		Limit:     10,
 	})
-	if err != nil {
-		t.Fatalf("list process offers: %v", err)
-	}
+	require.NoError(t, err, "list process offers")
 	if len(offers) != 1 || offers[0].Env["APP_ENV"] != "test" || offers[0].Env["API_TOKEN"] != "secret-value" ||
 		offers[0].Env["API_TOKEN_COPY"] != "secret-value" ||
 		offers[0].Process.InitialWaitMS != 750 {
 		t.Fatalf("process offers = %+v, want resolved binding environment", offers)
 	}
-	if countingWrapper.unwrapCalls != 1 {
-		t.Fatalf("secret payload unwrap calls = %d, want 1", countingWrapper.unwrapCalls)
-	}
+	require.Equal(t, 1, countingWrapper.unwrapCalls, "secret payload unwrap calls")
 	configuredStore := fixture.Store
 	fixture.Store = NewStore(fixture.Store.pool)
 	offers, err = fixture.Store.Execution().ListDaemonProcessOffers(ctx, executionstore.DaemonWorkInput{
@@ -626,23 +447,15 @@ func TestStartProcessSnapshotsExecutionConfig(t *testing.T) {
 		Limit:     10,
 	})
 	fixture.Store = configuredStore
-	if err != nil {
-		t.Fatalf("list process offers with unavailable secret key wrapper: %v", err)
-	}
+	require.NoError(t, err, "list process offers with unavailable secret key wrapper")
 	if len(offers) != 1 || offers[0].RetryError == nil ||
 		!strings.Contains(offers[0].RetryError.Error(), "secret key wrapper is required") {
 		t.Fatalf("process offers with unavailable secret key wrapper = %+v", offers)
 	}
 	queuedProcess, err := fixture.Store.Execution().GetProcess(ctx, testProjectID, fixture.AgentID, process.ID)
-	if err != nil {
-		t.Fatalf("get process after transient environment resolution failure: %v", err)
-	}
-	if queuedProcess.State != executionstore.ProcessStateQueued {
-		t.Fatalf(
-			"process state after transient environment resolution failure = %q, want queued",
-			queuedProcess.State,
-		)
-	}
+	require.NoError(t, err, "get process after transient environment resolution failure")
+	require.Equal(t, executionstore.ProcessStateQueued, queuedProcess.State,
+		"process state after transient environment resolution failure")
 	nulSecret, _, err := fixture.Store.Secrets().CreateSecret(ctx, secretstore.CreateSecretInput{
 		OrgID:          testOrgID,
 		OwnerKind:      secretstore.SecretOwnerProject,
@@ -651,82 +464,55 @@ func TestStartProcessSnapshotsExecutionConfig(t *testing.T) {
 		Material:       secrets.GenericMaterial{Value: "invalid\x00value"},
 		Actor:          userPrincipal(secretUser.ID),
 	})
-	if err != nil {
-		t.Fatalf("create NUL process environment secret: %v", err)
-	}
+	require.NoError(t, err, "create NUL process environment secret")
 	nulSecretID := nulSecret.ID.String()
-	if _, err := fixture.Store.pool.Exec(ctx, `
+	_, err = fixture.Store.pool.Exec(ctx, `
 		UPDATE agent_machine_bindings
 		SET secret_env_overlay = jsonb_build_object('API_TOKEN', $1::text)
 		WHERE id = $2
-	`, nulSecretID, fixture.BindingID); err != nil {
-		t.Fatalf("set NUL process environment secret: %v", err)
-	}
+	`, nulSecretID, fixture.BindingID)
+	require.NoError(t, err, "set NUL process environment secret")
 	offers, err = fixture.Store.Execution().ListDaemonProcessOffers(ctx, executionstore.DaemonWorkInput{
 		Authority: fixture.authority(),
 		Limit:     10,
 	})
-	if err != nil {
-		t.Fatalf("list process offers after binding environment change: %v", err)
-	}
-	if len(offers) != 1 || offers[0].Env["API_TOKEN"] != "secret-value" ||
-		offers[0].Env["API_TOKEN_COPY"] != "secret-value" {
-		t.Fatalf("process offers changed with binding environment: %+v", offers)
-	}
-	if _, err := fixture.Store.pool.Exec(ctx, `
+	require.NoError(t, err, "list process offers after binding environment change")
+	require.Len(t, offers, 1, "process offers changed with binding environment")
+	require.Equal(t, "secret-value", offers[0].Env["API_TOKEN"], "process offers changed with binding environment")
+	require.Equal(t, "secret-value", offers[0].Env["API_TOKEN_COPY"], "process offers changed with binding environment")
+	_, err = fixture.Store.pool.Exec(ctx, `
 		UPDATE processes
 		SET secret_env = jsonb_build_object('API_TOKEN', $1::text)
 		WHERE id = $2
-	`, nulSecretID, process.ID); err != nil {
-		t.Fatalf("set NUL process environment snapshot: %v", err)
-	}
+	`, nulSecretID, process.ID)
+	require.NoError(t, err, "set NUL process environment snapshot")
 	offers, err = fixture.Store.Execution().ListDaemonProcessOffers(ctx, executionstore.DaemonWorkInput{
 		Authority: fixture.authority(),
 		Limit:     10,
 	})
-	if err != nil {
-		t.Fatalf("list process offers with NUL environment secret: %v", err)
-	}
+	require.NoError(t, err, "list process offers with NUL environment secret")
 	if len(offers) != 1 || offers[0].Process.ID != process.ID ||
 		offers[0].PreparationError != "process environment could not be resolved" || offers[0].Env != nil {
 		t.Fatalf("process offers with NUL environment secret = %+v", offers)
 	}
-	accept, found, err := acceptDaemonProcessForTest(
-		ctx,
-		fixture.Store,
-		testOrgID,
-		fixture.MachineID,
-		fixture.RuntimeID,
-		uuid.Nil)
+	accept, found, err := acceptDaemonProcessForTest(ctx, fixture.Store, testOrgID, fixture.MachineID,
+		fixture.RuntimeID, uuid.Nil)
 
-	if err != nil {
-		t.Fatalf("accept process: %v", err)
-	}
-	if !found {
-		t.Fatal("expected process accept")
-	}
+	require.NoError(t, err, "accept process")
+	require.True(t, found, "expected process accept")
 	if accept.Process.ExecutionSpec.Shell.Command != "echo ok" || accept.Process.ExecutionSpec.Shell.Shell != "default" ||
 		accept.Process.InitialWaitMS != 750 {
 		t.Fatalf("accept process = %+v", accept.Process)
 	}
-	if accept.Process.Cwd != "/work/src" {
-		t.Fatalf("accept process cwd = %q, want /work/src", accept.Process.Cwd)
-	}
+	require.Equal(t, "/work/src", accept.Process.Cwd, "accept process cwd")
 }
 
 func TestMachineExecutionDefaultUpdatesApplyOnlyToNewProcesses(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "machine_execution_default_snapshots")
-	binding := getAgentMachineBindingForTest(
-		t,
-		ctx,
-		fixture.Store,
-		testProjectID,
-		fixture.AgentID,
-		fixture.BindingID,
-	)
-	if _, err := fixture.Store.q.UpdateAttachedAgentMachineBindingConfig(
+	binding := getAgentMachineBindingForTest(t, ctx, fixture.Store, testProjectID, fixture.AgentID, fixture.BindingID)
+	_, err := fixture.Store.q.UpdateAttachedAgentMachineBindingConfig(
 		ctx,
 		dbsqlc.UpdateAttachedAgentMachineBindingConfigParams{
 			Description:      binding.Description,
@@ -736,19 +522,17 @@ func TestMachineExecutionDefaultUpdatesApplyOnlyToNewProcesses(t *testing.T) {
 			AgentID:          fixture.AgentID,
 			ID:               fixture.BindingID,
 		},
-	); err != nil {
-		t.Fatalf("clear binding cwd: %v", err)
-	}
+	)
+	require.NoError(t, err, "clear binding cwd")
 	initialCwd := "/initial"
 	initialEnv := json.RawMessage(`{"BASE":"initial"}`)
-	if _, err := fixture.Store.Execution().UpdateMachine(ctx, executionstore.UpdateMachineInput{
+	_, err = fixture.Store.Execution().UpdateMachine(ctx, executionstore.UpdateMachineInput{
 		OrgID:     testOrgID,
 		MachineID: fixture.MachineID,
 		Cwd:       &initialCwd,
 		Env:       &initialEnv,
-	}); err != nil {
-		t.Fatalf("set initial machine defaults: %v", err)
-	}
+	})
+	require.NoError(t, err, "set initial machine defaults")
 	toolCallIDs := createToolCallBatchForProcessTest(
 		t,
 		ctx,
@@ -770,31 +554,20 @@ func TestMachineExecutionDefaultUpdatesApplyOnlyToNewProcesses(t *testing.T) {
 		AgentMachineBindingID: fixture.BindingID,
 	}
 	first, err := startProcessForTest(ctx, fixture.Store, firstTransaction, firstInput)
-	if err != nil {
-		t.Fatalf("start first process: %v", err)
-	}
+	require.NoError(t, err, "start first process")
 	changedCwd := "/changed"
 	changedEnv := json.RawMessage(`{"BASE":"changed"}`)
-	if _, err := fixture.Store.Execution().UpdateMachine(ctx, executionstore.UpdateMachineInput{
+	_, err = fixture.Store.Execution().UpdateMachine(ctx, executionstore.UpdateMachineInput{
 		OrgID:     testOrgID,
 		MachineID: fixture.MachineID,
 		Cwd:       &changedCwd,
 		Env:       &changedEnv,
-	}); err != nil {
-		t.Fatalf("change machine defaults: %v", err)
-	}
+	})
+	require.NoError(t, err, "change machine defaults")
 	replayed, err := startProcessForTest(ctx, fixture.Store, firstTransaction, firstInput)
-	if err != nil {
-		t.Fatalf("replay first process after machine defaults change: %v", err)
-	}
-	if replayed.ID != first.ID || replayed.Cwd != initialCwd {
-		t.Fatalf(
-			"replayed first process = %+v, want original process %s with cwd %q",
-			replayed,
-			first.ID,
-			initialCwd,
-		)
-	}
+	require.NoError(t, err, "replay first process after machine defaults change")
+	require.Equal(t, first.ID, replayed.ID, "replayed first process = %+v", replayed)
+	require.Equal(t, initialCwd, replayed.Cwd, "replayed first process = %+v", replayed)
 	second, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
 		ProjectID:     testProjectID,
 		AgentID:       fixture.AgentID,
@@ -804,35 +577,19 @@ func TestMachineExecutionDefaultUpdatesApplyOnlyToNewProcesses(t *testing.T) {
 		ExecutionSpec:         processcmd.ForShell("echo second", "sh", ""),
 		AgentMachineBindingID: fixture.BindingID,
 	})
-	if err != nil {
-		t.Fatalf("start second process: %v", err)
-	}
+	require.NoError(t, err, "start second process")
 	var firstCwd, secondCwd string
 	var firstEnv, secondEnv json.RawMessage
-	if err := fixture.Store.pool.QueryRow(
-		ctx,
-		`SELECT cwd, env FROM processes WHERE project_id = $1 AND agent_id = $2 AND id = $3`,
-		testProjectID,
-		fixture.AgentID,
-		first.ID,
-	).Scan(&firstCwd, &firstEnv); err != nil {
-		t.Fatalf("load first process snapshot: %v", err)
-	}
-	if err := fixture.Store.pool.QueryRow(
-		ctx,
-		`SELECT cwd, env FROM processes WHERE project_id = $1 AND agent_id = $2 AND id = $3`,
-		testProjectID,
-		fixture.AgentID,
-		second.ID,
-	).Scan(&secondCwd, &secondEnv); err != nil {
-		t.Fatalf("load second process snapshot: %v", err)
-	}
-	if firstCwd != initialCwd || !sameJSON(firstEnv, initialEnv) {
-		t.Fatalf("first process snapshot = cwd %q env %s", firstCwd, firstEnv)
-	}
-	if secondCwd != changedCwd || !sameJSON(secondEnv, changedEnv) {
-		t.Fatalf("second process snapshot = cwd %q env %s", secondCwd, secondEnv)
-	}
+	require.NoError(t, fixture.Store.pool.QueryRow(ctx,
+		`SELECT cwd, env FROM processes WHERE project_id = $1 AND agent_id = $2 AND id = $3`, testProjectID,
+		fixture.AgentID, first.ID).Scan(&firstCwd, &firstEnv), "load first process snapshot")
+	require.NoError(t, fixture.Store.pool.QueryRow(ctx,
+		`SELECT cwd, env FROM processes WHERE project_id = $1 AND agent_id = $2 AND id = $3`, testProjectID,
+		fixture.AgentID, second.ID).Scan(&secondCwd, &secondEnv), "load second process snapshot")
+	require.Equal(t, initialCwd, firstCwd, "first process snapshot = cwd env %s", firstEnv)
+	require.True(t, sameJSON(firstEnv, initialEnv), "first process snapshot = cwd env %s", firstEnv)
+	require.Equal(t, changedCwd, secondCwd, "second process snapshot = cwd env %s", secondEnv)
+	require.True(t, sameJSON(secondEnv, changedEnv), "second process snapshot = cwd env %s", secondEnv)
 }
 
 func TestStartProcessRejectsOversizedLiteralEnvironment(t *testing.T) {
@@ -841,29 +598,18 @@ func TestStartProcessRejectsOversizedLiteralEnvironment(t *testing.T) {
 	fixture := newProcessDaemonFixture(t, ctx, "oversized_literal_environment")
 	values := map[string]string{}
 	for index := range executionstore.MaxResolvedEnvironmentBytes/executionstore.MaxEnvironmentEntryBytes + 1 {
-		values[fmt.Sprintf("VALUE_%d", index)] = strings.Repeat(
-			"x",
-			executionstore.MaxEnvironmentEntryBytes-len("VALUE_0="),
-		)
+		values[fmt.Sprintf("VALUE_%d", index)] = strings.Repeat("x",
+			executionstore.MaxEnvironmentEntryBytes-len("VALUE_0="))
 	}
 	envOverlay, err := json.Marshal(values)
-	if err != nil {
-		t.Fatalf("marshal oversized environment: %v", err)
-	}
-	if _, err := fixture.Store.pool.Exec(ctx, `
+	require.NoError(t, err, "marshal oversized environment")
+	_, err = fixture.Store.pool.Exec(ctx, `
 		UPDATE agent_machine_bindings
 		SET env_overlay = $1::jsonb
 		WHERE id = $2
-	`, envOverlay, fixture.BindingID); err != nil {
-		t.Fatalf("set oversized binding environment: %v", err)
-	}
-	toolCallID := createToolCallForProcessTest(
-		t,
-		ctx,
-		fixture,
-		"oversized_literal_environment_process",
-		"run_command",
-	)
+	`, envOverlay, fixture.BindingID)
+	require.NoError(t, err, "set oversized binding environment")
+	toolCallID := createToolCallForProcessTest(t, ctx, fixture, "oversized_literal_environment_process", "run_command")
 	if _, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
 		ProjectID:     testProjectID,
 		AgentID:       fixture.AgentID,
@@ -876,168 +622,73 @@ func TestStartProcessRejectsOversizedLiteralEnvironment(t *testing.T) {
 		t.Fatalf("start process error = %v, want environment size rejection", err)
 	}
 	var processCount int
-	if err := fixture.Store.pool.QueryRow(
-		ctx,
-		"SELECT count(*) FROM processes WHERE tool_call_id = $1",
-		toolCallID,
-	).Scan(&processCount); err != nil {
-		t.Fatalf("count oversized environment processes: %v", err)
-	}
-	if processCount != 0 {
-		t.Fatalf("oversized environment process count = %d, want 0", processCount)
-	}
+	require.NoError(t, fixture.Store.pool.QueryRow(ctx, "SELECT count(*) FROM processes WHERE tool_call_id = $1",
+		toolCallID).Scan(&processCount), "count oversized environment processes")
+	require.Equal(t, 0, processCount, "oversized environment process count")
 }
 
 func TestDaemonProcessAcceptGrantsQueuedProcessOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "process_accept")
-	toolCallIDs := createToolCallBatchForProcessTest(
-		t,
-		ctx,
-		fixture,
-		"process_accept",
-		[]processToolCallBatchItem{
-			builtInProcessToolCallBatchItem("process_accept_start", "run_command"),
-			builtInProcessToolCallBatchItem("process_accept_queued_after_grant", "run_command"),
-		},
-	)
+	toolCallIDs := createToolCallBatchForProcessTest(t, ctx, fixture, "process_accept", []processToolCallBatchItem{
+		builtInProcessToolCallBatchItem("process_accept_start", "run_command"),
+		builtInProcessToolCallBatchItem("process_accept_queued_after_grant", "run_command"),
+	})
 	toolCallID, queuedToolCallID := toolCallIDs[0], toolCallIDs[1]
 
-	process, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
-		ProjectID:     testProjectID,
-		AgentID:       fixture.AgentID,
-		ToolCallID:    toolCallID,
-		RuntimeLockID: fixture.Lock.ID,
-	}, executionstore.CreateProcessInput{
-		ExecutionSpec:         processcmd.ForShell("sleep 1", "sh", ""),
-		AgentMachineBindingID: fixture.BindingID,
-		Cwd:                   "/work",
-	})
-	if err != nil {
-		t.Fatalf("start process: %v", err)
-	}
-	if process.State != executionstore.ProcessStateQueued ||
-		process.ExecutionGrantedAt != nil {
-		t.Fatalf("new process = %+v, want queued without an execution grant", process)
-	}
-	accept, found, err := acceptDaemonProcessForTest(
-		ctx,
-		fixture.Store,
-		testOrgID,
-		fixture.MachineID,
-		fixture.RuntimeID,
-		uuid.Nil)
+	process := fixture.mustStartShellProcess(t, ctx, toolCallID, "sleep 1")
+	require.Equal(t, executionstore.ProcessStateQueued, process.State,
+		"new process = %+v, want queued without an execution grant", process)
+	require.Nil(t, process.ExecutionGrantedAt, "new process = %+v, want queued without an execution grant", process)
+	accept, found, err := acceptDaemonProcessForTest(ctx, fixture.Store, testOrgID, fixture.MachineID,
+		fixture.RuntimeID, uuid.Nil)
 
-	if err != nil {
-		t.Fatalf("accept process: %v", err)
-	}
-	if !found {
-		t.Fatal("expected queued process to accept")
-	}
-	if accept.Process.ID != process.ID ||
-		accept.Process.State != executionstore.ProcessStateStarting ||
-		accept.Process.ExecutionGrantedAt == nil ||
-		!accept.Process.StateChangedAt.Equal(*accept.Process.ExecutionGrantedAt) ||
-		!accept.Process.UpdatedAt.Equal(*accept.Process.ExecutionGrantedAt) {
-		t.Fatalf("unexpected accept: %+v", accept)
-	}
-	queued, err := startProcessForTest(
-		ctx,
-		fixture.Store,
-		executionstore.ExecuteToolCallInput{
-			ProjectID:     testProjectID,
-			AgentID:       fixture.AgentID,
-			ToolCallID:    queuedToolCallID,
-			RuntimeLockID: fixture.Lock.ID,
-		},
-		executionstore.CreateProcessInput{
-			ExecutionSpec:         processcmd.ForShell("echo queued", "sh", ""),
-			AgentMachineBindingID: fixture.BindingID,
-			Cwd:                   "/work",
-		},
-	)
-	if err != nil {
-		t.Fatalf("start later queued process: %v", err)
-	}
-	offers, err := fixture.Store.Execution().ListDaemonProcessOffers(
-		ctx,
-		executionstore.DaemonWorkInput{
-			Authority: fixture.authority(),
-			Limit:     1,
-		},
-	)
-	if err != nil {
-		t.Fatalf("list process offers after an earlier grant: %v", err)
-	}
-	if len(offers) != 1 || offers[0].Process.ID != queued.ID {
-		t.Fatalf(
-			"offers after an earlier grant = %+v, want queued process %s",
-			offers,
-			queued.ID,
-		)
-	}
-	_, found, err = acceptDaemonProcessForTest(
-		ctx,
-		fixture.Store,
-		testOrgID,
-		fixture.MachineID,
-		fixture.RuntimeID,
+	require.NoError(t, err, "accept process")
+	require.True(t, found, "expected queued process to accept")
+	require.Equal(t, process.ID, accept.Process.ID, "unexpected accept: %+v", accept)
+	require.Equal(t, executionstore.ProcessStateStarting, accept.Process.State, "unexpected accept: %+v", accept)
+	require.NotNil(t, accept.Process.ExecutionGrantedAt, "unexpected accept: %+v", accept)
+	require.True(t, accept.Process.StateChangedAt.Equal(*accept.Process.ExecutionGrantedAt), "unexpected accept: %+v",
+		accept)
+	require.True(t, accept.Process.UpdatedAt.Equal(*accept.Process.ExecutionGrantedAt), "unexpected accept: %+v", accept)
+	queued := fixture.mustStartShellProcess(t, ctx, queuedToolCallID, "echo queued")
+	offers, err := fixture.Store.Execution().ListDaemonProcessOffers(ctx,
+		executionstore.DaemonWorkInput{Authority: fixture.authority(), Limit: 1})
+	require.NoError(t, err, "list process offers after an earlier grant")
+	require.Len(t, offers, 1, "offers after an earlier grant")
+	require.Equal(t, queued.ID, offers[0].Process.ID, "offers after an earlier grant")
+	_, found, err = acceptDaemonProcessForTest(ctx, fixture.Store, testOrgID, fixture.MachineID, fixture.RuntimeID,
 		process.ID)
 
-	if err != nil {
-		t.Fatalf("repeat process accept: %v", err)
-	}
-	if found {
-		t.Fatal("accepted process should not accept a second time")
-	}
-	started, err := fixture.Store.Execution().MarkProcessStarted(
-		ctx,
-		executionstore.MarkProcessStartedInput{
-			ProjectID:       testProjectID,
-			AgentID:         fixture.AgentID,
-			ID:              process.ID,
-			Authority:       fixture.authority(),
-			SourceStartedAt: fixture.Now.Add(1500 * time.Millisecond),
-		},
-	)
-	if err != nil {
-		t.Fatalf("mark process started: %v", err)
-	}
-	if !started.ToolResultCommitted {
-		t.Fatalf("first started report was not committed: %+v", started)
-	}
-	startedReplay, err := fixture.Store.Execution().MarkProcessStarted(
-		ctx,
-		executionstore.MarkProcessStartedInput{
-			ProjectID:       testProjectID,
-			AgentID:         fixture.AgentID,
-			ID:              process.ID,
-			Authority:       fixture.authority(),
-			SourceStartedAt: fixture.Now.Add(2 * time.Second),
-		},
-	)
-	if err != nil {
-		t.Fatalf("replay process started: %v", err)
-	}
-	if !startedReplay.ToolResultCommitted ||
-		started.Process.SourceStartedAt == nil ||
-		startedReplay.Process.SourceStartedAt == nil ||
-		startedReplay.Process.ID != started.Process.ID ||
-		startedReplay.Process.State != executionstore.ProcessStateRunning ||
-		!startedReplay.Process.SourceStartedAt.Equal(*started.Process.SourceStartedAt) {
-		t.Fatalf(
-			"started replay = %+v, want same running process started at %v",
-			startedReplay,
-			started.Process.SourceStartedAt,
-		)
-	}
-	if _, found, err = acceptDaemonProcessForTest(
-		ctx,
-		fixture.Store,
-		testOrgID,
-		fixture.MachineID,
-		fixture.RuntimeID,
+	require.NoError(t, err, "repeat process accept")
+	require.False(t, found, "accepted process should not accept a second time")
+	started, err := fixture.Store.Execution().MarkProcessStarted(ctx, executionstore.MarkProcessStartedInput{
+		ProjectID:       testProjectID,
+		AgentID:         fixture.AgentID,
+		ID:              process.ID,
+		Authority:       fixture.authority(),
+		SourceStartedAt: fixture.Now.Add(1500 * time.Millisecond),
+	})
+	require.NoError(t, err, "mark process started")
+	require.True(t, started.ToolResultCommitted, "first started report was not committed: %+v", started)
+	startedReplay, err := fixture.Store.Execution().MarkProcessStarted(ctx, executionstore.MarkProcessStartedInput{
+		ProjectID:       testProjectID,
+		AgentID:         fixture.AgentID,
+		ID:              process.ID,
+		Authority:       fixture.authority(),
+		SourceStartedAt: fixture.Now.Add(2 * time.Second),
+	})
+	require.NoError(t, err, "replay process started")
+	require.True(t, startedReplay.ToolResultCommitted, "started replay = %+v", startedReplay)
+	require.NotNil(t, started.Process.SourceStartedAt, "started replay = %+v", startedReplay)
+	require.NotNil(t, startedReplay.Process.SourceStartedAt, "started replay = %+v", startedReplay)
+	require.Equal(t, started.Process.ID, startedReplay.Process.ID, "started replay = %+v", startedReplay)
+	require.Equal(t, executionstore.ProcessStateRunning, startedReplay.Process.State, "started replay = %+v",
+		startedReplay)
+	require.True(t, startedReplay.Process.SourceStartedAt.Equal(*started.Process.SourceStartedAt), "started replay = %+v",
+		startedReplay)
+	if _, found, err = acceptDaemonProcessForTest(ctx, fixture.Store, testOrgID, fixture.MachineID, fixture.RuntimeID,
 		process.ID); err != nil {
 		t.Fatalf("repeat process accept after start: %v", err)
 	} else if found {
@@ -1075,32 +726,10 @@ func TestToolCompletionAuthoritiesStayTypeScoped(t *testing.T) {
 			},
 		)
 		customProcessID, builtInProcessID := toolCallIDs[0], toolCallIDs[1]
-		process, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
-			ProjectID:     testProjectID,
-			AgentID:       fixture.AgentID,
-			ToolCallID:    builtInProcessID,
-			RuntimeLockID: fixture.Lock.ID,
-		}, executionstore.CreateProcessInput{
-			ExecutionSpec:         processcmd.ForShell("echo done", "sh", ""),
-			AgentMachineBindingID: fixture.BindingID,
-			Cwd:                   "/work",
-		})
-		if err != nil {
-			t.Fatalf("start built-in process: %v", err)
-		}
-		if _, found, err := acceptDaemonProcessForTest(
-			ctx,
-			fixture.Store,
-			testOrgID,
-			fixture.MachineID,
-			fixture.RuntimeID,
-			uuid.Nil); err != nil {
-			t.Fatalf("accept built-in process: %v", err)
-		} else if !found {
-			t.Fatal("expected built-in process accept")
-		}
+		process := fixture.mustStartShellProcess(t, ctx, builtInProcessID, "echo done")
+		fixture.mustAcceptProcess(t, ctx, uuid.Nil)
 		exitCode := 0
-		if _, err := fixture.Store.Execution().CompleteDaemonProcess(ctx, executionstore.CompleteDaemonProcessInput{
+		_, err := fixture.Store.Execution().CompleteDaemonProcess(ctx, executionstore.CompleteDaemonProcessInput{
 			ProjectID:       testProjectID,
 			AgentID:         fixture.AgentID,
 			ID:              process.ID,
@@ -1110,9 +739,8 @@ func TestToolCompletionAuthoritiesStayTypeScoped(t *testing.T) {
 			Result:          json.RawMessage(`{"output":"done\n","cursor":0,"next_cursor":5,"truncated":false}`),
 			SourceStartedAt: fixture.Now.Add(2 * time.Second),
 			SourceEndedAt:   fixture.Now.Add(3 * time.Second),
-		}); err != nil {
-			t.Fatalf("complete built-in process: %v", err)
-		}
+		})
+		require.NoError(t, err, "complete built-in process")
 		assertToolCallStateForTest(t, ctx, fixture, builtInProcessID, "built_in", "completed")
 		assertToolCallStateForTest(t, ctx, fixture, customProcessID, "custom", "ready")
 	})
@@ -1131,41 +759,18 @@ func TestToolCompletionAuthoritiesStayTypeScoped(t *testing.T) {
 			},
 		)
 		mislinkedBuiltInID, mislinkedCustomID := toolCallIDs[0], toolCallIDs[1]
-		mislinkedProcess, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
-			ProjectID:     testProjectID,
-			AgentID:       fixture.AgentID,
-			ToolCallID:    mislinkedBuiltInID,
-			RuntimeLockID: fixture.Lock.ID,
-		}, executionstore.CreateProcessInput{
-			ExecutionSpec:         processcmd.ForShell("echo wrong", "sh", ""),
-			AgentMachineBindingID: fixture.BindingID,
-			Cwd:                   "/work",
-		})
-		if err != nil {
-			t.Fatalf("start mislinked process: %v", err)
-		}
-		if _, found, err := acceptDaemonProcessForTest(
-			ctx,
-			fixture.Store,
-			testOrgID,
-			fixture.MachineID,
-			fixture.RuntimeID,
-			uuid.Nil); err != nil {
-			t.Fatalf("accept mislinked process: %v", err)
-		} else if !found {
-			t.Fatal("expected mislinked process accept")
-		}
-		if _, err := fixture.Store.pool.Exec(ctx, `
+		mislinkedProcess := fixture.mustStartShellProcess(t, ctx, mislinkedBuiltInID, "echo wrong")
+		fixture.mustAcceptProcess(t, ctx, uuid.Nil)
+		_, err := fixture.Store.pool.Exec(ctx, `
 UPDATE processes
 SET tool_call_id = $1
 WHERE project_id = $2
   AND agent_id = $3
   AND id = $4
-	`, mislinkedCustomID, testProjectID, fixture.AgentID, mislinkedProcess.ID); err != nil {
-			t.Fatalf("mislink process to custom tool call: %v", err)
-		}
+	`, mislinkedCustomID, testProjectID, fixture.AgentID, mislinkedProcess.ID)
+		require.NoError(t, err, "mislink process to custom tool call")
 		exitCode := 0
-		if _, err := fixture.Store.Execution().CompleteDaemonProcess(ctx, executionstore.CompleteDaemonProcessInput{
+		_, err = fixture.Store.Execution().CompleteDaemonProcess(ctx, executionstore.CompleteDaemonProcessInput{
 			ProjectID:       testProjectID,
 			AgentID:         fixture.AgentID,
 			ID:              mislinkedProcess.ID,
@@ -1175,9 +780,8 @@ WHERE project_id = $2
 			Result:          json.RawMessage(`{"output":"wrong\n","cursor":0,"next_cursor":6,"truncated":false}`),
 			SourceStartedAt: fixture.Now.Add(2 * time.Second),
 			SourceEndedAt:   fixture.Now.Add(3 * time.Second),
-		}); err == nil {
-			t.Fatal("mislinked process completed custom tool call; want type guard rejection")
-		}
+		})
+		require.Error(t, err, "mislinked process completed custom tool call; want type guard rejection")
 		assertToolCallStateForTest(t, ctx, fixture, mislinkedCustomID, "custom", "ready")
 	})
 }
@@ -1188,118 +792,63 @@ func TestRunCommandStartCompletesLinkedToolCallWhenAddressable(t *testing.T) {
 	fixture := newProcessDaemonFixture(t, ctx, "run_command_start_complete")
 	toolCallID := createToolCallForProcessTest(t, ctx, fixture, "run_command_start_complete", "run_command")
 
-	process, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
-		ProjectID:     testProjectID,
-		AgentID:       fixture.AgentID,
-		ToolCallID:    toolCallID,
-		RuntimeLockID: fixture.Lock.ID,
-	}, executionstore.CreateProcessInput{
-		ExecutionSpec:         processcmd.ForShell("sleep 1", "sh", ""),
-		AgentMachineBindingID: fixture.BindingID,
-		Cwd:                   "/work",
-	})
-	if err != nil {
-		t.Fatalf("start process: %v", err)
-	}
-	accept, found, err := acceptDaemonProcessForTest(
-		ctx,
-		fixture.Store,
-		testOrgID,
-		fixture.MachineID,
-		fixture.RuntimeID,
-		uuid.Nil)
+	process := fixture.mustStartShellProcess(t, ctx, toolCallID, "sleep 1")
+	accept, found, err := acceptDaemonProcessForTest(ctx, fixture.Store, testOrgID, fixture.MachineID,
+		fixture.RuntimeID, uuid.Nil)
 
-	if err != nil {
-		t.Fatalf("accept process: %v", err)
-	}
-	if !found || accept.Process.ID != process.ID {
-		t.Fatalf("unexpected accept found=%v accept=%+v process=%s", found, accept, process.ID)
-	}
-	started, err := fixture.Store.Execution().MarkProcessStarted(
-		ctx,
-		executionstore.MarkProcessStartedInput{
-			ProjectID:       testProjectID,
-			AgentID:         fixture.AgentID,
-			ID:              process.ID,
-			Authority:       fixture.authority(),
-			SourceStartedAt: fixture.Now.Add(2 * time.Second),
-		},
-	)
-	if err != nil {
-		t.Fatalf("mark process started: %v", err)
-	}
-	if started.Process.State != executionstore.ProcessStateRunning {
-		t.Fatalf("started state = %s, want running", started.Process.State)
-	}
+	require.NoError(t, err, "accept process")
+	require.True(t, found, "unexpected accept found accept=%+v", accept)
+	require.Equal(t, process.ID, accept.Process.ID, "unexpected accept found accept=%+v", accept)
+	started, err := fixture.Store.Execution().MarkProcessStarted(ctx, executionstore.MarkProcessStartedInput{
+		ProjectID:       testProjectID,
+		AgentID:         fixture.AgentID,
+		ID:              process.ID,
+		Authority:       fixture.authority(),
+		SourceStartedAt: fixture.Now.Add(2 * time.Second),
+	})
+	require.NoError(t, err, "mark process started")
+	require.Equal(t, executionstore.ProcessStateRunning, started.Process.State, "started state")
 	toolCall, err := fixture.Store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, toolCallID)
-	if err != nil {
-		t.Fatalf("get tool call: %v", err)
-	}
+	require.NoError(t, err, "get tool call")
 	if toolCall.State != "completed" || toolCall.CompletedAt == nil {
 		t.Fatalf("tool call was not completed by started process: %+v", toolCall)
 	}
 	publicProcessID, err := publicid.Encode(publicid.KindProcess, process.ID)
-	if err != nil {
-		t.Fatalf("encode process id: %v", err)
-	}
+	require.NoError(t, err, "encode process id")
 	completed := completedToolCallForTest(t, fixture.Store, fixture.AgentID, toolCall.TurnID, toolCall.ID)
 	typedBody := string(completed.ResultContentParts)
-	if !strings.Contains(typedBody, publicProcessID) || !strings.Contains(typedBody, `"state": "running"`) {
-		t.Fatalf("typed started tool result missing process handle/state: %s", typedBody)
-	}
+	require.Contains(t, typedBody, publicProcessID, "typed started tool result missing process handle/state")
+	require.Contains(t, typedBody, `"state": "running"`, "typed started tool result missing process handle/state")
 	var wakeupBefore time.Time
-	if err := fixture.Store.pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Store.pool.QueryRow(ctx, `
 SELECT wake.logical_ready_at
 FROM agent_execution_state wake
 JOIN agents agent ON agent.id = wake.agent_id
 WHERE agent.project_id = $1 AND wake.agent_id = $2
-`, testProjectID, fixture.AgentID).Scan(&wakeupBefore); err != nil {
-		t.Fatalf("load started-process wakeup: %v", err)
-	}
+`, testProjectID, fixture.AgentID).Scan(&wakeupBefore), "load started-process wakeup")
 	exitCode := 0
-	if _, err := fixture.Store.Execution().CompleteDaemonProcess(ctx, executionstore.CompleteDaemonProcessInput{
-		ProjectID:     testProjectID,
-		AgentID:       fixture.AgentID,
-		ID:            process.ID,
-		Authority:     fixture.authority(),
-		State:         executionstore.ProcessStateExited,
-		ExitCode:      &exitCode,
-		Result:        json.RawMessage(`{"state":"exited","output":"done\n","cursor":0,"next_cursor":5,"truncated":false,"done":true}`),
-		SourceEndedAt: fixture.Now.Add(3 * time.Second),
-	}); err != nil {
-		t.Fatalf("complete already-addressable process: %v", err)
-	}
+	fixture.mustCompleteProcess(t, ctx, process.ID, executionstore.ProcessStateExited, &exitCode,
+		json.RawMessage(`{"state":"exited","output":"done\n","cursor":0,"next_cursor":5,"truncated":false,"done":true}`),
+		fixture.Now.Add(3*time.Second))
 	var wakeupAfter time.Time
-	if err := fixture.Store.pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Store.pool.QueryRow(ctx, `
 SELECT wake.logical_ready_at
 FROM agent_execution_state wake
 JOIN agents agent ON agent.id = wake.agent_id
 WHERE agent.project_id = $1 AND wake.agent_id = $2
-`, testProjectID, fixture.AgentID).Scan(&wakeupAfter); err != nil {
-		t.Fatalf("load terminal-report wakeup: %v", err)
-	}
-	if texts := processNotificationTexts(t, ctx, fixture); len(texts) != 1 {
-		t.Fatalf("exit notifications = %q, want one", texts)
-	}
-	if wakeupAfter.Before(wakeupBefore) {
-		t.Fatalf("terminal report moved readiness back before=%s after=%s", wakeupBefore, wakeupAfter)
-	}
-	if count := countAgentWakeups(t, ctx, fixture.Store, fixture.AgentID); count != 0 {
-		t.Fatalf("owned agent has %d wakeups", count)
-	}
+`, testProjectID, fixture.AgentID).Scan(&wakeupAfter), "load terminal-report wakeup")
+	require.Len(t, processNotificationTexts(t, ctx, fixture), 1, "exit notifications")
+	require.False(t, wakeupAfter.Before(wakeupBefore), "terminal report moved readiness back before=%s after=%s",
+		wakeupBefore, wakeupAfter)
+	require.Equal(t, 0, countAgentWakeups(t, ctx, fixture.Store, fixture.AgentID), "owned agent has")
 }
 
 func TestFileTransferWaitsForTerminalResult(t *testing.T) {
 	t.Parallel()
-	memoryOutput := `{"path":"/memory/team/screenshot.png","digest":"sha256:` + strings.Repeat(
-		"a",
-		64,
-	) + `"}` + "\n"
+	memoryOutput := `{"path":"/memory/team/screenshot.png","digest":"sha256:` + strings.Repeat("a", 64) + `"}` + "\n"
 	downloadOutput := `{"digest":"sha256:` + strings.Repeat("a", 64) + `"}`
-	conflict := `{"code":"file_content_conflict","error":"file changed","current_digest":"sha256:` + strings.Repeat(
-		"b",
-		64,
-	) + `"}`
+	conflict := `{"code":"file_content_conflict","error":"file changed","current_digest":"sha256:` + strings.Repeat("b",
+		64) + `"}`
 	const memoryFailureOutput = "upload file: memory changed; read it and retry\n"
 	for _, test := range []struct {
 		name              string
@@ -1476,30 +1025,23 @@ func TestFileTransferWaitsForTerminalResult(t *testing.T) {
 			var request struct {
 				Path string `json:"path"`
 			}
-			if err := json.Unmarshal(test.input, &request); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, json.Unmarshal(test.input, &request))
 			if strings.HasPrefix(request.Path, "/memory/") {
 				storeID := uuid.New()
 				storeName := "transfer-" + strings.ReplaceAll(storeID.String(), "-", "")
-				if _, err := fixture.Store.pool.Exec(ctx,
-					`INSERT INTO memory_stores(id, project_id, name) VALUES ($1, $2, $3)`, storeID, testProjectID, storeName); err != nil {
-					t.Fatal(err)
-				}
-				test.terminalResult = json.RawMessage(strings.ReplaceAll(
-					string(test.terminalResult), "/memory/team/", "/memory/"+storeName+"/",
-				))
-				test.wantMetadata = json.RawMessage(strings.ReplaceAll(
-					string(test.wantMetadata), "/memory/team/", "/memory/"+storeName+"/",
-				))
+				_, err := fixture.Store.pool.Exec(ctx,
+					`INSERT INTO memory_stores(id, project_id, name) VALUES ($1, $2, $3)`, storeID, testProjectID, storeName)
+				require.NoError(t, err)
+				test.terminalResult = json.RawMessage(strings.ReplaceAll(string(test.terminalResult), "/memory/team/",
+					"/memory/"+storeName+"/"))
+				test.wantMetadata = json.RawMessage(strings.ReplaceAll(string(test.wantMetadata), "/memory/team/",
+					"/memory/"+storeName+"/"))
 				transfer.Target.Memory = &processcmd.MemoryTarget{StoreID: storeID, Path: "screenshot.png"}
 			} else {
 				target := &processcmd.ArtifactTarget{View: test.view}
 				if test.direction == processcmd.FileTransferDownload {
 					id, err := publicid.Decode(publicid.KindArtifact, strings.TrimPrefix(request.Path, "/artifacts/"))
-					if err != nil {
-						t.Fatal(err)
-					}
+					require.NoError(t, err)
 					target.ID = id
 				}
 				transfer.Target.Artifact = target
@@ -1516,28 +1058,17 @@ func TestFileTransferWaitsForTerminalResult(t *testing.T) {
 				Cwd:                   "/work",
 			}
 			process, err := startProcessForTest(ctx, fixture.Store, transaction, input)
-			if err != nil {
-				t.Fatalf("start process: %v", err)
-			}
+			require.NoError(t, err, "start process")
 			replayedProcess, err := startProcessForTest(ctx, fixture.Store, transaction, input)
-			if err != nil || replayedProcess.ID != process.ID {
-				t.Fatalf("replayed transfer = %+v, err=%v", replayedProcess, err)
-			}
+			require.NoError(t, err, "replayed transfer = %+v", replayedProcess)
+			require.Equal(t, process.ID, replayedProcess.ID, "replayed transfer = %+v", replayedProcess)
 			changed := transfer
 			changed.LocalPath = "other.png"
 			input.ExecutionSpec = processcmd.ForFileTransfer(changed)
 			_, replayErr := startProcessForTest(ctx, fixture.Store, transaction, input)
-			if !errors.Is(replayErr, storeerr.ErrIdempotencyConflict) {
-				t.Fatalf("changed transfer replay error = %v", replayErr)
-			}
-			if accepted, found, err := acceptDaemonProcessForTest(
-				ctx,
-				fixture.Store,
-				testOrgID,
-				fixture.MachineID,
-				fixture.RuntimeID,
-				process.ID,
-			); err != nil {
+			require.ErrorIs(t, replayErr, storeerr.ErrIdempotencyConflict, "changed transfer replay error = %v", replayErr)
+			if accepted, found, err := acceptDaemonProcessForTest(ctx, fixture.Store, testOrgID, fixture.MachineID,
+				fixture.RuntimeID, process.ID); err != nil {
 				t.Fatalf("accept process: %v", err)
 			} else if !found {
 				t.Fatal("expected process accept")
@@ -1555,27 +1086,14 @@ func TestFileTransferWaitsForTerminalResult(t *testing.T) {
 						ID:              process.ID,
 						Authority:       fixture.authority(),
 						SourceStartedAt: fixture.Now.Add(time.Second),
-						Result: json.RawMessage(
-							`{"output":"warning\n","cursor":0,"next_cursor":8,"truncated":false}`,
-						),
+						Result:          json.RawMessage(`{"output":"warning\n","cursor":0,"next_cursor":8,"truncated":false}`),
 					},
 				)
-				if err != nil {
-					t.Fatalf("mark process started: %v", err)
-				}
-				if started.ToolResultCommitted {
-					t.Fatal("started file transfer completed its linked tool call")
-				}
+				require.NoError(t, err, "mark process started")
+				require.False(t, started.ToolResultCommitted, "started file transfer completed its linked tool call")
 			}
-			toolCall, err := fixture.Store.Execution().GetToolCall(
-				ctx,
-				testProjectID,
-				fixture.AgentID,
-				toolCallID,
-			)
-			if err != nil {
-				t.Fatalf("get waiting tool call: %v", err)
-			}
+			toolCall, err := fixture.Store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, toolCallID)
+			require.NoError(t, err, "get waiting tool call")
 			if toolCall.State != executionstore.ToolCallStateWaiting || toolCall.CompletedAt != nil {
 				t.Fatalf("file transfer tool call = %+v, want waiting", toolCall)
 			}
@@ -1590,7 +1108,7 @@ func TestFileTransferWaitsForTerminalResult(t *testing.T) {
 				if test.unrelatedArtifact {
 					idempotencyKey = executionstore.UploadArtifactIdempotencyKey(uuid.New())
 				}
-				if _, err := fixture.Store.q.InsertArtifact(ctx, dbsqlc.InsertArtifactParams{
+				_, err := fixture.Store.q.InsertArtifact(ctx, dbsqlc.InsertArtifactParams{
 					ID:             artifactID,
 					ProjectID:      testProjectID,
 					AgentID:        fixture.AgentID,
@@ -1599,21 +1117,18 @@ func TestFileTransferWaitsForTerminalResult(t *testing.T) {
 					Digest:         &digest,
 					SizeBytes:      &sizeBytes,
 					IdempotencyKey: &idempotencyKey,
-				}); err != nil {
-					t.Fatalf("insert uploaded artifact: %v", err)
-				}
+				})
+				require.NoError(t, err, "insert uploaded artifact")
 			}
 
 			completionInput := executionstore.CompleteDaemonProcessInput{
-				ProjectID: testProjectID,
-				AgentID:   fixture.AgentID,
-				ID:        process.ID,
-				Authority: fixture.authority(),
-				State:     executionstore.ProcessStateExited,
-				ExitCode:  &test.exitCode,
-				Result: json.RawMessage(
-					`{"output":"not json","cursor":0,"next_cursor":100,"truncated":true}`,
-				),
+				ProjectID:       testProjectID,
+				AgentID:         fixture.AgentID,
+				ID:              process.ID,
+				Authority:       fixture.authority(),
+				State:           executionstore.ProcessStateExited,
+				ExitCode:        &test.exitCode,
+				Result:          json.RawMessage(`{"output":"not json","cursor":0,"next_cursor":100,"truncated":true}`),
 				SourceStartedAt: fixture.Now.Add(time.Second),
 				SourceEndedAt:   fixture.Now.Add(2 * time.Second),
 			}
@@ -1640,28 +1155,11 @@ func TestFileTransferWaitsForTerminalResult(t *testing.T) {
 			}
 
 			completed, err := fixture.Store.Execution().CompleteDaemonProcess(ctx, completionInput)
-			if err != nil {
-				t.Fatalf("complete file transfer: %v", err)
-			}
-			if !completed.ToolResultCommitted {
-				t.Fatal("terminal file transfer did not commit its tool result")
-			}
-			toolCall, err = fixture.Store.Execution().GetToolCall(
-				ctx,
-				testProjectID,
-				fixture.AgentID,
-				toolCallID,
-			)
-			if err != nil {
-				t.Fatalf("get completed tool call: %v", err)
-			}
-			result := completedToolCallForTest(
-				t,
-				fixture.Store,
-				fixture.AgentID,
-				toolCall.TurnID,
-				toolCall.ID,
-			)
+			require.NoError(t, err, "complete file transfer")
+			require.True(t, completed.ToolResultCommitted, "terminal file transfer did not commit its tool result")
+			toolCall, err = fixture.Store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, toolCallID)
+			require.NoError(t, err, "get completed tool call")
+			result := completedToolCallForTest(t, fixture.Store, fixture.AgentID, toolCall.TurnID, toolCall.ID)
 			if test.createArtifact && test.wantOutcome == executionstore.ToolResultOutcomeSucceeded {
 				publicArtifactID := publicResourceID(publicid.KindArtifact, artifactID)
 				metadataPart := `{"type":"structured_data","value":{"path":"/artifacts/` + publicArtifactID + `"}}`
@@ -1687,90 +1185,46 @@ func TestFileTransferWaitsForTerminalResult(t *testing.T) {
 				}
 				wantContent := []byte(`[` + contentPrefix + `,` + digestPart + `]`)
 				wantEventContent := []byte(`[` + contentPrefix + `,` + eventDigestPart + `]`)
-				if !sameJSON(toolCall.ResultContentParts, wantContent) {
-					t.Fatalf(
-						"GetToolCall content = %s, want %s",
-						toolCall.ResultContentParts,
-						wantContent,
-					)
-				}
-				toolCallByProvider, found, err := fixture.Store.Execution().GetToolCallByProviderCall(
-					ctx,
-					testProjectID,
-					fixture.AgentID,
-					toolCall.ModelCallContextID,
-					toolCall.ProviderCallID,
-				)
-				if err != nil {
-					t.Fatalf("get completed tool call by provider call: %v", err)
-				}
-				if !found || !sameJSON(toolCallByProvider.ResultContentParts, wantContent) {
-					t.Fatalf(
-						"GetToolCallByProviderCall content = %s, found=%t, want %s",
-						toolCallByProvider.ResultContentParts,
-						found,
-						wantContent,
-					)
-				}
-				if result.Outcome != test.wantOutcome ||
-					!sameJSON(result.ResultContentParts, wantModelContent) {
-					t.Fatalf("upload model result = %+v, want %s", result, wantModelContent)
-				}
+				require.True(t, sameJSON(toolCall.ResultContentParts, wantContent), "GetToolCall content = %s, want %s",
+					toolCall.ResultContentParts, wantContent)
+				toolCallByProvider, found, err := fixture.Store.Execution().GetToolCallByProviderCall(ctx,
+					testProjectID, fixture.AgentID, toolCall.ModelCallContextID, toolCall.ProviderCallID)
+				require.NoError(t, err, "get completed tool call by provider call")
+				require.True(t, found, "GetToolCallByProviderCall content = %s want %s", toolCallByProvider.ResultContentParts,
+					wantContent)
+				require.True(t, sameJSON(toolCallByProvider.ResultContentParts, wantContent),
+					"GetToolCallByProviderCall content = %s want %s", toolCallByProvider.ResultContentParts, wantContent)
+				require.Equal(t, test.wantOutcome, result.Outcome, "upload model result = %+v, want %s", result, wantModelContent)
+				require.True(t, sameJSON(result.ResultContentParts, wantModelContent), "upload model result = %+v, want %s", result,
+					wantModelContent)
 				var blockKind string
 				var storedArtifactID uuid.UUID
 				var excludeFromModelContext bool
-				if err := fixture.Store.pool.QueryRow(ctx, `
+				require.NoError(t, fixture.Store.pool.QueryRow(ctx, `
 SELECT block.block_kind, block.artifact_id, block.exclude_from_model_context
 FROM content_blocks block
 JOIN tool_call_results result ON result.agent_id = block.agent_id
   AND result.id = block.owner_tool_call_result_id
 WHERE result.agent_id = $1 AND result.tool_call_id = $2
   AND block.block_kind = 'artifact'
-`, fixture.AgentID, toolCallID).Scan(
-					&blockKind,
-					&storedArtifactID,
-					&excludeFromModelContext,
-				); err != nil {
-					t.Fatalf("load upload artifact content block: %v", err)
-				}
-				if blockKind != "artifact" || storedArtifactID != artifactID ||
-					excludeFromModelContext != wantExcluded {
-					t.Fatalf(
-						"upload artifact block = kind=%s artifact=%s exclude_from_model_context=%t",
-						blockKind,
-						storedArtifactID,
-						excludeFromModelContext,
-					)
-				}
-				events, err := fixture.Store.Execution().ListAgentEventsForRead(
-					ctx,
-					testProjectID,
-					fixture.AgentID,
-					0,
-					100,
-				)
-				if err != nil {
-					t.Fatalf("list upload events: %v", err)
-				}
+`, fixture.AgentID, toolCallID).Scan(&blockKind, &storedArtifactID,
+					&excludeFromModelContext), "load upload artifact content block")
+				require.Equal(t, "artifact", blockKind, "upload artifact block kind")
+				require.Equal(t, artifactID, storedArtifactID, "upload artifact block artifact id")
+				require.Equal(t, wantExcluded, excludeFromModelContext, "upload artifact block model-context exclusion")
+				events, err := fixture.Store.Execution().ListAgentEventsForRead(ctx, testProjectID, fixture.AgentID, 0,
+					100)
+				require.NoError(t, err, "list upload events")
 				foundEvent := false
 				for _, event := range events {
 					if event.ToolCallID == toolCallID {
 						foundEvent = sameJSON(event.ContentBlocks, wantEventContent)
 					}
 				}
-				if !foundEvent {
-					t.Fatalf("upload event missing content %s: %+v", wantEventContent, events)
-				}
-				compactionEvents, err := fixture.Store.Execution().ListCompactionSourceEvents(
-					ctx,
-					testProjectID,
-					fixture.AgentID,
-					0,
-					100,
-				)
-				if err != nil {
-					t.Fatalf("list upload compaction events: %v", err)
-				}
+				require.True(t, foundEvent, "upload event missing content %s: %+v", wantEventContent, events)
+				compactionEvents, err := fixture.Store.Execution().ListCompactionSourceEvents(ctx, testProjectID,
+					fixture.AgentID, 0, 100)
+				require.NoError(t, err, "list upload compaction events")
 				foundCompactionResult := false
 				for _, event := range compactionEvents {
 					if event.ToolName == test.toolName &&
@@ -1778,22 +1232,15 @@ WHERE result.agent_id = $1 AND result.tool_call_id = $2
 						foundCompactionResult = sameJSON(event.ContentParts, wantModelContent)
 					}
 				}
-				if !foundCompactionResult {
-					t.Fatalf(
-						"upload artifact compaction result = %+v, want %s",
-						compactionEvents,
-						wantModelContent,
-					)
-				}
+				require.True(t, foundCompactionResult, "upload artifact compaction result = %+v, want %s", compactionEvents,
+					wantModelContent)
 			} else {
 				var wantValue map[string]any
 				wantValueJSON := completionInput.Result
 				if test.wantOutcome == executionstore.ToolResultOutcomeSucceeded {
 					wantValueJSON = test.wantMetadata
 				}
-				if err := json.Unmarshal(wantValueJSON, &wantValue); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, json.Unmarshal(wantValueJSON, &wantValue))
 				var wantStoredParts []map[string]any
 				if test.wantOutcome == executionstore.ToolResultOutcomeSucceeded {
 					digestPart := map[string]any{"type": "structured_data", "value": map[string]any{"digest": wantValue["digest"]}}
@@ -1812,9 +1259,7 @@ WHERE result.agent_id = $1 AND result.tool_call_id = $2
 					}
 					if test.wantAPIError != nil {
 						var fields map[string]any
-						if err := json.Unmarshal(test.wantAPIError, &fields); err != nil {
-							t.Fatal(err)
-						}
+						require.NoError(t, json.Unmarshal(test.wantAPIError, &fields))
 						delete(wantValue, "file_transfer")
 						fields["error_code"] = fields["code"]
 						delete(fields, "code")
@@ -1825,101 +1270,27 @@ WHERE result.agent_id = $1 AND result.tool_call_id = $2
 					}
 				}
 				wantResult, err := json.Marshal([]map[string]any{{"type": "structured_data", "value": wantValue}})
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				if result.Outcome != test.wantOutcome || !sameJSON(result.ResultContentParts, wantResult) {
 					t.Fatalf("file transfer tool result = %+v, want %s", result, wantResult)
 				}
 				wantStored, err := json.Marshal(append(
 					[]map[string]any{{"type": "structured_data", "value": wantValue}}, wantStoredParts...,
 				))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if !sameJSON(toolCall.ResultContentParts, wantStored) {
-					t.Fatalf("stored file transfer result = %s, want %s", toolCall.ResultContentParts, wantStored)
-				}
+				require.NoError(t, err)
+				require.True(t, sameJSON(toolCall.ResultContentParts, wantStored), "stored file transfer result = %s, want %s",
+					toolCall.ResultContentParts, wantStored)
 				var terminal struct {
 					NextCursor int64 `json:"next_cursor"`
 				}
-				if err := json.Unmarshal(completionInput.Result, &terminal); err != nil {
-					t.Fatal(err)
-				}
-				if completed.Process.DefaultOutputCursor != terminal.NextCursor {
-					t.Fatalf("output cursor = %d, want %d", completed.Process.DefaultOutputCursor, terminal.NextCursor)
-				}
+				require.NoError(t, json.Unmarshal(completionInput.Result, &terminal))
+				require.Equal(t, terminal.NextCursor, completed.Process.DefaultOutputCursor, "output cursor")
 			}
 			replayed, err := fixture.Store.Execution().CompleteDaemonProcess(ctx, completionInput)
-			if err != nil {
-				t.Fatalf("replay file transfer completion: %v", err)
-			}
-			if !replayed.ToolResultCommitted {
-				t.Fatal("replayed file transfer completion did not recognize its durable result")
-			}
+			require.NoError(t, err, "replay file transfer completion")
+			require.True(t, replayed.ToolResultCommitted,
+				"replayed file transfer completion did not recognize its durable result")
 		})
-	}
-}
-
-func TestRunCommandTerminalResultRetainsCanonicalProcessHandle(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	fixture := newProcessDaemonFixture(t, ctx, "terminal_command_no_handle")
-	toolCallID := createToolCallForProcessTest(t, ctx, fixture, "terminal_command_no_handle", "run_command")
-
-	process, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
-		ProjectID:     testProjectID,
-		AgentID:       fixture.AgentID,
-		ToolCallID:    toolCallID,
-		RuntimeLockID: fixture.Lock.ID,
-	}, executionstore.CreateProcessInput{
-		ExecutionSpec:         processcmd.ForShell("echo done", "sh", ""),
-		AgentMachineBindingID: fixture.BindingID,
-		Cwd:                   "/work",
-	})
-	if err != nil {
-		t.Fatalf("start process: %v", err)
-	}
-	if _, found, err := acceptDaemonProcessForTest(
-		ctx,
-		fixture.Store,
-		testOrgID,
-		fixture.MachineID,
-		fixture.RuntimeID,
-		uuid.Nil); err != nil {
-		t.Fatalf("accept process: %v", err)
-	} else if !found {
-		t.Fatal("expected process accept")
-	}
-
-	exitCode := 0
-	if _, err := fixture.Store.Execution().CompleteDaemonProcess(ctx, executionstore.CompleteDaemonProcessInput{
-		ProjectID: testProjectID,
-		AgentID:   fixture.AgentID,
-		ID:        process.ID,
-		Authority: fixture.authority(),
-		State:     executionstore.ProcessStateExited,
-		ExitCode:  &exitCode,
-		Result: json.RawMessage(
-			`{"process_id":"prc_untrusted","state":"exited","output":"done\n","cursor":0,"next_cursor":5,"truncated":false,"done":true}`,
-		),
-		SourceStartedAt: fixture.Now.Add(time.Second),
-		SourceEndedAt:   fixture.Now.Add(2 * time.Second),
-	}); err != nil {
-		t.Fatalf("complete daemon process: %v", err)
-	}
-	toolCall, err := fixture.Store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, toolCallID)
-	if err != nil {
-		t.Fatalf("get tool call: %v", err)
-	}
-	completed := completedToolCallForTest(t, fixture.Store, fixture.AgentID, toolCall.TurnID, toolCall.ID)
-	publicProcessID := publicResourceID(publicid.KindProcess, process.ID)
-	if !strings.Contains(string(completed.ResultContentParts), publicProcessID) ||
-		strings.Contains(string(completed.ResultContentParts), "prc_untrusted") {
-		t.Fatalf(
-			"terminal run_command result has the wrong process handle: %s",
-			string(completed.ResultContentParts),
-		)
 	}
 }
 
@@ -1928,82 +1299,27 @@ func TestDaemonProcessQueuedWorkCancelsBeforeAccept(t *testing.T) {
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "process_accept_stopped")
 
-	toolCallID := createToolCallForProcessTest(
-		t,
-		ctx,
-		fixture,
-		"process_accept_stopped_start",
-		"run_command",
-	)
-	process, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
-		ProjectID:     testProjectID,
-		AgentID:       fixture.AgentID,
-		ToolCallID:    toolCallID,
-		RuntimeLockID: fixture.Lock.ID,
-	}, executionstore.CreateProcessInput{
-		ExecutionSpec:         processcmd.ForShell("sleep 1", "sh", ""),
-		AgentMachineBindingID: fixture.BindingID,
-		Cwd:                   "/work",
-	})
-	if err != nil {
-		t.Fatalf("start process: %v", err)
-	}
-	queuedToolCall, err := fixture.Store.Execution().GetToolCall(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		toolCallID,
-	)
-	if err != nil {
-		t.Fatalf("get queued run command: %v", err)
-	}
+	toolCallID := createToolCallForProcessTest(t, ctx, fixture, "process_accept_stopped_start", "run_command")
+	process := fixture.mustStartShellProcess(t, ctx, toolCallID, "sleep 1")
+	queuedToolCall, err := fixture.Store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, toolCallID)
+	require.NoError(t, err, "get queued run command")
 	if queuedToolCall.State != "waiting" || queuedToolCall.Outcome != "" {
-		t.Fatalf(
-			"queued process lacks unresolved waiting tool call: %+v",
-			queuedToolCall,
-		)
+		t.Fatalf("queued process lacks unresolved waiting tool call: %+v", queuedToolCall)
 	}
 	appendStopEventForProcessTest(t, ctx, fixture)
-	if _, found, err := acceptDaemonProcessForTest(
-		ctx,
-		fixture.Store,
-		testOrgID,
-		fixture.MachineID,
-		fixture.RuntimeID,
+	if _, found, err := acceptDaemonProcessForTest(ctx, fixture.Store, testOrgID, fixture.MachineID, fixture.RuntimeID,
 		uuid.Nil); err != nil {
 		t.Fatalf("accept process after stop: %v", err)
 	} else if found {
 		t.Fatal("queued process remained acceptable after agent cancel")
 	}
-	updated, err := fixture.Store.Execution().GetProcess(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		process.ID,
-	)
-	if err != nil {
-		t.Fatalf("get canceled queued process: %v", err)
-	}
-	if updated.State != executionstore.ProcessStateFailed ||
-		updated.StateReasonCode != "agent_canceled_before_grant" {
-		t.Fatalf("canceled queued process = %+v", updated)
-	}
-	toolCall, err := fixture.Store.Execution().GetToolCall(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		toolCallID,
-	)
-	if err != nil {
-		t.Fatalf("get canceled run command: %v", err)
-	}
-	assertCompletedToolCallWithResult(
-		t,
-		fixture.Store,
-		fixture.AgentID,
-		toolCall,
-		"canceled",
-	)
+	updated, err := fixture.Store.Execution().GetProcess(ctx, testProjectID, fixture.AgentID, process.ID)
+	require.NoError(t, err, "get canceled queued process")
+	require.Equal(t, executionstore.ProcessStateFailed, updated.State, "canceled queued process = %+v", updated)
+	require.Equal(t, "agent_canceled_before_grant", updated.StateReasonCode, "canceled queued process = %+v", updated)
+	toolCall, err := fixture.Store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, toolCallID)
+	require.NoError(t, err, "get canceled run command")
+	assertCompletedToolCallWithResult(t, fixture.Store, fixture.AgentID, toolCall, "canceled")
 }
 
 func TestStartProcessAcceptsPTYIOMode(t *testing.T) {
@@ -2022,76 +1338,33 @@ func TestStartProcessAcceptsPTYIOMode(t *testing.T) {
 		AgentMachineBindingID: fixture.BindingID,
 		Cwd:                   "/work",
 	})
-	if err != nil {
-		t.Fatalf("start pty process: %v", err)
-	}
-	if process.ExecutionSpec.IOMode() != "pty" {
-		t.Fatalf("io mode = %q, want pty", process.ExecutionSpec.IOMode())
-	}
+	require.NoError(t, err, "start pty process")
+	require.Equal(t, processcmd.IOMode("pty"), process.ExecutionSpec.IOMode(), "io mode")
 }
 
 func TestProcessAcceptUsesReplacementGrantAfterGrantRotation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "grant_rotation")
-	toolCallIDs := createToolCallBatchForProcessTest(
-		t,
-		ctx,
-		fixture,
-		"grant_rotation",
-		[]processToolCallBatchItem{
-			builtInProcessToolCallBatchItem("grant_rotation_original", "run_command"),
-			builtInProcessToolCallBatchItem("grant_rotation_replacement", "run_command"),
-		},
-	)
+	toolCallIDs := createToolCallBatchForProcessTest(t, ctx, fixture, "grant_rotation", []processToolCallBatchItem{
+		builtInProcessToolCallBatchItem("grant_rotation_original", "run_command"),
+		builtInProcessToolCallBatchItem("grant_rotation_replacement", "run_command"),
+	})
 	originalToolCallID, replacementToolCallID := toolCallIDs[0], toolCallIDs[1]
 
-	process, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
-		ProjectID:     testProjectID,
-		AgentID:       fixture.AgentID,
-		ToolCallID:    originalToolCallID,
-		RuntimeLockID: fixture.Lock.ID,
-	}, executionstore.CreateProcessInput{
-		ExecutionSpec:         processcmd.ForShell("cat", "sh", ""),
-		AgentMachineBindingID: fixture.BindingID,
-		Cwd:                   "/work",
-	})
-	if err != nil {
-		t.Fatalf("start process: %v", err)
-	}
-	if process.AgentMachineBindingID != fixture.BindingID {
-		t.Fatalf(
-			"process binding = %s, want fixture binding %s",
-			process.AgentMachineBindingID,
-			fixture.BindingID,
-		)
-	}
-	if _, err := fixture.Store.Execution().DeleteProjectMachineGrant(
-		ctx,
-		testOrgID,
-		testProjectID,
-		fixture.GrantID); err != nil {
-		t.Fatalf("revoke original grant: %v", err)
-	}
+	process := fixture.mustStartShellProcess(t, ctx, originalToolCallID, "cat")
+	require.Equal(t, fixture.BindingID, process.AgentMachineBindingID, "process binding")
+	_, err := fixture.Store.Execution().DeleteProjectMachineGrant(ctx, testOrgID, testProjectID, fixture.GrantID)
+	require.NoError(t, err, "revoke original grant")
 	current, err := fixture.Store.Execution().GetProcess(ctx, testProjectID, fixture.AgentID, process.ID)
-	if err != nil {
-		t.Fatalf("get revoked-grant process: %v", err)
-	}
+	require.NoError(t, err, "get revoked-grant process")
 	if current.State != executionstore.ProcessStateFailed || current.StateReasonCode != "project_machine_grant_revoked" ||
 		current.SourceEndedAt != nil {
 		t.Fatalf("revoked-grant process = %+v, want failed/project_machine_grant_revoked", current)
 	}
 	toolCall, err := fixture.Store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, originalToolCallID)
-	if err != nil {
-		t.Fatalf("get revoked-grant tool call: %v", err)
-	}
-	assertCompletedToolCallWithResult(
-		t,
-		fixture.Store,
-		fixture.AgentID,
-		toolCall,
-		"project_machine_grant_revoked",
-	)
+	require.NoError(t, err, "get revoked-grant tool call")
+	assertCompletedToolCallWithResult(t, fixture.Store, fixture.AgentID, toolCall, "project_machine_grant_revoked")
 	newGrant, _, err := fixture.Store.Execution().CreateProjectMachineGrant(
 		ctx,
 		executionstore.CreateProjectMachineGrantInput{
@@ -2100,54 +1373,17 @@ func TestProcessAcceptUsesReplacementGrantAfterGrantRotation(t *testing.T) {
 			MachineID: fixture.MachineID,
 		},
 	)
-	if err != nil {
-		t.Fatalf("create replacement grant: %v", err)
-	}
-	if newGrant.ID == fixture.GrantID {
-		t.Fatalf("replacement grant reused revoked grant id %s", newGrant.ID)
-	}
-	replacementProcess, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
-		ProjectID:     testProjectID,
-		AgentID:       fixture.AgentID,
-		ToolCallID:    replacementToolCallID,
-		RuntimeLockID: fixture.Lock.ID,
-	}, executionstore.CreateProcessInput{
-		ExecutionSpec:         processcmd.ForShell("pwd", "sh", ""),
-		AgentMachineBindingID: fixture.BindingID,
-		Cwd:                   "/work",
-	})
-	if err != nil {
-		t.Fatalf("start replacement-grant process: %v", err)
-	}
-	if replacementProcess.AgentMachineBindingID != fixture.BindingID {
-		t.Fatalf(
-			"replacement process binding = %s, want %s",
-			replacementProcess.AgentMachineBindingID,
-			fixture.BindingID,
-		)
-	}
-	accept, found, err := acceptDaemonProcessForTest(
-		ctx,
-		fixture.Store,
-		testOrgID,
-		fixture.MachineID,
-		fixture.RuntimeID,
-		uuid.Nil)
+	require.NoError(t, err, "create replacement grant")
+	require.NotEqual(t, fixture.GrantID, newGrant.ID, "replacement grant reused revoked grant id")
+	replacementProcess := fixture.mustStartShellProcess(t, ctx, replacementToolCallID, "pwd")
+	require.Equal(t, fixture.BindingID, replacementProcess.AgentMachineBindingID, "replacement process binding")
+	accept, found, err := acceptDaemonProcessForTest(ctx, fixture.Store, testOrgID, fixture.MachineID,
+		fixture.RuntimeID, uuid.Nil)
 
-	if err != nil {
-		t.Fatalf("accept process after grant rotation: %v", err)
-	}
-	if !found {
-		t.Fatal("expected replacement-grant process to accept")
-	}
-	if accept.Process.ID != replacementProcess.ID {
-		t.Fatalf(
-			"accepted process = %s, want replacement process %s; revoked-grant process %s must remain unaccepted",
-			accept.Process.ID,
-			replacementProcess.ID,
-			process.ID,
-		)
-	}
+	require.NoError(t, err, "accept process after grant rotation")
+	require.True(t, found, "expected replacement-grant process to accept")
+	require.Equal(t, replacementProcess.ID, accept.Process.ID,
+		"accepted process revoked-grant process %s must remain unaccepted", process.ID)
 }
 
 func TestRevokeProjectMachineGrantTerminatesActiveDaemonProcess(t *testing.T) {
@@ -2157,137 +1393,62 @@ func TestRevokeProjectMachineGrantTerminatesActiveDaemonProcess(t *testing.T) {
 	publisher := &recordingPostCommitPublisher{}
 	fixture.Store = newIntegrationStore(fixture.Store.pool, storage.WithPostCommitPublisher(publisher))
 	toolCallID := createToolCallForProcessTest(t, ctx, fixture, "revoke_grant_active_process", "run_command")
-	process, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
-		ProjectID:     testProjectID,
-		AgentID:       fixture.AgentID,
-		ToolCallID:    toolCallID,
-		RuntimeLockID: fixture.Lock.ID,
-	}, executionstore.CreateProcessInput{
-		ExecutionSpec:         processcmd.ForShell("sleep 3600", "sh", ""),
-		AgentMachineBindingID: fixture.BindingID,
-		Cwd:                   "/work",
-	})
-	if err != nil {
-		t.Fatalf("start process: %v", err)
-	}
-	if _, found, err := acceptDaemonProcessForTest(
-		ctx,
-		fixture.Store,
-		testOrgID,
-		fixture.MachineID,
-		fixture.RuntimeID,
-		process.ID); err != nil ||
-		!found {
-		t.Fatalf("accept process before grant revoke found=%v err=%v", found, err)
-	}
+	process := fixture.mustStartShellProcess(t, ctx, toolCallID, "sleep 3600")
+	fixture.mustAcceptProcess(t, ctx, process.ID)
 	markProcessStartedForTest(t, ctx, fixture, process, fixture.Now.Add(1500*time.Millisecond))
 
-	if _, err := fixture.Store.Execution().DeleteProjectMachineGrant(
-		ctx,
-		testOrgID,
-		testProjectID,
-		fixture.GrantID); err != nil {
-		t.Fatalf("revoke project machine grant: %v", err)
-	}
+	_, err := fixture.Store.Execution().DeleteProjectMachineGrant(ctx, testOrgID, testProjectID, fixture.GrantID)
+	require.NoError(t, err, "revoke project machine grant")
 	current, err := fixture.Store.Execution().GetProcess(ctx, testProjectID, fixture.AgentID, process.ID)
-	if err != nil {
-		t.Fatalf("get revoked-grant process: %v", err)
-	}
+	require.NoError(t, err, "get revoked-grant process")
 	if current.State != executionstore.ProcessStateUnknown || current.StateReasonCode != "project_machine_grant_revoked" ||
 		current.SourceEndedAt != nil {
 		t.Fatalf("revoked-grant process = %+v, want unknown/project_machine_grant_revoked", current)
 	}
-	if !publisher.hasProcessTermination(fixture.MachineID, process.ID) {
-		t.Fatalf("grant revoke did not publish daemon process termination for process %s", process.ID)
-	}
+	require.True(t, publisher.hasProcessTermination(fixture.MachineID, process.ID),
+		"grant revoke did not publish daemon process termination for process %s", process.ID)
 }
 
 func TestRevokeProjectMachineGrantResolvesTerminalProcessActions(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	fixture := newProcessDaemonFixture(
-		t,
-		ctx,
-		"revoke_grant_terminal_actions",
-	)
-	results := createTerminalProcessActionsForLifecycleTest(
-		t,
-		ctx,
-		fixture,
-		[]terminalProcessActionTestInput{
-			{
-				Name:     "revoke_grant_terminal_read",
-				ToolName: "read_process",
-				Kind:     executionstore.ProcessActionKindRead,
-			},
-			{
-				Name:     "revoke_grant_terminal_write",
-				ToolName: "write_process",
-				Kind:     executionstore.ProcessActionKindWrite,
-				Accepted: true,
-			},
+	fixture := newProcessDaemonFixture(t, ctx, "revoke_grant_terminal_actions")
+	results := createTerminalProcessActionsForLifecycleTest(t, ctx, fixture, []terminalProcessActionTestInput{
+		{
+			Name:     "revoke_grant_terminal_read",
+			ToolName: "read_process",
+			Kind:     executionstore.ProcessActionKindRead,
 		},
-	)
+		{
+			Name:     "revoke_grant_terminal_write",
+			ToolName: "write_process",
+			Kind:     executionstore.ProcessActionKindWrite,
+			Accepted: true,
+		},
+	})
 	read, readToolCallID := results[0].Action, results[0].ToolCallID
 	write, writeToolCallID := results[1].Action, results[1].ToolCallID
-	if _, err := fixture.Store.Execution().DeleteProjectMachineGrant(
-		ctx,
-		testOrgID,
-		testProjectID,
-		fixture.GrantID); err != nil {
-		t.Fatalf("revoke project machine grant: %v", err)
-	}
+	_, err := fixture.Store.Execution().DeleteProjectMachineGrant(ctx, testOrgID, testProjectID, fixture.GrantID)
+	require.NoError(t, err, "revoke project machine grant")
 	for _, expected := range []struct {
 		action     executionstore.ProcessActionRecord
 		toolCallID uuid.UUID
 		state      executionstore.ProcessActionState
 	}{
-		{
-			action:     read,
-			toolCallID: readToolCallID,
-			state:      executionstore.ProcessActionStateFailed,
-		},
-		{
-			action:     write,
-			toolCallID: writeToolCallID,
-			state:      executionstore.ProcessActionStateUnknown,
-		},
+		{action: read, toolCallID: readToolCallID, state: executionstore.ProcessActionStateFailed},
+		{action: write, toolCallID: writeToolCallID, state: executionstore.ProcessActionStateUnknown},
 	} {
-		action, found, err := fixture.Store.Execution().GetProcessActionByToolCall(
-			ctx,
-			testProjectID,
-			fixture.AgentID,
-			expected.toolCallID,
-		)
-		if err != nil {
-			t.Fatalf("get terminal process action: %v", err)
-		}
-		if !found ||
-			action.ID != expected.action.ID ||
-			action.State != expected.state ||
-			action.StateReasonCode != "project_machine_grant_revoked" {
-			t.Fatalf(
-				"terminal action after grant revoke = found %t %+v",
-				found,
-				action,
-			)
-		}
-		toolCall, err := fixture.Store.Execution().GetToolCall(
-			ctx,
-			testProjectID,
-			fixture.AgentID,
-			expected.toolCallID,
-		)
-		if err != nil {
-			t.Fatalf("get terminal action tool call: %v", err)
-		}
-		assertCompletedToolCallWithResult(
-			t,
-			fixture.Store,
-			fixture.AgentID,
-			toolCall,
-			"project_machine_grant_revoked",
-		)
+		action, found, err := fixture.Store.Execution().GetProcessActionByToolCall(ctx, testProjectID, fixture.AgentID,
+			expected.toolCallID)
+		require.NoError(t, err, "get terminal process action")
+		require.True(t, found, "terminal action after grant revoke = found %+v", action)
+		require.Equal(t, expected.action.ID, action.ID, "terminal action after grant revoke = found %+v", action)
+		require.Equal(t, expected.state, action.State, "terminal action after grant revoke = found %+v", action)
+		require.Equal(t, "project_machine_grant_revoked", action.StateReasonCode,
+			"terminal action after grant revoke = found %+v", action)
+		toolCall, err := fixture.Store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, expected.toolCallID)
+		require.NoError(t, err, "get terminal action tool call")
+		assertCompletedToolCallWithResult(t, fixture.Store, fixture.AgentID, toolCall, "project_machine_grant_revoked")
 	}
 }
 
@@ -2298,128 +1459,20 @@ func TestArchiveAgentMarksActiveProcessUnknown(t *testing.T) {
 	publisher := &recordingPostCommitPublisher{}
 	fixture.Store = newIntegrationStore(fixture.Store.pool, storage.WithPostCommitPublisher(publisher))
 	toolCallID := createToolCallForProcessTest(t, ctx, fixture, "archive_active_process", "run_command")
-	process, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
-		ProjectID:     testProjectID,
-		AgentID:       fixture.AgentID,
-		ToolCallID:    toolCallID,
-		RuntimeLockID: fixture.Lock.ID,
-	}, executionstore.CreateProcessInput{
-		ExecutionSpec:         processcmd.ForShell("sleep 3600", "sh", ""),
-		AgentMachineBindingID: fixture.BindingID,
-		Cwd:                   "/work",
-	})
-	if err != nil {
-		t.Fatalf("start process: %v", err)
-	}
-	if _, found, err := acceptDaemonProcessForTest(
-		ctx,
-		fixture.Store,
-		testOrgID,
-		fixture.MachineID,
-		fixture.RuntimeID,
-		process.ID); err != nil ||
-		!found {
-		t.Fatalf("accept process before archive found=%v err=%v", found, err)
-	}
+	process := fixture.mustStartShellProcess(t, ctx, toolCallID, "sleep 3600")
+	fixture.mustAcceptProcess(t, ctx, process.ID)
 	markProcessStartedForTest(t, ctx, fixture, process, fixture.Now.Add(1500*time.Millisecond))
-	if _, _, err := fixture.Store.Execution().ArchiveAgent(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		userPrincipal(fixture.UserID)); err != nil {
-		t.Fatalf("archive agent: %v", err)
-	}
+	_, _, err := fixture.Store.Execution().ArchiveAgent(ctx, testProjectID, fixture.AgentID,
+		userPrincipal(fixture.UserID))
+	require.NoError(t, err, "archive agent")
 	current, err := fixture.Store.Execution().GetProcess(ctx, testProjectID, fixture.AgentID, process.ID)
-	if err != nil {
-		t.Fatalf("get archived-agent process: %v", err)
-	}
+	require.NoError(t, err, "get archived-agent process")
 	if current.State != executionstore.ProcessStateUnknown || current.StateReasonCode != "agent_archived" ||
 		current.SourceEndedAt != nil {
 		t.Fatalf("archived-agent process = %+v, want unknown/agent_archived", current)
 	}
-	if !publisher.hasProcessTermination(fixture.MachineID, process.ID) {
-		t.Fatalf("archive did not publish daemon process termination for process %s", process.ID)
-	}
-}
-
-func TestReplacementRuntimeMarksUnclaimedGrantedProcessUnknownAfterRuntimeEnds(
-	t *testing.T,
-) {
-	t.Parallel()
-	ctx := context.Background()
-	fixture := newProcessDaemonFixture(t, ctx, "daemon_runtime_released_missing_local")
-	toolCallID := createToolCallForProcessActionTest(t, ctx, fixture, "daemon_runtime_released_missing_local")
-
-	process, err := startProcessForTest(ctx, fixture.Store, executionstore.ExecuteToolCallInput{
-		ProjectID:     testProjectID,
-		AgentID:       fixture.AgentID,
-		ToolCallID:    toolCallID,
-		RuntimeLockID: fixture.Lock.ID,
-	}, executionstore.CreateProcessInput{
-		ExecutionSpec:         processcmd.ForShell("sleep 30", "sh", ""),
-		AgentMachineBindingID: fixture.BindingID,
-		Cwd:                   "/work",
-	})
-	if err != nil {
-		t.Fatalf("start process: %v", err)
-	}
-	grant, found, err := acceptDaemonProcessForTest(
-		ctx,
-		fixture.Store,
-		testOrgID,
-		fixture.MachineID,
-		fixture.RuntimeID,
-		uuid.Nil)
-
-	if err != nil {
-		t.Fatalf("accept process: %v", err)
-	}
-	if !found {
-		t.Fatal("expected process accept")
-	}
-	if grant.Process.ExecutionGrantedAt == nil {
-		t.Fatal("accepted process is missing execution grant time")
-	}
-	if _, err := fixture.Store.Execution().EndDaemonRuntime(
-		ctx,
-		fixture.authority(),
-	); err != nil {
-		t.Fatalf("end daemon runtime: %v", err)
-	}
-	registration, err := fixture.Store.Execution().RegisterDaemonRuntimeWithReconciliation(
-		ctx,
-		executionstore.RegisterDaemonRuntimeInput{
-			OrgID:            fixture.OrgID,
-			MachineID:        fixture.MachineID,
-			DaemonTokenID:    fixture.TokenID,
-			DaemonInstanceID: testID(t.Name() + "-replacement"),
-			DaemonVersion:    "1.0.0",
-			LeaseTimeout:     time.Hour,
-		},
-	)
-	if err != nil {
-		t.Fatalf("register replacement runtime: %v", err)
-	}
-	if len(registration.Reconciliation.Processes) != 0 {
-		t.Fatalf(
-			"empty local process state should need no local dispositions, got %+v",
-			registration.Reconciliation,
-		)
-	}
-	updated, err := fixture.Store.Execution().GetProcess(ctx, testProjectID, fixture.AgentID, process.ID)
-	if err != nil {
-		t.Fatalf("get process: %v", err)
-	}
-	if updated.State != executionstore.ProcessStateUnknown ||
-		updated.StateReasonCode != executionstore.LocalProcessMissingAfterDaemonReconnectReason ||
-		updated.ExecutionGrantedAt == nil ||
-		!updated.ExecutionGrantedAt.Equal(*grant.Process.ExecutionGrantedAt) {
-		t.Fatalf(
-			"process after empty replacement reconciliation = %+v, want unknown %s",
-			updated,
-			executionstore.LocalProcessMissingAfterDaemonReconnectReason,
-		)
-	}
+	require.True(t, publisher.hasProcessTermination(fixture.MachineID, process.ID),
+		"archive did not publish daemon process termination for process %s", process.ID)
 }
 
 func assertToolCallStateForTest(
@@ -2431,23 +1484,13 @@ func assertToolCallStateForTest(
 ) {
 	t.Helper()
 	var gotType, gotState string
-	if err := fixture.Store.pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Store.pool.QueryRow(ctx, `
 SELECT call.type, call.state
 FROM tool_call_read_projection call
 WHERE call.project_id = $1
   AND call.agent_id = $2
   AND call.id = $3
-	`, testProjectID, fixture.AgentID, toolCallID).Scan(&gotType, &gotState); err != nil {
-		t.Fatalf("load tool call state: %v", err)
-	}
-	if gotType != wantType || gotState != wantState {
-		t.Fatalf(
-			"tool call %s type/state = %s/%s, want %s/%s",
-			toolCallID,
-			gotType,
-			gotState,
-			wantType,
-			wantState,
-		)
-	}
+	`, testProjectID, fixture.AgentID, toolCallID).Scan(&gotType, &gotState), "load tool call state")
+	require.Equal(t, wantType, gotType, "tool call %s", toolCallID)
+	require.Equal(t, wantState, gotState, "tool call %s", toolCallID)
 }

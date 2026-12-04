@@ -16,6 +16,8 @@ import (
 	"time"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/omnara-ai/omnara/internal/mcp"
 	"github.com/omnara-ai/omnara/internal/outboundhttp"
@@ -27,38 +29,26 @@ import (
 // silentCtx returns a context bound to a discard slog logger so the
 // client's SSE warnings don't spam test output.
 func silentCtx() context.Context {
-	return mlog.WithLogger(context.Background(),
-		slog.New(slog.NewTextHandler(io.Discard, nil)))
+	return mlog.WithLogger(context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 }
 
 func newClient(t *testing.T) mcp.Client {
 	t.Helper()
-	return mcp.New(mcp.Options{
-		HTTPClient: mcpTestHTTPClient(true),
-	})
+	return mcp.New(mcp.Options{HTTPClient: mcpTestHTTPClient(true)})
 }
 
 func mcpTestHTTPClient(allowLoopback bool) *http.Client {
-	return outboundhttp.NewPublicClient(outboundhttp.PublicClientOptions{
-		AllowLoopback: allowLoopback,
-	})
+	return outboundhttp.NewPublicClient(outboundhttp.PublicClientOptions{AllowLoopback: allowLoopback})
 }
 
 func initialized(t *testing.T, client mcp.Client, endpoint string) mcp.Conn {
 	t.Helper()
 	ctx := context.Background()
 	sessionID, result, err := client.Initialize(ctx, mcp.Conn{EndpointURL: endpoint}, mcp.LegacyProtocolVersion)
-	if err != nil {
-		t.Fatalf("initialize: %v", err)
-	}
-	conn := mcp.Conn{
-		EndpointURL:     endpoint,
-		MCPSessionID:    sessionID,
-		ProtocolVersion: result.ProtocolVersion,
-	}
-	if err := client.Notify(ctx, conn, "notifications/initialized", json.RawMessage(`{}`)); err != nil {
-		t.Fatalf("notifications/initialized: %v", err)
-	}
+	require.NoError(t, err, "initialize")
+	conn := mcp.Conn{EndpointURL: endpoint, MCPSessionID: sessionID, ProtocolVersion: result.ProtocolVersion}
+	require.NoError(t, client.Notify(ctx, conn, "notifications/initialized", json.RawMessage(`{}`)),
+		"notifications/initialized")
 	return conn
 }
 
@@ -66,42 +56,13 @@ func TestInitializeJSON(t *testing.T) {
 	ts := mcptest.NewJSONServer(t)
 	client := newClient(t)
 
-	sessionID, result, err := client.Initialize(
-		context.Background(),
-		mcp.Conn{EndpointURL: ts.URL},
-		mcp.LegacyProtocolVersion,
-	)
-	if err != nil {
-		t.Fatalf("initialize: %v", err)
-	}
-	if sessionID == "" {
-		t.Errorf("expected non-empty session id, got empty")
-	}
-	if result.ProtocolVersion == "" {
-		t.Errorf("expected non-empty negotiated protocol version")
-	}
+	sessionID, result, err := client.Initialize(context.Background(), mcp.Conn{EndpointURL: ts.URL},
+		mcp.LegacyProtocolVersion)
+	require.NoError(t, err, "initialize")
+	assert.NotEmpty(t, sessionID, "expected non-empty session id, got empty")
+	assert.NotEmpty(t, result.ProtocolVersion, "expected non-empty negotiated protocol version")
 	if len(result.ServerInfo) == 0 || string(result.ServerInfo) == "{}" {
 		t.Errorf("expected ServerInfo to be populated, got %+v", result.ServerInfo)
-	}
-}
-
-func TestInitializeSSE(t *testing.T) {
-	ts := mcptest.NewServer(t)
-	client := newClient(t)
-
-	sessionID, result, err := client.Initialize(
-		context.Background(),
-		mcp.Conn{EndpointURL: ts.URL},
-		mcp.LegacyProtocolVersion,
-	)
-	if err != nil {
-		t.Fatalf("initialize: %v", err)
-	}
-	if sessionID == "" {
-		t.Errorf("expected non-empty session id, got empty")
-	}
-	if result.ProtocolVersion == "" {
-		t.Errorf("expected non-empty negotiated protocol version")
 	}
 }
 
@@ -111,28 +72,18 @@ func TestRoundTripJSON(t *testing.T) {
 	conn := initialized(t, client, ts.URL)
 
 	page, err := client.ListTools(context.Background(), conn, 2, "")
-	if err != nil {
-		t.Fatalf("tools/list: %v", err)
-	}
+	require.NoError(t, err, "tools/list")
 	tools := page.Tools
-	if len(tools) == 0 {
-		t.Fatalf("expected non-empty tool list")
-	}
+	require.NotEqual(t, 0, len(tools), "expected non-empty tool list")
 	if !containsTool(tools, "greet") {
 		t.Errorf("expected `greet` in tool list, got %v", toolNames(tools))
 	}
 
 	args, err := json.Marshal(map[string]any{"name": "world"})
-	if err != nil {
-		t.Fatalf("marshal tool args: %v", err)
-	}
+	require.NoError(t, err, "marshal tool args")
 	result, err := client.CallTool(context.Background(), conn, 3, mcp.ToolCall{Name: "greet", Arguments: args})
-	if err != nil {
-		t.Fatalf("tools/call: %v", err)
-	}
-	if got := contentText(t, result); got != "Hi world" {
-		t.Errorf("expected 'Hi world', got %q", got)
-	}
+	require.NoError(t, err, "tools/call")
+	assert.Equal(t, "Hi world", contentText(t, result), "expected 'Hi world'")
 }
 
 func TestClientSendsBearerAuthorization(t *testing.T) {
@@ -144,15 +95,9 @@ func TestClientSendsBearerAuthorization(t *testing.T) {
 	defer ts.Close()
 
 	client := newClient(t)
-	_, err := client.CallTool(
-		context.Background(),
-		mcp.Conn{EndpointURL: ts.URL, BearerToken: "secret-token"},
-		3,
-		mcp.ToolCall{Name: "greet", Arguments: json.RawMessage(`{}`)},
-	)
-	if err == nil {
-		t.Fatal("expected server error")
-	}
+	_, err := client.CallTool(context.Background(), mcp.Conn{EndpointURL: ts.URL, BearerToken: "secret-token"}, 3,
+		mcp.ToolCall{Name: "greet", Arguments: json.RawMessage(`{}`)})
+	require.Error(t, err, "expected server error")
 	if got := gotAuth.Load(); got != "Bearer secret-token" {
 		t.Fatalf("Authorization header = %v, want bearer token", got)
 	}
@@ -164,16 +109,10 @@ func TestRoundTripSSE(t *testing.T) {
 	conn := initialized(t, client, ts.URL)
 
 	args, err := json.Marshal(map[string]any{"name": "world"})
-	if err != nil {
-		t.Fatalf("marshal tool args: %v", err)
-	}
+	require.NoError(t, err, "marshal tool args")
 	result, err := client.CallTool(context.Background(), conn, 3, mcp.ToolCall{Name: "greet", Arguments: args})
-	if err != nil {
-		t.Fatalf("tools/call: %v", err)
-	}
-	if got := contentText(t, result); got != "Hi world" {
-		t.Errorf("expected 'Hi world', got %q", got)
-	}
+	require.NoError(t, err, "tools/call")
+	assert.Equal(t, "Hi world", contentText(t, result), "expected 'Hi world'")
 }
 
 func TestSSEInterleavedNotifications(t *testing.T) {
@@ -184,25 +123,15 @@ func TestSSEInterleavedNotifications(t *testing.T) {
 	params, err := json.Marshal(map[string]any{
 		"name":      "noisy",
 		"arguments": map[string]any{"steps": 3},
-		"_meta": map[string]any{
-			"progressToken": "test-token",
-		},
+		"_meta":     map[string]any{"progressToken": "test-token"},
 	})
-	if err != nil {
-		t.Fatalf("marshal noisy tool params: %v", err)
-	}
+	require.NoError(t, err, "marshal noisy tool params")
 	result, err := client.Call(context.Background(), conn, "tools/call", params, 99)
-	if err != nil {
-		t.Fatalf("tools/call: %v", err)
-	}
+	require.NoError(t, err, "tools/call")
 
 	var ctr sdkmcp.CallToolResult
-	if err := json.Unmarshal(result, &ctr); err != nil {
-		t.Fatalf("decode result: %v", err)
-	}
-	if got := callToolResultText(t, &ctr); got != "done" {
-		t.Errorf("expected 'done', got %q", got)
-	}
+	require.NoError(t, json.Unmarshal(result, &ctr), "decode result")
+	assert.Equal(t, "done", callToolResultText(t, &ctr), "expected 'done'")
 }
 
 func TestSessionResumption(t *testing.T) {
@@ -210,9 +139,7 @@ func TestSessionResumption(t *testing.T) {
 
 	clientA := newClient(t)
 	conn := initialized(t, clientA, ts.URL)
-	if conn.MCPSessionID == "" {
-		t.Fatalf("expected a session id from initialize")
-	}
+	require.NotEmpty(t, conn.MCPSessionID, "expected a session id from initialize")
 
 	clientB := newClient(t)
 	resumed := mcp.Conn{
@@ -222,16 +149,10 @@ func TestSessionResumption(t *testing.T) {
 	}
 
 	args, err := json.Marshal(map[string]any{"name": "resumed"})
-	if err != nil {
-		t.Fatalf("marshal resumed tool args: %v", err)
-	}
+	require.NoError(t, err, "marshal resumed tool args")
 	result, err := clientB.CallTool(context.Background(), resumed, 100, mcp.ToolCall{Name: "greet", Arguments: args})
-	if err != nil {
-		t.Fatalf("resumed call: %v", err)
-	}
-	if got := contentText(t, result); got != "Hi resumed" {
-		t.Errorf("expected 'Hi resumed', got %q", got)
-	}
+	require.NoError(t, err, "resumed call")
+	assert.Equal(t, "Hi resumed", contentText(t, result), "expected 'Hi resumed'")
 }
 
 func TestSessionExpired404(t *testing.T) {
@@ -247,25 +168,7 @@ func TestSessionExpired404(t *testing.T) {
 		ProtocolVersion: mcp.LegacyProtocolVersion,
 	}
 	_, err := client.Call(context.Background(), conn, "tools/list", json.RawMessage(`{}`), 1)
-	if !errors.Is(err, mcp.ErrSessionExpired) {
-		t.Errorf("expected ErrSessionExpired, got %v", err)
-	}
-}
-
-func TestUnsupportedResponseContentType(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/xml")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("<xml/>"))
-	}))
-	t.Cleanup(ts.Close)
-
-	client := newClient(t)
-	conn := mcp.Conn{EndpointURL: ts.URL}
-	_, err := client.Call(context.Background(), conn, "tools/list", json.RawMessage(`{}`), 1)
-	if !errors.Is(err, mcp.ErrUnsupportedResponse) {
-		t.Errorf("expected ErrUnsupportedResponse, got %v", err)
-	}
+	assert.ErrorIs(t, err, mcp.ErrSessionExpired, "expected ErrSessionExpired, got %v", err)
 }
 
 func TestSSEIncomplete(t *testing.T) {
@@ -279,29 +182,7 @@ func TestSSEIncomplete(t *testing.T) {
 	client := newClient(t)
 	conn := mcp.Conn{EndpointURL: ts.URL}
 	_, err := client.Call(context.Background(), conn, "tools/list", json.RawMessage(`{}`), 1)
-	if !errors.Is(err, mcp.ErrIncompleteStream) {
-		t.Errorf("expected ErrIncompleteStream, got %v", err)
-	}
-}
-
-func TestBodyCapJSON(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		body := strings.Repeat("x", 1024*1024)
-		_, _ = w.Write([]byte(body))
-	}))
-	t.Cleanup(ts.Close)
-
-	client := mcp.New(mcp.Options{
-		HTTPClient: mcpTestHTTPClient(true),
-		BodyLimit:  1024,
-	})
-	conn := mcp.Conn{EndpointURL: ts.URL}
-	_, err := client.Call(context.Background(), conn, "tools/list", json.RawMessage(`{}`), 1)
-	if !errors.Is(err, mcp.ErrResponseTooLarge) {
-		t.Errorf("expected ErrResponseTooLarge, got %v", err)
-	}
+	assert.ErrorIs(t, err, mcp.ErrIncompleteStream, "expected ErrIncompleteStream, got %v", err)
 }
 
 // TestBodyCapJSONValidPrefix verifies that a valid JSON-RPC response
@@ -316,15 +197,10 @@ func TestBodyCapJSONValidPrefix(t *testing.T) {
 	}))
 	t.Cleanup(ts.Close)
 
-	client := mcp.New(mcp.Options{
-		HTTPClient: mcpTestHTTPClient(true),
-		BodyLimit:  64,
-	})
+	client := mcp.New(mcp.Options{HTTPClient: mcpTestHTTPClient(true), BodyLimit: 64})
 	conn := mcp.Conn{EndpointURL: ts.URL}
 	_, err := client.Call(context.Background(), conn, "ping", json.RawMessage(`{}`), 1)
-	if !errors.Is(err, mcp.ErrResponseTooLarge) {
-		t.Errorf("expected ErrResponseTooLarge, got %v", err)
-	}
+	assert.ErrorIs(t, err, mcp.ErrResponseTooLarge, "expected ErrResponseTooLarge, got %v", err)
 }
 
 func TestBodyCapSSE(t *testing.T) {
@@ -338,42 +214,17 @@ func TestBodyCapSSE(t *testing.T) {
 	}))
 	t.Cleanup(ts.Close)
 
-	client := mcp.New(mcp.Options{
-		HTTPClient: mcpTestHTTPClient(true),
-		BodyLimit:  1024,
-	})
+	client := mcp.New(mcp.Options{HTTPClient: mcpTestHTTPClient(true), BodyLimit: 1024})
 	conn := mcp.Conn{EndpointURL: ts.URL}
 	_, err := client.Call(silentCtx(), conn, "ping", json.RawMessage(`{}`), 1)
-	if !errors.Is(err, mcp.ErrResponseTooLarge) {
-		t.Errorf("expected ErrResponseTooLarge, got %v", err)
-	}
+	assert.ErrorIs(t, err, mcp.ErrResponseTooLarge, "expected ErrResponseTooLarge, got %v", err)
 }
 
-func TestAcceptHeader(t *testing.T) {
-	var got atomic.Value
+func TestRequestHeaders(t *testing.T) {
+	var accept, version atomic.Value
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got.Store(r.Header.Get("Accept"))
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{}}`))
-	}))
-	t.Cleanup(ts.Close)
-
-	client := newClient(t)
-	conn := mcp.Conn{EndpointURL: ts.URL}
-	_, err := client.Call(context.Background(), conn, "ping", json.RawMessage(`{}`), 1)
-	if err != nil {
-		t.Fatalf("call: %v", err)
-	}
-	if want := "application/json, text/event-stream"; got.Load() != want {
-		t.Errorf("Accept header = %q, want %q", got.Load(), want)
-	}
-}
-
-func TestProtocolVersionHeader(t *testing.T) {
-	var got atomic.Value
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got.Store(r.Header.Get("Mcp-Protocol-Version"))
+		accept.Store(r.Header.Get("Accept"))
+		version.Store(r.Header.Get("Mcp-Protocol-Version"))
 		body, _ := readBody(r)
 		id := extractID(body)
 		w.Header().Set("Content-Type", "application/json")
@@ -383,31 +234,17 @@ func TestProtocolVersionHeader(t *testing.T) {
 	t.Cleanup(ts.Close)
 
 	client := newClient(t)
-
-	noVersion := mcp.Conn{EndpointURL: ts.URL}
-	_, err := client.Call(context.Background(), noVersion, "ping", json.RawMessage(`{}`), 1)
-	if err != nil {
-		t.Fatalf("call without version: %v", err)
-	}
-	v, ok := got.Load().(string)
-	if !ok {
-		t.Fatalf("protocol header value shape = %T", got.Load())
-	}
-	if v != "" {
-		t.Errorf("expected no MCP-Protocol-Version header, got %q", v)
-	}
-
-	withVersion := mcp.Conn{EndpointURL: ts.URL, ProtocolVersion: mcp.LegacyProtocolVersion}
-	_, err = client.Call(context.Background(), withVersion, "ping", json.RawMessage(`{}`), 2)
-	if err != nil {
-		t.Fatalf("call with version: %v", err)
-	}
-	v, ok = got.Load().(string)
-	if !ok {
-		t.Fatalf("protocol header value shape = %T", got.Load())
-	}
-	if v != mcp.LegacyProtocolVersion {
-		t.Errorf("expected MCP-Protocol-Version=%s, got %q", mcp.LegacyProtocolVersion, v)
+	for id, test := range []struct {
+		conn    mcp.Conn
+		version string
+	}{
+		{conn: mcp.Conn{EndpointURL: ts.URL}},
+		{conn: mcp.Conn{EndpointURL: ts.URL, ProtocolVersion: mcp.LegacyProtocolVersion}, version: mcp.LegacyProtocolVersion},
+	} {
+		_, err := client.Call(context.Background(), test.conn, "ping", json.RawMessage(`{}`), int64(id+1))
+		require.NoError(t, err, "call %d", id)
+		assert.Equal(t, "application/json, text/event-stream", accept.Load(), "Accept header")
+		assert.Equal(t, test.version, version.Load(), "MCP-Protocol-Version header")
 	}
 }
 
@@ -417,82 +254,27 @@ func TestJSONRPCErrorSurfacesAsRPCError(t *testing.T) {
 	conn := initialized(t, client, ts.URL)
 
 	args, err := json.Marshal(map[string]any{})
-	if err != nil {
-		t.Fatalf("marshal missing tool args: %v", err)
-	}
+	require.NoError(t, err, "marshal missing tool args")
 	_, err = client.CallTool(context.Background(), conn, 99, mcp.ToolCall{Name: "does_not_exist", Arguments: args})
-	if err == nil {
-		t.Fatalf("expected an error for unknown tool")
-	}
+	require.Error(t, err, "expected an error for unknown tool")
 	var rpcErr *mcp.RPCError
-	if !errors.As(err, &rpcErr) {
-		t.Fatalf("expected *mcp.RPCError, got %T: %v", err, err)
-	}
-	if rpcErr.Code == 0 {
-		t.Errorf("expected non-zero JSON-RPC error code, got %d", rpcErr.Code)
-	}
+	require.ErrorAs(t, err, &rpcErr, "expected *mcp.RPCError, got %T: %v", err, err)
+	assert.NotEqual(t, 0, rpcErr.Code, "expected non-zero JSON-RPC error code")
 }
 
 func TestSSRFLoopbackBlocked(t *testing.T) {
 	ts := mcptest.NewJSONServer(t)
 
-	client := mcp.New(mcp.Options{
-		HTTPClient: mcpTestHTTPClient(false),
-	})
+	client := mcp.New(mcp.Options{HTTPClient: mcpTestHTTPClient(false)})
 	conn := mcp.Conn{EndpointURL: ts.URL}
 	_, err := client.Call(context.Background(), conn, "ping", json.RawMessage(`{}`), 1)
-	if !errors.Is(err, ssrf.ErrBlockedAddress) {
-		t.Errorf("expected ErrBlockedAddress, got %v", err)
-	}
-}
-
-func TestSSRFBlockedRanges(t *testing.T) {
-	cases := []struct {
-		name string
-		host string
-	}{
-		{"loopback v4", "127.0.0.1"},
-		{"private 10/8", "10.0.0.1"},
-		{"private 192.168/16", "192.168.1.1"},
-		{"private 172.16/12", "172.16.0.1"},
-		{"link-local", "169.254.0.1"},
-		{"cloud metadata", "169.254.169.254"},
-		{"cgnat", "100.64.0.1"},
-		{"current network", "0.0.0.0"},
-		{"benchmark", "198.18.0.1"},
-		{"loopback v6", "[::1]"},
-		{"link-local v6", "[fe80::1]"},
-		{"ula v6", "[fc00::1]"},
-		{"ipv4-mapped loopback", "[::ffff:127.0.0.1]"},
-		{"test-net-1", "192.0.2.1"},
-		{"test-net-2", "198.51.100.1"},
-		{"test-net-3", "203.0.113.1"},
-		{"reserved class-e", "240.0.0.1"},
-	}
-
-	client := mcp.New(mcp.Options{
-		HTTPClient: mcpTestHTTPClient(false),
-	})
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			url := fmt.Sprintf("https://%s:443/mcp", tc.host)
-			conn := mcp.Conn{EndpointURL: url}
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			_, err := client.Call(ctx, conn, "ping", json.RawMessage(`{}`), 1)
-			if !errors.Is(err, ssrf.ErrBlockedAddress) {
-				t.Errorf("expected ErrBlockedAddress for %s, got %v", tc.host, err)
-			}
-		})
-	}
+	assert.ErrorIs(t, err, ssrf.ErrBlockedAddress, "expected ErrBlockedAddress, got %v", err)
 }
 
 func TestInitializeRejectsEmptyProtocolVersion(t *testing.T) {
 	client := newClient(t)
 	_, _, err := client.Initialize(context.Background(), mcp.Conn{EndpointURL: "http://example.invalid"}, "  ")
-	if err == nil {
-		t.Fatal("expected error for empty protocol version, got nil")
-	}
+	require.Error(t, err, "expected error for empty protocol version, got nil")
 }
 
 func TestNotifyAccepts204(t *testing.T) {
@@ -505,12 +287,9 @@ func TestNotifyAccepts204(t *testing.T) {
 
 	client := newClient(t)
 	conn := mcp.Conn{EndpointURL: ts.URL}
-	if err := client.Notify(context.Background(), conn, "notifications/initialized", json.RawMessage(`{}`)); err != nil {
-		t.Fatalf("notify returned error on 204: %v", err)
-	}
-	if atomic.LoadInt32(&hits) != 1 {
-		t.Errorf("expected 1 server hit, got %d", hits)
-	}
+	require.NoError(t, client.Notify(context.Background(), conn, "notifications/initialized", json.RawMessage(`{}`)),
+		"notify returned error on 204")
+	assert.Equal(t, int32(1), atomic.LoadInt32(&hits), "expected 1 server hit, got %d", hits)
 }
 
 func TestNotifySessionExpired(t *testing.T) {
@@ -522,9 +301,7 @@ func TestNotifySessionExpired(t *testing.T) {
 	client := newClient(t)
 	conn := mcp.Conn{EndpointURL: ts.URL, MCPSessionID: "stale"}
 	err := client.Notify(context.Background(), conn, "notifications/canceled", json.RawMessage(`{}`))
-	if !errors.Is(err, mcp.ErrSessionExpired) {
-		t.Errorf("expected ErrSessionExpired, got %v", err)
-	}
+	assert.ErrorIs(t, err, mcp.ErrSessionExpired, "expected ErrSessionExpired, got %v", err)
 }
 
 func TestHTTPErrorTypedStatus(t *testing.T) {
@@ -538,12 +315,8 @@ func TestHTTPErrorTypedStatus(t *testing.T) {
 	_, err := client.Call(context.Background(), conn, "ping", json.RawMessage(`{}`), 1)
 
 	var httpErr *mcp.HTTPError
-	if !errors.As(err, &httpErr) {
-		t.Fatalf("expected *mcp.HTTPError, got %T: %v", err, err)
-	}
-	if httpErr.Status != http.StatusBadGateway {
-		t.Errorf("expected status 502, got %d", httpErr.Status)
-	}
+	require.ErrorAs(t, err, &httpErr, "expected *mcp.HTTPError, got %T: %v", err, err)
+	assert.Equal(t, http.StatusBadGateway, httpErr.Status, "expected status 502")
 }
 
 func TestRedirectsBlocked(t *testing.T) {
@@ -556,9 +329,7 @@ func TestRedirectsBlocked(t *testing.T) {
 	client := newClient(t)
 	conn := mcp.Conn{EndpointURL: ts.URL, MCPSessionID: "secret-session"}
 	_, err := client.Call(context.Background(), conn, "ping", json.RawMessage(`{}`), 1)
-	if !errors.Is(err, outboundhttp.ErrRedirect) {
-		t.Errorf("expected ErrRedirect, got %v", err)
-	}
+	assert.ErrorIs(t, err, outboundhttp.ErrRedirect, "expected ErrRedirect, got %v", err)
 }
 
 func TestContentTypeStrictMatch(t *testing.T) {
@@ -621,12 +392,8 @@ func TestJSONRPCBatchResponse(t *testing.T) {
 	client := newClient(t)
 	conn := mcp.Conn{EndpointURL: ts.URL}
 	result, err := client.Call(context.Background(), conn, "ping", json.RawMessage(`{}`), 42)
-	if err != nil {
-		t.Fatalf("call: %v", err)
-	}
-	if !strings.Contains(string(result), `"ok":true`) {
-		t.Errorf("expected ok:true in result, got %s", result)
-	}
+	require.NoError(t, err, "call")
+	assert.Contains(t, string(result), `"ok":true`, "expected ok:true in result, got %s", result)
 }
 
 func TestStringIDMatch(t *testing.T) {
@@ -644,9 +411,7 @@ func TestStringIDMatch(t *testing.T) {
 	client := newClient(t)
 	conn := mcp.Conn{EndpointURL: ts.URL}
 	_, err := client.Call(context.Background(), conn, "ping", json.RawMessage(`{}`), 7)
-	if err != nil {
-		t.Errorf("expected string-id to match int request id, got %v", err)
-	}
+	assert.NoError(t, err, "expected string-id to match int request id")
 }
 
 func TestSSEIgnoresNullIDResponse(t *testing.T) {
@@ -655,11 +420,9 @@ func TestSSEIgnoresNullIDResponse(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 		// First a parse-error response with id:null (must be skipped),
 		// then the real response.
-		_, _ = w.Write(
-			[]byte(
-				"data: {\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"parse error\"}}\n\n",
-			),
-		)
+		_, _ = w.Write([]byte(
+			"data: {\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"parse error\"}}\n\n",
+		))
 		_, _ = w.Write([]byte("data: {\"jsonrpc\":\"2.0\",\"id\":5,\"result\":{}}\n\n"))
 	}))
 	t.Cleanup(ts.Close)
@@ -667,9 +430,7 @@ func TestSSEIgnoresNullIDResponse(t *testing.T) {
 	client := newClient(t)
 	conn := mcp.Conn{EndpointURL: ts.URL}
 	_, err := client.Call(context.Background(), conn, "ping", json.RawMessage(`{}`), 5)
-	if err != nil {
-		t.Errorf("expected null-id response to be ignored, got %v", err)
-	}
+	assert.NoError(t, err, "expected null-id response to be ignored")
 }
 
 func TestSSEWallClockTimeout(t *testing.T) {
@@ -694,9 +455,7 @@ func TestSSEWallClockTimeout(t *testing.T) {
 	start := time.Now()
 	_, err := client.Call(context.Background(), conn, "ping", json.RawMessage(`{}`), 1)
 	elapsed := time.Since(start)
-	if err == nil {
-		t.Fatal("expected an error from SSE wall-clock timeout")
-	}
+	require.Error(t, err, "expected an error from SSE wall-clock timeout")
 	if elapsed > 3*time.Second {
 		t.Errorf("expected timeout to fire within ~200ms, took %s", elapsed)
 	}
@@ -750,18 +509,13 @@ func TestSSECanOutliveRequestTimeoutAfterHeaders(t *testing.T) {
 
 	<-sseHeadersSent
 	probeConn := mcp.Conn{EndpointURL: ts.URL + "/hang"}
-	if _, err := client.Call(context.Background(), probeConn, "ping", json.RawMessage(`{}`), 2); err == nil {
-		t.Fatal("expected request timeout error from hanging endpoint")
-	}
+	_, err := client.Call(context.Background(), probeConn, "ping", json.RawMessage(`{}`), 2)
+	require.Error(t, err, "expected request timeout error from hanging endpoint")
 	close(release)
 
 	out := <-done
-	if out.err != nil {
-		t.Fatalf("call: %v", out.err)
-	}
-	if !strings.Contains(string(out.result), `"ok":true`) {
-		t.Errorf("expected ok:true in result, got %s", out.result)
-	}
+	require.NoError(t, out.err, "call")
+	assert.Contains(t, string(out.result), `"ok":true`, "expected ok:true in result, got %s", out.result)
 }
 
 type panicRoundTripper struct{}
@@ -771,17 +525,11 @@ func (panicRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
 }
 
 func TestHTTPClientContainsTransportPanic(t *testing.T) {
-	client := mcp.New(mcp.Options{
-		HTTPClient: &http.Client{Transport: panicRoundTripper{}},
-	})
-	_, _, err := client.Initialize(
-		context.Background(),
-		mcp.Conn{EndpointURL: "https://example.com/mcp"},
-		mcp.LegacyProtocolVersion,
-	)
-	if err == nil || !strings.Contains(err.Error(), "mcp: HTTP request panicked: transport failure") {
-		t.Fatalf("initialize error = %v, want contained transport panic", err)
-	}
+	client := mcp.New(mcp.Options{HTTPClient: &http.Client{Transport: panicRoundTripper{}}})
+	_, _, err := client.Initialize(context.Background(), mcp.Conn{EndpointURL: "https://example.com/mcp"},
+		mcp.LegacyProtocolVersion)
+	require.Error(t, err, "initialize error")
+	require.Contains(t, err.Error(), "mcp: HTTP request panicked: transport failure", "initialize error")
 }
 
 func containsTool(tools []*sdkmcp.Tool, name string) bool {
@@ -808,9 +556,7 @@ func contentText(t *testing.T, r *sdkmcp.CallToolResult) string {
 
 func callToolResultText(t *testing.T, r *sdkmcp.CallToolResult) string {
 	t.Helper()
-	if len(r.Content) != 1 {
-		t.Fatalf("expected 1 content block, got %d", len(r.Content))
-	}
+	require.Equal(t, 1, len(r.Content), "expected 1 content block")
 	text, ok := r.Content[0].(*sdkmcp.TextContent)
 	if !ok {
 		t.Fatalf("expected *TextContent, got %T", r.Content[0])

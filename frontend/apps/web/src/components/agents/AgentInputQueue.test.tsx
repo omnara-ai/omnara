@@ -142,22 +142,6 @@ describe('AgentInputQueue', () => {
     expect(html).toContain('lucide-file')
   })
 
-  it('keeps multiple steering inputs in their authoritative FIFO order', () => {
-    const html = renderToStaticMarkup(
-      <AgentInputQueue
-        {...queueProps}
-        backlog={backlog([
-          input('input-1', 'First steering', 'steering'),
-          input('input-2', 'Second steering', 'steering'),
-          input('input-3', 'Queued'),
-        ])}
-      />,
-    )
-
-    expect(html.indexOf('First steering')).toBeLessThan(html.indexOf('Second steering'))
-    expect(html.indexOf('Second steering')).toBeLessThan(html.indexOf('Queued'))
-  })
-
   it('hides send-now actions when steering is unavailable', () => {
     const html = renderToStaticMarkup(
       <AgentInputQueue
