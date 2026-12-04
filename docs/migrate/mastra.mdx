@@ -1,0 +1,247 @@
+---
+title: Migrate from Mastra
+sidebarTitle: From Mastra
+description: Move Mastra agents, tools, MCP connections, workspaces, memory, and approvals onto Omnara
+icon: "arrow-right-arrow-left"
+---
+
+[Mastra](https://mastra.ai) is a TypeScript framework library (`@mastra/core`) that runs the agent loop, storage, memory, and workspaces inside your application server. Omnara runs the durable agent loop, sandboxes, permissions, MCP connections, and Postgres-backed timeline as a managed platform—on [Omnara Cloud](https://app.omnara.com) or [self-hosted](/self-hosting/deployment)—while your TypeScript service keeps ownership of custom business-logic tools and deterministic workflows.
+
+## Migrate with a coding agent
+
+Give this prompt to Claude Code, Codex, Cursor, or any other coding agent inside your Mastra repository. It uses the [`migrate-from-mastra`](https://github.com/omnara-ai/omnara/tree/main/skills/migrate-from-mastra/SKILL.md) skill to inventory your `@mastra/*` code, create matching Omnara profiles and resources, wrap your `createTool` functions in a custom-tool worker, and rewrite `.generate()` / `.stream()` callers without removing your existing files.
+
+```text
+Read https://raw.githubusercontent.com/omnara-ai/omnara/main/skills/migrate-from-mastra/SKILL.md and follow it to migrate this Mastra project to Omnara.
+```
+
+## Concept mapping
+
+| Mastra | Omnara | Notes |
+| --- | --- | --- |
+| `new Agent({ id, instructions, model })` | [Agent config](/agents/configuration) (`agent.yaml`) + [Profile](/agents/configuration#profiles) (`aprf_…`) | Configs are immutable YAML/JSON files versioned in git; profiles point to the active revision. |
+| `agent.generate()` / `agent.stream()` | [`sdk.createAgent`](/agents/overview), [`sdk.createAgentInput`](/events/sending-input), [`openAgentEventStream`](/events/streaming) | Streaming uses SSE with `stream_deltas: true` and automatic `Last-Event-ID` reconnect. |
+| `createTool({ id, description, inputSchema, execute })` | [Custom tools](/tools/custom) (`type: custom`) + `createCustomToolWorker` | Convert Zod `inputSchema` to JSON Schema (`z.toJSONSchema(schema)` in Zod v4 or `zod-to-json-schema`). Keep `execute` in your backend. |
+| `requireApproval: true` / `suspend()` | [`permission.mode: always_ask`](/tools/permissions) / [`ask_question`](/tools/built-in#ask_question) | Resolve via [`POST /interactions/{id}/resolve`](/events/interactions); denying supports a reason string returned to the model. |
+| `MCPClient` / `@mastra/connect` `tools()` | [`mcp:`](/tools/mcp) in `agent.yaml` + [Secrets](/organization/secrets) | Supports remote Streamable HTTP/SSE MCP servers with `bearer`, `oauth`, or `sigv4` auth. MCP tools default to `always_ask`. |
+| `Memory` thread history (`thread`, `lastMessages`) | Durable agent timeline (`agt_…`) + automatic compaction (`context_checkpoint`) | Map each Mastra `thread` ID to an Omnara `agent_id`. |
+| `Memory` `resourceId` / multi-user threads | [Actors](/events/sending-input#who-said-that-actors-and-attribution) (`provider_tenant_id`, `provider_user_id`) | Attributes end-user messages and approval decisions cleanly on the timeline. |
+| Working / observational memory | [Memory stores](/agents/configuration#memory-stores) (`memory_stores:`) | Shared or persistent files under `/memory/<store-name>/` with `storage_read`, `storage_write`, `storage_search`, and `storage_list`. |
+| Semantic recall (vector DB) | [Custom tool](/tools/custom) or [MCP server](/tools/mcp) | Query your existing vector store from a custom tool, or use `storage_search` over Markdown notes in a memory store. |
+| `Workspace` (`LocalFilesystem`, `LocalSandbox`) | [`machine_sources`](/machines/overview) (`default-pool`, custom pool, or [BYO machine](/machines/connect)) | Automatically adds `run_command`, process tools, machine tools, and `storage_upload`/`storage_download`. |
+| Workspace skills | [Skills](/tools/skills) (`skl_…`) | Upload `<name>/SKILL.md` archives and attach under `skills:`. |
+| Supervisor `agents` / `AgentController` `subagents` | [`subagents:`](/agents/configuration#subagents) (`type: profile` or `type: self` for `forked: true`) | Plus [`agents:`](/agents/configuration#agent-messaging) for peer messaging between top-level agents. |
+| Signals (in-flight steering) | [`delivery_mode: "steering"`](/events/sending-input#queued-vs-steering) | Delivered at the next model call; optionally sets `cancel_open_interactions: true`. |
+| `CostGuardProcessor` | [Budgets](/organization/budgets) | Cap model spend per org, project, profile, or agent. |
+| `createWorkflow` (`.then()`, `.branch()`, `.parallel()`) | Your TypeScript orchestration calling Omnara via `@omnara/sdk` | Keep deterministic control flow in your code; use Omnara for durable agent steps or wrap a workflow as a custom tool. |
+| Mastra observability | [OpenTelemetry traces](/events/traces) | Export every turn to OTLP/HTTP, Langfuse, Braintrust, or LangSmith, or join your trace with `traceparent`. |
+
+## Side-by-side examples
+
+### Agent, tool approval, and MCP configuration
+
+<CodeGroup>
+```typescript Before (Mastra)
+import { Agent } from '@mastra/core/agent'
+import { createTool } from '@mastra/core/tools'
+import { MCPClient } from '@mastra/mcp'
+import { Memory } from '@mastra/memory'
+import { z } from 'zod'
+
+const refundCharge = createTool({
+  id: 'refund_charge',
+  description: 'Refund a customer charge by ID.',
+  inputSchema: z.object({ chargeId: z.string(), reason: z.string() }),
+  requireApproval: true,
+  execute: async ({ chargeId, reason }) => billing.refund(chargeId, reason),
+})
+
+const mcp = new MCPClient({
+  servers: {
+    linear: {
+      url: new URL('https://mcp.linear.app/mcp'),
+      requireToolApproval: ({ toolName }) => toolName.startsWith('delete_'),
+    },
+  },
+})
+
+export const supportAgent = new Agent({
+  id: 'support-agent',
+  name: 'Support Agent',
+  instructions: 'Help customers resolve billing and account issues.',
+  model: 'openai/gpt-6-sol',
+  memory: new Memory({ options: { lastMessages: 20 } }),
+  tools: { refund_charge: refundCharge, ...(await mcp.listTools()) },
+})
+```
+
+```yaml After (Omnara support-agent.yaml)
+version: v1
+instruction: |
+  Help customers resolve billing and account issues.
+model:
+  provider_config: omnara-openrouter
+  name: openai/gpt-6-sol
+tools:
+  ask_question: {}
+  refund_charge:
+    type: custom
+    description: Refund a customer charge by ID.
+    input_schema:
+      type: object
+      properties:
+        chargeId: { type: string }
+        reason: { type: string }
+      required: [chargeId, reason]
+    permission:
+      mode: always_ask
+mcp:
+  linear:
+    url: https://mcp.linear.app/mcp
+    auth:
+      type: oauth
+      secret_id: sec_gik7mv4qtrwz3jehcyd5n6a2bf
+    permission:
+      mode: always_allow
+    tools:
+      delete_issue:
+        permission:
+          mode: always_ask
+memory_stores:
+  - name: customer-notes
+    access: read_write
+```
+</CodeGroup>
+
+### Streaming responses, handling approvals, and running custom tools
+
+<CodeGroup>
+```typescript Before (Mastra caller)
+const agent = mastra.getAgent('supportAgent')
+const stream = await agent.stream('Refund charge ch_123 — duplicate billing', {
+  memory: { thread: threadId, resource: userId },
+})
+
+for await (const chunk of stream.fullStream) {
+  if (chunk.type === 'text-delta') writeText(chunk.payload.text)
+  if (chunk.type === 'tool-call-approval') {
+    await agent.approveToolCall({ runId: stream.runId, toolCallId: chunk.payload.toolCallId })
+  }
+}
+```
+
+```typescript After (Omnara @omnara/sdk)
+import {
+  bearerToken,
+  createCustomToolWorker,
+  createOmnaraClient,
+  openAgentEventStream,
+  sdk,
+} from '@omnara/sdk'
+
+const client = createOmnaraClient({ auth: bearerToken(process.env.OMNARA_TOKEN!) })
+const path = { orgID, projectID }
+
+// 1. Keep your Mastra tool execution logic in a custom-tool worker:
+const worker = createCustomToolWorker({
+  client,
+  path,
+  tools: {
+    refund_charge: async ({ toolCallID, input }) => {
+      const result = await billing.refundOnce(toolCallID, input.chargeId, input.reason)
+      return { outcome: 'succeeded', content_blocks: [{ type: 'structured_data', value: result }] }
+    },
+  },
+})
+
+// 2. Launch once per thread (or send follow-up via sdk.createAgentInput):
+const launched = await sdk.createAgent({
+  client,
+  path,
+  headers: { 'Idempotency-Key': `thread:${threadId}` },
+  body: {
+    profile: supportProfileID,
+    initial_input: {
+      content_blocks: [{ type: 'text', text: 'Refund charge ch_123 — duplicate billing' }],
+      actor: { provider_tenant_id: 'app', provider_user_id: userId },
+    },
+  },
+})
+const agentID = launched.data.agent.id
+
+// 3. Stream deltas, route ready custom tools, and surface approvals:
+for await (const frame of openAgentEventStream({
+  client,
+  path: { ...path, agentID },
+  query: { stream_deltas: true },
+})) {
+  if (frame.event === 'model_output_delta' && frame.data.event.kind === 'text_delta') {
+    writeText(frame.data.event.delta)
+  }
+  if (frame.event === 'tool_call_update') {
+    if (frame.data.state === 'ready' && frame.data.name) {
+      await worker.handle(frame.data)
+    }
+    if (frame.data.interaction_update?.state === 'open') {
+      // Render approval UI and call sdk.resolveAgentInteraction(...)
+    }
+  }
+}
+```
+</CodeGroup>
+
+## Key differences to plan for
+
+- **Platform vs. in-process library:** In Mastra, your server hosts the agent loop and database (`LibSQL`, Postgres). In Omnara, the control plane owns the agent loop, crash recovery, compaction, and event log; your server only sends inputs, streams events, and answers custom tools.
+- **`stdio` MCP servers:** Omnara connects to remote MCP servers over Streamable HTTP / SSE. If your Mastra `MCPClient` spawns a local `stdio` subprocess, either expose it over HTTP, convert it to custom tools, or run the underlying CLI on an attached [machine](/machines/overview).
+- **Deterministic workflows (`createWorkflow`):** Keep deterministic `.then()` / `.branch()` / `.parallel()` pipelines in your TypeScript backend (or a workflow engine) and call Omnara agents for reasoning steps. If an agent needs to trigger a long-running workflow, declare a custom tool, return `{ outcome: 'deferred' }`, and call `sdk.submitToolCallResult` when the workflow finishes.
+- **Input/output processors:** Replace `CostGuardProcessor` with Omnara [budgets](/organization/budgets). Keep PII scrubbing or custom input/output checks at your application boundary before `createAgentInput` or inside custom tool handlers.
+
+## Manual migration steps
+
+<Steps>
+  <Step title="Authenticate and select a project">
+    ```bash
+    npx omnara login
+    npx omnara config select
+    npx omnara grant models list
+    npx omnara grant pools list
+    ```
+  </Step>
+  <Step title="Provision secrets, skills, and memory stores">
+    Create MCP secrets with `npx omnara secrets create` or `npx omnara secrets mcp-oauth`, upload workspace skills with `npx omnara skills create`, and create any cross-session memory stores with `npx omnara memory-stores create`.
+  </Step>
+  <Step title="Create Omnara profiles for each Mastra Agent">
+    Translate each `new Agent(...)` into a YAML config. Create subagent profiles first, then supervisor/root profiles:
+
+    ```bash
+    npx omnara profiles create --name support-agent --file omnara/support-agent.yaml
+    ```
+  </Step>
+  <Step title="Wire up your custom tool worker and callers">
+    Install `@omnara/sdk`, wrap your existing `createTool` functions in `createCustomToolWorker` (backed by an [event webhook](/events/webhooks) or SSE + periodic `worker.check()`), and update `.generate()` / `.stream()` call sites to use `sdk.createAgent`, `sdk.createAgentInput`, and `openAgentEventStream`.
+  </Step>
+  <Step title="Launch and verify">
+    ```bash
+    npx omnara agents launch --profile <profile-id> --message "Test a tool call and response."
+    npx omnara agents wait <agent-id>
+    ```
+  </Step>
+</Steps>
+
+## Next
+
+<CardGroup cols={2}>
+  <Card title="Custom tools" icon="plug" href="/tools/custom">
+    Run your existing TypeScript tools with `createCustomToolWorker`
+  </Card>
+  <Card title="Streaming events" icon="tower-broadcast" href="/events/streaming">
+    Stream deltas, group turns, and reconnect with `Last-Event-ID`
+  </Card>
+  <Card title="Approvals & questions" icon="user-check" href="/events/interactions">
+    Replace `approveToolCall` / `declineToolCall` with Omnara interactions
+  </Card>
+  <Card title="MCP servers" icon="server" href="/tools/mcp">
+    Connect remote MCP servers with Bearer, OAuth, or SigV4 auth
+  </Card>
+</CardGroup>
