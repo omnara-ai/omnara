@@ -38,6 +38,14 @@ func TestChatResponseRecordsTierAndXAICost(t *testing.T) {
 	require.Equal(t, modelenvelope.ProviderReportedCostUSD("0"), zero.ProviderReportedCostUSD)
 }
 
+func TestChatResponseRecordsCurrencySplitCost(t *testing.T) {
+	resp := parseChatBody(t, `"usage":{"prompt_tokens":1,"completion_tokens":1},"cost":{"usd":0.00010284,"diem":0.5}`)
+	require.Equal(t, modelenvelope.ProviderReportedCostUSD("0.50010284"), resp.ProviderReportedCostUSD)
+
+	partial := parseChatBody(t, `"usage":{"prompt_tokens":1,"completion_tokens":1},"cost":{"usd":null,"diem":0}`)
+	require.Empty(t, partial.ProviderReportedCostUSD)
+}
+
 func TestChatResponseRecordsInputAudioTokens(t *testing.T) {
 	resp := parseChatBody(t,
 		`"usage":{"prompt_tokens":500,"completion_tokens":2,"prompt_tokens_details":{"audio_tokens":400}}`)
@@ -92,6 +100,20 @@ func TestChatStreamReadsTierAndXAICostFromFinalChunk(t *testing.T) {
 	require.Equal(t, modelenvelope.OpenAIMetadata{ServiceTier: "flex"}, resp.ProviderMetadata.OpenAI)
 	require.Equal(t, modelenvelope.ProviderReportedCostUSD("0.00010435"), resp.ProviderReportedCostUSD)
 	require.Equal(t, 2, resp.Usage.OutputTokens)
+}
+
+func TestChatStreamReadsCurrencySplitCostFromFinalChunk(t *testing.T) {
+	stream := chatCompletionsSSE(
+		`{"id":"chatcmpl_1","model":"venice-test","choices":[{"index":0,"delta":{"content":"ok"}}]}`,
+		`{"id":"chatcmpl_1","model":"venice-test","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+		`{"id":"chatcmpl_1","model":"venice-test","choices":[],"usage":{"prompt_tokens":1563,"completion_tokens":9},`+
+			`"cost":{"usd":0.000030419999999999997,"diem":0}}`,
+		`{"id":"chatcmpl_1","model":"venice-test","choices":[],"cost":null}`,
+		`[DONE]`,
+	)
+	resp, err := consumeChatCompletionsStream(t, stream, &chatRecordingSink{}, modelprotocol.APIVariantDefault)
+	require.NoError(t, err)
+	require.Equal(t, modelenvelope.ProviderReportedCostUSD("0.00003042"), resp.ProviderReportedCostUSD)
 }
 
 func TestChatLogsInvalidXAICost(t *testing.T) {

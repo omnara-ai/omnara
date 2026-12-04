@@ -85,18 +85,6 @@ func (s RuntimeMCPServer) ResolveTool(remoteName string) (RuntimeMCPToolResoluti
 	return RuntimeMCPToolResolution{Permission: permission, Deferred: deferred, CodeMode: codeMode}, true
 }
 
-func (s RuntimeMCPServer) DefersAnyTool() bool {
-	if s.Deferred {
-		return true
-	}
-	for _, tool := range s.Tools {
-		if tool.Deferred != nil && *tool.Deferred {
-			return true
-		}
-	}
-	return false
-}
-
 func compileMCPServers(
 	source map[string]AgentConfigMCPSource,
 	opts CompileOptions,

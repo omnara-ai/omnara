@@ -253,6 +253,12 @@ func compile(source AgentConfigSource, opts CompileOptions) (Compiled, error) {
 	if err != nil {
 		return Compiled{}, err
 	}
+	if search, ok := compiled.Tools[toolcatalog.ToolNameToolSearch]; ok && !search.Enabled && sourceDefersAnyTool(source) {
+		return Compiled{}, issuef(
+			jsonPointer("tools", toolcatalog.ToolNameToolSearch, "enabled"),
+			"tool_search cannot be disabled while any tool is deferred",
+		)
+	}
 	if len(source.MCP) > 0 {
 		mcpServers, err := compileMCPServers(source.MCP, opts)
 		if err != nil {
@@ -420,11 +426,19 @@ func sourceDefersAnyTool(source AgentConfigSource) bool {
 		}
 	}
 	for _, server := range source.MCP {
-		if server.Deferred {
+		defaultEnabled := server.DefaultEnabled == nil || *server.DefaultEnabled
+		if server.Deferred && defaultEnabled {
 			return true
 		}
 		for _, tool := range server.Tools {
-			if tool.Deferred != nil && *tool.Deferred {
+			enabled, deferred := defaultEnabled, server.Deferred
+			if tool.Enabled != nil {
+				enabled = *tool.Enabled
+			}
+			if tool.Deferred != nil {
+				deferred = *tool.Deferred
+			}
+			if enabled && deferred {
 				return true
 			}
 		}

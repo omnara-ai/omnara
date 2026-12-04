@@ -164,6 +164,9 @@ func (p protocol) chatResponseEvidence(
 	out.ProviderMetadata.OpenAI.ServiceTier = string(response.ServiceTier)
 	out.ProviderMetadata.OpenAI.InputAudioTokens = response.Usage.PromptTokensDetails.AudioTokens.count
 	cost, valid := modelenvelope.ProviderReportedCostFromTicks(response.Usage.CostInUSDTicks)
+	if cost == "" && valid {
+		cost, valid = currencySplitCost(response.Cost)
+	}
 	if !valid {
 		logent.ModelResponseProviderCostInvalid(ctx)
 	}
@@ -187,6 +190,20 @@ func (p protocol) chatResponseEvidence(
 	return out
 }
 
+func currencySplitCost(raw json.RawMessage) (modelenvelope.ProviderReportedCostUSD, bool) {
+	var cost *struct {
+		USD  json.RawMessage `json:"usd"`
+		Diem json.RawMessage `json:"diem"`
+	}
+	if len(raw) > 0 && json.Unmarshal(raw, &cost) != nil {
+		return "", false
+	}
+	if cost == nil {
+		return "", true
+	}
+	return modelenvelope.SumProviderReportedCostUSD(string(cost.USD), string(cost.Diem))
+}
+
 type chatCompletionsResponse struct {
 	ID          string            `json:"id"`
 	Model       string            `json:"model"`
@@ -194,6 +211,7 @@ type chatCompletionsResponse struct {
 	ServiceTier lenientString     `json:"service_tier,omitempty"`
 	Choices     []chatChoice      `json:"choices"`
 	Usage       chatUsage         `json:"usage"`
+	Cost        json.RawMessage   `json:"cost,omitempty"`
 	Error       chatProviderError `json:"error"`
 }
 
