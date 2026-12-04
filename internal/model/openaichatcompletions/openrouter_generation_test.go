@@ -1,10 +1,11 @@
 package openaichatcompletions
 
 import (
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
@@ -185,17 +186,12 @@ func TestOpenRouterGenerationUsageLookup(t *testing.T) {
 			got, err := client.LookupGenerationUsage(t.Context(), "gen-1")
 			if test.wantKind != "" {
 				providerErr, classified := model.ClassifyError(err)
-				if !classified || providerErr.Kind != test.wantKind {
-					t.Fatalf("error = %v, want %s provider error", err, test.wantKind)
-				}
+				require.True(t, classified, "error = %v", err)
+				require.Equal(t, test.wantKind, providerErr.Kind)
 				return
 			}
-			if !errors.Is(err, test.wantErr) {
-				t.Fatalf("error = %v, want %v", err, test.wantErr)
-			}
-			if got != test.want {
-				t.Fatalf("usage = %+v, want %+v", got, test.want)
-			}
+			require.ErrorIs(t, err, test.wantErr)
+			require.Equal(t, test.want, got)
 		})
 	}
 }
@@ -210,8 +206,8 @@ func TestOpenRouterGenerationLookupReportsRetryAfter(t *testing.T) {
 	client.APIVariant = modelprotocol.APIVariantOpenRouter
 	_, err := client.LookupGenerationUsage(t.Context(), "gen-1")
 	providerErr, ok := model.ClassifyError(err)
-	if !ok || providerErr.StatusCode != http.StatusTooManyRequests || providerErr.RetryAfter == nil ||
-		providerErr.RetryAfter.DeltaSeconds == nil || *providerErr.RetryAfter.DeltaSeconds != 60 {
-		t.Fatalf("rate-limited lookup error = %+v", providerErr)
-	}
+	require.True(t, ok, "error = %v", err)
+	require.Equal(t, http.StatusTooManyRequests, providerErr.StatusCode)
+	require.NotNil(t, providerErr.RetryAfter)
+	require.Equal(t, new(int64(60)), providerErr.RetryAfter.DeltaSeconds)
 }
