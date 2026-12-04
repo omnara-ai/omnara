@@ -131,7 +131,7 @@ WHERE id = $1`, claim.Context.ID)
 	_, err = fixture.Store.pool.Exec(ctx, `
 UPDATE model_call_contexts
 SET api_format = 'openai_responses', api_variant = 'default',
-    provider_response_id = 'injected-response-id', input_tokens_total = 1
+    provider_response_id = 'injected-response-id', output_tokens_total = 1
 WHERE id = $1`, claim.Context.ID)
 	if !isPgCheckViolation(err) {
 		t.Fatalf("started provider evidence error = %v, want check violation", err)

@@ -104,6 +104,26 @@ func TestFailedModelCallKeepsItsSavedGeneration(t *testing.T) {
 	assertModelCallGeneration(t, ctx, fixture, claim.Context.ID, executionstore.ModelCallContextFailed, "gen-1")
 }
 
+func TestClearingAGenerationOnlyFreesARunningCall(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fixture, _, claim := newStartedNormalModelCallTestFixture(t, ctx, "generation_clear")
+	execution := fixture.Store.Execution()
+	clearGeneration := func() bool {
+		t.Helper()
+		cleared, err := execution.ClearModelCallGenerationID(ctx, fixture.AgentID, fixture.Lock.ID, claim.Context.ID)
+		require.NoError(t, err)
+		return cleared
+	}
+	recordGeneration(t, ctx, fixture, claim.Context.ID, "gen-1")
+	require.True(t, clearGeneration())
+	assertModelCallGeneration(t, ctx, fixture, claim.Context.ID, executionstore.ModelCallContextStarted, "")
+	recordGeneration(t, ctx, fixture, claim.Context.ID, "gen-2")
+	cancelAgent(t, ctx, fixture)
+	require.False(t, clearGeneration(), "a finished call keeps its generation")
+	assertModelCallGeneration(t, ctx, fixture, claim.Context.ID, executionstore.ModelCallContextCanceled, "gen-2")
+}
+
 func TestReapKeepsModelCallGeneration(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

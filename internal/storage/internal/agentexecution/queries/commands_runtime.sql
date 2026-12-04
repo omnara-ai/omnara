@@ -45,6 +45,11 @@ UPDATE model_call_contexts SET api_format='openai-chat-completions',api_variant=
 WHERE agent_id=sqlc.arg(agent_id) AND id=sqlc.arg(context_id) AND runtime_lock_id=sqlc.arg(runtime_id)
  AND state IN ('started','failed','canceled') AND api_format='' AND provider_response_id='';
 
+-- name: ClearExecutionGeneration :execrows
+UPDATE model_call_contexts SET api_format='',api_variant='',provider_response_id=''
+WHERE agent_id=sqlc.arg(agent_id) AND id=sqlc.arg(context_id) AND runtime_lock_id=sqlc.arg(runtime_id)
+ AND state='started';
+
 -- name: ListExecutionUnfinishedTools :many
 SELECT c.id FROM tool_calls c JOIN model_outputs o ON o.agent_id=c.agent_id AND o.id=c.model_output_id
 JOIN model_call_contexts m ON m.agent_id=o.agent_id AND m.id=o.model_call_context_id

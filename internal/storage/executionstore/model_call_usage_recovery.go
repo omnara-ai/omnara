@@ -54,6 +54,24 @@ func (s *Store) RecordModelCallGenerationID(
 	return err
 }
 
+func (s *Store) ClearModelCallGenerationID(
+	ctx context.Context,
+	agentID, runtimeLockID, modelCallContextID uuid.UUID,
+) (bool, error) {
+	return agentexecution.Retry(ctx, "clear_model_call_generation_id", func(ctx context.Context) (bool, error) {
+		unit, err := s.cell.Begin(ctx)
+		if err != nil {
+			return false, err
+		}
+		defer func() { _ = unit.Rollback(ctx) }()
+		cleared, err := unit.ClearGenerationID(ctx, agentID, runtimeLockID, modelCallContextID)
+		if err != nil {
+			return false, err
+		}
+		return cleared, unit.Commit(ctx, "clear_model_call_generation_id")
+	})
+}
+
 func (s *Store) RecordRecoveredModelCallUsage(
 	ctx context.Context,
 	input RecordRecoveredModelCallUsageInput,

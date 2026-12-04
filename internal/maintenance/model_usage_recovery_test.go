@@ -211,6 +211,16 @@ func TestModelUsageRecoveryContainsPanics(t *testing.T) {
 	require.True(t, result.worked, "other calls keep recovering")
 }
 
+func TestModelUsageRecoveryKeepsTheLongerCooldown(t *testing.T) {
+	h := newUsageRecoveryHarness()
+	provider := uuid.New()
+	sixty, ten := int64(60), int64(10)
+	h.recovery.coolDown(provider, &model.RetryAfter{DeltaSeconds: &sixty})
+	h.recovery.coolDown(provider, &model.RetryAfter{DeltaSeconds: &ten})
+	h.now = h.now.Add(30 * time.Second)
+	require.True(t, h.recovery.coolingDown(provider), "a shorter Retry-After does not cut a cooldown short")
+}
+
 func TestModelUsageRecoveryStaysQuietOnShutdown(t *testing.T) {
 	h := newUsageRecoveryHarness()
 	provider := uuid.New()

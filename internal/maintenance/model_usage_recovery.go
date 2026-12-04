@@ -175,5 +175,7 @@ func (r *modelUsageRecovery) coolDown(providerConfigID uuid.UUID, retryAfter *mo
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.cooldowns[providerConfigID] = now.Add(delay)
+	if until := now.Add(delay); until.After(r.cooldowns[providerConfigID]) {
+		r.cooldowns[providerConfigID] = until
+	}
 }

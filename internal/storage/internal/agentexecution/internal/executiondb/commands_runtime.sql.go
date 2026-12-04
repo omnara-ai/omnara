@@ -58,6 +58,26 @@ func (q *Queries) CancelExecutionInputs(ctx context.Context, db DBTX, arg Cancel
 	return result.RowsAffected(), nil
 }
 
+const clearExecutionGeneration = `-- name: ClearExecutionGeneration :execrows
+UPDATE model_call_contexts SET api_format='',api_variant='',provider_response_id=''
+WHERE agent_id=$1 AND id=$2 AND runtime_lock_id=$3
+ AND state='started'
+`
+
+type ClearExecutionGenerationParams struct {
+	AgentID   uuid.UUID
+	ContextID uuid.UUID
+	RuntimeID uuid.UUID
+}
+
+func (q *Queries) ClearExecutionGeneration(ctx context.Context, db DBTX, arg ClearExecutionGenerationParams) (int64, error) {
+	result, err := db.Exec(ctx, clearExecutionGeneration, arg.AgentID, arg.ContextID, arg.RuntimeID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const consumeExecutionWakeup = `-- name: ConsumeExecutionWakeup :exec
 DELETE FROM agent_wakeups WHERE agent_id=$1
 `

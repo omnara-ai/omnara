@@ -43,8 +43,9 @@ BEGIN
     END IF;
 
     IF OLD.state = 'started' AND NEW.state = 'started'
-       AND OLD.api_format = '' AND OLD.provider_response_id = '' AND NEW.provider_response_id <> ''
-       AND (to_jsonb(OLD) - generation_columns) = (to_jsonb(NEW) - generation_columns) THEN
+       AND (to_jsonb(OLD) - generation_columns) = (to_jsonb(NEW) - generation_columns)
+       AND ((OLD.api_format = '' AND OLD.provider_response_id = '' AND NEW.provider_response_id <> '')
+            OR (NEW.api_format = '' AND NEW.api_variant = '' AND NEW.provider_response_id = '')) THEN
         RETURN NEW;
     END IF;
 

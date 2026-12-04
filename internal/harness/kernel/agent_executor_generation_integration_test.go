@@ -34,21 +34,26 @@ func (b canceledStreamBody) Close() error {
 }
 
 func startGenerationModelWork(
-	t *testing.T, ctx context.Context, body func(*http.Request) io.ReadCloser,
+	t *testing.T, ctx context.Context, body func(*http.Request) io.ReadCloser, generationIDs ...string,
 ) (kernelFixture, uuid.UUID, <-chan error, context.CancelFunc) {
 	t.Helper()
 	fixture := newKernelFixture(t, ctx)
 	agentID, _ := fixture.createAgentWithModelOptions(t, ctx, "openai/generation", fixture.Now,
 		kernelConfiguredModelOptions{ContextWindowTokens: new(10000), MaxOutputTokens: new(9000)})
 	work := fixture.admitContentInputTurn(t, ctx, agentID, kernelTestUserID, "complete the task", fixture.Now)
+	var requests atomic.Int32
 	client := openaichatcompletions.Client{
 		ProviderModelSlug: "generation", APIVariant: modelprotocol.APIVariantOpenRouter,
 		BaseURL: "https://provider.test", EndpointPath: "/chat/completions",
 		ModelCapabilities: model.Capabilities{ContextWindowTokens: 10000, DefaultMaxOutputTokens: 9000},
 		HTTPClient: &http.Client{Transport: kernelSlackRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			generationID := "gen-kernel"
+			if sent := int(requests.Add(1)); sent <= len(generationIDs) {
+				generationID = generationIDs[sent-1]
+			}
 			return &http.Response{
 				StatusCode: http.StatusOK,
-				Header:     http.Header{"Content-Type": {"text/event-stream"}, "X-Generation-Id": {"gen-kernel"}},
+				Header:     http.Header{"Content-Type": {"text/event-stream"}, "X-Generation-Id": {generationID}},
 				Body:       body(req),
 			}, nil
 		})},
@@ -117,17 +122,48 @@ func TestCompleteStreamWithoutChunkIDKeepsHeaderGeneration(t *testing.T) {
 	requireModelCallGeneration(t, ctx, fixture, agentID, "succeeded")
 }
 
-func TestStreamedCreditRefusalIsNotRetried(t *testing.T) {
+func TestStreamedCreditRefusalRetriesUnderTheRetrysGeneration(t *testing.T) {
+	ctx := context.Background()
+	refused := "data: " + `{"id":"gen-first","error":{"code":402,"message":"This request requires more credits, ` +
+		`or fewer max_tokens. You requested up to 9000 tokens, but can only afford 8500."},` +
+		`"choices":[{"index":0,"delta":{"content":""},"finish_reason":"error"}]}` + "\n\n"
+	completed := "data: " + `{"model":"generation",` +
+		`"choices":[{"index":0,"delta":{"content":"done"},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n\n"
+	var requests atomic.Int32
+	fixture, agentID, done, _ := startGenerationModelWork(t, ctx, func(*http.Request) io.ReadCloser {
+		if requests.Add(1) == 1 {
+			return io.NopCloser(strings.NewReader(refused))
+		}
+		return io.NopCloser(strings.NewReader(completed))
+	}, "gen-first")
+	require.NoError(t, <-done)
+	require.EqualValues(t, 2, requests.Load(), "a refusal mid-stream is retried with a smaller output limit")
+	requireModelCallGeneration(t, ctx, fixture, agentID, "succeeded")
+}
+
+func TestCanceledCreditRefusalIsNotRetried(t *testing.T) {
 	ctx := context.Background()
 	refused := "data: " + `{"id":"gen-kernel","error":{"code":402,"message":"This request requires more credits, ` +
 		`or fewer max_tokens. You requested up to 9000 tokens, but can only afford 8500."},` +
 		`"choices":[{"index":0,"delta":{"content":""},"finish_reason":"error"}]}` + "\n\n"
-	var requests atomic.Int32
+	ready := make(chan struct{})
+	var (
+		fixture  kernelFixture
+		agentID  uuid.UUID
+		requests atomic.Int32
+	)
 	fixture, agentID, done, _ := startGenerationModelWork(t, ctx, func(*http.Request) io.ReadCloser {
 		requests.Add(1)
+		<-ready
+		if _, err := fixture.Store.Execution().CancelAgent(ctx, executionstore.CancelAgentInput{
+			ProjectID: kernelTestProjectID, AgentID: agentID, Actor: kernelTestOmnaraActorParams(t, kernelTestUserID),
+		}); err != nil {
+			t.Errorf("cancel agent: %v", err)
+		}
 		return io.NopCloser(strings.NewReader(refused))
 	})
+	close(ready)
 	<-done
-	require.EqualValues(t, 1, requests.Load(), "a refusal that already has a generation ends the call")
-	requireModelCallGeneration(t, ctx, fixture, agentID, "failed")
+	require.EqualValues(t, 1, requests.Load(), "a call canceled before the retry is not re-sent")
+	requireModelCallGeneration(t, ctx, fixture, agentID, "canceled")
 }

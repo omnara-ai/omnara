@@ -306,15 +306,27 @@ func (e AgentExecutor) executeModelStep(
 		Attempt:            claim.Context.AttemptNumber,
 	})
 	response, err := client.Respond(callCtx, request)
-	if providerErr, ok := model.ClassifyError(err); ok && response.ID == "" && providerErr.AffordableOutputTokens != nil &&
+	if providerErr, ok := model.ClassifyError(err); ok && providerErr.AffordableOutputTokens != nil &&
 		*providerErr.AffordableOutputTokens >= minimumAffordableOutputTokens {
-		retryPolicy := policy
-		retryPolicy.MaxOutputTokens = *providerErr.AffordableOutputTokens
-		if retry, retryErr := model.PrepareForSend(ctx, client, model.PrepareForSendInput{
-			Context: bundle, Policy: retryPolicy, ErrorSource: modelErrorSourceForClient(client),
-		}); retryErr == nil {
-			prepared, request.ProviderRequest = retry, retry.Body
-			response, err = client.Respond(callCtx, request)
+		callOpen := response.ID == ""
+		if !callOpen {
+			var clearErr error
+			callOpen, clearErr = e.Store.Execution().ClearModelCallGenerationID(
+				ctx, input.AgentID, input.RuntimeLockID, claim.Context.ID,
+			)
+			if clearErr != nil {
+				return modelStep{}, clearErr
+			}
+		}
+		if callOpen {
+			retryPolicy := policy
+			retryPolicy.MaxOutputTokens = *providerErr.AffordableOutputTokens
+			if retry, retryErr := model.PrepareForSend(ctx, client, model.PrepareForSendInput{
+				Context: bundle, Policy: retryPolicy, ErrorSource: modelErrorSourceForClient(client),
+			}); retryErr == nil {
+				prepared, request.ProviderRequest = retry, retry.Body
+				response, err = client.Respond(callCtx, request)
+			}
 		}
 	}
 	if err != nil {

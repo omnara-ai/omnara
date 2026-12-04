@@ -209,6 +209,13 @@ func (u *Unit) RecordGenerationID(
 	return err
 }
 
+func (u *Unit) ClearGenerationID(ctx context.Context, agentID, runtimeID, contextID uuid.UUID) (bool, error) {
+	n, err := executiondb.New().ClearExecutionGeneration(ctx, u.DB(), executiondb.ClearExecutionGenerationParams{
+		AgentID: agentID, ContextID: contextID, RuntimeID: runtimeID,
+	})
+	return n > 0, err
+}
+
 func (h *Handle) releaseRuntime(
 	ctx context.Context,
 	m *executionMutation,
