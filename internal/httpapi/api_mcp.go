@@ -43,6 +43,7 @@ func (s *Server) apiDispatchMiddlewares(mux *http.ServeMux) []middleware {
 		requestEvents(s.log, s.recorder, mux),
 		attachMCPToolCall,
 		s.limitAPIRequests,
+		dropRepeatedTraceParent,
 		s.openAPIRequestValidator,
 	}
 }

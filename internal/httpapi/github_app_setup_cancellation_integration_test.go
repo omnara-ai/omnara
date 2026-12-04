@@ -52,9 +52,7 @@ func TestGitHubManifestConversionSavesCredentialsAfterBrowserCancellation(t *tes
 	require.Equal(t, "123", credential.Payload[secrets.KeyAppID])
 	require.Equal(t, f.privateKey, credential.Payload[secrets.KeyPrivateKey])
 	require.Equal(t, githubJourneyWebhookSecret, credential.Payload[secrets.KeyWebhookSecret])
-	current, err := f.project.Store.Integrations().GetIntegration(
-		t.Context(), f.project.ProjectUUID, f.integration.ID,
-	)
+	current, err := f.project.Store.Integrations().GetIntegration(t.Context(), f.project.ProjectUUID, f.integration.ID)
 	require.NoError(t, err)
 	require.Equal(t, f.integration, current, "credential recovery must not connect or change the integration")
 }

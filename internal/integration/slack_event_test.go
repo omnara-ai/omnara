@@ -85,16 +85,14 @@ func slackInboxTestPayload(t *testing.T, event slack.Event) []byte {
 	t.Helper()
 	raw, err := json.Marshal(event)
 	require.NoError(t, err)
-	payload, err := json.Marshal(
-		slack.EventsEnvelope{
-			Type:           "event_callback",
-			TeamID:         "T123",
-			APIAppID:       "A123",
-			EventID:        "Ev123",
-			Authorizations: []slack.Authorization{{TeamID: "T123", UserID: "UBOT", IsBot: true}},
-			RawEvent:       raw,
-		},
-	)
+	payload, err := json.Marshal(slack.EventsEnvelope{
+		Type:           "event_callback",
+		TeamID:         "T123",
+		APIAppID:       "A123",
+		EventID:        "Ev123",
+		Authorizations: []slack.Authorization{{TeamID: "T123", UserID: "UBOT", IsBot: true}},
+		RawEvent:       raw,
+	})
 	require.NoError(t, err)
 	return payload
 }
@@ -165,6 +163,7 @@ func TestSlackInboxRejectsIdentityAndIgnoresBotOrMutation(t *testing.T) {
 	for _, change := range []func(*slack.Event){
 		func(e *slack.Event) { e.User = "UBOT" },
 		func(e *slack.Event) { e.BotID = "B123" },
+		func(e *slack.Event) { e.Team = "TOTHER" },
 		func(e *slack.Event) { e.SourceTeam = "TOTHER" },
 		func(e *slack.Event) { e.Subtype = "message_changed" },
 	} {
@@ -204,10 +203,9 @@ func TestSlackInboxFileShareConversationAndMention(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tc.kind, kind)
 			require.Equal(t, tc.ref, ref)
-			require.Equal(t, tc.mentioned,
-				definition.MatchesLaunch(
-					testLaunchSettings(definition.IntegrationKind, integrationdefinition.TriggerMention), normalized.Event,
-				))
+			require.Equal(t, tc.mentioned, definition.MatchesLaunch(
+				testLaunchSettings(definition.IntegrationKind, integrationdefinition.TriggerMention), normalized.Event,
+			))
 			require.Equal(t, executionstore.DeliveryModeSteering, normalized.DeliveryMode)
 			require.True(t, normalized.CancelOpenInteractions)
 		})
@@ -354,14 +352,12 @@ func (s *slackInboxTestAccess) ReadProjectAvailableSecretPayload(
 	if token == "" {
 		token = "test-token"
 	}
-	payload, err := slack.CredentialPayload(
-		slack.AppCredentials{
-			BotToken:      token,
-			ClientID:      "client",
-			ClientSecret:  "client-secret",
-			SigningSecret: "signing-secret",
-		},
-	)
+	payload, err := slack.CredentialPayload(slack.AppCredentials{
+		BotToken:      token,
+		ClientID:      "client",
+		ClientSecret:  "client-secret",
+		SigningSecret: "signing-secret",
+	})
 	record := secretstore.SecretPayloadRecord{Payload: payload, CurrentVersionID: s.version}
 	if s.afterRead != nil {
 		s.afterRead()
@@ -435,12 +431,8 @@ func TestSlackInboxEnrichmentUsesTypedProviderContent(t *testing.T) {
 	defer server.Close()
 	integrationSetup := slackInboxTestIntegration()
 	access := &slackInboxTestAccess{integrationSetup: integrationSetup, version: uuid.New()}
-	provider := NewSlackIntegrationInboxProvider(
-		slack.OAuthConfig{APIURL: server.URL, HTTPClient: server.Client()},
-		access,
-		access,
-		nil,
-	)
+	provider := NewSlackIntegrationInboxProvider(slack.OAuthConfig{APIURL: server.URL, HTTPClient: server.Client()},
+		access, access, nil)
 	event := slack.Event{Type: "app_mention", User: "U123", Channel: "C123", TS: "1.2", Text: "<@UBOT> review"}
 	expanded, err := provider.Expand(t.Context(), integrationSetup, slackInboxTestPayload(t, event))
 	require.NoError(t, err)
@@ -493,9 +485,8 @@ func TestSlackInboxThreadMentionIncludesEarlierFilesAndTables(t *testing.T) {
 	defer server.Close()
 	setup := slackInboxTestIntegration()
 	access := &slackInboxTestAccess{integrationSetup: setup, version: uuid.New()}
-	provider := NewSlackIntegrationInboxProvider(
-		slack.OAuthConfig{APIURL: server.URL, HTTPClient: server.Client()}, access, access, nil,
-	)
+	provider := NewSlackIntegrationInboxProvider(slack.OAuthConfig{APIURL: server.URL, HTTPClient: server.Client()},
+		access, access, nil)
 	table := func(agent, checkpoint string) []slack.HistoryBlock {
 		return []slack.HistoryBlock{{Type: "table", Rows: json.RawMessage(`[[{"type":"raw_text","text":"` + agent +
 			`"},{"type":"raw_text","text":"` + checkpoint + `"}]]`)}}
@@ -610,11 +601,9 @@ func TestSlackInboxRechecksIntegrationSetupAndGrantedCredentialAfterUnwrap(t *te
 					access.revoked = true
 				}
 			}
-			server := httptest.NewServer(
-				http.HandlerFunc(
-					func(w http.ResponseWriter, r *http.Request) { t.Error("provider I/O after authority changed") },
-				),
-			)
+			server := httptest.NewServer(http.HandlerFunc(
+				func(w http.ResponseWriter, r *http.Request) { t.Error("provider I/O after authority changed") },
+			))
 			defer server.Close()
 			provider := NewSlackIntegrationInboxProvider(
 				slack.OAuthConfig{APIURL: server.URL, HTTPClient: server.Client()},

@@ -122,6 +122,7 @@ func (c integrationWorkerFailureConsumer) FinalizeFailure(
 }
 
 func TestIntegrationInboxWorkerDurablePartialRetryAndExhaustion(t *testing.T) {
+	t.Parallel()
 	pool, store, ids, integrationSetup := integrationWorkerFixture(t)
 	inbox := store.Integrations()
 	ctx := t.Context()
@@ -146,15 +147,12 @@ func TestIntegrationInboxWorkerDurablePartialRetryAndExhaustion(t *testing.T) {
 		ContentBlocks: json.RawMessage(`[{"type":"text","text":"review"}]`),
 		Actor:         integrationTestActor(t, integration, "U123"),
 	}
-	receipt, _, err := inbox.AcceptIntegrationReceipt(
-		ctx,
-		integrationstore.VerifiedIntegrationReceipt{
-			ProjectID:     ids.ProjectID,
-			IntegrationID: integrationSetup,
-			ReceiptKey:    "partial",
-			Payload:       []byte(`{"event":"test"}`),
-		},
-	)
+	receipt, _, err := inbox.AcceptIntegrationReceipt(ctx, integrationstore.VerifiedIntegrationReceipt{
+		ProjectID:     ids.ProjectID,
+		IntegrationID: integrationSetup,
+		ReceiptKey:    "partial",
+		Payload:       []byte(`{"event":"test"}`),
+	})
 	require.NoError(t, err)
 	transient := &discord.APIError{Code: discord.RateLimited, RetryAfter: time.Hour}
 	var admissions []executionstore.InboxInputResult
@@ -267,34 +265,26 @@ func TestIntegrationInboxWorkerDurablePartialRetryAndExhaustion(t *testing.T) {
 }
 
 func TestIntegrationInboxWorkerRecoversExpiredLeaseBeforeDiscovery(t *testing.T) {
+	t.Parallel()
 	pool, store, ids, integrationSetup := integrationWorkerFixture(t)
 	inbox := store.Integrations()
 	ctx := t.Context()
-	_, _, err := inbox.AcceptIntegrationReceipt(
-		ctx,
-		integrationstore.VerifiedIntegrationReceipt{
-			ProjectID:     ids.ProjectID,
-			IntegrationID: integrationSetup,
-			ReceiptKey:    "expired",
-			Payload:       []byte(`{}`),
-		},
-	)
+	_, _, err := inbox.AcceptIntegrationReceipt(ctx, integrationstore.VerifiedIntegrationReceipt{
+		ProjectID:     ids.ProjectID,
+		IntegrationID: integrationSetup,
+		ReceiptKey:    "expired",
+		Payload:       []byte(`{}`),
+	})
 	require.NoError(t, err)
-	old, claimed, err := inbox.ClaimIntegrationInbox(
-		ctx,
-		integrationstore.ClaimIntegrationInboxInput{
-			ProjectID:     ids.ProjectID,
-			IntegrationID: integrationSetup,
-			LeaseDuration: time.Minute,
-		},
-	)
+	old, claimed, err := inbox.ClaimIntegrationInbox(ctx, integrationstore.ClaimIntegrationInboxInput{
+		ProjectID:     ids.ProjectID,
+		IntegrationID: integrationSetup,
+		LeaseDuration: time.Minute,
+	})
 	require.True(t, claimed)
 	require.NoError(t, err)
-	_, err = pool.Exec(
-		ctx,
-		`UPDATE integration_inbox SET claim_expires_at=now()-interval '1 second' WHERE id=$1`,
-		old.ID,
-	)
+	_, err = pool.Exec(ctx, `UPDATE integration_inbox SET claim_expires_at=now()-interval '1 second' WHERE id=$1`,
+		old.ID)
 	require.NoError(t, err)
 	worker := NewIntegrationInboxWorker(
 		inbox,
@@ -302,11 +292,8 @@ func TestIntegrationInboxWorkerRecoversExpiredLeaseBeforeDiscovery(t *testing.T)
 			func(ctx context.Context, lease integrationstore.IntegrationInboxLease) ([]IntegrationRecipientAdmission, error) {
 				require.Equal(t, old.ID, lease.ReceiptID)
 				require.NotEqual(t, old.ClaimToken, lease.Token)
-				err := inbox.WithIntegrationInboxLease(
-					ctx,
-					old.Lease(),
-					func(work *integrationstore.IntegrationInboxLeaseTx) error { return work.Fail(ctx, "stale") },
-				)
+				err := inbox.WithIntegrationInboxLease(ctx, old.Lease(),
+					func(work *integrationstore.IntegrationInboxLeaseTx) error { return work.Fail(ctx, "stale") })
 				require.ErrorIs(t, err, integrationstore.ErrIntegrationInboxLeaseLost)
 				err = inbox.WithIntegrationInboxLease(ctx, lease,
 					func(work *integrationstore.IntegrationInboxLeaseTx) error {
@@ -326,29 +313,24 @@ func TestIntegrationInboxWorkerRecoversExpiredLeaseBeforeDiscovery(t *testing.T)
 }
 
 func TestIntegrationInboxWorkerSlowReceiptDoesNotBlockSameIntegration(t *testing.T) {
+	t.Parallel()
 	_, store, ids, integrationSetup := integrationWorkerFixture(t)
 	inbox := store.Integrations()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	slow, _, err := inbox.AcceptIntegrationReceipt(
-		ctx,
-		integrationstore.VerifiedIntegrationReceipt{
-			ProjectID:     ids.ProjectID,
-			IntegrationID: integrationSetup,
-			ReceiptKey:    "slow-file",
-			Payload:       []byte(`{}`),
-		},
-	)
+	slow, _, err := inbox.AcceptIntegrationReceipt(ctx, integrationstore.VerifiedIntegrationReceipt{
+		ProjectID:     ids.ProjectID,
+		IntegrationID: integrationSetup,
+		ReceiptKey:    "slow-file",
+		Payload:       []byte(`{}`),
+	})
 	require.NoError(t, err)
-	fast, _, err := inbox.AcceptIntegrationReceipt(
-		ctx,
-		integrationstore.VerifiedIntegrationReceipt{
-			ProjectID:     ids.ProjectID,
-			IntegrationID: integrationSetup,
-			ReceiptKey:    "other-conversation",
-			Payload:       []byte(`{}`),
-		},
-	)
+	fast, _, err := inbox.AcceptIntegrationReceipt(ctx, integrationstore.VerifiedIntegrationReceipt{
+		ProjectID:     ids.ProjectID,
+		IntegrationID: integrationSetup,
+		ReceiptKey:    "other-conversation",
+		Payload:       []byte(`{}`),
+	})
 	require.NoError(t, err)
 	slowStarted := make(chan struct{})
 	fastCompleted := make(chan error, 1)
@@ -419,6 +401,7 @@ func seedIndependentIntegration(
 }
 
 func TestIntegrationInboxWorkerOnlyMarkedInboundFailuresAreTerminal(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name     string
 		cause    error
@@ -443,6 +426,7 @@ func TestIntegrationInboxWorkerOnlyMarkedInboundFailuresAreTerminal(t *testing.T
 		{"rate limited", &discord.APIError{Code: discord.RateLimited, RetryAfter: time.Minute}, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			_, store, ids, integrationID := integrationProviderFixture(t, "discord", "11", "22")
 			ctx := t.Context()
 			inbox := store.Integrations()
@@ -501,6 +485,7 @@ func TestIntegrationInboxWorkerOnlyMarkedInboundFailuresAreTerminal(t *testing.T
 }
 
 func TestIntegrationInboxRetriesFullBacklog(t *testing.T) {
+	t.Parallel()
 	pool, store, ids, integrationID := integrationWorkerFixture(t)
 	ctx := t.Context()
 	inbox := store.Integrations()

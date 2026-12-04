@@ -99,15 +99,8 @@ func TestServiceE2EProviderIdleTimeoutRetriesAndCompletes(t *testing.T) {
 	}))
 	defer router.Close()
 	env.startAPI(t, ctx)
-	project := env.bootstrapProjectViaAPIWithToolsAndModelOptions(
-		t,
-		ctx,
-		"provider-idle-retry",
-		"openrouter-prod",
-		"service-e2e-openrouter",
-		nil,
-		"list_machines",
-	)
+	project := env.bootstrapProjectViaAPIWithToolsAndModelOptions(t, ctx, "provider-idle-retry", "openrouter-prod",
+		"service-e2e-openrouter", nil, "list_machines")
 	path := "/api/v1/orgs/" + project.orgID + "/model-provider-configs"
 	listed := env.requestJSON(t, ctx, http.MethodGet, path, nil, "", project.adminToken, http.StatusOK)
 	providerID := ""
@@ -117,59 +110,34 @@ func TestServiceE2EProviderIdleTimeoutRetriesAndCompletes(t *testing.T) {
 			providerID = testutil.RequireType[string](t, provider["id"])
 		}
 	}
-	if providerID == "" {
-		t.Fatal("provider missing")
-	}
-	updated := env.requestJSON(
-		t,
-		ctx,
-		http.MethodPut,
-		path+"/"+providerID,
-		map[string]any{"request_timeout_ms": 30000, "idle_timeout_ms": 1000},
-		"",
-		project.adminToken,
-		http.StatusOK,
-	)
+	require.NotEmpty(t, providerID, "provider missing")
+	updated := env.requestJSON(t, ctx, http.MethodPut, path+"/"+providerID,
+		map[string]any{"request_timeout_ms": 30000, "idle_timeout_ms": 1000}, "", project.adminToken, http.StatusOK)
 	if updated["request_timeout_ms"] != float64(30000) || updated["idle_timeout_ms"] != float64(1000) {
 		t.Fatalf("timeouts=%v", updated)
 	}
 	agentID := project.createAgent(t, ctx)
 	project.createInput(t, ctx, agentID, "Check available machines.")
-	worker := env.startWorker(
-		t,
-		ctx,
-		project.projectID,
-		serviceWorkerOptions{ProviderConfig: "openrouter-prod", BaseURL: router.URL},
-	)
+	worker := env.startWorker(t, ctx, project.projectID,
+		serviceWorkerOptions{ProviderConfig: "openrouter-prod", BaseURL: router.URL})
 	projectUUID := mustDecodeServiceE2EPublicID(t, publicid.KindProject, project.projectID)
 	agentUUID := mustDecodeServiceE2EPublicID(t, publicid.KindAgent, agentID)
 	waitForServiceE2ETextOutput(t, ctx, env, projectUUID, agentUUID, finalText, failures, worker)
 	waitForServiceE2EAgentIdle(t, ctx, env, projectUUID, agentUUID)
 	var failed, succeeded, continued, toolCalls int
-	require.NoError(
-		t,
-		env.db.QueryRow(ctx, `SELECT count(*) FILTER(WHERE state='failed' AND recovery_kind='retry'
+	require.NoError(t, env.db.QueryRow(ctx, `SELECT count(*) FILTER(WHERE state='failed' AND recovery_kind='retry'
  AND error_kind='transient' AND error_code='provider_idle_timeout'),
  count(*) FILTER(WHERE state='succeeded')
 FROM model_call_contexts WHERE agent_id=$1`, agentUUID).
-			Scan(&failed, &succeeded),
-	)
-	require.NoError(
-		t,
-		env.db.QueryRow(ctx, `SELECT count(*) FROM model_outputs
+		Scan(&failed, &succeeded))
+	require.NoError(t, env.db.QueryRow(ctx, `SELECT count(*) FROM model_outputs
 WHERE agent_id=$1 AND stop_reason='max_tokens'`, agentUUID).
-			Scan(&continued),
-	)
+		Scan(&continued))
 	require.NoError(t, env.db.QueryRow(ctx, `SELECT count(*) FROM tool_calls WHERE agent_id=$1`, agentUUID).
 		Scan(&toolCalls))
-	if requests.Load() != 2 || failed != 1 || succeeded != 1 || continued != 0 || toolCalls != 0 {
-		t.Fatalf(
-			"requests=%d failed=%d succeeded=%d continued=%d tools=%d",
-			requests.Load(),
-			failed,
-			succeeded,
-			continued,
-			toolCalls,
-		)
-	}
+	require.Equal(t, int64(2), requests.Load(), "requests")
+	require.Equal(t, 1, failed, "idle-timeout retries")
+	require.Equal(t, 1, succeeded, "succeeded model calls")
+	require.Equal(t, 0, continued, "max_tokens outputs")
+	require.Equal(t, 0, toolCalls, "tool calls")
 }

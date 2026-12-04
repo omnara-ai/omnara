@@ -23,23 +23,12 @@ func TestCompletedToolCallsForModelContextSpanTurnsAndRespectWatermark(t *testin
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "completed_tool_calls_at_watermark")
 	now := fixture.Now.Add(time.Minute)
-	toolCallID := createToolCallForProcessTest(
-		t,
-		ctx,
-		fixture,
-		"completed_tool_calls_at_watermark",
-		"read_process",
-	)
+	toolCallID := createToolCallForProcessTest(t, ctx, fixture, "completed_tool_calls_at_watermark", "read_process")
 	modelContextID := modelContextIDForProcessToolCallTest(t, ctx, fixture, toolCallID)
-	contextRecord, found, err := fixture.Store.Execution().GetModelCallContext(
-		ctx, testProjectID, fixture.AgentID, modelContextID,
-	)
-	if err != nil {
-		t.Fatalf("load model context: %v", err)
-	}
-	if !found {
-		t.Fatalf("model context %s not found", modelContextID)
-	}
+	contextRecord, found, err := fixture.Store.Execution().GetModelCallContext(ctx, testProjectID, fixture.AgentID,
+		modelContextID)
+	require.NoError(t, err, "load model context")
+	require.True(t, found, "model context %s not found", modelContextID)
 	completed, err := fixture.Store.Execution().CompleteToolCall(ctx, executionstore.CompleteToolCallInput{
 		ProjectID:          testProjectID,
 		AgentID:            fixture.AgentID,
@@ -48,48 +37,22 @@ func TestCompletedToolCallsForModelContextSpanTurnsAndRespectWatermark(t *testin
 		RuntimeLockID:      fixture.Lock.ID,
 		ResultContentParts: json.RawMessage(`[{"type":"text","text":"late result"}]`),
 	})
-	if err != nil {
-		t.Fatalf("complete tool call: %v", err)
-	}
-	unbounded, err := fixture.Store.Execution().ListCompletedToolCallsForTurn(
-		ctx, testProjectID, fixture.AgentID, completed.TurnID,
-	)
-	if err != nil {
-		t.Fatalf("list unbounded completed tool calls: %v", err)
-	}
-	if len(unbounded) != 1 {
-		t.Fatalf("unbounded completed tool calls = %d, want 1", len(unbounded))
-	}
-	bounded, err := fixture.Store.Execution().ListCompletedToolCallsAtWatermark(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		0,
-		contextRecord.InputEventSequence,
-	)
-	if err != nil {
-		t.Fatalf("list bounded completed tool calls: %v", err)
-	}
-	if len(bounded) != 0 {
-		t.Fatalf("bounded completed tool calls at model context watermark = %+v, want none", bounded)
-	}
+	require.NoError(t, err, "complete tool call")
+	unbounded, err := fixture.Store.Execution().ListCompletedToolCallsForTurn(ctx, testProjectID, fixture.AgentID,
+		completed.TurnID)
+	require.NoError(t, err, "list unbounded completed tool calls")
+	require.Equal(t, 1, len(unbounded), "unbounded completed tool calls")
+	bounded, err := fixture.Store.Execution().ListCompletedToolCallsAtWatermark(ctx, testProjectID, fixture.AgentID, 0,
+		contextRecord.InputEventSequence)
+	require.NoError(t, err, "list bounded completed tool calls")
+	require.Len(t, bounded, 0, "bounded completed tool calls at model context watermark")
 	resultEvents := listTypedToolResultEventsForToolCall(t, ctx, fixture.Store, fixture.AgentID, toolCallID)
-	if len(resultEvents) != 1 {
-		t.Fatalf("tool result events = %+v, want one", resultEvents)
-	}
-	boundedAfterResult, err := fixture.Store.Execution().ListCompletedToolCallsAtWatermark(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		0,
-		resultEvents[0].Sequence,
-	)
-	if err != nil {
-		t.Fatalf("list bounded completed tool calls after result: %v", err)
-	}
-	if len(boundedAfterResult) != 1 || boundedAfterResult[0].ID != toolCallID {
-		t.Fatalf("bounded completed tool calls after result = %+v, want %s", boundedAfterResult, toolCallID)
-	}
+	require.Len(t, resultEvents, 1, "tool result events")
+	boundedAfterResult, err := fixture.Store.Execution().ListCompletedToolCallsAtWatermark(ctx, testProjectID,
+		fixture.AgentID, 0, resultEvents[0].Sequence)
+	require.NoError(t, err, "list bounded completed tool calls after result")
+	require.Len(t, boundedAfterResult, 1, "bounded completed tool calls after result")
+	require.Equal(t, toolCallID, boundedAfterResult[0].ID, "bounded completed tool calls after result")
 	if boundedAfterResult[0].SourceEventSequence <= 0 ||
 		boundedAfterResult[0].ToolResultEventSequence != resultEvents[0].Sequence ||
 		boundedAfterResult[0].SourceEventSequence >= boundedAfterResult[0].ToolResultEventSequence {
@@ -106,103 +69,40 @@ WHERE agent.project_id = $1
 `, testProjectID, fixture.AgentID, toolCallID).Scan(&sourceContentBlockOrdinal); err != nil {
 		t.Fatalf("load tool-call source content block ordinal: %v", err)
 	}
-	if sourceContentBlockOrdinal != 0 {
-		t.Fatalf("tool-call source ordinal = %d, want 0", sourceContentBlockOrdinal)
-	}
-	boundedAfterCheckpoint, err := fixture.Store.Execution().ListCompletedToolCallsAtWatermark(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		resultEvents[0].Sequence,
-		resultEvents[0].Sequence+1,
-	)
-	if err != nil {
-		t.Fatalf("list completed tool calls after checkpoint boundary: %v", err)
-	}
-	if len(boundedAfterCheckpoint) != 0 {
-		t.Fatalf("checkpointed tool calls remained in model projection: %+v", boundedAfterCheckpoint)
-	}
-	emptySuffix, err := fixture.Store.Execution().ListCompletedToolCallsAtWatermark(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		resultEvents[0].Sequence,
-		resultEvents[0].Sequence,
-	)
-	if err != nil {
-		t.Fatalf("list completed tool calls at an empty checkpoint suffix: %v", err)
-	}
-	if len(emptySuffix) != 0 {
-		t.Fatalf("empty checkpoint suffix contained tool calls: %+v", emptySuffix)
-	}
-	if _, err := fixture.Store.Execution().ListCompletedToolCallsAtWatermark(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		resultEvents[0].Sequence+1,
-		resultEvents[0].Sequence,
-	); err == nil {
-		t.Fatal("tool-result projection accepted an event cursor beyond its watermark")
-	}
+	require.Equal(t, int32(0), sourceContentBlockOrdinal, "tool-call source ordinal")
+	boundedAfterCheckpoint, err := fixture.Store.Execution().ListCompletedToolCallsAtWatermark(ctx, testProjectID,
+		fixture.AgentID, resultEvents[0].Sequence, resultEvents[0].Sequence+1)
+	require.NoError(t, err, "list completed tool calls after checkpoint boundary")
+	require.Len(t, boundedAfterCheckpoint, 0, "checkpointed tool calls remained in model projection")
+	emptySuffix, err := fixture.Store.Execution().ListCompletedToolCallsAtWatermark(ctx, testProjectID, fixture.AgentID,
+		resultEvents[0].Sequence, resultEvents[0].Sequence)
+	require.NoError(t, err, "list completed tool calls at an empty checkpoint suffix")
+	require.Len(t, emptySuffix, 0, "empty checkpoint suffix contained tool calls")
+	_, err = fixture.Store.Execution().ListCompletedToolCallsAtWatermark(ctx, testProjectID, fixture.AgentID,
+		resultEvents[0].Sequence+1, resultEvents[0].Sequence)
+	require.Error(t, err, "tool-result projection accepted an event cursor beyond its watermark")
 
 	historicalTurnID := completed.TurnID
-	laterTurnID := appendSyntheticLatestContentTurnForFrontierTest(
-		t,
-		ctx,
-		fixture,
-		"completed_tool_calls_later_turn",
-		now.Add(time.Second),
-	)
-	if laterTurnID == historicalTurnID {
-		t.Fatalf("later turn = historical tool turn %s", historicalTurnID)
-	}
-	laterWatermark, err := fixture.Store.Execution().MaxEventSequence(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-	)
-	if err != nil {
-		t.Fatalf("load later-turn watermark: %v", err)
-	}
-	acrossTurns, err := fixture.Store.Execution().ListCompletedToolCallsAtWatermark(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		0,
-		laterWatermark,
-	)
-	if err != nil {
-		t.Fatalf("list completed tool calls from a later turn: %v", err)
-	}
-	if len(acrossTurns) != 1 || acrossTurns[0].ID != toolCallID ||
-		acrossTurns[0].TurnID != historicalTurnID {
-		t.Fatalf(
-			"later-turn model projection = %+v, want historical tool %s from turn %s",
-			acrossTurns,
-			toolCallID,
-			historicalTurnID,
-		)
-	}
+	laterTurnID := appendSyntheticLatestContentTurnForFrontierTest(t, ctx, fixture, "completed_tool_calls_later_turn",
+		now.Add(time.Second))
+	require.NotEqual(t, historicalTurnID, laterTurnID, "later turn = historical tool turn")
+	laterWatermark, err := fixture.Store.Execution().MaxEventSequence(ctx, testProjectID, fixture.AgentID)
+	require.NoError(t, err, "load later-turn watermark")
+	acrossTurns, err := fixture.Store.Execution().ListCompletedToolCallsAtWatermark(ctx, testProjectID, fixture.AgentID,
+		0, laterWatermark)
+	require.NoError(t, err, "list completed tool calls from a later turn")
+	require.Len(t, acrossTurns, 1, "later-turn model projection")
+	require.Equal(t, toolCallID, acrossTurns[0].ID, "later-turn model projection")
+	require.Equal(t, historicalTurnID, acrossTurns[0].TurnID, "later-turn model projection")
 }
 
 func TestDatabaseRejectsCompletedToolCallWithoutTypedResult(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	fixture, admitted, agent := newMultiInputContinuationSeedFixture(
-		t,
-		ctx,
-		"continuation_seed_missing_sibling_result",
-	)
+	fixture, admitted, agent := newMultiInputContinuationSeedFixture(t, ctx, "continuation_seed_missing_sibling_result")
 	now := fixture.Now.Add(time.Minute)
-	contextRecord := createContextForAdmittedTurnTest(
-		t,
-		ctx,
-		fixture,
-		admitted,
-		agent,
-		"continuation-seed-missing-sibling-result",
-		now,
-	)
+	contextRecord := createContextForAdmittedTurnTest(t, ctx, fixture, admitted, agent,
+		"continuation-seed-missing-sibling-result", now)
 	_, toolCalls := recordToolCallBatchForContextTest(
 		t,
 		ctx,
@@ -223,22 +123,19 @@ func TestDatabaseRejectsCompletedToolCallWithoutTypedResult(t *testing.T) {
 		},
 		now.Add(time.Millisecond),
 	)
-	if len(toolCalls) != 2 {
-		t.Fatalf("tool call batch = %+v, want two calls", toolCalls)
-	}
+	require.Len(t, toolCalls, 2, "tool call batch")
 	firstToolCallID := toolCalls[0].ID
 	secondToolCall := toolCalls[1]
 	markToolCallReadyForTest(t, ctx, fixture, firstToolCallID, now.Add(2*time.Millisecond))
-	if _, err := fixture.Store.Execution().CompleteToolCall(ctx, executionstore.CompleteToolCallInput{
+	_, err := fixture.Store.Execution().CompleteToolCall(ctx, executionstore.CompleteToolCallInput{
 		ProjectID:          testProjectID,
 		AgentID:            fixture.AgentID,
 		ID:                 firstToolCallID,
 		Outcome:            executionstore.ToolResultOutcomeSucceeded,
 		RuntimeLockID:      fixture.Lock.ID,
 		ResultContentParts: json.RawMessage(`[{"type":"text","text":"first done"}]`),
-	}); err != nil {
-		t.Fatalf("complete first tool call: %v", err)
-	}
+	})
+	require.NoError(t, err, "complete first tool call")
 	if _, err := fixture.Store.pool.Exec(ctx, `
 UPDATE tool_calls
 SET state = 'completed',
@@ -264,9 +161,7 @@ func TestKernelContextEventsIncludesCanonicalTranscriptEvents(t *testing.T) {
 	require.NoError(t, err, "load agent for transcript config change")
 	config, found, err := fixture.Store.Execution().GetAgentConfig(ctx, testProjectID, agent.CurrentConfigID)
 	require.NoError(t, err, "load current config for transcript")
-	if !found {
-		t.Fatalf("current agent config %s is missing", agent.CurrentConfigID)
-	}
+	require.True(t, found, "current agent config %s is missing", agent.CurrentConfigID)
 	// A later config change is projected into the transcript; the initial activation is omitted.
 	_, err = fixture.Store.Execution().ChangeAgentConfig(ctx, executionstore.ChangeAgentConfigInput{
 		CreateAgentConfigInput: changeInputFromRecord(config),
@@ -276,38 +171,14 @@ func TestKernelContextEventsIncludesCanonicalTranscriptEvents(t *testing.T) {
 		IdempotencyKey:         "transcript-config-change",
 	})
 	require.NoError(t, err, "record transcript config change")
-	historicalToolCallID := createToolCallForProcessTest(
-		t,
-		ctx,
-		fixture,
-		"kernel_context_events_historical_tool",
-		"read_process",
-	)
-	historicalTurnID := turnIDForProcessToolCallTest(
-		t,
-		ctx,
-		fixture,
-		historicalToolCallID,
-	)
-	historicalContinuationID := modelOutputContextForTurnTest(
-		t,
-		ctx,
-		fixture,
-		historicalTurnID,
-		"kernel_context_events_historical_continuation",
-		fixture.Now.Add(30*time.Second),
-	)
-	createModelOutputEventForTurnTest(
-		t,
-		ctx,
-		fixture,
-		historicalTurnID,
-		historicalContinuationID,
-		"kernel_context_events_historical_end",
-		string(modelenvelope.StopReasonEndTurn),
-		"",
-		fixture.Now.Add(31*time.Second),
-	)
+	historicalToolCallID := createToolCallForProcessTest(t, ctx, fixture, "kernel_context_events_historical_tool",
+		"read_process")
+	historicalTurnID := turnIDForProcessToolCallTest(t, ctx, fixture, historicalToolCallID)
+	historicalContinuationID := modelOutputContextForTurnTest(t, ctx, fixture, historicalTurnID,
+		"kernel_context_events_historical_continuation", fixture.Now.Add(30*time.Second))
+	createModelOutputEventForTurnTest(t, ctx, fixture, historicalTurnID, historicalContinuationID,
+		"kernel_context_events_historical_end", string(modelenvelope.StopReasonEndTurn), "",
+		fixture.Now.Add(31*time.Second))
 
 	input, _, _, err := fixture.Store.Execution().CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
 		ProjectID:      testProjectID,
@@ -316,20 +187,10 @@ func TestKernelContextEventsIncludesCanonicalTranscriptEvents(t *testing.T) {
 		ContentBlocks:  json.RawMessage(`[{"type":"text","text":"visible"}]`),
 		IdempotencyKey: "kernel-context-visible-input",
 	})
-	if err != nil {
-		t.Fatalf("create visible agent input: %v", err)
-	}
-	admitted, found := admitNextAgentInputAndOpenTurnForTest(
-		t,
-		ctx,
-		fixture.Store,
-		testProjectID,
-		fixture.AgentID,
-		fixture.Lock.ID,
-	)
-	if !found {
-		t.Fatal("expected admitted visible agent input")
-	}
+	require.NoError(t, err, "create visible agent input")
+	admitted, found := admitNextAgentInputAndOpenTurnForTest(t, ctx, fixture.Store, testProjectID, fixture.AgentID,
+		fixture.Lock.ID)
+	require.True(t, found, "expected admitted visible agent input")
 	prepared1, err := fixture.Store.Execution().
 		PrepareNormalModelCall(ctx, executionstore.PrepareNormalModelCallInput{
 			ProjectID:       testProjectID,
@@ -339,21 +200,11 @@ func TestKernelContextEventsIncludesCanonicalTranscriptEvents(t *testing.T) {
 		})
 	claim := prepared1.Claim
 
-	if err != nil {
-		t.Fatalf("claim visible model output context: %v", err)
-	}
-	providerModelSlug := modelProviderSlugForContext(
-		t,
-		ctx,
-		fixture.Store,
-		testProjectID,
-		fixture.AgentID,
-		claim.Context.ID,
-	)
-	providerReplay := json.RawMessage(
-		`[{"type":"message","role":"assistant","content":"assistant visible"}]`,
-	)
-	if _, err := fixture.Store.Execution().RecordModelOutputAndCompleteContext(
+	require.NoError(t, err, "claim visible model output context")
+	providerModelSlug := modelProviderSlugForContext(t, ctx, fixture.Store, testProjectID, fixture.AgentID,
+		claim.Context.ID)
+	providerReplay := json.RawMessage(`[{"type":"message","role":"assistant","content":"assistant visible"}]`)
+	_, err = fixture.Store.Execution().RecordModelOutputAndCompleteContext(
 		ctx,
 		executionstore.RecordModelOutputAndCompleteContextInput{
 			ProjectID:          testProjectID,
@@ -376,20 +227,14 @@ func TestKernelContextEventsIncludesCanonicalTranscriptEvents(t *testing.T) {
 				},
 			},
 		},
-	); err != nil {
-		t.Fatalf("record visible model output: %v", err)
-	}
+	)
+	require.NoError(t, err, "record visible model output")
 
 	watermark, err := fixture.Store.Execution().MaxEventSequence(ctx, testProjectID, fixture.AgentID)
-	if err != nil {
-		t.Fatalf("max event sequence: %v", err)
-	}
-	contextEvents, err := fixture.Store.Execution().ListContextEvents(
-		ctx, testProjectID, fixture.AgentID, 0, watermark, 100,
-	)
-	if err != nil {
-		t.Fatalf("list context events: %v", err)
-	}
+	require.NoError(t, err, "max event sequence")
+	contextEvents, err := fixture.Store.Execution().ListContextEvents(ctx, testProjectID, fixture.AgentID, 0, watermark,
+		100)
+	require.NoError(t, err, "list context events")
 	var foundConfigChange, foundVisibleInput, foundHistoricalTool, foundVisibleOutput bool
 	for _, event := range contextEvents {
 		content := string(event.ContentParts)
@@ -417,23 +262,14 @@ func TestKernelContextEventsIncludesCanonicalTranscriptEvents(t *testing.T) {
 				event.APIVariant == modelprotocol.APIVariantDefault
 		}
 	}
-	if !foundConfigChange || !foundVisibleInput || !foundHistoricalTool || !foundVisibleOutput {
-		t.Fatalf(
-			"canonical context events missing required history: config=%v input=%v historical_tool=%v output_with_replay=%v events=%+v",
-			foundConfigChange,
-			foundVisibleInput,
-			foundHistoricalTool,
-			foundVisibleOutput,
-			contextEvents,
-		)
-	}
+	require.True(t, foundConfigChange, "canonical context events missing required history events=%+v", contextEvents)
+	require.True(t, foundVisibleInput, "canonical context events missing required history events=%+v", contextEvents)
+	require.True(t, foundHistoricalTool, "canonical context events missing required history events=%+v", contextEvents)
+	require.True(t, foundVisibleOutput, "canonical context events missing required history events=%+v", contextEvents)
 
-	compactionEvents, err := fixture.Store.Execution().ListCompactionSourceEvents(
-		ctx, testProjectID, fixture.AgentID, 0, 100,
-	)
-	if err != nil {
-		t.Fatalf("list compaction source events: %v", err)
-	}
+	compactionEvents, err := fixture.Store.Execution().ListCompactionSourceEvents(ctx, testProjectID, fixture.AgentID,
+		0, 100)
+	require.NoError(t, err, "list compaction source events")
 	for _, event := range compactionEvents {
 		if event.Sequence == 1 && strings.Contains(string(event.ContentParts), "Agent configuration changed") {
 			t.Fatalf("baseline config change should not be projected into compaction source: %+v", event)
@@ -444,21 +280,10 @@ func TestKernelContextEventsIncludesCanonicalTranscriptEvents(t *testing.T) {
 func TestCompactionSourceEventsIncludeToolCallAndResultSemantics(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	fixture, admitted, agent := newMultiInputContinuationSeedFixture(
-		t,
-		ctx,
-		"compaction_source_tool_semantics",
-	)
+	fixture, admitted, agent := newMultiInputContinuationSeedFixture(t, ctx, "compaction_source_tool_semantics")
 	now := fixture.Now.Add(time.Minute)
-	contextRecord := createContextForAdmittedTurnTest(
-		t,
-		ctx,
-		fixture,
-		admitted,
-		agent,
-		"compaction-source-tool-semantics",
-		now,
-	)
+	contextRecord := createContextForAdmittedTurnTest(t, ctx, fixture, admitted, agent,
+		"compaction-source-tool-semantics", now)
 	_, toolCalls := recordToolCallBatchForContextTest(
 		t,
 		ctx,
@@ -479,43 +304,25 @@ func TestCompactionSourceEventsIncludeToolCallAndResultSemantics(t *testing.T) {
 		},
 		now.Add(time.Millisecond),
 	)
-	if len(toolCalls) != 2 {
-		t.Fatalf("tool call batch = %+v, want two calls", toolCalls)
-	}
+	require.Len(t, toolCalls, 2, "tool call batch")
 	toolCallID := toolCalls[0].ID
 	siblingToolCall := toolCalls[1]
 	markToolCallReadyForTest(t, ctx, fixture, toolCallID, now.Add(2*time.Millisecond))
 	markToolCallReadyForTest(t, ctx, fixture, siblingToolCall.ID, now.Add(3*time.Millisecond))
 	openRows, err := fixture.Store.Execution().ListCompactionSourceEvents(ctx, testProjectID, fixture.AgentID, 0, 100)
-	if err != nil {
-		t.Fatalf("list open tool compaction source events: %v", err)
-	}
+	require.NoError(t, err, "list open tool compaction source events")
 	var openToolCallSequence int64
 	for _, row := range openRows {
 		if row.Kind == string(events.KindModelOutput) && strings.Contains(string(row.ContentParts), `"name": "run_command"`) {
 			openToolCallSequence = row.Sequence
 		}
 	}
-	if openToolCallSequence == 0 {
-		t.Fatalf("open tool call source missing from compaction events: %+v", openRows)
-	}
-	openGroups, err := fixture.Store.Execution().ListCompactionAtomicGroups(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		0,
-		openToolCallSequence,
-	)
-	if err != nil {
-		t.Fatalf("list open tool compaction atomic groups: %v", err)
-	}
-	requireCompactionAtomicGroup(
-		t,
-		openGroups,
-		"tool_call_result",
-		openToolCallSequence,
-		openToolCallSequence+1,
-	)
+	require.NotEqual(t, int64(0), openToolCallSequence, "open tool call source missing from compaction events: %+v",
+		openRows)
+	openGroups, err := fixture.Store.Execution().ListCompactionAtomicGroups(ctx, testProjectID, fixture.AgentID, 0,
+		openToolCallSequence)
+	require.NoError(t, err, "list open tool compaction atomic groups")
+	requireCompactionAtomicGroup(t, openGroups, "tool_call_result", openToolCallSequence, openToolCallSequence+1)
 	if _, err := fixture.Store.Execution().CompleteToolCall(ctx, executionstore.CompleteToolCallInput{
 		ProjectID:          testProjectID,
 		AgentID:            fixture.AgentID,
@@ -527,40 +334,23 @@ func TestCompactionSourceEventsIncludeToolCallAndResultSemantics(t *testing.T) {
 		t.Fatalf("complete tool call: %v", err)
 	}
 	partialRows, err := fixture.Store.Execution().ListCompactionSourceEvents(ctx, testProjectID, fixture.AgentID, 0, 100)
-	if err != nil {
-		t.Fatalf("list partially completed tool compaction source events: %v", err)
-	}
-	partialGroups, err := fixture.Store.Execution().ListCompactionAtomicGroups(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		0,
-		partialRows[len(partialRows)-1].Sequence,
-	)
-	if err != nil {
-		t.Fatalf("list partially completed tool compaction atomic groups: %v", err)
-	}
-	requireCompactionAtomicGroup(
-		t,
-		partialGroups,
-		"tool_call_result",
-		openToolCallSequence,
-		partialRows[len(partialRows)-1].Sequence+1,
-	)
-	if _, err := fixture.Store.Execution().CompleteToolCall(ctx, executionstore.CompleteToolCallInput{
+	require.NoError(t, err, "list partially completed tool compaction source events")
+	partialGroups, err := fixture.Store.Execution().ListCompactionAtomicGroups(ctx, testProjectID, fixture.AgentID, 0,
+		partialRows[len(partialRows)-1].Sequence)
+	require.NoError(t, err, "list partially completed tool compaction atomic groups")
+	requireCompactionAtomicGroup(t, partialGroups, "tool_call_result", openToolCallSequence,
+		partialRows[len(partialRows)-1].Sequence+1)
+	_, err = fixture.Store.Execution().CompleteToolCall(ctx, executionstore.CompleteToolCallInput{
 		ProjectID:          testProjectID,
 		AgentID:            fixture.AgentID,
 		ID:                 siblingToolCall.ID,
 		Outcome:            executionstore.ToolResultOutcomeSucceeded,
 		RuntimeLockID:      fixture.Lock.ID,
 		ResultContentParts: json.RawMessage(`[{"type":"text","text":"sibling output visible to model"}]`),
-	}); err != nil {
-		t.Fatalf("complete sibling tool call: %v", err)
-	}
+	})
+	require.NoError(t, err, "complete sibling tool call")
 	rows, err := fixture.Store.Execution().ListCompactionSourceEvents(ctx, testProjectID, fixture.AgentID, 0, 100)
-	if err != nil {
-		t.Fatalf("list compaction source events: %v", err)
-	}
+	require.NoError(t, err, "list compaction source events")
 	var sawToolCall, sawToolResult bool
 	var toolCallSequence, toolResultSequence int64
 	for _, row := range rows {
@@ -582,31 +372,12 @@ func TestCompactionSourceEventsIncludeToolCallAndResultSemantics(t *testing.T) {
 			}
 		}
 	}
-	if !sawToolCall || !sawToolResult {
-		t.Fatalf(
-			"compaction source rows lost tool semantics saw_call=%v saw_result=%v rows=%+v",
-			sawToolCall,
-			sawToolResult,
-			rows,
-		)
-	}
-	groups, err := fixture.Store.Execution().ListCompactionAtomicGroups(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		0,
-		rows[len(rows)-1].Sequence,
-	)
-	if err != nil {
-		t.Fatalf("list compaction atomic groups: %v", err)
-	}
-	requireCompactionAtomicGroup(
-		t,
-		groups,
-		"tool_call_result",
-		toolCallSequence,
-		toolResultSequence,
-	)
+	require.True(t, sawToolCall, "compaction source rows lost tool semantics saw_call rows=%+v", rows)
+	require.True(t, sawToolResult, "compaction source rows lost tool semantics saw_call rows=%+v", rows)
+	groups, err := fixture.Store.Execution().ListCompactionAtomicGroups(ctx, testProjectID, fixture.AgentID, 0,
+		rows[len(rows)-1].Sequence)
+	require.NoError(t, err, "list compaction atomic groups")
+	requireCompactionAtomicGroup(t, groups, "tool_call_result", toolCallSequence, toolResultSequence)
 }
 
 func requireCompactionAtomicGroup(
@@ -623,36 +394,16 @@ func requireCompactionAtomicGroup(
 			return
 		}
 	}
-	t.Fatalf(
-		"compaction atomic groups = %+v, want %s range %d..%d",
-		groups,
-		kind,
-		startSequence,
-		endSequence,
-	)
+	t.Fatalf("compaction atomic groups = %+v, want %s range %d..%d", groups, kind, startSequence, endSequence)
 }
 
 func TestCompactionAtomicGroupsKeepMultiInputTurnOpeningTogether(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	fixture, admitted, _ := newMultiInputContinuationSeedFixture(
-		t,
-		ctx,
-		"compaction_multi_input_opening_group",
-	)
-	if len(admitted.Events) != 2 {
-		t.Fatalf("opening events = %+v, want two", admitted.Events)
-	}
-	rows, err := fixture.Store.Execution().ListCompactionSourceEvents(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		0,
-		100,
-	)
-	if err != nil {
-		t.Fatalf("list compaction source events: %v", err)
-	}
+	fixture, admitted, _ := newMultiInputContinuationSeedFixture(t, ctx, "compaction_multi_input_opening_group")
+	require.Len(t, admitted.Events, 2, "opening events")
+	rows, err := fixture.Store.Execution().ListCompactionSourceEvents(ctx, testProjectID, fixture.AgentID, 0, 100)
+	require.NoError(t, err, "list compaction source events")
 	openingRows := make([]executionstore.CompactionSourceEventRecord, 0, 2)
 	for _, row := range rows {
 		if row.TurnID == admitted.Turn.ID && row.IsOpeningEvent {
@@ -664,16 +415,9 @@ func TestCompactionAtomicGroupsKeepMultiInputTurnOpeningTogether(t *testing.T) {
 		t.Fatalf("projected opening rows = %+v, admitted=%+v", openingRows, admitted.Events)
 	}
 
-	groups, err := fixture.Store.Execution().ListCompactionAtomicGroups(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		0,
-		admitted.Events[1].Sequence,
-	)
-	if err != nil {
-		t.Fatalf("list compaction atomic groups: %v", err)
-	}
+	groups, err := fixture.Store.Execution().ListCompactionAtomicGroups(ctx, testProjectID, fixture.AgentID, 0,
+		admitted.Events[1].Sequence)
+	require.NoError(t, err, "list compaction atomic groups")
 	for _, group := range groups {
 		if group.Kind != "turn_opening" {
 			continue

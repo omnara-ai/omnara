@@ -57,9 +57,8 @@ func TestMemoryFileMutationsWithSingleConnection(t *testing.T) {
 			t.Cleanup(limited.Close)
 			memories := newIntegrationStore(limited, WithMemoryFilesystem(files)).Memories()
 			scope := memorystore.Scope{OrgID: testOrgID, ProjectID: testProjectID, Principal: principal}
-			resource, err := memories.Create(
-				ctx, scope, strings.ReplaceAll(principal.Type, "_", "-"), "", agentconfig.MemoryStoreAccessReadWrite,
-			)
+			resource, err := memories.Create(ctx, scope, strings.ReplaceAll(principal.Type, "_", "-"), "",
+				agentconfig.MemoryStoreAccessReadWrite)
 			require.NoError(t, err)
 			input := memorystore.WriteInput{
 				Scope: scope, StoreID: resource.ID, Path: "notes.txt", Content: []byte("original"),
@@ -81,92 +80,59 @@ func TestMemoryStoreNameReuse(t *testing.T) {
 	seedMigratedDB(t, ctx, pool)
 	dir := testfs.TempDir(t)
 	files, err := memoryops.OpenFilesystem(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() { _ = files.Close() })
 	store := newIntegrationStore(pool, WithMemoryFilesystem(files))
 	admin := createSecretTestUser(t, ctx, store, "Memory Files Admin", "admin")
 	scope := memorystore.Scope{OrgID: testOrgID, ProjectID: testProjectID, Principal: userPrincipal(admin.ID)}
 	original, err := store.Memories().Create(ctx, scope, "reuse", "", agentconfig.MemoryStoreAccessReadWrite)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	oldInput := memorystore.WriteInput{
 		Scope: scope, StoreID: original.ID, Path: "old.md", Content: []byte("old content"),
 	}
-	if _, err := store.Memories().Write(ctx, oldInput); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Memories().Create(
-		ctx, scope, original.Name, "", agentconfig.MemoryStoreAccessReadWrite,
-	); !errors.Is(err, storeerr.ErrConflict) {
-		t.Fatalf("duplicate creation: %v", err)
-	}
+	_, err = store.Memories().Write(ctx, oldInput)
+	require.NoError(t, err)
+	_, err = store.Memories().Create(ctx, scope, original.Name, "", agentconfig.MemoryStoreAccessReadWrite)
+	require.ErrorIs(t, err, storeerr.ErrConflict, "duplicate creation")
 	_, body, err := store.Memories().Read(ctx, scope, original.ID, oldInput.Path)
-	if err != nil || !bytes.Equal(body, oldInput.Content) {
-		t.Fatalf("duplicate creation damaged content: %q %v", body, err)
-	}
-	if err := store.Memories().Delete(ctx, scope, original.ID); err != nil {
-		t.Fatal(err)
-	}
-	replacement, err := store.Memories().Create(
-		ctx, scope, original.Name, "", agentconfig.MemoryStoreAccessReadWrite,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if replacement.ID == original.ID {
-		t.Fatal("reused database identity")
-	}
-	oldPath := filepath.Join(
-		dir,
-		mustPublicID(t, publicid.KindOrganization, scope.OrgID),
-		mustPublicID(t, publicid.KindProject, scope.ProjectID),
-		mustPublicID(t, publicid.KindMemoryStore, original.ID), oldInput.Path,
-	)
-	if _, err := os.Stat(oldPath); err != nil {
-		t.Fatalf("deletion removed old files: %v", err)
-	}
-	if _, _, err := store.Memories().Read(ctx, scope, original.ID, oldInput.Path); !errors.Is(err, storeerr.ErrNotFound) {
-		t.Fatalf("deleted store stayed readable: %v", err)
-	}
+	require.NoError(t, err, "duplicate creation damaged content: %q", body)
+	require.True(t, bytes.Equal(body, oldInput.Content), "duplicate creation damaged content: %q", body)
+	require.NoError(t, store.Memories().Delete(ctx, scope, original.ID))
+	replacement, err := store.Memories().Create(ctx, scope, original.Name, "", agentconfig.MemoryStoreAccessReadWrite)
+	require.NoError(t, err)
+	require.NotEqual(t, original.ID, replacement.ID, "reused database identity")
+	oldPath := filepath.Join(dir, mustPublicID(t, publicid.KindOrganization, scope.OrgID),
+		mustPublicID(t, publicid.KindProject, scope.ProjectID), mustPublicID(t, publicid.KindMemoryStore, original.ID),
+		oldInput.Path)
+	_, err = os.Stat(oldPath)
+	require.NoError(t, err, "deletion removed old files")
+	_, _, err = store.Memories().Read(ctx, scope, original.ID, oldInput.Path)
+	require.ErrorIs(t, err, storeerr.ErrNotFound, "deleted store stayed readable")
 	_, _, readErr := store.Memories().Read(ctx, scope, replacement.ID, oldInput.Path)
-	if !errors.Is(readErr, storeerr.ErrNotFound) {
-		t.Fatalf("replacement inherited old file: %v", readErr)
-	}
-	if _, err := store.Memories().Write(ctx, oldInput); !errors.Is(err, storeerr.ErrNotFound) {
-		t.Fatalf("deleted identity could write: %v", err)
-	}
+	require.ErrorIs(t, readErr, storeerr.ErrNotFound, "replacement inherited old file: %v", readErr)
+	_, err = store.Memories().Write(ctx, oldInput)
+	require.ErrorIs(t, err, storeerr.ErrNotFound, "deleted identity could write")
 	newInput := memorystore.WriteInput{
 		Scope: scope, StoreID: replacement.ID, Path: "new.md", Content: []byte("new content"),
 	}
-	if _, err := store.Memories().Write(ctx, newInput); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Memories().Delete(ctx, scope, original.ID); !errors.Is(err, storeerr.ErrNotFound) {
-		t.Fatalf("old deletion retry: %v", err)
-	}
+	_, err = store.Memories().Write(ctx, newInput)
+	require.NoError(t, err)
+	require.ErrorIs(t, store.Memories().Delete(ctx, scope, original.ID), storeerr.ErrNotFound, "old deletion retry")
 	_, body, err = store.Memories().Read(ctx, scope, replacement.ID, newInput.Path)
-	if err != nil || !bytes.Equal(body, newInput.Content) {
-		t.Fatalf("old deletion touched replacement: %q %v", body, err)
-	}
+	require.NoError(t, err, "old deletion touched replacement: %q", body)
+	require.True(t, bytes.Equal(body, newInput.Content), "old deletion touched replacement: %q", body)
 }
 func memoryFilesystemRef(t *testing.T, scope memorystore.Scope, record memorystore.Record) memoryops.StoreRef {
 	t.Helper()
 	ref, err := memoryops.NewStoreRef(scope.OrgID, scope.ProjectID, record.ID, record.Name)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return ref
 }
 
 func mustPublicID(t *testing.T, kind publicid.Kind, id uuid.UUID) string {
 	t.Helper()
 	value, err := publicid.Encode(kind, id)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return value
 }
 
@@ -180,9 +146,7 @@ func TestMemoryFilesystemContentsAndQuota(t *testing.T) {
 	var filesystems []*memoryops.Filesystem
 	for range 2 {
 		files, err := memoryops.OpenFilesystem(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		t.Cleanup(func() { _ = files.Close() })
 		stores = append(stores, newIntegrationStore(pool, WithMemoryFilesystem(files)))
 		filesystems = append(filesystems, files)
@@ -190,26 +154,18 @@ func TestMemoryFilesystemContentsAndQuota(t *testing.T) {
 	admin := createSecretTestUser(t, ctx, stores[0], "Memory Files Admin", "admin")
 	scope := memorystore.Scope{OrgID: testOrgID, ProjectID: testProjectID, Principal: userPrincipal(admin.ID)}
 	resource, err := stores[0].Memories().Create(ctx, scope, "files", "", agentconfig.MemoryStoreAccessReadWrite)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	base := filepath.Join(dir, mustPublicID(t, publicid.KindOrganization, scope.OrgID),
 		mustPublicID(t, publicid.KindProject, scope.ProjectID), mustPublicID(t, publicid.KindMemoryStore, resource.ID))
-	if err := os.MkdirAll(filepath.Join(base, "nested"), 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(filepath.Join(base, "nested"), 0700))
 	content := []byte{0, 255, 1}
-	if err := os.WriteFile(filepath.Join(base, "nested", ".existing.bin"), content, 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(base, "nested", ".existing.bin"), content, 0600))
 	digest, body, err := stores[1].Memories().Read(ctx, scope, resource.ID, "nested/.existing.bin")
 	if err != nil || !bytes.Equal(body, content) || digest != blobstore.ContentDigest(content) {
 		t.Fatalf("filesystem content without file registration: %+v %q %v", digest, body, err)
 	}
 	for link, target := range map[string]string{"file-link": "nested/.existing.bin", "directory-link": "nested"} {
-		if err := os.Symlink(target, filepath.Join(base, link)); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.Symlink(target, filepath.Join(base, link)))
 	}
 	for _, name := range []string{"nested", "nested/.existing.bin/child", "file-link", "directory-link/new"} {
 		if _, err := stores[1].Memories().Write(ctx, memorystore.WriteInput{
@@ -219,16 +175,12 @@ func TestMemoryFilesystemContentsAndQuota(t *testing.T) {
 		}
 	}
 	lock, err := filesystems[0].Lock(ctx, memoryFilesystemRef(t, scope, resource))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	readCtx, cancel := context.WithTimeout(ctx, time.Second)
 	_, _, readErr := stores[1].Memories().Read(readCtx, scope, resource.ID, "nested/.existing.bin")
 	cancel()
 	_ = lock.Close()
-	if readErr != nil {
-		t.Fatalf("read waited for writer lock: %v", readErr)
-	}
+	require.NoError(t, readErr, "read waited for writer lock")
 	setOrgResourceLimitOverrides(t, ctx, pool, map[string]int64{"max_memories_per_store": 2})
 	results := make(chan error, 2)
 	var wg sync.WaitGroup
@@ -250,28 +202,22 @@ func TestMemoryFilesystemContentsAndQuota(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if succeeded != 1 {
-		t.Fatalf("shared filesystem quota: %d successful creations, want 1", succeeded)
-	}
+	require.Equal(t, 1, succeeded, "shared filesystem quota")
 	setOrgResourceLimitOverrides(t, ctx, pool, map[string]int64{"max_memories_per_store": 0})
 	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := dbsqlc.New(tx).LockMemoryStoreShared(ctx, dbsqlc.LockMemoryStoreSharedParams{
+	_, err = dbsqlc.New(tx).LockMemoryStoreShared(ctx, dbsqlc.LockMemoryStoreSharedParams{
 		ProjectID: scope.ProjectID, ID: resource.ID,
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
+	require.NoError(t, err)
 	writeCtx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	if _, err := stores[1].Memories().Write(writeCtx, memorystore.WriteInput{
+	_, err = stores[1].Memories().Write(writeCtx, memorystore.WriteInput{
 		Scope: scope, StoreID: resource.ID, Path: "nested/.existing.bin",
 		Content: []byte("replacement"), ExpectedDigest: &digest,
-	}); err != nil {
-		t.Fatalf("replacement unnecessarily enforced creation quota: %v", err)
-	}
+	})
+	require.NoError(t, err, "replacement unnecessarily enforced creation quota")
 }
 
 func TestMemoryScopeDeletionRemovesDeletedStoreFiles(t *testing.T) {
@@ -284,32 +230,23 @@ func TestMemoryScopeDeletionRemovesDeletedStoreFiles(t *testing.T) {
 			seedMigratedDB(t, ctx, pool)
 			dir := testfs.TempDir(t)
 			files, err := memoryops.OpenFilesystem(dir)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer func() { _ = files.Close() }()
 			store := newIntegrationStore(pool, WithMemoryFilesystem(files))
 			owner := createSecretTestUser(t, ctx, store, "Memory Cleanup Owner", "owner")
 			scope := memorystore.Scope{OrgID: testOrgID, ProjectID: testProjectID, Principal: userPrincipal(owner.ID)}
-			resource, err := store.Memories().Create(
-				ctx, scope, "old-store", "", agentconfig.MemoryStoreAccessReadWrite,
-			)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := store.Memories().Write(ctx, memorystore.WriteInput{
+			resource, err := store.Memories().Create(ctx, scope, "old-store", "",
+				agentconfig.MemoryStoreAccessReadWrite)
+			require.NoError(t, err)
+			_, err = store.Memories().Write(ctx, memorystore.WriteInput{
 				Scope: scope, StoreID: resource.ID, Path: "note.md", Content: []byte("retained content"),
-			}); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := files.Stage(memoryFilesystemRef(t, scope, resource), []byte("unfinished upload")); err != nil {
-				t.Fatal(err)
-			}
-			if err := dbsqlc.New(pool).DeleteMemoryStore(ctx, dbsqlc.DeleteMemoryStoreParams{
+			})
+			require.NoError(t, err)
+			_, err = files.Stage(memoryFilesystemRef(t, scope, resource), []byte("unfinished upload"))
+			require.NoError(t, err)
+			require.NoError(t, dbsqlc.New(pool).DeleteMemoryStore(ctx, dbsqlc.DeleteMemoryStoreParams{
 				ProjectID: scope.ProjectID, ID: resource.ID,
-			}); err != nil {
-				t.Fatal(err)
-			}
+			}))
 			other, err := dbsqlc.New(pool).CreateProject(ctx, dbsqlc.CreateProjectParams{
 				OrgID: scope.OrgID, Name: "Other project",
 			})
@@ -317,9 +254,8 @@ func TestMemoryScopeDeletionRemovesDeletedStoreFiles(t *testing.T) {
 			for _, projectID := range []uuid.UUID{scope.ProjectID, other.ID} {
 				activeScope := scope
 				activeScope.ProjectID = projectID
-				_, err := store.Memories().Create(
-					ctx, activeScope, "active-store", "", agentconfig.MemoryStoreAccessReadWrite,
-				)
+				_, err := store.Memories().Create(ctx, activeScope, "active-store", "",
+					agentconfig.MemoryStoreAccessReadWrite)
 				require.NoError(t, err)
 			}
 			if organization {
@@ -327,9 +263,7 @@ func TestMemoryScopeDeletionRemovesDeletedStoreFiles(t *testing.T) {
 			} else {
 				_, err = store.Organizations().DeleteProject(ctx, scope.OrgID, scope.ProjectID, scope.Principal)
 			}
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			for _, projectID := range []uuid.UUID{scope.ProjectID, other.ID} {
 				_, err := store.Memories().Resolve(ctx, projectID, "active-store")
 				if organization || projectID == scope.ProjectID {
@@ -346,9 +280,8 @@ func TestMemoryScopeDeletionRemovesDeletedStoreFiles(t *testing.T) {
 			_, err = store.Memories().CleanupFiles(ctx)
 			require.NoError(t, err)
 			for _, area := range []string{removed, filepath.Join(".staging", removed), filepath.Join(".locks", removed)} {
-				if _, err := os.Stat(filepath.Join(dir, area)); !errors.Is(err, os.ErrNotExist) {
-					t.Fatalf("deleted scope retained %s: %v", area, err)
-				}
+				_, err := os.Stat(filepath.Join(dir, area))
+				require.ErrorIs(t, err, os.ErrNotExist, "deleted scope retained %s", area)
 			}
 		})
 	}
@@ -455,8 +388,7 @@ func TestMemoryPublishRechecksAgentAfterLockWait(t *testing.T) {
 			integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockAgentForMemoryWrite", 1)
 			if operation == "archive" {
 				_, err = tx.Exec(ctx,
-					`UPDATE agents SET state = 'archived', archived_at = statement_timestamp() WHERE id = $1`, agent.ID,
-				)
+					`UPDATE agents SET state = 'archived', archived_at = statement_timestamp() WHERE id = $1`, agent.ID)
 			} else {
 				_, err = tx.Exec(ctx, `UPDATE agents SET current_config_id = $1 WHERE id = $2`, detachedConfigID, agent.ID)
 			}
@@ -493,11 +425,9 @@ func TestMemoryCleanupFiles(t *testing.T) {
 		return record
 	}
 	requireAreas := func(exists bool, record memorystore.Record) {
-		path := filepath.Join(
-			mustPublicID(t, publicid.KindOrganization, scope.OrgID),
+		path := filepath.Join(mustPublicID(t, publicid.KindOrganization, scope.OrgID),
 			mustPublicID(t, publicid.KindProject, scope.ProjectID),
-			mustPublicID(t, publicid.KindMemoryStore, record.ID),
-		)
+			mustPublicID(t, publicid.KindMemoryStore, record.ID))
 		for _, area := range []string{"", ".staging", ".locks"} {
 			_, err := os.Stat(filepath.Join(dir, area, path))
 			require.Equal(t, exists, err == nil, "%s %s: %v", area, record.Name, err)
@@ -553,12 +483,9 @@ func TestMemoryCleanupFilesRetriesFailedRemoval(t *testing.T) {
 		})
 		require.NoError(t, err)
 		require.NoError(t, store.Memories().Delete(ctx, scope, record.ID))
-		folders[name] = filepath.Join(
-			dir,
-			mustPublicID(t, publicid.KindOrganization, scope.OrgID),
+		folders[name] = filepath.Join(dir, mustPublicID(t, publicid.KindOrganization, scope.OrgID),
 			mustPublicID(t, publicid.KindProject, scope.ProjectID),
-			mustPublicID(t, publicid.KindMemoryStore, record.ID),
-		)
+			mustPublicID(t, publicid.KindMemoryStore, record.ID))
 	}
 	require.NoError(t, os.Chmod(folders["blocked"], 0500))
 	t.Cleanup(func() { _ = os.Chmod(folders["blocked"], 0700) })
@@ -666,12 +593,8 @@ func TestMemoryCleanupFilesRefusesUnpreparedDirectory(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NoError(t, store.Memories().Delete(ctx, scope, record.ID))
-	folder := filepath.Join(
-		dir,
-		mustPublicID(t, publicid.KindOrganization, scope.OrgID),
-		mustPublicID(t, publicid.KindProject, scope.ProjectID),
-		mustPublicID(t, publicid.KindMemoryStore, record.ID),
-	)
+	folder := filepath.Join(dir, mustPublicID(t, publicid.KindOrganization, scope.OrgID),
+		mustPublicID(t, publicid.KindProject, scope.ProjectID), mustPublicID(t, publicid.KindMemoryStore, record.ID))
 
 	result, err = maintenance.Memories().CleanupFiles(ctx)
 	require.ErrorIs(t, err, os.ErrNotExist)

@@ -12,12 +12,11 @@ import {
 import { getAgentPanelQueryKey, getCurrentUserQueryKey } from '@omnara/sdk/tanstack'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { beforeEach, expect, it } from 'vitest'
 
 import { fakeApi, type FakeRoute, jsonResponse } from '@/test/fake-api'
 import { currentUser, currentUserOrg, fakeId } from '@/test/fixtures'
-import { enableReactActEnvironment } from '@/test/react-act'
+import { setupTestRoot } from '@/test/react-act'
 import { waitForUI } from '@/test/secret-editor'
 
 import { AgentPanelSetup } from './AgentPanelSetup'
@@ -65,28 +64,14 @@ const grant: ProjectModelGrantListItem = {
   supports_tools: true,
 }
 const createPath = `/api/v1/orgs/${owner.id}/assistant-agents`
-let container: HTMLDivElement
-let root: Root
+const dom = setupTestRoot()
 let cache: QueryClient
-let restore: () => void
 let panel: AgentPanel
 let grants: ProjectModelGrantListItem[]
 
 beforeEach(() => {
   grants = [grant]
-  restore = enableReactActEnvironment()
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
   panel = { state: 'empty', revision: 0 }
-})
-afterEach(() => {
-  act(() => {
-    root.unmount()
-  })
-  container.remove()
-  cache.clear()
-  restore()
 })
 
 async function render(routes: FakeRoute[], settings = false) {
@@ -119,7 +104,7 @@ async function render(routes: FakeRoute[], settings = false) {
     return query.data == null ? null : <AgentPanelSetup panel={query.data} settings={settings} />
   }
   await act(async () => {
-    root.render(
+    dom.root.render(
       <OmnaraClientProvider client={client}>
         <QueryClientProvider client={cache}>
           <Harness />
@@ -140,7 +125,7 @@ async function click(element: Element | null | undefined) {
 }
 
 function button(label: string, last = false) {
-  const matches = [...container.querySelectorAll('button')].filter(
+  const matches = [...dom.container.querySelectorAll('button')].filter(
     (element) => element.textContent.trim() === label,
   )
   return last ? matches.at(-1) : matches[0]
@@ -186,7 +171,7 @@ it('starts on creation in the only owned organization with the oldest project an
   })
   await click(button('Create assistant', true))
   await waitForUI(() => {
-    expect(container.textContent).toContain('Selection changed')
+    expect(dom.container.textContent).toContain('Selection changed')
   })
   await click(button('Create assistant', true))
   await waitForUI(() => {
@@ -307,14 +292,14 @@ it('shares settings pending state and shows a failed disconnect before allowing 
     await Promise.resolve()
   })
   await waitForUI(() => {
-    expect(container.querySelector('[role="alert"]')?.textContent).toBe('Try again')
+    expect(dom.container.querySelector('[role="alert"]')?.textContent).toBe('Try again')
     expect(button('Disconnect')?.disabled).toBe(false)
   })
   await click(button('Disconnect'))
   await waitForUI(() => {
     expect(panel.selection).toBeUndefined()
     expect(button('Disconnect')).toBeUndefined()
-    expect(container.querySelector('[role="alert"]')).toBeNull()
+    expect(dom.container.querySelector('[role="alert"]')).toBeNull()
   })
   expect(api.requestsTo('PATCH', '/api/v1/me/agent-panel').map(({ body }) => body)).toEqual([
     { agent_id: null },

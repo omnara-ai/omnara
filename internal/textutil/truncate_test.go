@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestTruncateRunes(t *testing.T) {
@@ -28,18 +30,13 @@ func TestTruncateRunes(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got := TruncateRunes(tc.input, tc.limit)
-			if got != tc.want {
-				t.Fatalf("TruncateRunes(%q, %d) = %q, want %q", tc.input, tc.limit, got, tc.want)
-			}
-			if !utf8.ValidString(got) {
-				t.Fatalf("TruncateRunes(%q, %d) produced invalid UTF-8: %q", tc.input, tc.limit, got)
-			}
+			require.Equal(t, tc.want, got, "TruncateRunes(%q, %d)", tc.input, tc.limit)
+			require.True(t, utf8.ValidString(got), "TruncateRunes(%q, %d) produced invalid UTF-8: %q", tc.input, tc.limit, got)
 			if tc.limit > 0 && utf8.RuneCountInString(got) > tc.limit {
 				t.Fatalf("TruncateRunes(%q, %d) returned %d runes, exceeds limit", tc.input, tc.limit, utf8.RuneCountInString(got))
 			}
-			if !strings.HasPrefix(tc.input, got) {
-				t.Fatalf("TruncateRunes(%q, %d) = %q is not a prefix of the input", tc.input, tc.limit, got)
-			}
+			require.True(t, strings.HasPrefix(tc.input, got), "TruncateRunes(%q, %d) = %q is not a prefix of the input",
+				tc.input, tc.limit, got)
 		})
 	}
 }
@@ -61,9 +58,7 @@ func TestTruncateBytes(t *testing.T) {
 		{name: "whole emoji", input: "😀x", limit: 4, want: "😀"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := TruncateBytes(tc.input, tc.limit); got != tc.want {
-				t.Fatalf("TruncateBytes(%q, %d) = %q, want %q", tc.input, tc.limit, got, tc.want)
-			}
+			require.Equal(t, tc.want, TruncateBytes(tc.input, tc.limit), "TruncateBytes(%q, %d)", tc.input, tc.limit)
 		})
 	}
 }

@@ -60,68 +60,41 @@ describe('projectAgentChat input lifecycle', () => {
     },
   )
 
-  it('keeps an idle send in the conversation while the server backlog copy waits for admission', () => {
-    const result = projectAgentChat({
-      ...base,
-      localInputs: [{ id: 'key-1', text: 'Hello', placement: 'conversation' }],
-      backlogInputs: [backlogInput('input-1', 'Hello', 'key-1')],
-    })
+  it.each(['queued', 'steering'] as const)(
+    'keeps an idle send in the conversation while the server backlog copy waits for admission: %s',
+    (deliveryMode) => {
+      const result = projectAgentChat({
+        ...base,
+        localInputs: [{ id: 'key-1', text: 'Hello', placement: 'conversation' }],
+        backlogInputs: [
+          { ...backlogInput('input-1', 'Hello', 'key-1'), delivery_mode: deliveryMode },
+        ],
+      })
 
-    expect(result.messages.flatMap(messageText)).toEqual(['Hello'])
-    expect(result.backlogInputs).toEqual([])
-    expect(result.isWorking).toBe(false)
-  })
+      expect(result.messages.flatMap(messageText)).toEqual(['Hello'])
+      expect(result.backlogInputs).toEqual([])
+      expect(result.isWorking).toBe(false)
+    },
+  )
 
-  it('keeps an idle first steering input in the conversation', () => {
-    const steering = {
-      ...backlogInput('input-1', 'Hello', 'key-1'),
-      delivery_mode: 'steering' as const,
-    }
-    const result = projectAgentChat({
-      ...base,
-      localInputs: [{ id: 'key-1', text: 'Hello', placement: 'conversation' }],
-      backlogInputs: [steering],
-    })
+  it.each(['queued', 'steering'] as const)(
+    'moves a stale conversation placement into the backlog when another turn starts: %s',
+    (deliveryMode) => {
+      const input = { ...backlogInput('input-1', 'Hello', 'key-1'), delivery_mode: deliveryMode }
+      const result = projectAgentChat({
+        ...base,
+        events: [
+          userInputEvent({ agent_input_id: 'other-input', input_idempotency_key: 'other-key' }),
+        ],
+        localInputs: [{ id: 'key-1', text: 'Hello', placement: 'conversation' }],
+        backlogInputs: [input],
+      })
 
-    expect(result.messages.flatMap(messageText)).toEqual(['Hello'])
-    expect(result.backlogInputs).toEqual([])
-    expect(result.isWorking).toBe(false)
-  })
-
-  it('moves a stale conversation placement into the backlog when another turn starts', () => {
-    const queued = backlogInput('input-1', 'Hello', 'key-1')
-    const result = projectAgentChat({
-      ...base,
-      events: [
-        userInputEvent({ agent_input_id: 'other-input', input_idempotency_key: 'other-key' }),
-      ],
-      localInputs: [{ id: 'key-1', text: 'Hello', placement: 'conversation' }],
-      backlogInputs: [queued],
-    })
-
-    expect(result.messages.some((message) => message.id.startsWith('local:'))).toBe(false)
-    expect(result.backlogInputs).toEqual([queued])
-    expect(result.isWorking).toBe(true)
-  })
-
-  it('keeps a promoted conversation placement in the backlog while another turn runs', () => {
-    const steering = {
-      ...backlogInput('input-1', 'Hello', 'key-1'),
-      delivery_mode: 'steering' as const,
-    }
-    const result = projectAgentChat({
-      ...base,
-      events: [
-        userInputEvent({ agent_input_id: 'other-input', input_idempotency_key: 'other-key' }),
-      ],
-      localInputs: [{ id: 'key-1', text: 'Hello', placement: 'conversation' }],
-      backlogInputs: [steering],
-    })
-
-    expect(result.messages.some((message) => message.id.startsWith('local:'))).toBe(false)
-    expect(result.backlogInputs).toEqual([steering])
-    expect(result.isWorking).toBe(true)
-  })
+      expect(result.messages.some((message) => message.id.startsWith('local:'))).toBe(false)
+      expect(result.backlogInputs).toEqual([input])
+      expect(result.isWorking).toBe(true)
+    },
+  )
 
   it('moves a stale conversation placement behind an earlier backlog input', () => {
     const earlier = backlogInput('input-1', 'Earlier', 'key-1')
@@ -229,6 +202,8 @@ describe('projectAgentChat delta previews', () => {
       deltas: [previewDelta(1, 'Hello '), previewDelta(3, 'world')],
     })
     expect(messages).toEqual([])
+    const joinedMidCall = projectAgentChat({ ...emptyData, deltas: [previewDelta(5, 'world')] })
+    expect(joinedMidCall.messages).toEqual([])
   })
 
   it('withholds the preview when source events were dropped before framing', () => {

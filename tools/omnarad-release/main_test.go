@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 const testReleaseDownloads = "https://github.example/test-owner/test-repo/releases/download"
@@ -24,12 +26,7 @@ func TestResolveVersion(t *testing.T) {
 		want         string
 		wantErr      string
 	}{
-		{
-			name:    "tag",
-			event:   "push",
-			refName: "omnarad-v1.2.3",
-			want:    "1.2.3",
-		},
+		{name: "tag", event: "push", refName: "omnarad-v1.2.3", want: "1.2.3"},
 		{
 			name:         "manual",
 			event:        "workflow_dispatch",
@@ -37,24 +34,9 @@ func TestResolveVersion(t *testing.T) {
 			inputVersion: "1.2.3",
 			want:         "1.2.3",
 		},
-		{
-			name:    "wrong tag prefix",
-			event:   "push",
-			refName: "v1.2.3",
-			wantErr: "release tag",
-		},
-		{
-			name:    "noncanonical tag",
-			event:   "push",
-			refName: "omnarad-v01.2.3",
-			wantErr: "version",
-		},
-		{
-			name:    "overflowing tag",
-			event:   "push",
-			refName: "omnarad-v18446744073709551616.0.0",
-			wantErr: "version",
-		},
+		{name: "wrong tag prefix", event: "push", refName: "v1.2.3", wantErr: "release tag"},
+		{name: "noncanonical tag", event: "push", refName: "omnarad-v01.2.3", wantErr: "version"},
+		{name: "overflowing tag", event: "push", refName: "omnarad-v18446744073709551616.0.0", wantErr: "version"},
 		{
 			name:         "manual wrong branch",
 			event:        "workflow_dispatch",
@@ -62,11 +44,7 @@ func TestResolveVersion(t *testing.T) {
 			inputVersion: "1.2.3",
 			wantErr:      "must run from main",
 		},
-		{
-			name:    "unsupported event",
-			event:   "pull_request",
-			wantErr: "unsupported release event",
-		},
+		{name: "unsupported event", event: "pull_request", wantErr: "unsupported release event"},
 	}
 
 	for _, test := range tests {
@@ -75,17 +53,12 @@ func TestResolveVersion(t *testing.T) {
 
 			got, err := resolveVersion(test.event, test.refName, test.ref, test.inputVersion)
 			if test.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), test.wantErr) {
-					t.Fatalf("resolveVersion error = %v, want %q", err, test.wantErr)
-				}
+				require.Error(t, err, "resolveVersion error")
+				require.Contains(t, err.Error(), test.wantErr, "resolveVersion error")
 				return
 			}
-			if err != nil {
-				t.Fatalf("resolveVersion: %v", err)
-			}
-			if got != test.want {
-				t.Fatalf("resolveVersion = %q, want %q", got, test.want)
-			}
+			require.NoError(t, err, "resolveVersion")
+			require.Equal(t, test.want, got, "resolveVersion")
 		})
 	}
 }
@@ -129,17 +102,12 @@ func TestReleaseDownloadBaseURL(t *testing.T) {
 
 			got, err := releaseDownloadBaseURL()
 			if test.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), test.wantErr) {
-					t.Fatalf("release download base URL error = %v, want %q", err, test.wantErr)
-				}
+				require.Error(t, err, "release download base URL error")
+				require.Contains(t, err.Error(), test.wantErr, "release download base URL error")
 				return
 			}
-			if err != nil {
-				t.Fatalf("release download base URL: %v", err)
-			}
-			if got != test.want {
-				t.Fatalf("release download base URL = %q, want %q", got, test.want)
-			}
+			require.NoError(t, err, "release download base URL")
+			require.Equal(t, test.want, got, "release download base URL")
 		})
 	}
 }
@@ -149,39 +117,30 @@ func TestGenerateDeterministicChecksums(t *testing.T) {
 
 	const version = "1.2.3"
 	directory := newArtifactDirectory(t)
-	if err := generate(directory, version, testReleaseDownloads); err != nil {
-		t.Fatalf("generate checksums: %v", err)
-	}
+	require.NoError(t, generate(directory, version, testReleaseDownloads), "generate checksums")
 	first := readFile(t, filepath.Join(directory, checksumsFilename))
 
-	if err := generate(directory, version, testReleaseDownloads); err != nil {
-		t.Fatalf("regenerate checksums: %v", err)
-	}
-	if actual := readFile(t, filepath.Join(directory, checksumsFilename)); !bytes.Equal(actual, first) {
-		t.Fatal("checksum generation is not deterministic")
-	}
+	require.NoError(t, generate(directory, version, testReleaseDownloads), "regenerate checksums")
+	require.True(t, bytes.Equal(readFile(t, filepath.Join(directory, checksumsFilename)), first),
+		"checksum generation is not deterministic")
 
+	published := []string{"omnarad-darwin-amd64", "omnarad-darwin-arm64", "omnarad-linux-amd64", "omnarad-linux-arm64"}
 	var expected strings.Builder
-	for _, name := range artifactFilenames {
+	for _, name := range published {
 		hash := sha256.Sum256([]byte("artifact " + name))
 		expected.WriteString(hex.EncodeToString(hash[:]))
 		expected.WriteString("  ")
 		expected.WriteString(name)
 		expected.WriteByte('\n')
 	}
-	if string(first) != expected.String() {
-		t.Fatalf("SHA256SUMS = %q, want %q", first, expected.String())
-	}
-	for _, artifact := range artifactFilenames {
+	require.Equal(t, expected.String(), string(first), "SHA256SUMS = %q", first)
+	for _, artifact := range published {
 		hash := sha256.Sum256([]byte("artifact " + artifact))
-		want := []byte(
-			"version=1.2.3\n" +
-				"url=" + testReleaseDownloads + "/omnarad-v1.2.3/" + artifact + "\n" +
-				"sha256=" + hex.EncodeToString(hash[:]) + "\n",
-		)
-		if got := readFile(t, filepath.Join(directory, manifestFilename(artifact))); !bytes.Equal(got, want) {
-			t.Fatalf("%s = %q, want %q", manifestFilename(artifact), got, want)
-		}
+		want := "version=1.2.3\n" +
+			"url=" + testReleaseDownloads + "/omnarad-v1.2.3/" + artifact + "\n" +
+			"sha256=" + hex.EncodeToString(hash[:]) + "\n"
+		manifest := strings.TrimPrefix(artifact, "omnarad-") + ".txt"
+		require.Equal(t, want, string(readFile(t, filepath.Join(directory, manifest))), "%s", manifest)
 	}
 }
 
@@ -197,9 +156,7 @@ func TestGenerateRejectsInvalidArtifactSets(t *testing.T) {
 			name: "missing",
 			prepare: func(t *testing.T, directory string) {
 				t.Helper()
-				if err := os.Remove(filepath.Join(directory, artifactFilenames[0])); err != nil {
-					t.Fatalf("remove artifact: %v", err)
-				}
+				require.NoError(t, os.Remove(filepath.Join(directory, artifactFilenames[0])), "remove artifact")
 			},
 			want: "missing release artifact",
 		},
@@ -216,12 +173,8 @@ func TestGenerateRejectsInvalidArtifactSets(t *testing.T) {
 			prepare: func(t *testing.T, directory string) {
 				t.Helper()
 				path := filepath.Join(directory, artifactFilenames[0])
-				if err := os.Remove(path); err != nil {
-					t.Fatalf("remove artifact: %v", err)
-				}
-				if err := os.Symlink(filepath.Join(directory, artifactFilenames[1]), path); err != nil {
-					t.Fatalf("symlink artifact: %v", err)
-				}
+				require.NoError(t, os.Remove(path), "remove artifact")
+				require.NoError(t, os.Symlink(filepath.Join(directory, artifactFilenames[1]), path), "symlink artifact")
 			},
 			want: "must be a regular file",
 		},
@@ -230,12 +183,8 @@ func TestGenerateRejectsInvalidArtifactSets(t *testing.T) {
 			prepare: func(t *testing.T, directory string) {
 				t.Helper()
 				path := filepath.Join(directory, artifactFilenames[0])
-				if err := os.Remove(path); err != nil {
-					t.Fatalf("remove artifact: %v", err)
-				}
-				if err := os.Mkdir(path, 0o755); err != nil {
-					t.Fatalf("create artifact directory: %v", err)
-				}
+				require.NoError(t, os.Remove(path), "remove artifact")
+				require.NoError(t, os.Mkdir(path, 0o755), "create artifact directory")
 			},
 			want: "must be a regular file",
 		},
@@ -247,10 +196,9 @@ func TestGenerateRejectsInvalidArtifactSets(t *testing.T) {
 
 			directory := newArtifactDirectory(t)
 			test.prepare(t, directory)
-			if err := generate(directory, "1.2.3", testReleaseDownloads); err == nil ||
-				!strings.Contains(err.Error(), test.want) {
-				t.Fatalf("generate error = %v, want %q", err, test.want)
-			}
+			err := generate(directory, "1.2.3", testReleaseDownloads)
+			require.Error(t, err, "generate error")
+			require.Contains(t, err.Error(), test.want, "generate error")
 		})
 	}
 }
@@ -294,14 +242,11 @@ func TestVerifyRejectsMutatedBundle(t *testing.T) {
 			t.Parallel()
 
 			directory := newArtifactDirectory(t)
-			if err := generate(directory, "1.2.3", testReleaseDownloads); err != nil {
-				t.Fatalf("generate checksums: %v", err)
-			}
+			require.NoError(t, generate(directory, "1.2.3", testReleaseDownloads), "generate checksums")
 			test.mutate(t, directory)
-			if err := verify(directory, "1.2.3", testReleaseDownloads); err == nil ||
-				!strings.Contains(err.Error(), test.want) {
-				t.Fatalf("verify error = %v", err)
-			}
+			err := verify(directory, "1.2.3", testReleaseDownloads)
+			require.Error(t, err, "verify error")
+			require.Contains(t, err.Error(), test.want, "verify error")
 		})
 	}
 }
@@ -312,13 +257,10 @@ func TestVerifyRejectsSymlinkedChecksums(t *testing.T) {
 	directory := newArtifactDirectory(t)
 	target := filepath.Join(directory, artifactFilenames[0])
 	link := filepath.Join(directory, checksumsFilename)
-	if err := os.Symlink(target, link); err != nil {
-		t.Fatalf("symlink checksums: %v", err)
-	}
-	if err := verify(directory, "1.2.3", testReleaseDownloads); err == nil ||
-		!strings.Contains(err.Error(), "must be a regular file") {
-		t.Fatalf("verify error = %v", err)
-	}
+	require.NoError(t, os.Symlink(target, link), "symlink checksums")
+	err := verify(directory, "1.2.3", testReleaseDownloads)
+	require.Error(t, err, "verify error")
+	require.Contains(t, err.Error(), "must be a regular file", "verify error")
 }
 
 func TestRejectsSymlinkedReleaseDirectory(t *testing.T) {
@@ -326,13 +268,10 @@ func TestRejectsSymlinkedReleaseDirectory(t *testing.T) {
 
 	directory := newArtifactDirectory(t)
 	link := filepath.Join(t.TempDir(), "release")
-	if err := os.Symlink(directory, link); err != nil {
-		t.Fatalf("symlink release directory: %v", err)
-	}
-	if err := generate(link, "1.2.3", testReleaseDownloads); err == nil ||
-		!strings.Contains(err.Error(), "must be a real directory") {
-		t.Fatalf("generate error = %v", err)
-	}
+	require.NoError(t, os.Symlink(directory, link), "symlink release directory")
+	err := generate(link, "1.2.3", testReleaseDownloads)
+	require.Error(t, err, "generate error")
+	require.Contains(t, err.Error(), "must be a real directory", "generate error")
 }
 
 func TestCheckPromotion(t *testing.T) {
@@ -373,14 +312,11 @@ func TestCheckPromotion(t *testing.T) {
 
 			err := checkPromotion(test.releaseTags, test.version)
 			if test.wantErr == "" {
-				if err != nil {
-					t.Fatalf("check promotion: %v", err)
-				}
+				require.NoError(t, err, "check promotion")
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), test.wantErr) {
-				t.Fatalf("check promotion error = %v, want %q", err, test.wantErr)
-			}
+			require.Error(t, err, "check promotion error")
+			require.Contains(t, err.Error(), test.wantErr, "check promotion error")
 		})
 	}
 }
@@ -407,50 +343,32 @@ func TestPromote(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			const version = "1.2.3"
 			directory := newArtifactDirectory(t)
-			if err := generate(directory, version, testReleaseDownloads); err != nil {
-				t.Fatalf("generate release bundle: %v", err)
-			}
+			require.NoError(t, generate(directory, version, testReleaseDownloads), "generate release bundle")
 			published := t.TempDir()
 			if test.currentVersion != "" {
 				current := newArtifactDirectory(t)
-				if err := generate(current, test.currentVersion, testReleaseDownloads); err != nil {
-					t.Fatalf("generate current release bundle: %v", err)
-				}
+				require.NoError(t, generate(current, test.currentVersion, testReleaseDownloads), "generate current release bundle")
 				for _, artifact := range artifactFilenames {
 					name := manifestFilename(artifact)
 					writeFile(t, filepath.Join(published, name), readFile(t, filepath.Join(current, name)))
 				}
-				if err := os.Remove(filepath.Join(published, "linux-amd64.txt")); err != nil {
-					t.Fatalf("remove current manifest: %v", err)
-				}
+				require.NoError(t, os.Remove(filepath.Join(published, "linux-amd64.txt")), "remove current manifest")
 			}
 			logPath := installFakeGH(t, published, test.currentVersion != "")
 
-			err := promote(
-				directory,
-				version,
-				"omnarad-v"+version,
-				strings.Repeat("a", 40),
-				testReleaseDownloads,
-			)
-			if err != nil {
-				t.Fatalf("promote release: %v", err)
-			}
+			err := promote(directory, version, "omnarad-v"+version, strings.Repeat("a", 40), testReleaseDownloads)
+			require.NoError(t, err, "promote release")
 			logBody := string(readFile(t, logPath))
-			if !strings.Contains(logBody, test.wantCommand) {
-				t.Fatalf("gh command log = %q, want %q", logBody, test.wantCommand)
-			}
-			if strings.Contains(logBody, test.unwanted) {
-				t.Fatalf("gh command log = %q, do not want %q", logBody, test.unwanted)
-			}
+			require.Contains(t, logBody, test.wantCommand, "gh command log = %q, want %q", logBody,
+				test.wantCommand)
+			require.NotContains(t, logBody, test.unwanted, "gh command log = %q, do not want %q", logBody,
+				test.unwanted)
 			if test.currentVersion != "" && !strings.Contains(logBody, "--clobber") {
 				t.Fatalf("gh command log = %q, want --clobber", logBody)
 			}
 			tagMove := "api --method PATCH repos/{owner}/{repo}/git/refs/tags/omnarad-stable -f sha=" +
 				strings.Repeat("a", 40) + " -F force=true"
-			if !strings.Contains(logBody, tagMove) {
-				t.Fatalf("gh command log = %q, want %q", logBody, tagMove)
-			}
+			require.Contains(t, logBody, tagMove, "gh command log = %q, want %q", logBody, tagMove)
 			if strings.Index(logBody, tagMove) < strings.LastIndex(logBody, "release download omnarad-stable") {
 				t.Fatalf("stable tag moved before published manifests were verified: %q", logBody)
 			}
@@ -524,38 +442,28 @@ func newArtifactDirectory(t *testing.T) string {
 
 func writeFile(t *testing.T, path string, contents []byte) {
 	t.Helper()
-	if err := os.WriteFile(path, contents, 0o644); err != nil {
-		t.Fatalf("write %s: %v", path, err)
-	}
+	require.NoError(t, os.WriteFile(path, contents, 0o644), "write %s", path)
 }
 
 func writeExecutable(t *testing.T, path string, contents string) {
 	t.Helper()
-	if err := os.WriteFile(path, []byte(contents), 0o700); err != nil {
-		t.Fatalf("write executable %s: %v", path, err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte(contents), 0o700), "write executable %s", path)
 }
 
 func appendFile(t *testing.T, path string, contents []byte) {
 	t.Helper()
 	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatalf("open %s: %v", path, err)
-	}
+	require.NoError(t, err, "open %s", path)
 	if _, err := file.Write(contents); err != nil {
 		_ = file.Close()
 		t.Fatalf("append %s: %v", path, err)
 	}
-	if err := file.Close(); err != nil {
-		t.Fatalf("close %s: %v", path, err)
-	}
+	require.NoError(t, file.Close(), "close %s", path)
 }
 
 func readFile(t *testing.T, path string) []byte {
 	t.Helper()
 	contents, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
-	}
+	require.NoError(t, err, "read %s", path)
 	return contents
 }

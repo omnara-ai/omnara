@@ -15,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/observability/metrics"
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
 )
@@ -34,9 +35,7 @@ func TestJitteredMaintenanceDelayStaysWithinTenPercent(t *testing.T) {
 			varied = true
 		}
 	}
-	if !varied {
-		t.Fatalf("1000 jitter samples were all %s", first)
-	}
+	require.True(t, varied, "1000 jitter samples were all %s", first)
 }
 
 func TestMaintenanceJobDoesNotOverlapItself(t *testing.T) {
@@ -91,52 +90,39 @@ func TestMaintenanceJobRecoversAndContinuesAfterPanic(t *testing.T) {
 }
 
 func TestMaintenanceJobRerunsWhileBehindThenWaitsItsInterval(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		start := time.Now()
-		var runs []time.Duration
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			runMaintenanceJob(ctx, time.Second, nil, maintenanceJob{
-				"test", time.Hour, time.Second, func(context.Context) maintenanceResult {
-					runs = append(runs, time.Since(start))
-					return maintenanceResult{more: len(runs) < 3}
-				},
+	for _, test := range []struct {
+		name      string
+		moreDelay time.Duration
+		want      []time.Duration
+	}{
+		{name: "paced", moreDelay: time.Second, want: []time.Duration{0, time.Second, 2 * time.Second}},
+		{name: "back to back", moreDelay: 0, want: []time.Duration{0, 0, 0}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				start := time.Now()
+				var runs []time.Duration
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					runMaintenanceJob(ctx, time.Second, nil, maintenanceJob{
+						"test", time.Hour, test.moreDelay, func(context.Context) maintenanceResult {
+							runs = append(runs, time.Since(start))
+							return maintenanceResult{more: len(runs) < 3}
+						},
+					})
+				}()
+				time.Sleep(67 * time.Minute) //nolint:omnaralint // Advance synctest's virtual clock.
+				cancel()
+				<-done
+				require.Len(t, runs, 4)
+				require.Equal(t, test.want, runs[:3])
+				require.GreaterOrEqual(t, runs[3]-runs[2], 54*time.Minute)
+				require.LessOrEqual(t, runs[3]-runs[2], 66*time.Minute)
 			})
-		}()
-		time.Sleep(67 * time.Minute) //nolint:omnaralint // Advance synctest's virtual clock.
-		cancel()
-		<-done
-		require.Len(t, runs, 4)
-		require.Equal(t, []time.Duration{0, time.Second, 2 * time.Second}, runs[:3])
-		require.GreaterOrEqual(t, runs[3]-runs[2], 54*time.Minute)
-		require.LessOrEqual(t, runs[3]-runs[2], 66*time.Minute)
-	})
-}
-
-func TestMaintenanceJobWithoutMoreDelayDrainsBackToBack(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		start := time.Now()
-		var runs []time.Duration
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			runMaintenanceJob(ctx, time.Second, nil, maintenanceJob{
-				"test", time.Hour, 0, func(context.Context) maintenanceResult {
-					runs = append(runs, time.Since(start))
-					return maintenanceResult{more: len(runs) < 3}
-				},
-			})
-		}()
-		time.Sleep(67 * time.Minute) //nolint:omnaralint // Advance synctest's virtual clock.
-		cancel()
-		<-done
-		require.Len(t, runs, 4)
-		require.Equal(t, []time.Duration{0, 0, 0}, runs[:3])
-		require.GreaterOrEqual(t, runs[3]-runs[2], 54*time.Minute)
-	})
+		})
+	}
 }
 
 func TestMaintenanceJobBacksOffAfterFailuresThenWaitsItsInterval(t *testing.T) {
@@ -287,15 +273,97 @@ func TestCompletedMaintenanceOutcome(t *testing.T) {
 				cancel()
 			}
 			outcome := completedMaintenanceOutcome(ctx, test.err)
-			if outcome.interrupted != test.wantInterrupted {
-				t.Fatalf("interrupted = %t, want %t", outcome.interrupted, test.wantInterrupted)
-			}
+			require.Equal(t, test.wantInterrupted, outcome.interrupted, "interrupted")
 			if test.wantErr == nil && outcome.err != nil {
 				t.Fatalf("err = %v, want nil", outcome.err)
 			}
 			if test.wantErr != nil && !errors.Is(outcome.err, test.wantErr) {
 				t.Fatalf("err = %v, want %v", outcome.err, test.wantErr)
 			}
+		})
+	}
+}
+
+func TestSamplingJobsReturnSampleFailureButNotShutdown(t *testing.T) {
+	log := slog.New(slog.DiscardHandler)
+	for name, run := range map[string]func(context.Context, error) maintenanceResult{
+		"agent_backlog": func(ctx context.Context, err error) maintenanceResult {
+			return recordAgentBacklog(log, func(context.Context) (executionstore.ReadyAgentBacklog, error) {
+				return executionstore.ReadyAgentBacklog{}, err
+			}, nil)(ctx)
+		},
+		"event_webhook_backlog": func(ctx context.Context, err error) maintenanceResult {
+			return recordEventWebhookBacklog(log, func(context.Context) (executionstore.EventWebhookBacklog, error) {
+				return executionstore.EventWebhookBacklog{}, err
+			}, nil)(ctx)
+		},
+		"discord_runtime_demand": func(ctx context.Context, err error) maintenanceResult {
+			return recordDiscordRuntimeDemand(log, func(context.Context) (int64, error) { return 0, err }, nil)(ctx)
+		},
+		"model_cost_backlog": func(ctx context.Context, err error) maintenanceResult {
+			return recordModelCostBacklog(log, func(context.Context, int32) (int64, error) { return 0, err }, nil)(ctx)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			failure := errors.New("store failed")
+			require.NoError(t, run(t.Context(), nil).err, "successful sample returned")
+			require.ErrorIs(t, run(t.Context(), failure).err, failure, "failed sample returned")
+			canceled, cancel := context.WithCancel(t.Context())
+			cancel()
+			require.NoError(t, run(canceled, context.Canceled).err, "shutdown returned")
+		})
+	}
+}
+
+func TestBacklogSamplersRecoverAndCancelSample(t *testing.T) {
+	log := slog.New(slog.DiscardHandler)
+	for _, tc := range []struct {
+		name   string
+		sample func(*testing.T, func(context.Context) int64) (int64, error)
+	}{
+		{"agent_backlog", func(t *testing.T, count func(context.Context) int64) (int64, error) {
+			backlog, err := sampleAgentBacklog(t.Context(), log,
+				func(ctx context.Context) (executionstore.ReadyAgentBacklog, error) {
+					return executionstore.ReadyAgentBacklog{Ready: count(ctx)}, nil
+				})
+			return backlog.Ready, err
+		}},
+		{"event_webhook_backlog", func(t *testing.T, count func(context.Context) int64) (int64, error) {
+			backlog, err := sampleEventWebhookBacklog(t.Context(), log,
+				func(ctx context.Context) (executionstore.EventWebhookBacklog, error) {
+					return executionstore.EventWebhookBacklog{Due: count(ctx)}, nil
+				})
+			return backlog.Due, err
+		}},
+		{"discord_runtime_demand", func(t *testing.T, count func(context.Context) int64) (int64, error) {
+			return sampleDiscordRuntimeDemand(t.Context(), log, func(ctx context.Context) (int64, error) {
+				return count(ctx), nil
+			})
+		}},
+		{"model_cost_backlog", func(t *testing.T, count func(context.Context) int64) (int64, error) {
+			return sampleModelCostBacklog(t.Context(), log, func(ctx context.Context, limit int32) (int64, error) {
+				require.Equal(t, int32(modelCostBacklogCeiling), limit, "limit")
+				return count(ctx), nil
+			})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sampleDone <-chan struct{}
+			_, err := tc.sample(t, func(ctx context.Context) int64 {
+				sampleDone = ctx.Done()
+				_, ok := ctx.Deadline()
+				require.True(t, ok, "sample requires a deadline")
+				panic("test failure")
+			})
+			require.ErrorContains(t, err, "test failure", "panic was not returned as a failed sample")
+			select {
+			case <-sampleDone:
+			default:
+				t.Fatal("sample context was not canceled after panic")
+			}
+			got, err := tc.sample(t, func(context.Context) int64 { return 3 })
+			require.NoError(t, err, "next sample failed after recovery")
+			require.Equal(t, int64(3), got, "next sample failed after recovery")
 		})
 	}
 }

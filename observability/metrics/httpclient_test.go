@@ -13,6 +13,7 @@ import (
 	"time"
 
 	log "github.com/omnara-ai/omnara/observability/wideevent"
+	"github.com/stretchr/testify/require"
 )
 
 func TestHTTPClientResultClassification(t *testing.T) {
@@ -72,9 +73,7 @@ func TestHTTPClientRecorderEmitsMetricsWithWildcardPath(t *testing.T) {
 		req, _ := http.NewRequestWithContext(context.Background(), method, "https://api.example.com"+path, nil)
 		advance = requestDuration
 		resp, err := client.Do(req)
-		if err != nil {
-			t.Fatalf("do %s %s: %v", method, path, err)
-		}
+		require.NoError(t, err, "do %s %s", method, path)
 		resp.Body.Close()
 	}
 
@@ -97,13 +96,10 @@ func TestHTTPClientRecorderEmitsMetricsWithWildcardPath(t *testing.T) {
 		`omnara_http_client_request_duration_seconds_bucket{code="500",error_kind="http_5xx",` +
 			`host="api.example.com",method="GET",path="/*",result="error",le="0.05"} 1`,
 	} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("metrics missing %q:\n%s", want, body)
-		}
+		requireSample(t, body, want)
 	}
-	if strings.Contains(body, "user_456") || strings.Contains(body, "id=123") {
-		t.Fatalf("raw path or query leaked into metrics:\n%s", body)
-	}
+	require.NotContains(t, body, "user_456", "raw path or query leaked into metrics")
+	require.NotContains(t, body, "id=123", "raw path or query leaked into metrics")
 }
 
 func TestHTTPClientRecorderRecordsTransportError(t *testing.T) {
@@ -118,16 +114,12 @@ func TestHTTPClientRecorderRecordsTransportError(t *testing.T) {
 	}, recorder)
 	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://api.example.com/v1/x", nil)
 	_, err := client.Do(req)
-	if err == nil {
-		t.Fatal("expected error")
-	}
+	require.Error(t, err, "expected error")
 
 	body := scrapeMetrics(t, set)
 	want := `omnara_http_client_requests_total{code="none",error_kind="transport",` +
 		`host="api.example.com",method="GET",path="/*",result="error"} 1`
-	if !strings.Contains(body, want) {
-		t.Fatalf("metrics missing %q:\n%s", want, body)
-	}
+	requireSample(t, body, want)
 }
 
 func TestHTTPClientRecorderScrubsTraceErrors(t *testing.T) {
@@ -152,14 +144,10 @@ func TestHTTPClientRecorderScrubsTraceErrors(t *testing.T) {
 	event.Done(context.Background())
 
 	var record map[string]any
-	if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &record); err != nil {
-		t.Fatalf("decode log record: %v\n%s", err, buf.String())
-	}
+	require.NoError(t, json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &record), "decode log record %s", buf.String())
 	got, _ := record["http.subrequests.0.error"].(string)
 	for _, forbidden := range []string{"tok_123", "hunter2", "${code}", "token=tok_123"} {
-		if strings.Contains(got, forbidden) {
-			t.Fatalf("http trace error leaked %q in %q", forbidden, got)
-		}
+		require.NotContains(t, got, forbidden, "http trace error leaked %q in %q", forbidden, got)
 	}
 }
 
@@ -171,24 +159,16 @@ func TestHTTPClientRecorderUsesEndpointLabelOption(t *testing.T) {
 			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 		}),
 	}, recorder, WithHTTPClientHostLabel("example"), WithHTTPClientPathLabel("/v1/messages/{messageID}"))
-	req, _ := http.NewRequestWithContext(
-		context.Background(),
-		http.MethodGet,
-		"https://msg-123.api.example.com/v1/messages/msg_123?include=body",
-		nil,
-	)
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet,
+		"https://msg-123.api.example.com/v1/messages/msg_123?include=body", nil)
 	resp, err := client.Do(req)
-	if err != nil {
-		t.Fatalf("do request: %v", err)
-	}
+	require.NoError(t, err, "do request")
 	resp.Body.Close()
 
 	body := scrapeMetrics(t, set)
 	want := `omnara_http_client_requests_total{code="200",error_kind="none",host="example",` +
 		`method="GET",path="/v1/messages/{messageID}",result="success"} 1`
-	if !strings.Contains(body, want) {
-		t.Fatalf("metrics missing %q:\n%s", want, body)
-	}
+	requireSample(t, body, want)
 	if strings.Contains(body, "msg_123") || strings.Contains(body, "msg-123") || strings.Contains(body, "include=body") {
 		t.Fatalf("raw endpoint leaked into metrics:\n%s", body)
 	}
@@ -216,9 +196,7 @@ func TestHTTPClientRecorderAttachesWideEventRequestData(t *testing.T) {
 	now = now.Add(47 * time.Millisecond)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.anthropic.com/v1/messages", nil)
 	resp, err := client.Do(req)
-	if err != nil {
-		t.Fatalf("do: %v", err)
-	}
+	require.NoError(t, err, "do")
 	resp.Body.Close()
 
 	now = now.Add(1050 * time.Millisecond)
@@ -232,17 +210,13 @@ func TestHTTPClientRecorderAttachesWideEventRequestData(t *testing.T) {
 	)
 	req, _ = http.NewRequestWithContext(ctx, http.MethodPost, "https://api.anthropic.com/v1/messages", nil)
 	resp, err = client.Do(req)
-	if err != nil {
-		t.Fatalf("do: %v", err)
-	}
+	require.NoError(t, err, "do")
 	resp.Body.Close()
 
 	event.Done(context.Background())
 
 	var record map[string]any
-	if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &record); err != nil {
-		t.Fatalf("decode log record: %v\n%s", err, buf.String())
-	}
+	require.NoError(t, json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &record), "decode log record %s", buf.String())
 	assertJSONNumber(t, record, "http.subrequests.count", 2)
 	assertJSONNumber(t, record, "http.subrequests.0.total_ms", 38)
 	assertJSONNumber(t, record, "http.subrequests.0.status_code", 529)
@@ -259,14 +233,17 @@ func TestHTTPClientRecorderAttachesWideEventRequestData(t *testing.T) {
 	assertJSONNumber(t, record, "http.subrequests.total_ms_sum", 4218)
 }
 
+func requireSample(t *testing.T, body, sample string) {
+	t.Helper()
+	require.Contains(t, strings.Split(body, "\n"), sample, "metrics missing sample %q:\n%s", sample, body)
+}
+
 func scrapeMetrics(t *testing.T, set *Set) string {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, ScrapePath, nil)
 	resp := httptest.NewRecorder()
 	set.Handler().ServeHTTP(resp, req)
-	if resp.Code != http.StatusOK {
-		t.Fatalf("scrape status=%d want=%d", resp.Code, http.StatusOK)
-	}
+	require.Equal(t, http.StatusOK, resp.Code, "scrape status")
 	return resp.Body.String()
 }
 
@@ -288,7 +265,5 @@ func TestObservedHTTPClientClosesIdleConnections(t *testing.T) {
 	base := &closeableTestTransport{}
 	client := NewObservedHTTPClient(&http.Client{Transport: base}, NewHTTPClientRecorder(New(), SubsystemHTTPClient))
 	client.CloseIdleConnections()
-	if !base.closed {
-		t.Fatal("observed transport did not forward CloseIdleConnections")
-	}
+	require.True(t, base.closed, "observed transport did not forward CloseIdleConnections")
 }

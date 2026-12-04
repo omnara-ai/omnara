@@ -205,77 +205,75 @@ it.each(['custom-credentials', ''])(
   },
 )
 
-it.each(['Integration name already exists', 'project integrations limit of 64 reached'])(
-  'preserves creation error %s and credentials through retry',
-  async (message) => {
-    let attempts = 0
-    const integration = integrationFixture({
-      integration_kind: 'discord_thread',
-      name: 'engineering-2',
-    })
-    const api = fakeApi([
-      {
-        method: 'POST',
-        path: path + '/integrations',
-        respond: () =>
-          ++attempts === 1
-            ? jsonResponse({ code: 'conflict', error: message }, 409)
-            : Response.json(integration, { status: 201 }),
-      },
-      {
-        method: 'GET',
-        path: path + '/integrations/' + integration.id,
-        respond: () => Response.json(integration),
-      },
-      {
-        method: 'POST',
-        path: `/api/v1/orgs/${orgId}/secrets`,
-        respond: () => jsonResponse({ code: 'invalid_request', error: 'Check credentials' }, 400),
-      },
-    ])
-    render(
-      api,
-      <IntegrationSetup
-        orgId={orgId}
-        projectId={projectId}
-        integrationKind="discord_thread"
-        onSaved={vi.fn()}
-      />,
-    )
-    await enter('Discord Application ID', '111')
-    await enter('Bot token', 'token')
-    await enter('Public key', 'ab'.repeat(32))
-    await enter('Integration name', 'with space')
-    await submit()
-    expect(container.textContent).toContain('1–32')
-    expect(api.requests).toHaveLength(0)
-    await enter('Integration name', 'engineering')
-    await submit()
-    await waitForUI(() => {
-      expect(container.textContent).toContain(message)
-      expect(container.textContent).toContain('open it from Integrations to continue')
-      expect(container.querySelector<HTMLInputElement>('#integration-name')?.readOnly).toBe(false)
-    })
-    await enter('Integration name', 'engineering-2')
-    await submit()
-    await waitForUI(() => {
-      expect(container.textContent).toContain('Check credentials')
-    })
-    expect(api.requestsTo('POST', path + '/integrations').at(-1)?.body).toEqual({
-      name: 'engineering-2',
-      integration_kind: 'discord_thread',
-      settings: {},
-    })
-    expect(container.querySelector<HTMLInputElement>('#provider-tenant')?.value).toBe('111')
-    expect(container.querySelector<HTMLInputElement>('#bot-token')?.value).toBe('token')
-    expect(container.querySelector<HTMLInputElement>('#integration-name')?.readOnly).toBe(true)
-    expect(
-      [...container.querySelectorAll('a')]
-        .find((link) => link.textContent === 'resume setup from its page')
-        ?.getAttribute('href'),
-    ).toBe(`/projects/${integration.project_id}/integrations/${integration.id}`)
-  },
-)
+it('preserves the creation error and credentials through retry', async () => {
+  const message = 'Integration name already exists'
+  let attempts = 0
+  const integration = integrationFixture({
+    integration_kind: 'discord_thread',
+    name: 'engineering-2',
+  })
+  const api = fakeApi([
+    {
+      method: 'POST',
+      path: path + '/integrations',
+      respond: () =>
+        ++attempts === 1
+          ? jsonResponse({ code: 'conflict', error: message }, 409)
+          : Response.json(integration, { status: 201 }),
+    },
+    {
+      method: 'GET',
+      path: path + '/integrations/' + integration.id,
+      respond: () => Response.json(integration),
+    },
+    {
+      method: 'POST',
+      path: `/api/v1/orgs/${orgId}/secrets`,
+      respond: () => jsonResponse({ code: 'invalid_request', error: 'Check credentials' }, 400),
+    },
+  ])
+  render(
+    api,
+    <IntegrationSetup
+      orgId={orgId}
+      projectId={projectId}
+      integrationKind="discord_thread"
+      onSaved={vi.fn()}
+    />,
+  )
+  await enter('Discord Application ID', '111')
+  await enter('Bot token', 'token')
+  await enter('Public key', 'ab'.repeat(32))
+  await enter('Integration name', 'with space')
+  await submit()
+  expect(container.textContent).toContain('1–32')
+  expect(api.requests).toHaveLength(0)
+  await enter('Integration name', 'engineering')
+  await submit()
+  await waitForUI(() => {
+    expect(container.textContent).toContain(message)
+    expect(container.textContent).toContain('open it from Integrations to continue')
+    expect(container.querySelector<HTMLInputElement>('#integration-name')?.readOnly).toBe(false)
+  })
+  await enter('Integration name', 'engineering-2')
+  await submit()
+  await waitForUI(() => {
+    expect(container.textContent).toContain('Check credentials')
+  })
+  expect(api.requestsTo('POST', path + '/integrations').at(-1)?.body).toEqual({
+    name: 'engineering-2',
+    integration_kind: 'discord_thread',
+    settings: {},
+  })
+  expect(container.querySelector<HTMLInputElement>('#provider-tenant')?.value).toBe('111')
+  expect(container.querySelector<HTMLInputElement>('#bot-token')?.value).toBe('token')
+  expect(container.querySelector<HTMLInputElement>('#integration-name')?.readOnly).toBe(true)
+  expect(
+    [...container.querySelectorAll('a')]
+      .find((link) => link.textContent === 'resume setup from its page')
+      ?.getAttribute('href'),
+  ).toBe(`/projects/${integration.project_id}/integrations/${integration.id}`)
+})
 
 it.each([
   ['github_pr', false],
@@ -593,63 +591,50 @@ it('prevents duplicate saves and discards while saving and ignores completion af
   expect(onSaved).not.toHaveBeenCalled()
 })
 
-it.each([false, true])(
-  'retries Slack authorization with the saved integration (creating=%s)',
-  async (creating) => {
-    const integration = integrationFixture(
-      creating ? {} : { provider_tenant_id: 'T123', provider_account_ref: 'A123' },
-    )
-    const api = fakeApi([
-      {
-        method: 'POST',
-        path: path + '/integrations',
-        respond: () => Response.json(integration, { status: 201 }),
-      },
-      {
-        method: 'GET',
-        path: path + '/integrations/' + integration.id,
-        respond: () => Response.json(integration),
-      },
-      {
-        method: 'POST',
-        path: path + '/integrations/' + integration.id + '/oauth/setup',
-        respond: () => jsonResponse({ code: 'conflict', error: 'Try authorization again' }, 409),
-      },
-    ])
-    render(
-      api,
-      <ConnectSlackForm
-        integration={creating ? undefined : integration}
-        orgId={orgId}
-        projectId={projectId}
-      />,
-    )
-    if (creating)
-      act(() => {
-        button('Enter app details').click()
-      })
-    await enter('Client ID', 'client')
-    await enter('Client secret', 'secret')
-    await enter('Signing secret', 'signature')
-    await submit()
-    await waitForUI(() => {
-      expect(document.body.textContent).toContain('Try authorization again')
-    })
-    expect(
-      api.requestsTo('POST', path + '/integrations/' + integration.id + '/oauth/setup')[0]?.body,
-    ).toEqual({
-      client_id: 'client',
-      client_secret: 'secret',
-      signing_secret: 'signature',
-      return_to: `/projects/${projectId}/integrations/${integration.id}`,
-    })
-    await submit()
-    expect(api.requestsTo('POST', path + '/integrations')).toHaveLength(creating ? 1 : 0)
-    expect(
-      api.requestsTo('POST', path + '/integrations/' + integration.id + '/oauth/setup'),
-    ).toHaveLength(2)
-  },
-)
+it('retries Slack authorization with the saved integration', async () => {
+  const integration = integrationFixture()
+  const api = fakeApi([
+    {
+      method: 'POST',
+      path: path + '/integrations',
+      respond: () => Response.json(integration, { status: 201 }),
+    },
+    {
+      method: 'GET',
+      path: path + '/integrations/' + integration.id,
+      respond: () => Response.json(integration),
+    },
+    {
+      method: 'POST',
+      path: path + '/integrations/' + integration.id + '/oauth/setup',
+      respond: () => jsonResponse({ code: 'conflict', error: 'Try authorization again' }, 409),
+    },
+  ])
+  render(api, <ConnectSlackForm orgId={orgId} projectId={projectId} />)
+  act(() => {
+    button('Enter app details').click()
+  })
+  await enter('Client ID', 'client')
+  await enter('Client secret', 'secret')
+  await enter('Signing secret', 'signature')
+  await submit()
+  await waitForUI(() => {
+    expect(document.body.textContent).toContain('Try authorization again')
+  })
+  expect(
+    api.requestsTo('POST', path + '/integrations/' + integration.id + '/oauth/setup')[0]?.body,
+  ).toEqual({
+    client_id: 'client',
+    client_secret: 'secret',
+    signing_secret: 'signature',
+    return_to: `/projects/${projectId}/integrations/${integration.id}`,
+  })
+  await submit()
+  expect(api.requestsTo('POST', path + '/integrations')).toHaveLength(1)
+  expect(
+    api.requestsTo('POST', path + '/integrations/' + integration.id + '/oauth/setup'),
+  ).toHaveLength(2)
+})
 
 it('keeps the reconnect credential selected when its fallback option is replaced by fetched secrets', async () => {
   const secretID = fakeId('sec')

@@ -20,6 +20,7 @@ import (
 )
 
 func TestAgentExecutorCustomToolTimeouts(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	sourceYAML := `instruction: Use the custom tools when needed.

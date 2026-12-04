@@ -6,11 +6,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/google/uuid"
@@ -26,9 +28,7 @@ func TestEventDoneLogsOnce(t *testing.T) {
 	event.Done(context.Background())
 
 	records := logRecords(t, &buf)
-	if len(records) != 1 {
-		t.Fatalf("records = %d, want 1", len(records))
-	}
+	require.Equal(t, 1, len(records), "records")
 	if records[0]["message"] != "test.event" {
 		t.Fatalf("message = %v", records[0]["message"])
 	}
@@ -87,32 +87,16 @@ func TestErrorDerivesLevelUnlessExplicitLevelSet(t *testing.T) {
 	})
 }
 
-func TestAttachAfterDoneIgnored(t *testing.T) {
-	var buf bytes.Buffer
-	ctx := WithLogger(context.Background(), testLogger(&buf))
-	event := NewEvent(ctx, "test.event", nil)
-	event.Done(context.Background())
-	event.Attach(Fields{"late": "ignored"})
-
-	record := oneRecord(t, &buf)
-	if _, ok := record["late"]; ok {
-		t.Fatalf("late attr was logged: %+v", record)
-	}
-}
-
 func TestContextHelpers(t *testing.T) {
 	var buf bytes.Buffer
 	ctx := WithLogger(context.Background(), testLogger(&buf))
 	if LoggerFromContext(ctx) == Default {
 		t.Fatal("LoggerFromContext returned default logger after WithLogger")
 	}
-	if LoggerFromContext(context.Background()) == nil {
-		t.Fatal("LoggerFromContext returned nil")
-	}
+	require.NotNil(t, LoggerFromContext(context.Background()), "LoggerFromContext returned nil")
 
-	if _, ok := FromContext(context.Background()); ok {
-		t.Fatal("FromContext returned an event for an empty context")
-	}
+	_, ok := FromContext(context.Background())
+	require.False(t, ok, "FromContext returned an event for an empty context")
 
 	event := NewEvent(ctx, "test.event")
 	ctx = WithEvent(ctx, event)
@@ -148,9 +132,7 @@ func TestParentEventFields(t *testing.T) {
 	parent.Done(context.Background())
 
 	records := logRecords(t, &buf)
-	if len(records) != 2 {
-		t.Fatalf("records = %d, want 2", len(records))
-	}
+	require.Equal(t, 2, len(records), "records")
 	childRecord := records[0]
 	if childRecord["parent.event.name"] != "parent.event" {
 		t.Fatalf("parent.event.name = %v", childRecord["parent.event.name"])
@@ -176,9 +158,8 @@ func TestFieldsSerializeStructuredValues(t *testing.T) {
 
 	record := oneRecord(t, &buf)
 	for _, key := range []string{"string", "bool", "int", "duration", "instant", "id", "nil"} {
-		if _, ok := record[key]; !ok {
-			t.Fatalf("key %q missing from record %+v", key, record)
-		}
+		_, ok := record[key]
+		require.True(t, ok, "key %q missing from record %+v", key, record)
 	}
 	if record["id"] != testID(9).String() {
 		t.Fatalf("id = %v, want %s", record["id"], testID(9).String())
@@ -202,32 +183,22 @@ func TestEventDedupsAttrsWithLatestValue(t *testing.T) {
 	raw := bytes.TrimSpace(buf.Bytes())
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	token, err := dec.Token()
-	if err != nil {
-		t.Fatalf("decode log object start: %v\n%s", err, string(raw))
-	}
+	require.NoError(t, err, "decode log object start %s", string(raw))
 	if delim, ok := token.(json.Delim); !ok || delim != '{' {
 		t.Fatalf("log record is not an object: %s", string(raw))
 	}
 	counts := make(map[string]int)
 	for dec.More() {
 		token, err := dec.Token()
-		if err != nil {
-			t.Fatalf("decode log key: %v\n%s", err, string(raw))
-		}
+		require.NoError(t, err, "decode log key %s", string(raw))
 		key, ok := token.(string)
-		if !ok {
-			t.Fatalf("log key token = %T %v, want string", token, token)
-		}
+		require.True(t, ok, "log key token = %T %v, want string", token, token)
 		var value json.RawMessage
-		if err := dec.Decode(&value); err != nil {
-			t.Fatalf("decode log value for %s: %v\n%s", key, err, string(raw))
-		}
+		require.NoError(t, dec.Decode(&value), "decode log value for %s %s", key, string(raw))
 		counts[key]++
 	}
 	for _, key := range []string{"duplicate", "event.duration"} {
-		if counts[key] != 1 {
-			t.Fatalf("%s count = %d, want 1 in %s", key, counts[key], string(raw))
-		}
+		require.Equal(t, 1, counts[key], "%s in %s", key, string(raw))
 	}
 
 	record := oneRecord(t, &buf)
@@ -242,12 +213,8 @@ func TestEventDedupsAttrsWithLatestValue(t *testing.T) {
 func TestResponseRecorder(t *testing.T) {
 	t.Run("defaults to ok", func(t *testing.T) {
 		rec := NewResponseRecorder(httptest.NewRecorder())
-		if rec.StatusCode() != http.StatusOK {
-			t.Fatalf("status = %d, want 200", rec.StatusCode())
-		}
-		if rec.BytesWritten() != 0 {
-			t.Fatalf("bytes = %d, want 0", rec.BytesWritten())
-		}
+		require.Equal(t, http.StatusOK, rec.StatusCode(), "status")
+		require.Equal(t, int64(0), rec.BytesWritten(), "bytes")
 	})
 
 	t.Run("tracks status and bytes", func(t *testing.T) {
@@ -256,24 +223,20 @@ func TestResponseRecorder(t *testing.T) {
 		rec.WriteHeader(http.StatusCreated)
 		n, err := rec.Write([]byte("hello"))
 		require.NoError(t, err)
-		if n != 5 || rec.BytesWritten() != 5 {
-			t.Fatalf("n=%d bytes=%d, want 5", n, rec.BytesWritten())
-		}
-		if rec.StatusCode() != http.StatusCreated || raw.Code != http.StatusCreated {
-			t.Fatalf("status recorder=%d raw=%d, want 201", rec.StatusCode(), raw.Code)
-		}
+		require.Equal(t, 5, n, "n")
+		require.Equal(t, int64(5), rec.BytesWritten(), "n")
+		require.Equal(t, http.StatusCreated, rec.StatusCode(), "status recorder")
+		require.Equal(t, http.StatusCreated, raw.Code, "status recorder")
 	})
 
 	t.Run("write captures implicit ok before late header", func(t *testing.T) {
 		raw := httptest.NewRecorder()
 		rec := NewResponseRecorder(raw)
-		if _, err := rec.Write([]byte("hello")); err != nil {
-			t.Fatal(err)
-		}
+		_, err := rec.Write([]byte("hello"))
+		require.NoError(t, err)
 		rec.WriteHeader(http.StatusInternalServerError)
-		if rec.StatusCode() != http.StatusOK || raw.Code != http.StatusOK {
-			t.Fatalf("status recorder=%d raw=%d, want 200", rec.StatusCode(), raw.Code)
-		}
+		require.Equal(t, http.StatusOK, rec.StatusCode(), "status recorder")
+		require.Equal(t, http.StatusOK, raw.Code, "status recorder")
 	})
 
 	t.Run("preserves flush for sse style handlers", func(t *testing.T) {
@@ -297,12 +260,9 @@ func TestResponseRecorder(t *testing.T) {
 
 		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/events", nil))
 
-		if rec.StatusCode() != http.StatusOK || rec.BytesWritten() != int64(len(": ok\n\n")) {
-			t.Fatalf("status=%d bytes=%d", rec.StatusCode(), rec.BytesWritten())
-		}
-		if !raw.Flushed {
-			t.Fatal("underlying response recorder was not flushed")
-		}
+		require.Equal(t, http.StatusOK, rec.StatusCode(), "status")
+		require.Equal(t, int64(len(": ok\n\n")), rec.BytesWritten(), "bytes written")
+		require.True(t, raw.Flushed, "underlying response recorder was not flushed")
 		if rec.Unwrap() != raw {
 			t.Fatal("Unwrap did not return underlying response writer")
 		}
@@ -328,13 +288,11 @@ func TestHTTPRequestTracksResponseOnDone(t *testing.T) {
 			req.Header.Set("User-Agent", "request-test")
 			ctx, rec, event := HTTPRequest(ctx, httptest.NewRecorder(), req)
 
-			if _, ok := FromContext(ctx); !ok {
-				t.Fatal("request event missing from returned context")
-			}
+			_, ok := FromContext(ctx)
+			require.True(t, ok, "request event missing from returned context")
 			rec.WriteHeader(tt.status)
-			if _, err := rec.Write([]byte("hello")); err != nil {
-				t.Fatal(err)
-			}
+			_, err := rec.Write([]byte("hello"))
+			require.NoError(t, err)
 			event.Done(context.Background())
 
 			record := oneRecord(t, &buf)
@@ -344,9 +302,8 @@ func TestHTTPRequestTracksResponseOnDone(t *testing.T) {
 			if record["http.method"] != http.MethodPost || record["http.path"] != "/api/v1/agents" {
 				t.Fatalf("missing request fields: %+v", record)
 			}
-			if _, ok := record["http.query"]; ok {
-				t.Fatalf("query string should not be logged: %+v", record)
-			}
+			_, ok = record["http.query"]
+			require.False(t, ok, "query string should not be logged: %+v", record)
 			if record["http.user_agent"] != "request-test" {
 				t.Fatalf("http.user_agent = %v", record["http.user_agent"])
 			}
@@ -360,6 +317,44 @@ func TestHTTPRequestTracksResponseOnDone(t *testing.T) {
 				t.Fatalf("http.response_bytes = %v, want 5", record["http.response_bytes"])
 			}
 		})
+	}
+}
+
+func TestHTTPRequestRecordsRequestBody(t *testing.T) {
+	var buf bytes.Buffer
+	ctx := WithLogger(context.Background(), testLogger(&buf))
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/agents", bytes.NewReader([]byte("hello")))
+	_, _, event := HTTPRequest(ctx, httptest.NewRecorder(), request)
+	if _, err := io.ReadAll(request.Body); err != nil {
+		t.Fatal(err)
+	}
+	event.Done(context.Background())
+
+	record := oneRecord(t, &buf)
+	if record["http.request_bytes"] != float64(5) {
+		t.Fatalf("http.request_bytes = %v, want 5", record["http.request_bytes"])
+	}
+	if _, ok := record["http.request_body_read_ms"].(float64); !ok {
+		t.Fatalf("http.request_body_read_ms = %v, want a number", record["http.request_body_read_ms"])
+	}
+}
+
+func TestHTTPRequestRecordsRequestBodyThatFailsBeforeAnyBytes(t *testing.T) {
+	var buf bytes.Buffer
+	ctx := WithLogger(context.Background(), testLogger(&buf))
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/agents", iotest.ErrReader(errors.New("client stalled")))
+	_, _, event := HTTPRequest(ctx, httptest.NewRecorder(), request)
+	if _, err := io.ReadAll(request.Body); err == nil {
+		t.Fatal("expected the body read to fail")
+	}
+	event.Done(context.Background())
+
+	record := oneRecord(t, &buf)
+	if record["http.request_bytes"] != float64(0) {
+		t.Fatalf("http.request_bytes = %v, want 0", record["http.request_bytes"])
+	}
+	if _, ok := record["http.request_body_read_ms"].(float64); !ok {
+		t.Fatalf("http.request_body_read_ms = %v, want a number", record["http.request_body_read_ms"])
 	}
 }
 
@@ -398,6 +393,7 @@ func TestBeforeDoneCallbackCannotDeadlock(t *testing.T) {
 		// These must not deadlock; they should noop because done=true.
 		event.Attach(Fields{"via.public": "ignored"})
 		event.Level(ErrorLevel)
+		event.Escalate(ErrorLevel)
 		event.Error(errors.New("late"))
 	})
 
@@ -416,15 +412,13 @@ func TestBeforeDoneCallbackCannotDeadlock(t *testing.T) {
 	if record["via.finalizer"] != "applied" {
 		t.Fatalf("finalizer Attach not applied: %+v", record)
 	}
-	if _, ok := record["via.public"]; ok {
-		t.Fatalf("late public Attach leaked into record: %+v", record)
-	}
+	_, ok := record["via.public"]
+	require.False(t, ok, "late public Attach leaked into record: %+v", record)
 	if record["level"] != "info" {
 		t.Fatalf("level = %v, want info (late Level call must noop): %+v", record["level"], record)
 	}
-	if _, ok := record["error.message"]; ok {
-		t.Fatalf("late Error call leaked into record: %+v", record)
-	}
+	_, ok = record["error.message"]
+	require.False(t, ok, "late Error call leaked into record: %+v", record)
 }
 
 func TestConcurrentEventUseLogsOnce(t *testing.T) {
@@ -457,9 +451,7 @@ func TestConcurrentEventUseLogsOnce(t *testing.T) {
 	event.Done(context.Background())
 
 	records := logRecords(t, &buf)
-	if len(records) != 1 {
-		t.Fatalf("records = %d, want 1", len(records))
-	}
+	require.Equal(t, 1, len(records), "records")
 }
 
 func testLogger(buf *bytes.Buffer) *slog.Logger {
@@ -469,9 +461,7 @@ func testLogger(buf *bytes.Buffer) *slog.Logger {
 func oneRecord(t *testing.T, buf *bytes.Buffer) map[string]any {
 	t.Helper()
 	records := logRecords(t, buf)
-	if len(records) != 1 {
-		t.Fatalf("records = %d, want 1: %s", len(records), buf.String())
-	}
+	require.Len(t, records, 1, "records %s", buf.String())
 	return records[0]
 }
 

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestTracingFlushesFlattenedRecordsAndAggregates(t *testing.T) {
@@ -44,9 +46,8 @@ func TestTracingFlushesFlattenedRecordsAndAggregates(t *testing.T) {
 
 	event.Done(context.Background())
 	record := oneRecord(t, &buf)
-	if _, ok := record["db.queries.1.request_canceled"]; ok {
-		t.Fatal("non-HTTP event must not emit request_canceled")
-	}
+	_, ok := record["db.queries.1.request_canceled"]
+	require.False(t, ok, "non-HTTP event must not emit request_canceled")
 
 	for key, want := range map[string]any{
 		"db.queries.count":                 2,
@@ -96,12 +97,10 @@ func TestTracingCapsFlattenedRecordsAndKeepsAggregates(t *testing.T) {
 	} {
 		assertDecodedField(t, record, key, want)
 	}
-	if _, ok := record["db.queries.24.name"]; !ok {
-		t.Fatalf("expected last emitted query field in %+v", record)
-	}
-	if _, ok := record["db.queries.25.name"]; ok {
-		t.Fatalf("query past emission cap was logged: %+v", record)
-	}
+	_, ok := record["db.queries.24.name"]
+	require.True(t, ok, "expected last emitted query field in %+v", record)
+	_, ok = record["db.queries.25.name"]
+	require.False(t, ok, "query past emission cap was logged: %+v", record)
 }
 
 func TestTracingNoopWithoutEvent(t *testing.T) {
@@ -130,18 +129,15 @@ func TestTracingNoFieldsWhenNoRecords(t *testing.T) {
 	event.Done(context.Background())
 	record := oneRecord(t, &buf)
 	for _, key := range []string{"db.queries.count", "http.subrequests.count"} {
-		if _, ok := record[key]; ok {
-			t.Fatalf("expected no %s field when no records attached; got %+v", key, record)
-		}
+		_, ok := record[key]
+		require.False(t, ok, "expected no %s field when no records attached; got %+v", key, record)
 	}
 }
 
 func assertDecodedField(t *testing.T, record map[string]any, key string, want any) {
 	t.Helper()
 	got, ok := record[key]
-	if !ok {
-		t.Fatalf("missing field %q in record: %+v", key, record)
-	}
+	require.True(t, ok, "missing field %q in record: %+v", key, record)
 	switch w := want.(type) {
 	case int:
 		if g, ok := got.(float64); !ok || int(g) != w {
@@ -188,9 +184,8 @@ func TestDBTracingPrioritizesFailuresWithinCap(t *testing.T) {
 				}
 				assertDecodedField(t, record, fmt.Sprintf("db.queries.%d.name", i), fmt.Sprintf("Query%d", query))
 			}
-			if _, ok := record["db.queries.25.name"]; ok {
-				t.Fatal("query cap exceeded")
-			}
+			_, ok := record["db.queries.25.name"]
+			require.False(t, ok, "query cap exceeded")
 		})
 	}
 }
@@ -211,12 +206,8 @@ func TestDBCancellationSource(t *testing.T) {
 		t.Run(tt.want, func(t *testing.T) {
 			ctx, cancel := context.WithCancelCause(t.Context())
 			cancel(tt.cause)
-			if got := DBCancellationSource(ctx); got != tt.want {
-				t.Fatalf("source = %q, want %q", got, tt.want)
-			}
-			if got := DBCancellationSource(context.WithoutCancel(ctx)); got != "unknown" {
-				t.Fatalf("detached source = %q", got)
-			}
+			require.Equal(t, tt.want, DBCancellationSource(ctx), "source")
+			require.Equal(t, "unknown", DBCancellationSource(context.WithoutCancel(ctx)), "detached source")
 		})
 	}
 }
@@ -227,62 +218,20 @@ func TestDBQueryName(t *testing.T) {
 		sql  string
 		want string
 	}{
-		{
-			name: "sqlc query",
-			sql:  "-- name: GetAgent :one\nSELECT id FROM agents",
-			want: "GetAgent",
-		},
-		{
-			name: "leading whitespace",
-			sql:  "\n\t-- name: InsertAgent :one\nINSERT INTO agents",
-			want: "InsertAgent",
-		},
-		{
-			name: "plain sql",
-			sql:  "SELECT 1",
-			want: "unknown",
-		},
-		{
-			name: "begin with options",
-			sql:  "begin isolation level serializable read write",
-			want: "begin",
-		},
-		{
-			name: "commit",
-			sql:  "COMMIT",
-			want: "commit",
-		},
-		{
-			name: "rollback to savepoint",
-			sql:  "rollback to savepoint sp_1",
-			want: "rollback",
-		},
-		{
-			name: "savepoint",
-			sql:  "savepoint sp_1",
-			want: "savepoint",
-		},
-		{
-			name: "release savepoint",
-			sql:  "release savepoint sp_1",
-			want: "release",
-		},
-		{
-			name: "set",
-			sql:  "SET LOCAL statement_timeout = '3s'",
-			want: "unknown",
-		},
-		{
-			name: "empty",
-			sql:  "",
-			want: "unknown",
-		},
+		{name: "sqlc query", sql: "-- name: GetAgent :one\nSELECT id FROM agents", want: "GetAgent"},
+		{name: "leading whitespace", sql: "\n\t-- name: InsertAgent :one\nINSERT INTO agents", want: "InsertAgent"},
+		{name: "plain sql", sql: "SELECT 1", want: "unknown"},
+		{name: "begin with options", sql: "begin isolation level serializable read write", want: "begin"},
+		{name: "commit", sql: "COMMIT", want: "commit"},
+		{name: "rollback to savepoint", sql: "rollback to savepoint sp_1", want: "rollback"},
+		{name: "savepoint", sql: "savepoint sp_1", want: "savepoint"},
+		{name: "release savepoint", sql: "release savepoint sp_1", want: "release"},
+		{name: "set", sql: "SET LOCAL statement_timeout = '3s'", want: "unknown"},
+		{name: "empty", sql: "", want: "unknown"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := DBQueryName(tt.sql); got != tt.want {
-				t.Fatalf("DBQueryName()=%q want=%q", got, tt.want)
-			}
+			require.Equal(t, tt.want, DBQueryName(tt.sql), "DBQueryName()")
 		})
 	}
 }
@@ -295,9 +244,8 @@ func TestTracingBuffersAtMostCapRecords(t *testing.T) {
 		AttachDBQuery(ctx, DBQueryTraceRecord{Name: fmt.Sprintf("Query%d", i), Rows: 1, Failed: i%100 == 99})
 		AttachHTTPRequest(ctx, HTTPRequestTraceRecord{Method: "GET", Path: fmt.Sprintf("/%d", i)})
 	}
-	if len(event.dbQueries) != maxTraceRecords || len(event.httpReqs) != maxTraceRecords {
-		t.Fatalf("kept db=%d http=%d, want %d", len(event.dbQueries), len(event.httpReqs), maxTraceRecords)
-	}
+	require.Len(t, event.dbQueries, maxTraceRecords, "kept db")
+	require.Len(t, event.httpReqs, maxTraceRecords, "kept db")
 
 	event.Done(ctx)
 

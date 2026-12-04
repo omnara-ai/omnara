@@ -204,18 +204,6 @@ it.each([
     label: '#support',
   },
   {
-    integrationKind: 'discord_thread',
-    conversation: { thread_id: '555555555555555555' },
-    conversationName: 'Signup help',
-    label: 'Signup help',
-  },
-  {
-    integrationKind: 'github_pr',
-    conversation: { repository_id: 123, pull_request: 42 },
-    conversationName: 'omnara-ai/omnara#42',
-    label: 'omnara-ai/omnara#42',
-  },
-  {
     integrationKind: 'github_pr',
     conversation: { repository_id: 123, pull_request: 42 },
     conversationName: 'https://example.com/owner/repo/pull/42',

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
 
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
@@ -29,9 +30,8 @@ func TestUsageRoutes(t *testing.T) {
 	store := integrationStoreForHandler(t, handler)
 	project := bootstrapPublicHTTPProject(t, handler, "usage-routes")
 
-	parentLaunch := createHTTPRuntimeAgent(
-		t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID, "usage-parent",
-	)
+	parentLaunch := createHTTPRuntimeAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID,
+		"usage-parent")
 	parent := parentLaunch.Agent
 	recordHTTPModelUsageForAgent(
 		t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID, parent,
@@ -42,17 +42,11 @@ func TestUsageRoutes(t *testing.T) {
 		"0.0125",
 	)
 	child := spawnHTTPSubagentForTest(t, ctx, store, parent, parentLaunch.AgentConfig.ID, "usage-child", "worker")
-	recordHTTPModelUsageForAgent(
-		t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID, child,
-		modelenvelope.Usage{InputTokens: 50, UncachedInputTokens: 50, OutputTokens: 10},
-		"",
-	)
+	recordHTTPModelUsageForAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID, child,
+		modelenvelope.Usage{InputTokens: 50, UncachedInputTokens: 50, OutputTokens: 10}, "")
 	grandchild := spawnHTTPSubagentForTest(t, ctx, store, child, parentLaunch.AgentConfig.ID, "usage-grandchild", "helper")
-	recordHTTPModelUsageForAgent(
-		t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID, grandchild,
-		modelenvelope.Usage{InputTokens: 7, UncachedInputTokens: 7, OutputTokens: 3},
-		"0.0005",
-	)
+	recordHTTPModelUsageForAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID, grandchild,
+		modelenvelope.Usage{InputTokens: 7, UncachedInputTokens: 7, OutputTokens: 3}, "0.0005")
 
 	parentOnly := expectedUsage{
 		modelCalls: 1, withCost: 1, cost: "0.0125",
@@ -68,9 +62,8 @@ func TestUsageRoutes(t *testing.T) {
 
 	get := func(path string) map[string]any {
 		t.Helper()
-		return requestJSONWithHeaders(
-			t, handler, http.MethodGet, path, "", "", http.StatusOK, authHeaders(project.AdminToken),
-		)
+		return requestJSONWithHeaders(t, handler, http.MethodGet, path, "", "", http.StatusOK,
+			authHeaders(project.AdminToken))
 	}
 	assertUsageReport(t, get(parentPath+"/usage"), parentOnly)
 	assertUsageReport(t, get(parentPath+"/usage?include_subagents=false"), parentOnly)
@@ -104,9 +97,7 @@ func TestUsageRoutes(t *testing.T) {
 		t.Fatalf("%s did not list profile %s", path, profileID)
 		return nil
 	}
-	if stats := profileStats(project.ProjectPath + "/agent-profiles"); stats != nil {
-		t.Fatalf("stats without include_stats = %+v, want none", stats)
-	}
+	require.Nil(t, profileStats(project.ProjectPath+"/agent-profiles"), "stats without include_stats")
 	for _, path := range []string{
 		project.ProjectPath + "/agent-profiles?include_stats=true",
 		"/api/v1/orgs/" + project.OrgID + "/agent-profiles?include_stats=true&stats_since=2000-01-01T00:00:00Z",
@@ -132,9 +123,7 @@ func TestUsageRoutes(t *testing.T) {
 		}
 		return usage
 	}
-	if usage := agentUsage(project.ProjectPath + "/agents?include_subagents=true"); len(usage) != 0 {
-		t.Fatalf("usage without include_usage = %+v, want none", usage)
-	}
+	require.Len(t, agentUsage(project.ProjectPath+"/agents?include_subagents=true"), 0, "usage without include_usage")
 	parentID := testPublicID(t, publicid.KindAgent, parent.ID)
 	childID := testPublicID(t, publicid.KindAgent, child.ID)
 	childTree := expectedUsage{
@@ -161,25 +150,21 @@ func TestUsageRoutes(t *testing.T) {
 		assertUsageReport(t, get(path+"?"+window), scope.want)
 		assertUsageReport(t, get(path+"?since=2100-01-01T00:00:00Z"), nothing)
 		assertUsageReport(t, get(path+"?until=2000-01-01T00:00:00Z"), nothing)
-		requestJSONWithHeaders(
-			t, handler, http.MethodGet, path+"?since=2100-01-01T00:00:00Z&until=2000-01-01T00:00:00Z", "", "",
-			http.StatusBadRequest, authHeaders(project.AdminToken),
-		)
+		requestJSONWithHeaders(t, handler, http.MethodGet,
+			path+"?since=2100-01-01T00:00:00Z&until=2000-01-01T00:00:00Z", "", "", http.StatusBadRequest,
+			authHeaders(project.AdminToken))
 	}
 
-	fresh := requestJSONWithHeaders(
-		t, handler, http.MethodPost, "/api/v1/orgs/"+project.OrgID+"/projects",
-		`{"name":"Usage Empty"}`, "idem-usage-empty-project", http.StatusCreated, authHeaders(project.AdminToken),
-	)
+	fresh := requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs/"+project.OrgID+"/projects",
+		`{"name":"Usage Empty"}`, "idem-usage-empty-project", http.StatusCreated, authHeaders(project.AdminToken))
 	emptyProjectID := testutil.RequireType[string](t, fresh["id"])
 	emptyPath := "/api/v1/orgs/" + project.OrgID + "/projects/" + emptyProjectID + "/usage"
 	assertUsageReport(t, get(emptyPath), nothing)
 
 	assertUsageReport(t, get(orgUsagePath+"?include_project_ids="+project.ProjectID), wholeTree)
 	assertUsageReport(t, get(orgUsagePath+"?include_project_ids="+emptyProjectID), nothing)
-	assertUsageReport(
-		t, get(orgUsagePath+"?include_project_ids="+project.ProjectID+"&include_project_ids="+emptyProjectID), wholeTree,
-	)
+	assertUsageReport(t,
+		get(orgUsagePath+"?include_project_ids="+project.ProjectID+"&include_project_ids="+emptyProjectID), wholeTree)
 	assertUsageReport(t, get(orgUsagePath+"?exclude_project_ids="+project.ProjectID), nothing)
 	assertUsageReport(t, get(orgUsagePath+"?exclude_project_ids="+emptyProjectID), wholeTree)
 	for _, query := range []string{
@@ -187,10 +172,8 @@ func TestUsageRoutes(t *testing.T) {
 		"include_project_ids=not-a-project",
 		"exclude_project_ids=not-a-project",
 	} {
-		requestJSONWithHeaders(
-			t, handler, http.MethodGet, orgUsagePath+"?"+query, "", "",
-			http.StatusBadRequest, authHeaders(project.AdminToken),
-		)
+		requestJSONWithHeaders(t, handler, http.MethodGet, orgUsagePath+"?"+query, "", "", http.StatusBadRequest,
+			authHeaders(project.AdminToken))
 	}
 
 	// Members see org usage only from the projects they can read.
@@ -199,27 +182,20 @@ func TestUsageRoutes(t *testing.T) {
 		user, err := storagetest.CreateVerifiedUser(ctx, pool, storagetest.CreateVerifiedUserInput{
 			Email: email, DisplayName: email,
 		})
-		if err != nil {
-			t.Fatalf("create %s: %v", email, err)
-		}
-		if _, err := store.Identity().AddOrgMembership(ctx, identitystore.AddOrgMembershipInput{
+		require.NoError(t, err, "create %s", email)
+		_, err = store.Identity().AddOrgMembership(ctx, identitystore.AddOrgMembershipInput{
 			OrgID: project.OrgUUID, UserID: user.ID, Role: "member",
-		}); err != nil {
-			t.Fatalf("add %s org membership: %v", email, err)
-		}
+		})
+		require.NoError(t, err, "add %s", email)
 		if projectID != uuid.Nil {
-			if _, err := store.Identity().AddProjectMembership(ctx, identitystore.AddProjectMembershipInput{
+			_, err := store.Identity().AddProjectMembership(ctx, identitystore.AddProjectMembershipInput{
 				OrgID: project.OrgUUID, ProjectID: projectID, UserID: user.ID, Role: "viewer",
-			}); err != nil {
-				t.Fatalf("add %s project membership: %v", email, err)
-			}
+			})
+			require.NoError(t, err, "add %s", email)
 		}
-		pat, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(
-			ctx, identitystore.CreatePersonalAccessTokenInput{UserID: user.ID, Name: email},
-		)
-		if err != nil {
-			t.Fatalf("create %s token: %v", email, err)
-		}
+		pat, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(ctx,
+			identitystore.CreatePersonalAccessTokenInput{UserID: user.ID, Name: email})
+		require.NoError(t, err, "create %s token", email)
 		return pat.Token
 	}
 	getAs := func(token, path string, status int) map[string]any {
@@ -236,18 +212,14 @@ func TestUsageRoutes(t *testing.T) {
 
 	missingProfilePath := project.ProjectPath + "/agent-profiles/" +
 		testPublicID(t, publicid.KindAgentProfile, httpTestID("usage-missing-profile")) + "/usage"
-	requestJSONWithHeaders(
-		t, handler, http.MethodGet, missingProfilePath, "", "", http.StatusNotFound,
-		authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodGet, missingProfilePath, "", "", http.StatusNotFound,
+		authHeaders(project.AdminToken))
 
 	// A deleted project's past usage still counts for org admins, who see the
 	// whole org, but no longer for members who could read it.
-	if _, err := store.Organizations().DeleteProject(
-		ctx, project.OrgUUID, project.ProjectUUID, httpUserPrincipal(project.AdminUserUUID),
-	); err != nil {
-		t.Fatalf("delete project: %v", err)
-	}
+	_, err := store.Organizations().DeleteProject(ctx, project.OrgUUID, project.ProjectUUID,
+		httpUserPrincipal(project.AdminUserUUID))
+	require.NoError(t, err, "delete project")
 	assertUsageReport(t, get(orgUsagePath), wholeTree)
 	assertUsageReport(t, get(orgUsagePath+"?exclude_project_ids="+emptyProjectID), wholeTree)
 	assertUsageReport(t, getAs(viewer, orgUsagePath, http.StatusOK), nothing)
@@ -265,14 +237,10 @@ func assertUsageReport(t *testing.T, report map[string]any, want expectedUsage) 
 	assertUsageTotals(t, "totals", totals, want)
 	byModel := testutil.RequireType[[]any](t, report["by_model"])
 	if want.modelCalls == 0 {
-		if len(byModel) != 0 {
-			t.Fatalf("by_model = %+v, want empty", byModel)
-		}
+		require.Len(t, byModel, 0, "by_model")
 		return
 	}
-	if len(byModel) != 1 {
-		t.Fatalf("by_model = %+v, want one model", byModel)
-	}
+	require.Len(t, byModel, 1, "by_model")
 	row := testutil.RequireType[map[string]any](t, byModel[0])
 	assertUsageTotals(t, "by_model[0]", row, want)
 	modelInfo := testutil.RequireType[map[string]any](t, row["model"])
@@ -281,20 +249,17 @@ func assertUsageReport(t *testing.T, report map[string]any, want expectedUsage) 
 		t.Fatalf("by_model[0].model = %+v", modelInfo)
 	}
 	configuredModelID := testutil.RequireType[string](t, modelInfo["configured_model_id"])
-	if _, err := publicid.Decode(publicid.KindConfiguredModel, configuredModelID); err != nil {
-		t.Fatalf("configured_model_id: %v", err)
-	}
+	_, err := publicid.Decode(publicid.KindConfiguredModel, configuredModelID)
+	require.NoError(t, err, "configured_model_id")
 	providerConfigID := testutil.RequireType[string](t, modelInfo["model_provider_config_id"])
-	if _, err := publicid.Decode(publicid.KindModelProviderConfig, providerConfigID); err != nil {
-		t.Fatalf("model_provider_config_id: %v", err)
-	}
+	_, err = publicid.Decode(publicid.KindModelProviderConfig, providerConfigID)
+	require.NoError(t, err, "model_provider_config_id")
 }
 
 func assertUsageTotals(t *testing.T, label string, row map[string]any, want expectedUsage) {
 	t.Helper()
-	if calls := testutil.RequireType[float64](t, row["model_calls"]); int(calls) != want.modelCalls {
-		t.Fatalf("%s.model_calls = %v, want %d", label, calls, want.modelCalls)
-	}
+	calls := testutil.RequireType[float64](t, row["model_calls"])
+	require.Equal(t, want.modelCalls, int(calls), "%s.model_calls = %v", label, calls)
 	tokens := testutil.RequireType[map[string]any](t, row["tokens"])
 	wantTokens := map[string]int{
 		"input_tokens_total":       want.input,
@@ -305,18 +270,15 @@ func assertUsageTotals(t *testing.T, label string, row map[string]any, want expe
 		"reasoning_output_tokens":  want.reasoning,
 	}
 	for field, wantValue := range wantTokens {
-		if got := testutil.RequireType[float64](t, tokens[field]); int(got) != wantValue {
-			t.Fatalf("%s.tokens.%s = %v, want %d", label, field, got, wantValue)
-		}
+		got := testutil.RequireType[float64](t, tokens[field])
+		require.Equal(t, wantValue, int(got), "%s.tokens.%s = %v", label, field, got)
 	}
 	cost := testutil.RequireType[map[string]any](t, row["cost"])
 	if cost["provider_reported_usd"] != want.cost {
 		t.Fatalf("%s.cost.provider_reported_usd = %v, want %s", label, cost["provider_reported_usd"], want.cost)
 	}
 	withCost := testutil.RequireType[float64](t, cost["model_calls_with_reported_cost"])
-	if int(withCost) != want.withCost {
-		t.Fatalf("%s.cost.model_calls_with_reported_cost = %v, want %d", label, withCost, want.withCost)
-	}
+	require.Equal(t, want.withCost, int(withCost), "%s.cost.model_calls_with_reported_cost = %v", label, withCost)
 }
 
 func recordHTTPModelUsageForAgent(
@@ -342,10 +304,8 @@ func recordHTTPModelUsageForAgent(
 			ProviderReportedCostUSD: cost,
 		},
 	)
-	if err != nil {
-		t.Fatalf("build usage provider response: %v", err)
-	}
-	if _, err := store.Execution().RecordModelOutputAndCompleteContext(
+	require.NoError(t, err, "build usage provider response")
+	_, err = store.Execution().RecordModelOutputAndCompleteContext(
 		ctx,
 		executionstore.RecordModelOutputAndCompleteContextInput{
 			ProjectID:          projectID,
@@ -354,9 +314,8 @@ func recordHTTPModelUsageForAgent(
 			ModelCallContextID: modelCall.Context.ID,
 			ProviderResponse:   providerResponse,
 		},
-	); err != nil {
-		t.Fatalf("record usage model output: %v", err)
-	}
+	)
+	require.NoError(t, err, "record usage model output")
 }
 
 func claimHTTPModelCallForAgent(
@@ -367,44 +326,31 @@ func claimHTTPModelCallForAgent(
 	agent executionstore.AgentRecord,
 ) (executionstore.AgentRuntimeLockRecord, executionstore.ModelCallClaim) {
 	t.Helper()
-	input, _, _, err := store.Execution().CreateAgentContentInput(
-		ctx,
-		executionstore.CreateAgentContentInputInput{
-			ProjectID:      projectID,
-			AgentID:        agent.ID,
-			Actor:          httpOmnaraActorParams(t, orgID, userID),
-			ContentBlocks:  json.RawMessage(`[{"type":"text","text":"tally me"}]`),
-			IdempotencyKey: "usage-msg-" + agent.ID.String(),
-		},
-	)
-	if err != nil {
-		t.Fatalf("create usage input: %v", err)
-	}
+	input, _, _, err := store.Execution().CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
+		ProjectID:      projectID,
+		AgentID:        agent.ID,
+		Actor:          httpOmnaraActorParams(t, orgID, userID),
+		ContentBlocks:  json.RawMessage(`[{"type":"text","text":"tally me"}]`),
+		IdempotencyKey: "usage-msg-" + agent.ID.String(),
+	})
+	require.NoError(t, err, "create usage input")
 	var claim executionstore.ClaimedAgentWork
 	for attempt := 0; ; attempt++ {
 		var found bool
 		claim, found, err = store.Execution().ClaimNextAgentWork(ctx, httpTestClaimInput())
-		if err != nil {
-			t.Fatalf("claim usage input: %v", err)
-		}
+		require.NoError(t, err, "claim usage input")
 		if found && claim.Kind == executionstore.AgentWorkModel && len(claim.Model.AdmittedInputTurn.Inputs) == 1 &&
 			claim.Model.AdmittedInputTurn.Inputs[0].ID == input.ID {
 			break
 		}
-		if !found || attempt >= 4 {
-			t.Fatalf("claim usage input found=%v kind=%v want input %s", found, claim.Kind, input.ID)
-		}
+		require.True(t, found, "claim usage input found kind=%v want input %s", claim.Kind, input.ID)
+		require.Less(t, attempt, 4, "claim usage input found kind=%v want input %s", claim.Kind, input.ID)
 	}
 	runtime := claim.RuntimeLock
 	admitted := claim.Model.AdmittedInputTurn
-	snapshot, err := store.Execution().CaptureAgentConfigForEventWatermark(
-		ctx, projectID, agent.ID, admitted.Events[0].Sequence,
-	)
-	if err != nil {
-		t.Fatalf("capture config snapshot: %v", err)
-	}
-	return runtime, claimNormalModelCallForHTTPTest(
-		t, ctx, store, projectID, agent.ID, runtime, []uuid.UUID{input.ID},
-		snapshot.AgentConfig.ID, admitted.Events[0].Sequence,
-	)
+	snapshot, err := store.Execution().CaptureAgentConfigForEventWatermark(ctx, projectID, agent.ID,
+		admitted.Events[0].Sequence)
+	require.NoError(t, err, "capture config snapshot")
+	return runtime, claimNormalModelCallForHTTPTest(t, ctx, store, projectID, agent.ID, runtime, []uuid.UUID{input.ID},
+		snapshot.AgentConfig.ID, admitted.Events[0].Sequence)
 }

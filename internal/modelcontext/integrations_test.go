@@ -82,12 +82,8 @@ interaction_handlers:
 	read := requireToolSpec(t, bundle.ToolSpecs, "int__engineering__read")
 	require.NoError(t, jsonschema.Validate(read.InputSchema, []byte(`{"cursor":"next","limit":25}`)))
 	require.NoError(t, jsonschema.Validate(read.InputSchema, []byte(`{}`)))
-	require.Equal(
-		t,
-		[]integrationDefinitionRequest{{ProjectID: testProjectID, IDs: []uuid.UUID{integrationID}}},
-		store.integrationDefinitionRequests,
-		"one project-scoped metadata read deduplicates tools and handler",
-	)
+	require.Equal(t, []integrationDefinitionRequest{{ProjectID: testProjectID, IDs: []uuid.UUID{integrationID}}},
+		store.integrationDefinitionRequests, "one project-scoped metadata read deduplicates tools and handler")
 	require.Equal(t, original, store.config.CompiledDefinition)
 	require.Equal(t, hash, store.config.EffectiveDefinitionHash)
 	var compiled agentconfig.Compiled
@@ -119,11 +115,8 @@ func TestBuildOmitsUnavailableIntegrationToolsWithoutChangingStoredConfig(t *tes
 			require.False(t, HasTool(bundle.ToolSpecs, toolcatalog.ToolNameListInteractionHandlers))
 			require.Equal(t, original, store.config.CompiledDefinition)
 			require.Equal(t, hash, store.config.EffectiveDefinitionHash)
-			require.Equal(
-				t,
-				[]uuid.UUID{integrationID},
-				store.integrationDefinitionRequests[len(store.integrationDefinitionRequests)-1].IDs,
-			)
+			require.Equal(t, []uuid.UUID{integrationID},
+				store.integrationDefinitionRequests[len(store.integrationDefinitionRequests)-1].IDs)
 		})
 	}
 }
@@ -160,11 +153,8 @@ func TestNewStoreUsesIndependentIntegrationMetadataProvider(t *testing.T) {
 	bundle := buildIntegrationContext(t, NewStore(execution, artifacts, integrations))
 	require.True(t, HasTool(bundle.ToolSpecs, "int__engineering__read"))
 	require.Empty(t, execution.integrationDefinitionRequests)
-	require.Equal(
-		t,
-		[]integrationDefinitionRequest{{ProjectID: testProjectID, IDs: []uuid.UUID{integrationID}}},
-		integrations.integrationDefinitionRequests,
-	)
+	require.Equal(t, []integrationDefinitionRequest{{ProjectID: testProjectID, IDs: []uuid.UUID{integrationID}}},
+		integrations.integrationDefinitionRequests)
 	integrations.integrationDefinitionsErr = errors.New("metadata unavailable")
 	_, err := (Builder{Store: NewStore(execution, artifacts, integrations)}).Build(t.Context(), BuildInput{
 		Now: time.Date(2026, 9, 19, 12, 0, 0, 0, time.UTC), ProjectID: testProjectID, AgentID: testAgentID,

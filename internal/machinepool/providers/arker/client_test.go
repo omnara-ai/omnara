@@ -2,15 +2,14 @@ package arker
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
+	"github.com/stretchr/testify/require"
 )
 
 func TestArkerRESTClientErrorsCarryRetryAfterWithoutTheResponseBody(t *testing.T) {
@@ -26,16 +25,11 @@ func TestArkerRESTClientErrorsCarryRetryAfterWithoutTheResponseBody(t *testing.T
 
 	_, err := client.Fork(context.Background(), forkRequest{}, "key")
 	var apiErr apiError
-	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("fork error = %v", err)
-	}
-	if strings.Contains(err.Error(), "secret detail") {
-		t.Fatalf("error exposes the response body: %v", err)
-	}
+	require.ErrorAs(t, err, &apiErr, "fork error")
+	require.Equal(t, http.StatusServiceUnavailable, apiErr.StatusCode, "fork error")
+	require.NotContains(t, err.Error(), "secret detail", "error exposes the response body: %v", err)
 	if delay, ok := providers.RetryAfter(err); !ok || delay != 7*time.Second {
 		t.Fatalf("retry after = %v, %v", delay, ok)
 	}
-	if authorization := <-authorizations; authorization != "Bearer ark_test" {
-		t.Fatalf("authorization = %q", authorization)
-	}
+	require.Equal(t, "Bearer ark_test", <-authorizations, "authorization")
 }

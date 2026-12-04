@@ -13,76 +13,54 @@ import (
 	"github.com/omnara-ai/omnara/internal/daemonprotocol"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/stretchr/testify/require"
 )
 
 func TestProviderProvisionCreatesResizesAndStartsManagedDaemon(t *testing.T) {
 	exitCode := 0
 	created := ownedVM(t, vmStateRunning, 1, 2048)
-	api := &fakeAPI{
-		createResult: created,
-		execResponse: execVMResponse{StatusCode: &exitCode},
-	}
+	api := &fakeAPI{createResult: created, execResponse: execVMResponse{StatusCode: &exitCode}}
 
-	result, err := newTestProvider(api).ProvisionMachine(
-		context.Background(),
-		testInstallationID(),
-		testMachineID(),
-		testProvisioning(t),
-		"machine-token",
-		map[string]string{"APP_ENV": "production"},
-		true,
-	)
-	if err != nil {
-		t.Fatalf("provision freestyle VM: %v", err)
-	}
-	if result.ProviderResourceID != created.ID {
-		t.Fatalf("provider resource id = %q, want %q", result.ProviderResourceID, created.ID)
-	}
+	result, err := newTestProvider(api).ProvisionMachine(context.Background(), testInstallationID(), testMachineID(),
+		testProvisioning(t), "machine-token", map[string]string{"APP_ENV": "production"}, true)
+	require.NoError(t, err, "provision freestyle VM")
+	require.Equal(t, created.ID, result.ProviderResourceID, "provider resource id")
 	name, err := machineName()
-	if err != nil {
-		t.Fatalf("machine allocation name: %v", err)
-	}
+	require.NoError(t, err, "machine allocation name")
 	request := api.createRequest
 	if request.SnapshotID != "ubuntu-24.04" || request.Slug != name || request.DisplayName != name ||
 		request.AutoDeleteSeconds != autoDeleteNever || !request.AutomaticRestart {
 		t.Fatalf("create request = %+v", request)
 	}
-	if len(request.Metadata) != 2 ||
-		request.Metadata[installationMarkerKey] != "inst_caaaaaaaaaaaaaaaaaaaaaaaae" ||
-		request.Metadata[machineMarkerKey] != "mch_eaaaaaaaaaaaaaaaaaaaaaaaai" {
-		t.Fatalf("create ownership metadata = %#v", request.Metadata)
-	}
-	if len(request.Firewall.Rules) != 1 || request.Firewall.Rules[0].Action != "allow" ||
-		!request.Firewall.Rules[0].Destination.Public {
-		t.Fatalf("create firewall = %+v", request.Firewall)
-	}
+	require.Len(t, request.Metadata, 2, "create ownership metadata")
+	require.Equal(t, "inst_caaaaaaaaaaaaaaaaaaaaaaaae", request.Metadata[installationMarkerKey],
+		"create ownership metadata")
+	require.Equal(t, "mch_eaaaaaaaaaaaaaaaaaaaaaaaai", request.Metadata[machineMarkerKey], "create ownership metadata")
+	require.Len(t, request.Firewall.Rules, 1, "create firewall = %+v", request.Firewall)
+	require.Equal(t, "allow", request.Firewall.Rules[0].Action, "create firewall = %+v", request.Firewall)
+	require.True(t, request.Firewall.Rules[0].Destination.Public, "create firewall = %+v", request.Firewall)
 	if request.IdleTimeoutSeconds != 0 || request.TLS != nil || result.SandboxURL != "" {
 		t.Fatalf("sleep must be disabled by default: request %+v, sandbox url %q", request, result.SandboxURL)
 	}
-	if api.resizeRequest.CPU != 2 || api.resizeRequest.MemoryMB != 4096 {
-		t.Fatalf("resize request = %+v", api.resizeRequest)
-	}
+	require.Equal(t, 2, api.resizeRequest.CPU, "resize request = %+v", api.resizeRequest)
+	require.Equal(t, 4096, api.resizeRequest.MemoryMB, "resize request = %+v", api.resizeRequest)
 	if api.execCalls != 1 || api.execResourceID != created.ID ||
 		api.execRequest.LinuxUser != "root" || api.execRequest.TimeoutMS != daemonInstallTimeoutMS {
 		t.Fatalf("exec request = resource %q request %+v", api.execResourceID, api.execRequest)
 	}
-	if api.execRequest.Command != daemonInstallScript {
-		t.Fatalf("managed daemon install command must not carry machine env: %q", api.execRequest.Command)
-	}
+	require.Equal(t, daemonInstallScript, api.execRequest.Command,
+		"managed daemon install command must not carry machine env")
 	for _, want := range []string{
 		"\nUser=root\n",
 		"\nKillMode=process\n",
 		"\nif cmp -s /etc/omnara/managed-daemon.sh.new /etc/omnara/managed-daemon.sh &&\n",
 		"\nsystemctl restart omnara-daemon.service\n",
 	} {
-		if !strings.Contains(daemonInstallScript, want) {
-			t.Fatalf("managed daemon install missing %q: %s", want, daemonInstallScript)
-		}
+		require.Contains(t, daemonInstallScript, want, "managed daemon install missing %q: %s", want,
+			daemonInstallScript)
 	}
 	rawStartScript, err := base64.StdEncoding.DecodeString(api.execRequest.Stdin)
-	if err != nil {
-		t.Fatalf("decode start script stdin: %v", err)
-	}
+	require.NoError(t, err, "decode start script stdin")
 	startScript := string(rawStartScript)
 	for _, want := range []string{
 		"APP_ENV=production",
@@ -90,9 +68,7 @@ func TestProviderProvisionCreatesResizesAndStartsManagedDaemon(t *testing.T) {
 		"OMNARA_MACHINE_TOKEN=machine-token",
 		providers.ManagedBootstrapScriptEnvVar + "=",
 	} {
-		if !strings.Contains(startScript, want) {
-			t.Fatalf("managed daemon start script missing %q: %s", want, startScript)
-		}
+		require.Contains(t, startScript, want, "managed daemon start script missing %q: %s", want, startScript)
 	}
 	if strings.Contains(startScript, daemonprotocol.SleepAfterEnvVar) ||
 		strings.Contains(startScript, bootstrapKeepAwakeScript) {
@@ -109,50 +85,30 @@ func TestProviderProvisionEnablesSleep(t *testing.T) {
 	provisioning := testProvisioning(t)
 	provisioning.ProviderOptions["sleep_after_ms"] = rawJSON(t, 60000)
 
-	result, err := newTestProvider(api).ProvisionMachine(
-		context.Background(),
-		testInstallationID(),
-		testMachineID(),
-		provisioning,
-		"machine-token",
-		nil,
-		true,
-	)
-	if err != nil {
-		t.Fatalf("provision sleeping freestyle VM: %v", err)
-	}
+	result, err := newTestProvider(api).ProvisionMachine(context.Background(), testInstallationID(), testMachineID(),
+		provisioning, "machine-token", nil, true)
+	require.NoError(t, err, "provision sleeping freestyle VM")
 	name, err := machineName()
-	if err != nil {
-		t.Fatalf("machine allocation name: %v", err)
-	}
-	if result.SandboxURL != "https://"+name+".style.dev/" {
-		t.Fatalf("sandbox url = %q", result.SandboxURL)
-	}
+	require.NoError(t, err, "machine allocation name")
+	require.Equal(t, "https://"+name+".style.dev/", result.SandboxURL, "sandbox url")
 	rawRequest, err := json.Marshal(api.createRequest)
-	if err != nil {
-		t.Fatalf("encode create request: %v", err)
-	}
+	require.NoError(t, err, "encode create request")
 	for _, want := range []string{
 		`"idleTimeoutSeconds":60`,
 		`"tls":{"rules":[{"action":"allow","domain":"` + name + `.style.dev","protocol":"http",` +
 			`"source":{"public":true},"destination":{"port":8377}}]}`,
 	} {
-		if !strings.Contains(string(rawRequest), want) {
-			t.Fatalf("create request missing %s: %s", want, rawRequest)
-		}
+		require.Contains(t, string(rawRequest), want, "create request missing %s: %s", want, rawRequest)
 	}
 	startScript, err := base64.StdEncoding.DecodeString(api.execRequest.Stdin)
-	if err != nil {
-		t.Fatalf("decode start script stdin: %v", err)
-	}
+	require.NoError(t, err, "decode start script stdin")
 	for _, want := range []string{
 		daemonprotocol.SleepAfterEnvVar + "=60000",
 		daemonprotocol.WakeListenAddrEnvVar + "=:8377",
 		" /bin/sh -c '" + bootstrapKeepAwakeScript,
 	} {
-		if !strings.Contains(string(startScript), want) {
-			t.Fatalf("managed daemon start script missing %q: %s", want, startScript)
-		}
+		require.Contains(t, string(startScript), want, "managed daemon start script missing %q: %s", want,
+			startScript)
 	}
 }
 
@@ -170,21 +126,12 @@ func TestProviderProvisionAdoptsOwnedVMAfterAmbiguousCreate(t *testing.T) {
 		return existing, true, nil
 	}
 
-	result, err := newTestProvider(api).ProvisionMachine(
-		context.Background(),
-		testInstallationID(),
-		testMachineID(),
-		testProvisioning(t),
-		"machine-token",
-		nil,
-		true,
-	)
-	if err != nil || result.ProviderResourceID != existing.ID {
-		t.Fatalf("adopt existing VM = %+v, error %v", result, err)
-	}
-	if len(api.getLookups) != 2 || api.execCalls != 1 {
-		t.Fatalf("adoption lookups = %#v, exec calls = %d", api.getLookups, api.execCalls)
-	}
+	result, err := newTestProvider(api).ProvisionMachine(context.Background(), testInstallationID(), testMachineID(),
+		testProvisioning(t), "machine-token", nil, true)
+	require.NoError(t, err, "adopt existing VM = %+v", result)
+	require.Equal(t, existing.ID, result.ProviderResourceID, "adopt existing VM = %+v", result)
+	require.Len(t, api.getLookups, 2, "adoption lookups")
+	require.Equal(t, 1, api.execCalls, "adoption lookups")
 }
 
 func TestProviderProvisionRejectsForeignVMBeforeMutation(t *testing.T) {
@@ -192,18 +139,10 @@ func TestProviderProvisionRejectsForeignVMBeforeMutation(t *testing.T) {
 	foreign.Metadata[machineMarkerKey] = "someone-else"
 	api := &fakeAPI{getFunc: func(string) (vm, bool, error) { return foreign, true, nil }}
 
-	result, err := newTestProvider(api).ProvisionMachine(
-		context.Background(),
-		testInstallationID(),
-		testMachineID(),
-		testProvisioning(t),
-		"machine-token",
-		nil,
-		true,
-	)
-	if err == nil || !strings.Contains(err.Error(), "expected ownership metadata") {
-		t.Fatalf("foreign VM error = %v", err)
-	}
+	result, err := newTestProvider(api).ProvisionMachine(context.Background(), testInstallationID(), testMachineID(),
+		testProvisioning(t), "machine-token", nil, true)
+	require.Error(t, err, "foreign VM error")
+	require.Contains(t, err.Error(), "expected ownership metadata", "foreign VM error")
 	if result.ProviderResourceID != "" || api.startCalls != 0 || api.execCalls != 0 {
 		t.Fatalf("foreign VM result = %+v starts = %d execs = %d", result, api.startCalls, api.execCalls)
 	}
@@ -213,18 +152,9 @@ func TestProviderProvisionRejectsOversizedSnapshotPermanently(t *testing.T) {
 	oversized := ownedVM(t, vmStateRunning, 4, 8192)
 	api := &fakeAPI{getFunc: func(string) (vm, bool, error) { return oversized, true, nil }}
 
-	result, err := newTestProvider(api).ProvisionMachine(
-		context.Background(),
-		testInstallationID(),
-		testMachineID(),
-		testProvisioning(t),
-		"machine-token",
-		nil,
-		true,
-	)
-	if !errors.Is(err, providers.ErrPermanent) {
-		t.Fatalf("oversized snapshot error = %v, want permanent error", err)
-	}
+	result, err := newTestProvider(api).ProvisionMachine(context.Background(), testInstallationID(), testMachineID(),
+		testProvisioning(t), "machine-token", nil, true)
+	require.ErrorIs(t, err, providers.ErrPermanent, "oversized snapshot error = %v, want permanent error", err)
 	if result.ProviderResourceID != oversized.ID || api.resizeRequest != (resizeVMRequest{}) || api.execCalls != 0 {
 		t.Fatalf("oversized result = %+v resize = %+v execs = %d", result, api.resizeRequest, api.execCalls)
 	}
@@ -238,20 +168,11 @@ func TestProviderProvisionStartsPausedVM(t *testing.T) {
 		execResponse: execVMResponse{StatusCode: &exitCode},
 	}
 
-	if _, err := newTestProvider(api).ProvisionMachine(
-		context.Background(),
-		testInstallationID(),
-		testMachineID(),
-		testProvisioning(t),
-		"machine-token",
-		nil,
-		true,
-	); err != nil {
-		t.Fatalf("provision paused VM: %v", err)
-	}
-	if api.startCalls != 1 || api.execCalls != 1 {
-		t.Fatalf("paused VM starts = %d execs = %d, want 1 and 1", api.startCalls, api.execCalls)
-	}
+	_, err := newTestProvider(api).ProvisionMachine(context.Background(), testInstallationID(), testMachineID(),
+		testProvisioning(t), "machine-token", nil, true)
+	require.NoError(t, err, "provision paused VM")
+	require.Equal(t, 1, api.startCalls, "paused VM starts")
+	require.Equal(t, 1, api.execCalls, "paused VM starts")
 }
 
 func TestProviderProvisionReportsFailedDaemonInstall(t *testing.T) {
@@ -270,21 +191,11 @@ func TestProviderProvisionReportsFailedDaemonInstall(t *testing.T) {
 				getFunc:      func(string) (vm, bool, error) { return running, true, nil },
 				execResponse: test.response,
 			}
-			result, err := newTestProvider(api).ProvisionMachine(
-				context.Background(),
-				testInstallationID(),
-				testMachineID(),
-				testProvisioning(t),
-				"machine-token",
-				nil,
-				true,
-			)
-			if err == nil || !strings.Contains(err.Error(), test.want) {
-				t.Fatalf("daemon install error = %v, want %q", err, test.want)
-			}
-			if result.ProviderResourceID != running.ID {
-				t.Fatalf("provider resource id = %q, want %q", result.ProviderResourceID, running.ID)
-			}
+			result, err := newTestProvider(api).ProvisionMachine(context.Background(), testInstallationID(),
+				testMachineID(), testProvisioning(t), "machine-token", nil, true)
+			require.Error(t, err, "daemon install error")
+			require.Contains(t, err.Error(), test.want, "daemon install error")
+			require.Equal(t, running.ID, result.ProviderResourceID, "provider resource id")
 		})
 	}
 }
@@ -293,26 +204,17 @@ func TestProviderWakeRequestsSandboxURL(t *testing.T) {
 	for _, test := range []struct {
 		status  int
 		wantErr bool
-	}{
-		{status: http.StatusNoContent},
-		{status: http.StatusBadGateway, wantErr: true},
-	} {
+	}{{status: http.StatusNoContent}, {status: http.StatusBadGateway, wantErr: true}} {
 		methods := make(chan string, 1)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			methods <- r.Method
 			w.WriteHeader(test.status)
 		}))
-		err := (&provider{wakeTransport: server.Client().Transport}).WakeMachine(
-			context.Background(),
-			providers.WakeMachineInput{SandboxURL: server.URL},
-		)
+		err := (&provider{wakeTransport: server.Client().Transport}).WakeMachine(context.Background(),
+			providers.WakeMachineInput{SandboxURL: server.URL})
 		server.Close()
-		if (err != nil) != test.wantErr {
-			t.Fatalf("wake with HTTP %d error = %v", test.status, err)
-		}
-		if method := <-methods; method != http.MethodGet {
-			t.Fatalf("wake method = %s, want GET", method)
-		}
+		require.Equal(t, test.wantErr, err != nil, "wake with HTTP %d error = %v", test.status, err)
+		require.Equal(t, http.MethodGet, <-methods, "wake method")
 	}
 }
 
@@ -320,13 +222,8 @@ func TestProviderDeleteChecksOwnership(t *testing.T) {
 	foreign := ownedVM(t, vmStateRunning, 2, 4096)
 	foreign.Metadata[installationMarkerKey] = "someone-else"
 	api := &fakeAPI{getFunc: func(string) (vm, bool, error) { return foreign, true, nil }}
-	err := newTestProvider(api).DeleteMachine(
-		context.Background(),
-		testInstallationID(),
-		testMachineID(),
-		testProvisioning(t),
-		foreign.ID,
-	)
+	err := newTestProvider(api).DeleteMachine(context.Background(), testInstallationID(), testMachineID(),
+		testProvisioning(t), foreign.ID)
 	if err == nil || !strings.Contains(err.Error(), "expected ownership metadata") || api.deleteCalls != 0 {
 		t.Fatalf("foreign delete error = %v, delete calls = %d", err, api.deleteCalls)
 	}
@@ -345,7 +242,6 @@ func TestProviderCheckConnectionListsOneVM(t *testing.T) {
 		context.Background(),
 		executionstore.MachineProvisioningConfig{},
 	)
-	if err == nil || !strings.Contains(err.Error(), "401") {
-		t.Fatalf("check connection error = %v, want HTTP 401", err)
-	}
+	require.Error(t, err, "check connection error")
+	require.Contains(t, err.Error(), "401", "check connection error")
 }

@@ -9,9 +9,13 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestAddReactionEncodesEmojiAndRetriesSafely(t *testing.T) {
@@ -40,18 +44,14 @@ func TestAddReactionEncodesEmojiAndRetriesSafely(t *testing.T) {
 				wantAttempts = 2
 				fallthrough
 			case http.StatusNoContent:
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 			case http.StatusForbidden:
 				requireAPIError(t, err, PermanentFailure)
 			case http.StatusTooManyRequests:
 				wantAttempts = 3
 				requireAPIError(t, err, RateLimited)
 			}
-			if attempts.Load() != wantAttempts {
-				t.Fatalf("reaction attempts = %d, want %d", attempts.Load(), wantAttempts)
-			}
+			require.Equal(t, wantAttempts, attempts.Load(), "reaction attempts")
 		})
 	}
 }
@@ -98,16 +98,13 @@ func TestEnsureThreadCreatesReusesAndReconciles(t *testing.T) {
 			if err != nil || thread.ID != "555" || thread.ParentID != "444" {
 				t.Fatalf("thread=%+v, err=%v", thread, err)
 			}
-			if _, err := client.EnsureThread(t.Context(), parentScope, "555", "Same thread"); err != nil {
-				t.Fatal(err)
-			}
+			_, err = client.EnsureThread(t.Context(), parentScope, "555", "Same thread")
+			require.NoError(t, err)
 			wantPosts := int32(1)
 			if mode == "existing" {
 				wantPosts = 0
 			}
-			if posts.Load() != wantPosts {
-				t.Fatal("created a second thread or retried uncertain create")
-			}
+			require.Equal(t, wantPosts, posts.Load(), "created a second thread or retried uncertain create")
 			thread, err = client.EnsureThread(t.Context(), scope(), "999", "Mention inside thread")
 			if err != nil || thread.ID != "555" || posts.Load() != wantPosts {
 				t.Fatal("nested mention did not reuse thread")
@@ -151,17 +148,14 @@ func TestMultipartUploadBoundedAndNonceProtected(t *testing.T) {
 	}))
 	_, err := client.CreateMessage(t.Context(), scope(), MessageArgs{Nonce: "send_1",
 		Files: []Upload{{Filename: "notes.txt", Content: []byte("file contents")}}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, files := range [][]Upload{
 		{{Filename: "../secret", Content: []byte("x")}},
 		{{Filename: "large", Content: make([]byte, MaxFileBytes+1)}},
-		make([]Upload, MaxFiles+1),
+		slices.Repeat([]Upload{{Filename: "notes.txt", Content: []byte("x")}}, MaxFiles+1),
 	} {
-		if _, err := client.CreateMessage(t.Context(), scope(), MessageArgs{Nonce: "send_1", Files: files}); err == nil {
-			t.Fatal("accepted invalid file upload")
-		}
+		_, err := client.CreateMessage(t.Context(), scope(), MessageArgs{Nonce: "send_1", Files: files})
+		require.Error(t, err, "accepted invalid file upload")
 	}
 }
 
@@ -182,9 +176,7 @@ func TestDownloadRefreshesScopedMetadataAndNeverSendsToken(t *testing.T) {
 		if r.URL.Host == strings.TrimPrefix(server.URL, "http://") {
 			return http.DefaultTransport.RoundTrip(r)
 		}
-		if r.URL.Host != "cdn.discordapp.com" {
-			t.Error("unexpected download origin")
-		}
+		assert.Equal(t, "cdn.discordapp.com", r.URL.Host, "unexpected download origin")
 		cdnCalls++
 		if r.Header.Get("Authorization") != "" || r.URL.Query().Get("hm") != "signed" {
 			t.Error("unsafe CDN request")
@@ -198,15 +190,11 @@ func TestDownloadRefreshesScopedMetadataAndNeverSendsToken(t *testing.T) {
 	}
 	_, err = client.DownloadAttachment(t.Context(), scope(), "666", "999")
 	requireAPIError(t, err, ScopeMismatch)
-	if cdnCalls != 1 {
-		t.Fatal("downloaded an attachment outside scoped message")
-	}
+	require.Equal(t, 1, cdnCalls, "downloaded an attachment outside scoped message")
 	for _, raw := range []string{"https://evil.example/attachments/555/777/a.txt",
 		"https://cdn.discordapp.com:444/attachments/555/777/a.txt", "https://cdn.discordapp.com/attachments/999/777/a.txt",
 		"https://user@cdn.discordapp.com/attachments/555/777/a.txt", "http://cdn.discordapp.com/attachments/555/777/a.txt"} {
-		if validAttachmentURL(raw, "555", "777") {
-			t.Errorf("accepted unsafe CDN URL: %s", raw)
-		}
+		assert.False(t, validAttachmentURL(raw, "555", "777"), "accepted unsafe CDN URL: %s", raw)
 	}
 }
 
@@ -221,9 +209,7 @@ func TestEditDoesNotRetryUnknownDelivery(t *testing.T) {
 	}))
 	_, err := client.EditMessage(t.Context(), scope(), "666", "Resolved", nil)
 	requireAPIError(t, err, DeliveryUnknown)
-	if mutations.Load() != 1 {
-		t.Fatal("retried ambiguous edit")
-	}
+	require.Equal(t, int32(1), mutations.Load(), "retried ambiguous edit")
 }
 
 func TestNormalizeMessageUsesBotIdentityAndIgnoresEdits(t *testing.T) {
@@ -241,9 +227,8 @@ func TestNormalizeMessageUsesBotIdentityAndIgnoresEdits(t *testing.T) {
 		t.Fatalf("human mention of the bot was not decoded: event=%+v, err=%v", event, err)
 	}
 	_, ok, err = NormalizeMessage(Dispatch{Type: "MESSAGE_UPDATE"}, "222")
-	if err != nil || ok {
-		t.Fatal("edits treated as new messages")
-	}
+	require.NoError(t, err, "edits treated as new messages")
+	require.False(t, ok, "edits treated as new messages")
 }
 
 func TestCanceledRequestDoesNoIO(t *testing.T) {
@@ -252,7 +237,6 @@ func TestCanceledRequestDoesNoIO(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	_, err := client.ListMessages(ctx, scope(), PageOptions{})
-	if !errors.Is(err, context.Canceled) || requests.Load() != 0 {
-		t.Fatal("canceled request attempted I/O")
-	}
+	require.ErrorIs(t, err, context.Canceled, "canceled request attempted I/O")
+	require.Equal(t, int32(0), requests.Load(), "canceled request attempted I/O")
 }

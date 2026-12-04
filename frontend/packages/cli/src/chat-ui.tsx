@@ -43,7 +43,7 @@ function outcomeColor(outcome: string): string {
 
 function toolSummary(part: ToolPart): string | undefined {
   const input = zToolInput.safeParse(part.input)
-  return input.success ? toolCallSummary(part.toolName, input.data) : undefined
+  return input.success ? toolCallSummary(part.toolName, input.data, part.toolType) : undefined
 }
 
 export function toolOutput(

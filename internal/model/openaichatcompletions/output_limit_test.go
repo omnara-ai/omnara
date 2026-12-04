@@ -64,21 +64,15 @@ func TestOutputLimitReasonsAndPerCallValidation(t *testing.T) {
 					"function": map[string]any{"name": "run_command", "arguments": tc.arguments},
 				}
 				completeTool := map[string]any{
-					"id":   "call_complete",
-					"type": "function",
-					"function": map[string]any{
-						"name":      "run_command",
-						"arguments": "{}",
-					},
+					"id":       "call_complete",
+					"type":     "function",
+					"function": map[string]any{"name": "run_command", "arguments": "{}"},
 				}
 				message := map[string]any{
-					"role":    "assistant",
-					"content": "partial",
-					"refusal": tc.refusal,
-					"tool_calls": []any{
-						completeTool,
-						tool,
-					},
+					"role":       "assistant",
+					"content":    "partial",
+					"refusal":    tc.refusal,
+					"tool_calls": []any{completeTool, tool},
 				}
 				usage := map[string]any{"prompt_tokens": 100, "completion_tokens": tc.output}
 				var response model.Response

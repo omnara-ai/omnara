@@ -282,6 +282,11 @@ func (e AgentExecutor) executeModelStep(
 	}
 	request := model.Request{
 		ProviderRequest: prepared.Body,
+		SaveGenerationID: func(ctx context.Context, generationID string) error {
+			return e.Store.Execution().RecordModelCallGenerationID(
+				ctx, input.AgentID, input.RuntimeLockID, claim.Context.ID, generationID,
+			)
+		},
 	}
 	var streamSink *harnessStreamSink
 	if claim.Context.AttemptNumber == 1 {
@@ -300,7 +305,13 @@ func (e AgentExecutor) executeModelStep(
 		ModelCallContextID: claim.Context.ID.String(),
 		Attempt:            claim.Context.AttemptNumber,
 	})
+	var heldErrors *heldStreamErrors
+	if request.DeltaSink != nil {
+		heldErrors = &heldStreamErrors{next: request.DeltaSink}
+		request.DeltaSink = heldErrors
+	}
 	response, err := client.Respond(callCtx, request)
+	resent := false
 	if providerErr, ok := model.ClassifyError(err); ok && providerErr.AffordableOutputTokens != nil &&
 		*providerErr.AffordableOutputTokens >= minimumAffordableOutputTokens {
 		retryPolicy := policy
@@ -308,9 +319,25 @@ func (e AgentExecutor) executeModelStep(
 		if retry, retryErr := model.PrepareForSend(ctx, client, model.PrepareForSendInput{
 			Context: bundle, Policy: retryPolicy, ErrorSource: modelErrorSourceForClient(client),
 		}); retryErr == nil {
-			prepared, request.ProviderRequest = retry, retry.Body
-			response, err = client.Respond(callCtx, request)
+			callOpen, clearErr := e.Store.Execution().ClearModelCallGenerationID(
+				ctx, input.AgentID, input.RuntimeLockID, claim.Context.ID,
+			)
+			if clearErr != nil {
+				heldErrors.release(ctx)
+				return modelStep{}, clearErr
+			}
+			if callOpen {
+				prepared, request.ProviderRequest = retry, retry.Body
+				if heldErrors != nil {
+					request.DeltaSink = heldErrors.next
+				}
+				response, err = client.Respond(callCtx, request)
+				resent = true
+			}
 		}
+	}
+	if !resent {
+		heldErrors.release(ctx)
 	}
 	if err != nil {
 		if ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {

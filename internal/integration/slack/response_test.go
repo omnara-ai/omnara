@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestCreateManifestAppIncludesSlackErrorOnHTTPFailure(t *testing.T) {
@@ -21,12 +23,8 @@ func TestCreateManifestAppIncludesSlackErrorOnHTTPFailure(t *testing.T) {
 		context.Background(),
 		OAuthConfig{APIURL: server.URL, HTTPClient: server.Client()},
 		"xoxe-test",
-		BuildAppManifest(
-			"Test",
-			"https://example.test/events",
-			"https://example.test/actions",
-			"https://example.test/callback",
-		),
+		BuildAppManifest("Test", "https://example.test/events", "https://example.test/actions",
+			"https://example.test/callback"),
 	)
 	if err == nil || !strings.Contains(err.Error(), "status 400") || !strings.Contains(err.Error(), "invalid_manifest") {
 		t.Fatalf("CreateManifestApp error = %v, want status and slack error", err)
@@ -50,19 +48,13 @@ func TestCreateManifestAppIncludesManifestValidationErrors(t *testing.T) {
 		context.Background(),
 		OAuthConfig{APIURL: server.URL, HTTPClient: server.Client()},
 		"xoxe-test",
-		BuildAppManifest(
-			"Test",
-			"https://example.test/events",
-			"https://example.test/actions",
-			"https://example.test/callback",
-		),
+		BuildAppManifest("Test", "https://example.test/events", "https://example.test/actions",
+			"https://example.test/callback"),
 	)
-	if err == nil ||
-		!strings.Contains(err.Error(), "invalid_manifest") ||
-		!strings.Contains(err.Error(), "/features/bot_user/display_name") ||
-		!strings.Contains(err.Error(), "Bot user display name is invalid") {
-		t.Fatalf("CreateManifestApp error = %v, want manifest validation details", err)
-	}
+	require.Error(t, err, "CreateManifestApp error")
+	require.Contains(t, err.Error(), "invalid_manifest", "CreateManifestApp error")
+	require.Contains(t, err.Error(), "/features/bot_user/display_name", "CreateManifestApp error")
+	require.Contains(t, err.Error(), "Bot user display name is invalid", "CreateManifestApp error")
 }
 
 func TestCompleteOAuthIncludesSlackErrorOnHTTPFailure(t *testing.T) {
@@ -72,14 +64,8 @@ func TestCompleteOAuthIncludesSlackErrorOnHTTPFailure(t *testing.T) {
 	}))
 	defer server.Close()
 
-	_, err := CompleteOAuth(
-		context.Background(),
-		OAuthConfig{AccessURL: server.URL, HTTPClient: server.Client()},
-		"client",
-		"secret",
-		"code",
-		"https://example.test/callback",
-	)
+	_, err := CompleteOAuth(context.Background(), OAuthConfig{AccessURL: server.URL, HTTPClient: server.Client()},
+		"client", "secret", "code", "https://example.test/callback")
 	if err == nil || !strings.Contains(err.Error(), "status 400") || !strings.Contains(err.Error(), "invalid_code") {
 		t.Fatalf("CompleteOAuth error = %v, want status and slack error", err)
 	}
@@ -92,17 +78,10 @@ func TestPostMessageClassifiesNon2XXSlackError(t *testing.T) {
 	}))
 	defer server.Close()
 
-	result, err := PostMessage(
-		context.Background(),
-		slackTestClient(server),
-		MessageTarget{TargetRef: "slack-abcd", Channel: "C123", BotToken: "xoxb-test"},
-		"agt_test",
-		"call_test",
-		"hello",
-	)
-	if err != nil {
-		t.Fatalf("PostMessage: %v", err)
-	}
+	result, err := PostMessage(context.Background(), slackTestClient(server),
+		MessageTarget{TargetRef: "slack-abcd", Channel: "C123", BotToken: "xoxb-test"}, "agt_test", "call_test",
+		"hello")
+	require.NoError(t, err, "PostMessage")
 	if !result.PermanentFailure || result.Code != IntegrationDisconnected {
 		t.Fatalf("PostMessage result = %+v, want integration_disconnected", result)
 	}
@@ -115,17 +94,10 @@ func TestPostMessageKeepsUnknown5XXSlackErrorTransient(t *testing.T) {
 	}))
 	defer server.Close()
 
-	result, err := PostMessage(
-		context.Background(),
-		slackTestClient(server),
-		MessageTarget{TargetRef: "slack-abcd", Channel: "C123", BotToken: "xoxb-test"},
-		"agt_test",
-		"call_test",
-		"hello",
-	)
-	if err != nil {
-		t.Fatalf("PostMessage: %v", err)
-	}
+	result, err := PostMessage(context.Background(), slackTestClient(server),
+		MessageTarget{TargetRef: "slack-abcd", Channel: "C123", BotToken: "xoxb-test"}, "agt_test", "call_test",
+		"hello")
+	require.NoError(t, err, "PostMessage")
 	if !result.TransientFailure || result.PermanentFailure || result.Code != TransientFailure ||
 		!strings.Contains(result.Message, "rollup_error") {
 		t.Fatalf("PostMessage result = %+v, want transient with slack error", result)
@@ -149,9 +121,7 @@ func slackTestClient(server *httptest.Server) *http.Client {
 	if transport == nil {
 		transport = http.DefaultTransport
 	}
-	return &http.Client{
-		Transport: slackTestTransport{target: target, base: transport},
-	}
+	return &http.Client{Transport: slackTestTransport{target: target, base: transport}}
 }
 
 type slackTestTransport struct {

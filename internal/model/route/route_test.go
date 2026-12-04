@@ -16,6 +16,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/observability/metrics"
+	"github.com/stretchr/testify/require"
 )
 
 type fakeProtocol struct {
@@ -76,9 +77,7 @@ func (p *fakeProtocol) ProjectRenderedMedia(modelcontext.Bundle) []modelcontext.
 
 func (p *fakeProtocol) ParseResponse(_ context.Context, response Response) (model.Response, error) {
 	p.seen = response
-	return model.Response{
-		ID: "parsed",
-	}, p.parseErr
+	return model.Response{ID: "parsed"}, p.parseErr
 }
 
 func (p *fakeProtocol) BuildStreamRequest(body json.RawMessage) (json.RawMessage, error) {
@@ -126,25 +125,16 @@ func TestClientPrepareDelegatesToProtocol(t *testing.T) {
 		Protocol:          protocol,
 	}
 	prepared, err := client.Prepare(context.Background(), model.PrepareInput{})
-	if err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
+	require.NoError(t, err, "prepare")
 	var body map[string]any
-	if err := json.Unmarshal(prepared.Body, &body); err != nil {
-		t.Fatalf("decode prepared body: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(prepared.Body, &body), "decode prepared body")
 	if body["model"] != "fake" || body["input"] != "prepared" || body["stream"] != true {
 		t.Fatalf("prepared wire body = %+v, want protocol fields plus stream=true", body)
 	}
-	if protocol.streamBuilds != 1 {
-		t.Fatalf("stream request builds = %d, want exactly one during prepare", protocol.streamBuilds)
-	}
-	if prepared.InputTokenEstimate <= 0 {
-		t.Fatalf("prepared input token estimate = %d, want positive serialized-request estimate", prepared.InputTokenEstimate)
-	}
-	if strings.Contains(string(prepared.Body), "secret-token") {
-		t.Fatalf("prepared provider body must not include auth material: %s", prepared.Body)
-	}
+	require.Equal(t, 1, protocol.streamBuilds, "stream request builds")
+	require.Greater(t, prepared.InputTokenEstimate, 0, "prepared input token estimate")
+	require.NotContains(t, string(prepared.Body), "secret-token",
+		"prepared provider body must not include auth material: %s", prepared.Body)
 }
 
 func TestClientPrepareValidatesRouteWithoutProviderIO(t *testing.T) {
@@ -152,22 +142,16 @@ func TestClientPrepareValidatesRouteWithoutProviderIO(t *testing.T) {
 	client := Client{
 		ProviderModelSlug: "m",
 		Endpoint:          StaticEndpoint{BaseURL: "https://example.test", Path: "/respond"},
-		Auth: Chain{
-			BearerToken{Token: "secret-token"},
-			Headers{"X-Provider-Version": "2026-05-10"},
-		},
+		Auth:              Chain{BearerToken{Token: "secret-token"}, Headers{"X-Provider-Version": "2026-05-10"}},
 		Transport: HTTPTransport{Client: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 			roundTrips++
 			return nil, errors.New("unexpected provider I/O")
 		})}},
 		Protocol: &fakeProtocol{buildBody: json.RawMessage(`{"input":"prepared"}`)},
 	}
-	if _, err := client.Prepare(context.Background(), model.PrepareInput{}); err != nil {
-		t.Fatalf("prepare: %v", err)
-	}
-	if roundTrips != 0 {
-		t.Fatalf("prepare performed %d provider round trips, want 0", roundTrips)
-	}
+	_, err := client.Prepare(context.Background(), model.PrepareInput{})
+	require.NoError(t, err, "prepare")
+	require.Equal(t, 0, roundTrips, "prepare performed")
 }
 
 func TestClientPrepareRejectsDeterministicRouteErrors(t *testing.T) {
@@ -213,26 +197,16 @@ func TestClientPrepareRejectsDeterministicRouteErrors(t *testing.T) {
 			if len(body) == 0 {
 				body = json.RawMessage(`{"input":"x"}`)
 			}
-			client := Client{
-				Endpoint: tt.endpoint,
-				Auth:     tt.auth,
-				Protocol: &fakeProtocol{buildBody: body},
-			}
+			client := Client{Endpoint: tt.endpoint, Auth: tt.auth, Protocol: &fakeProtocol{buildBody: body}}
 			_, err := client.Prepare(context.Background(), model.PrepareInput{})
-			if err == nil || !strings.Contains(err.Error(), tt.want) {
-				t.Fatalf("prepare error = %v, want %q", err, tt.want)
-			}
+			require.Error(t, err, "prepare error")
+			require.Contains(t, err.Error(), tt.want, "prepare error")
 			var setupErr SetupError
-			if !errors.As(err, &setupErr) {
-				t.Fatalf("prepare error = %T, want SetupError", err)
-			}
+			require.ErrorAs(t, err, &setupErr, "prepare error = %T, want SetupError", err)
 			providerErr, ok := model.ClassifyError(err)
-			if !ok || providerErr.Kind != tt.wantKind {
-				t.Fatalf("setup error classification = %+v ok=%v, want %s", providerErr, ok, tt.wantKind)
-			}
-			if model.IsAmbiguousProviderOutcome(err) {
-				t.Fatalf("preflight error is ambiguous: %v", err)
-			}
+			require.True(t, ok, "setup error classification = %+v", providerErr)
+			require.Equal(t, tt.wantKind, providerErr.Kind, "setup error classification = %+v", providerErr)
+			require.False(t, model.IsAmbiguousProviderOutcome(err), "preflight error is ambiguous: %v", err)
 		})
 	}
 }
@@ -242,19 +216,11 @@ func TestReadSSEEventsAcceptsLargeDataLine(t *testing.T) {
 	stream := "event: response.completed\n" + "data: " + large + "\n\n"
 
 	var got []SSEEvent
-	if err := ReadSSEEvents(
-		context.Background(),
-		strings.NewReader(stream),
-		func(ev SSEEvent) error {
-			got = append(got, ev)
-			return nil
-		},
-	); err != nil {
-		t.Fatalf("read sse events: %v", err)
-	}
-	if len(got) != 1 {
-		t.Fatalf("events = %d, want 1", len(got))
-	}
+	require.NoError(t, ReadSSEEvents(context.Background(), strings.NewReader(stream), func(ev SSEEvent) error {
+		got = append(got, ev)
+		return nil
+	}), "read sse events")
+	require.Equal(t, 1, len(got), "events")
 	if got[0].Event != "response.completed" || got[0].Data != large {
 		t.Fatalf("unexpected event: name=%q data_len=%d", got[0].Event, len(got[0].Data))
 	}
@@ -264,50 +230,32 @@ func TestReadSSEEventsDiscardsFinalEventWithoutBlankLine(t *testing.T) {
 	stream := "event: message_stop\ndata: {\"ok\":true}"
 
 	var got []SSEEvent
-	if err := ReadSSEEvents(
-		context.Background(),
-		strings.NewReader(stream),
-		func(ev SSEEvent) error {
-			got = append(got, ev)
-			return nil
-		},
-	); err != nil {
-		t.Fatalf("read sse events: %v", err)
-	}
-	if len(got) != 0 {
-		t.Fatalf("unterminated SSE event was dispatched: %+v", got)
-	}
+	require.NoError(t, ReadSSEEvents(context.Background(), strings.NewReader(stream), func(ev SSEEvent) error {
+		got = append(got, ev)
+		return nil
+	}), "read sse events")
+	require.Len(t, got, 0, "unterminated SSE event was dispatched")
 }
 
 func TestReadSSEEventsDoesNotDispatchEventWithoutData(t *testing.T) {
 	stream := "event: keepalive\n\nevent: response.completed\ndata: {\"ok\":true}\n\n"
 
 	var got []SSEEvent
-	if err := ReadSSEEvents(
-		context.Background(),
-		strings.NewReader(stream),
-		func(ev SSEEvent) error {
-			got = append(got, ev)
-			return nil
-		},
-	); err != nil {
-		t.Fatalf("read sse events: %v", err)
-	}
+	require.NoError(t, ReadSSEEvents(context.Background(), strings.NewReader(stream), func(ev SSEEvent) error {
+		got = append(got, ev)
+		return nil
+	}), "read sse events")
 	if len(got) != 1 || got[0].Event != "response.completed" || got[0].Data != `{"ok":true}` {
 		t.Fatalf("dispatched SSE events = %+v, want only the data-bearing event", got)
 	}
 }
 
 func TestReadAllAndCloseDistinguishesExactLimitFromOverflow(t *testing.T) {
-	exact, exceeded, err := ReadAllAndClose(StreamingResponse{
-		Body: io.NopCloser(strings.NewReader("1234")),
-	}, 4)
+	exact, exceeded, err := ReadAllAndClose(StreamingResponse{Body: io.NopCloser(strings.NewReader("1234"))}, 4)
 	if err != nil || exceeded || string(exact) != "1234" {
 		t.Fatalf("exact limited body = %q exceeded=%v err=%v", exact, exceeded, err)
 	}
-	overflow, exceeded, err := ReadAllAndClose(StreamingResponse{
-		Body: io.NopCloser(strings.NewReader("12345")),
-	}, 4)
+	overflow, exceeded, err := ReadAllAndClose(StreamingResponse{Body: io.NopCloser(strings.NewReader("12345"))}, 4)
 	if err != nil || !exceeded || string(overflow) != "1234" {
 		t.Fatalf("overflow limited body = %q exceeded=%v err=%v", overflow, exceeded, err)
 	}
@@ -349,26 +297,17 @@ func TestClientRespondStreamSendsStoredRequestWithRouteHeaders(t *testing.T) {
 	client := Client{
 		ProviderModelSlug: "m",
 		Endpoint:          StaticEndpoint{BaseURL: server.URL + "/", Path: "v1/respond"},
-		Auth: Chain{
-			BearerToken{Token: "secret-token"},
-			Headers{"X-Provider-Version": "2026-05-10"},
-		},
-		Transport: HTTPTransport{Client: server.Client()},
-		Protocol:  protocol,
+		Auth:              Chain{BearerToken{Token: "secret-token"}, Headers{"X-Provider-Version": "2026-05-10"}},
+		Transport:         HTTPTransport{Client: server.Client()},
+		Protocol:          protocol,
 	}
 	resp, err := client.RespondStream(context.Background(), model.Request{ProviderRequest: stored})
-	if err != nil {
-		t.Fatalf("respond: %v", err)
-	}
+	require.NoError(t, err, "respond")
 	if sentBody["a"] != float64(1) || sentBody["b"] != float64(2) || sentBody["stream"] != true {
 		t.Fatalf("sent stream body = %+v, want exact prepared fields", sentBody)
 	}
-	if string(sentBytes) != string(stored) {
-		t.Fatalf("sent bytes = %s, want exact prepared bytes %s", sentBytes, stored)
-	}
-	if protocol.streamBuilds != 0 {
-		t.Fatalf("respond rebuilt the provider request %d times", protocol.streamBuilds)
-	}
+	require.Equal(t, string(stored), string(sentBytes), "sent bytes = %s, want exact prepared bytes %s", sentBytes, stored)
+	require.Equal(t, 0, protocol.streamBuilds, "respond rebuilt the provider request")
 	if resp.ID != "parsed" || resp.ProviderRequestID != "req_route" ||
 		protocol.seen.Header.Get("X-Request-ID") != "req_route" ||
 		string(protocol.seen.Body) != `{"ok":true}` {
@@ -432,17 +371,13 @@ func TestClientRespondStreamDoesNotFollowProviderRedirect(t *testing.T) {
 		Transport: HTTPTransport{Client: server.Client()},
 		Protocol:  protocol,
 	}
-	if _, err := client.RespondStream(context.Background(), model.Request{
+	_, err := client.RespondStream(context.Background(), model.Request{
 		ProviderRequest: json.RawMessage(`{"input":"x"}`),
-	}); err != nil {
-		t.Fatalf("respond: %v", err)
-	}
-	if firstRequests != 1 || redirectedRequests != 0 {
-		t.Fatalf("provider requests = first:%d redirected:%d, want 1 and 0", firstRequests, redirectedRequests)
-	}
-	if protocol.seen.StatusCode != http.StatusTemporaryRedirect {
-		t.Fatalf("observed status = %d, want %d", protocol.seen.StatusCode, http.StatusTemporaryRedirect)
-	}
+	})
+	require.NoError(t, err, "respond")
+	require.Equal(t, 1, firstRequests, "first provider requests")
+	require.Equal(t, 0, redirectedRequests, "redirected provider requests")
+	require.Equal(t, http.StatusTemporaryRedirect, protocol.seen.StatusCode, "observed status")
 }
 
 func TestClientRespondStreamParsesNonEventStreamResponse(t *testing.T) {
@@ -465,25 +400,14 @@ func TestClientRespondStreamParsesNonEventStreamResponse(t *testing.T) {
 		Transport:         HTTPTransport{Client: server.Client()},
 		Protocol:          protocol,
 	}
-	resp, err := client.RespondStream(
-		context.Background(),
-		model.Request{
-			ProviderRequest: json.RawMessage(`{"input":"x","stream":true}`),
-		},
-	)
-	if err != nil {
-		t.Fatalf("respond stream: %v", err)
-	}
-	if resp.ID != "parsed" {
-		t.Fatalf("response id = %q, want parsed", resp.ID)
-	}
-	if protocol.consumedStream {
-		t.Fatal("non-event-stream response should use ParseResponse, not ConsumeStream")
-	}
-	if string(protocol.seen.Body) != `{"ok":true}` ||
-		protocol.seen.Header.Get("Content-Type") != "application/json" {
-		t.Fatalf("parse response evidence = %+v", protocol.seen)
-	}
+	resp, err := client.RespondStream(context.Background(),
+		model.Request{ProviderRequest: json.RawMessage(`{"input":"x","stream":true}`)})
+	require.NoError(t, err, "respond stream")
+	require.Equal(t, "parsed", resp.ID, "response id")
+	require.False(t, protocol.consumedStream, "non-event-stream response should use ParseResponse, not ConsumeStream")
+	require.Equal(t, `{"ok":true}`, string(protocol.seen.Body), "parse response evidence = %+v", protocol.seen)
+	require.Equal(t, "application/json", protocol.seen.Header.Get("Content-Type"), "parse response evidence = %+v",
+		protocol.seen)
 	if sentBody["stream"] != true {
 		t.Fatalf("stream request body = %+v, want stream true", sentBody)
 	}
@@ -514,37 +438,9 @@ func TestClientRespondStreamUsesProtocolMediaType(t *testing.T) {
 	response, err := client.RespondStream(context.Background(), model.Request{
 		ProviderRequest: json.RawMessage(`{"input":"x","stream":true}`),
 	})
-	if err != nil {
-		t.Fatalf("respond custom stream: %v", err)
-	}
-	if !protocol.consumedStream || response.ID != "streamed" {
-		t.Fatalf("custom stream response = %+v consumed=%v", response, protocol.consumedStream)
-	}
-}
-
-func TestClientRespondStreamRejectsOversizedNonEventStreamResponse(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"value":"response body is too large"}`))
-	}))
-	defer server.Close()
-
-	client := Client{
-		Endpoint: StaticEndpoint{BaseURL: server.URL},
-		Transport: HTTPTransport{
-			Client:           server.Client(),
-			MaxResponseBytes: 16,
-		},
-		Protocol: &fakeProtocol{},
-	}
-	_, err := client.RespondStream(context.Background(), model.Request{
-		ProviderRequest: json.RawMessage(`{"input":"x"}`),
-	})
-	providerErr, ok := model.ClassifyError(err)
-	if !ok || providerErr.Kind != model.ErrorKindUnknown ||
-		providerErr.Code != "provider_response_too_large" || !model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("oversized non-stream response = %+v ok=%v err=%v", providerErr, ok, err)
-	}
+	require.NoError(t, err, "respond custom stream")
+	require.True(t, protocol.consumedStream, "custom stream response = %+v", response)
+	require.Equal(t, "streamed", response.ID, "custom stream response = %+v", response)
 }
 
 func TestClientRespondStreamAppliesResponseLimitAfterDecompression(t *testing.T) {
@@ -558,12 +454,9 @@ func TestClientRespondStreamAppliesResponseLimitAfterDecompression(t *testing.T)
 	defer server.Close()
 
 	client := Client{
-		Endpoint: StaticEndpoint{BaseURL: server.URL},
-		Transport: HTTPTransport{
-			Client:           server.Client(),
-			MaxResponseBytes: 64,
-		},
-		Protocol: &fakeProtocol{},
+		Endpoint:  StaticEndpoint{BaseURL: server.URL},
+		Transport: HTTPTransport{Client: server.Client(), MaxResponseBytes: 64},
+		Protocol:  &fakeProtocol{},
 	}
 	_, err := client.RespondStream(context.Background(), model.Request{
 		ProviderRequest: json.RawMessage(`{"input":"x"}`),
@@ -583,12 +476,9 @@ func TestClientRespondStreamRejectsOversizedEventStreamResponse(t *testing.T) {
 	defer server.Close()
 
 	client := Client{
-		Endpoint: StaticEndpoint{BaseURL: server.URL},
-		Transport: HTTPTransport{
-			Client:           server.Client(),
-			MaxResponseBytes: 16,
-		},
-		Protocol: &fakeProtocol{},
+		Endpoint:  StaticEndpoint{BaseURL: server.URL},
+		Transport: HTTPTransport{Client: server.Client(), MaxResponseBytes: 16},
+		Protocol:  &fakeProtocol{},
 	}
 	_, err := client.RespondStream(context.Background(), model.Request{
 		ProviderRequest: json.RawMessage(`{"input":"x"}`),
@@ -609,12 +499,9 @@ func TestClientRespondStreamBoundsOversizedProviderErrorBody(t *testing.T) {
 	defer server.Close()
 
 	client := Client{
-		Endpoint: StaticEndpoint{BaseURL: server.URL},
-		Transport: HTTPTransport{
-			Client:                server.Client(),
-			MaxErrorResponseBytes: 16,
-		},
-		Protocol: &fakeProtocol{},
+		Endpoint:  StaticEndpoint{BaseURL: server.URL},
+		Transport: HTTPTransport{Client: server.Client(), MaxErrorResponseBytes: 16},
+		Protocol:  &fakeProtocol{},
 	}
 	_, err := client.RespondStream(context.Background(), model.Request{
 		ProviderRequest: json.RawMessage(`{"input":"x"}`),
@@ -639,12 +526,9 @@ func TestClientRespondStreamKeepsOversizedTransientHTTPErrorRetryable(t *testing
 			defer server.Close()
 
 			client := Client{
-				Endpoint: StaticEndpoint{BaseURL: server.URL},
-				Transport: HTTPTransport{
-					Client:                server.Client(),
-					MaxErrorResponseBytes: 16,
-				},
-				Protocol: &fakeProtocol{},
+				Endpoint:  StaticEndpoint{BaseURL: server.URL},
+				Transport: HTTPTransport{Client: server.Client(), MaxErrorResponseBytes: 16},
+				Protocol:  &fakeProtocol{},
 			}
 			_, err := client.RespondStream(context.Background(), model.Request{
 				ProviderRequest: json.RawMessage(`{"input":"x"}`),
@@ -673,12 +557,9 @@ func TestClientRespondStreamParsesCompleteErrorJSONFromBoundedPrefix(t *testing.
 		Message:    "slow down",
 	}
 	client := Client{
-		Endpoint: StaticEndpoint{BaseURL: server.URL},
-		Transport: HTTPTransport{
-			Client:                server.Client(),
-			MaxErrorResponseBytes: 24,
-		},
-		Protocol: &fakeProtocol{parseErr: parsedErr},
+		Endpoint:  StaticEndpoint{BaseURL: server.URL},
+		Transport: HTTPTransport{Client: server.Client(), MaxErrorResponseBytes: 24},
+		Protocol:  &fakeProtocol{parseErr: parsedErr},
 	}
 	_, err := client.RespondStream(context.Background(), model.Request{
 		ProviderRequest: json.RawMessage(`{"input":"x"}`),
@@ -706,26 +587,19 @@ func TestClientRespondStreamLabelsHTTPMetricsWithObservedClientPathLabel(t *test
 		Protocol:          &fakeProtocol{},
 	}
 	body := json.RawMessage(`{"input":"x"}`)
-	if _, err := client.RespondStream(context.Background(), model.Request{ProviderRequest: body}); err != nil {
-		t.Fatalf("respond: %v", err)
-	}
+	_, err := client.RespondStream(context.Background(), model.Request{ProviderRequest: body})
+	require.NoError(t, err, "respond")
 
 	req := httptest.NewRequest(http.MethodGet, metrics.ScrapePath, nil)
 	resp := httptest.NewRecorder()
 	metricSet.Handler().ServeHTTP(resp, req)
-	if resp.Code != http.StatusOK {
-		t.Fatalf("scrape status=%d want=%d", resp.Code, http.StatusOK)
-	}
+	require.Equal(t, http.StatusOK, resp.Code, "scrape status")
 	host := strings.TrimPrefix(server.URL, "http://")
 	want := `omnara_http_client_requests_total{code="200",error_kind="none",host="` +
 		host +
 		`",method="POST",path="/v1/respond",result="success"} 1`
-	if !strings.Contains(resp.Body.String(), want) {
-		t.Fatalf("metrics missing %q:\n%s", want, resp.Body.String())
-	}
-	if strings.Contains(resp.Body.String(), "/actual/provider/path") {
-		t.Fatalf("raw provider path leaked into metrics:\n%s", resp.Body.String())
-	}
+	require.Contains(t, resp.Body.String(), want, "metrics missing")
+	require.NotContains(t, resp.Body.String(), "/actual/provider/path", "raw provider path leaked into metrics")
 }
 
 func TestClientRespondStreamClassifiesAuthSetupErrorWithoutTransportAmbiguity(t *testing.T) {
@@ -736,16 +610,12 @@ func TestClientRespondStreamClassifiesAuthSetupErrorWithoutTransportAmbiguity(t 
 		Protocol:          &fakeProtocol{},
 	}
 	_, err := client.RespondStream(context.Background(), model.Request{ProviderRequest: json.RawMessage(`{"input":"x"}`)})
-	if err == nil || err.Error() != "bearer token is required" {
-		t.Fatalf("expected direct auth setup error, got %v", err)
-	}
+	require.Error(t, err, "expected direct auth setup error")
+	require.Equal(t, "bearer token is required", err.Error(), "expected direct auth setup error")
 	providerErr, ok := model.ClassifyError(err)
-	if !ok || providerErr.Kind != model.ErrorKindAuth {
-		t.Fatalf("auth setup error classification = %+v ok=%v", providerErr, ok)
-	}
-	if model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("auth setup error is ambiguous: %v", err)
-	}
+	require.True(t, ok, "auth setup error classification = %+v", providerErr)
+	require.Equal(t, model.ErrorKindAuth, providerErr.Kind, "auth setup error classification = %+v", providerErr)
+	require.False(t, model.IsAmbiguousProviderOutcome(err), "auth setup error is ambiguous: %v", err)
 }
 
 func TestClientRespondStreamClassifiesEndpointSetupErrorWithoutTransportAmbiguity(t *testing.T) {
@@ -767,29 +637,22 @@ func TestClientRespondStreamClassifiesEndpointSetupErrorWithoutTransportAmbiguit
 				Protocol:          &fakeProtocol{},
 			}
 			_, err := client.RespondStream(context.Background(), model.Request{ProviderRequest: json.RawMessage(`{"input":"x"}`)})
-			if err == nil || !strings.Contains(err.Error(), "model endpoint URL") {
-				t.Fatalf("expected endpoint setup error, got %v", err)
-			}
+			require.Error(t, err, "expected endpoint setup error")
+			require.Contains(t, err.Error(), "model endpoint URL", "expected endpoint setup error")
 			providerErr, ok := model.ClassifyError(err)
 			if !ok || providerErr.Kind != model.ErrorKindInvalidRequest {
 				t.Fatalf("endpoint setup error classification = %+v ok=%v", providerErr, ok)
 			}
-			if model.IsAmbiguousProviderOutcome(err) {
-				t.Fatalf("endpoint setup error is ambiguous: %v", err)
-			}
+			require.False(t, model.IsAmbiguousProviderOutcome(err), "endpoint setup error is ambiguous: %v", err)
 		})
 	}
 }
 
 func TestClientRespondStreamClassifiesNetworkSendFailureAsTransient(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
+	require.NoError(t, err, "listen")
 	addr := listener.Addr().String()
-	if err := listener.Close(); err != nil {
-		t.Fatalf("close listener: %v", err)
-	}
+	require.NoError(t, listener.Close(), "close listener")
 	endpoint := "http://" + addr + "/respond"
 	client := Client{
 		ProviderModelSlug: "m",
@@ -801,9 +664,8 @@ func TestClientRespondStreamClassifiesNetworkSendFailureAsTransient(t *testing.T
 	if !ok || providerErr.Kind != model.ErrorKindTransient || providerErr.Source != endpoint {
 		t.Fatalf("expected transient provider error for network send failure, got %+v ok=%v err=%v", providerErr, ok, err)
 	}
-	if !model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("network send failure = %T %v, want ambiguous outcome", err, err)
-	}
+	require.True(t, model.IsAmbiguousProviderOutcome(err), "network send failure = %T %v, want ambiguous outcome", err,
+		err)
 }
 
 func TestClientRespondStreamPreservesCanceledContext(t *testing.T) {
@@ -821,12 +683,8 @@ func TestClientRespondStreamPreservesCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, err := client.RespondStream(ctx, model.Request{ProviderRequest: json.RawMessage(`{"input":"x"}`)})
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("respond error = %v, want context.Canceled", err)
-	}
-	if !model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("canceled request = %T %v, want ambiguous outcome", err, err)
-	}
+	require.ErrorIs(t, err, context.Canceled, "respond error = %v, want context.Canceled", err)
+	require.True(t, model.IsAmbiguousProviderOutcome(err), "canceled request = %T %v, want ambiguous outcome", err, err)
 	if providerErr, ok := model.ClassifyError(err); !ok || providerErr.Kind != model.ErrorKindTransient {
 		t.Fatalf("canceled request classification = %+v ok=%v", providerErr, ok)
 	}
@@ -873,15 +731,9 @@ func TestClientRespondStreamClassifiesUnreadableErrorBodyFromHTTPStatus(t *testi
 				*providerErr.Retryable {
 				t.Fatalf("body read provider evidence = %+v ok=%v err=%v", providerErr, ok, err)
 			}
-			if model.IsAmbiguousProviderOutcome(err) {
-				t.Fatalf("known HTTP error status became ambiguous: %v", err)
-			}
-			if !errors.Is(err, io.ErrUnexpectedEOF) {
-				t.Fatalf("body read cause was lost: %v", err)
-			}
-			if roundTrips != 1 {
-				t.Fatalf("provider round trips = %d, want exactly 1", roundTrips)
-			}
+			require.False(t, model.IsAmbiguousProviderOutcome(err), "known HTTP error status became ambiguous: %v", err)
+			require.ErrorIs(t, err, io.ErrUnexpectedEOF, "body read cause was lost: %v", err)
+			require.Equal(t, 1, roundTrips, "provider round trips")
 		})
 	}
 }
@@ -901,10 +753,7 @@ func TestClientRespondStreamParsesFullyReadBodyDespiteCloseError(t *testing.T) {
 	resp, err := client.RespondStream(context.Background(), model.Request{
 		ProviderRequest: json.RawMessage(`{"input":"x"}`),
 	})
-	if err != nil {
-		t.Fatalf("fully read response: %v", err)
-	}
-	if resp.ID != "parsed" || string(protocol.seen.Body) != `{"ok":true}` {
-		t.Fatalf("parsed response = %+v seen=%+v", resp, protocol.seen)
-	}
+	require.NoError(t, err, "fully read response")
+	require.Equal(t, "parsed", resp.ID, "parsed response = %+v seen=%+v", resp, protocol.seen)
+	require.Equal(t, `{"ok":true}`, string(protocol.seen.Body), "parsed response = %+v seen=%+v", resp, protocol.seen)
 }

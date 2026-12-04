@@ -26,55 +26,38 @@ func TestModelWindowForRequestReservesSmallerRequestAllowance(t *testing.T) {
 	if window.OutputReserveTokens != 32_000 || window.SafetyMarginTokens == 0 {
 		t.Fatalf("request window = %+v, want smaller request allowance and safety margin", window)
 	}
-	if usable := UsableInputTokensForRequest(capabilities, policy); usable != 159_808 {
-		t.Fatalf("usable input tokens = %d, want 159808", usable)
-	}
+	require.Equal(t, 159_808, UsableInputTokensForRequest(capabilities, policy), "usable input tokens")
 }
 
 func TestPrepareForSendIgnoresProviderNeutralBundleSize(t *testing.T) {
 	body := json.RawMessage(`{"request":true}`)
-	bundle := modelcontext.Bundle{
-		SystemPrompt: strings.Repeat("internal metadata ", 10_000),
-	}
+	bundle := modelcontext.Bundle{SystemPrompt: strings.Repeat("internal metadata ", 10_000)}
 	client := prepareForSendClient{
 		prepared:     PreparedRequest{Body: body},
 		capabilities: Capabilities{ContextWindowTokens: 1_000},
 	}
 
-	prepared, err := PrepareForSend(
-		context.Background(),
-		client,
-		PrepareForSendInput{
-			Context:     bundle,
-			Policy:      RequestPolicy{MaxOutputTokens: 100},
-			ErrorSource: "test_api",
-		},
-	)
+	prepared, err := PrepareForSend(context.Background(), client, PrepareForSendInput{
+		Context:     bundle,
+		Policy:      RequestPolicy{MaxOutputTokens: 100},
+		ErrorSource: "test_api",
+	})
 	require.NoError(t, err, "prepare small provider request from large neutral bundle")
-	if string(prepared.Body) != string(body) ||
-		prepared.InputTokenEstimate != modelcontext.EstimatePreparedRequest(body, nil) {
-		t.Fatalf("prepared request / estimate = %s/%d", prepared.Body, prepared.InputTokenEstimate)
-	}
+	require.Equal(t, string(body), string(prepared.Body), "prepared request / estimate = %s", prepared.Body)
+	require.Equal(t, modelcontext.EstimatePreparedRequest(body, nil), prepared.InputTokenEstimate,
+		"prepared request / estimate = %s", prepared.Body)
 }
 
 func TestRequestPolicyFromCapabilitiesFallsBackToOutputCeiling(t *testing.T) {
 	policy := RequestPolicyFromCapabilities(Capabilities{MaxOutputTokens: new(64_000)})
-	if policy.MaxOutputTokens != 64_000 {
-		t.Fatalf("request policy max output = %d, want ceiling 64000", policy.MaxOutputTokens)
-	}
+	require.Equal(t, 64_000, policy.MaxOutputTokens, "request policy max output")
 }
 
 func TestRequestPolicyAllowsProviderReplayAfterCutoff(t *testing.T) {
 	policy := RequestPolicy{ProviderReplayCutoffEventSequence: 41}
-	if policy.AllowsProviderReplay(41) {
-		t.Fatal("replay at the rejected frontier was allowed")
-	}
-	if !policy.AllowsProviderReplay(42) {
-		t.Fatal("replay created after the rejected frontier was suppressed")
-	}
-	if !(RequestPolicy{}).AllowsProviderReplay(1) {
-		t.Fatal("zero cutoff did not allow replay")
-	}
+	require.False(t, policy.AllowsProviderReplay(41), "replay at the rejected frontier was allowed")
+	require.True(t, policy.AllowsProviderReplay(42), "replay created after the rejected frontier was suppressed")
+	require.True(t, (RequestPolicy{}).AllowsProviderReplay(1), "zero cutoff did not allow replay")
 }
 
 func TestPrepareForSendAssessesSerializedRequestEstimate(t *testing.T) {
@@ -83,30 +66,22 @@ func TestPrepareForSendAssessesSerializedRequestEstimate(t *testing.T) {
 		Body:               json.RawMessage(`{"request":true}`),
 		InputTokenEstimate: 900,
 	}, capabilities: Capabilities{ContextWindowTokens: 1_000}}
-	prepared, err := PrepareForSend(
-		context.Background(),
-		client,
-		PrepareForSendInput{
-			Context:     bundle,
-			Policy:      RequestPolicy{MaxOutputTokens: 200},
-			ErrorSource: "test_api",
-		},
-	)
+	prepared, err := PrepareForSend(context.Background(), client, PrepareForSendInput{
+		Context:     bundle,
+		Policy:      RequestPolicy{MaxOutputTokens: 200},
+		ErrorSource: "test_api",
+	})
 	require.NoError(t, err, "prepare over-budget request")
 	if prepared.InputBudget.Fits() || prepared.InputBudget.EstimatedInputTokens != 900 ||
 		prepared.InputBudget.UsableInputTokens != 750 {
 		t.Fatalf("serialized request assessment = %+v, want 900 > 750", prepared.InputBudget)
 	}
 	client.prepared.InputTokenEstimate = 750
-	prepared, err = PrepareForSend(
-		context.Background(),
-		client,
-		PrepareForSendInput{
-			Context:     bundle,
-			Policy:      RequestPolicy{MaxOutputTokens: 200},
-			ErrorSource: "test_api",
-		},
-	)
+	prepared, err = PrepareForSend(context.Background(), client, PrepareForSendInput{
+		Context:     bundle,
+		Policy:      RequestPolicy{MaxOutputTokens: 200},
+		ErrorSource: "test_api",
+	})
 	require.NoError(t, err, "prepare fitting serialized request")
 	if prepared.InputTokenEstimate != 750 || !prepared.InputBudget.Fits() ||
 		string(prepared.Body) != `{"request":true}` {
@@ -116,16 +91,12 @@ func TestPrepareForSendAssessesSerializedRequestEstimate(t *testing.T) {
 
 func TestPrepareForSendRejectsEmptyProviderRequest(t *testing.T) {
 	bundle := modelcontext.Bundle{}
-	_, err := PrepareForSend(
-		context.Background(),
-		prepareForSendClient{},
-		PrepareForSendInput{Context: bundle, ErrorSource: "test_api"},
-	)
+	_, err := PrepareForSend(context.Background(), prepareForSendClient{},
+		PrepareForSendInput{Context: bundle, ErrorSource: "test_api"})
 	var providerErr ProviderError
-	if !errors.As(err, &providerErr) || providerErr.Kind != ErrorKindInvalidRequest ||
-		providerErr.Code != "empty_prepared_request" {
-		t.Fatalf("empty prepared request = %v, want invalid-request provider error", err)
-	}
+	require.ErrorAs(t, err, &providerErr, "empty prepared request")
+	require.Equal(t, ErrorKindInvalidRequest, providerErr.Kind, "empty prepared request")
+	require.Equal(t, "empty_prepared_request", providerErr.Code, "empty prepared request")
 }
 
 func TestPrepareForSendValidatesOutputLimitsBeforePreparation(t *testing.T) {
@@ -162,22 +133,18 @@ func TestPrepareForSendValidatesOutputLimitsBeforePreparation(t *testing.T) {
 				Policy: RequestPolicy{MaxOutputTokens: tc.allowance}, ErrorSource: "test_api",
 			})
 			if tc.wantCode == "" {
-				if err != nil || client.prepareCalls != 1 {
-					t.Fatalf("compatible allowance: err=%v preparation calls=%d, want nil/1", err, client.prepareCalls)
-				}
+				require.NoError(t, err, "compatible allowance")
+				require.Equal(t, 1, client.prepareCalls, "compatible allowance")
 				return
 			}
 			var providerErr ProviderError
-			if !errors.As(err, &providerErr) || providerErr.Kind != ErrorKindInvalidRequest ||
-				providerErr.Code != tc.wantCode {
-				t.Fatalf("error=%v, want invalid request with code %s", err, tc.wantCode)
-			}
+			require.ErrorAs(t, err, &providerErr, "error")
+			require.Equal(t, ErrorKindInvalidRequest, providerErr.Kind, "error")
+			require.Equal(t, tc.wantCode, providerErr.Code, "error")
 			if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
 				t.Fatalf("error=%v, want wrapped %v", err, tc.wantErr)
 			}
-			if client.prepareCalls != 0 {
-				t.Fatalf("provider preparation calls=%d, want zero", client.prepareCalls)
-			}
+			require.Equal(t, 0, client.prepareCalls, "provider preparation calls")
 		})
 	}
 }
@@ -199,50 +166,43 @@ func TestPrepareForSendEnforcesLiveModalities(t *testing.T) {
 	prepareInput := PrepareForSendInput{Context: bundle, ErrorSource: "test_api"}
 	_, err := PrepareForSend(context.Background(), client, prepareInput)
 	var providerErr ProviderError
-	if !errors.As(err, &providerErr) || providerErr.Code != "unsupported_input_modality" {
-		t.Fatalf("image modality error = %v, want unsupported input modality", err)
-	}
+	require.ErrorAs(t, err, &providerErr, "image modality error")
+	require.Equal(t, "unsupported_input_modality", providerErr.Code, "image modality error")
 
 	client.capabilities.InputModalities = []string{"text", "image"}
 	bundle.RenderedMedia[0].Media.Kind = modelcontext.AttachmentKindDocument
 	prepareInput.Context = bundle
 	_, err = PrepareForSend(context.Background(), client, prepareInput)
-	if !errors.As(err, &providerErr) || providerErr.Code != "unsupported_input_modality" ||
-		!strings.Contains(providerErr.Message, "file input") {
-		t.Fatalf("file modality error = %v, want unsupported file input modality", err)
-	}
+	require.ErrorAs(t, err, &providerErr, "file modality error")
+	require.Equal(t, "unsupported_input_modality", providerErr.Code, "file modality error")
+	require.Contains(t, providerErr.Message, "file input", "file modality error")
 
 	bundle.RenderedMedia[0].Representation = modelcontext.MediaRepresentationInlineText
 	prepareInput.Context = bundle
-	if _, err := PrepareForSend(context.Background(), client, prepareInput); err != nil {
-		t.Fatalf("inline text document: %v", err)
-	}
+	_, err = PrepareForSend(context.Background(), client, prepareInput)
+	require.NoError(t, err, "inline text document")
 
 	bundle.RenderedMedia[0].Representation = modelcontext.MediaRepresentationInline
 	bundle.RenderedMedia[0].RouteParsed = true
 	prepareInput.Context = bundle
-	if _, err := PrepareForSend(context.Background(), client, prepareInput); err != nil {
-		t.Fatalf("route-parsed document: %v", err)
-	}
+	_, err = PrepareForSend(context.Background(), client, prepareInput)
+	require.NoError(t, err, "route-parsed document")
 
 	bundle.RenderedMedia[0].RouteParsed = false
 	prepareInput.Context = bundle
 	_, err = PrepareForSend(context.Background(), client, prepareInput)
-	if !errors.As(err, &providerErr) || providerErr.Code != "unsupported_input_modality" {
-		t.Fatalf("file modality error = %v, want unsupported input modality", err)
-	}
+	require.ErrorAs(t, err, &providerErr, "file modality error")
+	require.Equal(t, "unsupported_input_modality", providerErr.Code, "file modality error")
 
 	client.capabilities.InputModalities = []string{"text", "image", "file"}
 	client.capabilities.OutputModalities = []string{"audio"}
 	_, err = PrepareForSend(context.Background(), client, prepareInput)
-	if !errors.As(err, &providerErr) || providerErr.Code != "unsupported_output_modality" {
-		t.Fatalf("output modality error = %v, want unsupported output modality", err)
-	}
+	require.ErrorAs(t, err, &providerErr, "output modality error")
+	require.Equal(t, "unsupported_output_modality", providerErr.Code, "output modality error")
 
 	client.capabilities.OutputModalities = []string{"text"}
-	if _, err := PrepareForSend(context.Background(), client, prepareInput); err != nil {
-		t.Fatalf("compatible modalities: %v", err)
-	}
+	_, err = PrepareForSend(context.Background(), client, prepareInput)
+	require.NoError(t, err, "compatible modalities")
 }
 
 func TestParseRetryAfterPreservesWireForm(t *testing.T) {
@@ -276,12 +236,8 @@ func TestParseRetryAfterPreservesWireForm(t *testing.T) {
 		date.HTTPDate == nil || !date.HTTPDate.Equal(wantDate) {
 		t.Fatalf("date Retry-After = %+v, want %s", date, wantDate)
 	}
-	if got := ParseRetryAfter("not-a-retry-delay"); got != nil {
-		t.Fatalf("malformed Retry-After = %+v, want nil", got)
-	}
-	if got := RetryAfterFromHeader(http.Header{"Retry-After-Ms": []string{"1e30"}}); got != nil {
-		t.Fatalf("overflowing Retry-After-Ms = %+v, want nil", got)
-	}
+	require.Nil(t, ParseRetryAfter("not-a-retry-delay"), "malformed Retry-After")
+	require.Nil(t, RetryAfterFromHeader(http.Header{"Retry-After-Ms": []string{"1e30"}}), "overflowing Retry-After-Ms")
 }
 
 func TestShouldRetryFromHeaderAcceptsOnlyExplicitBooleans(t *testing.T) {
@@ -296,14 +252,11 @@ func TestShouldRetryFromHeaderAcceptsOnlyExplicitBooleans(t *testing.T) {
 	} {
 		got := ShouldRetryFromHeader(http.Header{"X-Should-Retry": []string{test.value}})
 		if got == nil || test.want == nil {
-			if got != nil || test.want != nil {
-				t.Fatalf("X-Should-Retry %q = %v, want %v", test.value, got, test.want)
-			}
+			require.Nil(t, got, "X-Should-Retry %q", test.value)
+			require.Nil(t, test.want, "X-Should-Retry %q", test.value)
 			continue
 		}
-		if *got != *test.want {
-			t.Fatalf("X-Should-Retry %q = %v, want %v", test.value, *got, *test.want)
-		}
+		require.Equal(t, *test.want, *got, "X-Should-Retry %q", test.value)
 	}
 }
 
@@ -314,17 +267,12 @@ func boolPointer(value bool) *bool {
 func TestAmbiguousProviderOutcomePreservesCauseAndClassification(t *testing.T) {
 	cause := ProviderError{Kind: ErrorKindTransient, RequestID: "req_1"}
 	err := AmbiguousProviderOutcome(cause)
-	if !IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("error = %T %v, want ambiguous provider outcome", err, err)
-	}
+	require.True(t, IsAmbiguousProviderOutcome(err), "error = %T %v, want ambiguous provider outcome", err, err)
 	var providerErr ProviderError
-	if !errors.As(err, &providerErr) || providerErr.RequestID != "req_1" {
-		t.Fatalf("wrapped provider error = %+v", providerErr)
-	}
+	require.ErrorAs(t, err, &providerErr, "wrapped provider error = %+v", providerErr)
+	require.Equal(t, "req_1", providerErr.RequestID, "wrapped provider error = %+v", providerErr)
 	var wantWrapper *AmbiguousProviderOutcomeError
-	if !errors.As(err, &wantWrapper) {
-		t.Fatalf("error = %T %v, want ambiguous wrapper", err, err)
-	}
+	require.ErrorAs(t, err, &wantWrapper, "error = %T %v, want ambiguous wrapper", err, err)
 	var gotWrapper *AmbiguousProviderOutcomeError
 	if !errors.As(AmbiguousProviderOutcome(err), &gotWrapper) || gotWrapper != wantWrapper {
 		t.Fatal("wrapping an ambiguous outcome should be idempotent")
@@ -396,9 +344,7 @@ func TestToolCallsFromEnvelopePreservesContentOrder(t *testing.T) {
 		},
 	}
 	calls := ToolCallsFromEnvelope(envelope)
-	if len(calls) != 2 {
-		t.Fatalf("tool calls = %+v, want 2", calls)
-	}
+	require.Len(t, calls, 2, "tool calls")
 	if calls[0].ID != "call_first" {
 		t.Fatalf("first tool call = %+v, want call_first in content order", calls[0])
 	}
@@ -410,10 +356,7 @@ func TestToolCallsFromEnvelopePreservesContentOrder(t *testing.T) {
 func TestResponseEnvelopeRejectsInvalidToolCalls(t *testing.T) {
 	for _, tc := range []struct {
 		name, id, input string
-	}{
-		{"missing ID", "", `{}`},
-		{"malformed arguments", "call_bad", `{"command":`},
-	} {
+	}{{"missing ID", "", `{}`}, {"malformed arguments", "call_bad", `{"command":`}} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := NewResponseEnvelopeForStorage("test-model", "test", "default", Response{
 				ID: "resp_1", StopReason: modelenvelope.StopReasonToolUse,
@@ -438,14 +381,11 @@ func TestResponseEnvelopePreservesOrderedContentParts(t *testing.T) {
 		StopReason: modelenvelope.StopReasonEndTurn,
 	})
 	require.NoError(t, err, "response envelope")
-	if len(envelope.Normalized.Content) != 3 {
-		t.Fatalf("content parts = %+v, want 3", envelope.Normalized.Content)
+	var parts []string
+	for _, part := range envelope.Normalized.Content {
+		parts = append(parts, string(part.Type)+":"+part.Text)
 	}
-	if envelope.Normalized.Content[0].Text != "before" ||
-		envelope.Normalized.Content[1].Text != "middle" ||
-		envelope.Normalized.Content[2].Text != "after" {
-		t.Fatalf("ordered content parts not preserved: %+v", envelope.Normalized.Content)
-	}
+	require.Equal(t, []string{"text:before", "reasoning:middle", "text:after"}, parts, "ordered content parts")
 }
 
 func TestResponseEnvelopeAcceptsEmptySuccessfulContent(t *testing.T) {
@@ -454,47 +394,29 @@ func TestResponseEnvelopeAcceptsEmptySuccessfulContent(t *testing.T) {
 		StopReason: modelenvelope.StopReasonEndTurn,
 	})
 	require.NoError(t, err, "response envelope")
-	if len(envelope.Normalized.Content) != 0 ||
-		envelope.Normalized.StopReason != modelenvelope.StopReasonEndTurn {
-		t.Fatalf("empty successful response changed: %+v", envelope.Normalized)
-	}
+	require.Len(t, envelope.Normalized.Content, 0, "empty successful response changed: %+v", envelope.Normalized)
+	require.Equal(t, modelenvelope.StopReasonEndTurn, envelope.Normalized.StopReason,
+		"empty successful response changed: %+v", envelope.Normalized)
 }
 
-func TestResponseEnvelopeAcceptsReasoningParts(t *testing.T) {
-	envelope, err := NewResponseEnvelopeForStorage("test-model", "test", "default", Response{
-		ID: "resp_reasoning",
-		Content: []ResponsePart{
-			{Type: "reasoning", Text: "visible summary"},
-			{Type: "text", Text: "final answer"},
-		},
-		StopReason: modelenvelope.StopReasonEndTurn,
-	})
-	require.NoError(t, err, "response envelope")
-	if len(envelope.Normalized.Content) != 2 ||
-		envelope.Normalized.Content[0].Type != "reasoning" ||
-		envelope.Normalized.Content[0].Text != "visible summary" ||
-		envelope.Normalized.Content[1].Type != "text" {
-		t.Fatalf("reasoning content part not preserved: %+v", envelope.Normalized.Content)
-	}
-}
-
-func TestResponseEnvelopeAcceptsWholeOutputReplayAndRejectsNull(t *testing.T) {
+func TestResponseEnvelopeKeepsWholeOutputReplayAndOmitsNull(t *testing.T) {
+	replay := `[{"type":"reasoning","encrypted_content":"opaque"}]`
 	envelope, err := NewResponseEnvelopeForStorage("test-model", "test", "default", Response{
 		ID:             "resp_replay",
-		ProviderReplay: json.RawMessage(`[{"type":"reasoning","encrypted_content":"opaque"}]`),
+		ProviderReplay: json.RawMessage(replay),
 		Content:        []ResponsePart{{Type: "reasoning", Text: "summary"}},
 		StopReason:     modelenvelope.StopReasonEndTurn,
 	})
-	if err != nil || len(envelope.ProviderReplay) == 0 {
-		t.Fatalf("whole-output replay was not preserved: envelope=%+v err=%v", envelope, err)
-	}
-	_, err = NewResponseEnvelopeForStorage("test-model", "test", "default", Response{
+	require.NoError(t, err, "whole-output replay")
+	require.JSONEq(t, replay, string(envelope.ProviderReplay), "whole-output replay")
+	envelope, err = NewResponseEnvelopeForStorage("test-model", "test", "default", Response{
 		ID:             "resp_bad",
 		ProviderReplay: json.RawMessage(`null`),
 		Content:        []ResponsePart{{Type: "text", Text: "answer"}},
 		StopReason:     modelenvelope.StopReasonEndTurn,
 	})
 	require.NoError(t, err, "null replay should be treated as absent")
+	require.Empty(t, envelope.ProviderReplay, "null replay should be omitted")
 }
 
 func TestValidateProviderJSONRejectsDatabaseUnsafeStrings(t *testing.T) {
@@ -507,25 +429,18 @@ func TestValidateProviderJSONRejectsDatabaseUnsafeStrings(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if err := ValidateProviderJSON(test.body); err == nil {
-				t.Fatal("expected database-unsafe provider JSON to be rejected")
-			}
+			require.Error(t, ValidateProviderJSON(test.body), "expected database-unsafe provider JSON to be rejected")
 		})
 	}
 }
 
 func TestResponseEnvelopeRejectsDatabaseUnsafeProviderStrings(t *testing.T) {
 	_, err := NewResponseEnvelopeForStorage("test-model", "test", "default", Response{
-		ID: "resp_1",
-		Content: []ResponsePart{{
-			Type: modelenvelope.ResponsePartTypeText,
-			Text: "unsafe\x00text",
-		}},
+		ID:         "resp_1",
+		Content:    []ResponsePart{{Type: modelenvelope.ResponsePartTypeText, Text: "unsafe\x00text"}},
 		StopReason: modelenvelope.StopReasonEndTurn,
 	})
-	if err == nil {
-		t.Fatal("expected NUL provider content to be rejected")
-	}
+	require.Error(t, err, "expected NUL provider content to be rejected")
 }
 
 func TestProviderReplayIdentityIsIndependentFromSendCredentials(t *testing.T) {
@@ -561,14 +476,8 @@ func TestAPIIdentityForClientRequiresCompleteIdentity(t *testing.T) {
 		wantOK      bool
 	}{
 		{name: "nil"},
-		{
-			name:   "format only",
-			client: replayIdentityClient{apiFormat: "openai-chat-completions"},
-		},
-		{
-			name:   "variant only",
-			client: replayIdentityClient{apiVariant: "openrouter"},
-		},
+		{name: "format only", client: replayIdentityClient{apiFormat: "openai-chat-completions"}},
+		{name: "variant only", client: replayIdentityClient{apiVariant: "openrouter"}},
 		{
 			name:        "complete",
 			client:      replayIdentityClient{apiFormat: "openai-chat-completions", apiVariant: "openrouter"},
@@ -581,17 +490,9 @@ func TestAPIIdentityForClientRequiresCompleteIdentity(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			apiFormat, apiVariant, ok := APIIdentityForClient(test.client)
-			if apiFormat != test.wantFormat || apiVariant != test.wantVariant || ok != test.wantOK {
-				t.Fatalf(
-					"API identity = %q/%q/%t, want %q/%q/%t",
-					apiFormat,
-					apiVariant,
-					ok,
-					test.wantFormat,
-					test.wantVariant,
-					test.wantOK,
-				)
-			}
+			require.Equal(t, test.wantFormat, apiFormat, "API identity")
+			require.Equal(t, test.wantVariant, apiVariant, "API identity")
+			require.Equal(t, test.wantOK, ok, "API identity")
 		})
 	}
 }

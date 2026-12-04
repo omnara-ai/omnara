@@ -16,6 +16,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/daemonprotocol"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/stretchr/testify/require"
 )
 
 func TestBlaxelProviderProvisionCreatesSandboxAndDaemon(t *testing.T) {
@@ -24,28 +25,13 @@ func TestBlaxelProviderProvisionCreatesSandboxAndDaemon(t *testing.T) {
 	machineID := uuid.MustParse("00000000-0000-0000-0000-000000000001")
 	machineProvisioning := testMachineProvisioning(t, nil)
 
-	result, err := provider.ProvisionMachine(
-		context.Background(),
-		testInstallationID(),
-		machineID,
-		machineProvisioning,
-		"machine-token",
-		nil,
-		true,
-	)
-	if err != nil {
-		t.Fatalf("provision blaxel machine: %v", err)
-	}
+	result, err := provider.ProvisionMachine(context.Background(), testInstallationID(), machineID, machineProvisioning,
+		"machine-token", nil, true)
+	require.NoError(t, err, "provision blaxel machine")
 	wantName, err := providers.MachineAllocationName(testInstallationID(), machineID)
-	if err != nil {
-		t.Fatalf("blaxel sandbox name: %v", err)
-	}
-	if result.ProviderResourceID != wantName {
-		t.Fatalf("provider resource id = %q, want %q", result.ProviderResourceID, wantName)
-	}
-	if len(api.createRequests) != 1 {
-		t.Fatalf("create requests = %d, want 1", len(api.createRequests))
-	}
+	require.NoError(t, err, "blaxel sandbox name")
+	require.Equal(t, wantName, result.ProviderResourceID, "provider resource id")
+	require.Equal(t, 1, len(api.createRequests), "create requests")
 	create := api.createRequests[0]
 	wantLabels := mustSandboxOwnershipLabels(t, testInstallationID(), machineID)
 	if create.Metadata.Name != wantName ||
@@ -65,56 +51,36 @@ func TestBlaxelProviderProvisionCreatesSandboxAndDaemon(t *testing.T) {
 		env["OMNARA_MACHINE_TOKEN"] != daemonprotocol.ProviderInjectedMachineToken {
 		t.Fatalf("unexpected sandbox env: %+v", create.Spec.Runtime.Envs)
 	}
-	if create.Spec.Network == nil || len(create.Spec.Network.Proxy.Routing) != 1 {
-		t.Fatalf("unexpected sandbox network: %+v", create.Spec.Network)
-	}
+	require.NotNil(t, create.Spec.Network, "unexpected sandbox network")
+	require.Len(t, create.Spec.Network.Proxy.Routing, 1, "unexpected sandbox network")
 	route := create.Spec.Network.Proxy.Routing[0]
-	if !slices.Equal(route.Destinations, []string{"api.omnara.test"}) || len(route.Secrets) != 1 {
-		t.Fatalf("unexpected proxy route: %+v", route)
-	}
+	require.True(t, slices.Equal(route.Destinations, []string{"api.omnara.test"}), "unexpected proxy route: %+v", route)
+	require.Len(t, route.Secrets, 1, "unexpected proxy route: %+v", route)
 	for secretName, secretValue := range route.Secrets {
 		if !strings.HasPrefix(secretName, "omnara-machine-token-") || secretValue != "machine-token" ||
 			route.Headers[daemonprotocol.MachineTokenHeader] != "{{SECRET:"+secretName+"}}" || len(route.Headers) != 1 {
 			t.Fatalf("unexpected proxy route: %+v", route)
 		}
 	}
-	if _, ok := env[testStartupScriptEnvVar]; ok {
-		t.Fatalf("startup payload should be omitted: %+v", create.Spec.Runtime.Envs)
-	}
-	if len(api.processRequests) != 1 {
-		t.Fatalf("process requests = %d, want 1", len(api.processRequests))
-	}
+	_, ok := env[testStartupScriptEnvVar]
+	require.False(t, ok, "startup payload should be omitted: %+v", create.Spec.Runtime.Envs)
+	require.Equal(t, 1, len(api.processRequests), "process requests")
 	process := api.processRequests[0]
 	if process.Name != daemonProcessName || !process.KeepAlive ||
 		process.Timeout != 0 || process.WaitForCompletion {
 		t.Fatalf("unexpected process request: %+v", process)
 	}
-	if process.Command != providers.ManagedBootScript() {
-		t.Fatalf("process command = %q, want daemon launcher", process.Command)
-	}
+	require.Equal(t, providers.ManagedBootScript(), process.Command, "process command")
 }
 
 func TestBlaxelProviderProvisionEnablesSleepWithInitialAwakeProcess(t *testing.T) {
 	api := newFakeAPI()
 	provider := newTestProvider(api)
-	result, err := provider.ProvisionMachine(
-		context.Background(),
-		testInstallationID(),
-		uuid.New(),
-		testMachineProvisioning(t, map[string]any{"sleep_after_ms": 45000}),
-		"machine-token",
-		nil,
-		true,
-	)
-	if err != nil {
-		t.Fatalf("provision sleeping blaxel machine: %v", err)
-	}
-	if result.SandboxURL == "" {
-		t.Fatal("sleeping blaxel machine omitted sandbox url")
-	}
-	if provider.ProvisioningTimeout() != time.Minute {
-		t.Fatalf("provisioning timeout = %s", provider.ProvisioningTimeout())
-	}
+	result, err := provider.ProvisionMachine(context.Background(), testInstallationID(), uuid.New(),
+		testMachineProvisioning(t, map[string]any{"sleep_after_ms": 45000}), "machine-token", nil, true)
+	require.NoError(t, err, "provision sleeping blaxel machine")
+	require.NotEmpty(t, result.SandboxURL, "sleeping blaxel machine omitted sandbox url")
+	require.Equal(t, time.Minute, provider.ProvisioningTimeout(), "provisioning timeout")
 	env := sandboxEnvMap(api.createRequests[0].Spec.Runtime.Envs)
 	if env[daemonprotocol.SleepAfterEnvVar] != "45000" ||
 		env[daemonprotocol.WakeListenAddrEnvVar] != ":"+
@@ -123,27 +89,21 @@ func TestBlaxelProviderProvisionEnablesSleepWithInitialAwakeProcess(t *testing.T
 		t.Fatalf("unexpected sleep env: %+v", env)
 	}
 	ports := api.createRequests[0].Spec.Runtime.Ports
-	if len(ports) != 1 || ports[0].Name != wakePortName ||
-		ports[0].Protocol != wakePortProtocol ||
-		ports[0].Target != daemonprotocol.WakeListenerPort {
-		t.Fatalf("unexpected sleep ports: %+v", ports)
-	}
-	if len(api.processRequests) != 1 {
-		t.Fatalf("process requests = %d, want 1", len(api.processRequests))
-	}
+	require.Len(t, ports, 1, "unexpected sleep ports")
+	require.Equal(t, wakePortName, ports[0].Name, "unexpected sleep ports")
+	require.Equal(t, wakePortProtocol, ports[0].Protocol, "unexpected sleep ports")
+	require.Equal(t, daemonprotocol.WakeListenerPort, ports[0].Target, "unexpected sleep ports")
+	require.Equal(t, 1, len(api.processRequests), "process requests")
 	process := api.processRequests[0]
 	if process.Name != daemonProcessName || process.KeepAlive || process.Timeout != 0 ||
 		process.WaitForCompletion {
 		t.Fatalf("unexpected daemon process: %+v", process)
 	}
 	managedBoot := providers.ManagedBootScript()
-	if !strings.HasSuffix(process.Command, managedBoot) ||
-		!strings.Contains(
-			process.Command,
-			"omnara_awake_process_name_prefix="+daemonprotocol.BlaxelAwakeProcessNamePrefix,
-		) {
-		t.Fatalf("daemon process is missing the awake process boot preamble: %q", process.Command)
-	}
+	require.True(t, strings.HasSuffix(process.Command, managedBoot),
+		"daemon process is missing the awake process boot preamble")
+	require.Contains(t, process.Command, "omnara_awake_process_name_prefix="+daemonprotocol.BlaxelAwakeProcessNamePrefix,
+		"daemon process is missing the awake process boot preamble")
 	processName := daemonprotocol.BlaxelAwakeProcessName(4242)
 	awakeProcess, found := api.processesByName[result.ProviderResourceID+"/"+processName]
 	if !found || normalizeSandboxProcessStatus(awakeProcess.Status) != processStatusRunning ||
@@ -159,44 +119,27 @@ func TestBlaxelProviderWakeUsesSandboxPort(t *testing.T) {
 		ProviderResourceID: "omnara-mch-test",
 		SandboxURL:         "https://sbx-test.bl.run",
 	}
-	if err := provider.WakeMachine(context.Background(), input); err != nil {
-		t.Fatalf("wake blaxel machine: %v", err)
-	}
-	if api.wakeTarget.Metadata.Name != input.ProviderResourceID ||
-		api.wakeTarget.Metadata.URL != input.SandboxURL {
-		t.Fatalf("unexpected wake target: %+v", api.wakeTarget)
-	}
+	require.NoError(t, provider.WakeMachine(context.Background(), input), "wake blaxel machine")
+	require.Equal(t, input.ProviderResourceID, api.wakeTarget.Metadata.Name, "unexpected wake target: %+v", api.wakeTarget)
+	require.Equal(t, input.SandboxURL, api.wakeTarget.Metadata.URL, "unexpected wake target: %+v", api.wakeTarget)
 
 	wakeErr := errors.New("wake failed")
 	api.wakeErr = wakeErr
-	if err := provider.WakeMachine(context.Background(), input); !errors.Is(err, wakeErr) {
-		t.Fatalf("failed wake error = %v, want %v", err, wakeErr)
-	}
+	require.ErrorIs(t, provider.WakeMachine(context.Background(), input), wakeErr, "failed wake error")
 }
 
 func TestBlaxelProviderProvisionIncludesMachineEnv(t *testing.T) {
 	api := newFakeAPI()
 	provider := newTestProvider(api)
 
-	_, err := provider.ProvisionMachine(
-		context.Background(),
-		testInstallationID(),
-		uuid.New(),
-		testMachineProvisioning(t, nil),
-		"machine-token",
-		map[string]string{"APP_ENV": "production", "GITHUB_TOKEN": "resolved-secret"},
-		true,
-	)
-	if err != nil {
-		t.Fatalf("provision blaxel machine: %v", err)
-	}
-	if len(api.createRequests) != 1 {
-		t.Fatalf("create requests = %d, want 1", len(api.createRequests))
-	}
+	_, err := provider.ProvisionMachine(context.Background(), testInstallationID(), uuid.New(),
+		testMachineProvisioning(t, nil), "machine-token",
+		map[string]string{"APP_ENV": "production", "GITHUB_TOKEN": "resolved-secret"}, true)
+	require.NoError(t, err, "provision blaxel machine")
+	require.Equal(t, 1, len(api.createRequests), "create requests")
 	env := sandboxEnvMap(api.createRequests[0].Spec.Runtime.Envs)
-	if env["APP_ENV"] != "production" || env["GITHUB_TOKEN"] != "resolved-secret" {
-		t.Fatalf("sandbox env missing machine env: %+v", env)
-	}
+	require.Equal(t, "production", env["APP_ENV"], "sandbox env missing machine env: %+v", env)
+	require.Equal(t, "resolved-secret", env["GITHUB_TOKEN"], "sandbox env missing machine env: %+v", env)
 	if env["OMNARA_API_URL"] == "" || env["OMNARA_MACHINE_TOKEN"] != daemonprotocol.ProviderInjectedMachineToken {
 		t.Fatalf("sandbox env missing bootstrap env: %+v", env)
 	}
@@ -208,19 +151,10 @@ func TestBlaxelProviderProvisionRejectsAnAPIURLThatCannotBeInjected(t *testing.T
 		provider := newTestProvider(api)
 		provider.omnaraAPIURL = apiURL
 
-		_, err := provider.ProvisionMachine(
-			context.Background(),
-			testInstallationID(),
-			uuid.New(),
-			testMachineProvisioning(t, map[string]any{"startup_script": "echo ready\n"}),
-			"machine-token",
-			nil,
-			true,
-		)
-		if !errors.Is(err, providers.ErrPermanent) || len(api.createRequests) != 0 {
-			t.Fatalf("api url %s: error = %v creates = %d, want a permanent error before any sandbox",
-				apiURL, err, len(api.createRequests))
-		}
+		_, err := provider.ProvisionMachine(context.Background(), testInstallationID(), uuid.New(),
+			testMachineProvisioning(t, map[string]any{"startup_script": "echo ready\n"}), "machine-token", nil, true)
+		require.ErrorIs(t, err, providers.ErrPermanent, "api url %s", apiURL)
+		require.Len(t, api.createRequests, 0, "api url %s", apiURL)
 	}
 }
 
@@ -229,27 +163,139 @@ func TestBlaxelProviderProvisionRunsStartupScriptBeforeDaemon(t *testing.T) {
 	provider := newTestProvider(api)
 	startupScript := "echo startup-ready\n"
 
+	_, err := provider.ProvisionMachine(context.Background(), testInstallationID(), uuid.New(),
+		testMachineProvisioning(t, map[string]any{"startup_script": startupScript}), "machine-token", nil, true)
+	require.NoError(t, err, "provision blaxel machine")
+	process := api.processRequests[0]
+	wantCommand := providers.ManagedBootScript()
+	require.Equal(t, wantCommand, process.Command, "process command does not run startup before daemon")
+	env := sandboxEnvMap(api.createRequests[0].Spec.Runtime.Envs)
+	wantPayload := base64.StdEncoding.EncodeToString([]byte(providers.StartupScriptWithoutProxyEnv(startupScript)))
+	require.Equal(t, wantPayload, env[testStartupScriptEnvVar], "startup payload")
+}
+
+func TestBlaxelProviderProvisionWithInternetAllowlistTurnsOnFirewall(t *testing.T) {
+	api := newFakeAPI()
+	provider := newTestProvider(api)
+	provider.daemonDownloadURLs = []string{"https://releases.omnara.test/omnarad/"}
+	startupScript := "git clone https://github.com/acme/repo\n"
+
 	_, err := provider.ProvisionMachine(
 		context.Background(),
 		testInstallationID(),
 		uuid.New(),
-		testMachineProvisioning(t, map[string]any{"startup_script": startupScript}),
+		testMachineProvisioning(t, map[string]any{
+			"internet_allowlist": []string{" GET:docs.example.com"},
+			"startup_script":     startupScript,
+		}),
 		"machine-token",
-		nil,
+		map[string]string{
+			"SANDBOX_DISABLE_PROCESS_LOGGING": "true", "HTTPS_PROXY": "http://user:1", "http_proxy": "http://user:2",
+			"Ssl_Cert_File": "/user/mixed.pem",
+		},
 		true,
 	)
 	if err != nil {
 		t.Fatalf("provision blaxel machine: %v", err)
 	}
-	process := api.processRequests[0]
-	wantCommand := providers.ManagedBootScript()
-	if process.Command != wantCommand {
-		t.Fatalf("process command does not run startup before daemon")
+	network := api.createRequests[0].Spec.Network
+	if network == nil || network.Firewall == nil || !slices.Equal(network.Firewall.Rulesets, []string{"proxy"}) {
+		t.Fatalf("firewall = %+v, want proxy ruleset", network)
+	}
+	wantDomains := []string{
+		"api.omnara.test/v1/daemon/",
+		"GET:api.omnara.test/install/",
+		"GET:releases.omnara.test/omnarad/",
+		"GET:docs.example.com",
+	}
+	if !slices.Equal(network.Proxy.AllowedDomains, wantDomains) {
+		t.Fatalf("allowed domains = %q, want %q", network.Proxy.AllowedDomains, wantDomains)
+	}
+	route := network.Proxy.Routing[0]
+	if len(route.Secrets) != 1 {
+		t.Fatalf("proxy route secrets = %d, want 1", len(route.Secrets))
+	}
+	for secretName := range route.Secrets {
+		secret := "{{SECRET:" + secretName + "}}"
+		if len(route.Headers) != 2 || route.Headers["Authorization"] != "Bearer "+secret ||
+			route.Headers[daemonprotocol.MachineTokenHeader] != secret {
+			t.Fatalf("proxy route headers = %+v, want injected Authorization and machine token", route.Headers)
+		}
 	}
 	env := sandboxEnvMap(api.createRequests[0].Spec.Runtime.Envs)
-	wantPayload := base64.StdEncoding.EncodeToString([]byte(providers.StartupScriptWithoutProxyEnv(startupScript)))
-	if env[testStartupScriptEnvVar] != wantPayload {
-		t.Fatalf("startup payload = %q, want %q", env[testStartupScriptEnvVar], wantPayload)
+	wantProviderEnv := "HTTP_PROXY,HTTPS_PROXY,NO_PROXY,http_proxy,https_proxy,no_proxy," +
+		"SSL_CERT_FILE,REQUESTS_CA_BUNDLE,CURL_CA_BUNDLE,NODE_EXTRA_CA_CERTS"
+	if env[daemonprotocol.ProviderEnvVar] != wantProviderEnv {
+		t.Fatalf("provider env = %q, want %q", env[daemonprotocol.ProviderEnvVar], wantProviderEnv)
+	}
+	_, hasUserHTTPSProxy := env["HTTPS_PROXY"]
+	_, hasUserLowercaseProxy := env["http_proxy"]
+	if hasUserHTTPSProxy || hasUserLowercaseProxy || env["Ssl_Cert_File"] != "/user/mixed.pem" ||
+		env["SANDBOX_DISABLE_PROCESS_LOGGING"] != "true" {
+		t.Fatalf("sandbox env = %+v, want the machine env without connection settings", env)
+	}
+	wantStartupScript := "export HTTPS_PROXY='http://user:1' http_proxy='http://user:2'\n" + startupScript
+	if env[testStartupScriptEnvVar] != base64.StdEncoding.EncodeToString([]byte(wantStartupScript)) {
+		t.Fatalf("startup payload = %q, want the user's connection settings before the script",
+			env[testStartupScriptEnvVar])
+	}
+	if api.processRequests[0].Command != testConnectionEnvExport+"\n"+providers.ManagedBootScript() {
+		t.Fatalf("process command = %q, want the connection export before the daemon launcher",
+			api.processRequests[0].Command)
+	}
+
+	provider.daemonDownloadURLs = []string{
+		"https://github.com/omnara-ai/omnara/releases/download/", "https://release-assets.githubusercontent.com/",
+	}
+	if _, err := provider.ProvisionMachine(
+		context.Background(),
+		testInstallationID(),
+		uuid.New(),
+		testMachineProvisioning(t, map[string]any{"internet_allowlist": []string{}}),
+		"machine-token",
+		nil,
+		true,
+	); err != nil {
+		t.Fatalf("provision with GitHub download URLs: %v", err)
+	}
+	domains := api.createRequests[len(api.createRequests)-1].Spec.Network.Proxy.AllowedDomains
+	wantDownloadDomains := []string{
+		"GET:github.com/omnara-ai/omnara/releases/download/", "GET:release-assets.githubusercontent.com/",
+	}
+	if !slices.Equal(domains[2:], wantDownloadDomains) {
+		t.Fatalf("download domains = %q, want %q", domains[2:], wantDownloadDomains)
+	}
+
+	for _, downloadURLs := range [][]string{nil, {"https://releases.example.test:8443/omnarad/"}} {
+		provider.daemonDownloadURLs = downloadURLs
+		_, err = provider.ProvisionMachine(
+			context.Background(),
+			testInstallationID(),
+			uuid.New(),
+			testMachineProvisioning(t, map[string]any{"internet_allowlist": []string{}}),
+			"machine-token",
+			nil,
+			true,
+		)
+		if !errors.Is(err, providers.ErrPermanent) || !strings.Contains(err.Error(), "daemon download URLs") {
+			t.Fatalf("provision with download URLs %q error = %v, want permanent download URL error", downloadURLs, err)
+		}
+	}
+}
+
+func TestBlaxelProviderProvisionWithoutInternetAllowlistKeepsMachineEnvOnTheSandbox(t *testing.T) {
+	api := newFakeAPI()
+	machineEnv := map[string]string{"APP_ENV": "test", "HTTPS_PROXY": "http://user:1"}
+	if _, err := newTestProvider(api).ProvisionMachine(
+		context.Background(), testInstallationID(), uuid.New(),
+		testMachineProvisioning(t, nil), "machine-token", machineEnv, true,
+	); err != nil {
+		t.Fatalf("provision blaxel machine: %v", err)
+	}
+	env := sandboxEnvMap(api.createRequests[0].Spec.Runtime.Envs)
+	_, hasProviderEnv := env[daemonprotocol.ProviderEnvVar]
+	if hasProviderEnv || env["APP_ENV"] != "test" || env["HTTPS_PROXY"] != "http://user:1" {
+		t.Fatalf("sandbox env = %+v, want the machine env and no provider env", env)
 	}
 }
 
@@ -258,9 +304,7 @@ func TestBlaxelProviderProvisionRetryConvergesOnExistingSandbox(t *testing.T) {
 	provider := newTestProvider(api)
 	machineID := uuid.New()
 	name, err := providers.MachineAllocationName(testInstallationID(), machineID)
-	if err != nil {
-		t.Fatalf("blaxel sandbox name: %v", err)
-	}
+	require.NoError(t, err, "blaxel sandbox name")
 	target := sandbox{
 		Metadata: resourceMetadata{
 			Name: name, URL: "https://sbx-existing.test.bl.run",
@@ -273,27 +317,12 @@ func TestBlaxelProviderProvisionRetryConvergesOnExistingSandbox(t *testing.T) {
 		Status: processStatusRunning, KeepAlive: true,
 	}
 
-	result, err := provider.ProvisionMachine(
-		context.Background(),
-		testInstallationID(),
-		machineID,
-		testMachineProvisioning(t, nil),
-		"retry-token",
-		nil,
-		true,
-	)
-	if err != nil {
-		t.Fatalf("provision existing blaxel machine: %v", err)
-	}
-	if result.ProviderResourceID != name || len(api.sandboxesByName) != 1 ||
-		len(api.processRequests) != 0 {
-		t.Fatalf(
-			"result=%q sandboxes=%d process requests=%d",
-			result.ProviderResourceID,
-			len(api.sandboxesByName),
-			len(api.processRequests),
-		)
-	}
+	result, err := provider.ProvisionMachine(context.Background(), testInstallationID(), machineID,
+		testMachineProvisioning(t, nil), "retry-token", nil, true)
+	require.NoError(t, err, "provision existing blaxel machine")
+	require.Equal(t, name, result.ProviderResourceID, "resource id")
+	require.Len(t, api.sandboxesByName, 1, "sandboxes")
+	require.Len(t, api.processRequests, 0, "process requests")
 }
 
 func TestBlaxelProviderProvisionRejectsMissingCreateConflict(t *testing.T) {
@@ -301,26 +330,13 @@ func TestBlaxelProviderProvisionRejectsMissingCreateConflict(t *testing.T) {
 	api.createErr = apiError{StatusCode: http.StatusConflict}
 	provider := newTestProvider(api)
 
-	_, err := provider.ProvisionMachine(
-		context.Background(),
-		testInstallationID(),
-		uuid.New(),
-		testMachineProvisioning(t, nil),
-		"machine-token",
-		nil,
-		true,
-	)
-	if err == nil || !strings.Contains(err.Error(), "create conflicted but the sandbox is not usable") {
-		t.Fatalf("provision error = %v, want unusable conflict error", err)
-	}
-	if len(api.createRequests) != 1 || len(api.processRequests) != 0 || len(api.deletedNames) != 0 {
-		t.Fatalf(
-			"creates=%d processes=%d deleted=%v",
-			len(api.createRequests),
-			len(api.processRequests),
-			api.deletedNames,
-		)
-	}
+	_, err := provider.ProvisionMachine(context.Background(), testInstallationID(), uuid.New(),
+		testMachineProvisioning(t, nil), "machine-token", nil, true)
+	require.Error(t, err, "provision error")
+	require.Contains(t, err.Error(), "create conflicted but the sandbox is not usable", "provision error")
+	require.Len(t, api.createRequests, 1, "creates")
+	require.Len(t, api.processRequests, 0, "process requests")
+	require.Len(t, api.deletedNames, 0, "deletes")
 }
 
 func TestBlaxelProviderProvisionReturnsDaemonStartError(t *testing.T) {
@@ -329,21 +345,10 @@ func TestBlaxelProviderProvisionReturnsDaemonStartError(t *testing.T) {
 	api.startProcessErr = startErr
 	provider := newTestProvider(api)
 
-	result, err := provider.ProvisionMachine(
-		context.Background(),
-		testInstallationID(),
-		uuid.New(),
-		testMachineProvisioning(t, nil),
-		"machine-token",
-		nil,
-		true,
-	)
-	if !errors.Is(err, startErr) {
-		t.Fatalf("provision error = %v, want %v", err, startErr)
-	}
-	if result.ProviderResourceID == "" {
-		t.Fatal("daemon start error omitted the observed provider resource id")
-	}
+	result, err := provider.ProvisionMachine(context.Background(), testInstallationID(), uuid.New(),
+		testMachineProvisioning(t, nil), "machine-token", nil, true)
+	require.ErrorIs(t, err, startErr, "provision error = %v, want %v", err, startErr)
+	require.NotEmpty(t, result.ProviderResourceID, "daemon start error omitted the observed provider resource id")
 }
 
 func TestBlaxelProviderProvisionRejectsNonRunningDaemonProcess(t *testing.T) {
@@ -351,20 +356,83 @@ func TestBlaxelProviderProvisionRejectsNonRunningDaemonProcess(t *testing.T) {
 	api.processStatus = "completed"
 	provider := newTestProvider(api)
 
-	result, err := provider.ProvisionMachine(
-		context.Background(),
-		testInstallationID(),
-		uuid.New(),
-		testMachineProvisioning(t, nil),
-		"machine-token",
-		nil,
-		true,
-	)
-	if err == nil || !strings.Contains(err.Error(), `started with status "completed"`) {
-		t.Fatalf("provision error = %v, want non-running daemon process error", err)
+	result, err := provider.ProvisionMachine(context.Background(), testInstallationID(), uuid.New(),
+		testMachineProvisioning(t, nil), "machine-token", nil, true)
+	require.Error(t, err, "provision error")
+	require.Contains(t, err.Error(), `started with status "completed"`, "provision error")
+	require.NotEmpty(t, result.ProviderResourceID, "daemon status error omitted the observed provider resource id")
+}
+
+func TestStartupScriptWithConnectionOverrides(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		script     string
+		machineEnv map[string]string
+		want       string
+	}{
+		{name: "no script", machineEnv: map[string]string{"REQUESTS_CA_BUNDLE": "/user/ca.pem"}, want: ""},
+		{
+			name: "no overrides", script: "echo ready\n",
+			machineEnv: map[string]string{"APP_ENV": "prod"}, want: "echo ready\n",
+		},
+		{
+			name: "certificate override", script: "echo ready\n",
+			machineEnv: map[string]string{"REQUESTS_CA_BUNDLE": "/user/it's.pem", "APP_ENV": "prod"},
+			want:       "export REQUESTS_CA_BUNDLE='/user/it'\\''s.pem'\necho ready\n",
+		},
+		{
+			name: "one proxy spelling", script: "echo ready\n",
+			machineEnv: map[string]string{"https_proxy": "http://corp:3128"},
+			want:       "export https_proxy='http://corp:3128'\necho ready\n",
+		},
+		{
+			name: "both proxy spellings", script: "echo ready\n",
+			machineEnv: map[string]string{"HTTPS_PROXY": "http://upper:1", "https_proxy": "http://lower:2"},
+			want:       "export HTTPS_PROXY='http://upper:1' https_proxy='http://lower:2'\necho ready\n",
+		},
+		{
+			name: "mixed case is another variable", script: "echo ready\n",
+			machineEnv: map[string]string{"Https_Proxy": "http://corp:3128"}, want: "echo ready\n",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := startupScriptWithConnectionOverrides(test.script, test.machineEnv); got != test.want {
+				t.Fatalf("startup script = %q, want %q", got, test.want)
+			}
+		})
 	}
-	if result.ProviderResourceID == "" {
-		t.Fatal("daemon status error omitted the observed provider resource id")
+}
+
+const testConnectionEnvExport = `export http_proxy="$HTTP_PROXY" https_proxy="$HTTPS_PROXY" no_proxy="$NO_PROXY"`
+
+func TestEnsureDaemonProcessExportsConnectionEnvFirstWhenFirewalled(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		sleepEnabled bool
+		firewalled   bool
+		want         string
+	}{
+		{name: "normal", want: providers.ManagedBootScript()},
+		{name: "firewalled", firewalled: true, want: testConnectionEnvExport + "\n" + providers.ManagedBootScript()},
+		{
+			name: "firewalled with sleep", sleepEnabled: true, firewalled: true,
+			want: testConnectionEnvExport + "\n" + managedBootScriptWithAwakeProcess(providers.ManagedBootScript()),
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			api := newFakeAPI()
+			api.processKeepAlive = new(bool)
+			*api.processKeepAlive = !test.sleepEnabled
+			target := sandbox{Metadata: resourceMetadata{Name: "sandbox"}}
+			if _, err := ensureDaemonProcess(
+				context.Background(), api, target, "", test.sleepEnabled, test.firewalled,
+			); err != nil {
+				t.Fatalf("ensure daemon process: %v", err)
+			}
+			if api.processRequests[0].Command != test.want {
+				t.Fatalf("process command = %q, want %q", api.processRequests[0].Command, test.want)
+			}
+		})
 	}
 }
 
@@ -392,12 +460,9 @@ func TestEnsureDaemonProcessRejectsMismatchedKeepAlive(t *testing.T) {
 				api.processKeepAlive = &test.keepAlive
 			}
 
-			_, err := ensureDaemonProcess(
-				context.Background(), api, target, "", test.sleepEnabled,
-			)
-			if err == nil || !strings.Contains(err.Error(), "keep-alive") {
-				t.Fatalf("ensure daemon process error = %v, want keep-alive mismatch", err)
-			}
+			_, err := ensureDaemonProcess(context.Background(), api, target, "", test.sleepEnabled, false)
+			require.Error(t, err, "ensure daemon process error")
+			require.Contains(t, err.Error(), "keep-alive", "ensure daemon process error")
 		})
 	}
 }
@@ -409,9 +474,7 @@ func TestBlaxelProviderProvisionReplacesUnusableSandbox(t *testing.T) {
 			provider := newTestProvider(api)
 			machineID := uuid.New()
 			name, err := providers.MachineAllocationName(testInstallationID(), machineID)
-			if err != nil {
-				t.Fatalf("blaxel sandbox name: %v", err)
-			}
+			require.NoError(t, err, "blaxel sandbox name")
 			api.sandboxesByName[name] = sandbox{
 				Metadata: resourceMetadata{
 					Name: name, URL: "https://sbx-old.test.bl.run",
@@ -420,50 +483,21 @@ func TestBlaxelProviderProvisionReplacesUnusableSandbox(t *testing.T) {
 				Status: sandboxDeploymentStatus(status),
 			}
 
-			_, err = provider.ProvisionMachine(
-				context.Background(),
-				testInstallationID(),
-				machineID,
-				testMachineProvisioning(t, nil),
-				"machine-token",
-				nil,
-				true,
-			)
-			if !errors.Is(err, providers.ErrResourceReplaced) {
-				t.Fatalf("first provision after %s conflict error = %v", status, err)
-			}
-			if len(api.deletedNames) != 1 || api.deletedNames[0] != name ||
-				len(api.createRequests) != 1 || len(api.processRequests) != 0 {
-				t.Fatalf(
-					"deleted=%v creates=%d processes=%d",
-					api.deletedNames,
-					len(api.createRequests),
-					len(api.processRequests),
-				)
-			}
+			_, err = provider.ProvisionMachine(context.Background(), testInstallationID(), machineID,
+				testMachineProvisioning(t, nil), "machine-token", nil, true)
+			require.ErrorIs(t, err, providers.ErrResourceReplaced, "first provision after %s conflict error = %v", status, err)
+			require.Len(t, api.deletedNames, 1, "deleted")
+			require.Equal(t, name, api.deletedNames[0], "deleted")
+			require.Len(t, api.createRequests, 1, "creates")
+			require.Len(t, api.processRequests, 0, "process requests")
 
-			result, err := provider.ProvisionMachine(
-				context.Background(),
-				testInstallationID(),
-				machineID,
-				testMachineProvisioning(t, nil),
-				"machine-token",
-				nil,
-				true,
-			)
-			if err != nil {
-				t.Fatalf("retry provision after %s conflict: %v", status, err)
-			}
-			if result.ProviderResourceID != name || len(api.deletedNames) != 1 ||
-				len(api.createRequests) != 2 || len(api.processRequests) != 1 {
-				t.Fatalf(
-					"result=%q deleted=%v creates=%d processes=%d",
-					result.ProviderResourceID,
-					api.deletedNames,
-					len(api.createRequests),
-					len(api.processRequests),
-				)
-			}
+			result, err := provider.ProvisionMachine(context.Background(), testInstallationID(), machineID,
+				testMachineProvisioning(t, nil), "machine-token", nil, true)
+			require.NoError(t, err, "retry provision after %s conflict", status)
+			require.Equal(t, name, result.ProviderResourceID, "resource id")
+			require.Len(t, api.deletedNames, 1, "deleted")
+			require.Len(t, api.createRequests, 2, "creates")
+			require.Len(t, api.processRequests, 1, "process requests")
 		})
 	}
 }
@@ -474,9 +508,7 @@ func TestBlaxelProviderProvisionWaitsForDeployingSandbox(t *testing.T) {
 	t.Cleanup(func() { sandboxDeploymentPollInterval = savedPollInterval })
 	machineID := uuid.New()
 	sandboxName, err := providers.MachineAllocationName(testInstallationID(), machineID)
-	if err != nil {
-		t.Fatalf("blaxel sandbox name: %v", err)
-	}
+	require.NoError(t, err, "blaxel sandbox name")
 	for _, test := range []struct {
 		name           string
 		nextStatuses   []sandboxDeploymentStatus
@@ -522,27 +554,13 @@ func TestBlaxelProviderProvisionWaitsForDeployingSandbox(t *testing.T) {
 				defer cancel()
 			}
 
-			result, err := newTestProvider(api).ProvisionMachine(
-				ctx,
-				testInstallationID(),
-				machineID,
-				testMachineProvisioning(t, nil),
-				"machine-token",
-				nil,
-				true,
-			)
-			if !errors.Is(err, test.wantErr) || result.ProviderResourceID != test.wantResourceID ||
-				len(api.nextStatuses) != 0 || !slices.Equal(api.deletedNames, test.wantDeleted) ||
-				len(api.processRequests) != test.wantProcesses {
-				t.Fatalf(
-					"provision error = %v resource = %q unread statuses = %v deleted = %v process requests = %d",
-					err,
-					result.ProviderResourceID,
-					api.nextStatuses,
-					api.deletedNames,
-					len(api.processRequests),
-				)
-			}
+			result, err := newTestProvider(api).ProvisionMachine(ctx, testInstallationID(), machineID,
+				testMachineProvisioning(t, nil), "machine-token", nil, true)
+			require.ErrorIs(t, err, test.wantErr, "provision error deleted = %v", api.deletedNames)
+			require.Equal(t, test.wantResourceID, result.ProviderResourceID, "provision error deleted = %v", api.deletedNames)
+			require.Len(t, api.nextStatuses, 0, "provision error deleted = %v", api.deletedNames)
+			require.True(t, slices.Equal(api.deletedNames, test.wantDeleted), "provision error deleted = %v", api.deletedNames)
+			require.Len(t, api.processRequests, test.wantProcesses, "provision error deleted = %v", api.deletedNames)
 		})
 	}
 }
@@ -565,9 +583,7 @@ func TestBlaxelProviderProvisionRejectsNonReadySandbox(t *testing.T) {
 			provider := newTestProvider(api)
 			machineID := uuid.New()
 			name, err := providers.MachineAllocationName(testInstallationID(), machineID)
-			if err != nil {
-				t.Fatalf("blaxel sandbox name: %v", err)
-			}
+			require.NoError(t, err, "blaxel sandbox name")
 			api.sandboxesByName[name] = sandbox{
 				Metadata: resourceMetadata{
 					Name: name, URL: "https://sbx-old.test.bl.run",
@@ -576,21 +592,12 @@ func TestBlaxelProviderProvisionRejectsNonReadySandbox(t *testing.T) {
 				Status: sandboxDeploymentStatus(test.status),
 			}
 
-			_, err = provider.ProvisionMachine(
-				context.Background(),
-				testInstallationID(),
-				machineID,
-				testMachineProvisioning(t, nil),
-				"machine-token",
-				nil,
-				true,
-			)
-			if err == nil || !strings.Contains(err.Error(), "not ready") {
-				t.Fatalf("provision error = %v, want non-ready sandbox error", err)
-			}
-			if len(api.deletedNames) != 0 || len(api.processRequests) != 0 {
-				t.Fatalf("deleted=%v process requests=%d", api.deletedNames, len(api.processRequests))
-			}
+			_, err = provider.ProvisionMachine(context.Background(), testInstallationID(), machineID,
+				testMachineProvisioning(t, nil), "machine-token", nil, true)
+			require.Error(t, err, "provision error")
+			require.Contains(t, err.Error(), "not ready", "provision error")
+			require.Len(t, api.deletedNames, 0, "deleted")
+			require.Len(t, api.processRequests, 0, "process requests")
 		})
 	}
 }
@@ -602,37 +609,25 @@ func TestBlaxelProviderProvisionRejectsNameCollision(t *testing.T) {
 			provider := newTestProvider(api)
 			machineID := uuid.New()
 			name, err := providers.MachineAllocationName(testInstallationID(), machineID)
-			if err != nil {
-				t.Fatalf("blaxel sandbox name: %v", err)
-			}
+			require.NoError(t, err, "blaxel sandbox name")
 			api.sandboxesByName[name] = sandbox{
 				Metadata: resourceMetadata{
 					Name: name, URL: "https://sbx-collision.test.bl.run",
 					Labels: map[string]string{
-						installationLabel: mustSandboxOwnershipLabels(
-							t, testInstallationID(), machineID,
-						)[installationLabel],
+						installationLabel: mustSandboxOwnershipLabels(t, testInstallationID(),
+							machineID)[installationLabel],
 						machineLabel: "other",
 					},
 				},
 				Status: sandboxDeploymentStatus(status),
 			}
 
-			_, err = provider.ProvisionMachine(
-				context.Background(),
-				testInstallationID(),
-				machineID,
-				testMachineProvisioning(t, nil),
-				"machine-token",
-				nil,
-				true,
-			)
-			if err == nil || !strings.Contains(err.Error(), "ownership label") {
-				t.Fatalf("provision collision error = %v", err)
-			}
-			if len(api.deletedNames) != 0 || len(api.processRequests) != 0 {
-				t.Fatalf("deleted=%v process requests=%d", api.deletedNames, len(api.processRequests))
-			}
+			_, err = provider.ProvisionMachine(context.Background(), testInstallationID(), machineID,
+				testMachineProvisioning(t, nil), "machine-token", nil, true)
+			require.Error(t, err, "provision collision error")
+			require.Contains(t, err.Error(), "ownership label", "provision collision error")
+			require.Len(t, api.deletedNames, 0, "deleted")
+			require.Len(t, api.processRequests, 0, "process requests")
 		})
 	}
 }
@@ -643,9 +638,7 @@ func TestBlaxelProviderInspectAndDelete(t *testing.T) {
 	installationOwner := owners[installationLabel]
 	machineOwner := owners[machineLabel]
 	name, err := providers.MachineAllocationName(testInstallationID(), machineID)
-	if err != nil {
-		t.Fatalf("blaxel sandbox name: %v", err)
-	}
+	require.NoError(t, err, "blaxel sandbox name")
 	for _, test := range []struct {
 		name              string
 		status            string
@@ -677,111 +670,56 @@ func TestBlaxelProviderInspectAndDelete(t *testing.T) {
 				}
 			}
 			provider := newTestProvider(api)
-			resourceID, found, err := provider.InspectMachine(
-				context.Background(),
-				testInstallationID(),
-				machineID,
-				testMachineProvisioning(t, nil),
-				"",
-			)
-			if (err != nil) != test.wantErr || found != test.found {
-				t.Fatalf("inspect resource=%q found=%t err=%v", resourceID, found, err)
-			}
+			resourceID, found, err := provider.InspectMachine(context.Background(), testInstallationID(), machineID,
+				testMachineProvisioning(t, nil), "")
+			require.Equal(t, test.wantErr, err != nil, "inspect resource=%q err=%v", resourceID, err)
+			require.Equal(t, test.found, found, "inspect resource=%q err=%v", resourceID, err)
 			wantResourceID := ""
 			if test.found {
 				wantResourceID = name
 			}
-			if resourceID != wantResourceID {
-				t.Fatalf("resource id = %q, want %q", resourceID, wantResourceID)
-			}
+			require.Equal(t, wantResourceID, resourceID, "resource id")
 		})
 	}
 
 	api := newFakeAPI()
 	api.sandboxesByName[name] = sandbox{
 		Metadata: resourceMetadata{
-			Name: name,
-			Labels: map[string]string{
-				installationLabel: installationOwner,
-				machineLabel:      machineOwner,
-			},
+			Name:   name,
+			Labels: map[string]string{installationLabel: installationOwner, machineLabel: machineOwner},
 		},
 	}
 	provider := newTestProvider(api)
-	if err := provider.DeleteMachine(
-		context.Background(),
-		testInstallationID(),
-		machineID,
-		executionstore.MachineProvisioningConfig{},
-		"",
-	); err == nil {
-		t.Fatal("expected missing provider resource id error")
-	}
-	if err := provider.DeleteMachine(
-		context.Background(),
-		testInstallationID(),
-		machineID,
-		executionstore.MachineProvisioningConfig{},
-		name,
-	); err != nil {
-		t.Fatalf("delete machine: %v", err)
-	}
-	if len(api.deletedNames) != 1 || api.deletedNames[0] != name {
-		t.Fatalf("deleted names = %v", api.deletedNames)
-	}
+	require.Error(t, provider.DeleteMachine(context.Background(), testInstallationID(), machineID,
+		executionstore.MachineProvisioningConfig{}, ""), "expected missing provider resource id error")
+	require.NoError(t, provider.DeleteMachine(context.Background(), testInstallationID(), machineID,
+		executionstore.MachineProvisioningConfig{}, name), "delete machine")
+	require.Len(t, api.deletedNames, 1, "deleted names")
+	require.Equal(t, name, api.deletedNames[0], "deleted names")
 	foreignName := "foreign"
 	api.sandboxesByName[foreignName] = sandbox{
 		Metadata: resourceMetadata{
-			Name: foreignName,
-			Labels: map[string]string{
-				installationLabel: installationOwner,
-				machineLabel:      machineOwner,
-			},
+			Name:   foreignName,
+			Labels: map[string]string{installationLabel: installationOwner, machineLabel: machineOwner},
 		},
 	}
-	if err := provider.DeleteMachine(
-		context.Background(),
-		testInstallationID(),
-		machineID,
+	if err := provider.DeleteMachine(context.Background(), testInstallationID(), machineID,
 		executionstore.MachineProvisioningConfig{},
-		foreignName,
-	); err == nil || !strings.Contains(err.Error(), "ownership labels") {
+		foreignName); err == nil || !strings.Contains(err.Error(), "ownership labels") {
 		t.Fatalf("foreign machine error = %v, want ownership error", err)
 	}
-	if len(api.deletedNames) != 1 {
-		t.Fatalf("deleted foreign sandbox: %v", api.deletedNames)
-	}
+	require.Len(t, api.deletedNames, 1, "deleted foreign sandbox")
 	api.sandboxesByName[name] = sandbox{Metadata: resourceMetadata{
-		Name: name,
-		Labels: map[string]string{
-			installationLabel: installationOwner,
-			machineLabel:      machineOwner,
-		},
+		Name:   name,
+		Labels: map[string]string{installationLabel: installationOwner, machineLabel: machineOwner},
 	}}
-	if err := provider.DeleteMachine(
-		context.Background(),
-		testInstallationID(),
-		machineID,
-		executionstore.MachineProvisioningConfig{},
-		"stale",
-	); err != nil {
-		t.Fatalf("delete machine by allocation name: %v", err)
-	}
-	if len(api.deletedNames) != 2 || api.deletedNames[1] != name {
-		t.Fatalf("deleted names = %v", api.deletedNames)
-	}
-	if err := provider.DeleteMachine(
-		context.Background(),
-		testInstallationID(),
-		machineID,
-		executionstore.MachineProvisioningConfig{},
-		"already-absent",
-	); err != nil {
-		t.Fatalf("delete already absent machine: %v", err)
-	}
-	if len(api.deletedNames) != 2 {
-		t.Fatalf("already absent machine caused a delete request: %v", api.deletedNames)
-	}
+	require.NoError(t, provider.DeleteMachine(context.Background(), testInstallationID(), machineID,
+		executionstore.MachineProvisioningConfig{}, "stale"), "delete machine by allocation name")
+	require.Len(t, api.deletedNames, 2, "deleted names")
+	require.Equal(t, name, api.deletedNames[1], "deleted names")
+	require.NoError(t, provider.DeleteMachine(context.Background(), testInstallationID(), machineID,
+		executionstore.MachineProvisioningConfig{}, "already-absent"), "delete already absent machine")
+	require.Len(t, api.deletedNames, 2, "already absent machine caused a delete request")
 }
 
 func newTestProvider(api apiClient) *provider {
@@ -880,11 +818,7 @@ func (f *fakeAPI) StartSandboxProcess(
 	if f.processKeepAlive != nil {
 		keepAlive = *f.processKeepAlive
 	}
-	process := sandboxProcess{
-		PID:       "4242",
-		Status:    f.processStatus,
-		KeepAlive: keepAlive,
-	}
+	process := sandboxProcess{PID: "4242", Status: f.processStatus, KeepAlive: keepAlive}
 	f.processesByName[key] = process
 	if request.Name == daemonProcessName && !request.KeepAlive &&
 		normalizeSandboxProcessStatus(process.Status) == processStatusRunning {
@@ -919,11 +853,7 @@ func TestProviderCheckConnectionListsOneSandbox(t *testing.T) {
 	}))
 	defer server.Close()
 
-	err := (&provider{api: newTestRESTClient(server.URL)}).CheckConnection(
-		context.Background(),
-		executionstore.MachineProvisioningConfig{},
-	)
-	if !isStatus(err, http.StatusUnauthorized) {
-		t.Fatalf("check connection error = %v, want HTTP 401", err)
-	}
+	err := (&provider{api: newTestRESTClient(server.URL)}).CheckConnection(context.Background(),
+		executionstore.MachineProvisioningConfig{})
+	require.True(t, isStatus(err, http.StatusUnauthorized), "check connection error = %v, want HTTP 401", err)
 }

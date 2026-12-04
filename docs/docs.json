@@ -163,6 +163,7 @@
                   "machines/providers/e2b",
                   "machines/providers/freestyle",
                   "machines/providers/modal",
+                  "machines/providers/novita",
                   "machines/providers/superserve",
                   "machines/providers/tenki",
                   "machines/providers/unikraft"
@@ -187,6 +188,17 @@
               "integrations/slack",
               "integrations/github",
               "integrations/discord"
+            ]
+          },
+          {
+            "group": "Self-hosting",
+            "pages": [
+              "self-hosting/deployment",
+              "self-hosting/architecture",
+              "self-hosting/configuration",
+              "self-hosting/docker-machines",
+              "self-hosting/windows",
+              "self-hosting/windows-dependencies"
             ]
           }
         ]
@@ -222,7 +234,7 @@
   },
   "footer": {
     "socials": {
-      "x": "https://twitter.com/omnaraai",
+      "x": "https://x.com/omnara",
       "linkedin": "https://linkedin.com/company/omnara",
       "discord": "https://discord.gg/Dc46sYk6e3"
     }

@@ -72,22 +72,16 @@ func kernelTestUserPrincipal(userID uuid.UUID) identitystore.PrincipalRecord {
 
 func kernelTestKeyWrapper(t *testing.T) secrets.KeyWrapper {
 	t.Helper()
-	wrapper, err := secrets.NewLocalKeyWrapper(
-		"kernel-test-key",
-		map[string][]byte{"kernel-test-key": []byte("0123456789abcdef0123456789abcdef")},
-	)
-	if err != nil {
-		t.Fatalf("create kernel test key wrapper: %v", err)
-	}
+	wrapper, err := secrets.NewLocalKeyWrapper("kernel-test-key",
+		map[string][]byte{"kernel-test-key": []byte("0123456789abcdef0123456789abcdef")})
+	require.NoError(t, err, "create kernel test key wrapper")
 	return wrapper
 }
 
 func kernelTestOmnaraActorParams(t *testing.T, userID uuid.UUID) *executionstore.ActorParams {
 	t.Helper()
 	params, err := executionstore.OmnaraActorParams(kernelTestOrgID, kernelTestUserPrincipal(userID))
-	if err != nil {
-		t.Fatalf("create Omnara actor params: %v", err)
-	}
+	require.NoError(t, err, "create Omnara actor params")
 	return params
 }
 
@@ -107,50 +101,37 @@ func newKernelFixture(t *testing.T, ctx context.Context, opts ...storage.Option)
 	t.Helper()
 	pool := integrationdb.OpenMigratedPool(t, ctx, "../../../migrations")
 	now := time.Date(2026, 5, 25, 12, 0, 0, 0, time.UTC)
-	if _, err := pool.Exec(ctx, `
+	_, err := pool.Exec(ctx, `
 		INSERT INTO users(id, display_name, created_at, updated_at)
 		VALUES ($1, 'Kernel Test User', $2, $2)
-	`, kernelTestUserID, now); err != nil {
-		t.Fatalf("seed user: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `
+	`, kernelTestUserID, now)
+	require.NoError(t, err, "seed user")
+	_, err = pool.Exec(ctx, `
 		INSERT INTO orgs(id, name, idempotency_key, created_at, updated_at)
 		VALUES ($1, 'Kernel Test Org', 'kernel-test-org', $2, $2)
-	`, kernelTestOrgID, now); err != nil {
-		t.Fatalf("seed org: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `
+	`, kernelTestOrgID, now)
+	require.NoError(t, err, "seed org")
+	_, err = pool.Exec(ctx, `
 		INSERT INTO projects(id, org_id, name, idempotency_key, created_at, updated_at)
 		VALUES ($1, $2, 'Kernel Test Project', 'kernel-test-project', $3, $3)
-	`, kernelTestProjectID, kernelTestOrgID, now); err != nil {
-		t.Fatalf("seed project: %v", err)
-	}
-	store := storage.NewStore(
-		pool,
-		append([]storage.Option{
-			storage.WithSecretKeyWrapper(kernelTestKeyWrapper(t)),
-			storage.WithBlobStore(integrationblob.MustOpen(t, ctx)),
-			storage.WithMachinePoolProviders(kernelTestMachinePoolProviders{}),
-			storage.WithModelCallRetryBackoff(func(int, string) time.Duration { return 0 }),
-		}, opts...)...,
-	)
-	if _, err := store.Identity().AddOrgMembership(
-		ctx,
-		identitystore.AddOrgMembershipInput{OrgID: kernelTestOrgID, UserID: kernelTestUserID, Role: "admin"},
-	); err != nil {
-		t.Fatalf("seed org membership: %v", err)
-	}
-	if _, err := store.Identity().AddProjectMembership(
-		ctx,
-		identitystore.AddProjectMembershipInput{
-			OrgID:     kernelTestOrgID,
-			ProjectID: kernelTestProjectID,
-			UserID:    kernelTestUserID,
-			Role:      "operator",
-		},
-	); err != nil {
-		t.Fatalf("seed project membership: %v", err)
-	}
+	`, kernelTestProjectID, kernelTestOrgID, now)
+	require.NoError(t, err, "seed project")
+	store := storage.NewStore(pool, append([]storage.Option{
+		storage.WithSecretKeyWrapper(kernelTestKeyWrapper(t)),
+		storage.WithBlobStore(integrationblob.MustOpen(t, ctx)),
+		storage.WithMachinePoolProviders(kernelTestMachinePoolProviders{}),
+		storage.WithModelCallRetryBackoff(func(int, string) time.Duration { return 0 }),
+	}, opts...)...)
+	_, err = store.Identity().AddOrgMembership(ctx,
+		identitystore.AddOrgMembershipInput{OrgID: kernelTestOrgID, UserID: kernelTestUserID, Role: "admin"})
+	require.NoError(t, err, "seed org membership")
+	_, err = store.Identity().AddProjectMembership(ctx, identitystore.AddProjectMembershipInput{
+		OrgID:     kernelTestOrgID,
+		ProjectID: kernelTestProjectID,
+		UserID:    kernelTestUserID,
+		Role:      "operator",
+	})
+	require.NoError(t, err, "seed project membership")
 	return kernelFixture{Pool: pool, Store: store, Now: now}
 }
 
@@ -162,15 +143,8 @@ func (f kernelFixture) createAgent(
 	tools ...string,
 ) (uuid.UUID, uuid.UUID) {
 	t.Helper()
-	return f.createNamedAgentWithModelOptions(
-		t,
-		ctx,
-		"Kernel Test",
-		modelSelection,
-		now,
-		kernelConfiguredModelOptions{},
-		tools...,
-	)
+	return f.createNamedAgentWithModelOptions(t, ctx, "Kernel Test", modelSelection, now,
+		kernelConfiguredModelOptions{}, tools...)
 }
 
 func (f kernelFixture) createAgentWithModelOptions(
@@ -182,15 +156,7 @@ func (f kernelFixture) createAgentWithModelOptions(
 	tools ...string,
 ) (uuid.UUID, uuid.UUID) {
 	t.Helper()
-	return f.createNamedAgentWithModelOptions(
-		t,
-		ctx,
-		"Kernel Test",
-		modelSelection,
-		now,
-		modelOptions,
-		tools...,
-	)
+	return f.createNamedAgentWithModelOptions(t, ctx, "Kernel Test", modelSelection, now, modelOptions, tools...)
 }
 
 func (f kernelFixture) createNamedAgentWithModelOptions(
@@ -203,9 +169,8 @@ func (f kernelFixture) createNamedAgentWithModelOptions(
 ) (uuid.UUID, uuid.UUID) {
 	t.Helper()
 	providerConfigBaseName, configuredModelName, ok := strings.Cut(modelSelection, "/")
-	if !ok {
-		t.Fatalf("kernel test model selection %q must be provider-config-base/configured-model-name", modelSelection)
-	}
+	require.True(t, ok, "kernel test model selection %q must be provider-config-base/configured-model-name",
+		modelSelection)
 	providerConfigName := providerConfigBaseName + "-prod"
 	agentProfileIdempotencyKey := "kernel-agent-" + providerConfigName + "-" + configuredModelName + "-" + now.Format(
 		time.RFC3339Nano,
@@ -222,27 +187,16 @@ func (f kernelFixture) createNamedAgentWithModelOptions(
 			sourceYAML += "  " + name + ": {}\n"
 		}
 	}
-	profileRecord := f.createConfigAndProfileBookmarkWithModelOptions(
-		t,
-		ctx,
-		name,
-		agentProfileIdempotencyKey,
-		sourceYAML,
-		modelOptions,
-	)
-	launch, err := f.Store.Execution().LaunchAgent(
-		ctx,
-		executionstore.LaunchAgentInput{
-			ProjectID:      kernelTestProjectID,
-			ProfileID:      profileRecord.ID,
-			AgentConfigID:  profileRecord.CurrentConfigID,
-			LaunchedBy:     kernelTestUserPrincipal(kernelTestUserID),
-			IdempotencyKey: launchIdempotencyKey,
-		},
-	)
-	if err != nil {
-		t.Fatalf("launch agent: %v", err)
-	}
+	profileRecord := f.createConfigAndProfileBookmarkWithModelOptions(t, ctx, name, agentProfileIdempotencyKey,
+		sourceYAML, modelOptions)
+	launch, err := f.Store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
+		ProjectID:      kernelTestProjectID,
+		ProfileID:      profileRecord.ID,
+		AgentConfigID:  profileRecord.CurrentConfigID,
+		LaunchedBy:     kernelTestUserPrincipal(kernelTestUserID),
+		IdempotencyKey: launchIdempotencyKey,
+	})
+	require.NoError(t, err, "launch agent")
 	return launch.Agent.ID, kernelTestUserID
 }
 
@@ -252,14 +206,8 @@ func (f kernelFixture) createConfigAndProfileBookmark(
 	name, idempotencyKey, sourceYAML string,
 ) executionstore.AgentProfileRecord {
 	t.Helper()
-	return f.createConfigAndProfileBookmarkWithModelOptions(
-		t,
-		ctx,
-		name,
-		idempotencyKey,
-		sourceYAML,
-		kernelConfiguredModelOptions{},
-	)
+	return f.createConfigAndProfileBookmarkWithModelOptions(t, ctx, name, idempotencyKey, sourceYAML,
+		kernelConfiguredModelOptions{})
 }
 
 func (f kernelFixture) createConfigAndProfileBookmarkWithModelOptions(
@@ -278,18 +226,14 @@ func (f kernelFixture) createConfigAndProfileBookmarkWithModelOptions(
 		CompiledDefinition:      json.RawMessage(compiled.CanonicalJSON),
 		EffectiveDefinitionHash: compiled.Hash,
 	})
-	if err != nil {
-		t.Fatalf("create agent config: %v", err)
-	}
+	require.NoError(t, err, "create agent config")
 	profileRecord, err := f.Store.Execution().CreateAgentProfile(ctx, executionstore.CreateAgentProfileInput{
 		ProjectID:       kernelTestProjectID,
 		Name:            name,
 		CurrentConfigID: config.ID,
 		IdempotencyKey:  idempotencyKey,
 	})
-	if err != nil {
-		t.Fatalf("create agent profile: %v", err)
-	}
+	require.NoError(t, err, "create agent profile")
 	return profileRecord
 }
 
@@ -310,9 +254,7 @@ func (f kernelFixture) compileAgentYAMLResolvedWithModelOptions(
 ) agentconfig.Result {
 	t.Helper()
 	source, err := agentconfig.ParseSource(agentconfig.SourceFormatYAML, []byte(sourceYAML))
-	if err != nil {
-		t.Fatalf("parse agent config source: %v", err)
-	}
+	require.NoError(t, err, "parse agent config source")
 	configuredModel := f.ensureModelSelection(t, ctx, source.Model.ProviderConfig, source.Model.Name, modelOptions)
 	compiled, err := agentconfig.Compile(agentconfig.SourceFormatYAML, []byte(sourceYAML), agentconfig.CompileOptions{
 		ResolveModelSelection: func(
@@ -322,12 +264,8 @@ func (f kernelFixture) compileAgentYAMLResolvedWithModelOptions(
 			return resolvedKernelAgentConfigModel(configuredModel), nil
 		},
 		ResolveMachinePoolName: func(machinePoolName string) (uuid.UUID, error) {
-			machinePoolID, err := f.Store.Execution().ResolveAgentConfigMachinePoolName(
-				ctx,
-				kernelTestOrgID,
-				kernelTestProjectID,
-				machinePoolName,
-			)
+			machinePoolID, err := f.Store.Execution().ResolveAgentConfigMachinePoolName(ctx, kernelTestOrgID,
+				kernelTestProjectID, machinePoolName)
 			if err != nil {
 				return uuid.Nil, err
 			}
@@ -348,9 +286,7 @@ func (f kernelFixture) compileAgentYAMLResolvedWithModelOptions(
 			return agentconfig.SkillResolution{ID: records[0].ID, Name: records[0].Name}, nil
 		},
 	})
-	if err != nil {
-		t.Fatalf("compile resolved agent config: %v", err)
-	}
+	require.NoError(t, err, "compile resolved agent config")
 	return compiled
 }
 
@@ -358,10 +294,7 @@ func resolvedKernelAgentConfigModel(
 	configuredModel modelstore.ConfiguredModelRecord,
 ) agentconfig.ResolvedModelSelection {
 	supportsTools := configuredModel.SupportsTools
-	return agentconfig.ResolvedModelSelection{
-		ConfiguredModelID: configuredModel.ID,
-		SupportsTools:     &supportsTools,
-	}
+	return agentconfig.ResolvedModelSelection{ConfiguredModelID: configuredModel.ID, SupportsTools: &supportsTools}
 }
 
 func (f kernelFixture) ensureModelSelection(
@@ -374,9 +307,8 @@ func (f kernelFixture) ensureModelSelection(
 	provider := storagefixture.EnsureModelProvider(t, ctx, f.Store.Models(), f.Store.Secrets(),
 		storagefixture.ModelProviderInput{OrgID: kernelTestOrgID, UserID: kernelTestUserID, Name: providerConfigName})
 	if provider.ManagementKind == management.Cluster {
-		configuredModel, err := f.Store.Models().GetConfiguredModelByName(
-			ctx, kernelTestOrgID, provider.ID, configuredModelName,
-		)
+		configuredModel, err := f.Store.Models().GetConfiguredModelByName(ctx, kernelTestOrgID, provider.ID,
+			configuredModelName)
 		require.NoError(t, err, "load cluster configured model %s/%s", providerConfigName, configuredModelName)
 		return configuredModel
 	}
@@ -405,9 +337,7 @@ func (f kernelFixture) provisionClusterModel(
 ) {
 	t.Helper()
 	tx, err := f.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin cluster model provisioning: %v", err)
-	}
+	require.NoError(t, err, "begin cluster model provisioning")
 	defer func() { _ = tx.Rollback(ctx) }()
 	credential, _, err := f.Store.Secrets().CreateTx(ctx, tx, secretstore.CreateSecretInput{
 		OrgID:          kernelTestOrgID,
@@ -418,10 +348,8 @@ func (f kernelFixture) provisionClusterModel(
 		Metadata:       resourcemeta.Metadata{},
 		Actor:          kernelTestUserPrincipal(kernelTestUserID),
 	})
-	if err != nil {
-		t.Fatalf("provision cluster model credential: %v", err)
-	}
-	if err := f.Store.Models().ProvisionDefaultTx(
+	require.NoError(t, err, "provision cluster model credential")
+	require.NoError(t, f.Store.Models().ProvisionDefaultTx(
 		ctx,
 		tx,
 		kernelTestOrgID,
@@ -442,12 +370,8 @@ func (f kernelFixture) provisionClusterModel(
 				MaxOutputTokens:     new(8192),
 			}},
 		},
-	); err != nil {
-		t.Fatalf("provision cluster model: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit cluster model provisioning: %v", err)
-	}
+	), "provision cluster model")
+	require.NoError(t, tx.Commit(ctx), "commit cluster model provisioning")
 }
 
 func (f kernelFixture) setManagedWorkAdmission(
@@ -456,14 +380,13 @@ func (f kernelFixture) setManagedWorkAdmission(
 	allowed bool,
 ) {
 	t.Helper()
-	if _, err := f.Pool.Exec(ctx, `
+	_, err := f.Pool.Exec(ctx, `
 INSERT INTO org_managed_work_admission(org_id, new_managed_work_allowed)
 VALUES ($1, $2)
 ON CONFLICT (org_id) DO UPDATE
 SET new_managed_work_allowed = EXCLUDED.new_managed_work_allowed
-`, kernelTestOrgID, allowed); err != nil {
-		t.Fatalf("set managed work admission to %v: %v", allowed, err)
-	}
+`, kernelTestOrgID, allowed)
+	require.NoError(t, err, "set managed work admission to %v", allowed)
 }
 
 func parseConfiguredModelID(t *testing.T, compiled agentconfig.Result) uuid.UUID {
@@ -498,14 +421,8 @@ func currentProjectModelGrantIDForKernelConfig(
 	config executionstore.AgentConfigRecord,
 ) uuid.UUID {
 	t.Helper()
-	return currentProjectModelGrantIDForKernelConfiguredModelID(
-		t,
-		ctx,
-		store,
-		config.OrgID,
-		config.ProjectID,
-		config.ConfiguredModelID,
-	)
+	return currentProjectModelGrantIDForKernelConfiguredModelID(t, ctx, store, config.OrgID, config.ProjectID,
+		config.ConfiguredModelID)
 }
 
 func currentProjectModelGrantIDForKernelConfiguredModelID(
@@ -518,9 +435,7 @@ func currentProjectModelGrantIDForKernelConfiguredModelID(
 ) uuid.UUID {
 	t.Helper()
 	grant, err := store.Models().GetActiveProjectModelGrantForConfiguredModel(ctx, orgID, projectID, configuredModelID)
-	if err != nil {
-		t.Fatalf("load project model grant for configured model %s: %v", configuredModelID, err)
-	}
+	require.NoError(t, err, "load project model grant for configured model %s", configuredModelID)
 	return grant.ID
 }
 
@@ -532,9 +447,7 @@ func currentRevisionIDForKernelConfiguredModelID(
 ) uuid.UUID {
 	t.Helper()
 	configuredModel, err := store.Models().GetConfiguredModel(ctx, kernelTestOrgID, configuredModelID)
-	if err != nil {
-		t.Fatalf("load configured model %s: %v", configuredModelID, err)
-	}
+	require.NoError(t, err, "load configured model %s", configuredModelID)
 	return configuredModel.CurrentRevisionID
 }
 
@@ -546,9 +459,7 @@ func currentConfiguredModelForKernelConfig(
 ) modelstore.ConfiguredModelRecord {
 	t.Helper()
 	configuredModel, err := store.Models().GetConfiguredModel(ctx, kernelTestOrgID, config.ConfiguredModelID)
-	if err != nil {
-		t.Fatalf("load configured model %s: %v", config.ConfiguredModelID, err)
-	}
+	require.NoError(t, err, "load configured model %s", config.ConfiguredModelID)
 	return configuredModel
 }
 
@@ -559,13 +470,10 @@ func (f kernelFixture) currentAgentConfig(
 ) executionstore.AgentConfigRecord {
 	t.Helper()
 	agent, err := f.Store.Execution().GetAgentInProject(ctx, kernelTestProjectID, agentID)
-	if err != nil {
-		t.Fatalf("load agent %s: %v", agentID, err)
-	}
+	require.NoError(t, err, "load agent %s", agentID)
 	config, found, err := f.Store.Execution().GetAgentConfig(ctx, kernelTestProjectID, agent.CurrentConfigID)
-	if err != nil || !found {
-		t.Fatalf("load current agent config %s: found=%v err=%v", agent.CurrentConfigID, found, err)
-	}
+	require.NoError(t, err, "load current agent config %s", agent.CurrentConfigID)
+	require.True(t, found, "load current agent config %s", agent.CurrentConfigID)
 	return config
 }
 
@@ -584,19 +492,11 @@ func (f kernelFixture) admitContentInputTurn(
 		ContentBlocks:  mustKernelJSON([]map[string]string{{"type": "text", "text": text}}),
 		IdempotencyKey: "kernel-input-" + agentID.String() + "-" + text,
 	})
-	if err != nil {
-		t.Fatalf("create agent input: %v", err)
-	}
-	claim, found, err := f.Store.Execution().ClaimNextAgentWork(
-		ctx,
-		kernelTestClaimInput(now.Add(2*time.Millisecond)),
-	)
-	if err != nil {
-		t.Fatalf("claim input work: %v", err)
-	}
-	if !found || claim.Kind != executionstore.AgentWorkModel {
-		t.Fatalf("content input %s was not admitted", input.ID)
-	}
+	require.NoError(t, err, "create agent input")
+	claim, found, err := f.Store.Execution().ClaimNextAgentWork(ctx, kernelTestClaimInput(now.Add(2*time.Millisecond)))
+	require.NoError(t, err, "claim input work")
+	require.True(t, found, "content input %s was not admitted", input.ID)
+	require.Equal(t, executionstore.AgentWorkModel, claim.Kind, "content input %s was not admitted", input.ID)
 	admitted := claim.Model.AdmittedInputTurn
 	lock := claim.RuntimeLock
 	return ModelWorkExecution{
@@ -632,9 +532,7 @@ func modelWorkExecutionFromClaimForKernelTest(claim executionstore.ClaimedAgentW
 func (f kernelFixture) releaseModelRuntimeLock(t *testing.T, ctx context.Context, work ModelWorkExecution) {
 	t.Helper()
 	err := f.Store.Execution().ReleaseAgentRuntimeLock(ctx, work.ProjectID, work.AgentID, work.RuntimeLockID)
-	if err != nil {
-		t.Fatalf("release model-work runtime: %v", err)
-	}
+	require.NoError(t, err, "release model-work runtime")
 }
 
 func nextToolWorkExecution(
@@ -645,13 +543,7 @@ func nextToolWorkExecution(
 ) ToolWorkExecution {
 	t.Helper()
 	fixture.releaseModelRuntimeLock(t, ctx, prior)
-	claim := claimNextAgentWorkForKernelTest(
-		t,
-		ctx,
-		fixture,
-		prior.AgentID,
-		executionstore.AgentWorkTool,
-	)
+	claim := claimNextAgentWorkForKernelTest(t, ctx, fixture, prior.AgentID, executionstore.AgentWorkTool)
 	return ToolWorkExecution{
 		Prepared:           claim.Tool.Prepared,
 		ProjectID:          claim.ProjectID,
@@ -675,21 +567,14 @@ func executeNextToolWork(
 	t.Helper()
 	work := nextToolWorkExecution(t, ctx, fixture, prior)
 	scope := tools.NewAsyncExecutionScope(nil)
-	if err := executor.ExecuteToolWork(
-		tools.WithAsyncExecutionScope(ctx, scope),
-		work,
-	); err != nil {
+	if err := executor.ExecuteToolWork(tools.WithAsyncExecutionScope(ctx, scope), work); err != nil {
 		scope.Seal()
 		t.Fatalf("execute claimed tool work: %v", err)
 	}
 	scope.Seal()
 	release := func() {
-		if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-			context.Background(),
-			work.ProjectID,
-			work.AgentID,
-			work.RuntimeLockID,
-		); err != nil && !errors.Is(err, storeerr.ErrRuntimeLockInactive) {
+		if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(context.Background(), work.ProjectID, work.AgentID,
+			work.RuntimeLockID); err != nil && !errors.Is(err, storeerr.ErrRuntimeLockInactive) {
 			t.Errorf("release tool-work runtime: %v", err)
 		}
 	}
@@ -699,9 +584,7 @@ func executeNextToolWork(
 	}
 	settled := tools.NewAsyncExecutionScope(nil)
 	reservation, err := tools.ReserveAsyncExecution(tools.WithAsyncExecutionScope(ctx, settled))
-	if err != nil {
-		t.Fatalf("reserve runtime release tracking: %v", err)
-	}
+	require.NoError(t, err, "reserve runtime release tracking")
 	settled.Seal()
 	go func() {
 		<-scope.Done()
@@ -719,17 +602,9 @@ func executeNextModelWork(
 	prior ModelWorkExecution,
 ) ModelWorkExecution {
 	t.Helper()
-	claim := claimNextAgentWorkForKernelTest(
-		t,
-		ctx,
-		fixture,
-		prior.AgentID,
-		executionstore.AgentWorkModel,
-	)
+	claim := claimNextAgentWorkForKernelTest(t, ctx, fixture, prior.AgentID, executionstore.AgentWorkModel)
 	work := modelWorkExecutionFromClaimForKernelTest(claim, prior.Now.Add(4*time.Second))
-	if err := executor.ExecuteModelWork(ctx, work); err != nil {
-		t.Fatalf("execute claimed model work: %v", err)
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, work), "execute claimed model work")
 	return work
 }
 
@@ -741,24 +616,13 @@ func claimNextAgentWorkForKernelTest(
 	kind executionstore.AgentWorkKind,
 ) executionstore.ClaimedAgentWork {
 	t.Helper()
-	claim, found, err := fixture.Store.Execution().ClaimNextAgentWork(
-		ctx,
-		kernelTestClaimInput(time.Time{}),
-	)
-	if err != nil {
-		t.Fatalf("claim next agent work: %v", err)
-	}
+	claim, found, err := fixture.Store.Execution().ClaimNextAgentWork(ctx, kernelTestClaimInput(time.Time{}))
+	require.NoError(t, err, "claim next agent work")
 	if !found || claim.Kind == executionstore.AgentWorkNone {
 		t.Fatalf("no claimable work for agent %s, want kind %d", agentID, kind)
 	}
-	if claim.AgentID != agentID || claim.Kind != kind {
-		t.Fatalf(
-			"claimed agent work = %+v, want agent %s kind %d",
-			claim,
-			agentID,
-			kind,
-		)
-	}
+	require.Equal(t, agentID, claim.AgentID, "claimed agent work = %+v", claim)
+	require.Equal(t, kind, claim.Kind, "claimed agent work = %+v", claim)
 	return claim
 }
 
@@ -770,18 +634,14 @@ func executeAsyncToolTurn(
 	input ModelWorkExecution,
 ) ModelWorkExecution {
 	t.Helper()
-	if err := executor.ExecuteModelWork(ctx, input); err != nil {
-		t.Fatalf("execute model work producing async tool call: %v", err)
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, input), "execute model work producing async tool call")
 	scope := executeNextToolWork(t, ctx, fixture, executor, input)
 	select {
 	case <-scope.Done():
 	case <-time.After(15 * time.Second):
 		t.Fatal("async tool work did not finish")
 	}
-	if err := scope.Err(); err != nil {
-		t.Fatalf("execute async tool work: %v", err)
-	}
+	require.NoError(t, scope.Err(), "execute async tool work")
 	return executeNextModelWork(t, ctx, fixture, executor, input)
 }
 
@@ -798,10 +658,7 @@ func continueTurnOnNewLeaseForKernelTest(
 	if wallNow := time.Now().UTC(); claimAt.Before(wallNow) {
 		claimAt = wallNow.Add(time.Second)
 	}
-	claim, found, err := fixture.Store.Execution().ClaimNextAgentWork(
-		ctx,
-		kernelTestClaimInput(claimAt),
-	)
+	claim, found, err := fixture.Store.Execution().ClaimNextAgentWork(ctx, kernelTestClaimInput(claimAt))
 	if err != nil {
 		var wakeups, checkpoints, checkpointFrontiers, activeContexts int
 		var contexts string
@@ -823,12 +680,9 @@ func continueTurnOnNewLeaseForKernelTest(
 			prior.ProjectID,
 			prior.AgentID,
 		).Scan(&checkpointFrontiers)
-		_ = fixture.Pool.QueryRow(
-			ctx,
+		_ = fixture.Pool.QueryRow(ctx,
 			`SELECT count(*) FROM model_call_contexts WHERE project_id = $1 AND agent_id = $2 AND state = 'started'`,
-			prior.ProjectID,
-			prior.AgentID,
-		).Scan(&activeContexts)
+			prior.ProjectID, prior.AgentID).Scan(&activeContexts)
 		_ = fixture.Pool.QueryRow(ctx, `
 			SELECT coalesce(string_agg(
 				context.operation_kind || ':' || context.state || ':' ||
@@ -862,7 +716,7 @@ func assertDurableModelErrorForKernelTest(
 ) {
 	t.Helper()
 	var count int
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 		SELECT count(*)
 			FROM model_outputs output
 			JOIN agent_events event
@@ -890,12 +744,8 @@ func assertDurableModelErrorForKernelTest(
 		turnID,
 		errorCode,
 		errorKind,
-	).Scan(&count); err != nil {
-		t.Fatalf("count durable model error %s/%s: %v", errorKind, errorCode, err)
-	}
-	if count != 1 {
-		t.Fatalf("durable model error %s/%s count = %d, want 1", errorKind, errorCode, count)
-	}
+	).Scan(&count), "count durable model error %s/%s", errorKind, errorCode)
+	require.Equal(t, 1, count, "durable model error %s/%s", errorKind, errorCode)
 }
 
 type sequenceKernelModel struct {
@@ -994,20 +844,17 @@ func (m *sequenceKernelModel) Prepare(_ context.Context, input model.PrepareInpu
 		}
 	}
 	m.mu.Lock()
-	m.prepared = append(
-		m.prepared,
-		modelcontextSnapshot{
-			Messages:                len(input.Context.Messages),
-			ToolResults:             len(input.Context.ToolResults),
-			ContextCheckpoints:      checkpointCount,
-			ToolSpecs:               append([]modelcontext.ToolSpec(nil), input.Context.ToolSpecs...),
-			ProviderReplays:         providerReplays,
-			ProviderReplaySequences: providerReplaySequences,
-			Policy:                  input.Policy,
-			ProviderRequest:         body,
-			Bundle:                  input.Context,
-		},
-	)
+	m.prepared = append(m.prepared, modelcontextSnapshot{
+		Messages:                len(input.Context.Messages),
+		ToolResults:             len(input.Context.ToolResults),
+		ContextCheckpoints:      checkpointCount,
+		ToolSpecs:               append([]modelcontext.ToolSpec(nil), input.Context.ToolSpecs...),
+		ProviderReplays:         providerReplays,
+		ProviderReplaySequences: providerReplaySequences,
+		Policy:                  input.Policy,
+		ProviderRequest:         body,
+		Bundle:                  input.Context,
+	})
 	estimate := m.preparedInputTokenEstimate
 	if m.preparedInputTokenEstimatorForPolicy != nil {
 		estimate = m.preparedInputTokenEstimatorForPolicy(input.Context, input.Policy)
@@ -1141,9 +988,7 @@ func kernelModelCallOutcomeAmbiguous(t *testing.T, raw json.RawMessage) bool {
 	var details struct {
 		OutcomeAmbiguous bool `json:"outcome_ambiguous"`
 	}
-	if err := json.Unmarshal(raw, &details); err != nil {
-		t.Fatalf("decode model call error details: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(raw, &details), "decode model call error details")
 	return details.OutcomeAmbiguous
 }
 

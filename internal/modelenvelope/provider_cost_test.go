@@ -1,6 +1,10 @@
 package modelenvelope
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
 
 func TestParseProviderReportedCostUSD(t *testing.T) {
 	tests := []struct {
@@ -31,9 +35,8 @@ func TestParseProviderReportedCostUSD(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.raw, func(t *testing.T) {
 			got, ok := ParseProviderReportedCostUSD(test.raw)
-			if got != test.want || ok != test.ok {
-				t.Fatalf("ParseProviderReportedCostUSD(%q) = %q, %v; want %q, %v", test.raw, got, ok, test.want, test.ok)
-			}
+			require.Equal(t, test.want, got, "ParseProviderReportedCostUSD(%q)", test.raw)
+			require.Equal(t, test.ok, ok, "ParseProviderReportedCostUSD(%q)", test.raw)
 		})
 	}
 }
@@ -51,45 +54,30 @@ func TestSumProviderReportedCostUSD(t *testing.T) {
 			want:  "0.0000076",
 			ok:    true,
 		},
-		{
-			name:  "routing fee plus upstream inference",
-			costs: []string{"0.95", "19"},
-			want:  "19.95",
-			ok:    true,
-		},
-		{
-			name:  "exact fractional addition",
-			costs: []string{"0.1", "0.2"},
-			want:  "0.3",
-			ok:    true,
-		},
+		{name: "routing fee plus upstream inference", costs: []string{"0.95", "19"}, want: "19.95", ok: true},
+		{name: "exact fractional addition", costs: []string{"0.1", "0.2"}, want: "0.3", ok: true},
 		{
 			name:  "rounds only the final total",
 			costs: []string{"0.0000000000000004", "0.0000000000000004"},
 			want:  "0.000000000000001",
 			ok:    true,
 		},
-		{
-			name:  "database precision overflow",
-			costs: []string{"999999999999999.999999999999999", "0.000000000000001"},
-		},
+		{name: "database precision overflow", costs: []string{"999999999999999.999999999999999", "0.000000000000001"}},
 		{name: "missing component", costs: []string{"1", ""}},
 		{name: "no components"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			got, ok := SumProviderReportedCostUSD(test.costs...)
-			if got != test.want || ok != test.ok {
-				t.Fatalf("SumProviderReportedCostUSD(%q) = %q, %v; want %q, %v", test.costs, got, ok, test.want, test.ok)
-			}
+			require.Equal(t, test.want, got, "SumProviderReportedCostUSD(%q)", test.costs)
+			require.Equal(t, test.ok, ok, "SumProviderReportedCostUSD(%q)", test.costs)
 		})
 	}
 }
 
 func TestCostTotalsExceedOneCallsRange(t *testing.T) {
 	const twoMaxCalls = "1999999999999999.999999999999998"
-	if _, ok := ParseProviderReportedCostUSD(twoMaxCalls); ok {
-		t.Fatal("one call's cost stays within 15 integral digits")
-	}
+	_, ok := ParseProviderReportedCostUSD(twoMaxCalls)
+	require.False(t, ok, "one call's cost stays within 15 integral digits")
 	for raw, want := range map[string]ProviderReportedCostUSD{
 		twoMaxCalls:                        twoMaxCalls,
 		"2000000000000000.000000000000000": "2000000000000000",
@@ -99,14 +87,12 @@ func TestCostTotalsExceedOneCallsRange(t *testing.T) {
 		}
 	}
 	for _, raw := range []string{"-1", "1.", "01", "1e131072"} {
-		if got, ok := ParseCostTotalUSD(raw); ok {
-			t.Fatalf("ParseCostTotalUSD(%q) = %q, want rejected", raw, got)
-		}
+		got, ok := ParseCostTotalUSD(raw)
+		require.False(t, ok, "ParseCostTotalUSD(%q) = %q, want rejected", raw, got)
 	}
 	maxCall := "999999999999999.999999999999999"
-	if _, ok := SumProviderReportedCostUSD(maxCall, maxCall); ok {
-		t.Fatal("one call's parts stay within 15 integral digits")
-	}
+	_, ok = SumProviderReportedCostUSD(maxCall, maxCall)
+	require.False(t, ok, "one call's parts stay within 15 integral digits")
 	if got, ok := SumCostTotalsUSD(maxCall, maxCall); got != twoMaxCalls || !ok {
 		t.Fatalf("SumCostTotalsUSD = %q, %v; want %q", got, ok, twoMaxCalls)
 	}

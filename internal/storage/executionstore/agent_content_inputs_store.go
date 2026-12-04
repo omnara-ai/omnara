@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/omnara-ai/omnara/internal/oteltrace"
 	"github.com/omnara-ai/omnara/internal/resourcemeta"
 	"github.com/omnara-ai/omnara/internal/storage/artifactstore"
 	"github.com/omnara-ai/omnara/internal/storage/integrationstore"
@@ -194,7 +195,7 @@ func admitAgentContentInputTx(
 		return createAgentContentInputTxResult{}, err
 	}
 	if snapshot.View.State == agentexecution.AgentArchived {
-		return createAgentContentInputTxResult{}, storeerr.ErrStateTransitionConflict
+		return createAgentContentInputTxResult{}, fmt.Errorf("agent is archived: %w", storeerr.ErrStateTransitionConflict)
 	}
 	return createAgentContentInputTx(ctx, unit, qtx, input, contentBlocks)
 }
@@ -249,6 +250,8 @@ func createAgentContentInputTx(
 		SourceScheduledFor: input.SourceScheduledFor,
 		SourceLinkKind:     input.sourceLinkKind,
 		SourceToolCallID:   input.sourceToolCallID,
+		// A malformed traceparent is ignored, as its specification requires.
+		TraceParent: oteltrace.NormalizeTraceParent(input.TraceParent),
 	})
 	if err != nil {
 		return createAgentContentInputTxResult{}, err
@@ -329,8 +332,11 @@ type CreateAgentContentInputInput struct {
 	CancelOpenInteractions bool                             `json:"cancel_open_interactions,omitempty"`
 	SourceScheduledFor     *time.Time                       `json:"scheduled_for,omitempty"`
 	MaxScheduledDelay      time.Duration                    `json:"-"`
-	sourceLinkKind         string
-	sourceToolCallID       uuid.UUID
+	// TraceParent is the W3C traceparent of the request that sent the input.
+	// The turn the input opens joins that trace.
+	TraceParent      string `json:"-"`
+	sourceLinkKind   string
+	sourceToolCallID uuid.UUID
 }
 
 func scheduledDelayLabel(delay time.Duration) string {

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/stretchr/testify/require"
 )
 
 type pagedToolsClient struct {
@@ -49,15 +50,10 @@ func TestListAllToolsFollowsCursors(t *testing.T) {
 		{Tools: []*sdkmcp.Tool{{Name: "d"}}},
 	}}
 	listing, err := listAllTools(context.Background(), client, Conn{}, sequentialRequestIDs())
-	if err != nil {
-		t.Fatalf("list tools: %v", err)
-	}
-	if got := listedToolNames(listing.Tools); fmt.Sprint(got) != "[a b c d]" {
-		t.Fatalf("tools = %v", got)
-	}
-	if fmt.Sprint(client.requestIDs) != "[1 2 3]" {
-		t.Fatalf("request ids = %v", client.requestIDs)
-	}
+	require.NoError(t, err, "list tools")
+	got := listedToolNames(listing.Tools)
+	require.Equal(t, "[a b c d]", fmt.Sprint(got), "tools = %v", got)
+	require.Equal(t, "[1 2 3]", fmt.Sprint(client.requestIDs), "request ids = %v", client.requestIDs)
 }
 
 func TestListAllToolsStopsOnEmptyPageWithCursor(t *testing.T) {
@@ -66,9 +62,7 @@ func TestListAllToolsStopsOnEmptyPageWithCursor(t *testing.T) {
 		{NextCursor: "1"},
 	}}
 	listing, err := listAllTools(context.Background(), client, Conn{}, sequentialRequestIDs())
-	if err != nil {
-		t.Fatalf("list tools: %v", err)
-	}
+	require.NoError(t, err, "list tools")
 	if len(listing.Tools) != 1 || len(client.requestIDs) != 2 {
 		t.Fatalf("tools = %v after %d requests", listedToolNames(listing.Tools), len(client.requestIDs))
 	}
@@ -81,9 +75,8 @@ func TestListAllToolsRejectsOversizedCatalog(t *testing.T) {
 	}
 	client := &pagedToolsClient{pages: []ToolsPage{page}}
 	_, err := listAllTools(context.Background(), client, Conn{}, sequentialRequestIDs())
-	if err == nil || err.Error() != fmt.Sprintf("mcp: server exposes more than %d tools", MaxListedTools) {
-		t.Fatalf("err = %v", err)
-	}
+	require.Error(t, err, "err")
+	require.Equal(t, fmt.Sprintf("mcp: server exposes more than %d tools", MaxListedTools), err.Error(), "err")
 }
 
 func TestListAllToolsPropagatesRequestIDErrors(t *testing.T) {
@@ -91,9 +84,7 @@ func TestListAllToolsPropagatesRequestIDErrors(t *testing.T) {
 	_, err := listAllTools(context.Background(), &pagedToolsClient{}, Conn{}, func(context.Context) (int64, error) {
 		return 0, want
 	})
-	if !errors.Is(err, want) {
-		t.Fatalf("err = %v", err)
-	}
+	require.ErrorIs(t, err, want, "err = %v", err)
 }
 
 func listedToolNames(tools []*sdkmcp.Tool) []string {

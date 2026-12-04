@@ -48,7 +48,7 @@ func CompileIntegrationCapabilitiesSource(source IntegrationCapabilitiesSource, 
 		case toolcatalog.UsesIntegrationToolNamespace(key):
 			tool, err = compileIntegrationTool(key, sourceTool, opts)
 		case toolcatalog.IsInteractionHandlerTool(key):
-			tool, err = compileBuiltInTool(key, sourceTool, sourceTool.Enabled == nil || *sourceTool.Enabled, catalog)
+			tool, err = compileBuiltInTool(key, sourceTool, catalog)
 		default:
 			return Compiled{}, fmt.Errorf("composition only accepts integration tools and interaction helpers: %q", key)
 		}
@@ -98,7 +98,7 @@ func DeriveWithIntegrationCapabilities(
 			if err != nil {
 				return Compiled{}, err
 			}
-			entry, err := compileBuiltInTool(name, AgentConfigToolSource{}, true, catalog)
+			entry, err := compileBuiltInTool(name, AgentConfigToolSource{}, catalog)
 			if err != nil {
 				return Compiled{}, err
 			}
@@ -136,7 +136,7 @@ func DeriveWithIntegrationCapabilities(
 			if _, configured := derived.Tools[name]; configured {
 				continue
 			}
-			entry, err := compileBuiltInTool(name, AgentConfigToolSource{}, true, catalog)
+			entry, err := compileBuiltInTool(name, AgentConfigToolSource{}, catalog)
 			if err != nil {
 				return Compiled{}, err
 			}

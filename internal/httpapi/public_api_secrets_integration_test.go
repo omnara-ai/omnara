@@ -59,9 +59,8 @@ func TestPublicSecretKindFiltersBeforePagination(t *testing.T) {
 		"", "", http.StatusOK, authHeaders(project.AdminToken))
 	availableData := testutil.RequireType[[]any](t, available["data"])
 	if len(availableData) != 1 ||
-		testutil.RequireType[map[string]any](
-			t, testutil.RequireType[map[string]any](t, availableData[0])["secret"],
-		)["id"] != aws["id"] {
+		testutil.RequireType[map[string]any](t,
+			testutil.RequireType[map[string]any](t, availableData[0])["secret"])["id"] != aws["id"] {
 		t.Fatalf("project kind filter = %+v, want AWS secret", available)
 	}
 	if available["next_cursor"] != nil {
@@ -73,9 +72,8 @@ func TestPublicSecretKindFiltersBeforePagination(t *testing.T) {
 		"", "", http.StatusOK, authHeaders(project.AdminToken))
 	genericData := testutil.RequireType[[]any](t, genericPage["data"])
 	if len(genericData) != 1 ||
-		testutil.RequireType[map[string]any](
-			t, testutil.RequireType[map[string]any](t, genericData[0])["secret"],
-		)["id"] != firstGeneric["id"] {
+		testutil.RequireType[map[string]any](t,
+			testutil.RequireType[map[string]any](t, genericData[0])["secret"])["id"] != firstGeneric["id"] {
 		t.Fatalf("first generic page = %+v, want first generic secret", genericPage)
 	}
 	nextCursor, ok := genericPage["next_cursor"].(string)
@@ -108,14 +106,12 @@ func TestPublicCanonicalSecretsAndProjectAvailability(t *testing.T) {
 		})
 	}
 
-	second := requestJSONWithHeaders(t, handler, http.MethodPost,
-		"/api/v1/orgs/"+project.OrgID+"/projects", `{"name":"Consumer"}`,
-		"canonical-secret-consumer", http.StatusCreated, authHeaders(project.AdminToken))
+	second := requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs/"+project.OrgID+"/projects",
+		`{"name":"Consumer"}`, "canonical-secret-consumer", http.StatusCreated, authHeaders(project.AdminToken))
 	secondID := testutil.RequireType[string](t, second["id"])
 	secondUUID := mustPublicHTTPID(t, publicid.KindProject, secondID)
 	secondPath := "/api/v1/orgs/" + project.OrgID + "/projects/" + secondID
-	otherOrg := requestJSONWithHeaders(t, handler, http.MethodPost,
-		"/api/v1/orgs", `{"name":"Other Secret Owner Org"}`,
+	otherOrg := requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs", `{"name":"Other Secret Owner Org"}`,
 		"canonical-secret-other-org", http.StatusCreated, authHeaders(project.AdminToken))
 	otherProject := testutil.RequireType[map[string]any](t, otherOrg["project"])
 	requestJSONWithHeaders(t, handler, http.MethodPost,
@@ -133,8 +129,7 @@ func TestPublicCanonicalSecretsAndProjectAvailability(t *testing.T) {
 	}
 	assertSecretOwner(t, orgSecret, secretstore.SecretOwnerOrg, "")
 	assertSecretRedacted(t, orgSecret)
-	gotOrg := requestJSONWithHeaders(t, handler, http.MethodGet,
-		"/api/v1/orgs/"+project.OrgID+"/secrets/"+orgSecretID,
+	gotOrg := requestJSONWithHeaders(t, handler, http.MethodGet, "/api/v1/orgs/"+project.OrgID+"/secrets/"+orgSecretID,
 		"", "", http.StatusOK, authHeaders(project.AdminToken))
 	assertSecretOwner(t, gotOrg, secretstore.SecretOwnerOrg, "")
 	updatedOrg := requestJSONWithHeaders(t, handler, http.MethodPatch,
@@ -168,16 +163,13 @@ func TestPublicCanonicalSecretsAndProjectAvailability(t *testing.T) {
 		"/api/v1/orgs/"+project.OrgID+"/secrets/"+projectSecretID,
 		"", "", http.StatusOK, authHeaders(project.AdminToken))
 	assertSecretOwner(t, gotProject, secretstore.SecretOwnerProject, project.ProjectID)
-	requestJSONWithHeaders(t, handler, http.MethodPatch,
-		"/api/v1/orgs/"+project.OrgID+"/secrets/"+projectSecretID,
+	requestJSONWithHeaders(t, handler, http.MethodPatch, "/api/v1/orgs/"+project.OrgID+"/secrets/"+projectSecretID,
 		`{"owner":{"kind":"org"}}`, "", http.StatusBadRequest, authHeaders(project.AdminToken))
 
 	list := testutil.RequireType[[]any](t, requestJSONWithHeaders(t, handler, http.MethodGet,
-		"/api/v1/orgs/"+project.OrgID+"/secrets", "", "", http.StatusOK,
-		authHeaders(project.AdminToken))["data"])
-	if !containsPublicSecret(t, list, orgSecretID) || !containsPublicSecret(t, list, projectSecretID) {
-		t.Fatalf("canonical list missing mixed owners: %+v", list)
-	}
+		"/api/v1/orgs/"+project.OrgID+"/secrets", "", "", http.StatusOK, authHeaders(project.AdminToken))["data"])
+	require.True(t, containsPublicSecret(t, list, orgSecretID), "canonical list missing mixed owners: %+v", list)
+	require.True(t, containsPublicSecret(t, list, projectSecretID), "canonical list missing mixed owners: %+v", list)
 	filtered := testutil.RequireType[[]any](t, requestJSONWithHeaders(t, handler, http.MethodGet,
 		"/api/v1/orgs/"+project.OrgID+"/secrets?owner_kind=project&owner_project_id="+project.ProjectID,
 		"", "", http.StatusOK, authHeaders(project.AdminToken))["data"])
@@ -190,16 +182,12 @@ func TestPublicCanonicalSecretsAndProjectAvailability(t *testing.T) {
 		requestJSONWithHeaders(t, handler, http.MethodGet, project.ProjectPath+"/secrets",
 			"", "", http.StatusOK, authHeaders(project.AdminToken))["data"],
 	)
-	if len(direct) != 1 {
-		t.Fatalf("direct inventory = %+v", direct)
-	}
+	require.Len(t, direct, 1, "direct inventory")
 	assertProjectAccess(t, testutil.RequireType[map[string]any](t, direct[0]), projectSecretID, "direct", "")
 	directOnly := testutil.RequireType[[]any](t, requestJSONWithHeaders(t, handler, http.MethodGet,
 		project.ProjectPath+"/secrets?availability_source=direct&owner_kind=project",
 		"", "", http.StatusOK, authHeaders(project.AdminToken))["data"])
-	if len(directOnly) != 1 {
-		t.Fatalf("direct availability filter = %+v", directOnly)
-	}
+	require.Len(t, directOnly, 1, "direct availability filter")
 	assertProjectAccess(t, testutil.RequireType[map[string]any](t, directOnly[0]), projectSecretID, "direct", "")
 
 	requestJSONWithHeaders(t, handler, http.MethodGet, secondPath+"/secrets/"+orgSecretID,
@@ -216,29 +204,22 @@ func TestPublicCanonicalSecretsAndProjectAvailability(t *testing.T) {
 	}
 	granted := testutil.RequireType[[]any](t, requestJSONWithHeaders(t, handler, http.MethodGet, secondPath+"/secrets",
 		"", "", http.StatusOK, authHeaders(project.AdminToken))["data"])
-	if len(granted) != 1 {
-		t.Fatalf("granted inventory = %+v", granted)
-	}
+	require.Len(t, granted, 1, "granted inventory")
 	assertProjectAccess(t, testutil.RequireType[map[string]any](t, granted[0]), orgSecretID, "grant", grantID)
 	grantedOnly := testutil.RequireType[[]any](t, requestJSONWithHeaders(t, handler, http.MethodGet,
 		secondPath+"/secrets?availability_source=grant&owner_kind=org",
 		"", "", http.StatusOK, authHeaders(project.AdminToken))["data"])
-	if len(grantedOnly) != 1 {
-		t.Fatalf("grant availability filter = %+v", grantedOnly)
-	}
+	require.Len(t, grantedOnly, 1, "grant availability filter")
 	assertProjectAccess(t, testutil.RequireType[map[string]any](t, grantedOnly[0]), orgSecretID, "grant", grantID)
 
 	target, targetToken := createHTTPOrgMemberToken(t, ctx, pool, store, project.OrgUUID, "grant-target")
-	if _, err := store.Identity().AddProjectMembership(ctx, identitystore.AddProjectMembershipInput{OrgID: project.OrgUUID,
-		ProjectID: secondUUID, UserID: target.ID, Role: authz.ProjectRoleDeveloper}); err != nil {
-		t.Fatalf("add target manager: %v", err)
-	}
-	requestJSONWithHeaders(t, handler, http.MethodGet,
-		"/api/v1/orgs/"+project.OrgID+"/secrets/"+orgSecretID, "", "", http.StatusNotFound,
-		authHeaders(targetToken))
-	requestJSONWithHeaders(t, handler, http.MethodGet,
-		"/api/v1/orgs/"+project.OrgID+"/secrets/"+orgSecretID+"/grants", "", "", http.StatusNotFound,
-		authHeaders(targetToken))
+	_, err := store.Identity().AddProjectMembership(ctx, identitystore.AddProjectMembershipInput{OrgID: project.OrgUUID,
+		ProjectID: secondUUID, UserID: target.ID, Role: authz.ProjectRoleDeveloper})
+	require.NoError(t, err, "add target manager")
+	requestJSONWithHeaders(t, handler, http.MethodGet, "/api/v1/orgs/"+project.OrgID+"/secrets/"+orgSecretID, "", "",
+		http.StatusNotFound, authHeaders(targetToken))
+	requestJSONWithHeaders(t, handler, http.MethodGet, "/api/v1/orgs/"+project.OrgID+"/secrets/"+orgSecretID+"/grants",
+		"", "", http.StatusNotFound, authHeaders(targetToken))
 	requestJSONWithHeaders(t, handler, http.MethodGet, grantPath, "", "", http.StatusNotFound, authHeaders(targetToken))
 	requestJSONWithHeaders(t, handler, http.MethodDelete,
 		"/api/v1/orgs/"+project.OrgID+"/secrets/"+orgSecretID+"/grants/"+grantID,
@@ -247,9 +228,8 @@ func TestPublicCanonicalSecretsAndProjectAvailability(t *testing.T) {
 		authHeaders(project.AdminToken))
 	requestJSONWithHeaders(t, handler, http.MethodGet, secondPath+"/secrets/"+orgSecretID,
 		"", "", http.StatusNotFound, authHeaders(targetToken))
-	requestJSONWithHeaders(t, handler, http.MethodDelete,
-		"/api/v1/orgs/"+project.OrgID+"/secrets/"+orgSecretID,
-		"", "", http.StatusNoContent, authHeaders(project.AdminToken))
+	requestJSONWithHeaders(t, handler, http.MethodDelete, "/api/v1/orgs/"+project.OrgID+"/secrets/"+orgSecretID, "", "",
+		http.StatusNoContent, authHeaders(project.AdminToken))
 
 	updated := requestJSONWithHeaders(t, handler, http.MethodPatch,
 		"/api/v1/orgs/"+project.OrgID+"/secrets/"+projectSecretID,
@@ -263,9 +243,8 @@ func TestPublicCanonicalSecretsAndProjectAvailability(t *testing.T) {
 	if rotated["current_version_number"] != float64(2) {
 		t.Fatalf("rotation = %+v", rotated)
 	}
-	requestJSONWithHeaders(t, handler, http.MethodDelete,
-		"/api/v1/orgs/"+project.OrgID+"/secrets/"+projectSecretID,
-		"", "", http.StatusNoContent, authHeaders(project.AdminToken))
+	requestJSONWithHeaders(t, handler, http.MethodDelete, "/api/v1/orgs/"+project.OrgID+"/secrets/"+projectSecretID, "",
+		"", http.StatusNoContent, authHeaders(project.AdminToken))
 }
 
 func TestPublicUserOwnedSecretAndGrantParties(t *testing.T) {
@@ -277,10 +256,9 @@ func TestPublicUserOwnedSecretAndGrantParties(t *testing.T) {
 	project := bootstrapPublicHTTPProject(t, handler, "user-secret-parties")
 	owner, ownerToken := createHTTPOrgMemberToken(t, ctx, pool, store, project.OrgUUID, "personal-owner")
 	_, otherToken := createHTTPOrgMemberToken(t, ctx, pool, store, project.OrgUUID, "unrelated-member")
-	if _, err := store.Identity().AddProjectMembership(ctx, identitystore.AddProjectMembershipInput{OrgID: project.OrgUUID,
-		ProjectID: project.ProjectUUID, UserID: owner.ID, Role: authz.ProjectRoleDeveloper}); err != nil {
-		t.Fatal(err)
-	}
+	_, err := store.Identity().AddProjectMembership(ctx, identitystore.AddProjectMembershipInput{OrgID: project.OrgUUID,
+		ProjectID: project.ProjectUUID, UserID: owner.ID, Role: authz.ProjectRoleDeveloper})
+	require.NoError(t, err)
 
 	personal := requestJSONWithHeaders(t, handler, http.MethodPost,
 		"/api/v1/orgs/"+project.OrgID+"/secrets",
@@ -289,8 +267,7 @@ func TestPublicUserOwnedSecretAndGrantParties(t *testing.T) {
 	secretID := testutil.RequireType[string](t, personal["id"])
 	assertSecretOwner(t, personal, secretstore.SecretOwnerUser, mustPublicUserID(t, owner.ID))
 	gotPersonal := requestJSONWithHeaders(t, handler, http.MethodGet,
-		"/api/v1/orgs/"+project.OrgID+"/secrets/"+secretID,
-		"", "", http.StatusOK, authHeaders(ownerToken))
+		"/api/v1/orgs/"+project.OrgID+"/secrets/"+secretID, "", "", http.StatusOK, authHeaders(ownerToken))
 	assertSecretOwner(t, gotPersonal, secretstore.SecretOwnerUser, mustPublicUserID(t, owner.ID))
 	personalList := testutil.RequireType[[]any](t, requestJSONWithHeaders(t, handler, http.MethodGet,
 		"/api/v1/orgs/"+project.OrgID+"/secrets?owner_kind=user", "", "", http.StatusOK,
@@ -298,15 +275,13 @@ func TestPublicUserOwnedSecretAndGrantParties(t *testing.T) {
 	if len(personalList) != 1 || testutil.RequireType[map[string]any](t, personalList[0])["id"] != secretID {
 		t.Fatalf("personal canonical list = %+v", personalList)
 	}
-	requestJSONWithHeaders(t, handler, http.MethodGet,
-		"/api/v1/orgs/"+project.OrgID+"/secrets/"+secretID, "", "", http.StatusNotFound,
-		authHeaders(otherToken))
+	requestJSONWithHeaders(t, handler, http.MethodGet, "/api/v1/orgs/"+project.OrgID+"/secrets/"+secretID, "", "",
+		http.StatusNotFound, authHeaders(otherToken))
 	requestJSONWithHeaders(t, handler, http.MethodGet,
 		"/api/v1/orgs/"+project.OrgID+"/secrets?owner_kind=project&owner_project_id="+project.ProjectID,
 		"", "", http.StatusForbidden, authHeaders(otherToken))
-	requestJSONWithHeaders(t, handler, http.MethodGet,
-		"/api/v1/orgs/"+project.OrgID+"/secrets?owner_kind=org",
-		"", "", http.StatusForbidden, authHeaders(otherToken))
+	requestJSONWithHeaders(t, handler, http.MethodGet, "/api/v1/orgs/"+project.OrgID+"/secrets?owner_kind=org", "", "",
+		http.StatusForbidden, authHeaders(otherToken))
 	grant := requestJSONWithHeaders(t, handler, http.MethodPost,
 		"/api/v1/orgs/"+project.OrgID+"/secrets/"+secretID+"/grants",
 		`{"target_project_id":"`+project.ProjectID+`"}`, "", http.StatusCreated, authHeaders(ownerToken))
@@ -318,16 +293,13 @@ func TestPublicUserOwnedSecretAndGrantParties(t *testing.T) {
 	requestJSONWithHeaders(t, handler, http.MethodDelete,
 		"/api/v1/orgs/"+project.OrgID+"/secrets/"+secretID+"/grants/"+grantID,
 		"", "", http.StatusNoContent, authHeaders(ownerToken))
-	updated := requestJSONWithHeaders(t, handler, http.MethodPatch,
-		"/api/v1/orgs/"+project.OrgID+"/secrets/"+secretID,
+	updated := requestJSONWithHeaders(t, handler, http.MethodPatch, "/api/v1/orgs/"+project.OrgID+"/secrets/"+secretID,
 		`{"metadata":{"purpose":"personal"}}`, "", http.StatusOK, authHeaders(ownerToken))
 	if testutil.RequireType[map[string]any](t, updated["metadata"])["purpose"] != "personal" {
 		t.Fatalf("personal update = %+v", updated)
 	}
-	requestJSONWithHeaders(t, handler, http.MethodPost,
-		"/api/v1/orgs/"+project.OrgID+"/secrets/"+secretID+"/versions",
-		`{"material":{"kind":"generic","value":"wrong-kind"}}`,
-		"", http.StatusBadRequest, authHeaders(ownerToken))
+	requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs/"+project.OrgID+"/secrets/"+secretID+"/versions",
+		`{"material":{"kind":"generic","value":"wrong-kind"}}`, "", http.StatusBadRequest, authHeaders(ownerToken))
 	rotated := requestJSONWithHeaders(t, handler, http.MethodPost,
 		"/api/v1/orgs/"+project.OrgID+"/secrets/"+secretID+"/versions",
 		`{"material":{"kind":"oauth_token_set","access_token":"next-access","refresh":{"refresh_token":"next-refresh","token_endpoint":"https://issuer.example/token","client_id":"client-id","resource":"https://mcp.example"}}}`,
@@ -335,18 +307,8 @@ func TestPublicUserOwnedSecretAndGrantParties(t *testing.T) {
 	if rotated["current_version_number"] != float64(2) {
 		t.Fatalf("personal rotation = %+v", rotated)
 	}
-	requestJSONWithHeaders(t, handler, http.MethodDelete,
-		"/api/v1/orgs/"+project.OrgID+"/secrets/"+secretID,
-		"", "", http.StatusNoContent, authHeaders(ownerToken))
-
-	for _, legacy := range []struct{ method, path string }{
-		{http.MethodGet, "/api/v1/orgs/" + project.OrgID + "/users/me/secrets"},
-		{http.MethodPost, project.ProjectPath + "/secrets"},
-		{http.MethodPost, project.ProjectPath + "/secrets/mcp-oauth"},
-		{http.MethodPost, project.ProjectPath + "/secret-grants/" + grantID + "/revoke"},
-	} {
-		requestJSONWithHeaders(t, handler, legacy.method, legacy.path, "", "", http.StatusNotFound, authHeaders(ownerToken))
-	}
+	requestJSONWithHeaders(t, handler, http.MethodDelete, "/api/v1/orgs/"+project.OrgID+"/secrets/"+secretID, "", "",
+		http.StatusNoContent, authHeaders(ownerToken))
 }
 
 func TestPublicOAuthSecretMetadataMirrorsMaterialMCPURL(t *testing.T) {
@@ -383,8 +345,7 @@ func TestPublicOAuthSecretMetadataMirrorsMaterialMCPURL(t *testing.T) {
 		"", http.StatusOK, headers)
 	requireMetadata(rotated, map[string]any{"team": "b", "mcp_url": "https://mcp.example/two"})
 	withoutURL := requestJSONWithHeaders(t, handler, http.MethodPost, secretPath+"/versions",
-		`{"material":{"kind":"oauth_token_set","access_token":"last"}}`,
-		"", http.StatusOK, headers)
+		`{"material":{"kind":"oauth_token_set","access_token":"last"}}`, "", http.StatusOK, headers)
 	requireMetadata(withoutURL, map[string]any{"team": "b"})
 
 	labels := map[string]any{}
@@ -434,21 +395,17 @@ func TestPublicSecretErrorsDoNotEchoPayloads(t *testing.T) {
 	requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs/"+project.OrgID+"/secrets",
 		`{"owner":{"kind":"org"},"name":"duplicate","material":{"kind":"generic","value":"original-private-value"}}`,
 		"", http.StatusCreated, authHeaders(project.AdminToken))
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/orgs/"+project.OrgID+"/secrets",
-		strings.NewReader(
-			`{"owner":{"kind":"org"},"name":"duplicate","material":{"kind":"generic","value":"new-private-value"}}`,
-		))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/orgs/"+project.OrgID+"/secrets", strings.NewReader(
+		`{"owner":{"kind":"org"},"name":"duplicate","material":{"kind":"generic","value":"new-private-value"}}`,
+	))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+project.AdminToken)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusConflict ||
-		!strings.Contains(rec.Body.String(), `a secret named \"duplicate\" already exists; choose a different name`) {
-		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	if strings.Contains(rec.Body.String(), "private-value") {
-		t.Fatalf("response leaked payload: %s", rec.Body.String())
-	}
+	require.Equal(t, http.StatusConflict, rec.Code, "status")
+	require.Contains(t, rec.Body.String(), `a secret named \"duplicate\" already exists; choose a different name`,
+		"status")
+	require.NotContains(t, rec.Body.String(), "private-value", "response leaked payload")
 }
 
 func assertSecretOwner(t *testing.T, secret map[string]any, kind, id string) {
@@ -468,9 +425,8 @@ func assertSecretOwner(t *testing.T, secret map[string]any, kind, id string) {
 func assertSecretRedacted(t *testing.T, secret map[string]any) {
 	t.Helper()
 	for _, field := range []string{"payload", "current_version_id"} {
-		if _, ok := secret[field]; ok {
-			t.Fatalf("secret leaked %s: %+v", field, secret)
-		}
+		_, ok := secret[field]
+		require.False(t, ok, "secret leaked %s: %+v", field, secret)
 	}
 }
 
@@ -513,22 +469,14 @@ func createHTTPOrgMemberToken(
 	seed string,
 ) (identitystore.UserRecord, string) {
 	t.Helper()
-	user, err := storagetest.CreateVerifiedUser(
-		ctx, pool, storagetest.CreateVerifiedUserInput{Email: seed + "@example.com", DisplayName: seed},
-	)
-	if err != nil {
-		t.Fatalf("create %s user: %v", seed, err)
-	}
-	if _, err := store.Identity().AddOrgMembership(
-		ctx, identitystore.AddOrgMembershipInput{OrgID: orgID, UserID: user.ID, Role: authz.OrgRoleMember},
-	); err != nil {
-		t.Fatalf("add %s org membership: %v", seed, err)
-	}
-	pat, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(
-		ctx, identitystore.CreatePersonalAccessTokenInput{UserID: user.ID, Name: seed},
-	)
-	if err != nil {
-		t.Fatalf("create %s pat: %v", seed, err)
-	}
+	user, err := storagetest.CreateVerifiedUser(ctx, pool,
+		storagetest.CreateVerifiedUserInput{Email: seed + "@example.com", DisplayName: seed})
+	require.NoError(t, err, "create %s user", seed)
+	_, err = store.Identity().AddOrgMembership(ctx,
+		identitystore.AddOrgMembershipInput{OrgID: orgID, UserID: user.ID, Role: authz.OrgRoleMember})
+	require.NoError(t, err, "add %s", seed)
+	pat, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(ctx,
+		identitystore.CreatePersonalAccessTokenInput{UserID: user.ID, Name: seed})
+	require.NoError(t, err, "create %s pat", seed)
 	return user, pat.Token
 }

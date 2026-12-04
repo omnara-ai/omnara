@@ -8,25 +8,18 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/testutil"
+	"github.com/stretchr/testify/require"
 )
-
-func mustRawJSON(t *testing.T, value any) json.RawMessage {
-	t.Helper()
-	raw, err := json.Marshal(value)
-	if err != nil {
-		t.Fatalf("marshal json: %v", err)
-	}
-	return raw
-}
 
 func testOptions(t *testing.T, shape, rootfs, startupScript string) map[string]json.RawMessage {
 	t.Helper()
 	options := map[string]json.RawMessage{
-		"shape":  mustRawJSON(t, shape),
-		"rootfs": mustRawJSON(t, rootfs),
+		"shape":  testutil.MustRawJSON(t, shape),
+		"rootfs": testutil.MustRawJSON(t, rootfs),
 	}
 	if startupScript != "" {
-		options["startup_script"] = mustRawJSON(t, startupScript)
+		options["startup_script"] = testutil.MustRawJSON(t, startupScript)
 	}
 	return options
 }
@@ -36,9 +29,7 @@ func testMachineProvisioning(
 	shape, rootfs, startupScript string,
 ) executionstore.MachineProvisioningConfig {
 	t.Helper()
-	return executionstore.MachineProvisioningConfig{
-		ProviderOptions: testOptions(t, shape, rootfs, startupScript),
-	}
+	return executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, shape, rootfs, startupScript)}
 }
 
 func testPoolPolicy(
@@ -66,18 +57,12 @@ func testPoolPolicy(
 func mustAllocationName(t *testing.T, installationID, machineID uuid.UUID) string {
 	t.Helper()
 	name, err := allocationName(installationID, machineID)
-	if err != nil {
-		t.Fatalf("allocation name: %v", err)
-	}
+	require.NoError(t, err, "allocation name")
 	return name
 }
 
 func newTestProvider(api apiClient) *provider {
-	return &provider{
-		api:          api,
-		omnaraAPIURL: "https://api.omnara.test/v1",
-		pollDelay:    time.Millisecond,
-	}
+	return &provider{api: api, omnaraAPIURL: "https://api.omnara.test/v1", pollDelay: time.Millisecond}
 }
 
 type listQuery struct {
@@ -126,12 +111,8 @@ type fakeAPI struct {
 
 func newFakeAPI() *fakeAPI {
 	return &fakeAPI{
-		shapes: []sandboxShape{{ID: "s-1vcpu-1gb", VCPU: 1, MemMiB: 1024}},
-		created: sandbox{
-			ID:     "sb-123",
-			Status: sandboxStatusRunning,
-			Shape:  "s-1vcpu-1gb",
-		},
+		shapes:   []sandboxShape{{ID: "s-1vcpu-1gb", VCPU: 1, MemMiB: 1024}},
+		created:  sandbox{ID: "sb-123", Status: sandboxStatusRunning, Shape: "s-1vcpu-1gb"},
 		getFound: true,
 	}
 }

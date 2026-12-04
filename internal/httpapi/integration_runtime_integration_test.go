@@ -36,11 +36,8 @@ func TestIntegrationRuntimeFailureOnlyOnGet(t *testing.T) {
 	}
 	require.NotContains(t, get(), "runtime_failure")
 	var versionID uuid.UUID
-	err = pool.QueryRow(
-		ctx,
-		`SELECT current_version_id FROM secrets WHERE id=$1`,
-		integration.CredentialSecretID,
-	).Scan(&versionID)
+	err = pool.QueryRow(ctx, `SELECT current_version_id FROM secrets WHERE id=$1`,
+		integration.CredentialSecretID).Scan(&versionID)
 	require.NoError(t, err)
 	claim, found, err := project.Store.Integrations().ClaimIntegrationRuntime(
 		ctx,
@@ -52,12 +49,8 @@ func TestIntegrationRuntimeFailureOnlyOnGet(t *testing.T) {
 	)
 	require.NoError(t, err)
 	require.True(t, found)
-	err = project.Store.Integrations().ReleaseIntegrationRuntime(
-		ctx,
-		claim.Lease,
-		time.Hour,
-		"Discord Gateway closed: 4014",
-	)
+	err = project.Store.Integrations().ReleaseIntegrationRuntime(ctx, claim.Lease, time.Hour,
+		"Discord Gateway closed: 4014")
 	require.NoError(t, err)
 	response := get()
 	require.Equal(t, "active", response["state"])
@@ -71,16 +64,8 @@ func TestIntegrationRuntimeFailureOnlyOnGet(t *testing.T) {
 	for _, item := range testutil.RequireType[[]any](t, listed["data"]) {
 		require.NotContains(t, testutil.RequireType[map[string]any](t, item), "runtime_failure")
 	}
-	updated := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPut,
-		path,
-		integrationHTTPJSON(t, map[string]any{"settings": integration.Settings}),
-		"",
-		http.StatusOK,
-		headers,
-	)
+	updated := requestJSONWithHeaders(t, handler, http.MethodPut, path,
+		integrationHTTPJSON(t, map[string]any{"settings": integration.Settings}), "", http.StatusOK, headers)
 	require.NotContains(t, updated, "runtime_failure")
 	require.Contains(t, get(), "runtime_failure", "launcher edits do not change the connection revision")
 }

@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	pb "github.com/modal-labs/modal-client/go/proto/modal_proto"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -24,9 +25,7 @@ func testInstallationID() uuid.UUID {
 func testProvider(t *testing.T, rpc *fakeControlPlane) *provider {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	server := grpc.NewServer()
 	pb.RegisterModalClientServer(server, rpc)
 	go func() { _ = server.Serve(listener) }()
@@ -45,13 +44,9 @@ func testProvider(t *testing.T, rpc *fakeControlPlane) *provider {
 func testOwnershipTags(t *testing.T, machineID uuid.UUID) map[string]string {
 	t.Helper()
 	installationOwner, err := publicid.Encode(publicid.KindInstallation, testInstallationID())
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	machineOwner, err := publicid.Encode(publicid.KindMachine, machineID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return map[string]string{installationTag: installationOwner, machineTag: machineOwner}
 }
 
@@ -106,9 +101,7 @@ func fakeSandboxID(seed string) string {
 func testSandboxName(t *testing.T, machineID uuid.UUID) string {
 	t.Helper()
 	name, err := providers.MachineAllocationName(testInstallationID(), machineID)
-	if err != nil {
-		t.Fatalf("machine allocation name: %v", err)
-	}
+	require.NoError(t, err, "machine allocation name")
 	return name
 }
 

@@ -232,8 +232,11 @@ WITH finished AS (
 UPDATE model_call_contexts c SET state=$1,recovery_kind=$2,
  retry_at=CASE WHEN $3::bigint IS NULL THEN NULL
  ELSE statement_timestamp()+$3::bigint*interval '1 microsecond' END,
- api_format=$4,api_variant=$5,provider_request_id=$6,
- provider_response_id=$7,error_kind=$8,error_code=$9,
+ api_format=CASE WHEN c.provider_response_id<>'' THEN c.api_format ELSE $4 END,
+ api_variant=CASE WHEN c.provider_response_id<>'' THEN c.api_variant ELSE $5 END,
+ provider_request_id=$6,
+ provider_response_id=CASE WHEN c.provider_response_id<>'' THEN c.provider_response_id ELSE $7 END,
+ error_kind=$8,error_code=$9,
  error_message=$10,error_details=$11::jsonb,
  input_tokens_total=$12::integer,uncached_input_tokens=$13::integer,
  cache_read_input_tokens=$14::integer,cache_write_input_tokens=$15::integer,
@@ -493,4 +496,62 @@ func (q *Queries) ReadExecutionModelProvider(ctx context.Context, db DBTX, arg R
 	var i ReadExecutionModelProviderRow
 	err := row.Scan(&i.Name, &i.OmnaraCredits)
 	return i, err
+}
+
+const writeExecutionRecoveredUsage = `-- name: WriteExecutionRecoveredUsage :one
+WITH recovered AS (
+UPDATE model_call_contexts c SET provider_reported_cost_usd=$1::text::numeric,
+ input_tokens_total=$2::integer,uncached_input_tokens=$3::integer,
+ cache_read_input_tokens=$4::integer,cache_write_input_tokens=$5::integer,
+ output_tokens_total=$6::integer,reasoning_output_tokens=$7::integer,
+ effective_cost_usd=$8::text::numeric,effective_cost_kind=$9::text
+WHERE c.agent_id=$10 AND c.id=$11 AND c.state IN ('failed','canceled')
+ AND c.provider_response_id=$12 AND c.provider_reported_cost_usd IS NULL
+ AND num_nonnulls(c.input_tokens_total,c.uncached_input_tokens,c.cache_read_input_tokens,
+ c.cache_write_input_tokens,c.output_tokens_total,c.reasoning_output_tokens)=0
+RETURNING c.id,c.org_id,c.project_id,c.agent_id,c.created_at,c.effective_cost_usd
+), pending AS (
+INSERT INTO pending_model_costs(model_call_context_id,org_id,project_id,agent_profile_id,agent_id,day,effective_cost_usd)
+SELECT r.id,r.org_id,r.project_id,root.agent_profile_id,r.agent_id,(r.created_at AT TIME ZONE 'UTC')::date,
+ r.effective_cost_usd
+FROM recovered r JOIN agents agent ON agent.project_id=r.project_id AND agent.id=r.agent_id
+JOIN agents root ON root.project_id=agent.project_id AND root.id=agent.root_agent_id
+WHERE r.effective_cost_usd IS NOT NULL
+)
+SELECT count(*)::bigint FROM recovered
+`
+
+type WriteExecutionRecoveredUsageParams struct {
+	Cost              *string
+	InputTokens       *int32
+	UncachedTokens    *int32
+	CacheReadTokens   *int32
+	CacheWriteTokens  *int32
+	OutputTokens      *int32
+	ReasoningTokens   *int32
+	EffectiveCost     *string
+	EffectiveCostKind *string
+	AgentID           uuid.UUID
+	ID                uuid.UUID
+	ResponseID        string
+}
+
+func (q *Queries) WriteExecutionRecoveredUsage(ctx context.Context, db DBTX, arg WriteExecutionRecoveredUsageParams) (int64, error) {
+	row := db.QueryRow(ctx, writeExecutionRecoveredUsage,
+		arg.Cost,
+		arg.InputTokens,
+		arg.UncachedTokens,
+		arg.CacheReadTokens,
+		arg.CacheWriteTokens,
+		arg.OutputTokens,
+		arg.ReasoningTokens,
+		arg.EffectiveCost,
+		arg.EffectiveCostKind,
+		arg.AgentID,
+		arg.ID,
+		arg.ResponseID,
+	)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
 }

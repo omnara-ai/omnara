@@ -19,8 +19,12 @@ func publicCompiledDefinition(raw json.RawMessage) (openapi.CompiledAgentConfig,
 	if err != nil {
 		return openapi.CompiledAgentConfig{}, err
 	}
+	agents, err := agentconfig.PublicAgentAccess(compiled.Agents)
+	if err != nil {
+		return openapi.CompiledAgentConfig{}, err
+	}
 	response := openapi.CompiledAgentConfig{
-		Version: compiled.Version, Instruction: compiled.Instruction,
+		Agents: agents, Version: compiled.Version, Instruction: compiled.Instruction,
 		MaxDepth: compiled.MaxDepth, MaxSubagents: compiled.MaxSubagents,
 		Model: openapi.CompiledAgentModel{
 			ConfiguredModelId:      modelID,
@@ -69,7 +73,8 @@ func publicCompiledDefinition(raw json.RawMessage) (openapi.CompiledAgentConfig,
 	for name, tool := range compiled.Tools {
 		projected := openapi.CompiledTool{
 			Enabled: tool.Enabled, Type: openapi.CompiledToolType(tool.Type), Permission: tool.Permission,
-			Deferred: tool.Deferred, Description: tool.Description, InputSchema: tool.InputSchema,
+			Deferred: tool.Deferred, CodeMode: tool.CodeMode,
+			Description: tool.Description, InputSchema: tool.InputSchema,
 			TimeoutSeconds: tool.TimeoutSeconds,
 		}
 		if tool.IntegrationID != uuid.Nil {
@@ -101,11 +106,16 @@ func publicCompiledDefinition(raw json.RawMessage) (openapi.CompiledAgentConfig,
 			RepositoryIds: credentials.RepositoryIDs, ReadOnly: credentials.ReadOnly,
 		}
 	}
+	if codeMode := compiled.CodeMode; codeMode != nil {
+		response.CodeMode = &openapi.CompiledCodeMode{
+			Enabled: codeMode.Enabled, DefaultAllowed: codeMode.DefaultAllowed,
+		}
+	}
 	response.Mcp = make(map[string]openapi.CompiledMCPServer, len(compiled.MCP))
 	for name, server := range compiled.MCP {
 		mcp := openapi.CompiledMCPServer{
 			Url: server.URL, DefaultEnabled: server.DefaultEnabled,
-			Permission: server.Permission, Deferred: server.Deferred,
+			Permission: server.Permission, Deferred: server.Deferred, CodeMode: server.CodeMode,
 			Tools: make(map[string]openapi.CompiledMCPTool, len(server.Tools)),
 		}
 		if server.Auth != nil {
@@ -133,6 +143,7 @@ func publicCompiledDefinition(raw json.RawMessage) (openapi.CompiledAgentConfig,
 		for toolName, tool := range server.Tools {
 			mcp.Tools[toolName] = openapi.CompiledMCPTool{
 				Enabled: tool.Enabled, Permission: tool.Permission, Deferred: tool.Deferred,
+				CodeMode: tool.CodeMode,
 			}
 		}
 		response.Mcp[name] = mcp

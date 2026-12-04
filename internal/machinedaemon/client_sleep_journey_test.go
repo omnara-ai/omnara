@@ -13,14 +13,14 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func freeLoopbackAddr(t *testing.T) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("reserve loopback port: %v", err)
-	}
+	require.NoError(t, err, "reserve loopback port")
 	address := listener.Addr().String()
 	_ = listener.Close()
 	return address
@@ -134,9 +134,7 @@ func TestDaemonSleepWakeJourney(t *testing.T) {
 func writeTestJSON(t *testing.T, w http.ResponseWriter, body map[string]any) {
 	t.Helper()
 	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(body); err != nil {
-		t.Errorf("encode test response: %v", err)
-	}
+	assert.NoError(t, json.NewEncoder(w).Encode(body), "encode test response")
 }
 
 func waitForCount(t *testing.T, ctx context.Context, events <-chan int64, want int64, label string) {

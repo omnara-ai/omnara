@@ -47,14 +47,11 @@ func TestCanonicalizeAllowEmpty(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := CanonicalizeAllowEmpty("name", tt.value)
 			if tt.wantErr == "" {
-				if err != nil {
-					t.Fatalf("CanonicalizeAllowEmpty(%q): %v", tt.value, err)
-				}
+				require.NoError(t, err, "CanonicalizeAllowEmpty(%q)", tt.value)
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-				t.Fatalf("CanonicalizeAllowEmpty(%q) error = %v, want containing %q", tt.value, err, tt.wantErr)
-			}
+			require.Error(t, err, "CanonicalizeAllowEmpty(%q)", tt.value)
+			require.Contains(t, err.Error(), tt.wantErr, "CanonicalizeAllowEmpty(%q)", tt.value)
 		})
 	}
 }
@@ -68,16 +65,10 @@ func TestCanonicalizeRequiredRejectsEmpty(t *testing.T) {
 func TestCanonicalizeRequiredNormalizesBeforeValidation(t *testing.T) {
 	got, err := CanonicalizeRequired("name", "Cafe\u0301")
 	require.NoError(t, err)
-	if got != "Café" {
-		t.Fatalf("CanonicalizeRequired() = %q, want NFC Café", got)
-	}
+	require.Equal(t, "Café", got, "CanonicalizeRequired()")
 
 	decomposedAtRawLimit := strings.Repeat("e\u0301", MaxCodePoints/2) + strings.Repeat("x", MaxCodePoints/2)
 	got, err = CanonicalizeRequired("name", decomposedAtRawLimit)
-	if err != nil {
-		t.Fatalf("CanonicalizeRequired() must validate after NFC: %v", err)
-	}
-	if runeCount := len([]rune(got)); runeCount != MaxCodePoints {
-		t.Fatalf("normalized code points = %d, want %d", runeCount, MaxCodePoints)
-	}
+	require.NoError(t, err, "CanonicalizeRequired() must validate after NFC")
+	require.Equal(t, MaxCodePoints, len([]rune(got)), "normalized code points")
 }

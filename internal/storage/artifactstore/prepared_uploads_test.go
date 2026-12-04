@@ -29,9 +29,7 @@ func (s *preparedUploadBlobs) GetBlob(_ context.Context, key string) ([]byte, bl
 	if !ok {
 		return nil, blobstore.Metadata{}, blobstore.ErrNotFound
 	}
-	return append(
-		[]byte(nil),
-		content...), blobstore.Metadata{
+	return append([]byte(nil), content...), blobstore.Metadata{
 		Digest:    blobstore.ContentDigest(content),
 		SizeBytes: int64(len(content)),
 	}, nil
@@ -76,11 +74,8 @@ func TestPreparedUploadPinnedBytesConcurrentReplayAndMismatch(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, content, stored)
 	expected.ID = uuid.Must(uuid.NewV7())
-	require.ErrorIs(
-		t,
-		store.UploadPreparedArtifact(t.Context(), agentID, expected, []byte("changed")),
-		storeerr.ErrIdempotencyConflict,
-	)
+	require.ErrorIs(t, store.UploadPreparedArtifact(t.Context(), agentID, expected, []byte("changed")),
+		storeerr.ErrIdempotencyConflict)
 	present, err = store.PreparedArtifactUploaded(t.Context(), agentID, expected)
 	require.NoError(t, err)
 	require.False(t, present)

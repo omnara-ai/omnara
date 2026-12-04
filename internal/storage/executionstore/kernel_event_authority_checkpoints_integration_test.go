@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +14,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/stretchr/testify/require"
 )
 
 func TestContextCheckpointEventDatabaseGuardRejectsWrongTurn(t *testing.T) {
@@ -22,37 +22,14 @@ func TestContextCheckpointEventDatabaseGuardRejectsWrongTurn(t *testing.T) {
 	ctx := context.Background()
 	fixture, admitted, _ := newMultiInputContinuationSeedFixture(t, ctx, "checkpoint_event_wrong_turn_guard")
 	frontier := admitted.Events[len(admitted.Events)-1].Sequence
-	claim := claimSentCompactionForRangeTest(
-		t,
-		ctx,
-		fixture,
-		1,
-		frontier,
-		frontier,
-		fixture.Now.Add(4*time.Second),
-	)
-	checkpoint, err := publishCheckpointForRangeTest(
-		t,
-		ctx,
-		fixture,
-		claim,
-		"checkpoint turn guard",
-		fixture.Now.Add(5*time.Second),
-	)
-	if err != nil {
-		t.Fatalf("publish checkpoint fixture: %v", err)
-	}
-	wrongTurnID := appendSyntheticLatestContentTurnForFrontierTest(
-		t,
-		ctx,
-		fixture,
-		"checkpoint_event_wrong_turn_guard_later_turn",
-		fixture.Now.Add(6*time.Second),
-	)
+	claim := claimSentCompactionForRangeTest(t, ctx, fixture, 1, frontier, frontier, fixture.Now.Add(4*time.Second))
+	checkpoint, err := publishCheckpointForRangeTest(t, ctx, fixture, claim, "checkpoint turn guard",
+		fixture.Now.Add(5*time.Second))
+	require.NoError(t, err, "publish checkpoint fixture")
+	wrongTurnID := appendSyntheticLatestContentTurnForFrontierTest(t, ctx, fixture,
+		"checkpoint_event_wrong_turn_guard_later_turn", fixture.Now.Add(6*time.Second))
 	sequence, err := fixture.Store.Execution().MaxEventSequence(ctx, testProjectID, fixture.AgentID)
-	if err != nil {
-		t.Fatalf("load max event sequence: %v", err)
-	}
+	require.NoError(t, err, "load max event sequence")
 	_, err = fixture.Store.pool.Exec(ctx, `
 INSERT INTO agent_events(
   agent_id, turn_id, sequence, event_kind,
@@ -67,10 +44,9 @@ VALUES ($1, $2, $3, 'context_checkpoint', $4, $5, $6)
 		checkpoint.ID,
 		fixture.Now.Add(7*time.Second),
 	)
-	if err == nil || !strings.Contains(err.Error(), "must use turn") ||
-		!strings.Contains(err.Error(), "derived from producer context") {
-		t.Fatalf("wrong-turn checkpoint event error = %v, want producer-context turn check", err)
-	}
+	require.Error(t, err, "wrong-turn checkpoint event error")
+	require.Contains(t, err.Error(), "must use turn", "wrong-turn checkpoint event error")
+	require.Contains(t, err.Error(), "derived from producer context", "wrong-turn checkpoint event error")
 }
 
 func TestContextCheckpointControlEventPreservesLatestSemanticEvent(t *testing.T) {
@@ -78,43 +54,23 @@ func TestContextCheckpointControlEventPreservesLatestSemanticEvent(t *testing.T)
 	ctx := context.Background()
 	fixture, admitted, _ := newMultiInputContinuationSeedFixture(t, ctx, "checkpoint_control_projection")
 	frontier := admitted.Events[len(admitted.Events)-1].Sequence
-	claim := claimSentCompactionForRangeTest(
-		t,
-		ctx,
-		fixture,
-		1,
-		frontier,
-		frontier,
-		fixture.Now.Add(4*time.Second),
-	)
-	checkpoint, err := publishCheckpointForRangeTest(
-		t,
-		ctx,
-		fixture,
-		claim,
-		"checkpoint control projection",
-		fixture.Now.Add(5*time.Second),
-	)
-	if err != nil {
-		t.Fatalf("publish checkpoint: %v", err)
-	}
+	claim := claimSentCompactionForRangeTest(t, ctx, fixture, 1, frontier, frontier, fixture.Now.Add(4*time.Second))
+	checkpoint, err := publishCheckpointForRangeTest(t, ctx, fixture, claim, "checkpoint control projection",
+		fixture.Now.Add(5*time.Second))
+	require.NoError(t, err, "publish checkpoint")
 	var producerTurnID, semanticEventID uuid.UUID
-	if err := fixture.Store.pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Store.pool.QueryRow(ctx, `
 SELECT event.turn_id, event.id
 FROM agent_events event
 JOIN agents agent ON agent.id = event.agent_id
 WHERE agent.project_id = $1
   AND event.agent_id = $2
   AND event.sequence = $3
-`, testProjectID, fixture.AgentID, claim.Context.InputEventSequence).Scan(
-		&producerTurnID,
-		&semanticEventID,
-	); err != nil {
-		t.Fatalf("load checkpoint producer turn: %v", err)
-	}
+`, testProjectID, fixture.AgentID, claim.Context.InputEventSequence).Scan(&producerTurnID,
+		&semanticEventID), "load checkpoint producer turn")
 
 	var latestEventID, latestSemanticEventID uuid.UUID
-	if err := fixture.Store.pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Store.pool.QueryRow(ctx, `
 SELECT turn.latest_event_id,
 	   turn.latest_semantic_event_id
 FROM agent_turns turn
@@ -122,32 +78,13 @@ JOIN agents agent ON agent.id = turn.agent_id
 WHERE agent.project_id = $1
   AND turn.agent_id = $2
   AND turn.id = $3
-`, testProjectID, fixture.AgentID, producerTurnID).Scan(
-		&latestEventID,
-		&latestSemanticEventID,
-	); err != nil {
-		t.Fatalf("load checkpoint turn projection: %v", err)
-	}
-	if latestEventID != checkpoint.CheckpointEventID || latestSemanticEventID != semanticEventID {
-		t.Fatalf(
-			"turn event pointers = latest %s semantic %s, want checkpoint %s semantic %s",
-			latestEventID,
-			latestSemanticEventID,
-			checkpoint.CheckpointEventID,
-			semanticEventID,
-		)
-	}
-	eventsForRead, err := fixture.Store.Execution().ListTurnEventsForRead(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		producerTurnID,
-		0,
-		100,
-	)
-	if err != nil {
-		t.Fatalf("list checkpoint turn events: %v", err)
-	}
+`, testProjectID, fixture.AgentID, producerTurnID).Scan(&latestEventID,
+		&latestSemanticEventID), "load checkpoint turn projection")
+	require.Equal(t, checkpoint.CheckpointEventID, latestEventID, "turn event pointers")
+	require.Equal(t, semanticEventID, latestSemanticEventID, "turn event pointers")
+	eventsForRead, err := fixture.Store.Execution().ListTurnEventsForRead(ctx, testProjectID, fixture.AgentID,
+		producerTurnID, 0, 100)
+	require.NoError(t, err, "list checkpoint turn events")
 	var checkpointEvent executionstore.AgentEventReadRecord
 	for _, event := range eventsForRead {
 		if event.ID == checkpoint.CheckpointEventID {
@@ -165,15 +102,7 @@ func TestContextCheckpointPublicationRecordsProviderCostAndRejectsReplay(t *test
 	ctx := context.Background()
 	fixture, admitted, _ := newMultiInputContinuationSeedFixture(t, ctx, "checkpoint_provider_cost")
 	frontier := admitted.Events[len(admitted.Events)-1].Sequence
-	claim := claimSentCompactionForRangeTest(
-		t,
-		ctx,
-		fixture,
-		1,
-		frontier,
-		frontier,
-		fixture.Now.Add(4*time.Second),
-	)
+	claim := claimSentCompactionForRangeTest(t, ctx, fixture, 1, frontier, frontier, fixture.Now.Add(4*time.Second))
 	input := executionstore.PublishContextCheckpointInput{
 		ProjectID: testProjectID, AgentID: fixture.AgentID,
 		RuntimeLockID: fixture.Lock.ID, ModelCallContextID: claim.Context.ID,
@@ -183,42 +112,17 @@ func TestContextCheckpointPublicationRecordsProviderCostAndRejectsReplay(t *test
 		ProviderRequestID:       "req_checkpoint_cost",
 		ProviderResponseID:      "resp_checkpoint_cost",
 		ProviderReportedCostUSD: "0.0000025",
-		Usage: modelenvelope.Usage{
-			InputTokens:         11,
-			UncachedInputTokens: 11,
-			OutputTokens:        7,
-		},
+		Usage:                   modelenvelope.Usage{InputTokens: 11, UncachedInputTokens: 11, OutputTokens: 7},
 	}
 	_, err := fixture.Store.Execution().PublishContextCheckpoint(ctx, input)
-	if err != nil {
-		t.Fatalf("publish checkpoint: %v", err)
-	}
-	contextRecord, found, err := fixture.Store.Execution().GetModelCallContext(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		claim.Context.ID,
-	)
-	if err != nil || !found {
-		t.Fatalf("load compaction context: found=%v err=%v", found, err)
-	}
-	if contextRecord.ProviderReportedCostUSD != input.ProviderReportedCostUSD {
-		t.Fatalf(
-			"provider-reported cost = %q, want %q",
-			contextRecord.ProviderReportedCostUSD,
-			input.ProviderReportedCostUSD,
-		)
-	}
-	if _, err := fixture.Store.Execution().PublishContextCheckpoint(
-		ctx,
-		input,
-	); !errors.Is(err, storeerr.ErrStateTransitionConflict) {
-		t.Fatalf(
-			"repeat checkpoint publication error = %v, want %v",
-			err,
-			storeerr.ErrStateTransitionConflict,
-		)
-	}
+	require.NoError(t, err, "publish checkpoint")
+	contextRecord, found, err := fixture.Store.Execution().GetModelCallContext(ctx, testProjectID, fixture.AgentID,
+		claim.Context.ID)
+	require.NoError(t, err, "load compaction context")
+	require.True(t, found, "load compaction context")
+	require.Equal(t, input.ProviderReportedCostUSD, contextRecord.ProviderReportedCostUSD, "provider-reported cost")
+	_, err = fixture.Store.Execution().PublishContextCheckpoint(ctx, input)
+	require.ErrorIs(t, err, storeerr.ErrStateTransitionConflict, "repeat checkpoint publication error")
 }
 
 func TestContextCheckpointLineageDerivesPriorCheckpointFromEvents(t *testing.T) {
@@ -226,65 +130,24 @@ func TestContextCheckpointLineageDerivesPriorCheckpointFromEvents(t *testing.T) 
 	ctx := context.Background()
 	fixture, admitted, _ := newMultiInputContinuationSeedFixture(t, ctx, "checkpoint_event_derived_lineage")
 	firstFrontier := admitted.Events[len(admitted.Events)-1].Sequence
-	firstClaim := claimSentCompactionForRangeTest(
-		t,
-		ctx,
-		fixture,
-		1,
-		firstFrontier,
-		firstFrontier,
-		fixture.Now.Add(4*time.Second),
-	)
-	firstCheckpoint, err := publishCheckpointForRangeTest(
-		t,
-		ctx,
-		fixture,
-		firstClaim,
-		"first cumulative checkpoint",
-		fixture.Now.Add(5*time.Second),
-	)
-	if err != nil {
-		t.Fatalf("publish first checkpoint: %v", err)
-	}
-	appendSyntheticLatestContentTurnForFrontierTest(
-		t,
-		ctx,
-		fixture,
-		"checkpoint_event_derived_lineage_later_turn",
-		fixture.Now.Add(6*time.Second),
-	)
+	firstClaim := claimSentCompactionForRangeTest(t, ctx, fixture, 1, firstFrontier, firstFrontier,
+		fixture.Now.Add(4*time.Second))
+	firstCheckpoint, err := publishCheckpointForRangeTest(t, ctx, fixture, firstClaim, "first cumulative checkpoint",
+		fixture.Now.Add(5*time.Second))
+	require.NoError(t, err, "publish first checkpoint")
+	appendSyntheticLatestContentTurnForFrontierTest(t, ctx, fixture, "checkpoint_event_derived_lineage_later_turn",
+		fixture.Now.Add(6*time.Second))
 
 	secondFrontier, err := fixture.Store.Execution().MaxEventSequence(ctx, testProjectID, fixture.AgentID)
-	if err != nil {
-		t.Fatalf("load second compaction frontier: %v", err)
-	}
-	secondClaim := claimSentCompactionForRangeTest(
-		t,
-		ctx,
-		fixture,
-		firstCheckpoint.SummarizedThroughEventSequence+1,
-		secondFrontier,
-		secondFrontier,
-		fixture.Now.Add(7*time.Second),
-	)
-	secondCheckpoint, err := publishCheckpointForRangeTest(
-		t,
-		ctx,
-		fixture,
-		secondClaim,
-		"second cumulative checkpoint",
-		fixture.Now.Add(8*time.Second),
-	)
-	if err != nil {
-		t.Fatalf("publish second checkpoint: %v", err)
-	}
+	require.NoError(t, err, "load second compaction frontier")
+	secondClaim := claimSentCompactionForRangeTest(t, ctx, fixture, firstCheckpoint.SummarizedThroughEventSequence+1,
+		secondFrontier, secondFrontier, fixture.Now.Add(7*time.Second))
+	secondCheckpoint, err := publishCheckpointForRangeTest(t, ctx, fixture, secondClaim, "second cumulative checkpoint",
+		fixture.Now.Add(8*time.Second))
+	require.NoError(t, err, "publish second checkpoint")
 	if secondCheckpoint.SummarizedThroughEventSequence != secondFrontier ||
 		secondCheckpoint.SummarizedThroughEventSequence <= firstCheckpoint.SummarizedThroughEventSequence {
-		t.Fatalf(
-			"checkpoint lineage did not advance: first=%+v second=%+v",
-			firstCheckpoint,
-			secondCheckpoint,
-		)
+		t.Fatalf("checkpoint lineage did not advance: first=%+v second=%+v", firstCheckpoint, secondCheckpoint)
 	}
 }
 
@@ -303,15 +166,8 @@ func TestContextCheckpointRejectsInactiveRuntimeBeforeReaping(t *testing.T) {
 		{
 			name: "canceled",
 			invalidate: func(t *testing.T, ctx context.Context, fixture processDaemonFixture, now time.Time) {
-				if _, err := requestAgentRuntimeCancelForTest(
-					ctx,
-					fixture.Store,
-					testProjectID,
-					fixture.AgentID,
-					now,
-				); err != nil {
-					t.Fatalf("request runtime cancel: %v", err)
-				}
+				_, err := requestAgentRuntimeCancelForTest(ctx, fixture.Store, testProjectID, fixture.AgentID, now)
+				require.NoError(t, err, "request runtime cancel")
 			},
 		},
 	}
@@ -319,38 +175,17 @@ func TestContextCheckpointRejectsInactiveRuntimeBeforeReaping(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
-			fixture, admitted, _ := newMultiInputContinuationSeedFixture(
-				t,
-				ctx,
-				"checkpoint_inactive_"+test.name,
-			)
+			fixture, admitted, _ := newMultiInputContinuationSeedFixture(t, ctx, "checkpoint_inactive_"+test.name)
 			frontier := admitted.Events[len(admitted.Events)-1].Sequence
-			claim := claimSentCompactionForRangeTest(
-				t,
-				ctx,
-				fixture,
-				1,
-				frontier,
-				frontier,
-				fixture.Now.Add(4*time.Second),
-			)
+			claim := claimSentCompactionForRangeTest(t, ctx, fixture, 1, frontier, frontier,
+				fixture.Now.Add(4*time.Second))
 			test.invalidate(t, ctx, fixture, fixture.Now.Add(5*time.Second))
-			if _, err := publishCheckpointForRangeTest(
-				t,
-				ctx,
-				fixture,
-				claim,
-				"late "+test.name+" summary",
-				fixture.Now.Add(6*time.Second),
-			); !errors.Is(err, storeerr.ErrRuntimeLockInactive) {
+			if _, err := publishCheckpointForRangeTest(t, ctx, fixture, claim, "late "+test.name+" summary",
+				fixture.Now.Add(6*time.Second)); !errors.Is(err, storeerr.ErrRuntimeLockInactive) {
 				t.Fatalf("%s checkpoint error = %v, want runtime lock inactive", test.name, err)
 			}
-			if _, found, err := fixture.Store.Execution().GetContextCheckpointByProducerContext(
-				ctx,
-				testProjectID,
-				fixture.AgentID,
-				claim.Context.ID,
-			); err != nil || found {
+			if _, found, err := fixture.Store.Execution().GetContextCheckpointByProducerContext(ctx, testProjectID,
+				fixture.AgentID, claim.Context.ID); err != nil || found {
 				t.Fatalf("checkpoint after rejected %s runtime write found=%v err=%v", test.name, found, err)
 			}
 		})
@@ -365,58 +200,29 @@ func TestContextCheckpointPublicationRespectsCancellationOrder(t *testing.T) {
 		t.Parallel()
 		fixture, admitted, _ := newMultiInputContinuationSeedFixture(t, ctx, "checkpoint_cancel_wins")
 		frontier := admitted.Events[len(admitted.Events)-1].Sequence
-		claim := claimSentCompactionForRangeTest(
-			t,
-			ctx,
-			fixture,
-			1,
-			frontier,
-			frontier,
-			fixture.Now.Add(4*time.Second),
-		)
-		cancelResult, err := fixture.Store.Execution().CancelAgent(
-			ctx,
-			executionstore.CancelAgentInput{
-				ProjectID: testProjectID,
-				AgentID:   fixture.AgentID,
-				Actor:     mustOmnaraActorParams(t, fixture.UserID),
-			},
-		)
-		if err != nil {
-			t.Fatalf("cancel active compaction: %v", err)
-		}
+		claim := claimSentCompactionForRangeTest(t, ctx, fixture, 1, frontier, frontier, fixture.Now.Add(4*time.Second))
+		cancelResult, err := fixture.Store.Execution().CancelAgent(ctx, executionstore.CancelAgentInput{
+			ProjectID: testProjectID,
+			AgentID:   fixture.AgentID,
+			Actor:     mustOmnaraActorParams(t, fixture.UserID),
+		})
+		require.NoError(t, err, "cancel active compaction")
 		if !cancelResult.Affected || !cancelResult.RuntimeCancelRequested {
 			t.Fatalf("cancel active compaction = %+v, want affected runtime", cancelResult)
 		}
-		contextRecord, found, err := fixture.Store.Execution().GetModelCallContext(
-			ctx,
-			testProjectID,
-			fixture.AgentID,
-			claim.Context.ID,
-		)
-		if err != nil || !found {
-			t.Fatalf("load canceled compaction context: found=%v err=%v", found, err)
-		}
+		contextRecord, found, err := fixture.Store.Execution().GetModelCallContext(ctx, testProjectID, fixture.AgentID,
+			claim.Context.ID)
+		require.NoError(t, err, "load canceled compaction context")
+		require.True(t, found, "load canceled compaction context")
 		if contextRecord.State != executionstore.ModelCallContextCanceled ||
 			contextRecord.RecoveryKind != "" || contextRecord.ErrorKind != "canceled" {
 			t.Fatalf("canceled compaction context = %+v", contextRecord)
 		}
-		if _, err := publishCheckpointForRangeTest(
-			t,
-			ctx,
-			fixture,
-			claim,
-			"late checkpoint",
-			fixture.Now.Add(6*time.Second),
-		); err == nil {
-			t.Fatal("canceled compaction accepted a late checkpoint")
-		}
-		if _, found, err := fixture.Store.Execution().GetContextCheckpointByProducerContext(
-			ctx,
-			testProjectID,
-			fixture.AgentID,
-			claim.Context.ID,
-		); err != nil || found {
+		_, err = publishCheckpointForRangeTest(t, ctx, fixture, claim, "late checkpoint",
+			fixture.Now.Add(6*time.Second))
+		require.Error(t, err, "canceled compaction accepted a late checkpoint")
+		if _, found, err := fixture.Store.Execution().GetContextCheckpointByProducerContext(ctx, testProjectID,
+			fixture.AgentID, claim.Context.ID); err != nil || found {
 			t.Fatalf("late checkpoint found=%v err=%v, want none", found, err)
 		}
 	})
@@ -425,58 +231,27 @@ func TestContextCheckpointPublicationRespectsCancellationOrder(t *testing.T) {
 		t.Parallel()
 		fixture, admitted, _ := newMultiInputContinuationSeedFixture(t, ctx, "checkpoint_publish_wins")
 		frontier := admitted.Events[len(admitted.Events)-1].Sequence
-		claim := claimSentCompactionForRangeTest(
-			t,
-			ctx,
-			fixture,
-			1,
-			frontier,
-			frontier,
-			fixture.Now.Add(4*time.Second),
-		)
-		checkpoint, err := publishCheckpointForRangeTest(
-			t,
-			ctx,
-			fixture,
-			claim,
-			"published before cancel",
-			fixture.Now.Add(5*time.Second),
-		)
-		if err != nil {
-			t.Fatalf("publish checkpoint before cancel: %v", err)
-		}
-		cancelResult, err := fixture.Store.Execution().CancelAgent(
-			ctx,
-			executionstore.CancelAgentInput{
-				ProjectID: testProjectID,
-				AgentID:   fixture.AgentID,
-				Actor:     mustOmnaraActorParams(t, fixture.UserID),
-			},
-		)
-		if err != nil {
-			t.Fatalf("cancel after checkpoint publication: %v", err)
-		}
+		claim := claimSentCompactionForRangeTest(t, ctx, fixture, 1, frontier, frontier, fixture.Now.Add(4*time.Second))
+		checkpoint, err := publishCheckpointForRangeTest(t, ctx, fixture, claim, "published before cancel",
+			fixture.Now.Add(5*time.Second))
+		require.NoError(t, err, "publish checkpoint before cancel")
+		cancelResult, err := fixture.Store.Execution().CancelAgent(ctx, executionstore.CancelAgentInput{
+			ProjectID: testProjectID,
+			AgentID:   fixture.AgentID,
+			Actor:     mustOmnaraActorParams(t, fixture.UserID),
+		})
+		require.NoError(t, err, "cancel after checkpoint publication")
 		if !cancelResult.Affected || !cancelResult.RuntimeCancelRequested {
 			t.Fatalf("cancel after checkpoint = %+v, want continuation cancellation", cancelResult)
 		}
-		contextRecord, found, err := fixture.Store.Execution().GetModelCallContext(
-			ctx,
-			testProjectID,
-			fixture.AgentID,
-			claim.Context.ID,
-		)
-		if err != nil || !found {
-			t.Fatalf("load published compaction context: found=%v err=%v", found, err)
-		}
-		stored, found, err := fixture.Store.Execution().GetContextCheckpoint(
-			ctx,
-			testProjectID,
-			fixture.AgentID,
-			checkpoint.ID,
-		)
-		if err != nil || !found {
-			t.Fatalf("load immutable published checkpoint: found=%v err=%v", found, err)
-		}
+		contextRecord, found, err := fixture.Store.Execution().GetModelCallContext(ctx, testProjectID, fixture.AgentID,
+			claim.Context.ID)
+		require.NoError(t, err, "load published compaction context")
+		require.True(t, found, "load published compaction context")
+		stored, found, err := fixture.Store.Execution().GetContextCheckpoint(ctx, testProjectID, fixture.AgentID,
+			checkpoint.ID)
+		require.NoError(t, err, "load immutable published checkpoint")
+		require.True(t, found, "load immutable published checkpoint")
 		if contextRecord.State != executionstore.ModelCallContextSucceeded ||
 			stored.ProducerModelCallContextID != contextRecord.ID ||
 			stored.Summary != "published before cancel" {
@@ -492,91 +267,37 @@ func TestKernelContextCheckpointRejectsOpenToolCallAuthority(t *testing.T) {
 		t.Run(state, func(t *testing.T) {
 			fixture := newProcessDaemonFixture(t, ctx, "kernel_checkpoint_"+state+"_tool_call")
 			now := fixture.Now.Add(time.Minute)
-			toolCallID := createToolCallForProcessTest(
-				t,
-				ctx,
-				fixture,
-				"kernel_checkpoint_"+state+"_tool_call",
-				"read_process",
-			)
+			toolCallID := createToolCallForProcessTest(t, ctx, fixture, "kernel_checkpoint_"+state+"_tool_call",
+				"read_process")
 			if state == "running" {
-				claimToolCallForTest(
-					t,
-					ctx,
-					fixture.Store,
-					fixture.AgentID,
-					toolCallID,
-					fixture.Lock.ID,
-					true,
-				)
+				claimToolCallForTest(t, ctx, fixture.Store, fixture.AgentID, toolCallID, fixture.Lock.ID, true)
 			}
 			sourceSequence := toolCallSourceSequenceForCheckpointTest(t, ctx, fixture, toolCallID)
-			claim := claimSentCompactionForRangeTest(
-				t,
-				ctx,
-				fixture,
-				1,
-				sourceSequence,
-				sourceSequence,
-				now.Add(time.Second),
-			)
-			_, err := publishCheckpointForRangeTest(
-				t,
-				ctx,
-				fixture,
-				claim,
-				"unsafe-"+state,
-				now.Add(2*time.Second),
-			)
-			if !errors.Is(err, storeerr.ErrCheckpointBoundaryUnsafe) {
-				t.Fatalf("checkpoint %s tool authority error = %v", state, err)
-			}
+			claim := claimSentCompactionForRangeTest(t, ctx, fixture, 1, sourceSequence, sourceSequence,
+				now.Add(time.Second))
+			_, err := publishCheckpointForRangeTest(t, ctx, fixture, claim, "unsafe-"+state, now.Add(2*time.Second))
+			require.ErrorIs(t, err, storeerr.ErrCheckpointBoundaryUnsafe, "checkpoint %s tool authority error = %v", state, err)
 		})
 	}
 
 	t.Run("completed", func(t *testing.T) {
 		fixture := newProcessDaemonFixture(t, ctx, "kernel_checkpoint_completed_tool_call")
 		now := fixture.Now.Add(time.Minute)
-		toolCallID := createToolCallForProcessTest(
-			t,
-			ctx,
-			fixture,
-			"kernel_checkpoint_completed_tool_call",
-			"read_process",
-		)
+		toolCallID := createToolCallForProcessTest(t, ctx, fixture, "kernel_checkpoint_completed_tool_call",
+			"read_process")
 		completed, err := fixture.Store.Execution().
 			CompleteToolCall(ctx, executionstore.CompleteToolCallInput{
 				ProjectID: testProjectID, AgentID: fixture.AgentID, ID: toolCallID,
 				Outcome: executionstore.ToolResultOutcomeSucceeded, RuntimeLockID: fixture.Lock.ID,
 				ResultContentParts: json.RawMessage(`[{"type":"structured_data","value":{"ok":true}}]`),
 			})
-		if err != nil {
-			t.Fatalf("complete tool call: %v", err)
-		}
+		require.NoError(t, err, "complete tool call")
 		appended := listTypedToolResultEventsForToolCall(t, ctx, fixture.Store, fixture.AgentID, completed.ID)
-		if len(appended) != 1 {
-			t.Fatalf("tool result events = %+v, want one", appended)
-		}
-		claim := claimSentCompactionForRangeTest(
-			t, ctx, fixture, 1, appended[0].Sequence, appended[0].Sequence, now.Add(time.Second),
-		)
-		checkpoint, err := publishCheckpointForRangeTest(
-			t,
-			ctx,
-			fixture,
-			claim,
-			"safe",
-			now.Add(2*time.Second),
-		)
-		if err != nil {
-			t.Fatalf("checkpoint closed tool authority: %v", err)
-		}
-		if checkpoint.SummarizedThroughEventSequence != appended[0].Sequence {
-			t.Fatalf(
-				"checkpoint end = %d, want %d",
-				checkpoint.SummarizedThroughEventSequence,
-				appended[0].Sequence,
-			)
-		}
+		require.Len(t, appended, 1, "tool result events")
+		claim := claimSentCompactionForRangeTest(t, ctx, fixture, 1, appended[0].Sequence, appended[0].Sequence,
+			now.Add(time.Second))
+		checkpoint, err := publishCheckpointForRangeTest(t, ctx, fixture, claim, "safe", now.Add(2*time.Second))
+		require.NoError(t, err, "checkpoint closed tool authority")
+		require.Equal(t, appended[0].Sequence, checkpoint.SummarizedThroughEventSequence, "checkpoint end")
 	})
 }

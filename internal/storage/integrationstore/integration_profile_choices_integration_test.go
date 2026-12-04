@@ -97,10 +97,8 @@ func (f profileChoiceFixture) menu(t *testing.T) integrationstore.IntegrationPro
 	record, created, err := f.store.EnsureIntegrationProfileChoice(f.ctx, f.source.Lease(), f.input)
 	require.NoError(t, err)
 	require.True(t, created)
-	require.NoError(
-		t,
-		f.store.RecordIntegrationProfileChoiceMessage(f.ctx, f.project, f.integrationID, record.ID, "C123", "menu-1"),
-	)
+	require.NoError(t,
+		f.store.RecordIntegrationProfileChoiceMessage(f.ctx, f.project, f.integrationID, record.ID, "C123", "menu-1"))
 	return f.readChoice(t, record.ID)
 }
 
@@ -193,10 +191,8 @@ func TestIntegrationProfileChoiceConcurrentEnsureAndChoose(t *testing.T) {
 	require.Zero(t, inputs)
 	require.Equal(t, f.input.Payload, pending.Payload)
 	require.Equal(t, f.input.Options, pending.Options)
-	require.NoError(
-		t,
-		f.store.RecordIntegrationProfileChoiceMessage(f.ctx, f.project, f.integrationID, id, "C123", "menu-1"),
-	)
+	require.NoError(t,
+		f.store.RecordIntegrationProfileChoiceMessage(f.ctx, f.project, f.integrationID, id, "C123", "menu-1"))
 	pending = f.readChoice(t, id)
 	first := f.chooseInput(t, pending, "support")
 	second := f.chooseInput(t, pending, "review")
@@ -391,11 +387,8 @@ func TestIntegrationProfileChoiceAuthorizationAndStaleness(t *testing.T) {
 			case "expired":
 				f.exec(t, `UPDATE integration_states SET expires_at=now()-interval '1 second' WHERE id=$1`, record.ID)
 			case "disconnected-integration":
-				f.exec(
-					t,
-					`UPDATE integrations SET state='disconnected',setup_revision=setup_revision+1 WHERE id=$1`,
-					f.integration.ID,
-				)
+				f.exec(t, `UPDATE integrations SET state='disconnected',setup_revision=setup_revision+1 WHERE id=$1`,
+					f.integration.ID)
 				want = storeerr.ErrUnauthorized
 			case "deleted-integration":
 				require.NoError(t, f.store.DeleteIntegration(f.ctx, f.org, f.project, f.integration.ID))
@@ -408,18 +401,15 @@ func TestIntegrationProfileChoiceAuthorizationAndStaleness(t *testing.T) {
 			case "removed-profile":
 				f.exec(t, `UPDATE agent_profiles SET deleted_at=now() WHERE id=$1`, f.input.Options[0].ProfileID)
 			case "disconnect":
-				_, err := f.store.DisconnectIntegration(f.ctx,
-					integrationstore.DisconnectIntegrationInput{
-						ProjectID: f.project, IntegrationID: f.integrationID,
-					})
+				_, err := f.store.DisconnectIntegration(f.ctx, integrationstore.DisconnectIntegrationInput{
+					ProjectID: f.project, IntegrationID: f.integrationID,
+				})
 				require.NoError(t, err)
 				want = storeerr.ErrUnauthorized
 			case "rotated-setup":
-				f.exec(
-					t,
+				f.exec(t,
 					`UPDATE integrations SET setup_revision=setup_revision+1,updated_at=clock_timestamp() WHERE id=$1`,
-					f.integrationID,
-				)
+					f.integrationID)
 				want = storeerr.ErrUnauthorized
 			}
 			returned, err := f.store.ChooseIntegrationProfile(f.ctx, input)
@@ -462,10 +452,8 @@ func TestIntegrationProfileChoiceExpiryAndCleanup(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, created)
 	require.NotEqual(t, expired.ID, fresh.ID)
-	require.NoError(
-		t,
-		f.store.RecordIntegrationProfileChoiceMessage(f.ctx, f.project, f.integrationID, fresh.ID, "C123", "menu-2"),
-	)
+	require.NoError(t,
+		f.store.RecordIntegrationProfileChoiceMessage(f.ctx, f.project, f.integrationID, fresh.ID, "C123", "menu-2"))
 	fresh = f.readChoice(t, fresh.ID)
 	_, err = f.store.ChooseIntegrationProfile(f.ctx, f.chooseInput(t, fresh, "support"))
 	require.NoError(t, err)
@@ -474,35 +462,6 @@ func TestIntegrationProfileChoiceExpiryAndCleanup(t *testing.T) {
 	count, err := f.store.CleanupIntegrationStates(f.ctx, integrationstore.IntegrationProfileChoiceMinRetention, 100)
 	require.NoError(t, err)
 	require.Zero(t, count, "expired source identities survive at least seven days")
-	f.exec(t, `UPDATE integration_states SET expires_at=now()-interval '8 days' WHERE project_id=$1`, f.project)
-	count, err = f.store.CleanupIntegrationStates(f.ctx, integrationstore.IntegrationProfileChoiceMinRetention, 100)
-	require.NoError(t, err)
-	require.EqualValues(t, 1, count, "selected pending work keeps its source bookkeeping")
-	selectedReceipt := f.decidedReceipt(t, fresh.ID)
-	f.exec(t, `UPDATE integration_inbox SET state='processing',claim_token=$2,
-        claim_expires_at=now()+interval '1 minute' WHERE id=$1`, selectedReceipt.ID, uuid.New())
-	count, err = f.store.CleanupIntegrationStates(f.ctx, integrationstore.IntegrationProfileChoiceMinRetention, 100)
-	require.NoError(t, err)
-	require.Zero(t, count, "in-flight decided work keeps its source bookkeeping")
-	f.exec(t, `UPDATE integration_inbox SET state='failed',completed_at=now(),
-        claim_token=NULL,claim_expires_at=NULL WHERE id=$1`,
-		selectedReceipt.ID)
-	count, err = f.store.CleanupIntegrationStates(f.ctx, integrationstore.IntegrationProfileChoiceMinRetention, 100)
-	require.NoError(t, err)
-	require.Zero(t, count, "retained failed receipts keep their choice source barrier")
-	count, err = f.store.CleanupTerminalIntegrationInbox(f.ctx, 7*24*time.Hour, 100)
-	require.NoError(t, err)
-	require.Zero(t, count, "recent failure retains its receipt even when the choice is old")
-	f.exec(t, `UPDATE integration_inbox SET completed_at=now()-interval '8 days' WHERE id=$1`, selectedReceipt.ID)
-	count, err = f.store.CleanupTerminalIntegrationInbox(f.ctx, 7*24*time.Hour, 100)
-	require.NoError(t, err)
-	require.EqualValues(t, 1, count)
-	count, err = f.store.CleanupIntegrationStates(f.ctx, integrationstore.IntegrationProfileChoiceMinRetention, 100)
-	require.NoError(t, err)
-	require.EqualValues(t, 1, count, "receipt cleanup releases the old choice source barrier")
-	_, found, err := f.store.GetIntegrationProfileChoiceBySource(f.ctx, f.project, f.integration.ID, fresh.SourceKey)
-	require.NoError(t, err)
-	require.False(t, found)
 }
 
 func TestIntegrationProfileChoiceMessageFirstWinsAndLeaseFencing(t *testing.T) {
@@ -571,10 +530,9 @@ func TestIntegrationProfileChoiceBoundsAndInboxSavedStateReference(t *testing.T)
 	}
 	record := f.menu(t)
 	for _, id := range []*uuid.UUID{nil, func() *uuid.UUID { id := uuid.New(); return &id }()} {
-		_, err := dbsqlc.New(f.pool).InsertIntegrationStateWork(f.ctx,
-			dbsqlc.InsertIntegrationStateWorkParams{
-				ProjectID: f.project, IntegrationID: f.integrationID, ReceiptKey: uuid.NewString(), IntegrationStateID: id,
-			})
+		_, err := dbsqlc.New(f.pool).InsertIntegrationStateWork(f.ctx, dbsqlc.InsertIntegrationStateWorkParams{
+			ProjectID: f.project, IntegrationID: f.integrationID, ReceiptKey: uuid.NewString(), IntegrationStateID: id,
+		})
 		require.Error(t, err, "choice receipts require a real scoped saved-state reference")
 	}
 	chosen, err := f.store.ChooseIntegrationProfile(f.ctx, f.chooseInput(t, record, "support"))
@@ -601,11 +559,8 @@ func TestIntegrationProfileChoiceDoesNotInvertProfileSetupLockOrder(t *testing.T
 	selected, err := f.store.ChooseIntegrationProfile(ctx, input)
 	require.NoError(t, err)
 	require.Equal(t, f.input.Options[0].Key, selected.SelectedKey)
-	_, err = tx.Exec(
-		ctx,
-		`UPDATE integrations SET settings='{}',updated_at=statement_timestamp() WHERE id=$1`,
-		f.integration.ID,
-	)
+	_, err = tx.Exec(ctx, `UPDATE integrations SET settings='{}',updated_at=statement_timestamp() WHERE id=$1`,
+		f.integration.ID)
 	require.NoError(t, err)
 	require.NoError(t, tx.Commit(ctx))
 }

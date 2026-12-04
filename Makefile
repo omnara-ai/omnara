@@ -28,14 +28,16 @@ SQLC_OWNED_PATHS := internal/storage/internal/dbsqlc internal/storage/queries \
 OMNARALINT_SOURCES := $(shell find tools/omnaralint -name '*.go' -print)
 GO_MODULE_DIRS := . observability tools/ci tools/goose tools/omnaralint
 GO_FMT_FILES = find . \( -path './.tools' -o -path './.cache' -o -path './.context' -o -path '*/node_modules' -o -path './frontend/apps/web/dist' \) -prune -o -name '*.go' -print
-INTEGRATION_STORAGE_PACKAGES := \
+INTEGRATION_STORAGE_CORE_PACKAGES := \
 	./internal/blobstore \
 	./internal/storage \
-	./internal/storage/executionstore \
-	./internal/storage/identitystore \
-	./internal/storage/integrationstore \
 	./internal/storage/internal/agentexecution \
 	./internal/testutil/storagetest
+INTEGRATION_STORAGE_STORES_PACKAGES := \
+	./internal/storage/executionstore \
+	./internal/storage/identitystore \
+	./internal/storage/integrationstore
+INTEGRATION_STORAGE_PACKAGES := $(INTEGRATION_STORAGE_CORE_PACKAGES) $(INTEGRATION_STORAGE_STORES_PACKAGES)
 INTEGRATION_HTTPAPI_PACKAGES := \
 	./internal/httpapi \
 	./internal/httpapi/auth
@@ -71,7 +73,7 @@ LOAD_DOTENV = set -a; [ ! -f .env ] || . ./.env; set +a
 	config-schema-generate openapi-generate openapi-check openapi-compat-fixture-check openapi-compat-check compatibility-check \
 	migration-create state-migration-create migration-fix migration-check migration-compat-check goose-version-check sqlite-libc-check \
 	sqlc-generate sqlc-check sql-rules sqlc-vet migrate-test-db sqlc-vet-db sqlc-vet-local-db \
-	unit coverage test-database-contracts test-integration test-integration-storage test-integration-httpapi test-integration-runtime clean-integration-dbs db-up db-down stack-up stack-down fmt run-migrate run-api run-worker run-maintenance mcp-registry-sync \
+	unit coverage test-database-contracts test-integration test-integration-storage test-integration-storage-core test-integration-storage-stores test-integration-httpapi test-integration-runtime clean-integration-dbs db-up db-down stack-up stack-down fmt run-migrate run-api run-worker run-maintenance mcp-registry-sync \
 	test-service-e2e test-worker-image install-chroot-sandbox \
 	web-install web-generate web-generate-check build-sdk build-web build-api build-api-from-dist build-omnarad build-sandbox web-lint web-doctor web-check web-static-check web-build-check web-check-all web-e2e run-web \
 	test-live-web test-live-openai-responses test-live-openai-chat-completions test-live-openrouter test-live-anthropic \
@@ -300,6 +302,12 @@ test-integration: $(if $(filter ./internal/httpapi,$(INTEGRATION_PACKAGES)),buil
 test-integration-storage:
 	$(MAKE) test-integration INTEGRATION_TEST_PARALLEL=8 INTEGRATION_PACKAGES="$(INTEGRATION_STORAGE_PACKAGES)"
 
+test-integration-storage-core:
+	$(MAKE) test-integration INTEGRATION_TEST_PARALLEL=8 INTEGRATION_PACKAGES="$(INTEGRATION_STORAGE_CORE_PACKAGES)"
+
+test-integration-storage-stores:
+	$(MAKE) test-integration INTEGRATION_TEST_PARALLEL=8 INTEGRATION_PACKAGES="$(INTEGRATION_STORAGE_STORES_PACKAGES)"
+
 test-integration-httpapi:
 	$(MAKE) test-integration INTEGRATION_PACKAGES="$(INTEGRATION_HTTPAPI_PACKAGES)"
 
@@ -343,8 +351,9 @@ tagged-packages-check:
 	@tmp_dir="$$(mktemp -d)"; trap 'rm -rf "$$tmp_dir"' EXIT; \
 		$(GO) test -c -tags=blackbox -o "$$tmp_dir/blackbox.test" ./internal/blackbox
 
-test-worker-image: ## Test sandboxes inside the built worker image
+test-worker-image: ## Test sandboxes inside the built worker and API images
 	docker build --target worker -t omnara-worker-test .
+	docker build --target api -t omnara-api-test .
 	@set -e; tmp_dir="$$(mktemp -d)"; trap 'rm -rf "$$tmp_dir"' EXIT; \
 		chmod 755 "$$tmp_dir"; \
 		build_image="$$(docker build --target go-base -q .)"; \
@@ -355,7 +364,13 @@ test-worker-image: ## Test sandboxes inside the built worker image
 			-e OMNARA_TEST_SANDBOX=/usr/local/bin/omnara-sandbox \
 			-e OMNARA_TEST_SECCOMP_PROBE=/smoke/seccomp-probe \
 			-e OMNARA_TEST_CHROOT_SANDBOX=/usr/local/bin/omnara-chroot-sandbox --entrypoint /smoke/sandbox.test \
-			omnara-worker-test -test.v -test.run '^Test(Sandbox|ChrootSandbox)' -test.timeout 60s
+			omnara-worker-test -test.v -test.run '^Test(Sandbox|ChrootSandbox)' -test.timeout 60s; \
+		docker run --rm --network none --mount "type=bind,source=$$tmp_dir,target=/smoke,readonly" \
+			-e OMNARA_TEST_SANDBOX=/usr/local/bin/omnara-sandbox \
+			-e OMNARA_TEST_SECCOMP_PROBE=/smoke/seccomp-probe \
+			-e OMNARA_TEST_CHROOT_SANDBOX=/usr/local/bin/omnara-chroot-sandbox --entrypoint /smoke/sandbox.test \
+			omnara-api-test -test.v -test.run '^Test(Sandbox|ChrootSandbox)' -test.timeout 60s; \
+		docker run --rm --network none --entrypoint /usr/local/bin/rg omnara-api-test --version
 
 db-up:
 	POSTGRES_HOST_PORT=$(POSTGRES_HOST_PORT) REDIS_HOST_PORT=$(REDIS_HOST_PORT) docker compose up -d --wait postgres redis rustfs
@@ -547,10 +562,11 @@ test-live-sandbox-providers:
 		./internal/machinepool/providers/e2b \
 		./internal/machinepool/providers/freestyle \
 		./internal/machinepool/providers/modal \
+		./internal/machinepool/providers/novita \
 		./internal/machinepool/providers/superserve \
 		./internal/machinepool/providers/tenki \
 		./internal/machinepool/providers/unikraft \
-		-run '^Test(Agent37|Arker|Blaxel|Boxd|CreateOS|Daytona|Docker|E2B|Freestyle|Modal|Superserve|Tenki|Unikraft)ProviderLiveSmoke$$'
+		-run '^Test(Agent37|Arker|Blaxel|Boxd|CreateOS|Daytona|Docker|E2B|Freestyle|Modal|Novita|Superserve|Tenki|Unikraft)ProviderLiveSmoke$$'
 
 test-live-machine-providers:
 	@$(LOAD_DOTENV); \

@@ -20,58 +20,40 @@ import (
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/stretchr/testify/require"
 )
 
 func TestDaemonProcessOfferMessageReplacesOversizedOffer(t *testing.T) {
 	message := daemonProcessOfferMessage("prc_test", executionstore.DaemonProcessOffer{
 		Env: map[string]string{"VALUE": strings.Repeat("x", daemonSocketReadLimitBytes)},
 	})
-	if message.ProcessOffer == nil ||
-		message.ProcessOffer.ProcessID != "prc_test" ||
-		message.ProcessOffer.PreparationError != "process offer exceeds daemon message size limit" ||
-		message.ProcessOffer.Env != nil {
-		t.Fatalf("oversized process offer message = %+v", message)
-	}
+	require.NotNil(t, message.ProcessOffer, "oversized process offer message = %+v", message)
+	require.Equal(t, "prc_test", message.ProcessOffer.ProcessID, "oversized process offer message = %+v", message)
+	require.Equal(t, "process offer exceeds daemon message size limit", message.ProcessOffer.PreparationError,
+		"oversized process offer message = %+v", message)
+	require.Nil(t, message.ProcessOffer.Env, "oversized process offer message = %+v", message)
 	encoded, err := json.Marshal(message)
-	if err != nil {
-		t.Fatalf("marshal fallback process offer: %v", err)
-	}
-	if len(encoded) > daemonSocketReadLimitBytes {
-		t.Fatalf("fallback process offer size = %d", len(encoded))
-	}
-	if strings.Contains(string(encoded), `"execution_spec"`) {
-		t.Fatal("preparation failure includes an execution spec")
-	}
+	require.NoError(t, err, "marshal fallback process offer")
+	require.LessOrEqual(t, len(encoded), daemonSocketReadLimitBytes, "fallback process offer size")
+	require.NotContains(t, string(encoded), `"execution_spec"`,
+		"preparation failure includes an execution spec")
 }
 
 func TestDaemonProcessOfferMessageCarriesShellSpec(t *testing.T) {
 	command := "echo " + strings.Repeat("x", daemonSocketReadLimitBytes/2)
 	spec := processcmd.ForShell(command, processcmd.ShellBash, processcmd.IOModePTY)
 	message := daemonProcessOfferMessage("prc_test", executionstore.DaemonProcessOffer{
-		Process: executionstore.ProcessRecord{
-			ExecutionSpec:  spec,
-			InitialWaitMS:  750,
-			TimeoutSeconds: 30,
-		},
+		Process:        executionstore.ProcessRecord{ExecutionSpec: spec, InitialWaitMS: 750, TimeoutSeconds: 30},
 		GitCredentials: true,
 	})
 	body, err := json.Marshal(message.ProcessOffer)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	var decoded daemonprotocol.ProcessOffer
-	if err := json.Unmarshal(body, &decoded); err != nil {
-		t.Fatal(err)
-	}
-	if diff := cmp.Diff(spec, decoded.ExecutionSpec); diff != "" {
-		t.Fatalf("shell execution spec mismatch (-want +got):\n%s", diff)
-	}
-	if !decoded.GitCredentials {
-		t.Fatal("shell offer lost Git credential authority")
-	}
-	if decoded.WaitMs != 750 || decoded.TimeoutSeconds != 30 {
-		t.Fatal("shell offer lost initial wait or timeout")
-	}
+	require.NoError(t, json.Unmarshal(body, &decoded))
+	require.Equal(t, "", cmp.Diff(spec, decoded.ExecutionSpec), "shell execution spec mismatch (-want +got)")
+	require.True(t, decoded.GitCredentials, "shell offer lost Git credential authority")
+	require.Equal(t, 750, decoded.WaitMs, "shell offer lost initial wait or timeout")
+	require.Equal(t, 30, decoded.TimeoutSeconds, "shell offer lost initial wait or timeout")
 }
 
 func TestDaemonProcessOfferMessageCarriesTransferSpec(t *testing.T) {
@@ -106,21 +88,12 @@ func newTestDaemonSocket(t *testing.T, socket *daemonSocket) *daemonSocket {
 }
 
 func TestDaemonSocketHubRegisterReplacesByMachineAndRuntime(t *testing.T) {
-	hub := &daemonSocketHub{
-		byMachine: map[uuid.UUID]*daemonSocket{},
-		byRuntime: map[uuid.UUID]*daemonSocket{},
-	}
+	hub := &daemonSocketHub{byMachine: map[uuid.UUID]*daemonSocket{}, byRuntime: map[uuid.UUID]*daemonSocket{}}
 	machineID := uuid.New()
 	runtimeA := uuid.New()
 	runtimeB := uuid.New()
-	first := newTestDaemonSocket(
-		t,
-		&daemonSocket{machineID: machineID, runtimeID: runtimeA},
-	)
-	second := newTestDaemonSocket(
-		t,
-		&daemonSocket{machineID: machineID, runtimeID: runtimeB},
-	)
+	first := newTestDaemonSocket(t, &daemonSocket{machineID: machineID, runtimeID: runtimeA})
+	second := newTestDaemonSocket(t, &daemonSocket{machineID: machineID, runtimeID: runtimeB})
 
 	hub.register(first)
 	hub.register(second)
@@ -132,9 +105,7 @@ func TestDaemonSocketHubRegisterReplacesByMachineAndRuntime(t *testing.T) {
 	if got := hub.byRuntime[runtimeB]; got != second {
 		t.Fatal("runtime index did not retain replacement socket")
 	}
-	if got := hub.byRuntime[runtimeA]; got != nil {
-		t.Fatal("old runtime index was not replaced")
-	}
+	require.Nil(t, hub.byRuntime[runtimeA], "old runtime index was not replaced")
 }
 
 func TestDaemonSocketHubRuntimeEndedRoutesToOwningSocket(t *testing.T) {
@@ -145,24 +116,18 @@ func TestDaemonSocketHubRuntimeEndedRoutesToOwningSocket(t *testing.T) {
 		byRuntime: map[uuid.UUID]*daemonSocket{runtimeID: socket},
 	}
 
-	hub.handleRuntimeEnded(
-		context.Background(),
-		notifications.WakeupMessage{
-			Type:            notifications.WakeupTypeDaemonRuntimeEnded,
-			RuntimeID:       &runtimeID,
-			RuntimeEndCause: notifications.DaemonRuntimeEndReconnect,
-			MachineID:       uuid.New(),
-		},
-	)
+	hub.handleRuntimeEnded(context.Background(), notifications.WakeupMessage{
+		Type:            notifications.WakeupTypeDaemonRuntimeEnded,
+		RuntimeID:       &runtimeID,
+		RuntimeEndCause: notifications.DaemonRuntimeEndReconnect,
+		MachineID:       uuid.New(),
+	})
 
 	select {
 	case outbound := <-socket.send:
-		if outbound.msg.Type != "runtime_ended" {
-			t.Fatalf("message type = %q, want runtime_ended", outbound.msg.Type)
-		}
-		if outbound.closeCode == 0 {
-			t.Fatal("runtime_ended message should close the socket after send")
-		}
+		require.Equal(t, daemonprotocol.MessageType("runtime_ended"), outbound.msg.Type, "message type")
+		require.NotEqual(t, websocket.StatusCode(0), outbound.closeCode,
+			"runtime_ended message should close the socket after send")
 	default:
 		t.Fatal("runtime_ended message was not routed to socket")
 	}
@@ -177,29 +142,19 @@ func TestDaemonSocketHubProcessTerminateRoutesToOwningSocket(t *testing.T) {
 		byRuntime: map[uuid.UUID]*daemonSocket{},
 	}
 	processPublicID, err := publicID(publicid.KindProcess, processID)
-	if err != nil {
-		t.Fatalf("process public id: %v", err)
-	}
+	require.NoError(t, err, "process public id")
 
-	hub.handleProcessTerminate(
-		notifications.WakeupMessage{
-			Type:       notifications.WakeupTypeDaemonProcessTerminate,
-			MachineID:  machineID,
-			ProcessIDs: []uuid.UUID{processID},
-		},
-	)
+	hub.handleProcessTerminate(notifications.WakeupMessage{
+		Type:       notifications.WakeupTypeDaemonProcessTerminate,
+		MachineID:  machineID,
+		ProcessIDs: []uuid.UUID{processID},
+	})
 
 	select {
 	case outbound := <-socket.send:
-		if outbound.msg.Type != "process_terminate" {
-			t.Fatalf("message type = %q, want process_terminate", outbound.msg.Type)
-		}
-		if outbound.msg.ProcessID != processPublicID {
-			t.Fatalf("process id = %q, want %q", outbound.msg.ProcessID, processPublicID)
-		}
-		if outbound.closeCode != 0 {
-			t.Fatal("process_terminate message should not close the socket")
-		}
+		require.Equal(t, daemonprotocol.MessageType("process_terminate"), outbound.msg.Type, "message type")
+		require.Equal(t, processPublicID, outbound.msg.ProcessID, "process id")
+		require.Equal(t, websocket.StatusCode(0), outbound.closeCode, "process_terminate message should not close the socket")
 	default:
 		t.Fatal("process_terminate message was not routed to socket")
 	}
@@ -217,9 +172,7 @@ func TestDaemonSocketHubDropsUnencodableInboxMessage(t *testing.T) {
 		Kind:      "future_message",
 		Payload:   json.RawMessage(`{"type":"future_message","payload":{"value":true}}`),
 	})
-	if err != nil {
-		t.Fatalf("marshal inbox message: %v", err)
-	}
+	require.NoError(t, err, "marshal inbox message")
 
 	hub.handleInboxPayload(context.Background(), payload)
 
@@ -238,41 +191,24 @@ func TestDaemonSocketIgnoresDrainAfterClose(t *testing.T) {
 
 	socket.workMu.Lock()
 	defer socket.workMu.Unlock()
-	if socket.drainQueued || socket.drainRunning {
-		t.Fatalf(
-			"closed socket queued drain: queued=%v running=%v",
-			socket.drainQueued,
-			socket.drainRunning,
-		)
-	}
+	require.False(t, socket.drainQueued, "closed socket queued drain")
+	require.False(t, socket.drainRunning, "closed socket queued drain")
 }
 
 func TestDaemonSocketFallbackDrainDelayUsesPlusMinusJitter(t *testing.T) {
-	hub := &daemonSocketHub{
-		fallbackDrainInterval: 30 * time.Second,
-		fallbackDrainJitter:   10 * time.Second,
-	}
+	hub := &daemonSocketHub{fallbackDrainInterval: 30 * time.Second, fallbackDrainJitter: 10 * time.Second}
 	for _, connectionID := range []uuid.UUID{uuid.New(), uuid.New(), uuid.New(), uuid.New()} {
 		delay := hub.fallbackDrainDelay(connectionID)
 		if delay < 20*time.Second || delay >= 40*time.Second {
-			t.Fatalf(
-				"fallback delay for %q = %s, want [20s, 40s)",
-				connectionID,
-				delay,
-			)
+			t.Fatalf("fallback delay for %q = %s, want [20s, 40s)", connectionID, delay)
 		}
 	}
 }
 
 func TestDaemonSocketRejectsUnknownMessageType(t *testing.T) {
 	socket := newTestDaemonSocket(t, &daemonSocket{})
-	err := socket.handleMessage(
-		context.Background(),
-		daemonprotocol.Message{Type: "future_message"},
-	)
-	if got := daemonErrorCode(err); got != daemonprotocol.ErrorCodeValidationFailed {
-		t.Fatalf("unknown message error code = %q, want validation_failed", got)
-	}
+	err := socket.handleMessage(context.Background(), daemonprotocol.Message{Type: "future_message"})
+	require.Equal(t, daemonprotocol.ErrorCodeValidationFailed, daemonErrorCode(err), "unknown message error code")
 }
 
 func TestDaemonAcceptRejectionsHaveExplicitErrorCodes(t *testing.T) {
@@ -288,21 +224,11 @@ func TestDaemonAcceptRejectionsHaveExplicitErrorCodes(t *testing.T) {
 			err:  errDaemonProcessOfferUnavailable,
 			code: daemonprotocol.ErrorCodeProcessOfferUnavailable,
 		},
-		{
-			name: "action",
-			err:  errDaemonActionOfferUnavailable,
-			code: daemonprotocol.ErrorCodeActionOfferUnavailable,
-		},
+		{name: "action", err: errDaemonActionOfferUnavailable, code: daemonprotocol.ErrorCodeActionOfferUnavailable},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			if got := daemonErrorCode(test.err); got != test.code {
-				t.Fatalf(
-					"daemon error code = %q, want %q",
-					got,
-					test.code,
-				)
-			}
+			require.Equal(t, test.code, daemonErrorCode(test.err), "daemon error code")
 		})
 	}
 }
@@ -310,42 +236,23 @@ func TestDaemonAcceptRejectionsHaveExplicitErrorCodes(t *testing.T) {
 func TestDaemonReportValidationErrorsArePermanentRejects(t *testing.T) {
 	now := time.Now().UTC()
 	err := validateDaemonReportedEvent(
-		daemonReportedEvent{
-			Type:       "process_started",
-			ProcessID:  "prc_1",
-			ObservedAt: now,
-		},
+		daemonReportedEvent{Type: "process_started", ProcessID: "prc_1", ObservedAt: now},
 	)
-	if !errors.Is(err, errDaemonReportValidation) {
-		t.Fatalf(
-			"missing physical start validation error = %v, want errDaemonReportValidation",
-			err,
-		)
-	}
+	require.ErrorIs(t, err, errDaemonReportValidation,
+		"missing physical start validation error = %v, want errDaemonReportValidation", err)
 
-	err = validateDaemonReportedEvent(
-		daemonReportedEvent{
-			Type:            "process_action_failed",
-			ProcessID:       "prc_1",
-			ProcessActionID: "act_1",
-		},
-	)
-	if !errors.Is(err, errDaemonReportValidation) {
-		t.Fatalf("validation error = %v, want errDaemonReportValidation", err)
-	}
-	if err := validateDaemonReportedEvent(
-		daemonReportedEvent{
-			Type:            daemonprotocol.EventProcessActionApplied,
-			ProcessID:       "prc_1",
-			ProcessActionID: "act_1",
-			ObservedAt:      now,
-		},
-	); !errors.Is(err, errDaemonReportValidation) {
-		t.Fatalf(
-			"action observed_at validation error = %v, want errDaemonReportValidation",
-			err,
-		)
-	}
+	err = validateDaemonReportedEvent(daemonReportedEvent{
+		Type:            "process_action_failed",
+		ProcessID:       "prc_1",
+		ProcessActionID: "act_1",
+	})
+	require.ErrorIs(t, err, errDaemonReportValidation, "validation error = %v, want errDaemonReportValidation", err)
+	require.ErrorIs(t, validateDaemonReportedEvent(daemonReportedEvent{
+		Type:            daemonprotocol.EventProcessActionApplied,
+		ProcessID:       "prc_1",
+		ProcessActionID: "act_1",
+		ObservedAt:      now,
+	}), errDaemonReportValidation, "action observed_at validation error")
 	ack := errorResponseForMessage(
 		daemonprotocol.Message{
 			Type: "report",
@@ -362,83 +269,47 @@ func TestDaemonReportValidationErrorsArePermanentRejects(t *testing.T) {
 		t.Fatalf("validation ack = %+v, want permanent report ack", ack)
 	}
 
-	err = validateDaemonReportedEvent(
-		daemonReportedEvent{
-			Type:      "process_finished",
-			ProcessID: "prc_1",
-			State:     daemonprotocol.ProcessStateFailed,
-			EndedAt:   time.Now().UTC(),
-		},
-	)
-	if !errors.Is(err, errDaemonReportValidation) {
-		t.Fatalf(
-			"process validation error = %v, want errDaemonReportValidation",
-			err,
-		)
-	}
-	if err := validateDaemonReportedEvent(
-		daemonReportedEvent{
-			Type:            daemonprotocol.EventProcessFinished,
-			ProcessID:       "prc_1",
-			State:           daemonprotocol.ProcessStateFailed,
-			StateReasonCode: "start_failed",
-		},
-	); err != nil {
-		t.Fatalf("pre-start failure without physical end was rejected: %v", err)
-	}
-	if err := validateDaemonReportedEvent(
-		daemonReportedEvent{
-			Type:            daemonprotocol.EventProcessFinished,
-			ProcessID:       "prc_1",
-			State:           daemonprotocol.ProcessStateFailed,
-			StateReasonCode: "start_failed",
-			ObservedAt:      now,
-		},
-	); !errors.Is(err, errDaemonReportValidation) {
-		t.Fatalf(
-			"terminal observed_at validation error = %v, want errDaemonReportValidation",
-			err,
-		)
-	}
-	if err := validateDaemonReportedEvent(
-		daemonReportedEvent{
-			Type:      daemonprotocol.EventProcessFinished,
-			ProcessID: "prc_1",
-			State:     daemonprotocol.ProcessStateExited,
-		},
-	); !errors.Is(err, errDaemonReportValidation) {
-		t.Fatalf("exit without physical end error = %v, want errDaemonReportValidation", err)
-	}
-	err = validateDaemonReportedEvent(
-		daemonReportedEvent{
-			Type:      "process_finished",
-			ProcessID: "prc_1",
-			State:     daemonprotocol.ProcessStateExited,
-			StartedAt: now.Add(time.Second),
-			EndedAt:   now,
-		},
-	)
-	if !errors.Is(err, errDaemonReportValidation) {
-		t.Fatalf(
-			"reversed process source times error = %v, want errDaemonReportValidation",
-			err,
-		)
-	}
+	err = validateDaemonReportedEvent(daemonReportedEvent{
+		Type:      "process_finished",
+		ProcessID: "prc_1",
+		State:     daemonprotocol.ProcessStateFailed,
+		EndedAt:   time.Now().UTC(),
+	})
+	require.ErrorIs(t, err, errDaemonReportValidation, "process validation error = %v, want errDaemonReportValidation",
+		err)
+	require.NoError(t, validateDaemonReportedEvent(daemonReportedEvent{
+		Type:            daemonprotocol.EventProcessFinished,
+		ProcessID:       "prc_1",
+		State:           daemonprotocol.ProcessStateFailed,
+		StateReasonCode: "start_failed",
+	}), "pre-start failure without physical end was rejected")
+	require.ErrorIs(t, validateDaemonReportedEvent(daemonReportedEvent{
+		Type:            daemonprotocol.EventProcessFinished,
+		ProcessID:       "prc_1",
+		State:           daemonprotocol.ProcessStateFailed,
+		StateReasonCode: "start_failed",
+		ObservedAt:      now,
+	}), errDaemonReportValidation, "terminal observed_at validation error")
+	require.ErrorIs(t, validateDaemonReportedEvent(daemonReportedEvent{
+		Type:      daemonprotocol.EventProcessFinished,
+		ProcessID: "prc_1",
+		State:     daemonprotocol.ProcessStateExited,
+	}), errDaemonReportValidation, "exit without physical end error")
+	err = validateDaemonReportedEvent(daemonReportedEvent{
+		Type:      "process_finished",
+		ProcessID: "prc_1",
+		State:     daemonprotocol.ProcessStateExited,
+		StartedAt: now.Add(time.Second),
+		EndedAt:   now,
+	})
+	require.ErrorIs(t, err, errDaemonReportValidation,
+		"reversed process source times error = %v, want errDaemonReportValidation", err)
 
-	err = (&daemonSocket{}).handleReport(
-		context.Background(),
-		daemonprotocol.Message{Type: "report"},
-	)
-	if !errors.Is(err, errDaemonReportValidation) {
-		t.Fatalf(
-			"nil event report error = %v, want errDaemonReportValidation",
-			err,
-		)
-	}
+	err = (&daemonSocket{}).handleReport(context.Background(), daemonprotocol.Message{Type: "report"})
+	require.ErrorIs(t, err, errDaemonReportValidation, "nil event report error = %v, want errDaemonReportValidation", err)
 	ack = errorResponseForMessage(daemonprotocol.Message{Type: "report"}, err)
-	if ack.AckStatus != daemonprotocol.AckStatusPermanentReject {
-		t.Fatalf("nil event ack = %+v, want permanent reject", ack)
-	}
+	require.Equal(t, daemonprotocol.AckStatusPermanentReject, ack.AckStatus, "nil event ack = %+v, want permanent reject",
+		ack)
 
 	_, err = (&Server{}).applyDaemonReportedEventForMachineWithContext(
 		context.Background(),
@@ -450,12 +321,8 @@ func TestDaemonReportValidationErrorsArePermanentRejects(t *testing.T) {
 		},
 		errors.New("missing"),
 	)
-	if !errors.Is(err, errDaemonReportValidation) {
-		t.Fatalf(
-			"bad process id report error = %v, want errDaemonReportValidation",
-			err,
-		)
-	}
+	require.ErrorIs(t, err, errDaemonReportValidation, "bad process id report error = %v, want errDaemonReportValidation",
+		err)
 }
 
 func TestDaemonProcessReportRejectsMissingExecutionGrant(t *testing.T) {
@@ -469,119 +336,52 @@ func TestDaemonProcessReportRejectsMissingExecutionGrant(t *testing.T) {
 			DaemonTokenID:   testHTTPID(4),
 		},
 		executionstore.ProcessRecord{State: executionstore.ProcessStateFailed},
-		daemonReportedEvent{
-			Type:      "process_started",
-			ProcessID: "prc_never_granted",
-			StartedAt: time.Now().UTC(),
-		},
+		daemonReportedEvent{Type: "process_started", ProcessID: "prc_never_granted", StartedAt: time.Now().UTC()},
 		errors.New("missing process"),
 	)
-	if cleanupOnly || !errors.Is(err, errDaemonReportValidation) ||
-		!strings.Contains(err.Error(), "process was not accepted") {
-		t.Fatalf(
-			"never-granted process report cleanup_only=%t error=%v, want permanent rejection",
-			cleanupOnly,
-			err,
-		)
-	}
+	require.False(t, cleanupOnly, "never-granted process report cleanup_only")
+	require.ErrorIs(t, err, errDaemonReportValidation, "never-granted process report cleanup_only")
+	require.Contains(t, err.Error(), "process was not accepted", "never-granted process report cleanup_only")
 }
 
 func TestDaemonReportConstraintErrorsArePermanentRejects(t *testing.T) {
 	t.Parallel()
 
-	if got := daemonAckStatus(storeerr.ErrProcessExecutionNotGranted); got != daemonprotocol.AckStatusPermanentReject {
-		t.Fatalf(
-			"ungranted process report ack status = %q, want %q",
-			got,
-			daemonprotocol.AckStatusPermanentReject,
-		)
-	}
+	require.Equal(t, daemonprotocol.AckStatusPermanentReject, daemonAckStatus(storeerr.ErrProcessExecutionNotGranted),
+		"ungranted process report ack status")
 
 	for _, code := range []string{"23502", "23514"} {
 		t.Run(code, func(t *testing.T) {
 			t.Parallel()
-			err := fmt.Errorf(
-				"store daemon report: %w",
-				&pgconn.PgError{Code: code},
-			)
-			if got := daemonAckStatus(err); got != daemonprotocol.AckStatusPermanentReject {
-				t.Fatalf(
-					"daemon report ack status = %q, want %q",
-					got,
-					daemonprotocol.AckStatusPermanentReject,
-				)
-			}
+			err := fmt.Errorf("store daemon report: %w", &pgconn.PgError{Code: code})
+			require.Equal(t, daemonprotocol.AckStatusPermanentReject, daemonAckStatus(err), "daemon report ack status")
 		})
 	}
 
-	invalidText := storeerr.InvalidRequest(fmt.Errorf(
-		"tool result content block 0: %w",
-		dbsafe.Text("before\x00after"),
-	))
-	if got := daemonAckStatus(invalidText); got != daemonprotocol.AckStatusPermanentReject {
-		t.Fatalf(
-			"invalid text ack status = %q, want %q",
-			got,
-			daemonprotocol.AckStatusPermanentReject,
-		)
-	}
-	if got := daemonErrorCode(invalidText); got != daemonprotocol.ErrorCodeValidationFailed {
-		t.Fatalf(
-			"invalid text error code = %q, want %q",
-			got,
-			daemonprotocol.ErrorCodeValidationFailed,
-		)
-	}
+	invalidText := storeerr.InvalidRequest(fmt.Errorf("tool result content block 0: %w",
+		dbsafe.Text("before\x00after")))
+	require.Equal(t, daemonprotocol.AckStatusPermanentReject, daemonAckStatus(invalidText), "invalid text ack status")
+	require.Equal(t, daemonprotocol.ErrorCodeValidationFailed, daemonErrorCode(invalidText), "invalid text error code")
 
 	transient := &pgconn.PgError{Code: "40001"}
-	if got := daemonAckStatus(transient); got != daemonprotocol.AckStatusTransientError {
-		t.Fatalf(
-			"transaction retry ack status = %q, want %q",
-			got,
-			daemonprotocol.AckStatusTransientError,
-		)
-	}
+	require.Equal(t, daemonprotocol.AckStatusTransientError, daemonAckStatus(transient), "transaction retry ack status")
 
-	runtimeLoss := errors.Join(
-		fmt.Errorf(
-			"store daemon report: %w",
-			storeerr.ErrDaemonRuntimeUnregistered,
-		),
-		&pgconn.PgError{Code: "23514"},
-	)
-	if got := daemonAckStatus(runtimeLoss); got != daemonprotocol.AckStatusTransientError {
-		t.Fatalf(
-			"runtime loss ack status = %q, want %q",
-			got,
-			daemonprotocol.AckStatusTransientError,
-		)
-	}
+	runtimeLoss := errors.Join(fmt.Errorf("store daemon report: %w", storeerr.ErrDaemonRuntimeUnregistered),
+		&pgconn.PgError{Code: "23514"})
+	require.Equal(t, daemonprotocol.AckStatusTransientError, daemonAckStatus(runtimeLoss), "runtime loss ack status")
 }
 
 func TestDaemonSocketLeaseRenewalDecision(t *testing.T) {
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-	socket := newTestDaemonSocket(
-		t,
-		&daemonSocket{
-			server: &Server{daemonRuntimeLeaseDuration: executionstore.DaemonRuntimeLeaseDuration},
-		},
-	)
-	if !socket.shouldRenewDaemonRuntimeLease(now, "{}") {
-		t.Fatal("unknown lease should renew")
-	}
+	socket := newTestDaemonSocket(t,
+		&daemonSocket{server: &Server{daemonRuntimeLeaseDuration: executionstore.DaemonRuntimeLeaseDuration}})
+	require.True(t, socket.shouldRenewDaemonRuntimeLease(now, "{}"), "unknown lease should renew")
 
 	socket.leaseRenewAfter = now.Add(time.Minute)
 	socket.observedPlatform = "{}"
-	if socket.shouldRenewDaemonRuntimeLease(now.Add(30*time.Second), "{}") {
-		t.Fatal("fresh unchanged lease should not renew")
-	}
-	if !socket.shouldRenewDaemonRuntimeLease(
-		now.Add(30*time.Second),
-		`{"os":"darwin"}`,
-	) {
-		t.Fatal("observed platform change should renew")
-	}
-	if !socket.shouldRenewDaemonRuntimeLease(now.Add(time.Minute), "{}") {
-		t.Fatal("half-spent lease should renew")
-	}
+	require.False(t, socket.shouldRenewDaemonRuntimeLease(now.Add(30*time.Second), "{}"),
+		"fresh unchanged lease should not renew")
+	require.True(t, socket.shouldRenewDaemonRuntimeLease(now.Add(30*time.Second),
+		`{"os":"darwin"}`), "observed platform change should renew")
+	require.True(t, socket.shouldRenewDaemonRuntimeLease(now.Add(time.Minute), "{}"), "half-spent lease should renew")
 }

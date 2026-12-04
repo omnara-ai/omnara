@@ -23,20 +23,14 @@ func AssertSchemaMatchesStruct(t testing.TB, name string, schema map[string]any,
 	}
 	for field := range properties {
 		if !structFields[field] {
-			t.Errorf(
-				"%s: schema property %q has no Go struct field; its value would be silently dropped on decode",
-				name,
-				field,
-			)
+			t.Errorf("%s: schema property %q has no Go struct field; its value would be silently dropped on decode",
+				name, field)
 		}
 	}
 	for field := range structFields {
 		if _, ok := properties[field]; !ok {
-			t.Errorf(
-				"%s: Go struct field %q is not declared in the schema; configs using it would be rejected",
-				name,
-				field,
-			)
+			t.Errorf("%s: Go struct field %q is not declared in the schema; configs using it would be rejected", name,
+				field)
 		}
 	}
 }

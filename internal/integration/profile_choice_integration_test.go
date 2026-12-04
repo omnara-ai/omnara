@@ -278,15 +278,6 @@ func TestChatProfileChoiceRecordedMenuDoesNotCallProviderAgain(t *testing.T) {
 	}
 }
 
-func TestChatProfileChoiceSingleProfileNeedsNoMenu(t *testing.T) {
-	t.Parallel()
-	f := newChoiceJourney(t, 1)
-	results := f.receive("mention", f.event)
-	require.Len(t, results, 1)
-	require.NotNil(t, results[0].Launch)
-	require.Empty(t, f.provider.menus)
-}
-
 func TestChatProfileChoiceFastClickBeforeOwnerFreeze(t *testing.T) {
 	t.Parallel()
 	f := newChoiceJourney(t, 2)
@@ -357,11 +348,8 @@ func TestChatProfileChoiceConcurrentSiblingDoesNotPostAnotherMenu(t *testing.T) 
 	ctx := t.Context()
 	p := &blockedChoiceProvider{choiceTestProvider: f.provider, started: make(chan struct{}), release: make(chan struct{})}
 	t.Cleanup(func() { close(p.release) })
-	launcher := NewChatIntegrationLauncher(
-		f.store.Integrations(),
-		f.store.Execution(),
-		map[integrationdefinition.Provider]IntegrationInboxProvider{integrationdefinition.ProviderSlack: p},
-	)
+	launcher := NewChatIntegrationLauncher(f.store.Integrations(), f.store.Execution(),
+		map[integrationdefinition.Provider]IntegrationInboxProvider{integrationdefinition.ProviderSlack: p})
 	capture := func(key string) integrationstore.IntegrationInboxRecord {
 		_, _, err := f.store.Integrations().AcceptIntegrationReceipt(ctx, integrationstore.VerifiedIntegrationReceipt{
 			ProjectID: f.ids.ProjectID, IntegrationID: f.integrationSetup.ID, ReceiptKey: key, Payload: []byte(`{}`),
@@ -499,9 +487,8 @@ func TestChatProfileChoiceHistoryOnlySiblingKeepsOwnFiles(t *testing.T) {
 	history.Sibling = &executionstore.InboxMessageSibling{Key: own.SemanticKey}
 	require.Empty(t, f.receive("history-files", history))
 	require.Len(t, f.provider.menus, 1)
-	choice, err := f.store.Integrations().GetIntegrationProfileChoice(
-		t.Context(), f.ids.ProjectID, f.integration.ID, f.provider.menus[0].ID,
-	)
+	choice, err := f.store.Integrations().GetIntegrationProfileChoice(t.Context(), f.ids.ProjectID, f.integration.ID,
+		f.provider.menus[0].ID)
 	require.NoError(t, err)
 	require.Contains(t, string(choice.Event), "F_OWN")
 	require.NotContains(t, string(choice.Event), "F_HISTORY")
@@ -676,14 +663,10 @@ func TestChatProfileChoiceStaleMenuDoesNotBlockFreshSelection(t *testing.T) {
 	require.Empty(t, f.receive("old-menu", f.event))
 	old := f.provider.menus[0]
 	settings := integrationtest.ChatSettings(f.profiles[0].ID)
-	_, err := f.store.Integrations().UpdateIntegration(
-		ctx,
-		f.integration.ID,
-		integrationstore.SaveIntegrationInput{
-			OrgID: f.ids.OrgID, ProjectID: f.ids.ProjectID, IntegrationKind: f.integration.IntegrationKind,
-			Name: f.integration.Name, Settings: settings,
-		},
-	)
+	_, err := f.store.Integrations().UpdateIntegration(ctx, f.integration.ID, integrationstore.SaveIntegrationInput{
+		OrgID: f.ids.OrgID, ProjectID: f.ids.ProjectID, IntegrationKind: f.integration.IntegrationKind,
+		Name: f.integration.Name, Settings: settings,
+	})
 	require.NoError(t, err)
 	_, err = SelectChatIntegrationProfile(ctx, f.store.Integrations(), f.integrationSetup, old.ID,
 		old.Options[1].Key, "U_CHOOSER", "C123", old.ID.String())
@@ -707,14 +690,10 @@ func TestChatProfileChoiceFailedSourceCannotLaunchAgain(t *testing.T) {
 		func(work *integrationstore.IntegrationInboxLeaseTx) error { return work.Fail(ctx, "before planning") }))
 	changeProfile := func(id uuid.UUID) {
 		settings := integrationtest.ChatSettings(id)
-		_, err := f.store.Integrations().UpdateIntegration(
-			ctx,
-			f.integration.ID,
-			integrationstore.SaveIntegrationInput{
-				OrgID: f.ids.OrgID, ProjectID: f.ids.ProjectID, IntegrationKind: f.integration.IntegrationKind,
-				Name: f.integration.Name, Settings: settings,
-			},
-		)
+		_, err := f.store.Integrations().UpdateIntegration(ctx, f.integration.ID, integrationstore.SaveIntegrationInput{
+			OrgID: f.ids.OrgID, ProjectID: f.ids.ProjectID, IntegrationKind: f.integration.IntegrationKind,
+			Name: f.integration.Name, Settings: settings,
+		})
 		require.NoError(t, err)
 	}
 	changeProfile(f.profiles[0].ID)

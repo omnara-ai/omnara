@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"github.com/omnara-ai/omnara/internal/httpapi/publicevents"
+	"github.com/stretchr/testify/require"
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
@@ -13,7 +14,5 @@ func TestPublicModelUsageOmitsUnreportedCounts(t *testing.T) {
 		usage.CacheReadInputTokens != nil || usage.CacheWriteInputTokens != nil || usage.ReasoningOutputTokens != nil {
 		t.Fatalf("usage = %+v, want totals only", usage)
 	}
-	if publicevents.ModelUsage(modelenvelope.Usage{}) != nil {
-		t.Fatal("empty usage should be omitted entirely")
-	}
+	require.Nil(t, publicevents.ModelUsage(modelenvelope.Usage{}), "empty usage should be omitted entirely")
 }

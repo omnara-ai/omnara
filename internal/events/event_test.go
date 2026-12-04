@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
 )
 
 var (
@@ -23,62 +24,46 @@ func TestNewCreatesValidEvent(t *testing.T) {
 		At:             at,
 		IdempotencyKey: "idem_1",
 	})
-	if err != nil {
-		t.Fatalf("new event: %v", err)
-	}
+	require.NoError(t, err, "new event")
 
-	if event.ID != testEventID || event.AgentID != testAgentID {
-		t.Fatalf("unexpected ids: %+v", event)
-	}
-	if event.Sequence != 1 {
-		t.Fatalf("unexpected sequence: %d", event.Sequence)
-	}
-	if event.Kind != KindAgentInput {
-		t.Fatalf("unexpected kind: %s", event.Kind)
-	}
-	if !event.At.Equal(at) {
-		t.Fatalf("unexpected time: %s", event.At)
-	}
+	require.Equal(t, testEventID, event.ID, "unexpected ids: %+v", event)
+	require.Equal(t, testAgentID, event.AgentID, "unexpected ids: %+v", event)
+	require.Equal(t, int64(1), event.Sequence, "unexpected sequence")
+	require.Equal(t, KindAgentInput, event.Kind, "unexpected kind")
+	require.True(t, event.At.Equal(at), "unexpected time: %s", event.At)
 }
 
 func TestNewRequiresTimestamp(t *testing.T) {
-	_, err := New(NewInput{
-		ID:       testEventID,
-		AgentID:  testAgentID,
-		Sequence: 1,
-		Kind:     KindAgentInput,
-	})
-	if err == nil {
-		t.Fatal("expected error")
-	}
+	_, err := New(NewInput{ID: testEventID, AgentID: testAgentID, Sequence: 1, Kind: KindAgentInput})
+	require.Error(t, err, "expected error")
 }
 
 func TestNewRejectsInvalidEvents(t *testing.T) {
+	at := time.Date(2026, 4, 27, 12, 0, 0, 0, time.UTC)
 	tests := []struct {
 		name  string
 		input NewInput
 	}{
-		{name: "missing id", input: NewInput{AgentID: testAgentID, Sequence: 1, Kind: KindAgentInput}},
-		{name: "missing agent", input: NewInput{ID: testEventID, Sequence: 1, Kind: KindAgentInput}},
+		{name: "missing id", input: NewInput{AgentID: testAgentID, Sequence: 1, Kind: KindAgentInput, At: at}},
+		{name: "missing agent", input: NewInput{ID: testEventID, Sequence: 1, Kind: KindAgentInput, At: at}},
 		{
 			name:  "bad sequence",
-			input: NewInput{ID: testEventID, AgentID: testAgentID, Sequence: 0, Kind: KindAgentInput},
+			input: NewInput{ID: testEventID, AgentID: testAgentID, Sequence: 0, Kind: KindAgentInput, At: at},
 		},
 		{
 			name:  "unknown kind",
-			input: NewInput{ID: testEventID, AgentID: testAgentID, Sequence: 1, Kind: "unknown"},
+			input: NewInput{ID: testEventID, AgentID: testAgentID, Sequence: 1, Kind: "unknown", At: at},
 		},
 		{
 			name:  "non-frontier kind",
-			input: NewInput{ID: testEventID, AgentID: testAgentID, Sequence: 1, Kind: Kind("process")},
+			input: NewInput{ID: testEventID, AgentID: testAgentID, Sequence: 1, Kind: Kind("process"), At: at},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, err := New(tt.input); err == nil {
-				t.Fatal("expected error")
-			}
+			_, err := New(tt.input)
+			require.Error(t, err, "expected error")
 		})
 	}
 }

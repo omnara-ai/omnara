@@ -2,32 +2,29 @@ package modelcontext
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
+	"github.com/stretchr/testify/require"
 )
 
 func webToolsContract(t *testing.T) agentconfig.RuntimeContract {
 	t.Helper()
 	catalog, err := toolcatalog.Default()
-	if err != nil {
-		t.Fatalf("registry: %v", err)
-	}
+	require.NoError(t, err, "registry")
 	tools := make([]agentconfig.RuntimeTool, 0, 3)
 	for _, name := range []string{"web_search", "web_fetch", "run_command"} {
 		entry, ok := catalog.Lookup(name)
-		if !ok {
-			t.Fatalf("catalog entry %q missing", name)
-		}
+		require.True(t, ok, "catalog entry %q missing", name)
 		tools = append(tools, agentconfig.RuntimeTool{
-			Name:        name,
-			Type:        toolcatalog.ToolTypeBuiltIn,
-			Permission:  entry.DefaultPermission,
-			InputSchema: entry.InputSchema,
+			Name:         name,
+			Type:         toolcatalog.ToolTypeBuiltIn,
+			Permission:   entry.DefaultPermission,
+			InputSchema:  entry.InputSchema,
+			OutputSchema: entry.OutputSchema,
 		})
 	}
 	return agentconfig.RuntimeContract{Tools: tools}
@@ -35,17 +32,9 @@ func webToolsContract(t *testing.T) agentconfig.RuntimeContract {
 
 func TestRuntimeContractToolSpecsRenderWebToolDescriptions(t *testing.T) {
 	now := time.Date(2026, 6, 12, 10, 0, 0, 0, time.UTC)
-	specs, err := RuntimeContractToolSpecs(
-		context.Background(),
-		&fakeContextStore{},
-		uuid.UUID{},
-		uuid.UUID{},
-		webToolsContract(t),
-		now,
-	)
-	if err != nil {
-		t.Fatalf("specs: %v", err)
-	}
+	specs, err := RuntimeContractToolSpecs(context.Background(), &fakeContextStore{}, uuid.UUID{}, uuid.UUID{},
+		webToolsContract(t), now)
+	require.NoError(t, err, "specs")
 	var searchDescription string
 	var fetchDescription string
 	var fetchSchema string
@@ -58,14 +47,11 @@ func TestRuntimeContractToolSpecsRenderWebToolDescriptions(t *testing.T) {
 			fetchSchema = string(spec.InputSchema)
 		}
 	}
-	if !strings.Contains(searchDescription, "2026") {
-		t.Fatalf("web_search description missing injected year: %q", searchDescription)
-	}
-	if !strings.Contains(fetchDescription, "Fetch a public http(s) URL") ||
-		!strings.Contains(fetchDescription, "localhost") {
-		t.Fatalf("web_fetch description missing public-fetch guidance: %q", fetchDescription)
-	}
-	if !strings.Contains(fetchSchema, `"url"`) || !strings.Contains(fetchSchema, `"timeout_seconds"`) {
-		t.Fatalf("web_fetch schema missing expected fields: %s", fetchSchema)
-	}
+	require.Contains(t, searchDescription, "2026", "web_search description missing injected year: %q",
+		searchDescription)
+	require.Contains(t, fetchDescription, "Fetch a public http(s) URL",
+		"web_fetch description missing public-fetch guidance")
+	require.Contains(t, fetchDescription, "localhost", "web_fetch description missing public-fetch guidance")
+	require.Contains(t, fetchSchema, `"url"`, "web_fetch schema missing expected fields")
+	require.Contains(t, fetchSchema, `"timeout_seconds"`, "web_fetch schema missing expected fields")
 }

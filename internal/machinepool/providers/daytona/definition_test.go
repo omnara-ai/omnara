@@ -6,11 +6,11 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/stretchr/testify/require"
 )
 
 func TestDaytonaPrepareProvisioningResolvesSnapshotResources(t *testing.T) {
@@ -35,15 +35,9 @@ func TestDaytonaPrepareProvisioningResolvesSnapshotResources(t *testing.T) {
 	defer server.Close()
 
 	runtimeProvider := newTestProvider(newRESTClient(server.URL, "test-token", server.Client()))
-	facts, err := runtimeProvider.PrepareProvisioning(
-		context.Background(),
-		executionstore.MachineProvisioningConfig{
-			ProviderOptions: testOptions(t, "team-snapshot", "us", "echo ready"),
-		},
-	)
-	if err != nil {
-		t.Fatalf("prepare daytona provisioning: %v", err)
-	}
+	facts, err := runtimeProvider.PrepareProvisioning(context.Background(),
+		executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, "team-snapshot", "us", "echo ready")})
+	require.NoError(t, err, "prepare daytona provisioning")
 	if facts.CPU == nil || *facts.CPU != 2 || facts.MemoryMB == nil || *facts.MemoryMB != 4096 {
 		t.Fatalf("resolved resources = cpu %v memory %v", facts.CPU, facts.MemoryMB)
 	}
@@ -93,13 +87,10 @@ func TestDaytonaPrepareProvisioningRejectsInvalidSnapshot(t *testing.T) {
 			}))
 			defer server.Close()
 			runtimeProvider := newTestProvider(newRESTClient(server.URL, "token", server.Client()))
-			_, err := runtimeProvider.PrepareProvisioning(
-				context.Background(),
-				executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, "team", "us", "")},
-			)
-			if err == nil || !strings.Contains(err.Error(), tt.want) {
-				t.Fatalf("error = %v, want containing %q", err, tt.want)
-			}
+			_, err := runtimeProvider.PrepareProvisioning(context.Background(),
+				executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, "team", "us", "")})
+			require.Error(t, err, "error")
+			require.Contains(t, err.Error(), tt.want, "error")
 		})
 	}
 }
@@ -120,67 +111,48 @@ func TestDaytonaPrepareProvisioningClassifiesProviderFailure(t *testing.T) {
 			}))
 			defer server.Close()
 			runtimeProvider := newTestProvider(newRESTClient(server.URL, "token", server.Client()))
-			_, err := runtimeProvider.PrepareProvisioning(
-				context.Background(),
-				executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, "team", "us", "")},
-			)
-			if err == nil || errors.Is(err, storeerr.ErrMachineProviderUnavailable) != tt.unavailable ||
-				!strings.Contains(err.Error(), `get daytona snapshot "team"`) {
-				t.Fatalf("error = %v, unavailable = %v", err, tt.unavailable)
-			}
+			_, err := runtimeProvider.PrepareProvisioning(context.Background(),
+				executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, "team", "us", "")})
+			require.Error(t, err, "error")
+			require.Equal(t, tt.unavailable, errors.Is(err, storeerr.ErrMachineProviderUnavailable), "error")
+			require.Contains(t, err.Error(), `get daytona snapshot "team"`, "error")
 		})
 	}
 }
 
 func TestParseDaytonaProviderConfigDefaults(t *testing.T) {
 	config, err := parseProviderConfig(nil)
-	if err != nil {
-		t.Fatalf("parse empty daytona provider config: %v", err)
-	}
+	require.NoError(t, err, "parse empty daytona provider config")
 	if config.APIBaseURL != apiBaseURL || config.AllowedSnapshots != nil || config.AllowedTargets != nil {
 		t.Fatalf("default daytona provider config = %+v", config)
 	}
 }
 
 func TestDaytonaBuildIntentLeavesSnapshotResourcesUnresolved(t *testing.T) {
-	policy := daytonaPolicyForTest(
-		t,
-		"snap-default",
-		json.RawMessage(`{"allowed_snapshots":["snap-default","snap-large"],"allowed_targets":["us"]}`),
-	)
+	policy := daytonaPolicyForTest(t, "snap-default",
+		json.RawMessage(`{"allowed_snapshots":["snap-default","snap-large"],"allowed_targets":["us"]}`))
 	defaultCPU := 2
 	defaultMemoryMB := 4096
 	configuredCPU := 4
 	configuredMemoryMB := 8192
 	policy.DefaultProvisioning.CPU = &defaultCPU
 	policy.DefaultProvisioning.MemoryMB = &defaultMemoryMB
-	intent, err := (Definition{}).BuildMachineProvisioningIntent(
-		policy,
-		executionstore.MachineProvisioningConfig{
-			CPU:             &configuredCPU,
-			MemoryMB:        &configuredMemoryMB,
-			ProviderOptions: testOptions(t, "snap-large", "us", ""),
-		},
-	)
-	if err != nil {
-		t.Fatalf("build snapshot-derived intent: %v", err)
-	}
-	if intent.CPU != nil || intent.MemoryMB != nil {
-		t.Fatalf("snapshot intent resources = cpu %v memory %v, want unresolved", intent.CPU, intent.MemoryMB)
-	}
+	intent, err := (Definition{}).BuildMachineProvisioningIntent(policy, executionstore.MachineProvisioningConfig{
+		CPU:             &configuredCPU,
+		MemoryMB:        &configuredMemoryMB,
+		ProviderOptions: testOptions(t, "snap-large", "us", ""),
+	})
+	require.NoError(t, err, "build snapshot-derived intent")
+	require.Nil(t, intent.CPU, "snapshot intent resources")
+	require.Nil(t, intent.MemoryMB, "snapshot intent resources")
 }
 
 func TestDaytonaValidatePoolRejectsDisallowedSnapshot(t *testing.T) {
 	policy := daytonaPolicyForTest(t, "snap-default", json.RawMessage(`{"allowed_targets":["us"]}`))
-	err := (Definition{}).ValidateMachineProvisioning(
-		policy,
-		executionstore.MachineProvisioningConfig{
-			ProviderOptions: testOptions(t, "snap-large", "us", ""),
-		},
-	)
-	if err == nil || !strings.Contains(err.Error(), "allowed_snapshots") {
-		t.Fatalf("disallowed snapshot error = %v", err)
-	}
+	err := (Definition{}).ValidateMachineProvisioning(policy,
+		executionstore.MachineProvisioningConfig{ProviderOptions: testOptions(t, "snap-large", "us", "")})
+	require.Error(t, err, "disallowed snapshot error")
+	require.Contains(t, err.Error(), "allowed_snapshots", "disallowed snapshot error")
 }
 
 func daytonaPolicyForTest(

@@ -27,6 +27,9 @@ type ReceiveContentInput struct {
 	SourceLinkKind      string
 	SourceToolCallID    uuid.UUID
 	SourceModelOutputID uuid.UUID
+	// TraceParent is the normalized W3C traceparent of the request that sent
+	// the input.
+	TraceParent string
 }
 
 type ReceivedContent struct {
@@ -117,7 +120,8 @@ func (h *Handle) ReceiveContent(ctx context.Context, input ReceiveContentInput) 
 			ScheduledFor:        input.SourceScheduledFor,
 			SourceLinkKind:      storeutil.TextFromEmpty(input.SourceLinkKind),
 			SourceToolCallID:    storeutil.IDFromNil(input.SourceToolCallID),
-			SourceModelOutputID: storeutil.IDFromNil(input.SourceModelOutputID)})
+			SourceModelOutputID: storeutil.IDFromNil(input.SourceModelOutputID),
+			TraceParent:         storeutil.TextFromEmpty(input.TraceParent)})
 		if err != nil {
 			return ReceivedContent{}, err
 		}

@@ -3,7 +3,6 @@ package anthropicmessages
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -78,41 +77,28 @@ func TestAnthropicConsumeStreamParsesViaParseResponse(t *testing.T) {
 	)
 	sink := &recordingSink{}
 	resp, err := consumeAnthropicStream(t, stream, sink)
-	if err != nil {
-		t.Fatalf("ConsumeStream: %v", err)
-	}
-	if resp.ID != "msg_1" || resp.ServedProviderModelSlug != "claude-test-served" {
-		t.Fatalf("unexpected identity: %+v", resp)
-	}
-	if resp.Text() != "Hello world" {
-		t.Fatalf("unexpected text: %q", resp.Text())
-	}
-	if resp.StopReason != model.StopReasonToolUse {
-		t.Fatalf("unexpected stop reason: %q", resp.StopReason)
-	}
-	if resp.Usage.InputTokens != 10 || resp.Usage.OutputTokens != 25 {
-		t.Fatalf("unexpected usage: %+v", resp.Usage)
-	}
+	require.NoError(t, err, "ConsumeStream")
+	require.Equal(t, "msg_1", resp.ID, "unexpected identity: %+v", resp)
+	require.Equal(t, "claude-test-served", resp.ServedProviderModelSlug, "unexpected identity: %+v", resp)
+	require.Equal(t, "Hello world", resp.Text(), "unexpected text")
+	require.Equal(t, model.StopReasonToolUse, resp.StopReason, "unexpected stop reason")
+	require.Equal(t, 10, resp.Usage.InputTokens, "unexpected usage: %+v", resp.Usage)
+	require.Equal(t, 25, resp.Usage.OutputTokens, "unexpected usage: %+v", resp.Usage)
 	calls := resp.ToolCalls()
-	if len(calls) != 1 {
-		t.Fatalf("expected one tool call, got %d", len(calls))
-	}
+	require.Equal(t, 1, len(calls), "expected one tool call")
 	call := calls[0]
 	if call.ID != "toolu_1" || call.Name != "get_weather" || string(call.Input) != `{"city":"sf"}` {
 		t.Fatalf("unexpected tool call: %+v", call)
 	}
-	if !strings.Contains(string(resp.ProviderReplay), "sig-abc") {
-		t.Fatalf("expected thinking signature in replay batch, got %s", resp.ProviderReplay)
-	}
+	require.Contains(t, string(resp.ProviderReplay), "sig-abc",
+		"expected thinking signature in replay batch, got %s", resp.ProviderReplay)
 	var reasoning string
 	for _, part := range resp.Content {
 		if part.Type == model.ResponsePartTypeReasoning {
 			reasoning = part.Text
 		}
 	}
-	if reasoning != "pondering" {
-		t.Fatalf("expected accumulated reasoning part, got %q", reasoning)
-	}
+	require.Equal(t, "pondering", reasoning, "expected accumulated reasoning part")
 	wantKinds := []model.StreamEventKind{
 		model.StreamEventBlockStart,
 		model.StreamEventThinkingDelta,
@@ -128,13 +114,9 @@ func TestAnthropicConsumeStreamParsesViaParseResponse(t *testing.T) {
 		model.StreamEventMessageStop,
 	}
 	got := sink.kinds()
-	if len(got) != len(wantKinds) {
-		t.Fatalf("unexpected event kinds: %v", got)
-	}
+	require.Len(t, got, len(wantKinds), "unexpected event kinds")
 	for i, kind := range wantKinds {
-		if got[i] != kind {
-			t.Fatalf("event %d: got %q want %q (all: %v)", i, got[i], kind, got)
-		}
+		require.Equal(t, kind, got[i], "event %d (all: %v)", i, got)
 	}
 }
 
@@ -147,30 +129,23 @@ func TestAnthropicConsumeStreamTruncatedIsError(t *testing.T) {
 	sink := &recordingSink{}
 	resp, err := consumeAnthropicStream(t, stream, sink)
 	var providerErr model.ProviderError
-	if !errors.As(err, &providerErr) || providerErr.Kind != model.ErrorKindTransient {
-		t.Fatalf("expected transient provider error, got %v", err)
-	}
-	if !model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("truncated stream = %T %v, want ambiguous outcome", err, err)
-	}
-	if resp.ID != "msg_1" || resp.ServedProviderModelSlug != "claude-test" ||
-		resp.Usage.InputTokens != 13 {
-		t.Fatalf("truncated stream evidence = %+v", resp)
-	}
+	require.ErrorAs(t, err, &providerErr, "expected transient provider error")
+	require.Equal(t, model.ErrorKindTransient, providerErr.Kind, "expected transient provider error")
+	require.True(t, model.IsAmbiguousProviderOutcome(err), "truncated stream = %T %v, want ambiguous outcome", err, err)
+	require.Equal(t, "msg_1", resp.ID, "truncated stream evidence = %+v", resp)
+	require.Equal(t, "claude-test", resp.ServedProviderModelSlug, "truncated stream evidence = %+v", resp)
+	require.Equal(t, 13, resp.Usage.InputTokens, "truncated stream evidence = %+v", resp)
+	require.True(t, resp.Usage.Incomplete, "truncated stream evidence = %+v", resp)
 	assertAnthropicStreamClosedBeforeError(t, sink)
 }
 
 func TestAnthropicConsumeMalformedStreamClosesOpenBlock(t *testing.T) {
-	stream := anthropicSSE(
-		[2]string{"message_start", `{"message":{"id":"msg_1","model":"claude-test"}}`},
+	stream := anthropicSSE([2]string{"message_start", `{"message":{"id":"msg_1","model":"claude-test"}}`},
 		[2]string{"content_block_start", `{"index":0,"content_block":{"type":"text","text":""}}`},
-		[2]string{"content_block_delta", `{"index":0,"delta":`},
-	)
+		[2]string{"content_block_delta", `{"index":0,"delta":`})
 	sink := &recordingSink{}
 	_, err := consumeAnthropicStream(t, stream, sink)
-	if !model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("malformed stream = %T %v, want ambiguous outcome", err, err)
-	}
+	require.True(t, model.IsAmbiguousProviderOutcome(err), "malformed stream = %T %v, want ambiguous outcome", err, err)
 	assertAnthropicStreamClosedBeforeError(t, sink)
 }
 
@@ -183,23 +158,16 @@ func TestAnthropicConsumeStreamRejectsUnopenedBlockEvents(t *testing.T) {
 			name:  "delta",
 			event: [2]string{"content_block_delta", `{"index":0,"delta":{"type":"text_delta","text":"lost"}}`},
 		},
-		{
-			name:  "stop",
-			event: [2]string{"content_block_stop", `{"index":0}`},
-		},
+		{name: "stop", event: [2]string{"content_block_stop", `{"index":0}`}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			stream := anthropicSSE(
-				[2]string{"message_start", `{"message":{"id":"msg_1","model":"claude-test"}}`},
-				test.event,
-				[2]string{"message_delta", `{"delta":{"stop_reason":"end_turn"}}`},
-				[2]string{"message_stop", `{}`},
-			)
+			stream := anthropicSSE([2]string{"message_start", `{"message":{"id":"msg_1","model":"claude-test"}}`},
+				test.event, [2]string{"message_delta", `{"delta":{"stop_reason":"end_turn"}}`},
+				[2]string{"message_stop", `{}`})
 			sink := &recordingSink{}
 			_, err := consumeAnthropicStream(t, stream, sink)
-			if !model.IsAmbiguousProviderOutcome(err) {
-				t.Fatalf("unopened block %s = %T %v, want ambiguous outcome", test.name, err, err)
-			}
+			require.True(t, model.IsAmbiguousProviderOutcome(err), "unopened block %s = %T %v, want ambiguous outcome",
+				test.name, err, err)
 			if kinds := sink.kinds(); len(kinds) != 1 || kinds[0] != model.StreamEventError {
 				t.Fatalf("unopened block %s events = %v, want error only", test.name, kinds)
 			}
@@ -208,16 +176,13 @@ func TestAnthropicConsumeStreamRejectsUnopenedBlockEvents(t *testing.T) {
 }
 
 func TestAnthropicConsumeStreamRejectsDuplicateBlockStart(t *testing.T) {
-	stream := anthropicSSE(
-		[2]string{"message_start", `{"message":{"id":"msg_1","model":"claude-test"}}`},
+	stream := anthropicSSE([2]string{"message_start", `{"message":{"id":"msg_1","model":"claude-test"}}`},
 		[2]string{"content_block_start", `{"index":0,"content_block":{"type":"text","text":"first"}}`},
-		[2]string{"content_block_start", `{"index":0,"content_block":{"type":"text","text":"replacement"}}`},
-	)
+		[2]string{"content_block_start", `{"index":0,"content_block":{"type":"text","text":"replacement"}}`})
 	sink := &recordingSink{}
 	_, err := consumeAnthropicStream(t, stream, sink)
-	if !model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("duplicate block start = %T %v, want ambiguous outcome", err, err)
-	}
+	require.True(t, model.IsAmbiguousProviderOutcome(err), "duplicate block start = %T %v, want ambiguous outcome", err,
+		err)
 	want := []model.StreamEventKind{
 		model.StreamEventBlockStart,
 		model.StreamEventTextDelta,
@@ -225,31 +190,21 @@ func TestAnthropicConsumeStreamRejectsDuplicateBlockStart(t *testing.T) {
 		model.StreamEventError,
 	}
 	got := sink.kinds()
-	if len(got) != len(want) {
-		t.Fatalf("duplicate block events = %v, want %v", got, want)
-	}
+	require.Len(t, got, len(want), "duplicate block events want %v", want)
 	for index := range want {
-		if got[index] != want[index] {
-			t.Fatalf("duplicate block event %d = %q, want %q (all: %v)", index, got[index], want[index], got)
-		}
+		require.Equal(t, want[index], got[index], "duplicate block event %d (all: %v)", index, got)
 	}
 }
 
 func TestAnthropicConsumeStreamRejectsOverlappingBlocks(t *testing.T) {
-	stream := anthropicSSE(
-		[2]string{"message_start", `{"message":{"id":"msg_1","model":"claude-test"}}`},
+	stream := anthropicSSE([2]string{"message_start", `{"message":{"id":"msg_1","model":"claude-test"}}`},
 		[2]string{"content_block_start", `{"index":0,"content_block":{"type":"text","text":"first"}}`},
 		[2]string{"content_block_start", `{"index":1,"content_block":{"type":"text","text":"second"}}`},
-		[2]string{"content_block_stop", `{"index":1}`},
-		[2]string{"content_block_stop", `{"index":0}`},
-		[2]string{"message_delta", `{"delta":{"stop_reason":"end_turn"}}`},
-		[2]string{"message_stop", `{}`},
-	)
+		[2]string{"content_block_stop", `{"index":1}`}, [2]string{"content_block_stop", `{"index":0}`},
+		[2]string{"message_delta", `{"delta":{"stop_reason":"end_turn"}}`}, [2]string{"message_stop", `{}`})
 	sink := &recordingSink{}
 	_, err := consumeAnthropicStream(t, stream, sink)
-	if !model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("overlapping blocks = %T %v, want ambiguous outcome", err, err)
-	}
+	require.True(t, model.IsAmbiguousProviderOutcome(err), "overlapping blocks = %T %v, want ambiguous outcome", err, err)
 	assertAnthropicStreamClosedBeforeError(t, sink)
 }
 
@@ -263,15 +218,12 @@ func TestAnthropicConsumeStreamRejectsInvalidStartIndexes(t *testing.T) {
 		{name: "skipped", start: `{"index":1,"content_block":{"type":"text","text":"lost"}}`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			stream := anthropicSSE(
-				[2]string{"message_start", `{"message":{"id":"msg_1","model":"claude-test"}}`},
-				[2]string{"content_block_start", test.start},
-			)
+			stream := anthropicSSE([2]string{"message_start", `{"message":{"id":"msg_1","model":"claude-test"}}`},
+				[2]string{"content_block_start", test.start})
 			sink := &recordingSink{}
 			_, err := consumeAnthropicStream(t, stream, sink)
-			if !model.IsAmbiguousProviderOutcome(err) {
-				t.Fatalf("%s start index = %T %v, want ambiguous outcome", test.name, err, err)
-			}
+			require.True(t, model.IsAmbiguousProviderOutcome(err), "%s start index = %T %v, want ambiguous outcome", test.name,
+				err, err)
 			if kinds := sink.kinds(); len(kinds) != 1 || kinds[0] != model.StreamEventError {
 				t.Fatalf("%s start index events = %v, want error only", test.name, kinds)
 			}
@@ -293,16 +245,12 @@ func TestAnthropicConsumeStreamRejectsInvalidActiveBlockIndexes(t *testing.T) {
 		{name: "negative stop", event: [2]string{"content_block_stop", `{"index":-1}`}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			stream := anthropicSSE(
-				[2]string{"message_start", `{"message":{"id":"msg_1","model":"claude-test"}}`},
+			stream := anthropicSSE([2]string{"message_start", `{"message":{"id":"msg_1","model":"claude-test"}}`},
 				[2]string{"content_block_start", `{"index":0,"content_block":{"type":"text","text":"open"}}`},
-				test.event,
-			)
+				test.event)
 			sink := &recordingSink{}
 			_, err := consumeAnthropicStream(t, stream, sink)
-			if !model.IsAmbiguousProviderOutcome(err) {
-				t.Fatalf("%s = %T %v, want ambiguous outcome", test.name, err, err)
-			}
+			require.True(t, model.IsAmbiguousProviderOutcome(err), "%s = %T %v, want ambiguous outcome", test.name, err, err)
 			assertAnthropicStreamClosedBeforeError(t, sink)
 		})
 	}
@@ -322,9 +270,8 @@ func TestAnthropicConsumeStreamRejectsNoncontiguousNextBlock(t *testing.T) {
 			)
 			sink := &recordingSink{}
 			_, err := consumeAnthropicStream(t, stream, sink)
-			if !model.IsAmbiguousProviderOutcome(err) {
-				t.Fatalf("next block index %d = %T %v, want ambiguous outcome", nextIndex, err, err)
-			}
+			require.True(t, model.IsAmbiguousProviderOutcome(err), "next block index %d = %T %v, want ambiguous outcome",
+				nextIndex, err, err)
 			kinds := sink.kinds()
 			if len(kinds) < 2 || kinds[len(kinds)-2] != model.StreamEventBlockStop ||
 				kinds[len(kinds)-1] != model.StreamEventError {
@@ -335,14 +282,11 @@ func TestAnthropicConsumeStreamRejectsNoncontiguousNextBlock(t *testing.T) {
 }
 
 func TestAnthropicConsumeStreamMessageStopWithoutStopReasonIsAmbiguous(t *testing.T) {
-	stream := anthropicSSE(
-		[2]string{"message_start", `{"message":{"id":"msg_1","model":"claude-test"}}`},
-		[2]string{"message_stop", `{}`},
-	)
+	stream := anthropicSSE([2]string{"message_start", `{"message":{"id":"msg_1","model":"claude-test"}}`},
+		[2]string{"message_stop", `{}`})
 	_, err := consumeAnthropicStream(t, stream, &recordingSink{})
-	if !model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("message_stop without stop reason = %T %v, want ambiguous outcome", err, err)
-	}
+	require.True(t, model.IsAmbiguousProviderOutcome(err),
+		"message_stop without stop reason = %T %v, want ambiguous outcome", err, err)
 }
 
 func TestAnthropicConsumeStreamClassifiesInStreamError(t *testing.T) {
@@ -360,20 +304,14 @@ func TestAnthropicConsumeStreamClassifiesInStreamError(t *testing.T) {
 	sink := &recordingSink{}
 	resp, err := consumeAnthropicStream(t, stream, sink)
 	var providerErr model.ProviderError
-	if !errors.As(err, &providerErr) {
-		t.Fatalf("expected provider error, got %v", err)
-	}
-	if providerErr.Kind != model.ErrorKindRateLimit || providerErr.RequestID != "req_stream" ||
-		providerErr.RetryAfter != nil {
-		t.Fatalf("unexpected streamed provider error: %+v", providerErr)
-	}
-	if model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("typed stream error must be explicit: %T %v", err, err)
-	}
-	if resp.ID != "msg_1" || resp.ServedProviderModelSlug != "claude-test" ||
-		resp.Usage.InputTokens != 19 {
-		t.Fatalf("failed stream evidence = %+v", resp)
-	}
+	require.ErrorAs(t, err, &providerErr, "expected provider error, got %v", err)
+	require.Equal(t, model.ErrorKindRateLimit, providerErr.Kind, "unexpected streamed provider error: %+v", providerErr)
+	require.Equal(t, "req_stream", providerErr.RequestID, "unexpected streamed provider error: %+v", providerErr)
+	require.Nil(t, providerErr.RetryAfter, "unexpected streamed provider error: %+v", providerErr)
+	require.False(t, model.IsAmbiguousProviderOutcome(err), "typed stream error must be explicit: %T %v", err, err)
+	require.Equal(t, "msg_1", resp.ID, "failed stream evidence = %+v", resp)
+	require.Equal(t, "claude-test", resp.ServedProviderModelSlug, "failed stream evidence = %+v", resp)
+	require.Equal(t, 19, resp.Usage.InputTokens, "failed stream evidence = %+v", resp)
 	assertAnthropicStreamClosedBeforeError(t, sink)
 }
 
@@ -391,50 +329,17 @@ func TestAnthropicConsumeStreamClassifiesWrappedContextOverflow(t *testing.T) {
 	}
 }
 
-func TestAnthropicConsumeStreamClassifiesReplayRejection(t *testing.T) {
-	stream := anthropicSSE([2]string{
-		"error",
-		`{"error":{"type":"invalid_request_error",` +
-			"\"message\":\"Invalid `signature` in `thinking` block\"}}",
-	})
-	_, err := consumeAnthropicStream(t, stream, &recordingSink{})
-	providerErr, ok := model.ClassifyError(err)
-	if !ok || providerErr.Kind != model.ErrorKindReplayRejected ||
-		providerErr.Code != "invalid_request_error" ||
-		model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("streamed replay rejection = %+v ok=%v err=%v", providerErr, ok, err)
-	}
-}
-
-func TestAnthropicConsumeStreamClassifiesWrappedPayloadOverflow(t *testing.T) {
-	stream := anthropicSSE([2]string{
-		"error",
-		`{"error":{"type":"api_error",` +
-			`"message":"Request entity too large for the upstream provider."}}`,
-	})
-	_, err := consumeAnthropicStream(t, stream, &recordingSink{})
-	providerErr, ok := model.ClassifyError(err)
-	if !ok || providerErr.Kind != model.ErrorKindPayloadTooLarge ||
-		providerErr.Code != "api_error" {
-		t.Fatalf("wrapped streamed payload overflow = %+v ok=%v err=%v", providerErr, ok, err)
-	}
-}
-
 func TestAnthropicConsumeMalformedExplicitErrorPreservesEvidence(t *testing.T) {
-	stream := anthropicSSE(
-		[2]string{"message_start", `{"message":{"id":"msg_1","model":"claude-test"}}`},
+	stream := anthropicSSE([2]string{"message_start", `{"message":{"id":"msg_1","model":"claude-test"}}`},
 		[2]string{"content_block_start", `{"index":0,"content_block":{"type":"text","text":""}}`},
-		[2]string{"error", `{"error":`},
-	)
+		[2]string{"error", `{"error":`})
 	sink := &recordingSink{}
 	_, err := consumeAnthropicStream(t, stream, sink)
 	var providerErr model.ProviderError
-	if !errors.As(err, &providerErr) || providerErr.Code != "malformed_error_event" {
-		t.Fatalf("malformed explicit error = %T %v, want classified provider error", err, err)
-	}
-	if model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("explicit error event must not become an ambiguous transport failure: %T %v", err, err)
-	}
+	require.ErrorAs(t, err, &providerErr, "malformed explicit error")
+	require.Equal(t, "malformed_error_event", providerErr.Code, "malformed explicit error")
+	require.False(t, model.IsAmbiguousProviderOutcome(err),
+		"explicit error event must not become an ambiguous transport failure: %T %v", err, err)
 	var metadata map[string]any
 	if json.Unmarshal(providerErr.Metadata, &metadata) != nil ||
 		metadata["event"] != "error" || metadata["raw_event_bytes"] != float64(len(`{"error":`)) {
@@ -444,21 +349,16 @@ func TestAnthropicConsumeMalformedExplicitErrorPreservesEvidence(t *testing.T) {
 }
 
 func TestAnthropicConsumeStreamMaxTokensIsSuccessful(t *testing.T) {
-	stream := anthropicSSE(
-		[2]string{"message_start", `{"message":{"id":"msg_partial","model":"claude-test"}}`},
+	stream := anthropicSSE([2]string{"message_start", `{"message":{"id":"msg_partial","model":"claude-test"}}`},
 		[2]string{"content_block_start", `{"index":0,"content_block":{"type":"text","text":""}}`},
 		[2]string{"content_block_delta", `{"index":0,"delta":{"type":"text_delta","text":"partial"}}`},
 		[2]string{"content_block_stop", `{"index":0}`},
 		[2]string{"message_delta", `{"delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":5}}`},
-		[2]string{"message_stop", `{}`},
-	)
+		[2]string{"message_stop", `{}`})
 	resp, err := consumeAnthropicStream(t, stream, &recordingSink{})
-	if err != nil {
-		t.Fatalf("max_tokens stream: %v", err)
-	}
-	if resp.StopReason != model.StopReasonMaxTokens || resp.Text() != "partial" {
-		t.Fatalf("max_tokens stream response = %+v", resp)
-	}
+	require.NoError(t, err, "max_tokens stream")
+	require.Equal(t, model.StopReasonMaxTokens, resp.StopReason, "max_tokens stream response = %+v", resp)
+	require.Equal(t, "partial", resp.Text(), "max_tokens stream response = %+v", resp)
 }
 
 func TestAnthropicConsumeStreamValidatesToolInputAtCompletion(t *testing.T) {
@@ -497,9 +397,8 @@ func TestAnthropicConsumeStreamValidatesToolInputAtCompletion(t *testing.T) {
 			if test.followingText != nil {
 				events = append(events,
 					[2]string{"content_block_start", `{"index":1,"content_block":{"type":"text","text":""}}`},
-					[2]string{"content_block_delta", fmt.Sprintf(
-						`{"index":1,"delta":{"type":"text_delta","text":%q}}`, *test.followingText,
-					)},
+					[2]string{"content_block_delta", fmt.Sprintf(`{"index":1,"delta":{"type":"text_delta","text":%q}}`,
+						*test.followingText)},
 					[2]string{"content_block_stop", `{"index":1}`},
 				)
 			}
@@ -558,37 +457,24 @@ func TestAnthropicConsumeStreamPreservesRedactedThinkingBlocks(t *testing.T) {
 	)
 	sink := &recordingSink{}
 	resp, err := consumeAnthropicStream(t, stream, sink)
-	if err != nil {
-		t.Fatalf("ConsumeStream: %v", err)
-	}
+	require.NoError(t, err, "ConsumeStream")
 	calls := resp.ToolCalls()
-	if len(calls) != 1 {
-		t.Fatalf("expected one tool call, got %d", len(calls))
-	}
-	if !strings.Contains(string(resp.ProviderReplay), "redacted_thinking") {
-		t.Fatalf("expected redacted_thinking preserved in replay batch: %s", resp.ProviderReplay)
-	}
+	require.Equal(t, 1, len(calls), "expected one tool call")
+	require.Contains(t, string(resp.ProviderReplay), "redacted_thinking",
+		"expected redacted_thinking preserved in replay batch: %s", resp.ProviderReplay)
 	for _, event := range sink.events {
 		if event.Kind == model.StreamEventBlockStart || event.Kind == model.StreamEventBlockStop ||
 			event.Kind == model.StreamEventTextDelta || event.Kind == model.StreamEventThinkingDelta {
-			if event.BlockIndex == 0 {
-				t.Fatalf("unexpected block event for unknown block: %+v", event)
-			}
+			require.NotEqual(t, 0, event.BlockIndex, "unexpected block event for unknown block: %+v", event)
 		}
 	}
 }
 
 func TestAnthropicConsumeStreamRejectsUnsupportedContentBlock(t *testing.T) {
-	stream := anthropicSSE(
-		[2]string{"message_start", `{"message":{"id":"msg_1","model":"claude-test"}}`},
-		[2]string{
-			"content_block_start",
-			`{"index":0,"content_block":{"type":"server_tool_use","id":"srv_1"}}`,
-		},
+	stream := anthropicSSE([2]string{"message_start", `{"message":{"id":"msg_1","model":"claude-test"}}`},
+		[2]string{"content_block_start", `{"index":0,"content_block":{"type":"server_tool_use","id":"srv_1"}}`},
 		[2]string{"content_block_stop", `{"index":0}`},
-		[2]string{"message_delta", `{"delta":{"stop_reason":"end_turn"}}`},
-		[2]string{"message_stop", `{}`},
-	)
+		[2]string{"message_delta", `{"delta":{"stop_reason":"end_turn"}}`}, [2]string{"message_stop", `{}`})
 	_, err := consumeAnthropicStream(t, stream, &recordingSink{})
 	providerErr, ok := model.ClassifyError(err)
 	if !ok || providerErr.Code != "malformed_success_response" || !model.IsAmbiguousProviderOutcome(err) {

@@ -119,7 +119,7 @@ func (s *Store) ReconcileAgentMCPConnections(
 	desired := make(map[string]string, len(servers))
 	serverKeys := make([]string, 0, len(servers))
 	for _, server := range servers {
-		configHash, err := mcpServerConfigHash(server)
+		configHash, err := MCPServerConfigHash(server)
 		if err != nil {
 			return nil, fmt.Errorf("hash mcp server %q config: %w", server.ServerKey, err)
 		}
@@ -389,6 +389,25 @@ func (s *Store) MarkMCPConnectionFailed(
 	generationObserved int64,
 	initializeError string,
 ) (MCPConnectionRecord, error) {
+	return s.markMCPConnectionFailed(ctx, projectID, agentID, id, generationObserved, initializeError, false)
+}
+
+func (s *Store) MarkMCPConnectionInitializationFailed(
+	ctx context.Context,
+	projectID, agentID, id uuid.UUID,
+	generationObserved int64,
+	initializeError string,
+) (MCPConnectionRecord, error) {
+	return s.markMCPConnectionFailed(ctx, projectID, agentID, id, generationObserved, initializeError, true)
+}
+
+func (s *Store) markMCPConnectionFailed(
+	ctx context.Context,
+	projectID, agentID, id uuid.UUID,
+	generationObserved int64,
+	initializeError string,
+	initializingOnly bool,
+) (MCPConnectionRecord, error) {
 	if projectID == uuid.Nil || agentID == uuid.Nil || id == uuid.Nil {
 		return MCPConnectionRecord{}, errors.New("project, agent, and connection id are required")
 	}
@@ -403,6 +422,7 @@ func (s *Store) MarkMCPConnectionFailed(
 			ID:                 id,
 			GenerationObserved: generationObserved,
 			InitializeError:    initializeError,
+			InitializingOnly:   initializingOnly,
 		},
 	)
 	if errors.Is(err, pgx.ErrNoRows) {

@@ -13,6 +13,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/omnara-ai/omnara/internal/testutil"
 	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
+	"github.com/stretchr/testify/require"
 )
 
 func TestListOrgMembers(t *testing.T) {
@@ -25,75 +26,43 @@ func TestListOrgMembers(t *testing.T) {
 
 	project := bootstrapPublicHTTPProject(t, handler, "members")
 
-	member, err := storagetest.CreateVerifiedUser(
-		ctx, pool, storagetest.CreateVerifiedUserInput{Email: "members-second@example.com", DisplayName: "Second"},
-	)
-	if err != nil {
-		t.Fatalf("create member: %v", err)
-	}
-	if _, err := store.Identity().AddOrgMembership(
-		ctx,
-		identitystore.AddOrgMembershipInput{OrgID: project.OrgUUID, UserID: member.ID, Role: "member"},
-	); err != nil {
-		t.Fatalf("add member: %v", err)
-	}
-	memberPAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(
-		ctx,
-		identitystore.CreatePersonalAccessTokenInput{UserID: member.ID, Name: "member"},
-	)
-	if err != nil {
-		t.Fatalf("create member pat: %v", err)
-	}
+	member, err := storagetest.CreateVerifiedUser(ctx, pool,
+		storagetest.CreateVerifiedUserInput{Email: "members-second@example.com", DisplayName: "Second"})
+	require.NoError(t, err, "create member")
+	_, err = store.Identity().AddOrgMembership(ctx,
+		identitystore.AddOrgMembershipInput{OrgID: project.OrgUUID, UserID: member.ID, Role: "member"})
+	require.NoError(t, err, "add member")
+	memberPAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(ctx,
+		identitystore.CreatePersonalAccessTokenInput{UserID: member.ID, Name: "member"})
+	require.NoError(t, err, "create member pat")
 
 	split, err := store.Identity().CreateUser(ctx, identitystore.CreateUserInput{DisplayName: "Split"})
-	if err != nil {
-		t.Fatalf("create split member: %v", err)
-	}
-	if _, err := store.Identity().CreateUserEmail(ctx, identitystore.CreateUserEmailInput{
+	require.NoError(t, err, "create split member")
+	_, err = store.Identity().CreateUserEmail(ctx, identitystore.CreateUserEmailInput{
 		UserID:    split.ID,
 		Email:     "members-split-primary@example.com",
 		IsPrimary: true,
-	}); err != nil {
-		t.Fatalf("create split unverified primary email: %v", err)
-	}
-	if _, err := store.Identity().CreateUserEmail(ctx, identitystore.CreateUserEmailInput{
+	})
+	require.NoError(t, err, "create split unverified primary email")
+	_, err = store.Identity().CreateUserEmail(ctx, identitystore.CreateUserEmailInput{
 		UserID:    split.ID,
 		Email:     "members-split-secondary@example.com",
 		Verified:  true,
 		IsPrimary: false,
-	}); err != nil {
-		t.Fatalf("create split verified secondary email: %v", err)
-	}
-	if _, err := store.Identity().AddOrgMembership(
-		ctx,
-		identitystore.AddOrgMembershipInput{
-			OrgID:  project.OrgUUID,
-			UserID: split.ID,
-			Role:   "member",
-		},
-	); err != nil {
-		t.Fatalf("add split member: %v", err)
-	}
+	})
+	require.NoError(t, err, "create split verified secondary email")
+	_, err = store.Identity().AddOrgMembership(ctx,
+		identitystore.AddOrgMembershipInput{OrgID: project.OrgUUID, UserID: split.ID, Role: "member"})
+	require.NoError(t, err, "add split member")
 
 	membersPath := "/api/v1/orgs/" + project.OrgID + "/members"
 
-	listed := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		membersPath,
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	listed := requestJSONWithHeaders(t, handler, http.MethodGet, membersPath, "", "", http.StatusOK,
+		authHeaders(project.AdminToken))
 	data := testutil.RequireType[[]any](t, listed["data"])
-	if len(data) != 3 {
-		t.Fatalf("expected 3 members, got %d: %+v", len(data), data)
-	}
-	if _, ok := listed["next_cursor"]; !ok {
-		t.Fatalf("response missing next_cursor: %+v", listed)
-	}
+	require.Len(t, data, 3, "expected 3 members")
+	_, ok := listed["next_cursor"]
+	require.True(t, ok, "response missing next_cursor: %+v", listed)
 	if listed["next_cursor"] != nil {
 		t.Fatalf("single full page should have null next_cursor, got %v", listed["next_cursor"])
 	}
@@ -103,109 +72,57 @@ func TestListOrgMembers(t *testing.T) {
 		byName[testutil.RequireType[string](t, row["display_name"])] = row
 	}
 	owner, ok := byName["Owner"]
-	if !ok {
-		t.Fatalf("missing owner in roster: %+v", data)
-	}
+	require.True(t, ok, "missing owner in roster: %+v", data)
 	if owner["user_id"] != project.AdminUserID || owner["email"] != "members-owner@example.com" ||
 		owner["role"] != "owner" {
 		t.Fatalf("unexpected owner row: %+v", owner)
 	}
 	second, ok := byName["Second"]
-	if !ok {
-		t.Fatalf("missing member in roster: %+v", data)
-	}
+	require.True(t, ok, "missing member in roster: %+v", data)
 	if second["email"] != "members-second@example.com" || second["role"] != "member" {
 		t.Fatalf("unexpected member row: %+v", second)
 	}
 	splitRow, ok := byName["Split"]
-	if !ok {
-		t.Fatalf("missing split member in roster: %+v", data)
-	}
+	require.True(t, ok, "missing split member in roster: %+v", data)
 	if splitRow["email"] != "" || splitRow["role"] != "member" {
 		t.Fatalf("split member should report empty email, got: %+v", splitRow)
 	}
 
 	gotOrder := orderedMemberNames(t, data)
 	assertMembersNewestFirst(t, data)
-	if posOf(gotOrder, "Split") > posOf(gotOrder, "Second") {
-		t.Fatalf("expected Split before Second (Split added later), got %v", gotOrder)
-	}
+	require.LessOrEqual(t, posOf(gotOrder, "Split"), posOf(gotOrder, "Second"),
+		"expected Split before Second (Split added later), got %v", gotOrder)
 
-	nameSorted := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		membersPath+"?sort=name",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	nameSorted := requestJSONWithHeaders(t, handler, http.MethodGet, membersPath+"?sort=name", "", "", http.StatusOK,
+		authHeaders(project.AdminToken))
 	nameSortedRows := orderedMemberNames(t, testutil.RequireType[[]any](t, nameSorted["data"]))
 	if len(nameSortedRows) != 3 || nameSortedRows[0] != "Owner" ||
 		nameSortedRows[1] != "Second" || nameSortedRows[2] != "Split" {
 		t.Fatalf("name-sorted members = %v, want Owner, Second, Split", nameSortedRows)
 	}
 
-	filtered := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		membersPath+"?name=*eco*&sort=-name",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	filtered := requestJSONWithHeaders(t, handler, http.MethodGet, membersPath+"?name=*eco*&sort=-name", "", "",
+		http.StatusOK, authHeaders(project.AdminToken))
 	filteredRows := orderedMemberNames(t, testutil.RequireType[[]any](t, filtered["data"]))
-	if len(filteredRows) != 1 || filteredRows[0] != "Second" {
-		t.Fatalf("filtered members = %v, want only Second", filteredRows)
-	}
+	require.Len(t, filteredRows, 1, "filtered members")
+	require.Equal(t, "Second", filteredRows[0], "filtered members")
 
 	paged := pageThroughMembers(t, handler, membersPath, project.AdminToken)
-	if len(paged) != 3 {
-		t.Fatalf("paged %d members, want 3: %v", len(paged), paged)
-	}
+	require.Len(t, paged, 3, "paged")
 	for i := range gotOrder {
-		if paged[i] != gotOrder[i] {
-			t.Fatalf("paged order %v does not match single-page order %v", paged, gotOrder)
-		}
+		require.Equal(t, gotOrder[i], paged[i], "paged order %v does not match single-page order %v", paged, gotOrder)
 	}
 
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		membersPath+"?cursor=not-a-valid-cursor",
-		"",
-		"",
-		http.StatusBadRequest,
-		authHeaders(project.AdminToken),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		membersPath+"?limit=0",
-		"",
-		"",
-		http.StatusBadRequest,
-		authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodGet, membersPath+"?cursor=not-a-valid-cursor", "", "",
+		http.StatusBadRequest, authHeaders(project.AdminToken))
+	requestJSONWithHeaders(t, handler, http.MethodGet, membersPath+"?limit=0", "", "", http.StatusBadRequest,
+		authHeaders(project.AdminToken))
 
 	requestJSONWithHeaders(t, handler, http.MethodGet, membersPath, "", "", http.StatusOK, authHeaders(memberPAT.Token))
 
 	other := bootstrapPublicHTTPProject(t, handler, "members-other")
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		membersPath,
-		"",
-		"",
-		http.StatusNotFound,
-		authHeaders(other.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodGet, membersPath, "", "", http.StatusNotFound,
+		authHeaders(other.AdminToken))
 }
 
 func TestOrgOwnerRoleManagement(t *testing.T) {
@@ -221,28 +138,17 @@ func TestOrgOwnerRoleManagement(t *testing.T) {
 	newUser := func(email, role string) (string, string) {
 		t.Helper()
 		user, err := storagetest.CreateVerifiedUser(ctx, pool, storagetest.CreateVerifiedUserInput{Email: email})
-		if err != nil {
-			t.Fatalf("create %s: %v", email, err)
-		}
+		require.NoError(t, err, "create %s", email)
 		if role != "" {
-			if _, err := store.Identity().AddOrgMembership(
-				ctx,
-				identitystore.AddOrgMembershipInput{OrgID: project.OrgUUID, UserID: user.ID, Role: role},
-			); err != nil {
-				t.Fatalf("add %s: %v", email, err)
-			}
+			_, err := store.Identity().AddOrgMembership(ctx,
+				identitystore.AddOrgMembershipInput{OrgID: project.OrgUUID, UserID: user.ID, Role: role})
+			require.NoError(t, err, "add %s", email)
 		}
-		pat, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(
-			ctx,
-			identitystore.CreatePersonalAccessTokenInput{UserID: user.ID, Name: email},
-		)
-		if err != nil {
-			t.Fatalf("create pat for %s: %v", email, err)
-		}
+		pat, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(ctx,
+			identitystore.CreatePersonalAccessTokenInput{UserID: user.ID, Name: email})
+		require.NoError(t, err, "create pat for %s", email)
 		userID, err := publicid.Encode(publicid.KindUser, user.ID)
-		if err != nil {
-			t.Fatalf("encode %s: %v", email, err)
-		}
+		require.NoError(t, err, "encode %s", email)
 		return userID, pat.Token
 	}
 	adminID, adminToken := newUser("owner-roles-admin@example.com", "admin")
@@ -298,13 +204,9 @@ func assertMembersNewestFirst(t *testing.T, data []any) {
 	t.Helper()
 	var prev time.Time
 	for i, raw := range data {
-		ts, err := time.Parse(
-			time.RFC3339Nano,
-			testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, raw)["created_at"]),
-		)
-		if err != nil {
-			t.Fatalf("parse created_at for member %d: %v", i, err)
-		}
+		ts, err := time.Parse(time.RFC3339Nano,
+			testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, raw)["created_at"]))
+		require.NoError(t, err, "parse created_at for member %d", i)
 		if i > 0 && ts.After(prev) {
 			t.Fatalf("member %d created_at %s is newer than predecessor %s; want newest-first", i, ts, prev)
 		}
@@ -333,9 +235,7 @@ func pageThroughMembers(t *testing.T, handler http.Handler, membersPath, token s
 		}
 		page := requestJSONWithHeaders(t, handler, http.MethodGet, path, "", "", http.StatusOK, authHeaders(token))
 		rows := testutil.RequireType[[]any](t, page["data"])
-		if len(rows) > 1 {
-			t.Fatalf("page returned %d members, want <= limit 1", len(rows))
-		}
+		require.LessOrEqual(t, len(rows), 1, "page returned")
 		for _, raw := range rows {
 			row := testutil.RequireType[map[string]any](t, raw)
 			id := testutil.RequireType[string](t, row["user_id"])
@@ -345,13 +245,9 @@ func pageThroughMembers(t *testing.T, handler http.Handler, membersPath, token s
 			seen[id] = true
 			got = append(got, testutil.RequireType[string](t, row["display_name"]))
 		}
-		if pages > 5 {
-			t.Fatalf("pagination did not terminate; got=%v", got)
-		}
+		require.LessOrEqual(t, pages, 5, "pagination did not terminate; got=%v", got)
 		next, ok := page["next_cursor"]
-		if !ok {
-			t.Fatalf("response missing next_cursor: %+v", page)
-		}
+		require.True(t, ok, "response missing next_cursor: %+v", page)
 		if next == nil {
 			break
 		}

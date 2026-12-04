@@ -11,6 +11,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
+	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/stretchr/testify/require"
 )
 
@@ -155,7 +156,7 @@ func TestProviderBaselineCountsNewlyLoadedDeferredSchema(t *testing.T) {
 			bundle.ToolResults = []modelcontext.ToolResultRef{{
 				ToolCallID: "search-call", ModelCallContextID: "search-context", ProviderCallID: "search",
 				SourceEventSequence: 3, ResultEventSequence: 4, Name: "tool_search", Outcome: "succeeded",
-				Input: json.RawMessage(`{"pattern":"weather"}`),
+				Type: toolcatalog.ToolTypeBuiltIn, Input: json.RawMessage(`{"pattern":"weather"}`),
 			}}
 			prepare := func(description string) model.PreparedRequest {
 				t.Helper()

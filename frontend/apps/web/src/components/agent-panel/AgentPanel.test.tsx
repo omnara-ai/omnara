@@ -13,16 +13,17 @@ import {
   RouterProvider,
 } from '@tanstack/react-router'
 import { act, Suspense, useContext } from 'react'
-import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 
 import { fakeApi, jsonResponse, neverResponds } from '@/test/fake-api'
 import { currentUser, currentUserOrg, fakeId } from '@/test/fixtures'
-import { enableReactActEnvironment } from '@/test/react-act'
+import { setupTestRoot } from '@/test/react-act'
 import { waitForUI } from '@/test/secret-editor'
 
 import { AgentPanel } from './AgentPanel'
 import { AssistantContext } from './assistant-context'
+
+const dom = setupTestRoot()
 
 function Home() {
   const { setDock } = useContext(AssistantContext)
@@ -40,10 +41,6 @@ async function mountPanel({
   createReply?: Promise<void>
   queued?: boolean
 } = {}) {
-  const restore = enableReactActEnvironment()
-  const container = document.createElement('div')
-  document.body.append(container)
-  const root = createRoot(container)
   const org = currentUserOrg()
   const projectID = fakeId('proj')
   const agentID = fakeId('agt')
@@ -152,186 +149,146 @@ async function mountPanel({
     history: createMemoryHistory(),
   })
   function button(label: string) {
-    const match = [...container.querySelectorAll('button')].find(
+    const match = [...dom.container.querySelectorAll('button')].find(
       (item) => item.textContent.trim() === label || item.getAttribute('aria-label') === label,
     )
     if (match == null) throw new Error(`Missing ${label}`)
     return match
   }
-  function cleanup() {
+  await act(async () => {
+    dom.root.render(
+      <OmnaraClientProvider client={client}>
+        <QueryClientProvider client={cache}>
+          <Suspense fallback={null}>
+            <RouterProvider router={router} />
+          </Suspense>
+        </QueryClientProvider>
+      </OmnaraClientProvider>,
+    )
+    await router.load()
+  })
+  const changeSlot = () => {
     act(() => {
-      root.unmount()
-    })
-    cache.clear()
-    container.remove()
-    restore()
-  }
-  try {
-    await act(async () => {
-      root.render(
-        <OmnaraClientProvider client={client}>
-          <QueryClientProvider client={cache}>
-            <Suspense fallback={null}>
-              <RouterProvider router={router} />
-            </Suspense>
-          </QueryClientProvider>
-        </OmnaraClientProvider>,
-      )
-      await router.load()
-    })
-    const changeSlot = () => {
-      act(() => {
-        cache.setQueryData(getAgentPanelQueryKey({ client }), {
-          ...connected,
-          revision: connected.revision + 1,
-        })
+      cache.setQueryData(getAgentPanelQueryKey({ client }), {
+        ...connected,
+        revision: connected.revision + 1,
       })
-    }
-    return { container, api, createPath, historyRequests, button, cleanup, router, changeSlot }
-  } catch (error) {
-    cleanup()
-    throw error
+    })
   }
+  return { api, createPath, historyRequests, button, router, changeSlot }
 }
 
 it('loads chat only after opening and aborts its pending history when disconnected', async () => {
-  const { api, historyRequests, button, cleanup } = await mountPanel()
-  try {
-    expect(api.requests).toHaveLength(0)
-    act(() => {
-      button('Assistant').click()
-    })
-    await act(() => vi.dynamicImportSettled())
-    await waitForUI(() => {
-      expect(historyRequests).toHaveLength(1)
-    })
-    expect(historyRequests[0]?.signal.aborted).toBe(false)
-    act(() => {
-      button('Assistant settings').click()
-    })
-    await act(() => vi.dynamicImportSettled())
-    await waitForUI(() => {
-      expect(button('Disconnect')).toBeDefined()
-    })
-    act(() => {
-      button('Disconnect').click()
-    })
-    await waitForUI(() => {
-      expect(historyRequests[0]?.signal.aborted).toBe(true)
-    })
-  } finally {
-    cleanup()
-  }
+  const { api, historyRequests, button } = await mountPanel()
+  expect(api.requests).toHaveLength(0)
+  act(() => {
+    button('Assistant').click()
+  })
+  await act(() => vi.dynamicImportSettled())
+  await waitForUI(() => {
+    expect(historyRequests).toHaveLength(1)
+  })
+  expect(historyRequests[0]?.signal.aborted).toBe(false)
+  act(() => {
+    button('Assistant settings').click()
+  })
+  await act(() => vi.dynamicImportSettled())
+  await waitForUI(() => {
+    expect(button('Disconnect')).toBeDefined()
+  })
+  act(() => {
+    button('Disconnect').click()
+  })
+  await waitForUI(() => {
+    expect(historyRequests[0]?.signal.aborted).toBe(true)
+  })
 })
 
 it('closes settings once the slot they were opened for has changed', async () => {
-  const { button, changeSlot, cleanup } = await mountPanel()
-  try {
-    act(() => {
-      button('Assistant').click()
-    })
-    await act(() => vi.dynamicImportSettled())
-    act(() => {
-      button('Assistant settings').click()
-    })
-    expect(button('Assistant settings').getAttribute('aria-pressed')).toBe('true')
-    changeSlot()
-    await waitForUI(() => {
-      expect(button('Assistant settings').getAttribute('aria-pressed')).toBe('false')
-    })
-  } finally {
-    cleanup()
-  }
+  const { button, changeSlot } = await mountPanel()
+  act(() => {
+    button('Assistant').click()
+  })
+  await act(() => vi.dynamicImportSettled())
+  act(() => {
+    button('Assistant settings').click()
+  })
+  expect(button('Assistant settings').getAttribute('aria-pressed')).toBe('true')
+  changeSlot()
+  await waitForUI(() => {
+    expect(button('Assistant settings').getAttribute('aria-pressed')).toBe('false')
+  })
 })
 
 it('offers nothing to choose while the queued assistant is being created', async () => {
-  let finishCreating!: () => void
-  const createReply = new Promise<void>((resolve) => {
-    finishCreating = resolve
+  const stillCreating = new Promise<void>(() => undefined)
+  const { button } = await mountPanel({ queued: true, createReply: stillCreating })
+
+  act(() => {
+    button('Assistant').click()
   })
-  const { container, button, cleanup } = await mountPanel({ queued: true, createReply })
-  try {
-    act(() => {
-      button('Assistant').click()
-    })
-    await act(() => vi.dynamicImportSettled())
-    expect(container.textContent).toContain('Creating your assistant…')
-    expect(container.textContent).not.toContain('Connect existing')
-  } finally {
-    finishCreating()
-    cleanup()
-  }
+  await act(() => vi.dynamicImportSettled())
+  expect(dom.container.textContent).toContain('Creating your assistant…')
+  expect(dom.container.textContent).not.toContain('Connect existing')
 })
 
 it('creates the queued assistant while collapsed, then opens its chat', async () => {
-  const { api, createPath, historyRequests, button, cleanup } = await mountPanel({ queued: true })
-  try {
-    await waitForUI(() => {
-      expect(button('Assistant').getAttribute('aria-expanded')).toBe('true')
-    })
-    await act(() => vi.dynamicImportSettled())
-    await waitForUI(() => {
-      expect(historyRequests).toHaveLength(1)
-    })
-    expect(api.requestsTo('POST', createPath).map(({ body }) => body)).toMatchObject([
-      { automatic: true },
-    ])
-  } finally {
-    cleanup()
-  }
+  const { api, createPath, historyRequests, button } = await mountPanel({ queued: true })
+  await waitForUI(() => {
+    expect(button('Assistant').getAttribute('aria-expanded')).toBe('true')
+  })
+  await act(() => vi.dynamicImportSettled())
+  await waitForUI(() => {
+    expect(historyRequests).toHaveLength(1)
+  })
+  expect(api.requestsTo('POST', createPath).map(({ body }) => body)).toMatchObject([
+    { automatic: true },
+  ])
 })
 
 it('moves the conversation into a page that offers it a home and back to the corner without restarting it', async () => {
-  const { container, historyRequests, button, cleanup, router } = await mountPanel()
-  try {
-    await act(async () => {
-      router.history.push('/home')
-      await router.load()
-    })
-    await act(() => vi.dynamicImportSettled())
-    const dock = container.querySelector('section[aria-label="Home"]')
-    await waitForUI(() => {
-      expect(dock?.querySelector('[data-assistant-surface]')).not.toBeNull()
-      expect(historyRequests).toHaveLength(1)
-    })
-    const conversation = dock?.querySelector('[data-assistant-surface]')
-    expect(container.querySelector('[data-floating-launcher]')).toBeNull()
-    expect(dock?.querySelector('[aria-label="Close assistant"]')).toBeNull()
-
-    await act(async () => {
-      router.history.push('/')
-      await router.load()
-    })
-    await waitForUI(() => {
-      expect(button('Assistant').getAttribute('aria-expanded')).toBe('false')
-    })
-    expect(container.querySelector('#agent-panel')?.firstElementChild).toBe(conversation)
+  const { historyRequests, button, router } = await mountPanel()
+  await act(async () => {
+    router.history.push('/home')
+    await router.load()
+  })
+  await act(() => vi.dynamicImportSettled())
+  const dock = dom.container.querySelector('section[aria-label="Home"]')
+  await waitForUI(() => {
+    expect(dock?.querySelector('[data-assistant-surface]')).not.toBeNull()
     expect(historyRequests).toHaveLength(1)
-  } finally {
-    cleanup()
-  }
+  })
+  const conversation = dock?.querySelector('[data-assistant-surface]')
+  expect(dom.container.querySelector('[data-floating-launcher]')).toBeNull()
+  expect(dock?.querySelector('[aria-label="Close assistant"]')).toBeNull()
+
+  await act(async () => {
+    router.history.push('/')
+    await router.load()
+  })
+  await waitForUI(() => {
+    expect(button('Assistant').getAttribute('aria-expanded')).toBe('false')
+  })
+  expect(dom.container.querySelector('#agent-panel')?.firstElementChild).toBe(conversation)
+  expect(historyRequests).toHaveLength(1)
 })
 
 it('keeps the agent picker accessible when the selected conversation fails to load', async () => {
-  const { container, button, cleanup } = await mountPanel({ actorsUnavailable: true })
-  try {
-    act(() => {
-      button('Assistant').click()
-    })
-    await act(() => vi.dynamicImportSettled())
-    await waitForUI(() => {
-      expect(container.textContent).toContain('Could not load your assistant.')
-    })
-    act(() => {
-      button('Assistant settings').click()
-    })
-    await act(() => vi.dynamicImportSettled())
-    await waitForUI(() => {
-      expect(button('Connect existing').getAttribute('aria-pressed')).toBe('true')
-      expect(container.querySelector('#panel-project')).not.toBeNull()
-    })
-    expect(button('Disconnect')).toBeDefined()
-  } finally {
-    cleanup()
-  }
+  const { button } = await mountPanel({ actorsUnavailable: true })
+  act(() => {
+    button('Assistant').click()
+  })
+  await act(() => vi.dynamicImportSettled())
+  await waitForUI(() => {
+    expect(dom.container.textContent).toContain('Could not load your assistant.')
+  })
+  act(() => {
+    button('Assistant settings').click()
+  })
+  await act(() => vi.dynamicImportSettled())
+  await waitForUI(() => {
+    expect(button('Connect existing').getAttribute('aria-pressed')).toBe('true')
+    expect(dom.container.querySelector('#panel-project')).not.toBeNull()
+  })
+  expect(button('Disconnect')).toBeDefined()
 })

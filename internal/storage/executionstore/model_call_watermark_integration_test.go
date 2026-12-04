@@ -61,9 +61,8 @@ func TestPreparedModelCallTranscriptIgnoresLaterEvents(t *testing.T) {
 			ProjectID: testProjectID, AgentID: f.AgentID, RuntimeLockID: f.Lock.ID,
 			ModelCallContextID: prepared.Claim.Context.ID,
 			ProviderResponse: modelenvelope.ResponseEnvelope{
-				RequestedProviderModelSlug: modelProviderSlugForContext(
-					t, ctx, f.Store, testProjectID, f.AgentID, prepared.Claim.Context.ID,
-				),
+				RequestedProviderModelSlug: modelProviderSlugForContext(t, ctx, f.Store, testProjectID, f.AgentID,
+					prepared.Claim.Context.ID),
 				APIFormat:  modelprotocol.APIFormatOpenAIResponses,
 				APIVariant: modelprotocol.APIVariantDefault,
 				Normalized: modelenvelope.ResponseNormalized{
@@ -207,8 +206,7 @@ const multiTenantTranscriptStatistics = `
 ALTER TABLE model_outputs ALTER COLUMN agent_id SET (n_distinct = -0.02);
 ALTER TABLE model_call_contexts ALTER COLUMN agent_id SET (n_distinct = -0.1),
   ALTER COLUMN project_id SET (n_distinct = -0.02);
-ANALYZE agents, agent_events, agent_inputs, model_outputs, model_call_contexts, tool_calls, tool_call_results,
-  content_blocks`
+ANALYZE`
 
 type longTranscript struct {
 	store         *Store
@@ -303,6 +301,11 @@ func TestTranscriptReadsStayAgentBound(t *testing.T) {
 		})
 		require.NoError(t, err)
 		contextID := lt.id("context1", last)
+		_, err = reads.GetToolCallByProviderCall(ctx, dbsqlc.GetToolCallByProviderCallParams{
+			ProjectID: testProjectID, AgentID: lt.agentID, ModelCallContextID: contextID,
+			ProviderCallID: fmt.Sprintf("call_a_%d", last),
+		})
+		require.NoError(t, err)
 		_, err = reads.GetModelCallContext(ctx, dbsqlc.GetModelCallContextParams{
 			ProjectID: testProjectID, AgentID: lt.agentID, ID: contextID,
 		})
@@ -452,7 +455,7 @@ func expectedLongTranscriptToolCall(t *testing.T, lt longTranscript, turn int) e
 		CreatedAt: lt.createdAt, State: executionstore.ToolCallStateCompleted, CompletedAt: &lt.createdAt,
 		Outcome: executionstore.ToolResultOutcomeSucceeded, ToolCallResultID: id("result_a"),
 		ToolResultEventID: id("result_a_event"), SourceEventSequence: sourceSequence,
-		ToolResultEventSequence: sourceSequence + 1,
+		ToolResultEventSequence: sourceSequence + 1, Caller: "model",
 		ResultContentParts: canonicalJSON(t, []any{
 			map[string]any{"type": "text", "text": fmt.Sprintf("result %d", turn)},
 			map[string]any{"type": "structured_data", "value": map[string]any{"k": turn}},

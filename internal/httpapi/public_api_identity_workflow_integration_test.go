@@ -37,6 +37,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/testutil/integrationredis"
 	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
+	"github.com/stretchr/testify/require"
 )
 
 type capturedAuthEmail struct {
@@ -175,12 +176,9 @@ func cookieValue(cookies []*http.Cookie, name string) string {
 
 func assertAuthNoSessionCookies(t *testing.T, rec *httptest.ResponseRecorder) {
 	t.Helper()
-	if got := cookieValue(rec.Result().Cookies(), httpauth.BrowserSessionCookieName); got != "" {
-		t.Fatalf("unexpected session cookie %q", got)
-	}
-	if got := cookieValue(rec.Result().Cookies(), httpauth.CSRFCookieName); got != "" {
-		t.Fatalf("unexpected csrf cookie %q", got)
-	}
+	require.Equal(t, "", cookieValue(rec.Result().Cookies(), httpauth.BrowserSessionCookieName),
+		"unexpected session cookie")
+	require.Equal(t, "", cookieValue(rec.Result().Cookies(), httpauth.CSRFCookieName), "unexpected csrf cookie")
 }
 
 func TestPublicIdentityOrgBootstrapUsesAuthenticatedUser(t *testing.T) {
@@ -190,90 +188,37 @@ func TestPublicIdentityOrgBootstrapUsesAuthenticatedUser(t *testing.T) {
 
 	handler := newIntegrationServer(pool)
 	store := newIntegrationStore(pool)
-	user, err := storagetest.CreateVerifiedUser(
-		ctx, pool, storagetest.CreateVerifiedUserInput{Email: "owner@example.com", DisplayName: "Owner"},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
-	ownerPAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(
-		ctx,
-		identitystore.CreatePersonalAccessTokenInput{
-			UserID: user.ID,
-			Name:   "owner",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create pat: %v", err)
-	}
+	user, err := storagetest.CreateVerifiedUser(ctx, pool,
+		storagetest.CreateVerifiedUserInput{Email: "owner@example.com", DisplayName: "Owner"})
+	require.NoError(t, err, "create user")
+	ownerPAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(ctx,
+		identitystore.CreatePersonalAccessTokenInput{UserID: user.ID, Name: "owner"})
+	require.NoError(t, err, "create pat")
 	ownerToken := ownerPAT.Token
 
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/orgs",
-		`{"name":"Unauthenticated Org"}`,
-		"idem-unauthenticated-org",
-		http.StatusUnauthorized,
-		nil,
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/orgs",
-		`{"name":"No Idempotency Org"}`,
-		"",
-		http.StatusCreated,
-		authHeaders(ownerToken),
-	)
-	created := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/orgs",
-		`{"name":"Owner Org"}`,
-		"idem-owner-org",
-		http.StatusCreated,
-		authHeaders(ownerToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs", `{"name":"Unauthenticated Org"}`,
+		"idem-unauthenticated-org", http.StatusUnauthorized, nil)
+	requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs", `{"name":"No Idempotency Org"}`, "",
+		http.StatusCreated, authHeaders(ownerToken))
+	created := requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs", `{"name":"Owner Org"}`,
+		"idem-owner-org", http.StatusCreated, authHeaders(ownerToken))
 	org := testutil.RequireType[map[string]any](t, created["org"])
 	project := testutil.RequireType[map[string]any](t, created["project"])
 	if org["id"] == "" || project["id"] == "" {
 		t.Fatalf("expected org and default project: %+v", created)
 	}
 	orgID, err := publicid.Decode(publicid.KindOrganization, testutil.RequireType[string](t, org["id"]))
-	if err != nil {
-		t.Fatalf("decode created organization ID: %v", err)
-	}
+	require.NoError(t, err, "decode created organization ID")
 	storedOrg, err := store.Identity().GetOrg(ctx, orgID)
-	if err != nil || storedOrg.ID != orgID {
-		t.Fatalf("stored organization = %+v err=%v, want ID %s", storedOrg, err, orgID)
-	}
-	replayed := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/orgs",
-		`{"name":"Owner Org"}`,
-		"idem-owner-org",
-		http.StatusOK,
-		authHeaders(ownerToken),
-	)
+	require.NoError(t, err, "stored organization = %+v", storedOrg)
+	require.Equal(t, orgID, storedOrg.ID, "stored organization = %+v", storedOrg)
+	replayed := requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs", `{"name":"Owner Org"}`,
+		"idem-owner-org", http.StatusOK, authHeaders(ownerToken))
 	if testutil.RequireType[map[string]any](t, replayed["org"])["id"] != org["id"] {
 		t.Fatalf("expected idempotent replay, got %+v", replayed)
 	}
-	changed := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/orgs",
-		`{"name":"Changed Org"}`,
-		"idem-owner-org",
-		http.StatusOK,
-		authHeaders(ownerToken),
-	)
+	changed := requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs", `{"name":"Changed Org"}`,
+		"idem-owner-org", http.StatusOK, authHeaders(ownerToken))
 	if changedOrg := testutil.RequireType[map[string]any](t, changed["org"]); changedOrg["id"] != org["id"] ||
 		changedOrg["name"] != org["name"] {
 		t.Fatalf("expected replay of the original organization, got %+v", changed)
@@ -288,122 +233,50 @@ func TestPublicInvitationFlow(t *testing.T) {
 	handler := newIntegrationServer(pool)
 	store := newIntegrationStore(pool)
 	project := bootstrapPublicHTTPProject(t, handler, "invite-flow")
-	invitee, err := storagetest.CreateVerifiedUser(
-		ctx, pool, storagetest.CreateVerifiedUserInput{Email: "invitee@example.com", DisplayName: "Invitee"},
-	)
-	if err != nil {
-		t.Fatalf("create invitee: %v", err)
-	}
-	inviteePAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(
-		ctx,
-		identitystore.CreatePersonalAccessTokenInput{
-			UserID: invitee.ID,
-			Name:   "invitee",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create invitee token: %v", err)
-	}
+	invitee, err := storagetest.CreateVerifiedUser(ctx, pool,
+		storagetest.CreateVerifiedUserInput{Email: "invitee@example.com", DisplayName: "Invitee"})
+	require.NoError(t, err, "create invitee")
+	inviteePAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(ctx,
+		identitystore.CreatePersonalAccessTokenInput{UserID: invitee.ID, Name: "invitee"})
+	require.NoError(t, err, "create invitee token")
 	inviteeToken := inviteePAT.Token
 
-	invite := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/orgs/"+project.OrgID+"/invitations",
-		`{"email":"Invitee@Example.com","role":"member"}`,
-		"",
-		http.StatusCreated,
-		authHeaders(project.AdminToken),
-	)
+	invite := requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs/"+project.OrgID+"/invitations",
+		`{"email":"Invitee@Example.com","role":"member"}`, "", http.StatusCreated, authHeaders(project.AdminToken))
 	inviteID := testutil.RequireType[string](t, invite["id"])
 	if invite["org_name"] != "invite-flow Org" {
 		t.Fatalf("invitation organization name = %v, want invite-flow Org", invite["org_name"])
 	}
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/orgs/"+project.OrgID+"/invitations",
-		`{"email":"invitee@example.com","role":"admin"}`,
-		"",
-		http.StatusConflict,
-		authHeaders(project.AdminToken),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/orgs/"+project.OrgID+"/invitations",
-		`{"email":"invalid@example.com","role":"superuser"}`,
-		"",
-		http.StatusBadRequest,
-		authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs/"+project.OrgID+"/invitations",
+		`{"email":"invitee@example.com","role":"admin"}`, "", http.StatusConflict, authHeaders(project.AdminToken))
+	requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs/"+project.OrgID+"/invitations",
+		`{"email":"invalid@example.com","role":"superuser"}`, "", http.StatusBadRequest,
+		authHeaders(project.AdminToken))
 
-	pending := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		"/api/v1/invitations",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(inviteeToken),
-	)
+	pending := requestJSONWithHeaders(t, handler, http.MethodGet, "/api/v1/invitations", "", "", http.StatusOK,
+		authHeaders(inviteeToken))
 	data := testutil.RequireType[[]any](t, pending["data"])
 	if len(data) != 1 ||
 		testutil.RequireType[map[string]any](t, data[0])["id"] != inviteID ||
 		testutil.RequireType[map[string]any](t, data[0])["org_name"] != "invite-flow Org" {
 		t.Fatalf("unexpected pending invitations: %+v", pending)
 	}
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/invitations/"+inviteID+"/decline",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(inviteeToken),
-	)
-	reinvited := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/orgs/"+project.OrgID+"/invitations",
-		`{"email":"invitee@example.com","role":"admin"}`,
-		"",
-		http.StatusCreated,
-		authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/invitations/"+inviteID+"/decline", "", "",
+		http.StatusOK, authHeaders(inviteeToken))
+	reinvited := requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs/"+project.OrgID+"/invitations",
+		`{"email":"invitee@example.com","role":"admin"}`, "", http.StatusCreated, authHeaders(project.AdminToken))
 	if reinvited["id"] == inviteID {
 		t.Fatalf("invitation after decline reused consumed id: %+v", reinvited)
 	}
 	inviteID = testutil.RequireType[string](t, reinvited["id"])
-	accepted := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/invitations/"+inviteID+"/accept",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(inviteeToken),
-	)
+	accepted := requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/invitations/"+inviteID+"/accept", "", "",
+		http.StatusOK, authHeaders(inviteeToken))
 	if accepted["org_id"] == nil ||
 		accepted["id"] == nil ||
 		accepted["org_name"] != "invite-flow Org" {
 		t.Fatalf("expected consumed invitation receipt, got %+v", accepted)
 	}
-	launchPublicHTTPAgent(
-		t,
-		handler,
-		project,
-		"invitee",
-		inviteeToken,
-		http.StatusCreated,
-	)
+	launchPublicHTTPAgent(t, handler, project, "invitee", inviteeToken, http.StatusCreated)
 }
 
 func TestPublicOrgMemberAndProjectAccessManagement(t *testing.T) {
@@ -415,177 +288,122 @@ func TestPublicOrgMemberAndProjectAccessManagement(t *testing.T) {
 	store := newIntegrationStore(pool)
 	project := bootstrapPublicHTTPProject(t, handler, "member-mgmt")
 
-	member, err := storagetest.CreateVerifiedUser(
-		ctx, pool,
-		storagetest.CreateVerifiedUserInput{Email: "member-mgmt-member@example.com", DisplayName: "Member"},
-	)
-	if err != nil {
-		t.Fatalf("create member user: %v", err)
-	}
-	if _, err := store.Identity().AddOrgMembership(ctx, identitystore.AddOrgMembershipInput{
+	member, err := storagetest.CreateVerifiedUser(ctx, pool,
+		storagetest.CreateVerifiedUserInput{Email: "member-mgmt-member@example.com", DisplayName: "Member"})
+	require.NoError(t, err, "create member user")
+	_, err = store.Identity().AddOrgMembership(ctx, identitystore.AddOrgMembershipInput{
 		OrgID: project.OrgUUID, UserID: member.ID, Role: "member",
-	}); err != nil {
-		t.Fatalf("add org membership: %v", err)
-	}
+	})
+	require.NoError(t, err, "add org membership")
 	memberPAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(
 		ctx,
 		identitystore.CreatePersonalAccessTokenInput{
 			UserID: member.ID, Name: "member",
 		},
 	)
-	if err != nil {
-		t.Fatalf("create member token: %v", err)
-	}
+	require.NoError(t, err, "create member token")
 	memberUserID, err := publicid.Encode(publicid.KindUser, member.ID)
-	if err != nil {
-		t.Fatalf("encode member user id: %v", err)
-	}
+	require.NoError(t, err, "encode member user id")
 	memberPath := "/api/v1/orgs/" + project.OrgID + "/members/" + memberUserID
 
-	requestJSONWithHeaders(
-		t, handler, http.MethodPatch, memberPath, `{"role":"admin"}`, "",
-		http.StatusForbidden, authHeaders(memberPAT.Token),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPatch, memberPath, `{"role":"admin"}`, "", http.StatusForbidden,
+		authHeaders(memberPAT.Token))
 
-	updated := requestJSONWithHeaders(
-		t, handler, http.MethodPatch, memberPath, `{"role":"admin"}`, "",
-		http.StatusOK, authHeaders(project.AdminToken),
-	)
+	updated := requestJSONWithHeaders(t, handler, http.MethodPatch, memberPath, `{"role":"admin"}`, "", http.StatusOK,
+		authHeaders(project.AdminToken))
 	if updated["role"] != "admin" || updated["user_id"] != memberUserID {
 		t.Fatalf("unexpected updated membership: %+v", updated)
 	}
 
 	projectsPath := memberPath + "/projects"
-	empty := requestJSONWithHeaders(
-		t, handler, http.MethodGet, projectsPath, "", "",
-		http.StatusOK, authHeaders(project.AdminToken),
-	)
+	empty := requestJSONWithHeaders(t, handler, http.MethodGet, projectsPath, "", "", http.StatusOK,
+		authHeaders(project.AdminToken))
 	if data, _ := empty["data"].([]any); len(data) != 0 {
 		t.Fatalf("expected no project grants yet, got %+v", empty)
 	}
 
 	grantPath := projectsPath + "/" + project.ProjectID
-	grant := requestJSONWithHeaders(
-		t, handler, http.MethodPut, grantPath, `{"role":"developer"}`, "",
-		http.StatusOK, authHeaders(project.AdminToken),
-	)
+	grant := requestJSONWithHeaders(t, handler, http.MethodPut, grantPath, `{"role":"developer"}`, "", http.StatusOK,
+		authHeaders(project.AdminToken))
 	if grant["role"] != "developer" || grant["project_id"] != project.ProjectID {
 		t.Fatalf("unexpected project grant: %+v", grant)
 	}
 
-	listed := requestJSONWithHeaders(
-		t, handler, http.MethodGet, projectsPath, "", "",
-		http.StatusOK, authHeaders(project.AdminToken),
-	)
+	listed := requestJSONWithHeaders(t, handler, http.MethodGet, projectsPath, "", "", http.StatusOK,
+		authHeaders(project.AdminToken))
 	data, _ := listed["data"].([]any)
 	if len(data) != 1 || testutil.RequireType[map[string]any](t, data[0])["role"] != "developer" {
 		t.Fatalf("unexpected project grants: %+v", listed)
 	}
 
-	requestJSONWithHeaders(
-		t, handler, http.MethodPut, grantPath, `{"role":"not-a-real-role"}`, "",
-		http.StatusBadRequest, authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPut, grantPath, `{"role":"not-a-real-role"}`, "",
+		http.StatusBadRequest, authHeaders(project.AdminToken))
 
-	requestJSONWithHeaders(
-		t, handler, http.MethodDelete, grantPath, "", "",
-		http.StatusNoContent, authHeaders(project.AdminToken),
-	)
-	emptyAgain := requestJSONWithHeaders(
-		t, handler, http.MethodGet, projectsPath, "", "",
-		http.StatusOK, authHeaders(project.AdminToken),
-	)
-	if data, _ := emptyAgain["data"].([]any); len(data) != 0 {
-		t.Fatalf("expected project grant to be gone, got %+v", emptyAgain)
-	}
-	requestJSONWithHeaders(
-		t, handler, http.MethodDelete, grantPath, "", "",
-		http.StatusNotFound, authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodDelete, grantPath, "", "", http.StatusNoContent,
+		authHeaders(project.AdminToken))
+	emptyAgain := requestJSONWithHeaders(t, handler, http.MethodGet, projectsPath, "", "", http.StatusOK,
+		authHeaders(project.AdminToken))
+	data, _ = emptyAgain["data"].([]any)
+	require.Len(t, data, 0, "expected project grant to be gone, got %+v", emptyAgain)
+	requestJSONWithHeaders(t, handler, http.MethodDelete, grantPath, "", "", http.StatusNotFound,
+		authHeaders(project.AdminToken))
 
 	projectAdmin, err := storagetest.CreateVerifiedUser(ctx, pool, storagetest.CreateVerifiedUserInput{
 		Email: "member-mgmt-project-admin@example.com", DisplayName: "Project Admin",
 	})
-	if err != nil {
-		t.Fatalf("create project admin user: %v", err)
-	}
-	if _, err := store.Identity().AddOrgMembership(ctx, identitystore.AddOrgMembershipInput{
+	require.NoError(t, err, "create project admin user")
+	_, err = store.Identity().AddOrgMembership(ctx, identitystore.AddOrgMembershipInput{
 		OrgID: project.OrgUUID, UserID: projectAdmin.ID, Role: "member",
-	}); err != nil {
-		t.Fatalf("add project admin org membership: %v", err)
-	}
-	if _, err := store.Identity().AddProjectMembership(ctx, identitystore.AddProjectMembershipInput{
+	})
+	require.NoError(t, err, "add project admin org membership")
+	_, err = store.Identity().AddProjectMembership(ctx, identitystore.AddProjectMembershipInput{
 		OrgID: project.OrgUUID, ProjectID: project.ProjectUUID, UserID: projectAdmin.ID, Role: "admin",
-	}); err != nil {
-		t.Fatalf("add project admin project membership: %v", err)
-	}
+	})
+	require.NoError(t, err, "add project admin project membership")
 	projectAdminPAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(
 		ctx,
 		identitystore.CreatePersonalAccessTokenInput{
 			UserID: projectAdmin.ID, Name: "project-admin",
 		},
 	)
-	if err != nil {
-		t.Fatalf("create project admin token: %v", err)
-	}
+	require.NoError(t, err, "create project admin token")
 
 	developer, err := storagetest.CreateVerifiedUser(ctx, pool, storagetest.CreateVerifiedUserInput{
 		Email: "member-mgmt-developer@example.com", DisplayName: "Developer",
 	})
-	if err != nil {
-		t.Fatalf("create developer user: %v", err)
-	}
-	if _, err := store.Identity().AddOrgMembership(ctx, identitystore.AddOrgMembershipInput{
+	require.NoError(t, err, "create developer user")
+	_, err = store.Identity().AddOrgMembership(ctx, identitystore.AddOrgMembershipInput{
 		OrgID: project.OrgUUID, UserID: developer.ID, Role: "member",
-	}); err != nil {
-		t.Fatalf("add developer org membership: %v", err)
-	}
-	if _, err := store.Identity().AddProjectMembership(ctx, identitystore.AddProjectMembershipInput{
+	})
+	require.NoError(t, err, "add developer org membership")
+	_, err = store.Identity().AddProjectMembership(ctx, identitystore.AddProjectMembershipInput{
 		OrgID: project.OrgUUID, ProjectID: project.ProjectUUID, UserID: developer.ID, Role: "developer",
-	}); err != nil {
-		t.Fatalf("add developer project membership: %v", err)
-	}
+	})
+	require.NoError(t, err, "add developer project membership")
 	developerPAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(
 		ctx,
 		identitystore.CreatePersonalAccessTokenInput{
 			UserID: developer.ID, Name: "developer",
 		},
 	)
-	if err != nil {
-		t.Fatalf("create developer token: %v", err)
-	}
+	require.NoError(t, err, "create developer token")
 
-	requestJSONWithHeaders(
-		t, handler, http.MethodPut, grantPath, `{"role":"viewer"}`, "",
-		http.StatusForbidden, authHeaders(developerPAT.Token),
-	)
-	requestJSONWithHeaders(
-		t, handler, http.MethodPut, grantPath, `{"role":"viewer"}`, "",
-		http.StatusOK, authHeaders(projectAdminPAT.Token),
-	)
-	requestJSONWithHeaders(
-		t, handler, http.MethodDelete, grantPath, "", "",
-		http.StatusForbidden, authHeaders(developerPAT.Token),
-	)
-	requestJSONWithHeaders(
-		t, handler, http.MethodDelete, grantPath, "", "",
-		http.StatusNoContent, authHeaders(projectAdminPAT.Token),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPut, grantPath, `{"role":"viewer"}`, "", http.StatusForbidden,
+		authHeaders(developerPAT.Token))
+	requestJSONWithHeaders(t, handler, http.MethodPut, grantPath, `{"role":"viewer"}`, "", http.StatusOK,
+		authHeaders(projectAdminPAT.Token))
+	requestJSONWithHeaders(t, handler, http.MethodDelete, grantPath, "", "", http.StatusForbidden,
+		authHeaders(developerPAT.Token))
+	requestJSONWithHeaders(t, handler, http.MethodDelete, grantPath, "", "", http.StatusNoContent,
+		authHeaders(projectAdminPAT.Token))
 
-	requestJSONWithHeaders(
-		t, handler, http.MethodDelete,
-		"/api/v1/orgs/"+project.OrgID+"/members/"+project.AdminUserID,
-		"", "", http.StatusConflict, authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodDelete, "/api/v1/orgs/"+project.OrgID+"/members/"+project.AdminUserID,
+		"", "", http.StatusConflict, authHeaders(project.AdminToken))
 
-	requestJSONWithHeaders(
-		t, handler, http.MethodDelete, memberPath, "", "",
-		http.StatusNoContent, authHeaders(project.AdminToken),
-	)
-	requestJSONWithHeaders(
-		t, handler, http.MethodPatch, memberPath, `{"role":"member"}`, "",
-		http.StatusNotFound, authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodDelete, memberPath, "", "", http.StatusNoContent,
+		authHeaders(project.AdminToken))
+	requestJSONWithHeaders(t, handler, http.MethodPatch, memberPath, `{"role":"member"}`, "", http.StatusNotFound,
+		authHeaders(project.AdminToken))
 }
 
 func TestOrgAdminCreatesPrivateProjectByDefault(t *testing.T) {
@@ -597,63 +415,33 @@ func TestOrgAdminCreatesPrivateProjectByDefault(t *testing.T) {
 	store := newIntegrationStore(pool)
 	project := bootstrapPublicHTTPProject(t, handler, "developer-project")
 
-	creator, err := storagetest.CreateVerifiedUser(
-		ctx, pool, storagetest.CreateVerifiedUserInput{Email: "creator@example.com", DisplayName: "Creator"},
-	)
-	if err != nil {
-		t.Fatalf("create creator: %v", err)
-	}
-	other, err := storagetest.CreateVerifiedUser(
-		ctx, pool, storagetest.CreateVerifiedUserInput{Email: "other-dev@example.com", DisplayName: "Other Dev"},
-	)
-	if err != nil {
-		t.Fatalf("create other developer: %v", err)
-	}
-	if _, err := store.Identity().AddOrgMembership(ctx, identitystore.AddOrgMembershipInput{
+	creator, err := storagetest.CreateVerifiedUser(ctx, pool,
+		storagetest.CreateVerifiedUserInput{Email: "creator@example.com", DisplayName: "Creator"})
+	require.NoError(t, err, "create creator")
+	other, err := storagetest.CreateVerifiedUser(ctx, pool,
+		storagetest.CreateVerifiedUserInput{Email: "other-dev@example.com", DisplayName: "Other Dev"})
+	require.NoError(t, err, "create other developer")
+	_, err = store.Identity().AddOrgMembership(ctx, identitystore.AddOrgMembershipInput{
 		OrgID:  project.OrgUUID,
 		UserID: creator.ID,
 		Role:   "admin",
-	}); err != nil {
-		t.Fatalf("add creator admin membership: %v", err)
-	}
-	if _, err := store.Identity().AddOrgMembership(ctx, identitystore.AddOrgMembershipInput{
+	})
+	require.NoError(t, err, "add creator admin membership")
+	_, err = store.Identity().AddOrgMembership(ctx, identitystore.AddOrgMembershipInput{
 		OrgID:  project.OrgUUID,
 		UserID: other.ID,
 		Role:   "member",
-	}); err != nil {
-		t.Fatalf("add other member membership: %v", err)
-	}
-	creatorPAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(
-		ctx,
-		identitystore.CreatePersonalAccessTokenInput{
-			UserID: creator.ID,
-			Name:   "creator",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create creator pat: %v", err)
-	}
-	otherPAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(
-		ctx,
-		identitystore.CreatePersonalAccessTokenInput{
-			UserID: other.ID,
-			Name:   "other",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create other pat: %v", err)
-	}
+	})
+	require.NoError(t, err, "add other member membership")
+	creatorPAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(ctx,
+		identitystore.CreatePersonalAccessTokenInput{UserID: creator.ID, Name: "creator"})
+	require.NoError(t, err, "create creator pat")
+	otherPAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(ctx,
+		identitystore.CreatePersonalAccessTokenInput{UserID: other.ID, Name: "other"})
+	require.NoError(t, err, "create other pat")
 
-	created := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/orgs/"+project.OrgID+"/projects",
-		`{"name":"Restricted Project"}`,
-		"idem-restricted-project",
-		http.StatusCreated,
-		authHeaders(creatorPAT.Token),
-	)
+	created := requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs/"+project.OrgID+"/projects",
+		`{"name":"Restricted Project"}`, "idem-restricted-project", http.StatusCreated, authHeaders(creatorPAT.Token))
 	projectID := testutil.RequireType[string](t, created["id"])
 	projectPath := "/api/v1/orgs/" + project.OrgID + "/projects/" + projectID
 	createdProject := publicHTTPProject{
@@ -667,26 +455,12 @@ func TestOrgAdminCreatesPrivateProjectByDefault(t *testing.T) {
 	profile := createPublicHTTPAgent(t, handler, createdProject, "creator-restricted", creatorPAT.Token)
 	profileID := testutil.RequireType[string](t, profile["id"])
 	configID := testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, profile["current_config"])["id"])
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		projectPath+"/agents",
-		`{"profile":"`+profileID+`","config":"`+configID+`"}`,
-		"idem-creator-agent",
-		http.StatusCreated,
-		authHeaders(creatorPAT.Token),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		projectPath+"/agents",
-		`{"profile":"`+profileID+`","config":"`+configID+`"}`,
-		"idem-other-agent",
-		http.StatusNotFound,
-		authHeaders(otherPAT.Token),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPost, projectPath+"/agents",
+		`{"profile":"`+profileID+`","config":"`+configID+`"}`, "idem-creator-agent", http.StatusCreated,
+		authHeaders(creatorPAT.Token))
+	requestJSONWithHeaders(t, handler, http.MethodPost, projectPath+"/agents",
+		`{"profile":"`+profileID+`","config":"`+configID+`"}`, "idem-other-agent", http.StatusNotFound,
+		authHeaders(otherPAT.Token))
 }
 
 func TestProjectOperatorCanRunAgentsButCannotManageProjectResources(
@@ -700,93 +474,46 @@ func TestProjectOperatorCanRunAgentsButCannotManageProjectResources(
 	store := newIntegrationStore(pool)
 	project := bootstrapPublicHTTPProject(t, handler, "operator-project")
 
-	operator, err := storagetest.CreateVerifiedUser(
-		ctx, pool, storagetest.CreateVerifiedUserInput{Email: "operator@example.com", DisplayName: "Operator"},
-	)
-	if err != nil {
-		t.Fatalf("create operator: %v", err)
-	}
-	if _, err := store.Identity().AddOrgMembership(ctx, identitystore.AddOrgMembershipInput{
+	operator, err := storagetest.CreateVerifiedUser(ctx, pool,
+		storagetest.CreateVerifiedUserInput{Email: "operator@example.com", DisplayName: "Operator"})
+	require.NoError(t, err, "create operator")
+	_, err = store.Identity().AddOrgMembership(ctx, identitystore.AddOrgMembershipInput{
 		OrgID:  project.OrgUUID,
 		UserID: operator.ID,
 		Role:   "member",
-	}); err != nil {
-		t.Fatalf("add operator org membership: %v", err)
-	}
-	if _, err := store.Identity().AddProjectMembership(ctx, identitystore.AddProjectMembershipInput{
+	})
+	require.NoError(t, err, "add operator org membership")
+	_, err = store.Identity().AddProjectMembership(ctx, identitystore.AddProjectMembershipInput{
 		OrgID:     project.OrgUUID,
 		ProjectID: project.ProjectUUID,
 		UserID:    operator.ID,
 		Role:      "operator",
-	}); err != nil {
-		t.Fatalf("add operator project membership: %v", err)
-	}
-	operatorPAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(
-		ctx,
-		identitystore.CreatePersonalAccessTokenInput{
-			UserID: operator.ID,
-			Name:   "operator",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create operator pat: %v", err)
-	}
+	})
+	require.NoError(t, err, "add operator project membership")
+	operatorPAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(ctx,
+		identitystore.CreatePersonalAccessTokenInput{UserID: operator.ID, Name: "operator"})
+	require.NoError(t, err, "create operator pat")
 	operatorToken := operatorPAT.Token
 
-	profile := createPublicHTTPAgent(
-		t,
-		handler,
-		project,
-		"operator-owned-by-admin",
-		project.AdminToken,
-	)
+	profile := createPublicHTTPAgent(t, handler, project, "operator-owned-by-admin", project.AdminToken)
 	profileID := testutil.RequireType[string](t, profile["id"])
 	configID := testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, profile["current_config"])["id"])
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agent-profiles",
-		`{"name":"operator forbidden","config":"`+configID+`"}`,
-		"idem-operator-create-agent-profile",
-		http.StatusForbidden,
-		authHeaders(operatorToken),
-	)
-	launched := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agents",
-		`{"profile":"`+profileID+`","config":"`+configID+`"}`,
-		"idem-operator-agent",
-		http.StatusCreated,
-		authHeaders(operatorToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/agent-profiles",
+		`{"name":"operator forbidden","config":"`+configID+`"}`, "idem-operator-create-agent-profile",
+		http.StatusForbidden, authHeaders(operatorToken))
+	launched := requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/agents",
+		`{"profile":"`+profileID+`","config":"`+configID+`"}`, "idem-operator-agent", http.StatusCreated,
+		authHeaders(operatorToken))
 	agentID := testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, launched["agent"])["id"])
 	changedYAML := "instruction: Operator must not author runtime config.\n" +
 		"model:\n" +
 		"  provider_config: openai-prod\n" +
 		"  name: gpt-test\n"
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agents/"+agentID+"/config",
-		`{"source_format":"yaml","source":`+quotedJSONString(changedYAML)+`}`,
-		"idem-operator-change-agent-config",
-		http.StatusForbidden,
-		authHeaders(operatorToken),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agents/"+agentID+"/archive",
-		"",
-		"",
-		http.StatusForbidden,
-		authHeaders(operatorToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/agents/"+agentID+"/config",
+		`{"source_format":"yaml","source":`+quotedJSONString(changedYAML)+`}`, "idem-operator-change-agent-config",
+		http.StatusForbidden, authHeaders(operatorToken))
+	requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/agents/"+agentID+"/archive", "", "",
+		http.StatusForbidden, authHeaders(operatorToken))
 }
 
 func TestPublicVisibilityAwareLists(t *testing.T) {
@@ -797,72 +524,36 @@ func TestPublicVisibilityAwareLists(t *testing.T) {
 	handler := newIntegrationServer(pool)
 	store := newIntegrationStore(pool)
 	project := bootstrapPublicHTTPProject(t, handler, "visibility-lists")
-	member, err := storagetest.CreateVerifiedUser(
-		ctx, pool,
-		storagetest.CreateVerifiedUserInput{Email: "visibility-member@example.com", DisplayName: "Visibility Member"},
-	)
-	if err != nil {
-		t.Fatalf("create member: %v", err)
-	}
+	member, err := storagetest.CreateVerifiedUser(ctx, pool,
+		storagetest.CreateVerifiedUserInput{Email: "visibility-member@example.com", DisplayName: "Visibility Member"})
+	require.NoError(t, err, "create member")
 	outsider, err := storagetest.CreateVerifiedUser(ctx, pool, storagetest.CreateVerifiedUserInput{
 		Email:       "visibility-outsider@example.com",
 		DisplayName: "Visibility Outsider",
-	},
-	)
-	if err != nil {
-		t.Fatalf("create outsider: %v", err)
-	}
-	if _, err := store.Identity().AddOrgMembership(ctx, identitystore.AddOrgMembershipInput{
+	})
+	require.NoError(t, err, "create outsider")
+	_, err = store.Identity().AddOrgMembership(ctx, identitystore.AddOrgMembershipInput{
 		OrgID:  project.OrgUUID,
 		UserID: member.ID,
 		Role:   "member",
-	}); err != nil {
-		t.Fatalf("add member org membership: %v", err)
-	}
-	memberPAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(
-		ctx,
-		identitystore.CreatePersonalAccessTokenInput{
-			UserID: member.ID,
-			Name:   "member",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create member pat: %v", err)
-	}
-	outsiderPAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(
-		ctx,
-		identitystore.CreatePersonalAccessTokenInput{
-			UserID: outsider.ID,
-			Name:   "outsider",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create outsider pat: %v", err)
-	}
+	})
+	require.NoError(t, err, "add member org membership")
+	memberPAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(ctx,
+		identitystore.CreatePersonalAccessTokenInput{UserID: member.ID, Name: "member"})
+	require.NoError(t, err, "create member pat")
+	outsiderPAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(ctx,
+		identitystore.CreatePersonalAccessTokenInput{UserID: outsider.ID, Name: "outsider"})
+	require.NoError(t, err, "create outsider pat")
 	memberToken := memberPAT.Token
 	outsiderToken := outsiderPAT.Token
 
-	createdProject := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/orgs/"+project.OrgID+"/projects",
-		`{"name":"Second Project"}`,
-		"idem-visibility-second-project",
-		http.StatusCreated,
-		authHeaders(project.AdminToken),
-	)
+	createdProject := requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs/"+project.OrgID+"/projects",
+		`{"name":"Second Project"}`, "idem-visibility-second-project", http.StatusCreated,
+		authHeaders(project.AdminToken))
 	secondProjectID := testutil.RequireType[string](t, createdProject["id"])
-	adminProjects := testutil.RequireType[[]any](
-		t,
-		requestJSONWithHeaders(
-			t, handler, http.MethodGet, "/api/v1/orgs/"+project.OrgID+"/projects", "", "", http.StatusOK,
-			authHeaders(project.AdminToken),
-		)["data"],
-	)
-	if len(adminProjects) != 2 {
-		t.Fatalf("admin should see both projects, got %+v", adminProjects)
-	}
+	adminProjects := testutil.RequireType[[]any](t, requestJSONWithHeaders(t, handler, http.MethodGet,
+		"/api/v1/orgs/"+project.OrgID+"/projects", "", "", http.StatusOK, authHeaders(project.AdminToken))["data"])
+	require.Len(t, adminProjects, 2, "admin should see both projects")
 	for _, projectRow := range adminProjects {
 		access := testutil.RequireType[map[string]any](t, testutil.RequireType[map[string]any](t, projectRow)["access"])
 		if access["can_read"] != true || access["can_manage"] != true ||
@@ -871,45 +562,21 @@ func TestPublicVisibilityAwareLists(t *testing.T) {
 			t.Fatalf("unexpected admin project access: %+v", access)
 		}
 	}
-	memberProjects := testutil.RequireType[[]any](
-		t,
-		requestJSONWithHeaders(
-			t, handler, http.MethodGet, "/api/v1/orgs/"+project.OrgID+"/projects", "", "", http.StatusOK,
-			authHeaders(memberToken),
-		)["data"],
-	)
-	if len(memberProjects) != 0 {
-		t.Fatalf(
-			"member without project grants should see no projects, got %+v",
-			memberProjects,
-		)
-	}
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		"/api/v1/orgs/"+project.OrgID+"/projects",
-		"",
-		"",
-		http.StatusNotFound,
-		authHeaders(outsiderToken),
-	)
+	memberProjects := testutil.RequireType[[]any](t, requestJSONWithHeaders(t, handler, http.MethodGet,
+		"/api/v1/orgs/"+project.OrgID+"/projects", "", "", http.StatusOK, authHeaders(memberToken))["data"])
+	require.Len(t, memberProjects, 0, "member without project grants should see no projects")
+	requestJSONWithHeaders(t, handler, http.MethodGet, "/api/v1/orgs/"+project.OrgID+"/projects", "", "",
+		http.StatusNotFound, authHeaders(outsiderToken))
 
-	if _, err := store.Identity().AddProjectMembership(ctx, identitystore.AddProjectMembershipInput{
+	_, err = store.Identity().AddProjectMembership(ctx, identitystore.AddProjectMembershipInput{
 		OrgID:     project.OrgUUID,
 		ProjectID: project.ProjectUUID,
 		UserID:    member.ID,
 		Role:      "viewer",
-	}); err != nil {
-		t.Fatalf("add viewer project membership: %v", err)
-	}
-	memberProjects = testutil.RequireType[[]any](
-		t,
-		requestJSONWithHeaders(
-			t, handler, http.MethodGet, "/api/v1/orgs/"+project.OrgID+"/projects", "", "", http.StatusOK,
-			authHeaders(memberToken),
-		)["data"],
-	)
+	})
+	require.NoError(t, err, "add viewer project membership")
+	memberProjects = testutil.RequireType[[]any](t, requestJSONWithHeaders(t, handler, http.MethodGet,
+		"/api/v1/orgs/"+project.OrgID+"/projects", "", "", http.StatusOK, authHeaders(memberToken))["data"])
 	if len(memberProjects) != 1 || testutil.RequireType[map[string]any](t, memberProjects[0])["id"] != project.ProjectID {
 		t.Fatalf("viewer should see only granted project, got %+v", memberProjects)
 	}
@@ -920,41 +587,18 @@ func TestPublicVisibilityAwareLists(t *testing.T) {
 		t.Fatalf("unexpected viewer project access: %+v", access)
 	}
 
-	grantedMachine := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/orgs/"+project.OrgID+"/machines",
-		`{"display_name":"granted machine","metadata":{"secret":"do-not-list"}}`,
-		"idem-visibility-granted-machine",
-		http.StatusCreated,
-		authHeaders(project.AdminToken),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/orgs/"+project.OrgID+"/machines",
-		`{"display_name":"hidden machine"}`,
-		"idem-visibility-hidden-machine",
-		http.StatusCreated,
-		authHeaders(project.AdminToken),
-	)
+	grantedMachine := requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs/"+project.OrgID+"/machines",
+		`{"display_name":"granted machine","metadata":{"secret":"do-not-list"}}`, "idem-visibility-granted-machine",
+		http.StatusCreated, authHeaders(project.AdminToken))
+	requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs/"+project.OrgID+"/machines",
+		`{"display_name":"hidden machine"}`, "idem-visibility-hidden-machine", http.StatusCreated,
+		authHeaders(project.AdminToken))
 	grantedMachineID := testutil.RequireType[string](t, grantedMachine["id"])
-	grant := testutil.RequireType[map[string]any](
-		t,
-		requestJSONWithHeaders(
-			t, handler, http.MethodPost, project.ProjectPath+"/machine-grants", `{"machine_id":"`+grantedMachineID+`"}`,
-			"idem-visibility-machine-grant", http.StatusCreated, authHeaders(project.AdminToken),
-		)["grant"],
-	)
-	memberMachines := testutil.RequireType[[]any](
-		t,
-		requestJSONWithHeaders(
-			t, handler, http.MethodGet, "/api/v1/orgs/"+project.OrgID+"/machines", "", "", http.StatusOK,
-			authHeaders(memberToken),
-		)["data"],
-	)
+	grant := testutil.RequireType[map[string]any](t, requestJSONWithHeaders(t, handler, http.MethodPost,
+		project.ProjectPath+"/machine-grants", `{"machine_id":"`+grantedMachineID+`"}`, "idem-visibility-machine-grant",
+		http.StatusCreated, authHeaders(project.AdminToken))["grant"])
+	memberMachines := testutil.RequireType[[]any](t, requestJSONWithHeaders(t, handler, http.MethodGet,
+		"/api/v1/orgs/"+project.OrgID+"/machines", "", "", http.StatusOK, authHeaders(memberToken))["data"])
 	if len(memberMachines) != 1 || testutil.RequireType[map[string]any](t, memberMachines[0])["id"] != grantedMachineID {
 		t.Fatalf("viewer should see only project-granted machine, got %+v", memberMachines)
 	}
@@ -966,25 +610,15 @@ func TestPublicVisibilityAwareLists(t *testing.T) {
 		"next_reconcile_after",
 		"reconcile_attempts",
 	} {
-		if _, ok := memberMachine[field]; ok {
-			t.Fatalf(
-				"visible machine summary leaked %s: %+v",
-				field,
-				memberMachine,
-			)
-		}
+		_, ok := memberMachine[field]
+		require.False(t, ok, "visible machine summary leaked %s: %+v", field, memberMachine)
 	}
 	machineAccess := testutil.RequireType[map[string]any](t, memberMachine["access"])
 	if machineAccess["can_manage"] != false {
-		t.Fatalf(
-			"viewer should not manage granted machine, got %+v",
-			machineAccess,
-		)
+		t.Fatalf("viewer should not manage granted machine, got %+v", machineAccess)
 	}
 	memberSources := testutil.RequireType[[]any](t, machineAccess["sources"])
-	if len(memberSources) != 1 {
-		t.Fatalf("unexpected visible machine source: %+v", memberSources)
-	}
+	require.Len(t, memberSources, 1, "unexpected visible machine source")
 	memberSource := testutil.RequireType[map[string]any](t, memberSources[0])
 	if memberSource["kind"] != "project_machine_grant" ||
 		memberSource["project_id"] != project.ProjectID ||
@@ -992,31 +626,16 @@ func TestPublicVisibilityAwareLists(t *testing.T) {
 		memberSource["grant_source_kind"] != "explicit" {
 		t.Fatalf("unexpected visible machine source: %+v", memberSource)
 	}
-	projectMachines := testutil.RequireType[[]any](t, requestJSONFieldWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		project.ProjectPath+"/machines",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(memberToken),
-		"data",
-	))
+	projectMachines := testutil.RequireType[[]any](t, requestJSONFieldWithHeaders(t, handler, http.MethodGet,
+		project.ProjectPath+"/machines", "", "", http.StatusOK, authHeaders(memberToken), "data"))
 	if len(projectMachines) != 1 ||
 		testutil.RequireType[map[string]any](t, projectMachines[0])["id"] != grantedMachineID {
-		t.Fatalf(
-			"project machines should include granted machine, got %+v",
-			projectMachines,
-		)
+		t.Fatalf("project machines should include granted machine, got %+v", projectMachines)
 	}
-	projectMachineAccess := testutil.RequireType[map[string]any](
-		t, testutil.RequireType[map[string]any](t, projectMachines[0])["access"],
-	)
+	projectMachineAccess := testutil.RequireType[map[string]any](t,
+		testutil.RequireType[map[string]any](t, projectMachines[0])["access"])
 	projectSources := testutil.RequireType[[]any](t, projectMachineAccess["sources"])
-	if len(projectSources) != 1 {
-		t.Fatalf("unexpected project machine source: %+v", projectSources)
-	}
+	require.Len(t, projectSources, 1, "unexpected project machine source")
 	projectSource := testutil.RequireType[map[string]any](t, projectSources[0])
 	if projectSource["kind"] != "project_machine_grant" ||
 		projectSource["project_id"] != project.ProjectID ||
@@ -1024,54 +643,20 @@ func TestPublicVisibilityAwareLists(t *testing.T) {
 		projectSource["grant_source_kind"] != "explicit" {
 		t.Fatalf("unexpected project machine source: %+v", projectSource)
 	}
-	memberMachineDetail := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		"/api/v1/orgs/"+project.OrgID+"/machines/"+grantedMachineID,
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(memberToken),
-	)
+	memberMachineDetail := requestJSONWithHeaders(t, handler, http.MethodGet,
+		"/api/v1/orgs/"+project.OrgID+"/machines/"+grantedMachineID, "", "", http.StatusOK, authHeaders(memberToken))
 	if memberMachineDetail["id"] != grantedMachineID {
-		t.Fatalf(
-			"project-visible machine detail = %+v, want %s",
-			memberMachineDetail,
-			grantedMachineID,
-		)
+		t.Fatalf("project-visible machine detail = %+v, want %s", memberMachineDetail, grantedMachineID)
 	}
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodDelete,
-		"/api/v1/orgs/"+project.OrgID+"/machines/"+grantedMachineID,
-		"",
-		"",
-		http.StatusForbidden,
-		authHeaders(memberToken),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		"/api/v1/orgs/"+project.OrgID+"/projects/"+secondProjectID+"/machines",
-		"",
-		"",
-		http.StatusNotFound,
-		authHeaders(memberToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodDelete, "/api/v1/orgs/"+project.OrgID+"/machines/"+grantedMachineID,
+		"", "", http.StatusForbidden, authHeaders(memberToken))
+	requestJSONWithHeaders(t, handler, http.MethodGet,
+		"/api/v1/orgs/"+project.OrgID+"/projects/"+secondProjectID+"/machines", "", "", http.StatusNotFound,
+		authHeaders(memberToken))
 
-	adminMachines := testutil.RequireType[[]any](
-		t,
-		requestJSONWithHeaders(
-			t, handler, http.MethodGet, "/api/v1/orgs/"+project.OrgID+"/machines", "", "", http.StatusOK,
-			authHeaders(project.AdminToken),
-		)["data"],
-	)
-	if len(adminMachines) != 2 {
-		t.Fatalf("admin should see every machine, got %+v", adminMachines)
-	}
+	adminMachines := testutil.RequireType[[]any](t, requestJSONWithHeaders(t, handler, http.MethodGet,
+		"/api/v1/orgs/"+project.OrgID+"/machines", "", "", http.StatusOK, authHeaders(project.AdminToken))["data"])
+	require.Len(t, adminMachines, 2, "admin should see every machine")
 }
 
 func TestBrowserSessionRequiresCSRFForMutations(t *testing.T) {
@@ -1081,31 +666,21 @@ func TestBrowserSessionRequiresCSRFForMutations(t *testing.T) {
 
 	handler := newIntegrationServer(pool)
 	store := newIntegrationStore(pool)
-	user, err := storagetest.CreateVerifiedUser(
-		ctx, pool, storagetest.CreateVerifiedUserInput{Email: "browser@example.com", DisplayName: "Browser"},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
-	if _, err := store.Identity().CreateBrowserSession(ctx, identitystore.CreateBrowserSessionInput{
+	user, err := storagetest.CreateVerifiedUser(ctx, pool,
+		storagetest.CreateVerifiedUserInput{Email: "browser@example.com", DisplayName: "Browser"})
+	require.NoError(t, err, "create user")
+	_, err = store.Identity().CreateBrowserSession(ctx, identitystore.CreateBrowserSessionInput{
 		UserID:    user.ID,
 		Token:     "browser-session-token",
 		CSRFToken: "browser-csrf-token",
 		TTL:       time.Hour,
-	}); err != nil {
-		t.Fatalf("create browser session: %v", err)
-	}
+	})
+	require.NoError(t, err, "create browser session")
 	path := "/api/v1/orgs"
 	req := newJSONRequest(http.MethodPost, path, `{"name":"Browser Org"}`)
 	req.AddCookie(&http.Cookie{Name: httpauth.BrowserSessionCookieName, Value: "browser-session-token"})
 	rec := performRequest(handler, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf(
-			"expected missing csrf to fail, got %d body=%s",
-			rec.Code,
-			rec.Body.String(),
-		)
-	}
+	require.Equal(t, http.StatusForbidden, rec.Code, "expected missing csrf to fail body=%s", rec.Body.String())
 
 	req = newJSONRequest(http.MethodPost, path, `{"name":"Browser Org"}`)
 	req.Host = "omnara.test"
@@ -1114,32 +689,20 @@ func TestBrowserSessionRequiresCSRFForMutations(t *testing.T) {
 	req.Header.Set(httpauth.CSRFHeaderName, "browser-csrf-token")
 	req.AddCookie(&http.Cookie{Name: httpauth.BrowserSessionCookieName, Value: "browser-session-token"})
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf(
-			"expected csrf-protected browser request to pass, got %d body=%s",
-			rec.Code,
-			rec.Body.String(),
-		)
-	}
+	require.Equal(t, http.StatusCreated, rec.Code, "expected csrf-protected browser request to pass body=%s",
+		rec.Body.String())
 
 	req = newJSONRequest(http.MethodPost, path, `{"name":"Invalid Bearer Org"}`)
 	req.Host = "omnara.test"
 	req.Header.Set("Origin", "http://omnara.test")
 	unknownPAT, err := bearertoken.Generate(bearertoken.KindPersonalAccess)
-	if err != nil {
-		t.Fatalf("format unknown personal access token: %v", err)
-	}
+	require.NoError(t, err, "format unknown personal access token")
 	req.Header.Set("Authorization", "Bearer "+unknownPAT)
 	req.Header.Set(httpauth.CSRFHeaderName, "browser-csrf-token")
 	req.AddCookie(&http.Cookie{Name: httpauth.BrowserSessionCookieName, Value: "browser-session-token"})
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf(
-			"expected invalid bearer to fail before cookie auth, got %d body=%s",
-			rec.Code,
-			rec.Body.String(),
-		)
-	}
+	require.Equal(t, http.StatusUnauthorized, rec.Code, "expected invalid bearer to fail before cookie auth body=%s",
+		rec.Body.String())
 
 	checksumCorruptPAT := unknownPAT[:len(unknownPAT)-1] + "0"
 	if unknownPAT[len(unknownPAT)-1] == '0' {
@@ -1152,9 +715,8 @@ func TestBrowserSessionRequiresCSRFForMutations(t *testing.T) {
 	req.Header.Set(httpauth.CSRFHeaderName, "browser-csrf-token")
 	req.AddCookie(&http.Cookie{Name: httpauth.BrowserSessionCookieName, Value: "browser-session-token"})
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("expected checksum-corrupt bearer to fail before cookie auth, got %d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusUnauthorized, rec.Code,
+		"expected checksum-corrupt bearer to fail before cookie auth body=%s", rec.Body.String())
 
 	req = newJSONRequest(http.MethodPost, path, `{"name":"JWT Bearer Org"}`)
 	req.Host = "omnara.test"
@@ -1163,9 +725,8 @@ func TestBrowserSessionRequiresCSRFForMutations(t *testing.T) {
 	req.Header.Set(httpauth.CSRFHeaderName, "browser-csrf-token")
 	req.AddCookie(&http.Cookie{Name: httpauth.BrowserSessionCookieName, Value: "browser-session-token"})
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("expected JWT-looking bearer to fail before cookie auth, got %d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusUnauthorized, rec.Code, "expected JWT-looking bearer to fail before cookie auth body=%s",
+		rec.Body.String())
 
 	req = newJSONRequest(http.MethodPost, "/api/v1/personal-access-tokens", `{"name":"browser cli"}`)
 	req.Host = "omnara.test"
@@ -1173,41 +734,16 @@ func TestBrowserSessionRequiresCSRFForMutations(t *testing.T) {
 	req.Header.Set(httpauth.CSRFHeaderName, "browser-csrf-token")
 	req.AddCookie(&http.Cookie{Name: httpauth.BrowserSessionCookieName, Value: "browser-session-token"})
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf(
-			"expected browser user to create PAT, got %d body=%s",
-			rec.Code,
-			rec.Body.String(),
-		)
-	}
+	require.Equal(t, http.StatusCreated, rec.Code, "expected browser user to create PAT body=%s", rec.Body.String())
 	var patResponse map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &patResponse); err != nil {
-		t.Fatalf("decode PAT response: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &patResponse), "decode PAT response")
 	token, _ := patResponse["token"].(string)
-	if err := bearertoken.Validate(token, bearertoken.KindPersonalAccess); err != nil {
-		t.Fatalf("expected one-time plaintext PAT, got %+v", patResponse)
-	}
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/personal-access-tokens",
-		`{"name":"pat cannot mint pat"}`,
-		"",
-		http.StatusForbidden,
-		authHeaders(token),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/orgs",
-		`{"name":"PAT Org"}`,
-		"idem-pat-org",
-		http.StatusCreated,
-		authHeaders(token),
-	)
+	require.NoError(t, bearertoken.Validate(token, bearertoken.KindPersonalAccess),
+		"expected one-time plaintext PAT, got %+v", patResponse)
+	requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/personal-access-tokens",
+		`{"name":"pat cannot mint pat"}`, "", http.StatusForbidden, authHeaders(token))
+	requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs", `{"name":"PAT Org"}`, "idem-pat-org",
+		http.StatusCreated, authHeaders(token))
 
 	secureHandler := mustNewServer(t, store, WithPublicURL("https://omnara.test")).Handler()
 	req = newJSONRequest(http.MethodPost, path, `{"name":"HTTPS Cookie Toss Org"}`)
@@ -1216,9 +752,8 @@ func TestBrowserSessionRequiresCSRFForMutations(t *testing.T) {
 	req.Header.Set(httpauth.CSRFHeaderName, "browser-csrf-token")
 	req.AddCookie(&http.Cookie{Name: httpauth.BrowserSessionCookieName, Value: "browser-session-token"})
 	rec = performRequest(secureHandler, req)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("expected HTTPS non-host session cookie to fail auth, got %d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusUnauthorized, rec.Code, "expected HTTPS non-host session cookie to fail auth body=%s",
+		rec.Body.String())
 
 	req = newJSONRequest(http.MethodPost, path, `{"name":"Wrong Scheme Org"}`)
 	req.Host = "omnara.test"
@@ -1226,13 +761,8 @@ func TestBrowserSessionRequiresCSRFForMutations(t *testing.T) {
 	req.Header.Set(httpauth.CSRFHeaderName, "browser-csrf-token")
 	req.AddCookie(&http.Cookie{Name: httpauth.BrowserSessionHostCookieName, Value: "browser-session-token"})
 	rec = performRequest(secureHandler, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf(
-			"expected csrf same-origin scheme mismatch to fail, got %d body=%s",
-			rec.Code,
-			rec.Body.String(),
-		)
-	}
+	require.Equal(t, http.StatusForbidden, rec.Code, "expected csrf same-origin scheme mismatch to fail body=%s",
+		rec.Body.String())
 
 	req = newJSONRequest(http.MethodPost, "/api/auth/logout", `{}`)
 	req.Host = "omnara.test"
@@ -1240,13 +770,7 @@ func TestBrowserSessionRequiresCSRFForMutations(t *testing.T) {
 	req.Header.Set(httpauth.CSRFHeaderName, "browser-csrf-token")
 	req.AddCookie(&http.Cookie{Name: httpauth.BrowserSessionCookieName, Value: "browser-session-token"})
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf(
-			"expected logout to pass, got %d body=%s",
-			rec.Code,
-			rec.Body.String(),
-		)
-	}
+	require.Equal(t, http.StatusOK, rec.Code, "expected logout to pass body=%s", rec.Body.String())
 
 	req = newJSONRequest(http.MethodPost, path, `{"name":"After Logout Org"}`)
 	req.Host = "omnara.test"
@@ -1254,13 +778,8 @@ func TestBrowserSessionRequiresCSRFForMutations(t *testing.T) {
 	req.Header.Set(httpauth.CSRFHeaderName, "browser-csrf-token")
 	req.AddCookie(&http.Cookie{Name: httpauth.BrowserSessionCookieName, Value: "browser-session-token"})
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf(
-			"expected revoked browser session to fail, got %d body=%s",
-			rec.Code,
-			rec.Body.String(),
-		)
-	}
+	require.Equal(t, http.StatusUnauthorized, rec.Code, "expected revoked browser session to fail body=%s",
+		rec.Body.String())
 }
 
 func TestBearerAuthStorageErrorReturnsServiceUnavailable(t *testing.T) {
@@ -1272,18 +791,13 @@ func TestBearerAuthStorageErrorReturnsServiceUnavailable(t *testing.T) {
 	pool.Close()
 
 	token, err := bearertoken.Generate(bearertoken.KindPersonalAccess)
-	if err != nil {
-		t.Fatalf("format valid personal access token: %v", err)
-	}
+	require.NoError(t, err, "format valid personal access token")
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/invitations", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := performRequest(handler, req)
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("expected closed store bearer auth to return 503, got %d body=%s", rec.Code, rec.Body.String())
-	}
-	if !strings.Contains(rec.Body.String(), "authentication unavailable") {
-		t.Fatalf("expected authentication unavailable body, got %s", rec.Body.String())
-	}
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code, "expected closed store bearer auth to return 503 body=%s",
+		rec.Body.String())
+	require.Contains(t, rec.Body.String(), "authentication unavailable", "expected authentication unavailable body")
 }
 
 func TestBearerAuthCancellationPreservesResponseContract(t *testing.T) {
@@ -1296,21 +810,16 @@ func TestBearerAuthCancellationPreservesResponseContract(t *testing.T) {
 		t.Fatal("canceled bearer auth reached the next handler")
 	}))
 	token, err := bearertoken.Generate(bearertoken.KindPersonalAccess)
-	if err != nil {
-		t.Fatalf("format valid personal access token: %v", err)
-	}
+	require.NoError(t, err, "format valid personal access token")
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/invitations", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
 	requestCtx, cancel := context.WithCancel(req.Context())
 	cancel()
 	req = req.WithContext(requestCtx)
 	rec := performRequest(handler, req)
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("expected canceled bearer auth to return 503, got %d body=%s", rec.Code, rec.Body.String())
-	}
-	if !strings.Contains(rec.Body.String(), "authentication unavailable") {
-		t.Fatalf("expected authentication unavailable body, got %s", rec.Body.String())
-	}
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code, "expected canceled bearer auth to return 503 body=%s",
+		rec.Body.String())
+	require.Contains(t, rec.Body.String(), "authentication unavailable", "expected authentication unavailable body")
 }
 
 func TestPasswordAuthSignupVerifyLoginAndReset(t *testing.T) {
@@ -1323,12 +832,8 @@ func TestPasswordAuthSignupVerifyLoginAndReset(t *testing.T) {
 	)
 
 	emailSender := newCaptureAuthEmailSender()
-	handler := newIntegrationServer(
-		pool,
-		WithPublicURL("http://omnara.test"),
-		WithAuthRateLimiter(allowAllAuthLimiter{}),
-		WithEmailSender(emailSender),
-	)
+	handler := newIntegrationServer(pool, WithPublicURL("http://omnara.test"),
+		WithAuthRateLimiter(allowAllAuthLimiter{}), WithEmailSender(emailSender))
 	store := storage.NewStore(pool)
 	runKey := identitystore.HashBearerToken(t.Name() + time.Now().UTC().Format(time.RFC3339Nano))[:12]
 	email := "AuthUser+" + runKey + "@Example.com"
@@ -1340,15 +845,10 @@ func TestPasswordAuthSignupVerifyLoginAndReset(t *testing.T) {
 		return req
 	}
 
-	req := authReq(
-		http.MethodPost,
-		"/api/auth/signup",
-		`{"email":"`+email+`","return_to":"/device?user_code=ABCDE-F1234"}`,
-	)
+	req := authReq(http.MethodPost, "/api/auth/signup",
+		`{"email":"`+email+`","return_to":"/device?user_code=ABCDE-F1234"}`)
 	rec := performRequest(handler, req)
-	if rec.Code != http.StatusAccepted {
-		t.Fatalf("signup status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusAccepted, rec.Code, "signup status body=%s", rec.Body.String())
 	assertAuthNoSessionCookies(t, rec)
 	verification := waitAuthEmail(t, emailSender.verification)
 	if verification.to != email || verification.token == "" || verification.path != "/verify-email" ||
@@ -1356,36 +856,22 @@ func TestPasswordAuthSignupVerifyLoginAndReset(t *testing.T) {
 		t.Fatalf("unexpected verification email: %+v", verification)
 	}
 
-	req = authReq(
-		http.MethodPost,
-		"/api/auth/email/verify",
-		`{"token":"`+verification.token+`","password":"all lowercase 1!","display_name":"Auth User"}`,
-	)
+	req = authReq(http.MethodPost, "/api/auth/email/verify",
+		`{"token":"`+verification.token+`","password":"all lowercase 1!","display_name":"Auth User"}`)
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("weak signup password status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	if !strings.Contains(rec.Body.String(), "one uppercase letter") {
-		t.Fatalf("weak signup password body=%s, want password policy error", rec.Body.String())
-	}
+	require.Equal(t, http.StatusBadRequest, rec.Code, "weak signup password status body=%s", rec.Body.String())
+	require.Contains(t, rec.Body.String(), "one uppercase letter", "weak signup password body")
 
-	req = authReq(
-		http.MethodPost,
-		"/api/auth/email/verify",
-		`{"token":"`+verification.token+`","password":"`+initialPassword+`","display_name":"Auth User"}`,
-	)
+	req = authReq(http.MethodPost, "/api/auth/email/verify",
+		`{"token":"`+verification.token+`","password":"`+initialPassword+`","display_name":"Auth User"}`)
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("verify status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusOK, rec.Code, "verify status body=%s", rec.Body.String())
 	sessionToken := cookieValue(rec.Result().Cookies(), httpauth.BrowserSessionCookieName)
 	if sessionToken == "" {
 		t.Fatalf("verify did not set browser session cookies: %+v", rec.Result().Cookies())
 	}
 	principal, _, err := store.Identity().AuthenticateBrowserSession(ctx, sessionToken)
-	if err != nil {
-		t.Fatalf("authenticate verified browser session: %v", err)
-	}
+	require.NoError(t, err, "authenticate verified browser session")
 	if principal.Type != identitystore.PrincipalTypeUser || principal.ID == uuid.Nil ||
 		principal.BrowserSessionID == uuid.Nil {
 		t.Fatalf("unexpected verified session principal: %+v", principal)
@@ -1397,87 +883,53 @@ func TestPasswordAuthSignupVerifyLoginAndReset(t *testing.T) {
 	req.AddCookie(&http.Cookie{Name: httpauth.CSRFCookieName, Value: csrfToken})
 	req.Header.Set(httpauth.CSRFHeaderName, csrfToken)
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("verified session org bootstrap status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusCreated, rec.Code, "verified session org bootstrap status body=%s", rec.Body.String())
 
 	req = authReq(http.MethodPost, "/api/auth/logout", `{}`)
 	req.AddCookie(&http.Cookie{Name: httpauth.BrowserSessionCookieName, Value: sessionToken})
 	req.AddCookie(&http.Cookie{Name: httpauth.CSRFCookieName, Value: csrfToken})
 	req.Header.Set(httpauth.CSRFHeaderName, csrfToken)
 	logoutRec := performRequest(handler, req)
-	if logoutRec.Code != http.StatusOK {
-		t.Fatalf("logout status=%d body=%s", logoutRec.Code, logoutRec.Body.String())
-	}
+	require.Equal(t, http.StatusOK, logoutRec.Code, "logout status body=%s", logoutRec.Body.String())
 
 	req = authReq(http.MethodPost, "/api/auth/login", `{"email":"`+loginEmail+`","password":"wrong password value"}`)
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("wrong password status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	if !strings.Contains(rec.Body.String(), "invalid email or password") {
-		t.Fatalf("wrong password body=%s, want credential error", rec.Body.String())
-	}
-	req = authReq(
-		http.MethodPost,
-		"/api/auth/login",
-		`{"email":"`+loginEmail+`","password":"`+initialPassword+`"}`,
-	)
+	require.Equal(t, http.StatusUnauthorized, rec.Code, "wrong password status body=%s", rec.Body.String())
+	require.Contains(t, rec.Body.String(), "invalid email or password", "wrong password body")
+	req = authReq(http.MethodPost, "/api/auth/login", `{"email":"`+loginEmail+`","password":"`+initialPassword+`"}`)
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("login status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusOK, rec.Code, "login status body=%s", rec.Body.String())
 	loginSession := cookieValue(rec.Result().Cookies(), httpauth.BrowserSessionCookieName)
 	loginCSRF := cookieValue(rec.Result().Cookies(), httpauth.CSRFCookieName)
-	if method := cookieValue(rec.Result().Cookies(), "omnara_last_login_method"); method != "password" {
-		t.Fatalf("last login method=%q want password", method)
-	}
+	require.Equal(t, "password", cookieValue(rec.Result().Cookies(), "omnara_last_login_method"), "last login method")
 	req = authReq(http.MethodPost, "/api/v1/personal-access-tokens", `{"name":"login session pat"}`)
 	req.AddCookie(&http.Cookie{Name: httpauth.BrowserSessionCookieName, Value: loginSession})
 	req.AddCookie(&http.Cookie{Name: httpauth.CSRFCookieName, Value: loginCSRF})
 	req.Header.Set(httpauth.CSRFHeaderName, loginCSRF)
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("login session PAT status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusCreated, rec.Code, "login session PAT status body=%s", rec.Body.String())
 
 	req = authReq(http.MethodPost, "/api/auth/password/reset/request", `{"email":"missing-`+runKey+`@example.com"}`)
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusAccepted {
-		t.Fatalf("unknown reset status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusAccepted, rec.Code, "unknown reset status body=%s", rec.Body.String())
 	req = authReq(http.MethodPost, "/api/auth/password/reset/request", `{"email":"`+loginEmail+`"}`)
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusAccepted {
-		t.Fatalf("reset request status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusAccepted, rec.Code, "reset request status body=%s", rec.Body.String())
 	reset := waitAuthEmail(t, emailSender.reset)
 	if reset.to != email || reset.token == "" || reset.path != "/reset-password" {
 		t.Fatalf("unexpected reset email: %+v", reset)
 	}
 
-	req = authReq(
-		http.MethodPost,
-		"/api/auth/password/reset",
-		`{"token":"`+reset.token+`","password":"ALL UPPERCASE 1!"}`,
-	)
+	req = authReq(http.MethodPost, "/api/auth/password/reset",
+		`{"token":"`+reset.token+`","password":"ALL UPPERCASE 1!"}`)
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("weak reset password status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	if !strings.Contains(rec.Body.String(), "one lowercase letter") {
-		t.Fatalf("weak reset password body=%s, want password policy error", rec.Body.String())
-	}
+	require.Equal(t, http.StatusBadRequest, rec.Code, "weak reset password status body=%s", rec.Body.String())
+	require.Contains(t, rec.Body.String(), "one lowercase letter", "weak reset password body")
 
-	req = authReq(
-		http.MethodPost,
-		"/api/auth/password/reset",
-		`{"token":"`+reset.token+`","password":"`+resetPassword+`"}`,
-	)
+	req = authReq(http.MethodPost, "/api/auth/password/reset",
+		`{"token":"`+reset.token+`","password":"`+resetPassword+`"}`)
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("reset status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusOK, rec.Code, "reset status body=%s", rec.Body.String())
 	if cookieValue(rec.Result().Cookies(), httpauth.BrowserSessionCookieName) == "" {
 		t.Fatalf("reset did not set a fresh session: %+v", rec.Result().Cookies())
 	}
@@ -1488,54 +940,24 @@ func TestPasswordAuthSignupVerifyLoginAndReset(t *testing.T) {
 	req.AddCookie(&http.Cookie{Name: httpauth.CSRFCookieName, Value: resetCSRF})
 	req.Header.Set(httpauth.CSRFHeaderName, resetCSRF)
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("reset session PAT status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	if changed := waitStringEmail(t, emailSender.changed); changed != email {
-		t.Fatalf("password reset notice to=%q", changed)
-	}
-	req = authReq(
-		http.MethodPost,
-		"/api/auth/password/reset",
-		`{"token":"`+reset.token+`","password":"Third Correct Horse 3!"}`,
-	)
+	require.Equal(t, http.StatusCreated, rec.Code, "reset session PAT status body=%s", rec.Body.String())
+	require.Equal(t, email, waitStringEmail(t, emailSender.changed), "password reset notice to")
+	req = authReq(http.MethodPost, "/api/auth/password/reset",
+		`{"token":"`+reset.token+`","password":"Third Correct Horse 3!"}`)
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("reused reset token status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	if !strings.Contains(rec.Body.String(), "invalid or expired token") {
-		t.Fatalf("reused reset token body=%s, want token error", rec.Body.String())
-	}
-	req = authReq(
-		http.MethodPost,
-		"/api/auth/email/verify",
-		`{"token":"missing-verify-`+runKey+`","password":"`+initialPassword+`","display_name":"Missing"}`,
-	)
+	require.Equal(t, http.StatusUnauthorized, rec.Code, "reused reset token status body=%s", rec.Body.String())
+	require.Contains(t, rec.Body.String(), "invalid or expired token", "reused reset token body")
+	req = authReq(http.MethodPost, "/api/auth/email/verify",
+		`{"token":"missing-verify-`+runKey+`","password":"`+initialPassword+`","display_name":"Missing"}`)
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("missing verify token status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	if !strings.Contains(rec.Body.String(), "invalid or expired token") {
-		t.Fatalf("missing verify token body=%s, want token error", rec.Body.String())
-	}
-	req = authReq(
-		http.MethodPost,
-		"/api/auth/login",
-		`{"email":"`+loginEmail+`","password":"`+initialPassword+`"}`,
-	)
+	require.Equal(t, http.StatusUnauthorized, rec.Code, "missing verify token status body=%s", rec.Body.String())
+	require.Contains(t, rec.Body.String(), "invalid or expired token", "missing verify token body")
+	req = authReq(http.MethodPost, "/api/auth/login", `{"email":"`+loginEmail+`","password":"`+initialPassword+`"}`)
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("old password after reset status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	req = authReq(
-		http.MethodPost,
-		"/api/auth/login",
-		`{"email":"`+loginEmail+`","password":"`+resetPassword+`"}`,
-	)
+	require.Equal(t, http.StatusUnauthorized, rec.Code, "old password after reset status body=%s", rec.Body.String())
+	req = authReq(http.MethodPost, "/api/auth/login", `{"email":"`+loginEmail+`","password":"`+resetPassword+`"}`)
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("new password login status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusOK, rec.Code, "new password login status body=%s", rec.Body.String())
 }
 
 func TestPasswordAuthNoEnumerationResponseShapes(t *testing.T) {
@@ -1544,25 +966,16 @@ func TestPasswordAuthNoEnumerationResponseShapes(t *testing.T) {
 	pool := openIntegrationDB(t, ctx)
 
 	emailSender := newCaptureAuthEmailSender()
-	handler := newIntegrationServer(
-		pool,
-		WithPublicURL("http://omnara.test"),
-		WithAuthRateLimiter(allowAllAuthLimiter{}),
-		WithEmailSender(emailSender),
-	)
+	handler := newIntegrationServer(pool, WithPublicURL("http://omnara.test"),
+		WithAuthRateLimiter(allowAllAuthLimiter{}), WithEmailSender(emailSender))
 	now := time.Now().UTC()
 	runKey := identitystore.HashBearerToken(t.Name() + now.Format(time.RFC3339Nano))[:12]
 	email := "known-" + runKey + "@example.com"
-	user, err := storagetest.CreateVerifiedUser(
-		ctx, pool, storagetest.CreateVerifiedUserInput{Email: email, DisplayName: "Known"},
-	)
-	if err != nil {
-		t.Fatalf("create verified user: %v", err)
-	}
+	user, err := storagetest.CreateVerifiedUser(ctx, pool,
+		storagetest.CreateVerifiedUserInput{Email: email, DisplayName: "Known"})
+	require.NoError(t, err, "create verified user")
 	hash, err := authn.HashPassword("correct horse battery staple")
-	if err != nil {
-		t.Fatalf("hash password: %v", err)
-	}
+	require.NoError(t, err, "hash password")
 	if _, err := pool.Exec(
 		ctx,
 		`INSERT INTO user_credentials(user_id, password_hash, password_changed_at, created_at, updated_at) VALUES ($1, $2, $3, $3, $3)`,
@@ -1585,9 +998,7 @@ func TestPasswordAuthNoEnumerationResponseShapes(t *testing.T) {
 	var signupBody string
 	for i, body := range signupBodies {
 		rec := performRequest(handler, authReq(body))
-		if rec.Code != http.StatusAccepted {
-			t.Fatalf("signup %d status=%d body=%s", i, rec.Code, rec.Body.String())
-		}
+		require.Equal(t, http.StatusAccepted, rec.Code, "signup %d body=%s", i, rec.Body.String())
 		assertAuthNoSessionCookies(t, rec)
 		if i == 0 {
 			signupBody = rec.Body.String()
@@ -1598,10 +1009,9 @@ func TestPasswordAuthNoEnumerationResponseShapes(t *testing.T) {
 	if got := waitAuthEmail(t, emailSender.account); got.to != email || got.path != "/login" || got.returnTo != "" {
 		t.Fatalf("unexpected existing-account signup notice: %+v", got)
 	}
-	if got := waitAuthEmail(t, emailSender.verification); got.to != "new-"+runKey+"@example.com" ||
-		got.returnTo != "" {
-		t.Fatalf("unexpected new-account verification: %+v", got)
-	}
+	got := waitAuthEmail(t, emailSender.verification)
+	require.Equal(t, "new-"+runKey+"@example.com", got.to, "unexpected new-account verification: %+v", got)
+	require.Empty(t, got.returnTo, "unexpected new-account verification: %+v", got)
 	assertNoAuthEmail(t, emailSender.verification)
 	assertNoAuthEmail(t, emailSender.account)
 
@@ -1615,9 +1025,7 @@ func TestPasswordAuthNoEnumerationResponseShapes(t *testing.T) {
 		req := newAuthJSONRequest(http.MethodPost, "/api/auth/login", body)
 		req.RemoteAddr = "enum-login-" + runKey
 		rec := performRequest(handler, req)
-		if rec.Code != http.StatusUnauthorized {
-			t.Fatalf("login %d status=%d body=%s", i, rec.Code, rec.Body.String())
-		}
+		require.Equal(t, http.StatusUnauthorized, rec.Code, "login %d body=%s", i, rec.Body.String())
 		assertAuthNoSessionCookies(t, rec)
 		if i == 0 {
 			loginBody = rec.Body.String()
@@ -1636,9 +1044,7 @@ func TestPasswordAuthNoEnumerationResponseShapes(t *testing.T) {
 		req := newAuthJSONRequest(http.MethodPost, "/api/auth/password/reset/request", body)
 		req.RemoteAddr = "enum-reset-" + runKey
 		rec := performRequest(handler, req)
-		if rec.Code != http.StatusAccepted {
-			t.Fatalf("reset %d status=%d body=%s", i, rec.Code, rec.Body.String())
-		}
+		require.Equal(t, http.StatusAccepted, rec.Code, "reset %d body=%s", i, rec.Body.String())
 		assertAuthNoSessionCookies(t, rec)
 		if i == 0 {
 			resetBody = rec.Body.String()
@@ -1646,9 +1052,7 @@ func TestPasswordAuthNoEnumerationResponseShapes(t *testing.T) {
 			t.Fatalf("reset %d body=%q want %q", i, rec.Body.String(), resetBody)
 		}
 	}
-	if got := waitAuthEmail(t, emailSender.reset); got.to != email {
-		t.Fatalf("known-account reset to=%q want %q", got.to, email)
-	}
+	require.Equal(t, email, waitAuthEmail(t, emailSender.reset).to, "known-account reset to")
 	assertNoAuthEmail(t, emailSender.reset)
 }
 
@@ -1663,174 +1067,99 @@ func TestPasswordAuthChangeAndRevokeAllRequireSession(t *testing.T) {
 
 	emailSender := newCaptureAuthEmailSender()
 	redisClient := integrationredis.OpenClient(t)
-	handler := newIntegrationServer(
-		pool,
-		WithPublicURL("http://omnara.test"),
-		WithRedisBackedAuth(redisClient),
-		WithEmailSender(emailSender),
-	)
+	handler := newIntegrationServer(pool, WithPublicURL("http://omnara.test"), WithRedisBackedAuth(redisClient),
+		WithEmailSender(emailSender))
 	store := storage.NewStore(pool)
 
-	req := newAuthJSONRequest(
-		http.MethodPost,
-		"/api/auth/password/change",
-		`{"current_password":"old","new_password":"new password phrase"}`,
-	)
+	req := newAuthJSONRequest(http.MethodPost, "/api/auth/password/change",
+		`{"current_password":"old","new_password":"new password phrase"}`)
 	rec := performRequest(handler, req)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("unauthenticated password change status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusUnauthorized, rec.Code, "unauthenticated password change status body=%s",
+		rec.Body.String())
 	req = newAuthJSONRequest(http.MethodPost, "/api/auth/security/revoke-all", `{"current_password":"old"}`)
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("unauthenticated revoke-all status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusUnauthorized, rec.Code, "unauthenticated revoke-all status body=%s", rec.Body.String())
 
-	start, err := store.Identity().StartPasswordSignup(
-		ctx,
-		identitystore.PasswordSignupStartInput{Email: "change@example.com"},
-	)
-	if err != nil {
-		t.Fatalf("start signup: %v", err)
-	}
+	start, err := store.Identity().StartPasswordSignup(ctx,
+		identitystore.PasswordSignupStartInput{Email: "change@example.com"})
+	require.NoError(t, err, "start signup")
 	oldHash, err := authn.HashPassword(currentPassword)
-	if err != nil {
-		t.Fatalf("hash password: %v", err)
-	}
-	completed, err := store.Identity().CompletePasswordSignup(
-		ctx,
-		identitystore.CompletePasswordSignupInput{
-			Token:        start.Token,
-			PasswordHash: oldHash,
-			DisplayName:  "Change User",
-		},
-	)
-	if err != nil || !completed.Verified {
-		t.Fatalf("complete signup: record=%+v err=%v", completed, err)
-	}
+	require.NoError(t, err, "hash password")
+	completed, err := store.Identity().CompletePasswordSignup(ctx, identitystore.CompletePasswordSignupInput{
+		Token:        start.Token,
+		PasswordHash: oldHash,
+		DisplayName:  "Change User",
+	})
+	require.NoError(t, err, "complete signup: record=%+v", completed)
+	require.True(t, completed.Verified, "complete signup: record=%+v", completed)
 	sessionToken, csrfToken, err := sCreateBrowserSessionForTest(ctx, store, completed.User.ID)
-	if err != nil {
-		t.Fatalf("create session: %v", err)
-	}
+	require.NoError(t, err, "create session")
 
-	req = newAuthJSONRequest(
-		http.MethodPost,
-		"/api/auth/password/change",
-		`{"current_password":"`+currentPassword+`","new_password":"`+newPassword+`"}`,
-	)
+	req = newAuthJSONRequest(http.MethodPost, "/api/auth/password/change",
+		`{"current_password":"`+currentPassword+`","new_password":"`+newPassword+`"}`)
 	req.AddCookie(&http.Cookie{Name: httpauth.BrowserSessionCookieName, Value: sessionToken})
 	req.AddCookie(&http.Cookie{Name: httpauth.CSRFCookieName, Value: csrfToken})
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("password change without csrf status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	req = newAuthJSONRequest(
-		http.MethodPost,
-		"/api/auth/password/change",
-		`{"current_password":"`+currentPassword+`","new_password":"`+newPassword+`"}`,
-	)
+	require.Equal(t, http.StatusForbidden, rec.Code, "password change without csrf status body=%s", rec.Body.String())
+	req = newAuthJSONRequest(http.MethodPost, "/api/auth/password/change",
+		`{"current_password":"`+currentPassword+`","new_password":"`+newPassword+`"}`)
 	req.AddCookie(&http.Cookie{Name: httpauth.BrowserSessionCookieName, Value: sessionToken})
 	req.AddCookie(&http.Cookie{Name: httpauth.CSRFCookieName, Value: csrfToken})
 	req.Header.Set(httpauth.CSRFHeaderName, "wrong-csrf")
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("password change wrong csrf status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusForbidden, rec.Code, "password change wrong csrf status body=%s", rec.Body.String())
 
-	req = newAuthJSONRequest(
-		http.MethodPost,
-		"/api/auth/password/change",
-		`{"current_password":"`+currentPassword+`","new_password":"no uppercase 1!"}`,
-	)
+	req = newAuthJSONRequest(http.MethodPost, "/api/auth/password/change",
+		`{"current_password":"`+currentPassword+`","new_password":"no uppercase 1!"}`)
 	req.AddCookie(&http.Cookie{Name: httpauth.BrowserSessionCookieName, Value: sessionToken})
 	req.AddCookie(&http.Cookie{Name: httpauth.CSRFCookieName, Value: csrfToken})
 	req.Header.Set(httpauth.CSRFHeaderName, csrfToken)
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("weak changed password status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	if !strings.Contains(rec.Body.String(), "one uppercase letter") {
-		t.Fatalf("weak changed password body=%s, want password policy error", rec.Body.String())
-	}
+	require.Equal(t, http.StatusBadRequest, rec.Code, "weak changed password status body=%s", rec.Body.String())
+	require.Contains(t, rec.Body.String(), "one uppercase letter", "weak changed password body")
 
-	req = newAuthJSONRequest(
-		http.MethodPost,
-		"/api/auth/password/change",
-		`{"current_password":"`+currentPassword+`","new_password":"`+newPassword+`"}`,
-	)
+	req = newAuthJSONRequest(http.MethodPost, "/api/auth/password/change",
+		`{"current_password":"`+currentPassword+`","new_password":"`+newPassword+`"}`)
 	req.AddCookie(&http.Cookie{Name: httpauth.BrowserSessionCookieName, Value: sessionToken})
 	req.AddCookie(&http.Cookie{Name: httpauth.CSRFCookieName, Value: csrfToken})
 	req.Header.Set(httpauth.CSRFHeaderName, csrfToken)
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("password change status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusOK, rec.Code, "password change status body=%s", rec.Body.String())
 	waitStringEmail(t, emailSender.changed)
-	if _, _, err := store.Identity().AuthenticateBrowserSession(
-		ctx,
-		sessionToken,
-	); !errors.Is(
-		err,
-		storeerr.ErrUnauthorized,
-	) {
-		t.Fatalf("old password-change session auth error=%v, want unauthorized", err)
-	}
+	_, _, err = store.Identity().AuthenticateBrowserSession(ctx, sessionToken)
+	require.ErrorIs(t, err, storeerr.ErrUnauthorized, "old password-change session auth error")
 	freshSession := cookieValue(rec.Result().Cookies(), httpauth.BrowserSessionCookieName)
 	freshCSRF := cookieValue(rec.Result().Cookies(), httpauth.CSRFCookieName)
 	if freshSession == "" || freshCSRF == "" {
 		t.Fatalf("password change did not rotate session cookies: %+v", rec.Result().Cookies())
 	}
 
-	pat, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(
-		ctx,
-		identitystore.CreatePersonalAccessTokenInput{
-			UserID: completed.User.ID,
-			Name:   "compromise",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create pat: %v", err)
-	}
-	req = newAuthJSONRequest(
-		http.MethodPost,
-		"/api/auth/password/change",
-		`{"current_password":"`+newPassword+`","new_password":"Pat Should Not Work 3!"}`,
-	)
+	pat, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(ctx,
+		identitystore.CreatePersonalAccessTokenInput{UserID: completed.User.ID, Name: "compromise"})
+	require.NoError(t, err, "create pat")
+	req = newAuthJSONRequest(http.MethodPost, "/api/auth/password/change",
+		`{"current_password":"`+newPassword+`","new_password":"Pat Should Not Work 3!"}`)
 	req.Header.Set("Authorization", "Bearer "+pat.Token)
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("PAT password change status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	req = newAuthJSONRequest(
-		http.MethodPost,
-		"/api/auth/security/revoke-all",
-		`{"current_password":"`+newPassword+`"}`,
-	)
+	require.Equal(t, http.StatusForbidden, rec.Code, "PAT password change status body=%s", rec.Body.String())
+	req = newAuthJSONRequest(http.MethodPost, "/api/auth/security/revoke-all", `{"current_password":"`+newPassword+`"}`)
 	req.Header.Set("Authorization", "Bearer "+pat.Token)
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("PAT revoke-all status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusForbidden, rec.Code, "PAT revoke-all status body=%s", rec.Body.String())
 	orgID := httpTestID("auth-revoke-all-org")
-	if _, err := pool.Exec(
+	_, err = pool.Exec(
 		ctx,
 		`INSERT INTO orgs(id, name, idempotency_key, created_at, updated_at)
 		 VALUES ($1, 'Auth Revoke Org', 'auth-revoke-org', now(), now())`,
 		orgID,
-	); err != nil {
-		t.Fatalf("create revoke-all org: %v", err)
-	}
-	machine, err := store.Execution().CreateDaemonMachine(
-		ctx,
-		executionstore.CreateDaemonMachineInput{
-			OrgID:          orgID,
-			DisplayName:    "Auth Revoke Machine",
-			IdempotencyKey: "auth-revoke-machine",
-		},
 	)
-	if err != nil {
-		t.Fatalf("create revoke-all machine: %v", err)
-	}
+	require.NoError(t, err, "create revoke-all org")
+	machine, err := store.Execution().CreateDaemonMachine(ctx, executionstore.CreateDaemonMachineInput{
+		OrgID:          orgID,
+		DisplayName:    "Auth Revoke Machine",
+		IdempotencyKey: "auth-revoke-machine",
+	})
+	require.NoError(t, err, "create revoke-all machine")
 	daemonToken, err := store.Execution().CreateBYOMachineDaemonToken(
 		ctx,
 		executionstore.CreateBYOMachineDaemonTokenInput{
@@ -1839,76 +1168,37 @@ func TestPasswordAuthChangeAndRevokeAllRequireSession(t *testing.T) {
 			Name:      "revoke-all",
 		},
 	)
-	if err != nil {
-		t.Fatalf("create revoke-all machine token: %v", err)
-	}
-	req = newAuthJSONRequest(
-		http.MethodPost,
-		"/api/auth/security/revoke-all",
-		`{"current_password":"`+newPassword+`"}`,
-	)
+	require.NoError(t, err, "create revoke-all machine token")
+	req = newAuthJSONRequest(http.MethodPost, "/api/auth/security/revoke-all", `{"current_password":"`+newPassword+`"}`)
 	req.AddCookie(&http.Cookie{Name: httpauth.BrowserSessionCookieName, Value: freshSession})
 	req.AddCookie(&http.Cookie{Name: httpauth.CSRFCookieName, Value: freshCSRF})
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("revoke-all without csrf status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	req = newAuthJSONRequest(
-		http.MethodPost,
-		"/api/auth/security/revoke-all",
-		`{"current_password":"`+newPassword+`"}`,
-	)
+	require.Equal(t, http.StatusForbidden, rec.Code, "revoke-all without csrf status body=%s", rec.Body.String())
+	req = newAuthJSONRequest(http.MethodPost, "/api/auth/security/revoke-all", `{"current_password":"`+newPassword+`"}`)
 	req.AddCookie(&http.Cookie{Name: httpauth.BrowserSessionCookieName, Value: freshSession})
 	req.AddCookie(&http.Cookie{Name: httpauth.CSRFCookieName, Value: freshCSRF})
 	req.Header.Set(httpauth.CSRFHeaderName, "wrong-csrf")
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("revoke-all wrong csrf status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusForbidden, rec.Code, "revoke-all wrong csrf status body=%s", rec.Body.String())
 	req = newAuthJSONRequest(http.MethodPost, "/api/auth/security/revoke-all", `{}`)
 	req.AddCookie(&http.Cookie{Name: httpauth.BrowserSessionCookieName, Value: freshSession})
 	req.AddCookie(&http.Cookie{Name: httpauth.CSRFCookieName, Value: freshCSRF})
 	req.Header.Set(httpauth.CSRFHeaderName, freshCSRF)
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("password-backed revoke-all without password status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	req = newAuthJSONRequest(
-		http.MethodPost,
-		"/api/auth/security/revoke-all",
-		`{"current_password":"`+newPassword+`"}`,
-	)
+	require.Equal(t, http.StatusUnauthorized, rec.Code, "password-backed revoke-all without password status body=%s",
+		rec.Body.String())
+	req = newAuthJSONRequest(http.MethodPost, "/api/auth/security/revoke-all", `{"current_password":"`+newPassword+`"}`)
 	req.AddCookie(&http.Cookie{Name: httpauth.BrowserSessionCookieName, Value: freshSession})
 	req.AddCookie(&http.Cookie{Name: httpauth.CSRFCookieName, Value: freshCSRF})
 	req.Header.Set(httpauth.CSRFHeaderName, freshCSRF)
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("revoke-all status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	if _, err := store.Identity().AuthenticatePersonalAccessToken(
-		ctx,
-		pat.Token,
-	); !errors.Is(
-		err,
-		storeerr.ErrUnauthorized,
-	) {
-		t.Fatalf("pat after revoke-all error=%v, want unauthorized", err)
-	}
-	if _, err := store.Execution().AuthenticateMachineDaemonToken(
-		ctx,
-		daemonToken.Token,
-	); err != nil {
-		t.Fatalf("machine daemon token after revoke-all: %v", err)
-	}
-	if _, _, err := store.Identity().AuthenticateBrowserSession(
-		ctx,
-		freshSession,
-	); !errors.Is(
-		err,
-		storeerr.ErrUnauthorized,
-	) {
-		t.Fatalf("session after revoke-all error=%v, want unauthorized", err)
-	}
+	require.Equal(t, http.StatusOK, rec.Code, "revoke-all status body=%s", rec.Body.String())
+	_, err = store.Identity().AuthenticatePersonalAccessToken(ctx, pat.Token)
+	require.ErrorIs(t, err, storeerr.ErrUnauthorized, "pat after revoke-all error")
+	_, err = store.Execution().AuthenticateMachineDaemonToken(ctx, daemonToken.Token)
+	require.NoError(t, err, "machine daemon token after revoke-all")
+	_, _, err = store.Identity().AuthenticateBrowserSession(ctx, freshSession)
+	require.ErrorIs(t, err, storeerr.ErrUnauthorized, "session after revoke-all error")
 }
 
 func TestPasswordlessUserCanRevokeAllAuthTokens(t *testing.T) {
@@ -1921,45 +1211,27 @@ func TestPasswordlessUserCanRevokeAllAuthTokens(t *testing.T) {
 	user, err := storagetest.CreateVerifiedUser(ctx, pool, storagetest.CreateVerifiedUserInput{
 		Email:       "passwordless-revoke@example.com",
 		DisplayName: "Passwordless Revoke",
-	},
-	)
-	if err != nil {
-		t.Fatalf("create passwordless user: %v", err)
-	}
+	})
+	require.NoError(t, err, "create passwordless user")
 	sessionToken, csrfToken, err := sCreateBrowserSessionForTest(ctx, store, user.ID)
-	if err != nil {
-		t.Fatalf("create passwordless session: %v", err)
-	}
-	pat, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(
-		ctx,
-		identitystore.CreatePersonalAccessTokenInput{
-			UserID: user.ID,
-			Name:   "passwordless compromise",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create passwordless PAT: %v", err)
-	}
+	require.NoError(t, err, "create passwordless session")
+	pat, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(ctx,
+		identitystore.CreatePersonalAccessTokenInput{UserID: user.ID, Name: "passwordless compromise"})
+	require.NoError(t, err, "create passwordless PAT")
 	orgID := httpTestID("passwordless-revoke-org")
-	if _, err := pool.Exec(
+	_, err = pool.Exec(
 		ctx,
 		`INSERT INTO orgs(id, name, idempotency_key, created_at, updated_at)
 		 VALUES ($1, 'Passwordless Revoke Org', 'passwordless-revoke-org', now(), now())`,
 		orgID,
-	); err != nil {
-		t.Fatalf("create passwordless revoke org: %v", err)
-	}
-	machine, err := store.Execution().CreateDaemonMachine(
-		ctx,
-		executionstore.CreateDaemonMachineInput{
-			OrgID:          orgID,
-			DisplayName:    "Passwordless Revoke Machine",
-			IdempotencyKey: "passwordless-revoke-machine",
-		},
 	)
-	if err != nil {
-		t.Fatalf("create passwordless revoke machine: %v", err)
-	}
+	require.NoError(t, err, "create passwordless revoke org")
+	machine, err := store.Execution().CreateDaemonMachine(ctx, executionstore.CreateDaemonMachineInput{
+		OrgID:          orgID,
+		DisplayName:    "Passwordless Revoke Machine",
+		IdempotencyKey: "passwordless-revoke-machine",
+	})
+	require.NoError(t, err, "create passwordless revoke machine")
 	daemonToken, err := store.Execution().CreateBYOMachineDaemonToken(
 		ctx,
 		executionstore.CreateBYOMachineDaemonTokenInput{
@@ -1968,42 +1240,20 @@ func TestPasswordlessUserCanRevokeAllAuthTokens(t *testing.T) {
 			Name:      "passwordless revoke",
 		},
 	)
-	if err != nil {
-		t.Fatalf("create passwordless daemon token: %v", err)
-	}
+	require.NoError(t, err, "create passwordless daemon token")
 
 	req := newAuthJSONRequest(http.MethodPost, "/api/auth/security/revoke-all", `{}`)
 	req.AddCookie(&http.Cookie{Name: httpauth.BrowserSessionCookieName, Value: sessionToken})
 	req.AddCookie(&http.Cookie{Name: httpauth.CSRFCookieName, Value: csrfToken})
 	req.Header.Set(httpauth.CSRFHeaderName, csrfToken)
 	rec := performRequest(handler, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("passwordless revoke-all status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	if _, err := store.Identity().AuthenticatePersonalAccessToken(
-		ctx,
-		pat.Token,
-	); !errors.Is(
-		err,
-		storeerr.ErrUnauthorized,
-	) {
-		t.Fatalf("passwordless PAT after revoke-all error=%v, want unauthorized", err)
-	}
-	if _, err := store.Execution().AuthenticateMachineDaemonToken(
-		ctx,
-		daemonToken.Token,
-	); err != nil {
-		t.Fatalf("passwordless daemon token after revoke-all: %v", err)
-	}
-	if _, _, err := store.Identity().AuthenticateBrowserSession(
-		ctx,
-		sessionToken,
-	); !errors.Is(
-		err,
-		storeerr.ErrUnauthorized,
-	) {
-		t.Fatalf("passwordless session after revoke-all error=%v, want unauthorized", err)
-	}
+	require.Equal(t, http.StatusOK, rec.Code, "passwordless revoke-all status body=%s", rec.Body.String())
+	_, err = store.Identity().AuthenticatePersonalAccessToken(ctx, pat.Token)
+	require.ErrorIs(t, err, storeerr.ErrUnauthorized, "passwordless PAT after revoke-all error")
+	_, err = store.Execution().AuthenticateMachineDaemonToken(ctx, daemonToken.Token)
+	require.NoError(t, err, "passwordless daemon token after revoke-all")
+	_, _, err = store.Identity().AuthenticateBrowserSession(ctx, sessionToken)
+	require.ErrorIs(t, err, storeerr.ErrUnauthorized, "passwordless session after revoke-all error")
 }
 
 func TestPasswordAuthOriginAndLimiterGuards(t *testing.T) {
@@ -2020,68 +1270,43 @@ func TestPasswordAuthOriginAndLimiterGuards(t *testing.T) {
 	req := newAuthJSONRequest(http.MethodPost, "/api/auth/signup", `{"email":"`+email+`"}`)
 	req.RemoteAddr = clientAddr
 	rec := performRequest(noLimiter, req)
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("missing limiter status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code, "missing limiter status body=%s", rec.Body.String())
 
 	const clientLimit = 12
 	redisClient := integrationredis.OpenClient(t)
-	handler := newIntegrationServer(
-		pool,
-		WithPublicURL("http://omnara.test"),
-		WithRedisBackedAuth(redisClient),
-		WithAuthClientRateLimits(authn.ClientRateLimits{Signup: clientLimit}),
-		WithEmailSender(emailSender),
-	)
+	handler := newIntegrationServer(pool, WithPublicURL("http://omnara.test"), WithRedisBackedAuth(redisClient),
+		WithAuthClientRateLimits(authn.ClientRateLimits{Signup: clientLimit}), WithEmailSender(emailSender))
 	req = newJSONRequest(http.MethodPost, "http://omnara.test/api/auth/signup", `{"email":"`+email+`"}`)
 	req.RemoteAddr = clientAddr
 	req.Header.Set("Origin", "http://evil.example")
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("cross-origin signup status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusForbidden, rec.Code, "cross-origin signup status body=%s", rec.Body.String())
 	for i := range httpauth.SignupLimit {
 		req = newAuthJSONRequest(http.MethodPost, "/api/auth/signup", `{"email":"`+email+`"}`)
 		req.RemoteAddr = clientAddr
 		rec = performRequest(handler, req)
-		if rec.Code != http.StatusAccepted {
-			t.Fatalf("signup %d status=%d body=%s", i, rec.Code, rec.Body.String())
-		}
+		require.Equal(t, http.StatusAccepted, rec.Code, "signup %d body=%s", i, rec.Body.String())
 	}
 	req = newAuthJSONRequest(http.MethodPost, "/api/auth/signup", `{"email":"`+email+`"}`)
 	req.RemoteAddr = clientAddr
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("rate-limited signup status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusTooManyRequests, rec.Code, "rate-limited signup status body=%s", rec.Body.String())
 	req = newAuthJSONRequest(http.MethodPost, "/api/auth/signup", `{"email":"`+email+`"}`)
 	req.RemoteAddr = otherClientAddr
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("subject-wide signup limit status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusTooManyRequests, rec.Code, "subject-wide signup limit status body=%s", rec.Body.String())
 	for i := range clientLimit - httpauth.SignupLimit {
-		req = newAuthJSONRequest(
-			http.MethodPost,
-			"/api/auth/signup",
-			fmt.Sprintf(`{"email":"limited-client-%d-%s@example.com"}`, i, runKey),
-		)
+		req = newAuthJSONRequest(http.MethodPost, "/api/auth/signup",
+			fmt.Sprintf(`{"email":"limited-client-%d-%s@example.com"}`, i, runKey))
 		req.RemoteAddr = clientAddr
 		rec = performRequest(handler, req)
-		if rec.Code != http.StatusAccepted {
-			t.Fatalf("client-wide setup signup %d status=%d body=%s", i, rec.Code, rec.Body.String())
-		}
+		require.Equal(t, http.StatusAccepted, rec.Code, "client-wide setup signup %d body=%s", i, rec.Body.String())
 	}
-	req = newAuthJSONRequest(
-		http.MethodPost,
-		"/api/auth/signup",
-		`{"email":"limited-client-final-`+runKey+`@example.com"}`,
-	)
+	req = newAuthJSONRequest(http.MethodPost, "/api/auth/signup",
+		`{"email":"limited-client-final-`+runKey+`@example.com"}`)
 	req.RemoteAddr = clientAddr
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("client-wide signup limit status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusTooManyRequests, rec.Code, "client-wide signup limit status body=%s", rec.Body.String())
 }
 
 func TestPasswordAuthRateLimitsPublicCredentialSurfaces(t *testing.T) {
@@ -2091,12 +1316,8 @@ func TestPasswordAuthRateLimitsPublicCredentialSurfaces(t *testing.T) {
 
 	emailSender := newCaptureAuthEmailSender()
 	redisClient := integrationredis.OpenClient(t)
-	handler := newIntegrationServer(
-		pool,
-		WithPublicURL("http://omnara.test"),
-		WithRedisBackedAuth(redisClient),
-		WithEmailSender(emailSender),
-	)
+	handler := newIntegrationServer(pool, WithPublicURL("http://omnara.test"), WithRedisBackedAuth(redisClient),
+		WithEmailSender(emailSender))
 	runKey := identitystore.HashBearerToken(t.Name() + time.Now().UTC().Format(time.RFC3339Nano))[:12]
 
 	cases := []struct {
@@ -2142,16 +1363,12 @@ func TestPasswordAuthRateLimitsPublicCredentialSurfaces(t *testing.T) {
 				req := newAuthJSONRequest(http.MethodPost, tc.path, tc.body)
 				req.RemoteAddr = "rate-" + tc.name + "-" + runKey
 				rec := performRequest(handler, req)
-				if rec.Code != tc.wantBefore {
-					t.Fatalf("%s request %d status=%d want=%d body=%s", tc.name, i, rec.Code, tc.wantBefore, rec.Body.String())
-				}
+				require.Equal(t, tc.wantBefore, rec.Code, "%s request %d body=%s", tc.name, i, rec.Body.String())
 			}
 			req := newAuthJSONRequest(http.MethodPost, tc.path, tc.body)
 			req.RemoteAddr = "rate-" + tc.name + "-" + runKey
 			rec := performRequest(handler, req)
-			if rec.Code != http.StatusTooManyRequests {
-				t.Fatalf("%s rate limit status=%d body=%s", tc.name, rec.Code, rec.Body.String())
-			}
+			require.Equal(t, http.StatusTooManyRequests, rec.Code, "%s body=%s", tc.name, rec.Body.String())
 		})
 	}
 }
@@ -2160,21 +1377,14 @@ func TestDeviceAuthFlowApprovesBrowserSessionAndMintsPAT(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := openIntegrationDB(t, ctx)
-	handler := newIntegrationServer(
-		pool,
-		WithPublicURL("http://app.omnara.test"),
-		WithAuthRateLimiter(allowAllAuthLimiter{}),
-	)
-	metadataRec := performRequest(
-		handler,
-		httptest.NewRequest(http.MethodGet, "http://app.omnara.test/.well-known/oauth-authorization-server", nil),
-	)
+	handler := newIntegrationServer(pool, WithPublicURL("http://app.omnara.test"),
+		WithAuthRateLimiter(allowAllAuthLimiter{}))
+	metadataRec := performRequest(handler,
+		httptest.NewRequest(http.MethodGet, "http://app.omnara.test/.well-known/oauth-authorization-server", nil))
 	if metadataRec.Code != http.StatusOK ||
 		!strings.Contains(metadataRec.Header().Get("Cache-Control"), "public") {
-		t.Fatalf(
-			"authorization server metadata status=%d headers=%v body=%s", metadataRec.Code, metadataRec.Header(),
-			metadataRec.Body.String(),
-		)
+		t.Fatalf("authorization server metadata status=%d headers=%v body=%s", metadataRec.Code, metadataRec.Header(),
+			metadataRec.Body.String())
 	}
 	var metadata struct {
 		Issuer                      string   `json:"issuer"`
@@ -2183,9 +1393,7 @@ func TestDeviceAuthFlowApprovesBrowserSessionAndMintsPAT(t *testing.T) {
 		GrantTypesSupported         []string `json:"grant_types_supported"`
 		TokenAuthMethodsSupported   []string `json:"token_endpoint_auth_methods_supported"`
 	}
-	if err := json.Unmarshal(metadataRec.Body.Bytes(), &metadata); err != nil {
-		t.Fatalf("decode authorization server metadata: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(metadataRec.Body.Bytes(), &metadata), "decode authorization server metadata")
 	if metadata.Issuer != "http://app.omnara.test" ||
 		metadata.DeviceAuthorizationEndpoint != "http://app.omnara.test/api/auth/device/code" ||
 		metadata.TokenEndpoint != "http://app.omnara.test/api/auth/device/token" ||
@@ -2194,24 +1402,16 @@ func TestDeviceAuthFlowApprovesBrowserSessionAndMintsPAT(t *testing.T) {
 		t.Fatalf("authorization server metadata = %+v", metadata)
 	}
 	store := integrationStoreForHandler(t, handler)
-	user, err := storagetest.CreateVerifiedUser(
-		ctx, pool, storagetest.CreateVerifiedUserInput{Email: "device-http@example.com", DisplayName: "Device HTTP"},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
-	session, err := store.Identity().CreateBrowserSession(
-		ctx,
-		identitystore.CreateBrowserSessionInput{
-			UserID:    user.ID,
-			Token:     "device-http-session",
-			CSRFToken: "device-http-csrf",
-			TTL:       time.Hour,
-		},
-	)
-	if err != nil {
-		t.Fatalf("create browser session: %v", err)
-	}
+	user, err := storagetest.CreateVerifiedUser(ctx, pool,
+		storagetest.CreateVerifiedUserInput{Email: "device-http@example.com", DisplayName: "Device HTTP"})
+	require.NoError(t, err, "create user")
+	session, err := store.Identity().CreateBrowserSession(ctx, identitystore.CreateBrowserSessionInput{
+		UserID:    user.ID,
+		Token:     "device-http-session",
+		CSRFToken: "device-http-csrf",
+		TTL:       time.Hour,
+	})
+	require.NoError(t, err, "create browser session")
 	for _, tc := range []struct {
 		name      string
 		req       *http.Request
@@ -2219,69 +1419,47 @@ func TestDeviceAuthFlowApprovesBrowserSessionAndMintsPAT(t *testing.T) {
 	}{
 		{
 			name: "json content type",
-			req: newJSONRequest(
-				http.MethodPost,
-				"http://app.omnara.test/api/auth/device/code",
-				`{"client_id":"omnara-cli","token_name":"CLI token"}`,
-			),
+			req: newJSONRequest(http.MethodPost, "http://app.omnara.test/api/auth/device/code",
+				`{"client_id":"omnara-cli","token_name":"CLI token"}`),
 			errorCode: "invalid_request",
 		},
 		{
 			name: "repeated client id",
-			req: newOAuthFormRequest(
-				http.MethodPost,
-				"http://app.omnara.test/api/auth/device/code",
-				url.Values{"client_id": {"omnara-cli", "other"}},
-			),
+			req: newOAuthFormRequest(http.MethodPost, "http://app.omnara.test/api/auth/device/code",
+				url.Values{"client_id": {"omnara-cli", "other"}}),
 			errorCode: "invalid_request",
 		},
 		{
 			name: "invalid token name",
-			req: newOAuthFormRequest(
-				http.MethodPost,
-				"http://app.omnara.test/api/auth/device/code",
-				url.Values{"client_id": {"omnara-cli"}, "token_name": {"bad\ntoken"}},
-			),
+			req: newOAuthFormRequest(http.MethodPost, "http://app.omnara.test/api/auth/device/code",
+				url.Values{"client_id": {"omnara-cli"}, "token_name": {"bad\ntoken"}}),
 			errorCode: "invalid_request",
 		},
 		{
 			name: "unknown client",
-			req: newOAuthFormRequest(
-				http.MethodPost,
-				"http://app.omnara.test/api/auth/device/code",
-				url.Values{"client_id": {"unknown-client"}},
-			),
+			req: newOAuthFormRequest(http.MethodPost, "http://app.omnara.test/api/auth/device/code",
+				url.Values{"client_id": {"unknown-client"}}),
 			errorCode: "invalid_client",
 		},
 		{
 			name: "unsupported scope",
-			req: newOAuthFormRequest(
-				http.MethodPost,
-				"http://app.omnara.test/api/auth/device/code",
-				url.Values{"client_id": {"omnara-cli"}, "scope": {"write"}},
-			),
+			req: newOAuthFormRequest(http.MethodPost, "http://app.omnara.test/api/auth/device/code",
+				url.Values{"client_id": {"omnara-cli"}, "scope": {"write"}}),
 			errorCode: "invalid_scope",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rec := performRequest(handler, tc.req)
-			if rec.Code != http.StatusBadRequest ||
-				!strings.Contains(rec.Body.String(), `"error":"`+tc.errorCode+`"`) {
-				t.Fatalf("invalid device authorization request status=%d body=%s", rec.Code, rec.Body.String())
-			}
+			require.Equal(t, http.StatusBadRequest, rec.Code, "invalid device authorization request status")
+			require.Contains(t, rec.Body.String(), `"error":"`+tc.errorCode+`"`, "invalid device authorization request status")
 		})
 	}
 
-	req := newOAuthFormRequest(
-		http.MethodPost,
-		"http://app.omnara.test/api/auth/device/code",
-		url.Values{"client_id": {"omnara-cli"}, "token_name": {"CLI token"}},
-	)
+	req := newOAuthFormRequest(http.MethodPost, "http://app.omnara.test/api/auth/device/code",
+		url.Values{"client_id": {"omnara-cli"}, "token_name": {"CLI token"}})
 	rec := performRequest(handler, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("device code status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusOK, rec.Code, "device code status body=%s", rec.Body.String())
 	assertAuthNoSessionCookies(t, rec)
 	var started struct {
 		DeviceCode              string `json:"device_code"`
@@ -2290,63 +1468,37 @@ func TestDeviceAuthFlowApprovesBrowserSessionAndMintsPAT(t *testing.T) {
 		VerificationURIComplete string `json:"verification_uri_complete"`
 		Interval                int    `json:"interval"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &started); err != nil {
-		t.Fatalf("decode device code response: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &started), "decode device code response")
 	if started.DeviceCode == "" || started.UserCode == "" || started.VerificationURI != "http://app.omnara.test/device" ||
 		!strings.Contains(started.VerificationURIComplete, url.QueryEscape(started.UserCode)) ||
 		started.Interval <= 0 {
 		t.Fatalf("device code response = %+v", started)
 	}
 
-	pat, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(
-		ctx,
-		identitystore.CreatePersonalAccessTokenInput{
-			UserID: user.ID,
-			Name:   "device pending PAT",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create pending PAT: %v", err)
-	}
-	req = httptest.NewRequest(
-		http.MethodGet,
-		"http://app.omnara.test/api/auth/device/pending?user_code="+url.QueryEscape(started.UserCode),
-		nil,
-	)
+	pat, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(ctx,
+		identitystore.CreatePersonalAccessTokenInput{UserID: user.ID, Name: "device pending PAT"})
+	require.NoError(t, err, "create pending PAT")
+	req = httptest.NewRequest(http.MethodGet,
+		"http://app.omnara.test/api/auth/device/pending?user_code="+url.QueryEscape(started.UserCode), nil)
 	req.Header.Set("Authorization", "Bearer "+pat.Token)
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("pending with PAT status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	req = httptest.NewRequest(
-		http.MethodGet,
-		"http://app.omnara.test/api/auth/device/pending?user_code="+url.QueryEscape(started.UserCode),
-		nil,
-	)
+	require.Equal(t, http.StatusForbidden, rec.Code, "pending with PAT status body=%s", rec.Body.String())
+	req = httptest.NewRequest(http.MethodGet,
+		"http://app.omnara.test/api/auth/device/pending?user_code="+url.QueryEscape(started.UserCode), nil)
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("pending without session status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	req = httptest.NewRequest(
-		http.MethodGet,
-		"http://app.omnara.test/api/auth/device/pending?user_code="+url.QueryEscape(started.UserCode),
-		nil,
-	)
+	require.Equal(t, http.StatusUnauthorized, rec.Code, "pending without session status body=%s", rec.Body.String())
+	req = httptest.NewRequest(http.MethodGet,
+		"http://app.omnara.test/api/auth/device/pending?user_code="+url.QueryEscape(started.UserCode), nil)
 	req.AddCookie(&http.Cookie{Name: httpauth.BrowserSessionCookieName, Value: "device-http-session"})
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("pending with session status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusOK, rec.Code, "pending with session status body=%s", rec.Body.String())
 	var pendingFlow struct {
 		ClientName string    `json:"client_name"`
 		TokenName  string    `json:"token_name"`
 		CreatedAt  time.Time `json:"created_at"`
 		ExpiresAt  time.Time `json:"expires_at"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &pendingFlow); err != nil {
-		t.Fatalf("decode pending flow: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &pendingFlow), "decode pending flow")
 	if pendingFlow.ClientName != "Omnara CLI" || pendingFlow.TokenName != "CLI token" || pendingFlow.CreatedAt.IsZero() ||
 		pendingFlow.ExpiresAt.IsZero() {
 		t.Fatalf("pending flow = %+v", pendingFlow)
@@ -2354,144 +1506,93 @@ func TestDeviceAuthFlowApprovesBrowserSessionAndMintsPAT(t *testing.T) {
 	req = httptest.NewRequest(http.MethodGet, "http://app.omnara.test/api/auth/device/pending?user_code=missing", nil)
 	req.AddCookie(&http.Cookie{Name: httpauth.BrowserSessionCookieName, Value: "device-http-session"})
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid or expired device code") {
-		t.Fatalf("pending invalid code status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	req = newOAuthFormRequest(
-		http.MethodPost,
-		"http://app.omnara.test/api/auth/device/token",
-		url.Values{
-			"grant_type":  {"client_credentials"},
-			"device_code": {started.DeviceCode},
-			"client_id":   {httpauth.OmnaraCLIClientID},
-		},
-	)
+	require.Equal(t, http.StatusBadRequest, rec.Code, "pending invalid code status")
+	require.Contains(t, rec.Body.String(), "invalid or expired device code", "pending invalid code status")
+	req = newOAuthFormRequest(http.MethodPost, "http://app.omnara.test/api/auth/device/token", url.Values{
+		"grant_type":  {"client_credentials"},
+		"device_code": {started.DeviceCode},
+		"client_id":   {httpauth.OmnaraCLIClientID},
+	})
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusBadRequest ||
-		!strings.Contains(rec.Body.String(), `"error":"unsupported_grant_type"`) {
-		t.Fatalf("unsupported device grant status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusBadRequest, rec.Code, "unsupported device grant status")
+	require.Contains(t, rec.Body.String(), `"error":"unsupported_grant_type"`, "unsupported device grant status")
 
-	req = newOAuthFormRequest(
-		http.MethodPost,
-		"http://app.omnara.test/api/auth/device/token",
-		url.Values{
-			"grant_type":  {httpauth.OAuthDeviceGrantType},
-			"device_code": {started.DeviceCode},
-			"client_id":   {httpauth.OmnaraCLIClientID},
-		},
-	)
+	req = newOAuthFormRequest(http.MethodPost, "http://app.omnara.test/api/auth/device/token", url.Values{
+		"grant_type":  {httpauth.OAuthDeviceGrantType},
+		"device_code": {started.DeviceCode},
+		"client_id":   {httpauth.OmnaraCLIClientID},
+	})
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusBadRequest ||
-		!strings.Contains(rec.Body.String(), string(identitystore.DeviceAuthFlowStatusPending)) {
-		t.Fatalf("pending device token status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusBadRequest, rec.Code, "pending device token status")
+	require.Contains(t, rec.Body.String(), string(identitystore.DeviceAuthFlowStatusPending),
+		"pending device token status")
 	assertAuthNoSessionCookies(t, rec)
 
-	req = newJSONRequest(
-		http.MethodPost,
-		"http://app.omnara.test/api/auth/device/approve",
-		`{"user_code":"`+started.UserCode+`"}`,
-	)
+	req = newJSONRequest(http.MethodPost, "http://app.omnara.test/api/auth/device/approve",
+		`{"user_code":"`+started.UserCode+`"}`)
 	req.Header.Set("Origin", "http://app.omnara.test")
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("approve without session status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	req = httptest.NewRequest(
-		http.MethodPost,
-		"http://app.omnara.test/api/auth/device/approve",
-		strings.NewReader(`{"user_code":"`+started.UserCode+`"}`),
-	)
+	require.Equal(t, http.StatusUnauthorized, rec.Code, "approve without session status body=%s", rec.Body.String())
+	req = httptest.NewRequest(http.MethodPost, "http://app.omnara.test/api/auth/device/approve",
+		strings.NewReader(`{"user_code":"`+started.UserCode+`"}`))
 	req.Header.Set("Origin", "http://app.omnara.test")
 	req.AddCookie(&http.Cookie{Name: httpauth.BrowserSessionCookieName, Value: "device-http-session"})
 	req.Header.Set(httpauth.CSRFHeaderName, "device-http-csrf")
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusUnsupportedMediaType {
-		t.Fatalf("approve without json content type status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	req = httptest.NewRequest(
-		http.MethodPost,
-		"http://app.omnara.test/api/auth/device/deny",
-		strings.NewReader(`{"user_code":"`+started.UserCode+`"}`),
-	)
+	require.Equal(t, http.StatusUnsupportedMediaType, rec.Code, "approve without json content type status body=%s",
+		rec.Body.String())
+	req = httptest.NewRequest(http.MethodPost, "http://app.omnara.test/api/auth/device/deny",
+		strings.NewReader(`{"user_code":"`+started.UserCode+`"}`))
 	req.Header.Set("Origin", "http://app.omnara.test")
 	req.AddCookie(&http.Cookie{Name: httpauth.BrowserSessionCookieName, Value: "device-http-session"})
 	req.Header.Set(httpauth.CSRFHeaderName, "device-http-csrf")
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusUnsupportedMediaType {
-		t.Fatalf("deny without json content type status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	req = newJSONRequest(
-		http.MethodPost,
-		"http://app.omnara.test/api/auth/device/approve",
-		`{"user_code":"`+started.UserCode+`"}`,
-	)
+	require.Equal(t, http.StatusUnsupportedMediaType, rec.Code, "deny without json content type status body=%s",
+		rec.Body.String())
+	req = newJSONRequest(http.MethodPost, "http://app.omnara.test/api/auth/device/approve",
+		`{"user_code":"`+started.UserCode+`"}`)
 	req.Header.Set("Origin", "http://app.omnara.test")
 	req.AddCookie(&http.Cookie{Name: httpauth.BrowserSessionCookieName, Value: "device-http-session"})
 	req.Header.Set(httpauth.CSRFHeaderName, "device-http-csrf")
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("approve status=%d body=%s session=%s", rec.Code, rec.Body.String(), session.ID)
-	}
-	req = httptest.NewRequest(
-		http.MethodGet,
-		"http://app.omnara.test/api/auth/device/pending?user_code="+url.QueryEscape(started.UserCode),
-		nil,
-	)
+	require.Equal(t, http.StatusOK, rec.Code, "approve status body=%s session=%s", rec.Body.String(), session.ID)
+	req = httptest.NewRequest(http.MethodGet,
+		"http://app.omnara.test/api/auth/device/pending?user_code="+url.QueryEscape(started.UserCode), nil)
 	req.AddCookie(&http.Cookie{Name: httpauth.BrowserSessionCookieName, Value: "device-http-session"})
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid or expired device code") {
-		t.Fatalf("pending approved flow status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusBadRequest, rec.Code, "pending approved flow status")
+	require.Contains(t, rec.Body.String(), "invalid or expired device code", "pending approved flow status")
 
-	req = newOAuthFormRequest(
-		http.MethodPost,
-		"http://app.omnara.test/api/auth/device/token",
-		url.Values{
-			"grant_type":  {httpauth.OAuthDeviceGrantType},
-			"device_code": {started.DeviceCode},
-			"client_id":   {httpauth.OmnaraCLIClientID},
-		},
-	)
+	req = newOAuthFormRequest(http.MethodPost, "http://app.omnara.test/api/auth/device/token", url.Values{
+		"grant_type":  {httpauth.OAuthDeviceGrantType},
+		"device_code": {started.DeviceCode},
+		"client_id":   {httpauth.OmnaraCLIClientID},
+	})
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("approved device token status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusOK, rec.Code, "approved device token status body=%s", rec.Body.String())
 	assertAuthNoSessionCookies(t, rec)
 	var tokenResponse struct {
 		AccessToken string `json:"access_token"`
 		TokenType   string `json:"token_type"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &tokenResponse); err != nil {
-		t.Fatalf("decode token response: %v", err)
-	}
-	if err := bearertoken.Validate(tokenResponse.AccessToken, bearertoken.KindPersonalAccess); err != nil ||
-		tokenResponse.TokenType != "Bearer" {
-		t.Fatalf("token response = %+v", tokenResponse)
-	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tokenResponse), "decode token response")
+	require.NoError(t, bearertoken.Validate(tokenResponse.AccessToken, bearertoken.KindPersonalAccess),
+		"token response = %+v", tokenResponse)
+	require.Equal(t, "Bearer", tokenResponse.TokenType, "token response = %+v", tokenResponse)
 	principal, err := store.Identity().AuthenticatePersonalAccessToken(ctx, tokenResponse.AccessToken)
-	if err != nil {
-		t.Fatalf("authenticate device PAT: %v", err)
-	}
-	if principal.Type != identitystore.PrincipalTypeUser || principal.ID != user.ID ||
-		principal.PersonalAccessTokenID == uuid.Nil {
-		t.Fatalf("device PAT principal = %+v", principal)
-	}
-	req = newOAuthFormRequest(
-		http.MethodPost,
-		"http://app.omnara.test/api/auth/device/token",
-		url.Values{
-			"grant_type":  {httpauth.OAuthDeviceGrantType},
-			"device_code": {started.DeviceCode},
-			"client_id":   {httpauth.OmnaraCLIClientID},
-		},
-	)
+	require.NoError(t, err, "authenticate device PAT")
+	require.Equal(t, identitystore.PrincipalTypeUser, principal.Type, "device PAT principal = %+v", principal)
+	require.Equal(t, user.ID, principal.ID, "device PAT principal = %+v", principal)
+	require.NotEqual(t, uuid.Nil, principal.PersonalAccessTokenID, "device PAT principal = %+v", principal)
+	req = newOAuthFormRequest(http.MethodPost, "http://app.omnara.test/api/auth/device/token", url.Values{
+		"grant_type":  {httpauth.OAuthDeviceGrantType},
+		"device_code": {started.DeviceCode},
+		"client_id":   {httpauth.OmnaraCLIClientID},
+	})
 	rec = performRequest(handler, req)
-	if rec.Code != http.StatusBadRequest ||
-		!strings.Contains(rec.Body.String(), string(identitystore.DeviceAuthFlowStatusExpired)) {
-		t.Fatalf("replayed device token status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusBadRequest, rec.Code, "replayed device token status")
+	require.Contains(t, rec.Body.String(), string(identitystore.DeviceAuthFlowStatusExpired),
+		"replayed device token status")
 }
 
 func TestDeviceAuthTokenPollingAllowsAdvertisedIntervalBudget(t *testing.T) {
@@ -2502,44 +1603,32 @@ func TestDeviceAuthTokenPollingAllowsAdvertisedIntervalBudget(t *testing.T) {
 	handler := newIntegrationServer(pool, WithPublicURL("http://omnara.test"), WithRedisBackedAuth(redisClient))
 	runKey := identitystore.HashBearerToken(t.Name() + time.Now().UTC().Format(time.RFC3339Nano))[:12]
 
-	req := newOAuthFormRequest(
-		http.MethodPost,
-		"/api/auth/device/code",
-		url.Values{"client_id": {httpauth.OmnaraCLIClientID}, "token_name": {"CLI token"}},
-	)
+	req := newOAuthFormRequest(http.MethodPost, "/api/auth/device/code",
+		url.Values{"client_id": {httpauth.OmnaraCLIClientID}, "token_name": {"CLI token"}})
 	req.RemoteAddr = "device-poll-start-" + runKey
 	rec := performRequest(handler, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("device code status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusOK, rec.Code, "device code status body=%s", rec.Body.String())
 	var started struct {
 		DeviceCode string `json:"device_code"`
 		ExpiresIn  int    `json:"expires_in"`
 		Interval   int    `json:"interval"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &started); err != nil {
-		t.Fatalf("decode device code response: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &started), "decode device code response")
 	if started.DeviceCode == "" || started.ExpiresIn <= 0 || started.Interval <= 0 {
 		t.Fatalf("device code response = %+v", started)
 	}
 
 	polls := started.ExpiresIn / started.Interval
 	for i := range polls {
-		req = newOAuthFormRequest(
-			http.MethodPost,
-			"/api/auth/device/token",
-			url.Values{
-				"grant_type":  {httpauth.OAuthDeviceGrantType},
-				"device_code": {started.DeviceCode},
-				"client_id":   {httpauth.OmnaraCLIClientID},
-			},
-		)
+		req = newOAuthFormRequest(http.MethodPost, "/api/auth/device/token", url.Values{
+			"grant_type":  {httpauth.OAuthDeviceGrantType},
+			"device_code": {started.DeviceCode},
+			"client_id":   {httpauth.OmnaraCLIClientID},
+		})
 		req.RemoteAddr = "device-poll-client-" + runKey
 		rec = performRequest(handler, req)
-		if rec.Code == http.StatusTooManyRequests {
-			t.Fatalf("device token poll %d was rate-limited body=%s", i, rec.Body.String())
-		}
+		require.NotEqual(t, http.StatusTooManyRequests, rec.Code, "device token poll %d was rate-limited body=%s", i,
+			rec.Body.String())
 		if rec.Code != http.StatusBadRequest ||
 			(!strings.Contains(rec.Body.String(), `"error":"authorization_pending"`) &&
 				!strings.Contains(rec.Body.String(), `"error":"slow_down"`)) {
@@ -2559,23 +1648,16 @@ func TestDeviceAuthApprovalRateLimitsUserCodeGuesses(t *testing.T) {
 	runKey := identitystore.HashBearerToken(t.Name() + now.Format(time.RFC3339Nano))[:12]
 	guessCode := strings.ToUpper(runKey[:5] + "-" + runKey[5:10])
 	clientBucket := "device-rate-client-" + runKey
-	user, err := storagetest.CreateVerifiedUser(
-		ctx, pool, storagetest.CreateVerifiedUserInput{Email: "device-rate@example.com", DisplayName: "Device Rate"},
-	)
-	if err != nil {
-		t.Fatalf("create user: %v", err)
-	}
-	if _, err := store.Identity().CreateBrowserSession(
-		ctx,
-		identitystore.CreateBrowserSessionInput{
-			UserID:    user.ID,
-			Token:     "device-rate-session",
-			CSRFToken: "device-rate-csrf",
-			TTL:       time.Hour,
-		},
-	); err != nil {
-		t.Fatalf("create browser session: %v", err)
-	}
+	user, err := storagetest.CreateVerifiedUser(ctx, pool,
+		storagetest.CreateVerifiedUserInput{Email: "device-rate@example.com", DisplayName: "Device Rate"})
+	require.NoError(t, err, "create user")
+	_, err = store.Identity().CreateBrowserSession(ctx, identitystore.CreateBrowserSessionInput{
+		UserID:    user.ID,
+		Token:     "device-rate-session",
+		CSRFToken: "device-rate-csrf",
+		TTL:       time.Hour,
+	})
+	require.NoError(t, err, "create browser session")
 
 	for i := range httpauth.TokenConsumeLimit {
 		req := newAuthJSONRequest(http.MethodPost, "/api/auth/device/approve", `{"user_code":"`+guessCode+`"}`)
@@ -2583,18 +1665,15 @@ func TestDeviceAuthApprovalRateLimitsUserCodeGuesses(t *testing.T) {
 		req.AddCookie(&http.Cookie{Name: httpauth.BrowserSessionCookieName, Value: "device-rate-session"})
 		req.Header.Set(httpauth.CSRFHeaderName, "device-rate-csrf")
 		rec := performRequest(handler, req)
-		if rec.Code != http.StatusBadRequest {
-			t.Fatalf("device approval guess %d status=%d body=%s", i, rec.Code, rec.Body.String())
-		}
+		require.Equal(t, http.StatusBadRequest, rec.Code, "device approval guess %d body=%s", i, rec.Body.String())
 	}
 	req := newAuthJSONRequest(http.MethodPost, "/api/auth/device/approve", `{"user_code":"`+guessCode+`"}`)
 	req.RemoteAddr = clientBucket
 	req.AddCookie(&http.Cookie{Name: httpauth.BrowserSessionCookieName, Value: "device-rate-session"})
 	req.Header.Set(httpauth.CSRFHeaderName, "device-rate-csrf")
 	rec := performRequest(handler, req)
-	if rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("rate-limited device approval status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusTooManyRequests, rec.Code, "rate-limited device approval status body=%s",
+		rec.Body.String())
 }
 
 func TestAuthConnectorsRouteListsEnabledConnectorsWithoutDecryptingSecrets(t *testing.T) {
@@ -2615,41 +1694,27 @@ func TestAuthConnectorsRouteListsEnabledConnectorsWithoutDecryptingSecrets(t *te
 		ClientSecret:     "github-secret",
 		Enabled:          true,
 	})
-	if err != nil {
-		t.Fatalf("create github connector: %v", err)
-	}
-	disabled, err := store.Identity().UpsertAuthConnector(
-		ctx,
-		identitystore.CreateAuthConnectorInput{
-			Slug:         "disabled-sso",
-			Kind:         identitystore.AuthConnectorKindOIDC,
-			DisplayName:  "Disabled SSO",
-			Issuer:       "https://disabled.example.com",
-			ClientID:     "disabled-client",
-			ClientSecret: "disabled-secret",
-			Enabled:      false,
-		},
-	)
-	if err != nil {
-		t.Fatalf("create disabled connector: %v", err)
-	}
+	require.NoError(t, err, "create github connector")
+	disabled, err := store.Identity().UpsertAuthConnector(ctx, identitystore.CreateAuthConnectorInput{
+		Slug:         "disabled-sso",
+		Kind:         identitystore.AuthConnectorKindOIDC,
+		DisplayName:  "Disabled SSO",
+		Issuer:       "https://disabled.example.com",
+		ClientID:     "disabled-client",
+		ClientSecret: "disabled-secret",
+		Enabled:      false,
+	})
+	require.NoError(t, err, "create disabled connector")
 	for _, connectorID := range []uuid.UUID{github.ID, disabled.ID} {
-		if _, err := pool.Exec(
-			ctx,
-			`UPDATE auth_connectors SET encrypted_client_secret = '{}'::jsonb WHERE id = $1`,
-			connectorID,
-		); err != nil {
-			t.Fatalf("corrupt connector secret envelope: %v", err)
-		}
+		_, err := pool.Exec(ctx, `UPDATE auth_connectors SET encrypted_client_secret = '{}'::jsonb WHERE id = $1`,
+			connectorID)
+		require.NoError(t, err, "corrupt connector secret envelope")
 	}
 
 	rec := performRequest(handler, httptest.NewRequest(http.MethodGet, "http://omnara.test/api/auth/connectors", nil))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("connectors status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	if strings.Contains(rec.Body.String(), "secret") || strings.Contains(rec.Body.String(), "client_id") {
-		t.Fatalf("connector response leaked private data: %s", rec.Body.String())
-	}
+	require.Equal(t, http.StatusOK, rec.Code, "connectors status body=%s", rec.Body.String())
+	require.NotContains(t, rec.Body.String(), "secret", "connector response leaked private data")
+	require.NotContains(t, rec.Body.String(), "client_id", "connector response leaked private data")
 	var response struct {
 		Connectors []struct {
 			Slug        string `json:"slug"`
@@ -2661,21 +1726,15 @@ func TestAuthConnectorsRouteListsEnabledConnectorsWithoutDecryptingSecrets(t *te
 	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 		t.Fatalf("decode connectors response: %v body=%s", err, rec.Body.String())
 	}
-	if len(response.Connectors) != 1 {
-		t.Fatalf("connectors = %+v, want one enabled connector", response.Connectors)
-	}
+	require.Len(t, response.Connectors, 1, "connectors")
 	if response.Connectors[0].Slug != "github" || response.Connectors[0].Kind != identitystore.AuthConnectorKindGitHub ||
 		response.Connectors[0].DisplayName != "GitHub" ||
 		response.Connectors[0].LoginURL != "/api/auth/connectors/github/login" {
 		t.Fatalf("connector response = %+v", response.Connectors[0])
 	}
-	rec = performRequest(
-		handler,
-		httptest.NewRequest(http.MethodGet, "http://omnara.test/api/auth/connectors/disabled-sso/login", nil),
-	)
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("disabled connector login status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	rec = performRequest(handler,
+		httptest.NewRequest(http.MethodGet, "http://omnara.test/api/auth/connectors/disabled-sso/login", nil))
+	require.Equal(t, http.StatusNotFound, rec.Code, "disabled connector login status body=%s", rec.Body.String())
 }
 
 func TestOAuthLoginGitHubConnectorMintsBrowserSessionAndRejectsReplay(t *testing.T) {
@@ -2693,12 +1752,9 @@ func TestOAuthLoginGitHubConnectorMintsBrowserSessionAndRejectsReplay(t *testing
 				return
 			}
 			gotAuthorizationState = r.URL.Query().Get("state")
-			http.Redirect(
-				w,
-				r,
+			http.Redirect(w, r,
 				r.URL.Query().Get("redirect_uri")+"?code=oauth-code&state="+url.QueryEscape(gotAuthorizationState),
-				http.StatusFound,
-			)
+				http.StatusFound)
 		case "/token":
 			if err := r.ParseForm(); err != nil {
 				t.Errorf("parse token form: %v", err)
@@ -2727,12 +1783,8 @@ func TestOAuthLoginGitHubConnectorMintsBrowserSessionAndRejectsReplay(t *testing
 	}))
 	defer provider.Close()
 
-	handler := newIntegrationServer(
-		pool,
-		WithPublicURL("http://omnara.test"),
-		WithAuthHTTPClient(provider.Client()),
-		withRedisOAuthStateAndAllowAllLimiter(t),
-	)
+	handler := newIntegrationServer(pool, WithPublicURL("http://omnara.test"), WithAuthHTTPClient(provider.Client()),
+		withRedisOAuthStateAndAllowAllLimiter(t))
 	store := integrationStoreForHandler(t, handler)
 	connector, err := store.Identity().UpsertAuthConnector(ctx, identitystore.CreateAuthConnectorInput{
 		Slug:             "github-test",
@@ -2746,74 +1798,40 @@ func TestOAuthLoginGitHubConnectorMintsBrowserSessionAndRejectsReplay(t *testing
 		ClientSecret:     "client-secret",
 		Enabled:          true,
 	})
-	if err != nil {
-		t.Fatalf("create auth connector: %v", err)
-	}
+	require.NoError(t, err, "create auth connector")
 
-	cancelReq := httptest.NewRequest(
-		http.MethodGet,
-		"http://omnara.test/api/auth/connectors/github-test/login?return_to=/device%3Fuser_code%3DABCD",
-		nil,
-	)
+	cancelReq := httptest.NewRequest(http.MethodGet,
+		"http://omnara.test/api/auth/connectors/github-test/login?return_to=/device%3Fuser_code%3DABCD", nil)
 	cancelRec := performRequest(handler, cancelReq)
-	if cancelRec.Code != http.StatusFound {
-		t.Fatalf("cancel login redirect status=%d body=%s", cancelRec.Code, cancelRec.Body.String())
-	}
+	require.Equal(t, http.StatusFound, cancelRec.Code, "cancel login redirect status body=%s", cancelRec.Body.String())
 	authorizationURL, err := url.Parse(cancelRec.Header().Get("Location"))
-	if err != nil {
-		t.Fatalf("parse cancel authorization URL: %v", err)
-	}
-	if got := authorizationURL.Query().Get("prompt"); got != "select_account" {
-		t.Fatalf("authorization prompt = %q, want select_account", got)
-	}
+	require.NoError(t, err, "parse cancel authorization URL")
+	require.Equal(t, "select_account", authorizationURL.Query().Get("prompt"), "authorization prompt")
 	cancelState := authorizationURL.Query().Get("state")
-	if cancelState == "" {
-		t.Fatal("cancel authorization URL missing state")
-	}
+	require.NotEmpty(t, cancelState, "cancel authorization URL missing state")
 	cancelFlowCookies := cancelRec.Result().Cookies()
-	invalidCancelReq := httptest.NewRequest(
-		http.MethodGet,
-		"http://omnara.test/api/auth/connectors/github-test/callback?error=access_denied&state=bogus",
-		nil,
-	)
+	invalidCancelReq := httptest.NewRequest(http.MethodGet,
+		"http://omnara.test/api/auth/connectors/github-test/callback?error=access_denied&state=bogus", nil)
 	for _, cookie := range cancelFlowCookies {
 		invalidCancelReq.AddCookie(cookie)
 	}
 	invalidCancelRec := performRequest(handler, invalidCancelReq)
-	if invalidCancelRec.Code != http.StatusFound ||
-		invalidCancelRec.Header().Get("Location") != "/login?auth_connector=github-test&auth_error=invalid_state" {
-		t.Fatalf(
-			"invalid cancel callback status=%d location=%q body=%s",
-			invalidCancelRec.Code,
-			invalidCancelRec.Header().Get("Location"),
-			invalidCancelRec.Body.String(),
-		)
-	}
-	if setCookies := invalidCancelRec.Header().Values("Set-Cookie"); len(setCookies) != 0 {
-		t.Fatalf("invalid cancel callback set cookies: %v", setCookies)
-	}
+	require.Equal(t, http.StatusFound, invalidCancelRec.Code, "invalid cancel callback status body=%s",
+		invalidCancelRec.Body.String())
+	require.Equal(t, "/login?auth_connector=github-test&auth_error=invalid_state",
+		invalidCancelRec.Header().Get("Location"), "invalid cancel callback status body=%s", invalidCancelRec.Body.String())
+	require.Len(t, invalidCancelRec.Header().Values("Set-Cookie"), 0, "invalid cancel callback set cookies")
 
 	cancelCallbackURL := "http://omnara.test/api/auth/connectors/github-test/callback?error=access_denied&state=" +
 		url.QueryEscape(cancelState)
-	cancelCallbackReq := httptest.NewRequest(
-		http.MethodGet,
-		cancelCallbackURL,
-		nil,
-	)
+	cancelCallbackReq := httptest.NewRequest(http.MethodGet, cancelCallbackURL, nil)
 	for _, cookie := range cancelFlowCookies {
 		cancelCallbackReq.AddCookie(cookie)
 	}
 	cancelRec = performRequest(handler, cancelCallbackReq)
-	if cancelRec.Code != http.StatusFound ||
-		cancelRec.Header().Get("Location") !=
-			"/login?auth_connector=github-test&auth_error=access_denied&return_to=%2Fdevice%3Fuser_code%3DABCD" {
-		t.Fatalf(
-			"cancel callback status=%d location=%q body=%s",
-			cancelRec.Code,
-			cancelRec.Header().Get("Location"),
-			cancelRec.Body.String(),
-		)
-	}
+	require.Equal(t, http.StatusFound, cancelRec.Code, "cancel callback status body=%s", cancelRec.Body.String())
+	require.Equal(t, "/login?auth_connector=github-test&auth_error=access_denied&return_to=%2Fdevice%3Fuser_code%3DABCD",
+		cancelRec.Header().Get("Location"), "cancel callback status body=%s", cancelRec.Body.String())
 	clearedFlowCookies := map[string]bool{}
 	for _, cookie := range cancelRec.Result().Cookies() {
 		if cookie.MaxAge < 0 {
@@ -2828,94 +1846,55 @@ func TestOAuthLoginGitHubConnectorMintsBrowserSessionAndRejectsReplay(t *testing
 		cancelReplayReq.AddCookie(cookie)
 	}
 	cancelReplayRec := performRequest(handler, cancelReplayReq)
-	if cancelReplayRec.Code != http.StatusFound ||
-		cancelReplayRec.Header().Get("Location") != "/login?auth_connector=github-test&auth_error=invalid_state" {
-		t.Fatalf(
-			"cancel replay status=%d location=%q body=%s",
-			cancelReplayRec.Code,
-			cancelReplayRec.Header().Get("Location"),
-			cancelReplayRec.Body.String(),
-		)
-	}
+	require.Equal(t, http.StatusFound, cancelReplayRec.Code, "cancel replay status body=%s", cancelReplayRec.Body.String())
+	require.Equal(t, "/login?auth_connector=github-test&auth_error=invalid_state",
+		cancelReplayRec.Header().Get("Location"), "cancel replay status body=%s", cancelReplayRec.Body.String())
 
-	req := httptest.NewRequest(
-		http.MethodGet,
-		"http://omnara.test/api/auth/connectors/github-test/login?return_to=/after",
-		nil,
-	)
+	req := httptest.NewRequest(http.MethodGet,
+		"http://omnara.test/api/auth/connectors/github-test/login?return_to=/after", nil)
 	rec := performRequest(handler, req)
-	if rec.Code != http.StatusFound {
-		t.Fatalf("login redirect status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusFound, rec.Code, "login redirect status body=%s", rec.Body.String())
 	location := rec.Header().Get("Location")
-	if !strings.HasPrefix(location, provider.URL+"/api/authorize?") {
-		t.Fatalf("login redirect location = %q", location)
-	}
+	require.True(t, strings.HasPrefix(location, provider.URL+"/api/authorize?"), "login redirect location = %q", location)
 	flowCookies := rec.Result().Cookies()
-	if len(flowCookies) == 0 {
-		t.Fatal("login redirect did not set oauth flow cookie")
-	}
+	require.NotEqual(t, 0, len(flowCookies), "login redirect did not set oauth flow cookie")
 	providerRec := httptest.NewRecorder()
 	provider.Config.Handler.ServeHTTP(providerRec, httptest.NewRequest(http.MethodGet, location, nil))
 	callback := providerRec.Header().Get("Location")
-	if callback == "" {
-		t.Fatalf("provider callback location missing")
-	}
+	require.NotEmpty(t, callback, "provider callback location missing")
 	missingCookie := performRequest(handler, httptest.NewRequest(http.MethodGet, callback, nil))
-	if missingCookie.Code != http.StatusFound ||
-		!strings.Contains(missingCookie.Header().Get("Location"), "auth_error=invalid_state") {
-		t.Fatalf(
-			"callback without flow cookie status=%d location=%q body=%s",
-			missingCookie.Code,
-			missingCookie.Header().Get("Location"),
-			missingCookie.Body.String(),
-		)
-	}
+	require.Equal(t, http.StatusFound, missingCookie.Code, "callback without flow cookie status body=%s",
+		missingCookie.Body.String())
+	require.Contains(t, missingCookie.Header().Get("Location"), "auth_error=invalid_state",
+		"callback without flow cookie status body=%s", missingCookie.Body.String())
 	callbackReq := httptest.NewRequest(http.MethodGet, callback, nil)
 	for _, cookie := range flowCookies {
 		callbackReq.AddCookie(cookie)
 	}
 	rec = performRequest(handler, callbackReq)
-	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/after" {
-		t.Fatalf("callback status=%d location=%q body=%s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
-	}
-	if gotCodeVerifier == "" {
-		t.Fatal("token exchange did not send code verifier")
-	}
+	require.Equal(t, http.StatusFound, rec.Code, "callback status body=%s", rec.Body.String())
+	require.Equal(t, "/after", rec.Header().Get("Location"), "callback status body=%s", rec.Body.String())
+	require.NotEmpty(t, gotCodeVerifier, "token exchange did not send code verifier")
 	sessionToken := cookieValue(rec.Result().Cookies(), httpauth.BrowserSessionCookieName)
 	if sessionToken == "" {
 		t.Fatalf("oauth callback did not set browser session cookies: %+v", rec.Result().Cookies())
 	}
-	if method := cookieValue(rec.Result().Cookies(), "omnara_last_login_method"); method != "connector:github-test" {
-		t.Fatalf("last login method=%q want connector:github-test", method)
-	}
+	require.Equal(t, "connector:github-test", cookieValue(rec.Result().Cookies(), "omnara_last_login_method"),
+		"last login method")
 	principal, _, err := store.Identity().AuthenticateBrowserSession(ctx, sessionToken)
-	if err != nil {
-		t.Fatalf("authenticate oauth browser session: %v", err)
-	}
-	if principal.Type != identitystore.PrincipalTypeUser || principal.BrowserSessionID == uuid.Nil {
-		t.Fatalf("oauth principal = %+v", principal)
-	}
+	require.NoError(t, err, "authenticate oauth browser session")
+	require.Equal(t, identitystore.PrincipalTypeUser, principal.Type, "oauth principal = %+v", principal)
+	require.NotEqual(t, uuid.Nil, principal.BrowserSessionID, "oauth principal = %+v", principal)
 	var linkedCount int
-	if err := pool.QueryRow(
-		ctx, `SELECT count(*) FROM user_auth_identities WHERE auth_connector_id = $1 AND subject = $2`, connector.ID,
-		strconv.FormatInt(12345, 10),
-	).
-		Scan(&linkedCount); err != nil {
-		t.Fatalf("count linked identity: %v", err)
-	}
-	if linkedCount != 1 {
-		t.Fatalf("linked identity count = %d, want 1", linkedCount)
-	}
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT count(*) FROM user_auth_identities WHERE auth_connector_id = $1 AND subject = $2`, connector.ID,
+		strconv.FormatInt(12345, 10)).
+		Scan(&linkedCount), "count linked identity")
+	require.Equal(t, 1, linkedCount, "linked identity count")
 	replay := performRequest(handler, httptest.NewRequest(http.MethodGet, callback, nil))
-	if replay.Code != http.StatusFound || !strings.Contains(replay.Header().Get("Location"), "auth_error=invalid_state") {
-		t.Fatalf(
-			"replay callback status=%d location=%q body=%s",
-			replay.Code,
-			replay.Header().Get("Location"),
-			replay.Body.String(),
-		)
-	}
+	require.Equal(t, http.StatusFound, replay.Code, "replay callback status body=%s", replay.Body.String())
+	require.Contains(t, replay.Header().Get("Location"), "auth_error=invalid_state", "replay callback status body=%s",
+		replay.Body.String())
 }
 
 func TestOAuthLoginGitHubRequiresPrimaryVerifiedEmail(t *testing.T) {
@@ -2925,41 +1904,27 @@ func TestOAuthLoginGitHubRequiresPrimaryVerifiedEmail(t *testing.T) {
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/authorize":
-			http.Redirect(
-				w,
-				r,
+			http.Redirect(w, r,
 				r.URL.Query().Get("redirect_uri")+"?code=oauth-code&state="+url.QueryEscape(r.URL.Query().Get("state")),
-				http.StatusFound,
-			)
+				http.StatusFound)
 		case "/token":
 			writeJSON(w, http.StatusOK, map[string]any{"access_token": "provider-access-token", "token_type": "bearer"})
 		case "/user":
-			writeJSON(
-				w,
-				http.StatusOK,
-				map[string]any{"id": 12345, "login": "octo", "name": "Octo User", "email": "public@example.com"},
-			)
+			writeJSON(w, http.StatusOK,
+				map[string]any{"id": 12345, "login": "octo", "name": "Octo User", "email": "public@example.com"})
 		case "/user/emails":
-			writeJSON(
-				w,
-				http.StatusOK,
-				[]map[string]any{
-					{"email": "secondary@example.com", "primary": false, "verified": true},
-					{"email": "primary@example.com", "primary": true, "verified": false},
-				},
-			)
+			writeJSON(w, http.StatusOK, []map[string]any{
+				{"email": "secondary@example.com", "primary": false, "verified": true},
+				{"email": "primary@example.com", "primary": true, "verified": false},
+			})
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	defer provider.Close()
 
-	handler := newIntegrationServer(
-		pool,
-		WithPublicURL("http://omnara.test"),
-		WithAuthHTTPClient(provider.Client()),
-		withRedisOAuthStateAndAllowAllLimiter(t),
-	)
+	handler := newIntegrationServer(pool, WithPublicURL("http://omnara.test"), WithAuthHTTPClient(provider.Client()),
+		withRedisOAuthStateAndAllowAllLimiter(t))
 	store := integrationStoreForHandler(t, handler)
 	connector, err := store.Identity().UpsertAuthConnector(ctx, identitystore.CreateAuthConnectorInput{
 		Slug:             "github-primary-required",
@@ -2973,21 +1938,11 @@ func TestOAuthLoginGitHubRequiresPrimaryVerifiedEmail(t *testing.T) {
 		ClientSecret:     "client-secret",
 		Enabled:          true,
 	})
-	if err != nil {
-		t.Fatalf("create auth connector: %v", err)
-	}
+	require.NoError(t, err, "create auth connector")
 
-	rec := performRequest(
-		handler,
-		httptest.NewRequest(
-			http.MethodGet,
-			"http://omnara.test/api/auth/connectors/github-primary-required/login?return_to=/after",
-			nil,
-		),
-	)
-	if rec.Code != http.StatusFound {
-		t.Fatalf("login redirect status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	rec := performRequest(handler, httptest.NewRequest(http.MethodGet,
+		"http://omnara.test/api/auth/connectors/github-primary-required/login?return_to=/after", nil))
+	require.Equal(t, http.StatusFound, rec.Code, "login redirect status body=%s", rec.Body.String())
 	flowCookies := rec.Result().Cookies()
 	providerRec := httptest.NewRecorder()
 	provider.Config.Handler.ServeHTTP(providerRec, httptest.NewRequest(http.MethodGet, rec.Header().Get("Location"), nil))
@@ -2996,22 +1951,17 @@ func TestOAuthLoginGitHubRequiresPrimaryVerifiedEmail(t *testing.T) {
 		callbackReq.AddCookie(cookie)
 	}
 	rec = performRequest(handler, callbackReq)
-	if rec.Code != http.StatusFound ||
-		rec.Header().Get("Location") !=
-			"/login?auth_connector=github-primary-required&auth_error=email_not_verified&return_to=%2Fafter" {
-		t.Fatalf("callback status=%d location=%q body=%s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
-	}
-	if sessionToken := cookieValue(rec.Result().Cookies(), httpauth.BrowserSessionCookieName); sessionToken != "" {
-		t.Fatalf("github login without primary verified email created session token %q", sessionToken)
-	}
+	require.Equal(t, http.StatusFound, rec.Code, "callback status body=%s", rec.Body.String())
+	require.Equal(t, "/login?auth_connector=github-primary-required&auth_error=email_not_verified&return_to=%2Fafter",
+		rec.Header().Get("Location"), "callback status body=%s", rec.Body.String())
+	require.Equal(t, "", cookieValue(rec.Result().Cookies(), httpauth.BrowserSessionCookieName),
+		"github login without primary verified email created session token")
 	var linkedCount int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM user_auth_identities WHERE auth_connector_id = $1`, connector.ID).
 		Scan(&linkedCount); err != nil {
 		t.Fatalf("count linked identities: %v", err)
 	}
-	if linkedCount != 0 {
-		t.Fatalf("linked identity count = %d, want 0", linkedCount)
-	}
+	require.Equal(t, 0, linkedCount, "linked identity count")
 }
 
 func TestOAuthLoginRateLimitsStateCreation(t *testing.T) {
@@ -3020,17 +1970,13 @@ func TestOAuthLoginRateLimitsStateCreation(t *testing.T) {
 	pool := openIntegrationDB(t, ctx)
 	redisClient := integrationredis.OpenClient(t)
 	const clientLimit = 3
-	handler := newIntegrationServer(
-		pool,
-		WithPublicURL("http://omnara.test"),
-		WithRedisBackedAuth(redisClient),
-		WithAuthClientRateLimits(authn.ClientRateLimits{OAuthLoginConnector: clientLimit}),
-	)
+	handler := newIntegrationServer(pool, WithPublicURL("http://omnara.test"), WithRedisBackedAuth(redisClient),
+		WithAuthClientRateLimits(authn.ClientRateLimits{OAuthLoginConnector: clientLimit}))
 	store := integrationStoreForHandler(t, handler)
 	runKey := identitystore.HashBearerToken(t.Name() + time.Now().UTC().Format(time.RFC3339Nano))[:12]
 	clientBucket := "oauth-rate-client-" + runKey
 	otherClientBucket := "oauth-rate-other-client-" + runKey
-	if _, err := store.Identity().UpsertAuthConnector(ctx, identitystore.CreateAuthConnectorInput{
+	_, err := store.Identity().UpsertAuthConnector(ctx, identitystore.CreateAuthConnectorInput{
 		Slug:             "github-rate",
 		Kind:             identitystore.AuthConnectorKindGitHub,
 		DisplayName:      "GitHub Rate",
@@ -3041,29 +1987,23 @@ func TestOAuthLoginRateLimitsStateCreation(t *testing.T) {
 		ClientID:         "client-id",
 		ClientSecret:     "client-secret",
 		Enabled:          true,
-	}); err != nil {
-		t.Fatalf("create auth connector: %v", err)
-	}
+	})
+	require.NoError(t, err, "create auth connector")
 	for i := range clientLimit {
 		req := httptest.NewRequest(http.MethodGet, "http://omnara.test/api/auth/connectors/github-rate/login", nil)
 		req.RemoteAddr = clientBucket
 		rec := performRequest(handler, req)
-		if rec.Code != http.StatusFound {
-			t.Fatalf("oauth login %d status=%d body=%s", i, rec.Code, rec.Body.String())
-		}
+		require.Equal(t, http.StatusFound, rec.Code, "oauth login %d body=%s", i, rec.Body.String())
 	}
 	otherClientReq := httptest.NewRequest(http.MethodGet, "http://omnara.test/api/auth/connectors/github-rate/login", nil)
 	otherClientReq.RemoteAddr = otherClientBucket
 	otherClientRec := performRequest(handler, otherClientReq)
-	if otherClientRec.Code != http.StatusFound {
-		t.Fatalf("other client oauth login status=%d body=%s", otherClientRec.Code, otherClientRec.Body.String())
-	}
+	require.Equal(t, http.StatusFound, otherClientRec.Code, "other client oauth login status body=%s",
+		otherClientRec.Body.String())
 	req := httptest.NewRequest(http.MethodGet, "http://omnara.test/api/auth/connectors/github-rate/login", nil)
 	req.RemoteAddr = clientBucket
 	rec := performRequest(handler, req)
-	if rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("rate-limited oauth login status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusTooManyRequests, rec.Code, "rate-limited oauth login status body=%s", rec.Body.String())
 }
 
 func TestSSOOIDCConnectorValidatesIDTokenAndNonce(t *testing.T) {
@@ -3071,9 +2011,7 @@ func TestSSOOIDCConnectorValidatesIDTokenAndNonce(t *testing.T) {
 	ctx := context.Background()
 	pool := openIntegrationDB(t, ctx)
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate oidc key: %v", err)
-	}
+	require.NoError(t, err, "generate oidc key")
 	var issuer string
 	var gotNonce string
 	var gotCodeVerifier string
@@ -3082,14 +2020,7 @@ func TestSSOOIDCConnectorValidatesIDTokenAndNonce(t *testing.T) {
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":
 			discoveryCalls.Add(1)
-			writeJSON(w, http.StatusOK, map[string]any{
-				"issuer":                                issuer,
-				"authorization_endpoint":                issuer + "/api/authorize",
-				"token_endpoint":                        issuer + "/token",
-				"userinfo_endpoint":                     issuer + "/userinfo",
-				"jwks_uri":                              issuer + "/jwks",
-				"id_token_signing_alg_values_supported": []string{"RS256"},
-			})
+			writeOIDCTestDiscovery(w, issuer)
 		case "/api/authorize":
 			if r.URL.Query().Get("code_challenge") == "" || r.URL.Query().Get("code_challenge_method") != "S256" {
 				t.Errorf("authorize query missing PKCE: %s", r.URL.RawQuery)
@@ -3123,35 +2054,22 @@ func TestSSOOIDCConnectorValidatesIDTokenAndNonce(t *testing.T) {
 				http.Error(w, "test token signing failed", http.StatusInternalServerError)
 				return
 			}
-			writeJSON(
-				w,
-				http.StatusOK,
-				map[string]any{"access_token": "oidc-access-token", "token_type": "bearer", "id_token": idToken},
-			)
+			writeJSON(w, http.StatusOK,
+				map[string]any{"access_token": "oidc-access-token", "token_type": "bearer", "id_token": idToken})
 		case "/userinfo":
 			if r.Header.Get("Authorization") != "Bearer oidc-access-token" {
 				t.Errorf("userinfo authorization header = %q", r.Header.Get("Authorization"))
 				http.Error(w, "test handler failed", http.StatusInternalServerError)
 				return
 			}
-			writeJSON(
-				w,
-				http.StatusOK,
-				map[string]any{
-					"sub":            "oidc-subject",
-					"email":          "oidc-user@example.com",
-					"email_verified": true,
-					"name":           "OIDC User",
-				},
-			)
+			writeJSON(w, http.StatusOK, map[string]any{
+				"sub":            "oidc-subject",
+				"email":          "oidc-user@example.com",
+				"email_verified": true,
+				"name":           "OIDC User",
+			})
 		case "/jwks":
-			writeJSON(
-				w,
-				http.StatusOK,
-				jose.JSONWebKeySet{
-					Keys: []jose.JSONWebKey{{Key: &key.PublicKey, KeyID: "test-key", Algorithm: string(jose.RS256), Use: "sig"}},
-				},
-			)
+			writeOIDCTestKeys(w, key)
 		default:
 			http.NotFound(w, r)
 		}
@@ -3159,12 +2077,8 @@ func TestSSOOIDCConnectorValidatesIDTokenAndNonce(t *testing.T) {
 	defer provider.Close()
 	issuer = provider.URL
 
-	handler := newIntegrationServer(
-		pool,
-		WithPublicURL("http://omnara.test"),
-		WithAuthHTTPClient(provider.Client()),
-		withRedisOAuthStateAndAllowAllLimiter(t),
-	)
+	handler := newIntegrationServer(pool, WithPublicURL("http://omnara.test"), WithAuthHTTPClient(provider.Client()),
+		withRedisOAuthStateAndAllowAllLimiter(t))
 	store := integrationStoreForHandler(t, handler)
 	connector, err := store.Identity().UpsertAuthConnector(ctx, identitystore.CreateAuthConnectorInput{
 		Slug:             "corp-sso",
@@ -3176,9 +2090,7 @@ func TestSSOOIDCConnectorValidatesIDTokenAndNonce(t *testing.T) {
 		EmailTrustPolicy: identitystore.AuthConnectorEmailTrustPolicyVerifiedEmail,
 		Enabled:          true,
 	})
-	if err != nil {
-		t.Fatalf("create auth connector: %v", err)
-	}
+	require.NoError(t, err, "create auth connector")
 
 	rec := performRequest(
 		handler,
@@ -3188,62 +2100,41 @@ func TestSSOOIDCConnectorValidatesIDTokenAndNonce(t *testing.T) {
 		t.Fatalf("sso login status=%d location=%q body=%s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
 	}
 	flowCookies := rec.Result().Cookies()
-	if len(flowCookies) == 0 {
-		t.Fatal("sso login did not set oauth flow cookie")
-	}
+	require.NotEqual(t, 0, len(flowCookies), "sso login did not set oauth flow cookie")
 	providerRec := httptest.NewRecorder()
 	provider.Config.Handler.ServeHTTP(providerRec, httptest.NewRequest(http.MethodGet, rec.Header().Get("Location"), nil))
 	callback := providerRec.Header().Get("Location")
-	if callback == "" {
-		t.Fatal("provider did not redirect to callback")
-	}
+	require.NotEmpty(t, callback, "provider did not redirect to callback")
 	callbackReq := httptest.NewRequest(http.MethodGet, callback, nil)
 	for _, cookie := range flowCookies {
 		callbackReq.AddCookie(cookie)
 	}
 	rec = performRequest(handler, callbackReq)
-	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/sso-done" {
-		t.Fatalf("sso callback status=%d location=%q body=%s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
-	}
-	if gotCodeVerifier == "" {
-		t.Fatal("oidc token exchange did not send code verifier")
-	}
-	if got := discoveryCalls.Load(); got != 2 {
-		t.Fatalf("oidc discovery calls = %d, want 2", got)
-	}
+	require.Equal(t, http.StatusFound, rec.Code, "sso callback status body=%s", rec.Body.String())
+	require.Equal(t, "/sso-done", rec.Header().Get("Location"), "sso callback status body=%s", rec.Body.String())
+	require.NotEmpty(t, gotCodeVerifier, "oidc token exchange did not send code verifier")
+	require.Equal(t, int32(2), discoveryCalls.Load(), "oidc discovery calls")
 	sessionToken := cookieValue(rec.Result().Cookies(), httpauth.BrowserSessionCookieName)
 	if sessionToken == "" {
 		t.Fatalf("oidc callback did not set session cookies: %+v", rec.Result().Cookies())
 	}
 	principal, _, err := store.Identity().AuthenticateBrowserSession(ctx, sessionToken)
-	if err != nil {
-		t.Fatalf("authenticate oidc browser session: %v", err)
-	}
-	if principal.Type != identitystore.PrincipalTypeUser || principal.BrowserSessionID == uuid.Nil {
-		t.Fatalf("oidc principal = %+v", principal)
-	}
+	require.NoError(t, err, "authenticate oidc browser session")
+	require.Equal(t, identitystore.PrincipalTypeUser, principal.Type, "oidc principal = %+v", principal)
+	require.NotEqual(t, uuid.Nil, principal.BrowserSessionID, "oidc principal = %+v", principal)
 	var linkedCount int
-	if err := pool.QueryRow(
-		ctx, `SELECT count(*) FROM user_auth_identities WHERE auth_connector_id = $1 AND subject = 'oidc-subject'`,
-		connector.ID,
-	).
-		Scan(&linkedCount); err != nil {
-		t.Fatalf("count oidc linked identity: %v", err)
-	}
-	if linkedCount != 1 {
-		t.Fatalf("linked oidc identity count = %d, want 1", linkedCount)
-	}
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT count(*) FROM user_auth_identities WHERE auth_connector_id = $1 AND subject = 'oidc-subject'`,
+		connector.ID).
+		Scan(&linkedCount), "count oidc linked identity")
+	require.Equal(t, 1, linkedCount, "linked oidc identity count")
 	var verifiedEmail string
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 		SELECT email
 		FROM user_emails
 		WHERE user_id = $1 AND verified_at IS NOT NULL
-	`, principal.ID).Scan(&verifiedEmail); err != nil {
-		t.Fatalf("load oidc verified email: %v", err)
-	}
-	if verifiedEmail != "oidc-user@example.com" {
-		t.Fatalf("verified email = %q, want userinfo email", verifiedEmail)
-	}
+	`, principal.ID).Scan(&verifiedEmail), "load oidc verified email")
+	require.Equal(t, "oidc-user@example.com", verifiedEmail, "verified email")
 }
 
 func TestSSOOIDCConnectorUsesVerifiedIDTokenEmailWithoutUserInfo(t *testing.T) {
@@ -3251,23 +2142,14 @@ func TestSSOOIDCConnectorUsesVerifiedIDTokenEmailWithoutUserInfo(t *testing.T) {
 	ctx := context.Background()
 	pool := openIntegrationDB(t, ctx)
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate oidc key: %v", err)
-	}
+	require.NoError(t, err, "generate oidc key")
 	var issuer string
 	var gotNonce string
 	var userInfoCalled atomic.Bool
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":
-			writeJSON(w, http.StatusOK, map[string]any{
-				"issuer":                                issuer,
-				"authorization_endpoint":                issuer + "/api/authorize",
-				"token_endpoint":                        issuer + "/token",
-				"userinfo_endpoint":                     issuer + "/userinfo",
-				"jwks_uri":                              issuer + "/jwks",
-				"id_token_signing_alg_values_supported": []string{"RS256"},
-			})
+			writeOIDCTestDiscovery(w, issuer)
 		case "/api/authorize":
 			gotNonce = r.URL.Query().Get("nonce")
 			redirectURI := r.URL.Query().Get("redirect_uri")
@@ -3279,35 +2161,20 @@ func TestSSOOIDCConnectorUsesVerifiedIDTokenEmailWithoutUserInfo(t *testing.T) {
 				http.Error(w, "test handler failed", http.StatusInternalServerError)
 				return
 			}
-			idToken, err := signedOIDCTestToken(
-				issuer,
-				"client-id",
-				"oidc-subject",
-				gotNonce,
-				key,
-				map[string]any{"email": "id-token@example.com", "email_verified": true, "name": "ID Token User"},
-			)
+			idToken, err := signedOIDCTestToken(issuer, "client-id", "oidc-subject", gotNonce, key,
+				map[string]any{"email": "id-token@example.com", "email_verified": true, "name": "ID Token User"})
 			if err != nil {
 				t.Errorf("create test ID token: %v", err)
 				http.Error(w, "test token signing failed", http.StatusInternalServerError)
 				return
 			}
-			writeJSON(
-				w,
-				http.StatusOK,
-				map[string]any{"access_token": "oidc-access-token", "token_type": "bearer", "id_token": idToken},
-			)
+			writeJSON(w, http.StatusOK,
+				map[string]any{"access_token": "oidc-access-token", "token_type": "bearer", "id_token": idToken})
 		case "/userinfo":
 			userInfoCalled.Store(true)
 			http.Error(w, "unexpected userinfo", http.StatusInternalServerError)
 		case "/jwks":
-			writeJSON(
-				w,
-				http.StatusOK,
-				jose.JSONWebKeySet{
-					Keys: []jose.JSONWebKey{{Key: &key.PublicKey, KeyID: "test-key", Algorithm: string(jose.RS256), Use: "sig"}},
-				},
-			)
+			writeOIDCTestKeys(w, key)
 		default:
 			http.NotFound(w, r)
 		}
@@ -3315,12 +2182,8 @@ func TestSSOOIDCConnectorUsesVerifiedIDTokenEmailWithoutUserInfo(t *testing.T) {
 	defer provider.Close()
 	issuer = provider.URL
 
-	handler := newIntegrationServer(
-		pool,
-		WithPublicURL("http://omnara.test"),
-		WithAuthHTTPClient(provider.Client()),
-		withRedisOAuthStateAndAllowAllLimiter(t),
-	)
+	handler := newIntegrationServer(pool, WithPublicURL("http://omnara.test"), WithAuthHTTPClient(provider.Client()),
+		withRedisOAuthStateAndAllowAllLimiter(t))
 	store := integrationStoreForHandler(t, handler)
 	connector, err := store.Identity().UpsertAuthConnector(ctx, identitystore.CreateAuthConnectorInput{
 		Slug:             "id-token-sso",
@@ -3332,21 +2195,11 @@ func TestSSOOIDCConnectorUsesVerifiedIDTokenEmailWithoutUserInfo(t *testing.T) {
 		EmailTrustPolicy: identitystore.AuthConnectorEmailTrustPolicyVerifiedEmail,
 		Enabled:          true,
 	})
-	if err != nil {
-		t.Fatalf("create auth connector: %v", err)
-	}
+	require.NoError(t, err, "create auth connector")
 
-	rec := performRequest(
-		handler,
-		httptest.NewRequest(
-			http.MethodGet,
-			"http://omnara.test/api/auth/connectors/id-token-sso/login?return_to=/sso-done",
-			nil,
-		),
-	)
-	if rec.Code != http.StatusFound {
-		t.Fatalf("sso login status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	rec := performRequest(handler, httptest.NewRequest(http.MethodGet,
+		"http://omnara.test/api/auth/connectors/id-token-sso/login?return_to=/sso-done", nil))
+	require.Equal(t, http.StatusFound, rec.Code, "sso login status body=%s", rec.Body.String())
 	flowCookies := rec.Result().Cookies()
 	providerRec := httptest.NewRecorder()
 	provider.Config.Handler.ServeHTTP(providerRec, httptest.NewRequest(http.MethodGet, rec.Header().Get("Location"), nil))
@@ -3355,42 +2208,28 @@ func TestSSOOIDCConnectorUsesVerifiedIDTokenEmailWithoutUserInfo(t *testing.T) {
 		callbackReq.AddCookie(cookie)
 	}
 	rec = performRequest(handler, callbackReq)
-	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/sso-done" {
-		t.Fatalf("sso callback status=%d location=%q body=%s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
-	}
+	require.Equal(t, http.StatusFound, rec.Code, "sso callback status body=%s", rec.Body.String())
+	require.Equal(t, "/sso-done", rec.Header().Get("Location"), "sso callback status body=%s", rec.Body.String())
 	sessionToken := cookieValue(rec.Result().Cookies(), httpauth.BrowserSessionCookieName)
 	if sessionToken == "" {
 		t.Fatalf("oidc callback did not set session cookies: %+v", rec.Result().Cookies())
 	}
 	principal, _, err := store.Identity().AuthenticateBrowserSession(ctx, sessionToken)
-	if err != nil {
-		t.Fatalf("authenticate oidc browser session: %v", err)
-	}
+	require.NoError(t, err, "authenticate oidc browser session")
 	var verifiedEmail string
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 		SELECT email
 		FROM user_emails
 		WHERE user_id = $1 AND verified_at IS NOT NULL
-	`, principal.ID).Scan(&verifiedEmail); err != nil {
-		t.Fatalf("load oidc verified email: %v", err)
-	}
-	if verifiedEmail != "id-token@example.com" {
-		t.Fatalf("verified email = %q, want id token email", verifiedEmail)
-	}
-	if userInfoCalled.Load() {
-		t.Fatal("userinfo endpoint was called despite verified ID-token email")
-	}
+	`, principal.ID).Scan(&verifiedEmail), "load oidc verified email")
+	require.Equal(t, "id-token@example.com", verifiedEmail, "verified email")
+	require.False(t, userInfoCalled.Load(), "userinfo endpoint was called despite verified ID-token email")
 	var linkedCount int
-	if err := pool.QueryRow(
-		ctx, `SELECT count(*) FROM user_auth_identities WHERE auth_connector_id = $1 AND subject = 'oidc-subject'`,
-		connector.ID,
-	).
-		Scan(&linkedCount); err != nil {
-		t.Fatalf("count linked identity: %v", err)
-	}
-	if linkedCount != 1 {
-		t.Fatalf("linked identity count = %d, want 1", linkedCount)
-	}
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT count(*) FROM user_auth_identities WHERE auth_connector_id = $1 AND subject = 'oidc-subject'`,
+		connector.ID).
+		Scan(&linkedCount), "count linked identity")
+	require.Equal(t, 1, linkedCount, "linked identity count")
 }
 
 func TestSSOOIDCConnectorRejectsMismatchedAuthorizedParty(t *testing.T) {
@@ -3398,54 +2237,30 @@ func TestSSOOIDCConnectorRejectsMismatchedAuthorizedParty(t *testing.T) {
 	ctx := context.Background()
 	pool := openIntegrationDB(t, ctx)
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate oidc key: %v", err)
-	}
+	require.NoError(t, err, "generate oidc key")
 	var issuer string
 	var gotNonce string
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":
-			writeJSON(w, http.StatusOK, map[string]any{
-				"issuer":                                issuer,
-				"authorization_endpoint":                issuer + "/api/authorize",
-				"token_endpoint":                        issuer + "/token",
-				"userinfo_endpoint":                     issuer + "/userinfo",
-				"jwks_uri":                              issuer + "/jwks",
-				"id_token_signing_alg_values_supported": []string{"RS256"},
-			})
+			writeOIDCTestDiscovery(w, issuer)
 		case "/api/authorize":
 			gotNonce = r.URL.Query().Get("nonce")
 			redirectURI := r.URL.Query().Get("redirect_uri")
 			state := r.URL.Query().Get("state")
 			http.Redirect(w, r, redirectURI+"?code=oidc-code&state="+url.QueryEscape(state), http.StatusFound)
 		case "/token":
-			idToken, err := signedOIDCTestToken(
-				issuer,
-				"client-id",
-				"oidc-subject",
-				gotNonce,
-				key,
-				map[string]any{"azp": "other-client", "email": "id-token@example.com", "email_verified": true},
-			)
+			idToken, err := signedOIDCTestToken(issuer, "client-id", "oidc-subject", gotNonce, key,
+				map[string]any{"azp": "other-client", "email": "id-token@example.com", "email_verified": true})
 			if err != nil {
 				t.Errorf("create test ID token: %v", err)
 				http.Error(w, "test token signing failed", http.StatusInternalServerError)
 				return
 			}
-			writeJSON(
-				w,
-				http.StatusOK,
-				map[string]any{"access_token": "oidc-access-token", "token_type": "bearer", "id_token": idToken},
-			)
+			writeJSON(w, http.StatusOK,
+				map[string]any{"access_token": "oidc-access-token", "token_type": "bearer", "id_token": idToken})
 		case "/jwks":
-			writeJSON(
-				w,
-				http.StatusOK,
-				jose.JSONWebKeySet{
-					Keys: []jose.JSONWebKey{{Key: &key.PublicKey, KeyID: "test-key", Algorithm: string(jose.RS256), Use: "sig"}},
-				},
-			)
+			writeOIDCTestKeys(w, key)
 		default:
 			http.NotFound(w, r)
 		}
@@ -3453,14 +2268,10 @@ func TestSSOOIDCConnectorRejectsMismatchedAuthorizedParty(t *testing.T) {
 	defer provider.Close()
 	issuer = provider.URL
 
-	handler := newIntegrationServer(
-		pool,
-		WithPublicURL("http://omnara.test"),
-		WithAuthHTTPClient(provider.Client()),
-		withRedisOAuthStateAndAllowAllLimiter(t),
-	)
+	handler := newIntegrationServer(pool, WithPublicURL("http://omnara.test"), WithAuthHTTPClient(provider.Client()),
+		withRedisOAuthStateAndAllowAllLimiter(t))
 	store := integrationStoreForHandler(t, handler)
-	if _, err := store.Identity().UpsertAuthConnector(ctx, identitystore.CreateAuthConnectorInput{
+	_, err = store.Identity().UpsertAuthConnector(ctx, identitystore.CreateAuthConnectorInput{
 		Slug:         "azp-sso",
 		Kind:         identitystore.AuthConnectorKindOIDC,
 		DisplayName:  "AZP SSO",
@@ -3468,17 +2279,14 @@ func TestSSOOIDCConnectorRejectsMismatchedAuthorizedParty(t *testing.T) {
 		ClientID:     "client-id",
 		ClientSecret: "client-secret",
 		Enabled:      true,
-	}); err != nil {
-		t.Fatalf("create auth connector: %v", err)
-	}
+	})
+	require.NoError(t, err, "create auth connector")
 
 	rec := performRequest(
 		handler,
 		httptest.NewRequest(http.MethodGet, "http://omnara.test/api/auth/connectors/azp-sso/login?return_to=/sso-done", nil),
 	)
-	if rec.Code != http.StatusFound {
-		t.Fatalf("sso login status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusFound, rec.Code, "sso login status body=%s", rec.Body.String())
 	flowCookies := rec.Result().Cookies()
 	providerRec := httptest.NewRecorder()
 	provider.Config.Handler.ServeHTTP(providerRec, httptest.NewRequest(http.MethodGet, rec.Header().Get("Location"), nil))
@@ -3487,13 +2295,11 @@ func TestSSOOIDCConnectorRejectsMismatchedAuthorizedParty(t *testing.T) {
 		callbackReq.AddCookie(cookie)
 	}
 	rec = performRequest(handler, callbackReq)
-	if rec.Code != http.StatusFound ||
-		rec.Header().Get("Location") != "/login?auth_connector=azp-sso&auth_error=identity_failed&return_to=%2Fsso-done" {
-		t.Fatalf("sso callback status=%d location=%q body=%s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
-	}
-	if sessionToken := cookieValue(rec.Result().Cookies(), httpauth.BrowserSessionCookieName); sessionToken != "" {
-		t.Fatalf("mismatched azp minted session token %q", sessionToken)
-	}
+	require.Equal(t, http.StatusFound, rec.Code, "sso callback status body=%s", rec.Body.String())
+	require.Equal(t, "/login?auth_connector=azp-sso&auth_error=identity_failed&return_to=%2Fsso-done",
+		rec.Header().Get("Location"), "sso callback status body=%s", rec.Body.String())
+	require.Equal(t, "", cookieValue(rec.Result().Cookies(), httpauth.BrowserSessionCookieName),
+		"mismatched azp minted session token")
 }
 
 func TestSSOOIDCConnectorRejectsMismatchedUserInfoEmailVerification(t *testing.T) {
@@ -3501,22 +2307,13 @@ func TestSSOOIDCConnectorRejectsMismatchedUserInfoEmailVerification(t *testing.T
 	ctx := context.Background()
 	pool := openIntegrationDB(t, ctx)
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate oidc key: %v", err)
-	}
+	require.NoError(t, err, "generate oidc key")
 	var issuer string
 	var gotNonce string
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":
-			writeJSON(w, http.StatusOK, map[string]any{
-				"issuer":                                issuer,
-				"authorization_endpoint":                issuer + "/api/authorize",
-				"token_endpoint":                        issuer + "/token",
-				"userinfo_endpoint":                     issuer + "/userinfo",
-				"jwks_uri":                              issuer + "/jwks",
-				"id_token_signing_alg_values_supported": []string{"RS256"},
-			})
+			writeOIDCTestDiscovery(w, issuer)
 		case "/api/authorize":
 			gotNonce = r.URL.Query().Get("nonce")
 			redirectURI := r.URL.Query().Get("redirect_uri")
@@ -3528,24 +2325,15 @@ func TestSSOOIDCConnectorRejectsMismatchedUserInfoEmailVerification(t *testing.T
 				http.Error(w, "test handler failed", http.StatusInternalServerError)
 				return
 			}
-			idToken, err := signedOIDCTestToken(
-				issuer,
-				"client-id",
-				"oidc-subject",
-				gotNonce,
-				key,
-				map[string]any{"email": "id-token@example.com"},
-			)
+			idToken, err := signedOIDCTestToken(issuer, "client-id", "oidc-subject", gotNonce, key,
+				map[string]any{"email": "id-token@example.com"})
 			if err != nil {
 				t.Errorf("create test ID token: %v", err)
 				http.Error(w, "test token signing failed", http.StatusInternalServerError)
 				return
 			}
-			writeJSON(
-				w,
-				http.StatusOK,
-				map[string]any{"access_token": "oidc-access-token", "token_type": "bearer", "id_token": idToken},
-			)
+			writeJSON(w, http.StatusOK,
+				map[string]any{"access_token": "oidc-access-token", "token_type": "bearer", "id_token": idToken})
 		case "/userinfo":
 			writeJSON(
 				w,
@@ -3553,13 +2341,7 @@ func TestSSOOIDCConnectorRejectsMismatchedUserInfoEmailVerification(t *testing.T
 				map[string]any{"sub": "oidc-subject", "email": "userinfo@example.com", "email_verified": true, "name": "OIDC User"},
 			)
 		case "/jwks":
-			writeJSON(
-				w,
-				http.StatusOK,
-				jose.JSONWebKeySet{
-					Keys: []jose.JSONWebKey{{Key: &key.PublicKey, KeyID: "test-key", Algorithm: string(jose.RS256), Use: "sig"}},
-				},
-			)
+			writeOIDCTestKeys(w, key)
 		default:
 			http.NotFound(w, r)
 		}
@@ -3567,12 +2349,8 @@ func TestSSOOIDCConnectorRejectsMismatchedUserInfoEmailVerification(t *testing.T
 	defer provider.Close()
 	issuer = provider.URL
 
-	handler := newIntegrationServer(
-		pool,
-		WithPublicURL("http://omnara.test"),
-		WithAuthHTTPClient(provider.Client()),
-		withRedisOAuthStateAndAllowAllLimiter(t),
-	)
+	handler := newIntegrationServer(pool, WithPublicURL("http://omnara.test"), WithAuthHTTPClient(provider.Client()),
+		withRedisOAuthStateAndAllowAllLimiter(t))
 	store := integrationStoreForHandler(t, handler)
 	connector, err := store.Identity().UpsertAuthConnector(ctx, identitystore.CreateAuthConnectorInput{
 		Slug:         "corp-sso",
@@ -3583,17 +2361,13 @@ func TestSSOOIDCConnectorRejectsMismatchedUserInfoEmailVerification(t *testing.T
 		ClientSecret: "client-secret",
 		Enabled:      true,
 	})
-	if err != nil {
-		t.Fatalf("create auth connector: %v", err)
-	}
+	require.NoError(t, err, "create auth connector")
 
 	rec := performRequest(
 		handler,
 		httptest.NewRequest(http.MethodGet, "http://omnara.test/api/auth/connectors/corp-sso/login?return_to=/sso-done", nil),
 	)
-	if rec.Code != http.StatusFound {
-		t.Fatalf("sso login status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusFound, rec.Code, "sso login status body=%s", rec.Body.String())
 	flowCookies := rec.Result().Cookies()
 	providerRec := httptest.NewRecorder()
 	provider.Config.Handler.ServeHTTP(providerRec, httptest.NewRequest(http.MethodGet, rec.Header().Get("Location"), nil))
@@ -3605,17 +2379,14 @@ func TestSSOOIDCConnectorRejectsMismatchedUserInfoEmailVerification(t *testing.T
 	if rec.Code != http.StatusFound || !strings.Contains(rec.Header().Get("Location"), "auth_error=identity_failed") {
 		t.Fatalf("sso callback status=%d location=%q body=%s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
 	}
-	if sessionToken := cookieValue(rec.Result().Cookies(), httpauth.BrowserSessionCookieName); sessionToken != "" {
-		t.Fatalf("oidc callback created session after mismatched userinfo email: %q", sessionToken)
-	}
+	require.Equal(t, "", cookieValue(rec.Result().Cookies(), httpauth.BrowserSessionCookieName),
+		"oidc callback created session after mismatched userinfo email")
 	var linkedCount int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM user_auth_identities WHERE auth_connector_id = $1`, connector.ID).
 		Scan(&linkedCount); err != nil {
 		t.Fatalf("count linked identities: %v", err)
 	}
-	if linkedCount != 0 {
-		t.Fatalf("linked identity count = %d, want 0", linkedCount)
-	}
+	require.Equal(t, 0, linkedCount, "linked identity count")
 }
 
 func TestSSOOIDCConnectorRejectsSubjectOnlyFirstLogin(t *testing.T) {
@@ -3623,9 +2394,7 @@ func TestSSOOIDCConnectorRejectsSubjectOnlyFirstLogin(t *testing.T) {
 	ctx := context.Background()
 	pool := openIntegrationDB(t, ctx)
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate oidc key: %v", err)
-	}
+	require.NoError(t, err, "generate oidc key")
 	var issuer string
 	var gotNonce string
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -3655,19 +2424,10 @@ func TestSSOOIDCConnectorRejectsSubjectOnlyFirstLogin(t *testing.T) {
 				http.Error(w, "test token signing failed", http.StatusInternalServerError)
 				return
 			}
-			writeJSON(
-				w,
-				http.StatusOK,
-				map[string]any{"access_token": "oidc-access-token", "token_type": "bearer", "id_token": idToken},
-			)
+			writeJSON(w, http.StatusOK,
+				map[string]any{"access_token": "oidc-access-token", "token_type": "bearer", "id_token": idToken})
 		case "/jwks":
-			writeJSON(
-				w,
-				http.StatusOK,
-				jose.JSONWebKeySet{
-					Keys: []jose.JSONWebKey{{Key: &key.PublicKey, KeyID: "test-key", Algorithm: string(jose.RS256), Use: "sig"}},
-				},
-			)
+			writeOIDCTestKeys(w, key)
 		default:
 			http.NotFound(w, r)
 		}
@@ -3675,12 +2435,8 @@ func TestSSOOIDCConnectorRejectsSubjectOnlyFirstLogin(t *testing.T) {
 	defer provider.Close()
 	issuer = provider.URL
 
-	handler := newIntegrationServer(
-		pool,
-		WithPublicURL("http://omnara.test"),
-		WithAuthHTTPClient(provider.Client()),
-		withRedisOAuthStateAndAllowAllLimiter(t),
-	)
+	handler := newIntegrationServer(pool, WithPublicURL("http://omnara.test"), WithAuthHTTPClient(provider.Client()),
+		withRedisOAuthStateAndAllowAllLimiter(t))
 	store := integrationStoreForHandler(t, handler)
 	connector, err := store.Identity().UpsertAuthConnector(ctx, identitystore.CreateAuthConnectorInput{
 		Slug:         "subject-only-sso",
@@ -3691,21 +2447,11 @@ func TestSSOOIDCConnectorRejectsSubjectOnlyFirstLogin(t *testing.T) {
 		ClientSecret: "client-secret",
 		Enabled:      true,
 	})
-	if err != nil {
-		t.Fatalf("create auth connector: %v", err)
-	}
+	require.NoError(t, err, "create auth connector")
 
-	rec := performRequest(
-		handler,
-		httptest.NewRequest(
-			http.MethodGet,
-			"http://omnara.test/api/auth/connectors/subject-only-sso/login?return_to=/sso-done",
-			nil,
-		),
-	)
-	if rec.Code != http.StatusFound {
-		t.Fatalf("sso login status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	rec := performRequest(handler, httptest.NewRequest(http.MethodGet,
+		"http://omnara.test/api/auth/connectors/subject-only-sso/login?return_to=/sso-done", nil))
+	require.Equal(t, http.StatusFound, rec.Code, "sso login status body=%s", rec.Body.String())
 	flowCookies := rec.Result().Cookies()
 	providerRec := httptest.NewRecorder()
 	provider.Config.Handler.ServeHTTP(providerRec, httptest.NewRequest(http.MethodGet, rec.Header().Get("Location"), nil))
@@ -3714,37 +2460,41 @@ func TestSSOOIDCConnectorRejectsSubjectOnlyFirstLogin(t *testing.T) {
 		callbackReq.AddCookie(cookie)
 	}
 	rec = performRequest(handler, callbackReq)
-	if rec.Code != http.StatusFound ||
-		rec.Header().Get("Location") !=
-			"/login?auth_connector=subject-only-sso&auth_error=email_not_verified&return_to=%2Fsso-done" {
-		t.Fatalf("sso callback status=%d location=%q body=%s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
-	}
+	require.Equal(t, http.StatusFound, rec.Code, "sso callback status body=%s", rec.Body.String())
+	require.Equal(t, "/login?auth_connector=subject-only-sso&auth_error=email_not_verified&return_to=%2Fsso-done",
+		rec.Header().Get("Location"), "sso callback status body=%s", rec.Body.String())
 	sessionToken := cookieValue(rec.Result().Cookies(), httpauth.BrowserSessionCookieName)
-	if sessionToken != "" {
-		t.Fatalf("subject-only first login created session token %q", sessionToken)
-	}
+	require.Equal(t, "", sessionToken, "subject-only first login created session token")
 	var verifiedEmailCount int
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 		SELECT count(*)
 		FROM user_emails
 		WHERE verified_at IS NOT NULL
-	`).Scan(&verifiedEmailCount); err != nil {
-		t.Fatalf("count verified emails: %v", err)
-	}
-	if verifiedEmailCount != 0 {
-		t.Fatalf("verified email count = %d, want 0", verifiedEmailCount)
-	}
+	`).Scan(&verifiedEmailCount), "count verified emails")
+	require.Equal(t, 0, verifiedEmailCount, "verified email count")
 	var linkedCount int
-	if err := pool.QueryRow(
-		ctx, `SELECT count(*) FROM user_auth_identities WHERE auth_connector_id = $1 AND subject = 'oidc-subject'`,
-		connector.ID,
-	).
-		Scan(&linkedCount); err != nil {
-		t.Fatalf("count linked identity: %v", err)
-	}
-	if linkedCount != 0 {
-		t.Fatalf("linked identity count = %d, want 0", linkedCount)
-	}
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT count(*) FROM user_auth_identities WHERE auth_connector_id = $1 AND subject = 'oidc-subject'`,
+		connector.ID).
+		Scan(&linkedCount), "count linked identity")
+	require.Equal(t, 0, linkedCount, "linked identity count")
+}
+
+func writeOIDCTestDiscovery(w http.ResponseWriter, issuer string) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"issuer":                                issuer,
+		"authorization_endpoint":                issuer + "/api/authorize",
+		"token_endpoint":                        issuer + "/token",
+		"userinfo_endpoint":                     issuer + "/userinfo",
+		"jwks_uri":                              issuer + "/jwks",
+		"id_token_signing_alg_values_supported": []string{"RS256"},
+	})
+}
+
+func writeOIDCTestKeys(w http.ResponseWriter, key *rsa.PrivateKey) {
+	writeJSON(w, http.StatusOK, jose.JSONWebKeySet{
+		Keys: []jose.JSONWebKey{{Key: &key.PublicKey, KeyID: "test-key", Algorithm: string(jose.RS256), Use: "sig"}},
+	})
 }
 
 func signedOIDCTestToken(
@@ -3769,10 +2519,8 @@ func signedOIDCTestToken(
 	if err != nil {
 		return "", fmt.Errorf("marshal oidc claims: %w", err)
 	}
-	signer, err := jose.NewSigner(
-		jose.SigningKey{Algorithm: jose.RS256, Key: key},
-		(&jose.SignerOptions{}).WithType("JWT").WithHeader("kid", "test-key"),
-	)
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: key},
+		(&jose.SignerOptions{}).WithType("JWT").WithHeader("kid", "test-key"))
 	if err != nil {
 		return "", fmt.Errorf("create oidc signer: %w", err)
 	}
@@ -3794,15 +2542,12 @@ func sCreateBrowserSessionForTest(
 ) (string, string, error) {
 	sessionToken := "session-" + identitystore.HashBearerToken(userID.String())[:24]
 	csrfToken := "csrf-" + identitystore.HashBearerToken(userID.String())[:24]
-	_, err := store.Identity().CreateBrowserSession(
-		ctx,
-		identitystore.CreateBrowserSessionInput{
-			UserID:    userID,
-			Token:     sessionToken,
-			CSRFToken: csrfToken,
-			TTL:       time.Hour,
-		},
-	)
+	_, err := store.Identity().CreateBrowserSession(ctx, identitystore.CreateBrowserSessionInput{
+		UserID:    userID,
+		Token:     sessionToken,
+		CSRFToken: csrfToken,
+		TTL:       time.Hour,
+	})
 	return sessionToken, csrfToken, err
 }
 
@@ -3833,198 +2578,83 @@ func TestMachineRoutesRequireMachineAuthority(t *testing.T) {
 	store := newIntegrationStore(pool)
 	project := bootstrapPublicHTTPProject(t, handler, "org-machine-auth")
 
-	viewer, err := storagetest.CreateVerifiedUser(
-		ctx, pool,
-		storagetest.CreateVerifiedUserInput{Email: "machine-viewer@example.com", DisplayName: "Machine Viewer"},
-	)
-	if err != nil {
-		t.Fatalf("create viewer user: %v", err)
-	}
-	if _, err := store.Identity().AddOrgMembership(ctx, identitystore.AddOrgMembershipInput{
+	viewer, err := storagetest.CreateVerifiedUser(ctx, pool,
+		storagetest.CreateVerifiedUserInput{Email: "machine-viewer@example.com", DisplayName: "Machine Viewer"})
+	require.NoError(t, err, "create viewer user")
+	_, err = store.Identity().AddOrgMembership(ctx, identitystore.AddOrgMembershipInput{
 		OrgID:  project.OrgUUID,
 		UserID: viewer.ID,
 		Role:   "member",
-	}); err != nil {
-		t.Fatalf("add member org membership: %v", err)
-	}
-	viewerPAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(
-		ctx,
-		identitystore.CreatePersonalAccessTokenInput{
-			UserID: viewer.ID,
-			Name:   "viewer",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create viewer token: %v", err)
-	}
+	})
+	require.NoError(t, err, "add member org membership")
+	viewerPAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(ctx,
+		identitystore.CreatePersonalAccessTokenInput{UserID: viewer.ID, Name: "viewer"})
+	require.NoError(t, err, "create viewer token")
 	viewerToken := viewerPAT.Token
-	creator, err := storagetest.CreateVerifiedUser(
-		ctx, pool,
-		storagetest.CreateVerifiedUserInput{Email: "machine-creator@example.com", DisplayName: "Machine Creator"},
-	)
-	if err != nil {
-		t.Fatalf("create creator user: %v", err)
-	}
-	if _, err := store.Identity().AddOrgMembership(ctx, identitystore.AddOrgMembershipInput{
+	creator, err := storagetest.CreateVerifiedUser(ctx, pool,
+		storagetest.CreateVerifiedUserInput{Email: "machine-creator@example.com", DisplayName: "Machine Creator"})
+	require.NoError(t, err, "create creator user")
+	_, err = store.Identity().AddOrgMembership(ctx, identitystore.AddOrgMembershipInput{
 		OrgID:  project.OrgUUID,
 		UserID: creator.ID,
 		Role:   "admin",
-	}); err != nil {
-		t.Fatalf("add creator admin membership: %v", err)
-	}
-	creatorPAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(
-		ctx,
-		identitystore.CreatePersonalAccessTokenInput{
-			UserID: creator.ID,
-			Name:   "creator",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create creator token: %v", err)
-	}
+	})
+	require.NoError(t, err, "add creator admin membership")
+	creatorPAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(ctx,
+		identitystore.CreatePersonalAccessTokenInput{UserID: creator.ID, Name: "creator"})
+	require.NoError(t, err, "create creator token")
 	creatorToken := creatorPAT.Token
 
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/orgs/"+project.OrgID+"/machines",
-		`{"display_name":"viewer machine"}`,
-		"idem-viewer-machine",
-		http.StatusForbidden,
-		authHeaders(viewerToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs/"+project.OrgID+"/machines",
+		`{"display_name":"viewer machine"}`, "idem-viewer-machine", http.StatusForbidden, authHeaders(viewerToken))
 
-	machine := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/orgs/"+project.OrgID+"/machines",
-		`{"display_name":"admin machine"}`,
-		"idem-admin-machine",
-		http.StatusCreated,
-		authHeaders(project.AdminToken),
-	)
+	machine := requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs/"+project.OrgID+"/machines",
+		`{"display_name":"admin machine"}`, "idem-admin-machine", http.StatusCreated, authHeaders(project.AdminToken))
 	machineID := testutil.RequireType[string](t, machine["id"])
 	missingMachineID := testPublicID(t, publicid.KindMachine, httpTestID("missing-machine"))
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		"/api/v1/orgs/"+project.OrgID+"/machines/"+missingMachineID,
-		"",
-		"",
-		http.StatusNotFound,
-		authHeaders(project.AdminToken),
-	)
-	otherMachine := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/orgs/"+project.OrgID+"/machines",
-		`{"display_name":"other admin machine"}`,
-		"idem-other-admin-machine",
-		http.StatusCreated,
-		authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodGet, "/api/v1/orgs/"+project.OrgID+"/machines/"+missingMachineID, "",
+		"", http.StatusNotFound, authHeaders(project.AdminToken))
+	otherMachine := requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs/"+project.OrgID+"/machines",
+		`{"display_name":"other admin machine"}`, "idem-other-admin-machine", http.StatusCreated,
+		authHeaders(project.AdminToken))
 	otherMachineID := testutil.RequireType[string](t, otherMachine["id"])
-	creatorMachine := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/orgs/"+project.OrgID+"/machines",
-		`{"display_name":"creator machine"}`,
-		"idem-creator-machine",
-		http.StatusCreated,
-		authHeaders(creatorToken),
-	)
+	creatorMachine := requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs/"+project.OrgID+"/machines",
+		`{"display_name":"creator machine"}`, "idem-creator-machine", http.StatusCreated, authHeaders(creatorToken))
 	creatorMachineID := testutil.RequireType[string](t, creatorMachine["id"])
-	membershiplessCreatorMachine := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/orgs/"+project.OrgID+"/machines",
-		`{"display_name":"membershipless creator machine"}`,
-		"idem-membershipless-creator-machine",
-		http.StatusCreated,
-		authHeaders(creatorToken),
-	)
+	membershiplessCreatorMachine := requestJSONWithHeaders(t, handler, http.MethodPost,
+		"/api/v1/orgs/"+project.OrgID+"/machines", `{"display_name":"membershipless creator machine"}`,
+		"idem-membershipless-creator-machine", http.StatusCreated, authHeaders(creatorToken))
 	membershiplessCreatorMachineID := testutil.RequireType[string](t, membershiplessCreatorMachine["id"])
-	if _, err := store.Identity().AddOrgMembership(
-		ctx,
-		identitystore.AddOrgMembershipInput{OrgID: project.OrgUUID, UserID: creator.ID, Role: "member"},
-	); err != nil {
-		t.Fatalf("demote creator to member: %v", err)
-	}
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		"/api/v1/orgs/"+project.OrgID+"/machines/"+creatorMachineID,
-		"",
-		"",
-		http.StatusForbidden,
-		authHeaders(creatorToken),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodDelete,
-		"/api/v1/orgs/"+project.OrgID+"/machines/"+creatorMachineID,
-		"",
-		"",
-		http.StatusForbidden,
-		authHeaders(creatorToken),
-	)
-	if _, err := pool.Exec(ctx, `
+	_, err = store.Identity().AddOrgMembership(ctx,
+		identitystore.AddOrgMembershipInput{OrgID: project.OrgUUID, UserID: creator.ID, Role: "member"})
+	require.NoError(t, err, "demote creator to member")
+	requestJSONWithHeaders(t, handler, http.MethodGet, "/api/v1/orgs/"+project.OrgID+"/machines/"+creatorMachineID, "",
+		"", http.StatusForbidden, authHeaders(creatorToken))
+	requestJSONWithHeaders(t, handler, http.MethodDelete, "/api/v1/orgs/"+project.OrgID+"/machines/"+creatorMachineID,
+		"", "", http.StatusForbidden, authHeaders(creatorToken))
+	_, err = pool.Exec(ctx, `
 		DELETE FROM org_memberships
 		WHERE org_id = $1 AND user_id = $2
-	`, project.OrgUUID, creator.ID); err != nil {
-		t.Fatalf("remove creator org membership: %v", err)
-	}
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		"/api/v1/orgs/"+project.OrgID+"/machines/"+membershiplessCreatorMachineID,
-		"",
-		"",
-		http.StatusForbidden,
-		authHeaders(creatorToken),
-	)
-	token := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/orgs/"+project.OrgID+"/machines/"+machineID+"/daemon-tokens",
-		`{"name":"daemon"}`,
-		"",
-		http.StatusCreated,
-		project.adminBrowserAuthHeaders(),
-	)
+	`, project.OrgUUID, creator.ID)
+	require.NoError(t, err, "remove creator org membership")
+	requestJSONWithHeaders(t, handler, http.MethodGet,
+		"/api/v1/orgs/"+project.OrgID+"/machines/"+membershiplessCreatorMachineID, "", "", http.StatusForbidden,
+		authHeaders(creatorToken))
+	token := requestJSONWithHeaders(t, handler, http.MethodPost,
+		"/api/v1/orgs/"+project.OrgID+"/machines/"+machineID+"/daemon-tokens", `{"name":"daemon"}`, "",
+		http.StatusCreated, project.adminBrowserAuthHeaders())
 	tokenRecord := testutil.RequireType[map[string]any](t, token["token_record"])
 	tokenID := testutil.RequireType[string](t, tokenRecord["id"])
 	daemonToken := testutil.RequireType[string](t, token["token"])
-	if len(token) != 2 {
-		t.Fatalf("unexpected daemon token response: %+v", token)
-	}
-	otherToken := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/orgs/"+project.OrgID+"/machines/"+otherMachineID+"/daemon-tokens",
-		`{"name":"daemon"}`,
-		"",
-		http.StatusCreated,
-		project.adminBrowserAuthHeaders(),
-	)
+	require.Len(t, token, 2, "unexpected daemon token response")
+	otherToken := requestJSONWithHeaders(t, handler, http.MethodPost,
+		"/api/v1/orgs/"+project.OrgID+"/machines/"+otherMachineID+"/daemon-tokens", `{"name":"daemon"}`, "",
+		http.StatusCreated, project.adminBrowserAuthHeaders())
 	otherDaemonToken := testutil.RequireType[string](t, otherToken["token"])
 	var installationUUID uuid.UUID
-	if err := pool.QueryRow(ctx, `SELECT id FROM installation WHERE singleton_key = 1`).Scan(
+	require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM installation WHERE singleton_key = 1`).Scan(
 		&installationUUID,
-	); err != nil {
-		t.Fatalf("get installation: %v", err)
-	}
+	), "get installation")
 	installationID := testPublicID(t, publicid.KindInstallation, installationUUID)
 
 	profile := createPublicHTTPAgent(t, handler, project, "daemon-forbidden", project.AdminToken)
@@ -4038,16 +2668,9 @@ func TestMachineRoutesRequireMachineAuthority(t *testing.T) {
 		http.StatusForbidden,
 		authHeaders(daemonToken),
 	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/orgs/"+project.OrgID+"/machines/"+machineID+"/daemon-tokens/"+tokenID+"/revoke",
-		"",
-		"",
-		http.StatusForbidden,
-		authHeaders(viewerToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPost,
+		"/api/v1/orgs/"+project.OrgID+"/machines/"+machineID+"/daemon-tokens/"+tokenID+"/revoke", "", "",
+		http.StatusForbidden, authHeaders(viewerToken))
 	requestJSONWithHeaders(
 		t,
 		handler,
@@ -4059,16 +2682,8 @@ func TestMachineRoutesRequireMachineAuthority(t *testing.T) {
 		authHeaders(project.AdminToken),
 	)
 
-	bootstrap := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/daemon/bootstrap",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(daemonToken),
-	)
+	bootstrap := requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/daemon/bootstrap", "", "", http.StatusOK,
+		authHeaders(daemonToken))
 	if len(bootstrap) != 2 || bootstrap["installation_id"] != installationID || bootstrap["machine_id"] != machineID {
 		t.Fatalf("unexpected daemon bootstrap response: %+v", bootstrap)
 	}
@@ -4095,35 +2710,16 @@ func TestMachineRoutesRequireMachineAuthority(t *testing.T) {
 	)
 	runtimeRecord := testutil.RequireType[map[string]any](t, runtime["runtime"])
 	runtimeID := testutil.RequireType[string](t, runtimeRecord["id"])
-	if testutil.RequireType[float64](t, runtimeRecord["next_heartbeat_after_ms"]) <= 0 {
-		t.Fatalf(
-			"runtime response missing positive next_heartbeat_after_ms: %+v",
-			runtimeRecord,
-		)
-	}
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		"/api/v1/daemon/runtimes/"+runtimeID+"/socket",
-		"",
-		"",
-		http.StatusServiceUnavailable,
-		authHeaders(daemonToken),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/daemon/runtimes/"+runtimeID+"/end",
-		"",
-		"",
-		http.StatusGone,
-		authHeaders(otherDaemonToken),
-	)
+	require.Greater(t, testutil.RequireType[float64](t, runtimeRecord["next_heartbeat_after_ms"]), float64(0),
+		"runtime response missing positive next_heartbeat_after_ms: %+v", runtimeRecord)
+	requestJSONWithHeaders(t, handler, http.MethodGet, "/api/v1/daemon/runtimes/"+runtimeID+"/socket", "", "",
+		http.StatusServiceUnavailable, authHeaders(daemonToken))
+	requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/daemon/runtimes/"+runtimeID+"/end", "", "",
+		http.StatusGone, authHeaders(otherDaemonToken))
 }
 
 func TestBrowserSessionConnectionFailureHandling(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name              string
 		cached            bool
@@ -4144,15 +2740,14 @@ func TestBrowserSessionConnectionFailureHandling(t *testing.T) {
 		{name: "canceled request with acquisition failure", failAcquire: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			ctx, stop := context.WithTimeout(context.Background(), 10*time.Second)
 			defer stop()
 			basePool := openIntegrationDB(t, ctx)
 			user, err := storagetest.CreateVerifiedUser(ctx, basePool, storagetest.CreateVerifiedUserInput{
 				Email: "browser-connection@example.com", DisplayName: "Browser Connection",
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			requestCtx, cancelRequest := context.WithCancel(ctx)
 			defer cancelRequest()
 			cfg := basePool.Config()
@@ -4178,29 +2773,22 @@ func TestBrowserSessionConnectionFailureHandling(t *testing.T) {
 				return observed, nil
 			}
 			pool, err := pgxpool.NewWithConfig(ctx, cfg)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer pool.Close()
 			store := storage.NewStore(pool)
 			session, err := store.Identity().CreateBrowserSession(ctx, identitystore.CreateBrowserSessionInput{
 				UserID: user.ID, Token: "browser-connection-token", CSRFToken: "csrf", TTL: time.Hour,
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			var acquired []*pgxpool.Conn
 			var conns []*browserAuthWriteConn
 			for range max(1, tc.staleConnections) {
 				if tc.cached {
-					if _, _, err := store.Identity().AuthenticateBrowserSession(ctx, "browser-connection-token"); err != nil {
-						t.Fatal(err)
-					}
+					_, _, err := store.Identity().AuthenticateBrowserSession(ctx, "browser-connection-token")
+					require.NoError(t, err)
 				}
 				c, err := pool.Acquire(ctx)
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				defer c.Release()
 				acquired = append(acquired, c)
 				netConn := c.Conn().PgConn().Conn()
@@ -4249,10 +2837,8 @@ func TestBrowserSessionConnectionFailureHandling(t *testing.T) {
 				}
 			case canceled:
 				if handlerCalls != 0 || rec.Body.Len() != 0 || tracked.Started() {
-					t.Fatalf(
-						"canceled auth produced a response or ran handler: calls=%d response=%d body=%s",
-						handlerCalls, rec.Code, rec.Body.String(),
-					)
+					t.Fatalf("canceled auth produced a response or ran handler: calls=%d response=%d body=%s",
+						handlerCalls, rec.Code, rec.Body.String())
 				}
 				if event["http.status_code"] != float64(http.StatusOK) || event["level"] != "info" {
 					t.Fatalf("canceled auth misclassified: %+v", event)

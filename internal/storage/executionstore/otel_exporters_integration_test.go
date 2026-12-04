@@ -114,16 +114,15 @@ func TestOtelExportersQueueFinishedTurnsAndClaimDeliveries(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	projectExporter := createOtelExporterForTest(t, fixture,
-		otelconfig.Settings{
-			Endpoint: "https://otel.example.com/v1/traces", Variant: oteltrace.VariantLangfuse, SamplePercent: 100,
-			Encoding:           oteltrace.EncodingProtobuf,
-			AuthKind:           otelconfig.AuthKindBasic,
-			AuthOptions:        otelconfig.AuthOptions{Username: "pk-lf-123"},
-			CredentialSecretID: secret.ID,
-			Headers:            map[string]string{"x-langfuse-ingestion-version": "4"},
-			SecretHeaders:      map[string]uuid.UUID{"x-extra-auth": extraSecret.ID},
-		})
+	projectExporter := createOtelExporterForTest(t, fixture, otelconfig.Settings{
+		Endpoint: "https://otel.example.com/v1/traces", Variant: oteltrace.VariantLangfuse, SamplePercent: 100,
+		Encoding:           oteltrace.EncodingProtobuf,
+		AuthKind:           otelconfig.AuthKindBasic,
+		AuthOptions:        otelconfig.AuthOptions{Username: "pk-lf-123"},
+		CredentialSecretID: secret.ID,
+		Headers:            map[string]string{"x-langfuse-ingestion-version": "4"},
+		SecretHeaders:      map[string]uuid.UUID{"x-extra-auth": extraSecret.ID},
+	})
 	// Exporters on the same project are additive: each gets its own delivery.
 	secondExporter := createOtelExporterForTest(t, fixture,
 		otelconfig.Settings{Endpoint: "https://second.example.com/v1/traces", SamplePercent: 100})
@@ -161,8 +160,7 @@ func TestOtelExportersQueueFinishedTurnsAndClaimDeliveries(t *testing.T) {
 	require.NoError(t, err)
 	_, err = store.ClaimOtelExportDelivery(ctx, 4)
 	require.ErrorIs(t, err, storeerr.ErrNotFound)
-	require.ElementsMatch(t,
-		[]uuid.UUID{projectExporter.ID, secondExporter.ID},
+	require.ElementsMatch(t, []uuid.UUID{projectExporter.ID, secondExporter.ID},
 		[]uuid.UUID{first.ExporterID, second.ExporterID})
 	require.NotEqual(t, first.ClaimToken, second.ClaimToken)
 	for _, delivery := range []executionstore.OtelExportDelivery{first, second} {
@@ -406,6 +404,48 @@ func TestTurnTraceIgnoresCallerSpoofedIdempotencyKey(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, turn.Links)
 	require.False(t, turn.ContentTruncated)
+}
+
+// A turn opened by a request that carried a W3C trace context joins that
+// trace; a malformed context is ignored rather than rejected.
+func TestTurnTraceJoinsTheCallersTrace(t *testing.T) {
+	ctx := t.Context()
+	fixture := newProcessDaemonFixture(t, ctx, "otel_trace_context")
+	store := fixture.Store.Execution()
+	const traceParent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+
+	openTurn := func(key, traceParent string) uuid.UUID {
+		_, _, _, err := store.CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
+			ProjectID: testProjectID, AgentID: fixture.AgentID, Actor: mustOmnaraActorParams(t, fixture.UserID),
+			ContentBlocks:  json.RawMessage(`[{"type":"text","text":"hello"}]`),
+			IdempotencyKey: key, DeliveryMode: executionstore.DeliveryModeSteering,
+			TraceParent: traceParent,
+		})
+		require.NoError(t, err)
+		_, found := admitNextAgentInputAndOpenTurnForTest(
+			t, ctx, fixture.Store, testProjectID, fixture.AgentID, fixture.Lock.ID)
+		require.True(t, found)
+		var turnID uuid.UUID
+		require.NoError(t, fixture.Store.pool.QueryRow(ctx, `
+			SELECT id FROM agent_turns WHERE agent_id = $1 ORDER BY turn_sequence DESC LIMIT 1`,
+			fixture.AgentID).Scan(&turnID))
+		return turnID
+	}
+
+	turnID := openTurn("otel-trace-context", traceParent)
+	turn, err := store.LoadTurnTrace(ctx, testProjectID, fixture.AgentID, turnID)
+	require.NoError(t, err)
+	require.Equal(t, "4bf92f3577b34da6a3ce929d0e0e4736", turn.Parent.TraceID.String())
+	require.Equal(t, "00f067aa0ba902b7", turn.Parent.SpanID.String())
+	require.Equal(t, byte(1), turn.Parent.Flags)
+	root := oteltrace.Build(turn, oteltrace.VariantOTel).ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
+	require.Equal(t, turn.Parent.TraceID, root.TraceID())
+	require.Equal(t, turn.Parent.SpanID, root.ParentSpanID())
+
+	turnID = openTurn("otel-trace-context-malformed", "not-a-traceparent")
+	turn, err = store.LoadTurnTrace(ctx, testProjectID, fixture.AgentID, turnID)
+	require.NoError(t, err)
+	require.True(t, turn.Parent.IsZero())
 }
 
 func TestTurnTraceBoundsLoadedEventBytes(t *testing.T) {

@@ -8,20 +8,18 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestScrubLogStringRemovesURLParameters(t *testing.T) {
 	input := "GET https://user:pass@example.com/v1/messages?token=secret&include=body#section and /agents?code=abc."
 	got := ScrubLogString(input)
 	for _, forbidden := range []string{"token=secret", "include=body", "code=abc", "user:pass@"} {
-		if strings.Contains(got, forbidden) {
-			t.Fatalf("ScrubLogString() leaked %q in %q", forbidden, got)
-		}
+		require.NotContains(t, got, forbidden, "ScrubLogString() leaked %q in %q", forbidden, got)
 	}
 	for _, want := range []string{"https://example.com/v1/messages#section", "/agents."} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("ScrubLogString() = %q, want %q", got, want)
-		}
+		require.Contains(t, got, want, "ScrubLogString() = %q, want %q", got, want)
 	}
 }
 
@@ -30,45 +28,28 @@ func TestScrubLogStringRedactsSensitiveAssignments(t *testing.T) {
 		`Authorization: Bearer tok_456 Bearer tok_789 {"api_key":"sk-test","message":"keep"}`
 	got := ScrubLogString(input)
 	for _, forbidden := range []string{"tok_123", "hunter2", "${code}", "tok_456", "tok_789", "sk-test"} {
-		if strings.Contains(got, forbidden) {
-			t.Fatalf("ScrubLogString() leaked %q in %q", forbidden, got)
-		}
+		require.NotContains(t, got, forbidden, "ScrubLogString() leaked %q in %q", forbidden, got)
 	}
-	if strings.Count(got, redactedLogValue) != 6 {
-		t.Fatalf("ScrubLogString() = %q, want six redactions", got)
-	}
+	require.Equal(t, 6, strings.Count(got, redactedLogValue), "ScrubLogString() = %q, want six redactions", got)
 	for _, want := range []string{"Authorization: Bearer " + redactedLogValue, "Bearer " + redactedLogValue} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("ScrubLogString() = %q, want %q", got, want)
-		}
+		require.Contains(t, got, want, "ScrubLogString() = %q, want %q", got, want)
 	}
-	if !strings.Contains(got, `"message":"keep"`) {
-		t.Fatalf("ScrubLogString() removed unrelated content: %q", got)
-	}
+	require.Contains(t, got, `"message":"keep"`, "ScrubLogString() removed unrelated content: %q", got)
 }
 
 func TestJSONHandlerScrubsDirectLogValues(t *testing.T) {
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&buf, jsonHandlerOptions(true)))
-	logger.ErrorContext(
-		context.Background(),
-		"request failed",
-		"error",
-		errors.New("post https://example.com/callback?code=abc token=tok_123"),
-		"url",
-		"https://example.com/path?password=secret",
-	)
+	logger.ErrorContext(context.Background(), "request failed", "error",
+		errors.New("post https://example.com/callback?code=abc token=tok_123"), "url",
+		"https://example.com/path?password=secret")
 
 	var record map[string]any
-	if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &record); err != nil {
-		t.Fatalf("decode log record: %v\n%s", err, buf.String())
-	}
+	require.NoError(t, json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &record), "decode log record %s", buf.String())
 	for _, key := range []string{"error", "url"} {
 		got, _ := record[key].(string)
 		for _, forbidden := range []string{"code=abc", "tok_123", "password=secret"} {
-			if strings.Contains(got, forbidden) {
-				t.Fatalf("%s leaked %q in %q", key, forbidden, got)
-			}
+			require.NotContains(t, got, forbidden, "%s leaked %q in %q", key, forbidden, got)
 		}
 	}
 	if record["message"] != "request failed" {
@@ -79,18 +60,12 @@ func TestJSONHandlerScrubsDirectLogValues(t *testing.T) {
 func TestNewJSONHandlerScrubsDirectLogValues(t *testing.T) {
 	var buf bytes.Buffer
 	logger := slog.New(NewJSONHandler(&buf, nil))
-	logger.ErrorContext(
-		context.Background(),
-		"request failed",
-		"error",
-		errors.New("post https://example.com/callback?code=abc token=tok_123"),
-	)
+	logger.ErrorContext(context.Background(), "request failed", "error",
+		errors.New("post https://example.com/callback?code=abc token=tok_123"))
 
 	raw := buf.String()
 	for _, forbidden := range []string{"code=abc", "tok_123"} {
-		if strings.Contains(raw, forbidden) {
-			t.Fatalf("json log output leaked %q in %s", forbidden, raw)
-		}
+		require.NotContains(t, raw, forbidden, "json log output leaked %q in %s", forbidden, raw)
 	}
 }
 
@@ -106,19 +81,14 @@ func TestEventDoneScrubsAttachedStringField(t *testing.T) {
 
 	raw := buf.String()
 	for _, forbidden := range []string{"code=abc123", "state=xyz", "tok_secret"} {
-		if strings.Contains(raw, forbidden) {
-			t.Fatalf("json log output leaked %q in %s", forbidden, raw)
-		}
+		require.NotContains(t, raw, forbidden, "json log output leaked %q in %s", forbidden, raw)
 	}
 
 	var record map[string]any
-	if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &record); err != nil {
-		t.Fatalf("decode log record: %v\n%s", err, raw)
-	}
+	require.NoError(t, json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &record), "decode log record %s", raw)
 	detail, _ := record["detail"].(string)
-	if !strings.Contains(detail, "https://example.com/oauth/callback") || !strings.Contains(detail, redactedLogValue) {
-		t.Fatalf("detail was not scrubbed as expected: %q", detail)
-	}
+	require.Contains(t, detail, "https://example.com/oauth/callback", "detail was not scrubbed as expected")
+	require.Contains(t, detail, redactedLogValue, "detail was not scrubbed as expected")
 	if record["message"] != "provider.callback" || record["event.name"] != "provider.callback" {
 		t.Fatalf("event log identity missing: %+v", record)
 	}
@@ -129,11 +99,7 @@ func TestScrubLogStringRedactsProviderSecrets(t *testing.T) {
 		"key sk-or-v1-abcDEF123 kept prod_credits"
 	got := ScrubLogString(input)
 	for _, forbidden := range []string{"sk_live_51AbC", "rk_test_9xYz", "whsec_q1W2e3", "sk-or-v1-abcDEF123"} {
-		if strings.Contains(got, forbidden) {
-			t.Fatalf("ScrubLogString() leaked %q in %q", forbidden, got)
-		}
+		require.NotContains(t, got, forbidden, "ScrubLogString() leaked %q in %q", forbidden, got)
 	}
-	if !strings.Contains(got, "prod_credits") {
-		t.Fatalf("ScrubLogString() removed unrelated content: %q", got)
-	}
+	require.Contains(t, got, "prod_credits", "ScrubLogString() removed unrelated content: %q", got)
 }

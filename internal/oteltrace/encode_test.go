@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 	"go.opentelemetry.io/collector/pdata/ptrace/ptraceotlp"
 )
@@ -17,9 +19,8 @@ func TestParseEncodingDefaultsToProtobuf(t *testing.T) {
 			t.Errorf("ParseEncoding(%q) = %q, %v; want %q", value, got, ok, want)
 		}
 	}
-	if _, ok := ParseEncoding("grpc"); ok {
-		t.Error("grpc is not an OTLP/HTTP encoding")
-	}
+	_, ok := ParseEncoding("grpc")
+	assert.False(t, ok, "grpc is not an OTLP/HTTP encoding")
 }
 
 func TestEncodingsCarryTheSameSpans(t *testing.T) {
@@ -32,13 +33,10 @@ func TestEncodingsCarryTheSameSpans(t *testing.T) {
 		EncodingJSON:     {"application/json", &ptrace.JSONUnmarshaler{}},
 	} {
 		body, contentType, err := Encode(traces, encoding)
-		if err != nil || contentType != test.contentType {
-			t.Fatalf("encode %s: %v, content type %q", encoding, err, contentType)
-		}
+		require.NoError(t, err, "encode %s", encoding)
+		require.Equal(t, test.contentType, contentType, "encode %s", encoding)
 		decoded, err := test.unmarshaler.UnmarshalTraces(body)
-		if err != nil {
-			t.Fatalf("decode %s: %v", encoding, err)
-		}
+		require.NoError(t, err, "decode %s", encoding)
 		if got, want := mustProto(t, decoded), mustProto(t, traces); string(got) != string(want) {
 			t.Errorf("%s did not round-trip the trace", encoding)
 		}
@@ -48,17 +46,14 @@ func TestEncodingsCarryTheSameSpans(t *testing.T) {
 		!strings.Contains(string(body), `{"key":"gen_ai.usage.input_tokens","value":{"intValue":"100"}}`) {
 		t.Errorf("OTLP/JSON writes IDs as hex and 64-bit integers as strings, got %s", body)
 	}
-	if _, _, err := Encode(traces, "grpc"); err == nil {
-		t.Error("an unknown encoding must fail")
-	}
+	_, _, err = Encode(traces, "grpc")
+	assert.Error(t, err, "an unknown encoding must fail")
 }
 
 func mustProto(t *testing.T, traces ptrace.Traces) []byte {
 	t.Helper()
 	body, err := (&ptrace.ProtoMarshaler{}).MarshalTraces(traces)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return body
 }
 
@@ -67,9 +62,7 @@ func TestParsePartialSuccess(t *testing.T) {
 	partial.PartialSuccess().SetRejectedSpans(3)
 	partial.PartialSuccess().SetErrorMessage("too big")
 	encoded, err := partial.MarshalProto()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, test := range []struct {
 		name, contentType string
 		body              []byte
@@ -101,8 +94,7 @@ func TestVariantsListTheirEncodingsDefaultFirst(t *testing.T) {
 		VariantBraintrust: {EncodingProtobuf},
 		VariantLangSmith:  {EncodingProtobuf},
 	} {
-		if got := variant.Encodings(); !slices.Equal(got, want) {
-			t.Errorf("%s encodings = %v, want %v", variant, got, want)
-		}
+		got := variant.Encodings()
+		assert.True(t, slices.Equal(got, want), "%s encodings = %v, want %v", variant, got, want)
 	}
 }

@@ -10,12 +10,11 @@ import {
 import { getAgentPanelQueryKey, listOrgApiKeysQueryKey } from '@omnara/sdk/tanstack'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act } from 'react'
-import { createRoot } from 'react-dom/client'
 import { expect, it } from 'vitest'
 
 import { fakeApi, jsonResponse } from '@/test/fake-api'
 import { currentUserOrg, fakeId } from '@/test/fixtures'
-import { enableReactActEnvironment } from '@/test/react-act'
+import { setupTestRoot } from '@/test/react-act'
 import { waitForUI } from '@/test/secret-editor'
 
 import { AssistantCreateForm } from './AssistantCreateForm'
@@ -68,11 +67,9 @@ const withoutTools: ProjectModelGrantListItem = {
   supports_tools: false,
 }
 
+const dom = setupTestRoot()
+
 it('creates with the prefilled project and the first model that supports tools, found on a later page', async () => {
-  const restore = enableReactActEnvironment()
-  const container = document.createElement('div')
-  document.body.append(container)
-  const root = createRoot(container)
   let panel: AgentPanel = { revision: 0, state: 'empty' }
   const connected: AgentPanel = {
     revision: 1,
@@ -141,47 +138,37 @@ it('creates with the prefilled project and the first model that supports tools, 
     const { data } = useAgentPanel()
     return data == null || data.selection != null ? null : <Form panel={data} />
   }
-  try {
-    await act(async () => {
-      root.render(
-        <OmnaraClientProvider client={client}>
-          <QueryClientProvider client={cache}>
-            <Setup />
-          </QueryClientProvider>
-        </OmnaraClientProvider>,
-      )
-      await new Promise((resolve) => setTimeout(resolve, 0))
-    })
-    const create = () =>
-      [...container.querySelectorAll('button')].find(
-        (item) => item.textContent.trim() === 'Create assistant',
-      )
-    await waitForUI(() => {
-      expect(create()?.disabled).toBe(false)
-    })
-    await act(async () => {
-      create()?.click()
-      await new Promise((resolve) => setTimeout(resolve, 0))
-    })
-    await waitForUI(() => {
-      expect(create()).toBeUndefined()
-      expect(api.requestsTo('GET', '/api/v1/me/agent-panel')).toHaveLength(1)
-    })
-    await act(async () => {
-      finishRefresh()
-      await refresh
-    })
-    expect(api.requestsTo('POST', createPath).map(({ body }) => body)).toMatchObject([
-      { project_id: project.id, model_id: grant.model.id, automatic: false },
-    ])
-    expect(cache.getQueryState(orgKeys)?.isInvalidated).toBe(true)
-  } finally {
+  await act(async () => {
+    dom.root.render(
+      <OmnaraClientProvider client={client}>
+        <QueryClientProvider client={cache}>
+          <Setup />
+        </QueryClientProvider>
+      </OmnaraClientProvider>,
+    )
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+  const create = () =>
+    [...dom.container.querySelectorAll('button')].find(
+      (item) => item.textContent.trim() === 'Create assistant',
+    )
+  await waitForUI(() => {
+    expect(create()?.disabled).toBe(false)
+  })
+  await act(async () => {
+    create()?.click()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+  await waitForUI(() => {
+    expect(create()).toBeUndefined()
+    expect(api.requestsTo('GET', '/api/v1/me/agent-panel')).toHaveLength(1)
+  })
+  await act(async () => {
     finishRefresh()
-    act(() => {
-      root.unmount()
-    })
-    cache.clear()
-    container.remove()
-    restore()
-  }
+    await refresh
+  })
+  expect(api.requestsTo('POST', createPath).map(({ body }) => body)).toMatchObject([
+    { project_id: project.id, model_id: grant.model.id, automatic: false },
+  ])
+  expect(cache.getQueryState(orgKeys)?.isInvalidated).toBe(true)
 })

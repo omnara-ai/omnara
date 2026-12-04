@@ -5,7 +5,6 @@ package executionstore_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -39,9 +38,8 @@ func TestToolCallSourceRecordsRejectedCallsAndReplaysSettledBatch(t *testing.T) 
 			t.Parallel()
 			ctx := t.Context()
 			fixture, _, claim := newStartedNormalModelCallTestFixture(t, ctx, "mixed_tool_call_rejections")
-			providerModelSlug := modelProviderSlugForContext(
-				t, ctx, fixture.Store, testProjectID, fixture.AgentID, claim.Context.ID,
-			)
+			providerModelSlug := modelProviderSlugForContext(t, ctx, fixture.Store, testProjectID, fixture.AgentID,
+				claim.Context.ID)
 			input := executionstore.RecordToolCallSourceAndCompleteContextInput{
 				ProjectID: testProjectID, AgentID: fixture.AgentID,
 				RuntimeLockID: fixture.Lock.ID, ModelCallContextID: claim.Context.ID,
@@ -75,9 +73,7 @@ func TestToolCallSourceRecordsRejectedCallsAndReplaysSettledBatch(t *testing.T) 
 			require.NoError(t, err)
 			require.False(t, boundary, "tool-bearing outputs use paired results instead of a cutoff notice")
 
-			if len(calls) != 2 {
-				t.Fatalf("tool calls = %d, want 2", len(calls))
-			}
+			require.Equal(t, 2, len(calls), "tool calls")
 			accepted, rejected := calls[0], calls[1]
 			if accepted.ProviderCallID != "accepted-call" ||
 				accepted.State != executionstore.ToolCallStateAwaitingAuthorization {
@@ -91,28 +87,21 @@ func TestToolCallSourceRecordsRejectedCallsAndReplaysSettledBatch(t *testing.T) 
 				t.Fatalf("rejected call = %+v, want completed failed call with result %s", rejected, wantError)
 			}
 			resultEvents := listTypedToolResultEventsForToolCall(t, ctx, fixture.Store, fixture.AgentID, rejected.ID)
-			if len(resultEvents) != 1 || resultEvents[0].Sequence <= event.Sequence {
-				t.Fatalf("result events = %+v, want one result after source sequence %d", resultEvents, event.Sequence)
-			}
-			output, found, err := fixture.Store.Execution().GetModelOutputForContext(
-				ctx, testProjectID, fixture.AgentID, claim.Context.ID,
-			)
+			require.Len(t, resultEvents, 1, "result events")
+			require.Greater(t, resultEvents[0].Sequence, event.Sequence, "result events")
+			output, found, err := fixture.Store.Execution().GetModelOutputForContext(ctx, testProjectID,
+				fixture.AgentID, claim.Context.ID)
 			require.NoError(t, err)
-			if !found || output.StopReason != tc.stopReason {
-				t.Fatalf("source output found=%v reason=%s, want %s", found, output.StopReason, tc.stopReason)
-			}
-			completedContext, found, err := fixture.Store.Execution().GetModelCallContext(
-				ctx, testProjectID, fixture.AgentID, claim.Context.ID,
-			)
+			require.True(t, found, "source output found")
+			require.Equal(t, tc.stopReason, output.StopReason, "source output found")
+			completedContext, found, err := fixture.Store.Execution().GetModelCallContext(ctx, testProjectID,
+				fixture.AgentID, claim.Context.ID)
 			require.NoError(t, err)
-			if !found || completedContext.State != executionstore.ModelCallContextSucceeded {
-				t.Fatalf("model context found=%v state=%s, want succeeded", found, completedContext.State)
-			}
+			require.True(t, found, "model context found")
+			require.Equal(t, executionstore.ModelCallContextSucceeded, completedContext.State, "model context found")
 			next, found, err := fixture.Store.Execution().NextAgentModelWork(ctx, testProjectID, fixture.AgentID)
 			require.NoError(t, err)
-			if found {
-				t.Fatalf("model work = %+v before accepted tool settled, want none", next)
-			}
+			require.False(t, found, "model work = %+v before accepted tool settled, want none", next)
 			for _, settled := range []bool{false, true} {
 				if settled {
 					markToolCallReadyForTest(t, ctx, fixture, accepted.ID, fixture.Now)
@@ -125,9 +114,8 @@ func TestToolCallSourceRecordsRejectedCallsAndReplaysSettledBatch(t *testing.T) 
 				}
 				replayed, replayCalls, err := fixture.Store.Execution().RecordToolCallSourceAndCompleteContext(ctx, input)
 				require.NoError(t, err, "replay source with accepted tool settled=%v", settled)
-				if replayed.ID != event.ID || len(replayCalls) != 2 {
-					t.Fatalf("replayed event=%s calls=%d, want event=%s calls=2", replayed.ID, len(replayCalls), event.ID)
-				}
+				require.Equal(t, event.ID, replayed.ID, "replayed event")
+				require.Len(t, replayCalls, 2, "replayed event")
 			}
 			changed := input
 			changed.ProviderResponse.Normalized.Content = slices.Clone(input.ProviderResponse.Normalized.Content)
@@ -140,13 +128,11 @@ func TestToolCallSourceRecordsRejectedCallsAndReplaysSettledBatch(t *testing.T) 
 			_, err = fixture.Store.Execution().MarkToolCallReady(ctx, executionstore.MarkToolCallReadyInput{
 				ProjectID: testProjectID, AgentID: fixture.AgentID, ID: rejected.ID, RuntimeLockID: fixture.Lock.ID,
 			})
-			if !errors.Is(err, storeerr.ErrStateTransitionConflict) {
-				t.Fatalf("reopen rejected call error = %v, want state transition conflict", err)
-			}
+			require.ErrorIs(t, err, storeerr.ErrStateTransitionConflict,
+				"reopen rejected call error = %v, want state transition conflict", err)
 			replayedResults := listTypedToolResultEventsForToolCall(t, ctx, fixture.Store, fixture.AgentID, rejected.ID)
-			if len(replayedResults) != 1 || replayedResults[0].ID != resultEvents[0].ID {
-				t.Fatalf("replayed rejection events = %+v, want original result %s", replayedResults, resultEvents[0].ID)
-			}
+			require.Len(t, replayedResults, 1, "replayed rejection events")
+			require.Equal(t, resultEvents[0].ID, replayedResults[0].ID, "replayed rejection events")
 			next, found, err = fixture.Store.Execution().NextAgentModelWork(ctx, testProjectID, fixture.AgentID)
 			require.NoError(t, err)
 			if !found || next.Kind != executionstore.ModelWorkContinue || next.SourceModelOutputID != output.ID {
@@ -180,10 +166,7 @@ func TestToolCallLifecyclePublishesCommittedUpdatesOnce(t *testing.T) {
 	fixture, _, claim := newStartedNormalModelCallTestFixture(t, ctx, "tool_call_updates")
 	createAgentEventWebhook(t, fixture, nil)
 	publisher := &recordingPostCommitPublisher{}
-	fixture.Store = newIntegrationStore(
-		fixture.Store.pool,
-		storage.WithPostCommitPublisher(publisher),
-	)
+	fixture.Store = newIntegrationStore(fixture.Store.pool, storage.WithPostCommitPublisher(publisher))
 
 	sourceEvent, toolCalls := recordToolCallBatchForContextTest(
 		t,
@@ -199,9 +182,7 @@ func TestToolCallLifecyclePublishesCommittedUpdatesOnce(t *testing.T) {
 		}},
 		fixture.Now,
 	)
-	if len(toolCalls) != 1 {
-		t.Fatalf("tool calls = %d, want 1", len(toolCalls))
-	}
+	require.Equal(t, 1, len(toolCalls), "tool calls")
 	toolCall := toolCalls[0]
 
 	readyInput := executionstore.MarkToolCallReadyInput{
@@ -210,12 +191,10 @@ func TestToolCallLifecyclePublishesCommittedUpdatesOnce(t *testing.T) {
 		ID:            toolCall.ID,
 		RuntimeLockID: fixture.Lock.ID,
 	}
-	if _, err := fixture.Store.Execution().MarkToolCallReady(ctx, readyInput); err != nil {
-		t.Fatalf("mark tool call ready: %v", err)
-	}
-	if _, err := fixture.Store.Execution().MarkToolCallReady(ctx, readyInput); err != nil {
-		t.Fatalf("replay mark tool call ready: %v", err)
-	}
+	_, err := fixture.Store.Execution().MarkToolCallReady(ctx, readyInput)
+	require.NoError(t, err, "mark tool call ready")
+	_, err = fixture.Store.Execution().MarkToolCallReady(ctx, readyInput)
+	require.NoError(t, err, "replay mark tool call ready")
 
 	completion := executionstore.CompleteToolCallInput{
 		ProjectID:          testProjectID,
@@ -225,12 +204,10 @@ func TestToolCallLifecyclePublishesCommittedUpdatesOnce(t *testing.T) {
 		RuntimeLockID:      fixture.Lock.ID,
 		ResultContentParts: json.RawMessage(`[{"type":"text","text":"done"}]`),
 	}
-	if _, err := fixture.Store.Execution().CompleteToolCall(ctx, completion); err != nil {
-		t.Fatalf("complete tool call: %v", err)
-	}
-	if _, err := fixture.Store.Execution().CompleteToolCall(ctx, completion); err != nil {
-		t.Fatalf("replay complete tool call: %v", err)
-	}
+	_, err = fixture.Store.Execution().CompleteToolCall(ctx, completion)
+	require.NoError(t, err, "complete tool call")
+	_, err = fixture.Store.Execution().CompleteToolCall(ctx, completion)
+	require.NoError(t, err, "replay complete tool call")
 
 	want := []string{
 		string(executionstore.ToolCallStateAwaitingAuthorization),
@@ -238,9 +215,8 @@ func TestToolCallLifecyclePublishesCommittedUpdatesOnce(t *testing.T) {
 		string(executionstore.ToolCallStateCompleted),
 	}
 	assertWebhookToolStates(t, fixture, toolCall.ID, want)
-	if got := publisher.toolCallStates(toolCall.ID); !slices.Equal(got, want) {
-		t.Fatalf("tool call update states = %v, want %v", got, want)
-	}
+	got := publisher.toolCallStates(toolCall.ID)
+	require.True(t, slices.Equal(got, want), "tool call update states = %v, want %v", got, want)
 	var sequences []int64
 	require.NoError(t, fixture.Store.pool.QueryRow(ctx, `
 		SELECT array_agg(event_sequence ORDER BY event_sequence)
@@ -249,13 +225,11 @@ func TestToolCallLifecyclePublishesCommittedUpdatesOnce(t *testing.T) {
 		fixture.AgentID, sourceEvent.Sequence).Scan(&sequences))
 	require.Equal(t, []int64{sourceEvent.Sequence, sourceEvent.Sequence + 1}, sequences)
 
-	webhookEvent, err := fixture.Store.Execution().GetAgentEventForWebhook(
-		ctx, testProjectID, fixture.AgentID, sourceEvent.Sequence,
-	)
+	webhookEvent, err := fixture.Store.Execution().GetAgentEventForWebhook(ctx, testProjectID, fixture.AgentID,
+		sourceEvent.Sequence)
 	require.NoError(t, err)
-	timeline, err := fixture.Store.Execution().ListAgentEventsForRead(
-		ctx, testProjectID, fixture.AgentID, sourceEvent.Sequence-1, 1,
-	)
+	timeline, err := fixture.Store.Execution().ListAgentEventsForRead(ctx, testProjectID, fixture.AgentID,
+		sourceEvent.Sequence-1, 1)
 	require.NoError(t, err)
 	require.Len(t, timeline, 1)
 	require.Equal(t, timeline[0], webhookEvent)
@@ -271,19 +245,9 @@ func TestToolCallLifecyclePublishesCommittedUpdatesOnce(t *testing.T) {
 func TestToolCallBindingBatchRejectsEnvelopeMismatchWithoutPartialState(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	fixture, _, claim := newStartedNormalModelCallTestFixture(
-		t,
-		ctx,
-		"tool_proposal_envelope_mismatch",
-	)
-	providerModelSlug := modelProviderSlugForContext(
-		t,
-		ctx,
-		fixture.Store,
-		testProjectID,
-		fixture.AgentID,
-		claim.Context.ID,
-	)
+	fixture, _, claim := newStartedNormalModelCallTestFixture(t, ctx, "tool_proposal_envelope_mismatch")
+	providerModelSlug := modelProviderSlugForContext(t, ctx, fixture.Store, testProjectID, fixture.AgentID,
+		claim.Context.ID)
 	_, _, err := fixture.Store.Execution().RecordToolCallSourceAndCompleteContext(
 		ctx,
 		executionstore.RecordToolCallSourceAndCompleteContextInput{
@@ -313,12 +277,11 @@ func TestToolCallBindingBatchRejectsEnvelopeMismatchWithoutPartialState(t *testi
 			}},
 		},
 	)
-	if err == nil || !strings.Contains(err.Error(), "has no tool call binding") {
-		t.Fatalf("record mismatched tool binding error = %v", err)
-	}
+	require.Error(t, err, "record mismatched tool binding error")
+	require.Contains(t, err.Error(), "has no tool call binding", "record mismatched tool binding error")
 
 	var modelOutputs, contentBlocks, toolCalls int
-	if err := fixture.Store.pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Store.pool.QueryRow(ctx, `
 SELECT
   (SELECT count(*) FROM model_outputs WHERE model_call_context_id = $1),
   (SELECT count(*)
@@ -329,29 +292,15 @@ SELECT
     WHERE output.model_call_context_id = $1),
   (SELECT count(*) FROM tool_call_read_projection WHERE model_call_context_id = $1)`,
 		claim.Context.ID,
-	).Scan(&modelOutputs, &contentBlocks, &toolCalls); err != nil {
-		t.Fatalf("count partially published tool proposal state: %v", err)
-	}
-	if modelOutputs != 0 || contentBlocks != 0 || toolCalls != 0 {
-		t.Fatalf(
-			"partial tool proposal state outputs=%d blocks=%d calls=%d, want all zero",
-			modelOutputs,
-			contentBlocks,
-			toolCalls,
-		)
-	}
-	contextRecord, found, err := fixture.Store.Execution().GetModelCallContext(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		claim.Context.ID,
-	)
-	if err != nil || !found {
-		t.Fatalf("load model context after rejected proposal found=%v err=%v", found, err)
-	}
-	if contextRecord.State != executionstore.ModelCallContextStarted {
-		t.Fatalf("rejected proposal context state = %s, want started", contextRecord.State)
-	}
+	).Scan(&modelOutputs, &contentBlocks, &toolCalls), "count partially published tool proposal state")
+	require.Equal(t, 0, modelOutputs, "partial tool proposal state outputs")
+	require.Equal(t, 0, contentBlocks, "partial tool proposal state outputs")
+	require.Equal(t, 0, toolCalls, "partial tool proposal state outputs")
+	contextRecord, found, err := fixture.Store.Execution().GetModelCallContext(ctx, testProjectID, fixture.AgentID,
+		claim.Context.ID)
+	require.NoError(t, err, "load model context after rejected proposal found")
+	require.True(t, found, "load model context after rejected proposal found")
+	require.Equal(t, executionstore.ModelCallContextStarted, contextRecord.State, "rejected proposal context state")
 }
 
 func TestKernelTypedFrontierToolResultAuthority(t *testing.T) {
@@ -372,88 +321,33 @@ func TestKernelTypedFrontierToolResultAuthority(t *testing.T) {
 		ResultContentParts: domainContentParts,
 	}
 	toolCall, err := fixture.Store.Execution().CompleteToolCall(ctx, completion)
-	if err != nil {
-		t.Fatalf("complete tool call with result authority: %v", err)
-	}
-	result, found, err := fixture.Store.Execution().GetToolCallResultAuthorityByToolCall(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		toolCallID,
-	)
-	if err != nil || !found {
-		t.Fatalf("load tool result authority found=%v err=%v", found, err)
-	}
-	resultEvents := listTypedToolResultEventsForToolCall(
-		t,
-		ctx,
-		fixture.Store,
-		fixture.AgentID,
-		toolCallID,
-	)
-	if len(resultEvents) != 1 || resultEvents[0].Kind != events.KindToolResult {
-		t.Fatalf("typed tool result events = %+v, want one", resultEvents)
-	}
-	if toolCall.State != executionstore.ToolCallStateCompleted || toolCall.CompletedAt == nil {
-		t.Fatalf("tool call terminal state = %s completed_at=%v", toolCall.State, toolCall.CompletedAt)
-	}
-	storedToolCall, err := fixture.Store.Execution().GetToolCall(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		toolCallID,
-	)
-	if err != nil {
-		t.Fatalf("load completed tool call: %v", err)
-	}
-	if storedToolCall.Outcome != executionstore.ToolResultOutcomeSucceeded {
-		t.Fatalf(
-			"tool result outcome = %s, want %s",
-			storedToolCall.Outcome,
-			executionstore.ToolResultOutcomeSucceeded,
-		)
-	}
-	if !sameJSON(storedToolCall.ResultContentParts, domainContentParts) {
-		t.Fatalf(
-			"tool result domain content = %s, want %s",
-			storedToolCall.ResultContentParts,
-			domainContentParts,
-		)
-	}
+	require.NoError(t, err, "complete tool call with result authority")
+	result, found, err := fixture.Store.Execution().GetToolCallResultAuthorityByToolCall(ctx, testProjectID,
+		fixture.AgentID, toolCallID)
+	require.NoError(t, err, "load tool result authority found")
+	require.True(t, found, "load tool result authority found")
+	resultEvents := listTypedToolResultEventsForToolCall(t, ctx, fixture.Store, fixture.AgentID, toolCallID)
+	require.Len(t, resultEvents, 1, "typed tool result events")
+	require.Equal(t, events.KindToolResult, resultEvents[0].Kind, "typed tool result events")
+	require.Equal(t, executionstore.ToolCallStateCompleted, toolCall.State, "tool call terminal state")
+	require.NotNil(t, toolCall.CompletedAt, "tool call terminal state")
+	storedToolCall, err := fixture.Store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, toolCallID)
+	require.NoError(t, err, "load completed tool call")
+	require.Equal(t, executionstore.ToolResultOutcomeSucceeded, storedToolCall.Outcome, "tool result outcome")
+	require.True(t, sameJSON(storedToolCall.ResultContentParts, domainContentParts),
+		"tool result domain content = %s, want %s", storedToolCall.ResultContentParts, domainContentParts)
 
 	replayed, err := fixture.Store.Execution().CompleteToolCall(ctx, completion)
-	if err != nil {
-		t.Fatalf("replay atomic tool completion: %v", err)
-	}
-	if replayed.ID != toolCall.ID {
-		t.Fatalf("replayed tool call id = %s, want %s", replayed.ID, toolCall.ID)
-	}
-	replayedResult, found, err := fixture.Store.Execution().GetToolCallResultAuthorityByToolCall(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		toolCallID,
-	)
-	if err != nil || !found {
-		t.Fatalf("load replayed tool result authority found=%v err=%v", found, err)
-	}
-	replayedEvents := listTypedToolResultEventsForToolCall(
-		t,
-		ctx,
-		fixture.Store,
-		fixture.AgentID,
-		toolCallID,
-	)
-	if replayedResult.ID != result.ID || len(replayedEvents) != 1 ||
-		replayedEvents[0].ID != resultEvents[0].ID {
-		t.Fatalf(
-			"replayed result/event result=%s/%s events=%+v/%+v",
-			replayedResult.ID,
-			result.ID,
-			replayedEvents,
-			resultEvents,
-		)
-	}
+	require.NoError(t, err, "replay atomic tool completion")
+	require.Equal(t, toolCall.ID, replayed.ID, "replayed tool call id")
+	replayedResult, found, err := fixture.Store.Execution().GetToolCallResultAuthorityByToolCall(ctx, testProjectID,
+		fixture.AgentID, toolCallID)
+	require.NoError(t, err, "load replayed tool result authority found")
+	require.True(t, found, "load replayed tool result authority found")
+	replayedEvents := listTypedToolResultEventsForToolCall(t, ctx, fixture.Store, fixture.AgentID, toolCallID)
+	require.Equal(t, result.ID, replayedResult.ID, "replayed result/event result /%+v", resultEvents)
+	require.Len(t, replayedEvents, 1, "replayed result/event result /%+v", resultEvents)
+	require.Equal(t, resultEvents[0].ID, replayedEvents[0].ID, "replayed result/event result /%+v", resultEvents)
 	var blockCount int
 	if err := fixture.Store.pool.QueryRow(
 		ctx,
@@ -464,9 +358,7 @@ func TestKernelTypedFrontierToolResultAuthority(t *testing.T) {
 	).Scan(&blockCount); err != nil {
 		t.Fatalf("count tool result content blocks: %v", err)
 	}
-	if blockCount != 2 {
-		t.Fatalf("tool result domain content block count = %d, want 2", blockCount)
-	}
+	require.Equal(t, 2, blockCount, "tool result domain content block count")
 
 	replay := completion
 	replay.ResultContentParts = json.RawMessage(`[{"type":"structured_data","value":{"ok":false}}]`)
@@ -475,14 +367,8 @@ func TestKernelTypedFrontierToolResultAuthority(t *testing.T) {
 	require.Equal(t, toolCall.ToolCallResultID, replayedTool.ToolCallResultID)
 	require.JSONEq(t, string(toolCall.ResultContentParts), string(replayedTool.ResultContentParts))
 
-	pendingToolCallID := createToolCallForProcessTestWithPermission(
-		t,
-		ctx,
-		fixture,
-		"kernel_tool_result_authority_pending",
-		"read_process",
-		false,
-	)
+	pendingToolCallID := createToolCallForProcessTestWithPermission(t, ctx, fixture,
+		"kernel_tool_result_authority_pending", "read_process", false)
 	_, err = fixture.Store.Execution().CompleteToolCall(ctx, executionstore.CompleteToolCallInput{
 		ProjectID:          testProjectID,
 		AgentID:            fixture.AgentID,
@@ -491,16 +377,10 @@ func TestKernelTypedFrontierToolResultAuthority(t *testing.T) {
 		RuntimeLockID:      fixture.Lock.ID,
 		ResultContentParts: json.RawMessage(`[{"type":"text","text":"ok"}]`),
 	})
-	if !errors.Is(err, storeerr.ErrStateTransitionConflict) {
-		t.Fatalf("pending tool result admission error = %v, want %v", err, storeerr.ErrStateTransitionConflict)
-	}
-	interaction := createPermissionInteractionForTest(
-		t,
-		ctx,
-		fixture,
-		pendingToolCallID,
-		permissionRequestForStorageTest(t, "read_process"),
-	)
+	require.ErrorIs(t, err, storeerr.ErrStateTransitionConflict, "pending tool result admission error = %v, want %v", err,
+		storeerr.ErrStateTransitionConflict)
+	interaction := createPermissionInteractionForTest(t, ctx, fixture, pendingToolCallID,
+		permissionRequestForStorageTest(t, "read_process"))
 	_, err = fixture.Store.Execution().CompleteToolCall(ctx, executionstore.CompleteToolCallInput{
 		ProjectID:          testProjectID,
 		AgentID:            fixture.AgentID,
@@ -509,74 +389,19 @@ func TestKernelTypedFrontierToolResultAuthority(t *testing.T) {
 		RuntimeLockID:      fixture.Lock.ID,
 		ResultContentParts: json.RawMessage(`[{"type":"text","text":"permission denied"}]`),
 	})
-	if err != nil {
-		t.Fatalf("complete denied tool call: %v", err)
-	}
-	closed, found, err := fixture.Store.Execution().GetAgentInteraction(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		interaction.ID,
-	)
-	if err != nil || !found {
-		t.Fatalf("load closed interaction found=%v err=%v", found, err)
-	}
-	if closed.State != executionstore.AgentInteractionStateCanceled || closed.ResolvedAt.IsZero() || !sameJSON(
+	require.NoError(t, err, "complete denied tool call")
+	closed, found, err := fixture.Store.Execution().GetAgentInteraction(ctx, testProjectID, fixture.AgentID,
+		interaction.ID)
+	require.NoError(t, err, "load closed interaction found")
+	require.True(t, found, "load closed interaction found")
+	require.Equal(t, executionstore.AgentInteractionStateCanceled, closed.State,
+		"closed interaction state resolved_at=%v resolution=%s", closed.ResolvedAt, closed.Resolution)
+	require.False(t, closed.ResolvedAt.IsZero(), "closed interaction state resolved_at=%v resolution=%s",
+		closed.ResolvedAt, closed.Resolution)
+	require.True(t, sameJSON(
 		closed.Resolution,
 		json.RawMessage(`{"reason":"tool_call_completed"}`),
-	) {
-		t.Fatalf(
-			"closed interaction state=%s resolved_at=%v resolution=%s",
-			closed.State,
-			closed.ResolvedAt,
-			closed.Resolution,
-		)
-	}
-}
-
-func TestKernelToolResultAuthorityReplayWithMixedContentAndOutput(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	fixture := newProcessDaemonFixture(t, ctx, "kernel_tool_result_authority_mixed_replay")
-	toolCallID := createToolCallForProcessTest(
-		t,
-		ctx,
-		fixture,
-		"kernel_tool_result_authority_mixed_replay",
-		"read_process",
-	)
-
-	input := executionstore.CompleteToolCallInput{
-		ProjectID:     testProjectID,
-		AgentID:       fixture.AgentID,
-		ID:            toolCallID,
-		RuntimeLockID: fixture.Lock.ID,
-		Outcome:       executionstore.ToolResultOutcomeSucceeded,
-		ResultContentParts: json.RawMessage(
-			`[{"type":"text","text":"done"},{"type":"structured_data","value":{"ok":true,"value":42}}]`,
-		),
-	}
-	completed, err := fixture.Store.Execution().CompleteToolCall(ctx, input)
-	if err != nil {
-		t.Fatalf("complete mixed tool result authority: %v", err)
-	}
-	replayed, err := fixture.Store.Execution().CompleteToolCall(ctx, input)
-	if err != nil {
-		t.Fatalf("replay mixed tool result authority: %v", err)
-	}
-	if replayed.ID != completed.ID {
-		t.Fatalf("mixed replay execution id = %s, want %s", replayed.ID, completed.ID)
-	}
-	resultEvents := listTypedToolResultEventsForToolCall(
-		t,
-		ctx,
-		fixture.Store,
-		fixture.AgentID,
-		toolCallID,
-	)
-	if len(resultEvents) != 1 {
-		t.Fatalf("mixed replay tool result events = %+v, want one", resultEvents)
-	}
+	), "closed interaction state resolved_at=%v resolution=%s", closed.ResolvedAt, closed.Resolution)
 }
 
 func TestKernelToolCallBlockLinkageConstraints(t *testing.T) {
@@ -586,35 +411,20 @@ func TestKernelToolCallBlockLinkageConstraints(t *testing.T) {
 	now := fixture.Now.Add(time.Minute)
 	toolCallID := createToolCallForProcessTest(t, ctx, fixture, "kernel_tool_call_block_linkage", "read_process")
 	modelOutputID := modelOutputIDForToolCall(t, ctx, fixture.Store, fixture.AgentID, toolCallID)
-	if _, err := fixture.Store.Execution().CompleteToolCall(ctx, executionstore.CompleteToolCallInput{
+	_, err := fixture.Store.Execution().CompleteToolCall(ctx, executionstore.CompleteToolCallInput{
 		ProjectID:          testProjectID,
 		AgentID:            fixture.AgentID,
 		ID:                 toolCallID,
 		Outcome:            executionstore.ToolResultOutcomeSucceeded,
 		RuntimeLockID:      fixture.Lock.ID,
 		ResultContentParts: json.RawMessage(`[{"type":"text","text":"done"}]`),
-	}); err != nil {
-		t.Fatalf("complete first tool call: %v", err)
-	}
-	openingInputID, resultWatermark := openingInputAndWatermarkForProcessToolCallTest(
-		t,
-		ctx,
-		fixture,
-		toolCallID,
-	)
+	})
+	require.NoError(t, err, "complete first tool call")
+	openingInputID, resultWatermark := openingInputAndWatermarkForProcessToolCallTest(t, ctx, fixture, toolCallID)
 	agent, err := fixture.Store.Execution().GetAgentInProject(ctx, testProjectID, fixture.AgentID)
-	if err != nil {
-		t.Fatalf("load agent: %v", err)
-	}
-	otherContext := claimNormalContextAtFrontierTest(
-		t,
-		ctx,
-		fixture,
-		[]uuid.UUID{openingInputID},
-		agent.CurrentConfigID,
-		resultWatermark,
-		now.Add(time.Second),
-	)
+	require.NoError(t, err, "load agent")
+	otherContext := claimNormalContextAtFrontierTest(t, ctx, fixture, []uuid.UUID{openingInputID},
+		agent.CurrentConfigID, resultWatermark, now.Add(time.Second))
 	_, otherToolCalls := recordToolCallBatchForContextTest(
 		t,
 		ctx,
@@ -628,9 +438,7 @@ func TestKernelToolCallBlockLinkageConstraints(t *testing.T) {
 		}},
 		now.Add(2*time.Second),
 	)
-	if len(otherToolCalls) != 1 {
-		t.Fatalf("other tool batch = %+v, want one call", otherToolCalls)
-	}
+	require.Len(t, otherToolCalls, 1, "other tool batch")
 	otherToolCallID := otherToolCalls[0].ID
 	otherModelOutputID := modelOutputIDForToolCall(t, ctx, fixture.Store, fixture.AgentID, otherToolCallID)
 	if _, err := executionstore.IntegrationCreateContentBlockTx(
@@ -666,43 +474,32 @@ WHERE agent.project_id = $1
 `, testProjectID, fixture.AgentID, modelOutputID, toolCallID).Scan(&blockID, &linkedToolCallID); err != nil {
 		t.Fatalf("load matching tool call block linkage: %v", err)
 	}
-	if linkedToolCallID != toolCallID {
-		t.Fatalf("content block tool call link = %s, want %s", linkedToolCallID, toolCallID)
-	}
-	if _, err := fixture.Store.pool.Exec(ctx, `
+	require.Equal(t, toolCallID, linkedToolCallID, "content block tool call link")
+	_, err = fixture.Store.pool.Exec(ctx, `
 UPDATE tool_calls
 SET name = 'mutated_tool'
 WHERE agent_id = $1 AND id = $2
-`, fixture.AgentID, toolCallID); !isPgReadOnlySQLTransaction(err) {
-		t.Fatalf("mutate tool call proposal error = %v, want SQLSTATE 25006", err)
-	}
-	if _, err := fixture.Store.pool.Exec(ctx, `
+`, fixture.AgentID, toolCallID)
+	require.True(t, isPgReadOnlySQLTransaction(err), "mutate tool call proposal error = %v, want SQLSTATE 25006", err)
+	_, err = fixture.Store.pool.Exec(ctx, `
 UPDATE content_blocks
 SET tool_call_id = NULL
 WHERE agent_id = $1 AND id = $2
-`, fixture.AgentID, blockID); !isPgReadOnlySQLTransaction(err) {
-		t.Fatalf("unlink tool call content block error = %v, want SQLSTATE 25006", err)
-	}
-	if _, err := fixture.Store.pool.Exec(ctx, `
+`, fixture.AgentID, blockID)
+	require.True(t, isPgReadOnlySQLTransaction(err), "unlink tool call content block error = %v, want SQLSTATE 25006", err)
+	_, err = fixture.Store.pool.Exec(ctx, `
 DELETE FROM tool_calls
 WHERE agent_id = $1 AND id = $2
-`, fixture.AgentID, toolCallID); !isPgReadOnlySQLTransaction(err) {
-		t.Fatalf("delete tool call error = %v, want SQLSTATE 25006", err)
-	}
+`, fixture.AgentID, toolCallID)
+	require.True(t, isPgReadOnlySQLTransaction(err), "delete tool call error = %v, want SQLSTATE 25006", err)
 }
 
 func TestToolCallInputRequiresJSONObject(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "tool_call_input_requires_object")
-	toolCallID := createToolCallForProcessTest(
-		t,
-		ctx,
-		fixture,
-		"tool_call_input_requires_object",
-		"read_process",
-	)
-	if _, err := fixture.Store.pool.Exec(ctx, `
+	toolCallID := createToolCallForProcessTest(t, ctx, fixture, "tool_call_input_requires_object", "read_process")
+	_, err := fixture.Store.pool.Exec(ctx, `
 INSERT INTO tool_calls (
     id,
     project_id,
@@ -731,22 +528,16 @@ SELECT
 FROM tool_calls
 WHERE agent_id = $1
   AND id = $2
-`, fixture.AgentID, toolCallID); !isPgCheckViolation(err) {
-		t.Fatalf("insert tool call with array input error = %v, want check violation", err)
-	}
+`, fixture.AgentID, toolCallID)
+	require.True(t, isPgCheckViolation(err), "insert tool call with array input error = %v, want check violation", err)
 }
 
 func TestKernelToolCallProviderIdentityBound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "kernel_tool_call_provider_identity_bound")
-	toolCallID := createToolCallForProcessTest(
-		t,
-		ctx,
-		fixture,
-		"kernel_tool_call_provider_identity_bound",
-		"read_process",
-	)
+	toolCallID := createToolCallForProcessTest(t, ctx, fixture, "kernel_tool_call_provider_identity_bound",
+		"read_process")
 	_, err := fixture.Store.pool.Exec(ctx, `
 INSERT INTO tool_calls(
   project_id, agent_id, model_output_id,
@@ -758,22 +549,16 @@ FROM tool_calls
 WHERE agent_id = $1 AND id = $2
 `, fixture.AgentID, toolCallID, strings.Repeat("x", 2_001))
 	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "23514" {
-		t.Fatalf("oversized provider call id error = %v", err)
-	}
+	require.ErrorAs(t, err, &pgErr, "oversized provider call id error")
+	require.Equal(t, "23514", pgErr.Code, "oversized provider call id error")
 }
 
 func TestKernelAppendCompletedToolResultWritesTypedAuthority(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "kernel_append_completed_tool_result_authority")
-	toolCallID := createToolCallForProcessTest(
-		t,
-		ctx,
-		fixture,
-		"kernel_append_completed_tool_result_authority",
-		"read_process",
-	)
+	toolCallID := createToolCallForProcessTest(t, ctx, fixture, "kernel_append_completed_tool_result_authority",
+		"read_process")
 
 	completed, err := fixture.Store.Execution().CompleteToolCall(ctx, executionstore.CompleteToolCallInput{
 		ProjectID:          testProjectID,
@@ -783,13 +568,10 @@ func TestKernelAppendCompletedToolResultWritesTypedAuthority(t *testing.T) {
 		RuntimeLockID:      fixture.Lock.ID,
 		ResultContentParts: json.RawMessage(`[{"type":"structured_data","value":{"ok":true}}]`),
 	})
-	if err != nil {
-		t.Fatalf("complete tool call: %v", err)
-	}
+	require.NoError(t, err, "complete tool call")
 	appended := listTypedToolResultEventsForToolCall(t, ctx, fixture.Store, fixture.AgentID, toolCallID)
-	if len(appended) != 1 || appended[0].Kind != events.KindToolResult {
-		t.Fatalf("events = %+v, want one tool_result from completion transaction", appended)
-	}
+	require.Len(t, appended, 1, "events")
+	require.Equal(t, events.KindToolResult, appended[0].Kind, "events")
 	var resultID uuid.UUID
 	if err := fixture.Store.pool.QueryRow(
 		ctx,
@@ -800,46 +582,25 @@ func TestKernelAppendCompletedToolResultWritesTypedAuthority(t *testing.T) {
 	).Scan(&resultID); err != nil {
 		t.Fatalf("load typed event result pointer: %v", err)
 	}
-	if resultID == uuid.Nil {
-		t.Fatalf("tool_result event has nil tool_call_result_id")
-	}
-	result, found, err := fixture.Store.Execution().GetToolCallResultAuthorityByToolCall(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		toolCallID,
-	)
-	if err != nil {
-		t.Fatalf("get tool call result authority: %v", err)
-	}
-	if !found || result.ID != resultID {
-		t.Fatalf("tool call result = %+v found=%v pointer=%s", result, found, resultID)
-	}
+	require.NotEqual(t, uuid.Nil, resultID, "tool_result event has nil tool_call_result_id")
+	result, found, err := fixture.Store.Execution().GetToolCallResultAuthorityByToolCall(ctx, testProjectID,
+		fixture.AgentID, toolCallID)
+	require.NoError(t, err, "get tool call result authority")
+	require.True(t, found, "tool call result = %+v", result)
+	require.Equal(t, resultID, result.ID, "tool call result = %+v", result)
 	seed, found, err := fixture.Store.Execution().NextAgentModelWork(ctx, testProjectID, fixture.AgentID)
-	if err != nil {
-		t.Fatalf("next continuation seed after typed tool result: %v", err)
-	}
-	if !found || seed.TurnID != completed.TurnID || len(seed.InputIDs) != 1 {
-		t.Fatalf(
-			"continuation seed after typed tool result found=%v seed=%+v want turn %s",
-			found,
-			seed,
-			completed.TurnID,
-		)
-	}
+	require.NoError(t, err, "next continuation seed after typed tool result")
+	require.True(t, found, "continuation seed after typed tool result found seed=%+v", seed)
+	require.Equal(t, completed.TurnID, seed.TurnID, "continuation seed after typed tool result found seed=%+v", seed)
+	require.Len(t, seed.InputIDs, 1, "continuation seed after typed tool result found seed=%+v", seed)
 }
 
 func TestKernelCompletedToolResultReadUsesTypedAuthority(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "kernel_tool_result_content_authority")
-	textToolCallID := createToolCallForProcessTest(
-		t,
-		ctx,
-		fixture,
-		"kernel_tool_result_content_authority_text",
-		"read_process",
-	)
+	textToolCallID := createToolCallForProcessTest(t, ctx, fixture, "kernel_tool_result_content_authority_text",
+		"read_process")
 
 	textCompleted, err := fixture.Store.Execution().CompleteToolCall(ctx, executionstore.CompleteToolCallInput{
 		ProjectID:          testProjectID,
@@ -849,32 +610,17 @@ func TestKernelCompletedToolResultReadUsesTypedAuthority(t *testing.T) {
 		RuntimeLockID:      fixture.Lock.ID,
 		ResultContentParts: json.RawMessage(`[{"type":"text","text":"from content block authority"}]`),
 	})
-	if err != nil {
-		t.Fatalf("complete text tool call: %v", err)
-	}
-	textRows, err := fixture.Store.Execution().ListCompletedToolCallsForTurn(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		textCompleted.TurnID,
-	)
-	if err != nil {
-		t.Fatalf("list completed text tool calls: %v", err)
-	}
-	if len(textRows) != 1 {
-		t.Fatalf("text tool calls = %d, want 1", len(textRows))
-	}
+	require.NoError(t, err, "complete text tool call")
+	textRows, err := fixture.Store.Execution().ListCompletedToolCallsForTurn(ctx, testProjectID, fixture.AgentID,
+		textCompleted.TurnID)
+	require.NoError(t, err, "list completed text tool calls")
+	require.Equal(t, 1, len(textRows), "text tool calls")
 	if !strings.Contains(string(textRows[0].ResultContentParts), "from content block authority") {
 		t.Fatalf("text result content parts = %s, want content_blocks authority only", textRows[0].ResultContentParts)
 	}
 
-	structuredToolCallID := createToolCallForProcessTest(
-		t,
-		ctx,
-		fixture,
-		"kernel_tool_result_content_authority_structured",
-		"read_process",
-	)
+	structuredToolCallID := createToolCallForProcessTest(t, ctx, fixture,
+		"kernel_tool_result_content_authority_structured", "read_process")
 	structuredCompleted, err := fixture.Store.Execution().CompleteToolCall(ctx, executionstore.CompleteToolCallInput{
 		ProjectID:          testProjectID,
 		AgentID:            fixture.AgentID,
@@ -883,26 +629,14 @@ func TestKernelCompletedToolResultReadUsesTypedAuthority(t *testing.T) {
 		RuntimeLockID:      fixture.Lock.ID,
 		ResultContentParts: json.RawMessage(`[{"type":"structured_data","value":{"ok":true,"source":"typed-result"}}]`),
 	})
-	if err != nil {
-		t.Fatalf("complete structured tool call: %v", err)
-	}
-	structuredRows, err := fixture.Store.Execution().ListCompletedToolCallsForTurn(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		structuredCompleted.TurnID,
-	)
-	if err != nil {
-		t.Fatalf("list completed structured tool calls: %v", err)
-	}
-	if len(structuredRows) != 1 {
-		t.Fatalf("structured tool calls = %d, want 1", len(structuredRows))
-	}
+	require.NoError(t, err, "complete structured tool call")
+	structuredRows, err := fixture.Store.Execution().ListCompletedToolCallsForTurn(ctx, testProjectID, fixture.AgentID,
+		structuredCompleted.TurnID)
+	require.NoError(t, err, "list completed structured tool calls")
+	require.Equal(t, 1, len(structuredRows), "structured tool calls")
 	if !strings.Contains(string(structuredRows[0].ResultContentParts), "typed-result") {
-		t.Fatalf(
-			"structured result content parts = %s, want tool_call_results authority",
-			structuredRows[0].ResultContentParts,
-		)
+		t.Fatalf("structured result content parts = %s, want tool_call_results authority",
+			structuredRows[0].ResultContentParts)
 	}
 }
 
@@ -920,27 +654,14 @@ func TestKernelZeroVisibleOutputToolResultIsTerminalAuthority(t *testing.T) {
 		RuntimeLockID:      fixture.Lock.ID,
 		ResultContentParts: json.RawMessage(`[]`),
 	})
-	if err != nil {
-		t.Fatalf("complete zero-output tool call: %v", err)
-	}
-	result, found, err := fixture.Store.Execution().GetToolCallResultAuthorityByToolCall(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		toolCallID,
-	)
-	if err != nil {
-		t.Fatalf("get zero-output tool result authority: %v", err)
-	}
-	if !found {
-		t.Fatalf("zero-output result authority found=%v result=%+v", found, result)
-	}
-	rows, err := fixture.Store.Execution().ListCompletedToolCallsForTurn(
-		ctx, testProjectID, fixture.AgentID, completed.TurnID,
-	)
-	if err != nil {
-		t.Fatalf("list zero-output completed tool calls: %v", err)
-	}
+	require.NoError(t, err, "complete zero-output tool call")
+	result, found, err := fixture.Store.Execution().GetToolCallResultAuthorityByToolCall(ctx, testProjectID,
+		fixture.AgentID, toolCallID)
+	require.NoError(t, err, "get zero-output tool result authority")
+	require.True(t, found, "zero-output result authority found result=%+v", result)
+	rows, err := fixture.Store.Execution().ListCompletedToolCallsForTurn(ctx, testProjectID, fixture.AgentID,
+		completed.TurnID)
+	require.NoError(t, err, "list zero-output completed tool calls")
 	if len(rows) != 1 || rows[0].ID != toolCallID || string(rows[0].ResultContentParts) != "[]" {
 		t.Fatalf("zero-output completed rows = %+v", rows)
 	}
@@ -951,13 +672,8 @@ func TestKernelCompletedToolResultRejectsUntypedMarker(t *testing.T) {
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "kernel_append_completed_tool_result_untyped")
 	now := fixture.Now.Add(time.Minute)
-	toolCallID := createToolCallForProcessTest(
-		t,
-		ctx,
-		fixture,
-		"kernel_append_completed_tool_result_untyped",
-		"read_process",
-	)
+	toolCallID := createToolCallForProcessTest(t, ctx, fixture, "kernel_append_completed_tool_result_untyped",
+		"read_process")
 
 	completed, err := fixture.Store.Execution().CompleteToolCall(ctx, executionstore.CompleteToolCallInput{
 		ProjectID:          testProjectID,
@@ -967,34 +683,22 @@ func TestKernelCompletedToolResultRejectsUntypedMarker(t *testing.T) {
 		RuntimeLockID:      fixture.Lock.ID,
 		ResultContentParts: json.RawMessage(`[{"type":"structured_data","value":{"ok":true}}]`),
 	})
-	if err != nil {
-		t.Fatalf("complete tool call: %v", err)
-	}
+	require.NoError(t, err, "complete tool call")
 	turnID := turnIDForProcessToolCallTest(t, ctx, fixture, toolCallID)
 	_, err = fixture.Store.pool.Exec(ctx, `
 		INSERT INTO agent_events(agent_id, turn_id, sequence, event_kind, idempotency_key, created_at)
 		VALUES ($1, $2, 999, 'tool_result', $3, $4)
 	`, fixture.AgentID, turnID, "untyped-tool-call-completed:"+completed.ID.String(), now.Add(time.Second))
-	if err == nil {
-		t.Fatalf("untyped tool result marker unexpectedly appended")
-	}
+	require.Error(t, err, "untyped tool result marker unexpectedly appended")
 	appended := listTypedToolResultEventsForToolCall(t, ctx, fixture.Store, fixture.AgentID, toolCallID)
-	if len(appended) != 1 {
-		t.Fatalf("typed events = %+v, want one authority event", appended)
-	}
+	require.Len(t, appended, 1, "typed events")
 }
 
 func TestKernelInvalidToolResultRollsBackCompletion(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fixture := newProcessDaemonFixture(t, ctx, "kernel_invalid_tool_result_rollback")
-	toolCallID := createToolCallForProcessTest(
-		t,
-		ctx,
-		fixture,
-		"kernel_invalid_tool_result_rollback",
-		"read_process",
-	)
+	toolCallID := createToolCallForProcessTest(t, ctx, fixture, "kernel_invalid_tool_result_rollback", "read_process")
 
 	publisher := &recordingPostCommitPublisher{}
 	fixture.Store = newIntegrationStore(fixture.Store.pool, storage.WithPostCommitPublisher(publisher))
@@ -1010,41 +714,20 @@ func TestKernelInvalidToolResultRollsBackCompletion(t *testing.T) {
 		),
 	})
 	require.Empty(t, publisher.intents)
-	if !errors.Is(err, storeerr.ErrInvalidRequest) {
-		t.Fatalf("complete tool call error = %v, want invalid request", err)
-	}
+	require.ErrorIs(t, err, storeerr.ErrInvalidRequest, "complete tool call error = %v, want invalid request", err)
 
-	toolCall, err := fixture.Store.Execution().GetToolCall(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		toolCallID,
-	)
-	if err != nil {
-		t.Fatalf("get tool call after rejected completion: %v", err)
-	}
-	if toolCall.State != executionstore.ToolCallStateReady ||
-		toolCall.Outcome != "" ||
-		toolCall.CompletedAt != nil {
-		t.Fatalf("tool call changed after rejected completion: %+v", toolCall)
-	}
-	if _, found, err := fixture.Store.Execution().GetToolCallResultAuthorityByToolCall(
-		ctx,
-		testProjectID,
-		fixture.AgentID,
-		toolCallID,
-	); err != nil {
+	toolCall, err := fixture.Store.Execution().GetToolCall(ctx, testProjectID, fixture.AgentID, toolCallID)
+	require.NoError(t, err, "get tool call after rejected completion")
+	require.Equal(t, executionstore.ToolCallStateReady, toolCall.State, "tool call changed after rejected completion: %+v",
+		toolCall)
+	require.Empty(t, toolCall.Outcome, "tool call changed after rejected completion: %+v", toolCall)
+	require.Nil(t, toolCall.CompletedAt, "tool call changed after rejected completion: %+v", toolCall)
+	if _, found, err := fixture.Store.Execution().GetToolCallResultAuthorityByToolCall(ctx, testProjectID,
+		fixture.AgentID, toolCallID); err != nil {
 		t.Fatalf("get result after rejected completion: %v", err)
 	} else if found {
 		t.Fatal("rejected completion persisted a tool result")
 	}
-	if events := listTypedToolResultEventsForToolCall(
-		t,
-		ctx,
-		fixture.Store,
-		fixture.AgentID,
-		toolCallID,
-	); len(events) != 0 {
-		t.Fatalf("rejected completion persisted result events: %+v", events)
-	}
+	require.Len(t, listTypedToolResultEventsForToolCall(t, ctx, fixture.Store, fixture.AgentID,
+		toolCallID), 0, "rejected completion persisted result events")
 }

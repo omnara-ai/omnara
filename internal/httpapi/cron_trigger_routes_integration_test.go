@@ -10,6 +10,7 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/testutil"
+	"github.com/stretchr/testify/require"
 )
 
 func TestCronTriggerRoutes(t *testing.T) {
@@ -48,9 +49,8 @@ func TestCronTriggerRoutes(t *testing.T) {
 	if created["enabled"] != true {
 		t.Fatalf("expected trigger enabled by default: %+v", created)
 	}
-	if _, ok := created["delivery_mode"]; ok {
-		t.Fatalf("delivery_mode must not be a top-level field: %+v", created)
-	}
+	_, ok := created["delivery_mode"]
+	require.False(t, ok, "delivery_mode must not be a top-level field: %+v", created)
 	if created["last_fired_at"] != nil {
 		t.Fatalf("expected null last_fired_at: %+v", created)
 	}
@@ -62,9 +62,8 @@ func TestCronTriggerRoutes(t *testing.T) {
 		t.Fatalf("unexpected target: %+v", target)
 	}
 
-	if _, ok := target["delivery_mode"]; ok {
-		t.Fatalf("profile target must not expose delivery_mode: %+v", target)
-	}
+	_, ok = target["delivery_mode"]
+	require.False(t, ok, "profile target must not expose delivery_mode: %+v", target)
 
 	replayed := requestJSONWithHeaders(
 		t,
@@ -126,25 +125,13 @@ func TestCronTriggerRoutes(t *testing.T) {
 		http.StatusBadRequest,
 		authHeaders(project.AdminToken),
 	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPatch,
-		triggersPath+"/"+triggerID,
-		`{"target":{"type":"profile","agent_profile_id":"`+profileID+`","delivery_mode":"steering"}}`,
-		"",
-		http.StatusBadRequest,
-		authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPatch, triggersPath+"/"+triggerID,
+		`{"target":{"type":"profile","agent_profile_id":"`+profileID+`","delivery_mode":"steering"}}`, "",
+		http.StatusBadRequest, authHeaders(project.AdminToken))
 
 	otherProject := bootstrapPublicHTTPProject(t, handler, "cron-triggers-foreign")
-	foreignProfile := createPublicHTTPAgent(
-		t,
-		handler,
-		otherProject,
-		"cron-triggers-foreign-profile",
-		otherProject.AdminToken,
-	)
+	foreignProfile := createPublicHTTPAgent(t, handler, otherProject, "cron-triggers-foreign-profile",
+		otherProject.AdminToken)
 	requestJSONWithHeaders(
 		t,
 		handler,
@@ -163,16 +150,8 @@ func TestCronTriggerRoutes(t *testing.T) {
 	agentCreateBody := `{"name":"agent-nudge","target":{"type":"agent","agent_id":"` + agentID + `","delivery_mode":"steering"},` +
 		`"cron":"30 8 * * *","timezone":"America/New_York","message_template":"Check the queue.",` +
 		`"enabled":false}`
-	agentTrigger := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		triggersPath,
-		agentCreateBody,
-		"idem-cron-trigger-agent",
-		http.StatusCreated,
-		authHeaders(project.AdminToken),
-	)
+	agentTrigger := requestJSONWithHeaders(t, handler, http.MethodPost, triggersPath, agentCreateBody,
+		"idem-cron-trigger-agent", http.StatusCreated, authHeaders(project.AdminToken))
 	agentTriggerID := testutil.RequireType[string](t, agentTrigger["id"])
 	agentReplay := requestJSONWithHeaders(t, handler, http.MethodPost, triggersPath,
 		agentCreateBody, "idem-cron-trigger-agent", http.StatusOK, authHeaders(project.AdminToken))
@@ -202,9 +181,8 @@ func TestCronTriggerRoutes(t *testing.T) {
 	if agentTarget["delivery_mode"] != "steering" {
 		t.Fatalf("expected steering delivery_mode: %+v", agentTrigger)
 	}
-	if _, ok := agentTrigger["delivery_mode"]; ok {
-		t.Fatalf("delivery_mode must only appear on the agent target: %+v", agentTrigger)
-	}
+	_, ok = agentTrigger["delivery_mode"]
+	require.False(t, ok, "delivery_mode must only appear on the agent target: %+v", agentTrigger)
 	for _, body := range []string{
 		`{"message_template":"Check the queue."}`,
 		`{"target":{"type":"agent","agent_id":"` + agentID + `"}}`,
@@ -232,207 +210,82 @@ func TestCronTriggerRoutes(t *testing.T) {
 	if unchanged["message_template"] != "Check the queue." {
 		t.Fatalf("rejected patches must not change the trigger: %+v", unchanged)
 	}
-	requeued := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPatch,
-		triggersPath+"/"+agentTriggerID,
-		`{"target":{"type":"agent","agent_id":"`+agentID+`","delivery_mode":"queued"}}`,
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	requeued := requestJSONWithHeaders(t, handler, http.MethodPatch, triggersPath+"/"+agentTriggerID,
+		`{"target":{"type":"agent","agent_id":"`+agentID+`","delivery_mode":"queued"}}`, "", http.StatusOK,
+		authHeaders(project.AdminToken))
 	if testutil.RequireType[map[string]any](t, requeued["target"])["delivery_mode"] != "queued" {
 		t.Fatalf("expected delivery_mode patched to queued: %+v", requeued)
 	}
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPatch,
-		triggersPath+"/"+agentTriggerID,
-		`{"target":{"type":"agent","agent_id":"`+agentID+`","delivery_mode":"immediate"}}`,
-		"",
-		http.StatusBadRequest,
-		authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPatch, triggersPath+"/"+agentTriggerID,
+		`{"target":{"type":"agent","agent_id":"`+agentID+`","delivery_mode":"immediate"}}`, "", http.StatusBadRequest,
+		authHeaders(project.AdminToken))
 
-	listed := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		triggersPath,
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
-	if data := testutil.RequireType[[]any](t, listed["data"]); len(data) != 2 {
-		t.Fatalf("expected 2 cron triggers, got %d: %+v", len(data), data)
-	}
+	listed := requestJSONWithHeaders(t, handler, http.MethodGet, triggersPath, "", "", http.StatusOK,
+		authHeaders(project.AdminToken))
+	require.Len(t, testutil.RequireType[[]any](t, listed["data"]), 2, "expected 2 cron triggers")
 	if listed["next_cursor"] != nil {
 		t.Fatalf("single full page should have null next_cursor, got %v", listed["next_cursor"])
 	}
 
-	byAgent := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		triggersPath+"?agent_id="+agentID,
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	byAgent := requestJSONWithHeaders(t, handler, http.MethodGet, triggersPath+"?agent_id="+agentID, "", "",
+		http.StatusOK, authHeaders(project.AdminToken))
 	agentRows := testutil.RequireType[[]any](t, byAgent["data"])
 	if len(agentRows) != 1 || testutil.RequireType[map[string]any](t, agentRows[0])["id"] != agentTriggerID {
 		t.Fatalf("agent_id filter returned wrong rows: %+v", agentRows)
 	}
-	byProfile := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		triggersPath+"?agent_profile_id="+profileID,
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	byProfile := requestJSONWithHeaders(t, handler, http.MethodGet, triggersPath+"?agent_profile_id="+profileID, "", "",
+		http.StatusOK, authHeaders(project.AdminToken))
 	profileRows := testutil.RequireType[[]any](t, byProfile["data"])
 	if len(profileRows) != 1 || testutil.RequireType[map[string]any](t, profileRows[0])["id"] != triggerID {
 		t.Fatalf("agent_profile_id filter returned wrong rows: %+v", profileRows)
 	}
 
-	fetched := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		triggersPath+"/"+triggerID,
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	fetched := requestJSONWithHeaders(t, handler, http.MethodGet, triggersPath+"/"+triggerID, "", "", http.StatusOK,
+		authHeaders(project.AdminToken))
 	if fetched["id"] != triggerID || fetched["message_template"] != "Triage issues." {
 		t.Fatalf("unexpected trigger fetch: %+v", fetched)
 	}
 
-	renamed := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPatch,
-		triggersPath+"/"+triggerID,
-		`{"name":"daily-triage-renamed"}`,
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	renamed := requestJSONWithHeaders(t, handler, http.MethodPatch, triggersPath+"/"+triggerID,
+		`{"name":"daily-triage-renamed"}`, "", http.StatusOK, authHeaders(project.AdminToken))
 	if renamed["next_fire_at"] != fetched["next_fire_at"] {
-		t.Fatalf(
-			"name-only patch must not reschedule: %v -> %v",
-			fetched["next_fire_at"],
-			renamed["next_fire_at"],
-		)
+		t.Fatalf("name-only patch must not reschedule: %v -> %v", fetched["next_fire_at"], renamed["next_fire_at"])
 	}
 
-	updated := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPatch,
-		triggersPath+"/"+triggerID,
-		`{"cron":"0 7 * * *","enabled":false}`,
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	updated := requestJSONWithHeaders(t, handler, http.MethodPatch, triggersPath+"/"+triggerID,
+		`{"cron":"0 7 * * *","enabled":false}`, "", http.StatusOK, authHeaders(project.AdminToken))
 	if updated["cron"] != "0 7 * * *" {
 		t.Fatalf("expected updated cron: %+v", updated)
 	}
 	if updated["enabled"] != false || updated["next_fire_at"] != nil {
 		t.Fatalf("disabling should clear next_fire_at: %+v", updated)
 	}
-	if updatedTarget := testutil.RequireType[map[string]any](
-		t, updated["target"],
-	); updatedTarget["agent_profile_id"] != profileID {
+	if updatedTarget := testutil.RequireType[map[string]any](t,
+		updated["target"]); updatedTarget["agent_profile_id"] != profileID {
 		t.Fatalf("update must not change the target: %+v", updatedTarget)
 	}
 
-	reenabled := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPatch,
-		triggersPath+"/"+triggerID,
-		`{"enabled":true}`,
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	reenabled := requestJSONWithHeaders(t, handler, http.MethodPatch, triggersPath+"/"+triggerID, `{"enabled":true}`,
+		"", http.StatusOK, authHeaders(project.AdminToken))
 	if reenabled["enabled"] != true || reenabled["next_fire_at"] == nil {
 		t.Fatalf("re-enabling should schedule next_fire_at: %+v", reenabled)
 	}
 
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPatch,
-		triggersPath+"/"+triggerID,
-		`{"cron":"still not a cron"}`,
-		"",
-		http.StatusBadRequest,
-		authHeaders(project.AdminToken),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPatch,
-		triggersPath+"/"+triggerID,
-		`{"name":"agent-nudge"}`,
-		"",
-		http.StatusConflict,
-		authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPatch, triggersPath+"/"+triggerID, `{"cron":"still not a cron"}`, "",
+		http.StatusBadRequest, authHeaders(project.AdminToken))
+	requestJSONWithHeaders(t, handler, http.MethodPatch, triggersPath+"/"+triggerID, `{"name":"agent-nudge"}`, "",
+		http.StatusConflict, authHeaders(project.AdminToken))
 
 	otherOrg := bootstrapPublicHTTPProject(t, handler, "cron-triggers-other-org")
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		triggersPath+"/"+triggerID,
-		"",
-		"",
-		http.StatusNotFound,
-		authHeaders(otherOrg.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodGet, triggersPath+"/"+triggerID, "", "", http.StatusNotFound,
+		authHeaders(otherOrg.AdminToken))
 
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodDelete,
-		triggersPath+"/"+triggerID,
-		"",
-		"",
-		http.StatusNoContent,
-		authHeaders(project.AdminToken),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		triggersPath+"/"+triggerID,
-		"",
-		"",
-		http.StatusNotFound,
-		authHeaders(project.AdminToken),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodDelete,
-		triggersPath+"/"+triggerID,
-		"",
-		"",
-		http.StatusNotFound,
-		authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodDelete, triggersPath+"/"+triggerID, "", "", http.StatusNoContent,
+		authHeaders(project.AdminToken))
+	requestJSONWithHeaders(t, handler, http.MethodGet, triggersPath+"/"+triggerID, "", "", http.StatusNotFound,
+		authHeaders(project.AdminToken))
+	requestJSONWithHeaders(t, handler, http.MethodDelete, triggersPath+"/"+triggerID, "", "", http.StatusNotFound,
+		authHeaders(project.AdminToken))
 
 	recreated := requestJSONWithHeaders(
 		t,
@@ -450,25 +303,10 @@ func TestCronTriggerRoutes(t *testing.T) {
 	}
 
 	recreatedUUID := mustPublicHTTPID(t, publicid.KindCronTrigger, testutil.RequireType[string](t, recreated["id"]))
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodDelete,
-		project.ProjectPath,
-		"",
-		"",
-		http.StatusNoContent,
-		authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodDelete, project.ProjectPath, "", "", http.StatusNoContent,
+		authHeaders(project.AdminToken))
 	var triggerDeleted bool
-	if err := pool.QueryRow(
-		ctx,
-		"SELECT deleted_at IS NOT NULL FROM cron_triggers WHERE id = $1",
-		recreatedUUID,
-	).Scan(&triggerDeleted); err != nil {
-		t.Fatalf("load cron trigger after project deletion: %v", err)
-	}
-	if !triggerDeleted {
-		t.Fatal("project deletion must soft delete its cron triggers")
-	}
+	require.NoError(t, pool.QueryRow(ctx, "SELECT deleted_at IS NOT NULL FROM cron_triggers WHERE id = $1",
+		recreatedUUID).Scan(&triggerDeleted), "load cron trigger after project deletion")
+	require.True(t, triggerDeleted, "project deletion must soft delete its cron triggers")
 }

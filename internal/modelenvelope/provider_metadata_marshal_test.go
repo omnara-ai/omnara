@@ -3,17 +3,17 @@ package modelenvelope
 import (
 	"encoding/json"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestProviderMetadataSerializesWithoutUnsafeValues(t *testing.T) {
 	got, err := json.Marshal(ProviderMetadata{OpenRouter: OpenRouterMetadata{Provider: "Moon\x00shot"}})
-	if err != nil || string(got) != `{}` {
-		t.Fatalf("unsafe metadata serialized as %s (%v), want {}", got, err)
-	}
+	require.NoError(t, err, "unsafe metadata serialized as %s", got)
+	require.Equal(t, `{}`, string(got), "unsafe metadata serialized as %s", got)
 	got, err = json.Marshal(ProviderMetadata{OpenRouter: OpenRouterMetadata{Provider: "Moonshot AI"}})
-	if err != nil || string(got) != `{"openrouter":{"provider":"Moonshot AI"}}` {
-		t.Fatalf("safe metadata serialized as %s (%v)", got, err)
-	}
+	require.NoError(t, err, "safe metadata serialized as %s", got)
+	require.Equal(t, `{"openrouter":{"provider":"Moonshot AI"}}`, string(got), "safe metadata serialized as %s", got)
 }
 
 func TestProviderMetadataDecodesLeniently(t *testing.T) {
@@ -24,8 +24,7 @@ func TestProviderMetadataDecodesLeniently(t *testing.T) {
 		}
 	}
 	var decoded ProviderMetadata
-	if err := json.Unmarshal([]byte(`{"openrouter":{"provider":"Moonshot AI"},"future":{"x":1}}`), &decoded); err != nil ||
-		decoded.OpenRouter.Provider != "Moonshot AI" {
-		t.Fatalf("decoded = %+v (%v), want provider kept and unknown family ignored", decoded, err)
-	}
+	require.NoError(t, json.Unmarshal([]byte(`{"openrouter":{"provider":"Moonshot AI"},"future":{"x":1}}`), &decoded),
+		"decoded = %+v", decoded)
+	require.Equal(t, "Moonshot AI", decoded.OpenRouter.Provider, "decoded = %+v", decoded)
 }

@@ -32,6 +32,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/testutil/storagefixture"
 	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
 	"github.com/omnara-ai/omnara/internal/toolpermission"
+	"github.com/stretchr/testify/require"
 )
 
 var (
@@ -51,21 +52,15 @@ func workerTestUserPrincipal(userID uuid.UUID) identitystore.PrincipalRecord {
 func workerTestActorParams(t *testing.T) *executionstore.ActorParams {
 	t.Helper()
 	params, err := executionstore.OmnaraActorParams(workerTestOrgID, workerTestUserPrincipal(workerTestUserID))
-	if err != nil {
-		t.Fatalf("omnara actor params: %v", err)
-	}
+	require.NoError(t, err, "omnara actor params")
 	return params
 }
 
 func workerTestKeyWrapper(t *testing.T) secrets.KeyWrapper {
 	t.Helper()
-	wrapper, err := secrets.NewLocalKeyWrapper(
-		"worker-test-key",
-		map[string][]byte{"worker-test-key": []byte("0123456789abcdef0123456789abcdef")},
-	)
-	if err != nil {
-		t.Fatalf("create worker test key wrapper: %v", err)
-	}
+	wrapper, err := secrets.NewLocalKeyWrapper("worker-test-key",
+		map[string][]byte{"worker-test-key": []byte("0123456789abcdef0123456789abcdef")})
+	require.NoError(t, err, "create worker test key wrapper")
 	return wrapper
 }
 
@@ -73,13 +68,9 @@ func workerControlBus(t *testing.T) (*notifications.RedisBus, *notifications.Rou
 	t.Helper()
 	redisClient := integrationredis.OpenClient(t)
 	bus, err := notifications.NewRedisBus(redisClient, nil)
-	if err != nil {
-		t.Fatalf("create worker control bus: %v", err)
-	}
+	require.NoError(t, err, "create worker control bus")
 	presence, err := notifications.NewRedisPresenceStore(redisClient)
-	if err != nil {
-		t.Fatalf("create presence store: %v", err)
-	}
+	require.NoError(t, err, "create presence store")
 	publisher, err := notifications.NewRoutedPublisher(
 		notifications.RoutedPublisherPorts{
 			DaemonWakeups:     bus,
@@ -91,9 +82,7 @@ func workerControlBus(t *testing.T) (*notifications.RedisBus, *notifications.Rou
 		nil,
 		nil,
 	)
-	if err != nil {
-		t.Fatalf("create routed publisher: %v", err)
-	}
+	require.NoError(t, err, "create routed publisher")
 	t.Cleanup(publisher.Close)
 	return bus, publisher
 }
@@ -178,19 +167,13 @@ func TestWorkerRunOnceAdmitsOneQueuedInputAndLeavesBacklogRunnable(t *testing.T)
 		Capacity:                 1,
 	})
 	worked, err := worker.RunOnce(ctx)
-	if err != nil {
-		t.Fatalf("worker run once: %v", err)
-	}
-	if !worked {
-		t.Fatalf("worker should claim queued agent work")
-	}
+	require.NoError(t, err, "worker run once")
+	require.True(t, worked, "worker should claim queued agent work")
 	execution := <-executor.started
-	if execution.AgentID != agentID || execution.TurnID == uuid.Nil {
-		t.Fatalf("worker execution seed mismatch: %+v", execution)
-	}
-	if len(execution.InputIDs) != 1 || execution.InputIDs[0] != firstID {
-		t.Fatalf("worker should admit one ordinary queued input, got %+v", execution.InputIDs)
-	}
+	require.Equal(t, agentID, execution.AgentID, "worker execution seed mismatch: %+v", execution)
+	require.NotEqual(t, uuid.Nil, execution.TurnID, "worker execution seed mismatch: %+v", execution)
+	require.Len(t, execution.InputIDs, 1, "worker should admit one ordinary queued input")
+	require.Equal(t, firstID, execution.InputIDs[0], "worker should admit one ordinary queued input")
 	assertAgentInputAdmitted(t, ctx, pool, agentID, firstID)
 	assertAgentInputQueued(t, ctx, pool, agentID, secondID)
 	assertTurnInputs(t, ctx, pool, agentID, execution.TurnID, []uuid.UUID{firstID})
@@ -204,26 +187,10 @@ func TestWorkerRunOnceBatchesSteeringInputsAndReleasesRuntime(t *testing.T) {
 	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(workerTestKeyWrapper(t)))
 	now := time.Date(2026, 5, 16, 19, 30, 0, 0, time.UTC)
 	agentID, userID := createWorkerAgentWithUser(t, ctx, store, now)
-	firstID := createWorkerInputWithDeliveryMode(
-		t,
-		ctx,
-		store,
-		agentID,
-		userID,
-		"first",
-		executionstore.DeliveryModeSteering,
-		now.Add(time.Second),
-	)
-	secondID := createWorkerInputWithDeliveryMode(
-		t,
-		ctx,
-		store,
-		agentID,
-		userID,
-		"second",
-		executionstore.DeliveryModeSteering,
-		now.Add(2*time.Second),
-	)
+	firstID := createWorkerInputWithDeliveryMode(t, ctx, store, agentID, userID, "first",
+		executionstore.DeliveryModeSteering, now.Add(time.Second))
+	secondID := createWorkerInputWithDeliveryMode(t, ctx, store, agentID, userID, "second",
+		executionstore.DeliveryModeSteering, now.Add(2*time.Second))
 
 	executor := newCaptureTurnExecutor(false)
 	worker := NewWorker(store.Execution(), executor, Options{
@@ -231,16 +198,11 @@ func TestWorkerRunOnceBatchesSteeringInputsAndReleasesRuntime(t *testing.T) {
 		Capacity:                 1,
 	})
 	worked, err := worker.RunOnce(ctx)
-	if err != nil {
-		t.Fatalf("worker run once: %v", err)
-	}
-	if !worked {
-		t.Fatalf("worker should claim steering agent work")
-	}
+	require.NoError(t, err, "worker run once")
+	require.True(t, worked, "worker should claim steering agent work")
 	execution := <-executor.started
-	if execution.AgentID != agentID || execution.TurnID == uuid.Nil {
-		t.Fatalf("worker execution seed mismatch: %+v", execution)
-	}
+	require.Equal(t, agentID, execution.AgentID, "worker execution seed mismatch: %+v", execution)
+	require.NotEqual(t, uuid.Nil, execution.TurnID, "worker execution seed mismatch: %+v", execution)
 	if len(execution.InputIDs) != 2 || execution.InputIDs[0] != firstID || execution.InputIDs[1] != secondID {
 		t.Fatalf("worker should batch steering inputs in order, got %+v", execution.InputIDs)
 	}
@@ -259,16 +221,8 @@ func TestWorkerRunOnceClaimsWakeupFromAnyProject(t *testing.T) {
 	otherProjectID := workerTestID("project_other")
 	createWorkerProject(t, ctx, pool, otherProjectID, "Other Project", "idem-worker-other-project", now)
 	agentID, userID := createWorkerAgentWithProject(t, ctx, store, otherProjectID, now)
-	inputID := createWorkerInputWithProject(
-		t,
-		ctx,
-		store,
-		otherProjectID,
-		agentID,
-		userID,
-		"other project input",
-		now.Add(time.Second),
-	)
+	inputID := createWorkerInputWithProject(t, ctx, store, otherProjectID, agentID, userID, "other project input",
+		now.Add(time.Second))
 
 	executor := newCaptureTurnExecutor(false)
 	worker := NewWorker(store.Execution(), executor, Options{
@@ -276,19 +230,14 @@ func TestWorkerRunOnceClaimsWakeupFromAnyProject(t *testing.T) {
 		Capacity:                 1,
 	})
 	worked, err := worker.RunOnce(ctx)
-	if err != nil {
-		t.Fatalf("worker run once: %v", err)
-	}
-	if !worked {
-		t.Fatalf("global worker should claim queued agent work from any project")
-	}
+	require.NoError(t, err, "worker run once")
+	require.True(t, worked, "global worker should claim queued agent work from any project")
 	execution := <-executor.started
 	if execution.OrgID != workerTestOrgID || execution.ProjectID != otherProjectID || execution.AgentID != agentID {
 		t.Fatalf("worker execution project/agent mismatch: %+v", execution)
 	}
-	if len(execution.InputIDs) != 1 || execution.InputIDs[0] != inputID {
-		t.Fatalf("worker should admit other-project input, got %+v", execution.InputIDs)
-	}
+	require.Len(t, execution.InputIDs, 1, "worker should admit other-project input")
+	require.Equal(t, inputID, execution.InputIDs[0], "worker should admit other-project input")
 }
 
 func TestWorkerRunOnceDoesNotDoubleClaimActiveAgent(t *testing.T) {
@@ -300,12 +249,10 @@ func TestWorkerRunOnceDoesNotDoubleClaimActiveAgent(t *testing.T) {
 	createWorkerInput(t, ctx, store, agentID, userID, "single active worker", now.Add(time.Second))
 
 	firstExecutor := newCaptureTurnExecutor(true)
-	firstWorker := NewWorker(
-		store.Execution(), firstExecutor, Options{
-			RuntimeLockLeaseDuration: 30 * time.Second,
-			Capacity:                 1,
-		},
-	)
+	firstWorker := NewWorker(store.Execution(), firstExecutor, Options{
+		RuntimeLockLeaseDuration: 30 * time.Second,
+		Capacity:                 1,
+	})
 	firstCtx, cancelFirst := context.WithCancel(context.Background())
 	defer cancelFirst()
 	firstDone := make(chan error, 1)
@@ -324,47 +271,33 @@ func TestWorkerRunOnceDoesNotDoubleClaimActiveAgent(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatalf("first worker did not start active turn")
 	}
-	if count := runtimeLockCount(t, ctx, pool, agentID); count != 1 {
-		t.Fatalf("runtime lock count while first worker is active = %d, want 1", count)
-	}
+	require.Equal(t, 1, runtimeLockCount(t, ctx, pool, agentID), "runtime lock count while first worker is active")
 
 	secondExecutor := newCaptureTurnExecutor(false)
-	secondWorker := NewWorker(
-		store.Execution(), secondExecutor, Options{
-			RuntimeLockLeaseDuration: 30 * time.Second,
-			Capacity:                 1,
-		},
-	)
+	secondWorker := NewWorker(store.Execution(), secondExecutor, Options{
+		RuntimeLockLeaseDuration: 30 * time.Second,
+		Capacity:                 1,
+	})
 	worked, err := secondWorker.RunOnce(ctx)
-	if err != nil {
-		t.Fatalf("second worker run once while runtime is active: %v", err)
-	}
-	if worked {
-		t.Fatalf("second worker should not claim an agent with an active runtime lock")
-	}
+	require.NoError(t, err, "second worker run once while runtime is active")
+	require.False(t, worked, "second worker should not claim an agent with an active runtime lock")
 	select {
 	case execution := <-secondExecutor.started:
 		t.Fatalf("second worker executed turn while first runtime lock was active: %+v", execution)
 	default:
 	}
-	if count := runtimeLockCount(t, ctx, pool, agentID); count != 1 {
-		t.Fatalf("runtime lock count after blocked second worker = %d, want 1", count)
-	}
+	require.Equal(t, 1, runtimeLockCount(t, ctx, pool, agentID), "runtime lock count after blocked second worker")
 
 	cancelFirst()
 	select {
 	case err := <-firstExecutor.done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("first executor should observe cancellation, got %v", err)
-		}
+		require.ErrorIs(t, err, context.Canceled, "first executor should observe cancellation, got %v", err)
 	case <-time.After(5 * time.Second):
 		t.Fatalf("first executor did not stop after cancellation")
 	}
 	select {
 	case err := <-firstDone:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("first worker should return context cancellation, got %v", err)
-		}
+		require.ErrorIs(t, err, context.Canceled, "first worker should return context cancellation, got %v", err)
 	case <-time.After(5 * time.Second):
 		t.Fatalf("first worker did not return after cancellation")
 	}
@@ -377,24 +310,15 @@ func TestWorkerCancelControlCancelsActiveTurnAndDeletesWakeup(t *testing.T) {
 	defer cancel()
 	pool := openWorkerIntegrationDB(t, ctx)
 	bus, publisher := workerControlBus(t)
-	store := storage.NewStore(
-		pool,
-		storage.WithSecretKeyWrapper(workerTestKeyWrapper(t)),
-		storage.WithPostCommitPublisher(publisher),
-	)
+	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(workerTestKeyWrapper(t)),
+		storage.WithPostCommitPublisher(publisher))
 	now := time.Date(2026, 5, 16, 20, 0, 0, 0, time.UTC)
 	agentID, userID := createWorkerAgentWithUser(t, ctx, store, now)
 	createWorkerInput(t, ctx, store, agentID, userID, "cancel me", now.Add(time.Second))
 
 	executor := newCaptureTurnExecutor(true)
-	worker := NewWorker(
-		store.Execution(), executor,
-		Options{
-			RuntimeLockLeaseDuration: 30 * time.Second,
-			Capacity:                 1,
-			ControlSubscriber:        bus,
-		},
-	)
+	worker := NewWorker(store.Execution(), executor,
+		Options{RuntimeLockLeaseDuration: 30 * time.Second, Capacity: 1, ControlSubscriber: bus})
 	errs := make(chan error, 1)
 	go func() {
 		err := worker.Run(ctx, nil)
@@ -411,44 +335,23 @@ func TestWorkerCancelControlCancelsActiveTurnAndDeletesWakeup(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatalf("worker did not start active turn")
 	}
-	if execution.RuntimeLockID == uuid.Nil {
-		t.Fatalf("worker execution missing runtime lock: %+v", execution)
-	}
-	steeringID := createWorkerInputWithDeliveryMode(
-		t,
-		context.Background(),
-		store,
-		agentID,
-		userID,
-		"steer canceled run",
-		"steering",
-		now.Add(1500*time.Millisecond),
-	)
-	cancelResult, err := store.Execution().CancelAgent(
-		context.Background(),
-		executionstore.CancelAgentInput{
-			ProjectID: workerTestProjectID,
-			AgentID:   agentID,
-			Actor:     workerTestActorParams(t),
-		},
-	)
-	if err != nil {
-		t.Fatalf("cancel agent: %v", err)
-	}
-	if string(cancelResult.Event.Kind) != "agent_input" {
-		t.Fatalf("cancel should append typed control agent_input event, got %+v", cancelResult.Event)
-	}
-	if !cancelResult.RuntimeCancelRequested {
-		t.Fatalf("cancel should request owning runtime cancellation")
-	}
-	if !cancelResult.Affected {
-		t.Fatalf("cancel should report affected")
-	}
+	require.NotEqual(t, uuid.Nil, execution.RuntimeLockID, "worker execution missing runtime lock: %+v", execution)
+	require.NotEqual(t, uuid.Nil, execution.TurnID, "worker execution missing turn: %+v", execution)
+	steeringID := createWorkerInputWithDeliveryMode(t, context.Background(), store, agentID, userID,
+		"steer canceled run", "steering", now.Add(1500*time.Millisecond))
+	cancelResult, err := store.Execution().CancelAgent(context.Background(), executionstore.CancelAgentInput{
+		ProjectID: workerTestProjectID,
+		AgentID:   agentID,
+		Actor:     workerTestActorParams(t),
+	})
+	require.NoError(t, err, "cancel agent")
+	require.Equal(t, "agent_input", string(cancelResult.Event.Kind),
+		"cancel should append typed control agent_input event, got %+v", cancelResult.Event)
+	require.True(t, cancelResult.RuntimeCancelRequested, "cancel should request owning runtime cancellation")
+	require.True(t, cancelResult.Affected, "cancel should report affected")
 	select {
 	case err := <-executor.done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("executor should observe context cancellation, got %v", err)
-		}
+		require.ErrorIs(t, err, context.Canceled, "executor should observe context cancellation, got %v", err)
 	case <-time.After(5 * time.Second):
 		t.Fatalf("active turn was not canceled")
 	}
@@ -456,9 +359,27 @@ func TestWorkerCancelControlCancelsActiveTurnAndDeletesWakeup(t *testing.T) {
 	waitNoWorkerWakeup(t, context.Background(), pool, agentID)
 	assertAgentInputCanceled(t, context.Background(), pool, agentID, steeringID)
 	cancel()
-	if err := <-errs; err != nil {
-		t.Fatalf("worker run returned error: %v", err)
+	require.NoError(t, <-errs, "worker run returned error")
+
+	nextID := createWorkerInput(t, context.Background(), store, agentID, userID, "continue after cancel",
+		now.Add(3*time.Second))
+	nextExecutor := newCaptureTurnExecutor(false)
+	nextWorker := NewWorker(store.Execution(), nextExecutor, Options{
+		RuntimeLockLeaseDuration: 15 * time.Second,
+		Capacity:                 1,
+	})
+	worked, err := nextWorker.RunOnce(context.Background())
+	require.NoError(t, err, "worker run after cancel")
+	require.True(t, worked, "worker should claim new input after cancel")
+	nextExecution := <-nextExecutor.started
+	if nextExecution.AgentID != agentID || nextExecution.TurnID == uuid.Nil ||
+		nextExecution.TurnID == execution.TurnID {
+		t.Fatalf("new input should open a new turn after cancel, got first=%s next=%+v", execution.TurnID, nextExecution)
 	}
+	require.Len(t, nextExecution.InputIDs, 1, "new turn should admit only post-cancel input")
+	require.Equal(t, nextID, nextExecution.InputIDs[0], "new turn should admit only post-cancel input")
+	assertAgentInputAdmitted(t, context.Background(), pool, agentID, nextID)
+	assertTurnInputs(t, context.Background(), pool, agentID, nextExecution.TurnID, []uuid.UUID{nextID})
 }
 
 func TestWorkerCancelBeforeInitialRenewalCompletesCleanly(t *testing.T) {
@@ -474,42 +395,26 @@ func TestWorkerCancelBeforeInitialRenewalCompletesCleanly(t *testing.T) {
 		RuntimeLockLeaseDuration: 30 * time.Second,
 		Capacity:                 1,
 	})
-	claim, worked, err := store.Execution().ClaimNextAgentWork(
-		ctx,
-		executionstore.ClaimNextAgentWorkInput{
-			WorkerProcessID: worker.workerProcessID,
-			LeaseDuration:   worker.runtimeLockLeaseDuration,
-		},
-	)
-	if err != nil {
-		t.Fatalf("claim agent work: %v", err)
-	}
-	if !worked || claim.Kind != executionstore.AgentWorkModel {
-		t.Fatalf("claim = %+v, worked = %t, want executable work", claim, worked)
-	}
+	claim, worked, err := store.Execution().ClaimNextAgentWork(ctx, executionstore.ClaimNextAgentWorkInput{
+		WorkerProcessID: worker.workerProcessID,
+		LeaseDuration:   worker.runtimeLockLeaseDuration,
+	})
+	require.NoError(t, err, "claim agent work")
+	require.True(t, worked, "claim = %+v", claim)
+	require.Equal(t, executionstore.AgentWorkModel, claim.Kind, "claim = %+v", claim)
 
-	cancelResult, err := store.Execution().CancelAgent(
-		ctx,
-		executionstore.CancelAgentInput{
-			ProjectID: workerTestProjectID,
-			AgentID:   agentID,
-			Actor:     workerTestActorParams(t),
-		},
-	)
-	if err != nil {
-		t.Fatalf("cancel agent: %v", err)
-	}
-	if !cancelResult.RuntimeCancelRequested {
-		t.Fatal("cancel should mark the claimed runtime before its initial renewal")
-	}
-	if !cancelResult.Affected {
-		t.Fatal("cancel should report affected")
-	}
+	cancelResult, err := store.Execution().CancelAgent(ctx, executionstore.CancelAgentInput{
+		ProjectID: workerTestProjectID,
+		AgentID:   agentID,
+		Actor:     workerTestActorParams(t),
+	})
+	require.NoError(t, err, "cancel agent")
+	require.True(t, cancelResult.RuntimeCancelRequested,
+		"cancel should mark the claimed runtime before its initial renewal")
+	require.True(t, cancelResult.Affected, "cancel should report affected")
 
 	claim.LocalLeaseBudgetStartedAt = time.Now().Add(-worker.runtimeLockLeaseDuration)
-	if err := worker.executeClaimedWork(ctx, claim, now.Add(2*time.Second)); err != nil {
-		t.Fatalf("execute canceled claim: %v", err)
-	}
+	require.NoError(t, worker.executeClaimedWork(ctx, claim, now.Add(2*time.Second)), "execute canceled claim")
 	select {
 	case execution := <-executor.started:
 		t.Fatalf("executor started after cancellation won the initial renewal: %+v", execution)
@@ -524,41 +429,18 @@ func TestWorkerConcurrentRuntimesShareRouteAndCancelIndependently(t *testing.T) 
 	defer cancel()
 	pool := openWorkerIntegrationDB(t, ctx)
 	bus, publisher := workerControlBus(t)
-	store := storage.NewStore(
-		pool,
-		storage.WithSecretKeyWrapper(workerTestKeyWrapper(t)),
-		storage.WithPostCommitPublisher(publisher),
-	)
+	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(workerTestKeyWrapper(t)),
+		storage.WithPostCommitPublisher(publisher))
 	now := time.Date(2026, 5, 16, 20, 2, 0, 0, time.UTC)
 	secondProjectID := workerTestID("project_concurrent_runtime")
-	createWorkerProject(
-		t,
-		ctx,
-		pool,
-		secondProjectID,
-		"Concurrent Runtime Project",
-		"idem-worker-concurrent-runtime-project",
-		now,
-	)
+	createWorkerProject(t, ctx, pool, secondProjectID, "Concurrent Runtime Project",
+		"idem-worker-concurrent-runtime-project", now)
 	firstAgentID, firstUserID := createWorkerAgentWithUser(t, ctx, store, now)
-	secondAgentID, secondUserID := createWorkerAgentWithProject(
-		t,
-		ctx,
-		store,
-		secondProjectID,
-		now.Add(time.Millisecond),
-	)
+	secondAgentID, secondUserID := createWorkerAgentWithProject(t, ctx, store, secondProjectID,
+		now.Add(time.Millisecond))
 	createWorkerInput(t, ctx, store, firstAgentID, firstUserID, "first concurrent turn", now.Add(time.Second))
-	createWorkerInputWithProject(
-		t,
-		ctx,
-		store,
-		secondProjectID,
-		secondAgentID,
-		secondUserID,
-		"second concurrent turn",
-		now.Add(2*time.Second),
-	)
+	createWorkerInputWithProject(t, ctx, store, secondProjectID, secondAgentID, secondUserID, "second concurrent turn",
+		now.Add(2*time.Second))
 
 	executor := newConcurrentTurnExecutor(2)
 	worker := NewWorker(store.Execution(), executor, Options{
@@ -591,49 +473,31 @@ func TestWorkerConcurrentRuntimesShareRouteAndCancelIndependently(t *testing.T) 
 	if !firstStarted || !secondStarted {
 		t.Fatalf("worker executions = %+v, want agents %s and %s", executions, firstAgentID, secondAgentID)
 	}
-	if firstExecution.RuntimeLockID == secondExecution.RuntimeLockID {
-		t.Fatalf("concurrent executions share runtime lock %s", firstExecution.RuntimeLockID)
-	}
+	require.NotEqual(t, secondExecution.RuntimeLockID, firstExecution.RuntimeLockID,
+		"concurrent executions share runtime lock")
 	var firstRouteID, secondRouteID uuid.UUID
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 SELECT runtime_lock.worker_process_id
 FROM agent_runtime_locks runtime_lock
 JOIN agents agent ON agent.id = runtime_lock.agent_id
 WHERE agent.project_id = $1 AND runtime_lock.agent_id = $2 AND runtime_lock.id = $3
-`, workerTestProjectID, firstAgentID, firstExecution.RuntimeLockID).Scan(&firstRouteID); err != nil {
-		t.Fatalf("query first runtime route: %v", err)
-	}
-	if err := pool.QueryRow(ctx, `
+`, workerTestProjectID, firstAgentID, firstExecution.RuntimeLockID).Scan(&firstRouteID), "query first runtime route")
+	require.NoError(t, pool.QueryRow(ctx, `
 SELECT runtime_lock.worker_process_id
 FROM agent_runtime_locks runtime_lock
 JOIN agents agent ON agent.id = runtime_lock.agent_id
 WHERE agent.project_id = $1 AND runtime_lock.agent_id = $2 AND runtime_lock.id = $3
-`, secondProjectID, secondAgentID, secondExecution.RuntimeLockID).Scan(&secondRouteID); err != nil {
-		t.Fatalf("query second runtime route: %v", err)
-	}
-	if firstRouteID != worker.workerProcessID || secondRouteID != worker.workerProcessID {
-		t.Fatalf(
-			"runtime routes = %s and %s, want process route %s",
-			firstRouteID,
-			secondRouteID,
-			worker.workerProcessID,
-		)
-	}
+`, secondProjectID, secondAgentID, secondExecution.RuntimeLockID).Scan(&secondRouteID), "query second runtime route")
+	require.Equal(t, worker.workerProcessID, firstRouteID, "runtime routes")
+	require.Equal(t, worker.workerProcessID, secondRouteID, "runtime routes")
 
-	cancelResult, err := store.Execution().CancelAgent(
-		context.Background(),
-		executionstore.CancelAgentInput{
-			ProjectID: workerTestProjectID,
-			AgentID:   firstAgentID,
-			Actor:     workerTestActorParams(t),
-		},
-	)
-	if err != nil {
-		t.Fatalf("cancel first concurrent agent: %v", err)
-	}
-	if !cancelResult.RuntimeCancelRequested {
-		t.Fatal("cancel did not target the first active runtime")
-	}
+	cancelResult, err := store.Execution().CancelAgent(context.Background(), executionstore.CancelAgentInput{
+		ProjectID: workerTestProjectID,
+		AgentID:   firstAgentID,
+		Actor:     workerTestActorParams(t),
+	})
+	require.NoError(t, err, "cancel first concurrent agent")
+	require.True(t, cancelResult.RuntimeCancelRequested, "cancel did not target the first active runtime")
 	select {
 	case completed := <-executor.completed:
 		if completed.execution.AgentID != firstAgentID || !errors.Is(completed.err, context.Canceled) {
@@ -644,14 +508,7 @@ WHERE agent.project_id = $1 AND runtime_lock.agent_id = $2 AND runtime_lock.id =
 	}
 	waitNoRuntimeLock(t, context.Background(), pool, firstAgentID)
 	renewalAt := runtimeLockRenewedAt(t, context.Background(), pool, secondProjectID, secondAgentID)
-	waitRuntimeLockRenewalAfter(
-		t,
-		context.Background(),
-		pool,
-		secondProjectID,
-		secondAgentID,
-		renewalAt,
-	)
+	waitRuntimeLockRenewalAfter(t, context.Background(), pool, secondProjectID, secondAgentID, renewalAt)
 	select {
 	case completed := <-executor.completed:
 		t.Fatalf("second concurrent execution stopped after first cancellation: %+v", completed)
@@ -669,9 +526,7 @@ WHERE agent.project_id = $1 AND runtime_lock.agent_id = $2 AND runtime_lock.id =
 	}
 	select {
 	case err := <-runDone:
-		if err != nil {
-			t.Fatalf("worker run returned error: %v", err)
-		}
+		require.NoError(t, err, "worker run returned error")
 	case <-time.After(5 * time.Second):
 		t.Fatal("worker did not stop")
 	}
@@ -688,23 +543,15 @@ func TestWorkerRunContinuesAfterUnexpectedTurnCancellation(t *testing.T) {
 	createWorkerInput(t, ctx, store, agentID, userID, "cancel unexpectedly", now.Add(time.Second))
 
 	executor := &cancelOnceTurnExecutor{started: make(chan kernel.ModelWorkExecution, 2)}
-	worker := NewWorker(
-		store.Execution(), executor,
-		Options{
-			RuntimeLockLeaseDuration: 30 * time.Second,
-			Capacity:                 1,
-			ControlSubscriber:        bus,
-		},
-	)
+	worker := NewWorker(store.Execution(), executor,
+		Options{RuntimeLockLeaseDuration: 30 * time.Second, Capacity: 1, ControlSubscriber: bus})
 	runDone := make(chan error, 1)
 	go func() { runDone <- worker.Run(ctx, nil) }()
 
 	for attempt := 1; attempt <= 2; attempt++ {
 		select {
 		case execution := <-executor.started:
-			if execution.AgentID != agentID {
-				t.Fatalf("attempt %d agent = %s, want %s", attempt, execution.AgentID, agentID)
-			}
+			require.Equal(t, agentID, execution.AgentID, "attempt %d", attempt)
 		case <-time.After(5 * time.Second):
 			t.Fatalf("worker did not start attempt %d", attempt)
 		}
@@ -717,9 +564,7 @@ func TestWorkerRunContinuesAfterUnexpectedTurnCancellation(t *testing.T) {
 	cancel()
 	select {
 	case err := <-runDone:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("worker shutdown error = %v, want context cancellation", err)
-		}
+		require.ErrorIs(t, err, context.Canceled, "worker shutdown error = %v, want context cancellation", err)
 	case <-time.After(5 * time.Second):
 		t.Fatal("worker did not stop after cancellation")
 	}
@@ -755,145 +600,33 @@ func TestWorkerCancelFallsBackToRenewalWithoutControlDelivery(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatalf("worker did not start active turn")
 	}
-	if execution.RuntimeLockID == uuid.Nil {
-		t.Fatalf("worker execution missing runtime lock: %+v", execution)
-	}
+	require.NotEqual(t, uuid.Nil, execution.RuntimeLockID, "worker execution missing runtime lock: %+v", execution)
 
-	cancelResult, err := store.Execution().CancelAgent(
-		context.Background(),
-		executionstore.CancelAgentInput{
-			ProjectID: workerTestProjectID,
-			AgentID:   agentID,
-			Actor:     workerTestActorParams(t),
-		},
-	)
-	if err != nil {
-		t.Fatalf("cancel agent: %v", err)
-	}
-	if string(cancelResult.Event.Kind) != "agent_input" {
-		t.Fatalf("cancel should append typed control agent_input event, got %+v", cancelResult.Event)
-	}
-	if !cancelResult.RuntimeCancelRequested {
-		t.Fatalf("cancel should mark active runtime cancel_requested_at")
-	}
-	if !cancelResult.Affected {
-		t.Fatalf("cancel should report affected")
-	}
+	cancelResult, err := store.Execution().CancelAgent(context.Background(), executionstore.CancelAgentInput{
+		ProjectID: workerTestProjectID,
+		AgentID:   agentID,
+		Actor:     workerTestActorParams(t),
+	})
+	require.NoError(t, err, "cancel agent")
+	require.Equal(t, "agent_input", string(cancelResult.Event.Kind),
+		"cancel should append typed control agent_input event, got %+v", cancelResult.Event)
+	require.True(t, cancelResult.RuntimeCancelRequested, "cancel should mark active runtime cancel_requested_at")
+	require.True(t, cancelResult.Affected, "cancel should report affected")
 
 	select {
 	case err := <-executor.done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("executor should observe renewal-driven cancellation, got %v", err)
-		}
+		require.ErrorIs(t, err, context.Canceled, "executor should observe renewal-driven cancellation, got %v", err)
 	case <-time.After(10 * time.Second):
 		t.Fatalf("active turn was not canceled by renewal fallback")
 	}
 	select {
 	case err := <-runDone:
-		if err != nil {
-			t.Fatalf("worker run once returned error after renewal cancel fallback: %v", err)
-		}
+		require.NoError(t, err, "worker run once returned error after renewal cancel fallback")
 	case <-time.After(10 * time.Second):
 		t.Fatalf("worker run once did not return after renewal cancel fallback")
 	}
 	waitNoRuntimeLock(t, context.Background(), pool, agentID)
 	waitNoWorkerWakeup(t, context.Background(), pool, agentID)
-}
-
-func TestWorkerNewInputAfterCancelStartsNewTurn(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	pool := openWorkerIntegrationDB(t, ctx)
-	bus, publisher := workerControlBus(t)
-	store := storage.NewStore(
-		pool,
-		storage.WithSecretKeyWrapper(workerTestKeyWrapper(t)),
-		storage.WithPostCommitPublisher(publisher),
-	)
-	now := time.Date(2026, 5, 16, 20, 15, 0, 0, time.UTC)
-	agentID, userID := createWorkerAgentWithUser(t, ctx, store, now)
-	createWorkerInput(t, ctx, store, agentID, userID, "cancel me", now.Add(time.Second))
-
-	blockingExecutor := newCaptureTurnExecutor(true)
-	runningWorker := NewWorker(
-		store.Execution(), blockingExecutor,
-		Options{
-			RuntimeLockLeaseDuration: 30 * time.Second,
-			Capacity:                 1,
-			ControlSubscriber:        bus,
-		},
-	)
-	errs := make(chan error, 1)
-	go func() {
-		err := runningWorker.Run(ctx, nil)
-		if err != nil && !errors.Is(err, context.Canceled) {
-			errs <- err
-			return
-		}
-		errs <- nil
-	}()
-	firstExecution := <-blockingExecutor.started
-	if firstExecution.TurnID == uuid.Nil {
-		t.Fatalf("first execution missing turn: %+v", firstExecution)
-	}
-	if _, err := store.Execution().CancelAgent(
-		context.Background(),
-		executionstore.CancelAgentInput{
-			ProjectID: workerTestProjectID,
-			AgentID:   agentID,
-			Actor:     workerTestActorParams(t),
-		},
-	); err != nil {
-		t.Fatalf("cancel agent: %v", err)
-	}
-	select {
-	case err := <-blockingExecutor.done:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("executor should observe context cancellation, got %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatalf("active turn was not canceled")
-	}
-	waitNoRuntimeLock(t, context.Background(), pool, agentID)
-	waitNoWorkerWakeup(t, context.Background(), pool, agentID)
-	cancel()
-	if err := <-errs; err != nil {
-		t.Fatalf("worker run returned error: %v", err)
-	}
-
-	nextID := createWorkerInput(
-		t,
-		context.Background(),
-		store,
-		agentID,
-		userID,
-		"continue after cancel",
-		now.Add(3*time.Second),
-	)
-	nextExecutor := newCaptureTurnExecutor(false)
-	nextWorker := NewWorker(
-		store.Execution(), nextExecutor, Options{
-			RuntimeLockLeaseDuration: 15 * time.Second,
-			Capacity:                 1,
-		},
-	)
-	worked, err := nextWorker.RunOnce(context.Background())
-	if err != nil {
-		t.Fatalf("worker run after cancel: %v", err)
-	}
-	if !worked {
-		t.Fatalf("worker should claim new input after cancel")
-	}
-	nextExecution := <-nextExecutor.started
-	if nextExecution.AgentID != agentID || nextExecution.TurnID == uuid.Nil ||
-		nextExecution.TurnID == firstExecution.TurnID {
-		t.Fatalf("new input should open a new turn after cancel, got first=%s next=%+v", firstExecution.TurnID, nextExecution)
-	}
-	if len(nextExecution.InputIDs) != 1 || nextExecution.InputIDs[0] != nextID {
-		t.Fatalf("new turn should admit only post-cancel input, got %+v want %s", nextExecution.InputIDs, nextID)
-	}
-	assertAgentInputAdmitted(t, context.Background(), pool, agentID, nextID)
-	assertTurnInputs(t, context.Background(), pool, agentID, nextExecution.TurnID, []uuid.UUID{nextID})
 }
 
 func TestWorkerRunOnceUsesRealKernelExecutor(t *testing.T) {
@@ -929,12 +662,8 @@ func TestWorkerRunOnceUsesRealKernelExecutor(t *testing.T) {
 		Capacity:                 1,
 	})
 	worked, err := worker.RunOnce(ctx)
-	if err != nil {
-		t.Fatalf("worker real kernel run once: %v", err)
-	}
-	if !worked {
-		t.Fatalf("worker should claim queued kernel work")
-	}
+	require.NoError(t, err, "worker real kernel run once")
+	require.True(t, worked, "worker should claim queued kernel work")
 	assertAgentInputAdmitted(t, ctx, pool, agentID, inputID)
 	waitNoRuntimeLock(t, ctx, pool, agentID)
 	waitNoWorkerWakeup(t, ctx, pool, agentID)
@@ -943,182 +672,13 @@ func TestWorkerRunOnceUsesRealKernelExecutor(t *testing.T) {
 	assertModelOutputUsage(t, ctx, pool, agentID, outputID, 11, 4, 3, 4, 7, 2, 18)
 }
 
-func TestWorkerKernelStructuredQuestionBlocksResolvesAndContinues(t *testing.T) {
-	ctx := context.Background()
-	pool := openWorkerIntegrationDB(t, ctx)
-	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(workerTestKeyWrapper(t)))
-	now := time.Date(2026, 5, 16, 22, 0, 0, 0, time.UTC)
-	agentID, userID := createWorkerAgentWithTools(t, ctx, store, now, "ask_question")
-	inputID := createWorkerInput(t, ctx, store, agentID, userID, "ask then continue", now.Add(time.Second))
-
-	modelClient := &sequenceModelClient{providerModelSlug: "worker-kernel-test", responses: []model.Response{
-		{
-			ID:         "resp_worker_question_tool",
-			StopReason: model.StopReasonToolUse,
-			Content: modeltest.ResponsePartsForToolCalls([]model.ToolCall{
-				{
-					ID:   "call_question",
-					Name: "ask_question",
-					Input: workerQuestionInput(
-						interactionform.Question{
-							Prompt:  "Ship?",
-							Options: []interactionform.Option{{Label: "Yes"}, {Label: "No"}},
-						},
-					),
-				},
-			}),
-		},
-		{
-			ID:         "resp_worker_question_final",
-			Content:    []model.ResponsePart{{Type: "text", Text: "question answered and continued"}},
-			StopReason: model.StopReasonEndTurn,
-		},
-	}}
-	executor := kernel.AgentExecutor{
-		Store: store,
-		ContextBuilder: modelcontext.Builder{
-			Store: modelcontext.NewStore(store.Execution(), store.Artifacts(), store.Integrations()),
-		},
-		ModelResolver: liveWorkerTestModelResolver(store, modelClient),
-		Now:           func() time.Time { return now.Add(2 * time.Second) },
-	}
-	worker := NewWorker(store.Execution(), executor, Options{
-		RuntimeLockLeaseDuration: 15 * time.Second,
-		Capacity:                 1,
-	})
-	requireWorkerClaim(t, ctx, worker, "persist question tool output")
-	assertAgentInputAdmitted(t, ctx, pool, agentID, inputID)
-	assertNoOpenInteractions(t, ctx, store, agentID)
-	requireWorkerClaim(t, ctx, worker, "dispatch question tool")
-	interaction := assertOpenStructuredQuestion(t, ctx, store, agentID)
-	waitNoRuntimeLock(t, ctx, pool, agentID)
-	if _, err := store.Execution().ResolveAgentInteraction(
-		ctx,
-		executionstore.ResolveAgentInteractionInput{
-			ProjectID: workerTestProjectID,
-			AgentID:   agentID,
-			ID:        interaction.ID,
-			Resolution: workerQuestionResolution(
-				interactionform.Answer{OptionIndices: []int{0}},
-			),
-			Actor: workerTestActorParams(t),
-		},
-	); err != nil {
-		t.Fatalf("resolve structured question: %v", err)
-	}
-	requireWorkerClaim(t, ctx, worker, "continue after question result")
-	toolCalls, err := storagetest.ListCompletedToolCallsForTurn(
-		ctx, store, workerTestProjectID, agentID, interaction.TurnID,
-	)
-	if err != nil {
-		t.Fatalf("list completed tool calls: %v", err)
-	}
-	if len(toolCalls) != 1 || toolCalls[0].Name != "ask_question" || toolCalls[0].State != "completed" {
-		t.Fatalf("resolved question should complete ask_question tool call, got %+v", toolCalls)
-	}
-	outputID := assertAssistantEventRecorded(t, ctx, pool, agentID, "question answered and continued")
-	assertCompletedModelContext(t, ctx, pool, agentID, outputID)
-	waitNoRuntimeLock(t, ctx, pool, agentID)
-	waitNoWorkerWakeup(t, ctx, pool, agentID)
-}
-
-func TestWorkerKernelStructuredQuestionUsesCatalogAllowPolicy(t *testing.T) {
-	ctx := context.Background()
-	pool := openWorkerIntegrationDB(t, ctx)
-	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(workerTestKeyWrapper(t)))
-	now := time.Date(2026, 5, 16, 23, 0, 0, 0, time.UTC)
-	agentID, userID := createWorkerAgentWithCatalogDefaultTools(t, ctx, store, now, "ask_question")
-	inputID := createWorkerInput(
-		t,
-		ctx,
-		store,
-		agentID,
-		userID,
-		"ask with catalog allow then continue",
-		now.Add(time.Second),
-	)
-
-	modelClient := &sequenceModelClient{providerModelSlug: "worker-kernel-test", responses: []model.Response{
-		{
-			ID:         "resp_worker_catalog_allowed_question_tool",
-			StopReason: model.StopReasonToolUse,
-			Content: modeltest.ResponsePartsForToolCalls([]model.ToolCall{
-				{
-					ID:   "call_catalog_allowed_question",
-					Name: "ask_question",
-					Input: workerQuestionInput(
-						interactionform.Question{
-							Prompt:  "Ship?",
-							Options: []interactionform.Option{{Label: "Yes"}, {Label: "No"}},
-						},
-					),
-				},
-			}),
-		},
-		{
-			ID:         "resp_worker_catalog_allowed_question_final",
-			Content:    []model.ResponsePart{{Type: "text", Text: "catalog-allowed question answered and continued"}},
-			StopReason: model.StopReasonEndTurn,
-		},
-	}}
-	executor := kernel.AgentExecutor{
-		Store: store,
-		ContextBuilder: modelcontext.Builder{
-			Store: modelcontext.NewStore(store.Execution(), store.Artifacts(), store.Integrations()),
-		},
-		ModelResolver: liveWorkerTestModelResolver(store, modelClient),
-		Now:           func() time.Time { return now.Add(2 * time.Second) },
-	}
-	worker := NewWorker(store.Execution(), executor, Options{
-		RuntimeLockLeaseDuration: 15 * time.Second,
-		Capacity:                 1,
-	})
-	requireWorkerClaim(t, ctx, worker, "persist catalog-allowed question output")
-	assertAgentInputAdmitted(t, ctx, pool, agentID, inputID)
-	requireWorkerClaim(t, ctx, worker, "dispatch catalog-allowed question")
-	question := assertOpenInteraction(t, ctx, store, agentID, "question")
-	waitNoRuntimeLock(t, ctx, pool, agentID)
-	if _, err := store.Execution().ResolveAgentInteraction(
-		ctx,
-		executionstore.ResolveAgentInteractionInput{
-			ProjectID: workerTestProjectID,
-			AgentID:   agentID,
-			ID:        question.ID,
-			Resolution: workerQuestionResolution(
-				interactionform.Answer{OptionIndices: []int{0}},
-			),
-			Actor: workerTestActorParams(t),
-		},
-	); err != nil {
-		t.Fatalf("answer structured question: %v", err)
-	}
-
-	requireWorkerClaim(t, ctx, worker, "continue after catalog-allowed question")
-	toolCalls, err := storagetest.ListCompletedToolCallsForTurn(ctx, store, workerTestProjectID, agentID, question.TurnID)
-	if err != nil {
-		t.Fatalf("list completed question tool calls: %v", err)
-	}
-	if len(toolCalls) != 1 || toolCalls[0].Name != "ask_question" || toolCalls[0].State != "completed" {
-		t.Fatalf("answered question should complete ask_question tool call, got %+v", toolCalls)
-	}
-	outputID := assertAssistantEventRecorded(t, ctx, pool, agentID, "catalog-allowed question answered and continued")
-	assertCompletedModelContext(t, ctx, pool, agentID, outputID)
-	waitNoRuntimeLock(t, ctx, pool, agentID)
-	waitNoWorkerWakeup(t, ctx, pool, agentID)
-}
-
 func TestWorkerKernelPermissionApprovalUnlocksStructuredQuestionTool(t *testing.T) {
 	ctx := context.Background()
 	pool := openWorkerIntegrationDB(t, ctx)
 	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(workerTestKeyWrapper(t)))
 	now := time.Date(2026, 5, 16, 23, 0, 0, 0, time.UTC)
-	agentID, userID := createWorkerAgentWithToolPermissions(
-		t,
-		ctx,
-		store,
-		now,
-		map[string]string{"ask_question": toolpermission.ModeAlwaysAsk},
-	)
+	agentID, userID := createWorkerAgentWithToolPermissions(t, ctx, store, now,
+		map[string]string{"ask_question": toolpermission.ModeAlwaysAsk})
 	inputID := createWorkerInput(t, ctx, store, agentID, userID, "ask with approval then continue", now.Add(time.Second))
 
 	modelClient := &sequenceModelClient{providerModelSlug: "worker-kernel-test", responses: []model.Response{
@@ -1129,12 +689,10 @@ func TestWorkerKernelPermissionApprovalUnlocksStructuredQuestionTool(t *testing.
 				{
 					ID:   "call_permission_question",
 					Name: "ask_question",
-					Input: workerQuestionInput(
-						interactionform.Question{
-							Prompt:  "Ship?",
-							Options: []interactionform.Option{{Label: "Yes"}, {Label: "No"}},
-						},
-					),
+					Input: workerQuestionInput(interactionform.Question{
+						Prompt:  "Ship?",
+						Options: []interactionform.Option{{Label: "Yes"}, {Label: "No"}},
+					}),
 				},
 			}),
 		},
@@ -1161,42 +719,30 @@ func TestWorkerKernelPermissionApprovalUnlocksStructuredQuestionTool(t *testing.
 	requireWorkerClaim(t, ctx, worker, "prepare question permission")
 	approval := assertOpenInteraction(t, ctx, store, agentID, "permission")
 	waitNoRuntimeLock(t, ctx, pool, agentID)
-	if _, err := store.Execution().ResolveAgentInteraction(
-		ctx,
-		executionstore.ResolveAgentInteractionInput{
-			ProjectID:  workerTestProjectID,
-			AgentID:    agentID,
-			ID:         approval.ID,
-			Resolution: workerPermissionResolution(toolpermission.AllowOptionIndex, ""),
-			Actor:      workerTestActorParams(t),
-		},
-	); err != nil {
-		t.Fatalf("allow permission interaction: %v", err)
-	}
+	_, err := store.Execution().ResolveAgentInteraction(ctx, executionstore.ResolveAgentInteractionInput{
+		ProjectID:  workerTestProjectID,
+		AgentID:    agentID,
+		ID:         approval.ID,
+		Resolution: workerPermissionResolution(toolpermission.AllowOptionIndex, ""),
+		Actor:      workerTestActorParams(t),
+	})
+	require.NoError(t, err, "allow permission interaction")
 
 	requireWorkerClaim(t, ctx, worker, "dispatch authorized question")
 	question := assertOpenInteraction(t, ctx, store, agentID, "question")
 	waitNoRuntimeLock(t, ctx, pool, agentID)
-	if _, err := store.Execution().ResolveAgentInteraction(
-		ctx,
-		executionstore.ResolveAgentInteractionInput{
-			ProjectID: workerTestProjectID,
-			AgentID:   agentID,
-			ID:        question.ID,
-			Resolution: workerQuestionResolution(
-				interactionform.Answer{OptionIndices: []int{0}},
-			),
-			Actor: workerTestActorParams(t),
-		},
-	); err != nil {
-		t.Fatalf("answer structured question: %v", err)
-	}
+	_, err = store.Execution().ResolveAgentInteraction(ctx, executionstore.ResolveAgentInteractionInput{
+		ProjectID:  workerTestProjectID,
+		AgentID:    agentID,
+		ID:         question.ID,
+		Resolution: workerQuestionResolution(interactionform.Answer{OptionIndices: []int{0}}),
+		Actor:      workerTestActorParams(t),
+	})
+	require.NoError(t, err, "answer structured question")
 
 	requireWorkerClaim(t, ctx, worker, "continue after authorized question result")
 	toolCalls, err := storagetest.ListCompletedToolCallsForTurn(ctx, store, workerTestProjectID, agentID, approval.TurnID)
-	if err != nil {
-		t.Fatalf("list completed permission tool calls: %v", err)
-	}
+	require.NoError(t, err, "list completed permission tool calls")
 	if len(toolCalls) != 1 || toolCalls[0].Name != "ask_question" || toolCalls[0].State != "completed" {
 		t.Fatalf("allowed and answered question should complete ask_question tool call, got %+v", toolCalls)
 	}
@@ -1211,13 +757,8 @@ func TestWorkerKernelPermissionDenialCompletesToolResult(t *testing.T) {
 	pool := openWorkerIntegrationDB(t, ctx)
 	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(workerTestKeyWrapper(t)))
 	now := time.Date(2026, 5, 16, 23, 15, 0, 0, time.UTC)
-	agentID, userID := createWorkerAgentWithToolPermissions(
-		t,
-		ctx,
-		store,
-		now,
-		map[string]string{"ask_question": toolpermission.ModeAlwaysAsk},
-	)
+	agentID, userID := createWorkerAgentWithToolPermissions(t, ctx, store, now,
+		map[string]string{"ask_question": toolpermission.ModeAlwaysAsk})
 	createWorkerInput(t, ctx, store, agentID, userID, "ask with permission denial", now.Add(time.Second))
 
 	modelClient := &sequenceModelClient{providerModelSlug: "worker-kernel-test", responses: []model.Response{
@@ -1228,12 +769,10 @@ func TestWorkerKernelPermissionDenialCompletesToolResult(t *testing.T) {
 				{
 					ID:   "call_permission_denied_question",
 					Name: "ask_question",
-					Input: workerQuestionInput(
-						interactionform.Question{
-							Prompt:  "Ship?",
-							Options: []interactionform.Option{{Label: "Yes"}, {Label: "No"}},
-						},
-					),
+					Input: workerQuestionInput(interactionform.Question{
+						Prompt:  "Ship?",
+						Options: []interactionform.Option{{Label: "Yes"}, {Label: "No"}},
+					}),
 				},
 			}),
 		},
@@ -1259,21 +798,14 @@ func TestWorkerKernelPermissionDenialCompletesToolResult(t *testing.T) {
 	requireWorkerClaim(t, ctx, worker, "prepare denied question permission")
 	approval := assertOpenInteraction(t, ctx, store, agentID, "permission")
 	waitNoRuntimeLock(t, ctx, pool, agentID)
-	if _, err := store.Execution().ResolveAgentInteraction(
-		ctx,
-		executionstore.ResolveAgentInteractionInput{
-			ProjectID: workerTestProjectID,
-			AgentID:   agentID,
-			ID:        approval.ID,
-			Resolution: workerPermissionResolution(
-				toolpermission.DenyOptionIndex,
-				"not allowed",
-			),
-			Actor: workerTestActorParams(t),
-		},
-	); err != nil {
-		t.Fatalf("deny permission interaction: %v", err)
-	}
+	_, err := store.Execution().ResolveAgentInteraction(ctx, executionstore.ResolveAgentInteractionInput{
+		ProjectID:  workerTestProjectID,
+		AgentID:    agentID,
+		ID:         approval.ID,
+		Resolution: workerPermissionResolution(toolpermission.DenyOptionIndex, "not allowed"),
+		Actor:      workerTestActorParams(t),
+	})
+	require.NoError(t, err, "deny permission interaction")
 
 	requireWorkerClaim(t, ctx, worker, "continue after permission denial")
 	assertNoOpenInteractions(t, ctx, store, agentID)
@@ -1334,13 +866,8 @@ func TestWorkerKernelDeniedMachineToolDoesNotRequireBinding(t *testing.T) {
 	pool := openWorkerIntegrationDB(t, ctx)
 	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(workerTestKeyWrapper(t)))
 	now := time.Date(2026, 5, 17, 0, 35, 0, 0, time.UTC)
-	agentID, userID := createWorkerAgentWithToolPermissions(
-		t,
-		ctx,
-		store,
-		now,
-		map[string]string{"run_command": toolpermission.ModeAlwaysDeny},
-	)
+	agentID, userID := createWorkerAgentWithToolPermissions(t, ctx, store, now,
+		map[string]string{"run_command": toolpermission.ModeAlwaysDeny})
 	createWorkerInput(t, ctx, store, agentID, userID, "try denied command without machine", now.Add(time.Second))
 
 	modelClient := &sequenceModelClient{providerModelSlug: "worker-kernel-test", responses: []model.Response{
@@ -1374,15 +901,8 @@ func TestWorkerKernelDeniedMachineToolDoesNotRequireBinding(t *testing.T) {
 	requireWorkerClaim(t, ctx, worker, "continue after command denial")
 	assertNoOpenInteractions(t, ctx, store, agentID)
 	assertCompletedToolCall(t, ctx, pool, agentID, "run_command", "denied")
-	assertDeniedToolResultShape(
-		t,
-		ctx,
-		pool,
-		agentID,
-		"run_command",
-		"agent config permission mode denied this tool call",
-		uuid.Nil,
-	)
+	assertDeniedToolResultShape(t, ctx, pool, agentID, "run_command",
+		"agent config permission mode denied this tool call", uuid.Nil)
 	assertAssistantEventRecorded(t, ctx, pool, agentID, "policy denied")
 	waitNoRuntimeLock(t, ctx, pool, agentID)
 	waitNoWorkerWakeup(t, ctx, pool, agentID)
@@ -1394,14 +914,8 @@ func TestWorkerKernelPermissionApprovalStartsMachineRunCommand(t *testing.T) {
 	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(workerTestKeyWrapper(t)))
 	now := time.Date(2026, 5, 17, 0, 40, 0, 0, time.UTC)
 	machine := createWorkerExecutableMachine(t, ctx, store, now)
-	agentID, userID := createWorkerAgentWithToolPermissionsAndMachine(
-		t,
-		ctx,
-		store,
-		now,
-		map[string]string{"run_command": toolpermission.ModeAlwaysAsk},
-		machine.DisplayName,
-	)
+	agentID, userID := createWorkerAgentWithToolPermissionsAndMachine(t, ctx, store, now,
+		map[string]string{"run_command": toolpermission.ModeAlwaysAsk}, machine.DisplayName)
 	createWorkerInput(t, ctx, store, agentID, userID, "run approved command", now.Add(time.Second))
 
 	modelClient := &sequenceModelClient{providerModelSlug: "worker-kernel-test", responses: []model.Response{
@@ -1429,18 +943,14 @@ func TestWorkerKernelPermissionApprovalStartsMachineRunCommand(t *testing.T) {
 	requireWorkerClaim(t, ctx, worker, "prepare command permission")
 	approval := assertOpenInteraction(t, ctx, store, agentID, "permission")
 	waitNoRuntimeLock(t, ctx, pool, agentID)
-	if _, err := store.Execution().ResolveAgentInteraction(
-		ctx,
-		executionstore.ResolveAgentInteractionInput{
-			ProjectID:  workerTestProjectID,
-			AgentID:    agentID,
-			ID:         approval.ID,
-			Resolution: workerPermissionResolution(toolpermission.AllowOptionIndex, ""),
-			Actor:      workerTestActorParams(t),
-		},
-	); err != nil {
-		t.Fatalf("allow run_command permission interaction: %v", err)
-	}
+	_, err := store.Execution().ResolveAgentInteraction(ctx, executionstore.ResolveAgentInteractionInput{
+		ProjectID:  workerTestProjectID,
+		AgentID:    agentID,
+		ID:         approval.ID,
+		Resolution: workerPermissionResolution(toolpermission.AllowOptionIndex, ""),
+		Actor:      workerTestActorParams(t),
+	})
+	require.NoError(t, err, "allow run_command permission interaction")
 
 	requireWorkerClaim(t, ctx, worker, "dispatch authorized command")
 	assertNoOpenInteractions(t, ctx, store, agentID)
@@ -1467,14 +977,8 @@ func TestWorkerKernelStructuredInteractionFormResolvesAtomically(t *testing.T) {
 					ID:   "call_multi_question",
 					Name: "ask_question",
 					Input: workerQuestionInput(
-						interactionform.Question{
-							Prompt:  "First?",
-							Options: []interactionform.Option{{Label: "One"}},
-						},
-						interactionform.Question{
-							Prompt:  "Second?",
-							Options: []interactionform.Option{{Label: "Two"}},
-						},
+						interactionform.Question{Prompt: "First?", Options: []interactionform.Option{{Label: "One"}}},
+						interactionform.Question{Prompt: "Second?", Options: []interactionform.Option{{Label: "Two"}}},
 					),
 				},
 			}),
@@ -1501,21 +1005,15 @@ func TestWorkerKernelStructuredInteractionFormResolvesAtomically(t *testing.T) {
 	requireWorkerClaim(t, ctx, worker, "dispatch multi-question tool")
 	question := assertOpenInteraction(t, ctx, store, agentID, "question")
 	waitNoRuntimeLock(t, ctx, pool, agentID)
-	if _, err := store.Execution().ResolveAgentInteraction(
-		ctx,
-		executionstore.ResolveAgentInteractionInput{
-			ProjectID: workerTestProjectID,
-			AgentID:   agentID,
-			ID:        question.ID,
-			Resolution: workerQuestionResolution(
-				interactionform.Answer{OptionIndices: []int{0}},
-				interactionform.Answer{OptionIndices: []int{0}},
-			),
-			Actor: workerTestActorParams(t),
-		},
-	); err != nil {
-		t.Fatalf("answer structured interaction form: %v", err)
-	}
+	_, err := store.Execution().ResolveAgentInteraction(ctx, executionstore.ResolveAgentInteractionInput{
+		ProjectID: workerTestProjectID,
+		AgentID:   agentID,
+		ID:        question.ID,
+		Resolution: workerQuestionResolution(interactionform.Answer{OptionIndices: []int{0}},
+			interactionform.Answer{OptionIndices: []int{0}}),
+		Actor: workerTestActorParams(t),
+	})
+	require.NoError(t, err, "answer structured interaction form")
 
 	requireWorkerClaim(t, ctx, worker, "continue after interaction form result")
 	outputID := assertAssistantEventRecorded(t, ctx, pool, agentID, "both answers continued the turn")
@@ -1542,20 +1040,14 @@ func TestWorkerKernelMultipleToolCallsWaitForAllInteractions(t *testing.T) {
 					ID:   "call_first_question",
 					Name: "ask_question",
 					Input: workerQuestionInput(
-						interactionform.Question{
-							Prompt:  "First?",
-							Options: []interactionform.Option{{Label: "One"}},
-						},
+						interactionform.Question{Prompt: "First?", Options: []interactionform.Option{{Label: "One"}}},
 					),
 				},
 				{
 					ID:   "call_second_question",
 					Name: "ask_question",
 					Input: workerQuestionInput(
-						interactionform.Question{
-							Prompt:  "Second?",
-							Options: []interactionform.Option{{Label: "Two"}},
-						},
+						interactionform.Question{Prompt: "Second?", Options: []interactionform.Option{{Label: "Two"}}},
 					),
 				},
 			}),
@@ -1582,42 +1074,27 @@ func TestWorkerKernelMultipleToolCallsWaitForAllInteractions(t *testing.T) {
 	requireWorkerClaim(t, ctx, worker, "dispatch sibling question tools")
 	questions := assertOpenInteractions(t, ctx, store, agentID, "question", 2)
 	waitNoRuntimeLock(t, ctx, pool, agentID)
-	if _, err := store.Execution().ResolveAgentInteraction(
-		ctx,
-		executionstore.ResolveAgentInteractionInput{
-			ProjectID: workerTestProjectID,
-			AgentID:   agentID,
-			ID:        questions[0].ID,
-			Resolution: workerQuestionResolution(
-				interactionform.Answer{OptionIndices: []int{0}},
-			),
-			Actor: workerTestActorParams(t),
-		},
-	); err != nil {
-		t.Fatalf("answer first tool question: %v", err)
-	}
+	_, err := store.Execution().ResolveAgentInteraction(ctx, executionstore.ResolveAgentInteractionInput{
+		ProjectID:  workerTestProjectID,
+		AgentID:    agentID,
+		ID:         questions[0].ID,
+		Resolution: workerQuestionResolution(interactionform.Answer{OptionIndices: []int{0}}),
+		Actor:      workerTestActorParams(t),
+	})
+	require.NoError(t, err, "answer first tool question")
 
-	if _, err := worker.RunOnce(ctx); err != nil {
-		t.Fatalf("check work while sibling question remains: %v", err)
-	}
-	if modelClient.calls != 1 {
-		t.Fatalf("model calls after one tool call answer = %d, want 1", modelClient.calls)
-	}
+	_, err = worker.RunOnce(ctx)
+	require.NoError(t, err, "check work while sibling question remains")
+	require.Equal(t, 1, modelClient.calls, "model calls after one tool call answer")
 	assertOpenInteractions(t, ctx, store, agentID, "question", 1)
-	if _, err := store.Execution().ResolveAgentInteraction(
-		ctx,
-		executionstore.ResolveAgentInteractionInput{
-			ProjectID: workerTestProjectID,
-			AgentID:   agentID,
-			ID:        questions[1].ID,
-			Resolution: workerQuestionResolution(
-				interactionform.Answer{OptionIndices: []int{0}},
-			),
-			Actor: workerTestActorParams(t),
-		},
-	); err != nil {
-		t.Fatalf("answer second tool question: %v", err)
-	}
+	_, err = store.Execution().ResolveAgentInteraction(ctx, executionstore.ResolveAgentInteractionInput{
+		ProjectID:  workerTestProjectID,
+		AgentID:    agentID,
+		ID:         questions[1].ID,
+		Resolution: workerQuestionResolution(interactionform.Answer{OptionIndices: []int{0}}),
+		Actor:      workerTestActorParams(t),
+	})
+	require.NoError(t, err, "answer second tool question")
 
 	requireWorkerClaim(t, ctx, worker, "continue after sibling question results")
 	assertCompletedToolCallCount(t, ctx, pool, agentID, "ask_question", "completed", 2)
@@ -1632,15 +1109,11 @@ func requireWorkerClaim(t *testing.T, ctx context.Context, worker *Worker, label
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		worked, err := worker.RunOnce(ctx)
-		if err != nil {
-			t.Fatalf("%s: %v", label, err)
-		}
+		require.NoError(t, err, "%s", label)
 		if worked {
 			return
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s: worker did not claim work", label)
-		}
+		require.False(t, time.Now().After(deadline), "%s: worker did not claim work", label)
 		select {
 		case <-ctx.Done():
 			t.Fatalf("%s: context ended waiting for work: %v", label, ctx.Err())
@@ -1702,14 +1175,12 @@ func (c *sequenceModelClient) Capabilities() model.Capabilities { return workerT
 
 func (c *sequenceModelClient) Prepare(_ context.Context, input model.PrepareInput) (model.PreparedRequest, error) {
 	return model.PreparedRequest{
-		Body: mustWorkerJSON(
-			map[string]any{
-				"model":        c.providerModelSlug,
-				"messages":     input.Context.Messages,
-				"tools":        input.Context.ToolSpecs,
-				"tool_results": input.Context.ToolResults,
-			},
-		),
+		Body: mustWorkerJSON(map[string]any{
+			"model":        c.providerModelSlug,
+			"messages":     input.Context.Messages,
+			"tools":        input.Context.ToolSpecs,
+			"tool_results": input.Context.ToolResults,
+		}),
 	}, nil
 }
 
@@ -1741,49 +1212,43 @@ func openWorkerIntegrationDB(t *testing.T, ctx context.Context) *pgxpool.Pool {
 func seedWorkerIntegrationDB(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	t.Helper()
 	now := time.Date(2026, 4, 27, 0, 0, 0, 0, time.UTC)
-	if _, err := pool.Exec(ctx, `
+	_, err := pool.Exec(ctx, `
 		INSERT INTO users(id, display_name, created_at, updated_at)
 		VALUES ($1, 'Worker Test User', $2, $2)
 		ON CONFLICT (id) DO NOTHING
-	`, workerTestUserID, now); err != nil {
-		t.Fatalf("seed user: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `
+	`, workerTestUserID, now)
+	require.NoError(t, err, "seed user")
+	_, err = pool.Exec(ctx, `
 		INSERT INTO orgs(id, name, idempotency_key, created_at, updated_at)
 		VALUES ($1, 'Test Org', 'idem-test-org', $2, $2)
 		ON CONFLICT (id) DO NOTHING
-	`, workerTestOrgID, now); err != nil {
-		t.Fatalf("seed org: %v", err)
-	}
+	`, workerTestOrgID, now)
+	require.NoError(t, err, "seed org")
 	workerTestMembershipID := workerTestID("org_membership_test")
-	if _, err := pool.Exec(ctx, `
+	_, err = pool.Exec(ctx, `
 		INSERT INTO projects(id, org_id, name, idempotency_key, created_at, updated_at)
 		VALUES ($1, $2, 'Test Project', 'idem-test-project', $3, $3)
 		ON CONFLICT (id) DO NOTHING
-	`, workerTestProjectID, workerTestOrgID, now); err != nil {
-		t.Fatalf("seed project: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `
+	`, workerTestProjectID, workerTestOrgID, now)
+	require.NoError(t, err, "seed project")
+	_, err = pool.Exec(ctx, `
 		INSERT INTO user_emails(user_id, email, normalized_email, verified_at, is_primary, created_at, updated_at)
 		VALUES ($1, 'worker-test@example.com', 'worker-test@example.com', $2, true, $2, $2)
 		ON CONFLICT (user_id, normalized_email) DO NOTHING
-	`, workerTestUserID, now); err != nil {
-		t.Fatalf("seed user email: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `
+	`, workerTestUserID, now)
+	require.NoError(t, err, "seed user email")
+	_, err = pool.Exec(ctx, `
 		INSERT INTO org_memberships(id, org_id, user_id, role, created_at)
 		VALUES ($1, $2, $3, 'admin', $4)
 		ON CONFLICT (id) DO NOTHING
-	`, workerTestMembershipID, workerTestOrgID, workerTestUserID, now); err != nil {
-		t.Fatalf("seed org membership: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `
+	`, workerTestMembershipID, workerTestOrgID, workerTestUserID, now)
+	require.NoError(t, err, "seed org membership")
+	_, err = pool.Exec(ctx, `
 		INSERT INTO project_memberships(org_id, project_id, org_membership_id, role, created_at)
 		VALUES ($1, $2, $3, 'operator', $4)
 		ON CONFLICT (project_id, org_membership_id) DO NOTHING
-	`, workerTestOrgID, workerTestProjectID, workerTestMembershipID, now); err != nil {
-		t.Fatalf("seed project membership: %v", err)
-	}
+	`, workerTestOrgID, workerTestProjectID, workerTestMembershipID, now)
+	require.NoError(t, err, "seed project membership")
 }
 
 func createWorkerProject(
@@ -1796,20 +1261,18 @@ func createWorkerProject(
 	now time.Time,
 ) {
 	t.Helper()
-	if _, err := pool.Exec(ctx, `
+	_, err := pool.Exec(ctx, `
 		INSERT INTO projects(id, org_id, name, idempotency_key, created_at, updated_at)
 		VALUES ($1, $2, $3, $4, $5, $5)
 		ON CONFLICT (id) DO NOTHING
-	`, projectID, workerTestOrgID, name, idempotencyKey, now); err != nil {
-		t.Fatalf("seed project %s: %v", projectID, err)
-	}
-	if _, err := pool.Exec(ctx, `
+	`, projectID, workerTestOrgID, name, idempotencyKey, now)
+	require.NoError(t, err, "seed project %s", projectID)
+	_, err = pool.Exec(ctx, `
 		INSERT INTO project_memberships(org_id, project_id, org_membership_id, role, created_at)
 		VALUES ($1, $2, $3, 'operator', $4)
 		ON CONFLICT (project_id, org_membership_id) DO NOTHING
-	`, workerTestOrgID, projectID, workerTestID("org_membership_test"), now); err != nil {
-		t.Fatalf("seed project membership %s: %v", projectID, err)
-	}
+	`, workerTestOrgID, projectID, workerTestID("org_membership_test"), now)
+	require.NoError(t, err, "seed project membership %s", projectID)
 }
 
 func createWorkerAgentWithUser(
@@ -1833,16 +1296,6 @@ func createWorkerAgentWithTools(
 		permissions[name] = toolpermission.ModeAlwaysAllow
 	}
 	return createWorkerAgentWithToolPermissions(t, ctx, store, now, permissions)
-}
-
-func createWorkerAgentWithCatalogDefaultTools(
-	t *testing.T,
-	ctx context.Context,
-	store *storage.Store,
-	now time.Time,
-	tools ...string,
-) (uuid.UUID, uuid.UUID) {
-	return createWorkerAgentWithCatalogDefaultToolsForProject(t, ctx, store, workerTestProjectID, now, tools...)
 }
 
 func createWorkerAgentWithToolPermissions(
@@ -1892,30 +1345,6 @@ func createWorkerAgentWithProject(
 	return createWorkerAgentWithToolPermissionsForProject(t, ctx, store, projectID, now, nil)
 }
 
-func createWorkerAgentWithCatalogDefaultToolsForProject(
-	t *testing.T,
-	ctx context.Context,
-	store *storage.Store,
-	projectID uuid.UUID,
-	now time.Time,
-	tools ...string,
-) (uuid.UUID, uuid.UUID) {
-	t.Helper()
-	sourceYAML := "instruction: Help the user make progress.\n" +
-		"model:\n" +
-		"  provider_config: openai-prod\n" +
-		"  name: worker-kernel-test\n"
-	if len(tools) > 0 {
-		sourceYAML += "tools:\n"
-		names := append([]string(nil), tools...)
-		sort.Strings(names)
-		for _, name := range names {
-			sourceYAML += "  " + name + ": {}\n"
-		}
-	}
-	return createWorkerAgentFromSource(t, ctx, store, projectID, now, sourceYAML)
-}
-
 func createWorkerAgentWithToolPermissionsForProject(
 	t *testing.T,
 	ctx context.Context,
@@ -1962,18 +1391,14 @@ func createWorkerAgentFromSource(
 		CompiledDefinition:      json.RawMessage(compiled.CanonicalJSON),
 		EffectiveDefinitionHash: compiled.Hash,
 	})
-	if err != nil {
-		t.Fatalf("create worker test config: %v", err)
-	}
+	require.NoError(t, err, "create worker test config")
 	profile, err := store.Execution().CreateAgentProfile(ctx, executionstore.CreateAgentProfileInput{
 		ProjectID:       projectID,
 		Name:            "Worker Kernel Test",
 		CurrentConfigID: config.ID,
 		IdempotencyKey:  "agent-" + now.Format(time.RFC3339Nano),
 	})
-	if err != nil {
-		t.Fatalf("create worker test agent: %v", err)
-	}
+	require.NoError(t, err, "create worker test agent")
 	launch, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
 		ProjectID:      projectID,
 		ProfileID:      profile.ID,
@@ -1981,9 +1406,7 @@ func createWorkerAgentFromSource(
 		LaunchedBy:     workerTestUserPrincipal(workerTestUserID),
 		IdempotencyKey: "launch-" + now.Format(time.RFC3339Nano),
 	})
-	if err != nil {
-		t.Fatalf("create agent: %v", err)
-	}
+	require.NoError(t, err, "create agent")
 	return launch.Agent.ID, workerTestUserID
 }
 
@@ -1996,9 +1419,7 @@ func compileWorkerAgentYAMLResolved(
 ) agentconfig.Result {
 	t.Helper()
 	source, err := agentconfig.ParseSource(agentconfig.SourceFormatYAML, []byte(sourceYAML))
-	if err != nil {
-		t.Fatalf("parse worker test agent source: %v", err)
-	}
+	require.NoError(t, err, "parse worker test agent source")
 	provider := storagefixture.EnsureModelProvider(t, ctx, store.Models(), store.Secrets(),
 		storagefixture.ModelProviderInput{
 			OrgID: workerTestOrgID, UserID: workerTestUserID, Name: source.Model.ProviderConfig,
@@ -2020,9 +1441,7 @@ func compileWorkerAgentYAMLResolved(
 			return machineID, nil
 		},
 	})
-	if err != nil {
-		t.Fatalf("compile resolved worker test agent: %v", err)
-	}
+	require.NoError(t, err, "compile resolved worker test agent")
 	return compiled
 }
 
@@ -2030,10 +1449,7 @@ func resolvedWorkerAgentConfigModel(
 	configuredModel modelstore.ConfiguredModelRecord,
 ) agentconfig.ResolvedModelSelection {
 	supportsTools := configuredModel.SupportsTools
-	return agentconfig.ResolvedModelSelection{
-		ConfiguredModelID: configuredModel.ID,
-		SupportsTools:     &supportsTools,
-	}
+	return agentconfig.ResolvedModelSelection{ConfiguredModelID: configuredModel.ID, SupportsTools: &supportsTools}
 }
 
 func parseWorkerConfiguredModelID(t *testing.T, compiled agentconfig.Result) uuid.UUID {
@@ -2062,17 +1478,8 @@ func createWorkerInputWithProject(
 	now time.Time,
 ) uuid.UUID {
 	t.Helper()
-	return createWorkerInputWithProjectAndDeliveryMode(
-		t,
-		ctx,
-		store,
-		projectID,
-		agentID,
-		userID,
-		text,
-		executionstore.DeliveryModeQueued,
-		now,
-	)
+	return createWorkerInputWithProjectAndDeliveryMode(t, ctx, store, projectID, agentID, userID, text,
+		executionstore.DeliveryModeQueued, now)
 }
 
 func createWorkerInputWithDeliveryMode(
@@ -2085,17 +1492,8 @@ func createWorkerInputWithDeliveryMode(
 	now time.Time,
 ) uuid.UUID {
 	t.Helper()
-	return createWorkerInputWithProjectAndDeliveryMode(
-		t,
-		ctx,
-		store,
-		workerTestProjectID,
-		agentID,
-		userID,
-		text,
-		deliveryMode,
-		now,
-	)
+	return createWorkerInputWithProjectAndDeliveryMode(t, ctx, store, workerTestProjectID, agentID, userID, text,
+		deliveryMode, now)
 }
 
 func createWorkerInputWithProjectAndDeliveryMode(
@@ -2109,23 +1507,16 @@ func createWorkerInputWithProjectAndDeliveryMode(
 ) uuid.UUID {
 	t.Helper()
 	producer, err := executionstore.OmnaraActorParams(workerTestOrgID, workerTestUserPrincipal(userID))
-	if err != nil {
-		t.Fatalf("omnara actor params: %v", err)
-	}
-	input, _, _, err := store.Execution().CreateAgentContentInput(
-		ctx,
-		executionstore.CreateAgentContentInputInput{
-			ProjectID:      projectID,
-			AgentID:        agentID,
-			Actor:          producer,
-			ContentBlocks:  json.RawMessage(`[{"type":"text","text":"` + text + `"}]`),
-			DeliveryMode:   deliveryMode,
-			IdempotencyKey: "input-" + agentID.String() + "-" + text,
-		},
-	)
-	if err != nil {
-		t.Fatalf("create input %s: %v", text, err)
-	}
+	require.NoError(t, err, "omnara actor params")
+	input, _, _, err := store.Execution().CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
+		ProjectID:      projectID,
+		AgentID:        agentID,
+		Actor:          producer,
+		ContentBlocks:  json.RawMessage(`[{"type":"text","text":"` + text + `"}]`),
+		DeliveryMode:   deliveryMode,
+		IdempotencyKey: "input-" + agentID.String() + "-" + text,
+	})
+	require.NoError(t, err, "create input %s", text)
 	return input.ID
 }
 
@@ -2136,52 +1527,34 @@ func createWorkerExecutableMachine(
 	now time.Time,
 ) executionstore.MachineRecord {
 	t.Helper()
-	machine, err := store.Execution().CreateDaemonMachine(
-		ctx,
-		executionstore.CreateDaemonMachineInput{
-			OrgID:          workerTestOrgID,
-			DisplayName:    "worker-test-machine",
-			IdempotencyKey: "worker-test-machine-" + now.Format(time.RFC3339Nano),
-		},
-	)
-	if err != nil {
-		t.Fatalf("create worker machine: %v", err)
-	}
-	if _, _, err := store.Execution().CreateProjectMachineGrant(
-		ctx,
-		executionstore.CreateProjectMachineGrantInput{
-			OrgID:          workerTestOrgID,
-			ProjectID:      workerTestProjectID,
-			MachineID:      machine.ID,
-			IdempotencyKey: "worker-test-grant-" + now.Format(time.RFC3339Nano),
-		},
-	); err != nil {
-		t.Fatalf("grant worker machine: %v", err)
-	}
-	token, err := store.Execution().CreateBYOMachineDaemonToken(
-		ctx,
-		executionstore.CreateBYOMachineDaemonTokenInput{
-			OrgID:     workerTestOrgID,
-			MachineID: machine.ID,
-			Name:      "worker test daemon",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create worker daemon token: %v", err)
-	}
-	if _, err := store.Execution().RegisterDaemonRuntimeWithReconciliation(
-		ctx,
-		executionstore.RegisterDaemonRuntimeInput{
-			OrgID:            workerTestOrgID,
-			MachineID:        machine.ID,
-			DaemonTokenID:    token.Record.ID,
-			DaemonInstanceID: workerTestID("daemon-worker-runtime"),
-			DaemonVersion:    "1.0.0",
-			LeaseTimeout:     time.Hour,
-		},
-	); err != nil {
-		t.Fatalf("register worker daemon runtime: %v", err)
-	}
+	machine, err := store.Execution().CreateDaemonMachine(ctx, executionstore.CreateDaemonMachineInput{
+		OrgID:          workerTestOrgID,
+		DisplayName:    "worker-test-machine",
+		IdempotencyKey: "worker-test-machine-" + now.Format(time.RFC3339Nano),
+	})
+	require.NoError(t, err, "create worker machine")
+	_, _, err = store.Execution().CreateProjectMachineGrant(ctx, executionstore.CreateProjectMachineGrantInput{
+		OrgID:          workerTestOrgID,
+		ProjectID:      workerTestProjectID,
+		MachineID:      machine.ID,
+		IdempotencyKey: "worker-test-grant-" + now.Format(time.RFC3339Nano),
+	})
+	require.NoError(t, err, "grant worker machine")
+	token, err := store.Execution().CreateBYOMachineDaemonToken(ctx, executionstore.CreateBYOMachineDaemonTokenInput{
+		OrgID:     workerTestOrgID,
+		MachineID: machine.ID,
+		Name:      "worker test daemon",
+	})
+	require.NoError(t, err, "create worker daemon token")
+	_, err = store.Execution().RegisterDaemonRuntimeWithReconciliation(ctx, executionstore.RegisterDaemonRuntimeInput{
+		OrgID:            workerTestOrgID,
+		MachineID:        machine.ID,
+		DaemonTokenID:    token.Record.ID,
+		DaemonInstanceID: workerTestID("daemon-worker-runtime"),
+		DaemonVersion:    "1.0.0",
+		LeaseTimeout:     time.Hour,
+	})
+	require.NoError(t, err, "register worker daemon runtime")
 	return machine
 }
 
@@ -2189,17 +1562,14 @@ func assertAgentInputQueued(t *testing.T, ctx context.Context, pool *pgxpool.Poo
 	t.Helper()
 	var state string
 	var admittedEventID *uuid.UUID
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 SELECT state, admitted_event_id
 FROM agent_inputs
 WHERE project_id = $1 AND agent_id = $2 AND id = $3
 `, workerTestProjectID, agentID, inputID).
-		Scan(&state, &admittedEventID); err != nil {
-		t.Fatalf("query agent input: %v", err)
-	}
-	if state != "received" || admittedEventID != nil {
-		t.Fatalf("agent input %s state=%s admitted_event_id=%s", inputID, state, admittedEventID)
-	}
+		Scan(&state, &admittedEventID), "query agent input")
+	require.Equal(t, "received", state, "agent input %s", inputID)
+	require.Nil(t, admittedEventID, "agent input %s", inputID)
 }
 
 func mustWorkerJSON(value any) json.RawMessage {
@@ -2222,46 +1592,33 @@ func workerPermissionResolution(
 	optionIndex int,
 	text string,
 ) interactionform.Resolution {
-	return workerQuestionResolution(interactionform.Answer{
-		OptionIndices: []int{optionIndex},
-		Text:          text,
-	})
+	return workerQuestionResolution(interactionform.Answer{OptionIndices: []int{optionIndex}, Text: text})
 }
 
 func assertAgentInputAdmitted(t *testing.T, ctx context.Context, pool *pgxpool.Pool, agentID, inputID uuid.UUID) {
 	t.Helper()
 	var state string
 	var admittedEventID *uuid.UUID
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 SELECT state, admitted_event_id
 FROM agent_inputs
 WHERE project_id = $1 AND agent_id = $2 AND id = $3
 `, workerTestProjectID, agentID, inputID).
-		Scan(&state, &admittedEventID); err != nil {
-		t.Fatalf("query agent input: %v", err)
-	}
-	if state != "resolved" || admittedEventID == nil {
-		t.Fatalf("agent input %s state=%s admitted_event_id=%s", inputID, state, admittedEventID)
-	}
+		Scan(&state, &admittedEventID), "query agent input")
+	require.Equal(t, "resolved", state, "agent input %s", inputID)
+	require.NotNil(t, admittedEventID, "agent input %s", inputID)
 }
 
 func assertAgentInputCanceled(t *testing.T, ctx context.Context, pool *pgxpool.Pool, agentID, inputID uuid.UUID) {
 	t.Helper()
 	var state string
 	var canceledAt *time.Time
-	if err := pool.QueryRow(
-		ctx,
+	require.NoError(t, pool.QueryRow(ctx,
 		`SELECT state, canceled_at FROM agent_inputs WHERE project_id = $1 AND agent_id = $2 AND id = $3`,
-		workerTestProjectID,
-		agentID,
-		inputID,
-	).
-		Scan(&state, &canceledAt); err != nil {
-		t.Fatalf("query agent input: %v", err)
-	}
-	if state != "canceled" || canceledAt == nil {
-		t.Fatalf("agent input %s state=%s canceled_at=%v", inputID, state, canceledAt)
-	}
+		workerTestProjectID, agentID, inputID).
+		Scan(&state, &canceledAt), "query agent input")
+	require.Equal(t, "canceled", state, "agent input %s", inputID)
+	require.NotNil(t, canceledAt, "agent input %s", inputID)
 }
 
 func assertTurnInputs(
@@ -2286,28 +1643,18 @@ WHERE input.project_id = $1
   AND event.agent_input_id IS NOT NULL
 ORDER BY event.sequence
 `, workerTestProjectID, agentID, turnID)
-	if err != nil {
-		t.Fatalf("query turn inputs: %v", err)
-	}
+	require.NoError(t, err, "query turn inputs")
 	defer rows.Close()
 	got := make([]uuid.UUID, 0, len(want))
 	for rows.Next() {
 		var inputID uuid.UUID
-		if err := rows.Scan(&inputID); err != nil {
-			t.Fatalf("scan turn input: %v", err)
-		}
+		require.NoError(t, rows.Scan(&inputID), "scan turn input")
 		got = append(got, inputID)
 	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("turn inputs rows: %v", err)
-	}
-	if len(got) != len(want) {
-		t.Fatalf("turn input count got %v want %v", got, want)
-	}
+	require.NoError(t, rows.Err(), "turn inputs rows")
+	require.Len(t, got, len(want), "turn input count want %v", want)
 	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("turn inputs got %v want %v", got, want)
-		}
+		require.Equal(t, want[i], got[i], "turn inputs got %v want %v", got, want)
 	}
 }
 
@@ -2319,9 +1666,7 @@ func waitNoRuntimeLock(t *testing.T, ctx context.Context, pool *pgxpool.Pool, ag
 		if count == 0 {
 			return
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("runtime lock count for %s = %d, want 0", agentID, count)
-		}
+		require.False(t, time.Now().After(deadline), "runtime lock count for %s = %d, want 0", agentID, count)
 		select {
 		case <-ctx.Done():
 			t.Fatalf("context ended waiting for runtime lock cleanup: %v", ctx.Err())
@@ -2333,15 +1678,13 @@ func waitNoRuntimeLock(t *testing.T, ctx context.Context, pool *pgxpool.Pool, ag
 func runtimeLockCount(t *testing.T, ctx context.Context, pool *pgxpool.Pool, agentID uuid.UUID) int {
 	t.Helper()
 	var count int
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 SELECT count(*)
 FROM agent_runtime_locks runtime_lock
 JOIN agents agent ON agent.id = runtime_lock.agent_id
 WHERE agent.project_id = $1 AND runtime_lock.agent_id = $2
 `, workerTestProjectID, agentID).
-		Scan(&count); err != nil {
-		t.Fatalf("count runtime locks: %v", err)
-	}
+		Scan(&count), "count runtime locks")
 	return count
 }
 
@@ -2354,14 +1697,12 @@ func runtimeLockRenewedAt(
 ) time.Time {
 	t.Helper()
 	var renewalAt time.Time
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 SELECT runtime_lock.renewed_at
 FROM agent_runtime_locks runtime_lock
 JOIN agents agent ON agent.id = runtime_lock.agent_id
 WHERE agent.project_id = $1 AND runtime_lock.agent_id = $2
-`, projectID, agentID).Scan(&renewalAt); err != nil {
-		t.Fatalf("query runtime lock renewal: %v", err)
-	}
+`, projectID, agentID).Scan(&renewalAt), "query runtime lock renewal")
 	return renewalAt
 }
 
@@ -2379,9 +1720,8 @@ func waitRuntimeLockRenewalAfter(
 		if runtimeLockRenewedAt(t, ctx, pool, projectID, agentID).After(previous) {
 			return
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("runtime lock renewal for %s did not advance after %s", agentID, previous)
-		}
+		require.False(t, time.Now().After(deadline), "runtime lock renewal for %s did not advance after %s", agentID,
+			previous)
 		select {
 		case <-ctx.Done():
 			t.Fatalf("context ended waiting for runtime lock renewal: %v", ctx.Err())
@@ -2393,18 +1733,14 @@ func waitRuntimeLockRenewalAfter(
 func assertWorkerWakeup(t *testing.T, ctx context.Context, pool *pgxpool.Pool, agentID uuid.UUID) {
 	t.Helper()
 	var count int
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 SELECT count(*)
 FROM agent_wakeups wake
 JOIN agents agent ON agent.id = wake.agent_id
 WHERE agent.project_id = $1 AND wake.agent_id = $2
 `, workerTestProjectID, agentID).
-		Scan(&count); err != nil {
-		t.Fatalf("count worker wakeups: %v", err)
-	}
-	if count != 1 {
-		t.Fatalf("wakeup count for %s = %d, want 1", agentID, count)
-	}
+		Scan(&count), "count worker wakeups")
+	require.Equal(t, 1, count, "wakeup count for %s", agentID)
 }
 
 func waitNoWorkerWakeup(
@@ -2417,21 +1753,17 @@ func waitNoWorkerWakeup(
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		var count int
-		if err := pool.QueryRow(ctx, `
+		require.NoError(t, pool.QueryRow(ctx, `
 SELECT count(*)
 FROM agent_wakeups wake
 JOIN agents agent ON agent.id = wake.agent_id
 WHERE agent.project_id = $1 AND wake.agent_id = $2
 `, workerTestProjectID, agentID).
-			Scan(&count); err != nil {
-			t.Fatalf("count agent wakeups: %v", err)
-		}
+			Scan(&count), "count agent wakeups")
 		if count == 0 {
 			return
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("wakeup count for %s = %d, want 0", agentID, count)
-		}
+		require.False(t, time.Now().After(deadline), "wakeup count for %s = %d, want 0", agentID, count)
 		select {
 		case <-ctx.Done():
 			t.Fatalf("context ended waiting for wakeup cleanup: %v", ctx.Err())
@@ -2463,24 +1795,16 @@ WHERE agent.project_id = $1
   AND event.event_kind = 'model_output'
   AND block.block_kind = 'text'
   AND block.text_content = $3`, workerTestProjectID, agentID, wantText)
-	if err != nil {
-		t.Fatalf("query assistant message: %v", err)
-	}
+	require.NoError(t, err, "query assistant message")
 	defer rows.Close()
 	var outputIDs []uuid.UUID
 	for rows.Next() {
 		var outputID uuid.UUID
-		if err := rows.Scan(&outputID); err != nil {
-			t.Fatalf("scan assistant message output id: %v", err)
-		}
+		require.NoError(t, rows.Scan(&outputID), "scan assistant message output id")
 		outputIDs = append(outputIDs, outputID)
 	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate assistant message output ids: %v", err)
-	}
-	if len(outputIDs) != 1 {
-		t.Fatalf("assistant message output count with text %q = %d, want 1", wantText, len(outputIDs))
-	}
+	require.NoError(t, rows.Err(), "iterate assistant message output ids")
+	require.Len(t, outputIDs, 1, "assistant message output count with text %q", wantText)
 	return outputIDs[0]
 }
 
@@ -2488,7 +1812,7 @@ func assertCompletedModelContext(t *testing.T, ctx context.Context, pool *pgxpoo
 	t.Helper()
 	var state string
 	var linkedModelOutputID uuid.UUID
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 SELECT context.state,
        output.id
 FROM model_call_contexts context
@@ -2501,15 +1825,9 @@ WHERE context.project_id = $1
 		workerTestProjectID,
 		agentID,
 		outputID,
-	).Scan(&state, &linkedModelOutputID); err != nil {
-		t.Fatalf("query completed model context: %v", err)
-	}
-	if state != "succeeded" {
-		t.Fatalf("model context state = %s, want succeeded", state)
-	}
-	if linkedModelOutputID != outputID {
-		t.Fatalf("completed model context output = %s, want %s", linkedModelOutputID, outputID)
-	}
+	).Scan(&state, &linkedModelOutputID), "query completed model context")
+	require.Equal(t, "succeeded", state, "model context state")
+	require.Equal(t, outputID, linkedModelOutputID, "completed model context output")
 }
 
 func assertModelOutputUsage(
@@ -2521,7 +1839,7 @@ func assertModelOutputUsage(
 ) {
 	t.Helper()
 	var gotInput, gotUncachedInput, gotCacheRead, gotCacheWrite, gotOutput, gotReasoning, gotTotal int
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 SELECT coalesce(context.input_tokens_total, 0),
 	       coalesce(context.uncached_input_tokens, 0),
 	       coalesce(context.cache_read_input_tokens, 0),
@@ -2540,17 +1858,8 @@ WHERE context.project_id = $1
 		workerTestProjectID,
 		agentID,
 		outputID,
-	).Scan(
-		&gotInput,
-		&gotUncachedInput,
-		&gotCacheRead,
-		&gotCacheWrite,
-		&gotOutput,
-		&gotReasoning,
-		&gotTotal,
-	); err != nil {
-		t.Fatalf("query model output usage: %v", err)
-	}
+	).Scan(&gotInput, &gotUncachedInput, &gotCacheRead, &gotCacheWrite, &gotOutput, &gotReasoning,
+		&gotTotal), "query model output usage")
 	if gotInput != inputTokens || gotUncachedInput != uncachedInputTokens || gotCacheRead != cacheReadTokens ||
 		gotCacheWrite != cacheWriteTokens ||
 		gotOutput != outputTokens ||
@@ -2559,23 +1868,9 @@ WHERE context.project_id = $1
 		const usageMismatchFormat = "model output usage = input:%d uncached:%d cache_read:%d cache_write:%d " +
 			"output:%d reasoning:%d total:%d, want input:%d uncached:%d cache_read:%d cache_write:%d " +
 			"output:%d reasoning:%d total:%d"
-		t.Fatalf(
-			usageMismatchFormat,
-			gotInput,
-			gotUncachedInput,
-			gotCacheRead,
-			gotCacheWrite,
-			gotOutput,
-			gotReasoning,
-			gotTotal,
-			inputTokens,
-			uncachedInputTokens,
-			cacheReadTokens,
-			cacheWriteTokens,
-			outputTokens,
-			reasoningTokens,
-			totalTokens,
-		)
+		t.Fatalf(usageMismatchFormat, gotInput, gotUncachedInput, gotCacheRead, gotCacheWrite, gotOutput, gotReasoning,
+			gotTotal, inputTokens, uncachedInputTokens, cacheReadTokens, cacheWriteTokens, outputTokens,
+			reasoningTokens, totalTokens)
 	}
 }
 
@@ -2604,7 +1899,7 @@ func assertCompletedToolCallCount(
 		outcome = "denied"
 	}
 	var count int
-	if err := pool.QueryRow(ctx, `SELECT count(*)
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*)
 	FROM tool_call_read_projection tc
 	JOIN tool_call_results result ON result.agent_id = tc.agent_id
   AND result.tool_call_id = tc.id
@@ -2614,12 +1909,8 @@ WHERE tc.project_id = $1
 	  AND tc.state = 'completed'
 	  AND result.completed_at IS NOT NULL
 	  AND result.outcome = $4
-`, workerTestProjectID, agentID, name, outcome).Scan(&count); err != nil {
-		t.Fatalf("query completed tool call: %v", err)
-	}
-	if count != want {
-		t.Fatalf("completed %s tool calls in state %s = %d, want %d", name, state, count, want)
-	}
+`, workerTestProjectID, agentID, name, outcome).Scan(&count), "query completed tool call")
+	require.Equal(t, want, count, "completed %s tool calls in state %s", name, state)
 }
 
 func assertWaitingToolCall(
@@ -2631,19 +1922,15 @@ func assertWaitingToolCall(
 ) {
 	t.Helper()
 	var count int
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 SELECT count(*)
 FROM tool_call_read_projection call
 WHERE call.project_id = $1
   AND call.agent_id = $2
   AND call.name = $3
   AND call.state = 'waiting'
-`, workerTestProjectID, agentID, name).Scan(&count); err != nil {
-		t.Fatalf("query waiting tool call: %v", err)
-	}
-	if count != 1 {
-		t.Fatalf("waiting %s tool calls = %d, want 1", name, count)
-	}
+`, workerTestProjectID, agentID, name).Scan(&count), "query waiting tool call")
+	require.Equal(t, 1, count, "waiting %s", name)
 }
 
 func assertDeniedToolResultShape(
@@ -2656,7 +1943,7 @@ func assertDeniedToolResultShape(
 ) {
 	t.Helper()
 	var body json.RawMessage
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 SELECT block.structured_data
 FROM tool_call_read_projection tc
 JOIN tool_call_results result ON result.agent_id = tc.agent_id
@@ -2671,18 +1958,14 @@ WHERE tc.project_id = $1
 	  AND result.outcome = 'denied'
 	ORDER BY result.completed_at DESC, block.ordinal
 LIMIT 1
-`, workerTestProjectID, agentID, toolName).Scan(&body); err != nil {
-		t.Fatalf("query denied tool result: %v", err)
-	}
+`, workerTestProjectID, agentID, toolName).Scan(&body), "query denied tool result")
 	if interactionID != uuid.Nil && strings.Contains(string(body), interactionID.String()) ||
 		strings.Contains(string(body), agentID.String()) ||
 		strings.Contains(string(body), workerTestProjectID.String()) {
 		t.Fatalf("denied tool result leaked internal ids: %s", body)
 	}
 	var decoded map[string]json.RawMessage
-	if err := json.Unmarshal(body, &decoded); err != nil {
-		t.Fatalf("decode denied tool result %s: %v", body, err)
-	}
+	require.NoError(t, json.Unmarshal(body, &decoded), "decode denied tool result %s", body)
 	if len(decoded) != 1 || string(decoded["reason"]) != strconv.Quote(reason) {
 		t.Fatalf("denied tool result = %s, want exactly the model-visible reason", body)
 	}
@@ -2698,7 +1981,7 @@ func assertStructuredQuestionResultAnswers(
 ) {
 	t.Helper()
 	var raw json.RawMessage
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 SELECT block.structured_data
 FROM tool_call_read_projection tc
 JOIN tool_call_results result ON result.agent_id = tc.agent_id
@@ -2712,9 +1995,7 @@ WHERE tc.project_id = $1
 	  AND tc.name = 'ask_question'
 ORDER BY block.ordinal
 LIMIT 1
-	`, workerTestProjectID, agentID, providerCallID).Scan(&raw); err != nil {
-		t.Fatalf("query structured question result output: %v", err)
-	}
+	`, workerTestProjectID, agentID, providerCallID).Scan(&raw), "query structured question result output")
 	var decoded struct {
 		Answers []struct {
 			QuestionIndex   int `json:"question_index"`
@@ -2724,25 +2005,16 @@ LIMIT 1
 			} `json:"selected_options"`
 		} `json:"answers"`
 	}
-	if err := json.Unmarshal(raw, &decoded); err != nil {
-		t.Fatalf("decode structured question result output %s: %v", raw, err)
-	}
-	if len(decoded.Answers) != len(answers) {
-		t.Fatalf("structured question answers = %+v, want %v", decoded.Answers, answers)
-	}
+	require.NoError(t, json.Unmarshal(raw, &decoded), "decode structured question result output %s", raw)
+	require.Len(t, decoded.Answers, len(answers), "structured question answers want %v", answers)
 	for i, want := range answers {
 		selected := decoded.Answers[i].SelectedOptions
 		if decoded.Answers[i].QuestionIndex != i ||
 			len(selected) != 1 ||
 			selected[0].OptionIndex != 0 ||
 			selected[0].Label != want {
-			t.Fatalf(
-				"structured question answer %d = %v, want %q; output=%s",
-				i,
-				decoded.Answers[i].SelectedOptions,
-				want,
-				raw,
-			)
+			t.Fatalf("structured question answer %d = %v, want %q; output=%s", i, decoded.Answers[i].SelectedOptions,
+				want, raw)
 		}
 	}
 }
@@ -2750,7 +2022,7 @@ LIMIT 1
 func assertNoMachineToolCallFailed(t *testing.T, ctx context.Context, pool *pgxpool.Pool, agentID uuid.UUID) {
 	t.Helper()
 	var count int
-	if err := pool.QueryRow(ctx, `SELECT count(*)
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*)
 FROM tool_call_read_projection tc
 JOIN tool_call_results result ON result.agent_id = tc.agent_id
   AND result.tool_call_id = tc.id
@@ -2762,12 +2034,8 @@ WHERE tc.project_id = $1
 	  AND tc.name = 'run_command'
 	  AND tc.state = 'completed'
 	  AND block.structured_data->>'error_code' = 'no_active_agent_machine_binding'
-`, workerTestProjectID, agentID).Scan(&count); err != nil {
-		t.Fatalf("query no-machine tool call: %v", err)
-	}
-	if count != 1 {
-		t.Fatalf("no-machine failed run_command tool count = %d, want 1", count)
-	}
+`, workerTestProjectID, agentID).Scan(&count), "query no-machine tool call")
+	require.Equal(t, 1, count, "no-machine failed run_command tool count")
 }
 
 func assertStartingProcessForTool(
@@ -2779,7 +2047,7 @@ func assertStartingProcessForTool(
 ) {
 	t.Helper()
 	var count int
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 SELECT count(*)
 FROM processes process
 JOIN tool_calls tool_call ON tool_call.agent_id = process.agent_id
@@ -2789,22 +2057,8 @@ WHERE process.project_id = $1
   AND tool_call.name = $3
   AND process.state IN ('queued', 'starting')
 `, workerTestProjectID, agentID, toolName).
-		Scan(&count); err != nil {
-		t.Fatalf("query queued/starting process: %v", err)
-	}
-	if count != 1 {
-		t.Fatalf("queued/starting %s process count = %d, want 1", toolName, count)
-	}
-}
-
-func assertOpenStructuredQuestion(
-	t *testing.T,
-	ctx context.Context,
-	store *storage.Store,
-	agentID uuid.UUID,
-) executionstore.AgentInteractionRecord {
-	t.Helper()
-	return assertOpenInteraction(t, ctx, store, agentID, "question")
+		Scan(&count), "query queued/starting process")
+	require.Equal(t, 1, count, "queued/starting %s", toolName)
 }
 
 func assertOpenInteraction(
@@ -2834,18 +2088,14 @@ func assertOpenInteractions(
 		State:     executionstore.AgentInteractionStateOpen,
 		Limit:     100,
 	})
-	if err != nil {
-		t.Fatalf("list open interactions: %v", err)
-	}
+	require.NoError(t, err, "list open interactions")
 	filtered := make([]executionstore.AgentInteractionRecord, 0, len(page.Interactions))
 	for _, record := range page.Interactions {
 		if record.InteractionKind == kind {
 			filtered = append(filtered, record)
 		}
 	}
-	if len(filtered) != count {
-		t.Fatalf("expected %d open %s interactions, got all=%+v filtered=%+v", count, kind, page.Interactions, filtered)
-	}
+	require.Len(t, filtered, count, "expected open %s interactions, got all=%+v", kind, page.Interactions)
 	return filtered
 }
 
@@ -2857,10 +2107,6 @@ func assertNoOpenInteractions(t *testing.T, ctx context.Context, store *storage.
 		State:     executionstore.AgentInteractionStateOpen,
 		Limit:     100,
 	})
-	if err != nil {
-		t.Fatalf("list open interactions: %v", err)
-	}
-	if len(page.Interactions) != 0 {
-		t.Fatalf("expected no open interactions, got %+v", page.Interactions)
-	}
+	require.NoError(t, err, "list open interactions")
+	require.Len(t, page.Interactions, 0, "expected no open interactions")
 }

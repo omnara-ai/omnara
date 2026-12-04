@@ -20,11 +20,8 @@ func TestCustomToolResultReportsItsTimeout(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	pool := openIntegrationDB(t, ctx)
-	store := storage.NewStore(
-		pool,
-		storage.WithSecretKeyWrapper(integrationKeyWrapper()),
-		storage.WithBlobStore(integrationblob.MustOpen(t, ctx)),
-	)
+	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(integrationKeyWrapper()),
+		storage.WithBlobStore(integrationblob.MustOpen(t, ctx)))
 	handler := newIntegrationHTTPHandler(mustNewServer(t, store).Handler(), pool, store)
 	project := bootstrapPublicHTTPProject(t, handler, "custom-timeout-answered")
 	launch := createHTTPRuntimeAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID,
@@ -52,11 +49,8 @@ func TestCustomToolResultAfterTimeout(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	pool := openIntegrationDB(t, ctx)
-	store := storage.NewStore(
-		pool,
-		storage.WithSecretKeyWrapper(integrationKeyWrapper()),
-		storage.WithBlobStore(integrationblob.MustOpen(t, ctx)),
-	)
+	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(integrationKeyWrapper()),
+		storage.WithBlobStore(integrationblob.MustOpen(t, ctx)))
 	handler := newIntegrationHTTPHandler(mustNewServer(t, store).Handler(), pool, store)
 	for name, sweptFirst := range map[string]bool{"swept-first": true, "result-first": false} {
 		project := bootstrapPublicHTTPProject(t, handler, "custom-timeout-"+name)

@@ -93,10 +93,7 @@ func TestEventsRejectInconsistentLineage(t *testing.T) {
 	for _, test := range []struct {
 		name         string
 		parent, root uuid.UUID
-	}{
-		{name: "missing child parent", root: otherID},
-		{name: "root with a parent", parent: otherID, root: agentID},
-	} {
+	}{{name: "missing child parent", root: otherID}, {name: "root with a parent", parent: otherID, root: agentID}} {
 		t.Run(test.name, func(t *testing.T) {
 			_, err := ToolCallUpdate(notifications.ToolCallUpdatedCommitted{
 				AgentID: agentID, ToolCallID: uuid.New(), State: "ready",

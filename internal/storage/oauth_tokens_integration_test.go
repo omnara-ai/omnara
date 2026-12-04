@@ -4,7 +4,6 @@ package storage
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -14,6 +13,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
+	"github.com/stretchr/testify/require"
 )
 
 const (
@@ -37,9 +37,7 @@ func newOAuthGrantFixture(t *testing.T, ctx context.Context, store *Store, slug 
 		CSRFToken: "csrf-" + slug,
 		TTL:       time.Hour,
 	})
-	if err != nil {
-		t.Fatalf("create browser session: %v", err)
-	}
+	require.NoError(t, err, "create browser session")
 	return oauthGrantFixture{user: user, session: session}
 }
 
@@ -58,9 +56,7 @@ func (f oauthGrantFixture) approvalInput() identitystore.CreateOAuthAuthorizatio
 func (f oauthGrantFixture) approve(t *testing.T, ctx context.Context, store *Store) string {
 	t.Helper()
 	code, err := store.Identity().CreateOAuthAuthorizationCode(ctx, f.approvalInput())
-	if err != nil {
-		t.Fatalf("create authorization code: %v", err)
-	}
+	require.NoError(t, err, "create authorization code")
 	return code
 }
 
@@ -89,17 +85,14 @@ func (f oauthGrantFixture) issueTokens(
 ) identitystore.OAuthTokenSetRecord {
 	t.Helper()
 	tokens, err := store.Identity().ExchangeOAuthAuthorizationCode(ctx, oauthExchangeInput(f.approve(t, ctx, store)))
-	if err != nil {
-		t.Fatalf("exchange authorization code: %v", err)
-	}
+	require.NoError(t, err, "exchange authorization code")
 	return tokens
 }
 
 func lockUserForOAuthContention(t *testing.T, ctx context.Context, tx pgx.Tx, userID uuid.UUID) {
 	t.Helper()
-	if _, err := dbsqlc.New(tx).LockUserForUpdate(ctx, dbsqlc.LockUserForUpdateParams{ID: userID}); err != nil {
-		t.Fatalf("lock user for contention: %v", err)
-	}
+	_, err := dbsqlc.New(tx).LockUserForUpdate(ctx, dbsqlc.LockUserForUpdateParams{ID: userID})
+	require.NoError(t, err, "lock user for contention")
 }
 
 func TestOAuthRefreshLocksUserBeforeTokenAndObservesRevokeAll(t *testing.T) {
@@ -117,104 +110,70 @@ func TestOAuthRefreshLocksUserBeforeTokenAndObservesRevokeAll(t *testing.T) {
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockUserForUpdate", 1)
 
-	if _, err := controlTx.Exec(
-		ctx,
+	if _, err := controlTx.Exec(ctx,
 		`SELECT id FROM oauth_access_tokens WHERE refresh_token_hash = $1 FOR UPDATE NOWAIT`,
-		identitystore.HashBearerToken(tokens.RefreshToken),
-	); err != nil {
+		identitystore.HashBearerToken(tokens.RefreshToken)); err != nil {
 		t.Fatalf("token row locked before the blocked user lock: %v", err)
 	}
-	if err := store.Identity().RevokeUserAuthTokensTx(ctx, controlTx, fixture.user.ID); err != nil {
-		t.Fatalf("revoke user auth tokens: %v", err)
-	}
-	if err := controlTx.Commit(ctx); err != nil {
-		t.Fatalf("commit revoke-all: %v", err)
-	}
+	require.NoError(t, store.Identity().RevokeUserAuthTokensTx(ctx, controlTx, fixture.user.ID), "revoke user auth tokens")
+	require.NoError(t, controlTx.Commit(ctx), "commit revoke-all")
 	result := integrationdb.Await(t, refreshDone, "blocked oauth refresh")
-	if !errors.Is(result.Err, storeerr.ErrUnauthorized) {
-		t.Fatalf("refresh after revoke-all error = %v, want ErrUnauthorized", result.Err)
-	}
+	require.ErrorIs(t, result.Err, storeerr.ErrUnauthorized, "refresh after revoke-all error = %v, want ErrUnauthorized",
+		result.Err)
 	_, err := store.Identity().AuthenticateOAuthAccessToken(ctx, tokens.AccessToken)
-	if !errors.Is(err, storeerr.ErrUnauthorized) {
-		t.Fatalf("revoked access token authenticate error = %v, want ErrUnauthorized", err)
-	}
+	require.ErrorIs(t, err, storeerr.ErrUnauthorized, "revoked access token authenticate error = %v, want ErrUnauthorized",
+		err)
 }
 
 func TestOAuthRefreshReplayOfOlderRotatedTokenRevokesGrant(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
+	pool, store := newSeededIntegrationStore(t, ctx)
 	fixture := newOAuthGrantFixture(t, ctx, store, "oauth-replay")
 	original := fixture.issueTokens(t, ctx, store)
 	first, err := store.Identity().RefreshOAuthAccessToken(ctx, oauthRefreshInput(original.RefreshToken))
-	if err != nil {
-		t.Fatalf("first refresh: %v", err)
-	}
+	require.NoError(t, err, "first refresh")
 	second, err := store.Identity().RefreshOAuthAccessToken(ctx, oauthRefreshInput(first.RefreshToken))
-	if err != nil {
-		t.Fatalf("second refresh: %v", err)
-	}
-	if _, err := store.Identity().AuthenticateOAuthAccessToken(ctx, second.AccessToken); err != nil {
-		t.Fatalf("authenticate latest access token before replay: %v", err)
-	}
+	require.NoError(t, err, "second refresh")
+	_, err = store.Identity().AuthenticateOAuthAccessToken(ctx, second.AccessToken)
+	require.NoError(t, err, "authenticate latest access token before replay")
 
 	_, err = store.Identity().RefreshOAuthAccessToken(ctx, oauthRefreshInput(original.RefreshToken))
-	if !errors.Is(err, storeerr.ErrUnauthorized) {
-		t.Fatalf("replay of a twice-rotated refresh token: err = %v, want unauthorized", err)
-	}
+	require.ErrorIs(t, err, storeerr.ErrUnauthorized,
+		"replay of a twice-rotated refresh token: err = %v, want unauthorized", err)
 	_, err = store.Identity().AuthenticateOAuthAccessToken(ctx, second.AccessToken)
-	if !errors.Is(err, storeerr.ErrUnauthorized) {
-		t.Fatalf("latest access token after replay: err = %v, want unauthorized", err)
-	}
+	require.ErrorIs(t, err, storeerr.ErrUnauthorized, "latest access token after replay: err = %v, want unauthorized", err)
 	_, err = store.Identity().RefreshOAuthAccessToken(ctx, oauthRefreshInput(second.RefreshToken))
-	if !errors.Is(err, storeerr.ErrUnauthorized) {
-		t.Fatalf("latest refresh token after replay: err = %v, want unauthorized", err)
-	}
+	require.ErrorIs(t, err, storeerr.ErrUnauthorized, "latest refresh token after replay: err = %v, want unauthorized",
+		err)
 
-	if _, err := store.Identity().CleanupInactiveAuthState(ctx); err != nil {
-		t.Fatalf("cleanup inactive auth state: %v", err)
-	}
+	_, err = store.Identity().CleanupInactiveAuthState(ctx)
+	require.NoError(t, err, "cleanup inactive auth state")
 	var retired int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM oauth_retired_refresh_tokens`).Scan(&retired); err != nil {
-		t.Fatalf("count retired refresh tokens: %v", err)
-	}
-	if retired != 0 {
-		t.Fatalf("retired refresh tokens after cleanup = %d, want 0", retired)
-	}
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM oauth_retired_refresh_tokens`).Scan(&retired),
+		"count retired refresh tokens")
+	require.Equal(t, 0, retired, "retired refresh tokens after cleanup")
 }
 
 func TestOAuthRefreshRejectsScopeBeyondGrant(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
+	_, store := newSeededIntegrationStore(t, ctx)
 	fixture := newOAuthGrantFixture(t, ctx, store, "oauth-scope-grant")
 	approval := fixture.approvalInput()
 	approval.Scope = "openid"
 	code, err := store.Identity().CreateOAuthAuthorizationCode(ctx, approval)
-	if err != nil {
-		t.Fatalf("create authorization code: %v", err)
-	}
+	require.NoError(t, err, "create authorization code")
 	tokens, err := store.Identity().ExchangeOAuthAuthorizationCode(ctx, oauthExchangeInput(code))
-	if err != nil {
-		t.Fatalf("exchange authorization code: %v", err)
-	}
+	require.NoError(t, err, "exchange authorization code")
 	escalation := oauthRefreshInput(tokens.RefreshToken)
 	escalation.Scope = "openid email"
 	_, err = store.Identity().RefreshOAuthAccessToken(ctx, escalation)
-	if !errors.Is(err, storeerr.ErrOAuthScopeExceedsGrant) {
-		t.Fatalf("refresh beyond granted scope: err = %v, want scope exceeds grant", err)
-	}
+	require.ErrorIs(t, err, storeerr.ErrOAuthScopeExceedsGrant,
+		"refresh beyond granted scope: err = %v, want scope exceeds grant", err)
 	refreshed, err := store.Identity().RefreshOAuthAccessToken(ctx, oauthRefreshInput(tokens.RefreshToken))
-	if err != nil {
-		t.Fatalf("refresh within granted scope: %v", err)
-	}
-	if refreshed.Scope != "openid" {
-		t.Fatalf("refreshed scope = %q, want openid", refreshed.Scope)
-	}
+	require.NoError(t, err, "refresh within granted scope")
+	require.Equal(t, "openid", refreshed.Scope, "refreshed scope")
 }
 
 func TestOAuthExchangeLocksUserBeforeAuthorizationCode(t *testing.T) {
@@ -232,20 +191,13 @@ func TestOAuthExchangeLocksUserBeforeAuthorizationCode(t *testing.T) {
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockUserForUpdate", 1)
 
-	if _, err := controlTx.Exec(
-		ctx,
-		`SELECT id FROM oauth_authorization_codes WHERE code_hash = $1 FOR UPDATE NOWAIT`,
-		identitystore.HashBearerToken(code),
-	); err != nil {
-		t.Fatalf("authorization code locked before the blocked user lock: %v", err)
-	}
-	if err := controlTx.Commit(ctx); err != nil {
-		t.Fatalf("release user lock: %v", err)
-	}
+	_, err := controlTx.Exec(ctx, `SELECT id FROM oauth_authorization_codes WHERE code_hash = $1 FOR UPDATE NOWAIT`,
+		identitystore.HashBearerToken(code))
+	require.NoError(t, err, "authorization code locked before the blocked user lock")
+	require.NoError(t, controlTx.Commit(ctx), "release user lock")
 	tokens := integrationdb.AwaitSuccess(t, exchangeDone, "blocked oauth exchange")
-	if _, err := store.Identity().AuthenticateOAuthAccessToken(ctx, tokens.AccessToken); err != nil {
-		t.Fatalf("authenticate exchanged access token: %v", err)
-	}
+	_, err = store.Identity().AuthenticateOAuthAccessToken(ctx, tokens.AccessToken)
+	require.NoError(t, err, "authenticate exchanged access token")
 }
 
 func TestRevokeAllConsumesOutstandingOAuthAuthorizationCodes(t *testing.T) {
@@ -262,16 +214,11 @@ func TestRevokeAllConsumesOutstandingOAuthAuthorizationCodes(t *testing.T) {
 		return store.Identity().ExchangeOAuthAuthorizationCode(context.Background(), oauthExchangeInput(code))
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockUserForUpdate", 1)
-	if err := store.Identity().RevokeUserAuthTokensTx(ctx, controlTx, fixture.user.ID); err != nil {
-		t.Fatalf("revoke user auth tokens: %v", err)
-	}
-	if err := controlTx.Commit(ctx); err != nil {
-		t.Fatalf("commit revoke-all: %v", err)
-	}
+	require.NoError(t, store.Identity().RevokeUserAuthTokensTx(ctx, controlTx, fixture.user.ID), "revoke user auth tokens")
+	require.NoError(t, controlTx.Commit(ctx), "commit revoke-all")
 	result := integrationdb.Await(t, exchangeDone, "blocked oauth exchange")
-	if !errors.Is(result.Err, storeerr.ErrUnauthorized) {
-		t.Fatalf("exchange after revoke-all error = %v, want ErrUnauthorized", result.Err)
-	}
+	require.ErrorIs(t, result.Err, storeerr.ErrUnauthorized, "exchange after revoke-all error = %v, want ErrUnauthorized",
+		result.Err)
 }
 
 func TestOAuthApprovalWaitsForUserLockAndObservesRevokeAll(t *testing.T) {
@@ -287,25 +234,14 @@ func TestOAuthApprovalWaitsForUserLockAndObservesRevokeAll(t *testing.T) {
 		return store.Identity().CreateOAuthAuthorizationCode(context.Background(), fixture.approvalInput())
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockUserForUpdate", 1)
-	if err := store.Identity().RevokeUserAuthTokensTx(ctx, controlTx, fixture.user.ID); err != nil {
-		t.Fatalf("revoke user auth tokens: %v", err)
-	}
-	if err := controlTx.Commit(ctx); err != nil {
-		t.Fatalf("commit revoke-all: %v", err)
-	}
+	require.NoError(t, store.Identity().RevokeUserAuthTokensTx(ctx, controlTx, fixture.user.ID), "revoke user auth tokens")
+	require.NoError(t, controlTx.Commit(ctx), "commit revoke-all")
 	result := integrationdb.Await(t, approvalDone, "blocked oauth approval")
-	if !errors.Is(result.Err, storeerr.ErrUnauthorized) {
-		t.Fatalf("approval after revoke-all error = %v, want ErrUnauthorized", result.Err)
-	}
+	require.ErrorIs(t, result.Err, storeerr.ErrUnauthorized, "approval after revoke-all error = %v, want ErrUnauthorized",
+		result.Err)
 	var outstanding int
-	if err := pool.QueryRow(
-		ctx,
+	require.NoError(t, pool.QueryRow(ctx,
 		`SELECT count(*)::int FROM oauth_authorization_codes WHERE user_id = $1 AND consumed_at IS NULL`,
-		fixture.user.ID,
-	).Scan(&outstanding); err != nil {
-		t.Fatalf("count outstanding authorization codes: %v", err)
-	}
-	if outstanding != 0 {
-		t.Fatalf("outstanding authorization codes after revoke-all = %d, want 0", outstanding)
-	}
+		fixture.user.ID).Scan(&outstanding), "count outstanding authorization codes")
+	require.Equal(t, 0, outstanding, "outstanding authorization codes after revoke-all")
 }

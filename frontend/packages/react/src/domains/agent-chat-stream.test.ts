@@ -178,33 +178,6 @@ describe('AgentChatSession streaming', () => {
     session.disconnect()
   })
 
-  it('ignores deltas from a stream joined mid-call and renders the durable output', async () => {
-    const session = startSession()
-    await connection(0)
-    const stream = await connection(0)
-
-    stream.push({ event: 'agent_input', data: userInputEvent() })
-    stream.push({
-      event: 'model_output_delta',
-      data: delta(5, { kind: 'text_delta', block_index: 0, delta: 'world' }),
-    })
-    stream.push({
-      event: 'model_output',
-      data: event({
-        model_call_context_id: 'mcc',
-        sequence: 12,
-        content_blocks: [{ type: 'text', text: 'Hello world' }],
-      }),
-    })
-    const finished = await waitForSnapshot(
-      session,
-      (s) => s.status === 'ready' && messageText(s.messages.at(-1))[0] === 'Hello world',
-    )
-
-    expect(messageText(finished.messages.at(-1))).toEqual(['Hello world'])
-    session.disconnect()
-  })
-
   it('drops late deltas after the durable output completed the call', async () => {
     const session = startSession()
     await connection(0)
@@ -231,6 +204,12 @@ describe('AgentChatSession streaming', () => {
         content_blocks: [{ type: 'text', text: '/workspace' }],
       }),
     })
+    const toolDone = await waitForSnapshot(session, (s) =>
+      s.messages
+        .flatMap((message) => message.parts)
+        .some((part) => part.type === 'dynamic-tool' && part.state === 'output-available'),
+    )
+    expect(toolDone.messages.flatMap(messageText)).not.toContain('stale')
     stream.push({
       event: 'model_output',
       data: event({ sequence: 14, content_blocks: [{ type: 'text', text: 'Done' }] }),
@@ -440,33 +419,6 @@ describe('AgentChatSession streaming', () => {
     session.disconnect()
   })
 
-  it('replaces the thinking placeholder with streamed reasoning text', async () => {
-    const session = startSession()
-    await connection(0)
-    const stream = await connection(0)
-
-    stream.push({ event: 'agent_input', data: userInputEvent() })
-    stream.push({
-      event: 'model_output_delta',
-      data: delta(1, { kind: 'block_start', block_index: 0, block: { kind: 'thinking' } }),
-    })
-    stream.push({
-      event: 'model_output_delta',
-      data: delta(2, { kind: 'thinking_delta', block_index: 0, delta: 'Planning' }),
-    })
-    const snapshot = await waitForSnapshot(
-      session,
-      (s) => s.messages.at(-1)?.parts.some((part) => part.type === 'reasoning') === true,
-    )
-
-    const assistant = snapshot.messages.at(-1)
-    expect(assistant?.parts.some((part) => part.type === 'data-thinking')).toBe(false)
-    expect(assistant?.parts.find((part) => part.type === 'reasoning')).toMatchObject({
-      text: 'Planning',
-    })
-    session.disconnect()
-  })
-
   it('streams deltas for turns started elsewhere into their own message', async () => {
     const session = startSession()
     await connection(0)
@@ -651,7 +603,10 @@ describe('AgentChatSession streaming', () => {
       event: 'model_output',
       data: event({
         sequence: 12,
-        content_blocks: [toolCallBlock(), { ...toolCallBlock('spawn'), name: 'spawn_agent' }],
+        content_blocks: [
+          { ...toolCallBlock(), name: 'spawn_agent', tool_type: 'custom' },
+          { ...toolCallBlock('spawn'), name: 'spawn_agent' },
+        ],
       }),
     })
     stream.push({
@@ -719,7 +674,10 @@ describe('AgentChatSession streaming', () => {
     const invalidationsBeforeReconnect = invalidate.mock.calls.length
     stream.connectionState({ state: 'connected', reconnected: true })
     await vi.waitFor(() => {
-      expect(invalidate).toHaveBeenCalledTimes(invalidationsBeforeReconnect + 1)
+      expect(invalidate).toHaveBeenCalledTimes(invalidationsBeforeReconnect + 4)
+    })
+    expect(invalidate).toHaveBeenCalledWith({
+      queryKey: [expect.objectContaining({ _id: 'listToolCalls', _infinite: true })],
     })
 
     stream.push({
@@ -729,6 +687,51 @@ describe('AgentChatSession streaming', () => {
     const finished = await waitForSnapshot(session, (s) => s.status === 'ready')
     expect(messageText(finished.messages.at(-1))).toEqual(['Done'])
     expect(transport.openAgentEventStream).toHaveBeenCalledTimes(1)
+    session.disconnect()
+  })
+
+  it('surfaces a fatal stream response', async () => {
+    const session = startSession()
+    const stream = await connection(0)
+    stream.fail(
+      new AgentEventStreamError({
+        kind: 'http',
+        message: 'Agent event stream request failed with HTTP 401',
+        status: 401,
+      }),
+    )
+    const snapshot = await waitForSnapshot(session, (s) => s.status === 'error')
+
+    expect(snapshot.error?.message).toBe('Agent event stream request failed with HTTP 401')
+    expect(transport.openAgentEventStream).toHaveBeenCalledTimes(1)
+    session.disconnect()
+  })
+
+  it('reopens the stream from the last cursor on reconnect', async () => {
+    const session = startSession()
+    const stream = await connection(0)
+    stream.fail(
+      new AgentEventStreamError({
+        kind: 'http',
+        message: 'Agent event stream request failed with HTTP 401',
+        status: 401,
+      }),
+    )
+    await waitForSnapshot(session, (s) => s.status === 'error')
+
+    expect(session.getData().streamError?.message).toBe(
+      'Agent event stream request failed with HTTP 401',
+    )
+    session.reconnect()
+
+    expect(read(session).error).toBeUndefined()
+    expect(session.getData().streamError).toBeUndefined()
+    const reopened = await connection(1)
+    reopened.push({ event: 'agent_input', data: userInputEvent() })
+    await waitForSnapshot(session, (s) => s.messages.length === 1)
+    expect(transport.openAgentEventStream).toHaveBeenLastCalledWith(
+      expect.objectContaining({ query: { after_sequence: 0, stream_deltas: true } }),
+    )
     session.disconnect()
   })
 

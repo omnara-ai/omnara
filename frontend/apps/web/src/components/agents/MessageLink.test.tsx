@@ -12,20 +12,17 @@ import {
   RouterProvider,
 } from '@tanstack/react-router'
 import { act } from 'react'
-import { createRoot } from 'react-dom/client'
 import { expect, it } from 'vitest'
 
 import { AgentChatMessage } from '@/components/agents/AgentChatMessage'
 import { ActiveOrgContext } from '@/lib/active-org-context'
 import { currentUserOrg } from '@/test/fixtures'
-import { enableReactActEnvironment } from '@/test/react-act'
+import { setupTestRoot } from '@/test/react-act'
 import { waitForUI } from '@/test/secret-editor'
 
+const dom = setupTestRoot()
+
 it('opens a link to a dashboard page in place and every other link in a new tab', async () => {
-  const restore = enableReactActEnvironment()
-  const container = document.createElement('div')
-  document.body.append(container)
-  const root = createRoot(container)
   const client = createOmnaraClient({
     baseUrl: 'https://omnara.test/api/v1',
     fetch: () => Promise.reject(new Error('unexpected request')),
@@ -66,45 +63,36 @@ it('opens a link to a dashboard page in place and every other link in a new tab'
     history: createMemoryHistory(),
   })
   function link(name: string) {
-    const match = [...container.querySelectorAll('a')].find((item) => item.textContent === name)
+    const match = [...dom.container.querySelectorAll('a')].find((item) => item.textContent === name)
     if (match == null) throw new Error(`Missing link ${name}`)
     return match
   }
-  try {
-    await act(async () => {
-      root.render(
-        <OmnaraClientProvider client={client}>
-          <QueryClientProvider client={cache}>
-            <ActiveOrgContext
-              value={{ activeOrg: org, orgs: [org], setActiveOrgId: () => undefined }}
-            >
-              <RouterProvider router={router} />
-            </ActiveOrgContext>
-          </QueryClientProvider>
-        </OmnaraClientProvider>,
-      )
-      await router.load()
-    })
-    await waitForUI(() => {
-      expect(link('Usage report').getAttribute('href')).toBe('/usage?range=30d')
-    })
-    expect(link('Usage report').hasAttribute('target')).toBe(false)
-    expect(link('a file').getAttribute('target')).toBe('_blank')
-    expect(link('the docs').getAttribute('target')).toBe('_blank')
+  await act(async () => {
+    dom.root.render(
+      <OmnaraClientProvider client={client}>
+        <QueryClientProvider client={cache}>
+          <ActiveOrgContext
+            value={{ activeOrg: org, orgs: [org], setActiveOrgId: () => undefined }}
+          >
+            <RouterProvider router={router} />
+          </ActiveOrgContext>
+        </QueryClientProvider>
+      </OmnaraClientProvider>,
+    )
+    await router.load()
+  })
+  await waitForUI(() => {
+    expect(link('Usage report').getAttribute('href')).toBe('/usage?range=30d')
+  })
+  expect(link('Usage report').hasAttribute('target')).toBe(false)
+  expect(link('a file').getAttribute('target')).toBe('_blank')
+  expect(link('the docs').getAttribute('target')).toBe('_blank')
 
-    act(() => {
-      link('Usage report').click()
-    })
-    await waitForUI(() => {
-      expect(container.textContent).toContain('Usage page')
-    })
-    expect(router.state.location.href).toBe('/usage?range=30d')
-  } finally {
-    act(() => {
-      root.unmount()
-    })
-    cache.clear()
-    container.remove()
-    restore()
-  }
+  act(() => {
+    link('Usage report').click()
+  })
+  await waitForUI(() => {
+    expect(dom.container.textContent).toContain('Usage page')
+  })
+  expect(router.state.location.href).toBe('/usage?range=30d')
 })

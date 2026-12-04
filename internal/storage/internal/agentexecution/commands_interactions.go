@@ -29,6 +29,7 @@ type Interaction struct {
 	Request    json.RawMessage
 	Resolution json.RawMessage
 	InputID    uuid.UUID
+	ActorID    uuid.UUID
 	Created    bool
 }
 type ResolveInteractionInput struct {
@@ -39,7 +40,22 @@ type ResolveInteractionInput struct {
 
 func interactionRecord(row executiondb.ReadExecutionInteractionRow) Interaction {
 	return Interaction{ID: row.ID, ToolID: row.ToolCallID, Kind: row.InteractionKind, State: row.State,
-		Request: row.Request, Resolution: row.Resolution, InputID: storeutil.ValueOrZero(row.ResolvedByInputID)}
+		Request: row.Request, Resolution: row.Resolution, InputID: storeutil.ValueOrZero(row.ResolvedByInputID),
+		ActorID: storeutil.ValueOrZero(row.ResolvedByActorID)}
+}
+
+func normalizedResolution(
+	row executiondb.ReadExecutionInteractionRow, input interactionform.Resolution,
+) (json.RawMessage, error) {
+	form, err := interactionForm(row.InteractionKind, row.Request)
+	if err != nil {
+		return nil, err
+	}
+	normalized, err := interactionform.NormalizeResolution(form, input)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(normalized)
 }
 
 func interactionForm(kind string, request json.RawMessage) (interactionform.Form, error) {
@@ -150,14 +166,24 @@ func (h *Handle) OpenInteraction(ctx context.Context, input OpenInteractionInput
 }
 
 func (h *Handle) interactionNotification(i Interaction, state string) {
-	h.unit.Notifications().AddToolCallUpdate(h.route.AgentID, i.ToolID, state,
-		&notifications.AgentInteractionUpdate{ID: i.ID, InteractionKind: i.Kind, State: i.State})
+	h.unit.Notifications().AddToolCallUpdate(h.route.AgentID, i.ToolID, state, i.notification())
+}
+
+func (i Interaction) notification() *notifications.AgentInteractionUpdate {
+	return &notifications.AgentInteractionUpdate{ID: i.ID, InteractionKind: i.Kind, State: i.State}
 }
 
 func (h *Handle) ResolveInteraction(ctx context.Context, input ResolveInteractionInput) (Interaction, error) {
+	if _, err := h.Route(); err != nil {
+		return Interaction{}, err
+	}
+	if row, err := executiondb.New().ReadExecutionInteraction(ctx, h.unit.DB(),
+		executiondb.ReadExecutionInteractionParams{AgentID: h.route.AgentID, ID: input.ID},
+	); err == nil && row.Caller == "program" {
+		return h.resolveProgramInteraction(ctx, row, input)
+	}
 	return executeCommand(ctx, h, func(m *executionMutation) (Interaction, error) {
-		q := executiondb.New()
-		row, err := q.ReadExecutionInteraction(
+		row, err := executiondb.New().ReadExecutionInteraction(
 			ctx,
 			h.unit.DB(),
 			executiondb.ReadExecutionInteractionParams{AgentID: h.route.AgentID, ID: input.ID},
@@ -165,93 +191,65 @@ func (h *Handle) ResolveInteraction(ctx context.Context, input ResolveInteractio
 		if err != nil {
 			return Interaction{}, err
 		}
-		form, err := interactionForm(row.InteractionKind, row.Request)
-		if err != nil {
-			return Interaction{}, err
-		}
-		normalized, err := interactionform.NormalizeResolution(form, input.Resolution)
-		if err != nil {
-			return Interaction{}, err
-		}
-		resolution, err := json.Marshal(normalized)
-		if err != nil {
-			return Interaction{}, err
-		}
-		if row.State != "open" {
-			if row.State != "resolved" || !equalJSON(row.Resolution, resolution) {
-				return Interaction{}, storeerr.ErrIdempotencyConflict
+		var call executiondb.ReadExecutionToolRow
+		result, recorded, err := h.recordInteractionAnswer(ctx, row, input, func() (err error) {
+			if call, err = h.tool(ctx, row.ToolCallID); err != nil {
+				return err
 			}
-			response, err := q.ReadExecutionInput(
-				ctx,
-				h.unit.DB(),
-				executiondb.ReadExecutionInputParams{
-					AgentID: h.route.AgentID,
-					ID:      storeutil.ValueOrZero(row.ResolvedByInputID),
-				},
-			)
-			if err != nil {
-				return Interaction{}, err
+			if m.head.StopSequence > call.SourceSequence {
+				return storeerr.ErrStateTransitionConflict
 			}
-			if storeutil.ValueOrZero(response.ActorID) != input.ActorID {
-				return Interaction{}, storeerr.ErrIdempotencyConflict
-			}
-			return interactionRecord(row), nil
+			return nil
+		})
+		if err != nil || !recorded {
+			return result, err
 		}
-		call, err := h.tool(ctx, row.ToolCallID)
-		if err != nil {
-			return Interaction{}, err
-		}
-		if m.head.StopSequence > call.SourceSequence {
-			return Interaction{}, storeerr.ErrStateTransitionConflict
-		}
-		id, err := q.InsertExecutionResponse(ctx, h.unit.DB(), executiondb.InsertExecutionResponseParams{
-			ProjectID:     h.route.ProjectID,
-			AgentID:       h.route.AgentID,
-			ActorID:       storeutil.IDFromNil(input.ActorID),
-			InteractionID: &row.ID})
-		if err != nil {
-			return Interaction{}, err
-		}
-		event, err := h.appendEvent(ctx, call.TurnID, "agent_input", id, uuid.Nil, uuid.Nil, false)
-		if err != nil {
-			return Interaction{}, err
-		}
-		if err = h.advanceTurn(ctx, event, true); err != nil {
-			return Interaction{}, err
-		}
-		n, err := q.ResolveExecutionInteraction(
-			ctx,
-			h.unit.DB(),
-			executiondb.ResolveExecutionInteractionParams{
-				AgentID: h.route.AgentID, ID: row.ID, State: "resolved", Resolution: resolution, InputID: &id},
-		)
-		if err != nil {
-			return Interaction{}, err
-		}
-		if n != 1 {
-			return Interaction{}, storeerr.ErrStateTransitionConflict
-		}
-		n, err = q.ResolveExecutionInput(
-			ctx,
-			h.unit.DB(),
-			executiondb.ResolveExecutionInputParams{AgentID: h.route.AgentID, ID: id, EventID: &event.ID},
-		)
-		if err != nil {
-			return Interaction{}, err
-		}
-		if n != 1 {
-			return Interaction{}, storeerr.ErrStateTransitionConflict
-		}
-		result := interactionRecord(row)
-		result.State = "resolved"
-		result.Resolution = resolution
-		result.InputID = id
 		m.changed()
 		if err = h.applyInteraction(ctx, m, result, call); err != nil {
 			return Interaction{}, err
 		}
 		return result, nil
 	})
+}
+
+// recordInteractionAnswer saves the answer to an open interaction the same way however its
+// tool was called. Submitting the saved answer again returns the saved interaction with
+// recorded false, and any other answer to a closed interaction conflicts. accepts runs
+// before the answer is saved so the caller can check that its tool still takes it; the
+// caller then continues the tool itself.
+func (h *Handle) recordInteractionAnswer(
+	ctx context.Context, row executiondb.ReadExecutionInteractionRow, input ResolveInteractionInput,
+	accepts func() error,
+) (result Interaction, recorded bool, err error) {
+	resolution, err := normalizedResolution(row, input.Resolution)
+	if err != nil {
+		return Interaction{}, false, err
+	}
+	if row.State != "open" {
+		if row.State != "resolved" || !equalJSON(row.Resolution, resolution) ||
+			storeutil.ValueOrZero(row.ResolvedByActorID) != input.ActorID {
+			return Interaction{}, false, storeerr.ErrIdempotencyConflict
+		}
+		return interactionRecord(row), false, nil
+	}
+	if err = accepts(); err != nil {
+		return Interaction{}, false, err
+	}
+	n, err := executiondb.New().ResolveExecutionInteraction(ctx, h.unit.DB(),
+		executiondb.ResolveExecutionInteractionParams{
+			AgentID: h.route.AgentID, ID: row.ID, State: "resolved", Resolution: resolution,
+			ActorID: storeutil.IDFromNil(input.ActorID)})
+	if err == nil && n != 1 {
+		err = storeerr.ErrStateTransitionConflict
+	}
+	if err != nil {
+		return Interaction{}, false, err
+	}
+	result = interactionRecord(row)
+	result.State = "resolved"
+	result.Resolution = resolution
+	result.ActorID = input.ActorID
+	return result, true, nil
 }
 
 func (h *Handle) applyInteraction(

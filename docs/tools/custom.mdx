@@ -184,6 +184,23 @@ Handlers must cooperate with cancellation: the owning operation waits for them t
 
 The optional `onObserve` hook reports admission, readiness, handler, submission and recovery timings/outcomes without identifiers, names, inputs or results. Readiness observations cover notification GETs; discovery is measured per page. Use cheap local callbacks; observer failures never change execution. The SDK sends no telemetry. Request-level observations separately report retries and HTTP failures.
 
+## Calls from commands
+
+With [code mode](/agents/configuration#code-mode) on, commands the agent runs can call a custom tool with [`omnarad call`](/tools/built-in#calling-tools-from-commands), unless the tool sets `code_mode: false`:
+
+```yaml
+tools:
+  create_ticket:
+    type: custom
+    description: Create a ticket in the tracker.
+    input_schema: { type: object, properties: { title: { type: string } }, required: [title] }
+    code_mode: true             # overrides code_mode.default_allowed for this tool
+```
+
+Your worker finds and completes these calls the same way. They are listed with `caller: "program"` and a `parent_tool_call_id` naming the `run_command` call, and their result goes to the command instead of the model: the response's `tool_result` has no `event_id`, and the agent's turn does not continue.
+
+A call from a command stays `ready` until you submit its result, even after the command that made it times out, disconnects, or exits; a rerun with the same `--idempotency-key` gets your result. Archiving the agent ends calls still waiting (canceling it leaves them pending), with `error_code: "outcome_unknown"` since your system may already have acted on them, and a later submission returns `409` with `tool_call_already_completed`.
+
 ## Submit the result
 
 Post the outcome with content blocks — text, inline media, or structured data:
@@ -269,6 +286,8 @@ tools:
 **`timeout_seconds: 0` makes the tool send-only.** Omnara completes the call the moment it would have become ready, as `succeeded` with the text `Sent. This tool does not wait for a result.`, and the agent carries on in the same turn. Use it for things the agent announces rather than asks: showing something in your app, emitting an event, sending a notification.
 
 A send-only call is never `ready`, so listing ready calls and `createCustomToolWorker` do not see it, and it accepts no result. It reaches you through `tool_call_update` notifications: the `ready` update still carries the tool's `name` and `input`, and `completed` follows immediately. The call also stays in the agent's [events](/events/streaming). Notifications are not replayed once webhook retries end, so don't make a send-only tool the only way something important happens.
+
+Timeouts apply to calls the model makes. A [call from a command](#calls-from-commands) ignores `timeout_seconds`: it stays `ready` until you submit its result.
 
 <Info>
 Full schema and playground: [List tool calls](/api-reference/endpoints/agents/list-tool-calls) · [Get a tool call](/api-reference/endpoints/agents/get-a-tool-call) · [List unfinished tool calls across agents](/api-reference/endpoints/agents/list-unfinished-tool-calls-across-agents) · [Submit a result](/api-reference/endpoints/agents/submit-a-result-for-a-ready-custom-tool-call).

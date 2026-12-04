@@ -1,35 +1,29 @@
 package providers
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/stretchr/testify/require"
 )
 
 func TestProviderMachinePoolResourceContracts(t *testing.T) {
 	for _, provider := range []string{
-		"agent37", "arker", "blaxel", "boxd", "createos", "daytona", "docker", "e2b", "freestyle", "modal", "superserve",
-		"tenki", "unikraft",
+		"agent37", "arker", "blaxel", "boxd", "createos", "daytona", "docker", "e2b", "freestyle", "modal", "novita",
+		"superserve", "tenki", "unikraft",
 	} {
 		t.Run(provider+" valid", func(t *testing.T) {
 			policy := validProviderResourcePolicyForTest(provider)
-			if err := ValidateMachinePoolResourcePolicy(provider, policy, resourcePolicyForTest(provider)); err != nil {
-				t.Fatalf("validate %s resource policy: %v", provider, err)
-			}
+			require.NoError(t, ValidateMachinePoolResourcePolicy(provider, policy, resourcePolicyForTest(provider)),
+				"validate %s resource policy", provider)
 		})
 	}
 	t.Run("daytona valid with optional defaults", func(t *testing.T) {
 		policy := validProviderResourcePolicyForTest("daytona")
 		policy.DefaultProvisioning.CPU = new(1)
 		policy.DefaultProvisioning.MemoryMB = new(1024)
-		if err := ValidateMachinePoolResourcePolicy(
-			"daytona",
-			policy,
-			resourcePolicyForTest("daytona"),
-		); err != nil {
-			t.Fatalf("validate daytona resource policy with defaults: %v", err)
-		}
+		require.NoError(t, ValidateMachinePoolResourcePolicy("daytona", policy,
+			resourcePolicyForTest("daytona")), "validate daytona resource policy with defaults")
 	})
 	tests := []struct {
 		name     string
@@ -193,14 +187,9 @@ func TestProviderMachinePoolResourceContracts(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			policy := validProviderResourcePolicyForTest(test.provider)
 			test.mutate(&policy)
-			err := ValidateMachinePoolResourcePolicy(
-				test.provider,
-				policy,
-				resourcePolicyForTest(test.provider),
-			)
-			if err == nil || !strings.Contains(err.Error(), test.want) {
-				t.Fatalf("validate resource policy error = %v, want %q", err, test.want)
-			}
+			err := ValidateMachinePoolResourcePolicy(test.provider, policy, resourcePolicyForTest(test.provider))
+			require.Error(t, err, "validate resource policy error")
+			require.Contains(t, err.Error(), test.want, "validate resource policy error")
 		})
 	}
 }
@@ -222,7 +211,7 @@ func validProviderResourcePolicyForTest(
 	case "agent37", "arker", "docker", "freestyle", "modal", "tenki", "unikraft":
 		policy.DefaultProvisioning.CPU = new(1)
 		policy.DefaultProvisioning.MemoryMB = new(1024)
-	case "boxd", "createos", "daytona", "e2b", "superserve":
+	case "boxd", "createos", "daytona", "e2b", "novita", "superserve":
 	case "blaxel":
 		policy.DefaultProvisioning.MemoryMB = new(1024)
 		policy.ResourceLimits.MaxTotalCPU = nil
@@ -246,7 +235,7 @@ func resourcePolicyForTest(provider string) MachineResourcePolicy {
 				Provisioning: MachineResourceConfigured,
 			},
 		}
-	case "boxd", "createos", "daytona", "e2b", "superserve":
+	case "boxd", "createos", "daytona", "e2b", "novita", "superserve":
 		return MachineResourcePolicy{
 			CPU: MachineResourceContract{
 				PoolDefault:  MachineResourceOptional,

@@ -61,22 +61,15 @@ func TestCustomIntegrationPublicInputInteractionAndToolJourney(t *testing.T) {
 			resolved := requestJSONWithHeaders(t, f.handler, http.MethodPost, resolvePath,
 				integrationHTTPJSON(t, answers), "", http.StatusOK, headers)
 			require.Equal(t, "resolved", resolved["state"])
-			require.NotEmpty(t, resolved["resolved_by_input_id"])
+			require.NotEmpty(t, resolved["resolved_by_actor_id"])
 			expectedListed := maps.Clone(resolved)
 			expectedListed["agent_name"] = "Support"
 			require.Equal(t, expectedListed, customIntegrationHTTPInteraction(t, f, f.project.adminBrowserAuthHeaders()))
 			requestJSONWithHeaders(t, f.handler, http.MethodPost, resolvePath,
 				integrationHTTPJSON(t, answers), "", http.StatusOK, headers)
-			requestJSONWithHeaders(
-				t,
-				f.handler,
-				http.MethodPost,
-				resolvePath,
-				`{"answers":[{"option_indices":[1],"text":"Changed mind"}]}`,
-				"",
-				http.StatusConflict,
-				authHeaders(token),
-			)
+			requestJSONWithHeaders(t, f.handler, http.MethodPost, resolvePath,
+				`{"answers":[{"option_indices":[1],"text":"Changed mind"}]}`, "", http.StatusConflict,
+				authHeaders(token))
 			ready := requestJSONWithHeaders(t, f.handler, http.MethodGet, f.path+"/tool-calls?type=custom&state=ready",
 				"", "", http.StatusOK, authHeaders(token))
 			calls := testutil.RequireType[[]any](t, ready["data"])
@@ -112,8 +105,8 @@ func TestCustomIntegrationPublicInputInteractionAndToolJourney(t *testing.T) {
 			require.Equal(t, result["content_blocks"], resultEvents[0]["content_blocks"])
 			require.True(t, publicEventTextEquals(resultEvents[0], "Ticket updated"))
 			pool := integrationPoolForHandler(t, f.handler)
-			assertInteractionResponseAgentInput(t, ctx, pool, f.project.ProjectUUID, f.agent.ID, interaction.ID)
-			assertInteractionResponseLedgerEvent(t, ctx, pool, f.project.ProjectUUID, f.agent.ID, interaction.ID)
+			assertNoInteractionResponseAgentInput(t, ctx, pool, f.project.ProjectUUID, f.agent.ID, interaction.ID)
+			assertNoInteractionLedgerEvents(t, ctx, pool, f.project.ProjectUUID, f.agent.ID, interaction.ID)
 			var actorProvider, actorTenant, actorUser string
 			require.NoError(
 				t,
@@ -142,49 +135,17 @@ func TestCustomIntegrationPublicInputAuthorizationAndReplay(t *testing.T) {
 	viewer := customIntegrationHTTPKey(t, f.handler, f.project, "viewer", "viewer")
 	body := integrationHTTPJSON(t, customIntegrationHTTPInput())
 	requestJSONWithHeaders(t, f.handler, http.MethodPost, f.path+"/inputs", body, "event", http.StatusUnauthorized, nil)
-	requestJSONWithHeaders(
-		t,
-		f.handler,
-		http.MethodPost,
-		f.path+"/inputs",
-		body,
-		"event",
-		http.StatusForbidden,
-		authHeaders(viewer),
-	)
-	created := requestJSONWithHeaders(
-		t,
-		f.handler,
-		http.MethodPost,
-		f.path+"/inputs",
-		body,
-		"event",
-		http.StatusCreated,
-		authHeaders(token),
-	)
-	repeated := requestJSONWithHeaders(
-		t,
-		f.handler,
-		http.MethodPost,
-		f.path+"/inputs",
-		body,
-		"event",
-		http.StatusOK,
-		authHeaders(token),
-	)
+	requestJSONWithHeaders(t, f.handler, http.MethodPost, f.path+"/inputs", body, "event", http.StatusForbidden,
+		authHeaders(viewer))
+	created := requestJSONWithHeaders(t, f.handler, http.MethodPost, f.path+"/inputs", body, "event",
+		http.StatusCreated, authHeaders(token))
+	repeated := requestJSONWithHeaders(t, f.handler, http.MethodPost, f.path+"/inputs", body, "event", http.StatusOK,
+		authHeaders(token))
 	require.Equal(t, created["agent_input"], repeated["agent_input"])
 	changed := customIntegrationHTTPInput()
 	changed["content_blocks"] = []any{map[string]any{"type": "text", "text": "Different content"}}
-	retried := requestJSONWithHeaders(
-		t,
-		f.handler,
-		http.MethodPost,
-		f.path+"/inputs",
-		integrationHTTPJSON(t, changed),
-		"event",
-		http.StatusOK,
-		authHeaders(token),
-	)
+	retried := requestJSONWithHeaders(t, f.handler, http.MethodPost, f.path+"/inputs", integrationHTTPJSON(t, changed),
+		"event", http.StatusOK, authHeaders(token))
 	require.Equal(t, created["agent_input"], retried["agent_input"])
 	var count int
 	require.NoError(t, integrationPoolForHandler(t, f.handler).QueryRow(t.Context(),
@@ -261,48 +222,16 @@ func newCustomIntegrationHTTPFixture(t *testing.T, seed string) customIntegratio
 			},
 		}},
 	}
-	config := createPublicHTTPAgentConfig(
-		t,
-		handler,
-		project,
-		seed,
-		"json",
-		integrationHTTPJSON(t, source),
-		project.AdminToken,
-		http.StatusCreated,
-	)
+	config := createPublicHTTPAgentConfig(t, handler, project, seed, "json", integrationHTTPJSON(t, source),
+		project.AdminToken, http.StatusCreated)
 	configID := testutil.RequireType[string](t, config["id"])
-	profile := createPublicHTTPAgentProfile(
-		t,
-		handler,
-		project,
-		seed,
-		"Support",
-		configID,
-		project.AdminToken,
-		http.StatusCreated,
-	)
+	profile := createPublicHTTPAgentProfile(t, handler, project, seed, "Support", configID, project.AdminToken,
+		http.StatusCreated)
 	launchBody := integrationHTTPJSON(t, map[string]any{"profile": profile["id"], "config": configID})
-	launched := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agents",
-		launchBody,
-		seed,
-		http.StatusCreated,
-		authHeaders(project.AdminToken),
-	)
-	replay := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agents",
-		launchBody,
-		seed,
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	launched := requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/agents", launchBody, seed,
+		http.StatusCreated, authHeaders(project.AdminToken))
+	replay := requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/agents", launchBody, seed,
+		http.StatusOK, authHeaders(project.AdminToken))
 	createdAgent := testutil.RequireType[map[string]any](t, launched["agent"])
 	replayedAgent := testutil.RequireType[map[string]any](t, replay["agent"])
 	for _, field := range []string{"id", "current_config_id", "agent_profile_id", "created_at"} {
@@ -325,16 +254,8 @@ func customIntegrationHTTPInteraction(
 	headers map[string]string,
 ) map[string]any {
 	t.Helper()
-	listed := requestJSONWithHeaders(
-		t,
-		f.handler,
-		http.MethodGet,
-		f.path+"/interactions",
-		"",
-		"",
-		http.StatusOK,
-		headers,
-	)
+	listed := requestJSONWithHeaders(t, f.handler, http.MethodGet, f.path+"/interactions", "", "", http.StatusOK,
+		headers)
 	data := testutil.RequireType[[]any](t, listed["data"])
 	require.Len(t, data, 1)
 	return testutil.RequireType[map[string]any](t, data[0])

@@ -23,12 +23,10 @@ func TestToolCompletionRejectsUnsetContent(t *testing.T) {
 	}
 
 	empty := newToolResultContent()
-	if _, ok := completeInTransaction(empty).(completeTransaction); !ok {
-		t.Fatal("explicitly empty transactional result was not accepted")
-	}
-	if _, ok := completeAsynchronously(empty).(completeAsync); !ok {
-		t.Fatal("explicitly empty async result was not accepted")
-	}
+	_, ok := completeInTransaction(empty).(completeTransaction)
+	require.True(t, ok, "explicitly empty transactional result was not accepted")
+	_, ok = completeAsynchronously(empty).(completeAsync)
+	require.True(t, ok, "explicitly empty async result was not accepted")
 }
 
 type backgroundRunnerFunc func(string, func(context.Context) error) bool

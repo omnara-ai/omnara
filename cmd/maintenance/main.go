@@ -147,7 +147,8 @@ func main() {
 	}
 
 	machinePools := machinepool.NewManager(
-		store.Execution(), store.Identity(), cfg.PublicAPIURL, httpRecorder, cfg.EndpointAllowlist,
+		store.Execution(), store.Identity(), cfg.PublicAPIURL, cfg.DaemonDownloadURLs(), httpRecorder,
+		cfg.EndpointAllowlist,
 	)
 	assistantMCPURL, err := mcproute.PublicURL(cfg.PublicAPIURL, cfg.PublicURL)
 	if err != nil {
@@ -167,6 +168,11 @@ func main() {
 			GitHubHTTPClient:     githubHTTPClient,
 			DefaultModelProvider: defaultModelProvider,
 			ModelPrices:          modelPrices,
+			ModelResolver: &modelprovider.Resolver{
+				Models:        store.Models(),
+				Secrets:       store.Secrets(),
+				HTTPTransport: modelprovider.NewHTTPTransport(cfg.AllowInsecureDev, cfg.EndpointAllowlist),
+			},
 			AgentConfigOptions: agentconfig.CompileOptions{
 				AllowInsecureLocalMCPHTTP: cfg.AllowInsecureDev,
 				EndpointAllowlist:         cfg.EndpointAllowlist,

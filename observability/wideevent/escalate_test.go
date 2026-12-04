@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestEscalateOverridesLowerPinnedLevel(t *testing.T) {
@@ -58,17 +60,6 @@ func TestEscalateRaisesDefaultLevel(t *testing.T) {
 	}
 }
 
-func TestEscalateAfterDoneIgnored(t *testing.T) {
-	var buf bytes.Buffer
-	ctx := WithLogger(t.Context(), testLogger(&buf))
-	event := NewEvent(ctx, "test.event")
-	event.Done(ctx)
-	event.Escalate(ErrorLevel)
-	if record := oneRecord(t, &buf); record["level"] != "info" {
-		t.Fatalf("level = %v, want info", record["level"])
-	}
-}
-
 func TestDoneSkipsDisabledLevel(t *testing.T) {
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -79,9 +70,7 @@ func TestDoneSkipsDisabledLevel(t *testing.T) {
 
 	event.Done(ctx)
 
-	if buf.Len() != 0 {
-		t.Fatalf("disabled event logged: %s", buf.String())
-	}
+	require.Equal(t, 0, buf.Len(), "disabled event logged: %s", buf.String())
 }
 
 func TestHTTPRequestServerErrorOverridesPinnedLevel(t *testing.T) {
@@ -113,9 +102,7 @@ func TestHTTPRequestAbortReportsServerError(t *testing.T) {
 	if record["http.response_aborted"] != true || record["level"] != "error" {
 		t.Fatalf("aborted response not reported as error: %+v", record)
 	}
-	if got := rec.TelemetryStatusCode(); got != http.StatusInternalServerError {
-		t.Fatalf("telemetry status = %d, want 500", got)
-	}
+	require.Equal(t, http.StatusInternalServerError, rec.TelemetryStatusCode(), "telemetry status")
 }
 
 func TestOnlyCanceled(t *testing.T) {
@@ -132,9 +119,7 @@ func TestOnlyCanceled(t *testing.T) {
 		{"deadline", context.DeadlineExceeded, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := OnlyCanceled(tt.err); got != tt.want {
-				t.Fatalf("OnlyCanceled() = %v, want %v", got, tt.want)
-			}
+			require.Equal(t, tt.want, OnlyCanceled(tt.err), "OnlyCanceled()")
 		})
 	}
 }

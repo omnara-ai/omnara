@@ -32,6 +32,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 	"github.com/omnara-ai/omnara/internal/testutil/storagetest"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
+	"github.com/stretchr/testify/require"
 )
 
 type controlledAgentNotificationSubscriber struct {
@@ -72,9 +73,7 @@ func poolWithQueryTracer(
 	config := pool.Config()
 	config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, tracer)
 	tracedPool, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		t.Fatalf("open traced integration database: %v", err)
-	}
+	require.NoError(t, err, "open traced integration database")
 	t.Cleanup(tracedPool.Close)
 	return tracedPool
 }
@@ -160,68 +159,38 @@ func TestPublicEventStreamHeartbeatsWaitForDurableWakeup(t *testing.T) {
 		deltaCallbacks: make(chan func(context.Context, json.RawMessage), 1),
 		toolCallbacks:  make(chan func(context.Context, notifications.ToolCallUpdatedCommitted), 1),
 	}
-	server := mustNewServer(
-		t,
-		store,
-		WithTimer(timer),
-		WithAgentEventWakeupSubscriber(subscriber),
-		WithAgentStreamDeltaSubscriber(subscriber),
-		WithAgentToolCallUpdateSubscriber(subscriber),
-		withAgentEventReconciliationInterval(time.Hour),
-	)
+	server := mustNewServer(t, store, WithTimer(timer), WithAgentEventWakeupSubscriber(subscriber),
+		WithAgentStreamDeltaSubscriber(subscriber), WithAgentToolCallUpdateSubscriber(subscriber),
+		withAgentEventReconciliationInterval(time.Hour))
 	handler := newIntegrationHTTPHandler(server.Handler(), pool, store)
 	project := bootstrapPublicHTTPProject(t, handler, "sse-heartbeat")
-	launch := launchPublicHTTPAgent(
-		t,
-		handler,
-		project,
-		"sse-heartbeat",
-		project.AdminToken,
-		http.StatusCreated,
-	)
+	launch := launchPublicHTTPAgent(t, handler, project, "sse-heartbeat", project.AdminToken, http.StatusCreated)
 	agentPublicID := testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, launch["agent"])["id"])
 	agentID, err := publicid.Decode(publicid.KindAgent, agentPublicID)
-	if err != nil {
-		t.Fatalf("decode agent id: %v", err)
-	}
+	require.NoError(t, err, "decode agent id")
 	ctx, cancel := context.WithTimeout(setupCtx, 10*time.Second)
 	defer cancel()
 
 	httpServer := httptest.NewServer(handler)
 	defer httpServer.Close()
-	req, err := http.NewRequestWithContext(
-		ctx,
-		http.MethodGet,
-		httpServer.URL+project.ProjectPath+"/agents/"+agentPublicID+"/events/stream?stream_deltas=true",
-		nil,
-	)
-	if err != nil {
-		t.Fatalf("build sse request: %v", err)
-	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		httpServer.URL+project.ProjectPath+"/agents/"+agentPublicID+"/events/stream?stream_deltas=true", nil)
+	require.NoError(t, err, "build sse request")
 	for key, value := range authHeaders(project.AdminToken) {
 		req.Header.Set(key, value)
 	}
 	// Launch creates the opening event at sequence 1; begin after it so the stream is idle.
 	req.Header.Set("Last-Event-ID", "1")
 	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("sse request: %v", err)
-	}
+	require.NoError(t, err, "sse request")
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("sse status=%d", resp.StatusCode)
-	}
-	if got := resp.Header.Get("Cache-Control"); got != "no-cache, no-transform" {
-		t.Fatalf("sse Cache-Control=%q", got)
-	}
-	if got := resp.Header.Get("X-Accel-Buffering"); got != "no" {
-		t.Fatalf("sse X-Accel-Buffering=%q", got)
-	}
+	require.Equal(t, http.StatusOK, resp.StatusCode, "sse status")
+	require.Equal(t, "no-cache, no-transform", resp.Header.Get("Cache-Control"), "sse Cache-Control")
+	require.Equal(t, "no", resp.Header.Get("X-Accel-Buffering"), "sse X-Accel-Buffering")
 
 	scanner := bufio.NewScanner(resp.Body)
-	if !scanner.Scan() || scanner.Text() != ": ok" {
-		t.Fatalf("sse stream missing preamble: %q", scanner.Text())
-	}
+	require.True(t, scanner.Scan(), "sse stream missing preamble")
+	require.Equal(t, ": ok", scanner.Text(), "sse stream missing preamble")
 	wakeup := <-subscriber.eventCallbacks
 	delta := <-subscriber.deltaCallbacks
 	toolUpdate := <-subscriber.toolCallbacks
@@ -245,40 +214,22 @@ func TestPublicEventStreamHeartbeatsWaitForDurableWakeup(t *testing.T) {
 	timer.Add(agentEventStreamHeartbeatInterval)
 	select {
 	case result, ok := <-lines:
-		if !ok || result.err != nil {
-			t.Fatalf("sse stream closed before heartbeat: %v", result.err)
-		}
-		if result.line != ": heartbeat" {
-			t.Fatalf("first idle stream frame=%q, want heartbeat comment", result.line)
-		}
+		require.True(t, ok, "sse stream closed before heartbeat")
+		require.NoError(t, result.err, "sse stream closed before heartbeat")
+		require.Equal(t, ": heartbeat", result.line, "first idle stream frame")
 	case <-ctx.Done():
 		t.Fatalf("wait for heartbeat: %v", ctx.Err())
 	}
 	projectionQueriesAfterInitialDrain := queryCounter.count.Load()
-	if projectionQueriesAfterInitialDrain != 1 {
-		t.Fatalf(
-			"initial event projection queries=%d, want 1",
-			projectionQueriesAfterInitialDrain,
-		)
-	}
+	require.Equal(t, int64(1), projectionQueriesAfterInitialDrain, "initial event projection queries")
 
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agents/"+agentPublicID+"/inputs",
-		`{"content_blocks":[{"type":"text","text":"found after durable wakeup"}]}`,
-		"idem-sse-heartbeat",
-		http.StatusCreated,
-		authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/agents/"+agentPublicID+"/inputs",
+		`{"content_blocks":[{"type":"text","text":"found after durable wakeup"}]}`, "idem-sse-heartbeat",
+		http.StatusCreated, authHeaders(project.AdminToken))
 	claim, found, err := store.Execution().ClaimNextAgentWork(ctx, httpTestClaimInput())
-	if err != nil {
-		t.Fatalf("claim agent work: %v", err)
-	}
-	if !found || len(claim.Model.AdmittedInputTurn.Events) != 1 {
-		t.Fatalf("claim did not admit heartbeat test input: found=%v claim=%+v", found, claim)
-	}
+	require.NoError(t, err, "claim agent work")
+	require.True(t, found, "claim did not admit heartbeat test input claim=%+v", claim)
+	require.Len(t, claim.Model.AdmittedInputTurn.Events, 1, "claim did not admit heartbeat test input claim=%+v", claim)
 	wantSequence := claim.Model.AdmittedInputTurn.Events[0].Sequence
 
 	toolCallID := uuid.New()
@@ -290,12 +241,10 @@ func TestPublicEventStreamHeartbeatsWaitForDurableWakeup(t *testing.T) {
 	for _, wantLine := range []string{"event: tool_call_update", "data: "} {
 		select {
 		case result, ok := <-lines:
-			if !ok || result.err != nil {
-				t.Fatalf("sse stream closed before tool update: %v", result.err)
-			}
-			if !strings.HasPrefix(result.line, wantLine) {
-				t.Fatalf("tool update line=%q, want prefix %q", result.line, wantLine)
-			}
+			require.True(t, ok, "sse stream closed before tool update")
+			require.NoError(t, result.err, "sse stream closed before tool update")
+			require.True(t, strings.HasPrefix(result.line, wantLine), "tool update line=%q, want prefix %q", result.line,
+				wantLine)
 		case <-ctx.Done():
 			t.Fatalf("wait for tool update: %v", ctx.Err())
 		}
@@ -310,12 +259,9 @@ func TestPublicEventStreamHeartbeatsWaitForDurableWakeup(t *testing.T) {
 	for _, wantLine := range []string{"event: model_output_delta", "data: "} {
 		select {
 		case result, ok := <-lines:
-			if !ok || result.err != nil {
-				t.Fatalf("sse stream closed before delta: %v", result.err)
-			}
-			if !strings.HasPrefix(result.line, wantLine) {
-				t.Fatalf("delta line=%q, want prefix %q", result.line, wantLine)
-			}
+			require.True(t, ok, "sse stream closed before delta")
+			require.NoError(t, result.err, "sse stream closed before delta")
+			require.True(t, strings.HasPrefix(result.line, wantLine), "delta line=%q, want prefix %q", result.line, wantLine)
 		case <-ctx.Done():
 			t.Fatalf("wait for delta: %v", ctx.Err())
 		}
@@ -325,44 +271,30 @@ func TestPublicEventStreamHeartbeatsWaitForDurableWakeup(t *testing.T) {
 		timer.Add(agentEventStreamHeartbeatInterval)
 		select {
 		case result, ok := <-lines:
-			if !ok || result.err != nil {
-				t.Fatalf("sse stream closed before heartbeat %d: %v", heartbeatNumber, result.err)
-			}
-			if result.line != ": heartbeat" {
-				t.Fatalf("idle stream frame=%q before wakeup, want heartbeat", result.line)
-			}
+			require.True(t, ok, "sse stream closed before heartbeat %d", heartbeatNumber)
+			require.NoError(t, result.err, "sse stream closed before heartbeat %d", heartbeatNumber)
+			require.Equal(t, ": heartbeat", result.line, "idle stream frame")
 		case <-ctx.Done():
 			t.Fatalf("wait for heartbeat %d: %v", heartbeatNumber, ctx.Err())
 		}
 	}
-	if got := queryCounter.count.Load(); got != projectionQueriesAfterInitialDrain {
-		t.Fatalf(
-			"event projection queries after tool update, delta, and heartbeats=%d, want %d",
-			got,
-			projectionQueriesAfterInitialDrain,
-		)
-	}
+	require.Equal(t, projectionQueriesAfterInitialDrain, queryCounter.count.Load(),
+		"event projection queries after tool update, delta, and heartbeats")
 	wakeup(ctx)
 	sawID := false
 	for {
 		select {
 		case result, ok := <-lines:
-			if !ok || result.err != nil {
-				t.Fatalf("sse stream closed before durable event %d: %v", wantSequence, result.err)
-			}
+			require.True(t, ok, "sse stream closed before durable event %d", wantSequence)
+			require.NoError(t, result.err, "sse stream closed before durable event %d", wantSequence)
 			if result.line == "id: "+strconv.FormatInt(wantSequence, 10) {
 				sawID = true
 				continue
 			}
 			if sawID && strings.HasPrefix(result.line, "data: ") &&
 				strings.Contains(result.line, "found after durable wakeup") {
-				if got := queryCounter.count.Load(); got != projectionQueriesAfterInitialDrain+1 {
-					t.Fatalf(
-						"event projection queries after durable wakeup=%d, want %d",
-						got,
-						projectionQueriesAfterInitialDrain+1,
-					)
-				}
+				require.Equal(t, projectionQueriesAfterInitialDrain+1, queryCounter.count.Load(),
+					"event projection queries after durable wakeup")
 				return
 			}
 		case <-ctx.Done():
@@ -379,13 +311,9 @@ func TestPublicEventStreamReconcilesDroppedRedisWakeup(t *testing.T) {
 
 	redisClient := integrationredis.OpenClient(t)
 	bus, err := notifications.NewRedisBus(redisClient, nil)
-	if err != nil {
-		t.Fatalf("create redis bus: %v", err)
-	}
+	require.NoError(t, err, "create redis bus")
 	presence, err := notifications.NewRedisPresenceStore(redisClient)
-	if err != nil {
-		t.Fatalf("create presence store: %v", err)
-	}
+	require.NoError(t, err, "create presence store")
 	droppedWakeups := &droppingAgentEventWakeupPublisher{attempts: make(chan uuid.UUID, 8)}
 	publisher, err := notifications.NewRoutedPublisher(
 		notifications.RoutedPublisherPorts{
@@ -398,96 +326,54 @@ func TestPublicEventStreamReconcilesDroppedRedisWakeup(t *testing.T) {
 		nil,
 		nil,
 	)
-	if err != nil {
-		t.Fatalf("create routed publisher: %v", err)
-	}
+	require.NoError(t, err, "create routed publisher")
 	t.Cleanup(publisher.Close)
 
 	timer := clock.NewMock()
 	keyWrapper := integrationKeyWrapper()
-	store := storage.NewStore(
-		pool,
-		storage.WithSecretKeyWrapper(keyWrapper),
-		storage.WithPostCommitPublisher(publisher),
-	)
-	server := mustNewServer(
-		t,
-		store,
-		WithSecretKeyWrapper(keyWrapper),
-		WithTimer(timer),
-		WithAgentEventWakeupSubscriber(bus),
-		WithAgentToolCallUpdateSubscriber(bus),
-		WithAgentStreamDeltaSubscriber(bus),
-		withAgentEventReconciliationInterval(time.Hour),
-	)
+	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(keyWrapper),
+		storage.WithPostCommitPublisher(publisher))
+	server := mustNewServer(t, store, WithSecretKeyWrapper(keyWrapper), WithTimer(timer),
+		WithAgentEventWakeupSubscriber(bus), WithAgentToolCallUpdateSubscriber(bus),
+		WithAgentStreamDeltaSubscriber(bus), withAgentEventReconciliationInterval(time.Hour))
 	handler := newIntegrationHTTPHandler(server.Handler(), pool, store)
 	project := bootstrapPublicHTTPProject(t, handler, "sse-dropped-wakeup")
-	launch := launchPublicHTTPAgent(
-		t,
-		handler,
-		project,
-		"sse-dropped-wakeup",
-		project.AdminToken,
-		http.StatusCreated,
-	)
+	launch := launchPublicHTTPAgent(t, handler, project, "sse-dropped-wakeup", project.AdminToken, http.StatusCreated)
 	agentPublicID := testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, launch["agent"])["id"])
 	agentID, err := publicid.Decode(publicid.KindAgent, agentPublicID)
-	if err != nil {
-		t.Fatalf("decode agent id: %v", err)
-	}
+	require.NoError(t, err, "decode agent id")
 	waitForAgentEventWakeupAttempt(t, ctx, droppedWakeups.attempts, agentID)
 
 	httpServer := httptest.NewServer(handler)
 	defer httpServer.Close()
-	req, err := http.NewRequestWithContext(
-		ctx,
-		http.MethodGet,
-		httpServer.URL+project.ProjectPath+"/agents/"+agentPublicID+"/events/stream",
-		nil,
-	)
-	if err != nil {
-		t.Fatalf("build sse request: %v", err)
-	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		httpServer.URL+project.ProjectPath+"/agents/"+agentPublicID+"/events/stream", nil)
+	require.NoError(t, err, "build sse request")
 	for key, value := range authHeaders(project.AdminToken) {
 		req.Header.Set(key, value)
 	}
 	req.Header.Set("Last-Event-ID", "1")
 	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("sse request: %v", err)
-	}
+	require.NoError(t, err, "sse request")
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("sse status=%d", resp.StatusCode)
-	}
+	require.Equal(t, http.StatusOK, resp.StatusCode, "sse status")
 
 	scanner := bufio.NewScanner(resp.Body)
-	if !scanner.Scan() || scanner.Text() != ": ok" {
-		t.Fatalf("sse stream missing preamble: %q", scanner.Text())
-	}
+	require.True(t, scanner.Scan(), "sse stream missing preamble")
+	require.Equal(t, ": ok", scanner.Text(), "sse stream missing preamble")
 	timer.Add(agentEventStreamHeartbeatInterval)
 	if !scanner.Scan() || scanner.Text() != "" ||
 		!scanner.Scan() || scanner.Text() != ": heartbeat" {
 		t.Fatalf("sse stream missing initial heartbeat: %q", scanner.Text())
 	}
 
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agents/"+agentPublicID+"/inputs",
-		`{"content_blocks":[{"type":"text","text":"recovered without redis"}]}`,
-		"idem-sse-dropped-wakeup",
-		http.StatusCreated,
-		authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/agents/"+agentPublicID+"/inputs",
+		`{"content_blocks":[{"type":"text","text":"recovered without redis"}]}`, "idem-sse-dropped-wakeup",
+		http.StatusCreated, authHeaders(project.AdminToken))
 	claim, found, err := store.Execution().ClaimNextAgentWork(ctx, httpTestClaimInput())
-	if err != nil {
-		t.Fatalf("claim agent work: %v", err)
-	}
-	if !found || len(claim.Model.AdmittedInputTurn.Events) != 1 {
-		t.Fatalf("claim did not admit dropped-wakeup input: found=%v claim=%+v", found, claim)
-	}
+	require.NoError(t, err, "claim agent work")
+	require.True(t, found, "claim did not admit dropped-wakeup input claim=%+v", claim)
+	require.Len(t, claim.Model.AdmittedInputTurn.Events, 1, "claim did not admit dropped-wakeup input claim=%+v", claim)
 	wantSequence := claim.Model.AdmittedInputTurn.Events[0].Sequence
 	waitForAgentEventWakeupAttempt(t, ctx, droppedWakeups.attempts, agentID)
 
@@ -496,9 +382,7 @@ func TestPublicEventStreamReconcilesDroppedRedisWakeup(t *testing.T) {
 		!scanner.Scan() || scanner.Text() != ": heartbeat" {
 		t.Fatalf("same SSE connection did not remain idle and open: %q", scanner.Text())
 	}
-	if err := server.agentEventStreamReconciler.reconcile(ctx); err != nil {
-		t.Fatalf("reconcile event stream: %v", err)
-	}
+	require.NoError(t, server.agentEventStreamReconciler.reconcile(ctx), "reconcile event stream")
 
 	sawID := false
 	for scanner.Scan() {
@@ -512,9 +396,7 @@ func TestPublicEventStreamReconcilesDroppedRedisWakeup(t *testing.T) {
 			return
 		}
 	}
-	if err := scanner.Err(); err != nil {
-		t.Fatalf("read reconciled SSE event: %v", err)
-	}
+	require.NoError(t, scanner.Err(), "read reconciled SSE event")
 	t.Fatalf("reconciliation did not deliver durable event %d", wantSequence)
 }
 
@@ -526,120 +408,58 @@ func TestPublicAuthenticatedInputFlow(t *testing.T) {
 	store := newIntegrationStore(pool)
 	handler := newIntegrationHTTPHandler(mustNewServer(t, store).Handler(), pool, store)
 	project := bootstrapPublicHTTPProject(t, handler, "input-flow")
-	author, err := storagetest.CreateVerifiedUser(
-		ctx, pool, storagetest.CreateVerifiedUserInput{Email: "input-author@example.com", DisplayName: "Author"},
-	)
-	if err != nil {
-		t.Fatalf("create author: %v", err)
-	}
-	other, err := storagetest.CreateVerifiedUser(
-		ctx, pool, storagetest.CreateVerifiedUserInput{Email: "input-other@example.com", DisplayName: "Other"},
-	)
-	if err != nil {
-		t.Fatalf("create other user: %v", err)
-	}
-	viewer, err := storagetest.CreateVerifiedUser(
-		ctx, pool, storagetest.CreateVerifiedUserInput{Email: "input-viewer@example.com", DisplayName: "Viewer"},
-	)
-	if err != nil {
-		t.Fatalf("create viewer: %v", err)
-	}
+	author, err := storagetest.CreateVerifiedUser(ctx, pool,
+		storagetest.CreateVerifiedUserInput{Email: "input-author@example.com", DisplayName: "Author"})
+	require.NoError(t, err, "create author")
+	other, err := storagetest.CreateVerifiedUser(ctx, pool,
+		storagetest.CreateVerifiedUserInput{Email: "input-other@example.com", DisplayName: "Other"})
+	require.NoError(t, err, "create other user")
+	viewer, err := storagetest.CreateVerifiedUser(ctx, pool,
+		storagetest.CreateVerifiedUserInput{Email: "input-viewer@example.com", DisplayName: "Viewer"})
+	require.NoError(t, err, "create viewer")
 	for _, membership := range []identitystore.AddProjectMembershipInput{
 		{OrgID: project.OrgUUID, ProjectID: project.ProjectUUID, UserID: author.ID, Role: "developer"},
 		{OrgID: project.OrgUUID, ProjectID: project.ProjectUUID, UserID: other.ID, Role: "developer"},
 		{OrgID: project.OrgUUID, ProjectID: project.ProjectUUID, UserID: viewer.ID, Role: "viewer"},
 	} {
-		if _, err := store.Identity().AddOrgMembership(ctx, identitystore.AddOrgMembershipInput{
+		_, err := store.Identity().AddOrgMembership(ctx, identitystore.AddOrgMembershipInput{
 			OrgID:  membership.OrgID,
 			UserID: membership.UserID,
 			Role:   "member",
-		}); err != nil {
-			t.Fatalf("add org membership: %v", err)
-		}
-		if _, err := store.Identity().AddProjectMembership(ctx, membership); err != nil {
-			t.Fatalf("add project membership: %v", err)
-		}
+		})
+		require.NoError(t, err, "add org membership")
+		_, err = store.Identity().AddProjectMembership(ctx, membership)
+		require.NoError(t, err, "add project membership")
 	}
-	authorPAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(
-		ctx,
-		identitystore.CreatePersonalAccessTokenInput{
-			UserID: author.ID,
-			Name:   "Author",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create author token: %v", err)
-	}
-	otherPAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(
-		ctx,
-		identitystore.CreatePersonalAccessTokenInput{
-			UserID: other.ID,
-			Name:   "Other",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create other token: %v", err)
-	}
-	viewerPAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(
-		ctx,
-		identitystore.CreatePersonalAccessTokenInput{
-			UserID: viewer.ID,
-			Name:   "Viewer",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create viewer token: %v", err)
-	}
-	launch := launchPublicHTTPAgent(
-		t,
-		handler,
-		project,
-		"input-flow-author",
-		authorPAT.Token,
-		http.StatusCreated,
-	)
+	authorPAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(ctx,
+		identitystore.CreatePersonalAccessTokenInput{UserID: author.ID, Name: "Author"})
+	require.NoError(t, err, "create author token")
+	otherPAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(ctx,
+		identitystore.CreatePersonalAccessTokenInput{UserID: other.ID, Name: "Other"})
+	require.NoError(t, err, "create other token")
+	viewerPAT, err := store.Identity().CreatePersonalAccessTokenWithPlaintext(ctx,
+		identitystore.CreatePersonalAccessTokenInput{UserID: viewer.ID, Name: "Viewer"})
+	require.NoError(t, err, "create viewer token")
+	launch := launchPublicHTTPAgent(t, handler, project, "input-flow-author", authorPAT.Token, http.StatusCreated)
 	agentID := testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, launch["agent"])["id"])
 
-	first := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agents/"+agentID+"/inputs",
-		`{"content_blocks":[{"type":"text","text":"first"}]}`,
-		"idem-input-first",
-		http.StatusCreated,
-		authHeaders(authorPAT.Token),
-	)
+	first := requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/agents/"+agentID+"/inputs",
+		`{"content_blocks":[{"type":"text","text":"first"}]}`, "idem-input-first", http.StatusCreated,
+		authHeaders(authorPAT.Token))
 	firstInput := testutil.RequireType[map[string]any](t, first["agent_input"])
 	if firstInput["state"] != "received" ||
 		firstInput["delivery_mode"] != string(executionstore.DeliveryModeQueued) ||
 		!publicEventTextEquals(firstInput, "first") {
 		t.Fatalf("unexpected created input response: %+v", firstInput)
 	}
-	if firstInput["actor_id"] != httpOmnaraActorPublicID(
-		t,
-		ctx,
-		store,
-		project.OrgUUID,
-		project.ProjectUUID,
-		author.ID,
-	) {
-		t.Fatalf(
-			"created input should echo the authenticated user's actor, got %+v",
-			firstInput,
-		)
+	if firstInput["actor_id"] != httpOmnaraActorPublicID(t, ctx, store, project.OrgUUID, project.ProjectUUID,
+		author.ID) {
+		t.Fatalf("created input should echo the authenticated user's actor, got %+v", firstInput)
 	}
 	firstInputID := testutil.RequireType[string](t, firstInput["id"])
-	second := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agents/"+agentID+"/inputs",
-		`{"content_blocks":[{"type":"text","text":"second"}]}`,
-		"idem-input-second",
-		http.StatusCreated,
-		authHeaders(authorPAT.Token),
-	)
+	second := requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/agents/"+agentID+"/inputs",
+		`{"content_blocks":[{"type":"text","text":"second"}]}`, "idem-input-second", http.StatusCreated,
+		authHeaders(authorPAT.Token))
 	secondInputID := testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, second["agent_input"])["id"])
 	third := requestJSONWithHeaders(
 		t,
@@ -652,156 +472,64 @@ func TestPublicAuthenticatedInputFlow(t *testing.T) {
 		authHeaders(authorPAT.Token),
 	)
 	thirdInputID := testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, third["agent_input"])["id"])
-	preAdmissionEvents := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		project.ProjectPath+"/agents/"+agentID+"/events",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(authorPAT.Token),
-	)
+	preAdmissionEvents := requestJSONWithHeaders(t, handler, http.MethodGet,
+		project.ProjectPath+"/agents/"+agentID+"/events", "", "", http.StatusOK, authHeaders(authorPAT.Token))
 	preAdmissionData := testutil.RequireType[[]any](t, preAdmissionEvents["data"])
 	if len(preAdmissionData) != 1 ||
 		testutil.RequireType[map[string]any](t, preAdmissionData[0])["input_kind"] != "config_change" {
-		t.Fatalf(
-			"received inputs must not appear in event history before admission except initial config change: %+v",
-			preAdmissionEvents,
-		)
+		t.Fatalf("received inputs must not appear in event history before admission except initial config change: %+v",
+			preAdmissionEvents)
 	}
 	if preAdmissionEvents["has_more"] != false || jsonInt64(t, preAdmissionEvents["next_after_sequence"]) != 1 {
 		t.Fatalf("single event page should expose terminal sequence metadata, got %+v", preAdmissionEvents)
 	}
 
-	backlog := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		project.ProjectPath+"/agents/"+agentID+"/inputs/backlog",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(authorPAT.Token),
-	)
+	backlog := requestJSONWithHeaders(t, handler, http.MethodGet,
+		project.ProjectPath+"/agents/"+agentID+"/inputs/backlog", "", "", http.StatusOK, authHeaders(authorPAT.Token))
 	backlogData := testutil.RequireType[[]any](t, backlog["data"])
 	if len(backlogData) != 3 ||
 		testutil.RequireType[map[string]any](t, backlogData[0])["id"] != thirdInputID ||
 		testutil.RequireType[map[string]any](t, backlogData[1])["id"] != firstInput["id"] ||
 		testutil.RequireType[map[string]any](t, backlogData[2])["id"] != secondInputID {
-		t.Fatalf(
-			"backlog should list steering before queued inputs, got %+v",
-			backlogData,
-		)
+		t.Fatalf("backlog should list steering before queued inputs, got %+v", backlogData)
 	}
 	for index, wantKey := range []string{"idem-input-third", "idem-input-first", "idem-input-second"} {
 		if testutil.RequireType[map[string]any](t, backlogData[index])["input_idempotency_key"] != wantKey {
 			t.Fatalf("backlog input %d idempotency key = %+v, want %q", index, backlogData[index], wantKey)
 		}
 	}
-	viewerBacklog := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		project.ProjectPath+"/agents/"+agentID+"/inputs/backlog",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(viewerPAT.Token),
-	)
+	viewerBacklog := requestJSONWithHeaders(t, handler, http.MethodGet,
+		project.ProjectPath+"/agents/"+agentID+"/inputs/backlog", "", "", http.StatusOK, authHeaders(viewerPAT.Token))
 	viewerBacklogData := testutil.RequireType[[]any](t, viewerBacklog["data"])
-	if len(viewerBacklogData) != 3 ||
-		!publicEventTextEquals(testutil.RequireType[map[string]any](t, viewerBacklogData[0]), "third") {
-		t.Fatalf(
-			"viewer should be able to read waiting backlog content, got %+v",
-			viewerBacklog,
-		)
-	}
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agents/"+agentID+"/inputs/"+firstInputID+"/move",
-		`{"position":"front"}`,
-		"",
-		http.StatusForbidden,
-		authHeaders(viewerPAT.Token),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agents/"+agentID+"/inputs/"+firstInputID+"/promote_to_steering",
-		"",
-		"",
-		http.StatusForbidden,
-		authHeaders(viewerPAT.Token),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agents/"+agentID+"/inputs/"+thirdInputID+"/demote_to_queued",
-		"",
-		"",
-		http.StatusForbidden,
-		authHeaders(viewerPAT.Token),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agents/"+agentID+"/inputs/"+firstInputID+"/cancel",
-		"",
-		"",
-		http.StatusForbidden,
-		authHeaders(viewerPAT.Token),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agents/"+agentID+"/inputs/"+secondInputID+"/move",
-		`{"position":"front"}`,
-		"",
-		http.StatusOK,
-		authHeaders(authorPAT.Token),
-	)
-	reordered := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		project.ProjectPath+"/agents/"+agentID+"/inputs/backlog",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(authorPAT.Token),
-	)
-	if testutil.RequireType[map[string]any](
-		t, testutil.RequireType[[]any](t, reordered["data"])[1],
-	)["id"] != secondInputID {
+	require.Len(t, viewerBacklogData, 3, "viewer should be able to read waiting backlog content, got %+v", viewerBacklog)
+	require.True(t, publicEventTextEquals(testutil.RequireType[map[string]any](t, viewerBacklogData[0]), "third"),
+		"viewer should be able to read waiting backlog content, got %+v", viewerBacklog)
+	requestJSONWithHeaders(t, handler, http.MethodPost,
+		project.ProjectPath+"/agents/"+agentID+"/inputs/"+firstInputID+"/move", `{"position":"front"}`, "",
+		http.StatusForbidden, authHeaders(viewerPAT.Token))
+	requestJSONWithHeaders(t, handler, http.MethodPost,
+		project.ProjectPath+"/agents/"+agentID+"/inputs/"+firstInputID+"/promote_to_steering", "", "",
+		http.StatusForbidden, authHeaders(viewerPAT.Token))
+	requestJSONWithHeaders(t, handler, http.MethodPost,
+		project.ProjectPath+"/agents/"+agentID+"/inputs/"+thirdInputID+"/demote_to_queued", "", "",
+		http.StatusForbidden, authHeaders(viewerPAT.Token))
+	requestJSONWithHeaders(t, handler, http.MethodPost,
+		project.ProjectPath+"/agents/"+agentID+"/inputs/"+firstInputID+"/cancel", "", "", http.StatusForbidden,
+		authHeaders(viewerPAT.Token))
+	requestJSONWithHeaders(t, handler, http.MethodPost,
+		project.ProjectPath+"/agents/"+agentID+"/inputs/"+secondInputID+"/move", `{"position":"front"}`, "",
+		http.StatusOK, authHeaders(authorPAT.Token))
+	reordered := requestJSONWithHeaders(t, handler, http.MethodGet,
+		project.ProjectPath+"/agents/"+agentID+"/inputs/backlog", "", "", http.StatusOK, authHeaders(authorPAT.Token))
+	if testutil.RequireType[map[string]any](t,
+		testutil.RequireType[[]any](t, reordered["data"])[1])["id"] != secondInputID {
 		t.Fatalf("expected moved input at front, got %+v", reordered)
 	}
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agents/"+agentID+"/inputs/"+secondInputID+"/promote_to_steering",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(authorPAT.Token),
-	)
-	promoted := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		project.ProjectPath+"/agents/"+agentID+"/inputs/backlog",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(authorPAT.Token),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPost,
+		project.ProjectPath+"/agents/"+agentID+"/inputs/"+secondInputID+"/promote_to_steering", "", "", http.StatusOK,
+		authHeaders(authorPAT.Token))
+	promoted := requestJSONWithHeaders(t, handler, http.MethodGet,
+		project.ProjectPath+"/agents/"+agentID+"/inputs/backlog", "", "", http.StatusOK, authHeaders(authorPAT.Token))
 	promotedData := testutil.RequireType[[]any](t, promoted["data"])
 	if len(promotedData) != 3 ||
 		testutil.RequireType[map[string]any](t, promotedData[0])["id"] != thirdInputID ||
@@ -809,178 +537,65 @@ func TestPublicAuthenticatedInputFlow(t *testing.T) {
 		testutil.RequireType[map[string]any](t, promotedData[1])["delivery_mode"] != "steering" {
 		t.Fatalf("promoted input should remain in the steering backlog: %+v", promoted)
 	}
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agents/"+agentID+"/inputs/"+secondInputID+"/demote_to_queued",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(authorPAT.Token),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agents/"+agentID+"/inputs/"+thirdInputID+"/demote_to_queued",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(authorPAT.Token),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agents/"+agentID+"/inputs/"+firstInputID+"/cancel",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(authorPAT.Token),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agents/"+agentID+"/inputs/"+firstInputID+"/cancel",
-		"",
-		"",
-		http.StatusConflict,
-		authHeaders(authorPAT.Token),
-	)
-	afterCancelBacklog := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		project.ProjectPath+"/agents/"+agentID+"/inputs/backlog",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(authorPAT.Token),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPost,
+		project.ProjectPath+"/agents/"+agentID+"/inputs/"+secondInputID+"/demote_to_queued", "", "", http.StatusOK,
+		authHeaders(authorPAT.Token))
+	requestJSONWithHeaders(t, handler, http.MethodPost,
+		project.ProjectPath+"/agents/"+agentID+"/inputs/"+thirdInputID+"/demote_to_queued", "", "", http.StatusOK,
+		authHeaders(authorPAT.Token))
+	requestJSONWithHeaders(t, handler, http.MethodPost,
+		project.ProjectPath+"/agents/"+agentID+"/inputs/"+firstInputID+"/cancel", "", "", http.StatusOK,
+		authHeaders(authorPAT.Token))
+	requestJSONWithHeaders(t, handler, http.MethodPost,
+		project.ProjectPath+"/agents/"+agentID+"/inputs/"+firstInputID+"/cancel", "", "", http.StatusConflict,
+		authHeaders(authorPAT.Token))
+	afterCancelBacklog := requestJSONWithHeaders(t, handler, http.MethodGet,
+		project.ProjectPath+"/agents/"+agentID+"/inputs/backlog", "", "", http.StatusOK, authHeaders(authorPAT.Token))
 	for _, item := range testutil.RequireType[[]any](t, afterCancelBacklog["data"]) {
 		if testutil.RequireType[map[string]any](t, item)["id"] == firstInputID {
-			t.Fatalf(
-				"canceled input must leave backlog: %+v",
-				afterCancelBacklog,
-			)
+			t.Fatalf("canceled input must leave backlog: %+v", afterCancelBacklog)
 		}
 	}
 
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agents/"+agentID+"/inputs",
+	requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/agents/"+agentID+"/inputs",
 		`{"sender_type":"agent","content_blocks":[{"type":"text","text":"sender override"}]}`,
-		"idem-input-sender-override",
-		http.StatusBadRequest,
-		authHeaders(authorPAT.Token),
-	)
+		"idem-input-sender-override", http.StatusBadRequest, authHeaders(authorPAT.Token))
 	for index, metadata := range []string{
 		`{"flag":true}`,
 		`{"value":"` + strings.Repeat("v", 513) + `"}`,
 		`{"a":"","b":"","c":"","d":"","e":"","f":"","g":"","h":"","i":"","j":"","k":"","l":"","m":"","n":"","o":"","p":"","q":""}`,
 	} {
-		requestJSONWithHeaders(
-			t,
-			handler,
-			http.MethodPost,
-			project.ProjectPath+"/agents/"+agentID+"/inputs",
+		requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/agents/"+agentID+"/inputs",
 			`{"content_blocks":[{"type":"text","text":"invalid metadata","metadata":`+metadata+`}]}`,
-			"idem-input-invalid-metadata-"+strconv.Itoa(index),
-			http.StatusBadRequest,
-			authHeaders(authorPAT.Token),
-		)
+			"idem-input-invalid-metadata-"+strconv.Itoa(index), http.StatusBadRequest, authHeaders(authorPAT.Token))
 	}
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agents/"+agentID+"/inputs",
-		`{"kind":"input","content_blocks":[{"type":"text","text":"kind override"}]}`,
-		"idem-input-kind-override",
-		http.StatusBadRequest,
-		authHeaders(authorPAT.Token),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agents/"+agentID+"/inputs",
-		`{"content_blocks":[]}`,
-		"idem-input-empty-content",
-		http.StatusBadRequest,
-		authHeaders(authorPAT.Token),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agents/"+agentID+"/inputs",
-		`{"content_blocks":[{"type":"text","text":"viewer write"}]}`,
-		"idem-input-viewer-write",
-		http.StatusForbidden,
-		authHeaders(viewerPAT.Token),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/agents/"+agentID+"/inputs",
+		`{"kind":"input","content_blocks":[{"type":"text","text":"kind override"}]}`, "idem-input-kind-override",
+		http.StatusBadRequest, authHeaders(authorPAT.Token))
+	requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/agents/"+agentID+"/inputs",
+		`{"content_blocks":[]}`, "idem-input-empty-content", http.StatusBadRequest, authHeaders(authorPAT.Token))
+	requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/agents/"+agentID+"/inputs",
+		`{"content_blocks":[{"type":"text","text":"viewer write"}]}`, "idem-input-viewer-write", http.StatusForbidden,
+		authHeaders(viewerPAT.Token))
 
-	replayed := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agents/"+agentID+"/inputs",
-		`{"content_blocks":[{"type":"text","text":"first"}]}`,
-		"idem-input-first",
-		http.StatusOK,
-		authHeaders(authorPAT.Token),
-	)
+	replayed := requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/agents/"+agentID+"/inputs",
+		`{"content_blocks":[{"type":"text","text":"first"}]}`, "idem-input-first", http.StatusOK,
+		authHeaders(authorPAT.Token))
 	if testutil.RequireType[map[string]any](t, replayed["agent_input"])["id"] != firstInputID {
 		t.Fatalf("expected idempotent replay, got %+v", replayed)
 	}
-	retried := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agents/"+agentID+"/inputs",
-		`{"content_blocks":[{"type":"text","text":"first"}]}`,
-		"idem-input-first",
-		http.StatusOK,
-		authHeaders(otherPAT.Token),
-	)
-	if !reflect.DeepEqual(replayed["agent_input"], retried["agent_input"]) {
-		t.Fatalf("different actor replay changed input: first=%+v replay=%+v", replayed, retried)
-	}
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		project.ProjectPath+"/agents/"+agentID+"/events?after_sequence=-1",
-		"",
-		"",
-		http.StatusBadRequest,
-		authHeaders(viewerPAT.Token),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		project.ProjectPath+"/agents/"+agentID+"/events?limit=501",
-		"",
-		"",
-		http.StatusBadRequest,
-		authHeaders(viewerPAT.Token),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		project.ProjectPath+"/agents/"+agentID+"/turns?cursor=bad",
-		"",
-		"",
-		http.StatusBadRequest,
-		authHeaders(viewerPAT.Token),
-	)
+	retried := requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/agents/"+agentID+"/inputs",
+		`{"content_blocks":[{"type":"text","text":"first"}]}`, "idem-input-first", http.StatusOK,
+		authHeaders(otherPAT.Token))
+	require.True(t, reflect.DeepEqual(replayed["agent_input"], retried["agent_input"]),
+		"different actor replay changed input: first=%+v replay=%+v", replayed, retried)
+	requestJSONWithHeaders(t, handler, http.MethodGet,
+		project.ProjectPath+"/agents/"+agentID+"/events?after_sequence=-1", "", "", http.StatusBadRequest,
+		authHeaders(viewerPAT.Token))
+	requestJSONWithHeaders(t, handler, http.MethodGet, project.ProjectPath+"/agents/"+agentID+"/events?limit=501", "",
+		"", http.StatusBadRequest, authHeaders(viewerPAT.Token))
+	requestJSONWithHeaders(t, handler, http.MethodGet, project.ProjectPath+"/agents/"+agentID+"/turns?cursor=bad", "",
+		"", http.StatusBadRequest, authHeaders(viewerPAT.Token))
 }
 
 func TestPublicQueuedInputReorderControlsAdmittedEventOrder(t *testing.T) {
@@ -992,133 +607,54 @@ func TestPublicQueuedInputReorderControlsAdmittedEventOrder(t *testing.T) {
 	server := mustNewServer(t, store)
 	handler := newIntegrationHTTPHandler(server.Handler(), pool, store)
 	project := bootstrapPublicHTTPProject(t, handler, "queued-order")
-	launch := launchPublicHTTPAgent(
-		t,
-		handler,
-		project,
-		"queued-order",
-		project.AdminToken,
-		http.StatusCreated,
-	)
+	launch := launchPublicHTTPAgent(t, handler, project, "queued-order", project.AdminToken, http.StatusCreated)
 	agentPublicID := testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, launch["agent"])["id"])
 
-	first := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
+	first := requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/agents/"+agentPublicID+"/inputs",
+		`{"content_blocks":[{"type":"text","text":"first queued"}]}`, "idem-queued-order-first", http.StatusCreated,
+		authHeaders(project.AdminToken))
+	second := requestJSONWithHeaders(t, handler, http.MethodPost,
 		project.ProjectPath+"/agents/"+agentPublicID+"/inputs",
-		`{"content_blocks":[{"type":"text","text":"first queued"}]}`,
-		"idem-queued-order-first",
-		http.StatusCreated,
-		authHeaders(project.AdminToken),
-	)
-	second := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agents/"+agentPublicID+"/inputs",
-		`{"content_blocks":[{"type":"text","text":"second queued"}]}`,
-		"idem-queued-order-second",
-		http.StatusCreated,
-		authHeaders(project.AdminToken),
-	)
+		`{"content_blocks":[{"type":"text","text":"second queued"}]}`, "idem-queued-order-second", http.StatusCreated,
+		authHeaders(project.AdminToken))
 	firstID := testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, first["agent_input"])["id"])
 	secondID := testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, second["agent_input"])["id"])
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agents/"+agentPublicID+"/inputs/"+secondID+"/move",
-		`{"position":"front"}`,
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPost,
+		project.ProjectPath+"/agents/"+agentPublicID+"/inputs/"+secondID+"/move", `{"position":"front"}`, "",
+		http.StatusOK, authHeaders(project.AdminToken))
 
-	claim, found, err := store.Execution().ClaimNextAgentWork(
-		ctx,
-		httpTestClaimInput(),
-	)
-	if err != nil {
-		t.Fatalf("claim reordered input: %v", err)
-	}
+	claim, found, err := store.Execution().ClaimNextAgentWork(ctx, httpTestClaimInput())
+	require.NoError(t, err, "claim reordered input")
 	admitted := claim.Model.AdmittedInputTurn
 	secondUUID, err := publicid.Decode(publicid.KindAgentInput, secondID)
-	if err != nil {
-		t.Fatalf("decode second input id: %v", err)
-	}
-	if !found || admitted.Inputs[0].ID != secondUUID {
-		t.Fatalf(
-			"admitted input id=%s found=%v, want reordered front input %s (first was %s)",
-			admitted.Inputs[0].ID,
-			found,
-			secondUUID,
-			firstID,
-		)
-	}
+	require.NoError(t, err, "decode second input id")
+	require.True(t, found, "admitted input id (first was %s)", firstID)
+	require.Equal(t, secondUUID, admitted.Inputs[0].ID, "admitted input id (first was %s)", firstID)
 
-	events := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		project.ProjectPath+"/agents/"+agentPublicID+"/events",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	events := requestJSONWithHeaders(t, handler, http.MethodGet, project.ProjectPath+"/agents/"+agentPublicID+"/events",
+		"", "", http.StatusOK, authHeaders(project.AdminToken))
 	eventData := testutil.RequireType[[]any](t, events["data"])
 	if len(eventData) != 2 ||
 		testutil.RequireType[map[string]any](t, eventData[0])["input_kind"] != "config_change" ||
 		!publicEventTextEquals(testutil.RequireType[map[string]any](t, eventData[1]), "second queued") {
-		t.Fatalf(
-			"static events should expose reordered input first, got %+v",
-			eventData,
-		)
+		t.Fatalf("static events should expose reordered input first, got %+v", eventData)
 	}
-	adminActorPublicID := httpOmnaraActorPublicID(
-		t,
-		ctx,
-		store,
-		project.OrgUUID,
-		project.ProjectUUID,
-		project.AdminUserUUID,
-	)
+	adminActorPublicID := httpOmnaraActorPublicID(t, ctx, store, project.OrgUUID, project.ProjectUUID,
+		project.AdminUserUUID)
 	if testutil.RequireType[map[string]any](t, eventData[1])["actor_id"] != adminActorPublicID {
-		t.Fatalf(
-			"admitted input event should be attributed to the authenticated user's actor, got %+v",
-			eventData[1],
-		)
+		t.Fatalf("admitted input event should be attributed to the authenticated user's actor, got %+v", eventData[1])
 	}
 	if testutil.RequireType[map[string]any](t, eventData[1])["agent_input_id"] != secondID {
-		t.Fatalf(
-			"admitted input event should correlate back to input %s, got %+v",
-			secondID,
-			eventData[1],
-		)
+		t.Fatalf("admitted input event should correlate back to input %s, got %+v", secondID, eventData[1])
 	}
 	if testutil.RequireType[map[string]any](t, eventData[1])["input_idempotency_key"] != "idem-queued-order-second" {
-		t.Fatalf(
-			"admitted input event should echo the sender's idempotency key, got %+v",
-			eventData[1],
-		)
+		t.Fatalf("admitted input event should echo the sender's idempotency key, got %+v", eventData[1])
 	}
 	if _, hasKey := testutil.RequireType[map[string]any](t, eventData[0])["input_idempotency_key"]; hasKey {
-		t.Fatalf(
-			"config change event must not echo an idempotency key, got %+v",
-			eventData[0],
-		)
+		t.Fatalf("config change event must not echo an idempotency key, got %+v", eventData[0])
 	}
-	turns := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		project.ProjectPath+"/agents/"+agentPublicID+"/turns",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	turns := requestJSONWithHeaders(t, handler, http.MethodGet, project.ProjectPath+"/agents/"+agentPublicID+"/turns",
+		"", "", http.StatusOK, authHeaders(project.AdminToken))
 	turnData := testutil.RequireType[[]any](t, turns["data"])
 	if len(turnData) != 2 ||
 		!publicEventTextEquals(
@@ -1136,25 +672,13 @@ func TestPublicQueuedInputReorderControlsAdmittedEventOrder(t *testing.T) {
 	if turns["next_before_turn_sequence"] != nil {
 		t.Fatalf("full turn page should not advertise older turns, got %+v", turns)
 	}
-	firstTurnPage := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		project.ProjectPath+"/agents/"+agentPublicID+"/turns?limit=1",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	firstTurnPage := requestJSONWithHeaders(t, handler, http.MethodGet,
+		project.ProjectPath+"/agents/"+agentPublicID+"/turns?limit=1", "", "", http.StatusOK,
+		authHeaders(project.AdminToken))
 	firstTurnData := testutil.RequireType[[]any](t, firstTurnPage["data"])
 	if len(firstTurnData) != 1 ||
-		jsonInt64(
-			t,
-			firstTurnPage["next_before_turn_sequence"],
-		) != jsonInt64(
-			t,
-			testutil.RequireType[map[string]any](t, firstTurnData[0])["turn_sequence"],
-		) {
+		jsonInt64(t, firstTurnPage["next_before_turn_sequence"]) != jsonInt64(t,
+			testutil.RequireType[map[string]any](t, firstTurnData[0])["turn_sequence"]) {
 		t.Fatalf("single turn page should expose older continuation, got %+v", firstTurnPage)
 	}
 	secondTurnPage := requestJSONWithHeaders(
@@ -1176,31 +700,20 @@ func TestPublicQueuedInputReorderControlsAdmittedEventOrder(t *testing.T) {
 
 	httpServer := httptest.NewServer(handler)
 	defer httpServer.Close()
-	req, err := http.NewRequestWithContext(
-		ctx,
-		http.MethodGet,
-		httpServer.URL+project.ProjectPath+"/agents/"+agentPublicID+"/events/stream",
-		nil,
-	)
-	if err != nil {
-		t.Fatalf("build sse request: %v", err)
-	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		httpServer.URL+project.ProjectPath+"/agents/"+agentPublicID+"/events/stream", nil)
+	require.NoError(t, err, "build sse request")
 	for key, value := range authHeaders(project.AdminToken) {
 		req.Header.Set(key, value)
 	}
 	req.Header.Set("Last-Event-ID", "0")
 	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("sse request: %v", err)
-	}
+	require.NoError(t, err, "sse request")
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("sse status=%d", resp.StatusCode)
-	}
+	require.Equal(t, http.StatusOK, resp.StatusCode, "sse status")
 	scanner := bufio.NewScanner(resp.Body)
-	if !scanner.Scan() || scanner.Text() != ": ok" {
-		t.Fatalf("sse stream should flush initial comment before events")
-	}
+	require.True(t, scanner.Scan(), "sse stream should flush initial comment before events")
+	require.Equal(t, ": ok", scanner.Text(), "sse stream should flush initial comment before events")
 	sawID := false
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -1213,9 +726,7 @@ func TestPublicQueuedInputReorderControlsAdmittedEventOrder(t *testing.T) {
 			return
 		}
 	}
-	if err := scanner.Err(); err != nil {
-		t.Fatalf("read sse: %v", err)
-	}
+	require.NoError(t, scanner.Err(), "read sse")
 	t.Fatalf("sse catch-up did not expose reordered input as first event")
 }
 
@@ -1233,19 +744,11 @@ func TestPublicTurnsEventsAndSSEUseCanonicalEvents(t *testing.T) {
 	server := mustNewServer(t, store)
 	handler := newIntegrationHTTPHandler(server.Handler(), pool, store)
 	project := bootstrapPublicHTTPProject(t, handler, "events-content-blocks")
-	launch := launchPublicHTTPAgent(
-		t,
-		handler,
-		project,
-		"events-content-blocks",
-		project.AdminToken,
-		http.StatusCreated,
-	)
+	launch := launchPublicHTTPAgent(t, handler, project, "events-content-blocks", project.AdminToken,
+		http.StatusCreated)
 	agentPublicID := testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, launch["agent"])["id"])
 	agentID, err := publicid.Decode(publicid.KindAgent, agentPublicID)
-	if err != nil {
-		t.Fatalf("decode agent id: %v", err)
-	}
+	require.NoError(t, err, "decode agent id")
 
 	created := requestJSONWithHeaders(
 		t,
@@ -1259,71 +762,36 @@ func TestPublicTurnsEventsAndSSEUseCanonicalEvents(t *testing.T) {
 	)
 	inputPublicID := testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, created["agent_input"])["id"])
 	inputID, err := publicid.Decode(publicid.KindAgentInput, inputPublicID)
-	if err != nil {
-		t.Fatalf("decode agent input id: %v", err)
-	}
+	require.NoError(t, err, "decode agent input id")
 
-	claim, found, err := store.Execution().ClaimNextAgentWork(
-		ctx,
-		httpTestClaimInput(),
-	)
-	if err != nil {
-		t.Fatalf("claim public input: %v", err)
-	}
+	claim, found, err := store.Execution().ClaimNextAgentWork(ctx, httpTestClaimInput())
+	require.NoError(t, err, "claim public input")
 	admitted := claim.Model.AdmittedInputTurn
 	runtime := claim.RuntimeLock
-	if !found || admitted.Inputs[0].ID != inputID {
-		t.Fatalf("admitted input found=%v id=%s want %s", found, admitted.Inputs[0].ID, inputID)
-	}
-	snapshot, err := store.Execution().CaptureAgentConfigForEventWatermark(
-		ctx,
-		project.ProjectUUID,
-		agentID,
-		admitted.Events[0].Sequence,
-	)
-	if err != nil {
-		t.Fatalf("capture config snapshot: %v", err)
-	}
-	modelCall := claimNormalModelCallForHTTPTest(
-		t,
-		ctx,
-		store,
-		project.ProjectUUID,
-		agentID,
-		runtime,
-		[]uuid.UUID{admitted.Inputs[0].ID},
-		snapshot.AgentConfig.ID,
-		admitted.Events[0].Sequence,
-	)
+	require.True(t, found, "admitted input found")
+	require.Equal(t, inputID, admitted.Inputs[0].ID, "admitted input found")
+	snapshot, err := store.Execution().CaptureAgentConfigForEventWatermark(ctx, project.ProjectUUID, agentID,
+		admitted.Events[0].Sequence)
+	require.NoError(t, err, "capture config snapshot")
+	modelCall := claimNormalModelCallForHTTPTest(t, ctx, store, project.ProjectUUID, agentID, runtime,
+		[]uuid.UUID{admitted.Inputs[0].ID}, snapshot.AgentConfig.ID, admitted.Events[0].Sequence)
 	contextRow := modelCall.Context
-	toolCall := model.ToolCall{
-		ID:    "call_events_projection",
-		Name:  "read_process",
-		Input: json.RawMessage(`{}`),
-	}
-	providerIdentity := loadModelCallProviderIdentityForHTTPTest(
-		t, ctx, store, project.ProjectUUID, modelCall.Context,
-	)
+	toolCall := model.ToolCall{ID: "call_events_projection", Name: "read_process", Input: json.RawMessage(`{}`)}
+	providerIdentity := loadModelCallProviderIdentityForHTTPTest(t, ctx, store, project.ProjectUUID, modelCall.Context)
 	providerResponse, err := model.NewResponseEnvelopeForStorage(
 		providerIdentity.Slug,
 		providerIdentity.APIFormat,
 		providerIdentity.APIVariant,
 		model.Response{
 			ID: "resp_events_projection",
-			Content: append(
-				[]model.ResponsePart{{Type: "text", Text: "visible assistant output"}},
-				modeltest.ResponsePartsForToolCalls([]model.ToolCall{toolCall})...,
-			),
+			Content: append([]model.ResponsePart{{Type: "text", Text: "visible assistant output"}},
+				modeltest.ResponsePartsForToolCalls([]model.ToolCall{toolCall})...),
 			StopReason: model.StopReasonToolUse,
 		},
 	)
-	if err != nil {
-		t.Fatalf("build provider response: %v", err)
-	}
+	require.NoError(t, err, "build provider response")
 	responseToolCalls := model.ToolCallsFromEnvelope(providerResponse)
-	if len(responseToolCalls) != 1 {
-		t.Fatalf("provider tool calls = %d, want 1", len(responseToolCalls))
-	}
+	require.Equal(t, 1, len(responseToolCalls), "provider tool calls")
 	responseToolCall := responseToolCalls[0]
 	_, toolCalls, err := store.Execution().RecordToolCallSourceAndCompleteContext(
 		ctx,
@@ -1334,27 +802,19 @@ func TestPublicTurnsEventsAndSSEUseCanonicalEvents(t *testing.T) {
 			ModelCallContextID: contextRow.ID,
 			ProviderResponse:   providerResponse,
 			ToolCallBindings: []executionstore.ToolCallBindingInput{
-				{
-					ProviderCallID: responseToolCall.ID,
-					Type:           toolcatalog.ToolTypeBuiltIn,
-				},
+				{ProviderCallID: responseToolCall.ID, Type: toolcatalog.ToolTypeBuiltIn},
 			},
 		},
 	)
-	if err != nil {
-		t.Fatalf("record model tool source: %v", err)
-	}
-	if len(toolCalls) != 1 {
-		t.Fatalf("tool calls = %d, want 1", len(toolCalls))
-	}
-	if _, err := store.Execution().MarkToolCallReady(ctx, executionstore.MarkToolCallReadyInput{
+	require.NoError(t, err, "record model tool source")
+	require.Equal(t, 1, len(toolCalls), "tool calls")
+	_, err = store.Execution().MarkToolCallReady(ctx, executionstore.MarkToolCallReadyInput{
 		ProjectID:     project.ProjectUUID,
 		AgentID:       agentID,
 		ID:            toolCalls[0].ID,
 		RuntimeLockID: runtime.ID,
-	}); err != nil {
-		t.Fatalf("authorize tool call: %v", err)
-	}
+	})
+	require.NoError(t, err, "authorize tool call")
 	completedToolCall, err := store.Execution().CompleteToolCall(ctx, executionstore.CompleteToolCallInput{
 		ProjectID:          project.ProjectUUID,
 		AgentID:            agentID,
@@ -1363,42 +823,22 @@ func TestPublicTurnsEventsAndSSEUseCanonicalEvents(t *testing.T) {
 		Outcome:            executionstore.ToolResultOutcomeSucceeded,
 		ResultContentParts: json.RawMessage(`[{"type":"text","text":"visible tool result","metadata":{"tool_result":"true"}}]`),
 	})
-	if err != nil {
-		t.Fatalf("complete tool call: %v", err)
-	}
+	require.NoError(t, err, "complete tool call")
 
-	events := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		project.ProjectPath+"/agents/"+agentPublicID+"/events",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	events := requestJSONWithHeaders(t, handler, http.MethodGet, project.ProjectPath+"/agents/"+agentPublicID+"/events",
+		"", "", http.StatusOK, authHeaders(project.AdminToken))
 	eventData := testutil.RequireType[[]any](t, events["data"])
 	if len(eventData) != 4 ||
 		testutil.RequireType[map[string]any](t, eventData[0])["input_kind"] != "config_change" {
-		t.Fatalf(
-			"expected user input, model output, and tool result events, got %+v",
-			eventData,
-		)
+		t.Fatalf("expected user input, model output, and tool result events, got %+v", eventData)
 	}
 	if events["has_more"] != false ||
 		jsonInt64(t, events["next_after_sequence"]) != eventSequence(eventData[3]) {
 		t.Fatalf("full event page should expose terminal sequence metadata, got %+v", events)
 	}
-	firstEventPage := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		project.ProjectPath+"/agents/"+agentPublicID+"/events?limit=2",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	firstEventPage := requestJSONWithHeaders(t, handler, http.MethodGet,
+		project.ProjectPath+"/agents/"+agentPublicID+"/events?limit=2", "", "", http.StatusOK,
+		authHeaders(project.AdminToken))
 	firstEventData := testutil.RequireType[[]any](t, firstEventPage["data"])
 	if len(firstEventData) != 2 || firstEventPage["has_more"] != true ||
 		jsonInt64(t, firstEventPage["next_after_sequence"]) != eventSequence(firstEventData[1]) {
@@ -1421,16 +861,9 @@ func TestPublicTurnsEventsAndSSEUseCanonicalEvents(t *testing.T) {
 		jsonInt64(t, secondEventPage["next_after_sequence"]) != eventSequence(secondEventData[1]) {
 		t.Fatalf("second event page should drain forward continuation, got %+v", secondEventPage)
 	}
-	latestEventPage := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		project.ProjectPath+"/agents/"+agentPublicID+"/events?limit=2&before_sequence=0",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	latestEventPage := requestJSONWithHeaders(t, handler, http.MethodGet,
+		project.ProjectPath+"/agents/"+agentPublicID+"/events?limit=2&before_sequence=0", "", "", http.StatusOK,
+		authHeaders(project.AdminToken))
 	latestEventData := testutil.RequireType[[]any](t, latestEventPage["data"])
 	if len(latestEventData) != 2 || latestEventPage["has_more"] != true ||
 		eventSequence(latestEventData[0]) != eventSequence(eventData[2]) ||
@@ -1462,63 +895,35 @@ func TestPublicTurnsEventsAndSSEUseCanonicalEvents(t *testing.T) {
 		!publicEventTextEquals(testutil.RequireType[map[string]any](t, eventData[3]), "visible tool result") {
 		t.Fatalf("events should expose canonical content blocks: %+v", eventData)
 	}
-	inputMetadata := testutil.RequireType[map[string]any](
+	inputMetadata := testutil.RequireType[map[string]any](t, testutil.RequireType[map[string]any](
 		t,
-		testutil.RequireType[map[string]any](
-			t,
-			testutil.RequireType[[]any](t, testutil.RequireType[map[string]any](t, eventData[1])["content_blocks"])[0],
-		)["metadata"],
-	)
+		testutil.RequireType[[]any](t, testutil.RequireType[map[string]any](t, eventData[1])["content_blocks"])[0],
+	)["metadata"])
 	if inputMetadata["omnara_hidden"] != "true" || inputMetadata["source"] != "test" {
 		t.Fatalf("input content block metadata = %+v", inputMetadata)
 	}
-	toolResultMetadata := testutil.RequireType[map[string]any](
+	toolResultMetadata := testutil.RequireType[map[string]any](t, testutil.RequireType[map[string]any](
 		t,
-		testutil.RequireType[map[string]any](
-			t,
-			testutil.RequireType[[]any](t, testutil.RequireType[map[string]any](t, eventData[3])["content_blocks"])[0],
-		)["metadata"],
-	)
+		testutil.RequireType[[]any](t, testutil.RequireType[map[string]any](t, eventData[3])["content_blocks"])[0],
+	)["metadata"])
 	if toolResultMetadata["tool_result"] != "true" {
 		t.Fatalf("tool result content block metadata = %+v", toolResultMetadata)
 	}
-	contextEvents, err := store.Execution().ListContextEvents(
-		ctx,
-		project.ProjectUUID,
-		agentID,
-		0,
-		eventSequence(eventData[3]),
-		100,
-	)
-	if err != nil {
-		t.Fatalf("list model context events: %v", err)
-	}
+	contextEvents, err := store.Execution().ListContextEvents(ctx, project.ProjectUUID, agentID, 0,
+		eventSequence(eventData[3]), 100)
+	require.NoError(t, err, "list model context events")
 	sawInput := false
 	for _, contextEvent := range contextEvents {
 		contentParts := string(contextEvent.ContentParts)
-		if strings.Contains(contentParts, `"metadata"`) {
-			t.Fatalf("model context exposed content block metadata: %s", contentParts)
-		}
+		require.NotContains(t, contentParts, `"metadata"`, "model context exposed content block metadata: %s",
+			contentParts)
 		sawInput = sawInput || strings.Contains(contentParts, "visible user input")
 	}
-	if !sawInput {
-		t.Fatal("model context omitted input content")
-	}
-	toolCallPublicID, err := publicID(
-		publicid.KindToolCall,
-		completedToolCall.ID,
-	)
-	if err != nil {
-		t.Fatalf("encode tool call id: %v", err)
-	}
-	if !publicEventContainsToolCall(
-		testutil.RequireType[map[string]any](t, eventData[2]),
-		toolCallPublicID,
-	) {
-		t.Fatalf(
-			"model output should expose public tool_call block id: %+v",
-			eventData[2],
-		)
+	require.True(t, sawInput, "model context omitted input content")
+	toolCallPublicID, err := publicID(publicid.KindToolCall, completedToolCall.ID)
+	require.NoError(t, err, "encode tool call id")
+	if !publicEventContainsToolCall(testutil.RequireType[map[string]any](t, eventData[2]), toolCallPublicID) {
+		t.Fatalf("model output should expose public tool_call block id: %+v", eventData[2])
 	}
 	if testutil.RequireType[map[string]any](t, eventData[2])["stop_reason"] != "tool_use" {
 		t.Fatalf("model output should expose its stop reason, got %+v", eventData[2])
@@ -1527,28 +932,14 @@ func TestPublicTurnsEventsAndSSEUseCanonicalEvents(t *testing.T) {
 	if toolResultEvent["event_kind"] != "tool_result" ||
 		toolResultEvent["tool_call_id"] != toolCallPublicID ||
 		toolResultEvent["outcome"] != "succeeded" {
-		t.Fatalf(
-			"tool result event should be publicly attributed to the tool call, got %+v",
-			toolResultEvent,
-		)
+		t.Fatalf("tool result event should be publicly attributed to the tool call, got %+v", toolResultEvent)
 	}
-	if _, hasActor := toolResultEvent["actor_id"]; hasActor {
-		t.Fatalf("tool result event must not carry an actor_id, got %+v", toolResultEvent)
-	}
-	turns := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		project.ProjectPath+"/agents/"+agentPublicID+"/turns",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	_, hasActor := toolResultEvent["actor_id"]
+	require.False(t, hasActor, "tool result event must not carry an actor_id, got %+v", toolResultEvent)
+	turns := requestJSONWithHeaders(t, handler, http.MethodGet, project.ProjectPath+"/agents/"+agentPublicID+"/turns",
+		"", "", http.StatusOK, authHeaders(project.AdminToken))
 	turnData := testutil.RequireType[[]any](t, turns["data"])
-	if len(turnData) != 2 {
-		t.Fatalf("expected config and content turns, got %+v", turnData)
-	}
+	require.Len(t, turnData, 2, "expected config and content turns")
 	if turns["next_before_turn_sequence"] != nil {
 		t.Fatalf("full turn page should not advertise older turns, got %+v", turns)
 	}
@@ -1557,62 +948,25 @@ func TestPublicTurnsEventsAndSSEUseCanonicalEvents(t *testing.T) {
 		t.Fatalf("turn should include opening events: %+v", turnData[0])
 	}
 	missingTurnID := testPublicID(t, publicid.KindAgentTurn, httpTestID("missing-turn-events"))
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		project.ProjectPath+"/agents/"+agentPublicID+"/turns/"+missingTurnID+"/events",
-		"",
-		"",
-		http.StatusNotFound,
-		authHeaders(project.AdminToken),
-	)
-	otherLaunch := launchPublicHTTPAgent(
-		t,
-		handler,
-		project,
-		"events-content-blocks-other",
-		project.AdminToken,
-		http.StatusCreated,
-	)
-	otherAgentPublicID := testutil.RequireType[string](
-		t, testutil.RequireType[map[string]any](t, otherLaunch["agent"])["id"],
-	)
-	otherTurns := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		project.ProjectPath+"/agents/"+otherAgentPublicID+"/turns",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodGet,
+		project.ProjectPath+"/agents/"+agentPublicID+"/turns/"+missingTurnID+"/events", "", "", http.StatusNotFound,
+		authHeaders(project.AdminToken))
+	otherLaunch := launchPublicHTTPAgent(t, handler, project, "events-content-blocks-other", project.AdminToken,
+		http.StatusCreated)
+	otherAgentPublicID := testutil.RequireType[string](t,
+		testutil.RequireType[map[string]any](t, otherLaunch["agent"])["id"])
+	otherTurns := requestJSONWithHeaders(t, handler, http.MethodGet,
+		project.ProjectPath+"/agents/"+otherAgentPublicID+"/turns", "", "", http.StatusOK,
+		authHeaders(project.AdminToken))
 	otherTurnData := testutil.RequireType[[]any](t, otherTurns["data"])
-	if len(otherTurnData) == 0 {
-		t.Fatalf("other agent should have a config-change turn, got %+v", otherTurns)
-	}
+	require.NotEqual(t, 0, len(otherTurnData), "other agent should have a config-change turn, got %+v", otherTurns)
 	foreignTurnID := testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, otherTurnData[0])["id"])
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		project.ProjectPath+"/agents/"+agentPublicID+"/turns/"+foreignTurnID+"/events",
-		"",
-		"",
-		http.StatusNotFound,
-		authHeaders(project.AdminToken),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		project.ProjectPath+"/agents/"+agentPublicID+"/turns/"+turnID+"/events?cursor=bad",
-		"",
-		"",
-		http.StatusBadRequest,
-		authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodGet,
+		project.ProjectPath+"/agents/"+agentPublicID+"/turns/"+foreignTurnID+"/events", "", "", http.StatusNotFound,
+		authHeaders(project.AdminToken))
+	requestJSONWithHeaders(t, handler, http.MethodGet,
+		project.ProjectPath+"/agents/"+agentPublicID+"/turns/"+turnID+"/events?cursor=bad", "", "",
+		http.StatusBadRequest, authHeaders(project.AdminToken))
 	turnEventsPath := project.ProjectPath + "/agents/" + agentPublicID + "/turns/" + turnID + "/events"
 	gotTurnEventSequences := pageThroughTurnEventSequences(t, handler, turnEventsPath, project.AdminToken, 1)
 	wantTurnEventSequences := []int64{
@@ -1626,9 +980,7 @@ func TestPublicTurnsEventsAndSSEUseCanonicalEvents(t *testing.T) {
 	trace := requestJSONWithHeaders(t, handler, http.MethodGet, tracePath+"?variant=langfuse", "", "",
 		http.StatusOK, authHeaders(project.AdminToken))
 	resourceSpans := testutil.RequireType[[]any](t, trace["resourceSpans"])
-	if len(resourceSpans) != 1 {
-		t.Fatalf("expected one resource in the trace, got %+v", trace)
-	}
+	require.Len(t, resourceSpans, 1, "expected one resource in the trace, got %+v", trace)
 	scopeSpans := testutil.RequireType[[]any](t, testutil.RequireType[map[string]any](t, resourceSpans[0])["scopeSpans"])
 	traceSpans := testutil.RequireType[[]any](t, testutil.RequireType[map[string]any](t, scopeSpans[0])["spans"])
 	rootSpan := testutil.RequireType[map[string]any](t, traceSpans[0])
@@ -1637,22 +989,16 @@ func TestPublicTurnsEventsAndSSEUseCanonicalEvents(t *testing.T) {
 		t.Fatalf("unexpected root span: %+v", rootSpan)
 	}
 	rootAttributes, err := json.Marshal(rootSpan["attributes"])
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, key := range []string{"gen_ai.conversation.id", "omnara.turn.id", "langfuse.observation.type"} {
-		if !strings.Contains(string(rootAttributes), `"`+key+`"`) {
-			t.Fatalf("root span is missing %s: %s", key, rootAttributes)
-		}
+		require.Contains(t, string(rootAttributes), `"`+key+`"`, "root span is missing %s: %s", key,
+			rootAttributes)
 	}
 	plainTrace, err := json.Marshal(requestJSONWithHeaders(t, handler, http.MethodGet, tracePath, "", "",
 		http.StatusOK, authHeaders(project.AdminToken)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(plainTrace), "langfuse.") {
-		t.Fatalf("default variant must not add vendor attributes: %s", plainTrace)
-	}
+	require.NoError(t, err)
+	require.NotContains(t, string(plainTrace), "langfuse.",
+		"default variant must not add vendor attributes: %s", plainTrace)
 	requestJSONWithHeaders(t, handler, http.MethodGet, tracePath+"?variant=datadog", "", "",
 		http.StatusBadRequest, authHeaders(project.AdminToken))
 	requestJSONWithHeaders(t, handler, http.MethodGet,
@@ -1661,27 +1007,17 @@ func TestPublicTurnsEventsAndSSEUseCanonicalEvents(t *testing.T) {
 
 	httpServer := httptest.NewServer(handler)
 	defer httpServer.Close()
-	req, err := http.NewRequestWithContext(
-		ctx,
-		http.MethodGet,
-		httpServer.URL+project.ProjectPath+"/agents/"+agentPublicID+"/events/stream",
-		nil,
-	)
-	if err != nil {
-		t.Fatalf("build sse request: %v", err)
-	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		httpServer.URL+project.ProjectPath+"/agents/"+agentPublicID+"/events/stream", nil)
+	require.NoError(t, err, "build sse request")
 	for key, value := range authHeaders(project.AdminToken) {
 		req.Header.Set(key, value)
 	}
 	req.Header.Set("Last-Event-ID", "1")
 	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("sse request: %v", err)
-	}
+	require.NoError(t, err, "sse request")
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("sse status=%d", resp.StatusCode)
-	}
+	require.Equal(t, http.StatusOK, resp.StatusCode, "sse status")
 	scanner := bufio.NewScanner(resp.Body)
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -1689,9 +1025,7 @@ func TestPublicTurnsEventsAndSSEUseCanonicalEvents(t *testing.T) {
 			return
 		}
 	}
-	if err := scanner.Err(); err != nil {
-		t.Fatalf("read sse: %v", err)
-	}
+	require.NoError(t, scanner.Err(), "read sse")
 	t.Fatalf("sse catch-up did not include event sequence 2")
 }
 
@@ -1703,68 +1037,33 @@ func TestPublicMaxTokensModelOutputReplaysAcrossEventAPIs(t *testing.T) {
 	store := newIntegrationStore(pool)
 	handler := newIntegrationHTTPHandler(mustNewServer(t, store).Handler(), pool, store)
 	project := bootstrapPublicHTTPProject(t, handler, "max-tokens-event-replay")
-	launch := launchPublicHTTPAgent(
-		t,
-		handler,
-		project,
-		"max-tokens-event-replay",
-		project.AdminToken,
-		http.StatusCreated,
-	)
+	launch := launchPublicHTTPAgent(t, handler, project, "max-tokens-event-replay", project.AdminToken,
+		http.StatusCreated)
 	agentPublicID := testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, launch["agent"])["id"])
 	agentID, err := publicid.Decode(publicid.KindAgent, agentPublicID)
-	if err != nil {
-		t.Fatalf("decode agent id: %v", err)
-	}
+	require.NoError(t, err, "decode agent id")
 
-	created := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
+	created := requestJSONWithHeaders(t, handler, http.MethodPost,
 		project.ProjectPath+"/agents/"+agentPublicID+"/inputs",
-		`{"content_blocks":[{"type":"text","text":"write until the output limit"}]}`,
-		"idem-max-tokens-input",
-		http.StatusCreated,
-		authHeaders(project.AdminToken),
-	)
+		`{"content_blocks":[{"type":"text","text":"write until the output limit"}]}`, "idem-max-tokens-input",
+		http.StatusCreated, authHeaders(project.AdminToken))
 	inputPublicID := testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, created["agent_input"])["id"])
 	inputID, err := publicid.Decode(publicid.KindAgentInput, inputPublicID)
-	if err != nil {
-		t.Fatalf("decode input id: %v", err)
-	}
+	require.NoError(t, err, "decode input id")
 
 	work, found, err := store.Execution().ClaimNextAgentWork(ctx, httpTestClaimInput())
-	if err != nil {
-		t.Fatalf("claim input: %v", err)
-	}
+	require.NoError(t, err, "claim input")
 	if !found || len(work.Model.AdmittedInputTurn.Inputs) != 1 ||
 		work.Model.AdmittedInputTurn.Inputs[0].ID != inputID {
 		t.Fatalf("claim did not admit max_tokens test input: found=%v claim=%+v", found, work)
 	}
 	admitted := work.Model.AdmittedInputTurn
-	snapshot, err := store.Execution().CaptureAgentConfigForEventWatermark(
-		ctx,
-		project.ProjectUUID,
-		agentID,
-		admitted.Events[0].Sequence,
-	)
-	if err != nil {
-		t.Fatalf("capture config snapshot: %v", err)
-	}
-	modelCall := claimNormalModelCallForHTTPTest(
-		t,
-		ctx,
-		store,
-		project.ProjectUUID,
-		agentID,
-		work.RuntimeLock,
-		[]uuid.UUID{inputID},
-		snapshot.AgentConfig.ID,
-		admitted.Events[0].Sequence,
-	)
-	providerIdentity := loadModelCallProviderIdentityForHTTPTest(
-		t, ctx, store, project.ProjectUUID, modelCall.Context,
-	)
+	snapshot, err := store.Execution().CaptureAgentConfigForEventWatermark(ctx, project.ProjectUUID, agentID,
+		admitted.Events[0].Sequence)
+	require.NoError(t, err, "capture config snapshot")
+	modelCall := claimNormalModelCallForHTTPTest(t, ctx, store, project.ProjectUUID, agentID, work.RuntimeLock,
+		[]uuid.UUID{inputID}, snapshot.AgentConfig.ID, admitted.Events[0].Sequence)
+	providerIdentity := loadModelCallProviderIdentityForHTTPTest(t, ctx, store, project.ProjectUUID, modelCall.Context)
 	providerResponse, err := model.NewResponseEnvelopeForStorage(
 		providerIdentity.Slug,
 		providerIdentity.APIFormat,
@@ -1775,9 +1074,7 @@ func TestPublicMaxTokensModelOutputReplaysAcrossEventAPIs(t *testing.T) {
 			StopReason: model.StopReasonMaxTokens,
 		},
 	)
-	if err != nil {
-		t.Fatalf("build max_tokens provider response: %v", err)
-	}
+	require.NoError(t, err, "build max_tokens provider response")
 	outputEvent, err := store.Execution().RecordModelOutputAndCompleteContext(
 		ctx,
 		executionstore.RecordModelOutputAndCompleteContextInput{
@@ -1788,74 +1085,37 @@ func TestPublicMaxTokensModelOutputReplaysAcrossEventAPIs(t *testing.T) {
 			ProviderResponse:   providerResponse,
 		},
 	)
-	if err != nil {
-		t.Fatalf("record max_tokens model output: %v", err)
-	}
+	require.NoError(t, err, "record max_tokens model output")
 
-	events := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		project.ProjectPath+"/agents/"+agentPublicID+"/events",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	events := requestJSONWithHeaders(t, handler, http.MethodGet, project.ProjectPath+"/agents/"+agentPublicID+"/events",
+		"", "", http.StatusOK, authHeaders(project.AdminToken))
 	assertPublicMaxTokensEvent(t, testutil.RequireType[[]any](t, events["data"]))
 
-	turns := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		project.ProjectPath+"/agents/"+agentPublicID+"/turns",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	turns := requestJSONWithHeaders(t, handler, http.MethodGet, project.ProjectPath+"/agents/"+agentPublicID+"/turns",
+		"", "", http.StatusOK, authHeaders(project.AdminToken))
 	turnData := testutil.RequireType[[]any](t, turns["data"])
-	if len(turnData) < 1 {
-		t.Fatalf("max_tokens output turn missing: %+v", turns)
-	}
+	require.GreaterOrEqual(t, len(turnData), 1, "max_tokens output turn missing: %+v", turns)
 	turnID := testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, turnData[0])["id"])
-	turnEvents := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		project.ProjectPath+"/agents/"+agentPublicID+"/turns/"+turnID+"/events",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	turnEvents := requestJSONWithHeaders(t, handler, http.MethodGet,
+		project.ProjectPath+"/agents/"+agentPublicID+"/turns/"+turnID+"/events", "", "", http.StatusOK,
+		authHeaders(project.AdminToken))
 	assertPublicMaxTokensEvent(t, testutil.RequireType[[]any](t, turnEvents["data"]))
 
 	streamCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	httpServer := httptest.NewServer(handler)
 	defer httpServer.Close()
-	req, err := http.NewRequestWithContext(
-		streamCtx,
-		http.MethodGet,
-		httpServer.URL+project.ProjectPath+"/agents/"+agentPublicID+"/events/stream",
-		nil,
-	)
-	if err != nil {
-		t.Fatalf("build sse request: %v", err)
-	}
+	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet,
+		httpServer.URL+project.ProjectPath+"/agents/"+agentPublicID+"/events/stream", nil)
+	require.NoError(t, err, "build sse request")
 	for key, value := range authHeaders(project.AdminToken) {
 		req.Header.Set(key, value)
 	}
 	req.Header.Set("Last-Event-ID", strconv.FormatInt(outputEvent.Sequence-1, 10))
 	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("sse request: %v", err)
-	}
+	require.NoError(t, err, "sse request")
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("sse status=%d", resp.StatusCode)
-	}
+	require.Equal(t, http.StatusOK, resp.StatusCode, "sse status")
 	scanner := bufio.NewScanner(resp.Body)
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -1879,13 +1139,9 @@ func TestPublicEventStreamDeliversLiveWakeupAndToolCallUpdateViaRedis(t *testing
 
 	redisClient := integrationredis.OpenClient(t)
 	bus, err := notifications.NewRedisBus(redisClient, nil)
-	if err != nil {
-		t.Fatalf("create redis bus: %v", err)
-	}
+	require.NoError(t, err, "create redis bus")
 	presence, err := notifications.NewRedisPresenceStore(redisClient)
-	if err != nil {
-		t.Fatalf("create presence store: %v", err)
-	}
+	require.NoError(t, err, "create presence store")
 	publisher, err := notifications.NewRoutedPublisher(
 		notifications.RoutedPublisherPorts{
 			DaemonWakeups:     bus,
@@ -1897,56 +1153,37 @@ func TestPublicEventStreamDeliversLiveWakeupAndToolCallUpdateViaRedis(t *testing
 		nil,
 		nil,
 	)
-	if err != nil {
-		t.Fatalf("create routed publisher: %v", err)
-	}
+	require.NoError(t, err, "create routed publisher")
 	t.Cleanup(publisher.Close)
 
 	keyWrapper := integrationKeyWrapper()
 	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(keyWrapper), storage.WithPostCommitPublisher(publisher))
-	server := mustNewServer(
-		t,
-		store,
-		WithSecretKeyWrapper(keyWrapper),
-		WithAgentEventWakeupSubscriber(bus),
-		WithAgentToolCallUpdateSubscriber(bus),
-		WithAgentStreamDeltaSubscriber(bus),
-	)
+	server := mustNewServer(t, store, WithSecretKeyWrapper(keyWrapper), WithAgentEventWakeupSubscriber(bus),
+		WithAgentToolCallUpdateSubscriber(bus), WithAgentStreamDeltaSubscriber(bus))
 	handler := newIntegrationHTTPHandler(server.Handler(), pool, store)
 	project := bootstrapPublicHTTPProject(t, handler, "sse-live-wakeup")
 	launch := launchPublicHTTPAgent(t, handler, project, "sse-live-wakeup", project.AdminToken, http.StatusCreated)
 	agentPublicID := testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, launch["agent"])["id"])
 
-	initial := requestJSONWithHeaders(
-		t, handler, http.MethodGet, project.ProjectPath+"/agents/"+agentPublicID+"/events", "", "", http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	initial := requestJSONWithHeaders(t, handler, http.MethodGet,
+		project.ProjectPath+"/agents/"+agentPublicID+"/events", "", "", http.StatusOK, authHeaders(project.AdminToken))
 	initialData := testutil.RequireType[[]any](t, initial["data"])
-	if len(initialData) != 1 {
-		t.Fatalf("expected one initial config change event, got %d", len(initialData))
-	}
+	require.Equal(t, 1, len(initialData), "expected one initial config change event")
 	startingSeq := int64(1)
 
 	httpServer := httptest.NewServer(handler)
 	defer httpServer.Close()
-	req, err := http.NewRequestWithContext(
-		ctx, http.MethodGet, httpServer.URL+project.ProjectPath+"/agents/"+agentPublicID+"/events/stream", nil,
-	)
-	if err != nil {
-		t.Fatalf("build sse request: %v", err)
-	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		httpServer.URL+project.ProjectPath+"/agents/"+agentPublicID+"/events/stream", nil)
+	require.NoError(t, err, "build sse request")
 	for key, value := range authHeaders(project.AdminToken) {
 		req.Header.Set(key, value)
 	}
 	req.Header.Set("Last-Event-ID", "1")
 	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("sse request: %v", err)
-	}
+	require.NoError(t, err, "sse request")
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("sse status=%d", resp.StatusCode)
-	}
+	require.Equal(t, http.StatusOK, resp.StatusCode, "sse status")
 
 	scanner := bufio.NewScanner(resp.Body)
 	if !scanner.Scan() || !strings.HasPrefix(scanner.Text(), ":") {
@@ -1954,20 +1191,15 @@ func TestPublicEventStreamDeliversLiveWakeupAndToolCallUpdateViaRedis(t *testing
 	}
 
 	postStart := time.Now()
-	createInputResp := requestJSONWithHeaders(
-		t, handler, http.MethodPost, project.ProjectPath+"/agents/"+agentPublicID+"/inputs",
+	createInputResp := requestJSONWithHeaders(t, handler, http.MethodPost,
+		project.ProjectPath+"/agents/"+agentPublicID+"/inputs",
 		`{"content_blocks":[{"type":"text","text":"live wakeup payload"}]}`, "idem-sse-live", http.StatusCreated,
-		authHeaders(project.AdminToken),
-	)
+		authHeaders(project.AdminToken))
 	_ = createInputResp
 
 	claim, found, err := store.Execution().ClaimNextAgentWork(ctx, httpTestClaimInput())
-	if err != nil {
-		t.Fatalf("claim agent work: %v", err)
-	}
-	if !found {
-		t.Fatalf("no work claimed for live wakeup")
-	}
+	require.NoError(t, err, "claim agent work")
+	require.True(t, found, "no work claimed for live wakeup")
 	admitted := claim.Model.AdmittedInputTurn
 	if len(admitted.Events) != 1 || admitted.Events[0].Sequence <= startingSeq {
 		t.Fatalf("admission did not append an agent event past startingSeq=%d: %+v", startingSeq, admitted.Events)
@@ -2002,23 +1234,17 @@ func TestPublicEventStreamDeliversLiveWakeupAndToolCallUpdateViaRedis(t *testing
 
 	toolCallID := uuid.New()
 	publicToolCallID, err := publicid.Encode(publicid.KindToolCall, toolCallID)
-	if err != nil {
-		t.Fatalf("encode tool call id: %v", err)
-	}
+	require.NoError(t, err, "encode tool call id")
 	agentID, err := publicid.Decode(publicid.KindAgent, agentPublicID)
-	if err != nil {
-		t.Fatalf("decode agent id: %v", err)
-	}
-	if err := bus.PublishAgentToolCallUpdate(ctx, notifications.ToolCallUpdatedCommitted{
+	require.NoError(t, err, "decode agent id")
+	require.NoError(t, bus.PublishAgentToolCallUpdate(ctx, notifications.ToolCallUpdatedCommitted{
 		AgentID:    agentID,
 		ToolCallID: toolCallID,
 		State:      string(executionstore.ToolCallStateReady),
 		InteractionUpdate: &notifications.AgentInteractionUpdate{
 			ID: httpTestInteractionID, InteractionKind: "permission", State: "resolved",
 		},
-	}); err != nil {
-		t.Fatalf("publish tool call update: %v", err)
-	}
+	}), "publish tool call update")
 
 	deadline = time.After(5 * time.Second)
 	sawToolCallEvent := false
@@ -2041,12 +1267,9 @@ func TestPublicEventStreamDeliversLiveWakeupAndToolCallUpdateViaRedis(t *testing
 					State           string `json:"state"`
 				} `json:"interaction_update"`
 			}
-			if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &update); err != nil {
-				t.Fatalf("decode tool call update: %v", err)
-			}
-			if update.ToolCallID != publicToolCallID || update.State != string(executionstore.ToolCallStateReady) {
-				t.Fatalf("tool call update = %+v, want id=%s state=ready", update, publicToolCallID)
-			}
+			require.NoError(t, json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &update), "decode tool call update")
+			require.Equal(t, publicToolCallID, update.ToolCallID, "tool call update = %+v", update)
+			require.Equal(t, string(executionstore.ToolCallStateReady), update.State, "tool call update = %+v", update)
 			if interaction := update.InteractionUpdate; interaction == nil ||
 				interaction.ID != testPublicID(t, publicid.KindAgentInteraction, httpTestInteractionID) ||
 				interaction.InteractionKind != "permission" || interaction.State != "resolved" {
@@ -2067,13 +1290,9 @@ func TestPublicEventStreamDeliversStreamDeltasViaRedis(t *testing.T) {
 
 	redisClient := integrationredis.OpenClient(t)
 	bus, err := notifications.NewRedisBus(redisClient, nil)
-	if err != nil {
-		t.Fatalf("create redis bus: %v", err)
-	}
+	require.NoError(t, err, "create redis bus")
 	presence, err := notifications.NewRedisPresenceStore(redisClient)
-	if err != nil {
-		t.Fatalf("create presence store: %v", err)
-	}
+	require.NoError(t, err, "create presence store")
 	publisher, err := notifications.NewRoutedPublisher(
 		notifications.RoutedPublisherPorts{
 			DaemonWakeups:     bus,
@@ -2085,53 +1304,33 @@ func TestPublicEventStreamDeliversStreamDeltasViaRedis(t *testing.T) {
 		nil,
 		nil,
 	)
-	if err != nil {
-		t.Fatalf("create routed publisher: %v", err)
-	}
+	require.NoError(t, err, "create routed publisher")
 	t.Cleanup(publisher.Close)
 
 	keyWrapper := integrationKeyWrapper()
 	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(keyWrapper), storage.WithPostCommitPublisher(publisher))
-	server := mustNewServer(
-		t,
-		store,
-		WithSecretKeyWrapper(keyWrapper),
-		WithAgentEventWakeupSubscriber(bus),
-		WithAgentToolCallUpdateSubscriber(bus),
-		WithAgentStreamDeltaSubscriber(bus),
-	)
+	server := mustNewServer(t, store, WithSecretKeyWrapper(keyWrapper), WithAgentEventWakeupSubscriber(bus),
+		WithAgentToolCallUpdateSubscriber(bus), WithAgentStreamDeltaSubscriber(bus))
 	handler := newIntegrationHTTPHandler(server.Handler(), pool, store)
 	project := bootstrapPublicHTTPProject(t, handler, "sse-stream-delta")
 	launch := launchPublicHTTPAgent(t, handler, project, "sse-stream-delta", project.AdminToken, http.StatusCreated)
 	agentPublicID := testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, launch["agent"])["id"])
 	agentID, err := publicid.Decode(publicid.KindAgent, agentPublicID)
-	if err != nil {
-		t.Fatalf("decode agent public id: %v", err)
-	}
+	require.NoError(t, err, "decode agent public id")
 
 	httpServer := httptest.NewServer(handler)
 	defer httpServer.Close()
-	req, err := http.NewRequestWithContext(
-		ctx,
-		http.MethodGet,
-		httpServer.URL+project.ProjectPath+"/agents/"+agentPublicID+"/events/stream?stream_deltas=true",
-		nil,
-	)
-	if err != nil {
-		t.Fatalf("build sse request: %v", err)
-	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		httpServer.URL+project.ProjectPath+"/agents/"+agentPublicID+"/events/stream?stream_deltas=true", nil)
+	require.NoError(t, err, "build sse request")
 	for key, value := range authHeaders(project.AdminToken) {
 		req.Header.Set(key, value)
 	}
 	req.Header.Set("Last-Event-ID", "1")
 	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("sse request: %v", err)
-	}
+	require.NoError(t, err, "sse request")
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("sse status=%d", resp.StatusCode)
-	}
+	require.Equal(t, http.StatusOK, resp.StatusCode, "sse status")
 
 	scanner := bufio.NewScanner(resp.Body)
 	if !scanner.Scan() || !strings.HasPrefix(scanner.Text(), ":") {
@@ -2144,9 +1343,7 @@ func TestPublicEventStreamDeliversStreamDeltasViaRedis(t *testing.T) {
 		`","model_call_context_id":"` + deltaModelCallContextID +
 		`","seq":1,"source_seq_start":1,"source_seq_end":1,"coalesced_count":1,` +
 		`"event":{"kind":"text_delta","block_index":0,"delta":"stream hello"}}`)
-	if err := bus.PublishAgentStreamDelta(ctx, agentID, payload); err != nil {
-		t.Fatalf("publish stream delta: %v", err)
-	}
+	require.NoError(t, bus.PublishAgentStreamDelta(ctx, agentID, payload), "publish stream delta")
 
 	deadline := time.After(5 * time.Second)
 	frames := make(chan string, 8)
@@ -2171,11 +1368,7 @@ func TestPublicEventStreamDeliversStreamDeltasViaRedis(t *testing.T) {
 				sawData = true
 			}
 		case <-deadline:
-			t.Fatalf(
-				"sse did not receive stream delta frame within 5s; saw event=%v data=%v",
-				sawEvent,
-				sawData,
-			)
+			t.Fatalf("sse did not receive stream delta frame within 5s; saw event=%v data=%v", sawEvent, sawData)
 		}
 	}
 }
@@ -2192,9 +1385,7 @@ func publicEventTextEquals(record map[string]any, want string) bool {
 func jsonInt64(t *testing.T, value any) int64 {
 	t.Helper()
 	number, ok := value.(float64)
-	if !ok {
-		t.Fatalf("value %v (%T) is not a JSON number", value, value)
-	}
+	require.True(t, ok, "value %v (%T) is not a JSON number", value, value)
 	return int64(number)
 }
 
@@ -2210,9 +1401,7 @@ func pageThroughTurnEventSequences(t *testing.T, handler http.Handler, path, tok
 		}
 		page := requestJSONWithHeaders(t, handler, http.MethodGet, pagePath, "", "", http.StatusOK, authHeaders(token))
 		rows := testutil.RequireType[[]any](t, page["data"])
-		if len(rows) > limit {
-			t.Fatalf("turn event page returned %d rows, want <= %d: %+v", len(rows), limit, page)
-		}
+		require.LessOrEqual(t, len(rows), limit, "turn event page returned %+v", page)
 		for _, raw := range rows {
 			sequence := jsonInt64(t, testutil.RequireType[map[string]any](t, raw)["sequence"])
 			if seen[sequence] {
@@ -2221,13 +1410,9 @@ func pageThroughTurnEventSequences(t *testing.T, handler http.Handler, path, tok
 			seen[sequence] = true
 			got = append(got, sequence)
 		}
-		if pages > 10 {
-			t.Fatalf("turn event pagination did not terminate; got=%v", got)
-		}
+		require.LessOrEqual(t, pages, 10, "turn event pagination did not terminate; got=%v", got)
 		next, ok := page["next_before_sequence"]
-		if !ok {
-			t.Fatalf("turn event response missing next_before_sequence: %+v", page)
-		}
+		require.True(t, ok, "turn event response missing next_before_sequence: %+v", page)
 		if next == nil {
 			break
 		}
@@ -2238,13 +1423,9 @@ func pageThroughTurnEventSequences(t *testing.T, handler http.Handler, path, tok
 
 func assertInt64SliceEqual(t *testing.T, got, want []int64) {
 	t.Helper()
-	if len(got) != len(want) {
-		t.Fatalf("got sequences %v, want %v", got, want)
-	}
+	require.Len(t, got, len(want), "got sequences want %v", want)
 	for i := range got {
-		if got[i] != want[i] {
-			t.Fatalf("got sequences %v, want %v", got, want)
-		}
+		require.Equal(t, want[i], got[i], "got sequences %v, want %v", got, want)
 	}
 }
 
@@ -2302,13 +1483,9 @@ func TestPublicEventStreamDeliversSubagentToolCallUpdates(t *testing.T) {
 
 	redisClient := integrationredis.OpenClient(t)
 	bus, err := notifications.NewRedisBus(redisClient, nil)
-	if err != nil {
-		t.Fatalf("create redis bus: %v", err)
-	}
+	require.NoError(t, err, "create redis bus")
 	presence, err := notifications.NewRedisPresenceStore(redisClient)
-	if err != nil {
-		t.Fatalf("create presence store: %v", err)
-	}
+	require.NoError(t, err, "create presence store")
 	publisher, err := notifications.NewRoutedPublisher(
 		notifications.RoutedPublisherPorts{
 			DaemonWakeups:     bus,
@@ -2320,21 +1497,13 @@ func TestPublicEventStreamDeliversSubagentToolCallUpdates(t *testing.T) {
 		nil,
 		nil,
 	)
-	if err != nil {
-		t.Fatalf("create routed publisher: %v", err)
-	}
+	require.NoError(t, err, "create routed publisher")
 	t.Cleanup(publisher.Close)
 
 	keyWrapper := integrationKeyWrapper()
 	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(keyWrapper), storage.WithPostCommitPublisher(publisher))
-	server := mustNewServer(
-		t,
-		store,
-		WithSecretKeyWrapper(keyWrapper),
-		WithAgentEventWakeupSubscriber(bus),
-		WithAgentToolCallUpdateSubscriber(bus),
-		WithAgentStreamDeltaSubscriber(bus),
-	)
+	server := mustNewServer(t, store, WithSecretKeyWrapper(keyWrapper), WithAgentEventWakeupSubscriber(bus),
+		WithAgentToolCallUpdateSubscriber(bus), WithAgentStreamDeltaSubscriber(bus))
 	handler := newIntegrationHTTPHandler(server.Handler(), pool, store)
 	project := bootstrapPublicHTTPProject(t, handler, "sse-subagents")
 	user := createHTTPInteractionUser(t, ctx, pool, store, project.OrgUUID, project.ProjectUUID, "sse-subagents")
@@ -2348,26 +1517,16 @@ func TestPublicEventStreamDeliversSubagentToolCallUpdates(t *testing.T) {
 
 	httpServer := httptest.NewServer(handler)
 	defer httpServer.Close()
-	req, err := http.NewRequestWithContext(
-		ctx,
-		http.MethodGet,
-		httpServer.URL+project.ProjectPath+"/agents/"+parentPublicID+"/events/stream",
-		nil,
-	)
-	if err != nil {
-		t.Fatalf("build sse request: %v", err)
-	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		httpServer.URL+project.ProjectPath+"/agents/"+parentPublicID+"/events/stream", nil)
+	require.NoError(t, err, "build sse request")
 	for key, value := range authHeaders(project.AdminToken) {
 		req.Header.Set(key, value)
 	}
 	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("sse request: %v", err)
-	}
+	require.NoError(t, err, "sse request")
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("sse status=%d", resp.StatusCode)
-	}
+	require.Equal(t, http.StatusOK, resp.StatusCode, "sse status")
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	if !scanner.Scan() || !strings.HasPrefix(scanner.Text(), ":") {
@@ -2397,9 +1556,7 @@ func TestPublicEventStreamDeliversSubagentToolCallUpdates(t *testing.T) {
 					continue
 				}
 				var decoded map[string]any
-				if err := json.Unmarshal([]byte(frame[1]), &decoded); err != nil {
-					t.Fatalf("decode %s frame: %v", wantEvent, err)
-				}
+				require.NoError(t, json.Unmarshal([]byte(frame[1]), &decoded), "decode %s frame", wantEvent)
 				return decoded
 			case <-deadline:
 				t.Fatalf("sse did not deliver a %s frame within 10s", wantEvent)
@@ -2408,13 +1565,11 @@ func TestPublicEventStreamDeliversSubagentToolCallUpdates(t *testing.T) {
 	}
 
 	question := json.RawMessage(`{"questions":[{"prompt":"Ship?","options":[{"label":"Yes"},{"label":"No"}]}]}`)
-	interactionID := createHTTPInteractionForAgent(
-		t, ctx, store, project.OrgUUID, project.ProjectUUID, user.ID, asker, "question", "", question,
-	)
+	interactionID := createHTTPInteractionForAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, user.ID, asker,
+		"question", "", question)
 	interaction, found, err := store.Execution().GetAgentInteraction(ctx, project.ProjectUUID, asker.ID, interactionID)
-	if err != nil || !found {
-		t.Fatalf("load subagent question: found=%v err=%v", found, err)
-	}
+	require.NoError(t, err, "load subagent question")
+	require.True(t, found, "load subagent question")
 	awaitToolCallUpdate := func(toolCallPublicID, agentPublicID, state string) map[string]any {
 		t.Helper()
 		for {
@@ -2442,30 +1597,24 @@ func TestPublicEventStreamDeliversSubagentToolCallUpdates(t *testing.T) {
 
 	grandchild := spawnHTTPSubagentForTest(t, ctx, store, caller, parentLaunch.AgentConfig.ID, "grandchild", "helper")
 	grandchildPublicID := testPublicID(t, publicid.KindAgent, grandchild.ID)
-	if _, err := store.Execution().CompleteCustomToolCall(ctx, executionstore.CompleteCustomToolCallInput{
+	_, err = store.Execution().CompleteCustomToolCall(ctx, executionstore.CompleteCustomToolCallInput{
 		ProjectID:     project.ProjectUUID,
 		AgentID:       caller.ID,
 		ID:            toolCallID,
 		Outcome:       executionstore.ToolResultOutcomeSucceeded,
 		ContentBlocks: json.RawMessage(`[{"type":"text","text":"done"}]`),
-	}); err != nil {
-		t.Fatalf("complete subagent custom tool call: %v", err)
-	}
+	})
+	require.NoError(t, err, "complete subagent custom tool call")
 	awaitToolCallUpdate(toolCallPublicID, callerPublicID, "completed")
-	grandchildToolCallID := createHTTPCustomToolCallForAgent(
-		t, ctx, store, project.OrgUUID, project.ProjectUUID, user.ID, grandchild,
-	)
+	grandchildToolCallID := createHTTPCustomToolCallForAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID,
+		user.ID, grandchild)
 	awaitToolCallUpdate(testPublicID(t, publicid.KindToolCall, grandchildToolCallID), grandchildPublicID, "ready")
 
-	listed := requestJSONWithHeaders(
-		t, handler, http.MethodGet,
-		project.ProjectPath+"/agents/"+parentPublicID+"/tool-calls?include_subagents=true&type=custom",
-		"", "", http.StatusOK, authHeaders(project.AdminToken),
-	)
+	listed := requestJSONWithHeaders(t, handler, http.MethodGet,
+		project.ProjectPath+"/agents/"+parentPublicID+"/tool-calls?include_subagents=true&type=custom", "", "",
+		http.StatusOK, authHeaders(project.AdminToken))
 	rows := testutil.RequireType[[]any](t, listed["data"])
-	if len(rows) != 2 {
-		t.Fatalf("subagent custom tool calls = %+v, want the caller's and the grandchild's", rows)
-	}
+	require.Len(t, rows, 2, "subagent custom tool calls")
 	listedAgents := map[any]any{}
 	for _, entry := range rows {
 		row := testutil.RequireType[map[string]any](t, entry)
@@ -2475,12 +1624,8 @@ func TestPublicEventStreamDeliversSubagentToolCallUpdates(t *testing.T) {
 		listedAgents[testPublicID(t, publicid.KindToolCall, grandchildToolCallID)] != grandchildPublicID {
 		t.Fatalf("listed subagent tool calls = %+v", listedAgents)
 	}
-	own := requestJSONWithHeaders(
-		t, handler, http.MethodGet,
-		project.ProjectPath+"/agents/"+parentPublicID+"/tool-calls?type=custom",
-		"", "", http.StatusOK, authHeaders(project.AdminToken),
-	)
-	if rows := testutil.RequireType[[]any](t, own["data"]); len(rows) != 0 {
-		t.Fatalf("parent custom tool calls without include_subagents = %+v, want none", rows)
-	}
+	own := requestJSONWithHeaders(t, handler, http.MethodGet,
+		project.ProjectPath+"/agents/"+parentPublicID+"/tool-calls?type=custom", "", "", http.StatusOK,
+		authHeaders(project.AdminToken))
+	require.Len(t, testutil.RequireType[[]any](t, own["data"]), 0, "parent custom tool calls without include_subagents")
 }

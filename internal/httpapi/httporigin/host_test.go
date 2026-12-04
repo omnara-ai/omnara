@@ -1,6 +1,10 @@
 package httporigin
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
 
 func TestCanonicalHost(t *testing.T) {
 	for _, tc := range []struct {
@@ -20,9 +24,7 @@ func TestCanonicalHost(t *testing.T) {
 		{name: "bracketed ipv6 nondefault port", scheme: "https", host: "[2001:db8::1]:8443", want: "[2001:db8::1]:8443"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := CanonicalHost(tc.scheme, tc.host); got != tc.want {
-				t.Fatalf("CanonicalHost(%q, %q) = %q, want %q", tc.scheme, tc.host, got, tc.want)
-			}
+			require.Equal(t, tc.want, CanonicalHost(tc.scheme, tc.host), "CanonicalHost(%q, %q)", tc.scheme, tc.host)
 		})
 	}
 }

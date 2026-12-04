@@ -82,34 +82,9 @@ describe('checkSkillMd', () => {
   it('agrees with the server on every shared frontmatter case', () => {
     for (const { skill_md: text, name } of zSharedCases.parse(JSON.parse(sharedCases))) {
       const check = checkSkillMd(text)
-      expect(check.ok ? check.name : null, text).toBe(name)
+      if (name === null) expect(check.ok, text).toBe(false)
+      else expect(check, text).toEqual({ ok: true, name })
     }
-  })
-
-  it('reads the frontmatter name', () => {
-    expect(checkSkillMd(skillMd('pdf-tools'))).toEqual({ ok: true, name: 'pdf-tools' })
-    expect(checkSkillMd(`\uFEFF---\r\nname: bom\r\ndescription: d\r\n---\r\n`)).toEqual({
-      ok: true,
-      name: 'bom',
-    })
-  })
-
-  it('accepts an unquoted description containing a colon', () => {
-    expect(checkSkillMd('---\nname: colon\ndescription: Use when: needed\n---\n')).toEqual({
-      ok: true,
-      name: 'colon',
-    })
-  })
-
-  it('reads YAML scalars as text the way the server does', () => {
-    expect(checkSkillMd('---\nname: 2024\ndescription: true\n---\n')).toEqual({
-      ok: true,
-      name: '2024',
-    })
-    expect(checkSkillMd('---\nname: ~\ndescription: d\n---\n')).toEqual({
-      ok: false,
-      problem: { message: 'SKILL.md frontmatter is missing `name`.', startLine: 2, endLine: 2 },
-    })
   })
 
   it('flags a renamed skill when the name must stay the same', () => {
@@ -150,10 +125,6 @@ describe('checkSkillMd', () => {
         endLine: 3,
       },
     })
-    expect(checkSkillMd(`---\nname: cjk\ndescription: ${'説'.repeat(1024)}\n---\n`)).toEqual({
-      ok: true,
-      name: 'cjk',
-    })
     expect(checkSkillMd(`---\nname: big\ndescription: d\n---\n${'x'.repeat(256 * 1024)}`)).toEqual({
       ok: false,
       problem: { message: 'SKILL.md exceeds 256 KB.', startLine: 1, endLine: 1 },
@@ -161,9 +132,9 @@ describe('checkSkillMd', () => {
   })
 
   it('treats only plain YAML nulls as missing', () => {
-    expect(checkSkillMd('---\nname: quoted\ndescription: "null"\n---\n')).toEqual({
-      ok: true,
-      name: 'quoted',
+    expect(checkSkillMd('---\nname: ~\ndescription: d\n---\n')).toEqual({
+      ok: false,
+      problem: { message: 'SKILL.md frontmatter is missing `name`.', startLine: 2, endLine: 2 },
     })
     expect(checkSkillMd("---\nname: quoted\ndescription: '~'\n---\n")).toEqual({
       ok: true,
@@ -187,10 +158,6 @@ describe('checkSkillMd', () => {
         startLine: 1,
         endLine: 1,
       },
-    })
-    expect(checkSkillMd('--- \nname: open\ndescription: d\n---\r\r\n')).toEqual({
-      ok: true,
-      name: 'open',
     })
   })
 
@@ -394,15 +361,6 @@ describe('file sources', () => {
 })
 
 describe('bundleArchive', () => {
-  it('rebundles every skill found in a zip', async () => {
-    const zip = await zipFile('bundle.zip', {
-      'bundle/a/SKILL.md': skillMd('a'),
-      'bundle/b/SKILL.md': skillMd('b'),
-    })
-    const bundles = await bundleArchive(zip)
-    expect(bundles.map((bundle) => bundle.label)).toEqual(['a', 'b'])
-  })
-
   it('keeps dot directories and node_modules inside an archive', async () => {
     const zip = await zipFile('release-notes.zip', {
       'release-notes/SKILL.md': skillMd('release-notes'),

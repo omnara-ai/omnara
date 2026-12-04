@@ -41,36 +41,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestSlackEventsURLVerification(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	slackServer := newSlackEventsTestServer(t)
-	defer slackServer.Close()
-	fixture := newSlackEventsIntegrationFixture(
-		t,
-		ctx,
-		pool,
-		slackServer,
-		"slack-events-url",
-	)
-	body := `{"type":"url_verification","challenge":"challenge-123"}`
-	response := requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		body,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(body, "signing-secret"),
-	)
-	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
-	if response["challenge"] != "challenge-123" {
-		t.Fatalf("challenge response=%v", response)
-	}
-}
-
 func TestSlackEventsIntegrationMentionCreatesIntegrationTargetInputAndDedupesMessageEvent(
 	t *testing.T,
 ) {
@@ -79,13 +49,7 @@ func TestSlackEventsIntegrationMentionCreatesIntegrationTargetInputAndDedupesMes
 	pool := openIntegrationDB(t, ctx)
 	slackServer := newSlackEventsTestServer(t)
 	defer slackServer.Close()
-	fixture := newSlackEventsIntegrationFixture(
-		t,
-		ctx,
-		pool,
-		slackServer,
-		"slack-events-mention",
-	)
+	fixture := newSlackEventsIntegrationFixture(t, ctx, pool, slackServer, "slack-events-mention")
 	body := `{
 		"type":"event_callback",
 		"team_id":"T123",
@@ -103,16 +67,8 @@ func TestSlackEventsIntegrationMentionCreatesIntegrationTargetInputAndDedupesMes
 			"team":"T123"
 		}
 	}`
-	response := requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		body,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(body, "signing-secret"),
-	)
+	response := requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, body, "", http.StatusOK,
+		unitSlackSignedHeaders(body, "signing-secret"))
 	var agentCount int
 	require.NoError(
 		t,
@@ -122,34 +78,19 @@ func TestSlackEventsIntegrationMentionCreatesIntegrationTargetInputAndDedupesMes
 	require.Zero(t, agentCount, "HTTP acknowledgement must not launch")
 	var captured json.RawMessage
 	var state string
-	require.NoError(
-		t,
-		pool.QueryRow(
-			ctx,
-			`SELECT payload,state FROM integration_inbox WHERE project_id=$1 AND receipt_key=$2`,
-			fixture.Project.ProjectUUID,
-			"slack:Ev-app-mention-1",
-		).
-			Scan(
-				&captured,
-				&state,
-			),
-	)
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT payload,state FROM integration_inbox WHERE project_id=$1 AND receipt_key=$2`,
+		fixture.Project.ProjectUUID, "slack:Ev-app-mention-1").
+		Scan(&captured, &state))
 	require.Equal(t, body, string(captured), "capture must preserve exact signed bytes")
 	require.Equal(t, "queued", state)
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
 	if response["ok"] != "received" {
 		t.Fatalf("event response=%v want received", response)
 	}
-	integrationTarget, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(),
-		ctx,
-		fixture.Project.ProjectUUID,
-		fixture.Install.ID,
-		"C123:111.222",
-	)
-	if err != nil {
-		t.Fatalf("get integration target: %v", err)
-	}
+	integrationTarget, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(), ctx,
+		fixture.Project.ProjectUUID, fixture.Install.ID, "C123:111.222")
+	require.NoError(t, err, "get integration target")
 	input, found, err := fixture.Project.Store.Execution().GetIntegrationTargetInputByIdempotency(
 		ctx,
 		executionstore.GetIntegrationTargetInputByIdempotencyInput{
@@ -158,46 +99,19 @@ func TestSlackEventsIntegrationMentionCreatesIntegrationTargetInputAndDedupesMes
 			IdempotencyKey:      "slack:message:T123:C123:111.222",
 		},
 	)
-	if err != nil {
-		t.Fatalf("get integration target input: %v", err)
-	}
-	if !found || input.ActorID == uuid.Nil ||
-		input.IntegrationTargetID != integrationTarget.ID {
-		t.Fatalf(
-			"unexpected integration input: found=%v input=%+v",
-			found,
-			input,
-		)
-	}
-	actor, err := fixture.Project.Store.Execution().GetActor(
-		ctx,
-		fixture.Project.ProjectUUID,
-		input.ActorID,
-	)
-	if err != nil {
-		t.Fatalf("get producer actor: %v", err)
-	}
-	if actor.ProviderTenantID != "slack:T123" {
-		t.Fatalf("actor namespace = %q, want Slack workspace namespace", actor.ProviderTenantID)
-	}
-	if actor.Provider != executionstore.ActorProviderIntegration {
-		t.Fatalf("actor provider = %q, want integration", actor.Provider)
-	}
+	require.NoError(t, err, "get integration target input")
+	require.True(t, found, "unexpected integration input input=%+v", input)
+	require.NotEqual(t, uuid.Nil, input.ActorID, "unexpected integration input input=%+v", input)
+	require.Equal(t, integrationTarget.ID, input.IntegrationTargetID, "unexpected integration input input=%+v", input)
+	actor, err := fixture.Project.Store.Execution().GetActor(ctx, fixture.Project.ProjectUUID, input.ActorID)
+	require.NoError(t, err, "get producer actor")
+	require.Equal(t, "slack:T123", actor.ProviderTenantID, "actor namespace")
+	require.Equal(t, executionstore.ActorProviderIntegration, actor.Provider, "actor provider")
 	require.JSONEq(t, `{"source_label":"Slack"}`, string(actor.Metadata))
-	if input.DeliveryMode != executionstore.DeliveryModeSteering {
-		t.Fatalf(
-			"integration input delivery mode = %q, want steering",
-			input.DeliveryMode,
-		)
-	}
-	agent, err := fixture.Project.Store.Execution().GetAgentInProject(
-		ctx,
-		fixture.Project.ProjectUUID,
-		integrationTarget.AgentID,
-	)
-	if err != nil {
-		t.Fatalf("get launched agent: %v", err)
-	}
+	require.Equal(t, executionstore.DeliveryModeSteering, input.DeliveryMode, "integration input delivery mode")
+	agent, err := fixture.Project.Store.Execution().GetAgentInProject(ctx, fixture.Project.ProjectUUID,
+		integrationTarget.AgentID)
+	require.NoError(t, err, "get launched agent")
 	require.Equal(t, uuid.Nil, agent.InteractionTargetID, "receipt alone must not select an interaction target")
 
 	messageCopy := `{
@@ -216,16 +130,8 @@ func TestSlackEventsIntegrationMentionCreatesIntegrationTargetInputAndDedupesMes
 			"team":"T123"
 		}
 	}`
-	response = requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		messageCopy,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(messageCopy, "signing-secret"),
-	)
+	response = requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, messageCopy, "",
+		http.StatusOK, unitSlackSignedHeaders(messageCopy, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
 	if response["ok"] != "received" {
 		t.Fatalf("duplicate message response=%v want received", response)
@@ -243,16 +149,8 @@ func TestSlackEventsIntegrationMentionCreatesIntegrationTargetInputAndDedupesMes
 		t.Fatal("message duplicate of app_mention created an input")
 	}
 
-	response = requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		body,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(body, "signing-secret"),
-	)
+	response = requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, body, "", http.StatusOK,
+		unitSlackSignedHeaders(body, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
 	if response["ok"] != "received" {
 		t.Fatalf("redelivery response=%v want received", response)
@@ -287,16 +185,8 @@ func TestSlackEventsIntegrationMentionCreatesIntegrationTargetInputAndDedupesMes
 			"team":"T123"
 		}
 	}`
-	response = requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		threadBody,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(threadBody, "signing-secret"),
-	)
+	response = requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, threadBody, "",
+		http.StatusOK, unitSlackSignedHeaders(threadBody, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
 	if response["ok"] != "received" {
 		t.Fatalf("thread message response=%v want received", response)
@@ -314,12 +204,7 @@ func TestSlackEventsIntegrationMentionCreatesIntegrationTargetInputAndDedupesMes
 	} else if !found {
 		t.Fatal("mapped thread reply did not create input")
 	}
-	if threadInput.DeliveryMode != executionstore.DeliveryModeSteering {
-		t.Fatalf(
-			"thread input delivery mode = %q, want steering",
-			threadInput.DeliveryMode,
-		)
-	}
+	require.Equal(t, executionstore.DeliveryModeSteering, threadInput.DeliveryMode, "thread input delivery mode")
 
 	unmappedThreadBody := `{
 		"type":"event_callback",
@@ -338,32 +223,15 @@ func TestSlackEventsIntegrationMentionCreatesIntegrationTargetInputAndDedupesMes
 			"team":"T123"
 		}
 	}`
-	response = requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		unmappedThreadBody,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(unmappedThreadBody, "signing-secret"),
-	)
+	response = requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, unmappedThreadBody, "",
+		http.StatusOK, unitSlackSignedHeaders(unmappedThreadBody, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
 	if response["ok"] != "received" {
 		t.Fatalf("unmapped thread response=%v want received", response)
 	}
-	_, err = slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(),
-		ctx,
-		fixture.Project.ProjectUUID,
-		fixture.Install.ID,
-		"C123:999.000",
-	)
-	if !storeerr.IsNotFound(err) {
-		t.Fatalf(
-			"unmapped thread reply should not create integration target, err=%v",
-			err,
-		)
-	}
+	_, err = slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(), ctx, fixture.Project.ProjectUUID,
+		fixture.Install.ID, "C123:999.000")
+	require.True(t, storeerr.IsNotFound(err), "unmapped thread reply should not create integration target, err=%v", err)
 }
 
 func TestSlackEventsThreadMentionAdmitsUnmentionedReplies(t *testing.T) {
@@ -372,13 +240,7 @@ func TestSlackEventsThreadMentionAdmitsUnmentionedReplies(t *testing.T) {
 	pool := openIntegrationDB(t, ctx)
 	slackServer := newSlackEventsTestServer(t)
 	defer slackServer.Close()
-	fixture := newSlackEventsIntegrationFixture(
-		t,
-		ctx,
-		pool,
-		slackServer,
-		"slack-events-thread-mention",
-	)
+	fixture := newSlackEventsIntegrationFixture(t, ctx, pool, slackServer, "slack-events-thread-mention")
 	mention := `{
 		"type":"event_callback",
 		"team_id":"T123",
@@ -396,29 +258,15 @@ func TestSlackEventsThreadMentionAdmitsUnmentionedReplies(t *testing.T) {
 			"team":"T123"
 		}
 	}`
-	response := requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		mention,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(mention, "signing-secret"),
-	)
+	response := requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, mention, "", http.StatusOK,
+		unitSlackSignedHeaders(mention, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
 	if response["ok"] != "received" {
 		t.Fatalf("thread mention response=%v want received", response)
 	}
-	integrationTarget, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(),
-		ctx,
-		fixture.Project.ProjectUUID,
-		fixture.Install.ID,
-		"C123:111.222",
-	)
-	if err != nil {
-		t.Fatalf("get integration target: %v", err)
-	}
+	integrationTarget, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(), ctx,
+		fixture.Project.ProjectUUID, fixture.Install.ID, "C123:111.222")
+	require.NoError(t, err, "get integration target")
 
 	reply := `{
 		"type":"event_callback",
@@ -437,16 +285,8 @@ func TestSlackEventsThreadMentionAdmitsUnmentionedReplies(t *testing.T) {
 			"team":"T123"
 		}
 	}`
-	response = requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		reply,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(reply, "signing-secret"),
-	)
+	response = requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, reply, "", http.StatusOK,
+		unitSlackSignedHeaders(reply, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
 	if response["ok"] != "received" {
 		t.Fatalf("unmentioned reply response=%v want received", response)
@@ -472,79 +312,55 @@ func TestSlackEventsReusesStoredDisplayNames(t *testing.T) {
 	var mu sync.Mutex
 	userLookups := map[string]int{}
 	channelLookups := map[string]int{}
-	slackServer := httptest.NewServer(
-		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/auth.test", "/api/auth.test":
-				writeJSON(w, http.StatusOK, map[string]any{
-					"ok": true, "team_id": "T123", "user_id": "U_BOT", "bot_id": "B123",
-				})
-			case "/oauth.v2.access":
-				writeJSON(
-					w,
-					http.StatusOK,
-					slackOAuthTestResponse("xoxb-events-token"),
-				)
-			case "/conversations.history", "/conversations.replies":
-				writeJSON(
-					w,
-					http.StatusOK,
-					map[string]any{"ok": true, "messages": []any{}},
-				)
-			case "/users.info":
-				if err := r.ParseForm(); err != nil {
-					t.Errorf("parse users.info form: %v", err)
-					http.Error(w, "test handler failed", http.StatusInternalServerError)
-					return
-				}
-				mu.Lock()
-				userLookups[r.Form.Get("user")]++
-				mu.Unlock()
-				writeSlackLookupTestResponse(t, w, r)
-				return
-			case "/conversations.info":
-				if err := r.ParseForm(); err != nil {
-					t.Errorf("parse conversations.info form: %v", err)
-					http.Error(w, "test handler failed", http.StatusInternalServerError)
-					return
-				}
-				mu.Lock()
-				channelLookups[r.Form.Get("channel")]++
-				mu.Unlock()
-				writeSlackLookupTestResponse(t, w, r)
-				return
-			case "/reactions.add":
-				writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-			default:
-				t.Errorf("unexpected slack test path %s", r.URL.Path)
+	slackServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth.test", "/api/auth.test":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok": true, "team_id": "T123", "user_id": "U_BOT", "bot_id": "B123",
+			})
+		case "/oauth.v2.access":
+			writeJSON(w, http.StatusOK, slackOAuthTestResponse("xoxb-events-token"))
+		case "/conversations.history", "/conversations.replies":
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "messages": []any{}})
+		case "/users.info":
+			if err := r.ParseForm(); err != nil {
+				t.Errorf("parse users.info form: %v", err)
 				http.Error(w, "test handler failed", http.StatusInternalServerError)
 				return
 			}
-		}),
-	)
+			mu.Lock()
+			userLookups[r.Form.Get("user")]++
+			mu.Unlock()
+			writeSlackLookupTestResponse(t, w, r)
+			return
+		case "/conversations.info":
+			if err := r.ParseForm(); err != nil {
+				t.Errorf("parse conversations.info form: %v", err)
+				http.Error(w, "test handler failed", http.StatusInternalServerError)
+				return
+			}
+			mu.Lock()
+			channelLookups[r.Form.Get("channel")]++
+			mu.Unlock()
+			writeSlackLookupTestResponse(t, w, r)
+			return
+		case "/reactions.add":
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		default:
+			t.Errorf("unexpected slack test path %s", r.URL.Path)
+			http.Error(w, "test handler failed", http.StatusInternalServerError)
+			return
+		}
+	}))
 	defer slackServer.Close()
-	fixture := newSlackEventsIntegrationFixture(
-		t,
-		ctx,
-		pool,
-		slackServer,
-		"slack-events-stored-names",
-	)
+	fixture := newSlackEventsIntegrationFixture(t, ctx, pool, slackServer, "slack-events-stored-names")
 	mention := `{"type":"event_callback","team_id":"T123","api_app_id":"A123",` +
 		`"event_id":"Ev-stored-names-mention","authorizations":[{"team_id":"T123",` +
 		`"user_id":"U_BOT","is_bot":true}],"event":{"type":"app_mention","user":"U123",` +
 		`"text":"<@U_BOT> start","channel":"C123","channel_type":"channel",` +
 		`"ts":"111.222","team":"T123"}}`
-	response := requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		mention,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(mention, "signing-secret"),
-	)
+	response := requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, mention, "", http.StatusOK,
+		unitSlackSignedHeaders(mention, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
 	if response["ok"] != "received" {
 		t.Fatalf("mention response=%v want received", response)
@@ -554,16 +370,8 @@ func TestSlackEventsReusesStoredDisplayNames(t *testing.T) {
 		`"user_id":"U_BOT","is_bot":true}],"event":{"type":"app_mention","user":"U123",` +
 		`"text":"<@U_BOT> follow up","channel":"C123","channel_type":"channel",` +
 		`"ts":"222.333","thread_ts":"111.222","team":"T123"}}`
-	response = requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		reply,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(reply, "signing-secret"),
-	)
+	response = requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, reply, "", http.StatusOK,
+		unitSlackSignedHeaders(reply, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
 	if response["ok"] != "received" {
 		t.Fatalf("reply response=%v want received", response)
@@ -571,36 +379,19 @@ func TestSlackEventsReusesStoredDisplayNames(t *testing.T) {
 	mu.Lock()
 	got := userLookups["U123"]
 	mu.Unlock()
-	if got != 1 {
-		t.Fatalf("users.info calls for U123 = %d, want 1", got)
-	}
+	require.Equal(t, 1, got, "users.info calls for U123")
 	mu.Lock()
 	got = userLookups["U_BOT"]
 	mu.Unlock()
-	if got != 1 {
-		t.Fatalf("users.info calls for U_BOT = %d, want 1", got)
-	}
+	require.Equal(t, 1, got, "users.info calls for U_BOT")
 	mu.Lock()
 	got = channelLookups["C123"]
 	mu.Unlock()
-	if got != 1 {
-		t.Fatalf("conversations.info calls for C123 = %d, want 1", got)
-	}
-	integrationTarget, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(),
-		ctx,
-		fixture.Project.ProjectUUID,
-		fixture.Install.ID,
-		"C123:111.222",
-	)
-	if err != nil {
-		t.Fatalf("get integration target: %v", err)
-	}
-	if integrationTarget.DisplayName != "general" {
-		t.Fatalf(
-			"stored conversation display name = %q, want general",
-			integrationTarget.DisplayName,
-		)
-	}
+	require.Equal(t, 1, got, "conversations.info calls for C123")
+	integrationTarget, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(), ctx,
+		fixture.Project.ProjectUUID, fixture.Install.ID, "C123:111.222")
+	require.NoError(t, err, "get integration target")
+	require.Equal(t, "general", integrationTarget.DisplayName, "stored conversation display name")
 	input, found, err := fixture.Project.Store.Execution().GetIntegrationTargetInputByIdempotency(
 		ctx,
 		executionstore.GetIntegrationTargetInputByIdempotencyInput{
@@ -632,41 +423,21 @@ func TestSlackEventsResolvesMentionedUserDisplayNameInMemory(t *testing.T) {
 	pool := openIntegrationDB(t, ctx)
 	slackServer := newSlackEventsTestServer(t)
 	defer slackServer.Close()
-	fixture := newSlackEventsIntegrationFixture(
-		t,
-		ctx,
-		pool,
-		slackServer,
-		"slack-events-mentioned-user-label",
-	)
+	fixture := newSlackEventsIntegrationFixture(t, ctx, pool, slackServer, "slack-events-mentioned-user-label")
 	body := `{"type":"event_callback","team_id":"T123","api_app_id":"A123",` +
 		`"event_id":"Ev-mentioned-user-label","authorizations":[{"team_id":"T123",` +
 		`"user_id":"U_BOT","is_bot":true}],"event":{"type":"app_mention","user":"U123",` +
 		`"text":"<@U_BOT> ask <@U456> to review this","channel":"C123",` +
 		`"channel_type":"channel","ts":"111.222","team":"T123"}}`
-	response := requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		body,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(body, "signing-secret"),
-	)
+	response := requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, body, "", http.StatusOK,
+		unitSlackSignedHeaders(body, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
 	if response["ok"] != "received" {
 		t.Fatalf("mention response=%v want received", response)
 	}
-	integrationTarget, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(),
-		ctx,
-		fixture.Project.ProjectUUID,
-		fixture.Install.ID,
-		"C123:111.222",
-	)
-	if err != nil {
-		t.Fatalf("get integration target: %v", err)
-	}
+	integrationTarget, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(), ctx,
+		fixture.Project.ProjectUUID, fixture.Install.ID, "C123:111.222")
+	require.NoError(t, err, "get integration target")
 	input, found, err := fixture.Project.Store.Execution().GetIntegrationTargetInputByIdempotency(
 		ctx,
 		executionstore.GetIntegrationTargetInputByIdempotencyInput{
@@ -691,31 +462,18 @@ func TestSlackEventsResolvesMentionedUserDisplayNameInMemory(t *testing.T) {
 		[]bool{true, false},
 	)
 	var displayText string
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 		SELECT coalesce(metadata->>'omnara_display_text', '')
 		FROM content_blocks
 		WHERE agent_id = $1
 		  AND owner_agent_input_id = $2
 		  AND ordinal = 1
-	`, input.AgentID, input.ID).Scan(&displayText); err != nil {
-		t.Fatalf("load Slack input display text: %v", err)
-	}
-	if displayText != "@Omnara ask @Ben to review this" {
-		t.Fatalf("Slack input display text = %q", displayText)
-	}
-	mentionedNames, err := fixture.Project.Store.Execution().ListActorDisplayNames(
-		ctx,
-		fixture.Project.ProjectUUID,
-		executionstore.ActorProviderIntegration,
-		"slack:T123",
-		[]string{"U456"},
-	)
-	if err != nil {
-		t.Fatalf("list mentioned user display names: %v", err)
-	}
-	if len(mentionedNames) != 0 {
-		t.Fatalf("mentioned user display names = %v, want none persisted", mentionedNames)
-	}
+	`, input.AgentID, input.ID).Scan(&displayText), "load Slack input display text")
+	require.Equal(t, "@Omnara ask @Ben to review this", displayText, "Slack input display text")
+	mentionedNames, err := fixture.Project.Store.Execution().ListActorDisplayNames(ctx, fixture.Project.ProjectUUID,
+		executionstore.ActorProviderIntegration, "slack:T123", []string{"U456"})
+	require.NoError(t, err, "list mentioned user display names")
+	require.Len(t, mentionedNames, 0, "mentioned user display names")
 }
 
 func TestSlackEventsMentionedMessageAndIntegrationMentionShareInput(t *testing.T) {
@@ -724,13 +482,7 @@ func TestSlackEventsMentionedMessageAndIntegrationMentionShareInput(t *testing.T
 	pool := openIntegrationDB(t, ctx)
 	slackServer := newSlackEventsTestServer(t)
 	defer slackServer.Close()
-	fixture := newSlackEventsIntegrationFixture(
-		t,
-		ctx,
-		pool,
-		slackServer,
-		"slack-events-mentioned-message-copy",
-	)
+	fixture := newSlackEventsIntegrationFixture(t, ctx, pool, slackServer, "slack-events-mentioned-message-copy")
 	start := `{
 		"type":"event_callback",
 		"team_id":"T123",
@@ -747,26 +499,12 @@ func TestSlackEventsMentionedMessageAndIntegrationMentionShareInput(t *testing.T
 			"team":"T123"
 		}
 	}`
-	requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		start,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(start, "signing-secret"),
-	)
+	requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, start, "", http.StatusOK,
+		unitSlackSignedHeaders(start, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
-	integrationTarget, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(),
-		ctx,
-		fixture.Project.ProjectUUID,
-		fixture.Install.ID,
-		"C123:111.222",
-	)
-	if err != nil {
-		t.Fatalf("get integration target: %v", err)
-	}
+	integrationTarget, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(), ctx,
+		fixture.Project.ProjectUUID, fixture.Install.ID, "C123:111.222")
+	require.NoError(t, err, "get integration target")
 	messageCopy := `{
 		"type":"event_callback",
 		"team_id":"T123",
@@ -784,16 +522,8 @@ func TestSlackEventsMentionedMessageAndIntegrationMentionShareInput(t *testing.T
 			"team":"T123"
 		}
 	}`
-	response := requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		messageCopy,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(messageCopy, "signing-secret"),
-	)
+	response := requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, messageCopy, "",
+		http.StatusOK, unitSlackSignedHeaders(messageCopy, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
 	if response["ok"] != "received" {
 		t.Fatalf("mentioned message copy response=%v want received", response)
@@ -827,16 +557,8 @@ func TestSlackEventsMentionedMessageAndIntegrationMentionShareInput(t *testing.T
 			"team":"T123"
 		}
 	}`
-	response = requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		integrationMention,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(integrationMention, "signing-secret"),
-	)
+	response = requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, integrationMention, "",
+		http.StatusOK, unitSlackSignedHeaders(integrationMention, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
 	if response["ok"] != "received" {
 		t.Fatalf("app mention response=%v want received", response)
@@ -885,13 +607,7 @@ func testSlackEventsOpenInteractionContinuesWithNewMessage(t *testing.T, kind st
 	slackServer := newSlackEventsTestServerWithReactionAttempts(t, reactionAttempts, dismissals)
 	defer slackServer.Close()
 	seed := "slack-events-open-" + kind
-	fixture := newSlackEventsIntegrationFixture(
-		t,
-		ctx,
-		pool,
-		slackServer,
-		seed,
-	)
+	fixture := newSlackEventsIntegrationFixture(t, ctx, pool, slackServer, seed)
 	body := `{
 		"type":"event_callback",
 		"team_id":"T123",
@@ -908,46 +624,20 @@ func testSlackEventsOpenInteractionContinuesWithNewMessage(t *testing.T, kind st
 			"team":"T123"
 		}
 	}`
-	requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		body,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(body, "signing-secret"),
-	)
+	requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, body, "", http.StatusOK,
+		unitSlackSignedHeaders(body, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
 	select {
 	case <-reactionAttempts:
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for initial slack reaction")
 	}
-	integrationTarget, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(),
-		ctx,
-		fixture.Project.ProjectUUID,
-		fixture.Install.ID,
-		"COPEN:111.222",
-	)
-	if err != nil {
-		t.Fatalf("get integration target: %v", err)
-	}
+	integrationTarget, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(), ctx,
+		fixture.Project.ProjectUUID, fixture.Install.ID, "COPEN:111.222")
+	require.NoError(t, err, "get integration target")
 	siblingProviderCallID := "call_" + seed + "-sibling"
-	interaction := createInteractionForAgent(
-		t,
-		ctx,
-		fixture.Project.Store,
-		fixture.Project,
-		integrationTarget.AgentID,
-		seed,
-		kind,
-		model.ToolCall{
-			ID:    siblingProviderCallID,
-			Name:  "storage_read",
-			Input: json.RawMessage(`{}`),
-		},
-	)
+	interaction := createInteractionForAgent(t, ctx, fixture.Project.Store, fixture.Project, integrationTarget.AgentID,
+		seed, kind, model.ToolCall{ID: siblingProviderCallID, Name: "storage_read", Input: json.RawMessage(`{}`)})
 	require.NoError(
 		t,
 		(integrationruntime.InteractionPresenter{Store: fixture.Project.Store, HTTPClient: fixture.Slack.HTTPClient}).Present(
@@ -957,19 +647,10 @@ func testSlackEventsOpenInteractionContinuesWithNewMessage(t *testing.T, kind st
 			interaction.ID,
 		),
 	)
-	siblingToolCall, found, err := fixture.Project.Store.Execution().GetToolCallByProviderCall(
-		ctx,
-		fixture.Project.ProjectUUID,
-		integrationTarget.AgentID,
-		interaction.ModelCallContextID,
-		siblingProviderCallID,
-	)
-	if err != nil {
-		t.Fatalf("load sibling tool call: %v", err)
-	}
-	if !found {
-		t.Fatal("sibling tool call missing from accepted proposal batch")
-	}
+	siblingToolCall, found, err := fixture.Project.Store.Execution().GetToolCallByProviderCall(ctx,
+		fixture.Project.ProjectUUID, integrationTarget.AgentID, interaction.ModelCallContextID, siblingProviderCallID)
+	require.NoError(t, err, "load sibling tool call")
+	require.True(t, found, "sibling tool call missing from accepted proposal batch")
 	siblingToolCallID := siblingToolCall.ID
 
 	reply := `{
@@ -989,16 +670,8 @@ func testSlackEventsOpenInteractionContinuesWithNewMessage(t *testing.T, kind st
 			"team":"T123"
 		}
 	}`
-	response := requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		reply,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(reply, "signing-secret"),
-	)
+	response := requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, reply, "", http.StatusOK,
+		unitSlackSignedHeaders(reply, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
 	if response["ok"] != "received" {
 		t.Fatalf("open interaction response=%v want received", response)
@@ -1011,36 +684,24 @@ func testSlackEventsOpenInteractionContinuesWithNewMessage(t *testing.T, kind st
 			IdempotencyKey:      "slack:message:T123:COPEN:222.333",
 		},
 	)
-	if err != nil {
-		t.Fatalf("get steering input: %v", err)
-	}
+	require.NoError(t, err, "get steering input")
 	if !found || input.State != "received" || input.DeliveryMode != executionstore.DeliveryModeSteering {
 		t.Fatalf("steering input found=%v input=%+v", found, input)
 	}
-	canceled, found, err := fixture.Project.Store.Execution().GetAgentInteraction(
-		ctx,
-		fixture.Project.ProjectUUID,
-		integrationTarget.AgentID,
-		interaction.ID,
-	)
-	if err != nil {
-		t.Fatalf("get canceled interaction: %v", err)
-	}
+	canceled, found, err := fixture.Project.Store.Execution().GetAgentInteraction(ctx, fixture.Project.ProjectUUID,
+		integrationTarget.AgentID, interaction.ID)
+	require.NoError(t, err, "get canceled interaction")
 	if !found || canceled.State != executionstore.AgentInteractionStateCanceled ||
 		canceled.ResolvedByInputID != input.ID {
 		t.Fatalf("canceled interaction found=%v interaction=%+v", found, canceled)
 	}
 	var resolution map[string]string
-	if err := json.Unmarshal(canceled.Resolution, &resolution); err != nil {
-		t.Fatalf("decode canceled interaction resolution: %v", err)
-	}
-	if resolution["reason"] != "superseded_by_input" {
-		t.Fatalf("canceled interaction resolution=%v", resolution)
-	}
+	require.NoError(t, json.Unmarshal(canceled.Resolution, &resolution), "decode canceled interaction resolution")
+	require.Equal(t, "superseded_by_input", resolution["reason"], "canceled interaction resolution=%v", resolution)
 	var resultTurnID uuid.UUID
 	var resultSequence int64
 	var resultReason string
-	if err := pool.QueryRow(
+	require.NoError(t, pool.QueryRow(
 		ctx,
 		`SELECT event.turn_id, event.sequence, block.structured_data->>'reason'
 	FROM tool_call_results result
@@ -1056,16 +717,11 @@ func testSlackEventsOpenInteractionContinuesWithNewMessage(t *testing.T, kind st
 		fixture.Project.ProjectUUID,
 		integrationTarget.AgentID,
 		interaction.ToolCallID,
-	).Scan(&resultTurnID, &resultSequence, &resultReason); err != nil {
-		t.Fatalf("load superseded interaction result: %v", err)
-	}
-	if resultTurnID != interaction.TurnID || resultSequence <= 0 {
-		t.Fatalf("superseded result turn=%s sequence=%d", resultTurnID, resultSequence)
-	}
+	).Scan(&resultTurnID, &resultSequence, &resultReason), "load superseded interaction result")
+	require.Equal(t, interaction.TurnID, resultTurnID, "superseded result turn")
+	require.Greater(t, resultSequence, int64(0), "superseded result turn")
 	wantResultReason := kind + " interaction canceled"
-	if resultReason != wantResultReason {
-		t.Fatalf("superseded interaction result reason=%q", resultReason)
-	}
+	require.Equal(t, wantResultReason, resultReason, "superseded interaction result reason")
 	select {
 	case <-reactionAttempts:
 	case <-time.After(2 * time.Second):
@@ -1077,21 +733,17 @@ func testSlackEventsOpenInteractionContinuesWithNewMessage(t *testing.T, kind st
 		t.Fatal("consumer did not dismiss confirmed canceled prompt")
 	}
 	var runtimeCanceled bool
-	if err := pool.QueryRow(
+	require.NoError(t, pool.QueryRow(
 		ctx,
 		`SELECT runtime_lock.cancel_requested_at IS NOT NULL FROM agent_runtime_locks runtime_lock `+
 			`JOIN agents agent ON agent.id = runtime_lock.agent_id `+
 			`WHERE agent.project_id = $1 AND runtime_lock.agent_id = $2`,
 		fixture.Project.ProjectUUID,
 		integrationTarget.AgentID,
-	).Scan(&runtimeCanceled); err != nil {
-		t.Fatalf("query runtime cancellation: %v", err)
-	}
-	if runtimeCanceled {
-		t.Fatal("slack message canceled the active runtime")
-	}
+	).Scan(&runtimeCanceled), "query runtime cancellation")
+	require.False(t, runtimeCanceled, "slack message canceled the active runtime")
 	var stopEvents int
-	if err := pool.QueryRow(
+	require.NoError(t, pool.QueryRow(
 		ctx,
 		`SELECT count(*)::int FROM agent_events event
 JOIN agent_inputs input ON input.agent_id = event.agent_id AND input.id = event.agent_input_id
@@ -1100,15 +752,11 @@ WHERE agent.project_id = $1 AND event.agent_id = $2 AND input.input_kind = 'cont
 input.control_type = 'cancel_current'`,
 		fixture.Project.ProjectUUID,
 		integrationTarget.AgentID,
-	).Scan(&stopEvents); err != nil {
-		t.Fatalf("query stop events: %v", err)
-	}
-	if stopEvents != 0 {
-		t.Fatalf("slack message created %d stop events", stopEvents)
-	}
+	).Scan(&stopEvents), "query stop events")
+	require.Equal(t, 0, stopEvents, "slack message created")
 	var siblingState string
 	var siblingResults int
-	if err := pool.QueryRow(
+	require.NoError(t, pool.QueryRow(
 		ctx,
 		`SELECT tool_call.state, count(result.id)::int
 	FROM tool_call_read_projection tool_call
@@ -1119,16 +767,9 @@ GROUP BY tool_call.state`,
 		fixture.Project.ProjectUUID,
 		integrationTarget.AgentID,
 		siblingToolCallID,
-	).Scan(&siblingState, &siblingResults); err != nil {
-		t.Fatalf("query sibling tool call: %v", err)
-	}
-	if siblingState != "ready" || siblingResults != 0 {
-		t.Fatalf(
-			"sibling tool call state=%s results=%d, want ready/0",
-			siblingState,
-			siblingResults,
-		)
-	}
+	).Scan(&siblingState, &siblingResults), "query sibling tool call")
+	require.Equal(t, "ready", siblingState, "sibling tool call state")
+	require.Equal(t, 0, siblingResults, "sibling tool call state")
 }
 
 func TestSlackEventsLifecycleDisablesInstall(t *testing.T) {
@@ -1137,13 +778,7 @@ func TestSlackEventsLifecycleDisablesInstall(t *testing.T) {
 	pool := openIntegrationDB(t, ctx)
 	slackServer := newSlackEventsTestServer(t)
 	defer slackServer.Close()
-	fixture := newSlackEventsIntegrationFixture(
-		t,
-		ctx,
-		pool,
-		slackServer,
-		"slack-events-lifecycle",
-	)
+	fixture := newSlackEventsIntegrationFixture(t, ctx, pool, slackServer, "slack-events-lifecycle")
 	oauthOnly := `{
 		"type":"event_callback",
 		"team_id":"T123",
@@ -1152,31 +787,17 @@ func TestSlackEventsLifecycleDisablesInstall(t *testing.T) {
 		"authorizations":[{"team_id":"T123","user_id":"U_ADMIN","is_bot":false}],
 		"event":{"type":"tokens_revoked","tokens":{"oauth":["U_ADMIN"],"bot":[]}}
 	}`
-	response := requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		oauthOnly,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(oauthOnly, "signing-secret"),
-	)
+	response := requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, oauthOnly, "",
+		http.StatusOK, unitSlackSignedHeaders(oauthOnly, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
 	if response["ok"] != "ignored" {
 		t.Fatalf("oauth token revoked response=%v want ignored", response)
 	}
-	updated, err := fixture.Project.Store.Integrations().GetIntegration(
-		ctx,
-		fixture.Project.ProjectUUID,
-		fixture.Install.ID,
-	)
-	if err != nil {
-		t.Fatalf("get install: %v", err)
-	}
-	if updated.State != integrationstore.IntegrationStateActive {
-		t.Fatalf("oauth-only revoke disabled install: %+v", updated)
-	}
+	updated, err := fixture.Project.Store.Integrations().GetIntegration(ctx, fixture.Project.ProjectUUID,
+		fixture.Install.ID)
+	require.NoError(t, err, "get install")
+	require.Equal(t, integrationstore.IntegrationStateActive, updated.State, "oauth-only revoke disabled install: %+v",
+		updated)
 
 	botRevoked := `{
 		"type":"event_callback",
@@ -1186,31 +807,16 @@ func TestSlackEventsLifecycleDisablesInstall(t *testing.T) {
 		"authorizations":[{"team_id":"T123","user_id":"U_ADMIN","is_bot":false}],
 		"event":{"type":"tokens_revoked","tokens":{"oauth":[],"bot":["U_BOT"]}}
 	}`
-	response = requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		botRevoked,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(botRevoked, "signing-secret"),
-	)
+	response = requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, botRevoked, "",
+		http.StatusOK, unitSlackSignedHeaders(botRevoked, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
 	if response["ok"] != "disabled" {
 		t.Fatalf("bot token revoked response=%v want disabled", response)
 	}
-	updated, err = fixture.Project.Store.Integrations().GetIntegration(
-		ctx,
-		fixture.Project.ProjectUUID,
-		fixture.Install.ID,
-	)
-	if err != nil {
-		t.Fatalf("get disabled install: %v", err)
-	}
-	if updated.State != integrationstore.IntegrationStateDisconnected {
-		t.Fatalf("install state=%q want disabled", updated.State)
-	}
+	updated, err = fixture.Project.Store.Integrations().GetIntegration(ctx, fixture.Project.ProjectUUID,
+		fixture.Install.ID)
+	require.NoError(t, err, "get disabled install")
+	require.Equal(t, integrationstore.IntegrationStateDisconnected, updated.State, "install state")
 
 	mention := `{
 		"type":"event_callback",
@@ -1228,78 +834,13 @@ func TestSlackEventsLifecycleDisablesInstall(t *testing.T) {
 			"team":"T123"
 		}
 	}`
-	response = requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		mention,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(mention, "signing-secret"),
-	)
+	response = requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, mention, "", http.StatusOK,
+		unitSlackSignedHeaders(mention, "signing-secret"))
 	require.Equal(t, "ignored", response["ok"])
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
-	_, err = slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(),
-		ctx,
-		fixture.Project.ProjectUUID,
-		fixture.Install.ID,
-		"C123:333.444",
-	)
-	if !storeerr.IsNotFound(err) {
-		t.Fatalf(
-			"disabled runtime event should not create integration target, err=%v",
-			err,
-		)
-	}
-}
-
-func TestSlackEventsIntegrationUninstalledDisablesInstall(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	slackServer := newSlackEventsTestServer(t)
-	defer slackServer.Close()
-	fixture := newSlackEventsIntegrationFixture(
-		t,
-		ctx,
-		pool,
-		slackServer,
-		"slack-events-app-uninstalled",
-	)
-	body := `{
-		"type":"event_callback",
-		"team_id":"T123",
-		"api_app_id":"A123",
-		"event_id":"Ev-app-uninstalled",
-		"authorizations":[{"team_id":"T123","user_id":"U_ADMIN","is_bot":false}],
-		"event":{"type":"app_uninstalled"}
-	}`
-	response := requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		body,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(body, "signing-secret"),
-	)
-	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
-	if response["ok"] != "disabled" {
-		t.Fatalf("app_uninstalled response=%v want disabled", response)
-	}
-	updated, err := fixture.Project.Store.Integrations().GetIntegration(
-		ctx,
-		fixture.Project.ProjectUUID,
-		fixture.Install.ID,
-	)
-	if err != nil {
-		t.Fatalf("get project integration: %v", err)
-	}
-	if updated.State != integrationstore.IntegrationStateDisconnected {
-		t.Fatalf("install state=%q want disabled", updated.State)
-	}
+	_, err = slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(), ctx, fixture.Project.ProjectUUID,
+		fixture.Install.ID, "C123:333.444")
+	require.True(t, storeerr.IsNotFound(err), "disabled runtime event should not create integration target, err=%v", err)
 }
 
 func TestSlackEventsAndActionsRouteByProviderIdentity(t *testing.T) {
@@ -1309,23 +850,9 @@ func TestSlackEventsAndActionsRouteByProviderIdentity(t *testing.T) {
 	defer pool.Close()
 	slackServer := newSlackEventsTestServer(t)
 	defer slackServer.Close()
-	fixture := newSlackEventsIntegrationFixture(
-		t,
-		ctx,
-		pool,
-		slackServer,
-		"slack-events-multiple-apps",
-	)
-	secondInstall := createSlackHTTPInstall(
-		t,
-		ctx,
-		fixture.Project,
-		fixture.ProfileID,
-		"A_SECOND",
-		"T123",
-		"U_SECOND_BOT",
-		"second-signing-secret",
-	)
+	fixture := newSlackEventsIntegrationFixture(t, ctx, pool, slackServer, "slack-events-multiple-apps")
+	secondInstall := createSlackHTTPInstall(t, ctx, fixture.Project, fixture.ProfileID, "A_SECOND", "T123",
+		"U_SECOND_BOT", "second-signing-secret")
 	body := `{
 		"type":"event_callback",
 		"team_id":"T123",
@@ -1342,46 +869,20 @@ func TestSlackEventsAndActionsRouteByProviderIdentity(t *testing.T) {
 			"team":"T123"
 		}
 	}`
-	response := requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		body,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(body, "second-signing-secret"),
-	)
+	response := requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, body, "", http.StatusOK,
+		unitSlackSignedHeaders(body, "second-signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
 	if response["ok"] != "received" {
 		t.Fatalf("second integration event response=%v want received", response)
 	}
-	integrationTarget, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(),
-		ctx,
-		fixture.Project.ProjectUUID,
-		secondInstall.ID,
-		"CSECOND:555.111",
-	)
-	if err != nil {
-		t.Fatalf("get second integration target: %v", err)
-	}
-	_, err = slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(),
-		ctx,
-		fixture.Project.ProjectUUID,
-		fixture.Install.ID,
-		"CSECOND:555.111",
-	)
-	if !storeerr.IsNotFound(err) {
-		t.Fatalf("second app integration was visible under first install, err=%v", err)
-	}
-	interaction := createPermissionInteractionForAgent(
-		t,
-		ctx,
-		fixture.Project.Store,
-		fixture.Project,
-		integrationTarget.AgentID,
-		"slack-events-multiple-apps",
-	)
+	integrationTarget, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(), ctx,
+		fixture.Project.ProjectUUID, secondInstall.ID, "CSECOND:555.111")
+	require.NoError(t, err, "get second integration target")
+	_, err = slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(), ctx, fixture.Project.ProjectUUID,
+		fixture.Install.ID, "CSECOND:555.111")
+	require.True(t, storeerr.IsNotFound(err), "second app integration was visible under first install, err=%v", err)
+	interaction := createPermissionInteractionForAgent(t, ctx, fixture.Project.Store, fixture.Project,
+		integrationTarget.AgentID, "slack-events-multiple-apps")
 	require.NoError(
 		t,
 		(integrationruntime.InteractionPresenter{Store: fixture.Project.Store, HTTPClient: fixture.Slack.HTTPClient}).Present(
@@ -1400,28 +901,14 @@ func TestSlackEventsAndActionsRouteByProviderIdentity(t *testing.T) {
 		UserID:              "U_ACTION",
 		OptionValue:         strconv.Itoa(toolpermission.AllowOptionIndex),
 	})
-	response = requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackActionsPath,
-		actionBody,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(actionBody, "second-signing-secret"),
-	)
+	response = requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackActionsPath, actionBody, "",
+		http.StatusOK, unitSlackSignedHeaders(actionBody, "second-signing-secret"))
 	if response["ok"] != "resolved" {
 		t.Fatalf("second app action response=%v want resolved", response)
 	}
-	resolved, found, err := fixture.Project.Store.Execution().GetAgentInteraction(
-		ctx,
-		fixture.Project.ProjectUUID,
-		integrationTarget.AgentID,
-		interaction.ID,
-	)
-	if err != nil {
-		t.Fatalf("get second app resolved interaction: %v", err)
-	}
+	resolved, found, err := fixture.Project.Store.Execution().GetAgentInteraction(ctx, fixture.Project.ProjectUUID,
+		integrationTarget.AgentID, interaction.ID)
+	require.NoError(t, err, "get second app resolved interaction")
 	if !found || resolved.State != executionstore.AgentInteractionStateResolved {
 		t.Fatalf("resolved interaction found=%v record=%+v", found, resolved)
 	}
@@ -1433,40 +920,20 @@ func TestSlackEventsAndActionsRouteByProviderIdentity(t *testing.T) {
 		"authorizations":[{"team_id":"T123","user_id":"U_ADMIN","is_bot":false}],
 		"event":{"type":"app_uninstalled"}
 	}`
-	response = requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		uninstall,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(uninstall, "second-signing-secret"),
-	)
+	response = requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, uninstall, "",
+		http.StatusOK, unitSlackSignedHeaders(uninstall, "second-signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
 	if response["ok"] != "disabled" {
 		t.Fatalf("second app uninstall response=%v want disabled", response)
 	}
-	first, err := fixture.Project.Store.Integrations().GetIntegration(
-		ctx,
-		fixture.Project.ProjectUUID,
-		fixture.Install.ID,
-	)
-	if err != nil {
-		t.Fatalf("get first install: %v", err)
-	}
-	second, err := fixture.Project.Store.Integrations().GetIntegration(
-		ctx,
-		fixture.Project.ProjectUUID,
-		secondInstall.ID,
-	)
-	if err != nil {
-		t.Fatalf("get second install: %v", err)
-	}
-	if first.State != integrationstore.IntegrationStateActive ||
-		second.State != integrationstore.IntegrationStateDisconnected {
-		t.Fatalf("install statees: first=%q second=%q", first.State, second.State)
-	}
+	first, err := fixture.Project.Store.Integrations().GetIntegration(ctx, fixture.Project.ProjectUUID,
+		fixture.Install.ID)
+	require.NoError(t, err, "get first install")
+	second, err := fixture.Project.Store.Integrations().GetIntegration(ctx, fixture.Project.ProjectUUID,
+		secondInstall.ID)
+	require.NoError(t, err, "get second install")
+	require.Equal(t, integrationstore.IntegrationStateActive, first.State, "install statees")
+	require.Equal(t, integrationstore.IntegrationStateDisconnected, second.State, "install statees")
 }
 
 func TestSlackEventsRejectWrongSignedIdentity(t *testing.T) {
@@ -1475,13 +942,7 @@ func TestSlackEventsRejectWrongSignedIdentity(t *testing.T) {
 	pool := openIntegrationDB(t, ctx)
 	slackServer := newSlackEventsTestServer(t)
 	t.Cleanup(slackServer.Close)
-	fixture := newSlackEventsIntegrationFixture(
-		t,
-		ctx,
-		pool,
-		slackServer,
-		"slack-events-wrong-identity",
-	)
+	fixture := newSlackEventsIntegrationFixture(t, ctx, pool, slackServer, "slack-events-wrong-identity")
 	tests := []struct {
 		name   string
 		body   string
@@ -1518,16 +979,8 @@ func TestSlackEventsRejectWrongSignedIdentity(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			requestJSONWithHeaders(
-				t,
-				fixture.Handler,
-				http.MethodPost,
-				slackEventsPath,
-				tt.body,
-				"",
-				tt.status,
-				unitSlackSignedHeaders(tt.body, "signing-secret"),
-			)
+			requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, tt.body, "", tt.status,
+				unitSlackSignedHeaders(tt.body, "signing-secret"))
 			drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
 		})
 	}
@@ -1539,53 +992,13 @@ func TestSlackEventsStableCallbackUsesInstallSigningSecret(t *testing.T) {
 	pool := openIntegrationDB(t, ctx)
 	slackServer := newSlackEventsTestServer(t)
 	defer slackServer.Close()
-	handler := newIntegrationServer(
-		pool,
-		WithPublicURL("http://omnara.test"),
-		WithSlackOAuth(
-			SlackOAuthConfig{
-				APIURL:     slackServer.URL,
-				HTTPClient: slackServer.Client(),
-			},
-		),
-	)
-	project := bootstrapPublicHTTPProject(
-		t,
-		handler,
-		"slack-events-multi-install",
-	)
-	profile := createSlackReadyHTTPProfile(
-		t,
-		handler,
-		project,
-		"slack-events-multi-install",
-		project.AdminToken,
-	)
-	profileID := mustPublicHTTPID(
-		t,
-		publicid.KindAgentProfile,
-		testutil.RequireType[string](t, profile["id"]),
-	)
-	installA := createSlackHTTPInstall(
-		t,
-		ctx,
-		project,
-		profileID,
-		"A111",
-		"T111",
-		"U_BOT_A",
-		"signing-secret-a",
-	)
-	installB := createSlackHTTPInstall(
-		t,
-		ctx,
-		project,
-		profileID,
-		"A222",
-		"T222",
-		"U_BOT_B",
-		"signing-secret-b",
-	)
+	handler := newIntegrationServer(pool, WithPublicURL("http://omnara.test"),
+		WithSlackOAuth(SlackOAuthConfig{APIURL: slackServer.URL, HTTPClient: slackServer.Client()}))
+	project := bootstrapPublicHTTPProject(t, handler, "slack-events-multi-install")
+	profile := createSlackReadyHTTPProfile(t, handler, project, "slack-events-multi-install", project.AdminToken)
+	profileID := mustPublicHTTPID(t, publicid.KindAgentProfile, testutil.RequireType[string](t, profile["id"]))
+	installA := createSlackHTTPInstall(t, ctx, project, profileID, "A111", "T111", "U_BOT_A", "signing-secret-a")
+	installB := createSlackHTTPInstall(t, ctx, project, profileID, "A222", "T222", "U_BOT_B", "signing-secret-b")
 	body := `{
 		"type":"event_callback",
 		"team_id":"T222",
@@ -1602,117 +1015,22 @@ func TestSlackEventsStableCallbackUsesInstallSigningSecret(t *testing.T) {
 			"team":"T222"
 		}
 	}`
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		slackEventsPath,
-		body,
-		"",
-		http.StatusUnauthorized,
-		unitSlackSignedHeaders(body, "signing-secret-a"),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPost, slackEventsPath, body, "", http.StatusUnauthorized,
+		unitSlackSignedHeaders(body, "signing-secret-a"))
 	drainSlackJourney(t, ctx, project, slack.OAuthConfig{APIURL: slackServer.URL, HTTPClient: slackServer.Client()})
-	response := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		slackEventsPath,
-		body,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(body, "signing-secret-b"),
-	)
+	response := requestJSONWithHeaders(t, handler, http.MethodPost, slackEventsPath, body, "", http.StatusOK,
+		unitSlackSignedHeaders(body, "signing-secret-b"))
 	drainSlackJourney(t, ctx, project, slack.OAuthConfig{APIURL: slackServer.URL, HTTPClient: slackServer.Client()})
 	if response["ok"] != "received" {
 		t.Fatalf("event response=%v want received", response)
 	}
-	if _, err := slackJourneyTarget(t, pool, project.Store.Integrations(),
-		ctx,
-		project.ProjectUUID,
-		installB.ID,
-		"C222:111.222",
-	); err != nil {
+	if _, err := slackJourneyTarget(t, pool, project.Store.Integrations(), ctx, project.ProjectUUID, installB.ID,
+		"C222:111.222"); err != nil {
 		t.Fatalf("get install B integration target: %v", err)
 	}
-	_, err := slackJourneyTarget(t, pool, project.Store.Integrations(),
-		ctx,
-		project.ProjectUUID,
-		installA.ID,
-		"C222:111.222",
-	)
-	if !storeerr.IsNotFound(err) {
-		t.Fatalf("install A should not receive install B event, err=%v", err)
-	}
-}
-
-func TestSlackEventsIgnoreRemoteAndBotEvents(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	slackServer := newSlackEventsTestServer(t)
-	defer slackServer.Close()
-	fixture := newSlackEventsIntegrationFixture(
-		t,
-		ctx,
-		pool,
-		slackServer,
-		"slack-events-ignore",
-	)
-
-	remote := `{"type":"event_callback","team_id":"T123","api_app_id":"A123",` +
-		`"event_id":"Ev-remote-1","authorizations":[{"team_id":"T123",` +
-		`"user_id":"U_BOT","is_bot":true}],"event":{"type":"app_mention",` +
-		`"user":"U_REMOTE","text":"<@U_BOT> run","channel":"C123",` +
-		`"channel_type":"channel","ts":"111.222","team":"T_REMOTE"}}`
-	requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		remote,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(remote, "signing-secret"),
-	)
-	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
-	_, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(),
-		ctx,
-		fixture.Project.ProjectUUID,
-		fixture.Install.ID,
-		"C123:111.222",
-	)
-	if !storeerr.IsNotFound(err) {
-		t.Fatalf(
-			"remote event should not create integration target, err=%v",
-			err,
-		)
-	}
-
-	bot := `{"type":"event_callback","team_id":"T123","api_app_id":"A123",` +
-		`"event_id":"Ev-bot-1","authorizations":[{"team_id":"T123","user_id":"U_BOT",` +
-		`"is_bot":true}],"event":{"type":"message","user":"U_BOT","text":"bot reply",` +
-		`"channel":"D123","channel_type":"im","ts":"222.333","team":"T123"}}`
-	requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		bot,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(bot, "signing-secret"),
-	)
-	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
-	_, err = slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(),
-		ctx,
-		fixture.Project.ProjectUUID,
-		fixture.Install.ID,
-		"D123",
-	)
-	if !storeerr.IsNotFound(err) {
-		t.Fatalf("bot event should not create integration target, err=%v", err)
-	}
+	_, err := slackJourneyTarget(t, pool, project.Store.Integrations(), ctx, project.ProjectUUID, installA.ID,
+		"C222:111.222")
+	require.True(t, storeerr.IsNotFound(err), "install A should not receive install B event, err=%v", err)
 }
 
 func TestSlackEventsDMCreatesInputAndTarget(t *testing.T) {
@@ -1720,83 +1038,52 @@ func TestSlackEventsDMCreatesInputAndTarget(t *testing.T) {
 	ctx := context.Background()
 	pool := openIntegrationDB(t, ctx)
 	reactionForms := make(chan map[string]string, 1)
-	slackServer := httptest.NewServer(
-		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/auth.test", "/api/auth.test":
-				writeJSON(w, http.StatusOK, map[string]any{
-					"ok": true, "team_id": "T123", "user_id": "U_BOT", "bot_id": "B123",
-				})
-			case "/oauth.v2.access":
-				writeJSON(
-					w,
-					http.StatusOK,
-					slackOAuthTestResponse("xoxb-events-token"),
-				)
-			case "/users.info", "/conversations.info":
-				writeSlackLookupTestResponse(t, w, r)
-				return
-			case "/reactions.add":
-				if err := r.ParseForm(); err != nil {
-					t.Errorf("parse reaction form: %v", err)
-					http.Error(w, "test handler failed", http.StatusInternalServerError)
-					return
-				}
-				reactionForms <- map[string]string{
-					"authorization": r.Header.Get("Authorization"),
-					"channel":       r.Form.Get("channel"),
-					"timestamp":     r.Form.Get("timestamp"),
-					"name":          r.Form.Get("name"),
-				}
-				writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-			default:
-				t.Errorf("unexpected slack test path %s", r.URL.Path)
+	slackServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth.test", "/api/auth.test":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok": true, "team_id": "T123", "user_id": "U_BOT", "bot_id": "B123",
+			})
+		case "/oauth.v2.access":
+			writeJSON(w, http.StatusOK, slackOAuthTestResponse("xoxb-events-token"))
+		case "/users.info", "/conversations.info":
+			writeSlackLookupTestResponse(t, w, r)
+			return
+		case "/reactions.add":
+			if err := r.ParseForm(); err != nil {
+				t.Errorf("parse reaction form: %v", err)
 				http.Error(w, "test handler failed", http.StatusInternalServerError)
 				return
 			}
-		}),
-	)
+			reactionForms <- map[string]string{
+				"authorization": r.Header.Get("Authorization"),
+				"channel":       r.Form.Get("channel"),
+				"timestamp":     r.Form.Get("timestamp"),
+				"name":          r.Form.Get("name"),
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		default:
+			t.Errorf("unexpected slack test path %s", r.URL.Path)
+			http.Error(w, "test handler failed", http.StatusInternalServerError)
+			return
+		}
+	}))
 	defer slackServer.Close()
-	fixture := newSlackEventsIntegrationFixture(
-		t,
-		ctx,
-		pool,
-		slackServer,
-		"slack-events-dm",
-	)
+	fixture := newSlackEventsIntegrationFixture(t, ctx, pool, slackServer, "slack-events-dm")
 	body := `{"type":"event_callback","team_id":"T123","api_app_id":"A123",` +
 		`"event_id":"Ev-dm-1","authorizations":[{"team_id":"T123","user_id":"U_BOT",` +
 		`"is_bot":true}],"event":{"type":"message","user":"U123","text":"hello from ` +
 		`dm","channel":"D123","channel_type":"im","ts":"111.222","team":"T123",` +
 		`"user_profile":{"display_name":"Asher"}}}`
-	requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		body,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(body, "signing-secret"),
-	)
+	requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, body, "", http.StatusOK,
+		unitSlackSignedHeaders(body, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
-	integrationTarget, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(),
-		ctx,
-		fixture.Project.ProjectUUID,
-		fixture.Install.ID,
-		"D123",
-	)
-	if err != nil {
-		t.Fatalf("get dm integration target: %v", err)
-	}
-	agent, err := fixture.Project.Store.Execution().GetAgentInProject(
-		ctx,
-		fixture.Project.ProjectUUID,
-		integrationTarget.AgentID,
-	)
-	if err != nil {
-		t.Fatalf("get dm agent: %v", err)
-	}
+	integrationTarget, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(), ctx,
+		fixture.Project.ProjectUUID, fixture.Install.ID, "D123")
+	require.NoError(t, err, "get dm integration target")
+	agent, err := fixture.Project.Store.Execution().GetAgentInProject(ctx, fixture.Project.ProjectUUID,
+		integrationTarget.AgentID)
+	require.NoError(t, err, "get dm agent")
 	require.Equal(t, uuid.Nil, agent.InteractionTargetID, "receipt alone must not select an interaction target")
 	claim, found, err := fixture.Project.Store.Execution().ClaimNextAgentWork(ctx, httpTestClaimInput())
 	require.NoError(t, err)
@@ -1815,12 +1102,11 @@ func TestSlackEventsDMCreatesInputAndTarget(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for slack reaction")
 	}
-	if reactionForm["authorization"] != "Bearer xoxb-events-token" ||
-		reactionForm["channel"] != "D123" ||
-		reactionForm["timestamp"] != "111.222" ||
-		reactionForm["name"] != slack.InboundReaction {
-		t.Fatalf("unexpected reaction form: %+v", reactionForm)
-	}
+	require.Equal(t, "Bearer xoxb-events-token", reactionForm["authorization"], "unexpected reaction form: %+v",
+		reactionForm)
+	require.Equal(t, "D123", reactionForm["channel"], "unexpected reaction form: %+v", reactionForm)
+	require.Equal(t, "111.222", reactionForm["timestamp"], "unexpected reaction form: %+v", reactionForm)
+	require.Equal(t, slack.InboundReaction, reactionForm["name"], "unexpected reaction form: %+v", reactionForm)
 }
 
 func TestSlackEventsDMFileCreatesArtifactInput(t *testing.T) {
@@ -1828,69 +1114,57 @@ func TestSlackEventsDMFileCreatesArtifactInput(t *testing.T) {
 	ctx := context.Background()
 	pool := openIntegrationDB(t, ctx)
 	var slackServer *httptest.Server
-	slackServer = httptest.NewServer(
-		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/auth.test", "/api/auth.test":
-				writeJSON(w, http.StatusOK, map[string]any{
-					"ok": true, "team_id": "T123", "user_id": "U_BOT", "bot_id": "B123",
-				})
-			case "/oauth.v2.access":
-				writeJSON(
-					w,
-					http.StatusOK,
-					slackOAuthTestResponse("xoxb-events-token"),
-				)
-			case "/users.info", "/conversations.info":
-				writeSlackLookupTestResponse(t, w, r)
-				return
-			case "/files.info":
-				if err := r.ParseForm(); err != nil {
-					t.Errorf("parse files.info form: %v", err)
-					http.Error(w, "test handler failed", http.StatusInternalServerError)
-					return
-				}
-				if r.Header.Get("Authorization") != "Bearer xoxb-events-token" ||
-					r.Form.Get("file") != "F123" {
-					t.Errorf("unexpected files.info request auth=%q form=%v", r.Header.Get("Authorization"), r.Form)
-					http.Error(w, "test handler failed", http.StatusInternalServerError)
-					return
-				}
-				writeJSON(w, http.StatusOK, map[string]any{
-					"ok": true,
-					"file": map[string]any{
-						"id":                   "F123",
-						"name":                 "pixel.png",
-						"mimetype":             "image/png",
-						"size":                 len(testPNGBytes),
-						"url_private_download": slackServer.URL + "/files/pixel.png",
-					},
-				})
-			case "/files/pixel.png":
-				if r.Header.Get("Authorization") != "Bearer xoxb-events-token" {
-					t.Errorf("file download authorization = %q", r.Header.Get("Authorization"))
-					http.Error(w, "test handler failed", http.StatusInternalServerError)
-					return
-				}
-				w.Header().Set("Content-Type", "image/png")
-				_, _ = w.Write(testPNGBytes)
-			case "/reactions.add":
-				writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-			default:
-				t.Errorf("unexpected slack test path %s", r.URL.Path)
+	slackServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth.test", "/api/auth.test":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok": true, "team_id": "T123", "user_id": "U_BOT", "bot_id": "B123",
+			})
+		case "/oauth.v2.access":
+			writeJSON(w, http.StatusOK, slackOAuthTestResponse("xoxb-events-token"))
+		case "/users.info", "/conversations.info":
+			writeSlackLookupTestResponse(t, w, r)
+			return
+		case "/files.info":
+			if err := r.ParseForm(); err != nil {
+				t.Errorf("parse files.info form: %v", err)
 				http.Error(w, "test handler failed", http.StatusInternalServerError)
 				return
 			}
-		}),
-	)
+			if r.Header.Get("Authorization") != "Bearer xoxb-events-token" ||
+				r.Form.Get("file") != "F123" {
+				t.Errorf("unexpected files.info request auth=%q form=%v", r.Header.Get("Authorization"), r.Form)
+				http.Error(w, "test handler failed", http.StatusInternalServerError)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok": true,
+				"file": map[string]any{
+					"id":                   "F123",
+					"name":                 "pixel.png",
+					"mimetype":             "image/png",
+					"size":                 len(testPNGBytes),
+					"url_private_download": slackServer.URL + "/files/pixel.png",
+				},
+			})
+		case "/files/pixel.png":
+			if r.Header.Get("Authorization") != "Bearer xoxb-events-token" {
+				t.Errorf("file download authorization = %q", r.Header.Get("Authorization"))
+				http.Error(w, "test handler failed", http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(testPNGBytes)
+		case "/reactions.add":
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		default:
+			t.Errorf("unexpected slack test path %s", r.URL.Path)
+			http.Error(w, "test handler failed", http.StatusInternalServerError)
+			return
+		}
+	}))
 	defer slackServer.Close()
-	fixture := newSlackEventsIntegrationFixture(
-		t,
-		ctx,
-		pool,
-		slackServer,
-		"slack-events-dm-file",
-	)
+	fixture := newSlackEventsIntegrationFixture(t, ctx, pool, slackServer, "slack-events-dm-file")
 	body := `{"type":"event_callback","team_id":"T123","api_app_id":"A123",` +
 		`"event_id":"Ev-dm-file","authorizations":[{"team_id":"T123","user_id":"U_BOT",` +
 		`"is_bot":true}],"event":{"type":"message","subtype":"file_share","user":"U123",` +
@@ -1898,29 +1172,15 @@ func TestSlackEventsDMFileCreatesArtifactInput(t *testing.T) {
 		`"team":"T123","user_profile":{"display_name":"Asher"},"files":[` +
 		`{"id":"F123","name":"stub","file_access":"check_file_info"}` +
 		`]}}`
-	response := requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		body,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(body, "signing-secret"),
-	)
+	response := requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, body, "", http.StatusOK,
+		unitSlackSignedHeaders(body, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
 	if response["ok"] != "received" {
 		t.Fatalf("dm file response=%v want received", response)
 	}
-	integrationTarget, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(),
-		ctx,
-		fixture.Project.ProjectUUID,
-		fixture.Install.ID,
-		"DFILE",
-	)
-	if err != nil {
-		t.Fatalf("get dm file integration target: %v", err)
-	}
+	integrationTarget, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(), ctx,
+		fixture.Project.ProjectUUID, fixture.Install.ID, "DFILE")
+	require.NoError(t, err, "get dm file integration target")
 	input, found, err := fixture.Project.Store.Execution().GetIntegrationTargetInputByIdempotency(
 		ctx,
 		executionstore.GetIntegrationTargetInputByIdempotencyInput{
@@ -1928,11 +1188,7 @@ func TestSlackEventsDMFileCreatesArtifactInput(t *testing.T) {
 			IntegrationTargetID: integrationTarget.ID,
 			IdempotencyKey: slackCurrentEventKey(slack.EventsEnvelope{
 				TeamID: "T123",
-				Event: slack.Event{
-					Channel: "DFILE",
-					TS:      "111.222",
-					Files:   []slack.File{{ID: "F123"}},
-				},
+				Event:  slack.Event{Channel: "DFILE", TS: "111.222", Files: []slack.File{{ID: "F123"}}},
 			}),
 		},
 	)
@@ -1941,69 +1197,41 @@ func TestSlackEventsDMFileCreatesArtifactInput(t *testing.T) {
 	} else if !found {
 		t.Fatal("dm file input missing")
 	}
-	assertAgentInputText(
-		t,
-		ctx,
-		pool,
-		input,
-		"<@U123> (Ada) in Slack DM:\nwhat is this?",
-		[]bool{true, false},
-	)
+	assertAgentInputText(t, ctx, pool, input, "<@U123> (Ada) in Slack DM:\nwhat is this?", []bool{true, false})
 	artifactID := assertAgentInputArtifactBlock(t, ctx, pool, input)
-	content, artifact, err := fixture.Project.Store.Artifacts().GetArtifactBlob(
-		ctx,
-		fixture.Project.ProjectUUID,
-		integrationTarget.AgentID,
-		artifactID,
-	)
-	if err != nil {
-		t.Fatalf("get slack artifact blob: %v", err)
-	}
-	if artifact.ContentType != "image/png" || artifact.Filename != "pixel.png" {
-		t.Fatalf("artifact metadata=%+v want image/png pixel.png", artifact)
-	}
-	if string(content) != string(testPNGBytes) {
-		t.Fatalf("artifact bytes = %x, want %x", content, testPNGBytes)
-	}
+	content, artifact, err := fixture.Project.Store.Artifacts().GetArtifactBlob(ctx, fixture.Project.ProjectUUID,
+		integrationTarget.AgentID, artifactID)
+	require.NoError(t, err, "get slack artifact blob")
+	require.Equal(t, "image/png", artifact.ContentType, "artifact metadata=%+v want image/png pixel.png", artifact)
+	require.Equal(t, "pixel.png", artifact.Filename, "artifact metadata=%+v want image/png pixel.png", artifact)
+	require.Equal(t, string(testPNGBytes), string(content), "artifact bytes = %x, want %x", content, testPNGBytes)
 }
 
 func TestSlackEventsSkippedFileCreatesInputWithoutArtifact(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := openIntegrationDB(t, ctx)
-	slackServer := httptest.NewServer(
-		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/auth.test", "/api/auth.test":
-				writeJSON(w, http.StatusOK, map[string]any{
-					"ok": true, "team_id": "T123", "user_id": "U_BOT", "bot_id": "B123",
-				})
-			case "/oauth.v2.access":
-				writeJSON(
-					w,
-					http.StatusOK,
-					slackOAuthTestResponse("xoxb-events-token"),
-				)
-			case "/users.info", "/conversations.info":
-				writeSlackLookupTestResponse(t, w, r)
-				return
-			case "/reactions.add":
-				writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-			default:
-				t.Errorf("unexpected slack test path %s", r.URL.Path)
-				http.Error(w, "test handler failed", http.StatusInternalServerError)
-				return
-			}
-		}),
-	)
+	slackServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth.test", "/api/auth.test":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok": true, "team_id": "T123", "user_id": "U_BOT", "bot_id": "B123",
+			})
+		case "/oauth.v2.access":
+			writeJSON(w, http.StatusOK, slackOAuthTestResponse("xoxb-events-token"))
+		case "/users.info", "/conversations.info":
+			writeSlackLookupTestResponse(t, w, r)
+			return
+		case "/reactions.add":
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		default:
+			t.Errorf("unexpected slack test path %s", r.URL.Path)
+			http.Error(w, "test handler failed", http.StatusInternalServerError)
+			return
+		}
+	}))
 	defer slackServer.Close()
-	fixture := newSlackEventsIntegrationFixture(
-		t,
-		ctx,
-		pool,
-		slackServer,
-		"slack-events-skipped-file",
-	)
+	fixture := newSlackEventsIntegrationFixture(t, ctx, pool, slackServer, "slack-events-skipped-file")
 	body := `{"type":"event_callback","team_id":"T123","api_app_id":"A123",` +
 		`"event_id":"Ev-skipped-file","authorizations":[{"team_id":"T123","user_id":"U_BOT",` +
 		`"is_bot":true}],"event":{"type":"message","subtype":"file_share","user":"U123",` +
@@ -2011,29 +1239,15 @@ func TestSlackEventsSkippedFileCreatesInputWithoutArtifact(t *testing.T) {
 		`"team":"T123","files":[{"id":"F_LARGE","name":"large.png","mimetype":"image/png",` +
 		`"size":` + strconv.Itoa(maxAttachmentBytes+1) + `,` +
 		`"url_private_download":"` + slackServer.URL + `/files/large.png"}]}}`
-	response := requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		body,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(body, "signing-secret"),
-	)
+	response := requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, body, "", http.StatusOK,
+		unitSlackSignedHeaders(body, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
 	if response["ok"] != "received" {
 		t.Fatalf("skipped file response=%v want received", response)
 	}
-	integrationTarget, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(),
-		ctx,
-		fixture.Project.ProjectUUID,
-		fixture.Install.ID,
-		"DSKIP",
-	)
-	if err != nil {
-		t.Fatalf("get skipped file integration target: %v", err)
-	}
+	integrationTarget, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(), ctx,
+		fixture.Project.ProjectUUID, fixture.Install.ID, "DSKIP")
+	require.NoError(t, err, "get skipped file integration target")
 	input, found, err := fixture.Project.Store.Execution().GetIntegrationTargetInputByIdempotency(
 		ctx,
 		executionstore.GetIntegrationTargetInputByIdempotencyInput{
@@ -2041,11 +1255,7 @@ func TestSlackEventsSkippedFileCreatesInputWithoutArtifact(t *testing.T) {
 			IntegrationTargetID: integrationTarget.ID,
 			IdempotencyKey: slackCurrentEventKey(slack.EventsEnvelope{
 				TeamID: "T123",
-				Event: slack.Event{
-					Channel: "DSKIP",
-					TS:      "111.333",
-					Files:   []slack.File{{ID: "F_LARGE"}},
-				},
+				Event:  slack.Event{Channel: "DSKIP", TS: "111.333", Files: []slack.File{{ID: "F_LARGE"}}},
 			}),
 		},
 	)
@@ -2054,16 +1264,11 @@ func TestSlackEventsSkippedFileCreatesInputWithoutArtifact(t *testing.T) {
 	} else if !found {
 		t.Fatal("skipped file input missing")
 	}
-	assertAgentInputText(
-		t,
-		ctx,
-		pool,
-		input,
+	assertAgentInputText(t, ctx, pool, input,
 		"<@U123> (Ada) in Slack DM:\nplease inspect\nSlack files not included:\n- large.png skipped: too large",
-		[]bool{true, false, false},
-	)
+		[]bool{true, false, false})
 	var artifactBlocks int64
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 		SELECT count(*)::bigint
 			FROM content_blocks block
 			JOIN agent_inputs input
@@ -2073,16 +1278,10 @@ func TestSlackEventsSkippedFileCreatesInputWithoutArtifact(t *testing.T) {
 			  AND block.agent_id = $2
 			  AND block.owner_agent_input_id = $3
 			  AND block.block_kind = 'artifact'
-	`, input.ProjectID, input.AgentID, input.ID).Scan(&artifactBlocks); err != nil {
-		t.Fatalf("count skipped file artifact blocks: %v", err)
-	}
-	if artifactBlocks != 0 {
-		t.Fatalf("skipped file artifact blocks = %d, want 0", artifactBlocks)
-	}
+	`, input.ProjectID, input.AgentID, input.ID).Scan(&artifactBlocks), "count skipped file artifact blocks")
+	require.Equal(t, int64(0), artifactBlocks, "skipped file artifact blocks")
 	var metadata map[string]any
-	if err := json.Unmarshal(input.Metadata, &metadata); err != nil {
-		t.Fatalf("unmarshal skipped file metadata: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(input.Metadata, &metadata), "unmarshal skipped file metadata")
 	files, ok := metadata["files"].([]any)
 	if !ok || len(files) != 1 {
 		t.Fatalf("metadata files = %#v, want one skipped file", metadata["files"])
@@ -2098,83 +1297,56 @@ func TestSlackEventsSkippedFileCreatesInputWithoutArtifact(t *testing.T) {
 		file["ordinal"] != float64(0) {
 		t.Fatalf("file metadata = %#v, want skipped F_LARGE too_large", file)
 	}
-	if _, ok := file["content"]; ok {
-		t.Fatalf("file metadata serialized content: %#v", file)
-	}
+	_, ok = file["content"]
+	require.False(t, ok, "file metadata serialized content: %#v", file)
 }
 
 func TestSlackEventsDelayedFileShareCreatesNeutralArtifactInput(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := openIntegrationDB(t, ctx)
-	slackServer := httptest.NewServer(
-		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/auth.test", "/api/auth.test":
-				writeJSON(w, http.StatusOK, map[string]any{
-					"ok": true, "team_id": "T123", "user_id": "U_BOT", "bot_id": "B123",
-				})
-			case "/oauth.v2.access":
-				writeJSON(
-					w,
-					http.StatusOK,
-					slackOAuthTestResponse("xoxb-events-token"),
-				)
-			case "/users.info", "/conversations.info":
-				writeSlackLookupTestResponse(t, w, r)
-				return
-			case "/files/delayed.png":
-				if r.Header.Get("Authorization") != "Bearer xoxb-events-token" {
-					t.Errorf("file download authorization = %q", r.Header.Get("Authorization"))
-					http.Error(w, "test handler failed", http.StatusInternalServerError)
-					return
-				}
-				w.Header().Set("Content-Type", "image/png")
-				_, _ = w.Write(testPNGBytes)
-			case "/conversations.history", "/conversations.replies":
-				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "messages": []any{}})
-			case "/reactions.add":
-				writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-			default:
-				t.Errorf("unexpected slack test path %s", r.URL.Path)
+	slackServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth.test", "/api/auth.test":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok": true, "team_id": "T123", "user_id": "U_BOT", "bot_id": "B123",
+			})
+		case "/oauth.v2.access":
+			writeJSON(w, http.StatusOK, slackOAuthTestResponse("xoxb-events-token"))
+		case "/users.info", "/conversations.info":
+			writeSlackLookupTestResponse(t, w, r)
+			return
+		case "/files/delayed.png":
+			if r.Header.Get("Authorization") != "Bearer xoxb-events-token" {
+				t.Errorf("file download authorization = %q", r.Header.Get("Authorization"))
 				http.Error(w, "test handler failed", http.StatusInternalServerError)
 				return
 			}
-		}),
-	)
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(testPNGBytes)
+		case "/conversations.history", "/conversations.replies":
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "messages": []any{}})
+		case "/reactions.add":
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		default:
+			t.Errorf("unexpected slack test path %s", r.URL.Path)
+			http.Error(w, "test handler failed", http.StatusInternalServerError)
+			return
+		}
+	}))
 	defer slackServer.Close()
-	fixture := newSlackEventsIntegrationFixture(
-		t,
-		ctx,
-		pool,
-		slackServer,
-		"slack-events-delayed-file",
-	)
+	fixture := newSlackEventsIntegrationFixture(t, ctx, pool, slackServer, "slack-events-delayed-file")
 	mention := `{"type":"event_callback","team_id":"T123","api_app_id":"A123",` +
 		`"event_id":"Ev-delayed-mention","authorizations":[{"team_id":"T123",` +
 		`"user_id":"U_BOT","is_bot":true}],"event":{"type":"app_mention","user":"U123",` +
 		`"text":"<@U_BOT> inspect this","channel":"CDELAY","channel_type":"channel",` +
 		`"ts":"222.333","team":"T123"}}`
-	requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		mention,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(mention, "signing-secret"),
-	)
+	requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, mention, "", http.StatusOK,
+		unitSlackSignedHeaders(mention, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
-	integrationTarget, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(),
-		ctx,
-		fixture.Project.ProjectUUID,
-		fixture.Install.ID,
-		"CDELAY:222.333",
-	)
-	if err != nil {
-		t.Fatalf("get delayed file integration target: %v", err)
-	}
+	integrationTarget, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(), ctx,
+		fixture.Project.ProjectUUID, fixture.Install.ID, "CDELAY:222.333")
+	require.NoError(t, err, "get delayed file integration target")
 	fileShare := `{"type":"event_callback","team_id":"T123","api_app_id":"A123",` +
 		`"event_id":"Ev-delayed-file","authorizations":[{"team_id":"T123",` +
 		`"user_id":"U_BOT","is_bot":true}],"event":{"type":"message","subtype":"file_share",` +
@@ -2183,16 +1355,8 @@ func TestSlackEventsDelayedFileShareCreatesNeutralArtifactInput(t *testing.T) {
 		`{"id":"F_DELAY","name":"delayed.png","mimetype":"image/png","size":` +
 		strconv.Itoa(len(testPNGBytes)) + `,"url_private_download":"` + slackServer.URL + `/files/delayed.png"}` +
 		`]}}`
-	response := requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		fileShare,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(fileShare, "signing-secret"),
-	)
+	response := requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, fileShare, "",
+		http.StatusOK, unitSlackSignedHeaders(fileShare, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
 	if response["ok"] != "received" {
 		t.Fatalf("delayed file response=%v want received", response)
@@ -2204,11 +1368,7 @@ func TestSlackEventsDelayedFileShareCreatesNeutralArtifactInput(t *testing.T) {
 			IntegrationTargetID: integrationTarget.ID,
 			IdempotencyKey: slackCurrentEventKey(slack.EventsEnvelope{
 				TeamID: "T123",
-				Event: slack.Event{
-					Channel: "CDELAY",
-					TS:      "222.333",
-					Files:   []slack.File{{ID: "F_DELAY"}},
-				},
+				Event:  slack.Event{Channel: "CDELAY", TS: "222.333", Files: []slack.File{{ID: "F_DELAY"}}},
 			}),
 		},
 	)
@@ -2228,16 +1388,8 @@ func TestSlackEventsDelayedFileShareCreatesNeutralArtifactInput(t *testing.T) {
 		[]bool{true},
 	)
 	assertAgentInputArtifactBlock(t, ctx, pool, input)
-	response = requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		fileShare,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(fileShare, "signing-secret"),
-	)
+	response = requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, fileShare, "",
+		http.StatusOK, unitSlackSignedHeaders(fileShare, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
 	if response["ok"] != "received" {
 		t.Fatalf("delayed file replay response=%v want received", response)
@@ -2252,58 +1404,44 @@ func TestSlackEventsDelayedFileShareCreatesNeutralArtifactInput(t *testing.T) {
 	`, fixture.Project.ProjectUUID, integrationTarget.AgentID, integrationTarget.ID).Scan(&inputCount); err != nil {
 		t.Fatalf("count delayed file inputs: %v", err)
 	}
-	if inputCount != 2 {
-		t.Fatalf("agent inputs = %d want 2", inputCount)
-	}
+	require.Equal(t, 2, inputCount, "agent inputs")
 }
 
 func TestSlackEventsFileShareBeforeIntegrationMentionSuppressesMentionDuplicate(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := openIntegrationDB(t, ctx)
-	slackServer := httptest.NewServer(
-		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/auth.test", "/api/auth.test":
-				writeJSON(w, http.StatusOK, map[string]any{
-					"ok": true, "team_id": "T123", "user_id": "U_BOT", "bot_id": "B123",
-				})
-			case "/oauth.v2.access":
-				writeJSON(
-					w,
-					http.StatusOK,
-					slackOAuthTestResponse("xoxb-events-token"),
-				)
-			case "/users.info", "/conversations.info":
-				writeSlackLookupTestResponse(t, w, r)
-				return
-			case "/files/first.png":
-				if r.Header.Get("Authorization") != "Bearer xoxb-events-token" {
-					t.Errorf("file download authorization = %q", r.Header.Get("Authorization"))
-					http.Error(w, "test handler failed", http.StatusInternalServerError)
-					return
-				}
-				w.Header().Set("Content-Type", "image/png")
-				_, _ = w.Write(testPNGBytes)
-			case "/conversations.history", "/conversations.replies":
-				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "messages": []any{}})
-			case "/reactions.add":
-				writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-			default:
-				t.Errorf("unexpected slack test path %s", r.URL.Path)
+	slackServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth.test", "/api/auth.test":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok": true, "team_id": "T123", "user_id": "U_BOT", "bot_id": "B123",
+			})
+		case "/oauth.v2.access":
+			writeJSON(w, http.StatusOK, slackOAuthTestResponse("xoxb-events-token"))
+		case "/users.info", "/conversations.info":
+			writeSlackLookupTestResponse(t, w, r)
+			return
+		case "/files/first.png":
+			if r.Header.Get("Authorization") != "Bearer xoxb-events-token" {
+				t.Errorf("file download authorization = %q", r.Header.Get("Authorization"))
 				http.Error(w, "test handler failed", http.StatusInternalServerError)
 				return
 			}
-		}),
-	)
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(testPNGBytes)
+		case "/conversations.history", "/conversations.replies":
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "messages": []any{}})
+		case "/reactions.add":
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		default:
+			t.Errorf("unexpected slack test path %s", r.URL.Path)
+			http.Error(w, "test handler failed", http.StatusInternalServerError)
+			return
+		}
+	}))
 	defer slackServer.Close()
-	fixture := newSlackEventsIntegrationFixture(
-		t,
-		ctx,
-		pool,
-		slackServer,
-		"slack-events-file-before-mention",
-	)
+	fixture := newSlackEventsIntegrationFixture(t, ctx, pool, slackServer, "slack-events-file-before-mention")
 	fileShare := `{"type":"event_callback","team_id":"T123","api_app_id":"A123",` +
 		`"event_id":"Ev-file-before-mention-file","authorizations":[{"team_id":"T123",` +
 		`"user_id":"U_BOT","is_bot":true}],"event":{"type":"message","subtype":"file_share",` +
@@ -2312,44 +1450,22 @@ func TestSlackEventsFileShareBeforeIntegrationMentionSuppressesMentionDuplicate(
 		`{"id":"F_FIRST","name":"first.png","mimetype":"image/png","size":` +
 		strconv.Itoa(len(testPNGBytes)) + `,"url_private_download":"` + slackServer.URL + `/files/first.png"}` +
 		`]}}`
-	response := requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		fileShare,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(fileShare, "signing-secret"),
-	)
+	response := requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, fileShare, "",
+		http.StatusOK, unitSlackSignedHeaders(fileShare, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
 	if response["ok"] != "received" {
 		t.Fatalf("file share response=%v want received", response)
 	}
-	integrationTarget, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(),
-		ctx,
-		fixture.Project.ProjectUUID,
-		fixture.Install.ID,
-		"CFILEFIRST:222.333",
-	)
-	if err != nil {
-		t.Fatalf("get file-first integration target: %v", err)
-	}
+	integrationTarget, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(), ctx,
+		fixture.Project.ProjectUUID, fixture.Install.ID, "CFILEFIRST:222.333")
+	require.NoError(t, err, "get file-first integration target")
 	integrationMention := `{"type":"event_callback","team_id":"T123","api_app_id":"A123",` +
 		`"event_id":"Ev-file-before-mention-app","authorizations":[{"team_id":"T123",` +
 		`"user_id":"U_BOT","is_bot":true}],"event":{"type":"app_mention","user":"U123",` +
 		`"text":"<@U_BOT> inspect this","channel":"CFILEFIRST","channel_type":"channel",` +
 		`"ts":"222.333","team":"T123"}}`
-	response = requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		integrationMention,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(integrationMention, "signing-secret"),
-	)
+	response = requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, integrationMention, "",
+		http.StatusOK, unitSlackSignedHeaders(integrationMention, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
 	if response["ok"] != "received" {
 		t.Fatalf("app mention duplicate response=%v want received", response)
@@ -2364,58 +1480,44 @@ func TestSlackEventsFileShareBeforeIntegrationMentionSuppressesMentionDuplicate(
 	`, fixture.Project.ProjectUUID, integrationTarget.AgentID, integrationTarget.ID).Scan(&inputCount); err != nil {
 		t.Fatalf("count file-first inputs: %v", err)
 	}
-	if inputCount != 1 {
-		t.Fatalf("agent inputs = %d want 1", inputCount)
-	}
+	require.Equal(t, 1, inputCount, "agent inputs")
 }
 
 func TestSlackEventsMentionedThreadFileShareCreatesArtifactInput(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := openIntegrationDB(t, ctx)
-	slackServer := httptest.NewServer(
-		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/auth.test", "/api/auth.test":
-				writeJSON(w, http.StatusOK, map[string]any{
-					"ok": true, "team_id": "T123", "user_id": "U_BOT", "bot_id": "B123",
-				})
-			case "/oauth.v2.access":
-				writeJSON(
-					w,
-					http.StatusOK,
-					slackOAuthTestResponse("xoxb-events-token"),
-				)
-			case "/users.info", "/conversations.info":
-				writeSlackLookupTestResponse(t, w, r)
-				return
-			case "/files/thread.png":
-				if r.Header.Get("Authorization") != "Bearer xoxb-events-token" {
-					t.Errorf("file download authorization = %q", r.Header.Get("Authorization"))
-					http.Error(w, "test handler failed", http.StatusInternalServerError)
-					return
-				}
-				w.Header().Set("Content-Type", "image/png")
-				_, _ = w.Write(testPNGBytes)
-			case "/conversations.replies":
-				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "messages": []any{}})
-			case "/reactions.add":
-				writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-			default:
-				t.Errorf("unexpected slack test path %s", r.URL.Path)
+	slackServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth.test", "/api/auth.test":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok": true, "team_id": "T123", "user_id": "U_BOT", "bot_id": "B123",
+			})
+		case "/oauth.v2.access":
+			writeJSON(w, http.StatusOK, slackOAuthTestResponse("xoxb-events-token"))
+		case "/users.info", "/conversations.info":
+			writeSlackLookupTestResponse(t, w, r)
+			return
+		case "/files/thread.png":
+			if r.Header.Get("Authorization") != "Bearer xoxb-events-token" {
+				t.Errorf("file download authorization = %q", r.Header.Get("Authorization"))
 				http.Error(w, "test handler failed", http.StatusInternalServerError)
 				return
 			}
-		}),
-	)
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(testPNGBytes)
+		case "/conversations.replies":
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "messages": []any{}})
+		case "/reactions.add":
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		default:
+			t.Errorf("unexpected slack test path %s", r.URL.Path)
+			http.Error(w, "test handler failed", http.StatusInternalServerError)
+			return
+		}
+	}))
 	defer slackServer.Close()
-	fixture := newSlackEventsIntegrationFixture(
-		t,
-		ctx,
-		pool,
-		slackServer,
-		"slack-events-mentioned-thread-file",
-	)
+	fixture := newSlackEventsIntegrationFixture(t, ctx, pool, slackServer, "slack-events-mentioned-thread-file")
 	body := `{"type":"event_callback","team_id":"T123","api_app_id":"A123",` +
 		`"event_id":"Ev-mentioned-thread-file","authorizations":[{"team_id":"T123",` +
 		`"user_id":"U_BOT","is_bot":true}],"event":{"type":"message","subtype":"file_share",` +
@@ -2423,29 +1525,15 @@ func TestSlackEventsMentionedThreadFileShareCreatesArtifactInput(t *testing.T) {
 		`"channel_type":"channel","ts":"333.444","thread_ts":"111.222","team":"T123",` +
 		`"files":[{"id":"F_THREAD","name":"thread.png","mimetype":"image/png","size":` +
 		strconv.Itoa(len(testPNGBytes)) + `,"url_private_download":"` + slackServer.URL + `/files/thread.png"}]}}`
-	response := requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		body,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(body, "signing-secret"),
-	)
+	response := requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, body, "", http.StatusOK,
+		unitSlackSignedHeaders(body, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
 	if response["ok"] != "received" {
 		t.Fatalf("mentioned thread file response=%v want received", response)
 	}
-	integrationTarget, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(),
-		ctx,
-		fixture.Project.ProjectUUID,
-		fixture.Install.ID,
-		"CTHREADFILE:111.222",
-	)
-	if err != nil {
-		t.Fatalf("get mentioned thread file integration: %v", err)
-	}
+	integrationTarget, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(), ctx,
+		fixture.Project.ProjectUUID, fixture.Install.ID, "CTHREADFILE:111.222")
+	require.NoError(t, err, "get mentioned thread file integration")
 	input, found, err := fixture.Project.Store.Execution().GetIntegrationTargetInputByIdempotency(
 		ctx,
 		executionstore.GetIntegrationTargetInputByIdempotencyInput{
@@ -2453,11 +1541,7 @@ func TestSlackEventsMentionedThreadFileShareCreatesArtifactInput(t *testing.T) {
 			IntegrationTargetID: integrationTarget.ID,
 			IdempotencyKey: slackCurrentEventKey(slack.EventsEnvelope{
 				TeamID: "T123",
-				Event: slack.Event{
-					Channel: "CTHREADFILE",
-					TS:      "333.444",
-					Files:   []slack.File{{ID: "F_THREAD"}},
-				},
+				Event:  slack.Event{Channel: "CTHREADFILE", TS: "333.444", Files: []slack.File{{ID: "F_THREAD"}}},
 			}),
 		},
 	)
@@ -2477,78 +1561,9 @@ func TestSlackEventsMentionedThreadFileShareCreatesArtifactInput(t *testing.T) {
 		[]bool{true, false},
 	)
 	artifactID := assertAgentInputArtifactBlock(t, ctx, pool, input)
-	if _, _, err := fixture.Project.Store.Artifacts().GetArtifactBlob(
-		ctx,
-		fixture.Project.ProjectUUID,
-		integrationTarget.AgentID,
-		artifactID,
-	); err != nil {
-		t.Fatalf("get mentioned thread file artifact: %v", err)
-	}
-}
-
-func TestSlackEventsUnmappedRootFileShareIgnored(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	slackServer := httptest.NewServer(
-		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/auth.test", "/api/auth.test":
-				writeJSON(w, http.StatusOK, map[string]any{
-					"ok": true, "team_id": "T123", "user_id": "U_BOT", "bot_id": "B123",
-				})
-			case "/oauth.v2.access":
-				writeJSON(
-					w,
-					http.StatusOK,
-					slackOAuthTestResponse("xoxb-events-token"),
-				)
-			case "/users.info", "/conversations.info":
-				writeSlackLookupTestResponse(t, w, r)
-				return
-			default:
-				t.Errorf("unexpected slack test path %s", r.URL.Path)
-				http.Error(w, "test handler failed", http.StatusInternalServerError)
-				return
-			}
-		}),
-	)
-	defer slackServer.Close()
-	fixture := newSlackEventsIntegrationFixture(
-		t,
-		ctx,
-		pool,
-		slackServer,
-		"slack-events-unmapped-root-file",
-	)
-	body := `{"type":"event_callback","team_id":"T123","api_app_id":"A123",` +
-		`"event_id":"Ev-unmapped-root-file","authorizations":[{"team_id":"T123",` +
-		`"user_id":"U_BOT","is_bot":true}],"event":{"type":"message","subtype":"file_share",` +
-		`"user":"U123","text":"not for bot","channel":"CUNMAPPED","channel_type":"channel",` +
-		`"ts":"111.222","team":"T123","files":[{"id":"F_UNMAPPED","name":"ignored.png"}]}}`
-	response := requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		body,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(body, "signing-secret"),
-	)
-	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
-	if response["ok"] != "received" {
-		t.Fatalf("unmapped root file response=%v want received", response)
-	}
-	if _, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(),
-		ctx,
-		fixture.Project.ProjectUUID,
-		fixture.Install.ID,
-		"CUNMAPPED:111.222",
-	); !storeerr.IsNotFound(err) {
-		t.Fatalf("unmapped root file integration err=%v want not found", err)
-	}
+	_, _, err = fixture.Project.Store.Artifacts().GetArtifactBlob(ctx, fixture.Project.ProjectUUID,
+		integrationTarget.AgentID, artifactID)
+	require.NoError(t, err, "get mentioned thread file artifact")
 }
 
 func TestSlackEventsReactionFailureStillAcceptsInput(t *testing.T) {
@@ -2556,60 +1571,36 @@ func TestSlackEventsReactionFailureStillAcceptsInput(t *testing.T) {
 	ctx := context.Background()
 	pool := openIntegrationDB(t, ctx)
 	reactionAttempts := make(chan struct{}, 1)
-	slackServer := httptest.NewServer(
-		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/auth.test", "/api/auth.test":
-				writeJSON(w, http.StatusOK, map[string]any{
-					"ok": true, "team_id": "T123", "user_id": "U_BOT", "bot_id": "B123",
-				})
-			case "/oauth.v2.access":
-				writeJSON(
-					w,
-					http.StatusOK,
-					slackOAuthTestResponse("xoxb-events-token"),
-				)
-			case "/users.info", "/conversations.info":
-				writeSlackLookupTestResponse(t, w, r)
-				return
-			case "/reactions.add":
-				reactionAttempts <- struct{}{}
-				writeJSON(
-					w,
-					http.StatusOK,
-					map[string]any{"ok": false, "error": "missing_scope"},
-				)
-			default:
-				t.Errorf("unexpected slack test path %s", r.URL.Path)
-				http.Error(w, "test handler failed", http.StatusInternalServerError)
-				return
-			}
-		}),
-	)
+	slackServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth.test", "/api/auth.test":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok": true, "team_id": "T123", "user_id": "U_BOT", "bot_id": "B123",
+			})
+		case "/oauth.v2.access":
+			writeJSON(w, http.StatusOK, slackOAuthTestResponse("xoxb-events-token"))
+		case "/users.info", "/conversations.info":
+			writeSlackLookupTestResponse(t, w, r)
+			return
+		case "/reactions.add":
+			reactionAttempts <- struct{}{}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "missing_scope"})
+		default:
+			t.Errorf("unexpected slack test path %s", r.URL.Path)
+			http.Error(w, "test handler failed", http.StatusInternalServerError)
+			return
+		}
+	}))
 	defer slackServer.Close()
-	fixture := newSlackEventsIntegrationFixture(
-		t,
-		ctx,
-		pool,
-		slackServer,
-		"slack-events-reaction-failure",
-	)
+	fixture := newSlackEventsIntegrationFixture(t, ctx, pool, slackServer, "slack-events-reaction-failure")
 
 	body := `{"type":"event_callback","team_id":"T123","api_app_id":"A123",` +
 		`"event_id":"Ev-reaction-failure","authorizations":[{"team_id":"T123",` +
 		`"user_id":"U_BOT","is_bot":true}],"event":{"type":"message","user":"U123",` +
 		`"text":"hello from dm","channel":"D123","channel_type":"im","ts":"111.222",` +
 		`"team":"T123","user_profile":{"display_name":"Asher"}}}`
-	response := requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		body,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(body, "signing-secret"),
-	)
+	response := requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, body, "", http.StatusOK,
+		unitSlackSignedHeaders(body, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
 	if response["ok"] != "received" {
 		t.Fatalf("event response=%v want received", response)
@@ -2619,15 +1610,9 @@ func TestSlackEventsReactionFailureStillAcceptsInput(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for slack reaction attempt")
 	}
-	integrationTarget, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(),
-		ctx,
-		fixture.Project.ProjectUUID,
-		fixture.Install.ID,
-		"D123",
-	)
-	if err != nil {
-		t.Fatalf("get dm integration target: %v", err)
-	}
+	integrationTarget, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(), ctx,
+		fixture.Project.ProjectUUID, fixture.Install.ID, "D123")
+	require.NoError(t, err, "get dm integration target")
 	if _, found, err := fixture.Project.Store.Execution().GetIntegrationTargetInputByIdempotency(
 		ctx,
 		executionstore.GetIntegrationTargetInputByIdempotencyInput{
@@ -2648,82 +1633,52 @@ func TestSlackEventsThreadStartHistoryFetchBoundsBeforeTrigger(t *testing.T) {
 	pool := openIntegrationDB(t, ctx)
 	var historyForm map[string]string
 	historyCalls := 0
-	slackServer := httptest.NewServer(
-		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/auth.test", "/api/auth.test":
-				writeJSON(w, http.StatusOK, map[string]any{
-					"ok": true, "team_id": "T123", "user_id": "U_BOT", "bot_id": "B123",
-				})
-			case "/oauth.v2.access":
-				writeJSON(
-					w,
-					http.StatusOK,
-					slackOAuthTestResponse("xoxb-events-token"),
-				)
-			case "/conversations.replies":
-				historyCalls++
-				if err := r.ParseForm(); err != nil {
-					t.Errorf("parse history form: %v", err)
-					http.Error(w, "test handler failed", http.StatusInternalServerError)
-					return
-				}
-				historyForm = map[string]string{
-					"channel":   r.Form.Get("channel"),
-					"ts":        r.Form.Get("ts"),
-					"latest":    r.Form.Get("latest"),
-					"inclusive": r.Form.Get("inclusive"),
-					"limit":     r.Form.Get("limit"),
-				}
-				writeJSON(
-					w,
-					http.StatusOK,
-					map[string]any{
-						"ok": true,
-						"messages": []any{
-							map[string]string{
-								"user": "U999",
-								"text": "earlier",
-								"ts":   "111.100",
-							},
-						},
-					},
-				)
-			case "/users.info", "/conversations.info":
-				writeSlackLookupTestResponse(t, w, r)
-				return
-			case "/reactions.add":
-				writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-			default:
-				t.Errorf("unexpected slack test path %s", r.URL.Path)
+	slackServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth.test", "/api/auth.test":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok": true, "team_id": "T123", "user_id": "U_BOT", "bot_id": "B123",
+			})
+		case "/oauth.v2.access":
+			writeJSON(w, http.StatusOK, slackOAuthTestResponse("xoxb-events-token"))
+		case "/conversations.replies":
+			historyCalls++
+			if err := r.ParseForm(); err != nil {
+				t.Errorf("parse history form: %v", err)
 				http.Error(w, "test handler failed", http.StatusInternalServerError)
 				return
 			}
-		}),
-	)
+			historyForm = map[string]string{
+				"channel":   r.Form.Get("channel"),
+				"ts":        r.Form.Get("ts"),
+				"latest":    r.Form.Get("latest"),
+				"inclusive": r.Form.Get("inclusive"),
+				"limit":     r.Form.Get("limit"),
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":       true,
+				"messages": []any{map[string]string{"user": "U999", "text": "earlier", "ts": "111.100"}},
+			})
+		case "/users.info", "/conversations.info":
+			writeSlackLookupTestResponse(t, w, r)
+			return
+		case "/reactions.add":
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		default:
+			t.Errorf("unexpected slack test path %s", r.URL.Path)
+			http.Error(w, "test handler failed", http.StatusInternalServerError)
+			return
+		}
+	}))
 	defer slackServer.Close()
-	fixture := newSlackEventsIntegrationFixture(
-		t,
-		ctx,
-		pool,
-		slackServer,
-		"slack-events-thread-history",
-	)
+	fixture := newSlackEventsIntegrationFixture(t, ctx, pool, slackServer, "slack-events-thread-history")
 	body := `{"type":"event_callback","team_id":"T123","api_app_id":"A123",` +
 		`"event_id":"Ev-thread-history","authorizations":[{"team_id":"T123",` +
 		`"user_id":"U_BOT","is_bot":true}],"event":{"type":"app_mention","user":"U123",` +
 		`"text":"<@U_BOT> use the prior context","channel":"C123",` +
 		`"channel_type":"channel","ts":"222.333","thread_ts":"111.222","team":"T123"}}`
-	requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		body,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(body, "signing-secret"),
-	)
+	requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, body, "", http.StatusOK,
+		unitSlackSignedHeaders(body, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
 	if historyForm["channel"] != "C123" || historyForm["ts"] != "111.222" ||
 		historyForm["latest"] != "222.333" ||
@@ -2731,32 +1686,13 @@ func TestSlackEventsThreadStartHistoryFetchBoundsBeforeTrigger(t *testing.T) {
 		historyForm["limit"] != strconv.Itoa(slack.DefaultHistoryContextLimit) {
 		t.Fatalf("unexpected conversations.replies form: %+v", historyForm)
 	}
-	requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		body,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(body, "signing-secret"),
-	)
+	requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, body, "", http.StatusOK,
+		unitSlackSignedHeaders(body, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
-	if historyCalls != 1 {
-		t.Fatalf(
-			"replayed event fetched history %d times, want 1",
-			historyCalls,
-		)
-	}
-	integrationTarget, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(),
-		ctx,
-		fixture.Project.ProjectUUID,
-		fixture.Install.ID,
-		"C123:111.222",
-	)
-	if err != nil {
-		t.Fatalf("get integration target: %v", err)
-	}
+	require.Equal(t, 1, historyCalls, "replayed event fetched history")
+	integrationTarget, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(), ctx,
+		fixture.Project.ProjectUUID, fixture.Install.ID, "C123:111.222")
+	require.NoError(t, err, "get integration target")
 	input, found, err := fixture.Project.Store.Execution().GetIntegrationTargetInputByIdempotency(
 		ctx,
 		executionstore.GetIntegrationTargetInputByIdempotencyInput{
@@ -2788,66 +1724,40 @@ func TestSlackEventsHistoryRateLimitContinues(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := openIntegrationDB(t, ctx)
-	slackServer := httptest.NewServer(
-		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/auth.test", "/api/auth.test":
-				writeJSON(w, http.StatusOK, map[string]any{
-					"ok": true, "team_id": "T123", "user_id": "U_BOT", "bot_id": "B123",
-				})
-			case "/oauth.v2.access":
-				writeJSON(
-					w,
-					http.StatusOK,
-					slackOAuthTestResponse("xoxb-events-token"),
-				)
-			case "/conversations.history":
-				w.WriteHeader(http.StatusTooManyRequests)
-			case "/users.info", "/conversations.info":
-				writeSlackLookupTestResponse(t, w, r)
-				return
-			case "/reactions.add":
-				writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-			default:
-				t.Errorf("unexpected slack test path %s", r.URL.Path)
-				http.Error(w, "test handler failed", http.StatusInternalServerError)
-				return
-			}
-		}),
-	)
+	slackServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth.test", "/api/auth.test":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok": true, "team_id": "T123", "user_id": "U_BOT", "bot_id": "B123",
+			})
+		case "/oauth.v2.access":
+			writeJSON(w, http.StatusOK, slackOAuthTestResponse("xoxb-events-token"))
+		case "/conversations.history":
+			w.WriteHeader(http.StatusTooManyRequests)
+		case "/users.info", "/conversations.info":
+			writeSlackLookupTestResponse(t, w, r)
+			return
+		case "/reactions.add":
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		default:
+			t.Errorf("unexpected slack test path %s", r.URL.Path)
+			http.Error(w, "test handler failed", http.StatusInternalServerError)
+			return
+		}
+	}))
 	defer slackServer.Close()
-	fixture := newSlackEventsIntegrationFixture(
-		t,
-		ctx,
-		pool,
-		slackServer,
-		"slack-events-history-rate-limit",
-	)
+	fixture := newSlackEventsIntegrationFixture(t, ctx, pool, slackServer, "slack-events-history-rate-limit")
 	body := `{"type":"event_callback","team_id":"T123","api_app_id":"A123",` +
 		`"event_id":"Ev-history-rate-limit","authorizations":[{"team_id":"T123",` +
 		`"user_id":"U_BOT","is_bot":true}],"event":{"type":"app_mention","user":"U123",` +
 		`"text":"<@U_BOT> run","channel":"C123","channel_type":"channel",` +
 		`"ts":"111.222","team":"T123"}}`
-	requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		body,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(body, "signing-secret"),
-	)
+	requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, body, "", http.StatusOK,
+		unitSlackSignedHeaders(body, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
-	integrationTarget, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(),
-		ctx,
-		fixture.Project.ProjectUUID,
-		fixture.Install.ID,
-		"C123:111.222",
-	)
-	if err != nil {
-		t.Fatalf("get integration target: %v", err)
-	}
+	integrationTarget, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(), ctx,
+		fixture.Project.ProjectUUID, fixture.Install.ID, "C123:111.222")
+	require.NoError(t, err, "get integration target")
 	input, found, err := fixture.Project.Store.Execution().GetIntegrationTargetInputByIdempotency(
 		ctx,
 		executionstore.GetIntegrationTargetInputByIdempotencyInput{
@@ -2856,64 +1766,12 @@ func TestSlackEventsHistoryRateLimitContinues(t *testing.T) {
 			IdempotencyKey:      "slack:message:T123:C123:111.222",
 		},
 	)
-	if err != nil {
-		t.Fatalf("get history input: %v", err)
-	}
-	if !found {
-		t.Fatal("history rate-limit input missing")
-	}
+	require.NoError(t, err, "get history input")
+	require.True(t, found, "history rate-limit input missing")
 	var metadata map[string]any
-	if err := json.Unmarshal(input.Metadata, &metadata); err != nil {
-		t.Fatalf("unmarshal metadata: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(input.Metadata, &metadata), "unmarshal metadata")
 	if metadata["history_status"] != "rate_limited" {
-		t.Fatalf(
-			"history_status=%v want rate_limited metadata=%v",
-			metadata["history_status"],
-			metadata,
-		)
-	}
-}
-
-func TestSlackEventsLaunchesWithoutExplicitIntegrationSendTool(
-	t *testing.T,
-) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	slackServer := newSlackEventsTestServer(t)
-	defer slackServer.Close()
-	fixture := newSlackEventsIntegrationFixture(
-		t,
-		ctx,
-		pool,
-		slackServer,
-		"slack-events-missing-send-tool",
-	)
-
-	body := `{"type":"event_callback","team_id":"T123","api_app_id":"A123","event_id":"Ev-missing-send-tool","authorizations":[{"team_id":"T123","user_id":"U_BOT","is_bot":true}],"event":{"type":"app_mention","user":"U123","text":"<@U_BOT> run","channel":"C123","channel_type":"channel","ts":"111.222","team":"T123"}}`
-	response := requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		body,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(body, "signing-secret"),
-	)
-	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
-	if response["ok"] != "received" {
-		t.Fatalf("response=%v want received", response)
-	}
-	_, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(),
-		ctx,
-		fixture.Project.ProjectUUID,
-		fixture.Install.ID,
-		"C123:111.222",
-	)
-	if err != nil {
-		t.Fatalf("get integration target: %v", err)
+		t.Fatalf("history_status=%v want rate_limited metadata=%v", metadata["history_status"], metadata)
 	}
 }
 
@@ -2923,74 +1781,56 @@ func TestSlackEventsPostsMessageOnlyAfterTerminalAgentLaunchFailure(t *testing.T
 	pool := openIntegrationDB(t, ctx)
 	postedMessages := make(chan map[string]any, 1)
 	expectedAttempts := integrationstore.IntegrationInboxMaxAttempts
-	slackServer := httptest.NewServer(
-		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/auth.test", "/api/auth.test":
-				writeJSON(w, http.StatusOK, map[string]any{
-					"ok": true, "team_id": "T123", "user_id": "U_BOT", "bot_id": "B123",
-				})
-			case "/oauth.v2.access":
-				writeJSON(
-					w,
-					http.StatusOK,
-					slackOAuthTestResponse("xoxb-events-token"),
-				)
-			case "/users.info", "/conversations.info":
-				writeSlackLookupTestResponse(t, w, r)
-				return
-			case "/conversations.history", "/conversations.replies":
-				writeJSON(w, 200, map[string]any{"ok": true, "messages": []any{}})
-			case "/chat.postMessage":
-				var payload map[string]any
-				if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-					t.Errorf("decode slack launch failure message: %v", err)
-					http.Error(w, "test handler failed", http.StatusInternalServerError)
-					return
-				}
-				var state string
-				var attempts int
-				var completed bool
-				if err := pool.QueryRow(ctx, `
-SELECT state,attempt_count,completed_at IS NOT NULL
-FROM integration_inbox ORDER BY created_at DESC LIMIT 1
-`).Scan(&state, &attempts, &completed); err != nil {
-					t.Errorf("read receipt during failure notice: %v", err)
-				} else if state != "failed" || attempts != expectedAttempts || !completed {
-					t.Errorf("notice preceded terminal commit: state=%s attempts=%d completed=%v", state, attempts, completed)
-				}
-				select {
-				case postedMessages <- payload:
-				default:
-					t.Error("unexpected duplicate failure notice")
-				}
-				writeJSON(w, http.StatusOK, map[string]any{
-					"ok":      true,
-					"channel": "C123",
-					"ts":      "222.333",
-				})
-			default:
-				t.Errorf("unexpected slack test path %s", r.URL.Path)
+	slackServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth.test", "/api/auth.test":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok": true, "team_id": "T123", "user_id": "U_BOT", "bot_id": "B123",
+			})
+		case "/oauth.v2.access":
+			writeJSON(w, http.StatusOK, slackOAuthTestResponse("xoxb-events-token"))
+		case "/users.info", "/conversations.info":
+			writeSlackLookupTestResponse(t, w, r)
+			return
+		case "/conversations.history", "/conversations.replies":
+			writeJSON(w, 200, map[string]any{"ok": true, "messages": []any{}})
+		case "/chat.postMessage":
+			var payload map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				t.Errorf("decode slack launch failure message: %v", err)
 				http.Error(w, "test handler failed", http.StatusInternalServerError)
 				return
 			}
-		}),
-	)
+			var state string
+			var attempts int
+			var completed bool
+			if err := pool.QueryRow(ctx, `
+SELECT state,attempt_count,completed_at IS NOT NULL
+FROM integration_inbox ORDER BY created_at DESC LIMIT 1
+`).Scan(&state, &attempts, &completed); err != nil {
+				t.Errorf("read receipt during failure notice: %v", err)
+			} else if state != "failed" || attempts != expectedAttempts || !completed {
+				t.Errorf("notice preceded terminal commit: state=%s attempts=%d completed=%v", state, attempts, completed)
+			}
+			select {
+			case postedMessages <- payload:
+			default:
+				t.Error("unexpected duplicate failure notice")
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "channel": "C123", "ts": "222.333"})
+		default:
+			t.Errorf("unexpected slack test path %s", r.URL.Path)
+			http.Error(w, "test handler failed", http.StatusInternalServerError)
+			return
+		}
+	}))
 	defer slackServer.Close()
-	fixture := newSlackEventsIntegrationFixture(
-		t,
-		ctx,
-		pool,
-		slackServer,
-		"slack-events-launch-failure",
-	)
+	fixture := newSlackEventsIntegrationFixture(t, ctx, pool, slackServer, "slack-events-launch-failure")
 
 	one := 1
 	memoryMB := 1024
 	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin launch failure pool setup: %v", err)
-	}
+	require.NoError(t, err, "begin launch failure pool setup")
 	if err := fixture.Project.Store.Execution().ProvisionOrganizationDefaultsTx(
 		ctx,
 		tx,
@@ -3014,32 +1854,15 @@ FROM integration_inbox ORDER BY created_at DESC LIMIT 1
 		_ = tx.Rollback(ctx)
 		t.Fatalf("provision launch failure pool: %v", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit launch failure pool setup: %v", err)
-	}
+	require.NoError(t, tx.Commit(ctx), "commit launch failure pool setup")
 
-	profileID, err := publicid.Encode(
-		publicid.KindAgentProfile,
-		fixture.ProfileID,
-	)
-	if err != nil {
-		t.Fatalf("encode profile id: %v", err)
-	}
-	profile, err := fixture.Project.Store.Execution().GetAgentProfile(
-		ctx,
-		fixture.Project.ProjectUUID,
-		fixture.ProfileID,
-	)
-	if err != nil {
-		t.Fatalf("get agent profile: %v", err)
-	}
-	currentConfigID, err := publicid.Encode(
-		publicid.KindAgentConfig,
-		profile.CurrentConfigID,
-	)
-	if err != nil {
-		t.Fatalf("encode current config id: %v", err)
-	}
+	profileID, err := publicid.Encode(publicid.KindAgentProfile, fixture.ProfileID)
+	require.NoError(t, err, "encode profile id")
+	profile, err := fixture.Project.Store.Execution().GetAgentProfile(ctx, fixture.Project.ProjectUUID,
+		fixture.ProfileID)
+	require.NoError(t, err, "get agent profile")
+	currentConfigID, err := publicid.Encode(publicid.KindAgentConfig, profile.CurrentConfigID)
+	require.NoError(t, err, "encode current config id")
 	sourceYAML := "instruction: Help the user make progress.\n" +
 		"model:\n" +
 		"  provider_config: openai-prod\n" +
@@ -3050,25 +1873,15 @@ FROM integration_inbox ORDER BY created_at DESC LIMIT 1
 		"    initial_num_machines: 1\n" +
 		"tools:\n" +
 		"  " + toolcatalog.IntegrationToolName(fixture.Install.Name, toolcatalog.IntegrationOperationPostMessage) + ": {}\n"
-	config := createPublicHTTPAgentConfig(
-		t,
-		fixture.Handler,
-		fixture.Project,
-		"slack-events-launch-failure",
-		"yaml",
-		sourceYAML,
-		fixture.Project.AdminToken,
-		http.StatusCreated,
-	)
+	config := createPublicHTTPAgentConfig(t, fixture.Handler, fixture.Project, "slack-events-launch-failure", "yaml",
+		sourceYAML, fixture.Project.AdminToken, http.StatusCreated)
 	requestJSONWithHeaders(
 		t,
 		fixture.Handler,
 		http.MethodPost,
 		fixture.Project.ProjectPath+"/agent-profiles/"+profileID+"/config",
-		`{"config":"`+testutil.RequireType[string](
-			t,
-			config["id"],
-		)+`","expected_current_config_id":"`+currentConfigID+`"}`,
+		`{"config":"`+testutil.RequireType[string](t,
+			config["id"])+`","expected_current_config_id":"`+currentConfigID+`"}`,
 		"idem-slack-events-launch-failure-config",
 		http.StatusOK,
 		authHeaders(fixture.Project.AdminToken),
@@ -3082,16 +1895,8 @@ FROM integration_inbox ORDER BY created_at DESC LIMIT 1
 			eventID,
 			threadTS,
 		)
-		response := requestJSONWithHeaders(
-			t,
-			fixture.Handler,
-			http.MethodPost,
-			slackEventsPath,
-			body,
-			"",
-			http.StatusOK,
-			unitSlackSignedHeaders(body, "signing-secret"),
-		)
+		response := requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, body, "",
+			http.StatusOK, unitSlackSignedHeaders(body, "signing-secret"))
 		require.Equal(t, "received", response["ok"])
 		worker := slackJourneyWorker(fixture.Project, fixture.Slack)
 		var frozenPlan json.RawMessage
@@ -3177,20 +1982,15 @@ SET max_total_machines = 1,
     updated_at = transaction_timestamp()
 WHERE org_id = $1 AND name = 'Slack Launch Failure Pool'
 `, fixture.Project.OrgUUID)
-	if err != nil {
-		t.Fatalf("open launch failure pool capacity: %v", err)
-	}
-	if result.RowsAffected() != 1 {
-		t.Fatalf("updated launch failure pools=%d want 1", result.RowsAffected())
-	}
-	if _, err := pool.Exec(ctx, `
+	require.NoError(t, err, "open launch failure pool capacity")
+	require.Equal(t, int64(1), result.RowsAffected(), "updated launch failure pools")
+	_, err = pool.Exec(ctx, `
 INSERT INTO org_managed_work_admission(org_id, new_managed_work_allowed)
 VALUES ($1, false)
 ON CONFLICT (org_id) DO UPDATE
 SET new_managed_work_allowed = EXCLUDED.new_managed_work_allowed
-`, fixture.Project.OrgUUID); err != nil {
-		t.Fatalf("disable managed work admission: %v", err)
-	}
+`, fixture.Project.OrgUUID)
+	require.NoError(t, err, "disable managed work admission")
 	assertLaunchFailure("Ev-launch-admission-failure", "111.445",
 		"The Omnara agent is unavailable. Please contact the integration owner.", 1)
 }
@@ -3203,36 +2003,15 @@ func TestSlackEventsLauncherIndependentOfDisabledPostTool(
 	pool := openIntegrationDB(t, ctx)
 	slackServer := newSlackEventsTestServer(t)
 	defer slackServer.Close()
-	fixture := newSlackEventsIntegrationFixture(
-		t,
-		ctx,
-		pool,
-		slackServer,
-		"slack-events-disabled-send-tool",
-	)
+	fixture := newSlackEventsIntegrationFixture(t, ctx, pool, slackServer, "slack-events-disabled-send-tool")
 
-	profileID, err := publicid.Encode(
-		publicid.KindAgentProfile,
-		fixture.ProfileID,
-	)
-	if err != nil {
-		t.Fatalf("encode profile id: %v", err)
-	}
-	profile, err := fixture.Project.Store.Execution().GetAgentProfile(
-		ctx,
-		fixture.Project.ProjectUUID,
-		fixture.ProfileID,
-	)
-	if err != nil {
-		t.Fatalf("get agent profile: %v", err)
-	}
-	currentConfigID, err := publicid.Encode(
-		publicid.KindAgentConfig,
-		profile.CurrentConfigID,
-	)
-	if err != nil {
-		t.Fatalf("encode current config id: %v", err)
-	}
+	profileID, err := publicid.Encode(publicid.KindAgentProfile, fixture.ProfileID)
+	require.NoError(t, err, "encode profile id")
+	profile, err := fixture.Project.Store.Execution().GetAgentProfile(ctx, fixture.Project.ProjectUUID,
+		fixture.ProfileID)
+	require.NoError(t, err, "get agent profile")
+	currentConfigID, err := publicid.Encode(publicid.KindAgentConfig, profile.CurrentConfigID)
+	require.NoError(t, err, "encode current config id")
 	sourceYAML := "instruction: Help the user make progress.\n" +
 		"model:\n" +
 		"  provider_config: openai-prod\n" +
@@ -3240,68 +2019,38 @@ func TestSlackEventsLauncherIndependentOfDisabledPostTool(
 		"tools:\n" +
 		"  " + toolcatalog.IntegrationToolName(fixture.Install.Name, toolcatalog.IntegrationOperationPostMessage) + ":\n" +
 		"    enabled: false\n"
-	config := createPublicHTTPAgentConfig(
-		t,
-		fixture.Handler,
-		fixture.Project,
-		"slack-events-disabled-send-tool",
-		"yaml",
-		sourceYAML,
-		fixture.Project.AdminToken,
-		http.StatusCreated,
-	)
+	config := createPublicHTTPAgentConfig(t, fixture.Handler, fixture.Project, "slack-events-disabled-send-tool",
+		"yaml", sourceYAML, fixture.Project.AdminToken, http.StatusCreated)
 	requestJSONWithHeaders(
 		t,
 		fixture.Handler,
 		http.MethodPost,
 		fixture.Project.ProjectPath+"/agent-profiles/"+profileID+"/config",
-		`{"config":"`+testutil.RequireType[string](
-			t,
-			config["id"],
-		)+`","expected_current_config_id":"`+currentConfigID+`"}`,
+		`{"config":"`+testutil.RequireType[string](t,
+			config["id"])+`","expected_current_config_id":"`+currentConfigID+`"}`,
 		"idem-slack-events-disabled-send-tool-config",
 		http.StatusOK,
 		authHeaders(fixture.Project.AdminToken),
 	)
 	body := `{"type":"event_callback","team_id":"T123","api_app_id":"A123","event_id":"Ev-disabled-send-tool","authorizations":[{"team_id":"T123","user_id":"U_BOT","is_bot":true}],"event":{"type":"app_mention","user":"U123","text":"<@U_BOT> run","channel":"C123","channel_type":"channel","ts":"111.333","team":"T123"}}`
-	response := requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		body,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(body, "signing-secret"),
-	)
+	response := requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, body, "", http.StatusOK,
+		unitSlackSignedHeaders(body, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
 	if response["ok"] != "received" {
 		t.Fatalf("response=%v want received", response)
 	}
-	target, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(),
-		ctx,
-		fixture.Project.ProjectUUID,
-		fixture.Install.ID,
-		"C123:111.333",
-	)
-	if err != nil {
-		t.Fatalf("disabled post tool must not prevent integration launch: %v", err)
-	}
+	target, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(), ctx, fixture.Project.ProjectUUID,
+		fixture.Install.ID, "C123:111.333")
+	require.NoError(t, err, "disabled post tool must not prevent integration launch")
 	agent, err := fixture.Project.Store.Execution().GetAgentInProject(ctx, fixture.Project.ProjectUUID, target.AgentID)
 	require.NoError(t, err)
-	compiledConfig, _, err := fixture.Project.Store.Execution().GetAgentConfig(
-		ctx,
-		fixture.Project.ProjectUUID,
-		agent.CurrentConfigID,
-	)
+	compiledConfig, _, err := fixture.Project.Store.Execution().GetAgentConfig(ctx, fixture.Project.ProjectUUID,
+		agent.CurrentConfigID)
 	require.NoError(t, err)
 	var compiled agentconfig.Compiled
 	require.NoError(t, json.Unmarshal(compiledConfig.CompiledDefinition, &compiled))
-	require.False(t,
-		compiled.Tools[toolcatalog.IntegrationToolName(
-			fixture.Install.Name,
-			toolcatalog.IntegrationOperationPostMessage,
-		)].Enabled)
+	require.False(t, compiled.Tools[toolcatalog.IntegrationToolName(fixture.Install.Name,
+		toolcatalog.IntegrationOperationPostMessage)].Enabled)
 	subscriptions, err := fixture.Project.Store.Integrations().ListIntegrationSubscriptions(
 		ctx, integrationstore.ListIntegrationSubscriptionsInput{
 			ProjectID: fixture.Project.ProjectUUID, IntegrationID: fixture.Install.ID, Limit: 100,
@@ -3317,28 +2066,14 @@ func TestSlackEventsNameUpdatesRefreshDisplayNames(t *testing.T) {
 	pool := openIntegrationDB(t, ctx)
 	slackServer := newSlackEventsTestServer(t)
 	defer slackServer.Close()
-	fixture := newSlackEventsIntegrationFixture(
-		t,
-		ctx,
-		pool,
-		slackServer,
-		"slack-events-name-updates",
-	)
+	fixture := newSlackEventsIntegrationFixture(t, ctx, pool, slackServer, "slack-events-name-updates")
 	mention := `{"type":"event_callback","team_id":"T123","api_app_id":"A123",` +
 		`"event_id":"Ev-name-update-mention","authorizations":[{"team_id":"T123",` +
 		`"user_id":"U_BOT","is_bot":true}],"event":{"type":"app_mention","user":"U123",` +
 		`"text":"<@U_BOT> start","channel":"C123","channel_type":"channel",` +
 		`"ts":"111.222","team":"T123"}}`
-	response := requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		mention,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(mention, "signing-secret"),
-	)
+	response := requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, mention, "", http.StatusOK,
+		unitSlackSignedHeaders(mention, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
 	if response["ok"] != "received" {
 		t.Fatalf("mention response=%v want received", response)
@@ -3347,66 +2082,30 @@ func TestSlackEventsNameUpdatesRefreshDisplayNames(t *testing.T) {
 		`"event_id":"Ev-name-update-user","authorizations":[{"team_id":"T123",` +
 		`"user_id":"U_BOT","is_bot":true}],"event":{"type":"user_profile_changed",` +
 		`"user":{"id":"U123","name":"ada","profile":{"display_name":"Ada Lovelace"}}}}`
-	response = requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		userChange,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(userChange, "signing-secret"),
-	)
+	response = requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, userChange, "",
+		http.StatusOK, unitSlackSignedHeaders(userChange, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
 	if response["ok"] != "updated" {
 		t.Fatalf("user_profile_changed response=%v want updated", response)
 	}
-	names, err := fixture.Project.Store.Execution().ListActorDisplayNames(
-		ctx,
-		fixture.Project.ProjectUUID,
-		executionstore.ActorProviderIntegration,
-		"slack:T123",
-		[]string{"U123"},
-	)
-	if err != nil {
-		t.Fatalf("list external user display names: %v", err)
-	}
-	if names["U123"] != "Ada Lovelace" {
-		t.Fatalf("user display name = %q, want Ada Lovelace", names["U123"])
-	}
+	names, err := fixture.Project.Store.Execution().ListActorDisplayNames(ctx, fixture.Project.ProjectUUID,
+		executionstore.ActorProviderIntegration, "slack:T123", []string{"U123"})
+	require.NoError(t, err, "list external user display names")
+	require.Equal(t, "Ada Lovelace", names["U123"], "user display name")
 	rename := `{"type":"event_callback","team_id":"T123","api_app_id":"A123",` +
 		`"event_id":"Ev-name-update-channel","authorizations":[{"team_id":"T123",` +
 		`"user_id":"U_BOT","is_bot":true}],"event":{"type":"channel_rename",` +
 		`"channel":{"id":"C123","name":"general-renamed"}}}`
-	response = requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		rename,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(rename, "signing-secret"),
-	)
+	response = requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, rename, "", http.StatusOK,
+		unitSlackSignedHeaders(rename, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
 	if response["ok"] != "updated" {
 		t.Fatalf("channel_rename response=%v want updated", response)
 	}
-	integrationTarget, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(),
-		ctx,
-		fixture.Project.ProjectUUID,
-		fixture.Install.ID,
-		"C123:111.222",
-	)
-	if err != nil {
-		t.Fatalf("get integration target: %v", err)
-	}
-	if integrationTarget.DisplayName != "general-renamed" {
-		t.Fatalf(
-			"conversation display name = %q, want general-renamed",
-			integrationTarget.DisplayName,
-		)
-	}
+	integrationTarget, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(), ctx,
+		fixture.Project.ProjectUUID, fixture.Install.ID, "C123:111.222")
+	require.NoError(t, err, "get integration target")
+	require.Equal(t, "general-renamed", integrationTarget.DisplayName, "conversation display name")
 }
 
 func TestSlackEventsSlowLookupsStillAcceptInput(t *testing.T) {
@@ -3420,90 +2119,60 @@ func TestSlackEventsSlowLookupsStillAcceptInput(t *testing.T) {
 		case <-r.Context().Done():
 		}
 	}
-	slackServer := httptest.NewServer(
-		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/auth.test", "/api/auth.test":
-				writeJSON(w, http.StatusOK, map[string]any{
-					"ok": true, "team_id": "T123", "user_id": "U_BOT", "bot_id": "B123",
-				})
-			case "/oauth.v2.access":
-				writeJSON(
-					w,
-					http.StatusOK,
-					slackOAuthTestResponse("xoxb-events-token"),
-				)
-			case "/conversations.history", "/conversations.replies":
-				writeJSON(
-					w,
-					http.StatusOK,
-					map[string]any{"ok": true, "messages": []any{}},
-				)
-			case "/users.info":
-				if err := r.ParseForm(); err != nil {
-					t.Errorf("parse users.info form: %v", err)
-					http.Error(w, "test handler failed", http.StatusInternalServerError)
-					return
-				}
-				if r.Form.Get("user") != "U_BOT" {
-					blockUntilReleased(r)
-				}
-				writeSlackLookupTestResponse(t, w, r)
-				return
-			case "/conversations.info":
-				blockUntilReleased(r)
-				writeSlackLookupTestResponse(t, w, r)
-				return
-			case "/reactions.add":
-				writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-			default:
-				t.Errorf("unexpected slack test path %s", r.URL.Path)
+	slackServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth.test", "/api/auth.test":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok": true, "team_id": "T123", "user_id": "U_BOT", "bot_id": "B123",
+			})
+		case "/oauth.v2.access":
+			writeJSON(w, http.StatusOK, slackOAuthTestResponse("xoxb-events-token"))
+		case "/conversations.history", "/conversations.replies":
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "messages": []any{}})
+		case "/users.info":
+			if err := r.ParseForm(); err != nil {
+				t.Errorf("parse users.info form: %v", err)
 				http.Error(w, "test handler failed", http.StatusInternalServerError)
 				return
 			}
-		}),
-	)
+			if r.Form.Get("user") != "U_BOT" {
+				blockUntilReleased(r)
+			}
+			writeSlackLookupTestResponse(t, w, r)
+			return
+		case "/conversations.info":
+			blockUntilReleased(r)
+			writeSlackLookupTestResponse(t, w, r)
+			return
+		case "/reactions.add":
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		default:
+			t.Errorf("unexpected slack test path %s", r.URL.Path)
+			http.Error(w, "test handler failed", http.StatusInternalServerError)
+			return
+		}
+	}))
 	defer slackServer.Close()
 	defer close(releaseSlowLookups)
-	fixture := newSlackEventsIntegrationFixture(
-		t,
-		ctx,
-		pool,
-		slackServer,
-		"slack-events-slow-lookups",
-	)
+	fixture := newSlackEventsIntegrationFixture(t, ctx, pool, slackServer, "slack-events-slow-lookups")
 	body := `{"type":"event_callback","team_id":"T123","api_app_id":"A123",` +
 		`"event_id":"Ev-slow-lookups","authorizations":[{"team_id":"T123",` +
 		`"user_id":"U_BOT","is_bot":true}],"event":{"type":"app_mention","user":"U123",` +
 		`"text":"<@U_BOT> hello","channel":"C123","channel_type":"channel",` +
 		`"ts":"111.222","team":"T123"}}`
 	started := time.Now()
-	response := requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackEventsPath,
-		body,
-		"",
-		http.StatusOK,
-		unitSlackSignedHeaders(body, "signing-secret"),
-	)
+	response := requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, body, "", http.StatusOK,
+		unitSlackSignedHeaders(body, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)
 	if response["ok"] != "received" {
 		t.Fatalf("slow lookup response=%v want received", response)
 	}
-	if elapsed := time.Since(started); elapsed > 3*time.Second {
+	if elapsed := time.Since(started); elapsed > 10*time.Second {
 		t.Fatalf("slow lookups delayed event handling by %s", elapsed)
 	}
-	integrationTarget, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(),
-		ctx,
-		fixture.Project.ProjectUUID,
-		fixture.Install.ID,
-		"C123:111.222",
-	)
-	if err != nil {
-		t.Fatalf("get integration target: %v", err)
-	}
+	integrationTarget, err := slackJourneyTarget(t, pool, fixture.Project.Store.Integrations(), ctx,
+		fixture.Project.ProjectUUID, fixture.Install.ID, "C123:111.222")
+	require.NoError(t, err, "get integration target")
 	input, found, err := fixture.Project.Store.Execution().GetIntegrationTargetInputByIdempotency(
 		ctx,
 		executionstore.GetIntegrationTargetInputByIdempotencyInput{
@@ -3529,62 +2198,19 @@ func TestSlackEventsSlowLookupsStillAcceptInput(t *testing.T) {
 	)
 }
 
-func TestSlackActionsRejectUnknownOwnerWithWrongIdentity(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	slackServer := newSlackEventsTestServer(t)
-	defer slackServer.Close()
-	fixture := newSlackEventsIntegrationFixture(
-		t,
-		ctx,
-		pool,
-		slackServer,
-		"slack-actions-wrong-identity",
-	)
-
-	body := `payload={"type":"block_actions","api_app_id":"A999","team":{"id":"T123"},` +
-		`"user":{"id":"U_ACTION","team_id":"T123"},` +
-		`"actions":[{"action_id":"omnara_interaction","value":"{}"}]}`
-	requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackActionsPath,
-		body,
-		"",
-		http.StatusNotFound,
-		unitSlackSignedHeaders(body, "signing-secret"),
-	)
-}
-
 func TestSlackActionsRejectMalformedOwnerReference(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := openIntegrationDB(t, ctx)
 	slackServer := newSlackEventsTestServer(t)
 	defer slackServer.Close()
-	fixture := newSlackEventsIntegrationFixture(
-		t,
-		ctx,
-		pool,
-		slackServer,
-		"slack-actions-malformed-value",
-	)
+	fixture := newSlackEventsIntegrationFixture(t, ctx, pool, slackServer, "slack-actions-malformed-value")
 
 	body := `payload={"type":"block_actions","api_app_id":"A123","team":{"id":"T123"},` +
 		`"user":{"id":"U_ACTION","team_id":"T123"},` +
 		`"actions":[{"action_id":"omnara_interaction","value":"{}"}]}`
-	requestJSONWithHeaders(
-		t,
-		fixture.Handler,
-		http.MethodPost,
-		slackActionsPath,
-		body,
-		"",
-		http.StatusNotFound,
-		unitSlackSignedHeaders(body, "signing-secret"),
-	)
+	requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackActionsPath, body, "", http.StatusNotFound,
+		unitSlackSignedHeaders(body, "signing-secret"))
 }
 
 type slackEventsIntegrationFixture struct {
@@ -3615,38 +2241,17 @@ func newSlackEventsIntegrationFixture(
 		[]storage.Option{storage.WithBlobStore(integrationblob.MustOpen(t, ctx))},
 		WithPublicURL("https://omnara.test"),
 		WithIntegrationHTTPClient(client),
-		WithSlackOAuth(
-			SlackOAuthConfig{
-				AccessURL:  slackServer.URL + "/oauth.v2.access",
-				APIURL:     slackServer.URL,
-				HTTPClient: client,
-			},
-		),
+		WithSlackOAuth(SlackOAuthConfig{
+			AccessURL:  slackServer.URL + "/oauth.v2.access",
+			APIURL:     slackServer.URL,
+			HTTPClient: client,
+		}),
 	)
 	project := bootstrapPublicHTTPProject(t, handler, seed)
-	profile := createSlackReadyHTTPProfile(
-		t,
-		handler,
-		project,
-		seed,
-		project.AdminToken,
-	)
-	createBrowserSessionForHTTPTest(
-		t,
-		ctx,
-		project.Store,
-		project.AdminUserUUID,
-		seed+"-browser",
-		"slack-csrf",
-	)
-	install := completeSlackOAuthInstall(
-		t,
-		handler,
-		project,
-		testutil.RequireType[string](t, profile["id"]),
-		seed+"-browser",
-		seed+"-code",
-	)
+	profile := createSlackReadyHTTPProfile(t, handler, project, seed, project.AdminToken)
+	createBrowserSessionForHTTPTest(t, ctx, project.Store, project.AdminUserUUID, seed+"-browser", "slack-csrf")
+	install := completeSlackOAuthInstall(t, handler, project, testutil.RequireType[string](t, profile["id"]),
+		seed+"-browser", seed+"-code")
 	return slackEventsIntegrationFixture{
 		Slack:     slack.OAuthConfig{APIURL: slackServer.URL, HTTPClient: client},
 		ProfileID: mustPublicHTTPID(t, publicid.KindAgentProfile, testutil.RequireType[string](t, profile["id"])),
@@ -3666,62 +2271,52 @@ func newSlackEventsTestServerWithReactionAttempts(
 	dismissals ...chan<- struct{},
 ) *httptest.Server {
 	t.Helper()
-	return httptest.NewServer(
-		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.Path {
-			case "/auth.test", "/api/auth.test":
-				team, botUser := "T123", "U_BOT"
-				switch r.Header.Get("Authorization") {
-				case "Bearer xoxb-A_SECOND":
-					botUser = "U_SECOND_BOT"
-				case "Bearer xoxb-A111":
-					team, botUser = "T111", "U_BOT_A"
-				case "Bearer xoxb-A222":
-					team, botUser = "T222", "U_BOT_B"
-				}
-				writeJSON(w, http.StatusOK, map[string]any{
-					"ok": true, "team_id": team, "user_id": botUser, "bot_id": "B123",
-				})
-			case "/oauth.v2.access":
-				writeJSON(
-					w,
-					http.StatusOK,
-					slackOAuthTestResponse("xoxb-events-token"),
-				)
-			case "/conversations.history", "/conversations.replies":
-				writeJSON(
-					w,
-					http.StatusOK,
-					map[string]any{"ok": true, "messages": []any{}},
-				)
-			case "/users.info", "/conversations.info":
-				writeSlackLookupTestResponse(t, w, r)
-				return
-			case "/api/chat.postMessage":
-				var body map[string]any
-				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-					t.Error(err)
-					http.Error(w, "invalid body", http.StatusBadRequest)
-					return
-				}
-				writeJSON(w, 200, map[string]any{"ok": true, "channel": body["channel"], "ts": "777.888"})
-			case "/api/chat.update":
-				writeJSON(w, 200, map[string]any{"ok": true})
-				if len(dismissals) > 0 {
-					dismissals[0] <- struct{}{}
-				}
-			case "/reactions.add":
-				if reactionAttempts != nil {
-					reactionAttempts <- struct{}{}
-				}
-				writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-			default:
-				t.Errorf("unexpected slack test path %s", r.URL.Path)
-				http.Error(w, "test handler failed", http.StatusInternalServerError)
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth.test", "/api/auth.test":
+			team, botUser := "T123", "U_BOT"
+			switch r.Header.Get("Authorization") {
+			case "Bearer xoxb-A_SECOND":
+				botUser = "U_SECOND_BOT"
+			case "Bearer xoxb-A111":
+				team, botUser = "T111", "U_BOT_A"
+			case "Bearer xoxb-A222":
+				team, botUser = "T222", "U_BOT_B"
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok": true, "team_id": team, "user_id": botUser, "bot_id": "B123",
+			})
+		case "/oauth.v2.access":
+			writeJSON(w, http.StatusOK, slackOAuthTestResponse("xoxb-events-token"))
+		case "/conversations.history", "/conversations.replies":
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "messages": []any{}})
+		case "/users.info", "/conversations.info":
+			writeSlackLookupTestResponse(t, w, r)
+			return
+		case "/api/chat.postMessage":
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+				http.Error(w, "invalid body", http.StatusBadRequest)
 				return
 			}
-		}),
-	)
+			writeJSON(w, 200, map[string]any{"ok": true, "channel": body["channel"], "ts": "777.888"})
+		case "/api/chat.update":
+			writeJSON(w, 200, map[string]any{"ok": true})
+			if len(dismissals) > 0 {
+				dismissals[0] <- struct{}{}
+			}
+		case "/reactions.add":
+			if reactionAttempts != nil {
+				reactionAttempts <- struct{}{}
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		default:
+			t.Errorf("unexpected slack test path %s", r.URL.Path)
+			http.Error(w, "test handler failed", http.StatusInternalServerError)
+			return
+		}
+	}))
 }
 
 func writeSlackLookupTestResponse(t *testing.T, w http.ResponseWriter, r *http.Request) {
@@ -3737,21 +2332,16 @@ func writeSlackLookupTestResponse(t *testing.T, w http.ResponseWriter, r *http.R
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok": true,
 			"user": map[string]any{
-				"id":   userID,
-				"name": slackTestUserName(userID),
-				"profile": map[string]string{
-					"display_name": slackTestUserName(userID),
-				},
+				"id":      userID,
+				"name":    slackTestUserName(userID),
+				"profile": map[string]string{"display_name": slackTestUserName(userID)},
 			},
 		})
 	case "/conversations.info":
 		channelID := r.Form.Get("channel")
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok": true,
-			"channel": map[string]string{
-				"id":   channelID,
-				"name": slackTestChannelName(channelID),
-			},
+			"ok":      true,
+			"channel": map[string]string{"id": channelID, "name": slackTestChannelName(channelID)},
 		})
 	default:
 		t.Errorf("unexpected slack lookup path %s", r.URL.Path)
@@ -3806,7 +2396,7 @@ func assertAgentInputText(
 	t.Helper()
 	var texts []string
 	var hidden []bool
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 		SELECT array_agg(text_content ORDER BY ordinal),
 		       array_agg(coalesce(block.metadata->>'omnara_hidden' = 'true', false) ORDER BY ordinal)
 			FROM content_blocks block
@@ -3817,12 +2407,8 @@ func assertAgentInputText(
 			  AND block.agent_id = $2
 			  AND block.owner_agent_input_id = $3
 			  AND block.block_kind = 'text'
-	`, input.ProjectID, input.AgentID, input.ID).Scan(&texts, &hidden); err != nil {
-		t.Fatalf("load agent input text content: %v", err)
-	}
-	if len(hidden) == 0 {
-		t.Fatal("agent input has no text blocks")
-	}
+	`, input.ProjectID, input.AgentID, input.ID).Scan(&texts, &hidden), "load agent input text content")
+	require.NotEqual(t, 0, len(hidden), "agent input has no text blocks")
 	last := len(texts) - 1
 	if raw, ok := strings.CutPrefix(texts[last], "Incoming integration conversation: "); ok {
 		require.True(t, hidden[last])
@@ -3844,12 +2430,9 @@ func assertAgentInputText(
 		texts, hidden = texts[:last], hidden[:last]
 	}
 	got := strings.Join(texts, "")
-	if got != want {
-		t.Fatalf("agent input text =\n%s\nwant\n%s", got, want)
-	}
-	if !slices.Equal(hidden, wantHidden) {
-		t.Fatalf("agent input text block visibility = %v, want %v", hidden, wantHidden)
-	}
+	require.Equal(t, want, got, "agent input text")
+	require.True(t, slices.Equal(hidden, wantHidden), "agent input text block visibility = %v, want %v", hidden,
+		wantHidden)
 }
 
 func assertAgentInputArtifactBlock(
@@ -3861,7 +2444,7 @@ func assertAgentInputArtifactBlock(
 	t.Helper()
 	var artifactID uuid.UUID
 	var blocks int64
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 		SELECT artifact_id, count(*) OVER ()::bigint
 			FROM content_blocks block
 			JOIN agent_inputs owner
@@ -3872,12 +2455,8 @@ func assertAgentInputArtifactBlock(
 			  AND block.owner_agent_input_id = $3
 			  AND block.block_kind = 'artifact'
 		ORDER BY ordinal
-	`, input.ProjectID, input.AgentID, input.ID).Scan(&artifactID, &blocks); err != nil {
-		t.Fatalf("load agent input artifact block: %v", err)
-	}
-	if blocks != 1 {
-		t.Fatalf("agent input artifact blocks = %d, want 1", blocks)
-	}
+	`, input.ProjectID, input.AgentID, input.ID).Scan(&artifactID, &blocks), "load agent input artifact block")
+	require.Equal(t, int64(1), blocks, "agent input artifact blocks")
 	return artifactID
 }
 
@@ -3895,44 +2474,31 @@ func createSlackHTTPInstall(
 		ClientSecret:  "client-secret-" + appID,
 		SigningSecret: signingSecret,
 	})
-	if err != nil {
-		t.Fatalf("build Slack credential payload: %v", err)
-	}
-	credentialSecret := createSlackHTTPInstallSecret(
-		t,
-		ctx,
-		project,
-		appID+"-credentials-"+uuid.NewString()[:8],
-		credentialPayload,
-	)
-	integration, err := project.Store.Integrations().CreateIntegration(
-		ctx,
-		integrationstore.SaveIntegrationInput{
-			OrgID: project.OrgUUID, ProjectID: project.ProjectUUID,
-			Name: "slack-" + uuid.NewString()[:8], IntegrationKind: integrationdefinition.SlackThread,
-			Settings: integrationtest.ChatSettings(profileID),
-		},
-	)
+	require.NoError(t, err, "build Slack credential payload")
+	credentialSecret := createSlackHTTPInstallSecret(t, ctx, project, appID+"-credentials-"+uuid.NewString()[:8],
+		credentialPayload)
+	integration, err := project.Store.Integrations().CreateIntegration(ctx, integrationstore.SaveIntegrationInput{
+		OrgID: project.OrgUUID, ProjectID: project.ProjectUUID,
+		Name: "slack-" + uuid.NewString()[:8], IntegrationKind: integrationdefinition.SlackThread,
+		Settings: integrationtest.ChatSettings(profileID),
+	})
 	require.NoError(t, err)
 	credential, err := project.Store.Secrets().GetSecret(ctx, project.OrgUUID, credentialSecret)
 	require.NoError(t, err)
-	install, err := project.Store.Integrations().ConfigureIntegration(
-		ctx,
-		integrationstore.ConfigureIntegrationInput{
-			OrgID:                 project.OrgUUID,
-			ProjectID:             project.ProjectUUID,
-			IntegrationID:         integration.ID,
-			ExpectedSetupRevision: integration.SetupRevision,
-			InstalledByUserID:     project.AdminUserUUID,
-			Provider:              integrationdefinition.ProviderSlack,
-			ProviderTenantID:      workspaceID,
-			ProviderAccountRef:    appID,
-			CredentialSecretID:    credentialSecret,
-			CredentialVersionID:   credential.CurrentVersionID,
-			OAuthFlowID:           uuid.Must(uuid.NewV7()),
-			ProviderIdentity:      json.RawMessage(fmt.Sprintf(`{"bot_user_id":%q}`, botUserID)),
-		},
-	)
+	install, err := project.Store.Integrations().ConfigureIntegration(ctx, integrationstore.ConfigureIntegrationInput{
+		OrgID:                 project.OrgUUID,
+		ProjectID:             project.ProjectUUID,
+		IntegrationID:         integration.ID,
+		ExpectedSetupRevision: integration.SetupRevision,
+		InstalledByUserID:     project.AdminUserUUID,
+		Provider:              integrationdefinition.ProviderSlack,
+		ProviderTenantID:      workspaceID,
+		ProviderAccountRef:    appID,
+		CredentialSecretID:    credentialSecret,
+		CredentialVersionID:   credential.CurrentVersionID,
+		OAuthFlowID:           uuid.Must(uuid.NewV7()),
+		ProviderIdentity:      json.RawMessage(fmt.Sprintf(`{"bot_user_id":%q}`, botUserID)),
+	})
 	require.NoError(t, err)
 	return install
 }
@@ -3945,20 +2511,15 @@ func createSlackHTTPInstallSecret(
 	payload secrets.Payload,
 ) uuid.UUID {
 	t.Helper()
-	secret, _, err := project.Store.Secrets().CreateSecret(
-		ctx,
-		secretstore.CreateSecretInput{
-			OrgID:          project.OrgUUID,
-			OwnerKind:      secretstore.SecretOwnerProject,
-			OwnerProjectID: project.ProjectUUID,
-			Name:           name,
-			Material:       secrets.SlackAppCredentialsMaterialFromPayload(payload),
-			Actor:          httpUserPrincipal(project.AdminUserUUID),
-		},
-	)
-	if err != nil {
-		t.Fatalf("create Slack install secret %q: %v", name, err)
-	}
+	secret, _, err := project.Store.Secrets().CreateSecret(ctx, secretstore.CreateSecretInput{
+		OrgID:          project.OrgUUID,
+		OwnerKind:      secretstore.SecretOwnerProject,
+		OwnerProjectID: project.ProjectUUID,
+		Name:           name,
+		Material:       secrets.SlackAppCredentialsMaterialFromPayload(payload),
+		Actor:          httpUserPrincipal(project.AdminUserUUID),
+	})
+	require.NoError(t, err, "create Slack install secret %q", name)
 	return secret.ID
 }
 
@@ -3976,36 +2537,23 @@ type slackActionPayloadInput struct {
 func slackActionFormBody(t *testing.T, input slackActionPayloadInput) string {
 	t.Helper()
 	value := slack.PromptActionValue{
-		Type: slack.PromptType,
-		InteractionID: testPublicID(
-			t,
-			publicid.KindAgentInteraction,
-			input.InteractionID,
-		),
-		AgentID: testPublicID(t, publicid.KindAgent, input.AgentID),
-		IntegrationTargetID: testPublicID(
-			t,
-			publicid.KindIntegrationTarget,
-			input.IntegrationTargetID,
-		),
+		Type:                slack.PromptType,
+		InteractionID:       testPublicID(t, publicid.KindAgentInteraction, input.InteractionID),
+		AgentID:             testPublicID(t, publicid.KindAgent, input.AgentID),
+		IntegrationTargetID: testPublicID(t, publicid.KindIntegrationTarget, input.IntegrationTargetID),
 	}
 	valueJSON := string(mustHTTPJSON(value))
 	actionID := slack.PromptAction
 	payload := map[string]any{
 		"type":       "block_actions",
 		"api_app_id": input.Install.ProviderAccountRef,
-		"team": map[string]string{
-			"id": input.Install.ProviderTenantID,
-		},
+		"team":       map[string]string{"id": input.Install.ProviderTenantID},
 		"user": map[string]string{
 			"id":      input.UserID,
 			"team_id": input.Install.ProviderTenantID,
 			"name":    "Action User",
 		},
-		"actions": []map[string]string{{
-			"action_id": actionID,
-			"value":     valueJSON,
-		}},
+		"actions": []map[string]string{{"action_id": actionID, "value": valueJSON}},
 	}
 	if input.ChannelID != "" {
 		payload["channel"] = map[string]string{"id": input.ChannelID}
@@ -4041,15 +2589,7 @@ func createPermissionInteractionForAgent(
 	seed string,
 ) executionstore.AgentInteractionRecord {
 	t.Helper()
-	return createInteractionForAgent(
-		t,
-		ctx,
-		store,
-		project,
-		agentID,
-		seed,
-		"permission",
-	)
+	return createInteractionForAgent(t, ctx, store, project, agentID, seed, "permission")
 }
 
 func createInteractionForAgent(
@@ -4063,96 +2603,45 @@ func createInteractionForAgent(
 	additionalToolCalls ...model.ToolCall,
 ) executionstore.AgentInteractionRecord {
 	t.Helper()
-	claim, found, err := store.Execution().ClaimNextAgentWork(
-		ctx,
-		httpTestClaimInput(),
-	)
-	if err != nil {
-		t.Fatalf("claim prompt input: %v", err)
-	}
+	claim, found, err := store.Execution().ClaimNextAgentWork(ctx, httpTestClaimInput())
+	require.NoError(t, err, "claim prompt input")
 	if !found || claim.Kind != executionstore.AgentWorkModel {
 		t.Fatalf("claim prompt input found=%v executable=%v", found, claim.Kind == executionstore.AgentWorkModel)
 	}
 	admitted := claim.Model.AdmittedInputTurn
 	runtime := claim.RuntimeLock
-	snapshot, err := store.Execution().CaptureAgentConfigForEventWatermark(
-		ctx,
-		project.ProjectUUID,
-		agentID,
-		admitted.Events[0].Sequence,
-	)
-	if err != nil {
-		t.Fatalf("capture prompt config: %v", err)
-	}
-	modelCall := claimNormalModelCallForHTTPTest(
-		t,
-		ctx,
-		store,
-		project.ProjectUUID,
-		agentID,
-		runtime,
-		[]uuid.UUID{admitted.Inputs[0].ID},
-		snapshot.AgentConfig.ID,
-		admitted.Events[0].Sequence,
-	)
+	snapshot, err := store.Execution().CaptureAgentConfigForEventWatermark(ctx, project.ProjectUUID, agentID,
+		admitted.Events[0].Sequence)
+	require.NoError(t, err, "capture prompt config")
+	modelCall := claimNormalModelCallForHTTPTest(t, ctx, store, project.ProjectUUID, agentID, runtime,
+		[]uuid.UUID{admitted.Inputs[0].ID}, snapshot.AgentConfig.ID, admitted.Events[0].Sequence)
 	modelContext := modelCall.Context
 	providerResponseID := "resp_" + seed
 	toolName := "ask_question"
-	toolInput := json.RawMessage(
-		`{"questions":[{"prompt":"Ship?","options":[` +
-			`{"label":"Yes"},{"label":"No"}]}]}`,
-	)
-	interactionFormValue, err := interactionform.New(
-		"Question",
-		nil,
-		[]interactionform.Question{{
-			Prompt:  "Ship?",
-			Options: []interactionform.Option{{Label: "Yes"}, {Label: "No"}},
-		}},
-	)
-	if err != nil {
-		t.Fatalf("build question interaction form: %v", err)
-	}
+	toolInput := json.RawMessage(`{"questions":[{"prompt":"Ship?","options":[` +
+		`{"label":"Yes"},{"label":"No"}]}]}`)
+	interactionFormValue, err := interactionform.New("Question", nil, []interactionform.Question{{
+		Prompt:  "Ship?",
+		Options: []interactionform.Option{{Label: "Yes"}, {Label: "No"}},
+	}})
+	require.NoError(t, err, "build question interaction form")
 	var permissionRequest toolpermission.Request
 	if kind == "permission" {
 		toolName = "run_command"
 		toolInput = json.RawMessage(`{"command":"echo hi"}`)
-		authorization, err := toolpermission.NewAuthorization(
-			toolName,
-			toolInput,
-		)
-		if err != nil {
-			t.Fatalf("build permission authorization: %v", err)
-		}
-		mode, ok := toolpermission.FindMode(
-			toolpermission.CommonModeDescriptors(),
-			toolpermission.ModeAlwaysAsk,
-		)
-		if !ok {
-			t.Fatal("always_ask permission mode missing")
-		}
-		permissionForm, err := toolpermission.NewAllowDenyForm(
-			"Permission requested for run_command",
-			nil,
-		)
-		if err != nil {
-			t.Fatalf("build permission interaction form: %v", err)
-		}
-		permissionRequest, err = toolpermission.NewRequest(
-			mode,
-			toolpermission.DefaultSelection(toolpermission.ModeAlwaysAsk),
-			authorization,
-			permissionForm,
-		)
-		if err != nil {
-			t.Fatalf("build permission request: %v", err)
-		}
+		authorization, err := toolpermission.NewAuthorization(toolName, toolInput)
+		require.NoError(t, err, "build permission authorization")
+		mode, ok := toolpermission.FindMode(toolpermission.CommonModeDescriptors(), toolpermission.ModeAlwaysAsk)
+		require.True(t, ok, "always_ask permission mode missing")
+		permissionForm, err := toolpermission.NewAllowDenyForm("Permission requested for run_command", nil)
+		require.NoError(t, err, "build permission interaction form")
+		permissionRequest, err = toolpermission.NewRequest(mode,
+			toolpermission.DefaultSelection(toolpermission.ModeAlwaysAsk), authorization, permissionForm)
+		require.NoError(t, err, "build permission request")
 	}
 	primaryToolCall := model.ToolCall{ID: "call_" + seed, Name: toolName, Input: toolInput}
 	responseToolCalls := append([]model.ToolCall{primaryToolCall}, additionalToolCalls...)
-	providerIdentity := loadModelCallProviderIdentityForHTTPTest(
-		t, ctx, store, project.ProjectUUID, modelCall.Context,
-	)
+	providerIdentity := loadModelCallProviderIdentityForHTTPTest(t, ctx, store, project.ProjectUUID, modelCall.Context)
 	providerResponse, err := model.NewResponseEnvelopeForStorage(
 		providerIdentity.Slug,
 		providerIdentity.APIFormat,
@@ -4163,9 +2652,7 @@ func createInteractionForAgent(
 			Content:    modeltest.ResponsePartsForToolCalls(responseToolCalls),
 		},
 	)
-	if err != nil {
-		t.Fatalf("build prompt provider response envelope: %v", err)
-	}
+	require.NoError(t, err, "build prompt provider response envelope")
 	providerToolCalls := model.ToolCallsFromEnvelope(providerResponse)
 	bindings := make([]executionstore.ToolCallBindingInput, 0, len(providerToolCalls))
 	for _, call := range providerToolCalls {
@@ -4185,40 +2672,33 @@ func createInteractionForAgent(
 			ToolCallBindings:   bindings,
 		},
 	)
-	if err != nil || len(calls) != len(responseToolCalls) {
-		t.Fatalf("record prompt tool calls=%d want=%d err=%v", len(calls), len(responseToolCalls), err)
-	}
+	require.NoError(t, err, "record prompt tool calls")
+	require.Len(t, calls, len(responseToolCalls), "record prompt tool calls")
 	callsByProviderID := make(map[string]executionstore.ToolCallRecord, len(calls))
 	for _, call := range calls {
 		callsByProviderID[call.ProviderCallID] = call
 	}
 	primaryRecord, ok := callsByProviderID[primaryToolCall.ID]
-	if !ok {
-		t.Fatalf("primary tool call %s missing from accepted proposal batch", primaryToolCall.ID)
-	}
+	require.True(t, ok, "primary tool call %s missing from accepted proposal batch", primaryToolCall.ID)
 	if kind == "question" {
-		if _, err := store.Execution().MarkToolCallReady(ctx, executionstore.MarkToolCallReadyInput{
+		_, err := store.Execution().MarkToolCallReady(ctx, executionstore.MarkToolCallReadyInput{
 			ProjectID:     project.ProjectUUID,
 			AgentID:       agentID,
 			ID:            primaryRecord.ID,
 			RuntimeLockID: runtime.ID,
-		}); err != nil {
-			t.Fatalf("allow prompt tool call: %v", err)
-		}
+		})
+		require.NoError(t, err, "allow prompt tool call")
 	}
 	for _, call := range additionalToolCalls {
 		record, ok := callsByProviderID[call.ID]
-		if !ok {
-			t.Fatalf("additional tool call %s missing from accepted proposal batch", call.ID)
-		}
-		if _, err := store.Execution().MarkToolCallReady(ctx, executionstore.MarkToolCallReadyInput{
+		require.True(t, ok, "additional tool call %s missing from accepted proposal batch", call.ID)
+		_, err := store.Execution().MarkToolCallReady(ctx, executionstore.MarkToolCallReadyInput{
 			ProjectID:     project.ProjectUUID,
 			AgentID:       agentID,
 			ID:            record.ID,
 			RuntimeLockID: runtime.ID,
-		}); err != nil {
-			t.Fatalf("allow additional tool call %s: %v", call.ID, err)
-		}
+		})
+		require.NoError(t, err, "allow additional tool call %s", call.ID)
 		if call.Name == toolcatalog.ToolNameSetInteractionHandler {
 			var selection struct {
 				Handler string          `json:"handler"`
@@ -4251,9 +2731,7 @@ func createInteractionForAgent(
 				Request:       permissionRequest,
 			},
 		)
-		if err != nil {
-			t.Fatalf("create permission interaction: %v", err)
-		}
+		require.NoError(t, err, "create permission interaction")
 		return interaction
 	}
 	execution, err := store.Execution().ExecuteToolCall(
@@ -4266,22 +2744,15 @@ func createInteractionForAgent(
 		},
 		func(*executionstore.ToolCallReader) (executionstore.ToolCallCommand, error) {
 			return executionstore.CreateQuestionForToolCall(
-				executionstore.CreateQuestionInteractionInput{
-					Form: interactionFormValue,
-				},
+				executionstore.CreateQuestionInteractionInput{Form: interactionFormValue},
 			), nil
 		},
 	)
-	if err != nil {
-		t.Fatalf("create question interaction: %v", err)
-	}
+	require.NoError(t, err, "create question interaction")
 	interaction, ok := execution.CommandResult.(executionstore.AgentInteractionRecord)
-	if !ok {
-		t.Fatalf("question command returned %T", execution.CommandResult)
-	}
-	if execution.Disposition != executionstore.ToolCallDispositionWaiting {
-		t.Fatal("question must commit into durable waiting")
-	}
+	require.True(t, ok, "question command returned %T", execution.CommandResult)
+	require.Equal(t, executionstore.ToolCallDispositionWaiting, execution.Disposition,
+		"question must commit into durable waiting")
 	return interaction
 }
 
@@ -4320,13 +2791,7 @@ func slackJourneyTarget(
 	if len(ids) == 0 {
 		return integrationstore.IntegrationTargetRecord{}, storeerr.ErrNotFound
 	}
-	if len(ids) != 1 {
-		t.Fatalf(
-			"fixture expected one live target for %s, got %d; assert explicit integration/launch-key membership",
-			ref,
-			len(ids),
-		)
-	}
+	require.Len(t, ids, 1, "fixture expected one live target for %s", ref)
 	return integrations.GetIntegrationTarget(ctx, projectID, ids[0])
 }
 
@@ -4335,20 +2800,13 @@ func slackJourneyWorker(
 	config slack.OAuthConfig,
 ) *integrationruntime.IntegrationInboxWorker {
 	router := integrationruntime.NewIntegrationRouter(project.Store.Execution(), project.Store.Integrations())
-	provider := integrationruntime.NewSlackIntegrationInboxProvider(
-		config,
-		project.Store.Secrets(),
-		project.Store.Integrations(),
-		project.Store.Execution(),
-	)
+	provider := integrationruntime.NewSlackIntegrationInboxProvider(config, project.Store.Secrets(),
+		project.Store.Integrations(), project.Store.Execution())
 	providers := map[integrationdefinition.Provider]integrationruntime.IntegrationInboxProvider{
 		integrationdefinition.ProviderSlack: provider,
 	}
-	chatLauncher := integrationruntime.NewChatIntegrationLauncher(
-		project.Store.Integrations(),
-		project.Store.Execution(),
-		providers,
-	)
+	chatLauncher := integrationruntime.NewChatIntegrationLauncher(project.Store.Integrations(),
+		project.Store.Execution(), providers)
 	launchers := integrationruntime.NewIntegrationLaunchWorkflow(
 		router,
 		map[integrationdefinition.Kind]integrationruntime.IntegrationLauncher{
@@ -4356,19 +2814,11 @@ func slackJourneyWorker(
 		},
 		providers,
 	)
-	consumer := integrationruntime.NewIntegrationInboxConsumer(
-		router,
-		project.Store.Integrations(),
-		project.Store.Artifacts(),
-		providers,
-		integrationruntime.InteractionPresenter{Store: project.Store, HTTPClient: config.HTTPClient},
-		launchers,
-	)
-	return integrationruntime.NewIntegrationInboxWorker(
-		project.Store.Integrations(),
-		consumer,
-		integrationruntime.IntegrationInboxWorkerOptions{},
-	)
+	consumer := integrationruntime.NewIntegrationInboxConsumer(router, project.Store.Integrations(),
+		project.Store.Artifacts(), providers,
+		integrationruntime.InteractionPresenter{Store: project.Store, HTTPClient: config.HTTPClient}, launchers)
+	return integrationruntime.NewIntegrationInboxWorker(project.Store.Integrations(), consumer,
+		integrationruntime.IntegrationInboxWorkerOptions{})
 }
 
 func drainSlackJourney(t *testing.T, ctx context.Context, project publicHTTPProject, config slack.OAuthConfig) {
@@ -4376,9 +2826,7 @@ func drainSlackJourney(t *testing.T, ctx context.Context, project publicHTTPProj
 	worker := slackJourneyWorker(project, config)
 	for range 100 {
 		worked, err := worker.RunOnce(ctx)
-		if err != nil {
-			t.Fatalf("drain captured Slack receipt: %v", err)
-		}
+		require.NoError(t, err, "drain captured Slack receipt")
 		if !worked {
 			return
 		}

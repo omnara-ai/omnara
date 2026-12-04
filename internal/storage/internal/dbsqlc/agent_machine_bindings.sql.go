@@ -173,12 +173,17 @@ func (q *Queries) GetAgentMachineBindingByMachine(ctx context.Context, arg GetAg
 
 const getToolCallAgentConfigID = `-- name: GetToolCallAgentConfigID :one
 SELECT context.agent_config_id
-FROM tool_call_read_projection tool_call
+FROM (
+  -- LIMIT keeps the context lookup a single index probe instead of a join against the view.
+  SELECT call.agent_id, call.model_call_context_id
+  FROM tool_call_read_projection call
+  WHERE call.project_id = $1
+    AND call.agent_id = $2
+    AND call.id = $3
+  LIMIT 1
+) tool_call
 JOIN model_call_contexts context ON context.agent_id = tool_call.agent_id
   AND context.id = tool_call.model_call_context_id
-WHERE tool_call.project_id = $1
-  AND tool_call.agent_id = $2
-  AND tool_call.id = $3
 `
 
 type GetToolCallAgentConfigIDParams struct {

@@ -20,46 +20,23 @@ import (
 	"github.com/omnara-ai/omnara/internal/testutil/mcptest"
 	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 	"github.com/omnara-ai/omnara/internal/toolcatalog"
+	"github.com/stretchr/testify/require"
 )
 
 func TestServiceE2ELiveOpenAIResponsesModelTurn(t *testing.T) {
-	runLiveServiceProviderJourney(
-		t,
-		"openai-prod",
-		"model-turn",
-		3*time.Minute,
-		runLiveServiceModelTurn,
-	)
+	runLiveServiceProviderJourney(t, "openai-prod", "model-turn", 3*time.Minute, runLiveServiceModelTurn)
 }
 
 func TestServiceE2ELiveOpenAIChatCompletionsModelTurn(t *testing.T) {
-	runLiveServiceProviderJourney(
-		t,
-		"openai-chat-prod",
-		"model-turn",
-		3*time.Minute,
-		runLiveServiceModelTurn,
-	)
+	runLiveServiceProviderJourney(t, "openai-chat-prod", "model-turn", 3*time.Minute, runLiveServiceModelTurn)
 }
 
 func TestServiceE2ELiveOpenRouterModelTurn(t *testing.T) {
-	runLiveServiceProviderJourney(
-		t,
-		"openrouter-prod",
-		"model-turn",
-		3*time.Minute,
-		runLiveServiceModelTurn,
-	)
+	runLiveServiceProviderJourney(t, "openrouter-prod", "model-turn", 3*time.Minute, runLiveServiceModelTurn)
 }
 
 func TestServiceE2ELiveAnthropicModelTurn(t *testing.T) {
-	runLiveServiceProviderJourney(
-		t,
-		"anthropic-prod",
-		"model-turn",
-		3*time.Minute,
-		runLiveServiceModelTurn,
-	)
+	runLiveServiceProviderJourney(t, "anthropic-prod", "model-turn", 3*time.Minute, runLiveServiceModelTurn)
 }
 
 func TestServiceE2ELiveAPIFormatSwitchingPreservesHistory(t *testing.T) {
@@ -195,16 +172,8 @@ func TestServiceE2ELiveAPIFormatSwitchingPreservesHistory(t *testing.T) {
 			ProviderConfig: stage.ProviderConfig,
 			BaseURL:        stage.BaseURL,
 		})
-		output := waitForLiveModelOutputContaining(
-			t,
-			ctx,
-			env,
-			project.projectID,
-			agentID,
-			beforeSequence,
-			stage.ExpectedOutput,
-			worker,
-		)
+		output := waitForLiveModelOutputContaining(t, ctx, env, project.projectID, agentID, beforeSequence,
+			stage.ExpectedOutput, worker)
 		for _, forbidden := range stage.ForbiddenOutput {
 			if strings.Contains(output, forbidden) {
 				t.Fatalf("stage %d output %q unexpectedly repeated %q", index+1, output, forbidden)
@@ -228,24 +197,19 @@ WHERE context.project_id = $1
   AND context.operation_kind = 'normal'
   AND context.state = 'succeeded'
 ORDER BY context.input_event_sequence, context.attempt_number, context.created_at, context.id`, projectUUID, agentUUID)
-	if err != nil {
-		t.Fatalf("query API-format switching model contexts: %v", err)
-	}
+	require.NoError(t, err, "query API-format switching model contexts")
 	defer rows.Close()
 	var gotProviders, gotFormats, gotVariants, gotModels []string
 	for rows.Next() {
 		var providerConfig, apiFormat, apiVariant, providerModelSlug string
-		if err := rows.Scan(&providerConfig, &apiFormat, &apiVariant, &providerModelSlug); err != nil {
-			t.Fatalf("scan API-format switching model context: %v", err)
-		}
+		require.NoError(t, rows.Scan(&providerConfig, &apiFormat, &apiVariant, &providerModelSlug),
+			"scan API-format switching model context")
 		gotProviders = append(gotProviders, providerConfig)
 		gotFormats = append(gotFormats, apiFormat)
 		gotVariants = append(gotVariants, apiVariant)
 		gotModels = append(gotModels, providerModelSlug)
 	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate API-format switching model contexts: %v", err)
-	}
+	require.NoError(t, rows.Err(), "iterate API-format switching model contexts")
 	wantProviders := make([]string, 0, len(stages))
 	wantFormats := make([]string, 0, len(stages))
 	wantVariants := make([]string, 0, len(stages))
@@ -258,22 +222,18 @@ ORDER BY context.input_event_sequence, context.attempt_number, context.created_a
 			wantModels = append(wantModels, stage.ConfiguredModelName)
 		}
 	}
-	if strings.Join(gotProviders, ",") != strings.Join(wantProviders, ",") ||
-		strings.Join(gotFormats, ",") != strings.Join(wantFormats, ",") ||
-		strings.Join(gotVariants, ",") != strings.Join(wantVariants, ",") ||
-		strings.Join(gotModels, ",") != strings.Join(wantModels, ",") {
-		t.Fatalf(
-			"model context providers/formats/variants/models = %v/%v/%v/%v, want %v/%v/%v/%v",
-			gotProviders,
-			gotFormats,
-			gotVariants,
-			gotModels,
-			wantProviders,
-			wantFormats,
-			wantVariants,
-			wantModels,
-		)
-	}
+	require.Equal(t, strings.Join(wantProviders, ","), strings.Join(gotProviders, ","),
+		"model context providers/formats/variants/models = %v/%v/%v/%v, want %v/%v/%v/%v", gotProviders, gotFormats,
+		gotVariants, gotModels, wantProviders, wantFormats, wantVariants, wantModels)
+	require.Equal(t, strings.Join(wantFormats, ","), strings.Join(gotFormats, ","),
+		"model context providers/formats/variants/models = %v/%v/%v/%v, want %v/%v/%v/%v", gotProviders, gotFormats,
+		gotVariants, gotModels, wantProviders, wantFormats, wantVariants, wantModels)
+	require.Equal(t, strings.Join(wantVariants, ","), strings.Join(gotVariants, ","),
+		"model context providers/formats/variants/models = %v/%v/%v/%v, want %v/%v/%v/%v", gotProviders, gotFormats,
+		gotVariants, gotModels, wantProviders, wantFormats, wantVariants, wantModels)
+	require.Equal(t, strings.Join(wantModels, ","), strings.Join(gotModels, ","),
+		"model context providers/formats/variants/models = %v/%v/%v/%v, want %v/%v/%v/%v", gotProviders, gotFormats,
+		gotVariants, gotModels, wantProviders, wantFormats, wantVariants, wantModels)
 	assertLiveToolResultEvidence(t, ctx, env, projectUUID, agentUUID, toolName, toolResult)
 }
 
@@ -285,16 +245,12 @@ func assertLiveToolResultEvidence(
 ) {
 	t.Helper()
 	var toolCalls, completedCalls, resultBlocks int
-	if err := env.db.QueryRow(ctx, `
+	require.NoError(t, env.db.QueryRow(ctx, `
 SELECT count(*),
        count(*) FILTER (WHERE call.name = $3 AND call.state = 'completed')
 FROM tool_call_read_projection call
-WHERE call.project_id = $1 AND call.agent_id = $2`, projectUUID, agentUUID, toolName).Scan(
-		&toolCalls,
-		&completedCalls,
-	); err != nil {
-		t.Fatalf("query live tool calls: %v", err)
-	}
+WHERE call.project_id = $1 AND call.agent_id = $2`, projectUUID, agentUUID, toolName).Scan(&toolCalls,
+		&completedCalls), "query live tool calls")
 	if err := env.db.QueryRow(ctx, `
 SELECT count(*)
 FROM tool_call_read_projection call
@@ -312,14 +268,9 @@ WHERE call.project_id = $1
   AND block.text_content = $4`, projectUUID, agentUUID, toolName, toolResult).Scan(&resultBlocks); err != nil {
 		t.Fatalf("query live tool result: %v", err)
 	}
-	if toolCalls != 1 || completedCalls != 1 || resultBlocks != 1 {
-		t.Fatalf(
-			"live tool evidence calls=%d completed=%d result_blocks=%d, want 1/1/1",
-			toolCalls,
-			completedCalls,
-			resultBlocks,
-		)
-	}
+	require.Equal(t, 1, toolCalls, "live tool evidence calls")
+	require.Equal(t, 1, completedCalls, "live tool evidence calls")
+	require.Equal(t, 1, resultBlocks, "live tool evidence calls")
 }
 
 func assertLiveToolResultSummarized(
@@ -330,7 +281,7 @@ func assertLiveToolResultSummarized(
 ) {
 	t.Helper()
 	var callSequence, resultSequence, summarizedThrough int64
-	if err := env.db.QueryRow(ctx, `
+	require.NoError(t, env.db.QueryRow(ctx, `
 SELECT call.source_event_sequence,
        result_event.sequence,
        checkpoint.summarized_through_event_sequence
@@ -349,21 +300,10 @@ WHERE call.project_id = $1
   AND call.agent_id = $2
   AND call.name = $3
 ORDER BY checkpoint.created_at DESC, checkpoint.id DESC
-LIMIT 1`, projectUUID, agentUUID, toolName, toolResult).Scan(
-		&callSequence,
-		&resultSequence,
-		&summarizedThrough,
-	); err != nil {
-		t.Fatalf("query summarized live tool boundary: %v", err)
-	}
-	if callSequence >= resultSequence || resultSequence > summarizedThrough {
-		t.Fatalf(
-			"live compaction cut tool boundary call=%d result=%d summarized_through=%d",
-			callSequence,
-			resultSequence,
-			summarizedThrough,
-		)
-	}
+LIMIT 1`, projectUUID, agentUUID, toolName, toolResult).Scan(&callSequence, &resultSequence,
+		&summarizedThrough), "query summarized live tool boundary")
+	require.Less(t, callSequence, resultSequence, "live compaction cut tool boundary call")
+	require.LessOrEqual(t, resultSequence, summarizedThrough, "live compaction cut tool boundary call")
 }
 
 func assertLiveBudgetAdmissionEvidence(
@@ -374,7 +314,7 @@ func assertLiveBudgetAdmissionEvidence(
 ) {
 	t.Helper()
 	var errorDetails json.RawMessage
-	if err := env.db.QueryRow(ctx, `
+	require.NoError(t, env.db.QueryRow(ctx, `
 SELECT error_details
 FROM model_call_contexts
 WHERE project_id = $1
@@ -384,15 +324,11 @@ WHERE project_id = $1
   AND error_kind = 'context_window'
   AND error_code = 'configured_input_budget_exceeded'
 ORDER BY created_at DESC, id DESC
-LIMIT 1`, projectUUID, agentUUID).Scan(&errorDetails); err != nil {
-		t.Fatalf("query live request-admission evidence: %v", err)
-	}
+LIMIT 1`, projectUUID, agentUUID).Scan(&errorDetails), "query live request-admission evidence")
 	var details struct {
 		RequestAdmission model.InputBudgetAssessment `json:"request_admission"`
 	}
-	if err := json.Unmarshal(errorDetails, &details); err != nil {
-		t.Fatalf("decode live request-admission evidence: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(errorDetails, &details), "decode live request-admission evidence")
 	assessment := details.RequestAdmission
 	if assessment.EstimatedInputTokens <= 0 ||
 		assessment.EstimatedInputTokens <= assessment.UsableInputTokens {
@@ -401,43 +337,22 @@ LIMIT 1`, projectUUID, agentUUID).Scan(&errorDetails); err != nil {
 }
 
 func TestServiceE2ELiveOpenAIResponsesCompactionRecall(t *testing.T) {
-	runLiveServiceProviderJourney(
-		t,
-		"openai-prod",
-		"compaction-recall",
-		8*time.Minute,
-		runLiveServiceCompactionRecall,
-	)
+	runLiveServiceProviderJourney(t, "openai-prod", "compaction-recall", 8*time.Minute, runLiveServiceCompactionRecall)
 }
 
 func TestServiceE2ELiveOpenAIChatCompletionsCompactionRecall(t *testing.T) {
-	runLiveServiceProviderJourney(
-		t,
-		"openai-chat-prod",
-		"compaction-recall",
-		8*time.Minute,
-		runLiveServiceCompactionRecall,
-	)
+	runLiveServiceProviderJourney(t, "openai-chat-prod", "compaction-recall", 8*time.Minute,
+		runLiveServiceCompactionRecall)
 }
 
 func TestServiceE2ELiveOpenRouterCompactionRecall(t *testing.T) {
-	runLiveServiceProviderJourney(
-		t,
-		"openrouter-prod",
-		"compaction-recall",
-		8*time.Minute,
-		runLiveServiceCompactionRecall,
-	)
+	runLiveServiceProviderJourney(t, "openrouter-prod", "compaction-recall", 8*time.Minute,
+		runLiveServiceCompactionRecall)
 }
 
 func TestServiceE2ELiveAnthropicCompactionRecall(t *testing.T) {
-	runLiveServiceProviderJourney(
-		t,
-		"anthropic-prod",
-		"compaction-recall",
-		8*time.Minute,
-		runLiveServiceCompactionRecall,
-	)
+	runLiveServiceProviderJourney(t, "anthropic-prod", "compaction-recall", 8*time.Minute,
+		runLiveServiceCompactionRecall)
 }
 
 func runLiveServiceProviderJourney(
@@ -503,9 +418,7 @@ func liveServiceProviders() []liveServiceProvider {
 			APIFormat:           "openai-chat-completions",
 			APIVariant:          "openrouter",
 			ModelOptions: serviceE2EConfiguredModelOptions{
-				APIVariantOptions: map[string]any{
-					"reasoning": map[string]any{"enabled": false},
-				},
+				APIVariantOptions: map[string]any{"reasoning": map[string]any{"enabled": false}},
 			},
 			RequireProviderReportedCost: true,
 		},
@@ -535,9 +448,8 @@ func requireLiveServiceProvider(t *testing.T, providerConfig string) liveService
 
 func (provider liveServiceProvider) requireAPIKey(t *testing.T) {
 	t.Helper()
-	if strings.TrimSpace(os.Getenv(provider.APIKeyEnv)) == "" {
-		t.Fatalf("%s is required for live %s service E2E", provider.APIKeyEnv, provider.Name)
-	}
+	require.NotEmpty(t, strings.TrimSpace(os.Getenv(provider.APIKeyEnv)), "%s is required for live %s service E2E",
+		provider.APIKeyEnv, provider.Name)
 }
 
 func (provider liveServiceProvider) journeyOptions(journey string) liveServiceJourneyOptions {
@@ -628,15 +540,7 @@ func runLiveServiceModelTurn(t *testing.T, ctx context.Context, opts liveService
 		return count == 1, "live provider assistant output not recorded yet"
 	})
 	waitForLiveAgentIdle(t, ctx, env, project.projectID, agentID, worker)
-	assertLiveModelUsage(
-		t,
-		ctx,
-		env,
-		projectUUID,
-		agentUUID,
-		nonce,
-		opts.RequireProviderReportedCost,
-	)
+	assertLiveModelUsage(t, ctx, env, projectUUID, agentUUID, nonce, opts.RequireProviderReportedCost)
 }
 
 func assertLiveModelUsage(
@@ -652,7 +556,7 @@ func assertLiveModelUsage(
 		usage                   modelenvelope.Usage
 		providerReportedCostUSD *string
 	)
-	if err := env.db.QueryRow(ctx, `
+	require.NoError(t, env.db.QueryRow(ctx, `
 SELECT coalesce(context.input_tokens_total, 0),
        coalesce(context.uncached_input_tokens, 0),
        coalesce(context.cache_read_input_tokens, 0),
@@ -679,24 +583,10 @@ WHERE agent.project_id = $1
   AND context.operation_kind = 'normal'
   AND context.state = 'succeeded'
 ORDER BY event.sequence DESC
-LIMIT 1`, projectID, agentID, outputContains).Scan(
-		&usage.InputTokens,
-		&usage.UncachedInputTokens,
-		&usage.CacheReadTokens,
-		&usage.CacheWriteTokens,
-		&usage.OutputTokens,
-		&usage.ReasoningTokens,
-		&providerReportedCostUSD,
-	); err != nil {
-		t.Fatalf("query live model usage: %v", err)
-	}
-	assertLivePersistedModelUsage(
-		t,
-		"normal",
-		usage,
-		providerReportedCostUSD,
-		requireProviderReportedCost,
-	)
+LIMIT 1`, projectID, agentID, outputContains).Scan(&usage.InputTokens, &usage.UncachedInputTokens,
+		&usage.CacheReadTokens, &usage.CacheWriteTokens, &usage.OutputTokens, &usage.ReasoningTokens,
+		&providerReportedCostUSD), "query live model usage")
+	assertLivePersistedModelUsage(t, "normal", usage, providerReportedCostUSD, requireProviderReportedCost)
 }
 
 func assertLiveCompactionUsage(
@@ -711,7 +601,7 @@ func assertLiveCompactionUsage(
 		usage                   modelenvelope.Usage
 		providerReportedCostUSD *string
 	)
-	if err := env.db.QueryRow(ctx, `
+	require.NoError(t, env.db.QueryRow(ctx, `
 SELECT coalesce(input_tokens_total, 0),
        coalesce(uncached_input_tokens, 0),
        coalesce(cache_read_input_tokens, 0),
@@ -725,24 +615,10 @@ WHERE project_id = $1
   AND operation_kind = 'compaction'
   AND state = 'succeeded'
 ORDER BY created_at DESC, id DESC
-LIMIT 1`, projectID, agentID).Scan(
-		&usage.InputTokens,
-		&usage.UncachedInputTokens,
-		&usage.CacheReadTokens,
-		&usage.CacheWriteTokens,
-		&usage.OutputTokens,
-		&usage.ReasoningTokens,
-		&providerReportedCostUSD,
-	); err != nil {
-		t.Fatalf("query live compaction usage: %v", err)
-	}
-	assertLivePersistedModelUsage(
-		t,
-		"compaction",
-		usage,
-		providerReportedCostUSD,
-		requireProviderReportedCost,
-	)
+LIMIT 1`, projectID, agentID).Scan(&usage.InputTokens, &usage.UncachedInputTokens, &usage.CacheReadTokens,
+		&usage.CacheWriteTokens, &usage.OutputTokens, &usage.ReasoningTokens,
+		&providerReportedCostUSD), "query live compaction usage")
+	assertLivePersistedModelUsage(t, "compaction", usage, providerReportedCostUSD, requireProviderReportedCost)
 }
 
 func assertLivePersistedModelUsage(
@@ -753,16 +629,13 @@ func assertLivePersistedModelUsage(
 	requireProviderReportedCost bool,
 ) {
 	t.Helper()
-	if usage.InputTokens == 0 || usage.OutputTokens == 0 {
-		t.Fatalf("live %s model usage totals not persisted: %+v", operation, usage)
-	}
+	require.NotEqual(t, 0, usage.InputTokens, "live %s model usage totals not persisted: %+v", operation, usage)
+	require.NotEqual(t, 0, usage.OutputTokens, "live %s model usage totals not persisted: %+v", operation, usage)
 	if normalized := modelenvelope.NormalizeUsage(usage); normalized != usage {
 		t.Fatalf("live %s model usage is internally inconsistent: %+v", operation, usage)
 	}
 	if requireProviderReportedCost {
-		if providerReportedCostUSD == nil {
-			t.Fatalf("live %s provider-reported cost was not persisted", operation)
-		}
+		require.NotNil(t, providerReportedCostUSD, "live %s provider-reported cost was not persisted", operation)
 		if _, valid := modelenvelope.ParseProviderReportedCostUSD(*providerReportedCostUSD); !valid {
 			t.Fatalf("persisted live %s provider-reported cost is invalid: %q", operation, *providerReportedCostUSD)
 		}
@@ -803,22 +676,11 @@ func runLiveServiceCompactionRecall(t *testing.T, ctx context.Context, opts live
 		opts.Seed,
 		sourceForContextWindow(setupContextWindow),
 		serviceE2EConfiguredModelOptionsByIdentity{
-			{
-				ProviderConfigName:  opts.ProviderConfig,
-				ConfiguredModelName: opts.ConfiguredModelName,
-			}: modelOptions,
+			{ProviderConfigName: opts.ProviderConfig, ConfiguredModelName: opts.ConfiguredModelName}: modelOptions,
 		},
 	)
-	config := env.requestJSON(
-		t,
-		ctx,
-		http.MethodGet,
-		project.projectPath+"/agent-configs/"+project.configID,
-		nil,
-		"",
-		project.adminToken,
-		http.StatusOK,
-	)
+	config := env.requestJSON(t, ctx, http.MethodGet, project.projectPath+"/agent-configs/"+project.configID, nil, "",
+		project.adminToken, http.StatusOK)
 	modelConfig := testutil.RequireType[map[string]any](t, config["model"])
 	if modelConfig["context_window_tokens"] != float64(setupContextWindow) ||
 		modelConfig["max_output_tokens"] != float64(8192) ||
@@ -859,22 +721,13 @@ func runLiveServiceCompactionRecall(t *testing.T, ctx context.Context, opts live
 	).Scan(&earlyCheckpoints); err != nil {
 		t.Fatalf("query checkpoints before context pressure: %v", err)
 	}
-	if earlyCheckpoints != 0 {
-		t.Fatalf("compaction occurred before the complete tool turn: checkpoints=%d", earlyCheckpoints)
-	}
+	require.Equal(t, 0, earlyCheckpoints, "compaction occurred before the complete tool turn: checkpoints")
 	// Establish the complete tool turn with ample headroom, then impose context
 	// pressure through the public config API. Tokenizer differences must not
 	// decide whether this fixture tests a summarized or retained tool result.
-	configChange := env.requestJSON(
-		t,
-		ctx,
-		http.MethodPost,
-		project.projectPath+"/agents/"+agentID+"/config",
+	configChange := env.requestJSON(t, ctx, http.MethodPost, project.projectPath+"/agents/"+agentID+"/config",
 		map[string]any{"source_format": "yaml", "source": sourceForContextWindow(compactionContextWindow)},
-		"idem-"+agentID+"-compaction-budget",
-		project.adminToken,
-		http.StatusOK,
-	)
+		"idem-"+agentID+"-compaction-budget", project.adminToken, http.StatusOK)
 	updatedConfig := testutil.RequireType[map[string]any](t, configChange["agent_config"])
 	updatedModel := testutil.RequireType[map[string]any](t, updatedConfig["model"])
 	if updatedModel["context_window_tokens"] != float64(compactionContextWindow) {
@@ -899,13 +752,7 @@ func runLiveServiceCompactionRecall(t *testing.T, ctx context.Context, opts live
 	const maxCompactionRounds = 3
 	waitForServiceE2EConditionUntil(t, ctx, time.Now().Add(5*time.Minute), func() (bool, string) {
 		// Read output first so the evidence below cannot precede a newly completed turn.
-		latestOutput, err := latestModelOutputTextAfterSequence(
-			ctx,
-			env,
-			projectUUID,
-			agentUUID,
-			beforeBridgeSequence,
-		)
+		latestOutput, err := latestModelOutputTextAfterSequence(ctx, env, projectUUID, agentUUID, beforeBridgeSequence)
 		if err != nil {
 			return false, err.Error()
 		}
@@ -918,14 +765,8 @@ func runLiveServiceCompactionRecall(t *testing.T, ctx context.Context, opts live
 			Scan(&checkpoints, &matchingCheckpoints); err != nil {
 			return false, err.Error()
 		}
-		compactedContexts, err = successfulContextsUsingSummaryCheckpoint(
-			ctx,
-			env,
-			projectUUID,
-			agentUUID,
-			projectLabel,
-			rawPaddingToken,
-		)
+		compactedContexts, err = successfulContextsUsingSummaryCheckpoint(ctx, env, projectUUID, agentUUID,
+			projectLabel, rawPaddingToken)
 		if err != nil {
 			return false, err.Error()
 		}
@@ -937,14 +778,8 @@ func runLiveServiceCompactionRecall(t *testing.T, ctx context.Context, opts live
 			Scan(&failedBudgetContexts); err != nil {
 			return false, err.Error()
 		}
-		if checkpoints > maxCompactionRounds || failedBudgetContexts > maxCompactionRounds {
-			t.Fatalf(
-				"compaction kept repeating: checkpoints=%d failed_budget_contexts=%d max=%d",
-				checkpoints,
-				failedBudgetContexts,
-				maxCompactionRounds,
-			)
-		}
+		require.LessOrEqual(t, checkpoints, maxCompactionRounds, "compaction kept repeating")
+		require.LessOrEqual(t, failedBudgetContexts, maxCompactionRounds, "compaction kept repeating")
 		outputMatches := strings.Contains(latestOutput, bridgeToken) &&
 			!strings.Contains(latestOutput, projectLabel) &&
 			!strings.Contains(latestOutput, sampleID)
@@ -988,14 +823,7 @@ func runLiveServiceCompactionRecall(t *testing.T, ctx context.Context, opts live
 	})
 	waitForLiveAgentIdle(t, ctx, env, project.projectID, agentID, worker)
 	assertLiveBudgetAdmissionEvidence(t, ctx, env, projectUUID, agentUUID)
-	assertLiveCompactionUsage(
-		t,
-		ctx,
-		env,
-		projectUUID,
-		agentUUID,
-		opts.RequireProviderReportedCost,
-	)
+	assertLiveCompactionUsage(t, ctx, env, projectUUID, agentUUID, opts.RequireProviderReportedCost)
 	assertLiveToolResultEvidence(t, ctx, env, projectUUID, agentUUID, toolName, sampleID)
 	assertLiveToolResultSummarized(t, ctx, env, projectUUID, agentUUID, toolName, sampleID)
 
@@ -1017,14 +845,8 @@ func runLiveServiceCompactionRecall(t *testing.T, ctx context.Context, opts live
 	waitForServiceE2EConditionUntil(t, ctx, time.Now().Add(5*time.Minute), func() (bool, string) {
 		var compactedContexts, locks, wakeups int
 		var err error
-		compactedContexts, err = successfulContextsUsingSummaryCheckpoint(
-			ctx,
-			env,
-			projectUUID,
-			agentUUID,
-			projectLabel,
-			rawPaddingToken,
-		)
+		compactedContexts, err = successfulContextsUsingSummaryCheckpoint(ctx, env, projectUUID, agentUUID,
+			projectLabel, rawPaddingToken)
 		if err != nil {
 			return false, err.Error()
 		}
@@ -1040,13 +862,7 @@ func runLiveServiceCompactionRecall(t *testing.T, ctx context.Context, opts live
 			Scan(&wakeups); err != nil {
 			return false, err.Error()
 		}
-		latestOutput, err := latestModelOutputTextAfterSequence(
-			ctx,
-			env,
-			projectUUID,
-			agentUUID,
-			beforeRecallSequence,
-		)
+		latestOutput, err := latestModelOutputTextAfterSequence(ctx, env, projectUUID, agentUUID, beforeRecallSequence)
 		if err != nil {
 			return false, err.Error()
 		}
@@ -1056,12 +872,8 @@ func runLiveServiceCompactionRecall(t *testing.T, ctx context.Context, opts live
 			return true, ""
 		}
 		if compactedContexts >= 2 && locks == 0 && wakeups == 0 {
-			t.Fatalf(
-				"post-compaction recall output omitted durable fact: output=%q want_contains=%q,%q",
-				latestOutput,
-				projectLabel,
-				sampleID,
-			)
+			t.Fatalf("post-compaction recall output omitted durable fact: output=%q want_contains=%q,%q", latestOutput,
+				projectLabel, sampleID)
 		}
 		return false, "live compaction recall not complete compacted_contexts=" + itoa(compactedContexts) +
 			" locks=" + itoa(locks) +
@@ -1117,13 +929,7 @@ func waitForLiveModelOutputText(
 		if strings.Contains(latestOutput, contains) {
 			return true, ""
 		}
-		latestFailure, err := latestTerminalLiveModelFailure(
-			ctx,
-			env,
-			projectUUID,
-			agentUUID,
-			0,
-		)
+		latestFailure, err := latestTerminalLiveModelFailure(ctx, env, projectUUID, agentUUID, 0)
 		if err != nil {
 			return false, err.Error()
 		}
@@ -1149,25 +955,14 @@ func waitForLiveModelOutputContaining(
 	agentUUID := mustDecodeServiceE2EPublicID(t, publicid.KindAgent, agentID)
 	var matchedOutput string
 	waitForServiceE2EConditionUntil(t, ctx, time.Now().Add(3*time.Minute), func() (bool, string) {
-		latestOutput, err := latestModelOutputTextAfterSequence(
-			ctx,
-			env,
-			projectUUID,
-			agentUUID,
-			afterSequence,
-		)
+		latestOutput, err := latestModelOutputTextAfterSequence(ctx, env, projectUUID, agentUUID, afterSequence)
 		if err != nil {
 			return false, err.Error()
 		}
 		for _, value := range expected {
 			if !strings.Contains(latestOutput, value) {
-				latestFailure, failureErr := latestTerminalLiveModelFailure(
-					ctx,
-					env,
-					projectUUID,
-					agentUUID,
-					afterSequence,
-				)
+				latestFailure, failureErr := latestTerminalLiveModelFailure(ctx, env, projectUUID, agentUUID,
+					afterSequence)
 				if failureErr != nil {
 					return false, failureErr.Error()
 				}

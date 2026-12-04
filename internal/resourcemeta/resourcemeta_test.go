@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestValidate(t *testing.T) {
@@ -20,17 +22,13 @@ func TestValidate(t *testing.T) {
 		{name: "empty", metadata: Metadata{}},
 		{name: "string values", metadata: Metadata{"team": "support", "region": "us-east-1"}},
 		{
-			name: "boundary sizes",
-			metadata: Metadata{
-				strings.Repeat("k", MaxKeyLength): strings.Repeat("v", MaxValueLength),
-			},
+			name:     "boundary sizes",
+			metadata: Metadata{strings.Repeat("k", MaxKeyLength): strings.Repeat("v", MaxValueLength)},
 		},
 	}
 	for _, tt := range valid {
 		t.Run("valid/"+tt.name, func(t *testing.T) {
-			if err := tt.metadata.Validate(); err != nil {
-				t.Fatalf("validate %v: %v", tt.metadata, err)
-			}
+			require.NoError(t, tt.metadata.Validate(), "validate %v", tt.metadata)
 		})
 	}
 
@@ -49,39 +47,24 @@ func TestValidate(t *testing.T) {
 	}
 	for _, tt := range invalid {
 		t.Run("invalid/"+tt.name, func(t *testing.T) {
-			if err := tt.metadata.Validate(); err == nil {
-				t.Fatalf("validate %v passed, want error", tt.metadata)
-			}
+			require.Error(t, tt.metadata.Validate(), "validate %v passed, want error", tt.metadata)
 		})
 	}
 }
 
 func TestJSONRoundTrip(t *testing.T) {
 	raw, err := Metadata(nil).JSON()
-	if err != nil {
-		t.Fatalf("encode nil metadata: %v", err)
-	}
-	if string(raw) != "{}" {
-		t.Fatalf("nil metadata encoded as %s, want {}", raw)
-	}
+	require.NoError(t, err, "encode nil metadata")
+	require.Equal(t, "{}", string(raw), "nil metadata encoded as %s, want {}", raw)
 	decoded, err := FromJSON(nil)
-	if err != nil {
-		t.Fatalf("decode empty column: %v", err)
-	}
-	if decoded == nil || len(decoded) != 0 {
-		t.Fatalf("decode empty column = %v, want empty map", decoded)
-	}
-	if _, err := FromJSON([]byte(`["a"]`)); err == nil {
-		t.Fatal("decoding a JSON array passed, want error")
-	}
-	if _, err := FromJSON([]byte(`{"count":3}`)); err == nil {
-		t.Fatal("decoding a non-string value passed, want error")
-	}
+	require.NoError(t, err, "decode empty column")
+	require.NotNil(t, decoded, "decode empty column")
+	require.Len(t, decoded, 0, "decode empty column")
+	_, err = FromJSON([]byte(`["a"]`))
+	require.Error(t, err, "decoding a JSON array passed, want error")
+	_, err = FromJSON([]byte(`{"count":3}`))
+	require.Error(t, err, "decoding a non-string value passed, want error")
 	decoded, err = FromJSON([]byte(`{"team":"support"}`))
-	if err != nil {
-		t.Fatalf("decode metadata: %v", err)
-	}
-	if decoded["team"] != "support" {
-		t.Fatalf("decode metadata = %v", decoded)
-	}
+	require.NoError(t, err, "decode metadata")
+	require.Equal(t, "support", decoded["team"], "decode metadata = %v", decoded)
 }

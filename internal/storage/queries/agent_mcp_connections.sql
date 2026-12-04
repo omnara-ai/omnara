@@ -163,7 +163,8 @@ WHERE agent.project_id = sqlc.arg(project_id)
   AND agent.id = connection.agent_id
   AND connection.agent_id = sqlc.arg(agent_id)
   AND connection.id = sqlc.arg(id)
-  AND connection.state IN ('initializing', 'ready')
+  AND (connection.state = 'initializing'
+       OR (connection.state = 'ready' AND NOT sqlc.arg(initializing_only)::boolean))
   AND connection.generation = sqlc.arg(generation_observed)
 RETURNING connection.id, connection.agent_id, connection.server_key,
           connection.endpoint_url, connection.config_hash, connection.state,

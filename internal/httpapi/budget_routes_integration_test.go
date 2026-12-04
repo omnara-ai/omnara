@@ -241,9 +241,8 @@ func TestUsageReportsEffectiveCost(t *testing.T) {
 	for index, cost := range []modelenvelope.ProviderReportedCostUSD{"0.25", "0.1", "", "0", ""} {
 		agent := createHTTPRuntimeAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID,
 			"usage-effective-costs-"+strconv.Itoa(index))
-		recordHTTPModelUsageForAgent(
-			t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID, agent.Agent, usage, cost,
-		)
+		recordHTTPModelUsageForAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID,
+			agent.Agent, usage, cost)
 		agents = append(agents, agent.Agent.ID)
 	}
 	_, err := pool.Exec(ctx, `ALTER TABLE model_call_contexts DISABLE TRIGGER model_call_contexts_transition_guard`)
@@ -313,9 +312,8 @@ func TestBudgetsApplyAcrossProjects(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := openIntegrationDB(t, ctx)
-	handler := newIntegrationServerWithStoreOptions(
-		pool, []storage.Option{storage.WithModelCostEstimator(listedModels{})},
-	)
+	handler := newIntegrationServerWithStoreOptions(pool,
+		[]storage.Option{storage.WithModelCostEstimator(listedModels{})})
 	store := integrationStoreForHandler(t, handler)
 	first := bootstrapPublicHTTPProject(t, handler, "budget-projects")
 	admin := authHeaders(first.AdminToken)
@@ -374,9 +372,8 @@ func TestBudgetsForProfilesAndAgents(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := openIntegrationDB(t, ctx)
-	handler := newIntegrationServerWithStoreOptions(
-		pool, []storage.Option{storage.WithModelCostEstimator(listedModels{})},
-	)
+	handler := newIntegrationServerWithStoreOptions(pool,
+		[]storage.Option{storage.WithModelCostEstimator(listedModels{})})
 	store := integrationStoreForHandler(t, handler)
 	project := bootstrapPublicHTTPProject(t, handler, "budget-profile-agent")
 	admin := authHeaders(project.AdminToken)
@@ -445,7 +442,7 @@ func TestBudgetsForProfilesAndAgents(t *testing.T) {
 		"type": "profile", "project_id": project.ProjectID,
 		"agent_profile_id": encode(publicid.KindAgentProfile, uuid.New()),
 	}, "month", http.StatusNotFound)
-	actor, err := executionstore.SubagentActorParams(agent.OrgID, agent)
+	actor, err := executionstore.AgentActorParams(agent.OrgID, agent)
 	require.NoError(t, err)
 	spawn := func(key string) executionstore.AgentRecord {
 		launched, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{

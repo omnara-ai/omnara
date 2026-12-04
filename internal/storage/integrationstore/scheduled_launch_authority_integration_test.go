@@ -233,11 +233,8 @@ func scheduledPlanFacts(
 	t *testing.T, f inboxFixture, event integrationstore.ScheduledIntegrationEvent, root integrationdefinition.Scope,
 ) (map[string]any, map[string]any) {
 	t.Helper()
-	launch, err := integrationdefinition.PrepareThreadSchedule(
-		integrationdefinition.SlackThread,
-		event.Settings,
-		event.Occurrence,
-	)
+	launch, err := integrationdefinition.PrepareThreadSchedule(integrationdefinition.SlackThread, event.Settings,
+		event.Occurrence)
 	require.NoError(t, err)
 	integration, err := f.store.GetIntegrationByID(f.ctx, f.integrationID)
 	require.NoError(t, err)

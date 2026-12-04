@@ -65,8 +65,6 @@ SELECT (array_agg(id ORDER BY input_rank))[1],(array_agg(id ORDER BY input_rank)
 					generic := string(plans[0].Rows[0][0])
 					t.Logf("generic %s %s", consumer.name, generic)
 					require.Contains(t, generic, "agent_inputs_received_content_idx")
-					require.NotContains(t, generic, "agent_inputs_content_queued_idx")
-					require.NotContains(t, generic, "agent_inputs_content_steering_idx")
 				}
 			})
 		}

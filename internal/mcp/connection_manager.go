@@ -137,7 +137,7 @@ func (m Manager) refreshReadyOrMarkFailed(
 	if err == nil || errors.As(err, &initErr) {
 		return result, err
 	}
-	return m.markConnectionFailed(ctx, projectID, agentID, conn, err)
+	return m.markConnectionFailed(ctx, projectID, agentID, conn, err, false)
 }
 
 func (m Manager) initializePending(
@@ -201,7 +201,10 @@ func (m Manager) initializeOrMarkFailed(
 	if cause == nil {
 		return ConnectionResult{Conn: ready, Ready: true}, nil
 	}
-	return m.markConnectionFailed(ctx, projectID, agentID, conn, cause)
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return ConnectionResult{}, cause
+	}
+	return m.markConnectionFailed(ctx, projectID, agentID, conn, cause, true)
 }
 
 func (m Manager) markConnectionFailed(
@@ -209,10 +212,18 @@ func (m Manager) markConnectionFailed(
 	projectID, agentID uuid.UUID,
 	conn executionstore.MCPConnectionRecord,
 	cause error,
+	initializing bool,
 ) (ConnectionResult, error) {
+	if errors.Is(cause, ErrConnectionConfigChanged) {
+		return ConnectionResult{}, cause
+	}
 	ctx, cancel := failureRecordContext(ctx)
 	defer cancel()
-	failed, markErr := m.Execution.MarkMCPConnectionFailed(
+	mark := m.Execution.MarkMCPConnectionFailed
+	if initializing {
+		mark = m.Execution.MarkMCPConnectionInitializationFailed
+	}
+	failed, markErr := mark(
 		ctx,
 		projectID,
 		agentID,
@@ -220,6 +231,17 @@ func (m Manager) markConnectionFailed(
 		conn.Generation,
 		sanitizeInitializationError(cause.Error()),
 	)
+	if initializing && errors.Is(markErr, storeerr.ErrStateTransitionConflict) {
+		current, found, err := m.Execution.GetMCPConnectionByID(ctx, projectID, agentID, conn.ID)
+		switch {
+		case err != nil || !found || current.Generation != conn.Generation:
+		case current.State == executionstore.MCPConnectionStateReady:
+			return ConnectionResult{Conn: current, Ready: true}, nil
+		case current.State == executionstore.MCPConnectionStateFailed:
+			return ConnectionResult{Conn: current, Changed: true},
+				&InitializationError{Cause: cause, Recorded: true, Err: cause}
+		}
+	}
 	if markErr != nil {
 		return ConnectionResult{}, &InitializationError{
 			Cause:    cause,
@@ -374,6 +396,14 @@ func (m Manager) Connection(
 			conn.ServerKey,
 			server.ServerKey,
 		)
+	}
+	hash, err := executionstore.MCPServerConfigHash(server)
+	if err != nil {
+		return Conn{}, executionstore.MCPServerCatalogIdentity{}, err
+	}
+	if conn.ConfigHash != hash {
+		return Conn{}, executionstore.MCPServerCatalogIdentity{}, fmt.Errorf(
+			"%w: mcp server %q", ErrConnectionConfigChanged, conn.ServerKey)
 	}
 	return m.connection(ctx, orgID, projectID, conn.ServerKey, conn.EndpointURL, server.Auth, sessionID, protocolVersion)
 }
@@ -721,4 +751,18 @@ func wrapStoreErr(err error) error {
 		return err
 	}
 	return internalFailure(err)
+}
+
+// RecordedInitializationFailure returns a server's failed initialization as it was recorded on
+// the connection, which Omnara shows wherever it shows the connection, and whether retrying soon
+// may succeed. Errors that are not initialization failures, failures that could not be
+// recorded, and failures of Omnara's own storage during initialization report false: they
+// stay internal.
+func RecordedInitializationFailure(err error) (message string, retryable bool, ok bool) {
+	var initErr *InitializationError
+	if !errors.As(err, &initErr) || !initErr.Recorded || initErr.Cause == nil ||
+		errors.Is(initErr.Cause, ErrInternal) || errors.Is(initErr.Cause, ErrStoreTimeout) {
+		return "", false, false
+	}
+	return sanitizeInitializationError(initErr.Cause.Error()), IsRetryableConnectionFailure(initErr.Cause), true
 }

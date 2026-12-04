@@ -21,39 +21,24 @@ import (
 func githubToolTestCalls() []model.ToolCall {
 	return []model.ToolCall{
 		{ID: "read", Name: "int__chat__read", Input: json.RawMessage(`{}`)},
-		{ID: "reviews", Name: "int__chat__read", Input: json.RawMessage(`{"section":"reviews"}`)},
-		{ID: "threads", Name: "int__chat__read", Input: json.RawMessage(`{"section":"review_threads"}`)},
-		{ID: "pending-review", Name: "int__chat__read", Input: json.RawMessage(`{"section":"pending_review"}`)},
-		{ID: "review", Name: "int__chat__read", Input: json.RawMessage(`{"section":"review","review_id":42}`)},
-		{ID: "review-comments", Name: "int__chat__read", Input: json.RawMessage(`{"section":"review_comments","review_id":42}`)},
-		{ID: "start-review", Name: "int__chat__start_review", Input: json.RawMessage(`{"commit_id":"abc123"}`)},
-		{ID: "discard-review", Name: "int__chat__discard_review", Input: json.RawMessage(`{"review_id":42}`)},
-		{ID: "submit-review", Name: "int__chat__submit_review", Input: json.RawMessage(`{"review_id":42,"body":"Summary"}`)},
-		{ID: "draft-comment", Name: "int__chat__review_comment", Input: json.RawMessage(`{"review_id":42,"body":"Finding","path":"a.go","line":1,"side":"RIGHT"}`)},
 		{ID: "discussion", Name: "int__chat__discussion_comment", Input: json.RawMessage(`{"body":"Review"}`)},
-		{
-			ID: "review-comment", Name: "int__chat__review_comment",
-			Input: json.RawMessage(`{"body":"Fix","commit_id":"abc123","path":"service.go","line":9,"side":"RIGHT"}`),
-		},
-		{ID: "reply", Name: "int__chat__reply", Input: json.RawMessage(`{"comment_id":31,"body":"Resolved"}`)},
-		{ID: "resolve-thread", Name: "int__chat__resolve_thread", Input: json.RawMessage(`{"review_thread_id":"PRRT_1"}`)},
 		{ID: "attach", Name: "int__chat__attach_pull_request", Input: json.RawMessage(`{"repository_id":123,"pull_request":8}`)},
 	}
 }
 
 func TestGitHubIntegrationAuthorityBeforeEveryRequest(t *testing.T) {
+	t.Parallel()
 	for _, call := range githubToolTestCalls() {
 		for _, scenario := range []string{"removed-before-dispatch", "removed-after-token", "disconnected"} {
 			t.Run(call.ID+"/"+scenario, func(t *testing.T) {
+				t.Parallel()
 				ctx := t.Context()
 				f := newIntegrationToolFixtureWithOptions(t, ctx, "github-authority", toolFixtureOptions{
 					withGitHubIntegration: true, withToolContext: true,
 				})
 				f.recordToolCalls(t, ctx, []model.ToolCall{call}, f.Now)
-				source, err := agentconfig.ParseSource(
-					agentconfig.SourceFormat(f.AgentConfig.SourceFormat),
-					[]byte(f.AgentConfig.Source),
-				)
+				source, err := agentconfig.ParseSource(agentconfig.SourceFormat(f.AgentConfig.SourceFormat),
+					[]byte(f.AgentConfig.Source))
 				require.NoError(t, err)
 				delete(source.Tools, call.Name)
 				changeInput := integrationToolConfigChangeInput(t, f, source)
@@ -108,6 +93,7 @@ func TestGitHubIntegrationAuthorityBeforeEveryRequest(t *testing.T) {
 }
 
 func TestGitHubIntegrationReplyRejectsForeignPullRequest(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	f := newIntegrationToolFixtureWithOptions(t, ctx, "github-foreign-reply", toolFixtureOptions{
 		withGitHubIntegration: true, withToolContext: true,

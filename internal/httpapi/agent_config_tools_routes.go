@@ -36,7 +36,7 @@ func (s strictOpenAPIServer) ResolveAgentConfigTools(
 			return nil, err
 		}
 		response.Tools = append(response.Tools, openapi.ResolvedAgentConfigTool{
-			Name: entry.Name, Enabled: entry.Enabled, Permission: permission,
+			Name: entry.Name, Type: new(openapi.ToolCallType(entry.Type)), Enabled: entry.Enabled, Permission: permission,
 		})
 	}
 	return openapi.ResolveAgentConfigTools200JSONResponse(response), nil

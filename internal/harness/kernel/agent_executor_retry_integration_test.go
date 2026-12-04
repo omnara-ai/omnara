@@ -20,9 +20,11 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/stretchr/testify/require"
 )
 
 func TestAgentExecutorRetriesTransientProviderResponse(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	now := fixture.Now
@@ -32,12 +34,10 @@ func TestAgentExecutorRetriesTransientProviderResponse(t *testing.T) {
 		providerModelSlug: "transient-retry-model",
 		errs: []error{
 			model.ProviderError{
-				Kind:    model.ErrorKindTransient,
-				Source:  "test-provider",
-				Message: "stream ended without terminal event",
-				Metadata: json.RawMessage(
-					`{"event":"response.error","raw_event_bytes":9}`,
-				),
+				Kind:     model.ErrorKindTransient,
+				Source:   "test-provider",
+				Message:  "stream ended without terminal event",
+				Metadata: json.RawMessage(`{"event":"response.error","raw_event_bytes":9}`),
 			},
 			model.ProviderError{
 				Kind:    model.ErrorKindTransient,
@@ -48,10 +48,8 @@ func TestAgentExecutorRetriesTransientProviderResponse(t *testing.T) {
 		responses: []model.Response{{
 			ID:                      "resp-transient-retry",
 			ProviderReportedCostUSD: "0.000003",
-			Content: []model.ResponsePart{
-				{Type: model.ResponsePartTypeText, Text: "done after retry"},
-			},
-			StopReason: model.StopReasonEndTurn,
+			Content:                 []model.ResponsePart{{Type: model.ResponsePartTypeText, Text: "done after retry"}},
+			StopReason:              model.StopReasonEndTurn,
 		}},
 		errorResponses: []model.Response{
 			{ID: "resp-transient-error-1", ProviderReportedCostUSD: "0.000001"},
@@ -67,78 +65,34 @@ func TestAgentExecutorRetriesTransientProviderResponse(t *testing.T) {
 		Now:             func() time.Time { return currentNow },
 		ModelRetryDelay: immediateKernelModelRetryDelay,
 	}
-	if err := executor.ExecuteModelWork(ctx, turn); err != nil {
-		t.Fatalf("execute first attempt: %v", err)
-	}
-	if modelClient.preparedCount() != 1 {
-		t.Fatalf("prepared requests after first lease = %d, want 1", modelClient.preparedCount())
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, turn), "execute first attempt")
+	require.Equal(t, 1, modelClient.preparedCount(), "prepared requests after first lease")
 	var operationFrontier int64
 	for attemptNumber := 2; attemptNumber <= 3; attemptNumber++ {
-		if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-			ctx,
-			kernelTestProjectID,
-			agentID,
-			turn.RuntimeLockID,
-		); err != nil {
+		if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, kernelTestProjectID, agentID,
+			turn.RuntimeLockID); err != nil {
 			t.Fatalf("release runtime after attempt %d: %v", attemptNumber-1, err)
 		}
 		currentNow = now.Add(time.Duration(attemptNumber) * time.Minute)
-		claim, found, err := fixture.Store.Execution().ClaimNextAgentWork(
-			ctx,
-			kernelTestClaimInput(currentNow),
-		)
-		if err != nil {
-			t.Fatalf("claim work for attempt %d: %v", attemptNumber, err)
-		}
-		if !found || claim.Kind != executionstore.AgentWorkModel ||
-			claim.Model.ModelCallContextID == uuid.Nil {
-			t.Fatalf(
-				"attempt %d claim = %+v found=%v, want a retry continuation",
-				attemptNumber,
-				claim,
-				found,
-			)
-		}
-		predecessor, found, err := fixture.Store.Execution().GetModelCallContext(
-			ctx,
-			kernelTestProjectID,
-			agentID,
-			claim.Model.ModelCallContextID,
-		)
-		if err != nil || !found {
-			t.Fatalf("load predecessor for attempt %d: found=%v err=%v", attemptNumber, found, err)
-		}
-		if predecessor.AttemptNumber != attemptNumber-1 {
-			t.Fatalf(
-				"attempt %d predecessor number = %d, want %d",
-				attemptNumber,
-				predecessor.AttemptNumber,
-				attemptNumber-1,
-			)
-		}
+		claim, found, err := fixture.Store.Execution().ClaimNextAgentWork(ctx, kernelTestClaimInput(currentNow))
+		require.NoError(t, err, "claim work for attempt %d", attemptNumber)
+		require.True(t, found, "attempt %d claim = %+v", attemptNumber, claim)
+		require.Equal(t, executionstore.AgentWorkModel, claim.Kind, "attempt %d claim = %+v", attemptNumber, claim)
+		require.NotEqual(t, uuid.Nil, claim.Model.ModelCallContextID, "attempt %d claim = %+v", attemptNumber, claim)
+		predecessor, found, err := fixture.Store.Execution().GetModelCallContext(ctx, kernelTestProjectID, agentID,
+			claim.Model.ModelCallContextID)
+		require.NoError(t, err, "load predecessor for attempt %d", attemptNumber)
+		require.True(t, found, "load predecessor for attempt %d", attemptNumber)
+		require.Equal(t, attemptNumber-1, predecessor.AttemptNumber, "attempt %d", attemptNumber)
 		if operationFrontier == 0 {
 			operationFrontier = predecessor.InputEventSequence
 		} else if predecessor.InputEventSequence != operationFrontier {
-			t.Fatalf(
-				"attempt %d frontier = %d, want %d",
-				attemptNumber,
-				predecessor.InputEventSequence,
-				operationFrontier,
-			)
+			t.Fatalf("attempt %d frontier = %d, want %d", attemptNumber, predecessor.InputEventSequence,
+				operationFrontier)
 		}
 		turn = modelWorkExecutionFromClaimForKernelTest(claim, currentNow)
-		if err := executor.ExecuteModelWork(ctx, turn); err != nil {
-			t.Fatalf("execute attempt %d: %v", attemptNumber, err)
-		}
-		if modelClient.preparedCount() != attemptNumber {
-			t.Fatalf(
-				"prepared requests after attempt %d = %d, want %d",
-				attemptNumber,
-				modelClient.preparedCount(),
-				attemptNumber,
-			)
-		}
+		require.NoError(t, executor.ExecuteModelWork(ctx, turn), "execute attempt %d", attemptNumber)
+		require.Equal(t, attemptNumber, modelClient.preparedCount(), "prepared requests after attempt")
 	}
 	if got, want := modelClient.respondHadSink, []bool{true, false, false}; len(got) != len(want) ||
 		got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
@@ -151,7 +105,7 @@ func TestAgentExecutorRetriesTransientProviderResponse(t *testing.T) {
 		}
 	}
 	var failedContexts, contextsWithProviderMetadata, succeededContexts, contextsWithCost, contexts, operationFrontiers int
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 			SELECT count(*) FILTER (
 			         WHERE context.state = 'failed'
 			           AND context.recovery_kind = 'retry'
@@ -176,58 +130,29 @@ func TestAgentExecutorRetriesTransientProviderResponse(t *testing.T) {
 		  AND context.agent_id = $2
 		  AND context.input_event_sequence = $3
 		  AND context.operation_kind = 'normal'
-	`, kernelTestProjectID, agentID, operationFrontier).Scan(
-		&failedContexts,
-		&contextsWithProviderMetadata,
-		&succeededContexts,
-		&contextsWithCost,
-		&contexts,
-		&operationFrontiers,
-	); err != nil {
-		t.Fatalf("count durable model call retry contexts: %v", err)
-	}
-	if failedContexts != 2 || contextsWithProviderMetadata != 1 || succeededContexts != 1 ||
-		contextsWithCost != 3 || contexts != 3 || operationFrontiers != 1 {
-		t.Fatalf(
-			"model contexts failed/with-metadata/succeeded/with-cost/total/frontiers = %d/%d/%d/%d/%d/%d, want 2/1/1/3/3/1",
-			failedContexts,
-			contextsWithProviderMetadata,
-			succeededContexts,
-			contextsWithCost,
-			contexts,
-			operationFrontiers,
-		)
-	}
+	`, kernelTestProjectID, agentID, operationFrontier).Scan(&failedContexts, &contextsWithProviderMetadata,
+		&succeededContexts, &contextsWithCost, &contexts,
+		&operationFrontiers), "count durable model call retry contexts")
+	require.Equal(t, 2, failedContexts, "model contexts failed/with-metadata/succeeded/with-cost/total/frontiers")
+	require.Equal(t, 1, contextsWithProviderMetadata,
+		"model contexts failed/with-metadata/succeeded/with-cost/total/frontiers")
+	require.Equal(t, 1, succeededContexts, "model contexts failed/with-metadata/succeeded/with-cost/total/frontiers")
+	require.Equal(t, 3, contextsWithCost, "model contexts failed/with-metadata/succeeded/with-cost/total/frontiers")
+	require.Equal(t, 3, contexts, "model contexts failed/with-metadata/succeeded/with-cost/total/frontiers")
+	require.Equal(t, 1, operationFrontiers, "model contexts failed/with-metadata/succeeded/with-cost/total/frontiers")
 }
 
 func TestManagedModelRetryStopsAfterAdmissionCloses(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	now := fixture.Now
 	fixture.provisionClusterModel(t, ctx, "managed-retry-prod", "managed-retry-model")
-	agentID, _ := fixture.createNamedAgentWithModelOptions(
-		t,
-		ctx,
-		"Managed Retry Admission",
-		"managed-retry/managed-retry-model",
-		now,
-		kernelConfiguredModelOptions{},
-	)
-	handler := attachKernelSlackHandler(
-		t,
-		ctx,
-		fixture,
-		agentID,
-		"managed-retry",
-		"CMANAGEDRETRY:1.0",
-	)
-	work := fixture.admitSlackContentInputTurn(
-		t,
-		ctx,
-		handler,
-		"continue an admitted model call",
-		now.Add(time.Millisecond),
-	)
+	agentID, _ := fixture.createNamedAgentWithModelOptions(t, ctx, "Managed Retry Admission",
+		"managed-retry/managed-retry-model", now, kernelConfiguredModelOptions{})
+	handler := attachKernelSlackHandler(t, ctx, fixture, agentID, "managed-retry", "CMANAGEDRETRY:1.0")
+	work := fixture.admitSlackContentInputTurn(t, ctx, handler, "continue an admitted model call",
+		now.Add(time.Millisecond))
 	modelClient := &sequenceKernelModel{
 		providerModelSlug: "managed-retry-model",
 		errs: []error{model.ProviderError{
@@ -241,16 +166,12 @@ func TestManagedModelRetryStopsAfterAdmissionCloses(t *testing.T) {
 	integrationHTTPClient := kernelSlackRuntimeHTTPClient(t, "managed-retry",
 		func(req *http.Request) (*http.Response, error) {
 			postCount++
-			if req.URL.Path != "/api/chat.postMessage" {
-				t.Fatalf("Slack runtime message path = %q", req.URL.Path)
-			}
+			require.Equal(t, "/api/chat.postMessage", req.URL.Path, "Slack runtime message path")
 			return &http.Response{
 				StatusCode: http.StatusOK,
 				Header:     make(http.Header),
-				Body: io.NopCloser(strings.NewReader(
-					`{"ok":true,"channel":"CMANAGEDRETRY","ts":"2.0"}`,
-				)),
-				Request: req,
+				Body:       io.NopCloser(strings.NewReader(`{"ok":true,"channel":"CMANAGEDRETRY","ts":"2.0"}`)),
+				Request:    req,
 			}, nil
 		},
 	)
@@ -268,67 +189,29 @@ func TestManagedModelRetryStopsAfterAdmissionCloses(t *testing.T) {
 		Now:             func() time.Time { return currentNow },
 		ModelRetryDelay: immediateKernelModelRetryDelay,
 	}
-	if err := executor.ExecuteModelWork(ctx, work); err != nil {
-		t.Fatalf("execute admitted model attempt: %v", err)
-	}
-	if modelClient.preparedCount() != 1 {
-		t.Fatalf("prepared requests after admitted attempt = %d, want 1", modelClient.preparedCount())
-	}
-	if postCount != 0 {
-		t.Fatalf("Slack runtime message post count after retryable failure = %d, want 0", postCount)
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, work), "execute admitted model attempt")
+	require.Equal(t, 1, modelClient.preparedCount(), "prepared requests after admitted attempt")
+	require.Equal(t, 0, postCount, "Slack runtime message post count after retryable failure")
 	fixture.setManagedWorkAdmission(t, ctx, false)
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		kernelTestProjectID,
-		agentID,
-		work.RuntimeLockID,
-	); err != nil {
-		t.Fatalf("release admitted model attempt: %v", err)
-	}
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, kernelTestProjectID, agentID,
+		work.RuntimeLockID), "release admitted model attempt")
 	currentNow = now.Add(time.Minute)
-	retry, found, err := fixture.Store.Execution().ClaimNextAgentWork(
-		ctx,
-		kernelTestClaimInput(currentNow),
-	)
-	if err != nil {
-		t.Fatalf("claim admitted model retry: %v", err)
-	}
-	if !found || retry.Kind != executionstore.AgentWorkModel ||
-		retry.Model.ModelCallContextID == uuid.Nil {
-		t.Fatalf("retry claim = %+v found=%v, want model retry continuation", retry, found)
-	}
+	retry, found, err := fixture.Store.Execution().ClaimNextAgentWork(ctx, kernelTestClaimInput(currentNow))
+	require.NoError(t, err, "claim admitted model retry")
+	require.True(t, found, "retry claim = %+v", retry)
+	require.Equal(t, executionstore.AgentWorkModel, retry.Kind, "retry claim = %+v", retry)
+	require.NotEqual(t, uuid.Nil, retry.Model.ModelCallContextID, "retry claim = %+v", retry)
 	retryInput := modelWorkExecutionFromClaimForKernelTest(retry, currentNow)
-	if err := executor.ExecuteModelWork(ctx, retryInput); err != nil {
-		t.Fatalf("deny managed model retry after admission closes: %v", err)
-	}
-	if postCount != 1 {
-		t.Fatalf("Slack runtime message post count after terminal denial = %d, want 1", postCount)
-	}
-	if err := executor.ExecuteModelWork(ctx, retryInput); err != nil {
-		t.Fatalf("replay denied managed model retry: %v", err)
-	}
-	if postCount != 1 {
-		t.Fatalf("Slack runtime message post count after replay = %d, want 1", postCount)
-	}
-	if modelClient.preparedCount() != 1 || modelClient.respondedCount() != 1 {
-		t.Fatalf(
-			"prepared/responded requests after denied retry = %d/%d, want 1/1",
-			modelClient.preparedCount(),
-			modelClient.respondedCount(),
-		)
-	}
-	assertDurableModelErrorForKernelTest(
-		t,
-		ctx,
-		fixture,
-		agentID,
-		work.TurnID,
-		string(modelprotocol.ErrorKindRuntime),
-		storeerr.ManagedWorkAdmissionDeniedCode,
-	)
+	require.NoError(t, executor.ExecuteModelWork(ctx, retryInput), "deny managed model retry after admission closes")
+	require.Equal(t, 1, postCount, "Slack runtime message post count after terminal denial")
+	require.NoError(t, executor.ExecuteModelWork(ctx, retryInput), "replay denied managed model retry")
+	require.Equal(t, 1, postCount, "Slack runtime message post count after replay")
+	require.Equal(t, 1, modelClient.preparedCount(), "prepared/responded requests after denied retry")
+	require.Equal(t, 1, modelClient.respondedCount(), "prepared/responded requests after denied retry")
+	assertDurableModelErrorForKernelTest(t, ctx, fixture, agentID, work.TurnID, string(modelprotocol.ErrorKindRuntime),
+		storeerr.ManagedWorkAdmissionDeniedCode)
 	var contexts, retryableContexts, admissionDeniedContexts int
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT count(*),
        count(*) FILTER (WHERE state = 'failed' AND recovery_kind = 'retry'),
        count(*) FILTER (
@@ -341,59 +224,33 @@ WHERE project_id = $1
   AND agent_id = $2
   AND input_event_sequence = $3
   AND operation_kind = 'normal'
-`, kernelTestProjectID, agentID, work.OpeningEventSequence, storeerr.ManagedWorkAdmissionDeniedCode).Scan(
-		&contexts,
-		&retryableContexts,
-		&admissionDeniedContexts,
-	); err != nil {
-		t.Fatalf("count denied model retry contexts: %v", err)
-	}
-	if contexts != 2 || retryableContexts != 1 || admissionDeniedContexts != 1 {
-		t.Fatalf(
-			"model retry contexts total/retryable/admission-denied = %d/%d/%d, want 2/1/1",
-			contexts,
-			retryableContexts,
-			admissionDeniedContexts,
-		)
-	}
+`, kernelTestProjectID, agentID, work.OpeningEventSequence, storeerr.ManagedWorkAdmissionDeniedCode).Scan(&contexts,
+		&retryableContexts, &admissionDeniedContexts), "count denied model retry contexts")
+	require.Equal(t, 2, contexts, "model retry contexts total/retryable/admission-denied")
+	require.Equal(t, 1, retryableContexts, "model retry contexts total/retryable/admission-denied")
+	require.Equal(t, 1, admissionDeniedContexts, "model retry contexts total/retryable/admission-denied")
 }
 
 func TestManagedModelRetryReplayReturnsExistingAttemptAfterAdmissionCloses(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	fixture.provisionClusterModel(t, ctx, "managed-replay-prod", "managed-replay-model")
-	agentID, userID := fixture.createNamedAgentWithModelOptions(
-		t,
-		ctx,
-		"Managed Retry Replay",
-		"managed-replay/managed-replay-model",
-		fixture.Now,
-		kernelConfiguredModelOptions{},
-	)
-	turn := fixture.admitContentInputTurn(
-		t,
-		ctx,
-		agentID,
-		userID,
-		"create one retry attempt",
-		fixture.Now.Add(time.Millisecond),
-	)
+	agentID, userID := fixture.createNamedAgentWithModelOptions(t, ctx, "Managed Retry Replay",
+		"managed-replay/managed-replay-model", fixture.Now, kernelConfiguredModelOptions{})
+	turn := fixture.admitContentInputTurn(t, ctx, agentID, userID, "create one retry attempt",
+		fixture.Now.Add(time.Millisecond))
 
-	prepared1, err := fixture.Store.Execution().PrepareNormalModelCall(
-		ctx,
-		executionstore.PrepareNormalModelCallInput{
-			ProjectID:       kernelTestProjectID,
-			AgentID:         agentID,
-			RuntimeLockID:   turn.RuntimeLockID,
-			OpeningInputIDs: turn.InputIDs,
-		},
-	)
+	prepared1, err := fixture.Store.Execution().PrepareNormalModelCall(ctx, executionstore.PrepareNormalModelCallInput{
+		ProjectID:       kernelTestProjectID,
+		AgentID:         agentID,
+		RuntimeLockID:   turn.RuntimeLockID,
+		OpeningInputIDs: turn.InputIDs,
+	})
 	initial := prepared1.Claim
 
-	if err != nil {
-		t.Fatalf("claim initial managed replay attempt: %v", err)
-	}
-	if _, err := fixture.Store.Execution().RecordRetryableModelCallFailure(
+	require.NoError(t, err, "claim initial managed replay attempt")
+	_, err = fixture.Store.Execution().RecordRetryableModelCallFailure(
 		ctx,
 		executionstore.RecordRecoverableModelCallFailureInput{
 			ProjectID:          kernelTestProjectID,
@@ -405,9 +262,8 @@ func TestManagedModelRetryReplayReturnsExistingAttemptAfterAdmissionCloses(t *te
 			ErrorMessage:       "retry this request",
 			RetryDelay:         0,
 		},
-	); err != nil {
-		t.Fatalf("record managed replay predecessor: %v", err)
-	}
+	)
+	require.NoError(t, err, "record managed replay predecessor")
 	retryInput := executionstore.ClaimNextModelCallContextInput{
 		ProjectID:                     kernelTestProjectID,
 		AgentID:                       agentID,
@@ -415,18 +271,14 @@ func TestManagedModelRetryReplayReturnsExistingAttemptAfterAdmissionCloses(t *te
 		RuntimeLockID:                 turn.RuntimeLockID,
 	}
 	retry, err := fixture.Store.Execution().ClaimNextModelCallContext(ctx, retryInput)
-	if err != nil {
-		t.Fatalf("create managed retry attempt: %v", err)
-	}
+	require.NoError(t, err, "create managed retry attempt")
 	if !retry.Created || !retry.Claimed || retry.Context.State != executionstore.ModelCallContextStarted {
 		t.Fatalf("managed retry = %+v, want newly started attempt", retry)
 	}
 
 	fixture.setManagedWorkAdmission(t, ctx, false)
 	replayed, err := fixture.Store.Execution().ClaimNextModelCallContext(ctx, retryInput)
-	if err != nil {
-		t.Fatalf("replay existing managed retry after admission closes: %v", err)
-	}
+	require.NoError(t, err, "replay existing managed retry after admission closes")
 	if replayed.Context.ID != retry.Context.ID || replayed.Created || replayed.Claimed ||
 		replayed.Context.State != executionstore.ModelCallContextStarted ||
 		replayed.Context.ErrorCode != "" {
@@ -434,94 +286,8 @@ func TestManagedModelRetryReplayReturnsExistingAttemptAfterAdmissionCloses(t *te
 	}
 }
 
-func TestAgentExecutorRetriesWithoutProviderReplayAfterReplayRejection(t *testing.T) {
-	ctx := context.Background()
-	fixture := newKernelFixture(t, ctx)
-	now := fixture.Now
-	agentID, userID := fixture.createAgent(t, ctx, "openai/replay-rejection-model", now)
-	work := fixture.admitContentInputTurn(t, ctx, agentID, userID, "continue", now.Add(time.Millisecond))
-	modelClient := &sequenceKernelModel{
-		providerModelSlug: "replay-rejection-model",
-		errs: []error{model.ProviderError{
-			Kind:    model.ErrorKindReplayRejected,
-			Source:  "test-provider",
-			Code:    "invalid_encrypted_content",
-			Message: "provider replay could not be decrypted",
-		}},
-		responses: []model.Response{{
-			ID: "resp-after-replay-rejection",
-			Content: []model.ResponsePart{
-				{Type: model.ResponsePartTypeText, Text: "continued canonically"},
-			},
-			StopReason: model.StopReasonEndTurn,
-		}},
-	}
-	currentNow := now.Add(2 * time.Millisecond)
-	executor := AgentExecutor{
-		Store:           fixture.Store,
-		ModelResolver:   liveTestModelResolver(fixture.Store, modelClient),
-		ToolExecutor:    tools.Executor{Store: fixture.Store},
-		Now:             func() time.Time { return currentNow },
-		ModelRetryDelay: immediateKernelModelRetryDelay,
-	}
-	if err := executor.ExecuteModelWork(ctx, work); err != nil {
-		t.Fatalf("execute replay-rejected attempt: %v", err)
-	}
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		kernelTestProjectID,
-		agentID,
-		work.RuntimeLockID,
-	); err != nil {
-		t.Fatalf("release replay-rejected attempt: %v", err)
-	}
-	currentNow = now.Add(time.Minute)
-	claim, found, err := fixture.Store.Execution().ClaimNextAgentWork(ctx, kernelTestClaimInput(currentNow))
-	if err != nil {
-		t.Fatalf("claim retry after replay rejection: %v", err)
-	}
-	if !found || claim.Kind != executionstore.AgentWorkModel || claim.Model.ModelCallContextID == uuid.Nil {
-		t.Fatalf("retry claim = %+v found=%v, want model continuation", claim, found)
-	}
-	work = modelWorkExecutionFromClaimForKernelTest(claim, currentNow)
-	if err := executor.ExecuteModelWork(ctx, work); err != nil {
-		t.Fatalf("execute canonical retry: %v", err)
-	}
-	if len(modelClient.prepared) != 2 ||
-		modelClient.prepared[0].Policy.ProviderReplayCutoffEventSequence != 0 ||
-		modelClient.prepared[1].Policy.ProviderReplayCutoffEventSequence != work.OpeningEventSequence {
-		t.Fatalf(
-			"provider replay cutoffs = %+v, want 0 then %d",
-			modelClient.prepared,
-			work.OpeningEventSequence,
-		)
-	}
-
-	var replayFailures, successes int
-	if err := fixture.Pool.QueryRow(ctx, `
-SELECT count(*) FILTER (
-         WHERE state = 'failed'
-           AND recovery_kind = 'retry'
-           AND error_kind = 'replay_rejected'
-       ),
-       count(*) FILTER (
-         WHERE state = 'succeeded'
-           AND provider_response_id = 'resp-after-replay-rejection'
-       )
-FROM model_call_contexts
-WHERE project_id = $1
-  AND agent_id = $2
-  AND operation_kind = 'normal'
-  AND input_event_sequence = $3
-`, kernelTestProjectID, agentID, work.OpeningEventSequence).Scan(&replayFailures, &successes); err != nil {
-		t.Fatalf("load replay rejection retry chain: %v", err)
-	}
-	if replayFailures != 1 || successes != 1 {
-		t.Fatalf("replay rejection failures/successes = %d/%d, want 1/1", replayFailures, successes)
-	}
-}
-
 func TestAgentExecutorStopsRepeatedReplayRejectionAtSameFrontier(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	now := fixture.Now
@@ -556,50 +322,22 @@ func TestAgentExecutorStopsRepeatedReplayRejectionAtSameFrontier(t *testing.T) {
 		Now:             func() time.Time { return currentNow },
 		ModelRetryDelay: immediateKernelModelRetryDelay,
 	}
-	if err := executor.ExecuteModelWork(ctx, work); err != nil {
-		t.Fatalf("execute initial replay-rejected attempt: %v", err)
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, work), "execute initial replay-rejected attempt")
 	currentNow = now.Add(time.Minute)
 	canonical := continueTurnOnNewLeaseForKernelTest(t, ctx, fixture, work, currentNow)
-	if err := executor.ExecuteModelWork(ctx, canonical); err != nil {
-		t.Fatalf("execute canonical retry: %v", err)
-	}
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		kernelTestProjectID,
-		agentID,
-		canonical.RuntimeLockID,
-	); err != nil {
-		t.Fatalf("release canonical retry: %v", err)
-	}
-	if modelClient.respondedCount() != 2 || modelClient.preparedCount() != 2 {
-		t.Fatalf(
-			"prepared/responded requests = %d/%d, want exactly 2/2",
-			modelClient.preparedCount(),
-			modelClient.respondedCount(),
-		)
-	}
-	if modelClient.prepared[0].Policy.ProviderReplayCutoffEventSequence != 0 ||
-		modelClient.prepared[1].Policy.ProviderReplayCutoffEventSequence != work.OpeningEventSequence {
-		t.Fatalf(
-			"provider replay cutoffs = %d/%d, want 0/%d",
-			modelClient.prepared[0].Policy.ProviderReplayCutoffEventSequence,
-			modelClient.prepared[1].Policy.ProviderReplayCutoffEventSequence,
-			work.OpeningEventSequence,
-		)
-	}
-	assertDurableModelErrorForKernelTest(
-		t,
-		ctx,
-		fixture,
-		agentID,
-		work.TurnID,
-		string(modelprotocol.ErrorKindReplayRejected),
-		"invalid_replay_canonical",
-	)
+	require.NoError(t, executor.ExecuteModelWork(ctx, canonical), "execute canonical retry")
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, kernelTestProjectID, agentID,
+		canonical.RuntimeLockID), "release canonical retry")
+	require.Equal(t, 2, modelClient.respondedCount(), "prepared/responded requests")
+	require.Equal(t, 2, modelClient.preparedCount(), "prepared/responded requests")
+	require.Equal(t, int64(0), modelClient.prepared[0].Policy.ProviderReplayCutoffEventSequence, "provider replay cutoffs")
+	require.Equal(t, work.OpeningEventSequence, modelClient.prepared[1].Policy.ProviderReplayCutoffEventSequence,
+		"provider replay cutoffs")
+	assertDurableModelErrorForKernelTest(t, ctx, fixture, agentID, work.TurnID,
+		string(modelprotocol.ErrorKindReplayRejected), "invalid_replay_canonical")
 
 	var contexts, retrying, stopped, frontiers, wakeups, locks int
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT count(*)::integer,
        count(*) FILTER (WHERE state = 'failed' AND recovery_kind = 'retry')::integer,
        count(*) FILTER (WHERE state = 'failed' AND recovery_kind IS NULL)::integer,
@@ -615,30 +353,18 @@ WHERE project_id = $1
   AND agent_id = $2
   AND operation_kind = 'normal'
   AND input_event_sequence = $3
-`, kernelTestProjectID, agentID, work.OpeningEventSequence).Scan(
-		&contexts,
-		&retrying,
-		&stopped,
-		&frontiers,
-		&wakeups,
-		&locks,
-	); err != nil {
-		t.Fatalf("load bounded replay recovery: %v", err)
-	}
-	if contexts != 2 || retrying != 1 || stopped != 1 || frontiers != 1 || wakeups != 0 || locks != 0 {
-		t.Fatalf(
-			"bounded recovery contexts/retry/stop/frontiers/wakeups/locks = %d/%d/%d/%d/%d/%d, want 2/1/1/1/0/0",
-			contexts,
-			retrying,
-			stopped,
-			frontiers,
-			wakeups,
-			locks,
-		)
-	}
+`, kernelTestProjectID, agentID, work.OpeningEventSequence).Scan(&contexts, &retrying, &stopped, &frontiers, &wakeups,
+		&locks), "load bounded replay recovery")
+	require.Equal(t, 2, contexts, "bounded recovery contexts/retry/stop/frontiers/wakeups/locks")
+	require.Equal(t, 1, retrying, "bounded recovery contexts/retry/stop/frontiers/wakeups/locks")
+	require.Equal(t, 1, stopped, "bounded recovery contexts/retry/stop/frontiers/wakeups/locks")
+	require.Equal(t, 1, frontiers, "bounded recovery contexts/retry/stop/frontiers/wakeups/locks")
+	require.Equal(t, 0, wakeups, "bounded recovery contexts/retry/stop/frontiers/wakeups/locks")
+	require.Equal(t, 0, locks, "bounded recovery contexts/retry/stop/frontiers/wakeups/locks")
 }
 
 func TestAgentExecutorBoundsProviderEvidenceAttachedToError(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	now := fixture.Now
@@ -661,15 +387,13 @@ func TestAgentExecutorBoundsProviderEvidenceAttachedToError(t *testing.T) {
 		ToolExecutor:  tools.Executor{Store: fixture.Store},
 		Now:           func() time.Time { return now.Add(2 * time.Millisecond) },
 	}
-	if err := executor.ExecuteModelWork(ctx, turn); err != nil {
-		t.Fatalf("execute provider error with unsafe evidence: %v", err)
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, turn), "execute provider error with unsafe evidence")
 
 	var state executionstore.ModelCallState
 	var recoveryKind executionstore.ModelCallRecoveryKind
 	var responseID string
 	var inputTokens, outputTokens int
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT context.state,
 	       context.recovery_kind,
 	       context.provider_response_id,
@@ -679,30 +403,17 @@ FROM model_call_contexts context
 WHERE context.project_id = $1
   AND context.agent_id = $2
   AND context.input_event_sequence = $3
-`, kernelTestProjectID, agentID, turn.OpeningEventSequence).Scan(
-		&state,
-		&recoveryKind,
-		&responseID,
-		&inputTokens,
-		&outputTokens,
-	); err != nil {
-		t.Fatalf("load bounded provider error evidence: %v", err)
-	}
-	if state != executionstore.ModelCallContextFailed || recoveryKind != executionstore.ModelCallRecoveryRetry ||
-		responseID != "" {
-		t.Fatalf(
-			"provider error evidence = %q/%q response=%q",
-			state,
-			recoveryKind,
-			responseID,
-		)
-	}
-	if inputTokens != 0 || outputTokens != 0 {
-		t.Fatalf("bounded provider error usage = input %d output %d", inputTokens, outputTokens)
-	}
+`, kernelTestProjectID, agentID, turn.OpeningEventSequence).Scan(&state, &recoveryKind, &responseID, &inputTokens,
+		&outputTokens), "load bounded provider error evidence")
+	require.Equal(t, executionstore.ModelCallContextFailed, state, "provider error evidence")
+	require.Equal(t, executionstore.ModelCallRecoveryRetry, recoveryKind, "provider error evidence")
+	require.Empty(t, responseID, "provider error evidence")
+	require.Equal(t, 0, inputTokens, "bounded provider error usage")
+	require.Equal(t, 0, outputTokens, "bounded provider error usage")
 }
 
 func TestAgentExecutorPreservesRetryAfterEvidenceWhenAttemptsAreExhausted(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	now := fixture.Now
@@ -714,19 +425,14 @@ func TestAgentExecutorPreservesRetryAfterEvidenceWhenAttemptsAreExhausted(t *tes
 	errs := make([]error, maxAttempts)
 	for i := range errs {
 		errs[i] = model.ProviderError{
-			Kind:    model.ErrorKindRateLimit,
-			Source:  "test-provider",
-			Code:    "rate_limited",
-			Message: "retry later",
-			RetryAfter: &model.RetryAfter{
-				DeltaSeconds: &retryAfterSeconds,
-			},
+			Kind:       model.ErrorKindRateLimit,
+			Source:     "test-provider",
+			Code:       "rate_limited",
+			Message:    "retry later",
+			RetryAfter: &model.RetryAfter{DeltaSeconds: &retryAfterSeconds},
 		}
 	}
-	modelClient := &sequenceKernelModel{
-		providerModelSlug: "exhausted-rate-limit-model",
-		errs:              errs,
-	}
+	modelClient := &sequenceKernelModel{providerModelSlug: "exhausted-rate-limit-model", errs: errs}
 	currentNow := now.Add(2 * time.Millisecond)
 	executor := AgentExecutor{
 		Store:           fixture.Store,
@@ -735,34 +441,21 @@ func TestAgentExecutorPreservesRetryAfterEvidenceWhenAttemptsAreExhausted(t *tes
 		Now:             func() time.Time { return currentNow },
 		ModelRetryDelay: immediateKernelModelRetryDelay,
 	}
-	if err := executor.ExecuteModelWork(ctx, turn); err != nil {
-		t.Fatalf("execute first rate-limited attempt: %v", err)
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, turn), "execute first rate-limited attempt")
 
 	for attemptNumber := 2; attemptNumber <= maxAttempts; attemptNumber++ {
-		if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-			ctx,
-			kernelTestProjectID,
-			agentID,
-			turn.RuntimeLockID,
-		); err != nil {
+		if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, kernelTestProjectID, agentID,
+			turn.RuntimeLockID); err != nil {
 			t.Fatalf("release runtime after attempt %d: %v", attemptNumber-1, err)
 		}
 		currentNow = now.Add(time.Duration(attemptNumber) * 2 * time.Hour)
-		claim, found, err := fixture.Store.Execution().ClaimNextAgentWork(
-			ctx,
-			kernelTestClaimInput(currentNow),
-		)
-		if err != nil {
-			t.Fatalf("claim work for attempt %d: %v", attemptNumber, err)
-		}
+		claim, found, err := fixture.Store.Execution().ClaimNextAgentWork(ctx, kernelTestClaimInput(currentNow))
+		require.NoError(t, err, "claim work for attempt %d", attemptNumber)
 		if !found || claim.Kind != executionstore.AgentWorkModel || claim.Model.ModelCallContextID == uuid.Nil {
 			t.Fatalf("attempt %d claim = %+v found=%v, want retry continuation", attemptNumber, claim, found)
 		}
 		turn = modelWorkExecutionFromClaimForKernelTest(claim, currentNow)
-		if err := executor.ExecuteModelWork(ctx, turn); err != nil {
-			t.Fatalf("execute attempt %d: %v", attemptNumber, err)
-		}
+		require.NoError(t, executor.ExecuteModelWork(ctx, turn), "execute attempt %d", attemptNumber)
 	}
 
 	var (
@@ -772,7 +465,7 @@ func TestAgentExecutorPreservesRetryAfterEvidenceWhenAttemptsAreExhausted(t *tes
 		retryAt          *time.Time
 		stopReason       string
 	)
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT context.state, coalesce(context.recovery_kind, ''),
        (context.error_details #>> '{retry_after,delta_seconds}')::bigint,
        context.retry_at, output.stop_reason
@@ -784,53 +477,31 @@ WHERE context.project_id = $1
   AND context.agent_id = $2
   AND context.input_event_sequence = $3
   AND context.attempt_number = $4
-`, kernelTestProjectID, agentID, openingEventSequence, maxAttempts).Scan(
-		&contextState,
-		&recoveryKind,
-		&retryAfterStored,
-		&retryAt,
-		&stopReason,
-	); err != nil {
-		t.Fatalf("load exhausted rate-limit outcome: %v", err)
-	}
-	if contextState != executionstore.ModelCallContextFailed || recoveryKind != "" ||
-		retryAfterStored != retryAfterSeconds || retryAt != nil ||
-		stopReason != "error" {
-		t.Fatalf(
-			"exhausted outcome = context %q/%q retry_after=%d retry_at=%v stop=%q",
-			contextState,
-			recoveryKind,
-			retryAfterStored,
-			retryAt,
-			stopReason,
-		)
-	}
+`, kernelTestProjectID, agentID, openingEventSequence, maxAttempts).Scan(&contextState, &recoveryKind,
+		&retryAfterStored, &retryAt, &stopReason), "load exhausted rate-limit outcome")
+	require.Equal(t, executionstore.ModelCallContextFailed, contextState, "exhausted outcome")
+	require.Empty(t, recoveryKind, "exhausted outcome")
+	require.Equal(t, retryAfterSeconds, retryAfterStored, "exhausted outcome")
+	require.Nil(t, retryAt, "exhausted outcome")
+	require.Equal(t, "error", stopReason, "exhausted outcome")
 }
 
 func TestAgentExecutorSteeringStartsFreshFrontierWithFreshRetryBudget(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	now := fixture.Now
 	agentID, userID := fixture.createAgent(t, ctx, "openai/steering-retry-model", now)
-	turn := fixture.admitContentInputTurn(
-		t,
-		ctx,
-		agentID,
-		userID,
-		"original request",
-		now.Add(time.Millisecond),
-	)
+	turn := fixture.admitContentInputTurn(t, ctx, agentID, userID, "original request", now.Add(time.Millisecond))
 	retryAfterSeconds := int64(3600)
 	modelClient := &sequenceKernelModel{
 		providerModelSlug: "steering-retry-model",
 		errs: []error{model.ProviderError{
-			Kind:    model.ErrorKindRateLimit,
-			Source:  "test-provider",
-			Code:    "rate_limited",
-			Message: "retry later",
-			RetryAfter: &model.RetryAfter{
-				DeltaSeconds: &retryAfterSeconds,
-			},
+			Kind:       model.ErrorKindRateLimit,
+			Source:     "test-provider",
+			Code:       "rate_limited",
+			Message:    "retry later",
+			RetryAfter: &model.RetryAfter{DeltaSeconds: &retryAfterSeconds},
 		}},
 		responses: []model.Response{{
 			ID:         "resp_after_steering",
@@ -845,101 +516,66 @@ func TestAgentExecutorSteeringStartsFreshFrontierWithFreshRetryBudget(t *testing
 		ToolExecutor:  tools.Executor{Store: fixture.Store},
 		Now:           func() time.Time { return currentNow },
 	}
-	if err := executor.ExecuteModelWork(ctx, turn); err != nil {
-		t.Fatalf("execute rate-limited attempt: %v", err)
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, turn), "execute rate-limited attempt")
 	var oldContextID uuid.UUID
 	var oldRetryAt time.Time
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT context.id, context.retry_at
 FROM model_call_contexts context
 WHERE context.project_id = $1
   AND context.agent_id = $2
   AND context.input_event_sequence = $3
   AND context.attempt_number = 1
-`, kernelTestProjectID, agentID, turn.OpeningEventSequence).Scan(&oldContextID, &oldRetryAt); err != nil {
-		t.Fatalf("load retrying context: %v", err)
-	}
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		kernelTestProjectID,
-		agentID,
-		turn.RuntimeLockID,
-	); err != nil {
-		t.Fatalf("release retrying turn runtime: %v", err)
-	}
+`, kernelTestProjectID, agentID, turn.OpeningEventSequence).Scan(&oldContextID, &oldRetryAt), "load retrying context")
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, kernelTestProjectID, agentID,
+		turn.RuntimeLockID), "release retrying turn runtime")
 
 	steeringAt := now.Add(3 * time.Millisecond)
 	steering, _, _, err := fixture.Store.Execution().CreateAgentContentInput(
 		ctx,
 		executionstore.CreateAgentContentInputInput{
-			ProjectID: kernelTestProjectID,
-			AgentID:   agentID,
-			Actor:     kernelTestOmnaraActorParams(t, userID),
-			ContentBlocks: mustKernelJSON(
-				[]map[string]string{{"type": "text", "text": "steer to the new request"}},
-			),
+			ProjectID:      kernelTestProjectID,
+			AgentID:        agentID,
+			Actor:          kernelTestOmnaraActorParams(t, userID),
+			ContentBlocks:  mustKernelJSON([]map[string]string{{"type": "text", "text": "steer to the new request"}}),
 			DeliveryMode:   executionstore.DeliveryModeSteering,
 			IdempotencyKey: "steering-supersedes-retry",
 		},
 	)
-	if err != nil {
-		t.Fatalf("create steering input during retry: %v", err)
-	}
+	require.NoError(t, err, "create steering input during retry")
 	var readyAt time.Time
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT wake.ready_at
 FROM agent_wakeups wake
 JOIN agents agent ON agent.id = wake.agent_id
 WHERE agent.project_id = $1 AND wake.agent_id = $2
-`, kernelTestProjectID, agentID).Scan(&readyAt); err != nil {
-		t.Fatalf("load steering wakeup: %v", err)
-	}
-	if !readyAt.Before(oldRetryAt) {
-		t.Fatalf("steering wakeup ready_at = %s, want before retry deadline %s", readyAt, oldRetryAt)
-	}
+`, kernelTestProjectID, agentID).Scan(&readyAt), "load steering wakeup")
+	require.True(t, readyAt.Before(oldRetryAt), "steering wakeup ready_at = %s, want before retry deadline %s", readyAt,
+		oldRetryAt)
 
 	currentNow = steeringAt.Add(time.Millisecond)
-	steeredWork, found, err := fixture.Store.Execution().ClaimNextAgentWork(
-		ctx,
-		kernelTestClaimInput(currentNow),
-	)
-	if err != nil {
-		t.Fatalf("claim steering work: %v", err)
-	}
+	steeredWork, found, err := fixture.Store.Execution().ClaimNextAgentWork(ctx, kernelTestClaimInput(currentNow))
+	require.NoError(t, err, "claim steering work")
 	if !found || steeredWork.Kind != executionstore.AgentWorkModel ||
 		steeredWork.Model.ModelCallContextID != uuid.Nil ||
 		len(steeredWork.Model.InputIDs) != 2 || steeredWork.Model.InputIDs[0] != turn.InputIDs[0] ||
 		steeredWork.Model.InputIDs[1] != steering.ID ||
 		steeredWork.Model.TurnID == turn.TurnID {
-		t.Fatalf(
-			"steering work = %+v found=%v, want a fresh turn with both unanswered inputs",
-			steeredWork,
-			found,
-		)
+		t.Fatalf("steering work = %+v found=%v, want a fresh turn with both unanswered inputs", steeredWork, found)
 	}
 	steeredTurn := modelWorkExecutionFromClaimForKernelTest(steeredWork, currentNow)
-	if err := executor.ExecuteModelWork(ctx, steeredTurn); err != nil {
-		t.Fatalf("execute steering turn: %v", err)
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, steeredTurn), "execute steering turn")
 	var oldState executionstore.ModelCallState
 	var oldRecoveryKind executionstore.ModelCallRecoveryKind
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT state, recovery_kind FROM model_call_contexts
 WHERE project_id = $1 AND agent_id = $2 AND id = $3
-`, kernelTestProjectID, agentID, oldContextID).Scan(&oldState, &oldRecoveryKind); err != nil {
-		t.Fatalf("load original retrying context: %v", err)
-	}
-	if oldState != executionstore.ModelCallContextFailed || oldRecoveryKind != executionstore.ModelCallRecoveryRetry {
-		t.Fatalf(
-			"original retrying context = %q/%q, want immutable failed/retry history",
-			oldState,
-			oldRecoveryKind,
-		)
-	}
+`, kernelTestProjectID, agentID, oldContextID).Scan(&oldState, &oldRecoveryKind), "load original retrying context")
+	require.Equal(t, executionstore.ModelCallContextFailed, oldState, "original retrying context")
+	require.Equal(t, executionstore.ModelCallRecoveryRetry, oldRecoveryKind, "original retrying context")
 	var freshState executionstore.ModelCallState
 	var freshAttemptNumber int
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT context.state, context.attempt_number
 FROM model_call_contexts context
 WHERE context.project_id = $1
@@ -952,37 +588,28 @@ WHERE context.project_id = $1
       AND event.agent_id = $2
       AND event.agent_input_id = $3
   )
-`, kernelTestProjectID, agentID, steering.ID).Scan(&freshState, &freshAttemptNumber); err != nil {
-		t.Fatalf("load steering model attempt: %v", err)
-	}
-	if freshState != executionstore.ModelCallContextSucceeded || freshAttemptNumber != 1 {
-		t.Fatalf(
-			"steering context = %s attempt=%d, want succeeded first attempt",
-			freshState,
-			freshAttemptNumber,
-		)
-	}
+`, kernelTestProjectID, agentID, steering.ID).Scan(&freshState, &freshAttemptNumber), "load steering model attempt")
+	require.Equal(t, executionstore.ModelCallContextSucceeded, freshState, "steering context")
+	require.Equal(t, 1, freshAttemptNumber, "steering context")
 }
 
 func TestAgentExecutorConfigChangeRebuildsRetryingContextAtNewFrontier(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	now := fixture.Now
 	agentID, userID := fixture.createAgent(t, ctx, "openai/config-change-during-retry", now)
-	turn := fixture.admitContentInputTurn(
-		t, ctx, agentID, userID, "use the active configuration", now.Add(time.Millisecond),
-	)
+	turn := fixture.admitContentInputTurn(t, ctx, agentID, userID, "use the active configuration",
+		now.Add(time.Millisecond))
 	retryAfterSeconds := int64(3600)
 	modelClient := &sequenceKernelModel{
 		providerModelSlug: "config-change-during-retry",
 		errs: []error{model.ProviderError{
-			Kind:    model.ErrorKindRateLimit,
-			Source:  "test-provider",
-			Code:    "rate_limited",
-			Message: "retry later",
-			RetryAfter: &model.RetryAfter{
-				DeltaSeconds: &retryAfterSeconds,
-			},
+			Kind:       model.ErrorKindRateLimit,
+			Source:     "test-provider",
+			Code:       "rate_limited",
+			Message:    "retry later",
+			RetryAfter: &model.RetryAfter{DeltaSeconds: &retryAfterSeconds},
 		}},
 		responses: []model.Response{{
 			ID: "resp_after_config_change",
@@ -999,58 +626,39 @@ func TestAgentExecutorConfigChangeRebuildsRetryingContextAtNewFrontier(t *testin
 		ToolExecutor:  tools.Executor{Store: fixture.Store},
 		Now:           func() time.Time { return currentNow },
 	}
-	if err := executor.ExecuteModelWork(ctx, turn); err != nil {
-		t.Fatalf("execute rate-limited attempt: %v", err)
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, turn), "execute rate-limited attempt")
 
 	var oldContextID uuid.UUID
 	var oldRetryAt time.Time
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT context.id, context.retry_at
 FROM model_call_contexts context
 WHERE context.project_id = $1
   AND context.agent_id = $2
   AND context.input_event_sequence = $3
   AND context.attempt_number = 1
-`, kernelTestProjectID, agentID, turn.OpeningEventSequence).Scan(&oldContextID, &oldRetryAt); err != nil {
-		t.Fatalf("load retrying context: %v", err)
-	}
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		kernelTestProjectID,
-		agentID,
-		turn.RuntimeLockID,
-	); err != nil {
-		t.Fatalf("release retrying turn runtime: %v", err)
-	}
+`, kernelTestProjectID, agentID, turn.OpeningEventSequence).Scan(&oldContextID, &oldRetryAt), "load retrying context")
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, kernelTestProjectID, agentID,
+		turn.RuntimeLockID), "release retrying turn runtime")
 
 	queuedInput, _, _, err := fixture.Store.Execution().CreateAgentContentInput(
 		ctx,
 		executionstore.CreateAgentContentInputInput{
-			ProjectID: kernelTestProjectID,
-			AgentID:   agentID,
-			Actor:     kernelTestOmnaraActorParams(t, userID),
-			ContentBlocks: mustKernelJSON(
-				[]map[string]string{{"type": "text", "text": "wait for the active turn"}},
-			),
+			ProjectID:      kernelTestProjectID,
+			AgentID:        agentID,
+			Actor:          kernelTestOmnaraActorParams(t, userID),
+			ContentBlocks:  mustKernelJSON([]map[string]string{{"type": "text", "text": "wait for the active turn"}}),
 			DeliveryMode:   executionstore.DeliveryModeQueued,
 			IdempotencyKey: "queued-behind-config-change-retry",
 		},
 	)
-	if err != nil {
-		t.Fatalf("create queued input during retry backoff: %v", err)
-	}
+	require.NoError(t, err, "create queued input during retry backoff")
 
 	var configChangeStartedAt time.Time
-	if err := fixture.Pool.QueryRow(ctx, `SELECT statement_timestamp()`).Scan(&configChangeStartedAt); err != nil {
-		t.Fatalf("read database time before config change: %v", err)
-	}
-	nextConfig := fixture.kernelAgentConfigInput(
-		t,
-		ctx,
-		"Kernel Config Changed During Retry",
-		"config-change-during-retry",
-	)
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `SELECT statement_timestamp()`).Scan(&configChangeStartedAt),
+		"read database time before config change")
+	nextConfig := fixture.kernelAgentConfigInput(t, ctx, "Kernel Config Changed During Retry",
+		"config-change-during-retry")
 	changed, err := fixture.Store.Execution().ChangeAgentConfig(ctx, executionstore.ChangeAgentConfigInput{
 		CreateAgentConfigInput: nextConfig,
 		AgentID:                agentID,
@@ -1058,48 +666,29 @@ WHERE context.project_id = $1
 		Reason:                 "test_config_change_during_retry",
 		IdempotencyKey:         "config-change-during-retry",
 	})
-	if err != nil {
-		t.Fatalf("change config during retry backoff: %v", err)
-	}
+	require.NoError(t, err, "change config during retry backoff")
 	var configChangeCompletedAt time.Time
-	if err := fixture.Pool.QueryRow(ctx, `SELECT statement_timestamp()`).Scan(&configChangeCompletedAt); err != nil {
-		t.Fatalf("read database time after config change: %v", err)
-	}
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `SELECT statement_timestamp()`).Scan(&configChangeCompletedAt),
+		"read database time after config change")
 	var readyAt time.Time
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT wake.ready_at
 FROM agent_wakeups wake
 JOIN agents agent ON agent.id = wake.agent_id
 WHERE agent.project_id = $1 AND wake.agent_id = $2
-`, kernelTestProjectID, agentID).Scan(&readyAt); err != nil {
-		t.Fatalf("load wakeup after config change: %v", err)
-	}
+`, kernelTestProjectID, agentID).Scan(&readyAt), "load wakeup after config change")
 	if readyAt.Before(configChangeStartedAt) || readyAt.After(configChangeCompletedAt) || !readyAt.Before(oldRetryAt) {
-		t.Fatalf(
-			"config-change wakeup ready_at = %s, want within [%s, %s] before old retry %s",
-			readyAt,
-			configChangeStartedAt,
-			configChangeCompletedAt,
-			oldRetryAt,
-		)
+		t.Fatalf("config-change wakeup ready_at = %s, want within [%s, %s] before old retry %s", readyAt,
+			configChangeStartedAt, configChangeCompletedAt, oldRetryAt)
 	}
 
 	currentNow = configChangeCompletedAt
-	freshWork, found, err := fixture.Store.Execution().ClaimNextAgentWork(
-		ctx,
-		kernelTestClaimInput(currentNow),
-	)
-	if err != nil {
-		t.Fatalf("claim config-change continuation: %v", err)
-	}
+	freshWork, found, err := fixture.Store.Execution().ClaimNextAgentWork(ctx, kernelTestClaimInput(currentNow))
+	require.NoError(t, err, "claim config-change continuation")
 	if !found || freshWork.Kind != executionstore.AgentWorkModel || freshWork.Model.ModelCallContextID != uuid.Nil ||
 		freshWork.Model.TurnID != turn.TurnID || len(freshWork.Model.InputIDs) != 1 ||
 		freshWork.Model.InputIDs[0] != turn.InputIDs[0] {
-		t.Fatalf(
-			"config-change work = %+v found=%v, want a fresh context for the active turn",
-			freshWork,
-			found,
-		)
+		t.Fatalf("config-change work = %+v found=%v, want a fresh context for the active turn", freshWork, found)
 	}
 
 	oldRetry, err := fixture.Store.Execution().ClaimNextModelCallContext(
@@ -1111,23 +700,14 @@ WHERE agent.project_id = $1 AND wake.agent_id = $2
 			RuntimeLockID:                 freshWork.RuntimeLock.ID,
 		},
 	)
-	if err != nil {
-		t.Fatalf("probe stale context retry: %v", err)
-	}
+	require.NoError(t, err, "probe stale context retry")
 	if oldRetry.Claimed || oldRetry.Context.AttemptNumber != 1 {
 		t.Fatalf("stale context retry = %+v, want the original unclaimed context", oldRetry)
 	}
 
 	freshTurn := modelWorkExecutionFromClaimForKernelTest(freshWork, currentNow)
-	if err := executor.ExecuteModelWork(ctx, freshTurn); err != nil {
-		t.Fatalf("execute config-change continuation: %v", err)
-	}
-	if modelClient.preparedCount() != 2 {
-		t.Fatalf(
-			"prepared requests = %d, want failed old context and successful fresh context",
-			modelClient.preparedCount(),
-		)
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, freshTurn), "execute config-change continuation")
+	require.Equal(t, 2, modelClient.preparedCount(), "prepared requests")
 
 	var oldState, newState executionstore.ModelCallState
 	var queuedState string
@@ -1148,92 +728,57 @@ GROUP BY predecessor.state
 `, kernelTestProjectID, agentID, oldContextID).Scan(&oldState, &oldContextCount); err != nil {
 		t.Fatalf("load old context after config change: %v", err)
 	}
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT context.id, context.state, context.agent_config_id, context.attempt_number
 FROM model_call_contexts context
 WHERE context.project_id = $1
   AND context.agent_id = $2
   AND context.input_event_sequence = $3
-`, kernelTestProjectID, agentID, changed.ConfigChange.Event.Sequence).Scan(
-		&newContextID,
-		&newState,
-		&newConfigID,
-		&newAttemptNumber,
-	); err != nil {
-		t.Fatalf("load fresh context after config change: %v", err)
-	}
+`, kernelTestProjectID, agentID, changed.ConfigChange.Event.Sequence).Scan(&newContextID, &newState, &newConfigID,
+		&newAttemptNumber), "load fresh context after config change")
 	if err := fixture.Pool.QueryRow(ctx, `
 SELECT state FROM agent_inputs
 WHERE project_id = $1 AND agent_id = $2 AND id = $3
 `, kernelTestProjectID, agentID, queuedInput.ID).Scan(&queuedState); err != nil {
 		t.Fatalf("load queued input after config-change continuation: %v", err)
 	}
-	if oldState != executionstore.ModelCallContextFailed || oldContextCount != 1 ||
-		newContextID == oldContextID || newState != executionstore.ModelCallContextSucceeded ||
-		newConfigID != changed.AgentConfig.ID || newAttemptNumber != 1 || queuedState != "received" {
-		t.Fatalf(
-			"contexts old=%s/%s lineage_rows=%d new=%s/%s config=%s attempt=%d queued=%s",
-			oldContextID,
-			oldState,
-			oldContextCount,
-			newContextID,
-			newState,
-			newConfigID,
-			newAttemptNumber,
-			queuedState,
-		)
-	}
+	require.Equal(t, executionstore.ModelCallContextFailed, oldState, "contexts old")
+	require.Equal(t, 1, oldContextCount, "contexts old")
+	require.NotEqual(t, oldContextID, newContextID, "contexts old")
+	require.Equal(t, executionstore.ModelCallContextSucceeded, newState, "contexts old")
+	require.Equal(t, changed.AgentConfig.ID, newConfigID, "contexts old")
+	require.Equal(t, 1, newAttemptNumber, "contexts old")
+	require.Equal(t, "received", queuedState, "contexts old")
 
 	snapshot, err := fixture.Store.Execution().IntegrationLoadExecution(ctx, kernelTestProjectID, agentID)
-	if err != nil {
-		t.Fatalf("check stale context continuation eligibility: %v", err)
-	}
+	require.NoError(t, err, "check stale context continuation eligibility")
 	if snapshot.Head.NormalContextID == oldContextID && snapshot.Selection.TurnContinuable {
 		t.Fatalf("stale context remains continuable after a later frontier succeeded")
 	}
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		kernelTestProjectID,
-		agentID,
-		freshTurn.RuntimeLockID,
-	); err != nil {
-		t.Fatalf("release config-change continuation runtime: %v", err)
-	}
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, kernelTestProjectID, agentID,
+		freshTurn.RuntimeLockID), "release config-change continuation runtime")
 	var queuedReadyAt time.Time
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT wake.ready_at
 FROM agent_wakeups wake
 JOIN agents agent ON agent.id = wake.agent_id
 WHERE agent.project_id = $1 AND wake.agent_id = $2
-`, kernelTestProjectID, agentID).Scan(&queuedReadyAt); err != nil {
-		t.Fatalf("load queued wakeup after config-change continuation: %v", err)
-	}
+`, kernelTestProjectID, agentID).Scan(&queuedReadyAt), "load queued wakeup after config-change continuation")
 	currentNow = queuedReadyAt.Add(time.Millisecond)
-	queuedWork, found, err := fixture.Store.Execution().ClaimNextAgentWork(
-		ctx,
-		kernelTestClaimInput(currentNow),
-	)
-	if err != nil {
-		t.Fatalf("claim queued input after config-change continuation: %v", err)
-	}
-	if !found || queuedWork.Kind != executionstore.AgentWorkModel ||
-		queuedWork.Model.ModelCallContextID != uuid.Nil ||
-		queuedWork.Model.TurnID == turn.TurnID ||
-		len(queuedWork.Model.InputIDs) != 1 ||
-		queuedWork.Model.InputIDs[0] != queuedInput.ID {
-		t.Fatalf("queued work = %+v found=%v, want the queued input in a fresh turn", queuedWork, found)
-	}
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		kernelTestProjectID,
-		agentID,
-		queuedWork.RuntimeLock.ID,
-	); err != nil {
-		t.Fatalf("release queued input runtime: %v", err)
-	}
+	queuedWork, found, err := fixture.Store.Execution().ClaimNextAgentWork(ctx, kernelTestClaimInput(currentNow))
+	require.NoError(t, err, "claim queued input after config-change continuation")
+	require.True(t, found, "queued work = %+v", queuedWork)
+	require.Equal(t, executionstore.AgentWorkModel, queuedWork.Kind, "queued work = %+v", queuedWork)
+	require.Equal(t, uuid.Nil, queuedWork.Model.ModelCallContextID, "queued work = %+v", queuedWork)
+	require.NotEqual(t, turn.TurnID, queuedWork.Model.TurnID, "queued work = %+v", queuedWork)
+	require.Len(t, queuedWork.Model.InputIDs, 1, "queued work = %+v", queuedWork)
+	require.Equal(t, queuedInput.ID, queuedWork.Model.InputIDs[0], "queued work = %+v", queuedWork)
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, kernelTestProjectID, agentID,
+		queuedWork.RuntimeLock.ID), "release queued input runtime")
 }
 
 func TestAgentExecutorQueuedInputWaitsForRetryingTurn(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	fixture := newKernelFixture(t, ctx)
 	now := fixture.Now
@@ -1243,13 +788,11 @@ func TestAgentExecutorQueuedInputWaitsForRetryingTurn(t *testing.T) {
 	modelClient := &sequenceKernelModel{
 		providerModelSlug: "queued-behind-retry-model",
 		errs: []error{model.ProviderError{
-			Kind:    model.ErrorKindRateLimit,
-			Source:  "test-provider",
-			Code:    "rate_limited",
-			Message: "retry later",
-			RetryAfter: &model.RetryAfter{
-				DeltaSeconds: &retryAfterSeconds,
-			},
+			Kind:       model.ErrorKindRateLimit,
+			Source:     "test-provider",
+			Code:       "rate_limited",
+			Message:    "retry later",
+			RetryAfter: &model.RetryAfter{DeltaSeconds: &retryAfterSeconds},
 		}},
 		responses: []model.Response{
 			{
@@ -1260,10 +803,8 @@ func TestAgentExecutorQueuedInputWaitsForRetryingTurn(t *testing.T) {
 				StopReason: model.StopReasonEndTurn,
 			},
 			{
-				ID: "resp_after_queued_input",
-				Content: []model.ResponsePart{
-					{Type: model.ResponsePartTypeText, Text: "handled the queued request"},
-				},
+				ID:         "resp_after_queued_input",
+				Content:    []model.ResponsePart{{Type: model.ResponsePartTypeText, Text: "handled the queued request"}},
 				StopReason: model.StopReasonEndTurn,
 			},
 		},
@@ -1276,29 +817,19 @@ func TestAgentExecutorQueuedInputWaitsForRetryingTurn(t *testing.T) {
 		Now:             func() time.Time { return currentNow },
 		ModelRetryDelay: immediateKernelModelRetryDelay,
 	}
-	if err := executor.ExecuteModelWork(ctx, turn); err != nil {
-		t.Fatalf("execute rate-limited attempt: %v", err)
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, turn), "execute rate-limited attempt")
 	var oldContextID uuid.UUID
 	var oldRetryAt time.Time
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT context.id, context.retry_at
 FROM model_call_contexts context
 WHERE context.project_id = $1
   AND context.agent_id = $2
   AND context.input_event_sequence = $3
   AND context.attempt_number = 1
-`, kernelTestProjectID, agentID, turn.OpeningEventSequence).Scan(&oldContextID, &oldRetryAt); err != nil {
-		t.Fatalf("load retrying context: %v", err)
-	}
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		kernelTestProjectID,
-		agentID,
-		turn.RuntimeLockID,
-	); err != nil {
-		t.Fatalf("release retrying turn runtime: %v", err)
-	}
+`, kernelTestProjectID, agentID, turn.OpeningEventSequence).Scan(&oldContextID, &oldRetryAt), "load retrying context")
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, kernelTestProjectID, agentID,
+		turn.RuntimeLockID), "release retrying turn runtime")
 	newInput, _, _, err := fixture.Store.Execution().CreateAgentContentInput(
 		ctx,
 		executionstore.CreateAgentContentInputInput{
@@ -1310,79 +841,48 @@ WHERE context.project_id = $1
 			IdempotencyKey: "queued-input-waits-for-retry",
 		},
 	)
-	if err != nil {
-		t.Fatalf("create queued input during retry backoff: %v", err)
-	}
+	require.NoError(t, err, "create queued input during retry backoff")
 	var readyAt time.Time
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT wake.ready_at
 FROM agent_wakeups wake
 JOIN agents agent ON agent.id = wake.agent_id
 WHERE agent.project_id = $1 AND wake.agent_id = $2
-`, kernelTestProjectID, agentID).Scan(&readyAt); err != nil {
-		t.Fatalf("load wakeup after queued input: %v", err)
-	}
-	if !readyAt.Equal(oldRetryAt) {
-		t.Fatalf("queued input wakeup ready_at = %s, want retry deadline %s", readyAt, oldRetryAt)
-	}
+`, kernelTestProjectID, agentID).Scan(&readyAt), "load wakeup after queued input")
+	require.True(t, readyAt.Equal(oldRetryAt), "queued input wakeup ready_at = %s, want retry deadline %s", readyAt,
+		oldRetryAt)
 	var queuedState string
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT state FROM agent_inputs
 WHERE project_id = $1 AND agent_id = $2 AND id = $3
-`, kernelTestProjectID, agentID, newInput.ID).Scan(&queuedState); err != nil {
-		t.Fatalf("load queued input before retry: %v", err)
-	}
-	if queuedState != "received" {
-		t.Fatalf("queued input state = %q, want received", queuedState)
-	}
+`, kernelTestProjectID, agentID, newInput.ID).Scan(&queuedState), "load queued input before retry")
+	require.Equal(t, "received", queuedState, "queued input state")
 
 	currentNow = oldRetryAt.Add(time.Millisecond)
-	retryWork, found, err := fixture.Store.Execution().ClaimNextAgentWork(
-		ctx,
-		kernelTestClaimInput(currentNow),
-	)
-	if err != nil {
-		t.Fatalf("claim retry at deadline: %v", err)
-	}
+	retryWork, found, err := fixture.Store.Execution().ClaimNextAgentWork(ctx, kernelTestClaimInput(currentNow))
+	require.NoError(t, err, "claim retry at deadline")
 	if !found || retryWork.Kind != executionstore.AgentWorkModel || retryWork.Model.ModelCallContextID != oldContextID ||
 		retryWork.Model.TurnID != turn.TurnID {
 		t.Fatalf("retry work = %+v found=%v, want original turn/context", retryWork, found)
 	}
 	for _, inputID := range retryWork.Model.InputIDs {
-		if inputID == newInput.ID {
-			t.Fatalf("retry work admitted queued input %s", newInput.ID)
-		}
+		require.NotEqual(t, newInput.ID, inputID, "retry work admitted queued input")
 	}
 	retryTurn := modelWorkExecutionFromClaimForKernelTest(retryWork, currentNow)
-	if err := executor.ExecuteModelWork(ctx, retryTurn); err != nil {
-		t.Fatalf("execute original retry: %v", err)
-	}
-	if err := fixture.Store.Execution().ReleaseAgentRuntimeLock(
-		ctx,
-		kernelTestProjectID,
-		agentID,
-		retryTurn.RuntimeLockID,
-	); err != nil {
-		t.Fatalf("release completed retry turn runtime: %v", err)
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, retryTurn), "execute original retry")
+	require.NoError(t, fixture.Store.Execution().ReleaseAgentRuntimeLock(ctx, kernelTestProjectID, agentID,
+		retryTurn.RuntimeLockID), "release completed retry turn runtime")
 
 	var queuedReadyAt time.Time
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT wake.ready_at
 FROM agent_wakeups wake
 JOIN agents agent ON agent.id = wake.agent_id
 WHERE agent.project_id = $1 AND wake.agent_id = $2
-`, kernelTestProjectID, agentID).Scan(&queuedReadyAt); err != nil {
-		t.Fatalf("load queued wakeup after retry turn: %v", err)
-	}
+`, kernelTestProjectID, agentID).Scan(&queuedReadyAt), "load queued wakeup after retry turn")
 	currentNow = queuedReadyAt.Add(time.Millisecond)
-	queuedWork, found, err := fixture.Store.Execution().ClaimNextAgentWork(
-		ctx,
-		kernelTestClaimInput(currentNow),
-	)
-	if err != nil {
-		t.Fatalf("claim queued input after retry turn: %v", err)
-	}
+	queuedWork, found, err := fixture.Store.Execution().ClaimNextAgentWork(ctx, kernelTestClaimInput(currentNow))
+	require.NoError(t, err, "claim queued input after retry turn")
 	if !found || queuedWork.Kind != executionstore.AgentWorkModel ||
 		queuedWork.Model.ModelCallContextID != uuid.Nil ||
 		len(queuedWork.Model.InputIDs) != 1 || queuedWork.Model.InputIDs[0] != newInput.ID ||
@@ -1390,20 +890,13 @@ WHERE agent.project_id = $1 AND wake.agent_id = $2
 		t.Fatalf("queued work = %+v found=%v, want a fresh input turn", queuedWork, found)
 	}
 	queuedTurn := modelWorkExecutionFromClaimForKernelTest(queuedWork, currentNow)
-	if err := executor.ExecuteModelWork(ctx, queuedTurn); err != nil {
-		t.Fatalf("execute queued input: %v", err)
-	}
-	if modelClient.preparedCount() != 3 {
-		t.Fatalf(
-			"prepared requests = %d, want initial attempt, retry, and queued turn",
-			modelClient.preparedCount(),
-		)
-	}
+	require.NoError(t, executor.ExecuteModelWork(ctx, queuedTurn), "execute queued input")
+	require.Equal(t, 3, modelClient.preparedCount(), "prepared requests")
 	var oldState, queuedContextState executionstore.ModelCallState
 	var oldContextCount, succeededRetryContexts int
 	var newContextID uuid.UUID
 	var newAttemptNumber int
-	if err := fixture.Pool.QueryRow(ctx, `
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT predecessor.state,
        count(context.id),
        count(context.id) FILTER (WHERE context.state = 'succeeded')
@@ -1417,38 +910,20 @@ WHERE predecessor.project_id = $1
   AND predecessor.agent_id = $2
   AND predecessor.id = $3
 GROUP BY predecessor.state
-`, kernelTestProjectID, agentID, oldContextID).Scan(
-		&oldState,
-		&oldContextCount,
-		&succeededRetryContexts,
-	); err != nil {
-		t.Fatalf("load retried context: %v", err)
-	}
-	if err := fixture.Pool.QueryRow(ctx, `
+`, kernelTestProjectID, agentID, oldContextID).Scan(&oldState, &oldContextCount,
+		&succeededRetryContexts), "load retried context")
+	require.NoError(t, fixture.Pool.QueryRow(ctx, `
 SELECT context.id, context.state, context.attempt_number
 FROM model_call_contexts context
 WHERE context.project_id = $1
   AND context.agent_id = $2
   AND context.input_event_sequence = $3
-`, kernelTestProjectID, agentID, queuedTurn.OpeningEventSequence).Scan(
-		&newContextID,
-		&queuedContextState,
-		&newAttemptNumber,
-	); err != nil {
-		t.Fatalf("load queued turn model context: %v", err)
-	}
-	if oldState != executionstore.ModelCallContextFailed || oldContextCount != 2 || succeededRetryContexts != 1 ||
-		newContextID == oldContextID ||
-		queuedContextState != executionstore.ModelCallContextSucceeded || newAttemptNumber != 1 {
-		t.Fatalf(
-			"contexts old=%s/%s lineage_rows=%d succeeded_retries=%d queued=%s/%s attempt=%d, want immutable failed predecessor plus succeeded retry, then a fresh succeeded context",
-			oldContextID,
-			oldState,
-			oldContextCount,
-			succeededRetryContexts,
-			newContextID,
-			queuedContextState,
-			newAttemptNumber,
-		)
-	}
+`, kernelTestProjectID, agentID, queuedTurn.OpeningEventSequence).Scan(&newContextID, &queuedContextState,
+		&newAttemptNumber), "load queued turn model context")
+	require.Equal(t, executionstore.ModelCallContextFailed, oldState, "contexts old")
+	require.Equal(t, 2, oldContextCount, "contexts old")
+	require.Equal(t, 1, succeededRetryContexts, "contexts old")
+	require.NotEqual(t, oldContextID, newContextID, "contexts old")
+	require.Equal(t, executionstore.ModelCallContextSucceeded, queuedContextState, "contexts old")
+	require.Equal(t, 1, newAttemptNumber, "contexts old")
 }

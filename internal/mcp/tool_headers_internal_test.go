@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestToolHeadersCollectsStaticallyReachableAnnotations(t *testing.T) {
@@ -15,17 +17,13 @@ func TestToolHeadersCollectsStaticallyReachableAnnotations(t *testing.T) {
 			"region": map[string]any{"type": "string", "x-mcp-header": "Region"},
 			"query":  map[string]any{"type": "string"},
 			"options": map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"limit": map[string]any{"type": "integer", "x-mcp-header": "Limit"},
-				},
+				"type":       "object",
+				"properties": map[string]any{"limit": map[string]any{"type": "integer", "x-mcp-header": "Limit"}},
 			},
 		},
 	}}
 	headers, err := ToolHeaders(tool)
-	if err != nil {
-		t.Fatalf("tool headers: %v", err)
-	}
+	require.NoError(t, err, "tool headers")
 	got := map[string]string{}
 	for _, header := range headers {
 		got[header.Name] = strings.Join(header.Path, ".")
@@ -97,9 +95,8 @@ func TestToolHeadersRejectsInvalidAnnotations(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := ToolHeaders(&sdkmcp.Tool{Name: "tool", InputSchema: tt.schema})
-			if err == nil || !strings.Contains(err.Error(), tt.want) {
-				t.Fatalf("error = %v, want %q", err, tt.want)
-			}
+			require.Error(t, err, "error")
+			require.Contains(t, err.Error(), tt.want, "error")
 		})
 	}
 }
@@ -114,21 +111,16 @@ func TestToolHeaderValues(t *testing.T) {
 	}
 	arguments := json.RawMessage(`{"region":"eu","options":{"limit":9007199254740991},"flag":false,"nothing":null}`)
 	values, err := toolHeaderValues(headers, arguments)
-	if err != nil {
-		t.Fatalf("header values: %v", err)
-	}
+	require.NoError(t, err, "header values")
 	if len(values) != 3 || values["Region"] != "eu" || values["Limit"] != "9007199254740991" || values["Flag"] != "false" {
 		t.Fatalf("values = %v", values)
 	}
-	if _, err := toolHeaderValues(headers, json.RawMessage(`{"region":{"nested":true}}`)); err == nil {
-		t.Fatal("expected object value to be rejected")
-	}
-	if _, err := toolHeaderValues(headers, json.RawMessage(`{"options":{"limit":1.5}}`)); err == nil {
-		t.Fatal("expected fractional value to be rejected")
-	}
-	if _, err := toolHeaderValues(headers, json.RawMessage(`{"options":{"limit":9007199254740992}}`)); err == nil {
-		t.Fatal("expected unsafe integer to be rejected")
-	}
+	_, err = toolHeaderValues(headers, json.RawMessage(`{"region":{"nested":true}}`))
+	require.Error(t, err, "expected object value to be rejected")
+	_, err = toolHeaderValues(headers, json.RawMessage(`{"options":{"limit":1.5}}`))
+	require.Error(t, err, "expected fractional value to be rejected")
+	_, err = toolHeaderValues(headers, json.RawMessage(`{"options":{"limit":9007199254740992}}`))
+	require.Error(t, err, "expected unsafe integer to be rejected")
 }
 
 func TestEncodeHeaderValue(t *testing.T) {
@@ -142,8 +134,6 @@ func TestEncodeHeaderValue(t *testing.T) {
 		"":                   "=?base64??=",
 	}
 	for input, want := range tests {
-		if got := encodeHeaderValue(input); got != want {
-			t.Errorf("encodeHeaderValue(%q) = %q, want %q", input, got, want)
-		}
+		assert.Equal(t, want, encodeHeaderValue(input), "encodeHeaderValue(%q)", input)
 	}
 }

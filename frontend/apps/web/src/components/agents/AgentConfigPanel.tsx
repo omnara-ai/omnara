@@ -49,7 +49,7 @@ export function AgentConfigPanel({
           key={String(resetNonce)}
           orgId={orgId}
           projectId={projectId}
-          agentId={agent.id}
+          agent={agent}
           configId={snapshot.id}
           source={source}
           sourceFormat={snapshot.source_format}
@@ -118,7 +118,7 @@ function useEditableSource(orgId: string, projectId: string, config: AgentConfig
 function AgentConfigPanelEditor({
   orgId,
   projectId,
-  agentId,
+  agent,
   configId,
   source,
   sourceFormat,
@@ -133,7 +133,7 @@ function AgentConfigPanelEditor({
 }: {
   orgId: string
   projectId: string
-  agentId: string
+  agent: Agent
   configId: string
   source: string
   sourceFormat?: AgentConfig['source_format']
@@ -146,7 +146,7 @@ function AgentConfigPanelEditor({
   onDiscard: () => void
   onClose: () => void
 }) {
-  const updateConfig = useUpdateAgentConfig(orgId, projectId, agentId)
+  const updateConfig = useUpdateAgentConfig(orgId, projectId, agent.id)
   const editor = useAgentConfigEditor({
     orgId,
     projectId,
@@ -193,6 +193,7 @@ function AgentConfigPanelEditor({
     >
       <FieldGroup className="before-pinned-actions:floating-launcher:pb-20 pb-6">
         <AgentConfigEditorFields
+          agent={agent}
           editor={editor}
           orgId={orgId}
           projectId={projectId}

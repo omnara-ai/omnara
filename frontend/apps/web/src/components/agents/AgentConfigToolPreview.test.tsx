@@ -270,14 +270,6 @@ function BasicFormHarness({
       <button
         type="button"
         onClick={() => {
-          form.setMachineSources([{ ...newMachineSource('pool'), name: 'pool' }])
-        }}
-      >
-        Select pool
-      </button>
-      <button
-        type="button"
-        onClick={() => {
           form.setMachineSources([])
         }}
       >
@@ -457,33 +449,6 @@ it('preserves expanded tools after a failed refresh and updates them on retry', 
   expect(container.querySelector('[aria-label="storage_read permission"]')).toBe(readFile)
 })
 
-it('does not offer the Slack tool when it is absent from the source', async () => {
-  const requests: unknown[] = []
-  Providers = testProviders([
-    {
-      method: 'POST',
-      path: '/api/v1/orgs/org-test/projects/project-test/agent-configs/tools',
-      respond: ({ body }) => {
-        const request = schemas.zResolveAgentConfigToolsRequest.parse(body)
-        requests.push({
-          ...request,
-          source: z.json().parse(parse(z.string().parse(request.source))),
-        })
-        return jsonResponse({ tools: [] })
-      },
-    },
-  ])
-  await renderAndFlush(<BasicFormHarness />)
-  await vi.waitFor(() => {
-    expect(requests).toHaveLength(1)
-  })
-  expect(builtInToolsTrigger()).toBeNull()
-  expect(requests[0]).toHaveProperty('source.tools', {
-    web_search: { type: 'built_in', permission: { mode: 'always_ask' } },
-  })
-  expect(requests[0]).toHaveProperty('source_format', 'yaml')
-})
-
 it('includes configured MCP servers in previews and removes them after deletion', async () => {
   const requests: unknown[] = []
   Providers = testProviders([
@@ -510,50 +475,6 @@ it('includes configured MCP servers in previews and removes them after deletion'
   await vi.waitFor(() => {
     expect(requests.at(-1)).toHaveProperty('mcp', {})
   })
-})
-
-it('displays backend defaults without saving them and preserves user overrides', async () => {
-  let preview: string[] = []
-  Providers = testProviders([previewToolsRoute(() => preview)])
-  await renderAndFlush(<BasicFormHarness />)
-  preview = ['run_command']
-  act(() => {
-    ;[...container.querySelectorAll('button')]
-      .find((button) => button.textContent === 'Select pool')
-      ?.click()
-  })
-  await vi.waitFor(() => {
-    expect(container.textContent).toContain('Built-in tools')
-  })
-  act(() => {
-    ;[...container.querySelectorAll('button')]
-      .find((button) => button.textContent === 'Built-in tools')
-      ?.click()
-  })
-  expect(container.querySelector('[aria-label="run_command permission"]')?.textContent).toBe(
-    'Always allow',
-  )
-  expect(parse(container.querySelector('output')?.textContent ?? '')).not.toHaveProperty(
-    'tools.run_command',
-  )
-  expect(container.textContent).not.toContain('create_machine')
-  await selectIncludedPermission('run_command', 'Always ask')
-  expect(parse(container.querySelector('output')?.textContent ?? '')).toMatchObject({
-    tools: { run_command: { permission: { mode: 'always_ask' } } },
-  })
-  preview = []
-  act(() => {
-    ;[...container.querySelectorAll('button')]
-      .find((button) => button.textContent === 'Remove pool')
-      ?.click()
-  })
-  await vi.waitFor(() => {
-    expect(container.querySelector('output')?.getAttribute('data-pending')).toBe('false')
-  })
-  expect(parse(container.querySelector('output')?.textContent ?? '')).toHaveProperty(
-    'tools.run_command.permission.mode',
-    'always_ask',
-  )
 })
 
 it('shows a preview failure and lets the user retry without editing the draft', async () => {

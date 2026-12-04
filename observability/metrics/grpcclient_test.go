@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"strings"
 	"testing"
 
 	"google.golang.org/grpc"
@@ -19,49 +18,35 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	log "github.com/omnara-ai/omnara/observability/wideevent"
+	"github.com/stretchr/testify/require"
 )
 
 func TestObservedGRPCRecordsCalls(t *testing.T) {
 	set := New()
 	recorder := NewHTTPClientRecorder(set, SubsystemHTTPClient)
-	unreachable, err := grpc.NewClient(
-		"passthrough:///boxd.test",
+	unreachable, err := grpc.NewClient("passthrough:///boxd.test",
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return nil, errors.New("down") }),
-	)
-	if err != nil {
-		t.Fatalf("new client: %v", err)
-	}
+		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) { return nil, errors.New("down") }))
+	require.NoError(t, err, "new client")
 	defer unreachable.Close()
 	boxd := NewObservedGRPCConn(unreachable, recorder, WithHTTPClientHostLabel("boxd"))
 	err = boxd.Invoke(context.Background(), "/svc.Api/Get", &emptypb.Empty{}, &emptypb.Empty{})
-	if status.Code(err) != codes.Unavailable {
-		t.Fatalf("invoke error = %v, want Unavailable", err)
-	}
+	require.Equal(t, codes.Unavailable, status.Code(err), "invoke error = %v, want Unavailable", err)
 	_, err = boxd.NewStream(context.Background(), &grpc.StreamDesc{ServerStreams: true}, "/svc.Api/Watch")
-	if status.Code(err) != codes.Unavailable {
-		t.Fatalf("open stream error = %v, want Unavailable", err)
-	}
+	require.Equal(t, codes.Unavailable, status.Code(err), "open stream error = %v, want Unavailable", err)
 
 	target, err := grpc.NewClient("api.example.com:443", grpc.WithTransportCredentials(insecure.NewCredentials()))
-	if err != nil {
-		t.Fatalf("new client: %v", err)
-	}
+	require.NoError(t, err, "new client")
 	defer target.Close()
 	ok := func(context.Context, string, any, any, *grpc.ClientConn, ...grpc.CallOption) error { return nil }
-	if err := NewObservedGRPCUnaryInterceptor(recorder)(
-		context.Background(), "/svc.Api/Create", nil, nil, target, ok,
-	); err != nil {
-		t.Fatalf("unary call: %v", err)
-	}
+	require.NoError(t, NewObservedGRPCUnaryInterceptor(recorder)(context.Background(), "/svc.Api/Create", nil, nil,
+		target, ok), "unary call")
 	denied := func(context.Context, string, any, any, *grpc.ClientConn, ...grpc.CallOption) error {
 		return status.Error(codes.PermissionDenied, "denied")
 	}
-	if err := NewObservedGRPCUnaryInterceptor(recorder, WithHTTPClientHostLabel("modal"))(
-		context.Background(), "/svc.Api/Delete", nil, nil, target, denied,
-	); status.Code(err) != codes.PermissionDenied {
-		t.Fatalf("unary error = %v, want PermissionDenied", err)
-	}
+	err = NewObservedGRPCUnaryInterceptor(recorder, WithHTTPClientHostLabel("modal"))(context.Background(),
+		"/svc.Api/Delete", nil, nil, target, denied)
+	require.Equal(t, codes.PermissionDenied, status.Code(err), "unary error = %v, want PermissionDenied", err)
 
 	body := scrapeMetrics(t, set)
 	for _, want := range []string{
@@ -74,9 +59,7 @@ func TestObservedGRPCRecordsCalls(t *testing.T) {
 		`omnara_http_client_requests_total{code="none",error_kind="grpc_permission_denied",host="modal",` +
 			`method="POST",path="/svc.Api/Delete",result="error"} 1`,
 	} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("metrics missing %q:\n%s", want, body)
-		}
+		requireSample(t, body, want)
 	}
 }
 
@@ -105,9 +88,7 @@ func TestObservedGRPCStreamsRecordFinalStatus(t *testing.T) {
 				return listener.DialContext(ctx)
 			}),
 		}, opts...)...)
-		if err != nil {
-			t.Fatalf("new client: %v", err)
-		}
+		require.NoError(t, err, "new client")
 		t.Cleanup(func() { _ = conn.Close() })
 		return conn
 	}
@@ -132,21 +113,11 @@ func TestObservedGRPCStreamsRecordFinalStatus(t *testing.T) {
 		for _, client := range conns {
 			ctx, cancel := context.WithCancel(context.Background())
 			finished := make(chan struct{})
-			stream, err := client.conn.NewStream(
-				ctx,
-				&grpc.StreamDesc{ServerStreams: true, ClientStreams: true},
-				call.path,
-				grpc.OnFinish(func(error) { close(finished) }),
-			)
-			if err != nil {
-				t.Fatalf("%s %s: open: %v", client.host, call.path, err)
-			}
-			if err := stream.CloseSend(); err != nil {
-				t.Fatalf("%s %s: close send: %v", client.host, call.path, err)
-			}
-			if err := stream.RecvMsg(&emptypb.Empty{}); err != nil {
-				t.Fatalf("%s %s: first reply: %v", client.host, call.path, err)
-			}
+			stream, err := client.conn.NewStream(ctx, &grpc.StreamDesc{ServerStreams: true, ClientStreams: true},
+				call.path, grpc.OnFinish(func(error) { close(finished) }))
+			require.NoError(t, err, "%s %s: open", client.host, call.path)
+			require.NoError(t, stream.CloseSend(), "%s %s: close send", client.host, call.path)
+			require.NoError(t, stream.RecvMsg(&emptypb.Empty{}), "%s %s: first reply", client.host, call.path)
 			if call.path != "/svc.Api/Waits" {
 				_ = stream.RecvMsg(&emptypb.Empty{})
 			}
@@ -162,9 +133,7 @@ func TestObservedGRPCStreamsRecordFinalStatus(t *testing.T) {
 				`omnara_http_client_requests_total{code=%q,error_kind=%q,host=%q,method="POST",path=%q,result=%q} 1`,
 				call.code, call.kind, client.host, call.path, call.result,
 			)
-			if !strings.Contains(body, want) {
-				t.Fatalf("metrics missing %q:\n%s", want, body)
-			}
+			requireSample(t, body, want)
 		}
 	}
 }
@@ -178,15 +147,12 @@ func TestObservedGRPCErrorKeepsStatusInLogRecord(t *testing.T) {
 	denied := func(context.Context, string, any, any, *grpc.ClientConn, ...grpc.CallOption) error {
 		return status.Error(codes.PermissionDenied, "denied")
 	}
-	_ = NewObservedGRPCUnaryInterceptor(recorder, WithHTTPClientHostLabel("boxd"))(
-		ctx, "/svc.Api/Get", nil, nil, nil, denied,
-	)
+	_ = NewObservedGRPCUnaryInterceptor(recorder, WithHTTPClientHostLabel("boxd"))(ctx, "/svc.Api/Get", nil, nil, nil,
+		denied)
 	event.Done(context.Background())
 
 	var record map[string]any
-	if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &record); err != nil {
-		t.Fatalf("decode log record: %v\n%s", err, buf.String())
-	}
+	require.NoError(t, json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &record), "decode log record %s", buf.String())
 	if got := record["http.subrequests.0.error"]; got != "PermissionDenied: denied" {
 		t.Fatalf("http.subrequests.0.error = %v, want PermissionDenied: denied", got)
 	}

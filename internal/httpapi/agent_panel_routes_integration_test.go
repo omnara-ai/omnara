@@ -31,11 +31,8 @@ import (
 func assistantFixture(t *testing.T) (*pgxpool.Pool, http.Handler, publicHTTPProject) {
 	t.Helper()
 	pool := openIntegrationDB(t, t.Context())
-	handler := newIntegrationServer(
-		pool,
-		WithPublicURL("http://example.com"),
-		WithPublicAPIURL("https://api.example.com/api/v1"),
-	)
+	handler := newIntegrationServer(pool, WithPublicURL("http://example.com"),
+		WithPublicAPIURL("https://api.example.com/api/v1"))
 	project := bootstrapPublicHTTPProject(t, handler, "assistant")
 	return pool, handler, project
 }
@@ -104,16 +101,8 @@ func TestAgentPanelCreationAndSelection(t *testing.T) {
 		t,
 		testutil.RequireType[map[string]any](t, detail["agent"])["current_config_id"],
 	)
-	config := requestJSONWithHeaders(
-		t,
-		handler,
-		"GET",
-		project.ProjectPath+"/agent-configs/"+configID,
-		"",
-		"",
-		200,
-		headers,
-	)
+	config := requestJSONWithHeaders(t, handler, "GET", project.ProjectPath+"/agent-configs/"+configID, "", "", 200,
+		headers)
 	encoded, err := json.Marshal(config)
 	require.NoError(t, err)
 	require.NotContains(t, string(encoded), "omnara_org_v1_")
@@ -224,16 +213,8 @@ func TestAgentPanelOnlyTheFirstOrganizationQueuesAnAssistant(t *testing.T) {
 	_, handler, project := assistantFixture(t)
 	headers := project.adminBrowserAuthHeaders()
 	body := assistantBody(t, project, 0, true)
-	result := requestJSONWithHeaders(
-		t,
-		handler,
-		"POST",
-		"/api/v1/orgs/"+project.OrgID+"/assistant-agents",
-		body,
-		"",
-		200,
-		headers,
-	)
+	result := requestJSONWithHeaders(t, handler, "POST", "/api/v1/orgs/"+project.OrgID+"/assistant-agents", body, "", 200,
+		headers)
 	agentID := testutil.RequireType[string](t, result["agent_id"])
 	second := requestJSONWithHeaders(t, handler, "POST", "/api/v1/orgs", `{"name":"second"}`, "", 201, headers)
 	require.NotEmpty(t, second)
@@ -244,16 +225,8 @@ func TestAgentPanelOnlyTheFirstOrganizationQueuesAnAssistant(t *testing.T) {
 	panel = requestJSONWithHeaders(t, handler, "GET", "/api/v1/me/agent-panel", "", "", 200, headers)
 	require.Equal(t, "unavailable", panel["state"])
 	require.NotContains(t, panel, "selection")
-	third := requestJSONWithHeaders(
-		t,
-		handler,
-		"POST",
-		"/api/v1/orgs",
-		fmt.Sprintf(`{"name":%q}`, "third"),
-		"",
-		201,
-		headers,
-	)
+	third := requestJSONWithHeaders(t, handler, "POST", "/api/v1/orgs", fmt.Sprintf(`{"name":%q}`, "third"), "", 201,
+		headers)
 	require.NotEmpty(t, third)
 	panel = requestJSONWithHeaders(t, handler, "GET", "/api/v1/me/agent-panel", "", "", 200, headers)
 	require.NotContains(t, panel, "setup")
@@ -268,34 +241,15 @@ func TestAgentPanelQuotaFailuresRollbackEveryResource(t *testing.T) {
 		t.Run(limit, func(t *testing.T) {
 			t.Parallel()
 			pool, handler, project := assistantFixture(t)
-			_, err := pool.Exec(
-				t.Context(),
-				fmt.Sprintf(`INSERT INTO org_resource_limit_overrides(org_id,%s) VALUES($1,0)`, limit),
-				project.OrgUUID,
-			)
+			_, err := pool.Exec(t.Context(),
+				fmt.Sprintf(`INSERT INTO org_resource_limit_overrides(org_id,%s) VALUES($1,0)`, limit), project.OrgUUID)
 			require.NoError(t, err)
 			before := assistantCounts(t, pool)
-			requestJSONWithHeaders(
-				t,
-				handler,
-				"POST",
-				"/api/v1/orgs/"+project.OrgID+"/assistant-agents",
-				assistantBody(t, project, 0, true),
-				"",
-				409,
-				project.adminBrowserAuthHeaders(),
-			)
+			requestJSONWithHeaders(t, handler, "POST", "/api/v1/orgs/"+project.OrgID+"/assistant-agents",
+				assistantBody(t, project, 0, true), "", 409, project.adminBrowserAuthHeaders())
 			require.Equal(t, before, assistantCounts(t, pool))
-			panel := requestJSONWithHeaders(
-				t,
-				handler,
-				"GET",
-				"/api/v1/me/agent-panel",
-				"",
-				"",
-				200,
-				project.adminBrowserAuthHeaders(),
-			)
+			panel := requestJSONWithHeaders(t, handler, "GET", "/api/v1/me/agent-panel", "", "", 200,
+				project.adminBrowserAuthHeaders())
 			require.Equal(t, "empty", panel["state"])
 			require.Contains(t, panel, "setup")
 			require.Equal(t, float64(0), panel["revision"])
@@ -326,11 +280,8 @@ func TestAgentPanelCreationWithOneConnection(t *testing.T) {
 func TestAgentPanelSkipsInvalidOldestModel(t *testing.T) {
 	t.Parallel()
 	pool, handler, project := assistantFixture(t)
-	_, err := pool.Exec(
-		t.Context(),
-		`UPDATE project_model_grants SET context_window_tokens=1000000 WHERE project_id=$1`,
-		project.ProjectUUID,
-	)
+	_, err := pool.Exec(t.Context(), `UPDATE project_model_grants SET context_window_tokens=1000000 WHERE project_id=$1`,
+		project.ProjectUUID)
 	require.NoError(t, err)
 	headers := project.adminBrowserAuthHeaders()
 	panel := requestJSONWithHeaders(t, handler, "GET", "/api/v1/me/agent-panel", "", "", 200, headers)
@@ -345,25 +296,14 @@ func TestAgentPanelSkipsInvalidOldestModel(t *testing.T) {
 		`DELETE FROM default_model_provider_provisioning_jobs WHERE organization_id=$1`, project.OrgUUID)
 	require.NoError(t, err)
 	before := assistantCounts(t, pool)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		"POST",
-		"/api/v1/orgs/"+project.OrgID+"/assistant-agents",
-		assistantBody(t, project, 0, false),
-		"",
-		409,
-		headers,
-	)
+	requestJSONWithHeaders(t, handler, "POST", "/api/v1/orgs/"+project.OrgID+"/assistant-agents",
+		assistantBody(t, project, 0, false), "", 409, headers)
 	require.Equal(t, before, assistantCounts(t, pool))
 	var providerID uuid.UUID
 	require.NoError(
 		t,
-		pool.QueryRow(
-			t.Context(),
-			`SELECT id FROM model_provider_configs WHERE org_id=$1`,
-			project.OrgUUID,
-		).Scan(&providerID),
+		pool.QueryRow(t.Context(), `SELECT id FROM model_provider_configs WHERE org_id=$1`,
+			project.OrgUUID).Scan(&providerID),
 	)
 	modelsPath := "/api/v1/orgs/" + project.OrgID + "/model-provider-configs/" +
 		testPublicID(t, publicid.KindModelProviderConfig, providerID) + "/models"
@@ -375,28 +315,12 @@ func TestAgentPanelSkipsInvalidOldestModel(t *testing.T) {
   "default_max_output_tokens": 4096
 }`, "", 201, headers)
 	modelID := testutil.RequireType[string](t, model["id"])
-	requestJSONWithHeaders(
-		t,
-		handler,
-		"POST",
-		project.ProjectPath+"/model-grants",
-		fmt.Sprintf(`{"configured_model_id":%q}`, modelID),
-		"",
-		201,
-		headers,
-	)
+	requestJSONWithHeaders(t, handler, "POST", project.ProjectPath+"/model-grants",
+		fmt.Sprintf(`{"configured_model_id":%q}`, modelID), "", 201, headers)
 	panel = requestJSONWithHeaders(t, handler, "GET", "/api/v1/me/agent-panel", "", "", 200, headers)
 	require.Equal(t, "available", testutil.RequireType[map[string]any](t, panel["setup"])["model"])
-	created := requestJSONWithHeaders(
-		t,
-		handler,
-		"POST",
-		"/api/v1/orgs/"+project.OrgID+"/assistant-agents",
-		assistantBody(t, project, 0, false),
-		"",
-		200,
-		headers,
-	)
+	created := requestJSONWithHeaders(t, handler, "POST", "/api/v1/orgs/"+project.OrgID+"/assistant-agents",
+		assistantBody(t, project, 0, false), "", 200, headers)
 	var chosenModel uuid.UUID
 	require.NoError(t, pool.QueryRow(t.Context(), `SELECT definition.configured_model_id
         FROM agents agent
@@ -412,44 +336,17 @@ func TestAgentPanelUnnamedArchivedAndUsedAssistant(t *testing.T) {
 	t.Parallel()
 	pool, handler, project := assistantFixture(t)
 	headers := project.adminBrowserAuthHeaders()
-	created := requestJSONWithHeaders(
-		t,
-		handler,
-		"POST",
-		"/api/v1/orgs/"+project.OrgID+"/assistant-agents",
-		assistantBody(t, project, 0, true),
-		"",
-		200,
-		headers,
-	)
+	created := requestJSONWithHeaders(t, handler, "POST", "/api/v1/orgs/"+project.OrgID+"/assistant-agents",
+		assistantBody(t, project, 0, true), "", 200, headers)
 	agentID := testutil.RequireType[string](t, created["agent_id"])
-	_, err := pool.Exec(
-		t.Context(),
-		`UPDATE agents SET name='' WHERE id=$1`,
-		mustPublicHTTPID(t, publicid.KindAgent, agentID),
-	)
+	_, err := pool.Exec(t.Context(), `UPDATE agents SET name='' WHERE id=$1`,
+		mustPublicHTTPID(t, publicid.KindAgent, agentID))
 	require.NoError(t, err)
-	panel := requestJSONWithHeaders(
-		t,
-		handler,
-		"PATCH",
-		"/api/v1/me/agent-panel",
-		fmt.Sprintf(`{"agent_id":%q}`, agentID),
-		"",
-		200,
-		headers,
-	)
+	panel := requestJSONWithHeaders(t, handler, "PATCH", "/api/v1/me/agent-panel", fmt.Sprintf(`{"agent_id":%q}`, agentID),
+		"", 200, headers)
 	require.Equal(t, "", testutil.RequireType[map[string]any](t, panel["selection"])["name"])
-	requestJSONWithHeaders(
-		t,
-		handler,
-		"POST",
-		project.ProjectPath+"/agents/"+agentID+"/inputs",
-		`{"content_blocks":[{"type":"text","text":"Hello"}]}`,
-		"",
-		201,
-		headers,
-	)
+	requestJSONWithHeaders(t, handler, "POST", project.ProjectPath+"/agents/"+agentID+"/inputs",
+		`{"content_blocks":[{"type":"text","text":"Hello"}]}`, "", 201, headers)
 	overview := requestJSONWithHeaders(t, handler, "GET", "/api/v1/orgs/"+project.OrgID+"/overview", "", "", 200, headers)
 	require.Len(t, overview["recent_agents"], 1)
 	requestJSONWithHeaders(t, handler, "POST", project.ProjectPath+"/agents/"+agentID+"/archive", "", "", 200, headers)
@@ -755,16 +652,8 @@ func TestAgentPanelJoinConnectAndAccessRevocation(t *testing.T) {
 	panel := requestJSONWithHeaders(t, handler, "GET", "/api/v1/me/agent-panel", "", "", 200, headers)
 	require.Equal(t, "empty", panel["state"])
 	require.NotContains(t, panel, "setup", "joining must never provision an assistant")
-	panel = requestJSONWithHeaders(
-		t,
-		handler,
-		"PATCH",
-		"/api/v1/me/agent-panel",
-		fmt.Sprintf(`{"agent_id":%q}`, agentID),
-		"",
-		200,
-		headers,
-	)
+	panel = requestJSONWithHeaders(t, handler, "PATCH", "/api/v1/me/agent-panel", fmt.Sprintf(`{"agent_id":%q}`, agentID),
+		"", 200, headers)
 	selection := testutil.RequireType[map[string]any](t, panel["selection"])
 	require.Equal(t, false, selection["can_operate"])
 	require.Equal(t, agentID, selection["agent_id"])
@@ -778,26 +667,10 @@ func TestAgentPanelJoinConnectAndAccessRevocation(t *testing.T) {
 	panel = requestJSONWithHeaders(t, handler, "GET", "/api/v1/me/agent-panel", "", "", 200, headers)
 	require.Equal(t, "unavailable", panel["state"])
 	require.NotContains(t, panel, "selection", "inaccessible names and IDs must not leak")
-	requestJSONWithHeaders(
-		t,
-		handler,
-		"PATCH",
-		"/api/v1/me/agent-panel",
-		fmt.Sprintf(`{"agent_id":%q}`, agentID),
-		"",
-		404,
-		headers,
-	)
-	ownerPanel := requestJSONWithHeaders(
-		t,
-		handler,
-		"GET",
-		"/api/v1/me/agent-panel",
-		"",
-		"",
-		200,
-		project.adminBrowserAuthHeaders(),
-	)
+	requestJSONWithHeaders(t, handler, "PATCH", "/api/v1/me/agent-panel", fmt.Sprintf(`{"agent_id":%q}`, agentID), "", 404,
+		headers)
+	ownerPanel := requestJSONWithHeaders(t, handler, "GET", "/api/v1/me/agent-panel", "", "", 200,
+		project.adminBrowserAuthHeaders())
 	require.Equal(t, "empty", ownerPanel["state"], "preferences belong to each user")
 }
 
@@ -805,16 +678,8 @@ func TestAgentPanelOrgAndAccountDeletionCleanup(t *testing.T) {
 	t.Parallel()
 	pool, handler, project := assistantFixture(t)
 	headers := project.adminBrowserAuthHeaders()
-	requestJSONWithHeaders(
-		t,
-		handler,
-		"POST",
-		"/api/v1/orgs/"+project.OrgID+"/assistant-agents",
-		assistantBody(t, project, 0, false),
-		"",
-		200,
-		headers,
-	)
+	requestJSONWithHeaders(t, handler, "POST", "/api/v1/orgs/"+project.OrgID+"/assistant-agents",
+		assistantBody(t, project, 0, false), "", 200, headers)
 	requestJSONWithHeaders(t, handler, "PATCH", "/api/v1/me/agent-panel", `{"agent_id":null}`, "", 200, headers)
 	requestJSONWithHeaders(t, handler, "DELETE", "/api/v1/orgs/"+project.OrgID, "", "", 204, headers)
 	require.NoError(t, project.Store.Identity().DeleteUserAccount(t.Context(), project.AdminUserUUID))

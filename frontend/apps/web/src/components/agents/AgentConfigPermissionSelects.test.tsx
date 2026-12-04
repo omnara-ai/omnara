@@ -275,20 +275,7 @@ it('shows and can re-enable an explicitly disabled normal tool', async () => {
 
 it('keeps included tools out of normal rows and preserves their overrides', async () => {
   const onToolsChange = vi.fn()
-  const machineTools = [
-    'run_command',
-    'write_process',
-    'read_process',
-    'stop_process',
-    'watch_process',
-    'list_processes',
-    'create_machine',
-    'delete_machine',
-    'list_machines',
-    'inspect_machine',
-    'storage_upload',
-    'storage_download',
-  ].map((name) => ({ name, permission: { mode: 'always_ask', parameters: {} } }))
+  const machineTools = [{ name: 'run_command', permission: { mode: 'always_ask', parameters: {} } }]
   const machineCatalog = {
     ...catalog,
     built_in_tools: [
@@ -344,29 +331,21 @@ function click(selector: string) {
   })
 }
 
-it.each(['run_command', 'skill', 'list_agents'])(
-  'displays the catalog default for configured %s without changing its source',
-  async (name) => {
-    const onToolsChange = vi.fn()
-    await renderAndFlush(
-      <AgentConfigToolsField tools={[{ name, permission: null }]} onToolsChange={onToolsChange} />,
-    )
-    expect(container.querySelector('[data-slot="collapsible-trigger"]')).toBeNull()
-    expect(container.querySelector('[role="radiogroup"]')).toBeNull()
-    await renderAndFlush(
-      <AgentConfigToolsField
-        catalog={includedCatalog}
-        tools={[{ name, permission: null }]}
-        onToolsChange={onToolsChange}
-      />,
-    )
-    click('[data-slot="collapsible-trigger"]')
-    expect(container.textContent).toContain(name)
-    expect(container.textContent).toContain('Always allow')
-    expect(container.querySelector('[role="radio"]')?.hasAttribute('disabled')).toBe(false)
-    expect(onToolsChange).not.toHaveBeenCalled()
-  },
-)
+it('displays the catalog default for configured run_command without changing its source', async () => {
+  const onToolsChange = vi.fn()
+  const tools = [{ name: 'run_command', permission: null }]
+  await renderAndFlush(<AgentConfigToolsField tools={tools} onToolsChange={onToolsChange} />)
+  expect(container.querySelector('[data-slot="collapsible-trigger"]')).toBeNull()
+  expect(container.querySelector('[role="radiogroup"]')).toBeNull()
+  await renderAndFlush(
+    <AgentConfigToolsField catalog={includedCatalog} tools={tools} onToolsChange={onToolsChange} />,
+  )
+  click('[data-slot="collapsible-trigger"]')
+  expect(container.textContent).toContain('run_command')
+  expect(container.textContent).toContain('Always allow')
+  expect(container.querySelector('[role="radio"]')?.hasAttribute('disabled')).toBe(false)
+  expect(onToolsChange).not.toHaveBeenCalled()
+})
 
 const includedSource = `instruction: Test included tools.
 model:
@@ -532,10 +511,10 @@ it('shows the Git credentials tool from the preview and saves its permission', a
   ])
   await renderAndFlush(<IncludedToolsHarness source={includedSource} />)
   click('button')
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0))
+  await vi.waitFor(() => {
+    expect(previewed).toMatchObject({ git_credentials: { integration: 'reviews' } })
+    expect(container.querySelector('[data-slot="collapsible-trigger"]')).not.toBeNull()
   })
-  expect(previewed).toMatchObject({ git_credentials: { integration: 'reviews' } })
   click('[data-slot="collapsible-trigger"]')
   expect(container.querySelector(`[aria-label="${name} permission"]`)?.textContent).toBe(
     'Always allow',
@@ -547,31 +526,28 @@ it('shows the Git credentials tool from the preview and saves its permission', a
   )
 })
 
-it.each(['run_command', 'skill', 'list_agents'])(
-  'disables and re-enables %s without changing other tools',
-  async (name) => {
-    await renderAndFlush(<IncludedToolsHarness source={`${includedSource}  ${name}: {}\n`} />)
-    click('[data-slot="collapsible-trigger"]')
-    await selectIncludedPermission(name, 'Disabled')
-    const saved = container.querySelector('output')?.textContent ?? ''
-    expect(parse(saved)).toHaveProperty('tools', {
-      web_search: { permission: { mode: 'always_ask' } },
-      [name]: { enabled: false },
-    })
-    expect(createBasicConfigSession(saved, 'yaml').initialDraft).not.toBeNull()
-    expect(container.querySelector(`[aria-label="${name} permission"]`)?.textContent).toBe(
-      'Disabled',
-    )
-    await selectIncludedPermission(name, 'Always allow')
-    const enabled = container.querySelector('output')?.textContent ?? ''
-    expect(parse(enabled)).toHaveProperty(`tools.${name}`, {
-      permission: { mode: 'always_allow' },
-    })
-    expect(container.querySelector(`[aria-label="${name} permission"]`)?.textContent).toBe(
-      'Always allow',
-    )
-  },
-)
+it('disables and re-enables run_command without changing other tools', async () => {
+  await renderAndFlush(<IncludedToolsHarness source={defaultIncludedSource} />)
+  click('[data-slot="collapsible-trigger"]')
+  await selectIncludedPermission('run_command', 'Disabled')
+  const saved = container.querySelector('output')?.textContent ?? ''
+  expect(parse(saved)).toHaveProperty('tools', {
+    web_search: { permission: { mode: 'always_ask' } },
+    run_command: { enabled: false },
+  })
+  expect(createBasicConfigSession(saved, 'yaml').initialDraft).not.toBeNull()
+  expect(container.querySelector('[aria-label="run_command permission"]')?.textContent).toBe(
+    'Disabled',
+  )
+  await selectIncludedPermission('run_command', 'Always allow')
+  const enabled = container.querySelector('output')?.textContent ?? ''
+  expect(parse(enabled)).toHaveProperty('tools.run_command', {
+    permission: { mode: 'always_allow' },
+  })
+  expect(container.querySelector('[aria-label="run_command permission"]')?.textContent).toBe(
+    'Always allow',
+  )
+})
 
 it.each([false, true])(
   'keeps the tool explicit when selecting its default permission (disabled: %s)',
@@ -615,7 +591,6 @@ it('reopens disabled tools and preserves their permission until a new one is cho
 it.each([
   ['run_command', 'Run shell commands on an attached machine.'],
   ['skill', 'skill'],
-  ['list_agents', 'list_agents'],
 ])(
   'shows the frontend description or catalog fallback for %s on hover and keyboard focus',
   async (name, description) => {

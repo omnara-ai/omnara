@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
+	"github.com/stretchr/testify/require"
 )
 
 func TestMain(m *testing.M) {
@@ -36,82 +37,38 @@ func TestLoadUsesDefaults(t *testing.T) {
 	t.Setenv("OMNARA_MCP_REGISTRY_SNAPSHOT_PATH", "")
 
 	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
+	require.NoError(t, err, "load config")
 
-	if cfg.APIAddr != ":8080" {
-		t.Fatalf("expected default addr, got %q", cfg.APIAddr)
-	}
-	if cfg.MCPRegistrySnapshotPath != "/app/mcp-registry/mcp-registry.json" {
-		t.Fatalf("expected container registry path default, got %q", cfg.MCPRegistrySnapshotPath)
-	}
-	if cfg.APIMetricsAddr != ":8081" {
-		t.Fatalf("expected default api metrics addr, got %q", cfg.APIMetricsAddr)
-	}
-	if cfg.WorkerMetricsAddr != ":8082" {
-		t.Fatalf("expected default worker health and metrics addr, got %q", cfg.WorkerMetricsAddr)
-	}
-	if cfg.MaintenanceMetricsAddr != ":8083" {
-		t.Fatalf("expected default maintenance health and metrics addr, got %q", cfg.MaintenanceMetricsAddr)
-	}
-	if cfg.LogLevel != "info" {
-		t.Fatalf("expected default log level, got %q", cfg.LogLevel)
-	}
-	if cfg.DatabaseURL == "" {
-		t.Fatal("expected insecure dev default database url")
-	}
-	if cfg.RedisURL != "redis://127.0.0.1:6379/0" {
-		t.Fatalf("expected insecure dev default redis url, got %q", cfg.RedisURL)
-	}
-	if cfg.WorkerEventWebhookConcurrency != 128 {
-		t.Fatalf("expected default event webhook concurrency 128, got %d", cfg.WorkerEventWebhookConcurrency)
-	}
-	if cfg.EventWebhookPerOrgConcurrency != 128 {
-		t.Fatalf("expected default per-org event webhook concurrency 128, got %d", cfg.EventWebhookPerOrgConcurrency)
-	}
-	if cfg.WorkerDiscordCapacity != 1024 {
-		t.Fatalf("expected default Discord capacity 1024, got %d", cfg.WorkerDiscordCapacity)
-	}
-	if cfg.WorkerInboxCapacity != 4 {
-		t.Fatalf("expected default worker inbox capacity 4, got %d", cfg.WorkerInboxCapacity)
-	}
-	if cfg.WorkerCapacity != 4 {
-		t.Fatalf("expected default worker capacity 4, got %d", cfg.WorkerCapacity)
-	}
-	if cfg.WorkerClaimConcurrency != 16 {
-		t.Fatalf("expected default claim concurrency 16, got %d", cfg.WorkerClaimConcurrency)
-	}
-	if cfg.WorkerAsyncToolCapacity != 32 {
-		t.Fatalf("expected default worker async tool capacity 32, got %d", cfg.WorkerAsyncToolCapacity)
-	}
-	if cfg.WorkerBackgroundToolCapacity != 8 {
-		t.Fatalf(
-			"expected default worker background tool capacity 8, got %d",
-			cfg.WorkerBackgroundToolCapacity,
-		)
-	}
+	require.Equal(t, ":8080", cfg.APIAddr, "expected default addr")
+	require.Equal(t, "/app/mcp-registry/mcp-registry.json", cfg.MCPRegistrySnapshotPath,
+		"expected container registry path default")
+	require.Equal(t, ":8081", cfg.APIMetricsAddr, "expected default api metrics addr")
+	require.Equal(t, ":8082", cfg.WorkerMetricsAddr, "expected default worker health and metrics addr")
+	require.Equal(t, ":8083", cfg.MaintenanceMetricsAddr, "expected default maintenance health and metrics addr")
+	require.Equal(t, "info", cfg.LogLevel, "expected default log level")
+	require.NotEmpty(t, cfg.DatabaseURL, "expected insecure dev default database url")
+	require.Equal(t, "redis://127.0.0.1:6379/0", cfg.RedisURL, "expected insecure dev default redis url")
+	require.Equal(t, 128, cfg.WorkerEventWebhookConcurrency, "expected default event webhook concurrency 128")
+	require.Equal(t, 128, cfg.EventWebhookPerOrgConcurrency, "expected default per-org event webhook concurrency 128")
+	require.Equal(t, 1024, cfg.WorkerDiscordCapacity, "expected default Discord capacity 1024")
+	require.Equal(t, 4, cfg.WorkerInboxCapacity, "expected default worker inbox capacity 4")
+	require.Equal(t, 4, cfg.WorkerCapacity, "expected default worker capacity 4")
+	require.Equal(t, 16, cfg.WorkerClaimConcurrency, "expected default claim concurrency 16")
+	require.Equal(t, 32, cfg.WorkerAsyncToolCapacity, "expected default worker async tool capacity 32")
+	require.Equal(t, 8, cfg.WorkerBackgroundToolCapacity, "expected default worker background tool capacity 8")
 	if cfg.WorkerDrainTimeout != 20*time.Second {
 		t.Fatalf("expected default worker drain timeout 20s, got %s", cfg.WorkerDrainTimeout)
 	}
-	if cfg.DaemonSocketFallbackDrainInterval != defaultDaemonSocketFallbackDrainInterval {
-		t.Fatalf("expected default daemon socket fallback drain interval, got %s", cfg.DaemonSocketFallbackDrainInterval)
-	}
-	if cfg.DaemonSocketFallbackDrainJitter != defaultDaemonSocketFallbackDrainJitter {
-		t.Fatalf("expected default daemon socket fallback drain jitter, got %s", cfg.DaemonSocketFallbackDrainJitter)
-	}
-	if cfg.DaemonReleaseURL != DefaultDaemonReleaseURL {
-		t.Fatalf("expected default daemon release url, got %q", cfg.DaemonReleaseURL)
-	}
-	if cfg.WebServing != WebServingDisabled {
-		t.Fatalf("expected disabled web serving by default, got %q", cfg.WebServing)
-	}
-	if cfg.OpenRouterSiteURL != "https://omnara.com" ||
-		cfg.OpenRouterAppTitle != "Omnara" ||
-		len(cfg.OpenRouterAppCategories) != 1 ||
-		cfg.OpenRouterAppCategories[0] != "cloud-agent" {
-		t.Fatalf("unexpected OpenRouter attribution defaults: %+v", cfg)
-	}
+	require.Equal(t, defaultDaemonSocketFallbackDrainInterval, cfg.DaemonSocketFallbackDrainInterval,
+		"expected default daemon socket fallback drain interval")
+	require.Equal(t, defaultDaemonSocketFallbackDrainJitter, cfg.DaemonSocketFallbackDrainJitter,
+		"expected default daemon socket fallback drain jitter")
+	require.Equal(t, DefaultDaemonReleaseURL, cfg.DaemonReleaseURL, "expected default daemon release url")
+	require.Equal(t, WebServingDisabled, cfg.WebServing, "expected disabled web serving by default")
+	require.Equal(t, "https://omnara.com", cfg.OpenRouterSiteURL, "unexpected OpenRouter attribution defaults: %+v", cfg)
+	require.Equal(t, "Omnara", cfg.OpenRouterAppTitle, "unexpected OpenRouter attribution defaults: %+v", cfg)
+	require.Len(t, cfg.OpenRouterAppCategories, 1, "unexpected OpenRouter attribution defaults: %+v", cfg)
+	require.Equal(t, "cloud-agent", cfg.OpenRouterAppCategories[0], "unexpected OpenRouter attribution defaults: %+v", cfg)
 }
 
 func TestLoadPublicURL(t *testing.T) {
@@ -119,15 +76,9 @@ func TestLoadPublicURL(t *testing.T) {
 	t.Setenv("OMNARA_PUBLIC_URL", " http://localhost:5173/ ")
 
 	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	if cfg.PublicURL != "http://localhost:5173" {
-		t.Fatalf("expected public URL, got %q", cfg.PublicURL)
-	}
-	if cfg.PublicAPIURL != "http://localhost:5173/api/v1" {
-		t.Fatalf("expected derived public API URL, got %q", cfg.PublicAPIURL)
-	}
+	require.NoError(t, err, "load config")
+	require.Equal(t, "http://localhost:5173", cfg.PublicURL, "expected public URL")
+	require.Equal(t, "http://localhost:5173/api/v1", cfg.PublicAPIURL, "expected derived public API URL")
 }
 
 func TestLoadPrivateNetworkAllowlists(t *testing.T) {
@@ -136,9 +87,7 @@ func TestLoadPrivateNetworkAllowlists(t *testing.T) {
 	t.Setenv("OMNARA_WEB_FETCH_PRIVATE_CIDRS", "10.0.3.0/24")
 
 	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
+	require.NoError(t, err, "load config")
 	if !cfg.EndpointAllowlist.Contains(net.ParseIP("10.1.2.3"), 443) ||
 		!cfg.EndpointAllowlist.PermitsLocalhost(8080) || cfg.WebFetchAllowlist.Contains(net.ParseIP("10.1.2.3"), 443) ||
 		!cfg.WebFetchAllowlist.Contains(net.ParseIP("10.0.3.5"), 80) {
@@ -161,12 +110,8 @@ func TestLoadPublicAPIURL(t *testing.T) {
 	t.Setenv("OMNARA_PUBLIC_API_URL", " https://api.example.com/v1/ ")
 
 	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	if cfg.PublicAPIURL != "https://api.example.com/v1" {
-		t.Fatalf("expected configured public API URL, got %q", cfg.PublicAPIURL)
-	}
+	require.NoError(t, err, "load config")
+	require.Equal(t, "https://api.example.com/v1", cfg.PublicAPIURL, "expected configured public API URL")
 }
 
 func TestValidateAPIRejectsInvalidPublicAPIURL(t *testing.T) {
@@ -182,9 +127,7 @@ func TestValidateAPIRejectsInvalidPublicAPIURL(t *testing.T) {
 			t.Setenv("OMNARA_PUBLIC_API_URL", value)
 
 			cfg, err := Load()
-			if err != nil {
-				t.Fatalf("load config: %v", err)
-			}
+			require.NoError(t, err, "load config")
 			if err := cfg.ValidateAPI(); err == nil || !strings.Contains(err.Error(), "OMNARA_PUBLIC_API_URL") {
 				t.Fatalf("expected OMNARA_PUBLIC_API_URL validation error, got %v", err)
 			}
@@ -198,9 +141,7 @@ func TestValidateAPIRejectsPublicAPIURLWithoutPublicURL(t *testing.T) {
 	t.Setenv("OMNARA_PUBLIC_API_URL", "https://api.example.com/v1")
 
 	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
+	require.NoError(t, err, "load config")
 	if err := cfg.ValidateAPI(); err == nil || !strings.Contains(err.Error(), "OMNARA_PUBLIC_URL") {
 		t.Fatalf("expected OMNARA_PUBLIC_URL dependency error, got %v", err)
 	}
@@ -213,9 +154,7 @@ func TestLoadOpenRouterAttributionEnv(t *testing.T) {
 	t.Setenv("OMNARA_OPENROUTER_APP_CATEGORIES", "cloud-agent,programming-app")
 
 	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
+	require.NoError(t, err, "load config")
 	if cfg.OpenRouterSiteURL != "https://self-host.example" ||
 		cfg.OpenRouterAppTitle != "Self Host" ||
 		len(cfg.OpenRouterAppCategories) != 2 ||
@@ -230,12 +169,9 @@ func TestLoadOpenRouterAttributionAcceptsFutureCategories(t *testing.T) {
 	t.Setenv("OMNARA_OPENROUTER_APP_CATEGORIES", "devtools")
 
 	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	if len(cfg.OpenRouterAppCategories) != 1 || cfg.OpenRouterAppCategories[0] != "devtools" {
-		t.Fatalf("unexpected OpenRouter categories: %+v", cfg.OpenRouterAppCategories)
-	}
+	require.NoError(t, err, "load config")
+	require.Len(t, cfg.OpenRouterAppCategories, 1, "unexpected OpenRouter categories")
+	require.Equal(t, "devtools", cfg.OpenRouterAppCategories[0], "unexpected OpenRouter categories")
 }
 
 func TestLoadInsecureDevDefaultsProduceUsableSecretEncryptionKey(t *testing.T) {
@@ -244,66 +180,16 @@ func TestLoadInsecureDevDefaultsProduceUsableSecretEncryptionKey(t *testing.T) {
 	t.Setenv("OMNARA_SECRET_ENCRYPTION_ACTIVE_KEY_ID", "")
 
 	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
+	require.NoError(t, err, "load config")
 	keys, err := cfg.SecretEncryptionKeyMap()
-	if err != nil {
-		t.Fatalf("secret encryption key map: %v", err)
-	}
+	require.NoError(t, err, "secret encryption key map")
 	key, ok := keys["dev-local"]
-	if !ok {
-		t.Fatalf("expected dev-local key, got keys %+v", keys)
-	}
-	if cfg.SecretEncryptionActiveKeyID != "dev-local" || len(key) != 32 {
-		t.Fatalf("unexpected dev key config: active=%q key_len=%d", cfg.SecretEncryptionActiveKeyID, len(key))
-	}
+	require.True(t, ok, "expected dev-local key, got keys %+v", keys)
+	require.Equal(t, "dev-local", cfg.SecretEncryptionActiveKeyID, "unexpected dev key config")
+	require.Len(t, key, 32, "unexpected dev key config")
 	skillKey, err := cfg.SkillDownloadSigningKeyBytes()
-	if err != nil || len(skillKey) != 32 {
-		t.Fatalf("unexpected dev skill signing key: len=%d err=%v", len(skillKey), err)
-	}
-}
-
-func TestLoadRequiresDatabaseURLWithoutInsecureDevOptIn(t *testing.T) {
-	t.Setenv("OMNARA_DATABASE_URL", "")
-	t.Setenv("OMNARA_REDIS_URL", "redis://example:6379")
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	if err := cfg.ValidateAPI(); err == nil {
-		t.Fatal("expected missing database url error")
-	}
-}
-
-func TestValidateMigrateRequiresOnlyDatabaseAndMigrationsDir(t *testing.T) {
-	cfg := Config{
-		DatabaseURL:      "postgres://example/db",
-		MigrationsDir:    "migrations",
-		MigrationTimeout: time.Minute,
-	}
-	if err := cfg.ValidateMigrate(); err != nil {
-		t.Fatalf("validate migrate: %v", err)
-	}
-}
-
-func TestValidateMigrateRequiresDatabaseURLOutsideDev(t *testing.T) {
-	cfg := Config{MigrationsDir: "migrations", MigrationTimeout: time.Minute}
-	if err := cfg.ValidateMigrate(); err == nil || !strings.Contains(err.Error(), "OMNARA_DATABASE_URL") {
-		t.Fatalf("expected database url error, got %v", err)
-	}
-}
-
-func TestValidateMigrateRequiresMigrationsDir(t *testing.T) {
-	cfg := Config{
-		DatabaseURL:      "postgres://example/db",
-		MigrationsDir:    " ",
-		MigrationTimeout: time.Minute,
-	}
-	if err := cfg.ValidateMigrate(); err == nil || !strings.Contains(err.Error(), "OMNARA_MIGRATIONS_DIR") {
-		t.Fatalf("expected migrations dir error, got %v", err)
-	}
+	require.NoError(t, err, "unexpected dev skill signing key")
+	require.Len(t, skillKey, 32, "unexpected dev skill signing key")
 }
 
 func TestLoadMigrateIgnoresUnrelatedConfiguration(t *testing.T) {
@@ -313,21 +199,11 @@ func TestLoadMigrateIgnoresUnrelatedConfiguration(t *testing.T) {
 	t.Setenv("OMNARA_AUTH_CONNECTORS_JSON", "not-json")
 
 	cfg, err := LoadMigrate()
-	if err != nil {
-		t.Fatalf("load migrate config: %v", err)
-	}
-	if err := cfg.ValidateMigrate(); err != nil {
-		t.Fatalf("validate migrate: %v", err)
-	}
-	if cfg.DatabaseURL != "postgres://example.invalid/omnara" {
-		t.Fatalf("unexpected database url: %q", cfg.DatabaseURL)
-	}
-	if cfg.MigrationsDir != "/tmp/migrations" {
-		t.Fatalf("unexpected migrations dir: %q", cfg.MigrationsDir)
-	}
-	if cfg.MigrationTimeout != defaultMigrationTimeout {
-		t.Fatalf("migration timeout = %s, want %s", cfg.MigrationTimeout, defaultMigrationTimeout)
-	}
+	require.NoError(t, err, "load migrate config")
+	require.NoError(t, cfg.ValidateMigrate(), "validate migrate")
+	require.Equal(t, "postgres://example.invalid/omnara", cfg.DatabaseURL, "unexpected database url")
+	require.Equal(t, "/tmp/migrations", cfg.MigrationsDir, "unexpected migrations dir")
+	require.Equal(t, defaultMigrationTimeout, cfg.MigrationTimeout, "migration timeout")
 }
 
 func TestLoadMigrateUsesInsecureDevDefaults(t *testing.T) {
@@ -336,15 +212,9 @@ func TestLoadMigrateUsesInsecureDevDefaults(t *testing.T) {
 	t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
 
 	cfg, err := LoadMigrate()
-	if err != nil {
-		t.Fatalf("load migrate config: %v", err)
-	}
-	if cfg.DatabaseURL != defaultDevDatabaseURL {
-		t.Fatalf("unexpected database url: %q", cfg.DatabaseURL)
-	}
-	if cfg.MigrationsDir != "migrations" {
-		t.Fatalf("unexpected migrations dir: %q", cfg.MigrationsDir)
-	}
+	require.NoError(t, err, "load migrate config")
+	require.Equal(t, defaultDevDatabaseURL, cfg.DatabaseURL, "unexpected database url")
+	require.Equal(t, "migrations", cfg.MigrationsDir, "unexpected migrations dir")
 }
 
 func TestLoadMigrateParsesTimeout(t *testing.T) {
@@ -352,9 +222,7 @@ func TestLoadMigrateParsesTimeout(t *testing.T) {
 	t.Setenv("OMNARA_MIGRATION_TIMEOUT", "12m30s")
 
 	cfg, err := LoadMigrate()
-	if err != nil {
-		t.Fatalf("load migrate config: %v", err)
-	}
+	require.NoError(t, err, "load migrate config")
 	if cfg.MigrationTimeout != 12*time.Minute+30*time.Second {
 		t.Fatalf("migration timeout = %s", cfg.MigrationTimeout)
 	}
@@ -364,92 +232,9 @@ func TestLoadMigrateRejectsInvalidTimeout(t *testing.T) {
 	for _, value := range []string{"invalid", "0s", "-1s"} {
 		t.Run(value, func(t *testing.T) {
 			t.Setenv("OMNARA_MIGRATION_TIMEOUT", value)
-			if _, err := LoadMigrate(); err == nil {
-				t.Fatal("expected migration timeout error")
-			}
+			_, err := LoadMigrate()
+			require.Error(t, err, "expected migration timeout error")
 		})
-	}
-}
-
-func TestValidateAPIRequiresRedisURLWithoutInsecureDevOptIn(t *testing.T) {
-	t.Setenv("OMNARA_DATABASE_URL", "postgres://example/db")
-	t.Setenv("OMNARA_PUBLIC_URL", "https://app.example.com")
-	t.Setenv("OMNARA_REDIS_URL", "")
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	if err := cfg.ValidateAPI(); err == nil {
-		t.Fatal("expected missing redis url error")
-	}
-}
-
-func TestValidateAPIDoesNotRequireWorkerConfig(t *testing.T) {
-	t.Setenv("OMNARA_DATABASE_URL", "postgres://example/db")
-	t.Setenv("OMNARA_REDIS_URL", "redis://example:6379")
-	t.Setenv("OMNARA_PUBLIC_URL", "https://app.example.com")
-	t.Setenv("OMNARA_SECRET_ENCRYPTION_KEYS", testSecretEncryptionKeys())
-	t.Setenv("OMNARA_SECRET_ENCRYPTION_ACTIVE_KEY_ID", "test-key")
-	t.Setenv("OMNARA_SKILL_DOWNLOAD_SIGNING_KEY", testSkillDownloadSigningKey())
-	t.Setenv("OMNARA_EMAIL_DRIVER", "smtp")
-	t.Setenv("OMNARA_SMTP_ADDR", "smtp.example.com:587")
-	t.Setenv("OMNARA_EMAIL_FROM", "noreply@example.com")
-	t.Setenv("OMNARA_BLOB_S3_BUCKET", "omnara-prod")
-	t.Setenv("OMNARA_MEMORY_DIR", t.TempDir())
-	t.Setenv("OMNARA_EMAIL_DRIVER", "smtp")
-	t.Setenv("OMNARA_SMTP_ADDR", "smtp.example.com:587")
-	t.Setenv("OMNARA_EMAIL_FROM", "noreply@example.com")
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	if err := cfg.ValidateAPI(); err != nil {
-		t.Fatalf("validate api: %v", err)
-	}
-}
-
-func TestValidateAPIBlobStoreConfig(t *testing.T) {
-	t.Setenv("OMNARA_DATABASE_URL", "postgres://example/db")
-	t.Setenv("OMNARA_PUBLIC_URL", "https://app.example.com")
-	t.Setenv("OMNARA_SECRET_ENCRYPTION_KEYS", testSecretEncryptionKeys())
-	t.Setenv("OMNARA_SECRET_ENCRYPTION_ACTIVE_KEY_ID", "test-key")
-	t.Setenv("OMNARA_SKILL_DOWNLOAD_SIGNING_KEY", testSkillDownloadSigningKey())
-	t.Setenv("OMNARA_EMAIL_DRIVER", "smtp")
-	t.Setenv("OMNARA_SMTP_ADDR", "smtp.example.com:587")
-	t.Setenv("OMNARA_EMAIL_FROM", "noreply@example.com")
-
-	// Artifact content lives in the blob store, so a bucket is required.
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	if err := cfg.ValidateAPI(); err == nil {
-		t.Fatal("expected missing blob bucket to fail outside dev")
-	}
-
-	// Non-https endpoints outside localhost fail outside dev.
-	t.Setenv("OMNARA_BLOB_S3_BUCKET", "omnara-prod")
-	t.Setenv("OMNARA_MEMORY_DIR", t.TempDir())
-	t.Setenv("OMNARA_BLOB_S3_ENDPOINT", "http://blobs.example.com")
-	cfg, err = Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	if err := cfg.ValidateAPI(); err == nil {
-		t.Fatal("expected non-local http blob endpoint to fail outside dev")
-	}
-
-	// Access keys must be configured together.
-	t.Setenv("OMNARA_BLOB_S3_ENDPOINT", "")
-	t.Setenv("OMNARA_BLOB_S3_ACCESS_KEY_ID", "only-id")
-	cfg, err = Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	if err := cfg.ValidateAPI(); err == nil {
-		t.Fatal("expected lone blob access key id to fail")
 	}
 }
 
@@ -457,16 +242,12 @@ func TestBlobStoreDevDefaultsMatchCompose(t *testing.T) {
 	t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
 
 	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
+	require.NoError(t, err, "load config")
 	s3cfg := cfg.BlobStoreS3Config()
 	if s3cfg.Bucket != "omnara" || s3cfg.Endpoint != "http://127.0.0.1:59000" || !s3cfg.UsePathStyle {
 		t.Fatalf("unexpected dev blob defaults: %+v", s3cfg)
 	}
-	if err := cfg.ValidateAPI(); err != nil {
-		t.Fatalf("validate api with dev blob defaults: %v", err)
-	}
+	require.NoError(t, cfg.ValidateAPI(), "validate api with dev blob defaults")
 }
 
 func TestValidateAPIAuthEmailDriverGate(t *testing.T) {
@@ -480,9 +261,7 @@ func TestValidateAPIAuthEmailDriverGate(t *testing.T) {
 	t.Setenv("OMNARA_MEMORY_DIR", t.TempDir())
 
 	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
+	require.NoError(t, err, "load config")
 	if err := cfg.ValidateAPI(); err == nil || !strings.Contains(err.Error(), "OMNARA_EMAIL_DRIVER") {
 		t.Fatalf("expected auth email driver gate, got %v", err)
 	}
@@ -490,12 +269,8 @@ func TestValidateAPIAuthEmailDriverGate(t *testing.T) {
 	t.Setenv("OMNARA_AUTH_SIGNUP_ENABLED", "0")
 	t.Setenv("OMNARA_AUTH_PASSWORD_RESET_ENABLED", "0")
 	cfg, err = Load()
-	if err != nil {
-		t.Fatalf("load config with auth disabled: %v", err)
-	}
-	if err := cfg.ValidateAPI(); err != nil {
-		t.Fatalf("validate api with auth disabled: %v", err)
-	}
+	require.NoError(t, err, "load config with auth disabled")
+	require.NoError(t, cfg.ValidateAPI(), "validate api with auth disabled")
 }
 
 func TestValidateAPIEmailDrivers(t *testing.T) {
@@ -510,56 +285,39 @@ func TestValidateAPIEmailDrivers(t *testing.T) {
 
 	t.Setenv("OMNARA_EMAIL_DRIVER", "console")
 	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load console config: %v", err)
-	}
+	require.NoError(t, err, "load console config")
 	if err := cfg.ValidateAPI(); err == nil || !strings.Contains(err.Error(), "console") {
 		t.Fatalf("expected console outside dev error, got %v", err)
 	}
 
 	t.Setenv("OMNARA_EMAIL_DRIVER", "smtp")
 	cfg, err = Load()
-	if err != nil {
-		t.Fatalf("load smtp config: %v", err)
-	}
+	require.NoError(t, err, "load smtp config")
 	if err := cfg.ValidateAPI(); err == nil || !strings.Contains(err.Error(), "OMNARA_SMTP_ADDR") {
 		t.Fatalf("expected missing smtp config error, got %v", err)
 	}
 	t.Setenv("OMNARA_SMTP_ADDR", "smtp.example.com:587")
 	t.Setenv("OMNARA_EMAIL_FROM", "noreply@example.com")
 	cfg, err = Load()
-	if err != nil {
-		t.Fatalf("load complete smtp config: %v", err)
-	}
-	if err := cfg.ValidateAPI(); err != nil {
-		t.Fatalf("validate complete smtp config: %v", err)
-	}
+	require.NoError(t, err, "load complete smtp config")
+	require.NoError(t, cfg.ValidateAPI(), "validate complete smtp config")
 	t.Setenv("OMNARA_SMTP_REQUIRE_TLS", "false")
 	cfg, err = Load()
-	if err != nil {
-		t.Fatalf("load plaintext smtp config: %v", err)
-	}
+	require.NoError(t, err, "load plaintext smtp config")
 	if err := cfg.ValidateAPI(); err == nil || !strings.Contains(err.Error(), "OMNARA_SMTP_REQUIRE_TLS") {
 		t.Fatalf("expected smtp tls config error, got %v", err)
 	}
 	t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
 	cfg, err = Load()
-	if err != nil {
-		t.Fatalf("load insecure plaintext smtp config: %v", err)
-	}
-	if err := cfg.ValidateAPI(); err != nil {
-		t.Fatalf("validate insecure plaintext smtp config: %v", err)
-	}
+	require.NoError(t, err, "load insecure plaintext smtp config")
+	require.NoError(t, cfg.ValidateAPI(), "validate insecure plaintext smtp config")
 }
 
 func TestValidateAPIExternalEmailRequiresPublicURLInDev(t *testing.T) {
 	tests := []struct {
 		name   string
 		driver string
-	}{
-		{name: "smtp", driver: "smtp"},
-		{name: "sendgrid", driver: "sendgrid"},
-	}
+	}{{name: "smtp", driver: "smtp"}, {name: "sendgrid", driver: "sendgrid"}}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
@@ -570,9 +328,7 @@ func TestValidateAPIExternalEmailRequiresPublicURLInDev(t *testing.T) {
 			t.Setenv("SENDGRID_API_KEY", "sg-secret")
 
 			cfg, err := Load()
-			if err != nil {
-				t.Fatalf("load config: %v", err)
-			}
+			require.NoError(t, err, "load config")
 			if err := cfg.ValidateAPI(); err == nil || !strings.Contains(err.Error(), "OMNARA_PUBLIC_URL") {
 				t.Fatalf("expected missing public URL error, got %v", err)
 			}
@@ -581,34 +337,16 @@ func TestValidateAPIExternalEmailRequiresPublicURLInDev(t *testing.T) {
 }
 
 func TestValidateAPITrustedProxyCIDRs(t *testing.T) {
-	t.Setenv("OMNARA_DATABASE_URL", "postgres://example/db")
-	t.Setenv("OMNARA_REDIS_URL", "redis://example:6379")
-	t.Setenv("OMNARA_PUBLIC_URL", "https://app.example.com")
-	t.Setenv("OMNARA_SECRET_ENCRYPTION_KEYS", testSecretEncryptionKeys())
-	t.Setenv("OMNARA_SECRET_ENCRYPTION_ACTIVE_KEY_ID", "test-key")
-	t.Setenv("OMNARA_SKILL_DOWNLOAD_SIGNING_KEY", testSkillDownloadSigningKey())
-	t.Setenv("OMNARA_BLOB_S3_BUCKET", "omnara-prod")
-	t.Setenv("OMNARA_MEMORY_DIR", t.TempDir())
-	t.Setenv("OMNARA_EMAIL_DRIVER", "smtp")
-	t.Setenv("OMNARA_SMTP_ADDR", "smtp.example.com:587")
-	t.Setenv("OMNARA_EMAIL_FROM", "noreply@example.com")
+	setProductionEnv(t)
 	t.Setenv("OMNARA_TRUSTED_PROXY_CIDRS", "10.0.0.0/24, 192.0.2.0/24")
 
 	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load trusted proxy config: %v", err)
-	}
-	if len(cfg.TrustedProxyCIDRs) != 2 {
-		t.Fatalf("trusted proxy cidrs=%v, want 2 entries", cfg.TrustedProxyCIDRs)
-	}
-	if err := cfg.ValidateAPI(); err != nil {
-		t.Fatalf("validate trusted proxy config: %v", err)
-	}
+	require.NoError(t, err, "load trusted proxy config")
+	require.Len(t, cfg.TrustedProxyCIDRs, 2, "trusted proxy cidrs")
+	require.NoError(t, cfg.ValidateAPI(), "validate trusted proxy config")
 	t.Setenv("OMNARA_TRUSTED_PROXY_CIDRS", "not-a-cidr")
 	cfg, err = Load()
-	if err != nil {
-		t.Fatalf("load invalid trusted proxy config: %v", err)
-	}
+	require.NoError(t, err, "load invalid trusted proxy config")
 	if err := cfg.ValidateAPI(); err == nil || !strings.Contains(err.Error(), "OMNARA_TRUSTED_PROXY_CIDRS") {
 		t.Fatalf("expected trusted proxy config error, got %v", err)
 	}
@@ -620,13 +358,10 @@ func TestLoadAPIRateLimitDefaults(t *testing.T) {
 	t.Setenv("OMNARA_API_RATE_LIMIT_WRITES_PER_HOUR", "")
 	t.Setenv("OMNARA_API_RATE_LIMIT_BURST", "")
 	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
+	require.NoError(t, err, "load config")
 	got := []int{cfg.APIRateLimitReadsPerHour, cfg.APIRateLimitWritesPerHour, cfg.APIRateLimitBurst}
-	if want := []int{100000, 50000, 1000}; !slices.Equal(got, want) {
-		t.Fatalf("reads, writes, burst = %v, want %v", got, want)
-	}
+	want := []int{100000, 50000, 1000}
+	require.True(t, slices.Equal(got, want), "reads, writes, burst = %v, want %v", got, want)
 }
 
 func TestValidateAPIRateLimit(t *testing.T) {
@@ -636,6 +371,7 @@ func TestValidateAPIRateLimit(t *testing.T) {
 		{reads: "0", writes: "0", burst: "1000000"},
 		{reads: "-1", writes: "0", burst: "100", wantErr: "OMNARA_API_RATE_LIMIT_READS_PER_HOUR"},
 		{reads: "0", writes: "-1", burst: "100", wantErr: "OMNARA_API_RATE_LIMIT_WRITES_PER_HOUR"},
+		{reads: "10000", writes: "5000", burst: "1"},
 		{reads: "10000", writes: "5000", burst: "0", wantErr: "OMNARA_API_RATE_LIMIT_BURST"},
 		{reads: "10000", writes: "5000", burst: "1000001", wantErr: "OMNARA_API_RATE_LIMIT_BURST"},
 	}
@@ -644,9 +380,7 @@ func TestValidateAPIRateLimit(t *testing.T) {
 		t.Setenv("OMNARA_API_RATE_LIMIT_WRITES_PER_HOUR", tc.writes)
 		t.Setenv("OMNARA_API_RATE_LIMIT_BURST", tc.burst)
 		cfg, err := Load()
-		if err != nil {
-			t.Fatalf("load %+v: %v", tc, err)
-		}
+		require.NoError(t, err, "load %+v", tc)
 		err = cfg.ValidateAPI()
 		if (tc.wantErr == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), tc.wantErr)) {
 			t.Fatalf("validate %+v error = %v", tc, err)
@@ -662,69 +396,49 @@ func TestLoadAuthConnectors(t *testing.T) {
 	]`)
 
 	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	if len(cfg.AuthConnectors) != 2 {
-		t.Fatalf("auth connectors = %+v, want 2", cfg.AuthConnectors)
-	}
+	require.NoError(t, err, "load config")
+	require.Len(t, cfg.AuthConnectors, 2, "auth connectors")
 	if cfg.AuthConnectors[0].Slug != "google" || !cfg.AuthConnectors[0].EnabledValue() {
 		t.Fatalf("google connector = %+v", cfg.AuthConnectors[0])
 	}
-	if cfg.AuthConnectors[0].EmailTrustPolicy != identitystore.AuthConnectorEmailTrustPolicyNone {
-		t.Fatalf("google email trust policy = %q, want none by default", cfg.AuthConnectors[0].EmailTrustPolicy)
-	}
+	require.Equal(t, identitystore.AuthConnectorEmailTrustPolicyNone, cfg.AuthConnectors[0].EmailTrustPolicy,
+		"google email trust policy")
 	if cfg.AuthConnectors[1].Slug != "github" || cfg.AuthConnectors[1].EnabledValue() {
 		t.Fatalf("github connector = %+v", cfg.AuthConnectors[1])
 	}
-	if cfg.AuthConnectors[1].EmailTrustPolicy != identitystore.AuthConnectorEmailTrustPolicyVerifiedEmail {
-		t.Fatalf("github email trust policy = %q, want verified_email by default", cfg.AuthConnectors[1].EmailTrustPolicy)
-	}
+	require.Equal(t, identitystore.AuthConnectorEmailTrustPolicyVerifiedEmail, cfg.AuthConnectors[1].EmailTrustPolicy,
+		"github email trust policy")
 	if cfg.AuthConnectors[1].Issuer != "https://github.com" ||
 		cfg.AuthConnectors[1].AuthorizationURL != "https://github.com/login/oauth/authorize" ||
 		cfg.AuthConnectors[1].TokenURL != "https://github.com/login/oauth/access_token" ||
 		cfg.AuthConnectors[1].UserinfoURL != "https://api.github.com/user" {
 		t.Fatalf("github connector defaults = %+v", cfg.AuthConnectors[1])
 	}
-	if err := cfg.ValidateAPI(); err != nil {
-		t.Fatalf("validate api: %v", err)
-	}
+	require.NoError(t, cfg.ValidateAPI(), "validate api")
 }
 
 func TestValidateAPIAuthConnectorConfig(t *testing.T) {
 	t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
-	t.Setenv(
-		"OMNARA_AUTH_CONNECTORS_JSON",
-		`[{"slug":"bad","kind":"oidc","display_name":"Bad","client_id":"client","client_secret":"secret"}]`,
-	)
+	t.Setenv("OMNARA_AUTH_CONNECTORS_JSON",
+		`[{"slug":"bad","kind":"oidc","display_name":"Bad","client_id":"client","client_secret":"secret"}]`)
 	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
+	require.NoError(t, err, "load config")
 	if err := cfg.ValidateAPI(); err == nil || !strings.Contains(err.Error(), "issuer") {
 		t.Fatalf("expected issuer validation error, got %v", err)
 	}
 
-	t.Setenv(
-		"OMNARA_AUTH_CONNECTORS_JSON",
-		`[{"slug":"bad","kind":"unknown","display_name":"Bad","client_id":"client","client_secret":"secret"}]`,
-	)
+	t.Setenv("OMNARA_AUTH_CONNECTORS_JSON",
+		`[{"slug":"bad","kind":"unknown","display_name":"Bad","client_id":"client","client_secret":"secret"}]`)
 	cfg, err = Load()
-	if err != nil {
-		t.Fatalf("load unknown connector config: %v", err)
-	}
+	require.NoError(t, err, "load unknown connector config")
 	if err := cfg.ValidateAPI(); err == nil || !strings.Contains(err.Error(), "kind") {
 		t.Fatalf("expected kind validation error, got %v", err)
 	}
 
-	t.Setenv(
-		"OMNARA_AUTH_CONNECTORS_JSON",
-		`[{"slug":"Bad Slug","kind":"github","display_name":"Bad","client_id":"client","client_secret":"secret"}]`,
-	)
+	t.Setenv("OMNARA_AUTH_CONNECTORS_JSON",
+		`[{"slug":"Bad Slug","kind":"github","display_name":"Bad","client_id":"client","client_secret":"secret"}]`)
 	cfg, err = Load()
-	if err != nil {
-		t.Fatalf("load bad slug connector config: %v", err)
-	}
+	require.NoError(t, err, "load bad slug connector config")
 	if err := cfg.ValidateAPI(); err == nil || !strings.Contains(err.Error(), "slug") {
 		t.Fatalf("expected slug validation error, got %v", err)
 	}
@@ -734,9 +448,7 @@ func TestValidateAPIAuthConnectorConfig(t *testing.T) {
 		`[{"slug":"bad","kind":"oidc","display_name":"Bad","issuer":"https://idp.example.com","client_id":"client","client_secret":"secret","email_trust_policy":"trust_me"}]`,
 	)
 	cfg, err = Load()
-	if err != nil {
-		t.Fatalf("load bad trust policy connector config: %v", err)
-	}
+	require.NoError(t, err, "load bad trust policy connector config")
 	if err := cfg.ValidateAPI(); err == nil || !strings.Contains(err.Error(), "email_trust_policy") {
 		t.Fatalf("expected email trust policy validation error, got %v", err)
 	}
@@ -746,21 +458,15 @@ func TestValidateAPIAuthConnectorConfig(t *testing.T) {
 		`[{"slug":"local","kind":"oidc","display_name":"Local","issuer":"http://idp.test","client_id":"client","client_secret":"secret"}]`,
 	)
 	cfg, err = Load()
-	if err != nil {
-		t.Fatalf("load insecure connector config: %v", err)
-	}
-	if err := cfg.ValidateAPI(); err != nil {
-		t.Fatalf("insecure dev should allow http connector URLs: %v", err)
-	}
+	require.NoError(t, err, "load insecure connector config")
+	require.NoError(t, cfg.ValidateAPI(), "insecure dev should allow http connector URLs")
 
 	t.Setenv(
 		"OMNARA_AUTH_CONNECTORS_JSON",
 		`[{"slug":"manual-oidc","kind":"oidc","display_name":"Manual OIDC","issuer":"https://idp.example.com","authorization_url":"https://idp.example.com/auth","client_id":"client","client_secret":"secret"}]`,
 	)
 	cfg, err = Load()
-	if err != nil {
-		t.Fatalf("load manual oidc connector config: %v", err)
-	}
+	require.NoError(t, err, "load manual oidc connector config")
 	if err := cfg.ValidateAPI(); err == nil || !strings.Contains(err.Error(), "issuer discovery") {
 		t.Fatalf("expected oidc discovery validation error, got %v", err)
 	}
@@ -770,9 +476,7 @@ func TestValidateAPIAuthConnectorConfig(t *testing.T) {
 		`[{"slug":"ghe","kind":"github","display_name":"GitHub Enterprise","issuer":"https://github.example.com","client_id":"client","client_secret":"secret"}]`,
 	)
 	cfg, err = Load()
-	if err != nil {
-		t.Fatalf("load partial github connector config: %v", err)
-	}
+	require.NoError(t, err, "load partial github connector config")
 	if err := cfg.ValidateAPI(); err == nil || !strings.Contains(err.Error(), "custom github connectors require") {
 		t.Fatalf("expected github custom endpoint validation error, got %v", err)
 	}
@@ -782,35 +486,21 @@ func TestValidateAPIAuthConnectorConfig(t *testing.T) {
 		{"slug":"github","kind":"github","display_name":"GitHub","client_id":"github-client","client_secret":"github-secret"}
 	]`)
 	cfg, err = Load()
-	if err != nil {
-		t.Fatalf("load duplicate issuer connector config: %v", err)
-	}
+	require.NoError(t, err, "load duplicate issuer connector config")
 	if err := cfg.ValidateAPI(); err == nil || !strings.Contains(err.Error(), "duplicate connector issuer") {
 		t.Fatalf("expected duplicate connector issuer validation error, got %v", err)
 	}
 }
 
 func TestValidateAPIAuthConnectorURLsRequireHTTPSOutsideDev(t *testing.T) {
-	t.Setenv("OMNARA_DATABASE_URL", "postgres://example/db")
-	t.Setenv("OMNARA_REDIS_URL", "redis://example:6379")
-	t.Setenv("OMNARA_PUBLIC_URL", "https://app.example.com")
-	t.Setenv("OMNARA_SECRET_ENCRYPTION_KEYS", testSecretEncryptionKeys())
-	t.Setenv("OMNARA_SECRET_ENCRYPTION_ACTIVE_KEY_ID", "test-key")
-	t.Setenv("OMNARA_SKILL_DOWNLOAD_SIGNING_KEY", testSkillDownloadSigningKey())
-	t.Setenv("OMNARA_BLOB_S3_BUCKET", "omnara-prod")
-	t.Setenv("OMNARA_MEMORY_DIR", t.TempDir())
-	t.Setenv("OMNARA_EMAIL_DRIVER", "smtp")
-	t.Setenv("OMNARA_SMTP_ADDR", "smtp.example.com:587")
-	t.Setenv("OMNARA_EMAIL_FROM", "noreply@example.com")
+	setProductionEnv(t)
 	t.Setenv(
 		"OMNARA_AUTH_CONNECTORS_JSON",
 		`[{"slug":"remote","kind":"oidc","display_name":"Remote","issuer":"http://idp.example.com","client_id":"client","client_secret":"secret"}]`,
 	)
 
 	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load remote connector config: %v", err)
-	}
+	require.NoError(t, err, "load remote connector config")
 	if err := cfg.ValidateAPI(); err == nil || !strings.Contains(err.Error(), "https") {
 		t.Fatalf("expected https connector URL validation error, got %v", err)
 	}
@@ -820,125 +510,15 @@ func TestValidateAPIAuthConnectorURLsRequireHTTPSOutsideDev(t *testing.T) {
 		`[{"slug":"local","kind":"oidc","display_name":"Local","issuer":"http://localhost:9999","client_id":"client","client_secret":"secret"}]`,
 	)
 	cfg, err = Load()
-	if err != nil {
-		t.Fatalf("load localhost connector config: %v", err)
-	}
-	if err := cfg.ValidateAPI(); err != nil {
-		t.Fatalf("localhost connector URL should be allowed outside dev: %v", err)
-	}
-}
-
-func TestValidateAPIRequiresSecretEncryptionKeyOutsideDev(t *testing.T) {
-	t.Setenv("OMNARA_DATABASE_URL", "postgres://example/db")
-	t.Setenv("OMNARA_PUBLIC_URL", "https://app.example.com")
-	t.Setenv("OMNARA_SECRET_ENCRYPTION_KEYS", "")
-	t.Setenv("OMNARA_SECRET_ENCRYPTION_ACTIVE_KEY_ID", "")
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	if err := cfg.ValidateAPI(); err == nil {
-		t.Fatal("expected missing secret encryption key error")
-	}
-}
-
-func TestValidateAPIRejectsMalformedSecretEncryptionKey(t *testing.T) {
-	t.Setenv("OMNARA_DATABASE_URL", "postgres://example/db")
-	t.Setenv("OMNARA_PUBLIC_URL", "https://app.example.com")
-	t.Setenv("OMNARA_SECRET_ENCRYPTION_KEYS", `{"test-key":"`+base64.StdEncoding.EncodeToString([]byte("short"))+`"}`)
-	t.Setenv("OMNARA_SECRET_ENCRYPTION_ACTIVE_KEY_ID", "test-key")
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	if err := cfg.ValidateAPI(); err == nil {
-		t.Fatal("expected malformed secret encryption key error")
-	}
-}
-
-func TestValidateAPIRejectsMalformedSecretEncryptionKeyRing(t *testing.T) {
-	t.Setenv("OMNARA_DATABASE_URL", "postgres://example/db")
-	t.Setenv("OMNARA_PUBLIC_URL", "https://app.example.com")
-	t.Setenv("OMNARA_SECRET_ENCRYPTION_KEYS", "not-json")
-	t.Setenv("OMNARA_SECRET_ENCRYPTION_ACTIVE_KEY_ID", "test-key")
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	if err := cfg.ValidateAPI(); err == nil {
-		t.Fatal("expected malformed key ring error")
-	}
-}
-
-func TestValidateAPIRejectsUnknownActiveSecretEncryptionKey(t *testing.T) {
-	t.Setenv("OMNARA_DATABASE_URL", "postgres://example/db")
-	t.Setenv("OMNARA_PUBLIC_URL", "https://app.example.com")
-	t.Setenv("OMNARA_SECRET_ENCRYPTION_KEYS", testSecretEncryptionKeys())
-	t.Setenv("OMNARA_SECRET_ENCRYPTION_ACTIVE_KEY_ID", "missing")
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	if err := cfg.ValidateAPI(); err == nil {
-		t.Fatal("expected unknown active secret encryption key error")
-	}
-}
-
-func TestValidateAPIRejectsDuplicateSecretEncryptionKeyMaterial(t *testing.T) {
-	t.Setenv("OMNARA_DATABASE_URL", "postgres://example/db")
-	t.Setenv("OMNARA_PUBLIC_URL", "https://app.example.com")
-	encoded := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
-	t.Setenv("OMNARA_SECRET_ENCRYPTION_KEYS", `{"key-a":"`+encoded+`","key-b":"`+encoded+`"}`)
-	t.Setenv("OMNARA_SECRET_ENCRYPTION_ACTIVE_KEY_ID", "key-a")
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	if err := cfg.ValidateAPI(); err == nil {
-		t.Fatal("expected duplicate secret encryption key material error")
-	}
-}
-
-func TestValidateAPIRejectsPartialSecretEncryptionConfigInDev(t *testing.T) {
-	t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
-	t.Setenv("OMNARA_SECRET_ENCRYPTION_KEYS", testSecretEncryptionKeys())
-	t.Setenv("OMNARA_SECRET_ENCRYPTION_ACTIVE_KEY_ID", "")
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	if err := cfg.ValidateAPI(); err == nil {
-		t.Fatal("expected partial secret encryption config error")
-	}
-}
-
-func TestValidateAPIRejectsMissingSecretEncryptionConfigEvenInDevConfig(t *testing.T) {
-	cfg := Config{
-		APIAddr:                 ":8080",
-		APIMetricsAddr:          ":8081",
-		AllowInsecureDev:        true,
-		MCPRegistrySnapshotPath: filepath.Join(t.TempDir(), "mcp-registry.json"),
-	}
-	if err := cfg.ValidateAPI(); err == nil || !strings.Contains(err.Error(), "OMNARA_SECRET_ENCRYPTION_KEYS") {
-		t.Fatalf("expected missing secret encryption config error, got %v", err)
-	}
+	require.NoError(t, err, "load localhost connector config")
+	require.NoError(t, cfg.ValidateAPI(), "localhost connector URL should be allowed outside dev")
 }
 
 func TestMCPRegistrySnapshotPathConfiguration(t *testing.T) {
 	t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
 	cfg, err := Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cfg.ValidateAPI(); err != nil {
-		t.Fatalf("native absolute registry path: %v", err)
-	}
+	require.NoError(t, err)
+	require.NoError(t, cfg.ValidateAPI(), "native absolute registry path")
 	for _, path := range []string{"", "relative/mcp-registry.json"} {
 		cfg.MCPRegistrySnapshotPath = path
 		if err := cfg.ValidateAPI(); err == nil || !strings.Contains(err.Error(), "OMNARA_MCP_REGISTRY_SNAPSHOT_PATH") {
@@ -952,30 +532,24 @@ func TestSafetyIdentifierKeyBytes(t *testing.T) {
 		t.Fatalf("unset safety identifier key = %v, err %v", key, err)
 	}
 	short := base64.StdEncoding.EncodeToString([]byte("short"))
-	if _, err := (Config{SafetyIdentifierKey: short}).SafetyIdentifierKeyBytes(); err == nil {
-		t.Fatal("expected short safety identifier key error")
-	}
+	_, err := (Config{SafetyIdentifierKey: short}).SafetyIdentifierKeyBytes()
+	require.Error(t, err, "expected short safety identifier key error")
 	key, err := Config{SafetyIdentifierKey: testSkillDownloadSigningKey()}.SafetyIdentifierKeyBytes()
-	if err != nil || len(key) != 32 {
-		t.Fatalf("safety identifier key = %d bytes, err %v", len(key), err)
-	}
+	require.NoError(t, err, "safety identifier key")
+	require.Len(t, key, 32, "safety identifier key")
 }
 
 func TestValidateSkillDownloadSigningKey(t *testing.T) {
 	config := Config{}
 	err := validateSkillDownloadSigningKeyConfig(config)
-	if err == nil || !strings.Contains(err.Error(), "OMNARA_SKILL_DOWNLOAD_SIGNING_KEY") {
-		t.Fatalf("missing skill signing key error = %v", err)
-	}
+	require.Error(t, err, "missing skill signing key error")
+	require.Contains(t, err.Error(), "OMNARA_SKILL_DOWNLOAD_SIGNING_KEY", "missing skill signing key error")
 	config.SkillDownloadSigningKey = base64.StdEncoding.EncodeToString([]byte("short"))
 	err = validateSkillDownloadSigningKeyConfig(config)
-	if err == nil || !strings.Contains(err.Error(), "decode to 32 bytes") {
-		t.Fatalf("short skill signing key error = %v", err)
-	}
+	require.Error(t, err, "short skill signing key error")
+	require.Contains(t, err.Error(), "decode to 32 bytes", "short skill signing key error")
 	config.SkillDownloadSigningKey = testSkillDownloadSigningKey()
-	if err := validateSkillDownloadSigningKeyConfig(config); err != nil {
-		t.Fatalf("valid skill signing key rejected: %v", err)
-	}
+	require.NoError(t, validateSkillDownloadSigningKeyConfig(config), "valid skill signing key rejected")
 }
 
 func TestLoadDaemonReleaseOverride(t *testing.T) {
@@ -983,14 +557,65 @@ func TestLoadDaemonReleaseOverride(t *testing.T) {
 	t.Setenv(DaemonReleaseURLEnv, "http://localhost:9090/omnarad/latest")
 
 	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
+	require.NoError(t, err, "load config")
+	require.NoError(t, cfg.ValidateAPI(), "validate api")
+	require.Equal(t, "http://localhost:9090/omnarad/latest", cfg.DaemonReleaseURL, "daemon release url")
+}
+
+func TestDaemonDownloadURLs(t *testing.T) {
+	for _, test := range []struct {
+		releaseURL string
+		extraHosts string
+		want       []string
+	}{
+		{releaseURL: DefaultDaemonReleaseURL, want: []string{"https://releases.omnara.com/omnarad/"}},
+		{
+			releaseURL: "https://github.com/omnara-ai/omnara/releases/download/omnarad-stable/",
+			extraHosts: "release-assets.githubusercontent.com, downloads.example.test",
+			want: []string{
+				"https://github.com/omnara-ai/omnara/releases/download/",
+				"https://release-assets.githubusercontent.com/",
+				"https://downloads.example.test/",
+			},
+		},
+		{releaseURL: "https://releases.example.test", want: []string{"https://releases.example.test/"}},
+	} {
+		t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
+		t.Setenv(DaemonReleaseURLEnv, test.releaseURL)
+		t.Setenv(DaemonExtraDownloadHostsEnv, test.extraHosts)
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("load config: %v", err)
+		}
+		if got := cfg.DaemonDownloadURLs(); !slices.Equal(got, test.want) {
+			t.Fatalf("download URLs for %q = %q, want %q", test.releaseURL, got, test.want)
+		}
+		for name, validate := range map[string]func() error{
+			"api": cfg.ValidateAPI, "worker": cfg.ValidateWorker, "maintenance": cfg.ValidateMaintenance,
+		} {
+			if err := validate(); err != nil {
+				t.Fatalf("%s validation for %q: %v", name, test.releaseURL, err)
+			}
+		}
 	}
-	if err := cfg.ValidateAPI(); err != nil {
-		t.Fatalf("validate api: %v", err)
-	}
-	if cfg.DaemonReleaseURL != "http://localhost:9090/omnarad/latest" {
-		t.Fatalf("daemon release url = %q", cfg.DaemonReleaseURL)
+}
+
+func TestDaemonExtraDownloadHostsMustBeHostnames(t *testing.T) {
+	for _, host := range []string{"https://downloads.example.test", "downloads.example.test:8443",
+		"downloads.example.test/omnarad", "*.example.test", "user@downloads.example.test"} {
+		t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
+		t.Setenv(DaemonExtraDownloadHostsEnv, host)
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("load config: %v", err)
+		}
+		for name, validate := range map[string]func() error{
+			"api": cfg.ValidateAPI, "worker": cfg.ValidateWorker, "maintenance": cfg.ValidateMaintenance,
+		} {
+			if err := validate(); err == nil || !strings.Contains(err.Error(), DaemonExtraDownloadHostsEnv) {
+				t.Fatalf("%s validation for %q = %v, want %s error", name, host, err, DaemonExtraDownloadHostsEnv)
+			}
+		}
 	}
 }
 
@@ -1000,19 +625,13 @@ func TestValidateAPIRejectsInvalidDaemonReleaseURL(t *testing.T) {
 		releaseURL string
 	}{
 		{name: "invalid release url", releaseURL: "not-a-url"},
-		{
-			name:       "release url credentials",
-			releaseURL: "https://user:pass@releases.omnara.test/omnarad",
-		},
+		{name: "release url credentials", releaseURL: "https://user:pass@releases.omnara.test/omnarad"},
 		{name: "release url fragment", releaseURL: "https://releases.omnara.test/omnarad#current"},
 		{name: "release url empty fragment", releaseURL: "https://releases.omnara.test/omnarad#"},
 		{name: "release url empty port", releaseURL: "https://releases.omnara.test:/omnarad"},
 		{name: "release url invalid port", releaseURL: "https://releases.omnara.test:65536/omnarad"},
 		{name: "release url query", releaseURL: "https://releases.omnara.test/omnarad?channel=stable"},
-		{
-			name:       "release url malformed query",
-			releaseURL: "https://releases.omnara.test/omnarad?channel=stable&",
-		},
+		{name: "release url malformed query", releaseURL: "https://releases.omnara.test/omnarad?channel=stable&"},
 		{name: "remote http release url", releaseURL: "http://releases.omnara.test/omnarad"},
 	}
 	for _, tt := range tests {
@@ -1020,27 +639,9 @@ func TestValidateAPIRejectsInvalidDaemonReleaseURL(t *testing.T) {
 			t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
 			t.Setenv(DaemonReleaseURLEnv, tt.releaseURL)
 			cfg, err := Load()
-			if err != nil {
-				t.Fatalf("load config: %v", err)
-			}
-			if err := cfg.ValidateAPI(); err == nil {
-				t.Fatal("expected invalid daemon release URL error")
-			}
+			require.NoError(t, err, "load config")
+			require.Error(t, cfg.ValidateAPI(), "expected invalid daemon release URL error")
 		})
-	}
-}
-
-func TestValidateAPIRequiresPublicURLOutsideDev(t *testing.T) {
-	t.Setenv("OMNARA_DATABASE_URL", "postgres://example/db")
-	t.Setenv("OMNARA_REDIS_URL", "redis://example:6379")
-	t.Setenv("OMNARA_PUBLIC_URL", "")
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	if err := cfg.ValidateAPI(); err == nil {
-		t.Fatal("expected missing public URL error")
 	}
 }
 
@@ -1061,61 +662,17 @@ func TestValidateAPIAcceptsPublicURL(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("OMNARA_DATABASE_URL", "postgres://example/db")
-			t.Setenv("OMNARA_REDIS_URL", "redis://example:6379")
-			t.Setenv("OMNARA_PUBLIC_URL", "https://app.example.com")
-			t.Setenv("OMNARA_SECRET_ENCRYPTION_KEYS", testSecretEncryptionKeys())
-			t.Setenv("OMNARA_SECRET_ENCRYPTION_ACTIVE_KEY_ID", "test-key")
-			t.Setenv("OMNARA_SKILL_DOWNLOAD_SIGNING_KEY", testSkillDownloadSigningKey())
-			t.Setenv("OMNARA_BLOB_S3_BUCKET", "omnara-prod")
-			t.Setenv("OMNARA_MEMORY_DIR", t.TempDir())
-			t.Setenv("OMNARA_EMAIL_DRIVER", "smtp")
-			t.Setenv("OMNARA_SMTP_ADDR", "smtp.example.com:587")
-			t.Setenv("OMNARA_EMAIL_FROM", "noreply@example.com")
+			setProductionEnv(t)
 			t.Setenv("OMNARA_BILLING_URL", tt.billingURL)
 
 			cfg, err := Load()
-			if err != nil {
-				t.Fatalf("load config: %v", err)
-			}
+			require.NoError(t, err, "load config")
 			err = cfg.ValidateAPI()
 			if tt.wantErr && err == nil {
 				t.Fatal("expected billing URL validation error")
 			}
 			if !tt.wantErr && err != nil {
 				t.Fatalf("validate api: %v", err)
-			}
-		})
-	}
-}
-
-func TestValidateAPIRejectsNonOriginPublicURLs(t *testing.T) {
-	tests := []struct {
-		name string
-		env  string
-	}{
-		{name: "path", env: "https://app.example.com/app"},
-		{name: "credentials", env: "https://user@app.example.com"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("OMNARA_DATABASE_URL", "postgres://example/db")
-			t.Setenv("OMNARA_REDIS_URL", "redis://example:6379")
-			t.Setenv("OMNARA_PUBLIC_URL", tt.env)
-			t.Setenv("OMNARA_SECRET_ENCRYPTION_KEYS", testSecretEncryptionKeys())
-			t.Setenv("OMNARA_SECRET_ENCRYPTION_ACTIVE_KEY_ID", "test-key")
-			t.Setenv("OMNARA_BLOB_S3_BUCKET", "omnara-prod")
-			t.Setenv("OMNARA_MEMORY_DIR", t.TempDir())
-			t.Setenv("OMNARA_EMAIL_DRIVER", "smtp")
-			t.Setenv("OMNARA_SMTP_ADDR", "smtp.example.com:587")
-			t.Setenv("OMNARA_EMAIL_FROM", "noreply@example.com")
-
-			cfg, err := Load()
-			if err != nil {
-				t.Fatalf("load config: %v", err)
-			}
-			if err := cfg.ValidateAPI(); err == nil {
-				t.Fatal("expected non-origin public URL to fail")
 			}
 		})
 	}
@@ -1138,9 +695,7 @@ func TestValidateAPIValidatesWebServingConfig(t *testing.T) {
 			t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
 			t.Setenv("OMNARA_WEB_SERVING", tt.mode)
 			cfg, err := Load()
-			if err != nil {
-				t.Fatalf("load config: %v", err)
-			}
+			require.NoError(t, err, "load config")
 			err = cfg.ValidateAPI()
 			if tt.wantErr && err == nil {
 				t.Fatal("expected web serving config to fail")
@@ -1160,346 +715,243 @@ func testSkillDownloadSigningKey() string {
 	return base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
 }
 
-func TestWorkerConfigAllowsEnvironmentSelectedExecutors(t *testing.T) {
-	t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	if err := cfg.ValidateWorker(); err != nil {
-		t.Fatalf("validate worker: %v", err)
-	}
-}
-
-func TestValidateWorkerRequiresPublicURLOutsideDev(t *testing.T) {
+func setProductionEnv(t *testing.T) {
+	t.Helper()
 	t.Setenv("OMNARA_DATABASE_URL", "postgres://example/db")
 	t.Setenv("OMNARA_REDIS_URL", "redis://example:6379")
+	t.Setenv("OMNARA_PUBLIC_URL", "https://app.example.com")
+	t.Setenv("OMNARA_SECRET_ENCRYPTION_KEYS", testSecretEncryptionKeys())
+	t.Setenv("OMNARA_SECRET_ENCRYPTION_ACTIVE_KEY_ID", "test-key")
+	t.Setenv("OMNARA_SKILL_DOWNLOAD_SIGNING_KEY", testSkillDownloadSigningKey())
 	t.Setenv("OMNARA_BLOB_S3_BUCKET", "omnara-prod")
 	t.Setenv("OMNARA_MEMORY_DIR", t.TempDir())
-	t.Setenv("OMNARA_SKILL_DOWNLOAD_SIGNING_KEY", testSkillDownloadSigningKey())
-	t.Setenv("OMNARA_PUBLIC_URL", "")
+	t.Setenv("OMNARA_EMAIL_DRIVER", "smtp")
+	t.Setenv("OMNARA_SMTP_ADDR", "smtp.example.com:587")
+	t.Setenv("OMNARA_EMAIL_FROM", "noreply@example.com")
+}
 
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
+func errorMatches(err error, want string) bool {
+	if want == "" {
+		return err == nil
 	}
-	if err := cfg.ValidateWorker(); err == nil {
-		t.Fatal("expected missing public URL error")
-	}
+	return err != nil && strings.Contains(err.Error(), want)
+}
 
-	t.Setenv("OMNARA_PUBLIC_URL", "https://app.example.com")
-	cfg, err = Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
+func TestValidateProductionConfig(t *testing.T) {
+	type env = map[string]string
+	api, worker, maintenance := Config.ValidateAPI, Config.ValidateWorker, Config.ValidateMaintenance
+	key := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
+	httpsAPI := "https://api.example.com/v1"
+	tests := []struct {
+		name     string
+		validate func(Config) error
+		env      env
+		wantErr  string
+	}{
+		{"api", api, nil, ""},
+		{"worker", worker, nil, ""},
+		{"maintenance", maintenance, nil, ""},
+		{"api port", api, env{"OMNARA_API_ADDR": ":99999"}, "invalid port in OMNARA_API_ADDR"},
+		{"api metrics port", api, env{"OMNARA_API_METRICS_ADDR": ":99999"}, "invalid port in OMNARA_API_METRICS_ADDR"},
+		{"api database url", api, env{"OMNARA_DATABASE_URL": ""}, "OMNARA_DATABASE_URL is required"},
+		{"api redis url", api, env{"OMNARA_REDIS_URL": ""}, "OMNARA_REDIS_URL is required"},
+		{"api public url", api, env{"OMNARA_PUBLIC_URL": ""}, "OMNARA_PUBLIC_URL is required outside"},
+		{"api localhost public url", api, env{"OMNARA_PUBLIC_URL": "http://localhost:5173"}, ""},
+		{"api http public url", api, env{"OMNARA_PUBLIC_URL": "http://app.example.com", "OMNARA_PUBLIC_API_URL": httpsAPI},
+			"OMNARA_PUBLIC_URL must use https"},
+		{"api relative public url", api, env{"OMNARA_PUBLIC_URL": "app.example.com", "OMNARA_PUBLIC_API_URL": httpsAPI},
+			"OMNARA_PUBLIC_URL must be an absolute URL"},
+		{"api public url path", api,
+			env{"OMNARA_PUBLIC_URL": "https://app.example.com/app", "OMNARA_PUBLIC_API_URL": httpsAPI},
+			"OMNARA_PUBLIC_URL must be an origin"},
+		{"api public url credentials", api,
+			env{"OMNARA_PUBLIC_URL": "https://user@app.example.com", "OMNARA_PUBLIC_API_URL": httpsAPI},
+			"OMNARA_PUBLIC_URL must be an origin"},
+		{"api http public api url", api, env{"OMNARA_PUBLIC_API_URL": "http://api.example.com/v1"},
+			"OMNARA_PUBLIC_API_URL must use https"},
+		{"api secret encryption", api, env{"OMNARA_SECRET_ENCRYPTION_KEYS": "", "OMNARA_SECRET_ENCRYPTION_ACTIVE_KEY_ID": ""},
+			"OMNARA_SECRET_ENCRYPTION_KEYS and OMNARA_SECRET_ENCRYPTION_ACTIVE_KEY_ID are required"},
+		{"api secret encryption keys", api, env{"OMNARA_SECRET_ENCRYPTION_KEYS": ""},
+			"OMNARA_SECRET_ENCRYPTION_KEYS is required when"},
+		{"api active secret encryption key", api, env{"OMNARA_SECRET_ENCRYPTION_ACTIVE_KEY_ID": ""},
+			"OMNARA_SECRET_ENCRYPTION_ACTIVE_KEY_ID is required when"},
+		{"api active secret encryption key in dev", api,
+			env{"OMNARA_ALLOW_INSECURE_DEV_DEFAULTS": "1", "OMNARA_SECRET_ENCRYPTION_ACTIVE_KEY_ID": ""},
+			"OMNARA_SECRET_ENCRYPTION_ACTIVE_KEY_ID is required when"},
+		{"api short secret encryption key", api,
+			env{"OMNARA_SECRET_ENCRYPTION_KEYS": `{"test-key":"` + base64.StdEncoding.EncodeToString([]byte("short")) + `"}`},
+			"must decode to 32 bytes"},
+		{"api secret encryption key ring", api, env{"OMNARA_SECRET_ENCRYPTION_KEYS": "not-json"}, "must be a JSON object"},
+		{"api unknown active secret encryption key", api, env{"OMNARA_SECRET_ENCRYPTION_ACTIVE_KEY_ID": "missing"},
+			"is not present in OMNARA_SECRET_ENCRYPTION_KEYS"},
+		{"api duplicate secret encryption keys", api,
+			env{
+				"OMNARA_SECRET_ENCRYPTION_KEYS":          `{"key-a":"` + key + `","key-b":"` + key + `"}`,
+				"OMNARA_SECRET_ENCRYPTION_ACTIVE_KEY_ID": "key-a",
+			},
+			"duplicates key material"},
+		{"api skill signing key", api, env{"OMNARA_SKILL_DOWNLOAD_SIGNING_KEY": ""},
+			"OMNARA_SKILL_DOWNLOAD_SIGNING_KEY is required"},
+		{"api blob bucket", api, env{"OMNARA_BLOB_S3_BUCKET": ""}, "OMNARA_BLOB_S3_BUCKET is required"},
+		{"api blob endpoint scheme", api, env{"OMNARA_BLOB_S3_ENDPOINT": "ftp://blobs.example.com"},
+			"OMNARA_BLOB_S3_ENDPOINT must use http or https"},
+		{"api http blob endpoint", api, env{"OMNARA_BLOB_S3_ENDPOINT": "http://blobs.example.com"},
+			"OMNARA_BLOB_S3_ENDPOINT must use https"},
+		{"api localhost blob endpoint", api, env{"OMNARA_BLOB_S3_ENDPOINT": "http://localhost:9000"}, ""},
+		{"api blob access key id", api, env{"OMNARA_BLOB_S3_ACCESS_KEY_ID": "only-id"},
+			"OMNARA_BLOB_S3_ACCESS_KEY_ID and OMNARA_BLOB_S3_SECRET_ACCESS_KEY"},
+		{"api email driver", api, env{"OMNARA_EMAIL_DRIVER": "pigeon"}, "OMNARA_EMAIL_DRIVER must be one of"},
+		{"worker ignores api port", worker, env{"OMNARA_API_ADDR": ":99999"}, ""},
+		{"worker metrics port", worker, env{"OMNARA_WORKER_METRICS_ADDR": ":99999"},
+			"invalid port in OMNARA_WORKER_METRICS_ADDR"},
+		{"worker event webhook concurrency", worker, env{"OMNARA_WORKER_EVENT_WEBHOOK_CONCURRENCY": "0"},
+			"OMNARA_WORKER_EVENT_WEBHOOK_CONCURRENCY must be positive"},
+		{"worker capacity", worker, env{"OMNARA_WORKER_CAPACITY": "0"}, "OMNARA_WORKER_CAPACITY must be positive"},
+		{"worker claim concurrency", worker, env{"OMNARA_WORKER_CLAIM_CONCURRENCY": "0"},
+			"OMNARA_WORKER_CLAIM_CONCURRENCY must be positive"},
+		{"worker async tool capacity", worker, env{"OMNARA_WORKER_ASYNC_TOOL_CAPACITY": "0"},
+			"OMNARA_WORKER_ASYNC_TOOL_CAPACITY must be positive"},
+		{"worker background tool capacity", worker, env{"OMNARA_WORKER_BACKGROUND_TOOL_CAPACITY": "0"},
+			"OMNARA_WORKER_BACKGROUND_TOOL_CAPACITY must be positive"},
+		{"worker drain timeout", worker, env{"OMNARA_WORKER_DRAIN_TIMEOUT": "-1s"},
+			"OMNARA_WORKER_DRAIN_TIMEOUT must be non-negative"},
+		{"worker database url", worker, env{"OMNARA_DATABASE_URL": ""}, "OMNARA_DATABASE_URL is required"},
+		{"worker redis url", worker, env{"OMNARA_REDIS_URL": ""}, "OMNARA_REDIS_URL is required"},
+		{"worker public url", worker, env{"OMNARA_PUBLIC_URL": ""}, "OMNARA_PUBLIC_URL is required outside"},
+		{"worker blob bucket", worker, env{"OMNARA_BLOB_S3_BUCKET": ""}, "OMNARA_BLOB_S3_BUCKET is required"},
+		{"worker skill signing key", worker, env{"OMNARA_SKILL_DOWNLOAD_SIGNING_KEY": ""},
+			"OMNARA_SKILL_DOWNLOAD_SIGNING_KEY is required"},
+		{"maintenance metrics port", maintenance, env{"OMNARA_MAINTENANCE_METRICS_ADDR": ":99999"},
+			"invalid port in OMNARA_MAINTENANCE_METRICS_ADDR"},
+		{"maintenance database url", maintenance, env{"OMNARA_DATABASE_URL": ""}, "OMNARA_DATABASE_URL is required"},
+		{"maintenance redis url", maintenance, env{"OMNARA_REDIS_URL": ""}, "OMNARA_REDIS_URL is required"},
+		{"maintenance public url", maintenance, env{"OMNARA_PUBLIC_URL": ""}, "OMNARA_PUBLIC_URL is required outside"},
 	}
-	if err := cfg.ValidateWorker(); err != nil {
-		t.Fatalf("expected worker public URL to pass: %v", err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setProductionEnv(t)
+			for key, value := range tt.env {
+				t.Setenv(key, value)
+			}
+			cfg, err := Load()
+			require.NoError(t, err, "load config")
+			err = tt.validate(cfg)
+			require.True(t, errorMatches(err, tt.wantErr), "validate error = %v, want %q", err, tt.wantErr)
+		})
 	}
 }
 
-func TestValidateMaintenanceDoesNotRequireProjectOrModel(t *testing.T) {
-	t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
-	t.Setenv("OMNARA_MAINTENANCE_INTERVAL", "2s")
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
+func TestLoadExplicitSettings(t *testing.T) {
+	title := strings.Repeat("a", 1024)
+	tests := []struct {
+		name string
+		env  map[string]string
+		got  func(Config) any
+		want any
+	}{
+		{"worker capacity", map[string]string{"OMNARA_WORKER_CAPACITY": "8"},
+			func(c Config) any { return c.WorkerCapacity }, 8},
+		{"claim concurrency", map[string]string{"OMNARA_WORKER_CLAIM_CONCURRENCY": "2"},
+			func(c Config) any { return c.WorkerClaimConcurrency }, 2},
+		{"async tool capacity", map[string]string{"OMNARA_WORKER_ASYNC_TOOL_CAPACITY": "64"},
+			func(c Config) any { return c.WorkerAsyncToolCapacity }, 64},
+		{"background tool capacity", map[string]string{"OMNARA_WORKER_BACKGROUND_TOOL_CAPACITY": "16"},
+			func(c Config) any { return c.WorkerBackgroundToolCapacity }, 16},
+		{"event webhook concurrency", map[string]string{"OMNARA_WORKER_EVENT_WEBHOOK_CONCURRENCY": "16"},
+			func(c Config) any { return c.WorkerEventWebhookConcurrency }, 16},
+		{"per-org event webhook concurrency", map[string]string{"OMNARA_EVENT_WEBHOOK_PER_ORG_CONCURRENCY": "7"},
+			func(c Config) any { return c.EventWebhookPerOrgConcurrency }, 7},
+		{"drain timeout", map[string]string{"OMNARA_WORKER_DRAIN_TIMEOUT": "45s"},
+			func(c Config) any { return c.WorkerDrainTimeout }, 45 * time.Second},
+		{"zero drain timeout", map[string]string{"OMNARA_WORKER_DRAIN_TIMEOUT": "0s"},
+			func(c Config) any { return c.WorkerDrainTimeout }, time.Duration(0)},
+		{"maintenance interval", map[string]string{"OMNARA_MAINTENANCE_INTERVAL": "2s"},
+			func(c Config) any { return c.MaintenanceInterval }, 2 * time.Second},
+		{"zero daemon socket drain jitter", map[string]string{"OMNARA_DAEMON_SOCKET_FALLBACK_DRAIN_JITTER": "0s"},
+			func(c Config) any { return c.DaemonSocketFallbackDrainJitter }, time.Duration(0)},
+		{"daemon socket drain jitter equal to interval", map[string]string{
+			"OMNARA_DAEMON_SOCKET_FALLBACK_DRAIN_INTERVAL": "2s", "OMNARA_DAEMON_SOCKET_FALLBACK_DRAIN_JITTER": "2s",
+		}, func(c Config) any { return c.DaemonSocketFallbackDrainJitter }, 2 * time.Second},
+		{"longest openrouter app title", map[string]string{"OMNARA_OPENROUTER_APP_TITLE": title},
+			func(c Config) any { return c.OpenRouterAppTitle }, title},
 	}
-	if err := cfg.ValidateMaintenance(); err != nil {
-		t.Fatalf("validate maintenance: %v", err)
-	}
-	if cfg.MaintenanceInterval != 2*time.Second {
-		t.Fatalf("expected maintenance interval from env, got %s", cfg.MaintenanceInterval)
-	}
-}
-
-func TestValidateWorkerLoadsExplicitWorkerCapacity(t *testing.T) {
-	t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
-	t.Setenv("OMNARA_WORKER_CAPACITY", "8")
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	if err := cfg.ValidateWorker(); err != nil {
-		t.Fatalf("validate worker: %v", err)
-	}
-	if cfg.WorkerCapacity != 8 {
-		t.Fatalf("unexpected worker capacity: %+v", cfg)
-	}
-}
-
-func TestValidateWorkerLoadsExplicitClaimConcurrency(t *testing.T) {
-	t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
-	t.Setenv("OMNARA_WORKER_CLAIM_CONCURRENCY", "2")
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	if err := cfg.ValidateWorker(); err != nil {
-		t.Fatalf("validate worker: %v", err)
-	}
-	if cfg.WorkerClaimConcurrency != 2 {
-		t.Fatalf("unexpected claim concurrency: %+v", cfg)
-	}
-}
-
-func TestValidateWorkerRejectsInvalidClaimConcurrency(t *testing.T) {
-	t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
-	t.Setenv("OMNARA_WORKER_CLAIM_CONCURRENCY", "0")
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	if err := cfg.ValidateWorker(); err == nil {
-		t.Fatal("expected invalid claim concurrency error")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
+			for key, value := range tt.env {
+				t.Setenv(key, value)
+			}
+			cfg, err := Load()
+			require.NoError(t, err, "load config")
+			if got := tt.got(cfg); got != tt.want {
+				t.Fatalf("loaded %v, want %v", got, tt.want)
+			}
+			require.NoError(t, cfg.ValidateWorker(), "validate worker")
+			require.NoError(t, cfg.ValidateMaintenance(), "validate maintenance")
+		})
 	}
 }
 
-func TestValidateWorkerLoadsExplicitAsyncToolCapacity(t *testing.T) {
-	t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
-	t.Setenv("OMNARA_WORKER_ASYNC_TOOL_CAPACITY", "64")
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
+func TestLoadRejectsInvalidSettings(t *testing.T) {
+	tests := []struct {
+		name    string
+		env     map[string]string
+		wantErr string
+	}{
+		{"zero daemon socket drain interval", map[string]string{
+			"OMNARA_DAEMON_SOCKET_FALLBACK_DRAIN_INTERVAL": "0s", "OMNARA_DAEMON_SOCKET_FALLBACK_DRAIN_JITTER": "0s",
+		}, "OMNARA_DAEMON_SOCKET_FALLBACK_DRAIN_INTERVAL must be positive"},
+		{"unparseable daemon socket drain interval",
+			map[string]string{"OMNARA_DAEMON_SOCKET_FALLBACK_DRAIN_INTERVAL": "soon"},
+			"parse OMNARA_DAEMON_SOCKET_FALLBACK_DRAIN_INTERVAL"},
+		{"negative daemon socket drain jitter", map[string]string{"OMNARA_DAEMON_SOCKET_FALLBACK_DRAIN_JITTER": "-1s"},
+			"OMNARA_DAEMON_SOCKET_FALLBACK_DRAIN_JITTER must be non-negative"},
+		{"unparseable daemon socket drain jitter", map[string]string{"OMNARA_DAEMON_SOCKET_FALLBACK_DRAIN_JITTER": "later"},
+			"parse OMNARA_DAEMON_SOCKET_FALLBACK_DRAIN_JITTER"},
+		{"daemon socket drain jitter above interval", map[string]string{
+			"OMNARA_DAEMON_SOCKET_FALLBACK_DRAIN_INTERVAL": "1s", "OMNARA_DAEMON_SOCKET_FALLBACK_DRAIN_JITTER": "3s",
+		}, "must be less than or equal to OMNARA_DAEMON_SOCKET_FALLBACK_DRAIN_INTERVAL"},
+		{"unparseable drain timeout", map[string]string{"OMNARA_WORKER_DRAIN_TIMEOUT": "100"},
+			"parse OMNARA_WORKER_DRAIN_TIMEOUT"},
+		{"zero maintenance interval", map[string]string{"OMNARA_MAINTENANCE_INTERVAL": "0s"},
+			"OMNARA_MAINTENANCE_INTERVAL must be positive"},
+		{"openrouter site url", map[string]string{"OMNARA_OPENROUTER_SITE_URL": "omnara.com"},
+			"OMNARA_OPENROUTER_SITE_URL must be an absolute URL"},
+		{"openrouter app title", map[string]string{"OMNARA_OPENROUTER_APP_TITLE": strings.Repeat("a", 1025)},
+			"OMNARA_OPENROUTER_APP_TITLE cannot exceed 1024 characters"},
+		{"openrouter app categories", map[string]string{"OMNARA_OPENROUTER_APP_CATEGORIES": "a,b,c"},
+			"OMNARA_OPENROUTER_APP_CATEGORIES may contain at most 2 categories"},
 	}
-	if err := cfg.ValidateWorker(); err != nil {
-		t.Fatalf("validate worker: %v", err)
-	}
-	if cfg.WorkerAsyncToolCapacity != 64 {
-		t.Fatalf("unexpected async tool capacity: %+v", cfg)
-	}
-}
-
-func TestValidateWorkerLoadsExplicitBackgroundToolCapacity(t *testing.T) {
-	t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
-	t.Setenv("OMNARA_WORKER_BACKGROUND_TOOL_CAPACITY", "16")
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	if err := cfg.ValidateWorker(); err != nil {
-		t.Fatalf("validate worker: %v", err)
-	}
-	if cfg.WorkerBackgroundToolCapacity != 16 {
-		t.Fatalf("unexpected background tool capacity: %+v", cfg)
-	}
-}
-
-func TestValidateWorkerLoadsExplicitDrainTimeout(t *testing.T) {
-	t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
-	for raw, want := range map[string]time.Duration{"45s": 45 * time.Second, "0s": 0} {
-		t.Setenv("OMNARA_WORKER_DRAIN_TIMEOUT", raw)
-		cfg, err := Load()
-		if err != nil {
-			t.Fatalf("load config with drain timeout %s: %v", raw, err)
-		}
-		if err := cfg.ValidateWorker(); err != nil {
-			t.Fatalf("validate worker with drain timeout %s: %v", raw, err)
-		}
-		if cfg.WorkerDrainTimeout != want {
-			t.Fatalf("worker drain timeout = %s, want %s", cfg.WorkerDrainTimeout, want)
-		}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for key, value := range tt.env {
+				t.Setenv(key, value)
+			}
+			_, err := Load()
+			require.True(t, errorMatches(err, tt.wantErr), "load error = %v, want %q", err, tt.wantErr)
+		})
 	}
 }
 
-func TestValidateWorkerRejectsInvalidDrainTimeout(t *testing.T) {
-	t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
-	t.Setenv("OMNARA_WORKER_DRAIN_TIMEOUT", "100")
-	if _, err := Load(); err == nil {
-		t.Fatal("expected unparseable worker drain timeout error")
+func TestValidateMigrate(t *testing.T) {
+	tests := []struct {
+		name    string
+		cfg     Config
+		wantErr string
+	}{
+		{"valid", Config{
+			DatabaseURL: "postgres://example/db", MigrationsDir: "migrations", MigrationTimeout: time.Minute,
+		}, ""},
+		{"database url", Config{MigrationsDir: "migrations", MigrationTimeout: time.Minute}, "OMNARA_DATABASE_URL"},
+		{"migrations dir", Config{DatabaseURL: "postgres://example/db", MigrationsDir: " ", MigrationTimeout: time.Minute},
+			"OMNARA_MIGRATIONS_DIR"},
+		{"timeout", Config{DatabaseURL: "postgres://example/db", MigrationsDir: "migrations"}, "OMNARA_MIGRATION_TIMEOUT"},
 	}
-
-	t.Setenv("OMNARA_WORKER_DRAIN_TIMEOUT", "-1s")
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	if err := cfg.ValidateWorker(); err == nil {
-		t.Fatal("expected negative worker drain timeout error")
-	}
-}
-
-func TestLoadRejectsInvalidDaemonSocketFallbackDrainTiming(t *testing.T) {
-	t.Setenv("OMNARA_DAEMON_SOCKET_FALLBACK_DRAIN_INTERVAL", "0s")
-	if _, err := Load(); err == nil {
-		t.Fatal("expected invalid daemon socket fallback drain interval error")
-	}
-
-	t.Setenv("OMNARA_DAEMON_SOCKET_FALLBACK_DRAIN_INTERVAL", "30s")
-	t.Setenv("OMNARA_DAEMON_SOCKET_FALLBACK_DRAIN_JITTER", "-1s")
-	if _, err := Load(); err == nil {
-		t.Fatal("expected invalid daemon socket fallback drain jitter error")
-	}
-
-	t.Setenv("OMNARA_DAEMON_SOCKET_FALLBACK_DRAIN_INTERVAL", "1s")
-	t.Setenv("OMNARA_DAEMON_SOCKET_FALLBACK_DRAIN_JITTER", "3s")
-	if _, err := Load(); err == nil {
-		t.Fatal("expected too-large daemon socket fallback drain jitter error")
-	}
-}
-
-func TestValidateWorkerRejectsInvalidWorkerCapacity(t *testing.T) {
-	t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
-	t.Setenv("OMNARA_WORKER_CAPACITY", "0")
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	if err := cfg.ValidateWorker(); err == nil {
-		t.Fatal("expected invalid worker capacity error")
-	}
-}
-
-func TestValidateWorkerRejectsInvalidAsyncToolCapacity(t *testing.T) {
-	t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
-	t.Setenv("OMNARA_WORKER_ASYNC_TOOL_CAPACITY", "0")
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	if err := cfg.ValidateWorker(); err == nil {
-		t.Fatal("expected invalid async tool capacity error")
-	}
-}
-
-func TestValidateWorkerRejectsInvalidBackgroundToolCapacity(t *testing.T) {
-	t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
-	t.Setenv("OMNARA_WORKER_BACKGROUND_TOOL_CAPACITY", "0")
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	if err := cfg.ValidateWorker(); err == nil {
-		t.Fatal("expected invalid background tool capacity error")
-	}
-}
-
-func TestValidateAPIRejectsInvalidPort(t *testing.T) {
-	t.Setenv("OMNARA_API_ADDR", ":99999")
-	t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	if err := cfg.ValidateAPI(); err == nil {
-		t.Fatal("expected invalid port error")
-	}
-}
-
-func TestValidateAPIRejectsInvalidMetricsPort(t *testing.T) {
-	t.Setenv("OMNARA_API_METRICS_ADDR", ":99999")
-	t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	if err := cfg.ValidateAPI(); err == nil {
-		t.Fatal("expected invalid api metrics port error")
-	}
-}
-
-func TestValidateWorkerIgnoresAPIAddr(t *testing.T) {
-	t.Setenv("OMNARA_API_ADDR", ":99999")
-	t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	if err := cfg.ValidateWorker(); err != nil {
-		t.Fatalf("validate worker: %v", err)
-	}
-}
-
-func TestValidateWorkerRejectsInvalidWorkerMetricsAddr(t *testing.T) {
-	t.Setenv("OMNARA_WORKER_METRICS_ADDR", ":99999")
-	t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	if err := cfg.ValidateWorker(); err == nil {
-		t.Fatal("expected invalid worker health and metrics port error")
-	}
-}
-
-func TestValidateMaintenanceRequiresPublicURLOutsideDev(t *testing.T) {
-	t.Setenv("OMNARA_DATABASE_URL", "postgres://example")
-	t.Setenv("OMNARA_PUBLIC_URL", "")
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	if err := cfg.ValidateMaintenance(); err == nil {
-		t.Fatal("expected public URL error")
-	}
-}
-
-func TestValidateMaintenanceRejectsInvalidMaintenanceMetricsAddr(t *testing.T) {
-	t.Setenv("OMNARA_MAINTENANCE_METRICS_ADDR", ":99999")
-	t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	if err := cfg.ValidateMaintenance(); err == nil {
-		t.Fatal("expected invalid maintenance health and metrics port error")
-	}
-}
-
-func TestValidateAPIRequiresDatabaseURLWithoutInsecureDevOptIn(t *testing.T) {
-	t.Setenv("OMNARA_DATABASE_URL", "")
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	if err := cfg.ValidateAPI(); err == nil {
-		t.Fatal("expected missing database url error")
-	}
-}
-
-func TestValidateWorkerLoadsExplicitEventWebhookConcurrency(t *testing.T) {
-	t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
-	t.Setenv("OMNARA_WORKER_EVENT_WEBHOOK_CONCURRENCY", "16")
-	t.Setenv("OMNARA_EVENT_WEBHOOK_PER_ORG_CONCURRENCY", "7")
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	if err := cfg.ValidateWorker(); err != nil {
-		t.Fatalf("validate worker: %v", err)
-	}
-	if cfg.WorkerEventWebhookConcurrency != 16 || cfg.EventWebhookPerOrgConcurrency != 7 {
-		t.Fatalf("unexpected event webhook concurrency: %+v", cfg)
-	}
-}
-
-func TestValidateWorkerRejectsInvalidEventWebhookConcurrency(t *testing.T) {
-	t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
-	t.Setenv("OMNARA_WORKER_EVENT_WEBHOOK_CONCURRENCY", "0")
-
-	cfg, err := Load()
-	if err != nil {
-		t.Fatalf("load config: %v", err)
-	}
-	if err := cfg.ValidateWorker(); err == nil {
-		t.Fatal("expected invalid event webhook concurrency error")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.cfg.ValidateMigrate()
+			require.True(t, errorMatches(err, tt.wantErr), "validate migrate error = %v, want %q", err, tt.wantErr)
+		})
 	}
 }
 
@@ -1526,14 +978,10 @@ func TestWorkerInboxCapacity(t *testing.T) {
 			t.Setenv("OMNARA_WORKER_INBOX_CAPACITY", value)
 			cfg, err := Load()
 			if value == "not-an-int" {
-				if err == nil {
-					t.Fatal("expected invalid integer error")
-				}
+				require.Error(t, err, "expected invalid integer error")
 				return
 			}
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			err = cfg.ValidateWorker()
 			valid := value == "1" || value == "4" || value == "100"
 			if valid && err != nil {
@@ -1555,15 +1003,10 @@ func TestWorkerDiscordCapacity(t *testing.T) {
 			t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
 			t.Setenv("OMNARA_WORKER_DISCORD_CAPACITY", value)
 			cfg, err := Load()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := cfg.ValidateWorker(); (err != nil) != (value == "0") {
-				t.Fatalf("capacity %s: %v", value, err)
-			}
-			if fmt.Sprint(cfg.WorkerDiscordCapacity) != value {
-				t.Fatalf("capacity = %d, want %s", cfg.WorkerDiscordCapacity, value)
-			}
+			require.NoError(t, err)
+			err = cfg.ValidateWorker()
+			require.Equal(t, value == "0", err != nil, "capacity %s: %v", value, err)
+			require.Equal(t, value, fmt.Sprint(cfg.WorkerDiscordCapacity), "capacity = %d", cfg.WorkerDiscordCapacity)
 		})
 	}
 }
@@ -1572,12 +1015,8 @@ func TestMemoryDirectoryConfiguration(t *testing.T) {
 	t.Setenv("OMNARA_ALLOW_INSECURE_DEV_DEFAULTS", "1")
 	t.Setenv("OMNARA_MEMORY_DIR", "")
 	cfg, err := Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !filepath.IsAbs(cfg.MemoryDir) {
-		t.Fatalf("development memory directory is not absolute: %q", cfg.MemoryDir)
-	}
+	require.NoError(t, err)
+	require.True(t, filepath.IsAbs(cfg.MemoryDir), "development memory directory is not absolute: %q", cfg.MemoryDir)
 	for _, dir := range []string{"", "relative/memory"} {
 		cfg.MemoryDir = dir
 		if err := cfg.ValidateAPI(); err == nil || !strings.Contains(err.Error(), "OMNARA_MEMORY_DIR") {
@@ -1592,16 +1031,8 @@ func TestMemoryDirectoryConfiguration(t *testing.T) {
 	}
 	t.Setenv("OMNARA_MEMORY_DIR", t.TempDir())
 	cfg, err = Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cfg.ValidateAPI(); err != nil {
-		t.Fatal(err)
-	}
-	if err := cfg.ValidateWorker(); err != nil {
-		t.Fatal(err)
-	}
-	if err := cfg.ValidateMaintenance(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	require.NoError(t, cfg.ValidateAPI())
+	require.NoError(t, cfg.ValidateWorker())
+	require.NoError(t, cfg.ValidateMaintenance())
 }

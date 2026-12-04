@@ -139,10 +139,10 @@ const toolDefs = {
       str(i.name) || str(i.agent) ? `the ${str(i.name) || str(i.agent)} subagent` : 'a subagent',
     noun: ['subagent', 'subagents'],
   },
-  read_agent: { verbs: check, target: () => 'on a subagent' },
-  send_agent_message: { verbs: ['message', 'Messaging', 'Messaged'], target: () => 'a subagent' },
+  read_agent: { verbs: check, target: () => 'on an agent' },
+  send_agent_message: { verbs: ['message', 'Messaging', 'Messaged'], target: () => 'an agent' },
   stop_agent: { verbs: stop, target: () => 'a subagent' },
-  list_agents: { verbs: list, target: () => 'subagents' },
+  list_agents: { verbs: list, target: () => 'agents' },
   tool_search: { verbs: search, target: (i) => `tools for ${quoted(i.pattern, 'a pattern')}` },
 
   dashboard_click: {
@@ -158,8 +158,8 @@ const tools = new Map<string, ToolDef>(Object.entries(toolDefs))
 
 const humanize = (name: string) => name.replaceAll(/[_-]+/g, ' ').trim()
 
-function toolDef(name: string): ToolDef {
-  const known = tools.get(name)
+function toolDef(name: string, builtIn: boolean): ToolDef {
+  const known = builtIn && tools.get(name)
   if (known) return known
   // MCP tools arrive as mcp__{server}__{tool} and integration tools as
   // int__{integration}__{operation}; server and integration keys never contain underscores.
@@ -179,8 +179,13 @@ export interface ToolDescription {
   target: string
 }
 
-export function describeTool(name: string, input: ToolInput, status: ToolStatus): ToolDescription {
-  const { verbs, target } = toolDef(name)
+export function describeTool(
+  name: string,
+  input: ToolInput,
+  status: ToolStatus,
+  builtIn = true,
+): ToolDescription {
+  const { verbs, target } = toolDef(name, builtIn)
   const [base, present, past] = verbs
   const verb = {
     running: present,
@@ -195,6 +200,7 @@ export function describeTool(name: string, input: ToolInput, status: ToolStatus)
 
 export interface ToolCallItem {
   kind: 'tool'
+  builtIn?: boolean
   name: string
   input: ToolInput
   status: ToolStatus
@@ -218,7 +224,8 @@ export function describeReasoning(status: ToolStatus) {
 export function summarizeActivity(items: ActivityItem[]) {
   const thinking = items.some((item) => item.kind === 'reasoning' && item.status === 'running')
   const callCounts = new Map<string, number>()
-  const countKey = (call: ToolCallItem) => `${call.name}\u0000${call.status}`
+  const countKey = (call: ToolCallItem) =>
+    `${call.name}\u0000${call.status}\u0000${String(call.builtIn ?? true)}`
   for (const item of items) {
     if (item.kind === 'tool')
       callCounts.set(countKey(item), (callCounts.get(countKey(item)) ?? 0) + 1)
@@ -230,9 +237,9 @@ export function summarizeActivity(items: ActivityItem[]) {
       phrases.add(describeReasoning(thinking ? 'running' : 'done'))
       continue
     }
-    const { noun } = toolDef(item.name)
+    const { noun } = toolDef(item.name, item.builtIn ?? true)
     const count = callCounts.get(countKey(item)) ?? 1
-    const { verb, target } = describeTool(item.name, item.input, item.status)
+    const { verb, target } = describeTool(item.name, item.input, item.status, item.builtIn)
     phrases.add(noun && count > 1 ? `${verb} ${String(count)} ${noun[1]}` : `${verb} ${target}`)
   }
   const shown = [...phrases]

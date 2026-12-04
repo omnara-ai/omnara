@@ -32,27 +32,14 @@ func TestModelProviderConfigRoutesBackAgentConfigCompilation(t *testing.T) {
 	handler := newIntegrationServer(pool)
 	project := bootstrapPublicHTTPProject(t, handler, "model-provider-configs")
 
-	secret := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/orgs/"+project.OrgID+"/secrets",
-		`{"owner":{"kind":"org"},"name":"openai-provider-key","material":{"kind":"generic","value":"sk-test"}}`,
-		"",
-		http.StatusCreated,
-		authHeaders(project.AdminToken),
-	)
+	secret := requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs/"+project.OrgID+"/secrets",
+		`{"owner":{"kind":"org"},"name":"openai-provider-key","material":{"kind":"generic","value":"sk-test"}}`, "",
+		http.StatusCreated, authHeaders(project.AdminToken))
 	secretID := testutil.RequireType[string](t, secret["id"])
-	createResponse := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
+	createResponse := requestJSONWithHeaders(t, handler, http.MethodPost,
 		"/api/v1/orgs/"+project.OrgID+"/model-provider-configs",
-		`{"name":"openai-secondary","preset":"openai","credential_secret_id":"`+secretID+`"}`,
-		"",
-		http.StatusCreated,
-		authHeaders(project.AdminToken),
-	)
+		`{"name":"openai-secondary","preset":"openai","credential_secret_id":"`+secretID+`"}`, "", http.StatusCreated,
+		authHeaders(project.AdminToken))
 	providerConfig := createdModelProviderConfig(t, createResponse)
 	if testutil.RequireType[map[string]any](t, createResponse["model_catalog"])["status"] != "failed" {
 		t.Fatalf("create with stubbed discoverer should report failed discovery: %+v", createResponse)
@@ -69,16 +56,10 @@ func TestModelProviderConfigRoutesBackAgentConfigCompilation(t *testing.T) {
 		providerConfig["idle_timeout_ms"] != float64(modelstore.DefaultModelProviderIdleTimeoutMS) {
 		t.Fatalf("preset did not materialize OpenAI provider config: %+v", providerConfig)
 	}
-	openRouterConfig := createdModelProviderConfig(t, requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
+	openRouterConfig := createdModelProviderConfig(t, requestJSONWithHeaders(t, handler, http.MethodPost,
 		"/api/v1/orgs/"+project.OrgID+"/model-provider-configs",
-		`{"name":"openrouter-secondary","preset":"openrouter","credential_secret_id":"`+secretID+`"}`,
-		"",
-		http.StatusCreated,
-		authHeaders(project.AdminToken),
-	))
+		`{"name":"openrouter-secondary","preset":"openrouter","credential_secret_id":"`+secretID+`"}`, "",
+		http.StatusCreated, authHeaders(project.AdminToken)))
 	openRouterConfigID := testutil.RequireType[string](t, openRouterConfig["id"])
 	if openRouterConfig["api_format"] != "openai-chat-completions" ||
 		openRouterConfig["api_variant"] != "openrouter" ||
@@ -87,16 +68,10 @@ func TestModelProviderConfigRoutesBackAgentConfigCompilation(t *testing.T) {
 		openRouterConfig["auth_kind"] != "bearer_token" {
 		t.Fatalf("preset did not materialize OpenRouter provider config: %+v", openRouterConfig)
 	}
-	openLakeConfig := createdModelProviderConfig(t, requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
+	openLakeConfig := createdModelProviderConfig(t, requestJSONWithHeaders(t, handler, http.MethodPost,
 		"/api/v1/orgs/"+project.OrgID+"/model-provider-configs",
-		`{"name":"openlake-secondary","preset":"openlake","credential_secret_id":"`+secretID+`"}`,
-		"",
-		http.StatusCreated,
-		authHeaders(project.AdminToken),
-	))
+		`{"name":"openlake-secondary","preset":"openlake","credential_secret_id":"`+secretID+`"}`, "",
+		http.StatusCreated, authHeaders(project.AdminToken)))
 	if openLakeConfig["api_format"] != "openai-chat-completions" ||
 		openLakeConfig["api_variant"] != "default" ||
 		openLakeConfig["base_url"] != "https://api.theopenlake.com/v1" ||
@@ -106,16 +81,10 @@ func TestModelProviderConfigRoutesBackAgentConfigCompilation(t *testing.T) {
 		openLakeConfig["credential_secret_id"] != secretID {
 		t.Fatalf("preset did not materialize OpenLake provider config: %+v", openLakeConfig)
 	}
-	gatewaySecretID := testutil.RequireType[string](t, requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
+	gatewaySecretID := testutil.RequireType[string](t, requestJSONWithHeaders(t, handler, http.MethodPost,
 		"/api/v1/orgs/"+project.OrgID+"/secrets",
-		`{"owner":{"kind":"org"},"name":"gateway-key","material":{"kind":"generic","value":"gw-secret"}}`,
-		"",
-		http.StatusCreated,
-		authHeaders(project.AdminToken),
-	)["id"])
+		`{"owner":{"kind":"org"},"name":"gateway-key","material":{"kind":"generic","value":"gw-secret"}}`, "",
+		http.StatusCreated, authHeaders(project.AdminToken))["id"])
 	headersConfig := createdModelProviderConfig(t, requestJSONWithHeaders(
 		t,
 		handler,
@@ -132,50 +101,18 @@ func TestModelProviderConfigRoutesBackAgentConfigCompilation(t *testing.T) {
 	}
 	headersConfigPath := "/api/v1/orgs/" + project.OrgID + "/model-provider-configs/" +
 		testutil.RequireType[string](t, headersConfig["id"])
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodDelete,
-		"/api/v1/orgs/"+project.OrgID+"/secrets/"+gatewaySecretID,
-		"",
-		"",
-		http.StatusNoContent,
-		authHeaders(project.AdminToken),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPut,
-		headersConfigPath,
-		`{"headers":{"X-Team":"platform"}}`,
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
-	deletedSecretHeader := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPut,
-		headersConfigPath,
-		`{"secret_headers":{"X-Gateway-Key":"`+gatewaySecretID+`"}}`,
-		"",
-		http.StatusNotFound,
-		authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodDelete, "/api/v1/orgs/"+project.OrgID+"/secrets/"+gatewaySecretID, "",
+		"", http.StatusNoContent, authHeaders(project.AdminToken))
+	requestJSONWithHeaders(t, handler, http.MethodPut, headersConfigPath, `{"headers":{"X-Team":"platform"}}`, "",
+		http.StatusOK, authHeaders(project.AdminToken))
+	deletedSecretHeader := requestJSONWithHeaders(t, handler, http.MethodPut, headersConfigPath,
+		`{"secret_headers":{"X-Gateway-Key":"`+gatewaySecretID+`"}}`, "", http.StatusNotFound,
+		authHeaders(project.AdminToken))
 	deletedMessage, _ := deletedSecretHeader["error"].(string)
-	if !strings.Contains(deletedMessage, "the secret for header X-Gateway-Key no longer exists") {
-		t.Fatalf("deleted secret header error = %q", deletedMessage)
-	}
-	replacedHeadersConfig := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPut,
-		headersConfigPath,
-		`{"secret_headers":{}}`,
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	require.Contains(t, deletedMessage, "the secret for header X-Gateway-Key no longer exists",
+		"deleted secret header error = %q", deletedMessage)
+	replacedHeadersConfig := requestJSONWithHeaders(t, handler, http.MethodPut, headersConfigPath,
+		`{"secret_headers":{}}`, "", http.StatusOK, authHeaders(project.AdminToken))
 	if testutil.RequireType[map[string]any](t, replacedHeadersConfig["headers"])["X-Team"] != "platform" ||
 		len(testutil.RequireType[map[string]any](t, replacedHeadersConfig["secret_headers"])) != 0 {
 		t.Fatalf("provider headers were not replaced: %+v", replacedHeadersConfig)
@@ -210,16 +147,9 @@ func TestModelProviderConfigRoutesBackAgentConfigCompilation(t *testing.T) {
 		http.StatusBadRequest,
 		authHeaders(project.AdminToken),
 	)
-	updatedSecret := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/orgs/"+project.OrgID+"/secrets",
-		`{"owner":{"kind":"org"},"name":"openai-provider-key-2","material":{"kind":"generic","value":"sk-test-2"}}`,
-		"",
-		http.StatusCreated,
-		authHeaders(project.AdminToken),
-	)
+	updatedSecret := requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs/"+project.OrgID+"/secrets",
+		`{"owner":{"kind":"org"},"name":"openai-provider-key-2","material":{"kind":"generic","value":"sk-test-2"}}`, "",
+		http.StatusCreated, authHeaders(project.AdminToken))
 	updatedProviderConfig := requestJSONWithHeaders(
 		t,
 		handler,
@@ -239,16 +169,9 @@ func TestModelProviderConfigRoutesBackAgentConfigCompilation(t *testing.T) {
 		updatedProviderConfig["request_timeout_ms"] != float64(30000) {
 		t.Fatalf("provider config update mismatch: %+v", updatedProviderConfig)
 	}
-	patchedProviderConfig := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPut,
+	patchedProviderConfig := requestJSONWithHeaders(t, handler, http.MethodPut,
 		"/api/v1/orgs/"+project.OrgID+"/model-provider-configs/"+providerConfigID,
-		`{"base_url":"https://proxy2.example.test/v1"}`,
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+		`{"base_url":"https://proxy2.example.test/v1"}`, "", http.StatusOK, authHeaders(project.AdminToken))
 	if patchedProviderConfig["base_url"] != "https://proxy2.example.test/v1" ||
 		patchedProviderConfig["endpoint_path"] != "/custom-responses" ||
 		patchedProviderConfig["auth_kind"] != "api_key_header" ||
@@ -257,26 +180,13 @@ func TestModelProviderConfigRoutesBackAgentConfigCompilation(t *testing.T) {
 		patchedProviderConfig["request_timeout_ms"] != float64(30000) {
 		t.Fatalf("provider config patch should preserve omitted options: %+v", patchedProviderConfig)
 	}
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPut,
+	requestJSONWithHeaders(t, handler, http.MethodPut,
+		"/api/v1/orgs/"+project.OrgID+"/model-provider-configs/"+providerConfigID, `{"endpoint_path":"responses"}`, "",
+		http.StatusBadRequest, authHeaders(project.AdminToken))
+	requestJSONWithHeaders(t, handler, http.MethodPut,
 		"/api/v1/orgs/"+project.OrgID+"/model-provider-configs/"+providerConfigID,
-		`{"endpoint_path":"responses"}`,
-		"",
-		http.StatusBadRequest,
-		authHeaders(project.AdminToken),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPut,
-		"/api/v1/orgs/"+project.OrgID+"/model-provider-configs/"+providerConfigID,
-		`{"auth_kind":"bearer_token","auth_options":{"header_name":"authorization"}}`,
-		"",
-		http.StatusBadRequest,
-		authHeaders(project.AdminToken),
-	)
+		`{"auth_kind":"bearer_token","auth_options":{"header_name":"authorization"}}`, "", http.StatusBadRequest,
+		authHeaders(project.AdminToken))
 	requestJSONWithHeaders(
 		t,
 		handler,
@@ -287,26 +197,12 @@ func TestModelProviderConfigRoutesBackAgentConfigCompilation(t *testing.T) {
 		http.StatusBadRequest,
 		authHeaders(project.AdminToken),
 	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPut,
-		"/api/v1/orgs/"+project.OrgID+"/model-provider-configs/"+providerConfigID,
-		`{"request_timeout_ms":0}`,
-		"",
-		http.StatusBadRequest,
-		authHeaders(project.AdminToken),
-	)
-	resetAuthProviderConfig := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPut,
-		"/api/v1/orgs/"+project.OrgID+"/model-provider-configs/"+providerConfigID,
-		`{"auth_kind":"bearer_token"}`,
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPut,
+		"/api/v1/orgs/"+project.OrgID+"/model-provider-configs/"+providerConfigID, `{"request_timeout_ms":0}`, "",
+		http.StatusBadRequest, authHeaders(project.AdminToken))
+	resetAuthProviderConfig := requestJSONWithHeaders(t, handler, http.MethodPut,
+		"/api/v1/orgs/"+project.OrgID+"/model-provider-configs/"+providerConfigID, `{"auth_kind":"bearer_token"}`, "",
+		http.StatusOK, authHeaders(project.AdminToken))
 	if resetAuthProviderConfig["auth_kind"] != "bearer_token" ||
 		len(testutil.RequireType[map[string]any](t, resetAuthProviderConfig["auth_options"])) != 0 {
 		t.Fatalf("auth_kind patch should reset omitted auth_options to defaults: %+v", resetAuthProviderConfig)
@@ -345,9 +241,8 @@ func TestModelProviderConfigRoutesBackAgentConfigCompilation(t *testing.T) {
 		testutil.RequireType[map[string]any](t, configuredModel["api_variant_options"])["temperature"] != 0.2 {
 		t.Fatalf("configured model capability/options response mismatch: %+v", configuredModel)
 	}
-	if _, ok := configuredModel["default_cache_retention"]; ok {
-		t.Fatalf("unset cache retention must be omitted from the response: %+v", configuredModel)
-	}
+	_, ok := configuredModel["default_cache_retention"]
+	require.False(t, ok, "unset cache retention must be omitted from the response: %+v", configuredModel)
 	openRouterModel := requestJSONWithHeaders(
 		t,
 		handler,
@@ -376,22 +271,12 @@ func TestModelProviderConfigRoutesBackAgentConfigCompilation(t *testing.T) {
 	if testutil.RequireType[map[string]any](t, updatedOpenRouterModel["api_variant_options"])["unknown"] != true {
 		t.Fatalf("openrouter configured model should accept arbitrary flat options: %+v", updatedOpenRouterModel)
 	}
-	updatedOptionsModel := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPut,
+	updatedOptionsModel := requestJSONWithHeaders(t, handler, http.MethodPut,
 		"/api/v1/orgs/"+project.OrgID+"/model-provider-configs/"+providerConfigID+"/models/"+configuredModelID,
-		`{"api_variant_options":{"provider":{"only":["openai"]}}}`,
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
-	if testutil.RequireType[[]any](
-		t,
-		testutil.RequireType[map[string]any](
-			t, testutil.RequireType[map[string]any](t, updatedOptionsModel["api_variant_options"])["provider"],
-		)["only"],
-	)[0] != "openai" {
+		`{"api_variant_options":{"provider":{"only":["openai"]}}}`, "", http.StatusOK, authHeaders(project.AdminToken))
+	if testutil.RequireType[[]any](t, testutil.RequireType[map[string]any](
+		t, testutil.RequireType[map[string]any](t, updatedOptionsModel["api_variant_options"])["provider"],
+	)["only"])[0] != "openai" {
 		t.Fatalf("configured model should accept provider passthrough options: %+v", updatedOptionsModel)
 	}
 	updatedConfiguredModel := requestJSONWithHeaders(
@@ -408,24 +293,14 @@ func TestModelProviderConfigRoutesBackAgentConfigCompilation(t *testing.T) {
 		updatedConfiguredModel["provider_model_slug"] != "gpt-test" ||
 		updatedConfiguredModel["default_max_output_tokens"] != float64(2048) ||
 		updatedConfiguredModel["default_reasoning_effort"] != "medium" ||
-		testutil.RequireType[[]any](
-			t,
-			testutil.RequireType[map[string]any](
-				t, testutil.RequireType[map[string]any](t, updatedConfiguredModel["api_variant_options"])["provider"],
-			)["only"],
-		)[0] != "openai" {
+		testutil.RequireType[[]any](t, testutil.RequireType[map[string]any](
+			t, testutil.RequireType[map[string]any](t, updatedConfiguredModel["api_variant_options"])["provider"],
+		)["only"])[0] != "openai" {
 		t.Fatalf("configured model update mismatch: %+v", updatedConfiguredModel)
 	}
-	patchedConfiguredModel := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPut,
+	patchedConfiguredModel := requestJSONWithHeaders(t, handler, http.MethodPut,
 		"/api/v1/orgs/"+project.OrgID+"/model-provider-configs/"+providerConfigID+"/models/"+configuredModelID,
-		`{"max_output_tokens":96000}`,
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+		`{"max_output_tokens":96000}`, "", http.StatusOK, authHeaders(project.AdminToken))
 	if patchedConfiguredModel["max_output_tokens"] != float64(96000) ||
 		patchedConfiguredModel["default_max_output_tokens"] != float64(2048) ||
 		patchedConfiguredModel["supports_tools"] != true ||
@@ -446,16 +321,9 @@ func TestModelProviderConfigRoutesBackAgentConfigCompilation(t *testing.T) {
 		`{"input_modalities":null}`,
 		`{"output_modalities":null}`,
 	} {
-		requestJSONWithHeaders(
-			t,
-			handler,
-			http.MethodPut,
+		requestJSONWithHeaders(t, handler, http.MethodPut,
 			"/api/v1/orgs/"+project.OrgID+"/model-provider-configs/"+providerConfigID+"/models/"+configuredModelID,
-			body,
-			"",
-			http.StatusBadRequest,
-			authHeaders(project.AdminToken),
-		)
+			body, "", http.StatusBadRequest, authHeaders(project.AdminToken))
 	}
 	ungrantedConfiguredModel := requestJSONWithHeaders(
 		t,
@@ -484,13 +352,9 @@ model:
 	)
 
 	grantBody := `{"configured_model_id":"` + configuredModelID + `","context_window_tokens":64000,"max_output_tokens":4096,"default_max_output_tokens":2048,"supports_tools":true,"supports_reasoning":true,"default_reasoning_effort":"medium","supported_reasoning_efforts":["low","medium"],"input_modalities":["text"],"output_modalities":["text"]}`
-	grant := testutil.RequireType[map[string]any](
-		t,
-		requestJSONWithHeaders(
-			t, handler, http.MethodPost, project.ProjectPath+"/model-grants", grantBody, "", http.StatusCreated,
-			authHeaders(project.AdminToken),
-		)["grant"],
-	)
+	grant := testutil.RequireType[map[string]any](t, requestJSONWithHeaders(t, handler, http.MethodPost,
+		project.ProjectPath+"/model-grants", grantBody, "", http.StatusCreated,
+		authHeaders(project.AdminToken))["grant"])
 	if grant["configured_model_id"] != configuredModelID {
 		t.Fatalf("unexpected model grant response: %+v", grant)
 	}
@@ -504,27 +368,18 @@ model:
 		testutil.RequireType[[]any](t, grant["output_modalities"])[0] != "text" {
 		t.Fatalf("model grant overlay response mismatch: %+v", grant)
 	}
-	if _, ok := grant["metadata"]; ok {
-		t.Fatalf("model grant response should not include metadata: %+v", grant)
-	}
-	duplicate := requestJSONWithHeaders(
-		t, handler, http.MethodPost, project.ProjectPath+"/model-grants", grantBody, "", http.StatusConflict,
-		authHeaders(project.AdminToken),
-	)
+	_, ok = grant["metadata"]
+	require.False(t, ok, "model grant response should not include metadata: %+v", grant)
+	duplicate := requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/model-grants", grantBody, "",
+		http.StatusConflict, authHeaders(project.AdminToken))
 	if duplicate["code"] != "conflict" {
 		t.Fatalf("duplicate grant error = %v, want conflict", duplicate)
 	}
 	grantPath := project.ProjectPath + "/model-grants/" + testutil.RequireType[string](t, grant["id"])
-	patchedGrant := testutil.RequireType[map[string]any](t, requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPatch,
+	patchedGrant := testutil.RequireType[map[string]any](t, requestJSONWithHeaders(t, handler, http.MethodPatch,
 		grantPath,
 		`{"max_output_tokens":2048,"context_window_tokens":null,"supports_tools":false,"default_cache_retention":null}`,
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)["grant"])
+		"", http.StatusOK, authHeaders(project.AdminToken))["grant"])
 	if patchedGrant["id"] != grant["id"] ||
 		patchedGrant["max_output_tokens"] != float64(2048) ||
 		patchedGrant["context_window_tokens"] != nil ||
@@ -534,46 +389,14 @@ model:
 		patchedGrant["default_reasoning_effort"] != "medium" {
 		t.Fatalf("patched model grant mismatch: %+v", patchedGrant)
 	}
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPatch,
-		grantPath,
-		`{}`,
-		"",
-		http.StatusBadRequest,
-		authHeaders(project.AdminToken),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPatch,
-		grantPath,
-		`{"default_cache_retention":"forever"}`,
-		"",
-		http.StatusBadRequest,
-		authHeaders(project.AdminToken),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPatch,
-		grantPath,
-		`{"context_window_tokens":256000}`,
-		"",
-		http.StatusBadRequest,
-		authHeaders(project.AdminToken),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPatch,
-		grantPath,
-		`{"input_modalities":["audio"]}`,
-		"",
-		http.StatusBadRequest,
-		authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPatch, grantPath, `{}`, "", http.StatusBadRequest,
+		authHeaders(project.AdminToken))
+	requestJSONWithHeaders(t, handler, http.MethodPatch, grantPath, `{"default_cache_retention":"forever"}`, "",
+		http.StatusBadRequest, authHeaders(project.AdminToken))
+	requestJSONWithHeaders(t, handler, http.MethodPatch, grantPath, `{"context_window_tokens":256000}`, "",
+		http.StatusBadRequest, authHeaders(project.AdminToken))
+	requestJSONWithHeaders(t, handler, http.MethodPatch, grantPath, `{"input_modalities":["audio"]}`, "",
+		http.StatusBadRequest, authHeaders(project.AdminToken))
 	requestJSONWithHeaders(
 		t,
 		handler,
@@ -585,31 +408,16 @@ model:
 		http.StatusNotFound,
 		authHeaders(project.AdminToken),
 	)
-	restoredGrant := testutil.RequireType[map[string]any](t, requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPatch,
-		grantPath,
-		`{"max_output_tokens":4096,"context_window_tokens":64000,"supports_tools":true}`,
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)["grant"])
+	restoredGrant := testutil.RequireType[map[string]any](t, requestJSONWithHeaders(t, handler, http.MethodPatch,
+		grantPath, `{"max_output_tokens":4096,"context_window_tokens":64000,"supports_tools":true}`, "", http.StatusOK,
+		authHeaders(project.AdminToken))["grant"])
 	if restoredGrant["max_output_tokens"] != float64(4096) ||
 		restoredGrant["context_window_tokens"] != float64(64000) ||
 		restoredGrant["supports_tools"] != true {
 		t.Fatalf("restored model grant mismatch: %+v", restoredGrant)
 	}
-	listedGrants := testutil.RequireType[[]any](t, requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		project.ProjectPath+"/model-grants",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)["data"])
+	listedGrants := testutil.RequireType[[]any](t, requestJSONWithHeaders(t, handler, http.MethodGet,
+		project.ProjectPath+"/model-grants", "", "", http.StatusOK, authHeaders(project.AdminToken))["data"])
 	var effectiveReasoning map[string]any
 	for _, listed := range listedGrants {
 		item := testutil.RequireType[map[string]any](t, listed)
@@ -629,55 +437,25 @@ model:
 	developerToken := createHTTPProjectMemberToken(t, ctx, pool, project, "model-grant-developer", "developer")
 	viewerToken := createHTTPProjectMemberToken(t, ctx, pool, project, "model-grant-viewer", "viewer")
 	for _, token := range []string{developerToken, viewerToken} {
-		readerGrants := testutil.RequireType[[]any](t, requestJSONWithHeaders(
-			t, handler, http.MethodGet, project.ProjectPath+"/model-grants", "", "", http.StatusOK,
-			authHeaders(token),
-		)["data"])
-		if len(readerGrants) != len(listedGrants) {
-			t.Fatalf("reader listed %d model grants, want %d", len(readerGrants), len(listedGrants))
-		}
-		requestJSONWithHeaders(
-			t, handler, http.MethodPost, project.ProjectPath+"/model-grants", grantBody, "", http.StatusForbidden,
-			authHeaders(token),
-		)
-		requestJSONWithHeaders(
-			t, handler, http.MethodPatch, grantPath, `{"max_output_tokens":1024}`, "", http.StatusForbidden,
-			authHeaders(token),
-		)
-		requestJSONWithHeaders(
-			t, handler, http.MethodDelete, grantPath, "", "", http.StatusForbidden, authHeaders(token),
-		)
+		readerGrants := testutil.RequireType[[]any](t, requestJSONWithHeaders(t, handler, http.MethodGet,
+			project.ProjectPath+"/model-grants", "", "", http.StatusOK, authHeaders(token))["data"])
+		require.Equal(t, len(listedGrants), len(readerGrants), "reader listed")
+		requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/model-grants", grantBody, "",
+			http.StatusForbidden, authHeaders(token))
+		requestJSONWithHeaders(t, handler, http.MethodPatch, grantPath, `{"max_output_tokens":1024}`, "",
+			http.StatusForbidden, authHeaders(token))
+		requestJSONWithHeaders(t, handler, http.MethodDelete, grantPath, "", "", http.StatusForbidden,
+			authHeaders(token))
 	}
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/model-grants",
-		`{"configured_model_id":"`+configuredModelID+`","metadata":{"purpose":"coding"}}`,
-		"",
-		http.StatusBadRequest,
-		authHeaders(project.AdminToken),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/model-grants",
-		`{"configured_model_id":"`+configuredModelID+`","context_window_tokens":256000}`,
-		"",
-		http.StatusBadRequest,
-		authHeaders(project.AdminToken),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/model-grants",
-		`{"configured_model_id":"`+configuredModelID+`","input_modalities":["audio"]}`,
-		"",
-		http.StatusBadRequest,
-		authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/model-grants",
+		`{"configured_model_id":"`+configuredModelID+`","metadata":{"purpose":"coding"}}`, "", http.StatusBadRequest,
+		authHeaders(project.AdminToken))
+	requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/model-grants",
+		`{"configured_model_id":"`+configuredModelID+`","context_window_tokens":256000}`, "", http.StatusBadRequest,
+		authHeaders(project.AdminToken))
+	requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/model-grants",
+		`{"configured_model_id":"`+configuredModelID+`","input_modalities":["audio"]}`, "", http.StatusBadRequest,
+		authHeaders(project.AdminToken))
 
 	config := requestJSONWithHeaders(
 		t,
@@ -710,23 +488,13 @@ model:
 	if model["current_revision_id"] != patchedConfiguredModel["current_revision_id"] {
 		t.Fatalf("agent config did not project current configured model revision: %+v", model)
 	}
-	renamedConfiguredModel := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPut,
+	renamedConfiguredModel := requestJSONWithHeaders(t, handler, http.MethodPut,
 		"/api/v1/orgs/"+project.OrgID+"/model-provider-configs/"+providerConfigID+"/models/"+configuredModelID,
-		`{"name":"gpt-renamed"}`,
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+		`{"name":"gpt-renamed"}`, "", http.StatusOK, authHeaders(project.AdminToken))
 	if renamedConfiguredModel["id"] != configuredModelID || renamedConfiguredModel["name"] != "gpt-renamed" ||
 		renamedConfiguredModel["current_revision_id"] != patchedConfiguredModel["current_revision_id"] {
-		t.Fatalf(
-			"configured model rename should keep identity and current revision: before=%+v after=%+v",
-			patchedConfiguredModel,
-			renamedConfiguredModel,
-		)
+		t.Fatalf("configured model rename should keep identity and current revision: before=%+v after=%+v",
+			patchedConfiguredModel, renamedConfiguredModel)
 	}
 	requestJSONWithHeaders(
 		t,
@@ -761,17 +529,14 @@ model:
 		t.Fatalf("renamed configured model projection mismatch: %+v", renamedCompiledModel)
 	}
 	configuredModelPath := "/api/v1/orgs/" + project.OrgID + "/model-provider-configs/" + providerConfigID + "/models/"
-	fetchedConfiguredModel := requestJSONWithHeaders(
-		t, handler, http.MethodGet, configuredModelPath+configuredModelID, "", "", http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	fetchedConfiguredModel := requestJSONWithHeaders(t, handler, http.MethodGet, configuredModelPath+configuredModelID,
+		"", "", http.StatusOK, authHeaders(project.AdminToken))
 	if fetchedConfiguredModel["id"] != configuredModelID || fetchedConfiguredModel["name"] != "gpt-renamed" {
 		t.Fatalf("get configured model mismatch: %+v", fetchedConfiguredModel)
 	}
-	fetchedGrant := requestJSONWithHeaders(
-		t, handler, http.MethodGet, project.ProjectPath+"/model-grants/"+testutil.RequireType[string](t, grant["id"]),
-		"", "", http.StatusOK, authHeaders(project.AdminToken),
-	)
+	fetchedGrant := requestJSONWithHeaders(t, handler, http.MethodGet,
+		project.ProjectPath+"/model-grants/"+testutil.RequireType[string](t, grant["id"]), "", "", http.StatusOK,
+		authHeaders(project.AdminToken))
 	fetchedGrantBody := testutil.RequireType[map[string]any](t, fetchedGrant["grant"])
 	if fetchedGrantBody["id"] != grant["id"] || fetchedGrantBody["configured_model_id"] != configuredModelID {
 		t.Fatalf("get project model grant mismatch: %+v", fetchedGrant)
@@ -786,45 +551,22 @@ model:
 		http.StatusNoContent,
 		authHeaders(project.AdminToken),
 	)
-	requestJSONWithHeaders(
-		t, handler, http.MethodGet, configuredModelPath+testutil.RequireType[string](t, ungrantedConfiguredModel["id"]),
-		"", "", http.StatusNotFound, authHeaders(project.AdminToken),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodDelete,
-		"/api/v1/orgs/"+project.OrgID+"/model-provider-configs/"+providerConfigID+"/models/"+configuredModelID,
-		"",
-		"",
-		http.StatusConflict,
-		authHeaders(project.AdminToken),
-	)
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodDelete,
-		"/api/v1/orgs/"+project.OrgID+"/model-provider-configs/"+providerConfigID,
-		"",
-		"",
-		http.StatusConflict,
-		authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodGet,
+		configuredModelPath+testutil.RequireType[string](t, ungrantedConfiguredModel["id"]), "", "",
+		http.StatusNotFound, authHeaders(project.AdminToken))
+	requestJSONWithHeaders(t, handler, http.MethodDelete,
+		"/api/v1/orgs/"+project.OrgID+"/model-provider-configs/"+providerConfigID+"/models/"+configuredModelID, "", "",
+		http.StatusConflict, authHeaders(project.AdminToken))
+	requestJSONWithHeaders(t, handler, http.MethodDelete,
+		"/api/v1/orgs/"+project.OrgID+"/model-provider-configs/"+providerConfigID, "", "", http.StatusConflict,
+		authHeaders(project.AdminToken))
 
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodDelete,
-		project.ProjectPath+"/model-grants/"+testutil.RequireType[string](t, grant["id"]),
-		"",
-		"",
-		http.StatusNoContent,
-		authHeaders(project.AdminToken),
-	)
-	requestJSONWithHeaders(
-		t, handler, http.MethodGet, project.ProjectPath+"/model-grants/"+testutil.RequireType[string](t, grant["id"]),
-		"", "", http.StatusNotFound, authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodDelete,
+		project.ProjectPath+"/model-grants/"+testutil.RequireType[string](t, grant["id"]), "", "", http.StatusNoContent,
+		authHeaders(project.AdminToken))
+	requestJSONWithHeaders(t, handler, http.MethodGet,
+		project.ProjectPath+"/model-grants/"+testutil.RequireType[string](t, grant["id"]), "", "", http.StatusNotFound,
+		authHeaders(project.AdminToken))
 	requestJSONWithHeaders(
 		t,
 		handler,
@@ -842,32 +584,17 @@ model:
 
 	configuredModelUUID := mustPublicHTTPID(t, publicid.KindConfiguredModel, configuredModelID)
 	providerConfigUUID := mustPublicHTTPID(t, publicid.KindModelProviderConfig, providerConfigID)
-	if _, err := pool.Exec(
-		ctx,
+	_, err := pool.Exec(ctx,
 		`UPDATE configured_models SET deleted_at = now(), updated_at = now() WHERE org_id = $1 AND id = $2`,
-		project.OrgUUID,
-		configuredModelUUID,
-	); err != nil {
-		t.Fatalf("force archive configured model: %v", err)
-	}
-	if _, err := pool.Exec(
-		ctx,
+		project.OrgUUID, configuredModelUUID)
+	require.NoError(t, err, "force archive configured model")
+	_, err = pool.Exec(ctx,
 		`UPDATE model_provider_configs SET deleted_at = now(), updated_at = now() WHERE org_id = $1 AND id = $2`,
-		project.OrgUUID,
-		providerConfigUUID,
-	); err != nil {
-		t.Fatalf("force archive provider config: %v", err)
-	}
-	archivedConfig := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		project.ProjectPath+"/agent-configs/"+testutil.RequireType[string](t, config["id"]),
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+		project.OrgUUID, providerConfigUUID)
+	require.NoError(t, err, "force archive provider config")
+	archivedConfig := requestJSONWithHeaders(t, handler, http.MethodGet,
+		project.ProjectPath+"/agent-configs/"+testutil.RequireType[string](t, config["id"]), "", "", http.StatusOK,
+		authHeaders(project.AdminToken))
 	archivedModel := testutil.RequireType[map[string]any](t, archivedConfig["model"])
 	if archivedModel["provider_config"] != "openai-secondary" || archivedModel["name"] != "gpt-renamed" ||
 		archivedModel["configured_model_id"] != configuredModelID ||
@@ -887,13 +614,9 @@ func TestCreateProjectModelGrantWithOrgAPIKey(t *testing.T) {
 	project := bootstrapPublicHTTPProject(t, handler, "model-grant-api-key")
 	other := bootstrapPublicHTTPProject(t, handler, "model-grant-other-org")
 	provider, err := project.Store.Models().GetModelProviderConfigByName(ctx, project.OrgUUID, "openai-prod")
-	if err != nil {
-		t.Fatalf("load model provider: %v", err)
-	}
+	require.NoError(t, err, "load model provider")
 	providerID, err := publicid.Encode(publicid.KindModelProviderConfig, provider.ID)
-	if err != nil {
-		t.Fatalf("encode model provider id: %v", err)
-	}
+	require.NoError(t, err, "encode model provider id")
 
 	for _, test := range []struct {
 		name        string
@@ -916,31 +639,23 @@ func TestCreateProjectModelGrantWithOrgAPIKey(t *testing.T) {
 				keyOwner = other
 			}
 			keysPath := "/api/v1/orgs/" + keyOwner.OrgID + "/api-keys"
-			created := requestJSONWithHeaders(
-				t, handler, http.MethodPost, keysPath,
-				`{"name":"`+test.name+`","org_role":"`+test.orgRole+`"}`, "",
-				http.StatusCreated, keyOwner.adminBrowserAuthHeaders(),
-			)
+			created := requestJSONWithHeaders(t, handler, http.MethodPost, keysPath,
+				`{"name":"`+test.name+`","org_role":"`+test.orgRole+`"}`, "", http.StatusCreated,
+				keyOwner.adminBrowserAuthHeaders())
 			token := testutil.RequireType[string](t, created["token"])
 			if test.projectRole != "" {
 				key := testutil.RequireType[map[string]any](t, created["api_key"])
 				keyID := testutil.RequireType[string](t, key["id"])
-				requestJSONWithHeaders(
-					t, handler, http.MethodPut, keysPath+"/"+keyID+"/projects/"+project.ProjectID,
-					`{"role":"`+test.projectRole+`"}`, "", http.StatusOK, project.adminBrowserAuthHeaders(),
-				)
+				requestJSONWithHeaders(t, handler, http.MethodPut, keysPath+"/"+keyID+"/projects/"+project.ProjectID,
+					`{"role":"`+test.projectRole+`"}`, "", http.StatusOK, project.adminBrowserAuthHeaders())
 			}
-			model := requestJSONWithHeaders(
-				t, handler, http.MethodPost,
+			model := requestJSONWithHeaders(t, handler, http.MethodPost,
 				"/api/v1/orgs/"+project.OrgID+"/model-provider-configs/"+providerID+"/models",
-				`{"name":"`+test.name+`","provider_model_slug":"gpt-test","context_window_tokens":128000}`,
-				"", http.StatusCreated, authHeaders(project.AdminToken),
-			)
+				`{"name":"`+test.name+`","provider_model_slug":"gpt-test","context_window_tokens":128000}`, "",
+				http.StatusCreated, authHeaders(project.AdminToken))
 			modelID := testutil.RequireType[string](t, model["id"])
-			response := requestJSONWithHeaders(
-				t, handler, http.MethodPost, project.ProjectPath+"/model-grants",
-				`{"configured_model_id":"`+modelID+`"}`, "", test.wantStatus, authHeaders(token),
-			)
+			response := requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/model-grants",
+				`{"configured_model_id":"`+modelID+`"}`, "", test.wantStatus, authHeaders(token))
 			if test.wantStatus == http.StatusCreated {
 				grant := testutil.RequireType[map[string]any](t, response["grant"])
 				if grant["configured_model_id"] != modelID || grant["project_id"] != project.ProjectID {
@@ -958,16 +673,9 @@ func TestModelProviderConfigRoutesRejectLocalEndpointsOutsideInsecureDev(t *test
 
 	handler := newIntegrationServer(pool)
 	project := bootstrapPublicHTTPProject(t, handler, "model-provider-egress-policy")
-	secret := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		"/api/v1/orgs/"+project.OrgID+"/secrets",
-		`{"owner":{"kind":"org"},"name":"provider-key","material":{"kind":"generic","value":"sk-test"}}`,
-		"",
-		http.StatusCreated,
-		authHeaders(project.AdminToken),
-	)
+	secret := requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs/"+project.OrgID+"/secrets",
+		`{"owner":{"kind":"org"},"name":"provider-key","material":{"kind":"generic","value":"sk-test"}}`, "",
+		http.StatusCreated, authHeaders(project.AdminToken))
 	secretID := testutil.RequireType[string](t, secret["id"])
 
 	providerConfig := createdModelProviderConfig(t, requestJSONWithHeaders(
@@ -987,27 +695,12 @@ func TestModelProviderConfigRoutesRejectLocalEndpointsOutsideInsecureDev(t *test
 		`{"name":"loopback-ipv6-https","api_format":"openai-responses","base_url":"https://[::1]:8443/v1","credential_secret_id":"` + secretID + `"}`,
 		`{"name":"private-https","api_format":"openai-responses","base_url":"https://10.0.0.10/v1","credential_secret_id":"` + secretID + `"}`,
 	} {
-		requestJSONWithHeaders(
-			t,
-			handler,
-			http.MethodPost,
-			"/api/v1/orgs/"+project.OrgID+"/model-provider-configs",
-			body,
-			"",
-			http.StatusBadRequest,
-			authHeaders(project.AdminToken),
-		)
+		requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs/"+project.OrgID+"/model-provider-configs",
+			body, "", http.StatusBadRequest, authHeaders(project.AdminToken))
 	}
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPut,
+	requestJSONWithHeaders(t, handler, http.MethodPut,
 		"/api/v1/orgs/"+project.OrgID+"/model-provider-configs/"+providerConfigID,
-		`{"base_url":"http://localhost:8080/v1"}`,
-		"",
-		http.StatusBadRequest,
-		authHeaders(project.AdminToken),
-	)
+		`{"base_url":"http://localhost:8080/v1"}`, "", http.StatusBadRequest, authHeaders(project.AdminToken))
 
 	devHandler := mustNewServer(
 		t,
@@ -1104,33 +797,15 @@ func TestCreateModelProviderConfigRunsModelDiscovery(t *testing.T) {
 	}))
 	defer modelsServer.Close()
 
-	devHandler := mustNewServer(
-		t,
-		project.Store,
-		WithSecretKeyWrapper(integrationKeyWrapper()),
-		WithAllowInsecureModelProviderEndpoints(),
-	).Handler()
+	devHandler := mustNewServer(t, project.Store, WithSecretKeyWrapper(integrationKeyWrapper()),
+		WithAllowInsecureModelProviderEndpoints()).Handler()
 
-	goodSecret := requestJSONWithHeaders(
-		t,
-		devHandler,
-		http.MethodPost,
-		"/api/v1/orgs/"+project.OrgID+"/secrets",
-		`{"owner":{"kind":"org"},"name":"discovery-good-key","material":{"kind":"generic","value":"sk-good"}}`,
-		"",
-		http.StatusCreated,
-		authHeaders(project.AdminToken),
-	)
-	gatewaySecret := requestJSONWithHeaders(
-		t,
-		devHandler,
-		http.MethodPost,
-		"/api/v1/orgs/"+project.OrgID+"/secrets",
-		`{"owner":{"kind":"org"},"name":"discovery-gateway-key","material":{"kind":"generic","value":"gw-good"}}`,
-		"",
-		http.StatusCreated,
-		authHeaders(project.AdminToken),
-	)
+	goodSecret := requestJSONWithHeaders(t, devHandler, http.MethodPost, "/api/v1/orgs/"+project.OrgID+"/secrets",
+		`{"owner":{"kind":"org"},"name":"discovery-good-key","material":{"kind":"generic","value":"sk-good"}}`, "",
+		http.StatusCreated, authHeaders(project.AdminToken))
+	gatewaySecret := requestJSONWithHeaders(t, devHandler, http.MethodPost, "/api/v1/orgs/"+project.OrgID+"/secrets",
+		`{"owner":{"kind":"org"},"name":"discovery-gateway-key","material":{"kind":"generic","value":"gw-good"}}`, "",
+		http.StatusCreated, authHeaders(project.AdminToken))
 	created := requestJSONWithHeaders(
 		t,
 		devHandler,
@@ -1157,16 +832,9 @@ func TestCreateModelProviderConfigRunsModelDiscovery(t *testing.T) {
 		t.Fatalf("discovery model token limits mismatch: %+v", firstModel)
 	}
 
-	badSecret := requestJSONWithHeaders(
-		t,
-		devHandler,
-		http.MethodPost,
-		"/api/v1/orgs/"+project.OrgID+"/secrets",
-		`{"owner":{"kind":"org"},"name":"discovery-bad-key","material":{"kind":"generic","value":"sk-bad"}}`,
-		"",
-		http.StatusCreated,
-		authHeaders(project.AdminToken),
-	)
+	badSecret := requestJSONWithHeaders(t, devHandler, http.MethodPost, "/api/v1/orgs/"+project.OrgID+"/secrets",
+		`{"owner":{"kind":"org"},"name":"discovery-bad-key","material":{"kind":"generic","value":"sk-bad"}}`, "",
+		http.StatusCreated, authHeaders(project.AdminToken))
 	failedCreate := requestJSONWithHeaders(
 		t,
 		devHandler,
@@ -1185,16 +853,9 @@ func TestCreateModelProviderConfigRunsModelDiscovery(t *testing.T) {
 		t.Fatalf("discovery error should carry the provider message: %+v", failedDiscovery)
 	}
 	failedConfigID := testutil.RequireType[string](t, createdModelProviderConfig(t, failedCreate)["id"])
-	requestJSONWithHeaders(
-		t,
-		devHandler,
-		http.MethodGet,
-		"/api/v1/orgs/"+project.OrgID+"/model-provider-configs/"+failedConfigID,
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, devHandler, http.MethodGet,
+		"/api/v1/orgs/"+project.OrgID+"/model-provider-configs/"+failedConfigID, "", "", http.StatusOK,
+		authHeaders(project.AdminToken))
 }
 
 func TestGetModelCatalog(t *testing.T) {
@@ -1223,24 +884,13 @@ func TestGetModelCatalog(t *testing.T) {
 	}))
 	defer modelsServer.Close()
 
-	devHandler := mustNewServer(
-		t,
-		project.Store,
-		WithSecretKeyWrapper(integrationKeyWrapper()),
-		WithAllowInsecureModelProviderEndpoints(),
-	).Handler()
+	devHandler := mustNewServer(t, project.Store, WithSecretKeyWrapper(integrationKeyWrapper()),
+		WithAllowInsecureModelProviderEndpoints()).Handler()
 
 	createProvider := func(name, keyName, keyValue string) string {
-		secret := requestJSONWithHeaders(
-			t,
-			devHandler,
-			http.MethodPost,
-			"/api/v1/orgs/"+project.OrgID+"/secrets",
-			`{"owner":{"kind":"org"},"name":"`+keyName+`","material":{"kind":"generic","value":"`+keyValue+`"}}`,
-			"",
-			http.StatusCreated,
-			authHeaders(project.AdminToken),
-		)
+		secret := requestJSONWithHeaders(t, devHandler, http.MethodPost, "/api/v1/orgs/"+project.OrgID+"/secrets",
+			`{"owner":{"kind":"org"},"name":"`+keyName+`","material":{"kind":"generic","value":"`+keyValue+`"}}`, "",
+			http.StatusCreated, authHeaders(project.AdminToken))
 		created := requestJSONWithHeaders(
 			t,
 			devHandler,
@@ -1255,16 +905,9 @@ func TestGetModelCatalog(t *testing.T) {
 	}
 
 	goodConfigID := createProvider("catalog-ok", "catalog-good-key", "sk-good")
-	catalog := requestJSONWithHeaders(
-		t,
-		devHandler,
-		http.MethodGet,
-		"/api/v1/orgs/"+project.OrgID+"/model-provider-configs/"+goodConfigID+"/model-catalog",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	catalog := requestJSONWithHeaders(t, devHandler, http.MethodGet,
+		"/api/v1/orgs/"+project.OrgID+"/model-provider-configs/"+goodConfigID+"/model-catalog", "", "", http.StatusOK,
+		authHeaders(project.AdminToken))
 	if catalog["status"] != "ok" {
 		t.Fatalf("model catalog should succeed against local models endpoint: %+v", catalog)
 	}
@@ -1288,16 +931,9 @@ func TestGetModelCatalog(t *testing.T) {
 	}
 
 	badConfigID := createProvider("catalog-failed", "catalog-bad-key", "sk-bad")
-	failedCatalog := requestJSONWithHeaders(
-		t,
-		devHandler,
-		http.MethodGet,
-		"/api/v1/orgs/"+project.OrgID+"/model-provider-configs/"+badConfigID+"/model-catalog",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	failedCatalog := requestJSONWithHeaders(t, devHandler, http.MethodGet,
+		"/api/v1/orgs/"+project.OrgID+"/model-provider-configs/"+badConfigID+"/model-catalog", "", "", http.StatusOK,
+		authHeaders(project.AdminToken))
 	if failedCatalog["status"] != "failed" {
 		t.Fatalf("model catalog with a bad key should fail: %+v", failedCatalog)
 	}
@@ -1315,16 +951,9 @@ func TestGetModelCatalog(t *testing.T) {
 		http.StatusCreated,
 		authHeaders(project.AdminToken),
 	)
-	genericSecret := requestJSONWithHeaders(
-		t,
-		devHandler,
-		http.MethodPost,
-		"/api/v1/orgs/"+project.OrgID+"/secrets",
-		`{"owner":{"kind":"org"},"name":"catalog-sigv4-wrong-kind","material":{"kind":"generic","value":"key"}}`,
-		"",
-		http.StatusCreated,
-		authHeaders(project.AdminToken),
-	)
+	genericSecret := requestJSONWithHeaders(t, devHandler, http.MethodPost, "/api/v1/orgs/"+project.OrgID+"/secrets",
+		`{"owner":{"kind":"org"},"name":"catalog-sigv4-wrong-kind","material":{"kind":"generic","value":"key"}}`, "",
+		http.StatusCreated, authHeaders(project.AdminToken))
 	requestJSONWithHeaders(
 		t,
 		devHandler,
@@ -1360,26 +989,14 @@ func TestGetModelCatalog(t *testing.T) {
 		t.Fatalf("SigV4 Bedrock catalog should succeed without probing: %+v", sigV4Catalog)
 	}
 	sigV4ConfigID := testutil.RequireType[string](t, createdModelProviderConfig(t, createdSigV4)["id"])
-	requestJSONWithHeaders(
-		t,
-		devHandler,
-		http.MethodPut,
+	requestJSONWithHeaders(t, devHandler, http.MethodPut,
 		"/api/v1/orgs/"+project.OrgID+"/model-provider-configs/"+sigV4ConfigID,
-		`{"auth_options":{"service":"bedrock-mantle","region":"us-east-1"}}`,
-		"",
-		http.StatusBadRequest,
-		authHeaders(project.AdminToken),
-	)
-	requestJSONWithHeaders(
-		t,
-		devHandler,
-		http.MethodPut,
+		`{"auth_options":{"service":"bedrock-mantle","region":"us-east-1"}}`, "", http.StatusBadRequest,
+		authHeaders(project.AdminToken))
+	requestJSONWithHeaders(t, devHandler, http.MethodPut,
 		"/api/v1/orgs/"+project.OrgID+"/model-provider-configs/"+sigV4ConfigID,
-		`{"credential_secret_id":"`+testutil.RequireType[string](t, genericSecret["id"])+`"}`,
-		"",
-		http.StatusBadRequest,
-		authHeaders(project.AdminToken),
-	)
+		`{"credential_secret_id":"`+testutil.RequireType[string](t, genericSecret["id"])+`"}`, "",
+		http.StatusBadRequest, authHeaders(project.AdminToken))
 	updatedSigV4 := requestJSONWithHeaders(
 		t,
 		devHandler,
@@ -1412,19 +1029,13 @@ func TestModelProviderBaseURLsFollowEndpointAllowlist(t *testing.T) {
 	}))
 	defer modelsServer.Close()
 	_, port, err := net.SplitHostPort(modelsServer.Listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	listed, err := ssrf.ParseAllowlist([]string{"127.0.0.1:" + port, "10.0.5.0/24"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	project := bootstrapPublicHTTPProject(t, newIntegrationServerWithStoreOptions(
-		pool, []storage.Option{storage.WithEndpointAllowlist(listed)},
-	), "model-provider-allowlist")
-	handler := mustNewServer(
-		t, project.Store, WithSecretKeyWrapper(integrationKeyWrapper()), WithEndpointAllowlist(listed),
-	).Handler()
+	require.NoError(t, err)
+	project := bootstrapPublicHTTPProject(t, newIntegrationServerWithStoreOptions(pool,
+		[]storage.Option{storage.WithEndpointAllowlist(listed)}), "model-provider-allowlist")
+	handler := mustNewServer(t, project.Store, WithSecretKeyWrapper(integrationKeyWrapper()),
+		WithEndpointAllowlist(listed)).Handler()
 	secret := requestJSONWithHeaders(t, handler, http.MethodPost, "/api/v1/orgs/"+project.OrgID+"/secrets",
 		`{"owner":{"kind":"org"},"name":"allowlist-key","material":{"kind":"generic","value":"sk"}}`,
 		"", http.StatusCreated, authHeaders(project.AdminToken))

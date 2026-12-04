@@ -36,12 +36,7 @@ func TestPricingCost(t *testing.T) {
 			usage:   modelenvelope.Usage{InputTokens: 1, UncachedInputTokens: 1},
 			cost:    "0.000000000001",
 		},
-		{
-			name:    "free prices cost 0",
-			pricing: Pricing{Input: "0", Output: "0"},
-			usage:   cached,
-			cost:    "0",
-		},
+		{name: "free prices cost 0", pricing: Pricing{Input: "0", Output: "0"}, usage: cached, cost: "0"},
 		{
 			name:    "incomplete usage",
 			pricing: Pricing{Input: "3", Output: "15"},

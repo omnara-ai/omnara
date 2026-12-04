@@ -20,32 +20,25 @@ import (
 )
 
 func TestExecutionCreatedAgentPublication(t *testing.T) {
+	t.Parallel()
 	f := migratedExecutionFixture(t)
 	cell := agentexecution.NewCell(f.pool, nil, nil, nil)
 	u, err := agentexecution.BeginTestUnit(t.Context(), cell)
 	require.NoError(t, err)
 	defer func() { _ = u.Rollback(context.Background()) }()
-	h, err := u.CreateAgent(
-		t.Context(),
-		agentexecution.CreateAgentInput{ID: uuid.New(), ProjectID: f.project, ConfigID: f.config},
-	)
+	h, err := u.CreateAgent(t.Context(),
+		agentexecution.CreateAgentInput{ID: uuid.New(), ProjectID: f.project, ConfigID: f.config})
 	require.NoError(t, err)
 	receiveCommand(t, h, "queued", "created")
 	assertCommandState(t, u, h)
 	var heads int
-	require.NoError(
-		t,
-		u.DB().QueryRow(t.Context(), `SELECT count(*) FROM agent_execution_state`).Scan(&heads),
-	)
+	require.NoError(t, u.DB().QueryRow(t.Context(), `SELECT count(*) FROM agent_execution_state`).Scan(&heads))
 	require.Zero(t, heads)
 	statements, roundTrips, err := agentexecution.CountCommit(t.Context(), u)
 	require.NoError(t, err)
 	require.LessOrEqual(t, statements, 5)
 	require.LessOrEqual(t, roundTrips, 5)
-	require.NoError(
-		t,
-		f.pool.QueryRow(t.Context(), `SELECT count(*) FROM agent_execution_state`).Scan(&heads),
-	)
+	require.NoError(t, f.pool.QueryRow(t.Context(), `SELECT count(*) FROM agent_execution_state`).Scan(&heads))
 	require.Equal(t, 1, heads)
 }
 
@@ -75,34 +68,23 @@ func familyFixture(
 	u, err := agentexecution.BeginTestUnit(t.Context(), cell)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = u.Rollback(context.Background()) })
-	require.NoError(
-		t,
-		u.LockAgentRefs(
-			t.Context(),
-			[]lifecyclelock.AgentRef{
-				{ProjectID: f.project, AgentID: parent},
-				{ProjectID: f.project, AgentID: child},
-			},
-			nil,
-		),
-	)
-	p, err := u.Agent(
-		agentexecution.AgentRoute{ProjectID: f.project, AgentID: parent, RootAgentID: parent},
-	)
+	require.NoError(t, u.LockAgentRefs(t.Context(),
+		[]lifecyclelock.AgentRef{{ProjectID: f.project, AgentID: parent}, {ProjectID: f.project, AgentID: child}}, nil))
+	p, err := u.Agent(agentexecution.AgentRoute{ProjectID: f.project, AgentID: parent, RootAgentID: parent})
 	require.NoError(t, err)
-	c, err := u.Agent(
-		agentexecution.AgentRoute{ProjectID: f.project, AgentID: child, RootAgentID: parent},
-	)
+	c, err := u.Agent(agentexecution.AgentRoute{ProjectID: f.project, AgentID: child, RootAgentID: parent})
 	require.NoError(t, err)
 	return f, u, p, c, lease
 }
 
 func TestExecutionParentEffectsAtCapacity(t *testing.T) {
+	t.Parallel()
 	for _, order := range []bool{false, true} {
 		for _, kind := range []string{"answer", "question", "failure"} {
 			t.Run(
 				map[bool]string{false: "parent_first", true: "child_first"}[order]+"/"+kind,
 				func(t *testing.T) {
+					t.Parallel()
 					f, u, p, c, lease := familyFixture(t, order)
 					for range 50 {
 						receiveCommand(t, p, "queued", "pending")
@@ -117,10 +99,8 @@ func TestExecutionParentEffectsAtCapacity(t *testing.T) {
 								{Prompt: "Which?", Options: []interactionform.Option{{Label: "yes"}}},
 							},
 						}
-						_, err = c.OpenInteraction(
-							t.Context(),
-							agentexecution.OpenInteractionInput{ToolRef: ref, Question: &form},
-						)
+						_, err = c.OpenInteraction(t.Context(),
+							agentexecution.OpenInteractionInput{ToolRef: ref, Question: &form})
 						require.NoError(t, err)
 					} else {
 						receiveCommand(t, c, "queued", "input")
@@ -152,12 +132,9 @@ func TestExecutionParentEffectsAtCapacity(t *testing.T) {
 					require.Equal(t, agentexecution.AdmitAllSteering, parentState.Selection.Admission)
 					assertCommandState(t, u, c)
 					var inputs int
-					require.NoError(
-						t,
-						u.DB().
-							QueryRow(t.Context(), `SELECT count(*) FROM agent_inputs WHERE agent_id=$1`, pr.AgentID).
-							Scan(&inputs),
-					)
+					require.NoError(t, u.DB().
+						QueryRow(t.Context(), `SELECT count(*) FROM agent_inputs WHERE agent_id=$1`, pr.AgentID).
+						Scan(&inputs))
 					require.Equal(t, 51, inputs)
 					statements, roundTrips, err := agentexecution.CountCommit(t.Context(), u)
 					require.NoError(t, err)
@@ -181,6 +158,7 @@ func TestExecutionParentEffectsAtCapacity(t *testing.T) {
 }
 
 func TestExecutionArchiveFamily(t *testing.T) {
+	t.Parallel()
 	f, u, p, c, lease := familyFixture(t, true)
 	toolCommand(t, c, lease, "custom")
 	receiveCommand(t, p, "queued", "parent")
@@ -203,6 +181,7 @@ func TestExecutionArchiveFamily(t *testing.T) {
 }
 
 func TestExecutionParentReportPreservesInteraction(t *testing.T) {
+	t.Parallel()
 	_, u, p, c, lease := familyFixture(t, true)
 	parentLease := familyParentRuntime(t, u, p)
 	ref := toolCommand(t, p, parentLease, "built_in")
@@ -211,26 +190,20 @@ func TestExecutionParentReportPreservesInteraction(t *testing.T) {
 	form := interactionform.Form{Title: "Question",
 		Questions: []interactionform.Question{{Prompt: "Choose",
 			Options: []interactionform.Option{{Label: "yes"}}}}}
-	opened, err := p.OpenInteraction(
-		t.Context(),
-		agentexecution.OpenInteractionInput{ToolRef: ref, Question: &form},
-	)
+	opened, err := p.OpenInteraction(t.Context(), agentexecution.OpenInteractionInput{ToolRef: ref, Question: &form})
 	require.NoError(t, err)
 	receiveCommand(t, c, "queued", "answer")
 	_, err = c.AdmitInputs(t.Context())
 	require.NoError(t, err)
 	prepared := prepareCommand(t, c, lease)
 	_,
-		err = c.AcceptOutput(t.Context(),
-		agentexecution.AcceptOutputInput{RuntimeLockID: lease,
-			ContextID: prepared.Context.ID,
-			Response:  commandResponse(modelenvelope.StopReasonEndTurn)})
+		err = c.AcceptOutput(t.Context(), agentexecution.AcceptOutputInput{RuntimeLockID: lease,
+		ContextID: prepared.Context.ID,
+		Response:  commandResponse(modelenvelope.StopReasonEndTurn)})
 	require.NoError(t, err)
 	var state string
-	require.NoError(t,
-		u.DB().QueryRow(t.Context(),
-			`SELECT state FROM agent_interactions WHERE id=$1`,
-			opened.ID).Scan(&state))
+	require.NoError(t, u.DB().QueryRow(t.Context(), `SELECT state FROM agent_interactions WHERE id=$1`,
+		opened.ID).Scan(&state))
 	require.Equal(t, "open", state)
 	snapshot := assertCommandState(t, u, p)
 	require.Equal(t, agentexecution.WaitToolBatch, snapshot.Selection.Wait)
@@ -238,6 +211,7 @@ func TestExecutionParentReportPreservesInteraction(t *testing.T) {
 }
 
 func TestSiblingPreparationDoesNotLockParent(t *testing.T) {
+	t.Parallel()
 	f := migratedExecutionFixture(t)
 	parent := f.create(t, uuid.New(), uuid.Nil)
 	store := storage.NewStore(f.pool)
@@ -249,11 +223,10 @@ func TestSiblingPreparationDoesNotLockParent(t *testing.T) {
 		claimed, err := h.Claim(t.Context(), uuid.New(), 90*time.Second)
 		require.NoError(t, err)
 		require.NoError(t, u.Commit(t.Context(), "claim sibling"))
-		inputs = append(inputs,
-			executionstore.PrepareNormalModelCallInput{ProjectID: f.project,
-				AgentID:         child,
-				RuntimeLockID:   claimed.RuntimeID,
-				OpeningInputIDs: []uuid.UUID{received.ID}})
+		inputs = append(inputs, executionstore.PrepareNormalModelCallInput{ProjectID: f.project,
+			AgentID:         child,
+			RuntimeLockID:   claimed.RuntimeID,
+			OpeningInputIDs: []uuid.UUID{received.ID}})
 	}
 	blocker, err := f.pool.Begin(t.Context())
 	require.NoError(t, err)

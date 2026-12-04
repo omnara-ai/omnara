@@ -5,6 +5,7 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
 	"github.com/omnara-ai/omnara/internal/processaction"
+	"github.com/stretchr/testify/require"
 )
 
 func TestReconciliationEnumsAcceptEveryProcessActionKind(t *testing.T) {
@@ -16,12 +17,9 @@ func TestReconciliationEnumsAcceptEveryProcessActionKind(t *testing.T) {
 		processaction.KindTerminate,
 		processaction.KindWatch,
 	} {
-		if !kind.Valid() {
-			t.Fatalf("%s is not a valid process action kind", kind)
-		}
-		if !openapi.ProcessActionReconciliationDirectiveActionKind(kind).Valid() {
-			t.Fatalf("reconciliation directives reject %s", kind)
-		}
+		require.True(t, kind.Valid(), "%s is not a valid process action kind", kind)
+		require.True(t, openapi.ProcessActionReconciliationDirectiveActionKind(kind).Valid(),
+			"reconciliation directives reject %s", kind)
 		if kind.Mutating() && !openapi.ProcessActionReconciliationClaimActionKind(kind).Valid() {
 			t.Fatalf("daemon reconciliation claims reject persisted %s actions", kind)
 		}

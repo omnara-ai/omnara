@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"math/rand/v2"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,12 +51,18 @@ type sandboxDeploymentStatus string
 type sandboxRuntimeState string
 type sandboxProcessStatus string
 
+var connectionEnvNames = []string{
+	"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+	"SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS",
+}
+
 type provider struct {
-	api          apiClient
-	workspace    string
-	apiToken     string
-	omnaraAPIURL string
-	httpRecorder *metrics.HTTPClientRecorder
+	api                apiClient
+	workspace          string
+	apiToken           string
+	omnaraAPIURL       string
+	daemonDownloadURLs []string
+	httpRecorder       *metrics.HTTPClientRecorder
 }
 
 func (p *provider) apiClient() apiClient {
@@ -108,18 +115,29 @@ func (p *provider) ProvisionMachine(
 	if err != nil {
 		return providers.ProvisionMachineResult{}, err
 	}
-	network, err := machineTokenNetwork(p.omnaraAPIURL, machineToken)
+	network, err := machineNetwork(p.omnaraAPIURL, p.daemonDownloadURLs, machineToken, options.InternetAllowlist)
 	if err != nil {
 		return providers.ProvisionMachineResult{}, err
+	}
+	firewalled := network.Firewall != nil
+	startupScript := providers.StartupScriptWithoutProxyEnv(options.StartupScript)
+	if firewalled {
+		startupScript = startupScriptWithConnectionOverrides(options.StartupScript, machineEnv)
 	}
 	env, err := providers.BuildManagedMachineEnv(
 		p.omnaraAPIURL,
 		daemonprotocol.ProviderInjectedMachineToken,
-		providers.StartupScriptWithoutProxyEnv(options.StartupScript),
+		startupScript,
 		machineEnv,
 	)
 	if err != nil {
 		return providers.ProvisionMachineResult{}, err
+	}
+	if firewalled {
+		env[daemonprotocol.ProviderEnvVar] = strings.Join(connectionEnvNames, ",")
+		for _, name := range connectionEnvNames {
+			delete(env, name)
+		}
 	}
 	if options.SleepAfterMS > 0 {
 		env[daemonprotocol.SleepAfterEnvVar] = strconv.Itoa(options.SleepAfterMS)
@@ -219,6 +237,7 @@ func (p *provider) ProvisionMachine(
 		target,
 		options.StartupScript,
 		options.SleepAfterMS > 0,
+		firewalled,
 	)
 	if err != nil {
 		return result, err
@@ -237,7 +256,36 @@ func (p *provider) ProvisionMachine(
 	return result, nil
 }
 
-func machineTokenNetwork(apiURL, machineToken string) (*sandboxNetwork, error) {
+func connectionEnvExport() string {
+	exports := []string{}
+	for _, name := range connectionEnvNames {
+		if upperName := strings.ToUpper(name); upperName != name && slices.Contains(connectionEnvNames, upperName) {
+			exports = append(exports, name+`="$`+upperName+`"`)
+		}
+	}
+	return "export " + strings.Join(exports, " ")
+}
+
+func startupScriptWithConnectionOverrides(startupScript string, machineEnv map[string]string) string {
+	exports := []string{}
+	for _, name := range connectionEnvNames {
+		if value, set := machineEnv[name]; set {
+			exports = append(exports, name+"="+shellQuote(value))
+		}
+	}
+	if startupScript == "" || len(exports) == 0 {
+		return startupScript
+	}
+	return "export " + strings.Join(exports, " ") + "\n" + startupScript
+}
+
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
+}
+
+func machineNetwork(
+	apiURL string, downloadURLs []string, machineToken string, internetAllowlist []string,
+) (*sandboxNetwork, error) {
 	host, err := providers.MachineTokenProxyHost(apiURL)
 	if err != nil {
 		return nil, err
@@ -246,11 +294,41 @@ func machineTokenNetwork(apiURL, machineToken string) (*sandboxNetwork, error) {
 	// to keep that code from pulling the real token into a body.
 	// See https://docs.blaxel.ai/Sandboxes/Proxy-secrets-injection#secret-interpolation.
 	secretName := "omnara-machine-token-" + strings.ToLower(cryptorand.Text())
-	return &sandboxNetwork{Proxy: sandboxProxy{Routing: []sandboxProxyRoute{{
+	secret := "{{SECRET:" + secretName + "}}"
+	network := &sandboxNetwork{}
+	headers := map[string]string{daemonprotocol.MachineTokenHeader: secret}
+	if internetAllowlist != nil {
+		api, err := url.Parse(apiURL)
+		if err != nil {
+			return nil, err
+		}
+		if len(downloadURLs) == 0 {
+			return nil, fmt.Errorf("blaxel internet_allowlist needs the daemon download URLs: %w", providers.ErrPermanent)
+		}
+		network.Firewall = &sandboxFirewall{Rulesets: []string{"proxy"}}
+		network.Proxy.AllowedDomains = []string{
+			host + strings.TrimRight(api.Path, "/") + "/daemon/",
+			"GET:" + host + "/install/",
+		}
+		for _, downloadURL := range downloadURLs {
+			download, err := url.Parse(downloadURL)
+			if err != nil || download.Hostname() == "" || (download.Port() != "" && download.Port() != "443") {
+				return nil, fmt.Errorf(
+					"blaxel internet_allowlist needs daemon download URLs on port 443, not %q: %w",
+					downloadURL, providers.ErrPermanent,
+				)
+			}
+			network.Proxy.AllowedDomains = append(network.Proxy.AllowedDomains, "GET:"+download.Hostname()+download.Path)
+		}
+		network.Proxy.AllowedDomains = append(network.Proxy.AllowedDomains, internetAllowlist...)
+		headers["Authorization"] = "Bearer " + secret
+	}
+	network.Proxy.Routing = []sandboxProxyRoute{{
 		Destinations: []string{host},
-		Headers:      map[string]string{daemonprotocol.MachineTokenHeader: "{{SECRET:" + secretName + "}}"},
+		Headers:      headers,
 		Secrets:      map[string]string{secretName: machineToken},
-	}}}}, nil
+	}}
+	return network, nil
 }
 
 func ensureDaemonProcess(
@@ -259,11 +337,15 @@ func ensureDaemonProcess(
 	target sandbox,
 	startupScript string,
 	sleepEnabled bool,
+	firewalled bool,
 ) (sandboxProcess, error) {
 	expectedKeepAlive := !sleepEnabled
 	command := providers.ManagedBootScript()
 	if sleepEnabled {
 		command = managedBootScriptWithAwakeProcess(command)
+	}
+	if firewalled {
+		command = connectionEnvExport() + "\n" + command
 	}
 	existing, found, err := api.GetSandboxProcess(ctx, target, daemonProcessName)
 	if err != nil {

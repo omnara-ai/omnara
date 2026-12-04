@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/model"
+	"github.com/stretchr/testify/require"
 )
 
 func TestPublicStreamDeltaExactWireShapes(t *testing.T) {
@@ -89,12 +90,8 @@ func TestPublicStreamDeltaExactWireShapes(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := publicStreamDelta(tc.event)
-			if err != nil {
-				t.Fatalf("marshal: %v", err)
-			}
-			if string(got) != tc.want {
-				t.Fatalf("marshal = %s, want %s", got, tc.want)
-			}
+			require.NoError(t, err, "marshal")
+			require.Equal(t, tc.want, string(got), "marshal = %s", got)
 		})
 	}
 }
@@ -109,11 +106,8 @@ func TestPublicStreamDeltaRejectsInvalidShapes(t *testing.T) {
 		{name: "negative block index", event: model.StreamEvent{Kind: model.StreamEventBlockStop, BlockIndex: -1}},
 		{name: "block_start without block", event: model.StreamEvent{Kind: model.StreamEventBlockStart}},
 		{
-			name: "block_start unknown block kind",
-			event: model.StreamEvent{
-				Kind:  model.StreamEventBlockStart,
-				Block: &model.StreamBlock{Kind: "bogus"},
-			},
+			name:  "block_start unknown block kind",
+			event: model.StreamEvent{Kind: model.StreamEventBlockStart, Block: &model.StreamBlock{Kind: "bogus"}},
 		},
 		{
 			name: "tool_use block without ids",
@@ -139,19 +133,15 @@ func TestPublicStreamDeltaRejectsInvalidShapes(t *testing.T) {
 			},
 		},
 		{
-			name: "message_stop with empty reason",
-			event: model.StreamEvent{
-				Kind: model.StreamEventMessageStop,
-				Stop: &model.StreamStop{Usage: &usage},
-			},
+			name:  "message_stop with empty reason",
+			event: model.StreamEvent{Kind: model.StreamEventMessageStop, Stop: &model.StreamStop{Usage: &usage}},
 		},
 		{name: "error without payload", event: model.StreamEvent{Kind: model.StreamEventError}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got, err := publicStreamDelta(tc.event); err == nil {
-				t.Fatalf("marshal succeeded with %s, want error", got)
-			}
+			got, err := publicStreamDelta(tc.event)
+			require.Error(t, err, "marshal succeeded with %s, want error", got)
 		})
 	}
 }

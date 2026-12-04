@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/stretchr/testify/require"
 )
 
 type fakeAPI struct {
@@ -128,9 +129,7 @@ func testProvider(api apiClient) *provider {
 func rawJSON(t *testing.T, value any) json.RawMessage {
 	t.Helper()
 	raw, err := json.Marshal(value)
-	if err != nil {
-		t.Fatalf("marshal json: %v", err)
-	}
+	require.NoError(t, err, "marshal json")
 	return raw
 }
 

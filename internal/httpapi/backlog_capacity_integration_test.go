@@ -13,6 +13,7 @@ import (
 )
 
 func TestAgentInputBacklogFullHTTP(t *testing.T) {
+	t.Parallel()
 	handler, _ := newMediaIntegrationHandler(t, t.Context())
 	project := bootstrapPublicHTTPProject(t, handler, "backlog-cap")
 	launch := launchPublicHTTPAgent(t, handler, project, "backlog-cap", project.AdminToken, http.StatusCreated)

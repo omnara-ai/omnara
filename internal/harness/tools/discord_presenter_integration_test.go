@@ -18,15 +18,14 @@ import (
 )
 
 func TestDiscordPresenterRechecksRotatedCredentialIdentity(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"wrong-bot", "wrong-app", "valid-then-rotate"} {
 		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+
 			ctx := t.Context()
-			f := newIntegrationToolFixtureWithOptions(
-				t,
-				ctx,
-				"discord-presenter",
-				toolFixtureOptions{withDiscordIntegration: true},
-			)
+			f := newIntegrationToolFixtureWithOptions(t, ctx, "discord-presenter",
+				toolFixtureOptions{withDiscordIntegration: true})
 			prepareInteractionPromptFixture(t, ctx, f)
 
 			var rotated atomic.Bool
@@ -67,25 +66,19 @@ func TestDiscordPresenterRechecksRotatedCredentialIdentity(t *testing.T) {
 					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 						t.Error(err)
 					}
-					writeToolTestJSON(
-						w,
-						map[string]any{
-							"id":         "666",
-							"channel_id": "444",
-							"nonce":      body.Nonce,
-							"author":     map[string]any{"id": "222", "bot": true},
-						},
-					)
+					writeToolTestJSON(w, map[string]any{
+						"id":         "666",
+						"channel_id": "444",
+						"nonce":      body.Nonce,
+						"author":     map[string]any{"id": "222", "bot": true},
+					})
 				case "/v10/channels/444/messages/666":
 					edits.Add(1)
-					writeToolTestJSON(
-						w,
-						map[string]any{
-							"id":         "666",
-							"channel_id": "444",
-							"author":     map[string]any{"id": "222", "bot": true},
-						},
-					)
+					writeToolTestJSON(w, map[string]any{
+						"id":         "666",
+						"channel_id": "444",
+						"author":     map[string]any{"id": "222", "bot": true},
+					})
 				default:
 					t.Errorf("unexpected Discord request %s %s", r.Method, r.URL.Path)
 					http.Error(w, "unexpected", http.StatusInternalServerError)
@@ -119,17 +112,11 @@ func TestDiscordPresenterRechecksRotatedCredentialIdentity(t *testing.T) {
 			var apiErr *discord.APIError
 			require.ErrorAs(t, err, &apiErr)
 			require.Equal(t, discord.ScopeMismatch, apiErr.Code)
-			_, err = f.Store.Execution().CancelAgent(
-				ctx,
-				executionstore.CancelAgentInput{ProjectID: toolsTestProjectID, AgentID: f.Agent.ID},
-			)
+			_, err = f.Store.Execution().CancelAgent(ctx,
+				executionstore.CancelAgentInput{ProjectID: toolsTestProjectID, AgentID: f.Agent.ID})
 			require.NoError(t, err)
-			current, found, err := f.Store.Execution().GetAgentInteraction(
-				ctx,
-				toolsTestProjectID,
-				f.Agent.ID,
-				interaction.ID,
-			)
+			current, found, err := f.Store.Execution().GetAgentInteraction(ctx, toolsTestProjectID, f.Agent.ID,
+				interaction.ID)
 			require.NoError(t, err)
 			require.True(t, found)
 			err = presenter.Dismiss(ctx, current)

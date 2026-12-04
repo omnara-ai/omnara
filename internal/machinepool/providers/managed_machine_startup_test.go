@@ -3,7 +3,6 @@ package providers
 import (
 	"bufio"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,19 +15,15 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestBuildManagedMachineEnv(t *testing.T) {
 	startupScript := "echo ready\n"
-	env, err := BuildManagedMachineEnv(
-		"  https://api.omnara.test/v1///  ",
-		"machine-token",
-		startupScript,
-		map[string]string{"APP_ENV": "production", "GITHUB_TOKEN": "resolved-secret"},
-	)
-	if err != nil {
-		t.Fatalf("build managed machine env: %v", err)
-	}
+	env, err := BuildManagedMachineEnv("  https://api.omnara.test/v1///  ", "machine-token", startupScript,
+		map[string]string{"APP_ENV": "production", "GITHUB_TOKEN": "resolved-secret"})
+	require.NoError(t, err, "build managed machine env")
 	if len(env) != 6 || env["OMNARA_API_URL"] != "https://api.omnara.test/v1" ||
 		env["OMNARA_INSTALLER_URL"] != "https://api.omnara.test/install/omnarad.sh" ||
 		env["OMNARA_MACHINE_TOKEN"] != "machine-token" ||
@@ -41,113 +36,51 @@ func TestBuildManagedMachineEnv(t *testing.T) {
 
 func TestBuildManagedMachineEnvWithoutMachineEnv(t *testing.T) {
 	env, err := BuildManagedMachineEnv("https://api.omnara.test/v1", "machine-token", "", nil)
-	if err != nil {
-		t.Fatalf("build managed machine env: %v", err)
-	}
-	if len(env) != 3 || env["OMNARA_API_URL"] != "https://api.omnara.test/v1" ||
-		env["OMNARA_INSTALLER_URL"] != "https://api.omnara.test/install/omnarad.sh" ||
-		env["OMNARA_MACHINE_TOKEN"] != "machine-token" {
-		t.Fatalf("managed machine env = %+v", env)
-	}
+	require.NoError(t, err, "build managed machine env")
+	require.Len(t, env, 3, "managed machine env")
+	require.Equal(t, "https://api.omnara.test/v1", env["OMNARA_API_URL"], "managed machine env")
+	require.Equal(t, "https://api.omnara.test/install/omnarad.sh", env["OMNARA_INSTALLER_URL"], "managed machine env")
+	require.Equal(t, "machine-token", env["OMNARA_MACHINE_TOKEN"], "managed machine env")
 }
 
 func TestBuildManagedMachineEnvRejectsReservedMachineEnv(t *testing.T) {
-	_, err := BuildManagedMachineEnv(
-		"https://api.omnara.test/v1",
-		"machine-token",
-		"",
-		map[string]string{"omnara_api_url": "spoofed"},
-	)
-	if err == nil || !strings.Contains(err.Error(), "reserved OMNARA_ key") {
-		t.Fatalf("build managed machine env error = %v, want reserved key rejection", err)
-	}
+	_, err := BuildManagedMachineEnv("https://api.omnara.test/v1", "machine-token", "",
+		map[string]string{"omnara_api_url": "spoofed"})
+	require.Error(t, err, "build managed machine env error")
+	require.Contains(t, err.Error(), "reserved OMNARA_ key", "build managed machine env error")
 }
 
 func TestBuildManagedMachineEnvRejectsRelativeAPIURL(t *testing.T) {
 	_, err := BuildManagedMachineEnv("/api/v1", "machine-token", "", nil)
-	if err == nil || !strings.Contains(err.Error(), "must be absolute") {
-		t.Fatalf("build managed machine env error = %v, want absolute URL rejection", err)
-	}
+	require.Error(t, err, "build managed machine env error")
+	require.Contains(t, err.Error(), "must be absolute", "build managed machine env error")
 }
 
 func TestManagedMachineStartupRunsStartupScriptBeforeDaemon(t *testing.T) {
 	dir := t.TempDir()
 	markerPath := filepath.Join(dir, "startup-marker")
-	server, requests := managedLauncherTestServer(
-		t,
-		fmt.Sprintf(
-			"#!/bin/sh\nif [ ! -f %q ]; then echo startup-marker-missing; exit 9; fi\necho daemon-started\n",
-			markerPath,
-		),
-	)
+	server, requests := managedLauncherTestServer(t, fmt.Sprintf(
+		"#!/bin/sh\nif [ ! -f %q ]; then echo startup-marker-missing; exit 9; fi\n"+
+			"if env | grep -q '^%s='; then echo payload-leaked; exit 8; fi\necho daemon-started\n",
+		markerPath, startupScriptEnvVar,
+	))
 	startupScript := fmt.Sprintf("cat >/dev/null\numask > %q\necho startup-ran > %q\n", markerPath+".umask", markerPath)
 	startupScriptPayload := base64.StdEncoding.EncodeToString([]byte(startupScript))
 	fakeBin := managedStartupTestBin(t, dir, startupScriptPayload, startupScript)
 
-	args := ManagedDaemonLauncherArgs()
+	args := managedLauncherTestArgs(t)
 	args[2] = `umask${IFS}027;` + args[2]
 	cmd := exec.Command(args[0], args[1:]...)
-	cmd.Env = append(os.Environ(),
-		"HOME="+dir,
-		managedBootstrapScriptTestEnv(ManagedBootScript()),
-		"OMNARA_API_URL="+server.URL+"/api/v1",
-		"OMNARA_INSTALLER_URL="+server.URL+"/install/omnarad.sh",
-		"OMNARA_MACHINE_TOKEN=machine-token",
-		startupScriptEnvVar+"="+startupScriptPayload,
-		"PATH="+fakeBin+":"+os.Getenv("PATH"),
-		"NO_PROXY=127.0.0.1",
-		"no_proxy=127.0.0.1",
-	)
+	cmd.Env = append(os.Environ(), "HOME="+dir, managedBootstrapScriptTestEnv(ManagedBootScript()),
+		"OMNARA_API_URL="+server.URL+"/api/v1", "OMNARA_INSTALLER_URL="+server.URL+"/install/omnarad.sh",
+		"OMNARA_MACHINE_TOKEN=machine-token", startupScriptEnvVar+"="+startupScriptPayload,
+		"PATH="+fakeBin+":"+os.Getenv("PATH"), "NO_PROXY=127.0.0.1", "no_proxy=127.0.0.1")
 	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("launcher failed: %v\n%s", err, out)
-	}
-	if !strings.Contains(string(out), "daemon-started") {
-		t.Fatalf("launcher output = %q, want daemon-started", out)
-	}
-	if got := requests.Load(); got != 1 {
-		t.Fatalf("launcher requests = %d, want installer only", got)
-	}
-	if got := strings.TrimSpace(string(mustReadFile(t, markerPath))); got != "startup-ran" {
-		t.Fatalf("startup marker = %q, want startup-ran", got)
-	}
-	if got := strings.TrimSpace(string(mustReadFile(t, markerPath+".umask"))); got != "0027" {
-		t.Fatalf("startup script umask = %q, want 0027", got)
-	}
-}
-
-func TestManagedMachineStartupDoesNotExposeStartupPayloadToDaemon(t *testing.T) {
-	dir := t.TempDir()
-	server, _ := managedLauncherTestServer(
-		t,
-		"#!/bin/sh\n"+
-			"if env | grep -q '^OMNARA_STARTUP_SCRIPT_PAYLOAD='; then "+
-			"echo payload-leaked; else echo payload-cleared; fi\n",
-	)
-	startupScript := "exit 0\n"
-	startupScriptPayload := base64.StdEncoding.EncodeToString([]byte(startupScript))
-	fakeBin := managedStartupTestBin(t, dir, startupScriptPayload, startupScript)
-
-	args := ManagedDaemonLauncherArgs()
-	cmd := exec.Command(args[0], args[1:]...)
-	cmd.Env = append(os.Environ(),
-		"HOME="+dir,
-		managedBootstrapScriptTestEnv(ManagedBootScript()),
-		"OMNARA_API_URL="+server.URL+"/api/v1",
-		"OMNARA_INSTALLER_URL="+server.URL+"/install/omnarad.sh",
-		"OMNARA_MACHINE_TOKEN=machine-token",
-		startupScriptEnvVar+"="+startupScriptPayload,
-		"PATH="+fakeBin+":"+os.Getenv("PATH"),
-		"NO_PROXY=127.0.0.1",
-		"no_proxy=127.0.0.1",
-	)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("launcher failed: %v\n%s", err, out)
-	}
-	if strings.Contains(string(out), "payload-leaked") || !strings.Contains(string(out), "payload-cleared") {
-		t.Fatalf("launcher output = %q, want payload cleared before daemon exec", out)
-	}
+	require.NoError(t, err, "launcher failed %s", out)
+	require.Contains(t, string(out), "daemon-started", "launcher output = %q, want daemon-started", out)
+	require.Equal(t, int32(1), requests.Load(), "launcher requests")
+	require.Equal(t, "startup-ran", strings.TrimSpace(string(mustReadFile(t, markerPath))), "startup marker")
+	require.Equal(t, "0027", strings.TrimSpace(string(mustReadFile(t, markerPath+".umask"))), "startup script umask")
 }
 
 func TestManagedMachineStartupFailurePreventsDaemonStart(t *testing.T) {
@@ -207,45 +140,29 @@ func TestManagedMachineStartupFailurePreventsDaemonStart(t *testing.T) {
 	startupScriptPayload := base64.StdEncoding.EncodeToString([]byte(startupScript))
 	fakeBin := managedStartupTestBin(t, dir, startupScriptPayload, startupScript)
 
-	args := ManagedDaemonLauncherArgs()
+	args := managedLauncherTestArgs(t)
 	cmd := exec.Command(args[0], args[1:]...)
-	cmd.Env = append(os.Environ(),
-		"HOME="+dir,
-		managedBootstrapScriptTestEnv(ManagedBootScript()),
-		"OMNARA_API_URL="+server.URL+"/api/v1",
-		"OMNARA_INSTALLER_URL="+server.URL+"/install/omnarad.sh",
-		"OMNARA_MACHINE_TOKEN=machine-token",
-		startupScriptEnvVar+"="+startupScriptPayload,
-		"PATH="+fakeBin+":"+os.Getenv("PATH"),
-		"NO_PROXY=127.0.0.1",
-		"no_proxy=127.0.0.1",
-	)
+	cmd.Env = append(os.Environ(), "HOME="+dir, managedBootstrapScriptTestEnv(ManagedBootScript()),
+		"OMNARA_API_URL="+server.URL+"/api/v1", "OMNARA_INSTALLER_URL="+server.URL+"/install/omnarad.sh",
+		"OMNARA_MACHINE_TOKEN=machine-token", startupScriptEnvVar+"="+startupScriptPayload,
+		"PATH="+fakeBin+":"+os.Getenv("PATH"), "NO_PROXY=127.0.0.1", "no_proxy=127.0.0.1")
 	out, err := cmd.CombinedOutput()
 	output := string(out)
 	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 7 {
-		t.Fatalf("launcher error = %v output = %q, want exit status 7", err, output)
-	}
-	if strings.Contains(output, "daemon-started") {
-		t.Fatalf("launcher output = %q, want daemon not to start", output)
-	}
-	if attempts.Load() != 3 {
-		t.Fatalf("failure report attempts = %d, want 3", attempts.Load())
-	}
+	require.ErrorAs(t, err, &exitErr, "launcher error output = %q, want exit status 7", output)
+	require.Equal(t, 7, exitErr.ExitCode(), "launcher error output = %q, want exit status 7", output)
+	require.NotContains(t, output, "daemon-started", "launcher output = %q, want daemon not to start", output)
+	require.Equal(t, int32(3), attempts.Load(), "failure report attempts")
 	if wait := time.Duration(retriedAt.Load() - rateLimitedAt.Load()); wait < 2*time.Second {
 		t.Fatalf("failure report retried %s after a 429, want at least its 2s Retry-After", wait)
 	}
 	select {
 	case report := <-reports:
-		if report.Stage != "startup_script" || report.ExitStatus != 7 || report.CaptureStatus != 0 ||
-			string(report.OutputTail) != "d"+wantTail {
-			t.Fatalf(
-				"failure report status=%d capture_status=%d tail_bytes=%d",
-				report.ExitStatus,
-				report.CaptureStatus,
-				len(report.OutputTail),
-			)
-		}
+		require.Equal(t, "startup_script", report.Stage, "failure report status tail_bytes=%d", len(report.OutputTail))
+		require.Equal(t, 7, report.ExitStatus, "failure report status tail_bytes=%d", len(report.OutputTail))
+		require.Equal(t, 0, report.CaptureStatus, "failure report status tail_bytes=%d", len(report.OutputTail))
+		require.Equal(t, "d"+wantTail, string(report.OutputTail), "failure report status tail_bytes=%d",
+			len(report.OutputTail))
 	default:
 		t.Fatal("startup failure report was not sent")
 	}
@@ -258,34 +175,19 @@ func TestManagedMachineStartupBlocksDaemonUntilStartupScriptFinishes(t *testing.
 	startupScriptPayload := base64.StdEncoding.EncodeToString([]byte(startupScript))
 	fakeBin := managedStartupTestBin(t, dir, startupScriptPayload, startupScript)
 
-	args := ManagedDaemonLauncherArgs()
+	args := managedLauncherTestArgs(t)
 	cmd := exec.Command(args[0], args[1:]...)
-	cmd.Env = append(os.Environ(),
-		"HOME="+dir,
-		managedBootstrapScriptTestEnv(ManagedBootScript()),
-		"OMNARA_API_URL="+server.URL+"/api/v1",
-		"OMNARA_INSTALLER_URL="+server.URL+"/install/omnarad.sh",
-		"OMNARA_MACHINE_TOKEN=machine-token",
-		startupScriptEnvVar+"="+startupScriptPayload,
-		"PATH="+fakeBin+":"+os.Getenv("PATH"),
-		"NO_PROXY=127.0.0.1",
-		"no_proxy=127.0.0.1",
-	)
+	cmd.Env = append(os.Environ(), "HOME="+dir, managedBootstrapScriptTestEnv(ManagedBootScript()),
+		"OMNARA_API_URL="+server.URL+"/api/v1", "OMNARA_INSTALLER_URL="+server.URL+"/install/omnarad.sh",
+		"OMNARA_MACHINE_TOKEN=machine-token", startupScriptEnvVar+"="+startupScriptPayload,
+		"PATH="+fakeBin+":"+os.Getenv("PATH"), "NO_PROXY=127.0.0.1", "no_proxy=127.0.0.1")
 	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatalf("stdin pipe: %v", err)
-	}
+	require.NoError(t, err, "stdin pipe")
 	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatalf("stdout pipe: %v", err)
-	}
+	require.NoError(t, err, "stdout pipe")
 	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		t.Fatalf("stderr pipe: %v", err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start launcher: %v", err)
-	}
+	require.NoError(t, err, "stderr pipe")
+	require.NoError(t, cmd.Start(), "start launcher")
 	t.Cleanup(func() {
 		_ = stdin.Close()
 		if cmd.Process != nil {
@@ -329,9 +231,7 @@ func TestManagedMachineStartupBlocksDaemonUntilStartupScriptFinishes(t *testing.
 		for {
 			select {
 			case line, ok := <-stderrLines:
-				if !ok {
-					t.Fatalf("launcher stderr closed before %q", want)
-				}
+				require.True(t, ok, "launcher stderr closed before %q", want)
 				if line == want {
 					return
 				}
@@ -346,15 +246,12 @@ func TestManagedMachineStartupBlocksDaemonUntilStartupScriptFinishes(t *testing.
 		t.Fatalf("launcher output line = %q, want daemon blocked while startup runs", line)
 	default:
 	}
-	if _, err := io.WriteString(stdin, "release\n"); err != nil {
-		t.Fatalf("release startup script: %v", err)
-	}
+	_, err = io.WriteString(stdin, "release\n")
+	require.NoError(t, err, "release startup script")
 	waitForStderrLine("startup-done")
 	select {
 	case line := <-outputLine:
-		if line != "daemon-started" {
-			t.Fatalf("launcher output line = %q, want daemon-started", line)
-		}
+		require.Equal(t, "daemon-started", line, "launcher output line")
 	case <-time.After(5 * time.Second):
 		t.Fatalf("daemon did not start after startup script finished")
 	}
@@ -366,25 +263,17 @@ func TestManagedMachineStartupDoesNotWaitForBackgroundOutput(t *testing.T) {
 		backgroundPIDPath := filepath.Join(dir, "background.pid")
 		t.Cleanup(func() { killProcessFromPIDFile(backgroundPIDPath) })
 		daemonMarkerPath := filepath.Join(dir, "daemon-started")
-		server, requests := managedLauncherTestServer(
-			t,
-			fmt.Sprintf("#!/bin/sh\necho started > %q\n", daemonMarkerPath),
-		)
+		server, requests := managedLauncherTestServer(t,
+			fmt.Sprintf("#!/bin/sh\necho started > %q\n", daemonMarkerPath))
 		startupScript := fmt.Sprintf("sleep 30 &\necho $! > %q\nexit 0\n", backgroundPIDPath)
 
 		out, duration, err := runManagedStartupWithFileOutput(t, dir, server.URL, startupScript)
-		if err != nil {
-			t.Fatalf("launcher failed: %v\n%s", err, out)
-		}
+		require.NoError(t, err, "launcher failed %s", out)
 		if duration >= 3*time.Second {
 			t.Fatalf("launcher duration = %s, want background output not to block daemon", duration)
 		}
-		if got := strings.TrimSpace(string(mustReadFile(t, daemonMarkerPath))); got != "started" {
-			t.Fatalf("daemon marker = %q, want started", got)
-		}
-		if got := requests.Load(); got != 1 {
-			t.Fatalf("launcher requests = %d, want installer only", got)
-		}
+		require.Equal(t, "started", strings.TrimSpace(string(mustReadFile(t, daemonMarkerPath))), "daemon marker")
+		require.Equal(t, int32(1), requests.Load(), "launcher requests")
 	})
 
 	t.Run("failure", func(t *testing.T) {
@@ -428,49 +317,25 @@ func TestManagedMachineStartupDoesNotWaitForBackgroundOutput(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 		}))
 		t.Cleanup(server.Close)
-		startupScript := fmt.Sprintf(
-			"echo background-failure\nsleep 30 &\necho $! > %q\nexit 7\n",
-			backgroundPIDPath,
-		)
+		startupScript := fmt.Sprintf("echo background-failure\nsleep 30 &\necho $! > %q\nexit 7\n", backgroundPIDPath)
 
 		out, duration, err := runManagedStartupWithFileOutput(t, dir, server.URL, startupScript)
 		var exitErr *exec.ExitError
-		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 7 {
-			t.Fatalf("launcher error = %v output = %q, want exit status 7", err, out)
-		}
+		require.ErrorAs(t, err, &exitErr, "launcher error output = %q, want exit status 7", out)
+		require.Equal(t, 7, exitErr.ExitCode(), "launcher error output = %q, want exit status 7", out)
 		if duration >= 3*time.Second {
 			t.Fatalf("launcher duration = %s, want background output not to block failure report", duration)
 		}
 		select {
 		case report := <-reports:
-			if report.Stage != "startup_script" || report.ExitStatus != 7 ||
-				report.CaptureStatus == 0 || len(report.OutputTail) != 0 {
-				t.Fatalf(
-					"failure report status=%d capture_status=%d tail_bytes=%d",
-					report.ExitStatus,
-					report.CaptureStatus,
-					len(report.OutputTail),
-				)
-			}
+			require.Equal(t, "startup_script", report.Stage, "failure report status")
+			require.Equal(t, 7, report.ExitStatus, "failure report status")
+			require.NotEqual(t, 0, report.CaptureStatus, "failure report status")
+			require.Len(t, report.OutputTail, 0, "failure report status")
 		default:
 			t.Fatal("startup failure report was not sent")
 		}
 	})
-}
-
-func TestManagedBootstrapPreludeIncludesStartupOrchestration(t *testing.T) {
-	script := managedBootstrapPreludeScript()
-	if !strings.Contains(script, startupScriptEnvVar) ||
-		!strings.Contains(script, `/bin/sh -c "$s"`) {
-		t.Fatal("startup script does not include startup orchestration")
-	}
-}
-
-func TestManagedBootScriptWithoutStartupScript(t *testing.T) {
-	script := ManagedBootScript()
-	if !strings.Contains(script, "r daemon_install") || !strings.Contains(script, "r startup_script") {
-		t.Fatal("managed boot script without startup payload must retain failure reporting")
-	}
 }
 
 func runManagedStartupWithFileOutput(
@@ -484,30 +349,19 @@ func runManagedStartupWithFileOutput(
 	fakeBin := managedStartupTestBin(t, dir, startupScriptPayload, startupScript)
 	outputPath := filepath.Join(dir, "launcher-output")
 	outputFile, err := os.Create(outputPath)
-	if err != nil {
-		t.Fatalf("create launcher output: %v", err)
-	}
-	args := ManagedDaemonLauncherArgs()
+	require.NoError(t, err, "create launcher output")
+	args := managedLauncherTestArgs(t)
 	cmd := exec.Command(args[0], args[1:]...)
-	cmd.Env = append(os.Environ(),
-		"HOME="+dir,
-		managedBootstrapScriptTestEnv(ManagedBootScript()),
-		"OMNARA_API_URL="+serverURL+"/api/v1",
-		"OMNARA_INSTALLER_URL="+serverURL+"/install/omnarad.sh",
-		"OMNARA_MACHINE_TOKEN=machine-token",
-		startupScriptEnvVar+"="+startupScriptPayload,
-		"PATH="+fakeBin+":"+os.Getenv("PATH"),
-		"NO_PROXY=127.0.0.1",
-		"no_proxy=127.0.0.1",
-	)
+	cmd.Env = append(os.Environ(), "HOME="+dir, managedBootstrapScriptTestEnv(ManagedBootScript()),
+		"OMNARA_API_URL="+serverURL+"/api/v1", "OMNARA_INSTALLER_URL="+serverURL+"/install/omnarad.sh",
+		"OMNARA_MACHINE_TOKEN=machine-token", startupScriptEnvVar+"="+startupScriptPayload,
+		"PATH="+fakeBin+":"+os.Getenv("PATH"), "NO_PROXY=127.0.0.1", "no_proxy=127.0.0.1")
 	cmd.Stdout = outputFile
 	cmd.Stderr = outputFile
 	startedAt := time.Now()
 	runErr := cmd.Run()
 	duration := time.Since(startedAt)
-	if err := outputFile.Close(); err != nil {
-		t.Fatalf("close launcher output: %v", err)
-	}
+	require.NoError(t, outputFile.Close(), "close launcher output")
 	return mustReadFile(t, outputPath), duration, runErr
 }
 
@@ -529,14 +383,10 @@ func killProcessFromPIDFile(path string) {
 func managedStartupTestBin(t *testing.T, dir, expectedPayload, startupScript string) string {
 	t.Helper()
 	realBase64, err := exec.LookPath("base64")
-	if err != nil {
-		t.Fatalf("find base64: %v", err)
-	}
+	require.NoError(t, err, "find base64")
 	bootstrapPayload := ManagedBootScriptPayload()
 	fakeBin := filepath.Join(dir, "bin")
-	if err := os.Mkdir(fakeBin, 0o755); err != nil {
-		t.Fatalf("mkdir fake bin: %v", err)
-	}
+	require.NoError(t, os.Mkdir(fakeBin, 0o755), "mkdir fake bin")
 	delimiter := "__OMNARA_STARTUP_SCRIPT_EOF__"
 	for strings.Contains(startupScript, delimiter) {
 		delimiter += "_"

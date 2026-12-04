@@ -46,9 +46,10 @@ import {
   isScheduledBacklogInput,
   useAgentInputBacklog,
 } from './agent-input-backlog'
-import { invalidateOpenInteractions, invalidateSubagentList } from './agent-interactions'
+import { invalidateSubagentList, openAgentInteractionsQueryKey } from './agent-interactions'
 import { TraceInvalidationCoalescer } from './agent-traces'
 import { invalidateBudgetQueries } from './budgets'
+import { ToolCallQueryRefresher } from './program-tool-calls'
 import { agentUsageQueryPredicate } from './usage'
 
 export type { OmnaraUIMessage } from './agent-chat-messages'
@@ -76,6 +77,7 @@ export class AgentChatSession {
   private readonly queryClient: QueryClient
   private readonly inputReconciliationDelayMs: number
   private readonly traceInvalidator: TraceInvalidationCoalescer
+  private readonly toolCallQueries: ToolCallQueryRefresher
 
   private listeners: (() => void)[] = []
   readonly toolCallUpdates = new ToolCallUpdates()
@@ -122,6 +124,7 @@ export class AgentChatSession {
       this.scope,
       traceInvalidationDelayMs,
     )
+    this.toolCallQueries = new ToolCallQueryRefresher(queryClient, client, this.scope)
   }
 
   getData = (): AgentChatData => this.data
@@ -334,7 +337,7 @@ export class AgentChatSession {
       void invalidateBudgetQueries(this.queryClient, this.scope.orgID)
     }
     if (hasToolCalls(event) || event.event_kind === 'tool_result' || isControlEvent(event)) {
-      invalidateOpenInteractions(this.queryClient, this.client, this.scope)
+      this.invalidateInteractions()
     }
     if (event.event_kind === 'tool_result') this.toolCallUpdates.completed(event)
     const hasEvent = this.hasLoadedEvent.bind(this)
@@ -342,6 +345,12 @@ export class AgentChatSession {
     void invalidateSubagentList(this.queryClient, this.client, this.scope, event, hasEvent)
     this.traceInvalidator.onEvent(event.turn_id, event.is_opening_event)
     this.notify()
+  }
+
+  private invalidateInteractions(): void {
+    void this.queryClient.invalidateQueries({
+      queryKey: openAgentInteractionsQueryKey(this.client, this.scope),
+    })
   }
 
   private handleDelta(delta: ModelOutputDelta): void {
@@ -372,8 +381,8 @@ export class AgentChatSession {
       return
     }
     if (state.reconnected) {
-      invalidateOpenInteractions(this.queryClient, this.client, this.scope)
       this.traceInvalidator.onReconnect()
+      this.toolCallQueries.refresh()
     }
   }
 
@@ -385,6 +394,7 @@ export class AgentChatSession {
       this.notify()
     }
     this.traceInvalidator.cancel()
+    this.toolCallQueries.cancel()
   }
 
   reconnect = (): void => {
@@ -423,7 +433,7 @@ export class AgentChatSession {
         if (parsed.kind === 'delta') this.handleDelta(parsed.delta)
         else if (parsed.kind === 'event') this.handleEvent(parsed.event)
         else {
-          invalidateOpenInteractions(this.queryClient, this.client, this.scope)
+          this.toolCallQueries.refresh(parsed.update)
           this.toolCallUpdates.emit(parsed.update)
         }
       }

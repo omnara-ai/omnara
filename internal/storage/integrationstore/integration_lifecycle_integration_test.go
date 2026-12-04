@@ -99,14 +99,8 @@ func TestIntegrationSetupLifecycleAndOwnership(t *testing.T) {
 	)
 	other, err = f.store.ConfigureIntegration(f.ctx, foreign)
 	require.NoError(t, err, "another project independently owns the same physical bot")
-	resolved, err := f.store.ListIntegrationsByProviderIdentity(
-		f.ctx,
-		input.Provider,
-		input.ProviderTenantID,
-		input.ProviderAccountRef,
-		uuid.Nil,
-		100,
-	)
+	resolved, err := f.store.ListIntegrationsByProviderIdentity(f.ctx, input.Provider, input.ProviderTenantID,
+		input.ProviderAccountRef, uuid.Nil, 100)
 	require.NoError(t, err)
 	require.Len(t, resolved, 2)
 	require.ElementsMatch(t, []uuid.UUID{created.ID, other.ID}, []uuid.UUID{resolved[0].ID, resolved[1].ID})
@@ -150,11 +144,8 @@ func TestIntegrationKindConstraints(t *testing.T) {
 	metadata.IntegrationKind = integrationdefinition.DiscordThread
 	_, err = f.store.UpdateIntegration(f.ctx, integration.ID, metadata)
 	require.ErrorIs(t, err, storeerr.ErrInvalidRequest)
-	_, err = f.pool.Exec(
-		f.ctx,
-		`UPDATE integrations SET integration_kind='discord_thread' WHERE id=$1`,
-		input.IntegrationID,
-	)
+	_, err = f.pool.Exec(f.ctx, `UPDATE integrations SET integration_kind='discord_thread' WHERE id=$1`,
+		input.IntegrationID)
 	var pgErr *pgconn.PgError
 	require.ErrorAs(t, err, &pgErr)
 	require.Equal(t, "25006", pgErr.Code, "the database also prevents changing the saved integration type")
@@ -236,14 +227,9 @@ func TestIntegrationMetadataPreservesConcurrentProviderObservations(t *testing.T
 	saved, err := f.store.ConfigureIntegration(f.ctx, input)
 	require.NoError(t, err)
 	tx := integrationdb.BeginTx(t, f.ctx, f.pool)
-	require.NoError(
-		t,
-		dbsqlc.New(tx).
-			LockIntegrationLifecycleExclusive(
-				f.ctx,
-				dbsqlc.LockIntegrationLifecycleExclusiveParams{IntegrationID: saved.ID},
-			),
-	)
+	require.NoError(t, dbsqlc.New(tx).
+		LockIntegrationLifecycleExclusive(f.ctx,
+			dbsqlc.LockIntegrationLifecycleExclusiveParams{IntegrationID: saved.ID}))
 	_, err = tx.Exec(f.ctx, `UPDATE integrations SET provider_identity='{"observed":"new"}',
         provider_metadata='{"revision":2}',provider_agent_display_name='New label',
         setup_revision=setup_revision+1 WHERE id=$1`, saved.ID)
@@ -291,20 +277,12 @@ func TestIntegrationCredentialRebindRequiresVerifiedSetup(t *testing.T) {
 	_, err = f.store.ConfigureIntegration(f.ctx, input)
 	require.ErrorIs(t, err, storeerr.ErrConflict, "old setup cannot restore replaced credentials")
 	tx := integrationdb.BeginTx(t, f.ctx, f.pool)
-	require.NoError(
-		t,
-		dbsqlc.New(tx).
-			LockIntegrationLifecycleExclusive(
-				f.ctx,
-				dbsqlc.LockIntegrationLifecycleExclusiveParams{IntegrationID: saved.ID},
-			),
-	)
-	_, err = tx.Exec(
-		f.ctx,
-		`UPDATE integrations SET credential_secret_id=$2,setup_revision=setup_revision+1 WHERE id=$1`,
-		saved.ID,
-		input.CredentialSecretID,
-	)
+	require.NoError(t, dbsqlc.New(tx).
+		LockIntegrationLifecycleExclusive(f.ctx,
+			dbsqlc.LockIntegrationLifecycleExclusiveParams{IntegrationID: saved.ID}))
+	_, err = tx.Exec(f.ctx,
+		`UPDATE integrations SET credential_secret_id=$2,setup_revision=setup_revision+1 WHERE id=$1`, saved.ID,
+		input.CredentialSecretID)
 	require.NoError(t, err)
 	done := integrationdb.RunAsync(func() (integrationstore.IntegrationRecord, error) {
 		return f.store.UpdateIntegration(f.ctx, saved.ID, integrationMetadata(rebound))
@@ -336,12 +314,8 @@ func TestIntegrationOAuthReplayCannotRecreateDeletedIntegration(t *testing.T) {
 	_, err = f.store.ConfigureIntegration(f.ctx, input)
 	require.ErrorIs(t, err, storeerr.ErrNotFound)
 	_, err = f.store.ConfigureIntegration(f.ctx, replay)
-	require.ErrorIs(
-		t,
-		err,
-		storeerr.ErrIntegrationOAuthFlowConsumed,
-		"deleted integrations still prevent cross-integration OAuth replay",
-	)
+	require.ErrorIs(t, err, storeerr.ErrIntegrationOAuthFlowConsumed,
+		"deleted integrations still prevent cross-integration OAuth replay")
 }
 
 func TestIntegrationUpdatesCannotRecreateConcurrentDeletion(t *testing.T) {
@@ -359,13 +333,8 @@ func TestIntegrationUpdatesCannotRecreateConcurrentDeletion(t *testing.T) {
 			input.ExpectedSetupRevision, input.OAuthFlowID = saved.SetupRevision, uuid.Must(uuid.NewV7())
 			tx := integrationdb.BeginTx(t, f.ctx, f.pool)
 			q := dbsqlc.New(tx)
-			require.NoError(
-				t,
-				q.LockIntegrationLifecycleExclusive(
-					f.ctx,
-					dbsqlc.LockIntegrationLifecycleExclusiveParams{IntegrationID: saved.ID},
-				),
-			)
+			require.NoError(t, q.LockIntegrationLifecycleExclusive(f.ctx,
+				dbsqlc.LockIntegrationLifecycleExclusiveParams{IntegrationID: saved.ID}))
 			done := integrationdb.RunAsync(func() (integrationstore.IntegrationRecord, error) {
 				if setup {
 					return f.store.ConfigureIntegration(f.ctx, input)
@@ -377,23 +346,14 @@ func TestIntegrationUpdatesCannotRecreateConcurrentDeletion(t *testing.T) {
 				query = "LockIntegrationLifecycleExclusive"
 			}
 			integrationdb.WaitForNamedLockWaiters(t, f.ctx, f.pool, query, 1)
-			rows, err := q.DeleteIntegration(
-				f.ctx,
-				dbsqlc.DeleteIntegrationParams{ProjectID: f.project, ID: saved.ID},
-			)
+			rows, err := q.DeleteIntegration(f.ctx, dbsqlc.DeleteIntegrationParams{ProjectID: f.project, ID: saved.ID})
 			require.NoError(t, err)
 			require.EqualValues(t, 1, rows)
 			require.NoError(t, tx.Commit(f.ctx))
 			result := integrationdb.Await(t, done, "integration update after deletion")
 			require.ErrorIs(t, result.Err, storeerr.ErrNotFound)
-			found, err := f.store.ListIntegrationsByProviderIdentity(
-				f.ctx,
-				input.Provider,
-				input.ProviderTenantID,
-				input.ProviderAccountRef,
-				uuid.Nil,
-				100,
-			)
+			found, err := f.store.ListIntegrationsByProviderIdentity(f.ctx, input.Provider, input.ProviderTenantID,
+				input.ProviderAccountRef, uuid.Nil, 100)
 			require.NoError(t, err)
 			require.Empty(t, found)
 		})

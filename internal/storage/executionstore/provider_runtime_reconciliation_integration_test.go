@@ -5,7 +5,6 @@ package executionstore_test
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +17,8 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	"github.com/omnara-ai/omnara/internal/storage/secretstore"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationdb"
+	"github.com/omnara-ai/omnara/internal/testutil/storagefixture"
+	"github.com/stretchr/testify/require"
 )
 
 func TestProviderRuntimeCandidateStorageLifecycleAndPagination(t *testing.T) {
@@ -42,97 +43,70 @@ func TestProviderRuntimeCandidateStorageLifecycleAndPagination(t *testing.T) {
 			LeaseTimeout:     time.Minute,
 		},
 	)
-	if err != nil {
-		t.Fatalf("make excluded machine online: %v", err)
-	}
-	if _, err := fixture.pool.Exec(ctx, `
+	require.NoError(t, err, "make excluded machine online")
+	_, err = fixture.pool.Exec(ctx, `
 UPDATE machines
 SET provider_runtime_mismatch_since = statement_timestamp()
 WHERE org_id = $1 AND id = $2
-`, testOrgID, online.machineID); err != nil {
-		t.Fatalf("seed stale provider runtime mismatch before heartbeat: %v", err)
-	}
-	if _, err := fixture.store.Execution().HeartbeatDaemonRuntime(
-		ctx,
-		executionstore.DaemonRuntimeLeaseInput{
-			Authority: executionstore.DaemonRuntimeAuthority{
-				OrgID:           testOrgID,
-				MachineID:       online.machineID,
-				DaemonRuntimeID: onlineRegistration.Runtime.ID,
-				DaemonTokenID:   online.tokenID,
-			},
-			DaemonInstanceID: onlineDaemonInstanceID,
-			LeaseTimeout:     time.Minute,
+`, testOrgID, online.machineID)
+	require.NoError(t, err, "seed stale provider runtime mismatch before heartbeat")
+	_, err = fixture.store.Execution().HeartbeatDaemonRuntime(ctx, executionstore.DaemonRuntimeLeaseInput{
+		Authority: executionstore.DaemonRuntimeAuthority{
+			OrgID:           testOrgID,
+			MachineID:       online.machineID,
+			DaemonRuntimeID: onlineRegistration.Runtime.ID,
+			DaemonTokenID:   online.tokenID,
 		},
-	); err != nil {
-		t.Fatalf("heartbeat online machine with stale provider runtime mismatch: %v", err)
-	}
+		DaemonInstanceID: onlineDaemonInstanceID,
+		LeaseTimeout:     time.Minute,
+	})
+	require.NoError(t, err, "heartbeat online machine with stale provider runtime mismatch")
 	var onlineMismatchSince *time.Time
-	if err := fixture.pool.QueryRow(
-		ctx,
-		`SELECT provider_runtime_mismatch_since FROM machines WHERE org_id = $1 AND id = $2`,
-		testOrgID,
-		online.machineID,
-	).Scan(&onlineMismatchSince); err != nil {
-		t.Fatalf("load provider runtime mismatch after heartbeat: %v", err)
-	}
+	require.NoError(t, fixture.pool.QueryRow(ctx,
+		`SELECT provider_runtime_mismatch_since FROM machines WHERE org_id = $1 AND id = $2`, testOrgID,
+		online.machineID).Scan(&onlineMismatchSince), "load provider runtime mismatch after heartbeat")
 	if onlineMismatchSince != nil {
 		t.Fatalf("heartbeat did not clear provider runtime mismatch: %s", *onlineMismatchSince)
 	}
 	transitional := fixture.insertInactiveMachine(t, ctx, "transitional")
-	if _, err := fixture.pool.Exec(ctx, `
+	_, err = fixture.pool.Exec(ctx, `
 UPDATE machines
 SET lifecycle_state = 'provisioning',
     lifecycle_changed_at = statement_timestamp(),
     next_reconcile_after = statement_timestamp(),
     updated_at = statement_timestamp()
 WHERE org_id = $1 AND id = $2
-`, testOrgID, transitional.machineID); err != nil {
-		t.Fatalf("make excluded machine transitional: %v", err)
-	}
+`, testOrgID, transitional.machineID)
+	require.NoError(t, err, "make excluded machine transitional")
 	unprotected := fixture
-	unprotected.machinePool = createProviderRuntimeMachinePoolForTest(
-		t,
-		ctx,
-		fixture.store,
-		fixture.secretID,
-		"candidate-disabled",
-		false,
-	)
+	unprotected.machinePool = createProviderRuntimeMachinePoolForTest(t, ctx, fixture.store, fixture.secretID,
+		"candidate-disabled", false)
 	unprotected.insertInactiveMachine(t, ctx, "disabled")
 
 	var candidates []executionstore.ProviderRuntimeCandidate
 	cursor := executionstore.ListProviderRuntimeCandidatesInput{Limit: 1}
 	for {
 		page, err := fixture.store.Execution().ListProviderRuntimeDiscoveryCandidates(ctx, cursor)
-		if err != nil {
-			t.Fatalf("list provider runtime candidates: %v", err)
-		}
+		require.NoError(t, err, "list provider runtime candidates")
 		if len(page) == 0 {
 			break
 		}
-		if len(page) != 1 {
-			t.Fatalf("candidate page size = %d, want 1", len(page))
-		}
+		require.Equal(t, 1, len(page), "candidate page size")
 		candidates = append(candidates, page[0])
 		cursor.AfterMachineID = page[0].MachineID
 	}
-	if len(candidates) != 2 {
-		t.Fatalf("discovery candidates = %+v, want two eligible machines", candidates)
-	}
+	require.Len(t, candidates, 2, "discovery candidates")
 	wantMachines := map[uuid.UUID]bool{first.machineID: true, second.machineID: true}
 	for _, candidate := range candidates {
 		if !wantMachines[candidate.MachineID] {
 			t.Fatalf("unexpected discovery candidate: %+v", candidate)
 		}
 		delete(wantMachines, candidate.MachineID)
-		if candidate.ScopeKey == "" || candidate.ProviderAuthVersionID == uuid.Nil ||
-			candidate.ProviderAuthSecretID != fixture.secretID {
-			t.Fatalf("candidate scope identity = %+v", candidate)
-		}
-		if strings.Contains(string(candidate.ScopeKey), fixture.providerToken) {
-			t.Fatal("provider runtime scope key contains credential material")
-		}
+		require.NotEmpty(t, candidate.ScopeKey, "candidate scope identity = %+v", candidate)
+		require.NotEqual(t, uuid.Nil, candidate.ProviderAuthVersionID, "candidate scope identity = %+v", candidate)
+		require.Equal(t, fixture.secretID, candidate.ProviderAuthSecretID, "candidate scope identity = %+v", candidate)
+		require.NotContains(t, string(candidate.ScopeKey), fixture.providerToken,
+			"provider runtime scope key contains credential material")
 	}
 	if len(wantMachines) != 0 || candidates[0].ScopeKey != candidates[1].ScopeKey {
 		t.Fatalf("candidate pagination lost machines or split one scope: %+v", candidates)
@@ -140,28 +114,18 @@ WHERE org_id = $1 AND id = $2
 
 	candidate := candidates[0]
 	marked, err := fixture.store.Execution().MarkProviderRuntimeMismatch(ctx, candidate)
-	if err != nil || !marked {
-		t.Fatalf("mark provider runtime mismatch = (%t, %v)", marked, err)
-	}
+	require.NoError(t, err, "mark provider runtime mismatch")
+	require.True(t, marked, "mark provider runtime mismatch")
 	if marked, err := fixture.store.Execution().MarkProviderRuntimeMismatch(ctx, candidate); err != nil || marked {
 		t.Fatalf("repeat mismatch mark = (%t, %v), want idempotent no-op", marked, err)
 	}
-	if due := listDueProviderRuntimeCandidatesForTest(
-		t,
-		ctx,
-		fixture.store,
-		10*time.Minute,
-	); len(due) != 0 {
-		t.Fatalf("not-yet-due mismatch candidates = %+v", due)
-	}
+	require.Len(t, listDueProviderRuntimeCandidatesForTest(t, ctx, fixture.store, 10*time.Minute), 0,
+		"not-yet-due mismatch candidates")
 	secondCandidate := candidates[1]
-	if secondCandidate.MachineID == candidate.MachineID {
-		t.Fatal("candidate pagination returned the same machine twice")
-	}
-	if marked, err := fixture.store.Execution().MarkProviderRuntimeMismatch(
-		ctx,
-		secondCandidate,
-	); err != nil || !marked {
+	require.NotEqual(t, candidate.MachineID, secondCandidate.MachineID,
+		"candidate pagination returned the same machine twice")
+	if marked, err := fixture.store.Execution().MarkProviderRuntimeMismatch(ctx,
+		secondCandidate); err != nil || !marked {
 		t.Fatalf("mark second provider runtime mismatch = (%t, %v)", marked, err)
 	}
 	fixture.backdateMismatch(t, ctx, candidate.MachineID)
@@ -174,49 +138,36 @@ WHERE org_id = $1 AND id = $2
 	}
 	for {
 		page, err := fixture.store.Execution().ListDueProviderRuntimeMismatches(ctx, dueCursor)
-		if err != nil {
-			t.Fatalf("page due provider runtime mismatches: %v", err)
-		}
+		require.NoError(t, err, "page due provider runtime mismatches")
 		if len(page) == 0 {
 			break
 		}
-		if len(page) != 1 || page[0].ProviderRuntimeMismatchSince == nil {
-			t.Fatalf("due mismatch page = %+v, want one complete candidate", page)
-		}
+		require.Len(t, page, 1, "due mismatch page")
+		require.NotNil(t, page[0].ProviderRuntimeMismatchSince, "due mismatch page")
 		due = append(due, page[0])
 		dueCursor.After = executionstore.ProviderRuntimeMismatchCursor{
 			MismatchSince: *page[0].ProviderRuntimeMismatchSince,
 			MachineID:     page[0].MachineID,
 		}
 	}
-	if len(due) != 2 {
-		t.Fatalf("due mismatch candidates = %+v", due)
-	}
-	result, err := fixture.store.Execution().ApplyProviderRuntimeInactiveObservation(
-		ctx,
-		due[0],
-	)
+	require.Len(t, due, 2, "due mismatch candidates")
+	result, err := fixture.store.Execution().ApplyProviderRuntimeInactiveObservation(ctx, due[0])
 	if err != nil || !result.Applied || result.WakeAttemptCleared {
 		t.Fatalf("clear mismatch = (%+v, %v)", result, err)
 	}
-	if result, err := fixture.store.Execution().ApplyProviderRuntimeInactiveObservation(
-		ctx,
-		due[0],
-	); err != nil || result.Applied {
+	if result, err := fixture.store.Execution().ApplyProviderRuntimeInactiveObservation(ctx,
+		due[0]); err != nil || result.Applied {
 		t.Fatalf("repeat mismatch clear = (%+v, %v), want fenced no-op", result, err)
 	}
-	if _, err := fixture.pool.Exec(ctx, `
+	_, err = fixture.pool.Exec(ctx, `
 UPDATE machines
 SET asleep_since = asleep_since + interval '1 second',
     updated_at = statement_timestamp()
 WHERE org_id = $1 AND id = $2
-`, testOrgID, due[1].MachineID); err != nil {
-		t.Fatalf("advance machine inactivity epoch: %v", err)
-	}
-	if result, err := fixture.store.Execution().ApplyProviderRuntimeInactiveObservation(
-		ctx,
-		due[1],
-	); err != nil || result.Applied {
+`, testOrgID, due[1].MachineID)
+	require.NoError(t, err, "advance machine inactivity epoch")
+	if result, err := fixture.store.Execution().ApplyProviderRuntimeInactiveObservation(ctx,
+		due[1]); err != nil || result.Applied {
 		t.Fatalf("stale inactive observation = (%+v, %v), want fenced no-op", result, err)
 	}
 }
@@ -226,17 +177,14 @@ func TestProviderRuntimeCandidatesDeriveCrashedDaemonInactivity(t *testing.T) {
 	for _, test := range []struct {
 		name          string
 		activateEnded bool
-	}{
-		{name: "expired active runtime", activateEnded: true},
-		{name: "ended runtime"},
-	} {
+	}{{name: "expired active runtime", activateEnded: true}, {name: "ended runtime"}} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
 			fixture := newProviderRuntimeStorageFixture(t, ctx, "crashed-"+test.name, true)
 			machine := fixture.insertInactiveMachine(t, ctx, "crashed-"+test.name)
 			if test.activateEnded {
-				if _, err := fixture.pool.Exec(ctx, `
+				_, err := fixture.pool.Exec(ctx, `
 UPDATE daemon_runtimes
 SET state = 'active',
     state_reason_code = NULL,
@@ -245,49 +193,39 @@ SET state = 'active',
     ended_at = NULL,
     updated_at = statement_timestamp()
 WHERE org_id = $1 AND machine_id = $2 AND id = $3
-`, testOrgID, machine.machineID, machine.runtimeID); err != nil {
-					t.Fatalf("restore expired daemon runtime to active: %v", err)
-				}
+`, testOrgID, machine.machineID, machine.runtimeID)
+				require.NoError(t, err, "restore expired daemon runtime to active")
 			}
-			if _, err := fixture.pool.Exec(ctx, `
+			_, err := fixture.pool.Exec(ctx, `
 UPDATE machines
 SET asleep_since = NULL,
     updated_at = statement_timestamp()
 WHERE org_id = $1 AND id = $2
-`, testOrgID, machine.machineID); err != nil {
-				t.Fatalf("clear daemon-reported sleep state: %v", err)
-			}
+`, testOrgID, machine.machineID)
+			require.NoError(t, err, "clear daemon-reported sleep state")
 			var expectedInactiveSince time.Time
-			if err := fixture.pool.QueryRow(ctx, `
+			require.NoError(t, fixture.pool.QueryRow(ctx, `
 SELECT runtime.effective_end_at
 FROM daemon_runtime_connection_facts runtime
 WHERE runtime.org_id = $1 AND runtime.machine_id = $2 AND runtime.id = $3
-`, testOrgID, machine.machineID, machine.runtimeID).Scan(&expectedInactiveSince); err != nil {
-				t.Fatalf("load expected inactive timestamp: %v", err)
-			}
+`, testOrgID, machine.machineID, machine.runtimeID).Scan(&expectedInactiveSince), "load expected inactive timestamp")
 			candidate := fixture.discoveryCandidate(t, ctx, machine.machineID)
-			if !candidate.InactiveSince.Equal(expectedInactiveSince) {
-				t.Fatalf("candidate inactive_since = %s, want %s", candidate.InactiveSince, expectedInactiveSince)
-			}
+			require.True(t, candidate.InactiveSince.Equal(expectedInactiveSince), "candidate inactive_since = %s, want %s",
+				candidate.InactiveSince, expectedInactiveSince)
 			candidate = fixture.dueCandidate(t, ctx, machine.machineID)
-			if _, claimed, err := fixture.store.Execution().ClaimProviderRuntimeMismatchDeletion(
-				ctx,
-				providerRuntimeClaimInput(candidate),
-			); err != nil || !claimed {
+			if _, claimed, err := fixture.store.Execution().ClaimProviderRuntimeMismatchDeletion(ctx,
+				providerRuntimeClaimInput(candidate)); err != nil || !claimed {
 				t.Fatalf("claim crashed runtime deletion = (%t, %v), want true/nil", claimed, err)
 			}
 			var state string
 			var endedAt *time.Time
-			if err := fixture.pool.QueryRow(ctx, `
+			require.NoError(t, fixture.pool.QueryRow(ctx, `
 SELECT state, ended_at
 FROM daemon_runtimes
 WHERE org_id = $1 AND machine_id = $2 AND id = $3
-`, testOrgID, machine.machineID, machine.runtimeID).Scan(&state, &endedAt); err != nil {
-				t.Fatalf("load claimed daemon runtime: %v", err)
-			}
-			if state != "ended" || endedAt == nil {
-				t.Fatalf("claimed daemon runtime = %s/%v, want ended/non-null", state, endedAt)
-			}
+`, testOrgID, machine.machineID, machine.runtimeID).Scan(&state, &endedAt), "load claimed daemon runtime")
+			require.Equal(t, "ended", state, "claimed daemon runtime")
+			require.NotNil(t, endedAt, "claimed daemon runtime")
 		})
 	}
 }
@@ -300,22 +238,18 @@ func TestProviderRuntimeMismatchGraceStartsAfterLifecycleLock(t *testing.T) {
 	candidate := fixture.discoveryCandidate(t, ctx, machine.machineID)
 
 	blockingTx, err := fixture.pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin provider runtime mismatch blocker: %v", err)
-	}
+	require.NoError(t, err, "begin provider runtime mismatch blocker")
 	defer func() { _ = blockingTx.Rollback(ctx) }()
 	var blockingPID int32
-	if err := blockingTx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&blockingPID); err != nil {
-		t.Fatalf("get provider runtime mismatch blocker backend: %v", err)
-	}
-	if _, err := blockingTx.Exec(ctx, `
+	require.NoError(t, blockingTx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&blockingPID),
+		"get provider runtime mismatch blocker backend")
+	_, err = blockingTx.Exec(ctx, `
 SELECT id
 FROM machines
 WHERE org_id = $1 AND id = $2
 FOR UPDATE
-`, testOrgID, machine.machineID); err != nil {
-		t.Fatalf("lock machine before provider runtime mismatch mark: %v", err)
-	}
+`, testOrgID, machine.machineID)
+	require.NoError(t, err, "lock machine before provider runtime mismatch mark")
 
 	type markResult struct {
 		marked bool
@@ -323,49 +257,28 @@ FOR UPDATE
 	}
 	done := make(chan markResult, 1)
 	go func() {
-		marked, err := fixture.store.Execution().MarkProviderRuntimeMismatch(
-			context.Background(),
-			candidate,
-		)
+		marked, err := fixture.store.Execution().MarkProviderRuntimeMismatch(context.Background(), candidate)
 		done <- markResult{marked: marked, err: err}
 	}()
-	integrationdb.WaitForLockWaitBlockedBy(
-		t,
-		ctx,
-		fixture.pool,
-		"-- name: LockMachineForLifecycle",
-		blockingPID,
-	)
-	if _, err := blockingTx.Exec(ctx, `SELECT pg_sleep(0.2)`); err != nil {
-		t.Fatalf("hold provider runtime mismatch lifecycle lock: %v", err)
-	}
+	integrationdb.WaitForLockWaitBlockedBy(t, ctx, fixture.pool, "-- name: LockMachineForLifecycle", blockingPID)
+	_, err = blockingTx.Exec(ctx, `SELECT pg_sleep(0.2)`)
+	require.NoError(t, err, "hold provider runtime mismatch lifecycle lock")
 	var lockReleasedAfter time.Time
-	if err := fixture.pool.QueryRow(ctx, `SELECT statement_timestamp()`).Scan(&lockReleasedAfter); err != nil {
-		t.Fatalf("capture provider runtime mismatch lock boundary: %v", err)
-	}
-	if err := blockingTx.Commit(ctx); err != nil {
-		t.Fatalf("release provider runtime mismatch lifecycle lock: %v", err)
-	}
+	require.NoError(t, fixture.pool.QueryRow(ctx, `SELECT statement_timestamp()`).Scan(&lockReleasedAfter),
+		"capture provider runtime mismatch lock boundary")
+	require.NoError(t, blockingTx.Commit(ctx), "release provider runtime mismatch lifecycle lock")
 	result := <-done
-	if result.err != nil || !result.marked {
-		t.Fatalf("mark provider runtime mismatch after lock wait = (%t, %v)", result.marked, result.err)
-	}
+	require.NoError(t, result.err, "mark provider runtime mismatch after lock wait")
+	require.True(t, result.marked, "mark provider runtime mismatch after lock wait")
 
 	var mismatchSince time.Time
-	if err := fixture.pool.QueryRow(ctx, `
+	require.NoError(t, fixture.pool.QueryRow(ctx, `
 SELECT provider_runtime_mismatch_since
 FROM machines
 WHERE org_id = $1 AND id = $2
-`, testOrgID, machine.machineID).Scan(&mismatchSince); err != nil {
-		t.Fatalf("load provider runtime mismatch timestamp: %v", err)
-	}
-	if mismatchSince.Before(lockReleasedAfter) {
-		t.Fatalf(
-			"provider runtime mismatch started at %s before lifecycle lock release boundary %s",
-			mismatchSince,
-			lockReleasedAfter,
-		)
-	}
+`, testOrgID, machine.machineID).Scan(&mismatchSince), "load provider runtime mismatch timestamp")
+	require.False(t, mismatchSince.Before(lockReleasedAfter),
+		"provider runtime mismatch started at %s before lifecycle lock release boundary %s", mismatchSince, lockReleasedAfter)
 }
 
 func TestMachineWakeWaitingBehindOrganizationDeletionRejectsDeletedScope(t *testing.T) {
@@ -378,52 +291,32 @@ func TestMachineWakeWaitingBehindOrganizationDeletionRejectsDeletedScope(t *test
 
 	// Hold deletion after its resource locks, before it archives the attached agent.
 	controlTx := integrationdb.BeginTx(t, ctx, fixture.pool)
-	if _, err := dbsqlc.New(controlTx).LockAgentInProject(
-		ctx,
-		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: attached.AgentID},
-	); err != nil {
-		t.Fatalf("lock attached agent before organization deletion: %v", err)
-	}
+	_, err := dbsqlc.New(controlTx).LockAgentInProject(ctx,
+		dbsqlc.LockAgentInProjectParams{ProjectID: testProjectID, ID: attached.AgentID})
+	require.NoError(t, err, "lock attached agent before organization deletion")
 
 	deleteDone := integrationdb.RunAsyncError(func() error {
-		_, deleteErr := fixture.store.Organizations().DeleteOrganizationOnceForIntegration(
-			ctx,
-			testOrgID,
-			userPrincipal(owner.ID),
-		)
+		_, deleteErr := fixture.store.Organizations().DeleteOrganizationOnceForIntegration(ctx, testOrgID,
+			userPrincipal(owner.ID))
 		return deleteErr
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockAgentInProject", 1)
 
 	wakeDone := integrationdb.RunAsync(func() (executionstore.MachineWakeDisposition, error) {
-		return fixture.store.Execution().IntegrationBeginMachineWakeOnce(
-			ctx,
-			testOrgID,
-			machine.machineID,
-			fixture.machinePool.ID,
-			time.Minute,
-		)
+		return fixture.store.Execution().IntegrationBeginMachineWakeOnce(ctx, testOrgID, machine.machineID,
+			fixture.machinePool.ID, time.Minute)
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockOrganizationLifecycleShared", 1)
 
-	if err := controlTx.Commit(ctx); err != nil {
-		t.Fatalf("release machine wake control transaction: %v", err)
-	}
-	if err := integrationdb.Await(t, deleteDone, "organization deletion"); err != nil {
-		t.Fatalf("delete organization: %v", err)
-	}
+	require.NoError(t, controlTx.Commit(ctx), "release machine wake control transaction")
+	require.NoError(t, integrationdb.Await(t, deleteDone, "organization deletion"), "delete organization")
 	wakeResult := integrationdb.Await(t, wakeDone, "machine wake")
-	if wakeResult.Err != nil || wakeResult.Value != executionstore.MachineWakeUnavailable {
-		t.Fatalf(
-			"machine wake after organization deletion = (%v, %v), want unavailable/nil",
-			wakeResult.Value,
-			wakeResult.Err,
-		)
-	}
+	require.NoError(t, wakeResult.Err, "machine wake after organization deletion")
+	require.Equal(t, executionstore.MachineWakeUnavailable, wakeResult.Value, "machine wake after organization deletion")
 
 	var wakeAttemptCount int
 	var agentState, machineState string
-	if err := fixture.pool.QueryRow(
+	require.NoError(t, fixture.pool.QueryRow(
 		ctx,
 		`SELECT
 		   (SELECT count(*)::int FROM machines
@@ -433,13 +326,10 @@ func TestMachineWakeWaitingBehindOrganizationDeletionRejectsDeletedScope(t *test
 		testOrgID,
 		machine.machineID,
 		attached.AgentID,
-	).Scan(&wakeAttemptCount, &agentState, &machineState); err != nil {
-		t.Fatalf("count wake attempts after organization deletion: %v", err)
-	}
-	if wakeAttemptCount != 0 || agentState != "archived" || machineState != "deleting" {
-		t.Fatalf("deleted scope: wake attempts=%d agent=%s machine=%s; want zero, archived, deleting",
-			wakeAttemptCount, agentState, machineState)
-	}
+	).Scan(&wakeAttemptCount, &agentState, &machineState), "count wake attempts after organization deletion")
+	require.Equal(t, 0, wakeAttemptCount, "deleted scope: wake attempts")
+	require.Equal(t, "archived", agentState, "deleted scope: wake attempts")
+	require.Equal(t, "deleting", machineState, "deleted scope: wake attempts")
 }
 
 func TestMachineWakeIntentFencesRuntimeProtectionDeletion(t *testing.T) {
@@ -448,48 +338,24 @@ func TestMachineWakeIntentFencesRuntimeProtectionDeletion(t *testing.T) {
 	fixture := newProviderRuntimeStorageFixture(t, ctx, "wake-intent", true)
 	machine := fixture.insertInactiveMachine(t, ctx, "wake-intent")
 
-	disposition, err := fixture.store.Execution().BeginMachineWake(
-		ctx,
-		testOrgID,
-		machine.machineID,
-		fixture.machinePool.ID,
-		time.Minute,
-	)
-	if err != nil || disposition != executionstore.MachineWakeReady {
-		t.Fatalf("begin protected machine wake = (%v, %v), want ready", disposition, err)
-	}
+	disposition, err := fixture.store.Execution().BeginMachineWake(ctx, testOrgID, machine.machineID,
+		fixture.machinePool.ID, time.Minute)
+	require.NoError(t, err, "begin protected machine wake")
+	require.Equal(t, executionstore.MachineWakeReady, disposition, "begin protected machine wake")
 	var firstWakeExpiresAt *time.Time
-	if err := fixture.pool.QueryRow(
-		ctx,
-		`SELECT wake_attempt_expires_at FROM machines WHERE org_id = $1 AND id = $2`,
-		testOrgID,
-		machine.machineID,
-	).Scan(&firstWakeExpiresAt); err != nil {
-		t.Fatalf("load machine wake intent: %v", err)
-	}
-	if firstWakeExpiresAt == nil {
-		t.Fatal("protected machine wake did not persist intent")
-	}
+	require.NoError(t, fixture.pool.QueryRow(ctx,
+		`SELECT wake_attempt_expires_at FROM machines WHERE org_id = $1 AND id = $2`, testOrgID,
+		machine.machineID).Scan(&firstWakeExpiresAt), "load machine wake intent")
+	require.NotNil(t, firstWakeExpiresAt, "protected machine wake did not persist intent")
 
-	disposition, err = fixture.store.Execution().BeginMachineWake(
-		ctx,
-		testOrgID,
-		machine.machineID,
-		fixture.machinePool.ID,
-		time.Minute,
-	)
-	if err != nil || disposition != executionstore.MachineWakePending {
-		t.Fatalf("repeat protected machine wake = (%v, %v), want pending", disposition, err)
-	}
+	disposition, err = fixture.store.Execution().BeginMachineWake(ctx, testOrgID, machine.machineID,
+		fixture.machinePool.ID, time.Minute)
+	require.NoError(t, err, "repeat protected machine wake")
+	require.Equal(t, executionstore.MachineWakePending, disposition, "repeat protected machine wake")
 	var repeatedWakeExpiresAt *time.Time
-	if err := fixture.pool.QueryRow(
-		ctx,
-		`SELECT wake_attempt_expires_at FROM machines WHERE org_id = $1 AND id = $2`,
-		testOrgID,
-		machine.machineID,
-	).Scan(&repeatedWakeExpiresAt); err != nil {
-		t.Fatalf("reload machine wake intent: %v", err)
-	}
+	require.NoError(t, fixture.pool.QueryRow(ctx,
+		`SELECT wake_attempt_expires_at FROM machines WHERE org_id = $1 AND id = $2`, testOrgID,
+		machine.machineID).Scan(&repeatedWakeExpiresAt), "reload machine wake intent")
 	if repeatedWakeExpiresAt == nil || !repeatedWakeExpiresAt.Equal(*firstWakeExpiresAt) {
 		t.Fatalf("repeat wake changed deadline from %v to %v", firstWakeExpiresAt, repeatedWakeExpiresAt)
 	}
@@ -501,9 +367,7 @@ func TestMachineWakeIntentFencesRuntimeProtectionDeletion(t *testing.T) {
 	fixture.backdateMismatch(t, ctx, machine.machineID)
 	candidate = fixture.discoveryCandidate(t, ctx, machine.machineID)
 	for _, due := range listDueProviderRuntimeCandidatesForTest(t, ctx, fixture.store, time.Millisecond) {
-		if due.MachineID == machine.machineID {
-			t.Fatal("fresh wake appeared in due provider runtime mismatches")
-		}
+		require.NotEqual(t, machine.machineID, due.MachineID, "fresh wake appeared in due provider runtime mismatches")
 	}
 	if _, claimed, err := fixture.store.Execution().ClaimProviderRuntimeMismatchDeletion(
 		ctx,
@@ -517,32 +381,19 @@ func TestMachineWakeIntentFencesRuntimeProtectionDeletion(t *testing.T) {
 	}
 
 	candidate = fixture.discoveryCandidate(t, ctx, machine.machineID)
-	result, err := fixture.store.Execution().ApplyProviderRuntimeInactiveObservation(
-		ctx,
-		candidate,
-	)
+	result, err := fixture.store.Execution().ApplyProviderRuntimeInactiveObservation(ctx, candidate)
 	if err != nil || !result.Applied || result.WakeAttemptCleared {
 		t.Fatalf("apply inactive observation during wake = (%+v, %v)", result, err)
 	}
 	var wakeExpiresAt *time.Time
-	if err := fixture.pool.QueryRow(
-		ctx,
-		`SELECT wake_attempt_expires_at FROM machines WHERE org_id = $1 AND id = $2`,
-		testOrgID,
-		machine.machineID,
-	).Scan(&wakeExpiresAt); err != nil {
-		t.Fatalf("load wake deadline after fresh inactive observation: %v", err)
-	}
+	require.NoError(t, fixture.pool.QueryRow(ctx,
+		`SELECT wake_attempt_expires_at FROM machines WHERE org_id = $1 AND id = $2`, testOrgID,
+		machine.machineID).Scan(&wakeExpiresAt), "load wake deadline after fresh inactive observation")
 	if wakeExpiresAt == nil || !wakeExpiresAt.Equal(*firstWakeExpiresAt) {
 		t.Fatalf("fresh inactive observation changed wake deadline from %v to %v", firstWakeExpiresAt, wakeExpiresAt)
 	}
-	if disposition, err = fixture.store.Execution().BeginMachineWake(
-		ctx,
-		testOrgID,
-		machine.machineID,
-		fixture.machinePool.ID,
-		time.Minute,
-	); err != nil || disposition != executionstore.MachineWakePending {
+	if disposition, err = fixture.store.Execution().BeginMachineWake(ctx, testOrgID, machine.machineID,
+		fixture.machinePool.ID, time.Minute); err != nil || disposition != executionstore.MachineWakePending {
 		t.Fatalf("wake after fresh inactive observation = (%v, %v), want pending", disposition, err)
 	}
 	if _, err := fixture.pool.Exec(ctx, `
@@ -552,56 +403,30 @@ WHERE org_id = $1 AND id = $2
 `, testOrgID, machine.machineID); err != nil {
 		t.Fatalf("expire machine wake deadline: %v", err)
 	}
-	if disposition, err = fixture.store.Execution().BeginMachineWake(
-		ctx,
-		testOrgID,
-		machine.machineID,
-		fixture.machinePool.ID,
-		time.Minute,
-	); err != nil || disposition != executionstore.MachineWakeUnresolved {
+	if disposition, err = fixture.store.Execution().BeginMachineWake(ctx, testOrgID, machine.machineID,
+		fixture.machinePool.ID, time.Minute); err != nil || disposition != executionstore.MachineWakeUnresolved {
 		t.Fatalf("wake with unresolved expired attempt = (%v, %v), want unresolved", disposition, err)
 	}
 	candidate = fixture.discoveryCandidate(t, ctx, machine.machineID)
-	if !candidate.WakeAttemptExpired {
-		t.Fatalf("expired wake candidate = %+v, want PostgreSQL-owned expiry", candidate)
-	}
+	require.True(t, candidate.WakeAttemptExpired, "expired wake candidate = %+v, want PostgreSQL-owned expiry", candidate)
 	straddled := candidate
 	straddled.WakeAttemptExpired = false
-	result, err = fixture.store.Execution().ApplyProviderRuntimeInactiveObservation(
-		ctx,
-		straddled,
-	)
+	result, err = fixture.store.Execution().ApplyProviderRuntimeInactiveObservation(ctx, straddled)
 	if err != nil || result.Applied || result.WakeAttemptCleared {
 		t.Fatalf("pre-expiry inactive observation after wake expiry = (%+v, %v)", result, err)
 	}
-	if err := fixture.pool.QueryRow(
-		ctx,
-		`SELECT wake_attempt_expires_at FROM machines WHERE org_id = $1 AND id = $2`,
-		testOrgID,
-		machine.machineID,
-	).Scan(&wakeExpiresAt); err != nil {
-		t.Fatalf("load wake deadline after straddled inactive observation: %v", err)
-	}
-	if wakeExpiresAt == nil {
-		t.Fatal("pre-expiry inactive observation cleared wake after its deadline")
-	}
-	result, err = fixture.store.Execution().ApplyProviderRuntimeInactiveObservation(
-		ctx,
-		candidate,
-	)
+	require.NoError(t, fixture.pool.QueryRow(ctx,
+		`SELECT wake_attempt_expires_at FROM machines WHERE org_id = $1 AND id = $2`, testOrgID,
+		machine.machineID).Scan(&wakeExpiresAt), "load wake deadline after straddled inactive observation")
+	require.NotNil(t, wakeExpiresAt, "pre-expiry inactive observation cleared wake after its deadline")
+	result, err = fixture.store.Execution().ApplyProviderRuntimeInactiveObservation(ctx, candidate)
 	if err != nil || !result.Applied || !result.WakeAttemptCleared {
 		t.Fatalf("apply inactive observation after wake expiry = (%+v, %v)", result, err)
 	}
-	disposition, err = fixture.store.Execution().BeginMachineWake(
-		ctx,
-		testOrgID,
-		machine.machineID,
-		fixture.machinePool.ID,
-		time.Minute,
-	)
-	if err != nil || disposition != executionstore.MachineWakeReady {
-		t.Fatalf("wake after authoritative inactive observation = (%v, %v), want ready", disposition, err)
-	}
+	disposition, err = fixture.store.Execution().BeginMachineWake(ctx, testOrgID, machine.machineID,
+		fixture.machinePool.ID, time.Minute)
+	require.NoError(t, err, "wake after authoritative inactive observation")
+	require.Equal(t, executionstore.MachineWakeReady, disposition, "wake after authoritative inactive observation")
 }
 
 func TestExpiredMachineWakeDoesNotFenceRuntimeProtectionDeletion(t *testing.T) {
@@ -609,13 +434,8 @@ func TestExpiredMachineWakeDoesNotFenceRuntimeProtectionDeletion(t *testing.T) {
 	ctx := context.Background()
 	fixture := newProviderRuntimeStorageFixture(t, ctx, "expired-wake-deletion", true)
 	machine := fixture.insertInactiveMachine(t, ctx, "expired-wake-deletion")
-	if disposition, err := fixture.store.Execution().BeginMachineWake(
-		ctx,
-		testOrgID,
-		machine.machineID,
-		fixture.machinePool.ID,
-		time.Minute,
-	); err != nil || disposition != executionstore.MachineWakeReady {
+	if disposition, err := fixture.store.Execution().BeginMachineWake(ctx, testOrgID, machine.machineID,
+		fixture.machinePool.ID, time.Minute); err != nil || disposition != executionstore.MachineWakeReady {
 		t.Fatalf("begin machine wake = (%v, %v), want ready", disposition, err)
 	}
 	candidate := fixture.discoveryCandidate(t, ctx, machine.machineID)
@@ -624,42 +444,29 @@ func TestExpiredMachineWakeDoesNotFenceRuntimeProtectionDeletion(t *testing.T) {
 	}
 	fixture.backdateMismatch(t, ctx, machine.machineID)
 	for _, due := range listDueProviderRuntimeCandidatesForTest(t, ctx, fixture.store, time.Millisecond) {
-		if due.MachineID == machine.machineID {
-			t.Fatal("fresh wake appeared in due provider runtime mismatches")
-		}
+		require.NotEqual(t, machine.machineID, due.MachineID, "fresh wake appeared in due provider runtime mismatches")
 	}
-	if _, err := fixture.pool.Exec(ctx, `
+	_, err := fixture.pool.Exec(ctx, `
 UPDATE machines
 SET wake_attempt_expires_at = statement_timestamp() - interval '1 millisecond'
 WHERE org_id = $1 AND id = $2
-`, testOrgID, machine.machineID); err != nil {
-		t.Fatalf("expire machine wake deadline: %v", err)
-	}
-	if disposition, err := fixture.store.Execution().BeginMachineWake(
-		ctx,
-		testOrgID,
-		machine.machineID,
-		fixture.machinePool.ID,
-		time.Minute,
-	); err != nil || disposition != executionstore.MachineWakeUnresolved {
+`, testOrgID, machine.machineID)
+	require.NoError(t, err, "expire machine wake deadline")
+	if disposition, err := fixture.store.Execution().BeginMachineWake(ctx, testOrgID, machine.machineID,
+		fixture.machinePool.ID, time.Minute); err != nil || disposition != executionstore.MachineWakeUnresolved {
 		t.Fatalf("repeat expired protected wake = (%v, %v), want unresolved", disposition, err)
 	}
 	candidate = fixture.dueCandidate(t, ctx, machine.machineID)
 	straddled := candidate
 	straddled.WakeAttemptExpired = false
-	if _, claimed, err := fixture.store.Execution().ClaimProviderRuntimeMismatchDeletion(
-		ctx,
-		providerRuntimeClaimInput(straddled),
-	); err != nil || claimed {
+	if _, claimed, err := fixture.store.Execution().ClaimProviderRuntimeMismatchDeletion(ctx,
+		providerRuntimeClaimInput(straddled)); err != nil || claimed {
 		t.Fatalf("pre-expiry observation claimed after wake expiry = (%t, %v), want false/nil", claimed, err)
 	}
-	claim, claimed, err := fixture.store.Execution().ClaimProviderRuntimeMismatchDeletion(
-		ctx,
-		providerRuntimeClaimInput(candidate),
-	)
-	if err != nil || !claimed {
-		t.Fatalf("claim deletion after wake expiry = (%t, %v), want true/nil", claimed, err)
-	}
+	claim, claimed, err := fixture.store.Execution().ClaimProviderRuntimeMismatchDeletion(ctx,
+		providerRuntimeClaimInput(candidate))
+	require.NoError(t, err, "claim deletion after wake expiry")
+	require.True(t, claimed, "claim deletion after wake expiry")
 	if claim.Machine.LifecycleState != executionstore.MachineLifecycleStateDeleting ||
 		claim.Machine.LifecycleReasonCode != "provider_runtime_mismatch" {
 		t.Fatalf("claimed machine = %+v, want deleting/provider_runtime_mismatch", claim.Machine)
@@ -672,57 +479,38 @@ func TestProviderRuntimeTerminatedDeletionRespectsWakeEpoch(t *testing.T) {
 	fixture := newProviderRuntimeStorageFixture(t, ctx, "terminated-wake", true)
 	machine := fixture.insertInactiveMachine(t, ctx, "terminated-wake")
 	stale := fixture.discoveryCandidate(t, ctx, machine.machineID)
-	if disposition, err := fixture.store.Execution().BeginMachineWake(
-		ctx,
-		testOrgID,
-		machine.machineID,
-		fixture.machinePool.ID,
-		time.Minute,
-	); err != nil || disposition != executionstore.MachineWakeReady {
+	if disposition, err := fixture.store.Execution().BeginMachineWake(ctx, testOrgID, machine.machineID,
+		fixture.machinePool.ID, time.Minute); err != nil || disposition != executionstore.MachineWakeReady {
 		t.Fatalf("begin machine wake = (%v, %v), want ready", disposition, err)
 	}
-	if _, claimed, err := fixture.store.Execution().ClaimProviderRuntimeTerminatedDeletion(
-		ctx,
-		stale,
-	); err != nil || claimed {
+	if _, claimed, err := fixture.store.Execution().ClaimProviderRuntimeTerminatedDeletion(ctx,
+		stale); err != nil || claimed {
 		t.Fatalf("stale terminated claim = (%t, %v), want false/nil", claimed, err)
 	}
 	current := fixture.discoveryCandidate(t, ctx, machine.machineID)
-	if current.WakeAttemptExpiresAt == nil || current.WakeAttemptExpired {
-		t.Fatalf("fresh wake candidate = %+v, want a future wake deadline", current)
-	}
-	if _, claimed, err := fixture.store.Execution().ClaimProviderRuntimeTerminatedDeletion(
-		ctx,
-		current,
-	); err != nil || claimed {
+	require.NotNil(t, current.WakeAttemptExpiresAt, "fresh wake candidate = %+v, want a future wake deadline", current)
+	require.False(t, current.WakeAttemptExpired, "fresh wake candidate = %+v, want a future wake deadline", current)
+	if _, claimed, err := fixture.store.Execution().ClaimProviderRuntimeTerminatedDeletion(ctx,
+		current); err != nil || claimed {
 		t.Fatalf("fresh-wake terminated claim = (%t, %v), want false/nil", claimed, err)
 	}
-	if _, err := fixture.pool.Exec(ctx, `
+	_, err := fixture.pool.Exec(ctx, `
 UPDATE machines
 SET wake_attempt_expires_at = statement_timestamp() - interval '1 millisecond'
 WHERE org_id = $1 AND id = $2
-`, testOrgID, machine.machineID); err != nil {
-		t.Fatalf("expire wake attempt: %v", err)
-	}
+`, testOrgID, machine.machineID)
+	require.NoError(t, err, "expire wake attempt")
 	current = fixture.discoveryCandidate(t, ctx, machine.machineID)
-	if !current.WakeAttemptExpired {
-		t.Fatalf("expired wake candidate = %+v, want PostgreSQL-owned expiry", current)
-	}
+	require.True(t, current.WakeAttemptExpired, "expired wake candidate = %+v, want PostgreSQL-owned expiry", current)
 	straddled := current
 	straddled.WakeAttemptExpired = false
-	if _, claimed, err := fixture.store.Execution().ClaimProviderRuntimeTerminatedDeletion(
-		ctx,
-		straddled,
-	); err != nil || claimed {
+	if _, claimed, err := fixture.store.Execution().ClaimProviderRuntimeTerminatedDeletion(ctx,
+		straddled); err != nil || claimed {
 		t.Fatalf("pre-expiry observation claimed after wake expiry = (%t, %v), want false/nil", claimed, err)
 	}
-	claim, claimed, err := fixture.store.Execution().ClaimProviderRuntimeTerminatedDeletion(
-		ctx,
-		current,
-	)
-	if err != nil || !claimed {
-		t.Fatalf("expired-wake terminated claim = (%t, %v), want true/nil", claimed, err)
-	}
+	claim, claimed, err := fixture.store.Execution().ClaimProviderRuntimeTerminatedDeletion(ctx, current)
+	require.NoError(t, err, "expired-wake terminated claim")
+	require.True(t, claimed, "expired-wake terminated claim")
 	if claim.Machine.LifecycleState != executionstore.MachineLifecycleStateDeleting ||
 		claim.Machine.LifecycleReasonCode != "provider_runtime_terminated" {
 		t.Fatalf("terminated claim machine = %+v, want deleting/provider_runtime_terminated", claim.Machine)
@@ -741,10 +529,8 @@ func TestProviderRuntimeTerminatedDeletionRespectsMismatchEpoch(t *testing.T) {
 		if marked, err := fixture.store.Execution().MarkProviderRuntimeMismatch(ctx, stale); err != nil || !marked {
 			t.Fatalf("mark provider runtime mismatch = (%t, %v), want true/nil", marked, err)
 		}
-		if _, claimed, err := fixture.store.Execution().ClaimProviderRuntimeTerminatedDeletion(
-			ctx,
-			stale,
-		); err != nil || claimed {
+		if _, claimed, err := fixture.store.Execution().ClaimProviderRuntimeTerminatedDeletion(ctx,
+			stale); err != nil || claimed {
 			t.Fatalf("pre-marker terminated claim = (%t, %v), want false/nil", claimed, err)
 		}
 	})
@@ -758,13 +544,10 @@ func TestProviderRuntimeTerminatedDeletionRespectsMismatchEpoch(t *testing.T) {
 		}
 		marked := fixture.discoveryCandidate(t, ctx, machine.machineID)
 		result, err := fixture.store.Execution().ApplyProviderRuntimeInactiveObservation(ctx, marked)
-		if err != nil || !result.Applied {
-			t.Fatalf("clear provider runtime mismatch = (%+v, %v), want applied/nil", result, err)
-		}
-		if _, claimed, err := fixture.store.Execution().ClaimProviderRuntimeTerminatedDeletion(
-			ctx,
-			marked,
-		); err != nil || claimed {
+		require.NoError(t, err, "clear provider runtime mismatch = (%+v", result)
+		require.True(t, result.Applied, "clear provider runtime mismatch = (%+v", result)
+		if _, claimed, err := fixture.store.Execution().ClaimProviderRuntimeTerminatedDeletion(ctx,
+			marked); err != nil || claimed {
 			t.Fatalf("pre-clear terminated claim = (%t, %v), want false/nil", claimed, err)
 		}
 	})
@@ -777,20 +560,15 @@ func TestProviderRuntimeTerminatedDeletionRespectsMismatchEpoch(t *testing.T) {
 			t.Fatalf("mark provider runtime mismatch = (%t, %v), want true/nil", marked, err)
 		}
 		stale := fixture.discoveryCandidate(t, ctx, machine.machineID)
-		if stale.ProviderRuntimeMismatchSince == nil {
-			t.Fatal("marked candidate has no mismatch epoch")
-		}
-		if _, err := fixture.pool.Exec(ctx, `
+		require.NotNil(t, stale.ProviderRuntimeMismatchSince, "marked candidate has no mismatch epoch")
+		_, err := fixture.pool.Exec(ctx, `
 UPDATE machines
 SET provider_runtime_mismatch_since = $3
 WHERE org_id = $1 AND id = $2
-`, testOrgID, machine.machineID, stale.ProviderRuntimeMismatchSince.Add(time.Second)); err != nil {
-			t.Fatalf("replace provider runtime mismatch epoch: %v", err)
-		}
-		if _, claimed, err := fixture.store.Execution().ClaimProviderRuntimeTerminatedDeletion(
-			ctx,
-			stale,
-		); err != nil || claimed {
+`, testOrgID, machine.machineID, stale.ProviderRuntimeMismatchSince.Add(time.Second))
+		require.NoError(t, err, "replace provider runtime mismatch epoch")
+		if _, claimed, err := fixture.store.Execution().ClaimProviderRuntimeTerminatedDeletion(ctx,
+			stale); err != nil || claimed {
 			t.Fatalf("replaced-marker terminated claim = (%t, %v), want false/nil", claimed, err)
 		}
 	})
@@ -801,36 +579,20 @@ func TestEnablingRuntimeProtectionPreservesInflightWake(t *testing.T) {
 	ctx := context.Background()
 	fixture := newProviderRuntimeStorageFixture(t, ctx, "enable-during-wake", false)
 	machine := fixture.insertInactiveMachine(t, ctx, "enable-during-wake")
-	disposition, err := fixture.store.Execution().BeginMachineWake(
-		ctx,
-		testOrgID,
-		machine.machineID,
-		fixture.machinePool.ID,
-		time.Minute,
-	)
-	if err != nil || disposition != executionstore.MachineWakeReady {
-		t.Fatalf("begin unprotected machine wake = (%v, %v), want ready", disposition, err)
-	}
-	if _, err := fixture.store.Execution().UpdateMachinePool(
-		ctx,
-		executionstore.UpdateMachinePoolInput{
-			OrgID:                    testOrgID,
-			ID:                       fixture.machinePool.ID,
-			RuntimeProtectionEnabled: new(true),
-		},
-	); err != nil {
-		t.Fatalf("enable runtime protection during wake: %v", err)
-	}
-	disposition, err = fixture.store.Execution().BeginMachineWake(
-		ctx,
-		testOrgID,
-		machine.machineID,
-		fixture.machinePool.ID,
-		time.Minute,
-	)
-	if err != nil || disposition != executionstore.MachineWakePending {
-		t.Fatalf("wake after enabling protection = (%v, %v), want pending", disposition, err)
-	}
+	disposition, err := fixture.store.Execution().BeginMachineWake(ctx, testOrgID, machine.machineID,
+		fixture.machinePool.ID, time.Minute)
+	require.NoError(t, err, "begin unprotected machine wake")
+	require.Equal(t, executionstore.MachineWakeReady, disposition, "begin unprotected machine wake")
+	_, err = fixture.store.Execution().UpdateMachinePool(ctx, executionstore.UpdateMachinePoolInput{
+		OrgID:                    testOrgID,
+		ID:                       fixture.machinePool.ID,
+		RuntimeProtectionEnabled: new(true),
+	})
+	require.NoError(t, err, "enable runtime protection during wake")
+	disposition, err = fixture.store.Execution().BeginMachineWake(ctx, testOrgID, machine.machineID,
+		fixture.machinePool.ID, time.Minute)
+	require.NoError(t, err, "wake after enabling protection")
+	require.Equal(t, executionstore.MachineWakePending, disposition, "wake after enabling protection")
 }
 
 func TestRuntimeProtectionUpdateAndPoolDeletionSerializePoolBeforeMachine(t *testing.T) {
@@ -840,56 +602,36 @@ func TestRuntimeProtectionUpdateAndPoolDeletionSerializePoolBeforeMachine(t *tes
 	machine := fixture.insertInactiveMachine(t, ctx, "update-delete-order")
 
 	controlTx := integrationdb.BeginTx(t, ctx, fixture.pool)
-	if _, err := dbsqlc.New(controlTx).LockMachineForLifecycle(
-		ctx,
-		dbsqlc.LockMachineForLifecycleParams{OrgID: testOrgID, ID: machine.machineID},
-	); err != nil {
-		t.Fatalf("lock machine before runtime protection update: %v", err)
-	}
+	_, err := dbsqlc.New(controlTx).LockMachineForLifecycle(ctx,
+		dbsqlc.LockMachineForLifecycleParams{OrgID: testOrgID, ID: machine.machineID})
+	require.NoError(t, err, "lock machine before runtime protection update")
 
 	updateDone := integrationdb.RunAsyncError(func() error {
-		_, updateErr := fixture.store.Execution().UpdateMachinePool(
-			ctx,
-			executionstore.UpdateMachinePoolInput{
-				OrgID:                    testOrgID,
-				ID:                       fixture.machinePool.ID,
-				RuntimeProtectionEnabled: new(false),
-			},
-		)
+		_, updateErr := fixture.store.Execution().UpdateMachinePool(ctx, executionstore.UpdateMachinePoolInput{
+			OrgID:                    testOrgID,
+			ID:                       fixture.machinePool.ID,
+			RuntimeProtectionEnabled: new(false),
+		})
 		return updateErr
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockMachineForLifecycle", 1)
 
 	deleteDone := integrationdb.RunAsyncError(func() error {
-		_, deleteErr := fixture.store.Execution().IntegrationDeleteMachinePoolOnce(
-			ctx,
-			testOrgID,
-			fixture.machinePool.ID,
-		)
+		_, deleteErr := fixture.store.Execution().IntegrationDeleteMachinePoolOnce(ctx, testOrgID,
+			fixture.machinePool.ID)
 		return deleteErr
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockMachinePoolForUpdate", 1)
 
-	if err := controlTx.Commit(ctx); err != nil {
-		t.Fatalf("release runtime protection update control transaction: %v", err)
-	}
-	if err := integrationdb.Await(t, updateDone, "runtime protection update"); err != nil {
-		t.Fatalf("update runtime protection: %v", err)
-	}
-	if err := integrationdb.Await(t, deleteDone, "machine pool deletion"); err != nil {
-		t.Fatalf("delete machine pool after runtime protection update: %v", err)
-	}
+	require.NoError(t, controlTx.Commit(ctx), "release runtime protection update control transaction")
+	require.NoError(t, integrationdb.Await(t, updateDone, "runtime protection update"), "update runtime protection")
+	require.NoError(t, integrationdb.Await(t, deleteDone, "machine pool deletion"),
+		"delete machine pool after runtime protection update")
 
 	machineRecord, err := fixture.store.Execution().GetMachine(ctx, testOrgID, machine.machineID)
-	if err != nil {
-		t.Fatalf("load machine after pool deletion: %v", err)
-	}
-	if machineRecord.LifecycleState != executionstore.MachineLifecycleStateDeleting {
-		t.Fatalf(
-			"machine lifecycle after serialized pool deletion = %s, want deleting",
-			machineRecord.LifecycleState,
-		)
-	}
+	require.NoError(t, err, "load machine after pool deletion")
+	require.Equal(t, executionstore.MachineLifecycleStateDeleting, machineRecord.LifecycleState,
+		"machine lifecycle after serialized pool deletion")
 }
 
 func TestOrdinaryStaleBootstrapDeletionClearsProviderRuntimeMismatch(t *testing.T) {
@@ -898,35 +640,27 @@ func TestOrdinaryStaleBootstrapDeletionClearsProviderRuntimeMismatch(t *testing.
 	fixture := newProviderRuntimeStorageFixture(t, ctx, "stale-bootstrap-marker", true)
 	machineID := fixture.insertNeverConnectedMachine(t, ctx, "stale-bootstrap-marker")
 	seedProviderRuntimeMismatchForTest(t, ctx, fixture.pool, machineID)
-	if _, err := fixture.pool.Exec(ctx, `
+	_, err := fixture.pool.Exec(ctx, `
 UPDATE machines
 SET lifecycle_changed_at = statement_timestamp()
       - $1::bigint * interval '1 second',
     updated_at = statement_timestamp()
 WHERE org_id = $2 AND id = $3
-`, int64(executionstore.StaleMachineBootstrapAge/time.Second)+1, testOrgID, machineID); err != nil {
-		t.Fatalf("age never-connected machine: %v", err)
-	}
+`, int64(executionstore.StaleMachineBootstrapAge/time.Second)+1, testOrgID, machineID)
+	require.NoError(t, err, "age never-connected machine")
 	machine, err := fixture.store.Execution().GetMachine(ctx, testOrgID, machineID)
-	if err != nil {
-		t.Fatalf("get never-connected machine: %v", err)
-	}
-	claim, claimed, err := fixture.store.Execution().ClaimPoolMachineDeletion(
-		ctx,
-		executionstore.MachineDeletingInput{
-			OrgID:                    testOrgID,
-			MachineID:                machineID,
-			LifecycleReasonCode:      "startup_or_daemon_bootstrap_failed",
-			LifecycleReasonMessage:   "cleaning up machine because startup script or daemon bootstrap did not complete",
-			ExpectedLifecycleVersion: machine.LifecycleVersion,
-		},
-	)
-	if err != nil || !claimed {
-		t.Fatalf("claim stale-bootstrap deletion = (%t, %v)", claimed, err)
-	}
-	if claim.Machine.LifecycleState != "deleting" {
-		t.Fatalf("claimed machine = %+v, want deleting", claim.Machine)
-	}
+	require.NoError(t, err, "get never-connected machine")
+	claim, claimed, err := fixture.store.Execution().ClaimPoolMachineDeletion(ctx, executionstore.MachineDeletingInput{
+		OrgID:                    testOrgID,
+		MachineID:                machineID,
+		LifecycleReasonCode:      "startup_or_daemon_bootstrap_failed",
+		LifecycleReasonMessage:   "cleaning up machine because startup script or daemon bootstrap did not complete",
+		ExpectedLifecycleVersion: machine.LifecycleVersion,
+	})
+	require.NoError(t, err, "claim stale-bootstrap deletion")
+	require.True(t, claimed, "claim stale-bootstrap deletion")
+	require.Equal(t, executionstore.MachineLifecycleState("deleting"), claim.Machine.LifecycleState,
+		"claimed machine = %+v, want deleting", claim.Machine)
 	assertProviderRuntimeMismatchClearedForTest(t, ctx, fixture.pool, machineID)
 }
 
@@ -937,26 +671,21 @@ func TestProviderRuntimeInactivityGraceBlocksDueSelectionAndClaim(t *testing.T) 
 	machine := fixture.insertInactiveMachine(t, ctx, "fresh-inactivity")
 
 	candidate := fixture.discoveryCandidate(t, ctx, machine.machineID)
-	if marked, err := fixture.store.Execution().MarkProviderRuntimeMismatch(
-		ctx,
-		candidate,
-	); err != nil || !marked {
+	if marked, err := fixture.store.Execution().MarkProviderRuntimeMismatch(ctx, candidate); err != nil || !marked {
 		t.Fatalf("mark provider runtime mismatch = (%t, %v)", marked, err)
 	}
 	fixture.backdateMismatch(t, ctx, machine.machineID)
-	if _, err := fixture.pool.Exec(ctx, `
+	_, err := fixture.pool.Exec(ctx, `
 UPDATE machines
 SET asleep_since = statement_timestamp(),
     updated_at = statement_timestamp()
 WHERE org_id = $1 AND id = $2
-`, testOrgID, machine.machineID); err != nil {
-		t.Fatalf("start a fresh inactivity period: %v", err)
-	}
+`, testOrgID, machine.machineID)
+	require.NoError(t, err, "start a fresh inactivity period")
 
 	candidate = fixture.discoveryCandidate(t, ctx, machine.machineID)
-	if candidate.ProviderRuntimeMismatchSince == nil {
-		t.Fatalf("fresh-inactivity candidate = %+v, want retained old marker", candidate)
-	}
+	require.NotNil(t, candidate.ProviderRuntimeMismatchSince, "fresh-inactivity candidate = %+v, want retained old marker",
+		candidate)
 	grace := time.Minute
 	due, err := fixture.store.Execution().ListDueProviderRuntimeMismatches(
 		ctx,
@@ -965,12 +694,8 @@ WHERE org_id = $1 AND id = $2
 			InactivityGrace:   grace,
 		},
 	)
-	if err != nil {
-		t.Fatalf("list due candidates with fresh inactivity: %v", err)
-	}
-	if len(due) != 0 {
-		t.Fatalf("fresh inactivity became due: %+v", due)
-	}
+	require.NoError(t, err, "list due candidates with fresh inactivity")
+	require.Len(t, due, 0, "fresh inactivity became due")
 	if _, claimed, err := fixture.store.Execution().ClaimProviderRuntimeMismatchDeletion(
 		ctx,
 		executionstore.ClaimProviderRuntimeMismatchDeletionInput{
@@ -989,10 +714,7 @@ func TestProviderRuntimeConfirmationGraceBlocksDeletionClaim(t *testing.T) {
 	fixture := newProviderRuntimeStorageFixture(t, ctx, "fresh-mismatch", true)
 	machine := fixture.insertInactiveMachine(t, ctx, "fresh-mismatch")
 	candidate := fixture.discoveryCandidate(t, ctx, machine.machineID)
-	if marked, err := fixture.store.Execution().MarkProviderRuntimeMismatch(
-		ctx,
-		candidate,
-	); err != nil || !marked {
+	if marked, err := fixture.store.Execution().MarkProviderRuntimeMismatch(ctx, candidate); err != nil || !marked {
 		t.Fatalf("mark provider runtime mismatch = (%t, %v)", marked, err)
 	}
 	candidate = fixture.discoveryCandidate(t, ctx, machine.machineID)
@@ -1014,23 +736,16 @@ func TestProviderRuntimeDeletionRejectsSupersededMismatch(t *testing.T) {
 	fixture := newProviderRuntimeStorageFixture(t, ctx, "superseded-mismatch", true)
 	machine := fixture.insertInactiveMachine(t, ctx, "superseded-mismatch")
 	stale := fixture.dueCandidate(t, ctx, machine.machineID)
-	if result, err := fixture.store.Execution().ApplyProviderRuntimeInactiveObservation(
-		ctx,
-		stale,
-	); err != nil || !result.Applied {
+	if result, err := fixture.store.Execution().ApplyProviderRuntimeInactiveObservation(ctx,
+		stale); err != nil || !result.Applied {
 		t.Fatalf("clear original mismatch = (%+v, %v)", result, err)
 	}
 	current := fixture.discoveryCandidate(t, ctx, machine.machineID)
-	if marked, err := fixture.store.Execution().MarkProviderRuntimeMismatch(
-		ctx,
-		current,
-	); err != nil || !marked {
+	if marked, err := fixture.store.Execution().MarkProviderRuntimeMismatch(ctx, current); err != nil || !marked {
 		t.Fatalf("mark replacement mismatch = (%t, %v)", marked, err)
 	}
-	if _, claimed, err := fixture.store.Execution().ClaimProviderRuntimeMismatchDeletion(
-		ctx,
-		providerRuntimeClaimInput(stale),
-	); err != nil || claimed {
+	if _, claimed, err := fixture.store.Execution().ClaimProviderRuntimeMismatchDeletion(ctx,
+		providerRuntimeClaimInput(stale)); err != nil || claimed {
 		t.Fatalf("superseded mismatch claim = (%t, %v), want false/nil", claimed, err)
 	}
 }
@@ -1043,42 +758,30 @@ func TestProviderRuntimeClaimAndPoolDeletionSerializePoolBeforeMachine(t *testin
 	candidate := fixture.dueCandidate(t, ctx, machine.machineID)
 
 	controlTx := integrationdb.BeginTx(t, ctx, fixture.pool)
-	if _, err := dbsqlc.New(controlTx).LockMachineForLifecycle(
-		ctx,
-		dbsqlc.LockMachineForLifecycleParams{OrgID: testOrgID, ID: machine.machineID},
-	); err != nil {
-		t.Fatalf("lock machine before provider runtime claim: %v", err)
-	}
+	_, err := dbsqlc.New(controlTx).LockMachineForLifecycle(ctx,
+		dbsqlc.LockMachineForLifecycleParams{OrgID: testOrgID, ID: machine.machineID})
+	require.NoError(t, err, "lock machine before provider runtime claim")
 
 	claimDone := integrationdb.RunAsync(func() (bool, error) {
-		_, claimed, claimErr := fixture.store.Execution().ClaimProviderRuntimeMismatchDeletion(
-			ctx,
-			providerRuntimeClaimInput(candidate),
-		)
+		_, claimed, claimErr := fixture.store.Execution().ClaimProviderRuntimeMismatchDeletion(ctx,
+			providerRuntimeClaimInput(candidate))
 		return claimed, claimErr
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockMachineForLifecycle", 1)
 
 	deleteDone := integrationdb.RunAsyncError(func() error {
-		_, deleteErr := fixture.store.Execution().IntegrationDeleteMachinePoolOnce(
-			ctx,
-			testOrgID,
-			fixture.machinePool.ID,
-		)
+		_, deleteErr := fixture.store.Execution().IntegrationDeleteMachinePoolOnce(ctx, testOrgID,
+			fixture.machinePool.ID)
 		return deleteErr
 	})
 	integrationdb.WaitForNamedLockWaiters(t, ctx, fixture.pool, "LockMachinePoolForUpdate", 1)
 
-	if err := controlTx.Commit(ctx); err != nil {
-		t.Fatalf("release provider runtime claim control transaction: %v", err)
-	}
+	require.NoError(t, controlTx.Commit(ctx), "release provider runtime claim control transaction")
 	claimResult := integrationdb.Await(t, claimDone, "provider runtime deletion claim")
-	if claimResult.Err != nil || !claimResult.Value {
-		t.Fatalf("provider runtime deletion claim = (%t, %v), want true/nil", claimResult.Value, claimResult.Err)
-	}
-	if err := integrationdb.Await(t, deleteDone, "machine pool deletion"); err != nil {
-		t.Fatalf("delete machine pool after provider runtime claim: %v", err)
-	}
+	require.NoError(t, claimResult.Err, "provider runtime deletion claim")
+	require.True(t, claimResult.Value, "provider runtime deletion claim")
+	require.NoError(t, integrationdb.Await(t, deleteDone, "machine pool deletion"),
+		"delete machine pool after provider runtime claim")
 }
 
 func TestProviderRuntimeMismatchDeletionClaimHandlesConcurrentChanges(t *testing.T) {
@@ -1094,16 +797,12 @@ func TestProviderRuntimeMismatchDeletionClaimHandlesConcurrentChanges(t *testing
 			mutate: func(ctx context.Context, t *testing.T, fixture providerRuntimeStorageFixture, _ providerRuntimeMachine) {
 				t.Helper()
 				description := "changed while confirmation was in flight"
-				if _, err := fixture.store.Execution().UpdateMachinePool(
-					ctx,
-					executionstore.UpdateMachinePoolInput{
-						OrgID:       testOrgID,
-						ID:          fixture.machinePool.ID,
-						Description: &description,
-					},
-				); err != nil {
-					t.Fatalf("update machine pool: %v", err)
-				}
+				_, err := fixture.store.Execution().UpdateMachinePool(ctx, executionstore.UpdateMachinePoolInput{
+					OrgID:       testOrgID,
+					ID:          fixture.machinePool.ID,
+					Description: &description,
+				})
+				require.NoError(t, err, "update machine pool")
 			},
 		},
 		{
@@ -1115,7 +814,7 @@ func TestProviderRuntimeMismatchDeletionClaimHandlesConcurrentChanges(t *testing
 				machine providerRuntimeMachine,
 			) {
 				t.Helper()
-				if _, err := fixture.store.Execution().RegisterDaemonRuntimeWithReconciliation(
+				_, err := fixture.store.Execution().RegisterDaemonRuntimeWithReconciliation(
 					ctx,
 					executionstore.RegisterDaemonRuntimeInput{
 						OrgID:            testOrgID,
@@ -1125,9 +824,8 @@ func TestProviderRuntimeMismatchDeletionClaimHandlesConcurrentChanges(t *testing
 						DaemonVersion:    "1.0.0",
 						LeaseTimeout:     time.Minute,
 					},
-				); err != nil {
-					t.Fatalf("reconnect daemon: %v", err)
-				}
+				)
+				require.NoError(t, err, "reconnect daemon")
 			},
 		},
 		{
@@ -1139,76 +837,58 @@ func TestProviderRuntimeMismatchDeletionClaimHandlesConcurrentChanges(t *testing
 				machine providerRuntimeMachine,
 			) {
 				t.Helper()
-				if _, err := fixture.pool.Exec(ctx, `
+				_, err := fixture.pool.Exec(ctx, `
 UPDATE machines
 SET asleep_since = asleep_since + interval '1 second',
     updated_at = statement_timestamp()
 WHERE org_id = $1 AND id = $2
-`, testOrgID, machine.machineID); err != nil {
-					t.Fatalf("start new inactivity period: %v", err)
-				}
+`, testOrgID, machine.machineID)
+				require.NoError(t, err, "start new inactivity period")
 			},
 		},
 		{
 			name: "credential rotation",
 			mutate: func(ctx context.Context, t *testing.T, fixture providerRuntimeStorageFixture, _ providerRuntimeMachine) {
 				t.Helper()
-				if _, _, err := fixture.store.Secrets().CreateSecretVersion(
-					ctx,
-					secretstore.CreateSecretVersionInput{
-						OrgID:    testOrgID,
-						SecretID: fixture.secretID,
-						Material: secrets.GenericMaterial{Value: "rotated-provider-token"},
-						Actor:    userPrincipal(fixture.adminID),
-					},
-				); err != nil {
-					t.Fatalf("rotate provider credential: %v", err)
-				}
+				_, _, err := fixture.store.Secrets().CreateSecretVersion(ctx, secretstore.CreateSecretVersionInput{
+					OrgID:    testOrgID,
+					SecretID: fixture.secretID,
+					Material: secrets.GenericMaterial{Value: "rotated-provider-token"},
+					Actor:    userPrincipal(fixture.adminID),
+				})
+				require.NoError(t, err, "rotate provider credential")
 			},
 		},
 		{
 			name: "provider configuration change",
 			mutate: func(ctx context.Context, t *testing.T, fixture providerRuntimeStorageFixture, _ providerRuntimeMachine) {
 				t.Helper()
-				if _, err := fixture.store.Execution().UpdateMachinePool(
-					ctx,
-					executionstore.UpdateMachinePoolInput{
-						OrgID:          testOrgID,
-						ID:             fixture.machinePool.ID,
-						ProviderConfig: json.RawMessage(`{"scope":"changed"}`),
-					},
-				); err != nil {
-					t.Fatalf("update provider configuration: %v", err)
-				}
+				_, err := fixture.store.Execution().UpdateMachinePool(ctx, executionstore.UpdateMachinePoolInput{
+					OrgID:          testOrgID,
+					ID:             fixture.machinePool.ID,
+					ProviderConfig: json.RawMessage(`{"scope":"changed"}`),
+				})
+				require.NoError(t, err, "update provider configuration")
 			},
 		},
 		{
 			name: "protection disabled",
 			mutate: func(ctx context.Context, t *testing.T, fixture providerRuntimeStorageFixture, _ providerRuntimeMachine) {
 				t.Helper()
-				if _, err := fixture.store.Execution().UpdateMachinePool(
-					ctx,
-					executionstore.UpdateMachinePoolInput{
-						OrgID:                    testOrgID,
-						ID:                       fixture.machinePool.ID,
-						RuntimeProtectionEnabled: new(false),
-					},
-				); err != nil {
-					t.Fatalf("disable runtime protection: %v", err)
-				}
+				_, err := fixture.store.Execution().UpdateMachinePool(ctx, executionstore.UpdateMachinePoolInput{
+					OrgID:                    testOrgID,
+					ID:                       fixture.machinePool.ID,
+					RuntimeProtectionEnabled: new(false),
+				})
+				require.NoError(t, err, "disable runtime protection")
 			},
 		},
 		{
 			name: "pool deleted",
 			mutate: func(ctx context.Context, t *testing.T, fixture providerRuntimeStorageFixture, _ providerRuntimeMachine) {
 				t.Helper()
-				if _, err := fixture.store.Execution().DeleteMachinePool(
-					ctx,
-					testOrgID,
-					fixture.machinePool.ID,
-				); err != nil {
-					t.Fatalf("delete machine pool: %v", err)
-				}
+				_, err := fixture.store.Execution().DeleteMachinePool(ctx, testOrgID, fixture.machinePool.ID)
+				require.NoError(t, err, "delete machine pool")
 			},
 		},
 	} {
@@ -1220,16 +900,9 @@ WHERE org_id = $1 AND id = $2
 			candidate := fixture.dueCandidate(t, ctx, machine.machineID)
 			test.mutate(ctx, t, fixture, machine)
 
-			if _, claimed, err := fixture.store.Execution().ClaimProviderRuntimeMismatchDeletion(
-				ctx,
-				providerRuntimeClaimInput(candidate),
-			); err != nil || claimed != test.wantClaimed {
-				t.Fatalf(
-					"provider runtime claim = (%t, %v), want claimed=%t",
-					claimed,
-					err,
-					test.wantClaimed,
-				)
+			if _, claimed, err := fixture.store.Execution().ClaimProviderRuntimeMismatchDeletion(ctx,
+				providerRuntimeClaimInput(candidate)); err != nil || claimed != test.wantClaimed {
+				t.Fatalf("provider runtime claim = (%t, %v), want claimed=%t", claimed, err, test.wantClaimed)
 			}
 		})
 	}
@@ -1249,73 +922,49 @@ func TestProviderRuntimeMismatchDeletionClaimIsSingleWriter(t *testing.T) {
 	results := make(chan result, 2)
 	for range 2 {
 		go func() {
-			_, claimed, err := fixture.store.Execution().ClaimProviderRuntimeMismatchDeletion(
-				context.Background(),
-				providerRuntimeClaimInput(candidate),
-			)
+			_, claimed, err := fixture.store.Execution().ClaimProviderRuntimeMismatchDeletion(context.Background(),
+				providerRuntimeClaimInput(candidate))
 			results <- result{claimed: claimed, err: err}
 		}()
 	}
 	claimed := 0
 	for range 2 {
 		result := <-results
-		if result.err != nil {
-			t.Fatalf("concurrent provider runtime claim: %v", result.err)
-		}
+		require.NoError(t, result.err, "concurrent provider runtime claim")
 		if result.claimed {
 			claimed++
 		}
 	}
-	if claimed != 1 {
-		t.Fatalf("successful concurrent claims = %d, want 1", claimed)
-	}
+	require.Equal(t, 1, claimed, "successful concurrent claims")
 	deleting, err := fixture.store.Execution().GetMachine(ctx, testOrgID, machine.machineID)
-	if err != nil {
-		t.Fatalf("get claimed mismatch machine: %v", err)
-	}
-	if _, err := fixture.pool.Exec(ctx, `
+	require.NoError(t, err, "get claimed mismatch machine")
+	_, err = fixture.pool.Exec(ctx, `
 UPDATE machines
 SET next_reconcile_after = statement_timestamp() - interval '1 second',
     updated_at = statement_timestamp()
 WHERE org_id = $1 AND id = $2
-`, testOrgID, machine.machineID); err != nil {
-		t.Fatalf("expire mismatch deletion claim lease: %v", err)
-	}
-	if _, retried, err := fixture.store.Execution().ClaimPoolMachineDeletion(
-		ctx,
-		executionstore.MachineDeletingInput{
-			OrgID:                    testOrgID,
-			MachineID:                machine.machineID,
-			ExpectedLifecycleVersion: deleting.LifecycleVersion,
-		},
-	); err != nil || !retried {
+`, testOrgID, machine.machineID)
+	require.NoError(t, err, "expire mismatch deletion claim lease")
+	if _, retried, err := fixture.store.Execution().ClaimPoolMachineDeletion(ctx, executionstore.MachineDeletingInput{
+		OrgID:                    testOrgID,
+		MachineID:                machine.machineID,
+		ExpectedLifecycleVersion: deleting.LifecycleVersion,
+	}); err != nil || !retried {
 		t.Fatalf("recover abandoned mismatch deletion claim = (%t, %v)", retried, err)
 	}
-	if _, err := fixture.store.Execution().UpdateMachinePool(
-		ctx,
-		executionstore.UpdateMachinePoolInput{
-			OrgID:                    testOrgID,
-			ID:                       fixture.machinePool.ID,
-			RuntimeProtectionEnabled: new(false),
-		},
-	); err != nil {
-		t.Fatalf("disable protection after forced deletion claim: %v", err)
-	}
+	_, err = fixture.store.Execution().UpdateMachinePool(ctx, executionstore.UpdateMachinePoolInput{
+		OrgID:                    testOrgID,
+		ID:                       fixture.machinePool.ID,
+		RuntimeProtectionEnabled: new(false),
+	})
+	require.NoError(t, err, "disable protection after forced deletion claim")
 	var mismatchSince *time.Time
-	if err := fixture.pool.QueryRow(
-		ctx,
-		`SELECT provider_runtime_mismatch_since FROM machines WHERE org_id = $1 AND id = $2`,
-		testOrgID,
-		machine.machineID,
-	).Scan(&mismatchSince); err != nil {
-		t.Fatalf("load retained forced-deletion marker: %v", err)
-	}
-	if mismatchSince == nil {
-		t.Fatal("pool protection toggle erased the forced-deletion incident marker")
-	}
-	if due := listDueProviderRuntimeCandidatesForTest(t, ctx, fixture.store, time.Millisecond); len(due) != 0 {
-		t.Fatalf("claimed deleting machine remained in due index query: %+v", due)
-	}
+	require.NoError(t, fixture.pool.QueryRow(ctx,
+		`SELECT provider_runtime_mismatch_since FROM machines WHERE org_id = $1 AND id = $2`, testOrgID,
+		machine.machineID).Scan(&mismatchSince), "load retained forced-deletion marker")
+	require.NotNil(t, mismatchSince, "pool protection toggle erased the forced-deletion incident marker")
+	require.Len(t, listDueProviderRuntimeCandidatesForTest(t, ctx, fixture.store, time.Millisecond), 0,
+		"claimed deleting machine remained in due index query")
 }
 
 func TestMachineWakeDeadlineProtectsQueuedWork(t *testing.T) {
@@ -1323,28 +972,11 @@ func TestMachineWakeDeadlineProtectsQueuedWork(t *testing.T) {
 	ctx := context.Background()
 	fixture := newProviderRuntimeStorageFixture(t, ctx, "wake-deadline-work", true)
 	machine := fixture.insertInactiveMachine(t, ctx, "wake-deadline-work")
-	processFixture, processID, toolCallID := fixture.createQueuedProcess(
-		t,
-		ctx,
-		machine,
-		"wake-deadline-work",
-	)
-	process, err := fixture.store.Execution().GetProcess(
-		ctx,
-		testProjectID,
-		processFixture.AgentID,
-		processID,
-	)
-	if err != nil {
-		t.Fatalf("get queued process: %v", err)
-	}
-	if disposition, err := fixture.store.Execution().BeginMachineWake(
-		ctx,
-		testOrgID,
-		machine.machineID,
-		fixture.machinePool.ID,
-		time.Minute,
-	); err != nil || disposition != executionstore.MachineWakeReady {
+	processFixture, processID, toolCallID := fixture.createQueuedProcess(t, ctx, machine, "wake-deadline-work")
+	process, err := fixture.store.Execution().GetProcess(ctx, testProjectID, processFixture.AgentID, processID)
+	require.NoError(t, err, "get queued process")
+	if disposition, err := fixture.store.Execution().BeginMachineWake(ctx, testOrgID, machine.machineID,
+		fixture.machinePool.ID, time.Minute); err != nil || disposition != executionstore.MachineWakeReady {
 		t.Fatalf("begin machine wake = (%v, %v), want ready", disposition, err)
 	}
 	workQuery := dbsqlc.New(fixture.pool)
@@ -1358,28 +990,21 @@ func TestMachineWakeDeadlineProtectsQueuedWork(t *testing.T) {
 			LimitCount:                     1,
 		},
 	)
-	if err != nil || len(queuedDuringWake) != 0 {
-		t.Fatalf("queued work listed during wake = (%d, %v), want 0/nil", len(queuedDuringWake), err)
-	}
-	if failed, err := fixture.store.Execution().FailQueuedProcessAfterWakeFailure(
-		ctx,
-		process,
-	); err != nil || failed {
+	require.NoError(t, err, "queued work listed during wake")
+	require.Len(t, queuedDuringWake, 0, "queued work listed during wake")
+	if failed, err := fixture.store.Execution().FailQueuedProcessAfterWakeFailure(ctx, process); err != nil || failed {
 		t.Fatalf("direct expiry during wake = (%t, %v), want false/nil", failed, err)
 	}
-	if expired, err := fixture.store.Execution().ExpireProcessToolCallsForAllProjects(
-		ctx,
-		0,
-	); err != nil || expired != 0 {
+	if expired, err := fixture.store.Execution().ExpireProcessToolCallsForAllProjects(ctx,
+		0); err != nil || expired != 0 {
 		t.Fatalf("maintenance expiry during wake = (%d, %v), want 0/nil", expired, err)
 	}
-	if _, err := fixture.pool.Exec(ctx, `
+	_, err = fixture.pool.Exec(ctx, `
 UPDATE machines
 SET wake_attempt_expires_at = statement_timestamp() - interval '1 millisecond'
 WHERE org_id = $1 AND id = $2
-`, testOrgID, machine.machineID); err != nil {
-		t.Fatalf("expire wake deadline: %v", err)
-	}
+`, testOrgID, machine.machineID)
+	require.NoError(t, err, "expire wake deadline")
 	queuedAfterWake, err := workQuery.ListExpirableQueuedProcessToolCallsForMachine(
 		ctx,
 		dbsqlc.ListExpirableQueuedProcessToolCallsForMachineParams{
@@ -1390,44 +1015,20 @@ WHERE org_id = $1 AND id = $2
 			LimitCount:                     1,
 		},
 	)
-	if err != nil || len(queuedAfterWake) != 1 {
-		t.Fatalf("queued work listed after wake = (%d, %v), want 1/nil", len(queuedAfterWake), err)
-	}
-	if expired, err := fixture.store.Execution().ExpireProcessToolCallsForAllProjects(
-		ctx,
-		0,
-	); err != nil || expired != 1 {
+	require.NoError(t, err, "queued work listed after wake")
+	require.Len(t, queuedAfterWake, 1, "queued work listed after wake")
+	if expired, err := fixture.store.Execution().ExpireProcessToolCallsForAllProjects(ctx,
+		0); err != nil || expired != 1 {
 		t.Fatalf("maintenance expiry after wake = (%d, %v), want 1/nil", expired, err)
 	}
-	process, err = fixture.store.Execution().GetProcess(
-		ctx,
-		testProjectID,
-		processFixture.AgentID,
-		processID,
-	)
-	if err != nil {
-		t.Fatalf("get expired process: %v", err)
-	}
-	if process.State != executionstore.ProcessStateFailed ||
-		process.StateReasonCode != executionstore.ProcessToolReasonMachineUnreachable {
-		t.Fatalf("expired process = %s/%s, want failed/machine_unreachable", process.State, process.StateReasonCode)
-	}
-	toolCall, err := fixture.store.Execution().GetToolCall(
-		ctx,
-		testProjectID,
-		processFixture.AgentID,
-		toolCallID,
-	)
-	if err != nil {
-		t.Fatalf("get expired tool call: %v", err)
-	}
-	assertCompletedToolCallWithResult(
-		t,
-		fixture.store,
-		processFixture.AgentID,
-		toolCall,
-		executionstore.ProcessToolReasonMachineUnreachable,
-	)
+	process, err = fixture.store.Execution().GetProcess(ctx, testProjectID, processFixture.AgentID, processID)
+	require.NoError(t, err, "get expired process")
+	require.Equal(t, executionstore.ProcessStateFailed, process.State, "expired process")
+	require.Equal(t, executionstore.ProcessToolReasonMachineUnreachable, process.StateReasonCode, "expired process")
+	toolCall, err := fixture.store.Execution().GetToolCall(ctx, testProjectID, processFixture.AgentID, toolCallID)
+	require.NoError(t, err, "get expired tool call")
+	assertCompletedToolCallWithResult(t, fixture.store, processFixture.AgentID, toolCall,
+		executionstore.ProcessToolReasonMachineUnreachable)
 }
 
 func TestRuntimeProtectionAndUnreachableExpiryConverge(t *testing.T) {
@@ -1442,23 +1043,15 @@ func TestRuntimeProtectionAndUnreachableExpiryConverge(t *testing.T) {
 			ctx := context.Background()
 			fixture := newProviderRuntimeStorageFixture(t, ctx, "work-outcome-"+name, true)
 			machine := fixture.insertInactiveMachine(t, ctx, "work-outcome-"+name)
-			processFixture, processID, toolCallID := fixture.createQueuedProcess(
-				t,
-				ctx,
-				machine,
-				"work-outcome-"+name,
-			)
+			processFixture, processID, toolCallID := fixture.createQueuedProcess(t, ctx, machine, "work-outcome-"+name)
 			candidate := fixture.dueCandidate(t, ctx, machine.machineID)
 
 			claimRuntimeProtection := func() {
 				t.Helper()
-				claim, claimed, err := fixture.store.Execution().ClaimProviderRuntimeMismatchDeletion(
-					ctx,
-					providerRuntimeClaimInput(candidate),
-				)
-				if err != nil || !claimed {
-					t.Fatalf("claim provider runtime deletion = (%t, %v)", claimed, err)
-				}
+				claim, claimed, err := fixture.store.Execution().ClaimProviderRuntimeMismatchDeletion(ctx,
+					providerRuntimeClaimInput(candidate))
+				require.NoError(t, err, "claim provider runtime deletion")
+				require.True(t, claimed, "claim provider runtime deletion")
 				if claim.Machine.LifecycleState != executionstore.MachineLifecycleStateDeleting ||
 					claim.Machine.LifecycleReasonCode != "provider_runtime_mismatch" {
 					t.Fatalf("claimed machine = %+v, want deleting/provider_runtime_mismatch", claim.Machine)
@@ -1466,13 +1059,9 @@ func TestRuntimeProtectionAndUnreachableExpiryConverge(t *testing.T) {
 			}
 			expireUnreachable := func(want int64) {
 				t.Helper()
-				expired, err := fixture.store.Execution().ExpireProcessToolCallsForAllProjects(
-					ctx,
-					0,
-				)
-				if err != nil || expired != want {
-					t.Fatalf("expire machine-unreachable work = (%d, %v), want %d/nil", expired, err, want)
-				}
+				expired, err := fixture.store.Execution().ExpireProcessToolCallsForAllProjects(ctx, 0)
+				require.NoError(t, err, "expire machine-unreachable work")
+				require.Equal(t, want, expired, "expire machine-unreachable work")
 			}
 
 			if runtimeProtectionFirst {
@@ -1483,51 +1072,20 @@ func TestRuntimeProtectionAndUnreachableExpiryConverge(t *testing.T) {
 				claimRuntimeProtection()
 			}
 
-			process, err := fixture.store.Execution().GetProcess(
-				ctx,
-				testProjectID,
-				processFixture.AgentID,
-				processID,
-			)
-			if err != nil {
-				t.Fatalf("get terminal process: %v", err)
-			}
-			if process.State != executionstore.ProcessStateFailed ||
-				process.StateReasonCode != executionstore.ProcessToolReasonMachineUnreachable {
-				t.Fatalf(
-					"terminal process = %s/%s, want failed/%s",
-					process.State,
-					process.StateReasonCode,
-					executionstore.ProcessToolReasonMachineUnreachable,
-				)
-			}
-			toolCall, err := fixture.store.Execution().GetToolCall(
-				ctx,
-				testProjectID,
-				processFixture.AgentID,
-				toolCallID,
-			)
-			if err != nil {
-				t.Fatalf("get terminal tool call: %v", err)
-			}
-			assertCompletedToolCallWithResult(
-				t,
-				fixture.store,
-				processFixture.AgentID,
-				toolCall,
-				executionstore.ProcessToolReasonMachineUnreachable,
-			)
+			process, err := fixture.store.Execution().GetProcess(ctx, testProjectID, processFixture.AgentID, processID)
+			require.NoError(t, err, "get terminal process")
+			require.Equal(t, executionstore.ProcessStateFailed, process.State, "terminal process")
+			require.Equal(t, executionstore.ProcessToolReasonMachineUnreachable, process.StateReasonCode, "terminal process")
+			toolCall, err := fixture.store.Execution().GetToolCall(ctx, testProjectID, processFixture.AgentID,
+				toolCallID)
+			require.NoError(t, err, "get terminal tool call")
+			assertCompletedToolCallWithResult(t, fixture.store, processFixture.AgentID, toolCall,
+				executionstore.ProcessToolReasonMachineUnreachable)
 			var resultCount int
-			if err := fixture.pool.QueryRow(
-				ctx,
+			require.NoError(t, fixture.pool.QueryRow(ctx,
 				`SELECT count(*) FROM tool_call_results WHERE tool_call_id = $1`,
-				toolCallID,
-			).Scan(&resultCount); err != nil {
-				t.Fatalf("count terminal tool results: %v", err)
-			}
-			if resultCount != 1 {
-				t.Fatalf("terminal tool results = %d, want 1", resultCount)
-			}
+				toolCallID).Scan(&resultCount), "count terminal tool results")
+			require.Equal(t, 1, resultCount, "terminal tool results")
 		})
 	}
 }
@@ -1566,17 +1124,8 @@ func newProviderRuntimeStorageFixture(
 		Material:  secrets.GenericMaterial{Value: providerToken},
 		Actor:     userPrincipal(admin.ID),
 	})
-	if err != nil {
-		t.Fatalf("create provider credential: %v", err)
-	}
-	machinePool := createProviderRuntimeMachinePoolForTest(
-		t,
-		ctx,
-		store,
-		secret.ID,
-		seed,
-		protected,
-	)
+	require.NoError(t, err, "create provider credential")
+	machinePool := createProviderRuntimeMachinePoolForTest(t, ctx, store, secret.ID, seed, protected)
 	return providerRuntimeStorageFixture{
 		pool:          pool,
 		store:         store,
@@ -1596,34 +1145,29 @@ func createProviderRuntimeMachinePoolForTest(
 	protected bool,
 ) executionstore.MachinePoolRecord {
 	t.Helper()
-	machinePool, err := store.Execution().CreateMachinePool(
+	machinePool, err := store.Execution().CreateMachinePool(ctx, completeMachinePoolCreateInputForTest(
+		t,
 		ctx,
-		completeMachinePoolCreateInputForTest(
-			t,
-			ctx,
-			store,
-			machinePoolInputWithDefaultMachineForTest(
-				executionstore.CreateMachinePoolInput{
-					OrgID:                    testOrgID,
-					Name:                     "Runtime protection " + seed,
-					Provider:                 "test.provider",
-					ProviderConfig:           json.RawMessage(`{"scope":"test"}`),
-					ProviderAuthSecretID:     secretID,
-					RuntimeProtectionEnabled: protected,
-					MaxTotalMachines:         100,
-				},
-				defaultMachineFieldsForTest{
-					DefaultMachineCPU:             1,
-					DefaultMachineMemoryMB:        1024,
-					DefaultMachineEnv:             json.RawMessage(`{}`),
-					DefaultMachineProviderOptions: json.RawMessage(`{}`),
-				},
-			),
+		store,
+		storagefixture.MachinePoolInputWithDefaultMachine(
+			executionstore.CreateMachinePoolInput{
+				OrgID:                    testOrgID,
+				Name:                     "Runtime protection " + seed,
+				Provider:                 "test.provider",
+				ProviderConfig:           json.RawMessage(`{"scope":"test"}`),
+				ProviderAuthSecretID:     secretID,
+				RuntimeProtectionEnabled: protected,
+				MaxTotalMachines:         100,
+			},
+			storagefixture.DefaultMachineFields{
+				DefaultMachineCPU:             1,
+				DefaultMachineMemoryMB:        1024,
+				DefaultMachineEnv:             json.RawMessage(`{}`),
+				DefaultMachineProviderOptions: json.RawMessage(`{}`),
+			},
 		),
-	)
-	if err != nil {
-		t.Fatalf("create runtime protection pool: %v", err)
-	}
+	))
+	require.NoError(t, err, "create runtime protection pool")
 	return machinePool
 }
 
@@ -1638,13 +1182,11 @@ func (f providerRuntimeStorageFixture) insertInactiveMachine(
 	runtimeID := uuid.New()
 	daemonInstanceID := uuid.New()
 	var inactiveSince time.Time
-	if err := f.pool.QueryRow(
+	require.NoError(t, f.pool.QueryRow(
 		ctx,
 		`SELECT statement_timestamp() - interval '10 minutes'`,
-	).Scan(&inactiveSince); err != nil {
-		t.Fatalf("read database-owned inactive timestamp: %v", err)
-	}
-	if _, err := f.pool.Exec(ctx, `
+	).Scan(&inactiveSince), "read database-owned inactive timestamp")
+	_, err := f.pool.Exec(ctx, `
 INSERT INTO machines(
     id, org_id, machine_pool_id, source_kind, display_name, provider,
     lifecycle_state, lifecycle_changed_at, provider_resource_id,
@@ -1663,17 +1205,15 @@ INSERT INTO machines(
 		f.machinePool.Provider,
 		inactiveSince.Add(-time.Minute),
 		"runtime-resource-"+uuid.NewString(),
-	); err != nil {
-		t.Fatalf("insert runtime protection machine: %v", err)
-	}
-	if _, err := f.pool.Exec(ctx, `
+	)
+	require.NoError(t, err, "insert runtime protection machine")
+	_, err = f.pool.Exec(ctx, `
 INSERT INTO machine_daemon_tokens(
     id, org_id, machine_id, name, token_hash, created_at
 ) VALUES ($1, $2, $3, 'runtime-protection', $4, $5)
-`, tokenID, testOrgID, machineID, "runtime-token-"+uuid.NewString(), inactiveSince.Add(-time.Minute)); err != nil {
-		t.Fatalf("insert runtime protection daemon token: %v", err)
-	}
-	if _, err := f.pool.Exec(ctx, `
+`, tokenID, testOrgID, machineID, "runtime-token-"+uuid.NewString(), inactiveSince.Add(-time.Minute))
+	require.NoError(t, err, "insert runtime protection daemon token")
+	_, err = f.pool.Exec(ctx, `
 INSERT INTO daemon_runtimes(
     id, org_id, machine_id, daemon_token_id, daemon_instance_id,
     daemon_version, state, state_reason_code, created_at, last_seen_at,
@@ -1690,24 +1230,18 @@ INSERT INTO daemon_runtimes(
 		daemonInstanceID,
 		inactiveSince.Add(-time.Minute),
 		inactiveSince,
-	); err != nil {
-		t.Fatalf("insert inactive daemon runtime: %v", err)
-	}
-	if _, err := f.pool.Exec(ctx, `
+	)
+	require.NoError(t, err, "insert inactive daemon runtime")
+	_, err = f.pool.Exec(ctx, `
 UPDATE machines
 SET current_daemon_runtime_id = $1,
     asleep_since = $2,
     last_observed_at = $2,
     updated_at = $2
 WHERE org_id = $3 AND id = $4
-`, runtimeID, inactiveSince, testOrgID, machineID); err != nil {
-		t.Fatalf("attach inactive daemon runtime: %v", err)
-	}
-	return providerRuntimeMachine{
-		machineID: machineID,
-		tokenID:   tokenID,
-		runtimeID: runtimeID,
-	}
+`, runtimeID, inactiveSince, testOrgID, machineID)
+	require.NoError(t, err, "attach inactive daemon runtime")
+	return providerRuntimeMachine{machineID: machineID, tokenID: tokenID, runtimeID: runtimeID}
 }
 
 func (f providerRuntimeStorageFixture) createQueuedProcess(
@@ -1734,9 +1268,7 @@ func (f providerRuntimeStorageFixture) createQueuedProcess(
 			Cwd:                   "/work",
 		},
 	)
-	if err != nil {
-		t.Fatalf("start queued process: %v", err)
-	}
+	require.NoError(t, err, "start queued process")
 	return processFixture, process.ID, toolCallID
 }
 
@@ -1747,40 +1279,19 @@ func (f providerRuntimeStorageFixture) createProcessFixture(
 	seed string,
 ) processDaemonFixture {
 	t.Helper()
-	poolGrant, err := f.store.Execution().CreateProjectMachinePoolGrant(
-		ctx,
-		executionstore.CreateProjectMachinePoolGrantInput{
-			OrgID:          testOrgID,
-			ProjectID:      testProjectID,
-			MachinePoolID:  f.machinePool.ID,
-			IdempotencyKey: "runtime-protection-work-" + uuid.NewString(),
-		},
-	)
-	if err != nil {
-		t.Fatalf("create project pool grant: %v", err)
-	}
-	machineGrant, err := f.store.q.UpsertProjectMachineGrant(
-		ctx,
-		dbsqlc.UpsertProjectMachineGrantParams{
-			OrgID:                     testOrgID,
-			ProjectID:                 testProjectID,
-			MachineID:                 machine.machineID,
-			SourceKind:                string(executionstore.ProjectMachineGrantSourceKindPool),
-			ProjectMachinePoolGrantID: &poolGrant.ID,
-			Description:               poolGrant.Description,
-			Metadata:                  json.RawMessage(`{}`),
-		},
-	)
-	if err != nil {
-		t.Fatalf("create generated machine grant: %v", err)
-	}
-	user := mustCreateProjectOperatorUser(
-		t,
-		ctx,
-		f.store,
-		"runtime-protection-"+uuid.NewString()+"@example.com",
-		"Runtime Protection Tester",
-	)
+	poolGrant := mustGrantMachinePool(t, ctx, f.store, f.machinePool.ID, "runtime-protection-work-"+uuid.NewString())
+	machineGrant, err := f.store.q.UpsertProjectMachineGrant(ctx, dbsqlc.UpsertProjectMachineGrantParams{
+		OrgID:                     testOrgID,
+		ProjectID:                 testProjectID,
+		MachineID:                 machine.machineID,
+		SourceKind:                string(executionstore.ProjectMachineGrantSourceKindPool),
+		ProjectMachinePoolGrantID: &poolGrant.ID,
+		Description:               poolGrant.Description,
+		Metadata:                  json.RawMessage(`{}`),
+	})
+	require.NoError(t, err, "create generated machine grant")
+	user := mustCreateProjectOperatorUser(t, ctx, f.store, "runtime-protection-"+uuid.NewString()+"@example.com",
+		"Runtime Protection Tester")
 	agentID := mustCreateAgent(t, ctx, f.store)
 	binding, err := executionstore.IntegrationInsertAgentMachineBindingTx(
 		ctx,
@@ -1793,19 +1304,10 @@ func (f providerRuntimeStorageFixture) createProcessFixture(
 			Cwd:                   "/work",
 		},
 	)
-	if err != nil {
-		t.Fatalf("bind agent to pool machine: %v", err)
-	}
-	lock, err := f.store.Execution().AcquireAgentRuntimeLock(
-		ctx,
-		testProjectID,
-		agentID,
-		testWorkerProcessID,
-		testAgentRuntimeLockLeaseDuration,
-	)
-	if err != nil {
-		t.Fatalf("acquire agent runtime lock: %v", err)
-	}
+	require.NoError(t, err, "bind agent to pool machine")
+	lock, err := f.store.Execution().AcquireAgentRuntimeLock(ctx, testProjectID, agentID, testWorkerProcessID,
+		testAgentRuntimeLockLeaseDuration)
+	require.NoError(t, err, "acquire agent runtime lock")
 	processFixture := processDaemonFixture{
 		Store:     f.store,
 		OrgID:     testOrgID,
@@ -1829,7 +1331,7 @@ func (f providerRuntimeStorageFixture) insertNeverConnectedMachine(
 	t.Helper()
 	machineID := uuid.New()
 	now := time.Now().UTC()
-	if _, err := f.pool.Exec(ctx, `
+	_, err := f.pool.Exec(ctx, `
 INSERT INTO machines(
     id, org_id, machine_pool_id, source_kind, display_name, provider,
     lifecycle_state, lifecycle_changed_at, provider_resource_id,
@@ -1848,9 +1350,8 @@ INSERT INTO machines(
 		f.machinePool.Provider,
 		now,
 		"never-connected-resource-"+uuid.NewString(),
-	); err != nil {
-		t.Fatalf("insert never-connected pool machine: %v", err)
-	}
+	)
+	require.NoError(t, err, "insert never-connected pool machine")
 	return machineID
 }
 
@@ -1860,42 +1361,27 @@ func (f providerRuntimeStorageFixture) insertInactiveBYOMachine(
 	seed string,
 ) uuid.UUID {
 	t.Helper()
-	machine, err := f.store.Execution().CreateDaemonMachine(
-		ctx,
-		executionstore.CreateDaemonMachineInput{
-			OrgID:          testOrgID,
-			DisplayName:    "provider runtime byo " + seed,
-			IdempotencyKey: "provider-runtime-byo-" + seed,
-		},
-	)
-	if err != nil {
-		t.Fatalf("create BYO runtime exclusion machine: %v", err)
-	}
-	token, err := f.store.Execution().CreateBYOMachineDaemonToken(
-		ctx,
-		executionstore.CreateBYOMachineDaemonTokenInput{
-			OrgID:     testOrgID,
-			MachineID: machine.ID,
-			Name:      "provider-runtime-byo",
-		},
-	)
-	if err != nil {
-		t.Fatalf("create BYO runtime exclusion token: %v", err)
-	}
-	runtime, err := f.store.Execution().RegisterDaemonRuntime(
-		ctx,
-		executionstore.RegisterDaemonRuntimeInput{
-			OrgID:            testOrgID,
-			MachineID:        machine.ID,
-			DaemonTokenID:    token.Record.ID,
-			DaemonInstanceID: uuid.New(),
-			DaemonVersion:    "1.0.0",
-			LeaseTimeout:     time.Minute,
-		},
-	)
-	if err != nil {
-		t.Fatalf("register BYO runtime exclusion daemon: %v", err)
-	}
+	machine, err := f.store.Execution().CreateDaemonMachine(ctx, executionstore.CreateDaemonMachineInput{
+		OrgID:          testOrgID,
+		DisplayName:    "provider runtime byo " + seed,
+		IdempotencyKey: "provider-runtime-byo-" + seed,
+	})
+	require.NoError(t, err, "create BYO runtime exclusion machine")
+	token, err := f.store.Execution().CreateBYOMachineDaemonToken(ctx, executionstore.CreateBYOMachineDaemonTokenInput{
+		OrgID:     testOrgID,
+		MachineID: machine.ID,
+		Name:      "provider-runtime-byo",
+	})
+	require.NoError(t, err, "create BYO runtime exclusion token")
+	runtime, err := f.store.Execution().RegisterDaemonRuntime(ctx, executionstore.RegisterDaemonRuntimeInput{
+		OrgID:            testOrgID,
+		MachineID:        machine.ID,
+		DaemonTokenID:    token.Record.ID,
+		DaemonInstanceID: uuid.New(),
+		DaemonVersion:    "1.0.0",
+		LeaseTimeout:     time.Minute,
+	})
+	require.NoError(t, err, "register BYO runtime exclusion daemon")
 	expireDaemonRuntimeLeaseForTest(t, ctx, f.store, testOrgID, machine.ID, runtime.ID)
 	return machine.ID
 }
@@ -1911,12 +1397,8 @@ UPDATE machines
 SET provider_runtime_mismatch_since = statement_timestamp() - interval '5 minutes'
 WHERE org_id = $1 AND id = $2 AND provider_runtime_mismatch_since IS NOT NULL
 `, testOrgID, machineID)
-	if err != nil {
-		t.Fatalf("backdate provider runtime mismatch: %v", err)
-	}
-	if tag.RowsAffected() != 1 {
-		t.Fatalf("backdate provider runtime mismatch rows = %d, want 1", tag.RowsAffected())
-	}
+	require.NoError(t, err, "backdate provider runtime mismatch")
+	require.Equal(t, int64(1), tag.RowsAffected(), "backdate provider runtime mismatch rows")
 }
 
 func (f providerRuntimeStorageFixture) dueCandidate(
@@ -1947,13 +1429,9 @@ func (f providerRuntimeStorageFixture) discoveryCandidate(
 	machineID uuid.UUID,
 ) executionstore.ProviderRuntimeCandidate {
 	t.Helper()
-	candidates, err := f.store.Execution().ListProviderRuntimeDiscoveryCandidates(
-		ctx,
-		executionstore.ListProviderRuntimeCandidatesInput{},
-	)
-	if err != nil {
-		t.Fatalf("list provider runtime discovery candidate: %v", err)
-	}
+	candidates, err := f.store.Execution().ListProviderRuntimeDiscoveryCandidates(ctx,
+		executionstore.ListProviderRuntimeCandidatesInput{})
+	require.NoError(t, err, "list provider runtime discovery candidate")
 	var candidate executionstore.ProviderRuntimeCandidate
 	for _, current := range candidates {
 		if current.MachineID == machineID {
@@ -1961,9 +1439,8 @@ func (f providerRuntimeStorageFixture) discoveryCandidate(
 			break
 		}
 	}
-	if candidate.MachineID == uuid.Nil {
-		t.Fatalf("machine %s was not a provider runtime discovery candidate", machineID)
-	}
+	require.NotEqual(t, uuid.Nil, candidate.MachineID, "machine %s was not a provider runtime discovery candidate",
+		machineID)
 	return candidate
 }
 
@@ -1974,16 +1451,9 @@ func listDueProviderRuntimeCandidatesForTest(
 	grace time.Duration,
 ) []executionstore.ProviderRuntimeCandidate {
 	t.Helper()
-	candidates, err := store.Execution().ListDueProviderRuntimeMismatches(
-		ctx,
-		executionstore.ListDueProviderRuntimeMismatchesInput{
-			ConfirmationGrace: grace,
-			InactivityGrace:   grace,
-		},
-	)
-	if err != nil {
-		t.Fatalf("list due provider runtime mismatches: %v", err)
-	}
+	candidates, err := store.Execution().ListDueProviderRuntimeMismatches(ctx,
+		executionstore.ListDueProviderRuntimeMismatchesInput{ConfirmationGrace: grace, InactivityGrace: grace})
+	require.NoError(t, err, "list due provider runtime mismatches")
 	return candidates
 }
 
@@ -2011,12 +1481,8 @@ SET provider_runtime_mismatch_since = statement_timestamp(),
     updated_at = statement_timestamp()
 WHERE org_id = $1 AND id = $2
 `, testOrgID, machineID)
-		if err != nil {
-			t.Fatalf("seed provider runtime mismatch for %s: %v", machineID, err)
-		}
-		if tag.RowsAffected() != 1 {
-			t.Fatalf("seed provider runtime mismatch rows for %s = %d, want 1", machineID, tag.RowsAffected())
-		}
+		require.NoError(t, err, "seed provider runtime mismatch for %s", machineID)
+		require.Equal(t, int64(1), tag.RowsAffected(), "seed provider runtime mismatch rows for %s", machineID)
 	}
 }
 
@@ -2029,14 +1495,9 @@ func assertProviderRuntimeMismatchClearedForTest(
 	t.Helper()
 	for _, machineID := range machineIDs {
 		var mismatchSince *time.Time
-		if err := pool.QueryRow(
-			ctx,
-			`SELECT provider_runtime_mismatch_since FROM machines WHERE org_id = $1 AND id = $2`,
-			testOrgID,
-			machineID,
-		).Scan(&mismatchSince); err != nil {
-			t.Fatalf("load provider runtime mismatch for %s: %v", machineID, err)
-		}
+		require.NoError(t, pool.QueryRow(ctx,
+			`SELECT provider_runtime_mismatch_since FROM machines WHERE org_id = $1 AND id = $2`, testOrgID,
+			machineID).Scan(&mismatchSince), "load provider runtime mismatch for %s", machineID)
 		if mismatchSince != nil {
 			t.Fatalf("provider runtime mismatch for %s was not cleared: %s", machineID, *mismatchSince)
 		}

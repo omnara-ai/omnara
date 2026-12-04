@@ -15,77 +15,46 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sts/types"
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/secrets"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestSignerApply(t *testing.T) {
-	signer, err := NewSigner(
-		"bedrock-mantle",
-		"us-west-2",
-		credentials.NewStaticCredentialsProvider("AKIAEXAMPLE", "secret", "session-token"),
-	)
-	if err != nil {
-		t.Fatalf("create signer: %v", err)
-	}
+	signer, err := NewSigner("bedrock-mantle", "us-west-2",
+		credentials.NewStaticCredentialsProvider("AKIAEXAMPLE", "secret", "session-token"))
+	require.NoError(t, err, "create signer")
 	body := []byte(`{"model":"test"}`)
-	request, err := http.NewRequestWithContext(
-		context.Background(),
-		http.MethodPost,
-		"https://bedrock-mantle.us-west-2.api.aws/v1/chat/completions",
-		bytes.NewReader(body),
-	)
-	if err != nil {
-		t.Fatalf("create request: %v", err)
-	}
-	if err := signer.Apply(request); err != nil {
-		t.Fatalf("sign request: %v", err)
-	}
+	request, err := http.NewRequestWithContext(context.Background(), http.MethodPost,
+		"https://bedrock-mantle.us-west-2.api.aws/v1/chat/completions", bytes.NewReader(body))
+	require.NoError(t, err, "create request")
+	require.NoError(t, signer.Apply(request), "sign request")
 	authorization := request.Header.Get("Authorization")
 	for _, want := range []string{
 		"AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/",
 		"/us-west-2/bedrock-mantle/aws4_request",
 		"x-amz-content-sha256",
 	} {
-		if !strings.Contains(authorization, want) {
-			t.Errorf("Authorization header %q does not contain %q", authorization, want)
-		}
+		assert.Contains(t, authorization, want, "Authorization header %q does not contain %q", authorization,
+			want)
 	}
-	if request.Header.Get("X-Amz-Security-Token") != "session-token" {
-		t.Errorf("X-Amz-Security-Token = %q", request.Header.Get("X-Amz-Security-Token"))
-	}
+	assert.Equal(t, "session-token", request.Header.Get("X-Amz-Security-Token"), "X-Amz-Security-Token")
 	const expectedPayloadHash = "d50ed5ca99175e8e9191d49bd594c590623a297046d7cd095b6a7ee25734da06"
-	if got := request.Header.Get("X-Amz-Content-Sha256"); got != expectedPayloadHash {
-		t.Errorf("X-Amz-Content-Sha256 = %q, want %q", got, expectedPayloadHash)
-	}
-	if strings.Contains(authorization, "content-length") {
-		t.Errorf("Authorization header signs content-length: %q", authorization)
-	}
+	assert.Equal(t, expectedPayloadHash, request.Header.Get("X-Amz-Content-Sha256"), "X-Amz-Content-Sha256")
+	assert.NotContains(t, authorization, "content-length", "Authorization header signs content-length: %q",
+		authorization)
 	gotBody, err := io.ReadAll(request.Body)
-	if err != nil {
-		t.Fatalf("read request body: %v", err)
-	}
-	if !bytes.Equal(gotBody, body) {
-		t.Fatalf("signed body = %s, want %s", gotBody, body)
-	}
+	require.NoError(t, err, "read request body")
+	require.True(t, bytes.Equal(gotBody, body), "signed body = %s, want %s", gotBody, body)
 }
 
 func TestSignerApplyRejectsNonReplayableBody(t *testing.T) {
-	signer, err := NewSigner(
-		"bedrock-mantle",
-		"us-west-2",
-		credentials.NewStaticCredentialsProvider("AKIAEXAMPLE", "secret", ""),
-	)
-	if err != nil {
-		t.Fatalf("create signer: %v", err)
-	}
-	request, err := http.NewRequestWithContext(
-		context.Background(),
-		http.MethodPost,
+	signer, err := NewSigner("bedrock-mantle", "us-west-2",
+		credentials.NewStaticCredentialsProvider("AKIAEXAMPLE", "secret", ""))
+	require.NoError(t, err, "create signer")
+	request, err := http.NewRequestWithContext(context.Background(), http.MethodPost,
 		"https://bedrock-mantle.us-west-2.api.aws/v1/chat/completions",
-		io.NopCloser(strings.NewReader(`{"model":"test"}`)),
-	)
-	if err != nil {
-		t.Fatalf("create request: %v", err)
-	}
+		io.NopCloser(strings.NewReader(`{"model":"test"}`)))
+	require.NoError(t, err, "create request")
 	if err := signer.Apply(request); err == nil || !strings.Contains(err.Error(), "must be replayable") {
 		t.Fatalf("sign non-replayable request error = %v", err)
 	}
@@ -98,15 +67,9 @@ func TestAssumeRoleCredentialProvider(t *testing.T) {
 		input *sts.AssumeRoleInput,
 		_ ...func(*sts.Options),
 	) (*sts.AssumeRoleOutput, error) {
-		if got := aws.ToString(input.RoleArn); got != "arn:aws:iam::123456789012:role/ReadOnly" {
-			t.Fatalf("role ARN = %q", got)
-		}
-		if got := aws.ToString(input.RoleSessionName); got != "omnara" {
-			t.Fatalf("role session name = %q", got)
-		}
-		if got := aws.ToString(input.ExternalId); got != "external" {
-			t.Fatalf("external ID = %q", got)
-		}
+		require.Equal(t, "arn:aws:iam::123456789012:role/ReadOnly", aws.ToString(input.RoleArn), "role ARN")
+		require.Equal(t, "omnara", aws.ToString(input.RoleSessionName), "role session name")
+		require.Equal(t, "external", aws.ToString(input.ExternalId), "external ID")
 		return &sts.AssumeRoleOutput{Credentials: &types.Credentials{
 			AccessKeyId:     aws.String("ASIAASSUMED"),
 			SecretAccessKey: aws.String("assumed-secret"),
@@ -114,22 +77,14 @@ func TestAssumeRoleCredentialProvider(t *testing.T) {
 			Expiration:      &expires,
 		}}, nil
 	})
-	provider := newAssumeRoleCredentialProvider(
-		client,
-		"arn:aws:iam::123456789012:role/ReadOnly",
-		"external",
-	)
+	provider := newAssumeRoleCredentialProvider(client, "arn:aws:iam::123456789012:role/ReadOnly", "external")
 	resolved, err := provider.Retrieve(context.Background())
-	if err != nil {
-		t.Fatalf("assume role: %v", err)
-	}
-	if resolved.AccessKeyID != "ASIAASSUMED" ||
-		resolved.SecretAccessKey != "assumed-secret" ||
-		resolved.SessionToken != "assumed-session" ||
-		!resolved.CanExpire ||
-		!resolved.Expires.Equal(expires) {
-		t.Fatalf("resolved credentials = %+v", resolved)
-	}
+	require.NoError(t, err, "assume role")
+	require.Equal(t, "ASIAASSUMED", resolved.AccessKeyID, "resolved credentials = %+v", resolved)
+	require.Equal(t, "assumed-secret", resolved.SecretAccessKey, "resolved credentials = %+v", resolved)
+	require.Equal(t, "assumed-session", resolved.SessionToken, "resolved credentials = %+v", resolved)
+	require.True(t, resolved.CanExpire, "resolved credentials = %+v", resolved)
+	require.True(t, resolved.Expires.Equal(expires), "resolved credentials = %+v", resolved)
 }
 
 func TestResolveCredentialProviderScopesSecretVersionByRegion(t *testing.T) {
@@ -138,20 +93,14 @@ func TestResolveCredentialProviderScopesSecretVersionByRegion(t *testing.T) {
 	versionID := uuid.New()
 	payload := testAssumeRolePayload()
 	first, err := ResolveCredentialProvider(cache, secretID, versionID, "us-west-2", payload)
-	if err != nil {
-		t.Fatalf("get first provider: %v", err)
-	}
+	require.NoError(t, err, "get first provider")
 	sameRegion, err := ResolveCredentialProvider(cache, secretID, versionID, "us-west-2", payload)
-	if err != nil {
-		t.Fatalf("get same-region provider: %v", err)
-	}
+	require.NoError(t, err, "get same-region provider")
 	if first != sameRegion {
 		t.Fatal("same secret version and region returned different providers")
 	}
 	differentRegion, err := ResolveCredentialProvider(cache, secretID, versionID, "us-east-1", payload)
-	if err != nil {
-		t.Fatalf("get different-region provider: %v", err)
-	}
+	require.NoError(t, err, "get different-region provider")
 	if first == differentRegion {
 		t.Fatal("same secret version in different regions returned the same provider")
 	}
@@ -159,9 +108,8 @@ func TestResolveCredentialProviderScopesSecretVersionByRegion(t *testing.T) {
 
 func TestResolveCredentialProviderRequiresCacheForAssumeRole(t *testing.T) {
 	_, err := ResolveCredentialProvider(nil, uuid.New(), uuid.New(), "us-west-2", testAssumeRolePayload())
-	if err == nil || !strings.Contains(err.Error(), "credential cache is required") {
-		t.Fatalf("resolve role provider error = %v, want missing credential cache", err)
-	}
+	require.Error(t, err, "resolve role provider error")
+	require.Contains(t, err.Error(), "credential cache is required", "resolve role provider error")
 }
 
 func TestResolveCredentialProviderReplacesRotatedSecret(t *testing.T) {
@@ -169,13 +117,9 @@ func TestResolveCredentialProviderReplacesRotatedSecret(t *testing.T) {
 	secretID := uuid.New()
 	payload := testAssumeRolePayload()
 	first, err := ResolveCredentialProvider(cache, secretID, uuid.New(), "us-west-2", payload)
-	if err != nil {
-		t.Fatalf("get first provider: %v", err)
-	}
+	require.NoError(t, err, "get first provider")
 	second, err := ResolveCredentialProvider(cache, secretID, uuid.New(), "us-west-2", payload)
-	if err != nil {
-		t.Fatalf("get rotated provider: %v", err)
-	}
+	require.NoError(t, err, "get rotated provider")
 	if first == second {
 		t.Fatal("rotated secret version reused the previous provider")
 	}
@@ -187,9 +131,7 @@ func TestResolveCredentialProviderEvictsLeastRecentlyUsed(t *testing.T) {
 	resolve := func(secretID, versionID uuid.UUID) aws.CredentialsProvider {
 		t.Helper()
 		provider, err := ResolveCredentialProvider(cache, secretID, versionID, "us-west-2", payload)
-		if err != nil {
-			t.Fatalf("resolve provider: %v", err)
-		}
+		require.NoError(t, err, "resolve provider")
 		return provider
 	}
 	firstSecretID, firstVersionID := uuid.New(), uuid.New()
@@ -207,17 +149,13 @@ func TestResolveCredentialProviderEvictsLeastRecentlyUsed(t *testing.T) {
 	if got := resolve(secondSecretID, secondVersionID); got == second {
 		t.Fatal("least recently used provider was not evicted")
 	}
-	if got := cache.entries.Len(); got != maxCredentialCacheEntries {
-		t.Fatalf("cache entries = %d, want %d", got, maxCredentialCacheEntries)
-	}
+	require.Equal(t, maxCredentialCacheEntries, cache.entries.Len(), "cache entries")
 }
 
 func newTestCredentialCache(t *testing.T) *CredentialCache {
 	t.Helper()
 	cache, err := NewCredentialCache()
-	if err != nil {
-		t.Fatalf("create SigV4 credential cache: %v", err)
-	}
+	require.NoError(t, err, "create SigV4 credential cache")
 	return cache
 }
 

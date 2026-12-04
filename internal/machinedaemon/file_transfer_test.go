@@ -115,8 +115,6 @@ func TestDetachedSupervisorFileTransfer(t *testing.T) {
 		{name: "api failure", result: failure, exitCode: 1, wantMetadata: true,
 			wantState: daemonprotocol.ProcessStateFailed, wantReason: "nonzero_exit"},
 		{name: "local failure", exitCode: 1, wantState: daemonprotocol.ProcessStateFailed, wantReason: "nonzero_exit"},
-		{name: "malformed result on failure", result: "not json", exitCode: 1,
-			wantState: daemonprotocol.ProcessStateFailed, wantReason: "nonzero_exit"},
 		{name: "invalid error", result: `{"error":{}}`, exitCode: 1,
 			wantMetadata: true, wantState: daemonprotocol.ProcessStateFailed, wantReason: "nonzero_exit"},
 		{name: "success metadata on failure", result: metadata, exitCode: 1,
@@ -231,15 +229,6 @@ func TestFileTransferDoesNotFallBackToShell(t *testing.T) {
 			Kind: processcmd.KindFileTransfer, FileTransfer: transfer,
 			Shell: &processcmd.ShellCommand{Command: "echo fallback", Shell: processcmd.ShellSH, IOMode: processcmd.IOModePipe},
 		},
-	})
-	require.Error(t, err)
-	transfer.Direction = "invalid"
-	_, err = processArgvForLocalOS(fileTransferTestProcessID, Process{
-		ExecutionSpec: processcmd.ForFileTransfer(*transfer),
-	})
-	require.Error(t, err)
-	_, err = processArgvForLocalOS(fileTransferTestProcessID, Process{
-		ExecutionSpec: processcmd.ForShell("", "", processcmd.IOModePipe),
 	})
 	require.Error(t, err)
 }

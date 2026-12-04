@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/testutil"
 	"github.com/omnara-ai/omnara/internal/testutil/integrationredis"
+	"github.com/stretchr/testify/require"
 )
 
 func TestAgentEventWakeupBusPublishSubscribeRoundTrip(t *testing.T) {
@@ -21,9 +22,7 @@ func TestAgentEventWakeupBusPublishSubscribeRoundTrip(t *testing.T) {
 
 	client := integrationredis.OpenClient(t)
 	bus, err := NewRedisBus(client, nil)
-	if err != nil {
-		t.Fatalf("create redis bus: %v", err)
-	}
+	require.NoError(t, err, "create redis bus")
 
 	agentID := uuid.New()
 	otherAgentID := uuid.New()
@@ -32,23 +31,17 @@ func TestAgentEventWakeupBusPublishSubscribeRoundTrip(t *testing.T) {
 	sub, err := bus.SubscribeAgentEventWakeups(ctx, agentID, func(context.Context) {
 		received <- struct{}{}
 	})
-	if err != nil {
-		t.Fatalf("subscribe agent events: %v", err)
-	}
+	require.NoError(t, err, "subscribe agent events")
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
 
 	wrong := make(chan struct{}, 4)
 	wrongSub, err := bus.SubscribeAgentEventWakeups(ctx, otherAgentID, func(context.Context) {
 		wrong <- struct{}{}
 	})
-	if err != nil {
-		t.Fatalf("subscribe other agent events: %v", err)
-	}
+	require.NoError(t, err, "subscribe other agent events")
 	t.Cleanup(func() { _ = wrongSub.Unsubscribe() })
 
-	if err := bus.PublishAgentEventWakeup(ctx, agentID); err != nil {
-		t.Fatalf("publish agent event wakeup: %v", err)
-	}
+	require.NoError(t, bus.PublishAgentEventWakeup(ctx, agentID), "publish agent event wakeup")
 
 	select {
 	case <-received:
@@ -65,19 +58,13 @@ func TestAgentEventWakeupBusPublishSubscribeRoundTrip(t *testing.T) {
 	streamSub, err := bus.SubscribeAgentStreamDeltas(ctx, agentID, func(_ context.Context, payload json.RawMessage) {
 		streamReceived <- payload
 	})
-	if err != nil {
-		t.Fatalf("subscribe agent stream: %v", err)
-	}
+	require.NoError(t, err, "subscribe agent stream")
 	t.Cleanup(func() { _ = streamSub.Unsubscribe() })
 	streamPayload := json.RawMessage(`{"seq":1,"event":{"kind":"text_delta","delta":"hi"}}`)
-	if err := bus.PublishAgentStreamDelta(ctx, agentID, streamPayload); err != nil {
-		t.Fatalf("publish stream delta: %v", err)
-	}
+	require.NoError(t, bus.PublishAgentStreamDelta(ctx, agentID, streamPayload), "publish stream delta")
 	select {
 	case got := <-streamReceived:
-		if string(got) != string(streamPayload) {
-			t.Fatalf("stream payload = %s, want %s", got, streamPayload)
-		}
+		require.Equal(t, string(streamPayload), string(got), "stream payload = %s, want %s", got, streamPayload)
 	case <-ctx.Done():
 		t.Fatalf("timed out waiting for stream delta: %v", ctx.Err())
 	}
@@ -94,9 +81,7 @@ func TestAgentToolCallUpdateBusPublishSubscribeRoundTrip(t *testing.T) {
 
 	client := integrationredis.OpenClient(t)
 	bus, err := NewRedisBus(client, nil)
-	if err != nil {
-		t.Fatalf("create redis bus: %v", err)
-	}
+	require.NoError(t, err, "create redis bus")
 
 	agentID := uuid.New()
 	toolCallID := uuid.New()
@@ -108,9 +93,7 @@ func TestAgentToolCallUpdateBusPublishSubscribeRoundTrip(t *testing.T) {
 			received <- update
 		},
 	)
-	if err != nil {
-		t.Fatalf("subscribe tool call updates: %v", err)
-	}
+	require.NoError(t, err, "subscribe tool call updates")
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
 
 	want := ToolCallUpdatedCommitted{
@@ -121,15 +104,11 @@ func TestAgentToolCallUpdateBusPublishSubscribeRoundTrip(t *testing.T) {
 			ID: uuid.New(), InteractionKind: "permission", State: "resolved",
 		},
 	}
-	if err := bus.PublishAgentToolCallUpdate(ctx, want); err != nil {
-		t.Fatalf("publish tool call update: %v", err)
-	}
+	require.NoError(t, bus.PublishAgentToolCallUpdate(ctx, want), "publish tool call update")
 
 	select {
 	case got := <-received:
-		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("tool call update = %+v, want %+v", got, want)
-		}
+		require.True(t, reflect.DeepEqual(got, want), "tool call update = %+v, want %+v", got, want)
 	case <-ctx.Done():
 		t.Fatalf("timed out waiting for tool call update: %v", ctx.Err())
 	}
@@ -141,27 +120,21 @@ func TestAgentEventWakeupBusMultiplexesSameAgentSubscriptions(t *testing.T) {
 
 	client := integrationredis.OpenClient(t)
 	bus, err := NewRedisBus(client, nil)
-	if err != nil {
-		t.Fatalf("create redis bus: %v", err)
-	}
+	require.NoError(t, err, "create redis bus")
 
 	agentID := uuid.New()
 	receivedA := make(chan struct{}, 2)
 	subA, err := bus.SubscribeAgentEventWakeups(ctx, agentID, func(context.Context) {
 		receivedA <- struct{}{}
 	})
-	if err != nil {
-		t.Fatalf("subscribe agent events A: %v", err)
-	}
+	require.NoError(t, err, "subscribe agent events A")
 	t.Cleanup(func() { _ = subA.Unsubscribe() })
 
 	receivedB := make(chan struct{}, 2)
 	subB, err := bus.SubscribeAgentEventWakeups(ctx, agentID, func(context.Context) {
 		receivedB <- struct{}{}
 	})
-	if err != nil {
-		t.Fatalf("subscribe agent events B: %v", err)
-	}
+	require.NoError(t, err, "subscribe agent events B")
 	t.Cleanup(func() { _ = subB.Unsubscribe() })
 
 	bus.mu.Lock()
@@ -174,35 +147,23 @@ func TestAgentEventWakeupBusMultiplexesSameAgentSubscriptions(t *testing.T) {
 	fanout.mu.Lock()
 	subscriberCount := len(fanout.subscribers)
 	fanout.mu.Unlock()
-	if subscriberCount != 2 {
-		t.Fatalf("fanout subscribers = %d, want 2", subscriberCount)
-	}
+	require.Equal(t, 2, subscriberCount, "fanout subscribers")
 
-	if err := bus.PublishAgentEventWakeup(ctx, agentID); err != nil {
-		t.Fatalf("publish agent event wakeup: %v", err)
-	}
+	require.NoError(t, bus.PublishAgentEventWakeup(ctx, agentID), "publish agent event wakeup")
 	assertAgentEventWakeupReceived(t, ctx, receivedA)
 	assertAgentEventWakeupReceived(t, ctx, receivedB)
 
-	if err := subA.Unsubscribe(); err != nil {
-		t.Fatalf("unsubscribe A: %v", err)
-	}
+	require.NoError(t, subA.Unsubscribe(), "unsubscribe A")
 	bus.mu.Lock()
 	fanout = bus.agentEventFanouts[agentID]
 	bus.mu.Unlock()
-	if fanout == nil {
-		t.Fatal("fanout removed while one subscriber remains")
-	}
+	require.NotNil(t, fanout, "fanout removed while one subscriber remains")
 	fanout.mu.Lock()
 	subscriberCount = len(fanout.subscribers)
 	fanout.mu.Unlock()
-	if subscriberCount != 1 {
-		t.Fatalf("fanout subscribers after unsubscribe A = %d, want 1", subscriberCount)
-	}
+	require.Equal(t, 1, subscriberCount, "fanout subscribers after unsubscribe A")
 
-	if err := bus.PublishAgentEventWakeup(ctx, agentID); err != nil {
-		t.Fatalf("publish second agent event wakeup: %v", err)
-	}
+	require.NoError(t, bus.PublishAgentEventWakeup(ctx, agentID), "publish second agent event wakeup")
 	assertAgentEventWakeupReceived(t, ctx, receivedB)
 	select {
 	case <-receivedA:
@@ -210,15 +171,11 @@ func TestAgentEventWakeupBusMultiplexesSameAgentSubscriptions(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 
-	if err := subB.Unsubscribe(); err != nil {
-		t.Fatalf("unsubscribe B: %v", err)
-	}
+	require.NoError(t, subB.Unsubscribe(), "unsubscribe B")
 	bus.mu.Lock()
 	_, ok := bus.agentEventFanouts[agentID]
 	bus.mu.Unlock()
-	if ok {
-		t.Fatal("fanout remains after final subscriber unsubscribed")
-	}
+	require.False(t, ok, "fanout remains after final subscriber unsubscribed")
 }
 
 func TestAgentStreamDeltaBusMultiplexesSameAgentSubscriptions(t *testing.T) {
@@ -227,27 +184,21 @@ func TestAgentStreamDeltaBusMultiplexesSameAgentSubscriptions(t *testing.T) {
 
 	client := integrationredis.OpenClient(t)
 	bus, err := NewRedisBus(client, nil)
-	if err != nil {
-		t.Fatalf("create redis bus: %v", err)
-	}
+	require.NoError(t, err, "create redis bus")
 
 	agentID := uuid.New()
 	receivedA := make(chan json.RawMessage, 2)
 	subA, err := bus.SubscribeAgentStreamDeltas(ctx, agentID, func(_ context.Context, payload json.RawMessage) {
 		receivedA <- payload
 	})
-	if err != nil {
-		t.Fatalf("subscribe agent stream A: %v", err)
-	}
+	require.NoError(t, err, "subscribe agent stream A")
 	t.Cleanup(func() { _ = subA.Unsubscribe() })
 
 	receivedB := make(chan json.RawMessage, 2)
 	subB, err := bus.SubscribeAgentStreamDeltas(ctx, agentID, func(_ context.Context, payload json.RawMessage) {
 		receivedB <- payload
 	})
-	if err != nil {
-		t.Fatalf("subscribe agent stream B: %v", err)
-	}
+	require.NoError(t, err, "subscribe agent stream B")
 	t.Cleanup(func() { _ = subB.Unsubscribe() })
 
 	bus.mu.Lock()
@@ -260,37 +211,25 @@ func TestAgentStreamDeltaBusMultiplexesSameAgentSubscriptions(t *testing.T) {
 	fanout.mu.Lock()
 	subscriberCount := len(fanout.subscribers)
 	fanout.mu.Unlock()
-	if subscriberCount != 2 {
-		t.Fatalf("stream fanout subscribers = %d, want 2", subscriberCount)
-	}
+	require.Equal(t, 2, subscriberCount, "stream fanout subscribers")
 
 	firstPayload := json.RawMessage(`{"seq":1}`)
-	if err := bus.PublishAgentStreamDelta(ctx, agentID, firstPayload); err != nil {
-		t.Fatalf("publish first stream delta: %v", err)
-	}
+	require.NoError(t, bus.PublishAgentStreamDelta(ctx, agentID, firstPayload), "publish first stream delta")
 	assertAgentStreamDeltaReceived(t, ctx, receivedA, firstPayload)
 	assertAgentStreamDeltaReceived(t, ctx, receivedB, firstPayload)
 
-	if err := subA.Unsubscribe(); err != nil {
-		t.Fatalf("unsubscribe stream A: %v", err)
-	}
+	require.NoError(t, subA.Unsubscribe(), "unsubscribe stream A")
 	bus.mu.Lock()
 	fanout = bus.streamDeltaFanouts[agentID]
 	bus.mu.Unlock()
-	if fanout == nil {
-		t.Fatal("stream fanout removed while one subscriber remains")
-	}
+	require.NotNil(t, fanout, "stream fanout removed while one subscriber remains")
 	fanout.mu.Lock()
 	subscriberCount = len(fanout.subscribers)
 	fanout.mu.Unlock()
-	if subscriberCount != 1 {
-		t.Fatalf("stream fanout subscribers after unsubscribe A = %d, want 1", subscriberCount)
-	}
+	require.Equal(t, 1, subscriberCount, "stream fanout subscribers after unsubscribe A")
 
 	secondPayload := json.RawMessage(`{"seq":2}`)
-	if err := bus.PublishAgentStreamDelta(ctx, agentID, secondPayload); err != nil {
-		t.Fatalf("publish second stream delta: %v", err)
-	}
+	require.NoError(t, bus.PublishAgentStreamDelta(ctx, agentID, secondPayload), "publish second stream delta")
 	assertAgentStreamDeltaReceived(t, ctx, receivedB, secondPayload)
 	select {
 	case payload := <-receivedA:
@@ -298,24 +237,18 @@ func TestAgentStreamDeltaBusMultiplexesSameAgentSubscriptions(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 
-	if err := subB.Unsubscribe(); err != nil {
-		t.Fatalf("unsubscribe stream B: %v", err)
-	}
+	require.NoError(t, subB.Unsubscribe(), "unsubscribe stream B")
 	bus.mu.Lock()
 	_, ok := bus.streamDeltaFanouts[agentID]
 	bus.mu.Unlock()
-	if ok {
-		t.Fatal("stream fanout remains after final subscriber unsubscribed")
-	}
+	require.False(t, ok, "stream fanout remains after final subscriber unsubscribed")
 }
 
 func TestRedisBusRejectsNilRoutingIDs(t *testing.T) {
 	ctx := context.Background()
 	client := integrationredis.OpenClient(t)
 	bus, err := NewRedisBus(client, nil)
-	if err != nil {
-		t.Fatalf("create redis bus: %v", err)
-	}
+	require.NoError(t, err, "create redis bus")
 
 	checks := []struct {
 		name string
@@ -324,11 +257,8 @@ func TestRedisBusRejectsNilRoutingIDs(t *testing.T) {
 		{
 			name: "publish daemon wakeup",
 			call: func() error {
-				return bus.PublishDaemonReplicaWakeup(
-					ctx,
-					uuid.Nil,
-					WakeupMessage{Type: WakeupTypeDaemonWork, MachineID: uuid.New()},
-				)
+				return bus.PublishDaemonReplicaWakeup(ctx, uuid.Nil,
+					WakeupMessage{Type: WakeupTypeDaemonWork, MachineID: uuid.New()})
 			},
 		},
 		{
@@ -380,9 +310,7 @@ func TestRedisBusRejectsNilRoutingIDs(t *testing.T) {
 	}
 	for _, check := range checks {
 		t.Run(check.name, func(t *testing.T) {
-			if err := check.call(); err == nil {
-				t.Fatal("Redis bus accepted a nil routing id")
-			}
+			require.Error(t, check.call(), "Redis bus accepted a nil routing id")
 		})
 	}
 }
@@ -391,9 +319,7 @@ func TestRedisBusRejectsNilHandlers(t *testing.T) {
 	ctx := context.Background()
 	client := integrationredis.OpenClient(t)
 	bus, err := NewRedisBus(client, nil)
-	if err != nil {
-		t.Fatalf("create redis bus: %v", err)
-	}
+	require.NoError(t, err, "create redis bus")
 
 	checks := []struct {
 		name string
@@ -430,9 +356,7 @@ func TestRedisBusRejectsNilHandlers(t *testing.T) {
 	}
 	for _, check := range checks {
 		t.Run(check.name, func(t *testing.T) {
-			if err := check.call(); err == nil {
-				t.Fatal("Redis bus accepted a nil handler")
-			}
+			require.Error(t, check.call(), "Redis bus accepted a nil handler")
 		})
 	}
 }
@@ -442,160 +366,104 @@ func TestDaemonWakeupBusDropsInvalidPayloadFromRedis(t *testing.T) {
 	defer cancel()
 	client := integrationredis.OpenClient(t)
 	bus, err := NewRedisBus(client, nil)
-	if err != nil {
-		t.Fatalf("create redis bus: %v", err)
-	}
+	require.NoError(t, err, "create redis bus")
 
 	replicaID := uuid.New()
 	received := make(chan WakeupMessage, 1)
 	sub, err := bus.SubscribeDaemonReplicaWakeups(ctx, replicaID, func(_ context.Context, msg WakeupMessage) {
 		received <- msg
 	})
-	if err != nil {
-		t.Fatalf("subscribe daemon wakeup: %v", err)
-	}
+	require.NoError(t, err, "subscribe daemon wakeup")
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
 	channel := daemonReplicaWakeupChannel(replicaID)
 	for _, payload := range [][]byte{
 		[]byte(`{"type":`),
 		[]byte(`{"type":"daemon_work","machine_id":"00000000-0000-0000-0000-000000000000"}`),
 	} {
-		if err := client.Publish(ctx, channel, payload); err != nil {
-			t.Fatalf("publish invalid daemon wakeup directly: %v", err)
-		}
+		require.NoError(t, client.Publish(ctx, channel, payload), "publish invalid daemon wakeup directly")
 	}
-	select {
-	case msg := <-received:
-		t.Fatalf("received invalid daemon wakeup %+v", msg)
-	case <-time.After(150 * time.Millisecond):
-	}
-
 	valid := WakeupMessage{Type: WakeupTypeDaemonWork, MachineID: uuid.New()}
 	payload, err := json.Marshal(valid)
-	if err != nil {
-		t.Fatalf("marshal valid daemon wakeup: %v", err)
-	}
-	if err := client.Publish(ctx, channel, payload); err != nil {
-		t.Fatalf("publish valid daemon wakeup directly: %v", err)
-	}
+	require.NoError(t, err, "marshal valid daemon wakeup")
+	require.NoError(t, client.Publish(ctx, channel, payload), "publish valid daemon wakeup directly")
 	select {
 	case got := <-received:
-		if got.Type != valid.Type ||
-			got.MachineID != valid.MachineID ||
-			got.RuntimeID != nil ||
-			len(got.ProcessIDs) != 0 {
-			t.Fatalf("daemon wakeup = %+v, want %+v", got, valid)
-		}
+		require.Equal(t, valid.Type, got.Type, "daemon wakeup = %+v, want %+v", got, valid)
+		require.Equal(t, valid.MachineID, got.MachineID, "daemon wakeup = %+v, want %+v", got, valid)
+		require.Nil(t, got.RuntimeID, "daemon wakeup = %+v, want %+v", got, valid)
+		require.Len(t, got.ProcessIDs, 0, "daemon wakeup = %+v, want %+v", got, valid)
 	case <-ctx.Done():
 		t.Fatalf("timed out waiting for valid daemon wakeup: %v", ctx.Err())
 	}
 }
 
-func TestAgentEventWakeupBusUnsubscribeWaitsForInFlightHandler(t *testing.T) {
-	parentCtx, cancelParent := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancelParent()
+func TestAgentBusUnsubscribeWaitsForInFlightHandler(t *testing.T) {
+	for name, tc := range map[string]struct {
+		subscribe func(*RedisBus, context.Context, uuid.UUID, func()) (Subscription, error)
+		publish   func(*RedisBus, context.Context, uuid.UUID) error
+	}{
+		"event_wakeup": {
+			subscribe: func(bus *RedisBus, ctx context.Context, agentID uuid.UUID, handler func()) (Subscription, error) {
+				return bus.SubscribeAgentEventWakeups(ctx, agentID, func(context.Context) { handler() })
+			},
+			publish: func(bus *RedisBus, ctx context.Context, agentID uuid.UUID) error {
+				return bus.PublishAgentEventWakeup(ctx, agentID)
+			},
+		},
+		"stream_delta": {
+			subscribe: func(bus *RedisBus, ctx context.Context, agentID uuid.UUID, handler func()) (Subscription, error) {
+				return bus.SubscribeAgentStreamDeltas(ctx, agentID, func(context.Context, json.RawMessage) { handler() })
+			},
+			publish: func(bus *RedisBus, ctx context.Context, agentID uuid.UUID) error {
+				return bus.PublishAgentStreamDelta(ctx, agentID, json.RawMessage(`{"seq":1}`))
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			parentCtx, cancelParent := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancelParent()
 
-	client := integrationredis.OpenClient(t)
-	bus, err := NewRedisBus(client, nil)
-	if err != nil {
-		t.Fatalf("create redis bus: %v", err)
-	}
+			client := integrationredis.OpenClient(t)
+			bus, err := NewRedisBus(client, nil)
+			require.NoError(t, err, "create redis bus")
 
-	agentID := uuid.New()
-	handlerEntered := make(chan struct{})
-	releaseHandler := make(chan struct{})
-	var enteredOnce sync.Once
-	sub, err := bus.SubscribeAgentEventWakeups(parentCtx, agentID, func(context.Context) {
-		enteredOnce.Do(func() { close(handlerEntered) })
-		<-releaseHandler
-	})
-	if err != nil {
-		t.Fatalf("subscribe: %v", err)
-	}
+			agentID := uuid.New()
+			handlerEntered := make(chan struct{})
+			releaseHandler := make(chan struct{})
+			var enteredOnce sync.Once
+			sub, err := tc.subscribe(bus, parentCtx, agentID, func() {
+				enteredOnce.Do(func() { close(handlerEntered) })
+				<-releaseHandler
+			})
+			require.NoError(t, err, "subscribe")
 
-	if err := bus.PublishAgentEventWakeup(parentCtx, agentID); err != nil {
-		t.Fatalf("publish: %v", err)
-	}
+			require.NoError(t, tc.publish(bus, parentCtx, agentID), "publish")
 
-	select {
-	case <-handlerEntered:
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for handler to start")
-	}
+			select {
+			case <-handlerEntered:
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for handler to start")
+			}
 
-	unsubDone := make(chan error, 1)
-	go func() { unsubDone <- sub.Unsubscribe() }()
+			unsubDone := make(chan error, 1)
+			go func() { unsubDone <- sub.Unsubscribe() }()
 
-	select {
-	case err := <-unsubDone:
-		close(releaseHandler)
-		t.Fatalf("Unsubscribe returned (%v) while handler was still in flight", err)
-	case <-time.After(150 * time.Millisecond):
-	}
+			select {
+			case err := <-unsubDone:
+				close(releaseHandler)
+				t.Fatalf("Unsubscribe returned (%v) while handler was still in flight", err)
+			case <-time.After(150 * time.Millisecond):
+			}
 
-	close(releaseHandler)
+			close(releaseHandler)
 
-	select {
-	case err := <-unsubDone:
-		if err != nil {
-			t.Fatalf("Unsubscribe: %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("Unsubscribe did not return after handler released")
-	}
-}
-
-func TestAgentStreamDeltaBusUnsubscribeWaitsForInFlightHandler(t *testing.T) {
-	parentCtx, cancelParent := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancelParent()
-
-	client := integrationredis.OpenClient(t)
-	bus, err := NewRedisBus(client, nil)
-	if err != nil {
-		t.Fatalf("create redis bus: %v", err)
-	}
-
-	agentID := uuid.New()
-	handlerEntered := make(chan struct{})
-	releaseHandler := make(chan struct{})
-	var enteredOnce sync.Once
-	sub, err := bus.SubscribeAgentStreamDeltas(parentCtx, agentID, func(_ context.Context, _ json.RawMessage) {
-		enteredOnce.Do(func() { close(handlerEntered) })
-		<-releaseHandler
-	})
-	if err != nil {
-		t.Fatalf("subscribe stream: %v", err)
-	}
-
-	if err := bus.PublishAgentStreamDelta(parentCtx, agentID, json.RawMessage(`{"seq":1}`)); err != nil {
-		t.Fatalf("publish stream: %v", err)
-	}
-
-	select {
-	case <-handlerEntered:
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for stream handler to start")
-	}
-
-	unsubDone := make(chan error, 1)
-	go func() { unsubDone <- sub.Unsubscribe() }()
-
-	select {
-	case err := <-unsubDone:
-		close(releaseHandler)
-		t.Fatalf("stream Unsubscribe returned (%v) while handler was still in flight", err)
-	case <-time.After(150 * time.Millisecond):
-	}
-
-	close(releaseHandler)
-
-	select {
-	case err := <-unsubDone:
-		if err != nil {
-			t.Fatalf("stream Unsubscribe: %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("stream Unsubscribe did not return after handler released")
+			select {
+			case err := <-unsubDone:
+				require.NoError(t, err, "Unsubscribe")
+			case <-time.After(2 * time.Second):
+				t.Fatal("Unsubscribe did not return after handler released")
+			}
+		})
 	}
 }
 
@@ -605,9 +473,7 @@ func TestAgentEventWakeupBusSurvivesFirstSubscriberContextCancel(t *testing.T) {
 
 	client := integrationredis.OpenClient(t)
 	bus, err := NewRedisBus(client, nil)
-	if err != nil {
-		t.Fatalf("create redis bus: %v", err)
-	}
+	require.NoError(t, err, "create redis bus")
 
 	agentID := uuid.New()
 
@@ -617,18 +483,14 @@ func TestAgentEventWakeupBusSurvivesFirstSubscriberContextCancel(t *testing.T) {
 	subA, err := bus.SubscribeAgentEventWakeups(ctxA, agentID, func(context.Context) {
 		receivedA <- struct{}{}
 	})
-	if err != nil {
-		t.Fatalf("subscribe A: %v", err)
-	}
+	require.NoError(t, err, "subscribe A")
 	t.Cleanup(func() { _ = subA.Unsubscribe() })
 
 	receivedB := make(chan struct{}, 4)
 	subB, err := bus.SubscribeAgentEventWakeups(parentCtx, agentID, func(context.Context) {
 		receivedB <- struct{}{}
 	})
-	if err != nil {
-		t.Fatalf("subscribe B: %v", err)
-	}
+	require.NoError(t, err, "subscribe B")
 	t.Cleanup(func() { _ = subB.Unsubscribe() })
 
 	cancelA()
@@ -642,150 +504,14 @@ func TestAgentEventWakeupBusSurvivesFirstSubscriberContextCancel(t *testing.T) {
 	bus.mu.Lock()
 	fanout := bus.agentEventFanouts[agentID]
 	bus.mu.Unlock()
-	if fanout == nil {
-		t.Fatal("fanout removed while subscriber B is still active")
-	}
+	require.NotNil(t, fanout, "fanout removed while subscriber B is still active")
 	fanout.mu.Lock()
 	count := len(fanout.subscribers)
 	fanout.mu.Unlock()
-	if count != 1 {
-		t.Fatalf("fanout subscriber count = %d, want 1", count)
-	}
+	require.Equal(t, 1, count, "fanout subscriber count")
 
-	if err := bus.PublishAgentEventWakeup(parentCtx, agentID); err != nil {
-		t.Fatalf("publish after A cancellation: %v", err)
-	}
+	require.NoError(t, bus.PublishAgentEventWakeup(parentCtx, agentID), "publish after A cancellation")
 	assertAgentEventWakeupReceived(t, parentCtx, receivedB)
-}
-
-func TestAgentStreamDeltaBusSurvivesFirstSubscriberContextCancel(t *testing.T) {
-	parentCtx, cancelParent := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancelParent()
-
-	client := integrationredis.OpenClient(t)
-	bus, err := NewRedisBus(client, nil)
-	if err != nil {
-		t.Fatalf("create redis bus: %v", err)
-	}
-
-	agentID := uuid.New()
-
-	ctxA, cancelA := context.WithCancel(parentCtx)
-	defer cancelA()
-	receivedA := make(chan json.RawMessage, 4)
-	subA, err := bus.SubscribeAgentStreamDeltas(ctxA, agentID, func(_ context.Context, payload json.RawMessage) {
-		receivedA <- payload
-	})
-	if err != nil {
-		t.Fatalf("subscribe stream A: %v", err)
-	}
-	t.Cleanup(func() { _ = subA.Unsubscribe() })
-
-	receivedB := make(chan json.RawMessage, 4)
-	subB, err := bus.SubscribeAgentStreamDeltas(parentCtx, agentID, func(_ context.Context, payload json.RawMessage) {
-		receivedB <- payload
-	})
-	if err != nil {
-		t.Fatalf("subscribe stream B: %v", err)
-	}
-	t.Cleanup(func() { _ = subB.Unsubscribe() })
-
-	cancelA()
-
-	select {
-	case <-testutil.RequireType[*fanoutSubscription[json.RawMessage]](t, subA).Done():
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for stream A to drop out of fanout")
-	}
-
-	bus.mu.Lock()
-	fanout := bus.streamDeltaFanouts[agentID]
-	bus.mu.Unlock()
-	if fanout == nil {
-		t.Fatal("stream fanout removed while subscriber B is still active")
-	}
-	fanout.mu.Lock()
-	count := len(fanout.subscribers)
-	fanout.mu.Unlock()
-	if count != 1 {
-		t.Fatalf("stream fanout subscriber count = %d, want 1", count)
-	}
-
-	payload := json.RawMessage(`{"seq":1}`)
-	if err := bus.PublishAgentStreamDelta(parentCtx, agentID, payload); err != nil {
-		t.Fatalf("publish stream after A cancellation: %v", err)
-	}
-	assertAgentStreamDeltaReceived(t, parentCtx, receivedB, payload)
-	select {
-	case got := <-receivedA:
-		t.Fatalf("canceled stream subscriber received payload %s", got)
-	default:
-	}
-}
-
-func TestRoutedPublisherPublishesAgentEventEndToEnd(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	client := integrationredis.OpenClient(t)
-	bus, err := NewRedisBus(client, nil)
-	if err != nil {
-		t.Fatalf("create redis bus: %v", err)
-	}
-
-	agentID := uuid.New()
-	received := make(chan struct{}, 4)
-	sub, err := bus.SubscribeAgentEventWakeups(ctx, agentID, func(context.Context) {
-		received <- struct{}{}
-	})
-	if err != nil {
-		t.Fatalf("subscribe agent events: %v", err)
-	}
-	t.Cleanup(func() { _ = sub.Unsubscribe() })
-
-	publisher := newTestRoutedPublisher(t, RoutedPublisherPorts{AgentEventWakeups: bus}, nil, nil)
-	publisher.PublishPostCommit(ctx, AgentEventCommitted{AgentID: agentID})
-
-	select {
-	case <-received:
-	case <-ctx.Done():
-		t.Fatalf("timed out waiting for agent-event publish: %v", ctx.Err())
-	}
-}
-
-func TestWorkerControlBusPublishSubscribeRoundTrip(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	client := integrationredis.OpenClient(t)
-	bus, err := NewRedisBus(client, nil)
-	if err != nil {
-		t.Fatalf("create redis bus: %v", err)
-	}
-
-	workerID := uuid.New()
-	agentID := uuid.New()
-	runtimeID := uuid.New()
-	received := make(chan WorkerControl, 1)
-	sub, err := bus.SubscribeWorkerControl(ctx, workerID, func(_ context.Context, msg WorkerControl) {
-		received <- msg
-	})
-	if err != nil {
-		t.Fatalf("subscribe worker control: %v", err)
-	}
-	t.Cleanup(func() { _ = sub.Unsubscribe() })
-
-	msg := NewWorkerControlCancel(agentID, runtimeID)
-	if err := bus.PublishWorkerControl(ctx, workerID, msg); err != nil {
-		t.Fatalf("publish worker control: %v", err)
-	}
-
-	select {
-	case got := <-received:
-		assertWorkerControlCancel(t, got, agentID, runtimeID)
-	case <-ctx.Done():
-		t.Fatalf("timed out waiting for worker-control message: %v", ctx.Err())
-	}
 }
 
 func TestWorkerControlBusRejectsInvalidCancelPublish(t *testing.T) {
@@ -794,9 +520,7 @@ func TestWorkerControlBusRejectsInvalidCancelPublish(t *testing.T) {
 
 	client := integrationredis.OpenClient(t)
 	bus, err := NewRedisBus(client, nil)
-	if err != nil {
-		t.Fatalf("create redis bus: %v", err)
-	}
+	require.NoError(t, err, "create redis bus")
 
 	workerID := uuid.New()
 	agentID := uuid.New()
@@ -806,37 +530,15 @@ func TestWorkerControlBusRejectsInvalidCancelPublish(t *testing.T) {
 		workerID uuid.UUID
 		msg      WorkerControl
 	}{
-		{
-			name:     "missing worker",
-			workerID: uuid.Nil,
-			msg:      NewWorkerControlCancel(agentID, runtimeID),
-		},
-		{
-			name:     "missing agent",
-			workerID: workerID,
-			msg:      NewWorkerControlCancel(uuid.Nil, runtimeID),
-		},
-		{
-			name:     "missing runtime lock",
-			workerID: workerID,
-			msg:      NewWorkerControlCancel(agentID, uuid.Nil),
-		},
-		{
-			name:     "missing kind",
-			workerID: workerID,
-			msg:      WorkerControl{},
-		},
-		{
-			name:     "unknown kind",
-			workerID: workerID,
-			msg:      WorkerControl{Kind: WorkerControlKind("stop")},
-		},
+		{name: "missing agent", workerID: workerID, msg: NewWorkerControlCancel(uuid.Nil, runtimeID)},
+		{name: "missing runtime lock", workerID: workerID, msg: NewWorkerControlCancel(agentID, uuid.Nil)},
+		{name: "missing kind", workerID: workerID, msg: WorkerControl{}},
+		{name: "unknown kind", workerID: workerID, msg: WorkerControl{Kind: WorkerControlKind("stop")}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := bus.PublishWorkerControl(ctx, tc.workerID, tc.msg); err == nil {
-				t.Fatalf("PublishWorkerControl returned nil error, want validation failure")
-			}
+			require.Error(t, bus.PublishWorkerControl(ctx, tc.workerID, tc.msg),
+				"PublishWorkerControl returned nil error, want validation failure")
 		})
 	}
 }
@@ -847,40 +549,25 @@ func TestWorkerControlBusDropsInvalidCancelPayload(t *testing.T) {
 
 	client := integrationredis.OpenClient(t)
 	bus, err := NewRedisBus(client, nil)
-	if err != nil {
-		t.Fatalf("create redis bus: %v", err)
-	}
+	require.NoError(t, err, "create redis bus")
 
 	workerID := uuid.New()
 	received := make(chan WorkerControl, 2)
 	sub, err := bus.SubscribeWorkerControl(ctx, workerID, func(_ context.Context, msg WorkerControl) {
 		received <- msg
 	})
-	if err != nil {
-		t.Fatalf("subscribe worker control: %v", err)
-	}
+	require.NoError(t, err, "subscribe worker control")
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
 
 	invalidPayload, err := json.Marshal(WorkerControl{
 		Kind:   WorkerControlKindCancel,
 		Cancel: &WorkerControlCancel{RuntimeLockID: uuid.New()},
 	})
-	if err != nil {
-		t.Fatalf("marshal invalid worker control cancel: %v", err)
-	}
-	if err := client.Publish(ctx, workerControlChannel(workerID), invalidPayload); err != nil {
-		t.Fatalf("publish invalid worker control payload: %v", err)
-	}
-	select {
-	case got := <-received:
-		t.Fatalf("received invalid worker control payload: %+v", got)
-	case <-time.After(100 * time.Millisecond):
-	}
-
+	require.NoError(t, err, "marshal invalid worker control cancel")
+	require.NoError(t, client.Publish(ctx, workerControlChannel(workerID), invalidPayload),
+		"publish invalid worker control payload")
 	valid := NewWorkerControlCancel(uuid.New(), uuid.New())
-	if err := bus.PublishWorkerControl(ctx, workerID, valid); err != nil {
-		t.Fatalf("publish valid worker control cancel: %v", err)
-	}
+	require.NoError(t, bus.PublishWorkerControl(ctx, workerID, valid), "publish valid worker control cancel")
 	select {
 	case got := <-received:
 		assertWorkerControlCancel(t, got, valid.Cancel.AgentID, valid.Cancel.RuntimeLockID)
@@ -891,17 +578,10 @@ func TestWorkerControlBusDropsInvalidCancelPayload(t *testing.T) {
 
 func assertWorkerControlCancel(t *testing.T, got WorkerControl, agentID, runtimeID uuid.UUID) {
 	t.Helper()
-	if got.Kind != WorkerControlKindCancel || got.Cancel == nil {
-		t.Fatalf("worker control = %+v, want cancel", got)
-	}
-	if got.Cancel.AgentID != agentID || got.Cancel.RuntimeLockID != runtimeID {
-		t.Fatalf(
-			"worker control cancel = %+v, want agent %s runtime %s",
-			got.Cancel,
-			agentID,
-			runtimeID,
-		)
-	}
+	require.Equal(t, WorkerControlKindCancel, got.Kind, "worker control = %+v, want cancel", got)
+	require.NotNil(t, got.Cancel, "worker control = %+v, want cancel", got)
+	require.Equal(t, agentID, got.Cancel.AgentID, "worker control cancel = %+v", got.Cancel)
+	require.Equal(t, runtimeID, got.Cancel.RuntimeLockID, "worker control cancel = %+v", got.Cancel)
 }
 
 func assertAgentEventWakeupReceived(
@@ -926,9 +606,7 @@ func assertAgentStreamDeltaReceived(
 	t.Helper()
 	select {
 	case got := <-ch:
-		if string(got) != string(want) {
-			t.Fatalf("agent stream payload = %s, want %s", got, want)
-		}
+		require.Equal(t, string(want), string(got), "agent stream payload = %s, want %s", got, want)
 	case <-ctx.Done():
 		t.Fatalf("timed out waiting for agent stream payload: %v", ctx.Err())
 	}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/omnara-ai/omnara/observability/metrics"
 	"github.com/omnara-ai/omnara/observability/wideevent"
+	"github.com/stretchr/testify/require"
 )
 
 func TestHandlerEmitsRoutedRequestEvent(t *testing.T) {
@@ -39,9 +40,7 @@ func TestHandlerEmitsRoutedRequestEvent(t *testing.T) {
 			t.Fatalf("%s = %v, want %v in %+v", key, event[key], want, event)
 		}
 	}
-	if strings.Contains(logs.String(), "secret") {
-		t.Fatalf("query string was logged: %s", logs.String())
-	}
+	require.NotContains(t, logs.String(), "secret", "query string was logged")
 }
 
 func TestHandlerWritesInternalErrorForPanic(t *testing.T) {
@@ -59,17 +58,15 @@ func TestHandlerWritesInternalErrorForPanic(t *testing.T) {
 
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/panic", nil))
 
-	if response.Code != http.StatusInternalServerError || response.Body.String() != `{"error":"internal"}` {
-		t.Fatalf("response = %d %q", response.Code, response.Body.String())
-	}
+	require.Equal(t, http.StatusInternalServerError, response.Code, "response")
+	require.Equal(t, `{"error":"internal"}`, response.Body.String(), "response")
 	event := oneLogRecord(t, &logs)
 	if event["level"] != "error" || event["error.message"] != "http handler panicked: boom" ||
 		event["http.status_code"] != float64(http.StatusInternalServerError) {
 		t.Fatalf("event = %+v", event)
 	}
-	if stack, _ := event["error.stack"].(string); stack == "" {
-		t.Fatalf("panic stack missing: %+v", event)
-	}
+	stack, _ := event["error.stack"].(string)
+	require.NotEmpty(t, stack, "panic stack missing: %+v", event)
 }
 
 func TestHandlerDefaultsInternalErrorResponse(t *testing.T) {
@@ -79,9 +76,7 @@ func TestHandlerDefaultsInternalErrorResponse(t *testing.T) {
 
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/panic", nil))
 
-	if response.Code != http.StatusInternalServerError {
-		t.Fatalf("status = %d, want 500", response.Code)
-	}
+	require.Equal(t, http.StatusInternalServerError, response.Code, "status")
 }
 
 func TestHandlerAbortsStartedResponseOnPanic(t *testing.T) {
@@ -117,9 +112,7 @@ func TestHandlerPropagatesAbortHandler(t *testing.T) {
 	if err, ok := recovered.(error); !ok || !errors.Is(err, http.ErrAbortHandler) {
 		t.Fatalf("recovered = %v, want %v", recovered, http.ErrAbortHandler)
 	}
-	if strings.Contains(logs.String(), "http handler panicked") {
-		t.Fatalf("abort sentinel was logged as a panic: %s", logs.String())
-	}
+	require.NotContains(t, logs.String(), "http handler panicked", "abort sentinel was logged as a panic")
 }
 
 func TestHandlerRecordsMetricsFromTheEventStatus(t *testing.T) {
@@ -172,16 +165,12 @@ func TestHandlerRecordsMetricsFromTheEventStatus(t *testing.T) {
 		`test_api_request_duration_seconds_count{code="500",method="post",route="/aborted"} 1`,
 		`test_api_requests_in_flight 0`,
 	} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("metrics missing %q:\n%s", want, body)
-		}
+		require.Contains(t, body, want, "metrics missing %q:\n%s", want, body)
 	}
-	if strings.Count(body, "test_api_requests_canceled_total{") != 1 {
-		t.Fatalf("only the canceled request should count as canceled:\n%s", body)
-	}
-	if strings.Contains(body, "org_123") || strings.Contains(body, "not-routed") {
-		t.Fatalf("raw request path leaked into metrics:\n%s", body)
-	}
+	require.Equal(t, 1, strings.Count(body, "test_api_requests_canceled_total{"),
+		"only the canceled request should count as canceled:\n%s", body)
+	require.NotContains(t, body, "org_123", "raw request path leaked into metrics")
+	require.NotContains(t, body, "not-routed", "raw request path leaked into metrics")
 }
 
 func serveRecovering(handler http.Handler, request *http.Request) (recovered any) {
@@ -219,9 +208,8 @@ func TestHandlerCountsOnlyCancellationTheLogRecorded(t *testing.T) {
 	}
 	scrape := httptest.NewRecorder()
 	set.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, metrics.ScrapePath, nil))
-	if strings.Contains(scrape.Body.String(), "test_api_requests_canceled_total{") {
-		t.Fatalf("canceled counter disagrees with the log:\n%s", scrape.Body.String())
-	}
+	require.NotContains(t, scrape.Body.String(), "test_api_requests_canceled_total{",
+		"canceled counter disagrees with the log")
 }
 
 func testLogger(output *bytes.Buffer) *slog.Logger {
@@ -231,12 +219,8 @@ func testLogger(output *bytes.Buffer) *slog.Logger {
 func oneLogRecord(t *testing.T, logs *bytes.Buffer) map[string]any {
 	t.Helper()
 	lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
-	if len(lines) != 1 {
-		t.Fatalf("log records = %d, want 1: %s", len(lines), logs.String())
-	}
+	require.Len(t, lines, 1, "log records %s", logs.String())
 	var record map[string]any
-	if err := json.Unmarshal([]byte(lines[0]), &record); err != nil {
-		t.Fatalf("decode log: %v", err)
-	}
+	require.NoError(t, json.Unmarshal([]byte(lines[0]), &record), "decode log")
 	return record
 }

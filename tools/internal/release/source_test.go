@@ -7,18 +7,16 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestValidateCommit(t *testing.T) {
 	t.Parallel()
 
-	if err := ValidateCommit(strings.Repeat("a", 40)); err != nil {
-		t.Fatalf("validate commit: %v", err)
-	}
+	require.NoError(t, ValidateCommit(strings.Repeat("a", 40)), "validate commit")
 	for _, commit := range []string{"", strings.Repeat("a", 39), strings.Repeat("A", 40), strings.Repeat("g", 40)} {
-		if err := ValidateCommit(commit); err == nil {
-			t.Fatalf("ValidateCommit(%q) succeeded", commit)
-		}
+		require.Error(t, ValidateCommit(commit), "ValidateCommit(%q) succeeded", commit)
 	}
 }
 
@@ -26,50 +24,28 @@ func TestAppendGitHubOutputs(t *testing.T) {
 	t.Parallel()
 
 	output := filepath.Join(t.TempDir(), "github-output")
-	if err := os.WriteFile(output, []byte("existing=value\n"), 0o600); err != nil {
-		t.Fatalf("write output: %v", err)
-	}
-	if err := AppendGitHubOutputs(
-		output,
-		Output{Name: "version", Value: "v1.2.3"},
-		Output{Name: "source_commit", Value: strings.Repeat("a", 40)},
-	); err != nil {
-		t.Fatalf("append outputs: %v", err)
-	}
+	require.NoError(t, os.WriteFile(output, []byte("existing=value\n"), 0o600), "write output")
+	require.NoError(t, AppendGitHubOutputs(output, Output{Name: "version", Value: "v1.2.3"},
+		Output{Name: "source_commit", Value: strings.Repeat("a", 40)}), "append outputs")
 	data, err := os.ReadFile(output)
-	if err != nil {
-		t.Fatalf("read output: %v", err)
-	}
+	require.NoError(t, err, "read output")
 	want := "existing=value\nversion=v1.2.3\nsource_commit=" + strings.Repeat("a", 40) + "\n"
-	if string(data) != want {
-		t.Fatalf("outputs = %q, want %q", data, want)
-	}
+	require.Equal(t, want, string(data), "outputs = %q", data)
 }
 
 func TestAppendGitHubOutputsRejectsUnsafeValues(t *testing.T) {
 	t.Parallel()
 
 	output := filepath.Join(t.TempDir(), "github-output")
-	if err := os.WriteFile(output, nil, 0o600); err != nil {
-		t.Fatalf("write output: %v", err)
-	}
+	require.NoError(t, os.WriteFile(output, nil, 0o600), "write output")
 	for _, outputs := range [][]Output{
 		{{Name: "bad-name", Value: "value"}},
-		{
-			{Name: "version", Value: "v1.2.3"},
-			{Name: "source_commit", Value: "abc\nother=value"},
-		},
+		{{Name: "version", Value: "v1.2.3"}, {Name: "source_commit", Value: "abc\nother=value"}},
 	} {
-		if err := AppendGitHubOutputs(output, outputs...); err == nil {
-			t.Fatalf("AppendGitHubOutputs(%+v) succeeded", outputs)
-		}
+		require.Error(t, AppendGitHubOutputs(output, outputs...), "AppendGitHubOutputs(%+v) succeeded", outputs)
 		data, err := os.ReadFile(output)
-		if err != nil {
-			t.Fatalf("read output: %v", err)
-		}
-		if len(data) != 0 {
-			t.Fatalf("output changed to %q", data)
-		}
+		require.NoError(t, err, "read output")
+		require.Len(t, data, 0, "output changed to")
 	}
 }
 
@@ -80,37 +56,27 @@ func TestResolveSourceCommit(t *testing.T) {
 	runGitTest(t, directory, "init", "--initial-branch=main")
 	runGitTest(t, directory, "config", "user.email", "release@example.com")
 	runGitTest(t, directory, "config", "user.name", "Release Test")
-	if err := os.WriteFile(filepath.Join(directory, "file"), []byte("main"), 0o600); err != nil {
-		t.Fatalf("write file: %v", err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(directory, "file"), []byte("main"), 0o600), "write file")
 	runGitTest(t, directory, "add", "file")
 	runGitTest(t, directory, "commit", "-m", "main")
 
 	mainCommit := gitOutputTest(t, directory, "rev-parse", "HEAD")
 	got, err := ResolveSourceCommit(context.Background(), directory, "refs/heads/main")
-	if err != nil {
-		t.Fatalf("resolve main source: %v", err)
-	}
-	if got != mainCommit {
-		t.Fatalf("source commit = %q, want %q", got, mainCommit)
-	}
+	require.NoError(t, err, "resolve main source")
+	require.Equal(t, mainCommit, got, "source commit")
 
 	runGitTest(t, directory, "checkout", "-b", "feature")
-	if err := os.WriteFile(filepath.Join(directory, "file"), []byte("feature"), 0o600); err != nil {
-		t.Fatalf("write feature file: %v", err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(directory, "file"), []byte("feature"), 0o600), "write feature file")
 	runGitTest(t, directory, "add", "file")
 	runGitTest(t, directory, "commit", "-m", "feature")
-	if _, err := ResolveSourceCommit(context.Background(), directory, "refs/heads/main"); err == nil ||
-		!strings.Contains(err.Error(), "must belong to main") {
-		t.Fatalf("resolve feature source error = %v", err)
-	}
+	_, err = ResolveSourceCommit(context.Background(), directory, "refs/heads/main")
+	require.Error(t, err, "resolve feature source error")
+	require.Contains(t, err.Error(), "must belong to main", "resolve feature source error")
 
 	missingRef := "refs/heads/missing"
-	if _, err := ResolveSourceCommit(context.Background(), directory, missingRef); err == nil ||
-		!strings.Contains(err.Error(), missingRef) {
-		t.Fatalf("resolve missing main ref error = %v", err)
-	}
+	_, err = ResolveSourceCommit(context.Background(), directory, missingRef)
+	require.Error(t, err, "resolve missing main ref error")
+	require.Contains(t, err.Error(), missingRef, "resolve missing main ref error")
 }
 
 func runGitTest(t *testing.T, directory string, args ...string) {

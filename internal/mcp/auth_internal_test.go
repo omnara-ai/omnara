@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/omnara-ai/omnara/internal/secrets"
+	"github.com/stretchr/testify/require"
 )
 
 func TestAuthorizationServerMetadataURLs(t *testing.T) {
@@ -57,32 +58,23 @@ func TestAuthorizationServerMetadataURLs(t *testing.T) {
 func TestParseOAuthTokenResponseValidatesExpiresInDuration(t *testing.T) {
 	for _, expiresIn := range []string{"9223372037", "0", "-1", `""`} {
 		body := []byte(`{"access_token":"token","token_type":"Bearer","expires_in":` + expiresIn + `}`)
-		if _, err := parseOAuthTokenResponse(body); err == nil {
-			t.Fatalf("parseOAuthTokenResponse accepted expires_in %s", expiresIn)
-		}
+		_, err := parseOAuthTokenResponse(body)
+		require.Error(t, err, "parseOAuthTokenResponse accepted expires_in %s", expiresIn)
 	}
 	for _, body := range [][]byte{
 		[]byte(`{"access_token":"token","token_type":"Bearer"}`),
 		[]byte(`{"access_token":"token","token_type":"Bearer","expires_in":null}`),
 	} {
 		token, err := parseOAuthTokenResponse(body)
-		if err != nil {
-			t.Fatalf("parseOAuthTokenResponse(%s): %v", body, err)
-		}
-		if token.ExpiresIn != 0 {
-			t.Fatalf("parseOAuthTokenResponse(%s) ExpiresIn = %s, want zero", body, token.ExpiresIn)
-		}
+		require.NoError(t, err, "parseOAuthTokenResponse(%s)", body)
+		require.Equal(t, time.Duration(0), token.ExpiresIn, "parseOAuthTokenResponse(%s)", body)
 	}
 
 	body := []byte(`{"access_token":"token","token_type":"Bearer","expires_in":9223372036}`)
 	token, err := parseOAuthTokenResponse(body)
-	if err != nil {
-		t.Fatalf("parseOAuthTokenResponse: %v", err)
-	}
+	require.NoError(t, err, "parseOAuthTokenResponse")
 	want := time.Duration(secrets.MaxOAuthAccessTokenTTLSeconds) * time.Second
-	if token.ExpiresIn != want {
-		t.Fatalf("ExpiresIn = %s, want %s", token.ExpiresIn, want)
-	}
+	require.Equal(t, want, token.ExpiresIn, "ExpiresIn")
 }
 
 func TestParseOAuthTokenResponseRequiresBearerTokenType(t *testing.T) {
@@ -100,17 +92,12 @@ func TestParseOAuthTokenResponseRequiresBearerTokenType(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			token, err := parseOAuthTokenResponse([]byte(test.body))
 			if test.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), test.wantErr) {
-					t.Fatalf("parseOAuthTokenResponse error = %v, want %q", err, test.wantErr)
-				}
+				require.Error(t, err, "parseOAuthTokenResponse error")
+				require.Contains(t, err.Error(), test.wantErr, "parseOAuthTokenResponse error")
 				return
 			}
-			if err != nil {
-				t.Fatalf("parseOAuthTokenResponse: %v", err)
-			}
-			if token.TokenType != oauthBearerTokenType {
-				t.Fatalf("TokenType = %q, want %q", token.TokenType, oauthBearerTokenType)
-			}
+			require.NoError(t, err, "parseOAuthTokenResponse")
+			require.Equal(t, oauthBearerTokenType, token.TokenType, "TokenType")
 		})
 	}
 }
@@ -137,28 +124,20 @@ func TestSanitizeOAuthErrorCode(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := sanitizeOAuthErrorCode(test.code); got != test.want {
-				t.Fatalf("sanitizeOAuthErrorCode(%q) = %q, want %q", test.code, got, test.want)
-			}
+			require.Equal(t, test.want, sanitizeOAuthErrorCode(test.code), "sanitizeOAuthErrorCode(%q)", test.code)
 		})
 	}
 }
 
 func TestOAuthTokenLifetimeIncludesPostExchangeDelay(t *testing.T) {
-	token := OAuthTokenSet{
-		ExpiresIn:       5 * time.Second,
-		lifetimeStarted: time.Now().Add(-2 * time.Second),
-	}
+	token := OAuthTokenSet{ExpiresIn: 5 * time.Second, lifetimeStarted: time.Now().Add(-2 * time.Second)}
 	remaining, err := token.AccessTokenLifetime().Remaining()
-	if err != nil {
-		t.Fatalf("remaining lifetime: %v", err)
-	}
+	require.NoError(t, err, "remaining lifetime")
 	if remaining <= 2*time.Second || remaining > 3*time.Second {
 		t.Fatalf("remaining lifetime = %s, want approximately 3s", remaining)
 	}
 
 	token.ExpiresIn = time.Second
-	if _, err := token.AccessTokenLifetime().Remaining(); err == nil {
-		t.Fatal("expired token retained a persistable lifetime")
-	}
+	_, err = token.AccessTokenLifetime().Remaining()
+	require.Error(t, err, "expired token retained a persistable lifetime")
 }

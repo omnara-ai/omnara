@@ -78,9 +78,7 @@ var (
 )
 
 func newDaemonSocketRouteTestBus() *daemonSocketRouteTestBus {
-	return &daemonSocketRouteTestBus{
-		handlers: map[uuid.UUID]map[*daemonWakeupHandler]daemonWakeupHandler{},
-	}
+	return &daemonSocketRouteTestBus{handlers: map[uuid.UUID]map[*daemonWakeupHandler]daemonWakeupHandler{}}
 }
 
 func (b *daemonSocketRouteTestBus) PublishDaemonReplicaWakeup(
@@ -89,11 +87,7 @@ func (b *daemonSocketRouteTestBus) PublishDaemonReplicaWakeup(
 	wakeup notifications.WakeupMessage,
 ) error {
 	b.mu.Lock()
-	handlers := make(
-		[]daemonWakeupHandler,
-		0,
-		len(b.handlers[replicaID]),
-	)
+	handlers := make([]daemonWakeupHandler, 0, len(b.handlers[replicaID]))
 	for _, handler := range b.handlers[replicaID] {
 		handlers = append(handlers, handler)
 	}
@@ -385,29 +379,16 @@ func TestDaemonSocketRouteOfferAcceptReportJourney(t *testing.T) {
 		nil,
 		nil,
 	)
-	if err != nil {
-		t.Fatalf("create routed publisher: %v", err)
-	}
+	require.NoError(t, err, "create routed publisher")
 	t.Cleanup(publisher.Close)
 	keyWrapper := &daemonSocketRouteKeyWrapper{KeyWrapper: integrationKeyWrapper()}
-	store := storage.NewStore(
-		pool,
-		storage.WithSecretKeyWrapper(keyWrapper),
-		storage.WithPostCommitPublisher(publisher),
-	)
-	server := mustNewServer(
-		t,
-		store,
-		WithDaemonNotifications(testBus, presence, daemonSocketRouteReplicaID),
-	)
+	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(keyWrapper),
+		storage.WithPostCommitPublisher(publisher))
+	server := mustNewServer(t, store, WithDaemonNotifications(testBus, presence, daemonSocketRouteReplicaID))
 	handler := newIntegrationHTTPHandler(server.Handler(), pool, store)
 	httpServer := httptest.NewServer(handler)
 	t.Cleanup(httpServer.Close)
-	project := bootstrapPublicHTTPProject(
-		t,
-		handler,
-		"daemon-socket-route",
-	)
+	project := bootstrapPublicHTTPProject(t, handler, "daemon-socket-route")
 	now := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
 	process := createDaemonProcessFixtureWithToolCalls(
 		t,
@@ -419,40 +400,23 @@ func TestDaemonSocketRouteOfferAcceptReportJourney(t *testing.T) {
 		"daemon-socket-route",
 		"run_command",
 		[]model.ToolCall{
-			{
-				ID:    "call_socket_route_read",
-				Name:  "read_process",
-				Input: json.RawMessage(`{}`),
-			},
-			{
-				ID:    "call_socket_route_retry",
-				Name:  "run_command",
-				Input: json.RawMessage(`{}`),
-			},
-			{
-				ID:    "call_socket_route_valid",
-				Name:  "run_command",
-				Input: json.RawMessage(`{}`),
-			},
+			{ID: "call_socket_route_read", Name: "read_process", Input: json.RawMessage(`{}`)},
+			{ID: "call_socket_route_retry", Name: "run_command", Input: json.RawMessage(`{}`)},
+			{ID: "call_socket_route_valid", Name: "run_command", Input: json.RawMessage(`{}`)},
 		},
 	)
-	if _, found, err := acceptDaemonProcessOfferForTest(
-		ctx,
-		store,
-		process.authority(),
-		process.ProcessUUID,
-	); err != nil || !found {
+	if _, found, err := acceptDaemonProcessOfferForTest(ctx, store, process.authority(),
+		process.ProcessUUID); err != nil || !found {
 		t.Fatalf("accept running process found=%v err=%v", found, err)
 	}
-	if _, err := store.Execution().MarkProcessStarted(ctx, executionstore.MarkProcessStartedInput{
+	_, err = store.Execution().MarkProcessStarted(ctx, executionstore.MarkProcessStartedInput{
 		ProjectID:       project.ProjectUUID,
 		AgentID:         process.AgentUUID,
 		ID:              process.ProcessUUID,
 		Authority:       process.authority(),
 		SourceStartedAt: now.Add(2 * time.Second),
-	}); err != nil {
-		t.Fatalf("mark running process started: %v", err)
-	}
+	})
+	require.NoError(t, err, "mark running process started")
 	actionToolCall := process.toolCall(t, "call_socket_route_read")
 	action, err := storagetest.CreateProcessActionForToolCall(
 		ctx,
@@ -469,9 +433,7 @@ func TestDaemonSocketRouteOfferAcceptReportJourney(t *testing.T) {
 			Payload:    json.RawMessage(`{"cursor":0}`),
 		},
 	)
-	if err != nil {
-		t.Fatalf("create process action: %v", err)
-	}
+	require.NoError(t, err, "create process action")
 	actionID := testPublicID(t, publicid.KindProcessAction, action.ID)
 	startProcess := func(name string, at time.Time) executionstore.ProcessRecord {
 		t.Helper()
@@ -491,9 +453,7 @@ func TestDaemonSocketRouteOfferAcceptReportJourney(t *testing.T) {
 				Cwd:                   "/work",
 			},
 		)
-		if err != nil {
-			t.Fatalf("start %s process: %v", name, err)
-		}
+		require.NoError(t, err, "start %s process", name)
 		return started
 	}
 	secret, _, err := store.Secrets().CreateSecret(ctx, secretstore.CreateSecretInput{
@@ -504,122 +464,78 @@ func TestDaemonSocketRouteOfferAcceptReportJourney(t *testing.T) {
 		Material:       secrets.GenericMaterial{Value: "secret-value"},
 		Actor:          httpUserPrincipal(project.AdminUserUUID),
 	})
-	if err != nil {
-		t.Fatalf("create retryable process secret: %v", err)
-	}
+	require.NoError(t, err, "create retryable process secret")
 	secretID := secret.ID.String()
-	if _, err := pool.Exec(ctx, `
+	_, err = pool.Exec(ctx, `
 		UPDATE agent_machine_bindings
 		SET secret_env_overlay = jsonb_build_object('API_TOKEN', $1::text)
 		WHERE id = $2
-	`, secretID, process.BindingUUID); err != nil {
-		t.Fatalf("set retryable process environment: %v", err)
-	}
+	`, secretID, process.BindingUUID)
+	require.NoError(t, err, "set retryable process environment")
 	startProcess("retry", now.Add(5*time.Second))
 	validProcess := startProcess("valid", now.Add(7*time.Second))
 	validProcessID := testPublicID(t, publicid.KindProcess, validProcess.ID)
 	keyWrapper.failNextUnwrap = true
 
-	socketURL := "ws" + strings.TrimPrefix(
-		httpServer.URL,
-		"http",
-	) + "/api/v1/daemon/runtimes/" + process.RuntimeID + "/socket"
-	conn, resp, err := websocket.Dial(
-		ctx,
-		socketURL,
-		&websocket.DialOptions{
-			HTTPHeader: http.Header{
-				"Authorization": {"Bearer " + process.Token},
-			},
-		},
-	)
+	socketURL := "ws" + strings.TrimPrefix(httpServer.URL,
+		"http") + "/api/v1/daemon/runtimes/" + process.RuntimeID + "/socket"
+	conn, resp, err := websocket.Dial(ctx, socketURL,
+		&websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + process.Token}}})
 	if resp != nil && resp.Body != nil {
 		defer resp.Body.Close()
 	}
-	if err != nil {
-		t.Fatalf("dial daemon socket: %v", err)
-	}
+	require.NoError(t, err, "dial daemon socket")
 	defer conn.Close(websocket.StatusNormalClosure, "test done")
 	conn.SetReadLimit(daemonSocketReadLimitBytes)
 
 	retryError := readSocketMessage(t, ctx, conn)
-	if retryError.Type != "error" || !strings.Contains(retryError.Error, "secret key unwrap unavailable") {
-		t.Fatalf("retryable process error = %+v", retryError)
-	}
+	require.Equal(t, daemonprotocol.MessageType("error"), retryError.Type, "retryable process error = %+v", retryError)
+	require.Contains(t, retryError.Error, "secret key unwrap unavailable", "retryable process error = %+v", retryError)
 	processOffer := readSocketMessage(t, ctx, conn)
-	if processOffer.Type != "process_offer" || processOffer.ProcessID != validProcessID {
-		t.Fatalf("process offer = %+v, want process %s", processOffer, validProcessID)
-	}
+	require.Equal(t, daemonprotocol.MessageType("process_offer"), processOffer.Type, "process offer = %+v", processOffer)
+	require.Equal(t, validProcessID, processOffer.ProcessID, "process offer = %+v", processOffer)
 	actionOffer := readSocketMessage(t, ctx, conn)
-	if actionOffer.Type != "action_offer" ||
-		actionOffer.ProcessID != process.ProcessID ||
-		actionOffer.ProcessActionID != actionID {
-		t.Fatalf("action offer = %+v, want action %s", actionOffer, actionID)
-	}
+	require.Equal(t, daemonprotocol.MessageType("action_offer"), actionOffer.Type, "action offer = %+v", actionOffer)
+	require.Equal(t, process.ProcessID, actionOffer.ProcessID, "action offer = %+v", actionOffer)
+	require.Equal(t, actionID, actionOffer.ProcessActionID, "action offer = %+v", actionOffer)
 	writeCtx, writeCancel := context.WithTimeout(ctx, 2*time.Second)
-	err = conn.Write(
-		writeCtx,
-		websocket.MessageText,
-		[]byte(`{"type":"future_message","payload":{"value":true}}`),
-	)
+	err = conn.Write(writeCtx, websocket.MessageText, []byte(`{"type":"future_message","payload":{"value":true}}`))
 	writeCancel()
-	if err != nil {
-		t.Fatalf("write unknown socket message: %v", err)
-	}
-	unknownError := readSocketMessage(t, ctx, conn)
+	require.NoError(t, err, "write unknown socket message")
+	unknownError := readSocketMessageOfType(t, ctx, conn, daemonprotocol.MessageError)
 	if unknownError.Type != "error" || unknownError.ErrorCode != daemonprotocol.ErrorCodeValidationFailed {
 		t.Fatalf("unknown message response = %+v, want validation error", unknownError)
 	}
-	writeSocketMessage(
-		t,
-		ctx,
-		conn,
-		daemonprotocol.Message{
-			Type:      "process_accept",
-			ProcessID: processOffer.ProcessID,
+	writeSocketMessage(t, ctx, conn, daemonprotocol.Message{Type: "process_accept", ProcessID: processOffer.ProcessID})
+	processAccept := readSocketMessageOfType(t, ctx, conn, daemonprotocol.MessageProcessAcceptAck)
+	require.Equal(t, daemonprotocol.MessageType("process_accept_ack"), processAccept.Type, "process accept ack = %+v",
+		processAccept)
+	require.Equal(t, validProcessID, processAccept.ProcessID, "process accept ack = %+v", processAccept)
+	writeSocketMessage(t, ctx, conn, daemonprotocol.Message{
+		Type:     "report",
+		ReportID: "rpt_socket_route_process_started",
+		Event: &daemonprotocol.ReportedEvent{
+			Type:       "process_started",
+			ProcessID:  validProcessID,
+			StartedAt:  now.Add(9 * time.Second),
+			ObservedAt: now.Add(10 * time.Second),
 		},
-	)
-	processAccept := readSocketMessage(t, ctx, conn)
-	if processAccept.Type != "process_accept_ack" ||
-		processAccept.ProcessID != validProcessID {
-		t.Fatalf("process accept ack = %+v", processAccept)
-	}
-	writeSocketMessage(
-		t,
-		ctx,
-		conn,
-		daemonprotocol.Message{
-			Type:     "report",
-			ReportID: "rpt_socket_route_process_started",
-			Event: &daemonprotocol.ReportedEvent{
-				Type:       "process_started",
-				ProcessID:  validProcessID,
-				StartedAt:  now.Add(9 * time.Second),
-				ObservedAt: now.Add(10 * time.Second),
-			},
-		},
-	)
+	})
 	processReportAck := readSocketMessageOfType(t, ctx, conn, daemonprotocol.MessageReportAck)
 	if processReportAck.Type != "report_ack" ||
 		processReportAck.AckStatus != daemonprotocol.AckStatusCommitted {
 		t.Fatalf("process report ack = %+v", processReportAck)
 	}
 
-	writeSocketMessage(
-		t,
-		ctx,
-		conn,
-		daemonprotocol.Message{
-			Type:            "action_accept",
-			ProcessID:       process.ProcessID,
-			ProcessActionID: actionID,
-		},
-	)
+	writeSocketMessage(t, ctx, conn, daemonprotocol.Message{
+		Type:            "action_accept",
+		ProcessID:       process.ProcessID,
+		ProcessActionID: actionID,
+	})
 	actionAccept := readSocketMessageOfType(t, ctx, conn, daemonprotocol.MessageActionAcceptAck)
-	if actionAccept.Type != "action_accept_ack" ||
-		actionAccept.ProcessActionID != actionID {
-		t.Fatalf("action accept ack = %+v", actionAccept)
-	}
+	require.Equal(t, daemonprotocol.MessageType("action_accept_ack"), actionAccept.Type, "action accept ack = %+v",
+		actionAccept)
+	require.Equal(t, actionID, actionAccept.ProcessActionID, "action accept ack = %+v", actionAccept)
 	actionReport := daemonprotocol.Message{
 		Type:     "report",
 		ReportID: "rpt_socket_route_action_applied",
@@ -627,11 +543,9 @@ func TestDaemonSocketRouteOfferAcceptReportJourney(t *testing.T) {
 			Type:            "process_action_applied",
 			ProcessID:       process.ProcessID,
 			ProcessActionID: actionID,
-			Result: json.RawMessage(
-				`{"process_id":"` + process.ProcessID +
-					`","state":"running","output":"","cursor":0,"next_cursor":0,` +
-					`"truncated":false,"done":false,"error":""}`,
-			),
+			Result: json.RawMessage(`{"process_id":"` + process.ProcessID +
+				`","state":"running","output":"","cursor":0,"next_cursor":0,` +
+				`"truncated":false,"done":false,"error":""}`),
 		},
 	}
 	writeSocketMessage(t, ctx, conn, actionReport)
@@ -647,61 +561,28 @@ func TestDaemonSocketRouteOfferAcceptReportJourney(t *testing.T) {
 		replayedReportAck.AckStatus != daemonprotocol.AckStatusCommitted {
 		t.Fatalf("replayed action report ack = %+v", replayedReportAck)
 	}
-	updated, found, err := store.Execution().GetProcessActionByToolCall(
-		ctx,
-		project.ProjectUUID,
-		process.AgentUUID,
-		actionToolCall.ID,
-	)
-	if err != nil {
-		t.Fatalf("load action by tool call: %v", err)
-	}
-	if !found || updated.State != executionstore.ProcessActionStateApplied {
-		t.Fatalf(
-			"updated action found=%v state=%s, want applied",
-			found,
-			updated.State,
-		)
-	}
+	updated, found, err := store.Execution().GetProcessActionByToolCall(ctx, project.ProjectUUID, process.AgentUUID,
+		actionToolCall.ID)
+	require.NoError(t, err, "load action by tool call")
+	require.True(t, found, "updated action found")
+	require.Equal(t, executionstore.ProcessActionStateApplied, updated.State, "updated action found")
 }
 
 func TestDaemonSocketRouteReplacesStaleDifferentRuntimePresence(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := openIntegrationDB(t, ctx)
-	store := storage.NewStore(
-		pool,
-		storage.WithSecretKeyWrapper(integrationKeyWrapper()),
-	)
+	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(integrationKeyWrapper()))
 	presence := newDaemonSocketRouteTestPresence()
-	server := mustNewServer(
-		t,
-		store,
-		WithDaemonNotifications(
-			newDaemonSocketRouteTestBus(),
-			presence,
-			daemonSocketRouteReplicaID,
-		),
-	)
+	server := mustNewServer(t, store,
+		WithDaemonNotifications(newDaemonSocketRouteTestBus(), presence, daemonSocketRouteReplicaID))
 	handler := newIntegrationHTTPHandler(server.Handler(), pool, store)
 	httpServer := httptest.NewServer(handler)
 	t.Cleanup(httpServer.Close)
-	project := bootstrapPublicHTTPProject(
-		t,
-		handler,
-		"daemon-socket-route-presence",
-	)
+	project := bootstrapPublicHTTPProject(t, handler, "daemon-socket-route-presence")
 	now := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
-	process := createDaemonProcessFixture(
-		t,
-		ctx,
-		pool,
-		store,
-		project,
-		now,
-		"daemon-socket-route-presence",
-		"run_command",
-	)
+	process := createDaemonProcessFixture(t, ctx, pool, store, project, now, "daemon-socket-route-presence",
+		"run_command")
 	livePresence := notifications.DaemonPresence{
 		PresenceOwner: notifications.PresenceOwner{
 			ReplicaID:    daemonSocketLiveReplicaID,
@@ -709,26 +590,14 @@ func TestDaemonSocketRouteReplacesStaleDifferentRuntimePresence(t *testing.T) {
 			ConnectionID: uuid.New(),
 		},
 	}
-	if err := presence.PutIfRuntime(ctx, process.MachineUUID, livePresence, time.Minute); err != nil {
-		t.Fatalf("seed live presence: %v", err)
-	}
-	if err := presence.PutRuntime(ctx, livePresence.RuntimeID, livePresence, time.Minute); err != nil {
-		t.Fatalf("seed live runtime presence: %v", err)
-	}
+	require.NoError(t, presence.PutIfRuntime(ctx, process.MachineUUID, livePresence, time.Minute), "seed live presence")
+	require.NoError(t, presence.PutRuntime(ctx, livePresence.RuntimeID, livePresence, time.Minute),
+		"seed live runtime presence")
 
-	socketURL := "ws" + strings.TrimPrefix(
-		httpServer.URL,
-		"http",
-	) + "/api/v1/daemon/runtimes/" + process.RuntimeID + "/socket"
-	conn, resp, err := websocket.Dial(
-		ctx,
-		socketURL,
-		&websocket.DialOptions{
-			HTTPHeader: http.Header{
-				"Authorization": {"Bearer " + process.Token},
-			},
-		},
-	)
+	socketURL := "ws" + strings.TrimPrefix(httpServer.URL,
+		"http") + "/api/v1/daemon/runtimes/" + process.RuntimeID + "/socket"
+	conn, resp, err := websocket.Dial(ctx, socketURL,
+		&websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + process.Token}}})
 	if resp != nil && resp.Body != nil {
 		defer resp.Body.Close()
 	}
@@ -744,27 +613,16 @@ func TestDaemonSocketRouteReplacesStaleDifferentRuntimePresence(t *testing.T) {
 				got.ConnectionID == livePresence.ConnectionID {
 				continue
 			}
-			if runtimePresence, runtimeOK, err := presence.GetRuntime(ctx, livePresence.RuntimeID); err != nil ||
-				!runtimeOK ||
-				runtimePresence.ConnectionID != livePresence.ConnectionID {
-				t.Fatalf(
-					"old runtime presence got=%+v ok=%v err=%v, want retained routing hint %+v",
-					runtimePresence,
-					runtimeOK,
-					err,
-					livePresence,
-				)
-			}
+			runtimePresence, runtimeOK, err := presence.GetRuntime(ctx, livePresence.RuntimeID)
+			require.NoError(t, err, "old runtime presence got=%+v routing hint %+v", runtimePresence, livePresence)
+			require.True(t, runtimeOK, "old runtime presence got=%+v routing hint %+v", runtimePresence, livePresence)
+			require.Equal(t, livePresence.ConnectionID, runtimePresence.ConnectionID,
+				"old runtime presence got=%+v routing hint %+v", runtimePresence, livePresence)
 			return
 		case <-timeout:
 			got, ok, err := presence.Get(ctx, process.MachineUUID)
-			t.Fatalf(
-				"stale presence was not replaced by current runtime: got %+v ok=%v err=%v old %+v",
-				got,
-				ok,
-				err,
-				livePresence,
-			)
+			t.Fatalf("stale presence was not replaced by current runtime: got %+v ok=%v err=%v old %+v", got, ok, err,
+				livePresence)
 		}
 	}
 }
@@ -773,10 +631,7 @@ func TestDaemonSocketRouteHeartbeatRenewsPostgresLeaseCoarsely(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := openIntegrationDB(t, ctx)
-	store := storage.NewStore(
-		pool,
-		storage.WithSecretKeyWrapper(integrationKeyWrapper()),
-	)
+	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(integrationKeyWrapper()))
 	leaseDuration := 4 * time.Second
 	presence := newDaemonSocketRouteTestPresence()
 	timer := clock.NewMock()
@@ -784,11 +639,7 @@ func TestDaemonSocketRouteHeartbeatRenewsPostgresLeaseCoarsely(t *testing.T) {
 	server := mustNewServer(
 		t,
 		store,
-		WithDaemonNotifications(
-			newDaemonSocketRouteTestBus(),
-			presence,
-			daemonSocketRouteReplicaID,
-		),
+		WithDaemonNotifications(newDaemonSocketRouteTestBus(), presence, daemonSocketRouteReplicaID),
 		WithTimer(timer),
 		func(server *Server) {
 			server.daemonRuntimeLeaseDuration = leaseDuration
@@ -797,49 +648,25 @@ func TestDaemonSocketRouteHeartbeatRenewsPostgresLeaseCoarsely(t *testing.T) {
 	handler := newIntegrationHTTPHandler(server.Handler(), pool, store)
 	httpServer := httptest.NewServer(handler)
 	t.Cleanup(httpServer.Close)
-	project := bootstrapPublicHTTPProject(
-		t,
-		handler,
-		"daemon-socket-route-heartbeat",
-	)
+	project := bootstrapPublicHTTPProject(t, handler, "daemon-socket-route-heartbeat")
 	now := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
-	process := createDaemonProcessFixture(
-		t,
-		ctx,
-		pool,
-		store,
-		project,
-		now,
-		"daemon-socket-route-heartbeat",
-		"run_command",
-	)
+	process := createDaemonProcessFixture(t, ctx, pool, store, project, now, "daemon-socket-route-heartbeat",
+		"run_command")
 
-	socketURL := "ws" + strings.TrimPrefix(
-		httpServer.URL,
-		"http",
-	) + "/api/v1/daemon/runtimes/" + process.RuntimeID + "/socket"
-	conn, resp, err := websocket.Dial(
-		ctx,
-		socketURL,
-		&websocket.DialOptions{
-			HTTPHeader: http.Header{
-				"Authorization": {"Bearer " + process.Token},
-			},
-		},
-	)
+	socketURL := "ws" + strings.TrimPrefix(httpServer.URL,
+		"http") + "/api/v1/daemon/runtimes/" + process.RuntimeID + "/socket"
+	conn, resp, err := websocket.Dial(ctx, socketURL,
+		&websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + process.Token}}})
 	if resp != nil && resp.Body != nil {
 		defer resp.Body.Close()
 	}
-	if err != nil {
-		t.Fatalf("dial daemon socket: %v", err)
-	}
+	require.NoError(t, err, "dial daemon socket")
 	defer conn.Close(websocket.StatusNormalClosure, "test done")
 	conn.SetReadLimit(daemonSocketReadLimitBytes)
 
 	processOffer := readSocketMessage(t, ctx, conn)
-	if processOffer.Type != "process_offer" {
-		t.Fatalf("first socket message = %+v, want process_offer", processOffer)
-	}
+	require.Equal(t, daemonprotocol.MessageType("process_offer"), processOffer.Type,
+		"first socket message = %+v, want process_offer", processOffer)
 
 	heartbeat := daemonprotocol.Message{
 		Type:             "heartbeat",
@@ -847,77 +674,39 @@ func TestDaemonSocketRouteHeartbeatRenewsPostgresLeaseCoarsely(t *testing.T) {
 		ObservedPlatform: json.RawMessage(`{"os":"darwin","arch":"arm64"}`),
 	}
 	writeSocketMessage(t, ctx, conn, heartbeat)
-	firstAck := readSocketMessage(t, ctx, conn)
-	if firstAck.Type != "heartbeat_ack" || firstAck.NextHeartbeatAfterMS <= 0 {
-		t.Fatalf("first heartbeat ack = %+v", firstAck)
-	}
-	firstLease := loadDaemonRuntimeLeaseForTest(
-		t,
-		ctx,
-		pool,
-		process.RuntimeUUID,
-	)
-	if got := firstLease.leaseExpiresAt.Sub(firstLease.lastSeenAt); got != leaseDuration {
-		t.Fatalf("first lease duration = %s, want %s", got, leaseDuration)
-	}
+	firstAck := readSocketMessageOfType(t, ctx, conn, daemonprotocol.MessageHeartbeatAck)
+	require.Equal(t, daemonprotocol.MessageType("heartbeat_ack"), firstAck.Type, "first heartbeat ack = %+v", firstAck)
+	require.Greater(t, firstAck.NextHeartbeatAfterMS, 0, "first heartbeat ack = %+v", firstAck)
+	firstLease := loadDaemonRuntimeLeaseForTest(t, ctx, pool, process.RuntimeUUID)
+	require.Equal(t, leaseDuration, firstLease.leaseExpiresAt.Sub(firstLease.lastSeenAt), "first lease duration")
 	currentPresence, ok, err := presence.Get(ctx, process.MachineUUID)
-	if err != nil || !ok {
-		t.Fatalf("presence after first heartbeat ok=%v err=%v", ok, err)
-	}
-	if err := presence.DeleteIfOwned(ctx, process.MachineUUID, currentPresence.PresenceOwner); err != nil {
-		t.Fatalf("delete presence before second heartbeat: %v", err)
-	}
+	require.NoError(t, err, "presence after first heartbeat ok")
+	require.True(t, ok, "presence after first heartbeat ok")
+	require.NoError(t, presence.DeleteIfOwned(ctx, process.MachineUUID, currentPresence.PresenceOwner),
+		"delete presence before second heartbeat")
 
 	writeSocketMessage(t, ctx, conn, heartbeat)
-	secondAck := readSocketMessage(t, ctx, conn)
-	if secondAck.Type != "heartbeat_ack" {
-		t.Fatalf("second heartbeat ack = %+v", secondAck)
-	}
-	secondLease := loadDaemonRuntimeLeaseForTest(
-		t,
-		ctx,
-		pool,
-		process.RuntimeUUID,
-	)
+	secondAck := readSocketMessageOfType(t, ctx, conn, daemonprotocol.MessageHeartbeatAck)
+	require.Equal(t, daemonprotocol.MessageType("heartbeat_ack"), secondAck.Type, "second heartbeat ack = %+v", secondAck)
+	secondLease := loadDaemonRuntimeLeaseForTest(t, ctx, pool, process.RuntimeUUID)
 	if !secondLease.lastSeenAt.Equal(firstLease.lastSeenAt) ||
 		!secondLease.leaseExpiresAt.Equal(firstLease.leaseExpiresAt) {
-		t.Fatalf(
-			"heartbeat before renewal threshold rewrote lease: first=%+v second=%+v",
-			firstLease,
-			secondLease,
-		)
+		t.Fatalf("heartbeat before renewal threshold rewrote lease: first=%+v second=%+v", firstLease, secondLease)
 	}
 	if _, ok, err := presence.Get(ctx, process.MachineUUID); err != nil || !ok {
-		t.Fatalf(
-			"presence was not rehydrated by heartbeat ok=%v err=%v",
-			ok,
-			err,
-		)
+		t.Fatalf("presence was not rehydrated by heartbeat ok=%v err=%v", ok, err)
 	}
 
 	timer.Add(leaseDuration / 2)
 	writeSocketMessage(t, ctx, conn, heartbeat)
-	thirdAck := readSocketMessage(t, ctx, conn)
-	if thirdAck.Type != "heartbeat_ack" {
-		t.Fatalf("third heartbeat ack = %+v", thirdAck)
-	}
-	thirdLease := loadDaemonRuntimeLeaseForTest(
-		t,
-		ctx,
-		pool,
-		process.RuntimeUUID,
-	)
-	if !thirdLease.lastSeenAt.After(secondLease.lastSeenAt) ||
-		!thirdLease.leaseExpiresAt.After(secondLease.leaseExpiresAt) {
-		t.Fatalf(
-			"heartbeat after renewal threshold did not extend lease: second=%+v third=%+v",
-			secondLease,
-			thirdLease,
-		)
-	}
-	if got := thirdLease.leaseExpiresAt.Sub(thirdLease.lastSeenAt); got != leaseDuration {
-		t.Fatalf("renewed lease duration = %s, want %s", got, leaseDuration)
-	}
+	thirdAck := readSocketMessageOfType(t, ctx, conn, daemonprotocol.MessageHeartbeatAck)
+	require.Equal(t, daemonprotocol.MessageType("heartbeat_ack"), thirdAck.Type, "third heartbeat ack = %+v", thirdAck)
+	thirdLease := loadDaemonRuntimeLeaseForTest(t, ctx, pool, process.RuntimeUUID)
+	require.True(t, thirdLease.lastSeenAt.After(secondLease.lastSeenAt),
+		"heartbeat after renewal threshold did not extend lease: second=%+v third=%+v", secondLease, thirdLease)
+	require.True(t, thirdLease.leaseExpiresAt.After(secondLease.leaseExpiresAt),
+		"heartbeat after renewal threshold did not extend lease: second=%+v third=%+v", secondLease, thirdLease)
+	require.Equal(t, leaseDuration, thirdLease.leaseExpiresAt.Sub(thirdLease.lastSeenAt), "renewed lease duration")
 }
 
 func TestDaemonSocketRouteHeartbeatRenewalDrainsQueuedWorkAfterExpiredReconnect(
@@ -926,81 +715,41 @@ func TestDaemonSocketRouteHeartbeatRenewalDrainsQueuedWorkAfterExpiredReconnect(
 	t.Parallel()
 	ctx := context.Background()
 	pool := openIntegrationDB(t, ctx)
-	store := storage.NewStore(
-		pool,
-		storage.WithSecretKeyWrapper(integrationKeyWrapper()),
-	)
-	server := mustNewServer(
-		t,
-		store,
-		WithDaemonNotifications(
-			newDaemonSocketRouteTestBus(),
-			newDaemonSocketRouteTestPresence(),
-			daemonSocketRouteReplicaID,
-		),
-	)
+	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(integrationKeyWrapper()))
+	server := mustNewServer(t, store, WithDaemonNotifications(newDaemonSocketRouteTestBus(),
+		newDaemonSocketRouteTestPresence(), daemonSocketRouteReplicaID))
 	handler := newIntegrationHTTPHandler(server.Handler(), pool, store)
 	httpServer := httptest.NewServer(handler)
 	t.Cleanup(httpServer.Close)
-	project := bootstrapPublicHTTPProject(
-		t,
-		handler,
-		"daemon-socket-route-expired-reconnect",
-	)
+	project := bootstrapPublicHTTPProject(t, handler, "daemon-socket-route-expired-reconnect")
 	now := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
-	process := createDaemonProcessFixture(
-		t,
-		ctx,
-		pool,
-		store,
-		project,
-		now,
-		"daemon-socket-route-expired-reconnect",
-		"run_command",
-	)
+	process := createDaemonProcessFixture(t, ctx, pool, store, project, now, "daemon-socket-route-expired-reconnect",
+		"run_command")
 	expireDaemonRuntimeForHTTPTest(t, ctx, pool, process.RuntimeUUID)
 
-	socketURL := "ws" + strings.TrimPrefix(
-		httpServer.URL,
-		"http",
-	) + "/api/v1/daemon/runtimes/" + process.RuntimeID + "/socket"
-	conn, resp, err := websocket.Dial(
-		ctx,
-		socketURL,
-		&websocket.DialOptions{
-			HTTPHeader: http.Header{
-				"Authorization": {"Bearer " + process.Token},
-			},
-		},
-	)
+	socketURL := "ws" + strings.TrimPrefix(httpServer.URL,
+		"http") + "/api/v1/daemon/runtimes/" + process.RuntimeID + "/socket"
+	conn, resp, err := websocket.Dial(ctx, socketURL,
+		&websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + process.Token}}})
 	if resp != nil && resp.Body != nil {
 		defer resp.Body.Close()
 	}
-	if err != nil {
-		t.Fatalf("dial daemon socket: %v", err)
-	}
+	require.NoError(t, err, "dial daemon socket")
 	defer conn.Close(websocket.StatusNormalClosure, "test done")
 	conn.SetReadLimit(daemonSocketReadLimitBytes)
 
-	writeSocketMessage(
-		t,
-		ctx,
-		conn,
-		daemonprotocol.Message{
-			Type:             "heartbeat",
-			DaemonInstanceID: httpTestID("daemon-http-machine-routes"),
-			ObservedPlatform: json.RawMessage(`{"os":"darwin","arch":"arm64"}`),
-		},
-	)
+	writeSocketMessage(t, ctx, conn, daemonprotocol.Message{
+		Type:             "heartbeat",
+		DaemonInstanceID: httpTestID("daemon-http-machine-routes"),
+		ObservedPlatform: json.RawMessage(`{"os":"darwin","arch":"arm64"}`),
+	})
 	for range 3 {
 		msg := readSocketMessage(t, ctx, conn)
 		if msg.Type == "process_offer" && msg.ProcessID == process.ProcessID {
 			return
 		}
 	}
-	t.Fatal(
-		"heartbeat renewal did not drain queued process offer after expired reconnect",
-	)
+	t.Fatal("heartbeat renewal did not drain queued process offer after expired reconnect")
 }
 
 type daemonRuntimeLeaseForTest struct {
@@ -1016,13 +765,8 @@ func loadDaemonRuntimeLeaseForTest(
 ) daemonRuntimeLeaseForTest {
 	t.Helper()
 	var record daemonRuntimeLeaseForTest
-	if err := pool.QueryRow(
-		ctx,
-		`SELECT last_seen_at, lease_expires_at FROM daemon_runtimes WHERE id = $1`,
-		runtimeID,
-	).Scan(&record.lastSeenAt, &record.leaseExpiresAt); err != nil {
-		t.Fatalf("load daemon runtime lease: %v", err)
-	}
+	require.NoError(t, pool.QueryRow(ctx, `SELECT last_seen_at, lease_expires_at FROM daemon_runtimes WHERE id = $1`,
+		runtimeID).Scan(&record.lastSeenAt, &record.leaseExpiresAt), "load daemon runtime lease")
 	return record
 }
 
@@ -1036,7 +780,7 @@ func expireDaemonRuntimeForHTTPTest(
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	var leaseExpiresAt time.Time
-	if err := pool.QueryRow(ctx, `
+	require.NoError(t, pool.QueryRow(ctx, `
 UPDATE daemon_runtimes
 SET last_seen_at = statement_timestamp(),
     lease_expires_at = statement_timestamp() + interval '1 millisecond',
@@ -1044,13 +788,10 @@ SET last_seen_at = statement_timestamp(),
 WHERE id = $1
   AND state = 'active'
 RETURNING lease_expires_at
-`, runtimeID).Scan(&leaseExpiresAt); err != nil {
-		t.Fatalf("shorten daemon runtime lease: %v", err)
-	}
+`, runtimeID).Scan(&leaseExpiresAt), "shorten daemon runtime lease")
 	// Wait on the database clock that owns the lease; last_seen_at cannot regress.
-	if _, err := pool.Exec(ctx, `SELECT pg_sleep_until($1)`, leaseExpiresAt.Add(time.Microsecond)); err != nil {
-		t.Fatalf("wait for daemon runtime lease expiration: %v", err)
-	}
+	_, err := pool.Exec(ctx, `SELECT pg_sleep_until($1)`, leaseExpiresAt.Add(time.Microsecond))
+	require.NoError(t, err, "wait for daemon runtime lease expiration")
 }
 
 func TestDaemonSocketRouteReceivesRealRoutedRedisWakes(t *testing.T) {
@@ -1059,13 +800,9 @@ func TestDaemonSocketRouteReceivesRealRoutedRedisWakes(t *testing.T) {
 	pool := openIntegrationDB(t, ctx)
 	redisClient := integrationredis.OpenClient(t)
 	presence, err := notifications.NewRedisPresenceStore(redisClient)
-	if err != nil {
-		t.Fatalf("create presence store: %v", err)
-	}
+	require.NoError(t, err, "create presence store")
 	bus, err := notifications.NewRedisBus(redisClient, nil)
-	if err != nil {
-		t.Fatalf("create redis bus: %v", err)
-	}
+	require.NoError(t, err, "create redis bus")
 	replicaID := uuid.New()
 	publisher, err := notifications.NewRoutedPublisher(
 		notifications.RoutedPublisherPorts{
@@ -1078,31 +815,18 @@ func TestDaemonSocketRouteReceivesRealRoutedRedisWakes(t *testing.T) {
 		nil,
 		nil,
 	)
-	if err != nil {
-		t.Fatalf("create routed publisher: %v", err)
-	}
+	require.NoError(t, err, "create routed publisher")
 	t.Cleanup(publisher.Close)
-	store := storage.NewStore(
-		pool,
-		storage.WithSecretKeyWrapper(integrationKeyWrapper()),
-		storage.WithPostCommitPublisher(publisher),
-	)
-	server := mustNewServer(
-		t,
-		store,
-		WithDaemonNotifications(bus, presence, replicaID),
-	)
+	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(integrationKeyWrapper()),
+		storage.WithPostCommitPublisher(publisher))
+	server := mustNewServer(t, store, WithDaemonNotifications(bus, presence, replicaID))
 	handler := newIntegrationHTTPHandler(server.Handler(), pool, store)
 	httpServer := httptest.NewServer(handler)
 	t.Cleanup(func() {
 		server.Close()
 		httpServer.Close()
 	})
-	project := bootstrapPublicHTTPProject(
-		t,
-		handler,
-		"daemon-socket-route-real-wakes",
-	)
+	project := bootstrapPublicHTTPProject(t, handler, "daemon-socket-route-real-wakes")
 	now := time.Date(2026, 6, 1, 11, 0, 0, 0, time.UTC)
 	process := createDaemonProcessFixtureWithToolCalls(
 		t,
@@ -1120,66 +844,35 @@ func TestDaemonSocketRouteReceivesRealRoutedRedisWakes(t *testing.T) {
 		}},
 	)
 
-	socketURL := "ws" + strings.TrimPrefix(
-		httpServer.URL,
-		"http",
-	) + "/api/v1/daemon/runtimes/" + process.RuntimeID + "/socket"
-	conn, resp, err := websocket.Dial(
-		ctx,
-		socketURL,
-		&websocket.DialOptions{
-			HTTPHeader: http.Header{
-				"Authorization": {"Bearer " + process.Token},
-			},
-		},
-	)
+	socketURL := "ws" + strings.TrimPrefix(httpServer.URL,
+		"http") + "/api/v1/daemon/runtimes/" + process.RuntimeID + "/socket"
+	conn, resp, err := websocket.Dial(ctx, socketURL,
+		&websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + process.Token}}})
 	if resp != nil && resp.Body != nil {
 		defer resp.Body.Close()
 	}
-	if err != nil {
-		t.Fatalf("dial daemon socket: %v", err)
-	}
+	require.NoError(t, err, "dial daemon socket")
 	defer conn.Close(websocket.StatusNormalClosure, "test done")
 	conn.SetReadLimit(daemonSocketReadLimitBytes)
 
 	processOffer := readSocketMessage(t, ctx, conn)
-	if processOffer.Type != "process_offer" ||
-		processOffer.ProcessID != process.ProcessID {
-		t.Fatalf(
-			"process offer = %+v, want process %s",
-			processOffer,
-			process.ProcessID,
-		)
-	}
-	writeSocketMessage(
-		t,
-		ctx,
-		conn,
-		daemonprotocol.Message{
-			Type:      "process_accept",
-			ProcessID: processOffer.ProcessID,
+	require.Equal(t, daemonprotocol.MessageType("process_offer"), processOffer.Type, "process offer = %+v", processOffer)
+	require.Equal(t, process.ProcessID, processOffer.ProcessID, "process offer = %+v", processOffer)
+	writeSocketMessage(t, ctx, conn, daemonprotocol.Message{Type: "process_accept", ProcessID: processOffer.ProcessID})
+	processAccept := readSocketMessageOfType(t, ctx, conn, daemonprotocol.MessageProcessAcceptAck)
+	require.Equal(t, daemonprotocol.MessageType("process_accept_ack"), processAccept.Type, "process accept ack = %+v",
+		processAccept)
+	require.Equal(t, process.ProcessID, processAccept.ProcessID, "process accept ack = %+v", processAccept)
+	writeSocketMessage(t, ctx, conn, daemonprotocol.Message{
+		Type:     "report",
+		ReportID: "rpt_socket_real_wake_process_started",
+		Event: &daemonprotocol.ReportedEvent{
+			Type:       "process_started",
+			ProcessID:  process.ProcessID,
+			StartedAt:  now.Add(500 * time.Millisecond),
+			ObservedAt: now.Add(time.Second),
 		},
-	)
-	processAccept := readSocketMessage(t, ctx, conn)
-	if processAccept.Type != "process_accept_ack" ||
-		processAccept.ProcessID != process.ProcessID {
-		t.Fatalf("process accept ack = %+v", processAccept)
-	}
-	writeSocketMessage(
-		t,
-		ctx,
-		conn,
-		daemonprotocol.Message{
-			Type:     "report",
-			ReportID: "rpt_socket_real_wake_process_started",
-			Event: &daemonprotocol.ReportedEvent{
-				Type:       "process_started",
-				ProcessID:  process.ProcessID,
-				StartedAt:  now.Add(500 * time.Millisecond),
-				ObservedAt: now.Add(time.Second),
-			},
-		},
-	)
+	})
 	processReportAck := readSocketMessage(t, ctx, conn)
 	if processReportAck.Type != "report_ack" ||
 		processReportAck.AckStatus != daemonprotocol.AckStatusCommitted {
@@ -1202,33 +895,22 @@ func TestDaemonSocketRouteReceivesRealRoutedRedisWakes(t *testing.T) {
 			Payload:    json.RawMessage(`{"cursor":0}`),
 		},
 	)
-	if err != nil {
-		t.Fatalf("create process action: %v", err)
-	}
+	require.NoError(t, err, "create process action")
 	actionID := testPublicID(t, publicid.KindProcessAction, action.ID)
 	actionOffer := readSocketMessage(t, ctx, conn)
-	if actionOffer.Type != "action_offer" ||
-		actionOffer.ProcessID != process.ProcessID ||
-		actionOffer.ProcessActionID != actionID {
-		t.Fatalf(
-			"real Redis action offer = %+v, want action %s",
-			actionOffer,
-			actionID,
-		)
-	}
+	require.Equal(t, daemonprotocol.MessageType("action_offer"), actionOffer.Type, "real Redis action offer = %+v",
+		actionOffer)
+	require.Equal(t, process.ProcessID, actionOffer.ProcessID, "real Redis action offer = %+v", actionOffer)
+	require.Equal(t, actionID, actionOffer.ProcessActionID, "real Redis action offer = %+v", actionOffer)
 
-	publisher.PublishPostCommit(
-		ctx,
-		notifications.DaemonRuntimeEndedCommitted{
-			RuntimeID: process.RuntimeUUID,
-			MachineID: process.MachineUUID,
-			Cause:     notifications.DaemonRuntimeEndReconnect,
-		},
-	)
-	runtimeEnded := readSocketMessage(t, ctx, conn)
-	if runtimeEnded.Type != "runtime_ended" {
-		t.Fatalf("real Redis runtime-ended message = %+v", runtimeEnded)
-	}
+	publisher.PublishPostCommit(ctx, notifications.DaemonRuntimeEndedCommitted{
+		RuntimeID: process.RuntimeUUID,
+		MachineID: process.MachineUUID,
+		Cause:     notifications.DaemonRuntimeEndReconnect,
+	})
+	runtimeEnded := readSocketMessageOfType(t, ctx, conn, daemonprotocol.MessageRuntimeEnded)
+	require.Equal(t, daemonprotocol.MessageType("runtime_ended"), runtimeEnded.Type,
+		"real Redis runtime-ended message = %+v", runtimeEnded)
 }
 
 func TestDaemonSocketRouteFallbackDrainDeliversAfterMissedRedisWakeup(
@@ -1250,32 +932,19 @@ func TestDaemonSocketRouteFallbackDrainDeliversAfterMissedRedisWakeup(
 		nil,
 		nil,
 	)
-	if err != nil {
-		t.Fatalf("create routed publisher: %v", err)
-	}
+	require.NoError(t, err, "create routed publisher")
 	t.Cleanup(publisher.Close)
-	store := storage.NewStore(
-		pool,
-		storage.WithSecretKeyWrapper(integrationKeyWrapper()),
-		storage.WithPostCommitPublisher(publisher),
-	)
-	server := mustNewServer(
-		t,
-		store,
-		WithDaemonNotifications(bus, presence, daemonSocketRouteReplicaID),
-		WithDaemonSocketFallbackDrainTiming(250*time.Millisecond, 0),
-	)
+	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(integrationKeyWrapper()),
+		storage.WithPostCommitPublisher(publisher))
+	server := mustNewServer(t, store, WithDaemonNotifications(bus, presence, daemonSocketRouteReplicaID),
+		WithDaemonSocketFallbackDrainTiming(250*time.Millisecond, 0))
 	handler := newIntegrationHTTPHandler(server.Handler(), pool, store)
 	httpServer := httptest.NewServer(handler)
 	t.Cleanup(func() {
 		server.Close()
 		httpServer.Close()
 	})
-	project := bootstrapPublicHTTPProject(
-		t,
-		handler,
-		"daemon-socket-route-missed-wakeup",
-	)
+	project := bootstrapPublicHTTPProject(t, handler, "daemon-socket-route-missed-wakeup")
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	process := createDaemonProcessFixtureWithToolCalls(
 		t,
@@ -1293,68 +962,35 @@ func TestDaemonSocketRouteFallbackDrainDeliversAfterMissedRedisWakeup(
 		}},
 	)
 
-	socketURL := "ws" + strings.TrimPrefix(
-		httpServer.URL,
-		"http",
-	) + "/api/v1/daemon/runtimes/" + process.RuntimeID + "/socket"
-	conn, resp, err := websocket.Dial(
-		ctx,
-		socketURL,
-		&websocket.DialOptions{
-			HTTPHeader: http.Header{
-				"Authorization": {"Bearer " + process.Token},
-			},
-		},
-	)
+	socketURL := "ws" + strings.TrimPrefix(httpServer.URL,
+		"http") + "/api/v1/daemon/runtimes/" + process.RuntimeID + "/socket"
+	conn, resp, err := websocket.Dial(ctx, socketURL,
+		&websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + process.Token}}})
 	if resp != nil && resp.Body != nil {
 		defer resp.Body.Close()
 	}
-	if err != nil {
-		t.Fatalf("dial daemon socket: %v", err)
-	}
+	require.NoError(t, err, "dial daemon socket")
 	defer conn.Close(websocket.StatusNormalClosure, "test done")
 	conn.SetReadLimit(daemonSocketReadLimitBytes)
 
 	processOffer := readSocketMessageOfType(t, ctx, conn, daemonprotocol.MessageProcessOffer)
-	if processOffer.ProcessID != process.ProcessID {
-		t.Fatalf(
-			"process offer = %+v, want process %s",
-			processOffer,
-			process.ProcessID,
-		)
-	}
-	writeSocketMessage(
-		t,
-		ctx,
-		conn,
-		daemonprotocol.Message{
-			Type:      "process_accept",
-			ProcessID: processOffer.ProcessID,
-		},
-	)
+	require.Equal(t, process.ProcessID, processOffer.ProcessID, "process offer = %+v", processOffer)
+	writeSocketMessage(t, ctx, conn, daemonprotocol.Message{Type: "process_accept", ProcessID: processOffer.ProcessID})
 	processAccept := readSocketMessageOfType(t, ctx, conn, daemonprotocol.MessageProcessAcceptAck)
-	if processAccept.ProcessID != process.ProcessID {
-		t.Fatalf("process accept ack = %+v", processAccept)
-	}
-	writeSocketMessage(
-		t,
-		ctx,
-		conn,
-		daemonprotocol.Message{
-			Type:     "report",
-			ReportID: "rpt_socket_missed_wake_process_started",
-			Event: &daemonprotocol.ReportedEvent{
-				Type:       "process_started",
-				ProcessID:  process.ProcessID,
-				StartedAt:  now.Add(500 * time.Millisecond),
-				ObservedAt: now.Add(time.Second),
-			},
+	require.Equal(t, process.ProcessID, processAccept.ProcessID, "process accept ack = %+v", processAccept)
+	writeSocketMessage(t, ctx, conn, daemonprotocol.Message{
+		Type:     "report",
+		ReportID: "rpt_socket_missed_wake_process_started",
+		Event: &daemonprotocol.ReportedEvent{
+			Type:       "process_started",
+			ProcessID:  process.ProcessID,
+			StartedAt:  now.Add(500 * time.Millisecond),
+			ObservedAt: now.Add(time.Second),
 		},
-	)
+	})
 	processReportAck := readSocketMessageOfType(t, ctx, conn, daemonprotocol.MessageReportAck)
-	if processReportAck.AckStatus != daemonprotocol.AckStatusCommitted {
-		t.Fatalf("process report ack = %+v", processReportAck)
-	}
+	require.Equal(t, daemonprotocol.AckStatusCommitted, processReportAck.AckStatus, "process report ack = %+v",
+		processReportAck)
 
 	actionToolCall := process.toolCall(t, "call_socket_route_missed_wakeup_read")
 	action, err := storagetest.CreateProcessActionForToolCall(
@@ -1372,19 +1008,11 @@ func TestDaemonSocketRouteFallbackDrainDeliversAfterMissedRedisWakeup(
 			Payload:    json.RawMessage(`{"cursor":0}`),
 		},
 	)
-	if err != nil {
-		t.Fatalf("create process action: %v", err)
-	}
+	require.NoError(t, err, "create process action")
 	actionID := testPublicID(t, publicid.KindProcessAction, action.ID)
 	actionOffer := readSocketMessageOfType(t, ctx, conn, daemonprotocol.MessageActionOffer)
-	if actionOffer.ProcessID != process.ProcessID ||
-		actionOffer.ProcessActionID != actionID {
-		t.Fatalf(
-			"fallback action offer = %+v, want action %s",
-			actionOffer,
-			actionID,
-		)
-	}
+	require.Equal(t, process.ProcessID, actionOffer.ProcessID, "fallback action offer = %+v", actionOffer)
+	require.Equal(t, actionID, actionOffer.ProcessActionID, "fallback action offer = %+v", actionOffer)
 }
 
 func TestDaemonSocketAcceptRejectsCanceledOffersExplicitly(
@@ -1399,34 +1027,15 @@ func TestDaemonSocketAcceptRejectsCanceledOffersExplicitly(
 		store := newIntegrationStore(pool)
 		server := mustNewServer(t, store)
 		handler := newIntegrationHTTPHandler(server.Handler(), pool, store)
-		project := bootstrapPublicHTTPProject(
-			t,
-			handler,
-			"daemon-socket-rejected-process",
-		)
+		project := bootstrapPublicHTTPProject(t, handler, "daemon-socket-rejected-process")
 		now := time.Date(2026, 6, 1, 14, 0, 0, 0, time.UTC)
-		process := createDaemonProcessFixture(
-			t,
-			ctx,
-			pool,
-			store,
-			project,
-			now,
-			"daemon-socket-rejected-process",
-			"run_command",
-		)
-		if _, err := store.Execution().CancelAgent(
-			ctx,
-			executionstore.CancelAgentInput{
-				ProjectID: project.ProjectUUID,
-				AgentID:   process.AgentUUID,
-				Actor: httpOmnaraActorParams(
-					t,
-					project.OrgUUID,
-					project.AdminUserUUID,
-				),
-			},
-		); err != nil {
+		process := createDaemonProcessFixture(t, ctx, pool, store, project, now, "daemon-socket-rejected-process",
+			"run_command")
+		if _, err := store.Execution().CancelAgent(ctx, executionstore.CancelAgentInput{
+			ProjectID: project.ProjectUUID,
+			AgentID:   process.AgentUUID,
+			Actor:     httpOmnaraActorParams(t, project.OrgUUID, project.AdminUserUUID),
+		}); err != nil {
 			t.Fatal(err)
 		}
 		socket := &daemonSocket{
@@ -1436,19 +1045,10 @@ func TestDaemonSocketAcceptRejectsCanceledOffersExplicitly(
 			runtimeID: process.RuntimeUUID,
 			tokenID:   process.TokenUUID,
 		}
-		err := socket.handleProcessAccept(
-			ctx,
-			daemonprotocol.Message{
-				Type:      "process_accept",
-				ProcessID: process.ProcessID,
-			},
-		)
-		if !errors.Is(err, errDaemonProcessOfferUnavailable) {
-			t.Fatalf(
-				"canceled process accept error = %v, want explicit rejection",
-				err,
-			)
-		}
+		err := socket.handleProcessAccept(ctx,
+			daemonprotocol.Message{Type: "process_accept", ProcessID: process.ProcessID})
+		require.ErrorIs(t, err, errDaemonProcessOfferUnavailable,
+			"canceled process accept error = %v, want explicit rejection", err)
 	})
 
 	t.Run("action", func(t *testing.T) {
@@ -1458,11 +1058,7 @@ func TestDaemonSocketAcceptRejectsCanceledOffersExplicitly(
 		store := newIntegrationStore(pool)
 		server := mustNewServer(t, store)
 		handler := newIntegrationHTTPHandler(server.Handler(), pool, store)
-		project := bootstrapPublicHTTPProject(
-			t,
-			handler,
-			"daemon-socket-rejected-action",
-		)
+		project := bootstrapPublicHTTPProject(t, handler, "daemon-socket-rejected-action")
 		now := time.Date(2026, 6, 1, 14, 30, 0, 0, time.UTC)
 		process := createDaemonProcessFixtureWithToolCalls(
 			t,
@@ -1474,33 +1070,21 @@ func TestDaemonSocketAcceptRejectsCanceledOffersExplicitly(
 			"daemon-socket-rejected-action",
 			"run_command",
 			[]model.ToolCall{
-				{
-					ID:    "call_daemon_socket_rejected_action",
-					Name:  "write_process",
-					Input: json.RawMessage(`{}`),
-				},
+				{ID: "call_daemon_socket_rejected_action", Name: "write_process", Input: json.RawMessage(`{}`)},
 			},
 		)
-		if _, found, err := acceptDaemonProcessOfferForTest(
-			ctx,
-			store,
-			process.authority(),
-			process.ProcessUUID,
-		); err != nil || !found {
+		if _, found, err := acceptDaemonProcessOfferForTest(ctx, store, process.authority(),
+			process.ProcessUUID); err != nil || !found {
 			t.Fatalf("accept process found=%t err=%v", found, err)
 		}
-		if _, err := store.Execution().MarkProcessStarted(
-			ctx,
-			executionstore.MarkProcessStartedInput{
-				ProjectID:       project.ProjectUUID,
-				AgentID:         process.AgentUUID,
-				ID:              process.ProcessUUID,
-				Authority:       process.authority(),
-				SourceStartedAt: now.Add(2 * time.Second),
-			},
-		); err != nil {
-			t.Fatal(err)
-		}
+		_, err := store.Execution().MarkProcessStarted(ctx, executionstore.MarkProcessStartedInput{
+			ProjectID:       project.ProjectUUID,
+			AgentID:         process.AgentUUID,
+			ID:              process.ProcessUUID,
+			Authority:       process.authority(),
+			SourceStartedAt: now.Add(2 * time.Second),
+		})
+		require.NoError(t, err)
 		toolCall := process.toolCall(t, "call_daemon_socket_rejected_action")
 		action, err := storagetest.CreateProcessActionForToolCall(
 			ctx,
@@ -1518,25 +1102,13 @@ func TestDaemonSocketAcceptRejectsCanceledOffersExplicitly(
 			},
 		)
 		require.NoError(t, err)
-		if _, err := store.Execution().CancelAgent(
-			ctx,
-			executionstore.CancelAgentInput{
-				ProjectID: project.ProjectUUID,
-				AgentID:   process.AgentUUID,
-				Actor: httpOmnaraActorParams(
-					t,
-					project.OrgUUID,
-					project.AdminUserUUID,
-				),
-			},
-		); err != nil {
-			t.Fatal(err)
-		}
-		actionID := testPublicID(
-			t,
-			publicid.KindProcessAction,
-			action.ID,
-		)
+		_, err = store.Execution().CancelAgent(ctx, executionstore.CancelAgentInput{
+			ProjectID: project.ProjectUUID,
+			AgentID:   process.AgentUUID,
+			Actor:     httpOmnaraActorParams(t, project.OrgUUID, project.AdminUserUUID),
+		})
+		require.NoError(t, err)
+		actionID := testPublicID(t, publicid.KindProcessAction, action.ID)
 		socket := &daemonSocket{
 			server:    server,
 			orgID:     project.OrgUUID,
@@ -1544,20 +1116,13 @@ func TestDaemonSocketAcceptRejectsCanceledOffersExplicitly(
 			runtimeID: process.RuntimeUUID,
 			tokenID:   process.TokenUUID,
 		}
-		err = socket.handleActionAccept(
-			ctx,
-			daemonprotocol.Message{
-				Type:            "action_accept",
-				ProcessID:       process.ProcessID,
-				ProcessActionID: actionID,
-			},
-		)
-		if !errors.Is(err, errDaemonActionOfferUnavailable) {
-			t.Fatalf(
-				"canceled action accept error = %v, want explicit rejection",
-				err,
-			)
-		}
+		err = socket.handleActionAccept(ctx, daemonprotocol.Message{
+			Type:            "action_accept",
+			ProcessID:       process.ProcessID,
+			ProcessActionID: actionID,
+		})
+		require.ErrorIs(t, err, errDaemonActionOfferUnavailable, "canceled action accept error = %v, want explicit rejection",
+			err)
 	})
 }
 
@@ -1570,9 +1135,7 @@ func writeSocketMessage(
 	t.Helper()
 	writeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	if err := wsjson.Write(writeCtx, conn, &msg); err != nil {
-		t.Fatalf("write socket message %s: %v", msg.Type, err)
-	}
+	require.NoError(t, wsjson.Write(writeCtx, conn, &msg), "write socket message %s", msg.Type)
 }
 
 func readSocketMessage(
@@ -1584,9 +1147,7 @@ func readSocketMessage(
 	readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	var msg daemonprotocol.Message
-	if err := wsjson.Read(readCtx, conn, &msg); err != nil {
-		t.Fatalf("read socket message: %v", err)
-	}
+	require.NoError(t, wsjson.Read(readCtx, conn, &msg), "read socket message")
 	return msg
 }
 
@@ -1720,6 +1281,7 @@ func (p socketBlockingReplyPublisher) PublishChannel(ctx context.Context, _ stri
 }
 
 func TestDaemonSocketWaitsForRedisDrainBeforeLogging(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name, source  string
 		localClose    websocket.StatusCode
@@ -1765,6 +1327,7 @@ func TestDaemonSocketWaitsForRedisDrainBeforeLogging(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			tracer := &socketDrainQueryTracer{
 				QueryTracer: metrics.NewDBRecorder(metrics.New(), metrics.SubsystemDB),
 				initial:     make(chan struct{}), started: make(chan struct{}),

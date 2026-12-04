@@ -8,6 +8,7 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/dbmigrate"
 	schemamigrations "github.com/omnara-ai/omnara/migrations"
+	"github.com/stretchr/testify/require"
 )
 
 func TestMigrateLocalDatabase(t *testing.T) {
@@ -19,18 +20,10 @@ func TestMigrateLocalDatabase(t *testing.T) {
 	AssertTestDatabaseURL(t, dsn)
 
 	db, err := dbmigrate.OpenPostgres(ctx, dsn)
-	if err != nil {
-		t.Fatalf("open integration database: %v", err)
-	}
+	require.NoError(t, err, "open integration database")
 	defer func() { _ = db.Close() }()
-	if err := dbmigrate.ApplyPostgres(
-		ctx,
-		db,
-		os.DirFS("../../../migrations"),
-		schemamigrations.GoMigrations()...,
-	); err != nil {
-		t.Fatalf("apply migrations: %v", err)
-	}
+	require.NoError(t, dbmigrate.ApplyPostgres(ctx, db, os.DirFS("../../../migrations"),
+		schemamigrations.GoMigrations()...), "apply migrations")
 }
 
 func TestCleanStaleGeneratedDatabases(t *testing.T) {
@@ -42,9 +35,7 @@ func TestCleanStaleGeneratedDatabases(t *testing.T) {
 	olderThan := time.Hour
 	if value := os.Getenv(cleanOlderThanEnv); value != "" {
 		parsed, err := time.ParseDuration(value)
-		if err != nil {
-			t.Fatalf("parse %s: %v", cleanOlderThanEnv, err)
-		}
+		require.NoError(t, err, "parse %s", cleanOlderThanEnv)
 		olderThan = parsed
 	}
 	runID, runIDSet := os.LookupEnv(cleanDatabaseRunIDEnv)

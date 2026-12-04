@@ -6,8 +6,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestServerHandler(t *testing.T) {
@@ -17,47 +18,27 @@ func TestServerHandler(t *testing.T) {
 	healthReq := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	healthRec := httptest.NewRecorder()
 	handler.ServeHTTP(healthRec, healthReq)
-	if healthRec.Code != http.StatusOK {
-		t.Fatalf("health status=%d want=%d", healthRec.Code, http.StatusOK)
-	}
+	require.Equal(t, http.StatusOK, healthRec.Code, "health status")
 	var health map[string]string
-	if err := json.Unmarshal(healthRec.Body.Bytes(), &health); err != nil {
-		t.Fatalf("decode health response: %v", err)
-	}
-	if health["status"] != "ok" {
-		t.Fatalf("health status body=%q want=%q", health["status"], "ok")
-	}
-	if health["started_at"] == "" {
-		t.Fatal("expected started_at")
-	}
+	require.NoError(t, json.Unmarshal(healthRec.Body.Bytes(), &health), "decode health response")
+	require.Equal(t, "ok", health["status"], "health status body")
+	require.NotEmpty(t, health["started_at"], "expected started_at")
 
 	readyReq := httptest.NewRequest(http.MethodGet, "/readyz", nil)
 	readyRec := httptest.NewRecorder()
 	handler.ServeHTTP(readyRec, readyReq)
-	if readyRec.Code != http.StatusOK {
-		t.Fatalf("ready status=%d want=%d", readyRec.Code, http.StatusOK)
-	}
+	require.Equal(t, http.StatusOK, readyRec.Code, "ready status")
 	var ready map[string]string
-	if err := json.Unmarshal(readyRec.Body.Bytes(), &ready); err != nil {
-		t.Fatalf("decode ready response: %v", err)
-	}
-	if ready["status"] != "ready" {
-		t.Fatalf("ready status body=%q want=%q", ready["status"], "ready")
-	}
+	require.NoError(t, json.Unmarshal(readyRec.Body.Bytes(), &ready), "decode ready response")
+	require.Equal(t, "ready", ready["status"], "ready status body")
 
 	metricsReq := httptest.NewRequest(http.MethodGet, ScrapePath, nil)
 	metricsRec := httptest.NewRecorder()
 	handler.ServeHTTP(metricsRec, metricsReq)
-	if metricsRec.Code != http.StatusOK {
-		t.Fatalf("metrics status=%d want=%d", metricsRec.Code, http.StatusOK)
-	}
+	require.Equal(t, http.StatusOK, metricsRec.Code, "metrics status")
 	body := metricsRec.Body.String()
-	if body == "" {
-		t.Fatal("expected metrics output")
-	}
-	if strings.Contains(body, "omnara_") {
-		t.Fatalf("metrics server should not record its own HTTP traffic:\n%s", body)
-	}
+	require.NotEmpty(t, body, "expected metrics output")
+	require.NotContains(t, body, "omnara_", "metrics server should not record its own HTTP traffic:\n%s", body)
 }
 
 func TestServerHandlerReadyzNotReady(t *testing.T) {
@@ -70,14 +51,8 @@ func TestServerHandlerReadyzNotReady(t *testing.T) {
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("ready status=%d want=%d", rec.Code, http.StatusServiceUnavailable)
-	}
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code, "ready status")
 	var body map[string]string
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-		t.Fatalf("decode ready response: %v", err)
-	}
-	if body["status"] != "not_ready" {
-		t.Fatalf("ready status body=%q want=%q", body["status"], "not_ready")
-	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body), "decode ready response")
+	require.Equal(t, "not_ready", body["status"], "ready status body")
 }

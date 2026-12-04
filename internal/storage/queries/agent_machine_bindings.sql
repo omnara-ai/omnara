@@ -39,12 +39,17 @@ WHERE project_id = sqlc.arg(project_id)
 
 -- name: GetToolCallAgentConfigID :one
 SELECT context.agent_config_id
-FROM tool_call_read_projection tool_call
+FROM (
+  -- LIMIT keeps the context lookup a single index probe instead of a join against the view.
+  SELECT call.agent_id, call.model_call_context_id
+  FROM tool_call_read_projection call
+  WHERE call.project_id = sqlc.arg(project_id)
+    AND call.agent_id = sqlc.arg(agent_id)
+    AND call.id = sqlc.arg(tool_call_id)
+  LIMIT 1
+) tool_call
 JOIN model_call_contexts context ON context.agent_id = tool_call.agent_id
-  AND context.id = tool_call.model_call_context_id
-WHERE tool_call.project_id = sqlc.arg(project_id)
-  AND tool_call.agent_id = sqlc.arg(agent_id)
-  AND tool_call.id = sqlc.arg(tool_call_id);
+  AND context.id = tool_call.model_call_context_id;
 
 -- name: GetAgentMachineBindingByMachine :one
 SELECT id, org_id, project_id, agent_id, create_tool_call_id, delete_tool_call_id, machine_id, binding_kind, state, description, cwd, env_overlay, secret_env_overlay, metadata, created_at, updated_at, delete_after_idle_minutes

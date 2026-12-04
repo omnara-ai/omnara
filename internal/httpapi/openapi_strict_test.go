@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
+	"github.com/stretchr/testify/require"
 )
 
 func TestWriteOpenAPIRequestErrorClassifiesOversizedBody(t *testing.T) {
@@ -45,16 +46,11 @@ func TestWriteOpenAPIRequestErrorClassifiesOversizedBody(t *testing.T) {
 			recorder := httptest.NewRecorder()
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/test", nil)
 			writeOpenAPIRequestError(recorder, req, tt.err)
-			if recorder.Code != tt.wantStatus {
-				t.Fatalf("status = %d, want %d", recorder.Code, tt.wantStatus)
-			}
+			require.Equal(t, tt.wantStatus, recorder.Code, "status")
 			var response openapi.Error
-			if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
-				t.Fatalf("decode response: %v", err)
-			}
-			if response.Code != tt.wantCode || response.Error != tt.wantMessage {
-				t.Fatalf("response = %+v, want code=%q message=%q", response, tt.wantCode, tt.wantMessage)
-			}
+			require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response), "decode response")
+			require.Equal(t, tt.wantCode, response.Code, "response = %+v", response)
+			require.Equal(t, tt.wantMessage, response.Error, "response = %+v", response)
 		})
 	}
 }

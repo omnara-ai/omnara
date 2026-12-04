@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestManagedDaemonLauncherPreservesImageEnvironment(t *testing.T) {
@@ -27,7 +29,7 @@ env | sort > "$HOME/daemon-env"
 umask > "$HOME/daemon-umask"
 `)
 
-	args := ManagedDaemonLauncherArgs()
+	args := managedLauncherTestArgs(t)
 	args[2] = `umask${IFS}027;` + args[2]
 	cmd := exec.Command(args[0], args[1:]...)
 	cmd.Env = []string{
@@ -45,16 +47,12 @@ umask > "$HOME/daemon-umask"
 		"NO_PROXY=127.0.0.1",
 		"no_proxy=127.0.0.1",
 	}
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("launcher failed: %v\n%s", err, out)
-	}
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "launcher failed %s", out)
 
-	if got := requests.Load(); got != 1 {
-		t.Fatalf("installer requests = %d, want 1", got)
-	}
-	if got := strings.TrimSpace(string(mustReadFile(t, filepath.Join(home, "installer-args")))); got != "--install-only" {
-		t.Fatalf("installer args = %q, want --install-only", got)
-	}
+	require.Equal(t, int32(1), requests.Load(), "installer requests")
+	require.Equal(t, "--install-only", strings.TrimSpace(string(mustReadFile(t, filepath.Join(home, "installer-args")))),
+		"installer args")
 	installerEnv := string(mustReadFile(t, filepath.Join(home, "installer-env")))
 	for _, value := range []string{
 		"OMNARA_API_URL=" + server.URL + "/api/v1",
@@ -66,16 +64,11 @@ umask > "$HOME/daemon-umask"
 		"OMNARA_DAEMON_RELEASE_URL=https://releases.example/omnarad/latest",
 		"USER_SECRET=user-secret",
 	} {
-		if !strings.Contains(installerEnv, value+"\n") {
-			t.Fatalf("installer environment does not contain %q:\n%s", value, installerEnv)
-		}
+		require.Contains(t, installerEnv, value+"\n", "installer environment does not contain %q:\n%s", value,
+			installerEnv)
 	}
-	for _, key := range []string{
-		ManagedBootstrapScriptEnvVar + "=",
-	} {
-		if strings.Contains(installerEnv, key) {
-			t.Fatalf("installer environment contains %q:\n%s", key, installerEnv)
-		}
+	for _, key := range []string{ManagedBootstrapScriptEnvVar + "="} {
+		require.NotContains(t, installerEnv, key, "installer environment contains %q:\n%s", key, installerEnv)
 	}
 
 	daemonArgs := mustReadFile(t, filepath.Join(home, "daemon-args"))
@@ -93,24 +86,17 @@ umask > "$HOME/daemon-umask"
 		"OMNARA_DAEMON_RELEASE_URL=https://releases.example/omnarad/latest",
 		"USER_SECRET=user-secret",
 	} {
-		if !strings.Contains(daemonEnv, value+"\n") {
-			t.Fatalf("daemon environment does not contain %q:\n%s", value, daemonEnv)
-		}
+		require.Contains(t, daemonEnv, value+"\n", "daemon environment does not contain %q:\n%s", value,
+			daemonEnv)
 	}
-	for _, key := range []string{
-		ManagedBootstrapScriptEnvVar + "=",
-	} {
-		if strings.Contains(daemonEnv, key) {
-			t.Fatalf("daemon environment contains %q:\n%s", key, daemonEnv)
-		}
+	for _, key := range []string{ManagedBootstrapScriptEnvVar + "="} {
+		require.NotContains(t, daemonEnv, key, "daemon environment contains %q:\n%s", key, daemonEnv)
 	}
 	wantPath := filepath.Join(home, ".omnarad", "bin") + string(os.PathListSeparator) + os.Getenv("PATH")
-	if !strings.Contains(daemonEnv, "PATH="+wantPath+"\n") {
-		t.Fatalf("daemon environment does not contain managed PATH %q:\n%s", wantPath, daemonEnv)
-	}
-	if got := strings.TrimSpace(string(mustReadFile(t, filepath.Join(home, "daemon-umask")))); got != "0027" {
-		t.Fatalf("daemon umask = %q, want 0027", got)
-	}
+	require.Contains(t, daemonEnv, "PATH="+wantPath+"\n",
+		"daemon environment does not contain managed PATH %q:\n%s", wantPath, daemonEnv)
+	require.Equal(t, "0027", strings.TrimSpace(string(mustReadFile(t, filepath.Join(home, "daemon-umask")))),
+		"daemon umask")
 }
 
 func TestManagedDaemonLauncherReportsInstallFailures(t *testing.T) {
@@ -168,7 +154,7 @@ func TestManagedDaemonLauncherReportsInstallFailures(t *testing.T) {
 			}))
 			t.Cleanup(server.Close)
 
-			args := ManagedDaemonLauncherArgs()
+			args := managedLauncherTestArgs(t)
 			cmd := exec.Command(args[0], args[1:]...)
 			cmd.Env = []string{
 				"HOME=" + t.TempDir(),
@@ -181,12 +167,8 @@ func TestManagedDaemonLauncherReportsInstallFailures(t *testing.T) {
 				"no_proxy=127.0.0.1",
 			}
 			out, err := cmd.CombinedOutput()
-			if err == nil {
-				t.Fatalf("launcher succeeded after install failure:\n%s", out)
-			}
-			if got := installerRequests.Load(); got != 1 {
-				t.Fatalf("installer requests = %d, want 1", got)
-			}
+			require.Error(t, err, "launcher succeeded after install failure:\n%s", out)
+			require.Equal(t, int32(1), installerRequests.Load(), "installer requests")
 			select {
 			case report := <-reports:
 				if report.Stage != "daemon_install" || report.ExitStatus != tc.wantStatus ||
@@ -214,7 +196,7 @@ func TestManagedDaemonLauncherRejectsInsecureInstallerRedirect(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	args := ManagedDaemonLauncherArgs()
+	args := managedLauncherTestArgs(t)
 	cmd := exec.Command(args[0], args[1:]...)
 	cmd.Env = []string{
 		"HOME=" + t.TempDir(),
@@ -225,12 +207,9 @@ func TestManagedDaemonLauncherRejectsInsecureInstallerRedirect(t *testing.T) {
 		"NO_PROXY=127.0.0.1",
 		"no_proxy=127.0.0.1",
 	}
-	if out, err := cmd.CombinedOutput(); err == nil {
-		t.Fatalf("launcher followed insecure installer redirect:\n%s", out)
-	}
-	if got := redirectedRequests.Load(); got != 0 {
-		t.Fatalf("redirected installer requests = %d, want 0", got)
-	}
+	out, err := cmd.CombinedOutput()
+	require.Error(t, err, "launcher followed insecure installer redirect:\n%s", out)
+	require.Equal(t, int32(0), redirectedRequests.Load(), "redirected installer requests")
 }
 
 func TestManagedDaemonLauncherShape(t *testing.T) {
@@ -244,12 +223,9 @@ func TestManagedDaemonLauncherShape(t *testing.T) {
 	if strings.ContainsAny(args[2], " \t\r\n") {
 		t.Fatalf("launcher command contains literal whitespace: %q", args[2])
 	}
-	if len(strings.Join(args, " ")) >= 1024 {
-		t.Fatalf("launcher args exceed conservative Unikraft command limit: %#v", args)
-	}
-	if size := len(ManagedBootScriptPayload()); size > 1936 {
-		t.Fatalf("bootstrap payload is %d bytes, exceeds pre-failure-reporting size 1936", size)
-	}
+	require.Less(t, len(strings.Join(args, " ")), 1024, "launcher args exceed conservative Unikraft command limit: %#v",
+		args)
+	require.LessOrEqual(t, len(ManagedBootScriptPayload()), 1936, "bootstrap payload too large")
 	script := managedDaemonLauncherScript()
 	for _, value := range []string{
 		`"${OMNARA_INSTALLER_URL:?}"`,
@@ -261,32 +237,22 @@ func TestManagedDaemonLauncherShape(t *testing.T) {
 		`export PATH="$h/bin${PATH:+:$PATH}"`,
 		`exec "$h/bin/omnarad" start --no-service`,
 	} {
-		if !strings.Contains(script, value) {
-			t.Fatalf("launcher script missing %q", value)
-		}
+		require.Contains(t, script, value, "launcher script missing %q", value)
 	}
-	for _, value := range []string{
-		"OMNARA_DAEMON_PATH",
-		"run_sanitized",
-		"env -i",
-		"retry_delay",
-	} {
-		if strings.Contains(script, value) {
-			t.Fatalf("launcher script unexpectedly contains %q", value)
-		}
+	for _, value := range []string{"OMNARA_DAEMON_PATH", "run_sanitized", "env -i", "retry_delay"} {
+		require.NotContains(t, script, value, "launcher script unexpectedly contains %q", value)
 	}
 }
 
 func TestManagedDaemonLauncherRejectsMalformedBootstrapPayload(t *testing.T) {
-	args := ManagedDaemonLauncherArgs()
+	args := managedLauncherTestArgs(t)
 	cmd := exec.Command(args[0], args[1:]...)
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
 		ManagedBootstrapScriptEnvVar + "=" + base64.StdEncoding.EncodeToString([]byte("exit 0\n")) + "!",
 	}
-	if out, err := cmd.CombinedOutput(); err == nil {
-		t.Fatalf("launcher executed malformed bootstrap payload:\n%s", out)
-	}
+	out, err := cmd.CombinedOutput()
+	require.Error(t, err, "launcher executed malformed bootstrap payload:\n%s", out)
 }
 
 func TestManagedDaemonLauncherAllowsExplicitHomeWithoutHomeEnvironment(t *testing.T) {
@@ -298,7 +264,7 @@ func TestManagedDaemonLauncherAllowsExplicitHomeWithoutHomeEnvironment(t *testin
 printf 'started\n' > "$OMNARA_HOME/daemon-started"
 `)
 
-	args := ManagedDaemonLauncherArgs()
+	args := managedLauncherTestArgs(t)
 	cmd := exec.Command(args[0], args[1:]...)
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
@@ -309,12 +275,22 @@ printf 'started\n' > "$OMNARA_HOME/daemon-started"
 		"NO_PROXY=127.0.0.1",
 		"no_proxy=127.0.0.1",
 	}
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("launcher failed: %v\n%s", err, out)
-	}
-	if got := strings.TrimSpace(string(mustReadFile(t, filepath.Join(omnaraHome, "daemon-started")))); got != "started" {
-		t.Fatalf("daemon marker = %q, want started", got)
-	}
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "launcher failed %s", out)
+	require.Equal(t, "started", strings.TrimSpace(string(mustReadFile(t, filepath.Join(omnaraHome, "daemon-started")))),
+		"daemon marker")
+}
+
+func managedLauncherTestArgs(t *testing.T) []string {
+	t.Helper()
+	const sharedPath = "b=/tmp/omnarad-bootstrap;"
+	args := ManagedDaemonLauncherArgs()
+	require.Contains(t, args[2], sharedPath, "launcher bootstrap path")
+	dir, err := os.MkdirTemp("/tmp", "omnarad-bootstrap-") //nolint:usetesting // TMPDIR may hold shell-unsafe characters.
+	require.NoError(t, err, "create launcher bootstrap dir")
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	args[2] = strings.Replace(args[2], sharedPath, "b="+filepath.Join(dir, "omnarad-bootstrap")+";", 1)
+	return args
 }
 
 func managedBootstrapScriptTestEnv(script string) string {
@@ -353,17 +329,13 @@ chmod 0700 "$daemon_home/bin/omnarad"
 
 func writeExecutable(t *testing.T, path, content string) {
 	t.Helper()
-	if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
-		t.Fatalf("write executable %s: %v", path, err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o755), "write executable %s", path)
 }
 
 func mustReadFile(t *testing.T, path string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
-	}
+	require.NoError(t, err, "read %s", path)
 	return data
 }
 
@@ -386,11 +358,7 @@ func TestMachineTokenProxyHost(t *testing.T) {
 }
 
 func TestStartupScriptWithoutProxyEnv(t *testing.T) {
-	if got := StartupScriptWithoutProxyEnv(""); got != "" {
-		t.Fatalf("empty startup script = %q", got)
-	}
+	require.Equal(t, "", StartupScriptWithoutProxyEnv(""), "empty startup script")
 	want := "unset HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy\necho ready\n"
-	if got := StartupScriptWithoutProxyEnv("echo ready\n"); got != want {
-		t.Fatalf("startup script = %q, want %q", got, want)
-	}
+	require.Equal(t, want, StartupScriptWithoutProxyEnv("echo ready\n"), "startup script")
 }

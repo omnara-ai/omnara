@@ -31,15 +31,18 @@ type LaunchAgentInput struct {
 	// MessageActor attributes the initial Message input. When nil, the actor
 	// is derived from LaunchedBy, which must then be a user or org API key
 	// principal.
-	MessageActor               *ActorParams
-	IdempotencyKey             string
-	ArchiveAfterIdleMinutes    *int
-	DerivedConfig              *CreateAgentConfigInput
-	DerivedBaseConfigID        uuid.UUID
-	Subagent                   *SubagentLaunch
-	InitialInput               *LaunchInitialInput
-	Subscriptions              []integrationstore.IntegrationSubscriptionAttachment
-	Budgets                    []identitystore.BudgetAttachment
+	MessageActor            *ActorParams
+	IdempotencyKey          string
+	ArchiveAfterIdleMinutes *int
+	DerivedConfig           *CreateAgentConfigInput
+	DerivedBaseConfigID     uuid.UUID
+	Subagent                *SubagentLaunch
+	InitialInput            *LaunchInitialInput
+	Subscriptions           []integrationstore.IntegrationSubscriptionAttachment
+	Budgets                 []identitystore.BudgetAttachment
+	// TraceParent is the W3C traceparent of the launching request. The turn the
+	// initial input opens joins that trace.
+	TraceParent                string
 	AssistantDefinitionVersion int32
 	admission                  *launchAdmission
 	spawnSourceToolCallID      uuid.UUID
@@ -603,7 +606,7 @@ func createAgentMCPConnectionsTx(
 	}
 	out := make([]MCPConnectionRecord, 0, len(servers))
 	for _, server := range servers {
-		configHash, err := mcpServerConfigHash(server)
+		configHash, err := MCPServerConfigHash(server)
 		if err != nil {
 			return nil, fmt.Errorf("hash mcp server %q config: %w", server.ServerKey, err)
 		}

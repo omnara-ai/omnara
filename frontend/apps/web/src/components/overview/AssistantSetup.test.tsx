@@ -10,12 +10,11 @@ import {
 import { getCurrentUserQueryKey } from '@omnara/sdk/tanstack'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act } from 'react'
-import { createRoot } from 'react-dom/client'
 import { expect, it } from 'vitest'
 
 import { fakeApi, jsonResponse } from '@/test/fake-api'
 import { currentUser, currentUserOrg, fakeId } from '@/test/fixtures'
-import { enableReactActEnvironment } from '@/test/react-act'
+import { setupTestRoot } from '@/test/react-act'
 import { waitForUI } from '@/test/secret-editor'
 
 import { AssistantSetup } from './AssistantSetup'
@@ -67,11 +66,9 @@ const grant: ProjectModelGrantListItem = {
   supports_tools: true,
 }
 
+const dom = setupTestRoot()
+
 it('lets a project that already has a model be chosen when the first one has none', async () => {
-  const restore = enableReactActEnvironment()
-  const container = document.createElement('div')
-  document.body.append(container)
-  const root = createRoot(container)
   const panel: AgentPanel = { revision: 0, state: 'empty' }
   const createPath = `/api/v1/orgs/${org.id}/assistant-agents`
   const api = fakeApi([
@@ -108,7 +105,7 @@ it('lets a project that already has a model be chosen when the first one has non
   })
   cache.setQueryData(getCurrentUserQueryKey({ client }), currentUser([org]))
   const button = (label: string) =>
-    [...container.querySelectorAll('button')].find((item) => item.textContent.trim() === label)
+    [...dom.container.querySelectorAll('button')].find((item) => item.textContent.trim() === label)
   const press = async (element: Element | null | undefined) => {
     if (!(element instanceof HTMLElement)) throw new Error('Missing clickable element')
     await act(async () => {
@@ -116,44 +113,35 @@ it('lets a project that already has a model be chosen when the first one has non
       await new Promise((resolve) => setTimeout(resolve, 0))
     })
   }
-  try {
-    await act(async () => {
-      root.render(
-        <OmnaraClientProvider client={client}>
-          <QueryClientProvider client={cache}>
-            <AssistantSetup org={org} panel={panel} />
-          </QueryClientProvider>
-        </OmnaraClientProvider>,
-      )
-      await new Promise((resolve) => setTimeout(resolve, 0))
-    })
-    await waitForUI(() => {
-      expect(button('Add a model')).toBeDefined()
-    })
-    await press(document.getElementById('assistant-setup-project'))
-    const option = () =>
-      [...document.querySelectorAll('[role="option"]')].find(
-        (item) => item.textContent.trim() === prepared.name,
-      )
-    await waitForUI(() => {
-      expect(option()).toBeDefined()
-    })
-    await press(option())
-    await waitForUI(() => {
-      expect(button('Create assistant')?.disabled).toBe(false)
-    })
-    await press(button('Create assistant'))
-    await waitForUI(() => {
-      expect(api.requestsTo('POST', createPath).map(({ body }) => body)).toMatchObject([
-        { project_id: prepared.id, model_id: grant.model.id, automatic: false },
-      ])
-    })
-  } finally {
-    act(() => {
-      root.unmount()
-    })
-    cache.clear()
-    container.remove()
-    restore()
-  }
+  await act(async () => {
+    dom.root.render(
+      <OmnaraClientProvider client={client}>
+        <QueryClientProvider client={cache}>
+          <AssistantSetup org={org} panel={panel} />
+        </QueryClientProvider>
+      </OmnaraClientProvider>,
+    )
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+  await waitForUI(() => {
+    expect(button('Add a model')).toBeDefined()
+  })
+  await press(document.getElementById('assistant-setup-project'))
+  const option = () =>
+    [...document.querySelectorAll('[role="option"]')].find(
+      (item) => item.textContent.trim() === prepared.name,
+    )
+  await waitForUI(() => {
+    expect(option()).toBeDefined()
+  })
+  await press(option())
+  await waitForUI(() => {
+    expect(button('Create assistant')?.disabled).toBe(false)
+  })
+  await press(button('Create assistant'))
+  await waitForUI(() => {
+    expect(api.requestsTo('POST', createPath).map(({ body }) => body)).toMatchObject([
+      { project_id: prepared.id, model_id: grant.model.id, automatic: false },
+    ])
+  })
 })

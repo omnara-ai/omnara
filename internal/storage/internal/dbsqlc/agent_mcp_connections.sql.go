@@ -423,8 +423,9 @@ WHERE agent.project_id = $2
   AND agent.id = connection.agent_id
   AND connection.agent_id = $3
   AND connection.id = $4
-  AND connection.state IN ('initializing', 'ready')
-  AND connection.generation = $5
+  AND (connection.state = 'initializing'
+       OR (connection.state = 'ready' AND NOT $5::boolean))
+  AND connection.generation = $6
 RETURNING connection.id, connection.agent_id, connection.server_key,
           connection.endpoint_url, connection.config_hash, connection.state,
           connection.protocol_version, connection.mcp_session_id,
@@ -439,6 +440,7 @@ type MarkMCPConnectionFailedParams struct {
 	ProjectID          uuid.UUID
 	AgentID            uuid.UUID
 	ID                 uuid.UUID
+	InitializingOnly   bool
 	GenerationObserved int64
 }
 
@@ -448,6 +450,7 @@ func (q *Queries) MarkMCPConnectionFailed(ctx context.Context, arg MarkMCPConnec
 		arg.ProjectID,
 		arg.AgentID,
 		arg.ID,
+		arg.InitializingOnly,
 		arg.GenerationObserved,
 	)
 	var i AgentMcpConnection

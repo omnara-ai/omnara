@@ -39,18 +39,12 @@ func (r LiveGrant) Resolve(
 	if err != nil {
 		return model.ResolvedClient{}, err
 	}
-	_, err = r.Store.Models().GetActiveProjectModelGrantForConfiguredModel(
-		ctx,
-		orgID,
-		projectID,
-		revision.ConfiguredModelID,
-	)
+	_, err = r.Store.Models().GetActiveProjectModelGrantForConfiguredModel(ctx, orgID, projectID,
+		revision.ConfiguredModelID)
 	if err != nil {
 		if storeerr.IsNotFound(err) {
-			return model.ResolvedClient{}, fmt.Errorf(
-				"configured model has no active project grant: %w",
-				storeerr.ErrModelGrantUnavailable,
-			)
+			return model.ResolvedClient{}, fmt.Errorf("configured model has no active project grant: %w",
+				storeerr.ErrModelGrantUnavailable)
 		}
 		return model.ResolvedClient{}, err
 	}
@@ -96,17 +90,13 @@ func (r Static) Resolve(_ context.Context, selection model.Selection) (model.Res
 		return matched, nil
 	}
 	if matchCount > 1 {
-		return model.ResolvedClient{}, fmt.Errorf(
-			"configured model revision %s has multiple static clients",
-			selection.ConfiguredModelRevisionID,
-		)
+		return model.ResolvedClient{}, fmt.Errorf("configured model revision %s has multiple static clients",
+			selection.ConfiguredModelRevisionID)
 	}
 	if anonymousCount == 1 && usableCount == 1 {
 		anonymous.ConfiguredModelRevisionID = selection.ConfiguredModelRevisionID
 		return anonymous, nil
 	}
-	return model.ResolvedClient{}, fmt.Errorf(
-		"configured model revision %s is not configured for this test",
-		selection.ConfiguredModelRevisionID,
-	)
+	return model.ResolvedClient{}, fmt.Errorf("configured model revision %s is not configured for this test",
+		selection.ConfiguredModelRevisionID)
 }

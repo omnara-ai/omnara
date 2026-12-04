@@ -369,7 +369,7 @@ func (q *Queries) GetTraceLinkModelOutput(ctx context.Context, arg GetTraceLinkM
 }
 
 const getTraceLinkToolCall = `-- name: GetTraceLinkToolCall :one
-SELECT call.agent_id, call.turn_id
+SELECT call.agent_id, call.turn_id, coalesce(call.parent_tool_call_id, call.id)::uuid AS span_tool_call_id
 FROM tool_call_read_projection call
 WHERE call.project_id = $1
   AND call.id = $2
@@ -381,14 +381,17 @@ type GetTraceLinkToolCallParams struct {
 }
 
 type GetTraceLinkToolCallRow struct {
-	AgentID uuid.UUID
-	TurnID  uuid.UUID
+	AgentID        uuid.UUID
+	TurnID         uuid.UUID
+	SpanToolCallID uuid.UUID
 }
 
+// Calls made by commands are not traced, so a link from one points at the span of
+// the run_command call whose command made it.
 func (q *Queries) GetTraceLinkToolCall(ctx context.Context, arg GetTraceLinkToolCallParams) (GetTraceLinkToolCallRow, error) {
 	row := q.db.QueryRow(ctx, getTraceLinkToolCall, arg.ProjectID, arg.ToolCallID)
 	var i GetTraceLinkToolCallRow
-	err := row.Scan(&i.AgentID, &i.TurnID)
+	err := row.Scan(&i.AgentID, &i.TurnID, &i.SpanToolCallID)
 	return i, err
 }
 
@@ -845,19 +848,65 @@ func (q *Queries) ListTurnTraceModelCalls(ctx context.Context, arg ListTurnTrace
 	return items, nil
 }
 
+const listTurnTraceParents = `-- name: ListTurnTraceParents :many
+SELECT DISTINCT ON (event.agent_id, event.turn_id)
+       event.turn_id, input.trace_parent::text AS trace_parent
+FROM agent_events event
+JOIN agent_inputs input ON input.agent_id = event.agent_id AND input.id = event.agent_input_id
+WHERE event.agent_id = ANY($1::uuid[])
+  AND event.turn_id = ANY($2::uuid[])
+  AND event.is_opening_event
+  AND input.trace_parent IS NOT NULL
+ORDER BY event.agent_id, event.turn_id, event.sequence
+`
+
+type ListTurnTraceParentsParams struct {
+	AgentIds []uuid.UUID
+	TurnIds  []uuid.UUID
+}
+
+type ListTurnTraceParentsRow struct {
+	TurnID      uuid.UUID
+	TraceParent string
+}
+
+// The W3C traceparent each turn joined: that of its first opening input
+// sent with one. A turn opened without one has no row and is its own trace.
+func (q *Queries) ListTurnTraceParents(ctx context.Context, arg ListTurnTraceParentsParams) ([]ListTurnTraceParentsRow, error) {
+	rows, err := q.db.Query(ctx, listTurnTraceParents, arg.AgentIds, arg.TurnIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListTurnTraceParentsRow{}
+	for rows.Next() {
+		var i ListTurnTraceParentsRow
+		if err := rows.Scan(&i.TurnID, &i.TraceParent); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTurnTraceSentInputs = `-- name: ListTurnTraceSentInputs :many
 SELECT input.source_tool_call_id AS tool_call_id, input.source_link_kind, input.agent_id, event.turn_id
 FROM agent_inputs input
-JOIN agents child ON child.id = input.agent_id AND child.parent_agent_id = $1
+JOIN tool_calls sender ON sender.id = input.source_tool_call_id AND sender.agent_id = $1
 JOIN agent_events event ON event.agent_id = input.agent_id AND event.agent_input_id = input.id
-WHERE input.source_tool_call_id = ANY($2::uuid[])
+WHERE input.project_id = $2
+  AND input.source_tool_call_id = ANY($3::uuid[])
   AND input.source_link_kind IN ('spawned_by', 'message_from')
 ORDER BY event.sequence
-LIMIT $3
+LIMIT $4
 `
 
 type ListTurnTraceSentInputsParams struct {
-	AgentID     *uuid.UUID
+	AgentID     uuid.UUID
+	ProjectID   uuid.UUID
 	ToolCallIds []uuid.UUID
 	RowLimit    int32
 }
@@ -869,10 +918,13 @@ type ListTurnTraceSentInputsRow struct {
 	TurnID         uuid.UUID
 }
 
-// The subagent turns that received what this turn's retained spawn_agent and
-// send_agent_message calls sent, restricted to the retained tool calls.
 func (q *Queries) ListTurnTraceSentInputs(ctx context.Context, arg ListTurnTraceSentInputsParams) ([]ListTurnTraceSentInputsRow, error) {
-	rows, err := q.db.Query(ctx, listTurnTraceSentInputs, arg.AgentID, arg.ToolCallIds, arg.RowLimit)
+	rows, err := q.db.Query(ctx, listTurnTraceSentInputs,
+		arg.AgentID,
+		arg.ProjectID,
+		arg.ToolCallIds,
+		arg.RowLimit,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -905,6 +957,7 @@ WITH recent AS (
     JOIN tool_call_results result ON result.agent_id = call.agent_id AND result.tool_call_id = call.id
     WHERE call.agent_id = $4
       AND call.turn_id = $5
+      AND call.caller = 'model'
     ORDER BY call.created_at DESC, call.id DESC
     LIMIT $6
 ), budgeted AS (
@@ -948,7 +1001,8 @@ type ListTurnTraceToolCallsRow struct {
 
 // Newest first, so a turn with more calls than the limit keeps its latest.
 // Bounds each argument value and cumulative argument bytes read in SQL before
-// transferring rows to the worker.
+// transferring rows to the worker. Only model calls are traced for now; calls
+// made by commands run inside their run_command call's span.
 func (q *Queries) ListTurnTraceToolCalls(ctx context.Context, arg ListTurnTraceToolCallsParams) ([]ListTurnTraceToolCallsRow, error) {
 	rows, err := q.db.Query(ctx, listTurnTraceToolCalls,
 		arg.MaxTotalBytes,

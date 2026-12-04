@@ -68,7 +68,7 @@ func buildInput(
 			return nil, fmt.Errorf("unsupported canonical message role %q", entry.Message.Role)
 		}
 		for _, result := range entry.ToolResults {
-			if clientToolSearch && result.Name == toolcatalog.ToolNameToolSearch {
+			if clientToolSearch && result.IsNativeToolSearch() {
 				var loaded []modelcontext.ToolSearchDefinition
 				if search, ok := modelcontext.ToolSearchResultFromToolResult(result); ok {
 					loaded = modelcontext.DeferredToolSearchDefinitions(bundle.ToolSpecs, search)
@@ -160,7 +160,7 @@ func appendCanonicalAssistantResponse(
 			if err := flush(); err != nil {
 				return nil, err
 			}
-			if clientToolSearch && entry.ToolCall.Name == toolcatalog.ToolNameToolSearch {
+			if clientToolSearch && entry.ToolCall.IsNativeToolSearch() {
 				items = append(items, map[string]any{
 					"type":      "tool_search_call",
 					"execution": "client",
@@ -209,23 +209,14 @@ func completeResponseReplay(
 		return nil, false
 	}
 	replayed, ok := responseReplaySemantics(items)
-	if !ok || !replayMatchesToolSearchMode(replayed, clientToolSearch) {
+	if !ok {
 		return nil, false
 	}
-	canonical, ok := canonicalResponseSemantics(content)
+	canonical, ok := canonicalResponseSemantics(content, clientToolSearch)
 	if !ok || !sameResponseSemantics(replayed, canonical) {
 		return nil, false
 	}
 	return items, true
-}
-
-func replayMatchesToolSearchMode(replayed []responseReplaySemantic, clientToolSearch bool) bool {
-	for _, semantic := range replayed {
-		if semantic.name == toolcatalog.ToolNameToolSearch && semantic.toolSearchItem != clientToolSearch {
-			return false
-		}
-	}
-	return true
 }
 
 func responseReplaySemantics(items []json.RawMessage) ([]responseReplaySemantic, bool) {
@@ -349,6 +340,7 @@ func validProviderOnlyResponseItem(item responsesOutputItem) bool {
 
 func canonicalResponseSemantics(
 	content []modelcontext.AssistantContentEntry,
+	clientToolSearch bool,
 ) ([]responseReplaySemantic, bool) {
 	semantics := make([]responseReplaySemantic, 0, len(content))
 	for _, entry := range content {
@@ -359,10 +351,11 @@ func canonicalResponseSemantics(
 				return nil, false
 			}
 			semantics = append(semantics, responseReplaySemantic{
-				kind:      "tool_call",
-				callID:    entry.ToolCall.ProviderCallID,
-				name:      entry.ToolCall.Name,
-				arguments: arguments,
+				kind:           "tool_call",
+				callID:         entry.ToolCall.ProviderCallID,
+				name:           entry.ToolCall.Name,
+				arguments:      arguments,
+				toolSearchItem: clientToolSearch && entry.ToolCall.IsNativeToolSearch(),
 			})
 		case modelcontext.AssistantBlockEntry:
 			var part map[string]json.RawMessage
@@ -400,7 +393,8 @@ func sameResponseSemantics(left, right []responseReplaySemantic) bool {
 		if left[index].kind != right[index].kind ||
 			left[index].text != right[index].text ||
 			left[index].callID != right[index].callID ||
-			left[index].name != right[index].name {
+			left[index].name != right[index].name ||
+			left[index].toolSearchItem != right[index].toolSearchItem {
 			return false
 		}
 		if left[index].kind == "tool_call" &&

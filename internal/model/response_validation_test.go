@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
+	"github.com/stretchr/testify/require"
 )
 
 func TestResponseEvidenceForStorageKeepsOnlySafeAuditFields(t *testing.T) {
@@ -14,10 +15,7 @@ func TestResponseEvidenceForStorageKeepsOnlySafeAuditFields(t *testing.T) {
 		ServedProviderModelSlug: "served-model",
 		ProviderReportedCostUSD: "0.0000125",
 		Usage:                   Usage{InputTokens: 12, OutputTokens: 4},
-		Content: []ResponsePart{{
-			Type:     ResponsePartTypeToolCall,
-			ToolName: "",
-		}},
+		Content:                 []ResponsePart{{Type: ResponsePartTypeToolCall, ToolName: ""}},
 	}
 	evidence := ResponseEvidenceForStorage(response)
 	if evidence.ID != response.ID ||
@@ -72,10 +70,9 @@ func TestValidateProviderResponseRejectsOversizedIdentities(t *testing.T) {
 			response := Response{Content: []ResponsePart{{Type: ResponsePartTypeText}}}
 			test.mutate(&response)
 			err := ValidateProviderResponse(response)
-			if err == nil || !strings.Contains(err.Error(), test.fieldName) ||
-				!strings.Contains(err.Error(), "exceeds 2000 bytes") {
-				t.Fatalf("oversized identity error = %v", err)
-			}
+			require.Error(t, err, "oversized identity error")
+			require.Contains(t, err.Error(), test.fieldName, "oversized identity error")
+			require.Contains(t, err.Error(), "exceeds 2000 bytes", "oversized identity error")
 		})
 	}
 }

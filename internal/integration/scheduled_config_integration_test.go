@@ -20,10 +20,8 @@ import (
 
 func (f *scheduledJourney) retargetProfile(instruction string) executionstore.AgentConfigRecord {
 	f.t.Helper()
-	config := storagefixture.SeedAgentConfig(f.t, f.t.Context(), f.store.Models(), f.store.Execution(),
-		f.ids.OrgID, f.ids.ProjectID,
-		"instruction: "+instruction+"\nmodel:\n  provider_config: openai-prod\n  name: gpt-test\n",
-	)
+	config := storagefixture.SeedAgentConfig(f.t, f.t.Context(), f.store.Models(), f.store.Execution(), f.ids.OrgID,
+		f.ids.ProjectID, "instruction: "+instruction+"\nmodel:\n  provider_config: openai-prod\n  name: gpt-test\n")
 	profile, err := f.store.Execution().GetAgentProfile(f.t.Context(), f.ids.ProjectID, f.profile.ID)
 	require.NoError(f.t, err)
 	_, err = f.store.Execution().RetargetAgentProfile(f.t.Context(), executionstore.RetargetAgentProfileInput{
@@ -35,6 +33,7 @@ func (f *scheduledJourney) retargetProfile(instruction string) executionstore.Ag
 }
 
 func TestScheduledLaunchPinsCurrentConfigBeforePublication(t *testing.T) {
+	t.Parallel()
 	for _, provider := range []integrationdefinition.Provider{
 		integrationdefinition.ProviderSlack,
 		integrationdefinition.ProviderDiscord,
@@ -45,6 +44,7 @@ func TestScheduledLaunchPinsCurrentConfigBeforePublication(t *testing.T) {
 				phase = "during publication"
 			}
 			t.Run(string(provider)+"/"+phase, func(t *testing.T) {
+				t.Parallel()
 				f := newScheduledProviderJourney(t, provider)
 				receipt := f.fire()
 				var edited executionstore.AgentConfigRecord
@@ -90,11 +90,13 @@ func TestScheduledLaunchPinsCurrentConfigBeforePublication(t *testing.T) {
 }
 
 func TestScheduledLaunchRetryReusesConfigFrozenBeforeProfileEdit(t *testing.T) {
+	t.Parallel()
 	for _, provider := range []integrationdefinition.Provider{
 		integrationdefinition.ProviderSlack,
 		integrationdefinition.ProviderDiscord,
 	} {
 		t.Run(string(provider), func(t *testing.T) {
+			t.Parallel()
 			f := newScheduledProviderJourney(t, provider)
 			receipt := f.fire()
 			before := f.retargetProfile("Use the frozen profile config")
@@ -137,6 +139,7 @@ func TestScheduledLaunchRetryReusesConfigFrozenBeforeProfileEdit(t *testing.T) {
 }
 
 func TestScheduledLaunchRejectsDeletedProfileBeforePublication(t *testing.T) {
+	t.Parallel()
 	f := newScheduledJourney(t)
 	receipt := f.fire()
 	require.NoError(t, f.store.Execution().DeleteAgentProfile(t.Context(), f.ids.ProjectID, f.profile.ID, true))
@@ -155,19 +158,20 @@ func TestScheduledLaunchRejectsDeletedProfileBeforePublication(t *testing.T) {
 }
 
 func TestScheduledLaunchRejectsForeignProjectProfileBeforePublication(t *testing.T) {
+	t.Parallel()
 	for _, provider := range []integrationdefinition.Provider{
 		integrationdefinition.ProviderSlack,
 		integrationdefinition.ProviderDiscord,
 	} {
 		t.Run(string(provider), func(t *testing.T) {
+			t.Parallel()
 			f := newScheduledProviderJourney(t, provider)
 			foreignProject := uuid.New()
 			storagefixture.InsertProject(t, t.Context(), f.pool, f.ids.OrgID, foreignProject,
 				"Another project", "another-project", time.Now())
-			config := storagefixture.SeedAgentConfig(t, t.Context(), f.store.Models(), f.store.Execution(),
-				f.ids.OrgID, foreignProject,
-				"instruction: Another project\nmodel:\n  provider_config: openai-prod\n  name: gpt-test\n",
-			)
+			config := storagefixture.SeedAgentConfig(t, t.Context(), f.store.Models(), f.store.Execution(), f.ids.OrgID,
+				foreignProject,
+				"instruction: Another project\nmodel:\n  provider_config: openai-prod\n  name: gpt-test\n")
 			profile, err := f.store.Execution().CreateAgentProfile(t.Context(), executionstore.CreateAgentProfileInput{
 				ProjectID: foreignProject, Name: "foreign", CurrentConfigID: config.ID,
 			})
@@ -202,11 +206,13 @@ func TestScheduledLaunchRejectsForeignProjectProfileBeforePublication(t *testing
 }
 
 func TestScheduledLaunchConfigFailurePrecedesPublication(t *testing.T) {
+	t.Parallel()
 	for _, provider := range []integrationdefinition.Provider{
 		integrationdefinition.ProviderSlack,
 		integrationdefinition.ProviderDiscord,
 	} {
 		t.Run(string(provider), func(t *testing.T) {
+			t.Parallel()
 			f := newScheduledProviderJourney(t, provider)
 			receipt := f.fire()
 			_, err := f.pool.Exec(t.Context(),

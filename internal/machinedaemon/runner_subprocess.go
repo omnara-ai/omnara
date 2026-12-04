@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -75,6 +76,10 @@ func (subprocessRunnerLauncher) Prepare(
 		return nil, err
 	}
 	c.prepareGitCredentials(&assignment, supervisorToken)
+	c.prepareProgramToolCalls(&assignment)
+	if len(c.cfg.ProviderEnv) > 0 {
+		assignment.Env = withProviderEnv(assignment.Env, c.cfg.ProviderEnv)
+	}
 	if assignment.Process.ExecutionSpec.Kind == processcmd.KindFileTransfer {
 		connection, err := c.fileTransferConnection()
 		if err != nil {
@@ -420,6 +425,12 @@ func supervisorIdentityBootstrapFileName(
 		processID + "-" + supervisorInstanceID + ".json", nil
 }
 
+func withProviderEnv(env, providerEnv map[string]string) map[string]string {
+	out := maps.Clone(providerEnv)
+	maps.Copy(out, env)
+	return out
+}
+
 func sanitizedRunnerEnv(
 	env []string,
 	runnerPath string,
@@ -437,11 +448,11 @@ func sanitizedRunnerEnv(
 		if idx := strings.IndexByte(entry, '='); idx >= 0 {
 			key = entry[:idx]
 		}
-		upperKey := strings.ToUpper(key)
-		if upperKey == "PATH" {
+		nameKey := envNameKey(key)
+		if nameKey == "PATH" {
 			continue
 		}
-		if _, ok := allowed[upperKey]; ok {
+		if _, ok := allowed[nameKey]; ok {
 			out = append(out, entry)
 		}
 	}
@@ -459,20 +470,27 @@ func processRunnerEnv(
 	byName := make(map[string]string, len(base)+len(overrides))
 	for _, entry := range sanitizedRunnerEnv(base, runnerPath) {
 		name, _, _ := strings.Cut(entry, "=")
-		foldedName := strings.ToUpper(name)
-		if _, ok := byName[foldedName]; !ok || name == foldedName {
+		foldedName := envNameKey(name)
+		if _, ok := byName[foldedName]; !ok || name == strings.ToUpper(name) {
 			byName[foldedName] = entry
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(overrides)) {
 		value := overrides[name]
-		foldedName := strings.ToUpper(name)
+		foldedName := envNameKey(name)
 		if existing, ok := byName[foldedName]; ok {
 			name, _, _ = strings.Cut(existing, "=")
 		}
 		byName[foldedName] = name + "=" + value
 	}
 	return slices.Sorted(maps.Values(byName))
+}
+
+func envNameKey(name string) string {
+	if runtime.GOOS == "windows" {
+		return strings.ToUpper(name)
+	}
+	return name
 }
 
 func workloadProcessEnv(

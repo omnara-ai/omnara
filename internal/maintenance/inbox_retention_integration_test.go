@@ -66,12 +66,9 @@ model:
 	live := createMaintenanceInboxIntegration(t, store, ids, "live").ID
 	disconnected := createMaintenanceInboxIntegration(t, store, ids, "disconnected").ID
 	deleted := createMaintenanceInboxIntegration(t, store, ids, "deleted").ID
-	applied, err := store.Integrations().DisconnectIntegration(
-		ctx,
-		integrationstore.DisconnectIntegrationInput{
-			ProjectID: ids.ProjectID, IntegrationID: disconnected,
-		},
-	)
+	applied, err := store.Integrations().DisconnectIntegration(ctx, integrationstore.DisconnectIntegrationInput{
+		ProjectID: ids.ProjectID, IntegrationID: disconnected,
+	})
 	require.NoError(t, err)
 	require.True(t, applied)
 	require.NoError(t, store.Integrations().DeleteIntegration(ctx, ids.OrgID, ids.ProjectID, deleted))

@@ -9,6 +9,14 @@ export type ClientOptions = {
  */
 export type AgentConfigDefinition = {
     /**
+     * Choose additional agents in this project to list, read, or message. Direct subagents are already in scope.
+     */
+    agents?: AgentConfigDefinitionAgents;
+    /**
+     * Lets commands the agent runs call its tools with `omnarad call`. Off by default.
+     */
+    code_mode?: AgentConfigDefinitionCodeMode;
+    /**
      * GitHub integration whose credentials the agent's machine processes use for Git and gh. Not passed to subagents.
      */
     git_credentials?: AgentConfigDefinitionGitCredentials;
@@ -66,6 +74,10 @@ export type AgentConfigDefinition = {
  * The parts of an agent config definition that determine its effective tools. Other fields are ignored.
  */
 export type AgentConfigToolsDefinition = {
+    /**
+     * Choose additional agents in this project to list, read, or message. Direct subagents are already in scope.
+     */
+    agents?: AgentConfigDefinitionAgents;
     git_credentials?: AgentConfigDefinitionGitCredentials;
     interaction_handlers?: AgentConfigDefinitionInteractionHandlers;
     machine_sources?: AgentConfigDefinitionMachineSources;
@@ -75,6 +87,38 @@ export type AgentConfigToolsDefinition = {
     subagents?: AgentConfigDefinitionSubagents;
     tools?: AgentConfigDefinitionTools;
     [key: string]: unknown;
+};
+
+/**
+ * Additional agents in this project that a top-level agent can list, read, or message. Its own direct subagents are always in scope for those tools when enabled.
+ */
+export type AgentConfigDefinitionAgents = {
+    /**
+     * Allow all other top-level agents in the project. Defaults to false.
+     */
+    all_project_agents?: boolean;
+    /**
+     * Grant access to these top-level agents in this project, in addition to profile grants.
+     */
+    agent_ids?: Array<string>;
+    /**
+     * Grant access to top-level agents launched from these profiles in this project, in addition to agent ID grants.
+     */
+    agent_profile_ids?: Array<string>;
+};
+
+/**
+ * Code mode lets commands started by run_command call the agent's tools with `omnarad call <tool> '<json input>'`; results go to the command, not to the model. The tools that support this are MCP tools, custom tools, storage_read, storage_list, storage_search, web_search, web_fetch and integration read tools. Commands can call each of them unless `default_allowed` or the tool's own `code_mode` setting says otherwise. A call to a custom tool waits for the result its runner submits, even after the command that made it times out, disconnects or exits. Code mode is independent of `deferred` and never changes which tools the model can call or load. A subagent keeps the setting of the config it is built from.
+ */
+export type AgentConfigDefinitionCodeMode = {
+    /**
+     * Whether commands can call tools that support code mode when the tool or its MCP server does not set `code_mode`. Defaults to true.
+     */
+    default_allowed?: boolean | null;
+    /**
+     * Whether commands the agent runs can call its tools with `omnarad call`.
+     */
+    enabled: boolean;
 };
 
 /**
@@ -90,7 +134,7 @@ export type AgentConfigDefinitionGitCredentials = {
      */
     repository_ids?: Array<number>;
     /**
-     * Prevents pushing and opening or approving pull requests, even if the integration allows it.
+     * Prevents writes through this agent's GitHub credentials, even if the integration allows them.
      */
     read_only?: boolean;
 };
@@ -134,6 +178,10 @@ export type AgentConfigDefinitionMcpServer = {
      */
     auth?: AgentConfigDefinitionMcpAuth;
     /**
+     * Whether commands can call the server's tools with `omnarad call` when code mode is on. Null follows code_mode.default_allowed.
+     */
+    code_mode?: boolean | null;
+    /**
      * Whether tools are enabled unless overridden in tools. Defaults to true.
      */
     default_enabled?: boolean | null;
@@ -162,6 +210,10 @@ export type AgentConfigDefinitionMcpServers = {
 } | null;
 
 export type AgentConfigDefinitionMcpTool = {
+    /**
+     * Overrides the server's code_mode setting. Null inherits it.
+     */
+    code_mode?: boolean | null;
     /**
      * Overrides the server's deferred setting. Null inherits it.
      */
@@ -361,6 +413,10 @@ export type AgentConfigDefinitionSubagents = {
 } | null;
 
 export type AgentConfigDefinitionTool = {
+    /**
+     * Whether commands can call the tool with `omnarad call` when code mode is on. Only for tools that support code mode. Null follows code_mode.default_allowed.
+     */
+    code_mode?: boolean | null;
     /**
      * Keep the tool out of context until tool_search loads it. Defaults to false.
      */
@@ -2025,6 +2081,7 @@ export type ResolvedAgentConfigTools = {
 };
 
 export type ResolvedAgentConfigTool = {
+    type?: ToolCallType;
     name: string;
     enabled: boolean;
     permission: ToolPermissionSelection;
@@ -2369,6 +2426,7 @@ export type AgentConfigModel = {
  * Read-only saved compiled configuration, including default tools and derived subagent overrides.
  */
 export type CompiledAgentConfig = {
+    agents?: AgentConfigDefinitionAgents;
     version?: string;
     instruction: string;
     model: CompiledAgentModel;
@@ -2383,6 +2441,7 @@ export type CompiledAgentConfig = {
         [key: string]: CompiledIntegrationCapability;
     };
     git_credentials?: CompiledGitCredentials;
+    code_mode?: CompiledCodeMode;
     skills?: Array<CompiledSkill>;
     memory_stores?: Array<CompiledMemoryStore>;
     subagents?: {
@@ -2431,6 +2490,10 @@ export type CompiledTool = {
     type?: 'built_in' | 'custom';
     permission: ToolPermissionSelection;
     deferred?: boolean;
+    /**
+     * The tool's own code mode setting. Absent follows the agent default.
+     */
+    code_mode?: boolean;
     description?: string;
     input_schema?: {
         [key: string]: unknown;
@@ -2452,12 +2515,27 @@ export type CompiledGitCredentials = {
     read_only?: boolean;
 };
 
+/**
+ * Present when commands started by run_command can call the agent's tools.
+ */
+export type CompiledCodeMode = {
+    enabled: boolean;
+    /**
+     * Present and false when commands can call only the tools that set code_mode to true.
+     */
+    default_allowed?: boolean;
+};
+
 export type CompiledMcpServer = {
     url: string;
     auth?: CompiledMcpAuth;
     default_enabled: boolean;
     permission: ToolPermissionSelection;
     deferred?: boolean;
+    /**
+     * The server's code mode setting. Absent follows the agent default.
+     */
+    code_mode?: boolean;
     tools?: {
         [key: string]: CompiledMcpTool;
     };
@@ -2492,6 +2570,7 @@ export type CompiledMcpTool = {
     enabled?: boolean;
     permission?: ToolPermissionSelection;
     deferred?: boolean;
+    code_mode?: boolean;
 };
 
 export type CompiledSkill = {
@@ -3309,13 +3388,18 @@ export type ToolCallState = 'awaiting_authorization' | 'awaiting_permission' | '
 export type ToolCallOutcome = 'succeeded' | 'failed' | 'denied' | 'canceled';
 
 /**
- * A model-emitted tool call together with its current lifecycle state.
+ * A tool call together with its current lifecycle state. Calls the model emits have caller model; calls a run_command process makes with `omnarad call` have caller program, a parent_tool_call_id naming that run_command call, and never enter the model's context.
  */
 export type ToolCall = {
     id: ToolCallId;
     agent_id: AgentId;
     turn_id: AgentTurnId;
     provider_call_id: string;
+    caller: ToolCallCaller;
+    /**
+     * The run_command call whose process made this call. Present only when caller is program.
+     */
+    parent_tool_call_id?: ToolCallId;
     name: string;
     input: ToolInput;
     type: ToolCallType;
@@ -3356,6 +3440,10 @@ export type ToolCallUpdate = {
      * The top-level agent in the emitting agent's tree. Equals agent_id for a top-level agent.
      */
     root_agent_id: AgentId;
+    /**
+     * The run_command call whose process made this call with `omnarad call`. Present on event stream frames for program calls.
+     */
+    parent_tool_call_id?: ToolCallId;
     state: ToolCallState;
     /**
      * The tool name. Present when a custom tool call becomes ready.
@@ -3370,6 +3458,11 @@ export type ToolCallUpdate = {
      */
     interaction_update?: AgentInteractionUpdate;
 };
+
+/**
+ * Who made the call. model is the agent's model; program is a run_command process using `omnarad call`.
+ */
+export type ToolCallCaller = 'model' | 'program';
 
 export type AgentInteractionUpdate = {
     id: AgentInteractionId;
@@ -3394,7 +3487,10 @@ export type SubmitToolCallResultRequest = {
 };
 
 export type ToolResult = {
-    event_id: AgentEventId;
+    /**
+     * The agent event that records the result. Absent for a call with caller program: its result goes to the command that made it and never becomes an agent event.
+     */
+    event_id?: AgentEventId;
     agent_id: AgentId;
     tool_call_id: ToolCallId;
     outcome: ToolCallOutcome;
@@ -3918,9 +4014,13 @@ export type AgentInteraction = {
     destination?: AgentInteractionDestination;
     presentation_receipt?: InteractionPresentationReceipt;
     /**
-     * The agent input that resolved the interaction — the submitted response, the content input that superseded it, or the cancel control input. Absent on open interactions and on resolutions without an attributed input. The input's actor_id attributes the resolution.
+     * The agent input that canceled the interaction — the content input that superseded it, or the cancel control input. Absent on open interactions and on resolutions that were answered directly. Present only when the interaction was canceled or superseded.
      */
     resolved_by_input_id?: AgentInputId;
+    /**
+     * The actor who resolved the interaction. Present on resolved interactions; absent on open or canceled interactions.
+     */
+    resolved_by_actor_id?: ActorId;
     created_at: Timestamp;
     resolved_at?: Timestamp;
 };
@@ -4501,7 +4601,7 @@ export type CreateMachinePoolRequest = CreateMachinePoolRequestBase & ({
     max_machine_cpu: number;
     max_machine_memory_mb: number;
 } | {
-    provider: 'boxd' | 'createos' | 'daytona' | 'e2b' | 'superserve';
+    provider: 'boxd' | 'createos' | 'daytona' | 'e2b' | 'novita' | 'superserve';
     max_total_cpu: number;
     max_total_memory_mb: number;
     max_machine_cpu: number;
@@ -6028,7 +6128,7 @@ export type GitHubIntegrationSettings = {
     /**
      * Let agents push code
      *
-     * Git credentials can push and open or approve pull requests. Off by default: read-only.
+     * Allows Git and gh writes unless the agent sets read_only. Off by default; built-in PR tools work without this.
      */
     code_write?: boolean;
 };
@@ -6291,6 +6391,11 @@ export type UsageExcludeProjectIds = Array<ProjectId>;
  * Idempotency key for replay-safe mutating requests.
  */
 export type IdempotencyKey = string;
+
+/**
+ * W3C Trace Context `traceparent` of the calling span. In the `otel` trace variant, the turn this request's input opens is exported as part of that trace, with its `invoke_agent` span a child of the calling span. A malformed value is ignored.
+ */
+export type TraceParent = string;
 
 /**
  * Maximum number of items to return in one page.
@@ -15276,6 +15381,10 @@ export type CreateAgentData = {
          * Idempotency key for replay-safe mutating requests.
          */
         'Idempotency-Key'?: string;
+        /**
+         * W3C Trace Context `traceparent` of the calling span. In the `otel` trace variant, the turn this request's input opens is exported as part of that trace, with its `invoke_agent` span a child of the calling span. A malformed value is ignored.
+         */
+        traceparent?: string;
     };
     path: {
         /**
@@ -15679,6 +15788,10 @@ export type CreateAgentInputData = {
          * Idempotency key for replay-safe mutating requests.
          */
         'Idempotency-Key'?: string;
+        /**
+         * W3C Trace Context `traceparent` of the calling span. In the `otel` trace variant, the turn this request's input opens is exported as part of that trace, with its `invoke_agent` span a child of the calling span. A malformed value is ignored.
+         */
+        traceparent?: string;
     };
     path: {
         /**
@@ -15871,6 +15984,10 @@ export type ListToolCallsData = {
     query?: {
         state?: ToolCallState;
         type?: ToolCallType;
+        /**
+         * Return only the calls a run_command call's process made with `omnarad call`, by that run_command call's ID.
+         */
+        parent_tool_call_id?: ToolCallId;
         /**
          * Also return tool calls from this agent's subagents at every depth. Each row's agent_id says which agent made the call.
          */

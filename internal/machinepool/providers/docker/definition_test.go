@@ -61,13 +61,10 @@ func TestDockerMachinesOnlyUsePoolImageUnlessAllowlisted(t *testing.T) {
 	}
 	override := testMachineProvisioning(t, "debian:trixie", 2, 4096)
 
-	require.NoError(t, Definition{}.ValidateMachineProvisioning(
-		policy(`{"api_base_url":"https://docker:2376"}`),
-		testMachineProvisioning(t, testImage, 2, 4096),
-	))
-	require.Error(t, Definition{}.ValidateMachineProvisioning(
-		policy(`{"api_base_url":"https://docker:2376"}`), override,
-	))
+	require.NoError(t, Definition{}.ValidateMachineProvisioning(policy(`{"api_base_url":"https://docker:2376"}`),
+		testMachineProvisioning(t, testImage, 2, 4096)))
+	require.Error(t, Definition{}.ValidateMachineProvisioning(policy(`{"api_base_url":"https://docker:2376"}`),
+		override))
 	require.NoError(t, Definition{}.ValidateMachineProvisioning(
 		policy(`{"api_base_url":"https://docker:2376","allowed_images":["`+testImage+`","debian:trixie"]}`),
 		override,

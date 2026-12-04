@@ -406,6 +406,7 @@ func (s strictOpenAPIServer) createAgentInput(
 			CancelOpenInteractions: cancelOpenInteractions,
 			SourceScheduledFor:     scheduledFor,
 			MaxScheduledDelay:      maxScheduledInputDelay,
+			TraceParent:            valueOrEmpty(request.Params.Traceparent),
 		},
 	)
 	if err != nil || !created {

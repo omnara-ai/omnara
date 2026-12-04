@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
 )
 
 type stubPresenceStore struct {
@@ -80,38 +81,20 @@ func TestDaemonInboxPublishRoutesToOwningReplica(t *testing.T) {
 	}}
 	bus := &stubInboxBus{}
 	inbox := NewDaemonInbox(bus, presence)
-	if inbox == nil {
-		t.Fatalf("NewDaemonInbox returned nil")
-	}
+	require.NotNil(t, inbox, "NewDaemonInbox returned nil")
 	payload := json.RawMessage(`{"hello":"world"}`)
-	if err := inbox.Publish(
-		context.Background(),
-		machineID,
-		"skill_offer",
-		payload,
-		PublishOptions{ReplyChannel: "omnara:skillreply:abc"},
-	); err != nil {
-		t.Fatalf("publish: %v", err)
-	}
-	if bus.replicaID != replicaID {
-		t.Fatalf("publish replica = %s, want %s", bus.replicaID, replicaID)
-	}
-	if got := len(bus.published); got != 1 {
-		t.Fatalf("publish count = %d, want 1", got)
-	}
+	require.NoError(t, inbox.Publish(context.Background(), machineID, "skill_offer", payload,
+		PublishOptions{ReplyChannel: "omnara:skillreply:abc"}), "publish")
+	require.Equal(t, replicaID, bus.replicaID, "publish replica")
+	require.Equal(t, 1, len(bus.published), "publish count")
 	envelope := bus.published[0]
-	if envelope.MachineID != machineID {
-		t.Fatalf("envelope machine ID = %s, want %s", envelope.MachineID, machineID)
-	}
+	require.Equal(t, machineID, envelope.MachineID, "envelope machine ID")
 	if envelope.Kind != "skill_offer" {
 		t.Fatalf("envelope kind = %q, want skill_offer", envelope.Kind)
 	}
-	if string(envelope.Payload) != string(payload) {
-		t.Fatalf("envelope payload = %s, want %s", envelope.Payload, payload)
-	}
-	if envelope.ReplyChannel != "omnara:skillreply:abc" {
-		t.Fatalf("envelope reply_channel = %q, want omnara:skillreply:abc", envelope.ReplyChannel)
-	}
+	require.Equal(t, string(payload), string(envelope.Payload), "envelope payload = %s, want %s", envelope.Payload,
+		payload)
+	require.Equal(t, "omnara:skillreply:abc", envelope.ReplyChannel, "envelope reply_channel")
 }
 
 func TestDaemonInboxPublishReturnsErrDaemonOfflineOnMissingPresence(t *testing.T) {
@@ -119,20 +102,14 @@ func TestDaemonInboxPublishReturnsErrDaemonOfflineOnMissingPresence(t *testing.T
 	presence := &stubPresenceStore{records: map[uuid.UUID]DaemonPresence{}}
 	inbox := NewDaemonInbox(bus, presence)
 	err := inbox.Publish(context.Background(), uuid.New(), "skill_offer", json.RawMessage(`{}`), PublishOptions{})
-	if !errors.Is(err, ErrDaemonOffline) {
-		t.Fatalf("error = %v, want ErrDaemonOffline", err)
-	}
-	if len(bus.published) != 0 {
-		t.Fatalf("expected no publish on offline daemon, got %d", len(bus.published))
-	}
+	require.ErrorIs(t, err, ErrDaemonOffline, "error = %v, want ErrDaemonOffline", err)
+	require.Equal(t, 0, len(bus.published), "expected no publish on offline daemon")
 }
 
 func TestDaemonInboxPublishRejectsZeroMachineIDAndEmptyKind(t *testing.T) {
 	inbox := NewDaemonInbox(&stubInboxBus{}, &stubPresenceStore{records: map[uuid.UUID]DaemonPresence{}})
-	if err := inbox.Publish(context.Background(), uuid.Nil, "skill_offer", json.RawMessage(`{}`), PublishOptions{}); err == nil {
-		t.Fatal("zero machineID should error")
-	}
-	if err := inbox.Publish(context.Background(), uuid.New(), "", json.RawMessage(`{}`), PublishOptions{}); err == nil {
-		t.Fatal("empty kind should error")
-	}
+	require.Error(t, inbox.Publish(context.Background(), uuid.Nil, "skill_offer", json.RawMessage(`{}`), PublishOptions{}),
+		"zero machineID should error")
+	require.Error(t, inbox.Publish(context.Background(), uuid.New(), "", json.RawMessage(`{}`), PublishOptions{}),
+		"empty kind should error")
 }

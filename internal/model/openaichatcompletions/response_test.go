@@ -19,6 +19,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/omnara-ai/omnara/internal/testutil/modeltest"
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
 )
 
@@ -61,13 +62,9 @@ func TestRespondSendsStoredBytesAndParsesToolCalls(t *testing.T) {
 		`{"model":"gpt-test","messages":"exact","stream":true,"stream_options":{"include_usage":true}}`,
 	)
 	resp, err := client.Respond(context.Background(), model.Request{ProviderRequest: stored})
-	if err != nil {
-		t.Fatalf("respond: %v", err)
-	}
+	require.NoError(t, err, "respond")
 	var sentBody map[string]any
-	if err := json.Unmarshal([]byte(sent), &sentBody); err != nil {
-		t.Fatalf("decode sent body: %v", err)
-	}
+	require.NoError(t, json.Unmarshal([]byte(sent), &sentBody), "decode sent body")
 	if sentBody["model"] != "gpt-test" || sentBody["messages"] != "exact" || sentBody["stream"] != true {
 		t.Fatalf("streaming wire body = %v, want exact prepared fields", sentBody)
 	}
@@ -75,34 +72,24 @@ func TestRespondSendsStoredBytesAndParsesToolCalls(t *testing.T) {
 	if !ok || streamOptions["include_usage"] != true {
 		t.Fatalf("streaming wire options = %v", sentBody["stream_options"])
 	}
-	if sent != string(stored) {
-		t.Fatalf("sent bytes = %s, want exact prepared bytes %s", sent, stored)
-	}
+	require.Equal(t, string(stored), sent, "sent bytes prepared bytes %s", stored)
 	toolCalls := resp.ToolCalls()
-	if resp.ID != "chatcmpl_1" ||
-		resp.Text() != "done" ||
-		len(toolCalls) != 1 ||
-		toolCalls[0].ID != "call_1" ||
-		toolCalls[0].Name != "run_command" {
-		t.Fatalf("unexpected response: %+v", resp)
-	}
+	require.Equal(t, "chatcmpl_1", resp.ID, "unexpected response: %+v", resp)
+	require.Equal(t, "done", resp.Text(), "unexpected response: %+v", resp)
+	require.Len(t, toolCalls, 1, "unexpected response: %+v", resp)
+	require.Equal(t, "call_1", toolCalls[0].ID, "unexpected response: %+v", resp)
+	require.Equal(t, "run_command", toolCalls[0].Name, "unexpected response: %+v", resp)
 	if string(toolCalls[0].Input) != `{"command":"cat a.txt"}` {
 		t.Fatalf("tool input = %s", toolCalls[0].Input)
 	}
-	if resp.ServedProviderModelSlug != "gpt-served" {
-		t.Fatalf("served provider model slug = %q, want provider response model slug", resp.ServedProviderModelSlug)
-	}
-	if resp.StopReason != model.StopReasonToolUse {
-		t.Fatalf("stop reason = %q, want tool_use", resp.StopReason)
-	}
-	if resp.Usage.InputTokens != 100 ||
-		resp.Usage.UncachedInputTokens != 60 ||
-		resp.Usage.OutputTokens != 20 ||
-		resp.Usage.CacheReadTokens != 40 ||
-		resp.Usage.CacheWriteTokens != 0 ||
-		resp.Usage.ReasoningTokens != 5 {
-		t.Fatalf("usage not normalized: %+v", resp.Usage)
-	}
+	require.Equal(t, "gpt-served", resp.ServedProviderModelSlug, "served provider model slug")
+	require.Equal(t, model.StopReasonToolUse, resp.StopReason, "stop reason")
+	require.Equal(t, 100, resp.Usage.InputTokens, "usage not normalized: %+v", resp.Usage)
+	require.Equal(t, 60, resp.Usage.UncachedInputTokens, "usage not normalized: %+v", resp.Usage)
+	require.Equal(t, 20, resp.Usage.OutputTokens, "usage not normalized: %+v", resp.Usage)
+	require.Equal(t, 40, resp.Usage.CacheReadTokens, "usage not normalized: %+v", resp.Usage)
+	require.Equal(t, 0, resp.Usage.CacheWriteTokens, "usage not normalized: %+v", resp.Usage)
+	require.Equal(t, 5, resp.Usage.ReasoningTokens, "usage not normalized: %+v", resp.Usage)
 	replayItem := resp.ProviderReplay
 	if !json.Valid(replayItem) || !strings.Contains(string(replayItem), `"id":"call_1"`) {
 		t.Fatalf("expected provider replay envelope to preserve raw tool call: %s", resp.ProviderReplay)
@@ -130,10 +117,8 @@ func TestRespondReturnsMalformedArgumentsAsRejectedCalls(t *testing.T) {
 				_, _ = w.Write([]byte(body))
 			}))
 			defer server.Close()
-			response, err := testRespondClient(server).Respond(
-				context.Background(),
-				model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)},
-			)
+			response, err := testRespondClient(server).Respond(context.Background(),
+				model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)})
 			require.NoError(t, err)
 			require.NoError(t, model.ValidateProviderResponse(response))
 			require.Len(t, response.Content, 1)
@@ -156,13 +141,9 @@ func TestParseResponseStoresRequestValidAssistantReplay(t *testing.T) {
 		StatusCode: http.StatusOK,
 		Body:       body,
 	})
-	if err != nil {
-		t.Fatalf("parse response: %v", err)
-	}
+	require.NoError(t, err, "parse response")
 	var replay map[string]json.RawMessage
-	if err := json.Unmarshal(resp.ProviderReplay, &replay); err != nil {
-		t.Fatalf("decode replay: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(resp.ProviderReplay, &replay), "decode replay")
 	if len(replay) != 3 ||
 		string(replay["role"]) != `"assistant"` ||
 		string(replay["content"]) != "null" {
@@ -171,9 +152,7 @@ func TestParseResponseStoresRequestValidAssistantReplay(t *testing.T) {
 	var calls []struct {
 		Function map[string]json.RawMessage `json:"function"`
 	}
-	if err := json.Unmarshal(replay["tool_calls"], &calls); err != nil {
-		t.Fatalf("decode replay tool calls: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(replay["tool_calls"], &calls), "decode replay tool calls")
 	if len(calls) != 1 ||
 		len(calls[0].Function) != 2 ||
 		string(calls[0].Function["name"]) != `"parameterless_tool"` ||
@@ -192,23 +171,17 @@ func TestParseResponseRecordsOpenRouterReportedCost(t *testing.T) {
 		StatusCode: http.StatusOK,
 		Body:       body,
 	})
-	if err != nil {
-		t.Fatalf("parse OpenRouter response: %v", err)
-	}
-	if response.ProviderReportedCostUSD != "0.0000125" {
-		t.Fatalf("provider-reported cost = %q, want 0.0000125", response.ProviderReportedCostUSD)
-	}
+	require.NoError(t, err, "parse OpenRouter response")
+	require.Equal(t, modelenvelope.ProviderReportedCostUSD("0.0000125"), response.ProviderReportedCostUSD,
+		"provider-reported cost")
 
 	response, err = (protocol{}).ParseResponse(context.Background(), route.Response{
 		StatusCode: http.StatusOK,
 		Body:       body,
 	})
-	if err != nil {
-		t.Fatalf("parse default response: %v", err)
-	}
-	if response.ProviderReportedCostUSD != "" {
-		t.Fatalf("default OpenAI-compatible cost = %q, want unknown", response.ProviderReportedCostUSD)
-	}
+	require.NoError(t, err, "parse default response")
+	require.Equal(t, modelenvelope.ProviderReportedCostUSD(""), response.ProviderReportedCostUSD,
+		"default OpenAI-compatible cost")
 }
 
 func TestParseResponseDistinguishesFreeAndUnavailableOpenRouterCost(t *testing.T) {
@@ -232,12 +205,9 @@ func TestParseResponseDistinguishesFreeAndUnavailableOpenRouterCost(t *testing.T
 				StatusCode: http.StatusOK,
 				Body:       body,
 			})
-			if err != nil {
-				t.Fatalf("parse response: %v", err)
-			}
-			if string(response.ProviderReportedCostUSD) != test.want {
-				t.Fatalf("provider-reported cost = %q, want %q", response.ProviderReportedCostUSD, test.want)
-			}
+			require.NoError(t, err, "parse response")
+			require.Equal(t, test.want, string(response.ProviderReportedCostUSD), "provider-reported cost = %q",
+				response.ProviderReportedCostUSD)
 		})
 	}
 }
@@ -301,10 +271,7 @@ func TestParseResponseReportsOpenRouterAccountingIssues(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var logs bytes.Buffer
-			base := logpkg.WithLogger(
-				context.Background(),
-				slog.New(logpkg.NewJSONHandler(&logs, nil)),
-			)
+			base := logpkg.WithLogger(context.Background(), slog.New(logpkg.NewJSONHandler(&logs, nil)))
 			event := logpkg.NewEvent(base, "model.call")
 			ctx := logpkg.WithEvent(base, event)
 			p := protocol{client: Client{APIVariant: modelprotocol.APIVariantOpenRouter}}
@@ -313,23 +280,13 @@ func TestParseResponseReportsOpenRouterAccountingIssues(t *testing.T) {
 				`"usage":{"prompt_tokens":1,"completion_tokens":1,` + test.usage + `}}`)
 
 			response, err := p.ParseResponse(ctx, route.Response{StatusCode: http.StatusOK, Body: body})
-			if err != nil {
-				t.Fatalf("parse response with OpenRouter accounting issue: %v", err)
-			}
-			if response.Text() != "done" || response.ProviderReportedCostUSD != test.wantCost {
-				t.Fatalf(
-					"response text=%q cost=%q, want done and %q",
-					response.Text(),
-					response.ProviderReportedCostUSD,
-					test.wantCost,
-				)
-			}
+			require.NoError(t, err, "parse response with OpenRouter accounting issue")
+			require.Equal(t, "done", response.Text(), "response text")
+			require.Equal(t, test.wantCost, response.ProviderReportedCostUSD, "response text")
 			event.Done(context.Background())
 
 			var record map[string]any
-			if err := json.Unmarshal(bytes.TrimSpace(logs.Bytes()), &record); err != nil {
-				t.Fatalf("decode model-call event: %v", err)
-			}
+			require.NoError(t, json.Unmarshal(bytes.TrimSpace(logs.Bytes()), &record), "decode model-call event")
 			if record["level"] != test.wantLevel || record[test.wantReasonField] != test.wantReason {
 				t.Fatalf("provider accounting event = %+v", record)
 			}
@@ -342,26 +299,19 @@ func TestParseResponseReportsOpenRouterAccountingIssues(t *testing.T) {
 
 func TestOpenRouterAccountingDiagnosticsPreserveModelCallErrorLevel(t *testing.T) {
 	var logs bytes.Buffer
-	base := logpkg.WithLogger(
-		context.Background(),
-		slog.New(logpkg.NewJSONHandler(&logs, nil)),
-	)
+	base := logpkg.WithLogger(context.Background(), slog.New(logpkg.NewJSONHandler(&logs, nil)))
 	event := logpkg.NewEvent(base, "model.call")
 	ctx := logpkg.WithEvent(base, event)
 	p := protocol{client: Client{APIVariant: modelprotocol.APIVariantOpenRouter}}
 	body := json.RawMessage(`{"id":"chatcmpl_cost","choices":[],"usage":{"cost":0.0000125}}`)
 
 	_, err := p.ParseResponse(ctx, route.Response{StatusCode: http.StatusOK, Body: body})
-	if err == nil {
-		t.Fatal("response without a choice was accepted")
-	}
+	require.Error(t, err, "response without a choice was accepted")
 	logpkg.Error(ctx, err)
 	event.Done(context.Background())
 
 	var record map[string]any
-	if err := json.Unmarshal(bytes.TrimSpace(logs.Bytes()), &record); err != nil {
-		t.Fatalf("decode model-call event: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(bytes.TrimSpace(logs.Bytes()), &record), "decode model-call event")
 	if record["level"] != "error" ||
 		record["model_response.provider_reported_cost_usd.accounting_limitation"] != "byok_state_missing" {
 		t.Fatalf("model-call event = %+v", record)
@@ -376,12 +326,9 @@ func TestParseResponseIgnoresUnrecognizedDefaultVariantCost(t *testing.T) {
 		StatusCode: http.StatusOK,
 		Body:       body,
 	})
-	if err != nil {
-		t.Fatalf("parse response with unrecognized cost extension: %v", err)
-	}
-	if response.ProviderReportedCostUSD != "" {
-		t.Fatalf("default OpenAI-compatible cost = %q, want unknown", response.ProviderReportedCostUSD)
-	}
+	require.NoError(t, err, "parse response with unrecognized cost extension")
+	require.Equal(t, modelenvelope.ProviderReportedCostUSD(""), response.ProviderReportedCostUSD,
+		"default OpenAI-compatible cost")
 }
 
 func TestChatReplayRejectsNonObjectToolInput(t *testing.T) {
@@ -393,9 +340,7 @@ func TestChatReplayRejectsNonObjectToolInput(t *testing.T) {
 			),
 		},
 	})
-	if ok {
-		t.Fatal("replay with non-object tool input was accepted")
-	}
+	require.False(t, ok, "replay with non-object tool input was accepted")
 }
 
 func TestRespondPreservesOpenRouterReasoningDetailsInAssistantReplay(t *testing.T) {
@@ -420,13 +365,9 @@ func TestRespondPreservesOpenRouterReasoningDetailsInAssistantReplay(t *testing.
 		HTTPClient:        server.Client(),
 		APIVariant:        modelprotocol.APIVariantOpenRouter,
 	}
-	resp, err := client.Respond(
-		context.Background(),
-		model.Request{ProviderRequest: json.RawMessage(`{"model":"anthropic/claude-sonnet-4"}`)},
-	)
-	if err != nil {
-		t.Fatalf("respond: %v", err)
-	}
+	resp, err := client.Respond(context.Background(),
+		model.Request{ProviderRequest: json.RawMessage(`{"model":"anthropic/claude-sonnet-4"}`)})
+	require.NoError(t, err, "respond")
 	if len(resp.Content) != 2 ||
 		resp.Content[0].Type != model.ResponsePartTypeReasoning ||
 		resp.Content[0].Text != "Checked the command plan" ||
@@ -434,25 +375,17 @@ func TestRespondPreservesOpenRouterReasoningDetailsInAssistantReplay(t *testing.
 		t.Fatalf("expected reasoning summary then tool call content, got %+v", resp.Content)
 	}
 	toolCalls := resp.ToolCalls()
-	if len(toolCalls) != 1 {
-		t.Fatalf("expected one tool call, got %+v", toolCalls)
-	}
+	require.Len(t, toolCalls, 1, "expected one tool call")
 	replayItem := resp.ProviderReplay
-	if !json.Valid(replayItem) {
-		t.Fatalf("expected assistant_message replay envelope, got %s", resp.ProviderReplay)
-	}
+	require.True(t, json.Valid(replayItem), "expected assistant_message replay envelope, got %s", resp.ProviderReplay)
 	if !strings.Contains(string(replayItem), `"reasoning_details"`) ||
 		!strings.Contains(string(replayItem), `"data":"enc_1"`) {
 		t.Fatalf("reasoning_details not preserved in assistant replay: %s", replayItem)
 	}
 
-	replay := testProviderReplay(
-		"anthropic/claude-sonnet-4",
-		modelprotocol.APIFormatOpenAIChatCompletions,
-		modelprotocol.APIVariantOpenRouter,
-		resp.ProviderReplay,
-	)
-	replayMessage := withToolCallLinks(chatReplayMessage("mcc_1", replay), "call_1")
+	replay := testProviderReplay("anthropic/claude-sonnet-4", modelprotocol.APIFormatOpenAIChatCompletions,
+		modelprotocol.APIVariantOpenRouter, resp.ProviderReplay)
+	replayMessage := modeltest.WithToolCallLinks(chatReplayMessage("mcc_1", replay), "call_1")
 	replayMessage.Content = json.RawMessage(
 		`[{"type":"reasoning","text":"Checked the command plan"},{"type":"tool_call","tool_call_id":"call_1"}]`,
 	)
@@ -461,23 +394,18 @@ func TestRespondPreservesOpenRouterReasoningDetailsInAssistantReplay(t *testing.
 		EndpointPath:          testEndpointPath,
 		ProviderModelSlug:     "anthropic/claude-sonnet-4",
 		APIVariant:            modelprotocol.APIVariantOpenRouter,
-	}).Prepare(
-		context.Background(),
-		model.PrepareInput{Context: modelcontext.Bundle{
-			Messages: []modelcontext.Message{replayMessage},
-			ToolResults: []modelcontext.ToolResultRef{{
-				ToolCallID:         "call_1",
-				ModelCallContextID: "mcc_1",
-				ProviderCallID:     "call_1",
-				Name:               "run_command",
-				Input:              json.RawMessage(`{"command":"pwd"}`),
-				ContentParts:       json.RawMessage(`[{"type":"text","text":"/workspace"}]`),
-			}}},
-		},
-	)
-	if err != nil {
-		t.Fatalf("prepare replay: %v", err)
-	}
+	}).Prepare(context.Background(), model.PrepareInput{Context: modelcontext.Bundle{
+		Messages: []modelcontext.Message{replayMessage},
+		ToolResults: []modelcontext.ToolResultRef{{
+			ToolCallID:         "call_1",
+			ModelCallContextID: "mcc_1",
+			ProviderCallID:     "call_1",
+			Name:               "run_command",
+			Input:              json.RawMessage(`{"command":"pwd"}`),
+			ContentParts:       json.RawMessage(`[{"type":"text","text":"/workspace"}]`),
+		}}},
+	})
+	require.NoError(t, err, "prepare replay")
 	var payload struct {
 		Messages []struct {
 			Role             string            `json:"role"`
@@ -487,9 +415,7 @@ func TestRespondPreservesOpenRouterReasoningDetailsInAssistantReplay(t *testing.
 			} `json:"tool_calls"`
 		} `json:"messages"`
 	}
-	if err := json.Unmarshal(prepared.Body, &payload); err != nil {
-		t.Fatalf("decode prepared payload: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(prepared.Body, &payload), "decode prepared payload")
 	if len(payload.Messages) != 3 ||
 		payload.Messages[1].Role != string(chatRoleAssistant) ||
 		len(payload.Messages[1].ReasoningDetails) != 2 ||
@@ -511,40 +437,28 @@ func TestRespondSurfacesReasoningBeforeVisibleText(t *testing.T) {
 	defer server.Close()
 
 	client := testRespondClient(server)
-	resp, err := client.Respond(
-		context.Background(),
-		model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)},
-	)
-	if err != nil {
-		t.Fatalf("respond: %v", err)
-	}
-	if len(resp.Content) != 2 ||
-		resp.Content[0].Type != model.ResponsePartTypeReasoning ||
-		resp.Content[0].Text != "Checked the answer" ||
-		resp.Content[1].Type != model.ResponsePartTypeText ||
-		resp.Content[1].Text != "visible answer" {
-		t.Fatalf("expected reasoning summary then visible text, got %+v", resp.Content)
-	}
+	resp, err := client.Respond(context.Background(),
+		model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)})
+	require.NoError(t, err, "respond")
+	require.Len(t, resp.Content, 2, "expected reasoning summary then visible text")
+	require.Equal(t, model.ResponsePartTypeReasoning, resp.Content[0].Type, "expected reasoning summary then visible text")
+	require.Equal(t, "Checked the answer", resp.Content[0].Text, "expected reasoning summary then visible text")
+	require.Equal(t, model.ResponsePartTypeText, resp.Content[1].Type, "expected reasoning summary then visible text")
+	require.Equal(t, "visible answer", resp.Content[1].Text, "expected reasoning summary then visible text")
 	replayItem := resp.ProviderReplay
 	if !json.Valid(replayItem) || !strings.Contains(string(replayItem), `"reasoning_details"`) {
 		t.Fatalf("text-only response lost reasoning replay: %s", resp.ProviderReplay)
 	}
 
-	message := chatReplayMessage("mcc_reasoning", testProviderReplay(
-		"gpt-test",
-		modelprotocol.APIFormatOpenAIChatCompletions,
-		modelprotocol.APIVariantDefault,
-		resp.ProviderReplay,
-	))
+	message := chatReplayMessage("mcc_reasoning", testProviderReplay("gpt-test",
+		modelprotocol.APIFormatOpenAIChatCompletions, modelprotocol.APIVariantDefault, resp.ProviderReplay))
 	message.Content = json.RawMessage(
 		`[{"type":"reasoning","text":"Checked the answer"},{"type":"text","text":"visible answer"}]`,
 	)
 	prepared, err := client.Prepare(context.Background(), model.PrepareInput{
 		Context: modelcontext.Bundle{Messages: []modelcontext.Message{message}},
 	})
-	if err != nil {
-		t.Fatalf("prepare replay: %v", err)
-	}
+	require.NoError(t, err, "prepare replay")
 	if !strings.Contains(string(prepared.Body), `"reasoning_details"`) ||
 		!strings.Contains(string(prepared.Body), `"content":"visible answer"`) {
 		t.Fatalf("text-only reasoning replay not restored with assistant text: %s", prepared.Body)
@@ -558,17 +472,13 @@ func TestRespondTreatsMalformedCompleteChatShapeAsRetryableUnknown(t *testing.T)
 	}))
 	defer server.Close()
 
-	_, err := testRespondClient(server).Respond(
-		context.Background(),
-		model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)},
-	)
+	_, err := testRespondClient(server).Respond(context.Background(),
+		model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)})
 	providerErr, ok := model.ClassifyError(err)
 	if !ok || providerErr.Kind != model.ErrorKindUnknown || providerErr.RequestID != "req_malformed_chat" {
 		t.Fatalf("malformed complete response = %+v ok=%v err=%v", providerErr, ok, err)
 	}
-	if !model.IsAmbiguousProviderOutcome(err) {
-		t.Fatalf("malformed success response must be ambiguous: %T %v", err, err)
-	}
+	require.True(t, model.IsAmbiguousProviderOutcome(err), "malformed success response must be ambiguous: %T %v", err, err)
 }
 
 func TestRespondRejectsAlternativeChatChoices(t *testing.T) {
@@ -595,18 +505,15 @@ func TestRespondRejectsAlternativeChatChoices(t *testing.T) {
 			}))
 			defer server.Close()
 
-			response, err := testRespondClient(server).Respond(
-				context.Background(),
-				model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)},
-			)
+			response, err := testRespondClient(server).Respond(context.Background(),
+				model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)})
 			providerErr, ok := model.ClassifyError(err)
 			if !ok || providerErr.Code != "malformed_success_response" ||
 				!model.IsAmbiguousProviderOutcome(err) {
 				t.Fatalf("alternative choices = %+v ok=%v err=%v", providerErr, ok, err)
 			}
-			if response.ID != "chatcmpl_alternatives" || response.ServedProviderModelSlug != "gpt-test" {
-				t.Fatalf("safe response evidence = %+v", response)
-			}
+			require.Equal(t, "chatcmpl_alternatives", response.ID, "safe response evidence = %+v", response)
+			require.Equal(t, "gpt-test", response.ServedProviderModelSlug, "safe response evidence = %+v", response)
 		})
 	}
 }
@@ -623,23 +530,18 @@ func TestRespondRejectsMalformedSuccessfulChatContent(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_, _ = w.Write([]byte(
-					`{"id":"chatcmpl_content","model":"gpt-test","choices":[{"index":0,` +
-						`"message":{"role":"assistant","content":` + test.content + `},"finish_reason":"stop"}],` +
-						`"usage":{"prompt_tokens":7,"completion_tokens":3}}`,
-				))
+				_, _ = w.Write([]byte(`{"id":"chatcmpl_content","model":"gpt-test","choices":[{"index":0,` +
+					`"message":{"role":"assistant","content":` + test.content + `},"finish_reason":"stop"}],` +
+					`"usage":{"prompt_tokens":7,"completion_tokens":3}}`))
 			}))
 			defer server.Close()
 
-			response, err := testRespondClient(server).Respond(
-				context.Background(),
-				model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)},
-			)
+			response, err := testRespondClient(server).Respond(context.Background(),
+				model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)})
 			providerErr, ok := model.ClassifyError(err)
-			if !ok || providerErr.Code != "malformed_success_response" ||
-				!model.IsAmbiguousProviderOutcome(err) {
-				t.Fatalf("malformed content = %+v ok=%v err=%v", providerErr, ok, err)
-			}
+			require.True(t, ok, "malformed content = %+v err=%v", providerErr, err)
+			require.Equal(t, "malformed_success_response", providerErr.Code, "malformed content = %+v err=%v", providerErr, err)
+			require.True(t, model.IsAmbiguousProviderOutcome(err), "malformed content = %+v err=%v", providerErr, err)
 			if response.ID != "chatcmpl_content" || response.ServedProviderModelSlug != "gpt-test" ||
 				response.Usage.InputTokens != 7 || response.Usage.OutputTokens != 3 {
 				t.Fatalf("safe response evidence = %+v", response)
@@ -650,17 +552,13 @@ func TestRespondRejectsMalformedSuccessfulChatContent(t *testing.T) {
 
 func TestRespondRejectsNULInSuccessfulChatResponse(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(
-			`{"id":"chatcmpl_nul","choices":[{"index":0,"message":{"role":"assistant",` +
-				`"content":"unsafe\u0000text"},"finish_reason":"stop"}]}`,
-		))
+		_, _ = w.Write([]byte(`{"id":"chatcmpl_nul","choices":[{"index":0,"message":{"role":"assistant",` +
+			`"content":"unsafe\u0000text"},"finish_reason":"stop"}]}`))
 	}))
 	defer server.Close()
 
-	_, err := testRespondClient(server).Respond(
-		context.Background(),
-		model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)},
-	)
+	_, err := testRespondClient(server).Respond(context.Background(),
+		model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)})
 	providerErr, ok := model.ClassifyError(err)
 	if !ok || providerErr.Code != "malformed_success_response" || !model.IsAmbiguousProviderOutcome(err) {
 		t.Fatalf("NUL response = %+v ok=%v err=%v", providerErr, ok, err)
@@ -669,21 +567,15 @@ func TestRespondRejectsNULInSuccessfulChatResponse(t *testing.T) {
 
 func TestRespondTreatsLengthFinishAsSuccessfulMaxTokens(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(
-			`{"id":"chatcmpl_partial","choices":[{"index":0,"message":{"role":"assistant",` +
-				`"reasoning":"still thinking","content":"partial","tool_calls":[{"id":"call_partial",` +
-				`"type":"function","function":{"name":"run_command","arguments":"{"}}]},` +
-				`"finish_reason":"length"}]}`,
-		))
+		_, _ = w.Write([]byte(`{"id":"chatcmpl_partial","choices":[{"index":0,"message":{"role":"assistant",` +
+			`"reasoning":"still thinking","content":"partial","tool_calls":[{"id":"call_partial",` +
+			`"type":"function","function":{"name":"run_command","arguments":"{"}}]},` +
+			`"finish_reason":"length"}]}`))
 	}))
 	defer server.Close()
-	resp, err := testRespondClient(server).Respond(
-		context.Background(),
-		model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)},
-	)
-	if err != nil {
-		t.Fatalf("length response: %v", err)
-	}
+	resp, err := testRespondClient(server).Respond(context.Background(),
+		model.Request{ProviderRequest: json.RawMessage(`{"model":"gpt-test"}`)})
+	require.NoError(t, err, "length response")
 	if resp.StopReason != model.StopReasonMaxTokens || resp.Text() != "partial" ||
 		!resp.HasToolCalls() || len(resp.ProviderReplay) == 0 || len(resp.Content) != 3 ||
 		resp.Content[2].ToolCallError == "" ||
@@ -721,12 +613,9 @@ func TestRespondTreatsLengthFinishAsSuccessfulMaxTokens(t *testing.T) {
 
 func TestUsageFromResponseNormalizesCacheWriteTokensWithinPromptTokens(t *testing.T) {
 	usage := usageFromResponse(chatUsage{
-		PromptTokens:     1000,
-		CompletionTokens: 60,
-		PromptTokensDetails: chatTokenDetails{
-			CachedTokens:     reportedCount(100),
-			CacheWriteTokens: 800,
-		},
+		PromptTokens:        1000,
+		CompletionTokens:    60,
+		PromptTokensDetails: chatTokenDetails{CachedTokens: reportedCount(100), CacheWriteTokens: 800},
 	})
 	if usage.InputTokens != 1000 ||
 		usage.UncachedInputTokens != 100 ||
@@ -735,25 +624,16 @@ func TestUsageFromResponseNormalizesCacheWriteTokensWithinPromptTokens(t *testin
 		usage.OutputTokens != 60 {
 		t.Fatalf("usage = %+v, want cache details normalized as prompt token subsets", usage)
 	}
-	envelope, err := model.NewResponseEnvelopeForStorage(
-		"gpt-test",
-		modelprotocol.APIFormatOpenAIChatCompletions,
-		modelprotocol.APIVariantDefault,
-		model.Response{ID: "chatcmpl_usage", Usage: usage},
-	)
-	if err != nil {
-		t.Fatalf("response envelope: %v", err)
-	}
+	envelope, err := model.NewResponseEnvelopeForStorage("gpt-test", modelprotocol.APIFormatOpenAIChatCompletions,
+		modelprotocol.APIVariantDefault, model.Response{ID: "chatcmpl_usage", Usage: usage})
+	require.NoError(t, err, "response envelope")
 	if envelope.Normalized.Usage != usage {
 		t.Fatalf("stored usage = %+v, want %+v", envelope.Normalized.Usage, usage)
 	}
 
 	if got := usageFromResponse(chatUsage{
-		PromptTokens: 10,
-		PromptTokensDetails: chatTokenDetails{
-			CachedTokens:     reportedCount(2),
-			CacheWriteTokens: 9,
-		},
+		PromptTokens:        10,
+		PromptTokensDetails: chatTokenDetails{CachedTokens: reportedCount(2), CacheWriteTokens: 9},
 	}); got != (model.Usage{InputTokens: 10, UncachedInputTokens: 10}) {
 		t.Fatalf("impossible cache-write distribution = %+v, want totals kept and the breakdown dropped", got)
 	}
@@ -769,12 +649,9 @@ func TestParseResponseRecordsOpenRouterServedProvider(t *testing.T) {
 		StatusCode: http.StatusOK,
 		Body:       body,
 	})
-	if err != nil {
-		t.Fatalf("parse OpenRouter response: %v", err)
-	}
-	if response.ProviderMetadata.OpenRouter.Provider != "Moonshot AI" {
-		t.Fatalf("provider metadata = %+v, want Moonshot AI", response.ProviderMetadata)
-	}
+	require.NoError(t, err, "parse OpenRouter response")
+	require.Equal(t, "Moonshot AI", response.ProviderMetadata.OpenRouter.Provider,
+		"provider metadata = %+v, want Moonshot AI", response.ProviderMetadata)
 	malformed := json.RawMessage(`{"id":"chatcmpl_provider","model":"moonshotai/kimi-k3","provider":{"name":"Moonshot AI"},` +
 		`"choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}],` +
 		`"usage":{"prompt_tokens":10,"completion_tokens":2}}`)
@@ -791,9 +668,7 @@ func TestParseResponseRecordsOpenRouterServedProvider(t *testing.T) {
 		StatusCode: http.StatusOK,
 		Body:       body,
 	})
-	if err != nil {
-		t.Fatalf("parse default response: %v", err)
-	}
+	require.NoError(t, err, "parse default response")
 	if response.ProviderMetadata != (modelenvelope.ProviderMetadata{}) {
 		t.Fatalf("default variant provider metadata = %+v, want none", response.ProviderMetadata)
 	}
@@ -816,9 +691,7 @@ func TestUsageFromResponseReadsProviderCacheSpellings(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var usage chatUsage
-			if err := json.Unmarshal([]byte(tc.body), &usage); err != nil {
-				t.Fatalf("decode usage: %v", err)
-			}
+			require.NoError(t, json.Unmarshal([]byte(tc.body), &usage), "decode usage")
 			got := usageFromResponse(usage)
 			if got.InputTokens != 283 || got.CacheReadTokens != 256 || got.UncachedInputTokens != 27 {
 				t.Fatalf("usage = %+v, want 283 input with 256 cached", got)
@@ -834,9 +707,7 @@ func TestUsageFromResponseIgnoresMalformedCacheTelemetry(t *testing.T) {
 		`{"prompt_tokens":283,"completion_tokens":2,"prompt_cache_hit_tokens":null,"cached_tokens":null}`,
 	} {
 		var usage chatUsage
-		if err := json.Unmarshal([]byte(body), &usage); err != nil {
-			t.Fatalf("decode usage: %v", err)
-		}
+		require.NoError(t, json.Unmarshal([]byte(body), &usage), "decode usage")
 		if got := usageFromResponse(usage); got.InputTokens != 283 || got.CacheReadTokens != 0 || got.CacheReported {
 			t.Fatalf("usage = %+v, want 283 input with cache usage unmeasured", got)
 		}

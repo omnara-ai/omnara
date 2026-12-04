@@ -21,9 +21,7 @@ import (
 
 func TestLaunchQuotaFinalPhase(t *testing.T) {
 	ctx := t.Context()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newIntegrationStore(pool)
+	pool, store := newSeededIntegrationStore(t, ctx)
 	profile := mustCreateConfigAndProfileBookmarkFromYAML(t, ctx, store, "quota", "Quota", subagentParentYAML)
 	parent, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
 		ProjectID: testProjectID, AgentConfigID: profile.CurrentConfigID, LaunchedBy: systemPrincipalForTest(testOrgID)})
@@ -54,9 +52,7 @@ func TestLaunchQuotaWaitDoesNotBlockOtherParent(t *testing.T) {
 		t.Run(fmt.Sprint(reverse), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
-			pool := openIntegrationDB(t, ctx)
-			seedMigratedDB(t, ctx, pool)
-			store := newIntegrationStore(pool)
+			pool, store := newSeededIntegrationStore(t, ctx)
 			profile := mustCreateConfigAndProfileBookmarkFromYAML(t, ctx, store, "quota", "Quota", subagentParentYAML)
 			parents := make([]executionstore.AgentRecord, 2)
 			for i := range parents {
@@ -178,9 +174,7 @@ func TestSubagentSourcesSharedWithLaunchExclusiveWithConfig(t *testing.T) {
 		t.Run(operation, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
-			pool := openIntegrationDB(t, ctx)
-			seedMigratedDB(t, ctx, pool)
-			store := newIntegrationStore(pool)
+			pool, store := newSeededIntegrationStore(t, ctx)
 			profile := mustCreateConfigAndProfileBookmarkFromYAML(t, ctx, store, "sources", "Sources", subagentParentYAML)
 			parent, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
 				ProjectID: testProjectID, AgentConfigID: profile.CurrentConfigID, LaunchedBy: systemPrincipalForTest(testOrgID)})
@@ -210,9 +204,8 @@ func TestSubagentSourcesSharedWithLaunchExclusiveWithConfig(t *testing.T) {
 			defer traced.Close()
 			defer unblock()
 			first := integrationdb.RunAsync(func() (executionstore.LaunchAgentResult, error) {
-				return spawnSubagentForTest(
-					t, ctx, newIntegrationStore(traced), parent.Agent, profile.CurrentConfigID, "one", "one", nil,
-				)
+				return spawnSubagentForTest(t, ctx, newIntegrationStore(traced), parent.Agent, profile.CurrentConfigID,
+					"one", "one", nil)
 			})
 			select {
 			case <-held:
@@ -244,12 +237,9 @@ func TestDerivedLaunchQuotaChecks(t *testing.T) {
 	for _, subagent := range []bool{false, true} {
 		t.Run(fmt.Sprintf("subagent=%t", subagent), func(t *testing.T) {
 			ctx := t.Context()
-			pool := openIntegrationDB(t, ctx)
-			seedMigratedDB(t, ctx, pool)
-			store := newIntegrationStore(pool)
-			profile := mustCreateConfigAndProfileBookmarkFromYAML(
-				t, ctx, store, "derived-quota", "Derived quota", subagentParentYAML,
-			)
+			pool, store := newSeededIntegrationStore(t, ctx)
+			profile := mustCreateConfigAndProfileBookmarkFromYAML(t, ctx, store, "derived-quota", "Derived quota",
+				subagentParentYAML)
 			parent, err := store.Execution().LaunchAgent(ctx, executionstore.LaunchAgentInput{
 				ProjectID: testProjectID, AgentConfigID: profile.CurrentConfigID, LaunchedBy: systemPrincipalForTest(testOrgID)})
 			require.NoError(t, err)

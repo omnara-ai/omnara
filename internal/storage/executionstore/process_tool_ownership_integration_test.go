@@ -9,6 +9,7 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/processcmd"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/stretchr/testify/require"
 )
 
 func TestDurableProcessCommandsChooseWaitingDisposition(t *testing.T) {
@@ -18,13 +19,7 @@ func TestDurableProcessCommandsChooseWaitingDisposition(t *testing.T) {
 	t.Run("process", func(t *testing.T) {
 		t.Parallel()
 		fixture := newProcessDaemonFixture(t, ctx, "process_command_waiting")
-		toolCallID := createToolCallForProcessTest(
-			t,
-			ctx,
-			fixture,
-			"process_command_waiting",
-			"run_command",
-		)
+		toolCallID := createToolCallForProcessTest(t, ctx, fixture, "process_command_waiting", "run_command")
 		execution, err := fixture.Store.Execution().ExecuteToolCall(
 			ctx,
 			executionstore.ExecuteToolCallInput{
@@ -41,18 +36,12 @@ func TestDurableProcessCommandsChooseWaitingDisposition(t *testing.T) {
 				}), nil
 			},
 		)
-		if err != nil {
-			t.Fatalf("start process command: %v", err)
-		}
+		require.NoError(t, err, "start process command")
 		if execution.Disposition != executionstore.ToolCallDispositionWaiting || !execution.Applied {
 			t.Fatalf("start process execution = %+v, want newly waiting", execution)
 		}
-		if _, found, err := fixture.Store.Execution().GetProcessByToolCall(
-			ctx,
-			testProjectID,
-			fixture.AgentID,
-			toolCallID,
-		); err != nil || !found {
+		if _, found, err := fixture.Store.Execution().GetProcessByToolCall(ctx, testProjectID, fixture.AgentID,
+			toolCallID); err != nil || !found {
 			t.Fatalf("started process found=%v err=%v", found, err)
 		}
 	})
@@ -70,34 +59,8 @@ func TestDurableProcessCommandsChooseWaitingDisposition(t *testing.T) {
 				builtInProcessToolCallBatchItem("action_command_waiting", "write_process"),
 			},
 		)
-		process, err := startProcessForTest(
-			ctx,
-			fixture.Store,
-			executionstore.ExecuteToolCallInput{
-				ProjectID:     testProjectID,
-				AgentID:       fixture.AgentID,
-				ToolCallID:    toolCallIDs[0],
-				RuntimeLockID: fixture.Lock.ID,
-			},
-			executionstore.CreateProcessInput{
-				ExecutionSpec:         processcmd.ForShell("cat", "sh", ""),
-				AgentMachineBindingID: fixture.BindingID,
-				Cwd:                   "/work",
-			},
-		)
-		if err != nil {
-			t.Fatalf("start process: %v", err)
-		}
-		if _, found, err := acceptDaemonProcessForTest(
-			ctx,
-			fixture.Store,
-			fixture.OrgID,
-			fixture.MachineID,
-			fixture.RuntimeID,
-			process.ID,
-		); err != nil || !found {
-			t.Fatalf("accept process found=%v err=%v", found, err)
-		}
+		process := fixture.mustStartShellProcess(t, ctx, toolCallIDs[0], "cat")
+		fixture.mustAcceptProcess(t, ctx, process.ID)
 		execution, err := fixture.Store.Execution().ExecuteToolCall(
 			ctx,
 			executionstore.ExecuteToolCallInput{
@@ -107,27 +70,19 @@ func TestDurableProcessCommandsChooseWaitingDisposition(t *testing.T) {
 				RuntimeLockID: fixture.Lock.ID,
 			},
 			func(*executionstore.ToolCallReader) (executionstore.ToolCallCommand, error) {
-				return executionstore.CreateProcessActionForToolCall(
-					executionstore.CreateProcessActionInput{
-						ProcessID:  process.ID,
-						ActionKind: executionstore.ProcessActionKindWrite,
-						Payload:    json.RawMessage(`{"data":"hello"}`),
-					},
-				), nil
+				return executionstore.CreateProcessActionForToolCall(executionstore.CreateProcessActionInput{
+					ProcessID:  process.ID,
+					ActionKind: executionstore.ProcessActionKindWrite,
+					Payload:    json.RawMessage(`{"data":"hello"}`),
+				}), nil
 			},
 		)
-		if err != nil {
-			t.Fatalf("create process action command: %v", err)
-		}
+		require.NoError(t, err, "create process action command")
 		if execution.Disposition != executionstore.ToolCallDispositionWaiting || !execution.Applied {
 			t.Fatalf("process action execution = %+v, want newly waiting", execution)
 		}
-		if _, found, err := fixture.Store.Execution().GetProcessActionByToolCall(
-			ctx,
-			testProjectID,
-			fixture.AgentID,
-			toolCallIDs[1],
-		); err != nil || !found {
+		if _, found, err := fixture.Store.Execution().GetProcessActionByToolCall(ctx, testProjectID, fixture.AgentID,
+			toolCallIDs[1]); err != nil || !found {
 			t.Fatalf("created process action found=%v err=%v", found, err)
 		}
 	})

@@ -109,11 +109,8 @@ func TestPublicIntegrationLaunchAtomicRollbackAndReplay(t *testing.T) {
 	publicTools := testutil.RequireType[map[string]any](t, publicCompiled["tools"])
 	publicHandlers := testutil.RequireType[map[string]any](t, publicCompiled["interaction_handlers"])
 	require.Equal(t, f.integrationID, testutil.RequireType[map[string]any](t, publicTools[toolName])["integration_id"])
-	require.Equal(
-		t,
-		f.integrationID,
-		testutil.RequireType[map[string]any](t, publicHandlers[f.integrationName])["integration_id"],
-	)
+	require.Equal(t, f.integrationID,
+		testutil.RequireType[map[string]any](t, publicHandlers[f.integrationName])["integration_id"])
 	var provider, actorTenant, actorUser string
 	var noTarget bool
 	require.NoError(t, pool.QueryRow(ctx, `SELECT input.integration_target_id IS NULL,
@@ -171,10 +168,8 @@ func TestPublicIntegrationLaunchAuthorizationAndIntegrationBoundary(t *testing.T
 	otherIntegration := createSlackHTTPIntegration(t, t.Context(), other, "A999", "T999", "Other support")
 	for _, name := range []string{otherIntegration.Name, "missing-integration"} {
 		request := f.body()
-		for key, value := range hostedLaunchHTTPCapabilities(
-			name,
-			testPublicID(t, publicid.KindIntegration, otherIntegration.ID),
-		) {
+		for key, value := range hostedLaunchHTTPCapabilities(name,
+			testPublicID(t, publicid.KindIntegration, otherIntegration.ID)) {
 			request[key] = value
 		}
 		requestJSONWithHeaders(t, f.handler, http.MethodPost, f.project.ProjectPath+"/agents",
@@ -258,9 +253,7 @@ func TestPublicIntegrationLaunchRejectsInvalidAttachmentsAndInput(t *testing.T) 
 			}
 		}, "invalid"},
 		{"unknown-handler-field", func(body map[string]any) {
-			body["interaction_handlers"] = map[string]any{
-				f.integrationName: map[string]any{"unexpected": true},
-			}
+			body["interaction_handlers"] = map[string]any{f.integrationName: map[string]any{"unexpected": true}}
 		}, "invalid"},
 	} {
 		body := f.body()
@@ -278,8 +271,7 @@ func TestPublicIntegrationLaunchDerivesFromAnyConfigUnderProfile(t *testing.T) {
 	t.Parallel()
 	f := newIntegrationLaunchHTTPFixture(t, "integration-launch-profile")
 	source := "instruction: A different base.\nmodel:\n  provider_config: openai-prod\n  name: gpt-test\n"
-	otherConfig := createPublicHTTPAgentConfig(t, f.handler, f.project, "unrelated-config", "yaml",
-		source,
+	otherConfig := createPublicHTTPAgentConfig(t, f.handler, f.project, "unrelated-config", "yaml", source,
 		f.project.AdminToken, http.StatusCreated)
 	otherID := testutil.RequireType[string](t, otherConfig["id"])
 	body := f.body()
@@ -400,16 +392,9 @@ func TestPublicIntegrationLaunchInitialInputReplay(t *testing.T) {
 			require.Equal(t, agent["id"], testutil.RequireType[map[string]any](t, replay["agent"])["id"])
 			require.Equal(t, after, f.counts(t))
 			path := f.project.ProjectPath + "/agents/" + testutil.RequireType[string](t, agent["id"]) + "/inputs"
-			input := requestJSONWithHeaders(
-				t,
-				f.handler,
-				http.MethodPost,
-				path,
-				integrationHTTPJSON(t, body["initial_input"]),
-				"launch-event",
-				http.StatusCreated,
-				authHeaders(f.launchToken),
-			)
+			input := requestJSONWithHeaders(t, f.handler, http.MethodPost, path,
+				integrationHTTPJSON(t, body["initial_input"]), "launch-event", http.StatusCreated,
+				authHeaders(f.launchToken))
 			require.NotEqual(t, testutil.RequireType[map[string]any](t, launched["agent_input"])["id"],
 				testutil.RequireType[map[string]any](t, input["agent_input"])["id"])
 			replay = requestJSONWithHeaders(t, f.handler, http.MethodPost, path,
@@ -474,9 +459,7 @@ func TestPublicSubscriptionOnlyLaunchPreservesConfigAndDetachedReplay(t *testing
 	requestJSONWithHeaders(t, f.handler, http.MethodGet, subscriptionPath,
 		"", "", http.StatusNotFound, authHeaders(f.launchToken))
 	after = f.counts(t)
-	body["subscriptions"] = []any{
-		map[string]any{"integration_id": f.integrationID, "conversation": map[string]any{}},
-	}
+	body["subscriptions"] = []any{map[string]any{"integration_id": f.integrationID, "conversation": map[string]any{}}}
 	replay := requestJSONWithHeaders(t, f.handler, http.MethodPost, f.project.ProjectPath+"/agents",
 		integrationHTTPJSON(t, body), "subscription-launch", http.StatusOK, authHeaders(f.launchToken))
 	require.Equal(t, agent["id"], testutil.RequireType[map[string]any](t, replay["agent"])["id"])

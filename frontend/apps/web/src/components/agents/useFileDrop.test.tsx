@@ -1,20 +1,24 @@
 /** @vitest-environment happy-dom */
 
 import { act, useRef } from 'react'
-import { createRoot } from 'react-dom/client'
-import { expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { containFileDrop, installFileDropGuard } from '@/lib/file-drop-guard'
-import { enableReactActEnvironment } from '@/test/react-act'
+import { setupTestRoot } from '@/test/react-act'
 
 import { useFileDrop } from './useFileDrop'
 
+const dom = setupTestRoot()
+
+let uninstallGuard: () => void
+beforeEach(() => {
+  uninstallGuard = installFileDropGuard(window)
+})
+afterEach(() => {
+  uninstallGuard()
+})
+
 it('isolates two composers, clears scoped drags, and preserves accepted drops with the global guard', () => {
-  const restore = enableReactActEnvironment()
-  const uninstall = installFileDropGuard(window)
-  const container = document.createElement('div')
-  document.body.append(container)
-  const root = createRoot(container)
   const mainDrop = vi.fn()
   const panelDrop = vi.fn()
   function Targets() {
@@ -32,7 +36,7 @@ it('isolates two composers, clears scoped drags, and preserves accepted drops wi
     )
   }
   function dispatch(id: string, type: string, relatedTarget?: Element | null) {
-    const target = container.querySelector(`#${id}`)
+    const target = dom.container.querySelector(`#${id}`)
     if (target == null) throw new Error(`Missing ${id}`)
     const transfer = {
       types: ['Files'],
@@ -49,31 +53,22 @@ it('isolates two composers, clears scoped drags, and preserves accepted drops wi
     })
     return transfer
   }
-  try {
-    act(() => {
-      root.render(<Targets />)
-    })
-    expect(dispatch('main-drop', 'dragover').dropEffect).toBe('copy')
-    dispatch('main-drop', 'drop')
-    expect(mainDrop).toHaveBeenCalledTimes(1)
-    expect(dispatch('panel-drop', 'dragover').dropEffect).toBe('copy')
-    expect(container.querySelector('#panel-drop')?.getAttribute('data-dragging')).toBe('true')
-    dispatch('panel-drop', 'dragleave', container.querySelector('#panel-header'))
-    expect(container.querySelector('#panel-drop')?.getAttribute('data-dragging')).toBe('false')
-    dispatch('panel-drop', 'dragover')
-    dispatch('panel-drop', 'drop')
-    expect(panelDrop).toHaveBeenCalledTimes(1)
-    expect(mainDrop).toHaveBeenCalledTimes(1)
-    dispatch('panel-header', 'drop')
-    expect(mainDrop).toHaveBeenCalledTimes(1)
-    expect(panelDrop).toHaveBeenCalledTimes(1)
-    expect(container.querySelector('#panel-drop')?.getAttribute('data-dragging')).toBe('false')
-  } finally {
-    act(() => {
-      root.unmount()
-    })
-    container.remove()
-    uninstall()
-    restore()
-  }
+  act(() => {
+    dom.root.render(<Targets />)
+  })
+  expect(dispatch('main-drop', 'dragover').dropEffect).toBe('copy')
+  dispatch('main-drop', 'drop')
+  expect(mainDrop).toHaveBeenCalledTimes(1)
+  expect(dispatch('panel-drop', 'dragover').dropEffect).toBe('copy')
+  expect(dom.container.querySelector('#panel-drop')?.getAttribute('data-dragging')).toBe('true')
+  dispatch('panel-drop', 'dragleave', dom.container.querySelector('#panel-header'))
+  expect(dom.container.querySelector('#panel-drop')?.getAttribute('data-dragging')).toBe('false')
+  dispatch('panel-drop', 'dragover')
+  dispatch('panel-drop', 'drop')
+  expect(panelDrop).toHaveBeenCalledTimes(1)
+  expect(mainDrop).toHaveBeenCalledTimes(1)
+  dispatch('panel-header', 'drop')
+  expect(mainDrop).toHaveBeenCalledTimes(1)
+  expect(panelDrop).toHaveBeenCalledTimes(1)
+  expect(dom.container.querySelector('#panel-drop')?.getAttribute('data-dragging')).toBe('false')
 })

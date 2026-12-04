@@ -111,20 +111,6 @@ func (c *Client) GetBytes(ctx context.Context, key string) ([]byte, bool, error)
 	return raw, true, nil
 }
 
-func (c *Client) GetDelBytes(ctx context.Context, key string) ([]byte, bool, error) {
-	if c == nil || c.client == nil {
-		return nil, false, fmt.Errorf("redis client is closed")
-	}
-	raw, err := c.client.GetDel(ctx, key).Bytes()
-	if errors.Is(err, redis.Nil) {
-		return nil, false, nil
-	}
-	if err != nil {
-		return nil, false, err
-	}
-	return raw, true, nil
-}
-
 func (c *Client) Publish(ctx context.Context, channel string, payload []byte) error {
 	if c == nil || c.client == nil {
 		return fmt.Errorf("redis client is closed")

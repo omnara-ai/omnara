@@ -61,12 +61,14 @@ func (s *scheduledPlanResponseFailure) GetIntegrationInbox(
 }
 
 func TestScheduledLaunchReusesCommittedPlanAfterLostResponse(t *testing.T) {
+	t.Parallel()
 	for _, failRead := range []bool{false, true} {
 		name := "commit response lost"
 		if failRead {
 			name = "read response lost"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			f := newScheduledJourney(t)
 			receipt := f.fire()
 			failure := errors.New("injected plan response lost")
@@ -110,6 +112,7 @@ func TestScheduledLaunchReusesCommittedPlanAfterLostResponse(t *testing.T) {
 }
 
 func TestScheduledDiscordStartupFailureIsTerminal(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name          string
 		deleteProfile bool
@@ -121,6 +124,7 @@ func TestScheduledDiscordStartupFailureIsTerminal(t *testing.T) {
 		{name: "publication remains unknown", unknown: true, wantPosts: 3},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			f, remote := newScheduledDiscordJourney(t)
 			receipt := f.fire()
 			nonce := base64.RawURLEncoding.EncodeToString(receipt.ID[:])
@@ -200,6 +204,7 @@ EXECUTE FUNCTION fail_scheduled_plan()`)
 }
 
 func TestScheduledDiscordLeaseLossBeforePlanCanLeaveUnusedHeading(t *testing.T) {
+	t.Parallel()
 	f, remote := newScheduledDiscordJourney(t)
 	receipt := f.fire()
 	nonce := base64.RawURLEncoding.EncodeToString(receipt.ID[:])

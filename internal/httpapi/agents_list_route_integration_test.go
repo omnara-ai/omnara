@@ -33,16 +33,9 @@ func TestListAgents(t *testing.T) {
 	store := integrationStoreForHandler(t, handler)
 
 	project := bootstrapPublicHTTPProject(t, handler, "list-agents")
-	configResp := createPublicHTTPAgentConfig(
-		t,
-		handler,
-		project,
-		"list-agents",
-		"yaml",
-		"instruction: Help.\nmodel:\n  provider_config: openai-prod\n  name: gpt-test\n",
-		project.AdminToken,
-		http.StatusCreated,
-	)
+	configResp := createPublicHTTPAgentConfig(t, handler, project, "list-agents", "yaml",
+		"instruction: Help.\nmodel:\n  provider_config: openai-prod\n  name: gpt-test\n", project.AdminToken,
+		http.StatusCreated)
 	configID := mustPublicHTTPID(t, publicid.KindAgentConfig, testutil.RequireType[string](t, configResp["id"]))
 
 	const agentCount = 5
@@ -60,26 +53,14 @@ func TestListAgents(t *testing.T) {
 				Name:            name,
 				CurrentConfigID: configID,
 			})
-			if err != nil {
-				t.Fatalf("seed agent %d: %v", i, err)
-			}
+			require.NoError(t, err, "seed agent %d", i)
 			base = agent.CreatedAt
 		} else {
 			createdAt := base.Add(time.Duration(i) * time.Minute)
 			if i == 3 {
 				createdAt = base.Add(2 * time.Minute)
 			}
-			agent = seedListAgentAt(
-				t,
-				ctx,
-				pool,
-				store,
-				project,
-				configID,
-				name,
-				idempotencyKey,
-				createdAt,
-			)
+			agent = seedListAgentAt(t, ctx, pool, store, project, configID, name, idempotencyKey, createdAt)
 		}
 		agents = append(agents, agent)
 	}
@@ -92,22 +73,12 @@ func TestListAgents(t *testing.T) {
 	})
 	for _, agent := range sortedAgents {
 		publicAgentID, err := publicid.Encode(publicid.KindAgent, agent.ID)
-		if err != nil {
-			t.Fatalf("encode agent id: %v", err)
-		}
+		require.NoError(t, err, "encode agent id")
 		wantOrder = append(wantOrder, publicAgentID)
 	}
 
-	slackTargetAgentID := seedListAgentsSlackTarget(
-		t,
-		ctx,
-		handler,
-		store,
-		pool,
-		project,
-		agents[1],
-		base.Add(2*time.Hour),
-	)
+	slackTargetAgentID := seedListAgentsSlackTarget(t, ctx, handler, store, pool, project, agents[1],
+		base.Add(2*time.Hour))
 
 	agentsPath := project.ProjectPath + "/agents"
 
@@ -120,30 +91,17 @@ func TestListAgents(t *testing.T) {
 		if cursor != "" {
 			path += "&cursor=" + cursor
 		}
-		page := requestJSONWithHeaders(
-			t,
-			handler,
-			http.MethodGet,
-			path,
-			"",
-			"",
-			http.StatusOK,
-			authHeaders(project.AdminToken),
-		)
+		page := requestJSONWithHeaders(t, handler, http.MethodGet, path, "", "", http.StatusOK,
+			authHeaders(project.AdminToken))
 		data := testutil.RequireType[[]any](t, page["data"])
-		if len(data) > 2 {
-			t.Fatalf("page returned %d items, want <= limit 2", len(data))
-		}
+		require.LessOrEqual(t, len(data), 2, "page returned")
 		for _, raw := range data {
 			row := testutil.RequireType[map[string]any](t, raw)
 			id := testutil.RequireType[string](t, row["id"])
-			if _, ok := row["name"].(string); !ok {
-				t.Fatalf("list agent missing required name: %+v", row)
-			}
+			_, ok := row["name"].(string)
+			require.True(t, ok, "list agent missing required name: %+v", row)
 			model, ok := row["model"].(map[string]any)
-			if !ok {
-				t.Fatalf("list agent missing model: %+v", row)
-			}
+			require.True(t, ok, "list agent missing model: %+v", row)
 			if model["provider_config"] != "openai-prod" || model["name"] != "gpt-test" {
 				t.Fatalf("list agent model = %+v, want openai-prod/gpt-test", model)
 			}
@@ -151,14 +109,9 @@ func TestListAgents(t *testing.T) {
 				t.Fatalf("cursor paging returned duplicate agent %s", id)
 			}
 			if id == slackTargetAgentID {
-				assertListAgentsIntegrationTarget(
-					t,
-					row,
-					"slack",
-					map[string]any{"channel_id": "C0BAK8REEGY", "thread_ts": "1783382417.000100"},
-					"agent-testing",
-					"https://slack.com/app_redirect?channel=C0BAK8REEGY&team=TLISTAGENTS",
-				)
+				assertListAgentsIntegrationTarget(t, row, "slack",
+					map[string]any{"channel_id": "C0BAK8REEGY", "thread_ts": "1783382417.000100"}, "agent-testing",
+					"https://slack.com/app_redirect?channel=C0BAK8REEGY&team=TLISTAGENTS")
 			}
 			seen[id] = true
 			got = append(got, id)
@@ -168,29 +121,16 @@ func TestListAgents(t *testing.T) {
 			t.Fatalf("pagination did not terminate; got=%v", got)
 		}
 		next, ok := page["next_cursor"]
-		if !ok {
-			t.Fatalf("response missing next_cursor: %+v", page)
-		}
+		require.True(t, ok, "response missing next_cursor: %+v", page)
 		if next == nil {
 			break
 		}
 		cursor = testutil.RequireType[string](t, next)
 	}
 
-	if len(got) != agentCount {
-		t.Fatalf("paged %d agents, want %d: %v", len(got), agentCount, got)
-	}
+	require.Len(t, got, agentCount, "paged")
 	for i := range wantOrder {
-		if got[i] != wantOrder[i] {
-			t.Fatalf(
-				"order mismatch at %d: got %s want %s (full got=%v want=%v)",
-				i,
-				got[i],
-				wantOrder[i],
-				got,
-				wantOrder,
-			)
-		}
+		require.Equal(t, wantOrder[i], got[i], "order mismatch at %d (full got=%v want=%v)", i, got, wantOrder)
 	}
 
 	for _, sortBy := range []string{"name", "-name"} {
@@ -202,21 +142,18 @@ func TestListAgents(t *testing.T) {
 		cursor := ""
 		for pages := 0; ; pages++ {
 			require.Less(t, pages, agentCount, "pagination did not terminate")
-			page := requestJSONWithHeaders(
-				t, handler, http.MethodGet,
-				agentsPath+"?limit=2&sort="+sortBy+"&cursor="+cursor,
-				"", "", http.StatusOK, authHeaders(project.AdminToken),
-			)
+			page := requestJSONWithHeaders(t, handler, http.MethodGet,
+				agentsPath+"?limit=2&sort="+sortBy+"&cursor="+cursor, "", "", http.StatusOK,
+				authHeaders(project.AdminToken))
 			rows := testutil.RequireType[[]any](t, page["data"])
 			require.LessOrEqual(t, len(rows), 2)
 			for _, raw := range rows {
 				row := testutil.RequireType[map[string]any](t, raw)
 				gotNames = append(gotNames, testutil.RequireType[string](t, row["name"]))
 				if row["id"] == slackTargetAgentID {
-					assertListAgentsIntegrationTarget(
-						t, row, "slack", map[string]any{"channel_id": "C0BAK8REEGY", "thread_ts": "1783382417.000100"}, "agent-testing",
-						"https://slack.com/app_redirect?channel=C0BAK8REEGY&team=TLISTAGENTS",
-					)
+					assertListAgentsIntegrationTarget(t, row, "slack",
+						map[string]any{"channel_id": "C0BAK8REEGY", "thread_ts": "1783382417.000100"}, "agent-testing",
+						"https://slack.com/app_redirect?channel=C0BAK8REEGY&team=TLISTAGENTS")
 				}
 			}
 			if page["next_cursor"] == nil {
@@ -235,84 +172,38 @@ func TestListAgents(t *testing.T) {
 		require.Equal(t, project.ProjectID, rows[0]["project_id"])
 		require.NotContains(t, rows[0], "subagent_key")
 		require.NotContains(t, rows[0], "parent_agent_id")
-		assertListAgentsIntegrationTarget(
-			t, rows[0], "slack",
-			map[string]any{"channel_id": "C0BAK8REEGY", "thread_ts": "1783382417.000100"},
-			"agent-testing", "https://slack.com/app_redirect?channel=C0BAK8REEGY&team=TLISTAGENTS",
-		)
+		assertListAgentsIntegrationTarget(t, rows[0], "slack",
+			map[string]any{"channel_id": "C0BAK8REEGY", "thread_ts": "1783382417.000100"}, "agent-testing",
+			"https://slack.com/app_redirect?channel=C0BAK8REEGY&team=TLISTAGENTS")
 	}
 
-	full := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		agentsPath+"?limit=100",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	full := requestJSONWithHeaders(t, handler, http.MethodGet, agentsPath+"?limit=100", "", "", http.StatusOK,
+		authHeaders(project.AdminToken))
 	if full["next_cursor"] != nil {
 		t.Fatalf("single full page should have null next_cursor, got %v", full["next_cursor"])
 	}
-	if data := testutil.RequireType[[]any](t, full["data"]); len(data) != agentCount {
-		t.Fatalf("full page returned %d agents, want %d", len(data), agentCount)
-	}
+	require.Len(t, testutil.RequireType[[]any](t, full["data"]), agentCount, "full page returned")
 
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		agentsPath+"?cursor=not-a-valid-cursor",
-		"",
-		"",
-		http.StatusBadRequest,
-		authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodGet, agentsPath+"?cursor=not-a-valid-cursor", "", "",
+		http.StatusBadRequest, authHeaders(project.AdminToken))
 
-	firstPage := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		agentsPath+"?limit=1",
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	firstPage := requestJSONWithHeaders(t, handler, http.MethodGet, agentsPath+"?limit=1", "", "", http.StatusOK,
+		authHeaders(project.AdminToken))
 	topLevelCursor := testutil.RequireType[string](t, firstPage["next_cursor"])
 	parentAgentID, err := publicid.Encode(publicid.KindAgent, agents[0].ID)
-	if err != nil {
-		t.Fatalf("encode parent agent id: %v", err)
-	}
+	require.NoError(t, err, "encode parent agent id")
 	for _, query := range []string{
 		"?include_subagents=true&cursor=",
 		"?parent_agent_id=" + parentAgentID + "&cursor=",
 		"?agent_profile_id=aprf_abcdefghijklmnopqrstuvwxyz&cursor=",
 	} {
-		requestJSONWithHeaders(
-			t,
-			handler,
-			http.MethodGet,
-			agentsPath+query+topLevelCursor,
-			"",
-			"",
-			http.StatusBadRequest,
-			authHeaders(project.AdminToken),
-		)
+		requestJSONWithHeaders(t, handler, http.MethodGet, agentsPath+query+topLevelCursor, "", "",
+			http.StatusBadRequest, authHeaders(project.AdminToken))
 	}
 
 	otherOrg := bootstrapPublicHTTPProject(t, handler, "list-agents-other-org")
-	requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		agentsPath,
-		"",
-		"",
-		http.StatusNotFound,
-		authHeaders(otherOrg.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodGet, agentsPath, "", "", http.StatusNotFound,
+		authHeaders(otherOrg.AdminToken))
 }
 
 func TestListAgentsChildrenWithActivity(t *testing.T) {
@@ -322,47 +213,36 @@ func TestListAgentsChildrenWithActivity(t *testing.T) {
 	handler := newIntegrationServer(pool)
 	store := integrationStoreForHandler(t, handler)
 	project := bootstrapPublicHTTPProject(t, handler, "list-agent-children")
-	parentLaunch := createHTTPRuntimeAgent(
-		t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID, "list-agent-children",
-	)
+	parentLaunch := createHTTPRuntimeAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID,
+		"list-agent-children")
 	parent := parentLaunch.Agent
 	active := spawnHTTPSubagentForTest(t, ctx, store, parent, parentLaunch.AgentConfig.ID, "active-child", "worker")
 	archived := spawnHTTPSubagentForTest(t, ctx, store, parent, parentLaunch.AgentConfig.ID, "archived-child", "worker")
-	if _, _, err := store.Execution().ArchiveAgent(
-		ctx, project.ProjectUUID, archived.ID, httpUserPrincipal(project.AdminUserUUID),
-	); err != nil {
-		t.Fatalf("archive child: %v", err)
-	}
+	_, _, err := store.Execution().ArchiveAgent(ctx, project.ProjectUUID, archived.ID,
+		httpUserPrincipal(project.AdminUserUUID))
+	require.NoError(t, err, "archive child")
 	parentPublicID := testPublicID(t, publicid.KindAgent, parent.ID)
 	activePublicID := testPublicID(t, publicid.KindAgent, active.ID)
 	archivedPublicID := testPublicID(t, publicid.KindAgent, archived.ID)
 	childrenPath := project.ProjectPath + "/agents?sort=created_at&parent_agent_id=" + parentPublicID
 
-	listed := requestJSONWithHeaders(
-		t, handler, http.MethodGet, childrenPath, "", "", http.StatusOK, authHeaders(project.AdminToken),
-	)
+	listed := requestJSONWithHeaders(t, handler, http.MethodGet, childrenPath, "", "", http.StatusOK,
+		authHeaders(project.AdminToken))
 	rows := testutil.RequireType[[]any](t, listed["data"])
-	if len(rows) != 1 {
-		t.Fatalf("children without archived = %+v, want the active child only", rows)
-	}
+	require.Len(t, rows, 1, "children without archived")
 	activeRow := testutil.RequireType[map[string]any](t, rows[0])
 	activity := testutil.RequireType[map[string]any](t, activeRow["activity"])
 	if activeRow["id"] != activePublicID || activeRow["subagent_key"] != "worker" ||
 		activeRow["parent_agent_id"] != parentPublicID || activity["state"] != "idle" {
 		t.Fatalf("active child row = %+v, want an idle worker under the parent", activeRow)
 	}
-	if _, ok := activity["last_activity_at"].(string); !ok {
-		t.Fatalf("active child activity = %+v, want last_activity_at", activity)
-	}
+	_, ok := activity["last_activity_at"].(string)
+	require.True(t, ok, "active child activity = %+v, want last_activity_at", activity)
 
-	withArchived := requestJSONWithHeaders(
-		t, handler, http.MethodGet, childrenPath+"&include_archived=true", "", "", http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	withArchived := requestJSONWithHeaders(t, handler, http.MethodGet, childrenPath+"&include_archived=true", "", "",
+		http.StatusOK, authHeaders(project.AdminToken))
 	rows = testutil.RequireType[[]any](t, withArchived["data"])
-	if len(rows) != 2 {
-		t.Fatalf("children with archived = %+v, want both children", rows)
-	}
+	require.Len(t, rows, 2, "children with archived")
 	archivedRow := testutil.RequireType[map[string]any](t, rows[1])
 	archivedActivity := testutil.RequireType[map[string]any](t, archivedRow["activity"])
 	if archivedRow["id"] != archivedPublicID || archivedRow["state"] != "archived" ||
@@ -370,21 +250,17 @@ func TestListAgentsChildrenWithActivity(t *testing.T) {
 		t.Fatalf("archived child row = %+v, want an archived worker", archivedRow)
 	}
 
-	detail := requestJSONWithHeaders(
-		t, handler, http.MethodGet, project.ProjectPath+"/agents/"+parentPublicID, "", "", http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
-	if _, ok := detail["subagents"]; ok {
-		t.Fatalf("get agent still embeds subagents: %+v", detail)
-	}
+	detail := requestJSONWithHeaders(t, handler, http.MethodGet, project.ProjectPath+"/agents/"+parentPublicID, "", "",
+		http.StatusOK, authHeaders(project.AdminToken))
+	_, ok = detail["subagents"]
+	require.False(t, ok, "get agent still embeds subagents: %+v", detail)
 	detailAgent := testutil.RequireType[map[string]any](t, detail["agent"])
 	detailActivity := testutil.RequireType[map[string]any](t, detailAgent["activity"])
 	if detailActivity["state"] != "idle" {
 		t.Fatalf("get agent activity = %+v, want idle", detailActivity)
 	}
-	if _, ok := detailActivity["last_activity_at"].(string); !ok {
-		t.Fatalf("get agent activity = %+v, want last_activity_at", detailActivity)
-	}
+	_, ok = detailActivity["last_activity_at"].(string)
+	require.True(t, ok, "get agent activity = %+v, want last_activity_at", detailActivity)
 }
 
 func TestListAgentsByActivityState(t *testing.T) {
@@ -395,42 +271,31 @@ func TestListAgentsByActivityState(t *testing.T) {
 	store := integrationStoreForHandler(t, handler)
 	project := bootstrapPublicHTTPProject(t, handler, "list-agents-activity")
 
-	idleA := createHTTPRuntimeAgent(
-		t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID, "list-activity-idle-a",
-	)
-	idleB := createHTTPRuntimeAgent(
-		t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID, "list-activity-idle-b",
-	)
-	running := createHTTPRuntimeAgent(
-		t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID, "list-activity-running",
-	)
-	archived := createHTTPRuntimeAgent(
-		t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID, "list-activity-archived",
-	)
-	waiting := createHTTPRuntimeAgent(
-		t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID, "list-activity-waiting",
-	)
+	idleA := createHTTPRuntimeAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID,
+		"list-activity-idle-a")
+	idleB := createHTTPRuntimeAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID,
+		"list-activity-idle-b")
+	running := createHTTPRuntimeAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID,
+		"list-activity-running")
+	archived := createHTTPRuntimeAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID,
+		"list-activity-archived")
+	waiting := createHTTPRuntimeAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID,
+		"list-activity-waiting")
 	idleIDs := []uuid.UUID{idleA.Agent.ID, idleB.Agent.ID, archived.Agent.ID}
-	if _, err := pool.Exec(ctx, `DELETE FROM agent_wakeups WHERE agent_id = ANY($1)`, idleIDs); err != nil {
-		t.Fatalf("clear idle wakeups: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `DELETE FROM agent_runtime_locks WHERE agent_id = ANY($1)`, idleIDs); err != nil {
-		t.Fatalf("clear idle runtime locks: %v", err)
-	}
-	if _, err := pool.Exec(
-		ctx,
+	_, err := pool.Exec(ctx, `DELETE FROM agent_wakeups WHERE agent_id = ANY($1)`, idleIDs)
+	require.NoError(t, err, "clear idle wakeups")
+	_, err = pool.Exec(ctx, `DELETE FROM agent_runtime_locks WHERE agent_id = ANY($1)`, idleIDs)
+	require.NoError(t, err, "clear idle runtime locks")
+	_, err = pool.Exec(ctx,
 		`UPDATE agent_execution_state SET logical_ready_at = NULL, incomplete_tools = false WHERE agent_id = ANY($1)`,
-		idleIDs,
-	); err != nil {
-		t.Fatalf("clear idle execution state: %v", err)
-	}
+		idleIDs)
+	require.NoError(t, err, "clear idle execution state")
 	// Open the question first: recording the waiting agent's tool call claims
 	// queued agent work, which would consume the running agent's wakeup.
-	createHTTPInteractionForAgent(
-		t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID, waiting.Agent, "question", "",
-		json.RawMessage(`{"questions":[{"prompt":"Ship?","options":[{"label":"Yes"},{"label":"No"}]}]}`),
-	)
-	if _, err := pool.Exec(
+	createHTTPInteractionForAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID,
+		waiting.Agent, "question", "",
+		json.RawMessage(`{"questions":[{"prompt":"Ship?","options":[{"label":"Yes"},{"label":"No"}]}]}`))
+	_, err = pool.Exec(
 		ctx,
 		`INSERT INTO agent_wakeups(agent_id, ready_at, updated_at)
 		 VALUES ($1, statement_timestamp(), statement_timestamp())
@@ -438,14 +303,11 @@ func TestListAgentsByActivityState(t *testing.T) {
 		   ready_at = EXCLUDED.ready_at,
 		   updated_at = EXCLUDED.updated_at`,
 		running.Agent.ID,
-	); err != nil {
-		t.Fatalf("mark running agent: %v", err)
-	}
-	if _, _, err := store.Execution().ArchiveAgent(
-		ctx, project.ProjectUUID, archived.Agent.ID, httpUserPrincipal(project.AdminUserUUID),
-	); err != nil {
-		t.Fatalf("archive agent: %v", err)
-	}
+	)
+	require.NoError(t, err, "mark running agent")
+	_, _, err = store.Execution().ArchiveAgent(ctx, project.ProjectUUID, archived.Agent.ID,
+		httpUserPrincipal(project.AdminUserUUID))
+	require.NoError(t, err, "archive agent")
 
 	idleAID := testPublicID(t, publicid.KindAgent, idleA.Agent.ID)
 	idleBID := testPublicID(t, publicid.KindAgent, idleB.Agent.ID)
@@ -470,10 +332,9 @@ func TestListAgentsByActivityState(t *testing.T) {
 				{"archived", []string{archivedID}},
 			}
 			for _, tc := range cases {
-				listed := requestJSONWithHeaders(
-					t, handler, http.MethodGet, listPath("activity_state="+tc.state+"&sort="+order), "", "",
-					http.StatusOK, authHeaders(project.AdminToken),
-				)
+				listed := requestJSONWithHeaders(t, handler, http.MethodGet,
+					listPath("activity_state="+tc.state+"&sort="+order), "", "", http.StatusOK,
+					authHeaders(project.AdminToken))
 				require.ElementsMatch(t, tc.want, listedAgentIDs(t, listed), "activity_state=%s", tc.state)
 				for _, id := range tc.want {
 					require.Equal(t, tc.state, listedAgentActivity(t, listed, id))
@@ -490,21 +351,17 @@ func TestListAgentsByActivityState(t *testing.T) {
 				if cursor != "" {
 					query += "&cursor=" + cursor
 				}
-				listed := requestJSONWithHeaders(
-					t, handler, http.MethodGet, listPath(query), "", "", http.StatusOK,
-					authHeaders(project.AdminToken),
-				)
+				listed := requestJSONWithHeaders(t, handler, http.MethodGet, listPath(query), "", "", http.StatusOK,
+					authHeaders(project.AdminToken))
 				paged = append(paged, listedAgentIDs(t, listed)...)
 				next, _ := listed["next_cursor"].(string)
 				if next == "" {
 					break
 				}
 				if page == 0 {
-					requestJSONWithHeaders(
-						t, handler, http.MethodGet,
+					requestJSONWithHeaders(t, handler, http.MethodGet,
 						listPath("activity_state=running&limit=1&sort="+order+"&cursor="+next), "", "",
-						http.StatusBadRequest, authHeaders(project.AdminToken),
-					)
+						http.StatusBadRequest, authHeaders(project.AdminToken))
 				}
 				cursor = next
 			}
@@ -512,10 +369,8 @@ func TestListAgentsByActivityState(t *testing.T) {
 		})
 	}
 
-	requestJSONWithHeaders(
-		t, handler, http.MethodGet, listPath("activity_state=nope"), "", "", http.StatusBadRequest,
-		authHeaders(project.AdminToken),
-	)
+	requestJSONWithHeaders(t, handler, http.MethodGet, listPath("activity_state=nope"), "", "", http.StatusBadRequest,
+		authHeaders(project.AdminToken))
 }
 
 func listedAgentIDs(t *testing.T, listed map[string]any) []string {
@@ -550,101 +405,45 @@ func TestListAgentsByProfile(t *testing.T) {
 
 	handler := newIntegrationServer(pool)
 	project := bootstrapPublicHTTPProject(t, handler, "list-agents-by-profile")
-	config := createPublicHTTPAgentConfig(
-		t,
-		handler,
-		project,
-		"list-agents-by-profile",
-		"yaml",
-		"instruction: Help.\nmodel:\n  provider_config: openai-prod\n  name: gpt-test\n",
-		project.AdminToken,
-		http.StatusCreated,
-	)
+	config := createPublicHTTPAgentConfig(t, handler, project, "list-agents-by-profile", "yaml",
+		"instruction: Help.\nmodel:\n  provider_config: openai-prod\n  name: gpt-test\n", project.AdminToken,
+		http.StatusCreated)
 	configID := testutil.RequireType[string](t, config["id"])
-	firstProfile := createPublicHTTPAgentProfile(
-		t,
-		handler,
-		project,
-		"list-agents-by-profile-first",
-		"First Profile",
-		configID,
-		project.AdminToken,
-		http.StatusCreated,
-	)
-	secondProfile := createPublicHTTPAgentProfile(
-		t,
-		handler,
-		project,
-		"list-agents-by-profile-second",
-		"Second Profile",
-		configID,
-		project.AdminToken,
-		http.StatusCreated,
-	)
+	firstProfile := createPublicHTTPAgentProfile(t, handler, project, "list-agents-by-profile-first", "First Profile",
+		configID, project.AdminToken, http.StatusCreated)
+	secondProfile := createPublicHTTPAgentProfile(t, handler, project, "list-agents-by-profile-second",
+		"Second Profile", configID, project.AdminToken, http.StatusCreated)
 	firstProfileID := testutil.RequireType[string](t, firstProfile["id"])
 	secondProfileID := testutil.RequireType[string](t, secondProfile["id"])
 
-	profileLaunch := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agents",
-		`{"profile":"`+firstProfileID+`","config":"`+configID+`"}`,
-		"idem-list-agents-by-profile-first-launch",
-		http.StatusCreated,
-		authHeaders(project.AdminToken),
-	)
+	profileLaunch := requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/agents",
+		`{"profile":"`+firstProfileID+`","config":"`+configID+`"}`, "idem-list-agents-by-profile-first-launch",
+		http.StatusCreated, authHeaders(project.AdminToken))
 	profileAgent := testutil.RequireType[map[string]any](t, profileLaunch["agent"])
 	if got := profileAgent["agent_profile_id"]; got != firstProfileID {
 		t.Fatalf("launched agent agent_profile_id = %v, want %s", got, firstProfileID)
 	}
 
-	configLaunch := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodPost,
-		project.ProjectPath+"/agents",
-		`{"config":"`+configID+`"}`,
-		"idem-list-agents-by-profile-config-launch",
-		http.StatusCreated,
-		authHeaders(project.AdminToken),
-	)
+	configLaunch := requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/agents",
+		`{"config":"`+configID+`"}`, "idem-list-agents-by-profile-config-launch", http.StatusCreated,
+		authHeaders(project.AdminToken))
 	configAgent := testutil.RequireType[map[string]any](t, configLaunch["agent"])
-	if _, ok := configAgent["agent_profile_id"]; ok {
-		t.Fatalf("config-only agent unexpectedly has agent_profile_id: %+v", configAgent)
-	}
+	_, ok := configAgent["agent_profile_id"]
+	require.False(t, ok, "config-only agent unexpectedly has agent_profile_id: %+v", configAgent)
 
-	firstPage := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		project.ProjectPath+"/agents?agent_profile_id="+firstProfileID,
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
+	firstPage := requestJSONWithHeaders(t, handler, http.MethodGet,
+		project.ProjectPath+"/agents?agent_profile_id="+firstProfileID, "", "", http.StatusOK,
+		authHeaders(project.AdminToken))
 	firstData := testutil.RequireType[[]any](t, firstPage["data"])
-	if len(firstData) != 1 {
-		t.Fatalf("first profile returned %d agents, want 1", len(firstData))
-	}
+	require.Equal(t, 1, len(firstData), "first profile returned")
 	if got := testutil.RequireType[map[string]any](t, firstData[0])["id"]; got != profileAgent["id"] {
 		t.Fatalf("first profile agent = %v, want %v", got, profileAgent["id"])
 	}
 
-	secondPage := requestJSONWithHeaders(
-		t,
-		handler,
-		http.MethodGet,
-		project.ProjectPath+"/agents?agent_profile_id="+secondProfileID,
-		"",
-		"",
-		http.StatusOK,
-		authHeaders(project.AdminToken),
-	)
-	if data := testutil.RequireType[[]any](t, secondPage["data"]); len(data) != 0 {
-		t.Fatalf("second profile returned %d agents, want 0", len(data))
-	}
+	secondPage := requestJSONWithHeaders(t, handler, http.MethodGet,
+		project.ProjectPath+"/agents?agent_profile_id="+secondProfileID, "", "", http.StatusOK,
+		authHeaders(project.AdminToken))
+	require.Len(t, testutil.RequireType[[]any](t, secondPage["data"]), 0, "second profile returned")
 }
 
 func seedListAgentAt(
@@ -676,9 +475,7 @@ RETURNING agent_id
 		t.Fatalf("seed agent at creation time: %v", err)
 	}
 	record, err := store.Execution().GetAgentInProject(ctx, project.ProjectUUID, id)
-	if err != nil {
-		t.Fatalf("load agent seeded at creation time: %v", err)
-	}
+	require.NoError(t, err, "load agent seeded at creation time")
 	return record
 }
 
@@ -693,33 +490,17 @@ func seedListAgentsSlackTarget(
 	now time.Time,
 ) string {
 	t.Helper()
-	profile := createSlackReadyHTTPProfile(
-		t,
-		handler,
-		project,
-		"list-agents-target",
-		project.AdminToken,
-	)
+	profile := createSlackReadyHTTPProfile(t, handler, project, "list-agents-target", project.AdminToken)
 	profileID := mustPublicHTTPID(t, publicid.KindAgentProfile, testutil.RequireType[string](t, profile["id"]))
-	install := createSlackHTTPInstall(
-		t,
-		ctx,
-		project,
-		profileID,
-		"ALISTAGENTS",
-		"TLISTAGENTS",
-		"ULISTAGENTSBOT",
-		"signing-secret-list-agents",
-	)
+	install := createSlackHTTPInstall(t, ctx, project, profileID, "ALISTAGENTS", "TLISTAGENTS", "ULISTAGENTSBOT",
+		"signing-secret-list-agents")
 	require.Equal(t, integrationdefinition.SlackThread, install.IntegrationKind)
 	base, found, err := store.Execution().GetAgentConfig(ctx, project.ProjectUUID, agent.CurrentConfigID)
 	require.NoError(t, err)
 	require.True(t, found)
 	derived, err := agentconfigcompile.DeriveIntegrationConfig(ctx, store, project.OrgUUID, project.ProjectUUID,
 		agentconfig.CompileOptions{}, base, agentconfig.IntegrationCapabilitiesSource{
-			InteractionHandlers: map[string]agentconfig.AgentConfigIntegrationCapabilitySource{
-				install.Name: {},
-			},
+			InteractionHandlers: map[string]agentconfig.AgentConfigIntegrationCapabilitySource{install.Name: {}},
 		})
 	require.NoError(t, err)
 	_, err = store.Execution().ChangeAgentConfig(ctx, executionstore.ChangeAgentConfigInput{
@@ -736,9 +517,8 @@ func seedListAgentsSlackTarget(
 	require.NoError(t, integrationstore.LockConversationTx(ctx, tx, project.ProjectUUID, install.ID, address))
 	_, err = tx.Exec(ctx, "SELECT id FROM agents WHERE id=$1 FOR UPDATE", agent.ID)
 	require.NoError(t, err)
-	require.NoError(t, store.Integrations().AssignAgentIntegrationConversationTx(
-		ctx, tx, project.ProjectUUID, agent.ID, install.ID, address,
-	))
+	require.NoError(t, store.Integrations().AssignAgentIntegrationConversationTx(ctx, tx, project.ProjectUUID, agent.ID,
+		install.ID, address))
 	require.NoError(t, tx.Commit(ctx))
 	_, _, err = store.Integrations().AcceptIntegrationReceipt(ctx, integrationstore.VerifiedIntegrationReceipt{
 		ProjectID: project.ProjectUUID, IntegrationID: install.ID,
@@ -776,19 +556,10 @@ func seedListAgentsSlackTarget(
 	require.Equal(t, executionstore.AgentWorkModel, claim.Kind)
 	require.Len(t, claim.Model.AdmittedInputTurn.Inputs, 1)
 	require.Equal(t, agent.ID, claim.Model.AdmittedInputTurn.Inputs[0].AgentID)
-	if err := store.Integrations().UpdateIntegrationTargetDisplayNamesByScopeRefPrefix(
-		ctx,
-		project.ProjectUUID,
-		install.ID,
-		"C0BAK8REEGY",
-		"agent-testing",
-	); err != nil {
-		t.Fatalf("seed Slack conversation display name: %v", err)
-	}
+	require.NoError(t, store.Integrations().UpdateIntegrationTargetDisplayNamesByScopeRefPrefix(ctx,
+		project.ProjectUUID, install.ID, "C0BAK8REEGY", "agent-testing"), "seed Slack conversation display name")
 	publicAgentID, err := publicid.Encode(publicid.KindAgent, agent.ID)
-	if err != nil {
-		t.Fatalf("encode Slack target agent id: %v", err)
-	}
+	require.NoError(t, err, "encode Slack target agent id")
 	return publicAgentID
 }
 
@@ -802,13 +573,9 @@ func assertListAgentsIntegrationTarget(
 ) {
 	t.Helper()
 	raw, ok := row["integration_target"]
-	if !ok {
-		t.Fatalf("list agent missing integration target: %+v", row)
-	}
+	require.True(t, ok, "list agent missing integration target: %+v", row)
 	target, ok := raw.(map[string]any)
-	if !ok {
-		t.Fatalf("integration target has unexpected shape: %+v", raw)
-	}
+	require.True(t, ok, "integration target has unexpected shape: %+v", raw)
 	// Released clients still interpret this field as a transport, not an integration type.
 	if got := target["provider"]; got != provider {
 		t.Fatalf("integration target provider = %v, want %q", got, provider)

@@ -3,12 +3,11 @@
 import { OmnaraClientProvider, type ToolCallUpdateListener } from '@omnara/react'
 import { type AgentEvent, createOmnaraClient, type ToolCallUpdate } from '@omnara/sdk'
 import { act } from 'react'
-import { createRoot } from 'react-dom/client'
-import { expect, it, vi } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 
 import { fakeApi, jsonResponse } from '@/test/fake-api'
 import { fakeId } from '@/test/fixtures'
-import { enableReactActEnvironment } from '@/test/react-act'
+import { setupTestRoot } from '@/test/react-act'
 
 import { clickTool } from './page-actions'
 import { pageActionHost, usePageActions } from './usePageActions'
@@ -35,6 +34,7 @@ const call = {
   agent_id: scope.agentID,
   turn_id: turnID,
   provider_call_id: 'call_1',
+  caller: 'model',
   name: clickTool,
   input: { target: 'Nothing with this name' },
   type: 'custom',
@@ -89,10 +89,13 @@ function Actions({
   return null
 }
 
+const dom = setupTestRoot()
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
 function mount() {
-  const restore = enableReactActEnvironment()
-  const container = document.createElement('div')
-  const root = createRoot(container)
   const api = fakeApi([
     {
       method: 'GET',
@@ -128,7 +131,7 @@ function mount() {
   }
   const render = (events: AgentEvent[], loadOlder?: () => void) => {
     act(() => {
-      root.render(
+      dom.root.render(
         <OmnaraClientProvider client={client}>
           <Actions events={events} subscribe={subscribe} loadOlder={loadOlder} />
         </OmnaraClientProvider>,
@@ -144,67 +147,48 @@ function mount() {
         await new Promise((resolve) => setTimeout(resolve, 0))
       })
     },
-    unmount: () => {
-      act(() => {
-        root.unmount()
-      })
-      container.remove()
-      restore()
-    },
   }
 }
 
 it('asks Omnara about a ready page call from the agent in the slot', async () => {
   const page = mount()
-  try {
-    page.render([])
-    await page.announce()
-    expect(page.api.requestsTo('GET', callPath)).toHaveLength(1)
-  } finally {
-    page.unmount()
-  }
+  page.render([])
+  await page.announce()
+  expect(page.api.requestsTo('GET', callPath)).toHaveLength(1)
 })
 
 it('carries out a call announced before the model output that made it has arrived', async () => {
   const page = mount()
-  try {
-    page.render([asked])
-    await page.announce()
-    expect(page.api.requestsTo('GET', callPath)).toHaveLength(1)
-    page.render([asked, made])
-    await vi.waitFor(
-      () => {
-        expect(
-          page.api.requestsTo('POST', `${callPath}/result`).map(({ body }) => body),
-        ).toMatchObject([{ outcome: 'failed' }])
-      },
-      { timeout: 4000 },
-    )
-  } finally {
-    page.unmount()
-  }
+  page.render([asked])
+  await page.announce()
+  expect(page.api.requestsTo('GET', callPath)).toHaveLength(1)
+  page.render([asked, made])
+  await vi.waitFor(
+    () => {
+      expect(
+        page.api.requestsTo('POST', `${callPath}/result`).map(({ body }) => body),
+      ).toMatchObject([{ outcome: 'failed' }])
+    },
+    { timeout: 4000 },
+  )
 })
 
 it('loads the start of a turn that began before the conversation on hand, then carries the call out', async () => {
   const page = mount()
-  try {
-    const loadOlder = vi.fn(() => {
-      page.render([asked, made])
-    })
-    page.render([made], loadOlder)
-    await page.announce()
-    await vi.waitFor(
-      () => {
-        expect(
-          page.api.requestsTo('POST', `${callPath}/result`).map(({ body }) => body),
-        ).toMatchObject([{ outcome: 'failed' }])
-      },
-      { timeout: 4000 },
-    )
-    expect(loadOlder).toHaveBeenCalled()
-  } finally {
-    page.unmount()
-  }
+  const loadOlder = vi.fn(() => {
+    page.render([asked, made])
+  })
+  page.render([made], loadOlder)
+  await page.announce()
+  await vi.waitFor(
+    () => {
+      expect(
+        page.api.requestsTo('POST', `${callPath}/result`).map(({ body }) => body),
+      ).toMatchObject([{ outcome: 'failed' }])
+    },
+    { timeout: 4000 },
+  )
+  expect(loadOlder).toHaveBeenCalled()
 })
 
 it('reports a click that happened even though the user stopped looking as it landed', async () => {
@@ -215,30 +199,25 @@ it('reports a click that happened even though the user stopped looking as it lan
   button.addEventListener('click', () => {
     looking.abort()
   })
-  document.body.append(button)
-  try {
-    const host = pageActionHost({
-      router: {
-        getMatchedRoutes: () => [null, null, null],
-        history: { push: () => undefined },
-        state: { isLoading: false },
-      },
-      looking: () => looking.signal,
-      whose: () => 'ours',
-      loadEarlierConversation: () => undefined,
-      read: () => Promise.resolve({ ready: true, leftMs: 5000 }),
-      point: () => undefined,
-      follow: () => undefined,
-    })
-    const clicked = host.click(button, {
-      signal: looking.signal,
-      deadline: Date.now() + 5000,
-      stillWaiting: () => Promise.resolve(true),
-    })
-    await expect(clicked).resolves.toMatchObject({ outcome: 'clicked' })
-    expect(looking.signal.aborted).toBe(true)
-  } finally {
-    button.remove()
-    vi.restoreAllMocks()
-  }
+  dom.container.append(button)
+  const host = pageActionHost({
+    router: {
+      getMatchedRoutes: () => [null, null, null],
+      history: { push: () => undefined },
+      state: { isLoading: false },
+    },
+    looking: () => looking.signal,
+    whose: () => 'ours',
+    loadEarlierConversation: () => undefined,
+    read: () => Promise.resolve({ ready: true, leftMs: 5000 }),
+    point: () => undefined,
+    follow: () => undefined,
+  })
+  const clicked = host.click(button, {
+    signal: looking.signal,
+    deadline: Date.now() + 5000,
+    stillWaiting: () => Promise.resolve(true),
+  })
+  await expect(clicked).resolves.toMatchObject({ outcome: 'clicked' })
+  expect(looking.signal.aborted).toBe(true)
 })

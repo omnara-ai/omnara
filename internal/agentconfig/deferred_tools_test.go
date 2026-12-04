@@ -112,15 +112,14 @@ tools:
 }
 
 func TestCustomToolCannotUseReservedWireName(t *testing.T) {
-	_, err := Compile(SourceFormatYAML, []byte(validAgentSource(`
-tools:
-  call_deferred_tool:
-    type: custom
-    description: Nope.
-    input_schema:
-      type: object
-`)), CompileOptions{})
-	require.ErrorContains(t, err, "reserved")
+	for _, name := range []string{"tool_search", "call_deferred_tool"} {
+		_, err := Compile(SourceFormatYAML, []byte(validAgentSource(
+			"tools: {"+name+": {type: custom, description: External, input_schema: {type: object}}}",
+		)), CompileOptions{})
+		require.ErrorContains(t, err, "reserved")
+		_, err = runtimeTools(map[string]ToolCompiled{name: {Type: toolcatalog.ToolTypeCustom, Enabled: true}}, nil)
+		require.ErrorContains(t, err, "reserved")
+	}
 }
 
 func TestToolSearchDefaultMatchesCompiledAndPreview(t *testing.T) {
@@ -171,17 +170,4 @@ func TestToolSearchDefaultMatchesCompiledAndPreview(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestRuntimeDoesNotAddToolSearch(t *testing.T) {
-	source := validAgentSource("tools: {web_fetch: {deferred: true}}\n")
-	result, err := Compile(SourceFormatYAML, []byte(source), CompileOptions{})
-	require.NoError(t, err)
-	delete(result.Compiled.Tools, toolcatalog.ToolNameToolSearch)
-	encoded, err := EncodeCompiled(result.Compiled)
-	require.NoError(t, err)
-	contract, err := RuntimeContractFromCompiled(encoded.CanonicalJSON, encoded.Hash)
-	require.NoError(t, err)
-	_, ok := runtimeToolByName(contract, toolcatalog.ToolNameToolSearch)
-	require.False(t, ok)
 }

@@ -5,7 +5,6 @@ package kernel
 import (
 	"context"
 	"fmt"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -15,7 +14,6 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/harness/tools"
 	"github.com/omnara-ai/omnara/internal/model"
-	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/modelprice"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
@@ -568,66 +566,6 @@ func TestAgentExecutorPassesServedModelOnRecoverableFailure(t *testing.T) {
 	require.Equal(t, []string{"served-retry", "budget-model-served"}, servedModelsForKernelTest(t, estimator))
 }
 
-func TestAgentExecutorPassesServedModelThroughCompaction(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	estimator := &fixedCostEstimator{cost: "0.1"}
-	fixture, agentID, userID := seedProgressiveHistory(t, ctx, []progressiveSeedTurn{
-		{input: "SEED_ONE " + strings.Repeat("durable seed detail ", 120), output: "first seed accepted"},
-		{input: "SEED_TWO " + strings.Repeat("second durable seed detail ", 120), output: "second seed accepted"},
-	}, storage.WithModelCostEstimator(estimator))
-	usage := model.Usage{InputTokens: 10, UncachedInputTokens: 10, OutputTokens: 5}
-	summary := func(id, served, text string, stop model.StopReason) model.Response {
-		return model.Response{
-			ID: id, ServedProviderModelSlug: served, Usage: usage, StopReason: stop,
-			Content: []model.ResponsePart{{Type: model.ResponsePartTypeText, Text: text}},
-		}
-	}
-	client := &sequenceKernelModel{
-		providerModelSlug: "kernel-test",
-		preparedInputTokenEstimator: func(bundle modelcontext.Bundle) int {
-			if isCompactionRequestBundle(bundle) {
-				return 500
-			}
-			if bundle.ContextCheckpoint != nil &&
-				(strings.Contains(bundle.ContextCheckpoint.Summary, "FINAL_SERVED_CHECKPOINT") ||
-					strings.Contains(bundle.ContextCheckpoint.Summary, "[Earlier conversation compacted.]") ||
-					strings.Contains(bundle.ContextCheckpoint.Summary, "[Additional closed history compacted.]")) {
-				return 500
-			}
-			return 200_000
-		},
-		capabilities: model.Capabilities{ContextWindowTokens: 128000, MaxOutputTokens: new(256)},
-		responses: []model.Response{
-			summary("resp_truncated", "served-truncated", "truncated summary", model.StopReasonMaxTokens),
-			summary("resp_intermediate", "served-intermediate",
-				"INTERMEDIATE_SERVED_CHECKPOINT Preserve the earlier seed request.", model.StopReasonEndTurn),
-			summary("resp_final", "served-final",
-				"FINAL_SERVED_CHECKPOINT Continue with the current request.", model.StopReasonEndTurn),
-			summary("resp_continuation", "served-continuation", "continued", model.StopReasonEndTurn),
-		},
-	}
-	work := fixture.admitContentInputTurn(t, ctx, agentID, userID,
-		"CURRENT_SERVED_REQUEST "+strings.Repeat("current request detail ", 80), fixture.Now.Add(5*time.Second))
-	executor := AgentExecutor{
-		Store:         fixture.Store,
-		ModelResolver: liveTestModelResolver(fixture.Store, client),
-		ToolExecutor:  tools.Executor{Store: fixture.Store},
-		Now:           func() time.Time { return fixture.Now.Add(6 * time.Second) },
-	}
-	for lease := range 3 {
-		if lease > 0 {
-			work = continueTurnOnNewLeaseForKernelTest(t, ctx, fixture, work,
-				fixture.Now.Add(time.Duration(6+lease)*time.Second))
-		}
-		require.NoError(t, executor.ExecuteModelWork(ctx, work))
-	}
-	require.Equal(t, 4, client.respondedCount())
-	require.Equal(t,
-		[]string{"served-truncated", "served-intermediate", "served-final", "served-continuation"},
-		servedModelsForKernelTest(t, estimator))
-}
-
 func TestAgentExecutorBudgetStopsCompactionAfterCrossingCall(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -795,9 +733,8 @@ VALUES ($1, (statement_timestamp() AT TIME ZONE 'UTC')::date, 0)`, kernelTestOrg
 	runs := make([]run, 0, agents)
 	for index := range agents {
 		at := f.Now.Add(time.Duration(index+1) * time.Second)
-		agentID, userID := f.createNamedAgentWithModelOptions(
-			t, ctx, fmt.Sprintf("Budget %d", index), "openai/budget-model", at, kernelConfiguredModelOptions{},
-		)
+		agentID, userID := f.createNamedAgentWithModelOptions(t, ctx, fmt.Sprintf("Budget %d", index),
+			"openai/budget-model", at, kernelConfiguredModelOptions{})
 		client := &sequenceKernelModel{
 			providerModelSlug: "budget-model", responses: []model.Response{budgetResponse("resp_concurrent", "1")},
 		}

@@ -2,7 +2,6 @@ package webaccess
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/omnara-ai/omnara/internal/ssrf"
+	"github.com/stretchr/testify/require"
 )
 
 func devFetcher() *Fetcher {
@@ -30,25 +30,16 @@ func TestFetchAllowsPlainHTTPIntoWebFetchPrivateRanges(t *testing.T) {
 	defer server.Close()
 
 	allowlist, err := ssrf.ParseAllowlist([]string{"127.0.0.0/8"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	result, err := NewFetcher(FetcherOptions{Allowlist: allowlist}).Fetch(
-		context.Background(), FetchRequest{URL: server.URL},
-	)
-	if err != nil {
-		t.Fatalf("fetch allowlisted loopback http: %v", err)
-	}
-	if result.Content != "lan model endpoint" {
-		t.Fatalf("content=%q", result.Content)
-	}
+	require.NoError(t, err)
+	result, err := NewFetcher(FetcherOptions{Allowlist: allowlist}).Fetch(context.Background(),
+		FetchRequest{URL: server.URL})
+	require.NoError(t, err, "fetch allowlisted loopback http")
+	require.Equal(t, "lan model endpoint", result.Content, "content")
 }
 
 func TestFetchKeepsPlainHTTPOnlyForListedIPLiterals(t *testing.T) {
 	allowlist, err := ssrf.ParseAllowlist([]string{"10.0.3.0/24", "127.0.0.1:3000", "0.0.0.0/0:11434"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for raw, want := range map[string]string{
 		"http://10.0.3.7/":            "http://10.0.3.7/",
 		"http://10.0.4.7/":            "https://10.0.4.7/",
@@ -66,9 +57,8 @@ func TestFetchKeepsPlainHTTPOnlyForListedIPLiterals(t *testing.T) {
 	if err == nil {
 		_ = response.Body.Close()
 	}
-	if !errors.Is(err, ssrf.ErrBlockedAddress) {
-		t.Fatalf("plain HTTP to an unlisted port error = %v, want ErrBlockedAddress", err)
-	}
+	require.ErrorIs(t, err, ssrf.ErrBlockedAddress, "plain HTTP to an unlisted port error = %v, want ErrBlockedAddress",
+		err)
 }
 
 const sampleHTML = `<!DOCTYPE html>
@@ -121,24 +111,16 @@ func TestFetchExtractsMarkdownFromHTML(t *testing.T) {
 	defer server.Close()
 
 	result, err := devFetcher().Fetch(context.Background(), FetchRequest{URL: server.URL})
-	if err != nil {
-		t.Fatalf("fetch: %v", err)
-	}
-	if !strings.Contains(result.Content, "Sample Heading") || !strings.Contains(result.Content, "first paragraph") {
-		t.Fatalf("markdown missing article content: %q", result.Content)
-	}
-	if strings.Contains(result.Content, "should never appear") {
-		t.Fatal("script content leaked into extraction")
-	}
+	require.NoError(t, err, "fetch")
+	require.Contains(t, result.Content, "Sample Heading", "markdown missing article content")
+	require.Contains(t, result.Content, "first paragraph", "markdown missing article content")
+	require.NotContains(t, result.Content, "should never appear", "script content leaked into extraction")
 	if result.Title != "Sample Page" && result.Title != "Sample Heading" {
 		t.Fatalf("unexpected title %q", result.Title)
 	}
-	if result.Bytes == 0 || result.Truncated {
-		t.Fatalf("bytes=%d truncated=%v", result.Bytes, result.Truncated)
-	}
-	if result.StatusCode != http.StatusOK {
-		t.Fatalf("status code = %d", result.StatusCode)
-	}
+	require.NotEqual(t, int64(0), result.Bytes, "bytes")
+	require.False(t, result.Truncated, "truncated")
+	require.Equal(t, http.StatusOK, result.StatusCode, "status code")
 }
 
 func TestFetchExtractsMarkdownFromArticleLikeHTML(t *testing.T) {
@@ -149,9 +131,7 @@ func TestFetchExtractsMarkdownFromArticleLikeHTML(t *testing.T) {
 	defer server.Close()
 
 	result, err := devFetcher().Fetch(context.Background(), FetchRequest{URL: server.URL})
-	if err != nil {
-		t.Fatalf("fetch: %v", err)
-	}
+	require.NoError(t, err, "fetch")
 	for _, want := range []string{
 		"Web Tools Release Notes",
 		"## Highlights",
@@ -159,14 +139,11 @@ func TestFetchExtractsMarkdownFromArticleLikeHTML(t *testing.T) {
 		"[documentation links](https://docs.example.com/web-tools)",
 		"web_fetch",
 	} {
-		if !strings.Contains(result.Content, want) {
-			t.Fatalf("markdown content missing %q:\n%s", want, result.Content)
-		}
+		require.Contains(t, result.Content, want, "markdown content missing %q:\n%s", want, result.Content)
 	}
 	for _, unwanted := range []string{"Navigation Home", "navigation script", "Related posts"} {
-		if strings.Contains(result.Content, unwanted) {
-			t.Fatalf("markdown content retained non-article text %q:\n%s", unwanted, result.Content)
-		}
+		require.NotContains(t, result.Content, unwanted, "markdown content retained non-article text %q:\n%s",
+			unwanted, result.Content)
 	}
 	if result.Title != "Product Changelog - Omnara Docs" && result.Title != "Web Tools Release Notes" {
 		t.Fatalf("unexpected title %q", result.Title)
@@ -181,9 +158,7 @@ func TestFetchTextFormat(t *testing.T) {
 	defer server.Close()
 
 	result, err := devFetcher().Fetch(context.Background(), FetchRequest{URL: server.URL, Format: "text"})
-	if err != nil {
-		t.Fatalf("fetch: %v", err)
-	}
+	require.NoError(t, err, "fetch")
 	if strings.Contains(result.Content, "#") || strings.Contains(result.Content, "](") ||
 		!strings.Contains(result.Content, "first paragraph") || !strings.Contains(result.Content, "a link") {
 		t.Fatalf("unexpected text content: %q", result.Content[:min(120, len(result.Content))])
@@ -213,13 +188,9 @@ func TestFetchKeepsCodeBlocksInStyledWrappers(t *testing.T) {
 
 	for _, format := range []string{"markdown", "text"} {
 		result, err := devFetcher().Fetch(context.Background(), FetchRequest{URL: server.URL, Format: format})
-		if err != nil {
-			t.Fatalf("%s fetch: %v", format, err)
-		}
+		require.NoError(t, err, "%s fetch", format)
 		for _, want := range []string{"npm i omnara", "model:\n  name: claude"} {
-			if !strings.Contains(result.Content, want) {
-				t.Fatalf("%s content missing %q:\n%s", format, want, result.Content)
-			}
+			require.Contains(t, result.Content, want, "%s content missing %q:\n%s", format, want, result.Content)
 		}
 	}
 }
@@ -247,29 +218,28 @@ func TestFetchConvertsMainElement(t *testing.T) {
 	defer server.Close()
 
 	result, err := devFetcher().Fetch(context.Background(), FetchRequest{URL: server.URL + "/docs/guide"})
-	if err != nil {
-		t.Fatalf("fetch: %v", err)
-	}
-	if result.Title != "Guide - Example Docs" {
-		t.Fatalf("title = %q", result.Title)
-	}
+	require.NoError(t, err, "fetch")
+	require.Equal(t, "Guide - Example Docs", result.Title, "title")
 	for _, want := range []string{"# Guide", "[quickstart](" + server.URL + "/docs/quickstart)"} {
-		if !strings.Contains(result.Content, want) {
-			t.Fatalf("markdown missing %q:\n%s", want, result.Content)
-		}
+		require.Contains(t, result.Content, want, "markdown missing %q:\n%s", want, result.Content)
 	}
 	for _, unwanted := range []string{"Example Docs", "Pricing", "Stale draft", "Copyright", "template payload"} {
-		if strings.Contains(result.Content, unwanted) {
-			t.Fatalf("markdown retained %q:\n%s", unwanted, result.Content)
-		}
+		require.NotContains(t, result.Content, unwanted, "markdown retained %q:\n%s", unwanted, result.Content)
 	}
 }
 
 func TestExtractKeepsLoneHiddenMain(t *testing.T) {
 	const page = `<html><body><main hidden><p>Hydrated later</p></main></body></html>`
 	result, err := extractContent([]byte(page), "text/html", "https://example.com/", "markdown")
-	if err != nil || !strings.Contains(result.Content, "Hydrated later") {
-		t.Fatalf("content = %q, err = %v", result.Content, err)
+	require.NoError(t, err, "content")
+	require.Contains(t, result.Content, "Hydrated later", "content")
+}
+
+func TestExtractSniffsHTMLWithoutContentType(t *testing.T) {
+	const page = `<!doctype html><html><head><title>Sniffed</title></head><body><p>Body text</p></body></html>`
+	result, err := extractContent([]byte(page), "", "https://example.com/", "text")
+	if err != nil || result.Title != "Sniffed" || strings.Contains(result.Content, "<p>") {
+		t.Fatalf("content = %q, title = %q, err = %v", result.Content, result.Title, err)
 	}
 }
 
@@ -300,19 +270,12 @@ func TestFetchPrefersServedMarkdown(t *testing.T) {
 	defer server.Close()
 
 	markdown, err := devFetcher().Fetch(context.Background(), FetchRequest{URL: server.URL})
-	if err != nil {
-		t.Fatalf("markdown fetch: %v", err)
-	}
-	if markdown.Content != served {
-		t.Fatalf("markdown content = %q, want served markdown", markdown.Content)
-	}
+	require.NoError(t, err, "markdown fetch")
+	require.Equal(t, served, markdown.Content, "markdown content")
 	text, err := devFetcher().Fetch(context.Background(), FetchRequest{URL: server.URL, Format: "text"})
-	if err != nil {
-		t.Fatalf("text fetch: %v", err)
-	}
-	if !strings.Contains(text.Content, "first paragraph") || strings.Contains(text.Content, "```") {
-		t.Fatalf("text content = %q, want extracted HTML text", text.Content)
-	}
+	require.NoError(t, err, "text fetch")
+	require.Contains(t, text.Content, "first paragraph", "text content")
+	require.NotContains(t, text.Content, "```", "text content")
 }
 
 func TestFetchDecodesHTMLCharset(t *testing.T) {
@@ -344,12 +307,8 @@ func TestFetchDecodesHTMLCharset(t *testing.T) {
 			defer server.Close()
 
 			result, err := devFetcher().Fetch(context.Background(), FetchRequest{URL: server.URL})
-			if err != nil {
-				t.Fatalf("fetch: %v", err)
-			}
-			if !strings.Contains(result.Content, tc.want) {
-				t.Fatalf("content = %q, want %q", result.Content, tc.want)
-			}
+			require.NoError(t, err, "fetch")
+			require.Contains(t, result.Content, tc.want, "content = %q, want %q", result.Content, tc.want)
 		})
 	}
 }
@@ -362,12 +321,8 @@ func TestFetchPassesThroughPlainText(t *testing.T) {
 	defer server.Close()
 
 	result, err := devFetcher().Fetch(context.Background(), FetchRequest{URL: server.URL})
-	if err != nil {
-		t.Fatalf("fetch: %v", err)
-	}
-	if result.Content != `{"ok":true}` {
-		t.Fatalf("content = %q", result.Content)
-	}
+	require.NoError(t, err, "fetch")
+	require.Equal(t, `{"ok":true}`, result.Content, "content")
 }
 
 func TestFetchRejectsBinaryContent(t *testing.T) {
@@ -379,9 +334,8 @@ func TestFetchRejectsBinaryContent(t *testing.T) {
 
 	_, err := devFetcher().Fetch(context.Background(), FetchRequest{URL: server.URL})
 	providerErr, ok := AsProviderError(err)
-	if !ok || providerErr.Code != ErrorCodeFetchUnsupported {
-		t.Fatalf("expected unsupported content error, got %v", err)
-	}
+	require.True(t, ok, "expected unsupported content error, got %v", err)
+	require.Equal(t, ErrorCodeFetchUnsupported, providerErr.Code, "expected unsupported content error, got %v", err)
 }
 
 func TestFetchSizeCap(t *testing.T) {
@@ -393,9 +347,8 @@ func TestFetchSizeCap(t *testing.T) {
 
 	_, err := devFetcher().Fetch(context.Background(), FetchRequest{URL: server.URL})
 	providerErr, ok := AsProviderError(err)
-	if !ok || providerErr.Code != ErrorCodeFetchTooLarge {
-		t.Fatalf("expected too-large error, got %v", err)
-	}
+	require.True(t, ok, "expected too-large error, got %v", err)
+	require.Equal(t, ErrorCodeFetchTooLarge, providerErr.Code, "expected too-large error, got %v", err)
 }
 
 func TestFetchFollowsRedirectsWithCap(t *testing.T) {
@@ -414,19 +367,19 @@ func TestFetchFollowsRedirectsWithCap(t *testing.T) {
 	server = httptest.NewServer(mux)
 	defer server.Close()
 
-	result, err := devFetcher().Fetch(context.Background(), FetchRequest{URL: server.URL + "/hop/3"})
+	result, err := devFetcher().Fetch(context.Background(),
+		FetchRequest{URL: fmt.Sprintf("%s/hop/%d", server.URL, fetchMaxRedirects-1)})
 	if err != nil {
-		t.Fatalf("fetch through 3 redirects: %v", err)
+		t.Fatalf("fetch through %d redirects: %v", fetchMaxRedirects-1, err)
 	}
-	if result.Content != "arrived" || !strings.HasSuffix(result.FinalURL, "/hop/0") {
-		t.Fatalf("content=%q finalURL=%q", result.Content, result.FinalURL)
-	}
+	require.Equal(t, "arrived", result.Content, "content finalURL=%q", result.FinalURL)
+	require.True(t, strings.HasSuffix(result.FinalURL, "/hop/0"), "content finalURL=%q", result.FinalURL)
 
-	_, err = devFetcher().Fetch(context.Background(), FetchRequest{URL: server.URL + "/hop/9"})
+	_, err = devFetcher().Fetch(context.Background(),
+		FetchRequest{URL: fmt.Sprintf("%s/hop/%d", server.URL, fetchMaxRedirects)})
 	providerErr, ok := AsProviderError(err)
-	if !ok || providerErr.Code != ErrorCodeFetchTooManyHops {
-		t.Fatalf("expected redirect cap error, got %v", err)
-	}
+	require.True(t, ok, "expected redirect cap error, got %v", err)
+	require.Equal(t, ErrorCodeFetchTooManyHops, providerErr.Code, "expected redirect cap error, got %v", err)
 }
 
 func TestFetchSSRFBlocksPrivateAddresses(t *testing.T) {
@@ -445,15 +398,9 @@ func TestFetchSSRFBlocksPrivateAddresses(t *testing.T) {
 	for _, target := range blocked {
 		_, err := fetcher.Fetch(context.Background(), FetchRequest{URL: target, TimeoutSeconds: 5})
 		providerErr, ok := AsProviderError(err)
-		if !ok {
-			t.Fatalf("%s: expected ProviderError, got %v", target, err)
-		}
-		if providerErr.Code != ErrorCodeFetchBlocked {
-			t.Fatalf("%s: code = %s, want %s (err: %v)", target, providerErr.Code, ErrorCodeFetchBlocked, err)
-		}
-		if !strings.Contains(providerErr.Message, "run_command") {
-			t.Fatalf("%s: blocked error must include run_command guidance, got %q", target, providerErr.Message)
-		}
+		require.True(t, ok, "%s: expected ProviderError, got %v", target, err)
+		require.Equal(t, ErrorCodeFetchBlocked, providerErr.Code, "%s (err: %v)", target, err)
+		require.Contains(t, providerErr.Message, "run_command", "%s", target)
 	}
 }
 
@@ -467,9 +414,8 @@ func TestFetchSSRFBlocksRedirectToPrivateAddress(t *testing.T) {
 	// metadata endpoint is link-local, which stays blocked even in dev mode.
 	_, err := devFetcher().Fetch(context.Background(), FetchRequest{URL: server.URL, TimeoutSeconds: 5})
 	providerErr, ok := AsProviderError(err)
-	if !ok || providerErr.Code != ErrorCodeFetchBlocked {
-		t.Fatalf("expected blocked redirect target, got %v", err)
-	}
+	require.True(t, ok, "expected blocked redirect target, got %v", err)
+	require.Equal(t, ErrorCodeFetchBlocked, providerErr.Code, "expected blocked redirect target, got %v", err)
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -478,32 +424,35 @@ func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
 }
 
-func TestFetchRejectsHTTPSRedirectToHTTPInProduction(t *testing.T) {
-	client := newSSRFHTTPClient(false, nil)
-	var requests int
-	client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		requests++
-		if requests > 1 {
-			t.Fatalf("fetch followed insecure redirect to %s", req.URL)
-		}
-		return &http.Response{
-			StatusCode: http.StatusFound,
-			Header:     http.Header{"Location": []string{"http://example.com/plain"}},
-			Body:       io.NopCloser(strings.NewReader("")),
-			Request:    req,
-		}, nil
-	})
+func TestFetchRejectsUnsafeRedirectsInProduction(t *testing.T) {
+	for location, want := range map[string]string{
+		"http://example.com/plain": "redirect to insecure http url is not allowed",
+		"ftp://example.com/file":   "redirect to unsupported scheme",
+	} {
+		t.Run(location, func(t *testing.T) {
+			client := newSSRFHTTPClient(false, nil)
+			var requests int
+			client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				requests++
+				if requests > 1 {
+					t.Fatalf("fetch followed unsafe redirect to %s", req.URL)
+				}
+				return &http.Response{
+					StatusCode: http.StatusFound,
+					Header:     http.Header{"Location": []string{location}},
+					Body:       io.NopCloser(strings.NewReader("")),
+					Request:    req,
+				}, nil
+			})
 
-	_, err := (&Fetcher{client: client, userAgent: "omnara-agent/test"}).Fetch(
-		context.Background(),
-		FetchRequest{URL: "https://example.com/start"},
-	)
-	providerErr, ok := AsProviderError(err)
-	if !ok || providerErr.Code != ErrorCodeFetchInvalidURL {
-		t.Fatalf("expected invalid-url downgrade error, got %v", err)
-	}
-	if requests != 1 {
-		t.Fatalf("requests = %d, want exactly one before rejecting redirect", requests)
+			_, err := (&Fetcher{client: client, userAgent: "omnara-agent/test"}).Fetch(context.Background(),
+				FetchRequest{URL: "https://example.com/start"})
+			providerErr, ok := AsProviderError(err)
+			if !ok || providerErr.Code != ErrorCodeFetchInvalidURL || !strings.Contains(providerErr.Message, want) {
+				t.Fatalf("expected %q invalid-url error, got %v", want, err)
+			}
+			require.Equal(t, 1, requests, "requests")
+		})
 	}
 }
 
@@ -513,21 +462,16 @@ func TestFetchSchemeValidationAndUpgrade(t *testing.T) {
 	} else if providerErr, ok := AsProviderError(err); !ok || providerErr.Code != ErrorCodeFetchInvalidURL {
 		t.Fatalf("expected invalid url error, got %v", err)
 	}
-	if _, err := prodFetcher().Fetch(context.Background(), FetchRequest{URL: "ftp://example.com/x"}); err == nil {
-		t.Fatal("ftp scheme must be rejected")
-	}
+	_, err := prodFetcher().Fetch(context.Background(), FetchRequest{URL: "ftp://example.com/x"})
+	require.Error(t, err, "ftp scheme must be rejected")
 	upgraded, err := normalizeFetchURL("http://example.com/page", false, nil)
-	if err != nil || upgraded != "https://example.com/page" {
-		t.Fatalf("https upgrade: %q %v", upgraded, err)
-	}
+	require.NoError(t, err, "https upgrade")
+	require.Equal(t, "https://example.com/page", upgraded, "https upgrade")
 	kept, err := normalizeFetchURL("http://example.com/page", true, nil)
-	if err != nil || kept != "http://example.com/page" {
-		t.Fatalf("dev mode should keep http: %q %v", kept, err)
-	}
+	require.NoError(t, err, "dev mode should keep http")
+	require.Equal(t, "http://example.com/page", kept, "dev mode should keep http")
 	listedPort, err := ssrf.ParseAllowlist([]string{"0.0.0.0/0:11434"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for rawURL, want := range map[string]string{
 		"http://93.184.216.34/":       "https://93.184.216.34/",
 		"http://93.184.216.34:11434/": "http://93.184.216.34:11434/",
@@ -551,22 +495,6 @@ func TestFetchTimeoutMapsToRetryableProviderError(t *testing.T) {
 	}
 }
 
-func TestFetchTruncatesExtractedContent(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/plain")
-		_, _ = w.Write([]byte(strings.Repeat("a", fetchExtractedCapChars+500)))
-	}))
-	defer server.Close()
-
-	result, err := devFetcher().Fetch(context.Background(), FetchRequest{URL: server.URL})
-	if err != nil {
-		t.Fatalf("fetch: %v", err)
-	}
-	if !result.Truncated || len(result.Content) != fetchExtractedCapChars {
-		t.Fatalf("truncated=%v len=%d", result.Truncated, len(result.Content))
-	}
-}
-
 func TestFetchDoesNotMarkMultibyteContentWithinCapTruncated(t *testing.T) {
 	body := strings.Repeat("é", fetchExtractedCapChars-5)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -576,16 +504,10 @@ func TestFetchDoesNotMarkMultibyteContentWithinCapTruncated(t *testing.T) {
 	defer server.Close()
 
 	result, err := devFetcher().Fetch(context.Background(), FetchRequest{URL: server.URL})
-	if err != nil {
-		t.Fatalf("fetch: %v", err)
-	}
+	require.NoError(t, err, "fetch")
 	if result.Truncated || result.Content != body {
-		t.Fatalf(
-			"truncated=%v runes=%d, want untruncated %d runes",
-			result.Truncated,
-			utf8.RuneCountInString(result.Content),
-			utf8.RuneCountInString(body),
-		)
+		t.Fatalf("truncated=%v runes=%d, want untruncated %d runes", result.Truncated,
+			utf8.RuneCountInString(result.Content), utf8.RuneCountInString(body))
 	}
 }
 
@@ -597,16 +519,8 @@ func TestFetchTruncatesExtractedContentOnRuneBoundary(t *testing.T) {
 	defer server.Close()
 
 	result, err := devFetcher().Fetch(context.Background(), FetchRequest{URL: server.URL})
-	if err != nil {
-		t.Fatalf("fetch: %v", err)
-	}
-	if !result.Truncated || utf8.RuneCountInString(result.Content) != fetchExtractedCapChars ||
-		!utf8.ValidString(result.Content) {
-		t.Fatalf(
-			"truncated=%v runes=%d valid=%v",
-			result.Truncated,
-			utf8.RuneCountInString(result.Content),
-			utf8.ValidString(result.Content),
-		)
-	}
+	require.NoError(t, err, "fetch")
+	require.True(t, result.Truncated, "truncated")
+	require.Equal(t, fetchExtractedCapChars, utf8.RuneCountInString(result.Content), "truncated")
+	require.True(t, utf8.ValidString(result.Content), "truncated")
 }

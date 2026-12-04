@@ -66,8 +66,10 @@ export interface BasicConfig {
   tools: BasicTool[]
   interactionHandlers: Record<string, AgentConfigDefinitionInteractionHandler>
   gitCredentials: AgentConfigDefinition['git_credentials']
+  codeMode: AgentConfigDefinition['code_mode']
   mcpServers: BasicMcpServer[]
   skillIds: string[]
+  agents?: AgentConfigDefinition['agents']
   memoryStores: BasicMemoryStore[]
   subagents: BasicSubagent[]
   maxSubagents: string
@@ -102,6 +104,7 @@ export const emptyBasicConfig: BasicConfig = {
   tools: [],
   interactionHandlers: {},
   gitCredentials: undefined,
+  codeMode: undefined,
   mcpServers: [],
   skillIds: [],
   memoryStores: [],
@@ -199,7 +202,12 @@ export function useAgentBuilderForm(
     tools: draft.tools,
     interactionHandlers: draft.interactionHandlers,
     gitCredentials: draft.gitCredentials,
+    codeMode: draft.codeMode,
     skillIds: draft.skillIds,
+    agents: draft.agents,
+    setAgents: (agents: BasicConfig['agents']) => {
+      patch({ agents })
+    },
     memoryStores: draft.memoryStores,
     mcpServers: draft.mcpServers,
     subagents: draft.subagents,
@@ -223,6 +231,9 @@ export function useAgentBuilderForm(
     },
     setGitCredentials: (gitCredentials: BasicConfig['gitCredentials']) => {
       patch({ gitCredentials })
+    },
+    setCodeMode: (codeMode: BasicConfig['codeMode']) => {
+      patch({ codeMode })
     },
     setSkillIds: (skillIds: string[]) => {
       patch({ skillIds })

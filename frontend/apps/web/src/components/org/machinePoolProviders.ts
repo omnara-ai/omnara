@@ -1,6 +1,4 @@
-import type { CreateMachinePoolRequest, MachinePool } from '@omnara/sdk'
-
-import { providerOptionStrings } from '@/lib/provider-options'
+import type { CreateMachinePoolRequest } from '@omnara/sdk'
 
 interface MachinePoolProviderDefinition {
   label: string
@@ -43,17 +41,6 @@ interface MachinePoolProviderDefinition {
 
 export type MachinePoolProvider = CreateMachinePoolRequest['provider']
 export type MachinePoolResourceMode = 'configured' | 'provider-resolved' | 'unsupported'
-
-export function machinePoolScopeValue(
-  provider: MachinePoolProvider,
-  config: MachinePool['provider_config'],
-) {
-  const scope = machinePoolProviderDefinitions[provider].scope
-  const value = scope ? providerOptionStrings(config)[scope.key] : undefined
-  if (provider !== 'modal') return value
-  const app = value?.trim()
-  return app === undefined || app === '' ? 'omnara' : app
-}
 
 export function machinePoolCoreProviderOptions(
   provider: MachinePoolProvider,
@@ -278,6 +265,24 @@ const e2b: MachinePoolProviderDefinition = {
   },
 }
 
+const novita: MachinePoolProviderDefinition = {
+  label: 'Novita',
+  resource: {
+    key: 'template',
+    label: 'Template',
+    placeholder: 'base',
+    description:
+      "A Novita template name or ID such as base, or one your team built. Machines take the template's CPU and memory, so the max vCPU and memory must be at least that size.",
+    descriptionHref: 'https://docs.novita.ai/guides/sandbox-template-build-operations',
+  },
+  resources: {
+    cpu: 'provider-resolved',
+    memoryMb: 'provider-resolved',
+    defaultCpu: '8',
+    defaultMemoryGb: '8',
+  },
+}
+
 const superserve: MachinePoolProviderDefinition = {
   label: 'Superserve',
   resource: {
@@ -354,6 +359,7 @@ export const machinePoolProviderDefinitions = {
   boxd,
   createos,
   e2b,
+  novita,
   superserve,
   agent37,
 } satisfies Record<MachinePoolProvider, MachinePoolProviderDefinition>

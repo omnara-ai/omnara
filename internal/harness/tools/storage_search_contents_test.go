@@ -9,6 +9,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage"
 	"github.com/omnara-ai/omnara/internal/storage/memorystore"
 	"github.com/omnara-ai/omnara/internal/testutil/testfs"
+	"github.com/stretchr/testify/require"
 )
 
 func TestSearchStoreContents(t *testing.T) {
@@ -17,14 +18,10 @@ func TestSearchStoreContents(t *testing.T) {
 	for name, content := range map[string]string{
 		"a.txt": "target\n", "b.txt": "target\n", "binary.bin": "target\n\x00binary", "empty.txt": "",
 	} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0600))
 	}
 	root, err := os.OpenRoot(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer func() { _ = root.Close() }()
 	store := memorystore.SearchStore{Name: "notes", Root: root}
 	for _, test := range []struct {
@@ -44,17 +41,13 @@ func TestSearchStoreContents(t *testing.T) {
 			input := searchRequestForTest(t, []string{"-e", "target"}, test.limit)
 			input.Path = "/memory/notes/" + test.path
 			input.matcher, err = storage.CompileFilePattern(input.Path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			output := &searchOutput{input: input}
 			searched, err := output.searchStoreContents(t.Context(), store)
 			if !errors.Is(err, test.wantErr) || searched != test.searched || output.result.MatchCount != test.matches {
 				t.Fatalf("searched=%v matches=%d error=%v", searched, output.result.MatchCount, err)
 			}
-			if output.result.Truncated != test.binary {
-				t.Fatalf("binary truncation=%v, want %v", output.result.Truncated, test.binary)
-			}
+			require.Equal(t, test.binary, output.result.Truncated, "binary truncation")
 			for _, line := range output.result.Lines {
 				if line.Path != "/memory/notes/a.txt" && line.Path != "/memory/notes/b.txt" &&
 					line.Path != "/memory/notes/binary.bin" {

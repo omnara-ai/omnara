@@ -202,7 +202,11 @@ func (s *Store) ListAgentsForProjects(
 }
 
 func (s *Store) GetAgentActivity(ctx context.Context, projectID, agentID uuid.UUID) (AgentActivity, error) {
-	rows, err := s.q.ListAgentActivityForAgents(
+	return getAgentActivity(ctx, s.q, projectID, agentID)
+}
+
+func getAgentActivity(ctx context.Context, q *dbsqlc.Queries, projectID, agentID uuid.UUID) (AgentActivity, error) {
+	rows, err := q.ListAgentActivityForAgents(
 		ctx,
 		dbsqlc.ListAgentActivityForAgentsParams{
 			ProjectIds: []uuid.UUID{projectID},

@@ -9,13 +9,12 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/storage/memorystore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/stretchr/testify/require"
 )
 
 func TestUploadedArtifactContentTypePrefersDetectedImageType(t *testing.T) {
 	var pngContent bytes.Buffer
-	if err := png.Encode(&pngContent, image.NewGray(image.Rect(0, 0, 1, 1))); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, png.Encode(&pngContent, image.NewGray(image.Rect(0, 0, 1, 1))))
 	for _, test := range []struct {
 		filename string
 		content  []byte
@@ -27,9 +26,8 @@ func TestUploadedArtifactContentTypePrefersDetectedImageType(t *testing.T) {
 		{filename: "diagram.svg", content: []byte("<svg/>"), want: "image/svg+xml"},
 		{filename: "notes", content: []byte("plain text"), want: "text/plain; charset=utf-8"},
 	} {
-		if got := uploadedArtifactContentType(test.filename, test.content); got != test.want {
-			t.Fatalf("uploadedArtifactContentType(%q) = %q, want %q", test.filename, got, test.want)
-		}
+		require.Equal(t, test.want, uploadedArtifactContentType(test.filename, test.content),
+			"uploadedArtifactContentType(%q)", test.filename)
 	}
 }
 
@@ -50,9 +48,7 @@ func TestCheckUploadSeen(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			err := checkUploadSeen(path, current, test.seen, test.found)
 			if test.want == "" {
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				return
 			}
 			if err == nil || err.Error() != test.want || !errors.Is(err, storeerr.ErrConflict) {

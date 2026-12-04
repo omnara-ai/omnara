@@ -1,12 +1,16 @@
 import { useToolCatalog } from '@omnara/react'
+import type { Agent } from '@omnara/sdk'
 import type { ReactNode } from 'react'
 
+import { AgentConfigAgentsField } from '@/components/agents/AgentConfigAgentsField'
+import { AgentConfigCodeModeField } from '@/components/agents/AgentConfigCodeModeField'
 import { AgentConfigGitCredentialsField } from '@/components/agents/AgentConfigGitCredentialsField'
 import { AgentConfigMachineSourcesField } from '@/components/agents/AgentConfigMachineSourcesField'
 import { AgentConfigMcpServersField } from '@/components/agents/AgentConfigMcpServersField'
 import { AgentConfigMemoryField } from '@/components/agents/AgentConfigMemoryField'
 import { AgentConfigSectionCard } from '@/components/agents/AgentConfigSectionCard'
 import { AgentConfigSkillsField } from '@/components/agents/AgentConfigSkillsField'
+import { newSubagent } from '@/components/agents/agentConfigSubagents'
 import { AgentConfigSubagentsField } from '@/components/agents/AgentConfigSubagentsField'
 import { AgentConfigToolsSection } from '@/components/agents/AgentConfigToolsSection'
 import type { AgentBuilderForm } from '@/components/agents/useAgentBuilderForm'
@@ -21,6 +25,7 @@ export function AgentConfigBasicForm({
   orgId,
   projectId,
   form,
+  agent,
   agentName,
   onBeforeOAuthRedirect,
   budget,
@@ -29,6 +34,7 @@ export function AgentConfigBasicForm({
   orgId: string
   projectId: string
   form: AgentBuilderForm
+  agent?: Agent
   agentName?: string
   onBeforeOAuthRedirect?: () => void
   budget?: BudgetDraft
@@ -103,21 +109,7 @@ export function AgentConfigBasicForm({
               onUnavailableIdsChange={form.reportUnavailableSkillIds}
             />
           )}
-          {form.isManaged('subagents') && (
-            <AgentConfigSubagentsField
-              orgId={orgId}
-              projectId={projectId}
-              subagents={form.subagents}
-              parentReasoningEffort={form.model.reasoningEffort}
-              maxSubagents={form.maxSubagents}
-              maxDepth={form.maxDepth}
-              onSubagentsChange={form.setSubagents}
-              onMaxSubagentsChange={
-                form.isManaged('max_subagents') ? form.setMaxSubagents : undefined
-              }
-              onMaxDepthChange={form.isManaged('max_depth') ? form.setMaxDepth : undefined}
-            />
-          )}
+          <AgentRelationshipFields agent={agent} form={form} orgId={orgId} projectId={projectId} />
           {form.isManaged('mcp') && (
             <AgentConfigMcpServersField
               orgId={orgId}
@@ -157,10 +149,59 @@ export function AgentConfigBasicForm({
                   onChange={form.setGitCredentials}
                 />
               )}
+              {form.isManaged('code_mode') && (
+                <AgentConfigCodeModeField value={form.codeMode} onChange={form.setCodeMode} />
+              )}
             </CollapsibleContent>
           </Collapsible>
         </div>
       </div>
     </FieldGroup>
+  )
+}
+
+function AgentRelationshipFields({
+  form,
+  agent,
+  orgId,
+  projectId,
+}: {
+  form: AgentBuilderForm
+  agent?: Agent
+  orgId: string
+  projectId: string
+}) {
+  const manageSubagents = form.isManaged('subagents')
+  const manageAgents = !agent?.parent_agent_id && form.isManaged('agents')
+  if (!manageSubagents && !manageAgents) return null
+  return (
+    <AgentConfigAgentsField
+      orgId={orgId}
+      projectId={projectId}
+      value={form.agents}
+      currentAgentId={agent?.id}
+      onChange={manageAgents ? form.setAgents : undefined}
+      onAddSubagent={
+        manageSubagents
+          ? () => {
+              form.setSubagents([...form.subagents, newSubagent()])
+            }
+          : undefined
+      }
+    >
+      {manageSubagents && form.subagents.length > 0 && (
+        <AgentConfigSubagentsField
+          orgId={orgId}
+          projectId={projectId}
+          subagents={form.subagents}
+          parentReasoningEffort={form.model.reasoningEffort}
+          maxSubagents={form.maxSubagents}
+          maxDepth={form.maxDepth}
+          onSubagentsChange={form.setSubagents}
+          onMaxSubagentsChange={form.isManaged('max_subagents') ? form.setMaxSubagents : undefined}
+          onMaxDepthChange={form.isManaged('max_depth') ? form.setMaxDepth : undefined}
+        />
+      )}
+    </AgentConfigAgentsField>
   )
 }

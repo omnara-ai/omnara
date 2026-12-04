@@ -22,18 +22,16 @@ import (
 	"github.com/omnara-ai/omnara/internal/outboundhttp"
 	"github.com/omnara-ai/omnara/internal/secrets"
 	"github.com/omnara-ai/omnara/internal/ssrf"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"golang.org/x/oauth2"
 )
 
 func oauthTestKeyWrapper(t *testing.T) secrets.KeyWrapper {
 	t.Helper()
-	keyWrapper, err := secrets.NewLocalKeyWrapper(
-		"test-key",
-		map[string][]byte{"test-key": []byte("0123456789abcdef0123456789abcdef")},
-	)
-	if err != nil {
-		t.Fatalf("new local key wrapper: %v", err)
-	}
+	keyWrapper, err := secrets.NewLocalKeyWrapper("test-key",
+		map[string][]byte{"test-key": []byte("0123456789abcdef0123456789abcdef")})
+	require.NoError(t, err, "new local key wrapper")
 	return keyWrapper
 }
 
@@ -41,24 +39,16 @@ func TestDetectAuthDiscoversChallengeMetadataAndAuthServer(t *testing.T) {
 	ts := newOAuthMCPTestServer(t, oauthMCPTestConfig{ChallengeScope: "files:read files:write", PKCE: true})
 
 	req, err := mcp.DetectAuth(context.Background(), ts.URL+"/mcp", localAuthOptions(ts.Client()))
-	if err != nil {
-		t.Fatalf("DetectAuth: %v", err)
-	}
-	if !req.Required {
-		t.Fatal("Required = false, want true")
-	}
-	if req.Resource != ts.URL+"/mcp" {
-		t.Fatalf("Resource = %q, want %q", req.Resource, ts.URL+"/mcp")
-	}
+	require.NoError(t, err, "DetectAuth")
+	require.True(t, req.Required, "Required = false, want true")
+	require.Equal(t, ts.URL+"/mcp", req.Resource, "Resource")
 	if got, want := strings.Join(req.Scopes, " "), "files:read files:write"; got != want {
 		t.Fatalf("Scopes = %q, want %q", got, want)
 	}
-	if req.ProtectedResourceMetadata == nil || len(req.ProtectedResourceMetadata.AuthorizationServers) != 1 {
-		t.Fatalf("missing protected resource metadata: %+v", req.ProtectedResourceMetadata)
-	}
-	if req.AuthorizationServer == nil || req.AuthorizationServer.TokenEndpoint != ts.URL+"/token" {
-		t.Fatalf("unexpected authorization server metadata: %+v", req.AuthorizationServer)
-	}
+	require.NotNil(t, req.ProtectedResourceMetadata, "missing protected resource metadata")
+	require.Len(t, req.ProtectedResourceMetadata.AuthorizationServers, 1, "missing protected resource metadata")
+	require.NotNil(t, req.AuthorizationServer, "unexpected authorization server metadata")
+	require.Equal(t, ts.URL+"/token", req.AuthorizationServer.TokenEndpoint, "unexpected authorization server metadata")
 }
 
 func TestDetectAuthDoesNotFetchInvalidChallengeMetadataURL(t *testing.T) {
@@ -77,24 +67,18 @@ func TestDetectAuthDoesNotFetchInvalidChallengeMetadataURL(t *testing.T) {
 		return baseTransport.RoundTrip(request)
 	})
 
-	if _, err := mcp.DetectAuth(context.Background(), ts.URL+"/mcp", localAuthOptions(&client)); err != nil {
-		t.Fatalf("DetectAuth: %v", err)
-	}
-	if fetchedInvalidURL.Load() {
-		t.Fatal("DetectAuth fetched a challenge metadata URL containing credentials")
-	}
+	_, err := mcp.DetectAuth(context.Background(), ts.URL+"/mcp", localAuthOptions(&client))
+	require.NoError(t, err, "DetectAuth")
+	require.False(t, fetchedInvalidURL.Load(), "DetectAuth fetched a challenge metadata URL containing credentials")
 }
 
 func TestDetectAuthAllowsInformationalMetadataURLsOutsideEndpointPolicy(t *testing.T) {
 	ts := newOAuthMCPTestServer(t, oauthMCPTestConfig{PKCE: true, InsecureInformationalMetadata: true})
 
 	requirement, err := mcp.DetectAuth(context.Background(), ts.URL+"/mcp", localAuthOptions(ts.Client()))
-	if err != nil {
-		t.Fatalf("DetectAuth: %v", err)
-	}
-	if got := requirement.AuthorizationServer.ServiceDocumentation; got != "http://docs.example.com/oauth#overview" {
-		t.Fatalf("ServiceDocumentation = %q", got)
-	}
+	require.NoError(t, err, "DetectAuth")
+	require.Equal(t, "http://docs.example.com/oauth#overview", requirement.AuthorizationServer.ServiceDocumentation,
+		"ServiceDocumentation")
 }
 
 func TestDetectAuthDoesNotFollowDiscoveryRedirects(t *testing.T) {
@@ -116,11 +100,18 @@ func TestDetectAuthDoesNotFollowDiscoveryRedirects(t *testing.T) {
 	t.Cleanup(source.Close)
 
 	_, err := mcp.DetectAuth(context.Background(), source.URL+"/mcp", localAuthOptions(source.Client()))
-	if !errors.Is(err, outboundhttp.ErrRedirect) {
-		t.Fatalf("DetectAuth error = %v, want redirect rejection", err)
+	require.ErrorIs(t, err, outboundhttp.ErrRedirect, "DetectAuth error = %v, want redirect rejection", err)
+	require.False(t, followed.Load(), "OAuth discovery followed a redirect")
+}
+
+func TestNewAuthOptionsEndpointClientLeavesResponseDeadlinesToCallers(t *testing.T) {
+	opts := mcp.NewAuthOptions(false, nil)
+	cloner, ok := opts.EndpointHTTPClient.Transport.(interface{ Clone() *http.Transport })
+	if !ok {
+		t.Fatalf("transport = %T, want an http.Transport", opts.EndpointHTTPClient.Transport)
 	}
-	if followed.Load() {
-		t.Fatal("OAuth discovery followed a redirect")
+	if timeout := cloner.Clone().ResponseHeaderTimeout; timeout != 0 {
+		t.Fatalf("response header timeout = %s, want disabled for long-running tool calls", timeout)
 	}
 }
 
@@ -132,20 +123,14 @@ func TestDetectAuthNoChallengeMeansAuthNotRequired(t *testing.T) {
 	t.Cleanup(ts.Close)
 
 	req, err := mcp.DetectAuth(context.Background(), ts.URL+"/mcp", localAuthOptions(ts.Client()))
-	if err != nil {
-		t.Fatalf("DetectAuth: %v", err)
-	}
-	if req.Required {
-		t.Fatal("Required = true, want false")
-	}
+	require.NoError(t, err, "DetectAuth")
+	require.False(t, req.Required, "Required = true, want false")
 }
 
 func TestStartOAuthBuildsAuthorizationURLWithSealedStateAndPKCE(t *testing.T) {
 	ts := newOAuthMCPTestServer(t, oauthMCPTestConfig{ChallengeScope: "files:read", PKCE: true})
 	req, err := mcp.DetectAuth(context.Background(), ts.URL+"/mcp", localAuthOptions(ts.Client()))
-	if err != nil {
-		t.Fatalf("DetectAuth: %v", err)
-	}
+	require.NoError(t, err, "DetectAuth")
 
 	keyWrapper := oauthTestKeyWrapper(t)
 	expiresAt := time.Now().UTC().Add(10 * time.Minute)
@@ -159,13 +144,9 @@ func TestStartOAuthBuildsAuthorizationURLWithSealedStateAndPKCE(t *testing.T) {
 		ExpiresAt:    expiresAt,
 		KeyWrapper:   keyWrapper,
 	})
-	if err != nil {
-		t.Fatalf("StartOAuth: %v", err)
-	}
+	require.NoError(t, err, "StartOAuth")
 	parsed, err := url.Parse(authURL)
-	if err != nil {
-		t.Fatalf("parse authorization URL: %v", err)
-	}
+	require.NoError(t, err, "parse authorization URL")
 	values := parsed.Query()
 	assertQuery(t, values, "response_type", "code")
 	assertQuery(t, values, "client_id", "client-123")
@@ -175,28 +156,21 @@ func TestStartOAuthBuildsAuthorizationURLWithSealedStateAndPKCE(t *testing.T) {
 	assertQuery(t, values, "code_challenge_method", "S256")
 
 	flow, err := mcp.OpenOAuthState(context.Background(), keyWrapper, values.Get("state"))
-	if err != nil {
-		t.Fatalf("OpenOAuthState: %v", err)
-	}
-	if string(flow.FlowData) != `{"secret_name":"linear"}` {
-		t.Fatalf("FlowData = %s, want caller data round-tripped", flow.FlowData)
-	}
-	if flow.EndpointURL != ts.URL+"/mcp" || flow.Resource != ts.URL+"/mcp" {
-		t.Fatalf("flow endpoint/resource = %q/%q, want MCP endpoint", flow.EndpointURL, flow.Resource)
-	}
+	require.NoError(t, err, "OpenOAuthState")
+	require.Equal(t, `{"secret_name":"linear"}`, string(flow.FlowData), "FlowData = %s, want caller data round-tripped",
+		flow.FlowData)
+	require.Equal(t, ts.URL+"/mcp", flow.EndpointURL, "flow endpoint/resource")
+	require.Equal(t, ts.URL+"/mcp", flow.Resource, "flow endpoint/resource")
 	if flow.TokenEndpoint != ts.URL+"/token" || flow.ClientID != "client-123" || flow.ClientSecret != "secret-456" {
 		t.Fatalf("flow client fields = %+v, want token endpoint and client credentials", flow)
 	}
 	if got, want := strings.Join(flow.Scopes, " "), "files:read"; got != want {
 		t.Fatalf("flow.Scopes = %q, want %q", got, want)
 	}
-	if !flow.ExpiresAt.Equal(expiresAt) {
-		t.Fatalf("flow.ExpiresAt = %v, want %v", flow.ExpiresAt, expiresAt)
-	}
+	require.True(t, flow.ExpiresAt.Equal(expiresAt), "flow.ExpiresAt = %v, want %v", flow.ExpiresAt, expiresAt)
 	hashed := sha256.Sum256([]byte(flow.CodeVerifier))
-	if base64.RawURLEncoding.EncodeToString(hashed[:]) != values.Get("code_challenge") {
-		t.Fatal("code_challenge does not match the sealed code verifier")
-	}
+	require.Equal(t, values.Get("code_challenge"), base64.RawURLEncoding.EncodeToString(hashed[:]),
+		"code_challenge does not match the sealed code verifier")
 }
 
 func TestOpenOAuthStateRejectsExpiredAndTamperedState(t *testing.T) {
@@ -214,23 +188,17 @@ func TestOpenOAuthStateRejectsExpiredAndTamperedState(t *testing.T) {
 		ExpiresAt:  time.Now().UTC().Add(-time.Minute),
 		KeyWrapper: keyWrapper,
 	})
-	if err != nil {
-		t.Fatalf("StartOAuth: %v", err)
-	}
+	require.NoError(t, err, "StartOAuth")
 	parsed, err := url.Parse(authURL)
-	if err != nil {
-		t.Fatalf("parse authorization URL: %v", err)
-	}
+	require.NoError(t, err, "parse authorization URL")
 	state := parsed.Query().Get("state")
-	if _, err := mcp.OpenOAuthState(context.Background(), keyWrapper, state); err == nil ||
-		!strings.Contains(err.Error(), "expired") {
-		t.Fatalf("OpenOAuthState error = %v, want expired error", err)
-	}
+	_, err = mcp.OpenOAuthState(context.Background(), keyWrapper, state)
+	require.Error(t, err, "OpenOAuthState error")
+	require.Contains(t, err.Error(), "expired", "OpenOAuthState error")
 	tampered := state[:len(state)-4] + "AAAA"
-	if _, err := mcp.OpenOAuthState(context.Background(), keyWrapper, tampered); err == nil ||
-		strings.Contains(err.Error(), "expired") {
-		t.Fatalf("OpenOAuthState error = %v, want authentication error for tampered state", err)
-	}
+	_, err = mcp.OpenOAuthState(context.Background(), keyWrapper, tampered)
+	require.Error(t, err, "OpenOAuthState error")
+	require.NotContains(t, err.Error(), "expired", "OpenOAuthState error")
 }
 
 func TestExchangeOAuthCodeSendsPKCEAndResource(t *testing.T) {
@@ -246,13 +214,10 @@ func TestExchangeOAuthCodeSendsPKCEAndResource(t *testing.T) {
 		HTTPClient:    ts.Client(),
 		AuthStyle:     oauth2.AuthStyleInParams,
 	})
-	if err != nil {
-		t.Fatalf("ExchangeOAuthCode: %v", err)
-	}
-	if token.AccessToken != "access-code-123" || token.RefreshToken != "refresh-code-123" ||
-		token.IDToken != "id-code-123" {
-		t.Fatalf("unexpected token set: %+v", token)
-	}
+	require.NoError(t, err, "ExchangeOAuthCode")
+	require.Equal(t, "access-code-123", token.AccessToken, "unexpected token set: %+v", token)
+	require.Equal(t, "refresh-code-123", token.RefreshToken, "unexpected token set: %+v", token)
+	require.Equal(t, "id-code-123", token.IDToken, "unexpected token set: %+v", token)
 	if got, want := strings.Join(token.Scopes, " "), "files:read"; got != want {
 		t.Fatalf("Scopes = %q, want %q", got, want)
 	}
@@ -279,12 +244,9 @@ func TestExchangeOAuthCodeAcceptsStringExpiresIn(t *testing.T) {
 		HTTPClient:    ts.Client(),
 		AuthStyle:     oauth2.AuthStyleInParams,
 	})
-	if err != nil {
-		t.Fatalf("ExchangeOAuthCode: %v", err)
-	}
-	if token.ExpiresIn <= 0 {
-		t.Fatal("ExpiresIn is not positive, want duration derived from string expires_in")
-	}
+	require.NoError(t, err, "ExchangeOAuthCode")
+	require.Greater(t, token.ExpiresIn, time.Duration(0),
+		"ExpiresIn is not positive, want duration derived from string expires_in")
 }
 
 func TestRefreshOAuthTokenSendsResourceAndPreservesRefreshToken(t *testing.T) {
@@ -298,15 +260,9 @@ func TestRefreshOAuthTokenSendsResourceAndPreservesRefreshToken(t *testing.T) {
 		HTTPClient:    ts.Client(),
 		AuthStyle:     oauth2.AuthStyleInParams,
 	})
-	if err != nil {
-		t.Fatalf("RefreshOAuthToken: %v", err)
-	}
-	if token.AccessToken != "access-refresh" {
-		t.Fatalf("AccessToken = %q, want access-refresh", token.AccessToken)
-	}
-	if token.RefreshToken != "refresh-old" {
-		t.Fatalf("RefreshToken = %q, want refresh-old", token.RefreshToken)
-	}
+	require.NoError(t, err, "RefreshOAuthToken")
+	require.Equal(t, "access-refresh", token.AccessToken, "AccessToken")
+	require.Equal(t, "refresh-old", token.RefreshToken, "RefreshToken")
 
 	form := ts.lastTokenForm(t)
 	assertForm(t, form, "grant_type", "refresh_token")
@@ -330,9 +286,8 @@ func TestOAuthTokenExchangeRejectsPublicHTTP(t *testing.T) {
 		Resource:      "https://mcp.example.com",
 		HTTPClient:    client,
 	})
-	if err == nil || !strings.Contains(err.Error(), "must use HTTPS") {
-		t.Fatalf("ExchangeOAuthCode error = %v, want secure token endpoint error", err)
-	}
+	require.Error(t, err, "ExchangeOAuthCode error")
+	require.Contains(t, err.Error(), "must use HTTPS", "ExchangeOAuthCode error")
 	_, err = mcp.RefreshOAuthToken(context.Background(), mcp.OAuthRefreshInput{
 		TokenEndpoint: "http://auth.example.com/token",
 		ClientID:      "client-123",
@@ -340,21 +295,16 @@ func TestOAuthTokenExchangeRejectsPublicHTTP(t *testing.T) {
 		Resource:      "https://mcp.example.com",
 		HTTPClient:    client,
 	})
-	if err == nil || !strings.Contains(err.Error(), "must use HTTPS") {
-		t.Fatalf("RefreshOAuthToken error = %v, want secure token endpoint error", err)
-	}
+	require.Error(t, err, "RefreshOAuthToken error")
+	require.Contains(t, err.Error(), "must use HTTPS", "RefreshOAuthToken error")
 }
 
 func TestOAuthTokenExchangeNeedsDevModeForPlainHTTPToListedLoopback(t *testing.T) {
 	ts := newOAuthMCPTestServer(t, oauthMCPTestConfig{PKCE: true})
 	serverURL, err := url.Parse(ts.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	endpointAllowlist, err := ssrf.ParseAllowlist([]string{serverURL.Host})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, devMode := range []bool{false, true} {
 		_, err := mcp.ExchangeOAuthCode(context.Background(), mcp.OAuthCodeExchangeInput{
 			TokenEndpoint: ts.URL + "/token",
@@ -363,11 +313,9 @@ func TestOAuthTokenExchangeNeedsDevModeForPlainHTTPToListedLoopback(t *testing.T
 			Code:          "code-123",
 			CodeVerifier:  "verifier-123",
 			Resource:      ts.URL + "/mcp",
-			HTTPClient: outboundhttp.NewPublicClient(
-				outboundhttp.PublicClientOptions{
-					AllowLoopback: devMode, Allowlist: endpointAllowlist, PlainHTTP: ssrf.PlainHTTPLoopbackOnly,
-				},
-			),
+			HTTPClient: outboundhttp.NewPublicClient(outboundhttp.PublicClientOptions{
+				AllowLoopback: devMode, Allowlist: endpointAllowlist, PlainHTTP: ssrf.PlainHTTPLoopbackOnly,
+			}),
 			AuthStyle: oauth2.AuthStyleInParams,
 		})
 		if devMode != (err == nil) || (!devMode && !errors.Is(err, ssrf.ErrBlockedAddress)) {
@@ -397,12 +345,8 @@ func TestOAuthTokenExchangeDoesNotFollowRedirects(t *testing.T) {
 		Resource:      "https://mcp.example.com",
 		HTTPClient:    tokenServer.Client(),
 	})
-	if !errors.Is(err, outboundhttp.ErrRedirect) {
-		t.Fatalf("ExchangeOAuthCode error = %v, want redirect rejection", err)
-	}
-	if redirected.Load() {
-		t.Fatal("OAuth token exchange followed a redirect")
-	}
+	require.ErrorIs(t, err, outboundhttp.ErrRedirect, "ExchangeOAuthCode error = %v, want redirect rejection", err)
+	require.False(t, redirected.Load(), "OAuth token exchange followed a redirect")
 }
 
 func TestOAuthTokenExchangeRejectsOversizedResponse(t *testing.T) {
@@ -425,9 +369,7 @@ func TestOAuthTokenExchangeRejectsOversizedResponse(t *testing.T) {
 				HTTPClient:    tokenServer.Client(),
 				AuthStyle:     oauth2.AuthStyleInParams,
 			})
-			if !errors.Is(err, mcp.ErrResponseTooLarge) {
-				t.Fatalf("ExchangeOAuthCode error = %v, want ErrResponseTooLarge", err)
-			}
+			require.ErrorIs(t, err, mcp.ErrResponseTooLarge, "ExchangeOAuthCode error = %v, want ErrResponseTooLarge", err)
 			if status == http.StatusUnauthorized && !strings.Contains(err.Error(), "HTTP 401") {
 				t.Fatalf("ExchangeOAuthCode error = %v, want HTTP status", err)
 			}
@@ -465,15 +407,12 @@ func TestOAuthTokenEndpointErrorsDoNotExposeResponseBody(t *testing.T) {
 				HTTPClient:    tokenServer.Client(),
 				AuthStyle:     oauth2.AuthStyleInParams,
 			})
-			if err == nil {
-				t.Fatal("RefreshOAuthToken returned nil error")
-			}
+			require.Error(t, err, "RefreshOAuthToken returned nil error")
 			if test.wantCode != "" && !strings.Contains(err.Error(), test.wantCode) {
 				t.Fatalf("RefreshOAuthToken error = %v, want OAuth error code %q", err, test.wantCode)
 			}
-			if strings.Contains(err.Error(), "do-not-log") {
-				t.Fatalf("RefreshOAuthToken error exposed response body: %v", err)
-			}
+			require.NotContains(t, err.Error(), "do-not-log", "RefreshOAuthToken error exposed response body: %v",
+				err)
 		})
 	}
 }
@@ -484,63 +423,38 @@ func TestDetectAuthRejectsAuthorizationServerWithoutPKCES256(t *testing.T) {
 		config oauthMCPTestConfig
 	}{
 		{name: "unsupported", config: oauthMCPTestConfig{}},
-		{
-			name: "metadata omitted",
-			config: oauthMCPTestConfig{
-				PKCE:                     true,
-				OmitCodeChallengeMethods: true,
-			},
-		},
+		{name: "metadata omitted", config: oauthMCPTestConfig{PKCE: true, OmitCodeChallengeMethods: true}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			ts := newOAuthMCPTestServer(t, test.config)
-			_, err := mcp.DetectAuth(
-				context.Background(),
-				ts.URL+"/mcp",
-				localAuthOptions(ts.Client()),
-			)
-			if err == nil || !strings.Contains(err.Error(), "PKCE") {
-				t.Fatalf("DetectAuth error = %v, want PKCE error", err)
-			}
+			_, err := mcp.DetectAuth(context.Background(), ts.URL+"/mcp", localAuthOptions(ts.Client()))
+			require.Error(t, err, "DetectAuth error")
+			require.Contains(t, err.Error(), "PKCE", "DetectAuth error")
 		})
 	}
 }
 
 func TestDetectAuthFallsBackToWellKnownProtectedResourceMetadata(t *testing.T) {
-	ts := newOAuthMCPTestServer(
-		t,
-		oauthMCPTestConfig{ChallengeScope: "", PKCE: true, OmitResourceMetadataChallenge: true},
-	)
+	ts := newOAuthMCPTestServer(t,
+		oauthMCPTestConfig{ChallengeScope: "", PKCE: true, OmitResourceMetadataChallenge: true})
 
 	req, err := mcp.DetectAuth(context.Background(), ts.URL+"/mcp", localAuthOptions(ts.Client()))
-	if err != nil {
-		t.Fatalf("DetectAuth: %v", err)
-	}
-	if !req.Required {
-		t.Fatal("Required = false, want true")
-	}
+	require.NoError(t, err, "DetectAuth")
+	require.True(t, req.Required, "Required = false, want true")
 	if got, want := strings.Join(req.Scopes, " "), "metadata:read"; got != want {
 		t.Fatalf("Scopes = %q, want %q", got, want)
 	}
 }
 
 func TestDetectAuthFallsBackToRootProtectedResourceMetadata(t *testing.T) {
-	ts := newOAuthMCPTestServer(
-		t,
-		oauthMCPTestConfig{PKCE: true, OmitResourceMetadataChallenge: true, ServeRootMetadataOnly: true},
-	)
+	ts := newOAuthMCPTestServer(t,
+		oauthMCPTestConfig{PKCE: true, OmitResourceMetadataChallenge: true, ServeRootMetadataOnly: true})
 
 	req, err := mcp.DetectAuth(context.Background(), ts.URL+"/mcp", localAuthOptions(ts.Client()))
-	if err != nil {
-		t.Fatalf("DetectAuth: %v", err)
-	}
-	if !req.Required {
-		t.Fatal("Required = false, want true")
-	}
-	if req.Resource != ts.URL {
-		t.Fatalf("Resource = %q, want %q", req.Resource, ts.URL)
-	}
+	require.NoError(t, err, "DetectAuth")
+	require.True(t, req.Required, "Required = false, want true")
+	require.Equal(t, ts.URL, req.Resource, "Resource")
 }
 
 func TestDetectAuthAcceptsRootProtectedResourceWithTrailingSlash(t *testing.T) {
@@ -551,12 +465,8 @@ func TestDetectAuthAcceptsRootProtectedResourceWithTrailingSlash(t *testing.T) {
 	})
 
 	req, err := mcp.DetectAuth(context.Background(), ts.URL+"/mcp", localAuthOptions(ts.Client()))
-	if err != nil {
-		t.Fatalf("DetectAuth: %v", err)
-	}
-	if want := ts.URL + "/"; req.Resource != want {
-		t.Fatalf("Resource = %q, want %q", req.Resource, want)
-	}
+	require.NoError(t, err, "DetectAuth")
+	require.Equal(t, ts.URL+"/", req.Resource, "Resource")
 }
 
 func TestDetectAuthSkipsHTTPAuthorizationServersOutsideDevMode(t *testing.T) {
@@ -575,12 +485,10 @@ func TestDetectAuthSkipsHTTPAuthorizationServersOutsideDevMode(t *testing.T) {
 			"resource":              "https://mcp.example/mcp",
 			"authorization_servers": []string{"https://a.example", "https://b.example"},
 		},
-		"https://a.example/.well-known/oauth-authorization-server": authServerMetadata(
-			"https://a.example", "http://127.0.0.1:8080/authorize",
-		),
-		"https://b.example/.well-known/oauth-authorization-server": authServerMetadata(
-			"https://b.example", "https://b.example/authorize",
-		),
+		"https://a.example/.well-known/oauth-authorization-server": authServerMetadata("https://a.example",
+			"http://127.0.0.1:8080/authorize"),
+		"https://b.example/.well-known/oauth-authorization-server": authServerMetadata("https://b.example",
+			"https://b.example/authorize"),
 	}
 	client := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
 		response := &http.Response{
@@ -616,12 +524,9 @@ func TestDetectAuthFallsBackToNextAuthorizationServer(t *testing.T) {
 	ts := newOAuthMCPTestServer(t, oauthMCPTestConfig{PKCE: true, BrokenFirstIssuer: true})
 
 	req, err := mcp.DetectAuth(context.Background(), ts.URL+"/mcp", localAuthOptions(ts.Client()))
-	if err != nil {
-		t.Fatalf("DetectAuth: %v", err)
-	}
-	if req.AuthorizationServer == nil || req.AuthorizationServer.TokenEndpoint != ts.URL+"/token" {
-		t.Fatalf("unexpected authorization server metadata: %+v", req.AuthorizationServer)
-	}
+	require.NoError(t, err, "DetectAuth")
+	require.NotNil(t, req.AuthorizationServer, "unexpected authorization server metadata")
+	require.Equal(t, ts.URL+"/token", req.AuthorizationServer.TokenEndpoint, "unexpected authorization server metadata")
 }
 
 func TestDetectAuthAcceptsMultiTenantIssuerAlias(t *testing.T) {
@@ -632,24 +537,17 @@ func TestDetectAuthAcceptsMultiTenantIssuerAlias(t *testing.T) {
 	})
 
 	req, err := mcp.DetectAuth(context.Background(), ts.URL+"/mcp", localAuthOptions(ts.Client()))
-	if err != nil {
-		t.Fatalf("DetectAuth: %v", err)
-	}
-	if req.AuthorizationServer == nil || req.AuthorizationServer.TokenEndpoint != ts.URL+"/token" {
-		t.Fatalf("unexpected authorization server metadata: %+v", req.AuthorizationServer)
-	}
+	require.NoError(t, err, "DetectAuth")
+	require.NotNil(t, req.AuthorizationServer, "unexpected authorization server metadata")
+	require.Equal(t, ts.URL+"/token", req.AuthorizationServer.TokenEndpoint, "unexpected authorization server metadata")
 }
 
 func TestDetectAuthRejectsSameOriginIssuerPathMismatch(t *testing.T) {
-	ts := newOAuthMCPTestServer(t, oauthMCPTestConfig{
-		PKCE:           true,
-		MetadataIssuer: "same-origin-alias",
-	})
+	ts := newOAuthMCPTestServer(t, oauthMCPTestConfig{PKCE: true, MetadataIssuer: "same-origin-alias"})
 
 	_, err := mcp.DetectAuth(context.Background(), ts.URL+"/mcp", localAuthOptions(ts.Client()))
-	if err == nil || !strings.Contains(err.Error(), "does not match issuer URL") {
-		t.Fatalf("DetectAuth error = %v, want issuer mismatch error", err)
-	}
+	require.Error(t, err, "DetectAuth error")
+	require.Contains(t, err.Error(), "does not match issuer URL", "DetectAuth error")
 }
 
 func TestDetectAuthKeepsTransientMetadataFailuresDistinctFromMissingMetadata(t *testing.T) {
@@ -697,12 +595,8 @@ func TestDetectAuthKeepsTransientMetadataFailuresDistinctFromMissingMetadata(t *
 			}
 
 			_, err := mcp.DetectAuth(context.Background(), server.URL+"/mcp", localAuthOptions(server.Client()))
-			if err == nil {
-				t.Fatal("DetectAuth error = nil")
-			}
-			if got := mcp.IsRetryableConnectionFailure(err); got != tt.wantRetryable {
-				t.Fatalf("IsRetryableConnectionFailure(%v) = %v, want %v", err, got, tt.wantRetryable)
-			}
+			require.Error(t, err, "DetectAuth error = nil")
+			require.Equal(t, tt.wantRetryable, mcp.IsRetryableConnectionFailure(err), "IsRetryableConnectionFailure(%v)", err)
 			if got := errors.Is(err, mcp.ErrOAuthMetadataUnavailable); got == tt.wantRetryable {
 				t.Fatalf("errors.Is(%v, ErrOAuthMetadataUnavailable) = %v, want %v", err, got, !tt.wantRetryable)
 			}
@@ -731,12 +625,9 @@ func TestDetectAuthDoesNotReportCanceledMetadataLookupAsMissingMetadata(t *testi
 	})
 
 	_, err := mcp.DetectAuth(ctx, server.URL+"/mcp", localAuthOptions(&client))
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("DetectAuth error = %v, want context.Canceled", err)
-	}
-	if errors.Is(err, mcp.ErrOAuthMetadataUnavailable) {
-		t.Fatalf("DetectAuth error = %v, want no ErrOAuthMetadataUnavailable", err)
-	}
+	require.ErrorIs(t, err, context.Canceled, "DetectAuth error = %v, want context.Canceled", err)
+	require.NotErrorIs(t, err, mcp.ErrOAuthMetadataUnavailable,
+		"DetectAuth error = %v, want no ErrOAuthMetadataUnavailable", err)
 }
 
 func TestDetectAuthErrorsOnUnexpectedProbeStatus(t *testing.T) {
@@ -746,9 +637,8 @@ func TestDetectAuthErrorsOnUnexpectedProbeStatus(t *testing.T) {
 	t.Cleanup(ts.Close)
 
 	_, err := mcp.DetectAuth(context.Background(), ts.URL+"/mcp", localAuthOptions(ts.Client()))
-	if err == nil || !strings.Contains(err.Error(), "503") {
-		t.Fatalf("DetectAuth error = %v, want unexpected HTTP 503 error", err)
-	}
+	require.Error(t, err, "DetectAuth error")
+	require.Contains(t, err.Error(), "503", "DetectAuth error")
 }
 
 func TestStartOAuthDoesNotMutateProvidedAuthMetadata(t *testing.T) {
@@ -769,23 +659,13 @@ func TestStartOAuthDoesNotMutateProvidedAuthMetadata(t *testing.T) {
 		ExpiresAt:    time.Now().UTC().Add(time.Minute),
 		KeyWrapper:   keyWrapper,
 	})
-	if err != nil {
-		t.Fatalf("StartOAuth: %v", err)
-	}
+	require.NoError(t, err, "StartOAuth")
 	parsed, err := url.Parse(authURL)
-	if err != nil {
-		t.Fatalf("parse authorization URL: %v", err)
-	}
+	require.NoError(t, err, "parse authorization URL")
 	flow, err := mcp.OpenOAuthState(context.Background(), keyWrapper, parsed.Query().Get("state"))
-	if err != nil {
-		t.Fatalf("OpenOAuthState: %v", err)
-	}
-	if flow.Resource != "https://example.com/mcp" {
-		t.Fatalf("Resource = %q, want canonical endpoint URI", flow.Resource)
-	}
-	if metadata.Resource != "" {
-		t.Fatalf("StartOAuth mutated input AuthMetadata.Resource to %q", metadata.Resource)
-	}
+	require.NoError(t, err, "OpenOAuthState")
+	require.Equal(t, "https://example.com/mcp", flow.Resource, "Resource")
+	require.Equal(t, "", metadata.Resource, "StartOAuth mutated input AuthMetadata.Resource to")
 }
 
 func TestRefreshOAuthTokenSendsClientSecretInBasicAuthHeader(t *testing.T) {
@@ -800,19 +680,13 @@ func TestRefreshOAuthTokenSendsClientSecretInBasicAuthHeader(t *testing.T) {
 		HTTPClient:    ts.Client(),
 		AuthStyle:     oauth2.AuthStyleInHeader,
 	})
-	if err != nil {
-		t.Fatalf("RefreshOAuthToken: %v", err)
-	}
+	require.NoError(t, err, "RefreshOAuthToken")
 	calls := ts.drainTokenCalls()
-	if len(calls) != 1 {
-		t.Fatalf("token endpoint called %d times, want 1", len(calls))
-	}
-	if !calls[0].basicSet || calls[0].basicUser != "client-123" {
-		t.Fatalf("basic auth user = %q (set=%v), want client-123", calls[0].basicUser, calls[0].basicSet)
-	}
-	if calls[0].form.Get("client_secret") != "" {
-		t.Fatal("client_secret must not be sent in the form when using basic auth")
-	}
+	require.Equal(t, 1, len(calls), "token endpoint called")
+	require.True(t, calls[0].basicSet, "basic auth user")
+	require.Equal(t, "client-123", calls[0].basicUser, "basic auth user")
+	require.Equal(t, "", calls[0].form.Get("client_secret"),
+		"client_secret must not be sent in the form when using basic auth")
 }
 
 func TestRefreshOAuthTokenAutoDetectFallsBackToFormParams(t *testing.T) {
@@ -831,22 +705,12 @@ func TestRefreshOAuthTokenAutoDetectFallsBackToFormParams(t *testing.T) {
 				Resource:      ts.URL + "/mcp",
 				HTTPClient:    ts.Client(),
 			})
-			if err != nil {
-				t.Fatalf("RefreshOAuthToken: %v", err)
-			}
-			if token.AccessToken != "access-refresh" {
-				t.Fatalf("AccessToken = %q, want access-refresh", token.AccessToken)
-			}
+			require.NoError(t, err, "RefreshOAuthToken")
+			require.Equal(t, "access-refresh", token.AccessToken, "AccessToken")
 			calls := ts.drainTokenCalls()
-			if len(calls) != 2 {
-				t.Fatalf("token endpoint called %d times, want 2", len(calls))
-			}
-			if !calls[0].basicSet {
-				t.Fatal("first attempt should use basic auth")
-			}
-			if calls[1].basicSet {
-				t.Fatal("second attempt should not use basic auth")
-			}
+			require.Equal(t, 2, len(calls), "token endpoint called")
+			require.True(t, calls[0].basicSet, "first attempt should use basic auth")
+			require.False(t, calls[1].basicSet, "second attempt should not use basic auth")
 			assertForm(t, calls[1].form, "client_id", "client-123")
 			assertForm(t, calls[1].form, "client_secret", "secret-456")
 		})
@@ -864,12 +728,9 @@ func TestRefreshOAuthTokenAutoDetectDoesNotRetryGrantFailures(t *testing.T) {
 		Resource:      ts.URL + "/mcp",
 		HTTPClient:    ts.Client(),
 	})
-	if err == nil || !strings.Contains(err.Error(), "invalid_grant") {
-		t.Fatalf("RefreshOAuthToken error = %v, want invalid_grant error", err)
-	}
-	if calls := ts.drainTokenCalls(); len(calls) != 1 {
-		t.Fatalf("token endpoint called %d times, want 1 (grant failures must not be retried)", len(calls))
-	}
+	require.Error(t, err, "RefreshOAuthToken error")
+	require.Contains(t, err.Error(), "invalid_grant", "RefreshOAuthToken error")
+	require.Len(t, ts.drainTokenCalls(), 1, "token endpoint called")
 }
 
 func TestRefreshOAuthTokenRejectsResponseMissingAccessToken(t *testing.T) {
@@ -883,9 +744,8 @@ func TestRefreshOAuthTokenRejectsResponseMissingAccessToken(t *testing.T) {
 		HTTPClient:    ts.Client(),
 		AuthStyle:     oauth2.AuthStyleInParams,
 	})
-	if err == nil || !strings.Contains(err.Error(), "missing access_token") {
-		t.Fatalf("RefreshOAuthToken error = %v, want missing access_token error", err)
-	}
+	require.Error(t, err, "RefreshOAuthToken error")
+	require.Contains(t, err.Error(), "missing access_token", "RefreshOAuthToken error")
 }
 
 type oauthMCPTestConfig struct {
@@ -1129,23 +989,18 @@ func writeJSON(t *testing.T, w http.ResponseWriter, value any) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	if _, err := w.Write(append(body, '\n')); err != nil {
-		t.Errorf("write response: %v", err)
-	}
+	_, err = w.Write(append(body, '\n'))
+	assert.NoError(t, err, "write response")
 }
 
 func assertQuery(t *testing.T, values url.Values, key, want string) {
 	t.Helper()
-	if got := values.Get(key); got != want {
-		t.Fatalf("query %s = %q, want %q", key, got, want)
-	}
+	require.Equal(t, want, values.Get(key), "query %s", key)
 }
 
 func assertForm(t *testing.T, values url.Values, key, want string) {
 	t.Helper()
-	if got := values.Get(key); got != want {
-		t.Fatalf("form %s = %q, want %q", key, got, want)
-	}
+	require.Equal(t, want, values.Get(key), "form %s", key)
 }
 
 func cloneForm(values url.Values) url.Values {
@@ -1183,17 +1038,12 @@ func TestDetectAuthProbesStatelessServersWithoutInitialize(t *testing.T) {
 	t.Cleanup(ts.Close)
 
 	req, err := mcp.DetectAuth(context.Background(), ts.URL+"/mcp", localAuthOptions(ts.Client()))
-	if err != nil {
-		t.Fatalf("DetectAuth: %v", err)
-	}
-	if req.Required {
-		t.Fatal("Required = true, want false")
-	}
+	require.NoError(t, err, "DetectAuth")
+	require.False(t, req.Required, "Required = true, want false")
 	mu.Lock()
 	defer mu.Unlock()
-	if len(methods) != 1 || methods[0] != "server/discover" {
-		t.Fatalf("probe methods = %v, want a single server/discover", methods)
-	}
+	require.Len(t, methods, 1, "probe methods")
+	require.Equal(t, "server/discover", methods[0], "probe methods")
 }
 
 func TestDetectAuthFallsBackToInitializeForSessionBasedServers(t *testing.T) {
@@ -1218,12 +1068,8 @@ func TestDetectAuthFallsBackToInitializeForSessionBasedServers(t *testing.T) {
 	t.Cleanup(ts.Close)
 
 	req, err := mcp.DetectAuth(context.Background(), ts.URL+"/mcp", localAuthOptions(ts.Client()))
-	if err != nil {
-		t.Fatalf("DetectAuth: %v", err)
-	}
-	if req.Required {
-		t.Fatal("Required = true, want false")
-	}
+	require.NoError(t, err, "DetectAuth")
+	require.False(t, req.Required, "Required = true, want false")
 	mu.Lock()
 	defer mu.Unlock()
 	if len(methods) != 2 || methods[0] != "server/discover" || methods[1] != "initialize" {
@@ -1258,9 +1104,8 @@ func TestDetectAuthFallsBackToInitializeWhenDiscoverReturnsMethodNotFound(t *tes
 	t.Cleanup(ts.Close)
 
 	_, err := mcp.DetectAuth(context.Background(), ts.URL+"/mcp", localAuthOptions(ts.Client()))
-	if !errors.Is(err, mcp.ErrOAuthMetadataUnavailable) {
-		t.Fatalf("DetectAuth error = %v, want the initialize challenge without OAuth metadata", err)
-	}
+	require.ErrorIs(t, err, mcp.ErrOAuthMetadataUnavailable,
+		"DetectAuth error = %v, want the initialize challenge without OAuth metadata", err)
 	mu.Lock()
 	defer mu.Unlock()
 	if len(methods) != 2 || methods[0] != "server/discover" || methods[1] != "initialize" {
@@ -1277,10 +1122,7 @@ func TestDetectAuthTreatsForbiddenDiscoverAsFinal(t *testing.T) {
 	t.Cleanup(ts.Close)
 
 	_, err := mcp.DetectAuth(context.Background(), ts.URL+"/mcp", localAuthOptions(ts.Client()))
-	if err == nil || !strings.Contains(err.Error(), "403") {
-		t.Fatalf("DetectAuth error = %v, want unexpected HTTP 403 error", err)
-	}
-	if got := requests.Load(); got != 1 {
-		t.Fatalf("probe requests = %d, want 1", got)
-	}
+	require.Error(t, err, "DetectAuth error")
+	require.Contains(t, err.Error(), "403", "DetectAuth error")
+	require.Equal(t, int32(1), requests.Load(), "probe requests")
 }

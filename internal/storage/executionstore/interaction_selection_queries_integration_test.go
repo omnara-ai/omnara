@@ -34,26 +34,16 @@ func TestInteractionSelectionOriginPrecedesBackgroundActor(t *testing.T) {
 	q := dbsqlc.New(unit.DB())
 	background := input
 	input.IntegrationTargetID = f.b.ID
-	require.NoError(t, executionstore.IntegrationApplyAdmissionDestination(
-		f.ctx,
-		unit,
-		testProjectID,
-		f.process.AgentID,
-		[]executionstore.AgentInputRecord{input, background, background},
-	))
+	require.NoError(t, executionstore.IntegrationApplyAdmissionDestination(f.ctx, unit, testProjectID,
+		f.process.AgentID, []executionstore.AgentInputRecord{input, background, background}))
 	selection, err := q.GetInteractionSelection(f.ctx, dbsqlc.GetInteractionSelectionParams{
 		ProjectID: testProjectID, AgentID: f.process.AgentID,
 	})
 	require.NoError(t, err)
 	require.Equal(t, "other", selection.HandlerKey)
 	require.Equal(t, f.b.ID, *selection.InteractionTargetID)
-	require.NoError(t, executionstore.IntegrationApplyAdmissionDestination(
-		f.ctx,
-		unit,
-		testProjectID,
-		f.process.AgentID,
-		[]executionstore.AgentInputRecord{background, background},
-	))
+	require.NoError(t, executionstore.IntegrationApplyAdmissionDestination(f.ctx, unit, testProjectID,
+		f.process.AgentID, []executionstore.AgentInputRecord{background, background}))
 	after, err := q.GetInteractionSelection(f.ctx, dbsqlc.GetInteractionSelectionParams{
 		ProjectID: testProjectID, AgentID: f.process.AgentID,
 	})
@@ -100,9 +90,8 @@ func TestInteractionSelectionConditionalQueries(t *testing.T) {
 	tx := integrationdb.BeginTx(t, f.ctx, pool)
 	defer func() { _ = tx.Rollback(f.ctx) }()
 	queries = nil
-	destination, err := executionstore.IntegrationCaptureInteractionDestinationTx(
-		f.ctx, tx, testProjectID, f.process.AgentID,
-	)
+	destination, err := executionstore.IntegrationCaptureInteractionDestinationTx(f.ctx, tx, testProjectID,
+		f.process.AgentID)
 	require.NoError(t, err)
 	require.Nil(t, destination)
 	require.Equal(t, []string{"GetInteractionSelection"}, queries)

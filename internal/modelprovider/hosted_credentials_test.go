@@ -14,6 +14,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/modelstore"
+	"github.com/stretchr/testify/require"
 )
 
 const testHostedAPIToken = "0123456789abcdef0123456789abcdef"
@@ -46,15 +47,9 @@ func TestHTTPHostedCredentialProvisionerBuildsAuthenticatedRoute(t *testing.T) {
 		HTTPClient: server.Client(),
 	}
 	response, err := provisioner.ProvisionHostedCredential(context.Background(), validHostedCredentialRequest())
-	if err != nil {
-		t.Fatalf("provision hosted credential: %v", err)
-	}
-	if response.CredentialValue != "sk-provisioned" {
-		t.Fatalf("credential value = %q, want provisioned value", response.CredentialValue)
-	}
-	if diff := cmp.Diff(validHostedCredentialRequest(), gotRequest); diff != "" {
-		t.Fatalf("provision request mismatch (-want +got):\n%s", diff)
-	}
+	require.NoError(t, err, "provision hosted credential")
+	require.Equal(t, "sk-provisioned", response.CredentialValue, "credential value")
+	require.Equal(t, "", cmp.Diff(validHostedCredentialRequest(), gotRequest), "provision request mismatch (-want +got)")
 }
 
 func TestHTTPHostedCredentialProvisionerAcceptsAdditiveResponseFields(t *testing.T) {
@@ -72,12 +67,8 @@ func TestHTTPHostedCredentialProvisionerAcceptsAdditiveResponseFields(t *testing
 		HTTPClient: server.Client(),
 	}
 	response, err := provisioner.ProvisionHostedCredential(context.Background(), validHostedCredentialRequest())
-	if err != nil {
-		t.Fatalf("provision credential: %v", err)
-	}
-	if response.CredentialValue != "secret" {
-		t.Fatalf("credential value = %q, want secret", response.CredentialValue)
-	}
+	require.NoError(t, err, "provision credential")
+	require.Equal(t, "secret", response.CredentialValue, "credential value")
 }
 
 func TestHTTPHostedCredentialProvisionerClassifiesRetryStatuses(t *testing.T) {
@@ -143,10 +134,9 @@ func TestHTTPHostedCredentialProvisionerClassifiesRetryStatuses(t *testing.T) {
 				errors.Is(err, ErrHostedCredentialConflict)) {
 				t.Fatalf("error = %v, want unclassified HTTP error", err)
 			}
-			if err == nil || strings.Contains(err.Error(), test.body) ||
-				strings.Contains(err.Error(), "sensitive-upstream-detail") {
-				t.Fatalf("failure exposes hosted error detail: %v", err)
-			}
+			require.Error(t, err, "failure exposes hosted error detail")
+			require.NotContains(t, err.Error(), test.body, "failure exposes hosted error detail")
+			require.NotContains(t, err.Error(), "sensitive-upstream-detail", "failure exposes hosted error detail")
 		})
 	}
 }
@@ -218,12 +208,9 @@ func TestHTTPHostedCredentialProvisionerRejectsUnsafeResponses(t *testing.T) {
 				HTTPClient: server.Client(),
 			}
 			_, err := provisioner.ProvisionHostedCredential(context.Background(), validHostedCredentialRequest())
-			if err == nil || !strings.Contains(err.Error(), test.wantError) {
-				t.Fatalf("error = %v, want containing %q", err, test.wantError)
-			}
-			if strings.Contains(err.Error(), test.body) {
-				t.Fatalf("error %q exposes hosted response body", err)
-			}
+			require.Error(t, err, "error")
+			require.Contains(t, err.Error(), test.wantError, "error")
+			require.NotContains(t, err.Error(), test.body, "error %q exposes hosted response body", err)
 		})
 	}
 }
@@ -246,9 +233,8 @@ func TestHTTPHostedCredentialProvisionerRejectsRedirect(t *testing.T) {
 		HTTPClient: redirect.Client(),
 	}
 	_, err := provisioner.ProvisionHostedCredential(context.Background(), validHostedCredentialRequest())
-	if err == nil || !strings.Contains(err.Error(), "HTTP 307") {
-		t.Fatalf("error = %v, want HTTP 307", err)
-	}
+	require.Error(t, err, "error")
+	require.Contains(t, err.Error(), "HTTP 307", "error")
 	select {
 	case <-destinationCalled:
 		t.Fatal("hosted client followed redirect")
@@ -258,44 +244,27 @@ func TestHTTPHostedCredentialProvisionerRejectsRedirect(t *testing.T) {
 
 func TestHostedAPIConfigurationValidation(t *testing.T) {
 	t.Parallel()
-	if err := ValidateHostedAPIBaseURL("http://hosted.example.test/internal"); err != nil {
-		t.Fatalf("HTTP hosted URL: %v", err)
-	}
-	if err := ValidateHostedAPIBaseURL("http://127.0.0.1:4310/internal"); err != nil {
-		t.Fatalf("loopback hosted URL: %v", err)
-	}
-	endpoint, err := hostedCredentialEndpoint(
-		"http://saas-api:4301/internal/",
-		HostedCredentialPath,
-	)
-	if err != nil || endpoint != "http://saas-api:4301/internal/model-provider-credentials" {
-		t.Fatalf("endpoint = %q err=%v", endpoint, err)
-	}
-	if err := ValidateHostedAPIToken(strings.Repeat("a", MinimumHostedAPITokenBytes-1)); err == nil {
-		t.Fatal("short hosted API token accepted")
-	}
-	if err := ValidateHostedAPIToken(testHostedAPIToken); err != nil {
-		t.Fatalf("valid hosted API token: %v", err)
-	}
+	require.NoError(t, ValidateHostedAPIBaseURL("http://hosted.example.test/internal"), "HTTP hosted URL")
+	require.NoError(t, ValidateHostedAPIBaseURL("http://127.0.0.1:4310/internal"), "loopback hosted URL")
+	endpoint, err := hostedCredentialEndpoint("http://saas-api:4301/internal/", HostedCredentialPath)
+	require.NoError(t, err, "endpoint")
+	require.Equal(t, "http://saas-api:4301/internal/model-provider-credentials", endpoint, "endpoint")
+	require.Error(t, ValidateHostedAPIToken(strings.Repeat("a", MinimumHostedAPITokenBytes-1)),
+		"short hosted API token accepted")
+	require.NoError(t, ValidateHostedAPIToken(testHostedAPIToken), "valid hosted API token")
 }
 
 func TestValidateHostedCredentialTemplateWireSize(t *testing.T) {
 	template := validHostedCredentialTemplate()
-	if err := ValidateHostedCredentialTemplateWireSize(template); err != nil {
-		t.Fatalf("normal hosted credential template: %v", err)
-	}
+	require.NoError(t, ValidateHostedCredentialTemplateWireSize(template), "normal hosted credential template")
 	template.Models[0].ProviderModelSlug = strings.Repeat("x", hostedCredentialMaxRequestBytes)
-	if err := ValidateHostedCredentialTemplateWireSize(template); err == nil ||
-		!strings.Contains(err.Error(), "request exceeds size limit") {
-		t.Fatalf("oversized template error = %v, want request size limit", err)
-	}
+	err := ValidateHostedCredentialTemplateWireSize(template)
+	require.Error(t, err, "oversized template error")
+	require.Contains(t, err.Error(), "request exceeds size limit", "oversized template error")
 }
 
 func validHostedCredentialRequest() HostedCredentialRequest {
-	creatorUserID, err := publicid.Encode(
-		publicid.KindUser,
-		uuid.MustParse("01922e74-9d00-7000-8000-000000000001"),
-	)
+	creatorUserID, err := publicid.Encode(publicid.KindUser, uuid.MustParse("01922e74-9d00-7000-8000-000000000001"))
 	if err != nil {
 		panic(err)
 	}

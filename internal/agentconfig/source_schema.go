@@ -37,10 +37,12 @@ type AgentConfigSource struct {
 	InteractionHandlers map[string]AgentConfigIntegrationCapabilitySource `json:"interaction_handlers,omitempty"`
 	GitCredentials      *GitCredentialsSource                             `json:"git_credentials,omitempty"`
 	Skills              []string                                          `json:"skills,omitempty"`
+	Agents              *AgentAccess[string]                              `json:"agents,omitempty"`
 	Subagents           map[string]AgentConfigSubagentSource              `json:"subagents,omitempty"`
 	MaxSubagents        *int                                              `json:"max_subagents,omitempty"`
 	MaxDepth            *int                                              `json:"max_depth,omitempty"`
 	MemoryStores        []MemoryStoreSource                               `json:"memory_stores,omitempty"`
+	CodeMode            *CodeModeSource                                   `json:"code_mode,omitempty"`
 }
 
 type MemoryStoreAccess string
@@ -92,6 +94,7 @@ type AgentConfigToolSource struct {
 	Enabled        *bool                     `json:"enabled,omitempty"`
 	Permission     *toolpermission.Selection `json:"permission,omitempty"`
 	Deferred       bool                      `json:"deferred,omitempty"`
+	CodeMode       *bool                     `json:"code_mode,omitempty"`
 	Description    string                    `json:"description,omitempty"`
 	InputSchema    json.RawMessage           `json:"input_schema,omitempty"`
 	TimeoutSeconds *int                      `json:"timeout_seconds,omitempty"`
@@ -103,6 +106,7 @@ type AgentConfigMCPSource struct {
 	DefaultEnabled *bool                               `json:"default_enabled,omitempty"`
 	Permission     *toolpermission.Selection           `json:"permission,omitempty"`
 	Deferred       bool                                `json:"deferred,omitempty"`
+	CodeMode       *bool                               `json:"code_mode,omitempty"`
 	Tools          map[string]AgentConfigMCPToolSource `json:"tools,omitempty"`
 }
 
@@ -117,6 +121,7 @@ type AgentConfigMCPToolSource struct {
 	Enabled    *bool                     `json:"enabled,omitempty"`
 	Permission *toolpermission.Selection `json:"permission,omitempty"`
 	Deferred   *bool                     `json:"deferred,omitempty"`
+	CodeMode   *bool                     `json:"code_mode,omitempty"`
 }
 
 func ParseSource(format SourceFormat, raw []byte) (AgentConfigSource, error) {

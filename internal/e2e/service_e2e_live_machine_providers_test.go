@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -38,10 +39,30 @@ const liveMachineDaemonVersion = "999.0.0"
 
 type liveMachineProvider struct {
 	name         string
+	provider     string
 	env          []string
 	prepareStack func(t *testing.T, keys []string) error
 	pool         func(keys []string) (credential string, pool map[string]any)
+	check        liveMachineCheck
 }
+
+type liveMachineCheck struct {
+	command string
+	output  string
+}
+
+const liveFirewallCheckCommand = `code() { curl -q -s -o /dev/null -m 5 -w '%{http_code}' "$@"; }; ` +
+	`printf 'allowed_https=%s allowed_http=%s forbidden=%s bypass=%s command_no_proxy=%s/%s startup_env=%s ` +
+	`startup_proxy=%s' "$(code https://example.com/)" "$(code http://example.com/)" "$(code https://example.org/)" ` +
+	`"$(code --noproxy '*' https://example.com/)" "$no_proxy" "${NO_PROXY:+set}" ` +
+	`"$(cat /tmp/omnara-live-startup-env)" "$(cat /tmp/omnara-live-startup-proxy)"`
+
+const liveFirewallStartupScript = `code() { curl -q -s -o /dev/null -m 10 -w '%{http_code}' "$@"; }; ` +
+	`printf %s "$LIVE_MACHINE_ENV" > /tmp/omnara-live-startup-env; ` +
+	`if [ "$http_proxy" = "$HTTP_PROXY" ] && [ "$https_proxy" = "$HTTPS_PROXY" ]; then same=same; else same=different; fi; ` +
+	`printf '%s startup_no_proxy=%s/%s startup_ca=%s startup_http=%s startup_https=%s' "$same" "$no_proxy" ` +
+	`"${NO_PROXY:+set}" "$REQUESTS_CA_BUNDLE" "$(code http://example.com/)" "$(code https://example.com/)" ` +
+	`> /tmp/omnara-live-startup-proxy`
 
 type liveMachineStack struct {
 	env         *serviceE2EEnvironment
@@ -73,6 +94,29 @@ func liveMachineProviders() []liveMachineProvider {
 				"max_total_memory_mb":       4096,
 			}
 		}},
+		{name: "blaxel-firewalled", provider: "blaxel", env: []string{"BL_API_KEY", "BL_WORKSPACE"},
+			pool: func(keys []string) (string, map[string]any) {
+				return keys[0], map[string]any{
+					"provider_config": map[string]any{"workspace": keys[1]},
+					"default_machine_provider_options": map[string]any{
+						"image": "blaxel/nextjs:latest", "region": "us-pdx-1", "internet_allowlist": []string{"example.com"},
+						"startup_script": liveFirewallStartupScript,
+					},
+					"default_machine_env": map[string]any{
+						"LIVE_MACHINE_ENV": "from-pool", "no_proxy": "user.invalid", "REQUESTS_CA_BUNDLE": "/user/ca.pem",
+					},
+					"default_machine_memory_mb": 4096,
+					"max_machine_memory_mb":     4096,
+					"max_total_memory_mb":       4096,
+				}
+			},
+			check: liveMachineCheck{
+				command: liveFirewallCheckCommand,
+				output: "allowed_https=200 allowed_http=200 forbidden=000 bypass=000 command_no_proxy=user.invalid/set " +
+					"startup_env=from-pool startup_proxy=same startup_no_proxy=user.invalid/set " +
+					"startup_ca=/user/ca.pem startup_http=200 startup_https=200",
+			},
+		},
 		{name: "daytona", env: []string{"DAYTONA_API_KEY"}, pool: func(keys []string) (string, map[string]any) {
 			return keys[0], map[string]any{
 				"default_machine_provider_options": map[string]any{"snapshot": "daytona-small", "target": "us"},
@@ -122,6 +166,15 @@ func liveMachineProviders() []liveMachineProvider {
 				"max_total_memory_mb":              2048,
 			}
 		}},
+		{name: "novita", env: []string{"NOVITA_API_KEY"}, pool: func(keys []string) (string, map[string]any) {
+			return keys[0], map[string]any{
+				"default_machine_provider_options": map[string]any{"template": "base"},
+				"max_machine_cpu":                  4,
+				"max_machine_memory_mb":            8192,
+				"max_total_cpu":                    4,
+				"max_total_memory_mb":              8192,
+			}
+		}},
 		{name: "superserve", env: []string{"SUPERSERVE_API_KEY"}, pool: func(keys []string) (string, map[string]any) {
 			return keys[0], map[string]any{
 				"default_machine_provider_options": map[string]any{"template": "superserve/base"},
@@ -169,7 +222,7 @@ func TestServiceE2ELiveMachineProviders(t *testing.T) {
 			}
 			require.NoError(t, prepareErrs[provider.name], "prepare the stack for %s", provider.name)
 			credential, pool := provider.pool(keys)
-			runLiveMachineProviderJourney(t, ctx, stack, provider.name, credential, pool)
+			runLiveMachineProviderJourney(t, ctx, stack, provider, credential, pool)
 		})
 	}
 }
@@ -208,13 +261,14 @@ func liveMachineProviderKeys(names []string) ([]string, bool) {
 }
 
 func runLiveMachineProviderJourney(
-	t *testing.T, ctx context.Context, stack liveMachineStack, provider, credential string, pool map[string]any,
+	t *testing.T, ctx context.Context, stack liveMachineStack, provider liveMachineProvider, credential string,
+	pool map[string]any,
 ) {
 	env, worker, maintenance := stack.env, stack.worker, stack.maintenance
-	seed := "live-machine-" + provider
+	seed := "live-machine-" + provider.name
 	project := env.bootstrapProjectViaAPI(t, ctx, seed, "openai-prod", "service-e2e-local")
 
-	nonce := "omnara-live-" + provider + "-" + env.seed
+	nonce := "omnara-live-" + provider.name + "-" + env.seed
 	uploadPath := "/tmp/" + nonce + "-upload.txt"
 	downloadPath := "/tmp/" + nonce + "-download.txt"
 	finalText := "LIVE_MACHINE_DONE_" + nonce
@@ -281,6 +335,23 @@ func runLiveMachineProviderJourney(
 				fail(w, http.StatusBadRequest, "downloaded file read back as state=%q output=%q", result.State, result.Output)
 				return
 			}
+			if provider.check.command == "" {
+				writeOpenAIMessage(w, fail, "resp_done", finalText)
+				return
+			}
+			writeOpenAIFunctionCall(w, fail, "resp_check", "check", "run_command", map[string]any{
+				"command": provider.check.command, "wait_ms": 30000,
+			})
+		case 6:
+			result, ok := fakeModelProcessResult(w, body, fail, "check")
+			if !ok {
+				return
+			}
+			if provider.check.command == "" || strings.TrimSpace(result.Output) != provider.check.output {
+				fail(w, http.StatusBadRequest, "check printed state=%q output=%q, want %q",
+					result.State, result.Output, provider.check.output)
+				return
+			}
 			writeOpenAIMessage(w, fail, "resp_done", finalText)
 		default:
 			fail(w, http.StatusBadRequest, "unexpected model request: %s", mustJSONString(body))
@@ -296,7 +367,7 @@ func runLiveMachineProviderJourney(
 	}, "", project.adminToken, http.StatusCreated)
 	poolName := seed + "-pool"
 	pool["name"] = poolName
-	pool["provider"] = provider
+	pool["provider"] = cmp.Or(provider.provider, provider.name)
 	pool["provider_auth_secret_id"] = testutil.RequireType[string](t, secret["id"])
 	pool["max_total_machines"] = 1
 	created := env.requestJSON(t, ctx, http.MethodPost, "/api/v1/orgs/"+project.orgID+"/machine-pools",
@@ -308,18 +379,12 @@ func runLiveMachineProviderJourney(
 		defer cancel()
 		request, err := env.newAPIRequest(ctx, http.MethodDelete,
 			"/api/v1/orgs/"+project.orgID+"/machine-pools/"+poolID, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		request.Header.Set("Authorization", "Bearer "+project.adminToken)
 		response, err := http.DefaultClient.Do(request)
-		if err != nil {
-			t.Fatalf("delete live machine pool: %v", err)
-		}
+		require.NoError(t, err, "delete live machine pool")
 		_ = response.Body.Close()
-		if response.StatusCode != http.StatusNoContent {
-			t.Fatalf("delete live machine pool status = %d", response.StatusCode)
-		}
+		require.Equal(t, http.StatusNoContent, response.StatusCode, "delete live machine pool status")
 		waitForServiceE2EConditionUntil(t, ctx, time.Now().Add(5*time.Minute), func() (bool, string) {
 			var remaining int
 			var detail string
@@ -363,9 +428,8 @@ tools:
 			"config":                     testutil.RequireType[string](t, config["id"]),
 			"expected_current_config_id": project.configID,
 		}, "", project.adminToken, http.StatusOK)
-	project.configID = testutil.RequireType[string](
-		t, testutil.RequireType[map[string]any](t, profile["current_config"])["id"],
-	)
+	project.configID = testutil.RequireType[string](t,
+		testutil.RequireType[map[string]any](t, profile["current_config"])["id"])
 	agentID := project.createAgent(t, ctx)
 
 	waitForServiceE2EConditionUntil(t, ctx, time.Now().Add(5*time.Minute), func() (bool, string) {
@@ -395,12 +459,13 @@ FROM machines machine WHERE machine.machine_pool_id = $1`, poolUUID).Scan(&state
 	})
 
 	project.createInput(t, ctx, agentID, "Write a file, upload it, download it, and read it back.")
-	waitForServiceE2ETextOutput(t, ctx, env,
-		mustDecodeServiceE2EPublicID(t, publicid.KindProject, project.projectID),
+	waitForServiceE2ETextOutput(t, ctx, env, mustDecodeServiceE2EPublicID(t, publicid.KindProject, project.projectID),
 		mustDecodeServiceE2EPublicID(t, publicid.KindAgent, agentID), finalText, modelFailures, worker)
-	if requests.Load() != 5 {
-		t.Fatalf("model requests = %d, want 5", requests.Load())
+	wantRequests := int64(5)
+	if provider.check.command != "" {
+		wantRequests = 6
 	}
+	require.Equal(t, wantRequests, requests.Load(), "model requests")
 }
 
 func requireLiveMachineTunnelOnlyServesDaemonRoutes(t *testing.T, ctx context.Context, env *serviceE2EEnvironment) {
@@ -438,9 +503,7 @@ func requireLiveMachineTunnelOnlyServesDaemonRoutes(t *testing.T, ctx context.Co
 func exposeLiveMachineAPI(t *testing.T, ctx context.Context, env *serviceE2EEnvironment) {
 	t.Helper()
 	cloudflared, err := exec.LookPath("cloudflared")
-	if err != nil {
-		t.Fatalf("cloudflared is required so sandboxes can reach the local API: %v", err)
-	}
+	require.NoError(t, err, "cloudflared is required so sandboxes can reach the local API")
 	var publicURL atomic.Value
 	publicURL.Store("")
 	mux := http.NewServeMux()
@@ -450,13 +513,10 @@ func exposeLiveMachineAPI(t *testing.T, ctx context.Context, env *serviceE2EEnvi
 			"-X github.com/omnara-ai/omnara/internal/omnarad.version="+liveMachineDaemonVersion, "-o", binary, "./cmd/daemon")
 		build.Dir = env.repoRoot
 		build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+arch)
-		if output, err := build.CombinedOutput(); err != nil {
-			t.Fatalf("build linux/%s omnarad: %v\n%s", arch, err, output)
-		}
+		output, err := build.CombinedOutput()
+		require.NoError(t, err, "build linux/%s %s", arch, output)
 		daemon, err := os.ReadFile(binary)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		digest := sha256.Sum256(daemon)
 		mux.HandleFunc("GET /omnarad-releases/linux-"+arch+".txt", func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = fmt.Fprintf(w, "version=%s\nurl=%s/omnarad-releases/omnarad-linux-%s\nsha256=%x\n",
@@ -467,9 +527,7 @@ func exposeLiveMachineAPI(t *testing.T, ctx context.Context, env *serviceE2EEnvi
 		})
 	}
 	apiURL, err := url.Parse(env.apiURL)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	proxy := httputil.NewSingleHostReverseProxy(apiURL)
 	mux.Handle("/api/v1/daemon/", proxy)
 	mux.Handle("GET /install/omnarad.sh", proxy)
@@ -484,12 +542,8 @@ func exposeLiveMachineAPI(t *testing.T, ctx context.Context, env *serviceE2EEnvi
 
 	tunnel := exec.Command(cloudflared, "tunnel", "--no-autoupdate", "--url", front.URL)
 	stderr, err := tunnel.StderrPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := tunnel.Start(); err != nil {
-		t.Fatalf("start cloudflared: %v", err)
-	}
+	require.NoError(t, err)
+	require.NoError(t, tunnel.Start(), "start cloudflared")
 	t.Cleanup(func() {
 		_ = tunnel.Process.Kill()
 		_ = tunnel.Wait()

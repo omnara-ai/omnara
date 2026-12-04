@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -15,6 +14,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/daemonprotocol"
 	"github.com/omnara-ai/omnara/observability/metrics"
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
+	"github.com/stretchr/testify/require"
 )
 
 func TestDaemonSocketExitAppearsInRequestLog(t *testing.T) {
@@ -61,9 +61,7 @@ func TestDaemonSocketExitAppearsInRequestLog(t *testing.T) {
 			if response != nil && response.Body != nil {
 				defer func() { _ = response.Body.Close() }()
 			}
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer func() { _ = conn.CloseNow() }()
 			select {
 			case <-accepted:
@@ -77,9 +75,7 @@ func TestDaemonSocketExitAppearsInRequestLog(t *testing.T) {
 			}
 			select {
 			case err := <-finished:
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 			case <-t.Context().Done():
 				t.Fatal("socket handler did not finish")
 			}
@@ -116,9 +112,7 @@ func TestDaemonSocketCancellationClassification(t *testing.T) {
 			if tt.localClose != 0 {
 				socket.close(tt.localClose, "private_close_reason")
 			}
-			if got := socket.cancellationCause(tt.err); !errors.Is(got, tt.want) {
-				t.Fatalf("cause = %v, want %v", got, tt.want)
-			}
+			require.ErrorIs(t, socket.cancellationCause(tt.err), tt.want, "cause")
 		})
 	}
 }

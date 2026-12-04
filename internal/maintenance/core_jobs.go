@@ -17,6 +17,7 @@ import (
 
 const (
 	runtimeLockReapBatchSize     int32 = 100
+	programToolCallReapBatchSize       = 100
 	daemonRuntimeExpiryBatchSize int32 = 100
 	customToolExpiryBatchSize    int32 = 100
 	assistantUpdateBatchSize     int32 = 100
@@ -31,6 +32,20 @@ func reapRuntimeLocks(
 	return func(ctx context.Context) maintenanceResult {
 		count, err := reap(ctx, runtimeLockReapBatchSize)
 		return reportMaintenanceCount(ctx, log, "reap expired runtime locks", "reaped expired runtime locks", count, err)
+	}
+}
+
+func reapProgramToolCalls(
+	log *slog.Logger,
+	reap func(context.Context, int) (int, error),
+) func(context.Context) maintenanceResult {
+	return func(ctx context.Context) maintenanceResult {
+		count, err := reap(ctx, programToolCallReapBatchSize)
+		result := reportMaintenanceCount(
+			ctx, log, "reap program tool calls", "reaped program tool calls", int64(count), err,
+		)
+		result.more = count >= programToolCallReapBatchSize
+		return result
 	}
 }
 

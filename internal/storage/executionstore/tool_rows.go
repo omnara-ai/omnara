@@ -17,6 +17,8 @@ func toolCallRecordFromGetSQLC(row dbsqlc.GetToolCallRow) ToolCallRecord {
 		row.State, row.Outcome, row.RuntimeLockID,
 		row.ResultContentParts, row.CreatedAt, row.CompletedAt,
 	)
+	record.Caller = row.Caller
+	record.ParentToolCallID = storeutil.IDFromPtr(row.ParentToolCallID)
 	record.TimeoutSeconds = row.TimeoutSeconds
 	return record
 }
@@ -97,5 +99,6 @@ func toolCallRecordFromSQLC(
 		RuntimeLockID:      storeutil.IDFromPtr(runtimeLockID),
 		ResultContentParts: json.RawMessage(resultContentParts),
 		CompletedAt:        completedAt,
+		Caller:             "model",
 	}
 }
