@@ -5,7 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
+	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/stretchr/testify/require"
 )
@@ -34,6 +36,39 @@ func TestNewProviderUsesTheConfiguredDomain(t *testing.T) {
 	} {
 		_, err := newProvider(rawJSON(t, config), providers.RuntimeConfig{ProviderAuthToken: "key"})
 		require.Error(t, err, "%v", config)
+	}
+}
+
+func TestNewProviderReadsTheEgressProxy(t *testing.T) {
+	secretUUID := uuid.New()
+	secretID, err := publicid.Encode(publicid.KindSecret, secretUUID)
+	require.NoError(t, err)
+	raw := rawJSON(t, map[string]any{"egress_proxy": map[string]any{
+		"address": " proxy.example.com:1080 ", "username": "omnara", "password_secret_id": secretID, "tls": true,
+	}})
+	runtimeConfig := providers.RuntimeConfig{ProviderAuthToken: "key"}
+	p, err := newProvider(raw, runtimeConfig)
+	require.NoError(t, err)
+	require.Equal(t, &egressProxyConfig{
+		Address:          "proxy.example.com:1080",
+		Username:         "omnara",
+		PasswordSecretID: secretID,
+		TLS:              true,
+		passwordSecret:   secretUUID,
+	}, p.egressProxy)
+
+	for _, invalid := range []map[string]any{
+		{"address": "proxy.example.com"},
+		{"address": ":1080"},
+		{"address": "proxy.example.com:"},
+		{"address": "proxy.example.com:1080", "password": "hunter2"},
+		{"address": "proxy.example.com:1080", "username": "omnara", "tls": true},
+		{"address": "proxy.example.com:1080", "username": "omnara", "password_secret_id": secretID},
+		{"address": "proxy.example.com:1080", "username": "omnara", "password_secret_id": "hunter2", "tls": true},
+	} {
+		_, err := newProvider(rawJSON(t, map[string]any{"egress_proxy": invalid}), runtimeConfig)
+		require.Error(t, err, "%v", invalid)
+		require.NotContains(t, err.Error(), "hunter2")
 	}
 }
 

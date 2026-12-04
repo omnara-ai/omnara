@@ -1,6 +1,8 @@
 package e2b
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -105,6 +107,51 @@ func TestProvisionCreatesSandboxAndStartsDaemon(t *testing.T) {
 	require.Equal(t, daemonprotocol.ProviderInjectedMachineToken, start.Process.Envs["OMNARA_MACHINE_TOKEN"])
 	require.Equal(t, "value", start.Process.Envs["USER_KEY"])
 	require.Equal(t, providers.ManagedBootScriptPayload(), start.Process.Envs[providers.ManagedBootstrapScriptEnvVar])
+}
+
+func TestProvisionSendsMachineTrafficThroughTheEgressProxy(t *testing.T) {
+	secretID := uuid.New()
+	a := &fakeAPI{}
+	p := testProvider(a)
+	p.egressProxy = &egressProxyConfig{
+		Address:        "proxy.example.com:1080",
+		Username:       "user",
+		TLS:            true,
+		passwordSecret: secretID,
+	}
+	p.readSecret = func(_ context.Context, id uuid.UUID) (string, error) {
+		require.Equal(t, secretID, id)
+		return "secret", nil
+	}
+	_, err := p.PrepareProvisioning(t.Context(), testProvisioning(t))
+	require.NoError(t, err)
+	_, err = p.ProvisionMachine(t.Context(), uuid.New(), uuid.New(), testProvisioning(t), "machine-token", nil, true)
+	require.NoError(t, err)
+	require.Len(t, a.creates, 1)
+	network, err := json.Marshal(a.creates[0].Network)
+	require.NoError(t, err)
+	require.JSONEq(t, `{
+		"allowPublicTraffic": false,
+		"rules": {"api.omnara.test": [{"transform": {"headers": {"X-Omnara-Machine-Token": "machine-token"}}}]},
+		"allowOut": ["api.omnara.test", "0.0.0.0/0"],
+		"denyOut": ["0.0.0.0/0"],
+		"egressProxy": {"address": "proxy.example.com:1080", "username": "user", "password": "secret", "tls": {"enabled": true}}
+	}`, string(network))
+}
+
+func TestPrepareProvisioningFailsWhenTheProxyPasswordCannotBeRead(t *testing.T) {
+	p := testProvider(&fakeAPI{})
+	p.egressProxy = &egressProxyConfig{
+		Address:        "proxy.example.com:1080",
+		Username:       "user",
+		TLS:            true,
+		passwordSecret: uuid.New(),
+	}
+	p.readSecret = func(context.Context, uuid.UUID) (string, error) {
+		return "", errors.New("secret is unavailable")
+	}
+	_, err := p.PrepareProvisioning(t.Context(), testProvisioning(t))
+	require.ErrorContains(t, err, "read egress_proxy password secret: secret is unavailable")
 }
 
 func TestProvisionAdoptsDaemonWhoseStartResponseWasLost(t *testing.T) {

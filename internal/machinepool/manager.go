@@ -736,9 +736,12 @@ func (m Manager) providerForMachine(
 		OmnaraAPIURL:       m.PublicAPIURL,
 		DaemonDownloadURLs: m.DaemonDownloadURLs,
 		ProviderAuthToken:  providerAuthToken,
-		HTTPRecorder:       m.HTTPRecorder,
-		HTTPClient:         m.ProviderHTTPClient,
-		EndpointAllowlist:  m.EndpointAllowlist,
+		ReadSecret: func(ctx context.Context, secretID uuid.UUID) (string, error) {
+			return m.Execution.ResolveMachineProviderConfigSecret(ctx, pool.OrgID, secretID)
+		},
+		HTTPRecorder:      m.HTTPRecorder,
+		HTTPClient:        m.ProviderHTTPClient,
+		EndpointAllowlist: m.EndpointAllowlist,
 	}
 	provider, err := definition.NewProvider(pool.ProviderConfig, runtimeConfig)
 	if err != nil {

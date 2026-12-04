@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/google/uuid"
+	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/stretchr/testify/require"
@@ -125,6 +127,38 @@ func TestParseDaytonaProviderConfigDefaults(t *testing.T) {
 	require.NoError(t, err, "parse empty daytona provider config")
 	if config.APIBaseURL != apiBaseURL || config.AllowedSnapshots != nil || config.AllowedTargets != nil {
 		t.Fatalf("default daytona provider config = %+v", config)
+	}
+}
+
+func TestParseDaytonaProviderConfigOutboundProxy(t *testing.T) {
+	secretUUID := uuid.New()
+	secretID, err := publicid.Encode(publicid.KindSecret, secretUUID)
+	require.NoError(t, err)
+	login := `"username":"omnara","password_secret_id":"` + secretID + `"`
+	raw := json.RawMessage(`{"outbound_proxy":{"url":" https://proxy.example.com:3128 ",` + login + `}}`)
+	config, err := parseProviderConfig(raw)
+	require.NoError(t, err)
+	require.Equal(t, &outboundProxyConfig{
+		URL:              "https://proxy.example.com:3128",
+		Username:         "omnara",
+		PasswordSecretID: secretID,
+		passwordSecret:   secretUUID,
+	}, config.OutboundProxy)
+	_, err = parseProviderConfig(json.RawMessage(`{"outbound_proxy":{"url":"http://proxy.example.com:3128"}}`))
+	require.NoError(t, err)
+
+	for _, proxy := range []string{
+		`{"url":"socks5://proxy.example.com:1080"}`,
+		`{"url":"proxy.example.com:3128"}`,
+		`{"url":"https://omnara:hunter2@proxy.example.com"}`,
+		`{"url":"https://proxy.example.com","username":"omnara"}`,
+		`{"url":"https://proxy.example.com","password_secret_id":"` + secretID + `"}`,
+		`{"url":"http://proxy.example.com",` + login + `}`,
+		`{"url":"https://proxy.example.com","username":"omnara","password_secret_id":"hunter2"}`,
+	} {
+		_, err := parseProviderConfig(json.RawMessage(`{"outbound_proxy":` + proxy + `}`))
+		require.ErrorContains(t, err, "outbound_proxy", proxy)
+		require.NotContains(t, err.Error(), "hunter2")
 	}
 }
 

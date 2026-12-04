@@ -37,6 +37,7 @@ type RuntimeConfig struct {
 	OmnaraAPIURL       string
 	DaemonDownloadURLs []string
 	ProviderAuthToken  string
+	ReadSecret         func(context.Context, uuid.UUID) (string, error)
 	HTTPRecorder       *metrics.HTTPClientRecorder
 	HTTPClient         *http.Client
 	EndpointAllowlist  *ssrf.Allowlist

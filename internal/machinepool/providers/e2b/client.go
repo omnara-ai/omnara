@@ -64,6 +64,20 @@ type createSandboxRequest struct {
 type networkConfig struct {
 	AllowPublicTraffic bool                     `json:"allowPublicTraffic"`
 	Rules              map[string][]networkRule `json:"rules,omitempty"`
+	AllowOut           []string                 `json:"allowOut,omitempty"`
+	DenyOut            []string                 `json:"denyOut,omitempty"`
+	EgressProxy        *egressProxy             `json:"egressProxy,omitempty"`
+}
+
+type egressProxy struct {
+	Address  string          `json:"address"`
+	Username string          `json:"username,omitempty"`
+	Password string          `json:"password,omitempty"`
+	TLS      *egressProxyTLS `json:"tls,omitempty"`
+}
+
+type egressProxyTLS struct {
+	Enabled bool `json:"enabled"`
 }
 
 type networkRule struct {

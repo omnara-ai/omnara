@@ -48,8 +48,11 @@ const (
 type sandboxState string
 
 type provider struct {
-	api          apiClient
-	omnaraAPIURL string
+	api           apiClient
+	omnaraAPIURL  string
+	outboundProxy *outboundProxyConfig
+	readSecret    func(context.Context, uuid.UUID) (string, error)
+	proxyPassword string
 }
 
 func (*provider) ProvisioningTimeout() time.Duration {
@@ -63,6 +66,11 @@ func (p *provider) PrepareProvisioning(
 	options, err := parseProviderOptions(machineProvisioning.ProviderOptions)
 	if err != nil {
 		return executionstore.MachineResourceFacts{}, err
+	}
+	if proxy := p.outboundProxy; proxy != nil && proxy.passwordSecret != uuid.Nil {
+		if p.proxyPassword, err = p.readSecret(ctx, proxy.passwordSecret); err != nil {
+			return executionstore.MachineResourceFacts{}, fmt.Errorf("read outbound_proxy password secret: %w", err)
+		}
 	}
 	if machineProvisioning.CPU != nil && machineProvisioning.MemoryMB != nil {
 		return executionstore.MachineResourceFacts{
@@ -139,6 +147,10 @@ func (p *provider) ProvisionMachine(
 	if err != nil {
 		return providers.ProvisionMachineResult{}, err
 	}
+	outboundProxyURL, err := p.sandboxOutboundProxyURL()
+	if err != nil {
+		return providers.ProvisionMachineResult{}, err
+	}
 	name, err := providers.MachineAllocationName(installationID, machineID)
 	if err != nil {
 		return providers.ProvisionMachineResult{}, err
@@ -166,6 +178,7 @@ func (p *provider) ProvisionMachine(
 		AutoStopInterval:   0,
 		AutoDeleteInterval: -1,
 		Secrets:            []map[string]string{{providers.MachineTokenEnvVar: name}},
+		OutboundProxyURL:   outboundProxyURL,
 	}
 	api := p.api
 	target, err := api.CreateSandbox(ctx, request)

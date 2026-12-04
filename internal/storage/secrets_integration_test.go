@@ -919,6 +919,25 @@ func TestResolveMachineProviderAuthTokenReportsMissingSecret(t *testing.T) {
 	require.NotErrorIs(t, err, storeerr.ErrNotFound, "missing provider auth secret error")
 }
 
+func TestResolveMachineProviderConfigSecretReadsTheStoredValue(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := openIntegrationDB(t, ctx)
+	seedMigratedDB(t, ctx, pool)
+	store := newSecretIntegrationStore(pool)
+	admin := createSecretTestUser(t, ctx, store, "Provider Config Secret Admin", "admin")
+	secret, _, err := store.Secrets().CreateSecret(ctx, secretstore.CreateSecretInput{
+		OrgID: testOrgID, OwnerKind: secretstore.SecretOwnerOrg, Name: "provider-config-secret",
+		Material: secrets.GenericMaterial{Value: " p@ss "}, Actor: userPrincipal(admin.ID),
+	})
+	require.NoError(t, err, "create provider config secret")
+	value, err := store.Execution().ResolveMachineProviderConfigSecret(ctx, testOrgID, secret.ID)
+	require.NoError(t, err, "read provider config secret")
+	require.Equal(t, " p@ss ", value, "read provider config secret")
+	_, err = store.Execution().ResolveMachineProviderConfigSecret(ctx, testOrgID, uuid.New())
+	require.EqualError(t, err, "secret is unavailable", "missing provider config secret")
+}
+
 func TestCanonicalSecretPaginationIsStableForEqualTimestamps(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

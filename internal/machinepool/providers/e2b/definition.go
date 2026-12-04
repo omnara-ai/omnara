@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"regexp"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/machinepool/provideroptions"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
@@ -17,8 +19,17 @@ const defaultDomain = "e2b.app"
 var templatePattern = regexp.MustCompile(`^([a-z0-9_-]+/)?[a-z0-9_-]+$`)
 
 type providerConfig struct {
-	Domain           string   `json:"domain,omitempty"`
-	AllowedTemplates []string `json:"allowed_templates,omitempty"`
+	Domain           string             `json:"domain,omitempty"`
+	AllowedTemplates []string           `json:"allowed_templates,omitempty"`
+	EgressProxy      *egressProxyConfig `json:"egress_proxy,omitempty"`
+}
+
+type egressProxyConfig struct {
+	Address          string `json:"address"`
+	Username         string `json:"username,omitempty"`
+	PasswordSecretID string `json:"password_secret_id,omitempty"`
+	TLS              bool   `json:"tls,omitempty"`
+	passwordSecret   uuid.UUID
 }
 
 type providerOptions struct {
@@ -76,6 +87,8 @@ func newProvider(raw json.RawMessage, runtimeConfig providers.RuntimeConfig) (*p
 			providers.ObserveHTTPClient(runtimeConfig.HTTPClient, runtimeConfig.HTTPRecorder, providers.E2B),
 		),
 		omnaraAPIURL: runtimeConfig.OmnaraAPIURL,
+		egressProxy:  config.EgressProxy,
+		readSecret:   runtimeConfig.ReadSecret,
 	}, nil
 }
 
@@ -180,6 +193,22 @@ func parseProviderConfig(raw json.RawMessage) (providerConfig, error) {
 	)
 	if err != nil {
 		return providerConfig{}, err
+	}
+	if proxy := config.EgressProxy; proxy != nil {
+		proxy.Address = strings.TrimSpace(proxy.Address)
+		host, port, err := net.SplitHostPort(proxy.Address)
+		if err != nil || host == "" || port == "" {
+			return providerConfig{}, errors.New("e2b provider config egress_proxy address must be host:port")
+		}
+		proxy.passwordSecret, err = providers.ParseProxyLogin(
+			"e2b provider config egress_proxy",
+			proxy.Username,
+			proxy.PasswordSecretID,
+			proxy.TLS,
+		)
+		if err != nil {
+			return providerConfig{}, err
+		}
 	}
 	return config, nil
 }

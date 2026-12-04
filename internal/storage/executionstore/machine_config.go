@@ -255,6 +255,22 @@ func (s *Store) ResolveMachineProviderAuthToken(
 	return credential.Token, err
 }
 
+func (s *Store) ResolveMachineProviderConfigSecret(ctx context.Context, orgID, secretID uuid.UUID) (string, error) {
+	secret, err := s.secrets.ReadOrgOwnedSecretPayload(ctx, secretstore.ReadOrgOwnedSecretPayloadInput{
+		OrgID:          orgID,
+		SecretID:       secretID,
+		ManagementKind: management.Tenant,
+		Kind:           secretstore.SecretKindGeneric,
+	})
+	if errors.Is(err, storeerr.ErrNotFound) {
+		return "", errors.New("secret is unavailable")
+	}
+	if err != nil {
+		return "", err
+	}
+	return secret.Payload[secrets.KeyValue], nil
+}
+
 type MachineProviderCredential struct {
 	Token     string
 	VersionID uuid.UUID

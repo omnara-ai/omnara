@@ -3,6 +3,8 @@ package daytona
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -59,6 +61,66 @@ func TestDaytonaProviderProvisionIncludesMachineEnv(t *testing.T) {
 	}
 	require.NotEmpty(t, api.createRequest.Env["OMNARA_API_URL"], "create env missing bootstrap env: %#v",
 		api.createRequest.Env)
+}
+
+func TestDaytonaProviderProvisionSendsTheOutboundProxy(t *testing.T) {
+	secretID := uuid.New()
+	for _, test := range []struct {
+		proxy *outboundProxyConfig
+		want  string
+	}{
+		{},
+		{proxy: &outboundProxyConfig{URL: "http://proxy.example.com:3128"}, want: "http://proxy.example.com:3128"},
+		{
+			proxy: &outboundProxyConfig{
+				URL:            "https://proxy.example.com:3128",
+				Username:       "omnara",
+				passwordSecret: secretID,
+			},
+			want: "https://omnara:p%40ss@proxy.example.com:3128",
+		},
+	} {
+		api := newFakeAPI()
+		provider := newTestProvider(api)
+		provider.outboundProxy = test.proxy
+		provider.readSecret = func(_ context.Context, id uuid.UUID) (string, error) {
+			require.Equal(t, secretID, id)
+			return "p@ss", nil
+		}
+		provisioning := testMachineProvisioning(t, "team-snapshot", "us", "")
+		_, err := provider.PrepareProvisioning(context.Background(), provisioning)
+		require.NoError(t, err)
+		_, err = provider.ProvisionMachine(
+			context.Background(), uuid.New(), uuid.New(), provisioning, "machine-token", nil, true,
+		)
+		require.NoError(t, err)
+		body, err := json.Marshal(api.createRequest)
+		require.NoError(t, err)
+		var sent map[string]any
+		require.NoError(t, json.Unmarshal(body, &sent))
+		if test.want == "" {
+			require.NotContains(t, sent, "outboundProxyUrl")
+		} else {
+			require.Equal(t, test.want, sent["outboundProxyUrl"])
+		}
+	}
+}
+
+func TestDaytonaPrepareProvisioningFailsWhenTheProxyPasswordCannotBeRead(t *testing.T) {
+	provider := newTestProvider(newFakeAPI())
+	provider.outboundProxy = &outboundProxyConfig{
+		URL:            "https://proxy.example.com:3128",
+		Username:       "omnara",
+		passwordSecret: uuid.New(),
+	}
+	provider.readSecret = func(context.Context, uuid.UUID) (string, error) {
+		return "", errors.New("secret is unavailable")
+	}
+	_, err := provider.PrepareProvisioning(
+		context.Background(),
+		testMachineProvisioning(t, "team-snapshot", "us", ""),
+	)
+	require.ErrorContains(t, err, "read outbound_proxy password secret: secret is unavailable")
 }
 
 func TestDaytonaProviderProvisionRejectsAnAPIURLThatCannotBeInjected(t *testing.T) {
