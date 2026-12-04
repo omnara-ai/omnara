@@ -1,0 +1,46 @@
+-- name: EnqueueAgentPanelBootstrap :exec
+INSERT INTO agent_panel_preferences(user_id, pending_project_id)
+VALUES (sqlc.arg(user_id), sqlc.arg(project_id))
+ON CONFLICT (user_id) DO NOTHING;
+
+-- name: GetAgentPanelPreference :one
+SELECT user_id, agent_id, revision, pending_project_id
+FROM agent_panel_preferences WHERE user_id = sqlc.arg(user_id);
+
+-- name: SetAgentPanelPreference :exec
+INSERT INTO agent_panel_preferences(user_id, agent_id, revision)
+VALUES (sqlc.arg(user_id), sqlc.narg(agent_id), 1)
+ON CONFLICT (user_id) DO UPDATE
+SET agent_id = EXCLUDED.agent_id,
+    revision = agent_panel_preferences.revision + 1, pending_project_id = NULL;
+
+-- name: GetAgentPanelProject :one
+SELECT project.id, project.org_id, project.name, org.name AS org_name
+FROM projects project JOIN orgs org ON org.id = project.org_id AND org.deleted_at IS NULL
+WHERE project.id = sqlc.arg(project_id) AND project.deleted_at IS NULL;
+
+-- name: IsAssistantAgent :one
+SELECT EXISTS (
+    SELECT 1 FROM agents
+    WHERE project_id = sqlc.arg(project_id) AND id = sqlc.arg(agent_id)
+        AND assistant_definition_version IS NOT NULL
+)::boolean;
+
+-- name: ListAssistantsForUpdate :many
+SELECT agent.assistant_definition_version::integer AS definition_version, agent.id AS agent_id,
+    agent.org_id, agent.project_id, agent.current_config_id, definition.configured_model_id,
+    coalesce(definition.compiled_definition #>> '{mcp,omnara,url}', '')::text AS mcp_url,
+    coalesce(definition.compiled_definition #>> '{mcp,omnara,auth,secret_id}', '')::text AS secret_id
+FROM agents agent
+JOIN projects project ON project.id = agent.project_id AND project.deleted_at IS NULL
+JOIN orgs org ON org.id = agent.org_id AND org.deleted_at IS NULL
+JOIN agent_configs config ON config.id = agent.current_config_id
+JOIN agent_config_definitions definition ON definition.id = config.definition_id
+WHERE agent.assistant_definition_version IS NOT NULL
+    AND agent.id > sqlc.arg(after_agent_id)::uuid
+    AND agent.state = 'active'
+ORDER BY agent.id
+LIMIT sqlc.arg(limit_count);
+
+-- name: DeleteUserAgentPanelPreferences :exec
+DELETE FROM agent_panel_preferences WHERE user_id = sqlc.arg(user_id);

@@ -18,13 +18,14 @@ import (
 )
 
 type ActivateAgentConfigInput struct {
-	ProjectID      uuid.UUID
-	AgentID        uuid.UUID
-	AgentConfigID  uuid.UUID
-	ActorType      string
-	ActorID        uuid.UUID
-	Reason         string
-	IdempotencyKey string
+	ProjectID                  uuid.UUID
+	AgentID                    uuid.UUID
+	AgentConfigID              uuid.UUID
+	ActorType                  string
+	ActorID                    uuid.UUID
+	Reason                     string
+	IdempotencyKey             string
+	AssistantDefinitionVersion int32
 }
 
 type AgentConfigChangeRecord struct {
@@ -34,12 +35,13 @@ type AgentConfigChangeRecord struct {
 
 type ChangeAgentConfigInput struct {
 	CreateAgentConfigInput
-	AgentID                 uuid.UUID
-	ExpectedCurrentConfigID uuid.UUID
-	ActorType               string
-	ActorID                 uuid.UUID
-	Reason                  string
-	IdempotencyKey          string
+	AgentID                    uuid.UUID
+	ExpectedCurrentConfigID    uuid.UUID
+	ActorType                  string
+	ActorID                    uuid.UUID
+	Reason                     string
+	IdempotencyKey             string
+	AssistantDefinitionVersion int32
 }
 
 type ChangeAgentConfigResult struct {
@@ -157,6 +159,8 @@ func (s *Store) changeAgentConfigOnce(
 		ActorID:        input.ActorID,
 		Reason:         input.Reason,
 		IdempotencyKey: input.IdempotencyKey,
+
+		AssistantDefinitionVersion: input.AssistantDefinitionVersion,
 	}
 	var nextSources []launchMachineSource
 	if !reflect.DeepEqual(currentContract.MachineSources, nextContract.MachineSources) {
@@ -404,6 +408,17 @@ func authorizeAgentConfigChangeTx(
 	if input.ActorType == "" || input.ActorType == identitystore.PrincipalTypeSystem {
 		return nil
 	}
+	managed, err := qtx.IsAssistantAgent(ctx, dbsqlc.IsAssistantAgentParams{
+		ProjectID: input.ProjectID, AgentID: input.AgentID,
+	})
+	if err != nil {
+		return fmt.Errorf("check whether the agent is a built-in assistant: %w", err)
+	}
+	if managed {
+		return storeerr.Tag(storeerr.ErrConflict, errors.New(
+			"this assistant is managed by Omnara, so its configuration cannot be changed; "+
+				"connect an agent of your own as your assistant to customize it"))
+	}
 	actorPrincipal := identitystore.PrincipalRecord{Type: input.ActorType, ID: input.ActorID}
 	if !identitystore.IsAccountPrincipal(actorPrincipal) {
 		return fmt.Errorf("unsupported agent config change actor type %q", input.ActorType)
@@ -460,7 +475,8 @@ func activateLockedAuthorizedAgentConfigTx(
 		return AgentConfigChangeRecord{}, err
 	}
 	result, err := h.ActivateConfig(ctx, agentexecution.ActivateConfigInput{
-		ConfigID: input.AgentConfigID, ActorID: actorID, IdempotencyKey: input.IdempotencyKey, Metadata: metadata})
+		ConfigID: input.AgentConfigID, ActorID: actorID, IdempotencyKey: input.IdempotencyKey, Metadata: metadata,
+		AssistantDefinitionVersion: input.AssistantDefinitionVersion})
 	if err != nil {
 		return AgentConfigChangeRecord{}, err
 	}

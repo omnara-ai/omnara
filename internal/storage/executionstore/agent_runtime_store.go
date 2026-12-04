@@ -25,15 +25,16 @@ const (
 )
 
 type insertAgentInput struct {
-	ID                      uuid.UUID
-	ProjectID               uuid.UUID
-	AgentProfileID          uuid.UUID
-	Name                    string
-	CurrentConfigID         uuid.UUID
-	IdempotencyKey          string
-	ParentAgentID           uuid.UUID
-	SubagentKey             string
-	ArchiveAfterIdleMinutes *int
+	ID                         uuid.UUID
+	ProjectID                  uuid.UUID
+	AgentProfileID             uuid.UUID
+	Name                       string
+	CurrentConfigID            uuid.UUID
+	IdempotencyKey             string
+	ParentAgentID              uuid.UUID
+	SubagentKey                string
+	ArchiveAfterIdleMinutes    *int
+	AssistantDefinitionVersion int32
 }
 
 type AgentRecord struct {
@@ -86,7 +87,8 @@ func insertAdmittedAgentTx(ctx context.Context, unit *agentexecution.Unit,
 	_, err := unit.CreateAgent(ctx, agentexecution.CreateAgentInput{ID: input.ID, ProjectID: input.ProjectID,
 		ParentID: input.ParentAgentID, ConfigID: input.CurrentConfigID, ProfileID: input.AgentProfileID,
 		Name: input.Name, SubagentKey: input.SubagentKey, IdempotencyKey: input.IdempotencyKey,
-		ArchiveAfterIdleMinutes: storeutil.Int32Ptr(input.ArchiveAfterIdleMinutes)})
+		ArchiveAfterIdleMinutes:    storeutil.Int32Ptr(input.ArchiveAfterIdleMinutes),
+		AssistantDefinitionVersion: input.AssistantDefinitionVersion})
 	if err != nil {
 		return AgentRecord{}, err
 	}

@@ -946,8 +946,13 @@ func (s *Server) currentAgentResponse(
 			UpdatedAt:       connection.UpdatedAt,
 		})
 	}
+	managed, err := s.store.Organizations().IsBuiltInAssistant(ctx, record.ProjectID, record.ID)
+	if err != nil {
+		return openapi.GetAgentResponse{}, err
+	}
 	return openapi.GetAgentResponse{
 		Agent:          agent,
+		Managed:        managed,
 		MachineIds:     machineIDs,
 		McpConnections: mcpConnections,
 	}, nil

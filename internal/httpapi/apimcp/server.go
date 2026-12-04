@@ -19,11 +19,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/omnara-ai/omnara/internal/httpapi/mcproute"
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
 )
 
 const (
-	Path = "/mcp"
+	Path = mcproute.Path
 
 	serverName           = "omnara"
 	bodyArgument         = "body"

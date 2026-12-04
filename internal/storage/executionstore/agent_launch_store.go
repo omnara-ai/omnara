@@ -42,9 +42,10 @@ type LaunchAgentInput struct {
 	Budgets                 []identitystore.BudgetAttachment
 	// TraceParent is the W3C traceparent of the launching request. The turn the
 	// initial input opens joins that trace.
-	TraceParent           string
-	admission             *launchAdmission
-	spawnSourceToolCallID uuid.UUID
+	TraceParent                string
+	AssistantDefinitionVersion int32
+	admission                  *launchAdmission
+	spawnSourceToolCallID      uuid.UUID
 }
 
 type LaunchAgentResult struct {
@@ -107,6 +108,16 @@ func validateLaunchAgentInput(input LaunchAgentInput) (LaunchAgentInput, error) 
 		input.Name = &name
 	}
 	return input, nil
+}
+
+func (s *Store) LaunchAgentInUnit(
+	ctx context.Context, unit *agentexecution.Unit, input LaunchAgentInput,
+) (LaunchAgentResult, error) {
+	input, err := validateLaunchAgentInput(input)
+	if err != nil {
+		return LaunchAgentResult{}, err
+	}
+	return s.launchAgentTx(ctx, unit, dbsqlc.New(unit.DB()), input)
 }
 
 func (s *Store) launchAgentOnce(
@@ -277,6 +288,8 @@ func (s *Store) launchAgentTx(
 		CurrentConfigID:         config.ID,
 		IdempotencyKey:          input.IdempotencyKey,
 		ArchiveAfterIdleMinutes: input.ArchiveAfterIdleMinutes,
+
+		AssistantDefinitionVersion: input.AssistantDefinitionVersion,
 	}
 	if input.admission != nil {
 		insertInput.ID = input.admission.AgentID

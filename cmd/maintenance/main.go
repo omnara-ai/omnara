@@ -8,8 +8,10 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/config"
 	"github.com/omnara-ai/omnara/internal/defaultprovider"
+	"github.com/omnara-ai/omnara/internal/httpapi/mcproute"
 	"github.com/omnara-ai/omnara/internal/integration/github"
 	"github.com/omnara-ai/omnara/internal/machinepool"
 	"github.com/omnara-ai/omnara/internal/maintenance"
@@ -148,6 +150,11 @@ func main() {
 		store.Execution(), store.Identity(), cfg.PublicAPIURL, cfg.DaemonDownloadURLs(), httpRecorder,
 		cfg.EndpointAllowlist,
 	)
+	assistantMCPURL, err := mcproute.PublicURL(cfg.PublicAPIURL, cfg.PublicURL)
+	if err != nil {
+		logger.Error("configure the assistant's API address", "error", err)
+		os.Exit(1)
+	}
 	jobsDone := make(chan struct{})
 	go func() {
 		defer close(jobsDone)
@@ -166,6 +173,11 @@ func main() {
 				Secrets:       store.Secrets(),
 				HTTPTransport: modelprovider.NewHTTPTransport(cfg.AllowInsecureDev, cfg.EndpointAllowlist),
 			},
+			AgentConfigOptions: agentconfig.CompileOptions{
+				AllowInsecureLocalMCPHTTP: cfg.AllowInsecureDev,
+				EndpointAllowlist:         cfg.EndpointAllowlist,
+			},
+			AssistantMCPURL: assistantMCPURL,
 		})
 	}()
 	exitCode := 0

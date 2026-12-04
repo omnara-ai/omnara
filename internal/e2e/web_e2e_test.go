@@ -20,6 +20,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/authn"
 	"github.com/omnara-ai/omnara/internal/authz"
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
+	"github.com/omnara-ai/omnara/internal/mcpregistry"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
@@ -49,6 +50,13 @@ func TestWebE2E(t *testing.T) {
 	t.Cleanup(proxy.Close)
 	env.publicURL = strings.Replace(proxy.URL, "127.0.0.1", "app.omnara.test", 1)
 	env.publicURLHost = strings.TrimPrefix(env.publicURL, "https://")
+	registryPath := filepath.Join(env.root, "mcp-registry.json")
+	require.NoError(t, mcpregistry.WriteSnapshot(registryPath, mcpregistry.BuildSnapshot([]mcpregistry.Server{{
+		Name: "ai.omnara/omnara", Title: "Omnara", Description: "Web E2E Omnara MCP server",
+		Version: "1.0.0", Status: "active", UpdatedAt: time.Now().UTC(),
+		Remotes: []mcpregistry.Remote{{Type: "streamable-http", URL: env.publicURL + "/mcp"}},
+	}}, time.Now())))
+	t.Setenv("OMNARA_MCP_REGISTRY_SNAPSHOT_PATH", registryPath)
 	env.startEmbeddedWebAPI(t, ctx)
 
 	project := env.bootstrapProjectViaAPI(t, ctx, "web", webE2EProviderConfig, webE2EModelName)
@@ -88,7 +96,7 @@ func TestWebE2E(t *testing.T) {
 	require.NoError(t, store.Execution().
 		DeleteAgentProfile(ctx, onboardingProjectID, onboardingProfileID, true), "delete bootstrapped onboarding profile")
 	onboardingEmail := "web-onboarding-" + env.seed + "@example.com"
-	createWebE2EUser(t, ctx, store, onboardingOrgID, onboardingProjectID, onboardingEmail, authz.OrgRoleAdmin,
+	createWebE2EUser(t, ctx, store, onboardingOrgID, onboardingProjectID, onboardingEmail, authz.OrgRoleOwner,
 		authz.ProjectRoleAdmin)
 	switchOrg, err := store.Organizations().
 		CreateOrgForUser(ctx, orglifecycle.CreateOrgForUserInput{
@@ -97,6 +105,13 @@ func TestWebE2E(t *testing.T) {
 			IdempotencyKey: "web-switch-target-org",
 		})
 	require.NoError(t, err, "create web e2e switch target organization")
+	panelEmail := "web-panel-" + env.seed + "@example.com"
+	panelUserID := createWebE2EUser(t, ctx, store, orgID, projectID, panelEmail, authz.OrgRoleOwner,
+		authz.ProjectRoleAdmin)
+	_, err = store.Identity().AddOrgMembership(ctx, identitystore.AddOrgMembershipInput{
+		OrgID: switchOrg.Org.ID, UserID: panelUserID, Role: authz.OrgRoleMember,
+	})
+	require.NoError(t, err, "add web e2e panel user to the switch target organization")
 	secondInvitationOrg, err := store.Organizations().CreateOrgForUser(ctx, orglifecycle.CreateOrgForUserInput{
 		UserID:         adminUserID,
 		Name:           "zz web invitation target two",
@@ -134,7 +149,8 @@ func TestWebE2E(t *testing.T) {
 		"OMNARA_WEB_E2E_PROJECT_ID="+project.projectID, "OMNARA_WEB_E2E_ORG_NAME="+webE2EOrgName,
 		"OMNARA_WEB_E2E_SWITCH_ORG_NAME="+webE2ESwitchOrgName, "OMNARA_WEB_E2E_ADMIN_EMAIL="+adminEmail,
 		"OMNARA_WEB_E2E_VIEWER_EMAIL="+viewerEmail, "OMNARA_WEB_E2E_INVITEE_EMAIL="+inviteeEmail,
-		"OMNARA_WEB_E2E_ONBOARDING_EMAIL="+onboardingEmail, "OMNARA_WEB_E2E_PASSWORD="+webE2EPassword,
+		"OMNARA_WEB_E2E_ONBOARDING_EMAIL="+onboardingEmail, "OMNARA_WEB_E2E_PANEL_EMAIL="+panelEmail,
+		"OMNARA_WEB_E2E_PASSWORD="+webE2EPassword,
 		"OMNARA_WEB_E2E_PROVIDER_CONFIG="+webE2EProviderConfig, "OMNARA_WEB_E2E_MODEL_NAME="+webE2EModelName,
 		"OMNARA_WEB_E2E_UNGRANTED_MODEL="+webE2EUngrantedModel, "OMNARA_WEB_E2E_PROVIDER_FIXTURE="+providerFixture)
 	output, err := cmd.CombinedOutput()

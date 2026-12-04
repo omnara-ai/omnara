@@ -827,6 +827,123 @@ paths:
           $ref: '#/components/responses/ClientError'
         '5XX':
           $ref: '#/components/responses/ServerError'
+  /me/agent-panel:
+    get:
+      operationId: getAgentPanel
+      tags: [Users and API Keys]
+      summary: Get the user's dashboard agent selection
+      description: The selection is shared across organizations. Reading never creates an agent.
+      security:
+        - browserSessionCookie: []
+      responses:
+        '200':
+          description: Current panel preference and any pending first-organization setup.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentPanel'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '4XX':
+          $ref: '#/components/responses/ClientError'
+        '5XX':
+          $ref: '#/components/responses/ServerError'
+    patch:
+      operationId: updateAgentPanel
+      tags: [Users and API Keys]
+      summary: Connect or disconnect the user's dashboard agent
+      description: Any explicit update cancels pending automatic setup. Other agent resources are unaffected.
+      security:
+        - browserSessionCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateAgentPanelRequest'
+      responses:
+        '200':
+          description: Updated preference.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentPanel'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '4XX':
+          $ref: '#/components/responses/ClientError'
+        '5XX':
+          $ref: '#/components/responses/ServerError'
+  /orgs/{orgID}/assistant-agents:
+    parameters:
+      - name: orgID
+        in: path
+        required: true
+        description: Organization ID (org_...).
+        schema:
+          $ref: '#/components/schemas/OrganizationID'
+    post:
+      operationId: createAssistantAgent
+      tags: [Agents]
+      summary: Create and connect an Omnara assistant
+      description: >-
+        Browser-session-only, organization-owner-only operation. Atomically creates an idle agent
+        whose configuration Omnara manages, an organization API key with the member role and admin
+        on the agent's project, and an encrypted project secret holding that key. Requires a
+        tool-capable project model grant.
+      security:
+        - browserSessionCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateAssistantAgentRequest'
+      responses:
+        '200':
+          description: Assistant created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateAssistantAgentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '4XX':
+          $ref: '#/components/responses/ClientError'
+        '5XX':
+          $ref: '#/components/responses/ServerError'
   /me:
     get:
       operationId: getCurrentUser
@@ -10840,6 +10957,14 @@ components:
         permission:
           description: Overrides the tool's default permission. GET /tool-catalog lists defaults and modes.
           $ref: '#/components/schemas/AgentConfigDefinitionToolPermission'
+        timeout_seconds:
+          description: >-
+            Custom tools only. Seconds a ready call waits for a result before
+            Omnara completes it as failed. 0 completes the call immediately
+            without waiting for a result. Omit to wait indefinitely.
+          type: integer
+          minimum: 0
+          maximum: 86400
         type:
           description: built_in for an Omnara tool, custom for a tool your system runs.
           enum: [built_in, custom]
@@ -12308,7 +12433,7 @@ components:
     ProjectModelGrantListItem:
       type: object
       additionalProperties: false
-      required: [grant, model, effective_reasoning]
+      required: [grant, model, effective_reasoning, supports_tools]
       properties:
         grant:
           $ref: '#/components/schemas/ProjectModelGrant'
@@ -12316,6 +12441,9 @@ components:
           $ref: '#/components/schemas/ConfiguredModelSummary'
         effective_reasoning:
           $ref: '#/components/schemas/ProjectModelGrantEffectiveReasoning'
+        supports_tools:
+          type: boolean
+          description: Whether the effective model after project overrides is valid and supports tool calls.
     ProjectModelGrantEffectiveReasoning:
       type: object
       additionalProperties: false
@@ -13976,6 +14104,10 @@ components:
           additionalProperties: true
           x-go-type: json.RawMessage
           x-go-type-skip-optional-pointer: true
+        timeout_seconds:
+          type: integer
+          minimum: 0
+          maximum: 86400
     CompiledIntegrationCapability:
       type: object
       additionalProperties: false
@@ -14877,10 +15009,16 @@ components:
     GetAgentResponse:
       type: object
       additionalProperties: false
-      required: [agent, machine_ids, mcp_connections]
+      required: [agent, managed, machine_ids, mcp_connections]
       properties:
         agent:
           $ref: '#/components/schemas/Agent'
+        managed:
+          type: boolean
+          description: >-
+            Whether Omnara maintains this agent's configuration. True for a built-in dashboard
+            assistant: its configuration cannot be changed through the API, and an upgrade of
+            Omnara moves it to the new version.
         machine_ids:
           description: Machines currently attached to the agent, in binding creation order.
           type: array
@@ -15473,6 +15611,21 @@ components:
           $ref: '#/components/schemas/Timestamp'
         created_at:
           $ref: '#/components/schemas/Timestamp'
+        timeout_seconds:
+          type: integer
+          minimum: 0
+          maximum: 86400
+          description: >-
+            Seconds a custom call waits for its result once it is ready, as its tool was configured
+            when the call was made. Absent when the call waits indefinitely.
+        expires_in_ms:
+          type: integer
+          format: int64
+          minimum: 0
+          description: >-
+            Milliseconds left before a ready call with a timeout stops waiting, measured by the
+            server when it produced this response. Absent for a call that waits indefinitely or
+            is not ready.
     ToolCallUpdate:
       description: >-
         A notification that a tool call entered a lifecycle state.
@@ -19301,6 +19454,111 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/CurrentUserOrg'
+    AgentPanelScope:
+      type: object
+      additionalProperties: false
+      required: [org_id, project_id, org_name, project_name]
+      properties:
+        org_id:
+          $ref: '#/components/schemas/OrganizationID'
+        project_id:
+          $ref: '#/components/schemas/ProjectID'
+        org_name:
+          $ref: '#/components/schemas/ResourceName'
+        project_name:
+          $ref: '#/components/schemas/ResourceName'
+    AgentPanelSelection:
+      type: object
+      additionalProperties: false
+      required: [scope, agent_id, name, can_operate]
+      properties:
+        can_operate:
+          type: boolean
+          description: Whether the current user has permission to operate the selected agent. Archived agents still cannot accept input.
+        scope:
+          $ref: '#/components/schemas/AgentPanelScope'
+        agent_id:
+          $ref: '#/components/schemas/AgentID'
+        name:
+          $ref: '#/components/schemas/AgentName'
+    AgentPanelSetup:
+      type: object
+      additionalProperties: false
+      required: [scope, model]
+      properties:
+        scope:
+          $ref: '#/components/schemas/AgentPanelScope'
+        model:
+          type: string
+          enum: [available, provisioning, required]
+          description: >-
+            Available means the project has a model that supports tools, so the assistant can be
+            created. Provisioning means the installation is still setting up its managed model
+            provider for the organization. Required means someone must add a model.
+          x-enum-varnames: [AgentPanelSetupModelAvailable, AgentPanelSetupModelProvisioning, AgentPanelSetupModelRequired]
+    AgentPanel:
+      type: object
+      additionalProperties: false
+      required: [revision, state]
+      properties:
+        revision:
+          description: Current preference revision. Pass this as expected_revision when creating an assistant.
+          type: integer
+          format: int64
+          minimum: 0
+        state:
+          type: string
+          enum: [empty, ready, archived, unavailable]
+          description: >-
+            Empty means no agent is selected. Ready means the selected agent is accessible.
+            Archived means it is accessible but cannot accept input. Unavailable means the selected
+            agent was removed or the user no longer has access; selection details are omitted.
+          x-enum-varnames: [AgentPanelStateEmpty, AgentPanelStateReady, AgentPanelStateArchived, AgentPanelStateUnavailable]
+        selection:
+          $ref: '#/components/schemas/AgentPanelSelection'
+        setup:
+          $ref: '#/components/schemas/AgentPanelSetup'
+    UpdateAgentPanelRequest:
+      type: object
+      additionalProperties: false
+      required: [agent_id]
+      properties:
+        agent_id:
+          type: [string, "null"]
+          pattern: '^agt_[a-z2-7]{26}$'
+          description: Agent to connect, or null to disconnect.
+    CreateAssistantAgentRequest:
+      type: object
+      additionalProperties: false
+      required: [project_id, expected_revision, automatic]
+      properties:
+        project_id:
+          description: Public project ID (proj_ prefix) within the selected organization where the assistant will live.
+          $ref: '#/components/schemas/ProjectID'
+        expected_revision:
+          description: >-
+            The revision returned by GET /me/agent-panel. The request returns 409 if the preference
+            changed since, which also keeps a repeated request from creating a second assistant.
+          type: integer
+          format: int64
+          minimum: 0
+        automatic:
+          type: boolean
+          description: Complete pending first-organization setup; otherwise explicitly create an assistant.
+        model_id:
+          description: >-
+            Optional configured model ID (mdl_ prefix), granted to the project and supporting tools.
+            If omitted, selects the first eligible grant in creation order.
+          $ref: '#/components/schemas/ConfiguredModelID'
+    CreateAssistantAgentResponse:
+      type: object
+      additionalProperties: false
+      required: [agent_id, panel]
+      properties:
+        agent_id:
+          $ref: '#/components/schemas/AgentID'
+        panel:
+          $ref: '#/components/schemas/AgentPanel'
     CurrentUser:
       type: object
       additionalProperties: false

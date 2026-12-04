@@ -5,10 +5,12 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/log/logent"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/omnara-ai/omnara/internal/storage/memorystore"
+	"github.com/omnara-ai/omnara/internal/storage/orglifecycle"
 	"github.com/omnara-ai/omnara/observability/metrics"
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
 )
@@ -17,6 +19,8 @@ const (
 	runtimeLockReapBatchSize     int32 = 100
 	programToolCallReapBatchSize       = 100
 	daemonRuntimeExpiryBatchSize int32 = 100
+	customToolExpiryBatchSize    int32 = 100
+	assistantUpdateBatchSize     int32 = 100
 	deliveryCleanupBatchSize     int32 = 500
 	deliveryCleanupTimeout             = 5 * time.Second
 )
@@ -64,6 +68,32 @@ func expireProcessTools(
 	return func(ctx context.Context) maintenanceResult {
 		count, err := expire(ctx, executionstore.ProcessToolMachineUnreachableGrace)
 		return reportMaintenanceCount(ctx, log, "expire process tool calls", "expired process tool calls", count, err)
+	}
+}
+
+func expireCustomTools(
+	log *slog.Logger,
+	expire func(context.Context, int32) (int64, bool, error),
+) func(context.Context) maintenanceResult {
+	return func(ctx context.Context) maintenanceResult {
+		count, more, err := expire(ctx, customToolExpiryBatchSize)
+		result := reportMaintenanceCount(ctx, log, "expire custom tool calls", "expired custom tool calls", count, err)
+		result.more = more
+		return result
+	}
+}
+
+func updateAssistants(
+	log *slog.Logger,
+	update func(context.Context, int32, uuid.UUID) (orglifecycle.AssistantUpdateResult, error),
+) func(context.Context) maintenanceResult {
+	var after uuid.UUID
+	return func(ctx context.Context) maintenanceResult {
+		pass, err := update(ctx, assistantUpdateBatchSize, after)
+		after = pass.Next
+		result := reportMaintenanceCount(ctx, log, "update assistants", "updated assistants", pass.Updated, err)
+		result.more = pass.More
+		return result
 	}
 }
 

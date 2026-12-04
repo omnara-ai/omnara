@@ -98,6 +98,30 @@ export interface AgentInputBacklogControls {
   move: (input: AgentInputBacklogMove) => Promise<OkResponse>
 }
 
+export function agentInputBacklogControls(
+  backlog: ReturnType<typeof useAgentInputBacklog>,
+  inputs: AgentInputBacklogItem[],
+  dismissLocal: (inputIDs: string[]) => () => void,
+): AgentInputBacklogControls {
+  return {
+    inputs,
+    actionPending: backlog.cancel.isPending || backlog.promote.isPending || backlog.move.isPending,
+    beginCancellation: (inputIDs) =>
+      backlog.beginCancellation(inputIDs, () => dismissLocal(inputIDs)),
+    cancel: async (inputID) => {
+      const rollback = dismissLocal([inputID])
+      try {
+        return await backlog.cancel.mutateAsync(inputID)
+      } catch (error) {
+        rollback()
+        throw error
+      }
+    },
+    promote: backlog.promote.mutateAsync,
+    move: backlog.move.mutateAsync,
+  }
+}
+
 export function agentInputBacklogQueryKey(client: OmnaraClient, path: AgentInputBacklogScope) {
   return listQueuedBacklogInputsQueryKey({ path, query: backlogQuery, client })
 }

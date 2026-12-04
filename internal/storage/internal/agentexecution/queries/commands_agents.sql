@@ -1,9 +1,9 @@
 -- name: CreateExecutionAgent :one
 INSERT INTO agents(id,org_id,project_id,root_agent_id,parent_agent_id,subagent_key,state,name,agent_profile_id,
- current_config_id,idempotency_key,archive_after_idle_minutes,created_at,updated_at)
+ current_config_id,idempotency_key,archive_after_idle_minutes,assistant_definition_version,created_at,updated_at)
  SELECT sqlc.arg(id),p.org_id,p.id,sqlc.arg(root_id),sqlc.narg(parent_id),sqlc.arg(subagent_key),'active',sqlc.arg(name),
  sqlc.narg(profile_id),sqlc.arg(config_id),sqlc.narg(idempotency_key),sqlc.narg(archive_after_idle_minutes),
- statement_timestamp(),statement_timestamp()
+ sqlc.narg(assistant_definition_version),statement_timestamp(),statement_timestamp()
  FROM projects p JOIN orgs o ON o.id=p.org_id WHERE p.id=sqlc.arg(project_id) AND p.deleted_at IS NULL AND o.deleted_at IS NULL
  RETURNING org_id;
 

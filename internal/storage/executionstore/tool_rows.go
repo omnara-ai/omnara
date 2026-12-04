@@ -19,17 +19,20 @@ func toolCallRecordFromGetSQLC(row dbsqlc.GetToolCallRow) ToolCallRecord {
 	)
 	record.Caller = row.Caller
 	record.ParentToolCallID = storeutil.IDFromPtr(row.ParentToolCallID)
+	record.TimeoutSeconds = row.TimeoutSeconds
 	return record
 }
 
 func toolCallRecordFromProviderSQLC(row dbsqlc.GetToolCallByProviderCallRow) ToolCallRecord {
-	return toolCallRecordFromSQLC(
+	record := toolCallRecordFromSQLC(
 		row.ID, row.ProjectID, row.AgentID, row.TurnID,
 		row.SourceEventID, row.ModelCallContextID, row.ProviderCallID,
 		row.Name, row.Input, row.Type,
 		row.State, row.Outcome, row.RuntimeLockID,
 		row.ResultContentParts, row.CreatedAt, row.CompletedAt,
 	)
+	record.TimeoutSeconds = row.TimeoutSeconds
+	return record
 }
 
 func toolCallRecordFromRunnableSQLC(

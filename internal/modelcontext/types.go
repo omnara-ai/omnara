@@ -125,14 +125,15 @@ type Message struct {
 }
 
 type ToolSpec struct {
-	Name         string                   `json:"name"`
-	Description  string                   `json:"description"`
-	InputSchema  json.RawMessage          `json:"input_schema"`
-	OutputSchema json.RawMessage          `json:"-"`
-	Deferred     bool                     `json:"deferred,omitempty"`
-	Type         string                   `json:"-"`
-	Permission   toolpermission.Selection `json:"-"`
-	CodeMode     bool                     `json:"-"`
+	Name           string                   `json:"name"`
+	Description    string                   `json:"description"`
+	InputSchema    json.RawMessage          `json:"input_schema"`
+	OutputSchema   json.RawMessage          `json:"-"`
+	Deferred       bool                     `json:"deferred,omitempty"`
+	Type           string                   `json:"-"`
+	Permission     toolpermission.Selection `json:"-"`
+	CodeMode       bool                     `json:"-"`
+	TimeoutSeconds *int                     `json:"-"`
 }
 
 type ToolResultRef struct {

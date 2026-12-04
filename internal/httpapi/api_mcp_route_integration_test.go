@@ -88,6 +88,18 @@ func TestAPIMCPRoute(t *testing.T) {
 		_, ok := page["data"]
 		require.True(t, ok, "agents_list page missing data: %v", page)
 
+		for name, field := range map[string]string{"usage_org": "totals", "usage_timeseries": "series"} {
+			usage, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: map[string]any{
+				"orgID": project.OrgID,
+			}})
+			require.NoError(t, err, "call %s", name)
+			if usage.IsError {
+				t.Fatalf("%s returned error: %s", name, testutil.RequireType[*mcp.TextContent](t, usage.Content[0]).Text)
+			}
+			report := testutil.RequireType[map[string]any](t, usage.StructuredContent)
+			require.NotNil(t, report[field], "%s result missing %s: %v", name, field, report)
+		}
+
 		forbidden, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "agents_list", Arguments: map[string]any{
 			"orgID":     "org_00000000000000000000000000",
 			"projectID": project.ProjectID,
