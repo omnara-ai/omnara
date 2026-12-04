@@ -12,3 +12,5 @@ services:
       - synchronous_commit=off
       - -c
       - full_page_writes=off
+      - -c
+      - max_connections=250

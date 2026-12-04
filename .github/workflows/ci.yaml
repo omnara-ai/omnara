@@ -437,8 +437,10 @@ jobs:
         include:
           - label: Database Contract Checks
             target: test-database-contracts
-          - label: Storage Integration Tests
-            target: test-integration-storage
+          - label: Storage Integration Tests (core)
+            target: test-integration-storage-core
+          - label: Storage Integration Tests (stores)
+            target: test-integration-storage-stores
           - label: HTTP API Integration Tests
             target: test-integration-httpapi
           - label: Runtime Integration Tests

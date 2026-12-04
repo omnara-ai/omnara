@@ -28,14 +28,16 @@ SQLC_OWNED_PATHS := internal/storage/internal/dbsqlc internal/storage/queries \
 OMNARALINT_SOURCES := $(shell find tools/omnaralint -name '*.go' -print)
 GO_MODULE_DIRS := . observability tools/ci tools/goose tools/omnaralint
 GO_FMT_FILES = find . \( -path './.tools' -o -path './.cache' -o -path './.context' -o -path '*/node_modules' -o -path './frontend/apps/web/dist' \) -prune -o -name '*.go' -print
-INTEGRATION_STORAGE_PACKAGES := \
+INTEGRATION_STORAGE_CORE_PACKAGES := \
 	./internal/blobstore \
 	./internal/storage \
-	./internal/storage/executionstore \
-	./internal/storage/identitystore \
-	./internal/storage/integrationstore \
 	./internal/storage/internal/agentexecution \
 	./internal/testutil/storagetest
+INTEGRATION_STORAGE_STORES_PACKAGES := \
+	./internal/storage/executionstore \
+	./internal/storage/identitystore \
+	./internal/storage/integrationstore
+INTEGRATION_STORAGE_PACKAGES := $(INTEGRATION_STORAGE_CORE_PACKAGES) $(INTEGRATION_STORAGE_STORES_PACKAGES)
 INTEGRATION_HTTPAPI_PACKAGES := \
 	./internal/httpapi \
 	./internal/httpapi/auth
@@ -71,7 +73,7 @@ LOAD_DOTENV = set -a; [ ! -f .env ] || . ./.env; set +a
 	config-schema-generate openapi-generate openapi-check openapi-compat-fixture-check openapi-compat-check compatibility-check \
 	migration-create state-migration-create migration-fix migration-check migration-compat-check goose-version-check sqlite-libc-check \
 	sqlc-generate sqlc-check sql-rules sqlc-vet migrate-test-db sqlc-vet-db sqlc-vet-local-db \
-	unit coverage test-database-contracts test-integration test-integration-storage test-integration-httpapi test-integration-runtime clean-integration-dbs db-up db-down stack-up stack-down fmt run-migrate run-api run-worker run-maintenance mcp-registry-sync \
+	unit coverage test-database-contracts test-integration test-integration-storage test-integration-storage-core test-integration-storage-stores test-integration-httpapi test-integration-runtime clean-integration-dbs db-up db-down stack-up stack-down fmt run-migrate run-api run-worker run-maintenance mcp-registry-sync \
 	test-service-e2e test-worker-image install-chroot-sandbox \
 	web-install web-generate web-generate-check build-sdk build-web build-api build-api-from-dist build-omnarad build-sandbox web-lint web-doctor web-check web-static-check web-build-check web-check-all web-e2e run-web \
 	test-live-web test-live-openai-responses test-live-openai-chat-completions test-live-openrouter test-live-anthropic \
@@ -299,6 +301,12 @@ test-integration: $(if $(filter ./internal/httpapi,$(INTEGRATION_PACKAGES)),buil
 
 test-integration-storage:
 	$(MAKE) test-integration INTEGRATION_TEST_PARALLEL=8 INTEGRATION_PACKAGES="$(INTEGRATION_STORAGE_PACKAGES)"
+
+test-integration-storage-core:
+	$(MAKE) test-integration INTEGRATION_TEST_PARALLEL=8 INTEGRATION_PACKAGES="$(INTEGRATION_STORAGE_CORE_PACKAGES)"
+
+test-integration-storage-stores:
+	$(MAKE) test-integration INTEGRATION_TEST_PARALLEL=8 INTEGRATION_PACKAGES="$(INTEGRATION_STORAGE_STORES_PACKAGES)"
 
 test-integration-httpapi:
 	$(MAKE) test-integration INTEGRATION_PACKAGES="$(INTEGRATION_HTTPAPI_PACKAGES)"

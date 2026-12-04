@@ -724,6 +724,18 @@ describe('openAgentEventStream', () => {
     expect(active.aborted).toBe(true)
   })
 
+  it('cancels the physical body without reconnecting when the consumer returns', async () => {
+    const active = controlledSse(`data: ${JSON.stringify(toolUpdate)}\n\n`)
+    const fetch = vi.fn(active.fetch)
+    const stream = openAgentEventStream({ client: clientWithFetch(fetch), path })
+
+    await expect(stream.next()).resolves.toEqual({ done: false, value: toolUpdate })
+    await stream.return(undefined)
+
+    expect(active.cancel).toHaveBeenCalledTimes(1)
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
   it('does not run the active-read watchdog while the consumer holds a yielded frame', async () => {
     vi.useFakeTimers()
     const active = controlledSse(`data: ${JSON.stringify(toolUpdate)}\n\n`)
