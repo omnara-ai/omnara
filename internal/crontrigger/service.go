@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/cronschedule"
 	"github.com/omnara-ai/omnara/internal/machinepool"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
@@ -85,23 +86,29 @@ func (s *Service) fireDueCronTriggers(ctx context.Context) (FireStats, error) {
 		}
 		fired := false
 		if err := s.fireTrigger(ctx, trigger); err != nil {
-			stats.Failures++
 			retry := !permanentFireError(err)
-			s.logger.Error(
-				"fire cron trigger",
-				"cron_trigger_id", trigger.TriggerID,
-				"project_id", trigger.ProjectID,
-				"target_kind", trigger.Target.Kind,
-				"will_retry", retry,
-				"error", err,
-			)
-			if recordErr := s.execution.RecordCronTriggerFailure(ctx, executionstore.CronTriggerFailureParams{
+			failure := executionstore.CronTriggerFailureParams{
 				ProjectID:  trigger.ProjectID,
 				TriggerID:  trigger.TriggerID,
 				ClaimToken: trigger.ClaimToken,
 				Message:    err.Error(),
 				WillRetry:  retry,
-			}); recordErr != nil {
+			}
+			if errors.Is(err, storeerr.ErrManagedWorkAdmissionDenied) {
+				failure.Message = storeerr.InsufficientOmnaraCreditsMessage
+				failure.Code = storeerr.ManagedWorkAdmissionDeniedCode
+			} else {
+				stats.Failures++
+				s.logger.Error(
+					"fire cron trigger",
+					"cron_trigger_id", trigger.TriggerID,
+					"project_id", trigger.ProjectID,
+					"target_kind", trigger.Target.Kind,
+					"will_retry", retry,
+					"error", err,
+				)
+			}
+			if recordErr := s.execution.RecordCronTriggerFailure(ctx, failure); recordErr != nil {
 				s.logger.Error(
 					"record cron trigger failure",
 					"cron_trigger_id", trigger.TriggerID,
@@ -138,7 +145,66 @@ func (s *Service) fireDueCronTriggers(ctx context.Context) (FireStats, error) {
 	return stats, nil
 }
 
+func (s *Service) Run(
+	ctx context.Context,
+	projectID, triggerID uuid.UUID,
+	idempotencyKey string,
+) (uuid.UUID, error) {
+	trigger, err := s.execution.PrepareCronTriggerRun(ctx, projectID, triggerID)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if trigger.Target.Kind == executionstore.CronTriggerTargetIntegration {
+		return uuid.Nil, s.execution.RunCronTriggerIntegrationEvent(ctx, trigger, idempotencyKey)
+	}
+	message, err := renderCronTriggerMessage(trigger)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	key := executionstore.CronTriggerRunIdempotencyKey(trigger.TriggerID, idempotencyKey)
+	switch trigger.Target.Kind {
+	case executionstore.CronTriggerTargetAgentProfile:
+		return s.launchFromProfile(ctx, trigger, message, key)
+	case executionstore.CronTriggerTargetAgent:
+		actor, contentBlocks, err := cronTriggerInput(trigger, message)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		if _, _, _, err := s.execution.CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
+			ProjectID:      trigger.ProjectID,
+			AgentID:        trigger.Target.ID,
+			Actor:          actor,
+			ContentBlocks:  contentBlocks,
+			DeliveryMode:   executionstore.AgentInputDeliveryMode(trigger.Target.DeliveryMode),
+			IdempotencyKey: key,
+			CronTriggered:  true,
+		}); err != nil {
+			return uuid.Nil, fmt.Errorf("send cron trigger input: %w", err)
+		}
+		return trigger.Target.ID, nil
+	default:
+		return uuid.Nil, fmt.Errorf("unsupported cron trigger target kind %q", trigger.Target.Kind)
+	}
+}
+
 func (s *Service) fireTrigger(ctx context.Context, trigger executionstore.ClaimedCronTrigger) error {
+	message, err := renderCronTriggerMessage(trigger)
+	if err != nil {
+		return err
+	}
+	idempotencyKey := fireIdempotencyKey(trigger)
+	switch trigger.Target.Kind {
+	case executionstore.CronTriggerTargetAgentProfile:
+		_, err := s.launchFromProfile(ctx, trigger, message, idempotencyKey)
+		return err
+	case executionstore.CronTriggerTargetAgent:
+		return s.sendAgentInput(ctx, trigger, message, idempotencyKey)
+	default:
+		return fmt.Errorf("unsupported cron trigger target kind %q", trigger.Target.Kind)
+	}
+}
+
+func renderCronTriggerMessage(trigger executionstore.ClaimedCronTrigger) (string, error) {
 	data, err := cronschedule.OccurrenceMessageData(
 		trigger.Name,
 		trigger.FiredAt,
@@ -147,21 +213,13 @@ func (s *Service) fireTrigger(ctx context.Context, trigger executionstore.Claime
 		trigger.Timezone,
 	)
 	if err != nil {
-		return fmt.Errorf("cron trigger timezone: %s: %w", err.Error(), storeerr.ErrInvalidRequest)
+		return "", fmt.Errorf("cron trigger timezone: %s: %w", err.Error(), storeerr.ErrInvalidRequest)
 	}
 	message, err := cronschedule.RenderMessage(trigger.MessageTemplate, data)
 	if err != nil {
-		return fmt.Errorf("render cron trigger message: %s: %w", err.Error(), storeerr.ErrInvalidRequest)
+		return "", fmt.Errorf("render cron trigger message: %s: %w", err.Error(), storeerr.ErrInvalidRequest)
 	}
-	idempotencyKey := fireIdempotencyKey(trigger)
-	switch trigger.Target.Kind {
-	case executionstore.CronTriggerTargetAgentProfile:
-		return s.launchFromProfile(ctx, trigger, message, idempotencyKey)
-	case executionstore.CronTriggerTargetAgent:
-		return s.sendAgentInput(ctx, trigger, message, idempotencyKey)
-	default:
-		return fmt.Errorf("unsupported cron trigger target kind %q", trigger.Target.Kind)
-	}
+	return message, nil
 }
 
 func (s *Service) launchFromProfile(
@@ -169,10 +227,10 @@ func (s *Service) launchFromProfile(
 	trigger executionstore.ClaimedCronTrigger,
 	message string,
 	idempotencyKey string,
-) error {
+) (uuid.UUID, error) {
 	actor, err := executionstore.CronTriggerActor(trigger.OrgID, trigger.TriggerID, trigger.Name)
 	if err != nil {
-		return err
+		return uuid.Nil, err
 	}
 	launch, err := s.execution.LaunchAgent(ctx, executionstore.LaunchAgentInput{
 		ProjectID: trigger.ProjectID,
@@ -184,9 +242,10 @@ func (s *Service) launchFromProfile(
 		Message:        message,
 		MessageActor:   actor,
 		IdempotencyKey: idempotencyKey,
+		CronTriggered:  true,
 	})
 	if err != nil {
-		return fmt.Errorf("launch agent from profile: %w", err)
+		return uuid.Nil, fmt.Errorf("launch agent from profile: %w", err)
 	}
 	if s.machinePools != nil {
 		s.machinePools.StartLaunchProvisioning(
@@ -196,7 +255,7 @@ func (s *Service) launchFromProfile(
 			launch.ProvisionMachineIDs,
 		)
 	}
-	return nil
+	return launch.Agent.ID, nil
 }
 
 func (s *Service) sendAgentInput(
@@ -205,13 +264,9 @@ func (s *Service) sendAgentInput(
 	message string,
 	idempotencyKey string,
 ) error {
-	actor, err := executionstore.CronTriggerActor(trigger.OrgID, trigger.TriggerID, trigger.Name)
+	actor, contentBlocks, err := cronTriggerInput(trigger, message)
 	if err != nil {
 		return err
-	}
-	contentBlocks, err := json.Marshal([]map[string]any{{"type": "text", "text": message}})
-	if err != nil {
-		return fmt.Errorf("marshal cron trigger message: %w", err)
 	}
 	if err := s.execution.CreateCronTriggerAgentInput(ctx, executionstore.CreateCronTriggerAgentInputInput{
 		Trigger:        trigger,
@@ -224,8 +279,24 @@ func (s *Service) sendAgentInput(
 	return nil
 }
 
+func cronTriggerInput(
+	trigger executionstore.ClaimedCronTrigger,
+	message string,
+) (*executionstore.ActorParams, json.RawMessage, error) {
+	actor, err := executionstore.CronTriggerActor(trigger.OrgID, trigger.TriggerID, trigger.Name)
+	if err != nil {
+		return nil, nil, err
+	}
+	contentBlocks, err := json.Marshal([]map[string]any{{"type": "text", "text": message}})
+	if err != nil {
+		return nil, nil, fmt.Errorf("marshal cron trigger message: %w", err)
+	}
+	return actor, contentBlocks, nil
+}
+
 func permanentFireError(err error) bool {
 	return errors.Is(err, storeerr.ErrAgentBacklogFull) ||
+		errors.Is(err, storeerr.ErrManagedWorkAdmissionDenied) ||
 		errors.Is(err, storeerr.ErrNotFound) ||
 		errors.Is(err, storeerr.ErrInvalidRequest) ||
 		errors.Is(err, storeerr.ErrIdempotencyConflict)

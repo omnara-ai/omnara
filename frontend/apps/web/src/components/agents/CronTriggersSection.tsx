@@ -2,22 +2,26 @@ import {
   type CronTriggerListFilters,
   useCronTriggers,
   useDeleteCronTrigger,
+  useRunCronTrigger,
   useUpdateCronTrigger,
 } from '@omnara/react'
-import { type CronTrigger } from '@omnara/sdk'
+import { type ApiError, type CronTrigger, type CronTriggerFailureReport } from '@omnara/sdk'
+import { useNavigate } from '@tanstack/react-router'
 import { type ReactNode, useState } from 'react'
 
 import { cronTriggerDeliveryModeLabel } from '@/components/agents/cron-trigger-delivery-mode'
 import { EditCronTriggerDialog } from '@/components/agents/CronTriggerDialog'
-import { PauseIcon, PencilIcon, PlayIcon, Trash2 } from '@/components/icons'
+import { BoltIcon, PauseIcon, PencilIcon, PlayIcon, Trash2 } from '@/components/icons'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useInfiniteQueryItems } from '@/hooks/use-infinite-query-items'
 import { formatDateTime } from '@/lib/format'
+import { isInsufficientCreditsCode, isInsufficientCreditsError } from '@/lib/insufficient-credits'
 import { errorMessage } from '@/lib/submit-status'
 import { cn } from '@/lib/utils'
+import { useWebConfig } from '@/lib/web-config'
 
 const nextFireFormatter = new Intl.DateTimeFormat(undefined, {
   year: 'numeric',
@@ -36,7 +40,7 @@ function nextFireLabel(value: string) {
 
 function integrationRunLabel(trigger: CronTrigger) {
   if (!trigger.last_run) {
-    return trigger.last_fired_at ? 'Last run: details not retained' : 'Not run yet'
+    return 'No recent run details'
   }
   switch (trigger.last_run.state) {
     case 'queued':
@@ -50,6 +54,114 @@ function integrationRunLabel(trigger: CronTrigger) {
   }
 }
 
+function CronTriggerCreditsBadge() {
+  const { data: webConfig } = useWebConfig()
+  return <Badge variant="destructive">{webConfig?.billingURL ? 'Out of credits' : 'Failing'}</Badge>
+}
+
+function CronTriggerFailureLine({ report }: { report: CronTriggerFailureReport }) {
+  return (
+    <p className="text-destructive text-xs break-words">
+      Failed {formatDateTime(report.failed_at)}: {report.message} ·{' '}
+      {report.will_retry ? 'will retry' : 'will not retry'}
+    </p>
+  )
+}
+
+function CronTriggerCreditsSkip({
+  report,
+  enabled,
+}: {
+  report: CronTriggerFailureReport
+  enabled: boolean
+}) {
+  const { data: webConfig } = useWebConfig()
+  if (!webConfig?.billingURL) {
+    return <CronTriggerFailureLine report={report} />
+  }
+  return (
+    <p className="text-destructive text-xs break-words">
+      Skipped {formatDateTime(report.failed_at)} ·{' '}
+      {webConfig.billingHref ? (
+        <a
+          className="font-medium whitespace-nowrap underline underline-offset-2"
+          href={webConfig.billingHref}
+        >
+          Add credits
+        </a>
+      ) : (
+        'Ask an organization admin to add credits'
+      )}
+      {enabled && ' · runs resume automatically'}
+    </p>
+  )
+}
+
+function CronTriggerFailure({
+  report,
+  enabled,
+}: {
+  report: CronTriggerFailureReport
+  enabled: boolean
+}) {
+  return isInsufficientCreditsCode(report.code) ? (
+    <CronTriggerCreditsSkip report={report} enabled={enabled} />
+  ) : (
+    <CronTriggerFailureLine report={report} />
+  )
+}
+
+function CronTriggerRunButton({
+  orgId,
+  projectId,
+  trigger,
+  disabled,
+  onStart,
+  onInsufficientCredits,
+}: {
+  orgId: string
+  projectId: string
+  trigger: CronTrigger
+  disabled: boolean
+  onStart?: () => void
+  onInsufficientCredits?: (error: ApiError) => void
+}) {
+  const runTrigger = useRunCronTrigger(orgId, projectId)
+  const navigate = useNavigate()
+  return (
+    <Button
+      size="icon"
+      variant="ghost"
+      className="text-muted-foreground size-8 sm:size-7"
+      aria-label={`Run schedule ${trigger.name} now`}
+      title="Run now"
+      disabled={disabled || runTrigger.isPending}
+      onClick={() => {
+        onStart?.()
+        runTrigger.mutate(trigger, {
+          onSuccess: (result) => {
+            if (trigger.target.type === 'profile' && result.agent_id) {
+              void navigate({
+                to: '/projects/$projectId/agents/$agentId',
+                params: { projectId, agentId: result.agent_id },
+              })
+            }
+          },
+          onError: (error) => {
+            if (onInsufficientCredits && isInsufficientCreditsError(error)) {
+              onInsufficientCredits(error)
+            } else {
+              window.alert(errorMessage(error, 'Could not run schedule'))
+            }
+          },
+        })
+      }}
+    >
+      <BoltIcon />
+    </Button>
+  )
+}
+
 interface CronTriggersListProps {
   orgId: string
   projectId: string
@@ -58,6 +170,9 @@ interface CronTriggersListProps {
   emptyAction?: ReactNode
   emptyState?: ReactNode
   plain?: boolean
+  runDisabled?: boolean
+  onRunStart?: () => void
+  onInsufficientCredits?: (error: ApiError) => void
 }
 
 export function CronTriggersList({
@@ -76,6 +191,9 @@ export function CronTriggersListContent({
   emptyAction,
   emptyState,
   plain = false,
+  runDisabled = false,
+  onRunStart,
+  onInsufficientCredits,
   query,
 }: CronTriggersListProps & { query: ReturnType<typeof useCronTriggers> }) {
   const triggers = useInfiniteQueryItems(query)
@@ -123,7 +241,12 @@ export function CronTriggersListContent({
                       {trigger.message_template ?? 'Scheduled integration action'}
                     </TooltipContent>
                   </Tooltip>
-                  {trigger.failure_report && <Badge variant="destructive">Failing</Badge>}
+                  {trigger.failure_report &&
+                    (isInsufficientCreditsCode(trigger.failure_report.code) ? (
+                      <CronTriggerCreditsBadge />
+                    ) : (
+                      <Badge variant="destructive">Failing</Badge>
+                    ))}
                 </div>
                 <p className="text-muted-foreground truncate text-xs">
                   <span className="font-mono">{trigger.cron}</span> · {trigger.timezone}
@@ -146,14 +269,18 @@ export function CronTriggersListContent({
                   </p>
                 )}
                 {trigger.failure_report && (
-                  <p className="text-destructive text-xs break-words">
-                    Failed {formatDateTime(trigger.failure_report.failed_at)}:{' '}
-                    {trigger.failure_report.message} ·{' '}
-                    {trigger.failure_report.will_retry ? 'will retry' : 'will not retry'}
-                  </p>
+                  <CronTriggerFailure report={trigger.failure_report} enabled={trigger.enabled} />
                 )}
               </div>
               <div className="flex shrink-0 items-center">
+                <CronTriggerRunButton
+                  orgId={orgId}
+                  projectId={projectId}
+                  trigger={trigger}
+                  disabled={!canManage || runDisabled}
+                  onStart={onRunStart}
+                  onInsufficientCredits={onInsufficientCredits}
+                />
                 <Button
                   size="icon"
                   variant="ghost"

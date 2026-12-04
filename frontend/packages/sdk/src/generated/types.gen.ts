@@ -2787,6 +2787,17 @@ export type CronTriggerFailureReport = {
      */
     will_retry: boolean;
     failed_at: Timestamp;
+    /**
+     * Stable error code for programmatic handling; absent when none.
+     */
+    code?: string;
+};
+
+export type RunCronTriggerResponse = {
+    /**
+     * Agent that received the run, or null for integration targets.
+     */
+    agent_id: AgentId | null;
 };
 
 export type CreateCronTriggerRequest = {
@@ -2842,7 +2853,7 @@ export type CronTrigger = {
     message_template?: CronMessageTemplate;
     enabled: boolean;
     /**
-     * When the trigger last fired, or null if it has never fired. For integration targets this means durable inbox handoff.
+     * When the schedule last fired the trigger, or null if it never has. For integration targets this means durable inbox handoff.
      */
     last_fired_at: Timestamp | null;
     /**
@@ -2854,7 +2865,7 @@ export type CronTrigger = {
      */
     failure_report: CronTriggerFailureReport | null;
     /**
-     * Status of the latest accepted scheduled integration launch, scoped to this project and integration. Null for ordinary cron, before any launch is accepted, or when retained details have expired. Never falls back to an older launch. Schedule firing failures remain separate in failure_report. Deleting or disabling a schedule does not cancel launch work already accepted by the integration.
+     * Status of the latest accepted integration launch, scheduled or run manually, scoped to this project and integration. Null for ordinary cron, before any launch is accepted, or when retained details have expired. Never falls back to an older launch. Schedule firing failures remain separate in failure_report. Deleting or disabling a schedule does not cancel launch work already accepted by the integration.
      */
     last_run: CronTriggerLastRun | null;
     created_at: Timestamp;
@@ -14975,6 +14986,90 @@ export type UpdateCronTriggerResponses = {
 };
 
 export type UpdateCronTriggerResponse = UpdateCronTriggerResponses[keyof UpdateCronTriggerResponses];
+
+export type RunCronTriggerData = {
+    body?: never;
+    headers?: {
+        /**
+         * Idempotency key for replay-safe mutating requests.
+         */
+        'Idempotency-Key'?: string;
+    };
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: string;
+        /**
+         * Project ID (proj_...).
+         */
+        projectID: string;
+        /**
+         * Cron trigger ID (cron_...).
+         */
+        cronTriggerID: CronTriggerId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/projects/{projectID}/cron-triggers/{cronTriggerID}/run';
+};
+
+export type RunCronTriggerErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type RunCronTriggerError = RunCronTriggerErrors[keyof RunCronTriggerErrors];
+
+export type RunCronTriggerResponses = {
+    /**
+     * Cron trigger run started.
+     */
+    200: RunCronTriggerResponse;
+};
+
+export type RunCronTriggerResponse2 = RunCronTriggerResponses[keyof RunCronTriggerResponses];
 
 export type ListAgentsData = {
     body?: never;

@@ -40,6 +40,7 @@ type LaunchAgentInput struct {
 	InitialInput            *LaunchInitialInput
 	Subscriptions           []integrationstore.IntegrationSubscriptionAttachment
 	Budgets                 []identitystore.BudgetAttachment
+	CronTriggered           bool
 	// TraceParent is the W3C traceparent of the launching request. The turn the
 	// initial input opens joins that trace.
 	TraceParent           string
@@ -265,6 +266,13 @@ func (s *Store) launchAgentTx(
 	}
 	if err != nil {
 		return LaunchAgentResult{}, err
+	}
+	if input.CronTriggered || (input.admission != nil && input.admission.Scheduled) {
+		if err := requireCronTriggerWorkAllowedTx(ctx, qtx, dbsqlc.CronTriggerManagedWorkDeniedParams{
+			ProjectID: input.ProjectID, AgentConfigID: &config.ID,
+		}); err != nil {
+			return LaunchAgentResult{}, err
+		}
 	}
 	machineSources, err := decodeLaunchMachineSources(contract)
 	if err != nil {

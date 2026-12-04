@@ -133,6 +133,7 @@ const (
 	operationUpdateCronTrigger             operationID = "UpdateCronTrigger"
 	operationUpdateEventWebhook            operationID = "UpdateEventWebhook"
 	operationDeleteCronTrigger             operationID = "DeleteCronTrigger"
+	operationRunCronTrigger                operationID = "RunCronTrigger"
 	operationDeleteEventWebhook            operationID = "DeleteEventWebhook"
 	operationCreateOtelExporter            operationID = "CreateOtelExporter"
 	operationListOtelExporters             operationID = "ListOtelExporters"
@@ -454,6 +455,7 @@ var openAPIOperationPolicies = map[operationID]operationPolicy{
 	operationDeleteIntegrationSubscription: accountPolicy(projectScope(identitystore.ProjectActionManage)),
 	operationUpdateCronTrigger:             accountPolicy(projectScope(identitystore.ProjectActionManage)),
 	operationDeleteCronTrigger:             accountPolicy(projectScope(identitystore.ProjectActionManage)),
+	operationRunCronTrigger:                accountPolicy(projectScope(identitystore.ProjectActionManage)),
 	operationGetCronTrigger:                accountPolicy(projectScope(identitystore.ProjectActionRead)),
 	operationListCronTriggers:              accountPolicy(projectScope(identitystore.ProjectActionRead)),
 	operationGetAgentConfig:                accountPolicy(projectScope(identitystore.ProjectActionRead)),

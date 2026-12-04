@@ -250,7 +250,11 @@ The schedule shows whether the latest run is queued, processing, completed or fa
 that scheduled occurrence. For the thread integrations, that means the agent started;
 it does not mean the agent finished its task or posted a report. Run details expire with
 inbox retention. A disconnected integration skips an occurrence with a visible failure;
-later scheduled occurrences can run after reconnection. Disabling or deleting a
+later scheduled occurrences can run after reconnection. While the organization is out of
+credits, occurrences whose profile uses a model paid with Omnara credits or starts machines
+in an Omnara-managed pool are skipped the same way; later occurrences run after credits are
+added. The channel gets a one-line notice when skipping starts and on the first skipped run
+of each week while it continues. **Run now** queues one run right away without changing the schedule. Disabling or deleting a
 schedule stops future firings; it does not cancel work already accepted by the
 integration. The target integration is fixed. Settings, including the thread integration's profile, can
 change for future occurrences; an accepted occurrence retains its settings.

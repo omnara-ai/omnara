@@ -176,6 +176,7 @@ export const knownOperations: ReadonlySet<string> = new Set([
   "POST /orgs/{orgID}/projects/{projectID}/agents/{agentID}/interactions/{interactionID}/resolve",
   "POST /orgs/{orgID}/projects/{projectID}/agents/{agentID}/tool-calls/{toolCallID}/result",
   "POST /orgs/{orgID}/projects/{projectID}/cron-triggers",
+  "POST /orgs/{orgID}/projects/{projectID}/cron-triggers/{cronTriggerID}/run",
   "POST /orgs/{orgID}/projects/{projectID}/event-webhooks",
   "POST /orgs/{orgID}/projects/{projectID}/integrations",
   "POST /orgs/{orgID}/projects/{projectID}/integrations/{integrationID}/disconnect",
@@ -221,6 +222,7 @@ export const keyedOperations: ReadonlySet<string> = new Set([
   "POST /orgs/{orgID}/projects/{projectID}/agents/{agentID}/config",
   "POST /orgs/{orgID}/projects/{projectID}/agents/{agentID}/inputs",
   "POST /orgs/{orgID}/projects/{projectID}/cron-triggers",
+  "POST /orgs/{orgID}/projects/{projectID}/cron-triggers/{cronTriggerID}/run",
   "POST /orgs/{orgID}/projects/{projectID}/machine-grants",
   "POST /orgs/{orgID}/projects/{projectID}/machine-pool-grants"
 ])

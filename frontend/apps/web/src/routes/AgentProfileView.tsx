@@ -82,7 +82,7 @@ function ProfileView({ profile, projectId }: { profile: AgentProfile; projectId:
   const [addCronOpen, setAddCronOpen] = useState(false)
   const [configDirty, setConfigDirty] = useState(false)
 
-  const { launch, launchError, launchPending, remove } = useProfileActions(
+  const { launch, launchError, setLaunchError, launchPending, remove } = useProfileActions(
     activeOrg.id,
     projectId,
     profile,
@@ -167,6 +167,10 @@ function ProfileView({ profile, projectId }: { profile: AgentProfile; projectId:
           onAdd={() => {
             setAddCronOpen(true)
           }}
+          onRunStart={() => {
+            setLaunchError(undefined)
+          }}
+          onInsufficientCredits={setLaunchError}
         />
       )}
       {tab === 'agents' && (
@@ -304,9 +308,19 @@ interface ProfileTabProps {
   profileId: string
   canManage: boolean
   onAdd: () => void
+  onRunStart: () => void
+  onInsufficientCredits: (error: ApiError) => void
 }
 
-function SchedulesTab({ orgId, projectId, profileId, canManage, onAdd }: ProfileTabProps) {
+function SchedulesTab({
+  orgId,
+  projectId,
+  profileId,
+  canManage,
+  onAdd,
+  onRunStart,
+  onInsufficientCredits,
+}: ProfileTabProps) {
   // Shares the list's cached query; while it's empty, the empty state offers the button.
   const triggers = useCronTriggers(orgId, projectId, { filters: { agent_profile_id: profileId } })
   const hasTriggers = (triggers.data?.pages[0]?.data.length ?? 0) > 0
@@ -325,6 +339,8 @@ function SchedulesTab({ orgId, projectId, profileId, canManage, onAdd }: Profile
         projectId={projectId}
         canManage={canManage}
         filters={{ agent_profile_id: profileId }}
+        onRunStart={onRunStart}
+        onInsufficientCredits={onInsufficientCredits}
         emptyMessage={
           canManage
             ? 'No schedules yet. Add a cron schedule to launch a new agent from this profile on a recurring cadence.'
@@ -397,7 +413,7 @@ function useProfileActions(
     })
   }
 
-  return { launch, launchError, launchPending: createAgent.isPending, remove }
+  return { launch, launchError, setLaunchError, launchPending: createAgent.isPending, remove }
 }
 
 function LaunchAlert({ error }: { error: ApiError | undefined }) {

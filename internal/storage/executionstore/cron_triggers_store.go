@@ -110,6 +110,7 @@ type CronTriggerFailureReport struct {
 	Message   string    `json:"message"`
 	WillRetry bool      `json:"will_retry"`
 	FailedAt  time.Time `json:"failed_at"`
+	Code      *string   `json:"code"`
 }
 
 func normalizeCreateCronTriggerInput(input CreateCronTriggerInput) (CreateCronTriggerInput, error) {
@@ -793,6 +794,7 @@ type CronTriggerFailureParams struct {
 	TriggerID  uuid.UUID
 	ClaimToken uuid.UUID
 	Message    string
+	Code       string
 	WillRetry  bool
 }
 
@@ -809,12 +811,57 @@ func (s *Store) RecordCronTriggerFailure(
 		ClaimToken:     &params.ClaimToken,
 		FailureMessage: cronTriggerFailureMessage(params.Message),
 		WillRetry:      params.WillRetry,
+		Code:           storeutil.TextFromEmpty(params.Code),
 	})
 	if err != nil {
 		return fmt.Errorf("record cron trigger failure: %w", err)
 	}
 	if rows == 0 {
 		return fmt.Errorf("cron trigger claim was taken over: %w", storeerr.ErrConflict)
+	}
+	return nil
+}
+
+func (s *Store) PrepareCronTriggerRun(ctx context.Context, projectID, triggerID uuid.UUID) (ClaimedCronTrigger, error) {
+	record, err := s.GetCronTrigger(ctx, projectID, triggerID)
+	if err != nil {
+		return ClaimedCronTrigger{}, err
+	}
+	now, err := s.q.DBNow(ctx)
+	if err != nil {
+		return ClaimedCronTrigger{}, fmt.Errorf("load database time: %w", err)
+	}
+	return ClaimedCronTrigger{
+		Timezone:        record.Timezone,
+		TriggerID:       record.ID,
+		OrgID:           record.OrgID,
+		ProjectID:       record.ProjectID,
+		Name:            record.Name,
+		Target:          record.Target,
+		MessageTemplate: record.MessageTemplate,
+		DueAt:           now,
+		FiredAt:         now,
+		LastFiredAt:     record.LastFiredAt,
+	}, nil
+}
+
+func (s *Store) AgentConfigManagedWorkDenied(ctx context.Context, projectID, configID uuid.UUID) (bool, error) {
+	return s.q.CronTriggerManagedWorkDenied(ctx, dbsqlc.CronTriggerManagedWorkDeniedParams{
+		ProjectID: projectID, AgentConfigID: &configID,
+	})
+}
+
+func requireCronTriggerWorkAllowedTx(
+	ctx context.Context,
+	qtx *dbsqlc.Queries,
+	params dbsqlc.CronTriggerManagedWorkDeniedParams,
+) error {
+	denied, err := qtx.CronTriggerManagedWorkDenied(ctx, params)
+	if err != nil {
+		return fmt.Errorf("check managed work admission: %w", err)
+	}
+	if denied {
+		return storeerr.ErrManagedWorkAdmissionDenied
 	}
 	return nil
 }
@@ -882,6 +929,13 @@ func validateCronTriggerDeliveryMode(kind CronTriggerTargetKind, mode CronTrigge
 		)
 	}
 	return nil
+}
+
+func CronTriggerRunIdempotencyKey(triggerID uuid.UUID, key string) string {
+	if key == "" {
+		return ""
+	}
+	return "cron_trigger.run:" + triggerID.String() + ":" + key
 }
 
 func cronTriggerCreateIdempotencyKey(key string) string {

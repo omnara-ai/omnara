@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/testutil"
 	"github.com/stretchr/testify/require"
@@ -309,4 +310,58 @@ func TestCronTriggerRoutes(t *testing.T) {
 	require.NoError(t, pool.QueryRow(ctx, "SELECT deleted_at IS NOT NULL FROM cron_triggers WHERE id = $1",
 		recreatedUUID).Scan(&triggerDeleted), "load cron trigger after project deletion")
 	require.True(t, triggerDeleted, "project deletion must soft delete its cron triggers")
+}
+
+func TestCronTriggerRunRoute(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	handler := newIntegrationServer(openIntegrationDB(t, ctx))
+	project := bootstrapPublicHTTPProject(t, handler, "cron-run")
+	profile := createPublicHTTPAgent(t, handler, project, "cron-run-profile", project.AdminToken)
+	launch := launchPublicHTTPAgent(t, handler, project, "cron-run-agent", project.AdminToken, http.StatusCreated)
+	agentID := testutil.RequireType[string](t, testutil.RequireType[map[string]any](t, launch["agent"])["id"])
+	triggersPath := project.ProjectPath + "/cron-triggers"
+	create := func(name, target string) string {
+		created := requestJSONWithHeaders(t, handler, http.MethodPost, triggersPath,
+			`{"name":"`+name+`","target":`+target+`,"cron":"0 9 * * *","message_template":"Run.","enabled":false}`,
+			"idem-"+name, http.StatusCreated, authHeaders(project.AdminToken))
+		return testutil.RequireType[string](t, created["id"])
+	}
+	profileTriggerID := create("run-profile",
+		`{"type":"profile","agent_profile_id":"`+testutil.RequireType[string](t, profile["id"])+`"}`)
+	agentTriggerID := create("run-agent", `{"type":"agent","agent_id":"`+agentID+`"}`)
+
+	ran := requestJSONWithHeaders(t, handler, http.MethodPost, triggersPath+"/"+profileTriggerID+"/run", "",
+		"idem-run-profile", http.StatusOK, authHeaders(project.AdminToken))
+	launchedID := testutil.RequireType[string](t, ran["agent_id"])
+	if launchedID == agentID {
+		t.Fatalf("profile run must launch a new agent: %+v", ran)
+	}
+	replayed := requestJSONWithHeaders(t, handler, http.MethodPost, triggersPath+"/"+profileTriggerID+"/run", "",
+		"idem-run-profile", http.StatusOK, authHeaders(project.AdminToken))
+	if replayed["agent_id"] != launchedID {
+		t.Fatalf("replayed run returned %v, want %s", replayed["agent_id"], launchedID)
+	}
+	trigger := requestJSONWithHeaders(t, handler, http.MethodGet, triggersPath+"/"+profileTriggerID, "", "",
+		http.StatusOK, authHeaders(project.AdminToken))
+	if trigger["enabled"] != false || trigger["last_fired_at"] != nil || trigger["next_fire_at"] != nil {
+		t.Fatalf("run must not change the schedule: %+v", trigger)
+	}
+
+	ran = requestJSONWithHeaders(t, handler, http.MethodPost, triggersPath+"/"+agentTriggerID+"/run", "",
+		"idem-run-agent", http.StatusOK, authHeaders(project.AdminToken))
+	if ran["agent_id"] != agentID {
+		t.Fatalf("agent run returned %v, want %s", ran["agent_id"], agentID)
+	}
+
+	otherProject := bootstrapPublicHTTPProject(t, handler, "cron-run-foreign")
+	requestJSONWithHeaders(t, handler, http.MethodPost,
+		otherProject.ProjectPath+"/cron-triggers/"+profileTriggerID+"/run", "", "", http.StatusNotFound,
+		authHeaders(otherProject.AdminToken))
+	missing, err := publicid.Encode(publicid.KindCronTrigger, uuid.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	requestJSONWithHeaders(t, handler, http.MethodPost, triggersPath+"/"+missing+"/run", "", "",
+		http.StatusNotFound, authHeaders(project.AdminToken))
 }
