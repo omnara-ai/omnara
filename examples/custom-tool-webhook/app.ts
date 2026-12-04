@@ -27,6 +27,15 @@ const textLength: CustomToolHandler = async ({ input }) =>
         content_blocks: [{ type: 'text', text: 'text must be a string' }],
       }
 
+function describeError(error: unknown): string {
+  const cause = error instanceof CustomToolDeliveryError ? error.cause : error
+  if (cause instanceof ApiError) {
+    return `HTTP ${cause.status}${cause.code ? ` (${cause.code})` : ''}`
+  }
+  if (cause instanceof Error) return `${cause.name}: ${cause.message}`
+  return 'unknown error'
+}
+
 export function createWebhookApp(options: {
   client: OmnaraClient
   orgID: string
@@ -55,7 +64,9 @@ export function createWebhookApp(options: {
     }
     if (payload.event !== 'tool_call_update') return c.body(null, 204)
     try {
-      await worker.handle(payload.data, { signal: AbortSignal.timeout(4_500) })
+      await worker.handle(payload.data, {
+        signal: AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(4_500)]),
+      })
     } catch (error) {
       if (
         error instanceof CustomToolDeliveryError &&
@@ -63,12 +74,14 @@ export function createWebhookApp(options: {
         [400, 413, 422].includes(error.cause.status)
       ) {
         console.error(
-          `Result rejected for ${error.call.toolCallID}; inspect the payload and submit a corrected or explicit failed result.`,
-          error.cause,
+          `Result rejected for ${error.call.toolCallID}; inspect the payload and submit a corrected or explicit failed result (${describeError(error)}).`,
         )
         return c.body(null, 204)
       }
-      console.error('Custom tool processing failed; Omnara will redeliver the webhook:', error)
+      const callInfo = error instanceof CustomToolDeliveryError ? ` for ${error.call.toolCallID}` : ''
+      console.error(
+        `Custom tool processing failed${callInfo}; Omnara will redeliver the webhook (${describeError(error)}).`,
+      )
       return c.text('tool call failed', 500)
     }
     return c.body(null, 204)
@@ -98,7 +111,7 @@ export function createWebhookAppFromEnv(env: Env) {
   })
 }
 
-let cached: { env: Env; app: Hono } | undefined
+let cached: { key: string; app: Hono } | undefined
 const entrypoint = new Hono<{ Bindings: Env }>()
 entrypoint.all('*', (c) => {
   const env: Env =
@@ -107,7 +120,15 @@ entrypoint.all('*', (c) => {
       : typeof process !== 'undefined'
         ? process.env
         : {}
-  if (!cached || cached.env !== env) cached = { env, app: createWebhookAppFromEnv(env) }
+  const key = JSON.stringify([
+    env.OMNARA_API_KEY,
+    env.OMNARA_ORG_ID,
+    env.OMNARA_PROJECT_ID,
+    env.OMNARA_AGENT_PROFILE_ID,
+    env.OMNARA_API_URL,
+    env.WEBHOOK_SIGNING_SECRET,
+  ])
+  if (!cached || cached.key !== key) cached = { key, app: createWebhookAppFromEnv(env) }
   return cached.app.fetch(c.req.raw)
 })
 

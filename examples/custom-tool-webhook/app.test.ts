@@ -136,7 +136,10 @@ test(
     })
     assert.equal((await post()).status, 500)
     assert.equal(errors.length, 1)
+    assert.equal(errors[0]?.length, 1)
     assert.match(String(errors[0]?.[0]), /Omnara will redeliver/)
+    assert.match(String(errors[0]?.[0]), /HTTP 503 \(service_unavailable\)/)
+    assert.doesNotMatch(String(errors[0]?.[0]), /length/)
     assert.equal((await post()).status, 204)
     assert.equal(submissions, 2)
   },

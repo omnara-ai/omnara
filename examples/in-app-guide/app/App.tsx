@@ -36,7 +36,17 @@ export function App() {
 
   useEffect(() => {
     fetch('/api/me', { method: 'POST' })
-      .then((res) => res.json() as Promise<Me>)
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        const data = (await res.json()) as Partial<Me> & { missing?: unknown }
+        if (data.configured === true && typeof data.showOnly === 'boolean') {
+          return { configured: true, showOnly: data.showOnly } as Me
+        }
+        if (data.configured === false && Array.isArray(data.missing)) {
+          return { configured: false, missing: data.missing.map(String) } as Me
+        }
+        throw new Error('unexpected /api/me response')
+      })
       .then(setMe)
       .catch(() => setMe({ configured: false, missing: ['the /api routes'] }))
   }, [])
