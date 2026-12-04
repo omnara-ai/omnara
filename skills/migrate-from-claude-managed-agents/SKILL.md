@@ -18,7 +18,19 @@ intact until the user confirms the migration works.
   `npx omnara <cmd> --help` or [docs.omnara.com](https://docs.omnara.com) on
   errors.
 
-## 1. Connect to Omnara
+## 1. Choose target and connect to Omnara
+
+First confirm whether the user is migrating to **Omnara Cloud** (default) or a
+**self-hosted** deployment. If self-hosted, point the CLI at their origin before
+logging in:
+
+```sh
+npx omnara config --api-url <origin>/api/v1 --issuer-url <origin>
+```
+
+Keep `<web-origin>` (`https://app.omnara.com` on Cloud, or `<origin>` when
+self-hosted) and `<api-url>` (`https://api.omnara.com/v1` on Cloud, or
+`<origin>/api/v1`) for SDK config and conversation links.
 
 Run `npx omnara whoami`. If not logged in, start `npx omnara login` without
 piping output, keep it running, and immediately send the user the printed URL
@@ -26,7 +38,8 @@ and code. Wait until `npx omnara whoami` succeeds.
 
 Select the org and project (`npx omnara whoami --json`,
 `npx omnara projects list --org <org-id> --json`; ask only if ambiguous), save
-the selection, and inspect granted models and pools:
+the selection, and list what is actually granted (do not assume
+`omnara-openrouter` or `default-pool` exist on self-hosted instances):
 
 ```sh
 npx omnara config --org <org-id> --project <project-id>
@@ -50,18 +63,20 @@ without printing secrets) for:
 Summarize what you found and ask only unresolved choices in one message with
 defaults, then wait for the reply:
 
-1. **Model provider:** Use `omnara-openrouter` (default) or connect the user's
-   own Anthropic/OpenAI/Bedrock key via `omnara model-providers create`.
-2. **Environments:** Cloud environments → `default-pool` (default) or a custom
-   sandbox pool (E2B, Daytona, Modal, Blaxel, etc.). Self-hosted sandboxes →
-   BYO machines running `omnarad`.
+1. **Model provider:** Use a granted model (e.g. `omnara-openrouter` on Cloud)
+   or connect the user's own Anthropic/OpenAI/Bedrock key via
+   `omnara model-providers create`.
+2. **Environments:** Cloud environments → a granted sandbox pool (`default-pool`
+   if listed) or a custom pool (E2B, Daytona, Modal, Blaxel, etc.). Self-hosted
+   sandboxes → BYO machines running `omnarad`.
 3. **Vault `environment_variable` secrets:** Flag that `secret_env_overlay`
    injects the real env var into machine processes (unlike Managed Agents'
-   egress-proxy placeholder substitution). Prefer `mcp.<server>.auth.secret_id`
-   (stays on Omnara workers), custom tools (stays in user's backend), or
-   `git_credentials` for GitHub; use `secret_env_overlay` only when sandbox
-   CLIs need the env var directly.
-4. **Target:** Omnara Cloud (default) or self-hosted Omnara.
+   egress-proxy placeholder substitution). To keep credentials off machines
+   entirely, use worker-side MCP auth (`mcp.<server>.auth.secret_id`) or backend
+   custom tools. For GitHub access, `git_credentials` provides short-lived,
+   repo-scoped on-machine Git auth (the App private key stays on the control
+   plane, while `omnarad` serves the installation token to Git on the machine).
+   Use `secret_env_overlay` only when sandbox CLIs need the env var directly.
 
 ## 4. Mapping reference
 
@@ -70,16 +85,18 @@ defaults, then wait for the reply:
 | Claude Managed Agents | Omnara |
 | --- | --- |
 | Agent (`/v1/agents`) | `agent.yaml` (`acfg_…`) + profile (`aprf_…`) |
-| Environment (cloud / self-hosted) | Machine pool (`default-pool` or custom) / BYO machine (`omnarad`) |
+| Environment (cloud / self-hosted) | Machine pool (granted or custom) / BYO machine (`omnarad`) |
 | Session (`/v1/sessions`) | Agent (`agt_…`) |
-| Vault credentials (`static_bearer`, `mcp_oauth`, `environment_variable`) | Secrets (`sec_…`: `generic`, `oauth_token_set` via `secrets mcp-oauth`, `aws_credentials`) + grants. For per-user credentials, pass per-launch `config_source` or use custom tools |
+| Vault `static_bearer` / `environment_variable` | `generic` secret (`sec_…`) → `mcp.<name>.auth` (`bearer`) or `machine_sources[].secret_env_overlay` |
+| Vault `mcp_oauth` | `oauth_token_set` secret via `omnara secrets mcp-oauth` → `mcp.<name>.auth` (`oauth`) (AWS SigV4 MCP uses `aws_credentials`) |
+| Per-session `vault_ids` | Per-launch derived `config_source` referencing that user's secret IDs, or backend custom tools |
 | `agent_toolset_20260401` | `machine_sources` (auto-adds `run_command`, process/machine/storage transfer tools) + explicit `web_search: {}`, `web_fetch: {}` |
 | `mcp_servers` + `mcp_toolset` | `mcp.<name>` (`a-z0-9-`, no underscores; defaults to `always_ask`) |
-| `tools: [{ type: "custom" }]` | `tools.<name>: { type: custom, description, input_schema }` + `createCustomToolWorker` |
+| `tools: [{ type: "custom" }]` | `tools.<name>: { type: custom, description, input_schema }` + `createCustomToolWorker` (authorize calls via trusted `agentID`) |
 | Skills (`/v1/skills`) | `omnara skills create` → `skills: [skl_…]` |
-| Memory stores (`/mnt/memory/`) | `omnara memory-stores create` → `memory_stores:` (`/memory/<store-name>/`) |
+| Memory stores (`/mnt/memory/`) | `omnara memory-stores create` → `memory_stores:` (`/memory/<store-name>/`) for shared stores; per-tenant `config_source` or custom tools for private per-user memory |
 | Multiagent (`predefined_agents` / `inline_agents`) | `subagents:` (`type: profile` / `type: self`) + `max_subagents`, `max_depth`, peer `agents:` |
-| Scheduled deployments | `omnara crons create` (+ built-in `create_scheduled_message`) |
+| Scheduled deployments | `omnara crons create --no-enabled` (enable only at cutover; agents can self-remind via `create_scheduled_message`) |
 
 ### Events & control
 
@@ -94,15 +111,15 @@ defaults, then wait for the reply:
 | `agent.message` / deltas | `model_output` / `model_output_delta` |
 | `agent.*_tool_use` / `agent.*_tool_result` | Tool calls on `model_output` + `tool_call_update` / `tool_result` |
 | `agent.thread_context_compacted` | `context_checkpoint` |
-| `session.status_idle` (`requires_action`) | `GET /agents/{id}` (`activity.state`), `GET /interactions?state=open`, `GET /tool-calls?state=ready&type=custom` |
-| Webhooks | Project `POST /event-webhooks` (Standard Webhooks) |
+| `session.status_idle` (`requires_action`) | `GET /agents/{id}` (`activity.state`), `GET /agents/{id}/interactions?state=open`, `GET /agents/{id}/tool-calls?state=ready&type=custom` (add `&include_subagents=true` for multiagent sessions, resolving against each item's `agent_id`) |
+| Webhooks | Project `POST /event-webhooks` (verify raw body with `verifyEventWebhook`) |
 
 ## 5. Provision resources & rewrite code
 
-1. **Optional BYO model provider:** `secrets create --owner-kind org`, `model-providers create --preset anthropic`, `models create`, `grant models create`.
-2. **Secrets, skills, memory stores, pools/machines:** Create with `omnara secrets create` / `secrets mcp-oauth`, `skills create`, `memory-stores create`, and (if needed) `pools create` or `machines create` + `grant`.
-3. **Profiles (subagents first, then parent):** Write `omnara/<name>.yaml` (`version: v1`), then `npx omnara profiles create --name <name> --file <path> --json` (or `profiles update <id>`). Recreate schedules with `omnara crons create`.
-4. **Client code:** Replace `client.beta.*` (`anthropic-beta: managed-agents-2026-04-01`) with `@omnara/sdk` (or Bearer-authenticated REST calls): `sdk.createAgent`, `sdk.createAgentInput`, `sdk.cancelAgent`, `openAgentEventStream`, `createCustomToolWorker` (`handle` + periodic `check`), and `sdk.listAgentInteractions` / `sdk.resolveAgentInteraction` (pass `include_subagents: true` for multiagent).
+1. **Optional BYO model provider:** `npx omnara secrets create --owner-kind org ...`, `npx omnara model-providers create --preset anthropic ...`, `npx omnara models create ...`, `npx omnara grant models add --configured-model-id <mdl-id>`.
+2. **Secrets, skills, memory stores, pools/machines:** Create with `omnara secrets create` / `secrets mcp-oauth`, `memory-stores create`, and (if needed) `pools create` + `grant pools add` or `machines create` + `grant machines add`. Check `npx omnara skills list --json` before running `skills create` so existing live skills are not silently overwritten.
+3. **Profiles (subagents first, then parent):** Write `omnara/<name>.yaml` (`version: v1`), check `npx omnara profiles list --name <name> --json` (confirm before updating an existing profile), then `npx omnara profiles create --name <name> --file <path> --json` or `npx omnara profiles update <id> --file <path> --json`. Recreate schedules disabled with `npx omnara crons create --no-enabled ...`.
+4. **Client code:** Replace `client.beta.*` (`anthropic-beta: managed-agents-2026-04-01`) with `@omnara/sdk` configured with `createOmnaraClient({ baseUrl: process.env.OMNARA_API_URL, auth })` (or Bearer-authenticated REST calls): `sdk.createAgent`, `sdk.createAgentInput`, `sdk.cancelAgent`, `openAgentEventStream` (narrowing on `'event_kind' in frame`, `'tool_call_id' in frame`, `'event' in frame`), `createCustomToolWorker` (verify webhooks with `verifyEventWebhook` + run periodic paginated `worker.check()` recovery passes + authorize via `agentID`), and `sdk.listAgentInteractions` / `sdk.resolveAgentInteraction` (with `include_subagents: true` for multiagent sessions).
 
 ## 6. Verify
 
@@ -113,6 +130,6 @@ defaults, then wait for the reply:
    ```
 2. Check `npx omnara agents events list <agent-id> --json` to confirm tools,
    approvals, and streaming.
-3. Share `https://app.omnara.com/projects/<project-id>/agents/<agent-id>`, list
-   created resources/files and manual follow-ups, and note that existing Claude
-   Managed Agents code/resources remain untouched.
+3. Share `<web-origin>/projects/<project-id>/agents/<agent-id>`, list created
+   resources/files and cutover steps (such as enabling disabled crons), and note
+   that existing Claude Managed Agents code/resources remain untouched.

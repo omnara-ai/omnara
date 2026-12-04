@@ -7,8 +7,8 @@ description: Migrate an Eve (eve.dev) project to Omnara. Use when the user asks 
 
 Port an [Eve](https://eve.dev) project (`agent/` or `agents/<name>/agent/`) to
 Omnara profiles, skills, secrets, memory stores, schedules, and integrations,
-then verify a live turn. Leave the original Eve files intact until the user
-confirms the migration works.
+then verify a live turn. Leave original Eve files intact until the user confirms
+the migration works.
 
 - If the Omnara MCP server is attached (`whoami`, `profiles_create`,
   `agents_launch`), use its tools instead of the CLI. Call `whoami` first; if
@@ -18,7 +18,19 @@ confirms the migration works.
   `npx omnara <cmd> --help` or [docs.omnara.com](https://docs.omnara.com) on
   errors.
 
-## 1. Connect to Omnara
+## 1. Choose target and connect to Omnara
+
+First confirm whether the user is migrating to **Omnara Cloud** (default) or a
+**self-hosted** deployment. If self-hosted, point the CLI at their origin before
+logging in:
+
+```sh
+npx omnara config --api-url <origin>/api/v1 --issuer-url <origin>
+```
+
+Keep `<web-origin>` (`https://app.omnara.com` on Cloud, or `<origin>` when
+self-hosted) and `<api-url>` (`https://api.omnara.com/v1` on Cloud, or
+`<origin>/api/v1`) for SDK config and conversation links.
 
 Run `npx omnara whoami`. If not logged in, start `npx omnara login` without
 piping output, keep it running, and immediately send the user the printed URL
@@ -26,7 +38,8 @@ and code. Wait until `npx omnara whoami` succeeds.
 
 Select the org and project (`npx omnara whoami --json`,
 `npx omnara projects list --org <org-id> --json`; ask only if ambiguous), save
-the selection, and inspect granted models and pools:
+the selection, and list what is actually granted (do not assume
+`omnara-openrouter` or `default-pool` exist on self-hosted instances):
 
 ```sh
 npx omnara config --org <org-id> --project <project-id>
@@ -39,16 +52,16 @@ npx omnara grant pools list --json
 Read all populated slots under `agent/` (or `agents/<name>/agent/`), ignoring
 `*.test.*`, `*.spec.*`, and `__tests__/`:
 
-- `instructions.md` / `instructions.ts` / `instructions/`
+- `instructions.md` / `instructions.ts` / `instructions/` (note `role: "system"` vs `role: "user"` or tenant-controlled modules)
 - `agent.ts` (`model`, `modelOptions`, `compaction`, `approval`, `limits`, `tool`)
 - `tools/*.ts` (`defineTool` / `defineWorkflowTool`, Zod `inputSchema`, `approval`, `availableInSubagents`, `tool: "deferred"`)
-- `connections/*.ts` (`defineMcpClientConnection`, `defineOpenAPIConnection`, `defineDynamic`, auth, `approval`)
+- `connections/*.ts` (`defineMcpClientConnection`, `defineOpenAPIConnection`, `defineDynamic`, `principalType: "app"` vs `"user"`, `approval`)
 - `skills/` (`.md` or `<name>/SKILL.md`)
 - `subagents/<name>/` and whether root `agent` copy tool is enabled (`tool !== false`)
 - `sandbox/` (`sandbox.ts`, `sandbox/workspace/**`)
 - `channels/` (Slack, Discord, GitHub, Web Chat / `useEveAgent`, Chat SDK)
 - `schedules/` (`.md`, `defineSchedule`, `defineDynamicSchedules`)
-- `memory/`, `hooks/`, `instrumentation/`, `evals/`
+- `memory/`, `hooks/` (blocking pre-turn/auth hooks vs observers), `instrumentation/`, `evals/`
 
 ## 3. Confirm decisions
 
@@ -58,43 +71,48 @@ defaults, then wait for the reply:
 1. **Models:** Map each Eve model to a granted Omnara model (or add a BYO
    provider key).
 2. **`agent/tools/*.ts`:** Default to Omnara `type: custom` tools served by a
-   TypeScript `createCustomToolWorker` (`@omnara/sdk`) so existing `lib/` and
-   DB access stay in the app; alternatives are an HTTP MCP server or dropping
-   shell-wrapper tools in favor of `run_command`.
-3. **Machines:** Default to `default-pool` if the agent uses a sandbox, custom
-   pool / BYO machine if needed, or omit `machine_sources` if unused.
+   TypeScript `createCustomToolWorker` (`@omnara/sdk`) so existing `lib/`,
+   authorization checks, and DB access stay in the app; alternative is an HTTP
+   MCP server. Keep constrained script/command wrappers as custom tools—do not
+   replace them with unrestricted `run_command`.
+3. **Machines:** Default to a granted sandbox pool (`default-pool` if listed)
+   when the agent uses a sandbox, a custom pool / BYO machine if needed, or omit
+   `machine_sources` if unused.
 4. **Channels & schedules:** Confirm which integrations and crons to wire now.
 
 ## 4. Mapping reference
 
 | Eve | Omnara |
 | --- | --- |
-| `instructions.md` / `instructions/` | `instruction:` in `agent.yaml` (for dynamic `instructions.ts`, pass `config_source` at launch or `POST /agents/{id}/config`) |
+| `instructions.md` / `instructions/` | Put only trusted system rules in `instruction:`. Send `role: "user"` or tenant-controlled text as agent input, never promoted into `instruction`. For dynamic system prompts, pass per-launch `config_source` or `POST /agents/{id}/config`. |
 | `agent.ts` (`model`, `modelOptions`, `compaction`) | `model:` (`provider_config`, `name`, `reasoning.effort`, `cache_retention`, `context_window_tokens`) |
-| `tools/<name>.ts` | `tools.<name>` (`type: custom`, convert Zod `inputSchema` to JSON Schema) + `createCustomToolWorker`, or `mcp:` |
+| `tools/<name>.ts` | `tools.<name>` (`type: custom`, convert Zod `inputSchema` to JSON Schema) + `createCustomToolWorker`, or `mcp:`. Authorize every action from the trusted `agentID`, never from a model-supplied ID alone. |
 | `tool: "deferred"` / `eve__search` | `deferred: true` (auto-enables `tool_search`) |
 | `approval` (`never()`, `always()`, `once()`, `auto()`) | `permission.mode`: `always_allow`, `always_ask`, or `always_deny` (map `once()`/`auto()`/predicates to `always_ask` or handler-side checks) |
-| `connections/<name>.ts` (MCP) | `mcp.<name>` (`a-z0-9-`, no underscores) + secret (`bearer`, `oauth`, `sigv4`); credentials stay on Omnara workers |
+| `connections/<name>.ts` (MCP, `principalType: "app"`) | `mcp.<name>` (`a-z0-9-`, no underscores) + secret (`bearer`, `oauth`, `sigv4`); credentials stay on Omnara workers |
+| `connections/<name>.ts` (`principalType: "user"`) | Per-launch derived `config_source` with that user's secret ID, or backend custom tools (a profile's `mcp:` pins one `secret_id`) |
 | `defineOpenAPIConnection` | Wrap as an MCP server or custom tools |
 | `skills/` | `omnara skills create` (`<name>/SKILL.md` with matching frontmatter `name` + `description`) → `skills: [skl_…]` |
-| `subagents/<name>/` & built-in `agent` tool | `subagents.<key>: { type: profile, profile: <name> }` & `{ type: self }` + `max_subagents`, `max_depth` (subagents share parent machines) |
-| `sandbox/` + bash/file tools | `machine_sources: [{ machine_pool_name: default-pool, cwd: /workspace }]` (auto-adds `run_command`, process/machine/storage transfer tools; seed `sandbox/workspace/**` via image/startup script, `git_credentials`, or memory store) |
-| `memory/` | `omnara memory-stores create` → `memory_stores:` (`/memory/<store-name>/`) |
+| `subagents/<name>/` & built-in `agent` tool | `subagents.<key>: { type: profile, profile: <name> }` & `{ type: self }` + `max_subagents`, `max_depth`. Because `type: self` copies parent custom tools, use a restricted `type: profile` child instead whenever any tool sets `availableInSubagents: false`. |
+| `sandbox/` + bash/file tools | `machine_sources` (auto-adds `run_command`, process/machine/storage transfer tools; seed `sandbox/workspace/**` via image/startup script, `git_credentials`, or memory store) |
+| `memory/` | `omnara memory-stores create` → `memory_stores:` (`/memory/<store-name>/`) for shared/project memory. For private per-user/per-tenant memory, use an authorized custom tool or attach a per-tenant store via derived `config_source` (`actor` does not partition memory stores). |
 | `channels/` (Slack, Discord, GitHub) | Native `omnara integrations` (`slack_thread`, `discord_thread`, `github_pr`) |
-| `channels/web.ts` (`useEveAgent`) / other channels | `@omnara/sdk`: `createAgent`, `createAgentInput` (with `actor`), `openAgentEventStream`, `listAgentInteractions` / `resolveAgentInteraction` |
-| `schedules/` (`defineSchedule`, `defineDynamicSchedules`) | `omnara crons create` (or integration scheduled threads); dynamic schedules → `create_scheduled_message` / `list_scheduled_messages` / `delete_scheduled_message` |
-| `hooks/` & `instrumentation/` | Project `POST /event-webhooks` & `POST /otel-exporters` |
+| `channels/web.ts` (`useEveAgent`) / other channels | `@omnara/sdk`: `createAgent` (once per conversation), `createAgentInput` (with `actor`), `openAgentEventStream`, `listAgentInteractions` / `resolveAgentInteraction` |
+| `schedules/` (`defineSchedule`) | `omnara crons create --no-enabled` (or integration scheduled threads); enable only at cutover |
+| `schedules/` (`defineDynamicSchedules`) | Keep policy-bearing/creator-authorized callbacks in the app backend; use `create_scheduled_message` only for agent self-reminders |
+| `hooks/` | Keep blocking pre-turn/auth checks at launch/input or inside custom tools; map async observers to `POST /event-webhooks` |
+| `instrumentation/` | Project `POST /otel-exporters` |
 
 ## 5. Provision resources & port code
 
-Create prerequisites in order:
+Create prerequisites in order without mutating live resources unexpectedly:
 
 1. **Secrets:** `npx omnara secrets create --owner-kind project --owner-project-id <project-id> --name <name> --material-kind generic --material-value "<val>" --json` (or `npx omnara secrets mcp-oauth` for OAuth MCP). Never commit secret values.
-2. **Skills:** `npx omnara skills create --owner-kind project --owner-project-id <project-id> --archive <skill-dir> --json`.
+2. **Skills:** Check `npx omnara skills list --json` first—uploading an existing owner+name creates a new revision immediately used by attached live agents, so confirm before overwriting (or use a migration suffix). Upload with `npx omnara skills create --owner-kind project --owner-project-id <project-id> --archive <skill-dir> --json`.
 3. **Memory stores:** `npx omnara memory-stores create --name <name> --agent-access read_write --json` (+ `files upload` for seed files).
-4. **Profiles (subagents first, then root):** Write `version: v1` YAML configs (omit default machine tools unless changing permissions; add `web_search`, `web_fetch`, `ask_question` explicitly if used). Check `npx omnara profiles list --name <name> --json`, then `profiles create --name <name> --file <path> --json` or `profiles update <id> --file <path> --json`.
-5. **Custom tools & callers:** Install `@omnara/sdk` (and `standardwebhooks` for webhooks). Wrap `agent/tools/*.ts` in `createCustomToolWorker` fed by `tool_call_update` webhooks/SSE plus periodic `worker.check()`, and handle `CustomToolDeliveryError` for non-idempotent actions. Update web/channel callers to `@omnara/sdk`.
-6. **Integrations & crons:** Wire `omnara integrations` and `omnara crons create`.
+4. **Profiles (subagents first, then root):** Write `version: v1` YAML configs (omit default machine tools unless changing permissions; add `web_search`, `web_fetch`, `ask_question` explicitly if used). Check `npx omnara profiles list --name <name> --json` and confirm before updating an existing profile: `profiles create --name <name> --file <path> --json` or `profiles update <id> --file <path> --json`.
+5. **Custom tools & callers:** Install `@omnara/sdk` (and `standardwebhooks` for webhooks). Configure `createOmnaraClient({ baseUrl: process.env.OMNARA_API_URL, auth })`. Wrap `agent/tools/*.ts` in `createCustomToolWorker`, authorizing calls via the handler's `agentID`. For webhooks, save the signing secret and verify the unmodified raw body with `verifyEventWebhook({ body, headers, signingSecret })` before passing `payload.data` to `worker.handle()`, and run periodic paginated `worker.check()` recovery passes. Handle `CustomToolDeliveryError` for non-idempotent actions.
+6. **Integrations & crons:** Wire `omnara integrations` and create crons disabled (`npx omnara crons create --no-enabled ...`) so they do not double-run alongside Eve before cutover.
 
 ## 6. Verify
 
@@ -105,6 +123,6 @@ Create prerequisites in order:
    ```
 2. Check events (`npx omnara agents events list <agent-id> --json`) to confirm
    tools, approvals, and subagents work.
-3. Share `https://app.omnara.com/projects/<project-id>/agents/<agent-id>`, list
-   created resources/files and any manual follow-ups, and note that original
-   `agent/` files remain untouched.
+3. Share `<web-origin>/projects/<project-id>/agents/<agent-id>`, list created
+   resources/files and cutover steps (such as enabling disabled crons), and note
+   that original `agent/` files remain untouched.
