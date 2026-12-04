@@ -79,6 +79,14 @@
             ]
           },
           {
+            "group": "Migrate",
+            "pages": [
+              "migrate/eve",
+              "migrate/mastra",
+              "migrate/claude-managed-agents"
+            ]
+          },
+          {
             "group": "Examples",
             "pages": [
               "examples/overview",
