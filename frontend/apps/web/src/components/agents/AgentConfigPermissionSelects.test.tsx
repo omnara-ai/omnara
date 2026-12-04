@@ -797,6 +797,25 @@ it('preserves an inherited MCP permission when its profile loads', async () => {
   expect(authLabel?.control?.getAttribute('role')).toBe('combobox')
 })
 
+it.each([false, true])('offers disabling tool_search only when configured (%s)', async (set) => {
+  await renderAndFlush(
+    <AgentConfigToolsField
+      catalog={{
+        ...includedCatalog,
+        built_in_tools: [
+          { name: 'tool_search', description: '', implicit: true, ...alwaysAllowProfile },
+        ],
+      }}
+      tools={set ? [{ name: 'tool_search', permission: null }] : []}
+      resolvedTools={[{ name: 'tool_search', enabled: true }]}
+      onToolsChange={() => undefined}
+    />,
+  )
+  click('[data-slot="collapsible-trigger"]')
+  const disabled = '[aria-label="tool_search permission"] [role="radio"][aria-label="Disabled"]'
+  expect(container.querySelector(disabled) !== null).toBe(set)
+})
+
 it('does not offer preserved names as managed tools or implicit permission controls', async () => {
   await renderAndFlush(
     <AgentConfigToolsField

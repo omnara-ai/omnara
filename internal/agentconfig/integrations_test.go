@@ -311,13 +311,20 @@ func TestIntegrationCompositionLoadsDeferredToolsWhenToolSearchIsDisabled(t *tes
 		t.Run(source, func(t *testing.T) {
 			base := compileIntegrationTest(t, source, opts).Compiled
 			derived, err := DeriveWithIntegrationCapabilities(base, IntegrationCapabilitiesSource{
-				Tools: map[string]AgentConfigToolSource{"int__engineering-team__read": {Deferred: true}},
+				Tools: map[string]AgentConfigToolSource{
+					"int__engineering-team__read":         {Deferred: true},
+					"int__engineering-team__post_message": {Deferred: true, Enabled: new(false)},
+				},
 			}, opts)
 			require.NoError(t, err)
 			tool, ok := derived.Tools["int__engineering-team__read"]
 			require.True(t, ok)
 			require.True(t, tool.Enabled)
 			require.Equal(t, wantDeferred, tool.Deferred)
+			disabled, ok := derived.Tools["int__engineering-team__post_message"]
+			require.True(t, ok)
+			require.False(t, disabled.Enabled)
+			require.True(t, disabled.Deferred)
 			require.Equal(t, base.Tools[toolcatalog.ToolNameToolSearch], derived.Tools[toolcatalog.ToolNameToolSearch])
 		})
 	}

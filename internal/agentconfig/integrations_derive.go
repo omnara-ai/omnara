@@ -121,7 +121,7 @@ func DeriveWithIntegrationCapabilities(
 	}
 	if search, ok := derived.Tools[toolcatalog.ToolNameToolSearch]; ok && !search.Enabled {
 		for name, tool := range additions.Tools {
-			tool.Deferred = false
+			tool.Deferred = tool.Deferred && !tool.Enabled
 			additions.Tools[name] = tool
 		}
 	}

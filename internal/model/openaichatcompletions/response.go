@@ -163,14 +163,6 @@ func (p protocol) chatResponseEvidence(
 	}
 	out.ProviderMetadata.OpenAI.ServiceTier = string(response.ServiceTier)
 	out.ProviderMetadata.OpenAI.InputAudioTokens = response.Usage.PromptTokensDetails.AudioTokens.count
-	cost, valid := modelenvelope.ProviderReportedCostFromTicks(response.Usage.CostInUSDTicks)
-	if cost == "" && valid {
-		cost, valid = currencySplitCost(response.Cost)
-	}
-	if !valid {
-		logent.ModelResponseProviderCostInvalid(ctx)
-	}
-	out.ProviderReportedCostUSD = cost
 	if p.client.compat().reportsServedProviderAndCost {
 		out.ProviderMetadata.OpenRouter.Provider = string(response.Provider)
 		cost, issue := openRouterReportedCost(response.Usage)
@@ -186,7 +178,16 @@ func (p protocol) chatResponseEvidence(
 		case openRouterCostIssueBYOKComponentMissing:
 			logent.ModelResponseProviderCostBYOKComponentMissing(ctx)
 		}
+		return out
 	}
+	cost, valid := modelenvelope.ProviderReportedCostFromTicks(response.Usage.CostInUSDTicks)
+	if cost == "" && valid {
+		cost, valid = currencySplitCost(response.Cost)
+	}
+	if !valid {
+		logent.ModelResponseProviderCostInvalid(ctx)
+	}
+	out.ProviderReportedCostUSD = cost
 	return out
 }
 
@@ -195,10 +196,7 @@ func currencySplitCost(raw json.RawMessage) (modelenvelope.ProviderReportedCostU
 		USD  json.RawMessage `json:"usd"`
 		Diem json.RawMessage `json:"diem"`
 	}
-	if len(raw) > 0 && json.Unmarshal(raw, &cost) != nil {
-		return "", false
-	}
-	if cost == nil {
+	if len(raw) == 0 || json.Unmarshal(raw, &cost) != nil || cost == nil || cost.USD == nil && cost.Diem == nil {
 		return "", true
 	}
 	return modelenvelope.SumProviderReportedCostUSD(string(cost.USD), string(cost.Diem))
