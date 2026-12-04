@@ -106,21 +106,30 @@ func TestDaytonaProviderProvisionSendsTheOutboundProxy(t *testing.T) {
 	}
 }
 
-func TestDaytonaPrepareProvisioningFailsWhenTheProxyPasswordCannotBeRead(t *testing.T) {
-	provider := newTestProvider(newFakeAPI())
-	provider.outboundProxy = &outboundProxyConfig{
-		URL:            "https://proxy.example.com:3128",
-		Username:       "omnara",
-		passwordSecret: uuid.New(),
+func TestDaytonaPrepareProvisioningRejectsAnUnusableProxyPassword(t *testing.T) {
+	for _, test := range []struct {
+		password string
+		err      error
+		want     string
+	}{
+		{err: errors.New("secret is unavailable"), want: "read outbound_proxy password secret: secret is unavailable"},
+		{password: strings.Repeat("p", 2048), want: "at most 2048 characters"},
+	} {
+		provider := newTestProvider(newFakeAPI())
+		provider.outboundProxy = &outboundProxyConfig{
+			URL:            "https://proxy.example.com:3128",
+			Username:       "omnara",
+			passwordSecret: uuid.New(),
+		}
+		provider.readSecret = func(context.Context, uuid.UUID) (string, error) {
+			return test.password, test.err
+		}
+		_, err := provider.PrepareProvisioning(
+			context.Background(),
+			testMachineProvisioning(t, "team-snapshot", "us", ""),
+		)
+		require.ErrorContains(t, err, test.want)
 	}
-	provider.readSecret = func(context.Context, uuid.UUID) (string, error) {
-		return "", errors.New("secret is unavailable")
-	}
-	_, err := provider.PrepareProvisioning(
-		context.Background(),
-		testMachineProvisioning(t, "team-snapshot", "us", ""),
-	)
-	require.ErrorContains(t, err, "read outbound_proxy password secret: secret is unavailable")
 }
 
 func TestDaytonaProviderProvisionRejectsAnAPIURLThatCannotBeInjected(t *testing.T) {

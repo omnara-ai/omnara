@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -17,6 +19,12 @@ import (
 const defaultDomain = "e2b.app"
 
 var templatePattern = regexp.MustCompile(`^([a-z0-9_-]+/)?[a-z0-9_-]+$`)
+
+var deniedProxyPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("168.63.129.16/32"),
+}
 
 type providerConfig struct {
 	Domain           string             `json:"domain,omitempty"`
@@ -197,8 +205,18 @@ func parseProviderConfig(raw json.RawMessage) (providerConfig, error) {
 	if proxy := config.EgressProxy; proxy != nil {
 		proxy.Address = strings.TrimSpace(proxy.Address)
 		host, port, err := net.SplitHostPort(proxy.Address)
-		if err != nil || host == "" || port == "" {
-			return providerConfig{}, errors.New("e2b provider config egress_proxy address must be host:port")
+		if err != nil || host == "" || !providers.ValidPort(port) {
+			return providerConfig{}, errors.New(
+				"e2b provider config egress_proxy address must be host:port, with a port from 1 to 65535",
+			)
+		}
+		if !providers.PublicProxyHost(host) || deniedProxyAddress(host) {
+			return providerConfig{}, errors.New(
+				"e2b provider config egress_proxy address must not be localhost or an internal IP",
+			)
+		}
+		if len(proxy.Username) > maxProxyLoginBytes {
+			return providerConfig{}, errors.New("e2b provider config egress_proxy username must be at most 255 bytes")
 		}
 		proxy.passwordSecret, err = providers.ParseProxyLogin(
 			"e2b provider config egress_proxy",
@@ -211,6 +229,16 @@ func parseProviderConfig(raw json.RawMessage) (providerConfig, error) {
 		}
 	}
 	return config, nil
+}
+
+func deniedProxyAddress(host string) bool {
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(deniedProxyPrefixes, func(prefix netip.Prefix) bool {
+		return prefix.Contains(addr.Unmap())
+	})
 }
 
 func parseProviderOptions(rawOptions map[string]json.RawMessage) (providerOptions, error) {

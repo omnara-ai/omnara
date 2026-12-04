@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/resourcemeta"
 	"github.com/omnara-ai/omnara/internal/storage/management"
 	"github.com/omnara-ai/omnara/internal/storage/patch"
@@ -137,6 +138,27 @@ func TestPrepareMachinePoolConfigInputValidatesIdleDeletionMinutes(t *testing.T)
 		}
 		_, err := prepareMachinePoolConfigInput(&input)
 		require.Equal(t, test.valid, err == nil, "delete_after_idle_minutes %v error = %v", test.minutes, err)
+	}
+}
+
+func TestDefaultMachinePoolTemplateRejectsProxyPasswordSecrets(t *testing.T) {
+	secretID, err := publicid.Encode(publicid.KindSecret, uuid.New())
+	require.NoError(t, err)
+	template := DefaultMachinePoolTemplate{
+		Name:                          "default-pool",
+		Provider:                      "test.provider",
+		ProviderAuthEnvVar:            "TEST_PROVIDER_TOKEN",
+		DefaultMachineCPU:             new(1),
+		DefaultMachineMemoryMB:        new(1024),
+		DefaultMachineProviderOptions: json.RawMessage(`{}`),
+		ProviderConfig:                json.RawMessage(`{"outbound_proxy":{"url":"https://proxy.example.com"}}`),
+		MaxTotalMachines:              1,
+	}
+	require.NoError(t, ValidateDefaultMachinePoolTemplate(template, mergingMachinePoolProviders{}))
+	for _, key := range []string{"password_secret_id", "PASSWORD_SECRET_ID"} {
+		template.ProviderConfig = json.RawMessage(`{"outbound_proxy":{"url":"https://proxy.example.com",` +
+			`"username":"omnara","` + key + `":"` + secretID + `"}}`)
+		require.Error(t, ValidateDefaultMachinePoolTemplate(template, mergingMachinePoolProviders{}), key)
 	}
 }
 

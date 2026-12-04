@@ -25,6 +25,7 @@ const (
 	installationLabel    = "omnara-installation"
 	machineLabel         = "omnara-machine"
 	allTraffic           = "0.0.0.0/0"
+	maxProxyLoginBytes   = 255
 )
 
 type provider struct {
@@ -51,6 +52,9 @@ func (p *provider) PrepareProvisioning(
 	if proxy := p.egressProxy; proxy != nil && proxy.passwordSecret != uuid.Nil {
 		if p.proxyPassword, err = p.readSecret(ctx, proxy.passwordSecret); err != nil {
 			return executionstore.MachineResourceFacts{}, fmt.Errorf("read egress_proxy password secret: %w", err)
+		}
+		if len(p.proxyPassword) > maxProxyLoginBytes {
+			return executionstore.MachineResourceFacts{}, errors.New("e2b egress_proxy password must be at most 255 bytes")
 		}
 	}
 	if machineProvisioning.CPU != nil && machineProvisioning.MemoryMB != nil {

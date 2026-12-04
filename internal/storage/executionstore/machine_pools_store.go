@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/resourcemeta"
 	"github.com/omnara-ai/omnara/internal/resourcename"
 	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution"
@@ -290,6 +291,13 @@ func ValidateDefaultMachinePoolTemplate(
 	if err != nil {
 		return err
 	}
+	secretIDs, err := providerConfigProxySecretIDs(input.ProviderConfig)
+	if err != nil {
+		return err
+	}
+	if len(secretIDs) > 0 {
+		return errors.New("default machine pool templates cannot use password_secret_id in provider_config")
+	}
 	return machinePoolProviders.ValidatePool(input.Provider, MachinePoolProviderPolicy{
 		DefaultProvisioning:      defaults.Provisioning,
 		RuntimeProtectionEnabled: input.RuntimeProtectionEnabled,
@@ -332,7 +340,12 @@ func (s *Store) CreateMachinePool(
 	if err := lifecyclelock.EnterActiveOrganization(ctx, tx, input.OrgID); err != nil {
 		return MachinePoolRecord{}, err
 	}
-	if err := validateMachinePoolProviderAuth(ctx, tx, input.OrgID, input.ProviderAuthSecretID); err != nil {
+	if err := validateMachinePoolSecret(
+		ctx, tx, input.OrgID, input.ProviderAuthSecretID, "provider auth secret",
+	); err != nil {
+		return MachinePoolRecord{}, err
+	}
+	if err := validateMachinePoolProxySecrets(ctx, tx, input.OrgID, input.ProviderConfig); err != nil {
 		return MachinePoolRecord{}, err
 	}
 	record, err := insertMachinePool(ctx, qtx, input)
@@ -570,29 +583,89 @@ func prepareMachinePoolConfigInput(
 	return machinePoolDefaults{Provisioning: poolProvisioning, Environment: poolEnvironment}, nil
 }
 
-func validateMachinePoolProviderAuth(ctx context.Context, tx dbsqlc.DBTX, orgID, providerAuthSecretID uuid.UUID) error {
-	credential, err := secretops.LockReference(ctx, tx, orgID, providerAuthSecretID)
+func validateMachinePoolSecret(
+	ctx context.Context,
+	tx dbsqlc.DBTX,
+	orgID, secretID uuid.UUID,
+	label string,
+) error {
+	credential, err := secretops.LockReference(ctx, tx, orgID, secretID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return storeerr.ErrNotFound
+		return fmt.Errorf("machine pool %s does not exist: %w", label, storeerr.ErrNotFound)
 	}
 	if err != nil {
 		return err
 	}
 	if credential.OwnerKind != secretstore.SecretOwnerOrg {
-		return fmt.Errorf("machine pool provider auth secret must be org-owned: %w", storeerr.ErrNotFound)
+		return fmt.Errorf("machine pool %s must be org-owned: %w", label, storeerr.ErrNotFound)
 	}
 	if credential.ManagementKind != management.Tenant {
-		return fmt.Errorf("machine pool provider auth secret must be tenant-managed: %w", storeerr.ErrNotFound)
+		return fmt.Errorf("machine pool %s must be tenant-managed: %w", label, storeerr.ErrNotFound)
 	}
 	if credential.Kind != secretstore.SecretKindGeneric {
 		return fmt.Errorf(
-			"machine pool provider auth secret kind %q does not match required kind %q: %w",
+			"machine pool %s kind %q does not match required kind %q: %w",
+			label,
 			credential.Kind,
 			secretstore.SecretKindGeneric,
 			storeerr.ErrInvalidSecretRequest,
 		)
 	}
 	return nil
+}
+
+func validateMachinePoolProxySecrets(
+	ctx context.Context,
+	tx dbsqlc.DBTX,
+	orgID uuid.UUID,
+	providerConfig json.RawMessage,
+) error {
+	secretIDs, err := providerConfigProxySecretIDs(providerConfig)
+	if err != nil {
+		return err
+	}
+	for _, secretID := range secretIDs {
+		if err := validateMachinePoolSecret(ctx, tx, orgID, secretID, "proxy password secret"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func providerConfigProxySecretIDs(providerConfig json.RawMessage) ([]uuid.UUID, error) {
+	var sections map[string]json.RawMessage
+	if err := json.Unmarshal(providerConfig, &sections); err != nil {
+		return nil, storeerr.InvalidRequest(fmt.Errorf("provider_config must be a JSON object: %w", err))
+	}
+	invalid := storeerr.InvalidRequest(errors.New("provider_config password_secret_id must be a secret ID"))
+	var secretIDs []uuid.UUID
+	for _, section := range sections {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(section, &fields) != nil {
+			continue
+		}
+		for key, value := range fields {
+			if !strings.EqualFold(key, "password_secret_id") {
+				continue
+			}
+			if key != "password_secret_id" {
+				return nil, storeerr.InvalidRequest(errors.New("provider_config must spell password_secret_id in lowercase"))
+			}
+			var publicSecretID string
+			if json.Unmarshal(value, &publicSecretID) != nil {
+				return nil, invalid
+			}
+			if publicSecretID == "" {
+				continue
+			}
+			secretID, err := publicid.Decode(publicid.KindSecret, publicSecretID)
+			if err != nil {
+				return nil, invalid
+			}
+			secretIDs = append(secretIDs, secretID)
+		}
+	}
+	return secretIDs, nil
 }
 
 func insertMachinePool(
@@ -779,7 +852,12 @@ func (s *Store) UpdateMachinePool(
 		return MachinePoolRecord{}, storeerr.InvalidRequest(err)
 	}
 	if merged.ManagementKind == management.Tenant {
-		if err := validateMachinePoolProviderAuth(ctx, tx, merged.OrgID, merged.ProviderAuthSecretID); err != nil {
+		if err := validateMachinePoolSecret(
+			ctx, tx, merged.OrgID, merged.ProviderAuthSecretID, "provider auth secret",
+		); err != nil {
+			return MachinePoolRecord{}, err
+		}
+		if err := validateMachinePoolProxySecrets(ctx, tx, merged.OrgID, merged.ProviderConfig); err != nil {
 			return MachinePoolRecord{}, err
 		}
 	}

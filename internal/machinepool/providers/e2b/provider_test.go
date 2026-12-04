@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -139,19 +140,28 @@ func TestProvisionSendsMachineTrafficThroughTheEgressProxy(t *testing.T) {
 	}`, string(network))
 }
 
-func TestPrepareProvisioningFailsWhenTheProxyPasswordCannotBeRead(t *testing.T) {
-	p := testProvider(&fakeAPI{})
-	p.egressProxy = &egressProxyConfig{
-		Address:        "proxy.example.com:1080",
-		Username:       "user",
-		TLS:            true,
-		passwordSecret: uuid.New(),
+func TestPrepareProvisioningRejectsAnUnusableProxyPassword(t *testing.T) {
+	for _, test := range []struct {
+		password string
+		err      error
+		want     string
+	}{
+		{err: errors.New("secret is unavailable"), want: "read egress_proxy password secret: secret is unavailable"},
+		{password: strings.Repeat("p", 256), want: "at most 255 bytes"},
+	} {
+		p := testProvider(&fakeAPI{})
+		p.egressProxy = &egressProxyConfig{
+			Address:        "proxy.example.com:1080",
+			Username:       "user",
+			TLS:            true,
+			passwordSecret: uuid.New(),
+		}
+		p.readSecret = func(context.Context, uuid.UUID) (string, error) {
+			return test.password, test.err
+		}
+		_, err := p.PrepareProvisioning(t.Context(), testProvisioning(t))
+		require.ErrorContains(t, err, test.want)
 	}
-	p.readSecret = func(context.Context, uuid.UUID) (string, error) {
-		return "", errors.New("secret is unavailable")
-	}
-	_, err := p.PrepareProvisioning(t.Context(), testProvisioning(t))
-	require.ErrorContains(t, err, "read egress_proxy password secret: secret is unavailable")
 }
 
 func TestProvisionAdoptsDaemonWhoseStartResponseWasLost(t *testing.T) {

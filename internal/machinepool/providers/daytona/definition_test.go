@@ -144,12 +144,22 @@ func TestParseDaytonaProviderConfigOutboundProxy(t *testing.T) {
 		PasswordSecretID: secretID,
 		passwordSecret:   secretUUID,
 	}, config.OutboundProxy)
-	_, err = parseProviderConfig(json.RawMessage(`{"outbound_proxy":{"url":"http://proxy.example.com:3128"}}`))
+	_, err = parseProviderConfig(json.RawMessage(`{"outbound_proxy":{"url":"http://100.64.0.1:3128/"}}`))
 	require.NoError(t, err)
 
 	for _, proxy := range []string{
 		`{"url":"socks5://proxy.example.com:1080"}`,
 		`{"url":"proxy.example.com:3128"}`,
+		`{"url":"https://proxy.example.com:"}`,
+		`{"url":"https://localhost:3128"}`,
+		`{"url":"http://10.0.0.5:3128"}`,
+		`{"url":"http://[::1]:3128"}`,
+		`{"url":"http://169.254.169.254"}`,
+		`{"url":"https://proxy.example.com:0"}`,
+		`{"url":"https://proxy.example.com:65536"}`,
+		`{"url":"https://proxy.example.com:3128/proxy"}`,
+		`{"url":"https://proxy.example.com:3128?token=hunter2"}`,
+		`{"url":"https://proxy.example.com:3128#hunter2"}`,
 		`{"url":"https://omnara:hunter2@proxy.example.com"}`,
 		`{"url":"https://proxy.example.com","username":"omnara"}`,
 		`{"url":"https://proxy.example.com","password_secret_id":"` + secretID + `"}`,

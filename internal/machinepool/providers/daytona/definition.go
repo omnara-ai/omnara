@@ -253,6 +253,17 @@ func parseOutboundProxy(proxy *outboundProxyConfig) error {
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" {
 		return errors.New("daytona provider config outbound_proxy url must be an http or https URL")
 	}
+	if !providers.PublicProxyHost(parsed.Hostname()) {
+		return errors.New(
+			"daytona provider config outbound_proxy url host must not be localhost or a private, loopback, or link-local IP",
+		)
+	}
+	if (parsed.Port() != "" && !providers.ValidPort(parsed.Port())) || strings.HasSuffix(parsed.Host, ":") {
+		return errors.New("daytona provider config outbound_proxy url port must be between 1 and 65535")
+	}
+	if (parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return errors.New("daytona provider config outbound_proxy url must not include a path, query, or fragment")
+	}
 	if parsed.User != nil {
 		return errors.New(
 			"daytona provider config outbound_proxy url must not include a login; use username and password_secret_id",
