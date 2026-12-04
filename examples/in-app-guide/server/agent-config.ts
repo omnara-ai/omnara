@@ -75,8 +75,8 @@ instruction: |
     can't see the key.
   - Reset demo data in the sidebar puts every page back the way it started.
 model:
-  provider_config: ${model.providerConfig}
-  name: ${model.name}
+  provider_config: ${JSON.stringify(model.providerConfig)}
+  name: ${JSON.stringify(model.name)}
 tools:
   show_step:
     type: custom

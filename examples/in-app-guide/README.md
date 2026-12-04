@@ -31,7 +31,7 @@ Optional overrides: `GUIDE_MODEL_PROVIDER_CONFIG` and `GUIDE_MODEL` (defaults to
 
 > **Note:** The demo has no sign-in—each browser gets an anonymous cookie-backed profile in your project, workspace state stays in `localStorage`, and conversations use your Omnara credits.
 
-To run the demo locally (Node 22+, pnpm):
+To run the demo locally (Node 22.12+, pnpm):
 
 ```sh
 cd examples/in-app-guide

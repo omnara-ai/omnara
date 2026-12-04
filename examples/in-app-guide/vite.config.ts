@@ -26,5 +26,10 @@ function api(env: Record<string, string>): Plugin {
 
 export default defineConfig(({ mode }) => ({
   plugins: [react(), api(loadEnv(mode, process.cwd(), ''))],
+  server: {
+    fs: {
+      deny: ['.env', '.env.*', '*.{crt,pem}', '**/.git/**', '.dev.vars', '.dev.vars.*'],
+    },
+  },
   build: { outDir: 'dist' },
 }))

@@ -1,19 +1,41 @@
 import { Hono } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
 
 import { createGuideHandler, type GuideUser } from '../guide/server.js'
 import { agentConfig } from './agent-config.js'
 
 export type DemoEnv = Record<string, string | undefined>
 
-const REQUIRED = ['OMNARA_API_KEY', 'OMNARA_ORG_ID', 'OMNARA_PROJECT_ID'] as const
+const REQUIRED = ['OMNARA_API_KEY', 'OMNARA_ORG_ID', 'OMNARA_PROJECT_ID', 'GUIDE_SESSION_SECRET'] as const
 const COOKIE = 'acme_demo_visitor'
 const VISITOR_ID = /^[0-9a-f-]{36}$/
 
+function validSecret(value: string | undefined): value is string {
+  const trimmed = value?.trim()
+  return Boolean(trimmed && trimmed.length >= 32 && trimmed !== 'REPLACE_ME')
+}
+
 export function createDemoApp(env: DemoEnv) {
   const app = new Hono()
-  const missing = REQUIRED.filter((name) => !env[name])
+  const missing = REQUIRED.filter((name) =>
+    name === 'GUIDE_SESSION_SECRET' ? !validSecret(env[name]) : !env[name]?.trim(),
+  )
 
-  const secret = env.GUIDE_SESSION_SECRET || env.OMNARA_API_KEY || ''
+  app.use('/api/*', bodyLimit({ maxSize: 256 * 1024 }))
+  app.use('/api/*', async (c, next) => {
+    if (c.req.method === 'POST') {
+      const origin = c.req.header('origin')
+      const fetchSite = c.req.header('sec-fetch-site')
+      if (origin) {
+        if (origin !== new URL(c.req.url).origin) return c.json({ error: 'forbidden' }, 403)
+      } else if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') {
+        return c.json({ error: 'forbidden' }, 403)
+      }
+    }
+    return next()
+  })
+
+  const secret = env.GUIDE_SESSION_SECRET ?? ''
   const enc = new TextEncoder()
   let key: Promise<CryptoKey> | undefined
   const hmacKey = () =>
@@ -60,7 +82,7 @@ export function createDemoApp(env: DemoEnv) {
     }),
     doMode: env.GUIDE_SHOW_ONLY !== 'true',
     profilePrefix: 'Acme demo',
-    sessionSecret: env.GUIDE_SESSION_SECRET || undefined,
+    sessionSecret: env.GUIDE_SESSION_SECRET!,
     async getUser(req): Promise<GuideUser | null> {
       const id = await visitorId(req)
       if (!id) return null
@@ -75,11 +97,21 @@ export function createDemoApp(env: DemoEnv) {
   return app
 }
 
-let cached: { env: DemoEnv; app: Hono } | undefined
+let cached: { key: string; app: Hono } | undefined
 
 export default {
   fetch(request: Request, env: DemoEnv) {
-    if (!cached || cached.env !== env) cached = { env, app: createDemoApp(env) }
+    const key = JSON.stringify([
+      env.OMNARA_API_KEY,
+      env.OMNARA_ORG_ID,
+      env.OMNARA_PROJECT_ID,
+      env.GUIDE_SESSION_SECRET,
+      env.GUIDE_MODEL_PROVIDER_CONFIG,
+      env.GUIDE_MODEL,
+      env.GUIDE_SHOW_ONLY,
+      env.OMNARA_API_URL,
+    ])
+    if (!cached || cached.key !== key) cached = { key, app: createDemoApp(env) }
     return cached.app.fetch(request)
   },
 }
