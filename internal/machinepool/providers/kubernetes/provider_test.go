@@ -291,7 +291,7 @@ func TestKubernetesCheckConnectionExplainsMissingRBAC(t *testing.T) {
 	err := newTestProvider(api).CheckConnection(context.Background(), testMachineProvisioning(t, testImage, 2, 4096))
 	require.ErrorContains(t, err, "Role and RoleBinding")
 	require.ErrorContains(t, err, "lack permission")
-	require.NotContains(t, err, "token is expired or invalid")
+	require.NotContains(t, err.Error(), "token is expired or invalid")
 }
 
 func TestKubernetesProvisionNeverAdoptsPodWithWeakenedSecurity(t *testing.T) {
