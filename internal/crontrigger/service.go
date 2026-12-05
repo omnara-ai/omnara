@@ -84,7 +84,6 @@ func (s *Service) fireDueCronTriggers(ctx context.Context) (FireStats, error) {
 			}
 			continue
 		}
-		fired := false
 		if err := s.fireTrigger(ctx, trigger); err != nil {
 			retry := !permanentFireError(err)
 			failure := executionstore.CronTriggerFailureParams{
@@ -108,7 +107,13 @@ func (s *Service) fireDueCronTriggers(ctx context.Context) (FireStats, error) {
 					"error", err,
 				)
 			}
-			if recordErr := s.execution.RecordCronTriggerFailure(ctx, failure); recordErr != nil {
+			var recordErr error
+			if retry {
+				recordErr = s.execution.RecordCronTriggerFailure(ctx, failure)
+			} else {
+				recordErr = s.execution.SkipCronTriggerFiring(ctx, failure)
+			}
+			if recordErr != nil {
 				s.logger.Error(
 					"record cron trigger failure",
 					"cron_trigger_id", trigger.TriggerID,
@@ -116,23 +121,19 @@ func (s *Service) fireDueCronTriggers(ctx context.Context) (FireStats, error) {
 					"error", recordErr,
 				)
 			}
-			if retry {
-				continue
-			}
-		} else {
-			fired = true
-			if trigger.Target.Kind == executionstore.CronTriggerTargetAgent {
-				stats.Inputs++
-				// Agent input delivery completes the firing in the same transaction.
-				continue
-			}
-			stats.Launched++
+			continue
 		}
+		if trigger.Target.Kind == executionstore.CronTriggerTargetAgent {
+			stats.Inputs++
+			// Agent input delivery completes the firing in the same transaction.
+			continue
+		}
+		stats.Launched++
 		if err := s.execution.CompleteCronTriggerFiring(ctx, executionstore.CompleteCronTriggerFiringInput{
 			ProjectID:  trigger.ProjectID,
 			TriggerID:  trigger.TriggerID,
 			ClaimToken: trigger.ClaimToken,
-			Fired:      fired,
+			Fired:      true,
 		}); err != nil {
 			s.logger.Error(
 				"complete cron trigger firing",

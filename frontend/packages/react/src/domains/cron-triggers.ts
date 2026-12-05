@@ -8,6 +8,7 @@ import { listCronTriggersInfiniteOptions, listCronTriggersQueryKey } from '@omna
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 
 import { useOmnaraClient } from '../omnara-client'
+import { agentInputBacklogQueryKey } from './agent-input-backlog'
 import { invalidateAgentLists } from './agents'
 import {
   type ListFilters,
@@ -117,6 +118,15 @@ export function useRunCronTrigger(orgID: string, projectID: string) {
         }),
         trigger.target.type === 'profile'
           ? invalidateAgentLists(queryClient, client, orgID, projectID)
+          : undefined,
+        trigger.target.type === 'agent'
+          ? queryClient.invalidateQueries({
+              queryKey: agentInputBacklogQueryKey(client, {
+                orgID,
+                projectID,
+                agentID: trigger.target.agent_id,
+              }),
+            })
           : undefined,
       ])
     },

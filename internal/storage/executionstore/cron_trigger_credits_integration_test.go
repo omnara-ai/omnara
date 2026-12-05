@@ -258,6 +258,17 @@ machine_sources:
 	var receipts int
 	require.NoError(t, f.store.pool.QueryRow(f.ctx, `SELECT count(*) FROM integration_inbox`).Scan(&receipts))
 	require.Equal(t, 2, receipts, "the own-key run and the hosted skip notice")
+
+	_, err = f.store.pool.Exec(f.ctx, `DELETE FROM project_machine_pool_grants
+ WHERE project_id=$1 AND machine_pool_id=$2`, testProjectID, managedPool.ID)
+	require.NoError(t, err)
+	_, err = f.store.pool.Exec(f.ctx, `UPDATE cron_triggers SET next_fire_after=now()-interval '2 minutes'
+ WHERE id=$1`, trigger.ID)
+	require.NoError(t, err)
+	stats, err = service.FireDueTriggers(f.ctx)
+	require.NoError(t, err)
+	require.Equal(t, crontrigger.FireStats{Claimed: 1, Queued: 1}, stats,
+		"a machine pool the project can no longer use is not a credits problem")
 }
 
 func TestCronTriggerRecoversLaunchedProfileWithoutOmnaraCredits(t *testing.T) {

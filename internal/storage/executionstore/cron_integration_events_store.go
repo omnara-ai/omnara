@@ -14,7 +14,6 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/integrationstore"
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	"github.com/omnara-ai/omnara/internal/storage/internal/lifecyclelock"
-	"github.com/omnara-ai/omnara/internal/storage/internal/storeutil"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 )
 
@@ -90,7 +89,10 @@ func (s *Store) CreateCronTriggerIntegrationEvent(ctx context.Context, claimed C
 				return false, err
 			}
 		}
-		return false, skipCronIntegrationEventTx(ctx, tx, q, claimed, skip.message, skip.code)
+		return false, skipCronTriggerFiringTx(ctx, tx, q, CronTriggerFailureParams{
+			ProjectID: claimed.ProjectID, TriggerID: claimed.TriggerID, ClaimToken: claimed.ClaimToken,
+			Message: skip.message, Code: skip.code,
+		})
 	}
 	if err != nil {
 		return false, err
@@ -120,7 +122,7 @@ func (s *Store) RunCronTriggerIntegrationEvent(
 	run ClaimedCronTrigger,
 	idempotencyKey string,
 ) error {
-	if run.ProjectID == uuid.Nil || run.TriggerID == uuid.Nil || run.DueAt.IsZero() || run.FiredAt.IsZero() ||
+	if run.ProjectID == uuid.Nil || run.TriggerID == uuid.Nil ||
 		run.Target.Kind != CronTriggerTargetIntegration || run.Target.ID == uuid.Nil {
 		return storeerr.InvalidRequest(errors.New("integration cron trigger run is required"))
 	}
@@ -158,6 +160,10 @@ func (s *Store) RunCronTriggerIntegrationEvent(
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
+	if run.FiredAt, err = q.DBStatementNow(ctx); err != nil {
+		return err
+	}
+	run.DueAt = run.FiredAt
 	receipt, err := s.acceptCronIntegrationOccurrenceTx(ctx, tx, q, current, unavailable, run, receiptKey)
 	if err != nil {
 		return err
@@ -227,7 +233,7 @@ func (s *Store) acceptCronIntegrationOccurrenceTx(
 		}
 	}
 	denied, err := q.CronTriggerManagedWorkDenied(ctx, dbsqlc.CronTriggerManagedWorkDeniedParams{
-		ProjectID: current.ProjectID, AgentProfileID: &launch.ProfileID,
+		ProjectID: current.ProjectID, AgentProfileID: &launch.ProfileID, IncludeMachines: true,
 	})
 	if err != nil {
 		return integrationstore.IntegrationInboxRecord{}, err
@@ -303,51 +309,4 @@ func creditsSkipNoticeDue(current CronTriggerRecord, now time.Time) (bool, error
 	lastYear, lastWeek := report.FailedAt.In(location).ISOWeek()
 	year, week := now.In(location).ISOWeek()
 	return lastYear != year || lastWeek != week, nil
-}
-
-func skipCronIntegrationEventTx(
-	ctx context.Context,
-	tx pgx.Tx,
-	q *dbsqlc.Queries,
-	claimed ClaimedCronTrigger,
-	message string,
-	code string,
-) error {
-	live, err := q.CronTriggerClaimIsLive(
-		ctx,
-		dbsqlc.CronTriggerClaimIsLiveParams{
-			ProjectID:  claimed.ProjectID,
-			ID:         claimed.TriggerID,
-			ClaimToken: &claimed.ClaimToken,
-		},
-	)
-	if err != nil {
-		return err
-	}
-	if !live {
-		return nil
-	}
-	if _, err := q.RecordCronTriggerFailure(ctx, dbsqlc.RecordCronTriggerFailureParams{
-		ProjectID:      claimed.ProjectID,
-		ID:             claimed.TriggerID,
-		ClaimToken:     &claimed.ClaimToken,
-		FailureMessage: message,
-		WillRetry:      false,
-		Code:           storeutil.TextFromEmpty(code),
-	}); err != nil {
-		return err
-	}
-	if err := completeCronTriggerFiringTx(ctx, q, CompleteCronTriggerFiringInput{
-		ProjectID: claimed.ProjectID, TriggerID: claimed.TriggerID, ClaimToken: claimed.ClaimToken,
-	}); err != nil {
-		if !errors.Is(err, storeerr.ErrInvalidRequest) {
-			return err
-		}
-		if _, err := q.DisableCronTrigger(ctx, dbsqlc.DisableCronTriggerParams{
-			ProjectID: claimed.ProjectID, ID: claimed.TriggerID, FailureMessage: message,
-		}); err != nil {
-			return err
-		}
-	}
-	return tx.Commit(ctx)
 }

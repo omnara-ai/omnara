@@ -82,7 +82,7 @@ function ProfileView({ profile, projectId }: { profile: AgentProfile; projectId:
   const [addCronOpen, setAddCronOpen] = useState(false)
   const [configDirty, setConfigDirty] = useState(false)
 
-  const { launch, launchError, setLaunchError, launchPending, remove } = useProfileActions(
+  const { launch, launchError, launchPending, remove } = useProfileActions(
     activeOrg.id,
     projectId,
     profile,
@@ -167,10 +167,12 @@ function ProfileView({ profile, projectId }: { profile: AgentProfile; projectId:
           onAdd={() => {
             setAddCronOpen(true)
           }}
-          onRunStart={() => {
-            setLaunchError(undefined)
-          }}
-          onInsufficientCredits={setLaunchError}
+          beforeRun={() =>
+            !configDirty ||
+            window.confirm(
+              'You have unsaved configuration changes. Running a schedule uses the last saved revision. Continue?',
+            )
+          }
         />
       )}
       {tab === 'agents' && (
@@ -308,8 +310,7 @@ interface ProfileTabProps {
   profileId: string
   canManage: boolean
   onAdd: () => void
-  onRunStart: () => void
-  onInsufficientCredits: (error: ApiError) => void
+  beforeRun: () => boolean
 }
 
 function SchedulesTab({
@@ -318,8 +319,7 @@ function SchedulesTab({
   profileId,
   canManage,
   onAdd,
-  onRunStart,
-  onInsufficientCredits,
+  beforeRun,
 }: ProfileTabProps) {
   // Shares the list's cached query; while it's empty, the empty state offers the button.
   const triggers = useCronTriggers(orgId, projectId, { filters: { agent_profile_id: profileId } })
@@ -339,8 +339,7 @@ function SchedulesTab({
         projectId={projectId}
         canManage={canManage}
         filters={{ agent_profile_id: profileId }}
-        onRunStart={onRunStart}
-        onInsufficientCredits={onInsufficientCredits}
+        beforeRun={beforeRun}
         emptyMessage={
           canManage
             ? 'No schedules yet. Add a cron schedule to launch a new agent from this profile on a recurring cadence.'
@@ -413,7 +412,7 @@ function useProfileActions(
     })
   }
 
-  return { launch, launchError, setLaunchError, launchPending: createAgent.isPending, remove }
+  return { launch, launchError, launchPending: createAgent.isPending, remove }
 }
 
 function LaunchAlert({ error }: { error: ApiError | undefined }) {

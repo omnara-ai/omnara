@@ -822,6 +822,64 @@ func (s *Store) RecordCronTriggerFailure(
 	return nil
 }
 
+func (s *Store) SkipCronTriggerFiring(ctx context.Context, params CronTriggerFailureParams) error {
+	if params.ProjectID == uuid.Nil || params.TriggerID == uuid.Nil || params.ClaimToken == uuid.Nil {
+		return errors.New("project, cron trigger, and claim token are required")
+	}
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return fmt.Errorf("begin skip cron trigger firing: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	return skipCronTriggerFiringTx(ctx, tx, s.q.WithTx(tx), params)
+}
+
+func skipCronTriggerFiringTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	q *dbsqlc.Queries,
+	params CronTriggerFailureParams,
+) error {
+	live, err := q.CronTriggerClaimIsLive(
+		ctx,
+		dbsqlc.CronTriggerClaimIsLiveParams{
+			ProjectID:  params.ProjectID,
+			ID:         params.TriggerID,
+			ClaimToken: &params.ClaimToken,
+		},
+	)
+	if err != nil {
+		return err
+	}
+	if !live {
+		return nil
+	}
+	message := cronTriggerFailureMessage(params.Message)
+	if _, err := q.RecordCronTriggerFailure(ctx, dbsqlc.RecordCronTriggerFailureParams{
+		ProjectID:      params.ProjectID,
+		ID:             params.TriggerID,
+		ClaimToken:     &params.ClaimToken,
+		FailureMessage: message,
+		WillRetry:      false,
+		Code:           storeutil.TextFromEmpty(params.Code),
+	}); err != nil {
+		return err
+	}
+	if err := completeCronTriggerFiringTx(ctx, q, CompleteCronTriggerFiringInput{
+		ProjectID: params.ProjectID, TriggerID: params.TriggerID, ClaimToken: params.ClaimToken,
+	}); err != nil {
+		if !errors.Is(err, storeerr.ErrInvalidRequest) {
+			return err
+		}
+		if _, err := q.DisableCronTrigger(ctx, dbsqlc.DisableCronTriggerParams{
+			ProjectID: params.ProjectID, ID: params.TriggerID, FailureMessage: message,
+		}); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
 func (s *Store) PrepareCronTriggerRun(ctx context.Context, projectID, triggerID uuid.UUID) (ClaimedCronTrigger, error) {
 	record, err := s.GetCronTrigger(ctx, projectID, triggerID)
 	if err != nil {
@@ -847,7 +905,7 @@ func (s *Store) PrepareCronTriggerRun(ctx context.Context, projectID, triggerID 
 
 func (s *Store) AgentConfigManagedWorkDenied(ctx context.Context, projectID, configID uuid.UUID) (bool, error) {
 	return s.q.CronTriggerManagedWorkDenied(ctx, dbsqlc.CronTriggerManagedWorkDeniedParams{
-		ProjectID: projectID, AgentConfigID: &configID,
+		ProjectID: projectID, AgentConfigID: &configID, IncludeMachines: true,
 	})
 }
 

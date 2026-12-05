@@ -148,9 +148,10 @@ SELECT EXISTS (
     JOIN agent_config_definitions definition
       ON definition.project_id = config.project_id AND definition.id = config.definition_id
     JOIN configured_models model
-      ON model.org_id = definition.org_id AND model.id = definition.configured_model_id
+      ON model.org_id = definition.org_id AND model.id = definition.configured_model_id AND model.deleted_at IS NULL
     JOIN model_provider_configs provider
       ON provider.org_id = model.org_id AND provider.id = model.model_provider_config_id
+     AND provider.deleted_at IS NULL
     JOIN org_managed_work_admission admission ON admission.org_id = config.org_id
     WHERE config.project_id = $1
       AND config.id IN (
@@ -174,7 +175,7 @@ SELECT EXISTS (
       AND (
           provider.management_kind = 'cluster'
           OR (
-              $3::uuid IS NULL
+              $5::boolean
               AND EXISTS (
                   SELECT 1
                   FROM jsonb_array_elements(
@@ -183,6 +184,10 @@ SELECT EXISTS (
                   JOIN machine_pools pool
                     ON pool.org_id = config.org_id
                    AND pool.id = (source.machine->>'machine_pool_id')::uuid
+                  JOIN project_machine_pool_grants pool_grant
+                    ON pool_grant.org_id = pool.org_id
+                   AND pool_grant.project_id = config.project_id
+                   AND pool_grant.machine_pool_id = pool.id
                   WHERE coalesce((source.machine->>'initial_num_machines')::integer, 0) > 0
                     AND pool.management_kind = 'cluster'
                     AND pool.deleted_at IS NULL
@@ -193,10 +198,11 @@ SELECT EXISTS (
 `
 
 type CronTriggerManagedWorkDeniedParams struct {
-	ProjectID      uuid.UUID
-	AgentProfileID *uuid.UUID
-	AgentID        *uuid.UUID
-	AgentConfigID  *uuid.UUID
+	ProjectID       uuid.UUID
+	AgentProfileID  *uuid.UUID
+	AgentID         *uuid.UUID
+	AgentConfigID   *uuid.UUID
+	IncludeMachines bool
 }
 
 func (q *Queries) CronTriggerManagedWorkDenied(ctx context.Context, arg CronTriggerManagedWorkDeniedParams) (bool, error) {
@@ -205,6 +211,7 @@ func (q *Queries) CronTriggerManagedWorkDenied(ctx context.Context, arg CronTrig
 		arg.AgentProfileID,
 		arg.AgentID,
 		arg.AgentConfigID,
+		arg.IncludeMachines,
 	)
 	var denied bool
 	err := row.Scan(&denied)

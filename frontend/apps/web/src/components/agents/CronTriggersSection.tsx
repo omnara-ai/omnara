@@ -5,12 +5,13 @@ import {
   useRunCronTrigger,
   useUpdateCronTrigger,
 } from '@omnara/react'
-import { type ApiError, type CronTrigger, type CronTriggerFailureReport } from '@omnara/sdk'
+import { type CronTrigger, type CronTriggerFailureReport } from '@omnara/sdk'
 import { useNavigate } from '@tanstack/react-router'
 import { type ReactNode, useState } from 'react'
 
 import { cronTriggerDeliveryModeLabel } from '@/components/agents/cron-trigger-delivery-mode'
 import { EditCronTriggerDialog } from '@/components/agents/CronTriggerDialog'
+import { InsufficientCreditsMessage } from '@/components/agents/InsufficientCreditsMessage'
 import { BoltIcon, PauseIcon, PencilIcon, PlayIcon, Trash2 } from '@/components/icons'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -111,20 +112,52 @@ function CronTriggerFailure({
   )
 }
 
+function useCronTriggerRunErrors() {
+  const [creditsError, setCreditsError] = useState<Error>()
+  return {
+    notice: creditsError ? <CronTriggerRunCreditsNotice error={creditsError} /> : null,
+    onStart: () => {
+      setCreditsError(undefined)
+    },
+    onError: (error: Error) => {
+      if (isInsufficientCreditsError(error)) {
+        setCreditsError(error)
+      } else {
+        window.alert(errorMessage(error, 'Could not run schedule'))
+      }
+    },
+  }
+}
+
+function CronTriggerRunCreditsNotice({ error }: { error: Error }) {
+  const { data: webConfig } = useWebConfig()
+  return (
+    <p className="text-destructive text-sm whitespace-pre-wrap" role="alert">
+      {webConfig?.billingURL ? (
+        <InsufficientCreditsMessage billingHref={webConfig.billingHref} />
+      ) : (
+        error.message
+      )}
+    </p>
+  )
+}
+
 function CronTriggerRunButton({
   orgId,
   projectId,
   trigger,
   disabled,
+  beforeRun,
   onStart,
-  onInsufficientCredits,
+  onError,
 }: {
   orgId: string
   projectId: string
   trigger: CronTrigger
   disabled: boolean
-  onStart?: () => void
-  onInsufficientCredits?: (error: ApiError) => void
+  beforeRun?: () => boolean
+  onStart: () => void
+  onError: (error: Error) => void
 }) {
   const runTrigger = useRunCronTrigger(orgId, projectId)
   const navigate = useNavigate()
@@ -137,23 +170,19 @@ function CronTriggerRunButton({
       title="Run now"
       disabled={disabled || runTrigger.isPending}
       onClick={() => {
-        onStart?.()
+        if (beforeRun && !beforeRun()) return
+        onStart()
         runTrigger.mutate(trigger, {
           onSuccess: (result) => {
             if (trigger.target.type === 'profile' && result.agent_id) {
               void navigate({
-                to: '/projects/$projectId/agents/$agentId',
+                to: '/projects/$projectId/agents/$agentId/events',
                 params: { projectId, agentId: result.agent_id },
+                ignoreBlocker: true,
               })
             }
           },
-          onError: (error) => {
-            if (onInsufficientCredits && isInsufficientCreditsError(error)) {
-              onInsufficientCredits(error)
-            } else {
-              window.alert(errorMessage(error, 'Could not run schedule'))
-            }
-          },
+          onError,
         })
       }}
     >
@@ -171,8 +200,7 @@ interface CronTriggersListProps {
   emptyState?: ReactNode
   plain?: boolean
   runDisabled?: boolean
-  onRunStart?: () => void
-  onInsufficientCredits?: (error: ApiError) => void
+  beforeRun?: () => boolean
 }
 
 export function CronTriggersList({
@@ -192,17 +220,18 @@ export function CronTriggersListContent({
   emptyState,
   plain = false,
   runDisabled = false,
-  onRunStart,
-  onInsufficientCredits,
+  beforeRun,
   query,
 }: CronTriggersListProps & { query: ReturnType<typeof useCronTriggers> }) {
   const triggers = useInfiniteQueryItems(query)
   const updateTrigger = useUpdateCronTrigger(orgId, projectId)
   const deleteTrigger = useDeleteCronTrigger(orgId, projectId)
   const [editing, setEditing] = useState<CronTrigger>()
+  const runErrors = useCronTriggerRunErrors()
 
   return (
     <div className="flex flex-col gap-2">
+      {runErrors.notice}
       {triggers.length > 0 ? (
         <ul
           className={cn(
@@ -278,8 +307,9 @@ export function CronTriggersListContent({
                   projectId={projectId}
                   trigger={trigger}
                   disabled={!canManage || runDisabled}
-                  onStart={onRunStart}
-                  onInsufficientCredits={onInsufficientCredits}
+                  beforeRun={beforeRun}
+                  onStart={runErrors.onStart}
+                  onError={runErrors.onError}
                 />
                 <Button
                   size="icon"

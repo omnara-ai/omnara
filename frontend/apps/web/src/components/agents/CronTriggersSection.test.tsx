@@ -1,7 +1,7 @@
 /** @vitest-environment happy-dom */
 
 import { OmnaraClientProvider } from '@omnara/react'
-import { type ApiError, createOmnaraClient, type CronTrigger } from '@omnara/sdk'
+import { createOmnaraClient, type CronTrigger } from '@omnara/sdk'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   createMemoryHistory,
@@ -219,35 +219,42 @@ it('shows skipped credit runs as ordinary failures without billing', async () =>
 
 function renderRunList(
   api: FakeApi,
-  props: {
-    runDisabled?: boolean
-    onRunStart?: () => void
-    onInsufficientCredits?: (error: ApiError) => void
-  } = {},
+  props: { runDisabled?: boolean; beforeRun?: () => boolean } = {},
 ) {
   const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', maxRetries: 0 })
   client.setConfig({ fetch: api.fetch })
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  queryClient.setQueryDefaults(['web-config'], { enabled: false })
+  queryClient.setQueryData(['web-config'], {
+    apiURL: 'https://omnara.test/api/v1',
+    publicURL: 'https://omnara.test',
+    billingURL: 'https://billing.test',
+  })
+  const activeOrg = currentUserOrg({ id: orgId, role: 'admin' })
   const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() })
   act(() => {
     dom.root.render(
       <OmnaraClientProvider client={client}>
         <QueryClientProvider client={queryClient}>
           <RouterContextProvider router={router}>
-            <CronTriggersList
-              orgId={orgId}
-              projectId={projectId}
-              canManage
-              filters={{}}
-              emptyMessage="No schedules"
-              {...props}
-            />
+            <ActiveOrgContext.Provider
+              value={{ orgs: [activeOrg], activeOrg, setActiveOrgId: () => undefined }}
+            >
+              <CronTriggersList
+                orgId={orgId}
+                projectId={projectId}
+                canManage
+                filters={{}}
+                emptyMessage="No schedules"
+                {...props}
+              />
+            </ActiveOrgContext.Provider>
           </RouterContextProvider>
         </QueryClientProvider>
       </OmnaraClientProvider>,
     )
   })
-  return router
+  return { router, queryClient }
 }
 
 async function clickRun(name: string) {
@@ -273,17 +280,53 @@ it('runs a profile schedule now and opens the launched agent', async () => {
     },
     { method: 'POST', path: runPath, respond: () => jsonResponse({ agent_id: agentId }) },
   ])
-  const router = renderRunList(api)
+  const { router } = renderRunList(api)
 
   await clickRun(trigger.name)
 
   await vi.waitFor(() => {
-    expect(router.state.location.pathname).toBe(`/projects/${projectId}/agents/${agentId}`)
+    expect(router.state.location.pathname).toBe(`/projects/${projectId}/agents/${agentId}/events`)
   })
   expect(api.requestsTo('POST', runPath)).toHaveLength(1)
 })
 
-it('sends run credit errors to the page and alerts other run errors', async () => {
+it('refreshes the agent backlog after running an agent schedule', async () => {
+  const agentId = fakeId('agt')
+  const trigger: CronTrigger = {
+    ...creditsTrigger,
+    failure_report: null,
+    target: { type: 'agent', agent_id: agentId, delivery_mode: 'queued' },
+  }
+  const api = fakeApi([
+    {
+      method: 'GET',
+      path: triggersPath,
+      respond: () => Response.json({ data: [trigger], next_cursor: null }),
+    },
+    {
+      method: 'POST',
+      path: `${triggersPath}/${trigger.id}/run`,
+      respond: () => jsonResponse({ agent_id: agentId }),
+    },
+  ])
+  const { queryClient } = renderRunList(api)
+  const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+
+  await clickRun(trigger.name)
+
+  await vi.waitFor(() => {
+    expect(invalidate).toHaveBeenCalledWith({
+      queryKey: [
+        expect.objectContaining({
+          _id: 'listQueuedBacklogInputs',
+          path: { orgID: orgId, projectID: projectId, agentID: agentId },
+        }),
+      ],
+    })
+  })
+})
+
+it('shows run credit errors inline and alerts other run errors', async () => {
   const trigger: CronTrigger = { ...creditsTrigger, failure_report: null }
   const runPath = `${triggersPath}/${trigger.id}/run`
   const errors = [
@@ -298,25 +341,82 @@ it('sends run credit errors to the page and alerts other run errors', async () =
     },
     { method: 'POST', path: runPath, respond: () => jsonResponse(errors.shift() ?? {}, 409) },
   ])
-  const onRunStart = vi.fn()
-  const onInsufficientCredits = vi.fn()
   const alert = vi.fn()
   vi.stubGlobal('alert', alert)
-  renderRunList(api, { onRunStart, onInsufficientCredits })
+  renderRunList(api)
 
   await clickRun(trigger.name)
   await vi.waitFor(() => {
-    expect(onInsufficientCredits).toHaveBeenCalledTimes(1)
+    expect(dom.container.querySelector('[role="alert"]')?.textContent).toBe(
+      'Insufficient Omnara credits. Add credits',
+    )
   })
+  expect(dom.container.querySelector('[role="alert"] a')?.getAttribute('href')).toBe(
+    `https://billing.test?org=${orgId}`,
+  )
   expect(alert).not.toHaveBeenCalled()
 
   await clickRun(trigger.name)
   await vi.waitFor(() => {
     expect(alert).toHaveBeenCalledWith(expect.stringContaining('integration is unavailable'))
   })
-  expect(onInsufficientCredits).toHaveBeenCalledTimes(1)
-  expect(onRunStart).toHaveBeenCalledTimes(2)
+  expect(dom.container.querySelector('[role="alert"]')).toBeNull()
   vi.unstubAllGlobals()
+})
+
+it('shows the API credits error when billing is not configured', async () => {
+  const trigger: CronTrigger = { ...creditsTrigger, failure_report: null }
+  const runPath = `${triggersPath}/${trigger.id}/run`
+  const api = fakeApi([
+    {
+      method: 'GET',
+      path: triggersPath,
+      respond: () => Response.json({ data: [trigger], next_cursor: null }),
+    },
+    {
+      method: 'POST',
+      path: runPath,
+      respond: () =>
+        jsonResponse(
+          { error: 'Insufficient Omnara credits.', code: 'managed_work_admission_denied' },
+          409,
+        ),
+    },
+  ])
+  const { queryClient } = renderRunList(api)
+  queryClient.setQueryData(['web-config'], {
+    apiURL: 'https://omnara.test/api/v1',
+    publicURL: 'https://omnara.test',
+  })
+
+  await clickRun(trigger.name)
+
+  await vi.waitFor(() => {
+    expect(dom.container.querySelector('[role="alert"]')?.textContent).toBe(
+      'Insufficient Omnara credits.',
+    )
+  })
+  expect(dom.container.querySelector('[role="alert"] a')).toBeNull()
+})
+
+it('asks before running when the caller has a reason to stop', async () => {
+  const trigger: CronTrigger = { ...creditsTrigger, failure_report: null }
+  const runPath = `${triggersPath}/${trigger.id}/run`
+  const api = fakeApi([
+    {
+      method: 'GET',
+      path: triggersPath,
+      respond: () => Response.json({ data: [trigger], next_cursor: null }),
+    },
+    { method: 'POST', path: runPath, respond: () => jsonResponse({ agent_id: fakeId('agt') }) },
+  ])
+  const beforeRun = vi.fn(() => false)
+  renderRunList(api, { beforeRun })
+
+  await clickRun(trigger.name)
+
+  expect(beforeRun).toHaveBeenCalledTimes(1)
+  expect(api.requestsTo('POST', runPath)).toHaveLength(0)
 })
 
 it('disables running schedules when the caller says they cannot run', async () => {
