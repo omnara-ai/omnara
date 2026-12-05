@@ -6,10 +6,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
-	"github.com/google/uuid"
-	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 	"github.com/stretchr/testify/require"
@@ -130,45 +129,23 @@ func TestParseDaytonaProviderConfigDefaults(t *testing.T) {
 	}
 }
 
-func TestParseDaytonaProviderConfigOutboundProxy(t *testing.T) {
-	secretUUID := uuid.New()
-	secretID, err := publicid.Encode(publicid.KindSecret, secretUUID)
-	require.NoError(t, err)
-	login := `"username":"omnara","password_secret_id":"` + secretID + `"`
-	raw := json.RawMessage(`{"outbound_proxy":{"url":" https://proxy.example.com:3128 ",` + login + `}}`)
-	config, err := parseProviderConfig(raw)
-	require.NoError(t, err)
-	require.Equal(t, &outboundProxyConfig{
-		URL:              "https://proxy.example.com:3128",
-		Username:         "omnara",
-		PasswordSecretID: secretID,
-		passwordSecret:   secretUUID,
-	}, config.OutboundProxy)
-	_, err = parseProviderConfig(json.RawMessage(`{"outbound_proxy":{"url":"http://100.64.0.1:3128/"}}`))
-	require.NoError(t, err)
-
-	for _, proxy := range []string{
-		`{"url":"socks5://proxy.example.com:1080"}`,
-		`{"url":"proxy.example.com:3128"}`,
-		`{"url":"https://proxy.example.com:"}`,
-		`{"url":"https://localhost:3128"}`,
-		`{"url":"http://10.0.0.5:3128"}`,
-		`{"url":"http://[::1]:3128"}`,
-		`{"url":"http://169.254.169.254"}`,
-		`{"url":"https://proxy.example.com:0"}`,
-		`{"url":"https://proxy.example.com:65536"}`,
-		`{"url":"https://proxy.example.com:3128/proxy"}`,
-		`{"url":"https://proxy.example.com:3128?token=hunter2"}`,
-		`{"url":"https://proxy.example.com:3128#hunter2"}`,
-		`{"url":"https://omnara:hunter2@proxy.example.com"}`,
-		`{"url":"https://proxy.example.com","username":"omnara"}`,
-		`{"url":"https://proxy.example.com","password_secret_id":"` + secretID + `"}`,
-		`{"url":"http://proxy.example.com",` + login + `}`,
-		`{"url":"https://proxy.example.com","username":"omnara","password_secret_id":"hunter2"}`,
+func TestDaytonaOutboundProxyURL(t *testing.T) {
+	require.NoError(t, validateOutboundProxyURL("http://proxy.example.com"))
+	require.NoError(t, validateOutboundProxyURL("https://proxy.example.com:3128/"))
+	require.NoError(t, validateOutboundProxyURL("https://PROXY.example.com.:3128"))
+	require.NoError(t, validateOutboundProxyURL("http://proxy:3128"))
+	for _, raw := range []string{
+		"https://proxy.example.com:0", "https://proxy.example.com:", "https://proxy.example.com?",
+		"http://169.254.169.254", "https://proxy..example.com:3128", "https://proxy_x.example.com",
+		"https://-proxy.example.com", "http://[fe80::1%25eth0]:3128", "https://" + strings.Repeat("a", 2048) + ".example.com",
+		"proxy.example.com", "socks5://proxy.example.com", "https://user:pass@proxy.example.com",
+		"https://proxy.example.com/path", "https://proxy.example.com?token=x", "https://proxy.example.com#fragment",
+		"https://localhost", "http://10.0.0.1", "https://[::1]", "http://proxy.example.com:65536",
 	} {
-		_, err := parseProviderConfig(json.RawMessage(`{"outbound_proxy":` + proxy + `}`))
-		require.ErrorContains(t, err, "outbound_proxy", proxy)
-		require.NotContains(t, err.Error(), "hunter2")
+		config, err := json.Marshal(providerConfig{OutboundProxyURL: raw})
+		require.NoError(t, err)
+		_, err = parseProviderConfig(config)
+		require.ErrorContains(t, err, "outbound_proxy_url", raw)
 	}
 }
 

@@ -19,7 +19,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/omnara-ai/omnara/internal/authz"
-	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/resourcemeta"
 	"github.com/omnara-ai/omnara/internal/secrets"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
@@ -920,113 +919,6 @@ func TestResolveMachineProviderAuthTokenReportsMissingSecret(t *testing.T) {
 	require.NotErrorIs(t, err, storeerr.ErrNotFound, "missing provider auth secret error")
 }
 
-func TestResolveMachineProviderConfigSecretReadsTheStoredValue(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newSecretIntegrationStore(pool)
-	admin := createSecretTestUser(t, ctx, store, "Provider Config Secret Admin", "admin")
-	secret, _, err := store.Secrets().CreateSecret(ctx, secretstore.CreateSecretInput{
-		OrgID: testOrgID, OwnerKind: secretstore.SecretOwnerOrg, Name: "provider-config-secret",
-		Material: secrets.GenericMaterial{Value: " p@ss "}, Actor: userPrincipal(admin.ID),
-	})
-	require.NoError(t, err, "create provider config secret")
-	value, err := store.Execution().ResolveMachineProviderConfigSecret(ctx, testOrgID, secret.ID)
-	require.NoError(t, err, "read provider config secret")
-	require.Equal(t, " p@ss ", value, "read provider config secret")
-	_, err = store.Execution().ResolveMachineProviderConfigSecret(ctx, testOrgID, uuid.New())
-	require.EqualError(t, err, "secret is unavailable", "missing provider config secret")
-	_, err = store.Execution().ResolveMachineProviderConfigSecret(ctx, uuid.New(), secret.ID)
-	require.EqualError(t, err, "secret is unavailable", "another org's provider config secret")
-
-	userSecret, _, err := store.Secrets().CreateSecret(ctx, secretstore.CreateSecretInput{
-		OrgID: testOrgID, OwnerKind: secretstore.SecretOwnerUser, OwnerUserID: admin.ID,
-		Name: "user-provider-config-secret", Material: secrets.GenericMaterial{Value: "user"},
-		Actor: userPrincipal(admin.ID),
-	})
-	require.NoError(t, err, "create user-owned secret")
-	_, err = store.Execution().ResolveMachineProviderConfigSecret(ctx, testOrgID, userSecret.ID)
-	require.EqualError(t, err, "secret is unavailable", "user-owned provider config secret")
-
-	oauthSecret, _, err := store.Secrets().CreateSecret(ctx, secretstore.CreateSecretInput{
-		OrgID: testOrgID, OwnerKind: secretstore.SecretOwnerOrg, Name: "oauth-provider-config-secret",
-		Material: oauthSecretMaterialForTest("oauth-access", "", secrets.OAuthAccessTokenLifetime{}),
-		Actor:    userPrincipal(admin.ID),
-	})
-	require.NoError(t, err, "create oauth secret")
-	_, err = store.Execution().ResolveMachineProviderConfigSecret(ctx, testOrgID, oauthSecret.ID)
-	require.ErrorIs(t, err, storeerr.ErrInvalidSecretRequest, "non-generic provider config secret")
-}
-
-func TestMachinePoolProxyPasswordSecretReferences(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := openIntegrationDB(t, ctx)
-	seedMigratedDB(t, ctx, pool)
-	store := newSecretIntegrationStore(pool)
-	admin := createSecretTestUser(t, ctx, store, "Proxy Password Admin", "admin")
-	createSecret := func(name, ownerKind string, material secrets.Material) uuid.UUID {
-		input := secretstore.CreateSecretInput{
-			OrgID: testOrgID, OwnerKind: ownerKind, Name: name, Material: material, Actor: userPrincipal(admin.ID),
-		}
-		if ownerKind == secretstore.SecretOwnerUser {
-			input.OwnerUserID = admin.ID
-		}
-		secret, _, err := store.Secrets().CreateSecret(ctx, input)
-		require.NoError(t, err, "create %s", name)
-		return secret.ID
-	}
-	generic := secrets.GenericMaterial{Value: "value"}
-	apiKey := createSecret("proxy-pool-api-key", secretstore.SecretOwnerOrg, generic)
-	password := createSecret("proxy-pool-password", secretstore.SecretOwnerOrg, generic)
-	replacement := createSecret("proxy-pool-replacement", secretstore.SecretOwnerOrg, generic)
-	userOwned := createSecret("proxy-pool-user-password", secretstore.SecretOwnerUser, generic)
-	oauth := createSecret("proxy-pool-oauth", secretstore.SecretOwnerOrg,
-		oauthSecretMaterialForTest("oauth-access", "", secrets.OAuthAccessTokenLifetime{}))
-	uppercase := json.RawMessage(strings.Replace(
-		string(proxyPasswordConfigForTest(t, password)), "password_secret_id", "PASSWORD_SECRET_ID", 1,
-	))
-
-	for _, test := range []struct {
-		config json.RawMessage
-		want   error
-	}{
-		{config: proxyPasswordConfigForTest(t, uuid.New()), want: storeerr.ErrNotFound},
-		{config: proxyPasswordConfigForTest(t, userOwned), want: storeerr.ErrNotFound},
-		{config: proxyPasswordConfigForTest(t, oauth), want: storeerr.ErrInvalidSecretRequest},
-		{config: uppercase, want: storeerr.ErrInvalidRequest},
-	} {
-		_, err := createMachinePoolReferencingSecretForTest(ctx, store, "Unusable Proxy Pool", apiKey, test.config)
-		require.ErrorIs(t, err, test.want, "create a pool with an unusable proxy password")
-	}
-
-	created, err := createMachinePoolReferencingSecretForTest(
-		ctx, store, "Proxy Pool", apiKey, proxyPasswordConfigForTest(t, password),
-	)
-	require.NoError(t, err, "create a pool with a proxy password")
-	updateProxy := func(secretID uuid.UUID) error {
-		_, err := store.Execution().UpdateMachinePool(ctx, executionstore.UpdateMachinePoolInput{
-			OrgID: testOrgID, ID: created.ID, ProviderConfig: proxyPasswordConfigForTest(t, secretID),
-		})
-		return err
-	}
-	deleteSecret := func(secretID uuid.UUID) error {
-		_, err := store.Secrets().DeleteSecret(ctx, secretstore.DeleteSecretInput{
-			OrgID: testOrgID, SecretID: secretID, Actor: userPrincipal(admin.ID),
-		})
-		return err
-	}
-	require.ErrorIs(t, updateProxy(uuid.New()), storeerr.ErrNotFound, "update a pool to a missing proxy password")
-	require.ErrorIs(t, deleteSecret(password), storeerr.ErrConflict, "delete a proxy password in use")
-	require.NoError(t, updateProxy(replacement), "replace the proxy password")
-	require.NoError(t, deleteSecret(password), "delete the replaced proxy password")
-	require.ErrorIs(t, deleteSecret(replacement), storeerr.ErrConflict, "delete the new proxy password")
-	_, err = store.Execution().DeleteMachinePool(ctx, testOrgID, created.ID)
-	require.NoError(t, err, "delete machine pool")
-	require.NoError(t, deleteSecret(replacement), "delete a proxy password after its pool is gone")
-}
-
 func TestCanonicalSecretPaginationIsStableForEqualTimestamps(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1070,37 +962,6 @@ func TestCanonicalSecretPaginationIsStableForEqualTimestamps(t *testing.T) {
 
 func TestSecretReferenceAdmissionSerializesWithDeletion(t *testing.T) {
 	t.Parallel()
-	for _, test := range []struct {
-		name            string
-		asProxyPassword bool
-	}{{name: "provider auth"}, {name: "proxy password", asProxyPassword: true}} {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			testSecretReferenceAdmissionSerializesWithDeletion(t, test.asProxyPassword)
-		})
-	}
-}
-
-func poolSecretReferenceForTest(
-	t *testing.T,
-	ctx context.Context,
-	store *Store,
-	adminID, secretID uuid.UUID,
-	asProxyPassword bool,
-) (uuid.UUID, json.RawMessage) {
-	t.Helper()
-	if !asProxyPassword {
-		return secretID, json.RawMessage(`{}`)
-	}
-	apiKey, _, err := store.Secrets().CreateSecret(ctx, secretstore.CreateSecretInput{
-		OrgID: testOrgID, OwnerKind: secretstore.SecretOwnerOrg, Name: "reference-api-key",
-		Material: secrets.GenericMaterial{Value: "provider-token"}, Actor: userPrincipal(adminID),
-	})
-	require.NoError(t, err, "create provider api key")
-	return apiKey.ID, proxyPasswordConfigForTest(t, secretID)
-}
-
-func testSecretReferenceAdmissionSerializesWithDeletion(t *testing.T, asProxyPassword bool) {
 	t.Run("reference wins", func(t *testing.T) {
 		t.Parallel()
 		ctx := context.Background()
@@ -1116,7 +977,6 @@ func testSecretReferenceAdmissionSerializesWithDeletion(t *testing.T, asProxyPas
 			Actor:     userPrincipal(admin.ID),
 		})
 		require.NoError(t, err, "create secret")
-		apiKeyID, providerConfig := poolSecretReferenceForTest(t, ctx, store, admin.ID, secret.ID, asProxyPassword)
 
 		controlTx := integrationdb.BeginTx(t, ctx, pool)
 		require.NoError(t, dbsqlc.New(controlTx).LockResourceCreation(ctx, dbsqlc.LockResourceCreationParams{
@@ -1126,7 +986,7 @@ func testSecretReferenceAdmissionSerializesWithDeletion(t *testing.T, asProxyPas
 
 		poolName := "Secret Reference Winner Pool"
 		createDone := integrationdb.RunAsync(func() (executionstore.MachinePoolRecord, error) {
-			return createMachinePoolReferencingSecretForTest(ctx, store, poolName, apiKeyID, providerConfig)
+			return createMachinePoolReferencingSecretForTest(ctx, store, poolName, secret.ID)
 		})
 		integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockResourceCreation", 1)
 
@@ -1140,8 +1000,7 @@ func testSecretReferenceAdmissionSerializesWithDeletion(t *testing.T, asProxyPas
 		require.NoError(t, controlTx.Commit(ctx), "release reference control transaction")
 
 		created := integrationdb.AwaitSuccess(t, createDone, "create machine pool before secret deletion")
-		require.Equal(t, apiKeyID, created.ProviderAuthSecretID, "machine pool secret")
-		require.JSONEq(t, string(providerConfig), string(created.ProviderConfig), "machine pool provider config")
+		require.Equal(t, secret.ID, created.ProviderAuthSecretID, "machine pool secret")
 		require.ErrorIs(t, integrationdb.Await(t, deleteDone, "secret deletion"), storeerr.ErrConflict,
 			"delete newly referenced secret error")
 	})
@@ -1161,7 +1020,6 @@ func testSecretReferenceAdmissionSerializesWithDeletion(t *testing.T, asProxyPas
 			Actor:     userPrincipal(admin.ID),
 		})
 		require.NoError(t, err, "create secret")
-		apiKeyID, providerConfig := poolSecretReferenceForTest(t, ctx, store, admin.ID, secret.ID, asProxyPassword)
 
 		controlTx := integrationdb.BeginTx(t, ctx, pool)
 		_, err = controlTx.Exec(ctx,
@@ -1179,7 +1037,7 @@ func testSecretReferenceAdmissionSerializesWithDeletion(t *testing.T, asProxyPas
 
 		poolName := "Secret Deletion Winner Pool"
 		createDone := integrationdb.RunAsyncError(func() error {
-			_, createErr := createMachinePoolReferencingSecretForTest(ctx, store, poolName, apiKeyID, providerConfig)
+			_, createErr := createMachinePoolReferencingSecretForTest(ctx, store, poolName, secret.ID)
 			return createErr
 		})
 		integrationdb.WaitForNamedLockWaiters(t, ctx, pool, "LockSecretForReference", 1)
@@ -1874,27 +1732,18 @@ func newSecretIntegrationStore(pool *pgxpool.Pool, opts ...Option) *Store {
 	return newIntegrationStore(pool, allOpts...)
 }
 
-func proxyPasswordConfigForTest(t *testing.T, secretID uuid.UUID) json.RawMessage {
-	t.Helper()
-	publicID, err := publicid.Encode(publicid.KindSecret, secretID)
-	require.NoError(t, err)
-	return json.RawMessage(`{"outbound_proxy":{"url":"https://proxy.example.com",` +
-		`"username":"omnara","password_secret_id":"` + publicID + `"}}`)
-}
-
 func createMachinePoolReferencingSecretForTest(
 	ctx context.Context,
 	store *Store,
 	name string,
 	secretID uuid.UUID,
-	providerConfig json.RawMessage,
 ) (executionstore.MachinePoolRecord, error) {
 	return store.Execution().CreateMachinePool(ctx, storagefixture.MachinePoolInputWithDefaultMachine(
 		executionstore.CreateMachinePoolInput{
 			OrgID:                testOrgID,
 			Name:                 name,
 			Provider:             "test.provider",
-			ProviderConfig:       providerConfig,
+			ProviderConfig:       json.RawMessage(`{}`),
 			ProviderAuthSecretID: secretID,
 			MaxTotalMachines:     1,
 			MaxTotalCPU:          new(1),

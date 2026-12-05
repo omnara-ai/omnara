@@ -8,9 +8,9 @@ import (
 	"net/netip"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/machinepool/provideroptions"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
@@ -22,8 +22,17 @@ var templatePattern = regexp.MustCompile(`^([a-z0-9_-]+/)?[a-z0-9_-]+$`)
 
 var deniedProxyPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("10.0.0.0/8"),
 	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("127.0.0.0/8"),
 	netip.MustParsePrefix("168.63.129.16/32"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("::/128"),
+	netip.MustParsePrefix("::1/128"),
+	netip.MustParsePrefix("fc00::/7"),
+	netip.MustParsePrefix("fe80::/10"),
 }
 
 type providerConfig struct {
@@ -33,11 +42,8 @@ type providerConfig struct {
 }
 
 type egressProxyConfig struct {
-	Address          string `json:"address"`
-	Username         string `json:"username,omitempty"`
-	PasswordSecretID string `json:"password_secret_id,omitempty"`
-	TLS              bool   `json:"tls,omitempty"`
-	passwordSecret   uuid.UUID
+	Address string `json:"address"`
+	TLS     bool   `json:"tls,omitempty"`
 }
 
 type providerOptions struct {
@@ -96,7 +102,6 @@ func newProvider(raw json.RawMessage, runtimeConfig providers.RuntimeConfig) (*p
 		),
 		omnaraAPIURL: runtimeConfig.OmnaraAPIURL,
 		egressProxy:  config.EgressProxy,
-		readSecret:   runtimeConfig.ReadSecret,
 	}, nil
 }
 
@@ -202,43 +207,31 @@ func parseProviderConfig(raw json.RawMessage) (providerConfig, error) {
 	if err != nil {
 		return providerConfig{}, err
 	}
-	if proxy := config.EgressProxy; proxy != nil {
-		proxy.Address = strings.TrimSpace(proxy.Address)
-		host, port, err := net.SplitHostPort(proxy.Address)
-		if err != nil || host == "" || !providers.ValidPort(port) {
-			return providerConfig{}, errors.New(
-				"e2b provider config egress_proxy address must be host:port, with a port from 1 to 65535",
-			)
-		}
-		if !providers.PublicProxyHost(host) || deniedProxyAddress(host) {
-			return providerConfig{}, errors.New(
-				"e2b provider config egress_proxy address must not be localhost or an internal IP",
-			)
-		}
-		if len(proxy.Username) > maxProxyLoginBytes {
-			return providerConfig{}, errors.New("e2b provider config egress_proxy username must be at most 255 bytes")
-		}
-		proxy.passwordSecret, err = providers.ParseProxyLogin(
-			"e2b provider config egress_proxy",
-			proxy.Username,
-			proxy.PasswordSecretID,
-			proxy.TLS,
-		)
-		if err != nil {
+	if config.EgressProxy != nil {
+		if err := validateEgressProxy(config.EgressProxy); err != nil {
 			return providerConfig{}, err
 		}
 	}
 	return config, nil
 }
 
-func deniedProxyAddress(host string) bool {
-	addr, err := netip.ParseAddr(host)
-	if err != nil {
-		return false
+func validateEgressProxy(proxy *egressProxyConfig) error {
+	proxy.Address = strings.TrimSpace(proxy.Address)
+	host, port, err := net.SplitHostPort(proxy.Address)
+	host = strings.TrimSpace(strings.ToLower(host))
+	if number, portErr := strconv.ParseUint(port, 10, 16); err != nil || host == "" || portErr != nil || number == 0 {
+		return errors.New("e2b provider config egress_proxy address must be host:port, with a port from 1 to 65535")
 	}
-	return slices.ContainsFunc(deniedProxyPrefixes, func(prefix netip.Prefix) bool {
-		return prefix.Contains(addr.Unmap())
-	})
+	addr, err := netip.ParseAddr(host)
+	if host == "localhost" || err == nil && slices.ContainsFunc(deniedProxyPrefixes, func(prefix netip.Prefix) bool {
+		return prefix.Contains(addr.WithZone("").Unmap())
+	}) {
+		return errors.New("e2b provider config egress_proxy address must not be localhost or an internal IP")
+	}
+	if err != nil && validateDomain(strings.TrimSuffix(host, ".")) != nil {
+		return errors.New("e2b provider config egress_proxy address host must be a domain or IP")
+	}
+	return nil
 }
 
 func parseProviderOptions(rawOptions map[string]json.RawMessage) (providerOptions, error) {

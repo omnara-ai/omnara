@@ -1388,14 +1388,6 @@ SELECT EXISTS (
   SELECT 1 FROM machine_pools pool
   WHERE pool.org_id = $1 AND pool.provider_auth_secret_id = $2::uuid
   UNION ALL
-  SELECT 1 FROM machine_pools pool
-  WHERE pool.org_id = $1 AND pool.deleted_at IS NULL
-    AND jsonb_path_exists(
-      pool.provider_config,
-      '$.*.password_secret_id ? (@ == $id)',
-      jsonb_build_object('id', $3::text)
-    )
-  UNION ALL
   SELECT 1 FROM integrations install
   WHERE install.org_id = $1 AND install.credential_secret_id = $2::uuid
   UNION ALL
@@ -1406,20 +1398,18 @@ SELECT EXISTS (
 `
 
 type SecretIsReferencedParams struct {
-	OrgID          uuid.UUID
-	SecretID       uuid.UUID
-	SecretPublicID string
+	OrgID    uuid.UUID
+	SecretID uuid.UUID
 }
 
 // @sqlc-vet-disable model-provider-configs-deleted-at integrations-deleted-at machine-pools-deleted-at
 // Soft-deleted secrets no longer trip foreign keys, so referencing rows are
 // checked explicitly. Deleted configs, pools, and installs clear their
-// credential references; any row still holding one blocks deletion, as does a
-// live pool whose provider_config names the secret as a password_secret_id. Exporter
+// credential references; any row still holding one blocks deletion. Exporter
 // secret_headers are extras, like model provider overlay headers: they do not
 // block deletion, and export omits a header whose secret is gone.
 func (q *Queries) SecretIsReferenced(ctx context.Context, arg SecretIsReferencedParams) (bool, error) {
-	row := q.db.QueryRow(ctx, secretIsReferenced, arg.OrgID, arg.SecretID, arg.SecretPublicID)
+	row := q.db.QueryRow(ctx, secretIsReferenced, arg.OrgID, arg.SecretID)
 	var is_referenced bool
 	err := row.Scan(&is_referenced)
 	return is_referenced, err

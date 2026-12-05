@@ -10,7 +10,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/resourcemeta"
 	"github.com/omnara-ai/omnara/internal/resourcename"
 	"github.com/omnara-ai/omnara/internal/secrets"
@@ -593,12 +592,8 @@ func (s *Store) deleteSecretOnce(
 	if err := management.RequireTenant(record.ManagementKind, "secrets"); err != nil {
 		return SecretRecord{}, err
 	}
-	publicSecretID, err := publicid.Encode(publicid.KindSecret, input.SecretID)
-	if err != nil {
-		return SecretRecord{}, err
-	}
 	referenced, err := qtx.SecretIsReferenced(ctx, dbsqlc.SecretIsReferencedParams{
-		OrgID: input.OrgID, SecretID: input.SecretID, SecretPublicID: publicSecretID,
+		OrgID: input.OrgID, SecretID: input.SecretID,
 	})
 	if err != nil {
 		return SecretRecord{}, fmt.Errorf("check secret references: %w", err)

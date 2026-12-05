@@ -70,10 +70,8 @@ type networkConfig struct {
 }
 
 type egressProxy struct {
-	Address  string          `json:"address"`
-	Username string          `json:"username,omitempty"`
-	Password string          `json:"password,omitempty"`
-	TLS      *egressProxyTLS `json:"tls,omitempty"`
+	Address string          `json:"address"`
+	TLS     *egressProxyTLS `json:"tls,omitempty"`
 }
 
 type egressProxyTLS struct {

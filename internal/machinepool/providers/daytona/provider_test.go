@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,7 +18,10 @@ import (
 
 func TestDaytonaProviderProvisionCreatesSandboxAndDaemonSession(t *testing.T) {
 	api := newFakeAPI()
-	provider := newTestProvider(api)
+	provider, err := newProvider(json.RawMessage(`{"outbound_proxy_url":"https://proxy.example.com:3128"}`),
+		providers.RuntimeConfig{ProviderAuthToken: "test-token", OmnaraAPIURL: "https://api.omnara.test/v1"})
+	require.NoError(t, err)
+	provider.api = api
 	installationID := uuid.New()
 	machineID := uuid.New()
 	provisioning := testMachineProvisioning(t, "team-snapshot", "us", "echo ready")
@@ -29,6 +31,9 @@ func TestDaytonaProviderProvisionCreatesSandboxAndDaemonSession(t *testing.T) {
 	require.Equal(t, api.sandbox.ID, resourceID.ProviderResourceID, "resource id")
 	require.Equal(t, "team-snapshot", api.createRequest.Snapshot, "create request = %+v", api.createRequest)
 	require.Equal(t, "us", api.createRequest.Target, "create request = %+v", api.createRequest)
+	body, err := json.Marshal(api.createRequest)
+	require.NoError(t, err)
+	require.Contains(t, string(body), `"outboundProxyUrl":"https://proxy.example.com:3128"`)
 	require.Equal(t, 0, api.createRequest.AutoStopInterval, "create persistence intervals = %+v", api.createRequest)
 	require.Equal(t, -1, api.createRequest.AutoDeleteInterval, "create persistence intervals = %+v", api.createRequest)
 	name, err := providers.MachineAllocationName(installationID, machineID)
@@ -55,81 +60,15 @@ func TestDaytonaProviderProvisionIncludesMachineEnv(t *testing.T) {
 		testMachineProvisioning(t, "team-snapshot", "us", ""), "machine-token",
 		map[string]string{"APP_ENV": "production", "GITHUB_TOKEN": "resolved-secret"}, true)
 	require.NoError(t, err, "provision daytona sandbox")
+	body, err := json.Marshal(api.createRequest)
+	require.NoError(t, err)
+	require.NotContains(t, string(body), `"outboundProxyUrl"`)
 	if api.createRequest.Env["APP_ENV"] != "production" ||
 		api.createRequest.Env["GITHUB_TOKEN"] != "resolved-secret" {
 		t.Fatalf("create env missing machine env: %#v", api.createRequest.Env)
 	}
 	require.NotEmpty(t, api.createRequest.Env["OMNARA_API_URL"], "create env missing bootstrap env: %#v",
 		api.createRequest.Env)
-}
-
-func TestDaytonaProviderProvisionSendsTheOutboundProxy(t *testing.T) {
-	secretID := uuid.New()
-	for _, test := range []struct {
-		proxy *outboundProxyConfig
-		want  string
-	}{
-		{},
-		{proxy: &outboundProxyConfig{URL: "http://proxy.example.com:3128"}, want: "http://proxy.example.com:3128"},
-		{
-			proxy: &outboundProxyConfig{
-				URL:            "https://proxy.example.com:3128",
-				Username:       "omnara",
-				passwordSecret: secretID,
-			},
-			want: "https://omnara:p%40ss@proxy.example.com:3128",
-		},
-	} {
-		api := newFakeAPI()
-		provider := newTestProvider(api)
-		provider.outboundProxy = test.proxy
-		provider.readSecret = func(_ context.Context, id uuid.UUID) (string, error) {
-			require.Equal(t, secretID, id)
-			return "p@ss", nil
-		}
-		provisioning := testMachineProvisioning(t, "team-snapshot", "us", "")
-		_, err := provider.PrepareProvisioning(context.Background(), provisioning)
-		require.NoError(t, err)
-		_, err = provider.ProvisionMachine(
-			context.Background(), uuid.New(), uuid.New(), provisioning, "machine-token", nil, true,
-		)
-		require.NoError(t, err)
-		body, err := json.Marshal(api.createRequest)
-		require.NoError(t, err)
-		var sent map[string]any
-		require.NoError(t, json.Unmarshal(body, &sent))
-		if test.want == "" {
-			require.NotContains(t, sent, "outboundProxyUrl")
-		} else {
-			require.Equal(t, test.want, sent["outboundProxyUrl"])
-		}
-	}
-}
-
-func TestDaytonaPrepareProvisioningRejectsAnUnusableProxyPassword(t *testing.T) {
-	for _, test := range []struct {
-		password string
-		err      error
-		want     string
-	}{
-		{err: errors.New("secret is unavailable"), want: "read outbound_proxy password secret: secret is unavailable"},
-		{password: strings.Repeat("p", 2048), want: "at most 2048 characters"},
-	} {
-		provider := newTestProvider(newFakeAPI())
-		provider.outboundProxy = &outboundProxyConfig{
-			URL:            "https://proxy.example.com:3128",
-			Username:       "omnara",
-			passwordSecret: uuid.New(),
-		}
-		provider.readSecret = func(context.Context, uuid.UUID) (string, error) {
-			return test.password, test.err
-		}
-		_, err := provider.PrepareProvisioning(
-			context.Background(),
-			testMachineProvisioning(t, "team-snapshot", "us", ""),
-		)
-		require.ErrorContains(t, err, test.want)
-	}
 }
 
 func TestDaytonaProviderProvisionRejectsAnAPIURLThatCannotBeInjected(t *testing.T) {

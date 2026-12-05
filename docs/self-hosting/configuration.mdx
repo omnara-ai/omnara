@@ -327,7 +327,7 @@ Linux scripted edits require a non-root worker with `SYS_CHROOT` available in it
 | `OMNARA_DEFAULT_MACHINE_POOL_TEMPLATES` | Path to a YAML file of default pool templates; when set, new orgs get cluster-managed machine pools | — | No |
 | `OMNARA_UNIKRAFT_DEFAULT_POOL_TOKEN` | Provider token read by the example default-pool template; default-pool provider tokens stay in env | — | No |
 
-Machine pool templates automatically create a base machine pool for any new organization. Templates use the same provider settings as custom pools, except proxy logins (`password_secret_id`), which need a regular pool; see [Sandbox providers](/machines/providers/overview) for each provider.
+Machine pool templates automatically create a base machine pool for any new organization. Templates use the same provider settings as custom pools; see [Sandbox providers](/machines/providers/overview) for each provider.
 
 ### Operator-provisioned default model provider
 

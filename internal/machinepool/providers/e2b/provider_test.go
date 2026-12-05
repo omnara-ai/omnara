@@ -1,7 +1,6 @@
 package e2b
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -111,22 +109,10 @@ func TestProvisionCreatesSandboxAndStartsDaemon(t *testing.T) {
 }
 
 func TestProvisionSendsMachineTrafficThroughTheEgressProxy(t *testing.T) {
-	secretID := uuid.New()
 	a := &fakeAPI{}
 	p := testProvider(a)
-	p.egressProxy = &egressProxyConfig{
-		Address:        "proxy.example.com:1080",
-		Username:       "user",
-		TLS:            true,
-		passwordSecret: secretID,
-	}
-	p.readSecret = func(_ context.Context, id uuid.UUID) (string, error) {
-		require.Equal(t, secretID, id)
-		return "secret", nil
-	}
-	_, err := p.PrepareProvisioning(t.Context(), testProvisioning(t))
-	require.NoError(t, err)
-	_, err = p.ProvisionMachine(t.Context(), uuid.New(), uuid.New(), testProvisioning(t), "machine-token", nil, true)
+	p.egressProxy = &egressProxyConfig{Address: "proxy.example.com:1080", TLS: true}
+	_, err := p.ProvisionMachine(t.Context(), uuid.New(), uuid.New(), testProvisioning(t), "machine-token", nil, true)
 	require.NoError(t, err)
 	require.Len(t, a.creates, 1)
 	network, err := json.Marshal(a.creates[0].Network)
@@ -136,32 +122,8 @@ func TestProvisionSendsMachineTrafficThroughTheEgressProxy(t *testing.T) {
 		"rules": {"api.omnara.test": [{"transform": {"headers": {"X-Omnara-Machine-Token": "machine-token"}}}]},
 		"allowOut": ["api.omnara.test", "0.0.0.0/0"],
 		"denyOut": ["0.0.0.0/0"],
-		"egressProxy": {"address": "proxy.example.com:1080", "username": "user", "password": "secret", "tls": {"enabled": true}}
+		"egressProxy": {"address": "proxy.example.com:1080", "tls": {"enabled": true}}
 	}`, string(network))
-}
-
-func TestPrepareProvisioningRejectsAnUnusableProxyPassword(t *testing.T) {
-	for _, test := range []struct {
-		password string
-		err      error
-		want     string
-	}{
-		{err: errors.New("secret is unavailable"), want: "read egress_proxy password secret: secret is unavailable"},
-		{password: strings.Repeat("p", 256), want: "at most 255 bytes"},
-	} {
-		p := testProvider(&fakeAPI{})
-		p.egressProxy = &egressProxyConfig{
-			Address:        "proxy.example.com:1080",
-			Username:       "user",
-			TLS:            true,
-			passwordSecret: uuid.New(),
-		}
-		p.readSecret = func(context.Context, uuid.UUID) (string, error) {
-			return test.password, test.err
-		}
-		_, err := p.PrepareProvisioning(t.Context(), testProvisioning(t))
-		require.ErrorContains(t, err, test.want)
-	}
 }
 
 func TestProvisionAdoptsDaemonWhoseStartResponseWasLost(t *testing.T) {

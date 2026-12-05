@@ -25,15 +25,12 @@ const (
 	installationLabel    = "omnara-installation"
 	machineLabel         = "omnara-machine"
 	allTraffic           = "0.0.0.0/0"
-	maxProxyLoginBytes   = 255
 )
 
 type provider struct {
 	api             apiClient
 	omnaraAPIURL    string
 	egressProxy     *egressProxyConfig
-	readSecret      func(context.Context, uuid.UUID) (string, error)
-	proxyPassword   string
 	createAttempted bool
 }
 
@@ -48,14 +45,6 @@ func (p *provider) PrepareProvisioning(
 	options, err := parseProviderOptions(machineProvisioning.ProviderOptions)
 	if err != nil {
 		return executionstore.MachineResourceFacts{}, err
-	}
-	if proxy := p.egressProxy; proxy != nil && proxy.passwordSecret != uuid.Nil {
-		if p.proxyPassword, err = p.readSecret(ctx, proxy.passwordSecret); err != nil {
-			return executionstore.MachineResourceFacts{}, fmt.Errorf("read egress_proxy password secret: %w", err)
-		}
-		if len(p.proxyPassword) > maxProxyLoginBytes {
-			return executionstore.MachineResourceFacts{}, errors.New("e2b egress_proxy password must be at most 255 bytes")
-		}
 	}
 	if machineProvisioning.CPU != nil && machineProvisioning.MemoryMB != nil {
 		return executionstore.MachineResourceFacts{
@@ -209,14 +198,13 @@ func (p *provider) sandboxNetwork(host, machineToken string) networkConfig {
 	network := networkConfig{Rules: map[string][]networkRule{host: {{Transform: networkTransform{
 		Headers: map[string]string{daemonprotocol.MachineTokenHeader: machineToken},
 	}}}}}
-	proxy := p.egressProxy
-	if proxy == nil {
+	if p.egressProxy == nil {
 		return network
 	}
 	network.AllowOut = []string{host, allTraffic}
 	network.DenyOut = []string{allTraffic}
-	network.EgressProxy = &egressProxy{Address: proxy.Address, Username: proxy.Username, Password: p.proxyPassword}
-	if proxy.TLS {
+	network.EgressProxy = &egressProxy{Address: p.egressProxy.Address}
+	if p.egressProxy.TLS {
 		network.EgressProxy.TLS = &egressProxyTLS{Enabled: true}
 	}
 	return network

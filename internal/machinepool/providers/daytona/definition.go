@@ -6,28 +6,22 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"slices"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/machinepool/provideroptions"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
+	"github.com/omnara-ai/omnara/internal/ssrf"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 )
 
 const apiBaseURL = "https://app.daytona.io/api"
 
 type providerConfig struct {
-	APIBaseURL       string               `json:"api_base_url,omitempty"`
-	AllowedSnapshots []string             `json:"allowed_snapshots,omitempty"`
-	AllowedTargets   []string             `json:"allowed_targets,omitempty"`
-	OutboundProxy    *outboundProxyConfig `json:"outbound_proxy,omitempty"`
-}
-
-type outboundProxyConfig struct {
-	URL              string `json:"url"`
-	Username         string `json:"username,omitempty"`
-	PasswordSecretID string `json:"password_secret_id,omitempty"`
-	passwordSecret   uuid.UUID
+	APIBaseURL       string   `json:"api_base_url,omitempty"`
+	OutboundProxyURL string   `json:"outbound_proxy_url,omitempty"`
+	AllowedSnapshots []string `json:"allowed_snapshots,omitempty"`
+	AllowedTargets   []string `json:"allowed_targets,omitempty"`
 }
 
 type providerOptions struct {
@@ -86,26 +80,9 @@ func newProvider(
 			runtimeConfig.ProviderAuthToken,
 			providers.ObserveHTTPClient(runtimeConfig.HTTPClient, runtimeConfig.HTTPRecorder, providers.Daytona),
 		),
-		omnaraAPIURL:  runtimeConfig.OmnaraAPIURL,
-		outboundProxy: config.OutboundProxy,
-		readSecret:    runtimeConfig.ReadSecret,
+		omnaraAPIURL:     runtimeConfig.OmnaraAPIURL,
+		outboundProxyURL: config.OutboundProxyURL,
 	}, nil
-}
-
-func (p *provider) sandboxOutboundProxyURL() (string, error) {
-	proxy := p.outboundProxy
-	if proxy == nil {
-		return "", nil
-	}
-	if proxy.passwordSecret == uuid.Nil {
-		return proxy.URL, nil
-	}
-	parsed, err := url.Parse(proxy.URL)
-	if err != nil {
-		return "", errors.New("daytona provider config outbound_proxy url must be an http or https URL")
-	}
-	parsed.User = url.UserPassword(proxy.Username, p.proxyPassword)
-	return parsed.String(), nil
 }
 
 func (Definition) ResolveMachineProviderOptions(
@@ -223,6 +200,10 @@ func parseProviderConfig(raw json.RawMessage) (providerConfig, error) {
 		return providerConfig{}, err
 	}
 	config.APIBaseURL = normalizedBaseURL
+	config.OutboundProxyURL = strings.TrimSpace(config.OutboundProxyURL)
+	if err := validateOutboundProxyURL(config.OutboundProxyURL); err != nil {
+		return providerConfig{}, err
+	}
 	config.AllowedSnapshots, err = providers.NormalizeAllowlist(
 		"daytona provider config allowed_snapshots",
 		config.AllowedSnapshots,
@@ -239,43 +220,7 @@ func parseProviderConfig(raw json.RawMessage) (providerConfig, error) {
 	if err != nil {
 		return providerConfig{}, err
 	}
-	if config.OutboundProxy != nil {
-		if err := parseOutboundProxy(config.OutboundProxy); err != nil {
-			return providerConfig{}, err
-		}
-	}
 	return config, nil
-}
-
-func parseOutboundProxy(proxy *outboundProxyConfig) error {
-	proxy.URL = strings.TrimSpace(proxy.URL)
-	parsed, err := url.Parse(proxy.URL)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" {
-		return errors.New("daytona provider config outbound_proxy url must be an http or https URL")
-	}
-	if !providers.PublicProxyHost(parsed.Hostname()) {
-		return errors.New(
-			"daytona provider config outbound_proxy url host must not be localhost or a private, loopback, or link-local IP",
-		)
-	}
-	if (parsed.Port() != "" && !providers.ValidPort(parsed.Port())) || strings.HasSuffix(parsed.Host, ":") {
-		return errors.New("daytona provider config outbound_proxy url port must be between 1 and 65535")
-	}
-	if (parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return errors.New("daytona provider config outbound_proxy url must not include a path, query, or fragment")
-	}
-	if parsed.User != nil {
-		return errors.New(
-			"daytona provider config outbound_proxy url must not include a login; use username and password_secret_id",
-		)
-	}
-	proxy.passwordSecret, err = providers.ParseProxyLogin(
-		"daytona provider config outbound_proxy",
-		proxy.Username,
-		proxy.PasswordSecretID,
-		parsed.Scheme == "https",
-	)
-	return err
 }
 
 func providerOptionsFromProvisioning(
@@ -331,6 +276,39 @@ func validateIdentifier(value string) error {
 	}
 	if len(value) > 255 || strings.ContainsRune(value, 0) {
 		return errors.New("value is invalid")
+	}
+	return nil
+}
+
+func validateOutboundProxyURL(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	proxy, err := url.Parse(raw)
+	if err != nil || (proxy.Scheme != "https" && proxy.Scheme != "http") || proxy.Hostname() == "" ||
+		strings.HasSuffix(proxy.Host, ":") || ssrf.URLPort(proxy) == 0 {
+		return errors.New(
+			"daytona provider config outbound_proxy_url must be an HTTP or HTTPS URL with a valid host and port",
+		)
+	}
+	if proxy.User != nil || (proxy.Path != "" && proxy.Path != "/") || strings.ContainsAny(raw, "?#") {
+		return errors.New(
+			"daytona provider config outbound_proxy_url must not include credentials, a path, a query, or a fragment",
+		)
+	}
+	host := ssrf.ClassifyURLHost(proxy.Hostname())
+	if host.LocalDev || host.IP.IsPrivate() || host.IP.IsLinkLocalUnicast() || host.IP.IsUnspecified() ||
+		strings.Contains(proxy.Hostname(), "%") {
+		return errors.New("daytona provider config outbound_proxy_url must use a public proxy address")
+	}
+	labels := strings.Split(strings.TrimSuffix(strings.ToLower(proxy.Hostname()), "."), ".")
+	if host.IP == nil && slices.ContainsFunc(labels, func(label string) bool {
+		return providers.ValidateDNSLabel(label) != nil
+	}) {
+		return errors.New("daytona provider config outbound_proxy_url host must be a valid hostname or IP")
+	}
+	if len(raw) > 2048 {
+		return errors.New("daytona provider config outbound_proxy_url must be at most 2048 bytes")
 	}
 	return nil
 }
