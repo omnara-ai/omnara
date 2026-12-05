@@ -65,7 +65,8 @@ func TestDaemonSocketProgramToolCallMetrics(t *testing.T) {
 	}, 10*time.Second, 20*time.Millisecond, "%s", grepLines(scrape(), "executions_total"))
 	body = scrape()
 	require.Contains(t, body,
-		`omnara_program_tool_call_execution_duration_seconds_count{phase="authorize",tool_type="built_in"} 1`+"\n")
+		`omnara_program_tool_call_execution_duration_seconds_count`+
+			`{phase="authorize",result="succeeded",tool="storage_list"} 1`+"\n")
 	require.Contains(t, body, "omnara_program_tool_call_waiting_runs 0\n")
 }
 

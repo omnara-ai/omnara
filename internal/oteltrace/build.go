@@ -213,7 +213,8 @@ func Build(turn Turn, variant Variant) ptrace.Traces {
 	}
 	var openings []*Event
 	var lastOutput *Event
-	// The root spans everything the trace holds, so no child falls outside it.
+	// The root spans the turn's own activity, skipping program calls so a
+	// background command that outlives the turn does not stretch it.
 	var start, end time.Time
 	extend := func(times ...time.Time) {
 		for _, t := range times {
@@ -232,6 +233,9 @@ func Build(turn Turn, variant Variant) ptrace.Traces {
 		extend(call.StartedAt, call.CompletedAt)
 	}
 	for _, call := range turn.ToolCalls {
+		if call.ParentToolCallID != uuid.Nil {
+			continue
+		}
 		extend(call.StartedAt, call.CompletedAt)
 	}
 	for i := range turn.Events {

@@ -324,8 +324,7 @@ func (s *Server) executeProgramToolCall(
 	<-renewed
 	committed, ok := report.Result()
 	result := programToolExecutionResult(committed, ok, failure, lost.Load() || report.Lost(), interrupted)
-	s.programToolMetrics.RecordExecution(programToolMetricName(claim.Name), claim.Type, phase, result,
-		s.timer.Since(started))
+	s.programToolMetrics.RecordExecution(programToolMetricName(claim.Name), phase, result, s.timer.Since(started))
 	logent.ProgramToolCallExecutionResult(ctx, result, failure)
 }
 

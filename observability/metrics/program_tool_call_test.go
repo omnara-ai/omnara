@@ -32,8 +32,8 @@ func TestProgramToolCallMetrics(t *testing.T) {
 
 	recorder.RecordStartDelay(2 * time.Second)
 	recorder.StopWaiting()
-	recorder.RecordExecution("web_fetch", "built_in", "execute", "succeeded", 3*time.Second)
-	recorder.RecordExecution("mcp", "mcp", "authorize", "awaiting_approval", time.Second)
+	recorder.RecordExecution("web_fetch", "execute", "succeeded", 3*time.Second)
+	recorder.RecordExecution("mcp", "authorize", "awaiting_approval", time.Second)
 	body = scrapeMetrics(t, set)
 	require.Contains(t, body, "omnara_program_tool_call_waiting_runs 0\n")
 	require.NotContains(t, body, "call_duration_seconds")
@@ -46,7 +46,11 @@ func TestProgramToolCallMetrics(t *testing.T) {
 	require.Contains(t, body,
 		`omnara_program_tool_call_executions_total{phase="authorize",result="awaiting_approval",tool="mcp"} 1`+"\n")
 	require.Contains(t, body,
-		`omnara_program_tool_call_execution_duration_seconds_sum{phase="execute",tool_type="built_in"} 3`+"\n")
+		`omnara_program_tool_call_execution_duration_seconds_sum`+
+			`{phase="execute",result="succeeded",tool="web_fetch"} 3`+"\n")
+	require.Contains(t, body,
+		`omnara_program_tool_call_execution_duration_seconds_sum`+
+			`{phase="authorize",result="awaiting_approval",tool="mcp"} 1`+"\n")
 }
 
 func TestProgramToolCallRecorderNilIsNoop(t *testing.T) {
@@ -55,5 +59,5 @@ func TestProgramToolCallRecorderNilIsNoop(t *testing.T) {
 	recorder.StartWaiting()
 	recorder.RecordStartDelay(time.Second)
 	recorder.StopWaiting()
-	recorder.RecordExecution("web_fetch", "built_in", "execute", "succeeded", time.Second)
+	recorder.RecordExecution("web_fetch", "execute", "succeeded", time.Second)
 }

@@ -39,7 +39,7 @@ func NewProgramToolCallRecorder(set *Set, gauges ProgramToolCallGauges) *Program
 			Namespace: namespace, Subsystem: SubsystemProgramToolCall, Name: "execution_duration_seconds",
 			Help:    "Time a claimed phase held an execution slot, from claim to the tool's result or hand-off.",
 			Buckets: buckets,
-		}, []string{"tool_type", "phase"}),
+		}, []string{"tool", "phase", "result"}),
 		startDelay: prometheus.NewHistogram(prometheus.HistogramOpts{
 			Namespace: namespace, Subsystem: SubsystemProgramToolCall, Name: "start_delay_seconds",
 			Help:    "Time an offered call waited for an execution slot on this API before claiming it.",
@@ -103,9 +103,9 @@ func (m *ProgramToolCallRecorder) StopWaiting() {
 	}
 }
 
-func (m *ProgramToolCallRecorder) RecordExecution(tool, toolType, phase, result string, duration time.Duration) {
+func (m *ProgramToolCallRecorder) RecordExecution(tool, phase, result string, duration time.Duration) {
 	if m != nil {
 		m.executionsTotal.WithLabelValues(tool, phase, result).Inc()
-		m.executionDuration.WithLabelValues(toolType, phase).Observe(duration.Seconds())
+		m.executionDuration.WithLabelValues(tool, phase, result).Observe(duration.Seconds())
 	}
 }

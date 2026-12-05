@@ -403,7 +403,7 @@ func TestBuildNestsCommandToolCallsUnderTheirRunCommand(t *testing.T) {
 		ToolCall{ID: runCommand, Name: "run_command", ProviderCallID: "call_2", Input: json.RawMessage(`{}`),
 			Outcome: "succeeded", StartedAt: at(0), CompletedAt: at(1)},
 		ToolCall{ID: fetch, Name: "web_fetch", ProviderCallID: "key-1", Input: json.RawMessage(`{"url":"u"}`),
-			Outcome: "succeeded", StartedAt: at(0), CompletedAt: at(3), ParentToolCallID: runCommand,
+			Outcome: "succeeded", StartedAt: at(0), CompletedAt: at(3600), ParentToolCallID: runCommand,
 			ResultContentBlocks: json.RawMessage(`[{"type":"structured_data","value":{"status":200}}]`)},
 		ToolCall{ID: failed, Name: "mcp__acme__search", ProviderCallID: "key-2", Input: json.RawMessage(`{}`),
 			Outcome: "failed", StartedAt: at(1), CompletedAt: at(2), ParentToolCallID: runCommand,
@@ -432,8 +432,9 @@ func TestBuildNestsCommandToolCallsUnderTheirRunCommand(t *testing.T) {
 		attribute(t, child, "gen_ai.tool.call.arguments") != `{"url":"u"}` {
 		t.Fatalf("unexpected command call span attributes: %v", child.Attributes().AsRaw())
 	}
-	if root.EndTimestamp() < child.EndTimestamp() {
-		t.Fatalf("root ends before the command call it holds")
+	wantRootEnd := pcommon.NewTimestampFromTime(turn.ModelCalls[2].CompletedAt)
+	if root.EndTimestamp() != wantRootEnd {
+		t.Fatalf("background command call stretched root end to %d, want %d", root.EndTimestamp(), wantRootEnd)
 	}
 	failing := spans["execute_tool mcp__acme__search"]
 	if failing.ParentSpanID() != parent.SpanID() || failing.Status().Code() != ptrace.StatusCodeError ||
