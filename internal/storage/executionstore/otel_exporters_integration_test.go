@@ -170,7 +170,9 @@ func TestOtelExportersQueueFinishedTurnsAndClaimDeliveries(t *testing.T) {
 		require.EqualValues(t, 1, delivery.AttemptCount)
 	}
 
-	turn, err := store.LoadTurnTraceForExport(ctx, fixture.AgentID, turnID)
+	turn, err := store.LoadTurnTraceForExport(ctx, executionstore.OtelExportDelivery{
+		AgentID: fixture.AgentID, TurnID: turnID, CreatedAt: time.Now(),
+	})
 	require.NoError(t, err)
 	require.Len(t, turn.ModelCalls, 1)
 	var names []string
@@ -181,7 +183,9 @@ func TestOtelExportersQueueFinishedTurnsAndClaimDeliveries(t *testing.T) {
 	}
 	require.Len(t, names, 2)
 	require.Contains(t, names[0], "invoke_agent")
-	_, err = store.LoadTurnTraceForExport(ctx, fixture.AgentID, uuid.New())
+	_, err = store.LoadTurnTraceForExport(ctx, executionstore.OtelExportDelivery{
+		AgentID: fixture.AgentID, TurnID: uuid.New(), CreatedAt: time.Now(),
+	})
 	require.ErrorIs(t, err, storeerr.ErrNotFound)
 	_, err = store.LoadTurnTrace(ctx, uuid.New(), fixture.AgentID, turnID)
 	require.ErrorIs(t, err, storeerr.ErrNotFound)
@@ -255,7 +259,9 @@ func TestOtelExportersQueueFinishedTurnsAndClaimDeliveries(t *testing.T) {
 	wantTurns := []uuid.UUID{retryingTurn, nextTurn, cutOffTurn, canceledTurn}
 	require.Equal(t, wantTurns, otelDeliveryTurns(t, fixture, projectExporter.ID))
 	require.Equal(t, wantTurns, otelDeliveryTurns(t, fixture, secondExporter.ID))
-	canceled, err := store.LoadTurnTraceForExport(ctx, fixture.AgentID, canceledTurn)
+	canceled, err := store.LoadTurnTraceForExport(ctx, executionstore.OtelExportDelivery{
+		AgentID: fixture.AgentID, TurnID: canceledTurn, CreatedAt: time.Now(),
+	})
 	require.NoError(t, err)
 	require.Len(t, canceled.ModelCalls, 1)
 	require.Equal(t, "canceled", canceled.ModelCalls[0].State)

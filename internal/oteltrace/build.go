@@ -66,7 +66,9 @@ type ToolCall struct {
 	CompletedAt    time.Time
 	// Links point from a call that sent another agent input at the turn that
 	// received it.
-	Links []Link
+	Links               []Link
+	ParentToolCallID    uuid.UUID
+	ResultContentBlocks json.RawMessage
 }
 
 // Link kinds name how the linked span relates to the span carrying the link.
@@ -204,12 +206,15 @@ func Build(turn Turn, variant Variant) ptrace.Traces {
 	content := contentReader{
 		providerCallIDs: make(map[string]string, len(turn.ToolCalls)), budget: maxTraceContentBytes,
 	}
+	traced := make(map[uuid.UUID]bool, len(turn.ToolCalls))
 	for _, call := range turn.ToolCalls {
 		content.providerCallIDs[call.ID.String()] = call.ProviderCallID
+		traced[call.ID] = true
 	}
 	var openings []*Event
 	var lastOutput *Event
-	// The root spans everything the trace holds, so no child falls outside it.
+	// The root spans the turn's own activity, skipping program calls so a
+	// background command that outlives the turn does not stretch it.
 	var start, end time.Time
 	extend := func(times ...time.Time) {
 		for _, t := range times {
@@ -228,6 +233,9 @@ func Build(turn Turn, variant Variant) ptrace.Traces {
 		extend(call.StartedAt, call.CompletedAt)
 	}
 	for _, call := range turn.ToolCalls {
+		if call.ParentToolCallID != uuid.Nil {
+			continue
+		}
 		extend(call.StartedAt, call.CompletedAt)
 	}
 	for i := range turn.Events {
@@ -319,9 +327,18 @@ func Build(turn Turn, variant Variant) ptrace.Traces {
 	for _, call := range turn.ToolCalls {
 		// The result event is absent only when the turn's events were truncated.
 		result := results[call.ID]
+		if call.ParentToolCallID != uuid.Nil {
+			result.ContentBlocks = call.ResultContentBlocks
+		}
 		span := newSpan(spanID("tool_call", call.ID), "execute_tool "+call.Name, ptrace.SpanKindInternal,
 			call.StartedAt, call.CompletedAt)
 		attributes := span.Attributes()
+		if call.ParentToolCallID != uuid.Nil {
+			attributes.PutStr("omnara.tool_call.caller", "program")
+			if traced[call.ParentToolCallID] {
+				span.SetParentSpanID(spanID("tool_call", call.ParentToolCallID))
+			}
+		}
 		attributes.PutStr("gen_ai.operation.name", "execute_tool")
 		attributes.PutStr("gen_ai.tool.name", call.Name)
 		attributes.PutStr("gen_ai.tool.type", "function")

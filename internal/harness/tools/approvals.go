@@ -323,6 +323,7 @@ func (e Executor) completeAsyncToolFailure(
 		if err != nil {
 			return fmt.Errorf("marshal interrupted async tool result: %w", err)
 		}
+		content.outcomeUnknown = true
 	}
 	if !content.isSet {
 		failure := map[string]any{"error": errorMessage}
@@ -338,7 +339,7 @@ func (e Executor) completeAsyncToolFailure(
 		}
 	}
 	err := e.completeAsyncToolResult(ctx, turn, toolCallID, content, executionstore.ToolResultOutcomeFailed)
-	if errors.Is(err, storeerr.ErrRuntimeLockInactive) {
+	if onlyRuntimeLockInactive(err) {
 		return nil
 	}
 	return err
@@ -360,6 +361,9 @@ func (e Executor) completeAsyncToolResult(
 		return err
 	}
 	err = retryAsyncToolPersistence(ctx, persist)
+	if err == nil && content.outcomeUnknown {
+		turn.markOutcomeUnknown()
+	}
 	if err == nil || errors.Is(err, storeerr.ErrRuntimeLockInactive) ||
 		errors.Is(err, storeerr.ErrStateTransitionConflict) || errors.Is(err, storeerr.ErrIdempotencyConflict) ||
 		errors.Is(err, storeerr.ErrInvalidToolCallDisposition) || errors.Is(err, storeerr.ErrNotFound) {

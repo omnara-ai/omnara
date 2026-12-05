@@ -57,7 +57,10 @@ func (s *fakeStore) GetOtelExportDestination(
 	return s.destination, s.destinationErr
 }
 
-func (s *fakeStore) LoadTurnTraceForExport(_ context.Context, _, turnID uuid.UUID) (oteltrace.Turn, error) {
+func (s *fakeStore) LoadTurnTraceForExport(
+	_ context.Context, delivery executionstore.OtelExportDelivery,
+) (oteltrace.Turn, error) {
+	turnID := delivery.TurnID
 	turn, ok := s.turns[turnID]
 	if !ok {
 		return oteltrace.Turn{}, storeerr.ErrNotFound

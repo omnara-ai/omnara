@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
+	"github.com/omnara-ai/omnara/internal/toolcatalog"
 	"github.com/omnara-ai/omnara/internal/toolpermission"
 )
 
@@ -115,6 +117,128 @@ type programClaimAuthority struct {
 	stopped <-chan struct{}
 	started *atomic.Bool
 	builtIn bool
+	report  *ProgramPhaseReport
+}
+
+const (
+	ProgramPhaseAwaitingApproval = "awaiting_approval"
+	ProgramPhaseAwaitingResult   = "awaiting_result"
+	ProgramPhaseRequeued         = "requeued"
+	ProgramPhaseOutcomeUnknown   = "outcome_unknown"
+)
+
+type ProgramPhaseReport struct {
+	mu      sync.Mutex
+	result  string
+	lost    bool
+	failure error
+}
+
+func (r *ProgramPhaseReport) Result() (result string, ok bool) {
+	if r == nil {
+		return "", false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.result, r.result != ""
+}
+
+func (r *ProgramPhaseReport) Lost() bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.lost
+}
+
+func (r *ProgramPhaseReport) Failure() error {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.failure
+}
+
+func (r *ProgramPhaseReport) record(result string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.result = result
+}
+
+func (r *ProgramPhaseReport) markOutcomeUnknown() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.result == string(executionstore.ToolResultOutcomeFailed) {
+		r.result = ProgramPhaseOutcomeUnknown
+	}
+}
+
+func (r *ProgramPhaseReport) authorityError(err error) error {
+	err = programAuthorityError(err)
+	if r != nil && errors.Is(err, storeerr.ErrRuntimeLockInactive) {
+		r.mu.Lock()
+		r.lost = true
+		r.mu.Unlock()
+	}
+	return err
+}
+
+func (r *ProgramPhaseReport) failed(err error) {
+	if r == nil || err == nil {
+		return
+	}
+	failure, lost := programErrorParts(err)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.lost = r.lost || lost
+	if failure {
+		r.failure = errors.Join(r.failure, err)
+	}
+}
+
+func programErrorParts(err error) (failure, lost bool) {
+	for e := err; e != nil; e = errors.Unwrap(e) {
+		if joined, ok := e.(interface{ Unwrap() []error }); ok {
+			for _, part := range joined.Unwrap() {
+				partFailure, partLost := programErrorParts(part)
+				failure, lost = failure || partFailure, lost || partLost
+			}
+			return failure, lost
+		}
+	}
+	switch {
+	case err == nil, errors.Is(err, context.Canceled):
+		return false, false
+	case errors.Is(err, storeerr.ErrRuntimeLockInactive), errors.Is(err, storeerr.ErrProgramToolCallClaimLost),
+		errors.Is(err, storeerr.ErrProcessTerminal):
+		return false, true
+	}
+	return true, false
+}
+
+func onlyRuntimeLockInactive(err error) bool {
+	failure, _ := programErrorParts(err)
+	return !failure && errors.Is(err, storeerr.ErrRuntimeLockInactive)
+}
+
+func (t Turn) noteAsyncFailure(err error) {
+	if a, ok := t.authority.(programClaimAuthority); ok {
+		a.report.failed(err)
+	}
+}
+
+func (t Turn) markOutcomeUnknown() {
+	if a, ok := t.authority.(programClaimAuthority); ok {
+		a.report.markOutcomeUnknown()
+	}
 }
 
 func (a programClaimAuthority) interrupted() bool {
@@ -147,7 +271,7 @@ func (a programClaimAuthority) refFor(id uuid.UUID) (executionstore.ProgramToolC
 }
 
 func (a programClaimAuthority) ensureActive(ctx context.Context, e Executor, _ Turn) error {
-	return programAuthorityError(e.Store.Execution().RenewProgramToolCallClaim(ctx, a.ref, a.lease))
+	return a.report.authorityError(e.Store.Execution().RenewProgramToolCallClaim(ctx, a.ref, a.lease))
 }
 
 func (a programClaimAuthority) recordedToolCall(
@@ -171,7 +295,10 @@ func (a programClaimAuthority) markReady(
 		return executionstore.ToolCallRecord{}, err
 	}
 	record, err := e.Store.Execution().AuthorizeProgramToolCall(ctx, ref, a.lease)
-	return record.ToolCallRecord, programAuthorityError(err)
+	if err == nil && record.Applied && record.Type == toolcatalog.ToolTypeCustom {
+		a.report.record(ProgramPhaseAwaitingResult)
+	}
+	return record.ToolCallRecord, a.report.authorityError(err)
 }
 
 func (a programClaimAuthority) openPermission(
@@ -182,7 +309,10 @@ func (a programClaimAuthority) openPermission(
 		return executionstore.AgentInteractionRecord{}, err
 	}
 	interaction, err := e.Store.Execution().OpenProgramPermissionInteraction(ctx, ref, request)
-	return interaction, programAuthorityError(err)
+	if err == nil && interaction.Created {
+		a.report.record(ProgramPhaseAwaitingApproval)
+	}
+	return interaction.AgentInteractionRecord, a.report.authorityError(err)
 }
 
 func (a programClaimAuthority) execute(
@@ -193,7 +323,7 @@ func (a programClaimAuthority) execute(
 		return executionstore.ExecuteToolCallResult{}, err
 	}
 	result, err := e.Store.Execution().ExecuteProgramToolCall(ctx, ref, plan)
-	return result, programAuthorityError(err)
+	return result, a.report.authorityError(err)
 }
 
 func (a programClaimAuthority) complete(
@@ -211,7 +341,10 @@ func (a programClaimAuthority) complete(
 	record, err := e.Store.Execution().CompleteProgramToolCall(ctx, executionstore.CompleteProgramToolCallInput{
 		ProgramToolCallRef: ref, Outcome: outcome, ResultContentParts: parts,
 	})
-	return record.ToolCallRecord, programAuthorityError(err)
+	if err == nil && record.Applied {
+		a.report.record(string(record.Outcome))
+	}
+	return record.ToolCallRecord, a.report.authorityError(err)
 }
 
 func (a programClaimAuthority) completeRunning(
@@ -232,7 +365,11 @@ func (a programClaimAuthority) requeue(ctx context.Context, e Executor, _ Turn, 
 	if err != nil {
 		return err
 	}
-	return programAuthorityError(e.Store.Execution().ReleaseProgramToolCallClaim(ctx, ref))
+	if err := e.Store.Execution().ReleaseProgramToolCallClaim(ctx, ref); err != nil {
+		return a.report.authorityError(err)
+	}
+	a.report.record(ProgramPhaseRequeued)
+	return nil
 }
 
 func programAuthorityError(err error) error {

@@ -163,6 +163,7 @@ func (s *Store) GetOtelExportDestination(
 
 var ErrOtelExporterMisconfigured = errors.New("otel exporter is misconfigured")
 
-func (s *Store) LoadTurnTraceForExport(ctx context.Context, agentID, turnID uuid.UUID) (oteltrace.Turn, error) {
-	return s.loadTurnTrace(ctx, nil, agentID, turnID)
+func (s *Store) LoadTurnTraceForExport(ctx context.Context, delivery OtelExportDelivery) (oteltrace.Turn, error) {
+	queuedAt := delivery.CreatedAt
+	return s.loadTurnTrace(ctx, nil, delivery.AgentID, delivery.TurnID, &queuedAt)
 }

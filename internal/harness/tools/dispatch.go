@@ -399,6 +399,9 @@ func (e Executor) startAsyncTool(
 			reservation.Done(completionErr)
 		}()
 		defer func() {
+			call.Turn.noteAsyncFailure(completionErr)
+		}()
+		defer func() {
 			if recovered := recover(); recovered != nil {
 				cause := fmt.Errorf(
 					"async tool %q panicked: %v",

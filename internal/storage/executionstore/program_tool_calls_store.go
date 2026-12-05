@@ -56,6 +56,7 @@ type ProgramToolCallRecord struct {
 	ProcessID uuid.UUID
 	ClaimID   uuid.UUID
 	Created   bool
+	Applied   bool
 }
 
 type ProgramToolCallClaim struct {
@@ -134,7 +135,7 @@ func programToolCallRecordTx(
 		return ProgramToolCallRecord{}, err
 	}
 	return ProgramToolCallRecord{ToolCallRecord: record, ProcessID: tool.ProcessID,
-		ClaimID: tool.ClaimID, Created: tool.Created}, nil
+		ClaimID: tool.ClaimID, Created: tool.Created, Applied: tool.Applied}, nil
 }
 
 func (s *Store) CreateProgramToolCall(
@@ -188,36 +189,43 @@ func (s *Store) AuthorizeProgramToolCall(
 	}
 	return programUnit(ctx, s, "authorize_program_tool_call", ref.ProjectID, ref.AgentID,
 		func(unit *agentexecution.Unit, h *agentexecution.Handle) (ProgramToolCallRecord, error) {
-			if _, err := h.AuthorizeProgramTool(ctx, ref.ref(), lease); err != nil {
+			applied, err := h.AuthorizeProgramTool(ctx, ref.ref(), lease)
+			if err != nil {
 				return ProgramToolCallRecord{}, err
 			}
 			record, err := getToolCallTx(ctx, unit.DB(), ref.ProjectID, ref.AgentID, ref.ToolCallID)
-			return ProgramToolCallRecord{ToolCallRecord: record, ProcessID: ref.ProcessID}, err
+			return ProgramToolCallRecord{ToolCallRecord: record, ProcessID: ref.ProcessID, Applied: applied}, err
 		})
+}
+
+type ProgramPermissionInteraction struct {
+	AgentInteractionRecord
+	Created bool
 }
 
 func (s *Store) OpenProgramPermissionInteraction(
 	ctx context.Context, ref ProgramToolCallRef, request toolpermission.Request,
-) (AgentInteractionRecord, error) {
+) (ProgramPermissionInteraction, error) {
 	if err := ref.validate(); err != nil {
-		return AgentInteractionRecord{}, err
+		return ProgramPermissionInteraction{}, err
 	}
 	return programUnit(ctx, s, "open_program_permission", ref.ProjectID, ref.AgentID,
-		func(unit *agentexecution.Unit, h *agentexecution.Handle) (AgentInteractionRecord, error) {
+		func(unit *agentexecution.Unit, h *agentexecution.Handle) (ProgramPermissionInteraction, error) {
 			destination, err := captureInteractionDestinationTx(ctx, unit.DB(), ref.ProjectID, ref.AgentID)
 			if err != nil {
-				return AgentInteractionRecord{}, err
+				return ProgramPermissionInteraction{}, err
 			}
 			result, err := h.OpenProgramPermission(ctx, ref.ref(), request, destination)
 			if err != nil {
-				return AgentInteractionRecord{}, err
+				return ProgramPermissionInteraction{}, err
 			}
 			row, err := dbsqlc.New(unit.DB()).GetAgentInteraction(ctx, dbsqlc.GetAgentInteractionParams{
 				ProjectID: ref.ProjectID, AgentID: ref.AgentID, ID: result.ID})
 			if err != nil {
-				return AgentInteractionRecord{}, err
+				return ProgramPermissionInteraction{}, err
 			}
-			return agentInteractionRecordFromSQLC(row), nil
+			return ProgramPermissionInteraction{
+				AgentInteractionRecord: agentInteractionRecordFromSQLC(row), Created: result.Created}, nil
 		})
 }
 
