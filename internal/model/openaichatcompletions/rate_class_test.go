@@ -38,6 +38,49 @@ func TestChatResponseRecordsTierAndXAICost(t *testing.T) {
 	require.Equal(t, modelenvelope.ProviderReportedCostUSD("0"), zero.ProviderReportedCostUSD)
 }
 
+func TestChatResponseRecordsCurrencySplitCost(t *testing.T) {
+	for cost, want := range map[string]struct {
+		cost   modelenvelope.ProviderReportedCostUSD
+		logged bool
+	}{
+		`{"usd":0.00010284,"diem":0.5}`: {cost: "0.50010284"},
+		`{"usd":null,"diem":0}`:         {logged: true},
+		`0.002`:                         {},
+		`{"total":0.002}`:               {},
+	} {
+		var logs bytes.Buffer
+		base := logpkg.WithLogger(context.Background(), slog.New(logpkg.NewJSONHandler(&logs, nil)))
+		event := logpkg.NewEvent(base, "model.call")
+		resp, err := (protocol{}).ParseResponse(logpkg.WithEvent(base, event), route.Response{
+			StatusCode: http.StatusOK,
+			Body: []byte(`{"id":"chatcmpl_1","model":"venice-test","choices":[{"index":0,` +
+				`"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],` +
+				`"usage":{"prompt_tokens":1,"completion_tokens":1},"cost":` + cost + `}`),
+		})
+		require.NoError(t, err)
+		require.Equal(t, want.cost, resp.ProviderReportedCostUSD, cost)
+		event.Done(context.Background())
+		require.Equal(t, want.logged, strings.Contains(logs.String(), `"invalid_provider_value"`), cost)
+	}
+}
+
+func TestOpenRouterCostIgnoresTopLevelCost(t *testing.T) {
+	var logs bytes.Buffer
+	base := logpkg.WithLogger(context.Background(), slog.New(logpkg.NewJSONHandler(&logs, nil)))
+	event := logpkg.NewEvent(base, "model.call")
+	p := protocol{client: Client{APIVariant: modelprotocol.APIVariantOpenRouter}}
+	resp, err := p.ParseResponse(logpkg.WithEvent(base, event), route.Response{
+		StatusCode: http.StatusOK,
+		Body: []byte(`{"id":"gen_1","model":"openrouter-test","choices":[{"index":0,` +
+			`"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],` +
+			`"usage":{"prompt_tokens":1,"completion_tokens":1,"cost":0.0125,"is_byok":false},"cost":{"usd":null}}`),
+	})
+	require.NoError(t, err)
+	require.Equal(t, modelenvelope.ProviderReportedCostUSD("0.0125"), resp.ProviderReportedCostUSD)
+	event.Done(context.Background())
+	require.NotContains(t, logs.String(), `"invalid_provider_value"`)
+}
+
 func TestChatResponseRecordsInputAudioTokens(t *testing.T) {
 	resp := parseChatBody(t,
 		`"usage":{"prompt_tokens":500,"completion_tokens":2,"prompt_tokens_details":{"audio_tokens":400}}`)
@@ -92,6 +135,20 @@ func TestChatStreamReadsTierAndXAICostFromFinalChunk(t *testing.T) {
 	require.Equal(t, modelenvelope.OpenAIMetadata{ServiceTier: "flex"}, resp.ProviderMetadata.OpenAI)
 	require.Equal(t, modelenvelope.ProviderReportedCostUSD("0.00010435"), resp.ProviderReportedCostUSD)
 	require.Equal(t, 2, resp.Usage.OutputTokens)
+}
+
+func TestChatStreamReadsCurrencySplitCostFromFinalChunk(t *testing.T) {
+	stream := chatCompletionsSSE(
+		`{"id":"chatcmpl_1","model":"venice-test","choices":[{"index":0,"delta":{"content":"ok"}}]}`,
+		`{"id":"chatcmpl_1","model":"venice-test","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+		`{"id":"chatcmpl_1","model":"venice-test","choices":[],"usage":{"prompt_tokens":1563,"completion_tokens":9},`+
+			`"cost":{"usd":0.000030419999999999997,"diem":0}}`,
+		`{"id":"chatcmpl_1","model":"venice-test","choices":[],"cost":null}`,
+		`[DONE]`,
+	)
+	resp, err := consumeChatCompletionsStream(t, stream, &chatRecordingSink{}, modelprotocol.APIVariantDefault)
+	require.NoError(t, err)
+	require.Equal(t, modelenvelope.ProviderReportedCostUSD("0.00003042"), resp.ProviderReportedCostUSD)
 }
 
 func TestChatLogsInvalidXAICost(t *testing.T) {

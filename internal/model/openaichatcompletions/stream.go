@@ -193,6 +193,7 @@ type chatStreamAccumulator struct {
 	provider       lenientString
 	serviceTier    lenientString
 	usage          chatUsage
+	cost           json.RawMessage
 	usageReceived  bool
 	completed      bool
 	streamErr      error
@@ -205,6 +206,7 @@ func (a *chatStreamAccumulator) partialResponse(ctx context.Context) model.Respo
 		Provider:    a.provider,
 		ServiceTier: a.serviceTier,
 		Usage:       a.usage,
+		Cost:        a.cost,
 	})
 	out.Usage.Incomplete = out.Usage != (model.Usage{}) && !a.hasCompleteTerminalOutcome()
 	return out
@@ -253,6 +255,7 @@ type chatStreamChunk struct {
 	ServiceTier lenientString      `json:"service_tier"`
 	Choices     []chatStreamChoice `json:"choices"`
 	Usage       *chatUsage         `json:"usage"`
+	Cost        *json.RawMessage   `json:"cost"`
 	Error       chatProviderError  `json:"error"`
 }
 
@@ -322,6 +325,9 @@ func (a *chatStreamAccumulator) handle(ctx context.Context, ev route.SSEEvent) e
 	if chunk.Usage != nil {
 		a.usage = *chunk.Usage
 		a.usageReceived = true
+	}
+	if chunk.Cost != nil {
+		a.cost = *chunk.Cost
 	}
 	if chunk.Error.present() {
 		a.streamErr = classifyProviderError(
@@ -635,6 +641,7 @@ func (a *chatStreamAccumulator) responseBody() (json.RawMessage, error) {
 		ServiceTier: a.serviceTier,
 		Choices:     choices,
 		Usage:       a.usage,
+		Cost:        a.cost,
 	})
 }
 

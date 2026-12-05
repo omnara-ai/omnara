@@ -119,6 +119,12 @@ func DeriveWithIntegrationCapabilities(
 	if len(additions.Tools) > 0 && derived.Tools == nil {
 		derived.Tools = map[string]ToolCompiled{}
 	}
+	if search, ok := derived.Tools[toolcatalog.ToolNameToolSearch]; ok && !search.Enabled {
+		for name, tool := range additions.Tools {
+			tool.Deferred = tool.Deferred && !tool.Enabled
+			additions.Tools[name] = tool
+		}
+	}
 	maps.Copy(derived.Tools, additions.Tools)
 	for _, tool := range additions.Tools {
 		if !tool.Enabled {

@@ -170,7 +170,7 @@ so any of them can reach credentials issued to another.
 
 ### Deferred tools
 
-Set `deferred: true` on any tool (built-in, custom, or MCP) to keep its definition out of the model's context until the model asks for it. Deferring a tool implicitly enables the built-in `tool_search` tool, which the model calls with a regular expression to find matching deferred tools by name, description, and argument names. Keep the tools the agent needs on almost every turn loaded; defer large or rarely used tool sets.
+Set `deferred: true` on any tool (built-in, custom, or MCP) to keep its definition out of the model's context until the model asks for it. Deferring a tool implicitly enables the built-in `tool_search` tool, which the model calls with a regular expression to find matching deferred tools by name, description, and argument names. `tool_search` can't be disabled while any tool is deferred; if a config disables it, deferred tools that integrations add at launch load immediately. Keep the tools the agent needs on almost every turn loaded; defer large or rarely used tool sets.
 
 ```yaml
 tools:

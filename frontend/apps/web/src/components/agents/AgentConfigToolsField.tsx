@@ -178,6 +178,7 @@ export function AgentConfigToolsField({
       <AgentConfigIncludedTools
         catalog={catalog}
         tools={includedTools}
+        configured={configured}
         onToolChange={(updated) => {
           onToolsChange(
             tools.some((tool) => tool.name === updated.name)
@@ -242,10 +243,12 @@ export function AgentConfigToolRow({
 function AgentConfigIncludedTools({
   catalog,
   tools,
+  configured,
   onToolChange,
 }: {
   catalog?: ToolCatalog
   tools: BasicTool[]
+  configured: ReadonlySet<string>
   onToolChange: (tool: BasicTool) => void
 }) {
   if (tools.length === 0) return null
@@ -276,7 +279,7 @@ function AgentConfigIncludedTools({
               key={name}
               tool={tool}
               entry={entry}
-              allowDisable
+              allowDisable={name !== 'tool_search' || configured.has(name)}
               onPermissionChange={(mode) => {
                 onToolChange({
                   ...tool,

@@ -161,7 +161,8 @@ func (a *openAIStreamAccumulator) handle(ctx context.Context, ev route.SSEEvent)
 	case "response.function_call_arguments.delta":
 		return a.handleFunctionCallArgsDelta(ctx, ev.Data)
 	case "response.reasoning_summary_text.delta",
-		"response.reasoning_text.delta":
+		"response.reasoning_text.delta",
+		"response.reasoning.delta":
 		return a.handleReasoningDelta(ctx, ev.Data)
 	case "response.content_part.done":
 		return a.handleContentPartDone(ctx, ev.Data)

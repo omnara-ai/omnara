@@ -149,25 +149,6 @@ func RuntimeContractFromCompiled(
 	return contract, nil
 }
 
-func (contract RuntimeContract) DefersAnyTool() bool {
-	for _, tool := range contract.IntegrationTools {
-		if tool.Enabled && tool.Deferred {
-			return true
-		}
-	}
-	for _, tool := range contract.Tools {
-		if tool.Deferred {
-			return true
-		}
-	}
-	for _, server := range contract.MCPServers {
-		if server.DefersAnyTool() {
-			return true
-		}
-	}
-	return false
-}
-
 func runtimeMachineSources(compiled []MachineSourceCompiled) []RuntimeMachine {
 	if len(compiled) == 0 {
 		return nil
