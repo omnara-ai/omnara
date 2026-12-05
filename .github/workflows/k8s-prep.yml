@@ -1,0 +1,50 @@
+name: k8s-prep
+# Temporary branch workflow: format, regenerate OpenAPI/SDK, and run provider tests.
+# It does not commit; the resulting patch is uploaded as an artifact.
+on:
+  push:
+    branches: [k8s/regen]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  prep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Download Go modules
+        run: go mod download
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+      - run: corepack enable
+      - name: Install frontend deps
+        run: cd frontend && pnpm install --frozen-lockfile
+      - name: Format
+        run: gofmt -w internal/machinepool/providers/kubernetes
+      - name: Generate
+        run: make openapi-generate docs-openapi web-generate
+      - name: Test provider
+        id: tests
+        run: go test -count=1 -timeout=10m ./internal/machinepool/providers/kubernetes/... ./internal/machinepool/...
+      - name: Collect patch
+        if: always()
+        run: |
+          set -euo pipefail
+          git diff > /tmp/k8s-prep.patch
+          git status --short > /tmp/k8s-prep.status
+          cat /tmp/k8s-prep.status
+          wc -l /tmp/k8s-prep.patch
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: k8s-prep
+          path: |
+            /tmp/k8s-prep.patch
+            /tmp/k8s-prep.status
+          retention-days: 3

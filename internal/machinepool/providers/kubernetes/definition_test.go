@@ -88,6 +88,7 @@ func TestKubernetesProviderDaemonAPIURL(t *testing.T) {
 	for _, raw := range []string{
 		`{"api_base_url": "https://192.0.2.1:6443", "daemon_api_url": "notaurl"}`,
 		`{"api_base_url": "https://192.0.2.1:6443", "daemon_api_url": "ftp://x/"}`,
+		`{"api_base_url": "https://192.0.2.1:6443", "daemon_api_url": "http://10.0.0.5:8080/api/v1"}`,
 	} {
 		_, err := parseProviderConfig(json.RawMessage(raw))
 		require.Error(t, err, "config %s", raw)

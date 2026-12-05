@@ -154,6 +154,11 @@ func parseProviderConfig(raw json.RawMessage) (providerConfig, error) {
 		if parsed.Scheme != "http" && parsed.Scheme != "https" {
 			return providerConfig{}, errors.New("kubernetes provider config daemon_api_url must use http or https")
 		}
+		if parsed.Scheme == "http" && !clusterLocalHost(parsed.Hostname()) {
+			return providerConfig{}, errors.New(
+				"kubernetes provider config daemon_api_url may use plain http only for cluster-local hosts such as *.svc, *.svc.cluster.local, or localhost",
+			)
+		}
 		config.DaemonAPIURL = strings.TrimRight(config.DaemonAPIURL, "/")
 	}
 	config.RuntimeClassName = strings.TrimSpace(config.RuntimeClassName)
@@ -171,6 +176,12 @@ func parseProviderConfig(raw json.RawMessage) (providerConfig, error) {
 		return providerConfig{}, err
 	}
 	return config, nil
+}
+
+func clusterLocalHost(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	return host == "localhost" || host == "127.0.0.1" || host == "::1" ||
+		strings.HasSuffix(host, ".svc") || strings.HasSuffix(host, ".svc.cluster.local")
 }
 
 func normalizeAPIBaseURL(baseURL string) (string, error) {

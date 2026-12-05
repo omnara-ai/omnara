@@ -352,7 +352,7 @@ const kubernetes: MachinePoolProviderDefinition = {
   resource: {
     key: 'image',
     label: 'Image',
-    placeholder: 'omnara/agent-sandbox',
+    placeholder: 'buildpack-deps:24.04-curl',
     description: 'A public registry image, or any image already on the cluster.',
     descriptionHref: 'https://docs.omnara.com/self-hosting/kubernetes-machines',
   },
@@ -364,9 +364,9 @@ const kubernetes: MachinePoolProviderDefinition = {
     description: "The cluster API server's HTTPS address. Kubernetes pools are for demos and testing only.",
   },
   credential: {
-    label: 'Kubernetes bearer token',
-    placeholder: 'Search secrets for your Kubernetes ServiceAccount token…',
-    emptyDescription: 'No secrets yet — use New secret to store your Kubernetes bearer token.',
+    label: 'Kubernetes credentials',
+    placeholder: 'Search secrets for your Kubernetes credentials…',
+    emptyDescription: 'No secrets yet — use New secret to store the cluster CA and ServiceAccount token.',
     defaultSecretName: 'kubernetes-service-account',
     secretValuePlaceholder: '{"ca":"-----BEGIN CERTIFICATE-----...","token":"..."}',
   },

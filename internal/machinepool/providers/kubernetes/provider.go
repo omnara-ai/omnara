@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -25,6 +26,11 @@ const (
 )
 
 var errNotThisMachine = errors.New("kubernetes resource does not belong to this machine")
+
+var (
+	podStartTimeout      = 20 * time.Second
+	podStartPollInterval = 1 * time.Second
+)
 
 var (
 	_ providers.Provider        = (*provider)(nil)
@@ -102,7 +108,10 @@ func (p *provider) ProvisionMachine(
 	created, err := p.api.CreatePod(ctx, p.podObject(name, labels, secretName, options.Image, limits))
 	switch {
 	case err == nil:
-		return result, p.ownSecret(ctx, secretName, labels, created.Metadata.UID)
+		if err := p.ownSecret(ctx, secretName, labels, created.Metadata.UID); err != nil {
+			return result, err
+		}
+		return result, p.waitForPodStart(ctx, name, labels)
 	case isConflict(err):
 		return result, p.resumeExistingPod(ctx, name, labels, secretName, env, limits)
 	case isPermanentStatus(err):
@@ -201,6 +210,13 @@ func (p *provider) resumeExistingPod(
 			providers.ErrPermanent,
 		)
 	}
+	if !podMatchesSpec(existing, p.podObject(name, labels, secretName, limits.image, limits)) {
+		return fmt.Errorf(
+			"kubernetes pod %q does not have the machine's hardened pod spec: %w",
+			name,
+			providers.ErrPermanent,
+		)
+	}
 	if err := p.ensureSecret(ctx, secretName, labels, env); err != nil {
 		return err
 	}
@@ -208,8 +224,10 @@ func (p *provider) resumeExistingPod(
 		return err
 	}
 	switch existing.Status.Phase {
-	case "Pending", "Running":
+	case "Running":
 		return nil
+	case "Pending":
+		return pendingError(existing)
 	case "Succeeded", "Failed":
 		if err := p.deleteOwnedPod(ctx, name, labels); err != nil {
 			return err
@@ -225,6 +243,28 @@ func (p *provider) resumeExistingPod(
 	default:
 		return fmt.Errorf("kubernetes pod %q is %s", name, podDetail(existing))
 	}
+}
+
+func podMatchesSpec(actual, desired podObject) bool {
+	if actual.Spec.RestartPolicy != desired.Spec.RestartPolicy ||
+		boolValue(actual.Spec.ShareProcessNamespace) != boolValue(desired.Spec.ShareProcessNamespace) ||
+		boolValue(actual.Spec.AutomountServiceAccountToken) != boolValue(desired.Spec.AutomountServiceAccountToken) ||
+		!reflect.DeepEqual(actual.Spec.SecurityContext, desired.Spec.SecurityContext) ||
+		!reflect.DeepEqual(actual.Spec.RuntimeClassName, desired.Spec.RuntimeClassName) ||
+		len(actual.Spec.Containers) != 1 || len(desired.Spec.Containers) != 1 {
+		return false
+	}
+	actualContainer := actual.Spec.Containers[0]
+	desiredContainer := desired.Spec.Containers[0]
+	return actualContainer.Name == desiredContainer.Name &&
+		actualContainer.Image == desiredContainer.Image &&
+		reflect.DeepEqual(actualContainer.Command, desiredContainer.Command) &&
+		reflect.DeepEqual(actualContainer.EnvFrom, desiredContainer.EnvFrom) &&
+		reflect.DeepEqual(actualContainer.SecurityContext, desiredContainer.SecurityContext)
+}
+
+func boolValue(value *bool) bool {
+	return value != nil && *value
 }
 
 func (p *provider) podObject(
@@ -381,13 +421,20 @@ func (p *provider) CheckConnection(ctx context.Context, _ executionstore.Machine
 	if err == nil {
 		return nil
 	}
-	if status, ok := providers.HTTPStatus(err); ok &&
-		(status == http.StatusUnauthorized || status == http.StatusForbidden) {
-		return fmt.Errorf(
-			"kubernetes credentials were rejected (HTTP %d): the ServiceAccount bearer token is expired or invalid: %w",
-			status,
-			err,
-		)
+	if status, ok := providers.HTTPStatus(err); ok {
+		switch status {
+		case http.StatusUnauthorized:
+			return fmt.Errorf(
+				"kubernetes credentials were rejected (HTTP 401): the ServiceAccount bearer token is expired or invalid: %w",
+				err,
+			)
+		case http.StatusForbidden:
+			return fmt.Errorf(
+				"kubernetes credentials are valid but lack permission to list pods in namespace %q (HTTP 403): check the ServiceAccount Role and RoleBinding: %w",
+				p.namespace,
+				err,
+			)
+		}
 	}
 	if isNotFound(err) {
 		return fmt.Errorf("kubernetes namespace %q was not found: %w", p.namespace, err)
@@ -475,6 +522,66 @@ func ownedBy(actual, expected map[string]string) bool {
 		actual[machineLabel] == expected[machineLabel]
 }
 
+// pendingError converts a stuck Pending Pod into an actionable provisioning
+// error. Configuration errors are permanent; scheduling and image-pull
+// failures stay retryable so a transient node or registry problem can heal.
+func pendingError(pod podObject) error {
+	detail := pendingMessage(pod)
+	if detail == "" {
+		return nil
+	}
+	err := fmt.Errorf("kubernetes pod %q is not starting: %s", pod.Metadata.Name, detail)
+	if strings.HasPrefix(detail, "InvalidImageName") ||
+		strings.HasPrefix(detail, "CreateContainerConfigError") {
+		return fmt.Errorf("%w: %w", err, providers.ErrPermanent)
+	}
+	return err
+}
+
+// waitForPodStart waits briefly for the Pod to leave Pending so scheduler and
+// image-pull failures are reported from the provisioning attempt instead of
+// leaving the machine in a silent transitional state. A Pod that is still
+// Pending after the grace period is left to runtime reconciliation.
+func (p *provider) waitForPodStart(ctx context.Context, name string, labels map[string]string) error {
+	deadline := time.Now().Add(podStartTimeout)
+	ticker := time.NewTicker(podStartPollInterval)
+	defer ticker.Stop()
+	for {
+		pod, found, err := p.api.InspectPod(ctx, name)
+		if err != nil {
+			return fmt.Errorf("inspect kubernetes pod %q while waiting for it to start: %w", name, err)
+		}
+		if !found {
+			return fmt.Errorf("%w: kubernetes pod %q disappeared while starting", providers.ErrResourceReplaced, name)
+		}
+		if !ownedBy(pod.Metadata.Labels, labels) {
+			return fmt.Errorf("%w: pod %s", errNotThisMachine, name)
+		}
+		switch pod.Status.Phase {
+		case "Running":
+			return nil
+		case "Succeeded", "Failed":
+			return fmt.Errorf("%w: kubernetes pod %q stopped while starting", providers.ErrResourceReplaced, name)
+		case "Pending":
+			if err := pendingError(pod); err != nil {
+				return err
+			}
+		default:
+			if err := pendingError(pod); err != nil {
+				return err
+			}
+		}
+		if time.Now().After(deadline) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
 // podDetail renders a one-line human summary of a pod that is neither
 // Pending nor Running, favoring scheduler and image-pull reasons so setup
 // mistakes surface instead of a bare phase.
@@ -487,8 +594,15 @@ func podDetail(pod podObject) string {
 
 func pendingMessage(pod podObject) string {
 	for _, condition := range pod.Status.Conditions {
-		if condition.Type == "PodScheduled" && condition.Status == "False" && condition.Message != "" {
-			return "unschedulable: " + condition.Message
+		if condition.Type == "PodScheduled" && condition.Status == "False" {
+			switch {
+			case condition.Message != "":
+				return "unschedulable: " + condition.Message
+			case condition.Reason != "":
+				return "unschedulable: " + condition.Reason
+			default:
+				return "unschedulable"
+			}
 		}
 	}
 	for _, container := range pod.Status.ContainerStatuses {

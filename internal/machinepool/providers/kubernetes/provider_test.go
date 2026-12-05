@@ -234,3 +234,80 @@ func TestKubernetesDeleteRemovesPodAndSecret(t *testing.T) {
 		context.Background(), installationID, machineID, machineProvisioning, result.ProviderResourceID,
 	))
 }
+
+func TestKubernetesProvisionSurfacesUnschedulable(t *testing.T) {
+	api := newFakeAPI()
+	api.createPodStatus = &podStatus{
+		Phase: "Pending",
+		Conditions: []podCondition{{
+			Type:    "PodScheduled",
+			Status:  "False",
+			Reason:  "Unschedulable",
+			Message: "0/4 nodes are available: 4 Insufficient cpu",
+		}},
+	}
+	_, err := provision(t, api, uuid.New(), uuid.New())
+	require.ErrorContains(t, err, "unschedulable")
+	require.ErrorContains(t, err, "Insufficient cpu")
+	require.NotErrorIs(t, err, providers.ErrPermanent)
+}
+
+func TestKubernetesProvisionSurfacesImagePullFailure(t *testing.T) {
+	api := newFakeAPI()
+	api.createPodStatus = &podStatus{
+		Phase: "Pending",
+		ContainerStatuses: []containerStatus{{
+			Name: "machine",
+			State: containerState{Waiting: &containerWaitingState{
+				Reason:  "ImagePullBackOff",
+				Message: `Back-off pulling image "example.invalid/machine:nope"`,
+			}},
+		}},
+	}
+	_, err := provision(t, api, uuid.New(), uuid.New())
+	require.ErrorContains(t, err, "ImagePullBackOff")
+	require.NotErrorIs(t, err, providers.ErrPermanent)
+}
+
+func TestKubernetesProvisionMarksInvalidImageNamePermanent(t *testing.T) {
+	api := newFakeAPI()
+	api.createPodStatus = &podStatus{
+		Phase: "Pending",
+		ContainerStatuses: []containerStatus{{
+			Name: "machine",
+			State: containerState{Waiting: &containerWaitingState{
+				Reason: "InvalidImageName",
+			}},
+		}},
+	}
+	_, err := provision(t, api, uuid.New(), uuid.New())
+	require.ErrorIs(t, err, providers.ErrPermanent)
+	require.ErrorContains(t, err, "InvalidImageName")
+}
+
+func TestKubernetesCheckConnectionExplainsMissingRBAC(t *testing.T) {
+	api := newFakeAPI()
+	api.checkConnectionErr = transportStatusError(http.StatusForbidden, "Forbidden")
+	err := newTestProvider(api).CheckConnection(context.Background(), testMachineProvisioning(t, testImage, 2, 4096))
+	require.ErrorContains(t, err, "Role and RoleBinding")
+	require.ErrorContains(t, err, "lack permission")
+	require.NotContains(t, err, "token is expired or invalid")
+}
+
+func TestKubernetesProvisionNeverAdoptsPodWithWeakenedSecurity(t *testing.T) {
+	api := newFakeAPI()
+	api.losePodCreate = true
+	installationID, machineID := uuid.New(), uuid.New()
+	_, err := provision(t, api, installationID, machineID)
+	require.Error(t, err)
+
+	name, _, err := machineIdentity(installationID, machineID)
+	require.NoError(t, err)
+	weakened := api.pods[name]
+	weakened.Spec.ShareProcessNamespace = nil
+	api.pods[name] = weakened
+
+	_, err = provision(t, api, installationID, machineID)
+	require.ErrorIs(t, err, providers.ErrPermanent)
+	require.ErrorContains(t, err, "hardened pod spec")
+}

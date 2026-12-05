@@ -19,6 +19,7 @@ type fakeAPI struct {
 	createSecretErr    error
 	putSecretErr       error
 	createPodErr       error
+	createPodStatus    *podStatus
 	losePodCreate      bool
 	deletePodErr       error
 	deleteSecretErr    error
@@ -105,10 +106,14 @@ func (f *fakeAPI) CreatePod(_ context.Context, pod podObject) (podObject, error)
 	}
 	f.podCreates = append(f.podCreates, pod)
 	pod.Metadata.UID = "uid-" + name
+	status := podStatus{Phase: "Running"}
+	if f.createPodStatus != nil {
+		status = *f.createPodStatus
+	}
 	stored := podObject{
 		Metadata: objectMeta{Name: name, Labels: pod.Metadata.Labels, UID: pod.Metadata.UID},
 		Spec:     pod.Spec,
-		Status:   podStatus{Phase: "Pending"},
+		Status:   status,
 	}
 	f.pods[name] = stored
 	if f.losePodCreate {
