@@ -4,7 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/netip"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/omnara-ai/omnara/internal/machinepool/provideroptions"
@@ -16,9 +20,30 @@ const defaultDomain = "e2b.app"
 
 var templatePattern = regexp.MustCompile(`^([a-z0-9_-]+/)?[a-z0-9_-]+$`)
 
+var deniedProxyPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("168.63.129.16/32"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("::/128"),
+	netip.MustParsePrefix("::1/128"),
+	netip.MustParsePrefix("fc00::/7"),
+	netip.MustParsePrefix("fe80::/10"),
+}
+
 type providerConfig struct {
-	Domain           string   `json:"domain,omitempty"`
-	AllowedTemplates []string `json:"allowed_templates,omitempty"`
+	Domain           string             `json:"domain,omitempty"`
+	AllowedTemplates []string           `json:"allowed_templates,omitempty"`
+	EgressProxy      *egressProxyConfig `json:"egress_proxy,omitempty"`
+}
+
+type egressProxyConfig struct {
+	Address string `json:"address"`
+	TLS     bool   `json:"tls,omitempty"`
 }
 
 type providerOptions struct {
@@ -76,6 +101,7 @@ func newProvider(raw json.RawMessage, runtimeConfig providers.RuntimeConfig) (*p
 			providers.ObserveHTTPClient(runtimeConfig.HTTPClient, runtimeConfig.HTTPRecorder, providers.E2B),
 		),
 		omnaraAPIURL: runtimeConfig.OmnaraAPIURL,
+		egressProxy:  config.EgressProxy,
 	}, nil
 }
 
@@ -181,7 +207,31 @@ func parseProviderConfig(raw json.RawMessage) (providerConfig, error) {
 	if err != nil {
 		return providerConfig{}, err
 	}
+	if config.EgressProxy != nil {
+		if err := validateEgressProxy(config.EgressProxy); err != nil {
+			return providerConfig{}, err
+		}
+	}
 	return config, nil
+}
+
+func validateEgressProxy(proxy *egressProxyConfig) error {
+	proxy.Address = strings.TrimSpace(proxy.Address)
+	host, port, err := net.SplitHostPort(proxy.Address)
+	host = strings.TrimSpace(strings.ToLower(host))
+	if number, portErr := strconv.ParseUint(port, 10, 16); err != nil || host == "" || portErr != nil || number == 0 {
+		return errors.New("e2b provider config egress_proxy address must be host:port, with a port from 1 to 65535")
+	}
+	addr, err := netip.ParseAddr(host)
+	if host == "localhost" || err == nil && slices.ContainsFunc(deniedProxyPrefixes, func(prefix netip.Prefix) bool {
+		return prefix.Contains(addr.WithZone("").Unmap())
+	}) {
+		return errors.New("e2b provider config egress_proxy address must not be localhost or an internal IP")
+	}
+	if err != nil && validateDomain(strings.TrimSuffix(host, ".")) != nil {
+		return errors.New("e2b provider config egress_proxy address host must be a domain or IP")
+	}
+	return nil
 }
 
 func parseProviderOptions(rawOptions map[string]json.RawMessage) (providerOptions, error) {

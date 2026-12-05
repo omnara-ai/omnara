@@ -37,6 +37,28 @@ func TestNewProviderUsesTheConfiguredDomain(t *testing.T) {
 	}
 }
 
+func TestNewProviderReadsTheEgressProxy(t *testing.T) {
+	runtimeConfig := providers.RuntimeConfig{ProviderAuthToken: "key"}
+	p, err := newProvider(rawJSON(t, map[string]any{"egress_proxy": map[string]any{
+		"address": " proxy.example.com:1080 ", "tls": true,
+	}}), runtimeConfig)
+	require.NoError(t, err)
+	require.Equal(t, &egressProxyConfig{Address: "proxy.example.com:1080", TLS: true}, p.egressProxy)
+
+	for _, address := range []string{
+		"proxy.example.com", ":1080", "proxy.example.com:", "proxy.example.com:abc", "proxy.example.com:0",
+		"proxy.example.com:65536", "localhost:1080", "127.0.0.1 :1080", "192.168.1.10:1080", "[fe80::1]:1080", "[fe80::1%eth0]:1080",
+		"100.64.0.1:1080", "168.63.129.16:1080", "0.1.2.3:1080", "proxy.example.com/path:1080",
+	} {
+		_, err := newProvider(rawJSON(t, map[string]any{"egress_proxy": map[string]any{"address": address}}), runtimeConfig)
+		require.ErrorContains(t, err, "egress_proxy", address)
+	}
+	_, err = newProvider(rawJSON(t, map[string]any{"egress_proxy": map[string]any{
+		"address": "proxy.example.com:1080", "username": "omnara",
+	}}), runtimeConfig)
+	require.Error(t, err)
+}
+
 func TestParseProviderOptionsValidatesTemplates(t *testing.T) {
 	for _, valid := range []string{"claude", "e2b/claude", "acme/my_template-1", "rki5dems9wqfm4r03t7g"} {
 		options, err := parseProviderOptions(testOptions(t, " "+valid+" "))

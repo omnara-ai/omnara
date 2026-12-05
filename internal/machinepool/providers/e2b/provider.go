@@ -24,11 +24,13 @@ const (
 	launcherLockPath     = "/tmp/omnara-launcher.lock"
 	installationLabel    = "omnara-installation"
 	machineLabel         = "omnara-machine"
+	allTraffic           = "0.0.0.0/0"
 )
 
 type provider struct {
 	api             apiClient
 	omnaraAPIURL    string
+	egressProxy     *egressProxyConfig
 	createAttempted bool
 }
 
@@ -111,9 +113,6 @@ func (p *provider) ProvisionMachine(
 	if err != nil {
 		return result, err
 	}
-	rules := map[string][]networkRule{host: {{Transform: networkTransform{
-		Headers: map[string]string{daemonprotocol.MachineTokenHeader: machineToken},
-	}}}}
 	env, err := providers.BuildManagedMachineEnv(
 		p.omnaraAPIURL,
 		daemonprotocol.ProviderInjectedMachineToken,
@@ -130,7 +129,7 @@ func (p *provider) ProvisionMachine(
 			TemplateID: options.Template,
 			Timeout:    createTimeoutSeconds,
 			Metadata:   metadata,
-			Network:    networkConfig{AllowPublicTraffic: false, Rules: rules},
+			Network:    p.sandboxNetwork(host, machineToken),
 		})
 		if err != nil {
 			status := apiStatusCode(err)
@@ -193,6 +192,22 @@ func (p *provider) ProvisionMachine(
 		Tag:     daemonProcessTag,
 		Stdin:   false,
 	})
+}
+
+func (p *provider) sandboxNetwork(host, machineToken string) networkConfig {
+	network := networkConfig{Rules: map[string][]networkRule{host: {{Transform: networkTransform{
+		Headers: map[string]string{daemonprotocol.MachineTokenHeader: machineToken},
+	}}}}}
+	if p.egressProxy == nil {
+		return network
+	}
+	network.AllowOut = []string{host, allTraffic}
+	network.DenyOut = []string{allTraffic}
+	network.EgressProxy = &egressProxy{Address: p.egressProxy.Address}
+	if p.egressProxy.TLS {
+		network.EgressProxy.TLS = &egressProxyTLS{Enabled: true}
+	}
+	return network
 }
 
 func daemonLauncherArgs() []string {
