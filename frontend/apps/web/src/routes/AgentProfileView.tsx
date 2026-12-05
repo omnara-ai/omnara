@@ -167,6 +167,12 @@ function ProfileView({ profile, projectId }: { profile: AgentProfile; projectId:
           onAdd={() => {
             setAddCronOpen(true)
           }}
+          beforeRun={() =>
+            !configDirty ||
+            window.confirm(
+              'You have unsaved configuration changes. Running a schedule uses the last saved revision. Continue?',
+            )
+          }
         />
       )}
       {tab === 'agents' && (
@@ -304,9 +310,17 @@ interface ProfileTabProps {
   profileId: string
   canManage: boolean
   onAdd: () => void
+  beforeRun: () => boolean
 }
 
-function SchedulesTab({ orgId, projectId, profileId, canManage, onAdd }: ProfileTabProps) {
+function SchedulesTab({
+  orgId,
+  projectId,
+  profileId,
+  canManage,
+  onAdd,
+  beforeRun,
+}: ProfileTabProps) {
   // Shares the list's cached query; while it's empty, the empty state offers the button.
   const triggers = useCronTriggers(orgId, projectId, { filters: { agent_profile_id: profileId } })
   const hasTriggers = (triggers.data?.pages[0]?.data.length ?? 0) > 0
@@ -325,6 +339,7 @@ function SchedulesTab({ orgId, projectId, profileId, canManage, onAdd }: Profile
         projectId={projectId}
         canManage={canManage}
         filters={{ agent_profile_id: profileId }}
+        beforeRun={beforeRun}
         emptyMessage={
           canManage
             ? 'No schedules yet. Add a cron schedule to launch a new agent from this profile on a recurring cadence.'

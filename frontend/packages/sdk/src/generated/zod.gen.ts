@@ -1667,7 +1667,12 @@ export const zAgentCronTriggerTarget = z.object({
 export const zCronTriggerFailureReport = z.object({
     message: z.string(),
     will_retry: z.boolean(),
-    failed_at: zTimestamp
+    failed_at: zTimestamp,
+    code: z.string().optional()
+});
+
+export const zRunCronTriggerResponse = z.object({
+    agent_id: zAgentId.nullable()
 });
 
 /**
@@ -5671,6 +5676,21 @@ export const zUpdateCronTriggerPath = z.object({
  * Cron trigger updated.
  */
 export const zUpdateCronTriggerResponse = zCronTrigger;
+
+export const zRunCronTriggerHeaders = z.object({
+    'Idempotency-Key': z.string().min(1).max(255).optional()
+});
+
+export const zRunCronTriggerPath = z.object({
+    orgID: z.string().regex(/^org_[a-z2-7]{26}$/),
+    projectID: z.string().regex(/^proj_[a-z2-7]{26}$/),
+    cronTriggerID: zCronTriggerId
+});
+
+/**
+ * Cron trigger run started.
+ */
+export const zRunCronTriggerResponse2 = zRunCronTriggerResponse;
 
 export const zListAgentsPath = z.object({
     orgID: z.string().regex(/^org_[a-z2-7]{26}$/),

@@ -56,6 +56,9 @@ func (h *ThreadIntegrationScheduledHandler) Handle(
 	if err != nil {
 		return nil, err
 	}
+	if event.SkipNotice != nil {
+		return h.publishSkipNotice(ctx, lease, receipt, integration, event)
+	}
 	launch, err := integrationdefinition.PrepareThreadSchedule(
 		integration.IntegrationKind,
 		event.Settings,
@@ -90,6 +93,13 @@ func (h *ThreadIntegrationScheduledHandler) Handle(
 		saved, err := h.router.execution.CreateAgentConfig(ctx, derived)
 		if err != nil {
 			return nil, err
+		}
+		denied, err := h.router.execution.AgentConfigManagedWorkDenied(ctx, receipt.ProjectID, saved.ID)
+		if err != nil {
+			return nil, err
+		}
+		if denied {
+			return nil, fmt.Errorf("%w: %w", ErrScheduledActionFailed, storeerr.ErrManagedWorkAdmissionDenied)
 		}
 		root, err := h.provider.PublishScheduledRoot(ctx, integration, launch, receipt.ID, authority)
 		if err != nil {
@@ -132,6 +142,40 @@ func (h *ThreadIntegrationScheduledHandler) Handle(
 		}
 		if err := h.provider.EnsureScheduledThread(ctx, integration, plan.Message.Scope, check); err != nil {
 			return nil, err
+		}
+	}
+	return h.router.Admit(ctx, lease, nil)
+}
+
+func (h *ThreadIntegrationScheduledHandler) publishSkipNotice(
+	ctx context.Context,
+	lease integrationstore.IntegrationInboxLease,
+	receipt integrationstore.IntegrationInboxRecord,
+	integration integrationstore.IntegrationRecord,
+	event integrationstore.ScheduledIntegrationEvent,
+) ([]IntegrationRecipientAdmission, error) {
+	if len(receipt.Plan) == 0 {
+		leaseCheck := func(ctx context.Context) error {
+			return h.inbox.WithIntegrationInboxLease(ctx, lease, func(*integrationstore.IntegrationInboxLeaseTx) error {
+				return nil
+			})
+		}
+		notice := integrationdefinition.ScheduledThreadLaunch{
+			ChannelID:      event.SkipNotice.ChannelID,
+			OpeningMessage: fmt.Sprintf(scheduledRunSkippedMessage, event.Occurrence.Name),
+		}
+		if _, err := h.provider.PublishScheduledRoot(ctx, integration, notice, receipt.ID, leaseCheck); err != nil {
+			return nil, err
+		}
+		freeze := func(work *integrationstore.IntegrationInboxLeaseTx) error {
+			return work.FreezePlan(ctx, json.RawMessage(`{"recipients":{}}`))
+		}
+		freezeErr := h.inbox.WithIntegrationInboxLease(ctx, lease, freeze)
+		if freezeErr != nil {
+			saved, err := h.inbox.GetIntegrationInbox(ctx, lease.ProjectID, lease.ReceiptID)
+			if err != nil || len(saved.Plan) == 0 {
+				return nil, fmt.Errorf("%w: save scheduled skip notice: %w", ErrScheduledActionFailed, errors.Join(freezeErr, err))
+			}
 		}
 	}
 	return h.router.Admit(ctx, lease, nil)

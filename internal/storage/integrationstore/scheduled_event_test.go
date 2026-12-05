@@ -2,6 +2,7 @@ package integrationstore_test
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -87,4 +88,44 @@ func TestScheduledPlanKeepsIntegrationAndConversationAuthority(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestScheduledSkipNoticeCarriesOnlyItsChannel(t *testing.T) {
+	t.Parallel()
+	settings, err := json.Marshal(integrationdefinition.ThreadScheduleSettings{
+		AgentProfileID: "aprf_" + strings.Repeat("a", 26), ChannelID: "300",
+		OpeningMessageTemplate: "Daily update", MessageTemplate: "Summarize activity.",
+	})
+	require.NoError(t, err)
+	occurrence := cronschedule.Occurrence{Name: "Daily", DueAt: time.Now(), FiredAt: time.Now(), Timezone: "UTC"}
+	notice := integrationstore.ScheduledIntegrationEvent{
+		TriggerID: uuid.New(), Occurrence: occurrence,
+		SkipNotice: &integrationstore.ScheduledSkipNotice{ChannelID: "300"},
+	}
+	record := func(event integrationstore.ScheduledIntegrationEvent) integrationstore.IntegrationInboxRecord {
+		payload, err := json.Marshal(event)
+		require.NoError(t, err)
+		return integrationstore.IntegrationInboxRecord{
+			IntegrationID: uuid.New(), Source: integrationstore.IntegrationInboxSourceScheduled, Payload: payload,
+		}
+	}
+	validate := func(receipt integrationstore.IntegrationInboxRecord, plan string) error {
+		return receipt.ValidateScheduledPlan(integrationstore.IntegrationRecord{
+			ID: receipt.IntegrationID, ProjectID: receipt.ProjectID, Name: "daily",
+			IntegrationKind: integrationdefinition.DiscordThread,
+		}, json.RawMessage(plan))
+	}
+
+	require.NoError(t, validate(record(notice), `{"recipients":{}}`))
+	require.Error(t, validate(record(notice), `{"recipients":{"launch":{}}}`))
+	run := integrationstore.ScheduledIntegrationEvent{
+		TriggerID: notice.TriggerID, Occurrence: occurrence, Settings: settings,
+	}
+	require.Error(t, validate(record(run), `{"recipients":{}}`))
+	both := notice
+	both.Settings = settings
+	_, err = record(both).ScheduledEvent()
+	require.Error(t, err)
+	_, err = integrationdefinition.PrepareThreadSchedule(integrationdefinition.DiscordThread, notice.Settings, occurrence)
+	require.Error(t, err, "workers without skip notices must not treat one as a launch")
 }

@@ -1005,6 +1005,13 @@ export const commandGroups: CommandGroup[] = [
         format: formatVoid('deleted'),
         path: schemas.zDeleteCronTriggerPath,
       }),
+      op({
+        verb: 'run',
+        summary: 'Run a cron trigger now',
+        fn: sdk.runCronTrigger,
+        format: formatRecord(),
+        path: schemas.zRunCronTriggerPath,
+      }),
     ],
   },
   {

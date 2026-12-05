@@ -11,6 +11,6 @@ export function isInsufficientCreditsModelError(text: string): boolean {
   return text === insufficientOmnaraCreditsMessage
 }
 
-export function isInsufficientCreditsToolError(errorCode: string | undefined): boolean {
-  return errorCode === managedWorkAdmissionDeniedCode
+export function isInsufficientCreditsCode(code: string | undefined): boolean {
+  return code === managedWorkAdmissionDeniedCode
 }

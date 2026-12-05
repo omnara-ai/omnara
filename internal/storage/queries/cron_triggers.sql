@@ -246,11 +246,12 @@ WHERE project_id = sqlc.arg(project_id)
 
 -- name: RecordCronTriggerFailure :execrows
 UPDATE cron_triggers
-SET failure_report = jsonb_build_object(
+SET failure_report = jsonb_strip_nulls(jsonb_build_object(
         'message', sqlc.arg(failure_message)::text,
         'will_retry', sqlc.arg(will_retry)::boolean,
-        'failed_at', to_char(statement_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
-    ),
+        'failed_at', to_char(statement_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+        'code', sqlc.narg(code)::text
+    )),
     updated_at = statement_timestamp()
 WHERE project_id = sqlc.arg(project_id)
   AND id = sqlc.arg(id)
@@ -283,6 +284,11 @@ SET last_integration_receipt_id = sqlc.arg(receipt_id), updated_at = statement_t
 WHERE project_id = sqlc.arg(project_id) AND id = sqlc.arg(id)
   AND claim_token = sqlc.arg(claim_token) AND claimed_until > statement_timestamp() AND deleted_at IS NULL;
 
+-- name: SetCronTriggerRunIntegrationReceipt :execrows
+UPDATE cron_triggers
+SET last_integration_receipt_id = sqlc.arg(receipt_id), updated_at = statement_timestamp()
+WHERE project_id = sqlc.arg(project_id) AND id = sqlc.arg(id) AND deleted_at IS NULL;
+
 -- name: ListCronTriggersCreatedByAgent :many
 SELECT trigger.id, trigger.name, trigger.cron_expression, trigger.timezone,
        coalesce(trigger.message_template, '')::text AS message_template,
@@ -312,3 +318,58 @@ WHERE project_id = sqlc.arg(project_id)
   AND agent_id = sqlc.arg(agent_id)::uuid
   AND created_by_agent_id = sqlc.arg(agent_id)::uuid
   AND deleted_at IS NULL;
+
+-- name: CronTriggerManagedWorkDenied :one
+SELECT EXISTS (
+    SELECT 1
+    FROM agent_configs config
+    JOIN agent_config_definitions definition
+      ON definition.project_id = config.project_id AND definition.id = config.definition_id
+    JOIN configured_models model
+      ON model.org_id = definition.org_id AND model.id = definition.configured_model_id AND model.deleted_at IS NULL
+    JOIN model_provider_configs provider
+      ON provider.org_id = model.org_id AND provider.id = model.model_provider_config_id
+     AND provider.deleted_at IS NULL
+    JOIN org_managed_work_admission admission ON admission.org_id = config.org_id
+    WHERE config.project_id = sqlc.arg(project_id)
+      AND config.id IN (
+          SELECT version.agent_config_id
+          FROM agent_profiles profile
+          JOIN agent_profile_versions version
+            ON version.project_id = profile.project_id AND version.profile_id = profile.id
+           AND version.id = profile.current_version_id
+          WHERE profile.project_id = sqlc.arg(project_id)
+            AND profile.id = sqlc.narg(agent_profile_id)::uuid
+            AND profile.deleted_at IS NULL
+          UNION ALL
+          SELECT agent.current_config_id
+          FROM agents agent
+          WHERE agent.project_id = sqlc.arg(project_id)
+            AND agent.id = sqlc.narg(agent_id)::uuid
+          UNION ALL
+          SELECT sqlc.narg(agent_config_id)::uuid
+      )
+      AND NOT admission.new_managed_work_allowed
+      AND (
+          provider.management_kind = 'cluster'
+          OR (
+              sqlc.arg(include_machines)::boolean
+              AND EXISTS (
+                  SELECT 1
+                  FROM jsonb_array_elements(
+                      coalesce(definition.compiled_definition->'machine_sources', '[]'::jsonb)
+                  ) AS source(machine)
+                  JOIN machine_pools pool
+                    ON pool.org_id = config.org_id
+                   AND pool.id = (source.machine->>'machine_pool_id')::uuid
+                  JOIN project_machine_pool_grants pool_grant
+                    ON pool_grant.org_id = pool.org_id
+                   AND pool_grant.project_id = config.project_id
+                   AND pool_grant.machine_pool_id = pool.id
+                  WHERE coalesce((source.machine->>'initial_num_machines')::integer, 0) > 0
+                    AND pool.management_kind = 'cluster'
+                    AND pool.deleted_at IS NULL
+              )
+          )
+      )
+)::boolean AS denied;

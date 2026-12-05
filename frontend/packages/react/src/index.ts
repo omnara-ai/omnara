@@ -77,6 +77,7 @@ export {
   useCreateCronTrigger,
   useCronTriggers,
   useDeleteCronTrigger,
+  useRunCronTrigger,
   useUpdateCronTrigger,
 } from './domains/cron-triggers'
 export {

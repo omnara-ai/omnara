@@ -175,6 +175,13 @@ func admitAgentContentInputTx(
 			}, nil
 		}
 	}
+	if input.CronTriggered {
+		if err := requireCronTriggerWorkAllowedTx(ctx, qtx, dbsqlc.CronTriggerManagedWorkDeniedParams{
+			ProjectID: input.ProjectID, AgentID: &input.AgentID,
+		}); err != nil {
+			return createAgentContentInputTxResult{}, err
+		}
+	}
 	if input.SourceScheduledFor != nil && input.MaxScheduledDelay > 0 {
 		// The transaction clock predates the wait for the agent lock.
 		now, err := qtx.DBStatementNow(ctx)
@@ -332,6 +339,7 @@ type CreateAgentContentInputInput struct {
 	CancelOpenInteractions bool                             `json:"cancel_open_interactions,omitempty"`
 	SourceScheduledFor     *time.Time                       `json:"scheduled_for,omitempty"`
 	MaxScheduledDelay      time.Duration                    `json:"-"`
+	CronTriggered          bool                             `json:"-"`
 	// TraceParent is the W3C traceparent of the request that sent the input.
 	// The turn the input opens joins that trace.
 	TraceParent      string `json:"-"`
