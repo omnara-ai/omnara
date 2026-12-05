@@ -290,8 +290,14 @@ func (p *provider) podObject(
 				Command: providers.ManagedDaemonLauncherArgs(),
 				EnvFrom: []envFromSource{{SecretRef: &secretRef{Name: secretName}}},
 				Resources: resourceRequirements{
-					Limits:   map[string]string{"cpu": cpuMillisString(limits.cpuMillis), "memory": memoryMiString(limits.memoryBytes)},
-					Requests: map[string]string{"cpu": cpuMillisString(limits.cpuMillis), "memory": memoryMiString(limits.memoryBytes)},
+					Limits: map[string]string{
+						"cpu":    cpuMillisString(limits.cpuMillis),
+						"memory": memoryMiString(limits.memoryBytes),
+					},
+					Requests: map[string]string{
+						"cpu":    cpuMillisString(limits.cpuMillis),
+						"memory": memoryMiString(limits.memoryBytes),
+					},
 				},
 				SecurityContext: &containerSecurityContext{
 					Capabilities:   &linuxCapabilities{Drop: []string{"NET_RAW"}},
@@ -430,7 +436,8 @@ func (p *provider) CheckConnection(ctx context.Context, _ executionstore.Machine
 			)
 		case http.StatusForbidden:
 			return fmt.Errorf(
-				"kubernetes credentials are valid but lack permission to list pods in namespace %q (HTTP 403): check the ServiceAccount Role and RoleBinding: %w",
+				"kubernetes credentials are valid but lack permission to list pods in namespace %q "+
+					"(HTTP 403): check the ServiceAccount Role and RoleBinding: %w",
 				p.namespace,
 				err,
 			)

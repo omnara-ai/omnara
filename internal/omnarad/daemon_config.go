@@ -324,7 +324,10 @@ func canonicalAPIURL(raw string) (string, error) {
 	if hostname == "" {
 		return "", errors.New("API URL host is required")
 	}
-	if scheme == "http" && hostname != "host.docker.internal" && !isLoopbackHost(hostname) && !isClusterLocalHost(hostname) {
+	if scheme == "http" &&
+		hostname != "host.docker.internal" &&
+		!isLoopbackHost(hostname) &&
+		!isClusterLocalHost(hostname) {
 		return "", errors.New("API URL must use https unless the host is local")
 	}
 	port := parsed.Port()

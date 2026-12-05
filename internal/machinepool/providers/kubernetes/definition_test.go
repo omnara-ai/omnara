@@ -2,6 +2,7 @@ package kubernetes
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
@@ -75,9 +76,11 @@ func TestKubernetesProviderConfigValidation(t *testing.T) {
 }
 
 func TestKubernetesProviderDaemonAPIURL(t *testing.T) {
+	apiBase := "https://192.0.2.1:6443"
+	daemonURL := "http://omnara-api.omnara.svc:8080/api/v1"
 	for raw, want := range map[string]string{
-		`{"api_base_url": "https://192.0.2.1:6443", "daemon_api_url": "http://omnara-api.omnara.svc:8080/api/v1"}`: "http://omnara-api.omnara.svc:8080/api/v1",
-		`{"api_base_url": "https://192.0.2.1:6443"}`:                                                               "",
+		fmt.Sprintf(`{"api_base_url": %q, "daemon_api_url": %q}`, apiBase, daemonURL): daemonURL,
+		fmt.Sprintf(`{"api_base_url": %q}`, apiBase):                                   "",
 	} {
 		var config providerConfig
 		require.NoError(t, json.Unmarshal(json.RawMessage(raw), &config))
