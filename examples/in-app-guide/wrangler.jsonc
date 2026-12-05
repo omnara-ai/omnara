@@ -3,7 +3,7 @@
   "main": "server/app.ts",
   "compatibility_date": "2026-11-17",
   "build": {
-    "command": "pnpm run build"
+    "command": "npx vite build"
   },
   "assets": {
     "directory": "./dist",
