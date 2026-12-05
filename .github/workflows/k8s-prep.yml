@@ -10,7 +10,7 @@ permissions:
 jobs:
   prep:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -29,6 +29,10 @@ jobs:
         run: gofmt -w internal/machinepool/providers/kubernetes
       - name: Generate
         run: make openapi-generate docs-openapi web-generate
+      - name: Static checks
+        run: make verify-static
+      - name: Frontend static checks
+        run: make web-static-check
       - name: Test provider
         id: tests
         run: go test -count=1 -timeout=10m ./internal/machinepool/providers/kubernetes/... ./internal/machinepool/...
