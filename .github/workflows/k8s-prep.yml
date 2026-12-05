@@ -26,7 +26,7 @@ jobs:
       - name: Install frontend deps
         run: cd frontend && pnpm install --frozen-lockfile
       - name: Format
-        run: gofmt -w internal/machinepool/providers/kubernetes
+        run: gofmt -w internal/e2e/service_e2e_live_machine_providers_test.go internal/machinepool/providers/kubernetes
       - name: Generate
         run: make openapi-generate docs-openapi web-generate
       - name: Static checks
