@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
@@ -125,6 +126,26 @@ func TestParseDaytonaProviderConfigDefaults(t *testing.T) {
 	require.NoError(t, err, "parse empty daytona provider config")
 	if config.APIBaseURL != apiBaseURL || config.AllowedSnapshots != nil || config.AllowedTargets != nil {
 		t.Fatalf("default daytona provider config = %+v", config)
+	}
+}
+
+func TestDaytonaOutboundProxyURL(t *testing.T) {
+	require.NoError(t, validateOutboundProxyURL("http://proxy.example.com"))
+	require.NoError(t, validateOutboundProxyURL("https://proxy.example.com:3128/"))
+	require.NoError(t, validateOutboundProxyURL("https://PROXY.example.com.:3128"))
+	require.NoError(t, validateOutboundProxyURL("http://proxy:3128"))
+	for _, raw := range []string{
+		"https://proxy.example.com:0", "https://proxy.example.com:", "https://proxy.example.com?",
+		"http://169.254.169.254", "https://proxy..example.com:3128", "https://proxy_x.example.com",
+		"https://-proxy.example.com", "http://[fe80::1%25eth0]:3128", "https://" + strings.Repeat("a", 2048) + ".example.com",
+		"proxy.example.com", "socks5://proxy.example.com", "https://user:pass@proxy.example.com",
+		"https://proxy.example.com/path", "https://proxy.example.com?token=x", "https://proxy.example.com#fragment",
+		"https://localhost", "http://10.0.0.1", "https://[::1]", "http://proxy.example.com:65536",
+	} {
+		config, err := json.Marshal(providerConfig{OutboundProxyURL: raw})
+		require.NoError(t, err)
+		_, err = parseProviderConfig(config)
+		require.ErrorContains(t, err, "outbound_proxy_url", raw)
 	}
 }
 

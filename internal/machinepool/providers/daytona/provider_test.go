@@ -3,6 +3,7 @@ package daytona
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,7 +18,10 @@ import (
 
 func TestDaytonaProviderProvisionCreatesSandboxAndDaemonSession(t *testing.T) {
 	api := newFakeAPI()
-	provider := newTestProvider(api)
+	provider, err := newProvider(json.RawMessage(`{"outbound_proxy_url":"https://proxy.example.com:3128"}`),
+		providers.RuntimeConfig{ProviderAuthToken: "test-token", OmnaraAPIURL: "https://api.omnara.test/v1"})
+	require.NoError(t, err)
+	provider.api = api
 	installationID := uuid.New()
 	machineID := uuid.New()
 	provisioning := testMachineProvisioning(t, "team-snapshot", "us", "echo ready")
@@ -27,6 +31,9 @@ func TestDaytonaProviderProvisionCreatesSandboxAndDaemonSession(t *testing.T) {
 	require.Equal(t, api.sandbox.ID, resourceID.ProviderResourceID, "resource id")
 	require.Equal(t, "team-snapshot", api.createRequest.Snapshot, "create request = %+v", api.createRequest)
 	require.Equal(t, "us", api.createRequest.Target, "create request = %+v", api.createRequest)
+	body, err := json.Marshal(api.createRequest)
+	require.NoError(t, err)
+	require.Contains(t, string(body), `"outboundProxyUrl":"https://proxy.example.com:3128"`)
 	require.Equal(t, 0, api.createRequest.AutoStopInterval, "create persistence intervals = %+v", api.createRequest)
 	require.Equal(t, -1, api.createRequest.AutoDeleteInterval, "create persistence intervals = %+v", api.createRequest)
 	name, err := providers.MachineAllocationName(installationID, machineID)
@@ -53,6 +60,9 @@ func TestDaytonaProviderProvisionIncludesMachineEnv(t *testing.T) {
 		testMachineProvisioning(t, "team-snapshot", "us", ""), "machine-token",
 		map[string]string{"APP_ENV": "production", "GITHUB_TOKEN": "resolved-secret"}, true)
 	require.NoError(t, err, "provision daytona sandbox")
+	body, err := json.Marshal(api.createRequest)
+	require.NoError(t, err)
+	require.NotContains(t, string(body), `"outboundProxyUrl"`)
 	if api.createRequest.Env["APP_ENV"] != "production" ||
 		api.createRequest.Env["GITHUB_TOKEN"] != "resolved-secret" {
 		t.Fatalf("create env missing machine env: %#v", api.createRequest.Env)

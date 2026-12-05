@@ -48,8 +48,9 @@ const (
 type sandboxState string
 
 type provider struct {
-	api          apiClient
-	omnaraAPIURL string
+	api              apiClient
+	omnaraAPIURL     string
+	outboundProxyURL string
 }
 
 func (*provider) ProvisioningTimeout() time.Duration {
@@ -166,6 +167,7 @@ func (p *provider) ProvisionMachine(
 		AutoStopInterval:   0,
 		AutoDeleteInterval: -1,
 		Secrets:            []map[string]string{{providers.MachineTokenEnvVar: name}},
+		OutboundProxyURL:   p.outboundProxyURL,
 	}
 	api := p.api
 	target, err := api.CreateSandbox(ctx, request)
