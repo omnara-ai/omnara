@@ -100,26 +100,20 @@ export async function createAgentChatInput(
 
 export class LocalChatSubmissions {
   private sent = new Set<string>()
-  private conversation?: { key: string; acknowledged: Promise<string | undefined> }
+  private conversation?: { key: string; settled: Promise<void> }
 
   sentInput = (key: string | undefined) => key != null && this.sent.has(key)
 
-  submit(key: string, placement: LocalAgentInput['placement'], create: () => Promise<AgentInput>) {
+  submit(key: string, placement: LocalAgentInput['placement'], send: () => Promise<void>) {
     this.sent.add(key)
-    const request = create()
+    const request = send()
     if (placement === 'conversation') {
-      this.conversation = {
-        key,
-        acknowledged: request.then(
-          (input) => input.id,
-          () => undefined,
-        ),
-      }
+      this.conversation = { key, settled: request }
     }
     return request
   }
 
-  localTurnInput(events: AgentEvent[], streamed: AgentEvent[], isWorking: boolean) {
+  async localTurnInputKey(events: AgentEvent[], streamed: AgentEvent[], isWorking: boolean) {
     const turnID = events.at(-1)?.turn_id
     if (isWorking && turnID != null) {
       const inTurn = (event: AgentEvent) =>
@@ -132,7 +126,7 @@ export class LocalChatSubmissions {
         input.input_kind === 'content' &&
         this.sentInput(input.input_idempotency_key)
       ) {
-        return Promise.resolve(input.agent_input_id)
+        return input.input_idempotency_key
       }
     }
     const sent = this.conversation
@@ -140,6 +134,11 @@ export class LocalChatSubmissions {
     const echoed = (event: AgentEvent) =>
       event.event_kind === 'agent_input' && event.input_idempotency_key === sent.key
     if (events.some(echoed) || streamed.some(echoed)) return undefined
-    return sent.acknowledged
+    try {
+      await sent.settled
+    } catch (error) {
+      if (error instanceof Error && isDefiniteSendFailure(error)) return undefined
+    }
+    return sent.key
   }
 }

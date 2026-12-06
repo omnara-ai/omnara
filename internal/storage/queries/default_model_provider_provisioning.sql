@@ -68,12 +68,18 @@ RETURNING
     job.claim_token, job.installed_provider_id;
 
 -- name: LockDefaultModelProviderProvisioning :one
-SELECT 1 FROM default_model_provider_provisioning_jobs
+SELECT assistant_setup_pending FROM default_model_provider_provisioning_jobs
 WHERE organization_id = sqlc.arg(organization_id)
   AND claim_token = sqlc.arg(claim_token)::uuid
   AND creator_user_id = sqlc.arg(creator_user_id)
   AND installed_provider_id IS NOT DISTINCT FROM sqlc.narg(installed_provider_id)::uuid
 FOR UPDATE;
+
+-- name: SupersedeDefaultAssistantSetup :exec
+UPDATE default_model_provider_provisioning_jobs
+SET assistant_setup_pending = false, updated_at = statement_timestamp()
+WHERE organization_id = sqlc.arg(organization_id) AND creator_user_id = sqlc.arg(creator_user_id)
+  AND assistant_setup_pending;
 
 -- name: CompleteDefaultModelProviderProvisioning :execrows
 DELETE FROM default_model_provider_provisioning_jobs

@@ -149,7 +149,7 @@ const SECRET_QUERY_OPERATIONS = new Set([
   'listSecretGrants',
 ])
 
-export function invalidateSecretQueries(queryClient: QueryClient, orgID: string) {
+function invalidateSecretQueries(queryClient: QueryClient, orgID: string) {
   return queryClient.invalidateQueries({
     predicate: (query) => {
       const entry = generatedQueryKey(query)

@@ -263,7 +263,7 @@ func TestCreatorAccountDeletionPreservesDefaultModelProviderProvisioning(t *test
 
 func TestDefaultAssistantAfterProviderCommit(t *testing.T) {
 	t.Parallel()
-	for _, scenario := range []string{"resume", "selected", "quota", "no-tools"} {
+	for _, scenario := range []string{"resume", "selected", "disconnected", "quota", "no-tools"} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
@@ -294,7 +294,8 @@ func TestDefaultAssistantAfterProviderCommit(t *testing.T) {
 				)
 				require.NoError(t, err)
 			}
-			if scenario == "resume" || scenario == "selected" {
+			interrupt := scenario == "resume" || scenario == "selected" || scenario == "disconnected"
+			if interrupt {
 				_, err = pool.Exec(ctx, `CREATE FUNCTION fail_assistant_insert() RETURNS trigger LANGUAGE plpgsql AS $$
      BEGIN RAISE EXCEPTION 'assistant launch interrupted'; END $$;
      CREATE TRIGGER fail_assistant BEFORE INSERT ON agents FOR EACH ROW EXECUTE FUNCTION fail_assistant_insert();`)
@@ -305,8 +306,11 @@ func TestDefaultAssistantAfterProviderCommit(t *testing.T) {
 					Claim: claim, Template: template, CredentialValue: "test-credential",
 				})
 			var selectedBeforeResume uuid.UUID
-			if scenario == "resume" || scenario == "selected" {
+			if interrupt {
 				require.ErrorContains(t, err, "SQLSTATE P0001")
+				panel, err := store.Organizations().GetAgentPanel(ctx, userPrincipal(creator.ID), created.Org.ID)
+				require.NoError(t, err)
+				require.Equal(t, "provisioning", panel.State)
 				stale := orglifecycle.CompleteDefaultModelProviderProvisioningInput{
 					Claim: claim, Template: template, CredentialValue: "superseded-credential",
 				}
@@ -316,21 +320,30 @@ func TestDefaultAssistantAfterProviderCommit(t *testing.T) {
 				_, err = pool.Exec(ctx, `DROP TRIGGER fail_assistant ON agents;
      UPDATE default_model_provider_provisioning_jobs SET claim_expires_at=statement_timestamp()-interval '1 second'`)
 				require.NoError(t, err)
-				if scenario == "selected" {
-					token := uuid.NewString()
-					_, err = store.Identity().CreateBrowserSession(ctx, identitystore.CreateBrowserSessionInput{
-						UserID: creator.ID, Token: token, CSRFToken: uuid.NewString(), TTL: time.Hour,
-					})
-					require.NoError(t, err)
-					principal, _, err := store.Identity().AuthenticateBrowserSession(ctx, token)
-					require.NoError(t, err)
+				if scenario == "selected" || scenario == "disconnected" {
+					principal := assistantBrowserPrincipal(t, store, creator.ID)
 					var modelID uuid.UUID
 					const query = "SELECT configured_model_id FROM project_model_grants WHERE project_id=$1"
 					require.NoError(t, pool.QueryRow(ctx, query, created.Project.ID).Scan(&modelID))
-					selectedBeforeResume, err = store.Organizations().CreateAssistantAgent(ctx, orglifecycle.CreateAssistantAgentInput{
+					input := orglifecycle.CreateAssistantAgentInput{
 						Principal: principal, OrgID: created.Org.ID, ProjectID: created.Project.ID, ModelID: modelID,
-					})
-					require.NoError(t, err)
+					}
+					create := func() error {
+						var createErr error
+						selectedBeforeResume, createErr = store.Organizations().CreateAssistantAgent(ctx, input)
+						return createErr
+					}
+					if scenario == "selected" {
+						runAssistantDuringRoleChange(t, store, created.Org.ID, creator.ID, create)
+					} else {
+						require.NoError(t, create())
+						require.NoError(t, store.Organizations().UpdateAgentPanel(ctx, orglifecycle.UpdateAgentPanelInput{
+							Principal: principal, OrgID: created.Org.ID,
+						}))
+						panel, err := store.Organizations().GetAgentPanel(ctx, principal, created.Org.ID)
+						require.NoError(t, err)
+						require.Equal(t, "empty", panel.State)
+					}
 				}
 				resumed, found, err := store.Organizations().
 					ClaimDefaultModelProviderProvisioningForOrganization(ctx, created.Org.ID)
@@ -338,7 +351,12 @@ func TestDefaultAssistantAfterProviderCommit(t *testing.T) {
 				require.True(t, found)
 				require.NotNil(t, resumed.InstalledProviderID)
 				input := orglifecycle.CompleteDefaultModelProviderProvisioningInput{Claim: resumed}
-				require.NoError(t, store.Organizations().CompleteDefaultModelProviderProvisioning(ctx, input))
+				complete := func() error { return store.Organizations().CompleteDefaultModelProviderProvisioning(ctx, input) }
+				if scenario == "resume" {
+					runAssistantDuringRoleChange(t, store, created.Org.ID, creator.ID, complete)
+				} else {
+					require.NoError(t, complete())
+				}
 			} else {
 				require.NoError(t, err)
 			}
@@ -358,7 +376,10 @@ func TestDefaultAssistantAfterProviderCommit(t *testing.T) {
 			require.Zero(t, inputs)
 			panel, err := store.Organizations().GetAgentPanel(ctx, identitystore.NewUserPrincipal(creator.ID), created.Org.ID)
 			require.NoError(t, err)
-			if scenario == "quota" || scenario == "no-tools" {
+			if scenario == "disconnected" {
+				require.Equal(t, 1, agents)
+				require.Equal(t, "empty", panel.State)
+			} else if scenario == "quota" || scenario == "no-tools" {
 				require.Zero(t, agents)
 				require.Equal(t, "empty", panel.State)
 			} else {
@@ -376,6 +397,96 @@ func TestDefaultAssistantAfterProviderCommit(t *testing.T) {
 			}
 		})
 	}
+}
+
+func assistantBrowserPrincipal(t *testing.T, store *Store, userID uuid.UUID) identitystore.PrincipalRecord {
+	t.Helper()
+	ctx := t.Context()
+	token := uuid.NewString()
+	_, err := store.Identity().CreateBrowserSession(ctx, identitystore.CreateBrowserSessionInput{
+		UserID: userID, Token: token, CSRFToken: uuid.NewString(), TTL: time.Hour,
+	})
+	require.NoError(t, err)
+	principal, _, err := store.Identity().AuthenticateBrowserSession(ctx, token)
+	require.NoError(t, err)
+	return principal
+}
+
+func runAssistantDuringRoleChange(t *testing.T, store *Store, orgID, userID uuid.UUID, run func() error) {
+	t.Helper()
+	ctx := t.Context()
+	coOwner := mustCreateIdentityUser(t, ctx, store, "co-owner@example.com", "Co-owner")
+	_, err := store.Identity().AddOrgMembership(ctx, identitystore.AddOrgMembershipInput{
+		OrgID: orgID, UserID: coOwner.ID, Role: "owner",
+	})
+	require.NoError(t, err)
+	control := integrationdb.BeginTx(t, ctx, store.pool)
+	_, err = control.Exec(ctx, "SELECT id FROM orgs WHERE id=$1 FOR UPDATE", orgID)
+	require.NoError(t, err)
+	role := integrationdb.RunAsyncError(func() error {
+		_, err := store.Identity().UpdateOrgMemberRole(ctx, identitystore.UpdateOrgMemberRoleInput{
+			OrgID: orgID, UserID: userID, ActorPrincipal: userPrincipal(coOwner.ID), Role: "admin",
+		})
+		return err
+	})
+	integrationdb.WaitForNamedLockWaiters(t, ctx, store.pool, "LockOrg", 1)
+	assistant := integrationdb.RunAsyncError(run)
+	integrationdb.WaitForNamedLockWaiters(t, ctx, store.pool, "LockUserForKeyShare", 1)
+	_, err = control.Exec(ctx, `SELECT user_id FROM org_memberships
+		WHERE org_id=$1 AND user_id=$2 FOR UPDATE NOWAIT`, orgID, userID)
+	require.NoError(t, err, "the assistant must wait for the user before locking their membership")
+	require.NoError(t, control.Commit(ctx))
+	require.NoError(t, integrationdb.Await(t, role, "change member role"))
+	require.NoError(t, integrationdb.Await(t, assistant, "create assistant"))
+}
+
+func TestDisconnectBeforeDefaultProviderInstallation(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store := newSecretIntegrationStore(openIntegrationDB(t, ctx))
+	creator := mustCreateIdentityUser(t, ctx, store, "creator@example.com", "Creator")
+	other := mustCreateIdentityUser(t, ctx, store, "member@example.com", "Member")
+	created, err := store.Organizations().CreateOrgForUser(ctx, orglifecycle.CreateOrgForUserInput{
+		UserID: creator.ID, Name: "Assistant", ProvisionDefaultModelProvider: true,
+	})
+	require.NoError(t, err)
+	orgID := created.Org.ID
+	_, err = store.Identity().AddOrgMembership(ctx, identitystore.AddOrgMembershipInput{
+		OrgID: orgID, UserID: other.ID, Role: "member",
+	})
+	require.NoError(t, err)
+	otherPrincipal := assistantBrowserPrincipal(t, store, other.ID)
+	panel, err := store.Organizations().GetAgentPanel(ctx, otherPrincipal, orgID)
+	require.NoError(t, err)
+	require.Equal(t, "empty", panel.State)
+	require.NoError(t, store.Organizations().UpdateAgentPanel(ctx, orglifecycle.UpdateAgentPanelInput{
+		Principal: otherPrincipal, OrgID: orgID,
+	}))
+	principal := assistantBrowserPrincipal(t, store, creator.ID)
+	_, err = store.Organizations().CreateAssistantAgent(ctx, orglifecycle.CreateAssistantAgentInput{
+		Principal: principal, OrgID: orgID, ProjectID: created.Project.ID, ModelID: uuid.New(),
+	})
+	require.ErrorIs(t, err, storeerr.ErrConflict)
+	panel, err = store.Organizations().GetAgentPanel(ctx, principal, orgID)
+	require.NoError(t, err)
+	require.Equal(t, "provisioning", panel.State)
+	require.NoError(t, store.Organizations().UpdateAgentPanel(ctx, orglifecycle.UpdateAgentPanelInput{
+		Principal: principal, OrgID: orgID,
+	}))
+	template := testProvisioningTemplate()
+	template.Models[0].SupportsTools = new(true)
+	mustCompleteDefaultModelProviderProvisioning(t, ctx, store, orgID, template, "test-credential")
+	_, err = store.Models().GetModelProviderConfigByName(ctx, orgID, template.Name)
+	require.NoError(t, err)
+	var grants, agents int
+	require.NoError(t, store.pool.QueryRow(ctx, `SELECT
+	    (SELECT count(*) FROM project_model_grants WHERE org_id=$1),
+	    (SELECT count(*) FROM agents WHERE org_id=$1)`, orgID).Scan(&grants, &agents))
+	require.Equal(t, 1, grants)
+	require.Zero(t, agents)
+	panel, err = store.Organizations().GetAgentPanel(ctx, principal, orgID)
+	require.NoError(t, err)
+	require.Equal(t, "empty", panel.State)
 }
 
 func testProvisioningTemplate() modelstore.DefaultModelProviderTemplate {

@@ -181,7 +181,7 @@ func (s *Service) CompleteDefaultModelProviderProvisioning(
 			projectErr = pgx.ErrNoRows
 		}
 	}
-	if err := lockDefaultModelProviderClaim(ctx, qtx, input.Claim); err != nil {
+	if _, err := lockDefaultModelProviderClaim(ctx, qtx, input.Claim); err != nil {
 		return err
 	}
 	if _, err := qtx.GetModelProviderConfigByName(
@@ -357,15 +357,15 @@ func (s *Service) installDefaultModelProviderTx(
 
 func lockDefaultModelProviderClaim(
 	ctx context.Context, q *dbsqlc.Queries, claim DefaultModelProviderProvisioningClaim,
-) error {
-	_, err := q.LockDefaultModelProviderProvisioning(ctx, dbsqlc.LockDefaultModelProviderProvisioningParams{
+) (bool, error) {
+	assistantPending, err := q.LockDefaultModelProviderProvisioning(ctx, dbsqlc.LockDefaultModelProviderProvisioningParams{
 		OrganizationID: claim.OrgID, ClaimToken: claim.ClaimToken,
 		CreatorUserID: claim.CreatorUserID, InstalledProviderID: claim.InstalledProviderID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return storeerr.ErrStateTransitionConflict
+		return false, storeerr.ErrStateTransitionConflict
 	}
-	return err
+	return assistantPending, err
 }
 
 func (s *Service) finishDefaultAssistant(
@@ -406,54 +406,61 @@ func (s *Service) finishDefaultAssistantOnce(
 	if err := lifecyclelock.EnterActiveProject(ctx, tx, claim.OrgID, project.ID); err != nil {
 		return err
 	}
-	if err := lockDefaultModelProviderClaim(ctx, q, claim); err != nil {
-		return err
-	}
-	creator := claim.CreatorUserID
-	selected, err := q.LockMemberAssistant(ctx, dbsqlc.LockMemberAssistantParams{OrgID: claim.OrgID, UserID: creator})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return storeerr.ErrNotFound
-	}
+	pending, err := lockDefaultModelProviderClaim(ctx, q, claim)
 	if err != nil {
 		return err
 	}
-	actor := identitystore.NewUserPrincipal(creator)
-	if selected == nil {
-		allowed, err := identitystore.AuthorizeProject(
-			ctx,
-			q,
-			identitystore.AuthorizeProjectInput{
-				Principal: actor,
-				OrgID:     claim.OrgID,
-				ProjectID: project.ID,
-				Action:    identitystore.AgentActionOperate,
-			},
-		)
-		if err != nil {
+	if pending {
+		if err := s.createDefaultAssistant(ctx, unit, q, claim, project.ID); err != nil {
 			return err
-		}
-		if allowed {
-			model, found, err := findAssistantModel(
-				ctx,
-				q,
-				modelstore.ListProjectModelGrantsInput{
-					OrgID:                 claim.OrgID,
-					ProjectID:             project.ID,
-					ClusterProviderFilter: claim.InstalledProviderID,
-				},
-			)
-			if err != nil {
-				return err
-			}
-			if found {
-				if _, err := s.launchAndSelectAssistant(ctx, unit, claim.OrgID, project.ID, actor, model, ""); err != nil {
-					return err
-				}
-			}
 		}
 	}
 	if err := completeDefaultModelProviderProvisioningJob(ctx, q, claim); err != nil {
 		return err
 	}
 	return unit.Commit(ctx, "complete default assistant setup")
+}
+
+func (s *Service) createDefaultAssistant(
+	ctx context.Context,
+	unit *agentexecution.Unit,
+	q *dbsqlc.Queries,
+	claim DefaultModelProviderProvisioningClaim,
+	projectID uuid.UUID,
+) error {
+	selected, err := lockAssistantMember(ctx, q, claim.OrgID, claim.CreatorUserID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return storeerr.ErrNotFound
+	}
+	if err != nil || selected != nil {
+		return err
+	}
+	actor := identitystore.NewUserPrincipal(claim.CreatorUserID)
+	allowed, err := identitystore.AuthorizeProject(
+		ctx,
+		q,
+		identitystore.AuthorizeProjectInput{
+			Principal: actor,
+			OrgID:     claim.OrgID,
+			ProjectID: projectID,
+			Action:    identitystore.AgentActionOperate,
+		},
+	)
+	if err != nil || !allowed {
+		return err
+	}
+	model, found, err := findAssistantModel(
+		ctx,
+		q,
+		modelstore.ListProjectModelGrantsInput{
+			OrgID:                 claim.OrgID,
+			ProjectID:             projectID,
+			ClusterProviderFilter: claim.InstalledProviderID,
+		},
+	)
+	if err != nil || !found {
+		return err
+	}
+	_, err = s.launchAndSelectAssistant(ctx, unit, claim.OrgID, projectID, actor, model, "")
+	return err
 }

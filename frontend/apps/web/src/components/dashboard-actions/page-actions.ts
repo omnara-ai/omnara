@@ -216,13 +216,22 @@ export function createPageTools(host: PageActionHost, clicks: ClickReceipts) {
       if (place == null) throw new Error(`Page call ${call.toolCallID} was not announced.`)
       place.takenByHandler = true
       await place.reached
+      const deadline = call.answerBy == null ? Infinity : call.answerBy.getTime() - answerDeliveryMs
+      const expired = new AbortController()
+      const expire = () => {
+        expired.abort()
+      }
+      const timer = Number.isFinite(deadline)
+        ? setTimeout(expire, Math.max(0, deadline - Date.now()))
+        : undefined
       const within = {
-        signal: AbortSignal.any([call.signal, place.looking]),
-        deadline: call.answerBy == null ? Infinity : call.answerBy.getTime() - answerDeliveryMs,
+        signal: AbortSignal.any([call.signal, place.looking, expired.signal]),
+        deadline,
       }
       const limits: PageActionLimits = {
         ...within,
         page: () => {
+          if (Date.now() >= deadline) expire()
           within.signal.throwIfAborted()
           const page = host.page(call)
           page.checkRoute()
@@ -282,6 +291,7 @@ export function createPageTools(host: PageActionHost, clicks: ClickReceipts) {
           ? { outcome: 'deferred' }
           : result
       } finally {
+        clearTimeout(timer)
         place.leave()
       }
     }

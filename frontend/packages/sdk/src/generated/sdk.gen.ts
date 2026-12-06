@@ -3007,7 +3007,7 @@ export const streamEvents = <ThrowOnError extends boolean = true>(options: Optio
 /**
  * Cancel agent
  *
- * Stops the agent's current turn: cancels its unfinished tool calls and open interactions, stops processes whose run_command hasn't returned yet, and discards pending steering messages. The agent stays active and keeps its queued messages, and processes whose run_command already returned keep running. Returns affected false and changes nothing when no turn is in progress.
+ * Stops the agent's current turn: cancels its unfinished tool calls and open interactions, stops processes whose run_command hasn't returned yet, and discards pending steering messages. The agent stays active and keeps its queued messages, and processes whose run_command already returned keep running. Returns affected false and changes nothing when no turn is in progress. With for_input_idempotency_key, cancellation applies only to the requesting actor's specified pending input or the active turn answering it. Other pending inputs are preserved.
  */
 export const cancelAgent = <ThrowOnError extends boolean = true>(options: Options<CancelAgentData, ThrowOnError>): RequestResult<CancelAgentResponses, CancelAgentErrors, ThrowOnError> => (options.client ?? client).post<CancelAgentResponses, CancelAgentErrors, ThrowOnError>({
     responseValidator: relaxedResponseValidator(zCancelAgentResponse2),

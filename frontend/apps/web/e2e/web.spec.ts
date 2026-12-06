@@ -37,7 +37,6 @@ const projectID = requiredEnvironmentVariable('OMNARA_WEB_E2E_PROJECT_ID')
 const modelGrantRequest = z.object({ configured_model_id: z.string() })
 const adminEmail = requiredEnvironmentVariable('OMNARA_WEB_E2E_ADMIN_EMAIL')
 const viewerEmail = requiredEnvironmentVariable('OMNARA_WEB_E2E_VIEWER_EMAIL')
-const onboardingEmail = requiredEnvironmentVariable('OMNARA_WEB_E2E_ONBOARDING_EMAIL')
 const providerConfig = requiredEnvironmentVariable('OMNARA_WEB_E2E_PROVIDER_CONFIG')
 const modelName = requiredEnvironmentVariable('OMNARA_WEB_E2E_MODEL_NAME')
 const ungrantedModelName = requiredEnvironmentVariable('OMNARA_WEB_E2E_UNGRANTED_MODEL')
@@ -475,57 +474,6 @@ test('denies agent creation when the project lacks manage permission', async ({ 
     page.getByText('You don’t have permission to create agents in this project.'),
   ).toBeVisible()
   await expect(page.getByRole('button', { name: 'Create & launch agent' })).toHaveCount(0)
-  expect(failures).toEqual([])
-})
-
-test('sets up an assistant from an empty organization, talks to it on the overview and finds it in the corner elsewhere', async ({
-  page,
-}) => {
-  const failures = installFailureTracking(page)
-  await signIn(page, onboardingEmail, '/')
-  const assistant = page.getByRole('region', { name: 'Assistant', exact: true })
-  const launcher = page.getByRole('button', { name: 'Assistant', exact: true })
-  const create = assistant.getByRole('button', { name: 'Create assistant', exact: true })
-  const welcome = assistant.getByText('How can I help?', { exact: true })
-  await expect(create.or(welcome)).toBeVisible()
-  if (await create.isVisible()) await create.click()
-  await expect(welcome).toBeVisible()
-  await expect(launcher).toHaveCount(0)
-  await expect(assistant.getByRole('link', { name: 'Codex', exact: true })).toHaveAttribute(
-    'href',
-    /^codex:/,
-  )
-
-  const question = 'Which models can my agents use?'
-  const sent = page.waitForResponse(
-    (response) =>
-      response.request().method() === 'POST' &&
-      /\/agents\/agt_[a-z2-7]+\/inputs$/.test(new URL(response.url()).pathname),
-  )
-  const composer = assistant.getByRole('textbox')
-  await composer.fill(question)
-  await composer.press('Enter')
-  const accepted = await sent
-  expect(accepted.ok()).toBe(true)
-  const { agent_input: input } = schemas.zCreateAgentInputResponse.parse(await accepted.json())
-  const blocks = input.content_blocks ?? []
-  expect(blocks.some((block) => block.type === 'text' && block.text === question)).toBe(true)
-  const context = blocks.find(
-    (block) => block.type === 'text' && block.metadata?.omnara_hidden === 'true',
-  )
-  if (context?.type !== 'text') throw new Error('Missing page context')
-  expect(context.text).toContain('"route":"/"')
-  expect(context.text).not.toContain(question)
-  await expect(assistant.getByText(question, { exact: true })).toBeVisible()
-
-  await composer.fill('Still thinking')
-  await page.getByRole('link', { name: 'Members', exact: true }).click()
-  await expect(page).toHaveURL('/members')
-  await launcher.click()
-  const panel = page.getByRole('dialog', { name: 'Assistant', exact: true })
-  await expect(panel.getByText(question, { exact: true })).toBeVisible()
-  await expect(panel.getByRole('textbox')).toHaveValue('Still thinking')
-
   expect(failures).toEqual([])
 })
 

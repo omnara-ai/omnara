@@ -2512,7 +2512,7 @@ export const zCreateAgentInputRequest = z.object({
 });
 
 export const zCancelAgentRequest = z.object({
-    if_replying_to_input_id: zAgentInputId.optional(),
+    for_input_idempotency_key: z.string().min(1).max(255).optional(),
     actor: zExternalActorParams.optional()
 });
 
@@ -3668,6 +3668,7 @@ export const zAgentPanelSelection = z.object({
 export const zAgentPanel = z.object({
     state: z.enum([
         'empty',
+        'provisioning',
         'ready',
         'archived',
         'unavailable'

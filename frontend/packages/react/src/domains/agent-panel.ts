@@ -1,4 +1,9 @@
-import { type CreateAssistantAgentRequest, sdk, type UpdateAgentPanelRequest } from '@omnara/sdk'
+import {
+  ApiError,
+  type CreateAssistantAgentRequest,
+  sdk,
+  type UpdateAgentPanelRequest,
+} from '@omnara/sdk'
 import {
   getAgentPanelOptions,
   getAgentPanelQueryKey,
@@ -10,16 +15,15 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { useOmnaraClient } from '../omnara-client'
 
-export function useAgentPanel(orgID: string, orgCreatedAt?: string) {
+export function useAgentPanel(orgID: string) {
   const client = useOmnaraClient()
   return useQuery({
     ...getAgentPanelOptions({ client, path: { orgID } }),
-    refetchInterval: (query) =>
-      query.state.data?.state === 'empty' &&
-      orgCreatedAt != null &&
-      Date.now() - Date.parse(orgCreatedAt) < 120_000
-        ? 5_000
-        : false,
+    refetchInterval: ({ state }) => {
+      if (state.error instanceof ApiError && [401, 403, 404].includes(state.error.status))
+        return false
+      return state.data?.state === 'provisioning' ? 5_000 : false
+    },
   })
 }
 
@@ -29,8 +33,11 @@ export function useUpdateAgentPanel(orgID: string) {
   return useMutation({
     mutationFn: async (body: UpdateAgentPanelRequest) =>
       (await sdk.updateAgentPanel({ client, path: { orgID }, body })).data,
-    onSuccess: () =>
-      cache.invalidateQueries({ queryKey: getAgentPanelQueryKey({ client, path: { orgID } }) }),
+    onSuccess: (panel) => {
+      const queryKey = getAgentPanelQueryKey({ client, path: { orgID } })
+      cache.setQueryData(queryKey, panel)
+      return cache.invalidateQueries({ queryKey })
+    },
   })
 }
 
@@ -50,10 +57,12 @@ export function useCreateAssistantAgent(orgID: string) {
           headers: { 'Idempotency-Key': idempotencyKey },
         })
       ).data,
-    onSuccess: async (_result, { project_id: projectID }) => {
+    onSuccess: async ({ panel }, { project_id: projectID }) => {
+      const panelKey = getAgentPanelQueryKey({ client, path: { orgID } })
+      cache.setQueryData(panelKey, panel)
       await Promise.all(
         [
-          getAgentPanelQueryKey({ client, path: { orgID } }),
+          panelKey,
           listAgentsQueryKey({ client, path: { orgID, projectID } }),
           listOrgAgentsQueryKey({ client, path: { orgID } }),
           getOrgOverviewQueryKey({ client, path: { orgID } }),

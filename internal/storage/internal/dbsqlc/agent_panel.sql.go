@@ -12,8 +12,13 @@ import (
 )
 
 const getMemberAssistant = `-- name: GetMemberAssistant :one
-SELECT omnara_assistant_agent_id FROM org_memberships
-WHERE org_id = $1 AND user_id = $2::uuid
+SELECT membership.omnara_assistant_agent_id, EXISTS (
+    SELECT 1 FROM default_model_provider_provisioning_jobs job
+    WHERE job.organization_id = membership.org_id AND job.creator_user_id = membership.user_id
+        AND job.assistant_setup_pending
+) AS setup_pending
+FROM org_memberships membership
+WHERE membership.org_id = $1 AND membership.user_id = $2::uuid
 `
 
 type GetMemberAssistantParams struct {
@@ -21,11 +26,16 @@ type GetMemberAssistantParams struct {
 	UserID uuid.UUID
 }
 
-func (q *Queries) GetMemberAssistant(ctx context.Context, arg GetMemberAssistantParams) (*uuid.UUID, error) {
+type GetMemberAssistantRow struct {
+	OmnaraAssistantAgentID *uuid.UUID
+	SetupPending           bool
+}
+
+func (q *Queries) GetMemberAssistant(ctx context.Context, arg GetMemberAssistantParams) (GetMemberAssistantRow, error) {
 	row := q.db.QueryRow(ctx, getMemberAssistant, arg.OrgID, arg.UserID)
-	var omnara_assistant_agent_id *uuid.UUID
-	err := row.Scan(&omnara_assistant_agent_id)
-	return omnara_assistant_agent_id, err
+	var i GetMemberAssistantRow
+	err := row.Scan(&i.OmnaraAssistantAgentID, &i.SetupPending)
+	return i, err
 }
 
 const getPanelAssistant = `-- name: GetPanelAssistant :one

@@ -204,6 +204,7 @@ func TestAgentPanelMemberSelection(t *testing.T) {
 		requestJSONWithHeaders(t, handler, "GET", panel, "", "", 200, member),
 	)
 	requestJSONWithHeaders(t, handler, "PATCH", panel, link, "", 404, member)
+	requestJSONWithHeaders(t, handler, "POST", create, body, "", 404, member)
 }
 
 func TestAgentPanelCreationQuotaRollback(t *testing.T) {

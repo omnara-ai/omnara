@@ -52,8 +52,8 @@ export function AgentPanelChat({
   useLayoutEffect(() => {
     cancelLocalTurnRef.current = () => {
       if (!canOperate) return
-      void chat.localTurnInput()?.then((id) => {
-        if (id != null) cancel.mutate({ if_replying_to_input_id: id })
+      void chat.localTurnInputKey().then((key) => {
+        if (key != null) cancel.mutate({ for_input_idempotency_key: key })
       })
     }
     return () => {

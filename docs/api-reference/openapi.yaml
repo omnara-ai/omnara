@@ -6433,7 +6433,8 @@ paths:
         stops processes whose run_command hasn't returned yet, and discards pending steering
         messages. The agent stays active and keeps its queued messages, and processes whose
         run_command already returned keep running. Returns affected false and changes nothing when
-        no turn is in progress.
+        no turn is in progress. With for_input_idempotency_key, cancellation applies only to the requesting
+        actor's specified pending input or the active turn answering it. Other pending inputs are preserved.
       security:
         - bearerAuth: []
         - browserSessionCookie: []
@@ -16430,9 +16431,14 @@ components:
       type: object
       additionalProperties: false
       properties:
-        if_replying_to_input_id:
-          description: Cancel only when the active turn is still answering this input and all user inputs in the turn belong to the requesting actor. Pending inputs are preserved.
-          $ref: '#/components/schemas/AgentInputID'
+        for_input_idempotency_key:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: >-
+            The Idempotency-Key used to submit the requesting actor's input. Cancels that input
+            while it is pending or stops the active turn if it is answering that input and all user
+            inputs in it belong to that actor. Other pending inputs are preserved.
         actor:
           description: External actor to attribute this cancelation to, upserted by (provider_tenant_id, provider_user_id) atomically with the cancelation; a rejected request writes no actor. Only allowed for non-user principals; requests authenticated as a user must omit it and are attributed to the user's omnara actor.
           $ref: '#/components/schemas/ExternalActorParams'
@@ -19575,12 +19581,13 @@ components:
       properties:
         state:
           type: string
-          enum: [empty, ready, archived, unavailable]
+          enum: [empty, provisioning, ready, archived, unavailable]
           description: >-
-            Empty means no agent is selected. Ready means the selected agent is accessible.
+            Empty means no agent is selected. Provisioning means automatic setup for this member is pending
+            and they can still choose an assistant manually. Ready means the selected agent is accessible.
             Archived means it is accessible but cannot accept input. Unavailable means the selected
             agent was removed or the user no longer has access; selection details are omitted.
-          x-enum-varnames: [AgentPanelStateEmpty, AgentPanelStateReady, AgentPanelStateArchived, AgentPanelStateUnavailable]
+          x-enum-varnames: [AgentPanelStateEmpty, AgentPanelStateProvisioning, AgentPanelStateReady, AgentPanelStateArchived, AgentPanelStateUnavailable]
         selection:
           $ref: '#/components/schemas/AgentPanelSelection'
     UpdateAgentPanelRequest:

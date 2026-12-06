@@ -132,6 +132,11 @@ RETURNING i.delivery_mode,statement_timestamp()::timestamptz AS released_at;
 UPDATE agent_inputs SET state='canceled',canceled_at=statement_timestamp()
 WHERE agent_id=sqlc.arg(agent_id) AND id=sqlc.arg(id) AND state='scheduled' AND input_kind='content';
 
+-- name: CancelPendingInputForActor :execrows
+UPDATE agent_inputs SET state='canceled',canceled_at=statement_timestamp()
+WHERE agent_id=sqlc.arg(agent_id) AND id=sqlc.arg(input_id) AND actor_id=sqlc.arg(actor_id)
+  AND state='received' AND input_kind='content';
+
 -- name: ExecutionTurnAnswersInput :one
 WITH turn_inputs AS (
  SELECT i.id,i.actor_id,e.sequence

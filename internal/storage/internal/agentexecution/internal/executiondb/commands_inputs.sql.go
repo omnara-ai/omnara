@@ -42,6 +42,26 @@ func (q *Queries) ActivateExecutionConfig(ctx context.Context, db DBTX, arg Acti
 	return result.RowsAffected(), nil
 }
 
+const cancelPendingInputForActor = `-- name: CancelPendingInputForActor :execrows
+UPDATE agent_inputs SET state='canceled',canceled_at=statement_timestamp()
+WHERE agent_id=$1 AND id=$2 AND actor_id=$3
+  AND state='received' AND input_kind='content'
+`
+
+type CancelPendingInputForActorParams struct {
+	AgentID uuid.UUID
+	InputID uuid.UUID
+	ActorID *uuid.UUID
+}
+
+func (q *Queries) CancelPendingInputForActor(ctx context.Context, db DBTX, arg CancelPendingInputForActorParams) (int64, error) {
+	result, err := db.Exec(ctx, cancelPendingInputForActor, arg.AgentID, arg.InputID, arg.ActorID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const cancelScheduledExecutionInput = `-- name: CancelScheduledExecutionInput :execrows
 UPDATE agent_inputs SET state='canceled',canceled_at=statement_timestamp()
 WHERE agent_id=$1 AND id=$2 AND state='scheduled' AND input_kind='content'

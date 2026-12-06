@@ -114,7 +114,7 @@ export interface UseAgentChatResult {
   inputBacklog: AgentInputBacklogControls
   subscribeToolCallUpdates: (listener: ToolCallUpdateListener) => () => void
   sentInput: (idempotencyKey: string | undefined) => boolean
-  localTurnInput: () => Promise<string | undefined> | undefined
+  localTurnInputKey: () => Promise<string | undefined>
 }
 
 export type ToolCallUpdateListener = (update: ToolCallUpdate) => void

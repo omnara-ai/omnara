@@ -3873,9 +3873,9 @@ export type ListAgentTurnsResponse = {
 
 export type CancelAgentRequest = {
     /**
-     * Cancel only when the active turn is still answering this input and all user inputs in the turn belong to the requesting actor. Pending inputs are preserved.
+     * The Idempotency-Key used to submit the requesting actor's input. Cancels that input while it is pending or stops the active turn if it is answering that input and all user inputs in it belong to that actor. Other pending inputs are preserved.
      */
-    if_replying_to_input_id?: AgentInputId;
+    for_input_idempotency_key?: string;
     /**
      * External actor to attribute this cancelation to, upserted by (provider_tenant_id, provider_user_id) atomically with the cancelation; a rejected request writes no actor. Only allowed for non-user principals; requests authenticated as a user must omit it and are attributed to the user's omnara actor.
      */
@@ -6016,9 +6016,9 @@ export type AgentPanelSelection = {
 
 export type AgentPanel = {
     /**
-     * Empty means no agent is selected. Ready means the selected agent is accessible. Archived means it is accessible but cannot accept input. Unavailable means the selected agent was removed or the user no longer has access; selection details are omitted.
+     * Empty means no agent is selected. Provisioning means automatic setup for this member is pending and they can still choose an assistant manually. Ready means the selected agent is accessible. Archived means it is accessible but cannot accept input. Unavailable means the selected agent was removed or the user no longer has access; selection details are omitted.
      */
-    state: 'empty' | 'ready' | 'archived' | 'unavailable';
+    state: 'empty' | 'provisioning' | 'ready' | 'archived' | 'unavailable';
     selection?: AgentPanelSelection;
 };
 

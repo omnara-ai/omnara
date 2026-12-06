@@ -166,10 +166,10 @@ export class AgentChatSession {
     this.errorSource = undefined
     this.localInputs.set(id, { id, ...normalized, placement })
     this.notify()
-    try {
-      const input = await this.submissions.submit(id, placement, async () => {
+    await this.submissions.submit(id, placement, async () => {
+      try {
         resolvedHint ??= { hint: resolveHint == null ? undefined : await resolveHint(id) }
-        return createAgentChatInput(
+        const input = await createAgentChatInput(
           this.transport,
           this.client,
           this.scope,
@@ -177,34 +177,34 @@ export class AgentChatSession {
           normalized,
           resolvedHint.hint,
         )
-      })
-      this.acceptAgentInput(id, input)
-    } catch (error) {
-      if (this.inputEchoLoaded(id)) {
-        this.clearLocalInput(id)
-        return
-      }
-      const sendError = error instanceof Error ? error : new Error('Could not send message')
-      if (!isDefiniteSendFailure(sendError)) {
-        void this.queryClient.invalidateQueries({
-          queryKey: agentInputBacklogQueryKey(this.client, this.scope),
-        })
-        await new Promise((resolve) =>
-          globalThis.setTimeout(resolve, this.inputReconciliationDelayMs),
-        )
+        this.acceptAgentInput(id, input)
+      } catch (error) {
         if (this.inputEchoLoaded(id)) {
           this.clearLocalInput(id)
           return
         }
-        if (this.localInputs.get(id)?.agentInputID != null) return
-        this.lastFailedSend = { id, ...normalized, placement, resolvedHint }
+        const sendError = error instanceof Error ? error : new Error('Could not send message')
+        if (!isDefiniteSendFailure(sendError)) {
+          void this.queryClient.invalidateQueries({
+            queryKey: agentInputBacklogQueryKey(this.client, this.scope),
+          })
+          await new Promise((resolve) =>
+            globalThis.setTimeout(resolve, this.inputReconciliationDelayMs),
+          )
+          if (this.inputEchoLoaded(id)) {
+            this.clearLocalInput(id)
+            return
+          }
+          if (this.localInputs.get(id)?.agentInputID != null) return
+          this.lastFailedSend = { id, ...normalized, placement, resolvedHint }
+        }
+        this.localInputs.delete(id)
+        this.error = sendError
+        this.errorSource = 'send'
+        this.notify()
+        throw error
       }
-      this.localInputs.delete(id)
-      this.error = sendError
-      this.errorSource = 'send'
-      this.notify()
-      throw error
-    }
+    })
   }
 
   private acceptAgentInput(id: string, input: AgentInput): void {
@@ -237,8 +237,8 @@ export class AgentChatSession {
   }
 
   sentInput = this.submissions.sentInput
-  localTurnInput = (events: AgentEvent[], isWorking: boolean) =>
-    this.submissions.localTurnInput(events, this.events, isWorking)
+  localTurnInputKey = (events: AgentEvent[], isWorking: boolean) =>
+    this.submissions.localTurnInputKey(events, this.events, isWorking)
 
   beginBacklogInputCancellation = (inputIDs: string[]): (() => void) => {
     const ids = new Set(inputIDs)
@@ -520,7 +520,7 @@ export function useAgentChat(scope: AgentChatScope, options: AgentChatOptions): 
     sendMessage: (message) => session.sendMessage(message, inputPlacement, resolveHint),
     subscribeToolCallUpdates: session.toolCallUpdates.subscribe,
     sentInput: session.sentInput,
-    localTurnInput: () => session.localTurnInput(data.events, projected.isWorking),
+    localTurnInputKey: () => session.localTurnInputKey(data.events, projected.isWorking),
     inputBacklog: agentInputBacklogControls(
       inputBacklog,
       projected.backlogInputs,

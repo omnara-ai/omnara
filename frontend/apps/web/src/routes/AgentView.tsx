@@ -198,7 +198,7 @@ export function AgentView() {
                         {
                           id: 'profile',
                           label: profile.name,
-                          to: '/projects/$projectId/agent-profiles/$profileId' as const,
+                          to: '/projects/$projectId/agent-profiles/$profileId/configuration' as const,
                           params: { projectId, profileId: profile.id },
                           icon: (
                             <AgentIcon

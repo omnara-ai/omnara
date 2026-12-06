@@ -62,7 +62,7 @@ func Run(ctx context.Context, options Options) {
 		{"expire_daemon_runtimes", interval, interval, expireDaemonRuntimes(log, execution.EndExpiredDaemonRuntimes)},
 		{"expire_process_tools", interval, interval, expireProcessTools(log, execution.ExpireProcessToolCallsForAllProjects)},
 		{"reap_program_tool_calls", interval, interval, reapProgramToolCalls(log, execution.ReapProgramToolCalls)},
-		{"expire_custom_tools", interval, interval, expireCustomTools(log, execution.ExpireCustomToolCalls)},
+		{"expire_custom_tools", interval, 0, expireCustomTools(log, execution.ExpireCustomToolCalls)},
 		{"update_assistants", assistantUpdateInterval, interval,
 			updateAssistants(log, options.Store.Organizations().UpdateAssistants)},
 		{"delete_expired_webhook_deliveries", deliveryCleanupInterval, interval,

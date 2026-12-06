@@ -80,11 +80,13 @@ function Actions({
   subscribe,
   loadOlder,
   enabled,
+  follow,
 }: {
   events: AgentEvent[]
   subscribe: Subscribe
   enabled: boolean
   loadOlder?: () => void
+  follow: () => void
 }) {
   const page = useAssistantPage((snapshot) => snapshot())
   useEffect(() => {
@@ -104,7 +106,7 @@ function Actions({
     actorID,
     page,
     enabled,
-    { point: () => undefined, follow: () => undefined },
+    { point: () => undefined, follow },
   )
   return null
 }
@@ -172,6 +174,7 @@ function mount(target = call.input.target, recheck?: () => void, expiresInMs = 5
   const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', maxRetries: 0 })
   client.setConfig({ fetch: api.fetch })
   let announce: ToolCallUpdateListener = () => undefined
+  const follow = vi.fn()
   const subscribe: Subscribe = (listener) => {
     announce = listener
     return () => undefined
@@ -192,6 +195,7 @@ function mount(target = call.input.target, recheck?: () => void, expiresInMs = 5
               subscribe={subscribe}
               loadOlder={loadOlder}
               enabled={enabled}
+              follow={follow}
             />
           </RouterContextProvider>
         </OmnaraClientProvider>,
@@ -201,6 +205,7 @@ function mount(target = call.input.target, recheck?: () => void, expiresInMs = 5
   return {
     api,
     router,
+    follow,
     render,
     announce: async (update: ToolCallUpdate = ready) => {
       await act(async () => {
@@ -260,6 +265,45 @@ it.each([
   expect(clicked).toHaveBeenCalledTimes(1)
   expect(push).toHaveBeenCalledTimes(kind === 'preventDefault' ? 0 : 1)
   expect(blocker).toHaveBeenCalledTimes(hasBlocker ? 1 : 0)
+  expect(page.follow).toHaveBeenCalledTimes(kind === 'plain link' || kind === 'router link' ? 1 : 0)
+})
+
+it('follows a committed link while the destination loads and withholds an unverified outline', async () => {
+  giveElementsALayout()
+  const page = mount('Manage models', undefined, 2200)
+  page.render(
+    [asked, made],
+    undefined,
+    true,
+    <Link
+      to="/models"
+      onClick={() => {
+        dom.container.insertAdjacentHTML(
+          'afterbegin',
+          '<main><div class="state-loading">Loading private models</div></main>',
+        )
+      }}
+    >
+      Manage models
+    </Link>,
+  )
+  await page.announce()
+  await vi.waitFor(() => {
+    expect(page.router.history.location.href).toBe('/models')
+    expect(page.follow).toHaveBeenCalledTimes(1)
+    expect(page.api.requestsTo('POST', `${callPath}/result`)).toHaveLength(0)
+  })
+  await vi.waitFor(
+    () => {
+      const result = page.api.requestsTo('POST', `${callPath}/result`)[0]?.body
+      expect(result).toMatchObject({ outcome: 'succeeded' })
+      expect(JSON.stringify(result)).toContain('Clicked link')
+      expect(JSON.stringify(result)).not.toContain('What the user sees')
+      expect(JSON.stringify(result)).not.toContain('Loading private models')
+    },
+    { timeout: 2500 },
+  )
+  expect(page.follow).toHaveBeenCalledTimes(1)
 })
 
 it.each([

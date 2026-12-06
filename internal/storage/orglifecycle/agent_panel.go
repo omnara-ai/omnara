@@ -46,17 +46,22 @@ func (s *Service) GetAgentPanel(
 	if principal.Type != identitystore.PrincipalTypeUser || principal.ID == uuid.Nil {
 		return AgentPanelRecord{}, storeerr.ErrUnauthorized
 	}
-	id, err := s.q.GetMemberAssistant(ctx, dbsqlc.GetMemberAssistantParams{OrgID: orgID, UserID: principal.ID})
+	member, err := s.q.GetMemberAssistant(ctx, dbsqlc.GetMemberAssistantParams{OrgID: orgID, UserID: principal.ID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AgentPanelRecord{}, storeerr.ErrNotFound
 	}
 	if err != nil {
 		return AgentPanelRecord{}, err
 	}
-	if id == nil {
+	if member.OmnaraAssistantAgentID == nil {
+		if member.SetupPending {
+			return AgentPanelRecord{State: "provisioning"}, nil
+		}
 		return AgentPanelRecord{State: "empty"}, nil
 	}
-	agent, err := s.q.GetPanelAssistant(ctx, dbsqlc.GetPanelAssistantParams{OrgID: orgID, AgentID: *id})
+	agent, err := s.q.GetPanelAssistant(ctx, dbsqlc.GetPanelAssistantParams{
+		OrgID: orgID, AgentID: *member.OmnaraAssistantAgentID,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AgentPanelRecord{State: "unavailable"}, nil
 	}
@@ -104,23 +109,39 @@ type UpdateAgentPanelInput struct {
 	AgentID   uuid.UUID
 }
 
-func (s *Service) lockBrowserMember(
+func lockAssistantMember(ctx context.Context, q *dbsqlc.Queries, orgID, userID uuid.UUID) (*uuid.UUID, error) {
+	if _, err := q.LockUserForKeyShare(ctx, dbsqlc.LockUserForKeyShareParams{ID: userID}); err != nil {
+		return nil, err
+	}
+	if _, err := q.LockOrgForKeyShare(ctx, dbsqlc.LockOrgForKeyShareParams{ID: orgID}); err != nil {
+		return nil, err
+	}
+	return q.LockMemberAssistant(ctx, dbsqlc.LockMemberAssistantParams{OrgID: orgID, UserID: userID})
+}
+
+func (s *Service) beginManualAssistantSetup(
 	ctx context.Context,
 	tx dbsqlc.DBTX,
 	orgID uuid.UUID,
 	principal identitystore.PrincipalRecord,
 ) error {
-	if principal.Type != identitystore.PrincipalTypeUser {
+	if principal.Type != identitystore.PrincipalTypeUser || principal.ID == uuid.Nil ||
+		principal.BrowserSessionID == uuid.Nil {
 		return storeerr.ErrUnauthorized
 	}
-	if err := s.identity.EnsureUserPrincipalStillActiveTx(ctx, tx, principal); err != nil {
+	q := dbsqlc.New(tx)
+	if err := q.SupersedeDefaultAssistantSetup(ctx, dbsqlc.SupersedeDefaultAssistantSetupParams{
+		OrganizationID: orgID, CreatorUserID: principal.ID,
+	}); err != nil {
 		return err
 	}
-	_, err := dbsqlc.New(tx).LockMemberAssistant(ctx, dbsqlc.LockMemberAssistantParams{OrgID: orgID, UserID: principal.ID})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return storeerr.ErrNotFound
+	if _, err := lockAssistantMember(ctx, q, orgID, principal.ID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return storeerr.ErrNotFound
+		}
+		return err
 	}
-	return err
+	return s.identity.EnsureUserPrincipalStillActiveTx(ctx, tx, principal)
 }
 
 func (s *Service) UpdateAgentPanel(ctx context.Context, input UpdateAgentPanelInput) error {
@@ -130,6 +151,7 @@ func (s *Service) UpdateAgentPanel(ctx context.Context, input UpdateAgentPanelIn
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	q := dbsqlc.New(tx)
+	var projects []uuid.UUID
 	if input.AgentID != uuid.Nil {
 		agent, err := q.GetPanelAssistant(ctx, dbsqlc.GetPanelAssistantParams{OrgID: input.OrgID, AgentID: input.AgentID})
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -141,16 +163,22 @@ func (s *Service) UpdateAgentPanel(ctx context.Context, input UpdateAgentPanelIn
 		if agent.State != "active" {
 			return storeerr.ErrNotFound
 		}
-		if err := lifecyclelock.EnterActiveProject(ctx, tx, input.OrgID, agent.ProjectID); err != nil {
-			return err
-		}
+		projects = append(projects, agent.ProjectID)
+	}
+	if err := lifecyclelock.EnterActiveProjects(ctx, tx, input.OrgID, projects); err != nil {
+		return err
+	}
+	if err := s.beginManualAssistantSetup(ctx, tx, input.OrgID, input.Principal); err != nil {
+		return err
+	}
+	if len(projects) != 0 {
 		allowed, err := identitystore.AuthorizeProject(
 			ctx,
 			q,
 			identitystore.AuthorizeProjectInput{
 				Principal: input.Principal,
 				OrgID:     input.OrgID,
-				ProjectID: agent.ProjectID,
+				ProjectID: projects[0],
 				Action:    identitystore.AgentActionRead,
 			},
 		)
@@ -160,9 +188,6 @@ func (s *Service) UpdateAgentPanel(ctx context.Context, input UpdateAgentPanelIn
 		if !allowed {
 			return storeerr.ErrNotFound
 		}
-	}
-	if err := s.lockBrowserMember(ctx, tx, input.OrgID, input.Principal); err != nil {
-		return err
 	}
 	if err := q.SetMemberAssistant(
 		ctx,
@@ -198,23 +223,26 @@ func (s *Service) CreateAssistantAgent(ctx context.Context, input CreateAssistan
 		if err := lifecyclelock.EnterActiveProject(ctx, tx, input.OrgID, input.ProjectID); err != nil {
 			return uuid.Nil, err
 		}
-		if err := s.lockBrowserMember(ctx, tx, input.OrgID, input.Principal); err != nil {
+		if err := s.beginManualAssistantSetup(ctx, tx, input.OrgID, input.Principal); err != nil {
 			return uuid.Nil, err
 		}
-		allowed, err := identitystore.AuthorizeProject(
-			ctx,
-			q,
-			identitystore.AuthorizeProjectInput{
-				Principal: input.Principal,
-				OrgID:     input.OrgID,
-				ProjectID: input.ProjectID,
-				Action:    identitystore.AgentActionOperate,
-			},
-		)
+		scope := identitystore.AuthorizeProjectInput{
+			Principal: input.Principal, OrgID: input.OrgID, ProjectID: input.ProjectID,
+			Action: identitystore.AgentActionOperate,
+		}
+		allowed, err := identitystore.AuthorizeProject(ctx, q, scope)
 		if err != nil {
 			return uuid.Nil, err
 		}
 		if !allowed {
+			scope.Action = identitystore.ProjectActionRead
+			visible, err := identitystore.AuthorizeProject(ctx, q, scope)
+			if err != nil {
+				return uuid.Nil, err
+			}
+			if !visible {
+				return uuid.Nil, storeerr.ErrNotFound
+			}
 			return uuid.Nil, storeerr.ErrUnauthorized
 		}
 		var key string
@@ -326,8 +354,8 @@ func findAssistantModel(
 			if grant.Effective == nil || !grant.Effective.SupportsTools {
 				continue
 			}
-			if input.ConfiguredModelFilter != nil ||
-				(grant.Model.ProviderConfigName == "omnara-openrouter" && grant.Model.Name == "openai/gpt-6.2-sol") {
+			if grant.Model.ProviderConfigName != "omnara-openrouter" ||
+				grant.Model.Name == "openai/gpt-6.2-sol" {
 				return grant.Model, true, nil
 			}
 			if first.ID == uuid.Nil {

@@ -12,7 +12,7 @@ import {
 import { getAgentPanelQueryKey } from '@omnara/sdk/tanstack'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act } from 'react'
-import { beforeEach, expect, it } from 'vitest'
+import { beforeEach, expect, it, vi } from 'vitest'
 
 import { fakeApi, type FakeRoute, jsonResponse } from '@/test/fake-api'
 import { currentUserOrg, fakeId } from '@/test/fixtures'
@@ -146,6 +146,39 @@ function button(label: string, last = false) {
   )
   return last ? matches.at(-1) : matches[0]
 }
+
+it.each([
+  { result: 'empty', status: 200 },
+  { result: 'access denied', status: 403 },
+])('keeps setup available during provisioning and stops polling on $result', async ({ status }) => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  try {
+    panel = { state: 'provisioning' }
+    const path = `/api/v1/orgs/${org.id}/me/agent-panel`
+    const { api } = await render([
+      {
+        method: 'GET',
+        path,
+        respond: () =>
+          status === 200
+            ? jsonResponse({ state: 'empty' })
+            : jsonResponse({ error: 'Access denied' }, status),
+      },
+    ])
+    expect(button('Create new')?.getAttribute('aria-pressed')).toBe('true')
+    expect(button('Connect existing')?.disabled).toBe(false)
+    const reads = () => api.requestsTo('GET', path)
+    expect(reads()).toHaveLength(0)
+    await act(() => vi.advanceTimersByTimeAsync(5_000))
+    await waitForUI(() => {
+      expect(reads()).toHaveLength(1)
+    })
+    await act(() => vi.advanceTimersByTimeAsync(15_000))
+    expect(reads()).toHaveLength(1)
+  } finally {
+    vi.useRealTimers()
+  }
+})
 
 it('starts on creation in the active organization with launch permission and replays the same creation after losing its response', async () => {
   let calls = 0

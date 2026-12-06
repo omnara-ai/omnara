@@ -44,7 +44,7 @@ function Composer({
     loadOlderMessages: vi.fn(),
     subscribeToolCallUpdates: () => () => undefined,
     sentInput: () => false,
-    localTurnInput: () => undefined,
+    localTurnInputKey: () => Promise.resolve(undefined),
     inputBacklog: {
       inputs: [],
       actionPending: false,

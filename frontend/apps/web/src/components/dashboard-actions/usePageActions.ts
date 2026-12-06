@@ -41,25 +41,6 @@ const clickTakesEffectMs = 250
 const pageSettlesMs = 3500
 const ownershipKnownMs = 3000
 
-function whileInTime({ signal, deadline }: Pick<PageActionLimits, 'signal' | 'deadline'>) {
-  const controller = new AbortController()
-  const stop = () => {
-    controller.abort()
-  }
-  signal.addEventListener('abort', stop, { once: true })
-  if (signal.aborted) stop()
-  const timer = Number.isFinite(deadline)
-    ? setTimeout(stop, Math.max(deadline - Date.now(), 0))
-    : undefined
-  return {
-    signal: controller.signal,
-    release: () => {
-      clearTimeout(timer)
-      signal.removeEventListener('abort', stop)
-    },
-  }
-}
-
 async function until<T>(
   read: () => T | null,
   timeoutMs: number,
@@ -141,14 +122,7 @@ export function pageActionHost(around: Surroundings): PageActionHost {
       )
       return whose === 'ours'
     },
-    read: async (call, limits) => {
-      const inTime = whileInTime(limits)
-      try {
-        return await around.read(call, inTime.signal)
-      } finally {
-        inTime.release()
-      }
-    },
+    read: (call, { signal }) => around.read(call, signal),
     find: async (target, how, limits) => {
       const { signal, deadline } = limits
       const match = how === 'click' ? matchClickableOnPage : matchOnPage
@@ -229,13 +203,16 @@ export function pageActionHost(around: Surroundings): PageActionHost {
           if (opened !== from.href && destination != null && opened !== destination)
             throw new PageChanged()
         })
+        const opened = router.history.location.pathname
+        if (opened !== from.pathname) {
+          limits.page()
+          follow()
+        }
         await pageSettlesAfterClick(router, limits)
+        return { outcome: 'clicked', what, opened: opened === from.pathname ? null : opened }
       } finally {
         releaseCursor()
       }
-      const opened = router.history.location.pathname
-      if (opened !== from.pathname) follow()
-      return { outcome: 'clicked', what, opened: opened === from.pathname ? null : opened }
     },
     point: async (pointer, limits) => {
       limits.page().checkTarget(pointer.element)

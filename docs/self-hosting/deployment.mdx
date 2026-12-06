@@ -33,10 +33,25 @@ do not use RDS Proxy or transaction-pooling PgBouncer. Long-running services
 may use a compatible proxy. See [database configuration](/self-hosting/configuration#database-and-redis)
 for connection-pool defaults.
 
-When upgrading a deployment with a cluster-managed default model provider across
-migration 91, drain the previous API and maintenance processes before starting
-their replacements. Older provisioning workers can rotate an installed
-credential if they reclaim a job that is finishing assistant setup.
+After migration 91, upgrade the workers before the new API or maintenance service
+can create assistants or accept agent configs with custom-tool `timeout_seconds`.
+Older workers reject compiled configs with that field. During a rollback, keep a
+worker version that supports timeouts for as long as agents using them can run.
+
+If you configure a cluster-managed default model provider, drain the previous
+API and maintenance processes before starting their replacements. Both services
+can claim provisioning jobs. An older provisioner can rotate the credential of
+a provider already installed by the new release.
+
+To roll these services back, pause organization creation, let the new services
+finish pending provider setups, and stop them. Before starting the older API
+and maintenance, verify this query returns zero. If any rows remain, finish
+those jobs on the new release first.
+
+```sql
+SELECT count(*) FROM default_model_provider_provisioning_jobs
+WHERE installed_provider_id IS NOT NULL;
+```
 
 ## Memory storage
 

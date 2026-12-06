@@ -116,7 +116,7 @@ async function render(api: FakeApi, activeOrg: CurrentUserOrg) {
       }),
       createRoute({
         getParentRoute: () => rootRoute,
-        path: '/projects/$projectId/agent-profiles/$profileId',
+        path: '/projects/$projectId/agent-profiles/$profileId/configuration',
         component: () => <p>Profile page</p>,
       }),
     ]),

@@ -14,11 +14,11 @@ import (
 )
 
 type CancelInput struct {
-	IfReplyingToInputID uuid.UUID
-	ActorID             uuid.UUID
-	Reason              string
-	Message             string
-	ForceRuntime        bool
+	ForInputIdempotencyKey *string
+	ActorID                uuid.UUID
+	Reason                 string
+	Message                string
+	ForceRuntime           bool
 }
 
 type CanceledExecution struct {
@@ -33,6 +33,32 @@ func (h *Handle) Cancel(ctx context.Context, input CancelInput) (CanceledExecuti
 			return CanceledExecution{}, errors.New("cancellation reason and message are required")
 		}
 		q := executiondb.New()
+		var inputID uuid.UUID
+		if input.ForInputIdempotencyKey != nil {
+			if input.ActorID == uuid.Nil {
+				return CanceledExecution{}, nil
+			}
+			var err error
+			inputID, err = q.FindExecutionInput(ctx, h.unit.DB(), executiondb.FindExecutionInputParams{
+				AgentID: h.route.AgentID, Scope: new(ContentInputIdempotencyScope), Key: input.ForInputIdempotencyKey,
+			})
+			if errors.Is(err, pgx.ErrNoRows) {
+				return CanceledExecution{}, nil
+			}
+			if err != nil {
+				return CanceledExecution{}, err
+			}
+			n, err := q.CancelPendingInputForActor(ctx, h.unit.DB(), executiondb.CancelPendingInputForActorParams{
+				AgentID: h.route.AgentID, InputID: inputID, ActorID: &input.ActorID,
+			})
+			if err != nil {
+				return CanceledExecution{}, err
+			}
+			if n > 0 {
+				m.changed()
+				return CanceledExecution{Changed: true}, nil
+			}
+		}
 		snapshot, err := h.LoadExecution(ctx)
 		if err != nil {
 			return CanceledExecution{}, err
@@ -41,12 +67,12 @@ func (h *Handle) Cancel(ctx context.Context, input CancelInput) (CanceledExecuti
 		if snapshot.Selection.TurnContinuable {
 			turn = m.head.CurrentTurnID
 		}
-		if input.IfReplyingToInputID != uuid.Nil {
-			if turn == uuid.Nil || input.ActorID == uuid.Nil {
+		if inputID != uuid.Nil {
+			if turn == uuid.Nil {
 				return CanceledExecution{}, nil
 			}
 			matches, err := q.ExecutionTurnAnswersInput(ctx, h.unit.DB(), executiondb.ExecutionTurnAnswersInputParams{
-				AgentID: h.route.AgentID, TurnID: &turn, InputID: input.IfReplyingToInputID, ActorID: input.ActorID,
+				AgentID: h.route.AgentID, TurnID: &turn, InputID: inputID, ActorID: input.ActorID,
 			})
 			if err != nil || matches == nil || !*matches {
 				return CanceledExecution{}, err
@@ -112,7 +138,7 @@ func (h *Handle) Cancel(ctx context.Context, input CancelInput) (CanceledExecuti
 		if !affected {
 			return result, nil
 		}
-		if input.IfReplyingToInputID == uuid.Nil {
+		if inputID == uuid.Nil {
 			_, err = q.CancelExecutionInputs(
 				ctx,
 				h.unit.DB(),

@@ -22,7 +22,7 @@ export function ProfileReferenceLink({
 }) {
   return (
     <Link
-      to="/projects/$projectId/agent-profiles/$profileId"
+      to="/projects/$projectId/agent-profiles/$profileId/configuration"
       params={{ projectId, profileId }}
       className={cn(referenceLinkClass, className)}
     >
@@ -35,7 +35,7 @@ export function ProfileReferenceLink({
 export function AgentReferenceLink({ agent, name }: { agent: Agent; name: string }) {
   return (
     <Link
-      to="/projects/$projectId/agents/$agentId"
+      to="/projects/$projectId/agents/$agentId/events"
       params={{ projectId: agent.project_id, agentId: agent.id }}
       className={referenceLinkClass}
     >
@@ -62,7 +62,7 @@ export function FetchedAgentReferenceLink({
   if (!data) {
     return (
       <Link
-        to="/projects/$projectId/agents/$agentId"
+        to="/projects/$projectId/agents/$agentId/events"
         params={{ projectId, agentId }}
         className="truncate font-mono text-xs hover:underline"
       >

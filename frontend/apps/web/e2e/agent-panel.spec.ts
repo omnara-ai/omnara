@@ -91,17 +91,33 @@ test('creates an assistant, isolates it across organizations, and restores the s
   const composer = panel.getByRole('textbox')
   await expect(composer).toBeEnabled()
   await expect.poll(() => streams.size).toBe(1)
-  const question = 'Which models can this project use?'
-  await composer.fill(question)
-  const sent = page.waitForResponse(
+  async function send(text: string) {
+    await composer.fill(text)
+    const sent = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'POST' &&
+        response.url().endsWith(`/agents/${created.agent_id}/inputs`),
+    )
+    await composer.press('Enter')
+    return schemas.zCreateAgentInputResponse.parse(await (await sent).json()).agent_input
+  }
+
+  const pending = await send('Show me how to get started.')
+  const stopped = page.waitForResponse(
     (response) =>
       response.request().method() === 'POST' &&
-      response.url().endsWith(`/agents/${created.agent_id}/inputs`),
+      response.url().endsWith(`/agents/${created.agent_id}/cancel`),
   )
-  await composer.press('Enter')
-  const accepted = await sent
-  expect(accepted.ok()).toBe(true)
-  const { agent_input: input } = schemas.zCreateAgentInputResponse.parse(await accepted.json())
+  await panel.getByRole('button', { name: 'Close assistant' }).click()
+  const canceled = await stopped
+  expect(canceled.request().postDataJSON()).toEqual({
+    for_input_idempotency_key: pending.input_idempotency_key,
+  })
+  expect(schemas.zCancelAgentResponse.parse(await canceled.json()).affected).toBe(true)
+  await page.getByRole('button', { name: 'Assistant', exact: true }).click()
+
+  const question = 'Which models can this project use?'
+  const input = await send(question)
   const context = input.content_blocks?.find(
     (block) => block.type === 'text' && block.metadata?.omnara_hidden === 'true',
   )

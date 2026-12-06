@@ -1,6 +1,11 @@
 -- name: GetMemberAssistant :one
-SELECT omnara_assistant_agent_id FROM org_memberships
-WHERE org_id = sqlc.arg(org_id) AND user_id = sqlc.arg(user_id)::uuid;
+SELECT membership.omnara_assistant_agent_id, EXISTS (
+    SELECT 1 FROM default_model_provider_provisioning_jobs job
+    WHERE job.organization_id = membership.org_id AND job.creator_user_id = membership.user_id
+        AND job.assistant_setup_pending
+) AS setup_pending
+FROM org_memberships membership
+WHERE membership.org_id = sqlc.arg(org_id) AND membership.user_id = sqlc.arg(user_id)::uuid;
 
 -- name: LockMemberAssistant :one
 SELECT omnara_assistant_agent_id FROM org_memberships

@@ -67,7 +67,7 @@ function EditedProfilesColumn({ overview }: { overview: OrgOverviewResponse }) {
           {profiles.map((profile) => (
             <li key={profile.id} className="min-w-0">
               <Link
-                to="/projects/$projectId/agent-profiles/$profileId"
+                to="/projects/$projectId/agent-profiles/$profileId/configuration"
                 params={{ projectId: profile.project_id, profileId: profile.id }}
                 className={overviewRowLinkClass}
               >

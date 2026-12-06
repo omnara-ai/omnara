@@ -212,14 +212,14 @@ function ProfileLink({
   const router = useOptionalRouter()
   if (!router) {
     return (
-      <a href={`/projects/${projectId}/agent-profiles/${profileId}`} {...props}>
+      <a href={`/projects/${projectId}/agent-profiles/${profileId}/configuration`} {...props}>
         {children}
       </a>
     )
   }
   return (
     <Link
-      to="/projects/$projectId/agent-profiles/$profileId"
+      to="/projects/$projectId/agent-profiles/$profileId/configuration"
       params={{ projectId, profileId }}
       {...props}
     >

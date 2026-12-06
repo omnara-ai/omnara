@@ -4,6 +4,7 @@ import { QueryClient, type QueryKey } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  acceptedInput,
   chatTransport,
   client,
   connection,
@@ -26,22 +27,6 @@ import { agentInputBacklogQueryKey } from './agent-input-backlog'
 
 const transport = chatTransport()
 
-function acceptedInput(id: string, text: string): CreateAgentInputResult {
-  return {
-    data: {
-      agent_input: {
-        id,
-        agent_id: 'agent',
-        state: 'received',
-        delivery_mode: 'queued',
-        input_kind: 'content',
-        content_blocks: [{ type: 'text', text }],
-        queued_at: '2026-07-14T00:00:00Z',
-      },
-    },
-  }
-}
-
 describe('AgentChatSession input lifecycle', () => {
   beforeEach(resetChatTestHarness)
 
@@ -61,42 +46,6 @@ describe('AgentChatSession input lifecycle', () => {
     } finally {
       session.disconnect()
     }
-  })
-
-  it('retains the initiating input acknowledgement across close before SSE, including a send still in flight', async () => {
-    let accept!: (value: CreateAgentInputResult) => void
-    transport.createAgentInput.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          accept = resolve
-        }),
-    )
-    const session = startSession([])
-    const sending = session.sendMessage({ text: 'Start' })
-    const key = sentIdempotencyKey()
-    const whileSending = session.localTurnInput([], false)
-    session.disconnect()
-    accept(acceptedInput('own-input', 'Start'))
-    await sending
-    await expect(whileSending).resolves.toBe('own-input')
-    await expect(session.localTurnInput([], false)).resolves.toBe('own-input')
-    expect(
-      session.localTurnInput([userInputEvent({ input_idempotency_key: key })], false),
-    ).toBeUndefined()
-  })
-
-  it('does not target a queued follow-up or an unacknowledged rejection on close', async () => {
-    const session = startSession([])
-    await session.sendMessage({ text: 'Later' }, 'backlog')
-    expect(session.localTurnInput([], false)).toBeUndefined()
-    transport.createAgentInput.mockRejectedValueOnce(
-      new ApiError(409, 'Full', 'agent_backlog_full'),
-    )
-    const send = session.sendMessage({ text: 'Start' })
-    const pending = session.localTurnInput([], false)
-    await expect(send).rejects.toThrow('Full')
-    await expect(pending).resolves.toBeUndefined()
-    session.disconnect()
   })
 
   it('waits for the history cursor before opening the event stream', async () => {
@@ -638,9 +587,15 @@ describe('AgentChatSession input lifecycle', () => {
     }
   })
 
-  it('preserves a failed send and its retry identity when the last subscriber leaves during confirmation', async () => {
+  it('retains the closing key and retry identity when the last subscriber leaves before a response is lost', async () => {
     vi.useFakeTimers()
-    transport.createAgentInput.mockRejectedValueOnce(new Error('response lost'))
+    let rejectSend!: (reason: Error) => void
+    transport.createAgentInput.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectSend = reject
+        }),
+    )
     const session = createChatTestSession()
     session.start(0)
     const unsubscribe = session.subscribe(() => undefined)
@@ -651,11 +606,15 @@ describe('AgentChatSession input lifecycle', () => {
       const rejected = expect(
         session.sendMessage({ text: 'Keep this draft' }, 'conversation', originalHint),
       ).rejects.toThrow('response lost')
+      const closing = session.localTurnInputKey([], false)
       await vi.advanceTimersByTimeAsync(0)
+      const key = sentIdempotencyKey()
       unsubscribe()
       expect(transport.openAgentEventStream.mock.calls[0]?.[0].signal?.aborted).toBe(true)
+      rejectSend(new Error('response lost'))
       await vi.advanceTimersByTimeAsync(1)
       await rejected
+      await expect(closing).resolves.toBe(key)
       expect(read(session).messages).toEqual([])
       expect(read(session).error?.message).toBe('response lost')
 
@@ -717,6 +676,7 @@ describe('AgentChatSession input lifecycle', () => {
 
     try {
       const send = session.sendMessage({ text: 'Hello' })
+      const closeWhileSending = session.localTurnInputKey([], false)
       const settled = expect(send).resolves.toBeUndefined()
       const key = sentIdempotencyKey()
       await vi.advanceTimersByTimeAsync(0)
@@ -739,6 +699,8 @@ describe('AgentChatSession input lifecycle', () => {
 
       await settled
       expect(session.getData().localInputs).toMatchObject([{ agentInputID: 'input-1' }])
+      await expect(closeWhileSending).resolves.toBe(key)
+      await expect(session.localTurnInputKey([], false)).resolves.toBe(key)
     } finally {
       session.disconnect()
       vi.useRealTimers()
@@ -751,18 +713,20 @@ describe('AgentChatSession input lifecycle', () => {
       () => new Promise((_resolve, reject) => (rejectSend = reject)),
     )
     const session = startSession()
-    await connection(0)
     const stream = await connection(0)
 
     const send = session.sendMessage({ text: 'Hello' })
+    const closing = session.localTurnInputKey([], false)
+    const key = sentIdempotencyKey()
     stream.push({
       event: 'agent_input',
-      data: userInputEvent({ input_idempotency_key: sentIdempotencyKey() }),
+      data: userInputEvent({ input_idempotency_key: key }),
     })
     await waitForSnapshot(session, (state) => state.messages.some((m) => m.id === 'input-event'))
 
     rejectSend(new Error('response lost'))
     await expect(send).resolves.toBeUndefined()
+    await expect(closing).resolves.toBe(key)
     const settled = read(session)
     expect(settled.error).toBeUndefined()
     expect(settled.status).not.toBe('error')
@@ -831,6 +795,7 @@ describe('AgentChatSession input lifecycle', () => {
       { agentInputID: 'input-1', attachmentCount: 1 },
     ])
     expect(session.getData().localInputs[0]?.attachments).toBeUndefined()
+    await expect(session.localTurnInputKey([], false)).resolves.toBeUndefined()
     session.disconnect()
   })
 

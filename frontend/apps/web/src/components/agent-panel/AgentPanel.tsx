@@ -1,5 +1,5 @@
 import { useAgentPanel } from '@omnara/react'
-import type { CurrentUserOrg } from '@omnara/sdk'
+import { type AgentPanel as Panel, ApiError, type CurrentUserOrg } from '@omnara/sdk'
 import { CatchBoundary, useParams, useRouterState } from '@tanstack/react-router'
 import {
   lazy,
@@ -42,8 +42,9 @@ function createHost() {
 }
 
 export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: ReactNode }) {
-  const query = useAgentPanel(org.id, org.created_at)
-  const selection = query.isSuccess ? query.data.selection : undefined
+  const query = useAgentPanel(org.id)
+  const panel = useReadablePanel(query)
+  const selection = panel?.selection
   const [visibility, setVisibility] = useState<'closed' | 'open' | 'tucked'>('closed')
   const [settingsFor, setSettingsFor] = useState<string | null>(null)
   const [dock, setDockElement] = useState<HTMLElement | null>(null)
@@ -166,6 +167,7 @@ export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: R
             />
             <PanelContents
               query={query}
+              panel={panel}
               org={org}
               settings={settings}
               docked={dock != null}
@@ -185,14 +187,24 @@ export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: R
   )
 }
 
+function useReadablePanel(query: ReturnType<typeof useAgentPanel>) {
+  const [confirmed, setConfirmed] = useState(query.isSuccess)
+  const accessLost = query.error instanceof ApiError && [401, 403, 404].includes(query.error.status)
+  const readable = query.isSuccess || (confirmed && query.isRefetchError && !accessLost)
+  if (readable !== confirmed) setConfirmed(readable)
+  return readable ? query.data : undefined
+}
+
 function PanelContents({
   query,
+  panel,
   org,
   settings,
   docked,
   cancelLocalTurnRef,
 }: {
   query: ReturnType<typeof useAgentPanel>
+  panel: Panel | undefined
   org: CurrentUserOrg
   settings: boolean
   docked: boolean
@@ -203,7 +215,7 @@ function PanelContents({
   const params = useParams({ strict: false })
   if (query.isPending)
     return <p className="text-muted-foreground p-4 text-sm">Loading assistant…</p>
-  if (query.isError) {
+  if (panel == null) {
     return (
       <div className="p-4">
         <p role="alert">Could not load your assistant.</p>
@@ -213,10 +225,14 @@ function PanelContents({
       </div>
     )
   }
-  const panel = query.data
   const selection = panel.selection
   return (
     <>
+      {panel.state === 'provisioning' && (
+        <p role="status" className="text-muted-foreground p-4 text-sm">
+          Setting up your default assistant…
+        </p>
+      )}
       {panel.state === 'unavailable' && (
         <p role="status" className="text-muted-foreground p-4 text-sm">
           Your selected assistant is unavailable. Choose another assistant.

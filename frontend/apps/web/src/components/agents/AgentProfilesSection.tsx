@@ -231,7 +231,7 @@ function LaunchProfileButton({
         profile: profile.id,
       })
       await navigate({
-        to: '/projects/$projectId/agents/$agentId',
+        to: '/projects/$projectId/agents/$agentId/events',
         params: { projectId: profile.project_id, agentId: launched.agent.id },
       })
     } catch (error) {
@@ -336,7 +336,7 @@ function ProfileCard({
       title={
         <>
           <Link
-            to="/projects/$projectId/agent-profiles/$profileId"
+            to="/projects/$projectId/agent-profiles/$profileId/configuration"
             params={{ projectId, profileId: profile.id }}
             className={agentCardLinkClass}
           >
@@ -422,7 +422,7 @@ function RecentAgentList({
         {agents.map((agent) => (
           <li key={agent.id}>
             <Link
-              to="/projects/$projectId/agents/$agentId"
+              to="/projects/$projectId/agents/$agentId/events"
               params={{ projectId, agentId: agent.id }}
               className="hover:bg-accent flex min-w-0 items-center gap-2.5 rounded-md px-2 py-1.5 text-sm transition-colors"
             >

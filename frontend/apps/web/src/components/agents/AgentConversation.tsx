@@ -28,7 +28,9 @@ export function AgentConversation({
   agentID: string
   intro?: ReactNode
 }) {
-  const started = chat.messages.some((message) => message.role === 'user')
+  const initialHistory =
+    !chat.hasOlderMessages &&
+    chat.messages.every((message) => message.metadata?.inputKind === 'config_change')
   return (
     <MessageScroller>
       <MessageScrollerViewport
@@ -53,7 +55,7 @@ export function AgentConversation({
                 Try again
               </Button>
             </div>
-          ) : chat.messages.length === 0 ? (
+          ) : !chat.hasOlderMessages && chat.messages.length === 0 ? (
             (intro ?? (
               <div className="m-auto flex max-w-sm flex-col items-center py-16 text-center">
                 <div className="bg-muted mb-4 flex size-10 items-center justify-center rounded-full">
@@ -91,7 +93,7 @@ export function AgentConversation({
                   />
                 </MessageScrollerItem>
               ))}
-              {!started && intro}
+              {initialHistory && intro}
             </>
           )}
         </MessageScrollerContent>

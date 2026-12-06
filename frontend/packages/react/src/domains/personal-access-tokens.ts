@@ -7,12 +7,16 @@ import { DEFAULT_LIST_PAGE_SIZE } from './list-options'
 import { cursorPaginated } from './pagination'
 import { generatedQueryKey } from './query-keys'
 
-export function usePersonalAccessTokens(pageSize = DEFAULT_LIST_PAGE_SIZE) {
+export function usePersonalAccessTokens(
+  pageSize = DEFAULT_LIST_PAGE_SIZE,
+  options?: { refetchInterval?: number | false },
+) {
   const client = useOmnaraClient()
   return useInfiniteQuery({
     ...cursorPaginated(
       listPersonalAccessTokensInfiniteOptions({ query: { limit: pageSize }, client }),
     ),
+    refetchInterval: options?.refetchInterval,
   })
 }
 
