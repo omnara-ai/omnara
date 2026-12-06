@@ -4,6 +4,7 @@ import { CatchBoundary, useParams, useRouterState } from '@tanstack/react-router
 import {
   lazy,
   type ReactNode,
+  type RefObject,
   Suspense,
   useCallback,
   useEffect,
@@ -42,11 +43,7 @@ function createHost() {
 
 export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: ReactNode }) {
   const query = useAgentPanel(org.id, org.created_at)
-  const panel = query.isError ? undefined : query.data
-  const selection = panel?.selection
-  const pathname = useRouterState({ select: (state) => state.location.pathname })
-  const route = useRouterState({ select: (state) => state.matches.at(-1)?.fullPath })
-  const params = useParams({ strict: false })
+  const selection = query.isSuccess ? query.data.selection : undefined
   const [visibility, setVisibility] = useState<'closed' | 'open' | 'tucked'>('closed')
   const [settingsFor, setSettingsFor] = useState<string | null>(null)
   const [dock, setDockElement] = useState<HTMLElement | null>(null)
@@ -167,66 +164,13 @@ export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: R
                 setSettingsFor(settings ? null : (selection?.agent_id ?? null))
               }}
             />
-            {query.isPending && (
-              <p className="text-muted-foreground p-4 text-sm">Loading assistant…</p>
-            )}
-            {query.isError && panel == null && (
-              <div className="p-4">
-                <p role="alert">Could not load your assistant.</p>
-                <Button variant="outline" onClick={() => void query.refetch()}>
-                  Try again
-                </Button>
-              </div>
-            )}
-            {panel?.state === 'unavailable' && (
-              <p role="status" className="text-muted-foreground p-4 text-sm">
-                Your selected assistant is unavailable. Choose another assistant.
-              </p>
-            )}
-            {selection != null && (
-              <div className={settings ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}>
-                <CatchBoundary
-                  getResetKey={() => selection.agent_id}
-                  errorComponent={PanelContentError}
-                >
-                  <Suspense
-                    fallback={
-                      <p className="text-muted-foreground p-4 text-sm">Loading assistant…</p>
-                    }
-                  >
-                    <AgentPanelChat
-                      key={selection.agent_id}
-                      selection={selection}
-                      archived={panel?.state === 'archived'}
-                      cancelLocalTurnRef={cancelLocalTurnRef}
-                      getContext={(snapshot) =>
-                        dashboardPageContext({
-                          pathname,
-                          route,
-                          params,
-                          snapshot,
-                          docked: dock != null,
-                          viewedOrg: org,
-                          selection,
-                        })
-                      }
-                    />
-                  </Suspense>
-                </CatchBoundary>
-              </div>
-            )}
-            {panel != null && (settings || selection == null) && (
-              <CatchBoundary
-                getResetKey={() => selection?.agent_id ?? 'setup'}
-                errorComponent={PanelContentError}
-              >
-                <Suspense
-                  fallback={<p className="text-muted-foreground p-4 text-sm">Loading setup…</p>}
-                >
-                  <AgentPanelSetup key={selection?.agent_id} org={org} panel={panel} />
-                </Suspense>
-              </CatchBoundary>
-            )}
+            <PanelContents
+              query={query}
+              org={org}
+              settings={settings}
+              docked={dock != null}
+              cancelLocalTurnRef={cancelLocalTurnRef}
+            />
           </div>,
           host,
         )}
@@ -238,6 +182,84 @@ export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: R
         }}
       />
     </AssistantContext>
+  )
+}
+
+function PanelContents({
+  query,
+  org,
+  settings,
+  docked,
+  cancelLocalTurnRef,
+}: {
+  query: ReturnType<typeof useAgentPanel>
+  org: CurrentUserOrg
+  settings: boolean
+  docked: boolean
+  cancelLocalTurnRef: RefObject<(() => void) | null>
+}) {
+  const pathname = useRouterState({ select: (state) => state.location.pathname })
+  const route = useRouterState({ select: (state) => state.matches.at(-1)?.fullPath })
+  const params = useParams({ strict: false })
+  if (query.isPending)
+    return <p className="text-muted-foreground p-4 text-sm">Loading assistant…</p>
+  if (query.isError) {
+    return (
+      <div className="p-4">
+        <p role="alert">Could not load your assistant.</p>
+        <Button variant="outline" onClick={() => void query.refetch()}>
+          Try again
+        </Button>
+      </div>
+    )
+  }
+  const panel = query.data
+  const selection = panel.selection
+  return (
+    <>
+      {panel.state === 'unavailable' && (
+        <p role="status" className="text-muted-foreground p-4 text-sm">
+          Your selected assistant is unavailable. Choose another assistant.
+        </p>
+      )}
+      {selection != null && (
+        <div className={settings ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}>
+          <CatchBoundary getResetKey={() => selection.agent_id} errorComponent={PanelContentError}>
+            <Suspense
+              fallback={<p className="text-muted-foreground p-4 text-sm">Loading assistant…</p>}
+            >
+              <AgentPanelChat
+                key={selection.agent_id}
+                selection={selection}
+                archived={panel.state === 'archived'}
+                cancelLocalTurnRef={cancelLocalTurnRef}
+                getContext={(snapshot) =>
+                  dashboardPageContext({
+                    pathname,
+                    route,
+                    params,
+                    snapshot,
+                    docked,
+                    viewedOrg: org,
+                    selection,
+                  })
+                }
+              />
+            </Suspense>
+          </CatchBoundary>
+        </div>
+      )}
+      {(settings || selection == null) && (
+        <CatchBoundary
+          getResetKey={() => selection?.agent_id ?? 'setup'}
+          errorComponent={PanelContentError}
+        >
+          <Suspense fallback={<p className="text-muted-foreground p-4 text-sm">Loading setup…</p>}>
+            <AgentPanelSetup key={selection?.agent_id} org={org} panel={panel} />
+          </Suspense>
+        </CatchBoundary>
+      )}
+    </>
   )
 }
 
