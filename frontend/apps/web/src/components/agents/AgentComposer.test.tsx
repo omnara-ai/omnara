@@ -2,11 +2,13 @@
 
 import type { UseAgentChatResult } from '@omnara/react'
 import { ApiError } from '@omnara/sdk'
-import { act, Activity, useState } from 'react'
+import { act, Activity, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 
+import { AssistantWelcome } from '@/components/agent-panel/AssistantWelcome'
 import { MessageScrollerProvider } from '@/components/ui/message-scroller'
+import { agentConfigModel } from '@/test/fixtures'
 import { enableReactActEnvironment } from '@/test/react-act'
 
 import { AgentComposer } from './AgentComposer'
@@ -15,18 +17,15 @@ const message =
   'This agent already has 50 pending messages. Wait for messages to be processed or cancel a pending message, then try again.'
 
 type Send = UseAgentChatResult['sendMessage']
+type Ask = (text: string) => Promise<void>
 
 interface InFlightSend {
   settle?: (failure?: Error) => void
 }
 
-function Composer({
-  send,
-  onAskable,
-}: {
-  send: Send
-  onAskable?: (send: ((text: string) => Promise<void>) | null) => void
-}) {
+function Composer({ send }: { send: Send }) {
+  const askRef = useRef<Ask | null>(null)
+  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<Error>()
   const chat: UseAgentChatResult = {
     events: [],
@@ -64,14 +63,25 @@ function Composer({
     },
   }
   return (
-    <AgentComposer
-      chat={chat}
-      onCancel={vi.fn()}
-      cancelPending={false}
-      canOperate
-      hidden={false}
-      onAskable={onAskable}
-    />
+    <>
+      <AssistantWelcome
+        canAsk
+        disabled={busy}
+        ask={(text) => {
+          void askRef.current?.(text)
+        }}
+      />
+      <AgentComposer
+        chat={chat}
+        model={agentConfigModel()}
+        onCancel={vi.fn()}
+        cancelPending={false}
+        canOperate
+        hidden={false}
+        askRef={askRef}
+        onBusyChange={setBusy}
+      />
+    </>
   )
 }
 
@@ -140,40 +150,85 @@ async function pressEnter(textarea: HTMLTextAreaElement, keyCode: number) {
   })
 }
 
-it('offers to send a message asked elsewhere and puts it in the draft when sending fails', async () => {
+function starter(container: HTMLElement, label = 'What is Omnara?') {
+  const button = [...container.querySelectorAll('button')].find(
+    (item) => item.textContent.trim() === label,
+  )
+  if (button == null) throw new Error(`Missing starter prompt ${label}`)
+  return button
+}
+
+it('restores a failed starter prompt in an empty composer', async () => {
   const send = vi.fn<Send>().mockRejectedValueOnce(new Error('offline'))
-  const restore = enableReactActEnvironment()
-  const container = document.createElement('div')
-  document.body.append(container)
-  const root = createRoot(container)
-  let sendAsked: ((text: string) => Promise<void>) | null = null
-  try {
-    act(() => {
-      root.render(
-        <MessageScrollerProvider>
-          <Composer
-            send={send}
-            onAskable={(next) => {
-              sendAsked = next
-            }}
-          />
-        </MessageScrollerProvider>,
-      )
-    })
+  await withComposer(send, async (textarea, _form, container) => {
     await act(async () => {
-      await sendAsked?.('What is Omnara?')
+      starter(container).click()
+      await Promise.resolve()
+    })
+    expect(textarea.value).toBe('What is Omnara?')
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe('offline')
+  })
+})
+
+it('shares the send lock with starter prompts and leaves a separate draft intact on failure', async () => {
+  let fail!: (error: Error) => void
+  const send = vi.fn<Send>(
+    () =>
+      new Promise((_resolve, reject) => {
+        fail = reject
+      }),
+  )
+  await withComposer(send, async (textarea, form, container) => {
+    type(textarea, 'My draft')
+    act(() => {
+      starter(container).click()
+      starter(container, 'Help me build an agent').click()
+      form.requestSubmit()
     })
     expect(send.mock.calls.map(([input]) => input.text)).toEqual(['What is Omnara?'])
-    expect(container.querySelector('textarea')?.value).toBe('What is Omnara?')
-    expect(container.querySelector('[role="alert"]')?.textContent).toBe('offline')
-    act(() => {
-      root.unmount()
+    expect(starter(container).disabled).toBe(true)
+    expect(textarea.value).toBe('My draft')
+    await act(async () => {
+      fail(new Error('offline'))
+      await Promise.resolve()
     })
-    expect(sendAsked).toBeNull()
-  } finally {
-    container.remove()
-    restore()
-  }
+    expect(textarea.value).toBe('My draft')
+    expect(starter(container).disabled).toBe(false)
+  })
+})
+
+it('blocks starter sends while a file is being prepared and preserves the attachment on failure', async () => {
+  let finish!: (bytes: ArrayBuffer) => void
+  const send = vi.fn<Send>().mockRejectedValueOnce(new Error('offline'))
+  await withComposer(send, async (textarea, form, container) => {
+    const file = new File(['note'], 'note.txt', { type: 'text/plain' })
+    vi.spyOn(file, 'arrayBuffer').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve
+        }),
+    )
+    const picker = form.querySelector('input[type="file"]')
+    if (picker == null) throw new Error('Missing file picker')
+    act(() => {
+      Object.defineProperty(picker, 'files', { value: [file] })
+      picker.dispatchEvent(new Event('change', { bubbles: true }))
+      starter(container).click()
+    })
+    expect(send).not.toHaveBeenCalled()
+    expect(starter(container).disabled).toBe(true)
+    await act(async () => {
+      finish(new TextEncoder().encode('note').buffer)
+      await Promise.resolve()
+    })
+    await act(async () => {
+      starter(container).click()
+      await Promise.resolve()
+    })
+    expect(send).toHaveBeenCalledExactlyOnceWith({ text: 'What is Omnara?', attachments: [] })
+    expect(textarea.value).toBe('')
+    expect(container.querySelector('[aria-label="Remove note.txt"]')).not.toBeNull()
+  })
 })
 
 it('shows the backlog error and restores the exact draft', async () => {

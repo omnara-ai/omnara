@@ -4,8 +4,9 @@ import { useMessageScroller } from '@shadcn/react/message-scroller'
 import {
   type ChangeEvent,
   type KeyboardEvent,
+  type Ref,
   type SyntheticEvent,
-  useEffect,
+  useImperativeHandle,
   useRef,
   useState,
 } from 'react'
@@ -136,7 +137,8 @@ export function AgentComposer({
   canOperate,
   hidden,
   fileDropScope = 'window',
-  onAskable,
+  askRef,
+  onBusyChange,
 }: {
   chat: UseAgentChatResult
   model?: AgentConfigModel
@@ -146,20 +148,21 @@ export function AgentComposer({
   canOperate: boolean
   hidden: boolean
   fileDropScope?: 'window' | 'composer'
-  onAskable?: (send: ((text: string) => Promise<void>) | null) => void
+  askRef?: Ref<(text: string) => Promise<void>>
+  onBusyChange?: (busy: boolean) => void
 }) {
   const { scrollToEnd } = useMessageScroller()
   const [text, setText] = useState('')
   const [attachments, setAttachments] = useState<SelectedAgentAttachment[]>([])
   const [attachmentError, setAttachmentError] = useState<string>()
-  const [addingFiles, setAddingFiles] = useState(false)
-  const [submitting, setSubmitting] = useState(false)
+  const [operation, setOperation] = useState<'attach' | 'send' | null>(null)
   const busyRef = useRef(false)
   const inputRef = useRef<HTMLInputElement>(null)
   const formRef = useRef<HTMLFormElement>(null)
   const working = chat.isWorking
   const ready = canOperate && chat.historyStatus === 'success'
-  const busy = addingFiles || submitting
+  const busy = operation != null
+  const submitting = operation === 'send'
   const acceptsFiles = !hidden && ready && model != null && !busy
   const canSend = ready && !busy && (text.trim() !== '' || attachments.length > 0)
   const dragging = useFileDrop(
@@ -170,15 +173,22 @@ export function AgentComposer({
     fileDropScope === 'composer' ? formRef : undefined,
   )
 
-  async function send() {
-    if (!canSend || busyRef.current) return
-    const draft = text
-    const selected = attachments
-    busyRef.current = true
-    setSubmitting(true)
-    setAttachmentError(undefined)
-    setText('')
-    setAttachments([])
+  function setBusy(next: typeof operation) {
+    busyRef.current = next != null
+    setOperation(next)
+    onBusyChange?.(next != null)
+  }
+
+  async function send(question?: string) {
+    const draft = question ?? text
+    const selected = question == null ? attachments : []
+    if (!ready || busyRef.current || (draft.trim() === '' && selected.length === 0)) return
+    setBusy('send')
+    if (question == null) {
+      setAttachmentError(undefined)
+      setText('')
+      setAttachments([])
+    }
     try {
       scrollToEnd()
       await chat.sendMessage({
@@ -191,29 +201,18 @@ export function AgentComposer({
         })),
       })
     } catch {
-      setText((current) => (current === '' ? draft : `${draft}\n${current}`))
-      setAttachments((current) => [...selected, ...current])
+      if (question == null) {
+        setText((current) => (current === '' ? draft : `${draft}\n${current}`))
+        setAttachments((current) => [...selected, ...current])
+      } else if (attachments.length === 0) {
+        setText((current) => current || question)
+      }
     } finally {
-      busyRef.current = false
-      setSubmitting(false)
+      setBusy(null)
     }
   }
 
-  async function sendAsked(question: string) {
-    scrollToEnd()
-    try {
-      await chat.sendMessage({ text: question })
-    } catch {
-      setText((current) => (current === '' ? question : `${question}\n${current}`))
-    }
-  }
-
-  useEffect(() => {
-    onAskable?.(ready ? sendAsked : null)
-    return () => {
-      onAskable?.(null)
-    }
-  })
+  useImperativeHandle(askRef, () => send)
 
   async function addFiles(files: FileList | readonly File[] | null) {
     if (files == null || files.length === 0 || model == null || busyRef.current) return
@@ -224,8 +223,7 @@ export function AgentComposer({
       return
     }
 
-    busyRef.current = true
-    setAddingFiles(true)
+    setBusy('attach')
     setAttachmentError(undefined)
     try {
       const selected = await Promise.all(
@@ -235,8 +233,7 @@ export function AgentComposer({
     } catch (error) {
       setAttachmentError(error instanceof Error ? error.message : 'Could not attach the file.')
     }
-    busyRef.current = false
-    setAddingFiles(false)
+    setBusy(null)
   }
 
   function removeAttachment(id: string) {
@@ -311,7 +308,7 @@ export function AgentComposer({
           aria-label="Add files"
           title="Add files"
           disabled={!acceptsFiles}
-          loading={addingFiles}
+          loading={operation === 'attach'}
           icon={<FilePlus className="size-4.5" />}
           onClick={() => inputRef.current?.click()}
         />

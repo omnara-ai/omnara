@@ -8,7 +8,7 @@ import {
   useMe,
 } from '@omnara/react'
 import type { AgentPanelSelection } from '@omnara/sdk'
-import { type RefObject, useContext, useLayoutEffect, useRef } from 'react'
+import { type RefObject, useContext, useLayoutEffect, useRef, useState } from 'react'
 
 import { AgentComposer } from '@/components/agents/AgentComposer'
 import { AgentConversation } from '@/components/agents/AgentConversation'
@@ -36,6 +36,7 @@ export function AgentPanelChat({
   const agentID = selection.agent_id
   const scope = { orgID, projectID, agentID }
   const sender = useRef<((text: string) => Promise<void>) | null>(null)
+  const [composerBusy, setComposerBusy] = useState(false)
   const page = useAssistantPage(getContext)
   const chat = useAgentChat(scope, { source: 'web', getContext: page.context })
   const agentQuery = useAgentQuery(orgID, projectID, agentID)
@@ -80,6 +81,7 @@ export function AgentPanelChat({
             intro={
               <AssistantWelcome
                 canAsk={canOperate && chat.historyStatus === 'success'}
+                disabled={composerBusy}
                 ask={(text) => {
                   void sender.current?.(text)
                 }}
@@ -109,9 +111,8 @@ export function AgentPanelChat({
                 canOperate={canOperate}
                 hidden={false}
                 fileDropScope="composer"
-                onAskable={(next) => {
-                  sender.current = next
-                }}
+                askRef={sender}
+                onBusyChange={setComposerBusy}
               />
             </>
           )}

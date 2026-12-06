@@ -18,9 +18,11 @@ const starterPrompts = ['What is Omnara?', 'Help me build an agent']
 
 export function AssistantWelcome({
   canAsk,
+  disabled,
   ask,
 }: {
   canAsk: boolean
+  disabled: boolean
   ask: (text: string) => void
 }) {
   return (
@@ -45,6 +47,7 @@ export function AssistantWelcome({
               key={prompt}
               variant="outline"
               size="sm"
+              disabled={disabled}
               onClick={() => {
                 ask(prompt)
               }}
