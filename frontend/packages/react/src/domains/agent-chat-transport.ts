@@ -119,15 +119,27 @@ export class LocalChatSubmissions {
     return request
   }
 
-  pendingConversationInput = (events: AgentEvent[]) => {
-    const send = this.conversation
-    if (
-      send == null ||
-      events.some(
-        (event) => event.event_kind === 'agent_input' && event.input_idempotency_key === send.key,
-      )
-    )
-      return undefined
-    return send.acknowledged
+  localTurnInput(events: AgentEvent[], streamed: AgentEvent[], isWorking: boolean) {
+    const turnID = events.at(-1)?.turn_id
+    if (isWorking && turnID != null) {
+      const inTurn = (event: AgentEvent) =>
+        event.turn_id === turnID &&
+        event.event_kind === 'agent_input' &&
+        event.input_kind !== 'config_change'
+      const input = events.filter(inTurn).at(-1) ?? streamed.filter(inTurn).at(-1)
+      if (
+        input?.event_kind === 'agent_input' &&
+        input.input_kind === 'content' &&
+        this.sentInput(input.input_idempotency_key)
+      ) {
+        return Promise.resolve(input.agent_input_id)
+      }
+    }
+    const sent = this.conversation
+    if (sent == null) return undefined
+    const echoed = (event: AgentEvent) =>
+      event.event_kind === 'agent_input' && event.input_idempotency_key === sent.key
+    if (events.some(echoed) || streamed.some(echoed)) return undefined
+    return sent.acknowledged
   }
 }

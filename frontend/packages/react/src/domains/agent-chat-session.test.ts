@@ -74,26 +74,26 @@ describe('AgentChatSession input lifecycle', () => {
     const session = startSession([])
     const sending = session.sendMessage({ text: 'Start' })
     const key = sentIdempotencyKey()
-    const whileSending = session.pendingConversationInput([])
+    const whileSending = session.localTurnInput([], false)
     session.disconnect()
     accept(acceptedInput('own-input', 'Start'))
     await sending
     await expect(whileSending).resolves.toBe('own-input')
-    await expect(session.pendingConversationInput([])).resolves.toBe('own-input')
+    await expect(session.localTurnInput([], false)).resolves.toBe('own-input')
     expect(
-      session.pendingConversationInput([userInputEvent({ input_idempotency_key: key })]),
+      session.localTurnInput([userInputEvent({ input_idempotency_key: key })], false),
     ).toBeUndefined()
   })
 
   it('does not target a queued follow-up or an unacknowledged rejection on close', async () => {
     const session = startSession([])
     await session.sendMessage({ text: 'Later' }, 'backlog')
-    expect(session.pendingConversationInput([])).toBeUndefined()
+    expect(session.localTurnInput([], false)).toBeUndefined()
     transport.createAgentInput.mockRejectedValueOnce(
       new ApiError(409, 'Full', 'agent_backlog_full'),
     )
     const send = session.sendMessage({ text: 'Start' })
-    const pending = session.pendingConversationInput([])
+    const pending = session.localTurnInput([], false)
     await expect(send).rejects.toThrow('Full')
     await expect(pending).resolves.toBeUndefined()
     session.disconnect()

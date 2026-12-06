@@ -5,10 +5,12 @@ import { type AgentEvent, createOmnaraClient, type ToolCallUpdate } from '@omnar
 import {
   createMemoryHistory,
   createRootRoute,
+  createRoute,
   createRouter,
+  Link,
   RouterContextProvider,
 } from '@tanstack/react-router'
-import { act, useEffect } from 'react'
+import { act, type ReactNode, useEffect } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { fakeApi, jsonResponse } from '@/test/fake-api'
@@ -114,7 +116,12 @@ afterEach(() => {
 })
 
 function mount(target = call.input.target, recheck?: () => void, expiresInMs = 5000) {
-  const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() })
+  const root = createRootRoute()
+  const models = createRoute({ getParentRoute: () => root, path: '/models' })
+  const router = createRouter({
+    routeTree: root.addChildren([models]),
+    history: createMemoryHistory(),
+  })
   const api = fakeApi(
     [toolCallID, retryID].flatMap((id) => {
       const path = callPath.replace(toolCallID, id)
@@ -169,11 +176,17 @@ function mount(target = call.input.target, recheck?: () => void, expiresInMs = 5
     announce = listener
     return () => undefined
   }
-  const render = (events: AgentEvent[], loadOlder?: () => void, enabled = true) => {
+  const render = (
+    events: AgentEvent[],
+    loadOlder?: () => void,
+    enabled = true,
+    children?: ReactNode,
+  ) => {
     act(() => {
       dom.root.render(
         <OmnaraClientProvider client={client}>
           <RouterContextProvider router={router}>
+            {children}
             <Actions
               events={events}
               subscribe={subscribe}
@@ -197,6 +210,85 @@ function mount(target = call.input.target, recheck?: () => void, expiresInMs = 5
     },
   }
 }
+
+it.each([
+  ['plain link', '/models'],
+  ['router link', '/models'],
+  ['preventDefault', '/'],
+  ['router blocker', '/'],
+  ['approved async blocker', '/models'],
+  ['sync redirect', '/other'],
+  ['async redirect', '/other'],
+])('activates a dashboard %s through its click handlers', async (kind, destination) => {
+  giveElementsALayout()
+  const page = mount('Manage models')
+  const push = vi.spyOn(page.router.history, 'push')
+  const hasBlocker = kind === 'router blocker' || kind === 'approved async blocker'
+  const blocker = vi.fn(() => Promise.resolve(kind === 'router blocker'))
+  if (hasBlocker) page.router.history.block({ blockerFn: blocker })
+  function redirect() {
+    page.router.history.push('/other')
+    dom.container.insertAdjacentHTML('afterbegin', '<h2>Private destination</h2>')
+  }
+  const clicked = vi.fn((event: React.MouseEvent) => {
+    if (kind === 'preventDefault' || destination === '/other') event.preventDefault()
+    if (kind === 'sync redirect') redirect()
+    if (kind === 'async redirect') queueMicrotask(redirect)
+  })
+  const link =
+    kind === 'router link' || hasBlocker ? (
+      <Link to="/models" onClick={clicked}>
+        Manage models
+      </Link>
+    ) : (
+      <a href="/models" onClick={clicked}>
+        Manage models
+      </a>
+    )
+  page.render([asked, made], undefined, true, link)
+  await page.announce()
+  await vi.waitFor(() => {
+    const result = page.api.requestsTo('POST', `${callPath}/result`)[0]?.body
+    expect(result).toMatchObject({ outcome: 'succeeded' })
+    expect(JSON.stringify(result)).toContain('Clicked link')
+    expect(JSON.stringify(result)).not.toContain('Private destination')
+    const freshMessage = kind === 'approved async blocker' || destination === '/other'
+    expect(JSON.stringify(result).includes('What the user sees')).toBe(!freshMessage)
+    expect(JSON.stringify(result).includes('send a new message')).toBe(freshMessage)
+  })
+  expect(page.router.history.location.href).toBe(destination)
+  expect(clicked).toHaveBeenCalledTimes(1)
+  expect(push).toHaveBeenCalledTimes(kind === 'preventDefault' ? 0 : 1)
+  expect(blocker).toHaveBeenCalledTimes(hasBlocker ? 1 : 0)
+})
+
+it.each([
+  { href: 'https://other.example/models' },
+  { href: '/outside-dashboard' },
+  { href: '/models', target: '_blank' },
+  { href: '/models', target: 'second-window' },
+  { href: '/models', download: 'models' },
+])('refuses a link that would leave the dashboard view, %o', async ({ href, ...attributes }) => {
+  giveElementsALayout()
+  const page = mount('Manage models')
+  const clicked = vi.fn()
+  page.render(
+    [asked, made],
+    undefined,
+    true,
+    <a href={href} {...attributes} onClick={clicked}>
+      Manage models
+    </a>,
+  )
+  await page.announce()
+  await vi.waitFor(() => {
+    expect(page.api.requestsTo('POST', `${callPath}/result`)[0]?.body).toMatchObject({
+      outcome: 'failed',
+    })
+  })
+  expect(clicked).not.toHaveBeenCalled()
+  expect(page.router.history.location.href).toBe('/')
+})
 
 it('asks Omnara about a ready page call from the agent in the slot', async () => {
   const page = mount()

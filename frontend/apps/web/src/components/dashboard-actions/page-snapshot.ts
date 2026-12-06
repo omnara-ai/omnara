@@ -285,14 +285,16 @@ export function matchClickableOnPage(target: string): PageMatch {
   const wanted = target.trim()
   if (!wanted.startsWith('/')) return matchOnPage(wanted, (element) => !element.matches(heading))
   const pathname = wanted.split(/[?#]/, 1)[0]
-  const link = [...(topDialog() ?? document.body).querySelectorAll('a[href]')].find(
-    (candidate) =>
-      candidate instanceof HTMLAnchorElement &&
-      candidate.origin === window.location.origin &&
-      candidate.pathname === pathname &&
-      isShown(candidate),
+  const links = [
+    ...(topDialog() ?? document.body).querySelectorAll<HTMLAnchorElement>('a[href]'),
+  ].filter(
+    (link) =>
+      link.origin === window.location.origin &&
+      link.pathname === pathname &&
+      (wanted === pathname || wanted === link.pathname + link.search + link.hash) &&
+      isShown(link),
   )
-  return link == null ? { kind: 'none' } : { kind: 'one', element: link }
+  return matchedElements(links)
 }
 
 export function describeOnPage(element: Element): string {
@@ -315,20 +317,22 @@ const kinds = [
   },
 ]
 
+function matchedElements(elements: Element[]): PageMatch {
+  const [first] = elements
+  if (first == null) return { kind: 'none' }
+  return elements.length === 1
+    ? { kind: 'one', element: first }
+    : { kind: 'several', refs: elements.map(refOf) }
+}
+
 function distinct(matches: { element: Element; kind: number }[]): Element[] {
   const best = Math.min(...matches.map((match) => match.kind))
   const elements = [
     ...new Set(matches.filter((match) => match.kind === best).map((match) => match.element)),
   ]
-  const destinations = new Set<string>()
-  return elements
-    .filter((element) => !elements.some((other) => other !== element && element.contains(other)))
-    .filter((element) => {
-      if (!(element instanceof HTMLAnchorElement)) return true
-      if (destinations.has(element.href)) return false
-      destinations.add(element.href)
-      return true
-    })
+  return elements.filter(
+    (element) => !elements.some((other) => other !== element && element.contains(other)),
+  )
 }
 
 export function matchOnPage(
@@ -376,11 +380,7 @@ export function matchOnPage(
   for (const close of closeness) {
     const matches = pool.filter((candidate) => close(candidate.name))
     if (matches.length === 0) continue
-    const elements = distinct(matches)
-    const [only] = elements
-    return elements.length === 1 && only != null
-      ? { kind: 'one', element: only }
-      : { kind: 'several', refs: elements.map(refOf) }
+    return matchedElements(distinct(matches))
   }
   return { kind: 'none' }
 }

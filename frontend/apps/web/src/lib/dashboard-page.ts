@@ -1,6 +1,6 @@
 export interface PageRouter {
   getMatchedRoutes: (pathname: string) => readonly [unknown, unknown, unknown]
-  history: { push: (href: string) => void }
+  history: { location: { href: string; pathname: string }; push: (href: string) => void }
   state: { isLoading: boolean }
 }
 

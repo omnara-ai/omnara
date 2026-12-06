@@ -1,4 +1,3 @@
-import type { UseAgentChatResult } from '@omnara/react'
 import type {
   AgentEvent,
   CustomToolCall,
@@ -80,23 +79,6 @@ export function whoseCall(
   return answering?.input_idempotency_key != null && answering.sequence < made.sequence
     ? { kind: 'ours', key: answering.input_idempotency_key }
     : { kind: 'another' }
-}
-
-export async function localTurnInput(
-  chat: Pick<
-    UseAgentChatResult,
-    'events' | 'isWorking' | 'hasOlderMessages' | 'pendingConversationInput' | 'sentInput'
-  >,
-  actorID: string | undefined,
-) {
-  const pending = chat.pendingConversationInput()
-  if (pending != null) return pending
-  const { events } = chat
-  const turnID = events.at(-1)?.turn_id
-  if (!chat.isWorking || actorID == null || turnID == null) return undefined
-  const turn = events.filter((event) => event.turn_id === turnID)
-  if (turn.length === events.length && chat.hasOlderMessages) return undefined
-  return localInput(turn, { actorID, sent: chat.sentInput })?.agent_input_id
 }
 
 export function whileLooking() {
@@ -259,7 +241,7 @@ export function createPageTools(host: PageActionHost, clicks: ClickReceipts) {
       const receipt = (what: string) =>
         answer(
           'succeeded',
-          `Clicked ${what}. The resulting page could not be verified. Check the outcome before taking further action.`,
+          `Clicked ${what}. The outcome is unverified. Ask the user to check it and send a new message from the page where they want to continue.`,
         )
       const execute = async (): Promise<CustomToolHandlerResult> => {
         const previous = clicks.get(call.toolCallID)

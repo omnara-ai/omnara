@@ -74,30 +74,40 @@ async function until<T>(
   }
 }
 
-function pageSettled(router: PageRouter, pathname: string | null): boolean {
+function pageSettled(router: PageRouter): boolean {
   if (router.state.isLoading) return false
-  if (pathname != null && window.location.pathname !== pathname) return false
   const loading = document.querySelectorAll('main [data-slot="skeleton"], main .state-loading')
   return ![...loading].some(
     (element) => element.closest('[data-assistant-surface]') == null && element.checkVisibility(),
   )
 }
 
-async function pageSettlesAfterClick(
-  router: PageRouter,
-  destination: string | null,
-  limits: PageActionLimits,
-) {
+async function pageSettlesAfterClick(router: PageRouter, limits: PageActionLimits) {
   await wait(Math.min(clickTakesEffectMs, limits.deadline - Date.now()), limits.signal)
   const settled = await until(
     () => {
       limits.page()
-      return pageSettled(router, destination) ? true : null
+      return pageSettled(router) ? true : null
     },
     Math.min(pageSettlesMs, limits.deadline - Date.now()),
     limits.signal,
   )
   if (!settled) throw new PageChanged()
+}
+
+function pressDashboardLink(element: Element, link: HTMLAnchorElement, router: PageRouter) {
+  const href = link.href
+  function navigate(event: MouseEvent) {
+    if (event.target !== element || event.defaultPrevented) return
+    event.preventDefault()
+    if (link.href === href) router.history.push(link.pathname + link.search + link.hash)
+  }
+  window.addEventListener('click', navigate)
+  try {
+    press(element)
+  } finally {
+    window.removeEventListener('click', navigate)
+  }
 }
 
 export interface Surroundings {
@@ -162,6 +172,7 @@ export function pageActionHost(around: Surroundings): PageActionHost {
       limits.page().checkTarget(element)
       const what = describeOnPage(element)
       if (router == null) return { outcome: 'refused', why: 'Nothing can be clicked here.' }
+      const link = element.closest<HTMLAnchorElement>('a[href]')
       const blocked = (): PageClick | null => {
         const blocker = clickBlocker(element)
         if (blocker === 'disabled') {
@@ -171,23 +182,32 @@ export function pageActionHost(around: Surroundings): PageActionHost {
           const why = `${what} was no longer on the user's screen when the cursor reached it, so nothing was clicked.`
           return { outcome: 'refused', why }
         }
+        if (link != null) {
+          if (link.origin !== window.location.origin || !isDashboardPage(router, link.pathname)) {
+            return {
+              outcome: 'refused',
+              why: `${what} leaves the dashboard. Give the user the link instead.`,
+            }
+          }
+          const target =
+            link.getAttribute('target') ??
+            document.querySelector<HTMLBaseElement>('base[target]')?.target
+          if ((target && target.toLowerCase() !== '_self') || link.hasAttribute('download')) {
+            return {
+              outcome: 'refused',
+              why: `${what} opens outside the current page. Ask the user to click it.`,
+            }
+          }
+        }
         return null
       }
       const blockedBeforeTravel = blocked()
       if (blockedBeforeTravel != null) return blockedBeforeTravel
-      const link = element instanceof HTMLAnchorElement ? element : null
-      const leaves =
-        link != null &&
-        (link.origin !== window.location.origin || !isDashboardPage(router, link.pathname))
-      if (leaves) {
-        const why = `${what} leaves the dashboard, so it was not clicked. Give the user the link instead.`
-        return { outcome: 'refused', why }
-      }
       if (deadline - Date.now() < cursorClickMs + clickTakesEffectMs) {
         const why = `There was no time left to click ${what}, so it was not clicked. Ask for it again.`
         return { outcome: 'refused', why }
       }
-      const from = window.location.pathname
+      const from = router.history.location
       try {
         await approachWithCursor(element, signal)
         const [waiting] = await Promise.all([stillWaiting(), pressWithCursor(signal)])
@@ -201,21 +221,21 @@ export function pageActionHost(around: Surroundings): PageActionHost {
         const page = limits.page()
         page.checkTarget(element)
         page.click(() => {
-          if (link == null) {
-            press(element)
-          } else {
-            if (link.pathname !== from) follow()
-            router.history.push(`${link.pathname}${link.search}${link.hash}`)
-          }
+          const destination = link == null ? null : link.pathname + link.search + link.hash
+          if (link == null) press(element)
+          else pressDashboardLink(element, link, router)
           limits.pressed(what)
+          const opened = router.history.location.href
+          if (opened !== from.href && destination != null && opened !== destination)
+            throw new PageChanged()
         })
-        await pageSettlesAfterClick(router, link?.pathname ?? null, limits)
+        await pageSettlesAfterClick(router, limits)
       } finally {
         releaseCursor()
       }
-      const opened = window.location.pathname
-      if (link == null && opened !== from) follow()
-      return { outcome: 'clicked', what, opened: opened === from ? null : opened }
+      const opened = router.history.location.pathname
+      if (opened !== from.pathname) follow()
+      return { outcome: 'clicked', what, opened: opened === from.pathname ? null : opened }
     },
     point: async (pointer, limits) => {
       limits.page().checkTarget(pointer.element)

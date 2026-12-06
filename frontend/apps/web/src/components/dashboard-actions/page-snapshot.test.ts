@@ -208,10 +208,31 @@ it('refuses a name that several different controls share and takes the ref of on
   expect(several.kind === 'several' ? several.refs : []).toContain(beta)
   expect(found(matchClickableOnPage(beta))).toBe('beta')
   expect(found(matchClickableOnPage(`button "Remove" [${beta}]`))).toBe('beta')
-  expect(found(matchClickableOnPage('Models'))).toBe('side')
+  for (const target of ['Models', '/models']) {
+    const match = matchClickableOnPage(target)
+    expect(
+      match.kind === 'several' ? match.refs.map((ref) => found(matchClickableOnPage(ref))) : [],
+    ).toEqual(['side', 'crumb'])
+  }
   document.getElementById('beta-row')?.remove()
   expect(found(matchClickableOnPage(beta))).toBe('gone')
   expect(found(matchClickableOnPage('Remove'))).toBe('alpha')
+})
+
+it('disambiguates link destinations by the requested search and fragment', () => {
+  show(`
+    <a id="all" href="/models">All</a>
+    <a id="project" href="/models?owner=project">Project</a>
+    <a id="org" href="/models?owner=org">Organization</a>
+    <a id="pool" href="/models?owner=org#pool">Pool</a>
+    <a id="help" href="/models#help">Help</a>
+    <a href="https://other.example/models#help">External</a>
+    <a href="/models#help" hidden>Hidden</a>`)
+  expect(found(matchClickableOnPage('/models'))).toBe('several')
+  expect(found(matchClickableOnPage('/models?owner=org'))).toBe('org')
+  expect(found(matchClickableOnPage('/models?owner=org#pool'))).toBe('pool')
+  expect(found(matchClickableOnPage('/models#help'))).toBe('help')
+  expect(found(matchClickableOnPage('/models#missing'))).toBe('none')
 })
 
 it('says what stands in the way of a click as the page is now', () => {

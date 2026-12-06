@@ -6,7 +6,6 @@ import { expect, it, vi } from 'vitest'
 import {
   clickTool,
   createPageTools,
-  localTurnInput,
   type PageActionHost,
   type PageClick,
   pointAtTool,
@@ -448,43 +447,6 @@ it('reports a point when the cursor arrives and holds the next call until then',
   )
   await next.result
   expect(host.find).toHaveBeenCalledTimes(2)
-})
-
-it('only closes the latest local input in a completely observed active turn', async () => {
-  const own = said('t', 'me', 'from-this-window')
-  const input = (events: AgentEvent[], hasOlderMessages = false, isWorking = true) =>
-    localTurnInput(
-      {
-        events,
-        hasOlderMessages,
-        isWorking,
-        pendingConversationInput: () => undefined,
-        sentInput: me.sent,
-      },
-      me.actorID,
-    )
-  await expect(input([own])).resolves.toBe('from-this-window')
-  await expect(input([own], true)).resolves.toBeUndefined()
-  await expect(input([own], false, false)).resolves.toBeUndefined()
-  await expect(input([own, said('t', 'other')])).resolves.toBeUndefined()
-  await expect(input([own, said('t', 'me', 'other-tab')])).resolves.toBeUndefined()
-  await expect(input([own, said('later', 'other')])).resolves.toBeUndefined()
-})
-
-it('resolves a close pressed during a send to the initiating input even without an SSE event', async () => {
-  const accepted = deferred<string>()
-  const close = localTurnInput(
-    {
-      events: [],
-      hasOlderMessages: false,
-      isWorking: false,
-      pendingConversationInput: () => accepted.promise,
-      sentInput: me.sent,
-    },
-    undefined,
-  )
-  accepted.resolve('new-input')
-  await expect(close).resolves.toBe('new-input')
 })
 
 it('never carries out a call that was called off while it waited for the one before it', async () => {

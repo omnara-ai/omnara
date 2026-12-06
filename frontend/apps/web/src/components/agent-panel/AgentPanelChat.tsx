@@ -17,7 +17,6 @@ import { AgentInteractions } from '@/components/agents/AgentInteractions'
 import { cancelAgentChatTurn } from '@/components/agents/cancel-agent-chat-turn'
 import { MessageScrollerProvider } from '@/components/ui/message-scroller'
 
-import { localTurnInput } from '../dashboard-actions/page-actions'
 import { useAssistantPage, usePageActions } from '../dashboard-actions/usePageActions'
 import { AssistantContext } from './assistant-context'
 import { AssistantWelcome } from './AssistantWelcome'
@@ -53,14 +52,14 @@ export function AgentPanelChat({
   useLayoutEffect(() => {
     cancelLocalTurnRef.current = () => {
       if (!canOperate) return
-      void localTurnInput(chat, currentActorId).then((id) => {
+      void chat.localTurnInput()?.then((id) => {
         if (id != null) cancel.mutate({ if_replying_to_input_id: id })
       })
     }
     return () => {
       cancelLocalTurnRef.current = null
     }
-  }, [canOperate, chat, currentActorId, cancel, cancelLocalTurnRef])
+  }, [canOperate, chat, cancel, cancelLocalTurnRef])
   const canSendNow =
     canOperate &&
     interactions.data != null &&

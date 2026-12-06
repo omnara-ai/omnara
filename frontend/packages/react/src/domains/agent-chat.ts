@@ -237,7 +237,8 @@ export class AgentChatSession {
   }
 
   sentInput = this.submissions.sentInput
-  pendingConversationInput = this.submissions.pendingConversationInput
+  localTurnInput = (events: AgentEvent[], isWorking: boolean) =>
+    this.submissions.localTurnInput(events, this.events, isWorking)
 
   beginBacklogInputCancellation = (inputIDs: string[]): (() => void) => {
     const ids = new Set(inputIDs)
@@ -519,7 +520,7 @@ export function useAgentChat(scope: AgentChatScope, options: AgentChatOptions): 
     sendMessage: (message) => session.sendMessage(message, inputPlacement, resolveHint),
     subscribeToolCallUpdates: session.toolCallUpdates.subscribe,
     sentInput: session.sentInput,
-    pendingConversationInput: () => session.pendingConversationInput(data.events),
+    localTurnInput: () => session.localTurnInput(data.events, projected.isWorking),
     inputBacklog: agentInputBacklogControls(
       inputBacklog,
       projected.backlogInputs,

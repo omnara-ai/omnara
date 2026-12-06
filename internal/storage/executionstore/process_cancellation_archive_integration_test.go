@@ -527,3 +527,32 @@ func TestCancelOnlyWhileReplyingToInput(t *testing.T) {
 	require.False(t, stale.Affected)
 	require.False(t, stale.RuntimeCancelRequested)
 }
+
+func TestConditionalCancelSkipsMixedActorTurn(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newProcessDaemonFixture(t, ctx, "conditional_cancel_shared")
+	store := f.Store.Execution()
+	other := mustCreateProjectOperatorUser(t, ctx, f.Store, "conditional-shared@example.com", "Other member")
+	var inputs []uuid.UUID
+	for _, userID := range []uuid.UUID{f.UserID, other.ID} {
+		input, _, _, err := store.CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
+			ProjectID: testProjectID, AgentID: f.AgentID, Actor: mustOmnaraActorParams(t, userID),
+			ContentBlocks: json.RawMessage(`[{"type":"text","text":"hello"}]`), DeliveryMode: executionstore.DeliveryModeSteering,
+			IdempotencyKey: uuid.NewString(),
+		})
+		require.NoError(t, err)
+		inputs = append(inputs, input.ID)
+	}
+	turn, found := admitNextAgentInputAndOpenTurnForTest(t, ctx, f.Store, testProjectID, f.AgentID, f.Lock.ID)
+	require.True(t, found)
+	require.Len(t, turn.Inputs, 2)
+	require.Equal(t, inputs[1], turn.Inputs[1].ID)
+	result, err := store.CancelAgent(ctx, executionstore.CancelAgentInput{
+		ProjectID: testProjectID, AgentID: f.AgentID, Actor: mustOmnaraActorParams(t, other.ID),
+		IfReplyingToInputID: turn.Inputs[1].ID,
+	})
+	require.NoError(t, err)
+	require.False(t, result.Affected)
+	require.False(t, result.RuntimeCancelRequested)
+}
