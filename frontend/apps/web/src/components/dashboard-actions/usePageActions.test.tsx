@@ -97,6 +97,11 @@ function giveElementsALayout() {
   Element.prototype.checkVisibility = () => true
 }
 
+function setVisibility(state: DocumentVisibilityState) {
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(state)
+  document.dispatchEvent(new Event('visibilitychange'))
+}
+
 function Actions({
   events,
   subscribe,
@@ -149,6 +154,7 @@ function mount(target = call.input.target, recheck?: () => void, expiresInMs = 5
   let state: ToolCallState = 'ready'
   const held = new Map<string, Promise<void>>()
   const failures = new Set<string>()
+  const resultError = vi.fn<() => Response | undefined>()
   const api = fakeApi(
     [toolCallID, retryID].flatMap((id) => {
       const path = callPath.replace(toolCallID, id)
@@ -175,6 +181,7 @@ function mount(target = call.input.target, recheck?: () => void, expiresInMs = 5
           method: 'POST',
           path: `${path}/result`,
           respond: () =>
+            resultError() ??
             jsonResponse(
               {
                 tool_call: {
@@ -238,6 +245,7 @@ function mount(target = call.input.target, recheck?: () => void, expiresInMs = 5
     follow,
     render,
     failNextRead: (id: string) => failures.add(id),
+    failNextResult: () => resultError.mockReturnValueOnce(jsonResponse({}, 503)),
     hold: (id: string) => {
       let release!: () => void
       held.set(
@@ -258,6 +266,18 @@ function mount(target = call.input.target, recheck?: () => void, expiresInMs = 5
       })
     },
   }
+}
+
+function mountButton(label = 'Inspect') {
+  giveElementsALayout()
+  const page = mount(label)
+  const clicked = vi.fn()
+  const target = <button onClick={clicked}>{label}</button>
+  const render = (events: AgentEvent[], enabled = true) => {
+    page.render(events, undefined, enabled, target)
+  }
+  render([asked])
+  return { ...page, clicked, render }
 }
 
 const proposed: AgentEvent = {
@@ -281,26 +301,27 @@ const proposed: AgentEvent = {
 it.each([
   'permission restored',
   'authorization without a notification',
+  'authorization while the tab was hidden',
   'concurrent ready notification',
 ] as const)('recovers a local ready click after %s', async (when) => {
-  giveElementsALayout()
-  const page = mount('Inspect')
-  const clicked = vi.fn()
-  const target = <button onClick={clicked}>Inspect</button>
-  page.render([asked], undefined, true, target)
+  const page = mountButton()
   if (when !== 'permission restored') {
     page.setState('awaiting_authorization')
-    page.render([asked, proposed], undefined, true, target)
+    page.render([asked, proposed])
     await vi.waitFor(() => {
       expect(page.api.requestsTo('GET', callPath)).toHaveLength(1)
     })
+    if (when === 'authorization while the tab was hidden') {
+      setVisibility('hidden')
+      setVisibility('visible')
+    }
     page.setState('ready')
-    if (when === 'concurrent ready notification') await page.announce()
+    if (when !== 'authorization without a notification') await page.announce()
   } else {
-    page.render([asked, proposed], undefined, false, target)
+    page.render([asked, proposed], false)
     await page.announce()
     expect(page.api.requestsTo('GET', callPath)).toHaveLength(0)
-    page.render([asked, proposed], undefined, true, target)
+    page.render([asked, proposed])
   }
   await vi.waitFor(
     () => {
@@ -310,22 +331,19 @@ it.each([
     },
     { timeout: 4000 },
   )
-  expect(clicked).toHaveBeenCalledTimes(1)
+  expect(page.clicked).toHaveBeenCalledTimes(1)
   expect(page.api.requestsTo('POST', `${callPath}/result`)).toHaveLength(1)
 })
 
-it.each(['hidden', 'foreign', 'completed'] as const)(
+it.each(['hidden', 'hidden before ready', 'foreign', 'completed'] as const)(
   'skips recovery of a %s proposal',
   async (why) => {
     const page = mount()
     page.render([asked])
-    if (why === 'hidden') {
-      const visibility = vi.spyOn(document, 'visibilityState', 'get')
-      visibility.mockReturnValue('hidden')
-      document.dispatchEvent(new Event('visibilitychange'))
-      await page.announce()
-      visibility.mockReturnValue('visible')
-      document.dispatchEvent(new Event('visibilitychange'))
+    if (why === 'hidden' || why === 'hidden before ready') {
+      setVisibility('hidden')
+      if (why === 'hidden') await page.announce()
+      setVisibility('visible')
     }
     const input = why === 'foreign' ? { ...asked, input_idempotency_key: 'another-tab' } : asked
     const events = [input, proposed]
@@ -362,6 +380,22 @@ function nextDashboardCall(): AgentEvent {
   }
 }
 
+it('abandons an already-ready sibling when the tab hides before its turn in line', async () => {
+  const page = mountButton()
+  const release = page.hold(toolCallID)
+  page.render([asked, proposed, nextDashboardCall()])
+  const sibling = `${callsPath}/${retryID}`
+  await vi.waitFor(() => {
+    expect(page.api.requestsTo('GET', sibling)).toHaveLength(1)
+  })
+  setVisibility('hidden')
+  release()
+  setVisibility('visible')
+  await page.announce({ ...ready, tool_call_id: retryID })
+  expect(page.api.requestsTo('GET', sibling)).toHaveLength(1)
+  expect(page.clicked).not.toHaveBeenCalled()
+})
+
 it('stops checking a proposal that keeps waiting for permission', async () => {
   vi.useFakeTimers()
   try {
@@ -383,15 +417,11 @@ it('stops checking a proposal that keeps waiting for permission', async () => {
 it.each(['slow first read', 'first read fails', 'slow second read'])(
   'recovers sibling calls in proposal order after a %s',
   async (when) => {
-    giveElementsALayout()
-    const page = mount('Inspect')
-    const clicked = vi.fn()
-    const target = <button onClick={clicked}>Inspect</button>
-    page.render([asked], undefined, true, target)
+    const page = mountButton()
     let release: (() => void) | undefined
     if (when === 'first read fails') page.failNextRead(toolCallID)
     else release = page.hold(when === 'slow first read' ? toolCallID : retryID)
-    page.render([asked, proposed, nextDashboardCall()], undefined, true, target)
+    page.render([asked, proposed, nextDashboardCall()])
     await vi.waitFor(() => {
       expect(page.api.requestsTo('GET', `${callsPath}/${retryID}`)).toHaveLength(1)
     })
@@ -414,7 +444,7 @@ it.each(['slow first read', 'first read fails', 'slow second read'])(
       },
       { timeout: 4500 },
     )
-    expect(clicked).toHaveBeenCalledTimes(2)
+    expect(page.clicked).toHaveBeenCalledTimes(2)
   },
 )
 
@@ -699,13 +729,11 @@ it.each(['hidden tab', 'loading page'])(
         loading.className = 'state-loading'
         loading.textContent = 'Private new page text'
         main.append(loading)
-        if (state === 'hidden tab') {
-          vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
-          document.dispatchEvent(new Event('visibilitychange'))
-        }
+        if (state === 'hidden tab') setVisibility('hidden')
       })
       button.addEventListener('click', clicked)
       const page = mount('Create', undefined, 2400)
+      page.failNextResult()
       page.render([asked, made])
       await page.announce()
       await vi.waitFor(
@@ -731,6 +759,25 @@ it.each(['hidden tab', 'loading page'])(
     }
   },
 )
+
+it('retries only the click report when the clock jumps after the press and the server stays ready', async () => {
+  const now = Date.now
+  let offset = 0
+  vi.spyOn(Date, 'now').mockImplementation(() => now() + offset)
+  const page = mountButton('Create')
+  page.failNextResult()
+  page.render([asked, proposed])
+  const reports = () => page.api.requestsTo('POST', `${callPath}/result`)
+  await expect.poll(reports, { timeout: 3000 }).toHaveLength(1)
+  expect(page.clicked).toHaveBeenCalledOnce()
+  offset = 60_000
+  page.render([asked, proposed], false)
+  page.render([asked, proposed])
+  await expect.poll(reports, { timeout: 3000 }).toHaveLength(2)
+  expect(page.clicked).toHaveBeenCalledOnce()
+  expect(reports()[1]?.body).toMatchObject({ outcome: 'succeeded' })
+  expect(JSON.stringify(reports()[1]?.body)).toContain('The outcome is unverified.')
+})
 
 it('returns an updated outline after unrelated text changes and accepts a fresh click', async () => {
   giveElementsALayout()

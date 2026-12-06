@@ -9,7 +9,7 @@ import type {
 import * as z from 'zod'
 
 import type { PageMatch } from './page-snapshot'
-import { type CapturedPage, PageChanged, SnapshotChanged } from './page-view'
+import { type CapturedPage, type ClickReceipts, PageChanged, SnapshotChanged } from './page-view'
 
 export const clickTool = 'dashboard_click'
 export const pointAtTool = 'dashboard_point_at'
@@ -31,7 +31,7 @@ export interface PageActionLimits {
   signal: AbortSignal
   deadline: number
   page: () => CapturedPage
-  pressed: (what: string) => void
+  pressed: (what: string, page: CapturedPage) => void
   stillWaiting: () => Promise<boolean>
 }
 
@@ -166,8 +166,6 @@ interface PlaceInLine {
   leave: () => void
 }
 
-export type ClickReceipts = Map<string, { what: string; expiresAt: number }>
-
 export function createPageTools(host: PageActionHost, clicks: ClickReceipts) {
   const seen = (limits: PageActionLimits, resetRefs = false) =>
     `What the user sees now:\n${limits.page().refresh(resetRefs)}`
@@ -176,9 +174,6 @@ export function createPageTools(host: PageActionHost, clicks: ClickReceipts) {
   const places = new Map<string, PlaceInLine>()
 
   async function inLine<T>(toolCallID: string, handle: () => Promise<T>): Promise<T | undefined> {
-    for (const [id, click] of clicks) {
-      if (click.expiresAt <= Date.now()) clicks.delete(id)
-    }
     if (places.has(toolCallID)) return undefined
     let leave: PlaceInLine['leave'] = () => undefined
     const left = new Promise<void>((resolve) => {
@@ -259,6 +254,7 @@ export function createPageTools(host: PageActionHost, clicks: ClickReceipts) {
         signal: AbortSignal.any([call.signal, place.looking, expired.signal]),
         deadline,
       }
+      let pressed = clicks.get(call.toolCallID)?.what
       const limits: PageActionLimits = {
         ...within,
         page: () => {
@@ -268,8 +264,9 @@ export function createPageTools(host: PageActionHost, clicks: ClickReceipts) {
           page.checkRoute()
           return page
         },
-        pressed: (what) => {
-          clicks.set(call.toolCallID, { what, expiresAt: call.answerBy?.getTime() ?? Infinity })
+        pressed: (what, page) => {
+          pressed = what
+          clicks.set(call.toolCallID, { what, page })
         },
         stillWaiting: async () => {
           const asked = Date.now()
@@ -284,9 +281,8 @@ export function createPageTools(host: PageActionHost, clicks: ClickReceipts) {
           `Clicked ${what}. The outcome is unverified. Ask the user to check it and send a new message from the page where they want to continue.`,
         )
       const execute = async (): Promise<CustomToolHandlerResult> => {
-        const previous = clicks.get(call.toolCallID)
-        if (previous != null) return receipt(previous.what)
         try {
+          if (pressed != null) return receipt(pressed)
           within.signal.throwIfAborted()
           if (!(await host.ours(call, within))) return { outcome: 'deferred' }
           limits.page()
@@ -303,8 +299,7 @@ export function createPageTools(host: PageActionHost, clicks: ClickReceipts) {
           limits.page()
           return result
         } catch (error) {
-          const click = clicks.get(call.toolCallID)
-          if (click != null) return receipt(click.what)
+          if (pressed != null) return receipt(pressed)
           if (within.signal.aborted && !call.signal.aborted) return { outcome: 'deferred' }
           if (error instanceof PageChanged) {
             return answer(
@@ -318,9 +313,9 @@ export function createPageTools(host: PageActionHost, clicks: ClickReceipts) {
       try {
         const result = await execute()
         call.signal.throwIfAborted()
-        return call.answerBy != null && Date.now() >= call.answerBy.getTime()
-          ? { outcome: 'deferred' }
-          : result
+        if (call.answerBy != null && Date.now() >= call.answerBy.getTime())
+          return pressed == null ? { outcome: 'deferred' } : receipt(pressed)
+        return result
       } finally {
         clearTimeout(timer)
         place.leave()
@@ -329,9 +324,6 @@ export function createPageTools(host: PageActionHost, clicks: ClickReceipts) {
 
   return {
     inLine,
-    completed: (toolCallID: string) => {
-      clicks.delete(toolCallID)
-    },
     tools: {
       [clickTool]: tool(click),
       [pointAtTool]: tool(pointAt),

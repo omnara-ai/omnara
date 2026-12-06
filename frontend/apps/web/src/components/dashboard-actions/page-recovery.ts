@@ -62,6 +62,7 @@ export async function recoverPageCalls(
   candidates: Map<string, ModelOutputEvent>,
   watching: AbortSignal,
   eligible: (id: string) => boolean,
+  acceptReady: (id: string) => boolean,
   onReady: (update: ToolCallUpdate) => void,
 ) {
   const timeout = new AbortController()
@@ -72,9 +73,15 @@ export async function recoverPageCalls(
   try {
     let dispatched = Promise.resolve()
     for (const [id, proposal] of candidates) {
-      const ready = waitForReadyCall(client, path, id, eligible, signal).catch(() => undefined)
+      const ready = waitForReadyCall(client, path, id, eligible, signal)
+        .then((call) =>
+          !watching.aborted && call?.turn_id === proposal.turn_id && eligible(id) && acceptReady(id)
+            ? call
+            : undefined,
+        )
+        .catch(() => undefined)
       dispatched = Promise.all([dispatched, ready]).then(([, call]) => {
-        if (!watching.aborted && call?.turn_id === proposal.turn_id && eligible(id)) {
+        if (!watching.aborted && call != null && eligible(id)) {
           onReady({ ...proposal, tool_call_id: id, name: call.name, state: call.state })
         }
       })

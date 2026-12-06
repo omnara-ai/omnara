@@ -20,7 +20,6 @@ import {
   wait,
 } from './assistant-cursor'
 import {
-  type ClickReceipts,
   clickTool,
   createPageTools,
   type PageActionHost,
@@ -39,7 +38,13 @@ import {
   matchOnPage,
   type PageMatch,
 } from './page-snapshot'
-import { type CapturedPage, capturePage, PageChanged, releasePreviousPages } from './page-view'
+import {
+  type CapturedPage,
+  capturePage,
+  type ClickReceipts,
+  PageChanged,
+  releasePreviousPages,
+} from './page-view'
 
 const pollMs = 150
 const targetAppearsMs = 1000
@@ -204,7 +209,7 @@ export function pageActionHost(around: Surroundings): PageActionHost {
           const destination = link == null ? null : link.pathname + link.search + link.hash
           if (link == null) press(element)
           else pressDashboardLink(element, link, router)
-          limits.pressed(what)
+          limits.pressed(what, page)
           const opened = router.history.location.href
           if (opened !== from.href && destination != null && opened !== destination)
             throw new PageChanged()
@@ -314,11 +319,11 @@ export function usePageActions(
   const { events, subscribeToolCallUpdates } = chat
   const checkProposals = useRef<((events: UseAgentChatResult['events']) => void) | null>(null)
   useLayoutEffect(() => {
-    releasePreviousPages(inputs, events)
+    releasePreviousPages(inputs, clicks, events)
     for (const event of events) {
       if (event.event_kind === 'tool_result') visibility.completed(event.tool_call_id)
     }
-  }, [events, inputs, visibility])
+  }, [events, inputs, clicks, visibility])
   useLayoutEffect(() => {
     if (!enabled) return
     const stop = new AbortController()
@@ -368,7 +373,7 @@ export function usePageActions(
       )
         return
       if (update.state === 'completed') {
-        page.completed(update.tool_call_id)
+        clicks.delete(update.tool_call_id)
         visibility.completed(update.tool_call_id)
       }
       if (
@@ -406,8 +411,7 @@ export function usePageActions(
           return
         }
         const input = owner.kind === 'ours' ? inputs.get(owner.key) : undefined
-        if (input == null || !visibility.canRecover(input) || !visibility.accept(toolCallID))
-          continue
+        if (input == null || !visibility.canRecover(input)) continue
         checked.set(toolCallID, 'checking')
         candidates.set(toolCallID, proposal)
       }
@@ -418,6 +422,7 @@ export function usePageActions(
         candidates,
         AbortSignal.any([stop.signal, visibility.signal()]),
         (id) => checked.get(id) === 'checking',
+        (id) => visibility.accept(id),
         handle,
       ).catch(leftToItsTimeout)
     }

@@ -55,10 +55,16 @@ export function capturePage(location: () => string) {
 }
 
 export type CapturedPage = ReturnType<typeof capturePage>
+export type ClickReceipts = Map<string, { what: string; page: CapturedPage }>
 
-export function releasePreviousPages(inputs: Map<string, CapturedPage>, events: AgentEvent[]) {
+export function releasePreviousPages(
+  inputs: Map<string, CapturedPage>,
+  clicks: ClickReceipts,
+  events: AgentEvent[],
+) {
   const activeTurn = latestAgentTurnID(events)
   for (const event of events) {
+    if (event.event_kind === 'tool_result') clicks.delete(event.tool_call_id)
     if (
       event.event_kind === 'agent_input' &&
       event.input_idempotency_key != null &&
@@ -66,5 +72,10 @@ export function releasePreviousPages(inputs: Map<string, CapturedPage>, events: 
     ) {
       inputs.delete(event.input_idempotency_key)
     }
+  }
+  if (clicks.size === 0) return
+  const pages = new Set(inputs.values())
+  for (const [id, click] of clicks) {
+    if (!pages.has(click.page)) clicks.delete(id)
   }
 }

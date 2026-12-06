@@ -273,18 +273,18 @@ it('counts a slow answer from when it was asked for, so a stale one cannot stret
   }
 })
 
-it('leaves an expired click result to the server if the browser resumes after its deadline', async () => {
+it('reports a press to the server even if the browser resumes after its deadline', async () => {
   vi.useFakeTimers()
   try {
     const { host, call } = setup()
     host.click.mockImplementation((_target, limits) => {
-      limits.pressed('Create')
+      limits.pressed('Create', limits.page())
       vi.setSystemTime(Date.now() + 6000)
       return Promise.resolve({ outcome: 'clicked', what: 'Create', opened: null })
     })
-    await expect(call(clickTool, { target: 'Create' }).result).resolves.toEqual({
-      outcome: 'deferred',
-    })
+    const result = await call(clickTool, { target: 'Create' }).result
+    expect(result?.outcome).toBe('succeeded')
+    expect(JSON.stringify(result)).toContain('Clicked Create. The outcome is unverified.')
   } finally {
     vi.useRealTimers()
   }
@@ -491,23 +491,41 @@ it('calls off work under way when the tab is hidden, and starts afresh once it i
   }
 })
 
-it('keeps the latest snapshot through an idle interval until another input opens a turn', () => {
+it('keeps the latest snapshot and outstanding click receipts until another input opens a turn', () => {
   const view = capturePage(() => '/')
   const inputs = new Map([
-    ['old', view],
+    ['old', capturePage(() => '/')],
     ['current', view],
-    ['queued', view],
-    ['in flight', view],
+    ['queued', capturePage(() => '/')],
+    ['in flight', capturePage(() => '/')],
+  ])
+  const clicks = new Map([
+    ['unconfirmed', { what: 'Create', page: view }],
+    ['confirmed', { what: 'Save', page: view }],
   ])
   const events = [
     { ...said('previous', 'me', 'old'), turn_sequence: 1 },
     { ...said('now', 'me', 'current'), turn_sequence: 2 },
     { ...called('previous'), turn_sequence: 1 },
   ]
-  releasePreviousPages(inputs, events)
+  releasePreviousPages(inputs, clicks, events)
   expect([...inputs.keys()]).toEqual(['current', 'queued', 'in flight'])
-  releasePreviousPages(inputs, [...events, { ...called('now'), turn_sequence: 2 }])
+  const result: AgentEvent = {
+    ...called('now'),
+    turn_sequence: 2,
+    event_kind: 'tool_result',
+    is_opening_event: false,
+    tool_call_id: 'confirmed',
+    outcome: 'succeeded',
+    content_blocks: [],
+  }
+  releasePreviousPages(inputs, clicks, [...events, result])
   expect([...inputs.keys()]).toEqual(['current', 'queued', 'in flight'])
-  releasePreviousPages(inputs, [...events, { ...said('next', 'me', 'queued'), turn_sequence: 3 }])
+  expect([...clicks.keys()]).toEqual(['unconfirmed'])
+  releasePreviousPages(inputs, clicks, [
+    ...events,
+    { ...said('next', 'me', 'queued'), turn_sequence: 3 },
+  ])
   expect([...inputs.keys()]).toEqual(['queued', 'in flight'])
+  expect(clicks.size).toBe(0)
 })
