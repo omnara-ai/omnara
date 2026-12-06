@@ -181,23 +181,31 @@ func (q *Queries) EnqueueDefaultModelProviderProvisioning(ctx context.Context, a
 }
 
 const lockDefaultModelProviderProvisioning = `-- name: LockDefaultModelProviderProvisioning :one
-SELECT creator_user_id
-FROM default_model_provider_provisioning_jobs
+SELECT 1 FROM default_model_provider_provisioning_jobs
 WHERE organization_id = $1
   AND claim_token = $2::uuid
+  AND creator_user_id = $3
+  AND installed_provider_id IS NOT DISTINCT FROM $4::uuid
 FOR UPDATE
 `
 
 type LockDefaultModelProviderProvisioningParams struct {
-	OrganizationID uuid.UUID
-	ClaimToken     uuid.UUID
+	OrganizationID      uuid.UUID
+	ClaimToken          uuid.UUID
+	CreatorUserID       uuid.UUID
+	InstalledProviderID *uuid.UUID
 }
 
-func (q *Queries) LockDefaultModelProviderProvisioning(ctx context.Context, arg LockDefaultModelProviderProvisioningParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, lockDefaultModelProviderProvisioning, arg.OrganizationID, arg.ClaimToken)
-	var creator_user_id uuid.UUID
-	err := row.Scan(&creator_user_id)
-	return creator_user_id, err
+func (q *Queries) LockDefaultModelProviderProvisioning(ctx context.Context, arg LockDefaultModelProviderProvisioningParams) (int32, error) {
+	row := q.db.QueryRow(ctx, lockDefaultModelProviderProvisioning,
+		arg.OrganizationID,
+		arg.ClaimToken,
+		arg.CreatorUserID,
+		arg.InstalledProviderID,
+	)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const markDefaultModelProviderInstalled = `-- name: MarkDefaultModelProviderInstalled :exec

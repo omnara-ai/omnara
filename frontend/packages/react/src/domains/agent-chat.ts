@@ -24,6 +24,7 @@ import { ToolCallUpdates } from './agent-chat-tool-calls'
 import {
   createAgentChatInput,
   isDefiniteSendFailure,
+  LocalChatSubmissions,
   resolveAgentChatHint,
   sameMessage,
   sdkAgentChatTransport,
@@ -88,8 +89,7 @@ export class AgentChatSession {
   private completedCalls = new Set<string>()
   private cursor: number | undefined
   private localInputs = new Map<string, LocalAgentInput>()
-  private sent = new Set<string>()
-  private conversationSend?: { key: string; acknowledged: Promise<string | undefined> }
+  private readonly submissions = new LocalChatSubmissions()
   private lastFailedSend:
     (LocalAgentInput & { resolvedHint?: { hint: string | undefined } }) | null = null
   private error: Error | undefined
@@ -160,36 +160,25 @@ export class AgentChatSession {
     const previous = this.lastFailedSend
     const retry = previous != null && sameMessage(previous, normalized) ? previous : null
     const id = retry?.id ?? crypto.randomUUID()
-    this.sent.add(id)
     let resolvedHint = retry?.resolvedHint
     this.lastFailedSend = null
     this.error = undefined
     this.errorSource = undefined
     this.localInputs.set(id, { id, ...normalized, placement })
     this.notify()
-    const submit = async () => {
-      resolvedHint ??= { hint: resolveHint == null ? undefined : await resolveHint(id) }
-      return createAgentChatInput(
-        this.transport,
-        this.client,
-        this.scope,
-        id,
-        normalized,
-        resolvedHint.hint,
-      )
-    }
     try {
-      const sending = submit()
-      if (placement === 'conversation') {
-        this.conversationSend = {
-          key: id,
-          acknowledged: sending.then(
-            (input) => input.id,
-            () => undefined,
-          ),
-        }
-      }
-      this.acceptAgentInput(id, await sending)
+      const input = await this.submissions.submit(id, placement, async () => {
+        resolvedHint ??= { hint: resolveHint == null ? undefined : await resolveHint(id) }
+        return createAgentChatInput(
+          this.transport,
+          this.client,
+          this.scope,
+          id,
+          normalized,
+          resolvedHint.hint,
+        )
+      })
+      this.acceptAgentInput(id, input)
     } catch (error) {
       if (this.inputEchoLoaded(id)) {
         this.clearLocalInput(id)
@@ -247,20 +236,8 @@ export class AgentChatSession {
     this.notify()
   }
 
-  sentInput = (idempotencyKey: string | undefined): boolean =>
-    idempotencyKey != null && this.sent.has(idempotencyKey)
-
-  pendingConversationInput = (events: AgentEvent[]): Promise<string | undefined> | undefined => {
-    const send = this.conversationSend
-    if (
-      send == null ||
-      events.some(
-        (event) => event.event_kind === 'agent_input' && event.input_idempotency_key === send.key,
-      )
-    )
-      return undefined
-    return send.acknowledged
-  }
+  sentInput = this.submissions.sentInput
+  pendingConversationInput = this.submissions.pendingConversationInput
 
   beginBacklogInputCancellation = (inputIDs: string[]): (() => void) => {
     const ids = new Set(inputIDs)
@@ -493,14 +470,7 @@ export function useAgentChat(scope: AgentChatScope, options: AgentChatOptions): 
 
   const newestLoadedSequence = sequenceNumber(history.data?.pages[0]?.data.at(-1)?.sequence)
   const session = useMemo(
-    () =>
-      new AgentChatSession({
-        client,
-        queryClient,
-        orgID,
-        projectID,
-        agentID,
-      }),
+    () => new AgentChatSession({ client, queryClient, orgID, projectID, agentID }),
     [agentID, client, orgID, projectID, queryClient],
   )
   useEffect(() => {

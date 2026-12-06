@@ -190,7 +190,7 @@ function setup() {
     describe: vi.fn((_element: Element) => 'button "New provider" primary [e2]'),
     page: vi.fn(() => ({ ...capturePage(() => '/models'), refresh: () => 'URL: /models' })),
   } satisfies PageActionHost
-  const page = createPageTools(host)
+  const page = createPageTools(host, new Map())
   function call(
     name: typeof clickTool | typeof pointAtTool,
     toolInput: CustomToolCall['input'],
@@ -268,6 +268,23 @@ it('counts a slow answer from when it was asked for, so a stale one cannot stret
       return { ready: true, leftMs: 4000 }
     })
     await expect(host.click.mock.calls[0]?.[1].stillWaiting()).resolves.toBe(false)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('leaves an expired click result to the server if the browser resumes after its deadline', async () => {
+  vi.useFakeTimers()
+  try {
+    const { host, call } = setup()
+    host.click.mockImplementation((_target, limits) => {
+      limits.pressed('Create')
+      vi.setSystemTime(Date.now() + 6000)
+      return Promise.resolve({ outcome: 'clicked', what: 'Create', opened: null })
+    })
+    await expect(call(clickTool, { target: 'Create' }).result).resolves.toEqual({
+      outcome: 'deferred',
+    })
   } finally {
     vi.useRealTimers()
   }
@@ -433,13 +450,41 @@ it('reports a point when the cursor arrives and holds the next call until then',
   expect(host.find).toHaveBeenCalledTimes(2)
 })
 
-it('only closes the latest local input in a completely observed turn', () => {
+it('only closes the latest local input in a completely observed active turn', async () => {
   const own = said('t', 'me', 'from-this-window')
-  expect(localTurnInput([own], me, false)).toBe('from-this-window')
-  expect(localTurnInput([own], me, true)).toBeUndefined()
-  expect(localTurnInput([own, said('t', 'other')], me, false)).toBeUndefined()
-  expect(localTurnInput([own, said('t', 'me', 'other-tab')], me, false)).toBeUndefined()
-  expect(localTurnInput([own, said('later', 'other')], me, false)).toBeUndefined()
+  const input = (events: AgentEvent[], hasOlderMessages = false, isWorking = true) =>
+    localTurnInput(
+      {
+        events,
+        hasOlderMessages,
+        isWorking,
+        pendingConversationInput: () => undefined,
+        sentInput: me.sent,
+      },
+      me.actorID,
+    )
+  await expect(input([own])).resolves.toBe('from-this-window')
+  await expect(input([own], true)).resolves.toBeUndefined()
+  await expect(input([own], false, false)).resolves.toBeUndefined()
+  await expect(input([own, said('t', 'other')])).resolves.toBeUndefined()
+  await expect(input([own, said('t', 'me', 'other-tab')])).resolves.toBeUndefined()
+  await expect(input([own, said('later', 'other')])).resolves.toBeUndefined()
+})
+
+it('resolves a close pressed during a send to the initiating input even without an SSE event', async () => {
+  const accepted = deferred<string>()
+  const close = localTurnInput(
+    {
+      events: [],
+      hasOlderMessages: false,
+      isWorking: false,
+      pendingConversationInput: () => accepted.promise,
+      sentInput: me.sent,
+    },
+    undefined,
+  )
+  accepted.resolve('new-input')
+  await expect(close).resolves.toBe('new-input')
 })
 
 it('never carries out a call that was called off while it waited for the one before it', async () => {

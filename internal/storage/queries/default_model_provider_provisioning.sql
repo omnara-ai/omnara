@@ -68,10 +68,11 @@ RETURNING
     job.claim_token, job.installed_provider_id;
 
 -- name: LockDefaultModelProviderProvisioning :one
-SELECT creator_user_id
-FROM default_model_provider_provisioning_jobs
+SELECT 1 FROM default_model_provider_provisioning_jobs
 WHERE organization_id = sqlc.arg(organization_id)
   AND claim_token = sqlc.arg(claim_token)::uuid
+  AND creator_user_id = sqlc.arg(creator_user_id)
+  AND installed_provider_id IS NOT DISTINCT FROM sqlc.narg(installed_provider_id)::uuid
 FOR UPDATE;
 
 -- name: CompleteDefaultModelProviderProvisioning :execrows

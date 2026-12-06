@@ -1,3 +1,4 @@
+import type { UseAgentChatResult } from '@omnara/react'
 import type {
   AgentEvent,
   CustomToolCall,
@@ -9,7 +10,7 @@ import type {
 import * as z from 'zod'
 
 import type { PageMatch } from './page-snapshot'
-import { type CapturedPage, PageChanged } from './page-view'
+import { type CapturedPage, PageChanged, SnapshotChanged } from './page-view'
 
 export const clickTool = 'dashboard_click'
 export const pointAtTool = 'dashboard_point_at'
@@ -31,6 +32,7 @@ export interface PageActionLimits {
   signal: AbortSignal
   deadline: number
   page: () => CapturedPage
+  pressed: (what: string) => void
   stillWaiting: () => Promise<boolean>
 }
 
@@ -80,12 +82,21 @@ export function whoseCall(
     : { kind: 'another' }
 }
 
-export function localTurnInput(events: AgentEvent[], asker: Asker, olderEventsExist: boolean) {
+export async function localTurnInput(
+  chat: Pick<
+    UseAgentChatResult,
+    'events' | 'isWorking' | 'hasOlderMessages' | 'pendingConversationInput' | 'sentInput'
+  >,
+  actorID: string | undefined,
+) {
+  const pending = chat.pendingConversationInput()
+  if (pending != null) return pending
+  const { events } = chat
   const turnID = events.at(-1)?.turn_id
-  if (asker.actorID == null || turnID == null) return undefined
+  if (!chat.isWorking || actorID == null || turnID == null) return undefined
   const turn = events.filter((event) => event.turn_id === turnID)
-  if (turn.length === events.length && olderEventsExist) return undefined
-  return localInput(turn, asker)?.agent_input_id
+  if (turn.length === events.length && chat.hasOlderMessages) return undefined
+  return localInput(turn, { actorID, sent: chat.sentInput })?.agent_input_id
 }
 
 export function whileLooking() {
@@ -142,13 +153,19 @@ interface PlaceInLine {
   leave: () => void
 }
 
-export function createPageTools(host: PageActionHost) {
-  const seen = (limits: PageActionLimits) => `What the user sees now:\n${limits.page().refresh()}`
+export type ClickReceipts = Map<string, { what: string; expiresAt: number }>
+
+export function createPageTools(host: PageActionHost, clicks: ClickReceipts) {
+  const seen = (limits: PageActionLimits, resetRefs = false) =>
+    `What the user sees now:\n${limits.page().refresh(resetRefs)}`
 
   let endOfLine: Promise<void> = Promise.resolve()
   const places = new Map<string, PlaceInLine>()
 
   async function inLine<T>(toolCallID: string, handle: () => Promise<T>): Promise<T | undefined> {
+    for (const [id, click] of clicks) {
+      if (click.expiresAt <= Date.now()) clicks.delete(id)
+    }
     if (places.has(toolCallID)) return undefined
     let leave: PlaceInLine['leave'] = () => undefined
     const left = new Promise<void>((resolve) => {
@@ -229,6 +246,9 @@ export function createPageTools(host: PageActionHost) {
           page.checkRoute()
           return page
         },
+        pressed: (what) => {
+          clicks.set(call.toolCallID, { what, expiresAt: call.answerBy?.getTime() ?? Infinity })
+        },
         stillWaiting: async () => {
           const asked = Date.now()
           const now = await host.read(call, within).catch(() => null)
@@ -236,23 +256,49 @@ export function createPageTools(host: PageActionHost) {
           return now.leftMs == null || asked + now.leftMs - answerDeliveryMs > Date.now()
         },
       }
-      try {
-        within.signal.throwIfAborted()
-        if (!(await host.ours(call, within))) return { outcome: 'deferred' }
-        limits.page()
-        const result = await carryOut(call, limits)
-        limits.page()
-        return result
-      } catch (error) {
-        const userStoppedLooking = within.signal.aborted && !call.signal.aborted
-        if (error instanceof PageChanged) {
-          return answer(
-            'failed',
-            'The page changed since the assistant saw it. Ask the user for a fresh message on this page.',
-          )
+      const receipt = (what: string) =>
+        answer(
+          'succeeded',
+          `Clicked ${what}. The resulting page could not be verified. Check the outcome before taking further action.`,
+        )
+      const execute = async (): Promise<CustomToolHandlerResult> => {
+        const previous = clicks.get(call.toolCallID)
+        if (previous != null) return receipt(previous.what)
+        try {
+          within.signal.throwIfAborted()
+          if (!(await host.ours(call, within))) return { outcome: 'deferred' }
+          limits.page()
+          let result
+          try {
+            result = await carryOut(call, limits)
+          } catch (error) {
+            if (!(error instanceof SnapshotChanged)) throw error
+            result = answer(
+              'failed',
+              `The page has changed. Choose a target from this updated outline.\n\n${seen(limits, true)}`,
+            )
+          }
+          limits.page()
+          return result
+        } catch (error) {
+          const click = clicks.get(call.toolCallID)
+          if (click != null) return receipt(click.what)
+          if (within.signal.aborted && !call.signal.aborted) return { outcome: 'deferred' }
+          if (error instanceof PageChanged) {
+            return answer(
+              'failed',
+              'The page changed since the assistant saw it. Ask the user for a fresh message on this page.',
+            )
+          }
+          throw error
         }
-        if (userStoppedLooking) return { outcome: 'deferred' }
-        throw error
+      }
+      try {
+        const result = await execute()
+        call.signal.throwIfAborted()
+        return call.answerBy != null && Date.now() >= call.answerBy.getTime()
+          ? { outcome: 'deferred' }
+          : result
       } finally {
         place.leave()
       }
@@ -260,6 +306,9 @@ export function createPageTools(host: PageActionHost) {
 
   return {
     inLine,
+    completed: (toolCallID: string) => {
+      clicks.delete(toolCallID)
+    },
     tools: {
       [clickTool]: tool(click),
       [pointAtTool]: tool(pointAt),

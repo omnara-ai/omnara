@@ -49,10 +49,18 @@ func TestAssistantModelEditsAndUpgrade(t *testing.T) {
 	}
 	fieldEdit := func(path, value string) map[string]any {
 		t.Helper()
-		body := fmt.Sprintf(`{"targets":[{"type":"agent","agent_id":%q}],"edits":[{"type":"set","path":%q,"value":%s}]}`, agentID, path, value)
+		body := fmt.Sprintf(`{"targets":[{"type":"agent","agent_id":%q}],
+ "edits":[{"type":"set","path":%q,"value":%s}]}`, agentID, path, value)
 		return editAgentConfigs(t, handler, project, body, "", http.StatusOK)[0]
 	}
 	source, originalModel, _ := current()
+	operator, operatorHeaders := assistantProjectViewer(t, pool, project)
+	_, err := pool.Exec(ctx, `UPDATE project_memberships SET role='operator'
+ WHERE project_id=$1 AND org_membership_id IN (SELECT id FROM org_memberships WHERE user_id=$2)`,
+		project.ProjectUUID, operator.ID)
+	require.NoError(t, err)
+	requestJSONWithHeaders(t, handler, http.MethodPost, project.ProjectPath+"/agents/"+agentID+"/config",
+		`{"source_format":"yaml","source":`+quotedJSONString(source)+`}`, "", http.StatusForbidden, operatorHeaders)
 	otherModel := mustPublicHTTPID(t, publicid.KindConfiguredModel, testutil.RequireType[string](t, other["id"]))
 	require.Equal(t, "updated", fieldEdit("/model/name", `"other"`)["status"])
 	_, selected, _ := current()
@@ -76,7 +84,8 @@ func TestAssistantModelEditsAndUpgrade(t *testing.T) {
 		full(edited.Source, http.StatusConflict)
 	}
 	secret := requestJSONWithHeaders(t, handler, "POST", orgPath+"/secrets",
-		fmt.Sprintf(`{"owner":{"kind":"project","project_id":%q},"name":"legacy-assistant-key","material":{"kind":"generic","value":"fixture-key"}}`, project.ProjectID),
+		fmt.Sprintf(`{"owner":{"kind":"project","project_id":%q},"name":"legacy-assistant-key",
+ "material":{"kind":"generic","value":"fixture-key"}}`, project.ProjectID),
 		"", http.StatusCreated, headers)
 	secretID := testutil.RequireType[string](t, secret["id"])
 	old := createPublicHTTPAgentConfig(t, handler, project, "", "yaml", fmt.Sprintf(`instruction: Earlier release
@@ -88,7 +97,7 @@ mcp:
     deferred: true
     permission: {mode: always_allow}
 `, secretID), project.AdminToken, http.StatusCreated)
-	_, err := pool.Exec(ctx, `UPDATE agents SET omnara_assistant_definition_version=1, current_config_id=$2 WHERE id=$1`,
+	_, err = pool.Exec(ctx, `UPDATE agents SET omnara_assistant_definition_version=1, current_config_id=$2 WHERE id=$1`,
 		agentUUID, mustPublicHTTPID(t, publicid.KindAgentConfig, testutil.RequireType[string](t, old["id"])))
 	require.NoError(t, err)
 	panel := func() map[string]any {

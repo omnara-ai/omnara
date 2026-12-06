@@ -130,7 +130,7 @@ test('creates an assistant, isolates it across organizations, and restores the s
   await expect(panel.getByText(question, { exact: true })).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('assistant-desktop.png') })
   await page.setViewportSize(mobile)
-  await expect(panel).toBeInViewport()
+  await expect(panel).toBeInViewport({ ratio: 1 })
   await expect(composer).toBeInViewport()
   await page.screenshot({ path: testInfo.outputPath('assistant-mobile.png') })
   await page.setViewportSize(desktop)

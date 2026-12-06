@@ -72,11 +72,8 @@ func assistantProjectViewer(
 func assistantBody(t *testing.T, pool *pgxpool.Pool, project publicHTTPProject) string {
 	t.Helper()
 	var model uuid.UUID
-	require.NoError(
-		t,
-		pool.QueryRow(t.Context(), "SELECT configured_model_id FROM project_model_grants WHERE project_id=$1", project.ProjectUUID).
-			Scan(&model),
-	)
+	const query = "SELECT configured_model_id FROM project_model_grants WHERE project_id=$1"
+	require.NoError(t, pool.QueryRow(t.Context(), query, project.ProjectUUID).Scan(&model))
 	return fmt.Sprintf(
 		`{"project_id":%q,"model_id":%q}`,
 		project.ProjectID,

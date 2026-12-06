@@ -5,7 +5,7 @@ WHERE org_id = sqlc.arg(org_id) AND user_id = sqlc.arg(user_id)::uuid;
 -- name: LockMemberAssistant :one
 SELECT omnara_assistant_agent_id FROM org_memberships
 WHERE org_id = sqlc.arg(org_id) AND user_id = sqlc.arg(user_id)::uuid
-FOR UPDATE;
+FOR NO KEY UPDATE;
 
 -- name: SetMemberAssistant :exec
 UPDATE org_memberships SET omnara_assistant_agent_id = sqlc.narg(agent_id)

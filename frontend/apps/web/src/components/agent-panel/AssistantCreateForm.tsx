@@ -1,32 +1,33 @@
 import type { useCreateAssistantAgent } from '@omnara/react'
-import type { VisibleProject } from '@omnara/sdk'
+import type { CurrentUserOrg, VisibleProject } from '@omnara/sdk'
 import { useRef, useState } from 'react'
 
 import { ProjectModelCreateButton } from '@/components/projects/CreateModelButton'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
+import { canManageOrg } from '@/lib/permissions'
 
 import { ModelPicker } from './pickers'
 import { useAssistantModels } from './useAssistantModels'
 
 export function AssistantCreateForm({
-  orgID,
+  org,
   project,
   create,
   disabled,
 }: {
-  orgID: string
+  org: CurrentUserOrg
   project: VisibleProject
   create: ReturnType<typeof useCreateAssistantAgent>
   disabled: boolean
 }) {
   const [modelID, setModelID] = useState('')
   const attempt = useRef<{ modelID: string; key: string } | null>(null)
-  const { query, models } = useAssistantModels(orgID, project.id)
+  const { query, models } = useAssistantModels(org.id, project.id)
   const model = models.find((item) => item.model.id === modelID) ?? models[0] ?? null
   if (query.isSuccess && !query.hasNextPage && model == null) {
-    return project.access.can_manage_access ? (
-      <ProjectModelCreateButton orgId={orgID} projectId={project.id}>
+    return canManageOrg(org.role) && project.access.can_manage_access ? (
+      <ProjectModelCreateButton orgId={org.id} projectId={project.id}>
         Add a model
       </ProjectModelCreateButton>
     ) : (

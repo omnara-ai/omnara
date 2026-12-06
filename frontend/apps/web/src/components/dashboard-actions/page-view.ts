@@ -1,8 +1,9 @@
 import type { AgentEvent } from '@omnara/sdk'
 
-import { pageSnapshot } from './page-snapshot'
+import { discardPageRefs, pageSnapshot } from './page-snapshot'
 
 export class PageChanged extends Error {}
+export class SnapshotChanged extends Error {}
 
 export function capturePage(location: () => string) {
   let route = location()
@@ -35,7 +36,7 @@ export function capturePage(location: () => string) {
         normalize(outline) !== normalize(pageSnapshot()) ||
         (element instanceof HTMLAnchorElement && target.href !== element.href)
       ) {
-        throw new PageChanged()
+        throw new SnapshotChanged()
       }
     },
     click(action: () => void) {
@@ -43,8 +44,9 @@ export function capturePage(location: () => string) {
       action()
       route = location()
     },
-    refresh() {
+    refresh(resetRefs = false) {
       checkRoute()
+      if (resetRefs) discardPageRefs()
       outline = read()
       return outline
     },

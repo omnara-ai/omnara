@@ -15,7 +15,7 @@ const fadeMs = 300
 
 export const cursorClickMs = glideMs + restMs + pressMs
 
-async function wait(ms: number, signal: AbortSignal): Promise<void> {
+export async function wait(ms: number, signal: AbortSignal): Promise<void> {
   await new Promise<void>((resolve) => {
     const timer = setTimeout(done, ms)
     function done() {

@@ -52,10 +52,13 @@ func TestOrgMemberAssistantMigration(t *testing.T) {
 			h.agent, ids.OrgID, h.project, config.ID, h.version)
 		batch.Queue(`INSERT INTO agent_inputs(id,project_id,agent_id,state,queued_at) VALUES($1,$2,$3,'received',now())`,
 			h.input, h.project, h.agent)
-		batch.Queue(`INSERT INTO content_blocks(agent_id,owner_kind,owner_agent_input_id,ordinal,block_kind,text_content,created_at)
+		batch.Queue(`INSERT INTO content_blocks(agent_id,owner_kind,owner_agent_input_id,ordinal,
+ block_kind,text_content,created_at)
 			VALUES($1,'agent_input',$2,0,'text',$3,now())`, h.agent, h.input, h.text)
 		batch.Queue(`INSERT INTO agent_events(id,agent_id,turn_id,sequence,event_kind,agent_input_id,
-			idempotency_key,is_opening_event,created_at) VALUES($1,$2,$3,1,'agent_input',$4::uuid,'agent_input:'||$4::text,true,now())`, h.event, h.agent, turn, h.input)
+			idempotency_key,is_opening_event,created_at)
+ VALUES($1,$2,$3,1,'agent_input',$4::uuid,'agent_input:'||$4::text,true,now())`,
+			h.event, h.agent, turn, h.input)
 		batch.Queue(`INSERT INTO agent_turns(id,agent_id,turn_sequence,latest_event_id,latest_semantic_event_id)
 			VALUES($1,$2,1,$3,$3)`, turn, h.agent, h.event)
 		batch.Queue(`UPDATE agent_inputs SET state='resolved',admitted_event_id=$2,admitted_at=now(),resolved_at=now()
@@ -66,7 +69,8 @@ func TestOrgMemberAssistantMigration(t *testing.T) {
 	otherOrg, unmarkedUser, foreignUser := uuid.New(), uuid.New(), uuid.New()
 	var memberships pgx.Batch
 	memberships.Queue(`INSERT INTO orgs(id,name,created_at,updated_at) VALUES($1,'Other org',now(),now())`, otherOrg)
-	memberships.Queue(`INSERT INTO users(id,created_at,updated_at) VALUES($1,now(),now()),($2,now(),now())`, unmarkedUser, foreignUser)
+	memberships.Queue(`INSERT INTO users(id,created_at,updated_at) VALUES($1,now(),now()),($2,now(),now())`,
+		unmarkedUser, foreignUser)
 	memberships.Queue(`INSERT INTO org_memberships(org_id,user_id,role,created_at) VALUES
 		($1,$3,'member',now()),($2,$3,'member',now()),($1,$4,'member',now()),($2,$5,'member',now())`,
 		ids.OrgID, otherOrg, ids.ProviderAdminUserID, unmarkedUser, foreignUser)
@@ -74,7 +78,7 @@ func TestOrgMemberAssistantMigration(t *testing.T) {
 		ids.ProviderAdminUserID, unmarkedUser, foreignUser, marked, ordinary)
 	require.NoError(t, pool.SendBatch(ctx, &memberships).Close())
 
-	require.NoError(t, applyProductionPostgresMigrationsThrough(t, ctx, db, 87))
+	require.NoError(t, applyProductionPostgresMigrationsThrough(t, ctx, db, 90))
 	for _, membership := range []struct {
 		org, user uuid.UUID
 		assistant *uuid.UUID
@@ -85,8 +89,8 @@ func TestOrgMemberAssistantMigration(t *testing.T) {
 		{otherOrg, foreignUser, nil},
 	} {
 		var assistant *uuid.UUID
-		require.NoError(t, pool.QueryRow(ctx, `SELECT omnara_assistant_agent_id FROM org_memberships WHERE org_id=$1 AND user_id=$2`,
-			membership.org, membership.user).Scan(&assistant))
+		const query = "SELECT omnara_assistant_agent_id FROM org_memberships WHERE org_id=$1 AND user_id=$2"
+		require.NoError(t, pool.QueryRow(ctx, query, membership.org, membership.user).Scan(&assistant))
 		require.Equal(t, membership.assistant, assistant)
 	}
 	for _, h := range histories {

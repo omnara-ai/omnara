@@ -53,20 +53,9 @@ export function AgentPanelChat({
   useLayoutEffect(() => {
     cancelLocalTurnRef.current = () => {
       if (!canOperate) return
-      const input =
-        chat.pendingConversationInput() ??
-        (chat.isWorking
-          ? localTurnInput(
-              chat.events,
-              { actorID: currentActorId, sent: chat.sentInput },
-              chat.hasOlderMessages,
-            )
-          : undefined)
-      if (input != null) {
-        void Promise.resolve(input).then((id) => {
-          if (id != null) cancel.mutate({ if_replying_to_input_id: id })
-        })
-      }
+      void localTurnInput(chat, currentActorId).then((id) => {
+        if (id != null) cancel.mutate({ if_replying_to_input_id: id })
+      })
     }
     return () => {
       cancelLocalTurnRef.current = null

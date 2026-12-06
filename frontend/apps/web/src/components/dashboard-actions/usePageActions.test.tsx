@@ -16,11 +16,12 @@ import { fakeId } from '@/test/fixtures'
 import { setupTestRoot } from '@/test/react-act'
 
 import { clickTool } from './page-actions'
-import { capturePage } from './page-view'
-import { pageActionHost, useAssistantPage, usePageActions } from './usePageActions'
+import { matchOnPage, pageSnapshot } from './page-snapshot'
+import { useAssistantPage, usePageActions } from './usePageActions'
 
 const scope = { orgID: fakeId('org'), projectID: fakeId('proj'), agentID: fakeId('agt') }
 const toolCallID = fakeId('tcl')
+const retryID = `tcl_${'b'.repeat(26)}`
 const turnID = fakeId('trn')
 const actorID = fakeId('act')
 const callPath = `/api/v1/orgs/${scope.orgID}/projects/${scope.projectID}/agents/${scope.agentID}/tool-calls/${toolCallID}`
@@ -76,9 +77,11 @@ function Actions({
   events,
   subscribe,
   loadOlder,
+  enabled,
 }: {
   events: AgentEvent[]
   subscribe: Subscribe
+  enabled: boolean
   loadOlder?: () => void
 }) {
   const page = useAssistantPage((snapshot) => snapshot())
@@ -98,7 +101,7 @@ function Actions({
     },
     actorID,
     page,
-    true,
+    enabled,
     { point: () => undefined, follow: () => undefined },
   )
   return null
@@ -110,38 +113,55 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-function mount(target = call.input.target, recheck?: () => void) {
+function mount(target = call.input.target, recheck?: () => void, expiresInMs = 5000) {
   const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() })
-  let reads = 0
-  const api = fakeApi([
-    {
-      method: 'GET',
-      path: callPath,
-      respond: () => {
-        if (++reads === 2) recheck?.()
-        return jsonResponse({ ...call, input: { target }, state: 'ready', expires_in_ms: 5000 })
-      },
-    },
-    {
-      method: 'POST',
-      path: `${callPath}/result`,
-      respond: () =>
-        jsonResponse(
-          {
-            tool_call: { ...call, state: 'completed', outcome: 'failed', completed_at: stamp },
-            tool_result: {
-              event_id: fakeId('evt'),
-              agent_id: scope.agentID,
-              tool_call_id: toolCallID,
-              outcome: 'failed',
-              content_blocks: [{ type: 'text', text: 'Recorded.' }],
-              created_at: stamp,
-            },
+  const api = fakeApi(
+    [toolCallID, retryID].flatMap((id) => {
+      const path = callPath.replace(toolCallID, id)
+      let reads = 0
+      return [
+        {
+          method: 'GET',
+          path,
+          respond: () => {
+            if (++reads === 2) recheck?.()
+            return jsonResponse({
+              ...call,
+              id,
+              input: { target },
+              state: 'ready',
+              expires_in_ms: expiresInMs,
+            })
           },
-          201,
-        ),
-    },
-  ])
+        },
+        {
+          method: 'POST',
+          path: `${path}/result`,
+          respond: () =>
+            jsonResponse(
+              {
+                tool_call: {
+                  ...call,
+                  id,
+                  state: 'completed',
+                  outcome: 'failed',
+                  completed_at: stamp,
+                },
+                tool_result: {
+                  event_id: fakeId('evt'),
+                  agent_id: scope.agentID,
+                  tool_call_id: id,
+                  outcome: 'failed',
+                  content_blocks: [{ type: 'text', text: 'Recorded.' }],
+                  created_at: stamp,
+                },
+              },
+              201,
+            ),
+        },
+      ]
+    }),
+  )
   const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', maxRetries: 0 })
   client.setConfig({ fetch: api.fetch })
   let announce: ToolCallUpdateListener = () => undefined
@@ -149,12 +169,17 @@ function mount(target = call.input.target, recheck?: () => void) {
     announce = listener
     return () => undefined
   }
-  const render = (events: AgentEvent[], loadOlder?: () => void) => {
+  const render = (events: AgentEvent[], loadOlder?: () => void, enabled = true) => {
     act(() => {
       dom.root.render(
         <OmnaraClientProvider client={client}>
           <RouterContextProvider router={router}>
-            <Actions events={events} subscribe={subscribe} loadOlder={loadOlder} />
+            <Actions
+              events={events}
+              subscribe={subscribe}
+              loadOlder={loadOlder}
+              enabled={enabled}
+            />
           </RouterContextProvider>
         </OmnaraClientProvider>,
       )
@@ -214,43 +239,6 @@ it('loads the start of a turn that began before the conversation on hand, then c
   expect(loadOlder).toHaveBeenCalled()
 })
 
-it('withholds the new page after the user stopped looking as the click landed', async () => {
-  giveElementsALayout()
-  const looking = new AbortController()
-  const button = document.createElement('button')
-  button.textContent = 'Open'
-  button.addEventListener('click', () => {
-    looking.abort()
-  })
-  dom.container.append(button)
-  const page = capturePage(() => window.location.href)
-  const host = pageActionHost({
-    router: {
-      getMatchedRoutes: () => [null, null, null],
-      history: { push: () => undefined },
-      state: { isLoading: false },
-    },
-    looking: () => looking.signal,
-    whose: () => ({ kind: 'ours', key: 'sent-here' }),
-    page: () => page,
-    loadEarlierConversation: () => undefined,
-    read: () => Promise.resolve({ ready: true, leftMs: 5000 }),
-    point: () => undefined,
-    follow: () => undefined,
-  })
-  const clicked = host.click(button, {
-    signal: looking.signal,
-    deadline: Date.now() + 5000,
-    page: () => {
-      looking.signal.throwIfAborted()
-      return page
-    },
-    stillWaiting: () => Promise.resolve(true),
-  })
-  await expect(clicked).rejects.toThrow()
-  expect(looking.signal.aborted).toBe(true)
-})
-
 it('ignores program, unrelated tool and wrong organization notifications before reading calls', async () => {
   const page = mount()
   page.render([asked, made])
@@ -285,7 +273,9 @@ it.each(['before the call', 'during the readiness check', 'while the clicked pag
       await vi.waitFor(() => {
         const results = page.api.requestsTo('POST', `${callPath}/result`)
         expect(results).toHaveLength(1)
-        expect(results[0]?.body).toMatchObject({ outcome: 'failed' })
+        const pressed = when === 'while the clicked page settles'
+        expect(results[0]?.body).toMatchObject({ outcome: pressed ? 'succeeded' : 'failed' })
+        if (pressed) expect(JSON.stringify(results[0]?.body)).toContain('Clicked button')
         expect(JSON.stringify(results[0]?.body)).not.toContain('Confidential')
       })
       expect(clicked).toHaveBeenCalledTimes(when === 'while the clicked page settles' ? 1 : 0)
@@ -301,6 +291,8 @@ it('does not click a control repurposed in place after the input was sent', asyn
   button.textContent = 'Inspect'
   dom.container.before(button)
   try {
+    const originalRef = /button "Inspect" \[(e\d+)\]/.exec(pageSnapshot())?.[1]
+    expect(originalRef).toBeDefined()
     const page = mount('Inspect', () => {
       button.textContent = 'Delete'
     })
@@ -313,8 +305,105 @@ it('does not click a control repurposed in place after the input was sent', asyn
         outcome: 'failed',
       })
     })
+    expect(JSON.stringify(page.api.requestsTo('POST', `${callPath}/result`)[0]?.body)).toContain(
+      'Delete',
+    )
+    expect(matchOnPage(originalRef ?? '')).toEqual({ kind: 'gone' })
     expect(click).not.toHaveBeenCalled()
   } finally {
     button.remove()
+  }
+})
+
+it.each(['hidden tab', 'loading page'])(
+  'reports the press without an outline for a %s',
+  async (state) => {
+    giveElementsALayout()
+    const main = document.createElement('main')
+    const button = document.createElement('button')
+    button.textContent = 'Create'
+    main.append(button)
+    dom.container.before(main)
+    try {
+      const clicked = vi.fn(() => {
+        const loading = document.createElement('div')
+        loading.className = 'state-loading'
+        loading.textContent = 'Private new page text'
+        main.append(loading)
+        if (state === 'hidden tab') {
+          vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+          document.dispatchEvent(new Event('visibilitychange'))
+        }
+      })
+      button.addEventListener('click', clicked)
+      const page = mount('Create', undefined, 2400)
+      page.render([asked, made])
+      await page.announce()
+      await vi.waitFor(
+        () => {
+          const response = page.api.requestsTo('POST', `${callPath}/result`)[0]?.body
+          expect(response).toMatchObject({ outcome: 'succeeded' })
+          expect(JSON.stringify(response)).toContain('Clicked button')
+          expect(JSON.stringify(response)).not.toContain('Private new page')
+        },
+        { timeout: 3200 },
+      )
+      page.render([asked, made], undefined, false)
+      page.render([asked, made])
+      await page.announce()
+      await vi.waitFor(() => {
+        expect(page.api.requestsTo('POST', `${callPath}/result`)[1]?.body).toMatchObject({
+          outcome: 'succeeded',
+        })
+      })
+      expect(clicked).toHaveBeenCalledTimes(1)
+    } finally {
+      main.remove()
+    }
+  },
+)
+
+it('returns an updated outline after unrelated text changes and accepts a fresh click', async () => {
+  giveElementsALayout()
+  const section = document.createElement('section')
+  const button = document.createElement('button')
+  const heading = document.createElement('h2')
+  button.textContent = 'Inspect'
+  heading.textContent = 'Old heading'
+  section.append(heading, button)
+  dom.container.before(section)
+  try {
+    const click = vi.fn()
+    button.addEventListener('click', click)
+    const page = mount('Inspect')
+    page.render([asked, made])
+    heading.textContent = 'Updated heading'
+    await page.announce()
+    await vi.waitFor(() => {
+      const result = page.api.requestsTo('POST', `${callPath}/result`)[0]?.body
+      expect(result).toMatchObject({ outcome: 'failed' })
+      expect(JSON.stringify(result)).toContain('Updated heading')
+    })
+    expect(click).not.toHaveBeenCalled()
+    if (made.event_kind !== 'model_output') throw new Error('Expected model output')
+    page.render([
+      asked,
+      made,
+      {
+        ...made,
+        sequence: 3,
+        content_blocks: made.content_blocks.map((block) =>
+          block.type === 'tool_call' ? { ...block, tool_call_id: retryID } : block,
+        ),
+      },
+    ])
+    await page.announce({ ...ready, tool_call_id: retryID })
+    await vi.waitFor(() => {
+      const retry = page.api.requestsTo('POST', `${callPath.replace(toolCallID, retryID)}/result`)
+      expect(retry[0]?.body).toMatchObject({ outcome: 'succeeded' })
+    })
+    expect(click).toHaveBeenCalledTimes(1)
+  } finally {
+    section.remove()
   }
 })

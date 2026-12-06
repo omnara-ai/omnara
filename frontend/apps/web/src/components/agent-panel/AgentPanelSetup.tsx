@@ -68,7 +68,7 @@ export function AgentPanelSetup({ org, panel }: { org: CurrentUserOrg; panel: Ag
           {project != null ? (
             <AssistantCreateForm
               key={project.id}
-              orgID={org.id}
+              org={org}
               project={project}
               create={create}
               disabled={pending}

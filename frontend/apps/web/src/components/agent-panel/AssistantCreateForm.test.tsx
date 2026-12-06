@@ -126,7 +126,7 @@ it('creates with the prefilled project and the first model that supports tools, 
     const create = useCreateAssistantAgent(org.id)
     return data?.selection != null ? null : (
       <AssistantCreateForm
-        orgID={org.id}
+        org={org}
         project={project}
         create={create}
         disabled={create.isPending}
@@ -183,7 +183,7 @@ it('changes only the assistant model and keeps the editor open if activation fai
             {
               target: { type: 'agent', agent_id: agentID },
               status: fail ? 'failed' : 'updated',
-              ...(fail ? { error: 'Model grant changed' } : {}),
+              error: fail ? 'Model grant changed' : '',
             },
           ],
         }),
@@ -193,7 +193,7 @@ it('changes only the assistant model and keeps the editor open if activation fai
   client.setConfig({ fetch: api.fetch })
   const close = vi.fn()
   const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  await act(async () => {
+  act(() => {
     dom.root.render(
       <OmnaraClientProvider client={client}>
         <QueryClientProvider client={cache}>
@@ -208,7 +208,7 @@ it('changes only the assistant model and keeps the editor open if activation fai
       </OmnaraClientProvider>,
     )
   })
-  await act(async () => {
+  act(() => {
     dom.container.querySelector<HTMLButtonElement>('#assistant-model')?.click()
   })
   const item = () =>
@@ -218,14 +218,14 @@ it('changes only the assistant model and keeps the editor open if activation fai
   await waitForUI(() => {
     expect(item()).toBeDefined()
   })
-  await act(async () => {
+  act(() => {
     item()?.click()
   })
   const save = () =>
     [...dom.container.querySelectorAll('button')].find(
       (element) => element.textContent === 'Save model',
     )
-  await act(async () => {
+  act(() => {
     save()?.click()
   })
   await waitForUI(() => {
@@ -233,7 +233,7 @@ it('changes only the assistant model and keeps the editor open if activation fai
   })
   expect(close).not.toHaveBeenCalled()
   fail = false
-  await act(async () => {
+  act(() => {
     save()?.click()
   })
   await waitForUI(() => {

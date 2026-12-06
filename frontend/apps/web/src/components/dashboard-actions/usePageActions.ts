@@ -12,8 +12,10 @@ import {
   press,
   pressWithCursor,
   releaseCursor,
+  wait,
 } from './assistant-cursor'
 import {
+  type ClickReceipts,
   clickTool,
   createPageTools,
   type PageActionHost,
@@ -61,14 +63,14 @@ function whileInTime({ signal, deadline }: Pick<PageActionLimits, 'signal' | 'de
 async function until<T>(
   read: () => T | null,
   timeoutMs: number,
-  signal?: AbortSignal,
+  signal: AbortSignal,
 ): Promise<T | null> {
   const deadline = Date.now() + timeoutMs
   for (;;) {
-    signal?.throwIfAborted()
+    signal.throwIfAborted()
     const value = read()
     if (value != null || Date.now() >= deadline) return value
-    await new Promise((resolve) => setTimeout(resolve, pollMs))
+    await wait(Math.min(pollMs, deadline - Date.now()), signal)
   }
 }
 
@@ -86,7 +88,7 @@ async function pageSettlesAfterClick(
   destination: string | null,
   limits: PageActionLimits,
 ) {
-  await new Promise((resolve) => setTimeout(resolve, clickTakesEffectMs))
+  await wait(Math.min(clickTakesEffectMs, limits.deadline - Date.now()), limits.signal)
   const settled = await until(
     () => {
       limits.page()
@@ -205,6 +207,7 @@ export function pageActionHost(around: Surroundings): PageActionHost {
             if (link.pathname !== from) follow()
             router.history.push(`${link.pathname}${link.search}${link.hash}`)
           }
+          limits.pressed(what)
         })
         await pageSettlesAfterClick(router, link?.pathname ?? null, limits)
       } finally {
@@ -234,6 +237,7 @@ export function useAssistantPage(getContext: (snapshot: () => string) => string)
   const router = useRouter()
   const generation = useRef(0)
   const inputs = useMemo(() => new Map<string, CapturedPage>(), [])
+  const clicks = useMemo<ClickReceipts>(() => new Map(), [])
   useLayoutEffect(
     () =>
       router.history.subscribe(() => {
@@ -243,6 +247,7 @@ export function useAssistantPage(getContext: (snapshot: () => string) => string)
   )
   return {
     inputs,
+    clicks,
     context: (idempotencyKey: string) => {
       const location = () => JSON.stringify([generation.current, router.history.location.href])
       const context = getContext(() => {
@@ -274,7 +279,7 @@ export function usePageActions(
     | 'subscribeToolCallUpdates'
   >,
   viewerActorID: string | undefined,
-  { inputs }: ReturnType<typeof useAssistantPage>,
+  { inputs, clicks }: ReturnType<typeof useAssistantPage>,
   enabled: boolean,
   surface: Pick<Surroundings, 'point' | 'follow'>,
 ) {
@@ -334,6 +339,7 @@ export function usePageActions(
           follow()
         },
       }),
+      clicks,
     )
     const worker = createCustomToolWorker({ client, path: { orgID, projectID }, tools: page.tools })
     const unsubscribe = subscribeToolCallUpdates((update) => {
@@ -345,11 +351,10 @@ export function usePageActions(
         (update.state === 'ready' && update.name !== clickTool && update.name !== pointAtTool)
       )
         return
+      if (update.state === 'completed') page.completed(update.tool_call_id)
       const handled =
         update.state === 'ready'
-          ? page.inLine(update.tool_call_id, () =>
-              worker.handle(update, { signal: looking.signal() }),
-            )
+          ? page.inLine(update.tool_call_id, () => worker.handle(update))
           : worker.handle(update)
       void handled.catch(leftToItsTimeout)
     })
@@ -357,5 +362,5 @@ export function usePageActions(
       unsubscribe()
       looking.stop()
     }
-  }, [agentID, client, enabled, inputs, orgID, projectID, router, subscribeToolCallUpdates])
+  }, [agentID, clicks, client, enabled, inputs, orgID, projectID, router, subscribeToolCallUpdates])
 }

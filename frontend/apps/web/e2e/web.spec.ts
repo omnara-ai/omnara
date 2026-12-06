@@ -439,13 +439,21 @@ test('edits a profile with the Builder', async ({ page }) => {
 
 test('turns on code mode with the Builder', async ({ page }) => {
   const failures = installFailureTracking(page)
-  await createProfile(page, uniqueName('Builder Code Mode Agent'), 'Call tools from commands.')
+  const profile = await createProfile(
+    page,
+    uniqueName('Builder Code Mode Agent'),
+    'Call tools from commands.',
+  )
 
   await page.getByRole('button', { name: 'Advanced' }).click()
   await page.getByLabel('Code mode', { exact: true }).check()
-  const save = page.getByRole('button', { name: 'Save revision' })
-  await save.click()
-  await expect(save).toBeDisabled()
+  const saved = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'POST' &&
+      new URL(response.url()).pathname.endsWith(`/agent-profiles/${profile.id}/config`),
+  )
+  await page.getByRole('button', { name: 'Save revision' }).click()
+  expect((await saved).ok()).toBe(true)
 
   await page.getByRole('button', { name: 'YAML' }).click()
   const editor = page.locator('.monaco-editor')

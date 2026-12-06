@@ -444,7 +444,9 @@ func (s strictOpenAPIServer) listAgents(
 	if err != nil {
 		return openapi.ListAgentsResponse{}, apierror.FromCode(openapi.ErrorCodeInvalidRequest, err.Error())
 	}
-	filters := executionstore.AgentListFilters{OmnaraAssistantsOnly: params.OmnaraAssistantsOnly != nil && *params.OmnaraAssistantsOnly}
+	filters := executionstore.AgentListFilters{
+		OmnaraAssistantsOnly: params.OmnaraAssistantsOnly != nil && *params.OmnaraAssistantsOnly,
+	}
 	if params.AgentProfileId != nil && *params.AgentProfileId != "" {
 		agentProfileID, err := publicid.Decode(publicid.KindAgentProfile, *params.AgentProfileId)
 		if err != nil {

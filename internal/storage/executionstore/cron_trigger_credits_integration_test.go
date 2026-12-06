@@ -194,7 +194,7 @@ func provisionHostedModelForCronTest(t *testing.T, ctx context.Context, store *S
 		Metadata: resourcemeta.Metadata{}, Actor: userPrincipal(userID),
 	})
 	require.NoError(t, err)
-	require.NoError(t, store.Models().ProvisionDefaultTx(ctx, tx, testOrgID, testProjectID, userID, credential.ID,
+	_, err = store.Models().ProvisionDefaultTx(ctx, tx, testOrgID, testProjectID, userID, credential.ID,
 		modelstore.DefaultModelProviderTemplate{
 			Provisioner: "cron-test", Name: "omnara-hosted", CredentialSecretName: credential.Name,
 			APIFormat: modelprotocol.APIFormatOpenAIResponses, BaseURL: "https://api.openai.com/v1",
@@ -203,7 +203,8 @@ func provisionHostedModelForCronTest(t *testing.T, ctx context.Context, store *S
 				Name: "hosted-model", ProviderModelSlug: "hosted-model",
 				ContextWindowTokens: 128000, MaxOutputTokens: new(8192),
 			}},
-		}))
+		})
+	require.NoError(t, err)
 	require.NoError(t, tx.Commit(ctx))
 }
 

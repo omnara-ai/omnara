@@ -122,8 +122,9 @@ export function useCancelAgent(orgID: string, projectID: string, agentID: string
   })
   return {
     ...mutation,
-    mutate: (body?: CancelAgentRequest, options?: Parameters<typeof mutation.mutate>[1]) =>
-      mutation.mutate(body, options),
+    mutate: (body?: CancelAgentRequest, options?: Parameters<typeof mutation.mutate>[1]) => {
+      mutation.mutate(body, options)
+    },
     mutateAsync: (
       body?: CancelAgentRequest,
       options?: Parameters<typeof mutation.mutateAsync>[1],

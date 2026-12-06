@@ -202,6 +202,14 @@ const refs = new WeakMap<Element, string>()
 const referenced = new Map<string, WeakRef<Element>>()
 let lastRef = 0
 
+export function discardPageRefs() {
+  for (const reference of referenced.values()) {
+    const element = reference.deref()
+    if (element != null) refs.delete(element)
+  }
+  referenced.clear()
+}
+
 function refOf(element: Element): string {
   let ref = refs.get(element)
   if (ref == null) {

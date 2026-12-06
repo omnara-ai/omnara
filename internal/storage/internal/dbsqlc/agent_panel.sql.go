@@ -122,7 +122,7 @@ func (q *Queries) ListAssistantsForUpdate(ctx context.Context, arg ListAssistant
 const lockMemberAssistant = `-- name: LockMemberAssistant :one
 SELECT omnara_assistant_agent_id FROM org_memberships
 WHERE org_id = $1 AND user_id = $2::uuid
-FOR UPDATE
+FOR NO KEY UPDATE
 `
 
 type LockMemberAssistantParams struct {

@@ -98,7 +98,7 @@ export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: R
       {children}
       <div
         data-assistant-surface
-        className="above-pinned-actions pointer-events-none fixed top-3 right-3 z-40 flex flex-col items-end justify-end gap-3 *:pointer-events-auto sm:top-16 sm:right-4"
+        className="above-pinned-actions pointer-events-none fixed inset-x-3 top-3 z-40 flex flex-col items-end justify-end gap-3 *:pointer-events-auto sm:inset-x-4 sm:top-16"
       >
         <dialog
           open={visible}
@@ -108,7 +108,7 @@ export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: R
           aria-label="Assistant"
           className={cn(
             visible
-              ? 'bg-background animate-in fade-in-0 zoom-in-95 static m-0 flex max-h-[40rem] min-h-0 w-[calc(100vw-1.5rem)] origin-bottom-right flex-col overflow-hidden rounded-2xl border p-0 shadow-xl duration-[var(--duration-panel)] outline-none motion-reduce:animate-none sm:w-[27.5rem]'
+              ? 'bg-background animate-in fade-in-0 zoom-in-95 static m-0 flex max-h-[40rem] min-h-0 w-full max-w-[27.5rem] min-w-0 origin-bottom-right flex-col overflow-hidden rounded-2xl border p-0 shadow-xl duration-[var(--duration-panel)] outline-none motion-reduce:animate-none'
               : 'hidden',
             visible && selection != null && 'flex-1',
           )}

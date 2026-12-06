@@ -1,4 +1,5 @@
 import {
+  type AgentEvent,
   type AgentInput,
   ApiError,
   type OmnaraClient,
@@ -95,4 +96,38 @@ export async function createAgentChatInput(
     signal,
   })
   return data.agent_input
+}
+
+export class LocalChatSubmissions {
+  private sent = new Set<string>()
+  private conversation?: { key: string; acknowledged: Promise<string | undefined> }
+
+  sentInput = (key: string | undefined) => key != null && this.sent.has(key)
+
+  submit(key: string, placement: LocalAgentInput['placement'], create: () => Promise<AgentInput>) {
+    this.sent.add(key)
+    const request = create()
+    if (placement === 'conversation') {
+      this.conversation = {
+        key,
+        acknowledged: request.then(
+          (input) => input.id,
+          () => undefined,
+        ),
+      }
+    }
+    return request
+  }
+
+  pendingConversationInput = (events: AgentEvent[]) => {
+    const send = this.conversation
+    if (
+      send == null ||
+      events.some(
+        (event) => event.event_kind === 'agent_input' && event.input_idempotency_key === send.key,
+      )
+    )
+      return undefined
+    return send.acknowledged
+  }
 }

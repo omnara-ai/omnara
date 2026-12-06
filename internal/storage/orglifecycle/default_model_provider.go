@@ -137,7 +137,7 @@ func (s *Service) CompleteDefaultModelProviderProvisioning(
 		return errors.New("valid default model provider provisioning claim is required")
 	}
 	if input.Claim.InstalledProviderID != nil {
-		return s.finishDefaultAssistant(ctx, input.Claim, *input.Claim.InstalledProviderID)
+		return s.finishDefaultAssistant(ctx, input.Claim)
 	}
 	prepared, err := modelstore.PrepareDefaultModelProviderTemplate(input.Template, s.endpointAllowlist)
 	if err != nil {
@@ -181,21 +181,8 @@ func (s *Service) CompleteDefaultModelProviderProvisioning(
 			projectErr = pgx.ErrNoRows
 		}
 	}
-	creatorUserID, err := qtx.LockDefaultModelProviderProvisioning(
-		ctx,
-		dbsqlc.LockDefaultModelProviderProvisioningParams{
-			OrganizationID: input.Claim.OrgID,
-			ClaimToken:     input.Claim.ClaimToken,
-		},
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return storeerr.ErrStateTransitionConflict
-	}
-	if err != nil {
-		return fmt.Errorf("lock default model provider provisioning: %w", err)
-	}
-	if creatorUserID != input.Claim.CreatorUserID {
-		return storeerr.ErrStateTransitionConflict
+	if err := lockDefaultModelProviderClaim(ctx, qtx, input.Claim); err != nil {
+		return err
 	}
 	if _, err := qtx.GetModelProviderConfigByName(
 		ctx,
@@ -256,7 +243,8 @@ func (s *Service) CompleteDefaultModelProviderProvisioning(
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit default model provider provisioning completion: %w", err)
 	}
-	return s.finishDefaultAssistant(ctx, input.Claim, providerID)
+	input.Claim.InstalledProviderID = &providerID
+	return s.finishDefaultAssistant(ctx, input.Claim)
 }
 
 func defaultModelProviderCredentialName(base string, id uuid.UUID) string {
@@ -367,13 +355,25 @@ func (s *Service) installDefaultModelProviderTx(
 	return providerID, nil
 }
 
+func lockDefaultModelProviderClaim(
+	ctx context.Context, q *dbsqlc.Queries, claim DefaultModelProviderProvisioningClaim,
+) error {
+	_, err := q.LockDefaultModelProviderProvisioning(ctx, dbsqlc.LockDefaultModelProviderProvisioningParams{
+		OrganizationID: claim.OrgID, ClaimToken: claim.ClaimToken,
+		CreatorUserID: claim.CreatorUserID, InstalledProviderID: claim.InstalledProviderID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return storeerr.ErrStateTransitionConflict
+	}
+	return err
+}
+
 func (s *Service) finishDefaultAssistant(
 	ctx context.Context,
 	claim DefaultModelProviderProvisioningClaim,
-	providerID uuid.UUID,
 ) error {
 	_, err := agentexecution.Retry(ctx, "bootstrap default assistant", func(ctx context.Context) (struct{}, error) {
-		return struct{}{}, s.finishDefaultAssistantOnce(ctx, claim, providerID)
+		return struct{}{}, s.finishDefaultAssistantOnce(ctx, claim)
 	})
 	if errors.Is(err, resourceguard.ErrLimitExceeded) || errors.Is(err, storeerr.ErrManagedWorkAdmissionDenied) ||
 		errors.Is(err, storeerr.ErrNotFound) {
@@ -385,7 +385,6 @@ func (s *Service) finishDefaultAssistant(
 func (s *Service) finishDefaultAssistantOnce(
 	ctx context.Context,
 	claim DefaultModelProviderProvisioningClaim,
-	providerID uuid.UUID,
 ) error {
 	unit, err := s.cell.Begin(ctx)
 	if err != nil {
@@ -407,19 +406,10 @@ func (s *Service) finishDefaultAssistantOnce(
 	if err := lifecyclelock.EnterActiveProject(ctx, tx, claim.OrgID, project.ID); err != nil {
 		return err
 	}
-	creator, err := q.LockDefaultModelProviderProvisioning(
-		ctx,
-		dbsqlc.LockDefaultModelProviderProvisioningParams{OrganizationID: claim.OrgID, ClaimToken: claim.ClaimToken},
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return storeerr.ErrStateTransitionConflict
-	}
-	if err != nil {
+	if err := lockDefaultModelProviderClaim(ctx, q, claim); err != nil {
 		return err
 	}
-	if creator != claim.CreatorUserID {
-		return storeerr.ErrStateTransitionConflict
-	}
+	creator := claim.CreatorUserID
 	selected, err := q.LockMemberAssistant(ctx, dbsqlc.LockMemberAssistantParams{OrgID: claim.OrgID, UserID: creator})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return storeerr.ErrNotFound
@@ -449,7 +439,7 @@ func (s *Service) finishDefaultAssistantOnce(
 				modelstore.ListProjectModelGrantsInput{
 					OrgID:                 claim.OrgID,
 					ProjectID:             project.ID,
-					ClusterProviderFilter: &providerID,
+					ClusterProviderFilter: claim.InstalledProviderID,
 				},
 			)
 			if err != nil {

@@ -72,7 +72,7 @@ beforeEach(() => {
   panel = { state: 'empty' }
 })
 
-async function render(routes: FakeRoute[]) {
+async function render(routes: FakeRoute[], role = org.role) {
   const api = fakeApi([
     ...routes,
     {
@@ -117,7 +117,7 @@ async function render(routes: FakeRoute[]) {
   cache.setQueryData(getAgentPanelQueryKey({ client, path: { orgID: org.id } }), panel)
   function Harness() {
     const query = useAgentPanel(org.id)
-    return query.data == null ? null : <AgentPanelSetup org={org} panel={query.data} />
+    return query.data == null ? null : <AgentPanelSetup org={{ ...org, role }} panel={query.data} />
   }
   await act(async () => {
     dom.root.render(
@@ -200,11 +200,20 @@ it('starts on creation in the active organization with launch permission and rep
 
 it('offers adding a model as the only action in a project without one', async () => {
   grants = []
-  await render([])
+  await render([], 'admin')
   await waitForUI(() => {
     expect(button('Add a model')).toBeDefined()
   })
   expect(button('Create assistant', true)).toBeUndefined()
+})
+
+it('prompts an operator without org management to request a model grant', async () => {
+  grants = []
+  await render([])
+  await waitForUI(() => {
+    expect(dom.container.textContent).toContain('Ask an admin to share a model')
+  })
+  expect(button('Add a model')).toBeUndefined()
 })
 
 it('selects an existing assistant from another project in the same org', async () => {

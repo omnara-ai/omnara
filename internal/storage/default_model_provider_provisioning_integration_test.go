@@ -262,6 +262,7 @@ func TestCreatorAccountDeletionPreservesDefaultModelProviderProvisioning(t *test
 }
 
 func TestDefaultAssistantAfterProviderCommit(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"resume", "selected", "quota", "no-tools"} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Parallel()
@@ -278,6 +279,13 @@ func TestDefaultAssistantAfterProviderCommit(t *testing.T) {
 			require.True(t, found)
 			template := testProvisioningTemplate()
 			template.Models[0].SupportsTools = new(scenario != "no-tools")
+			if scenario == "resume" {
+				template.Name = "omnara-openrouter"
+				preferred := template.Models[0]
+				preferred.Name = "openai/gpt-6.2-sol"
+				preferred.ProviderModelSlug = preferred.Name
+				template.Models = append(template.Models, preferred)
+			}
 			if scenario == "quota" {
 				_, err = pool.Exec(
 					ctx,
@@ -299,6 +307,12 @@ func TestDefaultAssistantAfterProviderCommit(t *testing.T) {
 			var selectedBeforeResume uuid.UUID
 			if scenario == "resume" || scenario == "selected" {
 				require.ErrorContains(t, err, "SQLSTATE P0001")
+				stale := orglifecycle.CompleteDefaultModelProviderProvisioningInput{
+					Claim: claim, Template: template, CredentialValue: "superseded-credential",
+				}
+				err = store.Organizations().CompleteDefaultModelProviderProvisioning(ctx, stale)
+				require.ErrorIs(t, err, storeerr.ErrStateTransitionConflict)
+
 				_, err = pool.Exec(ctx, `DROP TRIGGER fail_assistant ON agents;
      UPDATE default_model_provider_provisioning_jobs SET claim_expires_at=statement_timestamp()-interval '1 second'`)
 				require.NoError(t, err)
@@ -311,11 +325,8 @@ func TestDefaultAssistantAfterProviderCommit(t *testing.T) {
 					principal, _, err := store.Identity().AuthenticateBrowserSession(ctx, token)
 					require.NoError(t, err)
 					var modelID uuid.UUID
-					require.NoError(
-						t,
-						pool.QueryRow(ctx, `SELECT configured_model_id FROM project_model_grants WHERE project_id=$1`, created.Project.ID).
-							Scan(&modelID),
-					)
+					const query = "SELECT configured_model_id FROM project_model_grants WHERE project_id=$1"
+					require.NoError(t, pool.QueryRow(ctx, query, created.Project.ID).Scan(&modelID))
 					selectedBeforeResume, err = store.Organizations().CreateAssistantAgent(ctx, orglifecycle.CreateAssistantAgentInput{
 						Principal: principal, OrgID: created.Org.ID, ProjectID: created.Project.ID, ModelID: modelID,
 					})
@@ -326,21 +337,23 @@ func TestDefaultAssistantAfterProviderCommit(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, found)
 				require.NotNil(t, resumed.InstalledProviderID)
-				require.NoError(
-					t,
-					store.Organizations().
-						CompleteDefaultModelProviderProvisioning(ctx, orglifecycle.CompleteDefaultModelProviderProvisioningInput{Claim: resumed}),
-				)
+				input := orglifecycle.CompleteDefaultModelProviderProvisioningInput{Claim: resumed}
+				require.NoError(t, store.Organizations().CompleteDefaultModelProviderProvisioning(ctx, input))
 			} else {
 				require.NoError(t, err)
 			}
 			var jobs, providers, grants, agents, keys, inputs int
-			require.NoError(t, pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM default_model_provider_provisioning_jobs),
-    (SELECT count(*) FROM model_provider_configs), (SELECT count(*) FROM project_model_grants),
-    (SELECT count(*) FROM agents), (SELECT count(*) FROM org_api_keys), (SELECT count(*) FROM agent_inputs WHERE input_kind='content')`).Scan(&jobs, &providers, &grants, &agents, &keys, &inputs))
+			row := pool.QueryRow(ctx, `SELECT
+  (SELECT count(*) FROM default_model_provider_provisioning_jobs),
+  (SELECT count(*) FROM model_provider_configs),
+  (SELECT count(*) FROM project_model_grants),
+  (SELECT count(*) FROM agents),
+  (SELECT count(*) FROM org_api_keys),
+  (SELECT count(*) FROM agent_inputs WHERE input_kind='content')`)
+			require.NoError(t, row.Scan(&jobs, &providers, &grants, &agents, &keys, &inputs))
 			require.Zero(t, jobs)
 			require.Equal(t, 1, providers)
-			require.Equal(t, 1, grants)
+			require.Equal(t, len(template.Models), grants)
 			require.Zero(t, keys)
 			require.Zero(t, inputs)
 			panel, err := store.Organizations().GetAgentPanel(ctx, identitystore.NewUserPrincipal(creator.ID), created.Org.ID)
@@ -352,6 +365,11 @@ func TestDefaultAssistantAfterProviderCommit(t *testing.T) {
 				require.Equal(t, 1, agents)
 				require.Equal(t, "ready", panel.State)
 				require.Equal(t, created.Project.ID, panel.Selection.ProjectID)
+				if scenario == "resume" {
+					agent, err := store.Execution().GetAgentInProject(ctx, created.Project.ID, panel.Selection.AgentID)
+					require.NoError(t, err)
+					require.Equal(t, "openai/gpt-6.2-sol", agent.Model.Name)
+				}
 				if scenario == "selected" {
 					require.Equal(t, selectedBeforeResume, panel.Selection.AgentID)
 				}

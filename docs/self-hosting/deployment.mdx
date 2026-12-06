@@ -33,6 +33,11 @@ do not use RDS Proxy or transaction-pooling PgBouncer. Long-running services
 may use a compatible proxy. See [database configuration](/self-hosting/configuration#database-and-redis)
 for connection-pool defaults.
 
+When upgrading a deployment with a cluster-managed default model provider across
+migration 91, drain the previous API and maintenance processes before starting
+their replacements. Older provisioning workers can rotate an installed
+credential if they reclaim a job that is finishing assistant setup.
+
 ## Memory storage
 
 Compose shares the persistent `memory-data` volume between API, worker, and maintenance at `/var/lib/omnara/memory`.
