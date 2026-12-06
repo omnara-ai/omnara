@@ -1,9 +1,4 @@
-import {
-  type AgentPanel,
-  type CreateAssistantAgentRequest,
-  sdk,
-  type UpdateAgentPanelRequest,
-} from '@omnara/sdk'
+import { type CreateAssistantAgentRequest, sdk, type UpdateAgentPanelRequest } from '@omnara/sdk'
 import {
   getAgentPanelOptions,
   getAgentPanelQueryKey,
@@ -14,71 +9,56 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { useOmnaraClient } from '../omnara-client'
-import { invalidateOrgApiKeys } from './org-api-keys'
-import { invalidateSecretQueries } from './secrets'
 
-const modelProvisioningPollMs = 5_000
-const modelProvisioningPolls = 6
-const idlePollMs = 60_000
-
-export function useAgentPanel() {
+export function useAgentPanel(orgID: string, orgCreatedAt?: string) {
   const client = useOmnaraClient()
   return useQuery({
-    ...getAgentPanelOptions({ client }),
+    ...getAgentPanelOptions({ client, path: { orgID } }),
     refetchInterval: (query) =>
-      query.state.data?.setup != null && query.state.dataUpdateCount < modelProvisioningPolls
-        ? modelProvisioningPollMs
-        : idlePollMs,
+      query.state.data?.state === 'empty' &&
+      orgCreatedAt != null &&
+      Date.now() - Date.parse(orgCreatedAt) < 120_000
+        ? 5_000
+        : false,
   })
 }
 
-function useAgentPanelCache() {
+export function useUpdateAgentPanel(orgID: string) {
   const client = useOmnaraClient()
-  const queryClient = useQueryClient()
-  const queryKey = getAgentPanelQueryKey({ client })
-  function accept(panel: AgentPanel) {
-    queryClient.setQueryData<AgentPanel>(queryKey, (current) =>
-      current != null && current.revision > panel.revision ? current : panel,
-    )
-  }
-  return { client, queryClient, queryKey, accept }
-}
-
-export function useUpdateAgentPanel() {
-  const { client, queryClient, queryKey, accept } = useAgentPanelCache()
+  const cache = useQueryClient()
   return useMutation({
-    onMutate: () => queryClient.cancelQueries({ queryKey }),
-    mutationFn: async (body: UpdateAgentPanelRequest) => {
-      const { data } = await sdk.updateAgentPanel({ client, body })
-      return data
-    },
-    onSuccess: accept,
-    onSettled: () => queryClient.invalidateQueries({ queryKey }),
+    mutationFn: async (body: UpdateAgentPanelRequest) =>
+      (await sdk.updateAgentPanel({ client, path: { orgID }, body })).data,
+    onSuccess: () =>
+      cache.invalidateQueries({ queryKey: getAgentPanelQueryKey({ client, path: { orgID } }) }),
   })
 }
 
-export function useCreateAssistantAgent() {
-  const { client, queryClient, queryKey, accept } = useAgentPanelCache()
+export function useCreateAssistantAgent(orgID: string) {
+  const client = useOmnaraClient()
+  const cache = useQueryClient()
   return useMutation({
-    onMutate: () => queryClient.cancelQueries({ queryKey }),
-    mutationFn: async ({ orgID, body }: { orgID: string; body: CreateAssistantAgentRequest }) => {
-      const { data } = await sdk.createAssistantAgent({ client, path: { orgID }, body })
-      return data
+    mutationFn: async ({
+      idempotencyKey,
+      ...body
+    }: CreateAssistantAgentRequest & { idempotencyKey: string }) =>
+      (
+        await sdk.createAssistantAgent({
+          client,
+          path: { orgID },
+          body,
+          headers: { 'Idempotency-Key': idempotencyKey },
+        })
+      ).data,
+    onSuccess: async (_result, { project_id: projectID }) => {
+      await Promise.all(
+        [
+          getAgentPanelQueryKey({ client, path: { orgID } }),
+          listAgentsQueryKey({ client, path: { orgID, projectID } }),
+          listOrgAgentsQueryKey({ client, path: { orgID } }),
+          getOrgOverviewQueryKey({ client, path: { orgID } }),
+        ].map((queryKey) => cache.invalidateQueries({ queryKey })),
+      )
     },
-    onSuccess: (data, { orgID, body }) => {
-      accept(data.panel)
-      void queryClient.invalidateQueries({
-        queryKey: listAgentsQueryKey({ client, path: { orgID, projectID: body.project_id } }),
-      })
-      void invalidateOrgApiKeys(queryClient)
-      void queryClient.invalidateQueries({
-        queryKey: listOrgAgentsQueryKey({ client, path: { orgID } }),
-      })
-      void queryClient.invalidateQueries({
-        queryKey: getOrgOverviewQueryKey({ client, path: { orgID } }),
-      })
-      void invalidateSecretQueries(queryClient, orgID)
-    },
-    onSettled: () => queryClient.invalidateQueries({ queryKey }),
   })
 }

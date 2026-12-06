@@ -1,25 +1,24 @@
 import type { AgentPanelSelection } from '@omnara/sdk'
 import { useNavigate } from '@tanstack/react-router'
-import { useContext } from 'react'
 
 import { ArrowUpRight, SettingsIcon, X } from '@/components/icons'
 import { Button } from '@/components/ui/button'
-import { ActiveOrgContext } from '@/lib/active-org-context'
 
 export function AgentPanelHeader({
   selection,
   settings,
   docked,
+  onOpenAgent,
   onSettings,
   onClose,
 }: {
   selection: AgentPanelSelection | undefined
   settings: boolean
   docked: boolean
+  onOpenAgent: () => void
   onSettings: () => void
   onClose: () => void
 }) {
-  const activeOrg = useContext(ActiveOrgContext)
   const navigate = useNavigate()
   return (
     <header className="flex shrink-0 items-center gap-2 border-b px-4 py-3">
@@ -39,8 +38,7 @@ export function AgentPanelHeader({
           size="icon"
           aria-label="Open agent"
           onClick={() => {
-            activeOrg?.setActiveOrgId(selection.scope.org_id)
-            onClose()
+            onOpenAgent()
             void navigate({
               to: '/projects/$projectId/agents/$agentId/chat',
               params: { projectId: selection.scope.project_id, agentId: selection.agent_id },

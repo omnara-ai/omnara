@@ -89,6 +89,7 @@ export class AgentChatSession {
   private cursor: number | undefined
   private localInputs = new Map<string, LocalAgentInput>()
   private sent = new Set<string>()
+  private conversationSend?: { key: string; acknowledged: Promise<string | undefined> }
   private lastFailedSend:
     (LocalAgentInput & { resolvedHint?: { hint: string | undefined } }) | null = null
   private error: Error | undefined
@@ -147,7 +148,7 @@ export class AgentChatSession {
   sendMessage = async (
     message: AgentChatMessageInput,
     placement: LocalAgentInput['placement'] = 'conversation',
-    resolveHint?: () => Promise<string | undefined>,
+    resolveHint?: (idempotencyKey: string) => Promise<string | undefined>,
   ): Promise<void> => {
     const text = message.text.trim()
     const attachments = message.attachments?.map((attachment) => ({ ...attachment })) ?? []
@@ -166,9 +167,9 @@ export class AgentChatSession {
     this.errorSource = undefined
     this.localInputs.set(id, { id, ...normalized, placement })
     this.notify()
-    try {
-      resolvedHint ??= { hint: resolveHint == null ? undefined : await resolveHint() }
-      const input = await createAgentChatInput(
+    const submit = async () => {
+      resolvedHint ??= { hint: resolveHint == null ? undefined : await resolveHint(id) }
+      return createAgentChatInput(
         this.transport,
         this.client,
         this.scope,
@@ -176,7 +177,19 @@ export class AgentChatSession {
         normalized,
         resolvedHint.hint,
       )
-      this.acceptAgentInput(id, input)
+    }
+    try {
+      const sending = submit()
+      if (placement === 'conversation') {
+        this.conversationSend = {
+          key: id,
+          acknowledged: sending.then(
+            (input) => input.id,
+            () => undefined,
+          ),
+        }
+      }
+      this.acceptAgentInput(id, await sending)
     } catch (error) {
       if (this.inputEchoLoaded(id)) {
         this.clearLocalInput(id)
@@ -236,6 +249,18 @@ export class AgentChatSession {
 
   sentInput = (idempotencyKey: string | undefined): boolean =>
     idempotencyKey != null && this.sent.has(idempotencyKey)
+
+  pendingConversationInput = (events: AgentEvent[]): Promise<string | undefined> | undefined => {
+    const send = this.conversationSend
+    if (
+      send == null ||
+      events.some(
+        (event) => event.event_kind === 'agent_input' && event.input_idempotency_key === send.key,
+      )
+    )
+      return undefined
+    return send.acknowledged
+  }
 
   beginBacklogInputCancellation = (inputIDs: string[]): (() => void) => {
     const ids = new Set(inputIDs)
@@ -453,13 +478,13 @@ export function useAgentChat(scope: AgentChatScope, options: AgentChatOptions): 
   const inputBacklog = useAgentInputBacklog(scope)
   const { source, getContext } = options
   const resolveHint = useCallback(
-    () =>
+    (idempotencyKey: string) =>
       resolveAgentChatHint(
         client,
         queryClient,
         { orgID, projectID, agentID },
         source,
-        getContext?.(),
+        getContext?.(idempotencyKey),
       ),
     [agentID, client, getContext, orgID, projectID, queryClient, source],
   )
@@ -524,6 +549,7 @@ export function useAgentChat(scope: AgentChatScope, options: AgentChatOptions): 
     sendMessage: (message) => session.sendMessage(message, inputPlacement, resolveHint),
     subscribeToolCallUpdates: session.toolCallUpdates.subscribe,
     sentInput: session.sentInput,
+    pendingConversationInput: () => session.pendingConversationInput(data.events),
     inputBacklog: agentInputBacklogControls(
       inputBacklog,
       projected.backlogInputs,

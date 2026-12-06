@@ -15,11 +15,11 @@ import (
 
 const activateExecutionConfig = `-- name: ActivateExecutionConfig :execrows
 UPDATE agents a SET current_config_id=c.id,updated_at=statement_timestamp(),
- assistant_definition_version=coalesce($1::integer,a.assistant_definition_version)
+ omnara_assistant_definition_version=coalesce($1::integer,a.omnara_assistant_definition_version)
 FROM agent_configs c WHERE a.id=$2 AND a.project_id=$3
  AND c.project_id=a.project_id AND c.id=$4
  AND ($1::integer IS NULL
-  OR a.assistant_definition_version<=$1::integer)
+  OR a.omnara_assistant_definition_version<=$1::integer)
 `
 
 type ActivateExecutionConfigParams struct {
@@ -129,6 +129,36 @@ func (q *Queries) CountScheduledExecutionContent(ctx context.Context, db DBTX, a
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const executionTurnAnswersInput = `-- name: ExecutionTurnAnswersInput :one
+WITH turn_inputs AS (
+ SELECT i.id,i.actor_id,e.sequence
+ FROM agent_events e JOIN agent_inputs i ON i.id=e.agent_input_id AND i.agent_id=e.agent_id
+ WHERE e.agent_id=$3 AND e.turn_id=$4
+ AND i.input_kind <> 'config_change'
+)
+SELECT coalesce((SELECT id=$1::uuid FROM turn_inputs ORDER BY sequence DESC LIMIT 1),false)
+ AND NOT EXISTS (SELECT 1 FROM turn_inputs WHERE actor_id IS DISTINCT FROM $2::uuid) AS matches
+`
+
+type ExecutionTurnAnswersInputParams struct {
+	InputID uuid.UUID
+	ActorID uuid.UUID
+	AgentID uuid.UUID
+	TurnID  *uuid.UUID
+}
+
+func (q *Queries) ExecutionTurnAnswersInput(ctx context.Context, db DBTX, arg ExecutionTurnAnswersInputParams) (*bool, error) {
+	row := db.QueryRow(ctx, executionTurnAnswersInput,
+		arg.InputID,
+		arg.ActorID,
+		arg.AgentID,
+		arg.TurnID,
+	)
+	var matches *bool
+	err := row.Scan(&matches)
+	return matches, err
 }
 
 const findExecutionInput = `-- name: FindExecutionInput :one

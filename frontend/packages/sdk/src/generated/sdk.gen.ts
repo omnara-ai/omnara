@@ -452,25 +452,25 @@ export const deleteOrganization = <ThrowOnError extends boolean = true>(options:
 });
 
 /**
- * Get the user's dashboard agent selection
+ * Get the member's Omnara assistant selection
  *
- * The selection is shared across organizations. Reading never creates an agent.
+ * Returns the assistant selected by this member in this organization.
  */
-export const getAgentPanel = <ThrowOnError extends boolean = true>(options?: Options<GetAgentPanelData, ThrowOnError>): RequestResult<GetAgentPanelResponses, GetAgentPanelErrors, ThrowOnError> => (options?.client ?? client).get<GetAgentPanelResponses, GetAgentPanelErrors, ThrowOnError>({
+export const getAgentPanel = <ThrowOnError extends boolean = true>(options: Options<GetAgentPanelData, ThrowOnError>): RequestResult<GetAgentPanelResponses, GetAgentPanelErrors, ThrowOnError> => (options.client ?? client).get<GetAgentPanelResponses, GetAgentPanelErrors, ThrowOnError>({
     responseValidator: relaxedResponseValidator(zGetAgentPanelResponse),
     security: [{
             in: 'cookie',
             name: '__Host-omnara_session',
             type: 'apiKey'
         }],
-    url: '/me/agent-panel',
+    url: '/orgs/{orgID}/me/agent-panel',
     ...options
 });
 
 /**
- * Connect or disconnect the user's dashboard agent
+ * Connect or disconnect the member's Omnara assistant
  *
- * Any explicit update cancels pending automatic setup. Other agent resources are unaffected.
+ * The selected assistant must be active and readable in this organization.
  */
 export const updateAgentPanel = <ThrowOnError extends boolean = true>(options: Options<UpdateAgentPanelData, ThrowOnError>): RequestResult<UpdateAgentPanelResponses, UpdateAgentPanelErrors, ThrowOnError> => (options.client ?? client).patch<UpdateAgentPanelResponses, UpdateAgentPanelErrors, ThrowOnError>({
     responseValidator: relaxedResponseValidator(zUpdateAgentPanelResponse),
@@ -479,7 +479,7 @@ export const updateAgentPanel = <ThrowOnError extends boolean = true>(options: O
             name: '__Host-omnara_session',
             type: 'apiKey'
         }, { name: 'X-Omnara-Csrf', type: 'apiKey' }],
-    url: '/me/agent-panel',
+    url: '/orgs/{orgID}/me/agent-panel',
     ...options,
     headers: {
         'Content-Type': 'application/json',
@@ -490,7 +490,7 @@ export const updateAgentPanel = <ThrowOnError extends boolean = true>(options: O
 /**
  * Create and connect an Omnara assistant
  *
- * Browser-session-only, organization-owner-only operation. Atomically creates an idle agent whose configuration Omnara manages, an organization API key with the member role and admin on the agent's project, and an encrypted project secret holding that key. Requires a tool-capable project model grant.
+ * Creates an idle assistant from the shipped definition using a tool-capable project model grant. Requires permission to operate agents in the project.
  */
 export const createAssistantAgent = <ThrowOnError extends boolean = true>(options: Options<CreateAssistantAgentData, ThrowOnError>): RequestResult<CreateAssistantAgentResponses, CreateAssistantAgentErrors, ThrowOnError> => (options.client ?? client).post<CreateAssistantAgentResponses, CreateAssistantAgentErrors, ThrowOnError>({
     responseValidator: relaxedResponseValidator(zCreateAssistantAgentResponse2),

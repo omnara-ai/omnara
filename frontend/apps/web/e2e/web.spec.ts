@@ -477,15 +477,16 @@ test('sets up an assistant from an empty organization, talks to it on the overvi
   await signIn(page, onboardingEmail, '/')
   const assistant = page.getByRole('region', { name: 'Assistant', exact: true })
   const launcher = page.getByRole('button', { name: 'Assistant', exact: true })
-  const setup = page.getByRole('heading', { name: 'Set up your assistant' })
-  await expect(setup.or(assistant)).toBeVisible()
+  const create = assistant.getByRole('button', { name: 'Create assistant', exact: true })
+  const welcome = assistant.getByText('How can I help?', { exact: true })
+  await expect(create.or(welcome)).toBeVisible()
+  if (await create.isVisible()) await create.click()
+  await expect(welcome).toBeVisible()
   await expect(launcher).toHaveCount(0)
-  if (await setup.isVisible()) {
-    await page.getByRole('button', { name: 'Create assistant', exact: true }).click()
-  }
-  await expect(assistant.getByText('Omnara assistant', { exact: true })).toBeVisible()
-  await expect(launcher).toHaveCount(0)
-  await expect(page.getByText('No profiles yet', { exact: true })).toBeVisible()
+  await expect(assistant.getByRole('link', { name: 'Codex', exact: true })).toHaveAttribute(
+    'href',
+    /^codex:/,
+  )
 
   const question = 'Which models can my agents use?'
   const sent = page.waitForResponse(
@@ -506,8 +507,6 @@ test('sets up an assistant from an empty organization, talks to it on the overvi
   )
   if (context?.type !== 'text') throw new Error('Missing page context')
   expect(context.text).toContain('"route":"/"')
-  expect(context.text).toContain('## Usage')
-  expect(context.text).toContain('No profiles yet')
   expect(context.text).not.toContain(question)
   await expect(assistant.getByText(question, { exact: true })).toBeVisible()
 

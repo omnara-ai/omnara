@@ -6,7 +6,6 @@ import (
 	"context"
 
 	"github.com/google/uuid"
-	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution"
@@ -32,16 +31,4 @@ func (s *Service) DeleteOrganizationOnceForIntegration(
 		func(ctx context.Context) ([]executionstore.MachineRecord, error) {
 			return s.deleteOrganizationOnce(ctx, orgID, deletedBy)
 		})
-}
-
-func (s *Service) UpdateAssistantsToForIntegration(
-	ctx context.Context,
-	mcpURL string,
-	version int32,
-	instruction string,
-	limit int32,
-	after uuid.UUID,
-) (AssistantUpdateResult, error) {
-	return s.updateAssistants(ctx, assistantDefinition{version: version, instruction: instruction},
-		mcpURL, agentconfig.CompileOptions{}, limit, after)
 }

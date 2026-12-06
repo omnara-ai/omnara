@@ -72,11 +72,6 @@ func (s *Service) CreateOrgForUser(
 		); err != nil {
 			return identitystore.CreateOrgForUserRecord{}, err
 		}
-		if err := dbsqlc.New(tx).EnqueueAgentPanelBootstrap(ctx, dbsqlc.EnqueueAgentPanelBootstrapParams{
-			UserID: input.UserID, ProjectID: &record.Project.ID,
-		}); err != nil {
-			return identitystore.CreateOrgForUserRecord{}, fmt.Errorf("queue first organization assistant: %w", err)
-		}
 		if err := s.execution.ProvisionOrganizationDefaultsTx(
 			ctx,
 			tx,

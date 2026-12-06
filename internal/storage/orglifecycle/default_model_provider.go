@@ -13,8 +13,10 @@ import (
 	"github.com/omnara-ai/omnara/internal/resourcename"
 	"github.com/omnara-ai/omnara/internal/secrets"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
+	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution"
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 	"github.com/omnara-ai/omnara/internal/storage/internal/lifecyclelock"
+	"github.com/omnara-ai/omnara/internal/storage/internal/resourceguard"
 	"github.com/omnara-ai/omnara/internal/storage/management"
 	"github.com/omnara-ai/omnara/internal/storage/modelstore"
 	"github.com/omnara-ai/omnara/internal/storage/secretstore"
@@ -32,10 +34,11 @@ var ErrDefaultModelProviderProvisioningSuperseded = errors.New(
 )
 
 type DefaultModelProviderProvisioningClaim struct {
-	OrgID         uuid.UUID
-	CreatorUserID uuid.UUID
-	ClaimToken    uuid.UUID
-	Attempt       int32
+	InstalledProviderID *uuid.UUID
+	OrgID               uuid.UUID
+	CreatorUserID       uuid.UUID
+	ClaimToken          uuid.UUID
+	Attempt             int32
 }
 
 type CompleteDefaultModelProviderProvisioningInput struct {
@@ -72,6 +75,7 @@ func (s *Service) ClaimDefaultModelProviderProvisioning(
 		row.CreatorUserID,
 		row.ClaimToken,
 		row.AttemptCount,
+		row.InstalledProviderID,
 	)
 }
 
@@ -103,6 +107,7 @@ func (s *Service) ClaimDefaultModelProviderProvisioningForOrganization(
 		row.CreatorUserID,
 		row.ClaimToken,
 		row.AttemptCount,
+		row.InstalledProviderID,
 	)
 }
 
@@ -110,15 +115,17 @@ func defaultModelProviderProvisioningClaim(
 	organizationID, creatorUserID uuid.UUID,
 	claimToken *uuid.UUID,
 	attempt int32,
+	installedProviderID *uuid.UUID,
 ) (DefaultModelProviderProvisioningClaim, bool, error) {
 	if claimToken == nil || *claimToken == uuid.Nil || attempt <= 0 {
 		return DefaultModelProviderProvisioningClaim{}, false, storeerr.ErrStateTransitionConflict
 	}
 	return DefaultModelProviderProvisioningClaim{
-		OrgID:         organizationID,
-		CreatorUserID: creatorUserID,
-		ClaimToken:    *claimToken,
-		Attempt:       attempt,
+		OrgID:               organizationID,
+		CreatorUserID:       creatorUserID,
+		ClaimToken:          *claimToken,
+		Attempt:             attempt,
+		InstalledProviderID: installedProviderID,
 	}, true, nil
 }
 
@@ -128,6 +135,9 @@ func (s *Service) CompleteDefaultModelProviderProvisioning(
 ) error {
 	if !validDefaultModelProviderProvisioningClaim(input.Claim) {
 		return errors.New("valid default model provider provisioning claim is required")
+	}
+	if input.Claim.InstalledProviderID != nil {
+		return s.finishDefaultAssistant(ctx, input.Claim, *input.Claim.InstalledProviderID)
 	}
 	prepared, err := modelstore.PrepareDefaultModelProviderTemplate(input.Template, s.endpointAllowlist)
 	if err != nil {
@@ -221,7 +231,7 @@ func (s *Service) CompleteDefaultModelProviderProvisioning(
 		prepared.CredentialSecretName,
 		credentialNameID,
 	)
-	if err := s.installDefaultModelProviderTx(
+	providerID, err := s.installDefaultModelProviderTx(
 		ctx,
 		tx,
 		input.Claim.OrgID,
@@ -229,16 +239,24 @@ func (s *Service) CompleteDefaultModelProviderProvisioning(
 		input.Claim.CreatorUserID,
 		prepared,
 		credentialValue,
-	); err != nil {
+	)
+	if err != nil {
 		return err
 	}
-	if err := completeDefaultModelProviderProvisioningJob(ctx, qtx, input.Claim); err != nil {
+	if err := qtx.MarkDefaultModelProviderInstalled(
+		ctx,
+		dbsqlc.MarkDefaultModelProviderInstalledParams{
+			OrganizationID: input.Claim.OrgID,
+			ProviderID:     providerID,
+			ClaimToken:     input.Claim.ClaimToken,
+		},
+	); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit default model provider provisioning completion: %w", err)
 	}
-	return nil
+	return s.finishDefaultAssistant(ctx, input.Claim, providerID)
 }
 
 func defaultModelProviderCredentialName(base string, id uuid.UUID) string {
@@ -322,7 +340,7 @@ func (s *Service) installDefaultModelProviderTx(
 	orgID, defaultProjectID, createdByUserID uuid.UUID,
 	template modelstore.DefaultModelProviderTemplate,
 	credentialValue string,
-) error {
+) (uuid.UUID, error) {
 	credential, _, err := s.secrets.CreateTx(ctx, tx, secretstore.CreateSecretInput{
 		OrgID:          orgID,
 		ManagementKind: management.Cluster,
@@ -332,9 +350,9 @@ func (s *Service) installDefaultModelProviderTx(
 		Actor:          identitystore.NewUserPrincipal(createdByUserID),
 	})
 	if err != nil {
-		return fmt.Errorf("create default model provider credential: %w", err)
+		return uuid.Nil, fmt.Errorf("create default model provider credential: %w", err)
 	}
-	if err := s.models.ProvisionDefaultTx(
+	providerID, err := s.models.ProvisionDefaultTx(
 		ctx,
 		tx,
 		orgID,
@@ -342,8 +360,110 @@ func (s *Service) installDefaultModelProviderTx(
 		createdByUserID,
 		credential.ID,
 		template,
-	); err != nil {
-		return fmt.Errorf("provision default model provider: %w", err)
+	)
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("provision default model provider: %w", err)
 	}
-	return nil
+	return providerID, nil
+}
+
+func (s *Service) finishDefaultAssistant(
+	ctx context.Context,
+	claim DefaultModelProviderProvisioningClaim,
+	providerID uuid.UUID,
+) error {
+	_, err := agentexecution.Retry(ctx, "bootstrap default assistant", func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, s.finishDefaultAssistantOnce(ctx, claim, providerID)
+	})
+	if errors.Is(err, resourceguard.ErrLimitExceeded) || errors.Is(err, storeerr.ErrManagedWorkAdmissionDenied) ||
+		errors.Is(err, storeerr.ErrNotFound) {
+		return completeDefaultModelProviderProvisioningJob(ctx, s.q, claim)
+	}
+	return err
+}
+
+func (s *Service) finishDefaultAssistantOnce(
+	ctx context.Context,
+	claim DefaultModelProviderProvisioningClaim,
+	providerID uuid.UUID,
+) error {
+	unit, err := s.cell.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = unit.Rollback(ctx) }()
+	tx := unit.DB()
+	q := dbsqlc.New(tx)
+	project, err := q.GetProjectByIdempotencyKey(
+		ctx,
+		dbsqlc.GetProjectByIdempotencyKeyParams{OrgID: claim.OrgID, IdempotencyKey: identitystore.DefaultProjectKey},
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return storeerr.ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if err := lifecyclelock.EnterActiveProject(ctx, tx, claim.OrgID, project.ID); err != nil {
+		return err
+	}
+	creator, err := q.LockDefaultModelProviderProvisioning(
+		ctx,
+		dbsqlc.LockDefaultModelProviderProvisioningParams{OrganizationID: claim.OrgID, ClaimToken: claim.ClaimToken},
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return storeerr.ErrStateTransitionConflict
+	}
+	if err != nil {
+		return err
+	}
+	if creator != claim.CreatorUserID {
+		return storeerr.ErrStateTransitionConflict
+	}
+	selected, err := q.LockMemberAssistant(ctx, dbsqlc.LockMemberAssistantParams{OrgID: claim.OrgID, UserID: creator})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return storeerr.ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	actor := identitystore.NewUserPrincipal(creator)
+	if selected == nil {
+		allowed, err := identitystore.AuthorizeProject(
+			ctx,
+			q,
+			identitystore.AuthorizeProjectInput{
+				Principal: actor,
+				OrgID:     claim.OrgID,
+				ProjectID: project.ID,
+				Action:    identitystore.AgentActionOperate,
+			},
+		)
+		if err != nil {
+			return err
+		}
+		if allowed {
+			model, found, err := findAssistantModel(
+				ctx,
+				q,
+				modelstore.ListProjectModelGrantsInput{
+					OrgID:                 claim.OrgID,
+					ProjectID:             project.ID,
+					ClusterProviderFilter: &providerID,
+				},
+			)
+			if err != nil {
+				return err
+			}
+			if found {
+				if _, err := s.launchAndSelectAssistant(ctx, unit, claim.OrgID, project.ID, actor, model, ""); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if err := completeDefaultModelProviderProvisioningJob(ctx, q, claim); err != nil {
+		return err
+	}
+	return unit.Commit(ctx, "complete default assistant setup")
 }

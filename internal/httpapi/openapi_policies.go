@@ -321,9 +321,9 @@ var openAPIOperationPolicies = map[operationID]operationPolicy{
 	operationGetDaemonSkillArchive: machineDaemonPolicy(
 		customScope("machine daemon token + machine-bound download capability"),
 	),
-	operationGetAgentPanel:             browserSessionPolicy(noScope()),
-	operationUpdateAgentPanel:          browserSessionPolicy(noScope()),
-	operationCreateAssistantAgent:      browserSessionPolicy(orgScope(identitystore.OrgActionOwn)),
+	operationGetAgentPanel:             browserSessionPolicy(orgScope(identitystore.OrgActionRead)),
+	operationUpdateAgentPanel:          browserSessionPolicy(orgScope(identitystore.OrgActionRead)),
+	operationCreateAssistantAgent:      browserSessionPolicy(orgScope(identitystore.OrgActionRead)),
 	operationCreatePersonalAccessToken: browserSessionPolicy(noScope()),
 	operationListPersonalAccessTokens:  userPolicy(noScope()),
 	operationRevokePersonalAccessToken: userPolicy(noScope()),

@@ -9,6 +9,7 @@ import type {
 import * as z from 'zod'
 
 import type { PageMatch } from './page-snapshot'
+import { type CapturedPage, PageChanged } from './page-view'
 
 export const clickTool = 'dashboard_click'
 export const pointAtTool = 'dashboard_point_at'
@@ -29,6 +30,7 @@ export interface PagePointer {
 export interface PageActionLimits {
   signal: AbortSignal
   deadline: number
+  page: () => CapturedPage
   stillWaiting: () => Promise<boolean>
 }
 
@@ -43,16 +45,26 @@ function saidByAPerson(event: AgentEvent): event is PersonInput {
   return event.event_kind === 'agent_input' && event.input_kind !== 'config_change'
 }
 
+function localInput(turn: AgentEvent[], asker: Asker) {
+  const inputs = turn.filter(saidByAPerson)
+  if (asker.actorID == null || inputs.some((input) => input.actor_id !== asker.actorID))
+    return undefined
+  const last = inputs.at(-1)
+  return last?.input_kind === 'content' && asker.sent(last.input_idempotency_key) ? last : undefined
+}
+
+type CallOwner = { kind: 'ours'; key: string } | { kind: 'another' | 'unknown' | 'unloaded' }
+
 export function whoseCall(
   events: AgentEvent[],
   call: { turnID: string; toolCallID: string },
   asker: Asker,
   olderEventsExist: boolean,
-): 'ours' | 'another' | 'unknown' | 'unloaded' {
-  if (asker.actorID == null) return 'unknown'
+): CallOwner {
+  if (asker.actorID == null) return { kind: 'unknown' }
   const first = events.findIndex((event) => event.turn_id === call.turnID)
-  if (first === -1) return 'unknown'
-  if (first === 0 && olderEventsExist) return 'unloaded'
+  if (first === -1) return { kind: 'unknown' }
+  if (first === 0 && olderEventsExist) return { kind: 'unloaded' }
   const turn = events.filter((event) => event.turn_id === call.turnID)
   const made = turn.find(
     (event) =>
@@ -61,13 +73,19 @@ export function whoseCall(
         (block) => block.type === 'tool_call' && block.tool_call_id === call.toolCallID,
       ),
   )
-  if (made == null) return 'unknown'
-  const said = turn.filter(saidByAPerson)
-  if (said.some((input) => input.actor_id !== asker.actorID)) return 'another'
-  const answering = said
-    .filter((input) => input.input_kind === 'content' && input.sequence < made.sequence)
-    .at(-1)
-  return answering != null && asker.sent(answering.input_idempotency_key) ? 'ours' : 'another'
+  if (made == null) return { kind: 'unknown' }
+  const answering = localInput(turn, asker)
+  return answering?.input_idempotency_key != null && answering.sequence < made.sequence
+    ? { kind: 'ours', key: answering.input_idempotency_key }
+    : { kind: 'another' }
+}
+
+export function localTurnInput(events: AgentEvent[], asker: Asker, olderEventsExist: boolean) {
+  const turnID = events.at(-1)?.turn_id
+  if (asker.actorID == null || turnID == null) return undefined
+  const turn = events.filter((event) => event.turn_id === turnID)
+  if (turn.length === events.length && olderEventsExist) return undefined
+  return localInput(turn, asker)?.agent_input_id
 }
 
 export function whileLooking() {
@@ -99,9 +117,9 @@ export interface PageActionHost {
   ) => Promise<{ ready: boolean; leftMs: number | undefined }>
   find: (target: string, how: 'click' | 'point', limits: PageActionLimits) => Promise<PageMatch>
   click: (element: Element, limits: PageActionLimits) => Promise<PageClick>
-  point: (pointer: PagePointer) => Promise<void>
+  point: (pointer: PagePointer, limits: PageActionLimits) => Promise<void>
   describe: (element: Element) => string
-  snapshot: () => string
+  page: (call: CustomToolCall) => CapturedPage
 }
 
 function answer(outcome: 'succeeded' | 'failed', text: string): SubmitToolCallResultRequest {
@@ -117,20 +135,15 @@ function unresolved(match: Exclude<PageMatch, { kind: 'one' }>, target: string):
   return `Nothing matching ${named} is on the user's screen.`
 }
 
-interface Carried {
-  result: SubmitToolCallResultRequest
-  cursorBusyAfterAnswer?: Promise<void>
-}
-
 interface PlaceInLine {
   reached: Promise<void>
   looking: AbortSignal
   takenByHandler: boolean
-  leave: (cursorBusy?: Promise<void>) => void
+  leave: () => void
 }
 
 export function createPageTools(host: PageActionHost) {
-  const seen = () => `What the user sees now:\n${host.snapshot()}`
+  const seen = (limits: PageActionLimits) => `What the user sees now:\n${limits.page().refresh()}`
 
   let endOfLine: Promise<void> = Promise.resolve()
   const places = new Map<string, PlaceInLine>()
@@ -157,40 +170,47 @@ export function createPageTools(host: PageActionHost) {
     }
   }
 
-  async function click(call: CustomToolCall, limits: PageActionLimits): Promise<Carried> {
+  async function click(
+    call: CustomToolCall,
+    limits: PageActionLimits,
+  ): Promise<SubmitToolCallResultRequest> {
     const input = clickInput.safeParse(call.input)
-    if (!input.success) return { result: answer('failed', 'Say what to click.') }
+    if (!input.success) return answer('failed', 'Say what to click.')
     const { target } = input.data
     const match = await host.find(target, 'click', limits)
     if (match.kind !== 'one') {
-      return { result: answer('failed', `${unresolved(match, target)}\n\n${seen()}`) }
+      return answer('failed', `${unresolved(match, target)}\n\n${seen(limits)}`)
     }
     const done = await host.click(match.element, limits)
     if (done.outcome === 'refused') {
-      return { result: answer('failed', `${done.why}\n\n${seen()}`) }
+      return answer('failed', `${done.why}\n\n${seen(limits)}`)
     }
     const opened = done.opened == null ? '' : ` It opened ${done.opened}.`
-    return { result: answer('succeeded', `Clicked ${done.what}.${opened}\n\n${seen()}`) }
+    return answer('succeeded', `Clicked ${done.what}.${opened}\n\n${seen(limits)}`)
   }
 
-  async function pointAt(call: CustomToolCall, limits: PageActionLimits): Promise<Carried> {
+  async function pointAt(
+    call: CustomToolCall,
+    limits: PageActionLimits,
+  ): Promise<SubmitToolCallResultRequest> {
     const input = pointInput.safeParse(call.input)
-    if (!input.success) return { result: answer('failed', 'Say what to point at.') }
+    if (!input.success) return answer('failed', 'Say what to point at.')
     const { target, note } = input.data
     const match = await host.find(target, 'point', limits)
     if (match.kind !== 'one') {
-      return { result: answer('failed', `${unresolved(match, target)}\n\n${seen()}`) }
+      return answer('failed', `${unresolved(match, target)}\n\n${seen(limits)}`)
     }
     const what = host.describe(match.element)
-    return {
-      result: answer('succeeded', `Pointed at ${what}. The user can see it marked.`),
-      cursorBusyAfterAnswer: host.point({ element: match.element, note }),
-    }
+    await host.point({ element: match.element, note }, limits)
+    return answer('succeeded', `Pointed at ${what}. The user can see it marked.`)
   }
 
   const tool =
     (
-      carryOut: (call: CustomToolCall, limits: PageActionLimits) => Promise<Carried>,
+      carryOut: (
+        call: CustomToolCall,
+        limits: PageActionLimits,
+      ) => Promise<SubmitToolCallResultRequest>,
     ): CustomToolHandler =>
     async (call): Promise<CustomToolHandlerResult> => {
       const place = places.get(call.toolCallID)
@@ -203,6 +223,12 @@ export function createPageTools(host: PageActionHost) {
       }
       const limits: PageActionLimits = {
         ...within,
+        page: () => {
+          within.signal.throwIfAborted()
+          const page = host.page(call)
+          page.checkRoute()
+          return page
+        },
         stillWaiting: async () => {
           const asked = Date.now()
           const now = await host.read(call, within).catch(() => null)
@@ -210,19 +236,25 @@ export function createPageTools(host: PageActionHost) {
           return now.leftMs == null || asked + now.leftMs - answerDeliveryMs > Date.now()
         },
       }
-      let cursorBusy: Promise<void> | undefined
       try {
         within.signal.throwIfAborted()
         if (!(await host.ours(call, within))) return { outcome: 'deferred' }
-        const carried = await carryOut(call, limits)
-        cursorBusy = carried.cursorBusyAfterAnswer
-        return carried.result
+        limits.page()
+        const result = await carryOut(call, limits)
+        limits.page()
+        return result
       } catch (error) {
         const userStoppedLooking = within.signal.aborted && !call.signal.aborted
+        if (error instanceof PageChanged) {
+          return answer(
+            'failed',
+            'The page changed since the assistant saw it. Ask the user for a fresh message on this page.',
+          )
+        }
         if (userStoppedLooking) return { outcome: 'deferred' }
         throw error
       } finally {
-        place.leave(cursorBusy)
+        place.leave()
       }
     }
 

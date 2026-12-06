@@ -51,75 +51,23 @@ func (s *Store) CreateOrgAPIKeyWithPlaintext(
 	if err := lifecyclelock.EnterActiveOrganization(ctx, tx, input.OrgID); err != nil {
 		return CreatedOrgAPIKey{}, err
 	}
-	created, _, err := createOrgAPIKeyTx(ctx, qtx, input, tokenID, token)
-	if err != nil {
-		return CreatedOrgAPIKey{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return CreatedOrgAPIKey{}, fmt.Errorf("commit create org api key: %w", err)
-	}
-	return created, nil
-}
-
-func (s *Store) CreateProjectOrgAPIKeyTx(
-	ctx context.Context,
-	tx dbsqlc.DBTX,
-	input CreateOrgAPIKeyInput,
-	projectID uuid.UUID,
-	projectRole string,
-) (CreatedOrgAPIKey, error) {
-	normalizedName, err := resourcename.CanonicalizeRequired("org api key name", input.Name)
-	if err != nil {
-		return CreatedOrgAPIKey{}, storeerr.InvalidRequest(err)
-	}
-	input.Name = normalizedName
-	input.OrgRole = authz.OrgRoleMember
-	if projectID == uuid.Nil || !isValidProjectRole(projectRole) {
-		return CreatedOrgAPIKey{}, errors.New("a project and a valid project role are required")
-	}
-	tokenID, token, err := prepareOrgAPIKeyInput(input)
-	if err != nil {
-		return CreatedOrgAPIKey{}, err
-	}
-	qtx := dbsqlc.New(tx)
-	created, membershipID, err := createOrgAPIKeyTx(ctx, qtx, input, tokenID, token)
-	if err != nil {
-		return CreatedOrgAPIKey{}, err
-	}
-	if _, err := qtx.AddProjectMembership(ctx, dbsqlc.AddProjectMembershipParams{
-		OrgID: input.OrgID, ProjectID: projectID, OrgMembershipID: membershipID, Role: projectRole,
-	}); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return CreatedOrgAPIKey{}, storeerr.ErrNotFound
-		}
-		return CreatedOrgAPIKey{}, fmt.Errorf("add org api key project membership: %w", err)
-	}
-	return created, nil
-}
-
-func createOrgAPIKeyTx(
-	ctx context.Context,
-	qtx *dbsqlc.Queries,
-	input CreateOrgAPIKeyInput,
-	tokenID, token string,
-) (created CreatedOrgAPIKey, orgMembershipID uuid.UUID, err error) {
 	if _, err := qtx.LockUserForUpdate(
 		ctx,
 		dbsqlc.LockUserForUpdateParams{ID: input.CreatedByUserID},
 	); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return CreatedOrgAPIKey{}, uuid.Nil, storeerr.ErrNotFound
+			return CreatedOrgAPIKey{}, storeerr.ErrNotFound
 		}
-		return CreatedOrgAPIKey{}, uuid.Nil, fmt.Errorf("lock org api key creator: %w", err)
+		return CreatedOrgAPIKey{}, fmt.Errorf("lock org api key creator: %w", err)
 	}
 	if _, err := qtx.LockOrg(ctx, dbsqlc.LockOrgParams{ID: input.OrgID}); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return CreatedOrgAPIKey{}, uuid.Nil, storeerr.ErrNotFound
+			return CreatedOrgAPIKey{}, storeerr.ErrNotFound
 		}
-		return CreatedOrgAPIKey{}, uuid.Nil, fmt.Errorf("lock org for api key: %w", err)
+		return CreatedOrgAPIKey{}, fmt.Errorf("lock org for api key: %w", err)
 	}
 	if err := ensureUserPrincipalStillActive(ctx, qtx, input.ActorPrincipal); err != nil {
-		return CreatedOrgAPIKey{}, uuid.Nil, err
+		return CreatedOrgAPIKey{}, err
 	}
 	row, err := qtx.CreateOrgAPIKey(
 		ctx,
@@ -133,23 +81,23 @@ func createOrgAPIKeyTx(
 	)
 	if err != nil {
 		if storeutil.IsUniqueViolation(err) {
-			return CreatedOrgAPIKey{}, uuid.Nil, storeerr.ErrConflict
+			return CreatedOrgAPIKey{}, storeerr.ErrConflict
 		}
-		return CreatedOrgAPIKey{}, uuid.Nil, fmt.Errorf("create org api key: %w", err)
+		return CreatedOrgAPIKey{}, fmt.Errorf("create org api key: %w", err)
 	}
 	limits, err := resourceguard.ResolveLimits(ctx, qtx, input.OrgID)
 	if err != nil {
-		return CreatedOrgAPIKey{}, uuid.Nil, err
+		return CreatedOrgAPIKey{}, err
 	}
 	keyCount, err := qtx.CountActiveOrgAPIKeysForOrg(
 		ctx,
 		dbsqlc.CountActiveOrgAPIKeysForOrgParams{OrgID: input.OrgID},
 	)
 	if err != nil {
-		return CreatedOrgAPIKey{}, uuid.Nil, fmt.Errorf("count active org api keys: %w", err)
+		return CreatedOrgAPIKey{}, fmt.Errorf("count active org api keys: %w", err)
 	}
 	if keyCount > limits.MaxActiveOrgApiKeysPerOrg {
-		return CreatedOrgAPIKey{}, uuid.Nil, resourceguard.LimitExceeded(
+		return CreatedOrgAPIKey{}, resourceguard.LimitExceeded(
 			"active org api keys",
 			limits.MaxActiveOrgApiKeysPerOrg,
 		)
@@ -163,11 +111,14 @@ func createOrgAPIKeyTx(
 		},
 	)
 	if err != nil {
-		return CreatedOrgAPIKey{}, uuid.Nil, fmt.Errorf("create org api key membership: %w", err)
+		return CreatedOrgAPIKey{}, fmt.Errorf("create org api key membership: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return CreatedOrgAPIKey{}, fmt.Errorf("commit create org api key: %w", err)
 	}
 	record := orgAPIKeyRecordFromSQLC(row)
 	record.OrgRole = membership.Role
-	return CreatedOrgAPIKey{Record: record, Token: token}, membership.ID, nil
+	return CreatedOrgAPIKey{Record: record, Token: token}, nil
 }
 
 func prepareOrgAPIKeyInput(input CreateOrgAPIKeyInput) (string, string, error) {

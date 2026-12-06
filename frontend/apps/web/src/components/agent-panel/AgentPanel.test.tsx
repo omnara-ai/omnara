@@ -33,14 +33,7 @@ function Home() {
 async function mountPanel({
   actorsUnavailable = false,
   panelRefresh,
-  createReply,
-  queued = false,
-}: {
-  actorsUnavailable?: boolean
-  panelRefresh?: Promise<void>
-  createReply?: Promise<void>
-  queued?: boolean
-} = {}) {
+}: { actorsUnavailable?: boolean; panelRefresh?: Promise<void> } = {}) {
   const org = currentUserOrg()
   const projectID = fakeId('proj')
   const agentID = fakeId('agt')
@@ -55,7 +48,6 @@ async function mountPanel({
     project_name: 'Default',
   }
   const connected: Panel = {
-    revision: 1,
     state: 'ready',
     selection: {
       agent_id: agentID,
@@ -64,23 +56,13 @@ async function mountPanel({
       scope,
     },
   }
-  let panel: Panel = queued
-    ? {
-        revision: 0,
-        state: 'empty',
-        setup: { model: 'available', scope },
-      }
-    : connected
-  const createPath = `/api/v1/orgs/${org.id}/assistant-agents`
+  let panel: Panel = connected
+  const panelPath = `/api/v1/orgs/${org.id}/me/agent-panel`
   const api = fakeApi([
     {
-      method: 'POST',
-      path: createPath,
-      respond: async () => {
-        await createReply
-        panel = connected
-        return jsonResponse({ agent_id: agentID, panel })
-      },
+      method: 'GET',
+      path: `/api/v1/orgs/${org.id}/agents`,
+      respond: () => jsonResponse({ data: [], next_cursor: null }),
     },
     ...[agentPath, historyPath, `${agentPath}/inputs`, `${agentPath}/interactions`].map((path) => ({
       method: 'GET',
@@ -102,7 +84,7 @@ async function mountPanel({
     },
     {
       method: 'GET',
-      path: '/api/v1/me/agent-panel',
+      path: panelPath,
       respond: async () => {
         await panelRefresh
         return jsonResponse(panel)
@@ -110,10 +92,10 @@ async function mountPanel({
     },
     {
       method: 'PATCH',
-      path: '/api/v1/me/agent-panel',
+      path: panelPath,
       respond: ({ body }) => {
         schemas.zUpdateAgentPanelRequest.parse(body)
-        panel = { revision: panel.revision + 1, state: 'empty' }
+        panel = { state: 'empty' }
         return jsonResponse(panel)
       },
     },
@@ -129,11 +111,11 @@ async function mountPanel({
   const cache = new QueryClient({
     defaultOptions: { queries: { staleTime: Infinity, retry: false } },
   })
-  cache.setQueryData(getAgentPanelQueryKey({ client }), panel)
+  cache.setQueryData(getAgentPanelQueryKey({ client, path: { orgID: org.id } }), panel)
   cache.setQueryData(getCurrentUserQueryKey({ client }), currentUser([org]))
   const rootRoute = createRootRoute({
     component: () => (
-      <AgentPanel>
+      <AgentPanel org={org}>
         <Outlet />
       </AgentPanel>
     ),
@@ -169,13 +151,14 @@ async function mountPanel({
   })
   const changeSlot = () => {
     act(() => {
-      cache.setQueryData(getAgentPanelQueryKey({ client }), {
+      cache.setQueryData(getAgentPanelQueryKey({ client, path: { orgID: org.id } }), {
         ...connected,
-        revision: connected.revision + 1,
+        state: 'empty',
+        selection: undefined,
       })
     })
   }
-  return { api, createPath, historyRequests, button, router, changeSlot }
+  return { api, historyRequests, button, router, changeSlot }
 }
 
 it('loads chat only after opening and aborts its pending history when disconnected', async () => {
@@ -216,34 +199,8 @@ it('closes settings once the slot they were opened for has changed', async () =>
   expect(button('Assistant settings').getAttribute('aria-pressed')).toBe('true')
   changeSlot()
   await waitForUI(() => {
-    expect(button('Assistant settings').getAttribute('aria-pressed')).toBe('false')
+    expect(dom.container.querySelector('[aria-label="Assistant settings"]')).toBeNull()
   })
-})
-
-it('offers nothing to choose while the queued assistant is being created', async () => {
-  const stillCreating = new Promise<void>(() => undefined)
-  const { button } = await mountPanel({ queued: true, createReply: stillCreating })
-
-  act(() => {
-    button('Assistant').click()
-  })
-  await act(() => vi.dynamicImportSettled())
-  expect(dom.container.textContent).toContain('Creating your assistant…')
-  expect(dom.container.textContent).not.toContain('Connect existing')
-})
-
-it('creates the queued assistant while collapsed, then opens its chat', async () => {
-  const { api, createPath, historyRequests, button } = await mountPanel({ queued: true })
-  await waitForUI(() => {
-    expect(button('Assistant').getAttribute('aria-expanded')).toBe('true')
-  })
-  await act(() => vi.dynamicImportSettled())
-  await waitForUI(() => {
-    expect(historyRequests).toHaveLength(1)
-  })
-  expect(api.requestsTo('POST', createPath).map(({ body }) => body)).toMatchObject([
-    { automatic: true },
-  ])
 })
 
 it('moves the conversation into a page that offers it a home and back to the corner without restarting it', async () => {
@@ -288,7 +245,7 @@ it('keeps the agent picker accessible when the selected conversation fails to lo
   await act(() => vi.dynamicImportSettled())
   await waitForUI(() => {
     expect(button('Connect existing').getAttribute('aria-pressed')).toBe('true')
-    expect(dom.container.querySelector('#panel-project')).not.toBeNull()
+    expect(dom.container.querySelector('[aria-label="Assistant history"]')).not.toBeNull()
   })
   expect(button('Disconnect')).toBeDefined()
 })

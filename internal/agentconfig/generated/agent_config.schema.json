@@ -747,7 +747,7 @@
           "description": "Overrides the tool's default permission. GET /tool-catalog lists defaults and modes."
         },
         "timeout_seconds": {
-          "description": "Custom tools only. Seconds a ready call waits for a result before Omnara completes it as failed. 0 completes the call immediately without waiting for a result. Omit to wait indefinitely.",
+          "description": "Custom tools only. Seconds a ready model-issued call waits for a result before Omnara completes it as failed. 0 completes the call immediately. Omit to wait indefinitely. Calls from commands always wait for a result.",
           "maximum": 86400,
           "minimum": 0,
           "type": "integer"

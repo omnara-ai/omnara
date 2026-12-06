@@ -467,3 +467,63 @@ func TestCancelAgentCanCancelLaterFrontierAfterPriorCancel(t *testing.T) {
 	require.NoError(t, err, "load second tool call")
 	assertCompletedToolCallWithResult(t, fixture.Store, fixture.AgentID, secondToolCall, "canceled")
 }
+
+func TestCancelOnlyWhileReplyingToInput(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newProcessDaemonFixture(t, ctx, "conditional_cancel")
+	store := f.Store.Execution()
+	other := mustCreateProjectOperatorUser(t, ctx, f.Store, "conditional-other@example.com", "Other member")
+	send := func(userID uuid.UUID, mode executionstore.AgentInputDeliveryMode) uuid.UUID {
+		t.Helper()
+		input, _, _, err := store.CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
+			ProjectID: testProjectID, AgentID: f.AgentID, Actor: mustOmnaraActorParams(t, userID),
+			ContentBlocks: json.RawMessage(`[{"type":"text","text":"hello"}]`), DeliveryMode: mode,
+			IdempotencyKey: uuid.NewString(),
+		})
+		require.NoError(t, err)
+		return input.ID
+	}
+	cancel := func(userID, inputID uuid.UUID) executionstore.CancelAgentResult {
+		t.Helper()
+		result, err := store.CancelAgent(ctx, executionstore.CancelAgentInput{
+			ProjectID: testProjectID, AgentID: f.AgentID, Actor: mustOmnaraActorParams(t, userID),
+			IfReplyingToInputID: inputID,
+		})
+		require.NoError(t, err)
+		return result
+	}
+
+	current := send(f.UserID, executionstore.DeliveryModeQueued)
+	_, found := admitNextAgentInputAndOpenTurnForTest(t, ctx, f.Store, testProjectID, f.AgentID, f.Lock.ID)
+	require.True(t, found)
+	queued := send(other.ID, executionstore.DeliveryModeQueued)
+	steering := send(other.ID, executionstore.DeliveryModeSteering)
+
+	require.False(t, cancel(other.ID, current).Affected)
+	require.False(t, cancel(f.UserID, uuid.New()).Affected)
+	require.False(t, cancel(other.ID, queued).Affected)
+	result := cancel(f.UserID, current)
+	require.True(t, result.Affected)
+	require.True(t, result.RuntimeCancelRequested)
+	repeated := cancel(f.UserID, current)
+	require.False(t, repeated.Affected)
+	require.False(t, repeated.RuntimeCancelRequested)
+
+	for _, id := range []uuid.UUID{queued, steering} {
+		var state string
+		require.NoError(t, f.Store.pool.QueryRow(ctx, "SELECT state FROM agent_inputs WHERE id=$1", id).Scan(&state))
+		require.Equal(t, "received", state)
+	}
+
+	require.NoError(t, store.ReleaseAgentRuntimeLock(ctx, testProjectID, f.AgentID, f.Lock.ID))
+	requireAgentWakeupCoverage(t, ctx, f.Store, testProjectID, f.AgentID)
+	next, err := store.AcquireAgentRuntimeLock(ctx, testProjectID, f.AgentID,
+		testWorkerProcessID, testAgentRuntimeLockLeaseDuration)
+	require.NoError(t, err)
+	_, found = admitNextAgentInputAndOpenTurnForTest(t, ctx, f.Store, testProjectID, f.AgentID, next.ID)
+	require.True(t, found)
+	stale := cancel(f.UserID, current)
+	require.False(t, stale.Affected)
+	require.False(t, stale.RuntimeCancelRequested)
+}

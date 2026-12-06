@@ -307,16 +307,16 @@ func TestOpenAPISpecialRouteContracts(t *testing.T) {
 	}
 
 	browserOnlyMutations := map[string]bool{
-		"patch /me/agent-panel":               true,
-		"post /orgs/{orgID}/assistant-agents": true,
+		"patch /orgs/{orgID}/me/agent-panel":                                                              true,
+		"post /orgs/{orgID}/assistant-agents":                                                             true,
 		"post /orgs/{orgID}/projects/{projectID}/integrations/{integrationID}/github-setup":               true,
 		"post /orgs/{orgID}/projects/{projectID}/integrations/{integrationID}/github-setup/installations": true,
-		"post /personal-access-tokens":                               true,
-		"post /orgs/{orgID}/api-keys":                                true,
-		"patch /orgs/{orgID}/api-keys/{keyID}":                       true,
-		"post /orgs/{orgID}/api-keys/{keyID}/revoke":                 true,
-		"put /orgs/{orgID}/api-keys/{keyID}/projects/{projectID}":    true,
-		"delete /orgs/{orgID}/api-keys/{keyID}/projects/{projectID}": true,
+		"post /personal-access-tokens":                                                                    true,
+		"post /orgs/{orgID}/api-keys":                                                                     true,
+		"patch /orgs/{orgID}/api-keys/{keyID}":                                                            true,
+		"post /orgs/{orgID}/api-keys/{keyID}/revoke":                                                      true,
+		"put /orgs/{orgID}/api-keys/{keyID}/projects/{projectID}":                                         true,
+		"delete /orgs/{orgID}/api-keys/{keyID}/projects/{projectID}":                                      true,
 	}
 	machineOnlyMutations := map[string]bool{
 		"post /daemon/processes/{processID}/git-credentials": true,

@@ -34,10 +34,7 @@ const authenticatedRoute = createRoute({
     const me = await ensureMe(context.queryClient, context.omnaraClient, location.href)
     return { me }
   },
-  component: lazyRouteComponent(
-    () => import('@/routes/AuthenticatedLayout'),
-    'AuthenticatedLayout',
-  ),
+  component: Outlet,
 })
 
 const onboardedRoute = createRoute({

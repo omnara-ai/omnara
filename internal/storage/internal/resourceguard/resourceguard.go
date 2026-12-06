@@ -45,6 +45,8 @@ func OwnerScope(orgID uuid.UUID, ownerKind string, projectID, userID uuid.UUID) 
 	return fmt.Sprintf("%s:%s:%s:%s", orgID, ownerKind, projectID, userID)
 }
 
+var ErrLimitExceeded = errors.New("resource limit exceeded")
+
 func LimitExceeded(resource string, limit int64) error {
-	return fmt.Errorf("%s limit of %d reached: %w", resource, limit, storeerr.ErrConflict)
+	return storeerr.Tag(ErrLimitExceeded, fmt.Errorf("%s limit of %d reached: %w", resource, limit, storeerr.ErrConflict))
 }

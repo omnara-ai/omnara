@@ -134,13 +134,6 @@ type AgentMcpConnection struct {
 	CatalogID          *uuid.UUID
 }
 
-type AgentPanelPreference struct {
-	UserID           uuid.UUID
-	AgentID          *uuid.UUID
-	Revision         int64
-	PendingProjectID *uuid.UUID
-}
-
 type AgentRuntimeLock struct {
 	ID                uuid.UUID
 	AgentID           uuid.UUID

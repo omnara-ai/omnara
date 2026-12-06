@@ -2,13 +2,12 @@ package orglifecycle
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/omnara-ai/omnara/internal/agentconfig"
-	"github.com/omnara-ai/omnara/internal/authz"
-	"github.com/omnara-ai/omnara/internal/secrets"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/omnara-ai/omnara/internal/storage/internal/agentexecution"
@@ -17,7 +16,6 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/internal/storeutil"
 	"github.com/omnara-ai/omnara/internal/storage/listing"
 	"github.com/omnara-ai/omnara/internal/storage/modelstore"
-	"github.com/omnara-ai/omnara/internal/storage/secretstore"
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 )
 
@@ -35,143 +33,94 @@ type AgentPanelSelection struct {
 	CanOperate bool
 }
 
-const (
-	AssistantModelAvailable    = "available"
-	AssistantModelProvisioning = "provisioning"
-	AssistantModelRequired     = "required"
-)
-
-type AgentPanelSetup struct {
-	AgentPanelScope
-	Model string
-}
-
 type AgentPanelRecord struct {
-	Revision  int64
 	State     string
 	Selection *AgentPanelSelection
-	Setup     *AgentPanelSetup
-}
-
-func agentPanelPreference(
-	ctx context.Context,
-	q *dbsqlc.Queries,
-	userID uuid.UUID,
-) (dbsqlc.AgentPanelPreference, error) {
-	row, err := q.GetAgentPanelPreference(ctx, dbsqlc.GetAgentPanelPreferenceParams{UserID: userID})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return dbsqlc.AgentPanelPreference{UserID: userID}, nil
-	}
-	return row, err
 }
 
 func (s *Service) GetAgentPanel(
 	ctx context.Context,
 	principal identitystore.PrincipalRecord,
+	orgID uuid.UUID,
 ) (AgentPanelRecord, error) {
 	if principal.Type != identitystore.PrincipalTypeUser || principal.ID == uuid.Nil {
 		return AgentPanelRecord{}, storeerr.ErrUnauthorized
 	}
-	preference, err := agentPanelPreference(ctx, s.q, principal.ID)
+	id, err := s.q.GetMemberAssistant(ctx, dbsqlc.GetMemberAssistantParams{OrgID: orgID, UserID: principal.ID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return AgentPanelRecord{}, storeerr.ErrNotFound
+	}
 	if err != nil {
 		return AgentPanelRecord{}, err
 	}
-	result := AgentPanelRecord{Revision: preference.Revision, State: "empty"}
-	if preference.AgentID != nil {
-		result.State = "unavailable"
-		agent, err := s.q.GetAgent(ctx, dbsqlc.GetAgentParams{ID: *preference.AgentID})
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return AgentPanelRecord{}, err
-		}
-		if err == nil {
-			scope, found, err := s.agentPanelScope(ctx, principal, agent.ProjectID, false)
-			if err != nil {
-				return AgentPanelRecord{}, err
-			}
-			if found {
-				result.State = "ready"
-				if agent.State == "archived" {
-					result.State = "archived"
-				}
-				allowed, err := identitystore.AuthorizeProject(ctx, s.q, identitystore.AuthorizeProjectInput{
-					Principal: principal, OrgID: scope.OrgID, ProjectID: scope.ProjectID, Action: identitystore.AgentActionOperate,
-				})
-				if err != nil {
-					return AgentPanelRecord{}, err
-				}
-				result.Selection = &AgentPanelSelection{
-					AgentPanelScope: scope, AgentID: agent.ID, Name: agent.Name, CanOperate: allowed,
-				}
-			}
-		}
+	if id == nil {
+		return AgentPanelRecord{State: "empty"}, nil
 	}
-	if preference.PendingProjectID != nil {
-		scope, found, err := s.agentPanelScope(ctx, principal, *preference.PendingProjectID, true)
-		if err != nil {
-			return AgentPanelRecord{}, err
-		}
-		if found {
-			model, err := s.assistantModelStatus(ctx, scope)
-			if err != nil {
-				return AgentPanelRecord{}, err
-			}
-			result.Setup = &AgentPanelSetup{AgentPanelScope: scope, Model: model}
-		}
-	}
-	return result, nil
-}
-
-func (s *Service) assistantModelStatus(ctx context.Context, scope AgentPanelScope) (string, error) {
-	_, available, err := assistantModel(ctx, s.q, scope.OrgID, scope.ProjectID, uuid.Nil)
-	if err != nil {
-		return "", err
-	}
-	if available {
-		return AssistantModelAvailable, nil
-	}
-	provisioning, err := s.q.DefaultModelProviderProvisioningPending(
-		ctx, dbsqlc.DefaultModelProviderProvisioningPendingParams{OrganizationID: scope.OrgID},
-	)
-	if err != nil {
-		return "", err
-	}
-	if provisioning {
-		return AssistantModelProvisioning, nil
-	}
-	return AssistantModelRequired, nil
-}
-
-func (s *Service) agentPanelScope(
-	ctx context.Context, principal identitystore.PrincipalRecord, projectID uuid.UUID, owner bool,
-) (AgentPanelScope, bool, error) {
-	project, err := s.q.GetAgentPanelProject(ctx, dbsqlc.GetAgentPanelProjectParams{ProjectID: projectID})
+	agent, err := s.q.GetPanelAssistant(ctx, dbsqlc.GetPanelAssistantParams{OrgID: orgID, AgentID: *id})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return AgentPanelScope{}, false, nil
+		return AgentPanelRecord{State: "unavailable"}, nil
 	}
 	if err != nil {
-		return AgentPanelScope{}, false, err
+		return AgentPanelRecord{}, err
 	}
-	var allowed bool
-	if owner {
-		allowed, err = identitystore.AuthorizeOrg(ctx, s.q, identitystore.AuthorizeOrgInput{
-			Principal: principal, OrgID: project.OrgID, Action: identitystore.OrgActionOwn,
-		})
-	} else {
-		allowed, err = identitystore.AuthorizeProject(ctx, s.q, identitystore.AuthorizeProjectInput{
-			Principal: principal, OrgID: project.OrgID, ProjectID: projectID, Action: identitystore.AgentActionRead,
-		})
+	scope := identitystore.AuthorizeProjectInput{
+		Principal: principal,
+		OrgID:     orgID,
+		ProjectID: agent.ProjectID,
+		Action:    identitystore.AgentActionRead,
 	}
-	if err != nil || !allowed {
-		return AgentPanelScope{}, false, err
+	allowed, err := identitystore.AuthorizeProject(ctx, s.q, scope)
+	if err != nil {
+		return AgentPanelRecord{}, err
 	}
-	return AgentPanelScope{
-		OrgID: project.OrgID, ProjectID: projectID, OrgName: project.OrgName, ProjectName: project.Name,
-	}, true, nil
+	if !allowed {
+		return AgentPanelRecord{State: "unavailable"}, nil
+	}
+	scope.Action = identitystore.AgentActionOperate
+	operate, err := identitystore.AuthorizeProject(ctx, s.q, scope)
+	if err != nil {
+		return AgentPanelRecord{}, err
+	}
+	state := "ready"
+	if agent.State == "archived" {
+		state = "archived"
+	}
+	return AgentPanelRecord{State: state, Selection: &AgentPanelSelection{
+		AgentPanelScope: AgentPanelScope{
+			OrgID:       orgID,
+			ProjectID:   agent.ProjectID,
+			OrgName:     agent.OrgName,
+			ProjectName: agent.ProjectName,
+		},
+		AgentID:    agent.ID,
+		Name:       agent.Name,
+		CanOperate: operate,
+	}}, nil
 }
 
 type UpdateAgentPanelInput struct {
 	Principal identitystore.PrincipalRecord
+	OrgID     uuid.UUID
 	AgentID   uuid.UUID
+}
+
+func (s *Service) lockBrowserMember(
+	ctx context.Context,
+	tx dbsqlc.DBTX,
+	orgID uuid.UUID,
+	principal identitystore.PrincipalRecord,
+) error {
+	if principal.Type != identitystore.PrincipalTypeUser {
+		return storeerr.ErrUnauthorized
+	}
+	if err := s.identity.EnsureUserPrincipalStillActiveTx(ctx, tx, principal); err != nil {
+		return err
+	}
+	_, err := dbsqlc.New(tx).LockMemberAssistant(ctx, dbsqlc.LockMemberAssistantParams{OrgID: orgID, UserID: principal.ID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return storeerr.ErrNotFound
+	}
+	return err
 }
 
 func (s *Service) UpdateAgentPanel(ctx context.Context, input UpdateAgentPanelInput) error {
@@ -181,26 +130,30 @@ func (s *Service) UpdateAgentPanel(ctx context.Context, input UpdateAgentPanelIn
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	q := dbsqlc.New(tx)
-	var agent dbsqlc.GetAgentRow
 	if input.AgentID != uuid.Nil {
-		agent, err = q.GetAgent(ctx, dbsqlc.GetAgentParams{ID: input.AgentID})
+		agent, err := q.GetPanelAssistant(ctx, dbsqlc.GetPanelAssistantParams{OrgID: input.OrgID, AgentID: input.AgentID})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return storeerr.ErrNotFound
 		}
 		if err != nil {
 			return err
 		}
-		if err := lifecyclelock.EnterActiveProject(ctx, tx, agent.OrgID, agent.ProjectID); err != nil {
+		if agent.State != "active" {
+			return storeerr.ErrNotFound
+		}
+		if err := lifecyclelock.EnterActiveProject(ctx, tx, input.OrgID, agent.ProjectID); err != nil {
 			return err
 		}
-	}
-	if err := s.lockAgentPanelUser(ctx, q, tx, input.Principal); err != nil {
-		return err
-	}
-	if input.AgentID != uuid.Nil {
-		allowed, err := identitystore.AuthorizeProject(ctx, q, identitystore.AuthorizeProjectInput{
-			Principal: input.Principal, OrgID: agent.OrgID, ProjectID: agent.ProjectID, Action: identitystore.AgentActionRead,
-		})
+		allowed, err := identitystore.AuthorizeProject(
+			ctx,
+			q,
+			identitystore.AuthorizeProjectInput{
+				Principal: input.Principal,
+				OrgID:     input.OrgID,
+				ProjectID: agent.ProjectID,
+				Action:    identitystore.AgentActionRead,
+			},
+		)
 		if err != nil {
 			return err
 		}
@@ -208,136 +161,140 @@ func (s *Service) UpdateAgentPanel(ctx context.Context, input UpdateAgentPanelIn
 			return storeerr.ErrNotFound
 		}
 	}
-	if err := q.SetAgentPanelPreference(ctx, dbsqlc.SetAgentPanelPreferenceParams{
-		UserID: input.Principal.ID, AgentID: storeutil.IDFromNil(input.AgentID),
-	}); err != nil {
+	if err := s.lockBrowserMember(ctx, tx, input.OrgID, input.Principal); err != nil {
+		return err
+	}
+	if err := q.SetMemberAssistant(
+		ctx,
+		dbsqlc.SetMemberAssistantParams{
+			OrgID:   input.OrgID,
+			UserID:  input.Principal.ID,
+			AgentID: storeutil.IDFromNil(input.AgentID),
+		},
+	); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
 }
 
-func (s *Service) IsBuiltInAssistant(ctx context.Context, projectID, agentID uuid.UUID) (bool, error) {
-	return s.q.IsAssistantAgent(ctx, dbsqlc.IsAssistantAgentParams{ProjectID: projectID, AgentID: agentID})
-}
-
-func (s *Service) lockAgentPanelUser(
-	ctx context.Context,
-	q *dbsqlc.Queries,
-	tx dbsqlc.DBTX,
-	principal identitystore.PrincipalRecord,
-) error {
-	if principal.Type != identitystore.PrincipalTypeUser || principal.ID == uuid.Nil ||
-		principal.BrowserSessionID == uuid.Nil {
-		return storeerr.ErrUnauthorized
-	}
-	if _, err := q.LockUserForUpdate(ctx, dbsqlc.LockUserForUpdateParams{ID: principal.ID}); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return storeerr.ErrUnauthorized
-		}
-		return err
-	}
-	return s.identity.EnsureUserPrincipalStillActiveTx(ctx, tx, principal)
-}
-
 type CreateAssistantAgentInput struct {
-	Principal          identitystore.PrincipalRecord
-	OrgID              uuid.UUID
-	ProjectID          uuid.UUID
-	ModelID            uuid.UUID
-	ExpectedRevision   int64
-	Automatic          bool
-	MCPURL             string
-	AgentConfigOptions agentconfig.CompileOptions
+	Principal                 identitystore.PrincipalRecord
+	OrgID, ProjectID, ModelID uuid.UUID
+	IdempotencyKey            string
 }
 
 func (s *Service) CreateAssistantAgent(ctx context.Context, input CreateAssistantAgentInput) (uuid.UUID, error) {
-	if input.OrgID == uuid.Nil || input.ProjectID == uuid.Nil || input.ExpectedRevision < 0 {
-		return uuid.Nil, storeerr.InvalidRequest(
-			errors.New("organization, project and selection revision are required"),
-		)
+	if input.ModelID == uuid.Nil || input.ProjectID == uuid.Nil || input.OrgID == uuid.Nil {
+		return uuid.Nil, storeerr.InvalidRequest(errors.New("organization, project and model are required"))
 	}
-	return agentexecution.Retry(ctx, "create_assistant_agent", func(ctx context.Context) (uuid.UUID, error) {
-		return s.createAssistantAgentOnce(ctx, input)
+	return agentexecution.Retry(ctx, "create assistant", func(ctx context.Context) (uuid.UUID, error) {
+		unit, err := s.cell.Begin(ctx)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		defer func() { _ = unit.Rollback(ctx) }()
+		tx := unit.DB()
+		q := dbsqlc.New(tx)
+		if err := lifecyclelock.EnterActiveProject(ctx, tx, input.OrgID, input.ProjectID); err != nil {
+			return uuid.Nil, err
+		}
+		if err := s.lockBrowserMember(ctx, tx, input.OrgID, input.Principal); err != nil {
+			return uuid.Nil, err
+		}
+		allowed, err := identitystore.AuthorizeProject(
+			ctx,
+			q,
+			identitystore.AuthorizeProjectInput{
+				Principal: input.Principal,
+				OrgID:     input.OrgID,
+				ProjectID: input.ProjectID,
+				Action:    identitystore.AgentActionOperate,
+			},
+		)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		if !allowed {
+			return uuid.Nil, storeerr.ErrUnauthorized
+		}
+		var key string
+		if input.IdempotencyKey != "" {
+			key = fmt.Sprintf("assistant:%x", sha256.Sum256([]byte(input.Principal.ID.String()+":"+input.IdempotencyKey)))
+			previous, err := q.GetAgentByIdempotencyKey(ctx, dbsqlc.GetAgentByIdempotencyKeyParams{
+				ProjectID: input.ProjectID, IdempotencyKey: key,
+			})
+			if err == nil {
+				if previous.OmnaraAssistantDefinitionVersion == nil {
+					return uuid.Nil, storeerr.ErrIdempotencyConflict
+				}
+				return previous.ID, nil
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return uuid.Nil, err
+			}
+		}
+		model, found, err := assistantModel(ctx, q, input.OrgID, input.ProjectID, input.ModelID)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		if !found {
+			return uuid.Nil, storeerr.Tag(
+				storeerr.ErrConflict,
+				errors.New("select a tool-capable model granted to this project"),
+			)
+		}
+		id, err := s.launchAndSelectAssistant(ctx, unit, input.OrgID, input.ProjectID, input.Principal, model, key)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		return id, unit.Commit(ctx, "create assistant agent")
 	})
 }
 
-func (s *Service) createAssistantAgentOnce(ctx context.Context, input CreateAssistantAgentInput) (uuid.UUID, error) {
-	unit, err := s.cell.Begin(ctx)
+func (s *Service) launchAndSelectAssistant(
+	ctx context.Context,
+	unit *agentexecution.Unit,
+	orgID, projectID uuid.UUID,
+	principal identitystore.PrincipalRecord,
+	model modelstore.ConfiguredModelSummaryRecord,
+	key string,
+) (uuid.UUID, error) {
+	q := dbsqlc.New(unit.DB())
+	compiled, err := compileAssistantPreset(model)
 	if err != nil {
 		return uuid.Nil, err
-	}
-	defer func() { _ = unit.Rollback(ctx) }()
-	tx := unit.DB()
-	q := dbsqlc.New(tx)
-	if err := lifecyclelock.EnterActiveProject(ctx, tx, input.OrgID, input.ProjectID); err != nil {
-		return uuid.Nil, err
-	}
-	if err := s.lockAgentPanelUser(ctx, q, tx, input.Principal); err != nil {
-		return uuid.Nil, err
-	}
-	if err := identitystore.RequireOrgOwner(ctx, q, input.OrgID, input.Principal); err != nil {
-		return uuid.Nil, err
-	}
-	preference, err := agentPanelPreference(ctx, q, input.Principal.ID)
-	if err != nil {
-		return uuid.Nil, err
-	}
-	if preference.Revision != input.ExpectedRevision || (input.Automatic &&
-		(preference.AgentID != nil || storeutil.IDFromPtr(preference.PendingProjectID) != input.ProjectID)) {
-		return uuid.Nil, storeerr.Tag(storeerr.ErrConflict,
-			errors.New("panel selection changed; refresh before creating an assistant"))
-	}
-	model, found, err := assistantModel(ctx, q, input.OrgID, input.ProjectID, input.ModelID)
-	if err != nil {
-		return uuid.Nil, err
-	}
-	if !found {
-		return uuid.Nil, storeerr.Tag(storeerr.ErrConflict,
-			errors.New("grant this project a valid model that supports tools before creating an assistant"))
-	}
-	credential := uuid.NewString()
-	key, err := s.identity.CreateProjectOrgAPIKeyTx(ctx, tx, identitystore.CreateOrgAPIKeyInput{
-		OrgID: input.OrgID, ActorPrincipal: input.Principal, CreatedByUserID: input.Principal.ID,
-		Name: "Omnara assistant (" + credential + ")",
-	}, input.ProjectID, authz.ProjectRoleAdmin)
-	if err != nil {
-		return uuid.Nil, err
-	}
-	secret, _, err := s.secrets.CreateTenantSecretInUnit(ctx, unit, secretstore.CreateSecretInput{
-		OrgID: input.OrgID, OwnerKind: "project", OwnerProjectID: input.ProjectID,
-		Name: "omnara-assistant-" + credential, Actor: input.Principal,
-		Material: secrets.GenericMaterial{Value: key.Token},
-	})
-	if err != nil {
-		return uuid.Nil, err
-	}
-	definition := shippedAssistantDefinition()
-	compiled, err := compileAssistantPreset(definition, input.MCPURL, input.AgentConfigOptions, model, secret.ID)
-	if err != nil {
-		return uuid.Nil, storeerr.InvalidRequest(err)
 	}
 	name := "Omnara assistant"
 	launched, err := s.execution.LaunchAgentInUnit(ctx, unit, executionstore.LaunchAgentInput{
-		ProjectID: input.ProjectID, LaunchedBy: input.Principal, Name: &name,
+		ProjectID:      projectID,
+		LaunchedBy:     principal,
+		Name:           &name,
+		IdempotencyKey: key,
 		DerivedConfig: &executionstore.CreateAgentConfigInput{
-			OrgID: input.OrgID, ProjectID: input.ProjectID, Source: compiled.Source,
-			SourceFormat: string(compiled.SourceFormat), ConfiguredModelID: model.ID,
-			CompiledDefinition: compiled.CanonicalJSON, EffectiveDefinitionHash: compiled.Hash,
+			OrgID:                   orgID,
+			ProjectID:               projectID,
+			Source:                  compiled.Source,
+			SourceFormat:            string(compiled.SourceFormat),
+			ConfiguredModelID:       model.ID,
+			CompiledDefinition:      compiled.CanonicalJSON,
+			EffectiveDefinitionHash: compiled.Hash,
 		},
-		AssistantDefinitionVersion: definition.version,
+		AssistantDefinitionVersion: AssistantDefinitionVersion,
 	})
 	if err != nil {
 		return uuid.Nil, err
 	}
-	if err := q.SetAgentPanelPreference(ctx, dbsqlc.SetAgentPanelPreferenceParams{
-		UserID: input.Principal.ID, AgentID: &launched.Agent.ID,
-	}); err != nil {
-		return uuid.Nil, err
+	if !launched.Created {
+		if launched.Agent.OmnaraAssistantDefinitionVersion == nil {
+			return uuid.Nil, storeerr.ErrIdempotencyConflict
+		}
+		return launched.Agent.ID, nil
 	}
-	if err := unit.Commit(ctx, "create assistant agent"); err != nil {
-		return uuid.Nil, err
-	}
-	return launched.Agent.ID, nil
+	err = q.SetMemberAssistant(
+		ctx,
+		dbsqlc.SetMemberAssistantParams{OrgID: orgID, UserID: principal.ID, AgentID: &launched.Agent.ID},
+	)
+	return launched.Agent.ID, err
 }
 
 func assistantModel(
@@ -345,21 +302,40 @@ func assistantModel(
 	q *dbsqlc.Queries,
 	orgID, projectID, modelID uuid.UUID,
 ) (modelstore.ConfiguredModelSummaryRecord, bool, error) {
-	input := modelstore.ListProjectModelGrantsInput{OrgID: orgID, ProjectID: projectID, Limit: 100, List: listing.Options{
-		SortField: "created_at",
-	}}
+	return findAssistantModel(
+		ctx,
+		q,
+		modelstore.ListProjectModelGrantsInput{OrgID: orgID, ProjectID: projectID, ConfiguredModelFilter: &modelID},
+	)
+}
+
+func findAssistantModel(
+	ctx context.Context,
+	q *dbsqlc.Queries,
+	input modelstore.ListProjectModelGrantsInput,
+) (modelstore.ConfiguredModelSummaryRecord, bool, error) {
+	input.Limit = 100
+	input.List = listing.Options{SortField: "created_at"}
+	var first modelstore.ConfiguredModelSummaryRecord
 	for {
 		page, err := modelstore.ListProjectModelGrants(ctx, q, input)
 		if err != nil {
-			return modelstore.ConfiguredModelSummaryRecord{}, false, err
+			return first, false, err
 		}
 		for _, grant := range page.Grants {
-			if (modelID == uuid.Nil || grant.Model.ID == modelID) && grant.Effective != nil && grant.Effective.SupportsTools {
+			if grant.Effective == nil || !grant.Effective.SupportsTools {
+				continue
+			}
+			if input.ConfiguredModelFilter != nil ||
+				(grant.Model.ProviderConfigName == "omnara-openrouter" && grant.Model.Name == "openai/gpt-6.2-sol") {
 				return grant.Model, true, nil
+			}
+			if first.ID == uuid.Nil {
+				first = grant.Model
 			}
 		}
 		if !page.HasMore {
-			return modelstore.ConfiguredModelSummaryRecord{}, false, nil
+			return first, first.ID != uuid.Nil, nil
 		}
 		input.List.After = page.Next
 	}

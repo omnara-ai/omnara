@@ -19,23 +19,30 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestServiceE2EAssistantUsesOwnMCPWithoutApprovals(t *testing.T) {
+func TestServiceE2EAssistantDashboardTools(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, "assistant-panel")
-	env.publicURL = env.apiURL
-	env.publicURLHost = strings.TrimPrefix(env.apiURL, "http://")
 	env.startAPI(t, ctx)
 	project := env.bootstrapProjectViaAPI(t, ctx, "assistant-panel", "openai-prod", "service-e2e-local")
+	grants := env.requestJSON(t, ctx, "GET", project.projectPath+"/model-grants", nil, "", project.adminToken, 200)
+	var modelID string
+	for _, item := range testutil.RequireType[[]any](t, grants["data"]) {
+		model := testutil.RequireType[map[string]any](t, testutil.RequireType[map[string]any](t, item)["model"])
+		if model["provider_config"] == "openai-prod" && model["name"] == "service-e2e-local" {
+			modelID = testutil.RequireType[string](t, model["id"])
+			break
+		}
+	}
+	require.NotEmpty(t, modelID)
 	created := env.requestBrowserJSON(t, ctx, "POST", "/api/v1/orgs/"+project.orgID+"/assistant-agents",
 		map[string]any{
-			"project_id": project.projectID, "expected_revision": 0, "automatic": false,
+			"project_id": project.projectID, "model_id": modelID,
 		}, "", project.adminSession, project.adminCSRF, 200)
 	agentID := testutil.RequireType[string](t, created["agent_id"])
 	agentUUID := mustDecodeServiceE2EPublicID(t, publicid.KindAgent, agentID)
 	var requests atomic.Int64
-	const projectName = "Beyond the assistant's reach"
 	const openedPage = "It opened /models."
 	const pointed = "The user can see it marked."
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -54,43 +61,27 @@ func TestServiceE2EAssistantUsesOwnMCPWithoutApprovals(t *testing.T) {
 		var arguments any
 		switch requests.Add(1) {
 		case 1:
-			if !strings.Contains(string(mustJSON(body["tools"])), `"type":"tool_search"`) {
-				t.Error("expected deferred Omnara discovery")
+			tools := string(mustJSON(body["tools"]))
+			for _, name := range []string{"dashboard_click", "dashboard_point_at"} {
+				if !strings.Contains(tools, name) {
+					t.Errorf("missing %s from model request", name)
+				}
 			}
-			_, _ = w.Write([]byte(`{"id":"search_response","status":"completed","output":[` +
-				`{"id":"tsc_search","type":"tool_search_call","execution":"client","call_id":"search",` +
-				`"status":"completed","arguments":{"pattern":"agents_list|projects_create"}}],` +
-				`"usage":{"input_tokens":10,"output_tokens":5}}`))
-			return
-		case 2:
-			if !strings.Contains(string(mustJSON(body["input"])), `"type":"tool_search_output"`) ||
-				!strings.Contains(string(mustJSON(body["input"])), "agents_list") {
-				t.Error("discovery did not return authenticated Omnara tools")
-			}
-			name, callID = "mcp__omnara__agents_list", "home"
-			arguments = map[string]any{"orgID": project.orgID, "projectID": project.projectID}
-		case 3:
-			if !requestContainsToolResult(body, "home", agentID) {
-				t.Error("the assistant's key did not reach its home project")
-			}
-			name, callID = "mcp__omnara__projects_create", "create"
-			arguments = map[string]any{"orgID": project.orgID, "name": projectName}
-		case 4:
-			if !requestContainsToolResult(body, "create", "is not enabled") {
-				t.Error("the assistant's key reached beyond its home project")
+			if strings.Contains(tools, "mcp__omnara") {
+				t.Error("assistant was given an Omnara API tool")
 			}
 			name, callID, arguments = "dashboard_click", "click", map[string]any{"target": "Models"}
-		case 5:
+		case 2:
 			if !requestContainsToolResult(body, "click", openedPage) {
 				t.Error("the dashboard's answer did not reach the assistant")
 			}
 			name, callID, arguments = "dashboard_point_at", "point", map[string]any{"target": "New provider"}
-		case 6:
+		case 3:
 			if !requestContainsToolResult(body, "point", pointed) {
 				t.Error("the dashboard's answer to pointing did not reach the assistant")
 			}
 			name, callID, arguments = "dashboard_click", "unanswered", map[string]any{"target": "Usage"}
-		case 7:
+		case 4:
 			if !requestContainsToolResult(body, "unanswered", "No result was submitted within 5 seconds.") {
 				t.Error("a click with no dashboard to answer did not time out")
 			}
@@ -115,7 +106,7 @@ func TestServiceE2EAssistantUsesOwnMCPWithoutApprovals(t *testing.T) {
 	worker := env.startWorker(t, ctx, project.projectID,
 		serviceWorkerOptions{ProviderConfig: "openai-prod", BaseURL: model.URL, LogLevel: "info"})
 	env.startMaintenance(t, ctx)
-	project.createInput(t, ctx, agentID, "Check my identity, create a project and show me where models are.")
+	project.createInput(t, ctx, agentID, "Show me how to add a model provider.")
 	for _, answered := range [][2]string{{"dashboard_click", openedPage}, {"dashboard_point_at", pointed}} {
 		name, answer := answered[0], answered[1]
 		var call uuid.UUID
@@ -132,11 +123,8 @@ func TestServiceE2EAssistantUsesOwnMCPWithoutApprovals(t *testing.T) {
 				"content_blocks": []map[string]string{{"type": "text", "text": answer}},
 			}, "", project.adminSession, project.adminCSRF, 201)
 	}
-	var count int
 	waitForServiceE2ECondition(t, ctx, func() (bool, string) {
-		err := env.db.QueryRow(ctx, `SELECT count(*) FROM projects WHERE name=$1`, projectName).Scan(&count)
-		return err == nil && count == 0 && requests.Load() == 7,
-			fmt.Sprintf("journey incomplete: projects=%d requests=%d: %s", count, requests.Load(), worker.logExcerpt())
+		return requests.Load() == 4, fmt.Sprintf("requests=%d: %s", requests.Load(), worker.logExcerpt())
 	})
 	interactions := env.requestJSON(t, ctx, "GET", project.projectPath+"/agents/"+agentID+"/interactions",
 		nil, "", project.adminToken, 200)

@@ -39,7 +39,7 @@ RETURNING
     job.organization_id,
     job.creator_user_id,
     job.attempt_count,
-    job.claim_token
+    job.claim_token, job.installed_provider_id
 `
 
 type ClaimDefaultModelProviderProvisioningParams struct {
@@ -47,10 +47,11 @@ type ClaimDefaultModelProviderProvisioningParams struct {
 }
 
 type ClaimDefaultModelProviderProvisioningRow struct {
-	OrganizationID uuid.UUID
-	CreatorUserID  uuid.UUID
-	AttemptCount   int32
-	ClaimToken     *uuid.UUID
+	OrganizationID      uuid.UUID
+	CreatorUserID       uuid.UUID
+	AttemptCount        int32
+	ClaimToken          *uuid.UUID
+	InstalledProviderID *uuid.UUID
 }
 
 func (q *Queries) ClaimDefaultModelProviderProvisioning(ctx context.Context, arg ClaimDefaultModelProviderProvisioningParams) (ClaimDefaultModelProviderProvisioningRow, error) {
@@ -61,6 +62,7 @@ func (q *Queries) ClaimDefaultModelProviderProvisioning(ctx context.Context, arg
 		&i.CreatorUserID,
 		&i.AttemptCount,
 		&i.ClaimToken,
+		&i.InstalledProviderID,
 	)
 	return i, err
 }
@@ -91,7 +93,7 @@ RETURNING
     job.organization_id,
     job.creator_user_id,
     job.attempt_count,
-    job.claim_token
+    job.claim_token, job.installed_provider_id
 `
 
 type ClaimDefaultModelProviderProvisioningForOrganizationParams struct {
@@ -100,10 +102,11 @@ type ClaimDefaultModelProviderProvisioningForOrganizationParams struct {
 }
 
 type ClaimDefaultModelProviderProvisioningForOrganizationRow struct {
-	OrganizationID uuid.UUID
-	CreatorUserID  uuid.UUID
-	AttemptCount   int32
-	ClaimToken     *uuid.UUID
+	OrganizationID      uuid.UUID
+	CreatorUserID       uuid.UUID
+	AttemptCount        int32
+	ClaimToken          *uuid.UUID
+	InstalledProviderID *uuid.UUID
 }
 
 func (q *Queries) ClaimDefaultModelProviderProvisioningForOrganization(ctx context.Context, arg ClaimDefaultModelProviderProvisioningForOrganizationParams) (ClaimDefaultModelProviderProvisioningForOrganizationRow, error) {
@@ -114,6 +117,7 @@ func (q *Queries) ClaimDefaultModelProviderProvisioningForOrganization(ctx conte
 		&i.CreatorUserID,
 		&i.AttemptCount,
 		&i.ClaimToken,
+		&i.InstalledProviderID,
 	)
 	return i, err
 }
@@ -135,25 +139,6 @@ func (q *Queries) CompleteDefaultModelProviderProvisioning(ctx context.Context, 
 		return 0, err
 	}
 	return result.RowsAffected(), nil
-}
-
-const defaultModelProviderProvisioningPending = `-- name: DefaultModelProviderProvisioningPending :one
-SELECT EXISTS (
-    SELECT 1
-    FROM default_model_provider_provisioning_jobs
-    WHERE organization_id = $1
-)
-`
-
-type DefaultModelProviderProvisioningPendingParams struct {
-	OrganizationID uuid.UUID
-}
-
-func (q *Queries) DefaultModelProviderProvisioningPending(ctx context.Context, arg DefaultModelProviderProvisioningPendingParams) (bool, error) {
-	row := q.db.QueryRow(ctx, defaultModelProviderProvisioningPending, arg.OrganizationID)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
 }
 
 const deleteDefaultModelProviderProvisioningForOrganization = `-- name: DeleteDefaultModelProviderProvisioningForOrganization :exec
@@ -213,6 +198,22 @@ func (q *Queries) LockDefaultModelProviderProvisioning(ctx context.Context, arg 
 	var creator_user_id uuid.UUID
 	err := row.Scan(&creator_user_id)
 	return creator_user_id, err
+}
+
+const markDefaultModelProviderInstalled = `-- name: MarkDefaultModelProviderInstalled :exec
+UPDATE default_model_provider_provisioning_jobs SET installed_provider_id = $1::uuid
+WHERE organization_id = $2 AND claim_token = $3::uuid
+`
+
+type MarkDefaultModelProviderInstalledParams struct {
+	ProviderID     uuid.UUID
+	OrganizationID uuid.UUID
+	ClaimToken     uuid.UUID
+}
+
+func (q *Queries) MarkDefaultModelProviderInstalled(ctx context.Context, arg MarkDefaultModelProviderInstalledParams) error {
+	_, err := q.db.Exec(ctx, markDefaultModelProviderInstalled, arg.ProviderID, arg.OrganizationID, arg.ClaimToken)
+	return err
 }
 
 const retryDefaultModelProviderProvisioning = `-- name: RetryDefaultModelProviderProvisioning :execrows

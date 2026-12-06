@@ -484,7 +484,7 @@ FROM (
   WHERE agent.project_id = ANY(sqlc.arg(agent_project_ids)::uuid[])
     AND agent.state = 'active'
     AND agent.parent_agent_id IS NULL
-    AND (agent.assistant_definition_version IS NULL
+    AND (agent.omnara_assistant_definition_version IS NULL
       OR EXISTS (SELECT 1 FROM agent_inputs input WHERE input.project_id = agent.project_id
         AND input.agent_id = agent.id AND input.input_kind = 'content'))
   UNION ALL

@@ -14,10 +14,11 @@ import (
 )
 
 type CancelInput struct {
-	ActorID      uuid.UUID
-	Reason       string
-	Message      string
-	ForceRuntime bool
+	IfReplyingToInputID uuid.UUID
+	ActorID             uuid.UUID
+	Reason              string
+	Message             string
+	ForceRuntime        bool
 }
 
 type CanceledExecution struct {
@@ -36,6 +37,21 @@ func (h *Handle) Cancel(ctx context.Context, input CancelInput) (CanceledExecuti
 		if err != nil {
 			return CanceledExecution{}, err
 		}
+		turn := uuid.Nil
+		if snapshot.Selection.TurnContinuable {
+			turn = m.head.CurrentTurnID
+		}
+		if input.IfReplyingToInputID != uuid.Nil {
+			if turn == uuid.Nil || input.ActorID == uuid.Nil {
+				return CanceledExecution{}, nil
+			}
+			matches, err := q.ExecutionTurnAnswersInput(ctx, h.unit.DB(), executiondb.ExecutionTurnAnswersInputParams{
+				AgentID: h.route.AgentID, TurnID: &turn, InputID: input.IfReplyingToInputID, ActorID: input.ActorID,
+			})
+			if err != nil || matches == nil || !*matches {
+				return CanceledExecution{}, err
+			}
+		}
 		live, err := q.ListExecutionLiveContexts(
 			ctx,
 			h.unit.DB(),
@@ -45,10 +61,6 @@ func (h *Handle) Cancel(ctx context.Context, input CancelInput) (CanceledExecuti
 			return CanceledExecution{}, err
 		}
 		updates := make(map[uuid.UUID]*notifications.AgentInteractionUpdate)
-		turn := uuid.Nil
-		if snapshot.Selection.TurnContinuable {
-			turn = m.head.CurrentTurnID
-		}
 		affected := turn != uuid.Nil || len(live) > 0
 		result := CanceledExecution{}
 		runtime, err := q.ReadExecutionRuntime(
@@ -100,13 +112,15 @@ func (h *Handle) Cancel(ctx context.Context, input CancelInput) (CanceledExecuti
 		if !affected {
 			return result, nil
 		}
-		_, err = q.CancelExecutionInputs(
-			ctx,
-			h.unit.DB(),
-			executiondb.CancelExecutionInputsParams{AgentID: h.route.AgentID},
-		)
-		if err != nil {
-			return result, err
+		if input.IfReplyingToInputID == uuid.Nil {
+			_, err = q.CancelExecutionInputs(
+				ctx,
+				h.unit.DB(),
+				executiondb.CancelExecutionInputsParams{AgentID: h.route.AgentID},
+			)
+			if err != nil {
+				return result, err
+			}
 		}
 		id, err := q.InsertExecutionStop(
 			ctx,

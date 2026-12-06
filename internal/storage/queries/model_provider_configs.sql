@@ -637,6 +637,9 @@ WITH listed AS (
   AND revision.id = configured_model.current_revision_id
  WHERE g.org_id = sqlc.arg(org_id)
   AND g.project_id = sqlc.arg(project_id)
+  AND (sqlc.narg(configured_model_filter)::uuid IS NULL OR configured_model.id = sqlc.narg(configured_model_filter))
+  AND (sqlc.narg(cluster_provider_filter)::uuid IS NULL OR (configured_model.model_provider_config_id = sqlc.narg(cluster_provider_filter)
+       AND configured_model.management_kind = 'cluster'))
   AND (sqlc.arg(name_pattern)::text = '' OR configured_model.name ILIKE sqlc.arg(name_pattern)::text ESCAPE '\')
 )
 SELECT id, org_id, project_id, configured_model_id,

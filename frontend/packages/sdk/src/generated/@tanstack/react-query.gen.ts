@@ -563,14 +563,14 @@ export const deleteOrganizationMutation = (options?: Partial<Options<DeleteOrgan
     return mutationOptions;
 };
 
-export const getAgentPanelQueryKey = (options?: Options<GetAgentPanelData>) => createQueryKey('getAgentPanel', options);
+export const getAgentPanelQueryKey = (options: Options<GetAgentPanelData>) => createQueryKey('getAgentPanel', options);
 
 /**
- * Get the user's dashboard agent selection
+ * Get the member's Omnara assistant selection
  *
- * The selection is shared across organizations. Reading never creates an agent.
+ * Returns the assistant selected by this member in this organization.
  */
-export const getAgentPanelOptions = (options?: Options<GetAgentPanelData>): UnusedSkipTokenOptions<GetAgentPanelResponse, GetAgentPanelError, GetAgentPanelResponse, ReturnType<typeof getAgentPanelQueryKey>> & { queryKey: DataTag<ReturnType<typeof getAgentPanelQueryKey>, GetAgentPanelResponse, GetAgentPanelError> } => queryOptions<GetAgentPanelResponse, GetAgentPanelError, GetAgentPanelResponse, ReturnType<typeof getAgentPanelQueryKey>>({
+export const getAgentPanelOptions = (options: Options<GetAgentPanelData>): UnusedSkipTokenOptions<GetAgentPanelResponse, GetAgentPanelError, GetAgentPanelResponse, ReturnType<typeof getAgentPanelQueryKey>> & { queryKey: DataTag<ReturnType<typeof getAgentPanelQueryKey>, GetAgentPanelResponse, GetAgentPanelError> } => queryOptions<GetAgentPanelResponse, GetAgentPanelError, GetAgentPanelResponse, ReturnType<typeof getAgentPanelQueryKey>>({
     queryFn: async ({ queryKey, signal }) => {
         const { data } = await getAgentPanel({
             ...options,
@@ -584,9 +584,9 @@ export const getAgentPanelOptions = (options?: Options<GetAgentPanelData>): Unus
 });
 
 /**
- * Connect or disconnect the user's dashboard agent
+ * Connect or disconnect the member's Omnara assistant
  *
- * Any explicit update cancels pending automatic setup. Other agent resources are unaffected.
+ * The selected assistant must be active and readable in this organization.
  */
 export const updateAgentPanelMutation = (options?: Partial<Options<UpdateAgentPanelData>>): UseMutationOptions<UpdateAgentPanelResponse, UpdateAgentPanelError, Options<UpdateAgentPanelData>> => {
     const mutationOptions: UseMutationOptions<UpdateAgentPanelResponse, UpdateAgentPanelError, Options<UpdateAgentPanelData>> = {
@@ -605,7 +605,7 @@ export const updateAgentPanelMutation = (options?: Partial<Options<UpdateAgentPa
 /**
  * Create and connect an Omnara assistant
  *
- * Browser-session-only, organization-owner-only operation. Atomically creates an idle agent whose configuration Omnara manages, an organization API key with the member role and admin on the agent's project, and an encrypted project secret holding that key. Requires a tool-capable project model grant.
+ * Creates an idle assistant from the shipped definition using a tool-capable project model grant. Requires permission to operate agents in the project.
  */
 export const createAssistantAgentMutation = (options?: Partial<Options<CreateAssistantAgentData>>): UseMutationOptions<CreateAssistantAgentResponse2, CreateAssistantAgentError, Options<CreateAssistantAgentData>> => {
     const mutationOptions: UseMutationOptions<CreateAssistantAgentResponse2, CreateAssistantAgentError, Options<CreateAssistantAgentData>> = {

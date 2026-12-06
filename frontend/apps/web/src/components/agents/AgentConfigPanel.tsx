@@ -4,6 +4,7 @@ import { getAgentConfigGeneratedSourceOptions } from '@omnara/sdk/tanstack'
 import { useQuery } from '@tanstack/react-query'
 import { type SyntheticEvent, useState } from 'react'
 
+import { AssistantModelForm } from '@/components/agent-panel/AssistantModelForm'
 import { AgentCompiledConfig } from '@/components/agents/AgentCompiledConfig'
 import { AgentConfigEditorFields } from '@/components/agents/AgentConfigEditor'
 import { type AgentConfigMode } from '@/components/agents/agentConfigModeMachine'
@@ -44,6 +45,15 @@ export function AgentConfigPanel({
 
   return (
     <div className="flex min-h-full flex-col gap-4">
+      {managed && canManage && agent.state !== 'archived' && configQuery.data?.model != null && (
+        <AssistantModelForm
+          orgID={orgId}
+          projectID={projectId}
+          agentID={agent.id}
+          current={configQuery.data.model}
+          onClose={onClose}
+        />
+      )}
       {snapshot !== null && source !== undefined ? (
         <AgentConfigPanelEditor
           key={String(resetNonce)}
@@ -227,7 +237,7 @@ function AgentConfigPanelEditor({
             )}
             {managed && (
               <p className="text-muted-foreground text-sm">
-                Managed by Omnara. To customize, connect your own agent as your assistant.
+                Omnara manages this assistant’s instructions and dashboard tools.
               </p>
             )}
             {canManage && editor.dirty && !updateConfig.isPending && (

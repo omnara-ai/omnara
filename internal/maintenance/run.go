@@ -11,8 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
-	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/defaultprovider"
 	"github.com/omnara-ai/omnara/internal/errutil"
 	integrationruntime "github.com/omnara-ai/omnara/internal/integration"
@@ -22,7 +20,6 @@ import (
 	"github.com/omnara-ai/omnara/internal/modelprice"
 	"github.com/omnara-ai/omnara/internal/modelprovider"
 	"github.com/omnara-ai/omnara/internal/storage"
-	"github.com/omnara-ai/omnara/internal/storage/orglifecycle"
 	"github.com/omnara-ai/omnara/observability/metrics"
 	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
 )
@@ -50,8 +47,6 @@ type Options struct {
 	DefaultModelProvider *defaultprovider.Runner
 	ModelPrices          *modelprice.Source
 	ModelResolver        *modelprovider.Resolver
-	AgentConfigOptions   agentconfig.CompileOptions
-	AssistantMCPURL      string
 }
 
 // Run runs every maintenance job on its own schedule until ctx ends.
@@ -69,12 +64,7 @@ func Run(ctx context.Context, options Options) {
 		{"reap_program_tool_calls", interval, interval, reapProgramToolCalls(log, execution.ReapProgramToolCalls)},
 		{"expire_custom_tools", interval, interval, expireCustomTools(log, execution.ExpireCustomToolCalls)},
 		{"update_assistants", assistantUpdateInterval, interval,
-			updateAssistants(log, func(
-				ctx context.Context, limit int32, after uuid.UUID,
-			) (orglifecycle.AssistantUpdateResult, error) {
-				return options.Store.Organizations().UpdateAssistants(
-					ctx, options.AssistantMCPURL, options.AgentConfigOptions, limit, after)
-			})},
+			updateAssistants(log, options.Store.Organizations().UpdateAssistants)},
 		{"delete_expired_webhook_deliveries", deliveryCleanupInterval, interval,
 			deleteExpiredWebhookDeliveries(log, execution.DeleteExpiredEventWebhookDeliveries, webhookRecorder)},
 		{"delete_expired_otel_export_deliveries", deliveryCleanupInterval, interval,

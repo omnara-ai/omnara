@@ -1,141 +1,100 @@
 import {
-  useAgents,
   useCreateAssistantAgent,
-  useMe,
+  useOrgAgents,
   useUpdateAgentPanel,
   useVisibleProjectsList,
 } from '@omnara/react'
-import type { AgentPanel, CurrentUserOrg } from '@omnara/sdk'
-import { useContext, useState } from 'react'
+import type { AgentPanel, CurrentUserOrg, VisibleProject } from '@omnara/sdk'
+import { useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { useInfiniteQueryItems } from '@/hooks/use-infinite-query-items'
-import { ActiveOrgContext } from '@/lib/active-org-context'
 
 import { AssistantCreateForm } from './AssistantCreateForm'
-import { AgentPicker, OrgPicker, ProjectPicker } from './pickers'
+import { ProjectPicker } from './pickers'
 
-type Mode = 'create' | 'connect'
-
-const modes: { value: Mode; label: string }[] = [
-  { value: 'create', label: 'Create new' },
-  { value: 'connect', label: 'Connect existing' },
-]
-
-function initialMode(panel: AgentPanel, orgs: CurrentUserOrg[]): Mode {
-  return panel.selection == null && orgs.some((org) => org.role === 'owner') ? 'create' : 'connect'
-}
-
-export function AgentPanelSetup({
-  panel,
-  settings = false,
-}: {
-  panel: AgentPanel
-  settings?: boolean
-}) {
-  const create = useCreateAssistantAgent()
-  const update = useUpdateAgentPanel()
-  const { data: me } = useMe()
-  const activeOrg = useContext(ActiveOrgContext)?.activeOrg
-  const [mode, setMode] = useState(() => initialMode(panel, me.orgs))
-  const [selectedOrg, setSelectedOrg] = useState('')
-  const orgs = mode === 'create' ? me.orgs.filter((org) => org.role === 'owner') : me.orgs
-  const org =
-    orgs.find((item) => item.id === selectedOrg) ??
-    orgs.find((item) => item.id === activeOrg?.id) ??
-    orgs[0]
+export function AgentPanelSetup({ org, panel }: { org: CurrentUserOrg; panel: AgentPanel }) {
+  const create = useCreateAssistantAgent(org.id)
+  const update = useUpdateAgentPanel(org.id)
+  const [creating, setCreating] = useState(panel.selection == null)
+  const [projectID, setProjectID] = useState('')
+  const projectsQuery = useVisibleProjectsList(org.id, {})
+  const projects = useInfiniteQueryItems(projectsQuery)
+  const operable = projects.filter((project) => project.access.can_operate)
+  const project = operable.find((item) => item.id === projectID) ?? operable[0] ?? null
   const pending = create.isPending || update.isPending
-  function resetActions() {
+  const error = create.error ?? update.error
+  function reset() {
     create.reset()
     update.reset()
   }
-  function chooseMode(value: Mode) {
-    setMode(value)
-    resetActions()
-  }
-
   return (
-    <>
-      <div className="space-y-4 overflow-y-auto p-4">
-        <div className="flex gap-2" role="group" aria-label="Assistant setup">
-          {modes.map(({ value, label }) => (
-            <Button
-              key={value}
-              size="sm"
-              variant={mode === value ? 'secondary' : 'outline'}
-              aria-pressed={mode === value}
-              disabled={pending}
-              onClick={() => {
-                chooseMode(value)
-              }}
-            >
-              {label}
-            </Button>
-          ))}
-        </div>
-        {orgs.length === 0 ? (
-          <p className="text-muted-foreground text-sm">
-            {mode === 'create'
-              ? 'Create or become an owner of an organization to create an assistant.'
-              : 'Create or join an organization to connect an agent.'}
-          </p>
-        ) : (
-          <>
-            {orgs.length > 1 && (
-              <div className="space-y-2">
-                <Label htmlFor="panel-organization">Organization</Label>
-                <OrgPicker
-                  id="panel-organization"
-                  items={orgs}
-                  value={org ?? null}
-                  clearable={false}
-                  disabled={pending}
-                  onValueChange={(value) => {
-                    setSelectedOrg(value?.id ?? '')
-                    resetActions()
-                  }}
-                />
-              </div>
-            )}
-            {org != null &&
-              (mode === 'create' ? (
-                <AssistantCreateForm
-                  key={org.id}
-                  idPrefix="panel"
-                  org={org}
-                  panel={panel}
-                  create={create}
-                  disabled={pending}
-                  onChange={resetActions}
-                />
-              ) : (
-                <PanelConnectForm
-                  key={org.id}
-                  org={org}
-                  update={update}
-                  disabled={pending}
-                  onChange={resetActions}
-                />
-              ))}
-          </>
-        )}
-        {create.error != null && (
-          <p role="alert" className="text-destructive text-sm">
-            {create.error.message}
-          </p>
-        )}
-        {update.error != null && (
-          <p role="alert" className="text-destructive text-sm">
-            {update.error.message}
-          </p>
-        )}
-      </div>
-      {settings && panel.selection != null && (
-        <footer className="flex shrink-0 gap-2 border-t p-3">
+    <div className="space-y-4 overflow-y-auto p-4">
+      <div className="flex gap-2" role="group" aria-label="Assistant setup">
+        {[true, false].map((mode) => (
           <Button
+            key={String(mode)}
             size="sm"
+            variant={mode === creating ? 'secondary' : 'outline'}
+            aria-pressed={mode === creating}
+            disabled={pending}
+            onClick={() => {
+              setCreating(mode)
+              reset()
+            }}
+          >
+            {mode ? 'Create new' : 'Connect existing'}
+          </Button>
+        ))}
+      </div>
+      {creating ? (
+        <>
+          <div className="space-y-2">
+            <Label htmlFor="panel-project">Project</Label>
+            <ProjectPicker
+              id="panel-project"
+              items={operable}
+              query={projectsQuery}
+              value={project}
+              clearable={false}
+              disabled={pending}
+              onValueChange={(item) => {
+                setProjectID(item?.id ?? '')
+                reset()
+              }}
+            />
+          </div>
+          {project != null ? (
+            <AssistantCreateForm
+              key={project.id}
+              orgID={org.id}
+              project={project}
+              create={create}
+              disabled={pending}
+            />
+          ) : (
+            projectsQuery.isSuccess &&
+            !projectsQuery.hasNextPage && (
+              <p className="text-muted-foreground text-sm">
+                You need a project where you can launch agents.
+              </p>
+            )
+          )}
+        </>
+      ) : (
+        <AssistantHistory
+          orgID={org.id}
+          projects={projects}
+          selectedID={panel.selection?.agent_id}
+          update={update}
+        />
+      )}
+      {panel.selection != null && (
+        <div className="border-t pt-3">
+          <Button
             variant="outline"
+            size="sm"
             disabled={pending}
             onClick={() => {
               update.mutate({ agent_id: null })
@@ -143,104 +102,73 @@ export function AgentPanelSetup({
           >
             Disconnect
           </Button>
-        </footer>
-      )}
-    </>
-  )
-}
-
-function PanelConnectForm({
-  org,
-  update,
-  disabled,
-  onChange,
-}: {
-  org: CurrentUserOrg
-  update: ReturnType<typeof useUpdateAgentPanel>
-  disabled: boolean
-  onChange: () => void
-}) {
-  const [projectID, setProjectID] = useState('')
-  const [agentID, setAgentID] = useState('')
-  const orgID = org.id
-  const projectsQuery = useVisibleProjectsList(orgID, {})
-  const projects = useInfiniteQueryItems(projectsQuery).filter((item) => item.org_id === orgID)
-  const project = projects.find((item) => item.id === projectID) ?? null
-
-  return (
-    <>
-      <div className="space-y-2">
-        <Label htmlFor="panel-project">Project</Label>
-        <ProjectPicker
-          id="panel-project"
-          items={projects}
-          query={projectsQuery}
-          value={project}
-          disabled={disabled}
-          onValueChange={(value) => {
-            setProjectID(value?.id ?? '')
-            setAgentID('')
-            onChange()
-          }}
-        />
-      </div>
-      {project != null && (
-        <div className="space-y-2">
-          <Label htmlFor="panel-agent">Agent</Label>
-          <PanelAgentPicker
-            orgID={orgID}
-            projectID={projectID}
-            agentID={agentID}
-            disabled={disabled}
-            onChange={(id) => {
-              setAgentID(id)
-              onChange()
-            }}
-          />
         </div>
       )}
-      <Button
-        disabled={disabled || project == null || agentID === ''}
-        loading={disabled}
-        onClick={() => {
-          update.mutate({ agent_id: agentID })
-        }}
-      >
-        Connect agent
-      </Button>
-      <p className="text-muted-foreground text-xs">
-        If it has the dashboard tools, it can click on your screen as you. Anyone who can edit it
-        can change what it does.
-      </p>
-    </>
+      {error != null && (
+        <p role="alert" className="text-destructive text-sm">
+          {error.message}
+        </p>
+      )}
+    </div>
   )
 }
 
-function PanelAgentPicker({
+function AssistantHistory({
   orgID,
-  projectID,
-  agentID,
-  disabled,
-  onChange,
+  projects,
+  selectedID,
+  update,
 }: {
   orgID: string
-  projectID: string
-  agentID: string
-  disabled: boolean
-  onChange: (id: string) => void
+  projects: VisibleProject[]
+  selectedID?: string
+  update: ReturnType<typeof useUpdateAgentPanel>
 }) {
-  const query = useAgents(orgID, projectID)
-  const agents = useInfiniteQueryItems(query).filter((item) => item.project_id === projectID)
+  const query = useOrgAgents(orgID, {
+    filters: { omnara_assistants_only: true },
+    sort: '-updated_at',
+  })
+  const agents = useInfiniteQueryItems(query)
   return (
-    <AgentPicker
-      id="panel-agent"
-      items={agents}
-      query={query}
-      value={agents.find((item) => item.id === agentID) ?? null}
-      disabled={disabled}
-      onValueChange={(value) => {
-        onChange(value?.id ?? '')
-      }}
-    />
+    <section aria-label="Assistant history" className="space-y-2">
+      {query.isPending && <p className="text-muted-foreground text-sm">Loading assistants…</p>}
+      {query.isError && (
+        <Button size="sm" variant="outline" onClick={() => void query.refetch()}>
+          Retry loading assistants
+        </Button>
+      )}
+      {query.isSuccess && agents.length === 0 && (
+        <p className="text-muted-foreground text-sm">No assistants in your projects yet.</p>
+      )}
+      {agents.map((agent) => (
+        <button
+          key={agent.id}
+          type="button"
+          aria-pressed={agent.id === selectedID}
+          disabled={update.isPending || agent.id === selectedID}
+          className="hover:bg-muted flex w-full flex-col rounded-md border px-3 py-2 text-left disabled:opacity-60"
+          onClick={() => {
+            update.mutate({ agent_id: agent.id })
+          }}
+        >
+          <span className="text-sm font-medium">{agent.name || 'Omnara assistant'}</span>
+          <span className="text-muted-foreground text-xs">
+            {projects.find((project) => project.id === agent.project_id)?.name ?? agent.project_id}{' '}
+            · {agent.id}
+          </span>
+        </button>
+      ))}
+      {query.hasNextPage && (
+        <Button
+          size="sm"
+          variant="outline"
+          loading={query.isFetchingNextPage}
+          disabled={query.isFetchingNextPage}
+          onClick={() => void query.fetchNextPage()}
+        >
+          Load more assistants
+        </Button>
+      )}
+    </section>
   )
 }

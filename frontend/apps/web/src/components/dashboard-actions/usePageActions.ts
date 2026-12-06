@@ -1,11 +1,10 @@
 import { type UseAgentChatResult, useOmnaraClient } from '@omnara/react'
 import { createCustomToolWorker, sdk } from '@omnara/sdk'
 import { useRouter } from '@tanstack/react-router'
-import { useContext, useEffect, useEffectEvent } from 'react'
+import { useEffectEvent, useLayoutEffect, useMemo, useRef } from 'react'
 
 import { isDashboardPage, type PageRouter } from '@/lib/dashboard-page'
 
-import { AssistantContext } from './assistant-context'
 import {
   approachWithCursor,
   cursorClickMs,
@@ -15,11 +14,13 @@ import {
   releaseCursor,
 } from './assistant-cursor'
 import {
+  clickTool,
   createPageTools,
   type PageActionHost,
   type PageActionLimits,
   type PageClick,
   type PagePointer,
+  pointAtTool,
   whileLooking,
   whoseCall,
 } from './page-actions'
@@ -29,8 +30,8 @@ import {
   matchClickableOnPage,
   matchOnPage,
   type PageMatch,
-  pageSnapshot,
 } from './page-snapshot'
+import { type CapturedPage, capturePage, PageChanged, releaseFinishedPages } from './page-view'
 
 const pollMs = 150
 const targetAppearsMs = 1000
@@ -83,19 +84,25 @@ function pageSettled(router: PageRouter, pathname: string | null): boolean {
 async function pageSettlesAfterClick(
   router: PageRouter,
   destination: string | null,
-  deadline: number,
+  limits: PageActionLimits,
 ) {
   await new Promise((resolve) => setTimeout(resolve, clickTakesEffectMs))
-  await until(
-    () => (pageSettled(router, destination) ? true : null),
-    Math.min(pageSettlesMs, deadline - Date.now()),
+  const settled = await until(
+    () => {
+      limits.page()
+      return pageSettled(router, destination) ? true : null
+    },
+    Math.min(pageSettlesMs, limits.deadline - Date.now()),
+    limits.signal,
   )
+  if (!settled) throw new PageChanged()
 }
 
 export interface Surroundings {
   router: PageRouter | undefined
   looking: () => AbortSignal
   whose: (call: { turnID: string; toolCallID: string }) => ReturnType<typeof whoseCall>
+  page: PageActionHost['page']
   loadEarlierConversation: () => void
   read: (
     call: Parameters<PageActionHost['read']>[0],
@@ -109,12 +116,13 @@ export function pageActionHost(around: Surroundings): PageActionHost {
   const { router, follow } = around
   return {
     looking: around.looking,
+    page: around.page,
     ours: async (call, { signal, deadline }) => {
       const whose = await until(
         () => {
           const known = around.whose(call)
-          if (known === 'unloaded') around.loadEarlierConversation()
-          return known === 'ours' || known === 'another' ? known : null
+          if (known.kind === 'unloaded') around.loadEarlierConversation()
+          return known.kind === 'ours' || known.kind === 'another' ? known.kind : null
         },
         Math.min(ownershipKnownMs, deadline - Date.now()),
         signal,
@@ -129,7 +137,8 @@ export function pageActionHost(around: Surroundings): PageActionHost {
         inTime.release()
       }
     },
-    find: async (target, how, { signal, deadline }) => {
+    find: async (target, how, limits) => {
+      const { signal, deadline } = limits
       const match = how === 'click' ? matchClickableOnPage : matchOnPage
       const wait = Math.min(
         targetAppearsMs,
@@ -137,6 +146,7 @@ export function pageActionHost(around: Surroundings): PageActionHost {
       )
       const found = await until<PageMatch>(
         () => {
+          limits.page()
           const current = match(target)
           return current.kind === 'none' ? null : current
         },
@@ -145,7 +155,9 @@ export function pageActionHost(around: Surroundings): PageActionHost {
       )
       return found ?? { kind: 'none' }
     },
-    click: async (element, { signal, deadline, stillWaiting }) => {
+    click: async (element, limits) => {
+      const { signal, deadline, stillWaiting } = limits
+      limits.page().checkTarget(element)
       const what = describeOnPage(element)
       if (router == null) return { outcome: 'refused', why: 'Nothing can be clicked here.' }
       const blocked = (): PageClick | null => {
@@ -184,13 +196,17 @@ export function pageActionHost(around: Surroundings): PageActionHost {
         }
         const blockedAfterTravel = blocked()
         if (blockedAfterTravel != null) return blockedAfterTravel
-        if (link == null) {
-          press(element)
-        } else {
-          if (link.pathname !== from) follow()
-          router.history.push(`${link.pathname}${link.search}${link.hash}`)
-        }
-        await pageSettlesAfterClick(router, link?.pathname ?? null, deadline)
+        const page = limits.page()
+        page.checkTarget(element)
+        page.click(() => {
+          if (link == null) {
+            press(element)
+          } else {
+            if (link.pathname !== from) follow()
+            router.history.push(`${link.pathname}${link.search}${link.hash}`)
+          }
+        })
+        await pageSettlesAfterClick(router, link?.pathname ?? null, limits)
       } finally {
         releaseCursor()
       }
@@ -198,27 +214,59 @@ export function pageActionHost(around: Surroundings): PageActionHost {
       if (link == null && opened !== from) follow()
       return { outcome: 'clicked', what, opened: opened === from ? null : opened }
     },
-    point: async (pointer) => {
+    point: async (pointer, limits) => {
+      limits.page().checkTarget(pointer.element)
       try {
-        await pointWithCursor(pointer.element, around.looking())
-      } catch {
-        return
+        await pointWithCursor(pointer.element, limits.signal)
+        limits.page().checkTarget(pointer.element)
+        around.point(pointer)
+      } finally {
+        releaseCursor()
       }
-      around.point(pointer)
-      releaseCursor()
     },
     describe: describeOnPage,
-    snapshot: pageSnapshot,
   }
 }
 
 const leftToItsTimeout = () => undefined
+
+export function useAssistantPage(getContext: (snapshot: () => string) => string) {
+  const router = useRouter()
+  const generation = useRef(0)
+  const inputs = useMemo(() => new Map<string, CapturedPage>(), [])
+  useLayoutEffect(
+    () =>
+      router.history.subscribe(() => {
+        generation.current++
+      }),
+    [router],
+  )
+  return {
+    inputs,
+    context: (idempotencyKey: string) => {
+      const location = () => JSON.stringify([generation.current, router.history.location.href])
+      const context = getContext(() => {
+        const page = capturePage(location)
+        inputs.set(idempotencyKey, page)
+        return page.outline
+      })
+      if (!context) return context
+      const paths = new Set(
+        Object.values(router.routesById)
+          .filter((route) => route.id.includes('/onboarded/') || route.fullPath === '/user/account')
+          .map((route) => route.fullPath),
+      )
+      return `${context}\n\nDashboard routes (substitute resource IDs for parameters):\n${[...paths].join(' ')}`
+    },
+  }
+}
 
 export function usePageActions(
   scope: { orgID: string; projectID: string; agentID: string },
   chat: Pick<
     UseAgentChatResult,
     | 'events'
+    | 'isWorking'
     | 'hasOlderMessages'
     | 'isLoadingOlderMessages'
     | 'loadOlderMessages'
@@ -226,12 +274,12 @@ export function usePageActions(
     | 'subscribeToolCallUpdates'
   >,
   viewerActorID: string | undefined,
+  { inputs }: ReturnType<typeof useAssistantPage>,
+  enabled: boolean,
+  surface: Pick<Surroundings, 'point' | 'follow'>,
 ) {
   const client = useOmnaraClient()
-  // SAFETY: without a RouterProvider (tests, embeds) the hook returns undefined at runtime,
-  // which its declared type omits.
-  const router = useRouter({ warn: false }) as PageRouter | undefined
-  const surface = useContext(AssistantContext)
+  const router = useRouter()
   const { orgID, projectID, agentID } = scope
   const whoseNow = useEffectEvent((call: { turnID: string; toolCallID: string }) =>
     whoseCall(
@@ -247,14 +295,27 @@ export function usePageActions(
   const point = useEffectEvent(surface.point)
   const follow = useEffectEvent(surface.follow)
 
-  const { subscribeToolCallUpdates } = chat
-  useEffect(() => {
+  const { events, isWorking, subscribeToolCallUpdates } = chat
+  useLayoutEffect(() => {
+    releaseFinishedPages(inputs, events, isWorking)
+  }, [events, inputs, isWorking])
+  useLayoutEffect(() => {
+    if (!enabled) return
     const looking = whileLooking()
     const page = createPageTools(
       pageActionHost({
         router,
         looking: looking.signal,
-        whose: (call) => whoseNow(call),
+        whose: (call) => {
+          const owner = whoseNow(call)
+          return owner.kind === 'ours' && !inputs.has(owner.key) ? { kind: 'another' } : owner
+        },
+        page: (call) => {
+          const owner = whoseNow(call)
+          const page = owner.kind === 'ours' ? inputs.get(owner.key) : undefined
+          if (page == null) throw new PageChanged()
+          return page
+        },
         loadEarlierConversation: () => {
           loadEarlierConversation()
         },
@@ -276,10 +337,19 @@ export function usePageActions(
     )
     const worker = createCustomToolWorker({ client, path: { orgID, projectID }, tools: page.tools })
     const unsubscribe = subscribeToolCallUpdates((update) => {
-      if (update.agent_id !== agentID) return
+      if (
+        update.org_id !== orgID ||
+        update.project_id !== projectID ||
+        update.agent_id !== agentID ||
+        update.parent_tool_call_id != null ||
+        (update.state === 'ready' && update.name !== clickTool && update.name !== pointAtTool)
+      )
+        return
       const handled =
         update.state === 'ready'
-          ? page.inLine(update.tool_call_id, () => worker.handle(update))
+          ? page.inLine(update.tool_call_id, () =>
+              worker.handle(update, { signal: looking.signal() }),
+            )
           : worker.handle(update)
       void handled.catch(leftToItsTimeout)
     })
@@ -287,5 +357,5 @@ export function usePageActions(
       unsubscribe()
       looking.stop()
     }
-  }, [agentID, client, orgID, projectID, router, subscribeToolCallUpdates])
+  }, [agentID, client, enabled, inputs, orgID, projectID, router, subscribeToolCallUpdates])
 }

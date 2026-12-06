@@ -112,7 +112,7 @@ function hasOwnText(element: Element): boolean {
 }
 
 function shownText(element: Element | null | undefined): string {
-  if (element == null || element.matches(withheld)) return ''
+  if (element == null || element.closest(withheld) != null) return ''
   if (element.querySelector(withheld) == null) {
     return element instanceof HTMLElement ? element.innerText : element.textContent
   }
@@ -241,7 +241,7 @@ function describe(element: Element): string {
   if (element.classList.contains('bg-destructive')) parts.push('destructive')
   if (element.matches(':disabled,[aria-disabled="true"]')) parts.push('disabled')
   const href = element instanceof HTMLAnchorElement ? element.getAttribute('href') : null
-  if (href?.startsWith('/') === true) parts.push(`href=${href}`)
+  if (href?.startsWith('/') === true) parts.push(`href=${href.split(/[?#]/, 1)[0]}`)
   const rect = element.getBoundingClientRect()
   if (rect.bottom < 0 || rect.top > window.innerHeight) parts.push('(off-screen)')
   parts.push(`[${refOf(element)}]`)
@@ -261,7 +261,10 @@ function topDialog(): Element | null {
 }
 
 function isShown(element: Element): boolean {
-  return element.closest(`${notPage},[aria-hidden="true"],[inert]`) == null && isVisible(element)
+  return (
+    element.closest(`${notPage},${secret},[aria-hidden="true"],[inert]`) == null &&
+    isVisible(element)
+  )
 }
 
 export type PageMatch =
@@ -387,7 +390,7 @@ function nameWords(name: string): Set<string> {
   )
 }
 
-export function pageSnapshot(): string {
+export function pageSnapshot(onTarget?: (element: Element, line: string) => void): string {
   for (const [ref, element] of referenced) {
     if (element.deref()?.isConnected !== true) referenced.delete(ref)
   }
@@ -421,10 +424,14 @@ export function pageSnapshot(): string {
     textParent = parent
     textParts.push(text)
   }
+  function target(element: Element, line: string) {
+    onTarget?.(element, line)
+    push(line)
+  }
   function addControl(element: Element) {
     if (!isVisible(element)) return
     controls++
-    if (controls <= maxControls) push(describe(element))
+    if (controls <= maxControls) target(element, describe(element))
   }
   function table(element: HTMLTableElement) {
     const heads = [...element.querySelectorAll('thead th')].map((cell) =>
@@ -438,7 +445,7 @@ export function pageSnapshot(): string {
         addControl(row)
       } else {
         const cells = rowCells(row)
-        if (cells !== '') push(`  row: ${cells}`)
+        if (cells !== '') target(row, `  row: ${cells}`)
       }
       walk(row, 'written')
     })
@@ -468,7 +475,7 @@ export function pageSnapshot(): string {
       } else if (child.matches(heading)) {
         const level = /^H(\d)$/.exec(child.tagName)?.[1] ?? child.getAttribute('aria-level') ?? '2'
         const text = clean(shownText(child), 140)
-        if (text !== '') push(`${'#'.repeat(Number(level))} ${text}`)
+        if (text !== '') target(child, `${'#'.repeat(Number(level))} ${text}`)
         walk(child, 'written')
       } else if (child.matches(notice)) {
         const text = clean(shownText(child), 200)

@@ -11,140 +11,90 @@ import (
 	"github.com/google/uuid"
 )
 
-const deleteUserAgentPanelPreferences = `-- name: DeleteUserAgentPanelPreferences :exec
-DELETE FROM agent_panel_preferences WHERE user_id = $1
+const getMemberAssistant = `-- name: GetMemberAssistant :one
+SELECT omnara_assistant_agent_id FROM org_memberships
+WHERE org_id = $1 AND user_id = $2::uuid
 `
 
-type DeleteUserAgentPanelPreferencesParams struct {
+type GetMemberAssistantParams struct {
+	OrgID  uuid.UUID
 	UserID uuid.UUID
 }
 
-func (q *Queries) DeleteUserAgentPanelPreferences(ctx context.Context, arg DeleteUserAgentPanelPreferencesParams) error {
-	_, err := q.db.Exec(ctx, deleteUserAgentPanelPreferences, arg.UserID)
-	return err
+func (q *Queries) GetMemberAssistant(ctx context.Context, arg GetMemberAssistantParams) (*uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, getMemberAssistant, arg.OrgID, arg.UserID)
+	var omnara_assistant_agent_id *uuid.UUID
+	err := row.Scan(&omnara_assistant_agent_id)
+	return omnara_assistant_agent_id, err
 }
 
-const enqueueAgentPanelBootstrap = `-- name: EnqueueAgentPanelBootstrap :exec
-INSERT INTO agent_panel_preferences(user_id, pending_project_id)
-VALUES ($1, $2)
-ON CONFLICT (user_id) DO NOTHING
+const getPanelAssistant = `-- name: GetPanelAssistant :one
+SELECT agent.id, agent.project_id, agent.name, agent.state, project.name AS project_name, org.name AS org_name
+FROM agents agent
+JOIN projects project ON project.id = agent.project_id AND project.deleted_at IS NULL
+JOIN orgs org ON org.id = agent.org_id AND org.deleted_at IS NULL
+WHERE agent.org_id = $1 AND agent.id = $2
+    AND agent.omnara_assistant_definition_version >= 2
 `
 
-type EnqueueAgentPanelBootstrapParams struct {
-	UserID    uuid.UUID
-	ProjectID *uuid.UUID
-}
-
-func (q *Queries) EnqueueAgentPanelBootstrap(ctx context.Context, arg EnqueueAgentPanelBootstrapParams) error {
-	_, err := q.db.Exec(ctx, enqueueAgentPanelBootstrap, arg.UserID, arg.ProjectID)
-	return err
-}
-
-const getAgentPanelPreference = `-- name: GetAgentPanelPreference :one
-SELECT user_id, agent_id, revision, pending_project_id
-FROM agent_panel_preferences WHERE user_id = $1
-`
-
-type GetAgentPanelPreferenceParams struct {
-	UserID uuid.UUID
-}
-
-func (q *Queries) GetAgentPanelPreference(ctx context.Context, arg GetAgentPanelPreferenceParams) (AgentPanelPreference, error) {
-	row := q.db.QueryRow(ctx, getAgentPanelPreference, arg.UserID)
-	var i AgentPanelPreference
-	err := row.Scan(
-		&i.UserID,
-		&i.AgentID,
-		&i.Revision,
-		&i.PendingProjectID,
-	)
-	return i, err
-}
-
-const getAgentPanelProject = `-- name: GetAgentPanelProject :one
-SELECT project.id, project.org_id, project.name, org.name AS org_name
-FROM projects project JOIN orgs org ON org.id = project.org_id AND org.deleted_at IS NULL
-WHERE project.id = $1 AND project.deleted_at IS NULL
-`
-
-type GetAgentPanelProjectParams struct {
-	ProjectID uuid.UUID
-}
-
-type GetAgentPanelProjectRow struct {
-	ID      uuid.UUID
+type GetPanelAssistantParams struct {
 	OrgID   uuid.UUID
-	Name    string
-	OrgName string
+	AgentID uuid.UUID
 }
 
-func (q *Queries) GetAgentPanelProject(ctx context.Context, arg GetAgentPanelProjectParams) (GetAgentPanelProjectRow, error) {
-	row := q.db.QueryRow(ctx, getAgentPanelProject, arg.ProjectID)
-	var i GetAgentPanelProjectRow
+type GetPanelAssistantRow struct {
+	ID          uuid.UUID
+	ProjectID   uuid.UUID
+	Name        string
+	State       string
+	ProjectName string
+	OrgName     string
+}
+
+func (q *Queries) GetPanelAssistant(ctx context.Context, arg GetPanelAssistantParams) (GetPanelAssistantRow, error) {
+	row := q.db.QueryRow(ctx, getPanelAssistant, arg.OrgID, arg.AgentID)
+	var i GetPanelAssistantRow
 	err := row.Scan(
 		&i.ID,
-		&i.OrgID,
+		&i.ProjectID,
 		&i.Name,
+		&i.State,
+		&i.ProjectName,
 		&i.OrgName,
 	)
 	return i, err
 }
 
-const isAssistantAgent = `-- name: IsAssistantAgent :one
-SELECT EXISTS (
-    SELECT 1 FROM agents
-    WHERE project_id = $1 AND id = $2
-        AND assistant_definition_version IS NOT NULL
-)::boolean
-`
-
-type IsAssistantAgentParams struct {
-	ProjectID uuid.UUID
-	AgentID   uuid.UUID
-}
-
-func (q *Queries) IsAssistantAgent(ctx context.Context, arg IsAssistantAgentParams) (bool, error) {
-	row := q.db.QueryRow(ctx, isAssistantAgent, arg.ProjectID, arg.AgentID)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const listAssistantsForUpdate = `-- name: ListAssistantsForUpdate :many
-SELECT agent.assistant_definition_version::integer AS definition_version, agent.id AS agent_id,
-    agent.org_id, agent.project_id, agent.current_config_id, definition.configured_model_id,
-    coalesce(definition.compiled_definition #>> '{mcp,omnara,url}', '')::text AS mcp_url,
-    coalesce(definition.compiled_definition #>> '{mcp,omnara,auth,secret_id}', '')::text AS secret_id
+SELECT agent.id AS agent_id, agent.org_id, agent.project_id, agent.current_config_id, definition.configured_model_id
 FROM agents agent
 JOIN projects project ON project.id = agent.project_id AND project.deleted_at IS NULL
 JOIN orgs org ON org.id = agent.org_id AND org.deleted_at IS NULL
 JOIN agent_configs config ON config.id = agent.current_config_id
 JOIN agent_config_definitions definition ON definition.id = config.definition_id
-WHERE agent.assistant_definition_version IS NOT NULL
-    AND agent.id > $1::uuid
+WHERE agent.omnara_assistant_definition_version < $1::integer
+    AND agent.id > $2::uuid
     AND agent.state = 'active'
 ORDER BY agent.id
-LIMIT $2
+LIMIT $3
 `
 
 type ListAssistantsForUpdateParams struct {
-	AfterAgentID uuid.UUID
-	LimitCount   int32
+	DefinitionVersion int32
+	AfterAgentID      uuid.UUID
+	LimitCount        int32
 }
 
 type ListAssistantsForUpdateRow struct {
-	DefinitionVersion int32
 	AgentID           uuid.UUID
 	OrgID             uuid.UUID
 	ProjectID         uuid.UUID
 	CurrentConfigID   uuid.UUID
 	ConfiguredModelID uuid.UUID
-	McpUrl            string
-	SecretID          string
 }
 
 func (q *Queries) ListAssistantsForUpdate(ctx context.Context, arg ListAssistantsForUpdateParams) ([]ListAssistantsForUpdateRow, error) {
-	rows, err := q.db.Query(ctx, listAssistantsForUpdate, arg.AfterAgentID, arg.LimitCount)
+	rows, err := q.db.Query(ctx, listAssistantsForUpdate, arg.DefinitionVersion, arg.AfterAgentID, arg.LimitCount)
 	if err != nil {
 		return nil, err
 	}
@@ -153,14 +103,11 @@ func (q *Queries) ListAssistantsForUpdate(ctx context.Context, arg ListAssistant
 	for rows.Next() {
 		var i ListAssistantsForUpdateRow
 		if err := rows.Scan(
-			&i.DefinitionVersion,
 			&i.AgentID,
 			&i.OrgID,
 			&i.ProjectID,
 			&i.CurrentConfigID,
 			&i.ConfiguredModelID,
-			&i.McpUrl,
-			&i.SecretID,
 		); err != nil {
 			return nil, err
 		}
@@ -172,20 +119,36 @@ func (q *Queries) ListAssistantsForUpdate(ctx context.Context, arg ListAssistant
 	return items, nil
 }
 
-const setAgentPanelPreference = `-- name: SetAgentPanelPreference :exec
-INSERT INTO agent_panel_preferences(user_id, agent_id, revision)
-VALUES ($1, $2, 1)
-ON CONFLICT (user_id) DO UPDATE
-SET agent_id = EXCLUDED.agent_id,
-    revision = agent_panel_preferences.revision + 1, pending_project_id = NULL
+const lockMemberAssistant = `-- name: LockMemberAssistant :one
+SELECT omnara_assistant_agent_id FROM org_memberships
+WHERE org_id = $1 AND user_id = $2::uuid
+FOR UPDATE
 `
 
-type SetAgentPanelPreferenceParams struct {
-	UserID  uuid.UUID
-	AgentID *uuid.UUID
+type LockMemberAssistantParams struct {
+	OrgID  uuid.UUID
+	UserID uuid.UUID
 }
 
-func (q *Queries) SetAgentPanelPreference(ctx context.Context, arg SetAgentPanelPreferenceParams) error {
-	_, err := q.db.Exec(ctx, setAgentPanelPreference, arg.UserID, arg.AgentID)
+func (q *Queries) LockMemberAssistant(ctx context.Context, arg LockMemberAssistantParams) (*uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockMemberAssistant, arg.OrgID, arg.UserID)
+	var omnara_assistant_agent_id *uuid.UUID
+	err := row.Scan(&omnara_assistant_agent_id)
+	return omnara_assistant_agent_id, err
+}
+
+const setMemberAssistant = `-- name: SetMemberAssistant :exec
+UPDATE org_memberships SET omnara_assistant_agent_id = $1
+WHERE org_id = $2 AND user_id = $3::uuid
+`
+
+type SetMemberAssistantParams struct {
+	AgentID *uuid.UUID
+	OrgID   uuid.UUID
+	UserID  uuid.UUID
+}
+
+func (q *Queries) SetMemberAssistant(ctx context.Context, arg SetMemberAssistantParams) error {
+	_, err := q.db.Exec(ctx, setMemberAssistant, arg.AgentID, arg.OrgID, arg.UserID)
 	return err
 }

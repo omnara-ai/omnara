@@ -16,7 +16,6 @@ import { act, Suspense } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import { ActiveOrgProvider } from '@/components/active-org/ActiveOrgProvider'
 import { DeleteAccountSection } from '@/components/settings/DeleteAccountSection'
 import { DeleteOrganizationSection } from '@/components/settings/DeleteOrganizationSection'
 import { useActiveOrg } from '@/lib/use-active-org'
@@ -80,11 +79,7 @@ async function render(me: CurrentUser, initialPath: string, routes: FakeRoute[])
   queryClient.setQueryData(meKey, me)
 
   const rootRoute = createRootRoute({
-    component: () => (
-      <ActiveOrgProvider>
-        <Outlet />
-      </ActiveOrgProvider>
-    ),
+    component: Outlet,
   })
   const orgRoute = createRoute({
     getParentRoute: () => rootRoute,

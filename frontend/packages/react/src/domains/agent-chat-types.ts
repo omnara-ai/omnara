@@ -26,7 +26,7 @@ export type AgentChatSource = 'web' | 'cli'
 
 export interface AgentChatOptions {
   source: AgentChatSource
-  getContext?: () => string
+  getContext?: (idempotencyKey: string) => string
 }
 
 export type CreateAgentInputOptions = Parameters<typeof sdk.createAgentInput<true>>[0]
@@ -114,6 +114,7 @@ export interface UseAgentChatResult {
   inputBacklog: AgentInputBacklogControls
   subscribeToolCallUpdates: (listener: ToolCallUpdateListener) => () => void
   sentInput: (idempotencyKey: string | undefined) => boolean
+  pendingConversationInput: () => Promise<string | undefined> | undefined
 }
 
 export type ToolCallUpdateListener = (update: ToolCallUpdate) => void

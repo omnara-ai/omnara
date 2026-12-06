@@ -99,11 +99,11 @@ FROM agent_events e WHERE i.agent_id=sqlc.arg(agent_id) AND i.id=sqlc.arg(id) AN
 
 -- name: ActivateExecutionConfig :execrows
 UPDATE agents a SET current_config_id=c.id,updated_at=statement_timestamp(),
- assistant_definition_version=coalesce(sqlc.narg(assistant_definition_version)::integer,a.assistant_definition_version)
+ omnara_assistant_definition_version=coalesce(sqlc.narg(assistant_definition_version)::integer,a.omnara_assistant_definition_version)
 FROM agent_configs c WHERE a.id=sqlc.arg(agent_id) AND a.project_id=sqlc.arg(project_id)
  AND c.project_id=a.project_id AND c.id=sqlc.arg(config_id)
  AND (sqlc.narg(assistant_definition_version)::integer IS NULL
-  OR a.assistant_definition_version<=sqlc.narg(assistant_definition_version)::integer);
+  OR a.omnara_assistant_definition_version<=sqlc.narg(assistant_definition_version)::integer);
 
 -- name: CountPendingExecutionContent :one
 SELECT count(*) FROM (
@@ -131,3 +131,13 @@ RETURNING i.delivery_mode,statement_timestamp()::timestamptz AS released_at;
 -- name: CancelScheduledExecutionInput :execrows
 UPDATE agent_inputs SET state='canceled',canceled_at=statement_timestamp()
 WHERE agent_id=sqlc.arg(agent_id) AND id=sqlc.arg(id) AND state='scheduled' AND input_kind='content';
+
+-- name: ExecutionTurnAnswersInput :one
+WITH turn_inputs AS (
+ SELECT i.id,i.actor_id,e.sequence
+ FROM agent_events e JOIN agent_inputs i ON i.id=e.agent_input_id AND i.agent_id=e.agent_id
+ WHERE e.agent_id=sqlc.arg(agent_id) AND e.turn_id=sqlc.narg(turn_id)
+ AND i.input_kind <> 'config_change'
+)
+SELECT coalesce((SELECT id=sqlc.arg(input_id)::uuid FROM turn_inputs ORDER BY sequence DESC LIMIT 1),false)
+ AND NOT EXISTS (SELECT 1 FROM turn_inputs WHERE actor_id IS DISTINCT FROM sqlc.arg(actor_id)::uuid) AS matches;

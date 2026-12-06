@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { dashboardPageContext } from './page-context'
 
@@ -15,7 +15,7 @@ const home = {
 }
 
 describe('dashboard page context', () => {
-  it('keeps viewed scope separate from agent home and excludes queries and arbitrary route data', () => {
+  it('describes the current project in the selected organization without query data', () => {
     const params = {
       projectId: 'project-other',
       agentId: 'agent-other',
@@ -29,7 +29,7 @@ describe('dashboard page context', () => {
       params,
       snapshot: () => '# Reviewer\nbutton "Send message"',
       docked: false,
-      viewedOrg: { id: 'org-other', name: 'Other', role: 'owner', created_at: '' },
+      viewedOrg: { id: 'org-home', name: 'Other', role: 'owner', created_at: '' },
       selection: home,
     })
     expect(context).toContain(
@@ -37,7 +37,7 @@ describe('dashboard page context', () => {
         surface: 'assistant panel, floating over the page from the bottom-right corner',
         pathname: '/projects/project-other/agents/agent-other',
         route: '/projects/$projectId/agents/$agentId',
-        viewed_organization: { id: 'org-other', name: 'Other' },
+        viewed_organization: { id: 'org-home', name: 'Other' },
         resources: { projectId: 'project-other', agentId: 'agent-other' },
         assistant_home: {
           organization_id: 'org-home',
@@ -50,18 +50,21 @@ describe('dashboard page context', () => {
     expect(context).not.toMatch(/credential|private|token=|accessToken/)
   })
 
-  it('allows pages before organization creation', () => {
+  it.each([
+    undefined,
+    { id: 'another-org', name: 'Other', role: 'member' as const, created_at: '' },
+  ])('withholds context outside the selected organization', (viewedOrg) => {
+    const snapshot = vi.fn()
     const context = dashboardPageContext({
       pathname: '/onboarding',
       route: '/onboarding',
       params: {},
-      snapshot: () => '',
+      snapshot,
       docked: true,
-      viewedOrg: undefined,
+      viewedOrg,
       selection: home,
     })
-    expect(context).toContain('"pathname":"/onboarding"')
-    expect(context).toContain('"surface":"the conversation is the main column of the page"')
-    expect(context).not.toContain('viewed_organization')
+    expect(context).toBe('')
+    expect(snapshot).not.toHaveBeenCalled()
   })
 })

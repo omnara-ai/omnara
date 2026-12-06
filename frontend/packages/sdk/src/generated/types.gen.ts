@@ -438,7 +438,7 @@ export type AgentConfigDefinitionTool = {
      */
     permission?: AgentConfigDefinitionToolPermission;
     /**
-     * Custom tools only. Seconds a ready call waits for a result before Omnara completes it as failed. 0 completes the call immediately without waiting for a result. Omit to wait indefinitely.
+     * Custom tools only. Seconds a ready model-issued call waits for a result before Omnara completes it as failed. 0 completes the call immediately. Omit to wait indefinitely. Calls from commands always wait for a result.
      */
     timeout_seconds?: number;
     /**
@@ -3039,7 +3039,7 @@ export type CurrentAgentResponse = {
 export type GetAgentResponse = {
     agent: Agent;
     /**
-     * Whether Omnara maintains this agent's configuration. True for a built-in dashboard assistant: its configuration cannot be changed through the API, and an upgrade of Omnara moves it to the new version.
+     * True for an Omnara assistant. Omnara maintains its instructions and tools. Project managers can change its model, and upgrades preserve that selection.
      */
     managed: boolean;
     /**
@@ -3861,6 +3861,10 @@ export type ListAgentTurnsResponse = {
 };
 
 export type CancelAgentRequest = {
+    /**
+     * Cancel only when the active turn is still answering this input and all user inputs in the turn belong to the requesting actor. Pending inputs are preserved.
+     */
+    if_replying_to_input_id?: AgentInputId;
     /**
      * External actor to attribute this cancelation to, upserted by (provider_tenant_id, provider_user_id) atomically with the cancelation; a rejected request writes no actor. Only allowed for non-user principals; requests authenticated as a user must omit it and are attributed to the user's omnara actor.
      */
@@ -5999,25 +6003,12 @@ export type AgentPanelSelection = {
     name: AgentName;
 };
 
-export type AgentPanelSetup = {
-    scope: AgentPanelScope;
-    /**
-     * Available means the project has a model that supports tools, so the assistant can be created. Provisioning means the installation is still setting up its managed model provider for the organization. Required means someone must add a model.
-     */
-    model: 'available' | 'provisioning' | 'required';
-};
-
 export type AgentPanel = {
-    /**
-     * Current preference revision. Pass this as expected_revision when creating an assistant.
-     */
-    revision: number;
     /**
      * Empty means no agent is selected. Ready means the selected agent is accessible. Archived means it is accessible but cannot accept input. Unavailable means the selected agent was removed or the user no longer has access; selection details are omitted.
      */
     state: 'empty' | 'ready' | 'archived' | 'unavailable';
     selection?: AgentPanelSelection;
-    setup?: AgentPanelSetup;
 };
 
 export type UpdateAgentPanelRequest = {
@@ -6028,22 +6019,11 @@ export type UpdateAgentPanelRequest = {
 };
 
 export type CreateAssistantAgentRequest = {
-    /**
-     * Public project ID (proj_ prefix) within the selected organization where the assistant will live.
-     */
     project_id: ProjectId;
     /**
-     * The revision returned by GET /me/agent-panel. The request returns 409 if the preference changed since, which also keeps a repeated request from creating a second assistant.
+     * A tool-capable configured model granted to the selected project.
      */
-    expected_revision: number;
-    /**
-     * Complete pending first-organization setup; otherwise explicitly create an assistant.
-     */
-    automatic: boolean;
-    /**
-     * Optional configured model ID (mdl_ prefix), granted to the project and supporting tools. If omitted, selects the first eligible grant in creation order.
-     */
-    model_id?: ConfiguredModelId;
+    model_id: ConfiguredModelId;
 };
 
 export type CreateAssistantAgentResponse = {
@@ -6346,6 +6326,11 @@ export type IntegrationDefinition = {
 export type ListIntegrationDefinitionsResponse = {
     data: Array<IntegrationDefinition>;
 };
+
+/**
+ * Only return agents eligible for the Omnara assistant panel.
+ */
+export type OmnaraAssistantsOnly = boolean;
 
 /**
  * Return only agents whose current `activity.state` matches. `archived` includes archived agents even when `include_archived` is omitted.
@@ -7768,9 +7753,14 @@ export type DeleteOrganizationResponse = DeleteOrganizationResponses[keyof Delet
 
 export type GetAgentPanelData = {
     body?: never;
-    path?: never;
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: OrganizationId;
+    };
     query?: never;
-    url: '/me/agent-panel';
+    url: '/orgs/{orgID}/me/agent-panel';
 };
 
 export type GetAgentPanelErrors = {
@@ -7824,7 +7814,7 @@ export type GetAgentPanelError = GetAgentPanelErrors[keyof GetAgentPanelErrors];
 
 export type GetAgentPanelResponses = {
     /**
-     * Current panel preference and any pending first-organization setup.
+     * Current assistant selection.
      */
     200: AgentPanel;
 };
@@ -7833,9 +7823,14 @@ export type GetAgentPanelResponse = GetAgentPanelResponses[keyof GetAgentPanelRe
 
 export type UpdateAgentPanelData = {
     body: UpdateAgentPanelRequest;
-    path?: never;
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: OrganizationId;
+    };
     query?: never;
-    url: '/me/agent-panel';
+    url: '/orgs/{orgID}/me/agent-panel';
 };
 
 export type UpdateAgentPanelErrors = {
@@ -7898,6 +7893,12 @@ export type UpdateAgentPanelResponse = UpdateAgentPanelResponses[keyof UpdateAge
 
 export type CreateAssistantAgentData = {
     body: CreateAssistantAgentRequest;
+    headers?: {
+        /**
+         * Idempotency key for replay-safe mutating requests.
+         */
+        'Idempotency-Key'?: string;
+    };
     path: {
         /**
          * Organization ID (org_...).
@@ -8934,6 +8935,10 @@ export type ListOrgAgentsData = {
          * Include archived agents. Defaults to false.
          */
         include_archived?: boolean;
+        /**
+         * Only return agents eligible for the Omnara assistant panel.
+         */
+        omnara_assistants_only?: boolean;
         /**
          * Return only agents whose current `activity.state` matches. `archived` includes archived agents even when `include_archived` is omitted.
          */
@@ -15299,6 +15304,10 @@ export type ListAgentsData = {
          * Include archived agents. Defaults to false.
          */
         include_archived?: boolean;
+        /**
+         * Only return agents eligible for the Omnara assistant panel.
+         */
+        omnara_assistants_only?: boolean;
         /**
          * Return only agents whose current `activity.state` matches. `archived` includes archived agents even when `include_archived` is omitted.
          */

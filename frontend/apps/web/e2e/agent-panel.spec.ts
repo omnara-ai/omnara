@@ -31,8 +31,8 @@ async function expectFloatingLauncher(page: Page, action: Locator) {
   await page.setViewportSize(desktop)
 }
 
-async function resetPanel(page: Page) {
-  const panelURL = new URL('/api/v1/me/agent-panel', page.url()).href
+async function resetPanel(page: Page, orgID: string) {
+  const panelURL = new URL(`/api/v1/orgs/${orgID}/me/agent-panel`, page.url()).href
   const cookies = await page.context().cookies(panelURL)
   const csrf =
     cookies.find((cookie) => cookie.name === '__Host-omnara_csrf') ??
@@ -49,7 +49,7 @@ async function resetPanel(page: Page) {
   })
 }
 
-test('creates a personal assistant and keeps its conversation across organizations and account pages', async ({
+test('creates an assistant, isolates it across organizations, and restores the saved selection on return', async ({
   page,
 }, testInfo) => {
   const failures = installFailureTracking(page)
@@ -64,10 +64,13 @@ test('creates a personal assistant and keeps its conversation across organizatio
   const otherOrg = requiredEnvironmentVariable('OMNARA_WEB_E2E_SWITCH_ORG_NAME')
   const projectID = requiredEnvironmentVariable('OMNARA_WEB_E2E_PROJECT_ID')
   await signIn(page, email, `/projects/${projectID}/agents`)
-  if (testInfo.retry > 0) {
-    await resetPanel(page)
-    await page.reload()
-  }
+  const me = schemas.zGetCurrentUserResponse.parse(
+    await (await fetchLocalAPI(page, new URL('/api/v1/me', page.url()).href)).json(),
+  )
+  const org = me.orgs.find((item) => item.name === orgName)
+  if (!org) throw new Error('Missing test organization')
+  await resetPanel(page, org.id)
+  await page.reload()
   await page.getByRole('button', { name: 'Assistant', exact: true }).click()
   const panel = page.getByRole('dialog', { name: 'Assistant', exact: true })
   await expect(
@@ -88,56 +91,43 @@ test('creates a personal assistant and keeps its conversation across organizatio
   const composer = panel.getByRole('textbox')
   await expect(composer).toBeEnabled()
   await expect.poll(() => streams.size).toBe(1)
-  await composer.fill('Keep this draft')
-  await panel.getByRole('button', { name: 'Close assistant' }).click()
-  await expect.poll(() => streams.size).toBe(0)
-  await page.getByRole('button', { name: orgName }).click()
-  await page.getByRole('menuitem', { name: otherOrg, exact: true }).click()
-  const home = page.getByRole('region', { name: 'Assistant', exact: true })
-  const homeComposer = home.getByRole('textbox')
-  await expect.poll(() => streams.size).toBe(1)
-  await expect(page.getByRole('button', { name: 'Assistant', exact: true })).toHaveCount(0)
-  await expect(homeComposer).toHaveValue('Keep this draft')
-  await expect(home.getByText(`${orgName} / Default`, { exact: true })).toBeVisible()
+  const question = 'Which models can this project use?'
+  await composer.fill(question)
   const sent = page.waitForResponse(
     (response) =>
       response.request().method() === 'POST' &&
       response.url().endsWith(`/agents/${created.agent_id}/inputs`),
   )
-  await homeComposer.press('Enter')
+  await composer.press('Enter')
   const accepted = await sent
   expect(accepted.ok()).toBe(true)
   const { agent_input: input } = schemas.zCreateAgentInputResponse.parse(await accepted.json())
-  expect(input.agent_id).toBe(created.agent_id)
   const context = input.content_blocks?.find(
     (block) => block.type === 'text' && block.metadata?.omnara_hidden === 'true',
   )
-  expect(context?.type).toBe('text')
   if (context?.type !== 'text') throw new Error('Missing page context')
-  expect(context.text).toContain(otherOrg)
+  expect(context.text).toContain(org.id)
   expect(context.text).toContain(created.agent_id)
-  await expect(home).not.toContainText('Dashboard page context')
-  await expect(home.getByText('Keep this draft', { exact: true })).toHaveCount(1)
-  await homeComposer.fill('Account page draft')
-  await page.getByRole('button', { name: new RegExp(email) }).click()
-  await page.getByRole('menuitem', { name: 'Account', exact: true }).click()
-  await expect(page).toHaveURL('/user/account')
+  await expect(panel).not.toContainText('Dashboard page context')
+  await composer.fill('Private draft in the original org')
+  await page.getByRole('button', { name: orgName }).click()
+  await page.getByRole('menuitem', { name: otherOrg, exact: true }).click()
+  const home = page.getByRole('region', { name: 'Assistant', exact: true })
+  await expect(home.getByRole('button', { name: 'Connect existing' })).toBeVisible()
+  await expect(home.getByRole('textbox')).toHaveCount(0)
   await expect.poll(() => streams.size).toBe(0)
+  await page.getByRole('button', { name: otherOrg }).click()
+  await page.getByRole('menuitem', { name: orgName, exact: true }).click()
+  await page.goto(`/projects/${projectID}/agents`)
   await page.getByRole('button', { name: 'Assistant', exact: true }).click()
-  await expect.poll(() => streams.size).toBe(1)
-  await expect(composer).toHaveValue('Account page draft')
+  await expect(panel.getByText(question, { exact: true })).toBeVisible()
+  await expect(composer).toHaveValue('')
   await panel.getByRole('button', { name: 'Close assistant' }).click()
   await expect.poll(() => streams.size).toBe(0)
   await page.reload()
-  await expect(page.getByRole('button', { name: 'Assistant', exact: true })).toHaveAttribute(
-    'aria-expanded',
-    'false',
-  )
   await expect(panel).toBeHidden()
-  expect(streams.size).toBe(0)
   await page.getByRole('button', { name: 'Assistant', exact: true }).click()
-  await expect(panel.getByText('Omnara assistant', { exact: true })).toBeVisible()
-  await expect(panel.getByText('Keep this draft', { exact: true })).toBeVisible()
+  await expect(panel.getByText(question, { exact: true })).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('assistant-desktop.png') })
   await page.setViewportSize(mobile)
   await expect(panel).toBeInViewport()
@@ -158,24 +148,10 @@ test('creates a personal assistant and keeps its conversation across organizatio
     .getByRole('button', { name: 'Add', exact: true })
   await expectClearOfAssistantLauncher(page, addSchedule, [768, desktop.width])
   await page.setViewportSize(desktop)
-  await page.goto('/user/api-tokens')
-  await page.getByRole('button', { name: 'New token', exact: true }).first().click()
-  await page
-    .getByLabel('Name', { exact: true })
-    .fill(`launcher-clearance-${String(testInfo.retry)}`)
-  await page.getByRole('button', { name: 'Create token', exact: true }).click()
-  await page.getByRole('button', { name: 'Done', exact: true }).click()
-  await page.setViewportSize({ width: desktop.width, height: 200 })
-  const lastTokenActions = page.getByRole('button', { name: /^Actions for / }).last()
-  await expectClearOfAssistantLauncher(page, lastTokenActions, [mobile.width, 768, desktop.width])
-  await page.setViewportSize(desktop)
-  const consentPanel = page.waitForResponse((response) =>
-    response.url().endsWith('/me/agent-panel'),
-  )
-  await page.goto('/device')
-  await consentPanel
-  await expect(page.getByRole('heading', { name: 'Approve device login' })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Assistant', exact: true })).toHaveCount(0)
-  await resetPanel(page)
+  for (const path of ['/user/account', '/device']) {
+    await page.goto(path)
+    await expect(page.getByRole('button', { name: 'Assistant', exact: true })).toHaveCount(0)
+  }
+  await resetPanel(page, org.id)
   expect(failures).toEqual([])
 })

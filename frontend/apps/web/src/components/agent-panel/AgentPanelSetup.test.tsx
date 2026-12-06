@@ -9,24 +9,23 @@ import {
   schemas,
   type VisibleProject,
 } from '@omnara/sdk'
-import { getAgentPanelQueryKey, getCurrentUserQueryKey } from '@omnara/sdk/tanstack'
+import { getAgentPanelQueryKey } from '@omnara/sdk/tanstack'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act } from 'react'
 import { beforeEach, expect, it } from 'vitest'
 
 import { fakeApi, type FakeRoute, jsonResponse } from '@/test/fake-api'
-import { currentUser, currentUserOrg, fakeId } from '@/test/fixtures'
+import { currentUserOrg, fakeId } from '@/test/fixtures'
 import { setupTestRoot } from '@/test/react-act'
 import { waitForUI } from '@/test/secret-editor'
 
 import { AgentPanelSetup } from './AgentPanelSetup'
 
-const owner = currentUserOrg({ id: fakeId('org'), name: 'Owned', role: 'owner' })
-const admin = currentUserOrg({ id: `org_${'b'.repeat(26)}`, name: 'Admin only', role: 'admin' })
+const org = currentUserOrg({ id: fakeId('org'), name: 'Team', role: 'member' })
 const timestamp = '2026-01-01T00:00:00Z'
 const first: VisibleProject = {
   id: fakeId('proj'),
-  org_id: owner.id,
+  org_id: org.id,
   name: 'Default',
   created_at: timestamp,
   updated_at: timestamp,
@@ -37,7 +36,7 @@ const projects = [first, second]
 const grant: ProjectModelGrantListItem = {
   grant: {
     id: fakeId('pmog'),
-    org_id: owner.id,
+    org_id: org.id,
     project_id: first.id,
     configured_model_id: fakeId('mdl'),
     supported_reasoning_efforts: [],
@@ -48,7 +47,7 @@ const grant: ProjectModelGrantListItem = {
   },
   model: {
     id: fakeId('mdl'),
-    org_id: owner.id,
+    org_id: org.id,
     model_provider_config_id: fakeId('mpc'),
     name: 'tool-model',
     provider_config: 'openrouter',
@@ -63,45 +62,62 @@ const grant: ProjectModelGrantListItem = {
   },
   supports_tools: true,
 }
-const createPath = `/api/v1/orgs/${owner.id}/assistant-agents`
+const createPath = `/api/v1/orgs/${org.id}/assistant-agents`
 const dom = setupTestRoot()
-let cache: QueryClient
 let panel: AgentPanel
 let grants: ProjectModelGrantListItem[]
 
 beforeEach(() => {
   grants = [grant]
-  panel = { state: 'empty', revision: 0 }
+  panel = { state: 'empty' }
 })
 
-async function render(routes: FakeRoute[], settings = false) {
+async function render(routes: FakeRoute[]) {
   const api = fakeApi([
     ...routes,
-    { method: 'GET', path: '/api/v1/me/agent-panel', respond: () => jsonResponse(panel) },
     {
       method: 'GET',
-      path: `/api/v1/orgs/${owner.id}/projects`,
+      path: `/api/v1/orgs/${org.id}/agents`,
+      respond: () => jsonResponse({ data: [], next_cursor: null }),
+    },
+    {
+      method: 'GET',
+      path: `/api/v1/orgs/${org.id}/me/agent-panel`,
+      respond: () => jsonResponse(panel),
+    },
+    {
+      method: 'GET',
+      path: `/api/v1/orgs/${org.id}/projects`,
       respond: () => jsonResponse({ data: projects, next_cursor: null }),
     },
     {
       method: 'GET',
-      path: `/api/v1/orgs/${owner.id}/projects/${first.id}/model-grants`,
+      path: `/api/v1/orgs/${org.id}/projects/${first.id}/model-grants`,
       respond: () => jsonResponse({ data: grants, next_cursor: null }),
     },
     {
       method: 'GET',
-      path: `/api/v1/orgs/${owner.id}/model-provider-configs`,
+      path: `/api/v1/orgs/${org.id}/model-provider-configs`,
       respond: () => jsonResponse({ data: [], next_cursor: null }),
     },
   ])
   const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', maxRetries: 0 })
-  client.setConfig({ fetch: api.fetch })
-  cache = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
-  cache.setQueryData(getCurrentUserQueryKey({ client }), currentUser([owner, admin]))
-  cache.setQueryData(getAgentPanelQueryKey({ client }), panel)
+  const createHeaders: Headers[] = []
+  client.setConfig({
+    fetch: (input, init) => {
+      const req = new Request(input, init)
+      if (req.method === 'POST' && new URL(req.url).pathname === createPath)
+        createHeaders.push(req.headers)
+      return api.fetch(req)
+    },
+  })
+  const cache = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  })
+  cache.setQueryData(getAgentPanelQueryKey({ client, path: { orgID: org.id } }), panel)
   function Harness() {
-    const query = useAgentPanel()
-    return query.data == null ? null : <AgentPanelSetup panel={query.data} settings={settings} />
+    const query = useAgentPanel(org.id)
+    return query.data == null ? null : <AgentPanelSetup org={org} panel={query.data} />
   }
   await act(async () => {
     dom.root.render(
@@ -113,7 +129,7 @@ async function render(routes: FakeRoute[], settings = false) {
     )
     await new Promise((resolve) => setTimeout(resolve, 0))
   })
-  return { api }
+  return { api, createHeaders }
 }
 
 async function click(element: Element | null | undefined) {
@@ -131,33 +147,16 @@ function button(label: string, last = false) {
   return last ? matches.at(-1) : matches[0]
 }
 
-async function choose(id: string, name: string) {
-  await click(document.getElementById(id))
-  await waitForUI(() => {
-    expect(
-      [...document.querySelectorAll('[role="option"]')].some(
-        (item) => item.textContent.trim() === name,
-      ),
-    ).toBe(true)
-  })
-  await click(
-    [...document.querySelectorAll('[role="option"]')].find(
-      (item) => item.textContent.trim() === name,
-    ),
-  )
-}
-
-it('starts on creation in the only owned organization with the oldest project and its model, and creates against the refreshed slot after a conflict', async () => {
+it('starts on creation in the active organization with launch permission and replays the same creation after losing its response', async () => {
   let calls = 0
-  const { api } = await render([
+  const { api, createHeaders } = await render([
     {
       method: 'POST',
       path: createPath,
       respond: () => {
         calls++
         if (calls === 1) {
-          panel = { ...panel, revision: 1 }
-          return jsonResponse({ code: 'conflict', error: 'Selection changed' }, 409)
+          return jsonResponse({ code: 'service_unavailable', error: 'Temporarily offline' }, 503)
         }
         return jsonResponse({ agent_id: fakeId('agt'), panel })
       },
@@ -171,7 +170,7 @@ it('starts on creation in the only owned organization with the oldest project an
   })
   await click(button('Create assistant', true))
   await waitForUI(() => {
-    expect(dom.container.textContent).toContain('Selection changed')
+    expect(dom.container.textContent).toContain('Temporarily offline')
   })
   await click(button('Create assistant', true))
   await waitForUI(() => {
@@ -180,11 +179,20 @@ it('starts on creation in the only owned organization with the oldest project an
   const bodies = api
     .requestsTo('POST', createPath)
     .map((request) => schemas.zCreateAssistantAgentRequest.parse(request.body))
+  const firstKey = createHeaders[0]?.get('Idempotency-Key')
+  expect(firstKey).toBeTruthy()
+  expect(createHeaders[1]?.get('Idempotency-Key')).toBe(firstKey)
+  await waitForUI(() => {
+    expect(button('Create assistant', true)?.disabled).toBe(false)
+  })
+  await click(button('Create assistant', true))
+  await waitForUI(() => {
+    expect(createHeaders).toHaveLength(3)
+  })
+  expect(createHeaders[2]?.get('Idempotency-Key')).not.toBe(firstKey)
   expect(bodies).toEqual(
-    [0, 1].map((revision) => ({
+    Array.from({ length: 2 }, () => ({
       project_id: first.id,
-      expected_revision: BigInt(revision),
-      automatic: false,
       model_id: grant.model.id,
     })),
   )
@@ -199,51 +207,57 @@ it('offers adding a model as the only action in a project without one', async ()
   expect(button('Create assistant', true)).toBeUndefined()
 })
 
-it('never offers an agent from the previous project while the next project loads', async () => {
-  let finish: (response: Response) => void = () => undefined
-  const loading = new Promise<Response>((resolve) => {
-    finish = resolve
-  })
+it('selects an existing assistant from another project in the same org', async () => {
   const agent = {
     id: fakeId('agt'),
-    org_id: owner.id,
-    project_id: first.id,
-    name: 'First agent',
+    name: 'Shared assistant',
+    org_id: org.id,
+    project_id: second.id,
     state: 'active',
     created_at: timestamp,
     updated_at: timestamp,
   } satisfies Agent
-  await render([
+  const path = `/api/v1/orgs/${org.id}/me/agent-panel`
+  const { api } = await render([
     {
       method: 'GET',
-      path: `/api/v1/orgs/${owner.id}/projects/${first.id}/agents`,
-      respond: () => jsonResponse({ data: [agent], next_cursor: null }),
+      path: `/api/v1/orgs/${org.id}/agents`,
+      respond: ({ url }) => {
+        expect(url.searchParams.get('omnara_assistants_only')).toBe('true')
+        return jsonResponse({ data: [agent], next_cursor: null })
+      },
     },
     {
-      method: 'GET',
-      path: `/api/v1/orgs/${owner.id}/projects/${second.id}/agents`,
-      respond: () => loading,
+      method: 'PATCH',
+      path,
+      respond: () =>
+        jsonResponse({
+          state: 'ready',
+          selection: {
+            agent_id: agent.id,
+            name: agent.name,
+            can_operate: true,
+            scope: {
+              org_id: org.id,
+              org_name: org.name,
+              project_id: second.id,
+              project_name: second.name,
+            },
+          },
+        }),
     },
   ])
   await click(button('Connect existing'))
-  await choose('panel-project', 'Default')
-  await choose('panel-agent', 'First agent')
-  await choose('panel-project', 'Second')
-  await click(document.getElementById('panel-agent'))
-  expect(
-    [...document.querySelectorAll('[role="option"]')].map((item) => item.textContent.trim()),
-  ).not.toContain('First agent')
-  expect(button('Connect agent', true)?.disabled).toBe(true)
-  act(() => {
-    finish(
-      jsonResponse({
-        data: [{ ...agent, project_id: second.id, name: 'Second agent' }],
-        next_cursor: null,
-      }),
+  const selected = () =>
+    [...dom.container.querySelectorAll('button')].find((item) =>
+      item.textContent.includes(agent.id),
     )
-  })
   await waitForUI(() => {
-    expect(document.querySelector('[role="option"]')?.textContent).toContain('Second agent')
+    expect(selected()?.textContent).toContain('Second')
+  })
+  await click(selected())
+  await waitForUI(() => {
+    expect(api.requestsTo('PATCH', path).map((req) => req.body)).toEqual([{ agent_id: agent.id }])
   })
 })
 
@@ -256,8 +270,8 @@ it('shares settings pending state and shows a failed disconnect before allowing 
       name: 'Connected agent',
       can_operate: true,
       scope: {
-        org_id: owner.id,
-        org_name: owner.name,
+        org_id: org.id,
+        org_name: org.name,
         project_id: first.id,
         project_name: first.name,
       },
@@ -268,20 +282,17 @@ it('shares settings pending state and shows a failed disconnect before allowing 
     finish = resolve
   })
   let calls = 0
-  const { api } = await render(
-    [
-      {
-        method: 'PATCH',
-        path: '/api/v1/me/agent-panel',
-        respond: () => {
-          if (++calls === 1) return pending
-          panel = { state: 'empty', revision: 1 }
-          return jsonResponse(panel)
-        },
+  const { api } = await render([
+    {
+      method: 'PATCH',
+      path: `/api/v1/orgs/${org.id}/me/agent-panel`,
+      respond: () => {
+        if (++calls === 1) return pending
+        panel = { state: 'empty' }
+        return jsonResponse(panel)
       },
-    ],
-    true,
-  )
+    },
+  ])
   await click(button('Disconnect'))
   await waitForUI(() => {
     expect(button('Disconnect')?.disabled).toBe(true)
@@ -301,8 +312,7 @@ it('shares settings pending state and shows a failed disconnect before allowing 
     expect(button('Disconnect')).toBeUndefined()
     expect(dom.container.querySelector('[role="alert"]')).toBeNull()
   })
-  expect(api.requestsTo('PATCH', '/api/v1/me/agent-panel').map(({ body }) => body)).toEqual([
-    { agent_id: null },
-    { agent_id: null },
-  ])
+  expect(
+    api.requestsTo('PATCH', `/api/v1/orgs/${org.id}/me/agent-panel`).map(({ body }) => body),
+  ).toEqual([{ agent_id: null }, { agent_id: null }])
 })

@@ -444,7 +444,7 @@ func (s strictOpenAPIServer) listAgents(
 	if err != nil {
 		return openapi.ListAgentsResponse{}, apierror.FromCode(openapi.ErrorCodeInvalidRequest, err.Error())
 	}
-	filters := executionstore.AgentListFilters{}
+	filters := executionstore.AgentListFilters{OmnaraAssistantsOnly: params.OmnaraAssistantsOnly != nil && *params.OmnaraAssistantsOnly}
 	if params.AgentProfileId != nil && *params.AgentProfileId != "" {
 		agentProfileID, err := publicid.Decode(publicid.KindAgentProfile, *params.AgentProfileId)
 		if err != nil {
@@ -482,14 +482,15 @@ func (s strictOpenAPIServer) listAgents(
 		}
 	}
 	extra := struct {
-		AgentProfileID   *uuid.UUID
-		ParentAgentID    *uuid.UUID
-		IncludeSubagents bool
-		IncludeArchived  bool
-		ActivityState    string
+		AgentProfileID       *uuid.UUID
+		ParentAgentID        *uuid.UUID
+		IncludeSubagents     bool
+		IncludeArchived      bool
+		ActivityState        string
+		OmnaraAssistantsOnly bool `json:",omitempty"`
 	}{
 		filters.AgentProfileID, filters.ParentAgentID, filters.IncludeSubagents,
-		filters.IncludeArchived, filters.ActivityState,
+		filters.IncludeArchived, filters.ActivityState, filters.OmnaraAssistantsOnly,
 	}
 	list, err := parseResourceListQuery(resourceListQueryInput{
 		Name: params.Name, Sort: optionalString(params.Sort),
@@ -946,13 +947,9 @@ func (s *Server) currentAgentResponse(
 			UpdatedAt:       connection.UpdatedAt,
 		})
 	}
-	managed, err := s.store.Organizations().IsBuiltInAssistant(ctx, record.ProjectID, record.ID)
-	if err != nil {
-		return openapi.GetAgentResponse{}, err
-	}
 	return openapi.GetAgentResponse{
 		Agent:          agent,
-		Managed:        managed,
+		Managed:        record.OmnaraAssistantDefinitionVersion != nil,
 		MachineIds:     machineIDs,
 		McpConnections: mcpConnections,
 	}, nil

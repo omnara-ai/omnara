@@ -7,17 +7,18 @@ import {
   type ProjectModelGrantListItem,
   type VisibleProject,
 } from '@omnara/sdk'
-import { getAgentPanelQueryKey, listOrgApiKeysQueryKey } from '@omnara/sdk/tanstack'
+import { getAgentPanelQueryKey } from '@omnara/sdk/tanstack'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act } from 'react'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 
 import { fakeApi, jsonResponse } from '@/test/fake-api'
-import { currentUserOrg, fakeId } from '@/test/fixtures'
+import { agentConfigModel, currentUserOrg, fakeId } from '@/test/fixtures'
 import { setupTestRoot } from '@/test/react-act'
 import { waitForUI } from '@/test/secret-editor'
 
 import { AssistantCreateForm } from './AssistantCreateForm'
+import { AssistantModelForm } from './AssistantModelForm'
 
 const timestamp = '2026-01-01T00:00:00Z'
 const org = currentUserOrg({ name: 'Acme' })
@@ -70,9 +71,8 @@ const withoutTools: ProjectModelGrantListItem = {
 const dom = setupTestRoot()
 
 it('creates with the prefilled project and the first model that supports tools, found on a later page', async () => {
-  let panel: AgentPanel = { revision: 0, state: 'empty' }
+  let panel: AgentPanel = { state: 'empty' }
   const connected: AgentPanel = {
-    revision: 1,
     state: 'ready',
     selection: {
       agent_id: fakeId('agt'),
@@ -87,18 +87,11 @@ it('creates with the prefilled project and the first model that supports tools, 
     },
   }
   const createPath = `/api/v1/orgs/${org.id}/assistant-agents`
-  let finishRefresh: () => void = () => undefined
-  const refresh = new Promise<void>((resolve) => {
-    finishRefresh = resolve
-  })
   const api = fakeApi([
     {
       method: 'GET',
-      path: '/api/v1/me/agent-panel',
-      respond: async () => {
-        await refresh
-        return jsonResponse(panel)
-      },
+      path: `/api/v1/orgs/${org.id}/me/agent-panel`,
+      respond: () => jsonResponse(panel),
     },
     {
       method: 'GET',
@@ -127,16 +120,18 @@ it('creates with the prefilled project and the first model that supports tools, 
   const cache = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   })
-  cache.setQueryData(getAgentPanelQueryKey({ client }), panel)
-  const orgKeys = listOrgApiKeysQueryKey({ client, path: { orgID: org.id } })
-  cache.setQueryData(orgKeys, { data: [], next_cursor: null })
-  function Form({ panel: current }: { panel: AgentPanel }) {
-    const create = useCreateAssistantAgent()
-    return <AssistantCreateForm idPrefix="test" org={org} panel={current} create={create} />
-  }
+  cache.setQueryData(getAgentPanelQueryKey({ client, path: { orgID: org.id } }), panel)
   function Setup() {
-    const { data } = useAgentPanel()
-    return data == null || data.selection != null ? null : <Form panel={data} />
+    const { data } = useAgentPanel(org.id)
+    const create = useCreateAssistantAgent(org.id)
+    return data?.selection != null ? null : (
+      <AssistantCreateForm
+        orgID={org.id}
+        project={project}
+        create={create}
+        disabled={create.isPending}
+      />
+    )
   }
   await act(async () => {
     dom.root.render(
@@ -161,14 +156,94 @@ it('creates with the prefilled project and the first model that supports tools, 
   })
   await waitForUI(() => {
     expect(create()).toBeUndefined()
-    expect(api.requestsTo('GET', '/api/v1/me/agent-panel')).toHaveLength(1)
-  })
-  await act(async () => {
-    finishRefresh()
-    await refresh
+    expect(api.requestsTo('GET', `/api/v1/orgs/${org.id}/me/agent-panel`)).toHaveLength(1)
   })
   expect(api.requestsTo('POST', createPath).map(({ body }) => body)).toMatchObject([
-    { project_id: project.id, model_id: grant.model.id, automatic: false },
+    { project_id: project.id, model_id: grant.model.id },
   ])
-  expect(cache.getQueryState(orgKeys)?.isInvalidated).toBe(true)
+})
+
+it('changes only the assistant model and keeps the editor open if activation fails', async () => {
+  const agentID = fakeId('agt')
+  const path = `/api/v1/orgs/${org.id}/projects/${project.id}`
+  const editPath = `${path}/agent-configs/edit`
+  let fail = true
+  const api = fakeApi([
+    {
+      method: 'GET',
+      path: `${path}/model-grants`,
+      respond: () => jsonResponse({ data: [grant], next_cursor: null }),
+    },
+    {
+      method: 'POST',
+      path: editPath,
+      respond: () =>
+        jsonResponse({
+          data: [
+            {
+              target: { type: 'agent', agent_id: agentID },
+              status: fail ? 'failed' : 'updated',
+              ...(fail ? { error: 'Model grant changed' } : {}),
+            },
+          ],
+        }),
+    },
+  ])
+  const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1' })
+  client.setConfig({ fetch: api.fetch })
+  const close = vi.fn()
+  const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  await act(async () => {
+    dom.root.render(
+      <OmnaraClientProvider client={client}>
+        <QueryClientProvider client={cache}>
+          <AssistantModelForm
+            orgID={org.id}
+            projectID={project.id}
+            agentID={agentID}
+            current={agentConfigModel({ configured_model_id: plainModelID })}
+            onClose={close}
+          />
+        </QueryClientProvider>
+      </OmnaraClientProvider>,
+    )
+  })
+  await act(async () => {
+    dom.container.querySelector<HTMLButtonElement>('#assistant-model')?.click()
+  })
+  const item = () =>
+    [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((element) =>
+      element.textContent.includes(grant.model.name),
+    )
+  await waitForUI(() => {
+    expect(item()).toBeDefined()
+  })
+  await act(async () => {
+    item()?.click()
+  })
+  const save = () =>
+    [...dom.container.querySelectorAll('button')].find(
+      (element) => element.textContent === 'Save model',
+    )
+  await act(async () => {
+    save()?.click()
+  })
+  await waitForUI(() => {
+    expect(dom.container.querySelector('[role="alert"]')?.textContent).toBe('Model grant changed')
+  })
+  expect(close).not.toHaveBeenCalled()
+  fail = false
+  await act(async () => {
+    save()?.click()
+  })
+  await waitForUI(() => {
+    expect(close).toHaveBeenCalledOnce()
+  })
+  expect(api.requestsTo('POST', editPath).at(-1)?.body).toEqual({
+    targets: [{ type: 'agent', agent_id: agentID }],
+    edits: [
+      { type: 'set', path: '/model/provider_config', value: grant.model.provider_config },
+      { type: 'set', path: '/model/name', value: grant.model.name },
+    ],
+  })
 })

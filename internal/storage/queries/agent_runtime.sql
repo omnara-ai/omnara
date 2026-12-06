@@ -9,7 +9,7 @@ SELECT pg_advisory_xact_lock(
 -- name: GetAgentByIdempotencyKey :one
 -- @sqlc-vet-disable configured-models-deleted-at model-provider-configs-deleted-at
 -- Display-only model names must still resolve after the model or provider config is soft deleted.
-SELECT agent.id, agent.org_id, agent.project_id, agent.state, agent.name,
+SELECT agent.omnara_assistant_definition_version, agent.id, agent.org_id, agent.project_id, agent.state, agent.name,
        agent.agent_profile_id, agent.current_config_id, agent.interaction_target_id,
        coalesce(agent.idempotency_key, '') AS idempotency_key,
        agent.next_event_sequence, agent.created_at, agent.updated_at, agent.archived_at,
@@ -44,7 +44,7 @@ WHERE id = $1;
 -- name: GetAgentInProject :one
 -- @sqlc-vet-disable configured-models-deleted-at model-provider-configs-deleted-at
 -- Display-only model names must still resolve after the model or provider config is soft deleted.
-SELECT agent.id, agent.org_id, agent.project_id, agent.state, agent.name,
+SELECT agent.omnara_assistant_definition_version, agent.id, agent.org_id, agent.project_id, agent.state, agent.name,
        agent.agent_profile_id, agent.current_config_id, agent.interaction_target_id,
        coalesce(agent.idempotency_key, '') AS idempotency_key,
        agent.next_event_sequence, agent.created_at, agent.updated_at, agent.archived_at,
@@ -124,6 +124,7 @@ JOIN model_provider_configs model_provider_config
  AND model_provider_config.id = configured_model.model_provider_config_id
 CROSS JOIN LATERAL agent_activity_state(agent.id, agent.state) activity
 WHERE agent.project_id = ANY(sqlc.arg(project_ids)::uuid[])
+  AND (NOT sqlc.arg(omnara_assistants_only)::boolean OR agent.omnara_assistant_definition_version >= 2)
   AND (sqlc.arg(include_archived)::boolean OR agent.state = 'active')
   AND (sqlc.arg(name_pattern)::text = '' OR agent.name ILIKE sqlc.arg(name_pattern)::text ESCAPE '\')
   AND (sqlc.narg(agent_profile_id)::uuid IS NULL OR agent.agent_profile_id = sqlc.narg(agent_profile_id)::uuid)
@@ -239,6 +240,7 @@ JOIN model_provider_configs model_provider_config
  AND model_provider_config.id = configured_model.model_provider_config_id
 CROSS JOIN LATERAL agent_activity_state(agent.id, agent.state) activity
 WHERE agent.project_id = ANY(sqlc.arg(project_ids)::uuid[])
+  AND (NOT sqlc.arg(omnara_assistants_only)::boolean OR agent.omnara_assistant_definition_version >= 2)
   AND (sqlc.arg(include_archived)::boolean OR agent.state = 'active')
   AND (sqlc.arg(name_pattern)::text = '' OR agent.name ILIKE sqlc.arg(name_pattern)::text ESCAPE '\')
   AND (sqlc.narg(agent_profile_id)::uuid IS NULL OR agent.agent_profile_id = sqlc.narg(agent_profile_id)::uuid)
@@ -334,7 +336,7 @@ JOIN model_provider_configs model_provider_config
 WHERE agent.project_id = ANY(sqlc.arg(project_ids)::uuid[])
   AND agent.state = 'active'
   AND agent.parent_agent_id IS NULL
-  AND (agent.assistant_definition_version IS NULL
+  AND (agent.omnara_assistant_definition_version IS NULL
     OR EXISTS (SELECT 1 FROM agent_inputs input WHERE input.project_id = agent.project_id
       AND input.agent_id = agent.id AND input.input_kind = 'content'))
 ORDER BY agent.updated_at DESC, agent.id DESC

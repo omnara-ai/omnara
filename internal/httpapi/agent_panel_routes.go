@@ -5,7 +5,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/httpapi/apierror"
-	"github.com/omnara-ai/omnara/internal/httpapi/mcproute"
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
 	"github.com/omnara-ai/omnara/internal/publicid"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
@@ -31,15 +30,14 @@ func agentPanelScopeResponse(scope orglifecycle.AgentPanelScope) (openapi.AgentP
 
 func (s strictOpenAPIServer) agentPanelResponse(
 	ctx context.Context,
-	principal identitystore.PrincipalRecord,
+	principal identitystore.PrincipalRecord, orgID uuid.UUID,
 ) (openapi.AgentPanel, error) {
-	record, err := s.server.store.Organizations().GetAgentPanel(ctx, principal)
+	record, err := s.server.store.Organizations().GetAgentPanel(ctx, principal, orgID)
 	if err != nil {
-		return openapi.AgentPanel{}, apierror.UserScoped(err)
+		return openapi.AgentPanel{}, apierror.OrgScoped(err)
 	}
 	response := openapi.AgentPanel{
-		Revision: record.Revision,
-		State:    openapi.AgentPanelState(record.State),
+		State: openapi.AgentPanelState(record.State),
 	}
 	if record.Selection != nil {
 		scope, err := agentPanelScopeResponse(record.Selection.AgentPanelScope)
@@ -57,15 +55,6 @@ func (s strictOpenAPIServer) agentPanelResponse(
 			CanOperate: record.Selection.CanOperate,
 		}
 	}
-	if record.Setup != nil {
-		scope, err := agentPanelScopeResponse(record.Setup.AgentPanelScope)
-		if err != nil {
-			return openapi.AgentPanel{}, err
-		}
-		response.Setup = &openapi.AgentPanelSetup{
-			Scope: scope, Model: openapi.AgentPanelSetupModel(record.Setup.Model),
-		}
-	}
 	return response, nil
 }
 
@@ -73,14 +62,12 @@ func (s strictOpenAPIServer) GetAgentPanel(
 	ctx context.Context,
 	_ openapi.GetAgentPanelRequestObject,
 ) (openapi.GetAgentPanelResponseObject, error) {
-	principal, ok := principalFromContext(ctx)
-	if !ok {
-		return nil, apierror.FromCode(openapi.ErrorCodeForbidden, "forbidden")
+	org, err := orgScopeFromContext(ctx)
+	if err != nil {
+		return nil, err
 	}
-	if s.server.store == nil {
-		return nil, apierror.FromCode(openapi.ErrorCodeServiceUnavailable, "store unavailable")
-	}
-	response, err := s.agentPanelResponse(ctx, principal)
+	principal, _ := principalFromContext(ctx)
+	response, err := s.agentPanelResponse(ctx, principal, org.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -91,27 +78,26 @@ func (s strictOpenAPIServer) UpdateAgentPanel(
 	ctx context.Context,
 	request openapi.UpdateAgentPanelRequestObject,
 ) (openapi.UpdateAgentPanelResponseObject, error) {
-	principal, ok := principalFromContext(ctx)
-	if !ok {
-		return nil, apierror.FromCode(openapi.ErrorCodeForbidden, "forbidden")
+	org, err := orgScopeFromContext(ctx)
+	if err != nil {
+		return nil, err
 	}
-	if s.server.store == nil {
-		return nil, apierror.FromCode(openapi.ErrorCodeServiceUnavailable, "store unavailable")
-	}
+	principal, _ := principalFromContext(ctx)
 	if request.Body == nil {
 		return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, "request body is required")
 	}
-	input := orglifecycle.UpdateAgentPanelInput{Principal: principal}
+	input := orglifecycle.UpdateAgentPanelInput{Principal: principal, OrgID: org.ID}
 	if !request.Body.AgentId.IsNull() {
+		var ok bool
 		input.AgentID, ok = parseOpenAPIPublicID(publicid.KindAgent, request.Body.AgentId.MustGet())
 		if !ok {
 			return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, "invalid agent_id")
 		}
 	}
 	if err := s.server.store.Organizations().UpdateAgentPanel(ctx, input); err != nil {
-		return nil, apierror.UserScoped(err)
+		return nil, apierror.OrgScoped(err)
 	}
-	response, err := s.agentPanelResponse(ctx, principal)
+	response, err := s.agentPanelResponse(ctx, principal, org.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -135,25 +121,16 @@ func (s strictOpenAPIServer) CreateAssistantAgent(
 	if !ok {
 		return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, "invalid project_id")
 	}
-	var modelID uuid.UUID
-	if body.ModelId != nil {
-		modelID, ok = parseOpenAPIPublicID(publicid.KindConfiguredModel, *body.ModelId)
-		if !ok {
-			return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, "invalid model_id")
-		}
+	modelID, ok := parseOpenAPIPublicID(publicid.KindConfiguredModel, body.ModelId)
+	if !ok {
+		return nil, apierror.FromCode(openapi.ErrorCodeInvalidRequest, "invalid model_id")
 	}
-	mcpURL, err := mcproute.PublicURL(s.server.publicAPIURL, s.server.publicURL)
-	if err != nil {
-		return nil, err
-	}
-	if mcpURL == "" {
-		return nil, apierror.FromCode(openapi.ErrorCodeServiceUnavailable,
-			"configure a public API URL before creating an assistant")
+	var key string
+	if request.Params.IdempotencyKey != nil {
+		key = *request.Params.IdempotencyKey
 	}
 	agentID, err := s.server.store.Organizations().CreateAssistantAgent(ctx, orglifecycle.CreateAssistantAgentInput{
-		Principal: principal, OrgID: org.ID, ProjectID: projectID, ModelID: modelID,
-		ExpectedRevision: body.ExpectedRevision, Automatic: body.Automatic,
-		MCPURL: mcpURL, AgentConfigOptions: s.server.agentConfigOptions,
+		Principal: principal, OrgID: org.ID, ProjectID: projectID, ModelID: modelID, IdempotencyKey: key,
 	})
 	if err != nil {
 		return nil, apierror.OrgScoped(err)
@@ -162,7 +139,7 @@ func (s strictOpenAPIServer) CreateAssistantAgent(
 	if err != nil {
 		return nil, err
 	}
-	response, err := s.agentPanelResponse(ctx, principal)
+	response, err := s.agentPanelResponse(ctx, principal, org.ID)
 	if err != nil {
 		return nil, err
 	}

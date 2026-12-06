@@ -7,7 +7,6 @@ import {
   sdk,
 } from '@omnara/sdk'
 import {
-  getAgentPanelQueryKey,
   getCurrentUserQueryKey,
   getOrgOverviewOptions,
   listOrgInvitationsInfiniteOptions,
@@ -48,7 +47,6 @@ export function useCreateOrganization() {
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: getCurrentUserQueryKey({ client }) })
-      await queryClient.invalidateQueries({ queryKey: getAgentPanelQueryKey({ client }) })
     },
   })
 }
@@ -69,17 +67,21 @@ export function useDeleteOrganization() {
         me ? { ...me, orgs: me.orgs.filter((org) => org.id !== orgID) } : me,
       )
       await queryClient.invalidateQueries({ queryKey })
-      await queryClient.invalidateQueries({ queryKey: getAgentPanelQueryKey({ client }) })
     },
   })
 }
 
-export function useOrgOverview(orgID: string) {
+/** Polls while any recent agent is active, or while the caller's interval asks to. */
+export function useOrgOverview(
+  orgID: string,
+  options?: { refetchInterval?: (data: OrgOverviewResponse | undefined) => number | false },
+) {
   const client = useOmnaraClient()
   return useQuery({
     ...getOrgOverviewOptions({ path: { orgID }, client }),
     refetchInterval: activeAgentsRefetchInterval(
       (data: OrgOverviewResponse | undefined) => data?.recent_agents ?? [],
+      options?.refetchInterval,
     ),
   })
 }

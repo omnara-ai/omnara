@@ -1,19 +1,29 @@
 import { Outlet } from '@tanstack/react-router'
-import { Suspense, useContext } from 'react'
+import { Suspense } from 'react'
 
+import { ActiveOrgProvider } from '@/components/active-org/ActiveOrgProvider'
+import { AgentPanel } from '@/components/agent-panel/AgentPanel'
 import { AppShell } from '@/components/app-shell/AppShell'
 import { FullPageSpinner } from '@/components/ui/spinner'
-import { ActiveOrgContext } from '@/lib/active-org-context'
+import { useActiveOrg } from '@/lib/use-active-org'
 
 export function AuthedLayout() {
-  const activeOrg = useContext(ActiveOrgContext)
-  if (activeOrg == null) return <FullPageSpinner />
-
   return (
-    <AppShell>
-      <Suspense fallback={<FullPageSpinner />}>
-        <Outlet />
-      </Suspense>
-    </AppShell>
+    <ActiveOrgProvider>
+      <OrgDashboard />
+    </ActiveOrgProvider>
+  )
+}
+
+function OrgDashboard() {
+  const { activeOrg } = useActiveOrg()
+  return (
+    <AgentPanel key={activeOrg.id} org={activeOrg}>
+      <AppShell>
+        <Suspense fallback={<FullPageSpinner />}>
+          <Outlet />
+        </Suspense>
+      </AppShell>
+    </AgentPanel>
   )
 }

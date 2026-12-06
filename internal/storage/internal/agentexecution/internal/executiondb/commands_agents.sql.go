@@ -48,7 +48,7 @@ func (q *Queries) ClearExecutionIntegrationTargets(ctx context.Context, db DBTX,
 
 const createExecutionAgent = `-- name: CreateExecutionAgent :one
 INSERT INTO agents(id,org_id,project_id,root_agent_id,parent_agent_id,subagent_key,state,name,agent_profile_id,
- current_config_id,idempotency_key,archive_after_idle_minutes,assistant_definition_version,created_at,updated_at)
+ current_config_id,idempotency_key,archive_after_idle_minutes,omnara_assistant_definition_version,created_at,updated_at)
  SELECT $1,p.org_id,p.id,$2,$3,$4,'active',$5,
  $6,$7,$8,$9,
  $10,statement_timestamp(),statement_timestamp()

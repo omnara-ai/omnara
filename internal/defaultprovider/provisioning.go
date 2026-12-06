@@ -86,23 +86,27 @@ func (runner *Runner) runClaim(
 	if err != nil {
 		return true, "", runner.retry(ctx, claim, err)
 	}
-	creatorUserID, err := publicid.Encode(publicid.KindUser, claim.CreatorUserID)
-	if err != nil {
-		return true, organizationID, runner.retry(ctx, claim, err)
-	}
+	var credentialValue string
+	if claim.InstalledProviderID == nil {
+		creatorUserID, err := publicid.Encode(publicid.KindUser, claim.CreatorUserID)
+		if err != nil {
+			return true, organizationID, runner.retry(ctx, claim, err)
+		}
 
-	provisionCtx, cancel := context.WithTimeout(ctx, modelprovider.HostedCredentialProvisionTimeout)
-	response, provisionErr := runner.provisioner.ProvisionHostedCredential(
-		provisionCtx,
-		modelprovider.HostedCredentialRequest{
-			OrgID:         organizationID,
-			CreatorUserID: creatorUserID,
-			Template:      runner.template,
-		},
-	)
-	cancel()
-	if provisionErr != nil {
-		return true, organizationID, runner.retry(ctx, claim, provisionErr)
+		provisionCtx, cancel := context.WithTimeout(ctx, modelprovider.HostedCredentialProvisionTimeout)
+		response, provisionErr := runner.provisioner.ProvisionHostedCredential(
+			provisionCtx,
+			modelprovider.HostedCredentialRequest{
+				OrgID:         organizationID,
+				CreatorUserID: creatorUserID,
+				Template:      runner.template,
+			},
+		)
+		cancel()
+		if provisionErr != nil {
+			return true, organizationID, runner.retry(ctx, claim, provisionErr)
+		}
+		credentialValue = response.CredentialValue
 	}
 
 	stateCtx, stateCancel := context.WithTimeout(context.WithoutCancel(ctx), stateWriteTimeout)
@@ -111,7 +115,7 @@ func (runner *Runner) runClaim(
 		orglifecycle.CompleteDefaultModelProviderProvisioningInput{
 			Claim:           claim,
 			Template:        runner.template,
-			CredentialValue: response.CredentialValue,
+			CredentialValue: credentialValue,
 		},
 	)
 	stateCancel()

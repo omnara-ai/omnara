@@ -261,6 +261,105 @@ func TestCreatorAccountDeletionPreservesDefaultModelProviderProvisioning(t *test
 	mustCompleteDefaultModelProviderProvisioning(t, ctx, store, created.Org.ID, template, "cluster-value")
 }
 
+func TestDefaultAssistantAfterProviderCommit(t *testing.T) {
+	for _, scenario := range []string{"resume", "selected", "quota", "no-tools"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool := openIntegrationDB(t, ctx)
+			store := newSecretIntegrationStore(pool)
+			creator := mustCreateIdentityUser(t, ctx, store, "assistant@example.com", "Creator")
+			created, err := store.Organizations().CreateOrgForUser(ctx, orglifecycle.CreateOrgForUserInput{
+				UserID: creator.ID, Name: "Assistant", ProvisionDefaultModelProvider: true,
+			})
+			require.NoError(t, err)
+			claim, found, err := store.Organizations().ClaimDefaultModelProviderProvisioning(ctx)
+			require.NoError(t, err)
+			require.True(t, found)
+			template := testProvisioningTemplate()
+			template.Models[0].SupportsTools = new(scenario != "no-tools")
+			if scenario == "quota" {
+				_, err = pool.Exec(
+					ctx,
+					`INSERT INTO org_resource_limit_overrides(org_id,max_active_agents_per_project) VALUES($1,0)`,
+					created.Org.ID,
+				)
+				require.NoError(t, err)
+			}
+			if scenario == "resume" || scenario == "selected" {
+				_, err = pool.Exec(ctx, `CREATE FUNCTION fail_assistant_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+     BEGIN RAISE EXCEPTION 'assistant launch interrupted'; END $$;
+     CREATE TRIGGER fail_assistant BEFORE INSERT ON agents FOR EACH ROW EXECUTE FUNCTION fail_assistant_insert();`)
+				require.NoError(t, err)
+			}
+			err = store.Organizations().
+				CompleteDefaultModelProviderProvisioning(ctx, orglifecycle.CompleteDefaultModelProviderProvisioningInput{
+					Claim: claim, Template: template, CredentialValue: "test-credential",
+				})
+			var selectedBeforeResume uuid.UUID
+			if scenario == "resume" || scenario == "selected" {
+				require.ErrorContains(t, err, "SQLSTATE P0001")
+				_, err = pool.Exec(ctx, `DROP TRIGGER fail_assistant ON agents;
+     UPDATE default_model_provider_provisioning_jobs SET claim_expires_at=statement_timestamp()-interval '1 second'`)
+				require.NoError(t, err)
+				if scenario == "selected" {
+					token := uuid.NewString()
+					_, err = store.Identity().CreateBrowserSession(ctx, identitystore.CreateBrowserSessionInput{
+						UserID: creator.ID, Token: token, CSRFToken: uuid.NewString(), TTL: time.Hour,
+					})
+					require.NoError(t, err)
+					principal, _, err := store.Identity().AuthenticateBrowserSession(ctx, token)
+					require.NoError(t, err)
+					var modelID uuid.UUID
+					require.NoError(
+						t,
+						pool.QueryRow(ctx, `SELECT configured_model_id FROM project_model_grants WHERE project_id=$1`, created.Project.ID).
+							Scan(&modelID),
+					)
+					selectedBeforeResume, err = store.Organizations().CreateAssistantAgent(ctx, orglifecycle.CreateAssistantAgentInput{
+						Principal: principal, OrgID: created.Org.ID, ProjectID: created.Project.ID, ModelID: modelID,
+					})
+					require.NoError(t, err)
+				}
+				resumed, found, err := store.Organizations().
+					ClaimDefaultModelProviderProvisioningForOrganization(ctx, created.Org.ID)
+				require.NoError(t, err)
+				require.True(t, found)
+				require.NotNil(t, resumed.InstalledProviderID)
+				require.NoError(
+					t,
+					store.Organizations().
+						CompleteDefaultModelProviderProvisioning(ctx, orglifecycle.CompleteDefaultModelProviderProvisioningInput{Claim: resumed}),
+				)
+			} else {
+				require.NoError(t, err)
+			}
+			var jobs, providers, grants, agents, keys, inputs int
+			require.NoError(t, pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM default_model_provider_provisioning_jobs),
+    (SELECT count(*) FROM model_provider_configs), (SELECT count(*) FROM project_model_grants),
+    (SELECT count(*) FROM agents), (SELECT count(*) FROM org_api_keys), (SELECT count(*) FROM agent_inputs WHERE input_kind='content')`).Scan(&jobs, &providers, &grants, &agents, &keys, &inputs))
+			require.Zero(t, jobs)
+			require.Equal(t, 1, providers)
+			require.Equal(t, 1, grants)
+			require.Zero(t, keys)
+			require.Zero(t, inputs)
+			panel, err := store.Organizations().GetAgentPanel(ctx, identitystore.NewUserPrincipal(creator.ID), created.Org.ID)
+			require.NoError(t, err)
+			if scenario == "quota" || scenario == "no-tools" {
+				require.Zero(t, agents)
+				require.Equal(t, "empty", panel.State)
+			} else {
+				require.Equal(t, 1, agents)
+				require.Equal(t, "ready", panel.State)
+				require.Equal(t, created.Project.ID, panel.Selection.ProjectID)
+				if scenario == "selected" {
+					require.Equal(t, selectedBeforeResume, panel.Selection.AgentID)
+				}
+			}
+		})
+	}
+}
+
 func testProvisioningTemplate() modelstore.DefaultModelProviderTemplate {
 	return modelstore.DefaultModelProviderTemplate{
 		Provisioner:          "test",

@@ -89,83 +89,25 @@ reference has since been deleted.
 
 ## Dashboard assistant
 
-The assistant is an ordinary agent. Its conversation is the main column of the
-Overview page and opens from the **Assistant** button in the bottom-right corner
-everywhere else. Your selection stays with your account across organizations and
-dashboard pages.
-Connect an agent you can access, or choose **Create new**, an organization
-you own, and a project. You can optionally choose a tool-capable model granted to
-that project.
+The Omnara assistant is a project agent that guides you through the dashboard.
+Your account has one assistant selection per organization. Other members can
+create assistants in projects where they can operate agents. Your assistant uses its project's
+model, usage limits and billing.
 
-You receive a default assistant in the Default project of the first organization
-you create. Setup finishes in the dashboard once a suitable model is available.
-Joining an organization does not create one, and an assistant you already chose or
-disconnected is left as it is. **Create new** makes one at any time.
+When you create an organization with a tool-capable cluster-managed default
+model, Omnara creates your assistant in its default project. If you join an
+organization or your installation supplies its own models, open assistant setup
+and choose a project and a tool-capable model shared with it.
 
-The built-in assistant can use Omnara's API in its home project and explain steps in the UI. It
-can also click links, buttons, tabs and menus on your screen with its own
-cursor, and point at a control on the page you are looking at. Its clicks do
-what yours would. It cannot type on your screen or control your computer. Each message includes the viewed page and organization as context,
-separately from the agent's home project. That context leaves out anything typed into a field or editor and any credential the page is showing. Its tools run without asking for approval; it is instructed to confirm with you
-in the conversation before deleting, replacing or spending anything.
+The assistant reads the visible page outline and can navigate, point to a
+control, and describe what to enter. For actions such as creating a resource, it
+points to the action button for you to click. You can explicitly ask it to click
+that button on your behalf. Browser actions run on turns you start in the
+dashboard and use your current dashboard permissions.
 
-Your dashboard is shared with, and acted on by, the agent you chose as your
-assistant, and only in turns you started. A message another person sends to that
-agent never moves your screen.
-
-The assistant does not act as you. Creating it also creates an
-[org API key](/api/authentication#org-api-keys-for-services) of its own, stored in
-an encrypted project secret. The key has the member role in the organization and
-is an admin of the assistant's home project, so the assistant can build and change
-things there and nowhere else. Like any member it can read organization resources
-such as model providers. For anything it cannot change it guides you on screen
-instead. Other people who can operate this agent, and project
-configuration managers who reference its secret, act with that key's access, which
-is why it stops at the one project.
-
-You can give the key more access on the **API Tokens** page, where its name begins
-with **Omnara assistant**. Do that only if everyone who can use the home project
-is trusted with what you grant. The UUID in the key's name matches the secret
-`omnara-assistant-<uuid>` used by the assistant's Omnara MCP connection.
-
-The assistant's instructions and tools are managed by Omnara. Nobody can edit its
-configuration, and an upgrade of Omnara moves every assistant to the new version
-on its own, keeping its conversation, model and key. The agent uses the project's
-normal models, usage limits, and billing.
-
-To use instructions of your own, connect a different agent as your assistant. It is
-sent the page you are on, and it can use your screen once its configuration has the
-two dashboard tools, which are ordinary [custom tools](/tools/custom):
-
-```yaml
-tools:
-  dashboard_click:
-    type: custom
-    description: Click a link, button, tab or menu item on the user's screen.
-    input_schema:
-      type: object
-      properties:
-        target: { type: string }
-      required: [target]
-    timeout_seconds: 5
-  dashboard_point_at:
-    type: custom
-    description: Point at something on the page the user is looking at.
-    input_schema:
-      type: object
-      properties:
-        target: { type: string }
-        note: { type: string }
-      required: [target]
-    timeout_seconds: 3
-```
-
-Its clicks are yours, so anyone who can edit an agent you connect can change what
-it does on your screen.
-
-Panel settings let you change or disconnect the agent. Disconnecting does not
-stop the agent or revoke its key. The key is an ordinary organization API key,
-so you revoke it yourself on the **API Tokens** page.
+Project managers can change the assistant's model using the agent's configuration.
+Omnara maintains its instructions and dashboard tools and updates them on
+upgrade while preserving the selected model and conversation.
 
 ## Find agents
 

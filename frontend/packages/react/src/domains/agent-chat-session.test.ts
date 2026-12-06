@@ -63,6 +63,42 @@ describe('AgentChatSession input lifecycle', () => {
     }
   })
 
+  it('retains the initiating input acknowledgement across close before SSE, including a send still in flight', async () => {
+    let accept!: (value: CreateAgentInputResult) => void
+    transport.createAgentInput.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          accept = resolve
+        }),
+    )
+    const session = startSession([])
+    const sending = session.sendMessage({ text: 'Start' })
+    const key = sentIdempotencyKey()
+    const whileSending = session.pendingConversationInput([])
+    session.disconnect()
+    accept(acceptedInput('own-input', 'Start'))
+    await sending
+    await expect(whileSending).resolves.toBe('own-input')
+    await expect(session.pendingConversationInput([])).resolves.toBe('own-input')
+    expect(
+      session.pendingConversationInput([userInputEvent({ input_idempotency_key: key })]),
+    ).toBeUndefined()
+  })
+
+  it('does not target a queued follow-up or an unacknowledged rejection on close', async () => {
+    const session = startSession([])
+    await session.sendMessage({ text: 'Later' }, 'backlog')
+    expect(session.pendingConversationInput([])).toBeUndefined()
+    transport.createAgentInput.mockRejectedValueOnce(
+      new ApiError(409, 'Full', 'agent_backlog_full'),
+    )
+    const send = session.sendMessage({ text: 'Start' })
+    const pending = session.pendingConversationInput([])
+    await expect(send).rejects.toThrow('Full')
+    await expect(pending).resolves.toBeUndefined()
+    session.disconnect()
+  })
+
   it('waits for the history cursor before opening the event stream', async () => {
     const session = createChatTestSession()
     session.subscribe(() => undefined)

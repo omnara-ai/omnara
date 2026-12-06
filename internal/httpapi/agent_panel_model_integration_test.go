@@ -8,9 +8,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	httpauth "github.com/omnara-ai/omnara/internal/httpapi/auth"
 	"github.com/omnara-ai/omnara/internal/publicid"
-	"github.com/omnara-ai/omnara/internal/ssrf"
 	"github.com/omnara-ai/omnara/internal/testutil"
 	"github.com/stretchr/testify/require"
 )
@@ -27,7 +25,7 @@ func TestAgentPanelExplicitModel(t *testing.T) {
 	).Scan(&foreignModelID))
 	headers := project.adminBrowserAuthHeaders()
 	path := "/api/v1/orgs/" + project.OrgID + "/assistant-agents"
-	body := map[string]any{"project_id": project.ProjectID, "expected_revision": 0, "automatic": false}
+	body := map[string]any{"project_id": project.ProjectID}
 	create := func(status int) map[string]any {
 		t.Helper()
 		encoded, err := json.Marshal(body)
@@ -59,54 +57,4 @@ func TestAgentPanelExplicitModel(t *testing.T) {
         JOIN agent_config_definitions definition ON definition.id=config.definition_id
         WHERE agent.id=$1`, agentID).Scan(&selectedModel))
 	require.Equal(t, modelID, selectedModel)
-}
-
-func TestAgentPanelRequiresConfiguredMCPOrigin(t *testing.T) {
-	t.Parallel()
-	pool, _, project := assistantFixture(t)
-	body := assistantBody(t, project, 0, false)
-	path := "/api/v1/orgs/" + project.OrgID + "/assistant-agents"
-	headers := project.adminBrowserAuthHeaders()
-	before := assistantCounts(t, pool)
-	unconfigured := newIntegrationServer(pool)
-	requestJSONWithHeaders(t, unconfigured, http.MethodPost, path, body, "", http.StatusServiceUnavailable, headers)
-	require.Equal(t, before, assistantCounts(t, pool))
-	fallback := newIntegrationServer(pool, WithPublicURL("https://example.com"))
-	headers["Origin"] = "https://example.com"
-	headers["Cookie"] = httpauth.BrowserSessionHostCookieName + "=" + project.AdminSession +
-		"; " + httpauth.CSRFHostCookieName + "=" + project.AdminCSRF
-	created := requestJSONWithHeaders(t, fallback, http.MethodPost, path, body, "", http.StatusOK, headers)
-	agentID := mustPublicHTTPID(t, publicid.KindAgent, testutil.RequireType[string](t, created["agent_id"]))
-	var compiled string
-	require.NoError(t, pool.QueryRow(t.Context(), `SELECT definition.compiled_definition::text FROM agents agent
-        JOIN agent_configs config ON config.id=agent.current_config_id
-        JOIN agent_config_definitions definition ON definition.id=config.definition_id
-        WHERE agent.id=$1`, agentID).Scan(&compiled))
-	require.Contains(t, compiled, "https://example.com/mcp")
-}
-
-func TestAgentPanelPrivateMCPOriginRequiresAllowlist(t *testing.T) {
-	t.Parallel()
-	pool, _, project := assistantFixture(t)
-	body := assistantBody(t, project, 0, false)
-	path := "/api/v1/orgs/" + project.OrgID + "/assistant-agents"
-	headers := project.adminBrowserAuthHeaders()
-	options := []Option{WithPublicURL("http://example.com"), WithPublicAPIURL("http://10.23.0.4:8080/api/v1")}
-	before := assistantCounts(t, pool)
-	requestJSONWithHeaders(t, newIntegrationServer(pool, options...), http.MethodPost,
-		path, body, "", http.StatusBadRequest, headers)
-	require.Equal(t, before, assistantCounts(t, pool))
-
-	allowlist, err := ssrf.ParseAllowlist([]string{"10.23.0.4:8080"})
-	require.NoError(t, err)
-	options = append(options, WithEndpointAllowlist(allowlist))
-	created := requestJSONWithHeaders(t, newIntegrationServer(pool, options...), http.MethodPost,
-		path, body, "", http.StatusOK, headers)
-	agentID := mustPublicHTTPID(t, publicid.KindAgent, testutil.RequireType[string](t, created["agent_id"]))
-	var compiled string
-	require.NoError(t, pool.QueryRow(t.Context(), `SELECT definition.compiled_definition::text FROM agents agent
-        JOIN agent_configs config ON config.id=agent.current_config_id
-        JOIN agent_config_definitions definition ON definition.id=config.definition_id
-        WHERE agent.id=$1`, agentID).Scan(&compiled))
-	require.Contains(t, compiled, "http://10.23.0.4:8080/mcp")
 }

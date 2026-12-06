@@ -21,6 +21,7 @@ export function dashboardPageContext(input: {
   selection: AgentPanelSelection
 }): string {
   const { pathname, route, params, snapshot, docked, viewedOrg, selection } = input
+  if (viewedOrg?.id !== selection.scope.org_id) return ''
   const resources: Record<string, string> = {}
   for (const key of resourceParams) {
     const value = params[key]
@@ -32,7 +33,7 @@ export function dashboardPageContext(input: {
       : 'assistant panel, floating over the page from the bottom-right corner',
     pathname: pathname.split(/[?#]/, 1)[0],
     route,
-    viewed_organization: viewedOrg == null ? undefined : { id: viewedOrg.id, name: viewedOrg.name },
+    viewed_organization: { id: viewedOrg.id, name: viewedOrg.name },
     resources,
     assistant_home: {
       organization_id: selection.scope.org_id,

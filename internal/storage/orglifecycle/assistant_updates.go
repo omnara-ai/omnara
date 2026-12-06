@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
-	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
@@ -21,33 +20,12 @@ type AssistantUpdateResult struct {
 
 func (s *Service) UpdateAssistants(
 	ctx context.Context,
-	mcpURL string,
-	options agentconfig.CompileOptions,
-	limit int32,
-	after uuid.UUID,
-) (AssistantUpdateResult, error) {
-	return s.updateAssistants(ctx, shippedAssistantDefinition(), mcpURL, options, limit, after)
-}
-
-func (s *Service) updateAssistants(
-	ctx context.Context,
-	definition assistantDefinition,
-	mcpURL string,
-	options agentconfig.CompileOptions,
 	limit int32,
 	after uuid.UUID,
 ) (AssistantUpdateResult, error) {
 	result := AssistantUpdateResult{Next: after}
-	if mcpURL != "" {
-		asCompiled, err := agentconfig.ValidateMCPURL(
-			mcpURL, options.AllowInsecureLocalMCPHTTP, options.EndpointAllowlist)
-		if err != nil {
-			return result, fmt.Errorf("installation MCP address: %w", err)
-		}
-		mcpURL = asCompiled
-	}
 	assistants, err := s.q.ListAssistantsForUpdate(ctx, dbsqlc.ListAssistantsForUpdateParams{
-		AfterAgentID: after, LimitCount: limit,
+		DefinitionVersion: AssistantDefinitionVersion, AfterAgentID: after, LimitCount: limit,
 	})
 	if err != nil {
 		return result, fmt.Errorf("list assistants: %w", err)
@@ -55,15 +33,10 @@ func (s *Service) updateAssistants(
 	var failures []error
 	for _, assistant := range assistants {
 		if ctx.Err() != nil {
-			return result, errors.Join(failures...)
+			return result, errors.Join(ctx.Err(), errors.Join(failures...))
 		}
 		result.Next = assistant.AgentID
-		atThisAddress := mcpURL == "" || assistant.McpUrl == mcpURL
-		if assistant.DefinitionVersion > definition.version ||
-			(assistant.DefinitionVersion == definition.version && atThisAddress) {
-			continue
-		}
-		moved, err := s.updateAssistant(ctx, definition, mcpURL, options, assistant)
+		moved, err := s.updateAssistant(ctx, assistant)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("update assistant %s: %w", assistant.AgentID, err))
 		}
@@ -75,29 +48,19 @@ func (s *Service) updateAssistants(
 	if reachedTheLast {
 		result.Next = uuid.Nil
 	}
-	result.More = result.Updated > 0 && !reachedTheLast
+	result.More = !reachedTheLast
 	return result, errors.Join(failures...)
 }
 
 func (s *Service) updateAssistant(
 	ctx context.Context,
-	definition assistantDefinition,
-	mcpURL string,
-	options agentconfig.CompileOptions,
 	assistant dbsqlc.ListAssistantsForUpdateRow,
 ) (bool, error) {
-	secretID, err := uuid.Parse(assistant.SecretID)
-	if err != nil {
-		return false, fmt.Errorf("read which secret holds the assistant's key: %w", err)
-	}
 	model, found, err := assistantModel(ctx, s.q, assistant.OrgID, assistant.ProjectID, assistant.ConfiguredModelID)
 	if err != nil || !found {
 		return false, err
 	}
-	if mcpURL == "" {
-		mcpURL = assistant.McpUrl
-	}
-	compiled, err := compileAssistantPreset(definition, mcpURL, options, model, secretID)
+	compiled, err := compileAssistantPreset(model)
 	if err != nil {
 		return false, err
 	}
@@ -111,7 +74,7 @@ func (s *Service) updateAssistant(
 		ExpectedCurrentConfigID:    assistant.CurrentConfigID,
 		ActorType:                  identitystore.PrincipalTypeSystem,
 		Reason:                     "assistant_update",
-		AssistantDefinitionVersion: definition.version,
+		AssistantDefinitionVersion: AssistantDefinitionVersion,
 	})
 	if errors.Is(err, storeerr.ErrStateTransitionConflict) || errors.Is(err, storeerr.ErrNotFound) {
 		return false, nil

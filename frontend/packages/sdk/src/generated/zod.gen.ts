@@ -2507,6 +2507,7 @@ export const zCreateAgentInputRequest = z.object({
 });
 
 export const zCancelAgentRequest = z.object({
+    if_replying_to_input_id: zAgentInputId.optional(),
     actor: zExternalActorParams.optional()
 });
 
@@ -3659,25 +3660,14 @@ export const zAgentPanelSelection = z.object({
     name: zAgentName
 });
 
-export const zAgentPanelSetup = z.object({
-    scope: zAgentPanelScope,
-    model: z.enum([
-        'available',
-        'provisioning',
-        'required'
-    ])
-});
-
 export const zAgentPanel = z.object({
-    revision: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
     state: z.enum([
         'empty',
         'ready',
         'archived',
         'unavailable'
     ]),
-    selection: zAgentPanelSelection.optional(),
-    setup: zAgentPanelSetup.optional()
+    selection: zAgentPanelSelection.optional()
 });
 
 export const zUpdateAgentPanelRequest = z.object({
@@ -3686,9 +3676,7 @@ export const zUpdateAgentPanelRequest = z.object({
 
 export const zCreateAssistantAgentRequest = z.object({
     project_id: zProjectId,
-    expected_revision: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
-    automatic: z.boolean(),
-    model_id: zConfiguredModelId.optional()
+    model_id: zConfiguredModelId
 });
 
 export const zCreateAssistantAgentResponse = z.object({
@@ -4181,6 +4169,11 @@ export const zListIntegrationDefinitionsResponse = z.object({
 });
 
 /**
+ * Only return agents eligible for the Omnara assistant panel.
+ */
+export const zOmnaraAssistantsOnly = z.boolean();
+
+/**
  * Return only agents whose current `activity.state` matches. `archived` includes archived agents even when `include_archived` is omitted.
  */
 export const zAgentActivityStateFilter = zAgentActivityState;
@@ -4522,12 +4515,20 @@ export const zDeleteOrganizationPath = z.object({
  */
 export const zDeleteOrganizationResponse = z.void();
 
+export const zGetAgentPanelPath = z.object({
+    orgID: zOrganizationId
+});
+
 /**
- * Current panel preference and any pending first-organization setup.
+ * Current assistant selection.
  */
 export const zGetAgentPanelResponse = zAgentPanel;
 
 export const zUpdateAgentPanelBody = zUpdateAgentPanelRequest;
+
+export const zUpdateAgentPanelPath = z.object({
+    orgID: zOrganizationId
+});
 
 /**
  * Updated preference.
@@ -4535,6 +4536,10 @@ export const zUpdateAgentPanelBody = zUpdateAgentPanelRequest;
 export const zUpdateAgentPanelResponse = zAgentPanel;
 
 export const zCreateAssistantAgentBody = zCreateAssistantAgentRequest;
+
+export const zCreateAssistantAgentHeaders = z.object({
+    'Idempotency-Key': z.string().min(1).max(255).optional()
+});
 
 export const zCreateAssistantAgentPath = z.object({
     orgID: zOrganizationId
@@ -4701,6 +4706,7 @@ export const zListOrgAgentsQuery = z.object({
     parent_agent_id: zAgentId.optional(),
     include_subagents: z.boolean().optional(),
     include_archived: z.boolean().optional(),
+    omnara_assistants_only: z.boolean().optional(),
     activity_state: zAgentActivityState.optional(),
     include_usage: z.boolean().optional(),
     sort: zResourceListSort.optional(),
@@ -5763,6 +5769,7 @@ export const zListAgentsQuery = z.object({
     parent_agent_id: zAgentId.optional(),
     include_subagents: z.boolean().optional(),
     include_archived: z.boolean().optional(),
+    omnara_assistants_only: z.boolean().optional(),
     activity_state: zAgentActivityState.optional(),
     include_usage: z.boolean().optional(),
     sort: zResourceListSort.optional(),

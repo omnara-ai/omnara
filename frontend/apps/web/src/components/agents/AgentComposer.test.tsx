@@ -44,6 +44,7 @@ function Composer({
     loadOlderMessages: vi.fn(),
     subscribeToolCallUpdates: () => () => undefined,
     sentInput: () => false,
+    pendingConversationInput: () => undefined,
     inputBacklog: {
       inputs: [],
       actionPending: false,

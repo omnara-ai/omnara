@@ -64,18 +64,11 @@ export function UsageOverview({
   )
 }
 
-export function UsageFigures({
-  timeseries,
-  narrow,
-}: {
-  timeseries: UsageTimeseries
-  narrow?: boolean
-}) {
+function UsageFigures({ timeseries }: { timeseries: UsageTimeseries }) {
   const { totals } = timeseries
   return (
     <UsageStats
       plain
-      narrow={narrow}
       stats={[
         { label: 'Tokens', value: formatUsageValue('tokens', usageMeasureValue(totals, 'tokens')) },
         {

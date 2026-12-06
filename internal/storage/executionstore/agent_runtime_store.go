@@ -38,26 +38,27 @@ type insertAgentInput struct {
 }
 
 type AgentRecord struct {
-	ID                  uuid.UUID  `json:"id"`
-	OrgID               uuid.UUID  `json:"org_id"`
-	ProjectID           uuid.UUID  `json:"project_id"`
-	AgentProfileID      uuid.UUID  `json:"agent_profile_id,omitempty"`
-	State               AgentState `json:"state"`
-	Name                string     `json:"name,omitempty"`
-	CurrentConfigID     uuid.UUID  `json:"current_config_id"`
-	Model               AgentModelDisplay
-	InteractionTargetID uuid.UUID `json:"interaction_target_id,omitempty"`
-	IntegrationTarget   IntegrationTargetDisplay
-	IdempotencyKey      string     `json:"idempotency_key,omitempty"`
-	NextEventSequence   int64      `json:"-"`
-	CreatedAt           time.Time  `json:"created_at"`
-	UpdatedAt           time.Time  `json:"updated_at"`
-	ArchivedAt          *time.Time `json:"archived_at,omitempty"`
-	ParentAgentID       uuid.UUID  `json:"parent_agent_id,omitempty"`
-	RootAgentID         uuid.UUID  `json:"root_agent_id"`
-	SubagentKey         string     `json:"subagent_key,omitempty"`
-	Activity            *AgentActivity
-	Created             bool `json:"-"`
+	OmnaraAssistantDefinitionVersion *int32     `json:"-"`
+	ID                               uuid.UUID  `json:"id"`
+	OrgID                            uuid.UUID  `json:"org_id"`
+	ProjectID                        uuid.UUID  `json:"project_id"`
+	AgentProfileID                   uuid.UUID  `json:"agent_profile_id,omitempty"`
+	State                            AgentState `json:"state"`
+	Name                             string     `json:"name,omitempty"`
+	CurrentConfigID                  uuid.UUID  `json:"current_config_id"`
+	Model                            AgentModelDisplay
+	InteractionTargetID              uuid.UUID `json:"interaction_target_id,omitempty"`
+	IntegrationTarget                IntegrationTargetDisplay
+	IdempotencyKey                   string     `json:"idempotency_key,omitempty"`
+	NextEventSequence                int64      `json:"-"`
+	CreatedAt                        time.Time  `json:"created_at"`
+	UpdatedAt                        time.Time  `json:"updated_at"`
+	ArchivedAt                       *time.Time `json:"archived_at,omitempty"`
+	ParentAgentID                    uuid.UUID  `json:"parent_agent_id,omitempty"`
+	RootAgentID                      uuid.UUID  `json:"root_agent_id"`
+	SubagentKey                      string     `json:"subagent_key,omitempty"`
+	Activity                         *AgentActivity
+	Created                          bool `json:"-"`
 }
 
 type AgentActivity struct {
@@ -128,11 +129,12 @@ type ListAgentsForProjectsInput struct {
 }
 
 type AgentListFilters struct {
-	AgentProfileID   *uuid.UUID
-	ParentAgentID    *uuid.UUID
-	IncludeSubagents bool
-	IncludeArchived  bool
-	ActivityState    string
+	OmnaraAssistantsOnly bool
+	AgentProfileID       *uuid.UUID
+	ParentAgentID        *uuid.UUID
+	IncludeSubagents     bool
+	IncludeArchived      bool
+	ActivityState        string
 }
 
 type ListAgentsForProjectsResult struct {
@@ -166,13 +168,14 @@ func (s *Store) ListAgentsForProjects(
 		ProjectIds: input.ProjectIDs, RowLimit: int64(input.Limit) + 1,
 		NamePattern: input.List.NamePattern, SortField: input.List.SortField,
 		SortDesc: input.List.SortDesc, CursorSet: input.List.After.Set,
-		CursorKey:        input.List.After.Key,
-		CursorID:         input.List.After.ID,
-		AgentProfileID:   input.Filters.AgentProfileID,
-		ParentAgentID:    input.Filters.ParentAgentID,
-		IncludeSubagents: input.Filters.IncludeSubagents,
-		IncludeArchived:  input.Filters.IncludeArchived,
-		ActivityState:    input.Filters.ActivityState,
+		CursorKey:            input.List.After.Key,
+		CursorID:             input.List.After.ID,
+		AgentProfileID:       input.Filters.AgentProfileID,
+		ParentAgentID:        input.Filters.ParentAgentID,
+		IncludeSubagents:     input.Filters.IncludeSubagents,
+		IncludeArchived:      input.Filters.IncludeArchived,
+		ActivityState:        input.Filters.ActivityState,
+		OmnaraAssistantsOnly: input.Filters.OmnaraAssistantsOnly,
 	}
 	rows, err := s.q.ListAgentsForProjects(ctx, params)
 	if err != nil {
@@ -294,17 +297,18 @@ func (s *Store) listAgentsForProjectsByCreatedAtDesc(
 	rows, err := s.q.ListAgentsForProjectsByCreatedAtDesc(
 		ctx,
 		dbsqlc.ListAgentsForProjectsByCreatedAtDescParams{
-			ProjectIds:       input.ProjectIDs,
-			NamePattern:      input.List.NamePattern,
-			AgentProfileID:   input.Filters.AgentProfileID,
-			ParentAgentID:    input.Filters.ParentAgentID,
-			IncludeSubagents: input.Filters.IncludeSubagents,
-			IncludeArchived:  input.Filters.IncludeArchived,
-			ActivityState:    input.Filters.ActivityState,
-			CursorSet:        input.List.After.Set,
-			CursorCreatedAt:  cursorCreatedAt,
-			CursorID:         input.List.After.ID,
-			RowLimit:         int64(input.Limit) + 1,
+			ProjectIds:           input.ProjectIDs,
+			NamePattern:          input.List.NamePattern,
+			AgentProfileID:       input.Filters.AgentProfileID,
+			ParentAgentID:        input.Filters.ParentAgentID,
+			IncludeSubagents:     input.Filters.IncludeSubagents,
+			IncludeArchived:      input.Filters.IncludeArchived,
+			ActivityState:        input.Filters.ActivityState,
+			OmnaraAssistantsOnly: input.Filters.OmnaraAssistantsOnly,
+			CursorSet:            input.List.After.Set,
+			CursorCreatedAt:      cursorCreatedAt,
+			CursorID:             input.List.After.ID,
+			RowLimit:             int64(input.Limit) + 1,
 		},
 	)
 	if err != nil {

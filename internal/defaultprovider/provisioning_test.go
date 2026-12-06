@@ -95,6 +95,21 @@ func TestRunnerCompletesIssuedCredential(t *testing.T) {
 	}
 }
 
+func TestRunnerResumesInstalledProviderWithoutRotatingCredential(t *testing.T) {
+	claim := testProvisioningClaim()
+	claim.InstalledProviderID = new(uuid.New())
+	store := &provisioningStoreStub{claim: claim, found: true}
+	store.complete = func(input orglifecycle.CompleteDefaultModelProviderProvisioningInput) error {
+		require.Equal(t, claim, input.Claim)
+		require.Empty(t, input.CredentialValue)
+		return nil
+	}
+	runner := NewRunner(store, nil, testProvisioningTemplate())
+	attempted, _, err := runner.RunNext(t.Context())
+	require.NoError(t, err)
+	require.True(t, attempted)
+}
+
 func TestRunnerClaimsRequestedOrganization(t *testing.T) {
 	claim := testProvisioningClaim()
 	store := &provisioningStoreStub{claim: claim, found: true}

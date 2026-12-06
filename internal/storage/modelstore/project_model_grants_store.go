@@ -271,6 +271,7 @@ func ListProjectModelGrants(
 		return ListProjectModelGrantsResult{}, errors.New("unsupported sort")
 	}
 	params := dbsqlc.ListProjectModelGrantsParams{
+		ConfiguredModelFilter: input.ConfiguredModelFilter, ClusterProviderFilter: input.ClusterProviderFilter,
 		OrgID:     input.OrgID,
 		ProjectID: input.ProjectID,
 		RowLimit:  int64(input.Limit) + 1,

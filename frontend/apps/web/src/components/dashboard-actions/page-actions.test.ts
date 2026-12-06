@@ -6,6 +6,7 @@ import { expect, it, vi } from 'vitest'
 import {
   clickTool,
   createPageTools,
+  localTurnInput,
   type PageActionHost,
   type PageClick,
   pointAtTool,
@@ -13,6 +14,7 @@ import {
   whoseCall,
 } from './page-actions'
 import type { PageMatch } from './page-snapshot'
+import { capturePage, releaseFinishedPages } from './page-view'
 
 const me = { actorID: 'me', sent: (key: string | undefined) => key === 'from-this-window' }
 const call = { turnID: 't', toolCallID: 'tcl_1' }
@@ -27,6 +29,7 @@ function said(turnID: string, actorID: string | undefined, key?: string): AgentE
     input_kind: 'content',
     actor_id: actorID,
     input_idempotency_key: key,
+    agent_input_id: key,
     sequence,
   } as AgentEvent
 }
@@ -83,7 +86,7 @@ it.each([
     older: true,
   },
 ])("says a call made in $name is this window's", ({ events, older }) => {
-  expect(whoseCall(events(), call, me, older)).toBe('ours')
+  expect(whoseCall(events(), call, me, older)).toEqual({ kind: 'ours', key: 'from-this-window' })
 })
 
 it.each([
@@ -123,12 +126,12 @@ it.each([
     older: true,
   },
 ])("says a call is another's when $name", ({ events, older }) => {
-  expect(whoseCall(events(), call, me, older)).toBe('another')
+  expect(whoseCall(events(), call, me, older)).toEqual({ kind: 'another' })
 })
 
 it('says the turn is not loaded when it began before the events on hand', () => {
   const events = [said('t', 'me', 'from-this-window'), called('t', 'tcl_1')]
-  expect(whoseCall(events, call, me, true)).toBe('unloaded')
+  expect(whoseCall(events, call, me, true)).toEqual({ kind: 'unloaded' })
 })
 
 it.each([
@@ -151,7 +154,7 @@ it.each([
     asker: { ...me, actorID: undefined },
   },
 ])('cannot tell yet whose a call is while $name', ({ events, older, asker }) => {
-  expect(whoseCall(events(), call, asker, older)).toBe('unknown')
+  expect(whoseCall(events(), call, asker, older)).toEqual({ kind: 'unknown' })
 })
 
 function deferred<T>() {
@@ -185,7 +188,7 @@ function setup() {
     ),
     point: vi.fn<PageActionHost['point']>(() => Promise.resolve()),
     describe: vi.fn((_element: Element) => 'button "New provider" primary [e2]'),
-    snapshot: vi.fn(() => 'URL: /models'),
+    page: vi.fn(() => ({ ...capturePage(() => '/models'), refresh: () => 'URL: /models' })),
   } satisfies PageActionHost
   const page = createPageTools(host)
   function call(
@@ -365,7 +368,7 @@ it('leaves a call alone when the user looked away and back while it waited its t
   attention.away()
   attention.back()
   clicking.resolve({ outcome: 'clicked', what: 'link "Models" [e1]', opened: null })
-  await expect(first.result).resolves.toMatchObject({ outcome: 'succeeded' })
+  await expect(first.result).resolves.toEqual({ outcome: 'deferred' })
   await expect(second.result).resolves.toEqual({ outcome: 'deferred' })
   expect(host.find).toHaveBeenCalledExactlyOnceWith('Models', 'click', expect.anything())
 })
@@ -410,22 +413,33 @@ it('carries a call out once when it is announced again while it is in line', asy
   expect(host.click).toHaveBeenCalledTimes(1)
 })
 
-it('answers a point while the cursor is still on its way, and holds the next call until it arrives', async () => {
+it('reports a point when the cursor arrives and holds the next call until then', async () => {
   const arriving = deferred<undefined>()
   const { host, element, call } = setup()
   host.point.mockReturnValue(arriving.promise)
-  await expect(
-    call(pointAtTool, { target: 'New provider', note: 'Start here' }).result,
-  ).resolves.toEqual(
-    text('succeeded', 'Pointed at button "New provider" primary [e2]. The user can see it marked.'),
-  )
-  expect(host.point).toHaveBeenCalledExactlyOnceWith({ element, note: 'Start here' })
+  const first = call(pointAtTool, { target: 'New provider', note: 'Start here' })
   const next = call(clickTool, { target: 'Models' }, { id: 'tcl_2' })
   await idle()
   expect(host.find).toHaveBeenCalledTimes(1)
+  expect(host.point).toHaveBeenCalledExactlyOnceWith(
+    { element, note: 'Start here' },
+    expect.anything(),
+  )
   arriving.resolve(undefined)
+  await expect(first.result).resolves.toEqual(
+    text('succeeded', 'Pointed at button "New provider" primary [e2]. The user can see it marked.'),
+  )
   await next.result
   expect(host.find).toHaveBeenCalledTimes(2)
+})
+
+it('only closes the latest local input in a completely observed turn', () => {
+  const own = said('t', 'me', 'from-this-window')
+  expect(localTurnInput([own], me, false)).toBe('from-this-window')
+  expect(localTurnInput([own], me, true)).toBeUndefined()
+  expect(localTurnInput([own, said('t', 'other')], me, false)).toBeUndefined()
+  expect(localTurnInput([own, said('t', 'me', 'other-tab')], me, false)).toBeUndefined()
+  expect(localTurnInput([own, said('later', 'other')], me, false)).toBeUndefined()
 })
 
 it('never carries out a call that was called off while it waited for the one before it', async () => {
@@ -467,4 +481,19 @@ it('calls off work under way when the tab is hidden, and starts afresh once it i
     looking.stop()
     vi.restoreAllMocks()
   }
+})
+
+it('drops finished turn snapshots while keeping the active and unadmitted inputs', () => {
+  const view = capturePage(() => '/')
+  const inputs = new Map([
+    ['old', view],
+    ['current', view],
+    ['queued', view],
+    ['in flight', view],
+  ])
+  const events = [said('previous', 'me', 'old'), said('now', 'me', 'current')]
+  releaseFinishedPages(inputs, events, true)
+  expect([...inputs.keys()]).toEqual(['current', 'queued', 'in flight'])
+  releaseFinishedPages(inputs, events, false)
+  expect([...inputs.keys()]).toEqual(['queued', 'in flight'])
 })
