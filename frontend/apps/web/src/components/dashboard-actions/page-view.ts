@@ -1,3 +1,4 @@
+import { latestAgentTurnID } from '@omnara/react'
 import type { AgentEvent } from '@omnara/sdk'
 
 import { discardPageRefs, pageSnapshot } from './page-snapshot'
@@ -60,7 +61,7 @@ export function releaseFinishedPages(
   events: AgentEvent[],
   isWorking: boolean,
 ) {
-  const activeTurn = isWorking ? events.at(-1)?.turn_id : undefined
+  const activeTurn = isWorking ? latestAgentTurnID(events) : undefined
   for (const event of events) {
     if (
       event.event_kind === 'agent_input' &&

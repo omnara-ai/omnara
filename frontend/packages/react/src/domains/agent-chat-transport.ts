@@ -9,6 +9,7 @@ import {
 import { getAgentOptions } from '@omnara/sdk/tanstack'
 import type { QueryClient } from '@tanstack/react-query'
 
+import { latestAgentTurnID } from './agent-activity'
 import type {
   AgentChatMessageInput,
   AgentChatScope,
@@ -114,7 +115,7 @@ export class LocalChatSubmissions {
   }
 
   async localTurnInputKey(events: AgentEvent[], streamed: AgentEvent[], isWorking: boolean) {
-    const turnID = events.at(-1)?.turn_id
+    const turnID = latestAgentTurnID(events)
     if (isWorking && turnID != null) {
       const inTurn = (event: AgentEvent) =>
         event.turn_id === turnID &&

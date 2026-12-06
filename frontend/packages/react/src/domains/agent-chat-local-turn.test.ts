@@ -13,6 +13,7 @@ import {
   scope,
   sentIdempotencyKey,
   startSession,
+  toolResultEvent,
   userInputEvent,
   waitForSnapshot,
 } from './agent-chat-test-support'
@@ -33,6 +34,8 @@ it('targets this tab’s admitted input when the actor lookup or opening page is
   })
   const output = event({ turn_id: own.turn_id, sequence: 12 })
   await expect(session.localTurnInputKey([own, output], true)).resolves.toBe(key)
+  const late = toolResultEvent({ turn_id: 'previous-turn', turn_sequence: 1, sequence: 13 })
+  await expect(session.localTurnInputKey([own, late], true)).resolves.toBe(key)
   stream.push({ event: 'agent_input', data: own })
   await waitForSnapshot(session, (state) => state.messages.some((message) => message.id === own.id))
   await expect(session.localTurnInputKey([output], true)).resolves.toBe(key)

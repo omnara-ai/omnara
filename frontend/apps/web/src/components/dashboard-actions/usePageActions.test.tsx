@@ -10,7 +10,7 @@ import {
   Link,
   RouterContextProvider,
 } from '@tanstack/react-router'
-import { act, type ReactNode, useEffect } from 'react'
+import { act, type ReactNode, useEffect, useEffectEvent } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { fakeApi, jsonResponse } from '@/test/fake-api'
@@ -54,7 +54,9 @@ const call = {
 // SAFETY: deciding whose a call is reads only these fields of the two events.
 const asked = {
   turn_id: turnID,
+  turn_sequence: 2,
   event_kind: 'agent_input',
+  is_opening_event: true,
   input_kind: 'content',
   actor_id: actorID,
   input_idempotency_key: 'sent-here',
@@ -63,10 +65,24 @@ const asked = {
 // SAFETY: as above.
 const made = {
   turn_id: turnID,
+  turn_sequence: 2,
   event_kind: 'model_output',
   sequence: 2,
   content_blocks: [{ type: 'tool_call', tool_call_id: toolCallID }],
 } as AgentEvent
+
+const lateResult: AgentEvent = {
+  ...asked,
+  id: fakeId('evt'),
+  turn_id: 'previous-turn',
+  turn_sequence: 1,
+  sequence: 2,
+  is_opening_event: false,
+  event_kind: 'tool_result',
+  tool_call_id: retryID,
+  outcome: 'succeeded',
+  content_blocks: [],
+}
 
 type Subscribe = (listener: ToolCallUpdateListener) => () => void
 
@@ -89,9 +105,10 @@ function Actions({
   follow: () => void
 }) {
   const page = useAssistantPage((snapshot) => snapshot())
+  const captureInput = useEffectEvent(() => page.context('sent-here'))
   useEffect(() => {
-    if (!page.inputs.has('sent-here')) page.context('sent-here')
-  }, [page])
+    captureInput()
+  }, [])
   usePageActions(
     scope,
     {
@@ -341,28 +358,34 @@ it('asks Omnara about a ready page call from the agent in the slot', async () =>
   expect(page.api.requestsTo('GET', callPath)).toHaveLength(1)
 })
 
-it('carries out a call announced before the model output that made it has arrived', async () => {
-  const page = mount()
-  page.render([asked])
+it('handles a click after an older turn’s late result and before its own model output arrives', async () => {
+  giveElementsALayout()
+  const page = mount('Inspect')
+  const clicked = vi.fn()
+  const target = <button onClick={clicked}>Inspect</button>
+  page.render([asked], undefined, true, target)
+  page.render([asked, lateResult], undefined, true, target)
   await page.announce()
   expect(page.api.requestsTo('GET', callPath)).toHaveLength(1)
-  page.render([asked, made])
+  page.render([asked, lateResult, { ...made, sequence: 3 }], undefined, true, target)
   await vi.waitFor(
     () => {
       expect(
         page.api.requestsTo('POST', `${callPath}/result`).map(({ body }) => body),
-      ).toMatchObject([{ outcome: 'failed' }])
+      ).toMatchObject([{ outcome: 'succeeded' }])
     },
     { timeout: 4000 },
   )
+  expect(clicked).toHaveBeenCalledTimes(1)
 })
 
 it('loads the start of a turn that began before the conversation on hand, then carries the call out', async () => {
   const page = mount()
+  const recent = [lateResult, { ...made, sequence: 3 }]
   const loadOlder = vi.fn(() => {
-    page.render([asked, made])
+    page.render([asked, ...recent])
   })
-  page.render([made], loadOlder)
+  page.render(recent, loadOlder)
   await page.announce()
   await vi.waitFor(
     () => {

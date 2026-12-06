@@ -25,6 +25,7 @@ function said(turnID: string, actorID: string | undefined, key?: string): AgentE
   return {
     turn_id: turnID,
     event_kind: 'agent_input',
+    is_opening_event: true,
     input_kind: 'content',
     actor_id: actorID,
     input_idempotency_key: key,
@@ -498,7 +499,11 @@ it('drops finished turn snapshots while keeping the active and unadmitted inputs
     ['queued', view],
     ['in flight', view],
   ])
-  const events = [said('previous', 'me', 'old'), said('now', 'me', 'current')]
+  const events = [
+    { ...said('previous', 'me', 'old'), turn_sequence: 1 },
+    { ...said('now', 'me', 'current'), turn_sequence: 2 },
+    { ...called('previous'), turn_sequence: 1 },
+  ]
   releaseFinishedPages(inputs, events, true)
   expect([...inputs.keys()]).toEqual(['current', 'queued', 'in flight'])
   releaseFinishedPages(inputs, events, false)

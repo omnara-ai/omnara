@@ -15,6 +15,7 @@ import type {
 import type { UIMessage } from 'ai'
 import { z } from 'zod'
 
+import { latestAgentTurnID } from './agent-activity'
 import type {
   AgentChatData,
   AgentChatStatus,
@@ -310,13 +311,11 @@ export function isTerminalEvent(event: AgentEvent): boolean {
  * actually says something about turn state, skipping past that cleanup.
  */
 function lastStatusEvent(events: AgentEvent[]): AgentEvent | undefined {
+  const turnID = latestAgentTurnID(events)
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const candidate = events[index]
-    if (
-      candidate != null &&
-      candidate.event_kind !== 'tool_result' &&
-      candidate.event_kind !== 'context_checkpoint'
-    ) {
+    if (candidate == null || candidate.turn_id !== turnID) continue
+    if (candidate.event_kind !== 'tool_result' && candidate.event_kind !== 'context_checkpoint') {
       return candidate
     }
   }

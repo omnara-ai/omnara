@@ -63,10 +63,11 @@ export function whoseCall(
   olderEventsExist: boolean,
 ): CallOwner {
   if (asker.actorID == null) return { kind: 'unknown' }
-  const first = events.findIndex((event) => event.turn_id === call.turnID)
-  if (first === -1) return { kind: 'unknown' }
-  if (first === 0 && olderEventsExist) return { kind: 'unloaded' }
   const turn = events.filter((event) => event.turn_id === call.turnID)
+  const first = turn[0]
+  if (first == null) return { kind: 'unknown' }
+  if (olderEventsExist && (first === events[0] || !first.is_opening_event))
+    return { kind: 'unloaded' }
   const made = turn.find(
     (event) =>
       event.event_kind === 'model_output' &&
