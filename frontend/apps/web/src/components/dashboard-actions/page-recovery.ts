@@ -70,18 +70,16 @@ export async function recoverPageCalls(
   }, 5000)
   const signal = AbortSignal.any([watching, timeout.signal])
   try {
-    const calls = [...candidates].map(([id, proposal]) => ({
-      id,
-      proposal,
-      ready: waitForReadyCall(client, path, id, eligible, signal).catch(() => undefined),
-    }))
-    for (const { id, proposal, ready } of calls) {
-      const call = await ready
-      if (watching.aborted) return
-      if (call?.turn_id === proposal.turn_id && eligible(id)) {
-        onReady({ ...proposal, tool_call_id: id, name: call.name, state: call.state })
-      }
+    let dispatched = Promise.resolve()
+    for (const [id, proposal] of candidates) {
+      const ready = waitForReadyCall(client, path, id, eligible, signal).catch(() => undefined)
+      dispatched = Promise.all([dispatched, ready]).then(([, call]) => {
+        if (!watching.aborted && call?.turn_id === proposal.turn_id && eligible(id)) {
+          onReady({ ...proposal, tool_call_id: id, name: call.name, state: call.state })
+        }
+      })
     }
+    await dispatched
   } finally {
     clearTimeout(timer)
   }
