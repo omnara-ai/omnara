@@ -4,6 +4,7 @@ import { getAgentConfigGeneratedSourceOptions } from '@omnara/sdk/tanstack'
 import { useQuery } from '@tanstack/react-query'
 import { type SyntheticEvent, useState } from 'react'
 
+import { AssistantModelForm } from '@/components/agent-panel/AssistantModelForm'
 import { AgentCompiledConfig } from '@/components/agents/AgentCompiledConfig'
 import { AgentConfigEditorFields } from '@/components/agents/AgentConfigEditor'
 import { type AgentConfigMode } from '@/components/agents/agentConfigModeMachine'
@@ -20,6 +21,7 @@ export function AgentConfigPanel({
   orgId,
   projectId,
   agent,
+  managed,
   canManage,
   onDirtyChange,
   onClose,
@@ -27,6 +29,7 @@ export function AgentConfigPanel({
   orgId: string
   projectId: string
   agent: Agent
+  managed: boolean
   canManage: boolean
   onDirtyChange: (dirty: boolean) => void
   onClose: () => void
@@ -42,6 +45,15 @@ export function AgentConfigPanel({
 
   return (
     <div className="flex min-h-full flex-col gap-4">
+      {managed && canManage && agent.state !== 'archived' && configQuery.data?.model != null && (
+        <AssistantModelForm
+          orgID={orgId}
+          projectID={projectId}
+          agentID={agent.id}
+          current={configQuery.data.model}
+          onClose={onClose}
+        />
+      )}
       {snapshot !== null && source !== undefined ? (
         <AgentConfigPanelEditor
           key={String(resetNonce)}
@@ -52,7 +64,8 @@ export function AgentConfigPanel({
           source={source}
           sourceFormat={snapshot.source_format}
           compiledDefinition={snapshot.compiled_definition}
-          canManage={canManage && agent.state !== 'archived'}
+          canManage={canManage && !managed && agent.state !== 'archived'}
+          managed={managed}
           preferredMode={preferredMode}
           onModeChange={setPreferredMode}
           onDirtyChange={onDirtyChange}
@@ -83,7 +96,7 @@ export function AgentConfigPanel({
               Retry
             </Button>
           </div>
-          <div className="mt-auto flex border-t py-3">
+          <div className="pinned-actions mt-auto flex border-t py-3">
             <Button type="button" variant="ghost" onClick={onClose}>
               Cancel editing
             </Button>
@@ -121,6 +134,7 @@ function AgentConfigPanelEditor({
   sourceFormat,
   compiledDefinition,
   canManage,
+  managed,
   preferredMode,
   onModeChange,
   onDirtyChange,
@@ -135,6 +149,7 @@ function AgentConfigPanelEditor({
   sourceFormat?: AgentConfig['source_format']
   compiledDefinition: AgentConfig['compiled_definition']
   canManage: boolean
+  managed: boolean
   preferredMode: AgentConfigMode
   onModeChange: (mode: AgentConfigMode) => void
   onDirtyChange: (dirty: boolean) => void
@@ -186,7 +201,7 @@ function AgentConfigPanelEditor({
         void submit(event)
       }}
     >
-      <FieldGroup className="pb-6">
+      <FieldGroup className="before-pinned-actions:floating-launcher:pb-20 pb-6">
         <AgentConfigEditorFields
           agent={agent}
           editor={editor}
@@ -199,7 +214,7 @@ function AgentConfigPanelEditor({
         />
         {editor.mode.mode === 'yaml' && <AgentCompiledConfig definition={compiledDefinition} />}
       </FieldGroup>
-      <div className="bg-background sticky bottom-0 z-10 mt-auto flex flex-col gap-2 border-t py-3">
+      <div className="bg-background pinned-actions sticky bottom-0 z-10 mt-auto flex flex-col gap-2 border-t py-3">
         <SubmitCheckFeedback
           problems={editor.saveCheck.problems}
           unchanged={editor.saveCheck.unchanged}
@@ -214,11 +229,16 @@ function AgentConfigPanelEditor({
               onClose()
             }}
           >
-            Cancel editing
+            {managed ? 'Close' : 'Cancel editing'}
           </Button>
           <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center sm:gap-3">
             {error.message && (
               <p className="text-destructive text-sm whitespace-pre-wrap">{error.message}</p>
+            )}
+            {managed && (
+              <p className="text-muted-foreground text-sm">
+                Omnara manages this assistant’s instructions and dashboard tools.
+              </p>
             )}
             {canManage && editor.dirty && !updateConfig.isPending && (
               <Button

@@ -124,7 +124,7 @@ func (f *scheduledJourney) useHostedModel() {
 		Actor:    identitystore.PrincipalRecord{Type: identitystore.PrincipalTypeUser, ID: f.ids.ProviderAdminUserID},
 	})
 	require.NoError(t, err)
-	require.NoError(t, f.store.Models().ProvisionDefaultTx(ctx, tx, f.ids.OrgID, f.ids.ProjectID,
+	_, err = f.store.Models().ProvisionDefaultTx(ctx, tx, f.ids.OrgID, f.ids.ProjectID,
 		f.ids.ProviderAdminUserID, credential.ID, modelstore.DefaultModelProviderTemplate{
 			Provisioner: "scheduled-test", Name: "omnara-hosted", CredentialSecretName: credential.Name,
 			APIFormat: modelprotocol.APIFormatOpenAIResponses, BaseURL: "https://api.openai.com/v1",
@@ -133,7 +133,8 @@ func (f *scheduledJourney) useHostedModel() {
 				Name: "hosted-model", ProviderModelSlug: "hosted-model",
 				ContextWindowTokens: 128000, MaxOutputTokens: new(8192),
 			}},
-		}))
+		})
+	require.NoError(t, err)
 	require.NoError(t, tx.Commit(ctx))
 	hosted := storagefixture.SeedAgentConfig(t, ctx, f.store.Models(), f.store.Execution(), f.ids.OrgID,
 		f.ids.ProjectID, "instruction: report\nmodel:\n  provider_config: omnara-hosted\n  name: hosted-model\n")

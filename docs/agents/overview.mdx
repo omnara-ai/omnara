@@ -87,6 +87,32 @@ launch envelope, and reusing the key within the project returns `200` with only
 the current agent. The retry body is not applied, even if it has changed or an integration
 reference has since been deleted.
 
+## Dashboard assistant
+
+The Omnara assistant is a project agent that guides you through the dashboard.
+Your account has one assistant selection per organization. Other members can
+create assistants in projects where they can operate agents. Your assistant uses its project's
+model, usage limits and billing.
+
+When you create an organization with a tool-capable cluster-managed default
+model, Omnara creates your assistant in its default project. If you join an
+organization or your installation supplies its own models, open assistant setup
+and choose a project and a tool-capable model shared with it.
+
+Messages sent from the assistant panel include an outline of the current page.
+Anyone who can read the agent's conversation can read that outline. The
+assistant can navigate, point to a control, and describe what to enter. For
+actions such as creating a resource, it points to the action button for you
+to click. You can explicitly ask it to click
+that button on your behalf. Browser actions run on turns you start in the
+dashboard and use your current dashboard permissions.
+
+Project managers can change the assistant's model using the agent's configuration.
+Omnara maintains its instructions and dashboard tools and updates them on
+upgrade while preserving the selected model and conversation. If your installation
+provides a model such as `assistant-default`, select that entry to follow its
+replacement when a model retires. Select a specific model to keep using it.
+
 ## Find agents
 
 The project's **Agents** page opens on **Profiles**; switch to the **Instances** tab to list active agents, and click one to open its conversation. `omnara agents list` and the API return active agents newest first; fetch one by ID with `omnara agents get {agent-id}`. Both responses include each agent's `activity`, whose `state` is `running`, `waiting_on_interaction`, `idle`, or `archived`. Alongside the state, `activity` always reports what else is open or in progress: `open_interactions` counts open questions and permission requests, `running_processes` lists commands the agent left running that will message it when they end, and `working_subagents` lists subagents that are still working. An agent can be `waiting_on_interaction` with a process running, or `idle` but about to wake when its build finishes. Pass `activity_state` (`--activity-state` in the CLI) to keep only agents in that activity. `activity_state=archived` includes archived agents even when `include_archived` is omitted. The Instances filters menu offers the same status choices. Archived agents are otherwise omitted from the list but remain retrievable by ID.

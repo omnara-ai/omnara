@@ -44,7 +44,8 @@ const getToolCall = `-- name: GetToolCall :one
 WITH selected_call AS MATERIALIZED (
   SELECT tc.id, tc.project_id, tc.agent_id, tc.turn_id, tc.source_event_id, tc.source_event_sequence,
          tc.model_call_context_id, tc.model_output_id, tc.provider_call_id, tc.name, tc.input,
-         tc.type, tc.state, tc.runtime_lock_id, tc.created_at, tc.caller, tc.parent_tool_call_id
+         tc.type, tc.state, tc.runtime_lock_id, tc.created_at, tc.caller, tc.parent_tool_call_id,
+         tc.timeout_seconds
   FROM tool_call_read_projection tc
   WHERE tc.project_id = $1
     AND tc.agent_id = $2
@@ -59,7 +60,8 @@ SELECT tc.id, tc.project_id, tc.agent_id, tc.turn_id,
   tc.created_at,
   result.completed_at,
   tc.caller,
-  tc.parent_tool_call_id
+  tc.parent_tool_call_id,
+  tc.timeout_seconds
 FROM selected_call tc
 LEFT JOIN tool_call_results result ON result.agent_id = tc.agent_id
   AND result.tool_call_id = tc.id
@@ -108,6 +110,7 @@ type GetToolCallRow struct {
 	CompletedAt        *time.Time
 	Caller             string
 	ParentToolCallID   *uuid.UUID
+	TimeoutSeconds     *int32
 }
 
 func (q *Queries) GetToolCall(ctx context.Context, arg GetToolCallParams) (GetToolCallRow, error) {
@@ -132,6 +135,7 @@ func (q *Queries) GetToolCall(ctx context.Context, arg GetToolCallParams) (GetTo
 		&i.CompletedAt,
 		&i.Caller,
 		&i.ParentToolCallID,
+		&i.TimeoutSeconds,
 	)
 	return i, err
 }
@@ -140,7 +144,7 @@ const getToolCallByProviderCall = `-- name: GetToolCallByProviderCall :one
 WITH selected_call AS MATERIALIZED (
   SELECT tc.id, tc.project_id, tc.agent_id, tc.turn_id, tc.source_event_id, tc.source_event_sequence,
          tc.model_call_context_id, tc.model_output_id, tc.provider_call_id, tc.name, tc.input,
-         tc.type, tc.state, tc.runtime_lock_id, tc.created_at
+         tc.type, tc.state, tc.runtime_lock_id, tc.created_at, tc.timeout_seconds
   FROM tool_call_read_projection tc
   WHERE tc.project_id = $1
     AND tc.agent_id = $2
@@ -161,7 +165,8 @@ SELECT tc.id, tc.project_id, tc.agent_id, tc.turn_id,
   tc.runtime_lock_id,
   coalesce(result_blocks.content_parts, '[]'::jsonb)::jsonb AS result_content_parts,
   tc.created_at,
-  result.completed_at
+  result.completed_at,
+  tc.timeout_seconds
 FROM selected_call tc
 LEFT JOIN tool_call_results result ON result.agent_id = tc.agent_id
   AND result.tool_call_id = tc.id
@@ -209,6 +214,7 @@ type GetToolCallByProviderCallRow struct {
 	ResultContentParts json.RawMessage
 	CreatedAt          time.Time
 	CompletedAt        *time.Time
+	TimeoutSeconds     *int32
 }
 
 func (q *Queries) GetToolCallByProviderCall(ctx context.Context, arg GetToolCallByProviderCallParams) (GetToolCallByProviderCallRow, error) {
@@ -236,6 +242,7 @@ func (q *Queries) GetToolCallByProviderCall(ctx context.Context, arg GetToolCall
 		&i.ResultContentParts,
 		&i.CreatedAt,
 		&i.CompletedAt,
+		&i.TimeoutSeconds,
 	)
 	return i, err
 }
@@ -270,7 +277,8 @@ const getToolCallSummary = `-- name: GetToolCallSummary :one
 SELECT call.id, call.agent_id, source_event.turn_id, call.provider_call_id,
   call.name, call.input, call.type, call.state,
   coalesce(result.outcome, '') AS outcome, call.created_at, result.completed_at,
-  call.caller, call.parent_tool_call_id
+  call.caller, call.parent_tool_call_id,
+  call.timeout_seconds, call.expires_at, statement_timestamp()::timestamptz AS read_at
 FROM tool_calls call
 LEFT JOIN tool_calls parent ON parent.agent_id = call.agent_id
   AND parent.id = call.parent_tool_call_id
@@ -304,6 +312,9 @@ type GetToolCallSummaryRow struct {
 	CompletedAt      *time.Time
 	Caller           string
 	ParentToolCallID *uuid.UUID
+	TimeoutSeconds   *int32
+	ExpiresAt        *time.Time
+	ReadAt           time.Time
 }
 
 func (q *Queries) GetToolCallSummary(ctx context.Context, arg GetToolCallSummaryParams) (GetToolCallSummaryRow, error) {
@@ -323,6 +334,9 @@ func (q *Queries) GetToolCallSummary(ctx context.Context, arg GetToolCallSummary
 		&i.CompletedAt,
 		&i.Caller,
 		&i.ParentToolCallID,
+		&i.TimeoutSeconds,
+		&i.ExpiresAt,
+		&i.ReadAt,
 	)
 	return i, err
 }
@@ -490,16 +504,58 @@ func (q *Queries) ListCompletedToolCallsAtWatermark(ctx context.Context, arg Lis
 	return items, nil
 }
 
+const listExpiredCustomToolCalls = `-- name: ListExpiredCustomToolCalls :many
+SELECT tool_call.project_id, tool_call.agent_id, tool_call.id
+FROM tool_calls tool_call
+WHERE tool_call.state = 'ready'
+  AND tool_call.type = 'custom'
+  AND tool_call.expires_at <= transaction_timestamp()
+ORDER BY tool_call.expires_at, tool_call.id
+LIMIT $1
+`
+
+type ListExpiredCustomToolCallsParams struct {
+	LimitCount int32
+}
+
+type ListExpiredCustomToolCallsRow struct {
+	ProjectID uuid.UUID
+	AgentID   uuid.UUID
+	ID        uuid.UUID
+}
+
+func (q *Queries) ListExpiredCustomToolCalls(ctx context.Context, arg ListExpiredCustomToolCallsParams) ([]ListExpiredCustomToolCallsRow, error) {
+	rows, err := q.db.Query(ctx, listExpiredCustomToolCalls, arg.LimitCount)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListExpiredCustomToolCallsRow{}
+	for rows.Next() {
+		var i ListExpiredCustomToolCallsRow
+		if err := rows.Scan(&i.ProjectID, &i.AgentID, &i.ID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listToolCallsForAgent = `-- name: ListToolCallsForAgent :many
 WITH agent AS (
   SELECT DISTINCT agent_id FROM unnest($1::uuid[]) AS agent_ids(agent_id)
 ), page AS (
   SELECT tool_call.agent_id, tool_call.id, tool_call.provider_call_id, tool_call.name, tool_call.input,
-         tool_call.type, tool_call.state, tool_call.created_at, tool_call.caller, tool_call.parent_tool_call_id
+         tool_call.type, tool_call.state, tool_call.created_at, tool_call.caller, tool_call.parent_tool_call_id,
+         tool_call.timeout_seconds, tool_call.expires_at
   FROM agent
   CROSS JOIN LATERAL (
     SELECT tool_call.agent_id, tool_call.id, tool_call.provider_call_id, tool_call.name, tool_call.input,
-           tool_call.type, tool_call.state, tool_call.created_at, tool_call.caller, tool_call.parent_tool_call_id
+           tool_call.type, tool_call.state, tool_call.created_at, tool_call.caller, tool_call.parent_tool_call_id,
+           tool_call.timeout_seconds, tool_call.expires_at
     FROM tool_calls tool_call
     WHERE tool_call.agent_id = agent.agent_id
       AND tool_call.project_id = $2
@@ -520,7 +576,8 @@ SELECT page.id, page.agent_id, call.turn_id, page.provider_call_id,
   page.type, page.state,
   coalesce(result.outcome, '') AS outcome,
   page.created_at, result.completed_at,
-  page.caller, page.parent_tool_call_id
+  page.caller, page.parent_tool_call_id,
+  page.timeout_seconds, page.expires_at, statement_timestamp()::timestamptz AS read_at
 FROM page
 CROSS JOIN LATERAL (
   -- LIMIT keeps the view lookup parameterized by the page row.
@@ -559,6 +616,9 @@ type ListToolCallsForAgentRow struct {
 	CompletedAt      *time.Time
 	Caller           string
 	ParentToolCallID *uuid.UUID
+	TimeoutSeconds   *int32
+	ExpiresAt        *time.Time
+	ReadAt           time.Time
 }
 
 // Pages each agent's calls by its history index, merges the pages, then reads each
@@ -594,6 +654,9 @@ func (q *Queries) ListToolCallsForAgent(ctx context.Context, arg ListToolCallsFo
 			&i.CompletedAt,
 			&i.Caller,
 			&i.ParentToolCallID,
+			&i.TimeoutSeconds,
+			&i.ExpiresAt,
+			&i.ReadAt,
 		); err != nil {
 			return nil, err
 		}
@@ -608,7 +671,8 @@ func (q *Queries) ListToolCallsForAgent(ctx context.Context, arg ListToolCallsFo
 const listToolCallsForParent = `-- name: ListToolCallsForParent :many
 WITH page AS (
   SELECT tool_call.agent_id, tool_call.id, tool_call.provider_call_id, tool_call.name, tool_call.input,
-         tool_call.type, tool_call.state, tool_call.created_at, tool_call.caller, tool_call.parent_tool_call_id
+         tool_call.type, tool_call.state, tool_call.created_at, tool_call.caller, tool_call.parent_tool_call_id,
+         tool_call.timeout_seconds, tool_call.expires_at
   FROM tool_calls tool_call
   WHERE tool_call.project_id = $1
     AND tool_call.agent_id = ANY($2::uuid[])
@@ -628,7 +692,8 @@ SELECT page.id, page.agent_id, call.turn_id, page.provider_call_id,
   page.type, page.state,
   coalesce(result.outcome, '') AS outcome,
   page.created_at, result.completed_at,
-  page.caller, page.parent_tool_call_id
+  page.caller, page.parent_tool_call_id,
+  page.timeout_seconds, page.expires_at, statement_timestamp()::timestamptz AS read_at
 FROM page
 CROSS JOIN LATERAL (
   -- LIMIT keeps the view lookup parameterized by the page row.
@@ -668,6 +733,9 @@ type ListToolCallsForParentRow struct {
 	CompletedAt      *time.Time
 	Caller           string
 	ParentToolCallID *uuid.UUID
+	TimeoutSeconds   *int32
+	ExpiresAt        *time.Time
+	ReadAt           time.Time
 }
 
 // Pages the base table by the program parent index, then reads each call's source turn.
@@ -703,6 +771,9 @@ func (q *Queries) ListToolCallsForParent(ctx context.Context, arg ListToolCallsF
 			&i.CompletedAt,
 			&i.Caller,
 			&i.ParentToolCallID,
+			&i.TimeoutSeconds,
+			&i.ExpiresAt,
+			&i.ReadAt,
 		); err != nil {
 			return nil, err
 		}
@@ -742,12 +813,14 @@ SELECT call.id, call.agent_id, call.turn_id, call.provider_call_id,
   call.type, call.state,
   ''::text AS outcome,
   call.created_at, NULL::timestamptz AS completed_at,
-  call.caller, call.parent_tool_call_id
+  call.caller, call.parent_tool_call_id,
+  call.timeout_seconds, call.expires_at, statement_timestamp()::timestamptz AS read_at
 FROM page
 CROSS JOIN LATERAL (
   -- LIMIT keeps the view lookup parameterized by the page row.
   SELECT lookup.id, lookup.agent_id, lookup.turn_id, lookup.provider_call_id, lookup.name, lookup.input,
-         lookup.type, lookup.state, lookup.created_at, lookup.caller, lookup.parent_tool_call_id
+         lookup.type, lookup.state, lookup.created_at, lookup.caller, lookup.parent_tool_call_id,
+         lookup.timeout_seconds, lookup.expires_at
   FROM tool_call_read_projection lookup
   WHERE lookup.agent_id = page.agent_id
     AND lookup.id = page.id
@@ -781,6 +854,9 @@ type ListUnfinishedToolCallsForProjectRow struct {
 	CompletedAt      *time.Time
 	Caller           string
 	ParentToolCallID *uuid.UUID
+	TimeoutSeconds   *int32
+	ExpiresAt        *time.Time
+	ReadAt           time.Time
 }
 
 func (q *Queries) ListUnfinishedToolCallsForProject(ctx context.Context, arg ListUnfinishedToolCallsForProjectParams) ([]ListUnfinishedToolCallsForProjectRow, error) {
@@ -815,6 +891,9 @@ func (q *Queries) ListUnfinishedToolCallsForProject(ctx context.Context, arg Lis
 			&i.CompletedAt,
 			&i.Caller,
 			&i.ParentToolCallID,
+			&i.TimeoutSeconds,
+			&i.ExpiresAt,
+			&i.ReadAt,
 		); err != nil {
 			return nil, err
 		}

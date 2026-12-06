@@ -1,0 +1,825 @@
+/** @vitest-environment happy-dom */
+
+import { OmnaraClientProvider, type ToolCallUpdateListener } from '@omnara/react'
+import {
+  type AgentEvent,
+  createOmnaraClient,
+  type ToolCallState,
+  type ToolCallUpdate,
+} from '@omnara/sdk'
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  Link,
+  RouterContextProvider,
+} from '@tanstack/react-router'
+import { act, type ReactNode, useEffect, useEffectEvent } from 'react'
+import { afterEach, expect, it, vi } from 'vitest'
+
+import { fakeApi, jsonResponse } from '@/test/fake-api'
+import { fakeId } from '@/test/fixtures'
+import { setupTestRoot } from '@/test/react-act'
+
+import { clickTool } from './page-actions'
+import { matchOnPage, pageSnapshot } from './page-snapshot'
+import { useAssistantPage, usePageActions } from './usePageActions'
+
+const scope = { orgID: fakeId('org'), projectID: fakeId('proj'), agentID: fakeId('agt') }
+const toolCallID = fakeId('tcl')
+const retryID = `tcl_${'b'.repeat(26)}`
+const turnID = fakeId('trn')
+const actorID = fakeId('act')
+const callPath = `/api/v1/orgs/${scope.orgID}/projects/${scope.projectID}/agents/${scope.agentID}/tool-calls/${toolCallID}`
+const callsPath = callPath.slice(0, callPath.lastIndexOf('/'))
+const ready: ToolCallUpdate = {
+  org_id: scope.orgID,
+  project_id: scope.projectID,
+  agent_id: scope.agentID,
+  agent_profile_id: null,
+  parent_agent_id: null,
+  root_agent_id: scope.agentID,
+  tool_call_id: toolCallID,
+  state: 'ready',
+  name: clickTool,
+}
+const stamp = '2026-01-01T00:00:00Z'
+const call = {
+  id: toolCallID,
+  agent_id: scope.agentID,
+  turn_id: turnID,
+  provider_call_id: 'call_1',
+  caller: 'model',
+  name: clickTool,
+  input: { target: 'Nothing with this name' },
+  type: 'custom',
+  created_at: stamp,
+  timeout_seconds: 5,
+}
+// SAFETY: deciding whose a call is reads only these fields of the two events.
+const asked = {
+  turn_id: turnID,
+  turn_sequence: 2,
+  event_kind: 'agent_input',
+  is_opening_event: true,
+  input_kind: 'content',
+  actor_id: actorID,
+  input_idempotency_key: 'sent-here',
+  sequence: 1,
+} as AgentEvent
+// SAFETY: as above.
+const made = {
+  turn_id: turnID,
+  turn_sequence: 2,
+  event_kind: 'model_output',
+  sequence: 2,
+  content_blocks: [{ type: 'tool_call', tool_call_id: toolCallID }],
+} as AgentEvent
+
+const lateResult: AgentEvent = {
+  ...asked,
+  id: fakeId('evt'),
+  turn_id: 'previous-turn',
+  turn_sequence: 1,
+  sequence: 2,
+  is_opening_event: false,
+  event_kind: 'tool_result',
+  tool_call_id: retryID,
+  outcome: 'succeeded',
+  content_blocks: [],
+}
+
+type Subscribe = (listener: ToolCallUpdateListener) => () => void
+
+function giveElementsALayout() {
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 10, 10))
+  Element.prototype.checkVisibility = () => true
+}
+
+function setVisibility(state: DocumentVisibilityState) {
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(state)
+  document.dispatchEvent(new Event('visibilitychange'))
+}
+
+function Actions({
+  events,
+  subscribe,
+  loadOlder,
+  enabled,
+  follow,
+}: {
+  events: AgentEvent[]
+  subscribe: Subscribe
+  enabled: boolean
+  loadOlder?: () => void
+  follow: () => void
+}) {
+  const page = useAssistantPage((snapshot) => snapshot())
+  const captureInput = useEffectEvent(() => page.context('sent-here'))
+  useEffect(() => {
+    captureInput()
+  }, [])
+  usePageActions(
+    scope,
+    {
+      events,
+      hasOlderMessages: loadOlder != null,
+      isLoadingOlderMessages: false,
+      loadOlderMessages: loadOlder ?? (() => undefined),
+      sentInput: (key) => key === 'sent-here',
+      subscribeToolCallUpdates: subscribe,
+    },
+    actorID,
+    page,
+    enabled,
+    { point: () => undefined, follow },
+  )
+  return null
+}
+
+const dom = setupTestRoot()
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+function mount(target = call.input.target, recheck?: () => void, expiresInMs = 5000) {
+  const root = createRootRoute()
+  const models = createRoute({ getParentRoute: () => root, path: '/models' })
+  const router = createRouter({
+    routeTree: root.addChildren([models]),
+    history: createMemoryHistory(),
+  })
+  let state: ToolCallState = 'ready'
+  const held = new Map<string, Promise<void>>()
+  const failures = new Set<string>()
+  const resultError = vi.fn<() => Response | undefined>()
+  const api = fakeApi(
+    [toolCallID, retryID].flatMap((id) => {
+      const path = callPath.replace(toolCallID, id)
+      let reads = 0
+      return [
+        {
+          method: 'GET',
+          path,
+          respond: async () => {
+            if (failures.delete(id))
+              return jsonResponse({ code: 'service_unavailable', message: 'Try again' }, 503)
+            await held.get(id)
+            if (++reads === 2) recheck?.()
+            return jsonResponse({
+              ...call,
+              id,
+              input: { target },
+              state,
+              expires_in_ms: expiresInMs,
+            })
+          },
+        },
+        {
+          method: 'POST',
+          path: `${path}/result`,
+          respond: () =>
+            resultError() ??
+            jsonResponse(
+              {
+                tool_call: {
+                  ...call,
+                  id,
+                  state: 'completed',
+                  outcome: 'failed',
+                  completed_at: stamp,
+                },
+                tool_result: {
+                  event_id: fakeId('evt'),
+                  agent_id: scope.agentID,
+                  tool_call_id: id,
+                  outcome: 'failed',
+                  content_blocks: [{ type: 'text', text: 'Recorded.' }],
+                  created_at: stamp,
+                },
+              },
+              201,
+            ),
+        },
+      ]
+    }),
+  )
+  const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', maxRetries: 0 })
+  client.setConfig({ fetch: api.fetch })
+  let announce: ToolCallUpdateListener = () => undefined
+  const follow = vi.fn()
+  const subscribe: Subscribe = (listener) => {
+    announce = listener
+    return () => {
+      announce = () => undefined
+    }
+  }
+  const render = (
+    events: AgentEvent[],
+    loadOlder?: () => void,
+    enabled = true,
+    children?: ReactNode,
+  ) => {
+    act(() => {
+      dom.root.render(
+        <OmnaraClientProvider client={client}>
+          <RouterContextProvider router={router}>
+            {children}
+            <Actions
+              events={events}
+              subscribe={subscribe}
+              loadOlder={loadOlder}
+              enabled={enabled}
+              follow={follow}
+            />
+          </RouterContextProvider>
+        </OmnaraClientProvider>,
+      )
+    })
+  }
+  return {
+    api,
+    router,
+    follow,
+    render,
+    failNextRead: (id: string) => failures.add(id),
+    failNextResult: () => resultError.mockReturnValueOnce(jsonResponse({}, 503)),
+    hold: (id: string) => {
+      let release!: () => void
+      held.set(
+        id,
+        new Promise<void>((resolve) => {
+          release = resolve
+        }),
+      )
+      return release
+    },
+    setState: (next: ToolCallState) => {
+      state = next
+    },
+    announce: async (update: ToolCallUpdate = ready) => {
+      await act(async () => {
+        announce(update)
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+    },
+  }
+}
+
+function mountButton(label = 'Inspect') {
+  giveElementsALayout()
+  const page = mount(label)
+  const clicked = vi.fn()
+  const target = <button onClick={clicked}>{label}</button>
+  const render = (events: AgentEvent[], enabled = true) => {
+    page.render(events, undefined, enabled, target)
+  }
+  render([asked])
+  return { ...page, clicked, render }
+}
+
+const proposed: AgentEvent = {
+  ...made,
+  ...ready,
+  event_kind: 'model_output',
+  is_opening_event: false,
+  model_call_context_id: fakeId('mcc'),
+  stop_reason: 'tool_use',
+  content_blocks: [
+    {
+      type: 'tool_call',
+      tool_call_id: toolCallID,
+      tool_type: 'custom',
+      name: clickTool,
+      input: {},
+    },
+  ],
+}
+
+it.each([
+  'permission restored',
+  'authorization without a notification',
+  'authorization while the tab was hidden',
+  'concurrent ready notification',
+] as const)('recovers a local ready click after %s', async (when) => {
+  const page = mountButton()
+  if (when !== 'permission restored') {
+    page.setState('awaiting_authorization')
+    page.render([asked, proposed])
+    await vi.waitFor(() => {
+      expect(page.api.requestsTo('GET', callPath)).toHaveLength(1)
+    })
+    if (when === 'authorization while the tab was hidden') {
+      setVisibility('hidden')
+      setVisibility('visible')
+    }
+    page.setState('ready')
+    if (when !== 'authorization without a notification') await page.announce()
+  } else {
+    page.render([asked, proposed], false)
+    await page.announce()
+    expect(page.api.requestsTo('GET', callPath)).toHaveLength(0)
+    page.render([asked, proposed])
+  }
+  await vi.waitFor(
+    () => {
+      expect(page.api.requestsTo('POST', `${callPath}/result`)[0]?.body).toMatchObject({
+        outcome: 'succeeded',
+      })
+    },
+    { timeout: 4000 },
+  )
+  expect(page.clicked).toHaveBeenCalledTimes(1)
+  expect(page.api.requestsTo('POST', `${callPath}/result`)).toHaveLength(1)
+})
+
+it.each(['hidden', 'hidden before ready', 'foreign', 'completed'] as const)(
+  'skips recovery of a %s proposal',
+  async (why) => {
+    const page = mount()
+    page.render([asked])
+    if (why === 'hidden' || why === 'hidden before ready') {
+      setVisibility('hidden')
+      if (why === 'hidden') await page.announce()
+      setVisibility('visible')
+    }
+    const input = why === 'foreign' ? { ...asked, input_idempotency_key: 'another-tab' } : asked
+    const events = [input, proposed]
+    if (why === 'completed')
+      events.push({ ...lateResult, turn_id: turnID, turn_sequence: 2, tool_call_id: toolCallID })
+    page.render(events)
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
+    expect(page.api.requestsTo('GET', callPath)).toHaveLength(0)
+    expect(page.api.requestsTo('GET', callsPath)).toHaveLength(0)
+    if (why === 'hidden') {
+      await page.announce()
+      expect(page.api.requestsTo('GET', callPath)).toHaveLength(0)
+      const next = nextDashboardCall()
+      page.render([...events, next])
+      await page.announce({ ...ready, tool_call_id: retryID })
+      await vi.waitFor(
+        () => {
+          expect(page.api.requestsTo('POST', `${callsPath}/${retryID}/result`)).toHaveLength(1)
+        },
+        { timeout: 3000 },
+      )
+    }
+  },
+)
+
+function nextDashboardCall(): AgentEvent {
+  if (proposed.event_kind !== 'model_output') throw new Error('Expected dashboard model output')
+  return {
+    ...proposed,
+    sequence: 3,
+    content_blocks: proposed.content_blocks.map((block) =>
+      block.type === 'tool_call' ? { ...block, tool_call_id: retryID } : block,
+    ),
+  }
+}
+
+it('abandons an already-ready sibling when the tab hides before its turn in line', async () => {
+  const page = mountButton()
+  const release = page.hold(toolCallID)
+  page.render([asked, proposed, nextDashboardCall()])
+  const sibling = `${callsPath}/${retryID}`
+  await vi.waitFor(() => {
+    expect(page.api.requestsTo('GET', sibling)).toHaveLength(1)
+  })
+  setVisibility('hidden')
+  release()
+  setVisibility('visible')
+  await page.announce({ ...ready, tool_call_id: retryID })
+  expect(page.api.requestsTo('GET', sibling)).toHaveLength(1)
+  expect(page.clicked).not.toHaveBeenCalled()
+})
+
+it('stops checking a proposal that keeps waiting for permission', async () => {
+  vi.useFakeTimers()
+  try {
+    const page = mount()
+    page.setState('awaiting_permission')
+    page.render([asked])
+    page.render([asked, proposed])
+    await vi.advanceTimersByTimeAsync(6000)
+    const checks = page.api.requestsTo('GET', callPath).length
+    expect(checks).toBeGreaterThan(1)
+    expect(checks).toBeLessThanOrEqual(11)
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(page.api.requestsTo('GET', callPath)).toHaveLength(checks)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it.each(['slow first read', 'first read fails', 'slow second read'])(
+  'recovers sibling calls in proposal order after a %s',
+  async (when) => {
+    const page = mountButton()
+    let release: (() => void) | undefined
+    if (when === 'first read fails') page.failNextRead(toolCallID)
+    else release = page.hold(when === 'slow first read' ? toolCallID : retryID)
+    page.render([asked, proposed, nextDashboardCall()])
+    await vi.waitFor(() => {
+      expect(page.api.requestsTo('GET', `${callsPath}/${retryID}`)).toHaveLength(1)
+    })
+    if (when === 'slow second read') {
+      await vi.waitFor(
+        () => {
+          expect(page.api.requestsTo('POST', `${callPath}/result`)).toHaveLength(1)
+        },
+        { timeout: 2000 },
+      )
+    }
+    release?.()
+    await vi.waitFor(
+      () => {
+        const posts = page.api.requests.filter(({ method }) => method === 'POST')
+        expect(posts.map(({ url }) => url.pathname)).toEqual([
+          `${callPath}/result`,
+          `${callsPath}/${retryID}/result`,
+        ])
+      },
+      { timeout: 4500 },
+    )
+    expect(page.clicked).toHaveBeenCalledTimes(2)
+  },
+)
+
+it.each(['local', 'foreign'])(
+  'loads the missing %s opening before checking for ready calls',
+  async (owner) => {
+    const page = mount()
+    page.render([asked])
+    const start = owner === 'local' ? asked : { ...asked, input_idempotency_key: 'another-tab' }
+    const load = vi.fn(() => {
+      page.render([start, proposed])
+    })
+    page.render([proposed], load)
+    expect(load).toHaveBeenCalledTimes(1)
+    if (owner === 'local') {
+      await vi.waitFor(
+        () => {
+          expect(page.api.requestsTo('POST', `${callPath}/result`)).toHaveLength(1)
+        },
+        { timeout: 3000 },
+      )
+    } else {
+      expect(page.api.requestsTo('GET', callsPath)).toHaveLength(0)
+      expect(page.api.requestsTo('GET', callPath)).toHaveLength(0)
+    }
+  },
+)
+
+it.each([
+  ['plain link', '/models'],
+  ['router link', '/models'],
+  ['preventDefault', '/'],
+  ['router blocker', '/'],
+  ['approved async blocker', '/models'],
+  ['sync redirect', '/other'],
+  ['async redirect', '/other'],
+])('activates a dashboard %s through its click handlers', async (kind, destination) => {
+  giveElementsALayout()
+  const page = mount('Manage models')
+  const push = vi.spyOn(page.router.history, 'push')
+  const hasBlocker = kind === 'router blocker' || kind === 'approved async blocker'
+  const blocker = vi.fn(() => Promise.resolve(kind === 'router blocker'))
+  if (hasBlocker) page.router.history.block({ blockerFn: blocker })
+  function redirect() {
+    page.router.history.push('/other')
+    dom.container.insertAdjacentHTML('afterbegin', '<h2>Private destination</h2>')
+  }
+  const clicked = vi.fn((event: React.MouseEvent) => {
+    if (kind === 'preventDefault' || destination === '/other') event.preventDefault()
+    if (kind === 'sync redirect') redirect()
+    if (kind === 'async redirect') queueMicrotask(redirect)
+  })
+  const link =
+    kind === 'router link' || hasBlocker ? (
+      <Link to="/models" onClick={clicked}>
+        Manage models
+      </Link>
+    ) : (
+      <a href="/models" onClick={clicked}>
+        Manage models
+      </a>
+    )
+  page.render([asked, made], undefined, true, link)
+  await page.announce()
+  await vi.waitFor(() => {
+    const result = page.api.requestsTo('POST', `${callPath}/result`)[0]?.body
+    expect(result).toMatchObject({ outcome: 'succeeded' })
+    expect(JSON.stringify(result)).toContain('Clicked link')
+    expect(JSON.stringify(result)).not.toContain('Private destination')
+    const freshMessage = kind === 'approved async blocker' || destination === '/other'
+    expect(JSON.stringify(result).includes('What the user sees')).toBe(!freshMessage)
+    expect(JSON.stringify(result).includes('send a new message')).toBe(freshMessage)
+  })
+  expect(page.router.history.location.href).toBe(destination)
+  expect(clicked).toHaveBeenCalledTimes(1)
+  expect(push).toHaveBeenCalledTimes(kind === 'preventDefault' ? 0 : 1)
+  expect(blocker).toHaveBeenCalledTimes(hasBlocker ? 1 : 0)
+  expect(page.follow).toHaveBeenCalledTimes(kind === 'plain link' || kind === 'router link' ? 1 : 0)
+})
+
+it('follows a committed link while the destination loads and withholds an unverified outline', async () => {
+  giveElementsALayout()
+  const page = mount('Manage models', undefined, 2200)
+  page.render(
+    [asked, made],
+    undefined,
+    true,
+    <Link
+      to="/models"
+      onClick={() => {
+        dom.container.insertAdjacentHTML(
+          'afterbegin',
+          '<main><div class="state-loading">Loading private models</div></main>',
+        )
+      }}
+    >
+      Manage models
+    </Link>,
+  )
+  await page.announce()
+  await vi.waitFor(() => {
+    expect(page.router.history.location.href).toBe('/models')
+    expect(page.follow).toHaveBeenCalledTimes(1)
+    expect(page.api.requestsTo('POST', `${callPath}/result`)).toHaveLength(0)
+  })
+  await vi.waitFor(
+    () => {
+      const result = page.api.requestsTo('POST', `${callPath}/result`)[0]?.body
+      expect(result).toMatchObject({ outcome: 'succeeded' })
+      expect(JSON.stringify(result)).toContain('Clicked link')
+      expect(JSON.stringify(result)).not.toContain('What the user sees')
+      expect(JSON.stringify(result)).not.toContain('Loading private models')
+    },
+    { timeout: 2500 },
+  )
+  expect(page.follow).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  { href: 'https://other.example/models' },
+  { href: '/outside-dashboard' },
+  { href: '/models', target: '_blank' },
+  { href: '/models', target: 'second-window' },
+  { href: '/models', download: 'models' },
+])('refuses a link that would leave the dashboard view, %o', async ({ href, ...attributes }) => {
+  giveElementsALayout()
+  const page = mount('Manage models')
+  const clicked = vi.fn()
+  page.render(
+    [asked, made],
+    undefined,
+    true,
+    <a href={href} {...attributes} onClick={clicked}>
+      Manage models
+    </a>,
+  )
+  await page.announce()
+  await vi.waitFor(() => {
+    expect(page.api.requestsTo('POST', `${callPath}/result`)[0]?.body).toMatchObject({
+      outcome: 'failed',
+    })
+  })
+  expect(clicked).not.toHaveBeenCalled()
+  expect(page.router.history.location.href).toBe('/')
+})
+
+it('asks Omnara about a ready page call from the agent in the slot', async () => {
+  const page = mount()
+  page.render([])
+  await page.announce()
+  expect(page.api.requestsTo('GET', callPath)).toHaveLength(1)
+})
+
+it('handles a click after an older turn’s late result and before its own model output arrives', async () => {
+  giveElementsALayout()
+  const page = mount('Inspect')
+  const clicked = vi.fn()
+  const target = <button onClick={clicked}>Inspect</button>
+  page.render([asked], undefined, true, target)
+  page.render([asked, lateResult], undefined, true, target)
+  await page.announce()
+  expect(page.api.requestsTo('GET', callPath)).toHaveLength(1)
+  page.render([asked, lateResult, { ...made, sequence: 3 }], undefined, true, target)
+  await vi.waitFor(
+    () => {
+      expect(
+        page.api.requestsTo('POST', `${callPath}/result`).map(({ body }) => body),
+      ).toMatchObject([{ outcome: 'succeeded' }])
+    },
+    { timeout: 4000 },
+  )
+  expect(clicked).toHaveBeenCalledTimes(1)
+})
+
+it('loads the start of a turn that began before the conversation on hand, then carries the call out', async () => {
+  const page = mount()
+  const recent = [lateResult, { ...made, sequence: 3 }]
+  const loadOlder = vi.fn(() => {
+    page.render([asked, ...recent])
+  })
+  page.render(recent, loadOlder)
+  await page.announce()
+  await vi.waitFor(
+    () => {
+      expect(
+        page.api.requestsTo('POST', `${callPath}/result`).map(({ body }) => body),
+      ).toMatchObject([{ outcome: 'failed' }])
+    },
+    { timeout: 4000 },
+  )
+  expect(loadOlder).toHaveBeenCalled()
+})
+
+it('ignores program, unrelated tool and wrong organization notifications before reading calls', async () => {
+  const page = mount()
+  page.render([asked, made])
+  await page.announce({ ...ready, parent_tool_call_id: fakeId('tcl') })
+  await page.announce({ ...ready, name: 'unrelated' })
+  await page.announce({ ...ready, org_id: 'org_other' })
+  expect(page.api.requestsTo('GET', callPath)).toHaveLength(0)
+})
+
+it.each(['before the call', 'during the readiness check', 'while the clicked page settles'])(
+  'withholds the replacement page when navigation occurs %s',
+  async (when) => {
+    giveElementsALayout()
+    const button = document.createElement('button')
+    button.textContent = 'Inspect'
+    dom.container.before(button)
+    try {
+      const page = mount('Inspect', () => {
+        if (when === 'during the readiness check') navigate()
+      })
+      function navigate() {
+        page.router.history.push('/other')
+        button.textContent = 'Confidential replacement content'
+      }
+      const clicked = vi.fn(() => {
+        if (when === 'while the clicked page settles') queueMicrotask(navigate)
+      })
+      button.addEventListener('click', clicked)
+      page.render([asked, made])
+      if (when === 'before the call') navigate()
+      await page.announce()
+      await vi.waitFor(() => {
+        const results = page.api.requestsTo('POST', `${callPath}/result`)
+        expect(results).toHaveLength(1)
+        const pressed = when === 'while the clicked page settles'
+        expect(results[0]?.body).toMatchObject({ outcome: pressed ? 'succeeded' : 'failed' })
+        if (pressed) expect(JSON.stringify(results[0]?.body)).toContain('Clicked button')
+        expect(JSON.stringify(results[0]?.body)).not.toContain('Confidential')
+      })
+      expect(clicked).toHaveBeenCalledTimes(when === 'while the clicked page settles' ? 1 : 0)
+    } finally {
+      button.remove()
+    }
+  },
+)
+
+it('does not click a control repurposed in place after the input was sent', async () => {
+  giveElementsALayout()
+  const button = document.createElement('button')
+  button.textContent = 'Inspect'
+  dom.container.before(button)
+  try {
+    const originalRef = /button "Inspect" \[(e\d+)\]/.exec(pageSnapshot())?.[1]
+    expect(originalRef).toBeDefined()
+    const page = mount('Inspect', () => {
+      button.textContent = 'Delete'
+    })
+    const click = vi.fn()
+    button.addEventListener('click', click)
+    page.render([asked, made])
+    await page.announce()
+    await vi.waitFor(() => {
+      expect(page.api.requestsTo('POST', `${callPath}/result`)[0]?.body).toMatchObject({
+        outcome: 'failed',
+      })
+    })
+    expect(JSON.stringify(page.api.requestsTo('POST', `${callPath}/result`)[0]?.body)).toContain(
+      'Delete',
+    )
+    expect(matchOnPage(originalRef ?? '')).toEqual({ kind: 'gone' })
+    expect(click).not.toHaveBeenCalled()
+  } finally {
+    button.remove()
+  }
+})
+
+it.each(['hidden tab', 'loading page'])(
+  'reports the press without an outline for a %s',
+  async (state) => {
+    giveElementsALayout()
+    const main = document.createElement('main')
+    const button = document.createElement('button')
+    button.textContent = 'Create'
+    main.append(button)
+    dom.container.before(main)
+    try {
+      const clicked = vi.fn(() => {
+        const loading = document.createElement('div')
+        loading.className = 'state-loading'
+        loading.textContent = 'Private new page text'
+        main.append(loading)
+        if (state === 'hidden tab') setVisibility('hidden')
+      })
+      button.addEventListener('click', clicked)
+      const page = mount('Create', undefined, 2400)
+      page.failNextResult()
+      page.render([asked, made])
+      await page.announce()
+      await vi.waitFor(
+        () => {
+          const response = page.api.requestsTo('POST', `${callPath}/result`)[0]?.body
+          expect(response).toMatchObject({ outcome: 'succeeded' })
+          expect(JSON.stringify(response)).toContain('Clicked button')
+          expect(JSON.stringify(response)).not.toContain('Private new page')
+        },
+        { timeout: 3200 },
+      )
+      page.render([asked, made], undefined, false)
+      page.render([asked, made])
+      await page.announce()
+      await vi.waitFor(() => {
+        expect(page.api.requestsTo('POST', `${callPath}/result`)[1]?.body).toMatchObject({
+          outcome: 'succeeded',
+        })
+      })
+      expect(clicked).toHaveBeenCalledTimes(1)
+    } finally {
+      main.remove()
+    }
+  },
+)
+
+it('retries only the click report when the clock jumps after the press and the server stays ready', async () => {
+  const now = Date.now
+  let offset = 0
+  vi.spyOn(Date, 'now').mockImplementation(() => now() + offset)
+  const page = mountButton('Create')
+  page.failNextResult()
+  page.render([asked, proposed])
+  const reports = () => page.api.requestsTo('POST', `${callPath}/result`)
+  await expect.poll(reports, { timeout: 3000 }).toHaveLength(1)
+  expect(page.clicked).toHaveBeenCalledOnce()
+  offset = 60_000
+  page.render([asked, proposed], false)
+  page.render([asked, proposed])
+  await expect.poll(reports, { timeout: 3000 }).toHaveLength(2)
+  expect(page.clicked).toHaveBeenCalledOnce()
+  expect(reports()[1]?.body).toMatchObject({ outcome: 'succeeded' })
+  expect(JSON.stringify(reports()[1]?.body)).toContain('The outcome is unverified.')
+})
+
+it('returns an updated outline after unrelated text changes and accepts a fresh click', async () => {
+  giveElementsALayout()
+  const section = document.createElement('section')
+  const button = document.createElement('button')
+  const heading = document.createElement('h2')
+  button.textContent = 'Inspect'
+  heading.textContent = 'Old heading'
+  section.append(heading, button)
+  dom.container.before(section)
+  try {
+    const click = vi.fn()
+    button.addEventListener('click', click)
+    const page = mount('Inspect')
+    page.render([asked, made])
+    heading.textContent = 'Updated heading'
+    await page.announce()
+    await vi.waitFor(() => {
+      const result = page.api.requestsTo('POST', `${callPath}/result`)[0]?.body
+      expect(result).toMatchObject({ outcome: 'failed' })
+      expect(JSON.stringify(result)).toContain('Updated heading')
+    })
+    expect(click).not.toHaveBeenCalled()
+    if (made.event_kind !== 'model_output') throw new Error('Expected model output')
+    page.render([
+      asked,
+      made,
+      {
+        ...made,
+        sequence: 3,
+        content_blocks: made.content_blocks.map((block) =>
+          block.type === 'tool_call' ? { ...block, tool_call_id: retryID } : block,
+        ),
+      },
+    ])
+    await page.announce({ ...ready, tool_call_id: retryID })
+    await vi.waitFor(() => {
+      const retry = page.api.requestsTo('POST', `${callPath.replace(toolCallID, retryID)}/result`)
+      expect(retry[0]?.body).toMatchObject({ outcome: 'succeeded' })
+    })
+    expect(click).toHaveBeenCalledTimes(1)
+  } finally {
+    section.remove()
+  }
+})

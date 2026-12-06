@@ -18,13 +18,14 @@ import (
 )
 
 type ActivateAgentConfigInput struct {
-	ProjectID      uuid.UUID
-	AgentID        uuid.UUID
-	AgentConfigID  uuid.UUID
-	ActorType      string
-	ActorID        uuid.UUID
-	Reason         string
-	IdempotencyKey string
+	ProjectID                  uuid.UUID
+	AgentID                    uuid.UUID
+	AgentConfigID              uuid.UUID
+	ActorType                  string
+	ActorID                    uuid.UUID
+	Reason                     string
+	IdempotencyKey             string
+	AssistantDefinitionVersion int32
 }
 
 type AgentConfigChangeRecord struct {
@@ -34,12 +35,13 @@ type AgentConfigChangeRecord struct {
 
 type ChangeAgentConfigInput struct {
 	CreateAgentConfigInput
-	AgentID                 uuid.UUID
-	ExpectedCurrentConfigID uuid.UUID
-	ActorType               string
-	ActorID                 uuid.UUID
-	Reason                  string
-	IdempotencyKey          string
+	AgentID                    uuid.UUID
+	ExpectedCurrentConfigID    uuid.UUID
+	ActorType                  string
+	ActorID                    uuid.UUID
+	Reason                     string
+	IdempotencyKey             string
+	AssistantDefinitionVersion int32
 }
 
 type ChangeAgentConfigResult struct {
@@ -127,12 +129,14 @@ func (s *Store) changeAgentConfigOnce(
 	configInput := input.CreateAgentConfigInput
 	configInput.OrgID = project.OrgID
 	configInput.ProjectID = input.ProjectID
+	changedByAccount := input.ActorType != "" && input.ActorType != identitystore.PrincipalTypeSystem
 	currentContract, nextContract, err := validateLiveAgentConfigChangeTx(
 		ctx,
 		qtx,
 		input.ProjectID,
 		agent.CurrentConfigID,
 		configInput,
+		agent.OmnaraAssistantDefinitionVersion != nil && changedByAccount,
 	)
 	if err != nil {
 		return ChangeAgentConfigResult{}, err
@@ -157,6 +161,8 @@ func (s *Store) changeAgentConfigOnce(
 		ActorID:        input.ActorID,
 		Reason:         input.Reason,
 		IdempotencyKey: input.IdempotencyKey,
+
+		AssistantDefinitionVersion: input.AssistantDefinitionVersion,
 	}
 	var nextSources []launchMachineSource
 	if !reflect.DeepEqual(currentContract.MachineSources, nextContract.MachineSources) {
@@ -335,6 +341,7 @@ func validateLiveAgentConfigChangeTx(
 	qtx *dbsqlc.Queries,
 	projectID, currentConfigID uuid.UUID,
 	next CreateAgentConfigInput,
+	modelSelectionOnly bool,
 ) (agentconfig.RuntimeContract, agentconfig.RuntimeContract, error) {
 	next, err := withDefaultAgentConfigCompilation(next)
 	if err != nil {
@@ -356,6 +363,21 @@ func validateLiveAgentConfigChangeTx(
 	current, err := loadAgentConfigTx(ctx, qtx, projectID, currentConfigID)
 	if err != nil {
 		return agentconfig.RuntimeContract{}, agentconfig.RuntimeContract{}, err
+	}
+	if modelSelectionOnly {
+		before, err := agentconfig.ParseSource(agentconfig.SourceFormat(current.SourceFormat), []byte(current.Source))
+		if err != nil {
+			return agentconfig.RuntimeContract{}, agentconfig.RuntimeContract{}, err
+		}
+		after, err := agentconfig.ParseSource(agentconfig.SourceFormat(next.SourceFormat), []byte(next.Source))
+		if err != nil {
+			return agentconfig.RuntimeContract{}, agentconfig.RuntimeContract{}, err
+		}
+		before.Model.ProviderConfig, before.Model.Name = after.Model.ProviderConfig, after.Model.Name
+		if !reflect.DeepEqual(before, after) {
+			return agentconfig.RuntimeContract{}, agentconfig.RuntimeContract{}, storeerr.Tag(storeerr.ErrConflict,
+				errors.New("only the model provider and model name can be changed on an Omnara assistant"))
+		}
 	}
 	currentContract, err := agentconfig.RuntimeContractFromCompiled(
 		current.CompiledDefinition,
@@ -460,7 +482,8 @@ func activateLockedAuthorizedAgentConfigTx(
 		return AgentConfigChangeRecord{}, err
 	}
 	result, err := h.ActivateConfig(ctx, agentexecution.ActivateConfigInput{
-		ConfigID: input.AgentConfigID, ActorID: actorID, IdempotencyKey: input.IdempotencyKey, Metadata: metadata})
+		ConfigID: input.AgentConfigID, ActorID: actorID, IdempotencyKey: input.IdempotencyKey, Metadata: metadata,
+		AssistantDefinitionVersion: input.AssistantDefinitionVersion})
 	if err != nil {
 		return AgentConfigChangeRecord{}, err
 	}

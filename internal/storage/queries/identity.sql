@@ -431,6 +431,11 @@ FROM users
 WHERE id = sqlc.arg(id) AND deleted_at IS NULL
 FOR UPDATE;
 
+-- name: LockUserForKeyShare :one
+SELECT id FROM users
+WHERE id = sqlc.arg(id) AND deleted_at IS NULL
+FOR KEY SHARE;
+
 -- name: CreateUserEmail :one
 INSERT INTO user_emails(user_id, email, normalized_email, verified_at, is_primary, created_at, updated_at)
 VALUES (
@@ -1264,6 +1269,11 @@ SELECT id
 FROM orgs
 WHERE id = $1 AND deleted_at IS NULL
 FOR UPDATE;
+
+-- name: LockOrgForKeyShare :one
+SELECT id FROM orgs
+WHERE id = sqlc.arg(id) AND deleted_at IS NULL
+FOR KEY SHARE;
 
 -- name: ListProjectAuthorizationRolesForPrincipal :many
 SELECT role

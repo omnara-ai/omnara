@@ -1,4 +1,12 @@
-import type { Agent } from '@omnara/sdk'
+import type { Agent, AgentEvent } from '@omnara/sdk'
+
+export function latestAgentTurnID(events: AgentEvent[]): string | undefined {
+  let latest: AgentEvent | undefined
+  for (const event of events) {
+    if (latest == null || event.turn_sequence >= latest.turn_sequence) latest = event
+  }
+  return latest?.turn_id
+}
 
 /** How often a query holding an active agent refetches, so its status settles once the agent finishes. */
 export const activeAgentPollIntervalMs = 5_000

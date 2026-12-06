@@ -1,0 +1,62 @@
+import { schemas } from '@omnara/sdk'
+import { expect, test } from '@playwright/test'
+
+import { installFailureTracking, requiredEnvironmentVariable } from './fixtures'
+import { signIn } from './helpers'
+
+const onboardingEmail = requiredEnvironmentVariable('OMNARA_WEB_E2E_ONBOARDING_EMAIL')
+test.use({ baseURL: requiredEnvironmentVariable('OMNARA_WEB_E2E_ONBOARDING_URL') })
+
+test('sets up an assistant from an empty organization, talks to it on the overview and finds it in the corner elsewhere', async ({
+  page,
+}) => {
+  const failures = installFailureTracking(page)
+  await signIn(page, onboardingEmail, '/')
+  const assistant = page.getByRole('region', { name: 'Assistant', exact: true })
+  const launcher = page.getByRole('button', { name: 'Assistant', exact: true })
+  const create = assistant.getByRole('button', { name: 'Create assistant', exact: true })
+  const welcome = assistant.getByText('How can I help?', { exact: true })
+  await expect(create.or(welcome)).toBeVisible()
+  if (await create.isVisible()) await create.click()
+  await expect(welcome).toBeVisible()
+  await expect(launcher).toHaveCount(0)
+  await expect(assistant.getByRole('link', { name: 'Codex', exact: true })).toHaveAttribute(
+    'href',
+    /^codex:/,
+  )
+
+  const question = 'Open Members and show me how to invite someone.'
+  const sent = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'POST' &&
+      /\/agents\/agt_[a-z2-7]+\/inputs$/.test(new URL(response.url()).pathname),
+  )
+  const composer = assistant.getByRole('textbox')
+  await composer.fill(question)
+  await composer.press('Enter')
+  const accepted = await sent
+  expect(accepted.ok()).toBe(true)
+  const { agent_input: input } = schemas.zCreateAgentInputResponse.parse(await accepted.json())
+  const blocks = input.content_blocks ?? []
+  expect(blocks.some((block) => block.type === 'text' && block.text === question)).toBe(true)
+  const context = blocks.find(
+    (block) => block.type === 'text' && block.metadata?.omnara_hidden === 'true',
+  )
+  if (context?.type !== 'text') throw new Error('Missing page context')
+  expect(context.text).toContain('"route":"/"')
+  expect(context.text).not.toContain(question)
+  await expect(page).toHaveURL('/members')
+  await expect(page.getByRole('status').filter({ hasText: 'Invite someone here.' })).toBeVisible()
+  const panel = page.getByRole('dialog', { name: 'Assistant', exact: true })
+  if (!(await panel.isVisible())) await launcher.click()
+  await expect(
+    panel.getByText('Use the highlighted Invite user button.', { exact: true }),
+  ).toBeVisible()
+  await expect(page.getByRole('dialog', { name: 'Invite members' })).toHaveCount(0)
+  await expect(panel.getByText(question, { exact: true })).toBeVisible()
+  await panel.getByRole('textbox').fill('Still thinking')
+  await page.getByRole('link', { name: 'Overview', exact: true }).click()
+  await expect(assistant.getByRole('textbox')).toHaveValue('Still thinking')
+
+  expect(failures).toEqual([])
+})

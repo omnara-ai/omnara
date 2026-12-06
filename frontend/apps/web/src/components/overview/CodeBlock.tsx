@@ -1,4 +1,4 @@
-import { type ReactNode, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { ArrowRight, CheckIcon, CopyIcon, XIcon } from '@/components/icons'
 import { type CodeLanguage, Highlighted } from '@/components/overview/highlight'
@@ -9,11 +9,8 @@ import { cn } from '@/lib/utils'
 export const terminalHint = 'Copy and run in your terminal'
 export const nodeHint = 'Copy and run in Node'
 
-export type CodeSegment = { text: string } | { json: string }
-
 export interface CodeContent {
-  copy: string
-  segments: CodeSegment[]
+  code: string
   language: CodeLanguage
 }
 
@@ -21,59 +18,7 @@ export interface CodeTab {
   value: string
   label: string
   content: CodeContent
-  emphasis?: boolean
-  footer?: boolean
   hint?: string
-}
-
-function prettyJson(json: string) {
-  try {
-    return JSON.stringify(JSON.parse(json), null, 2)
-  } catch {
-    return json
-  }
-}
-
-const jsonBraceClass = 'text-muted-foreground'
-
-function JsonSegment({ json }: { json: string }) {
-  const [expanded, setExpanded] = useState(false)
-  if (expanded) {
-    return (
-      <button
-        type="button"
-        aria-expanded="true"
-        aria-label="Collapse"
-        data-slot="json-toggle"
-        className="hover:bg-muted/40 -mx-1 rounded px-1 text-left font-mono transition-colors"
-        onClick={() => {
-          setExpanded(false)
-        }}
-      >
-        <Suspense fallback={prettyJson(json)}>
-          <Highlighted code={prettyJson(json)} language="json" />
-        </Suspense>
-      </button>
-    )
-  }
-  return (
-    <>
-      <span className={jsonBraceClass}>{'{ '}</span>
-      <button
-        type="button"
-        aria-expanded="false"
-        aria-label="Expand"
-        data-slot="json-toggle"
-        className="bg-muted text-muted-foreground hover:border-ring hover:bg-muted/70 hover:text-foreground inline-flex items-center rounded-md border px-2 py-0.5 align-middle text-[12px] leading-none transition-colors"
-        onClick={() => {
-          setExpanded(true)
-        }}
-      >
-        …
-      </button>
-      <span className={jsonBraceClass}>{' }'}</span>
-    </>
-  )
 }
 
 const codePanelClass =
@@ -159,35 +104,17 @@ export function CopyButton({ text, label }: { text: string; label: string }) {
   )
 }
 
-function Code({
-  content,
-  emphasis = false,
-  className,
-}: {
-  content: CodeContent
-  emphasis?: boolean
-  className?: string
-}) {
-  const { segments, language } = content
+function Code({ content, className }: { content: CodeContent; className?: string }) {
   return (
     <pre
       className={cn(
-        'code-highlight overflow-x-auto px-4 py-4 font-mono text-[12.5px] leading-[1.8] whitespace-pre sm:px-6 sm:py-5',
-        emphasis ? 'text-foreground font-medium' : 'text-foreground/85',
+        'code-highlight text-foreground/85 overflow-x-auto px-4 py-4 font-mono text-[12.5px] leading-[1.8] whitespace-pre sm:px-6 sm:py-5',
         className,
       )}
     >
-      {segments.map((segment) =>
-        'json' in segment ? (
-          <JsonSegment key={`json:${segment.json}`} json={segment.json} />
-        ) : (
-          <span key={`text:${segment.text}`}>
-            <Suspense fallback={segment.text}>
-              <Highlighted code={segment.text} language={language} />
-            </Suspense>
-          </span>
-        ),
-      )}
+      <Suspense fallback={content.code}>
+        <Highlighted code={content.code} language={content.language} />
+      </Suspense>
     </pre>
   )
 }
@@ -205,7 +132,7 @@ export function CodeBlock({
     <div className={cn(codePanelClass, className)}>
       <CodePanelRing />
       <div className="absolute top-2 right-2.5">
-        <CopyButton text={content.copy} label={label} />
+        <CopyButton text={content.code} label={label} />
       </div>
       <div className="pr-12 sm:pr-14">
         <Code content={content} />
@@ -217,12 +144,10 @@ export function CodeBlock({
 export function CodeTabsBlock({
   tabs,
   label,
-  footer,
   className,
 }: {
   tabs: CodeTab[]
   label: string
-  footer?: ReactNode
   className?: string
 }) {
   const [value, setValue] = useState(tabs[0]?.value ?? '')
@@ -251,19 +176,14 @@ export function CodeTabsBlock({
                 <ArrowRight className="size-3.5" aria-hidden="true" />
               </span>
             )}
-            {active && <CopyButton text={active.content.copy} label={active.label.toLowerCase()} />}
-            {footer && active?.footer !== false && footer}
+            {active && <CopyButton text={active.content.code} label={active.label.toLowerCase()} />}
           </div>
         </div>
         <div className="code-panel-body overflow-hidden" style={{ height: bodyHeight }}>
           <div ref={bodyRef}>
             {active && (
               <TabsContent value={active.value}>
-                <Code
-                  content={active.content}
-                  emphasis={active.emphasis}
-                  className="pt-1 pb-4 sm:pt-1 sm:pb-5"
-                />
+                <Code content={active.content} className="pt-1 pb-4 sm:pt-1 sm:pb-5" />
               </TabsContent>
             )}
           </div>

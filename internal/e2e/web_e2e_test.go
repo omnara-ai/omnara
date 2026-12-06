@@ -42,14 +42,7 @@ func TestWebE2E(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, "web")
-	apiURL, err := url.Parse(env.apiURL)
-	require.NoError(t, err)
-	proxy := httptest.NewTLSServer(httputil.NewSingleHostReverseProxy(apiURL))
-	t.Cleanup(proxy.Close)
-	env.publicURL = strings.Replace(proxy.URL, "127.0.0.1", "app.omnara.test", 1)
-	env.publicURLHost = strings.TrimPrefix(env.publicURL, "https://")
-	env.startEmbeddedWebAPI(t, ctx)
+	env := startWebE2EEnvironment(t, ctx, "web")
 
 	project := env.bootstrapProjectViaAPI(t, ctx, "web", webE2EProviderConfig, webE2EModelName)
 	orgID, err := publicid.Decode(publicid.KindOrganization, project.orgID)
@@ -78,18 +71,7 @@ func TestWebE2E(t *testing.T) {
 	providerFixture := webE2EVerifiedIntegrationSetupFixture(t, store, orgID, projectID, adminUserID)
 	createWebE2EUser(t, ctx, store, orgID, projectID, viewerEmail, authz.OrgRoleMember, authz.ProjectRoleViewer)
 	createWebE2EUser(t, ctx, store, orgID, projectID, inviteeEmail, authz.OrgRoleMember, authz.ProjectRoleViewer)
-	onboardingProject := env.bootstrapProjectViaAPI(t, ctx, "web-onboarding", webE2EProviderConfig, webE2EModelName)
-	onboardingOrgID, err := publicid.Decode(publicid.KindOrganization, onboardingProject.orgID)
-	require.NoError(t, err, "decode onboarding organization id")
-	onboardingProjectID, err := publicid.Decode(publicid.KindProject, onboardingProject.projectID)
-	require.NoError(t, err, "decode onboarding project id")
-	onboardingProfileID, err := publicid.Decode(publicid.KindAgentProfile, onboardingProject.agentID)
-	require.NoError(t, err, "decode onboarding profile id")
-	require.NoError(t, store.Execution().
-		DeleteAgentProfile(ctx, onboardingProjectID, onboardingProfileID, true), "delete bootstrapped onboarding profile")
-	onboardingEmail := "web-onboarding-" + env.seed + "@example.com"
-	createWebE2EUser(t, ctx, store, onboardingOrgID, onboardingProjectID, onboardingEmail, authz.OrgRoleAdmin,
-		authz.ProjectRoleAdmin)
+	onboardingURL, onboardingEmail := startWebE2EAssistant(t, ctx)
 	switchOrg, err := store.Organizations().
 		CreateOrgForUser(ctx, orglifecycle.CreateOrgForUserInput{
 			UserID:         adminUserID,
@@ -97,6 +79,13 @@ func TestWebE2E(t *testing.T) {
 			IdempotencyKey: "web-switch-target-org",
 		})
 	require.NoError(t, err, "create web e2e switch target organization")
+	panelEmail := "web-panel-" + env.seed + "@example.com"
+	panelUserID := createWebE2EUser(t, ctx, store, orgID, projectID, panelEmail, authz.OrgRoleOwner,
+		authz.ProjectRoleAdmin)
+	_, err = store.Identity().AddOrgMembership(ctx, identitystore.AddOrgMembershipInput{
+		OrgID: switchOrg.Org.ID, UserID: panelUserID, Role: authz.OrgRoleMember,
+	})
+	require.NoError(t, err, "add web e2e panel user to the switch target organization")
 	secondInvitationOrg, err := store.Organizations().CreateOrgForUser(ctx, orglifecycle.CreateOrgForUserInput{
 		UserID:         adminUserID,
 		Name:           "zz web invitation target two",
@@ -134,12 +123,77 @@ func TestWebE2E(t *testing.T) {
 		"OMNARA_WEB_E2E_PROJECT_ID="+project.projectID, "OMNARA_WEB_E2E_ORG_NAME="+webE2EOrgName,
 		"OMNARA_WEB_E2E_SWITCH_ORG_NAME="+webE2ESwitchOrgName, "OMNARA_WEB_E2E_ADMIN_EMAIL="+adminEmail,
 		"OMNARA_WEB_E2E_VIEWER_EMAIL="+viewerEmail, "OMNARA_WEB_E2E_INVITEE_EMAIL="+inviteeEmail,
-		"OMNARA_WEB_E2E_ONBOARDING_EMAIL="+onboardingEmail, "OMNARA_WEB_E2E_PASSWORD="+webE2EPassword,
+		"OMNARA_WEB_E2E_ONBOARDING_URL="+onboardingURL, "OMNARA_WEB_E2E_ONBOARDING_EMAIL="+onboardingEmail,
+		"OMNARA_WEB_E2E_PANEL_EMAIL="+panelEmail,
+		"OMNARA_WEB_E2E_PASSWORD="+webE2EPassword,
 		"OMNARA_WEB_E2E_PROVIDER_CONFIG="+webE2EProviderConfig, "OMNARA_WEB_E2E_MODEL_NAME="+webE2EModelName,
 		"OMNARA_WEB_E2E_UNGRANTED_MODEL="+webE2EUngrantedModel, "OMNARA_WEB_E2E_PROVIDER_FIXTURE="+providerFixture)
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, err, "run Playwright %s", output)
 	t.Logf("Playwright output:\n%s", output)
+}
+
+func startWebE2EEnvironment(t *testing.T, ctx context.Context, seed string) *serviceE2EEnvironment {
+	t.Helper()
+	env := newDaemonOnlyServiceE2EEnvironment(t, ctx, seed)
+	apiURL, err := url.Parse(env.apiURL)
+	require.NoError(t, err)
+	proxy := httptest.NewTLSServer(httputil.NewSingleHostReverseProxy(apiURL))
+	t.Cleanup(proxy.Close)
+	env.publicURL = strings.Replace(proxy.URL, "127.0.0.1", "app.omnara.test", 1)
+	env.publicURLHost = strings.TrimPrefix(env.publicURL, "https://")
+	env.startEmbeddedWebAPI(t, ctx)
+	return env
+}
+
+func startWebE2EAssistant(t *testing.T, ctx context.Context) (string, string) {
+	t.Helper()
+	env := startWebE2EEnvironment(t, ctx, "web-assistant")
+	store := storage.NewStore(env.db)
+	onboardingProject := env.bootstrapProjectViaAPI(t, ctx, "web-onboarding", webE2EProviderConfig, webE2EModelName)
+	onboardingOrgID, err := publicid.Decode(publicid.KindOrganization, onboardingProject.orgID)
+	require.NoError(t, err, "decode onboarding organization id")
+	onboardingProjectID, err := publicid.Decode(publicid.KindProject, onboardingProject.projectID)
+	require.NoError(t, err, "decode onboarding project id")
+	onboardingProfileID, err := publicid.Decode(publicid.KindAgentProfile, onboardingProject.agentID)
+	require.NoError(t, err, "decode onboarding profile id")
+	require.NoError(t, store.Execution().
+		DeleteAgentProfile(ctx, onboardingProjectID, onboardingProfileID, true), "delete bootstrapped onboarding profile")
+	onboardingEmail := "web-onboarding-" + env.seed + "@example.com"
+	createWebE2EUser(t, ctx, store, onboardingOrgID, onboardingProjectID, onboardingEmail, authz.OrgRoleOwner,
+		authz.ProjectRoleAdmin)
+
+	fail := failServiceE2EModelRequest(t)
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			fail(w, http.StatusBadRequest, "decode browser model request: %v", err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case requestContainsToolResult(body, "point", ""):
+			if !fakeModelToolOutputContains(w, body, fail, "point", "The user can see it marked.") {
+				return
+			}
+			writeOpenAIMessage(w, fail, "resp_done", "Use the highlighted Invite user button.")
+		case requestContainsToolResult(body, "click", ""):
+			if !fakeModelToolOutputContains(w, body, fail, "click", "It opened /members.") {
+				return
+			}
+			writeOpenAIFunctionCall(w, fail, "resp_point", "point", "dashboard_point_at",
+				map[string]any{"target": "Invite user", "note": "Invite someone here."})
+		case fakeModelRequestContainsTools(w, body, fail, "dashboard_click", "dashboard_point_at"):
+			writeOpenAIFunctionCall(w, fail, "resp_click", "click", "dashboard_click",
+				map[string]any{"target": "/members"})
+		}
+	}))
+	t.Cleanup(model.Close)
+	env.startWorker(t, ctx, onboardingProject.projectID, serviceWorkerOptions{
+		ProviderConfig: webE2EProviderConfig, BaseURL: model.URL,
+	})
+	env.startMaintenance(t, ctx)
+	return env.publicURL, onboardingEmail
 }
 
 func webE2EVerifiedIntegrationSetupFixture(

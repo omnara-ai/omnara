@@ -90,7 +90,7 @@ func (q *Queries) GetAgent(ctx context.Context, arg GetAgentParams) (GetAgentRow
 }
 
 const getAgentByIdempotencyKey = `-- name: GetAgentByIdempotencyKey :one
-SELECT agent.id, agent.org_id, agent.project_id, agent.state, agent.name,
+SELECT agent.omnara_assistant_definition_version, agent.id, agent.org_id, agent.project_id, agent.state, agent.name,
        agent.agent_profile_id, agent.current_config_id, agent.interaction_target_id,
        coalesce(agent.idempotency_key, '') AS idempotency_key,
        agent.next_event_sequence, agent.created_at, agent.updated_at, agent.archived_at,
@@ -120,24 +120,25 @@ type GetAgentByIdempotencyKeyParams struct {
 }
 
 type GetAgentByIdempotencyKeyRow struct {
-	ID                      uuid.UUID
-	OrgID                   uuid.UUID
-	ProjectID               uuid.UUID
-	State                   string
-	Name                    string
-	AgentProfileID          *uuid.UUID
-	CurrentConfigID         uuid.UUID
-	InteractionTargetID     *uuid.UUID
-	IdempotencyKey          string
-	NextEventSequence       int64
-	CreatedAt               time.Time
-	UpdatedAt               time.Time
-	ArchivedAt              *time.Time
-	ParentAgentID           *uuid.UUID
-	RootAgentID             uuid.UUID
-	SubagentKey             string
-	ModelName               string
-	ModelProviderConfigName string
+	OmnaraAssistantDefinitionVersion *int32
+	ID                               uuid.UUID
+	OrgID                            uuid.UUID
+	ProjectID                        uuid.UUID
+	State                            string
+	Name                             string
+	AgentProfileID                   *uuid.UUID
+	CurrentConfigID                  uuid.UUID
+	InteractionTargetID              *uuid.UUID
+	IdempotencyKey                   string
+	NextEventSequence                int64
+	CreatedAt                        time.Time
+	UpdatedAt                        time.Time
+	ArchivedAt                       *time.Time
+	ParentAgentID                    *uuid.UUID
+	RootAgentID                      uuid.UUID
+	SubagentKey                      string
+	ModelName                        string
+	ModelProviderConfigName          string
 }
 
 // @sqlc-vet-disable configured-models-deleted-at model-provider-configs-deleted-at
@@ -146,6 +147,7 @@ func (q *Queries) GetAgentByIdempotencyKey(ctx context.Context, arg GetAgentById
 	row := q.db.QueryRow(ctx, getAgentByIdempotencyKey, arg.ProjectID, arg.IdempotencyKey)
 	var i GetAgentByIdempotencyKeyRow
 	err := row.Scan(
+		&i.OmnaraAssistantDefinitionVersion,
 		&i.ID,
 		&i.OrgID,
 		&i.ProjectID,
@@ -169,7 +171,7 @@ func (q *Queries) GetAgentByIdempotencyKey(ctx context.Context, arg GetAgentById
 }
 
 const getAgentInProject = `-- name: GetAgentInProject :one
-SELECT agent.id, agent.org_id, agent.project_id, agent.state, agent.name,
+SELECT agent.omnara_assistant_definition_version, agent.id, agent.org_id, agent.project_id, agent.state, agent.name,
        agent.agent_profile_id, agent.current_config_id, agent.interaction_target_id,
        coalesce(agent.idempotency_key, '') AS idempotency_key,
        agent.next_event_sequence, agent.created_at, agent.updated_at, agent.archived_at,
@@ -198,24 +200,25 @@ type GetAgentInProjectParams struct {
 }
 
 type GetAgentInProjectRow struct {
-	ID                      uuid.UUID
-	OrgID                   uuid.UUID
-	ProjectID               uuid.UUID
-	State                   string
-	Name                    string
-	AgentProfileID          *uuid.UUID
-	CurrentConfigID         uuid.UUID
-	InteractionTargetID     *uuid.UUID
-	IdempotencyKey          string
-	NextEventSequence       int64
-	CreatedAt               time.Time
-	UpdatedAt               time.Time
-	ArchivedAt              *time.Time
-	ParentAgentID           *uuid.UUID
-	RootAgentID             uuid.UUID
-	SubagentKey             string
-	ModelName               string
-	ModelProviderConfigName string
+	OmnaraAssistantDefinitionVersion *int32
+	ID                               uuid.UUID
+	OrgID                            uuid.UUID
+	ProjectID                        uuid.UUID
+	State                            string
+	Name                             string
+	AgentProfileID                   *uuid.UUID
+	CurrentConfigID                  uuid.UUID
+	InteractionTargetID              *uuid.UUID
+	IdempotencyKey                   string
+	NextEventSequence                int64
+	CreatedAt                        time.Time
+	UpdatedAt                        time.Time
+	ArchivedAt                       *time.Time
+	ParentAgentID                    *uuid.UUID
+	RootAgentID                      uuid.UUID
+	SubagentKey                      string
+	ModelName                        string
+	ModelProviderConfigName          string
 }
 
 // @sqlc-vet-disable configured-models-deleted-at model-provider-configs-deleted-at
@@ -224,6 +227,7 @@ func (q *Queries) GetAgentInProject(ctx context.Context, arg GetAgentInProjectPa
 	row := q.db.QueryRow(ctx, getAgentInProject, arg.ProjectID, arg.ID)
 	var i GetAgentInProjectRow
 	err := row.Scan(
+		&i.OmnaraAssistantDefinitionVersion,
 		&i.ID,
 		&i.OrgID,
 		&i.ProjectID,
@@ -302,12 +306,13 @@ JOIN model_provider_configs model_provider_config
  AND model_provider_config.id = configured_model.model_provider_config_id
 CROSS JOIN LATERAL agent_activity_state(agent.id, agent.state) activity
 WHERE agent.project_id = ANY($3::uuid[])
-  AND ($4::boolean OR agent.state = 'active')
-  AND ($5::text = '' OR agent.name ILIKE $5::text ESCAPE '\')
-  AND ($6::uuid IS NULL OR agent.agent_profile_id = $6::uuid)
-  AND ($7::uuid IS NULL OR agent.parent_agent_id = $7::uuid)
-  AND ($8::boolean OR $7::uuid IS NOT NULL OR agent.parent_agent_id IS NULL)
-  AND ($9::text = '' OR activity.state = $9::text)
+  AND (NOT $4::boolean OR agent.omnara_assistant_definition_version >= 2)
+  AND ($5::boolean OR agent.state = 'active')
+  AND ($6::text = '' OR agent.name ILIKE $6::text ESCAPE '\')
+  AND ($7::uuid IS NULL OR agent.agent_profile_id = $7::uuid)
+  AND ($8::uuid IS NULL OR agent.parent_agent_id = $8::uuid)
+  AND ($9::boolean OR $8::uuid IS NOT NULL OR agent.parent_agent_id IS NULL)
+  AND ($10::text = '' OR activity.state = $10::text)
 ),
 page AS (
 SELECT id, org_id, project_id, state, name, agent_profile_id, current_config_id,
@@ -319,14 +324,14 @@ SELECT id, org_id, project_id, state, name, agent_profile_id, current_config_id,
        integration_target_display_name, model_name,
        model_provider_config_name, sort_key, activity_state
 FROM listed
-WHERE $10::boolean = false
-   OR ($1::boolean = false AND (sort_key, id) > ($11::text, $12::uuid))
-   OR ($1::boolean = true AND (sort_key, id) < ($11::text, $12::uuid))
+WHERE $11::boolean = false
+   OR ($1::boolean = false AND (sort_key, id) > ($12::text, $13::uuid))
+   OR ($1::boolean = true AND (sort_key, id) < ($12::text, $13::uuid))
 ORDER BY CASE WHEN $1::boolean = false THEN sort_key END ASC,
          CASE WHEN $1::boolean = true THEN sort_key END DESC,
          CASE WHEN $1::boolean = false THEN id END ASC,
          CASE WHEN $1::boolean = true THEN id END DESC
-LIMIT $13::bigint
+LIMIT $14::bigint
 )
 SELECT page.id,
        page.org_id,
@@ -367,19 +372,20 @@ ORDER BY CASE WHEN $1::boolean = false THEN page.sort_key END ASC,
 `
 
 type ListAgentsForProjectsParams struct {
-	SortDesc         bool
-	SortField        string
-	ProjectIds       []uuid.UUID
-	IncludeArchived  bool
-	NamePattern      string
-	AgentProfileID   *uuid.UUID
-	ParentAgentID    *uuid.UUID
-	IncludeSubagents bool
-	ActivityState    string
-	CursorSet        bool
-	CursorKey        string
-	CursorID         uuid.UUID
-	RowLimit         int64
+	SortDesc             bool
+	SortField            string
+	ProjectIds           []uuid.UUID
+	OmnaraAssistantsOnly bool
+	IncludeArchived      bool
+	NamePattern          string
+	AgentProfileID       *uuid.UUID
+	ParentAgentID        *uuid.UUID
+	IncludeSubagents     bool
+	ActivityState        string
+	CursorSet            bool
+	CursorKey            string
+	CursorID             uuid.UUID
+	RowLimit             int64
 }
 
 type ListAgentsForProjectsRow struct {
@@ -422,6 +428,7 @@ func (q *Queries) ListAgentsForProjects(ctx context.Context, arg ListAgentsForPr
 		arg.SortDesc,
 		arg.SortField,
 		arg.ProjectIds,
+		arg.OmnaraAssistantsOnly,
 		arg.IncludeArchived,
 		arg.NamePattern,
 		arg.AgentProfileID,
@@ -532,18 +539,19 @@ JOIN model_provider_configs model_provider_config
  AND model_provider_config.id = configured_model.model_provider_config_id
 CROSS JOIN LATERAL agent_activity_state(agent.id, agent.state) activity
 WHERE agent.project_id = ANY($1::uuid[])
-  AND ($2::boolean OR agent.state = 'active')
-  AND ($3::text = '' OR agent.name ILIKE $3::text ESCAPE '\')
-  AND ($4::uuid IS NULL OR agent.agent_profile_id = $4::uuid)
-  AND ($5::uuid IS NULL OR agent.parent_agent_id = $5::uuid)
-  AND ($6::boolean OR $5::uuid IS NOT NULL OR agent.parent_agent_id IS NULL)
-  AND ($7::text = '' OR activity.state = $7::text)
+  AND (NOT $2::boolean OR agent.omnara_assistant_definition_version >= 2)
+  AND ($3::boolean OR agent.state = 'active')
+  AND ($4::text = '' OR agent.name ILIKE $4::text ESCAPE '\')
+  AND ($5::uuid IS NULL OR agent.agent_profile_id = $5::uuid)
+  AND ($6::uuid IS NULL OR agent.parent_agent_id = $6::uuid)
+  AND ($7::boolean OR $6::uuid IS NOT NULL OR agent.parent_agent_id IS NULL)
+  AND ($8::text = '' OR activity.state = $8::text)
   AND (
-    $8::boolean = false
-    OR (agent.created_at, agent.id) < ($9::timestamptz, $10::uuid)
+    $9::boolean = false
+    OR (agent.created_at, agent.id) < ($10::timestamptz, $11::uuid)
   )
 ORDER BY agent.created_at DESC, agent.id DESC
-LIMIT $11::bigint
+LIMIT $12::bigint
 )
 SELECT page.id,
        page.org_id,
@@ -580,17 +588,18 @@ ORDER BY page.created_at DESC, page.id DESC
 `
 
 type ListAgentsForProjectsByCreatedAtDescParams struct {
-	ProjectIds       []uuid.UUID
-	IncludeArchived  bool
-	NamePattern      string
-	AgentProfileID   *uuid.UUID
-	ParentAgentID    *uuid.UUID
-	IncludeSubagents bool
-	ActivityState    string
-	CursorSet        bool
-	CursorCreatedAt  time.Time
-	CursorID         uuid.UUID
-	RowLimit         int64
+	ProjectIds           []uuid.UUID
+	OmnaraAssistantsOnly bool
+	IncludeArchived      bool
+	NamePattern          string
+	AgentProfileID       *uuid.UUID
+	ParentAgentID        *uuid.UUID
+	IncludeSubagents     bool
+	ActivityState        string
+	CursorSet            bool
+	CursorCreatedAt      time.Time
+	CursorID             uuid.UUID
+	RowLimit             int64
 }
 
 type ListAgentsForProjectsByCreatedAtDescRow struct {
@@ -630,6 +639,7 @@ type ListAgentsForProjectsByCreatedAtDescRow struct {
 func (q *Queries) ListAgentsForProjectsByCreatedAtDesc(ctx context.Context, arg ListAgentsForProjectsByCreatedAtDescParams) ([]ListAgentsForProjectsByCreatedAtDescRow, error) {
 	rows, err := q.db.Query(ctx, listAgentsForProjectsByCreatedAtDesc,
 		arg.ProjectIds,
+		arg.OmnaraAssistantsOnly,
 		arg.IncludeArchived,
 		arg.NamePattern,
 		arg.AgentProfileID,
@@ -738,6 +748,9 @@ JOIN model_provider_configs model_provider_config
 WHERE agent.project_id = ANY($1::uuid[])
   AND agent.state = 'active'
   AND agent.parent_agent_id IS NULL
+  AND (agent.omnara_assistant_definition_version IS NULL
+    OR EXISTS (SELECT 1 FROM agent_inputs input WHERE input.project_id = agent.project_id
+      AND input.agent_id = agent.id AND input.input_kind = 'content'))
 ORDER BY agent.updated_at DESC, agent.id DESC
 LIMIT $2::bigint
 `

@@ -827,6 +827,128 @@ paths:
           $ref: '#/components/responses/ClientError'
         '5XX':
           $ref: '#/components/responses/ServerError'
+  /orgs/{orgID}/me/agent-panel:
+    parameters:
+      - name: orgID
+        in: path
+        required: true
+        description: Organization ID (org_...).
+        schema:
+          $ref: '#/components/schemas/OrganizationID'
+    get:
+      operationId: getAgentPanel
+      tags: [Users and API Keys]
+      summary: Get the member's Omnara assistant selection
+      description: Returns the assistant selected by this member in this organization.
+      security:
+        - browserSessionCookie: []
+      responses:
+        '200':
+          description: Current assistant selection.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentPanel'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '4XX':
+          $ref: '#/components/responses/ClientError'
+        '5XX':
+          $ref: '#/components/responses/ServerError'
+    patch:
+      operationId: updateAgentPanel
+      tags: [Users and API Keys]
+      summary: Connect or disconnect the member's Omnara assistant
+      description: The selected assistant must be active and readable in this organization.
+      security:
+        - browserSessionCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateAgentPanelRequest'
+      responses:
+        '200':
+          description: Updated preference.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentPanel'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '4XX':
+          $ref: '#/components/responses/ClientError'
+        '5XX':
+          $ref: '#/components/responses/ServerError'
+  /orgs/{orgID}/assistant-agents:
+    parameters:
+      - name: orgID
+        in: path
+        required: true
+        description: Organization ID (org_...).
+        schema:
+          $ref: '#/components/schemas/OrganizationID'
+    post:
+      operationId: createAssistantAgent
+      tags: [Agents]
+      summary: Create and connect an Omnara assistant
+      description: Creates an idle assistant from the shipped definition using a tool-capable project model grant. Requires permission to operate agents in the project.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      security:
+        - browserSessionCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateAssistantAgentRequest'
+      responses:
+        '200':
+          description: Assistant created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateAssistantAgentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '4XX':
+          $ref: '#/components/responses/ClientError'
+        '5XX':
+          $ref: '#/components/responses/ServerError'
   /me:
     get:
       operationId: getCurrentUser
@@ -1447,6 +1569,7 @@ paths:
           description: Include archived agents. Defaults to false.
           schema:
             type: boolean
+        - $ref: '#/components/parameters/OmnaraAssistantsOnly'
         - $ref: '#/components/parameters/AgentActivityStateFilter'
         - $ref: '#/components/parameters/AgentIncludeUsage'
         - name: sort
@@ -5269,6 +5392,7 @@ paths:
           description: Include archived agents. Defaults to false.
           schema:
             type: boolean
+        - $ref: '#/components/parameters/OmnaraAssistantsOnly'
         - $ref: '#/components/parameters/AgentActivityStateFilter'
         - $ref: '#/components/parameters/AgentIncludeUsage'
         - name: sort
@@ -6308,7 +6432,8 @@ paths:
         stops processes whose run_command hasn't returned yet, and discards pending steering
         messages. The agent stays active and keeps its queued messages, and processes whose
         run_command already returned keep running. Returns affected false and changes nothing when
-        no turn is in progress.
+        no turn is in progress. With for_input_idempotency_key, cancellation applies only to the requesting
+        actor's specified pending input or the active turn answering it. Other pending inputs are preserved.
       security:
         - bearerAuth: []
         - browserSessionCookie: []
@@ -10022,6 +10147,12 @@ components:
       bearerFormat: Omnara machine daemon token
       description: An opaque Omnara machine-daemon bearer token. The bootstrap route derives the organization, installation, and machine identity from the credential; runtime routes verify that the addressed runtime belongs to the token-derived machine.
   parameters:
+    OmnaraAssistantsOnly:
+      name: omnara_assistants_only
+      in: query
+      description: Only return agents eligible for the Omnara assistant panel.
+      schema:
+        type: boolean
     AgentActivityStateFilter:
       name: activity_state
       in: query
@@ -10896,6 +11027,14 @@ components:
         permission:
           description: Overrides the tool's default permission. GET /tool-catalog lists defaults and modes.
           $ref: '#/components/schemas/AgentConfigDefinitionToolPermission'
+        timeout_seconds:
+          description: >-
+            Custom tools only. Seconds a ready model-issued call waits for a result before
+            Omnara completes it as failed. 0 completes the call immediately.
+            Omit to wait indefinitely. Calls from commands always wait for a result.
+          type: integer
+          minimum: 0
+          maximum: 86400
         type:
           description: built_in for an Omnara tool, custom for a tool your system runs.
           enum: [built_in, custom]
@@ -12364,7 +12503,7 @@ components:
     ProjectModelGrantListItem:
       type: object
       additionalProperties: false
-      required: [grant, model, effective_reasoning]
+      required: [grant, model, effective_reasoning, supports_tools]
       properties:
         grant:
           $ref: '#/components/schemas/ProjectModelGrant'
@@ -12372,6 +12511,9 @@ components:
           $ref: '#/components/schemas/ConfiguredModelSummary'
         effective_reasoning:
           $ref: '#/components/schemas/ProjectModelGrantEffectiveReasoning'
+        supports_tools:
+          type: boolean
+          description: Whether the effective model after project overrides is valid and supports tool calls.
     ProjectModelGrantEffectiveReasoning:
       type: object
       additionalProperties: false
@@ -14032,6 +14174,10 @@ components:
           additionalProperties: true
           x-go-type: json.RawMessage
           x-go-type-skip-optional-pointer: true
+        timeout_seconds:
+          type: integer
+          minimum: 0
+          maximum: 86400
     CompiledIntegrationCapability:
       type: object
       additionalProperties: false
@@ -14948,10 +15094,15 @@ components:
     GetAgentResponse:
       type: object
       additionalProperties: false
-      required: [agent, machine_ids, mcp_connections]
+      required: [agent, managed, machine_ids, mcp_connections]
       properties:
         agent:
           $ref: '#/components/schemas/Agent'
+        managed:
+          type: boolean
+          description: >-
+            True for an Omnara assistant. Omnara maintains its instructions and tools.
+            Project managers can change its model, and upgrades preserve that selection.
         machine_ids:
           description: Machines currently attached to the agent, in binding creation order.
           type: array
@@ -15544,6 +15695,21 @@ components:
           $ref: '#/components/schemas/Timestamp'
         created_at:
           $ref: '#/components/schemas/Timestamp'
+        timeout_seconds:
+          type: integer
+          minimum: 0
+          maximum: 86400
+          description: >-
+            Seconds a custom call waits for its result once it is ready, as its tool was configured
+            when the call was made. Absent when the call waits indefinitely.
+        expires_in_ms:
+          type: integer
+          format: int64
+          minimum: 0
+          description: >-
+            Milliseconds left before a ready call with a timeout stops waiting, measured by the
+            server when it produced this response. Absent for a call that waits indefinitely or
+            is not ready.
     ToolCallUpdate:
       description: >-
         A notification that a tool call entered a lifecycle state.
@@ -16264,6 +16430,14 @@ components:
       type: object
       additionalProperties: false
       properties:
+        for_input_idempotency_key:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: >-
+            The Idempotency-Key used to submit the requesting actor's input. Cancels that input
+            while it is pending or stops the active turn if it is answering that input and all user
+            inputs in it belong to that actor. Other pending inputs are preserved.
         actor:
           description: External actor to attribute this cancelation to, upserted by (provider_tenant_id, provider_user_id) atomically with the cancelation; a rejected request writes no actor. Only allowed for non-user principals; requests authenticated as a user must omit it and are attributed to the user's omnara actor.
           $ref: '#/components/schemas/ExternalActorParams'
@@ -19372,6 +19546,77 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/CurrentUserOrg'
+    AgentPanelScope:
+      type: object
+      additionalProperties: false
+      required: [org_id, project_id, org_name, project_name]
+      properties:
+        org_id:
+          $ref: '#/components/schemas/OrganizationID'
+        project_id:
+          $ref: '#/components/schemas/ProjectID'
+        org_name:
+          $ref: '#/components/schemas/ResourceName'
+        project_name:
+          $ref: '#/components/schemas/ResourceName'
+    AgentPanelSelection:
+      type: object
+      additionalProperties: false
+      required: [scope, agent_id, name, can_operate]
+      properties:
+        can_operate:
+          type: boolean
+          description: Whether the current user has permission to operate the selected agent. Archived agents still cannot accept input.
+        scope:
+          $ref: '#/components/schemas/AgentPanelScope'
+        agent_id:
+          $ref: '#/components/schemas/AgentID'
+        name:
+          $ref: '#/components/schemas/AgentName'
+    AgentPanel:
+      type: object
+      additionalProperties: false
+      required: [state]
+      properties:
+        state:
+          type: string
+          enum: [empty, provisioning, ready, archived, unavailable]
+          description: >-
+            Empty means no agent is selected. Provisioning means automatic setup for this member is pending
+            and they can still choose an assistant manually. Ready means the selected agent is accessible.
+            Archived means it is accessible but cannot accept input. Unavailable means the selected
+            agent was removed or the user no longer has access; selection details are omitted.
+          x-enum-varnames: [AgentPanelStateEmpty, AgentPanelStateProvisioning, AgentPanelStateReady, AgentPanelStateArchived, AgentPanelStateUnavailable]
+        selection:
+          $ref: '#/components/schemas/AgentPanelSelection'
+    UpdateAgentPanelRequest:
+      type: object
+      additionalProperties: false
+      required: [agent_id]
+      properties:
+        agent_id:
+          type: [string, "null"]
+          pattern: '^agt_[a-z2-7]{26}$'
+          description: Agent to connect, or null to disconnect.
+    CreateAssistantAgentRequest:
+      type: object
+      additionalProperties: false
+      required: [project_id, model_id]
+      properties:
+        project_id:
+          $ref: '#/components/schemas/ProjectID'
+        model_id:
+          description: A tool-capable configured model granted to the selected project.
+          $ref: '#/components/schemas/ConfiguredModelID'
+    CreateAssistantAgentResponse:
+      type: object
+      additionalProperties: false
+      required: [agent_id, panel]
+      properties:
+        agent_id:
+          $ref: '#/components/schemas/AgentID'
+        panel:
+          $ref: '#/components/schemas/AgentPanel'
     CurrentUser:
       type: object
       additionalProperties: false

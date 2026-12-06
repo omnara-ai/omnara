@@ -349,7 +349,7 @@ func (f kernelFixture) provisionClusterModel(
 		Actor:          kernelTestUserPrincipal(kernelTestUserID),
 	})
 	require.NoError(t, err, "provision cluster model credential")
-	require.NoError(t, f.Store.Models().ProvisionDefaultTx(
+	_, err = f.Store.Models().ProvisionDefaultTx(
 		ctx,
 		tx,
 		kernelTestOrgID,
@@ -370,7 +370,8 @@ func (f kernelFixture) provisionClusterModel(
 				MaxOutputTokens:     new(8192),
 			}},
 		},
-	), "provision cluster model")
+	)
+	require.NoError(t, err, "provision cluster model")
 	require.NoError(t, tx.Commit(ctx), "commit cluster model provisioning")
 }
 

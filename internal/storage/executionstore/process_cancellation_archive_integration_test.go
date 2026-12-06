@@ -467,3 +467,101 @@ func TestCancelAgentCanCancelLaterFrontierAfterPriorCancel(t *testing.T) {
 	require.NoError(t, err, "load second tool call")
 	assertCompletedToolCallWithResult(t, fixture.Store, fixture.AgentID, secondToolCall, "canceled")
 }
+
+func TestCancelSpecificPendingOrActiveInput(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newProcessDaemonFixture(t, ctx, "conditional_cancel")
+	store := f.Store.Execution()
+	other := mustCreateProjectOperatorUser(t, ctx, f.Store, "conditional-other@example.com", "Other member")
+	send := func(userID uuid.UUID, mode executionstore.AgentInputDeliveryMode) executionstore.AgentInputRecord {
+		t.Helper()
+		input, _, _, err := store.CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
+			ProjectID: testProjectID, AgentID: f.AgentID, Actor: mustOmnaraActorParams(t, userID),
+			ContentBlocks: json.RawMessage(`[{"type":"text","text":"hello"}]`), DeliveryMode: mode,
+			IdempotencyKey: uuid.NewString(),
+		})
+		require.NoError(t, err)
+		return input
+	}
+	cancel := func(userID uuid.UUID, key string) executionstore.CancelAgentResult {
+		t.Helper()
+		result, err := store.CancelAgent(ctx, executionstore.CancelAgentInput{
+			ProjectID: testProjectID, AgentID: f.AgentID, Actor: mustOmnaraActorParams(t, userID),
+			ForInputIdempotencyKey: &key,
+		})
+		require.NoError(t, err)
+		return result
+	}
+
+	pending := send(f.UserID, executionstore.DeliveryModeQueued)
+	require.False(t, cancel(other.ID, pending.InputIdempotencyKey).Affected)
+	require.True(t, cancel(f.UserID, pending.InputIdempotencyKey).Affected)
+	require.False(t, cancel(f.UserID, pending.InputIdempotencyKey).Affected)
+	var pendingState string
+	err := f.Store.pool.QueryRow(ctx, "SELECT state FROM agent_inputs WHERE id=$1", pending.ID).Scan(&pendingState)
+	require.NoError(t, err)
+	require.Equal(t, "canceled", pendingState)
+
+	current := send(f.UserID, executionstore.DeliveryModeQueued)
+	_, found := admitNextAgentInputAndOpenTurnForTest(t, ctx, f.Store, testProjectID, f.AgentID, f.Lock.ID)
+	require.True(t, found)
+	queued := send(other.ID, executionstore.DeliveryModeQueued)
+	steering := send(other.ID, executionstore.DeliveryModeSteering)
+
+	require.False(t, cancel(other.ID, current.InputIdempotencyKey).Affected)
+	require.False(t, cancel(f.UserID, uuid.NewString()).Affected)
+	require.False(t, cancel(f.UserID, queued.InputIdempotencyKey).Affected)
+	result := cancel(f.UserID, current.InputIdempotencyKey)
+	require.True(t, result.Affected)
+	require.True(t, result.RuntimeCancelRequested)
+	repeated := cancel(f.UserID, current.InputIdempotencyKey)
+	require.False(t, repeated.Affected)
+	require.False(t, repeated.RuntimeCancelRequested)
+
+	for _, id := range []uuid.UUID{queued.ID, steering.ID} {
+		var state string
+		require.NoError(t, f.Store.pool.QueryRow(ctx, "SELECT state FROM agent_inputs WHERE id=$1", id).Scan(&state))
+		require.Equal(t, "received", state)
+	}
+
+	require.NoError(t, store.ReleaseAgentRuntimeLock(ctx, testProjectID, f.AgentID, f.Lock.ID))
+	requireAgentWakeupCoverage(t, ctx, f.Store, testProjectID, f.AgentID)
+	next, err := store.AcquireAgentRuntimeLock(ctx, testProjectID, f.AgentID,
+		testWorkerProcessID, testAgentRuntimeLockLeaseDuration)
+	require.NoError(t, err)
+	_, found = admitNextAgentInputAndOpenTurnForTest(t, ctx, f.Store, testProjectID, f.AgentID, next.ID)
+	require.True(t, found)
+	stale := cancel(f.UserID, current.InputIdempotencyKey)
+	require.False(t, stale.Affected)
+	require.False(t, stale.RuntimeCancelRequested)
+}
+
+func TestConditionalCancelSkipsMixedActorTurn(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newProcessDaemonFixture(t, ctx, "conditional_cancel_shared")
+	store := f.Store.Execution()
+	other := mustCreateProjectOperatorUser(t, ctx, f.Store, "conditional-shared@example.com", "Other member")
+	var inputs []executionstore.AgentInputRecord
+	for _, userID := range []uuid.UUID{f.UserID, other.ID} {
+		input, _, _, err := store.CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
+			ProjectID: testProjectID, AgentID: f.AgentID, Actor: mustOmnaraActorParams(t, userID),
+			ContentBlocks: json.RawMessage(`[{"type":"text","text":"hello"}]`), DeliveryMode: executionstore.DeliveryModeSteering,
+			IdempotencyKey: uuid.NewString(),
+		})
+		require.NoError(t, err)
+		inputs = append(inputs, input)
+	}
+	turn, found := admitNextAgentInputAndOpenTurnForTest(t, ctx, f.Store, testProjectID, f.AgentID, f.Lock.ID)
+	require.True(t, found)
+	require.Len(t, turn.Inputs, 2)
+	require.Equal(t, inputs[1].ID, turn.Inputs[1].ID)
+	result, err := store.CancelAgent(ctx, executionstore.CancelAgentInput{
+		ProjectID: testProjectID, AgentID: f.AgentID, Actor: mustOmnaraActorParams(t, other.ID),
+		ForInputIdempotencyKey: &inputs[1].InputIdempotencyKey,
+	})
+	require.NoError(t, err)
+	require.False(t, result.Affected)
+	require.False(t, result.RuntimeCancelRequested)
+}

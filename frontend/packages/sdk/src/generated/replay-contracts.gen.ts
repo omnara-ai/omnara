@@ -49,6 +49,7 @@ export const knownOperations: ReadonlySet<string> = new Set([
   "GET /orgs/{orgID}/machines",
   "GET /orgs/{orgID}/machines/{machineID}",
   "GET /orgs/{orgID}/machines/{machineID}/daemon-tokens",
+  "GET /orgs/{orgID}/me/agent-panel",
   "GET /orgs/{orgID}/members",
   "GET /orgs/{orgID}/members/{userID}/projects",
   "GET /orgs/{orgID}/memory-stores",
@@ -126,6 +127,7 @@ export const knownOperations: ReadonlySet<string> = new Set([
   "PATCH /orgs/{orgID}/api-keys/{keyID}",
   "PATCH /orgs/{orgID}/budgets/{budgetID}",
   "PATCH /orgs/{orgID}/machines/{machineID}",
+  "PATCH /orgs/{orgID}/me/agent-panel",
   "PATCH /orgs/{orgID}/members/{userID}",
   "PATCH /orgs/{orgID}/projects/{projectID}",
   "PATCH /orgs/{orgID}/projects/{projectID}/agent-profiles/{agentProfileID}",
@@ -148,6 +150,7 @@ export const knownOperations: ReadonlySet<string> = new Set([
   "POST /orgs",
   "POST /orgs/{orgID}/api-keys",
   "POST /orgs/{orgID}/api-keys/{keyID}/revoke",
+  "POST /orgs/{orgID}/assistant-agents",
   "POST /orgs/{orgID}/budgets",
   "POST /orgs/{orgID}/invitations",
   "POST /orgs/{orgID}/machine-pools",
@@ -213,6 +216,7 @@ export const knownOperations: ReadonlySet<string> = new Set([
 
 export const keyedOperations: ReadonlySet<string> = new Set([
   "POST /orgs",
+  "POST /orgs/{orgID}/assistant-agents",
   "POST /orgs/{orgID}/machines",
   "POST /orgs/{orgID}/projects",
   "POST /orgs/{orgID}/projects/{projectID}/agent-configs/edit",

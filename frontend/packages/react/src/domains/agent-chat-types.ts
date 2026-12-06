@@ -9,6 +9,7 @@ import type {
   openAgentEventStream,
   OpenAgentEventStreamOptions,
   sdk,
+  ToolCallUpdate,
 } from '@omnara/sdk'
 import type { QueryClient, QueryStatus } from '@tanstack/react-query'
 
@@ -25,6 +26,7 @@ export type AgentChatSource = 'web' | 'cli'
 
 export interface AgentChatOptions {
   source: AgentChatSource
+  getContext?: (idempotencyKey: string) => string
 }
 
 export type CreateAgentInputOptions = Parameters<typeof sdk.createAgentInput<true>>[0]
@@ -110,4 +112,9 @@ export interface UseAgentChatResult {
   loadOlderMessages: () => void
   sendMessage: (message: AgentChatMessageInput) => Promise<void>
   inputBacklog: AgentInputBacklogControls
+  subscribeToolCallUpdates: (listener: ToolCallUpdateListener) => () => void
+  sentInput: (idempotencyKey: string | undefined) => boolean
+  localTurnInputKey: () => Promise<string | undefined>
 }
+
+export type ToolCallUpdateListener = (update: ToolCallUpdate) => void

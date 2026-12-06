@@ -116,7 +116,7 @@ func prepareCreateAgentContentInput(
 		))
 	}
 	if input.IdempotencyKey != "" && input.IdempotencyScope == "" {
-		input.IdempotencyScope = "content_input"
+		input.IdempotencyScope = agentexecution.ContentInputIdempotencyScope
 	}
 	return input, nil
 }

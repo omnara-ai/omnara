@@ -12,10 +12,18 @@ import (
 )
 
 type ActivateConfigInput struct {
-	ConfigID       uuid.UUID
-	ActorID        uuid.UUID
-	IdempotencyKey string
-	Metadata       json.RawMessage
+	ConfigID                   uuid.UUID
+	ActorID                    uuid.UUID
+	IdempotencyKey             string
+	Metadata                   json.RawMessage
+	AssistantDefinitionVersion int32
+}
+
+func optionalDefinitionVersion(n int32) *int32 {
+	if n == 0 {
+		return nil
+	}
+	return &n
 }
 
 type ActivatedConfig struct {
@@ -84,7 +92,8 @@ func (h *Handle) ActivateConfig(ctx context.Context, input ActivateConfigInput) 
 			return ActivatedConfig{}, storeerr.ErrStateTransitionConflict
 		}
 		n, err = q.ActivateExecutionConfig(ctx, h.unit.DB(), executiondb.ActivateExecutionConfigParams{
-			AgentID: h.route.AgentID, ProjectID: h.route.ProjectID, ConfigID: input.ConfigID})
+			AgentID: h.route.AgentID, ProjectID: h.route.ProjectID, ConfigID: input.ConfigID,
+			AssistantDefinitionVersion: optionalDefinitionVersion(input.AssistantDefinitionVersion)})
 		if err != nil {
 			return ActivatedConfig{}, err
 		}

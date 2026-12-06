@@ -266,10 +266,12 @@ type ProjectModelGrantRecord struct {
 }
 
 type ListProjectModelGrantsInput struct {
-	OrgID     uuid.UUID
-	ProjectID uuid.UUID
-	Limit     int
-	List      listing.Options
+	ConfiguredModelFilter *uuid.UUID
+	ClusterProviderFilter *uuid.UUID
+	OrgID                 uuid.UUID
+	ProjectID             uuid.UUID
+	Limit                 int
+	List                  listing.Options
 }
 
 type ConfiguredModelSummaryRecord struct {

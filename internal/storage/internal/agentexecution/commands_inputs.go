@@ -14,6 +14,8 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 )
 
+const ContentInputIdempotencyScope = "content_input"
+
 type ReceiveContentInput struct {
 	capacityExempt      bool
 	ActorID             uuid.UUID

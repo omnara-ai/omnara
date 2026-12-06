@@ -1,0 +1,173 @@
+import { schemas } from '@omnara/sdk'
+import { expect, type Locator, type Page, type Request, test } from '@playwright/test'
+
+import {
+  expectClearOfAssistantLauncher,
+  installFailureTracking,
+  requiredEnvironmentVariable,
+  signIn,
+} from './helpers'
+import { fetchLocalAPI } from './transport'
+
+const desktop = { width: 1280, height: 720 }
+const mobile = { width: 390, height: 844 }
+
+async function box(locator: Locator) {
+  const rect = await locator.boundingBox()
+  if (!rect) throw new Error('Element is not rendered')
+  return rect
+}
+
+async function expectFloatingLauncher(page: Page, action: Locator) {
+  for (const viewport of [desktop, mobile]) {
+    await page.setViewportSize(viewport)
+    await expectClearOfAssistantLauncher(page, action)
+    const shell = await box(page.locator('[data-slot="sidebar-inset"]'))
+    const launcher = await box(page.getByRole('button', { name: 'Assistant', exact: true }))
+    expect(shell.height).toBe(viewport.height)
+    expect(launcher.width).toBeLessThanOrEqual(48)
+    expect(viewport.width - launcher.x - launcher.width).toBeLessThanOrEqual(24)
+  }
+  await page.setViewportSize(desktop)
+}
+
+async function resetPanel(page: Page, orgID: string) {
+  const panelURL = new URL(`/api/v1/orgs/${orgID}/me/agent-panel`, page.url()).href
+  const cookies = await page.context().cookies(panelURL)
+  const csrf =
+    cookies.find((cookie) => cookie.name === '__Host-omnara_csrf') ??
+    cookies.find((cookie) => cookie.name === 'omnara_csrf')
+  if (!csrf) throw new Error('Missing CSRF cookie')
+  const reset = await fetchLocalAPI(page, panelURL, {
+    method: 'PATCH',
+    headers: { 'X-Omnara-CSRF': csrf.value, Origin: new URL(panelURL).origin },
+    data: { agent_id: null },
+  })
+  expect(reset.ok()).toBe(true)
+  expect(schemas.zGetAgentPanelResponse.parse(await reset.json())).toMatchObject({
+    state: 'empty',
+  })
+}
+
+test('creates an assistant, isolates it across organizations, and restores the saved selection on return', async ({
+  page,
+}, testInfo) => {
+  const failures = installFailureTracking(page)
+  const streams = new Set<Request>()
+  page.on('request', (request) => {
+    if (request.url().includes('/events/stream')) streams.add(request)
+  })
+  page.on('requestfailed', (request) => streams.delete(request))
+  page.on('requestfinished', (request) => streams.delete(request))
+  const email = requiredEnvironmentVariable('OMNARA_WEB_E2E_PANEL_EMAIL')
+  const orgName = requiredEnvironmentVariable('OMNARA_WEB_E2E_ORG_NAME')
+  const otherOrg = requiredEnvironmentVariable('OMNARA_WEB_E2E_SWITCH_ORG_NAME')
+  const projectID = requiredEnvironmentVariable('OMNARA_WEB_E2E_PROJECT_ID')
+  await signIn(page, email, `/projects/${projectID}/agents`)
+  const me = schemas.zGetCurrentUserResponse.parse(
+    await (await fetchLocalAPI(page, new URL('/api/v1/me', page.url()).href)).json(),
+  )
+  const org = me.orgs.find((item) => item.name === orgName)
+  if (!org) throw new Error('Missing test organization')
+  await resetPanel(page, org.id)
+  await page.reload()
+  await page.getByRole('button', { name: 'Assistant', exact: true }).click()
+  const panel = page.getByRole('dialog', { name: 'Assistant', exact: true })
+  await expect(
+    panel.getByRole('button', { name: 'Create new', exact: true, pressed: true }),
+  ).toBeVisible()
+  await expect(panel.getByRole('button', { name: 'Create assistant', exact: true })).toBeEnabled()
+  const creation = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'POST' && response.url().endsWith('/assistant-agents'),
+  )
+  await panel.getByRole('button', { name: 'Create assistant', exact: true }).click()
+  const created = schemas.zCreateAssistantAgentResponse.parse(await (await creation).json())
+  await expect(panel.getByText('Omnara assistant', { exact: true })).toBeVisible()
+  await expect(panel.getByText('How can I help?', { exact: true })).toBeVisible()
+  await expect(
+    panel.getByRole('button', { name: 'Help me build an agent', exact: true }),
+  ).toBeVisible()
+  const composer = panel.getByRole('textbox')
+  await expect(composer).toBeEnabled()
+  await expect.poll(() => streams.size).toBe(1)
+  async function send(text: string) {
+    await composer.fill(text)
+    const sent = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'POST' &&
+        response.url().endsWith(`/agents/${created.agent_id}/inputs`),
+    )
+    await composer.press('Enter')
+    return schemas.zCreateAgentInputResponse.parse(await (await sent).json()).agent_input
+  }
+
+  const pending = await send('Show me how to get started.')
+  const stopped = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'POST' &&
+      response.url().endsWith(`/agents/${created.agent_id}/cancel`),
+  )
+  await panel.getByRole('button', { name: 'Close assistant' }).click()
+  const canceled = await stopped
+  expect(canceled.request().postDataJSON()).toEqual({
+    for_input_idempotency_key: pending.input_idempotency_key,
+  })
+  expect(schemas.zCancelAgentResponse.parse(await canceled.json()).affected).toBe(true)
+  await page.getByRole('button', { name: 'Assistant', exact: true }).click()
+
+  const question = 'Which models can this project use?'
+  const input = await send(question)
+  const context = input.content_blocks?.find(
+    (block) => block.type === 'text' && block.metadata?.omnara_hidden === 'true',
+  )
+  if (context?.type !== 'text') throw new Error('Missing page context')
+  expect(context.text).toContain(org.id)
+  expect(context.text).toContain(created.agent_id)
+  await expect(panel).not.toContainText('Dashboard page context')
+  await composer.fill('Private draft in the original org')
+  await page.getByRole('button', { name: orgName }).click()
+  await page.getByRole('menuitem', { name: otherOrg, exact: true }).click()
+  const home = page.getByRole('region', { name: 'Assistant', exact: true })
+  await expect(home.getByRole('button', { name: 'Connect existing' })).toBeVisible()
+  await expect(home.getByRole('textbox')).toHaveCount(0)
+  await expect.poll(() => streams.size).toBe(0)
+  await page.getByRole('button', { name: otherOrg }).click()
+  await page.getByRole('menuitem', { name: orgName, exact: true }).click()
+  await page.goto(`/projects/${projectID}/agents`)
+  await page.getByRole('button', { name: 'Assistant', exact: true }).click()
+  await expect(panel.getByText(question, { exact: true })).toBeVisible()
+  await expect(composer).toHaveValue('')
+  await panel.getByRole('button', { name: 'Close assistant' }).click()
+  await expect.poll(() => streams.size).toBe(0)
+  await page.reload()
+  await expect(panel).toBeHidden()
+  await page.getByRole('button', { name: 'Assistant', exact: true }).click()
+  await expect(panel.getByText(question, { exact: true })).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('assistant-desktop.png') })
+  await page.setViewportSize(mobile)
+  await expect(panel).toBeInViewport({ ratio: 1 })
+  await expect(composer).toBeInViewport()
+  await page.screenshot({ path: testInfo.outputPath('assistant-mobile.png') })
+  await page.setViewportSize(desktop)
+  await panel.getByRole('button', { name: 'Open agent', exact: true }).click()
+  await expect(page).toHaveURL(`/projects/${projectID}/agents/${created.agent_id}/chat`)
+  await expect(page.getByRole('button', { name: orgName })).toBeVisible()
+  await expectFloatingLauncher(page, page.getByRole('button', { name: 'Send message' }))
+  await page.goto(`/projects/${projectID}/agents/new`)
+  await expectFloatingLauncher(page, page.getByRole('button', { name: 'Create & launch agent' }))
+  await page.setViewportSize({ width: desktop.width, height: 360 })
+  await page.goto(`/projects/${projectID}/agents/${created.agent_id}/events`)
+  const addSchedule = page
+    .locator('[data-slot="sidebar-group"]')
+    .filter({ has: page.getByText('Schedules', { exact: true }) })
+    .getByRole('button', { name: 'Add', exact: true })
+  await expectClearOfAssistantLauncher(page, addSchedule, [768, desktop.width])
+  await page.setViewportSize(desktop)
+  for (const path of ['/user/account', '/device']) {
+    await page.goto(path)
+    await expect(page.getByRole('button', { name: 'Assistant', exact: true })).toHaveCount(0)
+  }
+  await resetPanel(page, org.id)
+  expect(failures).toEqual([])
+})
