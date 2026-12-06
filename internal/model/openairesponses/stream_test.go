@@ -82,6 +82,32 @@ func TestOpenAIConsumeStreamEmitsDeltasAndParsesTerminal(t *testing.T) {
 	require.Equal(t, 3, deltas, "expected 3 delta events")
 }
 
+func TestOpenAIConsumeStreamStreamsVeniceReasoningDeltas(t *testing.T) {
+	completed := `{"id":"resp_1","status":"completed","output":[` +
+		`{"id":"rs_1","type":"reasoning","status":"completed","summary":["We need 391."]},` +
+		`{"id":"msg_1","type":"message","content":[{"type":"output_text","text":"391"}]}]}`
+	stream := openAIDataOnlySSE(
+		`{"type":"response.output_item.added","item":{"type":"reasoning","id":"rs_1","status":"in_progress"}}`,
+		`{"type":"response.reasoning.delta","item_id":"rs_1","delta":"We need"}`,
+		`{"type":"response.reasoning.delta","item_id":"rs_1","delta":" 391."}`,
+		`{"type":"response.output_item.done","item":{"type":"reasoning","id":"rs_1","status":"completed",`+
+			`"summary":["We need 391."]}}`,
+		`{"type":"response.completed","response":`+completed+`}`,
+	)
+	sink := &recordingSink{}
+	resp, err := consumeOpenAIStream(t, stream, sink)
+	require.NoError(t, err)
+	var thinking strings.Builder
+	for _, event := range sink.events {
+		if event.Kind == model.StreamEventThinkingDelta {
+			thinking.WriteString(event.Delta)
+		}
+	}
+	require.Equal(t, "We need 391.", thinking.String())
+	require.Equal(t, model.ResponsePartTypeReasoning, resp.Content[0].Type)
+	require.Equal(t, "We need 391.", resp.Content[0].Text)
+}
+
 func TestOpenAIConsumeStreamUsesPayloadTypeForDataOnlyFrames(t *testing.T) {
 	completed := `{"id":"resp_azure","model":"gpt-test","status":"completed",` +
 		`"output":[{"id":"msg_1","type":"message","content":[{"type":"output_text","text":"hello"}]}]}`

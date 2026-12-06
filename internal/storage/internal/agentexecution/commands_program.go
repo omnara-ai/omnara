@@ -40,6 +40,7 @@ type ProgramTool struct {
 	ClaimID   uuid.UUID
 	ResultID  uuid.UUID
 	Created   bool
+	Applied   bool
 }
 
 type ProgramToolRef struct {
@@ -484,13 +485,21 @@ func (h *Handle) ReleaseProgramTool(ctx context.Context, ref ProgramToolRef) err
 		if err != nil {
 			return struct{}{}, err
 		}
-		if (row.State != "ready" && row.State != "running") || !programToolClaimedBy(row, ref.ClaimID) {
+		if !programToolClaimedBy(row, ref.ClaimID) {
 			return struct{}{}, storeerr.ErrProgramToolCallClaimLost
 		}
-		if err = h.transitionProgramTool(ctx, row, "ready", uuid.Nil, 0); err != nil {
+		next := "ready"
+		switch row.State {
+		case "ready", "running":
+		case "awaiting_authorization":
+			next = row.State
+		default:
+			return struct{}{}, storeerr.ErrProgramToolCallClaimLost
+		}
+		if err = h.transitionProgramTool(ctx, row, next, uuid.Nil, 0); err != nil {
 			return struct{}{}, err
 		}
-		if row.State != "ready" {
+		if row.State == "running" {
 			h.readyProgramToolNotification(row, nil)
 		}
 		return struct{}{}, nil
@@ -621,6 +630,7 @@ func (h *Handle) completeProgramTool(
 	h.programToolNotification(row, "completed", interaction)
 	record := programToolRecord(row)
 	record.State, record.ClaimID, record.ResultID = "completed", uuid.Nil, id
+	record.Applied = true
 	return record, nil
 }
 

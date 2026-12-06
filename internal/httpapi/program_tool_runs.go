@@ -4,12 +4,15 @@ import (
 	"context"
 	"math/rand/v2"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/benbjohnson/clock"
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/harness/tools"
+	"github.com/omnara-ai/omnara/internal/log/logent"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	logpkg "github.com/omnara-ai/omnara/observability/wideevent"
 )
 
 const (
@@ -251,17 +254,25 @@ func (s *Server) startProgramToolRun(
 				log.Error("program tool call panicked", "panic", recovered)
 			}
 		}()
-		if !acquired && !s.programToolRuns.acquire(ctx, abandoned) {
-			return
+		var startDelay time.Duration
+		if !acquired {
+			waitStarted := s.timer.Now()
+			s.programToolMetrics.StartWaiting()
+			if !s.programToolRuns.acquire(ctx, abandoned) {
+				s.programToolMetrics.StopWaiting()
+				return
+			}
+			startDelay = s.timer.Since(waitStarted)
+			s.programToolMetrics.RecordStartDelay(startDelay)
 		}
 		defer s.programToolRuns.release()
-		s.executeProgramToolCall(ctx, run.stop, ref)
+		s.executeProgramToolCall(ctx, run.stop, ref, startDelay)
 	}()
 	return run, true
 }
 
 func (s *Server) executeProgramToolCall(
-	ctx context.Context, cancel context.CancelFunc, ref executionstore.ProgramToolCallRef,
+	ctx context.Context, cancel context.CancelFunc, ref executionstore.ProgramToolCallRef, startDelay time.Duration,
 ) {
 	log := s.log.With("agent_id", ref.AgentID, "tool_call_id", ref.ToolCallID)
 	ref.ClaimID = uuid.New()
@@ -272,6 +283,11 @@ func (s *Server) executeProgramToolCall(
 		}
 		return
 	}
+	started := s.timer.Now()
+	phase := programToolPhaseName(claim.Phase)
+	ctx, event := logent.ProgramToolCallExecution(logpkg.WithLogger(ctx, s.log), claim, phase, startDelay)
+	defer event.Done(context.WithoutCancel(ctx))
+	var lost atomic.Bool
 	renewed := make(chan struct{})
 	go func() {
 		defer close(renewed)
@@ -289,6 +305,7 @@ func (s *Server) executeProgramToolCall(
 			switch {
 			case err == nil, ctx.Err() != nil:
 			case programToolClaimGone(err):
+				lost.Store(true)
 				cancel()
 				return
 			default:
@@ -297,17 +314,18 @@ func (s *Server) executeProgramToolCall(
 		}
 	}()
 	scope := tools.NewAsyncExecutionScope(nil)
-	err = s.programToolExecutor.RunProgramToolCall(tools.WithAsyncExecutionScope(ctx, scope), claim,
-		programToolCallLease)
+	report, _ := s.programToolExecutor.RunProgramToolCall(tools.WithAsyncExecutionScope(ctx, scope),
+		claim, programToolCallLease)
 	scope.Seal()
 	<-scope.Done()
-	for _, err := range []error{err, scope.Err()} {
-		if err != nil && !programToolClaimGone(err) && ctx.Err() == nil {
-			log.Error("program tool call failed", "tool", claim.Name, "error", err)
-		}
-	}
+	interrupted := ctx.Err() != nil
+	failure := report.Failure()
 	cancel()
 	<-renewed
+	committed, ok := report.Result()
+	result := programToolExecutionResult(committed, ok, failure, lost.Load() || report.Lost(), interrupted)
+	s.programToolMetrics.RecordExecution(programToolMetricName(claim.Name), phase, result, s.timer.Since(started))
+	logent.ProgramToolCallExecutionResult(ctx, result, failure)
 }
 
 type programToolDriver struct {

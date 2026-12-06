@@ -27,7 +27,7 @@ type countingProgramToolExecutor struct {
 
 func (e countingProgramToolExecutor) RunProgramToolCall(
 	ctx context.Context, claim executionstore.ProgramToolCallClaim, lease time.Duration,
-) error {
+) (*tools.ProgramPhaseReport, error) {
 	switch claim.Phase {
 	case executionstore.ProgramToolCallPhaseAuthorize:
 		e.authorized.Add(1)

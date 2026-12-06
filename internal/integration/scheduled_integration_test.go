@@ -23,6 +23,7 @@ import (
 type scheduledTestProvider struct {
 	integrationConsumerProvider
 	posts, ensures int
+	openings       []string
 	root           integrationdefinition.Scope
 	publish        func(context.Context) error
 	ensure         func(context.Context) error
@@ -31,7 +32,7 @@ type scheduledTestProvider struct {
 func (p *scheduledTestProvider) PublishScheduledRoot(
 	ctx context.Context,
 	_ integrationstore.IntegrationRecord,
-	_ integrationdefinition.ScheduledThreadLaunch,
+	launch integrationdefinition.ScheduledThreadLaunch,
 	_ uuid.UUID,
 	check func(context.Context) error,
 ) (integrationdefinition.Scope, error) {
@@ -39,6 +40,7 @@ func (p *scheduledTestProvider) PublishScheduledRoot(
 		return integrationdefinition.Scope{}, err
 	}
 	p.posts++
+	p.openings = append(p.openings, launch.OpeningMessage)
 	if p.publish != nil {
 		if err := p.publish(ctx); err != nil {
 			return integrationdefinition.Scope{}, err

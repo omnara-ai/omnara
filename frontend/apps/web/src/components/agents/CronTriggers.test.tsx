@@ -643,9 +643,7 @@ it.each([null, now])(
       />,
     )
     await waitForUI(() => {
-      expect(container.textContent).toContain(
-        lastFiredAt ? 'Last run: details not retained' : 'Not run yet',
-      )
+      expect(container.textContent).toContain('No recent run details')
     })
     expect(container.textContent).not.toContain('Failing')
     expect(container.textContent).not.toContain('failed')

@@ -66,6 +66,7 @@ export function IntegrationSchedules({
         query={query}
         emptyMessage="No schedules yet."
         plain
+        runDisabled={integration.state !== 'active'}
       />
       {canManage && integration.state === 'active' && creating && (
         <CreateCronTriggerDialog

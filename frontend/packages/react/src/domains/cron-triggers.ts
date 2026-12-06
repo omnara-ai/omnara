@@ -1,8 +1,15 @@
-import { type ListCronTriggersData, sdk, type UpdateCronTriggerRequest } from '@omnara/sdk'
+import {
+  type CronTrigger,
+  type ListCronTriggersData,
+  sdk,
+  type UpdateCronTriggerRequest,
+} from '@omnara/sdk'
 import { listCronTriggersInfiniteOptions, listCronTriggersQueryKey } from '@omnara/sdk/tanstack'
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 
 import { useOmnaraClient } from '../omnara-client'
+import { agentInputBacklogQueryKey } from './agent-input-backlog'
+import { invalidateAgentLists } from './agents'
 import {
   type ListFilters,
   type ListSort,
@@ -89,6 +96,39 @@ export function useDeleteCronTrigger(orgID: string, projectID: string) {
       await queryClient.invalidateQueries({
         queryKey: listCronTriggersQueryKey({ path: { orgID, projectID }, client }),
       })
+    },
+  })
+}
+
+export function useRunCronTrigger(orgID: string, projectID: string) {
+  const client = useOmnaraClient()
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async (trigger: Pick<CronTrigger, 'id' | 'target'>) => {
+      const { data } = await sdk.runCronTrigger({
+        path: { orgID, projectID, cronTriggerID: trigger.id },
+        client,
+      })
+      return data
+    },
+    onSuccess: async (_data, trigger) => {
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: listCronTriggersQueryKey({ path: { orgID, projectID }, client }),
+        }),
+        trigger.target.type === 'profile'
+          ? invalidateAgentLists(queryClient, client, orgID, projectID)
+          : undefined,
+        trigger.target.type === 'agent'
+          ? queryClient.invalidateQueries({
+              queryKey: agentInputBacklogQueryKey(client, {
+                orgID,
+                projectID,
+                agentID: trigger.target.agent_id,
+              }),
+            })
+          : undefined,
+      ])
     },
   })
 }

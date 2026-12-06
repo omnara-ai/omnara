@@ -300,6 +300,15 @@ type responsesSummaryPart struct {
 	Text string `json:"text"`
 }
 
+func (p *responsesSummaryPart) UnmarshalJSON(data []byte) error {
+	if len(data) > 0 && data[0] == '"' {
+		*p = responsesSummaryPart{Type: "summary_text"}
+		return json.Unmarshal(data, &p.Text)
+	}
+	type summaryPart responsesSummaryPart
+	return json.Unmarshal(data, (*summaryPart)(p))
+}
+
 func reasoningSummaryText(item responsesOutputItem) string {
 	var b strings.Builder
 	for _, summary := range item.Summary {

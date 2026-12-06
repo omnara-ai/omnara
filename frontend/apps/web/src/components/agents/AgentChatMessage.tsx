@@ -16,8 +16,8 @@ import { CircleDashed } from '@/components/icons'
 import { Bubble, BubbleContent } from '@/components/ui/bubble'
 import { Message, MessageContent, MessageHeader } from '@/components/ui/message'
 import {
+  isInsufficientCreditsCode,
   isInsufficientCreditsModelError,
-  isInsufficientCreditsToolError,
 } from '@/lib/insufficient-credits'
 import { useWebConfig } from '@/lib/web-config'
 
@@ -140,7 +140,7 @@ export function AgentChatMessage({
     message.parts.some(
       (part) =>
         (part.type === 'data-model-error' && isInsufficientCreditsModelError(part.data.text)) ||
-        (part.type === 'dynamic-tool' && isInsufficientCreditsToolError(part.toolErrorCode)),
+        (part.type === 'dynamic-tool' && isInsufficientCreditsCode(part.toolErrorCode)),
     )
 
   return (

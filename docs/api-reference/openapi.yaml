@@ -5232,6 +5232,62 @@ paths:
           $ref: '#/components/responses/ClientError'
         '5XX':
           $ref: '#/components/responses/ServerError'
+  /orgs/{orgID}/projects/{projectID}/cron-triggers/{cronTriggerID}/run:
+    parameters:
+      - name: orgID
+        in: path
+        description: Organization ID (org_...).
+        required: true
+        schema:
+          type: string
+          pattern: '^org_[a-z2-7]{26}$'
+      - name: projectID
+        in: path
+        description: Project ID (proj_...).
+        required: true
+        schema:
+          type: string
+          pattern: '^proj_[a-z2-7]{26}$'
+      - name: cronTriggerID
+        in: path
+        description: Cron trigger ID (cron_...).
+        required: true
+        schema:
+          $ref: '#/components/schemas/CronTriggerID'
+    post:
+      operationId: runCronTrigger
+      tags: [Configs and Profiles]
+      summary: Run cron trigger
+      description: Runs the trigger once now without changing its schedule.
+      security:
+        - bearerAuth: []
+        - browserSessionCookie: []
+          csrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Cron trigger run started.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunCronTriggerResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '4XX':
+          $ref: '#/components/responses/ClientError'
+        '5XX':
+          $ref: '#/components/responses/ServerError'
   /orgs/{orgID}/projects/{projectID}/agents:
     parameters:
       - name: orgID
@@ -14639,6 +14695,21 @@ components:
           description: Whether the firing will be retried after the claim lease expires.
         failed_at:
           $ref: '#/components/schemas/Timestamp'
+        code:
+          type: string
+          description: Stable error code for programmatic handling; absent when none.
+          x-extensible-enum:
+            - managed_work_admission_denied
+    RunCronTriggerResponse:
+      type: object
+      additionalProperties: false
+      required: [agent_id]
+      properties:
+        agent_id:
+          oneOf:
+            - $ref: '#/components/schemas/AgentID'
+            - type: "null"
+          description: Agent that received the run, or null for integration targets.
     CreateCronTriggerRequest:
       type: object
       additionalProperties: false
@@ -14724,7 +14795,7 @@ components:
           oneOf:
             - $ref: '#/components/schemas/Timestamp'
             - type: "null"
-          description: When the trigger last fired, or null if it has never fired. For integration targets this means durable inbox handoff.
+          description: When the schedule last fired the trigger, or null if it never has. For integration targets this means durable inbox handoff.
         next_fire_at:
           oneOf:
             - $ref: '#/components/schemas/Timestamp'
@@ -14742,8 +14813,8 @@ components:
             - $ref: '#/components/schemas/CronTriggerLastRun'
             - type: "null"
           description: >-
-            Status of the latest accepted scheduled integration launch, scoped to this project and integration.
-            Null for ordinary cron, before any launch is accepted, or when retained details have expired.
+            Status of the latest accepted integration launch, scheduled or run manually, scoped to this project and
+            integration. Null for ordinary cron, before any launch is accepted, or when retained details have expired.
             Never falls back to an older launch. Schedule firing failures remain separate in failure_report.
             Deleting or disabling a schedule does not cancel launch work already accepted by the integration.
         created_at:

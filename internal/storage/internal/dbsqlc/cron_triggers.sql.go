@@ -141,6 +141,83 @@ func (q *Queries) CronTriggerClaimIsLive(ctx context.Context, arg CronTriggerCla
 	return live, err
 }
 
+const cronTriggerManagedWorkDenied = `-- name: CronTriggerManagedWorkDenied :one
+SELECT EXISTS (
+    SELECT 1
+    FROM agent_configs config
+    JOIN agent_config_definitions definition
+      ON definition.project_id = config.project_id AND definition.id = config.definition_id
+    JOIN configured_models model
+      ON model.org_id = definition.org_id AND model.id = definition.configured_model_id AND model.deleted_at IS NULL
+    JOIN model_provider_configs provider
+      ON provider.org_id = model.org_id AND provider.id = model.model_provider_config_id
+     AND provider.deleted_at IS NULL
+    JOIN org_managed_work_admission admission ON admission.org_id = config.org_id
+    WHERE config.project_id = $1
+      AND config.id IN (
+          SELECT version.agent_config_id
+          FROM agent_profiles profile
+          JOIN agent_profile_versions version
+            ON version.project_id = profile.project_id AND version.profile_id = profile.id
+           AND version.id = profile.current_version_id
+          WHERE profile.project_id = $1
+            AND profile.id = $2::uuid
+            AND profile.deleted_at IS NULL
+          UNION ALL
+          SELECT agent.current_config_id
+          FROM agents agent
+          WHERE agent.project_id = $1
+            AND agent.id = $3::uuid
+          UNION ALL
+          SELECT $4::uuid
+      )
+      AND NOT admission.new_managed_work_allowed
+      AND (
+          provider.management_kind = 'cluster'
+          OR (
+              $5::boolean
+              AND EXISTS (
+                  SELECT 1
+                  FROM jsonb_array_elements(
+                      coalesce(definition.compiled_definition->'machine_sources', '[]'::jsonb)
+                  ) AS source(machine)
+                  JOIN machine_pools pool
+                    ON pool.org_id = config.org_id
+                   AND pool.id = (source.machine->>'machine_pool_id')::uuid
+                  JOIN project_machine_pool_grants pool_grant
+                    ON pool_grant.org_id = pool.org_id
+                   AND pool_grant.project_id = config.project_id
+                   AND pool_grant.machine_pool_id = pool.id
+                  WHERE coalesce((source.machine->>'initial_num_machines')::integer, 0) > 0
+                    AND pool.management_kind = 'cluster'
+                    AND pool.deleted_at IS NULL
+              )
+          )
+      )
+)::boolean AS denied
+`
+
+type CronTriggerManagedWorkDeniedParams struct {
+	ProjectID       uuid.UUID
+	AgentProfileID  *uuid.UUID
+	AgentID         *uuid.UUID
+	AgentConfigID   *uuid.UUID
+	IncludeMachines bool
+}
+
+func (q *Queries) CronTriggerManagedWorkDenied(ctx context.Context, arg CronTriggerManagedWorkDeniedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, cronTriggerManagedWorkDenied,
+		arg.ProjectID,
+		arg.AgentProfileID,
+		arg.AgentID,
+		arg.AgentConfigID,
+		arg.IncludeMachines,
+	)
+	var denied bool
+	err := row.Scan(&denied)
+	return denied, err
+}
+
 const deleteCronTrigger = `-- name: DeleteCronTrigger :execrows
 UPDATE cron_triggers
 SET deleted_at = statement_timestamp(),
@@ -832,21 +909,23 @@ func (q *Queries) ListCronTriggersForProject(ctx context.Context, arg ListCronTr
 
 const recordCronTriggerFailure = `-- name: RecordCronTriggerFailure :execrows
 UPDATE cron_triggers
-SET failure_report = jsonb_build_object(
+SET failure_report = jsonb_strip_nulls(jsonb_build_object(
         'message', $1::text,
         'will_retry', $2::boolean,
-        'failed_at', to_char(statement_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
-    ),
+        'failed_at', to_char(statement_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+        'code', $3::text
+    )),
     updated_at = statement_timestamp()
-WHERE project_id = $3
-  AND id = $4
-  AND claim_token = $5
+WHERE project_id = $4
+  AND id = $5
+  AND claim_token = $6
   AND deleted_at IS NULL
 `
 
 type RecordCronTriggerFailureParams struct {
 	FailureMessage string
 	WillRetry      bool
+	Code           *string
 	ProjectID      uuid.UUID
 	ID             uuid.UUID
 	ClaimToken     *uuid.UUID
@@ -856,6 +935,7 @@ func (q *Queries) RecordCronTriggerFailure(ctx context.Context, arg RecordCronTr
 	result, err := q.db.Exec(ctx, recordCronTriggerFailure,
 		arg.FailureMessage,
 		arg.WillRetry,
+		arg.Code,
 		arg.ProjectID,
 		arg.ID,
 		arg.ClaimToken,
@@ -981,6 +1061,26 @@ func (q *Queries) SetCronTriggerIntegrationReceipt(ctx context.Context, arg SetC
 		arg.ID,
 		arg.ClaimToken,
 	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setCronTriggerRunIntegrationReceipt = `-- name: SetCronTriggerRunIntegrationReceipt :execrows
+UPDATE cron_triggers
+SET last_integration_receipt_id = $1, updated_at = statement_timestamp()
+WHERE project_id = $2 AND id = $3 AND deleted_at IS NULL
+`
+
+type SetCronTriggerRunIntegrationReceiptParams struct {
+	ReceiptID *uuid.UUID
+	ProjectID uuid.UUID
+	ID        uuid.UUID
+}
+
+func (q *Queries) SetCronTriggerRunIntegrationReceipt(ctx context.Context, arg SetCronTriggerRunIntegrationReceiptParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setCronTriggerRunIntegrationReceipt, arg.ReceiptID, arg.ProjectID, arg.ID)
 	if err != nil {
 		return 0, err
 	}

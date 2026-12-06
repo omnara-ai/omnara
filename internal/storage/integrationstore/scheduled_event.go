@@ -19,7 +19,12 @@ import (
 type ScheduledIntegrationEvent struct {
 	TriggerID  uuid.UUID               `json:"trigger_id"`
 	Occurrence cronschedule.Occurrence `json:"occurrence"`
-	Settings   json.RawMessage         `json:"settings"`
+	Settings   json.RawMessage         `json:"settings,omitempty"`
+	SkipNotice *ScheduledSkipNotice    `json:"skip_notice,omitempty"`
+}
+
+type ScheduledSkipNotice struct {
+	ChannelID string `json:"channel_id"`
 }
 
 type AcceptScheduledIntegrationEventInput struct {
@@ -54,10 +59,12 @@ func (s *Store) AcceptScheduledIntegrationEventTx(
 	if integration.State != IntegrationStateActive {
 		return IntegrationInboxRecord{}, false, storeerr.ErrUnauthorized
 	}
-	if _, err := integrationdefinition.ValidateScheduleSettings(
-		integration.IntegrationKind, input.Event.Settings,
-	); err != nil {
-		return IntegrationInboxRecord{}, false, storeerr.InvalidRequest(err)
+	if input.Event.SkipNotice == nil {
+		if _, err := integrationdefinition.ValidateScheduleSettings(
+			integration.IntegrationKind, input.Event.Settings,
+		); err != nil {
+			return IntegrationInboxRecord{}, false, storeerr.InvalidRequest(err)
+		}
 	}
 	row, err := q.InsertScheduledIntegrationEventReceipt(ctx, dbsqlc.InsertScheduledIntegrationEventReceiptParams{
 		ProjectID: input.ProjectID, IntegrationID: input.IntegrationID, ReceiptKey: input.ReceiptKey, Payload: payload,
@@ -82,6 +89,10 @@ func (s ScheduledIntegrationEvent) validate() error {
 	if s.TriggerID == uuid.Nil || s.Occurrence.DueAt.IsZero() || s.Occurrence.FiredAt.IsZero() ||
 		strings.TrimSpace(s.Occurrence.Name) == "" {
 		return inboxInvalid("scheduled event requires an occurrence")
+	}
+	if (len(s.Settings) == 0) == (s.SkipNotice == nil) ||
+		(s.SkipNotice != nil && strings.TrimSpace(s.SkipNotice.ChannelID) == "") {
+		return inboxInvalid("scheduled event requires either settings or a skip notice channel")
 	}
 	if _, err := s.Occurrence.MessageData(); err != nil {
 		return storeerr.InvalidRequest(err)
@@ -125,6 +136,12 @@ func (r IntegrationInboxRecord) ValidateScheduledPlan(
 	}
 	if err := json.Unmarshal(plan, &frozen); err != nil || frozen.Recipients == nil {
 		return inboxInvalid("invalid scheduled plan")
+	}
+	if event.SkipNotice != nil {
+		if len(frozen.Recipients) != 0 {
+			return inboxInvalid("scheduled skip notice cannot launch")
+		}
+		return nil
 	}
 	facts := integrationdefinition.SchedulePlan{
 		IntegrationName: integration.Name, Occurrence: event.Occurrence, Settings: event.Settings,

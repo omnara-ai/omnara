@@ -75,28 +75,49 @@ func ProgramToolSearch(
 
 func (e Executor) RunProgramToolCall(
 	ctx context.Context, claim executionstore.ProgramToolCallClaim, lease time.Duration,
+) (*ProgramPhaseReport, error) {
+	report := &ProgramPhaseReport{}
+	return report, e.runProgramToolCall(ctx, claim, lease, report)
+}
+
+func (e Executor) runProgramToolCall(
+	ctx context.Context, claim executionstore.ProgramToolCallClaim, lease time.Duration, report *ProgramPhaseReport,
 ) error {
 	if e.Store == nil {
-		return errors.New("tool executor store is required")
+		err := errors.New("tool executor store is required")
+		report.failed(err)
+		return err
 	}
-	turn, err := e.programTurn(ctx, claim, lease)
+	turn, err := e.programTurn(ctx, claim, lease, report)
 	if err == nil {
 		err = e.runProgramPhase(ctx, turn, claim)
 	}
-	if err == nil || errors.Is(err, storeerr.ErrRuntimeLockInactive) {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, storeerr.ErrRuntimeLockInactive) {
+		report.failed(err)
 		return err
 	}
 	if ctx.Err() != nil {
-		return errors.Join(err, e.releaseInterruptedProgramToolCall(ctx, turn, claim))
+		if errors.Is(err, storeerr.ErrCommitOutcomeUnknown) {
+			report.failed(err)
+		}
+		releaseErr := e.releaseInterruptedProgramToolCall(ctx, turn, claim)
+		report.failed(releaseErr)
+		return errors.Join(err, releaseErr)
 	}
+	report.failed(err)
 	parts, contentErr := structuredParts(map[string]any{
 		"error_code": "tool_call_failed", "error": programToolCallInternalError,
 	})
 	if contentErr != nil {
+		report.failed(contentErr)
 		return errors.Join(err, contentErr)
 	}
 	if _, completeErr := turn.toolAuthority().complete(ctx, e, turn, claim.ID, executionstore.ToolResultOutcomeFailed,
 		parts); completeErr != nil && !errors.Is(completeErr, storeerr.ErrRuntimeLockInactive) {
+		report.failed(completeErr)
 		return errors.Join(err, completeErr)
 	}
 	return err
@@ -144,10 +165,10 @@ func (e Executor) runProgramPhase(ctx context.Context, turn Turn, claim executio
 }
 
 func (e Executor) programTurn(
-	ctx context.Context, claim executionstore.ProgramToolCallClaim, lease time.Duration,
+	ctx context.Context, claim executionstore.ProgramToolCallClaim, lease time.Duration, report *ProgramPhaseReport,
 ) (Turn, error) {
 	authority := programClaimAuthority{ref: claim.Ref(), lease: lease, stopped: ctx.Done(), started: new(atomic.Bool),
-		builtIn: claim.Type == toolcatalog.ToolTypeBuiltIn}
+		builtIn: claim.Type == toolcatalog.ToolTypeBuiltIn, report: report}
 	turn := Turn{ProjectID: claim.ProjectID, AgentID: claim.AgentID, SourceEventID: claim.SourceEventID,
 		ModelCallContextID: claim.ModelCallContextID, authority: authority}
 	contextRecord, found, err := e.Store.Execution().

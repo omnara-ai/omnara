@@ -392,6 +392,23 @@ func TestRespondEmitsVisibleReasoningSummaryContentPart(t *testing.T) {
 		"encrypted_content dropped from replay batch: %s", replayItems)
 }
 
+func TestRespondAcceptsPlainStringReasoningSummaries(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		responseBody := `{"id":"resp_1","status":"completed","output":[` +
+			`{"id":"rs_1","type":"reasoning","summary":["Thinking about it","then acting"]},` +
+			`{"id":"fc_1","type":"function_call","call_id":"call_1","name":"run_command",` +
+			`"arguments":"{\"command\":\"true\"}"}]}`
+		_, _ = w.Write([]byte(responseBody))
+	}))
+	defer server.Close()
+	client := testRespondClient(server)
+	resp, err := client.Respond(context.Background(), model.Request{ProviderRequest: json.RawMessage(`{"input":"x"}`)})
+	require.NoError(t, err, "respond")
+	require.Len(t, resp.Content, 2, "expected reasoning + tool_call parts")
+	require.Equal(t, model.ResponsePartTypeReasoning, resp.Content[0].Type)
+	require.Equal(t, "Thinking about it\n\nthen acting", resp.Content[0].Text)
+}
+
 func TestRespondDoesNotEmitReasoningPartWithoutSummary(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		responseBody := `{"id":"resp_1","status":"completed","output":[` +
