@@ -137,7 +137,7 @@ func (s *Service) CompleteDefaultModelProviderProvisioning(
 		return errors.New("valid default model provider provisioning claim is required")
 	}
 	if input.Claim.InstalledProviderID != nil {
-		return s.finishDefaultAssistant(ctx, input.Claim)
+		return s.finishDefaultAssistant(ctx, input.Claim, assistantModelOrder(input.Template))
 	}
 	prepared, err := modelstore.PrepareDefaultModelProviderTemplate(input.Template, s.endpointAllowlist)
 	if err != nil {
@@ -244,7 +244,7 @@ func (s *Service) CompleteDefaultModelProviderProvisioning(
 		return fmt.Errorf("commit default model provider provisioning completion: %w", err)
 	}
 	input.Claim.InstalledProviderID = &providerID
-	return s.finishDefaultAssistant(ctx, input.Claim)
+	return s.finishDefaultAssistant(ctx, input.Claim, assistantModelOrder(prepared))
 }
 
 func defaultModelProviderCredentialName(base string, id uuid.UUID) string {
@@ -371,9 +371,10 @@ func lockDefaultModelProviderClaim(
 func (s *Service) finishDefaultAssistant(
 	ctx context.Context,
 	claim DefaultModelProviderProvisioningClaim,
+	order map[string]int,
 ) error {
 	_, err := agentexecution.Retry(ctx, "bootstrap default assistant", func(ctx context.Context) (struct{}, error) {
-		return struct{}{}, s.finishDefaultAssistantOnce(ctx, claim)
+		return struct{}{}, s.finishDefaultAssistantOnce(ctx, claim, order)
 	})
 	if errors.Is(err, resourceguard.ErrLimitExceeded) || errors.Is(err, storeerr.ErrManagedWorkAdmissionDenied) ||
 		errors.Is(err, storeerr.ErrNotFound) {
@@ -385,6 +386,7 @@ func (s *Service) finishDefaultAssistant(
 func (s *Service) finishDefaultAssistantOnce(
 	ctx context.Context,
 	claim DefaultModelProviderProvisioningClaim,
+	order map[string]int,
 ) error {
 	unit, err := s.cell.Begin(ctx)
 	if err != nil {
@@ -411,7 +413,7 @@ func (s *Service) finishDefaultAssistantOnce(
 		return err
 	}
 	if pending {
-		if err := s.createDefaultAssistant(ctx, unit, q, claim, project.ID); err != nil {
+		if err := s.createDefaultAssistant(ctx, unit, q, claim, order, project.ID); err != nil {
 			return err
 		}
 	}
@@ -426,6 +428,7 @@ func (s *Service) createDefaultAssistant(
 	unit *agentexecution.Unit,
 	q *dbsqlc.Queries,
 	claim DefaultModelProviderProvisioningClaim,
+	order map[string]int,
 	projectID uuid.UUID,
 ) error {
 	selected, err := lockAssistantMember(ctx, q, claim.OrgID, claim.CreatorUserID)
@@ -457,10 +460,24 @@ func (s *Service) createDefaultAssistant(
 			ProjectID:             projectID,
 			ClusterProviderFilter: claim.InstalledProviderID,
 		},
+		order,
 	)
 	if err != nil || !found {
 		return err
 	}
 	_, err = s.launchAndSelectAssistant(ctx, unit, claim.OrgID, projectID, actor, model, "")
 	return err
+}
+
+func assistantModelOrder(template modelstore.DefaultModelProviderTemplate) map[string]int {
+	order := make(map[string]int, len(template.Models))
+	if template.AssistantModel != "" {
+		order[template.AssistantModel] = 0
+	}
+	for _, model := range template.Models {
+		if model.Name != template.AssistantModel && (model.SupportsTools == nil || *model.SupportsTools) {
+			order[model.Name] = len(order)
+		}
+	}
+	return order
 }

@@ -263,7 +263,9 @@ func TestCreatorAccountDeletionPreservesDefaultModelProviderProvisioning(t *test
 
 func TestDefaultAssistantAfterProviderCommit(t *testing.T) {
 	t.Parallel()
-	for _, scenario := range []string{"resume", "selected", "disconnected", "quota", "no-tools"} {
+	for _, scenario := range []string{
+		"resume", "fallback", "no-template", "selected", "disconnected", "quota", "no-tools",
+	} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
@@ -279,12 +281,17 @@ func TestDefaultAssistantAfterProviderCommit(t *testing.T) {
 			require.True(t, found)
 			template := testProvisioningTemplate()
 			template.Models[0].SupportsTools = new(scenario != "no-tools")
-			if scenario == "resume" {
-				template.Name = "omnara-openrouter"
-				preferred := template.Models[0]
-				preferred.Name = "openai/gpt-6.2-sol"
-				preferred.ProviderModelSlug = preferred.Name
-				template.Models = append(template.Models, preferred)
+			var expectedModel string
+			switch scenario {
+			case "resume":
+				expectedModel = "assistant-default"
+			case "fallback":
+				expectedModel = "fallback-model"
+			case "no-template":
+				expectedModel = "pinned-model"
+			}
+			if expectedModel != "" {
+				template = testAssistantModelTemplate()
 			}
 			if scenario == "quota" {
 				_, err = pool.Exec(
@@ -294,7 +301,7 @@ func TestDefaultAssistantAfterProviderCommit(t *testing.T) {
 				)
 				require.NoError(t, err)
 			}
-			interrupt := scenario == "resume" || scenario == "selected" || scenario == "disconnected"
+			interrupt := expectedModel != "" || scenario == "selected" || scenario == "disconnected"
 			if interrupt {
 				_, err = pool.Exec(ctx, `CREATE FUNCTION fail_assistant_insert() RETURNS trigger LANGUAGE plpgsql AS $$
      BEGIN RAISE EXCEPTION 'assistant launch interrupted'; END $$;
@@ -350,7 +357,18 @@ func TestDefaultAssistantAfterProviderCommit(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, found)
 				require.NotNil(t, resumed.InstalledProviderID)
-				input := orglifecycle.CompleteDefaultModelProviderProvisioningInput{Claim: resumed}
+				if scenario == "fallback" {
+					updated, err := pool.Exec(ctx, `UPDATE project_model_grants g SET supports_tools=false
+						FROM configured_models m WHERE m.id=g.configured_model_id AND g.project_id=$1 AND m.name=$2`,
+						created.Project.ID, template.AssistantModel)
+					require.NoError(t, err)
+					require.EqualValues(t, 1, updated.RowsAffected())
+					template.Models[0], template.Models[1] = template.Models[1], template.Models[0]
+				}
+				input := orglifecycle.CompleteDefaultModelProviderProvisioningInput{Claim: resumed, Template: template}
+				if scenario == "no-template" {
+					input.Template = modelstore.DefaultModelProviderTemplate{}
+				}
 				complete := func() error { return store.Organizations().CompleteDefaultModelProviderProvisioning(ctx, input) }
 				if scenario == "resume" {
 					runAssistantDuringRoleChange(t, store, created.Org.ID, creator.ID, complete)
@@ -386,16 +404,103 @@ func TestDefaultAssistantAfterProviderCommit(t *testing.T) {
 				require.Equal(t, 1, agents)
 				require.Equal(t, "ready", panel.State)
 				require.Equal(t, created.Project.ID, panel.Selection.ProjectID)
-				if scenario == "resume" {
+				if expectedModel != "" {
 					agent, err := store.Execution().GetAgentInProject(ctx, created.Project.ID, panel.Selection.AgentID)
 					require.NoError(t, err)
-					require.Equal(t, "openai/gpt-6.2-sol", agent.Model.Name)
+					require.Equal(t, expectedModel, agent.Model.Name)
 				}
 				if scenario == "selected" {
 					require.Equal(t, selectedBeforeResume, panel.Selection.AgentID)
 				}
 			}
 		})
+	}
+}
+
+func testAssistantModelTemplate() modelstore.DefaultModelProviderTemplate {
+	template := testProvisioningTemplate()
+	template.AssistantModel = "assistant-default"
+	pinned := template.Models[0]
+	pinned.Name = "pinned-model"
+	pinned.SupportsTools = new(true)
+	fallback := pinned
+	fallback.Name, fallback.ProviderModelSlug = "fallback-model", "example/fallback"
+	alias := pinned
+	alias.Name = template.AssistantModel
+	template.Models = []modelstore.DefaultConfiguredModelTemplate{pinned, fallback, alias}
+	return template
+}
+
+func TestAssistantModelAliasReconciliation(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store := newSecretIntegrationStore(openIntegrationDB(t, ctx))
+	creator := mustCreateIdentityUser(t, ctx, store, "creator@example.com", "Creator")
+	created, err := store.Organizations().CreateOrgForUser(ctx, orglifecycle.CreateOrgForUserInput{
+		UserID: creator.ID, Name: "Assistant", ProvisionDefaultModelProvider: true,
+	})
+	require.NoError(t, err)
+	orgID, projectID := created.Org.ID, created.Project.ID
+	template := testAssistantModelTemplate()
+	mustCompleteDefaultModelProviderProvisioning(t, ctx, store, orgID, template, "test-credential")
+	principal := assistantBrowserPrincipal(t, store, creator.ID)
+	panel, err := store.Organizations().GetAgentPanel(ctx, principal, orgID)
+	require.NoError(t, err)
+	require.Equal(t, "ready", panel.State)
+	automatic, err := store.Execution().GetAgentInProject(ctx, projectID, panel.Selection.AgentID)
+	require.NoError(t, err)
+	provider, err := store.Models().GetModelProviderConfigByName(ctx, orgID, template.Name)
+	require.NoError(t, err)
+	alias, err := store.Models().GetConfiguredModelByName(ctx, orgID, provider.ID, template.AssistantModel)
+	require.NoError(t, err)
+	pinned, err := store.Models().GetConfiguredModelByName(ctx, orgID, provider.ID, "pinned-model")
+	require.NoError(t, err)
+	require.Equal(t, pinned.ProviderModelSlug, alias.ProviderModelSlug)
+	explicitID, err := store.Organizations().CreateAssistantAgent(ctx, orglifecycle.CreateAssistantAgentInput{
+		Principal: principal, OrgID: orgID, ProjectID: projectID, ModelID: pinned.ID,
+	})
+	require.NoError(t, err)
+	explicit, err := store.Execution().GetAgentInProject(ctx, projectID, explicitID)
+	require.NoError(t, err)
+
+	template.Models[2].ProviderModelSlug = "example/replacement"
+	_, err = store.Organizations().ReconcileDefaults(ctx, orglifecycle.ReconcileDefaultsInput{
+		Apply: true, DefaultModelProvider: &template,
+	})
+	require.NoError(t, err)
+	actor, err := executionstore.OmnaraActorParams(orgID, principal)
+	require.NoError(t, err)
+	for _, want := range []struct {
+		agent executionstore.AgentRecord
+		model modelstore.ConfiguredModelRecord
+		slug  string
+	}{
+		{automatic, alias, "example/replacement"},
+		{explicit, pinned, pinned.ProviderModelSlug},
+	} {
+		_, _, _, err := store.Execution().CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
+			ProjectID: projectID, AgentID: want.agent.ID, Actor: actor,
+			ContentBlocks: []byte(`[{"type":"text","text":"Hello"}]`),
+		})
+		require.NoError(t, err)
+		work, found, err := store.Execution().ClaimNextAgentWork(ctx, executionstore.ClaimNextAgentWorkInput{
+			WorkerProcessID: uuid.New(), LeaseDuration: time.Minute,
+		})
+		require.NoError(t, err)
+		require.True(t, found)
+		require.Equal(t, want.agent.ID, work.AgentID)
+		prepared, err := store.Execution().PrepareNormalModelCall(ctx, executionstore.PrepareNormalModelCallInput{
+			ProjectID: projectID, AgentID: work.AgentID,
+			RuntimeLockID: work.RuntimeLock.ID, OpeningInputIDs: work.Model.InputIDs,
+		})
+		require.NoError(t, err)
+		require.True(t, prepared.Claim.Claimed)
+		call := prepared.Claim.Context
+		require.Equal(t, want.agent.CurrentConfigID, call.AgentConfigID)
+		revision, err := store.Models().GetConfiguredModelRevisionForUse(ctx, orgID, call.ConfiguredModelRevisionID)
+		require.NoError(t, err)
+		require.Equal(t, want.model.ID, revision.ConfiguredModelID)
+		require.Equal(t, want.slug, revision.ProviderModelSlug)
 	}
 }
 

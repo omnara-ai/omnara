@@ -334,6 +334,7 @@ func assistantModel(
 		ctx,
 		q,
 		modelstore.ListProjectModelGrantsInput{OrgID: orgID, ProjectID: projectID, ConfiguredModelFilter: &modelID},
+		nil,
 	)
 }
 
@@ -341,29 +342,34 @@ func findAssistantModel(
 	ctx context.Context,
 	q *dbsqlc.Queries,
 	input modelstore.ListProjectModelGrantsInput,
+	order map[string]int,
 ) (modelstore.ConfiguredModelSummaryRecord, bool, error) {
 	input.Limit = 100
 	input.List = listing.Options{SortField: "created_at"}
-	var first modelstore.ConfiguredModelSummaryRecord
+	var best modelstore.ConfiguredModelSummaryRecord
+	bestRank := len(order) + 1
 	for {
 		page, err := modelstore.ListProjectModelGrants(ctx, q, input)
 		if err != nil {
-			return first, false, err
+			return modelstore.ConfiguredModelSummaryRecord{}, false, err
 		}
 		for _, grant := range page.Grants {
 			if grant.Effective == nil || !grant.Effective.SupportsTools {
 				continue
 			}
-			if grant.Model.ProviderConfigName != "omnara-openrouter" ||
-				grant.Model.Name == "openai/gpt-6.2-sol" {
+			rank, listed := order[grant.Model.Name]
+			if !listed {
+				rank = len(order)
+			}
+			if rank == 0 {
 				return grant.Model, true, nil
 			}
-			if first.ID == uuid.Nil {
-				first = grant.Model
+			if rank < bestRank {
+				best, bestRank = grant.Model, rank
 			}
 		}
 		if !page.HasMore {
-			return first, first.ID != uuid.Nil, nil
+			return best, best.ID != uuid.Nil, nil
 		}
 		input.List.After = page.Next
 	}

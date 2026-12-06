@@ -23,6 +23,7 @@ const (
 )
 
 type DefaultModelProviderTemplate struct {
+	AssistantModel       string                           `json:"-"`
 	Provisioner          string                           `json:"provisioner"`
 	Name                 string                           `json:"name"`
 	CredentialSecretName string                           `json:"credential_secret_name"`
@@ -67,6 +68,10 @@ func PrepareDefaultModelProviderTemplate(
 		"credential secret name",
 		template.CredentialSecretName,
 	)
+	if err != nil {
+		return DefaultModelProviderTemplate{}, err
+	}
+	template.AssistantModel, err = resourcename.CanonicalizeAllowEmpty("assistant_model", template.AssistantModel)
 	if err != nil {
 		return DefaultModelProviderTemplate{}, err
 	}
@@ -165,6 +170,9 @@ func validatePreparedDefaultModelProviderTemplate(template DefaultModelProviderT
 			return fmt.Errorf("model name %q is duplicated", model.Name)
 		}
 		seen[model.Name] = struct{}{}
+		if model.Name == template.AssistantModel && !boolPtrDefault(model.SupportsTools, true) {
+			return fmt.Errorf("assistant_model %q must support tools", model.Name)
+		}
 		input := configuredModelInputFromDefaultTemplate(model)
 		if err := validateConfiguredModelOptions(
 			apiFormat,
@@ -175,6 +183,9 @@ func validatePreparedDefaultModelProviderTemplate(template DefaultModelProviderT
 		if _, err := ValidateAPIVariantOptions(input.APIVariantOptions); err != nil {
 			return err
 		}
+	}
+	if _, found := seen[template.AssistantModel]; template.AssistantModel != "" && !found {
+		return fmt.Errorf("assistant_model %q must name a configured model in models", template.AssistantModel)
 	}
 	return nil
 }
