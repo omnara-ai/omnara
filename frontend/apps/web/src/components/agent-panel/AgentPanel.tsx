@@ -228,6 +228,10 @@ function PanelContents({
   const selection = panel.selection
   return (
     <>
+      <p className="text-muted-foreground shrink-0 px-4 pt-2 text-xs">
+        Sending a message saves an outline of your current page. Anyone who can read the assistant’s
+        conversation can see the outline.
+      </p>
       {panel.state === 'provisioning' && (
         <p role="status" className="text-muted-foreground p-4 text-sm">
           Setting up your default assistant…

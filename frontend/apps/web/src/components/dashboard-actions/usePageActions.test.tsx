@@ -1,7 +1,12 @@
 /** @vitest-environment happy-dom */
 
 import { OmnaraClientProvider, type ToolCallUpdateListener } from '@omnara/react'
-import { type AgentEvent, createOmnaraClient, type ToolCallUpdate } from '@omnara/sdk'
+import {
+  type AgentEvent,
+  createOmnaraClient,
+  type ToolCallState,
+  type ToolCallUpdate,
+} from '@omnara/sdk'
 import {
   createMemoryHistory,
   createRootRoute,
@@ -27,6 +32,7 @@ const retryID = `tcl_${'b'.repeat(26)}`
 const turnID = fakeId('trn')
 const actorID = fakeId('act')
 const callPath = `/api/v1/orgs/${scope.orgID}/projects/${scope.projectID}/agents/${scope.agentID}/tool-calls/${toolCallID}`
+const callsPath = callPath.slice(0, callPath.lastIndexOf('/'))
 const ready: ToolCallUpdate = {
   org_id: scope.orgID,
   project_id: scope.projectID,
@@ -113,7 +119,6 @@ function Actions({
     scope,
     {
       events,
-      isWorking: true,
       hasOlderMessages: loadOlder != null,
       isLoadingOlderMessages: false,
       loadOlderMessages: loadOlder ?? (() => undefined),
@@ -141,6 +146,9 @@ function mount(target = call.input.target, recheck?: () => void, expiresInMs = 5
     routeTree: root.addChildren([models]),
     history: createMemoryHistory(),
   })
+  let state: ToolCallState = 'ready'
+  const held = new Map<string, Promise<void>>()
+  const failures = new Set<string>()
   const api = fakeApi(
     [toolCallID, retryID].flatMap((id) => {
       const path = callPath.replace(toolCallID, id)
@@ -149,13 +157,16 @@ function mount(target = call.input.target, recheck?: () => void, expiresInMs = 5
         {
           method: 'GET',
           path,
-          respond: () => {
+          respond: async () => {
+            if (failures.delete(id))
+              return jsonResponse({ code: 'service_unavailable', message: 'Try again' }, 503)
+            await held.get(id)
             if (++reads === 2) recheck?.()
             return jsonResponse({
               ...call,
               id,
               input: { target },
-              state: 'ready',
+              state,
               expires_in_ms: expiresInMs,
             })
           },
@@ -194,7 +205,9 @@ function mount(target = call.input.target, recheck?: () => void, expiresInMs = 5
   const follow = vi.fn()
   const subscribe: Subscribe = (listener) => {
     announce = listener
-    return () => undefined
+    return () => {
+      announce = () => undefined
+    }
   }
   const render = (
     events: AgentEvent[],
@@ -224,6 +237,20 @@ function mount(target = call.input.target, recheck?: () => void, expiresInMs = 5
     router,
     follow,
     render,
+    failNextRead: (id: string) => failures.add(id),
+    hold: (id: string) => {
+      let release!: () => void
+      held.set(
+        id,
+        new Promise<void>((resolve) => {
+          release = resolve
+        }),
+      )
+      return release
+    },
+    setState: (next: ToolCallState) => {
+      state = next
+    },
     announce: async (update: ToolCallUpdate = ready) => {
       await act(async () => {
         announce(update)
@@ -232,6 +259,189 @@ function mount(target = call.input.target, recheck?: () => void, expiresInMs = 5
     },
   }
 }
+
+const proposed: AgentEvent = {
+  ...made,
+  ...ready,
+  event_kind: 'model_output',
+  is_opening_event: false,
+  model_call_context_id: fakeId('mcc'),
+  stop_reason: 'tool_use',
+  content_blocks: [
+    {
+      type: 'tool_call',
+      tool_call_id: toolCallID,
+      tool_type: 'custom',
+      name: clickTool,
+      input: {},
+    },
+  ],
+}
+
+it.each([
+  'permission restored',
+  'authorization without a notification',
+  'concurrent ready notification',
+] as const)('recovers a local ready click after %s', async (when) => {
+  giveElementsALayout()
+  const page = mount('Inspect')
+  const clicked = vi.fn()
+  const target = <button onClick={clicked}>Inspect</button>
+  page.render([asked], undefined, true, target)
+  if (when !== 'permission restored') {
+    page.setState('awaiting_authorization')
+    page.render([asked, proposed], undefined, true, target)
+    await vi.waitFor(() => {
+      expect(page.api.requestsTo('GET', callPath)).toHaveLength(1)
+    })
+    page.setState('ready')
+    if (when === 'concurrent ready notification') await page.announce()
+  } else {
+    page.render([asked, proposed], undefined, false, target)
+    await page.announce()
+    expect(page.api.requestsTo('GET', callPath)).toHaveLength(0)
+    page.render([asked, proposed], undefined, true, target)
+  }
+  await vi.waitFor(
+    () => {
+      expect(page.api.requestsTo('POST', `${callPath}/result`)[0]?.body).toMatchObject({
+        outcome: 'succeeded',
+      })
+    },
+    { timeout: 4000 },
+  )
+  expect(clicked).toHaveBeenCalledTimes(1)
+  expect(page.api.requestsTo('POST', `${callPath}/result`)).toHaveLength(1)
+})
+
+it.each(['hidden', 'foreign', 'completed'] as const)(
+  'skips recovery of a %s proposal',
+  async (why) => {
+    const page = mount()
+    page.render([asked])
+    if (why === 'hidden') {
+      const visibility = vi.spyOn(document, 'visibilityState', 'get')
+      visibility.mockReturnValue('hidden')
+      document.dispatchEvent(new Event('visibilitychange'))
+      await page.announce()
+      visibility.mockReturnValue('visible')
+      document.dispatchEvent(new Event('visibilitychange'))
+    }
+    const input = why === 'foreign' ? { ...asked, input_idempotency_key: 'another-tab' } : asked
+    const events = [input, proposed]
+    if (why === 'completed')
+      events.push({ ...lateResult, turn_id: turnID, turn_sequence: 2, tool_call_id: toolCallID })
+    page.render(events)
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
+    expect(page.api.requestsTo('GET', callPath)).toHaveLength(0)
+    expect(page.api.requestsTo('GET', callsPath)).toHaveLength(0)
+    if (why === 'hidden') {
+      await page.announce()
+      expect(page.api.requestsTo('GET', callPath)).toHaveLength(0)
+      const next = nextDashboardCall()
+      page.render([...events, next])
+      await page.announce({ ...ready, tool_call_id: retryID })
+      await vi.waitFor(
+        () => {
+          expect(page.api.requestsTo('POST', `${callsPath}/${retryID}/result`)).toHaveLength(1)
+        },
+        { timeout: 3000 },
+      )
+    }
+  },
+)
+
+function nextDashboardCall(): AgentEvent {
+  if (proposed.event_kind !== 'model_output') throw new Error('Expected dashboard model output')
+  return {
+    ...proposed,
+    sequence: 3,
+    content_blocks: proposed.content_blocks.map((block) =>
+      block.type === 'tool_call' ? { ...block, tool_call_id: retryID } : block,
+    ),
+  }
+}
+
+it('stops checking a proposal that keeps waiting for permission', async () => {
+  vi.useFakeTimers()
+  try {
+    const page = mount()
+    page.setState('awaiting_permission')
+    page.render([asked])
+    page.render([asked, proposed])
+    await vi.advanceTimersByTimeAsync(6000)
+    const checks = page.api.requestsTo('GET', callPath).length
+    expect(checks).toBeGreaterThan(1)
+    expect(checks).toBeLessThanOrEqual(11)
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(page.api.requestsTo('GET', callPath)).toHaveLength(checks)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it.each(['slow first read', 'first read fails', 'slow second read'])(
+  'recovers sibling calls in proposal order after a %s',
+  async (when) => {
+    giveElementsALayout()
+    const page = mount('Inspect')
+    const clicked = vi.fn()
+    const target = <button onClick={clicked}>Inspect</button>
+    page.render([asked], undefined, true, target)
+    let release: (() => void) | undefined
+    if (when === 'first read fails') page.failNextRead(toolCallID)
+    else release = page.hold(when === 'slow first read' ? toolCallID : retryID)
+    page.render([asked, proposed, nextDashboardCall()], undefined, true, target)
+    await vi.waitFor(() => {
+      expect(page.api.requestsTo('GET', `${callsPath}/${retryID}`)).toHaveLength(1)
+    })
+    if (when === 'slow second read') {
+      await vi.waitFor(
+        () => {
+          expect(page.api.requestsTo('POST', `${callPath}/result`)).toHaveLength(1)
+        },
+        { timeout: 2000 },
+      )
+    }
+    release?.()
+    await vi.waitFor(
+      () => {
+        const posts = page.api.requests.filter(({ method }) => method === 'POST')
+        expect(posts.map(({ url }) => url.pathname)).toEqual([
+          `${callPath}/result`,
+          `${callsPath}/${retryID}/result`,
+        ])
+      },
+      { timeout: 4500 },
+    )
+    expect(clicked).toHaveBeenCalledTimes(2)
+  },
+)
+
+it.each(['local', 'foreign'])(
+  'loads the missing %s opening before checking for ready calls',
+  async (owner) => {
+    const page = mount()
+    page.render([asked])
+    const start = owner === 'local' ? asked : { ...asked, input_idempotency_key: 'another-tab' }
+    const load = vi.fn(() => {
+      page.render([start, proposed])
+    })
+    page.render([proposed], load)
+    expect(load).toHaveBeenCalledTimes(1)
+    if (owner === 'local') {
+      await vi.waitFor(
+        () => {
+          expect(page.api.requestsTo('POST', `${callPath}/result`)).toHaveLength(1)
+        },
+        { timeout: 3000 },
+      )
+    } else {
+      expect(page.api.requestsTo('GET', callsPath)).toHaveLength(0)
+      expect(page.api.requestsTo('GET', callPath)).toHaveLength(0)
+    }
+  },
+)
 
 it.each([
   ['plain link', '/models'],

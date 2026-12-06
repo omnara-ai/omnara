@@ -13,7 +13,7 @@ import {
   whoseCall,
 } from './page-actions'
 import type { PageMatch } from './page-snapshot'
-import { capturePage, releaseFinishedPages } from './page-view'
+import { capturePage, releasePreviousPages } from './page-view'
 
 const me = { actorID: 'me', sent: (key: string | undefined) => key === 'from-this-window' }
 const call = { turnID: 't', toolCallID: 'tcl_1' }
@@ -491,7 +491,7 @@ it('calls off work under way when the tab is hidden, and starts afresh once it i
   }
 })
 
-it('drops finished turn snapshots while keeping the active and unadmitted inputs', () => {
+it('keeps the latest snapshot through an idle interval until another input opens a turn', () => {
   const view = capturePage(() => '/')
   const inputs = new Map([
     ['old', view],
@@ -504,8 +504,10 @@ it('drops finished turn snapshots while keeping the active and unadmitted inputs
     { ...said('now', 'me', 'current'), turn_sequence: 2 },
     { ...called('previous'), turn_sequence: 1 },
   ]
-  releaseFinishedPages(inputs, events, true)
+  releasePreviousPages(inputs, events)
   expect([...inputs.keys()]).toEqual(['current', 'queued', 'in flight'])
-  releaseFinishedPages(inputs, events, false)
+  releasePreviousPages(inputs, [...events, { ...called('now'), turn_sequence: 2 }])
+  expect([...inputs.keys()]).toEqual(['current', 'queued', 'in flight'])
+  releasePreviousPages(inputs, [...events, { ...said('next', 'me', 'queued'), turn_sequence: 3 }])
   expect([...inputs.keys()]).toEqual(['queued', 'in flight'])
 })

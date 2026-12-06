@@ -99,6 +99,36 @@ export function whileLooking() {
   }
 }
 
+export function pageActionVisibility() {
+  let looking: ReturnType<typeof whileLooking> | undefined
+  const inputs = new WeakMap<CapturedPage, AbortSignal>()
+  const calls = new Map<string, AbortSignal>()
+  return {
+    watch() {
+      looking = whileLooking()
+      return looking.stop
+    },
+    signal() {
+      return looking?.signal() ?? AbortSignal.abort()
+    },
+    capture(page: CapturedPage) {
+      if (looking) inputs.set(page, looking.signal())
+    },
+    canRecover(page: CapturedPage) {
+      return inputs.get(page)?.aborted === false
+    },
+    accept(id: string) {
+      const signal = calls.get(id) ?? looking?.signal()
+      if (!signal) return false
+      calls.set(id, signal)
+      return !signal.aborted
+    },
+    completed(id: string) {
+      calls.delete(id)
+    },
+  }
+}
+
 export interface PageActionHost {
   looking: () => AbortSignal
   ours: (

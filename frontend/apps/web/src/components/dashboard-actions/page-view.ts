@@ -56,12 +56,8 @@ export function capturePage(location: () => string) {
 
 export type CapturedPage = ReturnType<typeof capturePage>
 
-export function releaseFinishedPages(
-  inputs: Map<string, CapturedPage>,
-  events: AgentEvent[],
-  isWorking: boolean,
-) {
-  const activeTurn = isWorking ? latestAgentTurnID(events) : undefined
+export function releasePreviousPages(inputs: Map<string, CapturedPage>, events: AgentEvent[]) {
+  const activeTurn = latestAgentTurnID(events)
   for (const event of events) {
     if (
       event.event_kind === 'agent_input' &&
