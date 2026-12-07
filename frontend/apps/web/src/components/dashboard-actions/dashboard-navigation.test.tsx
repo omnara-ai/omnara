@@ -297,7 +297,7 @@ it('rejects an identical replacement link and a later visit to the same URL', as
   }).toThrow(PageChanged)
 })
 
-it.each([clickTool, pointAtTool])(
+it.each([clickTool, pointAtTool] as const)(
   'cancels %s when a dialog opens during cursor travel',
   async (tool) => {
     const { router, capture } = await renderDashboard(events, () => (
