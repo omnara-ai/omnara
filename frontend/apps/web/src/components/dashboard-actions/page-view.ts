@@ -5,9 +5,11 @@ import { isNavigationLink } from '@/lib/dashboard-page'
 
 import {
   clickBlocker,
+  controlSelector,
   describeOnPage,
   discardPageRefs,
   pageSnapshot,
+  targetSelector,
   topDialog,
 } from './page-snapshot'
 
@@ -18,16 +20,29 @@ export function capturePage(location: () => string) {
   let route = location()
   let dialog: Element | null
   let targets = new WeakMap<Element, { line: string; href?: string; navigation: boolean }>()
+  let controls: { line: string; role: string; name: string }[] = []
   const read = () => {
     dialog = topDialog()
+    controls = []
     targets = new WeakMap()
     return pageSnapshot((element, line) => {
+      const control = controlSelector(element)
+      if (control) controls.push({ ...control, line })
       targets.set(element, {
         line,
         href: element instanceof HTMLAnchorElement ? element.href : undefined,
         navigation: isNavigationLink(element),
       })
     })
+  }
+  function identifies(request: string, line: string) {
+    if (request.trim().startsWith('/')) return false
+    const { ref, role, name } = targetSelector(request)
+    if (ref !== undefined) return line.endsWith(`[${ref}]`)
+    const exact = controls.filter(
+      (control) => control.name === name && (role === undefined || control.role === role),
+    )
+    return exact.length === 1 && exact[0]?.line === line
   }
   let outline = read()
   function checkRoute() {
@@ -38,7 +53,7 @@ export function capturePage(location: () => string) {
       return outline
     },
     checkRoute,
-    checkTarget(element: Element) {
+    checkTarget(element: Element, request?: string) {
       checkRoute()
       const target = targets.get(element)
       if (
@@ -50,7 +65,9 @@ export function capturePage(location: () => string) {
       }
       const normalize = (text: string) => text.replaceAll(' (off-screen)', '')
       const unchanged =
-        target.navigation && isNavigationLink(element)
+        target.navigation &&
+        isNavigationLink(element) &&
+        (request === undefined || identifies(request, target.line))
           ? dialog === topDialog() &&
             clickBlocker(element) !== 'gone' &&
             normalize(describeOnPage(element)) === normalize(target.line)

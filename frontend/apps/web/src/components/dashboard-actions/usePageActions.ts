@@ -8,7 +8,7 @@ import {
 import { useRouter } from '@tanstack/react-router'
 import { useEffectEvent, useLayoutEffect, useMemo, useRef } from 'react'
 
-import { isDashboardPage, type PageRouter } from '@/lib/dashboard-page'
+import { isDashboardPage, isNavigationLink, type PageRouter } from '@/lib/dashboard-page'
 
 import {
   approachWithCursor,
@@ -143,8 +143,11 @@ export function pageActionHost(around: Surroundings): PageActionHost {
       )
       const found = await until<PageMatch>(
         () => {
-          limits.page()
+          const page = limits.page()
           const current = match(target)
+          if (current.kind === 'one' && isNavigationLink(current.element)) {
+            page.checkTarget(current.element, target)
+          }
           return current.kind === 'none' ? null : current
         },
         wait,

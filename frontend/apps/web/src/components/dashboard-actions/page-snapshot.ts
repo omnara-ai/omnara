@@ -335,21 +335,31 @@ function distinct(matches: { element: Element; kind: number }[]): Element[] {
   )
 }
 
+export function targetSelector(target: string) {
+  const wanted = target.trim()
+  const ref = (/^\[?(e\d+)\]?$/.exec(wanted) ?? /\[(e\d+)\]$/.exec(wanted))?.[1]
+  const outline = /^(?:([a-z]+) )?"([^"]+)"/i.exec(wanted)
+  const role = outline?.[1]?.toLowerCase()
+  const name = clean(outline?.[2] ?? wanted, 400).toLowerCase()
+  return { ref, role, name }
+}
+
+export function controlSelector(element: Element) {
+  if (!element.matches(interactive)) return undefined
+  return { role: roleOf(element), name: controlName(element).toLowerCase() }
+}
+
 export function matchOnPage(
   target: string,
   only: (element: Element) => boolean = () => true,
 ): PageMatch {
-  const wanted = target.trim()
   const root = topDialog() ?? document.body
-  const ref = (/^\[?(e\d+)\]?$/.exec(wanted) ?? /\[(e\d+)\]$/.exec(wanted))?.[1]
+  const { ref, role, name } = targetSelector(target)
   if (ref != null) {
     const element = referenced.get(ref)?.deref()
     if (element == null || !root.contains(element) || !isShown(element)) return { kind: 'gone' }
     return only(element) ? { kind: 'one', element } : { kind: 'none' }
   }
-  const outline = /^(?:([a-z]+) )?"([^"]+)"/i.exec(wanted)
-  const role = outline?.[1]?.toLowerCase()
-  const name = clean(outline?.[2] ?? wanted, 400).toLowerCase()
   if (name === '') return { kind: 'none' }
   const all = kinds.flatMap((kind, index) =>
     [...root.querySelectorAll(kind.selector)]

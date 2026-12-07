@@ -17,7 +17,8 @@ import { expect, expectTypeOf, it, onTestFinished, vi } from 'vitest'
 
 import { ProfileReferenceLink } from '@/components/agents/AgentReferenceLinks'
 import { AgentsSection } from '@/components/agents/AgentsSection'
-import type { NavigationLink } from '@/components/ui/navigation-link'
+import { NavigationLink } from '@/components/ui/navigation-link'
+import { Sidebar, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar'
 import type { PageRouter } from '@/lib/dashboard-page'
 import { router as dashboard } from '@/router'
 import { AgentConfigToggle } from '@/routes/AgentView'
@@ -221,6 +222,127 @@ it('opens configuration in place and preserves the trace selection', async () =>
   expect(close).not.toHaveBeenCalled()
 })
 
+type Target = readonly [name: string, turn?: string]
+const review: Target = ['Review', 'a']
+const helper: Target = ['Review helper', 'b']
+const otherReview: Target = ['Review', 'b']
+const reviewButton: Target = ['Review']
+const tracesPath = `/projects/${projectId}/agents/${agent.id}/traces`
+
+function Targets({ targets }: { targets: readonly Target[] }) {
+  const [shown, setShown] = useState(targets)
+  return (
+    <>
+      {shown.map(([name, turn]) =>
+        turn == null ? (
+          <button key={name}>{name}</button>
+        ) : (
+          <NavigationLink
+            key={turn}
+            to="/projects/$projectId/agents/$agentId/traces"
+            params={{ projectId, agentId: agent.id }}
+            search={{ turn }}
+          >
+            {name}
+          </NavigationLink>
+        ),
+      )}
+      <button
+        onClick={() => {
+          setShown(shown.slice(1))
+        }}
+      >
+        Archive
+      </button>
+    </>
+  )
+}
+
+const changeFirst = {
+  unchanged: () => undefined,
+  removed: () => {
+    act(() => [...dom.container.querySelectorAll('button')].at(-1)?.click())
+  },
+  renamed: () => dom.container.querySelector('a')?.setAttribute('aria-label', 'Archived'),
+  'made a heading': () => dom.container.querySelector('button')?.setAttribute('role', 'heading'),
+}
+
+it.each([
+  ...([clickTool, pointAtTool] as const).flatMap(
+    (tool) =>
+      [
+        { tool, target: 'Review', change: 'removed', targets: [review, helper] },
+        { tool, target: 'Review', change: 'renamed', targets: [review, helper] },
+        { tool, target: 'Review', change: 'removed', targets: [review, otherReview] },
+        { tool, target: 'Review hel', change: 'unchanged', targets: [review, helper] },
+        { tool, target: 'tab "Review"', change: 'unchanged', targets: [review, helper] },
+      ] as const,
+  ),
+  { tool: clickTool, target: tracesPath, change: 'removed', targets: [review, helper] },
+  { tool: clickTool, target: 'Review', change: 'made a heading', targets: [reviewButton, helper] },
+] as const)(
+  'refuses $tool on "$target" when the event log grows and the first target is $change',
+  async ({ tool, target, change, targets }) => {
+    const { router, capture } = await renderDashboard(events, () => <Targets targets={targets} />)
+    const { call, point } = capture()
+    changeFirst[change]()
+    appendEvent('Tool finished')
+    const result = await call(tool, target)
+    expect(result).toMatchObject({ outcome: 'failed' })
+    expect(JSON.stringify(result)).toContain('The page has changed')
+    expect(router.state.location.href).toBe(events)
+    expect(point).not.toHaveBeenCalled()
+  },
+)
+
+it.each([
+  ...([clickTool, pointAtTool] as const).flatMap((tool) => [
+    { tool, target: 'Review', turn: 'a', grows: true },
+    { tool, target: 'link "Review"', turn: 'a', grows: true },
+    { tool, target: 'Review hel', turn: 'b', grows: false },
+  ]),
+  { tool: clickTool, target: `${tracesPath}?turn=b`, turn: 'b', grows: false },
+] as const)(
+  'carries out $tool on "$target" when the event log grows: $grows',
+  async ({ tool, target, turn, grows }) => {
+    const { router, capture } = await renderDashboard(events, () => (
+      <Targets targets={[review, helper]} />
+    ))
+    const { call, point } = capture()
+    const link = dom.container.querySelector(`a[href$="turn=${turn}"]`)
+    if (grows) appendEvent('Tool finished')
+    const result = await call(tool, target)
+    expect(result).toMatchObject({ outcome: 'succeeded' })
+    if (tool === clickTool) {
+      expect(router.state.location.href).toBe(`${tracesPath}?turn=${turn}`)
+    } else {
+      expect(point).toHaveBeenCalledWith(expect.objectContaining({ element: link }))
+    }
+  },
+)
+
+it('distinguishes a shown ref and an exact role from a URL ending in brackets', async () => {
+  const { location } = await renderDashboard(events, () => (
+    <Targets targets={[reviewButton, review]} />
+  ))
+  const link = dom.container.querySelector('a')
+  if (!link) throw new Error('Expected the review link')
+  const url = `${tracesPath}?turn=[e123]`
+  link.setAttribute('href', url)
+  const page = capturePage(location)
+  const ref = /link "Review"[^\n]*?(\[e\d+\])/.exec(page.outline)?.[1]
+  if (!ref) throw new Error('Expected an outlined link ref')
+  appendEvent('Agent replied')
+  page.checkTarget(link, ref)
+  page.checkTarget(link, 'link "Review"')
+  expect(() => {
+    page.checkTarget(link, 'Review')
+  }).toThrow(SnapshotChanged)
+  expect(() => {
+    page.checkTarget(link, url)
+  }).toThrow(SnapshotChanged)
+})
+
 it('requires a fresh outline for ordinary links and commands', async () => {
   const changeContent = () => {
     appendEvent('Command ran')
@@ -319,6 +441,37 @@ it.each([clickTool, pointAtTool] as const)(
     expect(point).not.toHaveBeenCalled()
   },
 )
+
+it('leaves a sidebar link unopened when the user collapses the sidebar during cursor travel', async () => {
+  const { router, capture } = await renderDashboard(events, () => (
+    <SidebarProvider>
+      <Sidebar side="right" collapsible="offcanvas">
+        <ReferencePages />
+      </Sidebar>
+      <SidebarTrigger />
+      <div id={cursorID} data-assistant-surface />
+    </SidebarProvider>
+  ))
+  const link = dom.container.querySelector('a')
+  const trigger = dom.container.querySelector<HTMLButtonElement>('[data-sidebar="trigger"]')
+  if (!link || !trigger) throw new Error('Expected the sidebar link and toggle')
+  const clicked = vi.fn()
+  link.addEventListener('click', clicked)
+  const result = capture().call(clickTool, 'Research profile')
+  await vi.waitFor(() => {
+    expect(document.getElementById(cursorID)?.dataset.state).toBe('moving')
+  })
+  act(() => {
+    trigger.click()
+  })
+  await expect(result).resolves.toMatchObject({ outcome: 'failed' })
+  expect(clicked).not.toHaveBeenCalled()
+  expect(router.state.location.href).toBe(events)
+  act(() => {
+    trigger.click()
+  })
+  expect(link.closest('[inert]')).toBeNull()
+})
 
 it('keeps click behavior out of navigation links', () => {
   expectTypeOf<ComponentProps<typeof NavigationLink>>().not.toHaveProperty('onClick')
