@@ -141,7 +141,7 @@ await sdk.submitToolCallResult({
 })
 ```
 
-Here `deliveries` is application-owned storage. A repeatable calculation can instead be recomputed on the next check, as the [runnable webhook example](https://github.com/omnara-ai/omnara/tree/main/examples/custom-tool-webhook) does. Consequential actions need duplicate protection and any persistence required across restarts.
+Here `deliveries` is application-owned storage. A repeatable calculation can instead be recomputed, as the [runnable webhook example](https://github.com/omnara-ai/omnara/tree/main/examples/custom-tool-webhook) does: it submits the result before acknowledging the webhook, so when submission fails, Omnara redelivers the webhook and the example computes the result again, and its recovery checks pick up calls still ready after redelivery ends. Consequential actions need duplicate protection and any persistence required across restarts.
 
 The helper treats `409 tool_call_already_completed` as `completed`; direct delivery jobs must handle it too. See [result submission](#submit-the-result) for its meaning. Other submission errors preserve the computed result in the delivery error.
 
