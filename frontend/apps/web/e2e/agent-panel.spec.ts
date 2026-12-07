@@ -74,7 +74,7 @@ test('creates an assistant, isolates it across organizations, and restores the s
   await page.getByRole('button', { name: 'Assistant', exact: true }).click()
   const panel = page.getByRole('dialog', { name: 'Assistant', exact: true })
   await expect(
-    panel.getByRole('button', { name: 'Create new', exact: true, pressed: true }),
+    panel.getByRole('heading', { name: 'Set up your assistant', exact: true }),
   ).toBeVisible()
   await expect(panel.getByRole('button', { name: 'Create assistant', exact: true })).toBeEnabled()
   const creation = page.waitForResponse(
@@ -129,7 +129,21 @@ test('creates an assistant, isolates it across organizations, and restores the s
   await page.getByRole('button', { name: orgName }).click()
   await page.getByRole('menuitem', { name: otherOrg, exact: true }).click()
   const home = page.getByRole('region', { name: 'Assistant', exact: true })
-  await expect(home.getByRole('button', { name: 'Connect existing' })).toBeVisible()
+  await expect(
+    home.getByRole('heading', { name: 'Set up your assistant', exact: true }),
+  ).toBeVisible()
+  await expect(home.getByText('Get help building your first agent.', { exact: true })).toBeVisible()
+  for (const viewport of [mobile, desktop]) {
+    await page.setViewportSize(viewport)
+    const card = await box(home)
+    const main = page.getByRole('main')
+    const content = await box(main)
+    const header = await box(main.locator(':scope > header'))
+    expect(card.height).toBeLessThan((content.height - header.height) * 0.65)
+    const roomAbove = card.y - header.y - header.height
+    const roomBelow = content.y + content.height - card.y - card.height
+    expect(Math.abs(roomAbove - roomBelow)).toBeLessThan(32)
+  }
   await expect(home.getByRole('textbox')).toHaveCount(0)
   await expect.poll(() => streams.size).toBe(0)
   await page.getByRole('button', { name: otherOrg }).click()

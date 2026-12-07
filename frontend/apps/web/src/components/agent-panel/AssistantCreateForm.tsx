@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { canManageOrg } from '@/lib/permissions'
 
+import { AssistantStatus } from './AssistantIntro'
 import { ModelPicker } from './pickers'
 import { useAssistantModels } from './useAssistantModels'
 
@@ -15,17 +16,21 @@ export function AssistantCreateForm({
   project,
   create,
   disabled,
+  quiet,
 }: {
   org: CurrentUserOrg
   project: VisibleProject
   create: ReturnType<typeof useCreateAssistantAgent>
   disabled: boolean
+  quiet?: boolean
 }) {
   const [modelID, setModelID] = useState('')
   const attempt = useRef<{ modelID: string; key: string } | null>(null)
   const { query, models } = useAssistantModels(org.id, project.id)
   const model = models.find((item) => item.model.id === modelID) ?? models[0] ?? null
-  if (query.isSuccess && !query.hasNextPage && model == null) {
+  if (model == null && !query.isError) {
+    if (query.isPending || query.hasNextPage)
+      return quiet ? null : <AssistantStatus>Loading…</AssistantStatus>
     return canManageOrg(org.role) && project.access.can_manage_access ? (
       <ProjectModelCreateButton orgId={org.id} projectId={project.id}>
         Add a model
@@ -38,22 +43,24 @@ export function AssistantCreateForm({
   }
   return (
     <>
-      <div className="space-y-2">
-        <Label htmlFor="panel-model">Model</Label>
-        <ModelPicker
-          id="panel-model"
-          items={models}
-          query={query}
-          value={model}
-          clearable={false}
-          disabled={disabled}
-          onValueChange={(item) => {
-            attempt.current = null
-            setModelID(item?.model.id ?? '')
-            create.reset()
-          }}
-        />
-      </div>
+      {(query.isError || query.hasNextPage || models.length > 1) && (
+        <div className="space-y-2">
+          <Label htmlFor="panel-model">Model</Label>
+          <ModelPicker
+            id="panel-model"
+            items={models}
+            query={query}
+            value={model}
+            clearable={false}
+            disabled={disabled}
+            onValueChange={(item) => {
+              attempt.current = null
+              setModelID(item?.model.id ?? '')
+              create.reset()
+            }}
+          />
+        </div>
+      )}
       <Button
         disabled={disabled || model == null}
         loading={create.isPending}

@@ -114,6 +114,11 @@ export function AgentPanelChat({
                 askRef={sender}
                 onBusyChange={setComposerBusy}
               />
+              {canOperate && (
+                <p className="text-muted-foreground px-2 text-center text-xs text-balance">
+                  Sending shares an outline of this page with anyone who can read this chat.
+                </p>
+              )}
             </>
           )}
         </div>

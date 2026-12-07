@@ -66,9 +66,11 @@ const createPath = `/api/v1/orgs/${org.id}/assistant-agents`
 const dom = setupTestRoot()
 let panel: AgentPanel
 let grants: ProjectModelGrantListItem[]
+let visible: VisibleProject[]
 
 beforeEach(() => {
   grants = [grant]
+  visible = projects
   panel = { state: 'empty' }
 })
 
@@ -88,7 +90,7 @@ async function render(routes: FakeRoute[], role = org.role) {
     {
       method: 'GET',
       path: `/api/v1/orgs/${org.id}/projects`,
-      respond: () => jsonResponse({ data: projects, next_cursor: null }),
+      respond: () => jsonResponse({ data: visible, next_cursor: null }),
     },
     {
       method: 'GET',
@@ -117,7 +119,9 @@ async function render(routes: FakeRoute[], role = org.role) {
   cache.setQueryData(getAgentPanelQueryKey({ client, path: { orgID: org.id } }), panel)
   function Harness() {
     const query = useAgentPanel(org.id)
-    return query.data == null ? null : <AgentPanelSetup org={{ ...org, role }} panel={query.data} />
+    return query.data == null ? null : (
+      <AgentPanelSetup org={{ ...org, role }} panel={query.data} docked={false} />
+    )
   }
   await act(async () => {
     dom.root.render(
@@ -165,8 +169,12 @@ it.each([
             : jsonResponse({ error: 'Access denied' }, status),
       },
     ])
-    expect(button('Create new')?.getAttribute('aria-pressed')).toBe('true')
-    expect(button('Connect existing')?.disabled).toBe(false)
+    await waitForUI(() => {
+      expect(dom.container.querySelector('[role="status"]')?.textContent).toBe(
+        'Setting up your default assistant…',
+      )
+      expect(button('Create assistant')?.disabled).toBe(false)
+    })
     const reads = () => api.requestsTo('GET', path)
     expect(reads()).toHaveLength(0)
     await act(() => vi.advanceTimersByTimeAsync(5_000))
@@ -195,7 +203,6 @@ it('starts on creation in the active organization with launch permission and rep
       },
     },
   ])
-  expect(button('Create new')?.getAttribute('aria-pressed')).toBe('true')
   expect(document.getElementById('panel-organization')).toBeNull()
   await waitForUI(() => {
     expect(document.getElementById('panel-project')?.textContent).toContain('Default')
@@ -231,14 +238,38 @@ it('starts on creation in the active organization with launch permission and rep
   )
 })
 
-it('offers adding a model as the only action in a project without one', async () => {
-  grants = []
-  await render([], 'admin')
-  await waitForUI(() => {
-    expect(button('Add a model')).toBeDefined()
-  })
-  expect(button('Create assistant', true)).toBeUndefined()
-})
+it.each([
+  { state: 'empty', models: [grant], action: 'Create assistant', status: undefined },
+  { state: 'empty', models: [], action: 'Add a model', status: undefined },
+  {
+    state: 'provisioning',
+    models: [],
+    action: 'Add a model',
+    status: 'Setting up your default assistant…',
+  },
+  {
+    state: 'unavailable',
+    models: [],
+    action: 'Add a model',
+    status: 'Your selected assistant is unavailable.',
+  },
+] as const)(
+  'offers only "$action" in the sole project while $state',
+  async ({ state, models, action, status }) => {
+    grants = [...models]
+    visible = [first]
+    panel = { state }
+    await render([], 'admin')
+    await waitForUI(() => {
+      expect(
+        [...dom.container.querySelectorAll('button')].map((item) => item.textContent.trim()),
+      ).toEqual([action])
+      expect(button(action)?.disabled).toBe(false)
+    })
+    expect(dom.container.querySelector('h2')?.textContent).toBe('Set up your assistant')
+    expect(dom.container.querySelector('[role="status"]')?.textContent).toBe(status)
+  },
+)
 
 it('prompts an operator without org management to request a model grant', async () => {
   grants = []
@@ -289,7 +320,6 @@ it('selects an existing assistant from another project in the same org', async (
         }),
     },
   ])
-  await click(button('Connect existing'))
   const selected = () =>
     [...dom.container.querySelectorAll('button')].find((item) =>
       item.textContent.includes(agent.id),

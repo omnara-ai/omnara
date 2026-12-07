@@ -23,13 +23,15 @@ export function AgentPanelHeader({
   return (
     <header className="flex shrink-0 items-center gap-2 border-b px-4 py-3">
       <div className="min-w-0 flex-1">
-        <p className="truncate text-sm font-medium">
-          {selection == null || selection.name === '' ? 'Your assistant' : selection.name}
-        </p>
         {selection != null && (
-          <p className="text-muted-foreground truncate text-xs">
-            {selection.scope.org_name} / {selection.scope.project_name}
-          </p>
+          <>
+            <p className="truncate text-sm font-medium">
+              {selection.name === '' ? 'Your assistant' : selection.name}
+            </p>
+            <p className="text-muted-foreground truncate text-xs">
+              {selection.scope.org_name} / {selection.scope.project_name}
+            </p>
+          </>
         )}
       </div>
       {selection != null && (

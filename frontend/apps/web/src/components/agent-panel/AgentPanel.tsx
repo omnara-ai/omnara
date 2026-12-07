@@ -26,6 +26,7 @@ import { dashboardPageContext } from '../dashboard-actions/page-context'
 import { PagePointer } from '../dashboard-actions/PagePointer'
 import { AgentPanelHeader } from './AgentPanelHeader'
 import { AssistantContext } from './assistant-context'
+import { AssistantIntro, AssistantStatus } from './AssistantIntro'
 
 const AgentPanelChat = lazy(async () => ({
   default: (await import('./AgentPanelChat')).AgentPanelChat,
@@ -153,18 +154,20 @@ export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: R
               }
             }}
           >
-            <AgentPanelHeader
-              selection={selection}
-              settings={settings}
-              docked={dock != null}
-              onClose={close}
-              onOpenAgent={() => {
-                setVisibility('tucked')
-              }}
-              onSettings={() => {
-                setSettingsFor(settings ? null : (selection?.agent_id ?? null))
-              }}
-            />
+            {(dock == null || selection != null) && (
+              <AgentPanelHeader
+                selection={selection}
+                settings={settings}
+                docked={dock != null}
+                onClose={close}
+                onOpenAgent={() => {
+                  setVisibility('tucked')
+                }}
+                onSettings={() => {
+                  setSettingsFor(settings ? null : (selection?.agent_id ?? null))
+                }}
+              />
+            )}
             <PanelContents
               query={query}
               panel={panel}
@@ -226,56 +229,52 @@ function PanelContents({
     )
   }
   const selection = panel.selection
+  if (selection == null) {
+    return (
+      <CatchBoundary getResetKey={() => 'setup'} errorComponent={PanelContentError}>
+        <Suspense
+          fallback={
+            <AssistantIntro docked={docked}>
+              <AssistantStatus>Loading…</AssistantStatus>
+            </AssistantIntro>
+          }
+        >
+          <AgentPanelSetup org={org} panel={panel} docked={docked} />
+        </Suspense>
+      </CatchBoundary>
+    )
+  }
   return (
     <>
-      <p className="text-muted-foreground shrink-0 px-4 pt-2 text-xs">
-        Sending a message saves an outline of your current page. Anyone who can read the assistant’s
-        conversation can see the outline.
-      </p>
-      {panel.state === 'provisioning' && (
-        <p role="status" className="text-muted-foreground p-4 text-sm">
-          Setting up your default assistant…
-        </p>
-      )}
-      {panel.state === 'unavailable' && (
-        <p role="status" className="text-muted-foreground p-4 text-sm">
-          Your selected assistant is unavailable. Choose another assistant.
-        </p>
-      )}
-      {selection != null && (
-        <div className={settings ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}>
-          <CatchBoundary getResetKey={() => selection.agent_id} errorComponent={PanelContentError}>
-            <Suspense
-              fallback={<p className="text-muted-foreground p-4 text-sm">Loading assistant…</p>}
-            >
-              <AgentPanelChat
-                key={selection.agent_id}
-                selection={selection}
-                archived={panel.state === 'archived'}
-                cancelLocalTurnRef={cancelLocalTurnRef}
-                getContext={(snapshot) =>
-                  dashboardPageContext({
-                    pathname,
-                    route,
-                    params,
-                    snapshot,
-                    docked,
-                    viewedOrg: org,
-                    selection,
-                  })
-                }
-              />
-            </Suspense>
-          </CatchBoundary>
-        </div>
-      )}
-      {(settings || selection == null) && (
-        <CatchBoundary
-          getResetKey={() => selection?.agent_id ?? 'setup'}
-          errorComponent={PanelContentError}
-        >
+      <div className={settings ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}>
+        <CatchBoundary getResetKey={() => selection.agent_id} errorComponent={PanelContentError}>
+          <Suspense
+            fallback={<p className="text-muted-foreground p-4 text-sm">Loading assistant…</p>}
+          >
+            <AgentPanelChat
+              key={selection.agent_id}
+              selection={selection}
+              archived={panel.state === 'archived'}
+              cancelLocalTurnRef={cancelLocalTurnRef}
+              getContext={(snapshot) =>
+                dashboardPageContext({
+                  pathname,
+                  route,
+                  params,
+                  snapshot,
+                  docked,
+                  viewedOrg: org,
+                  selection,
+                })
+              }
+            />
+          </Suspense>
+        </CatchBoundary>
+      </div>
+      {settings && (
+        <CatchBoundary getResetKey={() => selection.agent_id} errorComponent={PanelContentError}>
           <Suspense fallback={<p className="text-muted-foreground p-4 text-sm">Loading setup…</p>}>
-            <AgentPanelSetup key={selection?.agent_id} org={org} panel={panel} />
+            <AgentPanelSetup key={selection.agent_id} org={org} panel={panel} docked={docked} />
           </Suspense>
         </CatchBoundary>
       )}

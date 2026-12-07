@@ -1,14 +1,20 @@
 import { useContext } from 'react'
 
 import { AssistantContext } from '@/components/agent-panel/assistant-context'
+import { cn } from '@/lib/utils'
 
-export function AssistantHome() {
+export function AssistantHome({ setup }: { setup: boolean }) {
   const { setDock } = useContext(AssistantContext)
   return (
     <section
       ref={setDock}
       aria-label="Assistant"
-      className="bg-card flex h-[70svh] min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border contain-inline-size lg:h-auto lg:flex-1"
+      className={cn(
+        'bg-card min-w-0 overflow-hidden rounded-xl border',
+        setup
+          ? 'm-auto w-full max-w-md shrink-0'
+          : 'flex h-[70svh] min-h-0 flex-col contain-inline-size lg:h-auto lg:flex-1',
+      )}
     />
   )
 }

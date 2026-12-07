@@ -29,10 +29,16 @@ export function Overview() {
   const onboarding = !overview.recent_agents.some(
     (agent) => agent.id !== panel.data?.selection?.agent_id,
   )
+  const setup = onboarding && panel.data?.selection == null
   return (
-    <div className="mx-auto flex h-full w-full max-w-5xl flex-col gap-6">
+    <div
+      className={cn(
+        'mx-auto flex w-full max-w-5xl flex-col gap-6',
+        setup ? 'min-h-full pb-2 sm:pb-3' : 'h-full',
+      )}
+    >
       {onboarding ? (
-        <AssistantHome />
+        <AssistantHome setup={setup} />
       ) : (
         <OverviewBackdrop>
           <OverviewContent orgId={activeOrg.id} overview={overview} />
