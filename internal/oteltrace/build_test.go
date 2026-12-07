@@ -144,6 +144,10 @@ func TestVariantsAddVendorAttributes(t *testing.T) {
 		{VariantLangSmith, 4, "langsmith.span.kind", "tool"},
 		{VariantLangSmith, 0, "gen_ai.prompt", "find otel docs"},
 		{VariantLangSmith, 0, "langsmith.metadata.thread_id", "agt_1"},
+		{VariantTraceRoot, 0, "traceroot.span.type", "AGENT"},
+		{VariantTraceRoot, 2, "traceroot.span.type", "LLM"},
+		{VariantTraceRoot, 4, "traceroot.span.type", "TOOL"},
+		{VariantTraceRoot, 2, "llm.cost.total", "0.0125"},
 	}
 	for _, test := range tests {
 		spans := buildSpans(turn, test.variant)
@@ -228,6 +232,7 @@ func TestVariantSessionsAreTheAgentNotItsRoot(t *testing.T) {
 	turn := testTurn()
 	for variant, key := range map[Variant]string{
 		VariantLangfuse: "langfuse.session.id", VariantLangSmith: "langsmith.metadata.thread_id",
+		VariantTraceRoot: "traceroot.trace.session_id",
 	} {
 		assert.Equal(t, "agt_1", attribute(t, buildSpans(turn, variant)[0], key), "%s %s", variant, key)
 	}
@@ -335,7 +340,7 @@ func TestBuildJoinsTheCallersTrace(t *testing.T) {
 
 	// The vendor backends do not hold the caller's spans, so their variants
 	// keep the turn its own trace, links to joined turns included.
-	for _, variant := range []Variant{VariantLangfuse, VariantBraintrust, VariantLangSmith} {
+	for _, variant := range []Variant{VariantLangfuse, VariantBraintrust, VariantLangSmith, VariantTraceRoot} {
 		root := buildSpans(turn, variant)[0]
 		if root.TraceID() != TraceID(turn.TurnID) || !root.ParentSpanID().IsEmpty() || root.Flags() != 0 {
 			t.Fatalf("%s: the turn must stay its own trace root", variant)
@@ -402,5 +407,16 @@ func TestBuildNestsCommandToolCallsUnderTheirRunCommand(t *testing.T) {
 	}
 	if attribute(t, spans["execute_tool search"], "omnara.tool_call.caller") != "" {
 		t.Fatalf("model tool calls should not be marked as command calls")
+	}
+}
+
+func TestTraceRootCostIsANumberOnlyWhenReported(t *testing.T) {
+	spans := buildSpans(testTurn(), VariantTraceRoot)
+	cost, ok := spans[2].Attributes().Get("llm.cost.total")
+	require.True(t, ok, "a model span with a reported cost carries llm.cost.total")
+	require.Equal(t, pcommon.ValueTypeDouble, cost.Type(), "traceroot reads llm.cost.total only as a number")
+	for _, role := range []int{0, 4} {
+		_, ok := spans[role].Attributes().Get("llm.cost.total")
+		assert.False(t, ok, "span %d has no reported cost", role)
 	}
 }

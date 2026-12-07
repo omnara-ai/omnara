@@ -32,10 +32,11 @@ func ParseEncoding(value string) (Encoding, bool) {
 }
 
 // Encodings lists the OTLP/HTTP encodings the variant's backend documents for
-// traces, its default first. Braintrust and LangSmith document protobuf only.
+// traces, its default first. Braintrust, LangSmith and traceroot document
+// protobuf only.
 func (variant Variant) Encodings() []Encoding {
 	switch variant {
-	case VariantBraintrust, VariantLangSmith:
+	case VariantBraintrust, VariantLangSmith, VariantTraceRoot:
 		return []Encoding{EncodingProtobuf}
 	default:
 		return []Encoding{EncodingProtobuf, EncodingJSON}

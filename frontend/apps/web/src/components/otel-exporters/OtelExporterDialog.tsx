@@ -312,7 +312,8 @@ export function OtelExporterDialog({
         <DialogHeader>
           <DialogTitle>{exporter ? 'Edit exporter' : 'Add exporter'}</DialogTitle>
           <DialogDescription className="sr-only">
-            Send agent turns to OpenTelemetry, Langfuse, Braintrust, or LangSmith as traces.
+            Send agent turns to OpenTelemetry, Langfuse, Braintrust, LangSmith, or traceroot as
+            traces.
           </DialogDescription>
         </DialogHeader>
         <form
