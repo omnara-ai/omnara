@@ -399,7 +399,8 @@ export const zOtelTraceVariant = z.enum([
     'otel',
     'langfuse',
     'braintrust',
-    'langsmith'
+    'langsmith',
+    'traceroot'
 ]);
 
 /**
