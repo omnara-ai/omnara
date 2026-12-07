@@ -359,6 +359,17 @@ it.each(['expand', 'already expanded', 'row handler', 'row action'] as const)(
   },
 )
 
+it('leaves a button untouched if its action changes before the press', async () => {
+  const pressed = vi.fn()
+  const { capture } = await renderDashboard(events, () => <button onClick={pressed}>Pause</button>)
+  const { call, outline } = capture(() => {
+    dom.container.querySelector('button')?.setAttribute('aria-label', 'Resume')
+  })
+  const result = await call(clickTool, targetLine(outline, 'Pause'))
+  expect(result).toMatchObject({ outcome: 'failed' })
+  expect(pressed).not.toHaveBeenCalled()
+})
+
 it('requires a fresh outline for ordinary links and commands', async () => {
   const changeContent = () => {
     appendEvent('Command ran')
