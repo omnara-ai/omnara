@@ -122,6 +122,7 @@ export function AgentConfigBasicForm({
               agentName={agentName}
               budget={budget}
               onBeforeOAuthRedirect={onBeforeOAuthRedirect}
+              locked={form.locked}
             />
           )}
           {form.isManaged('memory_stores') && (

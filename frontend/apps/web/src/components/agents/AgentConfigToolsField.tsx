@@ -1,4 +1,9 @@
-import type { ResolvedAgentConfigTool, ToolCatalog, ToolCatalogEntry } from '@omnara/sdk'
+import type {
+  CompiledTool,
+  ResolvedAgentConfigTool,
+  ToolCatalog,
+  ToolCatalogEntry,
+} from '@omnara/sdk'
 import { type ReactNode, useState } from 'react'
 
 import {
@@ -10,6 +15,7 @@ import { PermissionModeGroup } from '@/components/agents/PermissionModeGroup'
 import {
   disabledPermissionOption,
   permissionModeOptions,
+  savedPermissionOption,
 } from '@/components/agents/permissionModeOptions'
 import { ChevronDownIcon, PlusIcon, Trash2Icon } from '@/components/icons'
 import { Badge } from '@/components/ui/badge'
@@ -30,6 +36,14 @@ export interface BasicTool {
   enabled?: boolean
   permission: PermissionSelection | null
   deferred?: boolean
+}
+
+interface ToolRowValue {
+  name: string
+  type?: CompiledTool['type']
+  description?: string
+  enabled?: boolean
+  permission: { mode: string } | null
 }
 
 const toolDescriptions = new Map([
@@ -63,7 +77,7 @@ export function AgentConfigToolsField({
   tools,
   resolvedTools,
   reservedNames = [],
-  locked = false,
+  savedTools,
   onToolsChange,
   onAddCustomTool,
   children,
@@ -72,16 +86,19 @@ export function AgentConfigToolsField({
   tools: BasicTool[]
   reservedNames?: string[]
   resolvedTools?: Pick<ResolvedAgentConfigTool, 'name' | 'enabled' | 'type'>[]
-  locked?: boolean
+  savedTools?: Record<string, CompiledTool>
   onToolsChange: (tools: BasicTool[]) => void
   onAddCustomTool?: () => void
   children?: ReactNode
 }) {
   const catalogTools = catalog?.built_in_tools ?? []
   const catalogByName = new Map(catalogTools.map((entry) => [entry.name, entry]))
+  const implicit = (tool: ToolRowValue) =>
+    tool.type !== 'custom' && catalogByName.get(tool.name)?.implicit === true
   const reserved = new Set(reservedNames)
   const configured = new Set(tools.map((tool) => tool.name))
-  const displayedTools: BasicTool[] = [
+  const saved = savedTools && Object.entries(savedTools).map(([name, tool]) => ({ name, ...tool }))
+  const displayedTools: ToolRowValue[] = saved ?? [
     ...tools.filter((tool) => !reserved.has(tool.name)),
     ...(resolvedTools ?? [])
       .filter(
@@ -89,15 +106,60 @@ export function AgentConfigToolsField({
       )
       .map((tool) => ({ name: tool.name, enabled: tool.enabled, permission: null })),
   ]
-  const includedTools = displayedTools
-    .filter((tool) => catalogByName.get(tool.name)?.implicit)
-    .sort((a, b) => a.name.localeCompare(b.name))
-  const visibleTools = catalog
-    ? tools.filter((tool) => !catalogByName.get(tool.name)?.implicit)
-    : []
+  const includedTools = displayedTools.filter(implicit).sort((a, b) => a.name.localeCompare(b.name))
+  const visibleTools = saved
+    ? saved
+        .filter((tool) => !implicit(tool))
+        .sort((a, b) => Number(a.type === 'custom') - Number(b.type === 'custom'))
+    : catalog
+      ? tools.filter((tool) => !implicit(tool))
+      : []
   const availableTools = catalogTools.filter(
     (entry) => !reserved.has(entry.name) && !entry.implicit && !configured.has(entry.name),
   )
+  function setPermission(name: string, mode: string) {
+    const current = tools.find((tool) => tool.name === name)
+    const updated = {
+      ...current,
+      name,
+      enabled: mode === 'disabled' ? false : undefined,
+      permission: mode === 'disabled' ? (current?.permission ?? null) : { mode, parameters: {} },
+    }
+    onToolsChange(
+      current ? tools.map((tool) => (tool.name === name ? updated : tool)) : [...tools, updated],
+    )
+  }
+
+  function renderTool(tool: ToolRowValue) {
+    const included = implicit(tool)
+    const canDisable = included
+      ? tool.name !== 'tool_search' ||
+        configured.has(tool.name) ||
+        (!!saved && tool.enabled === false)
+      : tool.enabled === false
+    return (
+      <AgentConfigToolRow
+        key={tool.name}
+        tool={tool}
+        catalog={catalog}
+        allowDisable={canDisable}
+        onPermissionChange={
+          saved
+            ? undefined
+            : (mode) => {
+                setPermission(tool.name, mode)
+              }
+        }
+        onRemove={
+          included
+            ? undefined
+            : () => {
+                onToolsChange(tools.filter((current) => current.name !== tool.name))
+              }
+        }
+      />
+    )
+  }
 
   return (
     <AgentConfigSectionCard
@@ -143,74 +205,36 @@ export function AgentConfigToolsField({
         </DropdownMenu>
       }
     >
-      {visibleTools.length > 0 ? (
-        <div>
-          {visibleTools.map((tool) => {
-            const entry = catalogByName.get(tool.name)
-            return (
-              <AgentConfigToolRow
-                key={tool.name}
-                tool={tool}
-                entry={entry}
-                onPermissionChange={(mode) => {
-                  onToolsChange(
-                    tools.map((currentTool) =>
-                      currentTool.name === tool.name
-                        ? {
-                            ...currentTool,
-                            enabled: mode === 'disabled' ? false : undefined,
-                            permission:
-                              mode === 'disabled'
-                                ? currentTool.permission
-                                : { mode, parameters: {} },
-                          }
-                        : currentTool,
-                    ),
-                  )
-                }}
-                onRemove={() => {
-                  onToolsChange(tools.filter((currentTool) => currentTool.name !== tool.name))
-                }}
-              />
-            )
-          })}
-        </div>
-      ) : null}
+      {visibleTools.length > 0 && <div>{visibleTools.map(renderTool)}</div>}
       {children}
-      <AgentConfigIncludedTools
-        catalog={catalog}
-        tools={includedTools}
-        configured={configured}
-        defaultOpen={locked}
-        onToolChange={(updated) => {
-          onToolsChange(
-            tools.some((tool) => tool.name === updated.name)
-              ? tools.map((tool) => (tool.name === updated.name ? updated : tool))
-              : [...tools, updated],
-          )
-        }}
-      />
+      <AgentConfigIncludedTools defaultOpen={saved !== undefined}>
+        {includedTools.map(renderTool)}
+      </AgentConfigIncludedTools>
     </AgentConfigSectionCard>
   )
 }
 
 export function AgentConfigToolRow({
   tool,
-  entry,
+  catalog,
   onPermissionChange,
   onRemove,
   onEdit,
   permissionDisabled,
   allowDisable = tool.enabled === false,
 }: {
-  tool: BasicTool
-  entry?: ToolCatalogEntry
-  onPermissionChange: (mode: string) => void
+  tool: ToolRowValue
+  catalog?: ToolCatalog
+  onPermissionChange?: (mode: string) => void
   onRemove?: () => void
   onEdit?: () => void
   permissionDisabled?: boolean
   allowDisable?: boolean
 }) {
+  const entry =
+    tool.type === 'custom'
+      ? catalog && { name: tool.name, description: '', ...catalog.custom_tool_permissions }
+      : catalog?.built_in_tools.find((item) => item.name === tool.name)
   return (
     <div
       className={cn(
@@ -218,7 +242,7 @@ export function AgentConfigToolRow({
         onEdit && 'hover:bg-muted/50',
       )}
     >
-      <ToolName name={tool.name} entry={entry} onEdit={onEdit} />
+      <ToolName tool={tool} entry={entry} onEdit={onEdit} />
       <div className="relative flex items-center gap-2 sm:gap-3">
         <PermissionModeSelect
           tool={tool}
@@ -244,21 +268,13 @@ export function AgentConfigToolRow({
 }
 
 function AgentConfigIncludedTools({
-  catalog,
-  tools,
-  configured,
-  defaultOpen,
-  onToolChange,
+  defaultOpen = false,
+  children,
 }: {
-  catalog?: ToolCatalog
-  tools: BasicTool[]
-  configured: ReadonlySet<string>
-  defaultOpen: boolean
-  onToolChange: (tool: BasicTool) => void
+  defaultOpen?: boolean
+  children: ReactNode[]
 }) {
-  if (tools.length === 0) return null
-  const catalogByName = new Map(catalog?.built_in_tools.map((entry) => [entry.name, entry]))
-
+  if (children.length === 0) return null
   return (
     <Collapsible defaultOpen={defaultOpen} className="border-y last:border-b-0">
       <Tooltip>
@@ -275,27 +291,7 @@ function AgentConfigIncludedTools({
           Tools added automatically based on the agent&apos;s configuration.
         </TooltipContent>
       </Tooltip>
-      <CollapsibleContent className="collapsible-animate-height">
-        {tools.map((tool) => {
-          const { name } = tool
-          const entry = catalogByName.get(name)
-          return (
-            <AgentConfigToolRow
-              key={name}
-              tool={tool}
-              entry={entry}
-              allowDisable={name !== 'tool_search' || configured.has(name)}
-              onPermissionChange={(mode) => {
-                onToolChange({
-                  ...tool,
-                  enabled: mode === 'disabled' ? false : undefined,
-                  permission: mode === 'disabled' ? tool.permission : { mode, parameters: {} },
-                })
-              }}
-            />
-          )
-        })}
-      </CollapsibleContent>
+      <CollapsibleContent className="collapsible-animate-height">{children}</CollapsibleContent>
     </Collapsible>
   )
 }
@@ -307,40 +303,44 @@ function PermissionModeSelect({
   disabled = false,
   onChange,
 }: {
-  tool: BasicTool
+  tool: ToolRowValue
   entry?: ToolCatalogEntry
   allowDisable?: boolean
   disabled?: boolean
-  onChange: (mode: string) => void
+  onChange?: (mode: string) => void
 }) {
   const permissionMode = tool.permission?.mode ?? entry?.default_permission.mode ?? ''
   const options = permissionModeOptions(entry?.permission_modes, permissionMode)
+  if (!onChange && permissionMode && !options.some((option) => option.value === permissionMode)) {
+    options.push(savedPermissionOption(permissionMode))
+  }
   return (
     <PermissionModeGroup
       label={`${tool.name} permission`}
       options={allowDisable ? [...options, disabledPermissionOption] : options}
       value={tool.enabled === false ? 'disabled' : permissionMode}
-      disabled={disabled || entry == null || (!allowDisable && options.length === 1)}
-      onChange={onChange}
+      disabled={!onChange || disabled || entry == null || (!allowDisable && options.length === 1)}
+      onChange={(mode) => onChange?.(mode)}
     />
   )
 }
 
 function ToolName({
-  name,
+  tool,
   entry,
   onEdit,
 }: {
-  name: string
+  tool: ToolRowValue
   entry?: ToolCatalogEntry
   onEdit?: () => void
 }) {
   const [open, setOpen] = useState(false)
-  const description = onEdit
-    ? entry?.description.length
-      ? entry.description
-      : 'Click to edit this custom tool’s definition.'
-    : (toolDescriptions.get(name) ?? entry?.description)
+  const { name } = tool
+  const description = tool.description?.length
+    ? tool.description
+    : onEdit
+      ? 'Click to edit this custom tool’s definition.'
+      : (toolDescriptions.get(name) ?? entry?.description)
   return (
     <div
       className="-my-2.5 flex min-w-0 flex-1 basis-full items-center gap-2 self-stretch py-2.5 sm:basis-auto"
@@ -382,7 +382,7 @@ function ToolName({
       ) : (
         <span className="bg-muted truncate rounded-md px-2 py-1 font-mono text-xs">{name}</span>
       )}
-      {onEdit && (
+      {tool.type === 'custom' && (
         <Badge variant="outline" className="text-muted-foreground">
           Custom
         </Badge>

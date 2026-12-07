@@ -187,9 +187,8 @@ export function useAgentBuilderForm(
     yaml: evaluated.yaml,
     problems,
     locked: saved !== undefined,
-    resolvedTools: saved
-      ? Object.entries(saved.tools ?? {}).map(([name, tool]) => ({ name, ...tool }))
-      : tools.data?.tools,
+    savedTools: saved ? (saved.tools ?? {}) : undefined,
+    resolvedTools: tools.data?.tools,
     toolsPending: saved === undefined && tools.isPending,
     toolsError: saved === undefined && tools.isError,
     toolsErrorMessage: tools.errorMessage,

@@ -41,6 +41,11 @@ export function permissionModeOptions(
     }))
 }
 
+export function savedPermissionOption(mode: string): PermissionModeOption {
+  const label = mode.charAt(0).toUpperCase() + mode.slice(1).replaceAll('_', ' ')
+  return { value: mode, label, icon: modeIcons.get(mode) ?? CircleHelp }
+}
+
 export const disabledPermissionOption: PermissionModeOption = {
   value: 'disabled',
   label: 'Disabled',

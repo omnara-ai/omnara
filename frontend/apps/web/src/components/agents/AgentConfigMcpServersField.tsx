@@ -87,6 +87,7 @@ export function AgentConfigMcpServersField({
   agentName = null,
   budget = null,
   onBeforeOAuthRedirect,
+  locked = false,
 }: {
   orgId: string
   projectId: string
@@ -97,6 +98,7 @@ export function AgentConfigMcpServersField({
   agentName?: string | null
   budget?: BudgetDraft | null
   onBeforeOAuthRedirect?: () => void
+  locked?: boolean
 }) {
   function updateServer(id: string, patch: Partial<BasicMcpServer>) {
     onServersChange(servers.map((server) => (server.id === id ? { ...server, ...patch } : server)))
@@ -176,7 +178,7 @@ export function AgentConfigMcpServersField({
           ))}
         </div>
       ) : null}
-      <McpOAuthOutcomeDialog />
+      {!locked && <McpOAuthOutcomeDialog />}
     </AgentConfigSectionCard>
   )
 }

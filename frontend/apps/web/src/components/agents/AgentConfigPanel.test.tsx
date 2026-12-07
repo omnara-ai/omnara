@@ -1,7 +1,10 @@
 /** @vitest-environment happy-dom */
 
 import { type Agent, type AgentConfig, type ToolCatalog } from '@omnara/sdk'
-import { listModelProviderConfigsInfiniteQueryKey } from '@omnara/sdk/tanstack'
+import {
+  getToolCatalogQueryKey,
+  listModelProviderConfigsInfiniteQueryKey,
+} from '@omnara/sdk/tanstack'
 import {
   createMemoryHistory,
   createRootRoute,
@@ -15,6 +18,10 @@ import { beforeAll, expect, it, vi } from 'vitest'
 import { AgentCompiledConfig } from '@/components/agents/AgentCompiledConfig'
 import { AgentConfigPanel } from '@/components/agents/AgentConfigPanel'
 import { ActiveOrgContext } from '@/lib/active-org-context'
+import {
+  savePendingMcpSecretGrants,
+  takePendingMcpSecretGrants,
+} from '@/lib/pending-mcp-secret-grants'
 import { fakeApi, jsonResponse } from '@/test/fake-api'
 import {
   agentConfigModel,
@@ -234,7 +241,10 @@ tools:
       required: [target]
       additionalProperties: false
   web_fetch:
+    code_mode: false
     permission: {mode: always_allow}
+  tool_search:
+    enabled: false
 `,
     source_format: 'yaml',
     model: agentConfigModel({
@@ -254,7 +264,7 @@ tools:
         },
         storage_read: { enabled: true, type: 'built_in', permission: allow },
         tool_search: { enabled: false, type: 'built_in', permission: allow },
-        web_fetch: { enabled: true, type: 'built_in', permission: allow },
+        web_fetch: { enabled: true, type: 'built_in', code_mode: false, permission: allow },
       },
     },
   }
@@ -263,7 +273,12 @@ const saved = assistantConfig('c', 'saved-model', 'Help with Omnara.')
 const upgraded = assistantConfig('d', 'upgraded-model', 'Help with Omnara 2.')
 const withSelectedModel = assistantConfig('a', toolModel.model.name, 'Help with Omnara 3.')
 
-async function renderAssistant(canManage: boolean, state: Agent['state'] = 'active') {
+async function renderAssistant(
+  canManage: boolean,
+  state: Agent['state'] = 'active',
+  toolCatalog: ToolCatalog | null = catalog,
+  initialConfig = saved,
+) {
   const server = {
     edit: { status: 'failed', error: 'Model grant changed' },
     grantPages: [[plainModel, toolModel]],
@@ -271,7 +286,7 @@ async function renderAssistant(canManage: boolean, state: Agent['state'] = 'acti
     held: Promise.resolve(),
   }
   const api = fakeApi([
-    ...[saved, upgraded, withSelectedModel].map((config) => ({
+    ...[initialConfig, upgraded, withSelectedModel].map((config) => ({
       method: 'GET',
       path: `${projectPath}/agent-configs/${config.id}`,
       respond: () =>
@@ -279,7 +294,14 @@ async function renderAssistant(canManage: boolean, state: Agent['state'] = 'acti
           ? jsonResponse({ code: 'unavailable', message: 'Try again.' }, 503)
           : Response.json(config),
     })),
-    { method: 'GET', path: '/api/v1/tool-catalog', respond: () => Response.json(catalog) },
+    {
+      method: 'GET',
+      path: '/api/v1/tool-catalog',
+      respond: () =>
+        toolCatalog
+          ? Response.json(toolCatalog)
+          : jsonResponse({ code: 'unavailable', message: 'Try again.' }, 503),
+    },
     {
       method: 'GET',
       path: `${projectPath}/integrations`,
@@ -347,14 +369,18 @@ async function renderAssistant(canManage: boolean, state: Agent['state'] = 'acti
       </PanelContext>
     </ActiveOrgContext.Provider>
   )
-  const { cache, client, rerender } = renderIntegration(dom.root, api, panel(saved, canManage))
+  const { cache, client, rerender } = renderIntegration(
+    dom.root,
+    api,
+    panel(initialConfig, canManage),
+  )
   await waitForUI(() => {
     expect(instructions()).toMatchObject({ readOnly: true, value: 'Help with Omnara.' })
-    expect(toolRows()).toEqual([
-      'web_fetch permission',
-      'dashboard_click permission',
-      'storage_read permission',
-      'tool_search permission',
+    expect(toolRows().sort()).toEqual([
+      'dashboard_click: Always allow',
+      'storage_read: Always allow',
+      'tool_search: Disabled',
+      'web_fetch: Always allow',
     ])
   })
   expect(dom.container.querySelectorAll('h2, #agent-config-model')).toHaveLength(2)
@@ -382,8 +408,9 @@ const model = () => dom.container.querySelector<HTMLButtonElement>('#agent-confi
 const instructions = () =>
   dom.container.querySelector<HTMLTextAreaElement>('#agent-config-basic-instruction')
 const toolRows = () =>
-  [...dom.container.querySelectorAll('[role="radiogroup"]')].map((row) =>
-    row.getAttribute('aria-label'),
+  [...dom.container.querySelectorAll('[role="radiogroup"]')].map(
+    (row) =>
+      `${row.getAttribute('aria-label')?.replace(' permission', '') ?? ''}: ${row.querySelector('[aria-checked="true"]')?.getAttribute('aria-label') ?? ''}`,
   )
 const unlocked = () =>
   [
@@ -615,3 +642,54 @@ it.each([
     ])
   },
 )
+
+it.each([
+  { condition: 'unavailable', toolCatalog: null },
+  {
+    condition: 'missing the saved custom permission mode',
+    toolCatalog: {
+      ...catalog,
+      custom_tool_permissions: {
+        ...permissions,
+        permission_modes: [
+          { name: 'always_ask', label: 'Always ask', description: '', parameters_schema: {} },
+        ],
+      },
+    },
+  },
+])('shows the compiled tools when the catalog is $condition', async ({ toolCatalog }) => {
+  const { api, cache, client } = await renderAssistant(false, 'active', toolCatalog, {
+    ...saved,
+    source: saved.source?.replace('  dashboard_click:', '  source_only_custom:'),
+  })
+  await waitForUI(() => {
+    expect(cache.getQueryState(getToolCatalogQueryKey({ client }))?.status).toBe(
+      toolCatalog ? 'success' : 'error',
+    )
+    if (toolCatalog) expect(button('Always ask')).toBeDefined()
+    expect(toolRows().sort()).toEqual([
+      'dashboard_click: Always allow',
+      'storage_read: Always allow',
+      'tool_search: Disabled',
+      'web_fetch: Always allow',
+    ])
+  })
+  if (toolCatalog) expect(button('Built-in tools').getAttribute('aria-expanded')).toBe('true')
+  expect(unlocked()).toEqual(['Builder', 'YAML', 'Advanced', 'Close'])
+  expect(api.requestsTo('GET', '/api/v1/tool-catalog')).toHaveLength(1)
+})
+
+it('leaves a pending MCP sign-in for an editable Builder', async () => {
+  const previous = window.location.href
+  savePendingMcpSecretGrants(orgId, [projectId])
+  window.history.replaceState(null, '', '?mcp_oauth=success&secret_id=sec_a')
+  try {
+    const { api } = await renderAssistant(true)
+    expect(document.body.textContent).not.toContain('MCP secret connected')
+    expect(api.requests.filter((request) => request.method !== 'GET')).toEqual([])
+    expect(takePendingMcpSecretGrants(orgId)).toEqual([projectId])
+  } finally {
+    window.history.replaceState(null, '', previous)
+    window.sessionStorage.clear()
+  }
+})
