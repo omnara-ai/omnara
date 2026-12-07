@@ -87,10 +87,11 @@ export function createWebhookApp(options: {
     return c.body(null, 204)
   })
 
-  async function recover() {
+  async function recover(signal?: AbortSignal) {
     let cursor: string | undefined
     do {
-      const page = await worker.check({ cursor })
+      signal?.throwIfAborted()
+      const page = await worker.check({ cursor, signal })
       for (const { call, outcome } of page.results) {
         if (outcome.status === 'failed') {
           console.error(`Recovery failed for ${call.toolCallID} (${describeError(outcome.error)}).`)
@@ -157,9 +158,10 @@ function runtimeFor(env: Env): Runtime {
 }
 
 // Webhook redelivery stops after ten minutes, so a recovery pass picks up calls that are
-// still ready after that. Run at most one pass a minute.
-function recoverIfDue(current: Runtime): Promise<void> | undefined {
-  if (current.recovering || Date.now() - current.lastRecovery < 60_000) return undefined
+// still ready after that. Webhooks start at most one pass a minute; the cron always runs
+// one unless a pass is already in progress.
+function recoverIfDue(current: Runtime, force = false): Promise<void> | undefined {
+  if (current.recovering || (!force && Date.now() - current.lastRecovery < 60_000)) return undefined
   current.lastRecovery = Date.now()
   current.recovering = current
     .recover()
@@ -185,14 +187,19 @@ const entrypoint = new Hono()
 entrypoint.all('*', async (c) => {
   const current = runtimeFor(readEnv(c.env))
   const response = await current.app.fetch(c.req.raw)
-  const pass = recoverIfDue(current)
-  if (pass) waitUntilFor(c)?.(pass)
+  // Only a signed webhook (204, or 500 when its result wasn't delivered) starts a pass, and
+  // only where the platform keeps it running after the response.
+  const waitUntil = waitUntilFor(c)
+  if (waitUntil && (response.status === 204 || response.status === 500)) {
+    const pass = recoverIfDue(current)
+    if (pass) waitUntil(pass)
+  }
   return response
 })
 
 // Cloudflare Cron Triggers (wrangler.jsonc) call this once a minute.
 const scheduled = (_controller: unknown, bindings: unknown, ctx: { waitUntil: WaitUntil }) => {
-  const pass = recoverIfDue(runtimeFor(readEnv(bindings)))
+  const pass = recoverIfDue(runtimeFor(readEnv(bindings)), true)
   if (pass) ctx.waitUntil(pass)
 }
 

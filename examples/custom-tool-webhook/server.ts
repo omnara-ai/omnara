@@ -14,18 +14,22 @@ const server = serve(
   },
 )
 
+const stop = new AbortController()
 let timer: NodeJS.Timeout | undefined
 async function recoverLoop() {
   try {
-    await recover()
+    await recover(stop.signal)
   } catch (error) {
-    console.error('Recovery check failed:', error instanceof Error ? error.message : error)
+    if (!stop.signal.aborted) {
+      console.error('Recovery check failed:', error instanceof Error ? error.message : error)
+    }
   }
-  timer = setTimeout(recoverLoop, 60_000)
+  if (!stop.signal.aborted) timer = setTimeout(recoverLoop, 60_000)
 }
 void recoverLoop()
 
 const close = () => {
+  stop.abort()
   clearTimeout(timer)
   server.close()
 }

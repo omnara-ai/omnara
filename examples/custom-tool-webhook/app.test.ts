@@ -208,8 +208,25 @@ test('a recovery pass submits results for calls that are still ready', { timeout
   assert.match(submitted[0] ?? '', new RegExp(`/tool-calls/${toolCallID}/result$`))
 })
 
+function signedRequest(url: string, body: unknown) {
+  const raw = JSON.stringify(body)
+  const timestamp = String(Math.floor(Date.now() / 1000))
+  const signature = createHmac('sha256', Buffer.from(secret, 'base64'))
+    .update(`delivery-id.${timestamp}.${raw}`)
+    .digest('base64')
+  return new Request(url, {
+    method: 'POST',
+    body: raw,
+    headers: {
+      'webhook-id': 'delivery-id',
+      'webhook-timestamp': timestamp,
+      'webhook-signature': `v1,${signature}`,
+    },
+  })
+}
+
 test(
-  'reads process.env when the platform passes a context object, as Vercel does',
+  'reads process.env on Vercel and starts recovery only after signed webhooks',
   { timeout: 5000 },
   async (context) => {
     context.mock.method(console, 'error', () => {})
@@ -221,13 +238,26 @@ test(
       WEBHOOK_SIGNING_SECRET: secret,
     })
     const waited: Promise<unknown>[] = []
-    const response = await entrypoint.fetch(
-      new Request('https://example.vercel.app/webhook', { method: 'POST', body: '{}' }),
-      { waitUntil: (promise: Promise<unknown>) => waited.push(promise) },
-    )
+    const vercel = { waitUntil: (promise: Promise<unknown>) => waited.push(promise) }
+    const url = 'https://example.vercel.app/webhook'
+
     // 400 means the signature check ran with the secret from process.env.
-    assert.equal(response.status, 400)
+    const unsigned = await entrypoint.fetch(new Request(url, { method: 'POST', body: '{}' }), vercel)
+    assert.equal(unsigned.status, 400)
+    assert.equal((await entrypoint.fetch(new Request('https://example.vercel.app/'), vercel)).status, 404)
+    assert.equal(waited.length, 0)
+
+    // The API is unreachable, so the result isn't delivered: 500, and a recovery pass starts.
+    assert.equal((await entrypoint.fetch(signedRequest(url, payload), vercel)).status, 500)
     assert.equal(waited.length, 1)
     await Promise.all(waited)
+
+    // A second webhook within the minute starts no pass; the cron runs one anyway.
+    assert.equal((await entrypoint.fetch(signedRequest(url, payload), vercel)).status, 500)
+    assert.equal(waited.length, 1)
+    const cron: Promise<unknown>[] = []
+    entrypoint.scheduled({}, {}, { waitUntil: (promise) => cron.push(promise) })
+    assert.equal(cron.length, 1)
+    await Promise.all(cron)
   },
 )
