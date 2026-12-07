@@ -92,7 +92,7 @@ export interface AgentConfigYamlEditorProps {
   id: string
   format?: ConfigSourceFormat
   value: string
-  onChange: (value: string) => void
+  onChange?: (value: string) => void
   readOnly?: boolean
   className?: string
   issues?: readonly AgentConfigErrorIssue[]
@@ -181,7 +181,7 @@ export function AgentConfigYamlEditor({
     })
 
     const subscription = model.onDidChangeContent((event) => {
-      onChangeRef.current(model.getValue())
+      onChangeRef.current?.(model.getValue())
       monaco.editor.setModelMarkers(model, serverIssueMarkerOwner, [])
       setStaleIssues(issuesRef.current)
 

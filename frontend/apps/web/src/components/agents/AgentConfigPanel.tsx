@@ -2,12 +2,12 @@ import { useAgentConfig, useOmnaraClient, useUpdateAgentConfig } from '@omnara/r
 import { type Agent, type AgentConfig, ApiError } from '@omnara/sdk'
 import { getAgentConfigGeneratedSourceOptions } from '@omnara/sdk/tanstack'
 import { useQuery } from '@tanstack/react-query'
-import { type SyntheticEvent, useState } from 'react'
+import { type RefObject, type SyntheticEvent, useState } from 'react'
 
-import { AssistantModelForm } from '@/components/agent-panel/AssistantModelForm'
 import { AgentCompiledConfig } from '@/components/agents/AgentCompiledConfig'
 import { AgentConfigEditorFields } from '@/components/agents/AgentConfigEditor'
 import { type AgentConfigMode } from '@/components/agents/agentConfigModeMachine'
+import { AssistantConfigPanel } from '@/components/agents/AssistantConfigPanel'
 import { SubmitCheckFeedback } from '@/components/agents/SubmitCheckFeedback'
 import { useAgentConfigEditor } from '@/components/agents/useAgentConfigEditor'
 import { Button } from '@/components/ui/button'
@@ -23,7 +23,7 @@ export function AgentConfigPanel({
   agent,
   managed,
   canManage,
-  onDirtyChange,
+  dirtyRef,
   onClose,
 }: {
   orgId: string
@@ -31,51 +31,61 @@ export function AgentConfigPanel({
   agent: Agent
   managed: boolean
   canManage: boolean
-  onDirtyChange: (dirty: boolean) => void
+  dirtyRef: RefObject<boolean | null>
   onClose: () => void
 }) {
   const configQuery = useAgentConfig(orgId, projectId, agent.current_config_id)
   const [resetNonce, setResetNonce] = useState(0)
   const [preferredMode, setPreferredMode] = useState<AgentConfigMode>('builder')
   const [snapshot, setSnapshot] = useState<AgentConfig | null>(null)
-  if (snapshot === null && configQuery.data !== undefined) {
+  if (
+    configQuery.data !== undefined &&
+    (snapshot === null || (managed && snapshot !== configQuery.data))
+  ) {
     setSnapshot(configQuery.data)
   }
   const { source, loadingSource, refetchSource } = useEditableSource(orgId, projectId, snapshot)
+  const editable = canManage && agent.state !== 'archived'
 
   return (
     <div className="flex min-h-full flex-col gap-4">
-      {managed && canManage && agent.state !== 'archived' && configQuery.data?.model != null && (
-        <AssistantModelForm
-          orgID={orgId}
-          projectID={projectId}
-          agentID={agent.id}
-          current={configQuery.data.model}
-          onClose={onClose}
-        />
-      )}
       {snapshot !== null && source !== undefined ? (
-        <AgentConfigPanelEditor
-          key={String(resetNonce)}
-          orgId={orgId}
-          projectId={projectId}
-          agent={agent}
-          configId={snapshot.id}
-          source={source}
-          sourceFormat={snapshot.source_format}
-          compiledDefinition={snapshot.compiled_definition}
-          canManage={canManage && !managed && agent.state !== 'archived'}
-          managed={managed}
-          preferredMode={preferredMode}
-          onModeChange={setPreferredMode}
-          onDirtyChange={onDirtyChange}
-          onDiscard={() => {
-            setSnapshot(configQuery.data ?? null)
-            setResetNonce((nonce) => nonce + 1)
-            onDirtyChange(false)
-          }}
-          onClose={onClose}
-        />
+        managed ? (
+          <AssistantConfigPanel
+            orgId={orgId}
+            projectId={projectId}
+            agentId={agent.id}
+            config={snapshot}
+            source={source}
+            canManage={editable}
+            dirtyRef={dirtyRef}
+            onClose={onClose}
+            discardPrompt={discardConfigEditsPrompt}
+          />
+        ) : (
+          <AgentConfigPanelEditor
+            key={String(resetNonce)}
+            orgId={orgId}
+            projectId={projectId}
+            agent={agent}
+            configId={snapshot.id}
+            source={source}
+            sourceFormat={snapshot.source_format}
+            compiledDefinition={snapshot.compiled_definition}
+            canManage={editable}
+            preferredMode={preferredMode}
+            onModeChange={setPreferredMode}
+            onDirtyChange={(dirty) => {
+              dirtyRef.current = dirty
+            }}
+            onDiscard={() => {
+              setSnapshot(configQuery.data ?? null)
+              setResetNonce((nonce) => nonce + 1)
+              dirtyRef.current = false
+            }}
+            onClose={onClose}
+          />
+        )
       ) : configQuery.isPending || loadingSource ? (
         <>
           <h2 className="type-card-title">Agent configuration</h2>
@@ -134,7 +144,6 @@ function AgentConfigPanelEditor({
   sourceFormat,
   compiledDefinition,
   canManage,
-  managed,
   preferredMode,
   onModeChange,
   onDirtyChange,
@@ -149,7 +158,6 @@ function AgentConfigPanelEditor({
   sourceFormat?: AgentConfig['source_format']
   compiledDefinition: AgentConfig['compiled_definition']
   canManage: boolean
-  managed: boolean
   preferredMode: AgentConfigMode
   onModeChange: (mode: AgentConfigMode) => void
   onDirtyChange: (dirty: boolean) => void
@@ -229,16 +237,11 @@ function AgentConfigPanelEditor({
               onClose()
             }}
           >
-            {managed ? 'Close' : 'Cancel editing'}
+            Cancel editing
           </Button>
           <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center sm:gap-3">
             {error.message && (
               <p className="text-destructive text-sm whitespace-pre-wrap">{error.message}</p>
-            )}
-            {managed && (
-              <p className="text-muted-foreground text-sm">
-                Omnara manages this assistant’s instructions and dashboard tools.
-              </p>
             )}
             {canManage && editor.dirty && !updateConfig.isPending && (
               <Button

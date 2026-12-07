@@ -144,7 +144,7 @@ export function AgentView() {
   const [configOpen, setConfigOpen] = useState(
     () => search.config === true || hasPendingMcpBuilderOAuthOutcome(),
   )
-  const configDirty = useRef(false)
+  const configDirty = useRef<boolean>(null)
   const canSendNow =
     canOperate &&
     interactions.data != null &&
@@ -255,9 +255,7 @@ export function AgentView() {
                 agent={agent}
                 managed={data.managed}
                 canManage={project?.access.can_manage ?? false}
-                onDirtyChange={(dirty) => {
-                  configDirty.current = dirty
-                }}
+                dirtyRef={configDirty}
                 onClose={closeConfig}
               />
             </main>

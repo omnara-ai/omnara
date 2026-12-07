@@ -1,4 +1,9 @@
-import type { ResolvedAgentConfigTool, ToolCatalog, ToolCatalogEntry } from '@omnara/sdk'
+import type {
+  CompiledTool,
+  ResolvedAgentConfigTool,
+  ToolCatalog,
+  ToolCatalogEntry,
+} from '@omnara/sdk'
 import { type ReactNode, useState } from 'react'
 
 import {
@@ -237,6 +242,46 @@ export function AgentConfigToolRow({
         )}
       </div>
     </div>
+  )
+}
+
+export function AgentConfigToolSummary({
+  name,
+  tool,
+  catalog,
+}: {
+  name: string
+  tool: CompiledTool
+  catalog?: ToolCatalog
+}) {
+  const custom = tool.type === 'custom'
+  const description = custom ? tool.description : toolDescriptions.get(name)
+  const modes = custom
+    ? catalog?.custom_tool_permissions.permission_modes
+    : catalog?.built_in_tools.find((entry) => entry.name === name)?.permission_modes
+  const permission = permissionModeOptions(modes, tool.permission.mode).find(
+    (option) => option.value === tool.permission.mode,
+  )
+  return (
+    <li className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 sm:flex-nowrap sm:px-5">
+      <div className="flex min-w-0 flex-1 basis-full flex-col gap-1 sm:basis-auto">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="bg-muted truncate rounded-md px-2 py-1 font-mono text-xs">{name}</span>
+          {custom && (
+            <Badge variant="outline" className="text-muted-foreground">
+              Custom
+            </Badge>
+          )}
+        </div>
+        {description && <p className="text-muted-foreground line-clamp-2 text-sm">{description}</p>}
+      </div>
+      {permission && (
+        <span className="text-muted-foreground flex shrink-0 items-center gap-1.5 text-sm">
+          <permission.icon className="size-4.5" aria-hidden="true" />
+          {permission.label}
+        </span>
+      )}
+    </li>
   )
 }
 
