@@ -25,6 +25,7 @@ export function AgentConfigBasicForm({
   orgId,
   projectId,
   form,
+  configurationDirty = form.dirty,
   agent,
   agentName,
   onBeforeOAuthRedirect,
@@ -34,6 +35,7 @@ export function AgentConfigBasicForm({
   orgId: string
   projectId: string
   form: AgentBuilderForm
+  configurationDirty?: boolean
   agent?: Agent
   agentName?: string
   onBeforeOAuthRedirect?: () => void
@@ -80,7 +82,11 @@ export function AgentConfigBasicForm({
             </fieldset>
           )}
           {form.isManaged('tools') && (
-            <AgentConfigToolsSection catalog={toolCatalog.data} form={form} />
+            <AgentConfigToolsSection
+              catalog={toolCatalog.data}
+              form={form}
+              configurationDirty={configurationDirty}
+            />
           )}
           <fieldset disabled={form.locked} className="flex min-w-0 flex-col gap-3 empty:hidden">
             {Object.keys(form.interactionHandlers).length > 0 && (

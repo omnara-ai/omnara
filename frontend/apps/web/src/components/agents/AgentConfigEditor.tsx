@@ -67,6 +67,7 @@ export function AgentConfigEditorFields({
             orgId={orgId}
             projectId={projectId}
             form={editor.form}
+            configurationDirty={editor.dirty}
             onBeforeOAuthRedirect={editor.suppressUnsavedChangesWarning}
           />
           <AgentConfigIssueList issues={issues ?? []} />

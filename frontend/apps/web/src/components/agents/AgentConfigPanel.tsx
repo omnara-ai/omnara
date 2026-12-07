@@ -185,38 +185,35 @@ function AgentConfigPanelEditor({
   })
   const [error, setError] = useState<ConfigSubmitError>(noConfigError)
 
-  async function submit(event: SyntheticEvent<HTMLFormElement>) {
+  function submit(event: SyntheticEvent<HTMLFormElement>) {
     event.preventDefault()
     setError(noConfigError)
     if (!editor.saveCheck.check()) return
-    try {
-      await updateConfig.mutateAsync({
+    updateConfig.mutate(
+      {
         source: editor.yaml,
         source_format: editor.sourceFormat,
         expected_current_config_id: configId,
-      })
-      onClose()
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 409) {
-        setError({
-          message:
-            'The agent’s configuration changed while you were editing. Discard your changes to load the latest version, then reapply them.',
-          issues: [],
-        })
-        return
-      }
-      setError(configSubmitError(err, 'Could not update the agent config'))
-    }
+      },
+      {
+        onSuccess: onClose,
+        onError: (err) => {
+          if (err instanceof ApiError && err.status === 409) {
+            setError({
+              message:
+                'The agent’s configuration changed while you were editing. Discard your changes to load the latest version, then reapply them.',
+              issues: [],
+            })
+            return
+          }
+          setError(configSubmitError(err, 'Could not update the agent config'))
+        },
+      },
+    )
   }
 
   return (
-    <form
-      noValidate
-      className="mx-auto flex w-full max-w-3xl flex-1 flex-col"
-      onSubmit={(event) => {
-        void submit(event)
-      }}
-    >
+    <form noValidate className="mx-auto flex w-full max-w-3xl flex-1 flex-col" onSubmit={submit}>
       <FieldGroup className="before-pinned-actions:floating-launcher:pb-20 pb-6">
         <AgentConfigEditorFields
           agent={agent}

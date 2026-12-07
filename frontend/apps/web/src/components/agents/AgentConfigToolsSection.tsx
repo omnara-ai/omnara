@@ -16,9 +16,11 @@ import type { AgentBuilderForm } from '@/components/agents/useAgentBuilderForm'
 export function AgentConfigToolsSection({
   catalog,
   form,
+  configurationDirty,
 }: {
   catalog?: ToolCatalog
   form: AgentBuilderForm
+  configurationDirty: boolean
 }) {
   const [editing, setEditing] = useState<AdvancedConfigEntry | 'new' | null>(null)
   if (form.savedTools)
@@ -61,7 +63,7 @@ export function AgentConfigToolsSection({
       {editing && (
         <CustomToolDialog
           entry={editing === 'new' ? undefined : editing}
-          configurationDirty={form.dirty}
+          configurationDirty={configurationDirty}
           format={form.sourceFormat}
           reservedNames={[...form.tools.map((tool) => tool.name), ...form.reservedToolNames]}
           onClose={() => {

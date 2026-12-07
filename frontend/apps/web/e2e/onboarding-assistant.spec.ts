@@ -7,7 +7,7 @@ import { signIn } from './helpers'
 const onboardingEmail = requiredEnvironmentVariable('OMNARA_WEB_E2E_ONBOARDING_EMAIL')
 test.use({ baseURL: requiredEnvironmentVariable('OMNARA_WEB_E2E_ONBOARDING_URL') })
 
-test('sets up an assistant from an empty organization, talks to it on the overview and finds it in the corner elsewhere', async ({
+test('sets up an assistant in an empty organization and uses it from the overview and its own event log', async ({
   page,
 }) => {
   const failures = installFailureTracking(page)
@@ -59,8 +59,24 @@ test('sets up an assistant from an empty organization, talks to it on the overvi
   await expect(assistant.getByRole('textbox')).toHaveValue('Still thinking')
 
   await assistant.getByRole('button', { name: 'Open agent' }).click()
-  await page.getByRole('button', { name: 'Agent configuration', exact: true }).click()
-  await expect(page.getByRole('button', { name: 'Builder', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Event log', exact: true }).click()
+  await expect(page).toHaveURL((url) => url.pathname.endsWith(`/agents/${input.agent_id}/events`))
+  const toolResults = page.getByRole('cell', { name: 'tool_result', exact: true })
+  await expect(toolResults.first()).toBeVisible()
+  const previousResults = await toolResults.count()
+  const builder = page.getByRole('button', { name: 'Builder', exact: true })
+  await expect(builder).toBeHidden()
+  await launcher.click()
+  const floatingComposer = panel.getByRole('textbox')
+  await floatingComposer.fill('Point at Agent configuration, then click it to open it for me.')
+  await floatingComposer.press('Enter')
+  await expect(
+    page.getByRole('status').filter({ hasText: 'Your agent settings are here.' }),
+  ).toBeVisible()
+  await expect(builder).toBeVisible()
+  if (!(await panel.isVisible())) await launcher.click()
+  await expect(panel.getByText('Agent configuration is open.', { exact: true })).toBeVisible()
+  await panel.getByRole('button', { name: 'Close assistant' }).click()
   await expect(page.getByRole('textbox', { name: /^Instructions/ })).not.toBeEditable()
   await expect(page.getByRole('button', { name: 'Add tools' })).toBeDisabled()
   const builtInTools = page.getByRole('button', { name: 'Built-in tools', exact: true })
@@ -74,6 +90,8 @@ test('sets up an assistant from an empty organization, talks to it on the overvi
   await builtInTools.press('Space')
   await expect(permission).toBeHidden()
   await expect(page.getByRole('button', { name: 'Save model' })).toBeVisible()
+  await page.getByRole('main').getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(toolResults).toHaveCount(previousResults + 2)
 
   expect(failures).toEqual([])
 })

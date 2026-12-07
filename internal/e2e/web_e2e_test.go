@@ -172,6 +172,19 @@ func startWebE2EAssistant(t *testing.T, ctx context.Context) (string, string) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		switch {
+		case requestContainsToolResult(body, "config_click", ""):
+			if fakeModelToolOutputContains(w, body, fail, "config_click", "Clicked ") &&
+				fakeModelToolOutputContains(w, body, fail, "config_click", "Save model") {
+				writeOpenAIMessage(w, fail, "resp_config_done", "Agent configuration is open.")
+			}
+		case requestContainsToolResult(body, "config_point", ""):
+			if fakeModelToolOutputContains(w, body, fail, "config_point", "The user can see it marked.") {
+				writeOpenAIFunctionCall(w, fail, "resp_config_click", "config_click", "dashboard_click",
+					map[string]any{"target": "Agent configuration"})
+			}
+		case strings.Contains(mustJSONString(body["input"]), "Point at Agent configuration, then click it"):
+			writeOpenAIFunctionCall(w, fail, "resp_config_point", "config_point", "dashboard_point_at",
+				map[string]any{"target": "Agent configuration", "note": "Your agent settings are here."})
 		case requestContainsToolResult(body, "point", ""):
 			if !fakeModelToolOutputContains(w, body, fail, "point", "The user can see it marked.") {
 				return

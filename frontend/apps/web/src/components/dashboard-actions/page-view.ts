@@ -1,20 +1,31 @@
 import { latestAgentTurnID } from '@omnara/react'
 import type { AgentEvent } from '@omnara/sdk'
 
-import { discardPageRefs, pageSnapshot } from './page-snapshot'
+import { isNavigationLink } from '@/lib/dashboard-page'
+
+import {
+  clickBlocker,
+  describeOnPage,
+  discardPageRefs,
+  pageSnapshot,
+  topDialog,
+} from './page-snapshot'
 
 export class PageChanged extends Error {}
 export class SnapshotChanged extends Error {}
 
 export function capturePage(location: () => string) {
   let route = location()
-  let targets = new WeakMap<Element, { line: string; href?: string }>()
+  let dialog: Element | null
+  let targets = new WeakMap<Element, { line: string; href?: string; navigation: boolean }>()
   const read = () => {
+    dialog = topDialog()
     targets = new WeakMap()
     return pageSnapshot((element, line) => {
       targets.set(element, {
         line,
         href: element instanceof HTMLAnchorElement ? element.href : undefined,
+        navigation: isNavigationLink(element),
       })
     })
   }
@@ -30,15 +41,21 @@ export function capturePage(location: () => string) {
     checkTarget(element: Element) {
       checkRoute()
       const target = targets.get(element)
-      const normalize = (text: string) => text.replaceAll(' (off-screen)', '')
       if (
         target == null ||
         !outline.split('\n').includes(target.line) ||
-        normalize(outline) !== normalize(pageSnapshot()) ||
         (element instanceof HTMLAnchorElement && target.href !== element.href)
       ) {
         throw new SnapshotChanged()
       }
+      const normalize = (text: string) => text.replaceAll(' (off-screen)', '')
+      const unchanged =
+        target.navigation && isNavigationLink(element)
+          ? dialog === topDialog() &&
+            clickBlocker(element) !== 'gone' &&
+            normalize(describeOnPage(element)) === normalize(target.line)
+          : normalize(outline) === normalize(pageSnapshot())
+      if (!unchanged) throw new SnapshotChanged()
     },
     click(action: () => void) {
       checkRoute()

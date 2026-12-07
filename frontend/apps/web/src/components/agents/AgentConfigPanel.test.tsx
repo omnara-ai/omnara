@@ -11,7 +11,14 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { act, createContext, createRef, type ReactNode, useContext } from 'react'
+import {
+  act,
+  type ComponentProps,
+  createContext,
+  createRef,
+  type ReactNode,
+  useContext,
+} from 'react'
 import { createRoot } from 'react-dom/client'
 import { beforeAll, expect, it, vi } from 'vitest'
 
@@ -32,7 +39,7 @@ import {
 } from '@/test/fixtures'
 import { renderIntegration } from '@/test/integration-render'
 import { enableReactActEnvironment, setupTestRoot } from '@/test/react-act'
-import { button, waitForUI } from '@/test/secret-editor'
+import { button, enter, waitForUI } from '@/test/secret-editor'
 
 const dom = setupTestRoot()
 
@@ -273,6 +280,43 @@ const saved = assistantConfig('c', 'saved-model', 'Help with Omnara.')
 const upgraded = assistantConfig('d', 'upgraded-model', 'Help with Omnara 2.')
 const withSelectedModel = assistantConfig('a', toolModel.model.name, 'Help with Omnara 3.')
 
+function panelFor(
+  config: AgentConfig,
+  props: Pick<
+    ComponentProps<typeof AgentConfigPanel>,
+    'managed' | 'canManage' | 'onClose' | 'dirtyRef'
+  >,
+  state: Agent['state'] = 'active',
+) {
+  return (
+    <ActiveOrgContext.Provider
+      value={{ orgs: [org], activeOrg: org, setActiveOrgId: () => undefined }}
+    >
+      <PanelContext
+        value={
+          <AgentConfigPanel
+            orgId={orgId}
+            projectId={projectId}
+            agent={{
+              id: fakeId('agt'),
+              org_id: orgId,
+              project_id: projectId,
+              name: 'Omnara assistant',
+              state,
+              current_config_id: config.id,
+              created_at: config.created_at,
+              updated_at: config.created_at,
+            }}
+            {...props}
+          />
+        }
+      >
+        <RouterProvider router={router} />
+      </PanelContext>
+    </ActiveOrgContext.Provider>
+  )
+}
+
 async function renderAssistant(
   canManage: boolean,
   state: Agent['state'] = 'active',
@@ -339,36 +383,8 @@ async function renderAssistant(
   ])
   const onClose = vi.fn()
   const dirty = createRef<boolean>()
-  const panel = (config: AgentConfig, canManage: boolean) => (
-    <ActiveOrgContext.Provider
-      value={{ orgs: [org], activeOrg: org, setActiveOrgId: () => undefined }}
-    >
-      <PanelContext
-        value={
-          <AgentConfigPanel
-            orgId={orgId}
-            projectId={projectId}
-            agent={{
-              id: fakeId('agt'),
-              org_id: orgId,
-              project_id: projectId,
-              name: 'Omnara assistant',
-              state,
-              current_config_id: config.id,
-              created_at: config.created_at,
-              updated_at: config.created_at,
-            }}
-            managed
-            canManage={canManage}
-            onClose={onClose}
-            dirtyRef={dirty}
-          />
-        }
-      >
-        <RouterProvider router={router} />
-      </PanelContext>
-    </ActiveOrgContext.Provider>
-  )
+  const panel = (config: AgentConfig, canManage: boolean) =>
+    panelFor(config, { managed: true, canManage, onClose, dirtyRef: dirty }, state)
   const { cache, client, rerender } = renderIntegration(
     dom.root,
     api,
@@ -561,6 +577,85 @@ it('leaves a reopened panel open when an earlier save lands', async () => {
     expect(cache.isMutating()).toBe(0)
   })
   expect(onClose).not.toHaveBeenCalled()
+})
+
+it('preserves a reopened ordinary editor when the previous save finishes', async () => {
+  const agentID = fakeId('agt')
+  const updatePath = `${projectPath}/agents/${agentID}/config`
+  let resolve!: (response: Response) => void
+  const pending = new Promise<Response>((finish) => {
+    resolve = finish
+  })
+  const api = fakeApi([
+    {
+      method: 'GET',
+      path: `${projectPath}/agent-configs/${withSelectedModel.id}`,
+      respond: () => Response.json(withSelectedModel),
+    },
+    {
+      method: 'GET',
+      path: `/api/v1/orgs/${orgId}/projects`,
+      respond: () => jsonResponse({ data: [], next_cursor: null }),
+    },
+    {
+      method: 'GET',
+      path: `${projectPath}/model-grants`,
+      respond: () => Response.json({ data: [toolModel], next_cursor: null }),
+    },
+    {
+      method: 'POST',
+      path: updatePath,
+      respond: () =>
+        api.requestsTo('POST', updatePath).length === 1
+          ? pending
+          : jsonResponse({ code: 'conflict', message: 'Config changed.' }, 409),
+    },
+  ])
+  const onClose = vi.fn()
+  const panel = panelFor(withSelectedModel, {
+    managed: false,
+    canManage: true,
+    dirtyRef: createRef(),
+    onClose,
+  })
+  const { cache, rerender } = renderIntegration(dom.root, api, panel)
+  await waitForUI(() => {
+    expect(instructions()?.readOnly).toBe(false)
+  })
+  await enter('Instructions *', 'First draft.')
+  click('Save config')
+  await waitForUI(() => {
+    expect(api.requestsTo('POST', updatePath)).toHaveLength(1)
+  })
+  rerender(null)
+  rerender(panel)
+  await enter('Instructions *', 'New draft.')
+  resolve(
+    Response.json({
+      agent_config: upgraded,
+      agent_input: {
+        id: fakeId('ain'),
+        agent_id: agentID,
+        input_kind: 'config_change',
+        state: 'received',
+        delivery_mode: 'immediate',
+        queued_at: upgraded.created_at,
+      },
+      event_id: fakeId('evt'),
+    }),
+  )
+  await waitForUI(() => {
+    expect(cache.getMutationCache().getAll()[0]?.state.status).toBe('success')
+  })
+  expect(onClose).not.toHaveBeenCalled()
+  click('Save config')
+  await waitForUI(() => {
+    expect(dom.container.textContent).toContain(
+      'The agent’s configuration changed while you were editing.',
+    )
+  })
+  expect(onClose).not.toHaveBeenCalled()
+  expect(instructions()?.value).toBe('New draft.')
 })
 
 it('keeps a model selection while the current config is read again', async () => {

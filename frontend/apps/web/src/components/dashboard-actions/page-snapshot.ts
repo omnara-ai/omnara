@@ -256,7 +256,7 @@ function describe(element: Element): string {
   return parts.join(' ')
 }
 
-function topDialog(): Element | null {
+export function topDialog(): Element | null {
   const dialogs = [
     ...document.querySelectorAll('dialog[open],[role="dialog"],[role="alertdialog"]'),
   ].filter(

@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
 
 import {
+  createProfile,
   installFailureTracking,
   requiredEnvironmentVariable,
   signIn,
@@ -20,6 +21,65 @@ test('returns to a protected deep link after login', async ({ page }) => {
   await signInThroughLoginForm(page, adminEmail, `${createAgentPath}?source=e2e#yaml`)
   await expect(page.getByRole('button', { name: 'Create & launch agent' })).toBeVisible()
   expect(failures).toEqual([])
+})
+
+test('confirms Back before leaving an unsaved configuration of the same agent', async ({
+  page,
+}, info) => {
+  await createProfile(page, `Agent history ${info.retry}`, 'Initial instructions.')
+  await page.getByRole('button', { name: 'Launch', exact: true }).click()
+  await page.getByRole('button', { name: 'Chat', exact: true }).click()
+  await expect(page).toHaveURL(/\/chat$/)
+  const chatUrl = page.url()
+  await page.getByRole('button', { name: 'Event log', exact: true }).click()
+  const open = page.getByRole('link', { name: 'Agent configuration', exact: true })
+  await open.click()
+  await expect(page).toHaveURL(/\/events\?config=true$/)
+  const configUrl = page.url()
+  const instructions = page.getByRole('textbox', { name: /^Instructions/ })
+  await instructions.fill('Keep this draft.')
+  await expect(page.getByRole('button', { name: 'Discard changes' })).toBeVisible()
+
+  const messages: string[] = []
+  let discard = false
+  page.on('dialog', async (dialog) => {
+    messages.push(dialog.message())
+    if (discard) await dialog.accept()
+    else await dialog.dismiss()
+  })
+  await page.evaluate(() => {
+    window.history.back()
+  })
+  const warning = 'You have unsaved changes. Discard them?'
+  await expect.poll(() => messages).toEqual([warning])
+  await expect(page).toHaveURL(configUrl)
+  await expect(instructions).toHaveValue('Keep this draft.')
+
+  discard = true
+  await page.evaluate(() => {
+    window.history.back()
+  })
+  await expect(page).toHaveURL(chatUrl)
+  await expect(instructions).toBeHidden()
+  expect(messages).toEqual([warning, warning])
+
+  await open.click()
+  await instructions.fill('Saved instructions.')
+  await page.getByRole('button', { name: 'Save config' }).click()
+  await expect(page).toHaveURL(chatUrl)
+  await expect(instructions).toBeHidden()
+  expect(messages).toEqual([warning, warning])
+
+  await open.click()
+  await expect(instructions).toHaveValue('Saved instructions.')
+  await instructions.fill('Discard this draft.')
+  await page.getByRole('button', { name: 'Agent configuration', exact: true }).click()
+  await expect(page).toHaveURL(chatUrl)
+  expect(messages).toEqual([
+    warning,
+    warning,
+    'You have unsaved configuration changes. Discard them?',
+  ])
 })
 
 test('switches organizations from a project page', async ({ page }) => {

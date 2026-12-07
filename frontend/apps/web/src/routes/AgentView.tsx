@@ -32,8 +32,11 @@ import { AgentTraces } from '@/components/agents/traces/AgentTraces'
 import { SettingsIcon } from '@/components/icons'
 import { PageBreadcrumb } from '@/components/layout/PageBreadcrumb'
 import { Button } from '@/components/ui/button'
+import { buttonVariants } from '@/components/ui/button-variants'
 import { MessageScrollerProvider } from '@/components/ui/message-scroller'
+import { NavigationLink } from '@/components/ui/navigation-link'
 import { SidebarProvider } from '@/components/ui/sidebar'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { agentIcon, profileIcon } from '@/lib/agent-icon'
 import type { CssVariables } from '@/lib/css'
 import { canManageOrg } from '@/lib/permissions'
@@ -141,9 +144,10 @@ export function AgentView() {
   const search = useSearch({ strict: false })
   // The traces view puts its turn picker here, in line with the view tabs.
   const [tracesToolbar, setTracesToolbar] = useState<HTMLDivElement | null>(null)
-  const [configOpen, setConfigOpen] = useState(
-    () => search.config === true || hasPendingMcpBuilderOAuthOutcome(),
+  const [restoringOAuth, setRestoringOAuth] = useState(
+    () => search.config !== true && hasPendingMcpBuilderOAuthOutcome(),
   )
+  const configOpen = search.config === true || restoringOAuth
   const configDirty = useRef<boolean>(null)
   const canSendNow =
     canOperate &&
@@ -152,24 +156,16 @@ export function AgentView() {
 
   function closeConfig() {
     configDirty.current = false
-    setConfigOpen(false)
+    setRestoringOAuth(false)
     if (search.config) {
       void navigate({
         to: viewPaths[view],
         params: { projectId, agentId },
-        search: {},
+        search: (previous) => ({ ...previous, config: undefined }),
         replace: true,
+        ignoreBlocker: true,
       })
     }
-  }
-
-  function toggleConfig() {
-    if (!configOpen) {
-      setConfigOpen(true)
-      return
-    }
-    if (configDirty.current && !window.confirm(discardConfigEditsPrompt)) return
-    closeConfig()
   }
 
   return (
@@ -232,15 +228,16 @@ export function AgentView() {
                   agentId={agentId}
                 />
                 {agent.current_config_id !== undefined && (
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    aria-label="Agent configuration"
-                    className={cn('text-muted-foreground', configOpen && sidebarToggleActiveClass)}
-                    onClick={toggleConfig}
-                  >
-                    <SettingsIcon />
-                  </Button>
+                  <AgentConfigToggle
+                    open={configOpen}
+                    view={view}
+                    projectId={projectId}
+                    agentId={agentId}
+                    onClose={() => {
+                      if (configDirty.current && !window.confirm(discardConfigEditsPrompt)) return
+                      closeConfig()
+                    }}
+                  />
                 )}
                 <AgentSidebarToggle />
               </div>
@@ -304,6 +301,55 @@ export function AgentView() {
         canManageBudget={canManageOrg(activeOrg.role)}
       />
     </SidebarProvider>
+  )
+}
+
+export function AgentConfigToggle({
+  open,
+  view,
+  projectId,
+  agentId,
+  onClose,
+}: {
+  open: boolean
+  view: AgentViewMode
+  projectId: string
+  agentId: string
+  onClose: () => void
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span className="inline-flex">
+          {open ? (
+            <Button
+              size="icon"
+              variant="ghost"
+              aria-label="Agent configuration"
+              className={cn('text-muted-foreground', sidebarToggleActiveClass)}
+              onClick={onClose}
+            >
+              <SettingsIcon />
+            </Button>
+          ) : (
+            <NavigationLink
+              to={viewPaths[view]}
+              params={{ projectId, agentId }}
+              search={(previous) => ({ ...previous, config: true })}
+              replace
+              aria-label="Agent configuration"
+              className={cn(
+                buttonVariants({ variant: 'ghost', size: 'icon' }),
+                'text-muted-foreground',
+              )}
+            >
+              <SettingsIcon />
+            </NavigationLink>
+          )}
+        </span>
+      </TooltipTrigger>
+      <TooltipContent>Agent configuration</TooltipContent>
+    </Tooltip>
   )
 }
 
