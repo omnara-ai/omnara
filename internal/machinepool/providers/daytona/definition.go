@@ -297,14 +297,13 @@ func validateOutboundProxyURL(raw string) error {
 		)
 	}
 	host := ssrf.ClassifyURLHost(proxy.Hostname())
-	if host.LocalDev || host.IP.IsPrivate() || host.IP.IsLinkLocalUnicast() || host.IP.IsUnspecified() ||
-		strings.Contains(proxy.Hostname(), "%") {
+	if host.LocalDev || (host.IP != nil && !ssrf.IsAllowedIP(host.IP, false)) {
 		return errors.New("daytona provider config outbound_proxy_url must use a public proxy address")
 	}
 	labels := strings.Split(strings.TrimSuffix(strings.ToLower(proxy.Hostname()), "."), ".")
-	if host.IP == nil && slices.ContainsFunc(labels, func(label string) bool {
+	if host.IP == nil && (slices.ContainsFunc(labels, func(label string) bool {
 		return providers.ValidateDNSLabel(label) != nil
-	}) {
+	}) || strings.ContainsAny(labels[len(labels)-1][:1], "0123456789")) {
 		return errors.New("daytona provider config outbound_proxy_url host must be a valid hostname or IP")
 	}
 	if len(raw) > 2048 {

@@ -5,35 +5,19 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/netip"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/omnara-ai/omnara/internal/machinepool/provideroptions"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
+	"github.com/omnara-ai/omnara/internal/ssrf"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 )
 
 const defaultDomain = "e2b.app"
 
 var templatePattern = regexp.MustCompile(`^([a-z0-9_-]+/)?[a-z0-9_-]+$`)
-
-var deniedProxyPrefixes = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),
-	netip.MustParsePrefix("10.0.0.0/8"),
-	netip.MustParsePrefix("100.64.0.0/10"),
-	netip.MustParsePrefix("127.0.0.0/8"),
-	netip.MustParsePrefix("168.63.129.16/32"),
-	netip.MustParsePrefix("169.254.0.0/16"),
-	netip.MustParsePrefix("172.16.0.0/12"),
-	netip.MustParsePrefix("192.168.0.0/16"),
-	netip.MustParsePrefix("::/128"),
-	netip.MustParsePrefix("::1/128"),
-	netip.MustParsePrefix("fc00::/7"),
-	netip.MustParsePrefix("fe80::/10"),
-}
 
 type providerConfig struct {
 	Domain           string             `json:"domain,omitempty"`
@@ -218,17 +202,16 @@ func parseProviderConfig(raw json.RawMessage) (providerConfig, error) {
 func validateEgressProxy(proxy *egressProxyConfig) error {
 	proxy.Address = strings.TrimSpace(proxy.Address)
 	host, port, err := net.SplitHostPort(proxy.Address)
-	host = strings.TrimSpace(strings.ToLower(host))
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
 	if number, portErr := strconv.ParseUint(port, 10, 16); err != nil || host == "" || portErr != nil || number == 0 {
 		return errors.New("e2b provider config egress_proxy address must be host:port, with a port from 1 to 65535")
 	}
-	addr, err := netip.ParseAddr(host)
-	if host == "localhost" || err == nil && slices.ContainsFunc(deniedProxyPrefixes, func(prefix netip.Prefix) bool {
-		return prefix.Contains(addr.WithZone("").Unmap())
-	}) {
+	ip := net.ParseIP(host)
+	if host == "localhost" || (ip != nil && !ssrf.IsAllowedIP(ip, false)) {
 		return errors.New("e2b provider config egress_proxy address must not be localhost or an internal IP")
 	}
-	if err != nil && validateDomain(strings.TrimSuffix(host, ".")) != nil {
+	labels := strings.Split(host, ".")
+	if ip == nil && (validateDomain(host) != nil || strings.ContainsAny(labels[len(labels)-1][:1], "0123456789")) {
 		return errors.New("e2b provider config egress_proxy address host must be a domain or IP")
 	}
 	return nil
