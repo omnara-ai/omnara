@@ -4,16 +4,17 @@ export interface PageRouter {
   state: { isLoading: boolean }
 }
 
-const navigationLinks = new WeakSet<Element>()
+const viewOnlyControls = new WeakSet<Element>()
 
-export function isNavigationLink(element: Element) {
-  return navigationLinks.has(element)
+export function isViewOnlyControl(element: Element) {
+  return viewOnlyControls.has(element)
 }
 
-export function registerNavigationLink(element: HTMLAnchorElement) {
-  navigationLinks.add(element)
+export function registerViewOnlyControl(element: HTMLElement | null) {
+  if (element == null) return
+  viewOnlyControls.add(element)
   return () => {
-    navigationLinks.delete(element)
+    viewOnlyControls.delete(element)
   }
 }
 

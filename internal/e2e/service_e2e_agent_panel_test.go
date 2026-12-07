@@ -39,6 +39,7 @@ func TestServiceE2EAssistantDashboardTools(t *testing.T) {
 			"project_id": project.projectID, "model_id": modelID,
 		}, "", project.adminSession, project.adminCSRF, 200)
 	agentID := testutil.RequireType[string](t, created["agent_id"])
+	const usageTarget = `link "Usage" href=/usage [e1]`
 	var requests atomic.Int64
 	fail := failServiceE2EModelRequest(t)
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -65,7 +66,7 @@ func TestServiceE2EAssistantDashboardTools(t *testing.T) {
 				t.Error("assistant was given an Omnara API tool")
 			}
 			writeOpenAIFunctionCall(w, fail, "resp_unanswered", "unanswered", "dashboard_click",
-				map[string]any{"target": "Usage"})
+				map[string]any{"target": usageTarget})
 		case 2:
 			if !requestContainsToolResult(body, "unanswered", "No result was submitted within 5 seconds.") {
 				t.Error("a click with no dashboard to answer did not time out")
@@ -81,7 +82,7 @@ func TestServiceE2EAssistantDashboardTools(t *testing.T) {
 	worker := env.startWorker(t, ctx, project.projectID,
 		serviceWorkerOptions{ProviderConfig: "openai-prod", BaseURL: model.URL, LogLevel: "info"})
 	env.startMaintenance(t, ctx)
-	project.createInput(t, ctx, agentID, "Show me the usage page.")
+	project.createInput(t, ctx, agentID, "Show me the usage page.\n\nWhat the user sees:\n"+usageTarget)
 	waitForServiceE2ECondition(t, ctx, func() (bool, string) {
 		return requests.Load() == 2, fmt.Sprintf("requests=%d: %s", requests.Load(), worker.logExcerpt())
 	})

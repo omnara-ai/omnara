@@ -6,14 +6,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { SecretText } from '@/components/ui/secret-text'
 
-import {
-  clickBlocker,
-  describeOnPage,
-  matchClickableOnPage,
-  matchOnPage,
-  type PageMatch,
-  pageSnapshot,
-} from './page-snapshot'
+import { clickBlocker } from './page-snapshot'
+import { capturePage, SnapshotChanged } from './page-view'
 
 beforeEach(() => {
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 10, 10))
@@ -30,12 +24,10 @@ function show(html: string) {
   document.body.innerHTML = html
   const fields = document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('[data-typed]')
   for (const field of fields) field.value = field.dataset.typed ?? ''
-  return pageSnapshot()
+  return capturePage(() => '/').outline
 }
 
 const withoutRefs = (text: string) => text.replaceAll(/ \[e\d+\]/g, '')
-
-const found = (match: PageMatch) => (match.kind === 'one' ? match.element.id : match.kind)
 
 it('lists what is on the page in reading order, without the assistant itself', () => {
   const snapshot = show(`
@@ -139,100 +131,106 @@ it('leaves out a credential the page shows, wherever its text would be picked up
   expect(snapshot).not.toContain('omn_machine_secret')
 })
 
-it('finds what a name from the outline refers to, preferring an exact control over a heading', () => {
-  document.body.innerHTML = `
-    <main>
-      <h1 id="title">Models</h1>
-      <a id="link" href="/models">Models</a>
-      <button id="new">New model</button>
-      <button id="provider">New model provider</button>
-      <table><tbody><tr id="row"><td>gpt-6.1-terra</td><td>prod-openai</td></tr></tbody></table>
-    </main>
-    <div data-assistant-surface><button id="own">New model</button></div>`
-  expect(found(matchOnPage('New model'))).toBe('new')
-  expect(found(matchOnPage('button "New model" primary'))).toBe('new')
-  expect(found(matchOnPage('models'))).toBe('link')
-  expect(found(matchOnPage('heading "Models"'))).toBe('title')
-  expect(found(matchOnPage('new model prov'))).toBe('provider')
-  expect(found(matchOnPage('gpt-6.1-terra'))).toBe('row')
-  expect(found(matchOnPage('Add a provider'))).toBe('provider')
-  expect(found(matchOnPage('Create model'))).toBe('new')
-  expect(found(matchOnPage('Delete model'))).toBe('none')
-  expect(found(matchOnPage('Delete everything'))).toBe('none')
+it('publishes only the visible rows, cells and controls in a table', () => {
+  const outline = show(`<table>
+    <tbody inert><tr><td>Archived task</td><td><button>Restore task</button></td></tr></tbody>
+    <tbody><tr><td>Open task</td><td aria-hidden="true">Internal label<button>Debug</button></td>
+      <td><button>Inspect</button></td></tr></tbody>
+  </table>`)
+  expect(outline).toContain('Open task')
+  expect(outline).toMatch(/button "Inspect" \[e\d+\]/)
+  expect(outline).not.toMatch(/Archived task|Restore task|Internal label|Debug/)
 })
 
-it('finds what the user could click themselves, by name or by a link path', () => {
-  document.body.innerHTML = `
-    <nav>
-      <button id="org" aria-haspopup="menu" aria-expanded="false">Omnara Owner</button>
-      <a id="models" href="/models">Models</a>
-      <a id="hidden" href="/secrets" hidden>Secrets</a>
-    </nav>
-    <main>
-      <h1 id="title">Members</h1>
-      <button id="invite" class="bg-primary">Invite user</button>
-      <button id="tab" role="tab" aria-selected="false">Organization</button>
-      <a id="agent" href="/projects/p1/agents/a1/chat?tab=events">Reviewer</a>
-    </main>
-    <div data-assistant-surface><button id="own">Stop</button><a href="/usage">Usage</a></div>`
-  expect(found(matchClickableOnPage('Omnara Owner'))).toBe('org')
-  expect(found(matchClickableOnPage('button "Invite user" primary'))).toBe('invite')
-  expect(found(matchClickableOnPage('tab "Organization"'))).toBe('tab')
-  expect(found(matchClickableOnPage('the Models page'))).toBe('models')
-  expect(found(matchClickableOnPage('/models'))).toBe('models')
-  expect(found(matchClickableOnPage('/projects/p1/agents/a1/chat'))).toBe('agent')
-  for (const absent of ['Members', 'Secrets', '/secrets', 'Stop', 'Usage', '/usage']) {
-    expect(found(matchClickableOnPage(absent)), absent).toBe('none')
+it('points to headings and plain table rows but clicks only outlined interactive targets', () => {
+  document.body.innerHTML = `<h1>Members</h1><button>Invite</button><table><tbody>
+    <tr><td>Alpha</td></tr><tr style="cursor:pointer"><td>Beta</td></tr>
+  </tbody></table>`
+  const page = capturePage(() => '/')
+  for (const [name, selector, clickable] of [
+    ['Members', 'h1', false],
+    ['Alpha', 'tr:first-child', false],
+    ['Beta', 'tr:last-child', true],
+    ['Invite', 'button', true],
+  ] as const) {
+    const line = page.outline
+      .split('\n')
+      .find((line) => line.includes(name) && /\[e\d+\]$/.test(line))
+    if (!line) throw new Error(`Missing outlined target: ${name}`)
+    expect(page.resolve(line, 'point')).toBe(document.querySelector(selector))
+    if (clickable) expect(page.resolve(line, 'click')).toBe(document.querySelector(selector))
+    else expect(() => page.resolve(line, 'click')).toThrow(SnapshotChanged)
   }
-  const org = document.getElementById('org')
-  expect(org == null ? '' : withoutRefs(describeOnPage(org))).toBe(
-    'button "Omnara Owner" collapsed',
-  )
 })
 
-it('refuses a name that several different controls share and takes the ref of one instead', () => {
-  const snapshot = show(`
-    <nav><a id="side" href="/models">Models</a></nav>
-    <main>
-      <a id="crumb" href="/models">Models</a>
-      <table><tbody>
-        <tr><td>Alpha</td><td><button id="alpha">Remove</button></td></tr>
-        <tr id="beta-row"><td>Beta</td><td><button id="beta">Remove</button></td></tr>
-      </tbody></table>
-    </main>`)
-  const lines = snapshot.split('\n')
-  const ref = /\[(e\d+)\]$/.exec(lines[lines.findIndex((line) => line.includes('Beta')) + 1] ?? '')
-  const beta = ref?.[1] ?? ''
-  const several = matchClickableOnPage('Remove')
-  expect(several.kind === 'several' ? several.refs : []).toHaveLength(2)
-  expect(several.kind === 'several' ? several.refs : []).toContain(beta)
-  expect(found(matchClickableOnPage(beta))).toBe('beta')
-  expect(found(matchClickableOnPage(`button "Remove" [${beta}]`))).toBe('beta')
-  for (const target of ['Models', '/models']) {
-    const match = matchClickableOnPage(target)
-    expect(
-      match.kind === 'several' ? match.refs.map((ref) => found(matchClickableOnPage(ref))) : [],
-    ).toEqual(['side', 'crumb'])
+it('expires a summary ref when the user opens the native disclosure', () => {
+  document.body.innerHTML = '<details><summary>Details</summary>Activity</details>'
+  const page = capturePage(() => '/')
+  const summary = document.querySelector('summary')
+  const line = page.outline
+    .split('\n')
+    .find((line) => line.startsWith('button "Details" collapsed ['))
+  if (!summary || !line) throw new Error('Missing collapsed disclosure')
+  expect(page.resolve(line, 'point')).toBe(summary)
+  const details = document.querySelector('details')
+  if (!details) throw new Error('Missing details')
+  details.open = true
+  expect(() => page.resolve(line, 'point')).toThrow(SnapshotChanged)
+})
+
+it('keeps two input captures independent when one publishes a new outline', () => {
+  document.body.innerHTML = '<button>Save</button>'
+  const first = capturePage(() => '/')
+  const second = capturePage(() => '/')
+  function buttonRef(outline: string) {
+    const ref = /button "Save" \[(e\d+)\]/.exec(outline)?.[1]
+    if (!ref) throw new Error('Missing Save ref')
+    return ref
   }
-  document.getElementById('beta-row')?.remove()
-  expect(found(matchClickableOnPage(beta))).toBe('gone')
-  expect(found(matchClickableOnPage('Remove'))).toBe('alpha')
+  const a = buttonRef(first.outline)
+  const b = buttonRef(second.outline)
+  const button = document.querySelector('button')
+  expect(first.resolve(a, 'click')).toBe(button)
+  expect(() => first.resolve(b, 'click')).toThrow(SnapshotChanged)
+  const refreshed = buttonRef(first.refresh())
+  expect(() => first.resolve(a, 'point')).toThrow(SnapshotChanged)
+  expect(first.resolve(refreshed, 'click')).toBe(button)
+  expect(second.resolve(b, 'click')).toBe(button)
+  expect(() => second.resolve(refreshed, 'click')).toThrow(SnapshotChanged)
 })
 
-it('disambiguates link destinations by the requested search and fragment', () => {
-  show(`
-    <a id="all" href="/models">All</a>
-    <a id="project" href="/models?owner=project">Project</a>
-    <a id="org" href="/models?owner=org">Organization</a>
-    <a id="pool" href="/models?owner=org#pool">Pool</a>
-    <a id="help" href="/models#help">Help</a>
-    <a href="https://other.example/models#help">External</a>
-    <a href="/models#help" hidden>Hidden</a>`)
-  expect(found(matchClickableOnPage('/models'))).toBe('several')
-  expect(found(matchClickableOnPage('/models?owner=org'))).toBe('org')
-  expect(found(matchClickableOnPage('/models?owner=org#pool'))).toBe('pool')
-  expect(found(matchClickableOnPage('/models#help'))).toBe('help')
-  expect(found(matchClickableOnPage('/models#missing'))).toBe('none')
+it.each(['heading role is removed', 'target moves out of its modal'])(
+  'expires a point ref when the %s',
+  (change) => {
+    document.body.innerHTML =
+      '<dialog open><div role="heading" aria-level="2">Recent activity</div></dialog>'
+    const page = capturePage(() => '/')
+    const heading = document.querySelector('[role="heading"]')
+    const line = page.outline.split('\n').find((line) => line.startsWith('## Recent activity ['))
+    if (!line || !heading) throw new Error('Missing heading ref')
+    expect(page.resolve(line, 'point')).toBe(heading)
+    if (change === 'heading role is removed') heading.removeAttribute('role')
+    else {
+      document.body.append(heading)
+      document.querySelector('dialog')?.close()
+    }
+    expect(() => page.resolve(line, 'point')).toThrow(SnapshotChanged)
+  },
+)
+
+it.each([
+  ['character', `<p role="status">${'Log update '.repeat(17)}</p>`.repeat(110)],
+  ['control', '<button>Earlier control</button>'.repeat(200)],
+])('keeps a control beyond the outline’s %s limit unavailable', (_, before) => {
+  document.body.innerHTML = '<button>Final control</button>'
+  const page = capturePage(() => '/')
+  const original = page.outline
+    .split('\n')
+    .find((line) => line.startsWith('button "Final control"'))
+  if (!original) throw new Error('Missing original button ref')
+  document.body.insertAdjacentHTML('afterbegin', before)
+  expect(page.refresh()).not.toContain('Final control')
+  expect(() => page.resolve(original, 'click')).toThrow(SnapshotChanged)
 })
 
 it('says what stands in the way of a click as the page is now', () => {

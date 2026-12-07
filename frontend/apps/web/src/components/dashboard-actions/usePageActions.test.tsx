@@ -4,6 +4,7 @@ import { OmnaraClientProvider, type ToolCallUpdateListener } from '@omnara/react
 import {
   type AgentEvent,
   createOmnaraClient,
+  schemas,
   type ToolCallState,
   type ToolCallUpdate,
 } from '@omnara/sdk'
@@ -23,7 +24,6 @@ import { fakeId } from '@/test/fixtures'
 import { setupTestRoot } from '@/test/react-act'
 
 import { clickTool } from './page-actions'
-import { matchOnPage, pageSnapshot } from './page-snapshot'
 import { useAssistantPage, usePageActions } from './usePageActions'
 
 const scope = { orgID: fakeId('org'), projectID: fakeId('proj'), agentID: fakeId('agt') }
@@ -105,18 +105,22 @@ function setVisibility(state: DocumentVisibilityState) {
 function Actions({
   events,
   subscribe,
+  capture,
   loadOlder,
   enabled,
   follow,
 }: {
   events: AgentEvent[]
   subscribe: Subscribe
+  capture: (outline: string) => void
   enabled: boolean
   loadOlder?: () => void
   follow: () => void
 }) {
   const page = useAssistantPage((snapshot) => snapshot())
-  const captureInput = useEffectEvent(() => page.context('sent-here'))
+  const captureInput = useEffectEvent(() => {
+    capture(page.context('sent-here'))
+  })
   useEffect(() => {
     captureInput()
   }, [])
@@ -144,13 +148,27 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-function mount(target = call.input.target, recheck?: () => void, expiresInMs = 5000) {
+function mount(
+  labels: readonly string[] = [call.input.target],
+  recheck?: () => void,
+  expiresInMs = 5000,
+) {
   const root = createRootRoute()
   const models = createRoute({ getParentRoute: () => root, path: '/models' })
   const router = createRouter({
     routeTree: root.addChildren([models]),
     history: createMemoryHistory(),
   })
+  const targets = new Map<string, string>()
+  function capture(outline: string) {
+    for (const [index, id] of [toolCallID, retryID].entries()) {
+      const label = labels[index] ?? labels[0]
+      const line = outline
+        .split('\n')
+        .find((line) => line.includes(`"${label}"`) && /\[e\d+\]$/.test(line))
+      targets.set(id, line ?? 'unpublished')
+    }
+  }
   let state: ToolCallState = 'ready'
   const held = new Map<string, Promise<void>>()
   const failures = new Set<string>()
@@ -171,7 +189,7 @@ function mount(target = call.input.target, recheck?: () => void, expiresInMs = 5
             return jsonResponse({
               ...call,
               id,
-              input: { target },
+              input: { target: targets.get(id) ?? 'unpublished' },
               state,
               expires_in_ms: expiresInMs,
             })
@@ -229,6 +247,7 @@ function mount(target = call.input.target, recheck?: () => void, expiresInMs = 5
             {children}
             <Actions
               events={events}
+              capture={capture}
               subscribe={subscribe}
               loadOlder={loadOlder}
               enabled={enabled}
@@ -244,6 +263,7 @@ function mount(target = call.input.target, recheck?: () => void, expiresInMs = 5
     router,
     follow,
     render,
+    targets,
     failNextRead: (id: string) => failures.add(id),
     failNextResult: () => resultError.mockReturnValueOnce(jsonResponse({}, 503)),
     hold: (id: string) => {
@@ -268,11 +288,16 @@ function mount(target = call.input.target, recheck?: () => void, expiresInMs = 5
   }
 }
 
-function mountButton(label = 'Inspect') {
+function mountButton(label = 'Inspect', ...siblings: string[]) {
   giveElementsALayout()
-  const page = mount(label)
+  const labels = [label, ...siblings]
+  const page = mount(labels)
   const clicked = vi.fn()
-  const target = <button onClick={clicked}>{label}</button>
+  const target = labels.map((name) => (
+    <button key={name} onClick={clicked}>
+      {name}
+    </button>
+  ))
   const render = (events: AgentEvent[], enabled = true) => {
     page.render(events, undefined, enabled, target)
   }
@@ -280,23 +305,26 @@ function mountButton(label = 'Inspect') {
   return { ...page, clicked, render }
 }
 
-const proposed: AgentEvent = {
-  ...made,
-  ...ready,
-  event_kind: 'model_output',
-  is_opening_event: false,
-  model_call_context_id: fakeId('mcc'),
-  stop_reason: 'tool_use',
-  content_blocks: [
-    {
+function dashboardOutput(sequence: number, ...ids: string[]): AgentEvent {
+  return {
+    ...made,
+    ...ready,
+    event_kind: 'model_output',
+    is_opening_event: false,
+    model_call_context_id: fakeId('mcc'),
+    sequence,
+    stop_reason: 'tool_use',
+    content_blocks: ids.map((id) => ({
       type: 'tool_call',
-      tool_call_id: toolCallID,
+      tool_call_id: id,
       tool_type: 'custom',
       name: clickTool,
       input: {},
-    },
-  ],
+    })),
+  }
 }
+const proposed = dashboardOutput(2, toolCallID)
+const siblings = dashboardOutput(2, toolCallID, retryID)
 
 it.each([
   'permission restored',
@@ -356,7 +384,7 @@ it.each(['hidden', 'hidden before ready', 'foreign', 'completed'] as const)(
     if (why === 'hidden') {
       await page.announce()
       expect(page.api.requestsTo('GET', callPath)).toHaveLength(0)
-      const next = nextDashboardCall()
+      const next = dashboardOutput(3, retryID)
       page.render([...events, next])
       await page.announce({ ...ready, tool_call_id: retryID })
       await vi.waitFor(
@@ -369,21 +397,10 @@ it.each(['hidden', 'hidden before ready', 'foreign', 'completed'] as const)(
   },
 )
 
-function nextDashboardCall(): AgentEvent {
-  if (proposed.event_kind !== 'model_output') throw new Error('Expected dashboard model output')
-  return {
-    ...proposed,
-    sequence: 3,
-    content_blocks: proposed.content_blocks.map((block) =>
-      block.type === 'tool_call' ? { ...block, tool_call_id: retryID } : block,
-    ),
-  }
-}
-
 it('abandons an already-ready sibling when the tab hides before its turn in line', async () => {
   const page = mountButton()
   const release = page.hold(toolCallID)
-  page.render([asked, proposed, nextDashboardCall()])
+  page.render([asked, siblings])
   const sibling = `${callsPath}/${retryID}`
   await vi.waitFor(() => {
     expect(page.api.requestsTo('GET', sibling)).toHaveLength(1)
@@ -417,11 +434,11 @@ it('stops checking a proposal that keeps waiting for permission', async () => {
 it.each(['slow first read', 'first read fails', 'slow second read'])(
   'recovers sibling calls in proposal order after a %s',
   async (when) => {
-    const page = mountButton()
+    const page = mountButton('Inspect', 'Inspect details')
     let release: (() => void) | undefined
     if (when === 'first read fails') page.failNextRead(toolCallID)
     else release = page.hold(when === 'slow first read' ? toolCallID : retryID)
-    page.render([asked, proposed, nextDashboardCall()])
+    page.render([asked, siblings])
     await vi.waitFor(() => {
       expect(page.api.requestsTo('GET', `${callsPath}/${retryID}`)).toHaveLength(1)
     })
@@ -444,7 +461,13 @@ it.each(['slow first read', 'first read fails', 'slow second read'])(
       },
       { timeout: 4500 },
     )
-    expect(page.clicked).toHaveBeenCalledTimes(2)
+    expect(page.api.requestsTo('POST', `${callPath}/result`)[0]?.body).toMatchObject({
+      outcome: 'succeeded',
+    })
+    expect(page.api.requestsTo('POST', `${callsPath}/${retryID}/result`)[0]?.body).toMatchObject({
+      outcome: 'failed',
+    })
+    expect(page.clicked).toHaveBeenCalledTimes(1)
   },
 )
 
@@ -483,7 +506,7 @@ it.each([
   ['async redirect', '/other'],
 ])('activates a dashboard %s through its click handlers', async (kind, destination) => {
   giveElementsALayout()
-  const page = mount('Manage models')
+  const page = mount(['Manage models'])
   const push = vi.spyOn(page.router.history, 'push')
   const hasBlocker = kind === 'router blocker' || kind === 'approved async blocker'
   const blocker = vi.fn(() => Promise.resolve(kind === 'router blocker'))
@@ -527,7 +550,7 @@ it.each([
 
 it('follows a committed link while the destination loads and withholds an unverified outline', async () => {
   giveElementsALayout()
-  const page = mount('Manage models', undefined, 2200)
+  const page = mount(['Manage models'], undefined, 2200)
   page.render(
     [asked, made],
     undefined,
@@ -571,7 +594,7 @@ it.each([
   { href: '/models', download: 'models' },
 ])('refuses a link that would leave the dashboard view, %o', async ({ href, ...attributes }) => {
   giveElementsALayout()
-  const page = mount('Manage models')
+  const page = mount(['Manage models'])
   const clicked = vi.fn()
   page.render(
     [asked, made],
@@ -600,7 +623,7 @@ it('asks Omnara about a ready page call from the agent in the slot', async () =>
 
 it('handles a click after an older turn’s late result and before its own model output arrives', async () => {
   giveElementsALayout()
-  const page = mount('Inspect')
+  const page = mount(['Inspect'])
   const clicked = vi.fn()
   const target = <button onClick={clicked}>Inspect</button>
   page.render([asked], undefined, true, target)
@@ -655,7 +678,7 @@ it.each(['before the call', 'during the readiness check', 'while the clicked pag
     button.textContent = 'Inspect'
     dom.container.before(button)
     try {
-      const page = mount('Inspect', () => {
+      const page = mount(['Inspect'], () => {
         if (when === 'during the readiness check') navigate()
       })
       function navigate() {
@@ -686,32 +709,18 @@ it.each(['before the call', 'during the readiness check', 'while the clicked pag
 
 it('does not click a control repurposed in place after the input was sent', async () => {
   giveElementsALayout()
-  const button = document.createElement('button')
-  button.textContent = 'Inspect'
-  dom.container.before(button)
-  try {
-    const originalRef = /button "Inspect" \[(e\d+)\]/.exec(pageSnapshot())?.[1]
-    expect(originalRef).toBeDefined()
-    const page = mount('Inspect', () => {
-      button.textContent = 'Delete'
-    })
-    const click = vi.fn()
-    button.addEventListener('click', click)
-    page.render([asked, made])
-    await page.announce()
-    await vi.waitFor(() => {
-      expect(page.api.requestsTo('POST', `${callPath}/result`)[0]?.body).toMatchObject({
-        outcome: 'failed',
-      })
-    })
-    expect(JSON.stringify(page.api.requestsTo('POST', `${callPath}/result`)[0]?.body)).toContain(
-      'Delete',
-    )
-    expect(matchOnPage(originalRef ?? '')).toEqual({ kind: 'gone' })
-    expect(click).not.toHaveBeenCalled()
-  } finally {
-    button.remove()
-  }
+  const clicked = vi.fn()
+  const page = mount(['Inspect'], () =>
+    dom.container.querySelector('button')?.setAttribute('aria-label', 'Inspect details'),
+  )
+  page.render([asked, made], undefined, true, <button onClick={clicked}>Inspect</button>)
+  await page.announce()
+  await vi.waitFor(() => {
+    const result = page.api.requestsTo('POST', `${callPath}/result`)[0]?.body
+    expect(result).toMatchObject({ outcome: 'failed' })
+    expect(JSON.stringify(result)).toContain('Inspect details')
+  })
+  expect(clicked).not.toHaveBeenCalled()
 })
 
 it.each(['hidden tab', 'loading page'])(
@@ -732,7 +741,7 @@ it.each(['hidden tab', 'loading page'])(
         if (state === 'hidden tab') setVisibility('hidden')
       })
       button.addEventListener('click', clicked)
-      const page = mount('Create', undefined, 2400)
+      const page = mount(['Create'], undefined, 2400)
       page.failNextResult()
       page.render([asked, made])
       await page.announce()
@@ -779,47 +788,44 @@ it('retries only the click report when the clock jumps after the press and the s
   expect(JSON.stringify(reports()[1]?.body)).toContain('The outcome is unverified.')
 })
 
-it('returns an updated outline after unrelated text changes and accepts a fresh click', async () => {
-  giveElementsALayout()
-  const section = document.createElement('section')
-  const button = document.createElement('button')
-  const heading = document.createElement('h2')
-  button.textContent = 'Inspect'
-  heading.textContent = 'Old heading'
-  section.append(heading, button)
-  dom.container.before(section)
-  try {
-    const click = vi.fn()
-    button.addEventListener('click', click)
-    const page = mount('Inspect')
-    page.render([asked, made])
-    heading.textContent = 'Updated heading'
+it.each(['ref', 'legacy label'])(
+  'refuses a redelivered stale %s and accepts a new call from the delivered outline',
+  async (kind) => {
+    giveElementsALayout()
+    const page = mount(['Inspect'])
+    const clicked = vi.fn()
+    const neighbor = (
+      <button key="other" onClick={clicked}>
+        Inspect details
+      </button>
+    )
+    page.render([asked], undefined, true, [<button key="original">Inspect</button>, neighbor])
+    if (kind === 'legacy label') page.targets.set(toolCallID, 'Inspect')
+    const reports = () => page.api.requestsTo('POST', `${callPath}/result`)
+    page.failNextResult()
+    page.render([asked, made], undefined, true, [neighbor])
     await page.announce()
-    await vi.waitFor(() => {
-      const result = page.api.requestsTo('POST', `${callPath}/result`)[0]?.body
-      expect(result).toMatchObject({ outcome: 'failed' })
-      expect(JSON.stringify(result)).toContain('Updated heading')
-    })
-    expect(click).not.toHaveBeenCalled()
-    if (made.event_kind !== 'model_output') throw new Error('Expected model output')
-    page.render([
-      asked,
-      made,
-      {
-        ...made,
-        sequence: 3,
-        content_blocks: made.content_blocks.map((block) =>
-          block.type === 'tool_call' ? { ...block, tool_call_id: retryID } : block,
-        ),
-      },
-    ])
+    await expect.poll(reports).toHaveLength(1)
+    expect(reports()[0]?.body).toMatchObject({ outcome: 'failed' })
+    page.render([asked, made], undefined, false, [neighbor])
+    page.render([asked, made], undefined, true, [neighbor])
+    await page.announce()
+    await expect.poll(reports).toHaveLength(2)
+    expect(reports()[1]?.body).toMatchObject({ outcome: 'failed' })
+    expect(clicked).not.toHaveBeenCalled()
+    const result = schemas.zSubmitToolCallResultRequest.parse(reports()[1]?.body)
+    const block = result.content_blocks[0]
+    const ref =
+      block?.type === 'text' && /button "Inspect details" \[(e\d+)\]/.exec(block.text)?.[1]
+    if (!ref) throw new Error('Missing the neighbor ref in the delivered outline')
+    page.targets.set(retryID, ref)
+    page.render([asked, made, dashboardOutput(3, retryID)], undefined, true, [neighbor])
     await page.announce({ ...ready, tool_call_id: retryID })
     await vi.waitFor(() => {
-      const retry = page.api.requestsTo('POST', `${callPath.replace(toolCallID, retryID)}/result`)
-      expect(retry[0]?.body).toMatchObject({ outcome: 'succeeded' })
+      expect(page.api.requestsTo('POST', `${callsPath}/${retryID}/result`)[0]?.body).toMatchObject({
+        outcome: 'succeeded',
+      })
     })
-    expect(click).toHaveBeenCalledTimes(1)
-  } finally {
-    section.remove()
-  }
-})
+    expect(clicked).toHaveBeenCalledOnce()
+  },
+)

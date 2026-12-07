@@ -8,7 +8,6 @@ import type {
 } from '@omnara/sdk'
 import * as z from 'zod'
 
-import type { PageMatch } from './page-snapshot'
 import { type CapturedPage, type ClickReceipts, PageChanged, SnapshotChanged } from './page-view'
 
 export const clickTool = 'dashboard_click'
@@ -139,24 +138,13 @@ export interface PageActionHost {
     call: CustomToolCallRef,
     limits: Pick<PageActionLimits, 'signal' | 'deadline'>,
   ) => Promise<{ ready: boolean; leftMs: number | undefined }>
-  find: (target: string, how: 'click' | 'point', limits: PageActionLimits) => Promise<PageMatch>
-  click: (element: Element, limits: PageActionLimits) => Promise<PageClick>
-  point: (pointer: PagePointer, limits: PageActionLimits) => Promise<void>
-  describe: (element: Element) => string
+  click: (target: string, limits: PageActionLimits) => Promise<PageClick>
+  point: (target: string, note: string | undefined, limits: PageActionLimits) => Promise<string>
   page: (call: CustomToolCall) => CapturedPage
 }
 
 function answer(outcome: 'succeeded' | 'failed', text: string): SubmitToolCallResultRequest {
   return { outcome, content_blocks: [{ type: 'text', text }] }
-}
-
-function unresolved(match: Exclude<PageMatch, { kind: 'one' }>, target: string): string {
-  const named = JSON.stringify(target)
-  if (match.kind === 'several') {
-    return `${String(match.refs.length)} different things on the user's screen match ${named}: ${match.refs.join(', ')}. Give the ref of the one you mean; the outline below shows where each one is.`
-  }
-  if (match.kind === 'gone') return `${named} is no longer on the user's screen.`
-  return `Nothing matching ${named} is on the user's screen.`
 }
 
 interface PlaceInLine {
@@ -167,8 +155,7 @@ interface PlaceInLine {
 }
 
 export function createPageTools(host: PageActionHost, clicks: ClickReceipts) {
-  const seen = (limits: PageActionLimits, resetRefs = false) =>
-    `What the user sees now:\n${limits.page().refresh(resetRefs)}`
+  const seen = (limits: PageActionLimits) => `What the user sees now:\n${limits.page().refresh()}`
 
   let endOfLine: Promise<void> = Promise.resolve()
   const places = new Map<string, PlaceInLine>()
@@ -200,13 +187,9 @@ export function createPageTools(host: PageActionHost, clicks: ClickReceipts) {
     limits: PageActionLimits,
   ): Promise<SubmitToolCallResultRequest> {
     const input = clickInput.safeParse(call.input)
-    if (!input.success) return answer('failed', 'Say what to click.')
-    const { target } = input.data
-    const match = await host.find(target, 'click', limits)
-    if (match.kind !== 'one') {
-      return answer('failed', `${unresolved(match, target)}\n\n${seen(limits)}`)
-    }
-    const done = await host.click(match.element, limits)
+    if (!input.success)
+      return answer('failed', 'Use the reference of a control from the latest outline.')
+    const done = await host.click(input.data.target, limits)
     if (done.outcome === 'refused') {
       return answer('failed', `${done.why}\n\n${seen(limits)}`)
     }
@@ -219,14 +202,9 @@ export function createPageTools(host: PageActionHost, clicks: ClickReceipts) {
     limits: PageActionLimits,
   ): Promise<SubmitToolCallResultRequest> {
     const input = pointInput.safeParse(call.input)
-    if (!input.success) return answer('failed', 'Say what to point at.')
+    if (!input.success) return answer('failed', 'Use a reference from the latest outline.')
     const { target, note } = input.data
-    const match = await host.find(target, 'point', limits)
-    if (match.kind !== 'one') {
-      return answer('failed', `${unresolved(match, target)}\n\n${seen(limits)}`)
-    }
-    const what = host.describe(match.element)
-    await host.point({ element: match.element, note }, limits)
+    const what = await host.point(target, note, limits)
     return answer('succeeded', `Pointed at ${what}. The user can see it marked.`)
   }
 
@@ -291,10 +269,7 @@ export function createPageTools(host: PageActionHost, clicks: ClickReceipts) {
             result = await carryOut(call, limits)
           } catch (error) {
             if (!(error instanceof SnapshotChanged)) throw error
-            result = answer(
-              'failed',
-              `The page has changed. Choose a target from this updated outline.\n\n${seen(limits, true)}`,
-            )
+            result = answer('failed', `${error.message}\n\n${seen(limits)}`)
           }
           limits.page()
           return result

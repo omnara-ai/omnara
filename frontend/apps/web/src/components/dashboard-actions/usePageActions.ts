@@ -8,7 +8,7 @@ import {
 import { useRouter } from '@tanstack/react-router'
 import { useEffectEvent, useLayoutEffect, useMemo, useRef } from 'react'
 
-import { isDashboardPage, isNavigationLink, type PageRouter } from '@/lib/dashboard-page'
+import { isDashboardPage, type PageRouter } from '@/lib/dashboard-page'
 
 import {
   approachWithCursor,
@@ -31,13 +31,7 @@ import {
   whoseCall,
 } from './page-actions'
 import { pendingPageCalls, recoverPageCalls } from './page-recovery'
-import {
-  clickBlocker,
-  describeOnPage,
-  matchClickableOnPage,
-  matchOnPage,
-  type PageMatch,
-} from './page-snapshot'
+import { clickBlocker, describeOnPage } from './page-snapshot'
 import {
   type CapturedPage,
   capturePage,
@@ -47,7 +41,6 @@ import {
 } from './page-view'
 
 const pollMs = 150
-const targetAppearsMs = 1000
 const clickTakesEffectMs = 250
 const pageSettlesMs = 3500
 const ownershipKnownMs = 3000
@@ -134,30 +127,9 @@ export function pageActionHost(around: Surroundings): PageActionHost {
       return whose === 'ours'
     },
     read: (call, { signal }) => around.read(call, signal),
-    find: async (target, how, limits) => {
-      const { signal, deadline } = limits
-      const match = how === 'click' ? matchClickableOnPage : matchOnPage
-      const wait = Math.min(
-        targetAppearsMs,
-        deadline - Date.now() - (how === 'click' ? cursorClickMs : 0),
-      )
-      const found = await until<PageMatch>(
-        () => {
-          const page = limits.page()
-          const current = match(target)
-          if (current.kind === 'one' && isNavigationLink(current.element)) {
-            page.checkTarget(current.element, target)
-          }
-          return current.kind === 'none' ? null : current
-        },
-        wait,
-        signal,
-      )
-      return found ?? { kind: 'none' }
-    },
-    click: async (element, limits) => {
+    click: async (target, limits) => {
       const { signal, deadline, stillWaiting } = limits
-      limits.page().checkTarget(element)
+      const element = limits.page().resolve(target, 'click')
       const what = describeOnPage(element)
       if (router == null) return { outcome: 'refused', why: 'Nothing can be clicked here.' }
       const link = element.closest<HTMLAnchorElement>('a[href]')
@@ -207,7 +179,7 @@ export function pageActionHost(around: Surroundings): PageActionHost {
         const blockedAfterTravel = blocked()
         if (blockedAfterTravel != null) return blockedAfterTravel
         const page = limits.page()
-        page.checkTarget(element)
+        page.resolve(target, 'click')
         page.click(() => {
           const destination = link == null ? null : link.pathname + link.search + link.hash
           if (link == null) press(element)
@@ -228,17 +200,17 @@ export function pageActionHost(around: Surroundings): PageActionHost {
         releaseCursor()
       }
     },
-    point: async (pointer, limits) => {
-      limits.page().checkTarget(pointer.element)
+    point: async (target, note, limits) => {
+      const element = limits.page().resolve(target, 'point')
       try {
-        await pointWithCursor(pointer.element, limits.signal)
-        limits.page().checkTarget(pointer.element)
-        around.point(pointer)
+        await pointWithCursor(element, limits.signal)
+        limits.page().resolve(target, 'point')
+        around.point({ element, note })
+        return describeOnPage(element)
       } finally {
         releaseCursor()
       }
     },
-    describe: describeOnPage,
   }
 }
 
@@ -269,19 +241,12 @@ export function useAssistantPage(getContext: (snapshot: () => string) => string)
     visibility,
     context: (idempotencyKey: string) => {
       const location = () => JSON.stringify([generation.current, router.history.location.href])
-      const context = getContext(() => {
+      return getContext(() => {
         const page = capturePage(location)
         inputs.set(idempotencyKey, page)
         visibility.capture(page)
         return page.outline
       })
-      if (!context) return context
-      const paths = new Set(
-        Object.values(router.routesById)
-          .filter((route) => route.id.includes('/onboarded/') || route.fullPath === '/user/account')
-          .map((route) => route.fullPath),
-      )
-      return `${context}\n\nDashboard routes (substitute resource IDs for parameters):\n${[...paths].join(' ')}`
     },
   }
 }

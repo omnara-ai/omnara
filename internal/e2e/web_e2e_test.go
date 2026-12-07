@@ -11,7 +11,9 @@ import (
 	"net/url"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -171,20 +173,46 @@ func startWebE2EAssistant(t *testing.T, ctx context.Context) (string, string) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		userOutline := webE2ELatestUserOutline(body)
+		resultOutline := func(callID string) string {
+			_, outline, _ := strings.Cut(toolResultOutputForCall(body, callID), "\n\nWhat the user sees now:\n")
+			return outline
+		}
+		call := func(callID, outline, control, note string) {
+			line := regexp.MustCompile("(?m)^" + regexp.QuoteMeta(control) + ` [^\n]*\[e[0-9]+\]$`)
+			matches := line.FindAllString(outline, 2)
+			if len(matches) != 1 {
+				fail(w, http.StatusBadRequest, "%s needs one referenced %s in the model's outline:\n%s", callID, control, outline)
+				return
+			}
+			tool := "dashboard_click"
+			args := map[string]any{"target": matches[0]}
+			if note != "" {
+				tool = "dashboard_point_at"
+				args["note"] = note
+			}
+			writeOpenAIFunctionCall(w, fail, "resp_"+callID, callID, tool, args)
+		}
 		switch {
+		case requestContainsToolResult(body, "config_tools", ""):
+			result := toolResultOutputForCall(body, "config_tools")
+			if !strings.Contains(result, `Clicked button "Built-in tools" collapsed`) ||
+				!strings.Contains(resultOutline("config_tools"), `button "Built-in tools" expanded`) {
+				fail(w, http.StatusBadRequest, "Built-in tools did not expand: %s", result)
+				return
+			}
+			writeOpenAIMessage(w, fail, "resp_config_done", "Agent configuration and Built-in tools are open.")
 		case requestContainsToolResult(body, "config_click", ""):
 			if fakeModelToolOutputContains(w, body, fail, "config_click", "Clicked ") &&
 				fakeModelToolOutputContains(w, body, fail, "config_click", "Save model") {
-				writeOpenAIMessage(w, fail, "resp_config_done", "Agent configuration is open.")
+				call("config_tools", resultOutline("config_click"), `button "Built-in tools" collapsed`, "")
 			}
 		case requestContainsToolResult(body, "config_point", ""):
 			if fakeModelToolOutputContains(w, body, fail, "config_point", "The user can see it marked.") {
-				writeOpenAIFunctionCall(w, fail, "resp_config_click", "config_click", "dashboard_click",
-					map[string]any{"target": "Agent configuration"})
+				call("config_click", userOutline, `link "Agent configuration"`, "")
 			}
 		case strings.Contains(mustJSONString(body["input"]), "Point at Agent configuration, then click it"):
-			writeOpenAIFunctionCall(w, fail, "resp_config_point", "config_point", "dashboard_point_at",
-				map[string]any{"target": "Agent configuration", "note": "Your agent settings are here."})
+			call("config_point", userOutline, `link "Agent configuration"`, "Your agent settings are here.")
 		case requestContainsToolResult(body, "point", ""):
 			if !fakeModelToolOutputContains(w, body, fail, "point", "The user can see it marked.") {
 				return
@@ -194,11 +222,9 @@ func startWebE2EAssistant(t *testing.T, ctx context.Context) (string, string) {
 			if !fakeModelToolOutputContains(w, body, fail, "click", "It opened /members.") {
 				return
 			}
-			writeOpenAIFunctionCall(w, fail, "resp_point", "point", "dashboard_point_at",
-				map[string]any{"target": "Invite user", "note": "Invite someone here."})
+			call("point", resultOutline("click"), `button "Invite user"`, "Invite someone here.")
 		case fakeModelRequestContainsTools(w, body, fail, "dashboard_click", "dashboard_point_at"):
-			writeOpenAIFunctionCall(w, fail, "resp_click", "click", "dashboard_click",
-				map[string]any{"target": "/members"})
+			call("click", userOutline, `link "Members"`, "")
 		}
 	}))
 	t.Cleanup(model.Close)
@@ -207,6 +233,26 @@ func startWebE2EAssistant(t *testing.T, ctx context.Context) (string, string) {
 	})
 	env.startMaintenance(t, ctx)
 	return env.publicURL, onboardingEmail
+}
+
+func webE2ELatestUserOutline(body map[string]any) string {
+	items, _ := body["input"].([]any)
+	for _, raw := range slices.Backward(items) {
+		item, _ := raw.(map[string]any)
+		if item["role"] != "user" {
+			continue
+		}
+		content, _ := item["content"].([]any)
+		for _, raw := range content {
+			part, _ := raw.(map[string]any)
+			text, _ := part["text"].(string)
+			if _, outline, ok := strings.Cut(text, "\n\nWhat the user sees:\n"); ok {
+				return outline
+			}
+		}
+		break
+	}
+	return ""
 }
 
 func webE2EVerifiedIntegrationSetupFixture(

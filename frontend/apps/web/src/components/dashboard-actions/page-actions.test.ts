@@ -12,7 +12,6 @@ import {
   whileLooking,
   whoseCall,
 } from './page-actions'
-import type { PageMatch } from './page-snapshot'
 import { capturePage, releasePreviousPages } from './page-view'
 
 const me = { actorID: 'me', sent: (key: string | undefined) => key === 'from-this-window' }
@@ -168,7 +167,7 @@ function deferred<T>() {
 const idle = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 function setup() {
-  const element = document.createElement('button')
+  const captured = { ...capturePage(() => '/models'), refresh: () => 'URL: /models' }
   let looking = new AbortController()
   const attention = {
     away: () => {
@@ -182,13 +181,11 @@ function setup() {
     looking: vi.fn(() => looking.signal),
     ours: vi.fn<PageActionHost['ours']>(() => Promise.resolve(true)),
     read: vi.fn<PageActionHost['read']>(() => Promise.resolve({ ready: true, leftMs: 4000 })),
-    find: vi.fn<PageActionHost['find']>(() => Promise.resolve({ kind: 'one', element })),
     click: vi.fn<PageActionHost['click']>(() =>
       Promise.resolve({ outcome: 'clicked', what: 'link "Models" [e1]', opened: '/models' }),
     ),
-    point: vi.fn<PageActionHost['point']>(() => Promise.resolve()),
-    describe: vi.fn((_element: Element) => 'button "New provider" primary [e2]'),
-    page: vi.fn(() => ({ ...capturePage(() => '/models'), refresh: () => 'URL: /models' })),
+    point: vi.fn<PageActionHost['point']>(() => Promise.resolve('button "New provider"')),
+    page: () => captured,
   } satisfies PageActionHost
   const page = createPageTools(host, new Map())
   function call(
@@ -218,7 +215,7 @@ function setup() {
     })
     return { cancel, result }
   }
-  return { host, element, call, attention }
+  return { host, call, attention }
 }
 
 const text = (outcome: string, value: string) => ({
@@ -227,22 +224,21 @@ const text = (outcome: string, value: string) => ({
 })
 
 it('clicks what was asked for and answers with what the screen shows afterwards', async () => {
-  const { host, element, call } = setup()
-  await expect(call(clickTool, { target: 'Models' }).result).resolves.toEqual(
+  const { host, call } = setup()
+  await expect(call(clickTool, { target: 'e1' }).result).resolves.toEqual(
     text(
       'succeeded',
       'Clicked link "Models" [e1]. It opened /models.\n\nWhat the user sees now:\nURL: /models',
     ),
   )
-  expect(host.find).toHaveBeenCalledExactlyOnceWith('Models', 'click', expect.anything())
-  expect(host.click).toHaveBeenCalledExactlyOnceWith(element, expect.anything())
+  expect(host.click).toHaveBeenCalledExactlyOnceWith('e1', expect.anything())
 })
 
 it('works to the time the call itself has left, keeping part of it for the answer to arrive', async () => {
   const { host, call } = setup()
   const answerBy = new Date(Date.now() + 1800)
-  await call(clickTool, { target: 'Models' }, { answerBy }).result
-  expect(host.find.mock.calls[0]?.[2].deadline).toBe(answerBy.getTime() - 500)
+  await call(clickTool, { target: 'e1' }, { answerBy }).result
+  expect(host.click.mock.calls[0]?.[1].deadline).toBe(answerBy.getTime() - 500)
 })
 
 it.each([
@@ -253,7 +249,7 @@ it.each([
 ])('asks Omnara whether the call still waits: $now gives $waiting', async ({ now, waiting }) => {
   const { host, call } = setup()
   host.read.mockResolvedValue(now)
-  await call(clickTool, { target: 'Models' }).result
+  await call(clickTool, { target: 'e1' }).result
   await expect(host.click.mock.calls[0]?.[1].stillWaiting()).resolves.toBe(waiting)
   expect(host.read.mock.calls[0]?.[1].signal).toBeInstanceOf(AbortSignal)
 })
@@ -262,7 +258,7 @@ it('counts a slow answer from when it was asked for, so a stale one cannot stret
   vi.useFakeTimers()
   try {
     const { host, call } = setup()
-    await call(clickTool, { target: 'Models' }).result
+    await call(clickTool, { target: 'e1' }).result
     host.read.mockImplementation(async () => {
       await vi.advanceTimersByTimeAsync(5000)
       return { ready: true, leftMs: 4000 }
@@ -282,7 +278,7 @@ it('reports a press to the server even if the browser resumes after its deadline
       vi.setSystemTime(Date.now() + 6000)
       return Promise.resolve({ outcome: 'clicked', what: 'Create', opened: null })
     })
-    const result = await call(clickTool, { target: 'Create' }).result
+    const result = await call(clickTool, { target: 'e4' }).result
     expect(result?.outcome).toBe('succeeded')
     expect(JSON.stringify(result)).toContain('Clicked Create. The outcome is unverified.')
   } finally {
@@ -293,35 +289,15 @@ it('reports a press to the server even if the browser resumes after its deadline
 it('treats a call it cannot ask about as no longer waiting', async () => {
   const { host, call } = setup()
   host.read.mockRejectedValue(new Error('offline'))
-  await call(clickTool, { target: 'Models' }).result
+  await call(clickTool, { target: 'e1' }).result
   await expect(host.click.mock.calls[0]?.[1].stillWaiting()).resolves.toBe(false)
-})
-
-const unresolved: { match: PageMatch; says: string }[] = [
-  {
-    match: { kind: 'several', refs: ['e4', 'e7'] },
-    says: '2 different things on the user\'s screen match "Remove": e4, e7.',
-  },
-  { match: { kind: 'gone' }, says: '"Remove" is no longer on the user\'s screen.' },
-  { match: { kind: 'none' }, says: 'Nothing matching "Remove" is on the user\'s screen.' },
-]
-
-it.each(unresolved)('clicks nothing and says why when the target is $match.kind', async (found) => {
-  const { match, says } = found
-  const { host, call } = setup()
-  host.find.mockResolvedValue(match)
-  const result = await call(clickTool, { target: 'Remove' }).result
-  expect(result).toMatchObject({ outcome: 'failed' })
-  expect(JSON.stringify(result)).toContain(JSON.stringify(says).slice(1, -1))
-  expect(JSON.stringify(result)).toContain('What the user sees now:')
-  expect(host.click).toHaveBeenCalledTimes(0)
 })
 
 it('passes on why a click was refused', async () => {
   const why = 'button "Delete" [e3] is disabled, so nothing was clicked.'
   const { host, call } = setup()
   host.click.mockResolvedValue({ outcome: 'refused', why })
-  await expect(call(clickTool, { target: 'Delete' }).result).resolves.toEqual(
+  await expect(call(clickTool, { target: 'e3' }).result).resolves.toEqual(
     text('failed', `${why}\n\nWhat the user sees now:\nURL: /models`),
   )
 })
@@ -345,49 +321,46 @@ it.each(notOurs)('leaves a call alone when $name', async ({ arrange }) => {
   const page = setup()
   arrange(page)
   const { host, call } = page
-  await expect(call(clickTool, { target: 'Models' }).result).resolves.toEqual({
+  await expect(call(clickTool, { target: 'e1' }).result).resolves.toEqual({
     outcome: 'deferred',
   })
-  expect(host.find).toHaveBeenCalledTimes(0)
+  expect(host.click).not.toHaveBeenCalled()
 })
 
-it('leaves a call alone when the user stops looking before anything is clicked', async () => {
+it('leaves a call alone when the user stops looking during the ownership check', async () => {
   const { host, call, attention } = setup()
-  host.find.mockImplementation((_target, _how, { signal }) => {
+  host.ours.mockImplementation(() => {
     attention.away()
-    signal.throwIfAborted()
-    return Promise.resolve({ kind: 'none' })
+    return Promise.resolve(true)
   })
-  await expect(call(clickTool, { target: 'Models' }).result).resolves.toEqual({
-    outcome: 'deferred',
-  })
-  expect(host.click).toHaveBeenCalledTimes(0)
+  await expect(call(clickTool, { target: 'e1' }).result).resolves.toEqual({ outcome: 'deferred' })
+  expect(host.click).not.toHaveBeenCalled()
 })
 
 it('leaves a call alone when the user looked away and back while it was being read', async () => {
   const { host, call, attention } = setup()
   const reading = deferred<undefined>()
-  const announced = call(clickTool, { target: 'Models' }, { read: reading.promise })
+  const announced = call(clickTool, { target: 'e1' }, { read: reading.promise })
   attention.away()
   attention.back()
   reading.resolve(undefined)
   await expect(announced.result).resolves.toEqual({ outcome: 'deferred' })
-  expect(host.find).toHaveBeenCalledTimes(0)
+  expect(host.click).not.toHaveBeenCalled()
 })
 
 it('leaves a call alone when the user looked away and back while it waited its turn', async () => {
   const { host, call, attention } = setup()
   const clicking = deferred<PageClick>()
   host.click.mockReturnValueOnce(clicking.promise)
-  const first = call(clickTool, { target: 'Models' })
-  const second = call(clickTool, { target: 'Delete' }, { id: 'tcl_2' })
+  const first = call(clickTool, { target: 'e1' })
+  const second = call(clickTool, { target: 'e3' }, { id: 'tcl_2' })
   await idle()
   attention.away()
   attention.back()
   clicking.resolve({ outcome: 'clicked', what: 'link "Models" [e1]', opened: null })
   await expect(first.result).resolves.toEqual({ outcome: 'deferred' })
   await expect(second.result).resolves.toEqual({ outcome: 'deferred' })
-  expect(host.find).toHaveBeenCalledExactlyOnceWith('Models', 'click', expect.anything())
+  expect(host.click).toHaveBeenCalledExactlyOnceWith('e1', expect.anything())
 })
 
 it('carries calls out in the order they were announced, whichever is read or claimed first', async () => {
@@ -397,21 +370,21 @@ it('carries calls out in the order they were announced, whichever is read or cla
   host.ours.mockImplementation(({ toolCallID }) =>
     toolCallID === 'tcl_1' ? claiming.promise : Promise.resolve(true),
   )
-  const first = call(clickTool, { target: 'Open menu' }, { read: reading.promise })
-  const second = call(clickTool, { target: 'Inside the menu' }, { id: 'tcl_2' })
+  const first = call(clickTool, { target: 'e1' }, { read: reading.promise })
+  const second = call(clickTool, { target: 'e2' }, { id: 'tcl_2' })
   await idle()
   reading.resolve(undefined)
   await idle()
   claiming.resolve(true)
   await Promise.all([first.result, second.result])
-  expect(host.find.mock.calls.map(([target]) => target)).toEqual(['Open menu', 'Inside the menu'])
+  expect(host.click.mock.calls.map(([ref]) => ref)).toEqual(['e1', 'e2'])
 })
 
 it('carries out the next call while the answer to the one before is still being delivered', async () => {
   const { call } = setup()
   const delivering = deferred<undefined>()
-  const first = call(clickTool, { target: 'Models' }, { delivered: delivering.promise })
-  const second = call(clickTool, { target: 'New provider' }, { id: 'tcl_2' })
+  const first = call(clickTool, { target: 'e1' }, { delivered: delivering.promise })
+  const second = call(clickTool, { target: 'e2' }, { id: 'tcl_2' })
   await expect(second.result).resolves.toMatchObject({ outcome: 'succeeded' })
   delivering.resolve(undefined)
   await expect(first.result).resolves.toMatchObject({ outcome: 'succeeded' })
@@ -421,8 +394,8 @@ it('carries a call out once when it is announced again while it is in line', asy
   const { host, call } = setup()
   const clicking = deferred<PageClick>()
   host.click.mockReturnValueOnce(clicking.promise)
-  const first = call(clickTool, { target: 'Models' })
-  const again = call(clickTool, { target: 'Models' })
+  const first = call(clickTool, { target: 'e1' })
+  const again = call(clickTool, { target: 'e1' })
   await idle()
   clicking.resolve({ outcome: 'clicked', what: 'link "Models" [e1]', opened: null })
   await expect(first.result).resolves.toMatchObject({ outcome: 'succeeded' })
@@ -431,39 +404,35 @@ it('carries a call out once when it is announced again while it is in line', asy
 })
 
 it('reports a point when the cursor arrives and holds the next call until then', async () => {
-  const arriving = deferred<undefined>()
-  const { host, element, call } = setup()
+  const arriving = deferred<string>()
+  const { host, call } = setup()
   host.point.mockReturnValue(arriving.promise)
-  const first = call(pointAtTool, { target: 'New provider', note: 'Start here' })
-  const next = call(clickTool, { target: 'Models' }, { id: 'tcl_2' })
+  const first = call(pointAtTool, { target: 'e2', note: 'Start here' })
+  const next = call(clickTool, { target: 'e1' }, { id: 'tcl_2' })
   await idle()
-  expect(host.find).toHaveBeenCalledTimes(1)
-  expect(host.point).toHaveBeenCalledExactlyOnceWith(
-    { element, note: 'Start here' },
-    expect.anything(),
-  )
-  arriving.resolve(undefined)
+  expect(host.click).not.toHaveBeenCalled()
+  expect(host.point).toHaveBeenCalledExactlyOnceWith('e2', 'Start here', expect.anything())
+  arriving.resolve('button "New provider"')
   await expect(first.result).resolves.toEqual(
-    text('succeeded', 'Pointed at button "New provider" primary [e2]. The user can see it marked.'),
+    text('succeeded', 'Pointed at button "New provider". The user can see it marked.'),
   )
   await next.result
-  expect(host.find).toHaveBeenCalledTimes(2)
+  expect(host.click).toHaveBeenCalledExactlyOnceWith('e1', expect.anything())
 })
 
 it('never carries out a call that was called off while it waited for the one before it', async () => {
   const clicking = deferred<PageClick>()
   const { host, call } = setup()
   host.click.mockReturnValue(clicking.promise)
-  const first = call(clickTool, { target: 'Models' })
-  const second = call(clickTool, { target: 'Delete' }, { id: 'tcl_2' })
+  const first = call(clickTool, { target: 'e1' })
+  const second = call(clickTool, { target: 'e3' }, { id: 'tcl_2' })
   const called = expect(second.result).rejects.toThrow('called off')
   await idle()
   second.cancel.abort(new Error('called off'))
   clicking.resolve({ outcome: 'clicked', what: 'link "Models" [e1]', opened: null })
   await expect(first.result).resolves.toMatchObject({ outcome: 'succeeded' })
   await called
-  expect(host.find).toHaveBeenCalledExactlyOnceWith('Models', 'click', expect.anything())
-  expect(host.click).toHaveBeenCalledTimes(1)
+  expect(host.click).toHaveBeenCalledExactlyOnceWith('e1', expect.anything())
 })
 
 it('calls off work under way when the tab is hidden, and starts afresh once it is back in view', () => {

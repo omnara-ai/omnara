@@ -68,22 +68,24 @@ test('sets up an assistant in an empty organization and uses it from the overvie
   await expect(builder).toBeHidden()
   await launcher.click()
   const floatingComposer = panel.getByRole('textbox')
-  await floatingComposer.fill('Point at Agent configuration, then click it to open it for me.')
+  await floatingComposer.fill(
+    'Point at Agent configuration, then click it and expand Built-in tools.',
+  )
   await floatingComposer.press('Enter')
   await expect(
     page.getByRole('status').filter({ hasText: 'Your agent settings are here.' }),
   ).toBeVisible()
   await expect(builder).toBeVisible()
   if (!(await panel.isVisible())) await launcher.click()
-  await expect(panel.getByText('Agent configuration is open.', { exact: true })).toBeVisible()
+  await expect(
+    panel.getByText('Agent configuration and Built-in tools are open.', { exact: true }),
+  ).toBeVisible()
   await panel.getByRole('button', { name: 'Close assistant' }).click()
   await expect(page.getByRole('textbox', { name: /^Instructions/ })).not.toBeEditable()
   await expect(page.getByRole('button', { name: 'Add tools' })).toBeDisabled()
   const builtInTools = page.getByRole('button', { name: 'Built-in tools', exact: true })
   const permission = page.getByRole('radiogroup', { name: 'storage_read permission' })
-  await expect(builtInTools).toBeVisible()
-  await expect(permission).toBeHidden()
-  await builtInTools.click()
+  await expect(builtInTools).toHaveAttribute('aria-expanded', 'true')
   await expect(permission).toBeVisible()
   await expect(permission.getByRole('radio', { checked: true })).toBeDisabled()
   await expect(page.getByRole('button', { name: 'Remove web_fetch' })).toBeDisabled()
@@ -91,7 +93,7 @@ test('sets up an assistant in an empty organization and uses it from the overvie
   await expect(permission).toBeHidden()
   await expect(page.getByRole('button', { name: 'Save model' })).toBeVisible()
   await page.getByRole('main').getByRole('button', { name: 'Close', exact: true }).click()
-  await expect(toolResults).toHaveCount(previousResults + 2)
+  await expect(toolResults).toHaveCount(previousResults + 3)
 
   expect(failures).toEqual([])
 })

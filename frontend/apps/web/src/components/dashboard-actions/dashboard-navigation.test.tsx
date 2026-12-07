@@ -1,7 +1,7 @@
 /** @vitest-environment happy-dom */
 
 import { OmnaraClientProvider } from '@omnara/react'
-import { createOmnaraClient } from '@omnara/sdk'
+import { createOmnaraClient, type CustomToolHandlerResult } from '@omnara/sdk'
 import { getCurrentUserOptions } from '@omnara/sdk/tanstack'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
@@ -17,6 +17,7 @@ import { expect, expectTypeOf, it, onTestFinished, vi } from 'vitest'
 
 import { ProfileReferenceLink } from '@/components/agents/AgentReferenceLinks'
 import { AgentsSection } from '@/components/agents/AgentsSection'
+import { DataTable } from '@/components/data-table/DataTable'
 import { NavigationLink } from '@/components/ui/navigation-link'
 import { Sidebar, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar'
 import type { PageRouter } from '@/lib/dashboard-page'
@@ -80,6 +81,20 @@ function appendEvent(text: string) {
   })
 }
 
+function targetLine(outline: string, label: string) {
+  const line = outline
+    .split('\n')
+    .find((line) => line.includes(`"${label}"`) && /\[e\d+\]$/.test(line))
+  if (!line) throw new Error(`Missing outlined target: ${label}`)
+  return line
+}
+
+function resultText(result: CustomToolHandlerResult | undefined) {
+  const block = result && 'content_blocks' in result ? result.content_blocks[0] : undefined
+  if (block?.type !== 'text') throw new Error('Expected a text result')
+  return block.text
+}
+
 function pageActions(location: () => string, router?: PageRouter, approaching?: () => void) {
   const page = capturePage(location)
   const scope = new AbortController()
@@ -101,21 +116,25 @@ function pageActions(location: () => string, router?: PageRouter, approaching?: 
     }),
     new Map(),
   )
+  let callID = 0
   return {
     point,
     follow,
-    call: (name: typeof clickTool | typeof pointAtTool, target: string, answerBy?: Date) =>
-      tools.inLine(target, () =>
+    outline: page.outline,
+    call: (name: typeof clickTool | typeof pointAtTool, target: string, answerBy?: Date) => {
+      const toolCallID = String(++callID)
+      return tools.inLine(toolCallID, () =>
         tools.tools[name]({
           agentID: agent.id,
           turnID: 'turn',
           name,
           input: { target },
-          toolCallID: target,
+          toolCallID,
           signal: scope.signal,
           answerBy,
         }),
-      ),
+      )
+    },
   }
 }
 
@@ -177,15 +196,15 @@ it('continues from an agent link to its profile while new events arrive', async 
   await vi.waitFor(() => {
     expect(dom.container.querySelector('a')?.textContent).toBe('Reviewer')
   })
-  const { call } = capture(() => {
+  const { call, outline } = capture(() => {
     if (router.state.location.pathname === events) appendEvent('Tool finished')
   })
-  const first = await call(clickTool, 'Reviewer')
+  const first = await call(clickTool, targetLine(outline, 'Reviewer'))
   expect(first).toMatchObject({ outcome: 'succeeded' })
   expect(router.state.location.href).toBe(events)
   expect(JSON.stringify(first)).toContain('Research profile')
   appendEvent('Agent replied')
-  const second = await call(clickTool, 'Research profile')
+  const second = await call(clickTool, targetLine(resultText(first), 'Research profile'))
   expect(second).toMatchObject({ outcome: 'succeeded' })
   expect(router.state.location.href).toBe(configuration)
   expect(JSON.stringify(second)).toContain('Profile settings')
@@ -208,140 +227,131 @@ it('opens configuration in place and preserves the trace selection', async () =>
   const traces = `/projects/${projectId}/agents/${agent.id}/traces?turn=turn-1&span=span-1`
   const { router, capture } = await renderDashboard(traces, AgentHeader)
   const entries = router.history.length
-  const { call, follow } = capture()
-  const opened = await call(clickTool, 'Agent configuration')
+  const { call, follow, outline } = capture()
+  const opened = await call(clickTool, targetLine(outline, 'Agent configuration'))
   expect(opened).toMatchObject({ outcome: 'succeeded' })
   expect(router.state.location.href).toBe(`${traces}&config=true`)
   expect(router.history.length).toBe(entries)
   expect(follow).not.toHaveBeenCalled()
   expect(JSON.stringify(opened)).toContain('button \\"Agent configuration\\"')
   appendEvent('Turn completed')
-  const closing = await call(clickTool, 'button "Agent configuration"')
+  const closing = await call(clickTool, targetLine(resultText(opened), 'Agent configuration'))
   expect(closing).toMatchObject({ outcome: 'failed' })
-  expect(JSON.stringify(closing)).toContain('The page has changed')
+  expect(resultText(closing)).toContain('Agent configuration')
   expect(close).not.toHaveBeenCalled()
 })
 
-type Target = readonly [name: string, turn?: string]
-const review: Target = ['Review', 'a']
-const helper: Target = ['Review helper', 'b']
-const otherReview: Target = ['Review', 'b']
-const reviewButton: Target = ['Review']
-const tracesPath = `/projects/${projectId}/agents/${agent.id}/traces`
-
-function Targets({ targets }: { targets: readonly Target[] }) {
-  const [shown, setShown] = useState(targets)
-  return (
-    <>
-      {shown.map(([name, turn]) =>
-        turn == null ? (
-          <button key={name}>{name}</button>
-        ) : (
-          <NavigationLink
-            key={turn}
-            to="/projects/$projectId/agents/$agentId/traces"
-            params={{ projectId, agentId: agent.id }}
-            search={{ turn }}
-          >
-            {name}
-          </NavigationLink>
-        ),
-      )}
-      <button
-        onClick={() => {
-          setShown(shown.slice(1))
-        }}
-      >
-        Archive
-      </button>
-    </>
-  )
-}
-
-const changeFirst = {
-  unchanged: () => undefined,
-  removed: () => {
-    act(() => [...dom.container.querySelectorAll('button')].at(-1)?.click())
-  },
-  renamed: () => dom.container.querySelector('a')?.setAttribute('aria-label', 'Archived'),
-  'made a heading': () => dom.container.querySelector('button')?.setAttribute('role', 'heading'),
-}
-
-it.each([
-  ...([clickTool, pointAtTool] as const).flatMap(
-    (tool) =>
-      [
-        { tool, target: 'Review', change: 'removed', targets: [review, helper] },
-        { tool, target: 'Review', change: 'renamed', targets: [review, helper] },
-        { tool, target: 'Review', change: 'removed', targets: [review, otherReview] },
-        { tool, target: 'Review hel', change: 'unchanged', targets: [review, helper] },
-        { tool, target: 'tab "Review"', change: 'unchanged', targets: [review, helper] },
-      ] as const,
-  ),
-  { tool: clickTool, target: tracesPath, change: 'removed', targets: [review, helper] },
-  { tool: clickTool, target: 'Review', change: 'made a heading', targets: [reviewButton, helper] },
-] as const)(
-  'refuses $tool on "$target" when the event log grows and the first target is $change',
-  async ({ tool, target, change, targets }) => {
-    const { router, capture } = await renderDashboard(events, () => <Targets targets={targets} />)
-    const { call, point } = capture()
-    changeFirst[change]()
-    appendEvent('Tool finished')
-    const result = await call(tool, target)
-    expect(result).toMatchObject({ outcome: 'failed' })
-    expect(JSON.stringify(result)).toContain('The page has changed')
-    expect(router.state.location.href).toBe(events)
-    expect(point).not.toHaveBeenCalled()
-  },
-)
-
-it.each([
-  ...([clickTool, pointAtTool] as const).flatMap((tool) => [
-    { tool, target: 'Review', turn: 'a', grows: true },
-    { tool, target: 'link "Review"', turn: 'a', grows: true },
-    { tool, target: 'Review hel', turn: 'b', grows: false },
-  ]),
-  { tool: clickTool, target: `${tracesPath}?turn=b`, turn: 'b', grows: false },
-] as const)(
-  'carries out $tool on "$target" when the event log grows: $grows',
-  async ({ tool, target, turn, grows }) => {
-    const { router, capture } = await renderDashboard(events, () => (
-      <Targets targets={[review, helper]} />
-    ))
-    const { call, point } = capture()
-    const link = dom.container.querySelector(`a[href$="turn=${turn}"]`)
-    if (grows) appendEvent('Tool finished')
-    const result = await call(tool, target)
-    expect(result).toMatchObject({ outcome: 'succeeded' })
-    if (tool === clickTool) {
-      expect(router.state.location.href).toBe(`${tracesPath}?turn=${turn}`)
-    } else {
-      expect(point).toHaveBeenCalledWith(expect.objectContaining({ element: link }))
+it.each([clickTool, pointAtTool] as const)(
+  'refuses labels, URLs and invented lines for %s',
+  async (tool) => {
+    const { router, capture } = await renderDashboard(events, ReferencePages)
+    for (const invalid of ['Research profile', configuration, 'link "Wrong"']) {
+      const { call, point, outline } = capture()
+      const ref = /\[e\d+\]$/.exec(targetLine(outline, 'Research profile'))?.[0]
+      const target = invalid === 'link "Wrong"' ? `${invalid} ${ref}` : invalid
+      const result = await call(tool, target)
+      expect(result).toMatchObject({ outcome: 'failed' })
+      if (invalid === 'link "Wrong"') expect(resultText(result)).toContain('Copy the whole line')
+      expect(point).not.toHaveBeenCalled()
+      expect(router.state.location.href).toBe(events)
     }
   },
 )
 
-it('distinguishes a shown ref and an exact role from a URL ending in brackets', async () => {
-  const { location } = await renderDashboard(events, () => (
-    <Targets targets={[reviewButton, review]} />
+it('points to the selected duplicate link and clicks it using the same ref after log updates', async () => {
+  const { router, capture } = await renderDashboard(events, () => (
+    <>
+      {['first', 'second'].map((turn) => (
+        <NavigationLink
+          key={turn}
+          to="/projects/$projectId/agents/$agentId/traces"
+          params={{ projectId, agentId: agent.id }}
+          search={{ turn }}
+        >
+          Review
+        </NavigationLink>
+      ))}
+    </>
   ))
-  const link = dom.container.querySelector('a')
-  if (!link) throw new Error('Expected the review link')
-  const url = `${tracesPath}?turn=[e123]`
-  link.setAttribute('href', url)
-  const page = capturePage(location)
-  const ref = /link "Review"[^\n]*?(\[e\d+\])/.exec(page.outline)?.[1]
-  if (!ref) throw new Error('Expected an outlined link ref')
-  appendEvent('Agent replied')
-  page.checkTarget(link, ref)
-  page.checkTarget(link, 'link "Review"')
-  expect(() => {
-    page.checkTarget(link, 'Review')
-  }).toThrow(SnapshotChanged)
-  expect(() => {
-    page.checkTarget(link, url)
-  }).toThrow(SnapshotChanged)
+  const { call, point, outline } = capture()
+  const duplicate = outline.split('\n').filter((line) => line.startsWith('link "Review"'))
+  expect(duplicate).toHaveLength(2)
+  const ref = /\[(e\d+)\]$/.exec(duplicate[1] ?? '')?.[1]
+  if (!ref) throw new Error('Missing second link ref')
+  const link = dom.container.querySelector('a[href$="turn=second"]')
+  appendEvent('New activity')
+  await expect(call(pointAtTool, `[${ref}]`)).resolves.toMatchObject({ outcome: 'succeeded' })
+  expect(point).toHaveBeenCalledWith(expect.objectContaining({ element: link }))
+  appendEvent('Turn completed')
+  await expect(call(clickTool, ref)).resolves.toMatchObject({ outcome: 'succeeded' })
+  expect(router.state.location.href).toBe(
+    `/projects/${projectId}/agents/${agent.id}/traces?turn=second`,
+  )
 })
+
+it.each(['expand', 'already expanded', 'row handler', 'row action'] as const)(
+  'checks the original row after more data arrives for %s',
+  async (kind) => {
+    const activated = vi.fn()
+    function EventLog() {
+      const [rows, setRows] = useState(['First event'])
+      const columns = [{ id: 'event', header: 'Event', cell: (value: string) => value }]
+      return (
+        <>
+          <style>{'.cursor-pointer { cursor: pointer }'}</style>
+          <button
+            onClick={() => {
+              setRows([...rows, 'New event'])
+            }}
+          >
+            Load more
+          </button>
+          <DataTable
+            data={rows}
+            getRowId={(value) => value}
+            emptyMessage="No events"
+            columns={
+              kind === 'row action'
+                ? [
+                    ...columns,
+                    {
+                      id: 'actions',
+                      header: 'Actions',
+                      isActions: true,
+                      cell: () => <button onClick={activated}>Review</button>,
+                    },
+                  ]
+                : columns
+            }
+            rowExpanded={kind === 'row handler' ? undefined : (value) => `Details for ${value}`}
+            onRowClick={kind === 'row handler' ? activated : undefined}
+          />
+        </>
+      )
+    }
+    const { capture } = await renderDashboard(events, EventLog)
+    const { call, outline } = capture()
+    const target =
+      kind === 'row action' ? targetLine(outline, 'Review') : targetLine(outline, 'First event')
+    const row = dom.container.querySelector('tbody tr')
+    const more = [...dom.container.querySelectorAll('button')].find(
+      (button) => button.textContent === 'Load more',
+    )
+    if (!(row instanceof HTMLElement) || !more)
+      throw new Error('Expected an event row and pagination')
+    act(() => {
+      if (kind === 'already expanded') row.click()
+      more.click()
+    })
+    await expect(call(clickTool, target)).resolves.toMatchObject({
+      outcome: kind === 'expand' ? 'succeeded' : 'failed',
+    })
+    expect(activated).not.toHaveBeenCalled()
+    if (kind === 'expand' || kind === 'already expanded') {
+      expect(dom.container.textContent).toContain('Details for First event')
+    }
+  },
+)
 
 it('requires a fresh outline for ordinary links and commands', async () => {
   const changeContent = () => {
@@ -357,15 +367,15 @@ it('requires a fresh outline for ordinary links and commands', async () => {
     </>
   ))
   const page = capturePage(location)
-  const controls = dom.container.querySelectorAll('a, button')
-  expect(controls).toHaveLength(3)
+  const targets = ['Profile', 'Show agents', 'Show details'].map((name) =>
+    targetLine(page.outline, name),
+  )
   appendEvent('Agent replied')
-  for (const control of controls) {
-    expect(() => {
-      page.checkTarget(control)
-    }).toThrow(SnapshotChanged)
+  for (const target of targets) {
+    expect(() => page.resolve(target, 'click')).toThrow('The surrounding page changed')
   }
-  const result = await capture().call(clickTool, 'Show details')
+  const fresh = capture()
+  const result = await fresh.call(clickTool, targetLine(fresh.outline, 'Show details'))
   expect(result).toMatchObject({ outcome: 'succeeded' })
   expect(JSON.stringify(result)).toContain('Command ran')
 })
@@ -380,10 +390,9 @@ it.each([
   const link = dom.container.querySelector('a')
   if (!link) throw new Error('Expected the profile link')
   const page = capturePage(location)
+  const target = targetLine(page.outline, 'Research profile')
   link.setAttribute(attribute, value)
-  expect(() => {
-    page.checkTarget(link)
-  }).toThrow(SnapshotChanged)
+  expect(() => page.resolve(target, 'click')).toThrow(SnapshotChanged)
 })
 
 it('rejects an identical replacement link and a later visit to the same URL', async () => {
@@ -404,19 +413,17 @@ it('rejects an identical replacement link and a later visit to the same URL', as
   }
   const { router, location } = await renderDashboard(events, ProfilePage)
   const page = capturePage(location)
-  const original = dom.container.querySelector('a')
+  const target = targetLine(page.outline, 'Research profile')
+  const original = page.resolve(target, 'click')
   act(() => dom.container.querySelector('button')?.click())
   const replacement = dom.container.querySelector('a')
-  if (!replacement || !original) throw new Error('Expected the profile links')
+  expect(replacement).not.toBeNull()
   expect(replacement).not.toBe(original)
-  expect(() => {
-    page.checkTarget(replacement)
-  }).toThrow(SnapshotChanged)
-  page.refresh()
+  expect(() => page.resolve(target, 'click')).toThrow(SnapshotChanged)
+  const fresh = targetLine(page.refresh(), 'Research profile')
+  expect(page.resolve(fresh, 'click')).toBe(replacement)
   router.history.push(router.history.location.href)
-  expect(() => {
-    page.checkTarget(replacement)
-  }).toThrow(PageChanged)
+  expect(() => page.resolve(fresh, 'click')).toThrow(PageChanged)
 })
 
 it.each([clickTool, pointAtTool] as const)(
@@ -428,8 +435,8 @@ it.each([clickTool, pointAtTool] as const)(
         <div id={cursorID} data-assistant-surface />
       </>
     ))
-    const { call, point } = capture()
-    const result = call(tool, 'Research profile')
+    const { call, point, outline } = capture()
+    const result = call(tool, targetLine(outline, 'Research profile'))
     await vi.waitFor(() => {
       expect(document.getElementById(cursorID)?.dataset.state).toBe('moving')
     })
@@ -457,7 +464,8 @@ it('leaves a sidebar link unopened when the user collapses the sidebar during cu
   if (!link || !trigger) throw new Error('Expected the sidebar link and toggle')
   const clicked = vi.fn()
   link.addEventListener('click', clicked)
-  const result = capture().call(clickTool, 'Research profile')
+  const { call, outline } = capture()
+  const result = call(clickTool, targetLine(outline, 'Research profile'))
   await vi.waitFor(() => {
     expect(document.getElementById(cursorID)?.dataset.state).toBe('moving')
   })
@@ -484,10 +492,10 @@ it.each(['timer', 'clock jump'])(
     try {
       giveElementsALayout()
       dom.container.innerHTML = `<button>Invite</button><div id="${cursorID}" data-assistant-surface></div>`
-      const { call, point } = pageActions(() => '/members')
+      const { call, point, outline } = pageActions(() => '/members')
       const result = call(
         pointAtTool,
-        'Invite',
+        targetLine(outline, 'Invite'),
         new Date(Date.now() + (expiry === 'timer' ? 800 : 5000)),
       )
       await vi.advanceTimersByTimeAsync(1)

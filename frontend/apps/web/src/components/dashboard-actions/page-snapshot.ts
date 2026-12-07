@@ -1,3 +1,5 @@
+import { isViewOnlyControl } from '@/lib/dashboard-page'
+
 const interactive = [
   'a[href]',
   'button',
@@ -61,6 +63,7 @@ const maxTextLines = 140
 const maxTableRows = 20
 const maxName = 80
 const maxCharacters = 16_000
+const maxSuffix = ' (off-screen) [e18446744073709551615]'.length
 
 function clean(text: string | null | undefined, max = 200): string {
   const single = (text ?? '').replaceAll(/\s+/g, ' ').trim()
@@ -87,7 +90,8 @@ function isHiddenFromUser(element: Element): boolean {
 const typedContent =
   'textarea,select,[contenteditable="true"],.monaco-editor,[role="textbox"],[role="searchbox"]'
 const secret = '[data-secret]'
-const withheld = `${typedContent},${secret}`
+const excluded = `${notPage},${secret},[aria-hidden="true"],[inert]`
+const withheld = `${typedContent},${excluded}`
 
 function isTextEntry(element: Element): boolean {
   return element instanceof HTMLInputElement || element.matches(typedContent)
@@ -183,6 +187,7 @@ function roleOf(element: Element): string {
 
 function rowCells(row: Element): string {
   return [...row.querySelectorAll('td,th')]
+    .filter(isShown)
     .map((cell) => clean(shownText(cell), 60))
     .filter((cell) => cell !== '')
     .join(' | ')
@@ -198,38 +203,20 @@ function controlName(element: Element): string {
     : accessibleName(element)
 }
 
-const refs = new WeakMap<Element, string>()
-const referenced = new Map<string, WeakRef<Element>>()
-let lastRef = 0
-
-export function discardPageRefs() {
-  for (const reference of referenced.values()) {
-    const element = reference.deref()
-    if (element != null) refs.delete(element)
-  }
-  referenced.clear()
+function isControl(element: Element): boolean {
+  return isViewOnlyControl(element) || element.matches(interactive) || isLooseClickable(element)
 }
 
-function refOf(element: Element): string {
-  let ref = refs.get(element)
-  if (ref == null) {
-    lastRef += 1
-    ref = `e${String(lastRef)}`
-    refs.set(element, ref)
-  }
-  referenced.set(ref, new WeakRef(element))
-  return ref
-}
-
-function describe(element: Element): string {
-  if (element.tagName === 'TR') {
-    return `row "${clean(rowCells(element), 160)}" (clickable) [${refOf(element)}]`
-  }
-  const role = roleOf(element)
-  const dropdown = isDropdown(element)
+function controlLabel(element: Element): string {
+  if (element.tagName === 'TR') return `row "${clean(rowCells(element), 160)}" (clickable)`
   const name = controlName(element)
-  const parts = [name === '' ? role : `${role} "${name}"`]
-  if (dropdown) parts.push(`value="${clean(shownText(element), 60)}"`)
+  const role = roleOf(element)
+  return name === '' ? role : `${role} "${name}"`
+}
+
+function describeControl(element: Element): string {
+  const parts = [controlLabel(element)]
+  if (isDropdown(element)) parts.push(`value="${clean(shownText(element), 60)}"`)
   if (element instanceof HTMLSelectElement) {
     parts.push(`selected="${clean(element.selectedOptions[0]?.label, 40)}"`)
   }
@@ -239,7 +226,12 @@ function describe(element: Element): string {
     parts.push(element.checked ? 'checked' : 'unchecked')
   }
   for (const [attribute, on, off] of stateAttributes) {
-    const value = element.getAttribute(attribute)
+    const value =
+      attribute === 'aria-expanded' &&
+      element.tagName === 'SUMMARY' &&
+      element.parentElement instanceof HTMLDetailsElement
+        ? String(element.parentElement.open)
+        : element.getAttribute(attribute)
     if (value === 'true') parts.push(on)
     else if (value === 'false' && off !== '') parts.push(off)
   }
@@ -250,191 +242,85 @@ function describe(element: Element): string {
   if (element.matches(':disabled,[aria-disabled="true"]')) parts.push('disabled')
   const href = element instanceof HTMLAnchorElement ? element.getAttribute('href') : null
   if (href?.startsWith('/') === true) parts.push(`href=${href.split(/[?#]/, 1)[0]}`)
-  const rect = element.getBoundingClientRect()
-  if (rect.bottom < 0 || rect.top > window.innerHeight) parts.push('(off-screen)')
-  parts.push(`[${refOf(element)}]`)
   return parts.join(' ')
 }
 
-export function topDialog(): Element | null {
+function describeHeading(element: Element): string {
+  const text = clean(shownText(element), 140)
+  if (text === '') return ''
+  const level = /^H(\d)$/.exec(element.tagName)?.[1] ?? element.getAttribute('aria-level') ?? '2'
+  return `${'#'.repeat(Number(level))} ${text}`
+}
+
+function describeRow(row: Element): string {
+  const cells = rowCells(row)
+  return cells === '' ? '' : `row: ${cells}`
+}
+
+export function describeOnPage(element: Element): string {
+  if (isControl(element)) return describeControl(element)
+  if (element.tagName === 'TR') return describeRow(element)
+  return element.matches(heading) ? describeHeading(element) : ''
+}
+
+export function rowContext(element: Element): string {
+  const row = element.closest('tr')
+  return row == null ? '' : rowCells(row)
+}
+
+export function pageRoot(): Element {
   const dialogs = [
     ...document.querySelectorAll('dialog[open],[role="dialog"],[role="alertdialog"]'),
   ].filter(
     (dialog) =>
-      dialog.closest(notPage) == null &&
-      isVisible(dialog) &&
+      isShown(dialog) &&
       (dialog.matches('dialog[open]') || dialog.getAttribute('aria-modal') === 'true'),
   )
-  return dialogs.at(-1) ?? null
+  return dialogs.at(-1) ?? document.body
 }
 
 function isShown(element: Element): boolean {
-  return (
-    element.closest(`${notPage},${secret},[aria-hidden="true"],[inert]`) == null &&
-    isVisible(element)
-  )
+  return element.closest(excluded) == null && isVisible(element)
 }
 
-export type PageMatch =
-  | { kind: 'one'; element: Element }
-  | { kind: 'several'; refs: string[] }
-  | { kind: 'gone' }
-  | { kind: 'none' }
-
-export function matchClickableOnPage(target: string): PageMatch {
-  const wanted = target.trim()
-  if (!wanted.startsWith('/')) return matchOnPage(wanted, (element) => !element.matches(heading))
-  const pathname = wanted.split(/[?#]/, 1)[0]
-  const links = [
-    ...(topDialog() ?? document.body).querySelectorAll<HTMLAnchorElement>('a[href]'),
-  ].filter(
-    (link) =>
-      link.origin === window.location.origin &&
-      link.pathname === pathname &&
-      (wanted === pathname || wanted === link.pathname + link.search + link.hash) &&
-      isShown(link),
-  )
-  return matchedElements(links)
-}
-
-export function describeOnPage(element: Element): string {
-  return describe(element)
+export function isOnPage(element: Element, root = pageRoot()): boolean {
+  return root.contains(element) && isShown(element)
 }
 
 export function clickBlocker(element: Element): 'gone' | 'disabled' | null {
-  const reachable = (topDialog() ?? document.body).contains(element)
-  if (!element.isConnected || !reachable || !isShown(element)) return 'gone'
+  if (!isOnPage(element)) return 'gone'
   return element.matches(':disabled,[aria-disabled="true"]') ? 'disabled' : null
 }
 
-const kinds = [
-  { selector: interactive, role: null, name: controlName },
-  { selector: 'tbody tr', role: 'row', name: (row: Element) => clean(rowCells(row), 160) },
-  {
-    selector: heading,
-    role: 'heading',
-    name: (element: Element) => clean(shownText(element), 140),
-  },
-]
-
-function matchedElements(elements: Element[]): PageMatch {
-  const [first] = elements
-  if (first == null) return { kind: 'none' }
-  return elements.length === 1
-    ? { kind: 'one', element: first }
-    : { kind: 'several', refs: elements.map(refOf) }
+export interface PageLine {
+  text: string
+  target?: { element: Element; clickable: boolean; offScreen: boolean }
 }
 
-function distinct(matches: { element: Element; kind: number }[]): Element[] {
-  const best = Math.min(...matches.map((match) => match.kind))
-  const elements = [
-    ...new Set(matches.filter((match) => match.kind === best).map((match) => match.element)),
-  ]
-  return elements.filter(
-    (element) => !elements.some((other) => other !== element && element.contains(other)),
-  )
-}
-
-export function targetSelector(target: string) {
-  const wanted = target.trim()
-  const ref = (/^\[?(e\d+)\]?$/.exec(wanted) ?? /\[(e\d+)\]$/.exec(wanted))?.[1]
-  const outline = /^(?:([a-z]+) )?"([^"]+)"/i.exec(wanted)
-  const role = outline?.[1]?.toLowerCase()
-  const name = clean(outline?.[2] ?? wanted, 400).toLowerCase()
-  return { ref, role, name }
-}
-
-export function controlSelector(element: Element) {
-  if (!element.matches(interactive)) return undefined
-  return { role: roleOf(element), name: controlName(element).toLowerCase() }
-}
-
-export function matchOnPage(
-  target: string,
-  only: (element: Element) => boolean = () => true,
-): PageMatch {
-  const root = topDialog() ?? document.body
-  const { ref, role, name } = targetSelector(target)
-  if (ref != null) {
-    const element = referenced.get(ref)?.deref()
-    if (element == null || !root.contains(element) || !isShown(element)) return { kind: 'gone' }
-    return only(element) ? { kind: 'one', element } : { kind: 'none' }
-  }
-  if (name === '') return { kind: 'none' }
-  const all = kinds.flatMap((kind, index) =>
-    [...root.querySelectorAll(kind.selector)]
-      .filter((element) => isShown(element) && only(element))
-      .map((element) => ({
-        element,
-        kind: index,
-        role: kind.role ?? roleOf(element),
-        name: kind.name(element).toLowerCase(),
-      })),
-  )
-  const ofRole = all.filter((candidate) => candidate.role === role)
-  const pool = ofRole.length > 0 ? ofRole : all
-  const words = nameWords(name)
-  const hasEveryWord = (candidate: string) => {
-    const named = nameWords(candidate)
-    return words.size > 0 && [...words].every((word) => named.has(word))
-  }
-  const hasTheSameWords = (candidate: string) =>
-    hasEveryWord(candidate) && nameWords(candidate).size === words.size
-  const closeness: ((candidate: string) => boolean)[] = [
-    (candidate) => candidate === name,
-    (candidate) => candidate.startsWith(name),
-    (candidate) => candidate.includes(name),
-    hasTheSameWords,
-    hasEveryWord,
-  ]
-  for (const close of closeness) {
-    const matches = pool.filter((candidate) => close(candidate.name))
-    if (matches.length === 0) continue
-    return matchedElements(distinct(matches))
-  }
-  return { kind: 'none' }
-}
-
-const fillerWords = new Set(['a', 'an', 'the', 'your', 'my', 'to', 'of', 'button', 'link', 'page'])
-const sameVerb = new Map([
-  ['add', 'new'],
-  ['create', 'new'],
-])
-
-function nameWords(name: string): Set<string> {
-  const words = name.toLowerCase().match(/[a-z0-9]+/g) ?? []
-  return new Set(
-    words.filter((word) => !fillerWords.has(word)).map((word) => sameVerb.get(word) ?? word),
-  )
-}
-
-export function pageSnapshot(onTarget?: (element: Element, line: string) => void): string {
-  for (const [ref, element] of referenced) {
-    if (element.deref()?.isConnected !== true) referenced.delete(ref)
-  }
-  const root = topDialog() ?? document.body
-  const lines = [`URL: ${window.location.pathname}`, `Title: ${document.title}`]
-  if (root !== document.body) {
-    lines.push(
-      `Open dialog: "${accessibleName(root) || 'untitled'}" (the page behind it is blocked until it closes)`,
-    )
-  }
+export function readPage(root: Element): PageLine[] {
+  const lines: PageLine[] = []
+  let room = maxCharacters
   let controls = 0
   let textLines = 0
   let textParent: Element | null = null
   let textParts: string[] = []
 
+  function add(text: string, target?: PageLine['target']) {
+    if (room < 0) return
+    room -= text.length + 1 + (target == null ? 0 : maxSuffix)
+    lines.push(room < 0 ? { text: '(truncated)' } : { text, target })
+  }
   function flush() {
     if (textParts.length > 0) {
-      lines.push(`text: ${clean(textParts.join(' · '), 200)}`)
+      add(`text: ${clean(textParts.join(' · '), 200)}`)
       textLines++
     }
     textParent = null
     textParts = []
   }
-  function push(line: string) {
+  function push(text: string, target?: PageLine['target']) {
     flush()
-    lines.push(line)
+    add(text, target)
   }
   function addText(parent: Element | null, text: string) {
     if (text === '' || textLines >= maxTextLines) return
@@ -442,28 +328,30 @@ export function pageSnapshot(onTarget?: (element: Element, line: string) => void
     textParent = parent
     textParts.push(text)
   }
-  function target(element: Element, line: string) {
-    onTarget?.(element, line)
-    push(line)
+  function addPointable(element: Element, text: string) {
+    push(text, isVisible(element) ? { element, clickable: false, offScreen: false } : undefined)
   }
   function addControl(element: Element) {
     if (!isVisible(element)) return
     controls++
-    if (controls <= maxControls) target(element, describe(element))
+    if (controls > maxControls) return
+    const rect = element.getBoundingClientRect()
+    const offScreen = rect.bottom < 0 || rect.top > window.innerHeight
+    push(describeControl(element), { element, clickable: true, offScreen })
   }
   function table(element: HTMLTableElement) {
-    const heads = [...element.querySelectorAll('thead th')].map((cell) =>
-      clean(shownText(cell), 30),
-    )
-    const rows = [...element.querySelectorAll('tbody tr')].filter(isRendered)
+    const heads = [...element.querySelectorAll('thead th')]
+      .filter(isShown)
+      .map((cell) => clean(shownText(cell), 30))
+    const rows = [...element.querySelectorAll('tbody tr')].filter(isShown)
     const columns = heads.some((head) => head !== '') ? `: ${heads.join(' | ')}` : ''
     push(`table${columns} (${String(rows.length)} rows)`)
     rows.slice(0, maxTableRows).forEach((row) => {
-      if (isLooseClickable(row)) {
+      if (isControl(row)) {
         addControl(row)
       } else {
-        const cells = rowCells(row)
-        if (cells !== '') target(row, `  row: ${cells}`)
+        const text = describeRow(row)
+        if (text !== '') addPointable(row, `  ${text}`)
       }
       walk(row, 'written')
     })
@@ -473,6 +361,7 @@ export function pageSnapshot(onTarget?: (element: Element, line: string) => void
   }
   function walk(node: Element, text: 'unwritten' | 'written') {
     for (const child of node.children) {
+      if (room < 0) return
       if (skippedTags.has(child.tagName) || child.matches(notPage) || child.matches(secret)) {
         continue
       }
@@ -491,9 +380,8 @@ export function pageSnapshot(onTarget?: (element: Element, line: string) => void
         walk(child, 'unwritten')
         push(`-- end ${role}`)
       } else if (child.matches(heading)) {
-        const level = /^H(\d)$/.exec(child.tagName)?.[1] ?? child.getAttribute('aria-level') ?? '2'
-        const text = clean(shownText(child), 140)
-        if (text !== '') target(child, `${'#'.repeat(Number(level))} ${text}`)
+        const text = describeHeading(child)
+        if (text !== '') addPointable(child, text)
         walk(child, 'written')
       } else if (child.matches(notice)) {
         const text = clean(shownText(child), 200)
@@ -517,9 +405,15 @@ export function pageSnapshot(onTarget?: (element: Element, line: string) => void
     }
   }
 
+  add(`URL: ${window.location.pathname}`)
+  add(`Title: ${document.title}`)
+  if (root !== document.body) {
+    add(
+      `Open dialog: "${accessibleName(root) || 'untitled'}" (the page behind it is blocked until it closes)`,
+    )
+  }
   walk(root, 'unwritten')
   flush()
-  if (controls > maxControls) lines.push('(more controls than fit are not listed)')
-  const text = lines.join('\n')
-  return text.length > maxCharacters ? `${text.slice(0, maxCharacters)}\n(truncated)` : text
+  if (controls > maxControls) add('(more controls than fit are not listed)')
+  return lines
 }

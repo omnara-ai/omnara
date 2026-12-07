@@ -6,7 +6,7 @@ import {
 } from '@tanstack/react-router'
 import type { ReactElement } from 'react'
 
-import { registerNavigationLink } from '@/lib/dashboard-page'
+import { registerViewOnlyControl } from '@/lib/dashboard-page'
 
 type NavigationLinkProps<TTo extends string | undefined = '.'> = Pick<
   LinkComponentProps<'a', RegisteredRouter, string, TTo>,
@@ -27,7 +27,7 @@ export function NavigationLink({
 }: NavigationLinkProps) {
   return (
     <Link
-      ref={registerNavigationLink}
+      ref={registerViewOnlyControl}
       to={to}
       params={params}
       search={search}

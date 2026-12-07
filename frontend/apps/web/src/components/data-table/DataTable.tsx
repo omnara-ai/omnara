@@ -14,6 +14,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import type { PaginationControls } from '@/hooks/use-paged-query'
+import { registerViewOnlyControl } from '@/lib/dashboard-page'
 import { cn } from '@/lib/utils'
 
 export interface DataTableColumn<TData> {
@@ -299,6 +300,8 @@ function DataRow<TData>({
   return (
     <>
       <TableRow
+        ref={rowExpanded ? registerViewOnlyControl : undefined}
+        aria-expanded={rowExpanded ? expanded : undefined}
         className={cn('group/row h-11', onClick && 'cursor-pointer', expanded && 'border-b-0')}
         onClick={onClick}
       >

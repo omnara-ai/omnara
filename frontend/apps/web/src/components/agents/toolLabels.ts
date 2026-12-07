@@ -49,8 +49,12 @@ const pathOr = (value: string | undefined, fallback: string) =>
   str(value) ? short(str(value)) : fallback
 
 function outlineName(value: string | undefined) {
-  const named = /"([^"]+)"/.exec(str(value))?.[1]
-  return named ?? (/^\[?e\d+\]?$/.test(str(value)) ? undefined : value)
+  const target = str(value)
+  if (/^e\d+$/.test(target)) return undefined
+  const line = target.replace(/(?: \(off-screen\))?\s*\[e\d+\]$/, '')
+  const text = /^(?:#+ |row: )(.+)$/.exec(line)?.[1]
+  const name = /^(?:[\w-]+ )?"([^"]+)"/.exec(line)?.[1]
+  return text ?? name ?? (line === target ? value : undefined)
 }
 
 const files: [string, string] = ['file', 'files']

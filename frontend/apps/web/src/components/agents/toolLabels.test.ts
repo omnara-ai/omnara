@@ -45,6 +45,18 @@ describe('describeTool', () => {
     })
   })
 
+  it.each([
+    ['"Models"', '"Models"'],
+    ['## Members [e42]', '"Members"'],
+    ['  row: Alpha | owner [e42]', '"Alpha | owner"'],
+    ['link "Usage" href=/usage (off-screen) [e42]', '"Usage"'],
+    ['button [e42]', 'something on the page'],
+    ['combobox value="Default" [e42]', 'something on the page'],
+    ['[e42]', 'something on the page'],
+  ])('describes the visible target of %s in the conversation', (target, expected) => {
+    expect(describeTool('dashboard_point_at', { target }, 'done').target).toBe(expected)
+  })
+
   it('says when a call was denied or canceled instead of describing it as done', () => {
     expect(describeTool('run_command', { command: 'rm -rf build' }, 'denied').verb).toBe(
       "Wasn't allowed to run",
