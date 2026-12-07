@@ -20,6 +20,7 @@ import { MessageScrollerProvider } from '@/components/ui/message-scroller'
 import { useAssistantPage, usePageActions } from '../dashboard-actions/usePageActions'
 import { AssistantContext } from './assistant-context'
 import { AssistantWelcome } from './AssistantWelcome'
+import { useReadableAssistantData } from './useReadableAssistantData'
 
 export function AgentPanelChat({
   selection,
@@ -46,13 +47,14 @@ export function AgentPanelChat({
   const { data: me } = useMe()
   const currentActorId = useCurrentActorId(orgID, projectID, me.user.id)
   const archived = panelArchived || agentQuery.data?.agent.state === 'archived'
-  const canOperate =
-    selection.can_operate && !archived && agentQuery.isSuccess && agentQuery.data.managed
+  const agent = useReadableAssistantData(agentQuery)
+  const canCancelLocalTurn = selection.can_operate && !archived && agent?.managed === true
+  const canOperate = canCancelLocalTurn && agentQuery.isSuccess
   const surface = useContext(AssistantContext)
   usePageActions(scope, chat, currentActorId, page, canOperate, surface)
   useLayoutEffect(() => {
     cancelLocalTurnRef.current = () => {
-      if (!canOperate) return
+      if (!canCancelLocalTurn) return
       void chat.localTurnInputKey().then((key) => {
         if (key != null) cancel.mutate({ for_input_idempotency_key: key })
       })
@@ -60,7 +62,7 @@ export function AgentPanelChat({
     return () => {
       cancelLocalTurnRef.current = null
     }
-  }, [canOperate, chat, cancel, cancelLocalTurnRef])
+  }, [canCancelLocalTurn, chat, cancel, cancelLocalTurnRef])
   const canSendNow =
     canOperate &&
     interactions.data != null &&

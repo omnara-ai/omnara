@@ -1,5 +1,5 @@
 import { useAgentPanel } from '@omnara/react'
-import { type AgentPanel as Panel, ApiError, type CurrentUserOrg } from '@omnara/sdk'
+import type { AgentPanel as Panel, CurrentUserOrg } from '@omnara/sdk'
 import { CatchBoundary, useParams, useRouterState } from '@tanstack/react-router'
 import {
   lazy,
@@ -27,6 +27,7 @@ import { PagePointer } from '../dashboard-actions/PagePointer'
 import { AgentPanelHeader } from './AgentPanelHeader'
 import { AssistantContext } from './assistant-context'
 import { AssistantIntro, AssistantStatus } from './AssistantIntro'
+import { useReadableAssistantData } from './useReadableAssistantData'
 
 const AgentPanelChat = lazy(async () => ({
   default: (await import('./AgentPanelChat')).AgentPanelChat,
@@ -44,7 +45,7 @@ function createHost() {
 
 export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: ReactNode }) {
   const query = useAgentPanel(org.id)
-  const panel = useReadablePanel(query)
+  const panel = useReadableAssistantData(query)
   const selection = panel?.selection
   const [visibility, setVisibility] = useState<'closed' | 'open' | 'tucked'>('closed')
   const [settingsFor, setSettingsFor] = useState<string | null>(null)
@@ -188,14 +189,6 @@ export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: R
       />
     </AssistantContext>
   )
-}
-
-function useReadablePanel(query: ReturnType<typeof useAgentPanel>) {
-  const [confirmed, setConfirmed] = useState(query.isSuccess)
-  const accessLost = query.error instanceof ApiError && [401, 403, 404].includes(query.error.status)
-  const readable = query.isSuccess || (confirmed && query.isRefetchError && !accessLost)
-  if (readable !== confirmed) setConfirmed(readable)
-  return readable ? query.data : undefined
 }
 
 function PanelContents({

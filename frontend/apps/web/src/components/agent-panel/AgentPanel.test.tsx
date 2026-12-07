@@ -2,7 +2,11 @@
 
 import { OmnaraClientProvider } from '@omnara/react'
 import { type AgentPanel as Panel, createOmnaraClient, schemas } from '@omnara/sdk'
-import { getAgentPanelQueryKey, getCurrentUserQueryKey } from '@omnara/sdk/tanstack'
+import {
+  getAgentPanelQueryKey,
+  getAgentQueryKey,
+  getCurrentUserQueryKey,
+} from '@omnara/sdk/tanstack'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
   createMemoryHistory,
@@ -45,6 +49,7 @@ async function mountPanel({
   const agentPath = `${projectPath}/agents/${agentID}`
   const historyPath = `${agentPath}/events`
   const historyRequests: Request[] = []
+  const inputRequests: Request[] = []
   const scope = {
     org_id: org.id,
     org_name: org.name,
@@ -62,6 +67,7 @@ async function mountPanel({
   }
   let panel: Panel = connected
   let refreshStatus = 200
+  let agentStatus = 200
   const panelPath = `/api/v1/orgs/${org.id}/me/agent-panel`
   const api = fakeApi([
     {
@@ -69,7 +75,51 @@ async function mountPanel({
       path: `/api/v1/orgs/${org.id}/agents`,
       respond: () => jsonResponse({ data: [], next_cursor: null }),
     },
-    ...[agentPath, `${agentPath}/inputs`, `${agentPath}/interactions`].map((path) => ({
+    {
+      method: 'GET',
+      path: agentPath,
+      respond: () =>
+        agentStatus === 200
+          ? jsonResponse({
+              agent: {
+                id: agentID,
+                org_id: org.id,
+                project_id: projectID,
+                state: 'active',
+                name: 'Omnara assistant',
+                created_at: '2026-12-01T00:00:00Z',
+                updated_at: '2026-12-01T00:00:00Z',
+              },
+              managed: true,
+              machine_ids: [],
+              mcp_connections: [],
+            })
+          : jsonResponse({ error: 'Refresh failed' }, agentStatus),
+    },
+    {
+      method: 'POST',
+      path: `${agentPath}/inputs`,
+      respond: () =>
+        jsonResponse(
+          {
+            agent_input: {
+              id: fakeId('ain'),
+              agent_id: agentID,
+              state: 'received',
+              input_kind: 'content',
+              delivery_mode: 'queued',
+              queued_at: '2026-12-01T00:00:00Z',
+            },
+          },
+          201,
+        ),
+    },
+    {
+      method: 'POST',
+      path: `${agentPath}/cancel`,
+      respond: () => jsonResponse({ event: null, runtime_cancel_requested: false, affected: true }),
+    },
+    ...[`${agentPath}/inputs`, `${agentPath}/interactions`].map((path) => ({
       method: 'GET',
       path,
       respond: neverResponds,
@@ -142,6 +192,8 @@ async function mountPanel({
     fetch: (input, init) => {
       const request = new Request(input, init)
       if (new URL(request.url).pathname === historyPath) historyRequests.push(request)
+      if (request.method === 'POST' && new URL(request.url).pathname === `${agentPath}/inputs`)
+        inputRequests.push(request)
       return api.fetch(request)
     },
   })
@@ -199,10 +251,15 @@ async function mountPanel({
       })
     })
   }
-  const refreshPanel = async (status: number) => {
-    refreshStatus = status
+  const refreshPanel = async (status: number, resource: 'panel' | 'agent' = 'panel') => {
+    if (resource === 'agent') agentStatus = status
+    else refreshStatus = status
+    const queryKey =
+      resource === 'agent'
+        ? getAgentQueryKey({ client, path: { orgID: org.id, projectID, agentID } })
+        : panelKey
     await act(async () => {
-      await cache.refetchQueries({ queryKey: panelKey })
+      await cache.refetchQueries({ queryKey })
       await new Promise((resolve) => setTimeout(resolve, 0))
     })
   }
@@ -212,8 +269,54 @@ async function mountPanel({
     })
     await act(() => vi.dynamicImportSettled())
   }
-  return { api, historyRequests, button, router, changeSlot, refreshPanel, open }
+  return {
+    api,
+    agentPath,
+    inputRequests,
+    historyRequests,
+    button,
+    router,
+    changeSlot,
+    refreshPanel,
+    open,
+  }
 }
+
+it.each([false, true])(
+  'closes a local send after a detail refetch error (prior access denial: %s)',
+  async (denied) => {
+    const { api, agentPath, inputRequests, button, refreshPanel, open } = await mountPanel({
+      history: { inputKind: 'config_change', hasOlder: false },
+    })
+    await open()
+    await waitForUI(() => {
+      expect(button('What is Omnara?').disabled).toBe(false)
+    })
+    act(() => {
+      button('What is Omnara?').click()
+    })
+    await waitForUI(() => {
+      expect(inputRequests).toHaveLength(1)
+    })
+    const key = inputRequests[0]?.headers.get('Idempotency-Key')
+    expect(key).toBeTruthy()
+    if (denied) await refreshPanel(403, 'agent')
+    await refreshPanel(503, 'agent')
+    await waitForUI(() => {
+      expect(dom.container.querySelector('textarea')?.disabled).toBe(true)
+    })
+    act(() => {
+      button('Close assistant').click()
+    })
+    await waitForUI(() => {
+      expect(button('Assistant').getAttribute('aria-expanded')).toBe('false')
+      const cancels = api.requestsTo('POST', `${agentPath}/cancel`)
+      expect(cancels.map((request) => request.body)).toEqual(
+        denied ? [] : [{ for_input_idempotency_key: key }],
+      )
+    })
+  },
+)
 
 it.each([401, 403, 404])(
   'keeps chat mounted on a temporary refresh failure and drops it on a %i',
