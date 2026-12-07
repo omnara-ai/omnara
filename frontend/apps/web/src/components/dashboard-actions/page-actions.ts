@@ -8,13 +8,7 @@ import type {
 } from '@omnara/sdk'
 import * as z from 'zod'
 
-import {
-  type CapturedPage,
-  type PageActionReceipts,
-  type PageActionReport,
-  PageChanged,
-  SnapshotChanged,
-} from './page-view'
+import { type CapturedPage, PageChanged, SnapshotChanged } from './page-view'
 
 export const clickTool = 'dashboard_click'
 export const pointAtTool = 'dashboard_point_at'
@@ -36,7 +30,7 @@ export interface PageActionLimits {
   signal: AbortSignal
   deadline: number
   page: () => CapturedPage
-  pressed: (what: string, page: CapturedPage) => void
+  pressed: (what: string) => void
   stillWaiting: () => Promise<boolean>
 }
 
@@ -87,33 +81,6 @@ export function whoseCall(
     : { kind: 'another' }
 }
 
-export function pageActionVisibility() {
-  let visible = new AbortController()
-  const calls = new Map<string, AbortSignal>()
-  function sync() {
-    if (document.visibilityState !== 'visible') visible.abort()
-    else if (visible.signal.aborted) visible = new AbortController()
-  }
-  return {
-    watch() {
-      sync()
-      document.addEventListener('visibilitychange', sync)
-      return () => {
-        document.removeEventListener('visibilitychange', sync)
-        visible.abort()
-      }
-    },
-    forCall(id: string) {
-      const signal = calls.get(id) ?? visible.signal
-      calls.set(id, signal)
-      return signal
-    },
-    completed(id: string) {
-      calls.delete(id)
-    },
-  }
-}
-
 export interface PageActionHost {
   ours: (
     call: { turnID: string; toolCallID: string },
@@ -138,15 +105,13 @@ interface PlaceInLine {
   leave: () => void
 }
 
-export function createPageTools(host: PageActionHost, receipts: PageActionReceipts) {
-  function report(result: PageActionReport, page: CapturedPage, replay: boolean) {
-    if (!result.includeOutline) return answer(result.outcome, result.text)
-    const outline = replay
-      ? `Latest page outline:\n${page.outline}`
-      : `What the user sees now:\n${page.refresh()}`
-    return answer(result.outcome, `${result.text}\n\n${outline}`)
-  }
+interface PageActionReport {
+  outcome: 'succeeded' | 'failed'
+  text: string
+  includeOutline?: true
+}
 
+export function createPageTools(host: PageActionHost) {
   let endOfLine: Promise<void> = Promise.resolve()
   const places = new Map<string, PlaceInLine>()
 
@@ -214,21 +179,18 @@ export function createPageTools(host: PageActionHost, receipts: PageActionReceip
         signal: AbortSignal.any([call.signal, place.looking, expired.signal]),
         deadline,
       }
-      const previous = receipts.get(call.toolCallID)
-      let pressed = previous?.pressed
+      let pressed: string | undefined
       const limits: PageActionLimits = {
         ...within,
         page: () => {
           if (Date.now() >= deadline) expire()
           within.signal.throwIfAborted()
           const page = host.page(call)
-          if (previous != null && previous.page !== page) throw new PageChanged()
-          if (previous?.result == null || previous.result.includeOutline) page.checkRoute()
+          page.checkRoute()
           return page
         },
-        pressed: (what, page) => {
+        pressed: (what) => {
           pressed = what
-          receipts.set(call.toolCallID, { pressed: what, page })
         },
         stillWaiting: async () => {
           const asked = Date.now()
@@ -237,19 +199,15 @@ export function createPageTools(host: PageActionHost, receipts: PageActionReceip
           return now.leftMs == null || asked + now.leftMs - answerDeliveryMs > Date.now()
         },
       }
-      const receipt = (what: string) =>
+      const unverifiedPress = (what: string) =>
         answer(
           'succeeded',
           `Clicked ${what}. The outcome is unverified. Ask the user to check it and send a new message from the page where they want to continue.`,
         )
       const execute = async (): Promise<CustomToolHandlerResult> => {
         try {
-          if (pressed != null && previous?.result == null) return receipt(pressed)
           within.signal.throwIfAborted()
-          if (!(await host.ours(call, within)))
-            return pressed == null ? { outcome: 'deferred' } : receipt(pressed)
-          const page = limits.page()
-          if (previous?.result != null) return report(previous.result, page, true)
+          if (!(await host.ours(call, within))) return { outcome: 'deferred' }
           let result: PageActionReport
           try {
             result = await carryOut(call, limits)
@@ -257,11 +215,15 @@ export function createPageTools(host: PageActionHost, receipts: PageActionReceip
             if (!(error instanceof SnapshotChanged)) throw error
             result = { outcome: 'failed', text: error.message, includeOutline: true }
           }
-          const body = report(result, limits.page(), false)
-          receipts.set(call.toolCallID, { result, pressed, page })
-          return body
+          const page = limits.page()
+          return answer(
+            result.outcome,
+            result.includeOutline
+              ? `${result.text}\n\nWhat the user sees now:\n${page.refresh()}`
+              : result.text,
+          )
         } catch (error) {
-          if (pressed != null) return receipt(pressed)
+          if (pressed != null) return unverifiedPress(pressed)
           if (within.signal.aborted && !call.signal.aborted) return { outcome: 'deferred' }
           if (error instanceof PageChanged) {
             return answer(
@@ -276,7 +238,7 @@ export function createPageTools(host: PageActionHost, receipts: PageActionReceip
         const result = await execute()
         call.signal.throwIfAborted()
         if (call.answerBy != null && Date.now() >= call.answerBy.getTime())
-          return pressed == null ? { outcome: 'deferred' } : receipt(pressed)
+          return pressed == null ? { outcome: 'deferred' } : unverifiedPress(pressed)
         return result
       } finally {
         clearTimeout(timer)

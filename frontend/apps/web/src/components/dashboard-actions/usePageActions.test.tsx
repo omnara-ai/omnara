@@ -15,14 +15,12 @@ import { fakeApi, jsonResponse } from '@/test/fake-api'
 import { fakeId } from '@/test/fixtures'
 import { setupTestRoot } from '@/test/react-act'
 
-import { clickTool, pointAtTool } from './page-actions'
+import { clickTool } from './page-actions'
 import { useAssistantPage, usePageActions } from './usePageActions'
 
 const scope = { orgID: fakeId('org'), projectID: fakeId('proj'), agentID: fakeId('agt') }
 const toolCallID = fakeId('tcl')
-const retryID = `tcl_${'b'.repeat(26)}`
-const nextID = `tcl_${'c'.repeat(26)}`
-const pointID = `tcl_${'d'.repeat(26)}`
+const nextID = `tcl_${'b'.repeat(26)}`
 const turnID = fakeId('trn')
 const actorID = fakeId('act')
 const callsPath = `/api/v1/orgs/${scope.orgID}/projects/${scope.projectID}/agents/${scope.agentID}/tool-calls`
@@ -78,7 +76,7 @@ const lateResult: AgentEvent = {
   sequence: 2,
   is_opening_event: false,
   event_kind: 'tool_result',
-  tool_call_id: retryID,
+  tool_call_id: `tcl_${'c'.repeat(26)}`,
   outcome: 'succeeded',
   content_blocks: [],
 }
@@ -101,21 +99,18 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-function mount() {
+function mount({ loseFirstResult = false } = {}) {
   giveElementsALayout()
   const root = createRootRoute()
   const router = createRouter({ routeTree: root, history: createMemoryHistory() })
   const clicked = vi.fn()
-  const point = vi.fn()
-  const targets = new Map<string, string>()
-  let failedPost: string | undefined
+  let target = ''
   const api = fakeApi(
-    [toolCallID, retryID, nextID, pointID].flatMap((id) => {
+    [toolCallID, nextID].flatMap((id) => {
       const path = `${callsPath}/${id}`
       const tool = {
         ...call,
         id,
-        name: id === pointID ? pointAtTool : clickTool,
         state: 'ready',
         expires_in_ms: 5000,
       }
@@ -123,17 +118,13 @@ function mount() {
         {
           method: 'GET',
           path,
-          respond: () =>
-            jsonResponse({ ...tool, input: { target: targets.get(id) ?? 'unpublished' } }),
+          respond: () => jsonResponse({ ...tool, input: { target } }),
         },
         {
           method: 'POST',
           path: `${path}/result`,
           respond: ({ body }) => {
-            if (failedPost === id) {
-              failedPost = undefined
-              return jsonResponse({}, 503)
-            }
+            if (loseFirstResult && id === toolCallID) return jsonResponse({}, 503)
             const result = schemas.zSubmitToolCallResultRequest.parse(body)
             return Response.json(
               {
@@ -171,37 +162,35 @@ function mount() {
       announce = undefined
     }
   }
+  interface RenderOptions {
+    enabled?: boolean
+    loadOlder?: () => void
+    inputKey?: string
+  }
   function Panel({
     events,
-    enabled,
+    enabled = true,
+    inputKey = 'sent-here',
     loadOlder,
-  }: {
-    events: AgentEvent[]
-    enabled: boolean
-    loadOlder?: () => void
-  }) {
+  }: { events: AgentEvent[] } & RenderOptions) {
     const page = useAssistantPage((snapshot) => snapshot())
-    const captureInput = useEffectEvent(() => {
-      const outline = page.context('sent-here')
-      for (const [id, name] of [
-        [toolCallID, 'Inspect'],
-        [pointID, 'Inspect'],
-        [retryID, 'Inspect details'],
-      ] as const) {
-        const line = outline.split('\n').find((line) => line.startsWith(`button "${name}"`))
-        if (!line) throw new Error(`Missing ${name} in input outline`)
-        targets.set(id, line)
-      }
+    const captureInput = useEffectEvent((key: string) => {
+      const line = page
+        .context(key)
+        .split('\n')
+        .find((line) => line.startsWith('button "Inspect"'))
+      if (!line) throw new Error('Missing Inspect button in the input outline')
+      target = line
     })
     useEffect(() => {
-      captureInput()
-    }, [])
+      captureInput(inputKey)
+    }, [inputKey])
     usePageActions(
       scope,
       {
         events,
         subscribeToolCallUpdates: subscribe,
-        sentInput: (key) => key === 'sent-here',
+        sentInput: (key) => key === inputKey,
         hasOlderMessages: loadOlder != null,
         isLoadingOlderMessages: false,
         loadOlderMessages: loadOlder ?? (() => undefined),
@@ -209,21 +198,16 @@ function mount() {
       actorID,
       page,
       enabled,
-      { point, follow: () => undefined },
+      { point: () => undefined, follow: () => undefined },
     )
-    return (
-      <>
-        <button onClick={clicked}>Inspect</button>
-        <button onClick={clicked}>Inspect details</button>
-      </>
-    )
+    return <button onClick={clicked}>Inspect</button>
   }
-  function render(events: AgentEvent[], enabled = true, loadOlder?: () => void) {
+  function render(events: AgentEvent[], options: RenderOptions = {}) {
     act(() => {
       dom.root.render(
         <OmnaraClientProvider client={client}>
           <RouterContextProvider router={router}>
-            <Panel events={events} enabled={enabled} loadOlder={loadOlder} />
+            <Panel events={events} {...options} />
           </RouterContextProvider>
         </OmnaraClientProvider>,
       )
@@ -232,21 +216,14 @@ function mount() {
   render([asked])
   return {
     api,
-    router,
     render,
-    targets,
     clicked,
-    point,
-    failNextResult(id = toolCallID) {
-      failedPost = id
-    },
     reports: (id = toolCallID) => api.requestsTo('POST', `${callsPath}/${id}/result`),
     async announce(id = toolCallID, update: Partial<ToolCallUpdate> = {}) {
       await act(async () => {
         announce?.({
           ...ready,
           tool_call_id: id,
-          name: id === pointID ? pointAtTool : clickTool,
           ...update,
         })
         await new Promise((done) => setTimeout(done, 0))
@@ -255,7 +232,7 @@ function mount() {
   }
 }
 
-function dashboardOutput(sequence: number, ...ids: string[]): AgentEvent {
+function dashboardOutput(sequence: number, id = toolCallID): AgentEvent {
   return {
     ...event,
     event_kind: 'model_output',
@@ -263,21 +240,23 @@ function dashboardOutput(sequence: number, ...ids: string[]): AgentEvent {
     model_call_context_id: fakeId('mcc'),
     sequence,
     stop_reason: 'tool_use',
-    content_blocks: ids.map((id) => ({
-      type: 'tool_call',
-      tool_call_id: id,
-      tool_type: 'custom',
-      name: id === pointID ? pointAtTool : clickTool,
-      input: {},
-    })),
+    content_blocks: [
+      {
+        type: 'tool_call',
+        tool_call_id: id,
+        tool_type: 'custom',
+        name: clickTool,
+        input: {},
+      },
+    ],
   }
 }
-const proposed = dashboardOutput(2, toolCallID)
+const proposed = dashboardOutput(2)
 
 it('acts only on a live ready notification after the transcript changes or the listener reopens', async () => {
   const page = mount()
   page.render([asked, proposed])
-  page.render([asked, proposed], false)
+  page.render([asked, proposed], { enabled: false })
   await page.announce()
   page.render([asked, proposed])
   await act(() => new Promise((done) => setTimeout(done, 0)))
@@ -302,9 +281,13 @@ it('ignores a hidden notification, unrelated tools and calls outside the assista
     { project_id: 'other' },
     { agent_id: 'other' },
   ])
-    await page.announce(retryID, update)
+    await page.announce(nextID, update)
   expect(page.api.requests).toHaveLength(0)
   expect(page.clicked).not.toHaveBeenCalled()
+  page.render([asked, proposed, dashboardOutput(3, nextID)])
+  await page.announce(nextID)
+  await expect.poll(() => page.reports(nextID)[0]?.body).toMatchObject({ outcome: 'succeeded' })
+  expect(page.clicked).toHaveBeenCalledOnce()
 })
 
 it('leaves a live call from a different tab’s input unanswered', async () => {
@@ -316,109 +299,66 @@ it('leaves a live call from a different tab’s input unanswered', async () => {
   expect(page.clicked).not.toHaveBeenCalled()
 })
 
-it('waits for ownership evidence for a live notification that arrived before its model output', async () => {
-  const page = mount()
-  page.render([asked, lateResult])
-  await page.announce()
-  expect(page.clicked).not.toHaveBeenCalled()
-  page.render([asked, lateResult, dashboardOutput(3, toolCallID)])
-  await expect.poll(() => page.reports()[0]?.body).toMatchObject({ outcome: 'succeeded' })
-  expect(page.clicked).toHaveBeenCalledOnce()
-})
+it.each(['visible', 'hidden while waiting'])(
+  'waits for a live call’s model output before acting (%s)',
+  async (visibility) => {
+    const page = mount()
+    page.render([asked, lateResult])
+    await page.announce()
+    expect(page.clicked).not.toHaveBeenCalled()
+    const events = [asked, lateResult, dashboardOutput(3)]
+    if (visibility === 'hidden while waiting') {
+      setVisibility('hidden')
+      setVisibility('visible')
+      page.render([...events, dashboardOutput(4, nextID)])
+      await page.announce(nextID)
+      await expect.poll(() => page.reports(nextID)[0]?.body).toMatchObject({ outcome: 'succeeded' })
+      expect(page.reports()).toHaveLength(0)
+    } else {
+      page.render(events)
+      await expect.poll(() => page.reports()[0]?.body).toMatchObject({ outcome: 'succeeded' })
+    }
+    expect(page.clicked).toHaveBeenCalledOnce()
+  },
+)
 
 it('loads the start of an incomplete turn only when a live call needs its owner', async () => {
   const page = mount()
-  const recent = [lateResult, dashboardOutput(3, toolCallID)]
+  const recent = [lateResult, dashboardOutput(3)]
   const loadOlder = vi.fn(() => {
     page.render([asked, ...recent])
   })
-  page.render(recent, true, loadOlder)
+  page.render(recent, { loadOlder })
   expect(loadOlder).not.toHaveBeenCalled()
   await page.announce()
   await expect.poll(() => page.reports()[0]?.body).toMatchObject({ outcome: 'succeeded' })
   expect(loadOlder).toHaveBeenCalledOnce()
 })
 
-it.each([
-  ['click', 'same page'],
-  ['click', 'navigated'],
-  ['click', 'hidden then visible'],
-  ['point', 'navigated'],
-])('replays a completed %s after a result POST fails (%s)', async (action, view) => {
-  const page = mount()
-  const id = action === 'point' ? pointID : toolCallID
-  const performed = action === 'point' ? page.point : page.clicked
-  const events = [asked, dashboardOutput(2, id)]
-  page.failNextResult(id)
+it('never repeats a click or its failed result submission when the listener reopens', async () => {
+  const page = mount({ loseFirstResult: true })
+  const events = [asked, proposed]
   page.render(events)
-  await page.announce(id)
-  const reports = () => page.reports(id)
-  await expect.poll(reports, { timeout: 3000 }).toHaveLength(1)
-  expect(performed).toHaveBeenCalledOnce()
-  if (view === 'navigated') page.router.history.push('/models')
-  if (view === 'hidden then visible') {
-    setVisibility('hidden')
-    setVisibility('visible')
-  }
-  page.render(events, false)
-  page.render(events)
-  await page.announce(id)
-  await expect.poll(reports, { timeout: 3000 }).toHaveLength(2)
-  expect(performed).toHaveBeenCalledOnce()
-  expect(reports()[1]?.body).toMatchObject({ outcome: 'succeeded' })
-  if (action === 'point') {
-    expect(reports()[1]?.body).toEqual({
-      outcome: 'succeeded',
-      content_blocks: [{ type: 'text', text: 'Pointed at button "Inspect".' }],
-    })
-    return
-  }
-  const text = JSON.stringify(reports()[1]?.body)
-  expect(text.includes('Latest page outline:')).toBe(view === 'same page')
-  expect(text.includes('The outcome is unverified.')).toBe(view !== 'same page')
-})
+  await page.announce()
+  await expect.poll(() => page.reports()[0]?.body).toMatchObject({ outcome: 'succeeded' })
+  expect(page.clicked).toHaveBeenCalledOnce()
+  const firstRequests = page.api.requests.length
 
-it.each(['stale ref', 'legacy label', 'successful point'])(
-  'keeps the delivered sibling outline usable when a %s is redelivered after a 503',
-  async (kind) => {
-    const page = mount()
-    const pointing = kind === 'successful point'
-    const first = pointing ? pointID : toolCallID
-    const outcome = pointing ? 'succeeded' : 'failed'
-    if (!pointing) dom.container.querySelector('button')?.setAttribute('aria-label', 'Renamed')
-    if (kind === 'legacy label') page.targets.set(toolCallID, 'Inspect')
-    const { reports } = page
-    page.failNextResult(first)
-    const proposal = dashboardOutput(2, first, retryID)
-    page.render([asked, proposal])
-    await page.announce(first)
-    await page.announce(retryID)
-    await expect.poll(() => reports(retryID)).toHaveLength(1)
-    expect(reports(first)[0]?.body).toMatchObject({ outcome })
-    const result = schemas.zSubmitToolCallResultRequest.parse(reports(retryID)[0]?.body)
-    expect(result.outcome).toBe(outcome)
-    const block = result.content_blocks[0]
-    const ref =
-      block?.type === 'text' && /button "Inspect details" \[(e\d+)\]/.exec(block.text)?.[1]
-    if (!ref) throw new Error('Missing the neighbor ref in the delivered sibling outline')
-    const completed: AgentEvent = { ...lateResult, turn_id: turnID, turn_sequence: 2, outcome }
-    const events = [asked, proposal, { ...completed, sequence: 3, tool_call_id: retryID }]
-    page.render(events, false)
-    page.render(events)
-    await page.announce(first)
-    await expect.poll(() => reports(first)).toHaveLength(2)
-    expect(reports(first)[1]?.body).toMatchObject({ outcome })
-    if (pointing) expect(reports(first)[1]?.body).toEqual(reports(first)[0]?.body)
-    else expect(JSON.stringify(reports(first)[1]?.body)).toContain(ref)
-    expect(page.clicked).toHaveBeenCalledTimes(pointing ? 1 : 0)
-    page.targets.set(nextID, ref)
-    page.render([
-      ...events,
-      { ...completed, sequence: 4, tool_call_id: first },
-      dashboardOutput(5, nextID),
-    ])
-    await page.announce(nextID)
-    await expect.poll(() => reports(nextID)[0]?.body).toMatchObject({ outcome: 'succeeded' })
-    expect(page.clicked).toHaveBeenCalledTimes(pointing ? 2 : 1)
-  },
-)
+  page.render(events, { enabled: false })
+  page.render(events)
+  await page.announce()
+  expect(page.api.requests).toHaveLength(firstRequests)
+  expect(page.clicked).toHaveBeenCalledOnce()
+
+  const followup = {
+    ...asked,
+    sequence: 3,
+    is_opening_event: false,
+    input_idempotency_key: 'follow-up',
+  }
+  page.render([...events, followup, dashboardOutput(4, nextID)], { inputKey: 'follow-up' })
+  await page.announce(nextID)
+  await expect.poll(() => page.reports(nextID)[0]?.body).toMatchObject({ outcome: 'succeeded' })
+  expect(page.reports()).toHaveLength(1)
+  expect(page.clicked).toHaveBeenCalledTimes(2)
+})

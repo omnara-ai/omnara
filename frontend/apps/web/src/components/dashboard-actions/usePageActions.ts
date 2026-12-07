@@ -19,20 +19,13 @@ import {
   createPageTools,
   type PageActionHost,
   type PageActionLimits,
-  pageActionVisibility,
   type PageClick,
   type PagePointer,
   pointAtTool,
   whoseCall,
 } from './page-actions'
 import { clickBlocker, describeOnPage } from './page-snapshot'
-import {
-  type CapturedPage,
-  capturePage,
-  type PageActionReceipts,
-  PageChanged,
-  releasePreviousPages,
-} from './page-view'
+import { type CapturedPage, capturePage, PageChanged, releasePreviousPages } from './page-view'
 
 const pollMs = 150
 const clickTakesEffectMs = 250
@@ -176,7 +169,7 @@ export function pageActionHost(around: Surroundings): PageActionHost {
           const destination = link == null ? null : link.pathname + link.search + link.hash
           if (link == null) press(element)
           else pressDashboardLink(element, link, router)
-          limits.pressed(what, page)
+          limits.pressed(what)
           const opened = router.history.location.href
           if (opened !== from.href && destination != null && opened !== destination)
             throw new PageChanged()
@@ -212,14 +205,6 @@ export function useAssistantPage(getContext: (snapshot: () => string) => string)
   const router = useRouter()
   const generation = useRef(0)
   const inputs = useMemo(() => new Map<string, CapturedPage>(), [])
-  const receipts = useMemo<PageActionReceipts>(() => new Map(), [])
-  const visibility = useMemo(() => pageActionVisibility(), [])
-  useLayoutEffect(() => {
-    const stopWatching = visibility.watch()
-    return () => {
-      stopWatching()
-    }
-  }, [visibility])
   useLayoutEffect(
     () =>
       router.history.subscribe(() => {
@@ -229,8 +214,6 @@ export function useAssistantPage(getContext: (snapshot: () => string) => string)
   )
   return {
     inputs,
-    receipts,
-    visibility,
     context: (idempotencyKey: string) => {
       const location = () => JSON.stringify([generation.current, router.history.location.href])
       return getContext(() => {
@@ -254,7 +237,7 @@ export function usePageActions(
     | 'subscribeToolCallUpdates'
   >,
   viewerActorID: string | undefined,
-  { inputs, receipts, visibility }: ReturnType<typeof useAssistantPage>,
+  { inputs }: ReturnType<typeof useAssistantPage>,
   enabled: boolean,
   surface: Pick<Surroundings, 'point' | 'follow'>,
 ) {
@@ -276,15 +259,22 @@ export function usePageActions(
   const follow = useEffectEvent(surface.follow)
 
   const { events, subscribeToolCallUpdates } = chat
+  const seen = useRef(new Set<string>())
   useLayoutEffect(() => {
-    releasePreviousPages(inputs, receipts, events)
+    releasePreviousPages(inputs, events)
     for (const event of events) {
-      if (event.event_kind === 'tool_result') visibility.completed(event.tool_call_id)
+      if (event.event_kind === 'tool_result') seen.current.delete(event.tool_call_id)
     }
-  }, [events, inputs, receipts, visibility])
+  }, [events, inputs])
   useLayoutEffect(() => {
     if (!enabled) return
-    const stop = new AbortController()
+    let visible = new AbortController()
+    function syncVisibility() {
+      if (document.visibilityState !== 'visible') visible.abort()
+      else if (visible.signal.aborted) visible = new AbortController()
+    }
+    syncVisibility()
+    document.addEventListener('visibilitychange', syncVisibility)
     const page = createPageTools(
       pageActionHost({
         router,
@@ -316,7 +306,6 @@ export function usePageActions(
           follow()
         },
       }),
-      receipts,
     )
     const worker = createCustomToolWorker({ client, path: { orgID, projectID }, tools: page.tools })
     const unsubscribe = subscribeToolCallUpdates((update) => {
@@ -328,34 +317,23 @@ export function usePageActions(
       )
         return
       if (update.state === 'completed') {
-        receipts.delete(update.tool_call_id)
-        visibility.completed(update.tool_call_id)
+        seen.current.delete(update.tool_call_id)
         void worker.handle(update).catch(leftToItsTimeout)
         return
       }
       if (update.state !== 'ready' || (update.name !== clickTool && update.name !== pointAtTool))
         return
-      const looking = visibility.forCall(update.tool_call_id)
-      if (looking.aborted && receipts.get(update.tool_call_id)?.pressed == null) return
-      const signal = AbortSignal.any([stop.signal, looking])
+      if (seen.current.has(update.tool_call_id)) return
+      seen.current.add(update.tool_call_id)
+      if (visible.signal.aborted) return
       void page
-        .inLine(update.tool_call_id, signal, () => worker.handle(update))
+        .inLine(update.tool_call_id, visible.signal, () => worker.handle(update))
         .catch(leftToItsTimeout)
     })
     return () => {
       unsubscribe()
-      stop.abort()
+      document.removeEventListener('visibilitychange', syncVisibility)
+      visible.abort()
     }
-  }, [
-    agentID,
-    receipts,
-    client,
-    enabled,
-    inputs,
-    orgID,
-    projectID,
-    router,
-    subscribeToolCallUpdates,
-    visibility,
-  ])
+  }, [agentID, client, enabled, inputs, orgID, projectID, router, subscribeToolCallUpdates])
 }

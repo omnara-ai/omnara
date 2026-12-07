@@ -113,7 +113,6 @@ function pageActions(location: () => string, router?: PageRouter, approaching?: 
       point,
       follow,
     }),
-    new Map(),
   )
   let callID = 0
   return {

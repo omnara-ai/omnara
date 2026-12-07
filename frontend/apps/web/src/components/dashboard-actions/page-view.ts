@@ -156,27 +156,9 @@ export function capturePage(location: () => string) {
 
 export type CapturedPage = ReturnType<typeof capturePage>
 
-export interface PageActionReport {
-  outcome: 'succeeded' | 'failed'
-  text: string
-  includeOutline?: true
-}
-
-export type PageActionReceipts = Map<
-  string,
-  { page: CapturedPage } & (
-    { pressed: string; result?: never } | { result: PageActionReport; pressed?: string }
-  )
->
-
-export function releasePreviousPages(
-  inputs: Map<string, CapturedPage>,
-  receipts: PageActionReceipts,
-  events: AgentEvent[],
-) {
+export function releasePreviousPages(inputs: Map<string, CapturedPage>, events: AgentEvent[]) {
   const activeTurn = latestAgentTurnID(events)
   for (const event of events) {
-    if (event.event_kind === 'tool_result') receipts.delete(event.tool_call_id)
     if (
       event.event_kind === 'agent_input' &&
       event.input_idempotency_key != null &&
@@ -184,10 +166,5 @@ export function releasePreviousPages(
     ) {
       inputs.delete(event.input_idempotency_key)
     }
-  }
-  if (receipts.size === 0) return
-  const pages = new Set(inputs.values())
-  for (const [id, receipt] of receipts) {
-    if (!pages.has(receipt.page)) receipts.delete(id)
   }
 }

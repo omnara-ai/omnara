@@ -11,12 +11,7 @@ import {
   pointAtTool,
   whoseCall,
 } from './page-actions'
-import {
-  capturePage,
-  type PageActionReceipts,
-  PageChanged,
-  releasePreviousPages,
-} from './page-view'
+import { capturePage, releasePreviousPages } from './page-view'
 
 const me = { actorID: 'me', sent: (key: string | undefined) => key === 'from-this-window' }
 const call = { turnID: 't', toolCallID: 'tcl_1' }
@@ -99,7 +94,7 @@ function deferred<T>() {
 const idle = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 function setup() {
-  const captured = { ...capturePage(() => '/models'), refresh: () => 'URL: /models' }
+  const captured = capturePage(() => '/models')
   let looking = new AbortController()
   const attention = {
     away: () => {
@@ -118,7 +113,7 @@ function setup() {
     point: vi.fn<PageActionHost['point']>(() => Promise.resolve('button "New provider"')),
     page: () => captured,
   } satisfies PageActionHost
-  const page = createPageTools(host, new Map())
+  const page = createPageTools(host)
   function call(
     name: typeof clickTool | typeof pointAtTool,
     toolInput: CustomToolCall['input'],
@@ -194,7 +189,7 @@ it('reports a press to the server even if the browser resumes after its deadline
   try {
     const { host, call } = setup()
     host.click.mockImplementation((_target, limits) => {
-      limits.pressed('Create', limits.page())
+      limits.pressed('Create')
       vi.setSystemTime(Date.now() + 6000)
       return Promise.resolve({ outcome: 'clicked', what: 'Create', opened: null })
     })
@@ -211,35 +206,6 @@ it('treats a call it cannot ask about as no longer waiting', async () => {
   host.read.mockRejectedValue(new Error('offline'))
   await call(clickTool, { target: 'e1' }).result
   await expect(host.click.mock.calls[0]?.[1].stillWaiting()).resolves.toBe(false)
-})
-
-it('withholds a prior refusal after an ownership or route change', async () => {
-  const { host, call } = setup()
-  const retry = () => call(clickTool, { target: 'e1' }).result
-  host.click.mockResolvedValue({ outcome: 'refused', why: 'The control was disabled.' })
-  await expect(retry()).resolves.toMatchObject({ outcome: 'failed' })
-  host.ours.mockResolvedValueOnce(false)
-  await expect(retry()).resolves.toEqual({ outcome: 'deferred' })
-  vi.spyOn(host.page(), 'checkRoute').mockImplementationOnce(() => {
-    throw new PageChanged()
-  })
-  await expect(retry()).resolves.toEqual(
-    text(
-      'failed',
-      'The page changed since the assistant saw it. Ask the user for a fresh message on this page.',
-    ),
-  )
-  expect(host.click).toHaveBeenCalledOnce()
-})
-
-it('leaves a call alone when the user stops looking during the ownership check', async () => {
-  const { host, call, attention } = setup()
-  host.ours.mockImplementation(() => {
-    attention.away()
-    return Promise.resolve(true)
-  })
-  await expect(call(clickTool, { target: 'e1' }).result).resolves.toEqual({ outcome: 'deferred' })
-  expect(host.click).not.toHaveBeenCalled()
 })
 
 it('leaves a call alone when the user looked away and back while it was being read', async () => {
@@ -322,11 +288,6 @@ it('reports a point when the cursor arrives and holds the next call until then',
     text('succeeded', 'Pointed at button "New provider".'),
   )
   await next.result
-  host.ours.mockResolvedValueOnce(false)
-  await expect(call(pointAtTool, { target: 'e2' }).result).resolves.toEqual({ outcome: 'deferred' })
-  await expect(call(pointAtTool, { target: 'e2' }).result).resolves.toEqual(
-    text('succeeded', 'Pointed at button "New provider".'),
-  )
   expect(host.point).toHaveBeenCalledOnce()
   expect(host.click).toHaveBeenCalledExactlyOnceWith('e1', expect.anything())
 })
@@ -346,41 +307,12 @@ it('never carries out a call that was called off while it waited for the one bef
   expect(host.click).toHaveBeenCalledExactlyOnceWith('e1', expect.anything())
 })
 
-it('keeps the latest snapshot and outstanding action receipts until another input opens a turn', () => {
-  const view = capturePage(() => '/')
-  const inputs = new Map([
-    ['old', capturePage(() => '/')],
-    ['current', view],
-    ['queued', capturePage(() => '/')],
-    ['in flight', capturePage(() => '/')],
-  ])
-  const receipts: PageActionReceipts = new Map([
-    ['unconfirmed', { result: { outcome: 'failed', text: 'Stale reference' }, page: view }],
-    ['confirmed', { pressed: 'Save', page: view }],
-  ])
-  const events = [
+it('releases snapshots from finished turns while keeping inputs that have yet to appear', () => {
+  const inputs = new Map(['old', 'current', 'queued'].map((key) => [key, capturePage(() => '/')]))
+  releasePreviousPages(inputs, [
     { ...said('previous', 'me', 'old'), turn_sequence: 1 },
     { ...said('now', 'me', 'current'), turn_sequence: 2 },
     { ...called('previous'), turn_sequence: 1 },
-  ]
-  releasePreviousPages(inputs, receipts, events)
-  expect([...inputs.keys()]).toEqual(['current', 'queued', 'in flight'])
-  const result: AgentEvent = {
-    ...called('now'),
-    turn_sequence: 2,
-    event_kind: 'tool_result',
-    is_opening_event: false,
-    tool_call_id: 'confirmed',
-    outcome: 'succeeded',
-    content_blocks: [],
-  }
-  releasePreviousPages(inputs, receipts, [...events, result])
-  expect([...inputs.keys()]).toEqual(['current', 'queued', 'in flight'])
-  expect([...receipts.keys()]).toEqual(['unconfirmed'])
-  releasePreviousPages(inputs, receipts, [
-    ...events,
-    { ...said('next', 'me', 'queued'), turn_sequence: 3 },
   ])
-  expect([...inputs.keys()]).toEqual(['queued', 'in flight'])
-  expect(receipts.size).toBe(0)
+  expect([...inputs.keys()]).toEqual(['current', 'queued'])
 })
