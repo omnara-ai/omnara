@@ -50,9 +50,17 @@ export function AssistantConfigPanel({
   useImperativeHandle(dirtyRef, () => dirty, [dirty])
   if (config === null || source === undefined) return fallback
   const format = config.source_format ?? 'yaml'
+  const canSave = canManage && mode === 'builder' && selected !== undefined && !save.isPending
 
   return (
-    <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col">
+    <form
+      noValidate
+      className="mx-auto flex w-full max-w-3xl flex-1 flex-col"
+      onSubmit={(event) => {
+        event.preventDefault()
+        if (canSave) save.mutate(selected, { onSuccess: onClose })
+      }}
+    >
       <FieldGroup className="before-pinned-actions:floating-launcher:pb-20 pb-6">
         <div className="flex items-center justify-between gap-3">
           <h2 className="type-card-title">Agent configuration</h2>
@@ -125,13 +133,10 @@ export function AssistantConfigPanel({
                 </p>
               )}
               <Button
-                type="button"
-                disabled={selected === undefined || save.isPending}
+                type="submit"
+                disabled={!canSave}
                 loading={save.isPending}
                 className="w-full sm:w-auto"
-                onClick={() => {
-                  if (selected !== undefined) save.mutate(selected, { onSuccess: onClose })
-                }}
               >
                 Save model
               </Button>
@@ -139,7 +144,7 @@ export function AssistantConfigPanel({
           )}
         </div>
       </div>
-    </div>
+    </form>
   )
 }
 

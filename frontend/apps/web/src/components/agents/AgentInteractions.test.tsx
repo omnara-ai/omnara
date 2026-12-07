@@ -4,8 +4,9 @@ import { OmnaraClientProvider } from '@omnara/react'
 import { type AgentInteraction, createOmnaraClient } from '@omnara/sdk'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act } from 'react'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 
+import { capturePage, SnapshotChanged } from '@/components/dashboard-actions/page-view'
 import { fakeApi, jsonResponse } from '@/test/fake-api'
 import { fakeId } from '@/test/fixtures'
 import { setupTestRoot } from '@/test/react-act'
@@ -46,12 +47,12 @@ const resolvePath = `${agentPath}/interactions/${interaction.id}/resolve`
 
 const dom = setupTestRoot()
 
-async function render(record = interaction) {
+async function render(record: AgentInteraction = interaction) {
   const api = fakeApi([
     {
       method: 'GET',
       path: `${agentPath}/interactions`,
-      respond: () => jsonResponse({ data: [record], next_cursor: null }),
+      respond: () => Response.json({ data: [record], next_cursor: null }),
     },
     {
       method: 'POST',
@@ -72,7 +73,7 @@ async function render(record = interaction) {
     await Promise.resolve()
   })
   await waitForUI(() => {
-    expect(button('Allow')).toBeDefined()
+    expect(dom.container.querySelector('button')).not.toBeNull()
   })
   return api
 }
@@ -101,6 +102,44 @@ it('allows a permission request in one click', async () => {
   await act(async () => {
     button('Allow').click()
     await Promise.resolve()
+  })
+  await waitForUI(() => {
+    expect(api.requestsTo('POST', resolvePath).map((request) => request.body)).toEqual([
+      { answers: [{ option_indices: [0] }] },
+    ])
+  })
+})
+
+it('withdraws a point at Submit when the selected answer changes', async ({ onTestFinished }) => {
+  const api = await render({
+    ...interaction,
+    interaction_kind: 'question',
+    request: {
+      title: 'Choose a region',
+      questions: [{ prompt: 'Which region?', options: [{ label: 'East' }, { label: 'West' }] }],
+    },
+  })
+  const layout = vi
+    .spyOn(Element.prototype, 'getBoundingClientRect')
+    .mockReturnValue(new DOMRect(0, 0, 10, 10))
+  onTestFinished(() => {
+    layout.mockRestore()
+  })
+  act(() => {
+    button('West').click()
+  })
+  const page = capturePage(() => '/')
+  const submit = /^button "Submit".+$/m.exec(page.outline)?.[0] ?? ''
+  expect(page.resolve(submit, 'point')).toBe(button('Submit'))
+  act(() => {
+    button('East').click()
+  })
+  expect(button('Submit').disabled).toBe(false)
+  expect(() => page.resolve(submit, 'point')).toThrow(SnapshotChanged)
+  expect(button('East').getAttribute('aria-pressed')).toBe('true')
+  expect(api.requestsTo('POST', resolvePath)).toHaveLength(0)
+  act(() => {
+    button('Submit').click()
   })
   await waitForUI(() => {
     expect(api.requestsTo('POST', resolvePath).map((request) => request.body)).toEqual([

@@ -110,14 +110,14 @@ function Actions({
   capture,
   loadOlder,
   enabled,
-  follow,
+  surface,
 }: {
   events: AgentEvent[]
   subscribe: Subscribe
   capture: (outline: string) => void
   enabled: boolean
   loadOlder?: () => void
-  follow: () => void
+  surface: { follow: () => void; point: () => void }
 }) {
   const page = useAssistantPage((snapshot) => snapshot())
   const captureInput = useEffectEvent(() => {
@@ -139,7 +139,7 @@ function Actions({
     actorID,
     page,
     enabled,
-    { point: () => undefined, follow },
+    surface,
   )
   return null
 }
@@ -192,7 +192,7 @@ function mount(
               ...call,
               id,
               name: id === pointID ? pointAtTool : clickTool,
-              input: { target: targets.get(id) ?? 'unpublished' },
+              input: { target: targets.get(id === pointID ? toolCallID : id) ?? 'unpublished' },
               state,
               expires_in_ms: expiresInMs,
             })
@@ -231,7 +231,7 @@ function mount(
   const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', maxRetries: 0 })
   client.setConfig({ fetch: api.fetch })
   let announce: ToolCallUpdateListener = () => undefined
-  const follow = vi.fn()
+  const surface = { follow: vi.fn(), point: vi.fn() }
   const subscribe: Subscribe = (listener) => {
     announce = listener
     return () => {
@@ -255,7 +255,7 @@ function mount(
               subscribe={subscribe}
               loadOlder={loadOlder}
               enabled={enabled}
-              follow={follow}
+              surface={surface}
             />
           </RouterContextProvider>
         </OmnaraClientProvider>,
@@ -265,7 +265,7 @@ function mount(
   return {
     api,
     router,
-    follow,
+    ...surface,
     render,
     targets,
     reports: (id = toolCallID) => api.requestsTo('POST', `${callsPath}/${id}/result`),
@@ -356,16 +356,10 @@ it.each([
     expect(page.api.requestsTo('GET', callPath)).toHaveLength(0)
     page.render([asked, proposed])
   }
-  await vi.waitFor(
-    () => {
-      expect(page.api.requestsTo('POST', `${callPath}/result`)[0]?.body).toMatchObject({
-        outcome: 'succeeded',
-      })
-    },
-    { timeout: 4000 },
-  )
-  expect(page.clicked).toHaveBeenCalledTimes(1)
-  expect(page.api.requestsTo('POST', `${callPath}/result`)).toHaveLength(1)
+  await expect
+    .poll(() => page.reports(), { timeout: 4000 })
+    .toMatchObject([{ body: { outcome: 'succeeded' } }])
+  expect(page.clicked).toHaveBeenCalledOnce()
 })
 
 it.each(['hidden', 'hidden before ready', 'foreign', 'completed'] as const)(
@@ -448,12 +442,7 @@ it.each(['slow first read', 'first read fails', 'slow second read'])(
       expect(page.api.requestsTo('GET', `${callsPath}/${retryID}`)).toHaveLength(1)
     })
     if (when === 'slow second read') {
-      await vi.waitFor(
-        () => {
-          expect(page.api.requestsTo('POST', `${callPath}/result`)).toHaveLength(1)
-        },
-        { timeout: 2000 },
-      )
+      await expect.poll(() => page.reports(), { timeout: 2000 }).toHaveLength(1)
     }
     release?.()
     await vi.waitFor(
@@ -466,12 +455,8 @@ it.each(['slow first read', 'first read fails', 'slow second read'])(
       },
       { timeout: 4500 },
     )
-    expect(page.api.requestsTo('POST', `${callPath}/result`)[0]?.body).toMatchObject({
-      outcome: 'succeeded',
-    })
-    expect(page.api.requestsTo('POST', `${callsPath}/${retryID}/result`)[0]?.body).toMatchObject({
-      outcome: 'failed',
-    })
+    expect(page.reports()[0]?.body).toMatchObject({ outcome: 'succeeded' })
+    expect(page.reports(retryID)[0]?.body).toMatchObject({ outcome: 'failed' })
     expect(page.clicked).toHaveBeenCalledTimes(1)
   },
 )
@@ -760,35 +745,51 @@ it.each(['hidden tab', 'loading page'])(
   },
 )
 
-it.each(['same page', 'navigated', 'hidden then visible'])(
-  'reports a prior click after a clock jump on %s',
-  async (view) => {
-    const now = Date.now
-    let offset = 0
-    vi.spyOn(Date, 'now').mockImplementation(() => now() + offset)
-    const page = mountButton('Create')
-    page.failNextResult()
-    page.render([asked, proposed])
-    const { reports } = page
-    await expect.poll(() => reports(), { timeout: 3000 }).toHaveLength(1)
-    expect(page.clicked).toHaveBeenCalledOnce()
-    offset = 60_000
-    if (view === 'navigated') page.router.history.push('/models')
-    if (view === 'hidden then visible') {
-      setVisibility('hidden')
-      setVisibility('visible')
-    }
-    page.render([asked, proposed], false)
-    page.render([asked, proposed])
-    await page.announce()
-    await expect.poll(() => reports(), { timeout: 3000 }).toHaveLength(2)
-    expect(page.clicked).toHaveBeenCalledOnce()
-    expect(reports()[1]?.body).toMatchObject({ outcome: 'succeeded' })
-    const text = JSON.stringify(reports()[1]?.body)
-    expect(text.includes('Latest page outline:')).toBe(view === 'same page')
-    expect(text.includes('The outcome is unverified.')).toBe(view !== 'same page')
-  },
-)
+it.each([
+  ['click', 'same page'],
+  ['click', 'navigated'],
+  ['click', 'hidden then visible'],
+  ['point', 'navigated'],
+])('replays a completed %s after a result POST fails (%s)', async (action, view) => {
+  const now = Date.now
+  let offset = 0
+  vi.spyOn(Date, 'now').mockImplementation(() => now() + offset)
+  const page = mountButton('Create')
+  const id = action === 'point' ? pointID : toolCallID
+  const performed = action === 'point' ? page.point : page.clicked
+  const events = [asked, dashboardOutput(2, id)]
+  page.failNextResult(id)
+  page.render(events)
+  const reports = () => page.reports(id)
+  await expect.poll(reports, { timeout: 3000 }).toHaveLength(1)
+  expect(performed).toHaveBeenCalledOnce()
+  offset = 60_000
+  if (view === 'navigated') page.router.history.push('/models')
+  if (view === 'hidden then visible') {
+    setVisibility('hidden')
+    setVisibility('visible')
+  }
+  page.render(events, false)
+  page.render(events)
+  await page.announce({
+    ...ready,
+    tool_call_id: id,
+    name: action === 'point' ? pointAtTool : clickTool,
+  })
+  await expect.poll(reports, { timeout: 3000 }).toHaveLength(2)
+  expect(performed).toHaveBeenCalledOnce()
+  expect(reports()[1]?.body).toMatchObject({ outcome: 'succeeded' })
+  if (action === 'point') {
+    expect(reports()[1]?.body).toEqual({
+      outcome: 'succeeded',
+      content_blocks: [{ type: 'text', text: 'Pointed at button "Create".' }],
+    })
+    return
+  }
+  const text = JSON.stringify(reports()[1]?.body)
+  expect(text.includes('Latest page outline:')).toBe(view === 'same page')
+  expect(text.includes('The outcome is unverified.')).toBe(view !== 'same page')
+})
 
 it.each(['stale ref', 'legacy label', 'successful point'])(
   'keeps the delivered sibling outline usable when a %s is redelivered after a 503',
@@ -797,8 +798,7 @@ it.each(['stale ref', 'legacy label', 'successful point'])(
     const pointing = kind === 'successful point'
     const first = pointing ? pointID : toolCallID
     const outcome = pointing ? 'succeeded' : 'failed'
-    if (pointing) page.targets.set(first, page.targets.get(toolCallID) ?? 'unpublished')
-    else dom.container.querySelector('button')?.setAttribute('aria-label', 'Renamed')
+    if (!pointing) dom.container.querySelector('button')?.setAttribute('aria-label', 'Renamed')
     if (kind === 'legacy label') page.targets.set(toolCallID, 'Inspect')
     const { reports } = page
     page.failNextResult(first)

@@ -24,6 +24,7 @@ import { beforeAll, expect, it, vi } from 'vitest'
 
 import { AgentCompiledConfig } from '@/components/agents/AgentCompiledConfig'
 import { AgentConfigPanel } from '@/components/agents/AgentConfigPanel'
+import { capturePage, SnapshotChanged } from '@/components/dashboard-actions/page-view'
 import { ActiveOrgContext } from '@/lib/active-org-context'
 import {
   savePendingMcpSecretGrants,
@@ -44,10 +45,7 @@ import { button, enter, waitForUI } from '@/test/secret-editor'
 const dom = setupTestRoot()
 
 it('keeps the saved compiled view separate from an unsaved form', async () => {
-  const restore = enableReactActEnvironment()
-  const container = document.createElement('div')
-  document.body.append(container)
-  const root = createRoot(container)
+  const { root, container } = dom
   const onSubmit = vi.fn((event: React.SyntheticEvent) => {
     event.preventDefault()
   })
@@ -58,42 +56,34 @@ it('keeps the saved compiled view separate from an unsaved form', async () => {
       storage_read: { enabled: true, permission: { mode: 'always_allow', parameters: {} } },
     },
   }
-  try {
-    act(() => {
-      root.render(
-        <form onSubmit={onSubmit}>
-          <textarea aria-label="Draft" defaultValue="Unsaved instruction." />
-          <AgentCompiledConfig definition={definition} />
-        </form>,
-      )
-    })
-    expect(container.querySelector('pre')).toBeNull()
-    const draft = container.querySelector('textarea')
-    const trigger = container.querySelector<HTMLButtonElement>('[data-slot="collapsible-trigger"]')
-    expect(trigger?.textContent).toBe('Compiled config (saved)')
-    expect(trigger?.getAttribute('aria-expanded')).toBe('false')
-    act(() => {
-      trigger?.click()
-    })
-    await vi.waitFor(() => {
-      expect(JSON.parse(container.querySelector('pre')?.textContent ?? '')).toEqual(definition)
-    })
-    expect(container.querySelector('textarea')).toBe(draft)
-    expect(draft?.value).toBe('Unsaved instruction.')
-    expect(onSubmit).not.toHaveBeenCalled()
-    act(() => {
-      trigger?.click()
-    })
-    expect(trigger?.getAttribute('aria-expanded')).toBe('false')
-    expect(draft?.value).toBe('Unsaved instruction.')
-    expect(onSubmit).not.toHaveBeenCalled()
-  } finally {
-    act(() => {
-      root.unmount()
-    })
-    container.remove()
-    restore()
-  }
+  act(() => {
+    root.render(
+      <form onSubmit={onSubmit}>
+        <textarea aria-label="Draft" defaultValue="Unsaved instruction." />
+        <AgentCompiledConfig definition={definition} />
+      </form>,
+    )
+  })
+  expect(container.querySelector('pre')).toBeNull()
+  const draft = container.querySelector('textarea')
+  const trigger = container.querySelector<HTMLButtonElement>('[data-slot="collapsible-trigger"]')
+  expect(trigger?.textContent).toBe('Compiled config (saved)')
+  expect(trigger?.getAttribute('aria-expanded')).toBe('false')
+  act(() => {
+    trigger?.click()
+  })
+  await vi.waitFor(() => {
+    expect(JSON.parse(container.querySelector('pre')?.textContent ?? '')).toEqual(definition)
+  })
+  expect(container.querySelector('textarea')).toBe(draft)
+  expect(draft?.value).toBe('Unsaved instruction.')
+  expect(onSubmit).not.toHaveBeenCalled()
+  act(() => {
+    trigger?.click()
+  })
+  expect(trigger?.getAttribute('aria-expanded')).toBe('false')
+  expect(draft?.value).toBe('Unsaved instruction.')
+  expect(onSubmit).not.toHaveBeenCalled()
 })
 
 it.each([false, true])(
@@ -216,6 +206,7 @@ const catalog: ToolCatalog = {
   mcp_tool_permissions: permissions,
 }
 const toolModel = projectModelGrant()
+const alternate = projectModelGrant({ id: `mdl_${'e'.repeat(26)}`, name: 'alternate-model' })
 const plainModel = projectModelGrant({
   id: `mdl_${'b'.repeat(26)}`,
   name: 'plain-model',
@@ -325,7 +316,7 @@ async function renderAssistant(
 ) {
   const server = {
     edit: { status: 'failed', error: 'Model grant changed' },
-    grantPages: [[plainModel, toolModel]],
+    grantPages: [[plainModel, toolModel, alternate]],
     failing: '',
     held: Promise.resolve(),
   }
@@ -440,25 +431,28 @@ const unlocked = () =>
     )
     .map((control) => control.getAttribute('aria-label') ?? control.textContent)
 
-async function selectToolModel() {
+async function selectToolModel(name = toolModel.model.name) {
   act(() => {
     model()?.click()
   })
   const options = () => [...document.querySelectorAll<HTMLElement>('[role="option"]')]
   await waitForUI(() => {
-    expect(options().map((option) => option.textContent)).toEqual([
+    const labels = options().map((option) => option.textContent)
+    expect(labels.sort()).toEqual([
+      'alternate-modelopenrouter— per 1M tokens',
       'tool-modelopenrouter— per 1M tokens',
     ])
   })
+  const choice = options().find((option) => option.textContent.startsWith(name))
   act(() => {
-    options()[0]?.click()
+    choice?.click()
   })
   await waitForUI(() => {
     expect(button('Save model').disabled).toBe(false)
   })
 }
 
-it('saves only the model of a managed assistant, from the Builder', async () => {
+it('saves only the model of a managed assistant, from the Builder', async ({ onTestFinished }) => {
   const { api, server, onClose } = await renderAssistant(true)
   expect(unlocked()).toEqual([
     'Builder',
@@ -472,12 +466,24 @@ it('saves only the model of a managed assistant, from the Builder', async () => 
   ])
   await selectToolModel()
 
+  const layout = vi
+    .spyOn(Element.prototype, 'getBoundingClientRect')
+    .mockReturnValue(new DOMRect(0, 0, 10, 10))
+  onTestFinished(() => {
+    layout.mockRestore()
+  })
+  const page = capturePage(() => '/')
+  const save = /^button "Save model".+$/m.exec(page.outline)?.[0] ?? ''
+  expect(page.resolve(save, 'point')).toBe(button('Save model'))
+  await selectToolModel(alternate.model.name)
+  expect(() => page.resolve(save, 'point')).toThrow(SnapshotChanged)
+
   click('YAML')
   expect(dom.container.textContent).toContain('Config (YAML)')
   expect(button('Compiled config (saved)')).toBeDefined()
   expect(buttons()).not.toContain('Save model')
   click('Builder')
-  expect(model()?.textContent).toContain('tool-model')
+  expect(model()?.textContent).toContain(alternate.model.name)
 
   vi.stubGlobal('confirm', () => false)
   click('Close')
@@ -500,7 +506,7 @@ it('saves only the model of a managed assistant, from the Builder', async () => 
     targets: [{ type: 'agent', agent_id: fakeId('agt') }],
     edits: [
       { type: 'set', path: '/model/provider_config', value: 'openrouter' },
-      { type: 'set', path: '/model/name', value: 'tool-model' },
+      { type: 'set', path: '/model/name', value: alternate.model.name },
     ],
   })
 })

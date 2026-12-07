@@ -240,16 +240,14 @@ export function createPageTools(host: PageActionHost, receipts: PageActionReceip
       }
       const previous = receipts.get(call.toolCallID)
       let pressed = previous?.pressed
-      let ownerPage = previous?.page
       const limits: PageActionLimits = {
         ...within,
         page: () => {
           if (Date.now() >= deadline) expire()
           within.signal.throwIfAborted()
           const page = host.page(call)
-          ownerPage ??= page
-          if (page !== ownerPage) throw new PageChanged()
-          page.checkRoute()
+          if (previous != null && previous.page !== page) throw new PageChanged()
+          if (previous?.result == null || previous.result.includeOutline) page.checkRoute()
           return page
         },
         pressed: (what, page) => {
@@ -290,14 +288,10 @@ export function createPageTools(host: PageActionHost, receipts: PageActionReceip
           if (pressed != null) return receipt(pressed)
           if (within.signal.aborted && !call.signal.aborted) return { outcome: 'deferred' }
           if (error instanceof PageChanged) {
-            const text =
-              'The page changed since the assistant saw it. Ask the user for a fresh message on this page.'
-            if (ownerPage && !previous)
-              receipts.set(call.toolCallID, {
-                result: { outcome: 'failed', text },
-                page: ownerPage,
-              })
-            return answer('failed', text)
+            return answer(
+              'failed',
+              'The page changed since the assistant saw it. Ask the user for a fresh message on this page.',
+            )
           }
           throw error
         }

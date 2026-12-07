@@ -326,18 +326,6 @@ it('withholds a prior refusal after an ownership or route change', async () => {
   expect(host.click).toHaveBeenCalledOnce()
 })
 
-it('keeps a refused route check terminal if its result needs to be submitted again', async () => {
-  const { host, call } = setup()
-  vi.spyOn(host.page(), 'checkRoute').mockImplementationOnce(() => {
-    throw new PageChanged()
-  })
-  const retry = () => call(clickTool, { target: 'e1' }).result
-  const first = await retry()
-  expect(first).toMatchObject({ outcome: 'failed' })
-  await expect(retry()).resolves.toEqual(first)
-  expect(host.click).not.toHaveBeenCalled()
-})
-
 const notOurs: { name: string; arrange: (page: ReturnType<typeof setup>) => void }[] = [
   {
     name: 'the tab is not being looked at',
@@ -453,6 +441,8 @@ it('reports a point when the cursor arrives and holds the next call until then',
     text('succeeded', 'Pointed at button "New provider".'),
   )
   await next.result
+  host.ours.mockResolvedValueOnce(false)
+  await expect(call(pointAtTool, { target: 'e2' }).result).resolves.toEqual({ outcome: 'deferred' })
   await expect(call(pointAtTool, { target: 'e2' }).result).resolves.toEqual(
     text('succeeded', 'Pointed at button "New provider".'),
   )
