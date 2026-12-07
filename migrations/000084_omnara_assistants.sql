@@ -1,22 +1,27 @@
--- +goose NO TRANSACTION
 -- +goose Up
 
-ALTER TABLE tool_calls
-    ADD COLUMN IF NOT EXISTS timeout_seconds integer,
-    ADD COLUMN IF NOT EXISTS expires_at timestamptz;
+ALTER TABLE agents ADD COLUMN omnara_assistant_definition_version integer;
+
+ALTER TABLE org_memberships
+    ADD COLUMN omnara_assistant_agent_id uuid,
+    ADD CONSTRAINT org_memberships_assistant_agent_fk
+        FOREIGN KEY (omnara_assistant_agent_id) REFERENCES agents(id) ON DELETE SET NULL NOT VALID,
+    ADD CONSTRAINT org_memberships_assistant_user_check
+        CHECK (omnara_assistant_agent_id IS NULL OR user_id IS NOT NULL) NOT VALID;
+
+ALTER TABLE default_model_provider_provisioning_jobs
+    ADD COLUMN installed_provider_id uuid,
+    ADD COLUMN assistant_setup_pending boolean NOT NULL DEFAULT true;
 
 ALTER TABLE tool_calls
-    DROP CONSTRAINT IF EXISTS tool_calls_timeout_shape,
-    DROP CONSTRAINT IF EXISTS tool_calls_expiry_shape,
+    ADD COLUMN timeout_seconds integer,
+    ADD COLUMN expires_at timestamptz,
     ADD CONSTRAINT tool_calls_timeout_shape CHECK (
         timeout_seconds IS NULL OR (type = 'custom' AND timeout_seconds BETWEEN 0 AND 86400)
     ) NOT VALID,
     ADD CONSTRAINT tool_calls_expiry_shape CHECK (
         expires_at IS NULL OR COALESCE(timeout_seconds, 0) > 0
     ) NOT VALID;
-
-ALTER TABLE tool_calls VALIDATE CONSTRAINT tool_calls_timeout_shape;
-ALTER TABLE tool_calls VALIDATE CONSTRAINT tool_calls_expiry_shape;
 
 CREATE OR REPLACE VIEW tool_call_read_projection AS
 SELECT tool_call.id,
@@ -81,9 +86,3 @@ BEFORE UPDATE OF
     name, input, type, created_at, caller, parent_tool_call_id, timeout_seconds
 OR DELETE ON tool_calls
 FOR EACH ROW EXECUTE FUNCTION prevent_tool_call_fact_mutation();
-
-DROP INDEX CONCURRENTLY IF EXISTS tool_calls_custom_expiry_idx;
-
-CREATE INDEX CONCURRENTLY tool_calls_custom_expiry_idx
-    ON tool_calls(expires_at, id)
-    WHERE state = 'ready' AND type = 'custom' AND expires_at IS NOT NULL;
