@@ -106,10 +106,11 @@ function pageActions(location: () => string, router?: PageRouter, approaching?: 
       page: () => page,
       whose: () => ({ kind: 'ours', key: 'input' }),
       loadEarlierConversation: vi.fn(),
-      read: () => {
-        approaching?.()
-        return Promise.resolve({ ready: true, leftMs: 5000 })
-      },
+      read: () =>
+        Promise.resolve().then(() => {
+          approaching?.()
+          return { ready: true, leftMs: 5000 }
+        }),
       point,
       follow,
     }),
@@ -368,6 +369,18 @@ it('leaves a button untouched if its action changes before the press', async () 
   const result = await call(clickTool, targetLine(outline, 'Pause'))
   expect(result).toMatchObject({ outcome: 'failed' })
   expect(pressed).not.toHaveBeenCalled()
+})
+
+it('leaves the button untouched when it cannot confirm the request is still active', async () => {
+  const pressed = vi.fn()
+  const { capture } = await renderDashboard(events, () => <button onClick={pressed}>Pause</button>)
+  const { call, outline } = capture(() => {
+    throw new Error('offline')
+  })
+  const result = await call(clickTool, targetLine(outline, 'Pause'))
+  expect(pressed).not.toHaveBeenCalled()
+  expect(result?.outcome).toBe('failed')
+  expect(resultText(result)).toContain('Could not confirm the request was still active')
 })
 
 it('requires a fresh outline for ordinary links and commands', async () => {

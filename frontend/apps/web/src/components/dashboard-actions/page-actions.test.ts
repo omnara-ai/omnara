@@ -201,13 +201,6 @@ it('reports a press to the server even if the browser resumes after its deadline
   }
 })
 
-it('treats a call it cannot ask about as no longer waiting', async () => {
-  const { host, call } = setup()
-  host.read.mockRejectedValue(new Error('offline'))
-  await call(clickTool, { target: 'e1' }).result
-  await expect(host.click.mock.calls[0]?.[1].stillWaiting()).resolves.toBe(false)
-})
-
 it('leaves a call alone when the user looked away and back while it was being read', async () => {
   const { host, call, attention } = setup()
   const reading = deferred<undefined>()

@@ -158,7 +158,7 @@ export function pageActionHost(around: Surroundings): PageActionHost {
         const [waiting] = await Promise.all([stillWaiting(), pressWithCursor(signal)])
         signal.throwIfAborted()
         if (!waiting || Date.now() >= deadline) {
-          const why = `Omnara had stopped waiting before ${what} could be clicked, so it was not clicked.`
+          const why = `Could not confirm the request was still active, so ${what} was not clicked.`
           return { outcome: 'refused', why }
         }
         const blockedAfterTravel = blocked()
