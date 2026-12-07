@@ -32,7 +32,7 @@
     "cronstrue": "^3.51.0",
     "date-fns": "^4.4.0",
     "lucide-react": "^1.84.0",
-    "modern-tar": "^0.8.6",
+    "modern-tar": "^0.8.7",
     "monaco-editor": "^0.52.2",
     "monaco-yaml": "^5.5.1",
     "p-limit": "^7.3.3",
