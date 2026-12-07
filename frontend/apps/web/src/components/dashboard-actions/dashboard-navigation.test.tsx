@@ -260,18 +260,24 @@ it.each([clickTool, pointAtTool] as const)(
 
 it('points to the selected duplicate link and clicks it using the same ref after log updates', async () => {
   const { router, capture } = await renderDashboard(events, () => (
-    <>
-      {['first', 'second'].map((turn) => (
-        <NavigationLink
-          key={turn}
-          to="/projects/$projectId/agents/$agentId/traces"
-          params={{ projectId, agentId: agent.id }}
-          search={{ turn }}
-        >
-          Review
-        </NavigationLink>
-      ))}
-    </>
+    <table>
+      <tbody>
+        {['first', 'second'].map((turn) => (
+          <tr key={turn}>
+            <td>
+              <NavigationLink
+                to="/projects/$projectId/agents/$agentId/traces"
+                params={{ projectId, agentId: agent.id }}
+                search={{ turn }}
+              >
+                Review
+              </NavigationLink>
+            </td>
+            <td>Running</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   ))
   const { call, point, outline } = capture()
   const duplicate = outline.split('\n').filter((line) => line.startsWith('link "Review"'))
@@ -282,7 +288,9 @@ it('points to the selected duplicate link and clicks it using the same ref after
   appendEvent('New activity')
   await expect(call(pointAtTool, `[${ref}]`)).resolves.toMatchObject({ outcome: 'succeeded' })
   expect(point).toHaveBeenCalledWith(expect.objectContaining({ element: link }))
-  appendEvent('Turn completed')
+  const status = link?.closest('tr')?.lastElementChild
+  if (!status) throw new Error('Missing turn status')
+  status.textContent = 'Completed'
   await expect(call(clickTool, ref)).resolves.toMatchObject({ outcome: 'succeeded' })
   expect(router.state.location.href).toBe(
     `/projects/${projectId}/agents/${agent.id}/traces?turn=second`,

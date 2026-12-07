@@ -117,7 +117,7 @@ export function capturePage(location: () => string) {
         target.viewOnly !== isViewOnlyControl(element) ||
         describeOnPage(element) !== target.text ||
         hrefOf(element) !== target.href ||
-        rowContext(element) !== target.row
+        (!target.viewOnly && rowContext(element) !== target.row)
       ) {
         throw new SnapshotChanged()
       }
