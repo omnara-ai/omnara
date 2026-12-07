@@ -62,6 +62,15 @@ const grant: ProjectModelGrantListItem = {
   },
   supports_tools: true,
 }
+const agent = {
+  id: fakeId('agt'),
+  name: 'Shared assistant',
+  org_id: org.id,
+  project_id: second.id,
+  state: 'active',
+  created_at: timestamp,
+  updated_at: timestamp,
+} satisfies Agent
 const createPath = `/api/v1/orgs/${org.id}/assistant-agents`
 const dom = setupTestRoot()
 let panel: AgentPanel
@@ -281,15 +290,6 @@ it('prompts an operator without org management to request a model grant', async 
 })
 
 it('selects an existing assistant from another project in the same org', async () => {
-  const agent = {
-    id: fakeId('agt'),
-    name: 'Shared assistant',
-    org_id: org.id,
-    project_id: second.id,
-    state: 'active',
-    created_at: timestamp,
-    updated_at: timestamp,
-  } satisfies Agent
   const path = `/api/v1/orgs/${org.id}/me/agent-panel`
   const { api } = await render([
     {
@@ -330,6 +330,61 @@ it('selects an existing assistant from another project in the same org', async (
   await click(selected())
   await waitForUI(() => {
     expect(api.requestsTo('PATCH', path).map((req) => req.body)).toEqual([{ agent_id: agent.id }])
+  })
+})
+
+it('reports only the action in flight when creating then connecting both fail, and replays the same creation', async () => {
+  const offline = (error: string) => jsonResponse({ code: 'service_unavailable', error }, 503)
+  let finish!: (response: Response) => void
+  const held = () =>
+    new Promise<Response>((resolve) => {
+      finish = resolve
+    })
+  const settle = (response: Response) =>
+    act(async () => {
+      finish(response)
+      await Promise.resolve()
+    })
+  let creates = 0
+  const { createHeaders } = await render([
+    {
+      method: 'GET',
+      path: `/api/v1/orgs/${org.id}/agents`,
+      respond: () => jsonResponse({ data: [agent], next_cursor: null }),
+    },
+    {
+      method: 'POST',
+      path: createPath,
+      respond: () => (++creates === 1 ? offline('Create failed') : held()),
+    },
+    { method: 'PATCH', path: `/api/v1/orgs/${org.id}/me/agent-panel`, respond: held },
+  ])
+  const alert = () => dom.container.querySelector('[role="alert"]')?.textContent
+  await waitForUI(() => {
+    expect(button('Create assistant')?.disabled).toBe(false)
+  })
+  await click(button('Create assistant'))
+  await waitForUI(() => {
+    expect(alert()).toBe('Create failed')
+  })
+  await click(dom.container.querySelector('[aria-label="Connect existing"] button'))
+  await waitForUI(() => {
+    expect(button('Create assistant')?.disabled).toBe(true)
+    expect(alert()).toBeUndefined()
+  })
+  await settle(offline('Connect failed'))
+  await waitForUI(() => {
+    expect(alert()).toBe('Connect failed')
+  })
+  await click(button('Create assistant'))
+  await waitForUI(() => {
+    expect(createHeaders).toHaveLength(2)
+    expect(alert()).toBeUndefined()
+  })
+  expect(createHeaders[1]?.get('Idempotency-Key')).toBe(createHeaders[0]?.get('Idempotency-Key'))
+  await settle(offline('Create failed again'))
+  await waitForUI(() => {
+    expect(alert()).toBe('Create failed again')
   })
 })
 

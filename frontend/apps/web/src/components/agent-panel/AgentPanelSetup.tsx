@@ -40,6 +40,10 @@ export function AgentPanelSetup({
     create.reset()
     update.reset()
   }
+  function select(agentID: string | null) {
+    create.reset()
+    update.mutate({ agent_id: agentID })
+  }
   function step() {
     if (projectsQuery.isPending)
       return provisioning ? null : <AssistantStatus>Loading…</AssistantStatus>
@@ -57,6 +61,9 @@ export function AgentPanelSetup({
         create={create}
         disabled={pending}
         quiet={provisioning}
+        onBeforeCreate={() => {
+          update.reset()
+        }}
       />
     )
   }
@@ -102,7 +109,7 @@ export function AgentPanelSetup({
           orgID={org.id}
           projects={projects}
           disabled={pending}
-          update={update}
+          onSelect={select}
           heading="Connect existing"
         />
       </AssistantIntro>
@@ -134,7 +141,7 @@ export function AgentPanelSetup({
           projects={projects}
           selectedID={panel.selection?.agent_id}
           disabled={pending}
-          update={update}
+          onSelect={select}
         />
       )}
       <div className="border-t pt-3">
@@ -143,7 +150,7 @@ export function AgentPanelSetup({
           size="sm"
           disabled={pending}
           onClick={() => {
-            update.mutate({ agent_id: null })
+            select(null)
           }}
         >
           Disconnect
@@ -159,14 +166,14 @@ function AssistantHistory({
   projects,
   selectedID,
   disabled,
-  update,
+  onSelect,
   heading,
 }: {
   orgID: string
   projects: VisibleProject[]
   selectedID?: string
   disabled: boolean
-  update: ReturnType<typeof useUpdateAgentPanel>
+  onSelect: (agentID: string) => void
   heading?: string
 }) {
   const query = useOrgAgents(orgID, {
@@ -198,7 +205,7 @@ function AssistantHistory({
           disabled={disabled || agent.id === selectedID}
           className="hover:bg-muted flex w-full flex-col rounded-md border px-3 py-2 text-left disabled:opacity-60"
           onClick={() => {
-            update.mutate({ agent_id: agent.id })
+            onSelect(agent.id)
           }}
         >
           <span className="text-sm font-medium">{agent.name || 'Omnara assistant'}</span>

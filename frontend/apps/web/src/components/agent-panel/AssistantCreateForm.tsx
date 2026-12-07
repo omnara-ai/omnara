@@ -17,12 +17,14 @@ export function AssistantCreateForm({
   create,
   disabled,
   quiet,
+  onBeforeCreate,
 }: {
   org: CurrentUserOrg
   project: VisibleProject
   create: ReturnType<typeof useCreateAssistantAgent>
   disabled: boolean
   quiet?: boolean
+  onBeforeCreate?: () => void
 }) {
   const [modelID, setModelID] = useState('')
   const attempt = useRef<{ modelID: string; key: string } | null>(null)
@@ -68,6 +70,7 @@ export function AssistantCreateForm({
           if (model == null) return
           if (attempt.current?.modelID !== model.model.id)
             attempt.current = { modelID: model.model.id, key: crypto.randomUUID() }
+          onBeforeCreate?.()
           create.mutate(
             {
               project_id: project.id,
