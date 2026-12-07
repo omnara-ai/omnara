@@ -1,21 +1,24 @@
-import { useOmnaraClient, useToolCatalog } from '@omnara/react'
+import { useClusterModelPricing, useOmnaraClient } from '@omnara/react'
 import { type AgentConfig, type AgentModel, sdk } from '@omnara/sdk'
 import { getAgentQueryKey } from '@omnara/sdk/tanstack'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, type Ref, useImperativeHandle, useState } from 'react'
 
-import { ModelPicker } from '@/components/agent-panel/pickers'
 import { useAssistantModels } from '@/components/agent-panel/useAssistantModels'
 import { AgentCompiledConfig } from '@/components/agents/AgentCompiledConfig'
-import { AgentConfigSectionCard } from '@/components/agents/AgentConfigSectionCard'
-import { AgentConfigToolSummary } from '@/components/agents/AgentConfigToolsField'
+import { AgentConfigBasicForm } from '@/components/agents/AgentConfigBasicForm'
+import { AgentConfigDiagnostics } from '@/components/agents/AgentConfigDiagnostics'
+import { modelChoice } from '@/components/agents/agentConfigModelChoice'
+import { AgentConfigModelSelect } from '@/components/agents/AgentConfigModelField'
 import { AgentConfigYamlField } from '@/components/agents/AgentConfigYamlField'
 import { PillTabs } from '@/components/agents/PillTabs'
+import {
+  createBasicConfigSession,
+  useAgentBuilderForm,
+} from '@/components/agents/useAgentBuilderForm'
 import { useAgentUnsavedChangesWarning } from '@/components/agents/useAgentUnsavedChangesWarning'
 import { Button } from '@/components/ui/button'
-import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
-import { Input } from '@/components/ui/input'
-import { Textarea } from '@/components/ui/textarea'
+import { FieldGroup } from '@/components/ui/field'
 
 export function AssistantConfigPanel({
   orgId,
@@ -41,22 +44,12 @@ export function AssistantConfigPanel({
   discardPrompt: string
 }) {
   const [mode, setMode] = useState<'builder' | 'yaml'>('builder')
-  const { models, query, selected, value, dirty, setSelectedId, save } = useAssistantModelEdit(
-    orgId,
-    projectId,
-    agentId,
-    canManage,
-    config?.model.configured_model_id,
-  )
-  const toolCatalog = useToolCatalog()
+  const { models, query, selected, value, dirty, pricingPending, setSelectedId, save } =
+    useAssistantModelEdit(orgId, projectId, agentId, canManage, config?.model.configured_model_id)
   useAgentUnsavedChangesWarning(dirty)
   useImperativeHandle(dirtyRef, () => dirty, [dirty])
   if (config === null || source === undefined) return fallback
   const format = config.source_format ?? 'yaml'
-  const current = `${config.model.provider_config}/${config.model.name}`
-  const tools = Object.entries(config.compiled_definition.tools ?? {}).filter(
-    ([, tool]) => tool.enabled,
-  )
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col">
@@ -73,49 +66,27 @@ export function AssistantConfigPanel({
           />
         </div>
         <div className={mode === 'builder' ? 'flex flex-col gap-5' : 'hidden'}>
-          <Field>
-            <FieldLabel htmlFor="assistant-model">Model</FieldLabel>
-            {canManage ? (
-              <ModelPicker
-                id="assistant-model"
-                items={models}
-                value={value}
-                placeholder={current}
-                clearable={false}
-                query={query}
-                disabled={save.isPending}
-                onValueChange={(item) => {
-                  setSelectedId(item?.model.id ?? null)
-                  save.reset()
-                }}
-              />
-            ) : (
-              <Input id="assistant-model" readOnly value={current} />
-            )}
-          </Field>
-          <Field>
-            <FieldLabel htmlFor="assistant-instructions">Instructions</FieldLabel>
-            <Textarea
-              id="assistant-instructions"
-              readOnly
-              value={config.compiled_definition.instruction}
-              className="max-h-96 min-h-20 resize-y"
-            />
-          </Field>
-          {tools.length > 0 && (
-            <AgentConfigSectionCard title="Tools" action={null}>
-              <ul className="divide-y border-t">
-                {tools.map(([name, tool]) => (
-                  <AgentConfigToolSummary
-                    key={name}
-                    name={name}
-                    tool={tool}
-                    catalog={toolCatalog.data}
-                  />
-                ))}
-              </ul>
-            </AgentConfigSectionCard>
-          )}
+          <AgentConfigModelSelect
+            items={models}
+            value={value}
+            placeholder={`${config.model.name} · ${config.model.provider_config}`}
+            clearable={false}
+            query={query}
+            disabled={!canManage || save.isPending}
+            effort={config.compiled_definition.model.reasoning?.effort ?? ''}
+            pricingPending={pricingPending}
+            onValueChange={(model) => {
+              setSelectedId(model?.id ?? null)
+              save.reset()
+            }}
+          />
+          <AssistantBuilderFields
+            key={config.id}
+            orgId={orgId}
+            projectId={projectId}
+            config={config}
+            source={source}
+          />
         </div>
         {mode === 'yaml' && (
           <>
@@ -159,7 +130,7 @@ export function AssistantConfigPanel({
                 loading={save.isPending}
                 className="w-full sm:w-auto"
                 onClick={() => {
-                  if (selected !== undefined) save.mutate(selected.model, { onSuccess: onClose })
+                  if (selected !== undefined) save.mutate(selected, { onSuccess: onClose })
                 }}
               >
                 Save model
@@ -172,6 +143,31 @@ export function AssistantConfigPanel({
   )
 }
 
+function AssistantBuilderFields({
+  orgId,
+  projectId,
+  config,
+  source,
+}: {
+  orgId: string
+  projectId: string
+  config: AgentConfig
+  source: string
+}) {
+  const [session] = useState(() => createBasicConfigSession(source, config.source_format ?? 'yaml'))
+  const form = useAgentBuilderForm(
+    session,
+    undefined,
+    { orgId, projectId },
+    config.compiled_definition,
+  )
+  return session.initialDraft ? (
+    <AgentConfigBasicForm orgId={orgId} projectId={projectId} form={form} />
+  ) : (
+    <AgentConfigDiagnostics issues={session.diagnostics} />
+  )
+}
+
 function useAssistantModelEdit(
   orgId: string,
   projectId: string,
@@ -180,10 +176,14 @@ function useAssistantModelEdit(
   currentId: string | undefined,
 ) {
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const { models, query, selected } = useAssistantModels(orgId, projectId, {
+  const grants = useAssistantModels(orgId, projectId, {
     enabled: canManage,
-    selectedId,
+    selectedId: selectedId ?? currentId,
   })
+  const pricing = useClusterModelPricing(orgId, canManage)
+  const { query } = grants
+  const models = grants.models.map((item) => modelChoice(item, pricing))
+  const selected = models.find((model) => model.id === selectedId)
   const missing =
     query.isSuccess && !query.isFetching && !query.hasNextPage && selected === undefined
   if (selectedId !== null && (!canManage || selectedId === currentId || missing)) {
@@ -217,6 +217,15 @@ function useAssistantModelEdit(
         }),
       }),
   })
-  const value = selected ?? models.find((item) => item.model.id === currentId) ?? null
-  return { models, query, selected, value, dirty, setSelectedId, save }
+  const value = selected ?? models.find((model) => model.id === currentId) ?? null
+  return {
+    models,
+    query,
+    selected,
+    value,
+    dirty,
+    pricingPending: pricing.isPending,
+    setSelectedId,
+    save,
+  }
 }

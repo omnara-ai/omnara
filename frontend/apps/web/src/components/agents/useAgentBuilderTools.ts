@@ -113,6 +113,7 @@ export function useAgentBuilderTools(
   }: ToolPreviewDraft,
   scope: { orgId: string; projectId: string },
   format: ConfigSourceFormat,
+  enabled = true,
 ) {
   const request = useMemo(() => {
     try {
@@ -150,7 +151,7 @@ export function useAgentBuilderTools(
   const query = useAgentConfigTools(
     scope.orgId,
     scope.projectId,
-    request instanceof Error ? null : request,
+    !enabled || request instanceof Error ? null : request,
   )
   const error = request instanceof Error ? request : query.error
   const detail =

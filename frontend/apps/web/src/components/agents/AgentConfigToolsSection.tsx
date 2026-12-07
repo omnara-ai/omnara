@@ -27,6 +27,7 @@ export function AgentConfigToolsSection({
       tools={form.tools}
       reservedNames={form.reservedToolNames}
       resolvedTools={form.resolvedTools}
+      locked={form.locked}
       onToolsChange={form.setTools}
       onAddCustomTool={
         catalog

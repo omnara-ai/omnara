@@ -1,13 +1,9 @@
 import { exactNameGlob, useClusterModelPricing, useProjectModelGrants } from '@omnara/react'
-import type {
-  ConfiguredModelSummary,
-  DiscoveredModelPricing,
-  ProjectModelGrantEffectiveReasoning,
-  ProjectModelGrantListItem,
-} from '@omnara/sdk'
+import type { ConfiguredModelSummary, ProjectModelGrantEffectiveReasoning } from '@omnara/sdk'
 import { Brain } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from 'react'
 
+import { type ModelChoice, modelChoice } from '@/components/agents/agentConfigModelChoice'
 import { PlusIcon } from '@/components/icons'
 import { ModelPricingSummary } from '@/components/models/ModelPricing'
 import { GrantProjectModelDialog } from '@/components/projects/GrantProjectModelDialog'
@@ -27,11 +23,6 @@ import { useCompleteInfiniteQueryItems } from '@/hooks/use-complete-infinite-que
 import { useInfiniteQueryItems } from '@/hooks/use-infinite-query-items'
 import { useTypeaheadSearch } from '@/hooks/use-resource-list'
 import { useProjectPage } from '@/lib/use-project-page'
-
-interface ModelChoice extends ConfiguredModelSummary {
-  pricing: DiscoveredModelPricing | undefined
-  reasoning: ProjectModelGrantEffectiveReasoning
-}
 
 const ModelCombobox = createResourceCombobox<ModelChoice>({
   itemKey: (model) => model.id,
@@ -96,12 +87,7 @@ function useModelChoices(orgId: string, projectId: string, value: ModelSelection
     pageSize: 25,
   })
   const pricing = useClusterModelPricing(orgId)
-  const toChoice = ({ model, effective_reasoning }: ProjectModelGrantListItem): ModelChoice => ({
-    ...model,
-    pricing: pricing.pricingFor(model.model_provider_config_id, model.provider_model_slug),
-    reasoning: effective_reasoning,
-  })
-  const models = useInfiniteQueryItems(grantsQuery).map(toChoice)
+  const models = useInfiniteQueryItems(grantsQuery).map((item) => modelChoice(item, pricing))
   const matchesValue = (model: ConfiguredModelSummary) =>
     model.name === value.modelName && model.provider_config === value.providerConfig
   const listedSelected = models.find(matchesValue)
@@ -113,7 +99,9 @@ function useModelChoices(orgId: string, projectId: string, value: ModelSelection
   })
   const completeSelection = useCompleteInfiniteQueryItems(selectedQuery, lookupEnabled)
   const selected =
-    listedSelected ?? completeSelection.items.map(toChoice).find(matchesValue) ?? null
+    listedSelected ??
+    completeSelection.items.map((item) => modelChoice(item, pricing)).find(matchesValue) ??
+    null
   const displayedModels =
     selected && !models.some((model) => model.id === selected.id) ? [selected, ...models] : models
   const unavailable = lookupEnabled && completeSelection.isComplete && selected === null
@@ -144,7 +132,7 @@ function EffortSelect({
   inheritedEffort: string
   invalid: boolean
   disabled: boolean
-  onChange: (effort: string) => void
+  onChange?: (effort: string) => void
 }) {
   const items = value === '' || options.includes(value) ? options : [...options, value]
   const defaultLabel =
@@ -159,7 +147,7 @@ function EffortSelect({
       value={value === '' ? defaultEffortValue : value}
       disabled={disabled}
       onValueChange={(next) => {
-        onChange(next === defaultEffortValue ? '' : next)
+        onChange?.(next === defaultEffortValue ? '' : next)
       }}
     >
       <SelectTrigger
@@ -321,64 +309,47 @@ export function AgentConfigModelField({
 
   return (
     <>
-      <Field>
-        {inheritLabel === undefined ? (
-          <RequiredFieldLabel htmlFor={id}>{label}</RequiredFieldLabel>
-        ) : (
-          <FieldLabel htmlFor={id}>{label}</FieldLabel>
-        )}
-        <div role="group" aria-label="Model and reasoning effort" className="flex min-w-0">
-          <div className="min-w-0 flex-1">
-            <ModelCombobox
-              id={id}
-              triggerRef={modelTriggerRef}
-              triggerClassName="rounded-r-none focus-visible:z-10"
-              required={inheritLabel === undefined}
-              items={displayedModels}
-              value={selected}
-              onValueChange={(model) => {
-                onChange(selectionForModel(model, value.reasoningEffort))
+      <AgentConfigModelSelect
+        id={id}
+        label={label}
+        required={inheritLabel === undefined}
+        triggerRef={modelTriggerRef}
+        items={displayedModels}
+        value={selected}
+        search={search}
+        query={grantsQuery}
+        placeholder={
+          inheritLabel !== undefined && !grantsQuery.isPending
+            ? inheritLabel
+            : modelPlaceholder(grantsQuery.isPending, models.length === 0 && search.search === '')
+        }
+        disabled={grantsQuery.isError || selectedQuery.isError}
+        action={
+          project?.access.can_manage_access && (
+            <Button
+              variant="ghost"
+              className="h-9 w-full justify-start px-2"
+              onClick={() => {
+                setGrantOpen(true)
               }}
-              search={search}
-              query={grantsQuery}
-              placeholder={
-                inheritLabel !== undefined && !grantsQuery.isPending
-                  ? inheritLabel
-                  : modelPlaceholder(
-                      grantsQuery.isPending,
-                      models.length === 0 && search.search === '',
-                    )
-              }
-              disabled={grantsQuery.isError || selectedQuery.isError}
-              action={
-                project?.access.can_manage_access && (
-                  <Button
-                    variant="ghost"
-                    className="h-9 w-full justify-start px-2"
-                    onClick={() => {
-                      setGrantOpen(true)
-                    }}
-                  >
-                    <PlusIcon className="size-4" />
-                    Share models…
-                  </Button>
-                )
-              }
-            />
-          </div>
-          <EffortSelect
-            value={value.reasoningEffort}
-            options={effortOptions}
-            defaultEffort={selected?.reasoning.default_reasoning_effort ?? ''}
-            inheritedEffort={inheritedReasoningEffort}
-            invalid={effortUnsupported}
-            disabled={selected === null || (effortOptions.length === 0 && !effortUnsupported)}
-            onChange={(reasoningEffort) => {
-              onChange({ ...value, reasoningEffort })
-            }}
-          />
-        </div>
-        <ModelPricingHint model={selected} pricingPending={pricingPending} />
+            >
+              <PlusIcon className="size-4" />
+              Share models…
+            </Button>
+          )
+        }
+        effort={value.reasoningEffort}
+        effortOptions={effortOptions}
+        effortInvalid={effortUnsupported}
+        inheritedReasoningEffort={inheritedReasoningEffort}
+        pricingPending={pricingPending}
+        onValueChange={(model) => {
+          onChange(selectionForModel(model, value.reasoningEffort))
+        }}
+        onEffortChange={(reasoningEffort) => {
+          onChange({ ...value, reasoningEffort })
+        }}
+      >
         <ResourceNameFieldError value={value.providerConfig} fieldLabel="Provider config name" />
         <ResourceNameFieldError value={value.modelName} fieldLabel="Model name" />
         {effortUnsupported && (
@@ -410,7 +381,7 @@ export function AgentConfigModelField({
             }}
           />
         )}
-      </Field>
+      </AgentConfigModelSelect>
       <GrantProjectModelDialog
         onCloseAutoFocus={(event) => {
           event.preventDefault()
@@ -422,5 +393,66 @@ export function AgentConfigModelField({
         projectId={projectId}
       />
     </>
+  )
+}
+
+export function AgentConfigModelSelect({
+  id = 'agent-config-model',
+  label = 'Model',
+  required = true,
+  effort,
+  effortOptions = [],
+  effortInvalid = false,
+  inheritedReasoningEffort = '',
+  pricingPending,
+  onEffortChange,
+  children,
+  ...combobox
+}: Omit<ComponentProps<typeof ModelCombobox>, 'id' | 'required' | 'triggerClassName'> & {
+  id?: string
+  label?: string
+  required?: boolean
+  effort: string
+  effortOptions?: string[]
+  effortInvalid?: boolean
+  inheritedReasoningEffort?: string
+  pricingPending: boolean
+  onEffortChange?: (effort: string) => void
+  children?: ReactNode
+}) {
+  const selected = combobox.value
+  return (
+    <Field>
+      {required ? (
+        <RequiredFieldLabel htmlFor={id}>{label}</RequiredFieldLabel>
+      ) : (
+        <FieldLabel htmlFor={id}>{label}</FieldLabel>
+      )}
+      <div role="group" aria-label="Model and reasoning effort" className="flex min-w-0">
+        <div className="min-w-0 flex-1">
+          <ModelCombobox
+            id={id}
+            triggerClassName="rounded-r-none focus-visible:z-10"
+            required={required}
+            {...combobox}
+          />
+        </div>
+        <EffortSelect
+          value={effort}
+          options={effortOptions}
+          defaultEffort={selected?.reasoning.default_reasoning_effort ?? ''}
+          inheritedEffort={inheritedReasoningEffort}
+          invalid={effortInvalid}
+          disabled={
+            onEffortChange === undefined ||
+            selected === null ||
+            (effortOptions.length === 0 && !effortInvalid)
+          }
+          onChange={onEffortChange}
+        />
+      </div>
+      <ModelPricingHint model={selected} pricingPending={pricingPending} />
+      {children}
+    </Field>
   )
 }

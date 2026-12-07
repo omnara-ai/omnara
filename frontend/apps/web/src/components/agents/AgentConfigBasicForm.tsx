@@ -55,6 +55,7 @@ export function AgentConfigBasicForm({
             value={form.instruction}
             placeholder="You are a research assistant. When given a topic, gather sources and produce a short summary with citations."
             className="max-h-96 min-h-20 resize-y"
+            readOnly={form.locked}
             onChange={(event) => {
               form.setInstruction(event.target.value)
             }}
@@ -66,7 +67,7 @@ export function AgentConfigBasicForm({
           <Separator className="flex-1" />
           <span className="text-muted-foreground shrink-0 text-xs">Optional</span>
         </div>
-        <div className="flex flex-col gap-3">
+        <fieldset disabled={form.locked} className="flex min-w-0 flex-col gap-3">
           {form.isManaged('machine_sources') && (
             <AgentConfigMachineSourcesField
               orgId={orgId}
@@ -131,14 +132,16 @@ export function AgentConfigBasicForm({
               onChange={form.setMemoryStores}
             />
           )}
-          <Collapsible className="pt-2">
-            <CollapsibleTrigger className="text-muted-foreground hover:text-foreground focus-visible:ring-ring group flex items-center gap-1.5 rounded-sm py-1 text-left text-sm focus-visible:ring-2 focus-visible:ring-offset-2">
-              <ChevronRightIcon className="size-3.5 transition-transform group-data-[state=open]:rotate-90" />
-              Advanced
-            </CollapsibleTrigger>
-            <CollapsibleContent
-              forceMount
-              className="flex flex-col gap-3 pt-4 data-[state=closed]:hidden"
+        </fieldset>
+        <Collapsible className="pt-1">
+          <CollapsibleTrigger className="text-muted-foreground hover:text-foreground focus-visible:ring-ring group flex items-center gap-1.5 rounded-sm py-1 text-left text-sm focus-visible:ring-2 focus-visible:ring-offset-2">
+            <ChevronRightIcon className="size-3.5 transition-transform group-data-[state=open]:rotate-90" />
+            Advanced
+          </CollapsibleTrigger>
+          <CollapsibleContent asChild forceMount>
+            <fieldset
+              disabled={form.locked}
+              className="flex min-w-0 flex-col gap-3 pt-4 data-[state=closed]:hidden"
             >
               {advanced}
               {form.isManaged('git_credentials') && (
@@ -152,9 +155,9 @@ export function AgentConfigBasicForm({
               {form.isManaged('code_mode') && (
                 <AgentConfigCodeModeField value={form.codeMode} onChange={form.setCodeMode} />
               )}
-            </CollapsibleContent>
-          </Collapsible>
-        </div>
+            </fieldset>
+          </CollapsibleContent>
+        </Collapsible>
       </div>
     </FieldGroup>
   )

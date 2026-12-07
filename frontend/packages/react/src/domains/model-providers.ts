@@ -114,14 +114,14 @@ export function catalogPricing(
   return models.find((model) => model.pricing && dated.test(model.slug))?.pricing
 }
 
-export function useClusterModelPricing(orgID: string): ModelPricingLookup {
+export function useClusterModelPricing(orgID: string, enabled = true): ModelPricingLookup {
   const client = useOmnaraClient()
-  const providersQuery = useModelProviders(orgID, { pageSize: 100 })
+  const providersQuery = useModelProviders(orgID, { pageSize: 100, enabled })
   const { fetchNextPage, hasNextPage, isError, isFetching } = providersQuery
   useEffect(() => {
-    if (!hasNextPage || isFetching || isError) return
+    if (!enabled || !hasNextPage || isFetching || isError) return
     void fetchNextPage()
-  }, [fetchNextPage, hasNextPage, isError, isFetching])
+  }, [enabled, fetchNextPage, hasNextPage, isError, isFetching])
   const clusterProviders = (providersQuery.data?.pages ?? [])
     .flatMap((page) => page.data)
     .filter((provider) => provider.management_kind === 'cluster')
@@ -129,6 +129,7 @@ export function useClusterModelPricing(orgID: string): ModelPricingLookup {
     queries: clusterProviders.map((provider) => ({
       ...getModelCatalogOptions({ path: { orgID, modelProviderConfigID: provider.id }, client }),
       staleTime: modelCatalogStaleTime,
+      enabled,
     })),
   })
   const catalogByProvider = new Map<string, DiscoveredProviderModel[]>()
@@ -139,9 +140,10 @@ export function useClusterModelPricing(orgID: string): ModelPricingLookup {
     pricingFor: (modelProviderConfigID, providerModelSlug) =>
       catalogPricing(catalogByProvider.get(modelProviderConfigID) ?? [], providerModelSlug),
     isPending:
-      providersQuery.isPending ||
-      (hasNextPage && !isError) ||
-      catalogs.some((catalog) => catalog.isPending),
+      enabled &&
+      (providersQuery.isPending ||
+        (hasNextPage && !isError) ||
+        catalogs.some((catalog) => catalog.isPending)),
   }
 }
 

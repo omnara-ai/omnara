@@ -58,5 +58,12 @@ test('sets up an assistant from an empty organization, talks to it on the overvi
   await page.getByRole('link', { name: 'Overview', exact: true }).click()
   await expect(assistant.getByRole('textbox')).toHaveValue('Still thinking')
 
+  await assistant.getByRole('button', { name: 'Open agent' }).click()
+  await page.getByRole('button', { name: 'Agent configuration', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Builder', exact: true })).toBeVisible()
+  await expect(page.getByRole('textbox', { name: /^Instructions/ })).not.toBeEditable()
+  await expect(page.getByRole('button', { name: 'Add tools' })).toBeDisabled()
+  await expect(page.getByRole('button', { name: 'Save model' })).toBeVisible()
+
   expect(failures).toEqual([])
 })

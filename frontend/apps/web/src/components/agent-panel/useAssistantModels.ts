@@ -23,5 +23,5 @@ export function useAssistantModels(
   useEffect(() => {
     if (enabled && needsPage && nextCursor && !isFetching && !isError) void fetchNextPage()
   }, [enabled, needsPage, nextCursor, isFetching, isError, fetchNextPage])
-  return { query, models, selected }
+  return { query, models }
 }
