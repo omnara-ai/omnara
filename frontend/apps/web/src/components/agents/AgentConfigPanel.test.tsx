@@ -215,24 +215,41 @@ const upgraded = assistantConfig('d', 'upgraded-model', 'Help with Omnara 2.')
 const withSelectedModel = assistantConfig('a', toolModel.model.name, 'Help with Omnara 3.')
 
 async function renderAssistant(canManage: boolean, state: Agent['state'] = 'active') {
-  const edit = { status: 'failed', error: 'Model grant changed' }
+  const server = {
+    edit: { status: 'failed', error: 'Model grant changed' },
+    grantPages: [[plainModel, toolModel]],
+    failing: '',
+    held: Promise.resolve(),
+  }
   const api = fakeApi([
     ...[saved, upgraded, withSelectedModel].map((config) => ({
       method: 'GET',
       path: `${projectPath}/agent-configs/${config.id}`,
-      respond: () => Response.json(config),
+      respond: () =>
+        server.failing === config.id
+          ? jsonResponse({ code: 'unavailable', message: 'Try again.' }, 503)
+          : Response.json(config),
     })),
     { method: 'GET', path: '/api/v1/tool-catalog', respond: () => Response.json(catalog) },
     {
       method: 'GET',
       path: `${projectPath}/model-grants`,
-      respond: () => jsonResponse({ data: [plainModel, toolModel], next_cursor: null }),
+      respond: ({ url }) => {
+        const page = Number(url.searchParams.get('cursor') ?? 0)
+        return jsonResponse({
+          data: server.grantPages[page] ?? [],
+          next_cursor: page + 1 < server.grantPages.length ? String(page + 1) : null,
+        })
+      },
     },
     {
       method: 'POST',
       path: editPath,
-      respond: () =>
-        jsonResponse({ data: [{ target: { type: 'agent', agent_id: fakeId('agt') }, ...edit }] }),
+      respond: async () => {
+        await server.held
+        const target = { type: 'agent', agent_id: fakeId('agt') }
+        return jsonResponse({ data: [{ target, ...server.edit }] })
+      },
     },
   ])
   const onClose = vi.fn()
@@ -257,7 +274,7 @@ async function renderAssistant(canManage: boolean, state: Agent['state'] = 'acti
       dirtyRef={dirty}
     />
   )
-  const { rerender } = renderIntegration(dom.root, api, panel(saved, canManage))
+  const { cache, rerender } = renderIntegration(dom.root, api, panel(saved, canManage))
   await waitForUI(() => {
     expect(field('Instructions')).toMatchObject({ readOnly: true, value: 'Help with Omnara.' })
     expect([...dom.container.querySelectorAll('li')].map((row) => row.textContent)).toEqual([
@@ -268,11 +285,12 @@ async function renderAssistant(canManage: boolean, state: Agent['state'] = 'acti
   expect(dom.container.querySelectorAll('h2, #assistant-model')).toHaveLength(2)
   return {
     api,
-    edit,
+    cache,
+    server,
     onClose,
     dirty,
-    rerender: (config: AgentConfig, canManage: boolean) => {
-      rerender(panel(config, canManage))
+    rerender: (config: AgentConfig | null, canManage = true) => {
+      rerender(config && panel(config, canManage))
     },
   }
 }
@@ -303,7 +321,7 @@ async function selectToolModel() {
 }
 
 it('saves only the model of a managed assistant, from the Builder', async () => {
-  const { api, edit, onClose } = await renderAssistant(true)
+  const { api, server, onClose } = await renderAssistant(true)
   expect(button('Save model').disabled).toBe(true)
   await selectToolModel()
 
@@ -324,7 +342,7 @@ it('saves only the model of a managed assistant, from the Builder', async () => 
     expect(dom.container.querySelector('[role="alert"]')?.textContent).toBe('Model grant changed')
   })
   expect(onClose).not.toHaveBeenCalled()
-  edit.status = 'updated'
+  server.edit.status = 'updated'
   click('Save model')
   await waitForUI(() => {
     expect(onClose).toHaveBeenCalledOnce()
@@ -340,11 +358,84 @@ it('saves only the model of a managed assistant, from the Builder', async () => 
   })
 })
 
-it('keeps a model selection when the saved config is refreshed', async () => {
-  const { dirty, rerender } = await renderAssistant(true)
+it('finds the selected model across grant pages and saves its current name', async () => {
+  const { api, cache, dirty, onClose, server } = await renderAssistant(true)
+  await selectToolModel()
+  server.edit.status = 'updated'
+  server.grantPages = [
+    [projectModelGrant({ id: `mdl_${'e'.repeat(26)}`, name: toolModel.model.name })],
+    [plainModel],
+    [projectModelGrant({ name: 'renamed-model' })],
+  ]
+  await cache.invalidateQueries()
+  await waitForUI(() => {
+    expect(model()?.textContent).toContain('renamed-model')
+    expect(button('Save model').disabled).toBe(false)
+  })
+  click('Save model')
+  await waitForUI(() => {
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+  expect(api.requestsTo('POST', editPath)[0]?.body).toMatchObject({
+    edits: [{}, { value: 'renamed-model' }],
+  })
+
+  server.grantPages = [[plainModel]]
+  await cache.invalidateQueries()
+  await waitForUI(() => {
+    expect(model()?.textContent).toContain('saved-model')
+  })
+  expect(button('Save model').disabled).toBe(true)
+  expect(dirty.current).toBe(false)
+  server.grantPages = [[toolModel]]
+  await cache.invalidateQueries()
+  act(() => {
+    model()?.click()
+  })
+  await waitForUI(() => {
+    expect(document.querySelector('[role="option"]')?.textContent).toContain('tool-model')
+  })
+  expect(model()?.textContent).toContain('saved-model')
+  expect(button('Save model').disabled).toBe(true)
+})
+
+it('leaves a reopened panel open when an earlier save lands', async () => {
+  const { cache, onClose, rerender, server } = await renderAssistant(true)
+  await selectToolModel()
+  server.edit.status = 'updated'
+  let release!: () => void
+  server.held = new Promise((resolve) => {
+    release = resolve
+  })
+  click('Save model')
+  rerender(null)
+  rerender(saved)
+  expect(cache.isMutating()).toBe(1)
+  release()
+  await waitForUI(() => {
+    expect(cache.isMutating()).toBe(0)
+  })
+  expect(onClose).not.toHaveBeenCalled()
+})
+
+it('keeps a model selection while the current config is read again', async () => {
+  const { dirty, onClose, rerender, server } = await renderAssistant(true)
   await selectToolModel()
 
-  rerender(upgraded, true)
+  server.failing = upgraded.id
+  rerender(upgraded)
+  await waitForUI(() => {
+    expect(dom.container.textContent).toBe(
+      'Agent configurationCouldn’t load the agent config.RetryCancel editing',
+    )
+  })
+  expect(dirty.current).toBe(true)
+  vi.stubGlobal('confirm', () => false)
+  click('Cancel editing')
+  vi.unstubAllGlobals()
+  expect(onClose).not.toHaveBeenCalled()
+  server.failing = ''
+  click('Retry')
   await waitForUI(() => {
     expect(field('Instructions').value).toBe('Help with Omnara 2.')
   })
@@ -352,12 +443,12 @@ it('keeps a model selection when the saved config is refreshed', async () => {
   expect(button('Save model').disabled).toBe(false)
   expect(dirty.current).toBe(true)
 
-  rerender(withSelectedModel, true)
+  rerender(withSelectedModel)
   await waitForUI(() => {
     expect(button('Save model').disabled).toBe(true)
   })
   expect(dirty.current).toBe(false)
-  rerender(upgraded, true)
+  rerender(upgraded)
   await waitForUI(() => {
     expect(model()?.textContent).toContain('upgraded-model')
   })
@@ -368,7 +459,7 @@ it('keeps a model selection when the saved config is refreshed', async () => {
   expect(field('Model')).toMatchObject({ readOnly: true, value: 'openrouter/upgraded-model' })
   expect(buttons()).not.toContain('Save model')
   expect(dirty.current).toBe(false)
-  rerender(upgraded, true)
+  rerender(upgraded)
   expect(button('Save model').disabled).toBe(true)
 })
 
@@ -383,7 +474,7 @@ it.each([
     expect(buttons()).not.toContain('Save model')
     click('Close')
     expect(onClose).toHaveBeenCalledOnce()
-    expect(api.requests.map(({ method, url }) => `${method} ${url.pathname}`)).toEqual([
+    expect(api.requests.map(({ method, url }) => `${method} ${url.pathname}`).sort()).toEqual([
       `GET ${projectPath}/agent-configs/${saved.id}`,
       'GET /api/v1/tool-catalog',
     ])

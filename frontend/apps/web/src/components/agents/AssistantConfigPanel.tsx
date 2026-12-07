@@ -1,14 +1,8 @@
 import { useOmnaraClient, useToolCatalog } from '@omnara/react'
-import {
-  type AgentConfig,
-  type AgentConfigModel,
-  type AgentModel,
-  type ProjectModelGrantListItem,
-  sdk,
-} from '@omnara/sdk'
+import { type AgentConfig, type AgentModel, sdk } from '@omnara/sdk'
 import { getAgentQueryKey } from '@omnara/sdk/tanstack'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { type Ref, useImperativeHandle, useState } from 'react'
+import { type ReactNode, type Ref, useImperativeHandle, useState } from 'react'
 
 import { ModelPicker } from '@/components/agent-panel/pickers'
 import { useAssistantModels } from '@/components/agent-panel/useAssistantModels'
@@ -29,6 +23,7 @@ export function AssistantConfigPanel({
   agentId,
   config,
   source,
+  fallback,
   canManage,
   dirtyRef,
   onClose,
@@ -37,52 +32,28 @@ export function AssistantConfigPanel({
   orgId: string
   projectId: string
   agentId: string
-  config: AgentConfig
-  source: string
+  config: AgentConfig | null
+  source: string | undefined
+  fallback: ReactNode
   canManage: boolean
   dirtyRef?: Ref<boolean>
   onClose: () => void
   discardPrompt: string
 }) {
   const [mode, setMode] = useState<'builder' | 'yaml'>('builder')
-  const [selected, setSelected] = useState<ProjectModelGrantListItem | null>(null)
-  if (selected != null && (!canManage || selected.model.id === config.model.configured_model_id)) {
-    setSelected(null)
-  }
-  const dirty = selected != null
-  const client = useOmnaraClient()
-  const cache = useQueryClient()
+  const { models, query, selected, value, dirty, setSelectedId, save } = useAssistantModelEdit(
+    orgId,
+    projectId,
+    agentId,
+    canManage,
+    config?.model.configured_model_id,
+  )
   const toolCatalog = useToolCatalog()
-  const save = useMutation({
-    mutationFn: async (model: AgentModel) => {
-      const { data } = await sdk.editAgentConfigs({
-        client,
-        path: { orgID: orgId, projectID: projectId },
-        body: {
-          targets: [{ type: 'agent', agent_id: agentId }],
-          edits: [
-            { type: 'set', path: '/model/provider_config', value: model.provider_config },
-            { type: 'set', path: '/model/name', value: model.name },
-          ],
-        },
-      })
-      const result = data.data[0]
-      if (result?.status !== 'updated' && result?.status !== 'unchanged')
-        throw new Error(result?.error ?? 'Could not update the assistant model.')
-    },
-    onSuccess: async () => {
-      await cache.invalidateQueries({
-        queryKey: getAgentQueryKey({
-          client,
-          path: { orgID: orgId, projectID: projectId, agentID: agentId },
-        }),
-      })
-      onClose()
-    },
-  })
   useAgentUnsavedChangesWarning(dirty)
   useImperativeHandle(dirtyRef, () => dirty, [dirty])
+  if (config === null || source === undefined) return fallback
   const format = config.source_format ?? 'yaml'
+  const current = `${config.model.provider_config}/${config.model.name}`
   const tools = Object.entries(config.compiled_definition.tools ?? {}).filter(
     ([, tool]) => tool.enabled,
   )
@@ -105,23 +76,21 @@ export function AssistantConfigPanel({
           <Field>
             <FieldLabel htmlFor="assistant-model">Model</FieldLabel>
             {canManage ? (
-              <AssistantModelPicker
-                orgId={orgId}
-                projectId={projectId}
-                current={config.model}
-                selected={selected}
+              <ModelPicker
+                id="assistant-model"
+                items={models}
+                value={value}
+                placeholder={current}
+                clearable={false}
+                query={query}
                 disabled={save.isPending}
-                onSelect={(item) => {
-                  setSelected(item)
+                onValueChange={(item) => {
+                  setSelectedId(item?.model.id ?? null)
                   save.reset()
                 }}
               />
             ) : (
-              <Input
-                id="assistant-model"
-                readOnly
-                value={`${config.model.provider_config}/${config.model.name}`}
-              />
+              <Input id="assistant-model" readOnly value={current} />
             )}
           </Field>
           <Field>
@@ -186,11 +155,11 @@ export function AssistantConfigPanel({
               )}
               <Button
                 type="button"
-                disabled={!dirty || save.isPending}
+                disabled={selected === undefined || save.isPending}
                 loading={save.isPending}
                 className="w-full sm:w-auto"
                 onClick={() => {
-                  if (selected != null) save.mutate(selected.model)
+                  if (selected !== undefined) save.mutate(selected.model, { onSuccess: onClose })
                 }}
               >
                 Save model
@@ -203,33 +172,51 @@ export function AssistantConfigPanel({
   )
 }
 
-function AssistantModelPicker({
-  orgId,
-  projectId,
-  current,
-  selected,
-  disabled,
-  onSelect,
-}: {
-  orgId: string
-  projectId: string
-  current: AgentConfigModel
-  selected: ProjectModelGrantListItem | null
-  disabled: boolean
-  onSelect: (item: ProjectModelGrantListItem | null) => void
-}) {
-  const { models, query } = useAssistantModels(orgId, projectId)
-  const active = models.find((item) => item.model.id === current.configured_model_id)
-  return (
-    <ModelPicker
-      id="assistant-model"
-      items={models}
-      value={selected ?? active ?? null}
-      placeholder={`${current.provider_config}/${current.name}`}
-      clearable={false}
-      query={query}
-      disabled={disabled}
-      onValueChange={onSelect}
-    />
-  )
+function useAssistantModelEdit(
+  orgId: string,
+  projectId: string,
+  agentId: string,
+  canManage: boolean,
+  currentId: string | undefined,
+) {
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const { models, query, selected } = useAssistantModels(orgId, projectId, {
+    enabled: canManage,
+    selectedId,
+  })
+  const missing =
+    query.isSuccess && !query.isFetching && !query.hasNextPage && selected === undefined
+  if (selectedId !== null && (!canManage || selectedId === currentId || missing)) {
+    setSelectedId(null)
+  }
+  const dirty = selectedId !== null
+  const client = useOmnaraClient()
+  const cache = useQueryClient()
+  const save = useMutation({
+    mutationFn: async (model: AgentModel) => {
+      const { data } = await sdk.editAgentConfigs({
+        client,
+        path: { orgID: orgId, projectID: projectId },
+        body: {
+          targets: [{ type: 'agent', agent_id: agentId }],
+          edits: [
+            { type: 'set', path: '/model/provider_config', value: model.provider_config },
+            { type: 'set', path: '/model/name', value: model.name },
+          ],
+        },
+      })
+      const result = data.data[0]
+      if (result?.status !== 'updated' && result?.status !== 'unchanged')
+        throw new Error(result?.error ?? 'Could not update the assistant model.')
+    },
+    onSuccess: () =>
+      cache.invalidateQueries({
+        queryKey: getAgentQueryKey({
+          client,
+          path: { orgID: orgId, projectID: projectId, agentID: agentId },
+        }),
+      }),
+  })
+  const value = selected ?? models.find((item) => item.model.id === currentId) ?? null
+  return { models, query, selected, value, dirty, setSelectedId, save }
 }

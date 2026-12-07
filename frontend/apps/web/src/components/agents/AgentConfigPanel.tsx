@@ -38,80 +38,88 @@ export function AgentConfigPanel({
   const [resetNonce, setResetNonce] = useState(0)
   const [preferredMode, setPreferredMode] = useState<AgentConfigMode>('builder')
   const [snapshot, setSnapshot] = useState<AgentConfig | null>(null)
-  if (
-    configQuery.data !== undefined &&
-    (snapshot === null || (managed && snapshot !== configQuery.data))
-  ) {
+  if (!managed && snapshot === null && configQuery.data !== undefined) {
     setSnapshot(configQuery.data)
   }
-  const { source, loadingSource, refetchSource } = useEditableSource(orgId, projectId, snapshot)
+  const config = managed ? (configQuery.data ?? null) : snapshot
+  const { source, loadingSource, refetchSource } = useEditableSource(orgId, projectId, config)
   const editable = canManage && agent.state !== 'archived'
+  const fallback =
+    configQuery.isPending || loadingSource ? (
+      <>
+        <h2 className="type-card-title">Agent configuration</h2>
+        <Spinner className="mx-auto my-8" />
+      </>
+    ) : (
+      <>
+        <h2 className="type-card-title">Agent configuration</h2>
+        <div className="flex items-center gap-3">
+          <p className="text-muted-foreground text-sm">Couldn&rsquo;t load the agent config.</p>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              void (config === null ? configQuery.refetch() : refetchSource())
+            }}
+          >
+            Retry
+          </Button>
+        </div>
+        <div className="pinned-actions mt-auto flex border-t py-3">
+          <Button
+            type="button"
+            variant="ghost"
+            onClick={() => {
+              if (dirtyRef.current && !window.confirm(discardConfigEditsPrompt)) return
+              onClose()
+            }}
+          >
+            Cancel editing
+          </Button>
+        </div>
+      </>
+    )
 
   return (
     <div className="flex min-h-full flex-col gap-4">
-      {snapshot !== null && source !== undefined ? (
-        managed ? (
-          <AssistantConfigPanel
-            orgId={orgId}
-            projectId={projectId}
-            agentId={agent.id}
-            config={snapshot}
-            source={source}
-            canManage={editable}
-            dirtyRef={dirtyRef}
-            onClose={onClose}
-            discardPrompt={discardConfigEditsPrompt}
-          />
-        ) : (
-          <AgentConfigPanelEditor
-            key={String(resetNonce)}
-            orgId={orgId}
-            projectId={projectId}
-            agent={agent}
-            configId={snapshot.id}
-            source={source}
-            sourceFormat={snapshot.source_format}
-            compiledDefinition={snapshot.compiled_definition}
-            canManage={editable}
-            preferredMode={preferredMode}
-            onModeChange={setPreferredMode}
-            onDirtyChange={(dirty) => {
-              dirtyRef.current = dirty
-            }}
-            onDiscard={() => {
-              setSnapshot(configQuery.data ?? null)
-              setResetNonce((nonce) => nonce + 1)
-              dirtyRef.current = false
-            }}
-            onClose={onClose}
-          />
-        )
-      ) : configQuery.isPending || loadingSource ? (
-        <>
-          <h2 className="type-card-title">Agent configuration</h2>
-          <Spinner className="mx-auto my-8" />
-        </>
+      {managed ? (
+        <AssistantConfigPanel
+          orgId={orgId}
+          projectId={projectId}
+          agentId={agent.id}
+          config={config}
+          source={source}
+          fallback={fallback}
+          canManage={editable}
+          dirtyRef={dirtyRef}
+          onClose={onClose}
+          discardPrompt={discardConfigEditsPrompt}
+        />
+      ) : snapshot !== null && source !== undefined ? (
+        <AgentConfigPanelEditor
+          key={String(resetNonce)}
+          orgId={orgId}
+          projectId={projectId}
+          agent={agent}
+          configId={snapshot.id}
+          source={source}
+          sourceFormat={snapshot.source_format}
+          compiledDefinition={snapshot.compiled_definition}
+          canManage={editable}
+          preferredMode={preferredMode}
+          onModeChange={setPreferredMode}
+          onDirtyChange={(dirty) => {
+            dirtyRef.current = dirty
+          }}
+          onDiscard={() => {
+            setSnapshot(configQuery.data ?? null)
+            setResetNonce((nonce) => nonce + 1)
+            dirtyRef.current = false
+          }}
+          onClose={onClose}
+        />
       ) : (
-        <>
-          <h2 className="type-card-title">Agent configuration</h2>
-          <div className="flex items-center gap-3">
-            <p className="text-muted-foreground text-sm">Couldn&rsquo;t load the agent config.</p>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                void (snapshot === null ? configQuery.refetch() : refetchSource())
-              }}
-            >
-              Retry
-            </Button>
-          </div>
-          <div className="pinned-actions mt-auto flex border-t py-3">
-            <Button type="button" variant="ghost" onClick={onClose}>
-              Cancel editing
-            </Button>
-          </div>
-        </>
+        fallback
       )}
     </div>
   )
