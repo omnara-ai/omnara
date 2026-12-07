@@ -6,18 +6,83 @@ mode: "center"
 ---
 
 <Update
-  label="November 4, 2026"
+  label="December 5, 2026"
   rss={{
-    title: "Programmatic tool calls",
-    description: "Commands an agent runs can call its other tools, with results that stay out of the model's context."
+    title: "Code mode, budgets, and OpenTelemetry traces",
+    description: "Code mode, budgets and cost estimates, OpenTelemetry traces, agent messaging, scheduling, GitHub updates, new sandbox providers and examples, Windows Server for self-hosting, and fixes."
   }}
 >
 
-## Programmatic tool calls
+## Code mode, budgets, and OpenTelemetry traces
 
-Commands an agent runs with `run_command` can now call its tools with `omnarad call <tool> '<json input>'`. Results go only to the command, never into the model's context, so an agent can filter, join, or fan out many calls with pipes, `jq`, loops, and scripts and keep only what it needs. Commands can call MCP tools, custom tools, stored-file listings, reads, and searches, `web_search`, `web_fetch`, and integration reads, and each call follows the tool's permission mode. A custom tool call waits for the result your system submits, even after the command that made it stops waiting, so a rerun with the same `--idempotency-key` picks it up. `omnarad call tool_search` lists them with their input schemas and the output schemas of the JSON they print. Each successful call prints one JSON value, and the model is shown what the storage and web tools return, with examples of using them from scripts.
+Agents can now call their tools from the commands they run, you can cap model spend with budgets, and every agent turn exports as an OpenTelemetry trace. Also new: agents that message each other and schedule their own work, deeper GitHub integration, more sandbox providers, new example agents, and Windows Server for self-hosting.
 
-Enable it by setting `code_mode.enabled: true` in the agent's config; a `self` subagent inherits it. Commands can then call every tool that supports it; set `code_mode` on a tool or MCP server, or `code_mode.default_allowed`, to choose which. It does not change which tools the model can call. Agents sharing a machine run as the same OS user, so only use it on machines dedicated to one agent or to agents you trust equally. Machines need the next `omnarad` release. The Builder has a toggle under **Advanced**, and the agent's chat shows each command's calls under its `run_command` call. See [Calling tools from commands](/tools/built-in#calling-tools-from-commands).
+### Code mode
+
+Commands an agent runs with `run_command` can call its tools with `omnarad call <tool> '<json input>'`. Results go to the command instead of the model's context, so an agent can loop over a tool, filter results with pipes, `jq`, and scripts, and keep only what it needs. Commands can call MCP tools, custom tools, `storage_read`, `storage_list`, `storage_search`, `web_search`, `web_fetch`, and integration `read` tools, and each call follows the tool's permission mode. Turn it on with `code_mode.enabled: true` or the **Code mode** toggle under **Advanced** in the Builder. Anyone with access to the machine can call the agent's tools, so use it only on machines dedicated to agents you trust. Each call appears under its `run_command` call in the chat and in traces. See [Code mode](/agents/configuration#code-mode) and [Calling tools from commands](/tools/built-in#calling-tools-from-commands).
+
+### Budgets and cost estimates
+
+Cap model spend per day, week, month, or lifetime for an organization, project, agent profile, or agent. Once spend reaches a budget, new model calls stop until an admin raises it or the interval resets. Every model call now records a cost: the pricing you set on a configured model, else the cost the provider reports, else an estimate from list prices. Add budgets from the **Budgets** card on Usage pages, a profile's Usage tab, or an agent's sidebar, or with `omnara budgets`. See [Budgets](/organization/budgets) and [How costs are calculated](/organization/costs).
+
+### OpenTelemetry traces
+
+Every agent turn is an OpenTelemetry trace, with a span for each model call and tool call. View turns in the agent's **Traces** tab, or set up exporters on the **Traces** page to send finished turns to any OTLP/HTTP collector, with formats for Langfuse, Braintrust, and LangSmith. Send a `traceparent` header when you create an agent or send it input, and the turn joins your own trace. See [OpenTelemetry traces](/events/traces).
+
+### Agent messaging
+
+Let an agent message other agents in its project: specific agents, agents from a profile, or all other agents in the project. Choosing recipients also lets it list them and read their timelines, and you can turn any of these off or require approval under **Tools**. Access is one-way, and a message wakes an idle recipient. See [Agent messaging](/agents/configuration#agent-messaging).
+
+### Scheduling and background work
+
+- Add the scheduling tools and an agent can schedule messages to itself, once or on a recurring schedule, such as checking on a deploy in an hour. See [Scheduling](/tools/built-in#scheduling).
+- Schedule a message through the API with `scheduled_for`, up to 90 days ahead. See [Schedule a message](/events/sending-input#schedule-a-message).
+- When a command outlives its `run_command` call, the agent gets a message when it ends, so it doesn't need to poll. `watch_process` sends the agent output lines that match a pattern, such as a dev server's ready line. Waits on `run_command` and `read_process` now top out at 30 seconds. See [Background processes](/tools/built-in#background-processes).
+- Schedules have a **Run now** button and `omnara crons run`, and skip runs while the organization is out of credits.
+
+### GitHub
+
+- Agents working on a pull request show up as a check on it, linking to the agent's chat.
+- New tools let agents assign a pull request to themselves, resolve review threads, and list the repositories their Git credentials can reach.
+- `gh` on agent machines signs in with the agent's Git credentials, and with **Let agents push code** on, agents can also open pull requests and create issues.
+- New commits on a pull request reach the agent right away instead of waiting for its current turn to end.
+
+See [GitHub](/integrations/github).
+
+### Webhooks and custom tools
+
+Manage project, profile, and agent webhooks from one **Webhooks** tab in each project, and create a signing secret from the webhook dialog. The SDK can find and finish custom tool calls left unfinished across a project, including its subagents. See [Event webhooks](/events/webhooks) and [Custom tools](/tools/custom#recover-a-result-without-repeating-the-action).
+
+### More sandbox providers
+
+Novita and Agent37 join as sandbox providers, and self-hosted deployments can run machines as Docker containers on hosts you manage. Blaxel pools can limit machines' internet access to an allowlist. See [Sandbox providers](/machines/providers/overview) and [Docker machines](/self-hosting/docker-machines).
+
+### New example agents
+
+An in-app guide that shows your product's users how to do things on the page they're on, a PR video agent that records a pull request's change working and posts the video on the PR, and a dependency roll-up agent that turns Dependabot PRs into one passing PR a day. The examples docs also have live demos of apps built on Omnara. See [Examples](/examples/overview).
+
+### Self-hosting
+
+- Run the control plane natively on Windows Server, without Docker or a Linux VM. See [Windows](/self-hosting/windows).
+- Let models, MCP servers, webhooks, and `web_fetch` reach private network addresses you list. See [Private network egress](/self-hosting/configuration#private-network-egress).
+- Machines from Blaxel, E2B, Modal, Arker, Superserve, and Daytona now need the Omnara API on HTTPS, port 443, with a hostname.
+
+### Fixes and notes
+
+- Sandbox machines no longer store Omnara's machine token; the provider's proxy adds it to requests. Daytona API keys now need the `manage:secrets` permission.
+- Organizations can have more than one owner.
+- Omnara Cloud can top up credits automatically when your balance drops below a threshold you choose.
+- Agents accept audio files, and models that take audio input receive the audio itself.
+- The agent chat groups runs of tool calls into one line, such as "Reasoned, ran 3 commands", that expands into each step.
+- Edit many agent configs at once through the API, filter agents by activity state, and wait for one with `omnara agents wait`.
+- The Builder lists every MCP tool with a filter and keeps inline custom tools.
+- New OpenLake model provider preset, and Venice works as a model provider, including its costs.
+- Memory stores hold up to 100,000 files, and OpenRouter calls cut off mid-stream now count toward costs.
+- Slack inputs include files, tables, and forwarded messages from the thread.
+- Cron schedules with a timezone no longer run twice or skip a day when clocks change.
+- Credit errors say whether Omnara credits or your own provider key ran out, and retries after a model spends its whole output on reasoning ask it to think less.
+- Pressing Enter to confirm an IME candidate in Safari no longer sends the message.
+- A new [Failure handling](/agents/failure-handling) page explains what happens when each part of Omnara fails.
 
 </Update>
 
@@ -64,7 +129,6 @@ New onboarding starts from a prompt describing the agent you want and shows a di
 
 ### Agent improvements
 
-- Agents can wait up to five minutes for process output in one call instead of ten seconds, so long jobs need far fewer polls. Connected machines need `omnarad` 0.2.6 or later.
 - Long conversations compact based on the provider's token counts, and agents recover when a provider reports the context is too long.
 - Omnara-managed machines now run Ubuntu 26.04 with Python 3.14, PostgreSQL 18, and Redis 8. Start PostgreSQL with `pg_createcluster 18 main --start`. See [Default machine environment](/machines/pools#default-machine-environment).
 
