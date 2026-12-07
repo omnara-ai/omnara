@@ -142,14 +142,11 @@ export function AgentConfigToolsField({
         key={tool.name}
         tool={tool}
         catalog={catalog}
+        readOnly={saved !== undefined}
         allowDisable={canDisable}
-        onPermissionChange={
-          saved
-            ? undefined
-            : (mode) => {
-                setPermission(tool.name, mode)
-              }
-        }
+        onPermissionChange={(mode) => {
+          setPermission(tool.name, mode)
+        }}
         onRemove={
           included
             ? undefined
@@ -172,7 +169,7 @@ export function AgentConfigToolsField({
               size="icon"
               variant="ghost"
               className="text-muted-foreground size-10 sm:size-8"
-              disabled={availableTools.length === 0 && !onAddCustomTool}
+              disabled={!!saved || (availableTools.length === 0 && !onAddCustomTool)}
               aria-label="Add tools"
             >
               <PlusIcon />
@@ -207,9 +204,7 @@ export function AgentConfigToolsField({
     >
       {visibleTools.length > 0 && <div>{visibleTools.map(renderTool)}</div>}
       {children}
-      <AgentConfigIncludedTools defaultOpen={saved !== undefined}>
-        {includedTools.map(renderTool)}
-      </AgentConfigIncludedTools>
+      <AgentConfigIncludedTools>{includedTools.map(renderTool)}</AgentConfigIncludedTools>
     </AgentConfigSectionCard>
   )
 }
@@ -217,6 +212,7 @@ export function AgentConfigToolsField({
 export function AgentConfigToolRow({
   tool,
   catalog,
+  readOnly = false,
   onPermissionChange,
   onRemove,
   onEdit,
@@ -225,7 +221,8 @@ export function AgentConfigToolRow({
 }: {
   tool: ToolRowValue
   catalog?: ToolCatalog
-  onPermissionChange?: (mode: string) => void
+  readOnly?: boolean
+  onPermissionChange: (mode: string) => void
   onRemove?: () => void
   onEdit?: () => void
   permissionDisabled?: boolean
@@ -249,7 +246,7 @@ export function AgentConfigToolRow({
           entry={entry}
           allowDisable={allowDisable}
           disabled={permissionDisabled}
-          onChange={onPermissionChange}
+          onChange={readOnly ? undefined : onPermissionChange}
         />
         {onRemove && (
           <Button
@@ -257,6 +254,7 @@ export function AgentConfigToolRow({
             size="icon"
             variant="ghost"
             aria-label={`Remove ${tool.name}`}
+            disabled={readOnly}
             onClick={onRemove}
           >
             <Trash2Icon />
@@ -267,16 +265,10 @@ export function AgentConfigToolRow({
   )
 }
 
-function AgentConfigIncludedTools({
-  defaultOpen = false,
-  children,
-}: {
-  defaultOpen?: boolean
-  children: ReactNode[]
-}) {
+function AgentConfigIncludedTools({ children }: { children: ReactNode[] }) {
   if (children.length === 0) return null
   return (
-    <Collapsible defaultOpen={defaultOpen} className="border-y last:border-b-0">
+    <Collapsible className="border-y last:border-b-0">
       <Tooltip>
         <CollapsibleTrigger asChild>
           <TooltipTrigger className="text-muted-foreground group flex w-fit items-center gap-2 px-4 py-3 text-left text-sm sm:px-5">

@@ -376,12 +376,10 @@ async function renderAssistant(
   )
   await waitForUI(() => {
     expect(instructions()).toMatchObject({ readOnly: true, value: 'Help with Omnara.' })
-    expect(toolRows().sort()).toEqual([
-      'dashboard_click: Always allow',
-      'storage_read: Always allow',
-      'tool_search: Disabled',
-      'web_fetch: Always allow',
-    ])
+    expect(cache.getQueryState(getToolCatalogQueryKey({ client }))?.status).toBe(
+      toolCatalog ? 'success' : 'error',
+    )
+    if (toolCatalog) expect(button('Built-in tools').getAttribute('aria-expanded')).toBe('false')
   })
   expect(dom.container.querySelectorAll('h2, #agent-config-model')).toHaveLength(2)
   return {
@@ -446,7 +444,16 @@ async function selectToolModel() {
 
 it('saves only the model of a managed assistant, from the Builder', async () => {
   const { api, server, onClose } = await renderAssistant(true)
-  expect(unlocked()).toEqual(['Builder', 'YAML', 'saved-model · openrouter', 'Advanced', 'Close'])
+  expect(unlocked()).toEqual([
+    'Builder',
+    'YAML',
+    'saved-model · openrouter',
+    'About web_fetch',
+    'About dashboard_click',
+    'Built-in tools',
+    'Advanced',
+    'Close',
+  ])
   await selectToolModel()
 
   click('YAML')
@@ -629,9 +636,31 @@ it.each([
       ).toBe(true)
     })
     expect(model()).toMatchObject({ disabled: true, textContent: 'saved-model · openrouter' })
-    expect(unlocked()).toEqual(['Builder', 'YAML', 'Advanced', 'Close'])
+    expect(unlocked()).toEqual([
+      'Builder',
+      'YAML',
+      'About web_fetch',
+      'About dashboard_click',
+      'Built-in tools',
+      'Advanced',
+      'Close',
+    ])
     click('Advanced')
     expect(button('Advanced').getAttribute('aria-expanded')).toBe('false')
+    expect(button('Remove dashboard_click').disabled).toBe(true)
+    click('Built-in tools')
+    await waitForUI(() => {
+      expect(toolRows()).toEqual([
+        'web_fetch: Always allow',
+        'dashboard_click: Always allow',
+        'storage_read: Always allow',
+        'tool_search: Disabled',
+      ])
+    })
+    click('Built-in tools')
+    await waitForUI(() => {
+      expect(toolRows()).toHaveLength(2)
+    })
     click('Close')
     expect(onClose).toHaveBeenCalledOnce()
     expect(api.requests.map(({ method, url }) => `${method} ${url.pathname}`).sort()).toEqual([
@@ -658,15 +687,15 @@ it.each([
     },
   },
 ])('shows the compiled tools when the catalog is $condition', async ({ toolCatalog }) => {
-  const { api, cache, client } = await renderAssistant(false, 'active', toolCatalog, {
+  const { api } = await renderAssistant(false, 'active', toolCatalog, {
     ...saved,
     source: saved.source?.replace('  dashboard_click:', '  source_only_custom:'),
   })
+  if (toolCatalog) {
+    expect(button('Always ask')).toBeDefined()
+    click('Built-in tools')
+  }
   await waitForUI(() => {
-    expect(cache.getQueryState(getToolCatalogQueryKey({ client }))?.status).toBe(
-      toolCatalog ? 'success' : 'error',
-    )
-    if (toolCatalog) expect(button('Always ask')).toBeDefined()
     expect(toolRows().sort()).toEqual([
       'dashboard_click: Always allow',
       'storage_read: Always allow',
@@ -674,8 +703,13 @@ it.each([
       'web_fetch: Always allow',
     ])
   })
-  if (toolCatalog) expect(button('Built-in tools').getAttribute('aria-expanded')).toBe('true')
-  expect(unlocked()).toEqual(['Builder', 'YAML', 'Advanced', 'Close'])
+  expect(unlocked().filter((name) => !name.startsWith('About '))).toEqual([
+    'Builder',
+    'YAML',
+    ...(toolCatalog ? ['Built-in tools'] : []),
+    'Advanced',
+    'Close',
+  ])
   expect(api.requestsTo('GET', '/api/v1/tool-catalog')).toHaveLength(1)
 })
 
