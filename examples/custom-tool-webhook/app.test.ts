@@ -4,7 +4,7 @@ import { test } from 'node:test'
 
 import { createOmnaraClient } from '@omnara/sdk'
 
-import { createWebhookApp } from './app.js'
+import entrypoint, { createWebhookApp } from './app.js'
 
 const secret = Buffer.alloc(32, 7).toString('base64')
 const agentID = 'agt_5n6a2bfgik7mv4qtrwz3jehcyd'
@@ -62,7 +62,7 @@ function accepted() {
 }
 
 function receiver(apiFetch: typeof fetch) {
-  const app = createWebhookApp({
+  const { app } = createWebhookApp({
     client: createOmnaraClient({
       baseUrl: 'https://api.example.com/v1',
       fetch: apiFetch,
@@ -181,3 +181,53 @@ test('treats a result another delivery already submitted as done', { timeout: 50
   })
   assert.equal((await post()).status, 204)
 })
+
+test('a recovery pass submits results for calls that are still ready', { timeout: 5000 }, async () => {
+  const submitted: string[] = []
+  const { recover } = createWebhookApp({
+    client: createOmnaraClient({
+      baseUrl: 'https://api.example.com/v1',
+      maxRetries: 0,
+      fetch: async (url, init) => {
+        const request = new Request(url, init)
+        const path = new URL(request.url).pathname
+        if (request.method === 'GET' && path.endsWith('/tool-calls'))
+          return Response.json({ data: [readyCall()], next_cursor: null })
+        if (request.method === 'GET') return Response.json(readyCall())
+        assert.deepEqual(await request.json(), result)
+        submitted.push(path)
+        return accepted()
+      },
+    }),
+    orgID: 'org_5n6a2bfgik7mv4qtrwz3jehcyd',
+    projectID: 'proj_5n6a2bfgik7mv4qtrwz3jehcyd',
+    signingSecret: secret,
+  })
+  await recover()
+  assert.equal(submitted.length, 1)
+  assert.match(submitted[0] ?? '', new RegExp(`/tool-calls/${toolCallID}/result$`))
+})
+
+test(
+  'reads process.env when the platform passes a context object, as Vercel does',
+  { timeout: 5000 },
+  async (context) => {
+    context.mock.method(console, 'error', () => {})
+    Object.assign(process.env, {
+      OMNARA_API_KEY: 'omnara_pat_v1_test',
+      OMNARA_ORG_ID: 'org_5n6a2bfgik7mv4qtrwz3jehcyd',
+      OMNARA_PROJECT_ID: 'proj_5n6a2bfgik7mv4qtrwz3jehcyd',
+      OMNARA_API_URL: 'http://127.0.0.1:9/v1',
+      WEBHOOK_SIGNING_SECRET: secret,
+    })
+    const waited: Promise<unknown>[] = []
+    const response = await entrypoint.fetch(
+      new Request('https://example.vercel.app/webhook', { method: 'POST', body: '{}' }),
+      { waitUntil: (promise: Promise<unknown>) => waited.push(promise) },
+    )
+    // 400 means the signature check ran with the secret from process.env.
+    assert.equal(response.status, 400)
+    assert.equal(waited.length, 1)
+    await Promise.all(waited)
+  },
+)

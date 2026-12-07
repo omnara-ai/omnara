@@ -52,4 +52,10 @@ Each webhook runs the tool and submits its result before replying:
 - **Transient failure (`500` or timeout)**: Omnara times out deliveries after 5 seconds and redelivers with backoff for up to 10 minutes. Duplicate submissions return `409`, which the SDK treats as completed.
 - **Permanent rejection (`400`, `413`, `422`)**: Logged and acknowledged with `204` since retrying the same payload won't help.
 
+Redelivery stops after 10 minutes, so the receiver also runs a [recovery check](https://docs.omnara.com/tools/custom#schedule-finite-recovery-checks) that lists calls still `ready` and runs them:
+
+- **Locally** (`pnpm start`): at startup and every minute.
+- **Cloudflare**: every minute from a Cron Trigger in [wrangler.jsonc](wrangler.jsonc), and after a webhook if a minute has passed since the last check.
+- **Vercel**: after a webhook if a minute has passed since the last check, in the background with `waitUntil`. Hobby plans can't schedule a cron more than once a day, so a call that is still `ready` when traffic stops waits for the next webhook.
+
 Inline handling works because `text_length` is fast and repeatable. For slow or side-effecting tools, enqueue durable jobs with idempotency keys instead—see the [custom-tool](https://docs.omnara.com/tools/custom#typescript-helper) and [webhook](https://docs.omnara.com/events/webhooks) guides.

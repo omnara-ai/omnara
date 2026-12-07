@@ -8,7 +8,7 @@ import {
   type OmnaraClient,
   verifyEventWebhook,
 } from '@omnara/sdk'
-import { Hono } from 'hono'
+import { type Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 
 const textLength: CustomToolHandler = async ({ input }) =>
@@ -86,7 +86,21 @@ export function createWebhookApp(options: {
     }
     return c.body(null, 204)
   })
-  return app
+
+  async function recover() {
+    let cursor: string | undefined
+    do {
+      const page = await worker.check({ cursor })
+      for (const { call, outcome } of page.results) {
+        if (outcome.status === 'failed') {
+          console.error(`Recovery failed for ${call.toolCallID} (${describeError(outcome.error)}).`)
+        }
+      }
+      cursor = page.nextCursor ?? undefined
+    } while (cursor !== undefined)
+  }
+
+  return { app, recover }
 }
 
 type Env = Record<string, string | undefined>
@@ -111,15 +125,25 @@ export function createWebhookAppFromEnv(env: Env) {
   })
 }
 
-let cached: { key: string; app: Hono } | undefined
-const entrypoint = new Hono<{ Bindings: Env }>()
-entrypoint.all('*', (c) => {
-  const env: Env =
-    c.env && Object.keys(c.env).length > 0
-      ? c.env
-      : typeof process !== 'undefined'
-        ? process.env
-        : {}
+type Runtime = ReturnType<typeof createWebhookApp> & { key: string; lastRecovery: number; recovering?: Promise<void> }
+type WaitUntil = (promise: Promise<unknown>) => void
+
+let runtime: Runtime | undefined
+
+// Workers pass bindings as the second fetch argument; Vercel passes { waitUntil } there
+// and keeps the variables in process.env. Keep only string values from both.
+function readEnv(bindings: unknown): Env {
+  const env: Env = {}
+  const sources = [typeof process !== 'undefined' ? process.env : {}, bindings ?? {}]
+  for (const source of sources) {
+    for (const [name, value] of Object.entries(source as Record<string, unknown>)) {
+      if (typeof value === 'string') env[name] = value
+    }
+  }
+  return env
+}
+
+function runtimeFor(env: Env): Runtime {
   const key = JSON.stringify([
     env.OMNARA_API_KEY,
     env.OMNARA_ORG_ID,
@@ -128,8 +152,48 @@ entrypoint.all('*', (c) => {
     env.OMNARA_API_URL,
     env.WEBHOOK_SIGNING_SECRET,
   ])
-  if (!cached || cached.key !== key) cached = { key, app: createWebhookAppFromEnv(env) }
-  return cached.app.fetch(c.req.raw)
+  if (runtime?.key !== key) runtime = { ...createWebhookAppFromEnv(env), key, lastRecovery: 0 }
+  return runtime
+}
+
+// Webhook redelivery stops after ten minutes, so a recovery pass picks up calls that are
+// still ready after that. Run at most one pass a minute.
+function recoverIfDue(current: Runtime): Promise<void> | undefined {
+  if (current.recovering || Date.now() - current.lastRecovery < 60_000) return undefined
+  current.lastRecovery = Date.now()
+  current.recovering = current
+    .recover()
+    .catch((error: unknown) => console.error(`Recovery check failed (${describeError(error)}).`))
+    .finally(() => {
+      current.recovering = undefined
+    })
+  return current.recovering
+}
+
+function waitUntilFor(c: Context): WaitUntil | undefined {
+  try {
+    const ctx = c.executionCtx
+    return (promise) => ctx.waitUntil(promise)
+  } catch {
+    const context = c.env as { waitUntil?: unknown } | undefined
+    const waitUntil = context?.waitUntil
+    return typeof waitUntil === 'function' ? (promise) => waitUntil.call(context, promise) : undefined
+  }
+}
+
+const entrypoint = new Hono()
+entrypoint.all('*', async (c) => {
+  const current = runtimeFor(readEnv(c.env))
+  const response = await current.app.fetch(c.req.raw)
+  const pass = recoverIfDue(current)
+  if (pass) waitUntilFor(c)?.(pass)
+  return response
 })
 
-export default entrypoint
+// Cloudflare Cron Triggers (wrangler.jsonc) call this once a minute.
+const scheduled = (_controller: unknown, bindings: unknown, ctx: { waitUntil: WaitUntil }) => {
+  const pass = recoverIfDue(runtimeFor(readEnv(bindings)))
+  if (pass) ctx.waitUntil(pass)
+}
+
+export default Object.assign(entrypoint, { scheduled })

@@ -59,9 +59,21 @@ your app
 - **Privacy**: Password, card, and OTP field values are automatically redacted. Add `data-guide-private` to any element containing sensitive values (tokens, salaries, account numbers) so the guide can still point at it without sending its contents.
 - **Product knowledge**: Configured in [agent.yaml](agent.yaml) from a docs MCP server, a public docs site via `web_fetch`, or markdown files in an Omnara [memory store](https://docs.omnara.com/agents/configuration#memory-stores).
 
+## What it has been tested on
+
+- Omnara's own dashboard (React, Radix dialogs and menus, a strict Content-Security-Policy): creating and revoking API keys, inviting members, adding secrets, creating projects, connecting Slack and a model provider, in both modes.
+- Each knowledge source against that dashboard, with the same questions. With no source at all, walkthroughs still worked from the page, and concept questions got "I can't tell from this page" instead of a guess.
+- One model, `anthropic/claude-sonnet-5.5`. The first highlight took 3 to 8 seconds and each later step about 3.
+
 ## Limitations
 
-- Cannot see inside iframes, `<canvas>`, custom code editors, or native `confirm()` dialogs.
-- Snapshots cap at 180 controls and 140 lines of text; icon-only buttons need accessible labels (`aria-label`) to be named accurately.
-- "Do it for me" relies on the model choosing `submit` over `click` for final actions—use `showOnly` when handling money or regulated data.
-- [`guide/`](guide) is a reference implementation you copy and own. Review error handling (e.g., 409/402 responses) and serve over HTTPS (required for Web Locks multi-tab coordination) before shipping to production.
+- Content inside iframes or drawn on a `<canvas>`, and custom code editors.
+- The browser's own `confirm()` boxes: the user answers those; the guide can't see them.
+- Very large pages: a snapshot lists the first 180 controls and 140 lines of text.
+- Controls it can't name or see: an icon-only button with no label, or a clickable element with neither a role nor a pointer cursor. Give them a role and a name (`aria-label`); that fixes the guide and your app's accessibility together.
+- Component libraries other than Radix-style ones haven't been tried.
+- "Do it for me" relies on the agent using `submit`, not `click`, for final actions. The instruction says so and Omnara then requires approval, but nothing on the page forces it. Use `showOnly` where that isn't good enough, such as when the app moves money or handles regulated data.
+- More than one tab: only the tab the user last sent a message from runs steps. That uses the browser's Web Locks, which need HTTPS or localhost; on a plain HTTP page every open tab runs them.
+- A renamed user keeps their profile and history, and the agent is told the new name, but the profile keeps the name it was created with.
+- Errors from Omnara: any 409 on a message (a full backlog, no credits) is treated like an ended conversation and starts a new one, and the user only sees "The guide is unavailable right now". Tell those cases apart to suit your app.
+- [`guide/`](guide) is a reference implementation you copy and own; fixes made here don't reach your copy.
