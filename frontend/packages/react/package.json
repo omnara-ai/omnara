@@ -24,7 +24,7 @@
   "devDependencies": {
     "@tanstack/react-query": "^5.108.4",
     "@types/react": "^19.3.3",
-    "ai": "7.0.185",
+    "ai": "7.0.186",
     "react": "^19.3.1",
     "typescript": "^5.6.0",
     "vitest": "5.1.2"
