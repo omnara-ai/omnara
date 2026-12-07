@@ -22,7 +22,7 @@
     "react": "^19.0.0"
   },
   "devDependencies": {
-    "@tanstack/react-query": "^5.108.3",
+    "@tanstack/react-query": "^5.108.4",
     "@types/react": "^19.0.0",
     "ai": "7.0.179",
     "react": "^19.3.1",
