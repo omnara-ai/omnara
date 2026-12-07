@@ -294,7 +294,12 @@ export function clickBlocker(element: Element): 'gone' | 'disabled' | null {
 
 export interface PageLine {
   text: string
+  scope?: Element
   target?: { element: Element; clickable: boolean; offScreen: boolean }
+}
+
+export function guidanceScope(element: Element) {
+  return element.closest('dialog,[role="dialog"],[role="alertdialog"]') ?? element.closest('form')
 }
 
 export function readPage(root: Element): PageLine[] {
@@ -302,34 +307,44 @@ export function readPage(root: Element): PageLine[] {
   let room = maxCharacters
   let controls = 0
   let textLines = 0
-  let textParent: Element | null = null
+  let textOrigin: Element | null = null
   let textParts: string[] = []
 
-  function add(text: string, target?: PageLine['target']) {
+  function add(text: string, origin?: Element | null, target?: PageLine['target']) {
     if (room < 0) return
     room -= text.length + 1 + (target == null ? 0 : maxSuffix)
-    lines.push(room < 0 ? { text: '(truncated)' } : { text, target })
+    const scope = origin == null ? undefined : (guidanceScope(origin) ?? undefined)
+    lines.push(room < 0 ? { text: '(truncated)', scope } : { text, target, scope })
   }
   function flush() {
     if (textParts.length > 0) {
-      add(`text: ${clean(textParts.join(' · '), 200)}`)
+      add(`text: ${clean(textParts.join(' · '), 200)}`, textOrigin)
       textLines++
     }
-    textParent = null
+    textOrigin = null
     textParts = []
   }
-  function push(text: string, target?: PageLine['target']) {
+  function push(origin: Element, text: string, target?: PageLine['target']) {
     flush()
-    add(text, target)
+    add(text, origin, target)
   }
-  function addText(parent: Element | null, text: string) {
+  function addText(origin: Element, text: string) {
     if (text === '' || textLines >= maxTextLines) return
-    if (textParent !== parent) flush()
-    textParent = parent
+    if (
+      textOrigin &&
+      (textOrigin.parentElement !== origin.parentElement ||
+        guidanceScope(textOrigin) !== guidanceScope(origin))
+    )
+      flush()
+    textOrigin = origin
     textParts.push(text)
   }
   function addPointable(element: Element, text: string) {
-    push(text, isVisible(element) ? { element, clickable: false, offScreen: false } : undefined)
+    push(
+      element,
+      text,
+      isVisible(element) ? { element, clickable: false, offScreen: false } : undefined,
+    )
   }
   function addControl(element: Element) {
     if (!isVisible(element)) return
@@ -337,7 +352,7 @@ export function readPage(root: Element): PageLine[] {
     if (controls > maxControls) return
     const rect = element.getBoundingClientRect()
     const offScreen = rect.bottom < 0 || rect.top > window.innerHeight
-    push(describeControl(element), { element, clickable: true, offScreen })
+    push(element, describeControl(element), { element, clickable: true, offScreen })
   }
   function table(element: HTMLTableElement) {
     const heads = [...element.querySelectorAll('thead th')]
@@ -345,7 +360,7 @@ export function readPage(root: Element): PageLine[] {
       .map((cell) => clean(shownText(cell), 30))
     const rows = [...element.querySelectorAll('tbody tr')].filter(isShown)
     const columns = heads.some((head) => head !== '') ? `: ${heads.join(' | ')}` : ''
-    push(`table${columns} (${String(rows.length)} rows)`)
+    push(element, `table${columns} (${String(rows.length)} rows)`)
     rows.slice(0, maxTableRows).forEach((row) => {
       if (isControl(row)) {
         addControl(row)
@@ -356,7 +371,7 @@ export function readPage(root: Element): PageLine[] {
       walk(row, 'written')
     })
     if (rows.length > maxTableRows) {
-      push(`  (${String(rows.length - maxTableRows)} more rows not shown)`)
+      push(element, `  (${String(rows.length - maxTableRows)} more rows not shown)`)
     }
   }
   function walk(node: Element, text: 'unwritten' | 'written') {
@@ -376,16 +391,16 @@ export function readPage(root: Element): PageLine[] {
       } else if (child.matches(landmark)) {
         const role = child.getAttribute('role') ?? landmarkNames.get(child.tagName) ?? 'region'
         const name = child.getAttribute('aria-label')
-        push(`-- ${role}${name == null ? '' : ` "${name}"`}`)
+        push(child, `-- ${role}${name == null ? '' : ` "${name}"`}`)
         walk(child, 'unwritten')
-        push(`-- end ${role}`)
+        push(child, `-- end ${role}`)
       } else if (child.matches(heading)) {
         const text = describeHeading(child)
         if (text !== '') addPointable(child, text)
         walk(child, 'written')
       } else if (child.matches(notice)) {
         const text = clean(shownText(child), 200)
-        if (text !== '') push(`notice: ${text}`)
+        if (text !== '') push(child, `notice: ${text}`)
         walk(child, 'written')
       } else if (child instanceof HTMLTableElement) {
         table(child)
@@ -394,10 +409,10 @@ export function readPage(root: Element): PageLine[] {
           (term) =>
             `${clean(shownText(term), 40)}: ${clean(shownText(term.nextElementSibling), 80)}`,
         )
-        if (pairs.length > 0) push(`details: ${pairs.join('; ')}`)
+        if (pairs.length > 0) push(child, `details: ${pairs.join('; ')}`)
         walk(child, 'written')
       } else if (hasOwnText(child)) {
-        addText(child.parentElement, clean(shownText(child), 200))
+        addText(child, clean(shownText(child), 200))
         walk(child, 'written')
       } else {
         walk(child, 'unwritten')
@@ -410,6 +425,7 @@ export function readPage(root: Element): PageLine[] {
   if (root !== document.body) {
     add(
       `Open dialog: "${accessibleName(root) || 'untitled'}" (the page behind it is blocked until it closes)`,
+      root,
     )
   }
   walk(root, 'unwritten')

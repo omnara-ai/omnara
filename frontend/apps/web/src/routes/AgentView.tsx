@@ -70,6 +70,7 @@ function useAgentViewMode(): AgentViewMode {
 /** The agent's event log, chat or traces, whichever view the route names. */
 function AgentViewBody({
   view,
+  managedAssistant,
   chat,
   currentActorId,
   orgId,
@@ -80,6 +81,7 @@ function AgentViewBody({
   initialSpanId,
 }: {
   view: AgentViewMode
+  managedAssistant: boolean
   chat: ReturnType<typeof useAgentChat>
   currentActorId: ReturnType<typeof useCurrentActorId>
   orgId: string
@@ -104,6 +106,7 @@ function AgentViewBody({
     )
   return (
     <AgentConversation
+      managedAssistant={managedAssistant}
       chat={chat}
       currentActorId={currentActorId}
       orgID={orgId}
@@ -259,6 +262,7 @@ export function AgentView() {
           ) : (
             <main className="min-h-0 flex-1">
               <AgentViewBody
+                managedAssistant={data.managed}
                 view={view}
                 chat={chat}
                 currentActorId={currentActorId}

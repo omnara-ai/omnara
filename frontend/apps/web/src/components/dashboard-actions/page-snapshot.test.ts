@@ -178,6 +178,41 @@ it('expires a summary ref when the user opens the native disclosure', () => {
   expect(() => page.resolve(line, 'point')).toThrow(SnapshotChanged)
 })
 
+it('withdraws a point at a row action when its record label changes', () => {
+  document.body.innerHTML =
+    '<table><tbody><tr><td>Alpha</td><td><button>Remove</button></td></tr></tbody></table>'
+  const page = capturePage(() => '/')
+  const action = page.outline.split('\n').find((line) => line.startsWith('button "Remove"'))
+  const name = document.querySelector('td')
+  if (!action || !name) throw new Error('Missing row action')
+  name.textContent = 'Beta'
+  expect(() => page.resolve(action, 'point')).toThrow(SnapshotChanged)
+})
+
+it('requires a fresh outline to submit a form whose fields were replaced', () => {
+  document.body.innerHTML = '<form><input aria-label="Name"><button>Save</button></form>'
+  const page = capturePage(() => '/')
+  const save = page.outline.split('\n').find((line) => line.startsWith('button "Save"'))
+  const field = document.querySelector('input')
+  if (!save || !field) throw new Error('Missing form')
+  field.replaceWith(field.cloneNode())
+  expect(() => page.resolve(save, 'click')).toThrow(SnapshotChanged)
+})
+
+it('validates a point against its inline form while the event log updates', () => {
+  document.body.innerHTML =
+    '<p id="log">Starting</p><form><p>Sharing with Alpha</p><button>Share</button></form>'
+  const page = capturePage(() => '/')
+  const share = page.outline.split('\n').find((line) => line.startsWith('button "Share"'))
+  const log = document.querySelector('#log')
+  const selection = document.querySelector('form p')
+  if (!share || !log || !selection) throw new Error('Missing share form or event log')
+  log.textContent = 'Finished'
+  expect(page.resolve(share, 'point')).toBe(document.querySelector('button'))
+  selection.textContent = 'Sharing with Beta'
+  expect(() => page.resolve(share, 'point')).toThrow(SnapshotChanged)
+})
+
 it('keeps two input captures independent when one publishes a new outline', () => {
   document.body.innerHTML = '<button>Save</button>'
   const first = capturePage(() => '/')

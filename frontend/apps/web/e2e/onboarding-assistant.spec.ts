@@ -52,6 +52,7 @@ test('sets up an assistant in an empty organization and uses it from the overvie
   await expect(
     panel.getByText('Use the highlighted Invite user button.', { exact: true }),
   ).toBeVisible()
+  await expect(panel.getByRole('button', { name: /pointed at "Invite user"/i })).toBeVisible()
   await expect(page.getByRole('dialog', { name: 'Invite members' })).toHaveCount(0)
   await expect(panel.getByText(question, { exact: true })).toBeVisible()
   await panel.getByRole('textbox').fill('Still thinking')

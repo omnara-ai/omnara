@@ -119,12 +119,14 @@ function groupToolRuns(parts: MessagePart[]): (MessagePart | Step[])[] {
 
 export function AgentChatMessage({
   message,
+  managedAssistant = false,
   currentActorId,
   orgID,
   projectID,
   agentID,
 }: {
   message: OmnaraUIMessage
+  managedAssistant?: boolean
   currentActorId?: string
   orgID: string
   projectID: string
@@ -154,6 +156,7 @@ export function AgentChatMessage({
             return (
               <AgentToolGroup
                 key={part[0]?.id}
+                managedAssistant={managedAssistant}
                 parts={part}
                 scope={{ orgID, projectID, agentID }}
               />

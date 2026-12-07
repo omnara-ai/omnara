@@ -35,7 +35,7 @@ import { clickBlocker, describeOnPage } from './page-snapshot'
 import {
   type CapturedPage,
   capturePage,
-  type ClickReceipts,
+  type PageActionReceipts,
   PageChanged,
   releasePreviousPages,
 } from './page-view'
@@ -97,7 +97,7 @@ function pressDashboardLink(element: Element, link: HTMLAnchorElement, router: P
 
 export interface Surroundings {
   router: PageRouter | undefined
-  looking: () => AbortSignal
+  looking: PageActionHost['looking']
   whose: (call: { turnID: string; toolCallID: string }) => ReturnType<typeof whoseCall>
   page: PageActionHost['page']
   loadEarlierConversation: () => void
@@ -220,7 +220,7 @@ export function useAssistantPage(getContext: (snapshot: () => string) => string)
   const router = useRouter()
   const generation = useRef(0)
   const inputs = useMemo(() => new Map<string, CapturedPage>(), [])
-  const clicks = useMemo<ClickReceipts>(() => new Map(), [])
+  const receipts = useMemo<PageActionReceipts>(() => new Map(), [])
   const visibility = useMemo(() => pageActionVisibility(), [])
   useLayoutEffect(() => {
     const stop = visibility.watch()
@@ -237,7 +237,7 @@ export function useAssistantPage(getContext: (snapshot: () => string) => string)
   )
   return {
     inputs,
-    clicks,
+    receipts,
     visibility,
     context: (idempotencyKey: string) => {
       const location = () => JSON.stringify([generation.current, router.history.location.href])
@@ -263,7 +263,7 @@ export function usePageActions(
     | 'subscribeToolCallUpdates'
   >,
   viewerActorID: string | undefined,
-  { inputs, clicks, visibility }: ReturnType<typeof useAssistantPage>,
+  { inputs, receipts, visibility }: ReturnType<typeof useAssistantPage>,
   enabled: boolean,
   surface: Pick<Surroundings, 'point' | 'follow'>,
 ) {
@@ -287,18 +287,18 @@ export function usePageActions(
   const { events, subscribeToolCallUpdates } = chat
   const checkProposals = useRef<((events: UseAgentChatResult['events']) => void) | null>(null)
   useLayoutEffect(() => {
-    releasePreviousPages(inputs, clicks, events)
+    releasePreviousPages(inputs, receipts, events)
     for (const event of events) {
       if (event.event_kind === 'tool_result') visibility.completed(event.tool_call_id)
     }
-  }, [events, inputs, clicks, visibility])
+  }, [events, inputs, receipts, visibility])
   useLayoutEffect(() => {
     if (!enabled) return
     const stop = new AbortController()
     const page = createPageTools(
       pageActionHost({
         router,
-        looking: () => AbortSignal.any([stop.signal, visibility.signal()]),
+        looking: (id) => AbortSignal.any([stop.signal, visibility.signal(id)]),
         whose: (call) => {
           const owner = whoseNow(call)
           return owner.kind === 'ours' && !inputs.has(owner.key) ? { kind: 'another' } : owner
@@ -327,7 +327,7 @@ export function usePageActions(
           follow()
         },
       }),
-      clicks,
+      receipts,
     )
     const worker = createCustomToolWorker({ client, path: { orgID, projectID }, tools: page.tools })
     const checked = new Map<string, 'checking' | 'announced'>()
@@ -341,13 +341,13 @@ export function usePageActions(
       )
         return
       if (update.state === 'completed') {
-        clicks.delete(update.tool_call_id)
+        receipts.delete(update.tool_call_id)
         visibility.completed(update.tool_call_id)
       }
       if (
         update.state === 'ready' &&
         !visibility.accept(update.tool_call_id) &&
-        !clicks.has(update.tool_call_id)
+        receipts.get(update.tool_call_id)?.pressed == null
       )
         return
       if (
@@ -403,7 +403,7 @@ export function usePageActions(
     }
   }, [
     agentID,
-    clicks,
+    receipts,
     client,
     enabled,
     inputs,

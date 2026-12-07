@@ -208,13 +208,13 @@ func startWebE2EAssistant(t *testing.T, ctx context.Context) (string, string) {
 				call("config_tools", resultOutline("config_click"), `button "Built-in tools" collapsed`, "")
 			}
 		case requestContainsToolResult(body, "config_point", ""):
-			if fakeModelToolOutputContains(w, body, fail, "config_point", "The user can see it marked.") {
+			if fakeModelToolOutputContains(w, body, fail, "config_point", "Pointed at link") {
 				call("config_click", userOutline, `link "Agent configuration"`, "")
 			}
 		case strings.Contains(mustJSONString(body["input"]), "Point at Agent configuration, then click it"):
 			call("config_point", userOutline, `link "Agent configuration"`, "Your agent settings are here.")
 		case requestContainsToolResult(body, "point", ""):
-			if !fakeModelToolOutputContains(w, body, fail, "point", "The user can see it marked.") {
+			if !fakeModelToolOutputContains(w, body, fail, "point", "Pointed at button") {
 				return
 			}
 			writeOpenAIMessage(w, fail, "resp_done", "Use the highlighted Invite user button.")

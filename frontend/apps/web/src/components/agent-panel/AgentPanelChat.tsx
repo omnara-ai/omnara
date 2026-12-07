@@ -77,6 +77,7 @@ export function AgentPanelChat({
         )}
         <div className="min-h-0 flex-1">
           <AgentConversation
+            managedAssistant={agent?.managed === true}
             chat={chat}
             currentActorId={currentActorId}
             {...scope}

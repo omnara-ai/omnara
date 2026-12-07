@@ -5,6 +5,7 @@ import { isViewOnlyControl } from '@/lib/dashboard-page'
 
 import {
   describeOnPage,
+  guidanceScope,
   isOnPage,
   type PageLine,
   pageRoot,
@@ -20,12 +21,16 @@ export class SnapshotChanged extends Error {
   }
 }
 
-interface Target {
+interface SeenLine {
+  text: string
+  element?: WeakRef<Element>
+  scope?: WeakRef<Element>
+}
+
+interface Target extends SeenLine {
   element: WeakRef<Element>
   line: string
-  text: string
   clickable: boolean
-  viewOnly: boolean
   href: string | undefined
   row: string
 }
@@ -34,32 +39,25 @@ function hrefOf(element: Element) {
   return element instanceof HTMLAnchorElement ? element.href : undefined
 }
 
-interface SeenLine {
-  text: string
-  element?: WeakRef<Element>
-}
-
 function publish() {
   const root = pageRoot()
   const byRef = new Map<string, Target>()
   const lines: SeenLine[] = []
-  const outline = readPage(root).map(({ text, target }) => {
-    if (target == null) {
-      lines.push({ text })
-      return text
-    }
+  const outline = readPage(root).map(({ text, target, scope }) => {
+    const seen: SeenLine = { text, scope: scope && new WeakRef(scope) }
+    lines.push(seen)
+    if (target == null) return text
     const { element, clickable, offScreen } = target
     const [random] = crypto.getRandomValues(new BigUint64Array(1))
     const ref = `e${String(random)}`
     const line = `${text}${offScreen ? ' (off-screen)' : ''} [${ref}]`
-    const node = new WeakRef(element)
-    lines.push({ text, element: node })
+    seen.element = new WeakRef(element)
     byRef.set(ref, {
-      element: node,
+      element: seen.element,
+      scope: seen.scope,
       line: line.trim(),
       text: text.trim(),
       clickable,
-      viewOnly: isViewOnlyControl(element),
       href: hrefOf(element),
       row: rowContext(element),
     })
@@ -68,7 +66,11 @@ function publish() {
   return { root: new WeakRef(root), lines, outline: outline.join('\n'), byRef }
 }
 
-function sameLines(seen: SeenLine[], now: PageLine[]) {
+function sameLines(seen: SeenLine[], now: PageLine[], scope?: Element) {
+  if (scope != null) {
+    seen = seen.filter((line) => line.scope?.deref() === scope)
+    now = now.filter((line) => line.scope === scope)
+  }
   return (
     seen.length === now.length &&
     seen.every((line, index) => {
@@ -113,17 +115,28 @@ export function capturePage(location: () => string) {
       if (!element || root !== view.root.deref() || !isOnPage(element, root)) {
         throw new SnapshotChanged()
       }
+      const viewOnly = isViewOnlyControl(element)
       if (
-        target.viewOnly !== isViewOnlyControl(element) ||
         describeOnPage(element) !== target.text ||
         hrefOf(element) !== target.href ||
-        (!target.viewOnly && rowContext(element) !== target.row)
+        (!viewOnly && rowContext(element) !== target.row)
       ) {
         throw new SnapshotChanged()
       }
-      if (!target.viewOnly && how === 'click' && !sameLines(view.lines, readPage(root))) {
+      const scope = guidanceScope(element)
+      if (!viewOnly && (target.scope ? target.scope.deref() : null) !== scope) {
+        throw new SnapshotChanged()
+      }
+      const pointingInForm = how === 'point' && target.clickable && scope != null
+      if (
+        !viewOnly &&
+        (how === 'click' || pointingInForm) &&
+        !sameLines(view.lines, readPage(root), pointingInForm ? scope : undefined)
+      ) {
         throw new SnapshotChanged(
-          'The surrounding page changed. Point to the control so the user can click it.',
+          pointingInForm
+            ? 'The form changed. Check the current selection before guiding the user.'
+            : 'The surrounding page changed. Choose the control again below. If the page keeps changing, point to it for the user.',
         )
       }
       return element
@@ -142,16 +155,28 @@ export function capturePage(location: () => string) {
 }
 
 export type CapturedPage = ReturnType<typeof capturePage>
-export type ClickReceipts = Map<string, { what: string; page: CapturedPage }>
+
+export interface PageActionReport {
+  outcome: 'succeeded' | 'failed'
+  text: string
+  includeOutline?: true
+}
+
+export type PageActionReceipts = Map<
+  string,
+  { page: CapturedPage } & (
+    { pressed: string; result?: never } | { result: PageActionReport; pressed?: string }
+  )
+>
 
 export function releasePreviousPages(
   inputs: Map<string, CapturedPage>,
-  clicks: ClickReceipts,
+  receipts: PageActionReceipts,
   events: AgentEvent[],
 ) {
   const activeTurn = latestAgentTurnID(events)
   for (const event of events) {
-    if (event.event_kind === 'tool_result') clicks.delete(event.tool_call_id)
+    if (event.event_kind === 'tool_result') receipts.delete(event.tool_call_id)
     if (
       event.event_kind === 'agent_input' &&
       event.input_idempotency_key != null &&
@@ -160,9 +185,9 @@ export function releasePreviousPages(
       inputs.delete(event.input_idempotency_key)
     }
   }
-  if (clicks.size === 0) return
+  if (receipts.size === 0) return
   const pages = new Set(inputs.values())
-  for (const [id, click] of clicks) {
-    if (!pages.has(click.page)) clicks.delete(id)
+  for (const [id, receipt] of receipts) {
+    if (!pages.has(receipt.page)) receipts.delete(id)
   }
 }

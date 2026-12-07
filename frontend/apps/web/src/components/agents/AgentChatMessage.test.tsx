@@ -6,12 +6,14 @@ import { getActorOptions } from '@omnara/sdk/tanstack'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
-import { expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { AgentChatMessage } from '@/components/agents/AgentChatMessage'
 import { ActiveOrgContext } from '@/lib/active-org-context'
+import { fakeApi } from '@/test/fake-api'
 import { currentUserOrg } from '@/test/fixtures'
-import { enableReactActEnvironment } from '@/test/react-act'
+import { renderIntegration } from '@/test/integration-render'
+import { enableReactActEnvironment, setupTestRoot } from '@/test/react-act'
 
 const actorLabelCases: {
   provider: Actor['provider']
@@ -179,6 +181,53 @@ it('collapses a turn of tool calls and reasoning into one line across steps', ()
     queryClient.clear()
     restoreActEnvironment()
   }
+})
+
+describe('dashboard activity in chat', () => {
+  const dom = setupTestRoot()
+  it.each([
+    { managed: true, point: 'Pointed at "Models"', click: 'Clicked "Invite"' },
+    { managed: false, point: 'Used dashboard point at', click: 'Used dashboard click' },
+  ])('labels custom model calls for a managed=$managed agent', ({ managed, point, click }) => {
+    const calls = [
+      { toolName: 'dashboard_point_at', target: 'link "Models" href=/models [e13]' },
+      { toolName: 'dashboard_click', target: 'button "Invite" [e31]' },
+    ]
+    const activeOrg = currentUserOrg()
+    renderIntegration(
+      dom.root,
+      fakeApi([]),
+      <ActiveOrgContext value={{ activeOrg, orgs: [activeOrg], setActiveOrgId: vi.fn() }}>
+        <AgentChatMessage
+          orgID="org_test"
+          projectID="proj_test"
+          agentID="agt_test"
+          managedAssistant={managed}
+          message={{
+            id: 'turn',
+            role: 'assistant',
+            parts: calls.map(({ toolName, target }) => ({
+              type: 'dynamic-tool',
+              id: toolName,
+              toolCallId: toolName,
+              toolType: 'custom',
+              toolName,
+              state: 'output-available',
+              input: { target },
+              output: { contentBlocks: [] },
+              toolOutcome: 'succeeded',
+            })),
+          }}
+        />
+      </ActiveOrgContext>,
+    )
+    const buttons = () =>
+      [...dom.container.querySelectorAll('button')].map((button) => button.textContent)
+    const summary = `${point}, ${click.charAt(0).toLowerCase()}${click.slice(1)}`
+    expect(buttons()).toEqual([summary])
+    act(() => dom.container.querySelector('button')?.click())
+    expect(buttons()).toEqual([summary, point, click])
+  })
 })
 
 it.each(['built_in', 'custom'] as const)(

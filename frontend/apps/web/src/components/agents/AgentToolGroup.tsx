@@ -4,11 +4,12 @@ import type { ReactNode } from 'react'
 import * as z from 'zod'
 
 import {
-  type ActivityItem,
   describeReasoning,
   describeTool,
   summarizeActivity,
+  type ToolInput as LabelInput,
   toolInputSchema,
+  type ToolLabelSource,
   type ToolStatus,
 } from '@/components/agents/toolLabels'
 import { ChevronRight, CircleDashed } from '@/components/icons'
@@ -36,11 +37,14 @@ function outcomeStatus(outcome: ToolPart['toolOutcome']): ToolStatus {
   }
 }
 
-function builtInLabel(part: ToolPart) {
-  return (
+function labelSource(part: ToolPart, managedAssistant: boolean): ToolLabelSource {
+  if (part.toolType === 'custom' && managedAssistant) return 'assistant'
+  if (
     part.toolType === 'built_in' ||
     (part.toolType === undefined && part.state !== 'input-streaming')
   )
+    return 'built_in'
+  return 'other'
 }
 
 function toolStatus(part: ToolPart): ToolStatus {
@@ -49,17 +53,22 @@ function toolStatus(part: ToolPart): ToolStatus {
   return outcomeStatus(part.toolOutcome)
 }
 
-function activityItem(part: ToolPart | ReasoningPart): ActivityItem {
+function activityStep(part: ToolPart | ReasoningPart, managedAssistant: boolean) {
   if (part.type === 'reasoning') {
-    return { kind: 'reasoning', status: part.state === 'streaming' ? 'running' : 'done' }
+    return {
+      part,
+      kind: 'reasoning',
+      status: part.state === 'streaming' ? 'running' : 'done',
+    } as const
   }
   return {
+    part,
     kind: 'tool',
-    builtIn: builtInLabel(part),
+    source: labelSource(part, managedAssistant),
     name: part.toolName,
     input: toolInputSchema.parse(part.input),
     status: toolStatus(part),
-  }
+  } as const
 }
 
 /**
@@ -70,21 +79,21 @@ function activityItem(part: ToolPart | ReasoningPart): ActivityItem {
 export function AgentToolGroup({
   parts,
   scope,
+  managedAssistant,
 }: {
+  managedAssistant: boolean
   parts: (ToolPart | ReasoningPart)[]
   scope: AgentChatScope
 }) {
-  const steps = parts.map((part) => ({ part, item: activityItem(part) }))
-  const running = steps.some((step) => step.item.status === 'running')
+  const steps = parts.map((part) => activityStep(part, managedAssistant))
+  const running = steps.some((step) => step.status === 'running')
   const [only] = steps
 
   return (
     <Collapsible className="group/tools my-1.5 w-full max-w-3xl">
       <CollapsibleTrigger className="text-muted-foreground hover:text-foreground flex max-w-full items-center gap-1.5 text-left text-sm transition-colors">
         {running && <CircleDashed className="size-3.5 shrink-0 motion-safe:animate-spin" />}
-        <span className="min-w-0 truncate">
-          {summarizeActivity(steps.map((step) => step.item))}
-        </span>
+        <span className="min-w-0 truncate">{summarizeActivity(steps)}</span>
         <ChevronRight
           aria-hidden="true"
           className="size-3.5 shrink-0 transition-transform group-data-[state=open]/tools:rotate-90"
@@ -97,18 +106,18 @@ export function AgentToolGroup({
           <p className="text-muted-foreground mt-2 text-sm whitespace-pre-wrap">{only.part.text}</p>
         ) : (
           <div className="mt-2 divide-y overflow-hidden rounded-lg border">
-            {steps.map(({ part, item }) =>
-              part.type === 'reasoning' ? (
-                <ReasoningRow key={part.id} part={part} status={item.status} />
+            {steps.map((step) =>
+              step.kind === 'reasoning' ? (
+                <ReasoningRow key={step.part.id} part={step.part} status={step.status} />
               ) : (
                 <ToolRow
-                  builtIn={builtInLabel(part)}
-                  key={part.id}
-                  name={part.toolName}
-                  input={part.input}
-                  status={item.status}
+                  key={step.part.id}
+                  name={step.name}
+                  input={step.input}
+                  source={step.source}
+                  status={step.status}
                 >
-                  <ToolDetails part={part} scope={scope} />
+                  <ToolDetails part={step.part} scope={scope} />
                 </ToolRow>
               ),
             )}
@@ -123,16 +132,16 @@ function ToolRow({
   name,
   input,
   status,
-  builtIn,
+  source,
   children,
 }: {
   name: string
-  input: unknown
+  input: LabelInput
   status: ToolStatus
-  builtIn: boolean
+  source: ToolLabelSource
   children: ReactNode
 }) {
-  const { verb, target } = describeTool(name, toolInputSchema.parse(input), status, builtIn)
+  const { verb, target } = describeTool(name, input, status, source)
   return (
     <Collapsible className="group/tool">
       <CollapsibleTrigger className="hover:bg-muted/50 flex w-full items-center gap-1.5 px-3 py-2 text-left text-sm transition-colors">
@@ -238,9 +247,9 @@ function ProgramToolCalls({ part, scope }: { part: ToolPart; scope: AgentChatSco
         {calls.map((call) => (
           <li key={call.id}>
             <ToolRow
-              builtIn={call.type === 'built_in'}
+              source={call.type === 'built_in' ? 'built_in' : 'other'}
               name={call.name}
-              input={call.input}
+              input={toolInputSchema.parse(call.input)}
               status={programToolCallStatus(call)}
             >
               <ToolInput input={call.input} />

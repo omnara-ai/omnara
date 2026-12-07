@@ -20,12 +20,14 @@ export function AgentConversation({
   projectID,
   agentID,
   intro,
+  managedAssistant,
 }: {
   chat: UseAgentChatResult
   currentActorId?: string
   orgID: string
   projectID: string
   agentID: string
+  managedAssistant: boolean
   intro?: ReactNode
 }) {
   const initialHistory =
@@ -85,6 +87,7 @@ export function AgentConversation({
               {chat.messages.map((message) => (
                 <MessageScrollerItem key={message.id} messageId={message.id}>
                   <AgentChatMessage
+                    managedAssistant={managedAssistant}
                     message={message}
                     currentActorId={currentActorId}
                     orgID={orgID}

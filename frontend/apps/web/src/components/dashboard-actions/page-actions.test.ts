@@ -12,7 +12,12 @@ import {
   whileLooking,
   whoseCall,
 } from './page-actions'
-import { capturePage, releasePreviousPages } from './page-view'
+import {
+  capturePage,
+  type PageActionReceipts,
+  PageChanged,
+  releasePreviousPages,
+} from './page-view'
 
 const me = { actorID: 'me', sent: (key: string | undefined) => key === 'from-this-window' }
 const call = { turnID: 't', toolCallID: 'tcl_1' }
@@ -302,6 +307,37 @@ it('passes on why a click was refused', async () => {
   )
 })
 
+it('withholds a prior refusal after an ownership or route change', async () => {
+  const { host, call } = setup()
+  const retry = () => call(clickTool, { target: 'e1' }).result
+  host.click.mockResolvedValue({ outcome: 'refused', why: 'The control was disabled.' })
+  await expect(retry()).resolves.toMatchObject({ outcome: 'failed' })
+  host.ours.mockResolvedValueOnce(false)
+  await expect(retry()).resolves.toEqual({ outcome: 'deferred' })
+  vi.spyOn(host.page(), 'checkRoute').mockImplementationOnce(() => {
+    throw new PageChanged()
+  })
+  await expect(retry()).resolves.toEqual(
+    text(
+      'failed',
+      'The page changed since the assistant saw it. Ask the user for a fresh message on this page.',
+    ),
+  )
+  expect(host.click).toHaveBeenCalledOnce()
+})
+
+it('keeps a refused route check terminal if its result needs to be submitted again', async () => {
+  const { host, call } = setup()
+  vi.spyOn(host.page(), 'checkRoute').mockImplementationOnce(() => {
+    throw new PageChanged()
+  })
+  const retry = () => call(clickTool, { target: 'e1' }).result
+  const first = await retry()
+  expect(first).toMatchObject({ outcome: 'failed' })
+  await expect(retry()).resolves.toEqual(first)
+  expect(host.click).not.toHaveBeenCalled()
+})
+
 const notOurs: { name: string; arrange: (page: ReturnType<typeof setup>) => void }[] = [
   {
     name: 'the tab is not being looked at',
@@ -414,9 +450,13 @@ it('reports a point when the cursor arrives and holds the next call until then',
   expect(host.point).toHaveBeenCalledExactlyOnceWith('e2', 'Start here', expect.anything())
   arriving.resolve('button "New provider"')
   await expect(first.result).resolves.toEqual(
-    text('succeeded', 'Pointed at button "New provider". The user can see it marked.'),
+    text('succeeded', 'Pointed at button "New provider".'),
   )
   await next.result
+  await expect(call(pointAtTool, { target: 'e2' }).result).resolves.toEqual(
+    text('succeeded', 'Pointed at button "New provider".'),
+  )
+  expect(host.point).toHaveBeenCalledOnce()
   expect(host.click).toHaveBeenCalledExactlyOnceWith('e1', expect.anything())
 })
 
@@ -460,7 +500,7 @@ it('calls off work under way when the tab is hidden, and starts afresh once it i
   }
 })
 
-it('keeps the latest snapshot and outstanding click receipts until another input opens a turn', () => {
+it('keeps the latest snapshot and outstanding action receipts until another input opens a turn', () => {
   const view = capturePage(() => '/')
   const inputs = new Map([
     ['old', capturePage(() => '/')],
@@ -468,16 +508,16 @@ it('keeps the latest snapshot and outstanding click receipts until another input
     ['queued', capturePage(() => '/')],
     ['in flight', capturePage(() => '/')],
   ])
-  const clicks = new Map([
-    ['unconfirmed', { what: 'Create', page: view }],
-    ['confirmed', { what: 'Save', page: view }],
+  const receipts: PageActionReceipts = new Map([
+    ['unconfirmed', { result: { outcome: 'failed', text: 'Stale reference' }, page: view }],
+    ['confirmed', { pressed: 'Save', page: view }],
   ])
   const events = [
     { ...said('previous', 'me', 'old'), turn_sequence: 1 },
     { ...said('now', 'me', 'current'), turn_sequence: 2 },
     { ...called('previous'), turn_sequence: 1 },
   ]
-  releasePreviousPages(inputs, clicks, events)
+  releasePreviousPages(inputs, receipts, events)
   expect([...inputs.keys()]).toEqual(['current', 'queued', 'in flight'])
   const result: AgentEvent = {
     ...called('now'),
@@ -488,13 +528,13 @@ it('keeps the latest snapshot and outstanding click receipts until another input
     outcome: 'succeeded',
     content_blocks: [],
   }
-  releasePreviousPages(inputs, clicks, [...events, result])
+  releasePreviousPages(inputs, receipts, [...events, result])
   expect([...inputs.keys()]).toEqual(['current', 'queued', 'in flight'])
-  expect([...clicks.keys()]).toEqual(['unconfirmed'])
-  releasePreviousPages(inputs, clicks, [
+  expect([...receipts.keys()]).toEqual(['unconfirmed'])
+  releasePreviousPages(inputs, receipts, [
     ...events,
     { ...said('next', 'me', 'queued'), turn_sequence: 3 },
   ])
   expect([...inputs.keys()]).toEqual(['queued', 'in flight'])
-  expect(clicks.size).toBe(0)
+  expect(receipts.size).toBe(0)
 })
