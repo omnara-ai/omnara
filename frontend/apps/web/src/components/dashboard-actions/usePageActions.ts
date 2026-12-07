@@ -1,10 +1,5 @@
 import { type UseAgentChatResult, useOmnaraClient } from '@omnara/react'
-import {
-  createCustomToolWorker,
-  type ModelOutputEvent,
-  sdk,
-  type ToolCallUpdate,
-} from '@omnara/sdk'
+import { createCustomToolWorker, sdk } from '@omnara/sdk'
 import { useRouter } from '@tanstack/react-router'
 import { useEffectEvent, useLayoutEffect, useMemo, useRef } from 'react'
 
@@ -30,7 +25,6 @@ import {
   pointAtTool,
   whoseCall,
 } from './page-actions'
-import { pendingPageCalls, recoverPageCalls } from './page-recovery'
 import { clickBlocker, describeOnPage } from './page-snapshot'
 import {
   type CapturedPage,
@@ -97,7 +91,6 @@ function pressDashboardLink(element: Element, link: HTMLAnchorElement, router: P
 
 export interface Surroundings {
   router: PageRouter | undefined
-  looking: PageActionHost['looking']
   whose: (call: { turnID: string; toolCallID: string }) => ReturnType<typeof whoseCall>
   page: PageActionHost['page']
   loadEarlierConversation: () => void
@@ -112,7 +105,6 @@ export interface Surroundings {
 export function pageActionHost(around: Surroundings): PageActionHost {
   const { router, follow } = around
   return {
-    looking: around.looking,
     page: around.page,
     ours: async (call, { signal, deadline }) => {
       const whose = await until(
@@ -223,9 +215,9 @@ export function useAssistantPage(getContext: (snapshot: () => string) => string)
   const receipts = useMemo<PageActionReceipts>(() => new Map(), [])
   const visibility = useMemo(() => pageActionVisibility(), [])
   useLayoutEffect(() => {
-    const stop = visibility.watch()
+    const stopWatching = visibility.watch()
     return () => {
-      stop()
+      stopWatching()
     }
   }, [visibility])
   useLayoutEffect(
@@ -244,7 +236,6 @@ export function useAssistantPage(getContext: (snapshot: () => string) => string)
       return getContext(() => {
         const page = capturePage(location)
         inputs.set(idempotencyKey, page)
-        visibility.capture(page)
         return page.outline
       })
     },
@@ -285,7 +276,6 @@ export function usePageActions(
   const follow = useEffectEvent(surface.follow)
 
   const { events, subscribeToolCallUpdates } = chat
-  const checkProposals = useRef<((events: UseAgentChatResult['events']) => void) | null>(null)
   useLayoutEffect(() => {
     releasePreviousPages(inputs, receipts, events)
     for (const event of events) {
@@ -298,7 +288,6 @@ export function usePageActions(
     const page = createPageTools(
       pageActionHost({
         router,
-        looking: (id) => AbortSignal.any([stop.signal, visibility.signal(id)]),
         whose: (call) => {
           const owner = whoseNow(call)
           return owner.kind === 'ours' && !inputs.has(owner.key) ? { kind: 'another' } : owner
@@ -330,75 +319,31 @@ export function usePageActions(
       receipts,
     )
     const worker = createCustomToolWorker({ client, path: { orgID, projectID }, tools: page.tools })
-    const checked = new Map<string, 'checking' | 'announced'>()
-    const handle = (update: ToolCallUpdate) => {
+    const unsubscribe = subscribeToolCallUpdates((update) => {
       if (
         update.org_id !== orgID ||
         update.project_id !== projectID ||
         update.agent_id !== agentID ||
-        update.parent_tool_call_id != null ||
-        (update.state === 'ready' && update.name !== clickTool && update.name !== pointAtTool)
+        update.parent_tool_call_id != null
       )
         return
       if (update.state === 'completed') {
         receipts.delete(update.tool_call_id)
         visibility.completed(update.tool_call_id)
-      }
-      if (
-        update.state === 'ready' &&
-        !visibility.accept(update.tool_call_id) &&
-        receipts.get(update.tool_call_id)?.pressed == null
-      )
+        void worker.handle(update).catch(leftToItsTimeout)
         return
-      if (
-        checked.has(update.tool_call_id) &&
-        (update.state === 'ready' || update.state === 'completed')
-      )
-        checked.set(update.tool_call_id, 'announced')
-      const handled =
-        update.state === 'ready'
-          ? page.inLine(update.tool_call_id, () => worker.handle(update))
-          : worker.handle(update)
-      void handled.catch(leftToItsTimeout)
-    }
-    let loadingOpening: { turnID: string; until: number } | undefined
-    const check = (history: UseAgentChatResult['events']) => {
-      if (![...inputs.values()].some((input) => visibility.canRecover(input))) return
-      const pending = pendingPageCalls(history)
-      for (const id of checked.keys()) {
-        if (!pending.has(id)) checked.delete(id)
       }
-      const candidates = new Map<string, ModelOutputEvent>()
-      for (const [toolCallID, proposal] of pending) {
-        if (checked.has(toolCallID)) continue
-        const owner = whoseNow({ turnID: proposal.turn_id, toolCallID })
-        if (owner.kind === 'unloaded') {
-          if (loadingOpening?.turnID !== proposal.turn_id)
-            loadingOpening = { turnID: proposal.turn_id, until: Date.now() + ownershipKnownMs }
-          if (Date.now() < loadingOpening.until) loadEarlierConversation()
-          return
-        }
-        const input = owner.kind === 'ours' ? inputs.get(owner.key) : undefined
-        if (input == null || !visibility.canRecover(input)) continue
-        checked.set(toolCallID, 'checking')
-        candidates.set(toolCallID, proposal)
-      }
-      if (candidates.size === 0) return
-      void recoverPageCalls(
-        client,
-        { orgID, projectID, agentID },
-        candidates,
-        AbortSignal.any([stop.signal, visibility.signal()]),
-        (id) => checked.get(id) === 'checking',
-        (id) => visibility.accept(id),
-        handle,
-      ).catch(leftToItsTimeout)
-    }
-    checkProposals.current = check
-    const unsubscribe = subscribeToolCallUpdates(handle)
+      if (update.state !== 'ready' || (update.name !== clickTool && update.name !== pointAtTool))
+        return
+      const looking = visibility.forCall(update.tool_call_id)
+      if (looking.aborted && receipts.get(update.tool_call_id)?.pressed == null) return
+      const signal = AbortSignal.any([stop.signal, looking])
+      void page
+        .inLine(update.tool_call_id, signal, () => worker.handle(update))
+        .catch(leftToItsTimeout)
+    })
     return () => {
       unsubscribe()
-      checkProposals.current = null
       stop.abort()
     }
   }, [
@@ -413,7 +358,4 @@ export function usePageActions(
     subscribeToolCallUpdates,
     visibility,
   ])
-  useLayoutEffect(() => {
-    checkProposals.current?.(events)
-  }, [enabled, events, viewerActorID, chat.hasOlderMessages, subscribeToolCallUpdates])
 }

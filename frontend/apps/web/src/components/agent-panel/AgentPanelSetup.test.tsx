@@ -15,7 +15,7 @@ import { act } from 'react'
 import { beforeEach, expect, it, vi } from 'vitest'
 
 import { fakeApi, type FakeRoute, jsonResponse } from '@/test/fake-api'
-import { currentUserOrg, fakeId } from '@/test/fixtures'
+import { currentUserOrg, fakeId, projectModelGrant } from '@/test/fixtures'
 import { setupTestRoot } from '@/test/react-act'
 import { waitForUI } from '@/test/secret-editor'
 
@@ -33,35 +33,7 @@ const first: VisibleProject = {
 }
 const second: VisibleProject = { ...first, id: `proj_${'b'.repeat(26)}`, name: 'Second' }
 const projects = [first, second]
-const grant: ProjectModelGrantListItem = {
-  grant: {
-    id: fakeId('pmog'),
-    org_id: org.id,
-    project_id: first.id,
-    configured_model_id: fakeId('mdl'),
-    supported_reasoning_efforts: [],
-    input_modalities: [],
-    output_modalities: [],
-    created_at: timestamp,
-    updated_at: timestamp,
-  },
-  model: {
-    id: fakeId('mdl'),
-    org_id: org.id,
-    model_provider_config_id: fakeId('mpc'),
-    name: 'tool-model',
-    provider_config: 'openrouter',
-    provider_model_slug: 'tool-model',
-    created_at: timestamp,
-    updated_at: timestamp,
-  },
-  effective_reasoning: {
-    supports_reasoning: false,
-    default_reasoning_effort: '',
-    supported_reasoning_efforts: [],
-  },
-  supports_tools: true,
-}
+const grant = projectModelGrant()
 const agent = {
   id: fakeId('agt'),
   name: 'Shared assistant',
@@ -72,6 +44,8 @@ const agent = {
   updated_at: timestamp,
 } satisfies Agent
 const createPath = `/api/v1/orgs/${org.id}/assistant-agents`
+const panelPath = `/api/v1/orgs/${org.id}/me/agent-panel`
+const grantsPath = `/api/v1/orgs/${org.id}/projects/${first.id}/model-grants`
 const dom = setupTestRoot()
 let panel: AgentPanel
 let grants: ProjectModelGrantListItem[]
@@ -83,6 +57,23 @@ beforeEach(() => {
   panel = { state: 'empty' }
 })
 
+function readyPanel(project: VisibleProject): AgentPanel {
+  return {
+    state: 'ready',
+    selection: {
+      agent_id: agent.id,
+      name: agent.name,
+      can_operate: true,
+      scope: {
+        org_id: org.id,
+        org_name: org.name,
+        project_id: project.id,
+        project_name: project.name,
+      },
+    },
+  }
+}
+
 async function render(routes: FakeRoute[], role = org.role) {
   const api = fakeApi([
     ...routes,
@@ -93,7 +84,7 @@ async function render(routes: FakeRoute[], role = org.role) {
     },
     {
       method: 'GET',
-      path: `/api/v1/orgs/${org.id}/me/agent-panel`,
+      path: panelPath,
       respond: () => jsonResponse(panel),
     },
     {
@@ -103,7 +94,7 @@ async function render(routes: FakeRoute[], role = org.role) {
     },
     {
       method: 'GET',
-      path: `/api/v1/orgs/${org.id}/projects/${first.id}/model-grants`,
+      path: grantsPath,
       respond: () => jsonResponse({ data: grants, next_cursor: null }),
     },
     {
@@ -112,15 +103,10 @@ async function render(routes: FakeRoute[], role = org.role) {
       respond: () => jsonResponse({ data: [], next_cursor: null }),
     },
   ])
-  const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', maxRetries: 0 })
-  const createHeaders: Headers[] = []
-  client.setConfig({
-    fetch: (input, init) => {
-      const req = new Request(input, init)
-      if (req.method === 'POST' && new URL(req.url).pathname === createPath)
-        createHeaders.push(req.headers)
-      return api.fetch(req)
-    },
+  const client = createOmnaraClient({
+    baseUrl: 'https://omnara.test/api/v1',
+    maxRetries: 0,
+    fetch: api.fetch,
   })
   const cache = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
@@ -142,7 +128,7 @@ async function render(routes: FakeRoute[], role = org.role) {
     )
     await new Promise((resolve) => setTimeout(resolve, 0))
   })
-  return { api, createHeaders }
+  return api
 }
 
 async function click(element: Element | null | undefined) {
@@ -153,11 +139,10 @@ async function click(element: Element | null | undefined) {
   })
 }
 
-function button(label: string, last = false) {
-  const matches = [...dom.container.querySelectorAll('button')].filter(
+function button(label: string) {
+  return [...dom.container.querySelectorAll('button')].find(
     (element) => element.textContent.trim() === label,
   )
-  return last ? matches.at(-1) : matches[0]
 }
 
 it.each([
@@ -167,11 +152,10 @@ it.each([
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
   try {
     panel = { state: 'provisioning' }
-    const path = `/api/v1/orgs/${org.id}/me/agent-panel`
-    const { api } = await render([
+    const api = await render([
       {
         method: 'GET',
-        path,
+        path: panelPath,
         respond: () =>
           status === 200
             ? jsonResponse({ state: 'empty' })
@@ -184,7 +168,7 @@ it.each([
       )
       expect(button('Create assistant')?.disabled).toBe(false)
     })
-    const reads = () => api.requestsTo('GET', path)
+    const reads = () => api.requestsTo('GET', panelPath)
     expect(reads()).toHaveLength(0)
     await act(() => vi.advanceTimersByTimeAsync(5_000))
     await waitForUI(() => {
@@ -199,7 +183,7 @@ it.each([
 
 it('starts on creation in the active organization with launch permission and replays the same creation after losing its response', async () => {
   let calls = 0
-  const { api, createHeaders } = await render([
+  const api = await render([
     {
       method: 'POST',
       path: createPath,
@@ -215,36 +199,69 @@ it('starts on creation in the active organization with launch permission and rep
   expect(document.getElementById('panel-organization')).toBeNull()
   await waitForUI(() => {
     expect(document.getElementById('panel-project')?.textContent).toContain('Default')
-    expect(button('Create assistant', true)?.disabled).toBe(false)
+    expect(button('Create assistant')?.disabled).toBe(false)
   })
-  await click(button('Create assistant', true))
+  await click(button('Create assistant'))
   await waitForUI(() => {
     expect(dom.container.textContent).toContain('Temporarily offline')
   })
-  await click(button('Create assistant', true))
+  await click(button('Create assistant'))
+  const creates = () => api.requestsTo('POST', createPath)
   await waitForUI(() => {
-    expect(api.requestsTo('POST', createPath)).toHaveLength(2)
+    expect(creates()).toHaveLength(2)
   })
-  const bodies = api
-    .requestsTo('POST', createPath)
-    .map((request) => schemas.zCreateAssistantAgentRequest.parse(request.body))
-  const firstKey = createHeaders[0]?.get('Idempotency-Key')
+  const [original, retry] = creates()
+  const firstKey = original?.headers.get('Idempotency-Key')
   expect(firstKey).toBeTruthy()
-  expect(createHeaders[1]?.get('Idempotency-Key')).toBe(firstKey)
-  await waitForUI(() => {
-    expect(button('Create assistant', true)?.disabled).toBe(false)
-  })
-  await click(button('Create assistant', true))
-  await waitForUI(() => {
-    expect(createHeaders).toHaveLength(3)
-  })
-  expect(createHeaders[2]?.get('Idempotency-Key')).not.toBe(firstKey)
-  expect(bodies).toEqual(
-    Array.from({ length: 2 }, () => ({
+  expect(retry?.headers.get('Idempotency-Key')).toBe(firstKey)
+  for (const request of creates()) {
+    expect(schemas.zCreateAssistantAgentRequest.parse(request.body)).toEqual({
       project_id: first.id,
       model_id: grant.model.id,
-    })),
-  )
+    })
+  }
+  await waitForUI(() => {
+    expect(button('Create assistant')?.disabled).toBe(false)
+  })
+  await click(button('Create assistant'))
+  await waitForUI(() => {
+    expect(creates()).toHaveLength(3)
+  })
+  expect(creates()[2]?.headers.get('Idempotency-Key')).not.toBe(firstKey)
+})
+
+it('creates and connects an assistant using the first tool-capable model on a later grant page', async () => {
+  visible = [first]
+  const plainModel = projectModelGrant({ id: `mdl_${'b'.repeat(26)}`, supports_tools: false })
+  const api = await render([
+    {
+      method: 'GET',
+      path: grantsPath,
+      respond: ({ url }) =>
+        url.searchParams.get('cursor') === 'later'
+          ? jsonResponse({ data: [grant], next_cursor: null })
+          : jsonResponse({ data: [plainModel], next_cursor: 'later' }),
+    },
+    {
+      method: 'POST',
+      path: createPath,
+      respond: () => {
+        panel = readyPanel(first)
+        return jsonResponse({ agent_id: agent.id, panel })
+      },
+    },
+  ])
+  await waitForUI(() => {
+    expect(button('Create assistant')?.disabled).toBe(false)
+  })
+  await click(button('Create assistant'))
+  await waitForUI(() => {
+    expect(button('Disconnect')?.disabled).toBe(false)
+    expect(api.requestsTo('GET', panelPath)).toHaveLength(1)
+  })
+  expect(api.requestsTo('POST', createPath).map(({ body }) => body)).toEqual([
+    { project_id: first.id, model_id: grant.model.id },
+  ])
 })
 
 it.each([
@@ -290,8 +307,7 @@ it('prompts an operator without org management to request a model grant', async 
 })
 
 it('selects an existing assistant from another project in the same org', async () => {
-  const path = `/api/v1/orgs/${org.id}/me/agent-panel`
-  const { api } = await render([
+  const api = await render([
     {
       method: 'GET',
       path: `/api/v1/orgs/${org.id}/agents`,
@@ -302,22 +318,8 @@ it('selects an existing assistant from another project in the same org', async (
     },
     {
       method: 'PATCH',
-      path,
-      respond: () =>
-        jsonResponse({
-          state: 'ready',
-          selection: {
-            agent_id: agent.id,
-            name: agent.name,
-            can_operate: true,
-            scope: {
-              org_id: org.id,
-              org_name: org.name,
-              project_id: second.id,
-              project_name: second.name,
-            },
-          },
-        }),
+      path: panelPath,
+      respond: () => jsonResponse(readyPanel(second)),
     },
   ])
   const selected = () =>
@@ -329,7 +331,9 @@ it('selects an existing assistant from another project in the same org', async (
   })
   await click(selected())
   await waitForUI(() => {
-    expect(api.requestsTo('PATCH', path).map((req) => req.body)).toEqual([{ agent_id: agent.id }])
+    expect(api.requestsTo('PATCH', panelPath).map((req) => req.body)).toEqual([
+      { agent_id: agent.id },
+    ])
   })
 })
 
@@ -346,7 +350,7 @@ it('reports only the action in flight when creating then connecting both fail, a
       await Promise.resolve()
     })
   let creates = 0
-  const { createHeaders } = await render([
+  const api = await render([
     {
       method: 'GET',
       path: `/api/v1/orgs/${org.id}/agents`,
@@ -357,7 +361,7 @@ it('reports only the action in flight when creating then connecting both fail, a
       path: createPath,
       respond: () => (++creates === 1 ? offline('Create failed') : held()),
     },
-    { method: 'PATCH', path: `/api/v1/orgs/${org.id}/me/agent-panel`, respond: held },
+    { method: 'PATCH', path: panelPath, respond: held },
   ])
   const alert = () => dom.container.querySelector('[role="alert"]')?.textContent
   await waitForUI(() => {
@@ -377,11 +381,13 @@ it('reports only the action in flight when creating then connecting both fail, a
     expect(alert()).toBe('Connect failed')
   })
   await click(button('Create assistant'))
+  const createsSent = () => api.requestsTo('POST', createPath)
   await waitForUI(() => {
-    expect(createHeaders).toHaveLength(2)
+    expect(createsSent()).toHaveLength(2)
     expect(alert()).toBeUndefined()
   })
-  expect(createHeaders[1]?.get('Idempotency-Key')).toBe(createHeaders[0]?.get('Idempotency-Key'))
+  const [original, retry] = createsSent()
+  expect(retry?.headers.get('Idempotency-Key')).toBe(original?.headers.get('Idempotency-Key'))
   await settle(offline('Create failed again'))
   await waitForUI(() => {
     expect(alert()).toBe('Create failed again')
@@ -389,30 +395,16 @@ it('reports only the action in flight when creating then connecting both fail, a
 })
 
 it('shares settings pending state and shows a failed disconnect before allowing a retry', async () => {
-  panel = {
-    ...panel,
-    state: 'ready',
-    selection: {
-      agent_id: fakeId('agt'),
-      name: 'Connected agent',
-      can_operate: true,
-      scope: {
-        org_id: org.id,
-        org_name: org.name,
-        project_id: first.id,
-        project_name: first.name,
-      },
-    },
-  }
+  panel = readyPanel(first)
   let finish!: (response: Response) => void
   const pending = new Promise<Response>((resolve) => {
     finish = resolve
   })
   let calls = 0
-  const { api } = await render([
+  const api = await render([
     {
       method: 'PATCH',
-      path: `/api/v1/orgs/${org.id}/me/agent-panel`,
+      path: panelPath,
       respond: () => {
         if (++calls === 1) return pending
         panel = { state: 'empty' }
@@ -439,7 +431,8 @@ it('shares settings pending state and shows a failed disconnect before allowing 
     expect(button('Disconnect')).toBeUndefined()
     expect(dom.container.querySelector('[role="alert"]')).toBeNull()
   })
-  expect(
-    api.requestsTo('PATCH', `/api/v1/orgs/${org.id}/me/agent-panel`).map(({ body }) => body),
-  ).toEqual([{ agent_id: null }, { agent_id: null }])
+  expect(api.requestsTo('PATCH', panelPath).map(({ body }) => body)).toEqual([
+    { agent_id: null },
+    { agent_id: null },
+  ])
 })

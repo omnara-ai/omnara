@@ -48,8 +48,6 @@ async function mountPanel({
   const projectPath = `/api/v1/orgs/${org.id}/projects/${projectID}`
   const agentPath = `${projectPath}/agents/${agentID}`
   const historyPath = `${agentPath}/events`
-  const historyRequests: Request[] = []
-  const inputRequests: Request[] = []
   const scope = {
     org_id: org.id,
     org_name: org.name,
@@ -187,15 +185,10 @@ async function mountPanel({
       },
     },
   ])
-  const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', maxRetries: 0 })
-  client.setConfig({
-    fetch: (input, init) => {
-      const request = new Request(input, init)
-      if (new URL(request.url).pathname === historyPath) historyRequests.push(request)
-      if (request.method === 'POST' && new URL(request.url).pathname === `${agentPath}/inputs`)
-        inputRequests.push(request)
-      return api.fetch(request)
-    },
+  const client = createOmnaraClient({
+    baseUrl: 'https://omnara.test/api/v1',
+    maxRetries: 0,
+    fetch: api.fetch,
   })
   const cache = new QueryClient({
     defaultOptions: { queries: { staleTime: Infinity, retry: false } },
@@ -272,8 +265,7 @@ async function mountPanel({
   return {
     api,
     agentPath,
-    inputRequests,
-    historyRequests,
+    historyRequests: () => api.requestsTo('GET', historyPath),
     button,
     router,
     changeSlot,
@@ -285,7 +277,7 @@ async function mountPanel({
 it.each([false, true])(
   'closes a local send after a detail refetch error (prior access denial: %s)',
   async (denied) => {
-    const { api, agentPath, inputRequests, button, refreshPanel, open } = await mountPanel({
+    const { api, agentPath, button, refreshPanel, open } = await mountPanel({
       history: { inputKind: 'config_change', hasOlder: false },
     })
     await open()
@@ -295,10 +287,11 @@ it.each([false, true])(
     act(() => {
       button('What is Omnara?').click()
     })
+    const inputs = () => api.requestsTo('POST', `${agentPath}/inputs`)
     await waitForUI(() => {
-      expect(inputRequests).toHaveLength(1)
+      expect(inputs()).toHaveLength(1)
     })
-    const key = inputRequests[0]?.headers.get('Idempotency-Key')
+    const key = inputs()[0]?.headers.get('Idempotency-Key')
     expect(key).toBeTruthy()
     if (denied) await refreshPanel(403, 'agent')
     await refreshPanel(503, 'agent')
@@ -324,20 +317,20 @@ it.each([401, 403, 404])(
     const { historyRequests, button, refreshPanel, open } = await mountPanel()
     await open()
     await waitForUI(() => {
-      expect(historyRequests).toHaveLength(1)
+      expect(historyRequests()).toHaveLength(1)
     })
     const header = button('Assistant settings')
     await refreshPanel(503)
     expect(button('Assistant settings')).toBe(header)
-    expect(historyRequests[0]?.signal.aborted).toBe(false)
+    expect(historyRequests()[0]?.signal.aborted).toBe(false)
     await refreshPanel(denial)
     await waitForUI(() => {
       expect(dom.container.querySelector('[aria-label="Assistant settings"]')).toBeNull()
-      expect(historyRequests[0]?.signal.aborted).toBe(true)
+      expect(historyRequests()[0]?.signal.aborted).toBe(true)
     })
     await refreshPanel(503)
     expect(dom.container.querySelector('[aria-label="Assistant settings"]')).toBeNull()
-    expect(historyRequests).toHaveLength(1)
+    expect(historyRequests()).toHaveLength(1)
     await refreshPanel(200)
     await waitForUI(() => {
       expect(button('Assistant settings')).toBeDefined()
@@ -370,9 +363,9 @@ it('loads chat only after opening and honors disconnect even when revalidation f
   expect(api.requests).toHaveLength(0)
   await open()
   await waitForUI(() => {
-    expect(historyRequests).toHaveLength(1)
+    expect(historyRequests()).toHaveLength(1)
   })
-  expect(historyRequests[0]?.signal.aborted).toBe(false)
+  expect(historyRequests()[0]?.signal.aborted).toBe(false)
   act(() => {
     button('Assistant settings').click()
   })
@@ -385,7 +378,7 @@ it('loads chat only after opening and honors disconnect even when revalidation f
     button('Disconnect').click()
   })
   await waitForUI(() => {
-    expect(historyRequests[0]?.signal.aborted).toBe(true)
+    expect(historyRequests()[0]?.signal.aborted).toBe(true)
   })
 })
 
@@ -412,7 +405,7 @@ it('moves the conversation into a page that offers it a home and back to the cor
   const dock = dom.container.querySelector('section[aria-label="Home"]')
   await waitForUI(() => {
     expect(dock?.querySelector('[data-assistant-surface]')).not.toBeNull()
-    expect(historyRequests).toHaveLength(1)
+    expect(historyRequests()).toHaveLength(1)
   })
   const conversation = dock?.querySelector('[data-assistant-surface]')
   expect(dom.container.querySelector('[data-floating-launcher]')).toBeNull()
@@ -426,7 +419,7 @@ it('moves the conversation into a page that offers it a home and back to the cor
     expect(button('Assistant').getAttribute('aria-expanded')).toBe('false')
   })
   expect(dom.container.querySelector('#agent-panel')?.firstElementChild).toBe(conversation)
-  expect(historyRequests).toHaveLength(1)
+  expect(historyRequests()).toHaveLength(1)
 })
 
 it('keeps the agent picker accessible when the selected conversation fails to load', async () => {

@@ -87,46 +87,26 @@ export function whoseCall(
     : { kind: 'another' }
 }
 
-export function whileLooking() {
-  let looking = new AbortController()
-  const follow = () => {
-    if (document.visibilityState !== 'visible') looking.abort()
-    else if (looking.signal.aborted) looking = new AbortController()
-  }
-  follow()
-  document.addEventListener('visibilitychange', follow)
-  return {
-    signal: () => looking.signal,
-    stop: () => {
-      document.removeEventListener('visibilitychange', follow)
-      looking.abort()
-    },
-  }
-}
-
 export function pageActionVisibility() {
-  let looking: ReturnType<typeof whileLooking> | undefined
-  const inputs = new WeakMap<CapturedPage, AbortSignal>()
+  let visible = new AbortController()
   const calls = new Map<string, AbortSignal>()
+  function sync() {
+    if (document.visibilityState !== 'visible') visible.abort()
+    else if (visible.signal.aborted) visible = new AbortController()
+  }
   return {
     watch() {
-      looking = whileLooking()
-      return looking.stop
+      sync()
+      document.addEventListener('visibilitychange', sync)
+      return () => {
+        document.removeEventListener('visibilitychange', sync)
+        visible.abort()
+      }
     },
-    signal(id?: string) {
-      return (id == null ? looking?.signal() : calls.get(id)) ?? AbortSignal.abort()
-    },
-    capture(page: CapturedPage) {
-      if (looking) inputs.set(page, looking.signal())
-    },
-    canRecover(page: CapturedPage) {
-      return inputs.get(page)?.aborted === false
-    },
-    accept(id: string) {
-      const signal = calls.get(id) ?? looking?.signal()
-      if (!signal) return false
+    forCall(id: string) {
+      const signal = calls.get(id) ?? visible.signal
       calls.set(id, signal)
-      return !signal.aborted
+      return signal
     },
     completed(id: string) {
       calls.delete(id)
@@ -135,7 +115,6 @@ export function pageActionVisibility() {
 }
 
 export interface PageActionHost {
-  looking: (toolCallID: string) => AbortSignal
   ours: (
     call: { turnID: string; toolCallID: string },
     limits: Pick<PageActionLimits, 'signal' | 'deadline'>,
@@ -156,7 +135,6 @@ function answer(outcome: 'succeeded' | 'failed', text: string): SubmitToolCallRe
 interface PlaceInLine {
   reached: Promise<void>
   looking: AbortSignal
-  takenByHandler: boolean
   leave: () => void
 }
 
@@ -172,7 +150,7 @@ export function createPageTools(host: PageActionHost, receipts: PageActionReceip
   let endOfLine: Promise<void> = Promise.resolve()
   const places = new Map<string, PlaceInLine>()
 
-  async function inLine<T>(toolCallID: string, handle: () => Promise<T>): Promise<T | undefined> {
+  async function inLine<T>(toolCallID: string, looking: AbortSignal, handle: () => Promise<T>) {
     if (places.has(toolCallID)) return undefined
     let leave: PlaceInLine['leave'] = () => undefined
     const left = new Promise<void>((resolve) => {
@@ -180,17 +158,16 @@ export function createPageTools(host: PageActionHost, receipts: PageActionReceip
     })
     const place: PlaceInLine = {
       reached: endOfLine,
-      looking: host.looking(toolCallID),
-      takenByHandler: false,
+      looking,
       leave,
     }
-    endOfLine = place.reached.then(() => left).catch(() => undefined)
+    endOfLine = place.reached.then(() => left)
     places.set(toolCallID, place)
     try {
       return await handle()
     } finally {
       places.delete(toolCallID)
-      if (!place.takenByHandler) place.leave()
+      place.leave()
     }
   }
 
@@ -224,7 +201,6 @@ export function createPageTools(host: PageActionHost, receipts: PageActionReceip
     async (call): Promise<CustomToolHandlerResult> => {
       const place = places.get(call.toolCallID)
       if (place == null) throw new Error(`Page call ${call.toolCallID} was not announced.`)
-      place.takenByHandler = true
       await place.reached
       const deadline = call.answerBy == null ? Infinity : call.answerBy.getTime() - answerDeliveryMs
       const expired = new AbortController()

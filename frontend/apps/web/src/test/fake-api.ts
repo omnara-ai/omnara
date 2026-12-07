@@ -8,6 +8,8 @@ export type JsonValue = z.infer<typeof jsonValue>
 export interface RecordedRequest {
   method: string
   url: URL
+  headers: Headers
+  signal: AbortSignal
   body: JsonValue | undefined
 }
 
@@ -52,6 +54,8 @@ export function fakeApi(routes: FakeRoute[]): FakeApi {
     const request = {
       method: incoming.method.toUpperCase(),
       url: new URL(incoming.url, window.location.href),
+      headers: incoming.headers,
+      signal: incoming.signal,
       body: await requestBody(incoming),
     }
     requests.push(request)

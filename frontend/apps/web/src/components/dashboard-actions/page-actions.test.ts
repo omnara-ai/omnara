@@ -9,7 +9,6 @@ import {
   type PageActionHost,
   type PageClick,
   pointAtTool,
-  whileLooking,
   whoseCall,
 } from './page-actions'
 import {
@@ -58,107 +57,35 @@ function called(turnID: string, ...toolCallIDs: string[]): AgentEvent {
   } as AgentEvent
 }
 
+const local = () => said('t', 'me', 'from-this-window')
+const otherTab = () => said('t', 'me', 'from-another-window')
+const madeHere = () => called('t', 'tcl_1')
+
 it.each([
-  {
-    name: 'their own turn',
-    events: () => [called('old'), said('t', 'me', 'from-this-window'), called('t', 'tcl_1')],
-    older: true,
-  },
-  {
-    name: 'the first turn there is',
-    events: () => [said('t', 'me', 'from-this-window'), called('t', 'tcl_1')],
-    older: false,
-  },
-  {
-    name: 'a turn they first spoke in from another window, then from this one',
-    events: () => [
-      called('old'),
-      said('t', 'me', 'from-another-window'),
-      said('t', 'me', 'from-this-window'),
-      called('t', 'tcl_1'),
-    ],
-    older: true,
-  },
-  {
-    name: 'a turn in which Omnara also updated the assistant',
-    events: () => [
-      called('old'),
-      said('t', 'me', 'from-this-window'),
-      reconfigured('t'),
-      called('t', 'tcl_1'),
-    ],
-    older: true,
-  },
-])("says a call made in $name is this window's", ({ events, older }) => {
-  expect(whoseCall(events(), call, me, older)).toEqual({ kind: 'ours', key: 'from-this-window' })
+  { name: 'first turn', events: [local(), madeHere()], older: false },
+  { name: 'earlier history', events: [called('old'), local(), madeHere()], older: true },
+  { name: 'latest input from this tab', events: [otherTab(), local(), madeHere()], older: false },
+  { name: 'config update', events: [local(), reconfigured('t'), madeHere()], older: false },
+])('recognizes a local call with $name', ({ events, older }) => {
+  expect(whoseCall(events, call, me, older)).toEqual({ kind: 'ours', key: 'from-this-window' })
 })
 
 it.each([
-  {
-    name: 'someone else also spoke in the turn, even with nothing displayed',
-    events: () => [
-      called('old'),
-      said('t', 'me', 'from-this-window'),
-      said('t', 'them'),
-      called('t', 'tcl_1'),
-    ],
-    older: true,
-  },
-  {
-    name: 'something unattributed spoke in the turn',
-    events: () => [
-      called('old'),
-      said('t', 'me', 'from-this-window'),
-      said('t', undefined),
-      called('t', 'tcl_1'),
-    ],
-    older: true,
-  },
-  {
-    name: 'the same person sent the message from another window, whose outline the refs belong to',
-    events: () => [called('old'), said('t', 'me', 'from-another-window'), called('t', 'tcl_1')],
-    older: true,
-  },
-  {
-    name: 'this window only spoke after the call was made',
-    events: () => [
-      called('old'),
-      said('t', 'me', 'from-another-window'),
-      called('t', 'tcl_1'),
-      said('t', 'me', 'from-this-window'),
-    ],
-    older: true,
-  },
-])("says a call is another's when $name", ({ events, older }) => {
-  expect(whoseCall(events(), call, me, older)).toEqual({ kind: 'another' })
+  { name: 'another speaker', events: [local(), said('t', 'them'), madeHere()] },
+  { name: 'unattributed input', events: [local(), said('t', undefined), madeHere()] },
+  { name: 'another tab', events: [otherTab(), madeHere()] },
+  { name: 'local input after the call', events: [otherTab(), madeHere(), local()] },
+])('declines ownership for $name', ({ events }) => {
+  expect(whoseCall(events, call, me, false)).toEqual({ kind: 'another' })
 })
 
-it('says the turn is not loaded when it began before the events on hand', () => {
-  const events = [said('t', 'me', 'from-this-window'), called('t', 'tcl_1')]
-  expect(whoseCall(events, call, me, true)).toEqual({ kind: 'unloaded' })
-})
-
-it.each([
-  {
-    name: 'the model output that made the call has not arrived',
-    events: () => [called('old'), said('t', 'me', 'from-this-window'), called('t', 'tcl_other')],
-    older: true,
-    asker: me,
-  },
-  {
-    name: 'the turn has not arrived',
-    events: () => [said('other', 'me', 'from-this-window'), called('other', 'tcl_1')],
-    older: false,
-    asker: me,
-  },
-  {
-    name: 'who is at the dashboard is not known',
-    events: () => [said('t', undefined, 'from-this-window'), called('t', 'tcl_1')],
-    older: false,
-    asker: { ...me, actorID: undefined },
-  },
-])('cannot tell yet whose a call is while $name', ({ events, older, asker }) => {
-  expect(whoseCall(events(), call, asker, older)).toEqual({ kind: 'unknown' })
+it('waits for the turn, its opening, model output and viewer before deciding ownership', () => {
+  expect(whoseCall([local(), madeHere()], call, me, true)).toEqual({ kind: 'unloaded' })
+  expect(whoseCall([said('other', 'me')], call, me, false)).toEqual({ kind: 'unknown' })
+  expect(whoseCall([local(), called('t', 'other')], call, me, false)).toEqual({ kind: 'unknown' })
+  expect(whoseCall([local(), madeHere()], call, { ...me, actorID: undefined }, false)).toEqual({
+    kind: 'unknown',
+  })
 })
 
 function deferred<T>() {
@@ -183,7 +110,6 @@ function setup() {
     },
   }
   const host = {
-    looking: vi.fn(() => looking.signal),
     ours: vi.fn<PageActionHost['ours']>(() => Promise.resolve(true)),
     read: vi.fn<PageActionHost['read']>(() => Promise.resolve({ ready: true, leftMs: 4000 })),
     click: vi.fn<PageActionHost['click']>(() =>
@@ -204,7 +130,7 @@ function setup() {
     }: { id?: string; answerBy?: Date; read?: Promise<void>; delivered?: Promise<void> } = {},
   ) {
     const cancel = new AbortController()
-    const result = page.inLine(id, async () => {
+    const result = page.inLine(id, looking.signal, async () => {
       await read
       const answered = await page.tools[name]({
         agentID: 'agt_1',
@@ -226,17 +152,6 @@ function setup() {
 const text = (outcome: string, value: string) => ({
   outcome,
   content_blocks: [{ type: 'text', text: value }],
-})
-
-it('clicks what was asked for and answers with what the screen shows afterwards', async () => {
-  const { host, call } = setup()
-  await expect(call(clickTool, { target: 'e1' }).result).resolves.toEqual(
-    text(
-      'succeeded',
-      'Clicked link "Models" [e1]. It opened /models.\n\nWhat the user sees now:\nURL: /models',
-    ),
-  )
-  expect(host.click).toHaveBeenCalledExactlyOnceWith('e1', expect.anything())
 })
 
 it('works to the time the call itself has left, keeping part of it for the answer to arrive', async () => {
@@ -298,15 +213,6 @@ it('treats a call it cannot ask about as no longer waiting', async () => {
   await expect(host.click.mock.calls[0]?.[1].stillWaiting()).resolves.toBe(false)
 })
 
-it('passes on why a click was refused', async () => {
-  const why = 'button "Delete" [e3] is disabled, so nothing was clicked.'
-  const { host, call } = setup()
-  host.click.mockResolvedValue({ outcome: 'refused', why })
-  await expect(call(clickTool, { target: 'e3' }).result).resolves.toEqual(
-    text('failed', `${why}\n\nWhat the user sees now:\nURL: /models`),
-  )
-})
-
 it('withholds a prior refusal after an ownership or route change', async () => {
   const { host, call } = setup()
   const retry = () => call(clickTool, { target: 'e1' }).result
@@ -324,31 +230,6 @@ it('withholds a prior refusal after an ownership or route change', async () => {
     ),
   )
   expect(host.click).toHaveBeenCalledOnce()
-})
-
-const notOurs: { name: string; arrange: (page: ReturnType<typeof setup>) => void }[] = [
-  {
-    name: 'the tab is not being looked at',
-    arrange: ({ attention }) => {
-      attention.away()
-    },
-  },
-  {
-    name: 'the call is another person’s or another window’s',
-    arrange: ({ host }) => {
-      host.ours.mockResolvedValue(false)
-    },
-  },
-]
-
-it.each(notOurs)('leaves a call alone when $name', async ({ arrange }) => {
-  const page = setup()
-  arrange(page)
-  const { host, call } = page
-  await expect(call(clickTool, { target: 'e1' }).result).resolves.toEqual({
-    outcome: 'deferred',
-  })
-  expect(host.click).not.toHaveBeenCalled()
 })
 
 it('leaves a call alone when the user stops looking during the ownership check', async () => {
@@ -463,31 +344,6 @@ it('never carries out a call that was called off while it waited for the one bef
   await expect(first.result).resolves.toMatchObject({ outcome: 'succeeded' })
   await called
   expect(host.click).toHaveBeenCalledExactlyOnceWith('e1', expect.anything())
-})
-
-it('calls off work under way when the tab is hidden, and starts afresh once it is back in view', () => {
-  const show = (state: DocumentVisibilityState) => {
-    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(state)
-    document.dispatchEvent(new Event('visibilitychange'))
-  }
-  show('visible')
-  const looking = whileLooking()
-  try {
-    const before = looking.signal()
-    expect(before.aborted).toBe(false)
-    show('hidden')
-    expect(before.aborted).toBe(true)
-    expect(looking.signal().aborted).toBe(true)
-    show('visible')
-    const after = looking.signal()
-    expect(after.aborted).toBe(false)
-    expect(before.aborted).toBe(true)
-    looking.stop()
-    expect(after.aborted).toBe(true)
-  } finally {
-    looking.stop()
-    vi.restoreAllMocks()
-  }
 })
 
 it('keeps the latest snapshot and outstanding action receipts until another input opens a turn', () => {

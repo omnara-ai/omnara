@@ -104,7 +104,6 @@ function pageActions(location: () => string, router?: PageRouter, approaching?: 
     pageActionHost({
       router,
       page: () => page,
-      looking: () => scope.signal,
       whose: () => ({ kind: 'ours', key: 'input' }),
       loadEarlierConversation: vi.fn(),
       read: () => {
@@ -123,7 +122,7 @@ function pageActions(location: () => string, router?: PageRouter, approaching?: 
     outline: page.outline,
     call: (name: typeof clickTool | typeof pointAtTool, target: string, answerBy?: Date) => {
       const toolCallID = String(++callID)
-      return tools.inLine(toolCallID, () =>
+      return tools.inLine(toolCallID, scope.signal, () =>
         tools.tools[name]({
           agentID: agent.id,
           turnID: 'turn',
@@ -491,6 +490,109 @@ it('leaves a sidebar link unopened when the user collapses the sidebar during cu
 
 it('keeps click behavior out of navigation links', () => {
   expectTypeOf<ComponentProps<typeof NavigationLink>>().not.toHaveProperty('onClick')
+})
+
+it.each([
+  { href: 'https://other.example/models' },
+  { href: '/outside-dashboard' },
+  { href: '/models', target: '_blank' },
+  { href: '/models', download: 'models' },
+])('leaves a link to another browsing context untouched, %o', async ({ href, ...attributes }) => {
+  const pressed = vi.fn()
+  const { router, capture } = await renderDashboard(events, () => (
+    <a href={href} {...attributes} onClick={pressed}>
+      Manage models
+    </a>
+  ))
+  const { call, outline } = capture()
+  await expect(call(clickTool, targetLine(outline, 'Manage models'))).resolves.toMatchObject({
+    outcome: 'failed',
+  })
+  expect(pressed).not.toHaveBeenCalled()
+  expect(router.history.location.pathname).toBe(events)
+})
+
+it.each([
+  { kind: 'ordinary link', destination: '/models' },
+  { kind: 'prevented', destination: events },
+  { kind: 'blocked', destination: events },
+  { kind: 'async approval', destination: '/models' },
+  { kind: 'immediate redirect', destination: '/members' },
+  { kind: 'async redirect', destination: '/members' },
+])('respects $kind navigation', async ({ kind, destination }) => {
+  const hasBlocker = kind === 'blocked' || kind === 'async approval'
+  function redirect() {
+    router.history.push('/members')
+    appendEvent('Private destination')
+  }
+  const handler = vi.fn((event: React.MouseEvent) => {
+    if (kind === 'prevented' || destination === '/members') event.preventDefault()
+    if (kind === 'immediate redirect') redirect()
+    if (kind === 'async redirect') queueMicrotask(redirect)
+  })
+  const { router, capture } = await renderDashboard(events, () =>
+    hasBlocker ? (
+      <Link to="/models" onClick={handler}>
+        Manage models
+      </Link>
+    ) : (
+      <a href="/models" onClick={handler}>
+        Manage models
+      </a>
+    ),
+  )
+  if (hasBlocker) router.history.block({ blockerFn: () => Promise.resolve(kind === 'blocked') })
+  const { call, outline } = capture()
+  const report = await call(clickTool, targetLine(outline, 'Manage models'))
+  expect(handler).toHaveBeenCalledOnce()
+  expect(report?.outcome).toBe('succeeded')
+  expect(router.history.location.pathname).toBe(destination)
+  if (destination === '/members' || kind === 'async approval') {
+    expect(resultText(report)).toContain('The outcome is unverified.')
+    expect(resultText(report)).not.toContain('Private destination')
+  }
+})
+
+it('abandons a click if the user navigates during its last readiness check', async () => {
+  const pressed = vi.fn()
+  const { router, capture } = await renderDashboard(events, () => (
+    <button onClick={pressed}>Inspect</button>
+  ))
+  const { call, outline } = capture(() => {
+    router.history.push('/members')
+    appendEvent('Private destination')
+  })
+  const report = await call(clickTool, targetLine(outline, 'Inspect'))
+  expect(pressed).not.toHaveBeenCalled()
+  expect(report?.outcome).toBe('failed')
+  expect(resultText(report)).not.toContain('Private destination')
+})
+
+it('withholds the outline while a clicked destination is still loading', async () => {
+  const { router, capture } = await renderDashboard(events, () => (
+    <Link
+      to="/models"
+      onClick={() => {
+        dom.container.insertAdjacentHTML(
+          'afterbegin',
+          '<main><div class="state-loading">Private pending text</div></main>',
+        )
+      }}
+    >
+      Manage models
+    </Link>
+  ))
+  const { call, follow, outline } = capture()
+  const report = await call(
+    clickTool,
+    targetLine(outline, 'Manage models'),
+    new Date(Date.now() + 2300),
+  )
+  expect(router.history.location.pathname).toBe('/models')
+  expect(follow).toHaveBeenCalledOnce()
+  expect(report?.outcome).toBe('succeeded')
+  expect(resultText(report)).toContain('The outcome is unverified.')
+  expect(resultText(report)).not.toContain('Private pending text')
 })
 
 it.each(['timer', 'clock jump'])(
