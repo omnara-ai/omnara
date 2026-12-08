@@ -19,6 +19,8 @@ func modelUsageFromSQLC(
 		CacheWriteTokens:    intFromSQLCPtr(cacheWriteTokens),
 		OutputTokens:        intFromSQLCPtr(outputTokens),
 		ReasoningTokens:     intFromSQLCPtr(reasoningTokens),
+		InputSplitUnknown: uncachedInputTokens == nil && cacheWriteTokens == nil &&
+			intFromSQLCPtr(inputTokens) > intFromSQLCPtr(cacheReadTokens),
 	})
 }
 

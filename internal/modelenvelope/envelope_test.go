@@ -39,6 +39,25 @@ func TestNormalizeToolInput(t *testing.T) {
 	}
 }
 
+func TestNormalizeUsageKeepsAnUnknownInputSplit(t *testing.T) {
+	for name, tt := range map[string]struct{ usage, want Usage }{
+		"total beyond cache reads stays unsplit": {
+			Usage{InputTokens: 5253, CacheReadTokens: 1000, OutputTokens: 257, InputSplitUnknown: true},
+			Usage{InputTokens: 5253, CacheReadTokens: 1000, OutputTokens: 257, InputSplitUnknown: true, Incomplete: true},
+		},
+		"total equal to cache reads is fully known": {
+			Usage{InputTokens: 1000, CacheReadTokens: 1000, InputSplitUnknown: true},
+			Usage{InputTokens: 1000, CacheReadTokens: 1000},
+		},
+		"known uncached tokens contradict an unknown split": {
+			Usage{InputTokens: 100, UncachedInputTokens: 60, InputSplitUnknown: true},
+			Usage{},
+		},
+	} {
+		require.Equal(t, tt.want, NormalizeUsage(tt.usage), name)
+	}
+}
+
 func TestResponseEnvelopeValidationRejectsInvalidReplayPayload(t *testing.T) {
 	envelope := ResponseEnvelope{
 		RequestedProviderModelSlug: "current-model",

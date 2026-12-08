@@ -227,8 +227,7 @@ func (q *Queries) FenceExecutionRuntime(ctx context.Context, db DBTX, arg FenceE
 	return id, err
 }
 
-const finishExecutionAttempt = `-- name: FinishExecutionAttempt :one
-WITH finished AS (
+const finishExecutionAttempt = `-- name: FinishExecutionAttempt :execrows
 UPDATE model_call_contexts c SET state=$1,recovery_kind=$2,
  retry_at=CASE WHEN $3::bigint IS NULL THEN NULL
  ELSE statement_timestamp()+$3::bigint*interval '1 microsecond' END,
@@ -248,16 +247,6 @@ UPDATE model_call_contexts c SET state=$1,recovery_kind=$2,
 WHERE c.agent_id=$23 AND c.id=$24 AND c.state='started' AND c.runtime_lock_id=$25
  AND EXISTS(SELECT 1 FROM agent_runtime_locks r WHERE r.agent_id=c.agent_id
  AND r.id=$25 AND r.cancel_requested_at IS NULL AND r.lease_expires_at>statement_timestamp())
-RETURNING c.id,c.org_id,c.project_id,c.agent_id,c.created_at,c.effective_cost_usd
-), pending AS (
-INSERT INTO pending_model_costs(model_call_context_id,org_id,project_id,agent_profile_id,agent_id,day,effective_cost_usd)
-SELECT f.id,f.org_id,f.project_id,root.agent_profile_id,f.agent_id,(f.created_at AT TIME ZONE 'UTC')::date,
- f.effective_cost_usd
-FROM finished f JOIN agents agent ON agent.project_id=f.project_id AND agent.id=f.agent_id
-JOIN agents root ON root.project_id=agent.project_id AND root.id=agent.root_agent_id
-WHERE f.effective_cost_usd IS NOT NULL
-)
-SELECT count(*)::bigint FROM finished
 `
 
 type FinishExecutionAttemptParams struct {
@@ -289,7 +278,7 @@ type FinishExecutionAttemptParams struct {
 }
 
 func (q *Queries) FinishExecutionAttempt(ctx context.Context, db DBTX, arg FinishExecutionAttemptParams) (int64, error) {
-	row := db.QueryRow(ctx, finishExecutionAttempt,
+	result, err := db.Exec(ctx, finishExecutionAttempt,
 		arg.State,
 		arg.Recovery,
 		arg.RetryMicroseconds,
@@ -316,9 +305,10 @@ func (q *Queries) FinishExecutionAttempt(ctx context.Context, db DBTX, arg Finis
 		arg.ID,
 		arg.RuntimeID,
 	)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const latestExecutionAttempt = `-- name: LatestExecutionAttempt :one
@@ -498,8 +488,7 @@ func (q *Queries) ReadExecutionModelProvider(ctx context.Context, db DBTX, arg R
 	return i, err
 }
 
-const writeExecutionRecoveredUsage = `-- name: WriteExecutionRecoveredUsage :one
-WITH recovered AS (
+const writeExecutionRecoveredUsage = `-- name: WriteExecutionRecoveredUsage :execrows
 UPDATE model_call_contexts c SET provider_reported_cost_usd=$1::text::numeric,
  input_tokens_total=$2::integer,uncached_input_tokens=$3::integer,
  cache_read_input_tokens=$4::integer,cache_write_input_tokens=$5::integer,
@@ -509,16 +498,6 @@ WHERE c.agent_id=$10 AND c.id=$11 AND c.state IN ('failed','canceled')
  AND c.provider_response_id=$12 AND c.provider_reported_cost_usd IS NULL
  AND num_nonnulls(c.input_tokens_total,c.uncached_input_tokens,c.cache_read_input_tokens,
  c.cache_write_input_tokens,c.output_tokens_total,c.reasoning_output_tokens)=0
-RETURNING c.id,c.org_id,c.project_id,c.agent_id,c.created_at,c.effective_cost_usd
-), pending AS (
-INSERT INTO pending_model_costs(model_call_context_id,org_id,project_id,agent_profile_id,agent_id,day,effective_cost_usd)
-SELECT r.id,r.org_id,r.project_id,root.agent_profile_id,r.agent_id,(r.created_at AT TIME ZONE 'UTC')::date,
- r.effective_cost_usd
-FROM recovered r JOIN agents agent ON agent.project_id=r.project_id AND agent.id=r.agent_id
-JOIN agents root ON root.project_id=agent.project_id AND root.id=agent.root_agent_id
-WHERE r.effective_cost_usd IS NOT NULL
-)
-SELECT count(*)::bigint FROM recovered
 `
 
 type WriteExecutionRecoveredUsageParams struct {
@@ -537,7 +516,7 @@ type WriteExecutionRecoveredUsageParams struct {
 }
 
 func (q *Queries) WriteExecutionRecoveredUsage(ctx context.Context, db DBTX, arg WriteExecutionRecoveredUsageParams) (int64, error) {
-	row := db.QueryRow(ctx, writeExecutionRecoveredUsage,
+	result, err := db.Exec(ctx, writeExecutionRecoveredUsage,
 		arg.Cost,
 		arg.InputTokens,
 		arg.UncachedTokens,
@@ -551,7 +530,8 @@ func (q *Queries) WriteExecutionRecoveredUsage(ctx context.Context, db DBTX, arg
 		arg.ID,
 		arg.ResponseID,
 	)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

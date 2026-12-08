@@ -3448,7 +3448,7 @@ export const zBudgetScope = z.discriminatedUnion('type', [
 ]);
 
 /**
- * How often spend resets, in UTC: day at midnight, week on Monday, month on the 1st. lifetime never resets and counts spend recorded since budgets became available.
+ * How often spend resets, in UTC: day at midnight, week on Monday, month on the 1st. lifetime never resets and counts all recorded spend.
  */
 export const zBudgetInterval = z.enum([
     'day',
@@ -3550,7 +3550,7 @@ export const zUsageTimeseriesSeries = z.object({
 });
 
 /**
- * Summed token counts across the tallied model calls. Input totals are the sum of uncached, cache-read, and cache-write tokens; output totals include reasoning tokens.
+ * Summed token counts across the tallied model calls. Input totals include uncached, cache-read, and cache-write tokens; output totals include reasoning tokens. The input parts can add up to less than the input total when a provider doesn't report how a call's input splits.
  */
 export const zUsageTokenTotals = z.object({
     input_tokens_total: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),
@@ -4152,17 +4152,17 @@ export const zAgentIncludeUsage = z.boolean();
 export const zAgentProfileIncludeStats = z.boolean();
 
 /**
- * Start of the window `stats.usage` tallies, with `include_stats`. Omit to tally from the earliest recorded call.
+ * Start of the window `stats.usage` tallies, with `include_stats`. Must be a whole UTC hour. Omit to tally from the earliest recorded call.
  */
 export const zAgentProfileStatsSince = z.iso.datetime({ offset: true });
 
 /**
- * Only tally model calls started at or after this instant. Omit to start from the earliest recorded call.
+ * Only tally model calls started at or after this instant, which must be a whole UTC hour. Omit to start from the earliest recorded call.
  */
 export const zUsageSince = z.iso.datetime({ offset: true });
 
 /**
- * Only tally model calls started before this instant. Must be later than `since` when both are given. Omit to include calls up to now.
+ * Only tally model calls started before this instant, which must be a whole UTC hour. Must be later than `since` when both are given. Omit to include calls up to now.
  */
 export const zUsageUntil = z.iso.datetime({ offset: true });
 

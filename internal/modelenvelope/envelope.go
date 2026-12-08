@@ -221,12 +221,13 @@ type Usage struct {
 	InputTokens         int `json:"input_tokens_total,omitempty"`
 	UncachedInputTokens int `json:"uncached_input_tokens,omitempty"`
 	// OutputTokens includes visible output and reasoning tokens.
-	OutputTokens     int  `json:"output_tokens_total,omitempty"`
-	ReasoningTokens  int  `json:"reasoning_output_tokens,omitempty"`
-	CacheReadTokens  int  `json:"cache_read_input_tokens,omitempty"`
-	CacheWriteTokens int  `json:"cache_write_input_tokens,omitempty"`
-	CacheReported    bool `json:"-"`
-	Incomplete       bool `json:"-"`
+	OutputTokens      int  `json:"output_tokens_total,omitempty"`
+	ReasoningTokens   int  `json:"reasoning_output_tokens,omitempty"`
+	CacheReadTokens   int  `json:"cache_read_input_tokens,omitempty"`
+	CacheWriteTokens  int  `json:"cache_write_input_tokens,omitempty"`
+	CacheReported     bool `json:"-"`
+	Incomplete        bool `json:"-"`
+	InputSplitUnknown bool `json:"-"`
 }
 
 type ReportedCount struct {
@@ -264,7 +265,8 @@ func OptionalCount(value int) *int {
 // NormalizeUsage rejects usage that violates the token-accounting
 // invariants (negative counts, cache reads/writes exceeding input, or an
 // inconsistent uncached-input derivation) by zeroing it, and derives
-// UncachedInputTokens when the provider omitted it.
+// UncachedInputTokens when the provider omitted it, unless the split of input
+// beyond cache reads is unknown.
 func NormalizeUsage(usage Usage) Usage {
 	if usage.InputTokens < 0 ||
 		usage.UncachedInputTokens < 0 ||
@@ -278,6 +280,16 @@ func NormalizeUsage(usage Usage) Usage {
 	if usage.CacheReadTokens > usage.InputTokens ||
 		usage.CacheWriteTokens > usage.InputTokens-usage.CacheReadTokens {
 		return Usage{}
+	}
+	if usage.InputSplitUnknown {
+		if usage.UncachedInputTokens != 0 || usage.CacheWriteTokens != 0 {
+			return Usage{}
+		}
+		if usage.InputTokens > usage.CacheReadTokens {
+			usage.Incomplete = true
+			return usage
+		}
+		usage.InputSplitUnknown = false
 	}
 	if usage.InputTokens > 0 && usage.UncachedInputTokens == 0 {
 		usage.UncachedInputTokens = usage.InputTokens - usage.CacheReadTokens - usage.CacheWriteTokens
