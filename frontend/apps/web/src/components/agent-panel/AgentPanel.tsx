@@ -1,7 +1,16 @@
 import { useCreateAssistantAgent, useCurrentOrgMembership, useMe } from '@omnara/react'
 import type { CurrentOrgMembership, CurrentUserOrg } from '@omnara/sdk'
 import { CatchBoundary, useParams, useRouterState } from '@tanstack/react-router'
-import { lazy, type ReactNode, type RefObject, Suspense, useEffect, useRef, useState } from 'react'
+import {
+  lazy,
+  type ReactNode,
+  type RefObject,
+  Suspense,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react'
 
 import { ChevronDown, MessageCircleQuestion } from '@/components/icons'
 import { Button } from '@/components/ui/button'
@@ -44,12 +53,56 @@ function usePanelCreation(orgID: string, membership: CurrentOrgMembership | unde
   return create
 }
 
-export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: ReactNode }) {
-  const query = useCurrentOrgMembership(org.id)
-  const create = usePanelCreation(org.id, query.data)
-  const { data: membership } = useReadableAssistantData(query)
+function useOwnMembership(orgID: string) {
+  const { data: me, isFetching: fetchingUser, refetch: refetchUser } = useMe()
+  const query = useCurrentOrgMembership(orgID)
+  const { data, refetch: refetchMembership } = query
+  const otherUser = data && data.user_id !== me.user.id ? data.user_id : null
+  const [settled, setSettled] = useState<string>()
+  const recheck = useCallback(
+    () =>
+      Promise.all([
+        refetchUser({ cancelRefetch: false }),
+        refetchMembership({ cancelRefetch: false }),
+      ]),
+    [refetchUser, refetchMembership],
+  )
+  useEffect(() => {
+    if (otherUser != null)
+      void recheck().then(() => {
+        setSettled(otherUser)
+      })
+  }, [otherUser, recheck])
+  const { data: readable } = useReadableAssistantData(query)
+  return {
+    userID: me.user.id,
+    membership: otherUser == null ? readable : undefined,
+    pending:
+      query.isPending ||
+      (otherUser != null && (settled !== otherUser || fetchingUser || query.isFetching)),
+    refetchMembership,
+    recheck: otherUser == null ? undefined : recheck,
+  }
+}
+
+interface PanelProps {
+  org: CurrentUserOrg
+  children: ReactNode
+}
+
+export function AgentPanel(props: PanelProps) {
+  const session = useOwnMembership(props.org.id)
+  return <Panel key={session.userID} {...props} session={session} />
+}
+
+function Panel({
+  org,
+  children,
+  session,
+}: PanelProps & { session: ReturnType<typeof useOwnMembership> }) {
+  const { userID, membership, pending, refetchMembership, recheck } = session
+  const create = usePanelCreation(org.id, membership)
   const assistant = membership?.assistant ?? null
-  const { data: me } = useMe()
   const [settingsFor, setSettingsFor] = useState<string | null>(null)
   const [pointer, setPointer] = useState<Pointer | null>(null)
   const floating = useRef<HTMLDialogElement>(null)
@@ -57,13 +110,14 @@ export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: R
   const floatingWindow = useFloatingWindow(
     floating,
     launcher,
-    `omnara:assistant-window:${me.user.id}:${org.id}`,
+    `omnara:assistant-window:${userID}:${org.id}`,
   )
   const invoker = useRef<HTMLElement>(null)
   const cancelLocalTurnRef = useRef<(() => void) | null>(null)
   const settings = settingsFor === assistant?.agent_id
+  if (membership != null && settingsFor != null && !settings) setSettingsFor(null)
   const visible = floatingWindow.open
-  const details = useAssistantDetails(org.id, visible ? assistant : null, query.refetch)
+  const details = useAssistantDetails(org.id, visible ? assistant : null, refetchMembership)
 
   function open(from: HTMLElement) {
     invoker.current = from
@@ -160,7 +214,8 @@ export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: R
               />
               <PanelContents
                 create={create}
-                query={query}
+                pending={pending}
+                retry={recheck ?? details.retry}
                 membership={membership}
                 details={details}
                 org={org}
@@ -209,7 +264,8 @@ export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: R
 
 function PanelContents({
   create,
-  query,
+  pending,
+  retry,
   membership,
   details,
   org,
@@ -218,7 +274,8 @@ function PanelContents({
   cancelLocalTurnRef,
 }: {
   create: ReturnType<typeof useCreateAssistantAgent>
-  query: ReturnType<typeof useCurrentOrgMembership>
+  pending: boolean
+  retry: () => void
   membership: CurrentOrgMembership | undefined
   details: ReturnType<typeof useAssistantDetails>
   org: CurrentUserOrg
@@ -231,13 +288,13 @@ function PanelContents({
   const params = useParams({ strict: false })
   const assistant = membership?.assistant
   const missing = assistant != null && (details.agent == null || details.project == null)
-  if (query.isPending || (missing && !settings && details.isPending))
+  if (pending || (missing && !settings && details.isPending))
     return <p className="text-muted-foreground p-4 text-sm">Loading assistant…</p>
   if (membership == null || (missing && !settings)) {
     return (
       <div className="p-4">
         <p role="alert">Could not load your assistant.</p>
-        <Button variant="outline" onClick={details.retry}>
+        <Button variant="outline" onClick={retry}>
           Try again
         </Button>
       </div>

@@ -35,6 +35,7 @@ import { waitForUI } from '@/test/secret-editor'
 import { AgentPanel } from './AgentPanel'
 
 const dom = setupTestRoot()
+const nextUserID = `usr_${'b'.repeat(26)}`
 
 afterEach(() => {
   sessionStorage.clear()
@@ -86,7 +87,8 @@ async function mountPanel({
   }
   const disconnected = { ...connected, assistant: null }
   let membership = connected
-  const status = { membership: 200, agent: 200, project: 200 }
+  let signedIn = user
+  const status = { me: 200, membership: 200, agent: 200, project: 200 }
   const membershipPath = `/api/v1/orgs/${org.id}/members/me`
   const api = fakeApi([
     {
@@ -198,6 +200,14 @@ async function mountPanel({
     },
     {
       method: 'GET',
+      path: '/api/v1/me',
+      respond: () =>
+        status.me === 200
+          ? jsonResponse(signedIn)
+          : jsonResponse({ error: 'Refresh failed' }, status.me),
+    },
+    {
+      method: 'GET',
       path: membershipPath,
       respond: () =>
         status.membership === 200
@@ -223,12 +233,13 @@ async function mountPanel({
     defaultOptions: { queries: { staleTime: Infinity, retry: false } },
   })
   const keys = {
+    me: getCurrentUserQueryKey({ client }),
     membership: getCurrentOrgMembershipQueryKey({ client, path: { orgID: org.id } }),
     agent: getAgentQueryKey({ client, path: { orgID: org.id, projectID, agentID } }),
     project: getProjectQueryKey({ client, path: { orgID: org.id, projectID } }),
   }
   cache.setQueryData(keys.membership, connected)
-  cache.setQueryData(getCurrentUserQueryKey({ client }), user)
+  cache.setQueryData(keys.me, user)
   cache.setQueryData(['web-config'], {})
   const rootRoute = createRootRoute({
     component: () => (
@@ -267,8 +278,8 @@ async function mountPanel({
     )
     await router.load()
   })
-  const disconnectElsewhere = () => {
-    membership = disconnected
+  const setConnected = (selected: boolean) => {
+    membership = selected ? connected : disconnected
   }
   const refreshPanel = async (code: number, resource: keyof typeof keys = 'membership') => {
     status[resource] = code
@@ -283,6 +294,10 @@ async function mountPanel({
     })
     await act(() => vi.dynamicImportSettled())
   }
+  const signInElsewhere = () => {
+    signedIn = { ...user, user: { ...user.user, id: nextUserID } }
+    membership = { ...connected, user_id: nextUserID }
+  }
   return {
     api,
     org,
@@ -294,7 +309,8 @@ async function mountPanel({
     titles: () => [...dom.container.querySelectorAll('header p')].map((line) => line.textContent),
     button,
     router,
-    disconnectElsewhere,
+    setConnected,
+    signInElsewhere,
     status,
     refreshPanel,
     retry: () => {
@@ -429,8 +445,8 @@ it.each([
 ] as const)(
   'offers setup after one membership refresh when the selected %s answers %i',
   async (resource, denial) => {
-    const { api, membershipPath, status, disconnectElsewhere, open } = await mountPanel()
-    disconnectElsewhere()
+    const { api, membershipPath, status, setConnected, open } = await mountPanel()
+    setConnected(false)
     status[resource] = denial
     await open()
     await waitForUI(() => {
@@ -470,7 +486,7 @@ it.each([
 )
 
 it('retries membership and returns to setup when the missing assistant was disconnected', async () => {
-  const { status, historyRequests, button, refreshPanel, disconnectElsewhere, retry, open } =
+  const { status, historyRequests, button, refreshPanel, setConnected, retry, open } =
     await mountPanel()
   await open()
   await waitForUI(() => {
@@ -482,7 +498,7 @@ it('retries membership and returns to setup when the missing assistant was disco
     expect(historyRequests()[0]?.signal.aborted).toBe(true)
     expect(button('Try again')).toBeDefined()
   })
-  disconnectElsewhere()
+  setConnected(false)
   status.membership = 200
   retry()
   await waitForUI(() => {
@@ -539,7 +555,7 @@ it('offers starter prompts when setup is the entire history', async () => {
 })
 
 it('opens the assistant from the overview slot and returns focus to it', async () => {
-  const { button, disconnectElsewhere, refreshPanel } = await mountPanel()
+  const { button, setConnected, refreshPanel } = await mountPanel()
   const slot = button('Open assistant')
   act(() => {
     slot.click()
@@ -560,7 +576,7 @@ it('opens the assistant from the overview slot and returns focus to it', async (
     button('Close assistant').click()
   })
   expect(document.activeElement).toBe(slot)
-  disconnectElsewhere()
+  setConnected(false)
   await refreshPanel(200)
   await waitForUI(() => {
     expect(slot.textContent).toBe('Set up assistant')
@@ -584,6 +600,57 @@ it('restores a resized window without taking focus and returns it to its default
   expect(document.activeElement).toBe(button('Move assistant'))
   expect(dialog?.style.cssText).toBe('')
 })
+
+it.each([
+  ['me', 'membership'],
+  ['membership', 'me'],
+] as const)(
+  'gives the next user on this tab their own panel when the %s read shows the switch first',
+  async (first, other) => {
+    const { api, org, membershipPath, status, signInElsewhere, refreshPanel, retry } =
+      await mountPanel({
+        history: { inputKind: 'config_change', hasOlder: false },
+        savedWindow: JSON.stringify({
+          open: true,
+          position: null,
+          size: { width: 360, height: 420 },
+        }),
+      })
+    sessionStorage.setItem(
+      `omnara:assistant-window:${nextUserID}:${org.id}`,
+      JSON.stringify({ open: true, position: null, size: null }),
+    )
+    const panel = () => dom.container.querySelector('dialog')
+    const composer = () => dom.container.querySelector('textarea')
+    await waitForUI(() => {
+      expect(composer()?.disabled).toBe(false)
+    })
+    act(() => {
+      const field = composer()
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(
+        field,
+        'My draft',
+      )
+      field?.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    signInElsewhere()
+    status[other] = 503
+    await refreshPanel(200, first)
+    await waitForUI(() => {
+      expect(panel()?.textContent).toContain('Could not load your assistant.')
+    })
+    status[other] = 200
+    retry()
+    await waitForUI(() => {
+      expect(composer()?.disabled).toBe(false)
+    })
+    expect(composer()?.value).toBe('')
+    expect(panel()?.style.height).toBe('')
+    const reads = { me: '/api/v1/me', membership: membershipPath }
+    expect(api.requestsTo('GET', reads[first])).toHaveLength(3)
+    expect(api.requestsTo('GET', reads[other])).toHaveLength(2)
+  },
+)
 
 it('starts closed when the saved window is unreadable', async () => {
   const { button } = await mountPanel({ savedWindow: '{"open":true' })
@@ -615,16 +682,21 @@ it('loads chat only after opening and honors disconnect even when revalidation f
 })
 
 it('closes settings once the slot they were opened for has changed', async () => {
-  const { button, disconnectElsewhere, refreshPanel, open } = await mountPanel()
+  const { button, setConnected, refreshPanel, open } = await mountPanel()
   await open()
   act(() => {
     button('Assistant settings').click()
   })
   expect(button('Assistant settings').getAttribute('aria-pressed')).toBe('true')
-  disconnectElsewhere()
+  setConnected(false)
   await refreshPanel(200)
   await waitForUI(() => {
     expect(dom.container.querySelector('[aria-label="Assistant settings"]')).toBeNull()
+  })
+  setConnected(true)
+  await refreshPanel(200)
+  await waitForUI(() => {
+    expect(button('Assistant settings').getAttribute('aria-pressed')).toBe('false')
   })
 })
 
