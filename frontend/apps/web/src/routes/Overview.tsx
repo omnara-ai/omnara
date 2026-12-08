@@ -1,11 +1,10 @@
 import { useOrgOverview } from '@omnara/react'
-import type { OrgOverviewResponse } from '@omnara/sdk'
 import { Link } from '@tanstack/react-router'
 
 import { ArrowRight } from '@/components/icons'
+import { AssistantSlot } from '@/components/overview/AssistantSlot'
 import { panelHintClass } from '@/components/overview/CodeBlock'
 import { OverviewBackdrop } from '@/components/overview/OverviewBackdrop'
-import { OverviewGuide } from '@/components/overview/OverviewGuide'
 import { OverviewSummary } from '@/components/overview/OverviewSummary'
 import { UsageOverview } from '@/components/overview/UsageOverview'
 import { Button } from '@/components/ui/button'
@@ -18,39 +17,34 @@ import { cn } from '@/lib/utils'
 export function Overview() {
   const { activeOrg } = useActiveOrg()
   const overviewQuery = useOrgOverview(activeOrg.id)
-  const overview = overviewQuery.data
-  if (overviewQuery.isPending)
-    return <Skeleton className="mx-auto h-28 w-full max-w-5xl rounded-xl" />
-  if (!overview)
-    return (
-      <OverviewError error={overviewQuery.error} onRetry={() => void overviewQuery.refetch()} />
-    )
   return (
     <div className="mx-auto flex h-full w-full max-w-5xl flex-col">
       <OverviewBackdrop>
-        <OverviewContent orgId={activeOrg.id} overview={overview} />
+        <div className="flex w-full min-w-0 flex-col gap-14 sm:gap-16">
+          <AssistantSlot />
+          <UsageOverview
+            orgId={activeOrg.id}
+            reportLink={
+              canManageOrg(activeOrg.role) && (
+                <Link to="/usage" className={cn(panelHintClass, 'inline-flex hover:underline')}>
+                  Usage report
+                  <ArrowRight className="size-3.5" aria-hidden="true" />
+                </Link>
+              )
+            }
+          />
+          {overviewQuery.data ? (
+            <OverviewSummary overview={overviewQuery.data} />
+          ) : overviewQuery.isPending ? (
+            <Skeleton className="h-28 rounded-xl" />
+          ) : (
+            <OverviewError
+              error={overviewQuery.error}
+              onRetry={() => void overviewQuery.refetch()}
+            />
+          )}
+        </div>
       </OverviewBackdrop>
-    </div>
-  )
-}
-
-function OverviewContent({ orgId, overview }: { orgId: string; overview: OrgOverviewResponse }) {
-  const { activeOrg } = useActiveOrg()
-  return (
-    <div className="flex w-full min-w-0 flex-col gap-14 sm:gap-16">
-      <OverviewGuide key={orgId} orgId={orgId} />
-      <OverviewSummary overview={overview} />
-      <UsageOverview
-        orgId={orgId}
-        reportLink={
-          canManageOrg(activeOrg.role) && (
-            <Link to="/usage" className={cn(panelHintClass, 'inline-flex hover:underline')}>
-              Usage report
-              <ArrowRight className="size-3.5" aria-hidden="true" />
-            </Link>
-          )
-        }
-      />
     </div>
   )
 }

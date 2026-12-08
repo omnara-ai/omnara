@@ -408,6 +408,26 @@ it('leaves the button untouched when it cannot confirm the request is still acti
   expect(resultText(result)).toContain('Could not confirm the request was still active')
 })
 
+it('leaves the button untouched when its final checks run past the deadline', async () => {
+  const { capture } = await renderDashboard(events, () => <button>Pause</button>)
+  const pointerDown = vi.fn()
+  dom.container.querySelector('button')?.addEventListener('pointerdown', pointerDown)
+  const answerBy = new Date(Date.now() + 5000)
+  let arrived = false
+  const { call, outline } = capture(() => {
+    arrived = true
+  })
+  const hits = vi.spyOn(document, 'elementFromPoint')
+  const hitTest = hits.getMockImplementation()
+  hits.mockImplementation((x, y) => {
+    if (arrived) vi.spyOn(Date, 'now').mockReturnValue(answerBy.getTime() - 400)
+    return hitTest?.(x, y) ?? null
+  })
+  const result = await call(clickTool, targetLine(outline, 'Pause'), answerBy)
+  expect(result).toEqual({ outcome: 'deferred' })
+  expect(pointerDown).not.toHaveBeenCalled()
+})
+
 it('requires a fresh outline for ordinary links and commands', async () => {
   const changeContent = () => {
     appendEvent('Command ran')
@@ -688,23 +708,96 @@ it('withholds the outline while a clicked destination is still loading', async (
   expect(resultText(report)).not.toContain('Private pending text')
 })
 
-it('shows a point without waiting for the click cursor to travel', async () => {
+function pointingPage(reducedMotion = false) {
+  const place = giveElementsALayout()
+  const media = window.matchMedia('(prefers-reduced-motion: reduce)')
+  Object.defineProperty(media, 'matches', { value: reducedMotion })
+  vi.spyOn(window, 'matchMedia').mockReturnValue(media)
+  dom.container.innerHTML = `<button>Invite</button><div data-assistant-surface><dialog open></dialog></div><div id="${cursorID}" data-assistant-surface></div>`
+  const cursor = document.getElementById(cursorID)
+  const actions = pageActions(() => '/members')
+  return {
+    ...actions,
+    cursor,
+    moveWindow: (box: DOMRect) => {
+      place(dom.container.querySelector('dialog'), box)
+    },
+    pointAtInvite: (answerBy = new Date(Date.now() + 3000)) =>
+      actions.call(pointAtTool, targetLine(actions.outline, 'Invite'), answerBy),
+  }
+}
+
+it('highlights a point only after the cursor glides there', async () => {
   vi.useFakeTimers()
   try {
-    const place = giveElementsALayout()
-    dom.container.innerHTML = `<button>Invite</button><div data-assistant-surface><dialog open></dialog></div><div id="${cursorID}" data-assistant-surface></div>`
-    const { call, point, outline } = pageActions(() => '/members')
-    const deadline = new Date(Date.now() + 800)
-    const result = await call(pointAtTool, targetLine(outline, 'Invite'), deadline)
-    expect(result?.outcome).toBe('succeeded')
+    const { cursor, point, pointAtInvite } = pointingPage()
+    const result = pointAtInvite()
+    await vi.advanceTimersByTimeAsync(699)
+    expect(cursor?.dataset.state).toBe('moving')
+    expect(cursor?.style.transform).toBe('translate(5px, 5px)')
+    expect(point).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    await expect(result).resolves.toMatchObject({ outcome: 'succeeded' })
     expect(point).toHaveBeenCalledOnce()
-    expect(document.getElementById(cursorID)?.dataset.state).toBeUndefined()
+    expect(cursor?.dataset.state).toBe('moving')
+    expect(cursor?.style.transitionDuration).toBe('700ms')
+  } finally {
+    vi.useRealTimers()
+  }
+})
 
-    place(dom.container.querySelector('dialog'), new DOMRect(0, 0, 10, 10))
-    const blocked = await call(pointAtTool, targetLine(outline, 'Invite'), deadline)
-    expect(blocked?.outcome).toBe('failed')
-    expect(resultText(blocked)).toContain('Ask the user to move the window')
+it('shows the cursor at the point at once with reduced motion', async () => {
+  vi.useFakeTimers()
+  try {
+    const { cursor, point, pointAtInvite } = pointingPage(true)
+    await expect(pointAtInvite()).resolves.toMatchObject({ outcome: 'succeeded' })
     expect(point).toHaveBeenCalledOnce()
+    expect(cursor?.dataset.state).toBe('moving')
+    expect(cursor?.style.transform).toBe('translate(5px, 5px)')
+    expect(cursor?.style.transitionDuration).toBe('0ms')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('leaves the highlight off if the final hit test runs past the deadline', async () => {
+  vi.useFakeTimers()
+  try {
+    const { point, pointAtInvite } = pointingPage()
+    const answerBy = new Date(Date.now() + 3000)
+    const result = pointAtInvite(answerBy)
+    await vi.advanceTimersByTimeAsync(699)
+    vi.spyOn(document, 'elementFromPoint').mockImplementation(() => {
+      vi.setSystemTime(answerBy)
+      return dom.container.querySelector('button')
+    })
+    await vi.advanceTimersByTimeAsync(1)
+    await expect(result).resolves.toEqual({ outcome: 'deferred' })
+    expect(point).not.toHaveBeenCalled()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('withholds the highlight when the window covers the point or the deadline passes during the glide', async () => {
+  vi.useFakeTimers()
+  try {
+    const { call, cursor, point, moveWindow, pointAtInvite } = pointingPage()
+    const covered = pointAtInvite()
+    await vi.advanceTimersByTimeAsync(350)
+    moveWindow(new DOMRect(0, 0, 10, 10))
+    await vi.advanceTimersByTimeAsync(350)
+    const report = await covered
+    expect(report?.outcome).toBe('failed')
+    expect(resultText(report)).toContain('Ask the user to move the window')
+
+    moveWindow(new DOMRect(500, 500, 10, 10))
+    const fresh = targetLine(resultText(report), 'Invite')
+    const expiring = call(pointAtTool, fresh, new Date(Date.now() + 800))
+    await vi.advanceTimersByTimeAsync(700)
+    await expect(expiring).resolves.toEqual({ outcome: 'deferred' })
+    expect(cursor?.dataset.state).toBe('hidden')
+    expect(point).not.toHaveBeenCalled()
   } finally {
     vi.useRealTimers()
   }

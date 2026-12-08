@@ -14,6 +14,7 @@ import type { PagePointer as Pointer } from '../dashboard-actions/page-actions'
 import { dashboardPageContext } from '../dashboard-actions/page-context'
 import { PagePointer } from '../dashboard-actions/PagePointer'
 import { AgentPanelHeader } from './AgentPanelHeader'
+import { AssistantLaunchContext } from './assistant-launch-context'
 import { AssistantIntro, AssistantStatus } from './AssistantIntro'
 import { useAssistantDetails } from './useAssistantDetails'
 import { useFloatingWindow } from './useFloatingWindow'
@@ -51,21 +52,27 @@ export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: R
   const floating = useRef<HTMLDialogElement>(null)
   const floatingWindow = useFloatingWindow(floating)
   const launcher = useRef<HTMLButtonElement>(null)
+  const invoker = useRef<HTMLElement>(null)
   const cancelLocalTurnRef = useRef<(() => void) | null>(null)
   const settings = settingsFor === assistant?.agent_id
   const visible = visibility === 'open'
   const mounted = visibility !== 'closed'
   const details = useAssistantDetails(org.id, mounted ? assistant : null, query.refetch)
 
-  function open() {
-    setSettingsFor(null)
-    setVisibility('open')
+  function open(from: HTMLElement) {
+    invoker.current = from
+    if (!visible) {
+      setSettingsFor(null)
+      setVisibility('open')
+    }
+    floating.current?.focus()
   }
   function close() {
     cancelLocalTurnRef.current?.()
     setVisibility('closed')
     setPointer(null)
-    launcher.current?.focus()
+    const returnTo = invoker.current?.isConnected ? invoker.current : launcher.current
+    returnTo?.focus()
   }
   useEffect(() => {
     if (visible) floating.current?.focus()
@@ -73,7 +80,7 @@ export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: R
 
   return (
     <>
-      {children}
+      <AssistantLaunchContext value={{ membership, open }}>{children}</AssistantLaunchContext>
       <div
         role="presentation"
         data-assistant-surface
@@ -152,7 +159,10 @@ export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: R
               className="size-11 rounded-full shadow-lg"
               aria-expanded={visible}
               aria-controls="agent-panel"
-              onClick={visible ? close : open}
+              onClick={(event) => {
+                if (visible) close()
+                else open(event.currentTarget)
+              }}
             >
               {visible ? (
                 <ChevronDown className="size-5" />

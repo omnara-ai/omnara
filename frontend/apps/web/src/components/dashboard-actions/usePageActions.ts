@@ -8,6 +8,7 @@ import { isDashboardPage, type PageRouter } from '@/lib/dashboard-page'
 import {
   approachWithCursor,
   cursorClickMs,
+  pointWithCursor,
   press,
   pressWithCursor,
   releaseCursor,
@@ -245,11 +246,10 @@ export function pageActionHost(around: Surroundings): PageActionHost {
         }
         const blockedAfterTravel = blocked()
         if (blockedAfterTravel != null) return blockedAfterTravel
-        const page = limits.page()
-        page.resolve(target, 'click')
+        limits.page().resolve(target, 'click')
         const hit = hitAt(element, spot, 'click')
         if (hit !== 'target') throw new SnapshotChanged(covered[hit])
-        page.click(() => {
+        limits.page().click(() => {
           const destination = link == null ? null : link.pathname + link.search + link.hash
           if (link == null) press(element, spot)
           else pressDashboardLink(element, spot, link, router)
@@ -267,10 +267,18 @@ export function pageActionHost(around: Surroundings): PageActionHost {
     },
     point: async (target, note, limits) => {
       const element = limits.page().resolve(target, 'point')
-      await exposedSpot(element, 'point', limits.signal)
-      limits.page().resolve(target, 'point')
-      around.point({ element, note })
-      return describeOnPage(element)
+      const spot = await exposedSpot(element, 'point', limits.signal)
+      try {
+        await pointWithCursor(spot, limits.signal)
+        limits.page().resolve(target, 'point')
+        const hit = hitAt(element, spot, 'point')
+        if (hit !== 'target') throw new SnapshotChanged(covered[hit])
+        limits.page()
+        around.point({ element, note })
+        return describeOnPage(element)
+      } finally {
+        releaseCursor()
+      }
     },
   }
 }

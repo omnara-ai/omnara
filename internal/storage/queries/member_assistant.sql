@@ -24,16 +24,6 @@ JOIN orgs org ON org.id = agent.org_id AND org.deleted_at IS NULL
 WHERE agent.org_id = sqlc.arg(org_id) AND agent.id = sqlc.arg(agent_id)
     AND agent.omnara_assistant_definition_version IS NOT NULL;
 
--- name: HasSentAssistantMessage :one
-SELECT EXISTS (
-    SELECT 1 FROM agent_inputs input
-    JOIN actors actor ON actor.project_id = input.project_id AND actor.id = input.actor_id
-    WHERE input.project_id = sqlc.arg(project_id) AND input.agent_id = sqlc.arg(agent_id)
-        AND input.input_kind = 'content' AND actor.provider = 'omnara'
-        AND actor.provider_tenant_id = sqlc.arg(provider_tenant_id)::text
-        AND actor.provider_user_id = sqlc.arg(provider_user_id)
-);
-
 -- name: ListAssistantsForUpdate :many
 SELECT agent.id AS agent_id, agent.org_id, agent.project_id, agent.current_config_id, definition.configured_model_id
 FROM agents agent

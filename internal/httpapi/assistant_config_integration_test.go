@@ -94,7 +94,7 @@ model: {provider_config: openai-prod, name: other}
 		t.Helper()
 		return requestJSONWithHeaders(t, handler, "GET", orgPath+"/members/me", "", "", http.StatusOK, headers)
 	}
-	wantSelection := map[string]any{"agent_id": agentID, "project_id": project.ProjectID, "has_sent_message": false}
+	wantSelection := map[string]any{"agent_id": agentID, "project_id": project.ProjectID}
 	require.Equal(t, wantSelection, membership()["assistant"])
 	pass, err := project.Store.Organizations().UpdateAssistants(ctx, 100, uuid.Nil)
 	require.NoError(t, err)

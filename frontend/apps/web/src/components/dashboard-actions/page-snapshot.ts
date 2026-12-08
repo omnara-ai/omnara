@@ -337,23 +337,59 @@ export function guidanceScope(element: Element) {
   return element.closest('dialog,[role="dialog"],[role="alertdialog"]') ?? element.closest('form')
 }
 
-function outsideViewport(element: Element) {
+interface Area {
+  left: number
+  top: number
+  right: number
+  bottom: number
+}
+
+function windowArea(): Area {
+  return { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight }
+}
+
+function outsideViewport(element: Element, area = windowArea()) {
   const { left, right, top, bottom } = element.getBoundingClientRect()
-  return right <= 0 || bottom <= 0 || left >= window.innerWidth || top >= window.innerHeight
+  return right <= area.left || bottom <= area.top || left >= area.right || top >= area.bottom
+}
+
+const clipping = new Set(['auto', 'clip', 'hidden', 'scroll'])
+
+function areaShowing(element: Element): Area {
+  const area = windowArea()
+  let node = element.parentElement
+  while (node && node !== document.body) {
+    const { overflowX, overflowY } = getComputedStyle(node)
+    const clipsX = clipping.has(overflowX)
+    const clipsY = clipping.has(overflowY)
+    if (clipsX || clipsY) {
+      const box = node.getBoundingClientRect()
+      if (clipsX) {
+        area.left = Math.max(area.left, box.left)
+        area.right = Math.min(area.right, box.right)
+      }
+      if (clipsY) {
+        area.top = Math.max(area.top, box.top)
+        area.bottom = Math.min(area.bottom, box.bottom)
+      }
+    }
+    node = node.parentElement
+  }
+  return area
 }
 
 export function outsideViewportWhenFirstRead() {
   const outside = new WeakMap<Element, boolean>()
-  return (element: Element) => {
+  return (element: Element, area?: Area) => {
     const known = outside.get(element)
     if (known != null) return known
-    const now = outsideViewport(element)
+    const now = outsideViewport(element, area)
     outside.set(element, now)
     return now
   }
 }
 
-export function readPage(root: Element, skip?: (element: Element) => boolean) {
+export function readPage(root: Element, skip?: (element: Element, area?: Area) => boolean) {
   const lines: PageLine[] = []
   let room = maxCharacters
   let offScreenCharacters = 0
@@ -393,7 +429,8 @@ export function readPage(root: Element, skip?: (element: Element) => boolean) {
     const rows = [...element.querySelectorAll('tbody tr')].filter(isShown)
     const columns = heads.some((head) => head !== '') ? `: ${heads.join(' | ')}` : ''
     add(`table${columns} (${String(rows.length)} rows)`, element)
-    const shown = skip ? rows.filter((row) => !skip(row)) : rows
+    const area = skip ? areaShowing(element) : undefined
+    const shown = skip ? rows.filter((row) => !skip(row, area)) : rows
     const listed = shown.slice(0, maxTableRows)
     if (shown.length > listed.length) rowsLeftOut = true
     listed.forEach((row) => {

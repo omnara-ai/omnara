@@ -8,7 +8,7 @@ export function ProjectOverviewPage() {
     <ProjectPageFrame>
       {({ activeOrg, projectId }) => (
         <OverviewBackdrop>
-          <div className="flex w-full min-w-0 flex-col gap-14 sm:gap-16">
+          <div className="flex w-full min-w-0 flex-col gap-14 pb-10 sm:gap-16">
             <ProjectOverviewSummary orgId={activeOrg.id} projectId={projectId} />
             <ProjectUsageOverview orgId={activeOrg.id} projectId={projectId} />
           </div>

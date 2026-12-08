@@ -12,29 +12,25 @@ test('sets up an assistant in an empty organization and uses it from the overvie
 }) => {
   const failures = installFailureTracking(page)
   await signIn(page, onboardingEmail, '/')
-  const guide = page.getByRole('button', { name: 'What you can build' })
-  const examples = page.getByRole('tablist', { name: 'Example' })
+  const setUp = page.getByRole('button', { name: 'Set up assistant', exact: true })
+  const openAssistant = page.getByRole('button', { name: 'Open assistant', exact: true })
   const agents = page.getByRole('heading', { name: 'Recent agents' })
-  await expect(agents).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Usage', exact: true })).toBeVisible()
-  await expect(examples).toBeVisible()
-  await expect(page.getByRole('link', { name: 'Codex', exact: true })).toHaveAttribute(
-    'href',
-    /^codex:/,
-  )
-  await guide.click()
-  await expect(examples).toBeHidden()
-  await guide.click()
-  await expect(examples).toBeVisible()
+  await expect(page.getByRole('slider', { name: / per day by / })).toBeVisible()
+  await expect(agents).toBeVisible()
 
   const launcher = page.getByRole('button', { name: 'Assistant', exact: true })
   const panel = page.getByRole('dialog', { name: 'Assistant', exact: true })
-  await launcher.click()
+  await setUp.or(openAssistant).click()
   const create = panel.getByRole('button', { name: 'Create assistant', exact: true })
   const composer = panel.getByRole('textbox')
   await expect(create.or(composer)).toBeVisible()
-  if (await create.isVisible()) await create.click()
+  if (await create.isVisible()) {
+    await expect(setUp).toBeVisible()
+    await create.click()
+  }
   await expect(composer).toBeEditable()
+  await expect(openAssistant).toBeVisible()
   await expect(agents).toBeVisible()
 
   const question = 'Open Members and show me how to invite someone.'
@@ -73,17 +69,11 @@ test('sets up an assistant in an empty organization and uses it from the overvie
   await expect(invite).not.toHaveAttribute('data-assistant-point')
   await page.getByRole('link', { name: 'Overview', exact: true }).click()
   await expect(agents).toBeVisible()
-  await expect(guide).toHaveAttribute('aria-expanded', 'false')
-  await expect(examples).toBeHidden()
   await expect(composer).toHaveValue('Still thinking')
   await expect(panel.getByText(question, { exact: true })).toBeVisible()
-  await guide.click()
-  await expect(examples).toBeVisible()
   await page.reload()
   await expect(agents).toBeVisible()
-  await expect(guide).toHaveAttribute('aria-expanded', 'false')
-  await expect(examples).toBeHidden()
-  await launcher.click()
+  await openAssistant.click()
   await expect(panel.getByText(question, { exact: true })).toBeVisible()
   await composer.fill('Draft for the event log')
   await panel.getByRole('button', { name: 'Open agent' }).click()

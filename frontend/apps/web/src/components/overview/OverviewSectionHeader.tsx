@@ -6,7 +6,7 @@ export function OverviewSectionHeader({
   subtitle,
   action,
 }: {
-  title: ReactNode
+  title: string
   subtitle?: string
   action?: ReactNode
 }) {

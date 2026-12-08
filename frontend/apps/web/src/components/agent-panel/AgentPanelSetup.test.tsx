@@ -74,7 +74,7 @@ beforeEach(() => {
 function connectedTo(project: VisibleProject): CurrentOrgMembership {
   return {
     ...disconnected,
-    assistant: { agent_id: agent.id, project_id: project.id, has_sent_message: false },
+    assistant: { agent_id: agent.id, project_id: project.id },
   }
 }
 

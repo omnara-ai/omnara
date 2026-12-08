@@ -143,19 +143,29 @@ it('publishes only the visible rows, cells and controls in a table', () => {
   expect(outline).toContain('Open task')
   expect(outline).toMatch(/button "Inspect" \[e\d+\]/)
   expect(outline).not.toMatch(/Archived task|Restore task|Internal label|Debug/)
+})
 
+it.each([
+  ['above the window', '', (row: number) => (row < 29 ? -2000 : 0)],
+  ['clipped by a scroll area', 'overflow-y: auto', (row: number) => 730 - (29 - row) * 30],
+])('addresses the visible last row when earlier rows are %s', (_, overflow, top) => {
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
     const row = this.closest('tr')?.rowIndex
-    return new DOMRect(0, row != null && row < 29 ? -2000 : 0, 10, 10)
+    if (row != null) return new DOMRect(0, top(row), 10, 30)
+    return new DOMRect(0, this.id === 'events' ? 160 : 0, 10, 600)
   })
-  document.body.innerHTML = `<table><tbody>${Array.from(
+  document.body.innerHTML = `<div id="events" style="${overflow}"><table><tbody>${Array.from(
     { length: 30 },
     (_, index) => `<tr><td>Task ${String(index + 1)}</td></tr>`,
-  ).join('')}</tbody></table>`
+  ).join('')}</tbody></table></div>`
   const page = capturePage(() => '/')
-  const last = page.outline.split('\n').find((line) => line.startsWith('  row: Task 30 ['))
-  if (!last) throw new Error('Missing the row in view')
-  expect(page.resolve(last, 'point')).toBe(document.querySelector('tr:last-child'))
+  const lastRow = (outline: string) => {
+    const last = outline.split('\n').find((line) => line.startsWith('  row: Task 30 ['))
+    if (!last) throw new Error('Missing the row in view')
+    return page.resolve(last, 'point')
+  }
+  expect(lastRow(page.outline)).toBe(document.querySelector('tr:last-child'))
+  expect(lastRow(page.refresh())).toBe(document.querySelector('tr:last-child'))
 })
 
 it('distinguishes a row from the controls and action-cell padding inside it', () => {

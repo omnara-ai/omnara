@@ -13,12 +13,6 @@ CREATE INDEX CONCURRENTLY org_memberships_assistant_idx
     ON org_memberships(omnara_assistant_agent_id)
     WHERE omnara_assistant_agent_id IS NOT NULL;
 
-DROP INDEX CONCURRENTLY IF EXISTS agent_inputs_content_actor_idx;
-
-CREATE INDEX CONCURRENTLY agent_inputs_content_actor_idx
-    ON agent_inputs(agent_id, actor_id)
-    WHERE input_kind = 'content';
-
 DROP INDEX CONCURRENTLY IF EXISTS tool_calls_custom_expiry_idx;
 
 CREATE INDEX CONCURRENTLY tool_calls_custom_expiry_idx

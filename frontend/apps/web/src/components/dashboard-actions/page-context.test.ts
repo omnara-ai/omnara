@@ -4,7 +4,7 @@ import { dashboardPageContext } from './page-context'
 
 const home = {
   assistantOrgID: 'org-home',
-  assistant: { agent_id: 'agent-home', project_id: 'project-home', has_sent_message: false },
+  assistant: { agent_id: 'agent-home', project_id: 'project-home' },
 }
 
 describe('dashboard page context', () => {

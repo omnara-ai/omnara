@@ -36,9 +36,7 @@ func (s strictOpenAPIServer) currentOrgMembershipResponse(
 		if err != nil {
 			return openapi.CurrentOrgMembership{}, err
 		}
-		assistant = &openapi.MemberAssistant{
-			AgentId: agentID, ProjectId: projectID, HasSentMessage: member.Assistant.HasSentMessage,
-		}
+		assistant = &openapi.MemberAssistant{AgentId: agentID, ProjectId: projectID}
 	}
 	return openapi.CurrentOrgMembership{
 		OrgId: org, UserId: user, Role: member.Role, CreatedAt: member.CreatedAt,

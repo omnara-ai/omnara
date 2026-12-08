@@ -25,6 +25,7 @@ import {
 import { act, Suspense } from 'react'
 import { expect, it, vi } from 'vitest'
 
+import { AssistantSlot } from '@/components/overview/AssistantSlot'
 import { ActiveOrgContext } from '@/lib/active-org-context'
 import { fakeApi, jsonResponse, neverResponds } from '@/test/fake-api'
 import { currentUser, currentUserOrg, fakeId } from '@/test/fixtures'
@@ -71,7 +72,7 @@ async function mountPanel({
     user_id: fakeId('usr'),
     role: org.role,
     created_at: '2026-12-01T00:00:00Z',
-    assistant: { agent_id: agentID, project_id: projectID, has_sent_message: false },
+    assistant: { agent_id: agentID, project_id: projectID },
     assistant_setup_pending: false,
   }
   const disconnected = { ...connected, assistant: null }
@@ -230,7 +231,7 @@ async function mountPanel({
   const page = createRoute({
     getParentRoute: () => rootRoute,
     path: '/',
-    component: () => null,
+    component: AssistantSlot,
   })
   const router = createRouter({
     routeTree: rootRoute.addChildren([page]),
@@ -424,7 +425,7 @@ it.each([
     status[resource] = denial
     await open()
     await waitForUI(() => {
-      expect(dom.container.querySelector('h2')?.textContent).toBe('Set up your assistant')
+      expect(dom.container.querySelector('dialog h2')?.textContent).toBe('Set up your assistant')
     })
     expect(api.requestsTo('GET', membershipPath)).toHaveLength(1)
   },
@@ -476,7 +477,7 @@ it('retries membership and returns to setup when the missing assistant was disco
   status.membership = 200
   retry()
   await waitForUI(() => {
-    expect(dom.container.querySelector('h2')?.textContent).toBe('Set up your assistant')
+    expect(dom.container.querySelector('dialog h2')?.textContent).toBe('Set up your assistant')
   })
   expect(historyRequests()).toHaveLength(1)
 })
@@ -525,6 +526,35 @@ it('offers starter prompts when setup is the entire history', async () => {
   await open()
   await waitForUI(() => {
     expect(dom.container.textContent).toContain('How can I help?')
+  })
+})
+
+it('opens the assistant from the overview slot and returns focus to it', async () => {
+  const { button, disconnectElsewhere, refreshPanel } = await mountPanel()
+  const slot = button('Open assistant')
+  act(() => {
+    slot.click()
+  })
+  await act(() => vi.dynamicImportSettled())
+  expect(dom.container.querySelector('dialog')?.open).toBe(true)
+  act(() => {
+    button('Assistant settings').click()
+  })
+  await waitForUI(() => {
+    expect(button('Disconnect')).toBeDefined()
+  })
+  act(() => {
+    slot.click()
+  })
+  expect(button('Disconnect')).toBeDefined()
+  act(() => {
+    button('Close assistant').click()
+  })
+  expect(document.activeElement).toBe(slot)
+  disconnectElsewhere()
+  await refreshPanel(200)
+  await waitForUI(() => {
+    expect(slot.textContent).toBe('Set up assistant')
   })
 })
 

@@ -106,6 +106,10 @@ export function approachWithCursor(to: Spot, signal: AbortSignal): Promise<void>
   })
 }
 
+export function pointWithCursor(to: Spot, signal: AbortSignal): Promise<void> {
+  return moving((cursor) => travel(cursor, to, signal))
+}
+
 export function pressWithCursor(signal: AbortSignal): Promise<void> {
   return moving(async (cursor) => {
     cursor.dataset.state = 'pressing'
