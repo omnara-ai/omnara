@@ -108,8 +108,8 @@ const (
 	operationCreateSkillGrant              operationID = "CreateSkillGrant"
 	operationCreateOrganization            operationID = "CreateOrganization"
 	operationListOrganizations             operationID = "ListOrganizations"
-	operationGetAgentPanel                 operationID = "GetAgentPanel"
-	operationUpdateAgentPanel              operationID = "UpdateAgentPanel"
+	operationGetCurrentOrgMembership       operationID = "GetCurrentOrgMembership"
+	operationUpdateCurrentOrgMembership    operationID = "UpdateCurrentOrgMembership"
 	operationCreateAssistantAgent          operationID = "CreateAssistantAgent"
 	operationCreatePersonalAccessToken     operationID = "CreatePersonalAccessToken"
 	operationCreateProject                 operationID = "CreateProject"
@@ -322,17 +322,17 @@ var openAPIOperationPolicies = map[operationID]operationPolicy{
 	operationGetDaemonSkillArchive: machineDaemonPolicy(
 		customScope("machine daemon token + machine-bound download capability"),
 	),
-	operationGetAgentPanel:             browserSessionPolicy(orgScope(identitystore.OrgActionRead)),
-	operationUpdateAgentPanel:          browserSessionPolicy(orgScope(identitystore.OrgActionRead)),
-	operationCreateAssistantAgent:      browserSessionPolicy(orgScope(identitystore.OrgActionRead)),
-	operationCreatePersonalAccessToken: browserSessionPolicy(noScope()),
-	operationListPersonalAccessTokens:  userPolicy(noScope()),
-	operationRevokePersonalAccessToken: userPolicy(noScope()),
-	operationCreateOrgAPIKey:           browserSessionPolicy(orgScope(identitystore.OrgActionManage)),
-	operationListOrgAPIKeys:            accountPolicy(orgScope(identitystore.OrgActionManage)),
-	operationGetOrgAPIKey:              accountPolicy(orgScope(identitystore.OrgActionManage)),
-	operationUpdateOrgAPIKey:           browserSessionPolicy(orgScope(identitystore.OrgActionManage)),
-	operationRevokeOrgAPIKey:           browserSessionPolicy(orgScope(identitystore.OrgActionManage)),
+	operationGetCurrentOrgMembership:    browserSessionPolicy(orgScope(identitystore.OrgActionRead)),
+	operationUpdateCurrentOrgMembership: browserSessionPolicy(orgScope(identitystore.OrgActionRead)),
+	operationCreateAssistantAgent:       browserSessionPolicy(orgScope(identitystore.OrgActionRead)),
+	operationCreatePersonalAccessToken:  browserSessionPolicy(noScope()),
+	operationListPersonalAccessTokens:   userPolicy(noScope()),
+	operationRevokePersonalAccessToken:  userPolicy(noScope()),
+	operationCreateOrgAPIKey:            browserSessionPolicy(orgScope(identitystore.OrgActionManage)),
+	operationListOrgAPIKeys:             accountPolicy(orgScope(identitystore.OrgActionManage)),
+	operationGetOrgAPIKey:               accountPolicy(orgScope(identitystore.OrgActionManage)),
+	operationUpdateOrgAPIKey:            browserSessionPolicy(orgScope(identitystore.OrgActionManage)),
+	operationRevokeOrgAPIKey:            browserSessionPolicy(orgScope(identitystore.OrgActionManage)),
 	operationListOrgAPIKeyProjectAccess: accountPolicy(
 		orgScope(identitystore.OrgActionManage),
 	),

@@ -3651,33 +3651,22 @@ export const zListOrganizationsResponse = z.object({
     data: z.array(zCurrentUserOrg)
 });
 
-export const zAgentPanelScope = z.object({
-    org_id: zOrganizationId,
-    project_id: zProjectId,
-    org_name: zResourceName,
-    project_name: zResourceName
-});
-
-export const zAgentPanelSelection = z.object({
-    can_operate: z.boolean(),
-    scope: zAgentPanelScope,
+export const zMemberAssistant = z.object({
     agent_id: zAgentId,
-    name: zAgentName
+    project_id: zProjectId
 });
 
-export const zAgentPanel = z.object({
-    state: z.enum([
-        'empty',
-        'provisioning',
-        'ready',
-        'archived',
-        'unavailable'
-    ]),
-    selection: zAgentPanelSelection.optional()
+export const zCurrentOrgMembership = z.object({
+    org_id: zOrganizationId,
+    user_id: zUserId,
+    role: z.string(),
+    created_at: zTimestamp,
+    assistant: zMemberAssistant.nullable(),
+    assistant_setup_pending: z.boolean()
 });
 
-export const zUpdateAgentPanelRequest = z.object({
-    agent_id: z.string().regex(/^agt_[a-z2-7]{26}$/).nullable()
+export const zUpdateCurrentOrgMembershipRequest = z.object({
+    assistant_agent_id: zAgentId.nullable()
 });
 
 export const zCreateAssistantAgentRequest = z.object({
@@ -3686,8 +3675,7 @@ export const zCreateAssistantAgentRequest = z.object({
 });
 
 export const zCreateAssistantAgentResponse = z.object({
-    agent_id: zAgentId,
-    panel: zAgentPanel
+    agent_id: zAgentId
 });
 
 export const zCurrentUser = z.object({
@@ -4175,7 +4163,7 @@ export const zListIntegrationDefinitionsResponse = z.object({
 });
 
 /**
- * Only return agents eligible for the Omnara assistant panel.
+ * Only return agents eligible for selection as a member's Omnara assistant.
  */
 export const zOmnaraAssistantsOnly = z.boolean();
 
@@ -4521,26 +4509,6 @@ export const zDeleteOrganizationPath = z.object({
  */
 export const zDeleteOrganizationResponse = z.void();
 
-export const zGetAgentPanelPath = z.object({
-    orgID: zOrganizationId
-});
-
-/**
- * Current assistant selection.
- */
-export const zGetAgentPanelResponse = zAgentPanel;
-
-export const zUpdateAgentPanelBody = zUpdateAgentPanelRequest;
-
-export const zUpdateAgentPanelPath = z.object({
-    orgID: zOrganizationId
-});
-
-/**
- * Updated preference.
- */
-export const zUpdateAgentPanelResponse = zAgentPanel;
-
 export const zCreateAssistantAgentBody = zCreateAssistantAgentRequest;
 
 export const zCreateAssistantAgentHeaders = z.object({
@@ -4834,6 +4802,26 @@ export const zListOrgMembersQuery = z.object({
  * Members of the organization.
  */
 export const zListOrgMembersResponse2 = zListOrgMembersResponse;
+
+export const zGetCurrentOrgMembershipPath = z.object({
+    orgID: zOrganizationId
+});
+
+/**
+ * The signed-in user's membership.
+ */
+export const zGetCurrentOrgMembershipResponse = zCurrentOrgMembership;
+
+export const zUpdateCurrentOrgMembershipBody = zUpdateCurrentOrgMembershipRequest;
+
+export const zUpdateCurrentOrgMembershipPath = z.object({
+    orgID: zOrganizationId
+});
+
+/**
+ * The updated membership.
+ */
+export const zUpdateCurrentOrgMembershipResponse = zCurrentOrgMembership;
 
 export const zRemoveOrgMemberPath = z.object({
     orgID: z.string().regex(/^org_[a-z2-7]{26}$/),

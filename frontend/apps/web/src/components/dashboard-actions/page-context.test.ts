@@ -3,15 +3,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { dashboardPageContext } from './page-context'
 
 const home = {
-  agent_id: 'agent-home',
-  name: 'Assistant',
-  can_operate: true,
-  scope: {
-    org_id: 'org-home',
-    project_id: 'project-home',
-    org_name: 'Home',
-    project_name: 'Default',
-  },
+  assistantOrgID: 'org-home',
+  assistant: { agent_id: 'agent-home', project_id: 'project-home' },
 }
 
 describe('dashboard page context', () => {
@@ -30,7 +23,7 @@ describe('dashboard page context', () => {
       snapshot: () => '# Reviewer\nbutton "Send message"',
       docked: false,
       viewedOrg: { id: 'org-home', name: 'Other', role: 'owner', created_at: '' },
-      selection: home,
+      ...home,
     })
     expect(context).toContain(
       JSON.stringify({
@@ -53,7 +46,7 @@ describe('dashboard page context', () => {
   it.each([
     undefined,
     { id: 'another-org', name: 'Other', role: 'member' as const, created_at: '' },
-  ])('withholds context outside the selected organization', (viewedOrg) => {
+  ])('withholds context outside the assistant organization', (viewedOrg) => {
     const snapshot = vi.fn()
     const context = dashboardPageContext({
       pathname: '/onboarding',
@@ -62,7 +55,7 @@ describe('dashboard page context', () => {
       snapshot,
       docked: true,
       viewedOrg,
-      selection: home,
+      ...home,
     })
     expect(context).toBe('')
     expect(snapshot).not.toHaveBeenCalled()

@@ -315,9 +315,10 @@ func TestDefaultAssistantAfterProviderCommit(t *testing.T) {
 			var selectedBeforeResume uuid.UUID
 			if interrupt {
 				require.ErrorContains(t, err, "SQLSTATE P0001")
-				panel, err := store.Organizations().GetAgentPanel(ctx, userPrincipal(creator.ID), created.Org.ID)
+				member, err := store.Organizations().GetCurrentOrgMembership(ctx, userPrincipal(creator.ID), created.Org.ID)
 				require.NoError(t, err)
-				require.Equal(t, "provisioning", panel.State)
+				require.Nil(t, member.Assistant)
+				require.True(t, member.AssistantSetupPending)
 				stale := orglifecycle.CompleteDefaultModelProviderProvisioningInput{
 					Claim: claim, Template: template, CredentialValue: "superseded-credential",
 				}
@@ -344,12 +345,13 @@ func TestDefaultAssistantAfterProviderCommit(t *testing.T) {
 						runAssistantDuringRoleChange(t, store, created.Org.ID, creator.ID, create)
 					} else {
 						require.NoError(t, create())
-						require.NoError(t, store.Organizations().UpdateAgentPanel(ctx, orglifecycle.UpdateAgentPanelInput{
+						require.NoError(t, store.Organizations().SetMemberAssistant(ctx, orglifecycle.SetMemberAssistantInput{
 							Principal: principal, OrgID: created.Org.ID,
 						}))
-						panel, err := store.Organizations().GetAgentPanel(ctx, principal, created.Org.ID)
+						member, err := store.Organizations().GetCurrentOrgMembership(ctx, principal, created.Org.ID)
 						require.NoError(t, err)
-						require.Equal(t, "empty", panel.State)
+						require.Nil(t, member.Assistant)
+						require.False(t, member.AssistantSetupPending)
 					}
 				}
 				resumed, found, err := store.Organizations().
@@ -392,25 +394,28 @@ func TestDefaultAssistantAfterProviderCommit(t *testing.T) {
 			require.Equal(t, len(template.Models), grants)
 			require.Zero(t, keys)
 			require.Zero(t, inputs)
-			panel, err := store.Organizations().GetAgentPanel(ctx, identitystore.NewUserPrincipal(creator.ID), created.Org.ID)
+			member, err := store.Organizations().GetCurrentOrgMembership(
+				ctx, identitystore.NewUserPrincipal(creator.ID), created.Org.ID,
+			)
 			require.NoError(t, err)
+			require.False(t, member.AssistantSetupPending)
 			if scenario == "disconnected" {
 				require.Equal(t, 1, agents)
-				require.Equal(t, "empty", panel.State)
+				require.Nil(t, member.Assistant)
 			} else if scenario == "quota" || scenario == "no-tools" {
 				require.Zero(t, agents)
-				require.Equal(t, "empty", panel.State)
+				require.Nil(t, member.Assistant)
 			} else {
 				require.Equal(t, 1, agents)
-				require.Equal(t, "ready", panel.State)
-				require.Equal(t, created.Project.ID, panel.Selection.ProjectID)
+				require.NotNil(t, member.Assistant)
+				require.Equal(t, created.Project.ID, member.Assistant.ProjectID)
 				if expectedModel != "" {
-					agent, err := store.Execution().GetAgentInProject(ctx, created.Project.ID, panel.Selection.AgentID)
+					agent, err := store.Execution().GetAgentInProject(ctx, created.Project.ID, member.Assistant.AgentID)
 					require.NoError(t, err)
 					require.Equal(t, expectedModel, agent.Model.Name)
 				}
 				if scenario == "selected" {
-					require.Equal(t, selectedBeforeResume, panel.Selection.AgentID)
+					require.Equal(t, selectedBeforeResume, member.Assistant.AgentID)
 				}
 			}
 		})
@@ -444,10 +449,11 @@ func TestAssistantModelAliasReconciliation(t *testing.T) {
 	template := testAssistantModelTemplate()
 	mustCompleteDefaultModelProviderProvisioning(t, ctx, store, orgID, template, "test-credential")
 	principal := assistantBrowserPrincipal(t, store, creator.ID)
-	panel, err := store.Organizations().GetAgentPanel(ctx, principal, orgID)
+	member, err := store.Organizations().GetCurrentOrgMembership(ctx, principal, orgID)
 	require.NoError(t, err)
-	require.Equal(t, "ready", panel.State)
-	automatic, err := store.Execution().GetAgentInProject(ctx, projectID, panel.Selection.AgentID)
+	require.NotNil(t, member.Assistant)
+	require.False(t, member.AssistantSetupPending)
+	automatic, err := store.Execution().GetAgentInProject(ctx, projectID, member.Assistant.AgentID)
 	require.NoError(t, err)
 	provider, err := store.Models().GetModelProviderConfigByName(ctx, orgID, template.Name)
 	require.NoError(t, err)
@@ -561,10 +567,11 @@ func TestDisconnectBeforeDefaultProviderInstallation(t *testing.T) {
 	})
 	require.NoError(t, err)
 	otherPrincipal := assistantBrowserPrincipal(t, store, other.ID)
-	panel, err := store.Organizations().GetAgentPanel(ctx, otherPrincipal, orgID)
+	member, err := store.Organizations().GetCurrentOrgMembership(ctx, otherPrincipal, orgID)
 	require.NoError(t, err)
-	require.Equal(t, "empty", panel.State)
-	require.NoError(t, store.Organizations().UpdateAgentPanel(ctx, orglifecycle.UpdateAgentPanelInput{
+	require.Nil(t, member.Assistant)
+	require.False(t, member.AssistantSetupPending)
+	require.NoError(t, store.Organizations().SetMemberAssistant(ctx, orglifecycle.SetMemberAssistantInput{
 		Principal: otherPrincipal, OrgID: orgID,
 	}))
 	principal := assistantBrowserPrincipal(t, store, creator.ID)
@@ -572,10 +579,11 @@ func TestDisconnectBeforeDefaultProviderInstallation(t *testing.T) {
 		Principal: principal, OrgID: orgID, ProjectID: created.Project.ID, ModelID: uuid.New(),
 	})
 	require.ErrorIs(t, err, storeerr.ErrConflict)
-	panel, err = store.Organizations().GetAgentPanel(ctx, principal, orgID)
+	member, err = store.Organizations().GetCurrentOrgMembership(ctx, principal, orgID)
 	require.NoError(t, err)
-	require.Equal(t, "provisioning", panel.State)
-	require.NoError(t, store.Organizations().UpdateAgentPanel(ctx, orglifecycle.UpdateAgentPanelInput{
+	require.Nil(t, member.Assistant)
+	require.True(t, member.AssistantSetupPending)
+	require.NoError(t, store.Organizations().SetMemberAssistant(ctx, orglifecycle.SetMemberAssistantInput{
 		Principal: principal, OrgID: orgID,
 	}))
 	template := testProvisioningTemplate()
@@ -589,9 +597,10 @@ func TestDisconnectBeforeDefaultProviderInstallation(t *testing.T) {
 	    (SELECT count(*) FROM agents WHERE org_id=$1)`, orgID).Scan(&grants, &agents))
 	require.Equal(t, 1, grants)
 	require.Zero(t, agents)
-	panel, err = store.Organizations().GetAgentPanel(ctx, principal, orgID)
+	member, err = store.Organizations().GetCurrentOrgMembership(ctx, principal, orgID)
 	require.NoError(t, err)
-	require.Equal(t, "empty", panel.State)
+	require.Nil(t, member.Assistant)
+	require.False(t, member.AssistantSetupPending)
 }
 
 func testProvisioningTemplate() modelstore.DefaultModelProviderTemplate {

@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestAgentPanelExplicitModel(t *testing.T) {
+func TestCreateAssistantAgentExplicitModel(t *testing.T) {
 	t.Parallel()
 	pool, handler, project := assistantFixture(t)
 	foreign := bootstrapPublicHTTPProject(t, handler, "foreign-assistant")

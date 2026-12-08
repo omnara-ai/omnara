@@ -40,7 +40,6 @@ export {
   useCancelAgent,
   useResolveAgentInteraction,
 } from './domains/agent-interactions'
-export { useAgentPanel, useCreateAssistantAgent, useUpdateAgentPanel } from './domains/agent-panel'
 export {
   type AgentProfileListFilters,
   type AgentProfileListOptions,
@@ -82,6 +81,11 @@ export {
   useRunCronTrigger,
   useUpdateCronTrigger,
 } from './domains/cron-triggers'
+export {
+  useCreateAssistantAgent,
+  useCurrentOrgMembership,
+  useUpdateCurrentOrgMembership,
+} from './domains/current-org-membership'
 export {
   useCreateEventWebhook,
   useDeleteEventWebhook,

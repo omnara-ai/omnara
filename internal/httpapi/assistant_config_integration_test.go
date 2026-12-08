@@ -100,20 +100,18 @@ mcp:
 	_, err = pool.Exec(ctx, `UPDATE agents SET omnara_assistant_definition_version=1, current_config_id=$2 WHERE id=$1`,
 		agentUUID, mustPublicHTTPID(t, publicid.KindAgentConfig, testutil.RequireType[string](t, old["id"])))
 	require.NoError(t, err)
-	panel := func() map[string]any {
+	membership := func() map[string]any {
 		t.Helper()
-		return requestJSONWithHeaders(t, handler, "GET", orgPath+"/me/agent-panel", "", "", http.StatusOK, headers)
+		return requestJSONWithHeaders(t, handler, "GET", orgPath+"/members/me", "", "", http.StatusOK, headers)
 	}
-	require.Equal(t, map[string]any{"state": "unavailable"}, panel())
+	require.Nil(t, membership()["assistant"])
 	pass, err := project.Store.Organizations().UpdateAssistants(ctx, 100, uuid.Nil)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, pass.Updated)
 	upgraded, selected, version := current()
 	require.Equal(t, otherModel, selected)
 	require.Equal(t, orglifecycle.AssistantDefinitionVersion, version)
-	ready := panel()
-	require.Equal(t, "ready", ready["state"])
-	require.Equal(t, agentID, testutil.RequireType[map[string]any](t, ready["selection"])["agent_id"])
+	require.Equal(t, map[string]any{"agent_id": agentID, "project_id": project.ProjectID}, membership()["assistant"])
 	var mcpPresent bool
 	require.NoError(t, pool.QueryRow(ctx, `SELECT d.compiled_definition ? 'mcp' FROM agents a
 		JOIN agent_configs c ON c.id=a.current_config_id JOIN agent_config_definitions d ON d.id=c.definition_id

@@ -1,5 +1,5 @@
-import { useAgentPanel } from '@omnara/react'
-import type { AgentPanel as Panel, CurrentUserOrg } from '@omnara/sdk'
+import { useCurrentOrgMembership } from '@omnara/react'
+import type { CurrentOrgMembership, CurrentUserOrg } from '@omnara/sdk'
 import { CatchBoundary, useParams, useRouterState } from '@tanstack/react-router'
 import {
   lazy,
@@ -27,6 +27,7 @@ import { PagePointer } from '../dashboard-actions/PagePointer'
 import { AgentPanelHeader } from './AgentPanelHeader'
 import { AssistantContext } from './assistant-context'
 import { AssistantIntro, AssistantStatus } from './AssistantIntro'
+import { useAssistantDetails } from './useAssistantDetails'
 import { useReadableAssistantData } from './useReadableAssistantData'
 
 const AgentPanelChat = lazy(async () => ({
@@ -44,9 +45,9 @@ function createHost() {
 }
 
 export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: ReactNode }) {
-  const query = useAgentPanel(org.id)
-  const panel = useReadableAssistantData(query)
-  const selection = panel?.selection
+  const query = useCurrentOrgMembership(org.id)
+  const membership = useReadableAssistantData(query)
+  const assistant = membership?.assistant ?? null
   const [visibility, setVisibility] = useState<'closed' | 'open' | 'tucked'>('closed')
   const [settingsFor, setSettingsFor] = useState<string | null>(null)
   const [dock, setDockElement] = useState<HTMLElement | null>(null)
@@ -55,8 +56,11 @@ export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: R
   const floating = useRef<HTMLDialogElement>(null)
   const launcher = useRef<HTMLButtonElement>(null)
   const cancelLocalTurnRef = useRef<(() => void) | null>(null)
-  const settings = settingsFor === selection?.agent_id
+  const settings = settingsFor === assistant?.agent_id
   const visible = dock == null && visibility === 'open'
+
+  const mounted = dock != null || visibility !== 'closed'
+  const details = useAssistantDetails(org.id, mounted ? assistant : null, query.refetch)
 
   const setDock = useCallback((element: HTMLElement | null) => {
     setDockElement(element)
@@ -110,7 +114,7 @@ export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: R
             visible
               ? 'bg-background animate-in fade-in-0 zoom-in-95 static m-0 flex max-h-[40rem] min-h-0 w-full max-w-[27.5rem] min-w-0 origin-bottom-right flex-col overflow-hidden rounded-2xl border p-0 shadow-xl duration-[var(--duration-panel)] outline-none motion-reduce:animate-none'
               : 'hidden',
-            visible && selection != null && 'flex-1',
+            visible && assistant != null && 'flex-1',
           )}
           onCancel={(event) => {
             event.preventDefault()
@@ -141,7 +145,7 @@ export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: R
           </Tooltip>
         )}
       </div>
-      {(dock != null || visibility !== 'closed') &&
+      {mounted &&
         createPortal(
           <div
             role="presentation"
@@ -155,9 +159,11 @@ export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: R
               }
             }}
           >
-            {(dock == null || selection != null) && (
+            {(dock == null || assistant != null) && (
               <AgentPanelHeader
-                selection={selection}
+                orgName={org.name}
+                details={details}
+                assistant={assistant}
                 settings={settings}
                 docked={dock != null}
                 onClose={close}
@@ -165,13 +171,14 @@ export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: R
                   setVisibility('tucked')
                 }}
                 onSettings={() => {
-                  setSettingsFor(settings ? null : (selection?.agent_id ?? null))
+                  setSettingsFor(settings ? null : (assistant?.agent_id ?? null))
                 }}
               />
             )}
             <PanelContents
               query={query}
-              panel={panel}
+              membership={membership}
+              details={details}
               org={org}
               settings={settings}
               docked={dock != null}
@@ -193,14 +200,16 @@ export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: R
 
 function PanelContents({
   query,
-  panel,
+  membership,
+  details,
   org,
   settings,
   docked,
   cancelLocalTurnRef,
 }: {
-  query: ReturnType<typeof useAgentPanel>
-  panel: Panel | undefined
+  query: ReturnType<typeof useCurrentOrgMembership>
+  membership: CurrentOrgMembership | undefined
+  details: ReturnType<typeof useAssistantDetails>
   org: CurrentUserOrg
   settings: boolean
   docked: boolean
@@ -209,20 +218,22 @@ function PanelContents({
   const pathname = useRouterState({ select: (state) => state.location.pathname })
   const route = useRouterState({ select: (state) => state.matches.at(-1)?.fullPath })
   const params = useParams({ strict: false })
-  if (query.isPending)
+  const assistant = membership?.assistant
+  const missingAgent = assistant != null && details.agent == null && !settings
+  if (query.isPending || (missingAgent && details.isPending))
     return <p className="text-muted-foreground p-4 text-sm">Loading assistant…</p>
-  if (panel == null) {
+  if (membership == null || missingAgent) {
+    const retry = missingAgent ? details.refetch : query.refetch
     return (
       <div className="p-4">
         <p role="alert">Could not load your assistant.</p>
-        <Button variant="outline" onClick={() => void query.refetch()}>
+        <Button variant="outline" onClick={() => void retry()}>
           Try again
         </Button>
       </div>
     )
   }
-  const selection = panel.selection
-  if (selection == null) {
+  if (assistant == null || details.agent == null) {
     return (
       <CatchBoundary getResetKey={() => 'setup'} errorComponent={PanelContentError}>
         <Suspense
@@ -232,7 +243,7 @@ function PanelContents({
             </AssistantIntro>
           }
         >
-          <AgentPanelSetup org={org} panel={panel} docked={docked} />
+          <AgentPanelSetup org={org} membership={membership} docked={docked} />
         </Suspense>
       </CatchBoundary>
     )
@@ -240,14 +251,15 @@ function PanelContents({
   return (
     <>
       <div className={settings ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}>
-        <CatchBoundary getResetKey={() => selection.agent_id} errorComponent={PanelContentError}>
+        <CatchBoundary getResetKey={() => assistant.agent_id} errorComponent={PanelContentError}>
           <Suspense
             fallback={<p className="text-muted-foreground p-4 text-sm">Loading assistant…</p>}
           >
             <AgentPanelChat
-              key={selection.agent_id}
-              selection={selection}
-              archived={panel.state === 'archived'}
+              key={assistant.agent_id}
+              orgID={org.id}
+              assistant={assistant}
+              details={details}
               cancelLocalTurnRef={cancelLocalTurnRef}
               getContext={(snapshot) =>
                 dashboardPageContext({
@@ -257,7 +269,8 @@ function PanelContents({
                   snapshot,
                   docked,
                   viewedOrg: org,
-                  selection,
+                  assistantOrgID: membership.org_id,
+                  assistant,
                 })
               }
             />
@@ -265,9 +278,14 @@ function PanelContents({
         </CatchBoundary>
       </div>
       {settings && (
-        <CatchBoundary getResetKey={() => selection.agent_id} errorComponent={PanelContentError}>
+        <CatchBoundary getResetKey={() => assistant.agent_id} errorComponent={PanelContentError}>
           <Suspense fallback={<p className="text-muted-foreground p-4 text-sm">Loading setup…</p>}>
-            <AgentPanelSetup key={selection.agent_id} org={org} panel={panel} docked={docked} />
+            <AgentPanelSetup
+              key={assistant.agent_id}
+              org={org}
+              membership={membership}
+              docked={docked}
+            />
           </Suspense>
         </CatchBoundary>
       )}

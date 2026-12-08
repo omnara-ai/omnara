@@ -2,12 +2,11 @@ import {
   useAgentChat,
   useAgentConfig,
   useAgentInteractions,
-  useAgentQuery,
   useCancelAgent,
   useCurrentActorId,
   useMe,
 } from '@omnara/react'
-import type { AgentPanelSelection } from '@omnara/sdk'
+import type { MemberAssistant } from '@omnara/sdk'
 import { type RefObject, useContext, useLayoutEffect, useRef, useState } from 'react'
 
 import { AgentComposer } from '@/components/agents/AgentComposer'
@@ -20,36 +19,36 @@ import { MessageScrollerProvider } from '@/components/ui/message-scroller'
 import { useAssistantPage, usePageActions } from '../dashboard-actions/usePageActions'
 import { AssistantContext } from './assistant-context'
 import { AssistantWelcome } from './AssistantWelcome'
-import { useReadableAssistantData } from './useReadableAssistantData'
+import type { useAssistantDetails } from './useAssistantDetails'
 
 export function AgentPanelChat({
-  selection,
+  orgID,
+  assistant,
+  details,
   getContext,
-  archived: panelArchived,
   cancelLocalTurnRef,
 }: {
-  selection: AgentPanelSelection
+  orgID: string
+  assistant: MemberAssistant
+  details: ReturnType<typeof useAssistantDetails>
   getContext: (snapshot: () => string) => string
   cancelLocalTurnRef: RefObject<(() => void) | null>
-  archived: boolean
 }) {
-  const { org_id: orgID, project_id: projectID } = selection.scope
-  const agentID = selection.agent_id
+  const { project_id: projectID, agent_id: agentID } = assistant
   const scope = { orgID, projectID, agentID }
   const sender = useRef<((text: string) => Promise<void>) | null>(null)
   const [composerBusy, setComposerBusy] = useState(false)
   const page = useAssistantPage(getContext)
   const chat = useAgentChat(scope, { source: 'web', getContext: page.context })
-  const agentQuery = useAgentQuery(orgID, projectID, agentID)
-  const config = useAgentConfig(orgID, projectID, agentQuery.data?.agent.current_config_id)
+  const config = useAgentConfig(orgID, projectID, details.agent?.agent.current_config_id)
   const interactions = useAgentInteractions(orgID, projectID, agentID)
   const cancel = useCancelAgent(orgID, projectID, agentID)
   const { data: me } = useMe()
   const currentActorId = useCurrentActorId(orgID, projectID, me.user.id)
-  const archived = panelArchived || agentQuery.data?.agent.state === 'archived'
-  const agent = useReadableAssistantData(agentQuery)
-  const canCancelLocalTurn = selection.can_operate && !archived && agent?.managed === true
-  const canOperate = canCancelLocalTurn && agentQuery.isSuccess
+  const archived = details.agent?.agent.state === 'archived'
+  const managed = details.agent?.managed === true
+  const canCancelLocalTurn = details.project?.access.can_operate === true && !archived && managed
+  const canOperate = canCancelLocalTurn && details.error == null
   const surface = useContext(AssistantContext)
   usePageActions(scope, chat, currentActorId, page, canOperate, surface)
   useLayoutEffect(() => {
@@ -70,14 +69,14 @@ export function AgentPanelChat({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <MessageScrollerProvider autoScroll>
-        {agentQuery.error != null && (
+        {details.error != null && (
           <p role="alert" className="text-destructive p-3 text-sm">
             This agent could not be loaded. Check your access or choose another agent.
           </p>
         )}
         <div className="min-h-0 flex-1">
           <AgentConversation
-            managedAssistant={agent?.managed === true}
+            managedAssistant={managed}
             chat={chat}
             currentActorId={currentActorId}
             {...scope}

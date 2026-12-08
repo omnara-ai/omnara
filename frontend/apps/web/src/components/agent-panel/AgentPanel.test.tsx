@@ -1,11 +1,17 @@
 /** @vitest-environment happy-dom */
 
 import { OmnaraClientProvider } from '@omnara/react'
-import { type AgentPanel as Panel, createOmnaraClient, schemas } from '@omnara/sdk'
 import {
-  getAgentPanelQueryKey,
+  createOmnaraClient,
+  type CurrentOrgMembership,
+  schemas,
+  type VisibleProject,
+} from '@omnara/sdk'
+import {
   getAgentQueryKey,
+  getCurrentOrgMembershipQueryKey,
   getCurrentUserQueryKey,
+  listVisibleProjectsInfiniteQueryKey,
 } from '@omnara/sdk/tanstack'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
@@ -38,35 +44,46 @@ function Home() {
 async function mountPanel({
   actorsUnavailable = false,
   history,
+  canOperate = true,
+  agentGone,
 }: {
   actorsUnavailable?: boolean
   history?: { inputKind: 'config_change' | 'control'; hasOlder: boolean }
+  canOperate?: boolean
+  agentGone?: number
 } = {}) {
   const org = currentUserOrg()
   const projectID = fakeId('proj')
   const agentID = fakeId('agt')
-  const projectPath = `/api/v1/orgs/${org.id}/projects/${projectID}`
+  const projectsPath = `/api/v1/orgs/${org.id}/projects`
+  const projectPath = `${projectsPath}/${projectID}`
   const agentPath = `${projectPath}/agents/${agentID}`
   const historyPath = `${agentPath}/events`
-  const scope = {
+  const project: VisibleProject = {
+    id: projectID,
     org_id: org.id,
-    org_name: org.name,
-    project_id: projectID,
-    project_name: 'Default',
-  }
-  const connected: Panel = {
-    state: 'ready',
-    selection: {
-      agent_id: agentID,
-      name: 'Omnara assistant',
-      can_operate: true,
-      scope,
+    name: 'Default',
+    created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-01T00:00:00Z',
+    access: {
+      can_read: true,
+      can_manage: true,
+      can_manage_access: true,
+      can_operate: canOperate,
     },
   }
-  let panel: Panel = connected
-  let refreshStatus = 200
-  let agentStatus = 200
-  const panelPath = `/api/v1/orgs/${org.id}/me/agent-panel`
+  const connected: CurrentOrgMembership = {
+    org_id: org.id,
+    user_id: fakeId('usr'),
+    role: org.role,
+    created_at: '2026-12-01T00:00:00Z',
+    assistant: { agent_id: agentID, project_id: projectID },
+    assistant_setup_pending: false,
+  }
+  const disconnected = { ...connected, assistant: null }
+  let membership = agentGone == null ? connected : disconnected
+  const status = { membership: 200, agent: agentGone ?? 200, projects: 200 }
+  const membershipPath = `/api/v1/orgs/${org.id}/members/me`
   const api = fakeApi([
     {
       method: 'GET',
@@ -77,7 +94,7 @@ async function mountPanel({
       method: 'GET',
       path: agentPath,
       respond: () =>
-        agentStatus === 200
+        status.agent === 200
           ? jsonResponse({
               agent: {
                 id: agentID,
@@ -92,7 +109,7 @@ async function mountPanel({
               machine_ids: [],
               mcp_connections: [],
             })
-          : jsonResponse({ error: 'Refresh failed' }, agentStatus),
+          : jsonResponse({ error: 'Refresh failed' }, status.agent),
     },
     {
       method: 'POST',
@@ -164,24 +181,33 @@ async function mountPanel({
     },
     {
       method: 'GET',
-      path: `/api/v1/orgs/${org.id}/projects`,
-      respond: () => jsonResponse({ data: [], next_cursor: null }),
+      path: projectsPath,
+      respond: ({ url }) => {
+        if (status.projects !== 200)
+          return jsonResponse({ error: 'Refresh failed' }, status.projects)
+        return url.searchParams.get('cursor') === 'home'
+          ? jsonResponse({ data: [project], next_cursor: 'rest' })
+          : jsonResponse({
+              data: [{ ...project, id: `proj_${'b'.repeat(26)}`, name: 'Other' }],
+              next_cursor: 'home',
+            })
+      },
     },
     {
       method: 'GET',
-      path: panelPath,
+      path: membershipPath,
       respond: () =>
-        refreshStatus === 200
-          ? jsonResponse(panel)
-          : jsonResponse({ error: 'Refresh failed' }, refreshStatus),
+        status.membership === 200
+          ? jsonResponse(membership)
+          : jsonResponse({ error: 'Refresh failed' }, status.membership),
     },
     {
       method: 'PATCH',
-      path: panelPath,
+      path: membershipPath,
       respond: ({ body }) => {
-        schemas.zUpdateAgentPanelRequest.parse(body)
-        panel = { state: 'empty' }
-        return jsonResponse(panel)
+        schemas.zUpdateCurrentOrgMembershipRequest.parse(body)
+        membership = disconnected
+        return jsonResponse(membership)
       },
     },
   ])
@@ -193,8 +219,12 @@ async function mountPanel({
   const cache = new QueryClient({
     defaultOptions: { queries: { staleTime: Infinity, retry: false } },
   })
-  const panelKey = getAgentPanelQueryKey({ client, path: { orgID: org.id } })
-  cache.setQueryData(panelKey, panel)
+  const keys = {
+    membership: getCurrentOrgMembershipQueryKey({ client, path: { orgID: org.id } }),
+    agent: getAgentQueryKey({ client, path: { orgID: org.id, projectID, agentID } }),
+    projects: listVisibleProjectsInfiniteQueryKey({ client, path: { orgID: org.id } }),
+  }
+  cache.setQueryData(keys.membership, connected)
   cache.setQueryData(getCurrentUserQueryKey({ client }), currentUser([org]))
   cache.setQueryData(['web-config'], {})
   const rootRoute = createRootRoute({
@@ -237,22 +267,13 @@ async function mountPanel({
   })
   const changeSlot = () => {
     act(() => {
-      cache.setQueryData(panelKey, {
-        ...connected,
-        state: 'empty',
-        selection: undefined,
-      })
+      cache.setQueryData(keys.membership, disconnected)
     })
   }
-  const refreshPanel = async (status: number, resource: 'panel' | 'agent' = 'panel') => {
-    if (resource === 'agent') agentStatus = status
-    else refreshStatus = status
-    const queryKey =
-      resource === 'agent'
-        ? getAgentQueryKey({ client, path: { orgID: org.id, projectID, agentID } })
-        : panelKey
+  const refreshPanel = async (code: number, resource: keyof typeof keys = 'membership') => {
+    status[resource] = code
     await act(async () => {
-      await cache.refetchQueries({ queryKey })
+      await cache.refetchQueries({ queryKey: keys[resource] })
       await new Promise((resolve) => setTimeout(resolve, 0))
     })
   }
@@ -264,8 +285,12 @@ async function mountPanel({
   }
   return {
     api,
+    org,
     agentPath,
+    projectsPath,
+    membershipPath,
     historyRequests: () => api.requestsTo('GET', historyPath),
+    titles: () => [...dom.container.querySelectorAll('header p')].map((line) => line.textContent),
     button,
     router,
     changeSlot,
@@ -274,7 +299,7 @@ async function mountPanel({
   }
 }
 
-it.each([false, true])(
+it.each([undefined, 'agent', 'projects'] as const)(
   'closes a local send after a detail refetch error (prior access denial: %s)',
   async (denied) => {
     const { api, agentPath, button, refreshPanel, open } = await mountPanel({
@@ -293,10 +318,14 @@ it.each([false, true])(
     })
     const key = inputs()[0]?.headers.get('Idempotency-Key')
     expect(key).toBeTruthy()
-    if (denied) await refreshPanel(403, 'agent')
+    if (denied != null) await refreshPanel(403, denied)
     await refreshPanel(503, 'agent')
     await waitForUI(() => {
-      expect(dom.container.querySelector('textarea')?.disabled).toBe(true)
+      if (denied === 'agent') {
+        expect(dom.container.querySelector('textarea')).toBeNull()
+      } else {
+        expect(dom.container.querySelector('textarea')?.disabled).toBe(true)
+      }
     })
     act(() => {
       button('Close assistant').click()
@@ -305,11 +334,65 @@ it.each([false, true])(
       expect(button('Assistant').getAttribute('aria-expanded')).toBe('false')
       const cancels = api.requestsTo('POST', `${agentPath}/cancel`)
       expect(cancels.map((request) => request.body)).toEqual(
-        denied ? [] : [{ for_input_idempotency_key: key }],
+        denied == null ? [{ for_input_idempotency_key: key }] : [],
       )
     })
   },
 )
+
+it('names the assistant from its agent and the project page that holds it', async () => {
+  const { api, org, projectsPath, titles, open } = await mountPanel()
+  await open()
+  await waitForUI(() => {
+    expect(titles()).toEqual(['Omnara assistant', `${org.name} / Default`])
+  })
+  expect(
+    api.requestsTo('GET', projectsPath).map(({ url }) => url.searchParams.get('cursor')),
+  ).toEqual([null, 'home'])
+})
+
+it('keeps the conversation read-only in a project the member cannot operate', async () => {
+  const { org, titles, open } = await mountPanel({
+    canOperate: false,
+    history: { inputKind: 'config_change', hasOlder: false },
+  })
+  await open()
+  await waitForUI(() => {
+    expect(titles()).toEqual(['Omnara assistant', `${org.name} / Default`])
+    expect(dom.container.textContent).toContain('How can I help?')
+  })
+  expect(dom.container.querySelector('textarea')?.disabled).toBe(true)
+})
+
+it.each([403, 404])(
+  'offers setup after one membership refresh when the selected agent answers %i',
+  async (agentGone) => {
+    const { api, membershipPath, open } = await mountPanel({ agentGone })
+    await open()
+    await waitForUI(() => {
+      expect(dom.container.querySelector('h2')?.textContent).toBe('Set up your assistant')
+    })
+    expect(api.requestsTo('GET', membershipPath)).toHaveLength(1)
+  },
+)
+
+it('drops chat after agent access is denied while membership is unavailable', async () => {
+  const { historyRequests, button, refreshPanel, open } = await mountPanel()
+  await open()
+  await waitForUI(() => {
+    expect(historyRequests()).toHaveLength(1)
+  })
+  await refreshPanel(503)
+  await refreshPanel(403, 'agent')
+  await waitForUI(() => {
+    expect(historyRequests()[0]?.signal.aborted).toBe(true)
+    expect(button('Try again')).toBeDefined()
+  })
+  await refreshPanel(200, 'agent')
+  await waitForUI(() => {
+    expect(historyRequests()).toHaveLength(2)
+  })
+})
 
 it.each([401, 403, 404])(
   'keeps chat mounted on a temporary refresh failure and drops it on a %i',

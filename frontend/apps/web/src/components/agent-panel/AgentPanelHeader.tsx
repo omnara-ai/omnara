@@ -1,18 +1,24 @@
-import type { AgentPanelSelection } from '@omnara/sdk'
+import type { MemberAssistant } from '@omnara/sdk'
 import { useNavigate } from '@tanstack/react-router'
 
 import { ArrowUpRight, SettingsIcon, X } from '@/components/icons'
 import { Button } from '@/components/ui/button'
 
+import type { useAssistantDetails } from './useAssistantDetails'
+
 export function AgentPanelHeader({
-  selection,
+  orgName,
+  details,
+  assistant,
   settings,
   docked,
   onOpenAgent,
   onSettings,
   onClose,
 }: {
-  selection: AgentPanelSelection | undefined
+  orgName: string
+  details: ReturnType<typeof useAssistantDetails>
+  assistant: MemberAssistant | null
   settings: boolean
   docked: boolean
   onOpenAgent: () => void
@@ -20,21 +26,23 @@ export function AgentPanelHeader({
   onClose: () => void
 }) {
   const navigate = useNavigate()
+  const name = details.agent?.agent.name
+  const projectName = details.project?.name
   return (
     <header className="flex shrink-0 items-center gap-2 border-b px-4 py-3">
       <div className="min-w-0 flex-1">
-        {selection != null && (
+        {assistant != null && (
           <>
-            <p className="truncate text-sm font-medium">
-              {selection.name === '' ? 'Your assistant' : selection.name}
+            <p className="min-h-5 truncate text-sm font-medium">
+              {!details.isPending && (name == null || name === '' ? 'Your assistant' : name)}
             </p>
             <p className="text-muted-foreground truncate text-xs">
-              {selection.scope.org_name} / {selection.scope.project_name}
+              {projectName == null ? orgName : `${orgName} / ${projectName}`}
             </p>
           </>
         )}
       </div>
-      {selection != null && (
+      {assistant != null && (
         <Button
           variant="ghost"
           size="icon"
@@ -43,14 +51,14 @@ export function AgentPanelHeader({
             onOpenAgent()
             void navigate({
               to: '/projects/$projectId/agents/$agentId/chat',
-              params: { projectId: selection.scope.project_id, agentId: selection.agent_id },
+              params: { projectId: assistant.project_id, agentId: assistant.agent_id },
             })
           }}
         >
           <ArrowUpRight className="size-4" />
         </Button>
       )}
-      {selection != null && (
+      {assistant != null && (
         <Button
           variant="ghost"
           size="icon"

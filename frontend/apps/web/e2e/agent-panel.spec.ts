@@ -31,21 +31,22 @@ async function expectFloatingLauncher(page: Page, action: Locator) {
   await page.setViewportSize(desktop)
 }
 
-async function resetPanel(page: Page, orgID: string) {
-  const panelURL = new URL(`/api/v1/orgs/${orgID}/me/agent-panel`, page.url()).href
-  const cookies = await page.context().cookies(panelURL)
+async function disconnectAssistant(page: Page, orgID: string) {
+  const membershipURL = new URL(`/api/v1/orgs/${orgID}/members/me`, page.url()).href
+  const cookies = await page.context().cookies(membershipURL)
   const csrf =
     cookies.find((cookie) => cookie.name === '__Host-omnara_csrf') ??
     cookies.find((cookie) => cookie.name === 'omnara_csrf')
   if (!csrf) throw new Error('Missing CSRF cookie')
-  const reset = await fetchLocalAPI(page, panelURL, {
+  const reset = await fetchLocalAPI(page, membershipURL, {
     method: 'PATCH',
-    headers: { 'X-Omnara-CSRF': csrf.value, Origin: new URL(panelURL).origin },
-    data: { agent_id: null },
+    headers: { 'X-Omnara-CSRF': csrf.value, Origin: new URL(membershipURL).origin },
+    data: { assistant_agent_id: null },
   })
   expect(reset.ok()).toBe(true)
-  expect(schemas.zGetAgentPanelResponse.parse(await reset.json())).toMatchObject({
-    state: 'empty',
+  expect(schemas.zUpdateCurrentOrgMembershipResponse.parse(await reset.json())).toMatchObject({
+    org_id: orgID,
+    assistant: null,
   })
 }
 
@@ -69,7 +70,7 @@ test('creates an assistant, isolates it across organizations, and restores the s
   )
   const org = me.orgs.find((item) => item.name === orgName)
   if (!org) throw new Error('Missing test organization')
-  await resetPanel(page, org.id)
+  await disconnectAssistant(page, org.id)
   await page.reload()
   await page.getByRole('button', { name: 'Assistant', exact: true }).click()
   const panel = page.getByRole('dialog', { name: 'Assistant', exact: true })
@@ -182,6 +183,6 @@ test('creates an assistant, isolates it across organizations, and restores the s
     await page.goto(path)
     await expect(page.getByRole('button', { name: 'Assistant', exact: true })).toHaveCount(0)
   }
-  await resetPanel(page, org.id)
+  await disconnectAssistant(page, org.id)
   expect(failures).toEqual([])
 })

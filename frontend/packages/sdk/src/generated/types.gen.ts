@@ -5997,36 +5997,43 @@ export type ListOrganizationsResponse = {
     data: Array<CurrentUserOrg>;
 };
 
-export type AgentPanelScope = {
+export type CurrentOrgMembership = {
+    /**
+     * Organization the user belongs to.
+     */
     org_id: OrganizationId;
-    project_id: ProjectId;
-    org_name: ResourceName;
-    project_name: ResourceName;
+    /**
+     * User who holds this membership.
+     */
+    user_id: UserId;
+    /**
+     * The user's organization role, which sets what they can do in the org.
+     */
+    role: string;
+    /**
+     * When the user joined the organization; role changes do not update it.
+     */
+    created_at: Timestamp;
+    /**
+     * The selected assistant, or null when none is selected or accessible.
+     */
+    assistant: MemberAssistant | null;
+    /**
+     * Automatic assistant setup for this member is pending.
+     */
+    assistant_setup_pending: boolean;
 };
 
-export type AgentPanelSelection = {
-    /**
-     * Whether the current user has permission to operate the selected agent. Archived agents still cannot accept input.
-     */
-    can_operate: boolean;
-    scope: AgentPanelScope;
+export type MemberAssistant = {
     agent_id: AgentId;
-    name: AgentName;
+    project_id: ProjectId;
 };
 
-export type AgentPanel = {
+export type UpdateCurrentOrgMembershipRequest = {
     /**
-     * Empty means no agent is selected. Provisioning means automatic setup for this member is pending and they can still choose an assistant manually. Ready means the selected agent is accessible. Archived means it is accessible but cannot accept input. Unavailable means the selected agent was removed or the user no longer has access; selection details are omitted.
+     * Select this agent as your assistant, or pass null to disconnect.
      */
-    state: 'empty' | 'provisioning' | 'ready' | 'archived' | 'unavailable';
-    selection?: AgentPanelSelection;
-};
-
-export type UpdateAgentPanelRequest = {
-    /**
-     * Agent to connect, or null to disconnect.
-     */
-    agent_id: string | null;
+    assistant_agent_id: AgentId | null;
 };
 
 export type CreateAssistantAgentRequest = {
@@ -6039,7 +6046,6 @@ export type CreateAssistantAgentRequest = {
 
 export type CreateAssistantAgentResponse = {
     agent_id: AgentId;
-    panel: AgentPanel;
 };
 
 export type CurrentUser = {
@@ -6339,7 +6345,7 @@ export type ListIntegrationDefinitionsResponse = {
 };
 
 /**
- * Only return agents eligible for the Omnara assistant panel.
+ * Only return agents eligible for selection as a member's Omnara assistant.
  */
 export type OmnaraAssistantsOnly = boolean;
 
@@ -7762,146 +7768,6 @@ export type DeleteOrganizationResponses = {
 
 export type DeleteOrganizationResponse = DeleteOrganizationResponses[keyof DeleteOrganizationResponses];
 
-export type GetAgentPanelData = {
-    body?: never;
-    path: {
-        /**
-         * Organization ID (org_...).
-         */
-        orgID: OrganizationId;
-    };
-    query?: never;
-    url: '/orgs/{orgID}/me/agent-panel';
-};
-
-export type GetAgentPanelErrors = {
-    /**
-     * The request was invalid.
-     */
-    400: Error;
-    /**
-     * Authentication is required or invalid.
-     */
-    401: Error;
-    /**
-     * The authenticated principal is not authorized.
-     */
-    403: Error;
-    /**
-     * The requested resource was not found or is not visible.
-     */
-    404: Error;
-    /**
-     * The request conflicts with current resource state or idempotency history.
-     */
-    409: Error;
-    /**
-     * The service dependency required to satisfy the request is unavailable.
-     */
-    503: Error;
-    /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
-     */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
-    /**
-     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
-     */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
-};
-
-export type GetAgentPanelError = GetAgentPanelErrors[keyof GetAgentPanelErrors];
-
-export type GetAgentPanelResponses = {
-    /**
-     * Current assistant selection.
-     */
-    200: AgentPanel;
-};
-
-export type GetAgentPanelResponse = GetAgentPanelResponses[keyof GetAgentPanelResponses];
-
-export type UpdateAgentPanelData = {
-    body: UpdateAgentPanelRequest;
-    path: {
-        /**
-         * Organization ID (org_...).
-         */
-        orgID: OrganizationId;
-    };
-    query?: never;
-    url: '/orgs/{orgID}/me/agent-panel';
-};
-
-export type UpdateAgentPanelErrors = {
-    /**
-     * The request was invalid.
-     */
-    400: Error;
-    /**
-     * Authentication is required or invalid.
-     */
-    401: Error;
-    /**
-     * The authenticated principal is not authorized.
-     */
-    403: Error;
-    /**
-     * The requested resource was not found or is not visible.
-     */
-    404: Error;
-    /**
-     * The request conflicts with current resource state or idempotency history.
-     */
-    409: Error;
-    /**
-     * The service dependency required to satisfy the request is unavailable.
-     */
-    503: Error;
-    /**
-     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
-     */
-    '4XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ClientErrorCode;
-    };
-    /**
-     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
-     */
-    '5XX': {
-        /**
-         * Human-readable error message. Do not match on it programmatically.
-         */
-        error: string;
-        code: ServerErrorCode;
-    };
-};
-
-export type UpdateAgentPanelError = UpdateAgentPanelErrors[keyof UpdateAgentPanelErrors];
-
-export type UpdateAgentPanelResponses = {
-    /**
-     * Updated preference.
-     */
-    200: AgentPanel;
-};
-
-export type UpdateAgentPanelResponse = UpdateAgentPanelResponses[keyof UpdateAgentPanelResponses];
-
 export type CreateAssistantAgentData = {
     body: CreateAssistantAgentRequest;
     headers?: {
@@ -8947,7 +8813,7 @@ export type ListOrgAgentsData = {
          */
         include_archived?: boolean;
         /**
-         * Only return agents eligible for the Omnara assistant panel.
+         * Only return agents eligible for selection as a member's Omnara assistant.
          */
         omnara_assistants_only?: boolean;
         /**
@@ -9644,6 +9510,142 @@ export type ListOrgMembersResponses = {
 };
 
 export type ListOrgMembersResponse2 = ListOrgMembersResponses[keyof ListOrgMembersResponses];
+
+export type GetCurrentOrgMembershipData = {
+    body?: never;
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: OrganizationId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/members/me';
+};
+
+export type GetCurrentOrgMembershipErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type GetCurrentOrgMembershipError = GetCurrentOrgMembershipErrors[keyof GetCurrentOrgMembershipErrors];
+
+export type GetCurrentOrgMembershipResponses = {
+    /**
+     * The signed-in user's membership.
+     */
+    200: CurrentOrgMembership;
+};
+
+export type GetCurrentOrgMembershipResponse = GetCurrentOrgMembershipResponses[keyof GetCurrentOrgMembershipResponses];
+
+export type UpdateCurrentOrgMembershipData = {
+    body: UpdateCurrentOrgMembershipRequest;
+    path: {
+        /**
+         * Organization ID (org_...).
+         */
+        orgID: OrganizationId;
+    };
+    query?: never;
+    url: '/orgs/{orgID}/members/me';
+};
+
+export type UpdateCurrentOrgMembershipErrors = {
+    /**
+     * The request was invalid.
+     */
+    400: Error;
+    /**
+     * Authentication is required or invalid.
+     */
+    401: Error;
+    /**
+     * The authenticated principal is not authorized.
+     */
+    403: Error;
+    /**
+     * The requested resource was not found or is not visible.
+     */
+    404: Error;
+    /**
+     * The request conflicts with current resource state or idempotency history.
+     */
+    409: Error;
+    /**
+     * The service dependency required to satisfy the request is unavailable.
+     */
+    503: Error;
+    /**
+     * Any other client error. The body carries the shared Error envelope restricted to client error codes; statuses with a dedicated response above are documented precisely.
+     */
+    '4XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ClientErrorCode;
+    };
+    /**
+     * Any other server error. The body carries the shared Error envelope restricted to server error codes.
+     */
+    '5XX': {
+        /**
+         * Human-readable error message. Do not match on it programmatically.
+         */
+        error: string;
+        code: ServerErrorCode;
+    };
+};
+
+export type UpdateCurrentOrgMembershipError = UpdateCurrentOrgMembershipErrors[keyof UpdateCurrentOrgMembershipErrors];
+
+export type UpdateCurrentOrgMembershipResponses = {
+    /**
+     * The updated membership.
+     */
+    200: CurrentOrgMembership;
+};
+
+export type UpdateCurrentOrgMembershipResponse = UpdateCurrentOrgMembershipResponses[keyof UpdateCurrentOrgMembershipResponses];
 
 export type RemoveOrgMemberData = {
     body?: never;
@@ -15400,7 +15402,7 @@ export type ListAgentsData = {
          */
         include_archived?: boolean;
         /**
-         * Only return agents eligible for the Omnara assistant panel.
+         * Only return agents eligible for selection as a member's Omnara assistant.
          */
         omnara_assistants_only?: boolean;
         /**

@@ -1,10 +1,10 @@
 import {
   useCreateAssistantAgent,
   useOrgAgents,
-  useUpdateAgentPanel,
+  useUpdateCurrentOrgMembership,
   useVisibleProjectsList,
 } from '@omnara/react'
-import type { AgentPanel, CurrentUserOrg, VisibleProject } from '@omnara/sdk'
+import type { CurrentOrgMembership, CurrentUserOrg, VisibleProject } from '@omnara/sdk'
 import { useState } from 'react'
 
 import { Button } from '@/components/ui/button'
@@ -17,16 +17,16 @@ import { ProjectPicker } from './pickers'
 
 export function AgentPanelSetup({
   org,
-  panel,
+  membership,
   docked,
 }: {
   org: CurrentUserOrg
-  panel: AgentPanel
+  membership: CurrentOrgMembership
   docked: boolean
 }) {
   const create = useCreateAssistantAgent(org.id)
-  const update = useUpdateAgentPanel(org.id)
-  const connected = panel.selection != null
+  const update = useUpdateCurrentOrgMembership(org.id)
+  const connected = membership.assistant != null
   const [creating, setCreating] = useState(!connected)
   const [projectID, setProjectID] = useState('')
   const projectsQuery = useVisibleProjectsList(org.id, {})
@@ -35,14 +35,14 @@ export function AgentPanelSetup({
   const project = operable.find((item) => item.id === projectID) ?? operable[0] ?? null
   const pending = create.isPending || update.isPending
   const error = create.error ?? update.error
-  const provisioning = panel.state === 'provisioning'
+  const provisioning = !connected && membership.assistant_setup_pending
   function reset() {
     create.reset()
     update.reset()
   }
   function select(agentID: string | null) {
     create.reset()
-    update.mutate({ agent_id: agentID })
+    update.mutate({ assistant_agent_id: agentID })
   }
   function step() {
     if (projectsQuery.isPending)
@@ -98,11 +98,6 @@ export function AgentPanelSetup({
   if (!connected)
     return (
       <AssistantIntro docked={docked}>
-        {panel.state === 'unavailable' && (
-          <p role="status" className="text-muted-foreground text-sm">
-            Your selected assistant is unavailable.
-          </p>
-        )}
         {creation}
         {failure}
         <AssistantHistory
@@ -139,7 +134,7 @@ export function AgentPanelSetup({
         <AssistantHistory
           orgID={org.id}
           projects={projects}
-          selectedID={panel.selection?.agent_id}
+          selectedID={membership.assistant?.agent_id}
           disabled={pending}
           onSelect={select}
         />

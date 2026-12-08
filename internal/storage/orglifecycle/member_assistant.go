@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -19,91 +20,61 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/storeerr"
 )
 
-type AgentPanelScope struct {
-	OrgID       uuid.UUID
-	ProjectID   uuid.UUID
-	OrgName     string
-	ProjectName string
+type MemberAssistant struct {
+	AgentID   uuid.UUID
+	ProjectID uuid.UUID
 }
 
-type AgentPanelSelection struct {
-	AgentPanelScope
-	AgentID    uuid.UUID
-	Name       string
-	CanOperate bool
+type CurrentOrgMembership struct {
+	Role                  string
+	CreatedAt             time.Time
+	Assistant             *MemberAssistant
+	AssistantSetupPending bool
 }
 
-type AgentPanelRecord struct {
-	State     string
-	Selection *AgentPanelSelection
-}
-
-func (s *Service) GetAgentPanel(
+func (s *Service) GetCurrentOrgMembership(
 	ctx context.Context,
 	principal identitystore.PrincipalRecord,
 	orgID uuid.UUID,
-) (AgentPanelRecord, error) {
+) (CurrentOrgMembership, error) {
 	if principal.Type != identitystore.PrincipalTypeUser || principal.ID == uuid.Nil {
-		return AgentPanelRecord{}, storeerr.ErrUnauthorized
+		return CurrentOrgMembership{}, storeerr.ErrUnauthorized
 	}
 	member, err := s.q.GetMemberAssistant(ctx, dbsqlc.GetMemberAssistantParams{OrgID: orgID, UserID: principal.ID})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return AgentPanelRecord{}, storeerr.ErrNotFound
+		return CurrentOrgMembership{}, storeerr.ErrNotFound
 	}
 	if err != nil {
-		return AgentPanelRecord{}, err
+		return CurrentOrgMembership{}, err
+	}
+	membership := CurrentOrgMembership{
+		Role: member.Role, CreatedAt: member.CreatedAt, AssistantSetupPending: member.SetupPending,
 	}
 	if member.OmnaraAssistantAgentID == nil {
-		if member.SetupPending {
-			return AgentPanelRecord{State: "provisioning"}, nil
-		}
-		return AgentPanelRecord{State: "empty"}, nil
+		return membership, nil
 	}
-	agent, err := s.q.GetPanelAssistant(ctx, dbsqlc.GetPanelAssistantParams{
+	agent, err := s.q.GetAssistantInOrg(ctx, dbsqlc.GetAssistantInOrgParams{
 		OrgID: orgID, AgentID: *member.OmnaraAssistantAgentID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return AgentPanelRecord{State: "unavailable"}, nil
+		return membership, nil
 	}
 	if err != nil {
-		return AgentPanelRecord{}, err
+		return CurrentOrgMembership{}, err
 	}
-	scope := identitystore.AuthorizeProjectInput{
-		Principal: principal,
-		OrgID:     orgID,
-		ProjectID: agent.ProjectID,
-		Action:    identitystore.AgentActionRead,
-	}
-	allowed, err := identitystore.AuthorizeProject(ctx, s.q, scope)
+	readable, err := identitystore.AuthorizeProject(ctx, s.q, identitystore.AuthorizeProjectInput{
+		Principal: principal, OrgID: orgID, ProjectID: agent.ProjectID, Action: identitystore.AgentActionRead,
+	})
 	if err != nil {
-		return AgentPanelRecord{}, err
+		return CurrentOrgMembership{}, err
 	}
-	if !allowed {
-		return AgentPanelRecord{State: "unavailable"}, nil
+	if readable {
+		membership.Assistant = &MemberAssistant{AgentID: agent.ID, ProjectID: agent.ProjectID}
 	}
-	scope.Action = identitystore.AgentActionOperate
-	operate, err := identitystore.AuthorizeProject(ctx, s.q, scope)
-	if err != nil {
-		return AgentPanelRecord{}, err
-	}
-	state := "ready"
-	if agent.State == "archived" {
-		state = "archived"
-	}
-	return AgentPanelRecord{State: state, Selection: &AgentPanelSelection{
-		AgentPanelScope: AgentPanelScope{
-			OrgID:       orgID,
-			ProjectID:   agent.ProjectID,
-			OrgName:     agent.OrgName,
-			ProjectName: agent.ProjectName,
-		},
-		AgentID:    agent.ID,
-		Name:       agent.Name,
-		CanOperate: operate,
-	}}, nil
+	return membership, nil
 }
 
-type UpdateAgentPanelInput struct {
+type SetMemberAssistantInput struct {
 	Principal identitystore.PrincipalRecord
 	OrgID     uuid.UUID
 	AgentID   uuid.UUID
@@ -144,7 +115,7 @@ func (s *Service) beginManualAssistantSetup(
 	return s.identity.EnsureUserPrincipalStillActiveTx(ctx, tx, principal)
 }
 
-func (s *Service) UpdateAgentPanel(ctx context.Context, input UpdateAgentPanelInput) error {
+func (s *Service) SetMemberAssistant(ctx context.Context, input SetMemberAssistantInput) error {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return err
@@ -153,7 +124,9 @@ func (s *Service) UpdateAgentPanel(ctx context.Context, input UpdateAgentPanelIn
 	q := dbsqlc.New(tx)
 	var projects []uuid.UUID
 	if input.AgentID != uuid.Nil {
-		agent, err := q.GetPanelAssistant(ctx, dbsqlc.GetPanelAssistantParams{OrgID: input.OrgID, AgentID: input.AgentID})
+		agent, err := q.GetAssistantInOrg(ctx, dbsqlc.GetAssistantInOrgParams{
+			OrgID: input.OrgID, AgentID: input.AgentID,
+		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return storeerr.ErrNotFound
 		}

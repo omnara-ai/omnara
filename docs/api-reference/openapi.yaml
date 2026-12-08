@@ -828,81 +828,6 @@ paths:
           $ref: '#/components/responses/ClientError'
         '5XX':
           $ref: '#/components/responses/ServerError'
-  /orgs/{orgID}/me/agent-panel:
-    parameters:
-      - name: orgID
-        in: path
-        required: true
-        description: Organization ID (org_...).
-        schema:
-          $ref: '#/components/schemas/OrganizationID'
-    get:
-      operationId: getAgentPanel
-      tags: [Users and API Keys]
-      summary: Get the member's Omnara assistant selection
-      description: Returns the assistant selected by this member in this organization.
-      security:
-        - browserSessionCookie: []
-      responses:
-        '200':
-          description: Current assistant selection.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AgentPanel'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '503':
-          $ref: '#/components/responses/ServiceUnavailable'
-        '4XX':
-          $ref: '#/components/responses/ClientError'
-        '5XX':
-          $ref: '#/components/responses/ServerError'
-    patch:
-      operationId: updateAgentPanel
-      tags: [Users and API Keys]
-      summary: Connect or disconnect the member's Omnara assistant
-      description: The selected assistant must be active and readable in this organization.
-      security:
-        - browserSessionCookie: []
-          csrfHeader: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/UpdateAgentPanelRequest'
-      responses:
-        '200':
-          description: Updated preference.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AgentPanel'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '403':
-          $ref: '#/components/responses/Forbidden'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '503':
-          $ref: '#/components/responses/ServiceUnavailable'
-        '4XX':
-          $ref: '#/components/responses/ClientError'
-        '5XX':
-          $ref: '#/components/responses/ServerError'
   /orgs/{orgID}/assistant-agents:
     parameters:
       - name: orgID
@@ -1933,6 +1858,79 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '4XX':
+          $ref: '#/components/responses/ClientError'
+        '5XX':
+          $ref: '#/components/responses/ServerError'
+  /orgs/{orgID}/members/me:
+    parameters:
+      - name: orgID
+        in: path
+        required: true
+        description: Organization ID (org_...).
+        schema:
+          $ref: '#/components/schemas/OrganizationID'
+    get:
+      operationId: getCurrentOrgMembership
+      tags: [Organizations and Projects]
+      summary: Get your membership in an organization
+      description: Returns the signed-in user's membership in this organization, including their selected assistant when accessible.
+      security:
+        - browserSessionCookie: []
+      responses:
+        '200':
+          description: The signed-in user's membership.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CurrentOrgMembership'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '4XX':
+          $ref: '#/components/responses/ClientError'
+        '5XX':
+          $ref: '#/components/responses/ServerError'
+    patch:
+      operationId: updateCurrentOrgMembership
+      tags: [Organizations and Projects]
+      summary: Update your membership in an organization
+      description: Sets the signed-in member's assistant. A selected agent must be an active, readable Omnara assistant in this organization.
+      security:
+        - browserSessionCookie: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateCurrentOrgMembershipRequest'
+      responses:
+        '200':
+          description: The updated membership.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CurrentOrgMembership'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
         '4XX':
@@ -10151,7 +10149,7 @@ components:
     OmnaraAssistantsOnly:
       name: omnara_assistants_only
       in: query
-      description: Only return agents eligible for the Omnara assistant panel.
+      description: Only return agents eligible for selection as a member's Omnara assistant.
       schema:
         type: boolean
     AgentActivityStateFilter:
@@ -19547,58 +19545,54 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/CurrentUserOrg'
-    AgentPanelScope:
+    CurrentOrgMembership:
       type: object
       additionalProperties: false
-      required: [org_id, project_id, org_name, project_name]
+      required: [org_id, user_id, role, created_at, assistant, assistant_setup_pending]
       properties:
         org_id:
+          description: >-
+            Organization the user belongs to.
           $ref: '#/components/schemas/OrganizationID'
-        project_id:
-          $ref: '#/components/schemas/ProjectID'
-        org_name:
-          $ref: '#/components/schemas/ResourceName'
-        project_name:
-          $ref: '#/components/schemas/ResourceName'
-    AgentPanelSelection:
+        user_id:
+          description: >-
+            User who holds this membership.
+          $ref: '#/components/schemas/UserID'
+        role:
+          description: >-
+            The user's organization role, which sets what they can do in the org.
+          type: string
+        created_at:
+          description: >-
+            When the user joined the organization; role changes do not update it.
+          $ref: '#/components/schemas/Timestamp'
+        assistant:
+          description: The selected assistant, or null when none is selected or accessible.
+          oneOf:
+            - $ref: '#/components/schemas/MemberAssistant'
+            - type: "null"
+        assistant_setup_pending:
+          type: boolean
+          description: Automatic assistant setup for this member is pending.
+    MemberAssistant:
       type: object
       additionalProperties: false
-      required: [scope, agent_id, name, can_operate]
+      required: [agent_id, project_id]
       properties:
-        can_operate:
-          type: boolean
-          description: Whether the current user has permission to operate the selected agent. Archived agents still cannot accept input.
-        scope:
-          $ref: '#/components/schemas/AgentPanelScope'
         agent_id:
           $ref: '#/components/schemas/AgentID'
-        name:
-          $ref: '#/components/schemas/AgentName'
-    AgentPanel:
+        project_id:
+          $ref: '#/components/schemas/ProjectID'
+    UpdateCurrentOrgMembershipRequest:
       type: object
       additionalProperties: false
-      required: [state]
+      required: [assistant_agent_id]
       properties:
-        state:
-          type: string
-          enum: [empty, provisioning, ready, archived, unavailable]
-          description: >-
-            Empty means no agent is selected. Provisioning means automatic setup for this member is pending
-            and they can still choose an assistant manually. Ready means the selected agent is accessible.
-            Archived means it is accessible but cannot accept input. Unavailable means the selected
-            agent was removed or the user no longer has access; selection details are omitted.
-          x-enum-varnames: [AgentPanelStateEmpty, AgentPanelStateProvisioning, AgentPanelStateReady, AgentPanelStateArchived, AgentPanelStateUnavailable]
-        selection:
-          $ref: '#/components/schemas/AgentPanelSelection'
-    UpdateAgentPanelRequest:
-      type: object
-      additionalProperties: false
-      required: [agent_id]
-      properties:
-        agent_id:
-          type: [string, "null"]
-          pattern: '^agt_[a-z2-7]{26}$'
-          description: Agent to connect, or null to disconnect.
+        assistant_agent_id:
+          description: Select this agent as your assistant, or pass null to disconnect.
+          oneOf:
+            - $ref: '#/components/schemas/AgentID'
+            - type: "null"
     CreateAssistantAgentRequest:
       type: object
       additionalProperties: false
@@ -19612,12 +19606,10 @@ components:
     CreateAssistantAgentResponse:
       type: object
       additionalProperties: false
-      required: [agent_id, panel]
+      required: [agent_id]
       properties:
         agent_id:
           $ref: '#/components/schemas/AgentID'
-        panel:
-          $ref: '#/components/schemas/AgentPanel'
     CurrentUser:
       type: object
       additionalProperties: false

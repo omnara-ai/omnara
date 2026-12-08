@@ -1,4 +1,4 @@
-import { useAgentPanel, useOrgOverview } from '@omnara/react'
+import { useCurrentOrgMembership, useOrgOverview } from '@omnara/react'
 import type { OrgOverviewResponse } from '@omnara/sdk'
 import { Link } from '@tanstack/react-router'
 
@@ -18,18 +18,17 @@ import { cn } from '@/lib/utils'
 export function Overview() {
   const { activeOrg } = useActiveOrg()
   const overviewQuery = useOrgOverview(activeOrg.id)
-  const panel = useAgentPanel(activeOrg.id)
+  const membership = useCurrentOrgMembership(activeOrg.id)
   const overview = overviewQuery.data
-  if (overviewQuery.isPending || panel.isPending)
+  if (overviewQuery.isPending || membership.isPending)
     return <Skeleton className="mx-auto h-28 w-full max-w-5xl rounded-xl" />
   if (!overview)
     return (
       <OverviewError error={overviewQuery.error} onRetry={() => void overviewQuery.refetch()} />
     )
-  const onboarding = !overview.recent_agents.some(
-    (agent) => agent.id !== panel.data?.selection?.agent_id,
-  )
-  const setup = onboarding && panel.data?.selection == null
+  const assistant = membership.data?.assistant
+  const onboarding = !overview.recent_agents.some((agent) => agent.id !== assistant?.agent_id)
+  const setup = onboarding && assistant == null
   return (
     <div
       className={cn(
