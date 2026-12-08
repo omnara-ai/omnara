@@ -29,16 +29,6 @@ export async function wait(ms: number, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted()
 }
 
-function inViewport(element: Element): boolean {
-  const rect = element.getBoundingClientRect()
-  return (
-    rect.top >= 0 &&
-    rect.left >= 0 &&
-    rect.bottom <= window.innerHeight &&
-    rect.right <= window.innerWidth
-  )
-}
-
 function lastPosition(): { x: number; y: number } | null {
   try {
     const stored = positionSchema.safeParse(JSON.parse(readLocal(positionKey) ?? 'null'))
@@ -114,7 +104,7 @@ async function moving(move: (cursor: HTMLElement) => Promise<void>): Promise<voi
 
 export function approachWithCursor(target: Element, signal: AbortSignal): Promise<void> {
   return moving(async (cursor) => {
-    if (!inViewport(target)) target.scrollIntoView({ block: 'center' })
+    target.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
     const to = target.getBoundingClientRect()
     await travel(cursor, to.left + Math.min(to.width / 2, 40), to.top + to.height / 2, signal)
     await wait(restMs, signal)

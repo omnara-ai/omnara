@@ -90,7 +90,9 @@ export function AgentSystemDiagram() {
       <Tabs
         className="w-full sm:w-fit"
         value={String(index)}
-        onValueChange={(value) => setIndex(Number(value))}
+        onValueChange={(value) => {
+          setIndex(Number(value))
+        }}
       >
         <TabsList aria-label="Example" className="w-full sm:w-fit">
           {examples.map((option, optionIndex) => (
