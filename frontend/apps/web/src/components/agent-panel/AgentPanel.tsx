@@ -105,7 +105,7 @@ export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: R
           id="agent-panel"
           aria-label="Assistant"
           className={cn(
-            'bg-background animate-in fade-in-0 animation-duration-[var(--duration-panel)] relative m-0 hidden max-h-[40rem] min-h-0 w-full max-w-[27.5rem] min-w-0 flex-col overflow-hidden rounded-2xl border p-0 shadow-xl outline-none open:flex motion-reduce:animate-none sm:max-h-[min(40rem,65svh)]',
+            'bg-background/85 forced-colors:bg-background [@media(prefers-reduced-transparency:reduce)]:bg-background animate-in fade-in-0 animation-duration-[var(--duration-panel)] relative m-0 hidden max-h-[40rem] min-h-0 w-full max-w-[27.5rem] min-w-0 flex-col overflow-hidden rounded-2xl border p-0 shadow-xl backdrop-blur-sm outline-none open:flex motion-reduce:animate-none sm:max-h-[min(40rem,65svh)]',
             assistant != null && 'flex-1',
           )}
           onCancel={(event) => {
