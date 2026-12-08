@@ -18,7 +18,7 @@ FROM agents agent
 JOIN projects project ON project.id = agent.project_id AND project.deleted_at IS NULL
 JOIN orgs org ON org.id = agent.org_id AND org.deleted_at IS NULL
 WHERE agent.org_id = $1 AND agent.id = $2
-    AND agent.omnara_assistant_definition_version >= 2
+    AND agent.omnara_assistant_definition_version IS NOT NULL
 `
 
 type GetAssistantInOrgParams struct {

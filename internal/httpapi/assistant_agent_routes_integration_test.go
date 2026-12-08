@@ -132,8 +132,11 @@ func TestCreateAssistantAgentAndReplay(t *testing.T) {
 	ordinaryID := testutil.RequireType[map[string]any](t, ordinary["agent"])["id"]
 	requestJSONWithHeaders(t, handler, "PATCH", membership,
 		fmt.Sprintf(`{"assistant_agent_id":%q}`, ordinaryID), "", 404, headers)
-	for _, listPath := range []string{p.ProjectPath + "/agents", path + "/agents"} {
-		list := requestJSONWithHeaders(t, handler, "GET", listPath+"?omnara_assistants_only=true", "", "", 200, headers)
+	for _, listPath := range []string{
+		p.ProjectPath + "/agents?omnara_assistants_only=true",
+		path + "/agents?omnara_assistants_only=true&sort=-updated_at",
+	} {
+		list := requestJSONWithHeaders(t, handler, "GET", listPath, "", "", 200, headers)
 		require.Len(t, list["data"], 2)
 	}
 	_, err = pool.Exec(t.Context(), `DELETE FROM project_model_grants WHERE project_id=$1`, p.ProjectUUID)

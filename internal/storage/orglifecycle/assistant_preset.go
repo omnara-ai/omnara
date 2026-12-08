@@ -9,7 +9,7 @@ import (
 	"github.com/omnara-ai/omnara/internal/storage/modelstore"
 )
 
-const AssistantDefinitionVersion int32 = 3
+const AssistantDefinitionVersion int32 = 1
 
 //go:embed assistant_preset.yaml
 var assistantPreset string

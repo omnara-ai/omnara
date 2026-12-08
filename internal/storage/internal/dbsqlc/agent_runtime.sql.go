@@ -306,7 +306,7 @@ JOIN model_provider_configs model_provider_config
  AND model_provider_config.id = configured_model.model_provider_config_id
 CROSS JOIN LATERAL agent_activity_state(agent.id, agent.state) activity
 WHERE agent.project_id = ANY($3::uuid[])
-  AND (NOT $4::boolean OR agent.omnara_assistant_definition_version >= 2)
+  AND (NOT $4::boolean OR agent.omnara_assistant_definition_version IS NOT NULL)
   AND ($5::boolean OR agent.state = 'active')
   AND ($6::text = '' OR agent.name ILIKE $6::text ESCAPE '\')
   AND ($7::uuid IS NULL OR agent.agent_profile_id = $7::uuid)
@@ -539,7 +539,7 @@ JOIN model_provider_configs model_provider_config
  AND model_provider_config.id = configured_model.model_provider_config_id
 CROSS JOIN LATERAL agent_activity_state(agent.id, agent.state) activity
 WHERE agent.project_id = ANY($1::uuid[])
-  AND (NOT $2::boolean OR agent.omnara_assistant_definition_version >= 2)
+  AND (NOT $2::boolean OR agent.omnara_assistant_definition_version IS NOT NULL)
   AND ($3::boolean OR agent.state = 'active')
   AND ($4::text = '' OR agent.name ILIKE $4::text ESCAPE '\')
   AND ($5::uuid IS NULL OR agent.agent_profile_id = $5::uuid)

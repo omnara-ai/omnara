@@ -53,7 +53,8 @@ func TestAssistantModelEditsAndUpgrade(t *testing.T) {
  "edits":[{"type":"set","path":%q,"value":%s}]}`, agentID, path, value)
 		return editAgentConfigs(t, handler, project, body, "", http.StatusOK)[0]
 	}
-	source, originalModel, _ := current()
+	source, originalModel, version := current()
+	require.Equal(t, orglifecycle.AssistantDefinitionVersion, version)
 	operator, operatorHeaders := assistantProjectViewer(t, pool, project)
 	_, err := pool.Exec(ctx, `UPDATE project_memberships SET role='operator'
  WHERE project_id=$1 AND org_membership_id IN (SELECT id FROM org_memberships WHERE user_id=$2)`,
@@ -83,41 +84,25 @@ func TestAssistantModelEditsAndUpgrade(t *testing.T) {
 		require.NoError(t, err)
 		full(edited.Source, http.StatusConflict)
 	}
-	secret := requestJSONWithHeaders(t, handler, "POST", orgPath+"/secrets",
-		fmt.Sprintf(`{"owner":{"kind":"project","project_id":%q},"name":"legacy-assistant-key",
- "material":{"kind":"generic","value":"fixture-key"}}`, project.ProjectID),
-		"", http.StatusCreated, headers)
-	secretID := testutil.RequireType[string](t, secret["id"])
-	old := createPublicHTTPAgentConfig(t, handler, project, "", "yaml", fmt.Sprintf(`instruction: Earlier release
+	old := createPublicHTTPAgentConfig(t, handler, project, "", "yaml", `instruction: Test instruction
 model: {provider_config: openai-prod, name: other}
-mcp:
-  omnara:
-    url: https://api.example.com/mcp
-    auth: {type: bearer, secret_id: %s}
-    deferred: true
-    permission: {mode: always_allow}
-`, secretID), project.AdminToken, http.StatusCreated)
-	_, err = pool.Exec(ctx, `UPDATE agents SET omnara_assistant_definition_version=1, current_config_id=$2 WHERE id=$1`,
-		agentUUID, mustPublicHTTPID(t, publicid.KindAgentConfig, testutil.RequireType[string](t, old["id"])))
+`, project.AdminToken, http.StatusCreated)
+	_, err = pool.Exec(ctx, `UPDATE agents SET omnara_assistant_definition_version=$3, current_config_id=$2 WHERE id=$1`,
+		agentUUID, mustPublicHTTPID(t, publicid.KindAgentConfig, testutil.RequireType[string](t, old["id"])), version-1)
 	require.NoError(t, err)
 	membership := func() map[string]any {
 		t.Helper()
 		return requestJSONWithHeaders(t, handler, "GET", orgPath+"/members/me", "", "", http.StatusOK, headers)
 	}
-	require.Nil(t, membership()["assistant"])
+	wantSelection := map[string]any{"agent_id": agentID, "project_id": project.ProjectID}
+	require.Equal(t, wantSelection, membership()["assistant"])
 	pass, err := project.Store.Organizations().UpdateAssistants(ctx, 100, uuid.Nil)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, pass.Updated)
 	upgraded, selected, version := current()
 	require.Equal(t, otherModel, selected)
 	require.Equal(t, orglifecycle.AssistantDefinitionVersion, version)
-	require.Equal(t, map[string]any{"agent_id": agentID, "project_id": project.ProjectID}, membership()["assistant"])
-	var mcpPresent bool
-	require.NoError(t, pool.QueryRow(ctx, `SELECT d.compiled_definition ? 'mcp' FROM agents a
-		JOIN agent_configs c ON c.id=a.current_config_id JOIN agent_config_definitions d ON d.id=c.definition_id
-		WHERE a.id=$1`, agentUUID).Scan(&mcpPresent))
-	require.False(t, mcpPresent)
-	require.NotContains(t, upgraded, secretID)
+	require.Equal(t, wantSelection, membership()["assistant"])
 	want, err := agentconfig.ApplyEdits(agentconfig.SourceFormatYAML, source, []agentconfig.Edit{
 		{Type: "set", Path: "/model/name", Value: []byte(`"other"`)},
 	})

@@ -22,7 +22,7 @@ FROM agents agent
 JOIN projects project ON project.id = agent.project_id AND project.deleted_at IS NULL
 JOIN orgs org ON org.id = agent.org_id AND org.deleted_at IS NULL
 WHERE agent.org_id = sqlc.arg(org_id) AND agent.id = sqlc.arg(agent_id)
-    AND agent.omnara_assistant_definition_version >= 2;
+    AND agent.omnara_assistant_definition_version IS NOT NULL;
 
 -- name: ListAssistantsForUpdate :many
 SELECT agent.id AS agent_id, agent.org_id, agent.project_id, agent.current_config_id, definition.configured_model_id

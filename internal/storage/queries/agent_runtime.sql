@@ -124,7 +124,7 @@ JOIN model_provider_configs model_provider_config
  AND model_provider_config.id = configured_model.model_provider_config_id
 CROSS JOIN LATERAL agent_activity_state(agent.id, agent.state) activity
 WHERE agent.project_id = ANY(sqlc.arg(project_ids)::uuid[])
-  AND (NOT sqlc.arg(omnara_assistants_only)::boolean OR agent.omnara_assistant_definition_version >= 2)
+  AND (NOT sqlc.arg(omnara_assistants_only)::boolean OR agent.omnara_assistant_definition_version IS NOT NULL)
   AND (sqlc.arg(include_archived)::boolean OR agent.state = 'active')
   AND (sqlc.arg(name_pattern)::text = '' OR agent.name ILIKE sqlc.arg(name_pattern)::text ESCAPE '\')
   AND (sqlc.narg(agent_profile_id)::uuid IS NULL OR agent.agent_profile_id = sqlc.narg(agent_profile_id)::uuid)
@@ -240,7 +240,7 @@ JOIN model_provider_configs model_provider_config
  AND model_provider_config.id = configured_model.model_provider_config_id
 CROSS JOIN LATERAL agent_activity_state(agent.id, agent.state) activity
 WHERE agent.project_id = ANY(sqlc.arg(project_ids)::uuid[])
-  AND (NOT sqlc.arg(omnara_assistants_only)::boolean OR agent.omnara_assistant_definition_version >= 2)
+  AND (NOT sqlc.arg(omnara_assistants_only)::boolean OR agent.omnara_assistant_definition_version IS NOT NULL)
   AND (sqlc.arg(include_archived)::boolean OR agent.state = 'active')
   AND (sqlc.arg(name_pattern)::text = '' OR agent.name ILIKE sqlc.arg(name_pattern)::text ESCAPE '\')
   AND (sqlc.narg(agent_profile_id)::uuid IS NULL OR agent.agent_profile_id = sqlc.narg(agent_profile_id)::uuid)
