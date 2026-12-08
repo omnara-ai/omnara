@@ -32,12 +32,16 @@ function orbAnimations(panel: HTMLElement, orb: HTMLElement, opening: boolean, s
     direction: opening ? 'reverse' : 'normal',
   } as const
   const panelEffect = panel.animate(
-    {
-      transform: [placed(start, frame), placed(home, frame)],
-      transformOrigin: ['0 0', '0 0'],
-      borderRadius: [borderRadius, '50%'],
-      backgroundColor: [backgroundColor, getComputedStyle(orb).backgroundColor],
-    },
+    [
+      { transform: placed(start, frame), transformOrigin: '0 0', borderRadius, backgroundColor },
+      { backgroundColor, offset: 0.78 },
+      {
+        transform: placed(home, frame),
+        transformOrigin: '0 0',
+        borderRadius: '50%',
+        backgroundColor: getComputedStyle(orb).backgroundColor,
+      },
+    ],
     timing,
   )
   const orbEffect = orb.animate(
