@@ -5,6 +5,7 @@ export {
   ArrowLeftIcon as ArrowLeft,
   ArrowRightIcon as ArrowRight,
   ArrowUpRightIcon as ArrowUpRight,
+  ArrowUturnLeftIcon,
   BoltIcon,
   BookOpenIcon as BookOpen,
   CpuChipIcon as Bot,

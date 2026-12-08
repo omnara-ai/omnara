@@ -18,6 +18,25 @@ async function box(locator: Locator) {
   return rect
 }
 
+function expectNear(actual: number, expected: number) {
+  expect(Math.abs(actual - expected)).toBeLessThan(1)
+}
+
+async function drag(page: Page, x: number, y: number, dx: number, dy: number) {
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x + dx, y + dy, { steps: 4 })
+  await page.mouse.up()
+}
+
+async function expectDocked(panel: Locator, launcher: Locator) {
+  await expect(async () => {
+    const [window, button] = await Promise.all([box(panel), box(launcher)])
+    expectNear(window.x + window.width, button.x + button.width)
+    expectNear(window.y + window.height, button.y - 12)
+  }).toPass()
+}
+
 async function expectFloatingLauncher(page: Page, action: Locator) {
   for (const viewport of [desktop, mobile]) {
     await page.setViewportSize(viewport)
@@ -156,40 +175,86 @@ test('creates an assistant, isolates it across organizations, and restores the s
   await page.getByRole('button', { name: otherOrg }).click()
   await page.getByRole('menuitem', { name: orgName, exact: true }).click()
   await page.goto(`/projects/${projectID}/agents`)
-  await page.getByRole('button', { name: 'Assistant', exact: true }).click()
   await expect(panel.getByText(question, { exact: true })).toBeVisible()
   await expect(composer).toHaveValue('')
   await panel.getByRole('button', { name: 'Resize assistant' }).press('Escape')
   await expect(page.getByRole('button', { name: 'Assistant', exact: true })).toBeFocused()
   await expect.poll(() => streams.size).toBe(0)
   await page.reload()
-  await expect(panel).toBeHidden()
-  await page.getByRole('button', { name: 'Assistant', exact: true }).click()
+  const launcher = page.getByRole('button', { name: 'Assistant', exact: true })
+  await expect(launcher).toHaveAttribute('aria-expanded', 'false')
+  await launcher.click()
   await expect(panel.getByText(question, { exact: true })).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('assistant-desktop.png') })
-  const before = await box(panel)
-  const viewport = page.locator('body')
-  await panel.getByRole('button', { name: 'Move assistant' }).dragTo(viewport, {
-    targetPosition: { x: before.x - 120, y: before.y + 24 },
-  })
-  const moved = await box(panel)
-  expect(moved.x).toBeLessThan(before.x - 100)
-  expect(moved.width).toBeCloseTo(before.width, 0)
-  await panel.getByRole('button', { name: 'Resize assistant' }).dragTo(viewport, {
-    targetPosition: { x: moved.x + 80, y: moved.y + 64 },
-  })
-  const resized = await box(panel)
-  expect(resized.width).toBeLessThan(moved.width - 40)
-  expect(resized.height).toBeLessThan(moved.height - 24)
+  const reset = panel.getByRole('button', { name: 'Reset position' })
+  const move = panel.getByRole('button', { name: 'Move assistant' })
+  const docked = await box(panel)
+  await drag(page, docked.x + 8, docked.y + 8, -40, -24)
+  expectNear((await box(panel)).width, docked.width + 40)
+  await expectDocked(panel, launcher)
+  await expect(reset).toHaveCount(0)
+  await move.press('ArrowLeft')
+  await expect(reset).toBeVisible()
+  await move.press('ArrowRight')
+  await expect(reset).toHaveCount(0)
+  await expectDocked(panel, launcher)
+  const handle = await box(move)
+  await drag(page, handle.x + handle.width / 2, handle.y + handle.height / 2, -200, -40)
+  await expect(reset).toBeVisible()
+  for (const [east, south] of [
+    [false, false],
+    [true, false],
+    [false, true],
+    [true, true],
+  ] as const) {
+    const start = await box(panel)
+    const x = east ? start.x + start.width - 8 : start.x + 8
+    const y = south ? start.y + start.height - 8 : start.y + 8
+    await drag(page, x, y, east ? -30 : 30, south ? -20 : 20)
+    const end = await box(panel)
+    expectNear(end.width, start.width - 30)
+    expectNear(end.height, start.height - 20)
+    expectNear(east ? end.x : end.x + end.width, east ? start.x : start.x + start.width)
+    expectNear(south ? end.y : end.y + end.height, south ? start.y : start.y + start.height)
+  }
+  const placed = await box(panel)
   await page.setViewportSize(mobile)
+  await page.reload()
   await expect(panel).toBeInViewport({ ratio: 1 })
   await expect(composer).toBeInViewport()
   await page.screenshot({ path: testInfo.outputPath('assistant-mobile.png') })
   await page.setViewportSize(desktop)
-  await panel.getByRole('button', { name: 'Open agent', exact: true }).click()
-  await expect(page).toHaveURL(`/projects/${projectID}/agents/${created.agent_id}/chat`)
+  const restored = await box(panel)
+  for (const side of ['x', 'y', 'width', 'height'] as const)
+    expectNear(restored[side], placed[side])
+  await page.setViewportSize({ ...mobile, width: 320 })
+  await move.press('ArrowDown')
+  await page.setViewportSize(desktop)
+  expectNear((await box(panel)).width, placed.width)
+  const otherTab = await page.context().newPage()
+  await otherTab.goto(`/projects/${projectID}/agents`)
+  await expect(otherTab.getByRole('button', { name: 'Assistant', exact: true })).toHaveAttribute(
+    'aria-expanded',
+    'false',
+  )
+  await otherTab.close()
+  await reset.click()
+  await expect(move).toBeFocused()
+  for (const reload of [false, true]) {
+    if (reload) await page.reload()
+    await expect(launcher).toHaveAttribute('aria-expanded', 'true')
+    await expect(reset).toHaveCount(0)
+    await expectDocked(panel, launcher)
+    const reopened = await box(panel)
+    expectNear(reopened.width, placed.width)
+    expectNear(reopened.height, placed.height)
+  }
+  await page.goto(`/projects/${projectID}/agents/${created.agent_id}/chat`)
   await expect(page.getByRole('button', { name: orgName })).toBeVisible()
-  await expectFloatingLauncher(page, page.getByRole('button', { name: 'Send message' }))
+  await expectFloatingLauncher(
+    page,
+    page.getByRole('main').getByRole('button', { name: 'Send message' }),
+  )
   await page.goto(`/projects/${projectID}/agents/new`)
   await expectFloatingLauncher(page, page.getByRole('button', { name: 'Create & launch agent' }))
   await page.setViewportSize({ width: desktop.width, height: 360 })

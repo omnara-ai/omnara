@@ -1,9 +1,9 @@
 import type { MemberAssistant } from '@omnara/sdk'
-import { useNavigate } from '@tanstack/react-router'
-import type { HTMLAttributes } from 'react'
+import { type HTMLAttributes, useRef } from 'react'
 
-import { ArrowUpRight, SettingsIcon, X } from '@/components/icons'
+import { ArrowUturnLeftIcon, SettingsIcon, X } from '@/components/icons'
 import { Button } from '@/components/ui/button'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 
 import type { useAssistantDetails } from './useAssistantDetails'
 
@@ -12,8 +12,9 @@ export function AgentPanelHeader({
   details,
   assistant,
   settings,
+  away,
   dragHandle,
-  onOpenAgent,
+  onReset,
   onSettings,
   onClose,
 }: {
@@ -21,12 +22,13 @@ export function AgentPanelHeader({
   details: ReturnType<typeof useAssistantDetails>
   assistant: MemberAssistant | null
   settings: boolean
+  away: boolean
   dragHandle: HTMLAttributes<HTMLElement>
-  onOpenAgent: () => void
+  onReset: () => void
   onSettings: () => void
   onClose: () => void
 }) {
-  const navigate = useNavigate()
+  const mover = useRef<HTMLButtonElement>(null)
   const name = details.agent?.agent.name
   const projectName = details.project?.name
   return (
@@ -43,6 +45,7 @@ export function AgentPanelHeader({
           </>
         )}
         <button
+          ref={mover}
           type="button"
           aria-label="Move assistant"
           title="Drag or use the arrow keys to move"
@@ -50,21 +53,23 @@ export function AgentPanelHeader({
           {...dragHandle}
         />
       </div>
-      {assistant != null && (
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label="Open agent"
-          onClick={() => {
-            onOpenAgent()
-            void navigate({
-              to: '/projects/$projectId/agents/$agentId/chat',
-              params: { projectId: assistant.project_id, agentId: assistant.agent_id },
-            })
-          }}
-        >
-          <ArrowUpRight className="size-4" />
-        </Button>
+      {away && (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="Reset position"
+              onClick={() => {
+                onReset()
+                mover.current?.focus()
+              }}
+            >
+              <ArrowUturnLeftIcon className="size-4" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>Reset position</TooltipContent>
+        </Tooltip>
       )}
       {assistant != null && (
         <Button

@@ -23,7 +23,7 @@ import {
   RouterProvider,
 } from '@tanstack/react-router'
 import { act, Suspense } from 'react'
-import { expect, it, vi } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 
 import { AssistantSlot } from '@/components/overview/AssistantSlot'
 import { ActiveOrgContext } from '@/lib/active-org-context'
@@ -36,18 +36,27 @@ import { AgentPanel } from './AgentPanel'
 
 const dom = setupTestRoot()
 
+afterEach(() => {
+  sessionStorage.clear()
+})
+
 async function mountPanel({
   actorsUnavailable = false,
   archived = false,
   history,
   canOperate = true,
+  savedWindow,
 }: {
   actorsUnavailable?: boolean
   archived?: boolean
   history?: { inputKind: 'config_change' | 'control'; hasOlder: boolean }
   canOperate?: boolean
+  savedWindow?: string
 } = {}) {
   const org = currentUserOrg()
+  const user = currentUser([org])
+  const windowKey = `omnara:assistant-window:${user.user.id}:${org.id}`
+  if (savedWindow != null) sessionStorage.setItem(windowKey, savedWindow)
   const projectID = fakeId('proj')
   const agentID = fakeId('agt')
   const projectsPath = `/api/v1/orgs/${org.id}/projects`
@@ -219,7 +228,7 @@ async function mountPanel({
     project: getProjectQueryKey({ client, path: { orgID: org.id, projectID } }),
   }
   cache.setQueryData(keys.membership, connected)
-  cache.setQueryData(getCurrentUserQueryKey({ client }), currentUser([org]))
+  cache.setQueryData(getCurrentUserQueryKey({ client }), user)
   cache.setQueryData(['web-config'], {})
   const rootRoute = createRootRoute({
     component: () => (
@@ -556,6 +565,31 @@ it('opens the assistant from the overview slot and returns focus to it', async (
   await waitForUI(() => {
     expect(slot.textContent).toBe('Set up assistant')
   })
+})
+
+it('restores a moved window without taking focus and returns it to natural size on reset', async () => {
+  const position = { left: 40, top: 30, width: 360, height: 420 }
+  const { button } = await mountPanel({
+    savedWindow: JSON.stringify({ open: true, position, size: null }),
+  })
+  const dialog = dom.container.querySelector('dialog')
+  expect(dialog?.open).toBe(true)
+  expect(dialog?.style.position).toBe('fixed')
+  expect(document.activeElement).toBe(document.body)
+  const reset = button('Reset position')
+  expect(reset.textContent.trim()).toBe('')
+  act(() => {
+    reset.click()
+  })
+  expect(reset.isConnected).toBe(false)
+  expect(document.activeElement).toBe(button('Move assistant'))
+  expect(dialog?.style.position).toBe('')
+  expect(dialog?.style.height).toBe('')
+})
+
+it('starts closed when the saved window is unreadable', async () => {
+  const { button } = await mountPanel({ savedWindow: '{"open":true' })
+  expect(button('Assistant').getAttribute('aria-expanded')).toBe('false')
 })
 
 it('loads chat only after opening and honors disconnect even when revalidation fails', async () => {

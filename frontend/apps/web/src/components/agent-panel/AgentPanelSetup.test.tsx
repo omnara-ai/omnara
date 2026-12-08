@@ -8,7 +8,7 @@ import {
   schemas,
   type VisibleProject,
 } from '@omnara/sdk'
-import { getCurrentOrgMembershipQueryKey } from '@omnara/sdk/tanstack'
+import { getCurrentOrgMembershipQueryKey, getCurrentUserQueryKey } from '@omnara/sdk/tanstack'
 import {
   createMemoryHistory,
   createRootRoute,
@@ -19,7 +19,7 @@ import { act } from 'react'
 import { beforeEach, expect, it, vi } from 'vitest'
 
 import { fakeApi, type FakeRoute, jsonResponse, neverResponds } from '@/test/fake-api'
-import { currentUserOrg, fakeId, projectModelGrant } from '@/test/fixtures'
+import { currentUser, currentUserOrg, fakeId, projectModelGrant } from '@/test/fixtures'
 import { renderIntegration } from '@/test/integration-render'
 import { setupTestRoot } from '@/test/react-act'
 import { waitForUI } from '@/test/secret-editor'
@@ -66,6 +66,7 @@ let grants: ProjectModelGrantListItem[]
 let visible: VisibleProject[]
 
 beforeEach(() => {
+  sessionStorage.clear()
   grants = [grant]
   visible = projects
   membership = disconnected
@@ -118,6 +119,7 @@ async function render(routes: FakeRoute[], role = org.role, inPanel = false) {
     )
   }
   if (inPanel) {
+    cache.setQueryData(getCurrentUserQueryKey({ client }), currentUser([org]))
     const router = createRouter({
       history: createMemoryHistory(),
       routeTree: createRootRoute({ component: () => <AgentPanel org={org}>{null}</AgentPanel> }),

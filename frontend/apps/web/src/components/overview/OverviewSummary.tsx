@@ -17,7 +17,6 @@ import { agentIcon, profileIcon } from '@/lib/agent-icon'
 
 export function OverviewSummary({ overview }: { overview: OrgOverviewResponse }) {
   return (
-    // A translucent card lit by the page's backdrop, like the usage panel below it.
     <AuroraPanel className="grid w-full gap-8 p-3 sm:p-4 md:grid-cols-2 md:gap-10">
       <LatestAgentsColumn overview={overview} />
       <EditedProfilesColumn overview={overview} />

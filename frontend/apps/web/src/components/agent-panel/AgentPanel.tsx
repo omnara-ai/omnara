@@ -1,4 +1,4 @@
-import { useCreateAssistantAgent, useCurrentOrgMembership } from '@omnara/react'
+import { useCreateAssistantAgent, useCurrentOrgMembership, useMe } from '@omnara/react'
 import type { CurrentOrgMembership, CurrentUserOrg } from '@omnara/sdk'
 import { CatchBoundary, useParams, useRouterState } from '@tanstack/react-router'
 import { lazy, type ReactNode, type RefObject, Suspense, useEffect, useRef, useState } from 'react'
@@ -27,6 +27,9 @@ const AgentPanelSetup = lazy(async () => ({
   default: (await import('./AgentPanelSetup')).AgentPanelSetup,
 }))
 
+const corner =
+  'pointer-coarse:size-6 pointer-coarse:[clip-path:polygon(0_0,100%_0,0_100%)] absolute z-20 size-4 touch-none'
+
 function usePanelCreation(orgID: string, membership: CurrentOrgMembership | undefined) {
   const create = useCreateAssistantAgent(orgID)
   const { isPending: creating, reset: resetCreate } = create
@@ -46,36 +49,39 @@ export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: R
   const create = usePanelCreation(org.id, query.data)
   const { data: membership } = useReadableAssistantData(query)
   const assistant = membership?.assistant ?? null
-  const [visibility, setVisibility] = useState<'closed' | 'open' | 'tucked'>('closed')
+  const { data: me } = useMe()
   const [settingsFor, setSettingsFor] = useState<string | null>(null)
   const [pointer, setPointer] = useState<Pointer | null>(null)
   const floating = useRef<HTMLDialogElement>(null)
-  const floatingWindow = useFloatingWindow(floating)
   const launcher = useRef<HTMLButtonElement>(null)
+  const floatingWindow = useFloatingWindow(
+    floating,
+    launcher,
+    `omnara:assistant-window:${me.user.id}:${org.id}`,
+  )
   const invoker = useRef<HTMLElement>(null)
   const cancelLocalTurnRef = useRef<(() => void) | null>(null)
   const settings = settingsFor === assistant?.agent_id
-  const visible = visibility === 'open'
-  const mounted = visibility !== 'closed'
-  const details = useAssistantDetails(org.id, mounted ? assistant : null, query.refetch)
+  const visible = floatingWindow.open
+  const details = useAssistantDetails(org.id, visible ? assistant : null, query.refetch)
 
   function open(from: HTMLElement) {
     invoker.current = from
     if (!visible) {
       setSettingsFor(null)
-      setVisibility('open')
+      floatingWindow.setOpen(true)
     }
     floating.current?.focus()
   }
   function close() {
     cancelLocalTurnRef.current?.()
-    setVisibility('closed')
+    floatingWindow.setOpen(false)
     setPointer(null)
     const returnTo = invoker.current?.isConnected ? invoker.current : launcher.current
     returnTo?.focus()
   }
   useEffect(() => {
-    if (visible) floating.current?.focus()
+    if (visible && invoker.current != null) floating.current?.focus()
   }, [visible])
 
   return (
@@ -110,13 +116,29 @@ export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: R
           <button
             type="button"
             aria-label="Resize assistant"
-            title="Drag or use the arrow keys to resize"
-            className="text-muted-foreground focus-visible:ring-ring absolute top-0 left-0 z-10 grid size-6 cursor-nwse-resize touch-none place-items-center rounded-tl-2xl focus-visible:ring-2 focus-visible:ring-inset"
-            {...floatingWindow.resize}
-          >
-            <span aria-hidden className="h-1 w-2.5 -rotate-45 border-y border-current" />
-          </button>
-          {mounted && (
+            title="Drag a corner or use the arrow keys to resize"
+            className={cn(
+              corner,
+              'focus-visible:ring-ring top-0 left-0 cursor-nwse-resize rounded-tl-2xl focus-visible:ring-2 focus-visible:ring-inset',
+            )}
+            {...floatingWindow.resize('nw')}
+          />
+          <span
+            aria-hidden
+            className={cn(corner, 'top-0 right-0 cursor-nesw-resize pointer-coarse:rotate-90')}
+            {...floatingWindow.resize('ne')}
+          />
+          <span
+            aria-hidden
+            className={cn(corner, 'bottom-0 left-0 cursor-nesw-resize pointer-coarse:-rotate-90')}
+            {...floatingWindow.resize('sw')}
+          />
+          <span
+            aria-hidden
+            className={cn(corner, 'right-0 bottom-0 cursor-nwse-resize pointer-coarse:rotate-180')}
+            {...floatingWindow.resize('se')}
+          />
+          {visible && (
             <div
               role="presentation"
               className="flex min-h-0 flex-1 flex-col"
@@ -128,11 +150,10 @@ export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: R
                 details={details}
                 assistant={assistant}
                 settings={settings}
+                away={floatingWindow.away}
                 dragHandle={floatingWindow.move}
+                onReset={floatingWindow.reset}
                 onClose={close}
-                onOpenAgent={() => {
-                  setVisibility('tucked')
-                }}
                 onSettings={() => {
                   setSettingsFor(settings ? null : (assistant?.agent_id ?? null))
                 }}

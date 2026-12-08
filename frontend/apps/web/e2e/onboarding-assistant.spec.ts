@@ -19,7 +19,6 @@ test('sets up an assistant in an empty organization and uses it from the overvie
   await expect(page.getByRole('slider', { name: / per day by / })).toBeVisible()
   await expect(agents).toBeVisible()
 
-  const launcher = page.getByRole('button', { name: 'Assistant', exact: true })
   const panel = page.getByRole('dialog', { name: 'Assistant', exact: true })
   await setUp.or(openAssistant).click()
   const create = panel.getByRole('button', { name: 'Create assistant', exact: true })
@@ -73,18 +72,18 @@ test('sets up an assistant in an empty organization and uses it from the overvie
   await expect(panel.getByText(question, { exact: true })).toBeVisible()
   await page.reload()
   await expect(agents).toBeVisible()
-  await openAssistant.click()
   await expect(panel.getByText(question, { exact: true })).toBeVisible()
   await composer.fill('Draft for the event log')
-  await panel.getByRole('button', { name: 'Open agent' }).click()
-  await page.getByRole('button', { name: 'Event log', exact: true }).click()
+  await page
+    .locator('section', { has: agents })
+    .getByRole('link', { name: /^Omnara assistant/ })
+    .click()
   await expect(page).toHaveURL((url) => url.pathname.endsWith(`/agents/${input.agent_id}/events`))
   const toolResults = page.getByRole('cell', { name: 'tool_result', exact: true })
   await expect(toolResults.first()).toBeVisible()
   const previousResults = await toolResults.count()
   const builder = page.getByRole('button', { name: 'Builder', exact: true })
   await expect(builder).toBeHidden()
-  await launcher.click()
   await expect(composer).toHaveValue('Draft for the event log')
   const config = page.getByRole('link', { name: 'Agent configuration', exact: true })
   const move = panel.getByRole('button', { name: 'Move assistant' })
@@ -147,5 +146,13 @@ test('sets up an assistant in an empty organization and uses it from the overvie
   await page.getByRole('main').getByRole('button', { name: 'Close', exact: true }).click()
   await expect(toolResults).toHaveCount(previousResults + 3)
 
-  expect(failures).toEqual([])
+  const callsURL = new URL('tool-calls', accepted.url()).href
+  const calls = await page.evaluate(async (url) => (await fetch(url)).text(), callsURL)
+  const acknowledged = schemas.zListToolCallsResponse
+    .parse(JSON.parse(calls))
+    .data.filter((call) => call.outcome === 'succeeded')
+  const completedPosts = new Set(
+    acknowledged.map((call) => `request: POST ${callsURL}/${call.id}/result (net::ERR_ABORTED)`),
+  )
+  expect(failures.filter((failure) => !completedPosts.has(failure))).toEqual([])
 })
