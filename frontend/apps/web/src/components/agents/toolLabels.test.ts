@@ -57,6 +57,7 @@ describe('describeTool', () => {
     ['"Models"', '"Models"'],
     ['## Members [e42]', '"Members"'],
     ['  row: Alpha | owner [e42]', '"Alpha | owner"'],
+    ['text: No machines [e87]', '"No machines"'],
     ['link "Usage" href=/usage (off-screen) [e42]', '"Usage"'],
     ['button [e42]', 'something on the page'],
     ['combobox value="Default" [e42]', 'something on the page'],

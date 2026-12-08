@@ -54,7 +54,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <SidebarHeader className="h-12 shrink-0 justify-center border-b py-0">
           <OrgSwitcher />
         </SidebarHeader>
-        <SidebarContent className="pt-2">
+        <SidebarContent role="navigation" aria-label="Main navigation" className="pt-2">
           <PendingInvitationsNav />
           <SidebarNav />
         </SidebarContent>

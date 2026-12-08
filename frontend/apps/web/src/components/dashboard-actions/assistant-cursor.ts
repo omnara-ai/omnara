@@ -129,14 +129,6 @@ export function pressWithCursor(signal: AbortSignal): Promise<void> {
   })
 }
 
-export function pointWithCursor(target: Element, signal: AbortSignal): Promise<void> {
-  return moving(async (cursor) => {
-    if (!inViewport(target)) target.scrollIntoView({ block: 'center' })
-    const to = target.getBoundingClientRect()
-    await travel(cursor, Math.min(to.right - 10, window.innerWidth - 40), to.bottom - 8, signal)
-  })
-}
-
 export function releaseCursor() {
   const cursor = document.getElementById(cursorID)
   if (cursor == null) return

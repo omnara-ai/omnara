@@ -6027,6 +6027,10 @@ export type CurrentOrgMembership = {
 export type MemberAssistant = {
     agent_id: AgentId;
     project_id: ProjectId;
+    /**
+     * Whether the current user has sent a message to this assistant.
+     */
+    has_sent_message: boolean;
 };
 
 export type UpdateCurrentOrgMembershipRequest = {

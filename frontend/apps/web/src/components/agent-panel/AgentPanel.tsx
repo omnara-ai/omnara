@@ -1,18 +1,7 @@
 import { useCreateAssistantAgent, useCurrentOrgMembership } from '@omnara/react'
 import type { CurrentOrgMembership, CurrentUserOrg } from '@omnara/sdk'
 import { CatchBoundary, useParams, useRouterState } from '@tanstack/react-router'
-import {
-  lazy,
-  type ReactNode,
-  type RefObject,
-  Suspense,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from 'react'
-import { createPortal } from 'react-dom'
+import { lazy, type ReactNode, type RefObject, Suspense, useEffect, useRef, useState } from 'react'
 
 import { ChevronDown, MessageCircleQuestion } from '@/components/icons'
 import { Button } from '@/components/ui/button'
@@ -25,9 +14,9 @@ import type { PagePointer as Pointer } from '../dashboard-actions/page-actions'
 import { dashboardPageContext } from '../dashboard-actions/page-context'
 import { PagePointer } from '../dashboard-actions/PagePointer'
 import { AgentPanelHeader } from './AgentPanelHeader'
-import { AssistantContext } from './assistant-context'
 import { AssistantIntro, AssistantStatus } from './AssistantIntro'
 import { useAssistantDetails } from './useAssistantDetails'
+import { useFloatingWindow } from './useFloatingWindow'
 import { useReadableAssistantData } from './useReadableAssistantData'
 
 const AgentPanelChat = lazy(async () => ({
@@ -36,13 +25,6 @@ const AgentPanelChat = lazy(async () => ({
 const AgentPanelSetup = lazy(async () => ({
   default: (await import('./AgentPanelSetup')).AgentPanelSetup,
 }))
-
-function createHost() {
-  const host = document.createElement('div')
-  host.setAttribute('data-assistant-surface', '')
-  host.className = 'flex min-h-0 flex-1 flex-col'
-  return host
-}
 
 function usePanelCreation(orgID: string, membership: CurrentOrgMembership | undefined) {
   const create = useCreateAssistantAgent(orgID)
@@ -65,22 +47,15 @@ export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: R
   const assistant = membership?.assistant ?? null
   const [visibility, setVisibility] = useState<'closed' | 'open' | 'tucked'>('closed')
   const [settingsFor, setSettingsFor] = useState<string | null>(null)
-  const [dock, setDockElement] = useState<HTMLElement | null>(null)
   const [pointer, setPointer] = useState<Pointer | null>(null)
-  const [host] = useState(createHost)
   const floating = useRef<HTMLDialogElement>(null)
+  const floatingWindow = useFloatingWindow(floating)
   const launcher = useRef<HTMLButtonElement>(null)
   const cancelLocalTurnRef = useRef<(() => void) | null>(null)
   const settings = settingsFor === assistant?.agent_id
-  const visible = dock == null && visibility === 'open'
-
-  const mounted = dock != null || visibility !== 'closed'
+  const visible = visibility === 'open'
+  const mounted = visibility !== 'closed'
   const details = useAssistantDetails(org.id, mounted ? assistant : null, query.refetch)
-
-  const setDock = useCallback((element: HTMLElement | null) => {
-    setDockElement(element)
-    if (element != null) setVisibility('tucked')
-  }, [])
 
   function open() {
     setSettingsFor(null)
@@ -92,32 +67,23 @@ export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: R
     setPointer(null)
     launcher.current?.focus()
   }
-  function point(next: Pointer | null) {
-    setPointer(next)
-    if (!visible || next == null || floating.current == null) return
-    const a = next.element.getBoundingClientRect()
-    const b = floating.current.getBoundingClientRect()
-    if (a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom) {
-      setVisibility('tucked')
-    }
-  }
-  useLayoutEffect(() => {
-    const home = dock ?? floating.current
-    home?.append(host)
-    return () => {
-      host.remove()
-    }
-  }, [dock, host])
   useEffect(() => {
     if (visible) floating.current?.focus()
   }, [visible])
 
   return (
-    <AssistantContext value={{ setDock, point, follow: open }}>
+    <>
       {children}
       <div
+        role="presentation"
         data-assistant-surface
         className="above-pinned-actions pointer-events-none fixed inset-x-3 top-3 z-40 flex flex-col items-end justify-end gap-3 *:pointer-events-auto sm:inset-x-4 sm:top-16"
+        onKeyDown={(event) => {
+          if (visible && event.key === 'Escape' && !event.defaultPrevented) {
+            event.preventDefault()
+            close()
+          }
+        }}
       >
         <dialog
           open={visible}
@@ -126,61 +92,36 @@ export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: R
           id="agent-panel"
           aria-label="Assistant"
           className={cn(
-            visible
-              ? 'bg-background animate-in fade-in-0 zoom-in-95 static m-0 flex max-h-[40rem] min-h-0 w-full max-w-[27.5rem] min-w-0 origin-bottom-right flex-col overflow-hidden rounded-2xl border p-0 shadow-xl duration-[var(--duration-panel)] outline-none motion-reduce:animate-none'
-              : 'hidden',
-            visible && assistant != null && 'flex-1',
+            'bg-background animate-in fade-in-0 animation-duration-[var(--duration-panel)] relative m-0 hidden max-h-[40rem] min-h-0 w-full max-w-[27.5rem] min-w-0 flex-col overflow-hidden rounded-2xl border p-0 shadow-xl outline-none open:flex motion-reduce:animate-none sm:max-h-[min(40rem,65svh)]',
+            assistant != null && 'flex-1',
           )}
           onCancel={(event) => {
             event.preventDefault()
             close()
           }}
-        />
-        {dock == null && (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                ref={launcher}
-                data-floating-launcher
-                size="icon"
-                className="size-11 rounded-full shadow-lg"
-                aria-expanded={visible}
-                aria-controls="agent-panel"
-                onClick={visible ? close : open}
-              >
-                {visible ? (
-                  <ChevronDown className="size-5" />
-                ) : (
-                  <MessageCircleQuestion className="size-5" />
-                )}
-                <span className="sr-only">Assistant</span>
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="left">Assistant</TooltipContent>
-          </Tooltip>
-        )}
-      </div>
-      {mounted &&
-        createPortal(
-          <div
-            role="presentation"
-            className="flex min-h-0 flex-1 flex-col"
-            onDragOver={containFileDrop}
-            onDrop={containFileDrop}
-            onKeyDown={(event) => {
-              if (visible && event.key === 'Escape' && !event.defaultPrevented) {
-                event.preventDefault()
-                close()
-              }
-            }}
+        >
+          <button
+            type="button"
+            aria-label="Resize assistant"
+            title="Drag or use the arrow keys to resize"
+            className="text-muted-foreground focus-visible:ring-ring absolute top-0 left-0 z-10 grid size-6 cursor-nwse-resize touch-none place-items-center rounded-tl-2xl focus-visible:ring-2 focus-visible:ring-inset"
+            {...floatingWindow.resize}
           >
-            {(dock == null || assistant != null) && (
+            <span aria-hidden className="h-1 w-2.5 -rotate-45 border-y border-current" />
+          </button>
+          {mounted && (
+            <div
+              role="presentation"
+              className="flex min-h-0 flex-1 flex-col"
+              onDragOver={containFileDrop}
+              onDrop={containFileDrop}
+            >
               <AgentPanelHeader
                 orgName={org.name}
                 details={details}
                 assistant={assistant}
                 settings={settings}
-                docked={dock != null}
+                dragHandle={floatingWindow.move}
                 onClose={close}
                 onOpenAgent={() => {
                   setVisibility('tucked')
@@ -189,20 +130,41 @@ export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: R
                   setSettingsFor(settings ? null : (assistant?.agent_id ?? null))
                 }}
               />
-            )}
-            <PanelContents
-              create={create}
-              query={query}
-              membership={membership}
-              details={details}
-              org={org}
-              settings={settings}
-              docked={dock != null}
-              cancelLocalTurnRef={cancelLocalTurnRef}
-            />
-          </div>,
-          host,
-        )}
+              <PanelContents
+                create={create}
+                query={query}
+                membership={membership}
+                details={details}
+                org={org}
+                settings={settings}
+                onPoint={setPointer}
+                cancelLocalTurnRef={cancelLocalTurnRef}
+              />
+            </div>
+          )}
+        </dialog>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              ref={launcher}
+              data-floating-launcher
+              size="icon"
+              className="size-11 rounded-full shadow-lg"
+              aria-expanded={visible}
+              aria-controls="agent-panel"
+              onClick={visible ? close : open}
+            >
+              {visible ? (
+                <ChevronDown className="size-5" />
+              ) : (
+                <MessageCircleQuestion className="size-5" />
+              )}
+              <span className="sr-only">Assistant</span>
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="left">Assistant</TooltipContent>
+        </Tooltip>
+      </div>
       <AssistantCursor />
       <PagePointer
         pointer={pointer}
@@ -210,7 +172,7 @@ export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: R
           setPointer(null)
         }}
       />
-    </AssistantContext>
+    </>
   )
 }
 
@@ -221,7 +183,7 @@ function PanelContents({
   details,
   org,
   settings,
-  docked,
+  onPoint,
   cancelLocalTurnRef,
 }: {
   create: ReturnType<typeof useCreateAssistantAgent>
@@ -230,7 +192,7 @@ function PanelContents({
   details: ReturnType<typeof useAssistantDetails>
   org: CurrentUserOrg
   settings: boolean
-  docked: boolean
+  onPoint: (pointer: Pointer) => void
   cancelLocalTurnRef: RefObject<(() => void) | null>
 }) {
   const pathname = useRouterState({ select: (state) => state.location.pathname })
@@ -255,12 +217,12 @@ function PanelContents({
       <CatchBoundary getResetKey={() => 'setup'} errorComponent={PanelContentError}>
         <Suspense
           fallback={
-            <AssistantIntro docked={docked}>
+            <AssistantIntro>
               <AssistantStatus>Loading…</AssistantStatus>
             </AssistantIntro>
           }
         >
-          <AgentPanelSetup org={org} membership={membership} create={create} docked={docked} />
+          <AgentPanelSetup org={org} membership={membership} create={create} />
         </Suspense>
       </CatchBoundary>
     )
@@ -278,13 +240,13 @@ function PanelContents({
               assistant={assistant}
               details={details}
               cancelLocalTurnRef={cancelLocalTurnRef}
+              onPoint={onPoint}
               getContext={(snapshot) =>
                 dashboardPageContext({
                   pathname,
                   route,
                   params,
                   snapshot,
-                  docked,
                   viewedOrg: org,
                   assistantOrgID: membership.org_id,
                   assistant,
@@ -302,7 +264,6 @@ function PanelContents({
               create={create}
               org={org}
               membership={membership}
-              docked={docked}
             />
           </Suspense>
         </CatchBoundary>

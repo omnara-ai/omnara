@@ -144,23 +144,13 @@ test('creates an assistant, isolates it across organizations, and restores the s
   await composer.fill('Private draft in the original org')
   await page.getByRole('button', { name: orgName }).click()
   await page.getByRole('menuitem', { name: otherOrg, exact: true }).click()
-  const home = page.getByRole('region', { name: 'Assistant', exact: true })
-  await expect(
-    home.getByRole('heading', { name: 'Set up your assistant', exact: true }),
-  ).toBeVisible()
-  await expect(home.getByText('Get help building your first agent.', { exact: true })).toBeVisible()
-  for (const viewport of [mobile, desktop]) {
-    await page.setViewportSize(viewport)
-    const card = await box(home)
-    const main = page.getByRole('main')
-    const content = await box(main)
-    const header = await box(main.locator(':scope > header'))
-    expect(card.height).toBeLessThan((content.height - header.height) * 0.65)
-    const roomAbove = card.y - header.y - header.height
-    const roomBelow = content.y + content.height - card.y - card.height
-    expect(Math.abs(roomAbove - roomBelow)).toBeLessThan(32)
-  }
-  await expect(home.getByRole('textbox')).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: 'Recent agents' })).toBeVisible()
+  await expect(page.getByRole('tablist', { name: 'Example' })).toBeVisible()
+  await expect(panel).toBeHidden()
+  await page.getByRole('button', { name: 'Assistant', exact: true }).click()
+  await expect(panel.getByRole('heading', { name: 'Set up your assistant' })).toBeVisible()
+  await expect(panel.getByRole('textbox')).toHaveCount(0)
+  await panel.getByRole('button', { name: 'Close assistant' }).click()
   await expect.poll(() => streams.size).toBe(0)
   await page.getByRole('button', { name: otherOrg }).click()
   await page.getByRole('menuitem', { name: orgName, exact: true }).click()
@@ -168,13 +158,28 @@ test('creates an assistant, isolates it across organizations, and restores the s
   await page.getByRole('button', { name: 'Assistant', exact: true }).click()
   await expect(panel.getByText(question, { exact: true })).toBeVisible()
   await expect(composer).toHaveValue('')
-  await panel.getByRole('button', { name: 'Close assistant' }).click()
+  await panel.getByRole('button', { name: 'Resize assistant' }).press('Escape')
+  await expect(page.getByRole('button', { name: 'Assistant', exact: true })).toBeFocused()
   await expect.poll(() => streams.size).toBe(0)
   await page.reload()
   await expect(panel).toBeHidden()
   await page.getByRole('button', { name: 'Assistant', exact: true }).click()
   await expect(panel.getByText(question, { exact: true })).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('assistant-desktop.png') })
+  const before = await box(panel)
+  const viewport = page.locator('body')
+  await panel.getByRole('button', { name: 'Move assistant' }).dragTo(viewport, {
+    targetPosition: { x: before.x - 120, y: before.y + 24 },
+  })
+  const moved = await box(panel)
+  expect(moved.x).toBeLessThan(before.x - 100)
+  expect(moved.width).toBeCloseTo(before.width, 0)
+  await panel.getByRole('button', { name: 'Resize assistant' }).dragTo(viewport, {
+    targetPosition: { x: moved.x + 80, y: moved.y + 64 },
+  })
+  const resized = await box(panel)
+  expect(resized.width).toBeLessThan(moved.width - 40)
+  expect(resized.height).toBeLessThan(moved.height - 24)
   await page.setViewportSize(mobile)
   await expect(panel).toBeInViewport({ ratio: 1 })
   await expect(composer).toBeInViewport()

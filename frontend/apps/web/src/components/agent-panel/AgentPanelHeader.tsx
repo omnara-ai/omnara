@@ -1,5 +1,6 @@
 import type { MemberAssistant } from '@omnara/sdk'
 import { useNavigate } from '@tanstack/react-router'
+import type { HTMLAttributes } from 'react'
 
 import { ArrowUpRight, SettingsIcon, X } from '@/components/icons'
 import { Button } from '@/components/ui/button'
@@ -11,7 +12,7 @@ export function AgentPanelHeader({
   details,
   assistant,
   settings,
-  docked,
+  dragHandle,
   onOpenAgent,
   onSettings,
   onClose,
@@ -20,7 +21,7 @@ export function AgentPanelHeader({
   details: ReturnType<typeof useAssistantDetails>
   assistant: MemberAssistant | null
   settings: boolean
-  docked: boolean
+  dragHandle: HTMLAttributes<HTMLElement>
   onOpenAgent: () => void
   onSettings: () => void
   onClose: () => void
@@ -30,7 +31,7 @@ export function AgentPanelHeader({
   const projectName = details.project?.name
   return (
     <header className="flex shrink-0 items-center gap-2 border-b px-4 py-3">
-      <div className="min-w-0 flex-1">
+      <div className="relative min-w-0 flex-1 content-center self-stretch">
         {assistant != null && (
           <>
             <p className="min-h-5 truncate text-sm font-medium">
@@ -41,6 +42,13 @@ export function AgentPanelHeader({
             </p>
           </>
         )}
+        <button
+          type="button"
+          aria-label="Move assistant"
+          title="Drag or use the arrow keys to move"
+          className="focus-visible:ring-ring absolute inset-0 cursor-grab touch-none rounded-sm focus-visible:ring-2 active:cursor-grabbing"
+          {...dragHandle}
+        />
       </div>
       {assistant != null && (
         <Button
@@ -69,11 +77,9 @@ export function AgentPanelHeader({
           <SettingsIcon className="size-4" />
         </Button>
       )}
-      {!docked && (
-        <Button variant="ghost" size="icon" aria-label="Close assistant" onClick={onClose}>
-          <X className="size-4" />
-        </Button>
-      )}
+      <Button variant="ghost" size="icon" aria-label="Close assistant" onClick={onClose}>
+        <X className="size-4" />
+      </Button>
     </header>
   )
 }

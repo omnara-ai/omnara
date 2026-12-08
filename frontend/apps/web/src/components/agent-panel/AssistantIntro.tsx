@@ -3,14 +3,13 @@ import type { ReactNode } from 'react'
 import { BrandMark } from '@/components/brand/OmnaraMark'
 import { Spinner } from '@/components/ui/spinner'
 
-export function AssistantIntro({ docked, children }: { docked: boolean; children: ReactNode }) {
-  const Heading = docked ? 'h1' : 'h2'
+export function AssistantIntro({ children }: { children: ReactNode }) {
   return (
     <div className="flex min-h-0 flex-col items-center gap-8 overflow-y-auto px-6 py-10 sm:px-10">
       <div className="flex flex-col items-center gap-5 text-center">
         <BrandMark className="size-11" />
         <div className="flex flex-col gap-2">
-          <Heading className="type-title">Set up your assistant</Heading>
+          <h2 className="type-title">Set up your assistant</h2>
           <p className="text-muted-foreground text-sm text-balance">
             Get help building your first agent.
           </p>

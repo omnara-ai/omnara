@@ -4,9 +4,11 @@ import type { AgentEvent } from '@omnara/sdk'
 import { isViewOnlyControl } from '@/lib/dashboard-page'
 
 import {
+  actionRegion,
   describeOnPage,
   guidanceScope,
   isOnPage,
+  lineIdentity,
   type PageLine,
   pageRoot,
   readPage,
@@ -33,37 +35,64 @@ interface Target extends SeenLine {
   clickable: boolean
   href: string | undefined
   row: string
+  local?: ReturnType<typeof captureContext>
 }
 
 function hrefOf(element: Element) {
   return element instanceof HTMLAnchorElement ? element.href : undefined
 }
 
+function captureContext(root: Element, lines: PageLine[]) {
+  const area = new WeakRef(root)
+  const elements = new WeakSet<Element>()
+  const seen: SeenLine[] = lines.map(({ text, scope, target }) => {
+    if (target?.clickable) elements.add(target.element)
+    const identity = lineIdentity(target)
+    return { text, scope: scope && new WeakRef(scope), element: identity && new WeakRef(identity) }
+  })
+  return {
+    has: (element: Element) => elements.has(element),
+    unchanged(scope?: Element) {
+      const region = area.deref()
+      return region != null && sameLines(seen, readPage(region).lines, scope)
+    },
+  }
+}
+
 function publish() {
   const root = pageRoot()
   const byRef = new Map<string, Target>()
-  const lines: SeenLine[] = []
-  const outline = readPage(root).map(({ text, target, scope }) => {
-    const seen: SeenLine = { text, scope: scope && new WeakRef(scope) }
-    lines.push(seen)
+  const full = readPage(root)
+  const context = captureContext(root, full.lines)
+  const regions = new WeakMap<Element, ReturnType<typeof captureContext>>()
+  const published = full.truncated ? readPage(root, true).lines : full.lines
+  const outline = published.map(({ text, target, scope }) => {
     if (target == null) return text
     const { element, clickable, offScreen } = target
     const [random] = crypto.getRandomValues(new BigUint64Array(1))
     const ref = `e${String(random)}`
     const line = `${text}${offScreen ? ' (off-screen)' : ''} [${ref}]`
-    seen.element = new WeakRef(element)
+    let local: ReturnType<typeof captureContext> | undefined
+    if (clickable && !isViewOnlyControl(element) && !context.has(element)) {
+      const region = actionRegion(element)
+      if (region && region !== root) {
+        local = regions.get(region) ?? captureContext(region, readPage(region).lines)
+        regions.set(region, local)
+      }
+    }
     byRef.set(ref, {
-      element: seen.element,
-      scope: seen.scope,
+      element: new WeakRef(element),
+      scope: scope && new WeakRef(scope),
       line: line.trim(),
       text: text.trim(),
       clickable,
       href: hrefOf(element),
       row: rowContext(element),
+      local,
     })
     return line
   })
-  return { root: new WeakRef(root), lines, outline: outline.join('\n'), byRef }
+  return { root: new WeakRef(root), outline: outline.join('\n'), byRef, context }
 }
 
 function sameLines(seen: SeenLine[], now: PageLine[], scope?: Element) {
@@ -76,9 +105,8 @@ function sameLines(seen: SeenLine[], now: PageLine[], scope?: Element) {
     seen.every((line, index) => {
       const current = now[index]
       if (!current || line.text !== current.text) return false
-      return current.target == null
-        ? line.element == null
-        : line.element?.deref() === current.target.element
+      const identity = lineIdentity(current.target)
+      return identity == null ? line.element == null : line.element?.deref() === identity
     })
   )
 }
@@ -107,7 +135,7 @@ export function capturePage(location: () => string) {
       }
       if (how === 'click' && !target.clickable) {
         throw new SnapshotChanged(
-          'Use point for a heading or plain row, or click a control from the outline below.',
+          'This item can be highlighted. Choose a control from the outline below to click.',
         )
       }
       const element = target.element.deref()
@@ -128,16 +156,23 @@ export function capturePage(location: () => string) {
         throw new SnapshotChanged()
       }
       const pointingInForm = how === 'point' && target.clickable && scope != null
-      if (
-        !viewOnly &&
-        (how === 'click' || pointingInForm) &&
-        !sameLines(view.lines, readPage(root), pointingInForm ? scope : undefined)
-      ) {
-        throw new SnapshotChanged(
-          pointingInForm
-            ? 'The form changed. Check the current selection before guiding the user.'
-            : 'The surrounding page changed. Choose the control again below. If the page keeps changing, point to it for the user.',
-        )
+      if (!viewOnly && (how === 'click' || pointingInForm)) {
+        if (!view.context.has(element) && !target.local?.has(element)) {
+          throw new SnapshotChanged(
+            'This page is too large to verify the controls around this item. Ask the user to click it.',
+          )
+        }
+        const checkedScope = pointingInForm ? scope : undefined
+        if (
+          !view.context.unchanged(checkedScope) ||
+          (target.local && !target.local.unchanged(checkedScope))
+        ) {
+          throw new SnapshotChanged(
+            pointingInForm
+              ? 'The form changed. Check the current selection before guiding the user.'
+              : 'The surrounding page changed. Choose the control again below. If the page keeps changing, point to it for the user.',
+          )
+        }
       }
       return element
     },

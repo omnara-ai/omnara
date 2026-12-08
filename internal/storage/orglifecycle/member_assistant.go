@@ -21,8 +21,9 @@ import (
 )
 
 type MemberAssistant struct {
-	AgentID   uuid.UUID
-	ProjectID uuid.UUID
+	AgentID        uuid.UUID
+	ProjectID      uuid.UUID
+	HasSentMessage bool
 }
 
 type CurrentOrgMembership struct {
@@ -68,9 +69,21 @@ func (s *Service) GetCurrentOrgMembership(
 	if err != nil {
 		return CurrentOrgMembership{}, err
 	}
-	if readable {
-		membership.Assistant = &MemberAssistant{AgentID: agent.ID, ProjectID: agent.ProjectID}
+	if !readable {
+		return membership, nil
 	}
+	actor, err := executionstore.OmnaraActorParams(orgID, principal)
+	if err != nil {
+		return CurrentOrgMembership{}, err
+	}
+	sent, err := s.q.HasSentAssistantMessage(ctx, dbsqlc.HasSentAssistantMessageParams{
+		ProjectID: agent.ProjectID, AgentID: agent.ID,
+		ProviderTenantID: actor.ProviderTenantID, ProviderUserID: actor.ProviderUserID,
+	})
+	if err != nil {
+		return CurrentOrgMembership{}, err
+	}
+	membership.Assistant = &MemberAssistant{AgentID: agent.ID, ProjectID: agent.ProjectID, HasSentMessage: sent}
 	return membership, nil
 }
 

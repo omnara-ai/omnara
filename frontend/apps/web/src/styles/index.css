@@ -10,6 +10,11 @@
 @custom-variant floating-launcher (&:is(:root:has([data-floating-launcher]) *));
 @custom-variant before-pinned-actions (&:is(:has(+ .pinned-actions), :has(+ .pinned-actions) *));
 
+[data-assistant-point] {
+  outline: 3px solid var(--primary);
+  outline-offset: -2px;
+}
+
 .message-scroll-fade {
   --message-scroll-fade-size: 2.5rem;
   -webkit-mask-repeat: no-repeat;

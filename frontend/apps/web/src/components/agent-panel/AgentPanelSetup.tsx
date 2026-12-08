@@ -19,12 +19,10 @@ export function AgentPanelSetup({
   org,
   membership,
   create,
-  docked,
 }: {
   org: CurrentUserOrg
   membership: CurrentOrgMembership
   create: ReturnType<typeof useCreateAssistantAgent>
-  docked: boolean
 }) {
   const update = useUpdateCurrentOrgMembership(org.id)
   const connected = membership.assistant != null
@@ -106,7 +104,7 @@ export function AgentPanelSetup({
   )
   if (!connected)
     return (
-      <AssistantIntro docked={docked}>
+      <AssistantIntro>
         {creation}
         {failure}
         <AssistantHistory

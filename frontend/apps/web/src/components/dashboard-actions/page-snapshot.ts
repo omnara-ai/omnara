@@ -28,8 +28,9 @@ const interactive = [
 ].join(',')
 const heading = 'h1,h2,h3,h4,[role="heading"]'
 const notice = '[role="alert"],[role="status"]'
+const graphic = 'img,[role="img"]'
 const landmark =
-  'nav,header,aside,main,footer,[role="navigation"],[role="banner"],[role="complementary"],[role="main"],[role="menu"],[role="listbox"],[role="tablist"]'
+  'nav,header,aside,main,footer,section[aria-label],section[aria-labelledby],[role="region"],[role="navigation"],[role="banner"],[role="complementary"],[role="main"],[role="menu"],[role="listbox"],[role="tablist"]'
 const landmarkNames = new Map([
   ['NAV', 'navigation'],
   ['HEADER', 'header'],
@@ -42,9 +43,6 @@ const skippedTags = new Set([
   'STYLE',
   'NOSCRIPT',
   'TEMPLATE',
-  'svg',
-  'SVG',
-  'IMG',
   'VIDEO',
   'CANVAS',
   'IFRAME',
@@ -63,7 +61,7 @@ const maxTextLines = 140
 const maxTableRows = 20
 const maxName = 80
 const maxCharacters = 16_000
-const maxSuffix = ' (off-screen) [e18446744073709551615]'.length
+const maxRef = ' [e18446744073709551615]'.length
 
 function clean(text: string | null | undefined, max = 200): string {
   const single = (text ?? '').replaceAll(/\s+/g, ' ').trim()
@@ -98,7 +96,7 @@ function isTextEntry(element: Element): boolean {
 }
 
 function isLooseClickable(element: Element): boolean {
-  if (element.parentElement?.closest(interactive)) return false
+  if (element.matches(graphic) || element.parentElement?.closest(interactive)) return false
   if (getComputedStyle(element).cursor !== 'pointer') return false
   if (element.parentElement && getComputedStyle(element.parentElement).cursor === 'pointer') {
     return false
@@ -135,7 +133,7 @@ function labelText(element: Element): string {
   return clean(shownText(label), maxName)
 }
 
-function accessibleName(element: Element): string {
+function ariaName(element: Element): string {
   const labelledBy = element.getAttribute('aria-labelledby')
   if (labelledBy != null) {
     const text = clean(
@@ -147,7 +145,11 @@ function accessibleName(element: Element): string {
     )
     if (text !== '') return text
   }
-  const aria = clean(element.getAttribute('aria-label'), maxName)
+  return clean(element.getAttribute('aria-label'), maxName)
+}
+
+function accessibleName(element: Element): string {
+  const aria = ariaName(element)
   if (aria !== '') return aria
   const label = labelText(element)
   if (label !== '') return label
@@ -257,10 +259,31 @@ function describeRow(row: Element): string {
   return cells === '' ? '' : `row: ${cells}`
 }
 
+function landmarkRole(element: Element) {
+  return element.getAttribute('role') ?? landmarkNames.get(element.tagName) ?? 'region'
+}
+
+function describeLandmark(element: Element, name: string) {
+  return `-- ${landmarkRole(element)}${name === '' ? '' : ` "${name}"`}`
+}
+
 export function describeOnPage(element: Element): string {
   if (isControl(element)) return describeControl(element)
   if (element.tagName === 'TR') return describeRow(element)
-  return element.matches(heading) ? describeHeading(element) : ''
+  if (element.matches(heading)) return describeHeading(element)
+  if (element.matches(landmark)) return describeLandmark(element, ariaName(element))
+  if (element.matches(graphic)) {
+    const name = ariaName(element) || clean(element.getAttribute('alt'), maxName)
+    return name === '' ? '' : `image: ${name}`
+  }
+  const text = clean(shownText(element))
+  if (text && element.tagName === 'DD') {
+    let term = element.previousElementSibling
+    while (term?.tagName === 'DD') term = term.previousElementSibling
+    const label = term?.tagName === 'DT' && isShown(term) ? clean(shownText(term), maxName) : ''
+    if (label) return `text: ${label}: ${text}`
+  }
+  return text === '' ? '' : `${element.matches(notice) ? 'notice' : 'text'}: ${text}`
 }
 
 export function rowContext(element: Element): string {
@@ -298,61 +321,51 @@ export interface PageLine {
   target?: { element: Element; clickable: boolean; offScreen: boolean }
 }
 
+export function lineIdentity(target: PageLine['target']) {
+  return target?.clickable || target?.element.matches(`tr,${heading}`) ? target.element : undefined
+}
+
 export function guidanceScope(element: Element) {
   return element.closest('dialog,[role="dialog"],[role="alertdialog"]') ?? element.closest('form')
 }
 
-export function readPage(root: Element): PageLine[] {
+function outsideViewport(element: Element) {
+  const { left, right, top, bottom } = element.getBoundingClientRect()
+  return right <= 0 || bottom <= 0 || left >= window.innerWidth || top >= window.innerHeight
+}
+
+export function readPage(root: Element, viewportOnly = false) {
+  const skip = viewportOnly ? outsideViewport : undefined
   const lines: PageLine[] = []
   let room = maxCharacters
+  let offScreenCharacters = 0
   let controls = 0
   let textLines = 0
-  let textOrigin: Element | null = null
-  let textParts: string[] = []
 
   function add(text: string, origin?: Element | null, target?: PageLine['target']) {
     if (room < 0) return
-    room -= text.length + 1 + (target == null ? 0 : maxSuffix)
+    room -= text.length + 1
+    if (target) room -= maxRef
+    if (target?.offScreen) offScreenCharacters += ' (off-screen)'.length
     const scope = origin == null ? undefined : (guidanceScope(origin) ?? undefined)
     lines.push(room < 0 ? { text: '(truncated)', scope } : { text, target, scope })
   }
-  function flush() {
-    if (textParts.length > 0) {
-      add(`text: ${clean(textParts.join(' · '), 200)}`, textOrigin)
-      textLines++
-    }
-    textOrigin = null
-    textParts = []
-  }
-  function push(origin: Element, text: string, target?: PageLine['target']) {
-    flush()
-    add(text, origin, target)
-  }
-  function addText(origin: Element, text: string) {
-    if (text === '' || textLines >= maxTextLines) return
-    if (
-      textOrigin &&
-      (textOrigin.parentElement !== origin.parentElement ||
-        guidanceScope(textOrigin) !== guidanceScope(origin))
-    )
-      flush()
-    textOrigin = origin
-    textParts.push(text)
-  }
   function addPointable(element: Element, text: string) {
-    push(
-      element,
+    add(
       text,
+      element,
       isVisible(element) ? { element, clickable: false, offScreen: false } : undefined,
     )
   }
   function addControl(element: Element) {
-    if (!isVisible(element)) return
+    if (!isVisible(element) || skip?.(element)) return
     controls++
     if (controls > maxControls) return
-    const rect = element.getBoundingClientRect()
-    const offScreen = rect.bottom < 0 || rect.top > window.innerHeight
-    push(element, describeControl(element), { element, clickable: true, offScreen })
+    add(describeControl(element), element, {
+      element,
+      clickable: true,
+      offScreen: !viewportOnly && outsideViewport(element),
+    })
   }
   function table(element: HTMLTableElement) {
     const heads = [...element.querySelectorAll('thead th')]
@@ -360,8 +373,9 @@ export function readPage(root: Element): PageLine[] {
       .map((cell) => clean(shownText(cell), 30))
     const rows = [...element.querySelectorAll('tbody tr')].filter(isShown)
     const columns = heads.some((head) => head !== '') ? `: ${heads.join(' | ')}` : ''
-    push(element, `table${columns} (${String(rows.length)} rows)`)
-    rows.slice(0, maxTableRows).forEach((row) => {
+    add(`table${columns} (${String(rows.length)} rows)`, element)
+    const listed = (skip ? rows.filter((row) => !skip(row)) : rows).slice(0, maxTableRows)
+    listed.forEach((row) => {
       if (isControl(row)) {
         addControl(row)
       } else {
@@ -370,8 +384,8 @@ export function readPage(root: Element): PageLine[] {
       }
       walk(row, 'written')
     })
-    if (rows.length > maxTableRows) {
-      push(element, `  (${String(rows.length - maxTableRows)} more rows not shown)`)
+    if (rows.length > listed.length) {
+      add(`  (${String(rows.length - listed.length)} more rows not shown)`, element)
     }
   }
   function walk(node: Element, text: 'unwritten' | 'written') {
@@ -380,6 +394,7 @@ export function readPage(root: Element): PageLine[] {
       if (skippedTags.has(child.tagName) || child.matches(notPage) || child.matches(secret)) {
         continue
       }
+      if (child instanceof SVGElement && !child.matches('svg[role="img"]')) continue
       if (!isRendered(child) || isHiddenFromUser(child)) continue
       if (child.matches(interactive)) {
         addControl(child)
@@ -389,30 +404,29 @@ export function readPage(root: Element): PageLine[] {
       } else if (text === 'written') {
         walk(child, 'written')
       } else if (child.matches(landmark)) {
-        const role = child.getAttribute('role') ?? landmarkNames.get(child.tagName) ?? 'region'
-        const name = child.getAttribute('aria-label')
-        push(child, `-- ${role}${name == null ? '' : ` "${name}"`}`)
+        const name = ariaName(child)
+        const line = describeLandmark(child, name)
+        if (name && !skip?.(child)) addPointable(child, line)
+        else add(line, child)
         walk(child, 'unwritten')
-        push(child, `-- end ${role}`)
+        add(`-- end ${landmarkRole(child)}`, child)
       } else if (child.matches(heading)) {
         const text = describeHeading(child)
-        if (text !== '') addPointable(child, text)
-        walk(child, 'written')
-      } else if (child.matches(notice)) {
-        const text = clean(shownText(child), 200)
-        if (text !== '') push(child, `notice: ${text}`)
+        if (text !== '' && !skip?.(child)) addPointable(child, text)
         walk(child, 'written')
       } else if (child instanceof HTMLTableElement) {
         table(child)
-      } else if (child.tagName === 'DL') {
-        const pairs = [...child.querySelectorAll('dt')].map(
-          (term) =>
-            `${clean(shownText(term), 40)}: ${clean(shownText(term.nextElementSibling), 80)}`,
-        )
-        if (pairs.length > 0) push(child, `details: ${pairs.join('; ')}`)
-        walk(child, 'written')
-      } else if (hasOwnText(child)) {
-        addText(child, clean(shownText(child), 200))
+      } else if (
+        child.matches(graphic) ||
+        child.matches(notice) ||
+        child.tagName === 'DD' ||
+        hasOwnText(child)
+      ) {
+        if (!skip?.(child)) {
+          const description = describeOnPage(child)
+          if (description && (child.matches(notice) || ++textLines <= maxTextLines))
+            addPointable(child, description)
+        }
         walk(child, 'written')
       } else {
         walk(child, 'unwritten')
@@ -422,14 +436,21 @@ export function readPage(root: Element): PageLine[] {
 
   add(`URL: ${window.location.pathname}`)
   add(`Title: ${document.title}`)
-  if (root !== document.body) {
+  if (skip) add('(large page: showing items in the viewport)')
+  if (root.matches('dialog,[role="dialog"],[role="alertdialog"]')) {
     add(
       `Open dialog: "${accessibleName(root) || 'untitled'}" (the page behind it is blocked until it closes)`,
       root,
     )
   }
   walk(root, 'unwritten')
-  flush()
   if (controls > maxControls) add('(more controls than fit are not listed)')
-  return lines
+  return {
+    lines,
+    truncated: room < offScreenCharacters || controls > maxControls || textLines > maxTextLines,
+  }
+}
+
+export function actionRegion(element: Element) {
+  return guidanceScope(element) ?? element.closest(landmark) ?? element.parentElement
 }

@@ -19577,12 +19577,15 @@ components:
     MemberAssistant:
       type: object
       additionalProperties: false
-      required: [agent_id, project_id]
+      required: [agent_id, project_id, has_sent_message]
       properties:
         agent_id:
           $ref: '#/components/schemas/AgentID'
         project_id:
           $ref: '#/components/schemas/ProjectID'
+        has_sent_message:
+          type: boolean
+          description: Whether the current user has sent a message to this assistant.
     UpdateCurrentOrgMembershipRequest:
       type: object
       additionalProperties: false

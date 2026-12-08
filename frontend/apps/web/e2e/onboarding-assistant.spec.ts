@@ -12,18 +12,30 @@ test('sets up an assistant in an empty organization and uses it from the overvie
 }) => {
   const failures = installFailureTracking(page)
   await signIn(page, onboardingEmail, '/')
-  const assistant = page.getByRole('region', { name: 'Assistant', exact: true })
-  const launcher = page.getByRole('button', { name: 'Assistant', exact: true })
-  const create = assistant.getByRole('button', { name: 'Create assistant', exact: true })
-  const welcome = assistant.getByText('How can I help?', { exact: true })
-  await expect(create.or(welcome)).toBeVisible()
-  if (await create.isVisible()) await create.click()
-  await expect(welcome).toBeVisible()
-  await expect(launcher).toHaveCount(0)
-  await expect(assistant.getByRole('link', { name: 'Codex', exact: true })).toHaveAttribute(
+  const guide = page.getByRole('button', { name: 'What you can build' })
+  const examples = page.getByRole('tablist', { name: 'Example' })
+  const agents = page.getByRole('heading', { name: 'Recent agents' })
+  await expect(agents).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Usage', exact: true })).toBeVisible()
+  await expect(examples).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Codex', exact: true })).toHaveAttribute(
     'href',
     /^codex:/,
   )
+  await guide.click()
+  await expect(examples).toBeHidden()
+  await guide.click()
+  await expect(examples).toBeVisible()
+
+  const launcher = page.getByRole('button', { name: 'Assistant', exact: true })
+  const panel = page.getByRole('dialog', { name: 'Assistant', exact: true })
+  await launcher.click()
+  const create = panel.getByRole('button', { name: 'Create assistant', exact: true })
+  const composer = panel.getByRole('textbox')
+  await expect(create.or(composer)).toBeVisible()
+  if (await create.isVisible()) await create.click()
+  await expect(composer).toBeEditable()
+  await expect(agents).toBeVisible()
 
   const question = 'Open Members and show me how to invite someone.'
   const sent = page.waitForResponse(
@@ -31,7 +43,6 @@ test('sets up an assistant in an empty organization and uses it from the overvie
       response.request().method() === 'POST' &&
       /\/agents\/agt_[a-z2-7]+\/inputs$/.test(new URL(response.url()).pathname),
   )
-  const composer = assistant.getByRole('textbox')
   await composer.fill(question)
   await composer.press('Enter')
   const accepted = await sent
@@ -47,8 +58,9 @@ test('sets up an assistant in an empty organization and uses it from the overvie
   expect(context.text).not.toContain(question)
   await expect(page).toHaveURL('/members')
   await expect(page.getByRole('status').filter({ hasText: 'Invite someone here.' })).toBeVisible()
-  const panel = page.getByRole('dialog', { name: 'Assistant', exact: true })
-  if (!(await panel.isVisible())) await launcher.click()
+  const invite = page.getByRole('button', { name: 'Invite user', exact: true })
+  await expect(invite).toHaveAttribute('data-assistant-point', '')
+  await expect(panel).toBeVisible()
   await expect(
     panel.getByText('Use the highlighted Invite user button.', { exact: true }),
   ).toBeVisible()
@@ -56,10 +68,25 @@ test('sets up an assistant in an empty organization and uses it from the overvie
   await expect(page.getByRole('dialog', { name: 'Invite members' })).toHaveCount(0)
   await expect(panel.getByText(question, { exact: true })).toBeVisible()
   await panel.getByRole('textbox').fill('Still thinking')
+  await expect(invite).toHaveAttribute('data-assistant-point', '')
+  await invite.press('Escape')
+  await expect(invite).not.toHaveAttribute('data-assistant-point')
   await page.getByRole('link', { name: 'Overview', exact: true }).click()
-  await expect(assistant.getByRole('textbox')).toHaveValue('Still thinking')
-
-  await assistant.getByRole('button', { name: 'Open agent' }).click()
+  await expect(agents).toBeVisible()
+  await expect(guide).toHaveAttribute('aria-expanded', 'false')
+  await expect(examples).toBeHidden()
+  await expect(composer).toHaveValue('Still thinking')
+  await expect(panel.getByText(question, { exact: true })).toBeVisible()
+  await guide.click()
+  await expect(examples).toBeVisible()
+  await page.reload()
+  await expect(agents).toBeVisible()
+  await expect(guide).toHaveAttribute('aria-expanded', 'false')
+  await expect(examples).toBeHidden()
+  await launcher.click()
+  await expect(panel.getByText(question, { exact: true })).toBeVisible()
+  await composer.fill('Draft for the event log')
+  await panel.getByRole('button', { name: 'Open agent' }).click()
   await page.getByRole('button', { name: 'Event log', exact: true }).click()
   await expect(page).toHaveURL((url) => url.pathname.endsWith(`/agents/${input.agent_id}/events`))
   const toolResults = page.getByRole('cell', { name: 'tool_result', exact: true })
@@ -68,16 +95,30 @@ test('sets up an assistant in an empty organization and uses it from the overvie
   const builder = page.getByRole('button', { name: 'Builder', exact: true })
   await expect(builder).toBeHidden()
   await launcher.click()
-  const floatingComposer = panel.getByRole('textbox')
-  await floatingComposer.fill(
-    'Point at Agent configuration, then click it and expand Built-in tools.',
-  )
-  await floatingComposer.press('Enter')
+  await expect(composer).toHaveValue('Draft for the event log')
+  const config = page.getByRole('link', { name: 'Agent configuration', exact: true })
+  const move = panel.getByRole('button', { name: 'Move assistant' })
+  const dialogBox = await panel.boundingBox()
+  const handle = await move.boundingBox()
+  if (!dialogBox || !handle) throw new Error('Assistant window is not visible')
+  const grabToRightEdge = dialogBox.x + dialogBox.width - (handle.x + handle.width / 2)
+  await move.dragTo(config, { force: true, targetPosition: { x: 4 - grabToRightEdge, y: 12 } })
+  await expect
+    .poll(() =>
+      config.evaluate((link) => {
+        const { left, top, width, height } = link.getBoundingClientRect()
+        const at = (x: number) => document.elementFromPoint(x, top + height / 2)
+        return at(left + 1)?.closest('dialog') != null && link.contains(at(left + width / 2))
+      }),
+    )
+    .toBe(true)
+  await composer.fill('Point at Agent configuration, then click it and expand Built-in tools.')
+  await composer.press('Enter')
   await expect(
     page.getByRole('status').filter({ hasText: 'Your agent settings are here.' }),
   ).toBeVisible()
   await expect(builder).toBeVisible()
-  if (!(await panel.isVisible())) await launcher.click()
+  await expect(panel).toBeVisible()
   await expect(
     panel.getByText('Agent configuration and Built-in tools are open.', { exact: true }),
   ).toBeVisible()

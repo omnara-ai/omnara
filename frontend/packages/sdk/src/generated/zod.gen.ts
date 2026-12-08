@@ -3653,7 +3653,8 @@ export const zListOrganizationsResponse = z.object({
 
 export const zMemberAssistant = z.object({
     agent_id: zAgentId,
-    project_id: zProjectId
+    project_id: zProjectId,
+    has_sent_message: z.boolean()
 });
 
 export const zCurrentOrgMembership = z.object({

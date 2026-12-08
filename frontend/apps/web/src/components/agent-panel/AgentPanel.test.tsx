@@ -22,7 +22,7 @@ import {
   Outlet,
   RouterProvider,
 } from '@tanstack/react-router'
-import { act, Suspense, useContext } from 'react'
+import { act, Suspense } from 'react'
 import { expect, it, vi } from 'vitest'
 
 import { ActiveOrgContext } from '@/lib/active-org-context'
@@ -32,14 +32,8 @@ import { setupTestRoot } from '@/test/react-act'
 import { waitForUI } from '@/test/secret-editor'
 
 import { AgentPanel } from './AgentPanel'
-import { AssistantContext } from './assistant-context'
 
 const dom = setupTestRoot()
-
-function Home() {
-  const { setDock } = useContext(AssistantContext)
-  return <section ref={setDock} aria-label="Home" />
-}
 
 async function mountPanel({
   actorsUnavailable = false,
@@ -77,7 +71,7 @@ async function mountPanel({
     user_id: fakeId('usr'),
     role: org.role,
     created_at: '2026-12-01T00:00:00Z',
-    assistant: { agent_id: agentID, project_id: projectID },
+    assistant: { agent_id: agentID, project_id: projectID, has_sent_message: false },
     assistant_setup_pending: false,
   }
   const disconnected = { ...connected, assistant: null }
@@ -238,9 +232,8 @@ async function mountPanel({
     path: '/',
     component: () => null,
   })
-  const home = createRoute({ getParentRoute: () => rootRoute, path: '/home', component: Home })
   const router = createRouter({
-    routeTree: rootRoute.addChildren([page, home]),
+    routeTree: rootRoute.addChildren([page]),
     history: createMemoryHistory(),
   })
   function button(label: string) {
@@ -571,33 +564,6 @@ it('closes settings once the slot they were opened for has changed', async () =>
   await waitForUI(() => {
     expect(dom.container.querySelector('[aria-label="Assistant settings"]')).toBeNull()
   })
-})
-
-it('moves the conversation into a page that offers it a home and back to the corner without restarting it', async () => {
-  const { historyRequests, button, router } = await mountPanel()
-  await act(async () => {
-    router.history.push('/home')
-    await router.load()
-  })
-  await act(() => vi.dynamicImportSettled())
-  const dock = dom.container.querySelector('section[aria-label="Home"]')
-  await waitForUI(() => {
-    expect(dock?.querySelector('[data-assistant-surface]')).not.toBeNull()
-    expect(historyRequests()).toHaveLength(1)
-  })
-  const conversation = dock?.querySelector('[data-assistant-surface]')
-  expect(dom.container.querySelector('[data-floating-launcher]')).toBeNull()
-  expect(dock?.querySelector('[aria-label="Close assistant"]')).toBeNull()
-
-  await act(async () => {
-    router.history.push('/')
-    await router.load()
-  })
-  await waitForUI(() => {
-    expect(button('Assistant').getAttribute('aria-expanded')).toBe('false')
-  })
-  expect(dom.container.querySelector('#agent-panel')?.firstElementChild).toBe(conversation)
-  expect(historyRequests()).toHaveLength(1)
 })
 
 it('keeps the agent picker accessible when the selected conversation fails to load', async () => {

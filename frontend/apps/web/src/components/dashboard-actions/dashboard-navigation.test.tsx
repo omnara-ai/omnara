@@ -72,6 +72,25 @@ function giveElementsALayout() {
   Element.prototype.checkVisibility = () => true
 }
 
+function mockPointLayout() {
+  let observed: Element | null = null
+  vi.spyOn(document, 'elementFromPoint').mockImplementation(() => observed)
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(private readonly notify: (entries: { intersectionRect: DOMRect }[]) => void) {}
+      observe(element: Element) {
+        observed = element
+        this.notify([{ intersectionRect: element.getBoundingClientRect() }])
+      }
+      disconnect = vi.fn()
+    },
+  )
+  onTestFinished(() => {
+    vi.unstubAllGlobals()
+  })
+}
+
 function appendEvent(text: string) {
   const event = document.createElement('p')
   event.textContent = text
@@ -99,7 +118,6 @@ function pageActions(location: () => string, router?: PageRouter, approaching?: 
   const page = capturePage(location)
   const scope = new AbortController()
   const point = vi.fn()
-  const follow = vi.fn()
   const tools = createPageTools(
     pageActionHost({
       router,
@@ -112,13 +130,11 @@ function pageActions(location: () => string, router?: PageRouter, approaching?: 
           return { ready: true, leftMs: 5000 }
         }),
       point,
-      follow,
     }),
   )
   let callID = 0
   return {
     point,
-    follow,
     outline: page.outline,
     call: (name: typeof clickTool | typeof pointAtTool, target: string, answerBy?: Date) => {
       const toolCallID = String(++callID)
@@ -226,12 +242,11 @@ it('opens configuration in place and preserves the trace selection', async () =>
   const traces = `/projects/${projectId}/agents/${agent.id}/traces?turn=turn-1&span=span-1`
   const { router, capture } = await renderDashboard(traces, AgentHeader)
   const entries = router.history.length
-  const { call, follow, outline } = capture()
+  const { call, outline } = capture()
   const opened = await call(clickTool, targetLine(outline, 'Agent configuration'))
   expect(opened).toMatchObject({ outcome: 'succeeded' })
   expect(router.state.location.href).toBe(`${traces}&config=true`)
   expect(router.history.length).toBe(entries)
-  expect(follow).not.toHaveBeenCalled()
   expect(JSON.stringify(opened)).toContain('button \\"Agent configuration\\"')
   appendEvent('Turn completed')
   const closing = await call(clickTool, targetLine(resultText(opened), 'Agent configuration'))
@@ -258,6 +273,7 @@ it.each([clickTool, pointAtTool] as const)(
 )
 
 it('points to the selected duplicate link and clicks it using the same ref after log updates', async () => {
+  mockPointLayout()
   const { router, capture } = await renderDashboard(events, () => (
     <table>
       <tbody>
@@ -456,28 +472,25 @@ it('rejects an identical replacement link and a later visit to the same URL', as
   expect(() => page.resolve(fresh, 'click')).toThrow(PageChanged)
 })
 
-it.each([clickTool, pointAtTool] as const)(
-  'cancels %s when a dialog opens during cursor travel',
-  async (tool) => {
-    const { router, capture } = await renderDashboard(events, () => (
-      <>
-        <ReferencePages />
-        <div id={cursorID} data-assistant-surface />
-      </>
-    ))
-    const { call, point, outline } = capture()
-    const result = call(tool, targetLine(outline, 'Research profile'))
-    await vi.waitFor(() => {
-      expect(document.getElementById(cursorID)?.dataset.state).toBe('moving')
-    })
-    const dialog = document.createElement('dialog')
-    dialog.open = true
-    dom.container.append(dialog)
-    await expect(result).resolves.toMatchObject({ outcome: 'failed' })
-    expect(router.state.location.href).toBe(events)
-    expect(point).not.toHaveBeenCalled()
-  },
-)
+it('cancels a click when a dialog opens during cursor travel', async () => {
+  const { router, capture } = await renderDashboard(events, () => (
+    <>
+      <ReferencePages />
+      <div id={cursorID} data-assistant-surface />
+    </>
+  ))
+  const { call, point, outline } = capture()
+  const result = call(clickTool, targetLine(outline, 'Research profile'))
+  await vi.waitFor(() => {
+    expect(document.getElementById(cursorID)?.dataset.state).toBe('moving')
+  })
+  const dialog = document.createElement('dialog')
+  dialog.open = true
+  dom.container.append(dialog)
+  await expect(result).resolves.toMatchObject({ outcome: 'failed' })
+  expect(router.state.location.href).toBe(events)
+  expect(point).not.toHaveBeenCalled()
+})
 
 it('leaves a sidebar link unopened when the user collapses the sidebar during cursor travel', async () => {
   const { router, capture } = await renderDashboard(events, () => (
@@ -605,41 +618,38 @@ it('withholds the outline while a clicked destination is still loading', async (
       Manage models
     </Link>
   ))
-  const { call, follow, outline } = capture()
+  const { call, outline } = capture()
   const report = await call(
     clickTool,
     targetLine(outline, 'Manage models'),
     new Date(Date.now() + 2300),
   )
   expect(router.history.location.pathname).toBe('/models')
-  expect(follow).toHaveBeenCalledOnce()
   expect(report?.outcome).toBe('succeeded')
   expect(resultText(report)).toContain('The outcome is unverified.')
   expect(resultText(report)).not.toContain('Private pending text')
 })
 
-it.each(['timer', 'clock jump'])(
-  'withdraws a traveling pointer when the deadline passes by %s',
-  async (expiry) => {
-    vi.useFakeTimers()
-    try {
-      giveElementsALayout()
-      dom.container.innerHTML = `<button>Invite</button><div id="${cursorID}" data-assistant-surface></div>`
-      const { call, point, outline } = pageActions(() => '/members')
-      const result = call(
-        pointAtTool,
-        targetLine(outline, 'Invite'),
-        new Date(Date.now() + (expiry === 'timer' ? 800 : 5000)),
-      )
-      await vi.advanceTimersByTimeAsync(1)
-      expect(document.getElementById(cursorID)?.dataset.state).toBe('moving')
-      if (expiry === 'clock jump') vi.setSystemTime(Date.now() + 6000)
-      await vi.advanceTimersByTimeAsync(700)
-      await expect(result).resolves.toEqual({ outcome: 'deferred' })
-      expect(point).not.toHaveBeenCalled()
-    } finally {
-      vi.restoreAllMocks()
-      vi.useRealTimers()
-    }
-  },
-)
+it('shows a point without waiting for the click cursor to travel', async () => {
+  vi.useFakeTimers()
+  try {
+    giveElementsALayout()
+    mockPointLayout()
+    dom.container.innerHTML = `<button>Invite</button><div id="${cursorID}" data-assistant-surface></div>`
+    const { call, point, outline } = pageActions(() => '/members')
+    const deadline = new Date(Date.now() + 800)
+    const result = await call(pointAtTool, targetLine(outline, 'Invite'), deadline)
+    expect(result?.outcome).toBe('succeeded')
+    expect(point).toHaveBeenCalledOnce()
+    expect(document.getElementById(cursorID)?.dataset.state).toBeUndefined()
+
+    vi.spyOn(document, 'elementFromPoint').mockReturnValue(document.getElementById(cursorID))
+    const blocked = await call(pointAtTool, targetLine(outline, 'Invite'), deadline)
+    expect(blocked?.outcome).toBe('failed')
+    expect(resultText(blocked)).toContain('Ask the user to move the window')
+    expect(point).toHaveBeenCalledOnce()
+  } finally {
+    vi.restoreAllMocks()
+    vi.useRealTimers()
+  }
+})

@@ -144,7 +144,9 @@ func TestCreateAssistantAgentAndReplay(t *testing.T) {
 	replay := requestJSONWithHeaders(t, handler, "POST", create, body, "repeat", 200, headers)
 	require.Equal(t, map[string]any{"agent_id": ids[0]}, replay)
 	selected := requestJSONWithHeaders(t, handler, "GET", membership, "", "", 200, headers)
-	require.Equal(t, map[string]any{"agent_id": second, "project_id": p.ProjectID}, selected["assistant"])
+	require.Equal(t, map[string]any{
+		"agent_id": second, "project_id": p.ProjectID, "has_sent_message": false,
+	}, selected["assistant"])
 	disconnected := requestJSONWithHeaders(t, handler, "PATCH", membership,
 		`{"assistant_agent_id":null}`, "", 200, headers)
 	require.Equal(t, empty, disconnected)
@@ -161,6 +163,9 @@ func TestCurrentOrgMembershipAssistant(t *testing.T) {
 	owner := p.adminBrowserAuthHeaders()
 	id := requestJSONWithHeaders(t, handler, "POST", create, body, "", 200, owner)["agent_id"]
 	link := fmt.Sprintf(`{"assistant_agent_id":%q}`, id)
+	inputs := fmt.Sprintf("%s/agents/%s/inputs", p.ProjectPath, id)
+	message := `{"content_blocks":[{"type":"text","text":"Hello"}]}`
+	requestJSONWithHeaders(t, handler, "POST", inputs, message, "", 201, owner)
 	user, member := assistantProjectViewer(t, pool, p)
 	userID := testPublicID(t, publicid.KindUser, user.ID)
 	empty := requestJSONWithHeaders(t, handler, "GET", membership, "", "", 200, member)
@@ -178,7 +183,9 @@ func TestCurrentOrgMembershipAssistant(t *testing.T) {
 		`{"role":"member","assistant_agent_id":null}`, "", 400, owner)
 	requestJSONWithHeaders(t, handler, "PATCH", membership, `{}`, "", 400, member)
 	selected := requestJSONWithHeaders(t, handler, "PATCH", membership, link, "", 200, member)
-	require.Equal(t, map[string]any{"agent_id": id, "project_id": p.ProjectID}, selected["assistant"])
+	require.Equal(t, map[string]any{
+		"agent_id": id, "project_id": p.ProjectID, "has_sent_message": false,
+	}, selected["assistant"])
 	require.Equal(t, selected, requestJSONWithHeaders(t, handler, "GET", membership, "", "", 200, member))
 	other := requestJSONWithHeaders(t, handler, "POST", "/api/v1/orgs", `{"name":"member-owned"}`, "", 201, member)
 	org := testutil.RequireType[map[string]any](t, other["org"])
@@ -197,10 +204,17 @@ func TestCurrentOrgMembershipAssistant(t *testing.T) {
 		user.ID,
 	)
 	require.NoError(t, err)
+	requestJSONWithHeaders(t, handler, "POST", inputs, message, "", 201, member)
+	selected = requestJSONWithHeaders(t, handler, "GET", membership, "", "", 200, member)
+	require.Equal(t, map[string]any{
+		"agent_id": id, "project_id": p.ProjectID, "has_sent_message": true,
+	}, selected["assistant"])
 	created := requestJSONWithHeaders(t, handler, "POST", create, body, "", 200, member)
 	require.NotEqual(t, id, created["agent_id"])
 	selected = requestJSONWithHeaders(t, handler, "GET", membership, "", "", 200, member)
-	require.Equal(t, map[string]any{"agent_id": created["agent_id"], "project_id": p.ProjectID}, selected["assistant"])
+	require.Equal(t, map[string]any{
+		"agent_id": created["agent_id"], "project_id": p.ProjectID, "has_sent_message": false,
+	}, selected["assistant"])
 	_, err = pool.Exec(
 		t.Context(),
 		`DELETE FROM project_memberships WHERE project_id=$1 AND org_membership_id IN (SELECT id FROM org_memberships WHERE user_id=$2)`,
@@ -213,7 +227,9 @@ func TestCurrentOrgMembershipAssistant(t *testing.T) {
 	requestJSONWithHeaders(t, handler, "POST", create, body, "", 404, member)
 	requestJSONWithHeaders(t, handler, "POST", fmt.Sprintf("%s/agents/%s/archive", p.ProjectPath, id), "", "", 200, owner)
 	selected = requestJSONWithHeaders(t, handler, "GET", membership, "", "", 200, owner)
-	require.Equal(t, map[string]any{"agent_id": id, "project_id": p.ProjectID}, selected["assistant"])
+	require.Equal(t, map[string]any{
+		"agent_id": id, "project_id": p.ProjectID, "has_sent_message": true,
+	}, selected["assistant"])
 	requestJSONWithHeaders(t, handler, "PATCH", membership, link, "", 404, owner)
 }
 

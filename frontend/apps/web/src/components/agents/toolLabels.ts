@@ -53,8 +53,8 @@ function outlineName(value: string | undefined) {
   const target = str(value)
   if (/^e\d+$/.test(target)) return undefined
   const line = target.replace(/(?: \(off-screen\))?\s*\[e\d+\]$/, '')
-  const text = /^(?:#+ |row: )(.+)$/.exec(line)?.[1]
-  const name = /^(?:[\w-]+ )?"([^"]+)"/.exec(line)?.[1]
+  const text = /^(?:#+ |(?:row|notice|text|image): )(.+)$/.exec(line)?.[1]
+  const name = /^(?:-- )?(?:[\w-]+ )?"([^"]+)"/.exec(line)?.[1]
   return text ?? name ?? (line === target ? value : undefined)
 }
 

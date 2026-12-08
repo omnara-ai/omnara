@@ -8,7 +8,6 @@ import { isDashboardPage, type PageRouter } from '@/lib/dashboard-page'
 import {
   approachWithCursor,
   cursorClickMs,
-  pointWithCursor,
   press,
   pressWithCursor,
   releaseCursor,
@@ -25,7 +24,13 @@ import {
   whoseCall,
 } from './page-actions'
 import { clickBlocker, describeOnPage } from './page-snapshot'
-import { type CapturedPage, capturePage, PageChanged, releasePreviousPages } from './page-view'
+import {
+  type CapturedPage,
+  capturePage,
+  PageChanged,
+  releasePreviousPages,
+  SnapshotChanged,
+} from './page-view'
 
 const pollMs = 150
 const clickTakesEffectMs = 250
@@ -92,11 +97,60 @@ export interface Surroundings {
     signal: AbortSignal,
   ) => ReturnType<PageActionHost['read']>
   point: (pointer: PagePointer) => void
-  follow: () => void
+}
+
+async function revealPoint(
+  element: Element,
+  signal: AbortSignal,
+  block: 'nearest' | 'center' = 'nearest',
+): Promise<void> {
+  signal.throwIfAborted()
+  element.scrollIntoView({ block, inline: 'nearest', behavior: 'instant' })
+  const box = await new Promise<DOMRectReadOnly>((resolve, reject) => {
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry) return
+      observer.disconnect()
+      signal.removeEventListener('abort', abort)
+      resolve(entry.intersectionRect)
+    })
+    function abort() {
+      observer.disconnect()
+      reject(new DOMException('The highlight was cancelled.', 'AbortError'))
+    }
+    signal.addEventListener('abort', abort, { once: true })
+    if (signal.aborted) abort()
+    else observer.observe(element)
+  })
+  if (box.width > 0 && box.height > 0) {
+    let behindAssistant = false
+    for (const [x, y] of [
+      [0.5, 0.5],
+      [0.1, 0.1],
+      [0.9, 0.1],
+      [0.1, 0.9],
+      [0.9, 0.9],
+    ] as const) {
+      const hit = document.elementFromPoint(box.left + x * box.width, box.top + y * box.height)
+      if (hit?.closest('[data-assistant-surface]')) behindAssistant = true
+      else if (
+        hit &&
+        (element.contains(hit) ||
+          (hit.contains(element) && getComputedStyle(element).pointerEvents === 'none'))
+      )
+        return
+    }
+    if (behindAssistant) {
+      throw new SnapshotChanged(
+        'The assistant window covers this item. Ask the user to move the window to reveal it.',
+      )
+    }
+  }
+  if (block === 'nearest') return revealPoint(element, signal, 'center')
+  throw new SnapshotChanged('This item is out of view or covered. Ask the user to reveal it.')
 }
 
 export function pageActionHost(around: Surroundings): PageActionHost {
-  const { router, follow } = around
+  const { router } = around
   return {
     page: around.page,
     ours: async (call, { signal, deadline }) => {
@@ -175,10 +229,6 @@ export function pageActionHost(around: Surroundings): PageActionHost {
             throw new PageChanged()
         })
         const opened = router.history.location.pathname
-        if (opened !== from.pathname) {
-          limits.page()
-          follow()
-        }
         await pageSettlesAfterClick(router, limits)
         return { outcome: 'clicked', what, opened: opened === from.pathname ? null : opened }
       } finally {
@@ -187,14 +237,10 @@ export function pageActionHost(around: Surroundings): PageActionHost {
     },
     point: async (target, note, limits) => {
       const element = limits.page().resolve(target, 'point')
-      try {
-        await pointWithCursor(element, limits.signal)
-        limits.page().resolve(target, 'point')
-        around.point({ element, note })
-        return describeOnPage(element)
-      } finally {
-        releaseCursor()
-      }
+      await revealPoint(element, limits.signal)
+      limits.page().resolve(target, 'point')
+      around.point({ element, note })
+      return describeOnPage(element)
     },
   }
 }
@@ -239,7 +285,7 @@ export function usePageActions(
   viewerActorID: string | undefined,
   { inputs }: ReturnType<typeof useAssistantPage>,
   enabled: boolean,
-  surface: Pick<Surroundings, 'point' | 'follow'>,
+  onPoint: Surroundings['point'],
 ) {
   const client = useOmnaraClient()
   const router = useRouter()
@@ -255,8 +301,7 @@ export function usePageActions(
   const loadEarlierConversation = useEffectEvent(() => {
     if (!chat.isLoadingOlderMessages) chat.loadOlderMessages()
   })
-  const point = useEffectEvent(surface.point)
-  const follow = useEffectEvent(surface.follow)
+  const point = useEffectEvent(onPoint)
 
   const { events, subscribeToolCallUpdates } = chat
   const seen = useRef(new Set<string>())
@@ -301,9 +346,6 @@ export function usePageActions(
         },
         point: (pointer) => {
           point(pointer)
-        },
-        follow: () => {
-          follow()
         },
       }),
     )

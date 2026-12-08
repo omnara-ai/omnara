@@ -198,7 +198,7 @@ function mount({ loseFirstResult = false } = {}) {
       actorID,
       page,
       enabled,
-      { point: () => undefined, follow: () => undefined },
+      () => undefined,
     )
     return <button onClick={clicked}>Inspect</button>
   }

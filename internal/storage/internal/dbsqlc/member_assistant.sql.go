@@ -73,6 +73,36 @@ func (q *Queries) GetMemberAssistant(ctx context.Context, arg GetMemberAssistant
 	return i, err
 }
 
+const hasSentAssistantMessage = `-- name: HasSentAssistantMessage :one
+SELECT EXISTS (
+    SELECT 1 FROM agent_inputs input
+    JOIN actors actor ON actor.project_id = input.project_id AND actor.id = input.actor_id
+    WHERE input.project_id = $1 AND input.agent_id = $2
+        AND input.input_kind = 'content' AND actor.provider = 'omnara'
+        AND actor.provider_tenant_id = $3::text
+        AND actor.provider_user_id = $4
+)
+`
+
+type HasSentAssistantMessageParams struct {
+	ProjectID        uuid.UUID
+	AgentID          uuid.UUID
+	ProviderTenantID string
+	ProviderUserID   string
+}
+
+func (q *Queries) HasSentAssistantMessage(ctx context.Context, arg HasSentAssistantMessageParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasSentAssistantMessage,
+		arg.ProjectID,
+		arg.AgentID,
+		arg.ProviderTenantID,
+		arg.ProviderUserID,
+	)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const listAssistantsForUpdate = `-- name: ListAssistantsForUpdate :many
 SELECT agent.id AS agent_id, agent.org_id, agent.project_id, agent.current_config_id, definition.configured_model_id
 FROM agents agent

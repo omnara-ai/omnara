@@ -72,7 +72,10 @@ beforeEach(() => {
 })
 
 function connectedTo(project: VisibleProject): CurrentOrgMembership {
-  return { ...disconnected, assistant: { agent_id: agent.id, project_id: project.id } }
+  return {
+    ...disconnected,
+    assistant: { agent_id: agent.id, project_id: project.id, has_sent_message: false },
+  }
 }
 
 async function render(routes: FakeRoute[], role = org.role, inPanel = false) {
@@ -111,12 +114,7 @@ async function render(routes: FakeRoute[], role = org.role, inPanel = false) {
     const query = useCurrentOrgMembership(org.id)
     const create = useCreateAssistantAgent(org.id)
     return query.data == null ? null : (
-      <AgentPanelSetup
-        org={{ ...org, role }}
-        membership={query.data}
-        create={create}
-        docked={false}
-      />
+      <AgentPanelSetup org={{ ...org, role }} membership={query.data} create={create} />
     )
   }
   if (inPanel) {

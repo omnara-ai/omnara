@@ -4,7 +4,7 @@ import { dashboardPageContext } from './page-context'
 
 const home = {
   assistantOrgID: 'org-home',
-  assistant: { agent_id: 'agent-home', project_id: 'project-home' },
+  assistant: { agent_id: 'agent-home', project_id: 'project-home', has_sent_message: false },
 }
 
 describe('dashboard page context', () => {
@@ -21,13 +21,12 @@ describe('dashboard page context', () => {
       route: '/projects/$projectId/agents/$agentId',
       params,
       snapshot: () => '# Reviewer\nbutton "Send message"',
-      docked: false,
       viewedOrg: { id: 'org-home', name: 'Other', role: 'owner', created_at: '' },
       ...home,
     })
     expect(context).toContain(
       JSON.stringify({
-        surface: 'assistant panel, floating over the page from the bottom-right corner',
+        surface: 'assistant panel floating over the page',
         pathname: '/projects/project-other/agents/agent-other',
         route: '/projects/$projectId/agents/$agentId',
         viewed_organization: { id: 'org-home', name: 'Other' },
@@ -53,7 +52,6 @@ describe('dashboard page context', () => {
       route: '/onboarding',
       params: {},
       snapshot,
-      docked: true,
       viewedOrg,
       ...home,
     })

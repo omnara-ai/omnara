@@ -16,12 +16,11 @@ export function dashboardPageContext(input: {
   route: string | undefined
   params: Partial<Record<(typeof resourceParams)[number], string>>
   snapshot: () => string
-  docked: boolean
   viewedOrg: CurrentUserOrg | undefined
   assistantOrgID: string
   assistant: MemberAssistant
 }): string {
-  const { pathname, route, params, snapshot, docked, viewedOrg, assistantOrgID, assistant } = input
+  const { pathname, route, params, snapshot, viewedOrg, assistantOrgID, assistant } = input
   if (viewedOrg?.id !== assistantOrgID) return ''
   const resources: Record<string, string> = {}
   for (const key of resourceParams) {
@@ -29,9 +28,7 @@ export function dashboardPageContext(input: {
     if (value != null) resources[key] = value
   }
   const scope = JSON.stringify({
-    surface: docked
-      ? 'the conversation is the main column of the page'
-      : 'assistant panel, floating over the page from the bottom-right corner',
+    surface: 'assistant panel floating over the page',
     pathname: pathname.split(/[?#]/, 1)[0],
     route,
     viewed_organization: { id: viewedOrg.id, name: viewedOrg.name },

@@ -7,7 +7,7 @@ import {
   useMe,
 } from '@omnara/react'
 import type { MemberAssistant } from '@omnara/sdk'
-import { type RefObject, useContext, useLayoutEffect, useRef, useState } from 'react'
+import { type RefObject, useLayoutEffect, useRef, useState } from 'react'
 
 import { AgentComposer } from '@/components/agents/AgentComposer'
 import { AgentConversation } from '@/components/agents/AgentConversation'
@@ -17,8 +17,8 @@ import { cancelAgentChatTurn } from '@/components/agents/cancel-agent-chat-turn'
 import { Button } from '@/components/ui/button'
 import { MessageScrollerProvider } from '@/components/ui/message-scroller'
 
+import type { PagePointer } from '../dashboard-actions/page-actions'
 import { useAssistantPage, usePageActions } from '../dashboard-actions/usePageActions'
-import { AssistantContext } from './assistant-context'
 import { AssistantWelcome } from './AssistantWelcome'
 import type { useAssistantDetails } from './useAssistantDetails'
 
@@ -27,12 +27,14 @@ export function AgentPanelChat({
   assistant,
   details,
   getContext,
+  onPoint,
   cancelLocalTurnRef,
 }: {
   orgID: string
   assistant: MemberAssistant
   details: ReturnType<typeof useAssistantDetails>
   getContext: (snapshot: () => string) => string
+  onPoint: (pointer: PagePointer) => void
   cancelLocalTurnRef: RefObject<(() => void) | null>
 }) {
   const { project_id: projectID, agent_id: agentID } = assistant
@@ -50,8 +52,7 @@ export function AgentPanelChat({
   const managed = details.agent?.managed === true
   const hasOperateAccess = details.project?.access.can_operate === true && !archived && managed
   const canOperate = hasOperateAccess && !details.failed
-  const surface = useContext(AssistantContext)
-  usePageActions(scope, chat, currentActorId, page, canOperate, surface)
+  usePageActions(scope, chat, currentActorId, page, canOperate, onPoint)
   useLayoutEffect(() => {
     cancelLocalTurnRef.current = () => {
       if (!hasOperateAccess) return

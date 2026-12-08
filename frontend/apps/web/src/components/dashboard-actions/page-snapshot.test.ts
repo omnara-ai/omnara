@@ -66,7 +66,10 @@ it('lists what is on the page in reading order, without the assistant itself', (
     'tab "Active" selected',
     'table: Name | Status (1 rows)',
     '  row: Reviewer | running',
-    'details: Tokens: 29.3K; Model calls: 7',
+    'text: Tokens',
+    'text: Tokens: 29.3K',
+    'text: Model calls',
+    'text: Model calls: 7',
     'slider "Tokens per day by model" value="Nov 22: 29.3K"',
     'notice: Saved',
     '-- end main',
@@ -161,6 +164,44 @@ it('points to headings and plain table rows but clicks only outlined interactive
     if (clickable) expect(page.resolve(line, 'click')).toBe(document.querySelector(selector))
     else expect(() => page.resolve(line, 'click')).toThrow(SnapshotChanged)
   }
+})
+
+it('points to a sidebar label and its empty state independently of a similarly named link', () => {
+  document.body.innerHTML = `<nav><a href="/machines">Machines</a></nav>
+    <aside aria-label="Agent details"><div>Machines</div><span>No machines</span>
+      <svg role="img" aria-label="Worker diagram"><text>Layers</text></svg></aside>`
+  const page = capturePage(() => '/')
+  const lines = page.outline.split('\n')
+  const label = lines.find((line) => line.startsWith('text: Machines ['))
+  const empty = lines.find((line) => line.startsWith('text: No machines ['))
+  for (const [descriptor, selector] of [
+    ['-- sidebar "Agent details" [', 'aside'],
+    ['image: Worker diagram [', 'svg'],
+  ] as const) {
+    const target = lines.find((line) => line.startsWith(descriptor))
+    if (!target) throw new Error('Missing named item')
+    expect(page.resolve(target, 'point')).toBe(document.querySelector(selector))
+    expect(() => page.resolve(target, 'click')).toThrow(SnapshotChanged)
+  }
+  const message = document.querySelector('aside span')
+  if (!label || !empty || !message) throw new Error('Missing sidebar text')
+  expect(page.resolve(label, 'point')).toBe(document.querySelector('aside div'))
+  expect(page.resolve(empty, 'point')).toBe(message)
+  expect(() => page.resolve(label, 'click')).toThrow(SnapshotChanged)
+  message.textContent = 'Loading machines'
+  expect(() => page.resolve(empty, 'point')).toThrow(SnapshotChanged)
+})
+
+it('preserves an unrelated click when the same static text is rendered in a new element', () => {
+  document.body.innerHTML = '<p>Machines</p><button>Invite</button>'
+  const page = capturePage(() => '/')
+  const text = document.querySelector('p')
+  const click = page.outline.split('\n').find((line) => line.startsWith('button "Invite"'))
+  const mark = page.outline.split('\n').find((line) => line.startsWith('text: Machines'))
+  if (!text || !click || !mark) throw new Error('Missing page content')
+  text.replaceWith(text.cloneNode(true))
+  expect(page.resolve(click, 'click')).toBe(document.querySelector('button'))
+  expect(() => page.resolve(mark, 'point')).toThrow(SnapshotChanged)
 })
 
 it('expires a summary ref when the user opens the native disclosure', () => {
@@ -266,6 +307,47 @@ it.each([
   document.body.insertAdjacentHTML('afterbegin', before)
   expect(page.refresh()).not.toContain('Final control')
   expect(() => page.resolve(original, 'click')).toThrow(SnapshotChanged)
+})
+
+it('keeps the visible sidebar and latest messages addressable on a long scrolled conversation', () => {
+  const history = '<article><p>A previous message</p><button>Copy</button></article>'.repeat(220)
+  document.body.innerHTML = `<main><div id="history"><p id="prior">Original settings</p>${history}</div><p>Latest message</p></main>
+    <aside aria-label="Agent details"><div>Machines</div><div>No machines</div>
+      <section><h2>Schedules</h2><button>Add</button></section><p role="alert">Needs attention</p></aside>`
+  let historyY = -2000
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    return new DOMRect(10, this.closest('#history') ? historyY : 20, 80, 15)
+  })
+  const page = capturePage(() => '/')
+  for (const text of [
+    'text: Latest message',
+    'text: Machines',
+    'text: No machines',
+    'notice: Needs attention',
+  ]) {
+    const line = page.outline.split('\n').find((line) => line.startsWith(`${text} [`))
+    if (!line) throw new Error(`Missing outlined item: ${text}`)
+    expect(page.resolve(line, 'point').isConnected).toBe(true)
+  }
+  expect(page.outline).not.toContain('previous message')
+  const add = page.outline.split('\n').find((line) => line.startsWith('button "Add" ['))
+  if (!add) throw new Error('Missing sidebar action')
+  historyY = 20
+  expect(page.resolve(add, 'click')).toBe(document.querySelector('aside button'))
+  const prior = document.querySelector('#prior')
+  if (!prior) throw new Error('Missing original context')
+  prior.textContent = 'Changed settings'
+  expect(() => page.resolve(add, 'click')).toThrow(SnapshotChanged)
+  prior.textContent = 'Original settings'
+  document
+    .querySelector('aside')
+    ?.insertAdjacentHTML('afterbegin', '<input aria-label="New field">')
+  expect(() => page.resolve(add, 'click')).toThrow(SnapshotChanged)
+})
+
+it('keeps a visible alert after ordinary text reaches its limit', () => {
+  const outline = show('<p>Information</p>'.repeat(150) + '<p role="alert">Action required</p>')
+  expect(outline).toMatch(/notice: Action required \[e\d+\]/)
 })
 
 it('says what stands in the way of a click as the page is now', () => {
