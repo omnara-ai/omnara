@@ -80,6 +80,20 @@ func livePromptCacheRoutes() []livePromptCacheRoute {
 			},
 		},
 		{
+			// Gemini also caches implicitly and may not report explicit writes, so only the read is asserted.
+			name: "openrouter gemini", keyEnv: "OPENROUTER_API_KEY",
+			client: func(apiKey string) model.Client {
+				return openaichatcompletions.Client{
+					Auth:              openRouterAuth(apiKey),
+					BaseURL:           openRouterBaseURL,
+					EndpointPath:      modelstore.DefaultModelProviderEndpointPath(modelprotocol.APIFormatOpenAIChatCompletions),
+					ProviderModelSlug: "google/gemini-3.1-flash-lite",
+					APIVariant:        modelprotocol.APIVariantOpenRouter,
+					APIVariantOptions: json.RawMessage(`{"reasoning":{"enabled":false}}`),
+				}
+			},
+		},
+		{
 			name: "openrouter automatic", keyEnv: "OPENROUTER_API_KEY",
 			client: func(apiKey string) model.Client {
 				return openaichatcompletions.Client{
@@ -182,10 +196,11 @@ func liveRespond(t *testing.T, client model.Client, bundle modelcontext.Bundle) 
 	return response
 }
 
+// Gemini needs up to 4096 tokens before it caches a prefix.
 func liveStableSystemPrompt() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Run %s. You are a terse assistant that answers with exactly one word.\n", uuid.NewString())
-	for index := range 160 {
+	for index := range 320 {
 		fmt.Fprintf(&b, "Rule %d: keep every answer to a single word and never explain your reasoning.\n", index)
 	}
 	return b.String()

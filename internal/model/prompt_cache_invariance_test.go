@@ -34,6 +34,11 @@ func promptCacheRoutes() []promptCacheRoute {
 			ProviderModelSlug: "anthropic/claude-sonnet-5",
 			APIVariant:        modelprotocol.APIVariantOpenRouter,
 		}},
+		{name: "openrouter gemini", client: openaichatcompletions.Client{
+			EndpointPath:      "/chat/completions",
+			ProviderModelSlug: "google/gemini-3.1-flash-lite",
+			APIVariant:        modelprotocol.APIVariantOpenRouter,
+		}},
 		{name: "openrouter automatic", client: openaichatcompletions.Client{
 			EndpointPath:      "/chat/completions",
 			ProviderModelSlug: "moonshotai/kimi-k3",

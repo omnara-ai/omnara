@@ -32,6 +32,12 @@ func TestPlanPromptCache(t *testing.T) {
 	openRouterClaudeVariant.ProviderModelSlug = "anthropic/claude-sonnet-5:nitro"
 	openRouterQwenVariant := openRouterClaude
 	openRouterQwenVariant.ProviderModelSlug = "Qwen/Qwen3-Coder-Plus:nitro"
+	openRouterGemini := openRouterClaude
+	openRouterGemini.ProviderModelSlug = "google/gemini-3.1-flash-lite"
+	openRouterGeminiVariant := openRouterClaude
+	openRouterGeminiVariant.ProviderModelSlug = "~Google/Gemini-Flash-Latest:nitro"
+	openRouterGemma := openRouterClaude
+	openRouterGemma.ProviderModelSlug = "google/gemma-4-31b-it"
 	openAIChat := ProviderRoute{
 		APIFormat:  modelprotocol.APIFormatOpenAIChatCompletions,
 		APIVariant: modelprotocol.APIVariantDefault,
@@ -88,6 +94,20 @@ func TestPlanPromptCache(t *testing.T) {
 			name: "openrouter explicit five-minute-only model long", route: openRouterQwenVariant, bundle: bundle,
 			retention: CacheRetentionLong,
 			want:      withKey(PromptCachePlan{Explicit: true}),
+		},
+		{
+			name: "openrouter gemini", route: openRouterGemini, bundle: bundle,
+			want: withKey(PromptCachePlan{Explicit: true}),
+		},
+		{
+			name: "openrouter gemini routing variant long", route: openRouterGeminiVariant, bundle: bundle,
+			retention: CacheRetentionLong,
+			want:      withKey(PromptCachePlan{Explicit: true}),
+		},
+		{name: "openrouter gemini none", route: openRouterGemini, bundle: bundle, retention: CacheRetentionNone},
+		{
+			name: "openrouter google model other than gemini", route: openRouterGemma, bundle: bundle,
+			want: withKey(PromptCachePlan{}),
 		},
 		{
 			name: "openai chat completions", route: openAIChat, bundle: bundle,

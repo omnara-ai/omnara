@@ -70,7 +70,8 @@ func promptCacheCapabilityFor(route ProviderRoute) promptCacheCapability {
 			model, _, _ := strings.Cut(normalizedProviderModelSlug(route.ProviderModelSlug), ":")
 			anthropic := strings.HasPrefix(model, "anthropic/")
 			return promptCacheCapability{
-				explicit:        anthropic || openRouterExplicitCacheModels[model],
+				explicit: anthropic || strings.HasPrefix(model, "google/gemini-") ||
+					openRouterExplicitCacheModels[model],
 				longRetention:   anthropic,
 				conversationKey: true,
 			}

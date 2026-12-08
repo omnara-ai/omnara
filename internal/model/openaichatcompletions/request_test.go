@@ -871,6 +871,67 @@ func TestPrepareMarksOpenRouterCacheBreakpointsOnSystemAndLastMessage(t *testing
 	}
 }
 
+func TestPrepareMarksOpenRouterGeminiCacheBreakpointsWithoutTTL(t *testing.T) {
+	userTurn := modelcontext.Bundle{
+		SystemPrompt: "system prompt",
+		Messages: []modelcontext.Message{
+			{Role: modelprotocol.RoleUser, Sequence: 10, Content: json.RawMessage(`[{"type":"text","text":"start"}]`)},
+		},
+	}
+	toolTurn := userTurn
+	toolTurn.Messages = []modelcontext.Message{
+		userTurn.Messages[0],
+		messageAtSequence(modeltest.AssistantToolCallMessage("mcc_1", "tcl_1"), 20),
+	}
+	toolTurn.ToolResults = []modelcontext.ToolResultRef{{
+		ToolCallID:          "tcl_1",
+		ModelCallContextID:  "mcc_1",
+		ProviderCallID:      "call_1",
+		Name:                "run_command",
+		Input:               json.RawMessage(`{}`),
+		ContentParts:        json.RawMessage(`[{"type":"text","text":"done"}]`),
+		SourceEventSequence: 20,
+		ResultEventSequence: 30,
+	}}
+	ephemeral := anthropicmessages.CacheControl{Type: "ephemeral"}
+	for _, tc := range []struct {
+		name   string
+		slug   string
+		bundle modelcontext.Bundle
+		want   []cacheControlMark
+	}{
+		{
+			name: "user tail", slug: "google/gemini-3.1-flash-lite", bundle: userTurn,
+			want: []cacheControlMark{
+				{role: "system", index: 0, control: ephemeral},
+				{role: "user", index: 1, control: ephemeral},
+			},
+		},
+		{
+			name: "tool tail on a routing variant", slug: "~google/gemini-flash-latest:nitro", bundle: toolTurn,
+			want: []cacheControlMark{
+				{role: "system", index: 0, control: ephemeral},
+				{role: "tool", index: 3, control: ephemeral},
+			},
+		},
+		{name: "gemma", slug: "google/gemma-4-31b-it", bundle: userTurn},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := Client{
+				EndpointPath:      testEndpointPath,
+				ProviderModelSlug: tc.slug,
+				APIVariant:        modelprotocol.APIVariantOpenRouter,
+			}
+			prepared, err := client.Prepare(context.Background(), model.PrepareInput{
+				Context: tc.bundle,
+				Policy:  model.RequestPolicy{CacheRetention: model.CacheRetentionLong},
+			})
+			require.NoError(t, err, "prepare")
+			require.Equal(t, tc.want, cacheControlMarks(t, prepared.Body), "cache_control marks: %s", prepared.Body)
+		})
+	}
+}
+
 func TestPrepareWalksPastTrailingReplayedAssistantForOpenRouterCacheBreakpoint(t *testing.T) {
 	client := Client{
 		ModelProviderConfigID: testModelProviderConfigID,
