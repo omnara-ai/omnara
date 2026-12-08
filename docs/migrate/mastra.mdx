@@ -20,7 +20,7 @@ Read https://raw.githubusercontent.com/omnara-ai/omnara/main/skills/migrate-from
 | Mastra | Omnara |
 | --- | --- |
 | `new Agent(...)` | [Agent config](/agents/configuration) (`agent.yaml`) + [profile](/agents/configuration#profiles) |
-| `agent.generate()` / `agent.stream()` | [`sdk.createAgent`](/agents/overview) (once per thread), [`sdk.createAgentInput`](/events/sending-input) (follow-ups), [`openAgentEventStream`](/events/streaming) |
+| `agent.generate()` / `agent.stream()` | [`sdk.createAgent`](/agents/overview) (once per thread, no `initial_input`), [`sdk.createAgentInput`](/events/sending-input) (every message), [`openAgentEventStream`](/events/streaming) (filtered by `turn_id`) |
 | `createTool(...)` | [Custom tools](/tools/custom) (`type: custom` + `createCustomToolWorker`) |
 | `requireApproval: true` / `suspend()` | [`permission.mode: always_ask`](/tools/permissions) / [`ask_question`](/tools/built-in#ask_question) + [`resolveAgentInteraction`](/events/interactions) |
 | `MCPClient` / `@mastra/connect` | [`mcp:`](/tools/mcp) + [secrets](/organization/secrets) (`bearer`, `oauth`, `sigv4`) |
@@ -66,7 +66,7 @@ import { bearerToken, createCustomToolWorker, createOmnaraClient, openAgentEvent
 
 const client = createOmnaraClient({
   baseUrl: process.env.OMNARA_API_URL ?? 'https://api.omnara.com/v1', // or <origin>/api/v1 when self-hosted
-  auth: bearerToken(process.env.OMNARA_TOKEN!),
+  auth: bearerToken(process.env.OMNARA_TOKEN!), // org API key (required when supplying actor)
 })
 const path = { orgID, projectID }
 
@@ -84,40 +84,59 @@ const worker = createCustomToolWorker({
   },
 })
 
-// Launch once per thread and send follow-ups via sdk.createAgentInput:
-let agentID = await threads.getAgentID(threadId)
+// Authorize (threadId, userId) ownership first, launch without initial_input so
+// threadId -> agentID is saved before any tool runs, then send every message via createAgentInput:
+let agentID = await threads.getOwnedAgentID(threadId, userId)
 const actor = { provider_tenant_id: 'app', provider_user_id: userId }
 if (!agentID) {
   const { data } = await sdk.createAgent({
     client,
     path,
     headers: { 'Idempotency-Key': `thread:${threadId}` },
-    body: { profile: supportProfileID, initial_input: { content_blocks: [{ type: 'text', text }], actor } },
+    body: { profile: supportProfileID },
   })
   agentID = data.agent.id
-  await threads.saveAgentID(threadId, agentID, userId)
-} else {
-  await sdk.createAgentInput({
-    client,
-    path: { ...path, agentID },
-    headers: { 'Idempotency-Key': `msg:${messageId}` },
-    body: { content_blocks: [{ type: 'text', text }], actor },
-  })
+  await threads.saveOwnedAgentID(threadId, userId, agentID)
 }
 
+const lastSequence = await threads.getLastSequence(threadId) // 0 for a new thread
+const { data: submitted } = await sdk.createAgentInput({
+  client,
+  path: { ...path, agentID },
+  headers: { 'Idempotency-Key': `msg:${messageId}` },
+  body: { content_blocks: [{ type: 'text', text }], actor },
+})
+if (submitted.agent_input.state === 'canceled') throw new Error('Input was canceled')
+
 const stop = new AbortController()
+let turnID: string | undefined
 for await (const frame of openAgentEventStream({
   client,
   path: { ...path, agentID },
-  query: { stream_deltas: true },
+  query: {
+    stream_deltas: true,
+    after_sequence: submitted.agent_input.state === 'received' ? lastSequence : 0,
+  },
   signal: stop.signal,
 })) {
-  if ('event_kind' in frame && frame.event_kind === 'model_output') {
-    replacePreviewWithFinal(frame)
-    if (frame.stop_reason !== 'tool_use' && frame.stop_reason !== 'max_tokens') stop.abort()
+  if ('event_kind' in frame) {
+    await threads.advanceLastSequence(threadId, frame.sequence)
+    if (frame.event_kind === 'agent_input' && frame.agent_input_id === submitted.agent_input.id) {
+      turnID = frame.turn_id
+    } else if (
+      frame.event_kind === 'agent_input' &&
+      turnID &&
+      frame.turn_id === turnID &&
+      frame.control_type === 'cancel_current'
+    ) {
+      stop.abort()
+    } else if (frame.event_kind === 'model_output' && turnID && frame.turn_id === turnID) {
+      replacePreviewWithFinal(frame)
+      if (frame.stop_reason !== 'tool_use' && frame.stop_reason !== 'max_tokens') stop.abort()
+    }
   } else if ('tool_call_id' in frame && 'state' in frame) {
     await worker.handle(frame)
-  } else if ('event' in frame && frame.event.kind === 'text_delta') {
+  } else if ('event' in frame && turnID && frame.turn_id === turnID && frame.event.kind === 'text_delta') {
     writeText(frame.event.delta)
   }
 }
@@ -127,7 +146,7 @@ for await (const frame of openAgentEventStream({
 ## Key differences
 
 - **Tenant isolation:** A `memory_stores:` entry on a shared profile is shared by all agents launched from it (`actor` is attribution only). Keep private customer memory behind an authorized custom tool or attach a per-customer store via derived `config_source`, and always authorize custom tools using the trusted `agentID`.
-- **Thread cutover & recovery:** `sdk.createAgent` starts an empty timeline—drain active Mastra threads or seed context on launch. Pair live `tool_call_update` handling with a [paginated periodic `worker.check()` loop](/tools/custom#schedule-finite-recovery-checks) so ready tool calls are never missed.
+- **Thread cutover & recovery:** `sdk.createAgent` starts an empty timeline—drain active Mastra threads or seed a summary in the first `createAgentInput` after saving the thread-to-agent mapping. Pair live `tool_call_update` handling with a [paginated periodic `worker.check()` loop](/tools/custom#schedule-finite-recovery-checks) so ready tool calls are never missed.
 - **`stdio` MCP servers:** Omnara connects to remote MCP servers over HTTP/SSE. Wrap local `stdio` servers in HTTP, convert them to custom tools, or run them on an attached machine.
 - **Workflows & processors:** Keep deterministic `createWorkflow` graphs in TypeScript (use `{ outcome: 'deferred' }` for long agent-invoked workflows). Replace `CostGuardProcessor` with [budgets](/organization/budgets) and keep custom input/output checks at your app boundary.
 

@@ -20,21 +20,31 @@ intact until the user confirms the migration works.
 
 ## 1. Choose target and connect to Omnara
 
-First confirm whether the user is migrating to **Omnara Cloud** (default) or a
-**self-hosted** deployment. If self-hosted, point the CLI at their origin before
-logging in:
+First confirm whether the user is migrating to **Omnara Cloud** (default:
+`<api-url>` = `https://api.omnara.com/v1`, `<web-origin>` =
+`https://app.omnara.com`) or a **self-hosted** deployment (`<api-url>` =
+`<origin>/api/v1`, `<web-origin>` = `<origin>`).
+
+Run `npx omnara config` to check current URLs and any conflicting
+`OMNARA_API_URL`, `OMNARA_ISSUER_URL`, or `OMNARA_API_KEY` environment
+overrides (unset any pointing at the wrong deployment). If switching targets
+(Cloud ↔ self-hosted), clear the saved token before changing URLs and logging
+in so the previous deployment's token is never sent to the new origin:
 
 ```sh
-npx omnara config --api-url <origin>/api/v1 --issuer-url <origin>
+npx omnara logout
+npx omnara config --api-url <api-url> --issuer-url <web-origin>
+npx omnara login
 ```
 
-Keep `<web-origin>` (`https://app.omnara.com` on Cloud, or `<origin>` when
-self-hosted) and `<api-url>` (`https://api.omnara.com/v1` on Cloud, or
-`<origin>/api/v1`) for SDK config and conversation links.
+If already pointed at the chosen target with no conflicting env vars, run
+`npx omnara whoami`; if not logged in, run `npx omnara login`. Always start
+`npx omnara login` without piping output, keep it running, and immediately send
+the user the printed URL and code. Wait until `npx omnara whoami` succeeds.
 
-Run `npx omnara whoami`. If not logged in, start `npx omnara login` without
-piping output, keep it running, and immediately send the user the printed URL
-and code. Wait until `npx omnara whoami` succeeds.
+Note that `omnara config` only configures the CLI—it does not export
+`OMNARA_API_URL` to app processes. Keep `<api-url>` for SDK `baseUrl` /
+`OMNARA_API_URL` and `<web-origin>` for conversation links.
 
 Select the org and project (`npx omnara whoami --json`,
 `npx omnara projects list --org <org-id> --json`; ask only if ambiguous), save
@@ -117,7 +127,7 @@ defaults, then wait for the reply:
 ## 5. Provision resources & rewrite code
 
 1. **Optional BYO model provider:** `npx omnara secrets create --owner-kind org ...`, `npx omnara model-providers create --preset anthropic ...`, `npx omnara models create ...`, `npx omnara grant models add --configured-model-id <mdl-id>`.
-2. **Secrets, skills, memory stores, pools/machines:** Create with `omnara secrets create` / `secrets mcp-oauth`, `memory-stores create`, and (if needed) `pools create` + `grant pools add` or `machines create` + `grant machines add`. Check `npx omnara skills list --json` before running `skills create` so existing live skills are not silently overwritten.
+2. **Secrets, skills, memory stores, pools/machines:** Create with `omnara secrets create` / `secrets mcp-oauth`, `memory-stores create`, and (if needed) `pools create` + `grant pools add` or `machines create` + `grant machines add`. Before running `skills create`, check each skill name against the exact collision key with `npx omnara skills list --owner-kind project --owner-project-id <project-id> --name <skill-name> --json` so existing live skills are not silently overwritten.
 3. **Profiles (subagents first, then parent):** Write `omnara/<name>.yaml` (`version: v1`), check `npx omnara profiles list --name <name> --json` (confirm before updating an existing profile), then `npx omnara profiles create --name <name> --file <path> --json` or `npx omnara profiles update <id> --file <path> --json`. Recreate schedules disabled with `npx omnara crons create --no-enabled ...`.
 4. **Client code:** Replace `client.beta.*` (`anthropic-beta: managed-agents-2026-04-01`) with `@omnara/sdk` configured with `createOmnaraClient({ baseUrl: process.env.OMNARA_API_URL, auth })` (or Bearer-authenticated REST calls): `sdk.createAgent`, `sdk.createAgentInput`, `sdk.cancelAgent`, `openAgentEventStream` (narrowing on `'event_kind' in frame`, `'tool_call_id' in frame`, `'event' in frame`), `createCustomToolWorker` (verify webhooks with `verifyEventWebhook` + run periodic paginated `worker.check()` recovery passes + authorize via `agentID`), and `sdk.listAgentInteractions` / `sdk.resolveAgentInteraction` (with `include_subagents: true` for multiagent sessions).
 

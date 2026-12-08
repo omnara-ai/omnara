@@ -83,7 +83,9 @@
             "pages": [
               "migrate/eve",
               "migrate/mastra",
-              "migrate/claude-managed-agents"
+              "migrate/claude-managed-agents",
+              "migrate/openai-agents",
+              "migrate/google-adk"
             ]
           },
           {

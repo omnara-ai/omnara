@@ -101,7 +101,7 @@ export async function handleWebhook(rawBody: string, headers: HeadersInit) {
 
 - **Privilege boundaries:** Keep `role: "user"` instructions as inputs rather than `instruction:`, use a restricted `type: profile` subagent instead of `type: self` when any tool sets `availableInSubagents: false`, keep constrained script wrappers as custom tools instead of `run_command`, and keep blocking hook checks in your backend (webhooks are async observers).
 - **Approval modes:** Omnara enforces `always_allow`, `always_ask`, and `always_deny` per tool. Map `once()`, `auto()`, or custom predicates to `always_ask` or handler-side checks.
-- **Dynamic files & per-user auth:** Pass per-launch `config_source` (or [update config mid-conversation](/events/sending-input#change-the-config-mid-conversation)) for dynamic system prompts or per-user MCP secrets, or run user-scoped calls in custom tools.
+- **Dynamic files & per-user auth:** Pass per-launch `config_source` (or [update config mid-conversation](/events/sending-input#change-the-config-mid-conversation)) for trusted dynamic system prompts or rotating credentials for the same principal. For per-user MCP credentials (`principalType: "user"`), never swap secrets mid-conversation on a shared agent—use one agent per user with per-launch `config_source`, or run user-scoped calls in backend custom tools.
 - **Workspace seed files (`sandbox/workspace/**`):** Use a custom pool image/startup script, [`git_credentials`](/agents/configuration#git-credentials), or a [memory store](/agents/configuration#memory-stores).
 - **Subagent machines & evals:** Omnara subagents share the parent's attached machines in separate timelines. Keep `evals/` targeting Omnara's API and export turns via [OpenTelemetry traces](/events/traces).
 
