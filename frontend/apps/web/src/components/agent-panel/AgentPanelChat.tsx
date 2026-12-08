@@ -23,6 +23,7 @@ import { AssistantWelcome } from './AssistantWelcome'
 import type { useAssistantDetails } from './useAssistantDetails'
 
 export function AgentPanelChat({
+  open,
   orgID,
   assistant,
   details,
@@ -30,6 +31,7 @@ export function AgentPanelChat({
   onPoint,
   cancelLocalTurnRef,
 }: {
+  open: boolean
   orgID: string
   assistant: MemberAssistant
   details: ReturnType<typeof useAssistantDetails>
@@ -52,7 +54,7 @@ export function AgentPanelChat({
   const managed = details.agent?.managed === true
   const hasOperateAccess = details.project?.access.can_operate === true && !archived && managed
   const canOperate = hasOperateAccess && !details.failed
-  usePageActions(scope, chat, currentActorId, page, canOperate, onPoint)
+  usePageActions(scope, chat, currentActorId, page, open && canOperate, onPoint)
   useLayoutEffect(() => {
     cancelLocalTurnRef.current = () => {
       if (!hasOperateAccess) return

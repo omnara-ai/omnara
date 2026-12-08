@@ -31,11 +31,11 @@ async function drag(page: Page, x: number, y: number, dx: number, dy: number) {
 
 async function expectDocked(
   panel: Locator,
-  launcher: Locator,
+  button: { x: number; y: number; width: number },
   size: { width: number; height: number },
 ) {
   await expect(async () => {
-    const [window, button] = await Promise.all([box(panel), box(launcher)])
+    const window = await box(panel)
     expectNear(window.x + window.width, button.x + button.width)
     expectNear(window.y + window.height, button.y - 12)
     expectNear(window.width, size.width)
@@ -189,23 +189,26 @@ test('creates an assistant, isolates it across organizations, and restores the s
   await page.reload()
   const launcher = page.getByRole('button', { name: 'Assistant', exact: true })
   await expect(launcher).toHaveAttribute('aria-expanded', 'false')
+  const home = await box(launcher)
   await launcher.click()
+  await expect(page.locator('[data-floating-launcher]')).toBeHidden()
   await expect(panel.getByText(question, { exact: true })).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('assistant-desktop.png') })
   const reset = panel.getByRole('button', { name: 'Reset size and position' })
   const move = panel.getByRole('button', { name: 'Move assistant' })
+  await move.click({ trial: true })
   const docked = await box(panel)
   await drag(page, docked.x + 8, docked.y + 8, -40, -24)
-  await expectDocked(panel, launcher, { width: docked.width + 40, height: docked.height + 24 })
+  await expectDocked(panel, home, { width: docked.width + 40, height: docked.height + 24 })
   await expect(reset).toBeVisible()
   await drag(page, docked.x - 32, docked.y - 16, 40, 24)
   await expect(reset).toHaveCount(0)
-  await expectDocked(panel, launcher, docked)
+  await expectDocked(panel, home, docked)
   await move.press('ArrowLeft')
   await expect(reset).toBeVisible()
   await move.press('ArrowRight')
   await expect(reset).toHaveCount(0)
-  await expectDocked(panel, launcher, docked)
+  await expectDocked(panel, home, docked)
   const handle = await box(move)
   await drag(page, handle.x + handle.width / 2, handle.y + handle.height / 2, -200, -40)
   await expect(reset).toBeVisible()
@@ -226,6 +229,14 @@ test('creates an assistant, isolates it across organizations, and restores the s
     expectNear(south ? end.y : end.y + end.height, south ? start.y : start.y + start.height)
   }
   const placed = await box(panel)
+  await panel.getByRole('button', { name: 'Close assistant' }).click()
+  await expect(launcher).toBeFocused()
+  await launcher.click()
+  await expect(async () => {
+    const reopened = await box(panel)
+    for (const side of ['x', 'y', 'width', 'height'] as const)
+      expectNear(reopened[side], placed[side])
+  }).toPass()
   await page.setViewportSize(mobile)
   await page.reload()
   await expect(panel).toBeInViewport({ ratio: 1 })
@@ -246,14 +257,15 @@ test('creates an assistant, isolates it across organizations, and restores the s
     'false',
   )
   await otherTab.close()
-  await reset.click()
+  await move.dblclick()
   await expect(move).toBeFocused()
   for (const reload of [false, true]) {
     if (reload) await page.reload()
-    await expect(launcher).toHaveAttribute('aria-expanded', 'true')
+    await expect(panel).toBeVisible()
     await expect(reset).toHaveCount(0)
-    await expectDocked(panel, launcher, docked)
+    await expectDocked(panel, home, docked)
   }
+  await panel.getByRole('button', { name: 'Close assistant' }).click()
   await page.goto(`/projects/${projectID}/agents/${created.agent_id}/chat`)
   await expect(page.getByRole('button', { name: orgName })).toBeVisible()
   await expectFloatingLauncher(

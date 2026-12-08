@@ -207,7 +207,9 @@ it('keeps creation pending across reopening and retries a lost response with the
   })
   async function reopen() {
     await click(dom.container.querySelector('[aria-label="Close assistant"]'))
-    expect(button('Create assistant')).toBeUndefined()
+    await waitForUI(() => {
+      expect(button('Create assistant')).toBeUndefined()
+    })
     await click(button('Assistant'))
   }
   await click(button('Create assistant'))

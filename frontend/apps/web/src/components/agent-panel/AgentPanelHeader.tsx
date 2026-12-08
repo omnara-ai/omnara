@@ -8,7 +8,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import type { useAssistantDetails } from './useAssistantDetails'
 
 export function AgentPanelHeader({
-  orgName,
   details,
   assistant,
   settings,
@@ -18,7 +17,6 @@ export function AgentPanelHeader({
   onSettings,
   onClose,
 }: {
-  orgName: string
   details: ReturnType<typeof useAssistantDetails>
   assistant: MemberAssistant | null
   settings: boolean
@@ -30,27 +28,26 @@ export function AgentPanelHeader({
 }) {
   const mover = useRef<HTMLButtonElement>(null)
   const name = details.agent?.agent.name
-  const projectName = details.project?.name
+  function reset() {
+    onReset()
+    mover.current?.focus()
+  }
   return (
-    <header className="flex shrink-0 items-center gap-2 border-b px-4 py-3">
+    <header className="flex shrink-0 items-center gap-2 border-b px-4 py-1">
       <div className="relative min-w-0 flex-1 content-center self-stretch">
         {assistant != null && (
-          <>
-            <p className="min-h-5 truncate text-sm font-medium">
-              {!details.isPending && (name == null || name === '' ? 'Your assistant' : name)}
-            </p>
-            <p className="text-muted-foreground truncate text-xs">
-              {projectName == null ? orgName : `${orgName} / ${projectName}`}
-            </p>
-          </>
+          <p className="min-h-5 truncate text-sm font-medium">
+            {!details.isPending && (name == null || name === '' ? 'Your assistant' : name)}
+          </p>
         )}
         <button
           ref={mover}
           type="button"
           aria-label="Move assistant"
-          title="Drag or use the arrow keys to move"
+          title="Drag or use the arrow keys to move, double-click to reset"
           className="focus-visible:ring-ring absolute inset-0 cursor-grab touch-none rounded-sm focus-visible:ring-2 active:cursor-grabbing"
           {...dragHandle}
+          onDoubleClick={reset}
         />
       </div>
       {custom && (
@@ -60,10 +57,7 @@ export function AgentPanelHeader({
               variant="ghost"
               size="icon"
               aria-label="Reset size and position"
-              onClick={() => {
-                onReset()
-                mover.current?.focus()
-              }}
+              onClick={reset}
             >
               <ArrowUturnLeftIcon className="size-4" />
             </Button>

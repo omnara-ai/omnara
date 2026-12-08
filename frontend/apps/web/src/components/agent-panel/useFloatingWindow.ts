@@ -6,9 +6,12 @@ import {
   useRef,
   useState,
 } from 'react'
+import { flushSync } from 'react-dom'
 import { z } from 'zod'
 
 import { readSession, writeSession } from '@/lib/storage'
+
+import { FloatingWindowMotion } from './orb-flight'
 
 const inset = 12
 const arrowSteps = new Map<string, [number, number]>([
@@ -55,6 +58,10 @@ function anchorOf(launcher: HTMLElement): Anchor {
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(Math.max(value, min), max)
+}
+
+function still() {
+  return matchMedia('(prefers-reduced-motion: reduce)').matches
 }
 
 function near(a: number, b: number) {
@@ -141,6 +148,7 @@ export function useFloatingWindow(
   storageKey: string,
 ) {
   const [saved, setSaved] = useState(() => load(storageKey))
+  const [landing, setLanding] = useState(false)
   const latest = useRef(saved)
   const gesture = useRef<{
     pointer: number
@@ -150,11 +158,14 @@ export function useFloatingWindow(
     anchor: Anchor
     next: Layout | null
   } | null>(null)
-  const flight = useRef<Animation | null>(null)
+  const [motion] = useState(() => new FloatingWindowMotion())
 
   useLayoutEffect(() => {
     if (target.current != null) show(target.current, latest.current)
-  }, [target])
+    return () => {
+      motion.cancel()
+    }
+  }, [target, motion])
 
   function update(next: SavedWindow) {
     latest.current = next
@@ -162,11 +173,9 @@ export function useFloatingWindow(
     writeSession(storageKey, JSON.stringify(next))
   }
 
-  function land() {
-    const flying = flight.current?.playState === 'running'
-    flight.current?.cancel()
-    flight.current = null
-    return flying
+  function gestureBounds(element: HTMLElement) {
+    if (motion.morphing) motion.cancel()
+    return element.getBoundingClientRect()
   }
 
   function commit({ position, size }: Layout) {
@@ -187,9 +196,9 @@ export function useFloatingWindow(
         if (!event.isPrimary || event.button !== 0) return
         if (target.current == null || launcher.current == null) return
         event.preventDefault()
-        const start = target.current.getBoundingClientRect()
+        const start = gestureBounds(target.current)
         const anchor = anchorOf(launcher.current)
-        const next = land() ? arrange(latest.current, start, anchor, [0, 0], corner) : null
+        const next = motion.cancel() ? arrange(latest.current, start, anchor, [0, 0], corner) : null
         if (next != null) show(target.current, next)
         gesture.current = {
           pointer: event.pointerId,
@@ -217,32 +226,55 @@ export function useFloatingWindow(
         const step = arrowSteps.get(event.key)
         if (step == null || target.current == null || launcher.current == null) return
         event.preventDefault()
-        const start = target.current.getBoundingClientRect()
-        land()
+        const start = gestureBounds(target.current)
+        motion.cancel()
         commit(arrange(latest.current, start, anchorOf(launcher.current), step, corner))
       },
     }
   }
 
+  function setOpen(open: boolean, done?: () => void) {
+    if (open === latest.current.open) return
+    const element = target.current
+    const home = launcher.current
+    const animate = element != null && home != null && !still()
+    flushSync(() => {
+      setLanding(!open && animate)
+      update({ ...latest.current, open })
+    })
+    if (!animate) {
+      motion.cancel()
+      done?.()
+      return
+    }
+    motion.morph(
+      element,
+      home,
+      open,
+      open
+        ? undefined
+        : () => {
+            flushSync(() => {
+              setLanding(false)
+            })
+            done?.()
+          },
+    )
+  }
+
   return {
     open: saved.open,
+    shown: saved.open || landing,
     custom: saved.position != null || saved.size != null,
-    setOpen: (open: boolean) => {
-      update({ ...latest.current, open })
-    },
+    setOpen,
     reset: () => {
       const element = target.current
-      if (element == null) return
+      if (element == null || (latest.current.position == null && latest.current.size == null))
+        return
       const before = element.getBoundingClientRect()
+      motion.cancel()
       commit(initial)
-      if (matchMedia('(prefers-reduced-motion: reduce)').matches) return
-      const after = element.getBoundingClientRect()
-      const offset = `translate(${px(before.left - after.left)}, ${px(before.top - after.top)})`
-      const scale = `scale(${String(before.width / after.width)}, ${String(before.height / after.height)})`
-      flight.current = element.animate(
-        { transform: [`${offset} ${scale}`, 'none'], transformOrigin: ['0 0', '0 0'] },
-        { duration: 180, easing: 'ease-out' },
-      )
+      if (!still()) motion.reset(element, before)
     },
     move: handle(null),
     resize: handle,

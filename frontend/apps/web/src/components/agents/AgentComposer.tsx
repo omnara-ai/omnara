@@ -28,6 +28,7 @@ import { useFileDrop } from './useFileDrop'
 
 const composerLayouts = {
   page: {
+    rows: undefined,
     form: 'p-2 pt-3',
     notices: '',
     body: '',
@@ -36,6 +37,7 @@ const composerLayouts = {
     stop: 'size-10 rounded-full px-0 sm:h-8 sm:w-auto sm:rounded-md sm:px-2.5 [&_[data-slot=button-label]]:hidden sm:[&_[data-slot=button-label]]:inline',
   },
   panel: {
+    rows: 1,
     form: 'p-1',
     notices: 'px-1 pt-2 empty:hidden',
     body: 'flex items-end gap-1',
@@ -69,7 +71,14 @@ function composerPlaceholder(
   return historyStatus === 'pending' ? 'Loading conversation…' : 'Message the agent…'
 }
 
-function ComposerNotice({ message, role }: { message: string | undefined; role?: 'alert' }) {
+function ComposerNotice({
+  error,
+  role,
+}: {
+  error: Error | string | null | undefined
+  role?: 'alert'
+}) {
+  const message = error instanceof Error ? error.message : error
   if (!message) return null
   return (
     <p role={role} className="text-destructive px-2 pb-2 text-xs break-words">
@@ -185,8 +194,9 @@ export function AgentComposer({
   const ready = !disabled && canOperate && chat.historyStatus === 'success'
   const busy = operation != null
   const submitting = operation === 'send'
-  const acceptsFiles = !hidden && ready && model != null && !busy
-  const canSend = ready && !busy && (text.trim() !== '' || attachments.length > 0)
+  const canCompose = ready && !busy
+  const acceptsFiles = canCompose && !hidden && model != null
+  const canSend = canCompose && (text.trim() !== '' || attachments.length > 0)
   const panel = variant === 'panel'
   const layout = composerLayouts[variant]
   const dragging = useFileDrop(
@@ -295,14 +305,14 @@ export function AgentComposer({
       )}
       <div className={layout.notices}>
         <AttachmentStrip attachments={attachments} disabled={busy} onRemove={removeAttachment} />
-        <ComposerNotice message={chat.error?.message} role="alert" />
-        <ComposerNotice message={cancelError?.message} />
-        <ComposerNotice message={attachmentError} role="alert" />
+        <ComposerNotice error={chat.error} role="alert" />
+        <ComposerNotice error={cancelError} />
+        <ComposerNotice error={attachmentError} role="alert" />
       </div>
       <div className={layout.body}>
         <Textarea
           variant="embedded"
-          rows={panel ? 1 : undefined}
+          rows={layout.rows}
           value={text}
           placeholder={composerPlaceholder(canOperate, chat.historyStatus)}
           className={layout.textarea}

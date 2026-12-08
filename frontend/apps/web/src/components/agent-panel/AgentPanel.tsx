@@ -12,7 +12,7 @@ import {
   useState,
 } from 'react'
 
-import { ChevronDown, MessageCircleQuestion } from '@/components/icons'
+import { MessageCircleQuestion } from '@/components/icons'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { containFileDrop } from '@/lib/file-drop-guard'
@@ -117,7 +117,11 @@ function Panel({
   const settings = settingsFor === assistant?.agent_id
   if (membership != null && settingsFor != null && !settings) setSettingsFor(null)
   const visible = floatingWindow.open
-  const details = useAssistantDetails(org.id, visible ? assistant : null, refetchMembership)
+  const details = useAssistantDetails(
+    org.id,
+    floatingWindow.shown ? assistant : null,
+    refetchMembership,
+  )
 
   function open(from: HTMLElement) {
     invoker.current = from
@@ -129,10 +133,13 @@ function Panel({
   }
   function close() {
     cancelLocalTurnRef.current?.()
-    floatingWindow.setOpen(false)
     setPointer(null)
-    const returnTo = invoker.current?.isConnected ? invoker.current : launcher.current
-    returnTo?.focus()
+    floatingWindow.setOpen(false, () => {
+      const focused = document.activeElement
+      if (focused !== document.body && !floating.current?.contains(focused)) return
+      const returnTo = invoker.current?.isConnected ? invoker.current : launcher.current
+      returnTo?.focus()
+    })
   }
   useEffect(() => {
     if (visible && invoker.current != null) floating.current?.focus()
@@ -153,13 +160,14 @@ function Panel({
         }}
       >
         <dialog
-          open={visible}
+          open={floatingWindow.shown}
+          inert={!visible}
           ref={floating}
           tabIndex={-1}
           id="agent-panel"
           aria-label="Assistant"
           className={cn(
-            'bg-background/65 forced-colors:bg-background [@media(prefers-reduced-transparency:reduce)]:bg-background animate-in fade-in-0 animation-duration-[var(--duration-panel)] relative m-0 hidden max-h-[40rem] min-h-0 w-full max-w-[27.5rem] min-w-0 flex-col overflow-hidden rounded-2xl border p-0 shadow-xl backdrop-blur-xs outline-none open:flex motion-reduce:animate-none sm:max-h-[min(40rem,65svh)]',
+            'bg-background/65 forced-colors:bg-background [@media(prefers-reduced-transparency:reduce)]:bg-background relative m-0 hidden max-h-[40rem] min-h-0 w-full max-w-[27.5rem] min-w-0 flex-col overflow-hidden rounded-2xl border p-0 shadow-xl backdrop-blur-xs outline-none open:flex sm:max-h-[min(40rem,65svh)]',
             assistant != null && 'flex-1',
           )}
           onCancel={(event) => {
@@ -192,15 +200,15 @@ function Panel({
             className={cn(corner, 'right-0 bottom-0 cursor-nwse-resize pointer-coarse:rotate-180')}
             {...floatingWindow.resize('se')}
           />
-          {visible && (
+          {floatingWindow.shown && (
             <div
               role="presentation"
+              data-floating-content
               className="flex min-h-0 flex-1 flex-col"
               onDragOver={containFileDrop}
               onDrop={containFileDrop}
             >
               <AgentPanelHeader
-                orgName={org.name}
                 details={details}
                 assistant={assistant}
                 settings={settings}
@@ -213,6 +221,7 @@ function Panel({
                 }}
               />
               <PanelContents
+                open={visible}
                 create={create}
                 pending={pending}
                 retry={recheck ?? details.retry}
@@ -231,20 +240,16 @@ function Panel({
             <Button
               ref={launcher}
               data-floating-launcher
+              inert={floatingWindow.shown}
               size="icon"
-              className="size-11 rounded-full shadow-lg"
+              className={cn('size-11 rounded-full shadow-lg', floatingWindow.shown && 'invisible')}
               aria-expanded={visible}
               aria-controls="agent-panel"
               onClick={(event) => {
-                if (visible) close()
-                else open(event.currentTarget)
+                open(event.currentTarget)
               }}
             >
-              {visible ? (
-                <ChevronDown className="size-5" />
-              ) : (
-                <MessageCircleQuestion className="size-5" />
-              )}
+              <MessageCircleQuestion className="size-5" />
               <span className="sr-only">Assistant</span>
             </Button>
           </TooltipTrigger>
@@ -263,6 +268,7 @@ function Panel({
 }
 
 function PanelContents({
+  open,
   create,
   pending,
   retry,
@@ -273,6 +279,7 @@ function PanelContents({
   onPoint,
   cancelLocalTurnRef,
 }: {
+  open: boolean
   create: ReturnType<typeof useCreateAssistantAgent>
   pending: boolean
   retry: () => void
@@ -324,6 +331,7 @@ function PanelContents({
           >
             <AgentPanelChat
               key={assistant.agent_id}
+              open={open}
               orgID={org.id}
               assistant={assistant}
               details={details}

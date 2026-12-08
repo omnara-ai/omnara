@@ -364,23 +364,23 @@ it.each([undefined, 'agent', 'project'] as const)(
 )
 
 it('loads the selected assistant and its project directly', async () => {
-  const { api, org, projectPath, projectsPath, titles, open } = await mountPanel()
+  const { api, projectPath, projectsPath, titles, open } = await mountPanel()
   await open()
   await waitForUI(() => {
-    expect(titles()).toEqual(['Omnara assistant', `${org.name} / Default`])
+    expect(titles()).toEqual(['Omnara assistant'])
   })
   expect(api.requestsTo('GET', projectPath)).toHaveLength(1)
   expect(api.requestsTo('GET', projectsPath)).toHaveLength(0)
 })
 
 it('keeps the conversation read-only in a project the member cannot operate', async () => {
-  const { org, titles, open } = await mountPanel({
+  const { titles, open } = await mountPanel({
     canOperate: false,
     history: { inputKind: 'config_change', hasOlder: false },
   })
   await open()
   await waitForUI(() => {
-    expect(titles()).toEqual(['Omnara assistant', `${org.name} / Default`])
+    expect(titles()).toEqual(['Omnara assistant'])
     expect(dom.container.textContent).toContain('How can I help?')
   })
   expect(dom.container.querySelector('textarea')?.disabled).toBe(true)
@@ -572,8 +572,24 @@ it('opens the assistant from the overview slot and returns focus to it', async (
     slot.click()
   })
   expect(button('Disconnect')).toBeDefined()
+  const dialog = dom.container.querySelector('dialog')
   act(() => {
     button('Close assistant').click()
+  })
+  expect(dialog?.hasAttribute('inert')).toBe(true)
+  act(() => {
+    slot.click()
+  })
+  await act(async () => {
+    await Promise.allSettled((dialog?.getAnimations() ?? []).map((animation) => animation.finished))
+  })
+  expect(dialog?.open).toBe(true)
+  expect(dialog?.hasAttribute('inert')).toBe(false)
+  act(() => {
+    button('Close assistant').click()
+  })
+  await waitForUI(() => {
+    expect(dialog?.open).toBe(false)
   })
   expect(document.activeElement).toBe(slot)
   setConnected(false)
@@ -583,23 +599,31 @@ it('opens the assistant from the overview slot and returns focus to it', async (
   })
 })
 
-it('restores a resized window without taking focus and returns it to its default size on reset', async () => {
-  const { button } = await mountPanel({
-    savedWindow: JSON.stringify({ open: true, position: null, size: { width: 360, height: 420 } }),
-  })
-  const dialog = dom.container.querySelector('dialog')
-  expect(dialog?.open).toBe(true)
-  expect(dialog?.style.height).toBe('420px')
-  expect(document.activeElement).toBe(document.body)
-  const reset = button('Reset size and position')
-  expect(reset.textContent.trim()).toBe('')
-  act(() => {
-    reset.click()
-  })
-  expect(reset.isConnected).toBe(false)
-  expect(document.activeElement).toBe(button('Move assistant'))
-  expect(dialog?.style.cssText).toBe('')
-})
+it.each(['icon', 'header'])(
+  'restores a resized window without taking focus, then resets it using the %s',
+  async (source) => {
+    const { button } = await mountPanel({
+      savedWindow: JSON.stringify({
+        open: true,
+        position: null,
+        size: { width: 360, height: 420 },
+      }),
+    })
+    const dialog = dom.container.querySelector('dialog')
+    expect(dialog?.open).toBe(true)
+    expect(dialog?.style.height).toBe('420px')
+    expect(document.activeElement).toBe(document.body)
+    const reset = button('Reset size and position')
+    expect(reset.textContent.trim()).toBe('')
+    act(() => {
+      if (source === 'icon') reset.click()
+      else button('Move assistant').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    })
+    expect(reset.isConnected).toBe(false)
+    expect(document.activeElement).toBe(button('Move assistant'))
+    expect(dialog?.style.cssText).toBe('')
+  },
+)
 
 it.each([
   ['me', 'membership'],
