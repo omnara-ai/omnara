@@ -23,9 +23,9 @@ const (
 )
 
 type ModelUsageSeriesFilter struct {
-	OrgIDs     []uuid.UUID
+	OrgID      uuid.UUID
 	ProjectIDs []uuid.UUID
-	// AllProjects reads every project in OrgIDs, deleted ones included, in place
+	// AllProjects reads every project in OrgID, deleted ones included, in place
 	// of ProjectIDs.
 	AllProjects             bool
 	AgentProfileIDs         []uuid.UUID
@@ -95,12 +95,10 @@ func UsageBucketStarts(
 	}
 }
 
-// usageHourStarts steps whole elapsed hours from the local hour containing
+// usageHourStarts steps whole elapsed hours from the UTC hour containing
 // since, so repeated and skipped daylight-saving hours stay one hour wide.
 func usageHourStarts(since, until time.Time, limit int) ([]time.Time, bool) {
-	start := since.Add(-time.Duration(since.Minute())*time.Minute -
-		time.Duration(since.Second())*time.Second -
-		time.Duration(since.Nanosecond()))
+	start := since.Truncate(time.Hour)
 	starts := []time.Time{}
 	for len(starts) == 0 || start.Before(until) {
 		if len(starts) == limit {
@@ -122,11 +120,6 @@ func usageDayStart(year int, month time.Month, day int, location *time.Location)
 }
 
 func (filter ModelUsageSeriesFilter) validate() error {
-	// With no projects there is nothing to read, so a caller without any
-	// memberships gets an empty series rather than an error.
-	if len(filter.OrgIDs) == 0 && (len(filter.ProjectIDs) > 0 || filter.AllProjects) {
-		return errors.New("usage series orgs are required")
-	}
 	if filter.AllProjects && len(filter.ProjectIDs) > 0 {
 		return errors.New("usage series cannot combine all projects with project ids")
 	}
@@ -152,8 +145,8 @@ func (filter ModelUsageSeriesFilter) projectIDs() []uuid.UUID {
 	return filter.ProjectIDs
 }
 
-// FirstModelUsageAt returns when the earliest model call matching filter was
-// made, or false when none match.
+// FirstModelUsageAt returns the hour of the earliest model call in filter's
+// scope before filter.Until, or false when there is none.
 func (s *Store) FirstModelUsageAt(ctx context.Context, filter ModelUsageSeriesFilter) (time.Time, bool, error) {
 	if err := filter.validate(); err != nil {
 		return time.Time{}, false, err
@@ -162,9 +155,8 @@ func (s *Store) FirstModelUsageAt(ctx context.Context, filter ModelUsageSeriesFi
 		return time.Time{}, false, nil
 	}
 	first, err := s.q.FirstModelCallUsageAt(ctx, dbsqlc.FirstModelCallUsageAtParams{
-		OrgIds:                  filter.OrgIDs,
+		OrgID:                   filter.OrgID,
 		ProjectIds:              filter.projectIDs(),
-		Since:                   filter.Since,
 		Until:                   filter.Until,
 		AgentProfileIds:         filter.AgentProfileIDs,
 		IncludeProfileSubagents: filter.IncludeProfileSubagents,
@@ -192,6 +184,10 @@ func (s *Store) SumModelUsageSeries(
 	if !slices.IsSortedFunc(bucketStarts, time.Time.Compare) || !bucketStarts[len(bucketStarts)-1].Before(filter.Until) {
 		return ModelUsageSeries{}, errors.New("usage series buckets must ascend and start before until")
 	}
+	since := bucketStarts[0]
+	if filter.Since != nil {
+		since = *filter.Since
+	}
 	series := ModelUsageSeries{BucketStarts: bucketStarts, Rows: []ModelUsageSeriesRow{}}
 	if filter.empty() {
 		totals, err := sumModelUsageTotals(nil)
@@ -200,9 +196,9 @@ func (s *Store) SumModelUsageSeries(
 	}
 	rows, err := s.q.SumModelCallUsageByBucket(ctx, dbsqlc.SumModelCallUsageByBucketParams{
 		BucketStarts:            bucketStarts,
-		OrgIds:                  filter.OrgIDs,
+		OrgID:                   filter.OrgID,
 		ProjectIds:              filter.projectIDs(),
-		Since:                   filter.Since,
+		Since:                   since,
 		Until:                   filter.Until,
 		AgentProfileIds:         filter.AgentProfileIDs,
 		IncludeProfileSubagents: filter.IncludeProfileSubagents,
@@ -251,16 +247,8 @@ func (s *Store) SumModelUsageSeries(
 	if err != nil {
 		return ModelUsageSeries{}, err
 	}
-	series.ActiveAgents, err = s.q.CountAgentsWithModelCalls(ctx, dbsqlc.CountAgentsWithModelCallsParams{
-		OrgIds:                  filter.OrgIDs,
-		ProjectIds:              filter.projectIDs(),
-		Since:                   filter.Since,
-		Until:                   filter.Until,
-		AgentProfileIds:         filter.AgentProfileIDs,
-		IncludeProfileSubagents: filter.IncludeProfileSubagents,
-	})
-	if err != nil {
-		return ModelUsageSeries{}, fmt.Errorf("count agents with model calls: %w", err)
+	if len(rows) > 0 {
+		series.ActiveAgents = rows[0].ActiveAgents
 	}
 	return series, nil
 }

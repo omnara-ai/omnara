@@ -137,6 +137,18 @@ func TestUsageRoutes(t *testing.T) {
 		assertUsageTotals(t, path+" parent", usage[parentID], wholeTree)
 		assertUsageTotals(t, path+" child", usage[childID], childTree)
 	}
+
+	merged, err := store.Identity().MergeHourlyModelCosts(ctx, 10_000)
+	require.NoError(t, err)
+	require.Equal(t, int64(3), merged)
+	assertUsageReport(t, get(parentPath+"/usage?include_subagents=true"), wholeTree)
+	assertUsageReport(t, get(profilePath+"/usage?include_subagents=true"), wholeTree)
+	assertUsageReport(t, get(orgUsagePath), wholeTree)
+	mergedStats := profileStats(project.ProjectPath + "/agent-profiles?include_stats=true")
+	assertUsageTotals(t, "merged profile stats", testutil.RequireType[map[string]any](t, mergedStats["usage"]),
+		wholeTree)
+	assertUsageTotals(t, "merged agent list",
+		agentUsage(project.ProjectPath + "/agents?include_subagents=true&include_usage=true")[parentID], wholeTree)
 	for _, scope := range []struct {
 		path string
 		want expectedUsage
@@ -217,7 +229,7 @@ func TestUsageRoutes(t *testing.T) {
 
 	// A deleted project's past usage still counts for org admins, who see the
 	// whole org, but no longer for members who could read it.
-	_, err := store.Organizations().DeleteProject(ctx, project.OrgUUID, project.ProjectUUID,
+	_, err = store.Organizations().DeleteProject(ctx, project.OrgUUID, project.ProjectUUID,
 		httpUserPrincipal(project.AdminUserUUID))
 	require.NoError(t, err, "delete project")
 	assertUsageReport(t, get(orgUsagePath), wholeTree)

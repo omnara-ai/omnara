@@ -860,7 +860,7 @@ export const getOrgUsageTimeseriesQueryKey = (options: Options<GetOrgUsageTimese
 /**
  * Get usage timeseries
  *
- * Buckets model usage over time for one metric, optionally broken down by configured model or agent profile. Covers every project the caller can read in the organization; `project_ids` and `agent_profile_ids` narrow that scope. Buckets are calendar days, weeks (starting Monday), or months in `timezone`.
+ * Buckets model usage over time for one metric, optionally broken down by configured model or agent profile. Covers every project the caller can read in the organization; `project_ids` and `agent_profile_ids` narrow that scope. Buckets are hours, calendar days, weeks (starting Monday), or months in `timezone`.
  */
 export const getOrgUsageTimeseriesOptions = (options: Options<GetOrgUsageTimeseriesData>): UnusedSkipTokenOptions<GetOrgUsageTimeseriesResponse, GetOrgUsageTimeseriesError, GetOrgUsageTimeseriesResponse, ReturnType<typeof getOrgUsageTimeseriesQueryKey>> & { queryKey: DataTag<ReturnType<typeof getOrgUsageTimeseriesQueryKey>, GetOrgUsageTimeseriesResponse, GetOrgUsageTimeseriesError> } => queryOptions<GetOrgUsageTimeseriesResponse, GetOrgUsageTimeseriesError, GetOrgUsageTimeseriesResponse, ReturnType<typeof getOrgUsageTimeseriesQueryKey>>({
     queryFn: async ({ queryKey, signal }) => {

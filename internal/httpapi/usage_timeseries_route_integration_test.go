@@ -135,11 +135,13 @@ func TestGetOrgUsageTimeseries(t *testing.T) {
 	})
 	profileOnly := get(project.AdminToken, window(url.Values{"agent_profile_ids": {firstProfileID}}), http.StatusOK)
 	assertUsageTotals(t, "profile", overviewUsageObject(t, profileOnly, "totals"), firstOnly)
+	assertOverviewActiveAgents(t, profileOnly, 1)
 	withSubagents := get(project.AdminToken, window(url.Values{
 		"agent_profile_ids": {firstProfileID}, "include_subagents": {"true"},
 	}), http.StatusOK)
 	assertUsageTotals(t, "profile with subagents", overviewUsageObject(t, withSubagents, "totals"),
 		addExpectedUsage(firstOnly, childOnly))
+	assertOverviewActiveAgents(t, withSubagents, 1)
 	allTime := get(project.AdminToken, url.Values{"timezone": {zone}}, http.StatusOK)
 	allTimeStarts := testutil.RequireType[[]any](t, allTime["bucket_starts"])
 	if allTime["interval"] != "day" || len(allTimeStarts) != 1 ||
@@ -227,6 +229,87 @@ func TestGetOrgUsageTimeseries(t *testing.T) {
 	get(otherOrg.AdminToken, window(nil), http.StatusNotFound)
 	otherUsage := getIn(otherOrg.OrgID, otherOrg.AdminToken, window(nil), http.StatusOK)
 	assertUsageTotals(t, "other org", overviewUsageObject(t, otherUsage, "totals"), nothing)
+	assertOverviewActiveAgents(t, otherUsage, 0)
+}
+
+func TestUsageWindowsMustFallOnUTCHours(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := openIntegrationDB(t, ctx)
+	handler := newIntegrationServer(pool)
+	store := integrationStoreForHandler(t, handler)
+	project := bootstrapPublicHTTPProject(t, handler, "usage-utc-hours")
+	agent := createHTTPRuntimeAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID,
+		"usage-utc-hours")
+	recordHTTPModelUsageForAgent(t, ctx, store, project.OrgUUID, project.ProjectUUID, project.AdminUserUUID,
+		agent.Agent, modelenvelope.Usage{InputTokens: 10, UncachedInputTokens: 10, OutputTokens: 5}, "0.5")
+	admin := authHeaders(project.AdminToken)
+	var hour time.Time
+	require.NoError(t, pool.QueryRow(ctx, `SELECT date_trunc('hour', created_at, 'UTC') FROM model_call_contexts
+WHERE agent_id = $1`, agent.Agent.ID).Scan(&hour))
+	hour = hour.UTC()
+	window := func(since, until time.Time) url.Values {
+		return url.Values{"since": {since.Format(time.RFC3339)}, "until": {until.Format(time.RFC3339)}}
+	}
+	for _, path := range []string{"/api/v1/orgs/" + project.OrgID + "/usage", project.ProjectPath + "/usage"} {
+		report := requestJSONWithHeaders(t, handler, http.MethodGet, path+"?"+window(hour, hour.Add(time.Hour)).Encode(),
+			"", "", http.StatusOK, admin)
+		require.Equal(t, float64(1), overviewUsageObject(t, report, "totals")["model_calls"], path)
+		for _, query := range []url.Values{
+			window(hour.Add(30*time.Minute), hour.Add(2*time.Hour)),
+			window(hour, hour.Add(90*time.Minute)),
+		} {
+			requestJSONWithHeaders(t, handler, http.MethodGet, path+"?"+query.Encode(), "", "", http.StatusBadRequest,
+				admin)
+		}
+	}
+	requestJSONWithHeaders(t, handler, http.MethodGet, project.ProjectPath+"/agent-profiles?"+url.Values{
+		"include_stats": {"true"}, "stats_since": {hour.Add(time.Minute).Format(time.RFC3339)},
+	}.Encode(), "", "", http.StatusBadRequest, admin)
+	merged, err := store.Identity().MergeHourlyModelCosts(ctx, 10_000)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), merged)
+	hourly := url.Values{"since": {hour.Format(time.RFC3339)}, "interval": {"hour"}}
+	before := time.Now()
+	defaulted := requestJSONWithHeaders(t, handler, http.MethodGet, orgUsageTimeseriesPath(project.OrgID, hourly),
+		"", "", http.StatusOK, admin)
+	after := time.Now()
+	require.Equal(t, float64(1), overviewUsageObject(t, defaulted, "totals")["model_calls"])
+	until := parseOverviewUsageTime(t, defaulted["until"])
+	require.True(t, until.Equal(before.Truncate(time.Hour).Add(time.Hour)) ||
+		until.Equal(after.Truncate(time.Hour).Add(time.Hour)), "the default until ends the current UTC hour: %v", until)
+	hourly.Set("until", until.Format(time.RFC3339))
+	passedBack := requestJSONWithHeaders(t, handler, http.MethodGet, orgUsageTimeseriesPath(project.OrgID, hourly),
+		"", "", http.StatusOK, admin)
+	require.Equal(t, defaulted["totals"], passedBack["totals"], "the returned until can be passed back")
+	for _, test := range []struct {
+		timezone, interval string
+		status             int
+	}{
+		{"America/New_York", "day", http.StatusOK},
+		{"Etc/GMT-1", "hour", http.StatusOK},
+		{"Asia/Kolkata", "day", http.StatusBadRequest},
+		{"Asia/Kolkata", "hour", http.StatusBadRequest},
+	} {
+		query := window(hour.Add(-48*time.Hour), hour.Add(time.Hour))
+		query.Set("timezone", test.timezone)
+		query.Set("interval", test.interval)
+		series := requestJSONWithHeaders(t, handler, http.MethodGet, orgUsageTimeseriesPath(project.OrgID, query),
+			"", "", test.status, admin)
+		if test.status == http.StatusOK {
+			require.Equal(t, float64(1), overviewUsageObject(t, series, "totals")["model_calls"],
+				"%s %s", test.timezone, test.interval)
+		}
+	}
+	for until, status := range map[string]int{
+		"2026-04-04T14:00:00Z": http.StatusOK,
+		"2026-04-04T17:00:00Z": http.StatusBadRequest,
+	} {
+		query := url.Values{"since": {"2026-04-04T11:00:00Z"}, "until": {until},
+			"timezone": {"Australia/Lord_Howe"}, "interval": {"hour"}}
+		requestJSONWithHeaders(t, handler, http.MethodGet, orgUsageTimeseriesPath(project.OrgID, query), "", "",
+			status, admin)
+	}
 }
 
 func orgUsageTimeseriesPath(orgID string, query url.Values) string {

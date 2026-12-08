@@ -161,6 +161,23 @@ WHERE id = $1
 	assertPgConstraint(t, err, "23514", "model_call_contexts_effective_cost_valid")
 }
 
+func TestModelCallContextDatabaseGuardsRejectPartialInputSum(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fixture, _, claim := newStartedNormalModelCallTestFixture(t, ctx, "input_split_guard")
+	_, err := fixture.Store.pool.Exec(ctx, `
+UPDATE model_call_contexts
+SET state = 'succeeded',
+    api_format = 'openai-chat-completions',
+    api_variant = 'openrouter',
+    input_tokens_total = 10,
+    uncached_input_tokens = 4,
+    completed_at = statement_timestamp()
+WHERE id = $1
+`, claim.Context.ID)
+	assertPgConstraint(t, err, "23514", "model_call_contexts_input_split")
+}
+
 func TestModelCallContextIdentityIndexesRejectDuplicateLogicalContexts(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
