@@ -46,7 +46,7 @@ function createHost() {
 
 export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: ReactNode }) {
   const query = useCurrentOrgMembership(org.id)
-  const membership = useReadableAssistantData(query)
+  const { data: membership } = useReadableAssistantData(query)
   const assistant = membership?.assistant ?? null
   const [visibility, setVisibility] = useState<'closed' | 'open' | 'tucked'>('closed')
   const [settingsFor, setSettingsFor] = useState<string | null>(null)
@@ -219,21 +219,20 @@ function PanelContents({
   const route = useRouterState({ select: (state) => state.matches.at(-1)?.fullPath })
   const params = useParams({ strict: false })
   const assistant = membership?.assistant
-  const missingAgent = assistant != null && details.agent == null && !settings
-  if (query.isPending || (missingAgent && details.isPending))
+  const missing = assistant != null && (details.agent == null || details.project == null)
+  if (query.isPending || (missing && !settings && details.isPending))
     return <p className="text-muted-foreground p-4 text-sm">Loading assistant…</p>
-  if (membership == null || missingAgent) {
-    const retry = missingAgent ? details.refetch : query.refetch
+  if (membership == null || (missing && !settings)) {
     return (
       <div className="p-4">
         <p role="alert">Could not load your assistant.</p>
-        <Button variant="outline" onClick={() => void retry()}>
+        <Button variant="outline" onClick={details.retry}>
           Try again
         </Button>
       </div>
     )
   }
-  if (assistant == null || details.agent == null) {
+  if (assistant == null || missing) {
     return (
       <CatchBoundary getResetKey={() => 'setup'} errorComponent={PanelContentError}>
         <Suspense

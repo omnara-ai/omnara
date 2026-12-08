@@ -179,63 +179,51 @@ it.each([
   }
 })
 
-it.each(['create', 'membership'] as const)(
-  'reuses the creation key after losing the %s response',
-  async (failure) => {
-    let createsStarted = 0
-    const offline = () =>
-      jsonResponse({ code: 'service_unavailable', error: 'Temporarily offline' }, 503)
-    const api = await render([
-      {
-        method: 'POST',
-        path: createPath,
-        respond: () => {
-          createsStarted++
-          if (failure === 'create' && createsStarted === 1) return offline()
-          return jsonResponse({ agent_id: fakeId('agt') })
-        },
-      },
-      {
-        method: 'GET',
-        path: membershipPath,
-        respond: () =>
-          failure === 'membership' && createsStarted === 1 ? offline() : jsonResponse(membership),
-      },
-    ])
-    expect(document.getElementById('panel-organization')).toBeNull()
-    await waitForUI(() => {
-      expect(document.getElementById('panel-project')?.textContent).toContain('Default')
-      expect(button('Create assistant')?.disabled).toBe(false)
+it('reuses the creation key after losing the create response', async () => {
+  let createsStarted = 0
+  const api = await render([
+    {
+      method: 'POST',
+      path: createPath,
+      respond: () =>
+        ++createsStarted === 1
+          ? jsonResponse({ code: 'service_unavailable', error: 'Temporarily offline' }, 503)
+          : jsonResponse({ agent_id: fakeId('agt') }),
+    },
+  ])
+  expect(document.getElementById('panel-organization')).toBeNull()
+  await waitForUI(() => {
+    expect(document.getElementById('panel-project')?.textContent).toContain('Default')
+    expect(button('Create assistant')?.disabled).toBe(false)
+  })
+  await click(button('Create assistant'))
+  await waitForUI(() => {
+    expect(dom.container.textContent).toContain('Temporarily offline')
+  })
+  await click(button('Create assistant'))
+  const creates = () => api.requestsTo('POST', createPath)
+  await waitForUI(() => {
+    expect(creates()).toHaveLength(2)
+  })
+  const [original, retry] = creates()
+  const firstKey = original?.headers.get('Idempotency-Key')
+  expect(firstKey).toBeTruthy()
+  expect(retry?.headers.get('Idempotency-Key')).toBe(firstKey)
+  for (const request of creates()) {
+    expect(schemas.zCreateAssistantAgentRequest.parse(request.body)).toEqual({
+      project_id: first.id,
+      model_id: grant.model.id,
     })
-    await click(button('Create assistant'))
-    await waitForUI(() => {
-      expect(dom.container.textContent).toContain('Temporarily offline')
-    })
-    await click(button('Create assistant'))
-    const creates = () => api.requestsTo('POST', createPath)
-    await waitForUI(() => {
-      expect(creates()).toHaveLength(2)
-    })
-    const [original, retry] = creates()
-    const firstKey = original?.headers.get('Idempotency-Key')
-    expect(firstKey).toBeTruthy()
-    expect(retry?.headers.get('Idempotency-Key')).toBe(firstKey)
-    for (const request of creates()) {
-      expect(schemas.zCreateAssistantAgentRequest.parse(request.body)).toEqual({
-        project_id: first.id,
-        model_id: grant.model.id,
-      })
-    }
-    await waitForUI(() => {
-      expect(button('Create assistant')?.disabled).toBe(false)
-    })
-    await click(button('Create assistant'))
-    await waitForUI(() => {
-      expect(creates()).toHaveLength(3)
-    })
-    expect(creates()[2]?.headers.get('Idempotency-Key')).not.toBe(firstKey)
-  },
-)
+  }
+  await waitForUI(() => {
+    expect(button('Create assistant')?.disabled).toBe(false)
+  })
+  await click(button('Create assistant'))
+  await waitForUI(() => {
+    expect(creates()).toHaveLength(3)
+  })
+  expect(creates()[2]?.headers.get('Idempotency-Key')).not.toBe(firstKey)
+})
 
 it('creates and connects an assistant using the first tool-capable model on a later grant page', async () => {
   visible = [first]

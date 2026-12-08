@@ -11,7 +11,7 @@ import {
   getAgentQueryKey,
   getCurrentOrgMembershipQueryKey,
   getCurrentUserQueryKey,
-  listVisibleProjectsInfiniteQueryKey,
+  getProjectQueryKey,
 } from '@omnara/sdk/tanstack'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
@@ -43,14 +43,14 @@ function Home() {
 
 async function mountPanel({
   actorsUnavailable = false,
+  archived = false,
   history,
   canOperate = true,
-  agentGone,
 }: {
   actorsUnavailable?: boolean
+  archived?: boolean
   history?: { inputKind: 'config_change' | 'control'; hasOlder: boolean }
   canOperate?: boolean
-  agentGone?: number
 } = {}) {
   const org = currentUserOrg()
   const projectID = fakeId('proj')
@@ -81,8 +81,8 @@ async function mountPanel({
     assistant_setup_pending: false,
   }
   const disconnected = { ...connected, assistant: null }
-  let membership = agentGone == null ? connected : disconnected
-  const status = { membership: 200, agent: agentGone ?? 200, projects: 200 }
+  let membership = connected
+  const status = { membership: 200, agent: 200, project: 200 }
   const membershipPath = `/api/v1/orgs/${org.id}/members/me`
   const api = fakeApi([
     {
@@ -100,7 +100,7 @@ async function mountPanel({
                 id: agentID,
                 org_id: org.id,
                 project_id: projectID,
-                state: 'active',
+                state: archived ? 'archived' : 'active',
                 name: 'Omnara assistant',
                 created_at: '2026-12-01T00:00:00Z',
                 updated_at: '2026-12-01T00:00:00Z',
@@ -181,17 +181,16 @@ async function mountPanel({
     },
     {
       method: 'GET',
+      path: projectPath,
+      respond: () =>
+        status.project === 200
+          ? jsonResponse(project)
+          : jsonResponse({ error: 'Refresh failed' }, status.project),
+    },
+    {
+      method: 'GET',
       path: projectsPath,
-      respond: ({ url }) => {
-        if (status.projects !== 200)
-          return jsonResponse({ error: 'Refresh failed' }, status.projects)
-        return url.searchParams.get('cursor') === 'home'
-          ? jsonResponse({ data: [project], next_cursor: 'rest' })
-          : jsonResponse({
-              data: [{ ...project, id: `proj_${'b'.repeat(26)}`, name: 'Other' }],
-              next_cursor: 'home',
-            })
-      },
+      respond: () => jsonResponse({ data: [project], next_cursor: null }),
     },
     {
       method: 'GET',
@@ -222,7 +221,7 @@ async function mountPanel({
   const keys = {
     membership: getCurrentOrgMembershipQueryKey({ client, path: { orgID: org.id } }),
     agent: getAgentQueryKey({ client, path: { orgID: org.id, projectID, agentID } }),
-    projects: listVisibleProjectsInfiniteQueryKey({ client, path: { orgID: org.id } }),
+    project: getProjectQueryKey({ client, path: { orgID: org.id, projectID } }),
   }
   cache.setQueryData(keys.membership, connected)
   cache.setQueryData(getCurrentUserQueryKey({ client }), currentUser([org]))
@@ -265,10 +264,8 @@ async function mountPanel({
     )
     await router.load()
   })
-  const changeSlot = () => {
-    act(() => {
-      cache.setQueryData(keys.membership, disconnected)
-    })
+  const disconnectElsewhere = () => {
+    membership = disconnected
   }
   const refreshPanel = async (code: number, resource: keyof typeof keys = 'membership') => {
     status[resource] = code
@@ -287,19 +284,26 @@ async function mountPanel({
     api,
     org,
     agentPath,
+    projectPath,
     projectsPath,
     membershipPath,
     historyRequests: () => api.requestsTo('GET', historyPath),
     titles: () => [...dom.container.querySelectorAll('header p')].map((line) => line.textContent),
     button,
     router,
-    changeSlot,
+    disconnectElsewhere,
+    status,
     refreshPanel,
+    retry: () => {
+      act(() => {
+        button('Try again').click()
+      })
+    },
     open,
   }
 }
 
-it.each([undefined, 'agent', 'projects'] as const)(
+it.each([undefined, 'agent', 'project'] as const)(
   'closes a local send after a detail refetch error (prior access denial: %s)',
   async (denied) => {
     const { api, agentPath, button, refreshPanel, open } = await mountPanel({
@@ -321,7 +325,7 @@ it.each([undefined, 'agent', 'projects'] as const)(
     if (denied != null) await refreshPanel(403, denied)
     await refreshPanel(503, 'agent')
     await waitForUI(() => {
-      if (denied === 'agent') {
+      if (denied != null) {
         expect(dom.container.querySelector('textarea')).toBeNull()
       } else {
         expect(dom.container.querySelector('textarea')?.disabled).toBe(true)
@@ -340,15 +344,14 @@ it.each([undefined, 'agent', 'projects'] as const)(
   },
 )
 
-it('names the assistant from its agent and the project page that holds it', async () => {
-  const { api, org, projectsPath, titles, open } = await mountPanel()
+it('loads the selected assistant and its project directly', async () => {
+  const { api, org, projectPath, projectsPath, titles, open } = await mountPanel()
   await open()
   await waitForUI(() => {
     expect(titles()).toEqual(['Omnara assistant', `${org.name} / Default`])
   })
-  expect(
-    api.requestsTo('GET', projectsPath).map(({ url }) => url.searchParams.get('cursor')),
-  ).toEqual([null, 'home'])
+  expect(api.requestsTo('GET', projectPath)).toHaveLength(1)
+  expect(api.requestsTo('GET', projectsPath)).toHaveLength(0)
 })
 
 it('keeps the conversation read-only in a project the member cannot operate', async () => {
@@ -364,10 +367,63 @@ it('keeps the conversation read-only in a project the member cannot operate', as
   expect(dom.container.querySelector('textarea')?.disabled).toBe(true)
 })
 
+it.each(['project', 'agent'] as const)(
+  'gates sending on the %s read and preserves the draft during a failed refresh',
+  async (resource) => {
+    const { status, button, refreshPanel, retry, open } = await mountPanel({
+      history: { inputKind: 'config_change', hasOlder: false },
+    })
+    status[resource] = 503
+    await open()
+    await waitForUI(() => {
+      expect(button('Try again')).toBeDefined()
+      expect(dom.container.querySelector('textarea:enabled')).toBeNull()
+    })
+    status[resource] = 200
+    retry()
+    await waitForUI(() => {
+      expect(dom.container.querySelector('textarea')?.disabled).toBe(false)
+    })
+    const composer = dom.container.querySelector('textarea')
+    if (!composer) throw new Error('Missing composer')
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(
+        composer,
+        'My draft',
+      )
+      composer.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await refreshPanel(503, resource)
+    await waitForUI(() => {
+      expect(composer.isConnected).toBe(true)
+      expect(composer.disabled).toBe(true)
+      expect(button('Try again')).toBeDefined()
+    })
+    status[resource] = 200
+    retry()
+    await waitForUI(() => {
+      expect(dom.container.querySelector('textarea')?.value).toBe('My draft')
+      expect(composer.disabled).toBe(false)
+    })
+  },
+)
+
+it('keeps the history of an archived assistant available', async () => {
+  const { historyRequests, open } = await mountPanel({ archived: true })
+  await open()
+  await waitForUI(() => {
+    expect(dom.container.textContent).toContain('This agent is archived.')
+    expect(historyRequests()).toHaveLength(1)
+  })
+  expect(dom.container.querySelector('textarea')).toBeNull()
+})
+
 it.each([403, 404])(
   'offers setup after one membership refresh when the selected agent answers %i',
   async (agentGone) => {
-    const { api, membershipPath, open } = await mountPanel({ agentGone })
+    const { api, membershipPath, status, disconnectElsewhere, open } = await mountPanel()
+    disconnectElsewhere()
+    status.agent = agentGone
     await open()
     await waitForUI(() => {
       expect(dom.container.querySelector('h2')?.textContent).toBe('Set up your assistant')
@@ -376,22 +432,55 @@ it.each([403, 404])(
   },
 )
 
-it('drops chat after agent access is denied while membership is unavailable', async () => {
-  const { historyRequests, button, refreshPanel, open } = await mountPanel()
+it.each([
+  { resource: 'agent', other: 'project', denial: 403 },
+  { resource: 'project', other: 'agent', denial: 404 },
+] as const)(
+  'unmounts chat when $resource returns $denial until both reads succeed',
+  async ({ resource, other, denial }) => {
+    const { status, historyRequests, button, refreshPanel, retry, open } = await mountPanel()
+    await open()
+    await waitForUI(() => {
+      expect(historyRequests()).toHaveLength(1)
+    })
+    await refreshPanel(denial, resource)
+    await waitForUI(() => {
+      expect(historyRequests()[0]?.signal.aborted).toBe(true)
+    })
+    await refreshPanel(503, resource)
+    expect(historyRequests()).toHaveLength(1)
+    await refreshPanel(403, other)
+    await refreshPanel(200, resource)
+    expect(historyRequests()).toHaveLength(1)
+    expect(button('Try again')).toBeDefined()
+    status[other] = 200
+    retry()
+    await waitForUI(() => {
+      expect(historyRequests()).toHaveLength(2)
+    })
+  },
+)
+
+it('retries membership and returns to setup when the missing assistant was disconnected', async () => {
+  const { status, historyRequests, button, refreshPanel, disconnectElsewhere, retry, open } =
+    await mountPanel()
   await open()
   await waitForUI(() => {
     expect(historyRequests()).toHaveLength(1)
   })
   await refreshPanel(503)
-  await refreshPanel(403, 'agent')
+  await refreshPanel(404, 'agent')
   await waitForUI(() => {
     expect(historyRequests()[0]?.signal.aborted).toBe(true)
     expect(button('Try again')).toBeDefined()
   })
-  await refreshPanel(200, 'agent')
+  disconnectElsewhere()
+  status.membership = 200
+  retry()
   await waitForUI(() => {
-    expect(historyRequests()).toHaveLength(2)
+    expect(dom.container.querySelector('h2')?.textContent).toBe('Set up your assistant')
   })
+  expect(historyRequests()).toHaveLength(1)
 })
 
 it.each([401, 403, 404])(
@@ -466,13 +555,14 @@ it('loads chat only after opening and honors disconnect even when revalidation f
 })
 
 it('closes settings once the slot they were opened for has changed', async () => {
-  const { button, changeSlot, open } = await mountPanel()
+  const { button, disconnectElsewhere, refreshPanel, open } = await mountPanel()
   await open()
   act(() => {
     button('Assistant settings').click()
   })
   expect(button('Assistant settings').getAttribute('aria-pressed')).toBe('true')
-  changeSlot()
+  disconnectElsewhere()
+  await refreshPanel(200)
   await waitForUI(() => {
     expect(dom.container.querySelector('[aria-label="Assistant settings"]')).toBeNull()
   })

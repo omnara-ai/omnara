@@ -57,10 +57,9 @@ export function useCreateAssistantAgent(orgID: string) {
       ).data,
     onSuccess: async (_, { project_id: projectID }) => {
       await Promise.all([
-        cache.invalidateQueries(
-          { queryKey: getCurrentOrgMembershipQueryKey({ client, path: { orgID } }) },
-          { throwOnError: true },
-        ),
+        cache.resetQueries({
+          queryKey: getCurrentOrgMembershipQueryKey({ client, path: { orgID } }),
+        }),
         cache.invalidateQueries({
           queryKey: listAgentsQueryKey({ client, path: { orgID, projectID } }),
         }),

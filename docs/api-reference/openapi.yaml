@@ -1683,14 +1683,14 @@ paths:
       operationId: getProject
       tags: [Organizations and Projects]
       summary: Get project
-      description: Returns one project the caller can access.
+      description: Returns the project and the caller’s access to it.
       responses:
         '200':
           description: The project.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Project'
+                $ref: '#/components/schemas/VisibleProject'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':

@@ -54,8 +54,10 @@ test('creates an assistant, isolates it across organizations, and restores the s
   page,
 }, testInfo) => {
   const failures = installFailureTracking(page)
+  let createRequests = 0
   const streams = new Set<Request>()
   page.on('request', (request) => {
+    if (request.method() === 'POST' && request.url().endsWith('/assistant-agents')) createRequests++
     if (request.url().includes('/events/stream')) streams.add(request)
   })
   page.on('requestfailed', (request) => streams.delete(request))
@@ -78,12 +80,24 @@ test('creates an assistant, isolates it across organizations, and restores the s
     panel.getByRole('heading', { name: 'Set up your assistant', exact: true }),
   ).toBeVisible()
   await expect(panel.getByRole('button', { name: 'Create assistant', exact: true })).toBeEnabled()
+  const membershipURL = new URL(`/api/v1/orgs/${org.id}/members/me`, page.url())
+  await page.route(membershipURL.href, (route) =>
+    route.fulfill({ status: 503, json: { code: 'service_unavailable', message: 'Unavailable' } }),
+  )
   const creation = page.waitForResponse(
     (response) =>
       response.request().method() === 'POST' && response.url().endsWith('/assistant-agents'),
   )
   await panel.getByRole('button', { name: 'Create assistant', exact: true }).click()
   const created = schemas.zCreateAssistantAgentResponse.parse(await (await creation).json())
+  await expect(panel.getByRole('button', { name: 'Try again' })).toBeVisible()
+  await panel.getByRole('button', { name: 'Close assistant' }).click()
+  await page.getByRole('button', { name: 'Assistant', exact: true }).click()
+  await expect(panel.getByRole('button', { name: 'Create assistant' })).toHaveCount(0)
+  await expect(panel.getByRole('button', { name: 'Try again' })).toBeVisible()
+  expect(new Set(failures.splice(0))).toEqual(new Set([`response: 503 ${membershipURL.pathname}`]))
+  await page.unroute(membershipURL.href)
+  await panel.getByRole('button', { name: 'Try again' }).click()
   await expect(panel.getByText('Omnara assistant', { exact: true })).toBeVisible()
   await expect(panel.getByText('How can I help?', { exact: true })).toBeVisible()
   await expect(
@@ -184,5 +198,6 @@ test('creates an assistant, isolates it across organizations, and restores the s
     await expect(page.getByRole('button', { name: 'Assistant', exact: true })).toHaveCount(0)
   }
   await disconnectAssistant(page, org.id)
+  expect(createRequests).toBe(1)
   expect(failures).toEqual([])
 })

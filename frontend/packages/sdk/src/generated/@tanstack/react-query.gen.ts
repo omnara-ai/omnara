@@ -1093,7 +1093,7 @@ export const getProjectQueryKey = (options: Options<GetProjectData>) => createQu
 /**
  * Get project
  *
- * Returns one project the caller can access.
+ * Returns the project and the caller’s access to it.
  */
 export const getProjectOptions = (options: Options<GetProjectData>): UnusedSkipTokenOptions<GetProjectResponse, GetProjectError, GetProjectResponse, ReturnType<typeof getProjectQueryKey>> & { queryKey: DataTag<ReturnType<typeof getProjectQueryKey>, GetProjectResponse, GetProjectError> } => queryOptions<GetProjectResponse, GetProjectError, GetProjectResponse, ReturnType<typeof getProjectQueryKey>>({
     queryFn: async ({ queryKey, signal }) => {

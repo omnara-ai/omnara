@@ -135,6 +135,7 @@ export function AgentComposer({
   cancelPending,
   cancelError,
   canOperate,
+  disabled = false,
   hidden,
   fileDropScope = 'window',
   askRef,
@@ -146,6 +147,7 @@ export function AgentComposer({
   cancelPending: boolean
   cancelError?: Error | null
   canOperate: boolean
+  disabled?: boolean
   hidden: boolean
   fileDropScope?: 'window' | 'composer'
   askRef?: Ref<(text: string) => Promise<void>>
@@ -160,7 +162,7 @@ export function AgentComposer({
   const inputRef = useRef<HTMLInputElement>(null)
   const formRef = useRef<HTMLFormElement>(null)
   const working = chat.isWorking
-  const ready = canOperate && chat.historyStatus === 'success'
+  const ready = !disabled && canOperate && chat.historyStatus === 'success'
   const busy = operation != null
   const submitting = operation === 'send'
   const acceptsFiles = !hidden && ready && model != null && !busy
@@ -320,7 +322,7 @@ export function AgentComposer({
               size="sm"
               className="size-10 rounded-full px-0 sm:h-8 sm:w-auto sm:rounded-md sm:px-2.5 [&_[data-slot=button-label]]:hidden sm:[&_[data-slot=button-label]]:inline"
               aria-label="Stop agent"
-              disabled={!canOperate || cancelPending}
+              disabled={disabled || !canOperate || cancelPending}
               loading={cancelPending}
               icon={<Square className="size-3 fill-current" />}
               onClick={() => void onCancel().catch(() => undefined)}

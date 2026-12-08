@@ -4758,7 +4758,7 @@ export const zGetProjectPath = z.object({
 /**
  * The project.
  */
-export const zGetProjectResponse = zProject;
+export const zGetProjectResponse = zVisibleProject;
 
 export const zUpdateProjectBody = zUpdateProjectRequest;
 

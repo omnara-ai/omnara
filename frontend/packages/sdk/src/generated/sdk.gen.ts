@@ -872,7 +872,7 @@ export const deleteProject = <ThrowOnError extends boolean = true>(options: Opti
 /**
  * Get project
  *
- * Returns one project the caller can access.
+ * Returns the project and the caller’s access to it.
  */
 export const getProject = <ThrowOnError extends boolean = true>(options: Options<GetProjectData, ThrowOnError>): RequestResult<GetProjectResponses, GetProjectErrors, ThrowOnError> => (options.client ?? client).get<GetProjectResponses, GetProjectErrors, ThrowOnError>({
     responseValidator: relaxedResponseValidator(zGetProjectResponse),

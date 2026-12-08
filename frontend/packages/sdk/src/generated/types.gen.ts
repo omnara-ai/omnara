@@ -9277,7 +9277,7 @@ export type GetProjectResponses = {
     /**
      * The project.
      */
-    200: Project;
+    200: VisibleProject;
 };
 
 export type GetProjectResponse = GetProjectResponses[keyof GetProjectResponses];

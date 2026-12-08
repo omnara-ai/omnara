@@ -23,7 +23,7 @@ func TestAuthorizationStorageFailureRemainsOperational(t *testing.T) {
 	requestCtx := context.WithValue(ctx, principalContextKey{}, httpUserPrincipal(project.AdminUserUUID))
 	pool.Close()
 
-	projectErr := server.authorizeProject(requestCtx, project.OrgUUID, project.ProjectUUID,
+	_, projectErr := server.authorizeProject(requestCtx, project.OrgUUID, project.ProjectUUID,
 		identitystore.ProjectActionRead)
 	require.NotNil(t, projectErr, "project authorization did not return an error")
 	assertOperationalAuthorizationError(t, *projectErr)

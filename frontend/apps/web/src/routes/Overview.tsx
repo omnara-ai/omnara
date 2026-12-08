@@ -1,6 +1,7 @@
 import { useCurrentOrgMembership, useOrgOverview } from '@omnara/react'
 import type { OrgOverviewResponse } from '@omnara/sdk'
 import { Link } from '@tanstack/react-router'
+import { useState } from 'react'
 
 import { ArrowRight } from '@/components/icons'
 import { panelHintClass } from '@/components/overview/CodeBlock'
@@ -20,13 +21,15 @@ export function Overview() {
   const overviewQuery = useOrgOverview(activeOrg.id)
   const membership = useCurrentOrgMembership(activeOrg.id)
   const overview = overviewQuery.data
-  if (overviewQuery.isPending || membership.isPending)
+  const [lastAssistant, setLastAssistant] = useState(membership.data?.assistant)
+  const assistant = membership.isPending ? lastAssistant : membership.data?.assistant
+  if (assistant !== lastAssistant) setLastAssistant(assistant)
+  if (overviewQuery.isPending || (membership.isPending && assistant === undefined))
     return <Skeleton className="mx-auto h-28 w-full max-w-5xl rounded-xl" />
   if (!overview)
     return (
       <OverviewError error={overviewQuery.error} onRetry={() => void overviewQuery.refetch()} />
     )
-  const assistant = membership.data?.assistant
   const onboarding = !overview.recent_agents.some((agent) => agent.id !== assistant?.agent_id)
   const setup = onboarding && assistant == null
   return (

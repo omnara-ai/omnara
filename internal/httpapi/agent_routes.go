@@ -741,7 +741,8 @@ func (s strictOpenAPIServer) createAgent(
 	}
 	if configSource != nil {
 		// config_source saves a new config, so it needs the same access as CreateAgentConfig.
-		if err := s.server.authorizeProject(ctx, project.OrgID, project.ID, identitystore.ProjectActionManage); err != nil {
+		if _, err := s.server.authorizeProject(ctx, project.OrgID, project.ID,
+			identitystore.ProjectActionManage); err != nil {
 			return nil, *err
 		}
 		compiled, err := s.server.compileAgentConfigSourceForProject(

@@ -14,6 +14,7 @@ import { AgentConversation } from '@/components/agents/AgentConversation'
 import { AgentInputQueue } from '@/components/agents/AgentInputQueue'
 import { AgentInteractions } from '@/components/agents/AgentInteractions'
 import { cancelAgentChatTurn } from '@/components/agents/cancel-agent-chat-turn'
+import { Button } from '@/components/ui/button'
 import { MessageScrollerProvider } from '@/components/ui/message-scroller'
 
 import { useAssistantPage, usePageActions } from '../dashboard-actions/usePageActions'
@@ -47,13 +48,13 @@ export function AgentPanelChat({
   const currentActorId = useCurrentActorId(orgID, projectID, me.user.id)
   const archived = details.agent?.agent.state === 'archived'
   const managed = details.agent?.managed === true
-  const canCancelLocalTurn = details.project?.access.can_operate === true && !archived && managed
-  const canOperate = canCancelLocalTurn && details.error == null
+  const hasOperateAccess = details.project?.access.can_operate === true && !archived && managed
+  const canOperate = hasOperateAccess && !details.failed
   const surface = useContext(AssistantContext)
   usePageActions(scope, chat, currentActorId, page, canOperate, surface)
   useLayoutEffect(() => {
     cancelLocalTurnRef.current = () => {
-      if (!canCancelLocalTurn) return
+      if (!hasOperateAccess) return
       void chat.localTurnInputKey().then((key) => {
         if (key != null) cancel.mutate({ for_input_idempotency_key: key })
       })
@@ -61,7 +62,7 @@ export function AgentPanelChat({
     return () => {
       cancelLocalTurnRef.current = null
     }
-  }, [canCancelLocalTurn, chat, cancel, cancelLocalTurnRef])
+  }, [hasOperateAccess, chat, cancel, cancelLocalTurnRef])
   const canSendNow =
     canOperate &&
     interactions.data != null &&
@@ -69,10 +70,15 @@ export function AgentPanelChat({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <MessageScrollerProvider autoScroll>
-        {details.error != null && (
-          <p role="alert" className="text-destructive p-3 text-sm">
-            This agent could not be loaded. Check your access or choose another agent.
-          </p>
+        {details.failed && (
+          <div className="flex items-center gap-2 p-3">
+            <p role="alert" className="text-destructive flex-1 text-sm">
+              Could not refresh your assistant.
+            </p>
+            <Button size="sm" variant="outline" onClick={details.retry}>
+              Try again
+            </Button>
+          </div>
         )}
         <div className="min-h-0 flex-1">
           <AgentConversation
@@ -110,7 +116,8 @@ export function AgentPanelChat({
                 cancelPending={cancel.isPending}
                 cancelError={cancel.error}
                 onCancel={() => cancelAgentChatTurn(chat, () => cancel.mutateAsync())}
-                canOperate={canOperate}
+                canOperate={hasOperateAccess}
+                disabled={details.failed}
                 hidden={false}
                 fileDropScope="composer"
                 askRef={sender}
