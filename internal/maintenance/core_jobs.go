@@ -6,7 +6,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/omnara-ai/omnara/internal/agentconfig"
+	"github.com/omnara-ai/omnara/internal/agentconfigcompile"
 	"github.com/omnara-ai/omnara/internal/log/logent"
+	"github.com/omnara-ai/omnara/internal/storage"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/omnara-ai/omnara/internal/storage/memorystore"
@@ -81,6 +84,25 @@ func expireCustomTools(
 		result.more = more
 		return result
 	}
+}
+
+func UpdateAssistants(
+	ctx context.Context, store *storage.Store, opts agentconfig.CompileOptions, limit int32, after uuid.UUID,
+) (orglifecycle.AssistantUpdateResult, error) {
+	compile := func(
+		ctx context.Context, orgID, projectID uuid.UUID, format agentconfig.SourceFormat, source string,
+	) (executionstore.CreateAgentConfigInput, error) {
+		compiled, err := agentconfigcompile.Compile(ctx, store, orgID, projectID, opts, format, source)
+		if err != nil {
+			return executionstore.CreateAgentConfigInput{}, err
+		}
+		return compiled.CreateInput(projectID), nil
+	}
+	return store.Organizations().UpdateAssistants(ctx, limit, after, compile)
+}
+
+func (opts Options) updateAssistants(ctx context.Context, limit int32, after uuid.UUID) (orglifecycle.AssistantUpdateResult, error) {
+	return UpdateAssistants(ctx, opts.Store, opts.AgentConfigOptions, limit, after)
 }
 
 func updateAssistants(

@@ -17,10 +17,12 @@ export function AgentConfigToolsSection({
   catalog,
   form,
   configurationDirty,
+  readOnly = false,
 }: {
   catalog?: ToolCatalog
   form: AgentBuilderForm
   configurationDirty: boolean
+  readOnly?: boolean
 }) {
   const [editing, setEditing] = useState<AdvancedConfigEntry | 'new' | null>(null)
   if (form.savedTools)
@@ -29,6 +31,7 @@ export function AgentConfigToolsSection({
         catalog={catalog}
         tools={form.tools}
         savedTools={form.savedTools}
+        readOnly
         onToolsChange={form.setTools}
       />
     )
@@ -38,9 +41,10 @@ export function AgentConfigToolsSection({
       tools={form.tools}
       reservedNames={form.reservedToolNames}
       resolvedTools={form.resolvedTools}
+      readOnly={readOnly}
       onToolsChange={form.setTools}
       onAddCustomTool={
-        catalog
+        catalog && !readOnly
           ? () => {
               setEditing('new')
             }
@@ -55,6 +59,7 @@ export function AgentConfigToolsSection({
             entry={entry}
             form={form}
             catalog={catalog}
+            readOnly={readOnly}
             onEdit={() => {
               setEditing(entry)
             }}
@@ -97,11 +102,13 @@ function CustomToolRow({
   entry,
   form,
   catalog,
+  readOnly,
   onEdit,
 }: {
   entry: AdvancedConfigEntry
   form: AgentBuilderForm
   catalog?: ToolCatalog
+  readOnly: boolean
   onEdit: () => void
 }) {
   const [editError, setEditError] = useState<string | null>(null)
@@ -134,7 +141,8 @@ function CustomToolRow({
       <AgentConfigToolRow
         tool={tool}
         catalog={catalog}
-        onEdit={onEdit}
+        readOnly={readOnly}
+        onEdit={readOnly ? undefined : onEdit}
         permissionDisabled={issues.length > 0 || !definition}
         onPermissionChange={(mode) => {
           try {

@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 
 	"github.com/google/uuid"
+	"github.com/omnara-ai/omnara/internal/agentconfig"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 	"github.com/omnara-ai/omnara/internal/storage/identitystore"
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
@@ -18,10 +20,15 @@ type AssistantUpdateResult struct {
 	More    bool
 }
 
+type assistantCompiler func(
+	ctx context.Context, orgID, projectID uuid.UUID, format agentconfig.SourceFormat, source string,
+) (executionstore.CreateAgentConfigInput, error)
+
 func (s *Service) UpdateAssistants(
 	ctx context.Context,
 	limit int32,
 	after uuid.UUID,
+	compile assistantCompiler,
 ) (AssistantUpdateResult, error) {
 	result := AssistantUpdateResult{Next: after}
 	assistants, err := s.q.ListAssistantsForUpdate(ctx, dbsqlc.ListAssistantsForUpdateParams{
@@ -36,7 +43,7 @@ func (s *Service) UpdateAssistants(
 			return result, errors.Join(ctx.Err(), errors.Join(failures...))
 		}
 		result.Next = assistant.AgentID
-		moved, err := s.updateAssistant(ctx, assistant)
+		moved, err := s.updateAssistant(ctx, assistant, compile)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("update assistant %s: %w", assistant.AgentID, err))
 		}
@@ -55,21 +62,37 @@ func (s *Service) UpdateAssistants(
 func (s *Service) updateAssistant(
 	ctx context.Context,
 	assistant dbsqlc.ListAssistantsForUpdateRow,
+	compile assistantCompiler,
 ) (bool, error) {
-	model, found, err := assistantModel(ctx, s.q, assistant.OrgID, assistant.ProjectID, assistant.ConfiguredModelID)
+	current, found, err := s.execution.GetAgentConfig(ctx, assistant.ProjectID, assistant.CurrentConfigID)
 	if err != nil || !found {
 		return false, err
 	}
-	compiled, err := compileAssistantPreset(model)
+	format := agentconfig.SourceFormat(current.SourceFormat)
+	merged, err := applyAssistantPreset(format, current.Source)
 	if err != nil {
 		return false, err
 	}
+	next, err := compile(ctx, assistant.OrgID, assistant.ProjectID, format, merged.Source)
+	if storeerr.IsNotFound(err) || errors.Is(err, agentconfig.ErrModelDoesNotSupportTools) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	_, before, err := agentconfig.SplitAssistantFields(agentconfig.SourceFormatJSON, current.CompiledDefinition)
+	if err != nil {
+		return false, err
+	}
+	_, after, err := agentconfig.SplitAssistantFields(agentconfig.SourceFormatJSON, next.CompiledDefinition)
+	if err != nil {
+		return false, err
+	}
+	if !reflect.DeepEqual(before, after) {
+		return false, errors.New("assistant update would change another configured resource or setting")
+	}
 	_, err = s.execution.ChangeAgentConfig(ctx, executionstore.ChangeAgentConfigInput{
-		CreateAgentConfigInput: executionstore.CreateAgentConfigInput{
-			OrgID: assistant.OrgID, ProjectID: assistant.ProjectID, Source: compiled.Source,
-			SourceFormat: string(compiled.SourceFormat), ConfiguredModelID: model.ID,
-			CompiledDefinition: compiled.CanonicalJSON, EffectiveDefinitionHash: compiled.Hash,
-		},
+		CreateAgentConfigInput:     next,
 		AgentID:                    assistant.AgentID,
 		ExpectedCurrentConfigID:    assistant.CurrentConfigID,
 		ActorType:                  identitystore.PrincipalTypeSystem,

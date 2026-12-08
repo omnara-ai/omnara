@@ -1,9 +1,13 @@
 import { exactNameGlob, useClusterModelPricing, useProjectModelGrants } from '@omnara/react'
-import type { ConfiguredModelSummary, ProjectModelGrantEffectiveReasoning } from '@omnara/sdk'
+import type {
+  ConfiguredModelSummary,
+  DiscoveredModelPricing,
+  ProjectModelGrantEffectiveReasoning,
+  ProjectModelGrantListItem,
+} from '@omnara/sdk'
 import { Brain } from 'lucide-react'
 import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from 'react'
 
-import { type ModelChoice, modelChoice } from '@/components/agents/agentConfigModelChoice'
 import { PlusIcon } from '@/components/icons'
 import { ModelPricingSummary } from '@/components/models/ModelPricing'
 import { GrantProjectModelDialog } from '@/components/projects/GrantProjectModelDialog'
@@ -23,6 +27,11 @@ import { useCompleteInfiniteQueryItems } from '@/hooks/use-complete-infinite-que
 import { useInfiniteQueryItems } from '@/hooks/use-infinite-query-items'
 import { useTypeaheadSearch } from '@/hooks/use-resource-list'
 import { useProjectPage } from '@/lib/use-project-page'
+
+interface ModelChoice extends ConfiguredModelSummary {
+  pricing: DiscoveredModelPricing | undefined
+  reasoning: ProjectModelGrantEffectiveReasoning
+}
 
 const ModelCombobox = createResourceCombobox<ModelChoice>({
   itemKey: (model) => model.id,
@@ -79,7 +88,12 @@ function effortLabel(effort: string): string {
 // Radix Select reserves the empty string, so the model default gets a sentinel.
 const defaultEffortValue = '__default__'
 
-function useModelChoices(orgId: string, projectId: string, value: ModelSelection) {
+function useModelChoices(
+  orgId: string,
+  projectId: string,
+  value: ModelSelection,
+  requiresTools: boolean,
+) {
   const search = useTypeaheadSearch()
   const grantsQuery = useProjectModelGrants(orgId, projectId, {
     filters: search.filters,
@@ -87,7 +101,13 @@ function useModelChoices(orgId: string, projectId: string, value: ModelSelection
     pageSize: 25,
   })
   const pricing = useClusterModelPricing(orgId)
-  const models = useInfiniteQueryItems(grantsQuery).map((item) => modelChoice(item, pricing))
+  const toChoice = ({ model, effective_reasoning }: ProjectModelGrantListItem): ModelChoice => ({
+    ...model,
+    pricing: pricing.pricingFor(model.model_provider_config_id, model.provider_model_slug),
+    reasoning: effective_reasoning,
+  })
+  const eligible = (grant: ProjectModelGrantListItem) => !requiresTools || grant.supports_tools
+  const models = useInfiniteQueryItems(grantsQuery).filter(eligible).map(toChoice)
   const matchesValue = (model: ConfiguredModelSummary) =>
     model.name === value.modelName && model.provider_config === value.providerConfig
   const listedSelected = models.find(matchesValue)
@@ -100,7 +120,7 @@ function useModelChoices(orgId: string, projectId: string, value: ModelSelection
   const completeSelection = useCompleteInfiniteQueryItems(selectedQuery, lookupEnabled)
   const selected =
     listedSelected ??
-    completeSelection.items.map((item) => modelChoice(item, pricing)).find(matchesValue) ??
+    completeSelection.items.filter(eligible).map(toChoice).find(matchesValue) ??
     null
   const displayedModels =
     selected && !models.some((model) => model.id === selected.id) ? [selected, ...models] : models
@@ -265,6 +285,7 @@ export function AgentConfigModelField({
   value,
   onChange,
   onUnavailableChange,
+  requiresTools = false,
   id = 'agent-config-model',
   label = 'Model',
   inheritLabel,
@@ -275,6 +296,7 @@ export function AgentConfigModelField({
   value: ModelSelection
   onChange: (selection: ModelSelection) => void
   onUnavailableChange?: (unavailable: boolean) => void
+  requiresTools?: boolean
   id?: string
   label?: string
   /** Makes the model optional, naming what an empty choice falls back to, e.g. "Same as this agent". */
@@ -297,7 +319,7 @@ export function AgentConfigModelField({
     displayedModels,
     unavailable,
     pricingPending,
-  } = useModelChoices(orgId, projectId, value)
+  } = useModelChoices(orgId, projectId, value, requiresTools)
   const effectiveEffort = value.reasoningEffort || inheritedReasoningEffort
   const { options: effortOptions, unsupported: effortUnsupported } = reasoningEffortState(
     selected,

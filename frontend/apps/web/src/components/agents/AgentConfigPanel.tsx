@@ -7,7 +7,6 @@ import { type RefObject, type SyntheticEvent, useState } from 'react'
 import { AgentCompiledConfig } from '@/components/agents/AgentCompiledConfig'
 import { AgentConfigEditorFields } from '@/components/agents/AgentConfigEditor'
 import { type AgentConfigMode } from '@/components/agents/agentConfigModeMachine'
-import { AssistantConfigPanel } from '@/components/agents/AssistantConfigPanel'
 import { SubmitCheckFeedback } from '@/components/agents/SubmitCheckFeedback'
 import { useAgentConfigEditor } from '@/components/agents/useAgentConfigEditor'
 import { Button } from '@/components/ui/button'
@@ -38,73 +37,27 @@ export function AgentConfigPanel({
   const [resetNonce, setResetNonce] = useState(0)
   const [preferredMode, setPreferredMode] = useState<AgentConfigMode>('builder')
   const [snapshot, setSnapshot] = useState<AgentConfig | null>(null)
-  if (!managed && snapshot === null && configQuery.data !== undefined) {
+  const editable = canManage && agent.state !== 'archived'
+  if (
+    configQuery.data !== undefined &&
+    configQuery.data !== snapshot &&
+    (snapshot === null || !editable)
+  ) {
     setSnapshot(configQuery.data)
   }
-  const config = managed ? (configQuery.data ?? null) : snapshot
-  const { source, loadingSource, refetchSource } = useEditableSource(orgId, projectId, config)
-  const editable = canManage && agent.state !== 'archived'
-  const fallback =
-    configQuery.isPending || loadingSource ? (
-      <>
-        <h2 className="type-card-title">Agent configuration</h2>
-        <Spinner className="mx-auto my-8" />
-      </>
-    ) : (
-      <>
-        <h2 className="type-card-title">Agent configuration</h2>
-        <div className="flex items-center gap-3">
-          <p className="text-muted-foreground text-sm">Couldn&rsquo;t load the agent config.</p>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => {
-              void (config === null ? configQuery.refetch() : refetchSource())
-            }}
-          >
-            Retry
-          </Button>
-        </div>
-        <div className="pinned-actions mt-auto flex border-t py-3">
-          <Button
-            type="button"
-            variant="ghost"
-            onClick={() => {
-              if (dirtyRef.current && !window.confirm(discardConfigEditsPrompt)) return
-              onClose()
-            }}
-          >
-            Cancel editing
-          </Button>
-        </div>
-      </>
-    )
+  const { source, loadingSource, refetchSource } = useEditableSource(orgId, projectId, snapshot)
 
   return (
     <div className="flex min-h-full flex-col gap-4">
-      {managed ? (
-        <AssistantConfigPanel
-          orgId={orgId}
-          projectId={projectId}
-          agentId={agent.id}
-          config={config}
-          source={source}
-          fallback={fallback}
-          canManage={editable}
-          dirtyRef={dirtyRef}
-          onClose={onClose}
-          discardPrompt={discardConfigEditsPrompt}
-        />
-      ) : snapshot !== null && source !== undefined ? (
+      {snapshot !== null && source !== undefined ? (
         <AgentConfigPanelEditor
-          key={String(resetNonce)}
+          key={`${snapshot.id}:${String(editable)}:${resetNonce}`}
           orgId={orgId}
           projectId={projectId}
           agent={agent}
-          configId={snapshot.id}
+          config={snapshot}
           source={source}
-          sourceFormat={snapshot.source_format}
-          compiledDefinition={snapshot.compiled_definition}
+          managed={managed}
           canManage={editable}
           preferredMode={preferredMode}
           onModeChange={setPreferredMode}
@@ -118,8 +71,32 @@ export function AgentConfigPanel({
           }}
           onClose={onClose}
         />
+      ) : configQuery.isPending || loadingSource ? (
+        <>
+          <h2 className="type-card-title">Agent configuration</h2>
+          <Spinner className="mx-auto my-8" />
+        </>
       ) : (
-        fallback
+        <>
+          <h2 className="type-card-title">Agent configuration</h2>
+          <div className="flex items-center gap-3">
+            <p className="text-muted-foreground text-sm">Couldn&rsquo;t load the agent config.</p>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                void (snapshot === null ? configQuery.refetch() : refetchSource())
+              }}
+            >
+              Retry
+            </Button>
+          </div>
+          <div className="pinned-actions mt-auto flex border-t py-3">
+            <Button type="button" variant="ghost" onClick={onClose}>
+              Cancel editing
+            </Button>
+          </div>
+        </>
       )}
     </div>
   )
@@ -147,10 +124,9 @@ function AgentConfigPanelEditor({
   orgId,
   projectId,
   agent,
-  configId,
+  config,
   source,
-  sourceFormat,
-  compiledDefinition,
+  managed,
   canManage,
   preferredMode,
   onModeChange,
@@ -161,10 +137,9 @@ function AgentConfigPanelEditor({
   orgId: string
   projectId: string
   agent: Agent
-  configId: string
+  config: AgentConfig
   source: string
-  sourceFormat?: AgentConfig['source_format']
-  compiledDefinition: AgentConfig['compiled_definition']
+  managed: boolean
   canManage: boolean
   preferredMode: AgentConfigMode
   onModeChange: (mode: AgentConfigMode) => void
@@ -173,11 +148,13 @@ function AgentConfigPanelEditor({
   onClose: () => void
 }) {
   const updateConfig = useUpdateAgentConfig(orgId, projectId, agent.id)
+  const saved = managed && !canManage ? config : undefined
   const editor = useAgentConfigEditor({
     orgId,
     projectId,
     source,
-    sourceFormat: sourceFormat ?? 'yaml',
+    sourceFormat: config.source_format ?? 'yaml',
+    saved,
     canManage,
     preferredMode,
     onModeChange,
@@ -193,12 +170,12 @@ function AgentConfigPanelEditor({
       {
         source: editor.yaml,
         source_format: editor.sourceFormat,
-        expected_current_config_id: configId,
+        expected_current_config_id: config.id,
       },
       {
         onSuccess: onClose,
         onError: (err) => {
-          if (err instanceof ApiError && err.status === 409) {
+          if (err instanceof ApiError && err.code === 'state_transition_conflict') {
             setError({
               message:
                 'The agent’s configuration changed while you were editing. Discard your changes to load the latest version, then reapply them.',
@@ -224,8 +201,11 @@ function AgentConfigPanelEditor({
           yamlFieldId="agent-config-panel-yaml"
           yamlFieldClassName="h-[24rem]"
           issues={error.issues}
+          omnaraManaged={managed}
         />
-        {editor.mode.mode === 'yaml' && <AgentCompiledConfig definition={compiledDefinition} />}
+        {editor.mode.mode === 'yaml' && (
+          <AgentCompiledConfig definition={config.compiled_definition} />
+        )}
       </FieldGroup>
       <div className="bg-background pinned-actions sticky bottom-0 z-10 mt-auto flex flex-col gap-2 border-t py-3">
         <SubmitCheckFeedback
@@ -242,9 +222,14 @@ function AgentConfigPanelEditor({
               onClose()
             }}
           >
-            Cancel editing
+            {saved ? 'Close' : 'Cancel editing'}
           </Button>
           <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center sm:gap-3">
+            {managed && (
+              <p className="text-muted-foreground text-sm">
+                Omnara manages this assistant’s instructions and tools.
+              </p>
+            )}
             {error.message && (
               <p className="text-destructive text-sm whitespace-pre-wrap">{error.message}</p>
             )}

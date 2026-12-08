@@ -25,12 +25,10 @@ WHERE agent.org_id = sqlc.arg(org_id) AND agent.id = sqlc.arg(agent_id)
     AND agent.omnara_assistant_definition_version IS NOT NULL;
 
 -- name: ListAssistantsForUpdate :many
-SELECT agent.id AS agent_id, agent.org_id, agent.project_id, agent.current_config_id, definition.configured_model_id
+SELECT agent.id AS agent_id, agent.org_id, agent.project_id, agent.current_config_id
 FROM agents agent
 JOIN projects project ON project.id = agent.project_id AND project.deleted_at IS NULL
 JOIN orgs org ON org.id = agent.org_id AND org.deleted_at IS NULL
-JOIN agent_configs config ON config.id = agent.current_config_id
-JOIN agent_config_definitions definition ON definition.id = config.definition_id
 WHERE agent.omnara_assistant_definition_version < sqlc.arg(definition_version)::integer
     AND agent.id > sqlc.arg(after_agent_id)::uuid
     AND agent.state = 'active'

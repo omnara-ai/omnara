@@ -78,6 +78,7 @@ export function AgentConfigToolsField({
   resolvedTools,
   reservedNames = [],
   savedTools,
+  readOnly = false,
   onToolsChange,
   onAddCustomTool,
   children,
@@ -87,6 +88,7 @@ export function AgentConfigToolsField({
   reservedNames?: string[]
   resolvedTools?: Pick<ResolvedAgentConfigTool, 'name' | 'enabled' | 'type'>[]
   savedTools?: Record<string, CompiledTool>
+  readOnly?: boolean
   onToolsChange: (tools: BasicTool[]) => void
   onAddCustomTool?: () => void
   children?: ReactNode
@@ -142,7 +144,7 @@ export function AgentConfigToolsField({
         key={tool.name}
         tool={tool}
         catalog={catalog}
-        readOnly={saved !== undefined}
+        readOnly={readOnly}
         allowDisable={canDisable}
         onPermissionChange={(mode) => {
           setPermission(tool.name, mode)
@@ -169,7 +171,7 @@ export function AgentConfigToolsField({
               size="icon"
               variant="ghost"
               className="text-muted-foreground size-10 sm:size-8"
-              disabled={!!saved || (availableTools.length === 0 && !onAddCustomTool)}
+              disabled={readOnly || (availableTools.length === 0 && !onAddCustomTool)}
               aria-label="Add tools"
             >
               <PlusIcon />

@@ -1,15 +1,30 @@
-import type { useCreateAssistantAgent } from '@omnara/react'
+import { type useCreateAssistantAgent, useProjectModelGrants } from '@omnara/react'
 import type { CurrentUserOrg, VisibleProject } from '@omnara/sdk'
-import { useRef } from 'react'
+import { useEffect, useRef } from 'react'
 
 import { ProjectModelCreateButton } from '@/components/projects/CreateModelButton'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
+import { useInfiniteQueryItems } from '@/hooks/use-infinite-query-items'
 import { canManageOrg } from '@/lib/permissions'
 
 import { AssistantStatus } from './AssistantIntro'
 import { ModelPicker, useAssistantChoice } from './pickers'
-import { useAssistantModels } from './useAssistantModels'
+
+function useAssistantModels(orgID: string, projectID: string, selectedID?: string | null) {
+  const query = useProjectModelGrants(orgID, projectID, { sort: 'created_at', pageSize: 100 })
+  const models = useInfiniteQueryItems(query).filter(
+    (item) => item.grant.project_id === projectID && item.supports_tools,
+  )
+  const needsPage =
+    models.length === 0 ||
+    (selectedID != null && !models.some((item) => item.model.id === selectedID))
+  const { hasNextPage, isFetching, isError, fetchNextPage } = query
+  useEffect(() => {
+    if (needsPage && hasNextPage && !isFetching && !isError) void fetchNextPage()
+  }, [needsPage, hasNextPage, isFetching, isError, fetchNextPage])
+  return { query, models }
+}
 
 export function AssistantCreateForm({
   org,
@@ -29,9 +44,7 @@ export function AssistantCreateForm({
   const submitting = useRef(false)
   const attempt =
     create.variables?.project_id === project.id && !create.isSuccess ? create.variables : undefined
-  const { query, models } = useAssistantModels(org.id, project.id, {
-    selectedId: attempt?.model_id,
-  })
+  const { query, models } = useAssistantModels(org.id, project.id, attempt?.model_id)
   const choice = useAssistantChoice(
     models,
     query,

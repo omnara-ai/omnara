@@ -142,8 +142,10 @@ test('sets up an assistant in an empty organization and uses it from the overvie
   await expect(page.getByRole('button', { name: 'Remove web_fetch' })).toBeDisabled()
   await builtInTools.press('Space')
   await expect(permission).toBeHidden()
-  await expect(page.getByRole('button', { name: 'Save model' })).toBeVisible()
-  await page.getByRole('main').getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Add source' })).toBeEnabled()
+  await expect(page.getByRole('button', { name: 'Add server' })).toBeEnabled()
+  await expect(page.getByRole('button', { name: 'Save config' })).toBeVisible()
+  await page.getByRole('main').getByRole('button', { name: 'Cancel editing' }).click()
   await expect(toolResults).toHaveCount(previousResults + 3)
 
   const callsURL = new URL('tool-calls', accepted.url()).href

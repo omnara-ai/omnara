@@ -129,18 +129,6 @@ func (s *Store) changeAgentConfigOnce(
 	configInput := input.CreateAgentConfigInput
 	configInput.OrgID = project.OrgID
 	configInput.ProjectID = input.ProjectID
-	changedByAccount := input.ActorType != "" && input.ActorType != identitystore.PrincipalTypeSystem
-	currentContract, nextContract, err := validateLiveAgentConfigChangeTx(
-		ctx,
-		qtx,
-		input.ProjectID,
-		agent.CurrentConfigID,
-		configInput,
-		agent.OmnaraAssistantDefinitionVersion != nil && changedByAccount,
-	)
-	if err != nil {
-		return ChangeAgentConfigResult{}, err
-	}
 	config, err := insertAgentConfigTx(ctx, qtx, configInput, unit.TrackCreation)
 	if err != nil {
 		return ChangeAgentConfigResult{}, err
@@ -152,6 +140,18 @@ func (s *Store) changeAgentConfigOnce(
 			"agent current config changed: %w",
 			storeerr.ErrStateTransitionConflict,
 		)
+	}
+	changedByAccount := input.ActorType != "" && input.ActorType != identitystore.PrincipalTypeSystem
+	currentContract, nextContract, err := validateLiveAgentConfigChangeTx(
+		ctx,
+		qtx,
+		input.ProjectID,
+		agent.CurrentConfigID,
+		configInput,
+		agent.OmnaraAssistantDefinitionVersion != nil && changedByAccount,
+	)
+	if err != nil {
+		return ChangeAgentConfigResult{}, err
 	}
 	activationInput := ActivateAgentConfigInput{
 		ProjectID:      input.ProjectID,
@@ -341,7 +341,7 @@ func validateLiveAgentConfigChangeTx(
 	qtx *dbsqlc.Queries,
 	projectID, currentConfigID uuid.UUID,
 	next CreateAgentConfigInput,
-	modelSelectionOnly bool,
+	protectAssistantFields bool,
 ) (agentconfig.RuntimeContract, agentconfig.RuntimeContract, error) {
 	next, err := withDefaultAgentConfigCompilation(next)
 	if err != nil {
@@ -364,19 +364,18 @@ func validateLiveAgentConfigChangeTx(
 	if err != nil {
 		return agentconfig.RuntimeContract{}, agentconfig.RuntimeContract{}, err
 	}
-	if modelSelectionOnly {
-		before, err := agentconfig.ParseSource(agentconfig.SourceFormat(current.SourceFormat), []byte(current.Source))
+	if protectAssistantFields {
+		before, _, err := agentconfig.SplitAssistantFields(agentconfig.SourceFormat(current.SourceFormat), []byte(current.Source))
 		if err != nil {
 			return agentconfig.RuntimeContract{}, agentconfig.RuntimeContract{}, err
 		}
-		after, err := agentconfig.ParseSource(agentconfig.SourceFormat(next.SourceFormat), []byte(next.Source))
+		after, _, err := agentconfig.SplitAssistantFields(agentconfig.SourceFormat(next.SourceFormat), []byte(next.Source))
 		if err != nil {
 			return agentconfig.RuntimeContract{}, agentconfig.RuntimeContract{}, err
 		}
-		before.Model.ProviderConfig, before.Model.Name = after.Model.ProviderConfig, after.Model.Name
 		if !reflect.DeepEqual(before, after) {
 			return agentconfig.RuntimeContract{}, agentconfig.RuntimeContract{}, storeerr.Tag(storeerr.ErrConflict,
-				errors.New("only the model provider and model name can be changed on an Omnara assistant"))
+				errors.New("the instruction and tools are managed by Omnara for this assistant"))
 		}
 	}
 	currentContract, err := agentconfig.RuntimeContractFromCompiled(

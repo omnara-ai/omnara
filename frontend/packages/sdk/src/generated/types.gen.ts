@@ -3050,7 +3050,7 @@ export type CurrentAgentResponse = {
 export type GetAgentResponse = {
     agent: Agent;
     /**
-     * True for an Omnara assistant. Omnara maintains its instructions and tools. Project managers can change its model, and upgrades preserve that selection.
+     * True for an Omnara assistant. Omnara maintains the instruction and explicit tools. Project managers can edit the rest of the configuration, which upgrades preserve.
      */
     managed: boolean;
     /**

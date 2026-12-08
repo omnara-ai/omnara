@@ -15099,8 +15099,8 @@ components:
         managed:
           type: boolean
           description: >-
-            True for an Omnara assistant. Omnara maintains its instructions and tools.
-            Project managers can change its model, and upgrades preserve that selection.
+            True for an Omnara assistant. Omnara maintains the instruction and explicit tools.
+            Project managers can edit the rest of the configuration, which upgrades preserve.
         machine_ids:
           description: Machines currently attached to the agent, in binding creation order.
           type: array

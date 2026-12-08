@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -177,6 +178,8 @@ type CompileOptions struct {
 	ValidateAgentAccess       func(AgentAccess[uuid.UUID]) error
 }
 
+var ErrModelDoesNotSupportTools = errors.New("does not support tools")
+
 type ResolvedModelSelection struct {
 	ConfiguredModelID uuid.UUID
 	SupportsTools     *bool
@@ -315,8 +318,9 @@ func compile(source AgentConfigSource, opts CompileOptions) (Compiled, error) {
 	if compiledModel.supportsTools != nil && !*compiledModel.supportsTools && requiresModelToolSupport(compiled) {
 		return Compiled{}, issuef(
 			jsonPointer("model", "name"),
-			"model %q does not support tools",
+			"model %q %w",
 			compiledModel.sourceName,
+			ErrModelDoesNotSupportTools,
 		)
 	}
 	return compiled, nil

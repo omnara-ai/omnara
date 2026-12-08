@@ -26,6 +26,7 @@ export function AgentConfigBasicForm({
   projectId,
   form,
   configurationDirty = form.dirty,
+  omnaraManaged = false,
   agent,
   agentName,
   onBeforeOAuthRedirect,
@@ -36,6 +37,7 @@ export function AgentConfigBasicForm({
   projectId: string
   form: AgentBuilderForm
   configurationDirty?: boolean
+  omnaraManaged?: boolean
   agent?: Agent
   agentName?: string
   onBeforeOAuthRedirect?: () => void
@@ -57,7 +59,7 @@ export function AgentConfigBasicForm({
             value={form.instruction}
             placeholder="You are a research assistant. When given a topic, gather sources and produce a short summary with citations."
             className="max-h-96 min-h-20 resize-y"
-            readOnly={form.locked}
+            readOnly={form.locked || omnaraManaged}
             onChange={(event) => {
               form.setInstruction(event.target.value)
             }}
@@ -86,6 +88,7 @@ export function AgentConfigBasicForm({
               catalog={toolCatalog.data}
               form={form}
               configurationDirty={configurationDirty}
+              readOnly={omnaraManaged}
             />
           )}
           <fieldset disabled={form.locked} className="flex min-w-0 flex-col gap-3 empty:hidden">

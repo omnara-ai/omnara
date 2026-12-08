@@ -14,6 +14,17 @@ const AssistantDefinitionVersion int32 = 1
 //go:embed assistant_preset.yaml
 var assistantPreset string
 
+func applyAssistantPreset(format agentconfig.SourceFormat, source string) (agentconfig.EditResult, error) {
+	fields, _, err := agentconfig.SplitAssistantFields(agentconfig.SourceFormatYAML, []byte(assistantPreset))
+	if err != nil {
+		return agentconfig.EditResult{}, err
+	}
+	return agentconfig.ApplyEdits(format, source, []agentconfig.Edit{
+		{Type: "set", Path: "/instruction", Value: fields["instruction"]},
+		{Type: "set", Path: "/tools", Value: fields["tools"]},
+	})
+}
+
 func compileAssistantPreset(
 	model modelstore.ConfiguredModelSummaryRecord,
 ) (agentconfig.Result, error) {

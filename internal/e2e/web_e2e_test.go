@@ -203,8 +203,7 @@ func startWebE2EAssistant(t *testing.T, ctx context.Context) (string, string) {
 			}
 			writeOpenAIMessage(w, fail, "resp_config_done", "Agent configuration and Built-in tools are open.")
 		case requestContainsToolResult(body, "config_click", ""):
-			if fakeModelToolOutputContains(w, body, fail, "config_click", "Clicked ") &&
-				fakeModelToolOutputContains(w, body, fail, "config_click", "Save model") {
+			if fakeModelToolOutputContains(w, body, fail, "config_click", "Clicked ") {
 				call("config_tools", resultOutline("config_click"), `button "Built-in tools" collapsed`, "")
 			}
 		case requestContainsToolResult(body, "config_point", ""):

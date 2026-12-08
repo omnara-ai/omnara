@@ -74,12 +74,10 @@ func (q *Queries) GetMemberAssistant(ctx context.Context, arg GetMemberAssistant
 }
 
 const listAssistantsForUpdate = `-- name: ListAssistantsForUpdate :many
-SELECT agent.id AS agent_id, agent.org_id, agent.project_id, agent.current_config_id, definition.configured_model_id
+SELECT agent.id AS agent_id, agent.org_id, agent.project_id, agent.current_config_id
 FROM agents agent
 JOIN projects project ON project.id = agent.project_id AND project.deleted_at IS NULL
 JOIN orgs org ON org.id = agent.org_id AND org.deleted_at IS NULL
-JOIN agent_configs config ON config.id = agent.current_config_id
-JOIN agent_config_definitions definition ON definition.id = config.definition_id
 WHERE agent.omnara_assistant_definition_version < $1::integer
     AND agent.id > $2::uuid
     AND agent.state = 'active'
@@ -94,11 +92,10 @@ type ListAssistantsForUpdateParams struct {
 }
 
 type ListAssistantsForUpdateRow struct {
-	AgentID           uuid.UUID
-	OrgID             uuid.UUID
-	ProjectID         uuid.UUID
-	CurrentConfigID   uuid.UUID
-	ConfiguredModelID uuid.UUID
+	AgentID         uuid.UUID
+	OrgID           uuid.UUID
+	ProjectID       uuid.UUID
+	CurrentConfigID uuid.UUID
 }
 
 func (q *Queries) ListAssistantsForUpdate(ctx context.Context, arg ListAssistantsForUpdateParams) ([]ListAssistantsForUpdateRow, error) {
@@ -115,7 +112,6 @@ func (q *Queries) ListAssistantsForUpdate(ctx context.Context, arg ListAssistant
 			&i.OrgID,
 			&i.ProjectID,
 			&i.CurrentConfigID,
-			&i.ConfiguredModelID,
 		); err != nil {
 			return nil, err
 		}
