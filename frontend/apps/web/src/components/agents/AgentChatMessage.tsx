@@ -58,8 +58,13 @@ function AssistantMarkdown({ children }: { children: string }) {
       codeBlockMaxHeight={0}
       tableMaxHeight={0}
       components={{
-        a: ({ children: linkChildren, ...props }) => (
-          <a {...props} target="_blank" rel="noreferrer">
+        a: ({ node: _node, children: linkChildren, ...props }) => (
+          <a
+            {...props}
+            target="_blank"
+            rel="noreferrer"
+            className="text-link hover:text-link-hover underline underline-offset-2"
+          >
             {linkChildren}
           </a>
         ),
