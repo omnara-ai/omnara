@@ -111,10 +111,15 @@ const covered = {
   other: 'This item is out of view or covered. Ask the user to reveal it.',
 }
 
+function pointerTransparent(element: Element) {
+  return getComputedStyle(element).pointerEvents === 'none'
+}
+
 function hitAt(
   element: Element,
   { x, y }: Spot,
   how: 'click' | 'point',
+  visible?: DOMRectReadOnly,
 ): 'target' | keyof typeof covered {
   const hit = document.elementFromPoint(x, y)
   if (hit?.closest('[data-assistant-surface]')) return 'assistant'
@@ -122,7 +127,14 @@ function hitAt(
   if (element.contains(hit))
     return how === 'point' || hitBelongsToControl(hit, element) ? 'target' : 'other'
   const passesThrough =
-    how === 'point' && hit.contains(element) && getComputedStyle(element).pointerEvents === 'none'
+    how === 'point' &&
+    visible != null &&
+    x >= visible.left &&
+    x < visible.right &&
+    y >= visible.top &&
+    y < visible.bottom &&
+    hit.contains(element) &&
+    pointerTransparent(element)
   return passesThrough ? 'target' : 'other'
 }
 
@@ -167,7 +179,7 @@ async function exposedSpot(
         x: Math.round(box.left + x * box.width),
         y: Math.round(box.top + y * box.height),
       }
-      const hit = hitAt(element, spot, how)
+      const hit = hitAt(element, spot, how, box)
       if (hit === 'target') return spot
       if (hit === 'assistant') underAssistant = true
     }
@@ -270,8 +282,16 @@ export function pageActionHost(around: Surroundings): PageActionHost {
       const spot = await exposedSpot(element, 'point', limits.signal)
       try {
         await pointWithCursor(spot, limits.signal)
+        if (!(await limits.stillWaiting())) {
+          throw new SnapshotChanged(
+            'Could not confirm the request was still active, so nothing was highlighted.',
+          )
+        }
+        const visible = pointerTransparent(element)
+          ? await visibleBox(element, limits.signal)
+          : undefined
         limits.page().resolve(target, 'point')
-        const hit = hitAt(element, spot, 'point')
+        const hit = hitAt(element, spot, 'point', visible)
         if (hit !== 'target') throw new SnapshotChanged(covered[hit])
         limits.page()
         around.point({ element, note })

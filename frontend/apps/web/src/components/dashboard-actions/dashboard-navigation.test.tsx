@@ -30,7 +30,7 @@ import { setupTestRoot } from '@/test/react-act'
 import { cursorID } from './assistant-cursor'
 import { clickTool, createPageTools, pointAtTool } from './page-actions'
 import { capturePage, PageChanged, SnapshotChanged } from './page-view'
-import { pageActionHost } from './usePageActions'
+import { pageActionHost, type Surroundings } from './usePageActions'
 
 const projectId = fakeId('proj')
 const profileId = fakeId('aprf')
@@ -128,23 +128,31 @@ function pageActions(location: () => string, router?: PageRouter, approaching?: 
   const page = capturePage(location)
   const scope = new AbortController()
   const point = vi.fn()
+  const findingOwner = vi.fn()
+  const read = vi.fn<Surroundings['read']>(() =>
+    Promise.resolve().then(() => {
+      approaching?.()
+      return { ready: true, leftMs: 5000 }
+    }),
+  )
   const tools = createPageTools(
     pageActionHost({
       router,
-      page: () => page,
+      page: () => {
+        findingOwner()
+        return page
+      },
       whose: () => ({ kind: 'ours', key: 'input' }),
       loadEarlierConversation: vi.fn(),
-      read: () =>
-        Promise.resolve().then(() => {
-          approaching?.()
-          return { ready: true, leftMs: 5000 }
-        }),
+      read,
       point,
     }),
   )
   let callID = 0
   return {
     point,
+    findingOwner,
+    read,
     outline: page.outline,
     call: (name: typeof clickTool | typeof pointAtTool, target: string, answerBy?: Date) => {
       const toolCallID = String(++callID)
@@ -408,20 +416,24 @@ it('leaves the button untouched when it cannot confirm the request is still acti
   expect(resultText(result)).toContain('Could not confirm the request was still active')
 })
 
-it('leaves the button untouched when its final checks run past the deadline', async () => {
+it('leaves the button untouched when its final ownership lookup runs past the deadline', async () => {
   const { capture } = await renderDashboard(events, () => <button>Pause</button>)
   const pointerDown = vi.fn()
   dom.container.querySelector('button')?.addEventListener('pointerdown', pointerDown)
   const answerBy = new Date(Date.now() + 5000)
   let arrived = false
-  const { call, outline } = capture(() => {
+  let hitTested = false
+  const { call, outline, findingOwner } = capture(() => {
     arrived = true
   })
   const hits = vi.spyOn(document, 'elementFromPoint')
   const hitTest = hits.getMockImplementation()
   hits.mockImplementation((x, y) => {
-    if (arrived) vi.spyOn(Date, 'now').mockReturnValue(answerBy.getTime() - 400)
+    hitTested = arrived
     return hitTest?.(x, y) ?? null
+  })
+  findingOwner.mockImplementation(() => {
+    if (hitTested) vi.spyOn(Date, 'now').mockReturnValue(answerBy.getTime() - 400)
   })
   const result = await call(clickTool, targetLine(outline, 'Pause'), answerBy)
   expect(result).toEqual({ outcome: 'deferred' })
@@ -709,16 +721,21 @@ it('withholds the outline while a clicked destination is still loading', async (
 })
 
 function pointingPage(reducedMotion = false) {
+  vi.useFakeTimers()
+  onTestFinished(() => {
+    vi.useRealTimers()
+  })
   const place = giveElementsALayout()
   const media = window.matchMedia('(prefers-reduced-motion: reduce)')
   Object.defineProperty(media, 'matches', { value: reducedMotion })
   vi.spyOn(window, 'matchMedia').mockReturnValue(media)
-  dom.container.innerHTML = `<button>Invite</button><div data-assistant-surface><dialog open></dialog></div><div id="${cursorID}" data-assistant-surface></div>`
+  dom.container.innerHTML = `<button>Invite</button><div id="pager"><button disabled style="pointer-events: none">Previous</button></div><div data-assistant-surface><dialog open></dialog></div><div id="${cursorID}" data-assistant-surface></div>`
   const cursor = document.getElementById(cursorID)
   const actions = pageActions(() => '/members')
   return {
     ...actions,
     cursor,
+    place,
     moveWindow: (box: DOMRect) => {
       place(dom.container.querySelector('dialog'), box)
     },
@@ -728,77 +745,93 @@ function pointingPage(reducedMotion = false) {
 }
 
 it('highlights a point only after the cursor glides there', async () => {
-  vi.useFakeTimers()
-  try {
-    const { cursor, point, pointAtInvite } = pointingPage()
-    const result = pointAtInvite()
-    await vi.advanceTimersByTimeAsync(699)
-    expect(cursor?.dataset.state).toBe('moving')
-    expect(cursor?.style.transform).toBe('translate(5px, 5px)')
-    expect(point).not.toHaveBeenCalled()
-    await vi.advanceTimersByTimeAsync(1)
-    await expect(result).resolves.toMatchObject({ outcome: 'succeeded' })
-    expect(point).toHaveBeenCalledOnce()
-    expect(cursor?.dataset.state).toBe('moving')
-    expect(cursor?.style.transitionDuration).toBe('700ms')
-  } finally {
-    vi.useRealTimers()
-  }
+  const { cursor, point, pointAtInvite } = pointingPage()
+  const result = pointAtInvite()
+  await vi.advanceTimersByTimeAsync(699)
+  expect(cursor?.dataset.state).toBe('moving')
+  expect(cursor?.style.transform).toBe('translate(5px, 5px)')
+  expect(point).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1)
+  await expect(result).resolves.toMatchObject({ outcome: 'succeeded' })
+  expect(point).toHaveBeenCalledOnce()
+  expect(cursor?.dataset.state).toBe('moving')
+  expect(cursor?.style.transitionDuration).toBe('700ms')
 })
 
 it('shows the cursor at the point at once with reduced motion', async () => {
-  vi.useFakeTimers()
-  try {
-    const { cursor, point, pointAtInvite } = pointingPage(true)
-    await expect(pointAtInvite()).resolves.toMatchObject({ outcome: 'succeeded' })
-    expect(point).toHaveBeenCalledOnce()
-    expect(cursor?.dataset.state).toBe('moving')
-    expect(cursor?.style.transform).toBe('translate(5px, 5px)')
-    expect(cursor?.style.transitionDuration).toBe('0ms')
-  } finally {
-    vi.useRealTimers()
-  }
+  const { cursor, point, pointAtInvite } = pointingPage(true)
+  await expect(pointAtInvite()).resolves.toMatchObject({ outcome: 'succeeded' })
+  expect(point).toHaveBeenCalledOnce()
+  expect(cursor?.dataset.state).toBe('moving')
+  expect(cursor?.style.transform).toBe('translate(5px, 5px)')
+  expect(cursor?.style.transitionDuration).toBe('0ms')
 })
 
-it('leaves the highlight off if the final hit test runs past the deadline', async () => {
-  vi.useFakeTimers()
-  try {
-    const { point, pointAtInvite } = pointingPage()
-    const answerBy = new Date(Date.now() + 3000)
-    const result = pointAtInvite(answerBy)
-    await vi.advanceTimersByTimeAsync(699)
-    vi.spyOn(document, 'elementFromPoint').mockImplementation(() => {
-      vi.setSystemTime(answerBy)
-      return dom.container.querySelector('button')
-    })
-    await vi.advanceTimersByTimeAsync(1)
-    await expect(result).resolves.toEqual({ outcome: 'deferred' })
-    expect(point).not.toHaveBeenCalled()
-  } finally {
-    vi.useRealTimers()
-  }
+it.each([
+  { change: 'the target changes meaning', says: 'The target changed' },
+  { change: 'another tab stops the request', says: 'Could not confirm the request' },
+])('withholds the highlight if $change during the glide', async ({ change, says }) => {
+  const { point, read, pointAtInvite } = pointingPage()
+  const result = pointAtInvite()
+  await vi.advanceTimersByTimeAsync(350)
+  if (change === 'another tab stops the request')
+    read.mockResolvedValue({ ready: false, leftMs: undefined })
+  else dom.container.querySelector('button')?.setAttribute('aria-label', 'Remove')
+  await vi.advanceTimersByTimeAsync(350)
+  const report = await result
+  expect(report?.outcome).toBe('failed')
+  expect(resultText(report)).toContain(says)
+  expect(point).not.toHaveBeenCalled()
+})
+
+it.each([
+  { motion: 'stays put', outcome: 'succeeded' },
+  { motion: 'moves away', outcome: 'failed' },
+])(
+  'points at a disabled button through its parent only where the button still is when it $motion',
+  async ({ motion, outcome }) => {
+    const { call, outline, place, point } = pointingPage()
+    const previous = dom.container.querySelector('#pager button')
+    place(previous, new DOMRect(300, 10, 80, 20))
+    place(previous?.parentElement ?? null, new DOMRect(0, 0, 400, 40))
+    const result = call(pointAtTool, targetLine(outline, 'Previous'), new Date(Date.now() + 3000))
+    await vi.advanceTimersByTimeAsync(350)
+    if (motion === 'moves away') place(previous, new DOMRect(260, 10, 80, 20))
+    await vi.advanceTimersByTimeAsync(350)
+    await expect(result).resolves.toMatchObject({ outcome })
+    expect(point).toHaveBeenCalledTimes(outcome === 'succeeded' ? 1 : 0)
+  },
+)
+
+it('leaves the highlight off if the final ownership lookup runs past the deadline', async () => {
+  const { point, findingOwner, pointAtInvite } = pointingPage()
+  const answerBy = new Date(Date.now() + 3000)
+  const result = pointAtInvite(answerBy)
+  await vi.advanceTimersByTimeAsync(699)
+  vi.spyOn(document, 'elementFromPoint').mockImplementation(() => {
+    findingOwner.mockImplementation(() => vi.setSystemTime(answerBy))
+    return dom.container.querySelector('button')
+  })
+  await vi.advanceTimersByTimeAsync(1)
+  await expect(result).resolves.toEqual({ outcome: 'deferred' })
+  expect(point).not.toHaveBeenCalled()
 })
 
 it('withholds the highlight when the window covers the point or the deadline passes during the glide', async () => {
-  vi.useFakeTimers()
-  try {
-    const { call, cursor, point, moveWindow, pointAtInvite } = pointingPage()
-    const covered = pointAtInvite()
-    await vi.advanceTimersByTimeAsync(350)
-    moveWindow(new DOMRect(0, 0, 10, 10))
-    await vi.advanceTimersByTimeAsync(350)
-    const report = await covered
-    expect(report?.outcome).toBe('failed')
-    expect(resultText(report)).toContain('Ask the user to move the window')
+  const { call, cursor, point, moveWindow, pointAtInvite } = pointingPage()
+  const covered = pointAtInvite()
+  await vi.advanceTimersByTimeAsync(350)
+  moveWindow(new DOMRect(0, 0, 10, 10))
+  await vi.advanceTimersByTimeAsync(350)
+  const report = await covered
+  expect(report?.outcome).toBe('failed')
+  expect(resultText(report)).toContain('Ask the user to move the window')
 
-    moveWindow(new DOMRect(500, 500, 10, 10))
-    const fresh = targetLine(resultText(report), 'Invite')
-    const expiring = call(pointAtTool, fresh, new Date(Date.now() + 800))
-    await vi.advanceTimersByTimeAsync(700)
-    await expect(expiring).resolves.toEqual({ outcome: 'deferred' })
-    expect(cursor?.dataset.state).toBe('hidden')
-    expect(point).not.toHaveBeenCalled()
-  } finally {
-    vi.useRealTimers()
-  }
+  moveWindow(new DOMRect(500, 500, 10, 10))
+  const fresh = targetLine(resultText(report), 'Invite')
+  const expiring = call(pointAtTool, fresh, new Date(Date.now() + 800))
+  await vi.advanceTimersByTimeAsync(700)
+  await expect(expiring).resolves.toEqual({ outcome: 'deferred' })
+  expect(cursor?.dataset.state).toBe('hidden')
+  expect(point).not.toHaveBeenCalled()
 })

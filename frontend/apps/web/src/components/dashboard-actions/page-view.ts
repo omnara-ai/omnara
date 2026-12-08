@@ -47,18 +47,13 @@ type PageContext = ReturnType<typeof captureContext>
 
 function captureContext(area: Element, lines: PageLine[], skip?: (element: Element) => boolean) {
   const where = new WeakRef(area)
-  const controls = new WeakSet<Element>()
   const seen: SeenLine[] = lines.map(({ text, scope, target }) => {
-    if (target?.clickable) controls.add(target.element)
     const identity = lineIdentity(target)
     return { text, scope: scope && new WeakRef(scope), element: identity && new WeakRef(identity) }
   })
-  return {
-    has: (element: Element) => controls.has(element),
-    unchanged(scope?: Element) {
-      const region = where.deref()
-      return region != null && sameLines(seen, readPage(region, skip).lines, scope)
-    },
+  return (scope?: Element) => {
+    const region = where.deref()
+    return region != null && sameLines(seen, readPage(region, skip).lines, scope)
   }
 }
 
@@ -67,17 +62,20 @@ function publish() {
   const byRef = new Map<string, Target>()
   const full = readPage(root)
   const whole = captureContext(root, full.lines)
+  const fullControls = new Set(
+    full.lines.flatMap(({ target }) => (target?.clickable ? [target.element] : [])),
+  )
   const viewport = full.truncated ? outsideViewportWhenFirstRead() : undefined
   const shown = viewport ? readPage(root, viewport).lines : full.lines
   const page = viewport ? [whole, captureContext(root, shown, viewport)] : [whole]
   const regions = new WeakMap<Element, PageContext>()
   function checksFor(element: Element) {
-    if (whole.has(element)) return page
+    if (fullControls.has(element)) return page
     const region = actionRegion(element)
-    if (region == null || region === root) return undefined
+    if (region == null || region === root) return page
     const local = regions.get(region) ?? captureContext(region, readPage(region).lines)
     regions.set(region, local)
-    return local.has(element) ? [...page, local] : undefined
+    return [...page, local]
   }
   const outline = shown.map(({ text, target, scope }) => {
     if (target == null) return text
@@ -162,13 +160,9 @@ export function capturePage(location: () => string) {
       }
       const pointingInForm = how === 'point' && target.clickable && scope != null
       if (!viewOnly && (how === 'click' || pointingInForm)) {
-        if (target.checks == null) {
-          throw new SnapshotChanged(
-            'This page is too large to verify the controls around this item. Ask the user to click it.',
-          )
-        }
+        if (target.checks == null) throw new SnapshotChanged()
         const checkedScope = pointingInForm ? scope : undefined
-        if (!target.checks.every((context) => context.unchanged(checkedScope))) {
+        if (!target.checks.every((unchanged) => unchanged(checkedScope))) {
           throw new SnapshotChanged(
             pointingInForm
               ? 'The form changed. Check the current selection before guiding the user.'

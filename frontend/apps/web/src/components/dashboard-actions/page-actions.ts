@@ -183,10 +183,10 @@ export function createPageTools(host: PageActionHost) {
       const limits: PageActionLimits = {
         ...within,
         page: () => {
-          if (Date.now() >= deadline) expire()
-          within.signal.throwIfAborted()
           const page = host.page(call)
           page.checkRoute()
+          if (Date.now() >= deadline) expire()
+          within.signal.throwIfAborted()
           return page
         },
         pressed: (what) => {

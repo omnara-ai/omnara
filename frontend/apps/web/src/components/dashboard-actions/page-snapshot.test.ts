@@ -154,10 +154,11 @@ it.each([
     if (row != null) return new DOMRect(0, top(row), 10, 30)
     return new DOMRect(0, this.id === 'events' ? 160 : 0, 10, 600)
   })
-  document.body.innerHTML = `<div id="events" style="${overflow}"><table><tbody>${Array.from(
+  document.body.innerHTML = `<main><div id="events" style="${overflow}"><table><tbody>${Array.from(
     { length: 30 },
-    (_, index) => `<tr><td>Task ${String(index + 1)}</td></tr>`,
-  ).join('')}</tbody></table></div>`
+    (_, index) =>
+      `<tr><td>Task ${String(index + 1)}</td><td><button aria-label="Inspect"></button></td></tr>`,
+  ).join('')}</tbody></table></div></main>`
   const page = capturePage(() => '/')
   const lastRow = (outline: string) => {
     const last = outline.split('\n').find((line) => line.startsWith('  row: Task 30 ['))
@@ -166,6 +167,18 @@ it.each([
   }
   expect(lastRow(page.outline)).toBe(document.querySelector('tr:last-child'))
   expect(lastRow(page.refresh())).toBe(document.querySelector('tr:last-child'))
+  const inspect = page.outline
+    .split('\n')
+    .filter((line) => line.includes('button "Inspect" ['))
+    .at(-1)
+  if (!inspect) throw new Error('Missing the control in the last row')
+  expect(page.resolve(inspect, 'click')).toBe(document.querySelector('tr:last-child button'))
+  const firstCell = document.querySelector('tr:first-child td')
+  firstCell?.replaceChildren('Different first task')
+  expect(() => page.resolve(inspect, 'click')).toThrow(SnapshotChanged)
+  firstCell?.replaceChildren('Task 1')
+  document.querySelector('tr:last-child td')?.replaceChildren('Different task')
+  expect(() => page.resolve(inspect, 'click')).toThrow(SnapshotChanged)
 })
 
 it('distinguishes a row from the controls and action-cell padding inside it', () => {
@@ -351,11 +364,12 @@ it.each([
 it('keeps the visible sidebar and latest messages addressable on a long scrolled conversation', () => {
   const history = '<article><p>A previous message</p><button>Copy</button></article>'.repeat(220)
   document.body.innerHTML = `<main><div id="history"><p id="prior">Original settings</p>${history}</div><p>Latest message</p></main>
-    <aside aria-label="Agent details"><div>Machines</div><div>No machines</div>
+    <aside aria-label="Agent details"><div>Machines</div><div>No machines</div><p id="timezone">UTC</p>
       <section><h2>Schedules</h2><button>Add</button></section><p role="alert">Needs attention</p></aside>`
   let historyY = -2000
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
-    return new DOMRect(10, this.closest('#history') ? historyY : 20, 80, 15)
+    const y = this.id === 'timezone' ? -2000 : this.closest('#history') ? historyY : 20
+    return new DOMRect(10, y, 80, 15)
   })
   const page = capturePage(() => '/')
   for (const text of [
@@ -384,6 +398,12 @@ it('keeps the visible sidebar and latest messages addressable on a long scrolled
   prior.textContent = 'Changed settings'
   expect(() => page.resolve(add, 'click')).toThrow(SnapshotChanged)
   prior.textContent = 'Original settings'
+  const timezone = document.querySelector('#timezone')
+  if (!timezone) throw new Error('Missing timezone')
+  expect(page.outline).not.toContain('UTC')
+  timezone.textContent = 'Pacific'
+  expect(() => page.resolve(add, 'click')).toThrow(SnapshotChanged)
+  timezone.textContent = 'UTC'
   document
     .querySelector('aside')
     ?.insertAdjacentHTML('afterbegin', '<input aria-label="New field">')
