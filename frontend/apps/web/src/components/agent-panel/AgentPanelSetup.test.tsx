@@ -1,24 +1,30 @@
 /** @vitest-environment happy-dom */
 
-import { OmnaraClientProvider, useCurrentOrgMembership } from '@omnara/react'
+import { useCreateAssistantAgent, useCurrentOrgMembership } from '@omnara/react'
 import {
   type Agent,
-  createOmnaraClient,
   type CurrentOrgMembership,
   type ProjectModelGrantListItem,
   schemas,
   type VisibleProject,
 } from '@omnara/sdk'
 import { getCurrentOrgMembershipQueryKey } from '@omnara/sdk/tanstack'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from '@tanstack/react-router'
 import { act } from 'react'
 import { beforeEach, expect, it, vi } from 'vitest'
 
 import { fakeApi, type FakeRoute, jsonResponse } from '@/test/fake-api'
 import { currentUserOrg, fakeId, projectModelGrant } from '@/test/fixtures'
+import { renderIntegration } from '@/test/integration-render'
 import { setupTestRoot } from '@/test/react-act'
 import { waitForUI } from '@/test/secret-editor'
 
+import { AgentPanel } from './AgentPanel'
 import { AgentPanelSetup } from './AgentPanelSetup'
 
 const org = currentUserOrg({ id: fakeId('org'), name: 'Team', role: 'member' })
@@ -69,7 +75,7 @@ function connectedTo(project: VisibleProject): CurrentOrgMembership {
   return { ...disconnected, assistant: { agent_id: agent.id, project_id: project.id } }
 }
 
-async function render(routes: FakeRoute[], role = org.role) {
+async function render(routes: FakeRoute[], role = org.role, inPanel = false) {
   const api = fakeApi([
     ...routes,
     {
@@ -98,34 +104,33 @@ async function render(routes: FakeRoute[], role = org.role) {
       respond: () => jsonResponse({ data: [], next_cursor: null }),
     },
   ])
-  const client = createOmnaraClient({
-    baseUrl: 'https://omnara.test/api/v1',
-    maxRetries: 0,
-    fetch: api.fetch,
-  })
-  const cache = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
-  })
+  const { client, cache, rerender } = renderIntegration(dom.root, api, null)
   cache.setQueryData(
     getCurrentOrgMembershipQueryKey({ client, path: { orgID: org.id } }),
     membership,
   )
   function Harness() {
     const query = useCurrentOrgMembership(org.id)
+    const create = useCreateAssistantAgent(org.id)
     return query.data == null ? null : (
-      <AgentPanelSetup org={{ ...org, role }} membership={query.data} docked={false} />
+      <AgentPanelSetup
+        org={{ ...org, role }}
+        membership={query.data}
+        create={create}
+        docked={false}
+      />
     )
   }
-  await act(async () => {
-    dom.root.render(
-      <OmnaraClientProvider client={client}>
-        <QueryClientProvider client={cache}>
-          <Harness />
-        </QueryClientProvider>
-      </OmnaraClientProvider>,
-    )
-    await new Promise((resolve) => setTimeout(resolve, 0))
-  })
+  if (inPanel) {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routeTree: createRootRoute({ component: () => <AgentPanel org={org}>{null}</AgentPanel> }),
+    })
+    rerender(<RouterProvider router={router} />)
+    await act(() => router.load())
+    await click(button('Assistant'))
+    await act(() => vi.dynamicImportSettled())
+  } else rerender(<Harness />)
   return api
 }
 
@@ -179,18 +184,22 @@ it.each([
   }
 })
 
-it('reuses the creation key after losing the create response', async () => {
+it('reuses the creation key after losing the response and reopening the panel', async () => {
   let createsStarted = 0
-  const api = await render([
-    {
-      method: 'POST',
-      path: createPath,
-      respond: () =>
-        ++createsStarted === 1
-          ? jsonResponse({ code: 'service_unavailable', error: 'Temporarily offline' }, 503)
-          : jsonResponse({ agent_id: fakeId('agt') }),
-    },
-  ])
+  const api = await render(
+    [
+      {
+        method: 'POST',
+        path: createPath,
+        respond: () =>
+          ++createsStarted === 1
+            ? jsonResponse({ code: 'service_unavailable', error: 'Temporarily offline' }, 503)
+            : jsonResponse({ agent_id: fakeId('agt') }),
+      },
+    ],
+    org.role,
+    true,
+  )
   expect(document.getElementById('panel-organization')).toBeNull()
   await waitForUI(() => {
     expect(document.getElementById('panel-project')?.textContent).toContain('Default')
@@ -199,6 +208,12 @@ it('reuses the creation key after losing the create response', async () => {
   await click(button('Create assistant'))
   await waitForUI(() => {
     expect(dom.container.textContent).toContain('Temporarily offline')
+  })
+  await click(dom.container.querySelector('[aria-label="Close assistant"]'))
+  expect(button('Create assistant')).toBeUndefined()
+  await click(button('Assistant'))
+  await waitForUI(() => {
+    expect(button('Create assistant')?.disabled).toBe(false)
   })
   await click(button('Create assistant'))
   const creates = () => api.requestsTo('POST', createPath)

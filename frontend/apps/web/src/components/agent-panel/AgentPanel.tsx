@@ -1,4 +1,4 @@
-import { useCurrentOrgMembership } from '@omnara/react'
+import { useCreateAssistantAgent, useCurrentOrgMembership } from '@omnara/react'
 import type { CurrentOrgMembership, CurrentUserOrg } from '@omnara/sdk'
 import { CatchBoundary, useParams, useRouterState } from '@tanstack/react-router'
 import {
@@ -46,8 +46,14 @@ function createHost() {
 
 export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: ReactNode }) {
   const query = useCurrentOrgMembership(org.id)
+  const create = useCreateAssistantAgent(org.id)
   const { data: membership } = useReadableAssistantData(query)
   const assistant = membership?.assistant ?? null
+  const { reset: resetCreate } = create
+  const selectedAgentID = query.data?.assistant?.agent_id
+  useEffect(() => {
+    resetCreate()
+  }, [selectedAgentID, resetCreate])
   const [visibility, setVisibility] = useState<'closed' | 'open' | 'tucked'>('closed')
   const [settingsFor, setSettingsFor] = useState<string | null>(null)
   const [dock, setDockElement] = useState<HTMLElement | null>(null)
@@ -176,6 +182,7 @@ export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: R
               />
             )}
             <PanelContents
+              create={create}
               query={query}
               membership={membership}
               details={details}
@@ -199,6 +206,7 @@ export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: R
 }
 
 function PanelContents({
+  create,
   query,
   membership,
   details,
@@ -207,6 +215,7 @@ function PanelContents({
   docked,
   cancelLocalTurnRef,
 }: {
+  create: ReturnType<typeof useCreateAssistantAgent>
   query: ReturnType<typeof useCurrentOrgMembership>
   membership: CurrentOrgMembership | undefined
   details: ReturnType<typeof useAssistantDetails>
@@ -242,7 +251,7 @@ function PanelContents({
             </AssistantIntro>
           }
         >
-          <AgentPanelSetup org={org} membership={membership} docked={docked} />
+          <AgentPanelSetup org={org} membership={membership} create={create} docked={docked} />
         </Suspense>
       </CatchBoundary>
     )
@@ -281,6 +290,7 @@ function PanelContents({
           <Suspense fallback={<p className="text-muted-foreground p-4 text-sm">Loading setup…</p>}>
             <AgentPanelSetup
               key={assistant.agent_id}
+              create={create}
               org={org}
               membership={membership}
               docked={docked}

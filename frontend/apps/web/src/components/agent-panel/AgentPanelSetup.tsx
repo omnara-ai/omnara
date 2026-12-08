@@ -1,11 +1,11 @@
 import {
-  useCreateAssistantAgent,
+  type useCreateAssistantAgent,
   useOrgAgents,
   useUpdateCurrentOrgMembership,
   useVisibleProjectsList,
 } from '@omnara/react'
 import type { CurrentOrgMembership, CurrentUserOrg, VisibleProject } from '@omnara/sdk'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
@@ -13,42 +13,54 @@ import { useInfiniteQueryItems } from '@/hooks/use-infinite-query-items'
 
 import { AssistantCreateForm } from './AssistantCreateForm'
 import { AssistantIntro, AssistantStatus } from './AssistantIntro'
-import { ProjectPicker } from './pickers'
+import { ProjectPicker, useAssistantChoice } from './pickers'
 
 export function AgentPanelSetup({
   org,
   membership,
+  create,
   docked,
 }: {
   org: CurrentUserOrg
   membership: CurrentOrgMembership
+  create: ReturnType<typeof useCreateAssistantAgent>
   docked: boolean
 }) {
-  const create = useCreateAssistantAgent(org.id)
   const update = useUpdateCurrentOrgMembership(org.id)
   const connected = membership.assistant != null
-  const [creating, setCreating] = useState(!connected)
-  const [projectID, setProjectID] = useState('')
+  const unfinished = create.isSuccess ? undefined : create.variables
+  const [creating, setCreating] = useState(!connected || unfinished != null)
   const projectsQuery = useVisibleProjectsList(org.id, {})
   const projects = useInfiniteQueryItems(projectsQuery)
   const operable = projects.filter((project) => project.access.can_operate)
-  const project = operable.find((item) => item.id === projectID) ?? operable[0] ?? null
+  const choice = useAssistantChoice(
+    operable,
+    projectsQuery,
+    (item) => item.id,
+    unfinished?.project_id,
+    reset,
+  )
+  const project = choice.value
+  const restoreProject = unfinished != null && project == null
+  const { hasNextPage, isFetching, isError, fetchNextPage } = projectsQuery
+  useEffect(() => {
+    if (restoreProject && hasNextPage && !isFetching && !isError) void fetchNextPage()
+  }, [restoreProject, hasNextPage, isFetching, isError, fetchNextPage])
   const pending = create.isPending || update.isPending
-  const error = create.error ?? update.error
+  const error = update.isIdle && (!connected || creating) ? create.error : update.error
   const provisioning = !connected && membership.assistant_setup_pending
   function reset() {
     create.reset()
     update.reset()
   }
   function select(agentID: string | null) {
-    create.reset()
     update.mutate({ assistant_agent_id: agentID })
   }
   function step() {
     if (projectsQuery.isPending)
       return provisioning ? null : <AssistantStatus>Loading…</AssistantStatus>
     if (project == null)
-      return projectsQuery.isSuccess && !projectsQuery.hasNextPage ? (
+      return projectsQuery.isSuccess && !projectsQuery.hasNextPage && operable.length === 0 ? (
         <p className="text-muted-foreground text-sm">
           You need a project where you can launch agents.
         </p>
@@ -70,7 +82,7 @@ export function AgentPanelSetup({
   const creation = (
     <>
       {provisioning && <AssistantStatus>Setting up your default assistant…</AssistantStatus>}
-      {(projectsQuery.isError || projectsQuery.hasNextPage || operable.length > 1) && (
+      {choice.showPicker && (
         <div className="space-y-2">
           <Label htmlFor="panel-project">Project</Label>
           <ProjectPicker
@@ -80,10 +92,7 @@ export function AgentPanelSetup({
             value={project}
             clearable={false}
             disabled={pending}
-            onValueChange={(item) => {
-              setProjectID(item?.id ?? '')
-              reset()
-            }}
+            onValueChange={choice.onValueChange}
           />
         </div>
       )}
@@ -120,8 +129,9 @@ export function AgentPanelSetup({
             aria-pressed={mode === creating}
             disabled={pending}
             onClick={() => {
+              if (mode === creating) return
               setCreating(mode)
-              reset()
+              update.reset()
             }}
           >
             {mode ? 'Create new' : 'Connect existing'}

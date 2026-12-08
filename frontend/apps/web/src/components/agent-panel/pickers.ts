@@ -1,6 +1,10 @@
 import type { ProjectModelGrantListItem, VisibleProject } from '@omnara/sdk'
+import { useState } from 'react'
 
-import { createResourceCombobox } from '@/components/ui/resource-combobox'
+import {
+  createResourceCombobox,
+  type ResourceComboboxQuery,
+} from '@/components/ui/resource-combobox'
 
 export const ProjectPicker = createResourceCombobox<VisibleProject>({
   itemKey: (project) => project.id,
@@ -12,3 +16,23 @@ export const ModelPicker = createResourceCombobox<ProjectModelGrantListItem>({
   itemLabel: (item) => `${item.model.provider_config}/${item.model.name}`,
   placeholder: 'Choose model',
 })
+
+export function useAssistantChoice<T>(
+  items: T[],
+  { isError, hasNextPage }: ResourceComboboxQuery,
+  itemID: (item: T) => string,
+  initialID: string | undefined,
+  onChange: () => void,
+) {
+  const [id, setID] = useState(initialID)
+  const value = items.find((item) => id == null || itemID(item) === id) ?? null
+  return {
+    value,
+    showPicker: isError || hasNextPage || items.some((item) => item !== value),
+    onValueChange: (item: T | null) => {
+      if (item == null || (value != null && itemID(item) === itemID(value))) return
+      setID(itemID(item))
+      onChange()
+    },
+  }
+}

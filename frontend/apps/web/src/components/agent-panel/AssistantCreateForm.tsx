@@ -1,6 +1,5 @@
 import type { useCreateAssistantAgent } from '@omnara/react'
 import type { CurrentUserOrg, VisibleProject } from '@omnara/sdk'
-import { useRef, useState } from 'react'
 
 import { ProjectModelCreateButton } from '@/components/projects/CreateModelButton'
 import { Button } from '@/components/ui/button'
@@ -8,7 +7,7 @@ import { Label } from '@/components/ui/label'
 import { canManageOrg } from '@/lib/permissions'
 
 import { AssistantStatus } from './AssistantIntro'
-import { ModelPicker } from './pickers'
+import { ModelPicker, useAssistantChoice } from './pickers'
 import { useAssistantModels } from './useAssistantModels'
 
 export function AssistantCreateForm({
@@ -26,11 +25,20 @@ export function AssistantCreateForm({
   quiet?: boolean
   onBeforeCreate?: () => void
 }) {
-  const [modelID, setModelID] = useState('')
-  const attempt = useRef<{ modelID: string; key: string } | null>(null)
-  const { query, models } = useAssistantModels(org.id, project.id)
-  const model = models.find((item) => item.model.id === modelID) ?? models[0] ?? null
-  if (model == null && !query.isError) {
+  const attempt =
+    create.variables?.project_id === project.id && !create.isSuccess ? create.variables : undefined
+  const { query, models } = useAssistantModels(org.id, project.id, {
+    selectedId: attempt?.model_id,
+  })
+  const choice = useAssistantChoice(
+    models,
+    query,
+    (item) => item.model.id,
+    attempt?.model_id,
+    create.reset,
+  )
+  const model = choice.value
+  if (models.length === 0 && !query.isError) {
     if (query.isPending || query.hasNextPage)
       return quiet ? null : <AssistantStatus>Loading…</AssistantStatus>
     return canManageOrg(org.role) && project.access.can_manage_access ? (
@@ -45,7 +53,7 @@ export function AssistantCreateForm({
   }
   return (
     <>
-      {(query.isError || query.hasNextPage || models.length > 1) && (
+      {choice.showPicker && (
         <div className="space-y-2">
           <Label htmlFor="panel-model">Model</Label>
           <ModelPicker
@@ -55,11 +63,7 @@ export function AssistantCreateForm({
             value={model}
             clearable={false}
             disabled={disabled}
-            onValueChange={(item) => {
-              attempt.current = null
-              setModelID(item?.model.id ?? '')
-              create.reset()
-            }}
+            onValueChange={choice.onValueChange}
           />
         </div>
       )}
@@ -68,21 +72,13 @@ export function AssistantCreateForm({
         loading={create.isPending}
         onClick={() => {
           if (model == null) return
-          if (attempt.current?.modelID !== model.model.id)
-            attempt.current = { modelID: model.model.id, key: crypto.randomUUID() }
           onBeforeCreate?.()
-          create.mutate(
-            {
-              project_id: project.id,
-              model_id: model.model.id,
-              idempotencyKey: attempt.current.key,
-            },
-            {
-              onSuccess: () => {
-                attempt.current = null
-              },
-            },
-          )
+          create.mutate({
+            project_id: project.id,
+            model_id: model.model.id,
+            idempotencyKey:
+              attempt?.model_id === model.model.id ? attempt.idempotencyKey : crypto.randomUUID(),
+          })
         }}
       >
         Create assistant
