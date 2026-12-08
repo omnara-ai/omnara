@@ -309,6 +309,7 @@ function DataRow<TData>({
           <TableCell
             key={column.id}
             className={cn('truncate px-4 py-0', column.className)}
+            data-click-boundary={column.isActions ? '' : undefined}
             onClick={
               column.isActions
                 ? (event) => {

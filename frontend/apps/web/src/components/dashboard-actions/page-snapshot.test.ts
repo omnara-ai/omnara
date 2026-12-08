@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { SecretText } from '@/components/ui/secret-text'
 
-import { clickBlocker } from './page-snapshot'
+import { clickBlocker, hitBelongsToControl } from './page-snapshot'
 import { capturePage, SnapshotChanged } from './page-view'
 
 beforeEach(() => {
@@ -143,6 +143,35 @@ it('publishes only the visible rows, cells and controls in a table', () => {
   expect(outline).toContain('Open task')
   expect(outline).toMatch(/button "Inspect" \[e\d+\]/)
   expect(outline).not.toMatch(/Archived task|Restore task|Internal label|Debug/)
+
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    const row = this.closest('tr')?.rowIndex
+    return new DOMRect(0, row != null && row < 29 ? -2000 : 0, 10, 10)
+  })
+  document.body.innerHTML = `<table><tbody>${Array.from(
+    { length: 30 },
+    (_, index) => `<tr><td>Task ${String(index + 1)}</td></tr>`,
+  ).join('')}</tbody></table>`
+  const page = capturePage(() => '/')
+  const last = page.outline.split('\n').find((line) => line.startsWith('  row: Task 30 ['))
+  if (!last) throw new Error('Missing the row in view')
+  expect(page.resolve(last, 'point')).toBe(document.querySelector('tr:last-child'))
+})
+
+it('distinguishes a row from the controls and action-cell padding inside it', () => {
+  const row = document.body.appendChild(document.createElement('table')).insertRow()
+  const name = row.insertCell()
+  const link = row.insertCell().appendChild(document.createElement('a'))
+  link.href = '/'
+  const actions = row.insertCell()
+  actions.setAttribute('data-click-boundary', '')
+  const button = actions.appendChild(document.createElement('button'))
+  const icon = button.appendChild(document.createElement('span'))
+  expect(hitBelongsToControl(name, row)).toBe(true)
+  expect(hitBelongsToControl(link, row)).toBe(false)
+  expect(hitBelongsToControl(actions, row)).toBe(false)
+  expect(hitBelongsToControl(icon, row)).toBe(false)
+  expect(hitBelongsToControl(icon, button)).toBe(true)
 })
 
 it('points to headings and plain table rows but clicks only outlined interactive targets', () => {
@@ -333,6 +362,12 @@ it('keeps the visible sidebar and latest messages addressable on a long scrolled
   const add = page.outline.split('\n').find((line) => line.startsWith('button "Add" ['))
   if (!add) throw new Error('Missing sidebar action')
   historyY = 20
+  expect(page.resolve(add, 'click')).toBe(document.querySelector('aside button'))
+  const latest = document.querySelector('main > p')
+  if (!latest) throw new Error('Missing latest message')
+  latest.textContent = 'Edited message'
+  expect(() => page.resolve(add, 'click')).toThrow(SnapshotChanged)
+  latest.textContent = 'Latest message'
   expect(page.resolve(add, 'click')).toBe(document.querySelector('aside button'))
   const prior = document.querySelector('#prior')
   if (!prior) throw new Error('Missing original context')

@@ -184,7 +184,7 @@ function AssistantHistory({
     sort: '-updated_at',
   })
   const agents = useInfiniteQueryItems(query)
-  if (heading != null && !query.isError && !query.hasNextPage && agents.length === 0) return null
+  if (heading != null && query.isSuccess && !query.hasNextPage && agents.length === 0) return null
   return (
     <section
       aria-label={heading ?? 'Assistant history'}

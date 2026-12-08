@@ -53,8 +53,9 @@ func TestOrgMemberAssistantMigration(t *testing.T) {
 	var validIndexes, validatedConstraints int
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM pg_index
 		WHERE indexrelid IN ('agents_assistant_idx'::regclass, 'org_memberships_assistant_idx'::regclass,
-			'tool_calls_custom_expiry_idx'::regclass) AND indisvalid AND indisready`).Scan(&validIndexes))
-	require.Equal(t, 3, validIndexes)
+			'agent_inputs_content_actor_idx'::regclass, 'tool_calls_custom_expiry_idx'::regclass)
+			AND indisvalid AND indisready`).Scan(&validIndexes))
+	require.Equal(t, 4, validIndexes)
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM pg_constraint WHERE convalidated AND
 		((conrelid = 'org_memberships'::regclass AND conname IN
 		('org_memberships_assistant_agent_fk', 'org_memberships_assistant_user_check')) OR

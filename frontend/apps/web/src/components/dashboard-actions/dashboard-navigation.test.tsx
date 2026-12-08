@@ -68,27 +68,37 @@ function ReferencePages() {
 const dom = setupTestRoot()
 
 function giveElementsALayout() {
-  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 10, 10))
+  const placed = new Map<Element, DOMRect>()
+  let measured: Element | null = null
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    return placed.get(this) ?? new DOMRect(0, 0, 10, 10)
+  })
   Element.prototype.checkVisibility = () => true
-}
-
-function mockPointLayout() {
-  let observed: Element | null = null
-  vi.spyOn(document, 'elementFromPoint').mockImplementation(() => observed)
+  vi.spyOn(document, 'elementFromPoint').mockImplementation((x, y) => {
+    const onTop = [...placed]
+      .reverse()
+      .find(([, box]) => x >= box.left && x <= box.right && y >= box.top && y <= box.bottom)
+    return onTop?.[0] ?? measured
+  })
   vi.stubGlobal(
     'IntersectionObserver',
     class {
       constructor(private readonly notify: (entries: { intersectionRect: DOMRect }[]) => void) {}
       observe(element: Element) {
-        observed = element
+        measured = element
         this.notify([{ intersectionRect: element.getBoundingClientRect() }])
       }
       disconnect = vi.fn()
     },
   )
   onTestFinished(() => {
+    vi.restoreAllMocks()
     vi.unstubAllGlobals()
   })
+  return (element: Element | null, box: DOMRect) => {
+    if (!element) throw new Error('Expected an element to place')
+    placed.set(element, box)
+  }
 }
 
 function appendEvent(text: string) {
@@ -154,7 +164,7 @@ function pageActions(location: () => string, router?: PageRouter, approaching?: 
 }
 
 async function renderDashboard(path: string, Page: () => ReactNode) {
-  giveElementsALayout()
+  const place = giveElementsALayout()
   const queryClient = new QueryClient()
   const api = fakeApi([
     {
@@ -186,7 +196,6 @@ async function renderDashboard(path: string, Page: () => ReactNode) {
   onTestFinished(() => {
     router.routeTree.update({ component: rootComponent })
     unsubscribe()
-    vi.restoreAllMocks()
   })
   await act(async () => {
     dom.root.render(
@@ -202,6 +211,7 @@ async function renderDashboard(path: string, Page: () => ReactNode) {
   return {
     router,
     location,
+    place,
     capture: (approaching?: () => void) => pageActions(location, router, approaching),
   }
 }
@@ -273,7 +283,6 @@ it.each([clickTool, pointAtTool] as const)(
 )
 
 it('points to the selected duplicate link and clicks it using the same ref after log updates', async () => {
-  mockPointLayout()
   const { router, capture } = await renderDashboard(events, () => (
     <table>
       <tbody>
@@ -524,6 +533,55 @@ it('leaves a sidebar link unopened when the user collapses the sidebar during cu
   expect(link.closest('[inert]')).toBeNull()
 })
 
+it.each(['partly covered', 'covered', 'covered during travel'] as const)(
+  'presses only where the assistant window leaves the control exposed when %s',
+  async (overlap) => {
+    const pressed = vi.fn()
+    const { place, capture } = await renderDashboard(events, () => (
+      <>
+        <button onClick={pressed}>Pause</button>
+        <div data-assistant-surface>
+          <dialog open aria-label="Assistant" />
+        </div>
+        <div id={cursorID} data-assistant-surface />
+      </>
+    ))
+    const button = dom.container.querySelector('button')
+    const assistant = dom.container.querySelector('dialog')
+    const cursor = document.getElementById(cursorID)
+    if (!button || !cursor) throw new Error('Expected the button and the cursor')
+    const pressedAt: [number, number][] = []
+    button.addEventListener('pointerdown', (event) =>
+      pressedAt.push([event.clientX, event.clientY]),
+    )
+    place(button, new DOMRect(0, 0, 100, 20))
+    const covering = { 'partly covered': 60, covered: 100, 'covered during travel': 0 }[overlap]
+    place(assistant, new DOMRect(0, 0, covering, 20))
+    const { call, outline } = capture()
+    const result = call(clickTool, targetLine(outline, 'Pause'))
+    if (overlap === 'covered during travel') {
+      await vi.waitFor(() => {
+        expect(cursor.dataset.state).toBe('moving')
+      })
+      place(assistant, new DOMRect(0, 0, 100, 20))
+    }
+    const report = await result
+    if (overlap === 'partly covered') {
+      expect(report?.outcome).toBe('succeeded')
+      expect(pressed).toHaveBeenCalledOnce()
+      const [x = -1, y = -1] = pressedAt[0] ?? []
+      expect(document.elementFromPoint(x, y)).toBe(button)
+      expect(cursor.style.transform).toBe(`translate(${String(x)}px, ${String(y)}px)`)
+      return
+    }
+    expect(report?.outcome).toBe('failed')
+    expect(resultText(report)).toContain('Ask the user to move the window')
+    expect(pressedAt).toEqual([])
+    expect(pressed).not.toHaveBeenCalled()
+    if (overlap === 'covered') expect(cursor.dataset.state).toBeUndefined()
+  },
+)
+
 it('keeps click behavior out of navigation links', () => {
   expectTypeOf<ComponentProps<typeof NavigationLink>>().not.toHaveProperty('onClick')
 })
@@ -633,9 +691,8 @@ it('withholds the outline while a clicked destination is still loading', async (
 it('shows a point without waiting for the click cursor to travel', async () => {
   vi.useFakeTimers()
   try {
-    giveElementsALayout()
-    mockPointLayout()
-    dom.container.innerHTML = `<button>Invite</button><div id="${cursorID}" data-assistant-surface></div>`
+    const place = giveElementsALayout()
+    dom.container.innerHTML = `<button>Invite</button><div data-assistant-surface><dialog open></dialog></div><div id="${cursorID}" data-assistant-surface></div>`
     const { call, point, outline } = pageActions(() => '/members')
     const deadline = new Date(Date.now() + 800)
     const result = await call(pointAtTool, targetLine(outline, 'Invite'), deadline)
@@ -643,13 +700,12 @@ it('shows a point without waiting for the click cursor to travel', async () => {
     expect(point).toHaveBeenCalledOnce()
     expect(document.getElementById(cursorID)?.dataset.state).toBeUndefined()
 
-    vi.spyOn(document, 'elementFromPoint').mockReturnValue(document.getElementById(cursorID))
+    place(dom.container.querySelector('dialog'), new DOMRect(0, 0, 10, 10))
     const blocked = await call(pointAtTool, targetLine(outline, 'Invite'), deadline)
     expect(blocked?.outcome).toBe('failed')
     expect(resultText(blocked)).toContain('Ask the user to move the window')
     expect(point).toHaveBeenCalledOnce()
   } finally {
-    vi.restoreAllMocks()
     vi.useRealTimers()
   }
 })

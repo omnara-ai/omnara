@@ -209,6 +209,14 @@ function isControl(element: Element): boolean {
   return isViewOnlyControl(element) || element.matches(interactive) || isLooseClickable(element)
 }
 
+export function hitBelongsToControl(hit: Element, control: Element): boolean {
+  for (let node: Element | null = hit; node != null; node = node.parentElement) {
+    if (node === control) return true
+    if (node.hasAttribute('data-click-boundary') || isControl(node)) return false
+  }
+  return false
+}
+
 function controlLabel(element: Element): string {
   if (element.tagName === 'TR') return `row "${clean(rowCells(element), 160)}" (clickable)`
   const name = controlName(element)
@@ -334,13 +342,24 @@ function outsideViewport(element: Element) {
   return right <= 0 || bottom <= 0 || left >= window.innerWidth || top >= window.innerHeight
 }
 
-export function readPage(root: Element, viewportOnly = false) {
-  const skip = viewportOnly ? outsideViewport : undefined
+export function outsideViewportWhenFirstRead() {
+  const outside = new WeakMap<Element, boolean>()
+  return (element: Element) => {
+    const known = outside.get(element)
+    if (known != null) return known
+    const now = outsideViewport(element)
+    outside.set(element, now)
+    return now
+  }
+}
+
+export function readPage(root: Element, skip?: (element: Element) => boolean) {
   const lines: PageLine[] = []
   let room = maxCharacters
   let offScreenCharacters = 0
   let controls = 0
   let textLines = 0
+  let rowsLeftOut = false
 
   function add(text: string, origin?: Element | null, target?: PageLine['target']) {
     if (room < 0) return
@@ -364,7 +383,7 @@ export function readPage(root: Element, viewportOnly = false) {
     add(describeControl(element), element, {
       element,
       clickable: true,
-      offScreen: !viewportOnly && outsideViewport(element),
+      offScreen: skip == null && outsideViewport(element),
     })
   }
   function table(element: HTMLTableElement) {
@@ -374,7 +393,9 @@ export function readPage(root: Element, viewportOnly = false) {
     const rows = [...element.querySelectorAll('tbody tr')].filter(isShown)
     const columns = heads.some((head) => head !== '') ? `: ${heads.join(' | ')}` : ''
     add(`table${columns} (${String(rows.length)} rows)`, element)
-    const listed = (skip ? rows.filter((row) => !skip(row)) : rows).slice(0, maxTableRows)
+    const shown = skip ? rows.filter((row) => !skip(row)) : rows
+    const listed = shown.slice(0, maxTableRows)
+    if (shown.length > listed.length) rowsLeftOut = true
     listed.forEach((row) => {
       if (isControl(row)) {
         addControl(row)
@@ -447,7 +468,11 @@ export function readPage(root: Element, viewportOnly = false) {
   if (controls > maxControls) add('(more controls than fit are not listed)')
   return {
     lines,
-    truncated: room < offScreenCharacters || controls > maxControls || textLines > maxTextLines,
+    truncated:
+      room < offScreenCharacters ||
+      controls > maxControls ||
+      textLines > maxTextLines ||
+      rowsLeftOut,
   }
 }
 

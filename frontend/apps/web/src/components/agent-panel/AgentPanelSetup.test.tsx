@@ -313,6 +313,16 @@ it.each([
   },
 )
 
+it('shows existing assistants loading while creation stays available', async () => {
+  await render([{ method: 'GET', path: `/api/v1/orgs/${org.id}/agents`, respond: neverResponds }])
+  await waitForUI(() => {
+    expect(dom.container.querySelector('[aria-label="Connect existing"]')?.textContent).toContain(
+      'Loading assistants…',
+    )
+    expect(button('Create assistant')?.disabled).toBe(false)
+  })
+})
+
 it('prompts an operator without org management to request a model grant', async () => {
   grants = []
   await render([])

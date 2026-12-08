@@ -7,6 +7,8 @@ export const cursorID = 'assistant-cursor'
 const positionKey = 'omnara:assistant-cursor'
 const positionSchema = z.object({ x: z.number(), y: z.number() })
 
+export type Spot = z.infer<typeof positionSchema>
+
 const glideMs = 700
 const restMs = 150
 const pressMs = 260
@@ -29,7 +31,7 @@ export async function wait(ms: number, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted()
 }
 
-function lastPosition(): { x: number; y: number } | null {
+function lastPosition(): Spot | null {
   try {
     const stored = positionSchema.safeParse(JSON.parse(readLocal(positionKey) ?? 'null'))
     if (!stored.success) return null
@@ -50,18 +52,13 @@ function applyStartingPositionBeforeGliding(cursor: HTMLElement) {
   cursor.getBoundingClientRect()
 }
 
-function place(cursor: HTMLElement, x: number, y: number, ms: number) {
+function place(cursor: HTMLElement, { x, y }: Spot, ms: number) {
   cursor.dataset.label = x > window.innerWidth - labelRoom ? 'before' : 'after'
   cursor.style.transitionDuration = `${String(ms)}ms`
   cursor.style.transform = `translate(${String(x)}px, ${String(y)}px)`
 }
 
-async function travel(
-  cursor: HTMLElement,
-  x: number,
-  y: number,
-  signal: AbortSignal,
-): Promise<void> {
+async function travel(cursor: HTMLElement, to: Spot, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted()
   clearTimeout(fading)
   const travels = !window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -72,17 +69,17 @@ async function travel(
       x: chat?.left ?? window.innerWidth - 48,
       y: chat?.top ?? window.innerHeight - 48,
     }
-    place(cursor, from.x, from.y, 0)
+    place(cursor, from, 0)
   } else {
-    place(cursor, x, y, 0)
+    place(cursor, to, 0)
   }
   cursor.dataset.state = 'moving'
   if (travels) {
     applyStartingPositionBeforeGliding(cursor)
-    place(cursor, x, y, glideMs)
+    place(cursor, to, glideMs)
     await wait(glideMs, signal)
   }
-  writeLocal(positionKey, JSON.stringify({ x, y }))
+  writeLocal(positionKey, JSON.stringify(to))
 }
 
 function fade(cursor: HTMLElement) {
@@ -102,11 +99,9 @@ async function moving(move: (cursor: HTMLElement) => Promise<void>): Promise<voi
   }
 }
 
-export function approachWithCursor(target: Element, signal: AbortSignal): Promise<void> {
+export function approachWithCursor(to: Spot, signal: AbortSignal): Promise<void> {
   return moving(async (cursor) => {
-    target.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
-    const to = target.getBoundingClientRect()
-    await travel(cursor, to.left + Math.min(to.width / 2, 40), to.top + to.height / 2, signal)
+    await travel(cursor, to, signal)
     await wait(restMs, signal)
   })
 }
@@ -129,22 +124,20 @@ export function releaseCursor() {
 }
 
 // Radix menus, tabs and selects open on pointerdown, not on click.
-export function press(element: Element) {
-  const rect = element.getBoundingClientRect()
+export function press(element: Element, { x, y }: Spot) {
   const at = {
     bubbles: true,
     cancelable: true,
     composed: true,
     view: window,
     button: 0,
-    clientX: rect.left + rect.width / 2,
-    clientY: rect.top + rect.height / 2,
+    clientX: x,
+    clientY: y,
   }
   const pointer = { ...at, pointerType: 'mouse', isPrimary: true }
   element.dispatchEvent(new PointerEvent('pointerdown', { ...pointer, buttons: 1 }))
   element.dispatchEvent(new MouseEvent('mousedown', { ...at, buttons: 1 }))
   element.dispatchEvent(new PointerEvent('pointerup', pointer))
   element.dispatchEvent(new MouseEvent('mouseup', at))
-  if (element instanceof HTMLElement) element.click()
-  else element.dispatchEvent(new MouseEvent('click', at))
+  if (!element.matches(':disabled')) element.dispatchEvent(new MouseEvent('click', at))
 }

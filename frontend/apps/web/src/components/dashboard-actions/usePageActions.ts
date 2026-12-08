@@ -11,6 +11,7 @@ import {
   press,
   pressWithCursor,
   releaseCursor,
+  type Spot,
   wait,
 } from './assistant-cursor'
 import {
@@ -23,7 +24,7 @@ import {
   pointAtTool,
   whoseCall,
 } from './page-actions'
-import { clickBlocker, describeOnPage } from './page-snapshot'
+import { clickBlocker, describeOnPage, hitBelongsToControl } from './page-snapshot'
 import {
   type CapturedPage,
   capturePage,
@@ -72,7 +73,12 @@ async function pageSettlesAfterClick(router: PageRouter, limits: PageActionLimit
   if (!settled) throw new PageChanged()
 }
 
-function pressDashboardLink(element: Element, link: HTMLAnchorElement, router: PageRouter) {
+function pressDashboardLink(
+  element: Element,
+  spot: Spot,
+  link: HTMLAnchorElement,
+  router: PageRouter,
+) {
   const href = link.href
   function navigate(event: MouseEvent) {
     if (event.target !== element || event.defaultPrevented) return
@@ -81,7 +87,7 @@ function pressDashboardLink(element: Element, link: HTMLAnchorElement, router: P
   }
   window.addEventListener('click', navigate)
   try {
-    press(element)
+    press(element, spot)
   } finally {
     window.removeEventListener('click', navigate)
   }
@@ -99,14 +105,28 @@ export interface Surroundings {
   point: (pointer: PagePointer) => void
 }
 
-async function revealPoint(
+const covered = {
+  assistant: 'The assistant window covers this item. Ask the user to move the window to reveal it.',
+  other: 'This item is out of view or covered. Ask the user to reveal it.',
+}
+
+function hitAt(
   element: Element,
-  signal: AbortSignal,
-  block: 'nearest' | 'center' = 'nearest',
-): Promise<void> {
-  signal.throwIfAborted()
-  element.scrollIntoView({ block, inline: 'nearest', behavior: 'instant' })
-  const box = await new Promise<DOMRectReadOnly>((resolve, reject) => {
+  { x, y }: Spot,
+  how: 'click' | 'point',
+): 'target' | keyof typeof covered {
+  const hit = document.elementFromPoint(x, y)
+  if (hit?.closest('[data-assistant-surface]')) return 'assistant'
+  if (hit == null) return 'other'
+  if (element.contains(hit))
+    return how === 'point' || hitBelongsToControl(hit, element) ? 'target' : 'other'
+  const passesThrough =
+    how === 'point' && hit.contains(element) && getComputedStyle(element).pointerEvents === 'none'
+  return passesThrough ? 'target' : 'other'
+}
+
+function visibleBox(element: Element, signal: AbortSignal) {
+  return new Promise<DOMRectReadOnly>((resolve, reject) => {
     const observer = new IntersectionObserver(([entry]) => {
       if (!entry) return
       observer.disconnect()
@@ -115,38 +135,45 @@ async function revealPoint(
     })
     function abort() {
       observer.disconnect()
-      reject(new DOMException('The highlight was cancelled.', 'AbortError'))
+      reject(new DOMException('The page action was cancelled.', 'AbortError'))
     }
     signal.addEventListener('abort', abort, { once: true })
     if (signal.aborted) abort()
     else observer.observe(element)
   })
+}
+
+async function exposedSpot(
+  element: Element,
+  how: 'click' | 'point',
+  signal: AbortSignal,
+  block: 'nearest' | 'center' = 'nearest',
+): Promise<Spot> {
+  signal.throwIfAborted()
+  element.scrollIntoView({ block, inline: 'nearest', behavior: 'instant' })
+  const box = await visibleBox(element, signal)
+  let underAssistant = false
   if (box.width > 0 && box.height > 0) {
-    let behindAssistant = false
     for (const [x, y] of [
+      [Math.min(0.5, 40 / box.width), 0.5],
       [0.5, 0.5],
       [0.1, 0.1],
       [0.9, 0.1],
       [0.1, 0.9],
       [0.9, 0.9],
     ] as const) {
-      const hit = document.elementFromPoint(box.left + x * box.width, box.top + y * box.height)
-      if (hit?.closest('[data-assistant-surface]')) behindAssistant = true
-      else if (
-        hit &&
-        (element.contains(hit) ||
-          (hit.contains(element) && getComputedStyle(element).pointerEvents === 'none'))
-      )
-        return
-    }
-    if (behindAssistant) {
-      throw new SnapshotChanged(
-        'The assistant window covers this item. Ask the user to move the window to reveal it.',
-      )
+      const spot = {
+        x: Math.round(box.left + x * box.width),
+        y: Math.round(box.top + y * box.height),
+      }
+      const hit = hitAt(element, spot, how)
+      if (hit === 'target') return spot
+      if (hit === 'assistant') underAssistant = true
     }
   }
-  if (block === 'nearest') return revealPoint(element, signal, 'center')
-  throw new SnapshotChanged('This item is out of view or covered. Ask the user to reveal it.')
+  if (underAssistant) throw new SnapshotChanged(covered.assistant)
+  if (block === 'nearest') return exposedSpot(element, how, signal, 'center')
+  throw new SnapshotChanged(covered.other)
 }
 
 export function pageActionHost(around: Surroundings): PageActionHost {
@@ -206,9 +233,10 @@ export function pageActionHost(around: Surroundings): PageActionHost {
         const why = `There was no time left to click ${what}, so it was not clicked. Ask for it again.`
         return { outcome: 'refused', why }
       }
+      const spot = await exposedSpot(element, 'click', signal)
       const from = router.history.location
       try {
-        await approachWithCursor(element, signal)
+        await approachWithCursor(spot, signal)
         const [waiting] = await Promise.all([stillWaiting(), pressWithCursor(signal)])
         signal.throwIfAborted()
         if (!waiting || Date.now() >= deadline) {
@@ -219,10 +247,12 @@ export function pageActionHost(around: Surroundings): PageActionHost {
         if (blockedAfterTravel != null) return blockedAfterTravel
         const page = limits.page()
         page.resolve(target, 'click')
+        const hit = hitAt(element, spot, 'click')
+        if (hit !== 'target') throw new SnapshotChanged(covered[hit])
         page.click(() => {
           const destination = link == null ? null : link.pathname + link.search + link.hash
-          if (link == null) press(element)
-          else pressDashboardLink(element, link, router)
+          if (link == null) press(element, spot)
+          else pressDashboardLink(element, spot, link, router)
           limits.pressed(what)
           const opened = router.history.location.href
           if (opened !== from.href && destination != null && opened !== destination)
@@ -237,7 +267,7 @@ export function pageActionHost(around: Surroundings): PageActionHost {
     },
     point: async (target, note, limits) => {
       const element = limits.page().resolve(target, 'point')
-      await revealPoint(element, limits.signal)
+      await exposedSpot(element, 'point', limits.signal)
       limits.page().resolve(target, 'point')
       around.point({ element, note })
       return describeOnPage(element)

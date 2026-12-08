@@ -100,24 +100,44 @@ test('sets up an assistant in an empty organization and uses it from the overvie
   const move = panel.getByRole('button', { name: 'Move assistant' })
   const dialogBox = await panel.boundingBox()
   const handle = await move.boundingBox()
-  if (!dialogBox || !handle) throw new Error('Assistant window is not visible')
+  const configBox = await config.boundingBox()
+  if (!dialogBox || !handle || !configBox) throw new Error('Assistant window is not visible')
   const grabToRightEdge = dialogBox.x + dialogBox.width - (handle.x + handle.width / 2)
-  await move.dragTo(config, { force: true, targetPosition: { x: 4 - grabToRightEdge, y: 12 } })
+  await move.dragTo(config, {
+    force: true,
+    targetPosition: { x: configBox.width * 0.6 - grabToRightEdge, y: 12 },
+  })
   await expect
     .poll(() =>
       config.evaluate((link) => {
         const { left, top, width, height } = link.getBoundingClientRect()
         const at = (x: number) => document.elementFromPoint(x, top + height / 2)
-        return at(left + 1)?.closest('dialog') != null && link.contains(at(left + width / 2))
+        return (
+          at(left + width / 2)?.closest('dialog') != null && link.contains(at(left + width - 2))
+        )
       }),
     )
     .toBe(true)
+  const pressedOnLink = config.evaluate(
+    (link) =>
+      new Promise<boolean>((resolve) => {
+        link.addEventListener(
+          'pointerdown',
+          (event) => {
+            if (!(event instanceof PointerEvent)) return
+            resolve(link.contains(document.elementFromPoint(event.clientX, event.clientY)))
+          },
+          { once: true },
+        )
+      }),
+  )
   await composer.fill('Point at Agent configuration, then click it and expand Built-in tools.')
   await composer.press('Enter')
   await expect(
     page.getByRole('status').filter({ hasText: 'Your agent settings are here.' }),
   ).toBeVisible()
   await expect(builder).toBeVisible()
+  expect(await pressedOnLink).toBe(true)
   await expect(panel).toBeVisible()
   await expect(
     panel.getByText('Agent configuration and Built-in tools are open.', { exact: true }),

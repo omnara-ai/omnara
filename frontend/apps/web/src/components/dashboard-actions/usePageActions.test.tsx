@@ -86,6 +86,19 @@ type Subscribe = (listener: ToolCallUpdateListener) => () => void
 function giveElementsALayout() {
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 10, 10))
   Element.prototype.checkVisibility = () => true
+  vi.spyOn(document, 'elementFromPoint').mockImplementation(() =>
+    dom.container.querySelector('button'),
+  )
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(private readonly notify: (entries: { intersectionRect: DOMRect }[]) => void) {}
+      observe(element: Element) {
+        this.notify([{ intersectionRect: element.getBoundingClientRect() }])
+      }
+      disconnect = vi.fn()
+    },
+  )
 }
 
 function setVisibility(state: DocumentVisibilityState) {
@@ -97,6 +110,7 @@ const dom = setupTestRoot()
 
 afterEach(() => {
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 function mount({ loseFirstResult = false } = {}) {

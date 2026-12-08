@@ -9,6 +9,7 @@ import {
   guidanceScope,
   isOnPage,
   lineIdentity,
+  outsideViewportWhenFirstRead,
   type PageLine,
   pageRoot,
   readPage,
@@ -35,26 +36,28 @@ interface Target extends SeenLine {
   clickable: boolean
   href: string | undefined
   row: string
-  local?: ReturnType<typeof captureContext>
+  checks: PageContext[] | undefined
 }
 
 function hrefOf(element: Element) {
   return element instanceof HTMLAnchorElement ? element.href : undefined
 }
 
-function captureContext(root: Element, lines: PageLine[]) {
-  const area = new WeakRef(root)
-  const elements = new WeakSet<Element>()
+type PageContext = ReturnType<typeof captureContext>
+
+function captureContext(area: Element, lines: PageLine[], skip?: (element: Element) => boolean) {
+  const where = new WeakRef(area)
+  const controls = new WeakSet<Element>()
   const seen: SeenLine[] = lines.map(({ text, scope, target }) => {
-    if (target?.clickable) elements.add(target.element)
+    if (target?.clickable) controls.add(target.element)
     const identity = lineIdentity(target)
     return { text, scope: scope && new WeakRef(scope), element: identity && new WeakRef(identity) }
   })
   return {
-    has: (element: Element) => elements.has(element),
+    has: (element: Element) => controls.has(element),
     unchanged(scope?: Element) {
-      const region = area.deref()
-      return region != null && sameLines(seen, readPage(region).lines, scope)
+      const region = where.deref()
+      return region != null && sameLines(seen, readPage(region, skip).lines, scope)
     },
   }
 }
@@ -63,23 +66,25 @@ function publish() {
   const root = pageRoot()
   const byRef = new Map<string, Target>()
   const full = readPage(root)
-  const context = captureContext(root, full.lines)
-  const regions = new WeakMap<Element, ReturnType<typeof captureContext>>()
-  const published = full.truncated ? readPage(root, true).lines : full.lines
-  const outline = published.map(({ text, target, scope }) => {
+  const whole = captureContext(root, full.lines)
+  const viewport = full.truncated ? outsideViewportWhenFirstRead() : undefined
+  const shown = viewport ? readPage(root, viewport).lines : full.lines
+  const page = viewport ? [whole, captureContext(root, shown, viewport)] : [whole]
+  const regions = new WeakMap<Element, PageContext>()
+  function checksFor(element: Element) {
+    if (whole.has(element)) return page
+    const region = actionRegion(element)
+    if (region == null || region === root) return undefined
+    const local = regions.get(region) ?? captureContext(region, readPage(region).lines)
+    regions.set(region, local)
+    return local.has(element) ? [...page, local] : undefined
+  }
+  const outline = shown.map(({ text, target, scope }) => {
     if (target == null) return text
     const { element, clickable, offScreen } = target
     const [random] = crypto.getRandomValues(new BigUint64Array(1))
     const ref = `e${String(random)}`
     const line = `${text}${offScreen ? ' (off-screen)' : ''} [${ref}]`
-    let local: ReturnType<typeof captureContext> | undefined
-    if (clickable && !isViewOnlyControl(element) && !context.has(element)) {
-      const region = actionRegion(element)
-      if (region && region !== root) {
-        local = regions.get(region) ?? captureContext(region, readPage(region).lines)
-        regions.set(region, local)
-      }
-    }
     byRef.set(ref, {
       element: new WeakRef(element),
       scope: scope && new WeakRef(scope),
@@ -88,11 +93,11 @@ function publish() {
       clickable,
       href: hrefOf(element),
       row: rowContext(element),
-      local,
+      checks: clickable && !isViewOnlyControl(element) ? checksFor(element) : undefined,
     })
     return line
   })
-  return { root: new WeakRef(root), outline: outline.join('\n'), byRef, context }
+  return { root: new WeakRef(root), outline: outline.join('\n'), byRef }
 }
 
 function sameLines(seen: SeenLine[], now: PageLine[], scope?: Element) {
@@ -157,16 +162,13 @@ export function capturePage(location: () => string) {
       }
       const pointingInForm = how === 'point' && target.clickable && scope != null
       if (!viewOnly && (how === 'click' || pointingInForm)) {
-        if (!view.context.has(element) && !target.local?.has(element)) {
+        if (target.checks == null) {
           throw new SnapshotChanged(
             'This page is too large to verify the controls around this item. Ask the user to click it.',
           )
         }
         const checkedScope = pointingInForm ? scope : undefined
-        if (
-          !view.context.unchanged(checkedScope) ||
-          (target.local && !target.local.unchanged(checkedScope))
-        ) {
+        if (!target.checks.every((context) => context.unchanged(checkedScope))) {
           throw new SnapshotChanged(
             pointingInForm
               ? 'The form changed. Check the current selection before guiding the user.'
