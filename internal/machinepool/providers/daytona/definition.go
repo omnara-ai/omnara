@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/omnara-ai/omnara/internal/machinepool/provideroptions"
 	"github.com/omnara-ai/omnara/internal/machinepool/providers"
+	"github.com/omnara-ai/omnara/internal/ssrf"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
 )
 
@@ -17,6 +19,7 @@ const apiBaseURL = "https://app.daytona.io/api"
 
 type providerConfig struct {
 	APIBaseURL       string   `json:"api_base_url,omitempty"`
+	OutboundProxyURL string   `json:"outbound_proxy_url,omitempty"`
 	AllowedSnapshots []string `json:"allowed_snapshots,omitempty"`
 	AllowedTargets   []string `json:"allowed_targets,omitempty"`
 }
@@ -77,7 +80,8 @@ func newProvider(
 			runtimeConfig.ProviderAuthToken,
 			providers.ObserveHTTPClient(runtimeConfig.HTTPClient, runtimeConfig.HTTPRecorder, providers.Daytona),
 		),
-		omnaraAPIURL: runtimeConfig.OmnaraAPIURL,
+		omnaraAPIURL:     runtimeConfig.OmnaraAPIURL,
+		outboundProxyURL: config.OutboundProxyURL,
 	}, nil
 }
 
@@ -196,6 +200,10 @@ func parseProviderConfig(raw json.RawMessage) (providerConfig, error) {
 		return providerConfig{}, err
 	}
 	config.APIBaseURL = normalizedBaseURL
+	config.OutboundProxyURL = strings.TrimSpace(config.OutboundProxyURL)
+	if err := validateOutboundProxyURL(config.OutboundProxyURL); err != nil {
+		return providerConfig{}, err
+	}
 	config.AllowedSnapshots, err = providers.NormalizeAllowlist(
 		"daytona provider config allowed_snapshots",
 		config.AllowedSnapshots,
@@ -268,6 +276,38 @@ func validateIdentifier(value string) error {
 	}
 	if len(value) > 255 || strings.ContainsRune(value, 0) {
 		return errors.New("value is invalid")
+	}
+	return nil
+}
+
+func validateOutboundProxyURL(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	proxy, err := url.Parse(raw)
+	if err != nil || (proxy.Scheme != "https" && proxy.Scheme != "http") || proxy.Hostname() == "" ||
+		strings.HasSuffix(proxy.Host, ":") || ssrf.URLPort(proxy) == 0 {
+		return errors.New(
+			"daytona provider config outbound_proxy_url must be an HTTP or HTTPS URL with a valid host and port",
+		)
+	}
+	if proxy.User != nil || (proxy.Path != "" && proxy.Path != "/") || strings.ContainsAny(raw, "?#") {
+		return errors.New(
+			"daytona provider config outbound_proxy_url must not include credentials, a path, a query, or a fragment",
+		)
+	}
+	host := ssrf.ClassifyURLHost(proxy.Hostname())
+	if host.LocalDev || (host.IP != nil && !ssrf.IsAllowedIP(host.IP, false)) {
+		return errors.New("daytona provider config outbound_proxy_url must use a public proxy address")
+	}
+	labels := strings.Split(strings.TrimSuffix(strings.ToLower(proxy.Hostname()), "."), ".")
+	if host.IP == nil && (slices.ContainsFunc(labels, func(label string) bool {
+		return providers.ValidateDNSLabel(label) != nil
+	}) || strings.ContainsAny(labels[len(labels)-1][:1], "0123456789")) {
+		return errors.New("daytona provider config outbound_proxy_url host must be a valid hostname or IP")
+	}
+	if len(raw) > 2048 {
+		return errors.New("daytona provider config outbound_proxy_url must be at most 2048 bytes")
 	}
 	return nil
 }

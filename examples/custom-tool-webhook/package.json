@@ -8,16 +8,16 @@
   },
   "scripts": {
     "start": "tsx --env-file=.env server.ts",
-    "test": "tsx --test server.test.ts",
+    "test": "tsx --test app.test.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.9",
-    "@omnara/sdk": "link:../../frontend/packages/sdk",
-    "hono": "^4.13.21"
+    "@omnara/sdk": "^0.1.58",
+    "hono": "^4.13.23"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "tsx": "^4.19.0",
     "typescript": "^5.6.0"
   },
@@ -25,5 +25,21 @@
     "onlyBuiltDependencies": [
       "esbuild"
     ]
+  },
+  "cloudflare": {
+    "bindings": {
+      "OMNARA_API_KEY": {
+        "description": "An Omnara personal access token (omnara_pat_v1_...) that can submit tool results in the project."
+      },
+      "OMNARA_ORG_ID": {
+        "description": "The organization ID (org_...) that owns the project."
+      },
+      "OMNARA_PROJECT_ID": {
+        "description": "The project ID (proj_...) where agents use the text_length tool."
+      },
+      "WEBHOOK_SIGNING_SECRET": {
+        "description": "The base64 value stored in your Omnara webhook signing secret. Generate one with `openssl rand -base64 32`."
+      }
+    }
   }
 }
