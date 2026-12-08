@@ -105,10 +105,8 @@ async function render(routes: FakeRoute[], role = org.role, inPanel = false) {
     },
   ])
   const { client, cache, rerender } = renderIntegration(dom.root, api, null)
-  cache.setQueryData(
-    getCurrentOrgMembershipQueryKey({ client, path: { orgID: org.id } }),
-    membership,
-  )
+  const membershipKey = getCurrentOrgMembershipQueryKey({ client, path: { orgID: org.id } })
+  cache.setQueryData(membershipKey, membership)
   function Harness() {
     const query = useCurrentOrgMembership(org.id)
     const create = useCreateAssistantAgent(org.id)
@@ -131,7 +129,7 @@ async function render(routes: FakeRoute[], role = org.role, inPanel = false) {
     await click(button('Assistant'))
     await act(() => vi.dynamicImportSettled())
   } else rerender(<Harness />)
-  return api
+  return { ...api, cache, membershipKey }
 }
 
 async function click(element: Element | null | undefined) {
@@ -329,12 +327,18 @@ it('prompts an operator without org management to request a model grant', async 
 it('clears a failed creation after connecting to an assistant from another project', async () => {
   const projectPath = `/api/v1/orgs/${org.id}/projects/${second.id}`
   const failure = 'Create failed'
+  let finish!: (response: Response) => void
+  const pending = new Promise<Response>((resolve) => {
+    finish = resolve
+  })
+  let createsStarted = 0
+  const offline = () => jsonResponse({ code: 'service_unavailable', error: failure }, 503)
   const api = await render(
     [
       {
         method: 'POST',
         path: createPath,
-        respond: () => jsonResponse({ code: 'service_unavailable', error: failure }, 503),
+        respond: () => (++createsStarted === 2 ? pending : offline()),
       },
       { method: 'GET', path: projectPath, respond: () => jsonResponse(second) },
       { method: 'GET', path: `${projectPath}/agents/${agent.id}`, respond: neverResponds },
@@ -391,9 +395,25 @@ it('clears a failed creation after connecting to an assistant from another proje
       creates[0]?.headers.get('Idempotency-Key'),
     )
   })
+  membership = disconnected
+  await act(() => api.cache.refetchQueries({ queryKey: api.membershipKey }))
+  await waitForUI(() => {
+    expect(dom.container.querySelector('[aria-label="Assistant settings"]')).toBeNull()
+    expect(button('Create assistant')?.disabled).toBe(true)
+  })
+  await act(async () => {
+    finish(offline())
+    await pending
+  })
+  await waitForUI(() => {
+    expect(button('Create assistant')?.disabled).toBe(false)
+    expect(alert()).toBeUndefined()
+  })
 })
 
 it('reports only the action in flight when creating then connecting both fail, and replays the same creation', async () => {
+  const otherModel = projectModelGrant({ id: `mdl_${'b'.repeat(26)}`, name: 'Another model' })
+  grants = [grant, otherModel]
   const offline = (error: string) => jsonResponse({ code: 'service_unavailable', error }, 503)
   let finish!: (response: Response) => void
   const held = () =>
@@ -426,6 +446,16 @@ it('reports only the action in flight when creating then connecting both fail, a
   await click(button('Create assistant'))
   await waitForUI(() => {
     expect(alert()).toBe('Create failed')
+  })
+  grants = [otherModel, grant]
+  await act(() => api.cache.refetchQueries({ type: 'active' }))
+  await waitForUI(() => {
+    expect(document.getElementById('panel-model')?.textContent).toContain(grant.model.name)
+  })
+  visible = [second, first]
+  await act(() => api.cache.refetchQueries({ type: 'active' }))
+  await waitForUI(() => {
+    expect(document.getElementById('panel-project')?.textContent).toContain(first.name)
   })
   await click(dom.container.querySelector('[aria-label="Connect existing"] button'))
   await waitForUI(() => {

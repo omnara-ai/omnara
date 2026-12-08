@@ -21,17 +21,18 @@ export function useAssistantChoice<T>(
   items: T[],
   { isError, hasNextPage }: ResourceComboboxQuery,
   itemID: (item: T) => string,
-  initialID: string | undefined,
+  attemptID: string | undefined,
   onChange: () => void,
 ) {
-  const [id, setID] = useState(initialID)
+  const [draftID, setDraftID] = useState<string>()
+  const id = attemptID ?? draftID
   const value = items.find((item) => id == null || itemID(item) === id) ?? null
   return {
     value,
     showPicker: isError || hasNextPage || items.some((item) => item !== value),
     onValueChange: (item: T | null) => {
       if (item == null || (value != null && itemID(item) === itemID(value))) return
-      setID(itemID(item))
+      setDraftID(itemID(item))
       onChange()
     },
   }

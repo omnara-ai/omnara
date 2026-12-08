@@ -44,16 +44,25 @@ function createHost() {
   return host
 }
 
+function usePanelCreation(orgID: string, membership: CurrentOrgMembership | undefined) {
+  const create = useCreateAssistantAgent(orgID)
+  const { isPending: creating, reset: resetCreate } = create
+  const selectedAgentID = membership && (membership.assistant?.agent_id ?? null)
+  const previousSelection = useRef(selectedAgentID)
+  useEffect(() => {
+    if (creating || selectedAgentID === undefined || selectedAgentID === previousSelection.current)
+      return
+    previousSelection.current = selectedAgentID
+    resetCreate()
+  }, [creating, selectedAgentID, resetCreate])
+  return create
+}
+
 export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: ReactNode }) {
   const query = useCurrentOrgMembership(org.id)
-  const create = useCreateAssistantAgent(org.id)
+  const create = usePanelCreation(org.id, query.data)
   const { data: membership } = useReadableAssistantData(query)
   const assistant = membership?.assistant ?? null
-  const { reset: resetCreate } = create
-  const selectedAgentID = query.data?.assistant?.agent_id
-  useEffect(() => {
-    resetCreate()
-  }, [selectedAgentID, resetCreate])
   const [visibility, setVisibility] = useState<'closed' | 'open' | 'tucked'>('closed')
   const [settingsFor, setSettingsFor] = useState<string | null>(null)
   const [dock, setDockElement] = useState<HTMLElement | null>(null)
