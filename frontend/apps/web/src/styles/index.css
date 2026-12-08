@@ -10,6 +10,10 @@
 @custom-variant floating-launcher (&:is(:root:has([data-floating-launcher]) *));
 @custom-variant before-pinned-actions (&:is(:has(+ .pinned-actions), :has(+ .pinned-actions) *));
 
+#agent-panel {
+  --muted-foreground: color-mix(in oklab, var(--foreground) 80%, var(--background));
+}
+
 [data-assistant-point] {
   outline: 3px solid var(--primary);
   outline-offset: -2px;

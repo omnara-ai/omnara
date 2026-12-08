@@ -22,8 +22,28 @@ import {
   type SelectedAgentAttachment,
 } from '@/lib/agent-attachments'
 import { isImeComposing } from '@/lib/ime-composition'
+import { cn } from '@/lib/utils'
 
 import { useFileDrop } from './useFileDrop'
+
+const composerLayouts = {
+  page: {
+    form: 'p-2 pt-3',
+    notices: '',
+    body: '',
+    actions: 'flex items-center justify-between gap-2 pt-1',
+    textarea: 'max-h-40 min-h-12 w-full resize-none px-2 py-1.5',
+    stop: 'size-10 rounded-full px-0 sm:h-8 sm:w-auto sm:rounded-md sm:px-2.5 [&_[data-slot=button-label]]:hidden sm:[&_[data-slot=button-label]]:inline',
+  },
+  panel: {
+    form: 'p-1',
+    notices: 'px-1 pt-2 empty:hidden',
+    body: 'flex items-end gap-1',
+    actions: 'contents',
+    textarea: 'max-h-32 min-h-10 min-w-0 flex-1 resize-none px-2.5 py-2 leading-6',
+    stop: 'size-10 rounded-full px-0 [&_[data-slot=button-label]]:hidden',
+  },
+}
 
 function attachmentSelectionError(
   current: readonly SelectedAgentAttachment[],
@@ -137,7 +157,7 @@ export function AgentComposer({
   canOperate,
   disabled = false,
   hidden,
-  fileDropScope = 'window',
+  variant = 'page',
   askRef,
   onBusyChange,
 }: {
@@ -149,7 +169,7 @@ export function AgentComposer({
   canOperate: boolean
   disabled?: boolean
   hidden: boolean
-  fileDropScope?: 'window' | 'composer'
+  variant?: keyof typeof composerLayouts
   askRef?: Ref<(text: string) => Promise<void>>
   onBusyChange?: (busy: boolean) => void
 }) {
@@ -167,12 +187,14 @@ export function AgentComposer({
   const submitting = operation === 'send'
   const acceptsFiles = !hidden && ready && model != null && !busy
   const canSend = ready && !busy && (text.trim() !== '' || attachments.length > 0)
+  const panel = variant === 'panel'
+  const layout = composerLayouts[variant]
   const dragging = useFileDrop(
     acceptsFiles,
     (files) => {
       void addFiles(files)
     },
-    fileDropScope === 'composer' ? formRef : undefined,
+    panel ? formRef : undefined,
   )
 
   function setBusy(next: typeof operation) {
@@ -264,82 +286,91 @@ export function AgentComposer({
     <form
       ref={formRef}
       onSubmit={onSubmit}
-      className="bg-background relative rounded-3xl border p-2 pt-3 shadow-sm"
+      className={cn('bg-background relative rounded-3xl border shadow-sm', layout.form)}
     >
       {dragging && (
         <div className="bg-background/95 border-primary pointer-events-none absolute inset-0 z-10 flex items-center justify-center gap-2 rounded-3xl border-2 text-sm font-medium shadow-sm">
           <Upload className="size-5" /> Drop files to attach
         </div>
       )}
-      <AttachmentStrip attachments={attachments} disabled={busy} onRemove={removeAttachment} />
-      <ComposerNotice message={chat.error?.message} role="alert" />
-      <ComposerNotice message={cancelError?.message} />
-      <ComposerNotice message={attachmentError} role="alert" />
-      <input
-        ref={inputRef}
-        type="file"
-        multiple
-        hidden
-        disabled={!acceptsFiles}
-        onChange={onFileChange}
-      />
-      <Textarea
-        variant="embedded"
-        value={text}
-        placeholder={composerPlaceholder(canOperate, chat.historyStatus)}
-        className="max-h-40 min-h-12 w-full resize-none px-2 py-1.5"
-        disabled={!ready}
-        readOnly={submitting}
-        onChange={(event) => {
-          setText(event.target.value)
-        }}
-        onKeyDown={onKeyDown}
-        onPaste={(event) => {
-          const files = event.clipboardData.files
-          if (files.length === 0 || !acceptsFiles) return
-          event.preventDefault()
-          void addFiles(files)
-        }}
-      />
-      <div className="flex items-center justify-between gap-2 pt-1">
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className="rounded-full"
-          aria-label="Add files"
-          title="Add files"
-          disabled={!acceptsFiles}
-          loading={operation === 'attach'}
-          icon={<FilePlus className="size-4.5" />}
-          onClick={() => inputRef.current?.click()}
+      <div className={layout.notices}>
+        <AttachmentStrip attachments={attachments} disabled={busy} onRemove={removeAttachment} />
+        <ComposerNotice message={chat.error?.message} role="alert" />
+        <ComposerNotice message={cancelError?.message} />
+        <ComposerNotice message={attachmentError} role="alert" />
+      </div>
+      <div className={layout.body}>
+        <Textarea
+          variant="embedded"
+          rows={panel ? 1 : undefined}
+          value={text}
+          placeholder={composerPlaceholder(canOperate, chat.historyStatus)}
+          className={layout.textarea}
+          disabled={!ready}
+          readOnly={submitting}
+          onChange={(event) => {
+            setText(event.target.value)
+          }}
+          onKeyDown={onKeyDown}
+          onPaste={(event) => {
+            const files = event.clipboardData.files
+            if (files.length === 0 || !acceptsFiles) return
+            event.preventDefault()
+            void addFiles(files)
+          }}
         />
-        <div className="flex min-w-0 items-center gap-1">
-          {working && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="size-10 rounded-full px-0 sm:h-8 sm:w-auto sm:rounded-md sm:px-2.5 [&_[data-slot=button-label]]:hidden sm:[&_[data-slot=button-label]]:inline"
-              aria-label="Stop agent"
-              disabled={disabled || !canOperate || cancelPending}
-              loading={cancelPending}
-              icon={<Square className="size-3 fill-current" />}
-              onClick={() => void onCancel().catch(() => undefined)}
-            >
-              Stop
-            </Button>
+        <div className={layout.actions}>
+          {!panel && (
+            <>
+              <input
+                ref={inputRef}
+                type="file"
+                multiple
+                hidden
+                disabled={!acceptsFiles}
+                onChange={onFileChange}
+              />
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="rounded-full"
+                aria-label="Add files"
+                title="Add files"
+                disabled={!acceptsFiles}
+                loading={operation === 'attach'}
+                icon={<FilePlus className="size-4.5" />}
+                onClick={() => inputRef.current?.click()}
+              />
+            </>
           )}
-          <Button
-            type="submit"
-            size="icon"
-            className="rounded-full"
-            aria-label="Send message"
-            title="Send message"
-            disabled={!canSend}
-            loading={submitting}
-            icon={<SendHorizontal className="size-4.5" />}
-          />
+          <div className="flex min-w-0 items-center gap-1">
+            {working && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className={layout.stop}
+                aria-label="Stop agent"
+                disabled={disabled || !canOperate || cancelPending}
+                loading={cancelPending}
+                icon={<Square className="size-3 fill-current" />}
+                onClick={() => void onCancel().catch(() => undefined)}
+              >
+                Stop
+              </Button>
+            )}
+            <Button
+              type="submit"
+              size="icon"
+              className="rounded-full"
+              aria-label="Send message"
+              title="Send message"
+              disabled={!canSend}
+              loading={panel ? busy : submitting}
+              icon={<SendHorizontal className="size-4.5" />}
+            />
+          </div>
         </div>
       </div>
     </form>

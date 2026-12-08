@@ -120,7 +120,7 @@ export function AgentPanelChat({
                 canOperate={hasOperateAccess}
                 disabled={details.failed}
                 hidden={false}
-                fileDropScope="composer"
+                variant="panel"
                 askRef={sender}
                 onBusyChange={setComposerBusy}
               />

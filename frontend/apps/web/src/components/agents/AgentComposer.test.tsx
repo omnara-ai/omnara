@@ -23,7 +23,7 @@ interface InFlightSend {
   settle?: (failure?: Error) => void
 }
 
-function Composer({ send }: { send: Send }) {
+function Composer({ send, variant }: { send: Send; variant?: 'page' | 'panel' }) {
   const askRef = useRef<Ask | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<Error>()
@@ -78,6 +78,7 @@ function Composer({ send }: { send: Send }) {
         cancelPending={false}
         canOperate
         hidden={false}
+        variant={variant}
         askRef={askRef}
         onBusyChange={setBusy}
       />
@@ -93,6 +94,7 @@ async function withComposer(
     container: HTMLElement,
     setVisible: (visible: boolean) => void,
   ) => Promise<void>,
+  variant?: 'page' | 'panel',
 ) {
   const restore = enableReactActEnvironment()
   const container = document.createElement('div')
@@ -103,7 +105,7 @@ async function withComposer(
       root.render(
         <Activity mode={visible ? 'visible' : 'hidden'}>
           <MessageScrollerProvider>
-            <Composer send={send} />
+            <Composer send={send} variant={variant} />
           </MessageScrollerProvider>
         </Activity>,
       )
@@ -229,6 +231,32 @@ it('blocks starter sends while a file is being prepared and preserves the attach
     expect(textarea.value).toBe('')
     expect(container.querySelector('[aria-label="Remove note.txt"]')).not.toBeNull()
   })
+})
+
+it('attaches pasted files and sends them with Enter from the panel composer', async () => {
+  const send = vi.fn<Send>().mockResolvedValue(undefined)
+  await withComposer(
+    send,
+    async (textarea, form) => {
+      expect(form.querySelector('[aria-label="Add files"]')).toBeNull()
+      const file = new File(['note'], 'note.txt', { type: 'text/plain' })
+      vi.spyOn(file, 'arrayBuffer').mockResolvedValue(new TextEncoder().encode('note').buffer)
+      const paste = new Event('paste', { bubbles: true, cancelable: true })
+      Object.defineProperty(paste, 'clipboardData', { value: { files: [file] } })
+      await act(async () => {
+        textarea.dispatchEvent(paste)
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+      expect(form.querySelector('[aria-label="Remove note.txt"]')).not.toBeNull()
+      type(textarea, 'Summarize this')
+      await pressEnter(textarea, 13)
+      expect(send).toHaveBeenCalledExactlyOnceWith({
+        text: 'Summarize this',
+        attachments: [expect.objectContaining({ filename: 'note.txt', sizeBytes: 4 })],
+      })
+    },
+    'panel',
+  )
 })
 
 it('shows the backlog error and restores the exact draft', async () => {
