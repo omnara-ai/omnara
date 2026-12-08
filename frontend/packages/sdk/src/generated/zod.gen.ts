@@ -3547,7 +3547,7 @@ export const zUsageTimeseriesSeries = z.object({
 });
 
 /**
- * Summed token counts across the tallied model calls. Input totals are the sum of uncached, cache-read, and cache-write tokens; output totals include reasoning tokens.
+ * Summed token counts across the tallied model calls. Input totals include uncached, cache-read, and cache-write tokens; output totals include reasoning tokens. The input parts can add up to less than the input total when a provider doesn't report how a call's input splits.
  */
 export const zUsageTokenTotals = z.object({
     input_tokens_total: z.coerce.bigint().gte(BigInt(0)).max(BigInt('9223372036854775807'), { error: 'Invalid value: Expected int64 to be <= 9223372036854775807' }),

@@ -19217,9 +19217,10 @@ components:
       type: object
       additionalProperties: false
       description: >-
-        Summed token counts across the tallied model calls. Input totals are the
-        sum of uncached, cache-read, and cache-write tokens; output totals
-        include reasoning tokens.
+        Summed token counts across the tallied model calls. Input totals include
+        uncached, cache-read, and cache-write tokens; output totals include
+        reasoning tokens. The input parts can add up to less than the input total
+        when a provider doesn't report how a call's input splits.
       required: [input_tokens_total, uncached_input_tokens, cache_read_input_tokens, cache_write_input_tokens, output_tokens_total, reasoning_output_tokens]
       properties:
         input_tokens_total:

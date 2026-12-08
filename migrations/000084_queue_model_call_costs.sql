@@ -1,0 +1,42 @@
+-- +goose Up
+
+ALTER TABLE model_call_contexts
+    DROP CONSTRAINT model_call_contexts_check1,
+    ADD CONSTRAINT model_call_contexts_input_split CHECK (
+        input_tokens_total IS NULL
+        OR input_tokens_total = coalesce(uncached_input_tokens, 0) + coalesce(cache_read_input_tokens, 0)
+            + coalesce(cache_write_input_tokens, 0)
+        OR (
+            uncached_input_tokens IS NULL AND cache_write_input_tokens IS NULL
+            AND input_tokens_total >= coalesce(cache_read_input_tokens, 0)
+        )
+    ) NOT VALID;
+
+-- +goose StatementBegin
+CREATE FUNCTION queue_model_call_cost() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO pending_model_costs(
+        model_call_context_id, org_id, project_id, agent_profile_id, agent_id, day, effective_cost_usd
+    )
+    SELECT NEW.id, NEW.org_id, NEW.project_id, root.agent_profile_id, NEW.agent_id,
+           (NEW.created_at AT TIME ZONE 'UTC')::date,
+           coalesce(NEW.effective_cost_usd, NEW.provider_reported_cost_usd)
+    FROM agents agent
+    JOIN agents root ON root.project_id = agent.project_id AND root.id = agent.root_agent_id
+    WHERE agent.project_id = NEW.project_id AND agent.id = NEW.agent_id
+    ON CONFLICT (model_call_context_id) DO NOTHING;
+    RETURN NULL;
+END;
+$$;
+-- +goose StatementEnd
+
+CREATE TRIGGER model_call_contexts_queue_cost
+    AFTER UPDATE OF input_tokens_total, output_tokens_total, provider_reported_cost_usd ON model_call_contexts
+    FOR EACH ROW
+    WHEN (
+        num_nonnulls(OLD.input_tokens_total, OLD.output_tokens_total, OLD.provider_reported_cost_usd) = 0
+        AND num_nonnulls(NEW.input_tokens_total, NEW.output_tokens_total, NEW.provider_reported_cost_usd) > 0
+    )
+    EXECUTE FUNCTION queue_model_call_cost();
+
+ALTER TABLE pending_model_costs ALTER COLUMN effective_cost_usd DROP NOT NULL;

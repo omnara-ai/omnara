@@ -118,7 +118,12 @@ func (g openRouterGeneration) usage() (model.GenerationUsage, error) {
 		tokens.ReasoningTokens = 0
 	}
 	if g.inputSplitUnknown() {
-		tokens = model.Usage{OutputTokens: tokens.OutputTokens, ReasoningTokens: tokens.ReasoningTokens, Incomplete: true}
+		tokens.InputSplitUnknown = true
+		if g.NativeTokensCached.count > tokens.InputTokens {
+			tokens.Incomplete = true
+		} else {
+			tokens.CacheReadTokens = g.NativeTokensCached.count
+		}
 	}
 	return model.GenerationUsage{Usage: modelenvelope.NormalizeUsage(tokens), ProviderReportedCostUSD: cost}, nil
 }

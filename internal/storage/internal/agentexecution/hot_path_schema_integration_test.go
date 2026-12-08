@@ -351,26 +351,95 @@ SELECT (SELECT effective_cost_usd::text FROM budget_interval_cost($1,NULL,NULL,N
 	}
 }
 
+func TestEveryCallWithUsageIsQueued(t *testing.T) {
+	t.Parallel()
+	f := migratedExecutionFixture(t)
+	ctx := t.Context()
+	agent, unpriced := f.create(t, uuid.New(), uuid.Nil), f.create(t, uuid.New(), uuid.Nil)
+	turn, input := f.opening(t, agent, 1, uuid.Nil, "content")
+	opening := [2]uuid.UUID{turn, input}
+	turn, input = f.opening(t, unpriced, 1, uuid.Nil, "content")
+	unpricedOpening := [2]uuid.UUID{turn, input}
+	tx, err := f.pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	priced, free, reported := "0.5", "0", "0.25"
+	finishCall(t, tx, f, agent, opening, finishedCall{sequence: 1, cost: &priced, input: 10})
+	finishCall(t, tx, f, agent, opening, finishedCall{sequence: 2, cost: &free, input: 10})
+	finishCall(t, tx, f, agent, opening, finishedCall{sequence: 3})
+	finishCall(t, tx, f, agent, opening, finishedCall{sequence: 4, reported: &reported, input: 10})
+	finishCall(t, tx, f, unpriced, unpricedOpening, finishedCall{sequence: 1, input: 10, output: 5})
+	var queued []string
+	rows, err := tx.Query(ctx, `SELECT coalesce(effective_cost_usd::text, 'NULL') FROM pending_model_costs
+ORDER BY effective_cost_usd NULLS LAST`)
+	require.NoError(t, err)
+	for rows.Next() {
+		var cost string
+		require.NoError(t, rows.Scan(&cost))
+		queued = append(queued, cost)
+	}
+	require.NoError(t, rows.Err())
+	require.Equal(t, []string{"0.000000000000000", "0.250000000000000", "0.500000000000000", "NULL"}, queued,
+		"every call with usage is queued with its cost, a free one at $0, one with only a reported cost at "+
+			"that cost, and an unpriced one without; a call without usage isn't")
+	spent := func(agent uuid.UUID) string {
+		var cost string
+		require.NoError(t, tx.QueryRow(ctx,
+			`SELECT effective_cost_usd::text FROM budget_interval_cost($1,$2,NULL,$3,'lifetime')`,
+			f.org, f.project, agent).Scan(&cost))
+		return cost
+	}
+	require.Equal(t, "0.750000000000000", spent(agent))
+	merged, err := dbsqlc.New(tx).MergeDailyModelCosts(ctx, dbsqlc.MergeDailyModelCostsParams{LimitCount: 100})
+	require.NoError(t, err)
+	require.Equal(t, int64(4), merged)
+	require.Equal(t, "0.750000000000000", spent(agent))
+	require.Equal(t, "0", spent(unpriced), "an agent with only unpriced calls merges as $0")
+}
+
 func finishPricedCall(t *testing.T, tx pgx.Tx, f executionFixture, agent uuid.UUID, opening [2]uuid.UUID, cost string) {
 	t.Helper()
+	finishCall(t, tx, f, agent, opening, finishedCall{sequence: 1, cost: &cost, input: 10})
+}
+
+type finishedCall struct {
+	sequence       int64
+	cost, reported *string
+	input, output  int32
+}
+
+func finishCall(t *testing.T, tx pgx.Tx, f executionFixture, agent uuid.UUID, opening [2]uuid.UUID, call finishedCall) {
+	t.Helper()
 	ctx := t.Context()
-	id, lock := uuid.New(), uuid.New()
-	_, err := tx.Exec(ctx, `
+	id := uuid.New()
+	var lock uuid.UUID
+	require.NoError(t, tx.QueryRow(ctx, `
 INSERT INTO agent_runtime_locks(id,agent_id,worker_process_id,started_at,renewed_at,lease_expires_at)
-VALUES($1,$2,$3,now(),now(),now()+interval '1 hour')`, lock, agent, uuid.New())
-	require.NoError(t, err)
-	_, err = tx.Exec(ctx, `
+VALUES($1,$2,$3,now(),now(),now()+interval '1 hour')
+ON CONFLICT (agent_id) DO UPDATE SET renewed_at=now() RETURNING id`, uuid.New(), agent, uuid.New()).Scan(&lock))
+	_, err := tx.Exec(ctx, `
 INSERT INTO model_call_contexts(id,org_id,project_id,agent_id,turn_id,operation_kind,attempt_number,
 agent_config_id,configured_model_revision_id,input_event_sequence,runtime_lock_id,created_at,
 opening_input_ids,opening_event_sequence)
-VALUES($1,$2,$3,$4,$5,'normal',1,$6,$7,1,$8,now(),ARRAY[$9::uuid],1)`,
-		id, f.org, f.project, agent, opening[0], f.config, f.revision, lock, opening[1])
+VALUES($1,$2,$3,$4,$5,'normal',1,$6,$7,$8,$9,now(),ARRAY[$10::uuid],1)`,
+		id, f.org, f.project, agent, opening[0], f.config, f.revision, call.sequence, lock, opening[1])
 	require.NoError(t, err)
-	tokens, kind := int32(10), "estimated"
+	count := func(n int32) *int32 {
+		if n <= 0 {
+			return nil
+		}
+		return &n
+	}
+	var kind *string
+	if call.cost != nil {
+		value := "estimated"
+		kind = &value
+	}
 	finished, err := executiondb.New().FinishExecutionAttempt(ctx, tx, executiondb.FinishExecutionAttemptParams{
 		State: "succeeded", ApiFormat: "openai-chat-completions", ApiVariant: "default",
 		ErrorDetails: json.RawMessage(`{}`), ProviderMetadata: json.RawMessage(`{}`),
-		InputTokens: &tokens, UncachedTokens: &tokens, EffectiveCost: &cost, EffectiveCostKind: &kind,
+		InputTokens: count(call.input), UncachedTokens: count(call.input), OutputTokens: count(call.output),
+		Cost: call.reported, EffectiveCost: call.cost, EffectiveCostKind: kind,
 		AgentID: agent, ID: id, RuntimeID: lock,
 	})
 	require.NoError(t, err)

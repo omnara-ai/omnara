@@ -5887,7 +5887,7 @@ export type UsageTimeseriesSeries = {
 };
 
 /**
- * Summed token counts across the tallied model calls. Input totals are the sum of uncached, cache-read, and cache-write tokens; output totals include reasoning tokens.
+ * Summed token counts across the tallied model calls. Input totals include uncached, cache-read, and cache-write tokens; output totals include reasoning tokens. The input parts can add up to less than the input total when a provider doesn't report how a call's input splits.
  */
 export type UsageTokenTotals = {
     input_tokens_total: number;

@@ -192,6 +192,12 @@ func TestRecoveredUsageUsesCustomPricesOnlyWhenComplete(t *testing.T) {
 			modelenvelope.Usage{OutputTokens: 100, Incomplete: true},
 			modelenvelope.Usage{OutputTokens: 100}, "provider_reported", "0.05",
 		},
+		"unknown input split": {
+			modelenvelope.Usage{InputTokens: 1000, CacheReadTokens: 200, OutputTokens: 100, InputSplitUnknown: true},
+			modelenvelope.Usage{
+				InputTokens: 1000, CacheReadTokens: 200, OutputTokens: 100, Incomplete: true, InputSplitUnknown: true,
+			}, "provider_reported", "0.05",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

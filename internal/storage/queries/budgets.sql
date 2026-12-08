@@ -96,7 +96,7 @@ WITH lock AS MATERIALIZED (
 ), merged AS (
     INSERT INTO daily_model_costs(org_id, project_id, agent_profile_id, agent_id, day, effective_cost_usd)
     SELECT calls.org_id, scope.project_id, scope.agent_profile_id, scope.agent_id, calls.day,
-           sum(calls.effective_cost_usd)
+           coalesce(sum(calls.effective_cost_usd), 0)
     FROM calls
     CROSS JOIN LATERAL (VALUES
         (NULL::uuid, NULL::uuid, NULL::uuid, true),
