@@ -1,5 +1,6 @@
 import type { useCreateAssistantAgent } from '@omnara/react'
 import type { CurrentUserOrg, VisibleProject } from '@omnara/sdk'
+import { useRef } from 'react'
 
 import { ProjectModelCreateButton } from '@/components/projects/CreateModelButton'
 import { Button } from '@/components/ui/button'
@@ -25,6 +26,7 @@ export function AssistantCreateForm({
   quiet?: boolean
   onBeforeCreate?: () => void
 }) {
+  const submitting = useRef(false)
   const attempt =
     create.variables?.project_id === project.id && !create.isSuccess ? create.variables : undefined
   const { query, models } = useAssistantModels(org.id, project.id, {
@@ -38,6 +40,9 @@ export function AssistantCreateForm({
     create.reset,
   )
   const model = choice.value
+  function releaseSubmit() {
+    submitting.current = false
+  }
   if (models.length === 0 && !query.isError) {
     if (query.isPending || query.hasNextPage)
       return quiet ? null : <AssistantStatus>Loading…</AssistantStatus>
@@ -71,14 +76,17 @@ export function AssistantCreateForm({
         disabled={disabled || model == null}
         loading={create.isPending}
         onClick={() => {
-          if (model == null) return
+          if (model == null || submitting.current) return
+          submitting.current = true
           onBeforeCreate?.()
-          create.mutate({
-            project_id: project.id,
-            model_id: model.model.id,
-            idempotencyKey:
-              attempt?.model_id === model.model.id ? attempt.idempotencyKey : crypto.randomUUID(),
-          })
+          void create
+            .mutateAsync({
+              project_id: project.id,
+              model_id: model.model.id,
+              idempotencyKey:
+                attempt?.model_id === model.model.id ? attempt.idempotencyKey : crypto.randomUUID(),
+            })
+            .then(releaseSubmit, releaseSubmit)
         }}
       >
         Create assistant

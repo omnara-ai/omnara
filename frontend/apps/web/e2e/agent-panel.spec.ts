@@ -88,7 +88,7 @@ test('creates an assistant, isolates it across organizations, and restores the s
     (response) =>
       response.request().method() === 'POST' && response.url().endsWith('/assistant-agents'),
   )
-  await panel.getByRole('button', { name: 'Create assistant', exact: true }).click()
+  await panel.getByRole('button', { name: 'Create assistant', exact: true }).dblclick()
   const created = schemas.zCreateAssistantAgentResponse.parse(await (await creation).json())
   await expect(panel.getByRole('button', { name: 'Try again' })).toBeVisible()
   await panel.getByRole('button', { name: 'Close assistant' }).click()
@@ -99,6 +99,7 @@ test('creates an assistant, isolates it across organizations, and restores the s
   await page.unroute(membershipURL.href)
   await panel.getByRole('button', { name: 'Try again' }).click()
   await expect(panel.getByText('Omnara assistant', { exact: true })).toBeVisible()
+  expect(createRequests).toBe(1)
   await expect(panel.getByText('How can I help?', { exact: true })).toBeVisible()
   await expect(
     panel.getByRole('button', { name: 'Help me build an agent', exact: true }),
@@ -198,6 +199,5 @@ test('creates an assistant, isolates it across organizations, and restores the s
     await expect(page.getByRole('button', { name: 'Assistant', exact: true })).toHaveCount(0)
   }
   await disconnectAssistant(page, org.id)
-  expect(createRequests).toBe(1)
   expect(failures).toEqual([])
 })
