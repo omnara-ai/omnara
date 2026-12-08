@@ -3,8 +3,11 @@
 package agentexecution_test
 
 import (
+	"cmp"
 	"encoding/json"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -158,23 +161,33 @@ func TestExecutionBudgetReachedPlan(t *testing.T) {
 	ctx := t.Context()
 	root := f.create(t, uuid.New(), uuid.Nil)
 	family := []uuid.UUID{root, f.create(t, uuid.New(), root), f.create(t, uuid.New(), root)}
-	tx, err := f.pool.Begin(ctx)
+	seed, err := f.pool.Begin(ctx)
 	require.NoError(t, err)
-	defer func() { _ = tx.Rollback(ctx) }()
-	_, err = tx.Exec(ctx, `
+	defer func() { _ = seed.Rollback(ctx) }()
+	_, err = seed.Exec(ctx, `SET LOCAL synchronous_commit = on`)
+	require.NoError(t, err)
+	_, err = seed.Exec(ctx, `
 INSERT INTO projects(org_id,name,created_at,updated_at)
 SELECT $1,'budget-plan-'||n,now(),now() FROM generate_series(1,20) n`, f.org)
 	require.NoError(t, err)
-	_, err = tx.Exec(ctx, `
-INSERT INTO daily_model_costs(org_id,project_id,day,effective_cost_usd)
-SELECT $1,scope.id,day,1 FROM generate_series(current_date-1095,current_date,interval '1 day') day
+	_, err = seed.Exec(ctx, `
+INSERT INTO hourly_model_costs(org_id,project_id,hour,effective_cost_usd)
+SELECT $1,scope.id,hour,1
+FROM generate_series(date_trunc('hour', now()) - interval '1 year',date_trunc('hour', now()),interval '1 hour') hour
 CROSS JOIN (SELECT id FROM projects WHERE org_id=$1 UNION ALL SELECT NULL::uuid) scope`, f.org)
 	require.NoError(t, err)
-	_, err = tx.Exec(ctx, `
-INSERT INTO daily_model_costs(org_id,project_id,agent_id,day,effective_cost_usd)
-SELECT $1,$2,agent,day,1 FROM generate_series(current_date-30,current_date,interval '1 day') day
-CROSS JOIN unnest($3::uuid[]) agent`, f.org, f.project, family)
+	_, err = seed.Exec(ctx, `
+INSERT INTO hourly_model_costs(org_id,project_id,agent_id,configured_model_revision_id,hour,effective_cost_usd)
+SELECT $1,$2,agent,$4,hour,1
+FROM generate_series(date_trunc('hour', now()) - interval '30 days',date_trunc('hour', now()),interval '1 hour') hour
+CROSS JOIN unnest($3::uuid[]) agent`, f.org, f.project, family, f.revision)
 	require.NoError(t, err)
+	require.NoError(t, seed.Commit(ctx))
+	_, err = f.pool.Exec(ctx, `VACUUM ANALYZE hourly_model_costs`)
+	require.NoError(t, err)
+	tx, err := f.pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
 	_, err = tx.Exec(ctx, `
 WITH ids AS (SELECT gen_random_uuid() AS id FROM generate_series(1,2000)),
 other AS (INSERT INTO agents(id,root_agent_id,org_id,project_id,state,current_config_id,created_at,updated_at)
@@ -184,10 +197,11 @@ INSERT INTO budgets(org_id,project_id,agent_id,interval,amount_usd) SELECT $1,$2
 	require.NoError(t, err)
 	_, err = tx.Exec(ctx, `
 INSERT INTO budgets(org_id,project_id,agent_id,interval,amount_usd) VALUES
-($1,NULL,NULL,'month',1000000),($1,NULL,NULL,'week',1000000),($1,$2,NULL,'day',1000000),($1,$2,$3,'month',1000000)`,
+($1,NULL,NULL,'month',1000000),($1,NULL,NULL,'lifetime',1000000),($1,$2,NULL,'day',1000000),
+($1,$2,$3,'month',1000000)`,
 		f.org, f.project, root)
 	require.NoError(t, err)
-	_, err = tx.Exec(ctx, `ANALYZE projects; ANALYZE agents; ANALYZE daily_model_costs; ANALYZE budgets;
+	_, err = tx.Exec(ctx, `ANALYZE projects; ANALYZE agents; ANALYZE budgets;
 SET LOCAL plan_cache_mode=force_generic_plan`)
 	require.NoError(t, err)
 	plan := func(path, name string, args ...any) []byte {
@@ -196,7 +210,7 @@ SET LOCAL plan_cache_mode=force_generic_plan`)
 			integrationdb.GeneratedQuery(t, path, name), args...).Scan(&raw))
 		usesBudgetIndex := false
 		integrationdb.ReadPlan(t, raw).Walk(func(node integrationdb.PlanNode) {
-			if node.Relation == "budgets" || node.Relation == "daily_model_costs" {
+			if node.Relation == "budgets" || node.Relation == "hourly_model_costs" {
 				require.NotEqual(t, "Seq Scan", node.Type, "%s %s", name, raw)
 			}
 			if node.Relation == "budgets" {
@@ -211,10 +225,10 @@ SET LOCAL plan_cache_mode=force_generic_plan`)
 	t.Logf("budget check plan=%s", raw)
 	usesScopeIndex := false
 	integrationdb.ReadPlan(t, raw).Walk(func(node integrationdb.PlanNode) {
-		usesScopeIndex = usesScopeIndex || node.Index == "daily_model_costs_scope_day_idx"
+		usesScopeIndex = usesScopeIndex || node.Index == "hourly_model_costs_scope_hour_idx"
 	})
 	require.True(t, usesScopeIndex, "%s", raw)
-	require.LessOrEqual(t, integrationdb.PlanBuffers(t, raw), 50)
+	require.LessOrEqual(t, integrationdb.PlanBuffers(t, raw), 200, "a year of hourly spend sums from the index alone")
 	plan("../dbsqlc/budgets.sql.go", "ListScopedBudgets", f.org, f.project, nil, root, nil, nil, 51)
 	plan("internal/executiondb/commands_models.sql.go", "ExecutionModelRevision", root, f.project, f.config)
 }
@@ -284,13 +298,13 @@ SELECT coalesce(agent_profile_id::text,''),agent_id::text FROM pending_model_cos
 		require.Equal(t, "4.000000000000000", spent(f.project, nil, loner), message)
 	}
 	expectSpend("pending calls count before they merge")
-	merged, err := dbsqlc.New(tx).MergeDailyModelCosts(ctx, dbsqlc.MergeDailyModelCostsParams{LimitCount: 100})
+	merged, err := dbsqlc.New(tx).MergeHourlyModelCosts(ctx, dbsqlc.MergeHourlyModelCostsParams{LimitCount: 100})
 	require.NoError(t, err)
 	require.Equal(t, int64(4), merged)
 	expectSpend("merging moves spend into scope totals without changing it")
 	agentBuckets := map[string]string{}
 	rows, err = tx.Query(ctx, `
-SELECT agent_id::text, effective_cost_usd::text FROM daily_model_costs
+SELECT agent_id::text, effective_cost_usd::text FROM hourly_model_costs
 WHERE org_id=$1 AND project_id=$2 AND agent_profile_id IS NULL AND agent_id IS NOT NULL`, f.org, f.project)
 	require.NoError(t, err)
 	for rows.Next() {
@@ -335,7 +349,7 @@ func TestMergeKeepsDrainingOtherOrgsWhenOneOrgsTotalsOutgrowACallsCost(t *testin
 		finishPricedCall(t, tx, c.f, c.agent, openings[i], c.cost)
 	}
 
-	merged, err := dbsqlc.New(tx).MergeDailyModelCosts(ctx, dbsqlc.MergeDailyModelCostsParams{LimitCount: 100})
+	merged, err := dbsqlc.New(tx).MergeHourlyModelCosts(ctx, dbsqlc.MergeHourlyModelCostsParams{LimitCount: 100})
 	require.NoError(t, err)
 	require.Equal(t, int64(3), merged)
 	for org, want := range map[uuid.UUID]string{
@@ -390,11 +404,172 @@ ORDER BY effective_cost_usd NULLS LAST`)
 		return cost
 	}
 	require.Equal(t, "0.750000000000000", spent(agent))
-	merged, err := dbsqlc.New(tx).MergeDailyModelCosts(ctx, dbsqlc.MergeDailyModelCostsParams{LimitCount: 100})
+	merged, err := dbsqlc.New(tx).MergeHourlyModelCosts(ctx, dbsqlc.MergeHourlyModelCostsParams{LimitCount: 100})
 	require.NoError(t, err)
 	require.Equal(t, int64(4), merged)
 	require.Equal(t, "0.750000000000000", spent(agent))
 	require.Equal(t, "0", spent(unpriced), "an agent with only unpriced calls merges as $0")
+}
+
+func TestMergeCountsEveryCallByModelAndHour(t *testing.T) {
+	t.Parallel()
+	f := migratedExecutionFixture(t)
+	ctx := t.Context()
+	agent := f.create(t, uuid.New(), uuid.Nil)
+	turn, input := f.opening(t, agent, 1, uuid.Nil, "content")
+	opening := [2]uuid.UUID{turn, input}
+	tx, err := f.pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	other := uuid.New()
+	_, err = tx.Exec(ctx, `
+INSERT INTO configured_model_revisions(id,org_id,configured_model_id,model_provider_config_id,provider_model_slug,
+ context_window_tokens,max_output_tokens,default_max_output_tokens,created_at)
+SELECT $1,org_id,configured_model_id,model_provider_config_id,'other',context_window_tokens,max_output_tokens,
+ default_max_output_tokens,now() FROM configured_model_revisions WHERE id=$2`, other, f.revision)
+	require.NoError(t, err)
+	merge := func(want int64) {
+		t.Helper()
+		merged, err := dbsqlc.New(tx).MergeHourlyModelCosts(ctx, dbsqlc.MergeHourlyModelCostsParams{LimitCount: 100})
+		require.NoError(t, err)
+		require.Equal(t, want, merged)
+	}
+	first := time.Now().UTC().Truncate(time.Hour).Add(-2*time.Hour + 30*time.Minute)
+	second := first.Add(time.Hour)
+	priced, partial, free, reported := "0.5", "0.2", "0", "0.1"
+	full := finishedCall{sequence: 1, at: &first, cost: &priced, reported: &priced, input: 100, cacheRead: 40,
+		cacheWrite: 10, output: 20, reasoning: 5}
+	finishCall(t, tx, f, agent, opening, full)
+	merge(1)
+	finishCall(t, tx, f, agent, opening, finishedCall{sequence: 2, at: &first, input: 10, output: 5})
+	finishCall(t, tx, f, agent, opening, finishedCall{sequence: 3, at: &first, revision: other, cost: &free,
+		input: 7, output: 3})
+	finishCall(t, tx, f, agent, opening, finishedCall{sequence: 4, at: &first, cost: &partial, reported: &partial,
+		input: 100, cacheRead: 30, output: 10, splitUnknown: true})
+	finishCall(t, tx, f, agent, opening, finishedCall{sequence: 5, at: &first, reported: &reported, input: 4,
+		output: 2})
+	full.sequence, full.at = 6, &second
+	finishCall(t, tx, f, agent, opening, full)
+	spent := func() string {
+		var cost string
+		require.NoError(t, tx.QueryRow(ctx,
+			`SELECT effective_cost_usd::text FROM budget_interval_cost($1,$2,NULL,$3,'lifetime')`,
+			f.org, f.project, agent).Scan(&cost))
+		return cost
+	}
+	totals := func(relation string) map[string]string {
+		t.Helper()
+		byScope := map[string]string{}
+		rows, err := tx.Query(ctx, `
+SELECT CASE WHEN agent_id IS NULL THEN coalesce(project_id::text, 'org')
+            WHEN configured_model_revision_id=$3 THEN 'agent' ELSE 'agent other' END
+       || CASE WHEN hour=$4 THEN ' first' WHEN hour=$5 THEN ' second' ELSE ' ' || hour::text END,
+       concat_ws(' ', sum(model_calls), sum(model_calls_with_effective_cost), sum(input_tokens_total),
+                 sum(uncached_input_tokens), sum(cache_read_input_tokens), sum(cache_write_input_tokens),
+                 sum(output_tokens_total), sum(reasoning_output_tokens), trim_scale(sum(effective_cost_usd)),
+                 sum(model_calls_with_reported_cost), trim_scale(sum(provider_reported_cost_usd)))
+FROM `+relation+` WHERE org_id=$1 AND (project_id IS NULL OR project_id=$2) GROUP BY 1`,
+			f.org, f.project, f.revision, first.Truncate(time.Hour), second.Truncate(time.Hour))
+		require.NoError(t, err)
+		for rows.Next() {
+			var scope, sums string
+			require.NoError(t, rows.Scan(&scope, &sums))
+			byScope[scope] = sums
+		}
+		require.NoError(t, rows.Err())
+		return byScope
+	}
+	want := map[string]string{
+		"org first":                    "5 4 221 71 70 10 40 5 0.8 3 0.8",
+		f.project.String() + " first":  "5 4 221 71 70 10 40 5 0.8 3 0.8",
+		"agent first":                  "4 3 214 64 70 10 37 5 0.8 3 0.8",
+		"agent other first":            "1 1 7 7 0 0 3 0 0 0 0",
+		"org second":                   "1 1 100 50 40 10 20 5 0.5 1 0.5",
+		f.project.String() + " second": "1 1 100 50 40 10 20 5 0.5 1 0.5",
+		"agent second":                 "1 1 100 50 40 10 20 5 0.5 1 0.5",
+	}
+	require.Equal(t, "1.300000000000000", spent())
+	require.Equal(t, want, totals("hourly_model_costs_with_pending"), "pending calls read as if already merged")
+	merge(5)
+	require.Equal(t, "1.300000000000000", spent(), "merging doesn't change budget spend")
+	require.Equal(t, want, totals("hourly_model_costs"), "each call lands in the UTC hour it started; an unpriced "+
+		"call adds tokens and a call but not a priced call; a call with only a reported cost is priced at it; a "+
+		"partial receipt adds its input total and reads; each model gets its own agent row; later merges add to "+
+		"existing rows")
+	require.Equal(t, want, totals("hourly_model_costs_with_pending"), "merged calls aren't counted twice")
+}
+
+func TestScopedUsagePlans(t *testing.T) {
+	f := migratedExecutionFixture(t)
+	ctx := t.Context()
+	profile, version := uuid.New(), uuid.New()
+	_, err := f.pool.Exec(ctx, `WITH profile AS (
+INSERT INTO agent_profiles(id,project_id,name,current_version_id,created_at,updated_at)
+VALUES($1,$2,'usage',$3,now(),now()))
+INSERT INTO agent_profile_versions(id,project_id,profile_id,generation,agent_config_id,created_at)
+VALUES($3,$2,$1,1,$4,now())`, profile, f.project, version, f.config)
+	require.NoError(t, err)
+	root := f.createWithProfile(t, uuid.New(), uuid.Nil, profile)
+	family := []uuid.UUID{root, f.create(t, uuid.New(), root)}
+	bystander := f.create(t, uuid.New(), uuid.Nil)
+	turn, input := f.opening(t, bystander, 1, uuid.Nil, "content")
+	tx, err := f.pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	const pending = 20
+	for sequence := range int64(pending) {
+		finishCall(t, tx, f, bystander, [2]uuid.UUID{turn, input}, finishedCall{sequence: sequence + 1, input: 10})
+	}
+	_, err = tx.Exec(ctx, `
+WITH ids AS (SELECT gen_random_uuid() AS id FROM generate_series(1,2000)),
+other AS (INSERT INTO agents(id,root_agent_id,org_id,project_id,state,current_config_id,created_at,updated_at)
+ SELECT id,id,$1,$2,'active',$3,now(),now() FROM ids RETURNING id),
+hours AS (SELECT hour FROM generate_series(date_trunc('hour', now()) - interval '23 hours',
+ date_trunc('hour', now()), interval '1 hour') hour)
+INSERT INTO hourly_model_costs(org_id,project_id,agent_profile_id,agent_id,configured_model_revision_id,hour,
+ effective_cost_usd)
+SELECT $1,$2,NULL::uuid,agent,$5,hour,1 FROM hours
+CROSS JOIN (SELECT id FROM other UNION ALL SELECT unnest($4::uuid[])) a(agent)
+UNION ALL
+SELECT $1,$2,$6,NULL::uuid,NULL::uuid,hour,1 FROM hours`,
+		f.org, f.project, f.config, family, f.revision, profile)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `ANALYZE agents; ANALYZE hourly_model_costs; ANALYZE pending_model_costs`)
+	require.NoError(t, err)
+	plan := func(name, args string, want, queued int) {
+		t.Helper()
+		_, err := tx.Exec(ctx, "PREPARE "+name+" AS "+integrationdb.GeneratedQuery(t, "../dbsqlc/model_usage.sql.go", name))
+		require.NoError(t, err)
+		defer func() { _, _ = tx.Exec(ctx, "DEALLOCATE "+name) }()
+		var raw []byte
+		require.NoError(t, tx.QueryRow(ctx, "EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) EXECUTE "+name+"("+args+")").Scan(&raw))
+		read, joined := 0, 0
+		integrationdb.ReadPlan(t, raw).Walk(func(node integrationdb.PlanNode) {
+			switch node.Relation {
+			case "hourly_model_costs":
+				require.Equal(t, float64(1), node.Loops, "%s %s", name, raw)
+				require.Zero(t, node.Removed, "%s %s", name, raw)
+				read += int(node.Rows)
+			case "pending_model_costs":
+				joined += int(node.Rows * node.Loops)
+			}
+		})
+		require.Equal(t, want, read, "%s reads only the requested buckets in one scan: %s", name, raw)
+		require.Equal(t, queued, joined, "%s joins only the requested agents' pending calls: %s", name, raw)
+	}
+	org, projects := fmt.Sprintf("'%s'", f.org), fmt.Sprintf("ARRAY['%s']::uuid[]", f.project)
+	lastHour := "date_trunc('hour', now()),date_trunc('hour', now()) + interval '1 hour'"
+	plan("SumModelCallUsageByModel", fmt.Sprintf("%s,NULL,NULL,'%s',NULL,NULL,'%s',true,NULL", org, f.project, profile),
+		2*24, 0)
+	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+		_, err = tx.Exec(ctx, "SET LOCAL plan_cache_mode="+mode)
+		require.NoError(t, err)
+		plan("SumModelCallUsageByAgentTree", fmt.Sprintf("%s,%s,ARRAY['%s']::uuid[]", org, projects, root), 2*24, 0)
+		plan("SumModelCallUsageByAgentProfile", fmt.Sprintf("%s,%s,ARRAY['%s']::uuid[],NULL", org, projects, profile),
+			24, 0)
+		plan("SumModelCallUsageByBucket", fmt.Sprintf("ARRAY[date_trunc('hour', now())],%s,%s,NULL,NULL,false", org,
+			lastHour), 2002, pending)
+	}
 }
 
 func finishPricedCall(t *testing.T, tx pgx.Tx, f executionFixture, agent uuid.UUID, opening [2]uuid.UUID, cost string) {
@@ -403,9 +578,12 @@ func finishPricedCall(t *testing.T, tx pgx.Tx, f executionFixture, agent uuid.UU
 }
 
 type finishedCall struct {
-	sequence       int64
-	cost, reported *string
-	input, output  int32
+	sequence                                        int64
+	revision                                        uuid.UUID
+	at                                              *time.Time
+	cost, reported                                  *string
+	input, cacheRead, cacheWrite, output, reasoning int32
+	splitUnknown                                    bool
 }
 
 func finishCall(t *testing.T, tx pgx.Tx, f executionFixture, agent uuid.UUID, opening [2]uuid.UUID, call finishedCall) {
@@ -421,8 +599,9 @@ ON CONFLICT (agent_id) DO UPDATE SET renewed_at=now() RETURNING id`, uuid.New(),
 INSERT INTO model_call_contexts(id,org_id,project_id,agent_id,turn_id,operation_kind,attempt_number,
 agent_config_id,configured_model_revision_id,input_event_sequence,runtime_lock_id,created_at,
 opening_input_ids,opening_event_sequence)
-VALUES($1,$2,$3,$4,$5,'normal',1,$6,$7,$8,$9,now(),ARRAY[$10::uuid],1)`,
-		id, f.org, f.project, agent, opening[0], f.config, f.revision, call.sequence, lock, opening[1])
+VALUES($1,$2,$3,$4,$5,'normal',1,$6,$7,$8,$9,coalesce($11,now()),ARRAY[$10::uuid],1)`,
+		id, f.org, f.project, agent, opening[0], f.config, cmp.Or(call.revision, f.revision), call.sequence, lock,
+		opening[1], call.at)
 	require.NoError(t, err)
 	count := func(n int32) *int32 {
 		if n <= 0 {
@@ -430,15 +609,23 @@ VALUES($1,$2,$3,$4,$5,'normal',1,$6,$7,$8,$9,now(),ARRAY[$10::uuid],1)`,
 		}
 		return &n
 	}
+	uncached, cacheWrite := count(call.input-call.cacheRead-call.cacheWrite), count(call.cacheWrite)
+	if call.splitUnknown {
+		uncached, cacheWrite = nil, nil
+	}
 	var kind *string
 	if call.cost != nil {
 		value := "estimated"
+		if call.reported != nil {
+			value = "provider_reported"
+		}
 		kind = &value
 	}
 	finished, err := executiondb.New().FinishExecutionAttempt(ctx, tx, executiondb.FinishExecutionAttemptParams{
 		State: "succeeded", ApiFormat: "openai-chat-completions", ApiVariant: "default",
 		ErrorDetails: json.RawMessage(`{}`), ProviderMetadata: json.RawMessage(`{}`),
-		InputTokens: count(call.input), UncachedTokens: count(call.input), OutputTokens: count(call.output),
+		InputTokens: count(call.input), UncachedTokens: uncached, CacheReadTokens: count(call.cacheRead),
+		CacheWriteTokens: cacheWrite, OutputTokens: count(call.output), ReasoningTokens: count(call.reasoning),
 		Cost: call.reported, EffectiveCost: call.cost, EffectiveCostKind: kind,
 		AgentID: agent, ID: id, RuntimeID: lock,
 	})

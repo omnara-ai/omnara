@@ -1309,8 +1309,8 @@ paths:
         Buckets model usage over time for one metric, optionally broken down by
         configured model or agent profile. Covers every project the caller can
         read in the organization; `project_ids` and `agent_profile_ids` narrow
-        that scope. Buckets are calendar days, weeks (starting Monday), or months
-        in `timezone`.
+        that scope. Buckets are hours, calendar days, weeks (starting Monday), or
+        months in `timezone`.
       parameters:
         - $ref: '#/components/parameters/UsageSince'
         - $ref: '#/components/parameters/UsageUntil'
@@ -1321,7 +1321,9 @@ paths:
             type: string
             default: UTC
             maxLength: 64
-          description: IANA time zone that decides where each bucket starts.
+          description: >-
+            IANA time zone that decides where each bucket starts. Its offset from
+            UTC must be a whole number of hours at each bucket start.
         - name: interval
           in: query
           required: false
@@ -10057,8 +10059,8 @@ components:
         type: string
         format: date-time
       description: >-
-        Start of the window `stats.usage` tallies, with `include_stats`. Omit to
-        tally from the earliest recorded call.
+        Start of the window `stats.usage` tallies, with `include_stats`. Must be
+        a whole UTC hour. Omit to tally from the earliest recorded call.
     UsageSince:
       name: since
       in: query
@@ -10067,8 +10069,8 @@ components:
         type: string
         format: date-time
       description: >-
-        Only tally model calls started at or after this instant. Omit to start
-        from the earliest recorded call.
+        Only tally model calls started at or after this instant, which must be a
+        whole UTC hour. Omit to start from the earliest recorded call.
     UsageUntil:
       name: until
       in: query
@@ -10077,8 +10079,9 @@ components:
         type: string
         format: date-time
       description: >-
-        Only tally model calls started before this instant. Must be later than
-        `since` when both are given. Omit to include calls up to now.
+        Only tally model calls started before this instant, which must be a whole
+        UTC hour. Must be later than `since` when both are given. Omit to include
+        calls up to now.
     UsageIncludeProjectIDs:
       name: include_project_ids
       in: query
@@ -19027,7 +19030,7 @@ components:
       type: string
       description: >-
         How often spend resets, in UTC: day at midnight, week on Monday, month on the 1st. lifetime
-        never resets and counts spend recorded since budgets became available.
+        never resets and counts all recorded spend.
       enum: [day, week, month, lifetime]
       x-enum-varnames: [BudgetIntervalDay, BudgetIntervalWeek, BudgetIntervalMonth, BudgetIntervalLifetime]
     BudgetAmount:
@@ -19149,7 +19152,10 @@ components:
             $ref: '#/components/schemas/Timestamp'
         until:
           $ref: '#/components/schemas/Timestamp'
-          description: End of the window; usage at or after this instant is excluded.
+          description: >-
+            End of the window; usage at or after this instant is excluded. Without
+            `until`, the end of the current UTC hour, so the current hour holds
+            usage recorded so far.
         totals:
           $ref: '#/components/schemas/UsageTotals'
           description: All usage in the window, regardless of `metric` and `group_by`.
