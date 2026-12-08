@@ -150,7 +150,7 @@ export function AgentPanel({ org, children }: { org: CurrentUserOrg; children: R
                 details={details}
                 assistant={assistant}
                 settings={settings}
-                away={floatingWindow.away}
+                custom={floatingWindow.custom}
                 dragHandle={floatingWindow.move}
                 onReset={floatingWindow.reset}
                 onClose={close}

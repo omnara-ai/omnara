@@ -567,24 +567,22 @@ it('opens the assistant from the overview slot and returns focus to it', async (
   })
 })
 
-it('restores a moved window without taking focus and returns it to natural size on reset', async () => {
-  const position = { left: 40, top: 30, width: 360, height: 420 }
+it('restores a resized window without taking focus and returns it to its default size on reset', async () => {
   const { button } = await mountPanel({
-    savedWindow: JSON.stringify({ open: true, position, size: null }),
+    savedWindow: JSON.stringify({ open: true, position: null, size: { width: 360, height: 420 } }),
   })
   const dialog = dom.container.querySelector('dialog')
   expect(dialog?.open).toBe(true)
-  expect(dialog?.style.position).toBe('fixed')
+  expect(dialog?.style.height).toBe('420px')
   expect(document.activeElement).toBe(document.body)
-  const reset = button('Reset position')
+  const reset = button('Reset size and position')
   expect(reset.textContent.trim()).toBe('')
   act(() => {
     reset.click()
   })
   expect(reset.isConnected).toBe(false)
   expect(document.activeElement).toBe(button('Move assistant'))
-  expect(dialog?.style.position).toBe('')
-  expect(dialog?.style.height).toBe('')
+  expect(dialog?.style.cssText).toBe('')
 })
 
 it('starts closed when the saved window is unreadable', async () => {

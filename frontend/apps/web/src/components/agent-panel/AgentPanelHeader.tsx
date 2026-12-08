@@ -12,7 +12,7 @@ export function AgentPanelHeader({
   details,
   assistant,
   settings,
-  away,
+  custom,
   dragHandle,
   onReset,
   onSettings,
@@ -22,7 +22,7 @@ export function AgentPanelHeader({
   details: ReturnType<typeof useAssistantDetails>
   assistant: MemberAssistant | null
   settings: boolean
-  away: boolean
+  custom: boolean
   dragHandle: HTMLAttributes<HTMLElement>
   onReset: () => void
   onSettings: () => void
@@ -53,13 +53,13 @@ export function AgentPanelHeader({
           {...dragHandle}
         />
       </div>
-      {away && (
+      {custom && (
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
               variant="ghost"
               size="icon"
-              aria-label="Reset position"
+              aria-label="Reset size and position"
               onClick={() => {
                 onReset()
                 mover.current?.focus()
@@ -68,7 +68,7 @@ export function AgentPanelHeader({
               <ArrowUturnLeftIcon className="size-4" />
             </Button>
           </TooltipTrigger>
-          <TooltipContent>Reset position</TooltipContent>
+          <TooltipContent>Reset size and position</TooltipContent>
         </Tooltip>
       )}
       {assistant != null && (

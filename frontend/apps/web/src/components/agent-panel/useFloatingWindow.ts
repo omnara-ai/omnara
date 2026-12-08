@@ -33,6 +33,7 @@ interface Anchor {
   bottom: number
 }
 type Corner = 'nw' | 'ne' | 'sw' | 'se'
+const initial: Layout = { position: null, size: null }
 
 function px(value: number) {
   return `${String(value)}px`
@@ -54,6 +55,10 @@ function anchorOf(launcher: HTMLElement): Anchor {
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(Math.max(value, min), max)
+}
+
+function near(a: number, b: number) {
+  return Math.abs(a - b) < 1
 }
 
 function dragged(start: DOMRect, dx: number, dy: number, corner: Corner | null): Frame {
@@ -95,8 +100,7 @@ function arrange(
 ): Layout {
   const frame = dragged(start, dx, dy, corner)
   const { left, top, width, height } = frame
-  const home =
-    Math.abs(left + width - anchor.right) < 1 && Math.abs(top + height - anchor.bottom) < 1
+  const home = near(left + width, anchor.right) && near(top + height, anchor.bottom)
   const resized = width !== start.width || height !== start.height
   if (!resized && layout.position != null) {
     frame.width = layout.position.width
@@ -165,8 +169,15 @@ export function useFloatingWindow(
     return flying
   }
 
-  function commit(next: Layout) {
-    if (target.current != null) show(target.current, next)
+  function commit({ position, size }: Layout) {
+    const element = target.current
+    if (element == null) return
+    show(element, initial)
+    const natural = element.getBoundingClientRect()
+    const chosen =
+      size != null && !(near(size.width, natural.width) && near(size.height, natural.height))
+    const next = { position, size: chosen ? size : null }
+    show(element, next)
     update({ ...latest.current, ...next })
   }
 
@@ -200,7 +211,7 @@ export function useFloatingWindow(
       onLostPointerCapture() {
         const next = gesture.current?.next
         gesture.current = null
-        if (next != null) update({ ...latest.current, ...next })
+        if (next != null) commit(next)
       },
       onKeyDown(event: KeyboardEvent<HTMLElement>) {
         const step = arrowSteps.get(event.key)
@@ -215,20 +226,21 @@ export function useFloatingWindow(
 
   return {
     open: saved.open,
-    away: saved.position != null,
+    custom: saved.position != null || saved.size != null,
     setOpen: (open: boolean) => {
       update({ ...latest.current, open })
     },
     reset: () => {
       const element = target.current
-      const before = element?.getBoundingClientRect()
-      commit({ position: null, size: latest.current.size })
-      if (element == null || before == null) return
+      if (element == null) return
+      const before = element.getBoundingClientRect()
+      commit(initial)
       if (matchMedia('(prefers-reduced-motion: reduce)').matches) return
       const after = element.getBoundingClientRect()
       const offset = `translate(${px(before.left - after.left)}, ${px(before.top - after.top)})`
+      const scale = `scale(${String(before.width / after.width)}, ${String(before.height / after.height)})`
       flight.current = element.animate(
-        { transform: [offset, 'none'] },
+        { transform: [`${offset} ${scale}`, 'none'], transformOrigin: ['0 0', '0 0'] },
         { duration: 180, easing: 'ease-out' },
       )
     },
