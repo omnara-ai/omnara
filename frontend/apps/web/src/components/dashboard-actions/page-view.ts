@@ -32,11 +32,12 @@ interface SeenLine {
 
 interface Target extends SeenLine {
   element: WeakRef<Element>
+  form: WeakRef<HTMLFormElement> | null
   line: string
   clickable: boolean
   href: string | undefined
   row: string
-  checks: PageContext[] | undefined
+  checks: { unchanged: PageContext[]; pressable: boolean } | undefined
 }
 
 function hrefOf(element: Element) {
@@ -45,7 +46,11 @@ function hrefOf(element: Element) {
 
 type PageContext = ReturnType<typeof captureContext>
 
-function captureContext(area: Element, lines: PageLine[], skip?: (element: Element) => boolean) {
+function captureContext(
+  area: Element,
+  { lines, truncated }: ReturnType<typeof readPage>,
+  skip?: (element: Element) => boolean,
+) {
   const where = new WeakRef(area)
   const seen: SeenLine[] = lines.map(({ text, scope, target }) => {
     const identity = lineIdentity(target)
@@ -53,45 +58,70 @@ function captureContext(area: Element, lines: PageLine[], skip?: (element: Eleme
   })
   return (scope?: Element) => {
     const region = where.deref()
-    return region != null && sameLines(seen, readPage(region, skip).lines, scope)
+    if (region == null) return false
+    const now = readPage(region, skip)
+    return (scope != null || now.truncated === truncated) && sameLines(seen, now.lines, scope)
   }
+}
+
+function submittedForm(element: Element) {
+  if (element instanceof HTMLButtonElement) return element.type === 'submit' ? element.form : null
+  if (element instanceof HTMLInputElement && ['submit', 'image'].includes(element.type)) {
+    return element.form
+  }
+  return null
+}
+
+function isNativeChoice(element: Element) {
+  return (
+    element instanceof HTMLSelectElement ||
+    (element instanceof HTMLInputElement && ['checkbox', 'radio'].includes(element.type))
+  )
 }
 
 function publish() {
   const root = pageRoot()
   const byRef = new Map<string, Target>()
   const full = readPage(root)
-  const whole = captureContext(root, full.lines)
+  const whole = captureContext(root, full)
   const fullControls = new Set(
     full.lines.flatMap(({ target }) => (target?.clickable ? [target.element] : [])),
   )
   const viewport = full.truncated ? outsideViewportWhenFirstRead() : undefined
-  const shown = viewport ? readPage(root, viewport).lines : full.lines
+  const shown = viewport ? readPage(root, viewport) : full
   const page = viewport ? [whole, captureContext(root, shown, viewport)] : [whole]
-  const regions = new WeakMap<Element, PageContext>()
-  function checksFor(element: Element) {
-    if (fullControls.has(element)) return page
-    const region = actionRegion(element)
-    if (region == null || region === root) return page
-    const local = regions.get(region) ?? captureContext(region, readPage(region).lines)
-    regions.set(region, local)
-    return [...page, local]
+  const regions = new WeakMap<Element, { unchanged: PageContext; complete: boolean }>()
+  function checksFor(element: Element, form: HTMLFormElement | null) {
+    if (form != null && !root.contains(form)) return { unchanged: page, pressable: false }
+    const owner = full.truncated ? (form ?? guidanceScope(element)) : null
+    const region = owner ?? (fullControls.has(element) ? null : actionRegion(element))
+    const independent = owner == null || isNativeChoice(element)
+    if (region == null || region === root) return { unchanged: page, pressable: independent }
+    let local = regions.get(region)
+    if (local == null) {
+      const read = readPage(region)
+      local = { unchanged: captureContext(region, read), complete: !read.truncated }
+      regions.set(region, local)
+    }
+    return { unchanged: [...page, local.unchanged], pressable: independent || local.complete }
   }
-  const outline = shown.map(({ text, target, scope }) => {
+  const outline = shown.lines.map(({ text, target, scope }) => {
     if (target == null) return text
     const { element, clickable, offScreen } = target
+    const form = submittedForm(element)
     const [random] = crypto.getRandomValues(new BigUint64Array(1))
     const ref = `e${String(random)}`
     const line = `${text}${offScreen ? ' (off-screen)' : ''} [${ref}]`
     byRef.set(ref, {
       element: new WeakRef(element),
+      form: form && new WeakRef(form),
       scope: scope && new WeakRef(scope),
       line: line.trim(),
       text: text.trim(),
       clickable,
       href: hrefOf(element),
       row: rowContext(element),
-      checks: clickable && !isViewOnlyControl(element) ? checksFor(element) : undefined,
+      checks: clickable && !isViewOnlyControl(element) ? checksFor(element, form) : undefined,
     })
     return line
   })
@@ -150,6 +180,8 @@ export function capturePage(location: () => string) {
       if (
         describeOnPage(element) !== target.text ||
         hrefOf(element) !== target.href ||
+        (how === 'click' &&
+          (target.form ? target.form.deref() : null) !== submittedForm(element)) ||
         (!viewOnly && rowContext(element) !== target.row)
       ) {
         throw new SnapshotChanged()
@@ -161,8 +193,13 @@ export function capturePage(location: () => string) {
       const pointingInForm = how === 'point' && target.clickable && scope != null
       if (!viewOnly && (how === 'click' || pointingInForm)) {
         if (target.checks == null) throw new SnapshotChanged()
+        if (how === 'click' && !target.checks.pressable) {
+          throw new SnapshotChanged(
+            'This form could not be checked in full before pressing. Point to the control and ask the user to press it.',
+          )
+        }
         const checkedScope = pointingInForm ? scope : undefined
-        if (!target.checks.every((unchanged) => unchanged(checkedScope))) {
+        if (!target.checks.unchanged.every((unchanged) => unchanged(checkedScope))) {
           throw new SnapshotChanged(
             pointingInForm
               ? 'The form changed. Check the current selection before guiding the user.'

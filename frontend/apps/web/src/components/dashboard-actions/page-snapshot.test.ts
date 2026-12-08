@@ -292,6 +292,95 @@ it('requires a fresh outline to submit a form whose fields were replaced', () =>
   expect(() => page.resolve(save, 'click')).toThrow(SnapshotChanged)
 })
 
+function longPage(html: string) {
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    return new DOMRect(0, this.matches('button,[name="visible"]') ? 20 : 2000, 80, 15)
+  })
+  document.body.innerHTML = html
+  const page = capturePage(() => '/')
+  const line = (start: string) => {
+    const found = page.outline.split('\n').find((text) => text.startsWith(start))
+    if (!found) throw new Error(`Missing ${start}`)
+    return found
+  }
+  const button = document.querySelector('button')
+  if (!button) throw new Error('Missing save')
+  return { page, save: line('button "Save config" ['), line, button }
+}
+
+const choices = (count: number) =>
+  Array.from(
+    { length: count },
+    (_, index) => `<label><input type="radio" name="tool-${String(index)}"> Allow</label>`,
+  ).join('')
+const visible = '<label><input type="radio" name="visible"> Strict</label>'
+
+it.each([
+  [
+    'after the fields of a long form',
+    `<form>${visible}${choices(200)}<button>Save config</button></form>`,
+  ],
+  [
+    'before the fields of a long form',
+    `<form><button type="button">Save config</button>${visible}${choices(200)}</form>`,
+  ],
+  [
+    'in a long dialog',
+    `<dialog open>${visible}${choices(200)}<button type="button">Save config</button></dialog>`,
+  ],
+  [
+    'that submits a form behind its dialog',
+    `<form id="behind">${choices(1)}</form><dialog open>${visible}<button form="behind">Save config</button></dialog>`,
+  ],
+])('points to a visible save %s but leaves pressing it to the user', (_, html) => {
+  const { page, save, line, button } = longPage(html)
+  const choice = document.querySelector('[name="visible"]')
+  expect(page.resolve(line('radio "Strict" unchecked ['), 'click')).toBe(choice)
+  const lastChoice = [...document.querySelectorAll<HTMLInputElement>('[name^="tool-"]')].at(-1)
+  if (!lastChoice) throw new Error('Missing choice')
+  lastChoice.checked = true
+  expect(() => page.resolve(save, 'click')).toThrow('ask the user to press it')
+  expect(page.resolve(save, 'point')).toBe(button)
+})
+
+const shortForm = `<form id="short">${choices(1)}<button>Save config</button></form>`
+
+it.each([
+  ['before a long list', `${shortForm}${choices(200)}`],
+  ['after a long list', `${choices(200)}${shortForm}`],
+  ['in a long dialog', `<dialog open>${choices(200)}${shortForm}</dialog>`],
+  [
+    'linked from a long dialog',
+    `<dialog open><form id="short">${choices(1)}</form>${choices(200)}<button form="short">Save config</button></dialog>`,
+  ],
+])('presses a visible save for a short form %s only while that form is unchanged', (_, html) => {
+  const { page, save, button } = longPage(html)
+  expect(page.resolve(save, 'click')).toBe(button)
+  const choice = document.querySelector<HTMLInputElement>('#short input')
+  if (!choice) throw new Error('Missing choice')
+  choice.checked = true
+  expect(() => page.resolve(save, 'click')).toThrow(SnapshotChanged)
+  choice.checked = false
+  button.setAttribute('type', 'button')
+  expect(() => page.resolve(save, 'click')).toThrow(SnapshotChanged)
+})
+
+it.each([
+  ['the page', ''],
+  ['its form on a long page', choices(200)],
+])(
+  'stops pressing once %s outgrows the outline with the same lines, but still points',
+  (_, rest) => {
+    const { page, save, button } = longPage(
+      `<form>${'<p>Rule</p>'.repeat(140)}<button>Save config</button></form>${rest}`,
+    )
+    expect(page.resolve(save, 'click')).toBe(button)
+    button.insertAdjacentHTML('beforebegin', '<p>Rule</p>')
+    expect(() => page.resolve(save, 'click')).toThrow(SnapshotChanged)
+    expect(page.resolve(save, 'point')).toBe(button)
+  },
+)
+
 it('validates a point against its inline form while the event log updates', () => {
   document.body.innerHTML =
     '<p id="log">Starting</p><form><p>Sharing with Alpha</p><button>Share</button></form>'
