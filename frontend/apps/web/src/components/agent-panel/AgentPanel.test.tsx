@@ -1,5 +1,8 @@
 /** @vitest-environment happy-dom */
 
+// The chat import starts after the detail queries resolve, potentially after dynamicImportSettled.
+import './AgentPanelChat'
+
 import { OmnaraClientProvider } from '@omnara/react'
 import {
   createOmnaraClient,
