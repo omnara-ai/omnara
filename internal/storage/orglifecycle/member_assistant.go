@@ -199,21 +199,12 @@ func (s *Service) CreateAssistantAgent(ctx context.Context, input CreateAssistan
 		if err := s.beginManualAssistantSetup(ctx, tx, input.OrgID, input.Principal); err != nil {
 			return uuid.Nil, err
 		}
-		scope := identitystore.AuthorizeProjectInput{
-			Principal: input.Principal, OrgID: input.OrgID, ProjectID: input.ProjectID,
-			Action: identitystore.AgentActionOperate,
-		}
-		allowed, err := identitystore.AuthorizeProject(ctx, q, scope)
+		roles, err := identitystore.ProjectRoles(ctx, q, input.Principal, input.OrgID, input.ProjectID)
 		if err != nil {
 			return uuid.Nil, err
 		}
-		if !allowed {
-			scope.Action = identitystore.ProjectActionRead
-			visible, err := identitystore.AuthorizeProject(ctx, q, scope)
-			if err != nil {
-				return uuid.Nil, err
-			}
-			if !visible {
+		if !identitystore.ProjectRolesAllow(roles, identitystore.AgentActionOperate) {
+			if !identitystore.ProjectRolesAllow(roles, identitystore.ProjectActionRead) {
 				return uuid.Nil, storeerr.ErrNotFound
 			}
 			return uuid.Nil, storeerr.ErrUnauthorized

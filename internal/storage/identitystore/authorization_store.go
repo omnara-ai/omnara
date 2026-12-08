@@ -20,17 +20,17 @@ func AuthorizeProject(ctx context.Context, q *dbsqlc.Queries, input AuthorizePro
 	if input.Action == "" {
 		return false, errors.New("action is required")
 	}
-	roles, err := projectRoles(ctx, q, input.Principal, input.OrgID, input.ProjectID)
+	roles, err := ProjectRoles(ctx, q, input.Principal, input.OrgID, input.ProjectID)
 	return ProjectRolesAllow(roles, input.Action), err
 }
 
 func (s *Store) ProjectRoles(
 	ctx context.Context, principal PrincipalRecord, orgID, projectID uuid.UUID,
 ) ([]string, error) {
-	return projectRoles(ctx, s.q, principal, orgID, projectID)
+	return ProjectRoles(ctx, s.q, principal, orgID, projectID)
 }
 
-func projectRoles(
+func ProjectRoles(
 	ctx context.Context, q *dbsqlc.Queries, principal PrincipalRecord, orgID, projectID uuid.UUID,
 ) ([]string, error) {
 	if principal.Type == "" || principal.ID == uuid.Nil {

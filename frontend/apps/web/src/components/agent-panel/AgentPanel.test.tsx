@@ -397,6 +397,7 @@ it.each(['project', 'agent'] as const)(
     await waitForUI(() => {
       expect(composer.isConnected).toBe(true)
       expect(composer.disabled).toBe(true)
+      expect(composer.placeholder).toBe('Message the agent…')
       expect(button('Try again')).toBeDefined()
     })
     status[resource] = 200
@@ -418,12 +419,16 @@ it('keeps the history of an archived assistant available', async () => {
   expect(dom.container.querySelector('textarea')).toBeNull()
 })
 
-it.each([403, 404])(
-  'offers setup after one membership refresh when the selected agent answers %i',
-  async (agentGone) => {
+it.each([
+  ['agent', 403],
+  ['agent', 404],
+  ['project', 403],
+] as const)(
+  'offers setup after one membership refresh when the selected %s answers %i',
+  async (resource, denial) => {
     const { api, membershipPath, status, disconnectElsewhere, open } = await mountPanel()
     disconnectElsewhere()
-    status.agent = agentGone
+    status[resource] = denial
     await open()
     await waitForUI(() => {
       expect(dom.container.querySelector('h2')?.textContent).toBe('Set up your assistant')

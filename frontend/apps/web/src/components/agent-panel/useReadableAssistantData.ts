@@ -3,9 +3,11 @@ import type { UseQueryResult } from '@tanstack/react-query'
 import { useState } from 'react'
 
 export function useReadableAssistantData<T>(query: UseQueryResult<T, unknown>) {
-  const [confirmed, setConfirmed] = useState(query.isSuccess)
+  const [confirmed, setConfirmed] = useState(() => (query.isSuccess ? query.data : undefined))
   const accessLost = query.error instanceof ApiError && [401, 403, 404].includes(query.error.status)
-  const readable = query.isSuccess || (confirmed && query.isRefetchError && !accessLost)
-  if (readable !== confirmed) setConfirmed(readable)
-  return { data: readable ? query.data : undefined, accessLost }
+  const readable =
+    query.isSuccess || (query.isRefetchError && !accessLost && query.data === confirmed)
+  const data = readable ? query.data : undefined
+  if (data !== confirmed) setConfirmed(() => data)
+  return { data, accessLost }
 }
