@@ -101,7 +101,9 @@ func UpdateAssistants(
 	return store.Organizations().UpdateAssistants(ctx, limit, after, compile)
 }
 
-func (opts Options) updateAssistants(ctx context.Context, limit int32, after uuid.UUID) (orglifecycle.AssistantUpdateResult, error) {
+func (opts Options) updateAssistants(
+	ctx context.Context, limit int32, after uuid.UUID,
+) (orglifecycle.AssistantUpdateResult, error) {
 	return UpdateAssistants(ctx, opts.Store, opts.AgentConfigOptions, limit, after)
 }
 

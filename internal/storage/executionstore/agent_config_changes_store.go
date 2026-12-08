@@ -365,7 +365,8 @@ func validateLiveAgentConfigChangeTx(
 		return agentconfig.RuntimeContract{}, agentconfig.RuntimeContract{}, err
 	}
 	if protectAssistantFields {
-		before, _, err := agentconfig.SplitAssistantFields(agentconfig.SourceFormat(current.SourceFormat), []byte(current.Source))
+		before, _, err := agentconfig.SplitAssistantFields(
+			agentconfig.SourceFormat(current.SourceFormat), []byte(current.Source))
 		if err != nil {
 			return agentconfig.RuntimeContract{}, agentconfig.RuntimeContract{}, err
 		}
