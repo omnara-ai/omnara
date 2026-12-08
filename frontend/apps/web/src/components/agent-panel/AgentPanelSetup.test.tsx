@@ -18,7 +18,7 @@ import {
 import { act } from 'react'
 import { beforeEach, expect, it, vi } from 'vitest'
 
-import { fakeApi, type FakeRoute, jsonResponse } from '@/test/fake-api'
+import { fakeApi, type FakeRoute, jsonResponse, neverResponds } from '@/test/fake-api'
 import { currentUserOrg, fakeId, projectModelGrant } from '@/test/fixtures'
 import { renderIntegration } from '@/test/integration-render'
 import { setupTestRoot } from '@/test/react-act'
@@ -184,7 +184,11 @@ it.each([
   }
 })
 
-it('reuses the creation key after losing the response and reopening the panel', async () => {
+it('keeps creation pending across reopening and retries a lost response with the original key', async () => {
+  let finish!: (response: Response) => void
+  const firstPost = new Promise<Response>((resolve) => {
+    finish = resolve
+  })
   let createsStarted = 0
   const api = await render(
     [
@@ -192,9 +196,7 @@ it('reuses the creation key after losing the response and reopening the panel', 
         method: 'POST',
         path: createPath,
         respond: () =>
-          ++createsStarted === 1
-            ? jsonResponse({ code: 'service_unavailable', error: 'Temporarily offline' }, 503)
-            : jsonResponse({ agent_id: fakeId('agt') }),
+          ++createsStarted === 1 ? firstPost : jsonResponse({ agent_id: fakeId('agt') }),
       },
     ],
     org.role,
@@ -205,13 +207,27 @@ it('reuses the creation key after losing the response and reopening the panel', 
     expect(document.getElementById('panel-project')?.textContent).toContain('Default')
     expect(button('Create assistant')?.disabled).toBe(false)
   })
+  async function reopen() {
+    await click(dom.container.querySelector('[aria-label="Close assistant"]'))
+    expect(button('Create assistant')).toBeUndefined()
+    await click(button('Assistant'))
+  }
   await click(button('Create assistant'))
+  await waitForUI(() => {
+    expect(createsStarted).toBe(1)
+  })
+  await reopen()
+  await waitForUI(() => {
+    expect(button('Create assistant')?.disabled).toBe(true)
+  })
+  await act(async () => {
+    finish(jsonResponse({ code: 'service_unavailable', error: 'Temporarily offline' }, 503))
+    await firstPost
+  })
   await waitForUI(() => {
     expect(dom.container.textContent).toContain('Temporarily offline')
   })
-  await click(dom.container.querySelector('[aria-label="Close assistant"]'))
-  expect(button('Create assistant')).toBeUndefined()
-  await click(button('Assistant'))
+  await reopen()
   await waitForUI(() => {
     expect(button('Create assistant')?.disabled).toBe(false)
   })
@@ -310,34 +326,70 @@ it('prompts an operator without org management to request a model grant', async 
   expect(button('Add a model')).toBeUndefined()
 })
 
-it('selects an existing assistant from another project in the same org', async () => {
-  const api = await render([
-    {
-      method: 'GET',
-      path: `/api/v1/orgs/${org.id}/agents`,
-      respond: ({ url }) => {
-        expect(url.searchParams.get('omnara_assistants_only')).toBe('true')
-        return jsonResponse({ data: [agent], next_cursor: null })
+it('clears a failed creation after connecting to an assistant from another project', async () => {
+  const projectPath = `/api/v1/orgs/${org.id}/projects/${second.id}`
+  const failure = 'Create failed'
+  const api = await render(
+    [
+      {
+        method: 'POST',
+        path: createPath,
+        respond: () => jsonResponse({ code: 'service_unavailable', error: failure }, 503),
       },
-    },
-    {
-      method: 'PATCH',
-      path: membershipPath,
-      respond: () => jsonResponse(connectedTo(second)),
-    },
-  ])
+      { method: 'GET', path: projectPath, respond: () => jsonResponse(second) },
+      { method: 'GET', path: `${projectPath}/agents/${agent.id}`, respond: neverResponds },
+      {
+        method: 'GET',
+        path: `/api/v1/orgs/${org.id}/agents`,
+        respond: ({ url }) => {
+          expect(url.searchParams.get('omnara_assistants_only')).toBe('true')
+          return jsonResponse({ data: [agent], next_cursor: null })
+        },
+      },
+      {
+        method: 'PATCH',
+        path: membershipPath,
+        respond: () => {
+          membership = connectedTo(second)
+          return jsonResponse(membership)
+        },
+      },
+    ],
+    org.role,
+    true,
+  )
   const selected = () =>
     [...dom.container.querySelectorAll('button')].find((item) =>
       item.textContent.includes(agent.id),
     )
   await waitForUI(() => {
     expect(selected()?.textContent).toContain('Second')
+    expect(button('Create assistant')?.disabled).toBe(false)
+  })
+  const alert = () => dom.container.querySelector('[role="alert"]')?.textContent
+  await click(button('Create assistant'))
+  await waitForUI(() => {
+    expect(alert()).toBe(failure)
   })
   await click(selected())
   await waitForUI(() => {
     expect(api.requestsTo('PATCH', membershipPath).map((req) => req.body)).toEqual([
       { assistant_agent_id: agent.id },
     ])
+  })
+  await click(dom.container.querySelector('[aria-label="Assistant settings"]'))
+  await click(button('Create new'))
+  await waitForUI(() => {
+    expect(button('Create assistant')?.disabled).toBe(false)
+    expect(alert()).toBeUndefined()
+  })
+  await click(button('Create assistant'))
+  await waitForUI(() => {
+    const creates = api.requestsTo('POST', createPath)
+    expect(creates).toHaveLength(2)
+    expect(creates[1]?.headers.get('Idempotency-Key')).not.toBe(
+      creates[0]?.headers.get('Idempotency-Key'),
+    )
   })
 })
 
