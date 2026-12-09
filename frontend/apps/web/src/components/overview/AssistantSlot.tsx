@@ -30,6 +30,7 @@ function SetupCard({ launch }: { launch: AssistantLaunch }) {
     setupBoundsRef.current = bounds
     element.style.minHeight = `${String(bounds.height)}px`
     return () => {
+      if (setupBoundsRef.current != null) setupBoundsRef.current = element.getBoundingClientRect()
       element.style.minHeight = ''
     }
   }, [creating, setupBoundsRef])
