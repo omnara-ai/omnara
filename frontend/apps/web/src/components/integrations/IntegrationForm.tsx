@@ -63,6 +63,19 @@ export function IntegrationForm({
             onChange={change}
             disabled={!canEdit || busy || stale}
           />
+          {integrationKind === 'slack_thread' && (
+            <CheckboxField
+              className="items-start"
+              inputClassName="mt-0.5"
+              label="Allow external users"
+              description="People outside your Slack workspace can use the bot."
+              checked={values.allowExternalUsers}
+              disabled={!canEdit || busy || stale}
+              onChange={(event) => {
+                change({ allowExternalUsers: event.target.checked })
+              }}
+            />
+          )}
           {integrationKind === 'github_pr' && (
             <div role="group" aria-labelledby={`${id}-label`} className="flex flex-col gap-3">
               <span id={`${id}-label`} className="type-label">

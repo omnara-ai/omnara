@@ -259,14 +259,10 @@ func (p *SlackIntegrationInboxProvider) ExpandRouted(
 		return IntegrationInboxExpansion{}, err
 	}
 	event := envelope.Event
-	var verifiedUser, verifiedChannel string
-	if access != slack.MessageAllowed {
+	var verifiedUser string
+	if access == slack.VerifyMember {
 		var allowed bool
-		if access == slack.VerifyMember {
-			verifiedUser, allowed, err = slack.VerifyWorkspaceMember(ctx, config, token, event.User, envelope.TeamID)
-		} else {
-			verifiedChannel, allowed, err = slack.VerifySharedChannel(ctx, config, token, event.Channel)
-		}
+		verifiedUser, allowed, err = slack.VerifyWorkspaceMember(ctx, config, token, event.User, envelope.TeamID)
 		if err != nil || !allowed {
 			return IntegrationInboxExpansion{}, err
 		}
@@ -316,9 +312,6 @@ func (p *SlackIntegrationInboxProvider) ExpandRouted(
 		integrationSetup.ID,
 		integrationstore.ConversationAddress{Kind: kind, Ref: ref},
 	)
-	if channelName == "" {
-		channelName = verifiedChannel
-	}
 	labels, _, _ := slack.ResolveDisplayLabels(
 		enrichCtx,
 		config,

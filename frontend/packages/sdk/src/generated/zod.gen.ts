@@ -3795,7 +3795,7 @@ export const zListCronTriggersResponse = z.object({
 });
 
 /**
- * Integration-owned settings JSON. Validate against capabilities.settings.input_schema from the integration catalog. Public profile references use aprf_ IDs and resolve at runtime. Slack uses SlackIntegrationSettings, Discord uses ChatIntegrationSettings and GitHub uses GitHubIntegrationSettings.
+ * Integration-owned settings JSON. Validate against capabilities.settings.input_schema from the integration catalog. Public profile references use aprf_ IDs and resolve at runtime. Slack uses SlackIntegrationSettings, Discord uses DiscordIntegrationSettings and GitHub uses GitHubIntegrationSettings.
  */
 export const zIntegrationSettings = z.record(z.string(), z.unknown());
 
@@ -3823,7 +3823,7 @@ export const zSlackIntegrationSettings = z.object({
     allow_external_users: z.boolean().optional()
 });
 
-export const zChatIntegrationSettings = z.object({
+export const zDiscordIntegrationSettings = z.object({
     launcher: zChatIntegrationLauncher.optional()
 });
 

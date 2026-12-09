@@ -108,9 +108,8 @@ to the channels where it should respond. A channel mention starts
 work in that thread; a DM to the bot can start work without a mention. With one
 profile, the agent starts immediately. With several, the
 first reply asks which profile to use; no agent starts before the selection.
-Anyone allowed to use the bot in the conversation can choose. Menus expire after an hour, and follow-up
-messages sent before the choice may be missed. Edit offered profiles for future
-requests without changing existing conversations.
+Anyone with access to the bot can choose. Menus expire after an hour. The agent
+may miss messages sent before the choice. Editing profiles affects future requests.
 
 Selecting profiles enables mention launches; there is no separate enable switch.
 Leave the selection empty to use only scheduled launches. Removing the last
@@ -139,28 +138,11 @@ For API setup, send the settings to
 }
 ```
 
-Profiles are ordered, distinct public IDs. Slack launchers contain only `profiles`.
-Updates replace `settings`. To turn off mentions while keeping external access for
-existing conversations, send `{"settings":{"allow_external_users":true}}`.
+Profiles are ordered, distinct public IDs. Updates replace `settings`.
 
-## Slack Connect
-
-Invite the bot to a [Slack Connect channel](https://docs.slack.dev/apis/slack-connect/)
-and open **Mentions → Allow external users** in the integration settings. When enabled,
-people from other workspaces in shared channels can mention the bot, choose a profile,
-reply in subscribed conversations and answer agent questions. They do not need an
-Omnara account. External users cannot approve tool calls or interact with the bot
-in direct messages, including group DMs.
-
-This setting applies to all shared channels the bot joins. External requests use the
-selected profile's tools and project budget. Review the profile's access before
-inviting the bot. People in a shared channel can still see bot replies and their
-messages can appear in Slack history even when external access is off.
-
-New Slack integrations enable external access by default. To opt out on creation,
-send `"allow_external_users": false` inside `settings`. Existing integrations
-without this field keep external access off. A settings update that omits the
-field turns external access off, so include it when editing profiles through the API.
+**Allow external users** gives people outside your Slack workspace the same bot
+access as members. New integrations default to on. A missing `allow_external_users`
+in saved settings means off.
 
 ## Scheduled threads
 

@@ -19470,7 +19470,7 @@ components:
     IntegrationSettings:
       type: object
       additionalProperties: true
-      description: Integration-owned settings JSON. Validate against capabilities.settings.input_schema from the integration catalog. Public profile references use aprf_ IDs and resolve at runtime. Slack uses SlackIntegrationSettings, Discord uses ChatIntegrationSettings and GitHub uses GitHubIntegrationSettings.
+      description: Integration-owned settings JSON. Validate against capabilities.settings.input_schema from the integration catalog. Public profile references use aprf_ IDs and resolve at runtime. Slack uses SlackIntegrationSettings, Discord uses DiscordIntegrationSettings and GitHub uses GitHubIntegrationSettings.
     GitHubIntegrationSettings:
       type: object
       additionalProperties: false
@@ -19508,9 +19508,9 @@ components:
         allow_external_users:
           type: boolean
           title: Allow external users
-          description: Allow Slack Connect participants to mention the bot, reply in threads, choose profiles and answer questions in shared channels. External users cannot approve tool calls. Defaults to true on creation. Missing from saved or replacement settings means false.
+          description: Allow users outside the Slack workspace to interact with agents. Defaults to true on creation and false if omitted on update.
       x-go-type: json.RawMessage
-    ChatIntegrationSettings:
+    DiscordIntegrationSettings:
       type: object
       additionalProperties: false
       properties:

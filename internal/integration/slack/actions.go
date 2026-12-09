@@ -99,8 +99,7 @@ func ValidateActionIdentity(identity Identity, envelope ActionsEnvelope, setting
 	if envelope.APIAppID != identity.AppID || envelope.Team.ID != identity.WorkspaceID {
 		return false
 	}
-	return envelope.User.TeamID == identity.WorkspaceID ||
-		(envelope.User.TeamID != "" && allowExternalInChannel(settings, envelope.Channel.ID))
+	return envelope.User.TeamID == identity.WorkspaceID || allowExternalUsers(settings)
 }
 
 func PromptActionFromActions(envelope ActionsEnvelope) (PromptActionValue, error) {

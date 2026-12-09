@@ -57,11 +57,11 @@ func TestSettingsSchemasMatchGoStructs(t *testing.T) {
 	schemas, err := openapispec.ComponentSchemas()
 	require.NoError(t, err)
 	for name, structType := range map[string]reflect.Type{
-		"GitHubIntegrationSettings": reflect.TypeOf(GitHubSettings{}),
-		"GitHubIntegrationLauncher": reflect.TypeOf(GitHubLauncherSettings{}),
-		"ChatIntegrationSettings":   reflect.TypeOf(ChatSettings{}),
-		"SlackIntegrationSettings":  reflect.TypeOf(SlackSettings{}),
-		"ChatIntegrationLauncher":   reflect.TypeOf(ChatLauncherSettings{}),
+		"GitHubIntegrationSettings":  reflect.TypeOf(GitHubSettings{}),
+		"GitHubIntegrationLauncher":  reflect.TypeOf(GitHubLauncherSettings{}),
+		"DiscordIntegrationSettings": reflect.TypeOf(DiscordSettings{}),
+		"SlackIntegrationSettings":   reflect.TypeOf(SlackSettings{}),
+		"ChatIntegrationLauncher":    reflect.TypeOf(ChatLauncherSettings{}),
 	} {
 		schema, _ := schemas[name].(map[string]any)
 		testutil.AssertSchemaMatchesStruct(t, name, schema, structType)

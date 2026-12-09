@@ -41,19 +41,11 @@ type slackUserInfo struct {
 }
 
 type conversationInfoResponse struct {
-	OK      bool             `json:"ok"`
-	Error   string           `json:"error"`
-	Channel conversationInfo `json:"channel"`
-}
-
-type conversationInfo struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	IsChannel   bool   `json:"is_channel"`
-	IsGroup     bool   `json:"is_group"`
-	IsIM        bool   `json:"is_im"`
-	IsMPIM      bool   `json:"is_mpim"`
-	IsExtShared bool   `json:"is_ext_shared"`
+	OK      bool   `json:"ok"`
+	Error   string `json:"error"`
+	Channel struct {
+		Name string `json:"name"`
+	} `json:"channel"`
 }
 
 func ResolveDisplayLabels(
@@ -194,23 +186,6 @@ func VerifyWorkspaceMember(
 	return userInfoDisplayName(user), member, nil
 }
 
-// VerifySharedChannel checks the conversation flags because shared channels
-// and group DMs can have the same ID prefix.
-func VerifySharedChannel(
-	ctx context.Context, config OAuthConfig, token, channelID string,
-) (string, bool, error) {
-	channel, result, err := lookupConversation(ctx, config, token, channelID)
-	if err != nil {
-		return "", false, err
-	}
-	if result != (APIResult{}) {
-		return "", false, apiResultError("verify Slack channel", result)
-	}
-	shared := channel.ID == channelID && channel.IsExtShared && (channel.IsChannel || channel.IsGroup) &&
-		!channel.IsIM && !channel.IsMPIM
-	return strings.TrimSpace(channel.Name), shared, nil
-}
-
 func LookupUserDisplayName(
 	ctx context.Context,
 	config OAuthConfig,
@@ -256,18 +231,9 @@ func LookupConversationName(
 	config OAuthConfig,
 	token, channelID string,
 ) (string, APIResult, error) {
-	channel, result, err := lookupConversation(ctx, config, token, channelID)
-	return strings.TrimSpace(channel.Name), result, err
-}
-
-func lookupConversation(
-	ctx context.Context,
-	config OAuthConfig,
-	token, channelID string,
-) (conversationInfo, APIResult, error) {
 	channelID = strings.TrimSpace(channelID)
 	if channelID == "" {
-		return conversationInfo{}, APIResult{}, nil
+		return "", APIResult{}, nil
 	}
 	var out conversationInfoResponse
 	result, err := callFormAt(
@@ -280,15 +246,15 @@ func lookupConversation(
 		&out,
 	)
 	if err != nil {
-		return conversationInfo{}, APIResult{}, err
+		return "", APIResult{}, err
 	}
 	if result.RateLimited || result.TransientFailure || result.PermanentFailure || result.DeliveryUnknown {
-		return conversationInfo{}, result, nil
+		return "", result, nil
 	}
 	if !out.OK {
-		return conversationInfo{}, ErrorResult(out.Error), nil
+		return "", ErrorResult(out.Error), nil
 	}
-	return out.Channel, APIResult{}, nil
+	return strings.TrimSpace(out.Channel.Name), APIResult{}, nil
 }
 
 func userInfoDisplayName(user slackUserInfo) string {

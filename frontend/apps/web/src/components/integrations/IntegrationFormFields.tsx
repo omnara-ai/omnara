@@ -53,22 +53,6 @@ export function IntegrationLauncherFields({
         label={github ? 'Agent profile' : 'Profiles for mentions'}
         disabled={disabled || (github && !values.launcher)}
       />
-      {!github && values.profileIds.length === 0 && (
-        <FieldDescription>Choose a profile to enable mentions.</FieldDescription>
-      )}
-      {integrationKind === 'slack_thread' && (
-        <CheckboxField
-          className="items-start"
-          inputClassName="mt-0.5"
-          label="Allow external users"
-          description="People in other Slack Connect workspaces can launch agents, choose profiles and answer questions in shared channels without an Omnara account. Only your workspace can approve tool calls."
-          checked={values.allowExternalUsers}
-          disabled={disabled}
-          onChange={(event) => {
-            onChange({ allowExternalUsers: event.target.checked })
-          }}
-        />
-      )}
       {integrationKind === 'discord_thread' && (
         <FieldDescription>
           People who can reach the bot can launch these profiles and answer questions and approvals

@@ -31,10 +31,7 @@ using `integration_kind`, for example:
 {"name":"engineering","integration_kind":"slack_thread","settings":{}}
 ```
 
-This creates a Slack integration with [external access](/integrations/slack#slack-connect)
-enabled. To opt out, set `allow_external_users` to `false` in `settings`.
-Updates replace `settings`. Omitting `allow_external_users` on update turns it off.
-The integration name and kind are immutable.
+Updates replace the entire `settings` object.
 
 `GET /orgs/{orgID}/projects/{projectID}/integration-definitions` lists each registered
 `integration_kind` and its `capabilities`. Saved integrations use `itg_` IDs;
@@ -294,10 +291,8 @@ Select one with empty arguments:
 ```
 
 A subscription alone does not grant interaction access, and adding a handler to a
-config does not assign a conversation. Eligible participants can answer questions
-and approve tool requests without an Omnara account. In [Slack Connect](/integrations/slack#slack-connect)
-channels, external users can answer questions when **Allow external users** is on.
-Only members of the workspace that installed the app can approve tool requests.
+config does not assign a conversation. Each integration controls who can answer
+questions and approve tool requests. Responding requires no Omnara account.
 Use explicit tool permissions to restrict or disable `set_interaction_handler`
 when the model should not change the selected handler.
 

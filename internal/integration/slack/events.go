@@ -518,7 +518,6 @@ const (
 	MessageBlocked MessageAccess = iota
 	MessageAllowed
 	VerifyMember
-	VerifyChannel
 )
 
 // CheckMessage runs at intake and again with current settings in the inbox.
@@ -528,36 +527,23 @@ func CheckMessage(identity Identity, envelope EventsEnvelope, settings json.RawM
 	if !ConversationalMessage(event) || BotOrSelfEvent(identity.BotUserID, event) {
 		return MessageBlocked
 	}
-	external := false
-	for _, teamID := range []string{event.Team, event.SourceTeam, event.UserTeam} {
-		if teamID != "" && teamID != identity.WorkspaceID {
-			external = true
-			break
-		}
-	}
-	// The envelope identifies the installation. A shared channel can have both
-	// local and remote senders, and app_mention can omit the sender's workspace.
-	if !external && (!envelope.IsExtSharedChannel || event.UserTeam != "") {
+	if allowExternalUsers(settings) {
 		return MessageAllowed
 	}
-	if allowExternalInChannel(settings, event.Channel) {
-		switch event.ChannelType {
-		case "channel", "group":
-			return MessageAllowed
-		case "":
-			return VerifyChannel
+	for _, teamID := range []string{event.Team, event.SourceTeam, event.UserTeam} {
+		if teamID != "" && teamID != identity.WorkspaceID {
+			return MessageBlocked
 		}
 	}
-	if external {
-		return MessageBlocked
+	// A shared channel can have both local and remote senders. Slack can
+	// omit the sender's workspace on app_mention.
+	if envelope.IsExtSharedChannel && event.UserTeam == "" {
+		return VerifyMember
 	}
-	return VerifyMember
+	return MessageAllowed
 }
 
-func allowExternalInChannel(raw json.RawMessage, channel string) bool {
-	if !strings.HasPrefix(channel, "C") && !strings.HasPrefix(channel, "G") {
-		return false
-	}
+func allowExternalUsers(raw json.RawMessage) bool {
 	var settings integrationdefinition.SlackSettings
 	return json.Unmarshal(raw, &settings) == nil && settings.AllowExternalUsers
 }

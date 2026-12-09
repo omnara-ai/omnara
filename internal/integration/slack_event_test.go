@@ -178,7 +178,7 @@ func TestSlackInboxRejectsIdentityAndIgnoresBotOrMutation(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestSlackInboxExternalAccessIsLimitedToChannelUsers(t *testing.T) {
+func TestSlackInboxExternalAccessAppliesAcrossConversations(t *testing.T) {
 	setup := slackInboxTestIntegration()
 	base := slack.Event{Type: "app_mention", User: "U123", UserTeam: "TOTHER", Channel: "C123", TS: "1.2"}
 	payload := slackInboxTestPayload(t, base)
@@ -194,10 +194,19 @@ func TestSlackInboxExternalAccessIsLimitedToChannelUsers(t *testing.T) {
 	require.True(t, ok)
 	require.True(t, message.Event.Mentioned)
 	require.Equal(t, "U123", message.Actor.ProviderUserID)
+	for _, event := range []slack.Event{
+		{Type: "message", User: "U123", Team: "TOTHER", Channel: "D123", ChannelType: "im", TS: "1.2"},
+		{Type: "message", User: "U123", Team: "TOTHER", Channel: "G123", ChannelType: "mpim", TS: "1.2"},
+	} {
+		raw := slackInboxTestPayload(t, event)
+		_, ok, err := NormalizeSlackIntegrationEvent(setup, raw)
+		require.NoError(t, err)
+		require.True(t, ok)
+		_, ok, err = NormalizeSlackIntegrationEvent(slackInboxTestIntegration(), raw)
+		require.NoError(t, err)
+		require.False(t, ok)
+	}
 	for _, change := range []func(*slack.Event){
-		func(e *slack.Event) { e.Channel = "D123" },
-		func(e *slack.Event) { e.ChannelType = "im" },
-		func(e *slack.Event) { e.Channel, e.ChannelType = "G123", "mpim" },
 		func(e *slack.Event) { e.BotID = "B123" },
 		func(e *slack.Event) { e.User = "UBOT" },
 	} {
@@ -211,23 +220,20 @@ func TestSlackInboxExternalAccessIsLimitedToChannelUsers(t *testing.T) {
 
 func TestSlackInboxVerifiesAmbiguousSharedMentionsBeforeRouting(t *testing.T) {
 	for _, tc := range []struct {
-		name, endpoint, response string
-		enabled, allowed         bool
+		name, response string
+		allowed        bool
 	}{
-		{"workspace member", "/users.info", `{"id":"U123","team_id":"T123"}`, false, true},
-		{"external user", "/users.info", `{"id":"U123","team_id":"TOTHER"}`, false, false},
-		{"missing workspace", "/users.info", `{"id":"U123"}`, false, false},
-		{"shared channel", "/conversations.info", `{"id":"C123","is_channel":true,"is_ext_shared":true}`, true, true},
-		{"group DM", "/conversations.info", `{"id":"C123","is_mpim":true,"is_ext_shared":true}`, true, false},
-		{"unshared", "/conversations.info", `{"id":"C123","is_channel":true}`, true, false},
+		{"workspace member", `{"id":"U123","team_id":"T123"}`, true},
+		{"external user", `{"id":"U123","team_id":"TOTHER"}`, false},
+		{"missing workspace", `{"id":"U123"}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/auth.test":
 					_, _ = w.Write([]byte(`{"ok":true,"team_id":"T123","user_id":"UBOT","bot_id":"B123"}`))
-				case tc.endpoint:
-					_, _ = w.Write([]byte(`{"ok":true,"user":` + tc.response + `,"channel":` + tc.response + `}`))
+				case "/users.info":
+					_, _ = w.Write([]byte(`{"ok":true,"user":` + tc.response + `}`))
 				default:
 					t.Errorf("unexpected method %s", r.URL.Path)
 					w.WriteHeader(http.StatusInternalServerError)
@@ -235,9 +241,6 @@ func TestSlackInboxVerifiesAmbiguousSharedMentionsBeforeRouting(t *testing.T) {
 			}))
 			defer server.Close()
 			setup := slackInboxTestIntegration()
-			if tc.enabled {
-				setup.Settings = json.RawMessage(`{"allow_external_users":true}`)
-			}
 			access := &slackInboxTestAccess{integrationSetup: setup, version: uuid.New()}
 			config := slack.OAuthConfig{APIURL: server.URL, HTTPClient: server.Client()}
 			provider := NewSlackIntegrationInboxProvider(config, access, access, nil)

@@ -282,6 +282,7 @@ func TestSlackEventsThreadMentionAdmitsUnmentionedReplies(t *testing.T) {
 		"team_id":"T123",
 		"api_app_id":"A123",
 		"event_id":"Ev-thread-mention",
+		"is_ext_shared_channel":true,
 		"authorizations":[{"team_id":"T123","user_id":"U_BOT","is_bot":true}],
 		"event":{
 			"type":"app_mention",
@@ -310,6 +311,7 @@ func TestSlackEventsThreadMentionAdmitsUnmentionedReplies(t *testing.T) {
 		"team_id":"T123",
 		"api_app_id":"A123",
 		"event_id":"Ev-thread-unmentioned-reply",
+		"is_ext_shared_channel":true,
 		"authorizations":[{"team_id":"T123","user_id":"U_BOT","is_bot":true}],
 		"event":{
 			"type":"message",
@@ -2380,13 +2382,11 @@ func writeSlackLookupTestResponse(t *testing.T, w http.ResponseWriter, r *http.R
 				"profile": map[string]string{"display_name": slackTestUserName(userID)},
 			},
 		})
-	case "/conversations.info", "/api/conversations.info":
+	case "/conversations.info":
 		channelID := r.Form.Get("channel")
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok": true,
-			"channel": map[string]any{
-				"id": channelID, "name": slackTestChannelName(channelID), "is_channel": true, "is_ext_shared": true,
-			},
+			"ok":      true,
+			"channel": map[string]string{"id": channelID, "name": slackTestChannelName(channelID)},
 		})
 	default:
 		t.Errorf("unexpected slack lookup path %s", r.URL.Path)

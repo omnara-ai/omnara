@@ -100,8 +100,6 @@ func newCapturedHTTPFixtureWithDismiss(
 			writeJSON(w, http.StatusOK, map[string]any{
 				"ok": true, "team_id": "T123", "user_id": "U_BOT", "bot_id": "B123",
 			})
-		case "/api/conversations.info":
-			writeSlackLookupTestResponse(t, w, r)
 		case "/api/chat.postMessage":
 			var payload map[string]any
 			if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&payload)) {
@@ -681,7 +679,7 @@ func TestCapturedCallbackRevocationLeavesDashboardAvailable(t *testing.T) {
 	}
 }
 
-func TestSlackExternalUsersCanAnswerQuestionsButCannotGrantPermission(t *testing.T) {
+func TestSlackExternalAccessControlsQuestionsAndPermissions(t *testing.T) {
 	t.Parallel()
 	external := func(payload map[string]any) {
 		payload["user"] = map[string]string{"id": "U_EXTERNAL", "team_id": "TEXTERNAL"}
@@ -694,37 +692,9 @@ func TestSlackExternalUsersCanAnswerQuestionsButCannotGrantPermission(t *testing
 			f.slackRequest(t, false, external)
 			setSlackExternalUsers(t, f.project, f.integration, true)
 			f.callbackStatus = http.StatusOK
-			response := f.slackRequest(t, false, external)
-			if kind == "question" {
-				require.Equal(t, "resolved", response["ok"])
-			} else {
-				require.Equal(t, "ignored", response["ok"])
-				require.Equal(t, "resolved", f.slackRequest(t, false)["ok"], "workspace member can still approve")
-			}
+			require.Equal(t, "resolved", f.slackRequest(t, false, external)["ok"])
 		})
 	}
-}
-
-func TestSlackExternalActionRejectsGroupDM(t *testing.T) {
-	t.Parallel()
-	f := newCapturedHTTPFixtureWithDismiss(t, "slack", "question", nil, capturedHTTPFixtureOptions{
-		providerOverride: func(w http.ResponseWriter, r *http.Request) bool {
-			if r.URL.Path != "/api/conversations.info" {
-				return false
-			}
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "channel": map[string]any{
-				"id": "C123", "is_ext_shared": true, "is_mpim": true,
-			}})
-			return true
-		},
-	})
-	setSlackExternalUsers(t, f.project, f.integration, true)
-	f.callbackStatus = http.StatusForbidden
-	f.slackRequest(t, false, func(payload map[string]any) {
-		payload["user"] = map[string]string{"id": "U_EXTERNAL", "team_id": "TEXTERNAL"}
-	})
-	f.callbackStatus = http.StatusOK
-	require.Equal(t, "resolved", f.slackRequest(t, false)["ok"])
 }
 
 func TestSlackActionsResolveQuestionAsIntegrationActor(t *testing.T) {

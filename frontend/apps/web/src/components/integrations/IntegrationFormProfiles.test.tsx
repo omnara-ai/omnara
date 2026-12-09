@@ -773,7 +773,7 @@ it('keeps slack_thread schedules and their channels independent when mention pro
     expect(button('Edit schedule daily-report')).toBeDefined()
     expect(button('Add schedule').disabled).toBe(false)
   }
-  expect(mentions?.textContent).toContain('Choose a profile to enable mentions.')
+  expect(field('Profiles for mentions').value).toBe('')
   act(() => {
     button('Edit schedule daily-report').click()
   })
