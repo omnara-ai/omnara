@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/storage/internal/dbsqlc"
 )
@@ -370,4 +371,18 @@ func (s *Store) AgentUsageTotals(
 		}
 	}
 	return totals, nil
+}
+
+func (s *Store) GetOrgCreditBalance(ctx context.Context, orgID uuid.UUID) (int64, bool, error) {
+	if orgID == uuid.Nil {
+		return 0, false, errors.New("org is required")
+	}
+	balance, err := s.q.GetOrgCreditBalance(ctx, dbsqlc.GetOrgCreditBalanceParams{OrgID: orgID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("get org credit balance: %w", err)
+	}
+	return balance, true, nil
 }

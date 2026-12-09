@@ -17,6 +17,21 @@ Usage pages and [budgets](/organization/budgets) show what model calls cost. Omn
 - **Your own key for another provider** counts the cost the provider reports, or an estimate when it reports none.
 - **Your own prices** replace all of these for that model.
 
+## Check remaining Omnara credits
+
+`GET /orgs/{orgID}/credits` returns the organization's remaining Omnara credits in US dollars. Only organization owners and admins can call it.
+
+```bash
+curl "$OMNARA_API/orgs/$ORG/credits" \
+  -H "Authorization: Bearer $OMNARA_TOKEN"
+```
+
+```json
+{ "balance_usd": "12.403921" }
+```
+
+When the balance reaches zero, models and machines paid with Omnara credits stop starting new work until credits are added. Self-hosted deployments without billing configured return `404`.
+
 ## What isn't counted
 
 - **Calls that can't be priced.** A call with no price of its own, no reported cost, and no public list price doesn't count. Neither does a call cut off before the provider reported its tokens or cost, unless it ran through OpenRouter: Omnara then looks up what OpenRouter billed for the call and counts that. Usage marks totals that leave out unpriced calls. [Budgets](/organization/budgets#what-counts) refuse calls to models that have no price of their own and no public list price, unless they run through OpenRouter.

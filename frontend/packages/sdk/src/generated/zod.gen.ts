@@ -3624,6 +3624,10 @@ export const zModelUsageTotals = z.object({
     cost: zUsageCostTotals
 });
 
+export const zOrgCredits = z.object({
+    balance_usd: z.string().optional()
+});
+
 export const zUsageReport = z.object({
     totals: zUsageTotals,
     by_model: z.array(zModelUsageTotals)
@@ -4577,6 +4581,15 @@ export const zUpdateBudgetPath = z.object({
  * Budget updated.
  */
 export const zUpdateBudgetResponse = zBudget;
+
+export const zGetOrgCreditsPath = z.object({
+    orgID: zOrganizationId
+});
+
+/**
+ * Remaining Omnara credits for the organization.
+ */
+export const zGetOrgCreditsResponse = zOrgCredits;
 
 export const zGetOrgUsagePath = z.object({
     orgID: zOrganizationId

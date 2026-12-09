@@ -296,3 +296,9 @@ WHERE context.project_id = ANY(sqlc.arg(project_ids)::uuid[])
     OR context.provider_reported_cost_usd IS NOT NULL
   )
 GROUP BY agent_trees.root_agent_id;
+
+-- name: GetOrgCreditBalance :one
+SELECT balance_usd_micros::bigint
+FROM org_managed_work_admission
+WHERE org_id = sqlc.arg(org_id)
+  AND balance_usd_micros IS NOT NULL;

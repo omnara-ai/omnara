@@ -178,6 +178,7 @@ const (
 	operationGetOrgAPIKey                  operationID = "GetOrgAPIKey"
 	operationGetOrgOverview                operationID = "GetOrgOverview"
 	operationGetOrgUsage                   operationID = "GetOrgUsage"
+	operationGetOrgCredits                 operationID = "GetOrgCredits"
 	operationListBudgets                   operationID = "ListBudgets"
 	operationCreateBudget                  operationID = "CreateBudget"
 	operationGetBudget                     operationID = "GetBudget"
@@ -384,6 +385,7 @@ var openAPIOperationPolicies = map[operationID]operationPolicy{
 	operationListOrgAgentProfiles:       accountPolicy(orgScope(identitystore.OrgActionRead)),
 	operationListOrgMemoryStores:        accountPolicy(orgScope(identitystore.OrgActionRead)),
 	operationGetOrgUsage:                accountPolicy(orgScope(identitystore.OrgActionRead)),
+	operationGetOrgCredits:              accountPolicy(orgScope(identitystore.OrgActionManage)),
 	operationGetProjectUsage:            accountPolicy(projectScope(identitystore.ProjectActionRead)),
 	operationGetAgentProfileUsage:       accountPolicy(projectScope(identitystore.ProjectActionRead)),
 	operationGetAgentUsage:              accountPolicy(agentScope(identitystore.AgentActionRead)),

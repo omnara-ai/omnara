@@ -1251,6 +1251,41 @@ paths:
           $ref: '#/components/responses/ClientError'
         '5XX':
           $ref: '#/components/responses/ServerError'
+  /orgs/{orgID}/credits:
+    parameters:
+      - name: orgID
+        in: path
+        description: Organization ID (org_...).
+        required: true
+        schema:
+          $ref: '#/components/schemas/OrganizationID'
+    get:
+      operationId: getOrgCredits
+      tags: [Organizations and Projects]
+      summary: Get org credits
+      description: >-
+        Returns the organization's remaining Omnara credits, which pay for
+        Omnara-managed models and machines. Not found when the deployment doesn't
+        have billing configured.
+      responses:
+        '200':
+          description: Remaining Omnara credits for the organization.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrgCredits'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '4XX':
+          $ref: '#/components/responses/ClientError'
+        '5XX':
+          $ref: '#/components/responses/ServerError'
   /orgs/{orgID}/usage:
     parameters:
       - name: orgID
@@ -19320,6 +19355,15 @@ components:
           $ref: '#/components/schemas/UsageTokenTotals'
         cost:
           $ref: '#/components/schemas/UsageCostTotals'
+    OrgCredits:
+      type: object
+      additionalProperties: false
+      properties:
+        balance_usd:
+          type: string
+          description: >-
+            Remaining Omnara credits in USD as a decimal string. Can be negative after
+            usage is charged. Omitted until the organization has a credit account.
     UsageReport:
       type: object
       additionalProperties: false

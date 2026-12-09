@@ -2,7 +2,9 @@ package httpapi
 
 import (
 	"context"
+	"math/big"
 	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -238,4 +240,31 @@ func usageCostTotalsResponse(totals executionstore.ModelUsageTotals) openapi.Usa
 		EffectiveUsd:                string(totals.EffectiveCostUSD),
 		ModelCallsWithEffectiveCost: totals.ModelCallsWithEffectiveCost,
 	}
+}
+
+func (s strictOpenAPIServer) GetOrgCredits(
+	ctx context.Context,
+	_ openapi.GetOrgCreditsRequestObject,
+) (openapi.GetOrgCreditsResponseObject, error) {
+	if s.server.billingURL == "" {
+		return nil, apierror.FromCode(openapi.ErrorCodeNotFound, "credits aren't tracked on this deployment")
+	}
+	org, err := orgScopeFromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	micros, ok, err := s.server.store.Execution().GetOrgCreditBalance(ctx, org.ID)
+	if err != nil {
+		return nil, apierror.OrgScoped(err)
+	}
+	var response openapi.OrgCredits
+	if ok {
+		balance := usdFromMicros(micros)
+		response.BalanceUsd = &balance
+	}
+	return openapi.GetOrgCredits200JSONResponse(response), nil
+}
+
+func usdFromMicros(micros int64) string {
+	return strings.TrimRight(strings.TrimRight(big.NewRat(micros, 1_000_000).FloatString(6), "0"), ".")
 }

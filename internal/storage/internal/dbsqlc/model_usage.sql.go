@@ -129,6 +129,24 @@ func (q *Queries) FirstModelCallUsageAt(ctx context.Context, arg FirstModelCallU
 	return created_at, err
 }
 
+const getOrgCreditBalance = `-- name: GetOrgCreditBalance :one
+SELECT balance_usd_micros::bigint
+FROM org_managed_work_admission
+WHERE org_id = $1
+  AND balance_usd_micros IS NOT NULL
+`
+
+type GetOrgCreditBalanceParams struct {
+	OrgID uuid.UUID
+}
+
+func (q *Queries) GetOrgCreditBalance(ctx context.Context, arg GetOrgCreditBalanceParams) (int64, error) {
+	row := q.db.QueryRow(ctx, getOrgCreditBalance, arg.OrgID)
+	var balance_usd_micros int64
+	err := row.Scan(&balance_usd_micros)
+	return balance_usd_micros, err
+}
+
 const sumModelCallUsageByAgentProfile = `-- name: SumModelCallUsageByAgentProfile :many
 WITH RECURSIVE profile_agents AS (
   SELECT agent.id, agent.agent_profile_id AS profile_id, 1 AS depth
