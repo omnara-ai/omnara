@@ -38,6 +38,7 @@ export function IntegrationForm({
       defaultLauncherEnabled,
     })
   const id = useId()
+  const disabled = !canEdit || busy || stale
   const missingProfile =
     integrationKind === 'github_pr' && values.launcher && values.profileIds.length === 0
   return (
@@ -61,7 +62,7 @@ export function IntegrationForm({
             integration={integration}
             values={values}
             onChange={change}
-            disabled={!canEdit || busy || stale}
+            disabled={disabled}
           />
           {integrationKind === 'slack_thread' && (
             <CheckboxField
@@ -70,7 +71,7 @@ export function IntegrationForm({
               label="Allow external users"
               description="People outside your Slack workspace can use the bot."
               checked={values.allowExternalUsers}
-              disabled={!canEdit || busy || stale}
+              disabled={disabled}
               onChange={(event) => {
                 change({ allowExternalUsers: event.target.checked })
               }}
@@ -87,7 +88,7 @@ export function IntegrationForm({
                 label="Let agents push code"
                 description="Also lets agents manage pull requests and issues from the command line. Built-in PR tools work without this."
                 checked={values.codeWrite}
-                disabled={!canEdit || busy || stale}
+                disabled={disabled}
                 onChange={(event) => {
                   change({ codeWrite: event.target.checked })
                 }}
