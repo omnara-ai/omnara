@@ -1,11 +1,11 @@
 import { useProjectModelGrants } from '@omnara/react'
 import type { CurrentUserOrg, VisibleProject } from '@omnara/sdk'
-import { use } from 'react'
+import { type ReactNode, use } from 'react'
 
 import { ProjectModelCreateForm } from '@/components/projects/CreateModelButton'
 import { useProjectModelCreation } from '@/components/projects/useProjectModelCreation'
 import { Button } from '@/components/ui/button'
-import { Label } from '@/components/ui/label'
+import { Field, FieldLabel } from '@/components/ui/field'
 import { useInfiniteQueryItems } from '@/hooks/use-infinite-query-items'
 import { canManageOrg } from '@/lib/permissions'
 
@@ -17,21 +17,27 @@ import type { useAssistantSetup } from './useAssistantSetup'
 export function AssistantCreateForm({
   org,
   project,
+  projectField,
+  modelID,
+  onModelChange,
   actions,
   quiet,
 }: {
   org: CurrentUserOrg
   project: VisibleProject
+  projectField: ReactNode
+  modelID?: string
+  onModelChange: (id?: string) => void
   actions: ReturnType<typeof useAssistantSetup>
   quiet?: boolean
 }) {
-  const { create, attempt, pending, createAssistant } = actions
+  const { create, pending, createAssistant } = actions
   const query = useProjectModelGrants(org.id, project.id, { sort: 'created_at', pageSize: 100 })
   const choice = useAssistantChoice(useInfiniteQueryItems(query), query, {
     itemID: (item) => item.model.id,
     eligible: (item) => item.grant.project_id === project.id && item.supports_tools,
-    attemptID: attempt?.model_id,
-    onChange: create.reset,
+    id: modelID,
+    onChange: onModelChange,
   })
   const model = choice.value
   const canAdd = canManageOrg(org.role) && project.access.can_manage_access
@@ -48,56 +54,68 @@ export function AssistantCreateForm({
         onDone={creation.close}
       />
     )
-  if (choice.loading) return quiet ? null : <AssistantStatus>Loading…</AssistantStatus>
-  if (!choice.empty)
+
+  function modelField() {
+    if (choice.loading) return quiet ? null : <AssistantStatus>Loading…</AssistantStatus>
+    if (!choice.empty)
+      return (
+        <Field className="min-w-0">
+          <FieldLabel htmlFor="panel-model">Model</FieldLabel>
+          <ModelPicker
+            id="panel-model"
+            items={choice.options}
+            query={query}
+            value={model}
+            clearable={false}
+            disabled={pending}
+            onValueChange={choice.onValueChange}
+          />
+        </Field>
+      )
+    if (!canAdd)
+      return (
+        <p className="text-muted-foreground min-h-10 content-center text-sm">
+          Ask an admin to share a model your assistant can use.
+        </p>
+      )
+    if (creation.error)
+      return (
+        <Button variant="outline" onClick={() => void creation.retry()}>
+          Retry loading model providers
+        </Button>
+      )
     return (
-      <>
-        {choice.showPicker && (
-          <div className="space-y-2">
-            <Label htmlFor="panel-model">Model</Label>
-            <ModelPicker
-              id="panel-model"
-              items={choice.options}
-              query={query}
-              value={model}
-              clearable={false}
-              disabled={pending}
-              onValueChange={choice.onValueChange}
-            />
-          </div>
-        )}
+      <Button
+        disabled={pending || !creation.canStart}
+        onClick={() => {
+          onModelChange()
+          creation.start()
+        }}
+      >
+        Add a model
+      </Button>
+    )
+  }
+
+  return (
+    <>
+      <div className="@container">
+        <div className="grid items-end gap-4 @md:grid-cols-2">
+          {projectField}
+          {modelField()}
+        </div>
+      </div>
+      {model != null && (
         <Button
-          disabled={pending || model == null}
+          disabled={pending}
           loading={create.isPending}
           onClick={() => {
-            if (model != null) createAssistant(project.id, model.model.id)
+            createAssistant(project.id, model.model.id)
           }}
         >
           Create assistant
         </Button>
-      </>
-    )
-  if (!canAdd)
-    return (
-      <p className="text-muted-foreground text-sm">
-        Ask an admin to share a model your assistant can use.
-      </p>
-    )
-  if (creation.error)
-    return (
-      <>
-        <p role="alert">Could not load model providers.</p>
-        <Button variant="outline" onClick={() => void creation.retry()}>
-          Try again
-        </Button>
-      </>
-    )
-  return (
-    <>
-      <p className="text-muted-foreground text-sm">Add an AI model for your assistant.</p>
-      <Button disabled={pending || !creation.canStart} onClick={creation.start}>
-        Add a model
-      </Button>
+      )}
     </>
   )
 }

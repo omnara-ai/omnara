@@ -303,25 +303,30 @@ it.each([
     status: 'Setting up your default assistant…',
   },
 ] as const)(
-  'offers only "$action" in the sole project (automatic setup pending: $pending)',
+  'shows the sole project and "$action" (automatic setup pending: $pending)',
   async ({ pending, models, action, status }) => {
     grants = [...models]
     visible = [first]
     membership = { ...disconnected, assistant_setup_pending: pending }
     await render([], 'admin')
     await waitForUI(() => {
-      expect(
-        [...dom.container.querySelectorAll('button')].map((item) => item.textContent.trim()),
-      ).toEqual([action])
+      expect(document.getElementById('panel-project')?.textContent).toContain(first.name)
       expect(button(action)?.disabled).toBe(false)
     })
+    if (models.length > 0)
+      expect(document.getElementById('panel-model')?.textContent).toContain(grant.model.name)
+    else expect(button('Create assistant')).toBeUndefined()
     expect(dom.container.querySelector('[role="status"]')?.textContent).toBe(status)
     if (action === 'Add a model' && !pending) {
       await click(button(action))
       await waitForUI(() => {
+        expect(document.getElementById('panel-project')).toBeNull()
         expect(button('Add provider')).toBeDefined()
         expect(document.querySelector('[role="dialog"]')).toBeNull()
       })
+      await click(button('Cancel'))
+      expect(document.getElementById('panel-project')?.textContent).toContain(first.name)
+      expect(button(action)?.disabled).toBe(false)
     }
   },
 )

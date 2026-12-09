@@ -3,7 +3,7 @@ import type { CurrentOrgMembership, CurrentUserOrg, VisibleProject } from '@omna
 import { useState } from 'react'
 
 import { Button } from '@/components/ui/button'
-import { Label } from '@/components/ui/label'
+import { Field, FieldLabel } from '@/components/ui/field'
 import { useInfiniteQueryItems } from '@/hooks/use-infinite-query-items'
 
 import { AssistantCreateForm } from './AssistantCreateForm'
@@ -25,36 +25,60 @@ export function AgentPanelSetup({
   const { create, update, attempt, pending, reset } = actions
   const connected = membership.assistant != null
   const [creating, setCreating] = useState(!connected || attempt != null)
+  const [draft, setDraft] = useState({
+    projectID: attempt?.project_id ?? preferredProjectID,
+    modelID: attempt?.model_id,
+  })
   const projectsQuery = useVisibleProjectsList(org.id)
   const projects = useInfiniteQueryItems(projectsQuery)
   const choice = useAssistantChoice(projects, projectsQuery, {
     itemID: (project) => project.id,
     eligible: (project) => project.access.can_operate,
-    attemptID: attempt?.project_id,
-    preferredID: preferredProjectID,
-    onChange: reset,
+    id: attempt?.project_id ?? draft.projectID,
+    onChange: (projectID) => {
+      setDraft({ projectID, modelID: undefined })
+      reset()
+    },
   })
   const project = choice.value
-  const otherProject =
-    preferredProjectID != null && project != null && project.id !== preferredProjectID
   const error = update.isIdle && (!connected || creating) ? create.error : update.error
   const provisioning = !connected && membership.assistant_setup_pending
   function select(agentID: string | null) {
     update.mutate({ assistant_agent_id: agentID })
   }
-  function step() {
+  const projectField = (
+    <Field className="min-w-0">
+      <FieldLabel htmlFor="panel-project">Project</FieldLabel>
+      <ProjectPicker
+        id="panel-project"
+        items={choice.options}
+        query={projectsQuery}
+        value={project}
+        clearable={false}
+        disabled={pending}
+        onValueChange={choice.onValueChange}
+      />
+    </Field>
+  )
+  function creationFields() {
     if (choice.loading) return provisioning ? null : <AssistantStatus>Loading…</AssistantStatus>
-    if (project == null)
-      return choice.empty ? (
+    if (choice.empty)
+      return (
         <p className="text-muted-foreground text-sm">
           You need a project where you can launch agents.
         </p>
-      ) : null
+      )
+    if (project == null) return projectField
     return (
       <AssistantCreateForm
-        key={project.id}
         org={org}
         project={project}
+        projectField={projectField}
+        modelID={attempt?.model_id ?? draft.modelID}
+        onModelChange={(modelID) => {
+          setDraft({ projectID: project.id, modelID })
+          create.reset()
+        }}
         actions={actions}
         quiet={provisioning}
       />
@@ -63,21 +87,7 @@ export function AgentPanelSetup({
   const creation = (
     <>
       {provisioning && <AssistantStatus>Setting up your default assistant…</AssistantStatus>}
-      {(choice.showPicker || otherProject) && (
-        <div className="space-y-2">
-          <Label htmlFor="panel-project">Project</Label>
-          <ProjectPicker
-            id="panel-project"
-            items={choice.options}
-            query={projectsQuery}
-            value={project}
-            clearable={false}
-            disabled={pending}
-            onValueChange={choice.onValueChange}
-          />
-        </div>
-      )}
-      {step()}
+      {creationFields()}
     </>
   )
   const failure = error != null && (

@@ -1,5 +1,5 @@
 import type { ProjectModelGrantListItem, VisibleProject } from '@omnara/sdk'
-import { use, useEffect, useState } from 'react'
+import { use, useEffect } from 'react'
 
 import {
   createResourceCombobox,
@@ -38,19 +38,15 @@ export function useAssistantChoice<T>(
   {
     itemID,
     eligible,
-    attemptID,
-    preferredID,
+    id,
     onChange,
   }: {
     itemID: (item: T) => string
     eligible: (item: T) => boolean
-    attemptID?: string
-    preferredID?: string
-    onChange: () => void
+    id?: string
+    onChange: (id: string) => void
   },
 ) {
-  const [draftID, setDraftID] = useState(attemptID ?? preferredID)
-  const id = attemptID ?? draftID
   const options = items.filter(eligible)
   const selected = id == null ? options[0] : items.find((item) => itemID(item) === id)
   const value = selected != null && eligible(selected) ? selected : null
@@ -60,11 +56,9 @@ export function useAssistantChoice<T>(
     options,
     loading: pages.loading,
     empty: pages.complete && options.length === 0,
-    showPicker: query.isError || query.hasNextPage || options.some((item) => item !== value),
     onValueChange: (item: T | null) => {
       if (item == null || (value != null && itemID(item) === itemID(value))) return
-      setDraftID(itemID(item))
-      onChange()
+      onChange(itemID(item))
     },
   }
 }
