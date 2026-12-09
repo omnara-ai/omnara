@@ -25,6 +25,7 @@ import { PagePointer } from '../dashboard-actions/PagePointer'
 import { AgentPanelHeader } from './AgentPanelHeader'
 import { AssistantLaunchContext } from './assistant-launch-context'
 import { AssistantIntro, AssistantStatus } from './AssistantIntro'
+import { ResizeHandles } from './ResizeHandles'
 import { useAssistantDetails } from './useAssistantDetails'
 import { useFloatingWindow } from './useFloatingWindow'
 import { useReadableAssistantData } from './useReadableAssistantData'
@@ -35,9 +36,6 @@ const AgentPanelChat = lazy(async () => ({
 const AgentPanelSetup = lazy(async () => ({
   default: (await import('./AgentPanelSetup')).AgentPanelSetup,
 }))
-
-const corner =
-  'pointer-coarse:size-6 pointer-coarse:[clip-path:polygon(0_0,100%_0,0_100%)] absolute z-20 size-4 touch-none'
 
 function usePanelCreation(orgID: string, membership: CurrentOrgMembership | undefined) {
   const create = useCreateAssistantAgent(orgID)
@@ -234,36 +232,12 @@ function Panel({
             close()
           }}
         >
-          <button
-            type="button"
-            aria-label="Resize assistant"
-            title="Drag a corner or use the arrow keys to resize"
-            className={cn(
-              corner,
-              'focus-visible:ring-ring top-0 left-0 cursor-nwse-resize rounded-tl-2xl focus-visible:ring-2 focus-visible:ring-inset',
-            )}
-            {...floatingWindow.resize('nw')}
-          />
-          <span
-            aria-hidden
-            className={cn(corner, 'top-0 right-0 cursor-nesw-resize pointer-coarse:rotate-90')}
-            {...floatingWindow.resize('ne')}
-          />
-          <span
-            aria-hidden
-            className={cn(corner, 'bottom-0 left-0 cursor-nesw-resize pointer-coarse:-rotate-90')}
-            {...floatingWindow.resize('sw')}
-          />
-          <span
-            aria-hidden
-            className={cn(corner, 'right-0 bottom-0 cursor-nwse-resize pointer-coarse:rotate-180')}
-            {...floatingWindow.resize('se')}
-          />
+          <ResizeHandles resize={floatingWindow.resize} />
           {floatingWindow.shown && (
             <div
               role="presentation"
               data-floating-content
-              className="flex min-h-0 flex-1 flex-col"
+              className="flex min-h-0 flex-1 flex-col px-1 pointer-coarse:px-2"
               onDragOver={containFileDrop}
               onDrop={containFileDrop}
             >

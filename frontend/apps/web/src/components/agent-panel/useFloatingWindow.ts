@@ -36,7 +36,7 @@ interface Anchor {
   right: number
   bottom: number
 }
-type Corner = 'nw' | 'ne' | 'sw' | 'se'
+type Edges = 'n' | 'e' | 's' | 'w' | 'nw' | 'ne' | 'sw' | 'se'
 const initial: Layout = { position: null, size: null }
 
 function px(value: number) {
@@ -69,9 +69,9 @@ function near(a: number, b: number) {
   return Math.abs(a - b) < 1
 }
 
-function dragged(start: DOMRect, dx: number, dy: number, corner: Corner | null): Frame {
+function dragged(start: DOMRect, dx: number, dy: number, edges: Edges | null): Frame {
   const view = document.documentElement
-  if (corner == null) {
+  if (edges == null) {
     return {
       left: clamp(start.left + dx, inset, view.clientWidth - inset - start.width),
       top: clamp(start.top + dy, inset, view.clientHeight - inset - start.height),
@@ -79,18 +79,24 @@ function dragged(start: DOMRect, dx: number, dy: number, corner: Corner | null):
       height: start.height,
     }
   }
-  const west = corner.endsWith('w')
-  const north = corner.startsWith('n')
-  const width = clamp(
-    start.width + (west ? -dx : dx),
-    288,
-    west ? start.right - inset : view.clientWidth - inset - start.left,
-  )
-  const height = clamp(
-    start.height + (north ? -dy : dy),
-    240,
-    north ? start.bottom - inset : view.clientHeight - inset - start.top,
-  )
+  const west = edges.includes('w')
+  const north = edges.includes('n')
+  const width =
+    west || edges.includes('e')
+      ? clamp(
+          start.width + (west ? -dx : dx),
+          288,
+          west ? start.right - inset : view.clientWidth - inset - start.left,
+        )
+      : start.width
+  const height =
+    north || edges.includes('s')
+      ? clamp(
+          start.height + (north ? -dy : dy),
+          240,
+          north ? start.bottom - inset : view.clientHeight - inset - start.top,
+        )
+      : start.height
   return {
     left: west ? start.right - width : start.left,
     top: north ? start.bottom - height : start.top,
@@ -104,9 +110,9 @@ function arrange(
   start: DOMRect,
   anchor: Anchor,
   [dx, dy]: [number, number],
-  corner: Corner | null,
+  edges: Edges | null,
 ): Layout {
-  const frame = dragged(start, dx, dy, corner)
+  const frame = dragged(start, dx, dy, edges)
   const { left, top, width, height } = frame
   const home = near(left + width, anchor.right) && near(top + height, anchor.bottom)
   const resized = width !== start.width || height !== start.height
@@ -212,7 +218,7 @@ export function useFloatingWindow(
     update({ ...latest.current, ...next })
   }
 
-  function handle(corner: Corner | null) {
+  function handle(edges: Edges | null) {
     return {
       onPointerDown(event: PointerEvent<HTMLElement>) {
         if (!event.isPrimary || event.button !== 0) return
@@ -220,7 +226,7 @@ export function useFloatingWindow(
         event.preventDefault()
         const start = gestureBounds(target.current)
         const anchor = anchorOf(launcher.current)
-        const next = motion.cancel() ? arrange(latest.current, start, anchor, [0, 0], corner) : null
+        const next = motion.cancel() ? arrange(latest.current, start, anchor, [0, 0], edges) : null
         if (next != null) show(target.current, next)
         gesture.current = {
           pointer: event.pointerId,
@@ -236,7 +242,7 @@ export function useFloatingWindow(
         const drag = gesture.current
         if (drag?.pointer !== event.pointerId || target.current == null) return
         const delta: [number, number] = [event.clientX - drag.x, event.clientY - drag.y]
-        drag.next = arrange(latest.current, drag.start, drag.anchor, delta, corner)
+        drag.next = arrange(latest.current, drag.start, drag.anchor, delta, edges)
         show(target.current, drag.next)
       },
       onLostPointerCapture() {
@@ -250,7 +256,7 @@ export function useFloatingWindow(
         event.preventDefault()
         const start = gestureBounds(target.current)
         motion.cancel()
-        commit(arrange(latest.current, start, anchorOf(launcher.current), step, corner))
+        commit(arrange(latest.current, start, anchorOf(launcher.current), step, edges))
       },
     }
   }
