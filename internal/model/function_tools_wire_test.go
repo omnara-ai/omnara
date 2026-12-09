@@ -36,8 +36,12 @@ func TestCustomToolResultsPreserveContentAcrossDiscoveryModes(t *testing.T) {
 	for _, tc := range adapterWireClients(wireClientConfig{}) {
 		t.Run(tc.name, func(t *testing.T) {
 			historyField := "messages"
-			if tc.client.APIFormat() == modelprotocol.APIFormatOpenAIResponses {
+			switch tc.client.APIFormat() {
+			case modelprotocol.APIFormatOpenAIResponses:
 				historyField = "input"
+			case modelprotocol.APIFormatGeminiGenerateContent:
+				historyField = "contents"
+			case modelprotocol.APIFormatOpenAIChatCompletions, modelprotocol.APIFormatAnthropicMessages:
 			}
 			var eagerHistory json.RawMessage
 			for _, deferred := range []bool{false, true} {

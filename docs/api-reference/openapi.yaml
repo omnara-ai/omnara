@@ -11581,11 +11581,12 @@ components:
       description: >-
         Wire protocol the model endpoint speaks.
       type: string
-      enum: [openai-responses, openai-chat-completions, anthropic-messages]
+      enum: [openai-responses, openai-chat-completions, anthropic-messages, gemini-generate-content]
       x-enum-varnames:
         - ModelAPIFormatOpenaiResponses
         - ModelAPIFormatOpenaiChatCompletions
         - ModelAPIFormatAnthropicMessages
+        - ModelAPIFormatGeminiGenerateContent
     ModelProviderAuthKind:
       description: >-
         How the credential is sent: as a bearer token, in the header named by
@@ -11650,11 +11651,11 @@ components:
           $ref: '#/components/schemas/ResourceName'
         preset:
           description: >-
-            Built-in provider settings: openai, openrouter, anthropic, or openlake. A preset fills in api_format,
+            Built-in provider settings: openai, openrouter, anthropic, gemini, or openlake. A preset fills in api_format,
             api_variant, base_url, endpoint_path, auth_kind, and auth_options, so omit those when using
             one.
           type: string
-          enum: [openai, openrouter, anthropic, openlake]
+          enum: [openai, openrouter, anthropic, gemini, openlake]
         api_format:
           $ref: '#/components/schemas/ModelAPIFormat'
         api_variant:

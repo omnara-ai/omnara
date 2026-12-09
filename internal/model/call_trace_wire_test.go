@@ -58,6 +58,12 @@ var callTraceStreams = map[string][3]string{
 				`"usage":{"output_tokens":5}}`) +
 			sseFrame("message_stop", `{"type":"message_stop"}`),
 	},
+	"gemini": {
+		`data: {"responseId":"g1","modelVersion":"test-model","candidates":[{"content":{"role":"model","parts":[]}}]}` + "\n\n",
+		`data: {"responseId":"g1","modelVersion":"test-model","candidates":[{"content":{"role":"model","parts":[{"text":"Hello"}]}}]}` + "\n\n",
+		`data: {"responseId":"g1","modelVersion":"test-model","candidates":[{"content":{"role":"model","parts":[]},"finishReason":"STOP"}],` +
+			`"usageMetadata":{"promptTokenCount":100,"cachedContentTokenCount":40,"candidatesTokenCount":5,"totalTokenCount":105}}` + "\n\n",
+	},
 }
 
 var callTraceToolStreams = map[string][3]string{
@@ -90,6 +96,12 @@ var callTraceToolStreams = map[string][3]string{
 			sseFrame("content_block_stop", `{"type":"content_block_stop","index":0}`) +
 			sseFrame("message_delta", `{"type":"message_delta","delta":{"stop_reason":"tool_use"}}`) +
 			sseFrame("message_stop", `{"type":"message_stop"}`),
+	},
+	"gemini": {
+		`data: {"responseId":"g1","modelVersion":"test-model","candidates":[{"content":{"role":"model","parts":[]}}]}` + "\n\n",
+		`data: {"responseId":"g1","modelVersion":"test-model","candidates":[{"content":{"role":"model","parts":[` +
+			`{"functionCall":{"id":"call_1","name":"lookup","args":{"q":1}}}]}}]}` + "\n\n",
+		`data: {"responseId":"g1","modelVersion":"test-model","candidates":[{"content":{"role":"model","parts":[]},"finishReason":"STOP"}]}` + "\n\n",
 	},
 }
 
@@ -328,8 +340,9 @@ func TestRespondCacheRatioNeedsReportedCacheCount(t *testing.T) {
 		"chat":      {`,"prompt_tokens_details":{"cached_tokens":40}`, `,"prompt_tokens_details":{"cached_tokens":0}`},
 		"responses": {`,"input_tokens_details":{"cached_tokens":40}`, `,"input_tokens_details":{"cached_tokens":0}`},
 		"anthropic": {`"input_tokens":60,"cache_read_input_tokens":40`, `"input_tokens":100,"cache_read_input_tokens":0`},
+		"gemini":    {`,"cachedContentTokenCount":40`, `,"cachedContentTokenCount":0`},
 	}
-	omitted := map[string]string{"chat": "", "responses": "", "anthropic": `"input_tokens":100`}
+	omitted := map[string]string{"chat": "", "responses": "", "anthropic": `"input_tokens":100`, "gemini": ""}
 	for name, usage := range reported {
 		for _, tc := range []struct {
 			name, usage   string

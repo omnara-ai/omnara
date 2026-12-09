@@ -122,7 +122,7 @@ func Classify(httpStatus, providerStatus int, message string, codes ...string) m
 
 func classifyStructuredCode(value string) (model.ErrorKind, bool) {
 	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "invalid_encrypted_content":
+	case "invalid_encrypted_content", "missing_thought_signature":
 		return model.ErrorKindReplayRejected, false
 	case "context_length_exceeded", "context_window_exceeded", "model_context_window_exceeded":
 		return model.ErrorKindContextWindow, false
@@ -133,13 +133,17 @@ func classifyStructuredCode(value string) (model.ErrorKind, bool) {
 		"project_spend_limit_exceeded", "organization_usage_limit_exceeded", "enforced_spend_limit_reached",
 		"openrouter_key_limit", "openrouter_workspace_budget", "openrouter_guardrail_budget":
 		return model.ErrorKindBillingAccount, false
-	case "authentication", "authentication_error", "invalid_api_key":
+	case "authentication", "authentication_error", "invalid_api_key",
+		"unauthenticated", "api_key_invalid", "api_key_service_blocked":
 		return model.ErrorKindAuth, false
 	case "permission_error", "permission_denied":
 		return model.ErrorKindAuth, true
 	case "rate_limit_exceeded", "rate_limit_error":
 		return model.ErrorKindRateLimit, false
-	case "timeout", "timeout_error", "network_error", "openrouter_in_flight_budget":
+	case "resource_exhausted":
+		return model.ErrorKindRateLimit, true
+	case "timeout", "timeout_error", "network_error", "openrouter_in_flight_budget",
+		"deadline_exceeded", "aborted":
 		return model.ErrorKindTransient, false
 	case "moderation", "content_filter", "content_policy", "content_policy_violation", "safety_policy", "refusal",
 		"max_tokens_exceeded", "token_limit_exceeded", "string_too_long", "not_found", "not_found_error",
@@ -147,9 +151,11 @@ func classifyStructuredCode(value string) (model.ErrorKind, bool) {
 		"unsupported_image_format", "image_not_found", "image_download_failed":
 		return model.ErrorKindInvalidRequest, false
 	case "server", "server_error", "provider_error", "api_error", "provider_overloaded",
-		"provider_unavailable", "overloaded_error", "unmapped":
+		"provider_unavailable", "overloaded_error", "unmapped",
+		"internal", "unavailable", "data_loss":
 		return model.ErrorKindProviderUnavailable, true
-	case "invalid_request", "invalid_request_error", "invalid_prompt":
+	case "invalid_request", "invalid_request_error", "invalid_prompt",
+		"invalid_argument", "failed_precondition":
 		return model.ErrorKindInvalidRequest, true
 	default:
 		return model.ErrorKindUnknown, false
@@ -223,6 +229,9 @@ func hasReplayRejectionMarker(message string) bool {
 	if strings.Contains(message, "invalid signature in thinking") {
 		return true
 	}
+	if strings.Contains(message, "thought_signature") || strings.Contains(message, "thought signature") {
+		return true
+	}
 	// https://platform.claude.com/docs/en/api/errors#thinking-blocks-cannot-be-modified
 	return strings.Contains(message, "thinking or redacted_thinking blocks") &&
 		strings.Contains(message, "latest assistant message") &&
@@ -235,7 +244,9 @@ func hasContextWindowMarker(message string) bool {
 		strings.Contains(message, "reduce the length of the messages") ||
 		strings.Contains(message, "prompt is too long") ||
 		strings.Contains(message, "exceeds the context window") ||
-		strings.Contains(message, "input length and max_tokens exceed context limit")
+		strings.Contains(message, "input length and max_tokens exceed context limit") ||
+		strings.Contains(message, "exceeds the maximum number of tokens") ||
+		strings.Contains(message, "input token count") && strings.Contains(message, "exceeds")
 }
 
 func hasBillingMarker(message string) bool {

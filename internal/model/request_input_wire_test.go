@@ -56,10 +56,9 @@ func TestPreparedAdaptersReuseMeasuredInputBeforeOutputClamping(t *testing.T) {
 			require.LessOrEqual(t,
 				next.InputTokenEstimate+next.MaxOutputTokens+modelcontext.DefaultSafetyMarginTokens(caps.ContextWindowTokens),
 				caps.ContextWindowTokens, "input and output must fit together after applying measured usage")
-			var body map[string]json.RawMessage
-			require.NoError(t, json.Unmarshal(next.Body, &body))
-			var sentLimit int
-			require.NoError(t, json.Unmarshal(body[tc.field], &sentLimit))
+			sentLimit, found, err := wireMaxOutputTokens(next.Body, tc.field)
+			require.NoError(t, err)
+			require.True(t, found)
 			require.Equal(t, next.MaxOutputTokens, sentLimit)
 		})
 	}

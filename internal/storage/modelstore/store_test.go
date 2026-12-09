@@ -306,6 +306,28 @@ func TestModelProviderOpenAIChatCompletionsAndOpenRouterOptions(t *testing.T) {
 	}
 }
 
+func TestModelProviderGeminiGenerateContentDefaults(t *testing.T) {
+	require.NoError(t, validateModelProviderAPIFormat(modelprotocol.APIFormatGeminiGenerateContent))
+	require.Equal(t, "/models", DefaultModelProviderEndpointPath(modelprotocol.APIFormatGeminiGenerateContent))
+	require.Equal(
+		t,
+		ModelProviderAuthKindAPIKeyHeader,
+		DefaultModelProviderAuthKind(modelprotocol.APIFormatGeminiGenerateContent),
+	)
+	require.JSONEq(
+		t,
+		`{"header_name":"x-goog-api-key"}`,
+		string(DefaultModelProviderAuthOptions(
+			modelprotocol.APIFormatGeminiGenerateContent,
+			ModelProviderAuthKindAPIKeyHeader,
+		)),
+	)
+	require.Error(
+		t,
+		validateModelProviderAPIVariant(modelprotocol.APIFormatGeminiGenerateContent, modelprotocol.APIVariantOpenRouter),
+	)
+}
+
 func TestBedrockProviderVariantSupportsAllAPIFormats(t *testing.T) {
 	for _, apiFormat := range []modelprotocol.APIFormat{
 		modelprotocol.APIFormatOpenAIChatCompletions,

@@ -21,6 +21,10 @@ const (
 	anthropicHighMaxImageEdge       = 2_576
 	anthropicHighMaxImageTokens     = 4_784
 	openAIUnknownImageTokens        = 25_501
+	geminiSmallImageMaxEdge         = 384
+	geminiImageTileEdge             = 768
+	geminiImageTokensPerTile        = 258
+	geminiUnknownImageTokens        = 2_064
 )
 
 type imageResolutionLimits struct {
@@ -315,6 +319,18 @@ func tileImageTokens(width, height, base, perTile int) int {
 	}
 	tiles := int(math.Ceil(w/512) * math.Ceil(h/512))
 	return base + tiles*perTile
+}
+
+// GeminiImageTokenEstimate follows https://ai.google.dev/gemini-api/docs/image-understanding#tokens.
+func GeminiImageTokenEstimate(media modelcontext.ResolvedMedia) int {
+	width, height, ok := imageDimensions(media.Data)
+	if !ok {
+		return geminiUnknownImageTokens
+	}
+	if width <= geminiSmallImageMaxEdge && height <= geminiSmallImageMaxEdge {
+		return geminiImageTokensPerTile
+	}
+	return ceilDiv(width, geminiImageTileEdge) * ceilDiv(height, geminiImageTileEdge) * geminiImageTokensPerTile
 }
 
 func ceilDiv(value, divisor int) int {

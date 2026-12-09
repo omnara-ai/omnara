@@ -849,7 +849,7 @@ export type ProjectModelGrantId = string;
 /**
  * Wire protocol the model endpoint speaks.
  */
-export type ModelApiFormat = 'openai-responses' | 'openai-chat-completions' | 'anthropic-messages';
+export type ModelApiFormat = 'openai-responses' | 'openai-chat-completions' | 'anthropic-messages' | 'gemini-generate-content';
 
 /**
  * How the credential is sent: as a bearer token, in the header named by auth_options.header_name, or signed with AWS SigV4.
@@ -883,9 +883,9 @@ export type ModelCacheRetention = 'none' | 'short' | 'long';
 export type CreateModelProviderConfigRequest = {
     name: ResourceName;
     /**
-     * Built-in provider settings: openai, openrouter, anthropic, or openlake. A preset fills in api_format, api_variant, base_url, endpoint_path, auth_kind, and auth_options, so omit those when using one.
+     * Built-in provider settings: openai, openrouter, anthropic, gemini, or openlake. A preset fills in api_format, api_variant, base_url, endpoint_path, auth_kind, and auth_options, so omit those when using one.
      */
-    preset?: 'openai' | 'openrouter' | 'anthropic' | 'openlake';
+    preset?: 'openai' | 'openrouter' | 'anthropic' | 'gemini' | 'openlake';
     api_format?: ModelApiFormat;
     api_variant?: ModelProviderApiVariant;
     /**

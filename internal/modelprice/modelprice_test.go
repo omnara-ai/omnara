@@ -19,14 +19,15 @@ import (
 )
 
 const (
-	openAIURL    = "https://api.openai.com/v1"
-	anthropicURL = "https://api.anthropic.com/v1"
-	mantleURL    = "https://bedrock-mantle.us-east-1.api.aws/anthropic/v1"
-	runtimeURL   = "https://bedrock-runtime.us-east-1.amazonaws.com"
-	geminiURL    = "https://generativelanguage.googleapis.com/v1beta/openai"
-	groqURL      = "https://api.groq.com/openai/v1"
-	mistralURL   = "https://api.mistral.ai/v1"
-	openRouter   = "https://openrouter.ai/api/v1"
+	openAIURL       = "https://api.openai.com/v1"
+	anthropicURL    = "https://api.anthropic.com/v1"
+	mantleURL       = "https://bedrock-mantle.us-east-1.api.aws/anthropic/v1"
+	runtimeURL      = "https://bedrock-runtime.us-east-1.amazonaws.com"
+	geminiURL       = "https://generativelanguage.googleapis.com/v1beta/openai"
+	geminiNativeURL = "https://generativelanguage.googleapis.com/v1beta"
+	groqURL         = "https://api.groq.com/openai/v1"
+	mistralURL      = "https://api.mistral.ai/v1"
+	openRouter      = "https://openrouter.ai/api/v1"
 )
 
 var callTime = time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
@@ -192,6 +193,17 @@ func TestEstimatePricesFromBuiltInData(t *testing.T) {
 		{
 			name:  "gemini through the OpenAI-compatible endpoint",
 			input: Input{BaseURL: geminiURL, ServedModel: "gemini-2.5-flash", Usage: tokens(1_000, 1_000)},
+			cost:  "0.0028",
+			model: "gemini-2.5-flash",
+		},
+		{
+			name: "gemini through the native generateContent endpoint",
+			input: Input{
+				BaseURL:     geminiNativeURL,
+				APIFormat:   modelprotocol.APIFormatGeminiGenerateContent,
+				ServedModel: "gemini-2.5-flash",
+				Usage:       tokens(1_000, 1_000),
+			},
 			cost:  "0.0028",
 			model: "gemini-2.5-flash",
 		},
