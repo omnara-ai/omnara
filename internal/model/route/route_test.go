@@ -16,6 +16,7 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
+	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/observability/metrics"
 	"github.com/stretchr/testify/require"
@@ -773,12 +774,20 @@ func (p *keyTestProtocol) ParseResponse(_ context.Context, response Response) (m
 		StatusCode: response.StatusCode,
 		Message:    string(response.Body),
 	}
-	if fields := strings.Fields(string(response.Body)); len(fields) == 3 && fields[1] == "afford" {
-		affordable, err := strconv.Atoi(fields[2])
-		if err != nil {
-			return model.Response{}, err
+	fields := strings.Fields(string(response.Body))
+	for i, field := range fields {
+		switch {
+		case field == "replay":
+			providerErr.Kind = model.ErrorKindReplayRejected
+		case strings.HasPrefix(field, "code="):
+			providerErr.Code = strings.TrimPrefix(field, "code=")
+		case field == "afford" && i+1 < len(fields):
+			affordable, err := strconv.Atoi(fields[i+1])
+			if err != nil {
+				return model.Response{}, err
+			}
+			providerErr.AffordableOutputTokens = &affordable
 		}
-		providerErr.AffordableOutputTokens = &affordable
 	}
 	return model.Response{}, providerErr
 }
@@ -799,9 +808,16 @@ func (p *keyTestProtocol) ConsumeStream(
 	if slices.Contains(fields, "output") {
 		emit.TextDelta(ctx, 0, "partial")
 	}
+	var partial model.Response
+	if index := slices.Index(fields, "cost"); index >= 0 {
+		partial.ProviderReportedCostUSD = modelenvelope.ProviderReportedCostUSD(fields[index+1])
+	}
+	if slices.Contains(fields, "tokens") {
+		partial.Usage = model.Usage{InputTokens: 17, OutputTokens: 3, Incomplete: slices.Contains(fields, "partial")}
+	}
 	if index := slices.Index(fields, "refuse"); index >= 0 {
 		emit.Error(ctx, "refused "+fields[index+1])
-		return model.Response{}, model.ProviderError{
+		return partial, model.ProviderError{
 			Kind:       model.ErrorKindBillingAccount,
 			StatusCode: http.StatusPaymentRequired,
 			Message:    "refused " + fields[index+1],
@@ -822,6 +838,14 @@ func (r *recordedEvents) Emit(_ context.Context, event model.StreamEvent) {
 	*r = append(*r, event)
 }
 
+var errClearFailed = errors.New("clear generation failed")
+
+type failingAuth struct{}
+
+func (failingAuth) Apply(*http.Request) error {
+	return errors.New("credential unavailable")
+}
+
 func TestClientRespondStreamTriesCredentialsInOrder(t *testing.T) {
 	refused := func(status int, key string) keyResponse {
 		return keyResponse{status: status, body: "refused " + key}
@@ -829,28 +853,61 @@ func TestClientRespondStreamTriesCredentialsInOrder(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
 		responses      map[string]keyResponse
+		credentials    []Auth
+		resends        bool
+		callClosed     bool
+		clearErr       error
 		wantSent       []string
+		wantClears     int
 		wantError      model.ErrorKind
 		wantMessage    string
 		wantEvents     []model.StreamEventKind
+		wantErr        error
 		wantAffordable int
 	}{
 		{
-			name:      "rejected key falls back",
-			responses: map[string]keyResponse{"k1": refused(http.StatusUnauthorized, "k1")},
-			wantSent:  []string{"k1", "k2"},
+			name:       "rejected key falls back",
+			responses:  map[string]keyResponse{"k1": refused(http.StatusUnauthorized, "k1")},
+			wantSent:   []string{"k1", "k2"},
+			wantClears: 1,
 		},
 		{
-			name: "missing model access and an empty balance fall back",
+			name:       "empty balance falls back",
+			responses:  map[string]keyResponse{"k1": refused(http.StatusPaymentRequired, "k1")},
+			wantSent:   []string{"k1", "k2"},
+			wantClears: 1,
+		},
+		{
+			name: "missing model access falls back",
 			responses: map[string]keyResponse{
-				"k1": refused(http.StatusNotFound, "k1"), "k2": refused(http.StatusPaymentRequired, "k2"),
+				"k1": {status: http.StatusNotFound, body: "refused k1 code=model_not_found"},
 			},
-			wantSent: []string{"k1", "k2", "k3"},
+			wantSent:   []string{"k1", "k2"},
+			wantClears: 1,
 		},
 		{
-			name:      "credit below the minimum output falls back",
-			responses: map[string]keyResponse{"k1": {status: http.StatusPaymentRequired, body: "k1 afford 100"}},
-			wantSent:  []string{"k1", "k2"},
+			name: "other not found errors do not change keys",
+			responses: map[string]keyResponse{
+				"k1": {status: http.StatusNotFound, body: "refused k1 code=image_not_found"},
+			},
+			wantSent:    []string{"k1"},
+			wantError:   model.ErrorKindInvalidRequest,
+			wantMessage: "refused k1 code=image_not_found",
+		},
+		{
+			name:        "replay rejection does not change keys",
+			responses:   map[string]keyResponse{"k1": {status: http.StatusBadRequest, body: "replay k1"}},
+			wantSent:    []string{"k1"},
+			wantError:   model.ErrorKindReplayRejected,
+			wantMessage: "replay k1",
+		},
+		{
+			name:        "a refusal without fallbacks keeps its generation",
+			responses:   map[string]keyResponse{"k1": refused(http.StatusUnauthorized, "k1")},
+			credentials: []Auth{BearerToken{Token: "k1"}},
+			wantSent:    []string{"k1"},
+			wantError:   model.ErrorKindAuth,
+			wantMessage: "refused k1",
 		},
 		{
 			name:        "rate limit stays on the key",
@@ -869,21 +926,36 @@ func TestClientRespondStreamTriesCredentialsInOrder(t *testing.T) {
 			wantMessage: "refused k1",
 		},
 		{
-			name:           "credit refusal that still affords the minimum output stays on the key",
+			name:           "affordable credit stays on the key for a smaller resend",
 			responses:      map[string]keyResponse{"k1": {status: http.StatusPaymentRequired, body: "k1 afford 9000"}},
+			resends:        true,
 			wantSent:       []string{"k1"},
 			wantError:      model.ErrorKindBillingAccount,
 			wantMessage:    "k1 afford 9000",
 			wantAffordable: 9000,
 		},
 		{
-			name: "primary refusal is returned when every key refuses",
+			name:       "affordable credit falls back without a smaller resend",
+			responses:  map[string]keyResponse{"k1": {status: http.StatusPaymentRequired, body: "k1 afford 9000"}},
+			wantSent:   []string{"k1", "k2"},
+			wantClears: 1,
+		},
+		{
+			name:       "credit below the minimum output falls back",
+			responses:  map[string]keyResponse{"k1": {status: http.StatusPaymentRequired, body: "k1 afford 100"}},
+			resends:    true,
+			wantSent:   []string{"k1", "k2"},
+			wantClears: 1,
+		},
+		{
+			name: "main key refusal is returned when every key refuses",
 			responses: map[string]keyResponse{
 				"k1": refused(http.StatusPaymentRequired, "k1"),
 				"k2": refused(http.StatusForbidden, "k2"),
 				"k3": refused(http.StatusUnauthorized, "k3"),
 			},
 			wantSent:    []string{"k1", "k2", "k3"},
+			wantClears:  3,
 			wantError:   model.ErrorKindBillingAccount,
 			wantMessage: "refused k1",
 		},
@@ -902,9 +974,10 @@ func TestClientRespondStreamTriesCredentialsInOrder(t *testing.T) {
 			wantMessage: "refused k1",
 		},
 		{
-			name:      "refusal inside a stream before output falls back",
-			responses: map[string]keyResponse{"k1": {status: http.StatusOK, body: "refuse k1"}},
-			wantSent:  []string{"k1", "k2"},
+			name:       "refusal inside a stream before output falls back",
+			responses:  map[string]keyResponse{"k1": {status: http.StatusOK, body: "refuse k1"}},
+			wantSent:   []string{"k1", "k2"},
+			wantClears: 1,
 		},
 		{
 			name:        "refusal inside a stream after output does not change keys",
@@ -915,13 +988,42 @@ func TestClientRespondStreamTriesCredentialsInOrder(t *testing.T) {
 			wantEvents:  []model.StreamEventKind{model.StreamEventTextDelta, model.StreamEventError},
 		},
 		{
-			name: "primary stream refusal is returned with only its own errors",
+			name:        "refusal inside a stream the provider billed does not change keys",
+			responses:   map[string]keyResponse{"k1": {status: http.StatusOK, body: "cost 0.02 refuse k1"}},
+			wantSent:    []string{"k1"},
+			wantError:   model.ErrorKindBillingAccount,
+			wantMessage: "refused k1",
+			wantEvents:  []model.StreamEventKind{model.StreamEventError},
+		},
+		{
+			name:        "refusal inside a stream with complete usage does not change keys",
+			responses:   map[string]keyResponse{"k1": {status: http.StatusOK, body: "tokens refuse k1"}},
+			wantSent:    []string{"k1"},
+			wantError:   model.ErrorKindBillingAccount,
+			wantMessage: "refused k1",
+			wantEvents:  []model.StreamEventKind{model.StreamEventError},
+		},
+		{
+			name:       "refusal inside a stream with partial usage falls back",
+			responses:  map[string]keyResponse{"k1": {status: http.StatusOK, body: "partial tokens refuse k1"}},
+			wantSent:   []string{"k1", "k2"},
+			wantClears: 1,
+		},
+		{
+			name:       "refusal inside a stream reporting zero cost falls back",
+			responses:  map[string]keyResponse{"k1": {status: http.StatusOK, body: "cost 0 refuse k1"}},
+			wantSent:   []string{"k1", "k2"},
+			wantClears: 1,
+		},
+		{
+			name: "main key stream refusal is returned with only its own errors",
 			responses: map[string]keyResponse{
 				"k1": {status: http.StatusOK, body: "refuse k1"},
 				"k2": refused(http.StatusUnauthorized, "k2"),
 				"k3": {status: http.StatusOK, body: "refuse k3"},
 			},
 			wantSent:    []string{"k1", "k2", "k3"},
+			wantClears:  3,
 			wantError:   model.ErrorKindBillingAccount,
 			wantMessage: "refused k1",
 			wantEvents:  []model.StreamEventKind{model.StreamEventError},
@@ -934,8 +1036,33 @@ func TestClientRespondStreamTriesCredentialsInOrder(t *testing.T) {
 				"k3": refused(http.StatusTooManyRequests, "k3"),
 			},
 			wantSent:    []string{"k1", "k2", "k3"},
+			wantClears:  2,
 			wantError:   model.ErrorKindRateLimit,
 			wantMessage: "refused k3",
+		},
+		{
+			name:        "credential that cannot be applied is skipped",
+			credentials: []Auth{failingAuth{}, BearerToken{Token: "k2"}},
+			wantSent:    []string{"k2"},
+			wantClears:  1,
+		},
+		{
+			name:        "closed call stops before the next key",
+			responses:   map[string]keyResponse{"k1": refused(http.StatusUnauthorized, "k1")},
+			callClosed:  true,
+			wantSent:    []string{"k1"},
+			wantClears:  1,
+			wantError:   model.ErrorKindAuth,
+			wantMessage: "refused k1",
+		},
+		{
+			name:       "failed clear stops with the clear error",
+			responses:  map[string]keyResponse{"k1": {status: http.StatusOK, body: "refuse k1"}},
+			clearErr:   errClearFailed,
+			wantSent:   []string{"k1"},
+			wantClears: 1,
+			wantEvents: []model.StreamEventKind{model.StreamEventError},
+			wantErr:    errClearFailed,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -958,23 +1085,34 @@ func TestClientRespondStreamTriesCredentialsInOrder(t *testing.T) {
 			}))
 			defer server.Close()
 
+			credentials := tc.credentials
+			if credentials == nil {
+				credentials = []Auth{BearerToken{Token: "k1"}, BearerToken{Token: "k2"}, BearerToken{Token: "k3"}}
+			}
 			client := Client{
 				Endpoint:    StaticEndpoint{BaseURL: server.URL},
 				Auth:        Headers{"Anthropic-Version": "2023-06-01"},
-				Credentials: []Auth{BearerToken{Token: "k1"}, BearerToken{Token: "k2"}, BearerToken{Token: "k3"}},
+				Credentials: credentials,
 				Transport:   HTTPTransport{Client: server.Client()},
 				Protocol:    &keyTestProtocol{},
 			}
 			var events recordedEvents
+			clears := 0
 			response, err := client.RespondStream(t.Context(), model.Request{
 				ProviderRequest: json.RawMessage(`{}`),
 				DeltaSink:       &events,
+				ClearGenerationID: func(context.Context) (bool, error) {
+					clears++
+					return !tc.callClosed, tc.clearErr
+				},
+				ResendsWithAffordableOutput: tc.resends,
 			})
 			want := make([]string, len(tc.wantSent))
 			for i, key := range tc.wantSent {
 				want[i] = key + ":2023-06-01"
 			}
 			require.Equal(t, want, sent)
+			require.Equal(t, tc.wantClears, clears, "generation clears")
 			kinds := make([]model.StreamEventKind, len(events))
 			for i, event := range events {
 				kinds[i] = event.Kind
@@ -983,6 +1121,10 @@ func TestClientRespondStreamTriesCredentialsInOrder(t *testing.T) {
 				require.Empty(t, kinds, "stream events")
 			} else {
 				require.Equal(t, tc.wantEvents, kinds, "stream events")
+			}
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				return
 			}
 			if tc.wantError == "" {
 				require.NoError(t, err)
@@ -998,6 +1140,41 @@ func TestClientRespondStreamTriesCredentialsInOrder(t *testing.T) {
 			} else {
 				require.Equal(t, new(tc.wantAffordable), providerErr.AffordableOutputTokens)
 			}
+		})
+	}
+}
+
+func TestClientPrepareValidatesWithFirstUsableCredential(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		credentials []Auth
+		wantErr     string
+	}{
+		{name: "first credential", credentials: []Auth{BearerToken{Token: "k1"}, failingAuth{}}},
+		{name: "unavailable primary", credentials: []Auth{failingAuth{}, BearerToken{Token: "k2"}}},
+		{
+			name:        "no credential is available",
+			credentials: []Auth{failingAuth{}, failingAuth{}},
+			wantErr:     "credential unavailable",
+		},
+		{
+			name:        "malformed primary",
+			credentials: []Auth{BearerToken{Token: "k1\n"}, BearerToken{Token: "k2"}},
+			wantErr:     "invalid value for model route header",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := Client{
+				Endpoint:    StaticEndpoint{BaseURL: "https://example.test"},
+				Credentials: tc.credentials,
+				Protocol:    &fakeProtocol{buildBody: json.RawMessage(`{}`)},
+			}
+			_, err := client.Prepare(t.Context(), model.PrepareInput{})
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.wantErr)
 		})
 	}
 }

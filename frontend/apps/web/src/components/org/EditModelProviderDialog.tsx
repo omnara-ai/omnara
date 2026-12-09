@@ -46,6 +46,12 @@ interface EditModelProviderState {
   status: SubmitStatus
 }
 
+function changedFallbackKeys(rows: FallbackKeyRow[], saved: string[]) {
+  const ids = rows.map((row) => row.secretId)
+  const unchanged = ids.length === saved.length && ids.every((id, index) => id === saved[index])
+  return unchanged ? undefined : ids
+}
+
 export function EditModelProviderDialog({
   open,
   onOpenChange,
@@ -91,7 +97,10 @@ export function EditModelProviderDialog({
                 region: state.region.trim(),
               }
             : undefined,
-        fallback_credential_secret_ids: state.fallbackKeyRows.map((row) => row.secretId),
+        fallback_credential_secret_ids: changedFallbackKeys(
+          state.fallbackKeyRows,
+          provider.fallback_credential_secret_ids,
+        ),
         headers: recordFromTextRows(state.headerRows) ?? {},
         secret_headers: recordFromSecretRows(state.secretHeaderRows) ?? {},
       })

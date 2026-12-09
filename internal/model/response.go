@@ -23,6 +23,14 @@ type Response struct {
 	Usage                   modelenvelope.Usage                   `json:"usage,omitempty"`
 }
 
+func (r Response) Billed() bool {
+	if r.ProviderReportedCostUSD != "" {
+		return r.ProviderReportedCostUSD != "0"
+	}
+	usage := modelenvelope.NormalizeUsage(r.Usage)
+	return !r.Usage.Incomplete && (usage.InputTokens > 0 || usage.OutputTokens > 0)
+}
+
 func (r Response) ToolCalls() []ToolCall {
 	return toolCallsFromContent(r.Content)
 }

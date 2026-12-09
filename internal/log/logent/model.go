@@ -19,6 +19,19 @@ func ModelCatalogProbeFailed(ctx context.Context, modelProviderConfigID uuid.UUI
 	log.Level(ctx, log.WarnLevel)
 }
 
+func ModelProviderFallbackCredentialSkipped(
+	ctx context.Context,
+	modelProviderConfigID, secretID uuid.UUID,
+	reason string,
+) {
+	log.Attach(ctx, log.Fields{
+		"model_provider.fallback_credential.skipped_secret_id": secretID,
+		"model_provider.fallback_credential.skip_reason":       reason,
+		"model_provider.model_provider_config_id":              modelProviderConfigID,
+	})
+	log.Level(ctx, log.WarnLevel)
+}
+
 func ModelContextMediaOmitted(ctx context.Context, count int, bytes int64, budget int64) {
 	if count <= 0 {
 		return

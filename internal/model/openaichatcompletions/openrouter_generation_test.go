@@ -236,17 +236,25 @@ func TestOpenRouterGenerationLookupTriesEachCredential(t *testing.T) {
 			wantStatus: http.StatusTooManyRequests,
 		},
 		{
-			name: "not found is preferred over other errors",
+			name: "a key another account rejects counts as not found",
 			statuses: map[string]int{
-				"k1": http.StatusUnauthorized, "k2": http.StatusNotFound, "k3": http.StatusInternalServerError,
+				"k1": http.StatusUnauthorized, "k2": http.StatusNotFound, "k3": http.StatusForbidden,
 			},
 			wantKeys: []string{"k1", "k2", "k3"},
 			wantErr:  model.ErrGenerationUsageNotFound,
 		},
 		{
-			name: "the first error is returned otherwise",
+			name: "a server error outranks another account's not found",
 			statuses: map[string]int{
-				"k1": http.StatusUnauthorized, "k2": http.StatusInternalServerError, "k3": http.StatusForbidden,
+				"k1": http.StatusNotFound, "k2": http.StatusInternalServerError, "k3": http.StatusUnauthorized,
+			},
+			wantKeys:   []string{"k1", "k2", "k3"},
+			wantStatus: http.StatusInternalServerError,
+		},
+		{
+			name: "the first rejection is returned when every key rejects",
+			statuses: map[string]int{
+				"k1": http.StatusUnauthorized, "k2": http.StatusForbidden, "k3": http.StatusPaymentRequired,
 			},
 			wantKeys:   []string{"k1", "k2", "k3"},
 			wantStatus: http.StatusUnauthorized,

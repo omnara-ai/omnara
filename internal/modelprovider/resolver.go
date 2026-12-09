@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/omnara-ai/omnara/internal/log/logent"
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/model/anthropicmessages"
 	"github.com/omnara-ai/omnara/internal/model/openaichatcompletions"
@@ -319,12 +320,22 @@ func (r Resolver) fallbackCredential(
 	secretID uuid.UUID,
 ) (route.Auth, bool) {
 	payload, err := r.readCredential(ctx, providerConfig, credentialKind, secretID)
-	if err != nil || credentialKind == secrets.KindGeneric &&
-		!httpguts.ValidHeaderFieldValue(payload.Payload[secrets.KeyValue]) {
+	if storeerr.IsNotFound(err) {
 		return nil, false
 	}
-	credential, err := r.credentialAuth(providerConfig, credentialKind, secretID, payload)
-	return credential, err == nil
+	if err == nil && credentialKind == secrets.KindGeneric &&
+		!httpguts.ValidHeaderFieldValue(payload.Payload[secrets.KeyValue]) {
+		err = errors.New("credential is not a valid header value")
+	}
+	var credential route.Auth
+	if err == nil {
+		credential, err = r.credentialAuth(providerConfig, credentialKind, secretID, payload)
+	}
+	if err != nil {
+		logent.ModelProviderFallbackCredentialSkipped(ctx, providerConfig.ID, secretID, err.Error())
+		return nil, false
+	}
+	return credential, true
 }
 
 func (r Resolver) credentialAuth(

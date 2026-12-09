@@ -141,6 +141,11 @@ func TestModelProviderConfigRoutesBackAgentConfigCompilation(t *testing.T) {
 		requestJSONWithHeaders(t, handler, http.MethodPut, fallbackConfigPath, body, "", http.StatusBadRequest,
 			authHeaders(project.AdminToken))
 	}
+	_, checkErr := pool.Exec(ctx, `UPDATE model_provider_configs
+SET credential_secret_id = fallback_credential_secret_ids[1] WHERE org_id = $1 AND name = 'openai-fallbacks'`,
+		project.OrgUUID)
+	require.ErrorContains(t, checkErr, "model_provider_configs_fallback_credentials_check",
+		"the database rejects a main key that is also a fallback")
 	requestJSONWithHeaders(t, handler, http.MethodDelete, "/api/v1/orgs/"+project.OrgID+"/secrets/"+firstFallbackID,
 		"", "", http.StatusNoContent, authHeaders(project.AdminToken))
 	requestJSONWithHeaders(t, handler, http.MethodPut, fallbackConfigPath, `{"request_timeout_ms":120000}`, "",

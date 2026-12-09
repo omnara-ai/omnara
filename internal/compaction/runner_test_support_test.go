@@ -31,6 +31,7 @@ type fakeStore struct {
 	publishErrs      []error
 	published        *executionstore.ContextCheckpointRecord
 	generations      []savedGeneration
+	clearedCalls     []uuid.UUID
 	clock            func() time.Time
 }
 
@@ -46,6 +47,14 @@ func (s *fakeStore) RecordModelCallGenerationID(
 ) error {
 	s.generations = append(s.generations, savedGeneration{modelCallContextID, generationID})
 	return nil
+}
+
+func (s *fakeStore) ClearModelCallGenerationID(
+	_ context.Context,
+	_, _, modelCallContextID uuid.UUID,
+) (bool, error) {
+	s.clearedCalls = append(s.clearedCalls, modelCallContextID)
+	return true, nil
 }
 
 func (s *fakeStore) ListCompactionSourceEvents(

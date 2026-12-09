@@ -353,6 +353,29 @@ func TestToolCallsFromEnvelopePreservesContentOrder(t *testing.T) {
 	}
 }
 
+func TestResponseBilled(t *testing.T) {
+	complete := modelenvelope.Usage{InputTokens: 17, OutputTokens: 3}
+	for _, tc := range []struct {
+		name     string
+		response Response
+		want     bool
+	}{
+		{name: "positive reported cost", response: Response{ProviderReportedCostUSD: "0.02"}, want: true},
+		{name: "reported zero cost", response: Response{ProviderReportedCostUSD: "0", Usage: complete}},
+		{name: "complete usage without a cost", response: Response{Usage: complete}, want: true},
+		{
+			name:     "partial usage without a cost",
+			response: Response{Usage: modelenvelope.Usage{InputTokens: 17, Incomplete: true}},
+		},
+		{name: "invalid usage", response: Response{Usage: modelenvelope.Usage{InputTokens: 1, CacheReadTokens: 5}}},
+		{name: "no usage or cost"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, tc.response.Billed())
+		})
+	}
+}
+
 func TestResponseEnvelopeRejectsInvalidToolCalls(t *testing.T) {
 	for _, tc := range []struct {
 		name, id, input string

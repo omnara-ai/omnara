@@ -252,6 +252,7 @@ func hasBillingMarker(message string) bool {
 
 func hasModerationMarker(message string) bool {
 	return strings.Contains(message, "moderation") ||
+		strings.Contains(message, "request blocked") ||
 		strings.Contains(message, "content_filter") ||
 		strings.Contains(message, "content filter") ||
 		strings.Contains(message, "content policy") ||

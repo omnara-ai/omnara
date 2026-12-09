@@ -206,6 +206,9 @@ func (r Runner) RunClaimed(
 					ctx, input.Plan.AgentID, input.RuntimeLockID, claim.Context.ID, generationID,
 				)
 			},
+			ClearGenerationID: func(ctx context.Context) (bool, error) {
+				return r.Store.ClearModelCallGenerationID(ctx, input.Plan.AgentID, input.RuntimeLockID, claim.Context.ID)
+			},
 		},
 	)
 	providerAttempt.ProviderRequestStarted = true

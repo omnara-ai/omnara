@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -848,4 +849,106 @@ func TestResolverTriesFallbackCredentialsInOrder(t *testing.T) {
 	require.NoError(t, err, "respond")
 	require.Equal(t, "chatcmpl-1", response.ID)
 	require.Equal(t, []string{"sk-primary:core", "sk-exhausted:core", "sk-working:core"}, sent)
+}
+
+type resolverRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f resolverRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestResolverFallsBackAcrossAWSCredentials(t *testing.T) {
+	ctx := t.Context()
+	pool := integrationdb.OpenMigratedPool(t, ctx, "../../migrations")
+	keyWrapper, err := secrets.NewLocalKeyWrapper("resolver-test-key",
+		map[string][]byte{"resolver-test-key": []byte("0123456789abcdef0123456789abcdef")})
+	require.NoError(t, err, "create key wrapper")
+	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(keyWrapper))
+	user, err := storagetest.CreateVerifiedUser(ctx, pool,
+		storagetest.CreateVerifiedUserInput{DisplayName: "AWS Fallback Tester", Email: "aws-fallbacks@example.com"})
+	require.NoError(t, err, "create user")
+	created, err := store.Organizations().CreateOrgForUser(ctx, orglifecycle.CreateOrgForUserInput{
+		UserID: user.ID, Name: "AWS Fallback Org", IdempotencyKey: "aws-fallback-org",
+	})
+	require.NoError(t, err, "create org")
+	createSecret := func(name string, material secrets.Material) uuid.UUID {
+		secret, _, err := store.Secrets().CreateSecret(ctx, secretstore.CreateSecretInput{
+			OrgID: created.Org.ID, OwnerKind: secretstore.SecretOwnerOrg, Name: name,
+			Material: material, Actor: modelProviderUserPrincipal(user.ID),
+		})
+		require.NoError(t, err, "create secret %s", name)
+		return secret.ID
+	}
+	awsCredentials := func(name, accessKeyID string) uuid.UUID {
+		return createSecret(name, secrets.AWSCredentialsMaterial{AccessKeyID: accessKeyID, SecretAccessKey: "secret"})
+	}
+	provider := func(name string, fallbacks ...uuid.UUID) (modelstore.ModelProviderConfigRecord, error) {
+		return store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
+			OrgID:                       created.Org.ID,
+			Name:                        name,
+			APIFormat:                   modelprotocol.APIFormatOpenAIChatCompletions,
+			APIVariant:                  modelprotocol.APIVariantBedrock,
+			BaseURL:                     "https://bedrock-mantle.us-west-2.api.aws/v1",
+			AuthKind:                    modelstore.ModelProviderAuthKindSigV4,
+			AuthOptions:                 json.RawMessage(`{"service":"bedrock-mantle","region":"us-west-2"}`),
+			CredentialSecretID:          awsCredentials(name+"-main", "AKIAMAIN"+strings.ToUpper(name[:2])),
+			FallbackCredentialSecretIDs: fallbacks,
+		})
+	}
+
+	_, err = provider("generic", createSecret("generic-key", secrets.GenericMaterial{Value: "sk-generic"}))
+	require.ErrorContains(t, err, `fallback_credential_secret_ids[0] secret kind "generic" does not match`,
+		"an AWS provider only accepts AWS credentials as fallbacks")
+
+	providerConfig, err := provider("aws", awsCredentials("aws-fallback", "AKIAFALLBACK"))
+	require.NoError(t, err, "create SigV4 provider with an AWS fallback")
+	configuredModel, err := store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
+		OrgID: created.Org.ID, ModelProviderConfigID: providerConfig.ID, Name: "gpt-oss",
+		ProviderModelSlug: "openai.gpt-oss-20b", ContextWindowTokens: 128000, MaxOutputTokens: new(8192),
+	})
+	require.NoError(t, err, "create configured model")
+	_, err = store.Models().CreateProjectModelGrant(ctx, modelstore.CreateProjectModelGrantInput{
+		OrgID: created.Org.ID, ProjectID: created.Project.ID, ConfiguredModelID: configuredModel.ID,
+	})
+	require.NoError(t, err, "grant configured model")
+
+	var signedBy []string
+	resolver := Resolver{
+		Models: store.Models(), Secrets: store.Secrets(),
+		HTTPTransport: resolverRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			authorization := req.Header.Get("Authorization")
+			credential, _, _ := strings.Cut(strings.TrimPrefix(
+				authorization[strings.Index(authorization, "Credential="):], "Credential="), "/")
+			signedBy = append(signedBy, credential)
+			if credential == "AKIAMAINAW" {
+				return &http.Response{
+					StatusCode: http.StatusForbidden,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body: io.NopCloser(strings.NewReader(`{"message":"User: arn:aws:iam::123456789012:user/main ` +
+						`is not authorized to perform: bedrock:InvokeModel"}`)),
+				}, nil
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"text/event-stream"}},
+				Body: io.NopCloser(strings.NewReader(`data: {"id":"chatcmpl-aws","model":"openai.gpt-oss-20b",` +
+					`"choices":[{"index":0,"delta":{"content":"done"},"finish_reason":"stop"}]}` +
+					"\n\ndata: [DONE]\n\n")),
+			}, nil
+		}),
+	}
+	resolved, err := resolver.Resolve(ctx, model.Selection{
+		OrgID:                     created.Org.ID.String(),
+		ProjectID:                 created.Project.ID.String(),
+		ConfiguredModelRevisionID: configuredModel.CurrentRevisionID.String(),
+	})
+	require.NoError(t, err, "resolve SigV4 model")
+	response, err := resolved.Client.Respond(ctx, model.Request{
+		ProviderRequest: json.RawMessage(
+			`{"model":"openai.gpt-oss-20b","messages":[{"role":"user","content":"hi"}],"stream":true}`),
+	})
+	require.NoError(t, err, "respond")
+	require.Equal(t, "chatcmpl-aws", response.ID)
+	require.Equal(t, []string{"AKIAMAINAW", "AKIAFALLBACK"}, signedBy,
+		"each key signs with its own AWS credentials, and a denied main key falls back")
 }
