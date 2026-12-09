@@ -248,6 +248,7 @@ func TestSlackInboxVerifiesAmbiguousSharedMentionsBeforeDelivery(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var routed atomic.Bool
+			var posts atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if !routed.Load() {
 					t.Error("Slack lookup before reserving the thread")
@@ -257,6 +258,9 @@ func TestSlackInboxVerifiesAmbiguousSharedMentionsBeforeDelivery(t *testing.T) {
 					_, _ = w.Write([]byte(`{"ok":true,"team_id":"T123","user_id":"UBOT","bot_id":"B123"}`))
 				case "/users.info":
 					_, _ = w.Write([]byte(tc.response))
+				case "/chat.postMessage":
+					posts.Add(1)
+					_, _ = w.Write([]byte(`{"ok":true,"ts":"1.3"}`))
 				case "/conversations.info":
 					_, _ = w.Write([]byte(`{"ok":true,"channel":{"name":"reviews"}}`))
 				default:
@@ -273,14 +277,25 @@ func TestSlackInboxVerifiesAmbiguousSharedMentionsBeforeDelivery(t *testing.T) {
 				"is_ext_shared_channel":true,"event_id":"Ev123",
 				"authorizations":[{"team_id":"T123","user_id":"UBOT","is_bot":true}],
 				"event":{"type":"app_mention","user":"U123","channel":"C123","ts":"1.2","text":"<@UBOT> hi"}}`)
-			require.NoError(t, provider.NotifyInboxFailure(t.Context(), setup, feedbackReceipt(setup, payload), "failed"))
-			expanded, err := provider.ExpandRouted(t.Context(), setup, payload, func(IntegrationEvent) (bool, error) {
+			var mention IntegrationEvent
+			expanded, err := provider.ExpandRouted(t.Context(), setup, payload, func(event IntegrationEvent) (bool, error) {
+				mention = event
 				routed.Store(true)
 				return true, nil
 			})
 			require.NoError(t, err)
 			require.True(t, routed.Load())
 			require.Equal(t, tc.allowed, expanded.Event != nil)
+			receipt := feedbackReceipt(setup, payload)
+			require.NoError(t, provider.NotifyInboxFailure(t.Context(), setup, receipt, "failed"))
+			require.NoError(t, provider.NotifyLaunchUnavailable(t.Context(), IntegrationLaunchContext{
+				Integration: setup, Receipt: receipt, Event: mention,
+			}, "unavailable"))
+			if tc.allowed {
+				require.EqualValues(t, 2, posts.Load())
+			} else {
+				require.Zero(t, posts.Load())
+			}
 		})
 	}
 }

@@ -95,11 +95,17 @@ func DecodeActionsEnvelope(raw []byte) (ActionsEnvelope, error) {
 	return envelope, nil
 }
 
-func ValidateActionIdentity(identity Identity, envelope ActionsEnvelope, settings json.RawMessage) bool {
+func CheckActionIdentity(identity Identity, envelope ActionsEnvelope, settings json.RawMessage) MessageAccess {
 	if envelope.APIAppID != identity.AppID || envelope.Team.ID != identity.WorkspaceID {
-		return false
+		return MessageBlocked
 	}
-	return envelope.User.TeamID == identity.WorkspaceID || allowExternalUsers(settings)
+	if envelope.User.TeamID == identity.WorkspaceID || allowExternalUsers(settings) {
+		return MessageAllowed
+	}
+	if envelope.User.TeamID == "" {
+		return VerifyMember
+	}
+	return MessageBlocked
 }
 
 func PromptActionFromActions(envelope ActionsEnvelope) (PromptActionValue, error) {

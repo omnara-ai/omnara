@@ -697,6 +697,28 @@ func TestSlackExternalAccessControlsQuestionsAndPermissions(t *testing.T) {
 	}
 }
 
+func TestSlackActionsVerifyMissingUserTeam(t *testing.T) {
+	t.Parallel()
+	f := newCapturedHTTPFixtureWithDismiss(t, "slack", "permission", nil, capturedHTTPFixtureOptions{
+		providerOverride: func(w http.ResponseWriter, r *http.Request) bool {
+			if r.URL.Path != "/api/users.info" {
+				return false
+			}
+			user := r.FormValue("user")
+			team := map[string]string{"U_MEMBER": "T123", "U_EXTERNAL": "TOTHER"}[user]
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "user": map[string]string{"id": user, "team_id": team}})
+			return true
+		},
+	})
+	withoutTeam := func(user string) func(map[string]any) {
+		return func(payload map[string]any) { payload["user"] = map[string]string{"id": user} }
+	}
+	f.callbackStatus = http.StatusForbidden
+	f.slackRequest(t, false, withoutTeam("U_EXTERNAL"))
+	f.callbackStatus = http.StatusOK
+	require.Equal(t, "resolved", f.slackRequest(t, false, withoutTeam("U_MEMBER"))["ok"])
+}
+
 func TestSlackActionsResolveQuestionAsIntegrationActor(t *testing.T) {
 	t.Parallel()
 	f := newCapturedHTTPFixture(t, "slack", "question")
