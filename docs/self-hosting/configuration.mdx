@@ -352,9 +352,9 @@ api_variant: openrouter
 base_url: https://openrouter.ai/api/v1
 endpoint_path: /chat/completions
 auth_kind: bearer_token
-assistant_model: assistant-default
+assistant_model: openai/gpt-6.2-sol
 models:
-  - name: assistant-default
+  - name: openai/gpt-6.2-sol
     provider_model_slug: openai/gpt-6.2-sol
     context_window_tokens: 1050000
     max_output_tokens: 128000
@@ -371,10 +371,8 @@ creator's assistant. If it is omitted or the project cannot use that entry,
 Omnara picks the first tool-capable model the project can use in template order.
 Without a usable managed model, the creator can set up the assistant manually.
 
-To let existing assistants follow a replacement, keep the configured `name`
-stable (such as `assistant-default` above), update its `provider_model_slug` and
-capabilities, and reconcile the template. Members who selected a different model
-keep that selection. Before adding `assistant_model`, upgrade every process
+Changing `assistant_model` affects only new assistant provisioning.
+Before adding `assistant_model`, upgrade every process
 configured to read this template. Remove the field before rolling a reader back
 to a version that does not recognize it.
 

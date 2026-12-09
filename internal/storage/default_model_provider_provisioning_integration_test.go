@@ -284,14 +284,15 @@ func TestDefaultAssistantAfterProviderCommit(t *testing.T) {
 			var expectedModel string
 			switch scenario {
 			case "resume":
-				expectedModel = "assistant-default"
-			case "fallback":
-				expectedModel = "fallback-model"
-			case "no-template":
-				expectedModel = "pinned-model"
+				expectedModel = "preferred-model"
+			case "fallback", "no-template":
+				expectedModel = "default-model"
 			}
 			if expectedModel != "" {
-				template = testAssistantModelTemplate()
+				preferred := template.Models[0]
+				preferred.Name, preferred.ProviderModelSlug = "preferred-model", "example/preferred"
+				template.Models = append(template.Models, preferred)
+				template.AssistantModel = preferred.Name
 			}
 			if scenario == "quota" {
 				_, err = pool.Exec(
@@ -365,7 +366,6 @@ func TestDefaultAssistantAfterProviderCommit(t *testing.T) {
 						created.Project.ID, template.AssistantModel)
 					require.NoError(t, err)
 					require.EqualValues(t, 1, updated.RowsAffected())
-					template.Models[0], template.Models[1] = template.Models[1], template.Models[0]
 				}
 				input := orglifecycle.CompleteDefaultModelProviderProvisioningInput{Claim: resumed, Template: template}
 				if scenario == "no-template" {
@@ -419,94 +419,6 @@ func TestDefaultAssistantAfterProviderCommit(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func testAssistantModelTemplate() modelstore.DefaultModelProviderTemplate {
-	template := testProvisioningTemplate()
-	template.AssistantModel = "assistant-default"
-	pinned := template.Models[0]
-	pinned.Name = "pinned-model"
-	pinned.SupportsTools = new(true)
-	fallback := pinned
-	fallback.Name, fallback.ProviderModelSlug = "fallback-model", "example/fallback"
-	alias := pinned
-	alias.Name = template.AssistantModel
-	template.Models = []modelstore.DefaultConfiguredModelTemplate{pinned, fallback, alias}
-	return template
-}
-
-func TestAssistantModelAliasReconciliation(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	store := newSecretIntegrationStore(openIntegrationDB(t, ctx))
-	creator := mustCreateIdentityUser(t, ctx, store, "creator@example.com", "Creator")
-	created, err := store.Organizations().CreateOrgForUser(ctx, orglifecycle.CreateOrgForUserInput{
-		UserID: creator.ID, Name: "Assistant", ProvisionDefaultModelProvider: true,
-	})
-	require.NoError(t, err)
-	orgID, projectID := created.Org.ID, created.Project.ID
-	template := testAssistantModelTemplate()
-	mustCompleteDefaultModelProviderProvisioning(t, ctx, store, orgID, template, "test-credential")
-	principal := assistantBrowserPrincipal(t, store, creator.ID)
-	member, err := store.Organizations().GetCurrentOrgMembership(ctx, principal, orgID)
-	require.NoError(t, err)
-	require.NotNil(t, member.Assistant)
-	require.False(t, member.AssistantSetupPending)
-	automatic, err := store.Execution().GetAgentInProject(ctx, projectID, member.Assistant.AgentID)
-	require.NoError(t, err)
-	provider, err := store.Models().GetModelProviderConfigByName(ctx, orgID, template.Name)
-	require.NoError(t, err)
-	alias, err := store.Models().GetConfiguredModelByName(ctx, orgID, provider.ID, template.AssistantModel)
-	require.NoError(t, err)
-	pinned, err := store.Models().GetConfiguredModelByName(ctx, orgID, provider.ID, "pinned-model")
-	require.NoError(t, err)
-	require.Equal(t, pinned.ProviderModelSlug, alias.ProviderModelSlug)
-	explicitID, err := store.Organizations().CreateAssistantAgent(ctx, orglifecycle.CreateAssistantAgentInput{
-		Principal: principal, OrgID: orgID, ProjectID: projectID, ModelID: pinned.ID,
-	})
-	require.NoError(t, err)
-	explicit, err := store.Execution().GetAgentInProject(ctx, projectID, explicitID)
-	require.NoError(t, err)
-
-	template.Models[2].ProviderModelSlug = "example/replacement"
-	_, err = store.Organizations().ReconcileDefaults(ctx, orglifecycle.ReconcileDefaultsInput{
-		Apply: true, DefaultModelProvider: &template,
-	})
-	require.NoError(t, err)
-	actor, err := executionstore.OmnaraActorParams(orgID, principal)
-	require.NoError(t, err)
-	for _, want := range []struct {
-		agent executionstore.AgentRecord
-		model modelstore.ConfiguredModelRecord
-		slug  string
-	}{
-		{automatic, alias, "example/replacement"},
-		{explicit, pinned, pinned.ProviderModelSlug},
-	} {
-		_, _, _, err := store.Execution().CreateAgentContentInput(ctx, executionstore.CreateAgentContentInputInput{
-			ProjectID: projectID, AgentID: want.agent.ID, Actor: actor,
-			ContentBlocks: []byte(`[{"type":"text","text":"Hello"}]`),
-		})
-		require.NoError(t, err)
-		work, found, err := store.Execution().ClaimNextAgentWork(ctx, executionstore.ClaimNextAgentWorkInput{
-			WorkerProcessID: uuid.New(), LeaseDuration: time.Minute,
-		})
-		require.NoError(t, err)
-		require.True(t, found)
-		require.Equal(t, want.agent.ID, work.AgentID)
-		prepared, err := store.Execution().PrepareNormalModelCall(ctx, executionstore.PrepareNormalModelCallInput{
-			ProjectID: projectID, AgentID: work.AgentID,
-			RuntimeLockID: work.RuntimeLock.ID, OpeningInputIDs: work.Model.InputIDs,
-		})
-		require.NoError(t, err)
-		require.True(t, prepared.Claim.Claimed)
-		call := prepared.Claim.Context
-		require.Equal(t, want.agent.CurrentConfigID, call.AgentConfigID)
-		revision, err := store.Models().GetConfiguredModelRevisionForUse(ctx, orgID, call.ConfiguredModelRevisionID)
-		require.NoError(t, err)
-		require.Equal(t, want.model.ID, revision.ConfiguredModelID)
-		require.Equal(t, want.slug, revision.ProviderModelSlug)
 	}
 }
 
