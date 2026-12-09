@@ -178,8 +178,6 @@ func slackInboxMessage(
 	return envelope, identity, access, nil
 }
 
-// Frozen deliveries, including attachment retries, already passed sender authorization.
-// Validate the receipt against the installation without reapplying mutable settings.
 func slackInboxEnvelope(
 	integrationSetup integrationstore.IntegrationRecord,
 	payload []byte,
@@ -249,7 +247,6 @@ func (p *SlackIntegrationInboxProvider) ExpandRouted(
 	if err != nil {
 		return IntegrationInboxExpansion{}, err
 	}
-	// Reserve the thread before Slack lookups so early replies wait for the mention.
 	if routeEvent != nil {
 		if routed, err := routeEvent(normalized); err != nil || !routed {
 			return IntegrationInboxExpansion{}, err

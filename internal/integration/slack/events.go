@@ -501,8 +501,6 @@ func (e EventsEnvelope) HasBotAuthorization(identity Identity) bool {
 	return false
 }
 
-// InstallationTeamID identifies the bot installation, which can differ from
-// the workspace a Slack Connect message came from.
 func (e EventsEnvelope) InstallationTeamID() string {
 	if e.IsExtSharedChannel != nil && *e.IsExtSharedChannel && ConversationalMessage(e.Event) &&
 		len(e.Authorizations) == 1 {
@@ -517,8 +515,6 @@ func (e EventsEnvelope) MatchesInstallation(identity Identity) bool {
 	return e.APIAppID == identity.AppID && e.InstallationTeamID() == identity.WorkspaceID
 }
 
-// SenderTeamID returns the sender's workspace when known. In Slack Connect
-// the event's team can describe the conversation instead of its sender.
 func (e EventsEnvelope) SenderTeamID() string {
 	if e.Event.UserTeam != "" {
 		return e.Event.UserTeam
@@ -526,7 +522,6 @@ func (e EventsEnvelope) SenderTeamID() string {
 	if e.IsExtSharedChannel != nil && !*e.IsExtSharedChannel {
 		return cmp.Or(e.Event.SourceTeam, e.Event.Team, e.TeamID)
 	}
-	// When sharing is possible, a local source alone doesn't prove membership.
 	if e.Event.SourceTeam == e.InstallationTeamID() {
 		return ""
 	}

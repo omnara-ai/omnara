@@ -44,8 +44,6 @@ const (
 	VerifyMember
 )
 
-// CheckSender applies the same policy to message authors and button clicks.
-// An omitted team or an enterprise ID requires a workspace membership lookup.
 func (i Identity) CheckSender(senderTeamID string, settings json.RawMessage) SenderAccess {
 	if senderTeamID != "" && senderTeamID == i.WorkspaceID {
 		return SenderAllowed

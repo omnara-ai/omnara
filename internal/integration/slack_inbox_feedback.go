@@ -66,7 +66,6 @@ func (p *SlackIntegrationInboxProvider) notifyMessageFailure(
 		return err
 	}
 	scope := event.Event.Scope.Slack
-	// Only one of Slack's paired message and app_mention events should get a reply.
 	if event.Event.Mentioned && scope.ThreadTS != "" && envelope.Event.Type != "app_mention" {
 		return nil
 	}

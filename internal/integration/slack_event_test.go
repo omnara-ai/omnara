@@ -643,7 +643,6 @@ func TestSlackInboxThreadMentionIncludesEarlierFilesAndTables(t *testing.T) {
 		"add these up\nagt_2 | ccp_2\n<slack_attachment>\nagt_1 | ccp_1\n</slack_attachment>")
 	require.Len(t, expanded.Event.Files, 1)
 	require.Equal(t, "F1", expanded.Event.Files[0].ProviderFileID)
-	// Turning access off blocks new messages but doesn't strand an accepted file on retry.
 	setup.Settings = json.RawMessage(`{"allow_external_users":false}`)
 	blocked, err := provider.Expand(t.Context(), setup, payload)
 	require.NoError(t, err)
