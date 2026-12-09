@@ -65,7 +65,7 @@ mcp:
 import { bearerToken, createCustomToolWorker, createOmnaraClient, openAgentEventStream, sdk } from '@omnara/sdk'
 
 const client = createOmnaraClient({
-  baseUrl: process.env.OMNARA_API_URL ?? 'https://api.omnara.com/v1', // or <origin>/api/v1 when self-hosted
+  baseUrl: process.env.OMNARA_API_URL!, // https://api.omnara.com/v1 (Cloud) or <origin>/api/v1 (self-hosted)
   auth: bearerToken(process.env.OMNARA_TOKEN!), // org API key (required when supplying actor)
 })
 const path = { orgID, projectID }
@@ -108,6 +108,8 @@ const { data: submitted } = await sdk.createAgentInput({
 })
 if (submitted.agent_input.state === 'canceled') throw new Error('Input was canceled')
 
+// Pass a request deadline/cancellation signal; if turnID never arrives, re-submit with the same
+// Idempotency-Key to check whether the queued input was canceled in the backlog before admission.
 const stop = new AbortController()
 let turnID: string | undefined
 for await (const frame of openAgentEventStream({
@@ -117,7 +119,7 @@ for await (const frame of openAgentEventStream({
     stream_deltas: true,
     after_sequence: submitted.agent_input.state === 'received' ? lastSequence : 0,
   },
-  signal: stop.signal,
+  signal: AbortSignal.any([stop.signal, requestSignal]),
 })) {
   if ('event_kind' in frame) {
     await threads.advanceLastSequence(threadId, frame.sequence)
@@ -126,8 +128,8 @@ for await (const frame of openAgentEventStream({
     } else if (
       frame.event_kind === 'agent_input' &&
       turnID &&
-      frame.turn_id === turnID &&
-      frame.control_type === 'cancel_current'
+      ((frame.turn_id === turnID && frame.control_type === 'cancel_current') ||
+        (frame.is_opening_event && frame.turn_id !== turnID))
     ) {
       stop.abort()
     } else if (frame.event_kind === 'model_output' && turnID && frame.turn_id === turnID) {
@@ -147,7 +149,7 @@ for await (const frame of openAgentEventStream({
 
 - **Tenant isolation:** A `memory_stores:` entry on a shared profile is shared by all agents launched from it (`actor` is attribution only). Keep private customer memory behind an authorized custom tool or attach a per-customer store via derived `config_source`, and always authorize custom tools using the trusted `agentID`.
 - **Thread cutover & recovery:** `sdk.createAgent` starts an empty timeline—drain active Mastra threads or seed a summary in the first `createAgentInput` after saving the thread-to-agent mapping. Pair live `tool_call_update` handling with a [paginated periodic `worker.check()` loop](/tools/custom#schedule-finite-recovery-checks) so ready tool calls are never missed.
-- **`stdio` MCP servers:** Omnara connects to remote MCP servers over HTTP/SSE. Wrap local `stdio` servers in HTTP, convert them to custom tools, or run them on an attached machine.
+- **`stdio` & legacy SSE MCP servers:** Omnara connects to remote MCP servers over Streamable HTTP (`POST` JSON-RPC). Wrap local `stdio` or legacy GET-SSE (`/sse`) servers behind a Streamable HTTP endpoint, convert them to custom tools, or run them on an attached machine.
 - **Workflows & processors:** Keep deterministic `createWorkflow` graphs in TypeScript (use `{ outcome: 'deferred' }` for long agent-invoked workflows). Replace `CostGuardProcessor` with [budgets](/organization/budgets) and keep custom input/output checks at your app boundary.
 
 ## Next

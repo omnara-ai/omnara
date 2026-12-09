@@ -72,7 +72,7 @@ import { bearerToken, createCustomToolWorker, createOmnaraClient, verifyEventWeb
 import { tickets } from './lib/tickets'
 
 const client = createOmnaraClient({
-  baseUrl: process.env.OMNARA_API_URL ?? 'https://api.omnara.com/v1', // or <origin>/api/v1 when self-hosted
+  baseUrl: process.env.OMNARA_API_URL!, // https://api.omnara.com/v1 (Cloud) or <origin>/api/v1 (self-hosted)
   auth: bearerToken(process.env.OMNARA_TOKEN!),
 })
 

@@ -11,7 +11,8 @@ then verify a live turn. Leave original Eve files intact until the user confirms
 the migration works.
 
 - If the Omnara MCP server is attached (`whoami`, `profiles_create`,
-  `agents_launch`), use its tools instead of the CLI. Call `whoami` first; if
+  `agents_launch`) **and** targets the user's chosen deployment (Cloud vs
+  self-hosted), use its tools instead of the CLI. Call `whoami` first; if
   unauthorized, ask the user to authorize the MCP server and retry before
   continuing.
 - Otherwise use `npx omnara` (`--json` to parse IDs). Use
@@ -25,11 +26,13 @@ First confirm whether the user is migrating to **Omnara Cloud** (default:
 `https://app.omnara.com`) or a **self-hosted** deployment (`<api-url>` =
 `<origin>/api/v1`, `<web-origin>` = `<origin>`).
 
-Run `npx omnara config` to check current URLs and any conflicting
-`OMNARA_API_URL`, `OMNARA_ISSUER_URL`, or `OMNARA_API_KEY` environment
-overrides (unset any pointing at the wrong deployment). If switching targets
-(Cloud ↔ self-hosted), clear the saved token before changing URLs and logging
-in so the previous deployment's token is never sent to the new origin:
+Run `npx omnara config` to check current URLs and check the shell for
+`OMNARA_API_KEY`, `OMNARA_API_URL`, `OMNARA_ISSUER_URL`, or `OMNARA_PROJECT_ID`
+overrides (without printing secret values; `omnara config` hides
+`OMNARA_API_KEY` and `logout` only clears the saved file). Unset any conflicting
+env vars. If switching targets (Cloud ↔ self-hosted), clear the saved token
+before changing URLs and logging in so the previous deployment's token is never
+sent to the new origin:
 
 ```sh
 npx omnara logout
@@ -117,7 +120,7 @@ defaults, then wait for the reply:
 
 Create prerequisites in order without mutating live resources unexpectedly:
 
-1. **Secrets:** `npx omnara secrets create --owner-kind project --owner-project-id <project-id> --name <name> --material-kind generic --material-value "<val>" --json` (or `npx omnara secrets mcp-oauth` for OAuth MCP). Never commit secret values.
+1. **Secrets:** `npx omnara secrets create --owner-kind project --owner-project-id <project-id> --name <name> --material-kind generic --material-value "<val>" --json`. Before running `npx omnara secrets mcp-oauth` for OAuth MCP, check `npx omnara secrets list --owner-kind project --owner-project-id <project-id> --name <name> --json` (or use a fresh migration-specific name) because colliding names rotate the existing live OAuth secret. Never commit secret values.
 2. **Skills:** Check each skill name against the exact collision key first with `npx omnara skills list --owner-kind project --owner-project-id <project-id> --name <skill-name> --json`—uploading an existing owner+name creates a new revision immediately used by attached live agents, so confirm before overwriting (or use a migration suffix). Upload with `npx omnara skills create --owner-kind project --owner-project-id <project-id> --archive <skill-dir> --json`.
 3. **Memory stores:** `npx omnara memory-stores create --name <name> --agent-access read_write --json` (+ `files upload` for seed files).
 4. **Profiles (subagents first, then root):** Write `version: v1` YAML configs (omit default machine tools unless changing permissions; add `web_search`, `web_fetch`, `ask_question` explicitly if used). Check `npx omnara profiles list --name <name> --json` and confirm before updating an existing profile: `profiles create --name <name> --file <path> --json` or `profiles update <id> --file <path> --json`.

@@ -20,18 +20,21 @@ Read https://raw.githubusercontent.com/omnara-ai/omnara/main/skills/migrate-from
 | OpenAI Agents SDK | Omnara |
 | --- | --- |
 | `Agent(...)` (`instructions`, `model`, `model_settings`) | [Agent config](/agents/configuration) (`agent.yaml`) + [profile](/agents/configuration#profiles) (use `--preset openai` for BYO OpenAI or any granted provider) |
-| `Runner.run()` / `Runner.run_streamed()` / `run()` | [`sdk.createAgent`](/agents/overview) (once per conversation, no `initial_input`), [`sdk.createAgentInput`](/events/sending-input) (every message), [`openAgentEventStream`](/events/streaming) (filtered by `turn_id`) |
+| `Runner.run()` / `Runner.run_streamed()` / `run()` | [`sdk.createAgent`](/agents/overview) (once per conversation, no `initial_input`), [`sdk.createAgentInput`](/events/sending-input) (every message), [`openAgentEventStream`](/events/streaming) (filtered by `turn_id` with a request deadline) |
 | `@function_tool` / `tool(...)` | [Custom tools](/tools/custom) (`type: custom` + `createCustomToolWorker`) |
 | `needs_approval` / `RunState` interruptions | [`permission.mode: always_ask`](/tools/permissions) + [`listAgentInteractions` / `resolveAgentInteraction`](/events/interactions) |
-| `HostedMCPTool`, `MCPServerStreamableHttp` / `Sse` / `Stdio` | [`mcp:`](/tools/mcp) + [secrets](/organization/secrets) (`bearer`, `oauth`, `sigv4`) |
+| `HostedMCPTool`, `MCPServerStreamableHttp` | [`mcp:`](/tools/mcp) + [secrets](/organization/secrets) (`bearer`, `oauth`, `sigv4`); use `default_enabled: false` + `tools.<name>.enabled: true` for static tool allowlists |
+| `MCPServerStdio`, legacy `MCPServerSse` | Wrap behind a Streamable HTTP MCP endpoint, convert to [custom tools](/tools/custom), or run `stdio` on an attached machine |
 | `WebSearchTool` / `webSearchTool` | Built-in [`web_search`](/tools/built-in#web_search) (+ [`web_fetch`](/tools/built-in#web_fetch)) |
-| `CodeInterpreterTool`, `ShellTool`, `ApplyPatchTool` | [`machine_sources`](/machines/overview) (`default-pool`, custom pool, or [BYO machine](/machines/connect)) |
+| `CodeInterpreterTool`, unrestricted `ShellTool` | [`machine_sources`](/machines/overview) (`default-pool`, custom pool, or [BYO machine](/machines/connect)) |
+| Constrained `ApplyPatchTool` / restricted local `ShellTool` | Keep as [custom tools](/tools/custom) unless full machine `run_command` authority matches the source |
 | Container `skills` (`skill_reference` / local skills) | [Skills](/tools/skills) (`skl_…`) |
-| `FileSearchTool` (vector stores) | [Custom tool](/tools/custom) / [MCP server](/tools/mcp) querying your vector store, or [memory stores](/agents/configuration#memory-stores) (`storage_search`) |
+| `FileSearchTool` (vector stores) | [Custom tool](/tools/custom) / [MCP server](/tools/mcp) querying your vector store, or [memory stores](/agents/configuration#memory-stores) (`storage_search`) for shared docs |
 | `Sessions`, `conversation_id`, `previous_response_id`, `to_input_list()` | Durable agent timeline (`agt_…`) + automatic compaction (`context_checkpoint`) |
-| `agent.as_tool(...)` / `handoffs` | [`subagents:`](/agents/configuration#subagents) (`type: profile` for manager-delegated specialists) + peer [`agents:`](/agents/configuration#agent-messaging) |
-| `input_guardrails`, `output_guardrails`, `tool_guardrails` | App-boundary checks before `createAgentInput` / after `model_output`, and handler-side validation in custom tools |
-| `RunContextWrapper` / `context` | App-side `conversationId -> (userId, agentID)` store; authorize custom tools from `agentID` + pass `actor` for attribution |
+| `agent.as_tool(...)` | Async delegation via [`subagents:`](/agents/configuration#subagents) (`type: profile`), or app-side orchestration / `{ outcome: 'deferred' }` custom tool when the parent turn requires a synchronous return value |
+| `handoffs` (`transfer_to_*`, `input_filter`) | App-side routing to a fresh isolated agent (passing only filtered input), explicit same-conversation peer `agent_ids`, or same-principal [config update](/events/sending-input#change-the-config-mid-conversation) when full history is allowed |
+| `input_guardrails`, `output_guardrails`, `tool_guardrails` | App-boundary checks before `createAgentInput` / buffered validation of `model_output` before display, and handler-side checks in custom tools |
+| `RunContextWrapper` / `context` | App-side `conversationId -> (userId, agentID)` store; authorize custom tools from `agentID` + pass `actor` (with org API key) for attribution |
 | Built-in tracing (`withTrace`, `trace()`) | [OpenTelemetry traces](/events/traces) (`otel-exporters` + `traceparent`) |
 
 ## Example
@@ -58,18 +61,22 @@ mcp:
   linear:
     url: https://mcp.linear.app/mcp
     auth: { type: bearer, secret_id: sec_7jehcyd5n6a2bfgik7mv4qtrwz }
+    default_enabled: false # opt-in allowlist matching an MCP tool filter
+    tools:
+      get_issue: { enabled: true }
+      create_issue: { enabled: true }
 subagents:
   billing:
     type: profile
     profile: billing-specialist
-    description: Investigate invoices and payment failures.
+    description: Async background investigation of invoices and payment failures.
 ```
 
 ```typescript runner.ts (replacing run() + tool())
 import { bearerToken, createCustomToolWorker, createOmnaraClient, openAgentEventStream, sdk } from '@omnara/sdk'
 
 const client = createOmnaraClient({
-  baseUrl: process.env.OMNARA_API_URL ?? 'https://api.omnara.com/v1', // or <origin>/api/v1 when self-hosted
+  baseUrl: process.env.OMNARA_API_URL!, // https://api.omnara.com/v1 (Cloud) or <origin>/api/v1 (self-hosted)
   auth: bearerToken(process.env.OMNARA_TOKEN!), // org API key (required when supplying actor)
 })
 const path = { orgID, projectID }
@@ -112,6 +119,8 @@ const { data: submitted } = await sdk.createAgentInput({
 })
 if (submitted.agent_input.state === 'canceled') throw new Error('Input was canceled')
 
+// Pass a request deadline/cancellation signal; if turnID never arrives, re-submit with the same
+// Idempotency-Key to check whether the queued input was canceled in the backlog before admission.
 const stop = new AbortController()
 let turnID: string | undefined
 for await (const frame of openAgentEventStream({
@@ -121,7 +130,7 @@ for await (const frame of openAgentEventStream({
     stream_deltas: true,
     after_sequence: submitted.agent_input.state === 'received' ? lastSequence : 0,
   },
-  signal: stop.signal,
+  signal: AbortSignal.any([stop.signal, requestSignal]),
 })) {
   if ('event_kind' in frame) {
     await conversations.advanceLastSequence(conversationId, frame.sequence)
@@ -130,8 +139,8 @@ for await (const frame of openAgentEventStream({
     } else if (
       frame.event_kind === 'agent_input' &&
       turnID &&
-      frame.turn_id === turnID &&
-      frame.control_type === 'cancel_current'
+      ((frame.turn_id === turnID && frame.control_type === 'cancel_current') ||
+        (frame.is_opening_event && frame.turn_id !== turnID))
     ) {
       stop.abort()
     } else if (frame.event_kind === 'model_output' && turnID && frame.turn_id === turnID) {
@@ -141,6 +150,7 @@ for await (const frame of openAgentEventStream({
   } else if ('tool_call_id' in frame && 'state' in frame) {
     await worker.handle(frame)
   } else if ('event' in frame && turnID && frame.turn_id === turnID && frame.event.kind === 'text_delta') {
+    // Buffer instead of streaming raw deltas if blocking output guardrails must run before display.
     writeText(frame.event.delta)
   }
 }
@@ -149,10 +159,11 @@ for await (const frame of openAgentEventStream({
 
 ## Key differences
 
-- **Handoffs vs. subagents:** `agent.as_tool()` maps directly to Omnara [`subagents:`](/agents/configuration#subagents) (`type: profile`), where the manager keeps control and nested approvals surface on the parent stream (query with `include_subagents=true`). For OpenAI `handoffs` where a specialist takes over the conversation, either delegate via a subagent, switch the active config via [mid-conversation config update](/events/sending-input#change-the-config-mid-conversation) (for trusted same-principal transitions), or route turns in your app.
+- **Async subagents vs. `agent.as_tool()`:** Omnara [`subagents:`](/agents/configuration#subagents) run asynchronously—child completion reports arrive later as follow-up steering inputs in a new turn, and child approvals surface on the parent stream (query with `include_subagents=true`). When a parent turn needs a synchronous return value from a specialist before replying, orchestrate the specialist call in your app or wrap it in a deferred custom tool (`{ outcome: 'deferred' }`).
+- **Handoffs & tenant isolation:** Never map multi-tenant handoffs to profile-level peer `agents:` grants (`agent_profile_ids` allows reading timelines from and messaging every customer's specialist in the project). Default to app-side routing to a fresh isolated agent passing only `input_filter`-approved context; use explicit peer `agent_ids` only within the same authorized conversation, or a same-principal [config update](/events/sending-input#change-the-config-mid-conversation) only when the target specialist is allowed the full conversation transcript.
+- **Blocking output guardrails & `RunContext`:** Do not stream raw `text_delta` frames to end users when blocking `output_guardrails` must approve or redact output before display—buffer the turn and validate the final `model_output` first (note that Omnara's durable timeline still records the raw `model_output`). Keep `input_guardrails` before `createAgentInput`, `tool_guardrails` inside `createCustomToolWorker`, and always authorize actions from the trusted `agentID` (`actor` is attribution only).
 - **Approvals without `RunState` serialization:** Omnara persists paused tool calls and interactions in Postgres—resolve them through [`resolveAgentInteraction`](/events/interactions) instead of serializing and resuming `RunState`. Map callable `needs_approval` predicates to `always_ask` or handler-side checks.
-- **Guardrails & `RunContext` isolation:** Run blocking input/output guardrails at your app boundary (before `createAgentInput` / before returning `model_output`) and tool guardrails inside `createCustomToolWorker` handlers. Always authorize actions from the trusted `agentID` (`actor` is attribution only).
-- **Hosted shell `domain_secrets` & `stdio` MCP:** Like `secret_env_overlay`, env vars on a machine are visible to sandbox processes—use worker-side [MCP auth](/tools/mcp) or backend [custom tools](/tools/custom) to keep credentials off machines. Wrap local `MCPServerStdio` servers in HTTP, convert them to custom tools, or run them on an attached machine.
+- **Constrained local tools, MCP filters, & transports:** Attaching `machine_sources` enables full `run_command` shell execution by default, so keep constrained `ApplyPatchTool` or restricted local `ShellTool` executors as custom tools unless full shell authority matches. Like `secret_env_overlay`, machine env vars are visible to sandbox processes—use worker-side [MCP auth](/tools/mcp) or backend [custom tools](/tools/custom) instead of `domain_secrets`. Translate static MCP allowlists to `default_enabled: false` + `tools.<name>.enabled: true` (dynamic filters need an authorized wrapper), and wrap `MCPServerStdio` or legacy GET-SSE (`MCPServerSse`) servers behind a Streamable HTTP endpoint or custom tools.
 - **Structured `output_type` & Python apps:** Validate `output_type` schemas on the final `model_output` text (or collect structured JSON via a custom tool with the target `input_schema`). Python services call the same [REST API](/api/overview) and SSE endpoints directly or pair with a lightweight `@omnara/sdk` worker.
 
 ## Next

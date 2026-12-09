@@ -12,7 +12,8 @@ workflows in your codebase. Leave original Mastra files intact until the user
 confirms the migration works.
 
 - If the Omnara MCP server is attached (`whoami`, `profiles_create`,
-  `agents_launch`), use its tools instead of the CLI. Call `whoami` first; if
+  `agents_launch`) **and** targets the user's chosen deployment (Cloud vs
+  self-hosted), use its tools instead of the CLI. Call `whoami` first; if
   unauthorized, ask the user to authorize the MCP server and retry before
   continuing.
 - Otherwise use `npx omnara` (`--json` to parse IDs). Use
@@ -26,11 +27,13 @@ First confirm whether the user is migrating to **Omnara Cloud** (default:
 `https://app.omnara.com`) or a **self-hosted** deployment (`<api-url>` =
 `<origin>/api/v1`, `<web-origin>` = `<origin>`).
 
-Run `npx omnara config` to check current URLs and any conflicting
-`OMNARA_API_URL`, `OMNARA_ISSUER_URL`, or `OMNARA_API_KEY` environment
-overrides (unset any pointing at the wrong deployment). If switching targets
-(Cloud ↔ self-hosted), clear the saved token before changing URLs and logging
-in so the previous deployment's token is never sent to the new origin:
+Run `npx omnara config` to check current URLs and check the shell for
+`OMNARA_API_KEY`, `OMNARA_API_URL`, `OMNARA_ISSUER_URL`, or `OMNARA_PROJECT_ID`
+overrides (without printing secret values; `omnara config` hides
+`OMNARA_API_KEY` and `logout` only clears the saved file). Unset any conflicting
+env vars. If switching targets (Cloud ↔ self-hosted), clear the saved token
+before changing URLs and logging in so the previous deployment's token is never
+sent to the new origin:
 
 ```sh
 npx omnara logout
@@ -104,7 +107,7 @@ defaults, then wait for the reply:
 | Mastra | Omnara |
 | --- | --- |
 | `new Agent(...)` | `agent.yaml` + profile (`aprf_…`) |
-| `agent.generate()` / `agent.stream()` | Verify `(threadId, userId)` ownership, call `sdk.createAgent` once per thread without `initial_input`, persist `threadId -> agentID` first, then send every message via `sdk.createAgentInput` (`Idempotency-Key: msg:${messageId}`), capture `agent_input.id`, correlate the matching `agent_input` event on `openAgentEventStream` to learn `turn_id` (optionally resuming from `after_sequence`), and render/stop only for that `turn_id` (including `cancel_current` and terminal `stop_reason`) |
+| `agent.generate()` / `agent.stream()` | Verify `(threadId, userId)` ownership, call `sdk.createAgent` once per thread without `initial_input`, persist `threadId -> agentID` first, then send every message via `sdk.createAgentInput` (`Idempotency-Key: msg:${messageId}`), capture `agent_input.id`, correlate the matching `agent_input` event on `openAgentEventStream` with a request deadline/signal to learn `turn_id` (optionally resuming from `after_sequence`; replay same-key submission if unadmitted to detect backlog cancellation), and render/stop only for that `turn_id` (also exiting on `cancel_current`, terminal `stop_reason`, or a newer opening turn superseding `turn_id`) |
 | `createTool(...)` | `tools.<name>: { type: custom, description, input_schema }` (convert Zod to JSON Schema) + `createCustomToolWorker`. Authorize every action from the handler's trusted `agentID`, never from a model-supplied ID alone. |
 | `requireApproval: true` / `suspend()` | `permission.mode: always_ask` / built-in `ask_question`; resolve via `sdk.resolveAgentInteraction` (`Deny` accepts a reason string) |
 | `MCPClient` (HTTP) / `@mastra/connect` | `mcp.<server>` (`a-z0-9-`, no underscores) + secret (`bearer`, `oauth`, `sigv4`); defaults to `always_ask`. `stdio` servers need an HTTP wrapper, custom tool, or machine CLI |
@@ -122,10 +125,10 @@ defaults, then wait for the reply:
 
 ## 5. Provision resources & rewrite code
 
-1. **Secrets:** `npx omnara secrets create --owner-kind project --owner-project-id <project-id> --name <name> --material-kind generic --material-value "<val>" --json` (or `npx omnara secrets mcp-oauth`).
+1. **Secrets:** `npx omnara secrets create --owner-kind project --owner-project-id <project-id> --name <name> --material-kind generic --material-value "<val>" --json`. Before running `npx omnara secrets mcp-oauth`, check `npx omnara secrets list --owner-kind project --owner-project-id <project-id> --name <name> --json` (or use a fresh migration-specific name) so colliding names do not rotate an existing live OAuth secret.
 2. **Skills & memory stores:** Check each skill name against the exact collision key first with `npx omnara skills list --owner-kind project --owner-project-id <project-id> --name <skill-name> --json` so existing live skills are not silently overwritten, then run `npx omnara skills create --owner-kind project --owner-project-id <project-id> --archive <dir> --json` and `npx omnara memory-stores create --name <name> --agent-access read_write --json`.
 3. **Profiles (subagents first, then root):** Write `omnara/<agent-id>.yaml`, check `npx omnara profiles list --name <name> --json` (confirm before updating an existing profile), then `npx omnara profiles create --name <name> --file <path> --json` or `npx omnara profiles update <id> --file <path> --json`.
-4. **Worker & callers:** Install `@omnara/sdk` (and `standardwebhooks` for webhooks). Configure `createOmnaraClient({ baseUrl: process.env.OMNARA_API_URL, auth })`—use an org API key (not a personal CLI token) whenever backend callers supply external `actor` identities. Wrap `createTool` handlers in `createCustomToolWorker`, authorizing calls via `agentID`. Verify webhooks on the unmodified raw body with `verifyEventWebhook({ body, headers, signingSecret })` before passing `payload.data` to `worker.handle()`, and run periodic paginated `worker.check()` recovery passes. Authorize `(threadId, userId)` first, launch once per thread (`sdk.createAgent`) without `initial_input`, persist `threadId -> agentID`, deliver every message via `sdk.createAgentInput`, capture `agent_input.id`, correlate its `agent_input` event on `openAgentEventStream` to learn `turn_id` (optionally resuming from `after_sequence`), render/stop only for frames matching `turn_id` (including `cancel_current` and terminal `stop_reason`), and resolve approvals with `sdk.resolveAgentInteraction`.
+4. **Worker & callers:** Install `@omnara/sdk` (and `standardwebhooks` for webhooks). Configure `createOmnaraClient({ baseUrl: process.env.OMNARA_API_URL!, auth })`—use an org API key (not a personal CLI token) whenever backend callers supply external `actor` identities. Wrap `createTool` handlers in `createCustomToolWorker`, authorizing calls via `agentID`. Verify webhooks on the unmodified raw body with `verifyEventWebhook({ body, headers, signingSecret })` before passing `payload.data` to `worker.handle()`, and run periodic paginated `worker.check()` recovery passes. Authorize `(threadId, userId)` first, launch once per thread (`sdk.createAgent`) without `initial_input`, persist `threadId -> agentID`, deliver every message via `sdk.createAgentInput`, capture `agent_input.id`, correlate its `agent_input` event on `openAgentEventStream` with a request deadline/signal to learn `turn_id` (optionally resuming from `after_sequence`), render/stop only for frames matching `turn_id` (exiting on `cancel_current`, terminal `stop_reason`, or a newer opening turn superseding `turn_id`), and resolve approvals with `sdk.resolveAgentInteraction`.
 
 ## 6. Verify
 

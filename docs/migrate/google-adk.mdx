@@ -19,22 +19,25 @@ Read https://raw.githubusercontent.com/omnara-ai/omnara/main/skills/migrate-from
 
 | Google ADK | Omnara |
 | --- | --- |
-| `LlmAgent` / `Agent` (`instruction`, `model`, `generate_content_config`) | [Agent config](/agents/configuration) (`agent.yaml`) + [profile](/agents/configuration#profiles) (Gemini via granted `omnara-openrouter` or custom OpenAI-compatible provider, or any granted model) |
-| `Runner.run_async()` / `run()` | [`sdk.createAgent`](/agents/overview) (once per session, no `initial_input`), [`sdk.createAgentInput`](/events/sending-input) (every message), [`openAgentEventStream`](/events/streaming) (filtered by `turn_id`) |
+| `LlmAgent` / `Agent` (`instruction`, `model`, `generate_content_config`) | [Agent config](/agents/configuration) (`agent.yaml`) + [profile](/agents/configuration#profiles) (granted `omnara-openrouter` model or another supported provider) |
+| `Runner.run_async()` / `run()` | [`sdk.createAgent`](/agents/overview) (once per authorized `(app_name, user_id, session_id)` record, no `initial_input`), [`sdk.createAgentInput`](/events/sending-input) (every message), [`openAgentEventStream`](/events/streaming) (filtered by `turn_id` with a request deadline) |
 | `FunctionTool` / plain tool functions | [Custom tools](/tools/custom) (`type: custom` + `createCustomToolWorker`) |
 | `LongRunningFunctionTool` | [Custom tool](/tools/custom) returning `{ outcome: 'deferred' }` and submitting the final result later |
-| `require_confirmation=True` / `request_confirmation()` | [`permission.mode: always_ask`](/tools/permissions) / [`ask_question`](/tools/built-in#ask_question) + [`resolveAgentInteraction`](/events/interactions) |
-| `McpToolset` (`StreamableHTTP` / `SSE` / `Stdio`) | [`mcp:`](/tools/mcp) + [secrets](/organization/secrets) (`bearer`, `oauth`, `sigv4`) |
+| `require_confirmation=True` | [`permission.mode: always_ask`](/tools/permissions) + [`resolveAgentInteraction`](/events/interactions) |
+| `tool_context.request_confirmation()` (structured payload) | Deferred [custom tool](/tools/custom) (`{ outcome: 'deferred' }`) that collects and validates the human-approved payload bound to `toolCallID` before executing (reserve [`ask_question`](/tools/built-in#ask_question) for non-authoritative clarification) |
+| `McpToolset` (`StreamableHTTP`) | [`mcp:`](/tools/mcp) + [secrets](/organization/secrets) (`bearer`, `oauth`, `sigv4`); translate static `tool_filter` allowlists to `default_enabled: false` + `tools.<name>.enabled: true` |
+| `McpToolset` (`Stdio` / legacy `SSE`) | Wrap behind a Streamable HTTP MCP endpoint, convert to [custom tools](/tools/custom), or run `stdio` on an attached machine |
 | `google_search` / `load_web_page` | Built-in [`web_search`](/tools/built-in#web_search) and [`web_fetch`](/tools/built-in#web_fetch) |
 | `CodeExecutor` (`BuiltInCodeExecutor`, `ContainerCodeExecutor`) | [`machine_sources`](/machines/overview) (`default-pool`, custom pool, or [BYO machine](/machines/connect)) |
 | ADK Skills (`SKILL.md`) | [Skills](/tools/skills) (`skl_…`) |
 | `SessionService` (`InMemory`, `Database`, `VertexAi`) | Durable agent timeline (`agt_…`) + automatic compaction (`context_checkpoint`) |
-| `Session.state` (`app:` / `user:` / session keys) | [Memory stores](/agents/configuration#memory-stores) (shared `app:` state) or authorized [custom tools](/tools/custom) / app DB (private `user:` or session state) |
-| `MemoryService` (`VertexAiMemoryBankService`, RAG memory) | [Memory stores](/agents/configuration#memory-stores) (`storage_search`) for shared knowledge, or authorized [custom tool](/tools/custom) / [MCP server](/tools/mcp) for private semantic recall |
-| `ArtifactService` (`InMemory`, `GcsArtifactService`) | [Artifacts](/events/artifacts) (inline attachments & machine uploads) or [memory stores](/agents/configuration#memory-stores) |
-| `AgentTool` / `sub_agents` (transfers) | [`subagents:`](/agents/configuration#subagents) (`type: profile` for `AgentTool` / specialist delegation) + peer [`agents:`](/agents/configuration#agent-messaging) |
+| `Session.state` (`app:` / `user:` / session / `temp:`) | [Memory stores](/agents/configuration#memory-stores) (`app:` shared state); authorized [custom tools](/tools/custom) / app DB (`user:` or session state, scoped strictly to that user/session); in-memory only (`temp:` ephemeral state) |
+| `MemoryService` (`VertexAiMemoryBankService`, RAG memory) | [Memory stores](/agents/configuration#memory-stores) (`storage_search`) for shared knowledge, or authorized [custom tool](/tools/custom) / [MCP server](/tools/mcp) for private per-user semantic recall |
+| `ArtifactService` (`InMemory`, `GcsArtifactService`) | [Artifacts](/events/artifacts) for immutable per-conversation files/attachments, or an authorized [custom tool](/tools/custom) when callers rely on versioned or cross-session `user:` filenames |
+| `AgentTool` | Async delegation via [`subagents:`](/agents/configuration#subagents) (`type: profile`), or app-side orchestration / `{ outcome: 'deferred' }` custom tool when the parent turn requires a synchronous return value |
+| `sub_agents` (transfers) | App-side routing to a fresh isolated agent, explicit same-conversation peer `agent_ids`, or same-principal [config update](/events/sending-input#change-the-config-mid-conversation) when full history is allowed |
 | `SequentialAgent`, `ParallelAgent`, `LoopAgent`, graph workflows | Keep deterministic workflow orchestration in app code; invoke Omnara agents for LLM steps |
-| Callbacks (`before_*` / `after_*`) & plugins | App-boundary checks (blocking model/agent callbacks), custom tool handler logic (tool callbacks), [event webhooks](/events/webhooks) (observers), & [OpenTelemetry traces](/events/traces) |
+| Callbacks (`before_*` / `after_*`) & plugins | App boundary (`before_agent`/`after_agent`), custom tool handlers (`before_tool`/`after_tool`/`on_tool_error`), [event webhooks](/events/webhooks) & [OpenTelemetry traces](/events/traces) (observers); `before_model`/`after_model` do not port directly to the HTTP boundary |
 
 ## Example
 
@@ -43,7 +46,7 @@ Read https://raw.githubusercontent.com/omnara-ai/omnara/main/skills/migrate-from
 version: v1
 instruction: Help employees submit expenses and answer policy questions. Confirm before approving reimbursements.
 model:
-  provider_config: omnara-openrouter # or a custom OpenAI-compatible Gemini provider
+  provider_config: omnara-openrouter # or another granted/supported model provider
   name: openai/gpt-6.2-sol
 tools:
   web_search: {}
@@ -61,24 +64,28 @@ mcp:
   linear:
     url: https://mcp.linear.app/mcp
     auth: { type: oauth, secret_id: sec_gik7mv4qtrwz3jehcyd5n6a2bf }
+    default_enabled: false # opt-in allowlist matching McpToolset(tool_filter=...)
+    tools:
+      get_issue: { enabled: true }
 subagents:
   policy_researcher:
     type: profile
     profile: policy-researcher
-    description: Look up travel and reimbursement policy details.
+    description: Async background lookup of travel and reimbursement policy details.
 ```
 
 ```typescript runner.ts (replacing ADK Runner + FunctionTool)
 import { bearerToken, createCustomToolWorker, createOmnaraClient, openAgentEventStream, sdk } from '@omnara/sdk'
 
 const client = createOmnaraClient({
-  baseUrl: process.env.OMNARA_API_URL ?? 'https://api.omnara.com/v1', // or <origin>/api/v1 when self-hosted
+  baseUrl: process.env.OMNARA_API_URL!, // https://api.omnara.com/v1 (Cloud) or <origin>/api/v1 (self-hosted)
   auth: bearerToken(process.env.OMNARA_TOKEN!), // org API key (required when supplying actor)
 })
 const path = { orgID, projectID }
 
 // Authorize from the trusted agentID, never from a model-supplied ID alone.
-// Return { outcome: 'deferred' } for LongRunningFunctionTool jobs and submit results asynchronously.
+// Return { outcome: 'deferred' } for LongRunningFunctionTool jobs or structured request_confirmation()
+// flows, and submit the verified result asynchronously against toolCallID.
 // Verify event webhooks with verifyEventWebhook and run periodic paginated worker.check() passes (see Custom tools).
 const worker = createCustomToolWorker({
   client,
@@ -92,22 +99,24 @@ const worker = createCustomToolWorker({
   },
 })
 
-// Authorize (sessionId, userId) ownership first, launch without initial_input so
-// sessionId -> agentID is saved before any tool runs, then send every message via createAgentInput:
-let agentID = await sessions.getOwnedAgentID(sessionId, userId)
+// ADK sessionId is only unique within (appName, userId). Authorize and resolve a globally unique
+// record.id first, launch without initial_input so record.id -> agentID is saved before any tool
+// runs, then send every message via createAgentInput:
+const record = await sessions.getOrCreateOwned(appName, userId, sessionId)
+let agentID = record.agentID
 const actor = { provider_tenant_id: 'app', provider_user_id: userId }
 if (!agentID) {
   const { data } = await sdk.createAgent({
     client,
     path,
-    headers: { 'Idempotency-Key': `session:${sessionId}` },
+    headers: { 'Idempotency-Key': `session:${record.id}` },
     body: { profile: expenseProfileID },
   })
   agentID = data.agent.id
-  await sessions.saveOwnedAgentID(sessionId, userId, agentID)
+  await sessions.saveAgentID(record.id, agentID)
 }
 
-const lastSequence = await sessions.getLastSequence(sessionId) // 0 for a new session
+const lastSequence = await sessions.getLastSequence(record.id) // 0 for a new session record
 const { data: submitted } = await sdk.createAgentInput({
   client,
   path: { ...path, agentID },
@@ -116,6 +125,8 @@ const { data: submitted } = await sdk.createAgentInput({
 })
 if (submitted.agent_input.state === 'canceled') throw new Error('Input was canceled')
 
+// Pass a request deadline/cancellation signal; if turnID never arrives, re-submit with the same
+// Idempotency-Key to check whether the queued input was canceled in the backlog before admission.
 const stop = new AbortController()
 let turnID: string | undefined
 for await (const frame of openAgentEventStream({
@@ -125,17 +136,17 @@ for await (const frame of openAgentEventStream({
     stream_deltas: true,
     after_sequence: submitted.agent_input.state === 'received' ? lastSequence : 0,
   },
-  signal: stop.signal,
+  signal: AbortSignal.any([stop.signal, requestSignal]),
 })) {
   if ('event_kind' in frame) {
-    await sessions.advanceLastSequence(sessionId, frame.sequence)
+    await sessions.advanceLastSequence(record.id, frame.sequence)
     if (frame.event_kind === 'agent_input' && frame.agent_input_id === submitted.agent_input.id) {
       turnID = frame.turn_id
     } else if (
       frame.event_kind === 'agent_input' &&
       turnID &&
-      frame.turn_id === turnID &&
-      frame.control_type === 'cancel_current'
+      ((frame.turn_id === turnID && frame.control_type === 'cancel_current') ||
+        (frame.is_opening_event && frame.turn_id !== turnID))
     ) {
       stop.abort()
     } else if (frame.event_kind === 'model_output' && turnID && frame.turn_id === turnID) {
@@ -145,6 +156,7 @@ for await (const frame of openAgentEventStream({
   } else if ('tool_call_id' in frame && 'state' in frame) {
     await worker.handle(frame)
   } else if ('event' in frame && turnID && frame.turn_id === turnID && frame.event.kind === 'text_delta') {
+    // Buffer instead of streaming raw deltas if an after_agent check must validate output before display.
     writeText(frame.event.delta)
   }
 }
@@ -153,17 +165,17 @@ for await (const frame of openAgentEventStream({
 
 ## Key differences
 
-- **Gemini & model providers:** Omnara includes built-in presets for `openai`, `anthropic`, `openrouter`, and `openlake`. To run Gemini models, use a granted `omnara-openrouter` model, or create a custom [model provider](/organization/model-providers) pointing at Google's OpenAI-compatible endpoint (`openai-chat-completions` format) with your Gemini API key—or switch agents to any other granted model without rewriting code.
-- **Session state & tenant isolation:** ADK `Session.state` uses `app:`, `user:`, and session key prefixes. In Omnara, a profile's `memory_stores:` entry is shared by every agent launched from that profile (`actor` is attribution only). Keep private `user:` or per-tenant state behind authorized custom tools (keyed by trusted `agentID`) or attach a per-tenant memory store via derived `config_source`.
-- **Workflow agents (`SequentialAgent`, `ParallelAgent`, `LoopAgent`, graphs):** Keep deterministic control flow in your application code and call Omnara agents for each LLM step. For `LongRunningFunctionTool`, return `{ outcome: 'deferred' }` from your custom tool worker and post the final result asynchronously once the background job completes.
-- **Transfers (`sub_agents`) vs. delegation (`AgentTool`):** `AgentTool` maps directly to Omnara [`subagents:`](/agents/configuration#subagents) (`type: profile`), where the parent retains control and child approvals surface on the parent stream (query with `include_subagents=true`). For `sub_agents` transfers where a specialist takes over the conversation, either delegate via a subagent, update the active config via [mid-conversation config update](/events/sending-input#change-the-config-mid-conversation) (for trusted same-principal transitions), or route turns in your app.
-- **Callbacks, `output_schema`, `Stdio` MCP, & Python/Go/Java services:** Keep blocking `before_agent`/`before_model`/`after_model` callbacks at your app boundary and `before_tool`/`after_tool` logic inside custom tool handlers; map async observers to [event webhooks](/events/webhooks) and [OpenTelemetry traces](/events/traces). Validate `output_schema` on final `model_output` text (or via a custom tool), wrap `StdioConnectionParams` MCP servers in HTTP or custom tools, and call Omnara's [REST API](/api/overview) directly from Python, Go, or Java services.
+- **Gemini & model providers:** Omnara includes built-in presets for `openrouter`, `openai`, `anthropic`, and `openlake`. For Gemini models, use a supported route such as a granted `omnara-openrouter` model (or switch to any other granted provider). Do **not** point a custom `openai-chat-completions` provider directly at Google's Gemini endpoint for tool-calling Gemini 3+ models: Omnara's `openai-chat-completions` adapter does not forward Google's `extra_content.google.thought_signature` fields on tool-call replay, which fails multi-step tool calling with HTTP 400. Always verify a full tool-call + follow-up turn on any custom model route.
+- **Session state, isolation, & `ArtifactService`:** ADK `Session.state` separates `app:`, `user:`, session, and ephemeral `temp:` keys. In Omnara, a profile's `memory_stores:` entry is shared by every agent launched from that profile (`actor` is attribution only). Keep `app:` state in shared `memory_stores:`, keep private `user:` and session state strictly scoped to that user or session behind authorized custom tools (or a strictly single-user `config_source` store—never a shared per-tenant store), and keep `temp:` state in memory per invocation without persisting it. Because Omnara [artifacts](/events/artifacts) are immutable agent-scoped IDs and memory stores retain only current file contents, keep versioned or cross-session `user:` `ArtifactService` lookups behind an authorized custom tool.
+- **Confirmations (`require_confirmation` vs. `request_confirmation()`):** Map boolean `require_confirmation=True` to `permission.mode: always_ask` + [`resolveAgentInteraction`](/events/interactions). For `tool_context.request_confirmation()` flows that require a verified human payload, use a deferred custom tool (`{ outcome: 'deferred' }`) that binds human approval to `toolCallID` before executing—do not use `ask_question`, whose answer is returned to the model as unverified tool output.
+- **Async subagents, `AgentTool`, & transfers:** Omnara [`subagents:`](/agents/configuration#subagents) run asynchronously (child reports arrive as follow-up steering inputs in a new turn, and child approvals surface on the parent stream with `include_subagents=true`). When a parent turn needs a synchronous `AgentTool` return value, orchestrate it in app code or use a deferred custom tool. For `sub_agents` transfers in multi-tenant apps, never use profile-level peer `agents:` (`agent_profile_ids`); default to app-side routing to a fresh isolated agent, or use same-conversation peer `agent_ids` / same-principal [config updates](/events/sending-input#change-the-config-mid-conversation) only when full transcript sharing is allowed.
+- **Workflows, callbacks, & MCP transports:** Keep deterministic `SequentialAgent` / `ParallelAgent` / `LoopAgent` / graph orchestration in app code. Run `before_agent` / `after_agent` at your app boundary (buffering instead of streaming raw `text_delta` if `after_agent` blocks output, noting Omnara's timeline still records raw `model_output`) and `before_tool` / `after_tool` / `on_tool_error` inside custom tool handlers. ADK `before_model_callback` / `after_model_callback` intercept intermediate tool-loop model calls inside the runtime and cannot be replicated at the HTTP boundary—move enforceable checks into trusted custom tools or a model proxy/provider, or keep that loop in app code. Translate static `McpToolset(tool_filter=...)` allowlists to `default_enabled: false` + `tools.<name>.enabled: true` (dynamic filters need an authorized wrapper), and wrap `StdioConnectionParams` or legacy GET-SSE (`SseConnectionParams`) MCP servers behind a Streamable HTTP endpoint or custom tools. Python, Go, and Java services call the same [REST API](/api/overview) directly.
 
 ## Next
 
 <CardGroup cols={2}>
   <Card title="Model providers" icon="microchip-ai" href="/organization/model-providers">
-    Connect OpenRouter, OpenAI, Anthropic, or custom OpenAI-compatible endpoints
+    Connect OpenRouter, OpenAI, Anthropic, or other supported providers
   </Card>
   <Card title="Custom tools" icon="plug" href="/tools/custom">
     `createCustomToolWorker`, deferred results, webhook verification, and recovery checks
