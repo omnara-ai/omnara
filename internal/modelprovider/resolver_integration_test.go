@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -115,9 +116,9 @@ func TestResolverUsesClusterManagedDefaultProvider(t *testing.T) {
 		client.RequestedProviderModelSlug() != "anthropic/claude-sonnet-4.5" || client.IdleTimeout != 19*time.Second {
 		t.Fatalf("resolved cluster client fields mismatch: %+v", client)
 	}
-	bearer, ok := client.Auth.(route.BearerToken)
+	bearer, ok := client.Credentials[0].(route.BearerToken)
 	if !ok || bearer.Token != "sk-cluster-resolver" {
-		t.Fatalf("resolved cluster auth = %#v, want cluster credential", client.Auth)
+		t.Fatalf("resolved cluster auth = %#v, want cluster credential", client.Credentials)
 	}
 }
 
@@ -188,9 +189,9 @@ func TestResolverMaterializesBedrockAnthropicClient(t *testing.T) {
 		client.ModelAPIVariant() != modelprotocol.APIVariantBedrock || client.IdleTimeout != 23*time.Second {
 		t.Fatalf("resolved Bedrock Anthropic client mismatch: %+v", client)
 	}
-	headerAuth, ok := client.Auth.(route.HeaderAuth)
+	headerAuth, ok := client.Credentials[0].(route.HeaderAuth)
 	if !ok || !strings.EqualFold(headerAuth.Header, "x-api-key") || headerAuth.Value != "bedrock-resolver-key" {
-		t.Fatalf("resolved Bedrock Anthropic auth = %#v, want x-api-key credential", client.Auth)
+		t.Fatalf("resolved Bedrock Anthropic auth = %#v, want x-api-key credential", client.Credentials)
 	}
 	wantReplayIdentity := modelenvelope.ProviderReplayIdentity{
 		ModelProviderConfigID:      providerConfig.ID.String(),
@@ -252,7 +253,8 @@ func TestResolverMaterializesBedrockAnthropicClient(t *testing.T) {
 		"https://bedrock-mantle.us-west-2.api.aws/v1/chat/completions",
 		bytes.NewReader([]byte(`{"model":"openai.gpt-oss-20b"}`)))
 	require.NoError(t, err, "create SigV4 model request")
-	require.NoError(t, sigV4Client.Auth.Apply(request), "sign model request")
+	require.NoError(t, route.CredentialAuths(sigV4Client.Auth, sigV4Client.Credentials)[0].Apply(request),
+		"sign model request")
 	require.Contains(t, request.Header.Get("Authorization"), "/us-west-2/bedrock-mantle/aws4_request",
 		"SigV4 authorization")
 	require.Equal(t, "session-token", request.Header.Get("X-Amz-Security-Token"), "SigV4 session token")
@@ -348,9 +350,10 @@ func TestResolverMaterializesConfiguredModelRevisionAndCredential(t *testing.T) 
 		"resolved client provider config want %s", providerConfig.ID)
 	require.Equal(t, configuredModel.CurrentRevisionID.String(), resolved.ConfiguredModelRevisionID,
 		"resolved revision want %s", configuredModel.CurrentRevisionID)
-	bearer, ok := openAIClient.Auth.(route.BearerToken)
-	require.True(t, ok, "resolved auth = %#v, want bearer token from secret", openAIClient.Auth)
-	require.Equal(t, "sk-resolver", bearer.Token, "resolved auth = %#v, want bearer token from secret", openAIClient.Auth)
+	bearer, ok := openAIClient.Credentials[0].(route.BearerToken)
+	require.True(t, ok, "resolved auth = %#v, want bearer token from secret", openAIClient.Credentials)
+	require.Equal(t, "sk-resolver", bearer.Token, "resolved auth = %#v, want bearer token from secret",
+		openAIClient.Credentials)
 	if openAIClient.HTTPClient == nil || openAIClient.HTTPClient.Timeout != 45*time.Second {
 		t.Fatalf("resolved client timeout = %+v, want 45s", openAIClient.HTTPClient)
 	}
@@ -427,9 +430,9 @@ func TestResolverMaterializesConfiguredModelRevisionAndCredential(t *testing.T) 
 	require.NoError(t, err, "resolve pinned model after credential rotation")
 	clientAfterRotation, ok := resolvedAfterRotation.Client.(openairesponses.Client)
 	require.True(t, ok, "rotated credential client type = %T, want openairesponses.Client", resolvedAfterRotation.Client)
-	rotatedBearer, ok := clientAfterRotation.Auth.(route.BearerToken)
+	rotatedBearer, ok := clientAfterRotation.Credentials[0].(route.BearerToken)
 	if !ok || rotatedBearer.Token != "sk-resolver-rotated" {
-		t.Fatalf("resolved rotated auth = %#v, want rotated bearer token", clientAfterRotation.Auth)
+		t.Fatalf("resolved rotated auth = %#v, want rotated bearer token", clientAfterRotation.Credentials)
 	}
 	preparedAfterRotation, err := clientAfterRotation.Prepare(ctx, model.PrepareInput{Context: replayBundle})
 	require.NoError(t, err, "prepare canonical replay after credential rotation")
@@ -724,7 +727,7 @@ func TestResolverAppliesProviderHeaders(t *testing.T) {
 		require.NoError(t, err, "build request")
 		client, ok := resolved.Client.(openaichatcompletions.Client)
 		require.True(t, ok, "resolved client type = %T, want openaichatcompletions.Client", resolved.Client)
-		require.NoError(t, client.Auth.Apply(request), "apply auth")
+		require.NoError(t, route.CredentialAuths(client.Auth, client.Credentials)[0].Apply(request), "apply auth")
 		return request.Header
 	}
 
@@ -763,4 +766,86 @@ func TestResolverAppliesProviderHeaders(t *testing.T) {
 	if providerErr, ok := model.ClassifyError(err); !ok || providerErr.Code != "invalid_model_provider_headers" {
 		t.Fatalf("resolve with an invalid header secret value error = %v, want invalid_model_provider_headers", err)
 	}
+}
+
+func TestResolverTriesFallbackCredentialsInOrder(t *testing.T) {
+	ctx := t.Context()
+	pool := integrationdb.OpenMigratedPool(t, ctx, "../../migrations")
+	keyWrapper, err := secrets.NewLocalKeyWrapper("resolver-test-key",
+		map[string][]byte{"resolver-test-key": []byte("0123456789abcdef0123456789abcdef")})
+	require.NoError(t, err, "create key wrapper")
+	store := storage.NewStore(pool, storage.WithSecretKeyWrapper(keyWrapper))
+	user, err := storagetest.CreateVerifiedUser(ctx, pool,
+		storagetest.CreateVerifiedUserInput{DisplayName: "Fallback Tester", Email: "fallbacks@example.com"})
+	require.NoError(t, err, "create user")
+	created, err := store.Organizations().CreateOrgForUser(ctx, orglifecycle.CreateOrgForUserInput{
+		UserID: user.ID, Name: "Fallback Org", IdempotencyKey: "fallback-org",
+	})
+	require.NoError(t, err, "create org")
+	createSecret := func(value string) uuid.UUID {
+		secret, _, err := store.Secrets().CreateSecret(ctx, secretstore.CreateSecretInput{
+			OrgID: created.Org.ID, OwnerKind: secretstore.SecretOwnerOrg, Name: strings.TrimSpace(value),
+			Material: secrets.GenericMaterial{Value: value}, Actor: modelProviderUserPrincipal(user.ID),
+		})
+		require.NoError(t, err, "create secret %s", value)
+		return secret.ID
+	}
+	var sent []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		sent = append(sent, key+":"+r.Header.Get("X-Team"))
+		switch key {
+		case "sk-primary":
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":{"message":"Incorrect API key","code":"invalid_api_key"}}`))
+		case "sk-exhausted":
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":{"message":"You exceeded your current quota","code":"insufficient_quota"}}`))
+		default:
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte(`data: {"id":"chatcmpl-1","model":"gpt-test","choices":[{"index":0,` +
+				`"delta":{"content":"done"},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n\n"))
+		}
+	}))
+	t.Cleanup(server.Close)
+	deletedID := createSecret("sk-deleted")
+	providerConfig, err := store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
+		OrgID:              created.Org.ID,
+		Name:               "fallbacks",
+		APIFormat:          modelprotocol.APIFormatOpenAIChatCompletions,
+		BaseURL:            server.URL + "/v1",
+		CredentialSecretID: createSecret("sk-primary"),
+		Headers:            json.RawMessage(`{"X-Team":"core"}`),
+		FallbackCredentialSecretIDs: []uuid.UUID{
+			deletedID, createSecret("sk-malformed\n"), createSecret("sk-exhausted"), createSecret("sk-working"),
+		},
+	})
+	require.NoError(t, err, "create provider config")
+	_, err = store.Secrets().DeleteSecret(ctx, secretstore.DeleteSecretInput{
+		OrgID: created.Org.ID, SecretID: deletedID, Actor: modelProviderUserPrincipal(user.ID),
+	})
+	require.NoError(t, err, "fallback secrets do not block deletion")
+	configuredModel, err := store.Models().CreateConfiguredModel(ctx, modelstore.CreateConfiguredModelInput{
+		OrgID: created.Org.ID, ModelProviderConfigID: providerConfig.ID, Name: "fallback-model",
+		ProviderModelSlug: "gpt-test", ContextWindowTokens: 128000, MaxOutputTokens: new(8192),
+	})
+	require.NoError(t, err, "create configured model")
+	_, err = store.Models().CreateProjectModelGrant(ctx, modelstore.CreateProjectModelGrantInput{
+		OrgID: created.Org.ID, ProjectID: created.Project.ID, ConfiguredModelID: configuredModel.ID,
+	})
+	require.NoError(t, err, "grant configured model")
+	resolver := Resolver{Models: store.Models(), Secrets: store.Secrets(), HTTPTransport: NewHTTPTransport(true, nil)}
+	resolved, err := resolver.Resolve(ctx, model.Selection{
+		OrgID:                     created.Org.ID.String(),
+		ProjectID:                 created.Project.ID.String(),
+		ConfiguredModelRevisionID: configuredModel.CurrentRevisionID.String(),
+	})
+	require.NoError(t, err, "resolve model")
+
+	response, err := resolved.Client.Respond(ctx, model.Request{
+		ProviderRequest: json.RawMessage(`{"model":"gpt-test","messages":[{"role":"user","content":"hi"}],"stream":true}`),
+	})
+	require.NoError(t, err, "respond")
+	require.Equal(t, "chatcmpl-1", response.ID)
+	require.Equal(t, []string{"sk-primary:core", "sk-exhausted:core", "sk-working:core"}, sent)
 }

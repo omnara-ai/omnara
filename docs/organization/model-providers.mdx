@@ -67,6 +67,8 @@ Edit these settings in the provider dialog or through the API. Existing total de
 
 Use `headers` to send extra HTTP headers with every request to the provider, and `secret_headers` to take a header's value from a [secret](/organization/secrets); put keys and tokens in `secret_headers`. Set both in the provider dialog or through the API. If a referenced secret is deleted, requests omit that header.
 
+Use `fallback_credential_secret_ids` to give a provider more API keys, such as keys from other accounts. Every model call starts with `credential_secret_id`. If that key is rejected, lacks access to the model, or is out of credit, Omnara tries each fallback key in order until one is accepted. Rate-limited calls retry on the same key. Set them under **Fallback API keys** in the provider dialog or through the API. If a referenced secret is deleted, calls skip that key.
+
 ## Configure models
 
 A configured model (`mdl_…`) gives a provider model a name and runtime settings. Agent configs use `name`; Omnara sends `provider_model_slug` to the provider. Keeping them separate lets you manage provider details centrally.

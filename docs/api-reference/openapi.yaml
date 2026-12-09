@@ -11703,6 +11703,13 @@ components:
               maxLength: 64
         credential_secret_id:
           $ref: '#/components/schemas/SecretID'
+        fallback_credential_secret_ids:
+          type: array
+          maxItems: 10
+          uniqueItems: true
+          description: More credentials of the same kind as credential_secret_id, tried in order when a key is rejected, lacks access to the model, or is out of credit.
+          items:
+            $ref: '#/components/schemas/SecretID'
         headers:
           type: object
           description: Extra HTTP headers sent with every request to this provider. Values are stored and returned as plain text; use secret_headers for keys and tokens.
@@ -11762,6 +11769,13 @@ components:
               maxLength: 64
         credential_secret_id:
           $ref: '#/components/schemas/SecretID'
+        fallback_credential_secret_ids:
+          type: array
+          maxItems: 10
+          uniqueItems: true
+          description: More credentials of the same kind as credential_secret_id, tried in order when a key is rejected, lacks access to the model, or is out of credit. Replaces all fallback credentials when provided.
+          items:
+            $ref: '#/components/schemas/SecretID'
         headers:
           type: object
           description: Extra HTTP headers sent with every request to this provider. Values are stored and returned as plain text; use secret_headers for keys and tokens. Replaces all headers when provided.
@@ -11775,7 +11789,7 @@ components:
     ModelProviderConfig:
       type: object
       additionalProperties: false
-      required: [id, org_id, management_kind, name, api_format, api_variant, base_url, endpoint_path, request_timeout_ms, idle_timeout_ms, auth_kind, auth_options, credential_secret_id, headers, secret_headers, created_at, updated_at]
+      required: [id, org_id, management_kind, name, api_format, api_variant, base_url, endpoint_path, request_timeout_ms, idle_timeout_ms, auth_kind, auth_options, credential_secret_id, fallback_credential_secret_ids, headers, secret_headers, created_at, updated_at]
       properties:
         id:
           description: >-
@@ -11846,6 +11860,13 @@ components:
           description: >-
             Secret holding the credential Omnara sends to the provider.
           $ref: '#/components/schemas/SecretID'
+        fallback_credential_secret_ids:
+          type: array
+          description: >-
+            Secrets holding more credentials, tried in order after credential_secret_id when the provider
+            refuses a key.
+          items:
+            $ref: '#/components/schemas/SecretID'
         headers:
           type: object
           description: Extra HTTP headers sent with every request to this provider.

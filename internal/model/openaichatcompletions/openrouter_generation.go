@@ -34,6 +34,34 @@ type openRouterGeneration struct {
 }
 
 func (c Client) LookupGenerationUsage(ctx context.Context, generationID string) (model.GenerationUsage, error) {
+	var lookupErr error
+	for _, auth := range route.CredentialAuths(c.Auth, c.Credentials) {
+		usage, err := c.lookupGenerationUsage(ctx, auth, generationID)
+		if err == nil {
+			return usage, nil
+		}
+		if lookupErr == nil || generationLookupErrorRank(err) > generationLookupErrorRank(lookupErr) {
+			lookupErr = err
+		}
+	}
+	return model.GenerationUsage{}, lookupErr
+}
+
+func generationLookupErrorRank(err error) int {
+	if providerErr, ok := model.ClassifyError(err); ok && providerErr.StatusCode == http.StatusTooManyRequests {
+		return 2
+	}
+	if errors.Is(err, model.ErrGenerationUsageNotFound) {
+		return 1
+	}
+	return 0
+}
+
+func (c Client) lookupGenerationUsage(
+	ctx context.Context,
+	auth route.Auth,
+	generationID string,
+) (model.GenerationUsage, error) {
 	ctx, cancel := context.WithTimeout(ctx, openRouterGenerationTimeout)
 	defer cancel()
 	source := protocol{client: c}.errorSource()
@@ -42,8 +70,8 @@ func (c Client) LookupGenerationUsage(ctx context.Context, generationID string) 
 	if err != nil {
 		return model.GenerationUsage{}, err
 	}
-	if c.Auth != nil {
-		if err := c.Auth.Apply(req); err != nil {
+	if auth != nil {
+		if err := auth.Apply(req); err != nil {
 			return model.GenerationUsage{}, err
 		}
 	}

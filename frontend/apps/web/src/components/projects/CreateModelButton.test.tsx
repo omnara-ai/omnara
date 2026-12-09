@@ -40,6 +40,7 @@ const provider = {
   auth_kind: 'bearer_token',
   auth_options: {},
   credential_secret_id: fakeId('sec'),
+  fallback_credential_secret_ids: [],
   headers: {},
   secret_headers: {},
   created_at: timestamp,

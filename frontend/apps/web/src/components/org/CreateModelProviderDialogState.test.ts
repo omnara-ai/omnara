@@ -60,6 +60,31 @@ describe('createModelProviderFormValid', () => {
       }),
     ).toBe(false)
   })
+
+  it('requires each fallback key to be a distinct secret other than the main key', () => {
+    const openai = {
+      ...custom,
+      ...modelProviderEndpointDefaults('openai'),
+      provider: 'openai' as const,
+    }
+    const fallback = (secretId: string) => ({ id: secretId, secretId })
+    expect(
+      createModelProviderFormValid({
+        ...openai,
+        fallbackKeyRows: [fallback('sec_456'), fallback('sec_789')],
+      }),
+    ).toBe(true)
+    expect(createModelProviderFormValid({ ...openai, fallbackKeyRows: [fallback('')] })).toBe(false)
+    expect(
+      createModelProviderFormValid({ ...openai, fallbackKeyRows: [fallback(openai.secretId)] }),
+    ).toBe(false)
+    expect(
+      createModelProviderFormValid({
+        ...openai,
+        fallbackKeyRows: [fallback('sec_456'), { id: 'again', secretId: 'sec_456' }],
+      }),
+    ).toBe(false)
+  })
 })
 
 describe('modelProviderKind', () => {

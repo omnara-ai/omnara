@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -756,4 +758,246 @@ func TestClientRespondStreamParsesFullyReadBodyDespiteCloseError(t *testing.T) {
 	require.NoError(t, err, "fully read response")
 	require.Equal(t, "parsed", resp.ID, "parsed response = %+v seen=%+v", resp, protocol.seen)
 	require.Equal(t, `{"ok":true}`, string(protocol.seen.Body), "parsed response = %+v seen=%+v", resp, protocol.seen)
+}
+
+type keyTestProtocol struct {
+	fakeProtocol
+}
+
+func (p *keyTestProtocol) ParseResponse(_ context.Context, response Response) (model.Response, error) {
+	if response.StatusCode < http.StatusBadRequest {
+		return model.Response{ID: "parsed"}, nil
+	}
+	providerErr := model.ProviderError{
+		Kind:       model.ErrorKindFromHTTPStatus(response.StatusCode),
+		StatusCode: response.StatusCode,
+		Message:    string(response.Body),
+	}
+	if fields := strings.Fields(string(response.Body)); len(fields) == 3 && fields[1] == "afford" {
+		affordable, err := strconv.Atoi(fields[2])
+		if err != nil {
+			return model.Response{}, err
+		}
+		providerErr.AffordableOutputTokens = &affordable
+	}
+	return model.Response{}, providerErr
+}
+
+func (p *keyTestProtocol) ConsumeStream(
+	ctx context.Context,
+	body io.Reader,
+	_ int,
+	_ http.Header,
+	sink model.StreamSink,
+) (model.Response, error) {
+	data, err := io.ReadAll(body)
+	if err != nil {
+		return model.Response{}, err
+	}
+	emit := model.NewStreamEmitter(sink)
+	fields := strings.Fields(string(data))
+	if slices.Contains(fields, "output") {
+		emit.TextDelta(ctx, 0, "partial")
+	}
+	if index := slices.Index(fields, "refuse"); index >= 0 {
+		emit.Error(ctx, "refused "+fields[index+1])
+		return model.Response{}, model.ProviderError{
+			Kind:       model.ErrorKindBillingAccount,
+			StatusCode: http.StatusPaymentRequired,
+			Message:    "refused " + fields[index+1],
+		}
+	}
+	return model.Response{ID: "streamed"}, nil
+}
+
+type keyResponse struct {
+	status      int
+	body        string
+	shouldRetry string
+}
+
+type recordedEvents []model.StreamEvent
+
+func (r *recordedEvents) Emit(_ context.Context, event model.StreamEvent) {
+	*r = append(*r, event)
+}
+
+func TestClientRespondStreamTriesCredentialsInOrder(t *testing.T) {
+	refused := func(status int, key string) keyResponse {
+		return keyResponse{status: status, body: "refused " + key}
+	}
+	for _, tc := range []struct {
+		name           string
+		responses      map[string]keyResponse
+		wantSent       []string
+		wantError      model.ErrorKind
+		wantMessage    string
+		wantEvents     []model.StreamEventKind
+		wantAffordable int
+	}{
+		{
+			name:      "rejected key falls back",
+			responses: map[string]keyResponse{"k1": refused(http.StatusUnauthorized, "k1")},
+			wantSent:  []string{"k1", "k2"},
+		},
+		{
+			name: "missing model access and an empty balance fall back",
+			responses: map[string]keyResponse{
+				"k1": refused(http.StatusNotFound, "k1"), "k2": refused(http.StatusPaymentRequired, "k2"),
+			},
+			wantSent: []string{"k1", "k2", "k3"},
+		},
+		{
+			name:      "credit below the minimum output falls back",
+			responses: map[string]keyResponse{"k1": {status: http.StatusPaymentRequired, body: "k1 afford 100"}},
+			wantSent:  []string{"k1", "k2"},
+		},
+		{
+			name:        "rate limit stays on the key",
+			responses:   map[string]keyResponse{"k1": refused(http.StatusTooManyRequests, "k1")},
+			wantSent:    []string{"k1"},
+			wantError:   model.ErrorKindRateLimit,
+			wantMessage: "refused k1",
+		},
+		{
+			name: "refusal the provider marks retryable stays on the key",
+			responses: map[string]keyResponse{
+				"k1": {status: http.StatusPaymentRequired, body: "refused k1", shouldRetry: "true"},
+			},
+			wantSent:    []string{"k1"},
+			wantError:   model.ErrorKindBillingAccount,
+			wantMessage: "refused k1",
+		},
+		{
+			name:           "credit refusal that still affords the minimum output stays on the key",
+			responses:      map[string]keyResponse{"k1": {status: http.StatusPaymentRequired, body: "k1 afford 9000"}},
+			wantSent:       []string{"k1"},
+			wantError:      model.ErrorKindBillingAccount,
+			wantMessage:    "k1 afford 9000",
+			wantAffordable: 9000,
+		},
+		{
+			name: "primary refusal is returned when every key refuses",
+			responses: map[string]keyResponse{
+				"k1": refused(http.StatusPaymentRequired, "k1"),
+				"k2": refused(http.StatusForbidden, "k2"),
+				"k3": refused(http.StatusUnauthorized, "k3"),
+			},
+			wantSent:    []string{"k1", "k2", "k3"},
+			wantError:   model.ErrorKindBillingAccount,
+			wantMessage: "refused k1",
+		},
+		{
+			name:        "provider failure does not change keys",
+			responses:   map[string]keyResponse{"k1": refused(http.StatusInternalServerError, "k1")},
+			wantSent:    []string{"k1"},
+			wantError:   model.ErrorKindProviderUnavailable,
+			wantMessage: "refused k1",
+		},
+		{
+			name:        "invalid request does not change keys",
+			responses:   map[string]keyResponse{"k1": refused(http.StatusBadRequest, "k1")},
+			wantSent:    []string{"k1"},
+			wantError:   model.ErrorKindInvalidRequest,
+			wantMessage: "refused k1",
+		},
+		{
+			name:      "refusal inside a stream before output falls back",
+			responses: map[string]keyResponse{"k1": {status: http.StatusOK, body: "refuse k1"}},
+			wantSent:  []string{"k1", "k2"},
+		},
+		{
+			name:        "refusal inside a stream after output does not change keys",
+			responses:   map[string]keyResponse{"k1": {status: http.StatusOK, body: "output refuse k1"}},
+			wantSent:    []string{"k1"},
+			wantError:   model.ErrorKindBillingAccount,
+			wantMessage: "refused k1",
+			wantEvents:  []model.StreamEventKind{model.StreamEventTextDelta, model.StreamEventError},
+		},
+		{
+			name: "primary stream refusal is returned with only its own errors",
+			responses: map[string]keyResponse{
+				"k1": {status: http.StatusOK, body: "refuse k1"},
+				"k2": refused(http.StatusUnauthorized, "k2"),
+				"k3": {status: http.StatusOK, body: "refuse k3"},
+			},
+			wantSent:    []string{"k1", "k2", "k3"},
+			wantError:   model.ErrorKindBillingAccount,
+			wantMessage: "refused k1",
+			wantEvents:  []model.StreamEventKind{model.StreamEventError},
+		},
+		{
+			name: "returned refusal keeps only its own stream errors",
+			responses: map[string]keyResponse{
+				"k1": refused(http.StatusUnauthorized, "k1"),
+				"k2": {status: http.StatusOK, body: "refuse k2"},
+				"k3": refused(http.StatusTooManyRequests, "k3"),
+			},
+			wantSent:    []string{"k1", "k2", "k3"},
+			wantError:   model.ErrorKindRateLimit,
+			wantMessage: "refused k3",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sent []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				key := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+				sent = append(sent, key+":"+r.Header.Get("Anthropic-Version"))
+				response, ok := tc.responses[key]
+				if !ok {
+					response = keyResponse{status: http.StatusOK}
+				}
+				if response.shouldRetry != "" {
+					w.Header().Set("X-Should-Retry", response.shouldRetry)
+				}
+				if response.status == http.StatusOK {
+					w.Header().Set("Content-Type", ServerSentEventsMediaType)
+				}
+				w.WriteHeader(response.status)
+				_, _ = w.Write([]byte(response.body))
+			}))
+			defer server.Close()
+
+			client := Client{
+				Endpoint:    StaticEndpoint{BaseURL: server.URL},
+				Auth:        Headers{"Anthropic-Version": "2023-06-01"},
+				Credentials: []Auth{BearerToken{Token: "k1"}, BearerToken{Token: "k2"}, BearerToken{Token: "k3"}},
+				Transport:   HTTPTransport{Client: server.Client()},
+				Protocol:    &keyTestProtocol{},
+			}
+			var events recordedEvents
+			response, err := client.RespondStream(t.Context(), model.Request{
+				ProviderRequest: json.RawMessage(`{}`),
+				DeltaSink:       &events,
+			})
+			want := make([]string, len(tc.wantSent))
+			for i, key := range tc.wantSent {
+				want[i] = key + ":2023-06-01"
+			}
+			require.Equal(t, want, sent)
+			kinds := make([]model.StreamEventKind, len(events))
+			for i, event := range events {
+				kinds[i] = event.Kind
+			}
+			if len(tc.wantEvents) == 0 {
+				require.Empty(t, kinds, "stream events")
+			} else {
+				require.Equal(t, tc.wantEvents, kinds, "stream events")
+			}
+			if tc.wantError == "" {
+				require.NoError(t, err)
+				require.Equal(t, "streamed", response.ID)
+				return
+			}
+			providerErr, ok := model.ClassifyError(err)
+			require.True(t, ok, "error = %v", err)
+			require.Equal(t, tc.wantError, providerErr.Kind)
+			require.Equal(t, tc.wantMessage, providerErr.Message)
+			if tc.wantAffordable == 0 {
+				require.Nil(t, providerErr.AffordableOutputTokens)
+			} else {
+				require.Equal(t, new(tc.wantAffordable), providerErr.AffordableOutputTokens)
+			}
+		})
+	}
 }

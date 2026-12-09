@@ -153,6 +153,70 @@ func (c Chain) Apply(req *http.Request) error {
 	return nil
 }
 
+func CredentialAuths(shared Auth, credentials []Auth) []Auth {
+	if len(credentials) == 0 {
+		return []Auth{shared}
+	}
+	auths := make([]Auth, len(credentials))
+	for i, credential := range credentials {
+		auths[i] = Chain{shared, credential}
+	}
+	return auths
+}
+
+type heldErrorSink struct {
+	next   model.StreamSink
+	output bool
+	errors []model.StreamEvent
+}
+
+func (s *heldErrorSink) Emit(ctx context.Context, event model.StreamEvent) {
+	if event.Kind == model.StreamEventError {
+		s.errors = append(s.errors, event)
+		return
+	}
+	s.output = true
+	if s.next != nil {
+		s.next.Emit(ctx, event)
+	}
+}
+
+type credentialAttempt struct {
+	response model.Response
+	err      error
+	sink     *heldErrorSink
+}
+
+func (a credentialAttempt) result(ctx context.Context) (model.Response, error) {
+	if a.sink.next != nil {
+		for _, event := range a.sink.errors {
+			a.sink.next.Emit(ctx, event)
+		}
+	}
+	return a.response, a.err
+}
+
+func refusedCredential(statusCode int, started bool, err error) bool {
+	if err == nil || model.IsAmbiguousProviderOutcome(err) || errors.As(err, &SetupError{}) {
+		return false
+	}
+	providerErr, ok := model.ClassifyError(err)
+	if !ok || providerErr.Retryable != nil && *providerErr.Retryable {
+		return false
+	}
+	if _, affordable := model.AffordableOutputTokens(err); affordable {
+		return false
+	}
+	switch {
+	case statusCode == http.StatusNotFound:
+		return true
+	case providerErr.Kind != model.ErrorKindAuth && providerErr.Kind != model.ErrorKindBillingAccount:
+		return false
+	default:
+		return statusCode >= http.StatusBadRequest || !started
+	}
+}
+
 type HTTPTransport struct {
 	Client                *http.Client
 	IdleTimeout           time.Duration
@@ -284,6 +348,7 @@ type Client struct {
 	ModelCapabilities model.Capabilities
 	Endpoint          Endpoint
 	Auth              Auth
+	Credentials       []Auth
 	Transport         HTTPTransport
 	Protocol          Protocol
 }
@@ -350,7 +415,8 @@ func (c Client) Prepare(ctx context.Context, input model.PrepareInput) (model.Pr
 			return model.PreparedRequest{}, SetupError{Err: errors.New("model stream media type is required")}
 		}
 	}
-	if err := c.Transport.validateRequest(ctx, endpoint, body, c.Auth, streamMediaType); err != nil {
+	primary := CredentialAuths(c.Auth, c.Credentials)[0]
+	if err := c.Transport.validateRequest(ctx, endpoint, body, primary, streamMediaType); err != nil {
 		return model.PreparedRequest{}, err
 	}
 	renderedMedia := c.Protocol.ProjectRenderedMedia(input.Context)
@@ -362,10 +428,29 @@ func (c Client) Prepare(ctx context.Context, input model.PrepareInput) (model.Pr
 }
 
 func (c Client) RespondStream(ctx context.Context, input model.Request) (model.Response, error) {
+	var primary *credentialAttempt
+	for _, auth := range CredentialAuths(c.Auth, c.Credentials) {
+		sink := &heldErrorSink{next: input.DeltaSink}
+		attemptInput := input
+		attemptInput.DeltaSink = sink
+		c.Auth = auth
+		response, statusCode, err := c.respondAttempt(ctx, attemptInput)
+		attempt := &credentialAttempt{response: response, err: err, sink: sink}
+		if !refusedCredential(statusCode, sink.output, err) {
+			return attempt.result(ctx)
+		}
+		if primary == nil {
+			primary = attempt
+		}
+	}
+	return primary.result(ctx)
+}
+
+func (c Client) respondAttempt(ctx context.Context, input model.Request) (model.Response, int, error) {
 	attempt := &callAttempt{started: time.Now()}
 	response, err := c.respondStream(context.WithValue(ctx, callAttemptKey{}, attempt), input, attempt)
 	if setupErr := (SetupError{}); errors.As(err, &setupErr) {
-		return response, err
+		return response, 0, err
 	}
 	duration := time.Since(attempt.started)
 	outcome, providerErr := modelCallOutcome(ctx, err)
@@ -418,7 +503,7 @@ func (c Client) RespondStream(ctx context.Context, input model.Request) (model.R
 			Duration:          duration,
 		})
 	}
-	return response, err
+	return response, attempt.statusCode, err
 }
 
 func (c Client) respondStream(

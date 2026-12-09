@@ -117,6 +117,43 @@ func TestModelProviderConfigRoutesBackAgentConfigCompilation(t *testing.T) {
 		len(testutil.RequireType[map[string]any](t, replacedHeadersConfig["secret_headers"])) != 0 {
 		t.Fatalf("provider headers were not replaced: %+v", replacedHeadersConfig)
 	}
+	require.Equal(t, []any{}, headersConfig["fallback_credential_secret_ids"])
+	createGenericSecret := func(name string) string {
+		return testutil.RequireType[string](t, requestJSONWithHeaders(t, handler, http.MethodPost,
+			"/api/v1/orgs/"+project.OrgID+"/secrets",
+			`{"owner":{"kind":"org"},"name":"`+name+`","material":{"kind":"generic","value":"sk-`+name+`"}}`, "",
+			http.StatusCreated, authHeaders(project.AdminToken))["id"])
+	}
+	firstFallbackID := createGenericSecret("fallback-one")
+	secondFallbackID := createGenericSecret("fallback-two")
+	fallbackConfig := createdModelProviderConfig(t, requestJSONWithHeaders(t, handler, http.MethodPost,
+		"/api/v1/orgs/"+project.OrgID+"/model-provider-configs",
+		`{"name":"openai-fallbacks","preset":"openai","credential_secret_id":"`+secretID+
+			`","fallback_credential_secret_ids":["`+firstFallbackID+`","`+secondFallbackID+`"]}`, "",
+		http.StatusCreated, authHeaders(project.AdminToken)))
+	require.Equal(t, []any{firstFallbackID, secondFallbackID}, fallbackConfig["fallback_credential_secret_ids"])
+	fallbackConfigPath := "/api/v1/orgs/" + project.OrgID + "/model-provider-configs/" +
+		testutil.RequireType[string](t, fallbackConfig["id"])
+	for _, body := range []string{
+		`{"fallback_credential_secret_ids":["` + secretID + `"]}`,
+		`{"fallback_credential_secret_ids":["` + firstFallbackID + `","` + firstFallbackID + `"]}`,
+	} {
+		requestJSONWithHeaders(t, handler, http.MethodPut, fallbackConfigPath, body, "", http.StatusBadRequest,
+			authHeaders(project.AdminToken))
+	}
+	requestJSONWithHeaders(t, handler, http.MethodDelete, "/api/v1/orgs/"+project.OrgID+"/secrets/"+firstFallbackID,
+		"", "", http.StatusNoContent, authHeaders(project.AdminToken))
+	requestJSONWithHeaders(t, handler, http.MethodPut, fallbackConfigPath, `{"request_timeout_ms":120000}`, "",
+		http.StatusOK, authHeaders(project.AdminToken))
+	deletedFallback := requestJSONWithHeaders(t, handler, http.MethodPut, fallbackConfigPath,
+		`{"fallback_credential_secret_ids":["`+secondFallbackID+`","`+firstFallbackID+`"]}`, "", http.StatusNotFound,
+		authHeaders(project.AdminToken))
+	deletedFallbackMessage, _ := deletedFallback["error"].(string)
+	require.Contains(t, deletedFallbackMessage, "fallback_credential_secret_ids[1] no longer exists")
+	replacedFallbacks := requestJSONWithHeaders(t, handler, http.MethodPut, fallbackConfigPath,
+		`{"fallback_credential_secret_ids":["`+secondFallbackID+`"]}`, "", http.StatusOK,
+		authHeaders(project.AdminToken))
+	require.Equal(t, []any{secondFallbackID}, replacedFallbacks["fallback_credential_secret_ids"])
 	requestJSONWithHeaders(
 		t,
 		handler,

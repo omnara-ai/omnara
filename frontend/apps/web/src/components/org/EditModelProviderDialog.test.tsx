@@ -29,6 +29,7 @@ const provider = {
   auth_kind: 'bearer_token',
   auth_options: {},
   credential_secret_id: fakeId('sec'),
+  fallback_credential_secret_ids: [],
   headers: { 'X-Team': 'platform' },
   secret_headers: { 'X-Gateway-Key': gatewaySecretId },
   created_at: timestamp,
@@ -85,8 +86,99 @@ it('replaces provider headers with the edited rows', async () => {
       endpoint_path: provider.endpoint_path,
       request_timeout_ms: provider.request_timeout_ms,
       idle_timeout_ms: provider.idle_timeout_ms,
+      fallback_credential_secret_ids: [],
       headers: { 'X-Org': 'acme' },
       secret_headers: { 'X-Gateway-Key': gatewaySecretId },
     },
   ])
+})
+
+it('saves the fallback keys in their listed order', async () => {
+  const firstFallbackId = `sec_${'c'.repeat(26)}`
+  const secondFallbackId = `sec_${'d'.repeat(26)}`
+  const withFallbacks = {
+    ...provider,
+    fallback_credential_secret_ids: [firstFallbackId, secondFallbackId],
+  } satisfies ModelProviderConfig
+  const api = fakeApi([
+    { method: 'PUT', path: providerPath, respond: () => jsonResponse(withFallbacks) },
+  ])
+  const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', fetch: api.fetch })
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const onOpenChange = vi.fn()
+  await act(async () => {
+    dom.root.render(
+      <OmnaraClientProvider client={client}>
+        <QueryClientProvider client={queryClient}>
+          <EditModelProviderDialog
+            open
+            onOpenChange={onOpenChange}
+            orgId={provider.org_id}
+            provider={withFallbacks}
+          />
+        </QueryClientProvider>
+      </OmnaraClientProvider>,
+    )
+    await Promise.resolve()
+  })
+
+  await act(async () => {
+    button('Add fallback').click()
+    await Promise.resolve()
+  })
+  expect(button('Save changes').disabled).toBe(true)
+  await act(async () => {
+    button('Remove fallback 3').click()
+    await Promise.resolve()
+  })
+  await act(async () => {
+    button('Remove fallback 1').click()
+    await Promise.resolve()
+  })
+  await act(async () => {
+    button('Save changes').click()
+    await Promise.resolve()
+  })
+
+  await waitForUI(() => {
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+  expect(api.requestsTo('PUT', providerPath).map((request) => request.body)).toMatchObject([
+    { fallback_credential_secret_ids: [secondFallbackId] },
+  ])
+})
+
+it('stops adding fallback keys at the API limit', async () => {
+  const atLimit = {
+    ...provider,
+    fallback_credential_secret_ids: Array.from(
+      { length: 10 },
+      (_, index) => `sec_${String.fromCharCode(99 + index).repeat(26)}`,
+    ),
+  } satisfies ModelProviderConfig
+  const api = fakeApi([])
+  const client = createOmnaraClient({ baseUrl: 'https://omnara.test/api/v1', fetch: api.fetch })
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  await act(async () => {
+    dom.root.render(
+      <OmnaraClientProvider client={client}>
+        <QueryClientProvider client={queryClient}>
+          <EditModelProviderDialog
+            open
+            onOpenChange={vi.fn()}
+            orgId={provider.org_id}
+            provider={atLimit}
+          />
+        </QueryClientProvider>
+      </OmnaraClientProvider>,
+    )
+    await Promise.resolve()
+  })
+
+  expect(button('Add fallback').disabled).toBe(true)
+  await act(async () => {
+    button('Remove fallback 10').click()
+    await Promise.resolve()
+  })
+  expect(button('Add fallback').disabled).toBe(false)
 })

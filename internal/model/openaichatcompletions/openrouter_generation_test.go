@@ -3,11 +3,13 @@ package openaichatcompletions
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/omnara-ai/omnara/internal/model"
+	"github.com/omnara-ai/omnara/internal/model/route"
 	"github.com/omnara-ai/omnara/internal/modelenvelope"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 )
@@ -210,4 +212,78 @@ func TestOpenRouterGenerationLookupReportsRetryAfter(t *testing.T) {
 	require.Equal(t, http.StatusTooManyRequests, providerErr.StatusCode)
 	require.NotNil(t, providerErr.RetryAfter)
 	require.Equal(t, new(int64(60)), providerErr.RetryAfter.DeltaSeconds)
+}
+
+func TestOpenRouterGenerationLookupTriesEachCredential(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		statuses   map[string]int
+		wantKeys   []string
+		wantErr    error
+		wantStatus int
+	}{
+		{
+			name:     "a later key that sees the generation answers",
+			statuses: map[string]int{"k1": http.StatusTooManyRequests, "k2": http.StatusInternalServerError},
+			wantKeys: []string{"k1", "k2", "k3"},
+		},
+		{
+			name: "a rate limit is preferred so its retry delay is honored",
+			statuses: map[string]int{
+				"k1": http.StatusNotFound, "k2": http.StatusUnauthorized, "k3": http.StatusTooManyRequests,
+			},
+			wantKeys:   []string{"k1", "k2", "k3"},
+			wantStatus: http.StatusTooManyRequests,
+		},
+		{
+			name: "not found is preferred over other errors",
+			statuses: map[string]int{
+				"k1": http.StatusUnauthorized, "k2": http.StatusNotFound, "k3": http.StatusInternalServerError,
+			},
+			wantKeys: []string{"k1", "k2", "k3"},
+			wantErr:  model.ErrGenerationUsageNotFound,
+		},
+		{
+			name: "the first error is returned otherwise",
+			statuses: map[string]int{
+				"k1": http.StatusUnauthorized, "k2": http.StatusInternalServerError, "k3": http.StatusForbidden,
+			},
+			wantKeys:   []string{"k1", "k2", "k3"},
+			wantStatus: http.StatusUnauthorized,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var keys []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				key := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+				keys = append(keys, key)
+				if status := test.statuses[key]; status != 0 {
+					w.WriteHeader(status)
+					return
+				}
+				_, _ = w.Write([]byte(`{"data":{"total_cost":0.01,"is_byok":false,"cancelled":true,` +
+					`"cache_discount":null,"native_tokens_prompt":10,"native_tokens_cached":0}}`))
+			}))
+			defer server.Close()
+			client := testRespondClient(server)
+			client.APIVariant = modelprotocol.APIVariantOpenRouter
+			client.Auth = nil
+			client.Credentials = []route.Auth{
+				route.BearerToken{Token: "k1"}, route.BearerToken{Token: "k2"}, route.BearerToken{Token: "k3"},
+			}
+			got, err := client.LookupGenerationUsage(t.Context(), "gen-1")
+			require.Equal(t, test.wantKeys, keys)
+			switch {
+			case test.wantErr != nil:
+				require.ErrorIs(t, err, test.wantErr)
+			case test.wantStatus != 0:
+				providerErr, ok := model.ClassifyError(err)
+				require.True(t, ok, "error = %v", err)
+				require.Equal(t, test.wantStatus, providerErr.StatusCode)
+			default:
+				require.NoError(t, err)
+				require.Equal(t, modelenvelope.ProviderReportedCostUSD("0.01"), got.ProviderReportedCostUSD)
+			}
+		})
+	}
 }

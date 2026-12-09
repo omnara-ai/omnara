@@ -34,8 +34,6 @@ const (
 	preSendErrorCodePrepareModelRequestFailed = "prepare_model_request_failed"
 )
 
-const minimumAffordableOutputTokens = 8_192
-
 type modelStep struct {
 	State               modelStepState
 	Context             executionstore.ModelCallContextRecord
@@ -312,10 +310,9 @@ func (e AgentExecutor) executeModelStep(
 	}
 	response, err := client.Respond(callCtx, request)
 	resent := false
-	if providerErr, ok := model.ClassifyError(err); ok && providerErr.AffordableOutputTokens != nil &&
-		*providerErr.AffordableOutputTokens >= minimumAffordableOutputTokens {
+	if affordableOutputTokens, ok := model.AffordableOutputTokens(err); ok {
 		retryPolicy := policy
-		retryPolicy.MaxOutputTokens = *providerErr.AffordableOutputTokens
+		retryPolicy.MaxOutputTokens = affordableOutputTokens
 		if retry, retryErr := model.PrepareForSend(ctx, client, model.PrepareForSendInput{
 			Context: bundle, Policy: retryPolicy, ErrorSource: modelErrorSourceForClient(client),
 		}); retryErr == nil {
