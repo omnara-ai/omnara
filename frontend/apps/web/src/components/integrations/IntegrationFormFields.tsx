@@ -49,7 +49,7 @@ export function IntegrationLauncherFields({
         description={
           github
             ? undefined
-            : 'A mention starts the selected profile. Select several to let people choose.'
+            : 'A mention starts the selected profile. If you select multiple profiles, the bot asks which one to use in the thread.'
         }
         disabled={disabled || (github && !values.launcher)}
       />
