@@ -31,7 +31,8 @@ func TestAssistantConfigEditsAndUpgrade(t *testing.T) {
 	granted := testutil.RequireType[map[string]any](t, testutil.RequireType[[]any](t, grants["data"])[0])
 	model := testutil.RequireType[map[string]any](t, granted["model"])
 	orgPath := "/api/v1/orgs/" + project.OrgID
-	modelsPath := orgPath + "/model-provider-configs/" + testutil.RequireType[string](t, model["model_provider_config_id"]) + "/models"
+	providerID := testutil.RequireType[string](t, model["model_provider_config_id"])
+	modelsPath := orgPath + "/model-provider-configs/" + providerID + "/models"
 	other := requestJSONWithHeaders(t, handler, "POST", modelsPath,
 		`{"name":"other","provider_model_slug":"other","context_window_tokens":128000,"max_output_tokens":8192,"default_max_output_tokens":4096}`,
 		"", 201, headers)
@@ -70,7 +71,8 @@ func TestAssistantConfigEditsAndUpgrade(t *testing.T) {
 		data, err := json.Marshal(edits)
 		require.NoError(t, err)
 		body := fmt.Sprintf(`{"targets":[{"type":"agent","agent_id":%q}],"edits":%s}`, agentID, data)
-		res := requestJSONWithHeaders(t, handler, "POST", project.ProjectPath+"/agent-configs/edit", body, "", http.StatusOK, memberHeaders)
+		res := requestJSONWithHeaders(t, handler, "POST", project.ProjectPath+"/agent-configs/edit",
+			body, "", http.StatusOK, memberHeaders)
 		return testutil.RequireType[map[string]any](t, testutil.RequireType[[]any](t, res["data"])[0])
 	}
 	editSource := func(source string, edits ...agentconfig.Edit) string {
@@ -87,7 +89,8 @@ func TestAssistantConfigEditsAndUpgrade(t *testing.T) {
 	save(source, http.StatusForbidden)
 	setRole("developer")
 
-	machine := requestJSONWithHeaders(t, handler, "POST", orgPath+"/machines", `{"display_name":"assistant-machine"}`, "", http.StatusCreated, headers)
+	machine := requestJSONWithHeaders(t, handler, "POST", orgPath+"/machines",
+		`{"display_name":"assistant-machine"}`, "", http.StatusCreated, headers)
 	requestJSONWithHeaders(t, handler, "POST", project.ProjectPath+"/machine-grants",
 		fmt.Sprintf(`{"machine_id":%q}`, machine["id"]), "", http.StatusCreated, headers)
 	result := edit(
@@ -97,13 +100,15 @@ func TestAssistantConfigEditsAndUpgrade(t *testing.T) {
 	require.Equal(t, "updated", result["status"], result)
 	source, _, _ = current()
 	wantSource := editSource(source,
-		agentconfig.Edit{Type: "set", Path: "/machine_sources", Value: []byte(`[{"machine_name":"assistant-machine","cwd":"/workspace"}]`)},
+		agentconfig.Edit{Type: "set", Path: "/machine_sources",
+			Value: []byte(`[{"machine_name":"assistant-machine","cwd":"/workspace"}]`)},
 		agentconfig.Edit{Type: "set", Path: "/model/default_max_output_tokens", Value: []byte(`2048`)},
 		agentconfig.Edit{Type: "set", Path: "/code_mode", Value: []byte(`{"enabled":true}`)},
 	)
 	save(wantSource, http.StatusOK)
 	_, wantCompiled, _ := current()
-	require.Equal(t, mustPublicHTTPID(t, publicid.KindConfiguredModel, testutil.RequireType[string](t, other["id"])), wantCompiled.Model.ConfiguredModelID)
+	otherID := testutil.RequireType[string](t, other["id"])
+	require.Equal(t, mustPublicHTTPID(t, publicid.KindConfiguredModel, otherID), wantCompiled.Model.ConfiguredModelID)
 	require.Equal(t, "https://docs.example.com/mcp", wantCompiled.MCP["docs"].URL)
 	require.True(t, wantCompiled.Tools["run_command"].Enabled)
 	require.Equal(t, new(2048), wantCompiled.Model.DefaultMaxOutputTokens)
@@ -114,7 +119,8 @@ func TestAssistantConfigEditsAndUpgrade(t *testing.T) {
 		{Type: "set", Path: "/tools/dashboard_click/description", Value: []byte(`"different"`)},
 		{Type: "remove", Path: "/tools/dashboard_point_at"},
 		{Type: "set", Path: "/tools/run_command", Value: []byte(`{}`)},
-		{Type: "set", Path: "/tools/lookup", Value: []byte(`{"type":"custom","description":"Look up a record","input_schema":{"type":"object"}}`)},
+		{Type: "set", Path: "/tools/lookup",
+			Value: []byte(`{"type":"custom","description":"Look up a record","input_schema":{"type":"object"}}`)},
 	} {
 		result := edit(change)
 		require.Equal(t, "failed", result["status"], change.Path)
@@ -139,7 +145,8 @@ func TestAssistantConfigEditsAndUpgrade(t *testing.T) {
 		result := edit(userEdit)
 		require.Equal(t, "updated", result["status"], result)
 		previousConfigID = testutil.RequireType[string](t, result["current_config_id"])
-		compiled, err := agentconfigcompile.Compile(ctx, project.Store, orgID, projectID, agentconfig.CompileOptions{}, format, source)
+		compiled, err := agentconfigcompile.Compile(ctx, project.Store, orgID, projectID,
+			agentconfig.CompileOptions{}, format, source)
 		require.NoError(t, err)
 		return compiled.CreateInput(projectID), nil
 	})
@@ -161,7 +168,8 @@ func TestAssistantConfigEditsAndUpgrade(t *testing.T) {
 	require.Equal(t, wantCompiled, compiled)
 	require.Equal(t, orglifecycle.AssistantDefinitionVersion, version)
 	staleSave := requestJSONWithHeaders(t, handler, "POST", project.ProjectPath+"/agents/"+agentID+"/config",
-		fmt.Sprintf(`{"source_format":"yaml","source":%s,"expected_current_config_id":%q}`, quotedJSONString(oldSource), previousConfigID),
+		fmt.Sprintf(`{"source_format":"yaml","source":%s,"expected_current_config_id":%q}`,
+			quotedJSONString(oldSource), previousConfigID),
 		"", http.StatusConflict, memberHeaders)
 	require.Equal(t, "state_transition_conflict", staleSave["code"])
 
@@ -169,7 +177,7 @@ func TestAssistantConfigEditsAndUpgrade(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, pass.Updated)
 
-	requestJSONWithHeaders(t, handler, "PUT", modelsPath+"/"+testutil.RequireType[string](t, other["id"]),
+	requestJSONWithHeaders(t, handler, "PUT", modelsPath+"/"+otherID,
 		`{"name":"renamed"}`, "", http.StatusOK, headers)
 	_, err = pool.Exec(ctx, `UPDATE agents SET omnara_assistant_definition_version=$2 WHERE id=$1`, agentUUID, version-1)
 	require.NoError(t, err)
@@ -189,7 +197,8 @@ func TestAssistantConfigEditsAndUpgrade(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, bindings, 1)
 	require.Equal(t, executionstore.AgentMachineBindingStateAttached, bindings[0].State)
-	require.Equal(t, mustPublicHTTPID(t, publicid.KindMachine, testutil.RequireType[string](t, machine["id"])), bindings[0].MachineID)
+	machineID := testutil.RequireType[string](t, machine["id"])
+	require.Equal(t, mustPublicHTTPID(t, publicid.KindMachine, machineID), bindings[0].MachineID)
 	membership := requestJSONWithHeaders(t, handler, "GET", orgPath+"/members/me", "", "", http.StatusOK, headers)
 	require.Equal(t, map[string]any{"agent_id": agentID, "project_id": project.ProjectID}, membership["assistant"])
 }
