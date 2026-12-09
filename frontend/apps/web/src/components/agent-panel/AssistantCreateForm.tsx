@@ -32,7 +32,12 @@ export function AssistantCreateForm({
   quiet?: boolean
 }) {
   const { create, pending, createAssistant } = actions
-  const query = useProjectModelGrants(org.id, project.id, { sort: 'created_at', pageSize: 100 })
+  const expanded = use(AssistantSetupExpanded)
+  const query = useProjectModelGrants(org.id, project.id, {
+    sort: 'created_at',
+    pageSize: 100,
+    preloadOnly: !expanded,
+  })
   const choice = useAssistantChoice(useInfiniteQueryItems(query), query, {
     itemID: (item) => item.model.id,
     eligible: (item) => item.grant.project_id === project.id && item.supports_tools,
@@ -43,7 +48,7 @@ export function AssistantCreateForm({
   const canAdd = canManageOrg(org.role) && project.access.can_manage_access
   const creation = useProjectModelCreation(org.id, {
     enabled: canAdd && choice.empty,
-    preloadOnly: !use(AssistantSetupExpanded),
+    preloadOnly: !expanded,
   })
   if (canAdd && creation.open)
     return (
@@ -80,9 +85,12 @@ export function AssistantCreateForm({
       )
     if (creation.error)
       return (
-        <Button variant="outline" onClick={() => void creation.retry()}>
-          Retry loading model providers
-        </Button>
+        <div role="alert" className="space-y-2 text-center text-sm">
+          <p>Could not load model providers.</p>
+          <Button variant="outline" onClick={() => void creation.retry()}>
+            Try again
+          </Button>
+        </div>
       )
     return (
       <Button

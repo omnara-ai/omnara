@@ -2,18 +2,14 @@ import { useCreateAssistantAgent, useUpdateCurrentOrgMembership } from '@omnara/
 import type { CurrentOrgMembership } from '@omnara/sdk'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-export function useAssistantSetup(
-  orgID: string,
-  membership: CurrentOrgMembership | undefined,
-  confirming = false,
-) {
+export function useAssistantSetup(orgID: string, membership: CurrentOrgMembership | undefined) {
   const create = useCreateAssistantAgent(orgID)
   const update = useUpdateCurrentOrgMembership(orgID)
-  const [initialSetup, setInitialSetup] = useState<CurrentOrgMembership>()
+  const [initialSetup, setInitialSetup] = useState(false)
   const submitting = useRef(false)
   const attempt = create.isSuccess ? undefined : create.variables
   const pending = create.isPending || update.isPending
-  const keepSetup = create.isPending && initialSetup != null && (confirming || membership != null)
+  const creating = create.isPending && initialSetup
   const { reset: resetCreate } = create
   const { reset: resetUpdate } = update
   const reset = useCallback(() => {
@@ -24,11 +20,12 @@ export function useAssistantSetup(
   const selectedAgentID = membership && (membership.assistant?.agent_id ?? null)
   const previousSelection = useRef(selectedAgentID)
   useEffect(() => {
-    if (pending || selectedAgentID === undefined || selectedAgentID === previousSelection.current)
-      return
-    previousSelection.current = selectedAgentID
-    reset()
-  }, [pending, selectedAgentID, reset])
+    if (pending) return
+    if (selectedAgentID !== undefined && selectedAgentID !== previousSelection.current) {
+      previousSelection.current = selectedAgentID
+      reset()
+    } else if (create.isSuccess) resetCreate()
+  }, [pending, selectedAgentID, reset, create.isSuccess, resetCreate])
 
   function releaseSubmit() {
     submitting.current = false
@@ -37,7 +34,7 @@ export function useAssistantSetup(
   function createAssistant(projectID: string, modelID: string) {
     if (pending || submitting.current) return
     submitting.current = true
-    setInitialSetup(membership?.assistant == null ? membership : undefined)
+    setInitialSetup(membership?.assistant == null)
     resetUpdate()
     const retry = attempt?.project_id === projectID && attempt.model_id === modelID
     void create
@@ -56,7 +53,8 @@ export function useAssistantSetup(
     pending,
     reset,
     createAssistant,
-    membership: keepSetup ? initialSetup : membership,
+    creating,
+    membership: creating && membership?.assistant != null ? undefined : membership,
     created: create.isSuccess && create.data.agent_id === membership?.assistant?.agent_id,
   }
 }

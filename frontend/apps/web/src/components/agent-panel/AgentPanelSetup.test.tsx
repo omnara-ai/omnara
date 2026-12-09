@@ -10,6 +10,7 @@ import {
 } from '@omnara/sdk'
 import { getCurrentOrgMembershipQueryKey, getCurrentUserQueryKey } from '@omnara/sdk/tanstack'
 import {
+  createControlledPromise,
   createMemoryHistory,
   createRootRoute,
   createRoute,
@@ -19,6 +20,7 @@ import {
 import { act } from 'react'
 import { beforeEach, expect, it, vi } from 'vitest'
 
+import { AssistantSlot } from '@/components/overview/AssistantSlot'
 import { fakeApi, type FakeRoute, jsonResponse, neverResponds } from '@/test/fake-api'
 import { currentUser, currentUserOrg, fakeId, projectModelGrant } from '@/test/fixtures'
 import { renderIntegration } from '@/test/integration-render'
@@ -81,7 +83,11 @@ function connectedTo(project: VisibleProject): CurrentOrgMembership {
   }
 }
 
-async function render(routes: FakeRoute[], role = org.role, inPanel = false) {
+async function render(
+  routes: FakeRoute[],
+  role = org.role,
+  surface: 'form' | 'panel' | 'overview' = 'form',
+) {
   const api = fakeApi([
     ...routes,
     {
@@ -120,16 +126,20 @@ async function render(routes: FakeRoute[], role = org.role, inPanel = false) {
       <AgentPanelSetup org={{ ...org, role }} membership={query.data} actions={actions} />
     )
   }
-  if (inPanel) {
+  if (surface !== 'form') {
+    const overview = surface === 'overview'
+    const path = overview ? '/' : '/agents'
     cache.setQueryData(getCurrentUserQueryKey({ client }), currentUser([org]))
-    const root = createRootRoute({ component: () => <AgentPanel org={org}>{null}</AgentPanel> })
+    const root = createRootRoute({
+      component: () => <AgentPanel org={org}>{overview && <AssistantSlot />}</AgentPanel>,
+    })
     const router = createRouter({
-      history: createMemoryHistory({ initialEntries: ['/agents'] }),
-      routeTree: root.addChildren([createRoute({ getParentRoute: () => root, path: '/agents' })]),
+      history: createMemoryHistory({ initialEntries: [path] }),
+      routeTree: root.addChildren([createRoute({ getParentRoute: () => root, path })]),
     })
     rerender(<RouterProvider router={router} />)
     await act(() => router.load())
-    await click(button('Assistant'))
+    await click(button(overview ? 'Set up assistant' : 'Assistant'))
     await act(() => vi.dynamicImportSettled())
   } else rerender(<Harness />)
   return { ...api, cache, membershipKey }
@@ -201,7 +211,7 @@ it('keeps creation pending across reopening and retries a lost response with the
       },
     ],
     org.role,
-    true,
+    'panel',
   )
   expect(document.getElementById('panel-organization')).toBeNull()
   await waitForUI(() => {
@@ -331,6 +341,92 @@ it.each([
   },
 )
 
+it('keeps setup private after a denial even if creation finishes late', async () => {
+  const create = createControlledPromise<Response>()
+  let denied = true
+  const api = await render(
+    [
+      { method: 'POST', path: createPath, respond: () => create },
+      {
+        method: 'GET',
+        path: membershipPath,
+        respond: () => (denied ? jsonResponse({ error: 'Denied' }, 403) : neverResponds()),
+      },
+    ],
+    org.role,
+    'overview',
+  )
+  await waitForUI(() => {
+    expect(button('Create assistant')?.disabled).toBe(false)
+  })
+  await click(button('Create assistant'))
+  await act(() => api.cache.refetchQueries({ queryKey: api.membershipKey }))
+  await waitForUI(() => {
+    expect(document.getElementById('panel-project')).toBeNull()
+  })
+  denied = false
+  await act(async () => {
+    create.resolve(jsonResponse({ agent_id: agent.id }))
+    await create
+  })
+  await waitForUI(() => {
+    expect(api.requestsTo('GET', membershipPath)).toHaveLength(2)
+    expect(dom.container.textContent).toContain('Finishing setup…')
+  })
+  expect(document.getElementById('panel-project')).toBeNull()
+})
+
+it('does not open chat when another tab selects a previously unconfirmed creation', async () => {
+  const api = await render(
+    [{ method: 'POST', path: createPath, respond: () => jsonResponse({ agent_id: agent.id }) }],
+    org.role,
+    'overview',
+  )
+  await waitForUI(() => {
+    expect(button('Create assistant')?.disabled).toBe(false)
+  })
+  await click(button('Create assistant'))
+  await waitForUI(() => {
+    expect(api.requestsTo('GET', membershipPath)).toHaveLength(1)
+    expect(button('Create assistant')?.disabled).toBe(false)
+  })
+  membership = connectedTo(first)
+  await act(() => api.cache.refetchQueries({ queryKey: api.membershipKey }))
+  await waitForUI(() => {
+    expect(button('Create assistant')).toBeUndefined()
+  })
+  expect(dom.container.querySelector('dialog')?.open).toBe(false)
+})
+
+it('leaves paginated setup lists idle after the Overview card closes', async () => {
+  const path = `/api/v1/orgs/${org.id}/agents`
+  const api = await render(
+    [
+      {
+        method: 'GET',
+        path,
+        respond: ({ url }) =>
+          url.searchParams.has('cursor')
+            ? jsonResponse({ data: [agent], next_cursor: null })
+            : jsonResponse({ data: [], next_cursor: 'next' }),
+      },
+    ],
+    org.role,
+    'overview',
+  )
+  await waitForUI(() => {
+    expect(button('Load more assistants')).toBeDefined()
+  })
+  await click(button('Load more assistants'))
+  await waitForUI(() => {
+    expect(dom.container.textContent).toContain(agent.name)
+  })
+  await click(button('Close'))
+  await act(() => api.cache.invalidateQueries())
+  expect(api.requestsTo('GET', path)).toHaveLength(2)
+  expect(api.requestsTo('GET', grantsPath)).toHaveLength(1)
+})
+
 it('shows existing assistants loading while creation stays available', async () => {
   await render([{ method: 'GET', path: `/api/v1/orgs/${org.id}/agents`, respond: neverResponds }])
   await waitForUI(() => {
@@ -386,7 +482,7 @@ it('clears a failed creation after connecting to an assistant from another proje
       },
     ],
     org.role,
-    true,
+    'panel',
   )
   const selected = () =>
     [...dom.container.querySelectorAll('button')].find((item) =>

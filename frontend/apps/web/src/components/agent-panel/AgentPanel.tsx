@@ -63,7 +63,6 @@ function useOwnMembership(orgID: string) {
   return {
     userID: me.user.id,
     membership: identified ? readable : undefined,
-    confirming: identified && query.isPending,
     pending:
       query.isPending ||
       (otherUser != null && (settled !== otherUser || fetchingUser || query.isFetching)),
@@ -88,7 +87,7 @@ function Panel({
   session,
 }: PanelProps & { session: ReturnType<typeof useOwnMembership> }) {
   const { userID, pending, refetchMembership, recheck } = session
-  const actions = useAssistantSetup(org.id, session.membership, session.confirming)
+  const actions = useAssistantSetup(org.id, session.membership)
   const { membership } = actions
   const assistant = membership?.assistant ?? null
   const prompt = useOverviewPrompt(membership)
@@ -106,7 +105,7 @@ function Panel({
   const { projectId } = useParams({ strict: false })
   const setup =
     membership == null ? (
-      <Unavailable pending={pending} retry={retry} />
+      <AssistantStatusView creating={actions.creating} pending={pending} retry={retry} />
     ) : (
       <CatchBoundary
         getResetKey={() => assistant?.agent_id ?? 'setup'}
@@ -140,6 +139,7 @@ function Panel({
           promptVisible,
           setOverviewLauncher,
           setupBoundsRef,
+          creating: actions.creating,
           setup: inline && (!pending || actions.pending) ? setup : null,
         }}
       >
@@ -256,7 +256,7 @@ function PanelContents({
         setup
       ) : (
         <div className="p-4">
-          <Unavailable pending={details.isPending} retry={retry} />
+          <AssistantStatusView pending={details.isPending} retry={retry} />
         </div>
       )
     return (
@@ -311,7 +311,16 @@ function PanelContents({
   )
 }
 
-function Unavailable({ pending, retry }: { pending: boolean; retry: () => void }) {
+function AssistantStatusView({
+  creating = false,
+  pending,
+  retry,
+}: {
+  creating?: boolean
+  pending: boolean
+  retry: () => void
+}) {
+  if (creating) return <AssistantStatus>Finishing setup…</AssistantStatus>
   if (pending) return <p className="text-muted-foreground text-sm">Loading assistant…</p>
   return (
     <div className="flex flex-col items-center gap-3 text-center">

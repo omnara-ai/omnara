@@ -13,6 +13,7 @@ export interface AssistantLaunch {
   send: Ask | null
   promptVisible: boolean
   setOverviewLauncher: (form: HTMLFormElement | null) => void
+  creating: boolean
   setupBoundsRef: RefObject<DOMRect | null>
   setup: ReactNode
 }

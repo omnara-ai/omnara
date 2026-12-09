@@ -183,6 +183,7 @@ export function useFloatingWindow(
     () =>
       router.subscribe('onBeforeNavigate', ({ hrefChanged }) => {
         if (!hrefChanged) return
+        setupBoundsRef.current = null
         const origin = previousHome.current === 'bar' ? expandedLauncher : launcher.current
         departure.current =
           latest.current.open || motion.morphing ? null : (origin?.getBoundingClientRect() ?? null)
@@ -208,6 +209,7 @@ export function useFloatingWindow(
     if (previous !== 'orb' && previous !== 'bar') {
       glideFrom.current =
         home === 'bar' && created && router.state.status === 'idle' ? setupBoundsRef.current : null
+      setupBoundsRef.current = null
       if (glideFrom.current != null) setSaved({ ...latest.current, open: true })
       return
     }

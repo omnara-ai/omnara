@@ -1,11 +1,12 @@
 import { useOrgAgents, useVisibleProjectsList } from '@omnara/react'
 import type { CurrentOrgMembership, CurrentUserOrg, VisibleProject } from '@omnara/sdk'
-import { useState } from 'react'
+import { use, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Field, FieldLabel } from '@/components/ui/field'
 import { useInfiniteQueryItems } from '@/hooks/use-infinite-query-items'
 
+import { AssistantSetupExpanded } from './assistant-launch-context'
 import { AssistantCreateForm } from './AssistantCreateForm'
 import { AssistantStatus } from './AssistantIntro'
 import { ProjectPicker, useAssistantChoice } from './pickers'
@@ -29,7 +30,7 @@ export function AgentPanelSetup({
     projectID: attempt?.project_id ?? preferredProjectID,
     modelID: attempt?.model_id,
   })
-  const projectsQuery = useVisibleProjectsList(org.id)
+  const projectsQuery = useVisibleProjectsList(org.id, { enabled: use(AssistantSetupExpanded) })
   const projects = useInfiniteQueryItems(projectsQuery)
   const choice = useAssistantChoice(projects, projectsQuery, {
     itemID: (project) => project.id,
@@ -176,6 +177,7 @@ function AssistantHistory({
     filters: { omnara_assistants_only: true },
     sort: '-updated_at',
     poll: false,
+    preloadOnly: !use(AssistantSetupExpanded),
   })
   const agents = useInfiniteQueryItems(query)
   if (heading != null && query.isSuccess && !query.hasNextPage && agents.length === 0) return null

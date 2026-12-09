@@ -17,21 +17,24 @@ export function AssistantSlot() {
 }
 
 function SetupCard({ launch }: { launch: AssistantLaunch }) {
-  const { setup, setupBoundsRef } = launch
-  const ready = launch.membership != null
+  const { setup, setupBoundsRef, creating } = launch
+  const ready = launch.membership != null || creating
   const [open, setOpen] = useState(false)
   const card = useRef<HTMLDivElement>(null)
   const body = useId()
   useLayoutEffect(() => {
     const element = card.current
     setupBoundsRef.current = null
-    if (!open || element == null) return
+    if (!creating || element == null) return
+    const bounds = element.getBoundingClientRect()
+    setupBoundsRef.current = bounds
+    element.style.minHeight = `${String(bounds.height)}px`
     return () => {
-      setupBoundsRef.current = element.getBoundingClientRect()
+      element.style.minHeight = ''
     }
-  }, [open, setupBoundsRef])
+  }, [creating, setupBoundsRef])
   return (
-    <AuroraPanel ref={card}>
+    <AuroraPanel ref={open ? card : null}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-4 p-4 sm:p-5">
         <BrandMark className="size-9" />
         <div className="min-w-0 flex-1">
@@ -46,6 +49,8 @@ function SetupCard({ launch }: { launch: AssistantLaunch }) {
             aria-expanded={open}
             aria-controls={body}
             onClick={() => {
+              setupBoundsRef.current = null
+              if (card.current) card.current.style.minHeight = ''
               setOpen(!open)
             }}
           >
