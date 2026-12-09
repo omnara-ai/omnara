@@ -154,7 +154,9 @@ function InlineNewSecretFields({
         {label}
       </span>
       <div role="group" aria-labelledby={headingId} className="grid gap-3 rounded-md border p-3">
-        <div className="grid gap-3">
+        <div
+          className={kind === 'generic' ? 'grid gap-3 @lg/credentials:grid-cols-2' : 'grid gap-3'}
+        >
           <Field>
             <FieldLabel htmlFor={`${headingId}-name`}>Secret name</FieldLabel>
             <Input

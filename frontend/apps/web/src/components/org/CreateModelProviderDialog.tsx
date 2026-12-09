@@ -213,7 +213,7 @@ export function ModelProviderWizard({
           void submitProvider(event)
         }}
       >
-        <FieldGroup>
+        <FieldGroup className={inline ? 'gap-4' : undefined}>
           <ModelProviderTypeSelect
             value={values.provider}
             onValueChange={(nextProvider) => {
@@ -226,7 +226,13 @@ export function ModelProviderWizard({
               if (nextProvider === 'custom') setAdvancedOpen(true)
             }}
           />
-          <div className="grid items-start gap-4 @lg:grid-cols-2">
+          <div
+            className={
+              inline
+                ? '@container/credentials grid gap-4'
+                : 'grid items-start gap-4 @lg:grid-cols-2'
+            }
+          >
             <Field>
               <FieldLabel htmlFor="mp-name">Name</FieldLabel>
               <Input
@@ -296,7 +302,9 @@ export function ModelProviderWizard({
           {statusError(status) && <p className="text-destructive text-sm">{statusError(status)}</p>}
           <DialogFooter
             className={
-              inline ? 'flex-row justify-end' : '-mx-4 border-t px-4 pt-4 sm:-mx-6 sm:px-6'
+              inline
+                ? 'flex-row justify-center sm:justify-center'
+                : '-mx-4 border-t px-4 pt-4 sm:-mx-6 sm:px-6'
             }
           >
             <Button type="button" variant="outline" disabled={providerPending} onClick={onDone}>

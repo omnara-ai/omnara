@@ -129,7 +129,7 @@ export function ConfiguredModelPickerFooter({
     <div
       className={cn(
         'flex flex-wrap items-center gap-3 border-t',
-        inline ? 'pt-3' : '-mx-4 -mb-4 px-4 py-3 sm:-mx-6 sm:-mb-6 sm:px-6 sm:py-4',
+        inline ? 'flex-col pt-3' : '-mx-4 -mb-4 px-4 py-3 sm:-mx-6 sm:-mb-6 sm:px-6 sm:py-4',
       )}
     >
       <ProjectShareChips
@@ -140,7 +140,7 @@ export function ConfiguredModelPickerFooter({
         disabled={submitting}
         isProjectEligible={(project) => project.access.can_manage_access}
       />
-      <div className="ml-auto flex gap-2">
+      <div className={cn('flex gap-2', !inline && 'ml-auto')}>
         {dismissLabel !== undefined && (
           <Button type="button" variant="ghost" disabled={submitting} onClick={onDismiss}>
             {dismissLabel}

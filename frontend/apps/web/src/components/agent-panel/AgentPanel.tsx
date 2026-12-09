@@ -235,8 +235,8 @@ function Panel({
           id="agent-panel"
           aria-label="Assistant"
           className={cn(
-            'bg-background/65 forced-colors:bg-background [@media(prefers-reduced-transparency:reduce)]:bg-background relative m-0 hidden max-h-[40rem] min-h-0 w-full max-w-[27.5rem] min-w-0 flex-col overflow-hidden rounded-2xl border p-0 shadow-xl backdrop-blur-xs outline-none open:flex sm:max-h-[min(40rem,65svh)]',
-            assistant != null && 'flex-1',
+            'bg-background/65 forced-colors:bg-background [@media(prefers-reduced-transparency:reduce)]:bg-background relative m-0 hidden max-h-[48rem] min-h-0 w-full max-w-xl min-w-0 flex-col overflow-hidden rounded-2xl border p-0 shadow-xl backdrop-blur-xs outline-none open:flex',
+            assistant != null && 'max-h-[40rem] flex-1 sm:max-h-[clamp(20rem,100svh-13rem,48rem)]',
           )}
           onCancel={(event) => {
             event.preventDefault()
@@ -385,7 +385,7 @@ function PanelContents({
 function Unavailable({ pending, retry }: { pending: boolean; retry: () => void }) {
   if (pending) return <p className="text-muted-foreground text-sm">Loading assistant…</p>
   return (
-    <div className="flex flex-col items-start gap-3">
+    <div className="flex flex-col items-center gap-3 text-center">
       <p role="alert">Could not load your assistant.</p>
       <Button variant="outline" onClick={retry}>
         Try again
@@ -396,7 +396,7 @@ function Unavailable({ pending, retry }: { pending: boolean; retry: () => void }
 
 function PanelContentError() {
   return (
-    <div className="p-4">
+    <div className="flex flex-col items-center gap-3 p-4 text-center">
       <p role="alert" className="text-destructive text-sm">
         Could not load your assistant.
       </p>

@@ -120,7 +120,7 @@ export function AgentPanelSetup({
       </>
     )
   return (
-    <div className="space-y-4 overflow-y-auto p-4">
+    <div className="flex min-h-0 flex-col gap-4 overflow-y-auto p-4 [&>button]:self-start">
       <div className="flex gap-2" role="group" aria-label="Assistant setup">
         {[true, false].map((mode) => (
           <Button

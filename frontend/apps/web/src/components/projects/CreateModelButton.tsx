@@ -67,13 +67,9 @@ export function ProjectModelCreateForm({
   onDone: () => void
 }) {
   const form = { orgId, defaultProjectIds: [projectId], onDone, inline: true }
-  return (
-    <div className="flex flex-col gap-4 text-left">
-      {providers.length === 0 ? (
-        <ModelProviderWizard {...form} />
-      ) : (
-        <AddConfiguredModelsView {...form} providers={providers} dismissLabel="Cancel" />
-      )}
-    </div>
+  return providers.length === 0 ? (
+    <ModelProviderWizard {...form} />
+  ) : (
+    <AddConfiguredModelsView {...form} providers={providers} dismissLabel="Cancel" />
   )
 }
