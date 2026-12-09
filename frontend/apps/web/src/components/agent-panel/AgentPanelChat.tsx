@@ -17,7 +17,8 @@ import { cancelAgentChatTurn } from '@/components/agents/cancel-agent-chat-turn'
 import { Button } from '@/components/ui/button'
 import { MessageScrollerProvider } from '@/components/ui/message-scroller'
 
-import type { PagePointer } from '../dashboard-actions/page-actions'
+import type { PagePointer as Pointer } from '../dashboard-actions/page-actions'
+import { PagePointer } from '../dashboard-actions/PagePointer'
 import { useAssistantPage, usePageActions } from '../dashboard-actions/usePageActions'
 import { AssistantWelcome } from './AssistantWelcome'
 import type { useAssistantDetails } from './useAssistantDetails'
@@ -29,7 +30,6 @@ export function AgentPanelChat({
   assistant,
   details,
   getContext,
-  onPoint,
   onCloseRef,
 }: {
   onAsk: (ask: { send: Ask } | null) => void
@@ -38,13 +38,13 @@ export function AgentPanelChat({
   assistant: MemberAssistant
   details: ReturnType<typeof useAssistantDetails>
   getContext: (snapshot: () => string) => string
-  onPoint: (pointer: PagePointer) => void
   onCloseRef: RefObject<(() => void) | null>
 }) {
   const { project_id: projectID, agent_id: agentID } = assistant
   const scope = { orgID, projectID, agentID }
   const sender = useRef<Ask | null>(null)
   const [composerBusy, setComposerBusy] = useState(false)
+  const [pointer, setPointer] = useState<Pointer | null>(null)
   const page = useAssistantPage(getContext)
   const chat = useAgentChat(scope, { source: 'web', getContext: page.context })
   const config = useAgentConfig(orgID, projectID, details.agent?.agent.current_config_id)
@@ -62,9 +62,10 @@ export function AgentPanelChat({
     () => ({ send: (text, clearSource) => sender.current?.(text, clearSource) ?? false }),
     [],
   )
-  usePageActions(scope, chat, currentActorId, page, open && canOperate, onPoint)
+  usePageActions(scope, chat, currentActorId, page, open && canOperate, setPointer)
   useLayoutEffect(() => {
     onCloseRef.current = () => {
+      setPointer(null)
       page.inputs.clear()
       if (!hasOperateAccess) return
       void chat.localTurnInputKey().then((key) => {
@@ -139,6 +140,12 @@ export function AgentPanelChat({
           )}
         </div>
       </MessageScrollerProvider>
+      <PagePointer
+        pointer={pointer}
+        onDismiss={() => {
+          setPointer(null)
+        }}
+      />
     </div>
   )
 }

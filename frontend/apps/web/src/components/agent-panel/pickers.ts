@@ -25,10 +25,8 @@ export function useAssistantChoice<T>(
   onChange: () => void,
   preferredID?: string,
 ) {
-  const [draftID, setDraftID] = useState<string>()
-  const [initialID] = useState(preferredID)
-  const preferred = items.some((item) => itemID(item) === initialID) ? initialID : undefined
-  const id = attemptID ?? draftID ?? preferred
+  const [draftID, setDraftID] = useState(preferredID)
+  const id = attemptID ?? draftID
   const value = items.find((item) => id == null || itemID(item) === id) ?? null
   return {
     value,

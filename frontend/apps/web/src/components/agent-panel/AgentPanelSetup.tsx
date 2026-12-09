@@ -1,9 +1,4 @@
-import {
-  type useCreateAssistantAgent,
-  useOrgAgents,
-  useUpdateCurrentOrgMembership,
-  useVisibleProjectsList,
-} from '@omnara/react'
+import { useOrgAgents, useVisibleProjectsList } from '@omnara/react'
 import type { CurrentOrgMembership, CurrentUserOrg, VisibleProject } from '@omnara/sdk'
 import { useEffect, useState } from 'react'
 
@@ -14,19 +9,20 @@ import { useInfiniteQueryItems } from '@/hooks/use-infinite-query-items'
 import { AssistantCreateForm } from './AssistantCreateForm'
 import { AssistantStatus } from './AssistantIntro'
 import { ProjectPicker, useAssistantChoice } from './pickers'
+import type { useAssistantSetup } from './useAssistantSetup'
 
 export function AgentPanelSetup({
   org,
   membership,
-  create,
+  actions,
   preferredProjectID,
 }: {
   org: CurrentUserOrg
   membership: CurrentOrgMembership
-  create: ReturnType<typeof useCreateAssistantAgent>
+  actions: ReturnType<typeof useAssistantSetup>
   preferredProjectID?: string
 }) {
-  const update = useUpdateCurrentOrgMembership(org.id)
+  const { create, update, pending, reset } = actions
   const connected = membership.assistant != null
   const unfinished = create.isSuccess ? undefined : create.variables
   const [creating, setCreating] = useState(!connected || unfinished != null)
@@ -47,13 +43,8 @@ export function AgentPanelSetup({
   useEffect(() => {
     if (restoreProject && hasNextPage && !isFetching && !isError) void fetchNextPage()
   }, [restoreProject, hasNextPage, isFetching, isError, fetchNextPage])
-  const pending = create.isPending || update.isPending
   const error = update.isIdle && (!connected || creating) ? create.error : update.error
   const provisioning = !connected && membership.assistant_setup_pending
-  function reset() {
-    create.reset()
-    update.reset()
-  }
   function select(agentID: string | null) {
     update.mutate({ assistant_agent_id: agentID })
   }

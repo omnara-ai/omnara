@@ -1,6 +1,6 @@
 /** @vitest-environment happy-dom */
 
-import { useCreateAssistantAgent, useCurrentOrgMembership } from '@omnara/react'
+import { useCurrentOrgMembership } from '@omnara/react'
 import {
   type Agent,
   type CurrentOrgMembership,
@@ -27,6 +27,7 @@ import { waitForUI } from '@/test/secret-editor'
 
 import { AgentPanel } from './AgentPanel'
 import { AgentPanelSetup } from './AgentPanelSetup'
+import { useAssistantSetup } from './useAssistantSetup'
 
 const org = currentUserOrg({ id: fakeId('org'), name: 'Team', role: 'member' })
 const timestamp = '2026-01-01T00:00:00Z'
@@ -114,9 +115,9 @@ async function render(routes: FakeRoute[], role = org.role, inPanel = false) {
   cache.setQueryData(membershipKey, membership)
   function Harness() {
     const query = useCurrentOrgMembership(org.id)
-    const create = useCreateAssistantAgent(org.id)
+    const actions = useAssistantSetup(org.id, query.data)
     return query.data == null ? null : (
-      <AgentPanelSetup org={{ ...org, role }} membership={query.data} create={create} />
+      <AgentPanelSetup org={{ ...org, role }} membership={query.data} actions={actions} />
     )
   }
   if (inPanel) {

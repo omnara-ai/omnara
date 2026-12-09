@@ -1,4 +1,4 @@
-import { useCreateAssistantAgent, useCurrentOrgMembership, useMe } from '@omnara/react'
+import { useCurrentOrgMembership, useMe } from '@omnara/react'
 import type { CurrentOrgMembership, CurrentUserOrg } from '@omnara/sdk'
 import { CatchBoundary, useParams, useRouter, useRouterState } from '@tanstack/react-router'
 import {
@@ -20,14 +20,13 @@ import { containFileDrop } from '@/lib/file-drop-guard'
 import { cn } from '@/lib/utils'
 
 import { AssistantCursor } from '../dashboard-actions/AssistantCursor'
-import type { PagePointer as Pointer } from '../dashboard-actions/page-actions'
 import { dashboardPageContext } from '../dashboard-actions/page-context'
-import { PagePointer } from '../dashboard-actions/PagePointer'
 import { AgentPanelHeader } from './AgentPanelHeader'
 import { AssistantLaunchContext } from './assistant-launch-context'
 import { AssistantIntro, AssistantStatus } from './AssistantIntro'
 import { ResizeHandles } from './ResizeHandles'
 import { useAssistantDetails } from './useAssistantDetails'
+import { useAssistantSetup } from './useAssistantSetup'
 import { useFloatingWindow } from './useFloatingWindow'
 import { useReadableAssistantData } from './useReadableAssistantData'
 
@@ -37,20 +36,6 @@ const AgentPanelChat = lazy(async () => ({
 const AgentPanelSetup = lazy(async () => ({
   default: (await import('./AgentPanelSetup')).AgentPanelSetup,
 }))
-
-function usePanelCreation(orgID: string, membership: CurrentOrgMembership | undefined) {
-  const create = useCreateAssistantAgent(orgID)
-  const { isPending: creating, reset: resetCreate } = create
-  const selectedAgentID = membership && (membership.assistant?.agent_id ?? null)
-  const previousSelection = useRef(selectedAgentID)
-  useEffect(() => {
-    if (creating || selectedAgentID === undefined || selectedAgentID === previousSelection.current)
-      return
-    previousSelection.current = selectedAgentID
-    resetCreate()
-  }, [creating, selectedAgentID, resetCreate])
-  return create
-}
 
 function useOwnMembership(orgID: string) {
   const userQuery = useMe()
@@ -103,10 +88,9 @@ function Panel({
   session,
 }: PanelProps & { session: ReturnType<typeof useOwnMembership> }) {
   const { userID, membership, pending, refetchMembership, recheck } = session
-  const create = usePanelCreation(org.id, membership)
+  const actions = useAssistantSetup(org.id, membership)
   const assistant = membership?.assistant ?? null
   const [settingsFor, setSettingsFor] = useState<string | null>(null)
-  const [pointer, setPointer] = useState<Pointer | null>(null)
   const floating = useRef<HTMLDialogElement>(null)
   const router = useRouter()
   const launcher = useRef<HTMLButtonElement>(null)
@@ -117,8 +101,14 @@ function Panel({
       return route === '/' || route === '/projects/$projectId'
     },
   })
-  const home = !onOverview ? 'orb' : assistant != null ? 'bar' : pending ? 'loading' : 'none'
-  const inline = home === 'none' || home === 'loading'
+  const home = !onOverview
+    ? 'orb'
+    : membership == null
+      ? 'unknown'
+      : assistant == null
+        ? 'none'
+        : 'bar'
+  const inline = home === 'none' || home === 'unknown'
   const floatingWindow = useFloatingWindow(
     floating,
     launcher,
@@ -144,7 +134,6 @@ function Panel({
   const settings = settingsFor === assistant?.agent_id
   if (membership != null && settingsFor != null && !settings) setSettingsFor(null)
   const visible = floatingWindow.open
-  if (!visible && pointer != null) setPointer(null)
   const promptVisible = home === 'bar' && !floatingWindow.shown
   const orbVisible = home === 'orb' && !floatingWindow.shown
   const mounted = floatingWindow.shown || prepared
@@ -164,7 +153,7 @@ function Panel({
             key={assistant?.agent_id}
             org={org}
             membership={membership}
-            create={create}
+            actions={actions}
             preferredProjectID={projectId}
           />
         </Suspense>
@@ -211,7 +200,7 @@ function Panel({
               : null,
           promptVisible,
           setOverviewLauncher,
-          setup: inline && (!pending || create.isPending) ? setup : null,
+          setup: inline && (!pending || actions.pending) ? setup : null,
         }}
       >
         {children}
@@ -273,7 +262,6 @@ function Panel({
                 details={details}
                 org={org}
                 settings={settings}
-                onPoint={setPointer}
                 onCloseRef={onCloseRef}
               />
             </div>
@@ -299,12 +287,6 @@ function Panel({
         )}
       </div>
       <AssistantCursor />
-      <PagePointer
-        pointer={pointer}
-        onDismiss={() => {
-          setPointer(null)
-        }}
-      />
     </>
   )
 }
@@ -318,7 +300,6 @@ function PanelContents({
   details,
   org,
   settings,
-  onPoint,
   onCloseRef,
 }: {
   onAsk: (ask: { send: Ask } | null) => void
@@ -329,7 +310,6 @@ function PanelContents({
   details: ReturnType<typeof useAssistantDetails>
   org: CurrentUserOrg
   settings: boolean
-  onPoint: (pointer: Pointer) => void
   onCloseRef: RefObject<(() => void) | null>
 }) {
   const pathname = useRouterState({ select: (state) => state.location.pathname })
@@ -361,7 +341,6 @@ function PanelContents({
               assistant={assistant}
               details={details}
               onCloseRef={onCloseRef}
-              onPoint={onPoint}
               getContext={(snapshot) =>
                 dashboardPageContext({
                   pathname,

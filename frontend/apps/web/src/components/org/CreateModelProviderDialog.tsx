@@ -157,9 +157,21 @@ export function ModelProviderWizard({
   )
   const [status, setStatus] = useState<SubmitStatus>(idle)
   const [advancedOpen, setAdvancedOpen] = useState(false)
+  const providerPending = createModelProvider.isPending
+  const canSubmit = !providerPending && createModelProviderFormValid(values)
+
+  function setHeaderSecret(rowId: string, secretId: string) {
+    setValues((prev) => ({
+      ...prev,
+      secretHeaderRows: prev.secretHeaderRows.map((row) =>
+        row.id === rowId ? { ...row, secretId } : row,
+      ),
+    }))
+  }
 
   async function submitProvider(event: SyntheticEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (!canSubmit) return
     setStatus(idle)
     try {
       const result = await createModelProvider.mutateAsync(modelProviderRequest(values))
@@ -180,7 +192,6 @@ export function ModelProviderWizard({
 
   const provider = modelProviderOption(values.provider)
   const credential = credentialFieldCopy(values, provider)
-  const providerPending = createModelProvider.isPending
 
   if (phase.step === 'models') {
     return (
@@ -252,9 +263,7 @@ export function ModelProviderWizard({
               enabled
               value={values.secretId}
               onChange={(secretId) => {
-                setValues((prev) =>
-                  prev.provider === provider.value ? { ...prev, secretId } : prev,
-                )
+                setValues((prev) => ({ ...prev, secretId }))
               }}
               label={credential.label}
               placeholder={credential.placeholder}
@@ -281,7 +290,7 @@ export function ModelProviderWizard({
                 }}
               />
               <KeyValueEditor
-                inlineSecrets={inline}
+                onInlineSecretChange={inline ? setHeaderSecret : undefined}
                 orgId={orgId}
                 enabled
                 label="Headers"
@@ -310,11 +319,7 @@ export function ModelProviderWizard({
             <Button type="button" variant="outline" disabled={providerPending} onClick={onDone}>
               Cancel
             </Button>
-            <Button
-              type="submit"
-              disabled={providerPending || !createModelProviderFormValid(values)}
-              loading={providerPending}
-            >
+            <Button type="submit" disabled={!canSubmit} loading={providerPending}>
               Add provider
             </Button>
           </DialogFooter>

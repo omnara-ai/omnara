@@ -124,6 +124,7 @@ export function OtelExporterAuthFields({
       {authKind !== 'none' && (
         <div className="sm:col-span-2">
           <CredentialSecretField
+            key={`${projectId}:${variant}`}
             orgId={orgId}
             projectId={projectId}
             enabled={projectId !== ''}

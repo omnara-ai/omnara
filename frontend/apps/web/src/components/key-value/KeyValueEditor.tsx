@@ -24,7 +24,7 @@ export function KeyValueEditor({
   orgId,
   projectId,
   enabled,
-  inlineSecrets,
+  onInlineSecretChange,
   label,
   itemLabel,
   keyPlaceholder,
@@ -35,7 +35,7 @@ export function KeyValueEditor({
   orgId: string
   projectId?: string
   enabled: boolean
-  inlineSecrets?: boolean
+  onInlineSecretChange?: (rowId: string, secretId: string) => void
   label: string
   itemLabel: string
   keyPlaceholder: string
@@ -182,7 +182,7 @@ export function KeyValueEditor({
                           placeholder="unset — removes the inherited value"
                           aria-label={`${itemLabel} value`}
                         />
-                      ) : inlineSecrets ? (
+                      ) : onInlineSecretChange ? (
                         <CredentialSecretField
                           orgId={orgId}
                           projectId={projectId}
@@ -193,7 +193,7 @@ export function KeyValueEditor({
                           secretValueLabel="Value"
                           secretValuePlaceholder=""
                           onChange={(secretId) => {
-                            updateSecretRow(row.id, { secretId })
+                            onInlineSecretChange(row.id, secretId)
                           }}
                         />
                       ) : (

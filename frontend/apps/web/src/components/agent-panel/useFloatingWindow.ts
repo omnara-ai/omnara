@@ -154,7 +154,7 @@ export function useFloatingWindow(
   launcher: RefObject<HTMLElement | null>,
   storageKey: string,
   expandedLauncher: HTMLElement | null,
-  home: 'orb' | 'bar' | 'loading' | 'none',
+  home: 'orb' | 'bar' | 'unknown' | 'none',
 ) {
   const [saved, setSaved] = useState(() => load(storageKey))
   const [landing, setLanding] = useState(false)
@@ -169,7 +169,7 @@ export function useFloatingWindow(
   } | null>(null)
   const [motion] = useState(() => new FloatingWindowMotion())
   const previousHome = useRef(home)
-  const hidden = home === 'loading' || home === 'none'
+  const hidden = home === 'unknown' || home === 'none'
   if (hidden && landing) setLanding(false)
   if (home === 'none' && saved.open) setSaved({ ...saved, open: false })
 

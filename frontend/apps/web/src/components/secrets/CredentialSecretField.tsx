@@ -45,10 +45,10 @@ export function CredentialSecretField({
   kind?: 'generic' | 'aws_credentials'
   status?: ReactNode
 }) {
-  const [creating, setCreating] = useState(false)
+  const [replaced, setReplaced] = useState<string>()
   const [createdSecret, setCreatedSecret] = useState<Secret>()
 
-  if (!creating) {
+  if (replaced === undefined) {
     return (
       <SecretTypeaheadField
         orgId={orgId}
@@ -62,7 +62,8 @@ export function CredentialSecretField({
         knownSecret={createdSecret}
         kind={kind}
         onCreateSecret={() => {
-          setCreating(true)
+          setReplaced(value)
+          onChange('')
         }}
         status={status}
       />
@@ -78,12 +79,13 @@ export function CredentialSecretField({
       valueLabel={secretValueLabel}
       kind={kind}
       onCancel={() => {
-        setCreating(false)
+        onChange(replaced)
+        setReplaced(undefined)
       }}
       onCreated={(secret) => {
         setCreatedSecret(secret)
         onChange(secret.id)
-        setCreating(false)
+        setReplaced(undefined)
       }}
     />
   )
@@ -115,35 +117,31 @@ function InlineNewSecretFields({
   const [name, setName] = useState(defaultName)
   const [secretValue, setSecretValue] = useState('')
   const [awsCredentials, setAWSCredentials] = useState(newAWSCredentialsSecret)
-  const [error, setError] = useState('')
   const awsMaterial = awsCredentialsMaterial(awsCredentials)
   const valid =
     resourceNameValid(name) &&
     (kind === 'aws_credentials' ? awsMaterial !== undefined : secretValue !== '')
 
-  async function submit() {
-    setError('')
-    try {
-      const material =
-        kind === 'aws_credentials' ? awsMaterial : { kind: 'generic' as const, value: secretValue }
-      if (material === undefined) return
-      const secret = await createSecret.mutateAsync({
+  function submit() {
+    const material =
+      kind === 'aws_credentials' ? awsMaterial : { kind: 'generic' as const, value: secretValue }
+    if (material === undefined) return
+    createSecret.mutate(
+      {
         owner:
           projectId === undefined ? { kind: 'org' } : { kind: 'project', project_id: projectId },
         name,
         material,
-      })
-      onCreated(secret)
-    } catch (err) {
-      setError(errorMessage(err, 'Could not create secret'))
-    }
+      },
+      { onSuccess: onCreated },
+    )
   }
 
   function submitOnEnter(event: KeyboardEvent<HTMLInputElement>) {
     if (event.key !== 'Enter') return
     event.preventDefault()
     if (valid && !createSecret.isPending) {
-      void submit()
+      submit()
     }
   }
 
@@ -195,7 +193,11 @@ function InlineNewSecretFields({
             </Field>
           )}
         </div>
-        {error && <p className="text-destructive text-sm">{error}</p>}
+        {createSecret.error && (
+          <p className="text-destructive text-sm">
+            {errorMessage(createSecret.error, 'Could not create secret')}
+          </p>
+        )}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <FieldDescription>
             Stored as {projectId === undefined ? 'an organization' : 'a project'} secret.
@@ -209,9 +211,7 @@ function InlineNewSecretFields({
               size="sm"
               disabled={createSecret.isPending || !valid}
               loading={createSecret.isPending}
-              onClick={() => {
-                void submit()
-              }}
+              onClick={submit}
             >
               Create secret
             </Button>
