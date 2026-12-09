@@ -80,7 +80,7 @@ export function AssistantCreateForm({
   if (!canAdd)
     return (
       <p className="text-muted-foreground text-sm">
-        Ask an admin to share a model that supports tools with this project.
+        Ask an admin to share a model your assistant can use.
       </p>
     )
   if (creation.error)
@@ -94,9 +94,7 @@ export function AssistantCreateForm({
     )
   return (
     <>
-      <p className="text-muted-foreground text-sm">
-        Choose a model with tool support for {project.name}.
-      </p>
+      <p className="text-muted-foreground text-sm">Add an AI model for your assistant.</p>
       <Button disabled={pending || !creation.canStart} onClick={creation.start}>
         Add a model
       </Button>
