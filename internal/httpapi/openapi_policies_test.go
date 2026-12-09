@@ -48,14 +48,6 @@ func TestBudgetsRequireOrganizationManage(t *testing.T) {
 	}
 }
 
-func TestOrgCreditsRequireOrganizationManage(t *testing.T) {
-	policy := openAPIOperationPolicies[operationGetOrgCredits]
-	require.Equal(t, principalKindAccount, policy.principal)
-	if policy.scope.kind != scopeKindOrg || policy.scope.action != identitystore.OrgActionManage {
-		t.Fatalf("scope = %+v, want organization manage", policy.scope)
-	}
-}
-
 func TestDeleteOrganizationRequiresOrganizationOwnership(t *testing.T) {
 	policy := openAPIOperationPolicies[operationDeleteOrganization]
 	require.Equal(t, principalKindAccount, policy.principal, "delete organization principal")

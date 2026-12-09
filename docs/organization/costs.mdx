@@ -19,18 +19,18 @@ Usage pages and [budgets](/organization/budgets) show what model calls cost. Omn
 
 ## Check remaining Omnara credits
 
-`GET /orgs/{orgID}/credits` returns the organization's remaining Omnara credits in US dollars. Only organization owners and admins can call it.
+`POST https://app.omnara.com/billing?org={orgID}` returns the organization's remaining Omnara credits in millionths of a US dollar. Only organization owners and admins can call it.
 
 ```bash
-curl "$OMNARA_API/orgs/$ORG/credits" \
+curl -X POST "https://app.omnara.com/billing?org=$ORG" \
   -H "Authorization: Bearer $OMNARA_TOKEN"
 ```
 
 ```json
-{ "balance_usd": "12.403921" }
+{ "balance_usd_micros": "12403921" }
 ```
 
-When the balance reaches zero, models and machines paid with Omnara credits stop starting new work until credits are added. Self-hosted deployments without billing configured return `404`.
+That's $12.403921. The balance can drop below zero, since usage is charged after it runs. While it's at or below zero, models and machines paid with Omnara credits don't start new work until credits are added. Self-hosted deployments don't have this endpoint.
 
 ## What isn't counted
 

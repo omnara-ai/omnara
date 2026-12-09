@@ -1252,22 +1252,29 @@ paths:
           $ref: '#/components/responses/ClientError'
         '5XX':
           $ref: '#/components/responses/ServerError'
-  /orgs/{orgID}/credits:
-    parameters:
-      - name: orgID
-        in: path
-        description: Organization ID (org_...).
-        required: true
-        schema:
-          $ref: '#/components/schemas/OrganizationID'
-    get:
+  /billing:
+    servers:
+      - url: https://app.omnara.com
+        description: Hosted Omnara
+    post:
       operationId: getOrgCredits
       tags: [Organizations and Projects]
       summary: Get org credits
       description: >-
-        Returns the organization's remaining Omnara credits, which pay for
-        Omnara-managed models and machines. Not found when the deployment doesn't
-        have billing configured.
+        Returns the organization's remaining Omnara credits, which pay for Omnara-managed models and
+        machines. Requires the owner or admin role in the organization. Only available on hosted
+        Omnara.
+      security:
+        - bearerAuth: []
+        - browserSessionCookie: []
+          csrfHeader: []
+      parameters:
+        - name: org
+          in: query
+          description: Organization ID (org_...).
+          required: true
+          schema:
+            $ref: '#/components/schemas/OrganizationID'
       responses:
         '200':
           description: Remaining Omnara credits for the organization.
@@ -1276,17 +1283,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/OrgCredits'
         '401':
-          $ref: '#/components/responses/Unauthorized'
+          description: The request has no valid API key or browser session.
         '403':
-          $ref: '#/components/responses/Forbidden'
+          description: The caller isn't an owner or admin of the organization, or a browser request failed the CSRF check.
         '404':
-          $ref: '#/components/responses/NotFound'
-        '503':
-          $ref: '#/components/responses/ServiceUnavailable'
-        '4XX':
-          $ref: '#/components/responses/ClientError'
+          description: The organization doesn't exist or the caller isn't a member.
+        '409':
+          description: The organization's credit account isn't ready yet.
         '5XX':
-          $ref: '#/components/responses/ServerError'
+          description: The balance couldn't be read.
   /orgs/{orgID}/usage:
     parameters:
       - name: orgID
@@ -19359,12 +19364,14 @@ components:
     OrgCredits:
       type: object
       additionalProperties: false
+      required: [balance_usd_micros]
       properties:
-        balance_usd:
+        balance_usd_micros:
           type: string
+          pattern: '^-?(0|[1-9][0-9]*)$'
           description: >-
-            Remaining Omnara credits in USD as a decimal string. Can be negative after
-            usage is charged. Omitted until the organization has a credit account.
+            Remaining Omnara credits in millionths of a US dollar, as a decimal integer string. Can be
+            negative after usage is charged.
     UsageReport:
       type: object
       additionalProperties: false

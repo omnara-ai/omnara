@@ -3625,7 +3625,7 @@ export const zModelUsageTotals = z.object({
 });
 
 export const zOrgCredits = z.object({
-    balance_usd: z.string().optional()
+    balance_usd_micros: z.string().regex(/^-?(0|[1-9][0-9]*)$/)
 });
 
 export const zUsageReport = z.object({
@@ -4581,15 +4581,6 @@ export const zUpdateBudgetPath = z.object({
  * Budget updated.
  */
 export const zUpdateBudgetResponse = zBudget;
-
-export const zGetOrgCreditsPath = z.object({
-    orgID: zOrganizationId
-});
-
-/**
- * Remaining Omnara credits for the organization.
- */
-export const zGetOrgCreditsResponse = zOrgCredits;
 
 export const zGetOrgUsagePath = z.object({
     orgID: zOrganizationId

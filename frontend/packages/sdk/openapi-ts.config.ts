@@ -3,6 +3,7 @@ import { defineConfig } from '@hey-api/openapi-ts'
 export default defineConfig({
   input: '../../../api/openapi/openapi.yaml',
   output: 'src/generated',
+  parser: { filters: { operations: { exclude: ['POST /billing'] }, orphans: true } },
   plugins: [
     { name: '@hey-api/client-fetch', throwOnError: true },
     { name: '@hey-api/typescript' },
