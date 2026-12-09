@@ -361,7 +361,12 @@ func TestResponseBilled(t *testing.T) {
 		want     bool
 	}{
 		{name: "positive reported cost", response: Response{ProviderReportedCostUSD: "0.02"}, want: true},
-		{name: "reported zero cost", response: Response{ProviderReportedCostUSD: "0", Usage: complete}},
+		{name: "reported zero cost", response: Response{ProviderReportedCostUSD: "0"}},
+		{
+			name:     "reported zero cost with complete usage",
+			response: Response{ProviderReportedCostUSD: "0", Usage: complete},
+			want:     true,
+		},
 		{name: "complete usage without a cost", response: Response{Usage: complete}, want: true},
 		{
 			name:     "partial usage without a cost",

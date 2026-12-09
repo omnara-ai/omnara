@@ -1178,3 +1178,64 @@ func TestClientPrepareValidatesWithFirstUsableCredential(t *testing.T) {
 		})
 	}
 }
+
+type cancelingAuth struct {
+	cancel context.CancelFunc
+}
+
+func (a cancelingAuth) Apply(*http.Request) error {
+	a.cancel()
+	return context.Canceled
+}
+
+type recordingAuth struct {
+	applied *bool
+}
+
+func (a recordingAuth) Apply(*http.Request) error {
+	*a.applied = true
+	return nil
+}
+
+func TestClientStopsTryingCredentialsOnceTheCallIsCanceled(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		prepare       bool
+		cancelOnClear bool
+	}{
+		{name: "send canceled while the next key signs"},
+		{name: "send canceled while clearing the generation", cancelOnClear: true},
+		{name: "prepare canceled while the next key signs", prepare: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			nextApplied := false
+			credentials := []Auth{failingAuth{}, cancelingAuth{cancel: cancel}, recordingAuth{applied: &nextApplied}}
+			if tc.cancelOnClear {
+				credentials = []Auth{failingAuth{}, recordingAuth{applied: &nextApplied}}
+			}
+			client := Client{
+				Endpoint:    StaticEndpoint{BaseURL: "https://example.test"},
+				Credentials: credentials,
+				Protocol:    &fakeProtocol{buildBody: json.RawMessage(`{}`)},
+			}
+			var err error
+			if tc.prepare {
+				_, err = client.Prepare(ctx, model.PrepareInput{})
+			} else {
+				_, err = client.RespondStream(ctx, model.Request{
+					ProviderRequest: json.RawMessage(`{}`),
+					ClearGenerationID: func(context.Context) (bool, error) {
+						if tc.cancelOnClear {
+							cancel()
+						}
+						return true, nil
+					},
+				})
+			}
+			require.ErrorIs(t, err, context.Canceled)
+			require.False(t, nextApplied, "a canceled call does not try the next credential")
+		})
+	}
+}

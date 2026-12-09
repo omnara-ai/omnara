@@ -10,6 +10,8 @@ import (
 	"github.com/omnara-ai/omnara/internal/model"
 )
 
+const ModelNotFoundCode = "model_not_found"
+
 func CodeText(value any) string {
 	switch typed := value.(type) {
 	case string:

@@ -19,6 +19,7 @@ func TestCreditRefusalRetriesWithAffordableOutputTokens(t *testing.T) {
 		affordable          int
 		streamedRefusal     bool
 		billed              bool
+		outputBeforeRefusal bool
 		retryFails          bool
 		canceledBeforeRetry bool
 		wantMaxOutputTokens []int
@@ -67,6 +68,14 @@ func TestCreditRefusalRetriesWithAffordableOutputTokens(t *testing.T) {
 			wantMaxOutputTokens: []int{128_000},
 		},
 		{
+			name:                "refusal after streamed output is not resent",
+			affordable:          model.MinimumAffordableOutputTokens,
+			outputBeforeRefusal: true,
+			wantMaxOutputTokens: []int{128_000},
+			wantErrorEvents:     1,
+			wantTextEvents:      1,
+		},
+		{
 			name:                "canceled call is not retried",
 			affordable:          model.MinimumAffordableOutputTokens,
 			canceledBeforeRetry: true,
@@ -99,6 +108,13 @@ func TestCreditRefusalRetriesWithAffordableOutputTokens(t *testing.T) {
 			streamError := model.StreamEvent{Kind: model.StreamEventError, Error: &model.StreamError{Message: "failed"}}
 			if test.streamedRefusal {
 				client.streamEvents = []model.StreamEvent{streamError}
+			}
+			if test.outputBeforeRefusal {
+				client.streamEvents = []model.StreamEvent{
+					{Kind: model.StreamEventBlockStart, Block: &model.StreamBlock{Kind: model.StreamBlockText}},
+					{Kind: model.StreamEventTextDelta, Delta: "partial"},
+					streamError,
+				}
 			}
 			if test.retryFails {
 				client.errs = append(client.errs, model.ProviderError{

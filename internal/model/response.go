@@ -24,8 +24,8 @@ type Response struct {
 }
 
 func (r Response) Billed() bool {
-	if r.ProviderReportedCostUSD != "" {
-		return r.ProviderReportedCostUSD != "0"
+	if r.ProviderReportedCostUSD != "" && r.ProviderReportedCostUSD != "0" {
+		return true
 	}
 	usage := modelenvelope.NormalizeUsage(r.Usage)
 	return !r.Usage.Incomplete && (usage.InputTokens > 0 || usage.OutputTokens > 0)

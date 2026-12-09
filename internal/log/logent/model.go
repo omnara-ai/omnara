@@ -29,7 +29,7 @@ func ModelProviderFallbackCredentialSkipped(
 		"model_provider.fallback_credential.skip_reason":       reason,
 		"model_provider.model_provider_config_id":              modelProviderConfigID,
 	})
-	log.Level(ctx, log.WarnLevel)
+	log.Escalate(ctx, log.WarnLevel)
 }
 
 func ModelContextMediaOmitted(ctx context.Context, count int, bytes int64, budget int64) {

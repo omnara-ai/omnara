@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/omnara-ai/omnara/internal/model"
+	"github.com/omnara-ai/omnara/internal/model/providererrors"
 	"github.com/stretchr/testify/require"
 )
 
@@ -187,6 +188,33 @@ func TestRespondPreservesAnthropicErrorEvidence(t *testing.T) {
 	if !ok || providerErr.RequestID != "req_header" || providerErr.RetryAfter == nil ||
 		providerErr.RetryAfter.HTTPDate == nil || providerErr.RetryAfter.DeltaSeconds != nil {
 		t.Fatalf("anthropic provider evidence = %+v ok=%v err=%v", providerErr, ok, err)
+	}
+}
+
+func TestRespondMarksAMissingModelAsModelNotFound(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		message  string
+		wantCode string
+	}{
+		{name: "missing model", message: "model: claude-unavailable", wantCode: providererrors.ModelNotFoundCode},
+		{name: "other missing resource", message: "Not Found", wantCode: "not_found_error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"type":"error","error":{"type":"not_found_error","message":"` +
+					tc.message + `"}}`))
+			}))
+			defer server.Close()
+
+			_, err := testRespondClient(server).Respond(context.Background(),
+				model.Request{ProviderRequest: json.RawMessage(`{"messages":[]}`)})
+			providerErr, ok := model.ClassifyError(err)
+			if !ok || providerErr.Code != tc.wantCode || providerErr.Kind != model.ErrorKindInvalidRequest {
+				t.Fatalf("anthropic not found error = %+v ok=%v err=%v", providerErr, ok, err)
+			}
+		})
 	}
 }
 

@@ -810,6 +810,15 @@ func TestResolverTriesFallbackCredentialsInOrder(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	deletedID := createSecret("sk-deleted")
+	retiredKeyWrapper, err := secrets.NewLocalKeyWrapper("retired-key",
+		map[string][]byte{"retired-key": []byte("fedcba9876543210fedcba9876543210")})
+	require.NoError(t, err, "create retired key wrapper")
+	unreadable, _, err := storage.NewStore(pool, storage.WithSecretKeyWrapper(retiredKeyWrapper)).Secrets().
+		CreateSecret(ctx, secretstore.CreateSecretInput{
+			OrgID: created.Org.ID, OwnerKind: secretstore.SecretOwnerOrg, Name: "sk-unreadable",
+			Material: secrets.GenericMaterial{Value: "sk-unreadable"}, Actor: modelProviderUserPrincipal(user.ID),
+		})
+	require.NoError(t, err, "create a secret the resolver cannot decrypt")
 	providerConfig, err := store.Models().CreateModelProviderConfig(ctx, modelstore.CreateModelProviderConfigInput{
 		OrgID:              created.Org.ID,
 		Name:               "fallbacks",
@@ -818,7 +827,8 @@ func TestResolverTriesFallbackCredentialsInOrder(t *testing.T) {
 		CredentialSecretID: createSecret("sk-primary"),
 		Headers:            json.RawMessage(`{"X-Team":"core"}`),
 		FallbackCredentialSecretIDs: []uuid.UUID{
-			deletedID, createSecret("sk-malformed\n"), createSecret("sk-exhausted"), createSecret("sk-working"),
+			deletedID, unreadable.ID, createSecret("sk-malformed\n"), createSecret("sk-exhausted"),
+			createSecret("sk-working"),
 		},
 	})
 	require.NoError(t, err, "create provider config")

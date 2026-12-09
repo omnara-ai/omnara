@@ -316,7 +316,8 @@ func (e AgentExecutor) executeModelStep(
 	}
 	response, err := client.Respond(callCtx, request)
 	resent := false
-	if affordableOutputTokens, ok := model.AffordableOutputTokens(err); ok && !response.Billed() {
+	published := heldErrors != nil && heldErrors.output
+	if affordableOutputTokens, ok := model.AffordableOutputTokens(err); ok && !published && !response.Billed() {
 		retryPolicy := policy
 		retryPolicy.MaxOutputTokens = affordableOutputTokens
 		if retry, retryErr := model.PrepareForSend(ctx, client, model.PrepareForSendInput{

@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/log/logent"
 	"github.com/omnara-ai/omnara/internal/model"
+	"github.com/omnara-ai/omnara/internal/model/providererrors"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
 	"github.com/omnara-ai/omnara/internal/modelprotocol"
 	"github.com/omnara-ai/omnara/internal/outboundhttp"
@@ -222,7 +223,7 @@ func (a credentialAttempt) refused(resendsAffordable bool) bool {
 	case model.ErrorKindAuth, model.ErrorKindBillingAccount:
 		return true
 	default:
-		return providerErr.Code == "model_not_found"
+		return providerErr.Code == providererrors.ModelNotFoundCode
 	}
 }
 
@@ -452,9 +453,15 @@ func (c Client) validateWithCredentials(
 		return err
 	}
 	for _, auth := range auths[1:] {
+		if ctx.Err() != nil {
+			break
+		}
 		if c.Transport.validateRequest(ctx, endpoint, body, auth, streamMediaType) == nil {
 			return nil
 		}
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
 	}
 	return err
 }
@@ -475,6 +482,9 @@ func (c Client) RespondStream(ctx context.Context, input model.Request) (model.R
 		if primary == nil {
 			primary = attempt
 		}
+		if ctx.Err() != nil {
+			break
+		}
 		if len(auths) == 1 || input.ClearGenerationID == nil {
 			continue
 		}
@@ -483,9 +493,12 @@ func (c Client) RespondStream(ctx context.Context, input model.Request) (model.R
 			attempt.releaseErrors(ctx)
 			return model.Response{}, clearErr
 		}
-		if !open {
+		if !open || ctx.Err() != nil {
 			break
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return model.Response{}, err
 	}
 	return primary.result(ctx)
 }
