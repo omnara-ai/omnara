@@ -19,6 +19,19 @@ export const ModelPicker = createResourceCombobox<ProjectModelGrantListItem>({
   placeholder: 'Choose model',
 })
 
+function useChoicePages(query: ResourceComboboxQuery, needsMore: boolean) {
+  const expanded = use(AssistantSetupExpanded)
+  const { hasNextPage, isError, isFetching, isPending, fetchNextPage } = query
+  const loadMore = expanded && needsMore && hasNextPage && !isError
+  useEffect(() => {
+    if (loadMore && !isFetching) fetchNextPage()
+  }, [loadMore, isFetching, fetchNextPage])
+  return {
+    loading: isPending || loadMore,
+    complete: !isPending && !isError && !hasNextPage,
+  }
+}
+
 export function useAssistantChoice<T>(
   items: T[],
   query: ResourceComboboxQuery,
@@ -41,18 +54,13 @@ export function useAssistantChoice<T>(
   const options = items.filter(eligible)
   const selected = id == null ? options[0] : items.find((item) => itemID(item) === id)
   const value = selected != null && eligible(selected) ? selected : null
-  const { isError, isFetching, hasNextPage, fetchNextPage } = query
-  const expanded = use(AssistantSetupExpanded)
-  const needsPage = expanded && hasNextPage && (options.length === 0 || selected == null)
-  useEffect(() => {
-    if (needsPage && !isFetching && !isError) fetchNextPage()
-  }, [needsPage, isFetching, isError, fetchNextPage])
+  const pages = useChoicePages(query, options.length === 0 || selected == null)
   return {
     value,
     options,
-    loading: !isError && (query.isPending || needsPage),
-    empty: !isError && !query.isPending && !hasNextPage && options.length === 0,
-    showPicker: isError || hasNextPage || options.some((item) => item !== value),
+    loading: pages.loading,
+    empty: pages.complete && options.length === 0,
+    showPicker: query.isError || query.hasNextPage || options.some((item) => item !== value),
     onValueChange: (item: T | null) => {
       if (item == null || (value != null && itemID(item) === itemID(value))) return
       setDraftID(itemID(item))
