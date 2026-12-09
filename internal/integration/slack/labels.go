@@ -179,6 +179,10 @@ func VerifyWorkspaceMember(
 	if err != nil {
 		return "", false, err
 	}
+	switch result.ProviderCode {
+	case "user_not_found", "user_not_visible":
+		return "", false, nil
+	}
 	if result != (APIResult{}) {
 		return "", false, apiResultError("verify Slack sender", result)
 	}

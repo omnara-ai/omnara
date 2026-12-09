@@ -46,7 +46,7 @@ func (s *Server) slackEventsRoute(w http.ResponseWriter, r *http.Request) {
 	response := ""
 	var rejected error
 	result, err := fanoutIntegrations(ctx, s.store.Integrations().ListIntegrationsForProviderEventVerification,
-		integrationdefinition.ProviderSlack, envelope.TeamID, envelope.APIAppID,
+		integrationdefinition.ProviderSlack, envelope.InstallationTeamID(), envelope.APIAppID,
 		func(ctx context.Context, integration integrationstore.IntegrationRecord) (bool, error) {
 			credentials, err := s.slackCredentials(ctx, integration)
 			if err != nil {
@@ -123,7 +123,8 @@ func (s *Server) acceptSlackEvent(
 		return "updated", s.applySlackNameUpdate(ctx, integration, update)
 	}
 	event := envelope.Event
-	if slack.CheckMessage(providerIdentity, envelope, integration.Settings) == slack.MessageBlocked ||
+	if !slack.UserMessage(identity.BotUserID, event) ||
+		slack.CheckSender(integration.ProviderTenantID, envelope, integration.Settings) == slack.MessageBlocked ||
 		event.Channel == "" || event.TS == "" {
 		s.integrationInboxIntake.Record("slack", metrics.IntegrationInboxIntakeOutcomeFiltered)
 		return "ignored", nil

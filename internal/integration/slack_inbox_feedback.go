@@ -84,8 +84,8 @@ func slackFeedbackError(result slack.APIResult, err error) error {
 func (p *SlackIntegrationInboxProvider) NotifyLaunchUnavailable(
 	ctx context.Context, input IntegrationLaunchContext, message string,
 ) error {
-	envelope, err := slack.DecodeEventsEnvelope(input.Receipt.Payload)
-	if err != nil {
+	envelope, _, access, err := slackInboxMessage(input.Integration, input.Receipt.Payload)
+	if err != nil || access != slack.MessageAllowed {
 		return err
 	}
 	scope := input.Event.Event.Scope.Slack

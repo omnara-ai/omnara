@@ -279,7 +279,7 @@ func TestSlackEventsThreadMentionAdmitsUnmentionedReplies(t *testing.T) {
 	fixture := newSlackEventsIntegrationFixture(t, ctx, pool, slackServer, "slack-events-thread-mention")
 	mention := `{
 		"type":"event_callback",
-		"team_id":"T123",
+		"team_id":"T_HOST",
 		"api_app_id":"A123",
 		"event_id":"Ev-thread-mention",
 		"is_ext_shared_channel":true,
@@ -308,7 +308,7 @@ func TestSlackEventsThreadMentionAdmitsUnmentionedReplies(t *testing.T) {
 
 	reply := `{
 		"type":"event_callback",
-		"team_id":"T123",
+		"team_id":"T_HOST",
 		"api_app_id":"A123",
 		"event_id":"Ev-thread-unmentioned-reply",
 		"is_ext_shared_channel":true,
@@ -1010,6 +1010,13 @@ func TestSlackEventsRejectWrongSignedIdentity(t *testing.T) {
 				`"text":"<@U_BOT> run","channel":"C123","channel_type":"channel",` +
 				`"ts":"222.333","team":"T123"}}`,
 			status: http.StatusUnauthorized,
+		},
+		{
+			name: "wrong bot in a shared channel",
+			body: `{"type":"event_callback","team_id":"T_HOST","is_ext_shared_channel":true,"api_app_id":"A123",` +
+				`"event_id":"Ev-wrong-bot","authorizations":[{"team_id":"T123","user_id":"U_OTHER","is_bot":true}],` +
+				`"event":{"type":"app_mention","user":"U123","channel":"C123","ts":"333.444"}}`,
+			status: http.StatusForbidden,
 		},
 		{
 			name: "wrong authorization team",

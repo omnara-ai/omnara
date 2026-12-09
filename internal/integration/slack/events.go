@@ -35,7 +35,7 @@ type Identity struct {
 }
 
 type EventsEnvelope struct {
-	IsExtSharedChannel bool            `json:"is_ext_shared_channel,omitempty"`
+	IsExtSharedChannel *bool           `json:"is_ext_shared_channel,omitempty"`
 	Type               string          `json:"type"`
 	Challenge          string          `json:"challenge"`
 	TeamID             string          `json:"team_id"`
@@ -508,8 +508,20 @@ func ValidateRuntimeBotAuthorization(identity Identity, envelope EventsEnvelope)
 	return false
 }
 
+// InstallationTeamID identifies the bot installation, which can differ from
+// the workspace a Slack Connect message came from.
+func (e EventsEnvelope) InstallationTeamID() string {
+	if e.IsExtSharedChannel != nil && *e.IsExtSharedChannel && ConversationalMessage(e.Event) &&
+		len(e.Authorizations) == 1 {
+		if auth := e.Authorizations[0]; auth.IsBot && auth.TeamID != "" {
+			return auth.TeamID
+		}
+	}
+	return e.TeamID
+}
+
 func ValidateEnvelopeIdentity(identity Identity, envelope EventsEnvelope) bool {
-	return envelope.APIAppID == identity.AppID && envelope.TeamID == identity.WorkspaceID
+	return envelope.APIAppID == identity.AppID && envelope.InstallationTeamID() == identity.WorkspaceID
 }
 
 type MessageAccess int
@@ -520,24 +532,27 @@ const (
 	VerifyMember
 )
 
-// CheckMessage runs at intake and again with current settings in the inbox.
+func UserMessage(botUserID string, event Event) bool {
+	return ConversationalMessage(event) && !BotOrSelfEvent(botUserID, event)
+}
+
+// CheckSender runs at intake and again with current settings in the inbox.
 // Defer any Slack lookups to the worker so the webhook can acknowledge promptly.
-func CheckMessage(identity Identity, envelope EventsEnvelope, settings json.RawMessage) MessageAccess {
-	event := envelope.Event
-	if !ConversationalMessage(event) || BotOrSelfEvent(identity.BotUserID, event) {
-		return MessageBlocked
-	}
+func CheckSender(workspaceID string, envelope EventsEnvelope, settings json.RawMessage) MessageAccess {
 	if allowExternalUsers(settings) {
 		return MessageAllowed
 	}
+	event := envelope.Event
 	for _, teamID := range []string{event.Team, event.SourceTeam, event.UserTeam} {
-		if teamID != "" && teamID != identity.WorkspaceID {
+		if teamID != "" && teamID != workspaceID {
 			return MessageBlocked
 		}
 	}
-	// A shared channel can have both local and remote senders. Slack can
-	// omit the sender's workspace on app_mention.
-	if envelope.IsExtSharedChannel && event.UserTeam == "" {
+	// Slack can omit both the sharing flag and the sender's workspace.
+	if envelope.IsExtSharedChannel == nil && event.Team == "" && event.SourceTeam == "" && event.UserTeam == "" {
+		return VerifyMember
+	}
+	if envelope.IsExtSharedChannel != nil && *envelope.IsExtSharedChannel && event.UserTeam == "" {
 		return VerifyMember
 	}
 	return MessageAllowed
@@ -589,7 +604,7 @@ func revokedInstallToken(botUserID string, event Event) bool {
 }
 
 func InputIdempotencyKeyPair(envelope EventsEnvelope) (currentEventKey, siblingEventKey string) {
-	team := envelope.TeamID
+	team := envelope.InstallationTeamID()
 	if team == "" {
 		team = envelope.Event.Team
 	}

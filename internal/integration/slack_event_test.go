@@ -86,12 +86,13 @@ func slackInboxTestPayload(t *testing.T, event slack.Event) []byte {
 	raw, err := json.Marshal(event)
 	require.NoError(t, err)
 	payload, err := json.Marshal(slack.EventsEnvelope{
-		Type:           "event_callback",
-		TeamID:         "T123",
-		APIAppID:       "A123",
-		EventID:        "Ev123",
-		Authorizations: []slack.Authorization{{TeamID: "T123", UserID: "UBOT", IsBot: true}},
-		RawEvent:       raw,
+		IsExtSharedChannel: new(false),
+		Type:               "event_callback",
+		TeamID:             "T123",
+		APIAppID:           "A123",
+		EventID:            "Ev123",
+		Authorizations:     []slack.Authorization{{TeamID: "T123", UserID: "UBOT", IsBot: true}},
+		RawEvent:           raw,
 	})
 	require.NoError(t, err)
 	return payload
@@ -218,22 +219,46 @@ func TestSlackInboxExternalAccessAppliesAcrossConversations(t *testing.T) {
 	}
 }
 
-func TestSlackInboxVerifiesAmbiguousSharedMentionsBeforeRouting(t *testing.T) {
+func TestSlackInboxMissingSenderAndChannelDetailsRequiresVerification(t *testing.T) {
+	setup := slackInboxTestIntegration()
+	payload := []byte(`{"type":"event_callback","team_id":"T123","api_app_id":"A123","event_id":"Ev123",
+		"authorizations":[{"team_id":"T123","user_id":"UBOT","is_bot":true}],
+		"event":{"type":"message","user":"U123","channel":"D123","channel_type":"im","ts":"1.2"}}`)
+	_, _, access, err := slackInboxMessage(setup, payload)
+	require.NoError(t, err)
+	require.Equal(t, slack.VerifyMember, access)
+	_, ok, err := NormalizeSlackIntegrationEvent(setup, payload)
+	require.NoError(t, err)
+	require.False(t, ok)
+	setup.Settings = json.RawMessage(`{"allow_external_users":true}`)
+	_, ok, err = NormalizeSlackIntegrationEvent(setup, payload)
+	require.NoError(t, err)
+	require.True(t, ok)
+}
+
+func TestSlackInboxVerifiesAmbiguousSharedMentionsBeforeDelivery(t *testing.T) {
 	for _, tc := range []struct {
 		name, response string
 		allowed        bool
 	}{
-		{"workspace member", `{"id":"U123","team_id":"T123"}`, true},
-		{"external user", `{"id":"U123","team_id":"TOTHER"}`, false},
-		{"missing workspace", `{"id":"U123"}`, false},
+		{"workspace member", `{"ok":true,"user":{"id":"U123","team_id":"T123","name":"Alex"}}`, true},
+		{"external user", `{"ok":true,"user":{"id":"U123","team_id":"T_HOST"}}`, false},
+		{"missing workspace", `{"ok":true,"user":{"id":"U123"}}`, false},
+		{"unknown user", `{"ok":false,"error":"user_not_found"}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var routed atomic.Bool
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !routed.Load() {
+					t.Error("Slack lookup before reserving the thread")
+				}
 				switch r.URL.Path {
 				case "/auth.test":
 					_, _ = w.Write([]byte(`{"ok":true,"team_id":"T123","user_id":"UBOT","bot_id":"B123"}`))
 				case "/users.info":
-					_, _ = w.Write([]byte(`{"ok":true,"user":` + tc.response + `}`))
+					_, _ = w.Write([]byte(tc.response))
+				case "/conversations.info":
+					_, _ = w.Write([]byte(`{"ok":true,"channel":{"name":"reviews"}}`))
 				default:
 					t.Errorf("unexpected method %s", r.URL.Path)
 					w.WriteHeader(http.StatusInternalServerError)
@@ -241,20 +266,21 @@ func TestSlackInboxVerifiesAmbiguousSharedMentionsBeforeRouting(t *testing.T) {
 			}))
 			defer server.Close()
 			setup := slackInboxTestIntegration()
-			access := &slackInboxTestAccess{integrationSetup: setup, version: uuid.New()}
+			access := &slackInboxTestAccess{integrationSetup: setup, version: uuid.New(), hasLaunchOwner: true}
 			config := slack.OAuthConfig{APIURL: server.URL, HTTPClient: server.Client()}
 			provider := NewSlackIntegrationInboxProvider(config, access, access, nil)
-			payload := []byte(`{"type":"event_callback","team_id":"T123","api_app_id":"A123",
+			payload := []byte(`{"type":"event_callback","team_id":"T_HOST","api_app_id":"A123",
 				"is_ext_shared_channel":true,"event_id":"Ev123",
 				"authorizations":[{"team_id":"T123","user_id":"UBOT","is_bot":true}],
 				"event":{"type":"app_mention","user":"U123","channel":"C123","ts":"1.2","text":"<@UBOT> hi"}}`)
-			routed := false
-			_, err := provider.ExpandRouted(t.Context(), setup, payload, func(IntegrationEvent) (bool, error) {
-				routed = true
-				return false, nil
+			require.NoError(t, provider.NotifyInboxFailure(t.Context(), setup, feedbackReceipt(setup, payload), "failed"))
+			expanded, err := provider.ExpandRouted(t.Context(), setup, payload, func(IntegrationEvent) (bool, error) {
+				routed.Store(true)
+				return true, nil
 			})
 			require.NoError(t, err)
-			require.Equal(t, tc.allowed, routed)
+			require.True(t, routed.Load())
+			require.Equal(t, tc.allowed, expanded.Event != nil)
 		})
 	}
 }
@@ -573,13 +599,15 @@ func TestSlackInboxThreadMentionIncludesEarlierFilesAndTables(t *testing.T) {
 			`"},{"type":"raw_text","text":"` + checkpoint + `"}]]`)}}
 	}
 	event := slack.Event{
-		Type: "app_mention", User: "U123", Channel: "C123", TS: "1.2", ThreadTS: "1.0",
+		Type: "app_mention", User: "U123", UserTeam: "TOTHER", Channel: "C123", TS: "1.2", ThreadTS: "1.0",
 		Text:   "<@UBOT> add these up",
 		Blocks: table("agt_2", "ccp_2"), Attachments: []slack.Attachment{{Blocks: table("agt_1", "ccp_1")}},
 	}
 	payload := slackInboxTestPayload(t, event)
+	setup.Settings = json.RawMessage(`{"allow_external_users":true}`)
 	expanded, err := provider.Expand(t.Context(), setup, payload)
 	require.NoError(t, err)
+	require.NotNil(t, expanded.Event)
 	var contentBlocks []struct {
 		Text string `json:"text"`
 	}
@@ -588,11 +616,17 @@ func TestSlackInboxThreadMentionIncludesEarlierFilesAndTables(t *testing.T) {
 		"add these up\nagt_2 | ccp_2\n<slack_attachment>\nagt_1 | ccp_1\n</slack_attachment>")
 	require.Len(t, expanded.Event.Files, 1)
 	require.Equal(t, "F1", expanded.Event.Files[0].ProviderFileID)
+	// Turning access off blocks new messages but doesn't strand an accepted file on retry.
+	setup.Settings = json.RawMessage(`{"allow_external_users":false}`)
+	blocked, err := provider.Expand(t.Context(), setup, payload)
+	require.NoError(t, err)
+	require.Nil(t, blocked.Event)
 	file, err := provider.DownloadFile(t.Context(), setup, payload, "F1")
 	require.NoError(t, err)
 	require.Equal(t, "hello", string(file.Content))
 
 	event.ThreadTS = ""
+	event.UserTeam = "T123"
 	expanded, err = provider.Expand(t.Context(), setup, slackInboxTestPayload(t, event))
 	require.NoError(t, err)
 	require.Contains(t, string(expanded.Event.ContentBlocks), "earlier")
