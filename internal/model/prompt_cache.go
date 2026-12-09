@@ -2,6 +2,7 @@ package model
 
 import (
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -67,6 +68,23 @@ type promptCacheCapability struct {
 	conversationKey bool
 }
 
+func (c promptCacheCapability) intersect(other promptCacheCapability) promptCacheCapability {
+	return promptCacheCapability{
+		breakpoints:     strictestCacheBreakpoints(c.breakpoints, other.breakpoints),
+		longRetention:   c.longRetention && other.longRetention,
+		conversationKey: c.conversationKey && other.conversationKey,
+	}
+}
+
+func strictestCacheBreakpoints(a, b CacheBreakpoints) CacheBreakpoints {
+	for _, breakpoints := range []CacheBreakpoints{CacheBreakpointsNone, CacheBreakpointsSystem} {
+		if a == breakpoints || b == breakpoints {
+			return breakpoints
+		}
+	}
+	return CacheBreakpointsSystemAndTail
+}
+
 func promptCacheCapabilityFor(route ProviderRoute) promptCacheCapability {
 	switch route.APIFormat {
 	case modelprotocol.APIFormatAnthropicMessages:
@@ -76,7 +94,11 @@ func promptCacheCapabilityFor(route ProviderRoute) promptCacheCapability {
 	case modelprotocol.APIFormatOpenAIChatCompletions:
 		switch route.APIVariant {
 		case modelprotocol.APIVariantOpenRouter:
-			return openRouterPromptCacheCapability(route.ProviderModelSlug)
+			capability := openRouterPromptCacheCapability(route.ProviderModelSlug)
+			for _, slug := range route.FallbackModelSlugs {
+				capability = capability.intersect(openRouterPromptCacheCapability(slug))
+			}
+			return capability
 		case modelprotocol.APIVariantDefault, modelprotocol.APIVariantBedrock:
 			return openAIPromptCacheCapability(route.BaseURL)
 		}
@@ -85,7 +107,8 @@ func promptCacheCapabilityFor(route ProviderRoute) promptCacheCapability {
 }
 
 func openRouterPromptCacheCapability(providerModelSlug string) promptCacheCapability {
-	model, variant, _ := strings.Cut(normalizedProviderModelSlug(providerModelSlug), ":")
+	segments := strings.Split(normalizedProviderModelSlug(providerModelSlug), ":")
+	model, variants := segments[0], segments[1:]
 	capability := promptCacheCapability{conversationKey: true}
 	switch {
 	case strings.HasPrefix(model, "anthropic/"):
@@ -93,10 +116,14 @@ func openRouterPromptCacheCapability(providerModelSlug string) promptCacheCapabi
 		capability.longRetention = true
 	case openRouterExplicitCacheModels[model]:
 		capability.breakpoints = CacheBreakpointsSystemAndTail
-	case openRouterGeminiExplicitCacheModels[model] && variant != "batch":
+	case openRouterGeminiExplicitCacheModels[model] && onlyOpenRouterRoutingVariants(variants):
 		capability.breakpoints = CacheBreakpointsSystem
 	}
 	return capability
+}
+
+func onlyOpenRouterRoutingVariants(variants []string) bool {
+	return !slices.ContainsFunc(variants, func(variant string) bool { return !openRouterRoutingVariants[variant] })
 }
 
 func openAIPromptCacheCapability(baseURL string) promptCacheCapability {
@@ -141,11 +168,20 @@ var openRouterExplicitCacheModels = map[string]bool{
 	"qwen/qwen3-coder-flash": true,
 }
 
+// Suffixes that only change how OpenRouter picks an endpoint, per
+// https://openrouter.ai/docs/guides/routing/model-variants. They can be chained in any order with a
+// catalog variant such as :batch, which is a separately priced model that is left to implicit caching.
+var openRouterRoutingVariants = map[string]bool{
+	"nitro":  true,
+	"floor":  true,
+	"exacto": true,
+	"online": true,
+}
+
 // Gemini 2.5 and 3 text-output models that accept explicit caches, per
 // https://ai.google.dev/gemini-api/docs/caching. Gemini 4 caches implicitly only. Gemini builds one
 // immutable cache per request, and OpenRouter double-counts the prompt when a second message is
-// marked, so these models mark only the system prompt. Most :batch variants have no cache-write
-// price, so they are left to implicit caching.
+// marked, so these models mark only the system prompt.
 var openRouterGeminiExplicitCacheModels = map[string]bool{
 	"google/gemini-2.5-pro":                     true,
 	"google/gemini-2.5-pro-preview":             true,

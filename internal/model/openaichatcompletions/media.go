@@ -21,13 +21,7 @@ const (
 func (p protocol) ProjectRenderedMedia(bundle modelcontext.Bundle) []modelcontext.RenderedMedia {
 	var rendered []modelcontext.RenderedMedia
 	compat := p.client.compat()
-	modelCandidates := []string{p.client.ProviderModelSlug}
-	if compat.routesFallbackModels {
-		modelCandidates = append(
-			modelCandidates,
-			openRouterFallbackModelSlugs(p.client.APIVariantOptions)...,
-		)
-	}
+	modelCandidates := append([]string{p.client.ProviderModelSlug}, p.client.fallbackModelSlugs(compat)...)
 	servesClaude := slices.ContainsFunc(modelCandidates, isClaudeModelSlug)
 	for _, occurrence := range modelcontext.ResolvedMediaOccurrences(bundle) {
 		if occurrence.MessageRole != modelprotocol.RoleUser && !occurrence.IsToolResult() {
@@ -100,6 +94,13 @@ func audioTokenEstimate(item modelcontext.ResolvedMedia) int {
 
 func isClaudeModelSlug(slug string) bool {
 	return strings.Contains(strings.ToLower(slug), "claude")
+}
+
+func (c Client) fallbackModelSlugs(compat compat) []string {
+	if !compat.routesFallbackModels {
+		return nil
+	}
+	return openRouterFallbackModelSlugs(c.APIVariantOptions)
 }
 
 func openRouterFallbackModelSlugs(options json.RawMessage) []string {

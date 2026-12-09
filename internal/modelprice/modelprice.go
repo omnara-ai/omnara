@@ -303,7 +303,11 @@ func estimate(calculator priceCalculator, input Input) (result Result) {
 		if err != nil {
 			return Result{Reason: "price_lookup_error"}
 		}
-		cost, ok := decimalCost(calculation.TotalPrice)
+		cachedInference, err := geminiCacheWriteInferencePrice(calculator, request, input, calculation.ModelID)
+		if err != nil {
+			return Result{Reason: "price_lookup_error"}
+		}
+		cost, ok := decimalCost(calculation.TotalPrice + cachedInference)
 		if !ok {
 			return Result{Reason: "zero_price"}
 		}
@@ -313,6 +317,43 @@ func estimate(calculator priceCalculator, input Input) (result Result) {
 		return result
 	}
 	return Result{Reason: reason}
+}
+
+// geminiCacheWriteInferencePrice returns what OpenRouter charges for reading the tokens a Gemini
+// call has just cached. OpenRouter bills those tokens for both cache storage and a cached read, but
+// its Gemini cache-write price covers only storage and usage counts them only as writes. A
+// cache-write price at or above the input price already includes inference, so nothing is added.
+func geminiCacheWriteInferencePrice(
+	calculator priceCalculator,
+	request genai.PriceRequest,
+	input Input,
+	catalogModel string,
+) (float64, error) {
+	usage := input.Usage
+	if usage.CacheWriteTokens <= 0 || input.APIVariant != modelprotocol.APIVariantOpenRouter ||
+		!strings.HasPrefix(strings.TrimPrefix(catalogModel, "~"), "google/gemini-") {
+		return 0, nil
+	}
+	// Pricing the whole prompt as one token kind keeps the call's context-length tier.
+	promptPrice := func(kind genai.UsageKey) (float64, error) {
+		request.Usage = genai.Usage{genai.UsageInputTokens: float64(usage.InputTokens)}
+		request.Usage[kind] = float64(usage.InputTokens)
+		calculation, err := calculator.Calculate(request)
+		return calculation.TotalPrice, err
+	}
+	uncached, err := promptPrice(genai.UsageInputTokens)
+	if err != nil {
+		return 0, err
+	}
+	written, err := promptPrice(genai.UsageCacheWriteTokens)
+	if err != nil || written >= uncached {
+		return 0, err
+	}
+	read, err := promptPrice(genai.UsageCacheReadTokens)
+	if err != nil {
+		return 0, err
+	}
+	return read * float64(usage.CacheWriteTokens) / float64(usage.InputTokens), nil
 }
 
 func genaiUsage(usage modelenvelope.Usage) genai.Usage {

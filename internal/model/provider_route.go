@@ -7,4 +7,6 @@ type ProviderRoute struct {
 	APIVariant        modelprotocol.APIVariant
 	BaseURL           string
 	ProviderModelSlug string
+	// FallbackModelSlugs lists models the provider may serve instead, using the same request body.
+	FallbackModelSlugs []string
 }

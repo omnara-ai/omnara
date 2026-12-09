@@ -70,7 +70,9 @@ func (p protocol) BuildRequest(ctx context.Context, input model.PrepareInput) (j
 	if input.Policy.MaxOutputTokens > 0 {
 		payload.MaxCompletionTokens = input.Policy.MaxOutputTokens
 	}
-	plan := model.PlanPromptCache(c.providerRoute(), input.Context, input.Policy.CacheRetention)
+	route := c.providerRoute()
+	route.FallbackModelSlugs = c.fallbackModelSlugs(compat)
+	plan := model.PlanPromptCache(route, input.Context, input.Policy.CacheRetention)
 	if apivariantbody.Sets(c.APIVariantOptions, "session_id", "prompt_cache_key") {
 		plan.ConversationKey = ""
 	}

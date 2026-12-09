@@ -916,7 +916,7 @@ func TestPrepareMarksOnlyTheSystemPromptForOpenRouterGemini(t *testing.T) {
 		want   []cacheControlMark
 	}{
 		{name: "user turn", slug: gemini, bundle: userTurn, want: systemOnly},
-		{name: "tool turn on a routing variant", slug: "~" + gemini + ":nitro", bundle: toolTurn, want: systemOnly},
+		{name: "tool turn on a routing variant", slug: gemini + ":nitro", bundle: toolTurn, want: systemOnly},
 		{name: "media turn", slug: gemini, bundle: mediaTurn, want: systemOnly},
 		{name: "user turn without a system prompt", slug: gemini, bundle: withoutSystem(userTurn)},
 		{name: "tool turn without a system prompt", slug: gemini, bundle: withoutSystem(toolTurn)},
@@ -936,6 +936,56 @@ func TestPrepareMarksOnlyTheSystemPromptForOpenRouterGemini(t *testing.T) {
 			})
 			require.NoError(t, err, "prepare")
 			require.Equal(t, tc.want, cacheControlMarks(t, prepared.Body), "cache_control marks: %s", prepared.Body)
+		})
+	}
+}
+
+func TestPrepareIntersectsCacheBreakpointsAcrossOpenRouterFallbackModels(t *testing.T) {
+	mark := func(role string, index int, ttl string) cacheControlMark {
+		return cacheControlMark{
+			role: role, index: index, control: anthropicmessages.CacheControl{Type: "ephemeral", TTL: ttl},
+		}
+	}
+	for _, tc := range []struct {
+		name     string
+		primary  string
+		fallback string
+		want     []cacheControlMark
+	}{
+		{
+			name: "claude to claude", primary: "anthropic/claude-sonnet-5", fallback: "anthropic/claude-haiku-5.5",
+			want: []cacheControlMark{mark("system", 0, "1h"), mark("user", 1, "1h")},
+		},
+		{
+			name: "claude to gemini 3", primary: "anthropic/claude-sonnet-5", fallback: "google/gemini-3.8-flash",
+			want: []cacheControlMark{mark("system", 0, "")},
+		},
+		{name: "gemini 3 to gemini 4", primary: "google/gemini-3.8-flash", fallback: "google/gemini-4-hydrogen"},
+		{name: "gemini 3 to openai", primary: "google/gemini-3.8-flash", fallback: "openai/gpt-6-luna"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := Client{
+				EndpointPath:      testEndpointPath,
+				ProviderModelSlug: tc.primary,
+				APIVariant:        modelprotocol.APIVariantOpenRouter,
+				APIVariantOptions: json.RawMessage(`{"models":["` + tc.fallback + `"]}`),
+			}
+			prepared, err := client.Prepare(context.Background(), model.PrepareInput{
+				Context: modelcontext.Bundle{
+					SystemPrompt: "system prompt",
+					Messages: []modelcontext.Message{
+						{Role: modelprotocol.RoleUser, Sequence: 10, Content: json.RawMessage(`[{"type":"text","text":"start"}]`)},
+					},
+				},
+				Policy: model.RequestPolicy{CacheRetention: model.CacheRetentionLong},
+			})
+			require.NoError(t, err, "prepare")
+			require.Equal(t, tc.want, cacheControlMarks(t, prepared.Body), "cache_control marks: %s", prepared.Body)
+			var payload struct {
+				Models []string `json:"models"`
+			}
+			require.NoError(t, json.Unmarshal(prepared.Body, &payload), "decode payload")
+			require.Equal(t, []string{tc.fallback}, payload.Models)
 		})
 	}
 }
