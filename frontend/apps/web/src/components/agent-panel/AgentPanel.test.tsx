@@ -221,27 +221,32 @@ it('retries membership and returns to setup when the missing assistant was disco
   expect(historyRequests()).toHaveLength(1)
 })
 
-it.each([401, 403, 404])(
-  'keeps chat mounted on a temporary refresh failure and drops it on a %i',
-  async (denial) => {
+it.each([
+  ['me', 401],
+  ['membership', 401],
+  ['membership', 403],
+  ['membership', 404],
+] as const)(
+  'keeps chat through a temporary failure but hides it after %s returns %i',
+  async (resource, denial) => {
     const { historyRequests, button, refreshPanel, open } = await mountPanel()
     await open()
     await waitForUI(() => {
       expect(historyRequests()).toHaveLength(1)
     })
     const header = button('Assistant settings')
-    await refreshPanel(503)
+    await refreshPanel(503, resource)
     expect(button('Assistant settings')).toBe(header)
     expect(historyRequests()[0]?.signal.aborted).toBe(false)
-    await refreshPanel(denial)
+    await refreshPanel(denial, resource)
     await waitForUI(() => {
       expect(dom.container.querySelector('[aria-label="Assistant settings"]')).toBeNull()
       expect(historyRequests()[0]?.signal.aborted).toBe(true)
     })
-    await refreshPanel(503)
+    await refreshPanel(503, resource)
     expect(dom.container.querySelector('[aria-label="Assistant settings"]')).toBeNull()
     expect(historyRequests()).toHaveLength(1)
-    await refreshPanel(200)
+    await refreshPanel(200, resource)
     await waitForUI(() => {
       expect(button('Assistant settings')).toBeDefined()
     })

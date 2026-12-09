@@ -53,10 +53,12 @@ function usePanelCreation(orgID: string, membership: CurrentOrgMembership | unde
 }
 
 function useOwnMembership(orgID: string) {
-  const { data: me, isFetching: fetchingUser, refetch: refetchUser } = useMe()
+  const userQuery = useMe()
+  const { data: me, isFetching: fetchingUser, refetch: refetchUser } = userQuery
+  const { data: identity } = useReadableAssistantData(userQuery)
   const query = useCurrentOrgMembership(orgID)
   const { data, refetch: refetchMembership } = query
-  const otherUser = data && data.user_id !== me.user.id ? data.user_id : null
+  const otherUser = identity && data && data.user_id !== identity.user.id ? data.user_id : null
   const [settled, setSettled] = useState<string>()
   const recheck = useCallback(
     () =>
@@ -73,14 +75,15 @@ function useOwnMembership(orgID: string) {
       })
   }, [otherUser, recheck])
   const { data: readable } = useReadableAssistantData(query)
+  const identified = identity != null && otherUser == null
   return {
     userID: me.user.id,
-    membership: otherUser == null ? readable : undefined,
+    membership: identified ? readable : undefined,
     pending:
       query.isPending ||
       (otherUser != null && (settled !== otherUser || fetchingUser || query.isFetching)),
     refetchMembership,
-    recheck: otherUser == null ? undefined : recheck,
+    recheck: identified ? undefined : recheck,
   }
 }
 
