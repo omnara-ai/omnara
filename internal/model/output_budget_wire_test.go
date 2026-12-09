@@ -45,14 +45,19 @@ func TestPreparedOutputAllowanceUsesAdapterWireFields(t *testing.T) {
 				var wire map[string]json.RawMessage
 				require.NoError(t, json.Unmarshal(prepared.Body, &wire))
 				if !known {
-					for _, field := range []string{"max_tokens", "max_output_tokens", "max_completion_tokens"} {
-						_, found := wire[field]
+					for _, field := range []string{
+						"max_tokens", "max_output_tokens", "max_completion_tokens",
+						"generationConfig.maxOutputTokens",
+					} {
+						_, found, err := wireMaxOutputTokens(prepared.Body, field)
+						require.NoError(t, err)
 						require.False(t, found, "unknown allowance serialized as %s", field)
 					}
 					return
 				}
-				var allowance int
-				require.NoError(t, json.Unmarshal(wire[tc.field], &allowance))
+				allowance, found, err := wireMaxOutputTokens(prepared.Body, tc.field)
+				require.NoError(t, err)
+				require.True(t, found, "missing allowance field %s", tc.field)
 				remaining := caps.ContextWindowTokens -
 					modelcontext.DefaultSafetyMarginTokens(caps.ContextWindowTokens) - prepared.InputTokenEstimate
 				require.Greater(t, allowance, 32768, "allowance")
@@ -66,8 +71,9 @@ func TestPreparedOutputAllowanceUsesAdapterWireFields(t *testing.T) {
 				})
 				require.NoError(t, err)
 				require.Equal(t, *caps.MaxOutputTokens, smaller.MaxOutputTokens)
-				require.NoError(t, json.Unmarshal(smaller.Body, &wire))
-				require.NoError(t, json.Unmarshal(wire[tc.field], &allowance))
+				allowance, found, err = wireMaxOutputTokens(smaller.Body, tc.field)
+				require.NoError(t, err)
+				require.True(t, found)
 				require.Equal(t, *caps.MaxOutputTokens, allowance)
 			})
 		}
@@ -110,17 +116,21 @@ func TestAdaptersProjectOutputLimitNoticeAfterPartialAssistant(t *testing.T) {
 				var wire map[string]json.RawMessage
 				require.NoError(t, json.Unmarshal(prepared.Body, &wire))
 				field := "messages"
-				if tc.name == "responses" {
+				switch tc.name {
+				case "responses":
 					field = "input"
+				case "gemini":
+					field = "contents"
 				}
 				var messages []struct {
 					Role    string          `json:"role"`
 					Content json.RawMessage `json:"content"`
+					Parts   json.RawMessage `json:"parts"`
 				}
 				require.NoError(t, json.Unmarshal(wire[field], &messages))
 				assistantCount := 0
 				for _, message := range messages {
-					if message.Role == "assistant" {
+					if message.Role == "assistant" || message.Role == "model" {
 						assistantCount++
 					}
 				}
@@ -131,7 +141,8 @@ func TestAdaptersProjectOutputLimitNoticeAfterPartialAssistant(t *testing.T) {
 				require.Equal(t, wantAssistant, assistantCount, "assistant messages")
 				last := messages[len(messages)-1]
 				require.Equal(t, "user", last.Role, "last message=%+v", last)
-				require.Contains(t, string(last.Content), "Automatic Omnara harness notice", "last message=%+v", last)
+				lastBody := string(last.Content) + string(last.Parts)
+				require.Contains(t, lastBody, "Automatic Omnara harness notice", "last message=%+v", last)
 				if strings.Contains(partial, "partial answer") &&
 					!strings.Contains(string(prepared.Body), "partial answer") {
 					t.Fatal("partial answer lost")

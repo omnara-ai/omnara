@@ -185,7 +185,8 @@ func validateModelProviderAPIFormat(apiFormat modelprotocol.APIFormat) error {
 	switch apiFormat {
 	case modelprotocol.APIFormatOpenAIResponses,
 		modelprotocol.APIFormatOpenAIChatCompletions,
-		modelprotocol.APIFormatAnthropicMessages:
+		modelprotocol.APIFormatAnthropicMessages,
+		modelprotocol.APIFormatGeminiGenerateContent:
 		return nil
 	default:
 		return fmt.Errorf("unsupported api_format %q", apiFormat)
@@ -200,6 +201,8 @@ func DefaultModelProviderEndpointPath(apiFormat modelprotocol.APIFormat) string 
 		return "/chat/completions"
 	case modelprotocol.APIFormatAnthropicMessages:
 		return "/messages"
+	case modelprotocol.APIFormatGeminiGenerateContent:
+		return "/models"
 	default:
 		return ""
 	}
@@ -209,7 +212,7 @@ func DefaultModelProviderAuthKind(apiFormat modelprotocol.APIFormat) string {
 	switch apiFormat {
 	case modelprotocol.APIFormatOpenAIResponses, modelprotocol.APIFormatOpenAIChatCompletions:
 		return ModelProviderAuthKindBearerToken
-	case modelprotocol.APIFormatAnthropicMessages:
+	case modelprotocol.APIFormatAnthropicMessages, modelprotocol.APIFormatGeminiGenerateContent:
 		return ModelProviderAuthKindAPIKeyHeader
 	default:
 		return ""
@@ -223,8 +226,12 @@ func DefaultModelProviderAuthOptions(apiFormat modelprotocol.APIFormat, authKind
 	case ModelProviderAuthKindAPIKeyHeader:
 		// Only API formats with a standard API-key header get a default.
 		// Other API-key-header configs must provide auth_options.header_name.
-		if apiFormat == modelprotocol.APIFormatAnthropicMessages {
+		switch apiFormat {
+		case modelprotocol.APIFormatAnthropicMessages:
 			return json.RawMessage(`{"header_name":"x-api-key"}`)
+		case modelprotocol.APIFormatGeminiGenerateContent:
+			return json.RawMessage(`{"header_name":"x-goog-api-key"}`)
+		case modelprotocol.APIFormatOpenAIResponses, modelprotocol.APIFormatOpenAIChatCompletions:
 		}
 		return json.RawMessage(`{}`)
 	default:

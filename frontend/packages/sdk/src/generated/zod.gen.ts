@@ -479,7 +479,8 @@ export const zProjectModelGrantId = z.string().regex(/^pmog_[a-z2-7]{26}$/);
 export const zModelApiFormat = z.enum([
     'openai-responses',
     'openai-chat-completions',
-    'anthropic-messages'
+    'anthropic-messages',
+    'gemini-generate-content'
 ]);
 
 /**
@@ -757,6 +758,7 @@ export const zCreateModelProviderConfigRequest = z.object({
         'openai',
         'openrouter',
         'anthropic',
+        'gemini',
         'openlake'
     ]).optional(),
     api_format: zModelApiFormat.optional(),

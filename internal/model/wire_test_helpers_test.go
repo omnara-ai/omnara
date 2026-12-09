@@ -1,11 +1,13 @@
 package model_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"time"
 
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/model/anthropicmessages"
+	"github.com/omnara-ai/omnara/internal/model/geminigeneratecontent"
 	"github.com/omnara-ai/omnara/internal/model/openaichatcompletions"
 	"github.com/omnara-ai/omnara/internal/model/openairesponses"
 )
@@ -69,5 +71,53 @@ func adapterWireClients(config wireClientConfig) []struct {
 				IdleTimeout:           config.idleTimeout,
 			},
 		},
+		{
+			"gemini",
+			"generationConfig.maxOutputTokens",
+			geminigeneratecontent.Client{
+				ModelProviderConfigID: config.modelProviderConfigID,
+				EndpointPath:          "/models",
+				ProviderModelSlug:     "test-model",
+				ModelCapabilities:     config.capabilities,
+				BaseURL:               baseURL,
+				HTTPClient:            config.httpClient,
+				IdleTimeout:           config.idleTimeout,
+			},
+		},
 	}
+}
+
+func wireMaxOutputTokens(body json.RawMessage, field string) (int, bool, error) {
+	var wire map[string]json.RawMessage
+	if err := json.Unmarshal(body, &wire); err != nil {
+		return 0, false, err
+	}
+	if field == "generationConfig.maxOutputTokens" {
+		rawCfg, ok := wire["generationConfig"]
+		if !ok {
+			return 0, false, nil
+		}
+		var cfg map[string]json.RawMessage
+		if err := json.Unmarshal(rawCfg, &cfg); err != nil {
+			return 0, false, err
+		}
+		rawVal, ok := cfg["maxOutputTokens"]
+		if !ok {
+			return 0, false, nil
+		}
+		var value int
+		if err := json.Unmarshal(rawVal, &value); err != nil {
+			return 0, false, err
+		}
+		return value, true, nil
+	}
+	rawVal, ok := wire[field]
+	if !ok {
+		return 0, false, nil
+	}
+	var value int
+	if err := json.Unmarshal(rawVal, &value); err != nil {
+		return 0, false, err
+	}
+	return value, true, nil
 }

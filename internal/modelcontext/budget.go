@@ -151,6 +151,9 @@ func replaceRequestMedia(request any, encodedMedia map[string][]int) int {
 		if items == nil {
 			items, _ = object["input"].([]any)
 		}
+		if items == nil {
+			items, _ = object["contents"].([]any)
+		}
 	}
 	tokens := 0
 	for _, item := range items {
@@ -158,10 +161,38 @@ func replaceRequestMedia(request any, encodedMedia map[string][]int) int {
 		if !ok {
 			continue
 		}
-		if role, _ := object["role"].(string); role != "" {
+		if parts, ok := object["parts"].([]any); ok {
+			tokens += replaceGeminiMediaParts(parts, encodedMedia)
+		} else if role, _ := object["role"].(string); role != "" {
 			tokens += replaceMediaContent(object["content"], encodedMedia)
 		} else if object["type"] == "function_call_output" {
 			tokens += replaceMediaContent(object["output"], encodedMedia)
+		}
+	}
+	return tokens
+}
+
+func replaceGeminiMediaParts(parts []any, encodedMedia map[string][]int) int {
+	tokens := 0
+	for _, raw := range parts {
+		part, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if inlineData, ok := part["inlineData"].(map[string]any); ok {
+			encoded, _ := inlineData["data"].(string)
+			estimates := encodedMedia[encoded]
+			if len(estimates) > 0 {
+				inlineData["data"] = "<resolved-media>"
+				tokens += estimates[0]
+				encodedMedia[encoded] = estimates[1:]
+			}
+			continue
+		}
+		if fnResp, ok := part["functionResponse"].(map[string]any); ok {
+			if respParts, ok := fnResp["parts"].([]any); ok {
+				tokens += replaceGeminiMediaParts(respParts, encodedMedia)
+			}
 		}
 	}
 	return tokens
