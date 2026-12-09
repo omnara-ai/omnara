@@ -1,6 +1,6 @@
 import { useOrgAgents, useVisibleProjectsList } from '@omnara/react'
 import type { CurrentOrgMembership, CurrentUserOrg, VisibleProject } from '@omnara/sdk'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
@@ -22,37 +22,28 @@ export function AgentPanelSetup({
   actions: ReturnType<typeof useAssistantSetup>
   preferredProjectID?: string
 }) {
-  const { create, update, pending, reset } = actions
+  const { create, update, attempt, pending, reset } = actions
   const connected = membership.assistant != null
-  const unfinished = create.isSuccess ? undefined : create.variables
-  const [creating, setCreating] = useState(!connected || unfinished != null)
-  const projectsQuery = useVisibleProjectsList(org.id, {})
+  const [creating, setCreating] = useState(!connected || attempt != null)
+  const projectsQuery = useVisibleProjectsList(org.id)
   const projects = useInfiniteQueryItems(projectsQuery)
-  const operable = projects.filter((project) => project.access.can_operate)
-  const choice = useAssistantChoice(
-    operable,
-    projectsQuery,
-    (item) => item.id,
-    unfinished?.project_id,
-    reset,
-    preferredProjectID,
-  )
+  const choice = useAssistantChoice(projects, projectsQuery, {
+    itemID: (project) => project.id,
+    eligible: (project) => project.access.can_operate,
+    attemptID: attempt?.project_id,
+    preferredID: preferredProjectID,
+    onChange: reset,
+  })
   const project = choice.value
-  const restoreProject = unfinished != null && project == null
-  const { hasNextPage, isFetching, isError, fetchNextPage } = projectsQuery
-  useEffect(() => {
-    if (restoreProject && hasNextPage && !isFetching && !isError) void fetchNextPage()
-  }, [restoreProject, hasNextPage, isFetching, isError, fetchNextPage])
   const error = update.isIdle && (!connected || creating) ? create.error : update.error
   const provisioning = !connected && membership.assistant_setup_pending
   function select(agentID: string | null) {
     update.mutate({ assistant_agent_id: agentID })
   }
   function step() {
-    if (projectsQuery.isPending)
-      return provisioning ? null : <AssistantStatus>Loading…</AssistantStatus>
+    if (choice.loading) return provisioning ? null : <AssistantStatus>Loading…</AssistantStatus>
     if (project == null)
-      return projectsQuery.isSuccess && !projectsQuery.hasNextPage && operable.length === 0 ? (
+      return choice.empty ? (
         <p className="text-muted-foreground text-sm">
           You need a project where you can launch agents.
         </p>
@@ -62,12 +53,8 @@ export function AgentPanelSetup({
         key={project.id}
         org={org}
         project={project}
-        create={create}
-        disabled={pending}
+        actions={actions}
         quiet={provisioning}
-        onBeforeCreate={() => {
-          update.reset()
-        }}
       />
     )
   }
@@ -79,7 +66,7 @@ export function AgentPanelSetup({
           <Label htmlFor="panel-project">Project</Label>
           <ProjectPicker
             id="panel-project"
-            items={operable}
+            items={choice.options}
             query={projectsQuery}
             value={project}
             clearable={false}

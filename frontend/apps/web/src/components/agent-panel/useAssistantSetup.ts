@@ -5,6 +5,8 @@ import { useCallback, useEffect, useRef } from 'react'
 export function useAssistantSetup(orgID: string, membership: CurrentOrgMembership | undefined) {
   const create = useCreateAssistantAgent(orgID)
   const update = useUpdateCurrentOrgMembership(orgID)
+  const submitting = useRef(false)
+  const attempt = create.isSuccess ? undefined : create.variables
   const pending = create.isPending || update.isPending
   const { reset: resetCreate } = create
   const { reset: resetUpdate } = update
@@ -21,5 +23,24 @@ export function useAssistantSetup(orgID: string, membership: CurrentOrgMembershi
     previousSelection.current = selectedAgentID
     reset()
   }, [pending, selectedAgentID, reset])
-  return { create, update, pending, reset }
+
+  function releaseSubmit() {
+    submitting.current = false
+  }
+
+  function createAssistant(projectID: string, modelID: string) {
+    if (pending || submitting.current) return
+    submitting.current = true
+    resetUpdate()
+    const retry = attempt?.project_id === projectID && attempt.model_id === modelID
+    void create
+      .mutateAsync({
+        project_id: projectID,
+        model_id: modelID,
+        idempotencyKey: retry ? attempt.idempotencyKey : crypto.randomUUID(),
+      })
+      .then(releaseSubmit, releaseSubmit)
+  }
+
+  return { create, update, attempt, pending, reset, createAssistant }
 }

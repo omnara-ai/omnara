@@ -1,6 +1,6 @@
 import { useCurrentOrgMembership, useMe } from '@omnara/react'
 import type { CurrentOrgMembership, CurrentUserOrg } from '@omnara/sdk'
-import { CatchBoundary, useParams, useRouter, useRouterState } from '@tanstack/react-router'
+import { CatchBoundary, useParams, useRouterState } from '@tanstack/react-router'
 import {
   lazy,
   type ReactNode,
@@ -8,7 +8,6 @@ import {
   Suspense,
   useCallback,
   useEffect,
-  useLayoutEffect,
   useRef,
   useState,
 } from 'react'
@@ -22,7 +21,7 @@ import { cn } from '@/lib/utils'
 import { AssistantCursor } from '../dashboard-actions/AssistantCursor'
 import { dashboardPageContext } from '../dashboard-actions/page-context'
 import { AgentPanelHeader } from './AgentPanelHeader'
-import { AssistantLaunchContext } from './assistant-launch-context'
+import { AssistantLaunchContext, useOverviewPrompt } from './assistant-launch-context'
 import { AssistantIntro, AssistantStatus } from './AssistantIntro'
 import { ResizeHandles } from './ResizeHandles'
 import { useAssistantDetails } from './useAssistantDetails'
@@ -90,53 +89,15 @@ function Panel({
   const { userID, membership, pending, refetchMembership, recheck } = session
   const actions = useAssistantSetup(org.id, membership)
   const assistant = membership?.assistant ?? null
-  const [settingsFor, setSettingsFor] = useState<string | null>(null)
-  const floating = useRef<HTMLDialogElement>(null)
-  const router = useRouter()
-  const launcher = useRef<HTMLButtonElement>(null)
-  const [overviewLauncher, setOverviewLauncher] = useState<HTMLFormElement | null>(null)
-  const onOverview = useRouterState({
-    select: (state) => {
-      const route = state.matches.at(-1)?.fullPath
-      return route === '/' || route === '/projects/$projectId'
-    },
-  })
-  const home = !onOverview
-    ? 'orb'
-    : membership == null
-      ? 'unknown'
-      : assistant == null
-        ? 'none'
-        : 'bar'
-  const inline = home === 'none' || home === 'unknown'
+  const prompt = useOverviewPrompt(membership)
   const floatingWindow = useFloatingWindow(
-    floating,
-    launcher,
     `omnara:assistant-window:${userID}:${org.id}`,
-    overviewLauncher,
-    home,
+    prompt.home,
   )
-  const invoker = useRef<HTMLElement>(null)
-  const [preparedFor, setPreparedFor] = useState<string>()
-  const prepared = preparedFor != null && preparedFor === assistant?.agent_id && onOverview
-  if (preparedFor != null && !prepared) setPreparedFor(undefined)
-  const [ask, setAsk] = useState<{ send: Ask } | null>(null)
-  const routerIdle = useRouterState({ select: (state) => state.status === 'idle' })
-  const { beforeNavigate } = floatingWindow
-  useLayoutEffect(
-    () =>
-      router.subscribe('onBeforeNavigate', ({ hrefChanged }) => {
-        if (hrefChanged) beforeNavigate()
-      }),
-    [router, beforeNavigate],
-  )
+  const { inline, promptVisible, orbVisible, setOverviewLauncher } = floatingWindow
   const onCloseRef = useRef<(() => void) | null>(null)
-  const settings = settingsFor === assistant?.agent_id
-  if (membership != null && settingsFor != null && !settings) setSettingsFor(null)
   const visible = floatingWindow.open
-  const promptVisible = home === 'bar' && !floatingWindow.shown
-  const orbVisible = home === 'orb' && !floatingWindow.shown
-  const mounted = floatingWindow.shown || prepared
+  const mounted = floatingWindow.shown || prompt.prepared
   const details = useAssistantDetails(org.id, mounted ? assistant : null, refetchMembership)
   const retry = recheck ?? details.retry
   const { projectId } = useParams({ strict: false })
@@ -160,44 +121,19 @@ function Panel({
       </CatchBoundary>
     )
 
-  function open(from: HTMLElement) {
-    invoker.current = from
-    if (!visible) {
-      setSettingsFor(null)
-      floatingWindow.setOpen(true)
-    }
-    floating.current?.focus()
-  }
   function close() {
     onCloseRef.current?.()
-    floatingWindow.setOpen(false, () => {
-      const focused = document.activeElement
-      if (focused !== document.body && !floating.current?.contains(focused)) return
-      const returnTo = [
-        invoker.current,
-        overviewLauncher?.querySelector('input'),
-        launcher.current,
-      ].find((element) => element?.isConnected && element.closest('[inert]') == null)
-      returnTo?.focus()
-    })
+    floatingWindow.close()
   }
-  useEffect(() => {
-    if (visible && invoker.current != null) floating.current?.focus()
-  }, [visible])
 
   return (
     <>
       <AssistantLaunchContext
         value={{
           membership,
-          open,
-          prepare: () => {
-            setPreparedFor(assistant?.agent_id)
-          },
-          send:
-            promptVisible && ask != null && routerIdle
-              ? (text, clearSource) => router.state.status === 'idle' && ask.send(text, clearSource)
-              : null,
+          open: floatingWindow.openFrom,
+          prepare: prompt.prepare,
+          send: promptVisible ? prompt.send : null,
           promptVisible,
           setOverviewLauncher,
           setup: inline && (!pending || actions.pending) ? setup : null,
@@ -219,7 +155,7 @@ function Panel({
         <dialog
           open={floatingWindow.shown}
           inert={!visible}
-          ref={floating}
+          ref={floatingWindow.dialog}
           tabIndex={-1}
           id="agent-panel"
           aria-label="Assistant"
@@ -241,27 +177,16 @@ function Panel({
               onDragOver={containFileDrop}
               onDrop={containFileDrop}
             >
-              <AgentPanelHeader
-                details={details}
-                assistant={assistant}
-                settings={settings}
-                custom={floatingWindow.custom}
-                dragHandle={floatingWindow.move}
-                onReset={floatingWindow.reset}
-                onClose={close}
-                onSettings={() => {
-                  setSettingsFor(settings ? null : (assistant?.agent_id ?? null))
-                }}
-              />
               <PanelContents
-                onAsk={setAsk}
-                open={visible}
+                key={assistant?.agent_id}
+                floatingWindow={floatingWindow}
+                onAsk={prompt.setAsk}
+                close={close}
                 setup={setup}
                 retry={retry}
                 membership={membership}
                 details={details}
                 org={org}
-                settings={settings}
                 onCloseRef={onCloseRef}
               />
             </div>
@@ -269,7 +194,7 @@ function Panel({
         </dialog>
         {!inline && (
           <Button
-            ref={launcher}
+            ref={floatingWindow.launcher}
             data-floating-launcher
             inert={!orbVisible}
             size="icon"
@@ -278,7 +203,7 @@ function Panel({
             aria-expanded={visible}
             aria-controls="agent-panel"
             onClick={(event) => {
-              open(event.currentTarget)
+              floatingWindow.openFrom(event.currentTarget)
             }}
           >
             <MessageCircleQuestion className="size-5" />
@@ -292,71 +217,92 @@ function Panel({
 }
 
 function PanelContents({
+  floatingWindow,
   onAsk,
-  open,
+  close,
   setup,
   retry,
   membership,
   details,
   org,
-  settings,
   onCloseRef,
 }: {
   onAsk: (ask: { send: Ask } | null) => void
-  open: boolean
+  floatingWindow: ReturnType<typeof useFloatingWindow>
+  close: () => void
   setup: ReactNode
   retry: () => void
   membership: CurrentOrgMembership | undefined
   details: ReturnType<typeof useAssistantDetails>
   org: CurrentUserOrg
-  settings: boolean
   onCloseRef: RefObject<(() => void) | null>
 }) {
   const pathname = useRouterState({ select: (state) => state.location.pathname })
   const route = useRouterState({ select: (state) => state.matches.at(-1)?.fullPath })
   const params = useParams({ strict: false })
-  const assistant = membership?.assistant
-  const missing = assistant != null && (details.agent == null || details.project == null)
-  if (membership == null) return <div className="p-4">{setup}</div>
-  if (missing && !settings)
+  const assistant = membership?.assistant ?? null
+  const [settings, setSettings] = useState(false)
+  if (!floatingWindow.shown && settings) setSettings(false)
+
+  function content() {
+    if (membership == null) return <div className="p-4">{setup}</div>
+    if (assistant == null) return <AssistantIntro>{setup}</AssistantIntro>
+    if (details.agent == null || details.project == null)
+      return settings ? (
+        setup
+      ) : (
+        <div className="p-4">
+          <Unavailable pending={details.isPending} retry={retry} />
+        </div>
+      )
     return (
-      <div className="p-4">
-        <Unavailable pending={details.isPending} retry={retry} />
-      </div>
+      <>
+        <div className={settings ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}>
+          <CatchBoundary getResetKey={() => assistant.agent_id} errorComponent={PanelContentError}>
+            <Suspense
+              fallback={<p className="text-muted-foreground p-4 text-sm">Loading assistant…</p>}
+            >
+              <AgentPanelChat
+                onAsk={onAsk}
+                open={floatingWindow.open}
+                orgID={org.id}
+                assistant={assistant}
+                details={details}
+                onCloseRef={onCloseRef}
+                getContext={(snapshot) =>
+                  dashboardPageContext({
+                    pathname,
+                    route,
+                    params,
+                    snapshot,
+                    viewedOrg: org,
+                    assistantOrgID: membership.org_id,
+                    assistant,
+                  })
+                }
+              />
+            </Suspense>
+          </CatchBoundary>
+        </div>
+        {settings && setup}
+      </>
     )
-  if (assistant == null) return <AssistantIntro>{setup}</AssistantIntro>
-  if (missing) return setup
+  }
   return (
     <>
-      <div className={settings ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}>
-        <CatchBoundary getResetKey={() => assistant.agent_id} errorComponent={PanelContentError}>
-          <Suspense
-            fallback={<p className="text-muted-foreground p-4 text-sm">Loading assistant…</p>}
-          >
-            <AgentPanelChat
-              onAsk={onAsk}
-              key={assistant.agent_id}
-              open={open}
-              orgID={org.id}
-              assistant={assistant}
-              details={details}
-              onCloseRef={onCloseRef}
-              getContext={(snapshot) =>
-                dashboardPageContext({
-                  pathname,
-                  route,
-                  params,
-                  snapshot,
-                  viewedOrg: org,
-                  assistantOrgID: membership.org_id,
-                  assistant,
-                })
-              }
-            />
-          </Suspense>
-        </CatchBoundary>
-      </div>
-      {settings && setup}
+      <AgentPanelHeader
+        details={details}
+        assistant={assistant}
+        settings={settings}
+        custom={floatingWindow.custom}
+        dragHandle={floatingWindow.move}
+        onReset={floatingWindow.reset}
+        onClose={close}
+        onSettings={() => {
+          setSettings(!settings)
+        }}
+      />
+      {content()}
     </>
   )
 }

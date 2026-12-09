@@ -57,20 +57,7 @@ function selectedSecret(
   return null
 }
 
-export function SecretSelect({
-  inputId,
-  orgId,
-  projectId,
-  enabled,
-  value,
-  onChange,
-  placeholder = 'Search secrets…',
-  onCreateSecret,
-  knownSecret,
-  emptyDescription,
-  createWhenEmpty,
-  kind = 'generic',
-}: {
+interface SecretSelectProps {
   inputId?: string
   orgId: string
   /** When set, offers project-available secrets instead of org-owned ones. */
@@ -84,23 +71,24 @@ export function SecretSelect({
   emptyDescription?: string
   createWhenEmpty?: boolean
   kind?: SecretKind
-}) {
+}
+
+function useSecretOptions({
+  orgId,
+  projectId,
+  enabled,
+  kind = 'generic',
+  value,
+  knownSecret,
+}: SecretSelectProps) {
   const search = useTypeaheadSearch()
-  const orgQuery = useSecrets(
-    orgId,
-    { kind: 'org' },
-    {
-      filters: { ...search.filters, kind },
-      sort: 'name',
-      pageSize: 25,
-      enabled: enabled && projectId === undefined,
-    },
-  )
+  const options = { filters: { ...search.filters, kind }, sort: 'name' as const, pageSize: 25 }
+  const orgEnabled = enabled && projectId === undefined
+  const projectEnabled = enabled && projectId !== undefined
+  const orgQuery = useSecrets(orgId, { kind: 'org' }, { ...options, enabled: orgEnabled })
   const projectQuery = useProjectAvailableSecrets(orgId, projectId ?? '', {
-    filters: { ...search.filters, kind },
-    sort: 'name',
-    pageSize: 25,
-    enabled: enabled && projectId !== undefined,
+    ...options,
+    enabled: projectEnabled,
   })
   const query = projectId === undefined ? orgQuery : projectQuery
   const orgSecrets = useInfiniteQueryItems(orgQuery)
@@ -111,14 +99,29 @@ export function SecretSelect({
     kind,
   )
   const selectedOrgSecret = useSecret(orgId, value, {
-    enabled: enabled && projectId === undefined,
+    enabled: orgEnabled,
   })
   const selectedProjectSecret = useProjectAvailableSecret(orgId, projectId ?? '', value, {
-    enabled: enabled && projectId !== undefined,
+    enabled: projectEnabled,
   })
-  const resolvedSecret = selectedProjectSecret.data?.secret ?? selectedOrgSecret.data
+  const resolvedSecret =
+    projectId === undefined ? selectedOrgSecret.data : selectedProjectSecret.data?.secret
   const selected = selectedSecret(secrets, resolvedSecret, value, kind)
-  const empty = !query.isPending && !query.isError && secrets.length === 0
+  return { search, query, secrets, selected }
+}
+
+export function SecretSelect(props: SecretSelectProps) {
+  const {
+    inputId,
+    value,
+    onChange,
+    placeholder = 'Search secrets…',
+    onCreateSecret,
+    emptyDescription,
+    createWhenEmpty,
+  } = props
+  const { search, query, secrets, selected } = useSecretOptions(props)
+  const empty = query.isSuccess && secrets.length === 0
 
   if (
     createWhenEmpty &&

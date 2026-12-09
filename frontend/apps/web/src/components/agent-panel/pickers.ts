@@ -1,5 +1,5 @@
 import type { ProjectModelGrantListItem, VisibleProject } from '@omnara/sdk'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import {
   createResourceCombobox,
@@ -19,18 +19,37 @@ export const ModelPicker = createResourceCombobox<ProjectModelGrantListItem>({
 
 export function useAssistantChoice<T>(
   items: T[],
-  { isError, hasNextPage }: ResourceComboboxQuery,
-  itemID: (item: T) => string,
-  attemptID: string | undefined,
-  onChange: () => void,
-  preferredID?: string,
+  query: ResourceComboboxQuery,
+  {
+    itemID,
+    eligible,
+    attemptID,
+    preferredID,
+    onChange,
+  }: {
+    itemID: (item: T) => string
+    eligible: (item: T) => boolean
+    attemptID?: string
+    preferredID?: string
+    onChange: () => void
+  },
 ) {
-  const [draftID, setDraftID] = useState(preferredID)
+  const [draftID, setDraftID] = useState(attemptID ?? preferredID)
   const id = attemptID ?? draftID
-  const value = items.find((item) => id == null || itemID(item) === id) ?? null
+  const options = items.filter(eligible)
+  const selected = id == null ? options[0] : items.find((item) => itemID(item) === id)
+  const value = selected != null && eligible(selected) ? selected : null
+  const { isError, isFetching, hasNextPage, fetchNextPage } = query
+  const needsPage = hasNextPage && (options.length === 0 || selected == null)
+  useEffect(() => {
+    if (needsPage && !isFetching && !isError) fetchNextPage()
+  }, [needsPage, isFetching, isError, fetchNextPage])
   return {
     value,
-    showPicker: isError || hasNextPage || items.some((item) => item !== value),
+    options,
+    loading: !isError && (query.isPending || needsPage),
+    empty: !isError && !query.isPending && !hasNextPage && options.length === 0,
+    showPicker: isError || hasNextPage || options.some((item) => item !== value),
     onValueChange: (item: T | null) => {
       if (item == null || (value != null && itemID(item) === itemID(value))) return
       setDraftID(itemID(item))

@@ -35,28 +35,9 @@ export function AgentConfigEditorFields({
   omnaraManaged?: boolean
 }) {
   const { builderSession, canManage, dispatchMode, mode, saved, showBuilder } = editor
-  const switchable = canManage || builderSession != null
   return (
     <>
-      {(header != null || switchable) && (
-        <div
-          className={
-            header != null ? 'flex items-center justify-between gap-3' : 'flex justify-end'
-          }
-        >
-          {header}
-          {switchable && (
-            <PillTabs
-              value={mode.mode}
-              onValueChange={editor.switchMode}
-              tabs={[
-                { value: 'builder', label: 'Builder' },
-                { value: 'yaml', label: editor.sourceFormat.toUpperCase() },
-              ]}
-            />
-          )}
-        </div>
-      )}
+      <EditorHeader editor={editor}>{header}</EditorHeader>
       {omnaraManaged && canManage && (
         <p className="text-muted-foreground text-sm">
           Omnara manages this assistant’s instructions and tools.
@@ -126,5 +107,30 @@ export function AgentConfigEditorFields({
         }}
       />
     </>
+  )
+}
+
+function EditorHeader({
+  editor,
+  children,
+}: {
+  editor: AgentConfigEditorState
+  children?: ReactNode
+}) {
+  if (!editor.canManage && editor.builderSession == null) return children
+  return (
+    <div
+      className={children != null ? 'flex items-center justify-between gap-3' : 'flex justify-end'}
+    >
+      {children}
+      <PillTabs
+        value={editor.mode.mode}
+        onValueChange={editor.switchMode}
+        tabs={[
+          { value: 'builder', label: 'Builder' },
+          { value: 'yaml', label: editor.sourceFormat.toUpperCase() },
+        ]}
+      />
+    </div>
   )
 }

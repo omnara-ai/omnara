@@ -1,12 +1,5 @@
-import {
-  type KeyboardEvent,
-  type PointerEvent,
-  type RefObject,
-  useCallback,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from 'react'
+import { useRouter } from '@tanstack/react-router'
+import { type KeyboardEvent, type PointerEvent, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { z } from 'zod'
 
@@ -149,13 +142,12 @@ function show(element: HTMLElement, { position, size }: Layout) {
   }
 }
 
-export function useFloatingWindow(
-  target: RefObject<HTMLElement | null>,
-  launcher: RefObject<HTMLElement | null>,
-  storageKey: string,
-  expandedLauncher: HTMLElement | null,
-  home: 'orb' | 'bar' | 'unknown' | 'none',
-) {
+export function useFloatingWindow(storageKey: string, home: 'orb' | 'bar' | 'unknown' | 'none') {
+  const router = useRouter()
+  const target = useRef<HTMLDialogElement>(null)
+  const launcher = useRef<HTMLButtonElement>(null)
+  const invoker = useRef<HTMLElement>(null)
+  const [expandedLauncher, setOverviewLauncher] = useState<HTMLFormElement | null>(null)
   const [saved, setSaved] = useState(() => load(storageKey))
   const [landing, setLanding] = useState(false)
   const latest = useRef(saved)
@@ -180,22 +172,23 @@ export function useFloatingWindow(
   }, [saved, storageKey])
 
   const departure = useRef<DOMRect | null>(null)
-  const beforeNavigate = useCallback(() => {
-    departure.current =
-      !latest.current.open && !motion.morphing
-        ? ((previousHome.current === 'bar'
-            ? expandedLauncher
-            : launcher.current
-          )?.getBoundingClientRect() ?? null)
-        : null
-  }, [expandedLauncher, launcher, motion])
+  useLayoutEffect(
+    () =>
+      router.subscribe('onBeforeNavigate', ({ hrefChanged }) => {
+        if (!hrefChanged) return
+        const origin = previousHome.current === 'bar' ? expandedLauncher : launcher.current
+        departure.current =
+          latest.current.open || motion.morphing ? null : (origin?.getBoundingClientRect() ?? null)
+      }),
+    [router, expandedLauncher, motion],
+  )
 
   useLayoutEffect(() => {
     if (target.current != null) show(target.current, latest.current)
     return () => {
       motion.cancel()
     }
-  }, [target, motion])
+  }, [motion])
 
   useLayoutEffect(() => {
     const previous = previousHome.current
@@ -217,7 +210,7 @@ export function useFloatingWindow(
         origin: departure.current,
       })
     }
-  }, [home, hidden, landing, launcher, motion, expandedLauncher, saved.open])
+  }, [home, hidden, landing, motion, expandedLauncher, saved.open])
 
   function gestureBounds(element: HTMLElement) {
     if (motion.morphing) motion.cancel()
@@ -305,12 +298,36 @@ export function useFloatingWindow(
     })
   }
 
+  function restoreFocus() {
+    const focused = document.activeElement
+    if (focused !== document.body && !target.current?.contains(focused)) return
+    const returnTo = [
+      invoker.current,
+      expandedLauncher?.querySelector('input'),
+      launcher.current,
+    ].find((element) => element?.isConnected && element.closest('[inert]') == null)
+    returnTo?.focus()
+  }
+
+  const shown = (saved.open || landing) && !hidden
   return {
-    beforeNavigate,
+    dialog: target,
+    launcher,
+    setOverviewLauncher,
+    inline: hidden,
+    promptVisible: home === 'bar' && !shown,
+    orbVisible: home === 'orb' && !shown,
     open: saved.open && !hidden,
-    shown: (saved.open || landing) && !hidden,
+    shown,
     custom: saved.position != null || saved.size != null,
-    setOpen,
+    openFrom: (from: HTMLElement) => {
+      invoker.current = from
+      setOpen(true)
+      target.current?.focus()
+    },
+    close: () => {
+      setOpen(false, restoreFocus)
+    },
     reset: () => {
       const element = target.current
       if (element == null || (latest.current.position == null && latest.current.size == null))

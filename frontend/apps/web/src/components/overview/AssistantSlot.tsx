@@ -1,7 +1,7 @@
-import { type ReactNode, use, useRef, useState } from 'react'
+import { type ReactNode, use, useId, useState } from 'react'
 
 import { AssistantLaunchContext } from '@/components/agent-panel/assistant-launch-context'
-import { AssistantIntro } from '@/components/agent-panel/AssistantIntro'
+import { assistantSetupClass } from '@/components/agent-panel/AssistantIntro'
 import { AuroraPanel } from '@/components/aurora/AuroraPanel'
 import { BrandMark } from '@/components/brand/OmnaraMark'
 import { Button } from '@/components/ui/button'
@@ -13,25 +13,34 @@ export function AssistantSlot() {
 }
 
 function SetupCard({ setup, ready }: { setup: ReactNode; ready: boolean }) {
-  const [started, setStarted] = useState(false)
-  const heading = useRef<HTMLHeadingElement>(null)
+  const [open, setOpen] = useState(false)
+  const body = useId()
   return (
-    <AuroraPanel className="pt-7 pb-2">
-      <BrandMark className="mx-auto size-9" />
-      <AssistantIntro title="Omnara assistant" ref={heading}>
-        {started || !ready ? (
-          setup
-        ) : (
+    <AuroraPanel>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-4 p-4 sm:p-5">
+        <BrandMark className="size-9" />
+        <div className="min-w-0 flex-1">
+          <h2 className="type-card-title">Omnara assistant</h2>
+          <p className="text-muted-foreground text-sm">Get help building your agents.</p>
+        </div>
+        {ready && (
           <Button
+            variant={open ? 'outline' : 'default'}
+            size={open ? 'sm' : 'default'}
+            className={open ? undefined : 'max-sm:w-full'}
+            aria-expanded={open}
+            aria-controls={body}
             onClick={() => {
-              heading.current?.focus()
-              setStarted(true)
+              setOpen(!open)
             }}
           >
-            Set up assistant
+            {open ? 'Close' : 'Set up assistant'}
           </Button>
         )}
-      </AssistantIntro>
+      </div>
+      <div id={body} hidden={ready && !open} className="border-t p-4 sm:p-5">
+        <div className={assistantSetupClass}>{setup}</div>
+      </div>
     </AuroraPanel>
   )
 }
