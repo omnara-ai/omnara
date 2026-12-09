@@ -12,7 +12,7 @@ export function AssistantPromptBar() {
   const input = useRef<HTMLInputElement>(null)
   const assistant = launch?.membership?.assistant
   if (launch == null || assistant == null) return null
-  const { open, promptVisible, setOverviewLauncher } = launch
+  const { open, prepare, send, promptVisible, setOverviewLauncher } = launch
 
   return (
     <form
@@ -26,8 +26,11 @@ export function AssistantPromptBar() {
       )}
       onSubmit={(event) => {
         event.preventDefault()
-        if (input.current == null) return
-        if (input.current.value.trim()) open(input.current, input.current.value)
+        const form = event.currentTarget
+        const field = input.current
+        if (field == null || send?.(field.value) !== true) return
+        form.reset()
+        open(field)
       }}
     >
       <div data-floating-content className="flex items-center gap-1">
@@ -46,11 +49,12 @@ export function AssistantPromptBar() {
           ref={input}
           variant="embedded"
           name="message"
-          aria-label="Ask Omnara"
-          placeholder="Ask Omnara…"
+          aria-label="Ask Omnara assistant"
+          placeholder="Ask Omnara assistant…"
           autoComplete="off"
           enterKeyHint="send"
           className="flex-1 px-1"
+          onFocus={prepare}
           onKeyDown={(event) => {
             if (event.key === 'Enter' && isImeComposing(event.nativeEvent)) event.preventDefault()
           }}
@@ -61,6 +65,7 @@ export function AssistantPromptBar() {
           className="rounded-full"
           aria-label="Send message"
           title="Send message"
+          disabled={send == null}
           icon={<ArrowUp className="size-4.5 stroke-2" />}
         />
       </div>

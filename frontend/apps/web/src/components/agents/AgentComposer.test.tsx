@@ -17,7 +17,7 @@ const message =
   'This agent already has 50 pending messages. Wait for messages to be processed or cancel a pending message, then try again.'
 
 type Send = UseAgentChatResult['sendMessage']
-type Ask = (text: string) => Promise<void>
+type Ask = (text: string) => boolean
 
 interface InFlightSend {
   settle?: (failure?: Error) => void
@@ -68,7 +68,7 @@ function Composer({ send, variant }: { send: Send; variant?: 'page' | 'panel' })
         canAsk
         disabled={busy}
         ask={(text) => {
-          void askRef.current?.(text)
+          askRef.current?.(text)
         }}
       />
       <AgentComposer

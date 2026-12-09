@@ -29,7 +29,7 @@ test('sets up an assistant in an empty organization and uses it from the overvie
     await create.click()
   }
   await expect(composer).toBeEditable()
-  const prompt = page.getByRole('textbox', { name: 'Ask Omnara', exact: true })
+  const prompt = page.getByRole('textbox', { name: 'Ask Omnara assistant', exact: true })
   await expect(prompt).toBeHidden()
   await expect(agents).toBeVisible()
   await panel.getByRole('button', { name: 'Close assistant', exact: true }).click()
@@ -43,6 +43,7 @@ test('sets up an assistant in an empty organization and uses it from the overvie
       /\/agents\/agt_[a-z2-7]+\/inputs$/.test(new URL(response.url()).pathname),
   )
   await prompt.fill(question)
+  await expect(page.getByRole('button', { name: 'Send message', exact: true })).toBeEnabled()
   await prompt.press('Enter')
   const accepted = await sent
   expect(accepted.ok()).toBe(true)

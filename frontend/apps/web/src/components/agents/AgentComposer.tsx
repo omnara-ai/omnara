@@ -179,7 +179,7 @@ export function AgentComposer({
   disabled?: boolean
   hidden: boolean
   variant?: keyof typeof composerLayouts
-  askRef?: Ref<(text: string) => Promise<void>>
+  askRef?: Ref<(text: string) => boolean>
   onBusyChange?: (busy: boolean) => void
 }) {
   const { scrollToEnd } = useMessageScroller()
@@ -213,12 +213,17 @@ export function AgentComposer({
     onBusyChange?.(next != null)
   }
 
-  async function send(question?: string) {
+  function send(question?: string) {
     const draft = question ?? text
     const selected = question == null ? attachments : []
-    if (!ready || busyRef.current || (draft.trim() === '' && selected.length === 0)) return
+    if (!ready || busyRef.current || (draft.trim() === '' && selected.length === 0)) return false
+    void submit(draft, selected, question == null)
+    return true
+  }
+
+  async function submit(draft: string, selected: SelectedAgentAttachment[], fromComposer: boolean) {
     setBusy('send')
-    if (question == null) {
+    if (fromComposer) {
       setAttachmentError(undefined)
       setText('')
       setAttachments([])
@@ -235,11 +240,11 @@ export function AgentComposer({
         })),
       })
     } catch {
-      if (question == null) {
+      if (fromComposer) {
         setText((current) => (current === '' ? draft : `${draft}\n${current}`))
         setAttachments((current) => [...selected, ...current])
       } else if (attachments.length === 0) {
-        setText((current) => current || question)
+        setText((current) => current || draft)
       }
     } finally {
       setBusy(null)
@@ -282,13 +287,13 @@ export function AgentComposer({
 
   function onSubmit(event: SyntheticEvent<HTMLFormElement>) {
     event.preventDefault()
-    void send()
+    send()
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.key === 'Enter' && !event.shiftKey && !isImeComposing(event.nativeEvent)) {
       event.preventDefault()
-      void send()
+      send()
     }
   }
 

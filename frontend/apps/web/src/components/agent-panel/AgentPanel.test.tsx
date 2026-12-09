@@ -4,23 +4,28 @@
 import './AgentPanelChat'
 
 import { schemas } from '@omnara/sdk'
+import { createControlledPromise } from '@tanstack/react-router'
 import { act } from 'react'
 import { expect, it, vi } from 'vitest'
 
 import { waitForUI } from '@/test/secret-editor'
 
-import { dom, mountPanel, nextUserID, type PanelHistory } from './agent-panel-test-fixture'
+import { dom, mountPanel, nextUserID } from './agent-panel-test-fixture'
 
 function overviewPrompt() {
-  const field = dom.container.querySelector<HTMLInputElement>('input[placeholder="Ask Omnara…"]')
-  if (!field?.form) throw new Error('Missing Overview assistant form')
-  return { field, form: field.form }
+  const field = dom.container.querySelector<HTMLInputElement>(
+    'input[placeholder="Ask Omnara assistant…"]',
+  )
+  const send = field?.form?.querySelector<HTMLButtonElement>('button[type="submit"]')
+  if (!field?.form || !send) throw new Error('Missing Overview assistant form')
+  return { field, form: field.form, send }
 }
 
 function fill(field: HTMLInputElement | HTMLTextAreaElement, value: string) {
   const prototype =
     field instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype
   act(() => {
+    field.focus()
     Object.getOwnPropertyDescriptor(prototype, 'value')?.set?.call(field, value)
     field.dispatchEvent(new Event('input', { bubbles: true }))
   })
@@ -77,17 +82,28 @@ it('loads the selected assistant and its project directly', async () => {
   expect(api.requestsTo('GET', projectsPath)).toHaveLength(0)
 })
 
-it('keeps the conversation read-only in a project the member cannot operate', async () => {
-  const { titles, open } = await mountPanel({
+it('keeps the Overview draft until the member can operate the assistant and presses Send again', async () => {
+  const { api, agentPath, project, refreshPanel } = await mountPanel({
+    overview: true,
     canOperate: false,
     history: { inputKind: 'config_change', hasOlder: false },
   })
-  await open()
+  const { field, form, send } = overviewPrompt()
+  fill(field, 'My question')
   await waitForUI(() => {
-    expect(titles()).toEqual(['Omnara assistant'])
-    expect(dom.container.textContent).toContain('How can I help?')
+    expect(dom.container.querySelector('textarea')?.placeholder).toContain('permission')
   })
-  expect(dom.container.querySelector('textarea')?.disabled).toBe(true)
+  expect(send.disabled).toBe(true)
+  act(() => {
+    form.requestSubmit()
+  })
+  project.access.can_operate = true
+  await refreshPanel(200, 'project')
+  await waitForUI(() => {
+    expect(send.disabled).toBe(false)
+  })
+  expect(field.value).toBe('My question')
+  expect(api.requestsTo('POST', `${agentPath}/inputs`)).toHaveLength(0)
 })
 
 it.each(['project', 'agent'] as const)(
@@ -244,14 +260,6 @@ it.each(['config_change', 'control'] as const)(
   },
 )
 
-it('offers starter prompts when setup is the entire history', async () => {
-  const { open } = await mountPanel({ history: { inputKind: 'config_change', hasOlder: false } })
-  await open()
-  await waitForUI(() => {
-    expect(dom.container.textContent).toContain('How can I help?')
-  })
-})
-
 it('opens the conversation from Overview and returns focus to its launcher', async () => {
   const { button, setConnected, refreshPanel } = await mountPanel({ overview: true })
   const launch = button('Open assistant')
@@ -272,164 +280,107 @@ it('opens the conversation from Overview and returns focus to its launcher', asy
   await refreshPanel(200)
   await waitForUI(() => {
     expect(button('Set up assistant')).toBeDefined()
-    expect(dom.container.querySelector('[placeholder="Ask Omnara…"]')).toBeNull()
+    expect(dom.container.querySelector('[placeholder="Ask Omnara assistant…"]')).toBeNull()
   })
 })
 
-it('sends the Overview question once with the current page context', async () => {
-  const { api, agentPath, router } = await mountPanel({
+it('sends only on a fresh submit after history recovers, using the page visible at that instant', async () => {
+  const { api, agentPath, button, retry, status } = await mountPanel({
     overview: true,
     history: { inputKind: 'config_change', hasOlder: false },
   })
-  const { field, form } = overviewPrompt()
-  fill(field, '  ')
+  const { field, form, send } = overviewPrompt()
+  status.history = 404
+  fill(field, 'Explain this page')
+  await waitForUI(() => {
+    expect(dom.container.textContent).toContain('Conversation unavailable')
+  })
+  expect(send.disabled).toBe(true)
   act(() => {
     form.requestSubmit()
   })
-  expect(dom.container.querySelector('dialog')?.open).toBe(false)
-
-  fill(field, '  Show me  my usage.  ')
   act(() => {
-    form.requestSubmit()
+    button('Open assistant').click()
   })
-  await act(() => vi.dynamicImportSettled())
+  status.history = 200
+  retry()
+  await waitForUI(() => {
+    expect(dom.container.querySelector('textarea')?.disabled).toBe(false)
+  })
+  act(() => {
+    button('Close assistant').click()
+  })
+  await waitForUI(() => {
+    expect(send.disabled).toBe(false)
+  })
   const inputs = () => api.requestsTo('POST', `${agentPath}/inputs`)
+  expect(inputs()).toHaveLength(0)
+  expect(field.value).toBe('Explain this page')
+
+  const action = document.createElement('button')
+  action.textContent = 'Inspect current usage'
+  action.getBoundingClientRect = () => new DOMRect(0, 0, 20, 20)
+  dom.container.append(action)
+  const modal = document.createElement('dialog')
+  modal.setAttribute('aria-label', 'Later dialog')
+  modal.getBoundingClientRect = () => action.getBoundingClientRect()
+  act(() => {
+    form.requestSubmit()
+    modal.open = true
+    dom.container.append(modal)
+  })
   await waitForUI(() => {
     expect(inputs()).toHaveLength(1)
-    const { content_blocks: blocks } = schemas.zCreateAgentInputRequest.parse(inputs()[0]?.body)
-    const [context, ...messages] = blocks
-    expect(context).toMatchObject({ type: 'text', metadata: { omnara_hidden: 'true' } })
-    expect(context?.type === 'text' && context.text).toContain('"pathname":"/"')
-    expect(messages).toEqual([{ type: 'text', text: 'Show me  my usage.' }])
   })
-  const composer = dom.container.querySelector('dialog[open] textarea')
-  expect(composer).not.toBeNull()
-  for (const to of ['/agents', '/'] as const) {
-    await act(() => router.navigate({ to }))
-    expect(dom.container.querySelector('dialog[open] textarea')).toBe(composer)
-    expect(overviewPrompt().form.inert).toBe(true)
-  }
-  expect(inputs()).toHaveLength(1)
+  const [context] = schemas.zCreateAgentInputRequest.parse(inputs()[0]?.body).content_blocks
+  if (context?.type !== 'text') throw new Error('Missing page context')
+  expect(context.text).toMatch(/Inspect current usage[^\n]*\[e\d+\]/)
+  expect(context.text).not.toContain('Later dialog')
 })
 
-it('switches the closed launcher across routes and keeps the Overview draft', async () => {
-  const { button, project, router } = await mountPanel({ overview: true })
-  const { field, form } = overviewPrompt()
-  const orb = button('Assistant')
-  expect(form.inert).toBe(false)
-  expect(orb.inert).toBe(true)
+it('keeps the Overview draft when a submit overlaps navigation and restores it on project Overview', async () => {
+  const { api, agentPath, button, project, router } = await mountPanel({
+    overview: true,
+    history: { inputKind: 'config_change', hasOlder: false },
+  })
+  const { field, form, send } = overviewPrompt()
   fill(field, 'Show my usage')
-  await act(() => router.navigate({ to: '/agents' }))
-  expect(form.isConnected).toBe(true)
+  await waitForUI(() => {
+    expect(send.disabled).toBe(false)
+  })
+  const routeReady = createControlledPromise<undefined>()
+  router.routesByPath['/agents'].updateLoader({ loader: () => routeReady })
+  await act(async () => {
+    const navigation = router.navigate({ to: '/agents' })
+    expect(router.state.status).toBe('pending')
+    form.requestSubmit()
+    routeReady.resolve(undefined)
+    await navigation
+  })
   expect(form.inert).toBe(true)
-  expect(orb.inert).toBe(false)
+  expect(button('Assistant').inert).toBe(false)
   await act(() =>
     router.navigate({ to: '/projects/$projectId', params: { projectId: project.id } }),
   )
-  expect(overviewPrompt().form).toBe(form)
-  expect(field.value).toBe('Show my usage')
-  expect(form.inert).toBe(false)
-  expect(orb.inert).toBe(true)
-  await act(() => router.navigate({ to: '/' }))
+  expect(overviewPrompt().form.inert).toBe(false)
   expect(overviewPrompt().field.value).toBe('Show my usage')
-  expect(form.inert).toBe(false)
-  expect(orb.inert).toBe(true)
-})
-
-it.each(['close', 'navigate'] as const)(
-  'preserves the unsent Overview draft on %s before history loads',
-  async (action) => {
-    let loadHistory!: (page: PanelHistory) => void
-    const history = new Promise<PanelHistory>((resolve) => {
-      loadHistory = resolve
-    })
-    const { api, agentPath, button, historyRequests, router } = await mountPanel({
-      overview: true,
-      history,
-    })
-    const { field, form } = overviewPrompt()
-    fill(field, 'Show me  my usage.')
-    act(() => {
-      form.requestSubmit()
-    })
-    await act(() => vi.dynamicImportSettled())
-    await waitForUI(() => {
-      expect(historyRequests()).toHaveLength(1)
-    })
-    if (action === 'close') {
-      act(() => {
-        button('Close assistant').click()
-      })
-      await waitForUI(() => {
-        expect(dom.container.querySelector('dialog')?.open).toBe(false)
-      })
-      act(() => {
-        button('Open assistant').click()
-      })
-    } else {
-      await act(() => router.navigate({ to: '/agents' }))
-    }
-    loadHistory({ inputKind: 'config_change', hasOlder: false })
-    await waitForUI(() => {
-      expect(button('What is Omnara?').disabled).toBe(false)
-    })
-    await act(() => router.navigate({ to: '/' }))
-    expect(api.requestsTo('POST', `${agentPath}/inputs`)).toHaveLength(0)
-    expect(overviewPrompt().field.value).toBe('Show me  my usage.')
-  },
-)
-
-it('requires a new submit when a read-only member gains permission to message the assistant', async () => {
-  const { api, agentPath, button, project, refreshPanel } = await mountPanel({
-    overview: true,
-    canOperate: false,
-    history: { inputKind: 'config_change', hasOlder: false },
-  })
-  const { field, form } = overviewPrompt()
-  fill(field, 'Show me my usage.')
-  act(() => {
-    form.requestSubmit()
-  })
-  await act(() => vi.dynamicImportSettled())
-  await waitForUI(() => {
-    expect(dom.container.querySelector('dialog textarea')?.getAttribute('placeholder')).toContain(
-      'permission',
-    )
-  })
-  project.access.can_operate = true
-  await refreshPanel(200, 'project')
-  await waitForUI(() => {
-    expect(button('What is Omnara?').disabled).toBe(false)
-  })
   expect(api.requestsTo('POST', `${agentPath}/inputs`)).toHaveLength(0)
-  expect(overviewPrompt().field.value).toBe('Show me my usage.')
 })
 
-it.each(['icon', 'header'])(
-  'restores a resized window without taking focus, then resets it using the %s',
-  async (source) => {
-    const { button } = await mountPanel({
-      savedWindow: JSON.stringify({
-        open: true,
-        position: null,
-        size: { width: 360, height: 420 },
-      }),
-    })
-    const dialog = dom.container.querySelector('dialog')
-    expect(dialog?.open).toBe(true)
-    expect(dialog?.style.height).toBe('420px')
-    expect(document.activeElement).toBe(document.body)
-    const reset = button('Reset size and position')
-    expect(reset.textContent.trim()).toBe('')
-    act(() => {
-      if (source === 'icon') reset.click()
-      else button('Move assistant').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
-    })
-    expect(reset.isConnected).toBe(false)
-    expect(document.activeElement).toBe(button('Move assistant'))
-    expect(dialog?.style.cssText).toBe('')
-  },
-)
+it('restores the saved window without stealing focus and returns focus to the header on reset', async () => {
+  const { button } = await mountPanel({
+    savedWindow: JSON.stringify({ open: true, position: null, size: { width: 360, height: 420 } }),
+  })
+  const dialog = dom.container.querySelector('dialog')
+  expect(dialog?.open).toBe(true)
+  expect(dialog?.style.height).toBe('420px')
+  expect(document.activeElement).toBe(document.body)
+  act(() => {
+    button('Reset size and position').click()
+  })
+  expect(dialog?.style.height).toBe('')
+  expect(document.activeElement).toBe(button('Move assistant'))
+})
 
 it.each([
   ['me', 'membership'],

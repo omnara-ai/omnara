@@ -34,7 +34,7 @@ import { AssistantPromptBar } from './AssistantPromptBar'
 
 export const dom = setupTestRoot()
 export const nextUserID = `usr_${'b'.repeat(26)}`
-export interface PanelHistory {
+interface PanelHistory {
   inputKind: 'config_change' | 'control'
   hasOlder: boolean
 }
@@ -53,7 +53,7 @@ export async function mountPanel({
 }: {
   actorsUnavailable?: boolean
   archived?: boolean
-  history?: PanelHistory | Promise<PanelHistory>
+  history?: PanelHistory
   canOperate?: boolean
   savedWindow?: string
   overview?: boolean
@@ -92,7 +92,7 @@ export async function mountPanel({
   const disconnected = { ...connected, assistant: null }
   let membership = connected
   let signedIn = user
-  const status = { me: 200, membership: 200, agent: 200, project: 200 }
+  const status = { me: 200, membership: 200, agent: 200, project: 200, history: 200 }
   const membershipPath = `/api/v1/orgs/${org.id}/members/me`
   const api = fakeApi([
     {
@@ -152,9 +152,9 @@ export async function mountPanel({
     {
       method: 'GET',
       path: historyPath,
-      respond: async () => {
-        const page = await history
-        return page == null
+      respond: () => {
+        if (status.history !== 200) return jsonResponse({ error: 'Refresh failed' }, status.history)
+        return history == null
           ? neverResponds()
           : jsonResponse({
               data: [
@@ -172,14 +172,14 @@ export async function mountPanel({
                   sequence: 5,
                   event_kind: 'agent_input',
                   agent_input_id: fakeId('ain'),
-                  input_kind: page.inputKind,
+                  input_kind: history.inputKind,
                   content_blocks: [],
                   created_at: '2026-12-01T00:00:00Z',
                 },
               ],
               next_after_sequence: 5,
-              next_before_sequence: page.hasOlder ? 5 : null,
-              has_more: page.hasOlder,
+              next_before_sequence: history.hasOlder ? 5 : null,
+              has_more: history.hasOlder,
             })
       },
     },

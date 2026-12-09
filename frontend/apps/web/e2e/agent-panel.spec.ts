@@ -77,7 +77,7 @@ async function disconnectAssistant(page: Page, orgID: string) {
 
 test('creates an assistant, isolates it across organizations, and restores the saved selection on return', async ({
   page,
-}, testInfo) => {
+}) => {
   const failures = installFailureTracking(page)
   let createRequests = 0
   const streams = new Set<Request>()
@@ -193,7 +193,6 @@ test('creates an assistant, isolates it across organizations, and restores the s
   await launcher.click()
   await expect(page.locator('[data-floating-launcher]')).toBeHidden()
   await expect(panel.getByText(question, { exact: true })).toBeVisible()
-  await page.screenshot({ path: testInfo.outputPath('assistant-desktop.png') })
   const reset = panel.getByRole('button', { name: 'Reset size and position' })
   const move = panel.getByRole('button', { name: 'Move assistant' })
   await move.click({ trial: true })
@@ -241,7 +240,6 @@ test('creates an assistant, isolates it across organizations, and restores the s
   await page.reload()
   await expect(panel).toBeInViewport({ ratio: 1 })
   await expect(composer).toBeInViewport()
-  await page.screenshot({ path: testInfo.outputPath('assistant-mobile.png') })
   await page.setViewportSize(desktop)
   const restored = await box(panel)
   for (const side of ['x', 'y', 'width', 'height'] as const)

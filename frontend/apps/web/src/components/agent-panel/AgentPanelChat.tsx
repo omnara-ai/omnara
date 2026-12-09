@@ -7,7 +7,7 @@ import {
   useMe,
 } from '@omnara/react'
 import type { MemberAssistant } from '@omnara/sdk'
-import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type RefObject, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
 
 import { AgentComposer } from '@/components/agents/AgentComposer'
 import { AgentConversation } from '@/components/agents/AgentConversation'
@@ -23,7 +23,7 @@ import { AssistantWelcome } from './AssistantWelcome'
 import type { useAssistantDetails } from './useAssistantDetails'
 
 export function AgentPanelChat({
-  takeMessage,
+  onAsk,
   open,
   orgID,
   assistant,
@@ -32,7 +32,7 @@ export function AgentPanelChat({
   onPoint,
   cancelLocalTurnRef,
 }: {
-  takeMessage: (agentID: string) => string | undefined
+  onAsk: (ask: { send: (text: string) => boolean } | null) => void
   open: boolean
   orgID: string
   assistant: MemberAssistant
@@ -43,7 +43,7 @@ export function AgentPanelChat({
 }) {
   const { project_id: projectID, agent_id: agentID } = assistant
   const scope = { orgID, projectID, agentID }
-  const sender = useRef<((text: string) => Promise<void>) | null>(null)
+  const sender = useRef<((text: string) => boolean) | null>(null)
   const [composerBusy, setComposerBusy] = useState(false)
   const page = useAssistantPage(getContext)
   const chat = useAgentChat(scope, { source: 'web', getContext: page.context })
@@ -57,11 +57,11 @@ export function AgentPanelChat({
   const { hasOperateAccess } = details
   const canOperate = hasOperateAccess && !details.failed
   const canAsk = canOperate && chat.historyStatus === 'success'
-  useEffect(() => {
-    if (!open || !canAsk || composerBusy || sender.current == null) return
-    const message = takeMessage(agentID)
-    if (message !== undefined) void sender.current(message)
-  }, [open, canAsk, composerBusy, takeMessage, agentID])
+  useImperativeHandle(
+    canAsk && !composerBusy ? onAsk : null,
+    () => ({ send: (text: string) => sender.current?.(text) ?? false }),
+    [],
+  )
   usePageActions(scope, chat, currentActorId, page, open && canOperate, onPoint)
   useLayoutEffect(() => {
     cancelLocalTurnRef.current = () => {
@@ -102,7 +102,7 @@ export function AgentPanelChat({
                 canAsk={canAsk}
                 disabled={composerBusy}
                 ask={(text) => {
-                  void sender.current?.(text)
+                  sender.current?.(text)
                 }}
               />
             }

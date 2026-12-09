@@ -122,60 +122,36 @@ function Panel({
     onOverview,
   )
   const invoker = useRef<HTMLElement>(null)
-  const pendingMessage = useRef<{ agentID: string; text: string; form: HTMLFormElement } | null>(
-    null,
-  )
-  const takeMessage = useCallback((agentID: string) => {
-    const message = pendingMessage.current
-    pendingMessage.current = null
-    if (message?.agentID !== agentID) return
-    message.form.reset()
-    return message.text
-  }, [])
+  const [preparedFor, setPreparedFor] = useState<string>()
+  const prepared = preparedFor != null && preparedFor === assistant?.agent_id && onOverview
+  if (preparedFor != null && !prepared) setPreparedFor(undefined)
+  const [ask, setAsk] = useState<{ send: (text: string) => boolean } | null>(null)
+  const routerIdle = useRouterState({ select: (state) => state.status === 'idle' })
   const { beforeNavigate } = floatingWindow
-  useLayoutEffect(() => {
-    const unsubscribe = router.subscribe('onBeforeNavigate', ({ hrefChanged }) => {
-      if (hrefChanged) {
-        beforeNavigate()
-        pendingMessage.current = null
-      }
-    })
-    return () => {
-      unsubscribe()
-      pendingMessage.current = null
-    }
-  }, [router, assistant?.agent_id, beforeNavigate])
+  useLayoutEffect(
+    () =>
+      router.subscribe('onBeforeNavigate', ({ hrefChanged }) => {
+        if (hrefChanged) beforeNavigate()
+      }),
+    [router, beforeNavigate],
+  )
   const cancelLocalTurnRef = useRef<(() => void) | null>(null)
   const settings = settingsFor === assistant?.agent_id
   if (membership != null && settingsFor != null && !settings) setSettingsFor(null)
   const visible = floatingWindow.open
-  const details = useAssistantDetails(
-    org.id,
-    floatingWindow.shown ? assistant : null,
-    refetchMembership,
-  )
-  const cannotSend = details.failed || (!details.isPending && !details.hasOperateAccess)
-  useLayoutEffect(() => {
-    if (visible && cannotSend) pendingMessage.current = null
-  }, [visible, cannotSend])
+  const promptVisible = onOverview && !floatingWindow.shown
+  const mounted = floatingWindow.shown || prepared
+  const details = useAssistantDetails(org.id, mounted ? assistant : null, refetchMembership)
 
-  function open(from: HTMLElement, message?: string) {
+  function open(from: HTMLElement) {
     invoker.current = from
     if (!visible) {
-      if (message !== undefined && assistant != null && overviewLauncher != null) {
-        pendingMessage.current = {
-          agentID: assistant.agent_id,
-          text: message,
-          form: overviewLauncher,
-        }
-      }
       setSettingsFor(null)
       floatingWindow.setOpen(true)
     }
     floating.current?.focus()
   }
   function close() {
-    pendingMessage.current = null
     cancelLocalTurnRef.current?.()
     setPointer(null)
     floatingWindow.setOpen(false, () => {
@@ -199,7 +175,14 @@ function Panel({
         value={{
           membership,
           open,
-          promptVisible: onOverview && !floatingWindow.shown,
+          prepare: () => {
+            setPreparedFor(assistant?.agent_id)
+          },
+          send:
+            promptVisible && ask != null && routerIdle
+              ? (text) => router.state.status === 'idle' && ask.send(text)
+              : null,
+          promptVisible,
           setOverviewLauncher,
         }}
       >
@@ -233,7 +216,7 @@ function Panel({
           }}
         >
           <ResizeHandles resize={floatingWindow.resize} />
-          {floatingWindow.shown && (
+          {mounted && (
             <div
               role="presentation"
               data-floating-content
@@ -254,7 +237,7 @@ function Panel({
                 }}
               />
               <PanelContents
-                takeMessage={takeMessage}
+                onAsk={setAsk}
                 open={visible}
                 create={create}
                 pending={pending}
@@ -301,7 +284,7 @@ function Panel({
 }
 
 function PanelContents({
-  takeMessage,
+  onAsk,
   open,
   create,
   pending,
@@ -313,7 +296,7 @@ function PanelContents({
   onPoint,
   cancelLocalTurnRef,
 }: {
-  takeMessage: (agentID: string) => string | undefined
+  onAsk: (ask: { send: (text: string) => boolean } | null) => void
   open: boolean
   create: ReturnType<typeof useCreateAssistantAgent>
   pending: boolean
@@ -365,7 +348,7 @@ function PanelContents({
             fallback={<p className="text-muted-foreground p-4 text-sm">Loading assistant…</p>}
           >
             <AgentPanelChat
-              takeMessage={takeMessage}
+              onAsk={onAsk}
               key={assistant.agent_id}
               open={open}
               orgID={org.id}
