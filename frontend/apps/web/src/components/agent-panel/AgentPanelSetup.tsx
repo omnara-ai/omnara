@@ -35,6 +35,8 @@ export function AgentPanelSetup({
     onChange: reset,
   })
   const project = choice.value
+  const otherProject =
+    preferredProjectID != null && project != null && project.id !== preferredProjectID
   const error = update.isIdle && (!connected || creating) ? create.error : update.error
   const provisioning = !connected && membership.assistant_setup_pending
   function select(agentID: string | null) {
@@ -61,7 +63,7 @@ export function AgentPanelSetup({
   const creation = (
     <>
       {provisioning && <AssistantStatus>Setting up your default assistant…</AssistantStatus>}
-      {choice.showPicker && (
+      {(choice.showPicker || otherProject) && (
         <div className="space-y-2">
           <Label htmlFor="panel-project">Project</Label>
           <ProjectPicker

@@ -52,6 +52,7 @@ export function OtelExporterAuthFields({
   onAuthHeaderNameChange,
   onAuthUsernameChange,
   onCredentialSecretIdChange,
+  onStartCreate,
 }: {
   orgId: string
   /** The exporter's project, whose available secrets are offered. Empty until one is chosen. */
@@ -65,6 +66,7 @@ export function OtelExporterAuthFields({
   onAuthHeaderNameChange: (value: string) => void
   onAuthUsernameChange: (value: string) => void
   onCredentialSecretIdChange: (value: string) => void
+  onStartCreate: () => void
 }) {
   const id = useId()
   const copy = credentialCopy(variant, authKind)
@@ -130,6 +132,7 @@ export function OtelExporterAuthFields({
             enabled={projectId !== ''}
             value={credentialSecretId}
             onChange={onCredentialSecretIdChange}
+            onStartCreate={onStartCreate}
             label={copy.secretLabel}
             placeholder="Search secrets…"
             emptyDescription={copy.emptyDescription}

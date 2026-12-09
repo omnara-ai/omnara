@@ -21,6 +21,9 @@ export function CredentialSecretField({
   enabled,
   value,
   onChange,
+  onStartCreate = () => {
+    onChange('')
+  },
   label,
   placeholder,
   emptyDescription,
@@ -36,6 +39,7 @@ export function CredentialSecretField({
   enabled: boolean
   value: string
   onChange: (value: string) => void
+  onStartCreate?: () => void
   label: string
   placeholder?: string
   emptyDescription?: string
@@ -63,7 +67,7 @@ export function CredentialSecretField({
         kind={kind}
         onCreateSecret={() => {
           setReplaced(value)
-          onChange('')
+          onStartCreate()
         }}
         status={status}
       />

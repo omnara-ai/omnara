@@ -233,6 +233,7 @@ export function ModelProviderWizard({
                 ...modelProviderEndpointDefaults(nextProvider),
                 provider: nextProvider,
                 secretId: '',
+                secretHeaderRows: [],
               }))
               if (nextProvider === 'custom') setAdvancedOpen(true)
             }}
