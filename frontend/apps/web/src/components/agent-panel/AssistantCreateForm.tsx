@@ -2,7 +2,8 @@ import { type useCreateAssistantAgent, useProjectModelGrants } from '@omnara/rea
 import type { CurrentUserOrg, VisibleProject } from '@omnara/sdk'
 import { useEffect, useRef } from 'react'
 
-import { ProjectModelCreateButton } from '@/components/projects/CreateModelButton'
+import { ProjectModelCreateForm } from '@/components/projects/CreateModelButton'
+import { useProjectModelCreation } from '@/components/projects/useProjectModelCreation'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { useInfiniteQueryItems } from '@/hooks/use-infinite-query-items'
@@ -56,17 +57,48 @@ export function AssistantCreateForm({
   function releaseSubmit() {
     submitting.current = false
   }
-  if (models.length === 0 && !query.isError) {
+  const canAdd = canManageOrg(org.role) && project.access.can_manage_access
+  const empty = models.length === 0 && !query.isError
+  const creation = useProjectModelCreation(
+    org.id,
+    canAdd && empty && !query.isPending && !query.hasNextPage,
+  )
+  if (canAdd && creation.open)
+    return (
+      <ProjectModelCreateForm
+        orgId={org.id}
+        projectId={project.id}
+        providers={creation.providers}
+        onDone={creation.close}
+      />
+    )
+  if (empty) {
     if (query.isPending || query.hasNextPage)
       return quiet ? null : <AssistantStatus>Loading…</AssistantStatus>
-    return canManageOrg(org.role) && project.access.can_manage_access ? (
-      <ProjectModelCreateButton orgId={org.id} projectId={project.id}>
-        Add a model
-      </ProjectModelCreateButton>
-    ) : (
-      <p className="text-muted-foreground text-sm">
-        Ask an admin to share a model that supports tools with this project.
-      </p>
+    if (!canAdd)
+      return (
+        <p className="text-muted-foreground text-sm">
+          Ask an admin to share a model that supports tools with this project.
+        </p>
+      )
+    if (creation.error)
+      return (
+        <>
+          <p role="alert">Could not load model providers.</p>
+          <Button variant="outline" onClick={() => void creation.retry()}>
+            Try again
+          </Button>
+        </>
+      )
+    return (
+      <>
+        <p className="text-muted-foreground text-sm">
+          Choose a model with tool support for {project.name}.
+        </p>
+        <Button disabled={disabled || !creation.canStart} onClick={creation.start}>
+          Add a model
+        </Button>
+      </>
     )
   }
   return (

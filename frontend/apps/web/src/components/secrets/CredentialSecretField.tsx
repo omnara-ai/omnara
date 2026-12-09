@@ -26,6 +26,7 @@ export function CredentialSecretField({
   emptyDescription,
   defaultSecretName = '',
   secretValuePlaceholder = 'sk-…',
+  secretValueLabel = 'API key',
   kind = 'generic',
   status,
 }: {
@@ -37,9 +38,10 @@ export function CredentialSecretField({
   onChange: (value: string) => void
   label: string
   placeholder?: string
-  emptyDescription: string
+  emptyDescription?: string
   defaultSecretName?: string
   secretValuePlaceholder?: string
+  secretValueLabel?: string
   kind?: 'generic' | 'aws_credentials'
   status?: ReactNode
 }) {
@@ -73,6 +75,7 @@ export function CredentialSecretField({
       label={label}
       defaultName={defaultSecretName}
       valuePlaceholder={secretValuePlaceholder}
+      valueLabel={secretValueLabel}
       kind={kind}
       onCancel={() => {
         setCreating(false)
@@ -92,6 +95,7 @@ function InlineNewSecretFields({
   label,
   defaultName,
   valuePlaceholder,
+  valueLabel,
   kind,
   onCancel,
   onCreated,
@@ -101,6 +105,7 @@ function InlineNewSecretFields({
   label: string
   defaultName: string
   valuePlaceholder: string
+  valueLabel: string
   kind: 'generic' | 'aws_credentials'
   onCancel: () => void
   onCreated: (secret: Secret) => void
@@ -151,9 +156,9 @@ function InlineNewSecretFields({
       <div role="group" aria-labelledby={headingId} className="grid gap-3 rounded-md border p-3">
         <div className="grid gap-3">
           <Field>
-            <FieldLabel htmlFor="credential-secret-name">Secret name</FieldLabel>
+            <FieldLabel htmlFor={`${headingId}-name`}>Secret name</FieldLabel>
             <Input
-              id="credential-secret-name"
+              id={`${headingId}-name`}
               value={name}
               autoComplete="off"
               placeholder="api-key"
@@ -173,9 +178,9 @@ function InlineNewSecretFields({
             />
           ) : (
             <Field>
-              <FieldLabel htmlFor="credential-secret-value">API key</FieldLabel>
+              <FieldLabel htmlFor={`${headingId}-value`}>{valueLabel}</FieldLabel>
               <Input
-                id="credential-secret-value"
+                id={`${headingId}-value`}
                 type="password"
                 value={secretValue}
                 autoComplete="new-password"
@@ -189,7 +194,7 @@ function InlineNewSecretFields({
           )}
         </div>
         {error && <p className="text-destructive text-sm">{error}</p>}
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <FieldDescription>
             Stored as {projectId === undefined ? 'an organization' : 'a project'} secret.
           </FieldDescription>

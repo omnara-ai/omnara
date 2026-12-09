@@ -8,6 +8,7 @@ import type { Secret, SecretKind } from '@omnara/sdk'
 import { type ReactNode, useId } from 'react'
 
 import { PlusIcon } from '@/components/icons'
+import { Button } from '@/components/ui/button'
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field'
 import { createResourceCombobox } from '@/components/ui/resource-combobox'
 import { useInfiniteQueryItems } from '@/hooks/use-infinite-query-items'
@@ -67,6 +68,7 @@ export function SecretSelect({
   onCreateSecret,
   knownSecret,
   emptyDescription,
+  createWhenEmpty,
   kind = 'generic',
 }: {
   inputId?: string
@@ -80,6 +82,7 @@ export function SecretSelect({
   onCreateSecret?: () => void
   knownSecret?: Secret
   emptyDescription?: string
+  createWhenEmpty?: boolean
   kind?: SecretKind
 }) {
   const search = useTypeaheadSearch()
@@ -117,6 +120,27 @@ export function SecretSelect({
   const selected = selectedSecret(secrets, resolvedSecret, value, kind)
   const empty = !query.isPending && !query.isError && secrets.length === 0
 
+  if (
+    createWhenEmpty &&
+    empty &&
+    !query.hasNextPage &&
+    !search.search &&
+    !search.name &&
+    !value &&
+    onCreateSecret
+  )
+    return (
+      <Button
+        id={inputId}
+        aria-label="New secret"
+        type="button"
+        variant="outline"
+        onClick={onCreateSecret}
+      >
+        <PlusIcon className="size-4" />
+        New secret
+      </Button>
+    )
   return (
     <>
       <SecretCombobox
@@ -168,7 +192,7 @@ export function SecretTypeaheadField({
   onChange: (value: string) => void
   label: string
   placeholder?: string
-  emptyDescription: string
+  emptyDescription?: string
   onCreateSecret?: () => void
   knownSecret?: Secret
   kind?: SecretKind
@@ -189,6 +213,7 @@ export function SecretTypeaheadField({
         onCreateSecret={onCreateSecret}
         knownSecret={knownSecret}
         emptyDescription={emptyDescription}
+        createWhenEmpty={emptyDescription == null}
         kind={kind}
       />
       {status}

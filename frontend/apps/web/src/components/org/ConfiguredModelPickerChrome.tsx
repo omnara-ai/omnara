@@ -11,6 +11,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { cn } from '@/lib/utils'
 
 /** The picker's top bar: which provider to pick from, then the search box. */
 export function ConfiguredModelPickerHeader({
@@ -22,6 +23,7 @@ export function ConfiguredModelPickerHeader({
   onSearchKeyDown,
   searchRef,
   disabled,
+  inline,
 }: {
   providers: ModelProviderConfig[]
   providerId: string
@@ -31,22 +33,32 @@ export function ConfiguredModelPickerHeader({
   onSearchKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void
   searchRef: Ref<HTMLInputElement>
   disabled: boolean
+  inline?: boolean
 }) {
   const provider = providers.find((candidate) => candidate.id === providerId)
   return (
     <>
-      <DialogHeader className="sr-only">
-        <DialogTitle>Add models</DialogTitle>
-        <DialogDescription>
-          Choose models from {provider?.name ?? 'the provider'} to configure.
-        </DialogDescription>
-      </DialogHeader>
-      <div className="-mx-4 -mt-4 flex items-center gap-2 border-b py-3 pr-12 pl-4 sm:-mx-6 sm:-mt-6 sm:py-4 sm:pr-14 sm:pl-6">
+      {!inline && (
+        <DialogHeader className="sr-only">
+          <DialogTitle>Add models</DialogTitle>
+          <DialogDescription>
+            Choose models from {provider?.name ?? 'the provider'} to configure.
+          </DialogDescription>
+        </DialogHeader>
+      )}
+      <div
+        className={cn(
+          'flex items-center gap-2 border-b',
+          inline
+            ? 'pb-3'
+            : '-mx-4 -mt-4 py-3 pr-12 pl-4 sm:-mx-6 sm:-mt-6 sm:py-4 sm:pr-14 sm:pl-6',
+        )}
+      >
         {providers.length > 1 ? (
           <Select value={providerId} disabled={disabled} onValueChange={onProviderChange}>
             <SelectTrigger
               aria-label="Provider"
-              className="text-muted-foreground h-8 w-auto max-w-48 shrink-0 border-0 bg-transparent px-1.5 shadow-none"
+              className="text-muted-foreground h-8 w-auto max-w-[min(12rem,40%)] shrink-0 border-0 bg-transparent px-1.5 shadow-none"
             >
               <SelectValue>{provider?.name}</SelectValue>
             </SelectTrigger>
@@ -59,7 +71,7 @@ export function ConfiguredModelPickerHeader({
             </SelectContent>
           </Select>
         ) : (
-          <span className="text-muted-foreground max-w-48 shrink-0 truncate text-sm">
+          <span className="text-muted-foreground max-w-[min(12rem,40%)] shrink-0 truncate text-sm">
             {provider?.name}
           </span>
         )}
@@ -97,6 +109,7 @@ export function ConfiguredModelPickerFooter({
   primaryLabel,
   primaryDisabled,
   onPrimary,
+  inline,
 }: {
   orgId: string
   projectIds: string[]
@@ -110,9 +123,15 @@ export function ConfiguredModelPickerFooter({
   primaryLabel: string
   primaryDisabled: boolean
   onPrimary: () => void
+  inline?: boolean
 }) {
   return (
-    <div className="-mx-4 -mb-4 flex flex-wrap items-center gap-3 border-t px-4 py-3 sm:-mx-6 sm:-mb-6 sm:px-6 sm:py-4">
+    <div
+      className={cn(
+        'flex flex-wrap items-center gap-3 border-t',
+        inline ? 'pt-3' : '-mx-4 -mb-4 px-4 py-3 sm:-mx-6 sm:-mb-6 sm:px-6 sm:py-4',
+      )}
+    >
       <ProjectShareChips
         orgId={orgId}
         value={projectIds}

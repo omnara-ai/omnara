@@ -117,13 +117,14 @@ function Panel({
       return route === '/' || route === '/projects/$projectId'
     },
   })
-  const promptActive = onOverview && overviewLauncher != null
+  const home = !onOverview ? 'orb' : assistant != null ? 'bar' : pending ? 'loading' : 'none'
+  const inline = home === 'none' || home === 'loading'
   const floatingWindow = useFloatingWindow(
     floating,
     launcher,
     `omnara:assistant-window:${userID}:${org.id}`,
     overviewLauncher,
-    onOverview,
+    home,
   )
   const invoker = useRef<HTMLElement>(null)
   const [preparedFor, setPreparedFor] = useState<string>()
@@ -143,9 +144,32 @@ function Panel({
   const settings = settingsFor === assistant?.agent_id
   if (membership != null && settingsFor != null && !settings) setSettingsFor(null)
   const visible = floatingWindow.open
-  const promptVisible = onOverview && !floatingWindow.shown
+  if (!visible && pointer != null) setPointer(null)
+  const promptVisible = home === 'bar' && !floatingWindow.shown
+  const orbVisible = home === 'orb' && !floatingWindow.shown
   const mounted = floatingWindow.shown || prepared
   const details = useAssistantDetails(org.id, mounted ? assistant : null, refetchMembership)
+  const retry = recheck ?? details.retry
+  const { projectId } = useParams({ strict: false })
+  const setup =
+    membership == null ? (
+      <Unavailable pending={pending} retry={retry} />
+    ) : (
+      <CatchBoundary
+        getResetKey={() => assistant?.agent_id ?? 'setup'}
+        errorComponent={PanelContentError}
+      >
+        <Suspense fallback={<AssistantStatus>Loading…</AssistantStatus>}>
+          <AgentPanelSetup
+            key={assistant?.agent_id}
+            org={org}
+            membership={membership}
+            create={create}
+            preferredProjectID={projectId}
+          />
+        </Suspense>
+      </CatchBoundary>
+    )
 
   function open(from: HTMLElement) {
     invoker.current = from
@@ -157,7 +181,6 @@ function Panel({
   }
   function close() {
     onCloseRef.current?.()
-    setPointer(null)
     floatingWindow.setOpen(false, () => {
       const focused = document.activeElement
       if (focused !== document.body && !floating.current?.contains(focused)) return
@@ -188,6 +211,7 @@ function Panel({
               : null,
           promptVisible,
           setOverviewLauncher,
+          setup: inline && (!pending || create.isPending) ? setup : null,
         }}
       >
         {children}
@@ -243,9 +267,8 @@ function Panel({
               <PanelContents
                 onAsk={setAsk}
                 open={visible}
-                create={create}
-                pending={pending}
-                retry={recheck ?? details.retry}
+                setup={setup}
+                retry={retry}
                 membership={membership}
                 details={details}
                 org={org}
@@ -256,25 +279,24 @@ function Panel({
             </div>
           )}
         </dialog>
-        <Button
-          ref={launcher}
-          data-floating-launcher
-          inert={floatingWindow.shown || promptActive}
-          size="icon"
-          className={cn(
-            'size-11 rounded-full shadow-lg',
-            (floatingWindow.shown || promptActive) && 'invisible',
-          )}
-          title="Assistant"
-          aria-expanded={visible}
-          aria-controls="agent-panel"
-          onClick={(event) => {
-            open(event.currentTarget)
-          }}
-        >
-          <MessageCircleQuestion className="size-5" />
-          <span className="sr-only">Assistant</span>
-        </Button>
+        {!inline && (
+          <Button
+            ref={launcher}
+            data-floating-launcher
+            inert={!orbVisible}
+            size="icon"
+            className={cn('size-11 rounded-full shadow-lg', !orbVisible && 'invisible')}
+            title="Assistant"
+            aria-expanded={visible}
+            aria-controls="agent-panel"
+            onClick={(event) => {
+              open(event.currentTarget)
+            }}
+          >
+            <MessageCircleQuestion className="size-5" />
+            <span className="sr-only">Assistant</span>
+          </Button>
+        )}
       </div>
       <AssistantCursor />
       <PagePointer
@@ -290,8 +312,7 @@ function Panel({
 function PanelContents({
   onAsk,
   open,
-  create,
-  pending,
+  setup,
   retry,
   membership,
   details,
@@ -302,8 +323,7 @@ function PanelContents({
 }: {
   onAsk: (ask: { send: Ask } | null) => void
   open: boolean
-  create: ReturnType<typeof useCreateAssistantAgent>
-  pending: boolean
+  setup: ReactNode
   retry: () => void
   membership: CurrentOrgMembership | undefined
   details: ReturnType<typeof useAssistantDetails>
@@ -317,33 +337,15 @@ function PanelContents({
   const params = useParams({ strict: false })
   const assistant = membership?.assistant
   const missing = assistant != null && (details.agent == null || details.project == null)
-  if (pending || (missing && !settings && details.isPending))
-    return <p className="text-muted-foreground p-4 text-sm">Loading assistant…</p>
-  if (membership == null || (missing && !settings)) {
+  if (membership == null) return <div className="p-4">{setup}</div>
+  if (missing && !settings)
     return (
       <div className="p-4">
-        <p role="alert">Could not load your assistant.</p>
-        <Button variant="outline" onClick={retry}>
-          Try again
-        </Button>
+        <Unavailable pending={details.isPending} retry={retry} />
       </div>
     )
-  }
-  if (assistant == null || missing) {
-    return (
-      <CatchBoundary getResetKey={() => 'setup'} errorComponent={PanelContentError}>
-        <Suspense
-          fallback={
-            <AssistantIntro>
-              <AssistantStatus>Loading…</AssistantStatus>
-            </AssistantIntro>
-          }
-        >
-          <AgentPanelSetup org={org} membership={membership} create={create} />
-        </Suspense>
-      </CatchBoundary>
-    )
-  }
+  if (assistant == null) return <AssistantIntro>{setup}</AssistantIntro>
+  if (missing) return setup
   return (
     <>
       <div className={settings ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}>
@@ -375,19 +377,20 @@ function PanelContents({
           </Suspense>
         </CatchBoundary>
       </div>
-      {settings && (
-        <CatchBoundary getResetKey={() => assistant.agent_id} errorComponent={PanelContentError}>
-          <Suspense fallback={<p className="text-muted-foreground p-4 text-sm">Loading setup…</p>}>
-            <AgentPanelSetup
-              key={assistant.agent_id}
-              create={create}
-              org={org}
-              membership={membership}
-            />
-          </Suspense>
-        </CatchBoundary>
-      )}
+      {settings && setup}
     </>
+  )
+}
+
+function Unavailable({ pending, retry }: { pending: boolean; retry: () => void }) {
+  if (pending) return <p className="text-muted-foreground text-sm">Loading assistant…</p>
+  return (
+    <div className="flex flex-col items-start gap-3">
+      <p role="alert">Could not load your assistant.</p>
+      <Button variant="outline" onClick={retry}>
+        Try again
+      </Button>
+    </div>
   )
 }
 

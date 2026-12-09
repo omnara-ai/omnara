@@ -13,27 +13,24 @@ test('sets up an assistant in an empty organization and uses it from the overvie
   const failures = installFailureTracking(page)
   await signIn(page, onboardingEmail, '/')
   const setUp = page.getByRole('button', { name: 'Set up assistant', exact: true })
-  const openAssistant = page.getByRole('button', { name: 'Open assistant', exact: true })
+  const prompt = page.getByRole('textbox', { name: 'Ask Omnara assistant', exact: true })
   const agents = page.getByRole('heading', { name: 'Recent agents' })
   await expect(page.getByRole('heading', { name: 'Usage', exact: true })).toBeVisible()
   await expect(page.getByRole('slider', { name: / per day by / })).toBeVisible()
   await expect(agents).toBeVisible()
 
   const panel = page.getByRole('dialog', { name: 'Assistant', exact: true })
-  await setUp.or(openAssistant).click()
-  const create = panel.getByRole('button', { name: 'Create assistant', exact: true })
-  const composer = panel.getByRole('textbox')
-  await expect(create.or(composer)).toBeVisible()
-  if (await create.isVisible()) {
-    await expect(setUp).toBeVisible()
-    await create.click()
+  await expect(setUp.or(prompt)).toBeVisible()
+  await expect(page.locator('[data-floating-launcher]')).toBeHidden()
+  if (await setUp.isVisible()) {
+    await setUp.click()
+    const create = page.getByRole('main').getByRole('button', { name: 'Create assistant' })
+    await expect(create.or(prompt)).toBeVisible()
+    await expect(panel).toBeHidden()
+    if (await create.isVisible()) await create.click()
   }
-  await expect(composer).toBeEditable()
-  const prompt = page.getByRole('textbox', { name: 'Ask Omnara assistant', exact: true })
-  await expect(prompt).toBeHidden()
+  const composer = panel.getByRole('textbox')
   await expect(agents).toBeVisible()
-  await panel.getByRole('button', { name: 'Close assistant', exact: true }).click()
-  await expect(panel).toBeHidden()
   await expect(prompt).toBeEditable()
 
   const question = 'Open Members and show me how to invite someone.'

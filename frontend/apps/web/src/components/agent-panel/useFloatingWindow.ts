@@ -154,7 +154,7 @@ export function useFloatingWindow(
   launcher: RefObject<HTMLElement | null>,
   storageKey: string,
   expandedLauncher: HTMLElement | null,
-  launcherExpanded: boolean,
+  home: 'orb' | 'bar' | 'loading' | 'none',
 ) {
   const [saved, setSaved] = useState(() => load(storageKey))
   const [landing, setLanding] = useState(false)
@@ -168,13 +168,25 @@ export function useFloatingWindow(
     next: Layout | null
   } | null>(null)
   const [motion] = useState(() => new FloatingWindowMotion())
-  const wasExpanded = useRef(launcherExpanded)
+  const previousHome = useRef(home)
+  const hidden = home === 'loading' || home === 'none'
+  if (hidden && landing) setLanding(false)
+  if (home === 'none' && saved.open) setSaved({ ...saved, open: false })
+
+  useLayoutEffect(() => {
+    if (latest.current === saved) return
+    latest.current = saved
+    writeSession(storageKey, JSON.stringify(saved))
+  }, [saved, storageKey])
+
   const departure = useRef<DOMRect | null>(null)
   const beforeNavigate = useCallback(() => {
     departure.current =
       !latest.current.open && !motion.morphing
-        ? ((wasExpanded.current ? expandedLauncher : launcher.current)?.getBoundingClientRect() ??
-          null)
+        ? ((previousHome.current === 'bar'
+            ? expandedLauncher
+            : launcher.current
+          )?.getBoundingClientRect() ?? null)
         : null
   }, [expandedLauncher, launcher, motion])
 
@@ -186,20 +198,26 @@ export function useFloatingWindow(
   }, [target, motion])
 
   useLayoutEffect(() => {
-    if (landing || wasExpanded.current === launcherExpanded) return
-    wasExpanded.current = launcherExpanded
-    if (!saved.open && expandedLauncher != null && launcher.current != null && !still()) {
-      motion.morph(expandedLauncher, launcher.current, launcherExpanded, {
+    const previous = previousHome.current
+    if (previous === home) return
+    previousHome.current = home
+    if (hidden) {
+      motion.cancel()
+      return
+    }
+    if (previous !== 'orb' && previous !== 'bar') return
+    if (
+      !saved.open &&
+      !landing &&
+      expandedLauncher != null &&
+      launcher.current != null &&
+      !still()
+    ) {
+      motion.morph(expandedLauncher, launcher.current, home === 'bar', {
         origin: departure.current,
       })
     }
-  }, [landing, launcher, motion, launcherExpanded, expandedLauncher, saved.open])
-
-  function update(next: SavedWindow) {
-    latest.current = next
-    setSaved(next)
-    writeSession(storageKey, JSON.stringify(next))
-  }
+  }, [home, hidden, landing, launcher, motion, expandedLauncher, saved.open])
 
   function gestureBounds(element: HTMLElement) {
     if (motion.morphing) motion.cancel()
@@ -215,7 +233,7 @@ export function useFloatingWindow(
       size != null && !(near(size.width, natural.width) && near(size.height, natural.height))
     const next = { position, size: chosen ? size : null }
     show(element, next)
-    update({ ...latest.current, ...next })
+    setSaved({ ...latest.current, ...next })
   }
 
   function handle(edges: Edges | null) {
@@ -264,18 +282,18 @@ export function useFloatingWindow(
   function setOpen(open: boolean, done?: () => void) {
     if (open === latest.current.open) return
     const element = target.current
-    const home = (launcherExpanded ? expandedLauncher : null) ?? launcher.current
-    const animate = element != null && home != null && !still()
+    const anchor = home === 'bar' ? expandedLauncher : launcher.current
+    const animate = element != null && anchor != null && !still()
     flushSync(() => {
       setLanding(!open && animate)
-      update({ ...latest.current, open })
+      setSaved({ ...latest.current, open })
     })
     if (!animate) {
       motion.cancel()
       done?.()
       return
     }
-    motion.morph(element, home, open, {
+    motion.morph(element, anchor, open, {
       done: open
         ? undefined
         : () => {
@@ -289,8 +307,8 @@ export function useFloatingWindow(
 
   return {
     beforeNavigate,
-    open: saved.open,
-    shown: saved.open || landing,
+    open: saved.open && !hidden,
+    shown: (saved.open || landing) && !hidden,
     custom: saved.position != null || saved.size != null,
     setOpen,
     reset: () => {

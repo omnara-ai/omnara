@@ -12,6 +12,7 @@ import { getCurrentOrgMembershipQueryKey, getCurrentUserQueryKey } from '@omnara
 import {
   createMemoryHistory,
   createRootRoute,
+  createRoute,
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
@@ -120,9 +121,10 @@ async function render(routes: FakeRoute[], role = org.role, inPanel = false) {
   }
   if (inPanel) {
     cache.setQueryData(getCurrentUserQueryKey({ client }), currentUser([org]))
+    const root = createRootRoute({ component: () => <AgentPanel org={org}>{null}</AgentPanel> })
     const router = createRouter({
-      history: createMemoryHistory(),
-      routeTree: createRootRoute({ component: () => <AgentPanel org={org}>{null}</AgentPanel> }),
+      history: createMemoryHistory({ initialEntries: ['/agents'] }),
+      routeTree: root.addChildren([createRoute({ getParentRoute: () => root, path: '/agents' })]),
     })
     rerender(<RouterProvider router={router} />)
     await act(() => router.load())
@@ -312,8 +314,14 @@ it.each([
       ).toEqual([action])
       expect(button(action)?.disabled).toBe(false)
     })
-    expect(dom.container.querySelector('h2')?.textContent).toBe('Set up your assistant')
     expect(dom.container.querySelector('[role="status"]')?.textContent).toBe(status)
+    if (action === 'Add a model' && !pending) {
+      await click(button(action))
+      await waitForUI(() => {
+        expect(button('Add provider')).toBeDefined()
+        expect(document.querySelector('[role="dialog"]')).toBeNull()
+      })
+    }
   },
 )
 

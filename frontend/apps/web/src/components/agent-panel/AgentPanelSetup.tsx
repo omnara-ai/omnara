@@ -12,17 +12,19 @@ import { Label } from '@/components/ui/label'
 import { useInfiniteQueryItems } from '@/hooks/use-infinite-query-items'
 
 import { AssistantCreateForm } from './AssistantCreateForm'
-import { AssistantIntro, AssistantStatus } from './AssistantIntro'
+import { AssistantStatus } from './AssistantIntro'
 import { ProjectPicker, useAssistantChoice } from './pickers'
 
 export function AgentPanelSetup({
   org,
   membership,
   create,
+  preferredProjectID,
 }: {
   org: CurrentUserOrg
   membership: CurrentOrgMembership
   create: ReturnType<typeof useCreateAssistantAgent>
+  preferredProjectID?: string
 }) {
   const update = useUpdateCurrentOrgMembership(org.id)
   const connected = membership.assistant != null
@@ -37,6 +39,7 @@ export function AgentPanelSetup({
     (item) => item.id,
     unfinished?.project_id,
     reset,
+    preferredProjectID,
   )
   const project = choice.value
   const restoreProject = unfinished != null && project == null
@@ -104,7 +107,7 @@ export function AgentPanelSetup({
   )
   if (!connected)
     return (
-      <AssistantIntro>
+      <>
         {creation}
         {failure}
         <AssistantHistory
@@ -114,7 +117,7 @@ export function AgentPanelSetup({
           onSelect={select}
           heading="Connect existing"
         />
-      </AssistantIntro>
+      </>
     )
   return (
     <div className="space-y-4 overflow-y-auto p-4">
