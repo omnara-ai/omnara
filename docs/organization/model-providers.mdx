@@ -37,7 +37,7 @@ The dashboard guides you through this chain. The [CLI](/quickstart) and API expo
 
   <ModelProvidersCreate />
 
-  Presets are available for `openai`, `anthropic`, `openrouter`, and `openlake`. For a proxy, local vLLM server, or another compatible endpoint, set the API format, base URL, endpoint path, and authentication method yourself.
+  Presets are available for `openai`, `anthropic`, `gemini`, `openrouter`, and `openlake`. For a proxy, local vLLM server, or another compatible endpoint, set the API format, base URL, endpoint path, and authentication method yourself.
 
   Omnara requests the model catalog during provider creation. You can request it again with `omnara model-providers catalog {model-provider-config-id}`, `GET …/model-provider-configs/{id}/model-catalog`, or `sdk.getModelCatalog`. If discovery fails, the provider is still saved and you can enter models manually.
 

@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/omnara-ai/omnara/internal/model"
 	"github.com/omnara-ai/omnara/internal/model/anthropicmessages"
+	"github.com/omnara-ai/omnara/internal/model/geminigeneratecontent"
 	"github.com/omnara-ai/omnara/internal/model/openaichatcompletions"
 	"github.com/omnara-ai/omnara/internal/model/openairesponses"
 	"github.com/omnara-ai/omnara/internal/modelcontext"
@@ -35,9 +36,10 @@ func TestProviderClientsExposeRuntimeMediaProjection(t *testing.T) {
 		},
 	}
 	clients := map[string]model.Client{
-		"anthropic messages": anthropicmessages.Client{},
-		"openai chat":        openaichatcompletions.Client{},
-		"openai responses":   openairesponses.Client{},
+		"anthropic messages":     anthropicmessages.Client{},
+		"gemini generateContent": geminigeneratecontent.Client{},
+		"openai chat":            openaichatcompletions.Client{},
+		"openai responses":       openairesponses.Client{},
 	}
 	for name, client := range clients {
 		t.Run(name, func(t *testing.T) {
@@ -165,6 +167,15 @@ func TestProviderMediaProjectionMatchesSerializedRepresentations(t *testing.T) {
 		{
 			name:   "anthropic sends supported media",
 			client: anthropicmessages.Client{},
+			want: map[string]string{
+				imageID: modelcontext.MediaRepresentationInline + "/image",
+				pdfID:   modelcontext.MediaRepresentationInline + "/file",
+				textID:  modelcontext.MediaRepresentationInlineText + "/",
+			},
+		},
+		{
+			name:   "gemini sends supported media",
+			client: geminigeneratecontent.Client{},
 			want: map[string]string{
 				imageID: modelcontext.MediaRepresentationInline + "/image",
 				pdfID:   modelcontext.MediaRepresentationInline + "/file",

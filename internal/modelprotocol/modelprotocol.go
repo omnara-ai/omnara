@@ -12,6 +12,7 @@ const (
 	APIFormatOpenAIResponses       APIFormat = "openai-responses"
 	APIFormatOpenAIChatCompletions APIFormat = "openai-chat-completions"
 	APIFormatAnthropicMessages     APIFormat = "anthropic-messages"
+	APIFormatGeminiGenerateContent APIFormat = "gemini-generate-content"
 
 	APIVariantDefault    APIVariant = "default"
 	APIVariantOpenRouter APIVariant = "openrouter"

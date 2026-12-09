@@ -1,0 +1,147 @@
+package geminigeneratecontent
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"image"
+	"image/png"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/omnara-ai/omnara/internal/model"
+	"github.com/omnara-ai/omnara/internal/modelcontext"
+	"github.com/omnara-ai/omnara/internal/modelprotocol"
+	"github.com/omnara-ai/omnara/internal/storage/executionstore"
+	"github.com/stretchr/testify/require"
+)
+
+func TestMediaEncodingImagesDocumentsAudioAndToolResults(t *testing.T) {
+	t.Parallel()
+	var imgBuf bytes.Buffer
+	require.NoError(t, png.Encode(&imgBuf, image.NewRGBA(image.Rect(0, 0, 16, 16))))
+	imgB64 := base64.StdEncoding.EncodeToString(imgBuf.Bytes())
+	audioBytes := []byte("RIFFfakewav")
+	audioB64 := base64.StdEncoding.EncodeToString(audioBytes)
+	pdfBytes := []byte("%PDF-1.4\n")
+	pdfB64 := base64.StdEncoding.EncodeToString(pdfBytes)
+
+	const (
+		imgID   = "019b18be-0000-7000-8000-00000000f001"
+		pdfID   = "019b18be-0000-7000-8000-00000000f002"
+		audioID = "019b18be-0000-7000-8000-00000000f003"
+		txtID   = "019b18be-0000-7000-8000-00000000f004"
+	)
+	client := Client{
+		EndpointPath:      "/models",
+		ProviderModelSlug: "gemini-2.5-flash",
+		ModelCapabilities: model.Capabilities{
+			InputModalities: []string{
+				modelcontext.InputModalityText,
+				modelcontext.InputModalityImage,
+				modelcontext.InputModalityFile,
+				modelcontext.InputModalityAudio,
+			},
+		},
+	}
+	bundle := modelcontext.Bundle{
+		Messages: []modelcontext.Message{
+			{
+				Role:     modelprotocol.RoleUser,
+				Sequence: 1,
+				Content: json.RawMessage(`[
+					{"type":"media_ref","artifact_id":"` + pdfID + `"},
+					{"type":"media_ref","artifact_id":"` + audioID + `"},
+					{"type":"media_ref","artifact_id":"` + txtID + `"}
+				]`),
+			},
+			{
+				Role: modelprotocol.RoleAssistant, Sequence: 2, ModelCallContextID: "ctx_1",
+				Content: json.RawMessage(`[{"type":"tool_call","tool_call_id":"tc_1"}]`),
+			},
+		},
+		ToolResults: []modelcontext.ToolResultRef{{
+			ToolCallID: "tc_1", ModelCallContextID: "ctx_1", ProviderCallID: "call_1",
+			Name: "storage_read", Input: json.RawMessage(`{}`),
+			Outcome: executionstore.ToolResultOutcomeSucceeded, SourceEventSequence: 2, ResultEventSequence: 3,
+			ContentParts: json.RawMessage(`[{"type":"media_ref","artifact_id":"` + imgID + `"}]`),
+		}},
+		ResolvedMedia: map[string]modelcontext.ResolvedMedia{
+			imgID: {
+				ArtifactID: imgID, Kind: modelcontext.AttachmentKindImage, MediaType: "image/png",
+				Filename: "pic.png", SizeBytes: int64(imgBuf.Len()), Data: imgBuf.Bytes(),
+			},
+			pdfID: {
+				ArtifactID: pdfID, Kind: modelcontext.AttachmentKindDocument, MediaType: "application/pdf",
+				Filename: "doc.pdf", SizeBytes: int64(len(pdfBytes)), Data: pdfBytes,
+			},
+			audioID: {
+				ArtifactID: audioID, Kind: modelcontext.AttachmentKindAudio, MediaType: "audio/wav",
+				Filename: "clip.wav", SizeBytes: int64(len(audioBytes)), Data: audioBytes,
+			},
+			txtID: {
+				ArtifactID: txtID, Kind: modelcontext.AttachmentKindDocument, MediaType: "text/plain",
+				Filename: "notes.txt", SizeBytes: 11, Data: []byte("hello notes"),
+			},
+		},
+	}
+
+	prepared, err := client.Prepare(context.Background(), model.PrepareInput{Context: bundle})
+	require.NoError(t, err)
+	body := string(prepared.Body)
+	require.Contains(t, body, pdfB64)
+	require.Contains(t, body, audioB64)
+	require.Contains(t, body, imgB64)
+	require.Contains(t, body, "hello notes")
+	require.Len(t, prepared.RenderedMedia, 4)
+
+	// Without audio input modality declared, audio falls back to text ref rather than inlineData.
+	noAudioClient := client
+	noAudioClient.ModelCapabilities.InputModalities = []string{
+		modelcontext.InputModalityText,
+		modelcontext.InputModalityImage,
+	}
+	preparedNoAudio, err := noAudioClient.Prepare(context.Background(), model.PrepareInput{Context: bundle})
+	require.NoError(t, err)
+	require.NotContains(t, string(preparedNoAudio.Body), audioB64)
+}
+
+func TestPrepareWithinRequestBodyLimitEvictsHistoricalMedia(t *testing.T) {
+	t.Parallel()
+	const oldID = "019b18be-0000-7000-8000-00000000f010"
+	const newID = "019b18be-0000-7000-8000-00000000f011"
+	openingID := uuid.New()
+	client := Client{
+		EndpointPath:      "/models",
+		ProviderModelSlug: "gemini-2.5-flash",
+	}
+	bundle := modelcontext.Bundle{
+		OpeningInputIDs: []uuid.UUID{openingID},
+		Messages: []modelcontext.Message{
+			{
+				Role: modelprotocol.RoleUser, Sequence: 1,
+				Content: json.RawMessage(`[{"type":"media_ref","artifact_id":"` + oldID + `"}]`),
+			},
+			{
+				Role: modelprotocol.RoleUser, Sequence: 2, AgentInputID: openingID.String(),
+				Content: json.RawMessage(`[{"type":"media_ref","artifact_id":"` + newID + `"}]`),
+			},
+		},
+		ResolvedMedia: map[string]modelcontext.ResolvedMedia{
+			oldID: {
+				ArtifactID: oldID, Kind: modelcontext.AttachmentKindImage, MediaType: "image/png",
+				Filename: "old.png", SizeBytes: 4096, Data: bytes.Repeat([]byte("a"), 4096),
+			},
+			newID: {
+				ArtifactID: newID, Kind: modelcontext.AttachmentKindImage, MediaType: "image/png",
+				Filename: "new.png", SizeBytes: 64, Data: bytes.Repeat([]byte("b"), 64),
+			},
+		},
+	}
+	prepared, err := client.prepareWithinRequestBodyLimit(context.Background(), model.PrepareInput{Context: bundle}, 1024)
+	require.NoError(t, err)
+	require.LessOrEqual(t, len(prepared.Body), 1024)
+	require.NotContains(t, string(prepared.Body), base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("a"), 4096)))
+	require.Contains(t, string(prepared.Body), base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("b"), 64)))
+}

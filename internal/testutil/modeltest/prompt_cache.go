@@ -32,8 +32,12 @@ func PreparePrefix(t testing.TB, client model.Client, bundle modelcontext.Bundle
 	}
 	withoutCacheControl(body)
 	messagesKey := "messages"
-	if client.APIFormat() == modelprotocol.APIFormatOpenAIResponses {
+	switch client.APIFormat() {
+	case modelprotocol.APIFormatOpenAIResponses:
 		messagesKey = "input"
+	case modelprotocol.APIFormatGeminiGenerateContent:
+		messagesKey = "contents"
+	case modelprotocol.APIFormatOpenAIChatCompletions, modelprotocol.APIFormatAnthropicMessages:
 	}
 	messages, _ := body[messagesKey].([]any)
 	delete(body, messagesKey)
