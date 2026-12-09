@@ -14,7 +14,6 @@ import {
 
 import { MessageCircleQuestion } from '@/components/icons'
 import { Button } from '@/components/ui/button'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { containFileDrop } from '@/lib/file-drop-guard'
 import { cn } from '@/lib/utils'
 
@@ -107,12 +106,30 @@ function Panel({
   const [pointer, setPointer] = useState<Pointer | null>(null)
   const floating = useRef<HTMLDialogElement>(null)
   const launcher = useRef<HTMLButtonElement>(null)
+  const [overviewLauncher, setOverviewLauncher] = useState<HTMLFormElement | null>(null)
   const floatingWindow = useFloatingWindow(
     floating,
     launcher,
     `omnara:assistant-window:${userID}:${org.id}`,
+    overviewLauncher,
   )
   const invoker = useRef<HTMLElement>(null)
+  const pendingMessage = useRef<{ agentID: string; text: string; form: HTMLFormElement } | null>(
+    null,
+  )
+  const takeMessage = useCallback((agentID: string) => {
+    const message = pendingMessage.current
+    pendingMessage.current = null
+    if (message?.agentID !== agentID) return
+    message.form.reset()
+    return message.text
+  }, [])
+  useEffect(
+    () => () => {
+      pendingMessage.current = null
+    },
+    [assistant?.agent_id],
+  )
   const cancelLocalTurnRef = useRef<(() => void) | null>(null)
   const settings = settingsFor === assistant?.agent_id
   if (membership != null && settingsFor != null && !settings) setSettingsFor(null)
@@ -123,21 +140,32 @@ function Panel({
     refetchMembership,
   )
 
-  function open(from: HTMLElement) {
+  function open(from: HTMLElement, message?: string) {
     invoker.current = from
     if (!visible) {
+      if (message !== undefined && assistant != null && overviewLauncher != null) {
+        pendingMessage.current = {
+          agentID: assistant.agent_id,
+          text: message,
+          form: overviewLauncher,
+        }
+      }
       setSettingsFor(null)
       floatingWindow.setOpen(true)
     }
     floating.current?.focus()
   }
   function close() {
+    pendingMessage.current = null
     cancelLocalTurnRef.current?.()
     setPointer(null)
     floatingWindow.setOpen(false, () => {
       const focused = document.activeElement
       if (focused !== document.body && !floating.current?.contains(focused)) return
-      const returnTo = invoker.current?.isConnected ? invoker.current : launcher.current
+      const returnTo =
+        invoker.current?.isConnected && !invoker.current.closest('[inert]')
+          ? invoker.current
+          : (overviewLauncher?.querySelector('input') ?? launcher.current)
       returnTo?.focus()
     })
   }
@@ -147,7 +175,11 @@ function Panel({
 
   return (
     <>
-      <AssistantLaunchContext value={{ membership, open }}>{children}</AssistantLaunchContext>
+      <AssistantLaunchContext
+        value={{ membership, open, shown: floatingWindow.shown, setOverviewLauncher }}
+      >
+        {children}
+      </AssistantLaunchContext>
       <div
         role="presentation"
         data-assistant-surface
@@ -221,6 +253,7 @@ function Panel({
                 }}
               />
               <PanelContents
+                takeMessage={takeMessage}
                 open={visible}
                 create={create}
                 pending={pending}
@@ -235,26 +268,25 @@ function Panel({
             </div>
           )}
         </dialog>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              ref={launcher}
-              data-floating-launcher
-              inert={floatingWindow.shown}
-              size="icon"
-              className={cn('size-11 rounded-full shadow-lg', floatingWindow.shown && 'invisible')}
-              aria-expanded={visible}
-              aria-controls="agent-panel"
-              onClick={(event) => {
-                open(event.currentTarget)
-              }}
-            >
-              <MessageCircleQuestion className="size-5" />
-              <span className="sr-only">Assistant</span>
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="left">Assistant</TooltipContent>
-        </Tooltip>
+        <Button
+          ref={launcher}
+          data-floating-launcher
+          inert={floatingWindow.shown || overviewLauncher != null}
+          size="icon"
+          className={cn(
+            'size-11 rounded-full shadow-lg',
+            (floatingWindow.shown || overviewLauncher != null) && 'invisible',
+          )}
+          title="Assistant"
+          aria-expanded={visible}
+          aria-controls="agent-panel"
+          onClick={(event) => {
+            open(event.currentTarget)
+          }}
+        >
+          <MessageCircleQuestion className="size-5" />
+          <span className="sr-only">Assistant</span>
+        </Button>
       </div>
       <AssistantCursor />
       <PagePointer
@@ -268,6 +300,7 @@ function Panel({
 }
 
 function PanelContents({
+  takeMessage,
   open,
   create,
   pending,
@@ -279,6 +312,7 @@ function PanelContents({
   onPoint,
   cancelLocalTurnRef,
 }: {
+  takeMessage: (agentID: string) => string | undefined
   open: boolean
   create: ReturnType<typeof useCreateAssistantAgent>
   pending: boolean
@@ -330,6 +364,7 @@ function PanelContents({
             fallback={<p className="text-muted-foreground p-4 text-sm">Loading assistant…</p>}
           >
             <AgentPanelChat
+              takeMessage={takeMessage}
               key={assistant.agent_id}
               open={open}
               orgID={org.id}

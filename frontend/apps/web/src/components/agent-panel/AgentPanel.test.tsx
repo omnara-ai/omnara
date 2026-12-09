@@ -39,6 +39,25 @@ import { AgentPanel } from './AgentPanel'
 
 const dom = setupTestRoot()
 const nextUserID = `usr_${'b'.repeat(26)}`
+interface PanelHistory {
+  inputKind: 'config_change' | 'control'
+  hasOlder: boolean
+}
+
+function overviewPrompt() {
+  const field = dom.container.querySelector<HTMLInputElement>('input[placeholder="Ask Omnara…"]')
+  if (!field?.form) throw new Error('Missing Overview assistant form')
+  return { field, form: field.form }
+}
+
+function fill(field: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  const prototype =
+    field instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype
+  act(() => {
+    Object.getOwnPropertyDescriptor(prototype, 'value')?.set?.call(field, value)
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
 
 afterEach(() => {
   sessionStorage.clear()
@@ -50,12 +69,14 @@ async function mountPanel({
   history,
   canOperate = true,
   savedWindow,
+  overview = false,
 }: {
   actorsUnavailable?: boolean
   archived?: boolean
-  history?: { inputKind: 'config_change' | 'control'; hasOlder: boolean }
+  history?: PanelHistory | Promise<PanelHistory>
   canOperate?: boolean
   savedWindow?: string
+  overview?: boolean
 } = {}) {
   const org = currentUserOrg()
   const user = currentUser([org])
@@ -151,8 +172,9 @@ async function mountPanel({
     {
       method: 'GET',
       path: historyPath,
-      respond: () =>
-        history == null
+      respond: async () => {
+        const page = await history
+        return page == null
           ? neverResponds()
           : jsonResponse({
               data: [
@@ -170,15 +192,16 @@ async function mountPanel({
                   sequence: 5,
                   event_kind: 'agent_input',
                   agent_input_id: fakeId('ain'),
-                  input_kind: history.inputKind,
+                  input_kind: page.inputKind,
                   content_blocks: [],
                   created_at: '2026-12-01T00:00:00Z',
                 },
               ],
               next_after_sequence: 5,
-              next_before_sequence: history.hasOlder ? 5 : null,
-              has_more: history.hasOlder,
-            }),
+              next_before_sequence: page.hasOlder ? 5 : null,
+              has_more: page.hasOlder,
+            })
+      },
     },
     {
       method: 'GET',
@@ -256,9 +279,14 @@ async function mountPanel({
     path: '/',
     component: AssistantSlot,
   })
+  const agents = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/agents',
+    component: () => <h1>Agents</h1>,
+  })
   const router = createRouter({
-    routeTree: rootRoute.addChildren([page]),
-    history: createMemoryHistory(),
+    routeTree: rootRoute.addChildren([page, agents]),
+    history: createMemoryHistory({ initialEntries: [overview ? '/' : '/agents'] }),
   })
   function button(label: string) {
     const match = [...dom.container.querySelectorAll('button')].find(
@@ -408,13 +436,7 @@ it.each(['project', 'agent'] as const)(
     })
     const composer = dom.container.querySelector('textarea')
     if (!composer) throw new Error('Missing composer')
-    act(() => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(
-        composer,
-        'My draft',
-      )
-      composer.dispatchEvent(new Event('input', { bubbles: true }))
-    })
+    fill(composer, 'My draft')
     await refreshPanel(503, resource)
     await waitForUI(() => {
       expect(composer.isConnected).toBe(true)
@@ -557,49 +579,92 @@ it('offers starter prompts when setup is the entire history', async () => {
   })
 })
 
-it('opens the assistant from the overview slot and returns focus to it', async () => {
-  const { button, setConnected, refreshPanel } = await mountPanel()
-  const slot = button('Open assistant')
+it('opens the conversation from Overview and returns focus to its launcher', async () => {
+  const { button, setConnected, refreshPanel } = await mountPanel({ overview: true })
+  const launch = button('Open assistant')
   act(() => {
-    slot.click()
+    launch.click()
   })
-  await act(() => vi.dynamicImportSettled())
-  expect(dom.container.querySelector('dialog')?.open).toBe(true)
-  act(() => {
-    button('Assistant settings').click()
-  })
-  await waitForUI(() => {
-    expect(button('Disconnect')).toBeDefined()
-  })
-  act(() => {
-    slot.click()
-  })
-  expect(button('Disconnect')).toBeDefined()
   const dialog = dom.container.querySelector('dialog')
-  act(() => {
-    button('Close assistant').click()
-  })
-  expect(dialog?.hasAttribute('inert')).toBe(true)
-  act(() => {
-    slot.click()
-  })
-  await act(async () => {
-    await Promise.allSettled((dialog?.getAnimations() ?? []).map((animation) => animation.finished))
-  })
   expect(dialog?.open).toBe(true)
-  expect(dialog?.hasAttribute('inert')).toBe(false)
+  expect(overviewPrompt().form.closest('[inert]')).not.toBeNull()
   act(() => {
     button('Close assistant').click()
   })
   await waitForUI(() => {
     expect(dialog?.open).toBe(false)
   })
-  expect(document.activeElement).toBe(slot)
+  expect(document.activeElement).toBe(launch)
   setConnected(false)
   await refreshPanel(200)
   await waitForUI(() => {
-    expect(slot.textContent).toBe('Set up assistant')
+    expect(button('Set up assistant')).toBeDefined()
+    expect(dom.container.querySelector('[placeholder="Ask Omnara…"]')).toBeNull()
   })
+})
+
+it('sends the Overview question once with the current page context', async () => {
+  const { api, agentPath, router } = await mountPanel({
+    overview: true,
+    history: { inputKind: 'config_change', hasOlder: false },
+  })
+  const { field, form } = overviewPrompt()
+  fill(field, '  ')
+  act(() => {
+    form.requestSubmit()
+  })
+  expect(dom.container.querySelector('dialog')?.open).toBe(false)
+
+  fill(field, '  Show me  my usage.  ')
+  act(() => {
+    form.requestSubmit()
+  })
+  await act(() => vi.dynamicImportSettled())
+  const inputs = () => api.requestsTo('POST', `${agentPath}/inputs`)
+  await waitForUI(() => {
+    expect(inputs()).toHaveLength(1)
+    const { content_blocks: blocks } = schemas.zCreateAgentInputRequest.parse(inputs()[0]?.body)
+    const [context, ...messages] = blocks
+    expect(context).toMatchObject({ type: 'text', metadata: { omnara_hidden: 'true' } })
+    expect(context?.type === 'text' && context.text).toContain('"pathname":"/"')
+    expect(messages).toEqual([{ type: 'text', text: 'Show me  my usage.' }])
+  })
+  await act(() => router.navigate({ to: '/agents' }))
+  expect(dom.container.querySelector('dialog')?.open).toBe(true)
+  expect(dom.container.querySelector('[placeholder="Ask Omnara…"]')).toBeNull()
+  expect(inputs()).toHaveLength(1)
+})
+
+it('keeps the Overview draft if the user closes chat before history loads', async () => {
+  let loadHistory!: (page: PanelHistory) => void
+  const history = new Promise<PanelHistory>((resolve) => {
+    loadHistory = resolve
+  })
+  const { api, agentPath, button, historyRequests } = await mountPanel({ overview: true, history })
+  const { field, form } = overviewPrompt()
+  fill(field, 'Show me  my usage.')
+  act(() => {
+    form.requestSubmit()
+  })
+  await act(() => vi.dynamicImportSettled())
+  await waitForUI(() => {
+    expect(historyRequests()).toHaveLength(1)
+  })
+  act(() => {
+    button('Close assistant').click()
+  })
+  await waitForUI(() => {
+    expect(dom.container.querySelector('dialog')?.open).toBe(false)
+  })
+  expect(overviewPrompt().field.value).toBe('Show me  my usage.')
+  loadHistory({ inputKind: 'config_change', hasOlder: false })
+  act(() => {
+    button('Open assistant').click()
+  })
+  await waitForUI(() => {
+    expect(button('What is Omnara?').disabled).toBe(false)
+  })
+  expect(api.requestsTo('POST', `${agentPath}/inputs`)).toHaveLength(0)
 })
 
 it.each(['icon', 'header'])(
@@ -652,14 +717,9 @@ it.each([
     await waitForUI(() => {
       expect(composer()?.disabled).toBe(false)
     })
-    act(() => {
-      const field = composer()
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(
-        field,
-        'My draft',
-      )
-      field?.dispatchEvent(new Event('input', { bubbles: true }))
-    })
+    const field = composer()
+    if (!field) throw new Error('Missing composer')
+    fill(field, 'My draft')
     signInElsewhere()
     status[other] = 503
     await refreshPanel(200, first)

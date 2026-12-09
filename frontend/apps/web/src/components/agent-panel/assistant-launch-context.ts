@@ -3,5 +3,7 @@ import { createContext } from 'react'
 
 export const AssistantLaunchContext = createContext<{
   membership: CurrentOrgMembership | undefined
-  open: (invoker: HTMLElement) => void
+  open: (invoker: HTMLElement, message?: string) => void
+  shown: boolean
+  setOverviewLauncher: (form: HTMLFormElement | null) => void
 } | null>(null)

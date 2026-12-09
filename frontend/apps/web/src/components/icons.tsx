@@ -4,6 +4,7 @@ export {
   ArrowDownIcon,
   ArrowLeftIcon as ArrowLeft,
   ArrowRightIcon as ArrowRight,
+  ArrowUpIcon as ArrowUp,
   ArrowUpRightIcon as ArrowUpRight,
   ArrowUturnLeftIcon,
   BoltIcon,

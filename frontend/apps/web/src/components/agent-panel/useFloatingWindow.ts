@@ -11,7 +11,7 @@ import { z } from 'zod'
 
 import { readSession, writeSession } from '@/lib/storage'
 
-import { FloatingWindowMotion } from './orb-flight'
+import { FloatingWindowMotion } from './floating-window-motion'
 
 const inset = 12
 const arrowSteps = new Map<string, [number, number]>([
@@ -146,6 +146,7 @@ export function useFloatingWindow(
   target: RefObject<HTMLElement | null>,
   launcher: RefObject<HTMLElement | null>,
   storageKey: string,
+  alternateLauncher: HTMLElement | null = null,
 ) {
   const [saved, setSaved] = useState(() => load(storageKey))
   const [landing, setLanding] = useState(false)
@@ -236,7 +237,7 @@ export function useFloatingWindow(
   function setOpen(open: boolean, done?: () => void) {
     if (open === latest.current.open) return
     const element = target.current
-    const home = launcher.current
+    const home = alternateLauncher ?? launcher.current
     const animate = element != null && home != null && !still()
     flushSync(() => {
       setLanding(!open && animate)

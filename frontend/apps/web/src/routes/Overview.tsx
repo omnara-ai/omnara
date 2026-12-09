@@ -18,7 +18,7 @@ export function Overview() {
   const { activeOrg } = useActiveOrg()
   const overviewQuery = useOrgOverview(activeOrg.id)
   return (
-    <div className="mx-auto flex h-full w-full max-w-5xl flex-col">
+    <div className="@container mx-auto flex min-h-full w-full max-w-5xl flex-col">
       <OverviewBackdrop>
         <div className="flex w-full min-w-0 flex-col gap-14 sm:gap-16">
           <AssistantSlot />
