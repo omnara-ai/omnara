@@ -523,17 +523,14 @@ func (e EventsEnvelope) SenderTeamID() string {
 	if e.Event.UserTeam != "" {
 		return e.Event.UserTeam
 	}
-	if e.IsExtSharedChannel != nil && *e.IsExtSharedChannel {
-		// A local source alone doesn't prove membership in a shared channel.
-		if e.Event.SourceTeam == e.InstallationTeamID() {
-			return ""
-		}
-		return e.Event.SourceTeam
+	if e.IsExtSharedChannel != nil && !*e.IsExtSharedChannel {
+		return cmp.Or(e.Event.SourceTeam, e.Event.Team, e.TeamID)
 	}
-	if e.IsExtSharedChannel == nil {
-		return cmp.Or(e.Event.SourceTeam, e.Event.Team)
+	// When sharing is possible, a local source alone doesn't prove membership.
+	if e.Event.SourceTeam == e.InstallationTeamID() {
+		return ""
 	}
-	return cmp.Or(e.Event.SourceTeam, e.Event.Team, e.TeamID)
+	return e.Event.SourceTeam
 }
 
 func UserMessage(botUserID string, event Event) bool {

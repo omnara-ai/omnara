@@ -259,7 +259,7 @@ func TestSlackQueuedExternalMentionRechecksAccessBeforeLaunch(t *testing.T) {
 	body := `{"type":"event_callback","team_id":"T123","api_app_id":"A123","event_id":"Ev-external",
 		"authorizations":[{"team_id":"T123","user_id":"U_BOT","is_bot":true}],
 		"event":{"type":"app_mention","user":"U_OTHER","text":"<@U_BOT> help","channel":"C123",
-		"ts":"111.222","team":"TOTHER"}}`
+		"ts":"111.222","team":"T123"}}`
 	response := requestJSONWithHeaders(t, f.Handler, http.MethodPost, slackEventsPath, body, "", http.StatusOK,
 		unitSlackSignedHeaders(body, "signing-secret"))
 	require.Equal(t, "received", response["ok"])
@@ -1081,6 +1081,7 @@ func TestSlackEventsStableCallbackUsesInstallSigningSecret(t *testing.T) {
 		"event":{
 			"type":"app_mention",
 			"user":"U123",
+			"user_team":"T222",
 			"text":"<@U_BOT_B> run",
 			"channel":"C222",
 			"channel_type":"channel",
@@ -2406,6 +2407,7 @@ func writeSlackLookupTestResponse(t *testing.T, w http.ResponseWriter, r *http.R
 			"ok": true,
 			"user": map[string]any{
 				"id":      userID,
+				"team_id": map[string]string{"U123": "T123", "U_OTHER": "TOTHER"}[userID],
 				"name":    slackTestUserName(userID),
 				"profile": map[string]string{"display_name": slackTestUserName(userID)},
 			},

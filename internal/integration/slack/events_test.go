@@ -31,6 +31,13 @@ func TestSlackConnectSenderTeam(t *testing.T) {
 	e.Event.UserTeam = "T_EXTERNAL"
 	require.Equal(t, "T_EXTERNAL", e.SenderTeamID())
 	require.Equal(t, "T_INSTALL", e.InstallationTeamID())
+
+	e.Event.UserTeam = ""
+	e.IsExtSharedChannel = nil
+	e.TeamID = "T_INSTALL"
+	require.Empty(t, e.SenderTeamID(), "an omitted sharing flag doesn't prove the source is the sender")
+	e.Event.SourceTeam, e.Event.Team = "", "T_INSTALL"
+	require.Empty(t, e.SenderTeamID(), "the channel's workspace doesn't identify the sender")
 }
 
 func TestModelInputTextPartsIncludeSlackContext(t *testing.T) {
