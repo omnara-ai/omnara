@@ -29,6 +29,10 @@ export function useAssistantDetails(
   return {
     agent: agent.data,
     project: project.data,
+    hasOperateAccess:
+      project.data?.access.can_operate === true &&
+      agent.data?.managed === true &&
+      agent.data.agent.state !== 'archived',
     isPending: !failed && (agentQuery.isPending || projectQuery.isPending),
     failed,
     retry: () => {

@@ -1,6 +1,6 @@
 import { useCreateAssistantAgent, useCurrentOrgMembership, useMe } from '@omnara/react'
 import type { CurrentOrgMembership, CurrentUserOrg } from '@omnara/sdk'
-import { CatchBoundary, useParams, useRouterState } from '@tanstack/react-router'
+import { CatchBoundary, useParams, useRouter, useRouterState } from '@tanstack/react-router'
 import {
   lazy,
   type ReactNode,
@@ -8,6 +8,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from 'react'
@@ -105,13 +106,17 @@ function Panel({
   const [settingsFor, setSettingsFor] = useState<string | null>(null)
   const [pointer, setPointer] = useState<Pointer | null>(null)
   const floating = useRef<HTMLDialogElement>(null)
+  const router = useRouter()
   const launcher = useRef<HTMLButtonElement>(null)
   const [overviewLauncher, setOverviewLauncher] = useState<HTMLFormElement | null>(null)
+  const onOverview = useRouterState({ select: (state) => state.matches.at(-1)?.fullPath === '/' })
+  const promptActive = onOverview && overviewLauncher != null
   const floatingWindow = useFloatingWindow(
     floating,
     launcher,
     `omnara:assistant-window:${userID}:${org.id}`,
     overviewLauncher,
+    onOverview,
   )
   const invoker = useRef<HTMLElement>(null)
   const pendingMessage = useRef<{ agentID: string; text: string; form: HTMLFormElement } | null>(
@@ -124,12 +129,19 @@ function Panel({
     message.form.reset()
     return message.text
   }, [])
-  useEffect(
-    () => () => {
+  const { beforeNavigate } = floatingWindow
+  useLayoutEffect(() => {
+    const unsubscribe = router.subscribe('onBeforeNavigate', ({ hrefChanged }) => {
+      if (hrefChanged) {
+        beforeNavigate()
+        pendingMessage.current = null
+      }
+    })
+    return () => {
+      unsubscribe()
       pendingMessage.current = null
-    },
-    [assistant?.agent_id],
-  )
+    }
+  }, [router, assistant?.agent_id, beforeNavigate])
   const cancelLocalTurnRef = useRef<(() => void) | null>(null)
   const settings = settingsFor === assistant?.agent_id
   if (membership != null && settingsFor != null && !settings) setSettingsFor(null)
@@ -139,6 +151,10 @@ function Panel({
     floatingWindow.shown ? assistant : null,
     refetchMembership,
   )
+  const cannotSend = details.failed || (!details.isPending && !details.hasOperateAccess)
+  useLayoutEffect(() => {
+    if (visible && cannotSend) pendingMessage.current = null
+  }, [visible, cannotSend])
 
   function open(from: HTMLElement, message?: string) {
     invoker.current = from
@@ -162,10 +178,11 @@ function Panel({
     floatingWindow.setOpen(false, () => {
       const focused = document.activeElement
       if (focused !== document.body && !floating.current?.contains(focused)) return
-      const returnTo =
-        invoker.current?.isConnected && !invoker.current.closest('[inert]')
-          ? invoker.current
-          : (overviewLauncher?.querySelector('input') ?? launcher.current)
+      const returnTo = [
+        invoker.current,
+        overviewLauncher?.querySelector('input'),
+        launcher.current,
+      ].find((element) => element?.isConnected && element.closest('[inert]') == null)
       returnTo?.focus()
     })
   }
@@ -176,7 +193,12 @@ function Panel({
   return (
     <>
       <AssistantLaunchContext
-        value={{ membership, open, shown: floatingWindow.shown, setOverviewLauncher }}
+        value={{
+          membership,
+          open,
+          promptVisible: onOverview && !floatingWindow.shown,
+          setOverviewLauncher,
+        }}
       >
         {children}
       </AssistantLaunchContext>
@@ -271,11 +293,11 @@ function Panel({
         <Button
           ref={launcher}
           data-floating-launcher
-          inert={floatingWindow.shown || overviewLauncher != null}
+          inert={floatingWindow.shown || promptActive}
           size="icon"
           className={cn(
             'size-11 rounded-full shadow-lg',
-            (floatingWindow.shown || overviewLauncher != null) && 'invisible',
+            (floatingWindow.shown || promptActive) && 'invisible',
           )}
           title="Assistant"
           aria-expanded={visible}

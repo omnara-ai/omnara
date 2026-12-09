@@ -44,7 +44,7 @@ function AppSidebar({ children }: { children: ReactNode }) {
 
 const insetStyle: CssVariables = { '--agent-pane-width': agentPaneWidth }
 
-export function AppShell({ children }: { children: ReactNode }) {
+export function AppShell({ children, overlay }: { children: ReactNode; overlay?: ReactNode }) {
   const [breadcrumbSlot, setBreadcrumbSlot] = useState<HTMLDivElement | null>(null)
   const [scrolled, setScrolled] = useState(false)
 
@@ -102,6 +102,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             {children}
           </div>
         </BreadcrumbSlotContext>
+        {overlay}
       </SidebarInset>
     </SidebarProvider>
   )

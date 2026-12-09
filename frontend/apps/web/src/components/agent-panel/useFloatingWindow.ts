@@ -2,6 +2,7 @@ import {
   type KeyboardEvent,
   type PointerEvent,
   type RefObject,
+  useCallback,
   useLayoutEffect,
   useRef,
   useState,
@@ -146,7 +147,8 @@ export function useFloatingWindow(
   target: RefObject<HTMLElement | null>,
   launcher: RefObject<HTMLElement | null>,
   storageKey: string,
-  alternateLauncher: HTMLElement | null = null,
+  expandedLauncher: HTMLElement | null,
+  launcherExpanded: boolean,
 ) {
   const [saved, setSaved] = useState(() => load(storageKey))
   const [landing, setLanding] = useState(false)
@@ -160,6 +162,15 @@ export function useFloatingWindow(
     next: Layout | null
   } | null>(null)
   const [motion] = useState(() => new FloatingWindowMotion())
+  const wasExpanded = useRef(launcherExpanded)
+  const departure = useRef<DOMRect | null>(null)
+  const beforeNavigate = useCallback(() => {
+    departure.current =
+      !latest.current.open && !motion.morphing
+        ? ((wasExpanded.current ? expandedLauncher : launcher.current)?.getBoundingClientRect() ??
+          null)
+        : null
+  }, [expandedLauncher, launcher, motion])
 
   useLayoutEffect(() => {
     if (target.current != null) show(target.current, latest.current)
@@ -167,6 +178,16 @@ export function useFloatingWindow(
       motion.cancel()
     }
   }, [target, motion])
+
+  useLayoutEffect(() => {
+    if (landing || wasExpanded.current === launcherExpanded) return
+    wasExpanded.current = launcherExpanded
+    if (!saved.open && expandedLauncher != null && launcher.current != null && !still()) {
+      motion.morph(expandedLauncher, launcher.current, launcherExpanded, {
+        origin: departure.current,
+      })
+    }
+  }, [landing, launcher, motion, launcherExpanded, expandedLauncher, saved.open])
 
   function update(next: SavedWindow) {
     latest.current = next
@@ -237,7 +258,7 @@ export function useFloatingWindow(
   function setOpen(open: boolean, done?: () => void) {
     if (open === latest.current.open) return
     const element = target.current
-    const home = alternateLauncher ?? launcher.current
+    const home = (launcherExpanded ? expandedLauncher : null) ?? launcher.current
     const animate = element != null && home != null && !still()
     flushSync(() => {
       setLanding(!open && animate)
@@ -248,11 +269,8 @@ export function useFloatingWindow(
       done?.()
       return
     }
-    motion.morph(
-      element,
-      home,
-      open,
-      open
+    motion.morph(element, home, open, {
+      done: open
         ? undefined
         : () => {
             flushSync(() => {
@@ -260,10 +278,11 @@ export function useFloatingWindow(
             })
             done?.()
           },
-    )
+    })
   }
 
   return {
+    beforeNavigate,
     open: saved.open,
     shown: saved.open || landing,
     custom: saved.position != null || saved.size != null,

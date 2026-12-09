@@ -3,46 +3,13 @@
 // The chat import starts after the detail queries resolve, potentially after dynamicImportSettled.
 import './AgentPanelChat'
 
-import { OmnaraClientProvider } from '@omnara/react'
-import {
-  createOmnaraClient,
-  type CurrentOrgMembership,
-  schemas,
-  type VisibleProject,
-} from '@omnara/sdk'
-import {
-  getAgentQueryKey,
-  getCurrentOrgMembershipQueryKey,
-  getCurrentUserQueryKey,
-  getProjectQueryKey,
-} from '@omnara/sdk/tanstack'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import {
-  createMemoryHistory,
-  createRootRoute,
-  createRoute,
-  createRouter,
-  Outlet,
-  RouterProvider,
-} from '@tanstack/react-router'
-import { act, Suspense } from 'react'
-import { afterEach, expect, it, vi } from 'vitest'
+import { schemas } from '@omnara/sdk'
+import { act } from 'react'
+import { expect, it, vi } from 'vitest'
 
-import { AssistantSlot } from '@/components/overview/AssistantSlot'
-import { ActiveOrgContext } from '@/lib/active-org-context'
-import { fakeApi, jsonResponse, neverResponds } from '@/test/fake-api'
-import { currentUser, currentUserOrg, fakeId } from '@/test/fixtures'
-import { setupTestRoot } from '@/test/react-act'
 import { waitForUI } from '@/test/secret-editor'
 
-import { AgentPanel } from './AgentPanel'
-
-const dom = setupTestRoot()
-const nextUserID = `usr_${'b'.repeat(26)}`
-interface PanelHistory {
-  inputKind: 'config_change' | 'control'
-  hasOlder: boolean
-}
+import { dom, mountPanel, nextUserID, type PanelHistory } from './agent-panel-test-fixture'
 
 function overviewPrompt() {
   const field = dom.container.querySelector<HTMLInputElement>('input[placeholder="Ask Omnara…"]')
@@ -57,300 +24,6 @@ function fill(field: HTMLInputElement | HTMLTextAreaElement, value: string) {
     Object.getOwnPropertyDescriptor(prototype, 'value')?.set?.call(field, value)
     field.dispatchEvent(new Event('input', { bubbles: true }))
   })
-}
-
-afterEach(() => {
-  sessionStorage.clear()
-})
-
-async function mountPanel({
-  actorsUnavailable = false,
-  archived = false,
-  history,
-  canOperate = true,
-  savedWindow,
-  overview = false,
-}: {
-  actorsUnavailable?: boolean
-  archived?: boolean
-  history?: PanelHistory | Promise<PanelHistory>
-  canOperate?: boolean
-  savedWindow?: string
-  overview?: boolean
-} = {}) {
-  const org = currentUserOrg()
-  const user = currentUser([org])
-  const windowKey = `omnara:assistant-window:${user.user.id}:${org.id}`
-  if (savedWindow != null) sessionStorage.setItem(windowKey, savedWindow)
-  const projectID = fakeId('proj')
-  const agentID = fakeId('agt')
-  const projectsPath = `/api/v1/orgs/${org.id}/projects`
-  const projectPath = `${projectsPath}/${projectID}`
-  const agentPath = `${projectPath}/agents/${agentID}`
-  const historyPath = `${agentPath}/events`
-  const project: VisibleProject = {
-    id: projectID,
-    org_id: org.id,
-    name: 'Default',
-    created_at: '2026-12-01T00:00:00Z',
-    updated_at: '2026-12-01T00:00:00Z',
-    access: {
-      can_read: true,
-      can_manage: true,
-      can_manage_access: true,
-      can_operate: canOperate,
-    },
-  }
-  const connected: CurrentOrgMembership = {
-    org_id: org.id,
-    user_id: fakeId('usr'),
-    role: org.role,
-    created_at: '2026-12-01T00:00:00Z',
-    assistant: { agent_id: agentID, project_id: projectID },
-    assistant_setup_pending: false,
-  }
-  const disconnected = { ...connected, assistant: null }
-  let membership = connected
-  let signedIn = user
-  const status = { me: 200, membership: 200, agent: 200, project: 200 }
-  const membershipPath = `/api/v1/orgs/${org.id}/members/me`
-  const api = fakeApi([
-    {
-      method: 'GET',
-      path: `/api/v1/orgs/${org.id}/agents`,
-      respond: () => jsonResponse({ data: [], next_cursor: null }),
-    },
-    {
-      method: 'GET',
-      path: agentPath,
-      respond: () =>
-        status.agent === 200
-          ? jsonResponse({
-              agent: {
-                id: agentID,
-                org_id: org.id,
-                project_id: projectID,
-                state: archived ? 'archived' : 'active',
-                name: 'Omnara assistant',
-                created_at: '2026-12-01T00:00:00Z',
-                updated_at: '2026-12-01T00:00:00Z',
-              },
-              managed: true,
-              machine_ids: [],
-              mcp_connections: [],
-            })
-          : jsonResponse({ error: 'Refresh failed' }, status.agent),
-    },
-    {
-      method: 'POST',
-      path: `${agentPath}/inputs`,
-      respond: () =>
-        jsonResponse(
-          {
-            agent_input: {
-              id: fakeId('ain'),
-              agent_id: agentID,
-              state: 'received',
-              input_kind: 'content',
-              delivery_mode: 'queued',
-              queued_at: '2026-12-01T00:00:00Z',
-            },
-          },
-          201,
-        ),
-    },
-    {
-      method: 'POST',
-      path: `${agentPath}/cancel`,
-      respond: () => jsonResponse({ event: null, runtime_cancel_requested: false, affected: true }),
-    },
-    ...[`${agentPath}/inputs`, `${agentPath}/interactions`].map((path) => ({
-      method: 'GET',
-      path,
-      respond: neverResponds,
-    })),
-    {
-      method: 'GET',
-      path: historyPath,
-      respond: async () => {
-        const page = await history
-        return page == null
-          ? neverResponds()
-          : jsonResponse({
-              data: [
-                {
-                  id: fakeId('evt'),
-                  org_id: org.id,
-                  project_id: projectID,
-                  agent_id: agentID,
-                  agent_profile_id: null,
-                  parent_agent_id: null,
-                  root_agent_id: agentID,
-                  turn_id: fakeId('trn'),
-                  turn_sequence: 1,
-                  is_opening_event: true,
-                  sequence: 5,
-                  event_kind: 'agent_input',
-                  agent_input_id: fakeId('ain'),
-                  input_kind: page.inputKind,
-                  content_blocks: [],
-                  created_at: '2026-12-01T00:00:00Z',
-                },
-              ],
-              next_after_sequence: 5,
-              next_before_sequence: page.hasOlder ? 5 : null,
-              has_more: page.hasOlder,
-            })
-      },
-    },
-    {
-      method: 'GET',
-      path: `${projectPath}/actors`,
-      respond: () =>
-        actorsUnavailable
-          ? jsonResponse({ code: 'forbidden', message: 'Project access lost' }, 403)
-          : jsonResponse({ data: [], next_cursor: null }),
-    },
-    {
-      method: 'GET',
-      path: projectPath,
-      respond: () =>
-        status.project === 200
-          ? jsonResponse(project)
-          : jsonResponse({ error: 'Refresh failed' }, status.project),
-    },
-    {
-      method: 'GET',
-      path: projectsPath,
-      respond: () => jsonResponse({ data: [project], next_cursor: null }),
-    },
-    {
-      method: 'GET',
-      path: '/api/v1/me',
-      respond: () =>
-        status.me === 200
-          ? jsonResponse(signedIn)
-          : jsonResponse({ error: 'Refresh failed' }, status.me),
-    },
-    {
-      method: 'GET',
-      path: membershipPath,
-      respond: () =>
-        status.membership === 200
-          ? jsonResponse(membership)
-          : jsonResponse({ error: 'Refresh failed' }, status.membership),
-    },
-    {
-      method: 'PATCH',
-      path: membershipPath,
-      respond: ({ body }) => {
-        schemas.zUpdateCurrentOrgMembershipRequest.parse(body)
-        membership = disconnected
-        return jsonResponse(membership)
-      },
-    },
-  ])
-  const client = createOmnaraClient({
-    baseUrl: 'https://omnara.test/api/v1',
-    maxRetries: 0,
-    fetch: api.fetch,
-  })
-  const cache = new QueryClient({
-    defaultOptions: { queries: { staleTime: Infinity, retry: false } },
-  })
-  const keys = {
-    me: getCurrentUserQueryKey({ client }),
-    membership: getCurrentOrgMembershipQueryKey({ client, path: { orgID: org.id } }),
-    agent: getAgentQueryKey({ client, path: { orgID: org.id, projectID, agentID } }),
-    project: getProjectQueryKey({ client, path: { orgID: org.id, projectID } }),
-  }
-  cache.setQueryData(keys.membership, connected)
-  cache.setQueryData(keys.me, user)
-  cache.setQueryData(['web-config'], {})
-  const rootRoute = createRootRoute({
-    component: () => (
-      <AgentPanel org={org}>
-        <Outlet />
-      </AgentPanel>
-    ),
-  })
-  const page = createRoute({
-    getParentRoute: () => rootRoute,
-    path: '/',
-    component: AssistantSlot,
-  })
-  const agents = createRoute({
-    getParentRoute: () => rootRoute,
-    path: '/agents',
-    component: () => <h1>Agents</h1>,
-  })
-  const router = createRouter({
-    routeTree: rootRoute.addChildren([page, agents]),
-    history: createMemoryHistory({ initialEntries: [overview ? '/' : '/agents'] }),
-  })
-  function button(label: string) {
-    const match = [...dom.container.querySelectorAll('button')].find(
-      (item) => item.textContent.trim() === label || item.getAttribute('aria-label') === label,
-    )
-    if (match == null) throw new Error(`Missing ${label}`)
-    return match
-  }
-  await act(async () => {
-    dom.root.render(
-      <OmnaraClientProvider client={client}>
-        <QueryClientProvider client={cache}>
-          <ActiveOrgContext value={{ activeOrg: org, orgs: [org], setActiveOrgId: vi.fn() }}>
-            <Suspense fallback={null}>
-              <RouterProvider router={router} />
-            </Suspense>
-          </ActiveOrgContext>
-        </QueryClientProvider>
-      </OmnaraClientProvider>,
-    )
-    await router.load()
-  })
-  const setConnected = (selected: boolean) => {
-    membership = selected ? connected : disconnected
-  }
-  const refreshPanel = async (code: number, resource: keyof typeof keys = 'membership') => {
-    status[resource] = code
-    await act(async () => {
-      await cache.refetchQueries({ queryKey: keys[resource] })
-      await new Promise((resolve) => setTimeout(resolve, 0))
-    })
-  }
-  const open = async () => {
-    act(() => {
-      button('Assistant').click()
-    })
-    await act(() => vi.dynamicImportSettled())
-  }
-  const signInElsewhere = () => {
-    signedIn = { ...user, user: { ...user.user, id: nextUserID } }
-    membership = { ...connected, user_id: nextUserID }
-  }
-  return {
-    api,
-    org,
-    agentPath,
-    projectPath,
-    projectsPath,
-    membershipPath,
-    historyRequests: () => api.requestsTo('GET', historyPath),
-    titles: () => [...dom.container.querySelectorAll('header p')].map((line) => line.textContent),
-    button,
-    router,
-    setConnected,
-    signInElsewhere,
-    status,
-    refreshPanel,
-    retry: () => {
-      act(() => {
-        button('Try again').click()
-      })
-    },
-    open,
-  }
 }
 
 it.each([undefined, 'agent', 'project'] as const)(
@@ -629,42 +302,100 @@ it('sends the Overview question once with the current page context', async () =>
     expect(context?.type === 'text' && context.text).toContain('"pathname":"/"')
     expect(messages).toEqual([{ type: 'text', text: 'Show me  my usage.' }])
   })
-  await act(() => router.navigate({ to: '/agents' }))
-  expect(dom.container.querySelector('dialog')?.open).toBe(true)
-  expect(dom.container.querySelector('[placeholder="Ask Omnara…"]')).toBeNull()
+  const composer = dom.container.querySelector('dialog[open] textarea')
+  expect(composer).not.toBeNull()
+  for (const to of ['/agents', '/'] as const) {
+    await act(() => router.navigate({ to }))
+    expect(dom.container.querySelector('dialog[open] textarea')).toBe(composer)
+    expect(overviewPrompt().form.inert).toBe(true)
+  }
   expect(inputs()).toHaveLength(1)
 })
 
-it('keeps the Overview draft if the user closes chat before history loads', async () => {
-  let loadHistory!: (page: PanelHistory) => void
-  const history = new Promise<PanelHistory>((resolve) => {
-    loadHistory = resolve
-  })
-  const { api, agentPath, button, historyRequests } = await mountPanel({ overview: true, history })
+it('switches the closed launcher across routes and keeps the Overview draft', async () => {
+  const { button, router } = await mountPanel({ overview: true })
   const { field, form } = overviewPrompt()
-  fill(field, 'Show me  my usage.')
+  const orb = button('Assistant')
+  expect(form.inert).toBe(false)
+  expect(orb.inert).toBe(true)
+  fill(field, 'Show my usage')
+  await act(() => router.navigate({ to: '/agents' }))
+  expect(form.isConnected).toBe(true)
+  expect(form.inert).toBe(true)
+  expect(orb.inert).toBe(false)
+  await act(() => router.navigate({ to: '/' }))
+  expect(overviewPrompt().field.value).toBe('Show my usage')
+  expect(form.inert).toBe(false)
+  expect(orb.inert).toBe(true)
+})
+
+it.each(['close', 'navigate'] as const)(
+  'preserves the unsent Overview draft on %s before history loads',
+  async (action) => {
+    let loadHistory!: (page: PanelHistory) => void
+    const history = new Promise<PanelHistory>((resolve) => {
+      loadHistory = resolve
+    })
+    const { api, agentPath, button, historyRequests, router } = await mountPanel({
+      overview: true,
+      history,
+    })
+    const { field, form } = overviewPrompt()
+    fill(field, 'Show me  my usage.')
+    act(() => {
+      form.requestSubmit()
+    })
+    await act(() => vi.dynamicImportSettled())
+    await waitForUI(() => {
+      expect(historyRequests()).toHaveLength(1)
+    })
+    if (action === 'close') {
+      act(() => {
+        button('Close assistant').click()
+      })
+      await waitForUI(() => {
+        expect(dom.container.querySelector('dialog')?.open).toBe(false)
+      })
+      act(() => {
+        button('Open assistant').click()
+      })
+    } else {
+      await act(() => router.navigate({ to: '/agents' }))
+    }
+    loadHistory({ inputKind: 'config_change', hasOlder: false })
+    await waitForUI(() => {
+      expect(button('What is Omnara?').disabled).toBe(false)
+    })
+    await act(() => router.navigate({ to: '/' }))
+    expect(api.requestsTo('POST', `${agentPath}/inputs`)).toHaveLength(0)
+    expect(overviewPrompt().field.value).toBe('Show me  my usage.')
+  },
+)
+
+it('requires a new submit when a read-only member gains permission to message the assistant', async () => {
+  const { api, agentPath, button, project, refreshPanel } = await mountPanel({
+    overview: true,
+    canOperate: false,
+    history: { inputKind: 'config_change', hasOlder: false },
+  })
+  const { field, form } = overviewPrompt()
+  fill(field, 'Show me my usage.')
   act(() => {
     form.requestSubmit()
   })
   await act(() => vi.dynamicImportSettled())
   await waitForUI(() => {
-    expect(historyRequests()).toHaveLength(1)
+    expect(dom.container.querySelector('dialog textarea')?.getAttribute('placeholder')).toContain(
+      'permission',
+    )
   })
-  act(() => {
-    button('Close assistant').click()
-  })
-  await waitForUI(() => {
-    expect(dom.container.querySelector('dialog')?.open).toBe(false)
-  })
-  expect(overviewPrompt().field.value).toBe('Show me  my usage.')
-  loadHistory({ inputKind: 'config_change', hasOlder: false })
-  act(() => {
-    button('Open assistant').click()
-  })
+  project.access.can_operate = true
+  await refreshPanel(200, 'project')
   await waitForUI(() => {
     expect(button('What is Omnara?').disabled).toBe(false)
   })
   expect(api.requestsTo('POST', `${agentPath}/inputs`)).toHaveLength(0)
+  expect(overviewPrompt().field.value).toBe('Show me my usage.')
 })
 
 it.each(['icon', 'header'])(

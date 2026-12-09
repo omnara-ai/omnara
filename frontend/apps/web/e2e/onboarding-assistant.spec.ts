@@ -29,8 +29,12 @@ test('sets up an assistant in an empty organization and uses it from the overvie
     await create.click()
   }
   await expect(composer).toBeEditable()
-  await expect(openAssistant).toBeVisible()
+  const prompt = page.getByRole('textbox', { name: 'Ask Omnara', exact: true })
+  await expect(prompt).toBeHidden()
   await expect(agents).toBeVisible()
+  await panel.getByRole('button', { name: 'Close assistant', exact: true }).click()
+  await expect(panel).toBeHidden()
+  await expect(prompt).toBeEditable()
 
   const question = 'Open Members and show me how to invite someone.'
   const sent = page.waitForResponse(
@@ -38,8 +42,8 @@ test('sets up an assistant in an empty organization and uses it from the overvie
       response.request().method() === 'POST' &&
       /\/agents\/agt_[a-z2-7]+\/inputs$/.test(new URL(response.url()).pathname),
   )
-  await composer.fill(question)
-  await composer.press('Enter')
+  await prompt.fill(question)
+  await prompt.press('Enter')
   const accepted = await sent
   expect(accepted.ok()).toBe(true)
   const { agent_input: input } = schemas.zCreateAgentInputResponse.parse(await accepted.json())

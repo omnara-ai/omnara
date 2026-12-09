@@ -54,7 +54,7 @@ export function AgentPanelChat({
   const currentActorId = useCurrentActorId(orgID, projectID, me.user.id)
   const archived = details.agent?.agent.state === 'archived'
   const managed = details.agent?.managed === true
-  const hasOperateAccess = details.project?.access.can_operate === true && !archived && managed
+  const { hasOperateAccess } = details
   const canOperate = hasOperateAccess && !details.failed
   const canAsk = canOperate && chat.historyStatus === 'success'
   useEffect(() => {

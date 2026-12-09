@@ -30,17 +30,18 @@ function cornerRadius(element: HTMLElement, box: DOMRect) {
 }
 
 function morphAnimations(
-  panel: HTMLElement,
-  launcher: HTMLElement,
-  opening: boolean,
+  expanded: HTMLElement,
+  collapsed: HTMLElement,
+  expanding: boolean,
   start: DOMRect,
+  home: DOMRect,
 ) {
-  const frame = panel.getBoundingClientRect()
-  const home = launcher.getBoundingClientRect()
+  const frame = expanded.getBoundingClientRect()
+  const collapsedFrame = collapsed.getBoundingClientRect()
   const timing = {
     duration,
     easing: 'ease-in-out',
-    direction: opening ? 'reverse' : 'normal',
+    direction: expanding ? 'reverse' : 'normal',
     fill: 'both',
   } as const
   function surface(element: HTMLElement, from: Keyframe, to: Keyframe, fromOpacity: 0 | 1) {
@@ -56,28 +57,29 @@ function morphAnimations(
   }
   const effects = [
     surface(
-      panel,
-      { transform: placed(start, frame), borderRadius: cornerRadius(panel, start) },
-      { transform: placed(home, frame), borderRadius: cornerRadius(launcher, home) },
+      expanded,
+      { transform: placed(start, frame), borderRadius: cornerRadius(expanded, start) },
+      { transform: placed(home, frame), borderRadius: cornerRadius(collapsed, home) },
       1,
     ),
     surface(
-      launcher,
-      { transform: placed(fitInside(home, start), home) },
-      { transform: 'none' },
+      collapsed,
+      { transform: placed(fitInside(collapsedFrame, start), collapsedFrame) },
+      { transform: placed(home, collapsedFrame) },
       0,
     ),
   ]
-  const content = panel.querySelector('[data-floating-content]')
+  const content = expanded.querySelector('[data-floating-content]')
   if (content) effects.push(content.animate({ opacity: [1, 0, 0] }, timing))
   return effects
 }
 
 export class FloatingWindowMotion {
   #effects: Animation[] = []
+  #surfaces?: { expanded: HTMLElement; collapsed: HTMLElement }
 
   get morphing() {
-    return this.#effects.length > 1 && this.#effects[0]?.playState === 'running'
+    return this.#surfaces != null && this.#effects[0]?.playState === 'running'
   }
 
   cancel() {
@@ -88,21 +90,33 @@ export class FloatingWindowMotion {
       effect.cancel()
     }
     this.#effects = []
+    this.#surfaces = undefined
     return running
   }
 
-  morph(panel: HTMLElement, launcher: HTMLElement, opening: boolean, done?: () => void) {
-    if (this.morphing) {
+  morph(
+    expanded: HTMLElement,
+    collapsed: HTMLElement,
+    expanding: boolean,
+    { origin, done }: { origin?: DOMRect | null; done?: () => void } = {},
+  ) {
+    if (
+      this.morphing &&
+      this.#surfaces?.expanded === expanded &&
+      this.#surfaces.collapsed === collapsed
+    ) {
       for (const effect of this.#effects) effect.reverse()
     } else {
-      const start = panel.getBoundingClientRect()
+      const start = (expanding ? null : origin) ?? expanded.getBoundingClientRect()
+      const home = (expanding ? origin : null) ?? collapsed.getBoundingClientRect()
       this.cancel()
-      this.#effects = morphAnimations(panel, launcher, opening, start)
+      this.#surfaces = { expanded, collapsed }
+      this.#effects = morphAnimations(expanded, collapsed, expanding, start, home)
     }
     const effects = this.#effects
-    const [panelEffect] = effects
-    if (panelEffect == null) return
-    panelEffect.onfinish = () => {
+    const [effect] = effects
+    if (effect == null) return
+    effect.onfinish = () => {
       done?.()
       if (this.#effects === effects) this.cancel()
     }
