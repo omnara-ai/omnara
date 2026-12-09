@@ -57,6 +57,11 @@ export function AgentConfigEditorFields({
           )}
         </div>
       )}
+      {omnaraManaged && canManage && (
+        <p className="text-muted-foreground text-sm">
+          Omnara manages this assistant’s instructions and tools.
+        </p>
+      )}
       {builderSession != null && (
         <div className={showBuilder ? 'flex flex-col gap-5' : 'hidden'}>
           {editor.form.isManaged('model') &&

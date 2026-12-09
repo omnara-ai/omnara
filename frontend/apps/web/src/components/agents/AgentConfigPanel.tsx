@@ -36,26 +36,22 @@ export function AgentConfigPanel({
   const configQuery = useAgentConfig(orgId, projectId, agent.current_config_id)
   const [resetNonce, setResetNonce] = useState(0)
   const [preferredMode, setPreferredMode] = useState<AgentConfigMode>('builder')
-  const [snapshot, setSnapshot] = useState<AgentConfig | null>(null)
+  const [baseline, setBaseline] = useState<AgentConfig | null>(null)
   const editable = canManage && agent.state !== 'archived'
-  if (
-    configQuery.data !== undefined &&
-    configQuery.data !== snapshot &&
-    (snapshot === null || !editable)
-  ) {
-    setSnapshot(configQuery.data)
-  }
-  const { source, loadingSource, refetchSource } = useEditableSource(orgId, projectId, snapshot)
+  const draftBaseline = editable ? (baseline ?? configQuery.data ?? null) : null
+  if (draftBaseline !== baseline) setBaseline(draftBaseline)
+  const config = editable ? draftBaseline : (configQuery.data ?? null)
+  const { source, loadingSource, refetchSource } = useEditableSource(orgId, projectId, config)
 
   return (
     <div className="flex min-h-full flex-col gap-4">
-      {snapshot !== null && source !== undefined ? (
+      {config !== null && source !== undefined ? (
         <AgentConfigPanelEditor
-          key={`${snapshot.id}:${String(editable)}:${resetNonce}`}
+          key={`${config.id}:${String(editable)}:${resetNonce}`}
           orgId={orgId}
           projectId={projectId}
           agent={agent}
-          config={snapshot}
+          config={config}
           source={source}
           managed={managed}
           canManage={editable}
@@ -65,7 +61,7 @@ export function AgentConfigPanel({
             dirtyRef.current = dirty
           }}
           onDiscard={() => {
-            setSnapshot(configQuery.data ?? null)
+            setBaseline(configQuery.data ?? null)
             setResetNonce((nonce) => nonce + 1)
             dirtyRef.current = false
           }}
@@ -85,7 +81,7 @@ export function AgentConfigPanel({
               size="sm"
               variant="outline"
               onClick={() => {
-                void (snapshot === null ? configQuery.refetch() : refetchSource())
+                void (config === null ? configQuery.refetch() : refetchSource())
               }}
             >
               Retry
@@ -93,7 +89,7 @@ export function AgentConfigPanel({
           </div>
           <div className="pinned-actions mt-auto flex border-t py-3">
             <Button type="button" variant="ghost" onClick={onClose}>
-              Cancel editing
+              Close
             </Button>
           </div>
         </>
@@ -148,13 +144,12 @@ function AgentConfigPanelEditor({
   onClose: () => void
 }) {
   const updateConfig = useUpdateAgentConfig(orgId, projectId, agent.id)
-  const saved = managed && !canManage ? config : undefined
   const editor = useAgentConfigEditor({
     orgId,
     projectId,
     source,
     sourceFormat: config.source_format ?? 'yaml',
-    saved,
+    saved: canManage ? undefined : config,
     canManage,
     preferredMode,
     onModeChange,
@@ -222,14 +217,9 @@ function AgentConfigPanelEditor({
               onClose()
             }}
           >
-            {saved ? 'Close' : 'Cancel editing'}
+            {canManage ? 'Cancel editing' : 'Close'}
           </Button>
           <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center sm:gap-3">
-            {managed && (
-              <p className="text-muted-foreground text-sm">
-                Omnara manages this assistant’s instructions and tools.
-              </p>
-            )}
             {error.message && (
               <p className="text-destructive text-sm whitespace-pre-wrap">{error.message}</p>
             )}

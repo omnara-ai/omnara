@@ -16,7 +16,6 @@ import {
   type ReactNode,
   useContext,
 } from 'react'
-import { createRoot } from 'react-dom/client'
 import { beforeAll, expect, it, vi } from 'vitest'
 import { parse } from 'yaml'
 import * as z from 'zod'
@@ -39,7 +38,7 @@ import {
   projectModelGrant,
 } from '@/test/fixtures'
 import { renderIntegration } from '@/test/integration-render'
-import { enableReactActEnvironment, setupTestRoot } from '@/test/react-act'
+import { setupTestRoot } from '@/test/react-act'
 import { button, enter, waitForUI } from '@/test/secret-editor'
 
 const dom = setupTestRoot()
@@ -89,38 +88,19 @@ it('keeps the saved compiled view separate from an unsaved form', async () => {
 it.each([false, true])(
   'opens the editor from the generated source of a launched agent (subagent: %s)',
   async (subagent) => {
-    const restore = enableReactActEnvironment()
-    const container = document.createElement('div')
-    document.body.append(container)
-    const root = createRoot(container)
-    const orgId = fakeId('org')
-    const projectId = fakeId('proj')
-    const configId = fakeId('acfg')
+    const config = { ...saved, source: undefined }
     const dirty = createRef<boolean>()
-    const agent: Agent = {
-      id: fakeId('agt'),
-      org_id: orgId,
-      project_id: projectId,
-      name: 'Launched',
-      state: 'active',
-      parent_agent_id: subagent ? fakeId('agt') : undefined,
-      current_config_id: configId,
-      created_at: '2026-09-16T00:00:00Z',
-      updated_at: '2026-09-16T00:00:00Z',
-    }
-    const config: AgentConfig = {
-      id: configId,
-      org_id: orgId,
-      project_id: projectId,
-      created_at: '2026-09-16T00:00:00Z',
-      effective_definition_hash: 'hash',
-      model: agentConfigModel(),
-      compiled_definition: {
-        instruction: 'Help with tickets.',
-        model: { configured_model_id: fakeId('mdl') },
-      },
-    }
-    const configPath = `/api/v1/orgs/${orgId}/projects/${projectId}/agent-configs/${configId}`
+    const panel = (current: AgentConfig) =>
+      panelFor(
+        current,
+        { managed: false, canManage: false, onClose: vi.fn(), dirtyRef: dirty },
+        {
+          parent_agent_id: subagent ? fakeId('agt') : undefined,
+        },
+      )
+    const configPath = `${projectPath}/agent-configs/${config.id}`
+    const nextPath = `${projectPath}/agent-configs/${upgraded.id}`
+    const unavailable = () => jsonResponse({ code: 'unavailable', message: 'Try again.' }, 503)
     const api = fakeApi([
       { method: 'GET', path: configPath, respond: () => Response.json(config) },
       {
@@ -128,50 +108,39 @@ it.each([false, true])(
         path: `${configPath}/generated-source`,
         respond: () =>
           api.requestsTo('GET', `${configPath}/generated-source`).length === 1
-            ? jsonResponse({ code: 'unavailable', message: 'Try again.' }, 503)
-            : Response.json({
-                source:
-                  'instruction: Help with tickets.\nmodel:\n  provider_config: openai-prod\n  name: gpt-test\n',
-              }),
+            ? unavailable()
+            : Response.json({ source: saved.source }),
       },
+      {
+        method: 'GET',
+        path: nextPath,
+        respond: () =>
+          api.requestsTo('GET', nextPath).length === 1 ? unavailable() : Response.json(upgraded),
+      },
+      { method: 'GET', path: '/api/v1/tool-catalog', respond: () => Response.json(catalog) },
+      ...[`/api/v1/orgs/${orgId}/projects`, `${projectPath}/integrations`].map((path) => ({
+        method: 'GET' as const,
+        path,
+        respond: () => jsonResponse({ data: [], next_cursor: null }),
+      })),
     ])
-    try {
-      const { cache } = renderIntegration(
-        root,
-        api,
-        <AgentConfigPanel
-          orgId={orgId}
-          projectId={projectId}
-          agent={agent}
-          managed={false}
-          canManage={false}
-          onClose={vi.fn()}
-          dirtyRef={dirty}
-        />,
-      )
-      await vi.waitFor(() => {
-        expect(container.textContent).toContain('Couldn’t load the agent config.')
+    const { rerender } = renderIntegration(dom.root, api, panel(config))
+    async function retryRead(expectedInstruction: string) {
+      await waitForUI(() => {
+        expect(dom.container.textContent).toContain('Couldn’t load the agent config.')
+        expect(instructions()).toBeNull()
+        expect(button('Close')).toBeDefined()
       })
-      act(() => {
-        ;[...container.querySelectorAll('button')]
-          .find((button) => button.textContent === 'Retry')
-          ?.click()
+      click('Retry')
+      await waitForUI(() => {
+        expect(instructions()).toMatchObject({ readOnly: true, value: expectedInstruction })
       })
-      await vi.waitFor(() => {
-        expect(container.querySelector('form')).not.toBeNull()
-      })
-      expect(api.requestsTo('GET', `${configPath}/generated-source`)).toHaveLength(2)
-      expect(container.querySelector('#agent-config-model')).toBeNull()
-      expect(button('Cancel editing')).toBeDefined()
+      expect(button('Close')).toBeDefined()
       expect(dirty.current).toBe(false)
-      cache.clear()
-    } finally {
-      act(() => {
-        root.unmount()
-      })
-      container.remove()
-      restore()
     }
+    await retryRead(saved.compiled_definition.instruction)
+    rerender(panel(upgraded))
+    await retryRead(upgraded.compiled_definition.instruction)
   },
 )
 
@@ -276,7 +245,7 @@ function panelFor(
     ComponentProps<typeof AgentConfigPanel>,
     'managed' | 'canManage' | 'onClose' | 'dirtyRef'
   >,
-  state: Agent['state'] = 'active',
+  agent: Partial<Pick<Agent, 'state' | 'parent_agent_id'>> = {},
 ) {
   return (
     <ActiveOrgContext.Provider
@@ -292,7 +261,8 @@ function panelFor(
               org_id: orgId,
               project_id: projectId,
               name: 'Omnara assistant',
-              state,
+              state: 'active',
+              ...agent,
               current_config_id: config.id,
               created_at: config.created_at,
               updated_at: config.created_at,
@@ -312,6 +282,7 @@ async function renderAssistant(
   state: Agent['state'] = 'active',
   toolCatalog: ToolCatalog | null = catalog,
   initialConfig = saved,
+  managed = true,
 ) {
   const server = { update: jsonResponse({}) }
   const api = fakeApi([
@@ -367,7 +338,7 @@ async function renderAssistant(
   const { cache, client, rerender } = renderIntegration(
     dom.root,
     api,
-    panelFor(initialConfig, { managed: true, canManage, onClose, dirtyRef: dirty }, state),
+    panelFor(initialConfig, { managed, canManage, onClose, dirtyRef: dirty }, { state }),
   )
   await waitForUI(() => {
     expect(instructions()).toMatchObject({ readOnly: true, value: 'Help with Omnara.' })
@@ -590,12 +561,13 @@ it('preserves a reopened ordinary editor when the previous save finishes', async
 })
 
 it.each([
-  { canManage: false, state: 'active' },
-  { canManage: true, state: 'archived' },
+  { managed: true, canManage: false, state: 'active' },
+  { managed: true, canManage: true, state: 'archived' },
+  { managed: false, canManage: false, state: 'active' },
 ] as const)(
-  'shows a managed assistant without editing (manager: $canManage, $state)',
-  async ({ canManage, state }) => {
-    const { api, onClose } = await renderAssistant(canManage, state)
+  'shows the saved config without editing (managed: $managed, manager: $canManage, $state)',
+  async ({ managed, canManage, state }) => {
+    const { api, onClose } = await renderAssistant(canManage, state, catalog, saved, managed)
     click('Advanced')
     await waitForUI(() => {
       expect(button('Advanced').getAttribute('aria-expanded')).toBe('true')
