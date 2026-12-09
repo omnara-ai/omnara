@@ -677,21 +677,10 @@
     "AgentConfigDefinitionTool": {
       "additionalProperties": false,
       "else": {
-        "not": {
-          "anyOf": [
-            {
-              "required": [
-                "description"
-              ],
-              "type": "object"
-            },
-            {
-              "required": [
-                "input_schema"
-              ],
-              "type": "object"
-            }
-          ]
+        "properties": {
+          "description": false,
+          "input_schema": false,
+          "timeout_seconds": false
         }
       },
       "if": {

@@ -11046,12 +11046,10 @@ components:
       then:
         required: [description, input_schema]
       else:
-        not:
-          anyOf:
-            - type: object
-              required: [description]
-            - type: object
-              required: [input_schema]
+        properties:
+          description: false
+          input_schema: false
+          timeout_seconds: false
       x-go-type: agentconfig.AgentConfigToolSource
       x-go-type-import:
         path: github.com/omnara-ai/omnara/internal/agentconfig
