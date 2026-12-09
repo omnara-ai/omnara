@@ -241,10 +241,11 @@ func setSlackExternalUsers(
 	var settings map[string]any
 	require.NoError(t, json.Unmarshal(install.Settings, &settings))
 	settings["allow_external_users"] = enabled
-	_, err := project.Store.Integrations().UpdateIntegration(t.Context(), install.ID, integrationstore.SaveIntegrationInput{
+	input := integrationstore.SaveIntegrationInput{
 		OrgID: project.OrgUUID, ProjectID: project.ProjectUUID,
 		Settings: json.RawMessage(integrationHTTPJSON(t, settings)),
-	})
+	}
+	_, err := project.Store.Integrations().UpdateIntegration(t.Context(), install.ID, input)
 	require.NoError(t, err)
 }
 
@@ -2379,11 +2380,13 @@ func writeSlackLookupTestResponse(t *testing.T, w http.ResponseWriter, r *http.R
 				"profile": map[string]string{"display_name": slackTestUserName(userID)},
 			},
 		})
-	case "/conversations.info":
+	case "/conversations.info", "/api/conversations.info":
 		channelID := r.Form.Get("channel")
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":      true,
-			"channel": map[string]string{"id": channelID, "name": slackTestChannelName(channelID)},
+			"ok": true,
+			"channel": map[string]any{
+				"id": channelID, "name": slackTestChannelName(channelID), "is_channel": true, "is_ext_shared": true,
+			},
 		})
 	default:
 		t.Errorf("unexpected slack lookup path %s", r.URL.Path)

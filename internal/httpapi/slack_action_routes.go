@@ -48,25 +48,8 @@ func (s *Server) slackActionsRoute(w http.ResponseWriter, r *http.Request) {
 		writeIntegrationProviderError(w, err)
 		return
 	}
-	install, ok := s.verifySignedSlackCallback(w, r, raw, ownerID, envelope.APIAppID, envelope.Team.ID)
+	install, ok := s.verifySignedSlackCallback(w, r, raw, ownerID, envelope)
 	if !ok {
-		return
-	}
-	installIdentity, err := slack.ParseInstallIdentity(install.ProviderIdentity)
-	if err != nil {
-		writeIntegrationProviderError(w, err)
-		return
-	}
-	if !slack.ValidateActionIdentity(
-		slack.Identity{
-			AppID:       install.ProviderAccountRef,
-			WorkspaceID: install.ProviderTenantID,
-			BotUserID:   installIdentity.BotUserID,
-		},
-		envelope,
-		install.Settings,
-	) {
-		apierror.Write(w, openapi.ErrorCodeForbidden, "invalid slack action identity")
 		return
 	}
 	if s.slackProfileChoiceAction(w, r, install, envelope) {
@@ -249,12 +232,13 @@ func (s *Server) verifySignedSlackCallback(
 	w http.ResponseWriter,
 	r *http.Request,
 	raw []byte,
-	ownerID uuid.UUID, appID, workspaceID string,
+	ownerID uuid.UUID, envelope slack.ActionsEnvelope,
 ) (integrationstore.IntegrationRecord, bool) {
 	if s.store == nil {
 		apierror.Write(w, openapi.ErrorCodeServiceUnavailable, "store unavailable")
 		return integrationstore.IntegrationRecord{}, false
 	}
+	appID, workspaceID := envelope.APIAppID, envelope.Team.ID
 	if appID == "" || workspaceID == "" {
 		apierror.Write(w, openapi.ErrorCodeForbidden, "invalid slack callback identity")
 		return integrationstore.IntegrationRecord{}, false
@@ -278,6 +262,28 @@ func (s *Server) verifySignedSlackCallback(
 	if !slack.ValidSignature(r.Header, raw, credentials.SigningSecret, time.Now().UTC()) {
 		apierror.Write(w, openapi.ErrorCodeUnauthorized, "invalid signature")
 		return integrationstore.IntegrationRecord{}, false
+	}
+	if _, err := slack.ParseInstallIdentity(install.ProviderIdentity); err != nil {
+		writeIntegrationProviderError(w, err)
+		return integrationstore.IntegrationRecord{}, false
+	}
+	identity := slack.Identity{AppID: install.ProviderAccountRef, WorkspaceID: install.ProviderTenantID}
+	if !slack.ValidateActionIdentity(identity, envelope, install.Settings) {
+		apierror.Write(w, openapi.ErrorCodeForbidden, "invalid slack action identity")
+		return integrationstore.IntegrationRecord{}, false
+	}
+	if envelope.User.TeamID != workspaceID {
+		ctx, cancel := context.WithTimeout(r.Context(), 1500*time.Millisecond)
+		defer cancel()
+		_, shared, err := slack.VerifySharedChannel(ctx, s.slackOAuth, credentials.BotToken, envelope.Channel.ID)
+		if err != nil {
+			apierror.Write(w, openapi.ErrorCodeServiceUnavailable, "could not verify Slack channel")
+			return integrationstore.IntegrationRecord{}, false
+		}
+		if !shared {
+			apierror.Write(w, openapi.ErrorCodeForbidden, "external actions require a shared channel")
+			return integrationstore.IntegrationRecord{}, false
+		}
 	}
 	return install, true
 }

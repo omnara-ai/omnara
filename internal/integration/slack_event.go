@@ -123,9 +123,9 @@ func NormalizeSlackIntegrationEvent(
 	integrationSetup integrationstore.IntegrationRecord,
 	payload []byte,
 ) (IntegrationEvent, bool, error) {
-	envelope, identity, ok, err := slackInboxEnvelope(integrationSetup, payload)
-	if err != nil || !ok {
-		return IntegrationEvent{}, ok, err
+	envelope, identity, access, err := slackInboxEnvelope(integrationSetup, payload)
+	if err != nil || access == slack.MessageBlocked {
+		return IntegrationEvent{}, false, err
 	}
 	normalized, err := normalizeSlackMessage(integrationSetup, envelope, identity.BotUserID)
 	return normalized, err == nil, err
@@ -175,17 +175,17 @@ func normalizeSlackMessage(
 func slackInboxEnvelope(
 	integrationSetup integrationstore.IntegrationRecord,
 	payload []byte,
-) (slack.EventsEnvelope, slack.InstallIdentity, bool, error) {
+) (slack.EventsEnvelope, slack.InstallIdentity, slack.MessageAccess, error) {
 	if integrationSetup.Provider != integrationdefinition.ProviderSlack {
-		return slack.EventsEnvelope{}, slack.InstallIdentity{}, false, storeerr.ErrUnauthorized
+		return slack.EventsEnvelope{}, slack.InstallIdentity{}, slack.MessageBlocked, storeerr.ErrUnauthorized
 	}
 	envelope, err := slack.DecodeEventsEnvelope(payload)
 	if err != nil {
-		return envelope, slack.InstallIdentity{}, false, err
+		return envelope, slack.InstallIdentity{}, slack.MessageBlocked, err
 	}
 	identity, err := slack.ParseInstallIdentity(integrationSetup.ProviderIdentity)
 	if err != nil {
-		return envelope, identity, false, err
+		return envelope, identity, slack.MessageBlocked, err
 	}
 	providerIdentity := slack.Identity{
 		AppID:       integrationSetup.ProviderAccountRef,
@@ -193,19 +193,20 @@ func slackInboxEnvelope(
 		BotUserID:   identity.BotUserID,
 	}
 	if !slack.EventCallbackEnvelope(envelope) {
-		return envelope, identity, false, nil
+		return envelope, identity, slack.MessageBlocked, nil
 	}
 	if !slack.ValidateRuntimeBotAuthorization(providerIdentity, envelope) {
-		return envelope, identity, false, storeerr.ErrUnauthorized
+		return envelope, identity, slack.MessageBlocked, storeerr.ErrUnauthorized
 	}
 	event := envelope.Event
-	if !slack.AcceptMessage(providerIdentity, event, integrationSetup.Settings) {
-		return envelope, identity, false, nil
+	access := slack.CheckMessage(providerIdentity, envelope, integrationSetup.Settings)
+	if access == slack.MessageBlocked {
+		return envelope, identity, slack.MessageBlocked, nil
 	}
 	if event.TS == "" || event.Channel == "" || envelope.EventID == "" {
-		return envelope, identity, false, fmt.Errorf("slack message lacks a durable identity")
+		return envelope, identity, slack.MessageBlocked, fmt.Errorf("slack message lacks a durable identity")
 	}
-	return envelope, identity, true, nil
+	return envelope, identity, access, nil
 }
 
 func slackMentionsUser(text, user string) bool {
@@ -238,15 +239,17 @@ func (p *SlackIntegrationInboxProvider) ExpandRouted(
 	ctx context.Context, integrationSetup integrationstore.IntegrationRecord, payload []byte,
 	routeEvent func(IntegrationEvent) (bool, error),
 ) (IntegrationInboxExpansion, error) {
-	envelope, identity, ok, err := slackInboxEnvelope(integrationSetup, payload)
-	if err != nil || !ok {
+	envelope, identity, access, err := slackInboxEnvelope(integrationSetup, payload)
+	if err != nil || access == slack.MessageBlocked {
 		return IntegrationInboxExpansion{}, err
 	}
 	normalized, err := normalizeSlackMessage(integrationSetup, envelope, identity.BotUserID)
 	if err != nil {
 		return IntegrationInboxExpansion{}, err
 	}
-	if routeEvent != nil {
+	// Keep the no-network prefilter for ordinary messages. Ambiguous Slack
+	// Connect messages must be verified before reserving a launch or replying.
+	if access == slack.MessageAllowed && routeEvent != nil {
 		if routed, err := routeEvent(normalized); err != nil || !routed {
 			return IntegrationInboxExpansion{}, err
 		}
@@ -256,6 +259,23 @@ func (p *SlackIntegrationInboxProvider) ExpandRouted(
 		return IntegrationInboxExpansion{}, err
 	}
 	event := envelope.Event
+	var verifiedUser, verifiedChannel string
+	if access != slack.MessageAllowed {
+		var allowed bool
+		if access == slack.VerifyMember {
+			verifiedUser, allowed, err = slack.VerifyWorkspaceMember(ctx, config, token, event.User, envelope.TeamID)
+		} else {
+			verifiedChannel, allowed, err = slack.VerifySharedChannel(ctx, config, token, event.Channel)
+		}
+		if err != nil || !allowed {
+			return IntegrationInboxExpansion{}, err
+		}
+		if routeEvent != nil {
+			if routed, err := routeEvent(normalized); err != nil || !routed {
+				return IntegrationInboxExpansion{}, err
+			}
+		}
+	}
 	kind, ref, _ := normalized.Event.Scope.Conversation()
 	route := slack.InboundRoute{ScopeKind: kind, ScopeRef: ref, AppendOnly: !normalized.Event.Mentioned}
 	enrichCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
@@ -284,12 +304,21 @@ func (p *SlackIntegrationInboxProvider) ExpandRouted(
 			slack.ReferencedUserIDs(event, history),
 		)
 	}
+	if verifiedUser != "" && stored[event.User] == "" {
+		if stored == nil {
+			stored = make(map[string]string)
+		}
+		stored[event.User] = verifiedUser
+	}
 	channelName, _ := p.integrations.GetConversationDisplayName(
 		enrichCtx,
 		integrationSetup.ProjectID,
 		integrationSetup.ID,
 		integrationstore.ConversationAddress{Kind: kind, Ref: ref},
 	)
+	if channelName == "" {
+		channelName = verifiedChannel
+	}
 	labels, _, _ := slack.ResolveDisplayLabels(
 		enrichCtx,
 		config,
@@ -425,11 +454,11 @@ func (p *SlackIntegrationInboxProvider) DownloadFile(
 	payload []byte,
 	fileID string,
 ) (IntegrationInboxFile, error) {
-	envelope, _, ok, err := slackInboxEnvelope(integrationSetup, payload)
+	envelope, _, access, err := slackInboxEnvelope(integrationSetup, payload)
 	if err != nil {
 		return IntegrationInboxFile{}, err
 	}
-	if !ok {
+	if access == slack.MessageBlocked {
 		return IntegrationInboxFile{}, fmt.Errorf("receipt is not a Slack message")
 	}
 	selected := slack.File{ID: fileID}
@@ -462,8 +491,8 @@ func (p *SlackIntegrationInboxProvider) acknowledge(
 	integrationSetup integrationstore.IntegrationRecord,
 	payload []byte,
 ) error {
-	envelope, _, ok, err := slackInboxEnvelope(integrationSetup, payload)
-	if err != nil || !ok {
+	envelope, _, access, err := slackInboxEnvelope(integrationSetup, payload)
+	if err != nil || access == slack.MessageBlocked {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)

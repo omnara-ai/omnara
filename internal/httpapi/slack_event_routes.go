@@ -123,7 +123,8 @@ func (s *Server) acceptSlackEvent(
 		return "updated", s.applySlackNameUpdate(ctx, integration, update)
 	}
 	event := envelope.Event
-	if !slack.AcceptMessage(providerIdentity, event, integration.Settings) || event.Channel == "" || event.TS == "" {
+	if slack.CheckMessage(providerIdentity, envelope, integration.Settings) == slack.MessageBlocked ||
+		event.Channel == "" || event.TS == "" {
 		s.integrationInboxIntake.Record("slack", metrics.IntegrationInboxIntakeOutcomeFiltered)
 		return "ignored", nil
 	}

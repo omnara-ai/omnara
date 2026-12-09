@@ -52,6 +52,10 @@ func newProfileChoiceHTTPFixture(t *testing.T, provider integrationdefinition.Pr
 			})
 			return
 		}
+		if r.URL.Path == "/api/conversations.info" {
+			writeSlackLookupTestResponse(t, w, r)
+			return
+		}
 		if !assert.Equal(t, "/api/chat.update", r.URL.Path) {
 			http.NotFound(w, r)
 			return

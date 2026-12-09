@@ -35,14 +35,15 @@ type Identity struct {
 }
 
 type EventsEnvelope struct {
-	Type           string          `json:"type"`
-	Challenge      string          `json:"challenge"`
-	TeamID         string          `json:"team_id"`
-	APIAppID       string          `json:"api_app_id"`
-	EventID        string          `json:"event_id"`
-	Authorizations []Authorization `json:"authorizations"`
-	Event          Event           `json:"-"`
-	RawEvent       json.RawMessage `json:"event"`
+	IsExtSharedChannel bool            `json:"is_ext_shared_channel,omitempty"`
+	Type               string          `json:"type"`
+	Challenge          string          `json:"challenge"`
+	TeamID             string          `json:"team_id"`
+	APIAppID           string          `json:"api_app_id"`
+	EventID            string          `json:"event_id"`
+	Authorizations     []Authorization `json:"authorizations"`
+	Event              Event           `json:"-"`
+	RawEvent           json.RawMessage `json:"event"`
 }
 
 type Authorization struct {
@@ -511,19 +512,46 @@ func ValidateEnvelopeIdentity(identity Identity, envelope EventsEnvelope) bool {
 	return envelope.APIAppID == identity.AppID && envelope.TeamID == identity.WorkspaceID
 }
 
-// AcceptMessage applies the same sender policy at webhook intake and again
-// when the worker processes the receipt. Installation checks are independent.
-func AcceptMessage(identity Identity, event Event, settings json.RawMessage) bool {
+type MessageAccess int
+
+const (
+	MessageBlocked MessageAccess = iota
+	MessageAllowed
+	VerifyMember
+	VerifyChannel
+)
+
+// CheckMessage runs at intake and again with current settings in the inbox.
+// Defer any Slack lookups to the worker so the webhook can acknowledge promptly.
+func CheckMessage(identity Identity, envelope EventsEnvelope, settings json.RawMessage) MessageAccess {
+	event := envelope.Event
 	if !ConversationalMessage(event) || BotOrSelfEvent(identity.BotUserID, event) {
-		return false
+		return MessageBlocked
 	}
+	external := false
 	for _, teamID := range []string{event.Team, event.SourceTeam, event.UserTeam} {
 		if teamID != "" && teamID != identity.WorkspaceID {
-			return event.ChannelType != "im" && event.ChannelType != "mpim" &&
-				allowExternalInChannel(settings, event.Channel)
+			external = true
+			break
 		}
 	}
-	return true
+	// The envelope identifies the installation. A shared channel can have both
+	// local and remote senders, and app_mention can omit the sender's workspace.
+	if !external && (!envelope.IsExtSharedChannel || event.UserTeam != "") {
+		return MessageAllowed
+	}
+	if allowExternalInChannel(settings, event.Channel) {
+		switch event.ChannelType {
+		case "channel", "group":
+			return MessageAllowed
+		case "":
+			return VerifyChannel
+		}
+	}
+	if external {
+		return MessageBlocked
+	}
+	return VerifyMember
 }
 
 func allowExternalInChannel(raw json.RawMessage, channel string) bool {

@@ -209,6 +209,53 @@ func TestSlackInboxExternalAccessIsLimitedToChannelUsers(t *testing.T) {
 	}
 }
 
+func TestSlackInboxVerifiesAmbiguousSharedMentionsBeforeRouting(t *testing.T) {
+	for _, tc := range []struct {
+		name, endpoint, response string
+		enabled, allowed         bool
+	}{
+		{"workspace member", "/users.info", `{"id":"U123","team_id":"T123"}`, false, true},
+		{"external user", "/users.info", `{"id":"U123","team_id":"TOTHER"}`, false, false},
+		{"missing workspace", "/users.info", `{"id":"U123"}`, false, false},
+		{"shared channel", "/conversations.info", `{"id":"C123","is_channel":true,"is_ext_shared":true}`, true, true},
+		{"group DM", "/conversations.info", `{"id":"C123","is_mpim":true,"is_ext_shared":true}`, true, false},
+		{"unshared", "/conversations.info", `{"id":"C123","is_channel":true}`, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/auth.test":
+					_, _ = w.Write([]byte(`{"ok":true,"team_id":"T123","user_id":"UBOT","bot_id":"B123"}`))
+				case tc.endpoint:
+					_, _ = w.Write([]byte(`{"ok":true,"user":` + tc.response + `,"channel":` + tc.response + `}`))
+				default:
+					t.Errorf("unexpected method %s", r.URL.Path)
+					w.WriteHeader(http.StatusInternalServerError)
+				}
+			}))
+			defer server.Close()
+			setup := slackInboxTestIntegration()
+			if tc.enabled {
+				setup.Settings = json.RawMessage(`{"allow_external_users":true}`)
+			}
+			access := &slackInboxTestAccess{integrationSetup: setup, version: uuid.New()}
+			config := slack.OAuthConfig{APIURL: server.URL, HTTPClient: server.Client()}
+			provider := NewSlackIntegrationInboxProvider(config, access, access, nil)
+			payload := []byte(`{"type":"event_callback","team_id":"T123","api_app_id":"A123",
+				"is_ext_shared_channel":true,"event_id":"Ev123",
+				"authorizations":[{"team_id":"T123","user_id":"UBOT","is_bot":true}],
+				"event":{"type":"app_mention","user":"U123","channel":"C123","ts":"1.2","text":"<@UBOT> hi"}}`)
+			routed := false
+			_, err := provider.ExpandRouted(t.Context(), setup, payload, func(IntegrationEvent) (bool, error) {
+				routed = true
+				return false, nil
+			})
+			require.NoError(t, err)
+			require.Equal(t, tc.allowed, routed)
+		})
+	}
+}
+
 func TestSlackInboxFileShareConversationAndMention(t *testing.T) {
 	definition, _ := integrationdefinition.Lookup(integrationdefinition.SlackThread)
 	for _, tc := range []struct {
