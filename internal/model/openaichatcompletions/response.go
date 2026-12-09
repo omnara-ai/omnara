@@ -405,10 +405,6 @@ func textFromChatContent(raw json.RawMessage) (string, error) {
 	return b.String(), nil
 }
 
-// readsIncludeWrites marks providers that count newly written cache tokens in cached_tokens as well
-// as cache_write_tokens. OpenRouter does this for Gemini because the request that creates a cache
-// also reads it. The overlap is unconditional, so a write is subtracted even when both counts would
-// fit in the prompt side by side.
 func usageFromResponse(usage chatUsage, readsIncludeWrites bool) model.Usage {
 	if usage.PromptTokens < 0 || usage.CompletionTokens < 0 {
 		return model.Usage{}

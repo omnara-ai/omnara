@@ -319,10 +319,6 @@ func estimate(calculator priceCalculator, input Input) (result Result) {
 	return Result{Reason: reason}
 }
 
-// geminiCacheWriteInferencePrice returns what OpenRouter charges for reading the tokens a Gemini
-// call has just cached. OpenRouter bills those tokens for both cache storage and a cached read, but
-// its Gemini cache-write price covers only storage and usage counts them only as writes. A
-// cache-write price at or above the input price already includes inference, so nothing is added.
 func geminiCacheWriteInferencePrice(
 	calculator priceCalculator,
 	request genai.PriceRequest,
@@ -334,7 +330,6 @@ func geminiCacheWriteInferencePrice(
 		!strings.HasPrefix(strings.TrimPrefix(catalogModel, "~"), "google/gemini-") {
 		return 0, nil
 	}
-	// Pricing the whole prompt as one token kind keeps the call's context-length tier.
 	promptPrice := func(kind genai.UsageKey) (float64, error) {
 		request.Usage = genai.Usage{genai.UsageInputTokens: float64(usage.InputTokens)}
 		request.Usage[kind] = float64(usage.InputTokens)

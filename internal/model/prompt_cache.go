@@ -27,7 +27,6 @@ func EffectiveCacheRetention(retention CacheRetention) CacheRetention {
 	return retention
 }
 
-// CacheBreakpoints selects which messages carry explicit cache breakpoints.
 type CacheBreakpoints string
 
 const (
@@ -168,9 +167,6 @@ var openRouterExplicitCacheModels = map[string]bool{
 	"qwen/qwen3-coder-flash": true,
 }
 
-// Suffixes that only change how OpenRouter picks an endpoint, per
-// https://openrouter.ai/docs/guides/routing/model-variants. They can be chained in any order with a
-// catalog variant such as :batch, which is a separately priced model that is left to implicit caching.
 var openRouterRoutingVariants = map[string]bool{
 	"nitro":  true,
 	"floor":  true,
@@ -178,10 +174,6 @@ var openRouterRoutingVariants = map[string]bool{
 	"online": true,
 }
 
-// Gemini 2.5 and 3 text-output models that accept explicit caches, per
-// https://ai.google.dev/gemini-api/docs/caching. Gemini 4 caches implicitly only. Gemini builds one
-// immutable cache per request, and OpenRouter double-counts the prompt when a second message is
-// marked, so these models mark only the system prompt.
 var openRouterGeminiExplicitCacheModels = map[string]bool{
 	"google/gemini-2.5-pro":                     true,
 	"google/gemini-2.5-pro-preview":             true,

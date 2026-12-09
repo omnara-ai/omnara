@@ -101,7 +101,7 @@ Most agents can use the configured model's defaults. Override these fields only 
 | --- | --- |
 | `context_window_tokens` | Budget for input and output tokens. Triggers compaction when estimated input exceeds the remaining budget after output and safety reserves. The turn fails if compaction cannot make it fit. |
 | `default_max_output_tokens` | Per-request output-token cap sent to the provider. |
-| `cache_retention` | Prompt-cache preference: `none`, `short` (default), or `long`. `short` sends explicit cache breakpoints where the provider requires them or where Omnara enables explicit prefix caching. That includes supported Gemini 2.5 and Gemini 3 models on OpenRouter, where each cache write incurs a 5-minute cache storage fee. `long` uses a longer cache lifetime where the provider offers one and otherwise behaves like `short`. `none` turns off Omnara-managed cache controls and conversation keys, though providers may still cache on their own. |
+| `cache_retention` | Prompt-cache preference: `none`, `short` (default), or `long`. |
 | `reasoning.effort` | Reasoning effort for models that support it (for example `low`, `medium`, `high`). |
 
 ## Tools

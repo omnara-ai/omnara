@@ -82,7 +82,6 @@ func livePromptCacheRoutes() []livePromptCacheRoute {
 			},
 		},
 		{
-			// Gemini 3 caches only prefixes of at least 4096 tokens.
 			name: "openrouter gemini", keyEnv: "OPENROUTER_API_KEY", writesCache: true, promptRules: 320,
 			client: func(apiKey string) model.Client {
 				return openaichatcompletions.Client{

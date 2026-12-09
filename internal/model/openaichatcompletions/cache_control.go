@@ -37,7 +37,6 @@ func markSystemCacheBreakpoint(messages []chatMessage, control *anthropicmessage
 }
 
 func markSystemAndTailCacheBreakpoints(messages []chatMessage, control *anthropicmessages.CacheControl) {
-	// Every message uses text blocks so its encoding does not change when the tail moves past it.
 	for i := range messages {
 		messages[i] = withTextBlocks(messages[i])
 	}
@@ -57,7 +56,6 @@ func withTextBlocks(message chatMessage) chatMessage {
 	return message
 }
 
-// OpenRouter defines cache_control on text blocks only, so trailing media is skipped.
 func markLastTextBlock(message chatMessage, control *anthropicmessages.CacheControl) bool {
 	if len(message.ProviderReplay) != 0 {
 		return false

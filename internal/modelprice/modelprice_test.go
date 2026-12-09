@@ -357,8 +357,6 @@ func TestEstimateAddsCachedReadToOpenRouterGeminiCacheWrites(t *testing.T) {
 	})
 }
 
-// The costs and token counts are from a real OpenRouter exchange that pydantic-ai recorded at commit
-// fdb3472a in test_openrouter_cache_instructions_gemini_real_api.yaml.
 func TestEstimateMatchesRecordedOpenRouterGeminiCosts(t *testing.T) {
 	calculator := builtin(t)
 	for _, test := range []struct {

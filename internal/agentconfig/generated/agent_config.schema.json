@@ -457,7 +457,7 @@
       "additionalProperties": false,
       "properties": {
         "cache_retention": {
-          "description": "Prompt-cache preference for model requests; the configured model's default when omitted. `short` applies the route's default caching and, where the route accepts one, a stable conversation key for cache-aware routing. It sends explicit cache breakpoints where the provider requires them or where Omnara enables explicit prefix caching. The latter covers the system prompt on supported Gemini 2.5 and Gemini 3 models on OpenRouter, where each cache write incurs a 5-minute cache storage fee. `long` prefers the route's extended cache lifetime where one exists (currently Anthropic's one-hour cache, which on Bedrock requires Claude 4.5 or newer) and behaves like `short` elsewhere. `none` sends no Omnara-managed cache controls or conversation key; providers may still cache prefixes on their own.",
+          "description": "Prompt caching: none, short (provider default), or long (extended where available). Unset uses the model's default.",
           "enum": [
             "none",
             "short",
