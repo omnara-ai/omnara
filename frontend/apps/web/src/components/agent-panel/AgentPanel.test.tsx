@@ -313,7 +313,7 @@ it('sends the Overview question once with the current page context', async () =>
 })
 
 it('switches the closed launcher across routes and keeps the Overview draft', async () => {
-  const { button, router } = await mountPanel({ overview: true })
+  const { button, project, router } = await mountPanel({ overview: true })
   const { field, form } = overviewPrompt()
   const orb = button('Assistant')
   expect(form.inert).toBe(false)
@@ -323,6 +323,13 @@ it('switches the closed launcher across routes and keeps the Overview draft', as
   expect(form.isConnected).toBe(true)
   expect(form.inert).toBe(true)
   expect(orb.inert).toBe(false)
+  await act(() =>
+    router.navigate({ to: '/projects/$projectId', params: { projectId: project.id } }),
+  )
+  expect(overviewPrompt().form).toBe(form)
+  expect(field.value).toBe('Show my usage')
+  expect(form.inert).toBe(false)
+  expect(orb.inert).toBe(true)
   await act(() => router.navigate({ to: '/' }))
   expect(overviewPrompt().field.value).toBe('Show my usage')
   expect(form.inert).toBe(false)

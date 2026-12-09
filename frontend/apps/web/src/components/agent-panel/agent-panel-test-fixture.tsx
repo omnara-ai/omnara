@@ -265,8 +265,13 @@ export async function mountPanel({
     path: '/agents',
     component: () => <h1>Agents</h1>,
   })
+  const projectOverview = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/projects/$projectId',
+    component: () => <h1>Project</h1>,
+  })
   const router = createRouter({
-    routeTree: rootRoute.addChildren([page, agents]),
+    routeTree: rootRoute.addChildren([page, agents, projectOverview]),
     history: createMemoryHistory({ initialEntries: [overview ? '/' : '/agents'] }),
   })
   function button(label: string) {

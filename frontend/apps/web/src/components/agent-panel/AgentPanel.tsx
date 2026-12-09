@@ -109,7 +109,12 @@ function Panel({
   const router = useRouter()
   const launcher = useRef<HTMLButtonElement>(null)
   const [overviewLauncher, setOverviewLauncher] = useState<HTMLFormElement | null>(null)
-  const onOverview = useRouterState({ select: (state) => state.matches.at(-1)?.fullPath === '/' })
+  const onOverview = useRouterState({
+    select: (state) => {
+      const route = state.matches.at(-1)?.fullPath
+      return route === '/' || route === '/projects/$projectId'
+    },
+  })
   const promptActive = onOverview && overviewLauncher != null
   const floatingWindow = useFloatingWindow(
     floating,
