@@ -35,9 +35,7 @@ func TestPlanPromptCache(t *testing.T) {
 	openRouterGemini := openRouterClaude
 	openRouterGemini.ProviderModelSlug = "google/gemini-3.1-flash-lite"
 	openRouterGeminiVariant := openRouterClaude
-	openRouterGeminiVariant.ProviderModelSlug = "~Google/Gemini-Flash-Latest:nitro"
-	openRouterGemma := openRouterClaude
-	openRouterGemma.ProviderModelSlug = "google/gemma-4-31b-it"
+	openRouterGeminiVariant.ProviderModelSlug = "~Google/Gemini-3.8-Flash:nitro"
 	openAIChat := ProviderRoute{
 		APIFormat:  modelprotocol.APIFormatOpenAIChatCompletions,
 		APIVariant: modelprotocol.APIVariantDefault,
@@ -63,23 +61,26 @@ func TestPlanPromptCache(t *testing.T) {
 		retention CacheRetention
 		want      PromptCachePlan
 	}{
-		{name: "anthropic unset", route: anthropic, bundle: bundle, want: PromptCachePlan{Explicit: true}},
+		{
+			name: "anthropic unset", route: anthropic, bundle: bundle,
+			want: PromptCachePlan{Breakpoints: CacheBreakpointsSystemAndTail},
+		},
 		{
 			name: "anthropic long", route: anthropic, bundle: bundle, retention: CacheRetentionLong,
-			want: PromptCachePlan{Explicit: true, LongRetention: true},
+			want: PromptCachePlan{Breakpoints: CacheBreakpointsSystemAndTail, LongRetention: true},
 		},
 		{
 			name: "bedrock long", route: bedrock, bundle: bundle, retention: CacheRetentionLong,
-			want: PromptCachePlan{Explicit: true, LongRetention: true},
+			want: PromptCachePlan{Breakpoints: CacheBreakpointsSystemAndTail, LongRetention: true},
 		},
 		{name: "none disables everything", route: openRouterClaude, bundle: bundle, retention: CacheRetentionNone},
 		{
 			name: "openrouter claude", route: openRouterClaude, bundle: bundle,
-			want: withKey(PromptCachePlan{Explicit: true}),
+			want: withKey(PromptCachePlan{Breakpoints: CacheBreakpointsSystemAndTail}),
 		},
 		{
 			name: "openrouter claude long", route: openRouterClaude, bundle: bundle, retention: CacheRetentionLong,
-			want: withKey(PromptCachePlan{Explicit: true, LongRetention: true}),
+			want: withKey(PromptCachePlan{Breakpoints: CacheBreakpointsSystemAndTail, LongRetention: true}),
 		},
 		{
 			name: "openrouter automatic model long", route: openRouterKimi, bundle: bundle, retention: CacheRetentionLong,
@@ -88,27 +89,23 @@ func TestPlanPromptCache(t *testing.T) {
 		{
 			name: "openrouter claude routing variant long", route: openRouterClaudeVariant, bundle: bundle,
 			retention: CacheRetentionLong,
-			want:      withKey(PromptCachePlan{Explicit: true, LongRetention: true}),
+			want:      withKey(PromptCachePlan{Breakpoints: CacheBreakpointsSystemAndTail, LongRetention: true}),
 		},
 		{
 			name: "openrouter explicit five-minute-only model long", route: openRouterQwenVariant, bundle: bundle,
 			retention: CacheRetentionLong,
-			want:      withKey(PromptCachePlan{Explicit: true}),
+			want:      withKey(PromptCachePlan{Breakpoints: CacheBreakpointsSystemAndTail}),
 		},
 		{
 			name: "openrouter gemini", route: openRouterGemini, bundle: bundle,
-			want: withKey(PromptCachePlan{Explicit: true}),
+			want: withKey(PromptCachePlan{Breakpoints: CacheBreakpointsSystem}),
 		},
 		{
 			name: "openrouter gemini routing variant long", route: openRouterGeminiVariant, bundle: bundle,
 			retention: CacheRetentionLong,
-			want:      withKey(PromptCachePlan{Explicit: true}),
+			want:      withKey(PromptCachePlan{Breakpoints: CacheBreakpointsSystem}),
 		},
 		{name: "openrouter gemini none", route: openRouterGemini, bundle: bundle, retention: CacheRetentionNone},
-		{
-			name: "openrouter google model other than gemini", route: openRouterGemma, bundle: bundle,
-			want: withKey(PromptCachePlan{}),
-		},
 		{
 			name: "openai chat completions", route: openAIChat, bundle: bundle,
 			want: withKey(PromptCachePlan{}),
@@ -127,6 +124,49 @@ func TestPlanPromptCache(t *testing.T) {
 			if got := PlanPromptCache(tc.route, tc.bundle, tc.retention); got != tc.want {
 				t.Fatalf("PlanPromptCache = %+v, want %+v", got, tc.want)
 			}
+		})
+	}
+}
+
+func TestPlanPromptCacheSelectsExplicitOpenRouterGeminiModels(t *testing.T) {
+	for slug, want := range map[string]CacheBreakpoints{
+		"google/gemini-2.5-pro":                     CacheBreakpointsSystem,
+		"google/gemini-2.5-pro-preview":             CacheBreakpointsSystem,
+		"google/gemini-2.5-flash":                   CacheBreakpointsSystem,
+		"google/gemini-2.5-flash-lite":              CacheBreakpointsSystem,
+		"google/gemini-3-flash-preview":             CacheBreakpointsSystem,
+		"google/gemini-3.1-flash-lite":              CacheBreakpointsSystem,
+		"google/gemini-3.1-flash-lite-preview":      CacheBreakpointsSystem,
+		"google/gemini-3.1-pro-preview":             CacheBreakpointsSystem,
+		"google/gemini-3.1-pro-preview-customtools": CacheBreakpointsSystem,
+		"google/gemini-3.5-flash":                   CacheBreakpointsSystem,
+		"google/gemini-3.5-flash-lite":              CacheBreakpointsSystem,
+		"google/gemini-3.6-flash":                   CacheBreakpointsSystem,
+		"google/gemini-3.7-flash":                   CacheBreakpointsSystem,
+		"google/gemini-3.8-flash":                   CacheBreakpointsSystem,
+		"google/gemini-3.8-flash:nitro":             CacheBreakpointsSystem,
+		"google/gemini-3.8-flash:batch":             CacheBreakpointsNone,
+		"google/gemini-4-hydrogen":                  CacheBreakpointsNone,
+		"google/gemini-4-neon":                      CacheBreakpointsNone,
+		"google/gemini-2.0-flash-lite-001":          CacheBreakpointsNone,
+		"google/gemini-2.5-flash-image":             CacheBreakpointsNone,
+		"google/gemini-3.1-flash-image":             CacheBreakpointsNone,
+		"google/gemini-3.1-flash-lite-image":        CacheBreakpointsNone,
+		"google/gemini-3-pro-image-preview":         CacheBreakpointsNone,
+		"google/gemini-nano-banana-3":               CacheBreakpointsNone,
+		"google/gemini-omni-1.1-flash":              CacheBreakpointsNone,
+		"google/gemini-flash-latest":                CacheBreakpointsNone,
+		"~google/gemini-flash-latest:nitro":         CacheBreakpointsNone,
+		"google/gemma-4-31b-it":                     CacheBreakpointsNone,
+	} {
+		t.Run(slug, func(t *testing.T) {
+			agentID := uuid.New()
+			plan := PlanPromptCache(ProviderRoute{
+				APIFormat:         modelprotocol.APIFormatOpenAIChatCompletions,
+				APIVariant:        modelprotocol.APIVariantOpenRouter,
+				ProviderModelSlug: slug,
+			}, modelcontext.Bundle{AgentID: agentID}, CacheRetentionLong)
+			assert.Equal(t, PromptCachePlan{ConversationKey: agentID.String(), Breakpoints: want}, plan)
 		})
 	}
 }

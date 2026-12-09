@@ -3,6 +3,7 @@
 package model_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -30,6 +31,7 @@ type livePromptCacheRoute struct {
 	keyEnv      string
 	client      func(apiKey string) model.Client
 	writesCache bool
+	promptRules int
 }
 
 func livePromptCacheRoutes() []livePromptCacheRoute {
@@ -80,8 +82,8 @@ func livePromptCacheRoutes() []livePromptCacheRoute {
 			},
 		},
 		{
-			// Gemini also caches implicitly and may not report explicit writes, so only the read is asserted.
-			name: "openrouter gemini", keyEnv: "OPENROUTER_API_KEY",
+			// Gemini 3 caches only prefixes of at least 4096 tokens.
+			name: "openrouter gemini", keyEnv: "OPENROUTER_API_KEY", writesCache: true, promptRules: 320,
 			client: func(apiKey string) model.Client {
 				return openaichatcompletions.Client{
 					Auth:              openRouterAuth(apiKey),
@@ -141,7 +143,7 @@ func TestLivePromptCacheSecondTurnReadsTheFirstTurnsPrefix(t *testing.T) {
 			client := r.client(apiKey)
 			var first, second model.Response
 			for attempt := range 3 {
-				first, second = liveConversationPair(t, client)
+				first, second = liveConversationPairWithRules(t, client, cmp.Or(r.promptRules, liveStableSystemPromptRules))
 				if second.Usage.CacheReadTokens > 0 {
 					break
 				}
@@ -167,10 +169,19 @@ func TestLivePromptCacheSecondTurnReadsTheFirstTurnsPrefix(t *testing.T) {
 
 func liveConversationPair(t *testing.T, client model.Client) (model.Response, model.Response) {
 	t.Helper()
+	return liveConversationPairWithRules(t, client, liveStableSystemPromptRules)
+}
+
+func liveConversationPairWithRules(
+	t *testing.T,
+	client model.Client,
+	rules int,
+) (model.Response, model.Response) {
+	t.Helper()
 	bundle := modelcontext.Bundle{
 		SafetyIdentifier: modeltest.LiveSafetyIdentifier,
 		AgentID:          uuid.New(),
-		SystemPrompt:     liveStableSystemPrompt(),
+		SystemPrompt:     liveStableSystemPrompt(rules),
 		Messages: []modelcontext.Message{
 			liveTextMessage(modelprotocol.RoleUser, 10, "Reply with the single word ready."),
 		},
@@ -196,11 +207,12 @@ func liveRespond(t *testing.T, client model.Client, bundle modelcontext.Bundle) 
 	return response
 }
 
-// Gemini needs up to 4096 tokens before it caches a prefix.
-func liveStableSystemPrompt() string {
+const liveStableSystemPromptRules = 160
+
+func liveStableSystemPrompt(rules int) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Run %s. You are a terse assistant that answers with exactly one word.\n", uuid.NewString())
-	for index := range 320 {
+	for index := range rules {
 		fmt.Fprintf(&b, "Rule %d: keep every answer to a single word and never explain your reasoning.\n", index)
 	}
 	return b.String()

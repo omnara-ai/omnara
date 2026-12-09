@@ -26,9 +26,18 @@ func EffectiveCacheRetention(retention CacheRetention) CacheRetention {
 	return retention
 }
 
+// CacheBreakpoints selects which messages carry explicit cache breakpoints.
+type CacheBreakpoints string
+
+const (
+	CacheBreakpointsNone          CacheBreakpoints = ""
+	CacheBreakpointsSystem        CacheBreakpoints = "system"
+	CacheBreakpointsSystemAndTail CacheBreakpoints = "system_and_tail"
+)
+
 type PromptCachePlan struct {
 	ConversationKey string
-	Explicit        bool
+	Breakpoints     CacheBreakpoints
 	LongRetention   bool
 }
 
@@ -43,7 +52,7 @@ func PlanPromptCache(
 	}
 	capability := promptCacheCapabilityFor(route)
 	plan := PromptCachePlan{
-		Explicit:      capability.explicit,
+		Breakpoints:   capability.breakpoints,
 		LongRetention: retention == CacheRetentionLong && capability.longRetention,
 	}
 	if capability.conversationKey && bundle.AgentID != uuid.Nil {
@@ -53,7 +62,7 @@ func PlanPromptCache(
 }
 
 type promptCacheCapability struct {
-	explicit        bool
+	breakpoints     CacheBreakpoints
 	longRetention   bool
 	conversationKey bool
 }
@@ -61,25 +70,33 @@ type promptCacheCapability struct {
 func promptCacheCapabilityFor(route ProviderRoute) promptCacheCapability {
 	switch route.APIFormat {
 	case modelprotocol.APIFormatAnthropicMessages:
-		return promptCacheCapability{explicit: true, longRetention: true}
+		return promptCacheCapability{breakpoints: CacheBreakpointsSystemAndTail, longRetention: true}
 	case modelprotocol.APIFormatOpenAIResponses:
 		return openAIPromptCacheCapability(route.BaseURL)
 	case modelprotocol.APIFormatOpenAIChatCompletions:
 		switch route.APIVariant {
 		case modelprotocol.APIVariantOpenRouter:
-			model, _, _ := strings.Cut(normalizedProviderModelSlug(route.ProviderModelSlug), ":")
-			anthropic := strings.HasPrefix(model, "anthropic/")
-			return promptCacheCapability{
-				explicit: anthropic || strings.HasPrefix(model, "google/gemini-") ||
-					openRouterExplicitCacheModels[model],
-				longRetention:   anthropic,
-				conversationKey: true,
-			}
+			return openRouterPromptCacheCapability(route.ProviderModelSlug)
 		case modelprotocol.APIVariantDefault, modelprotocol.APIVariantBedrock:
 			return openAIPromptCacheCapability(route.BaseURL)
 		}
 	}
 	return promptCacheCapability{}
+}
+
+func openRouterPromptCacheCapability(providerModelSlug string) promptCacheCapability {
+	model, variant, _ := strings.Cut(normalizedProviderModelSlug(providerModelSlug), ":")
+	capability := promptCacheCapability{conversationKey: true}
+	switch {
+	case strings.HasPrefix(model, "anthropic/"):
+		capability.breakpoints = CacheBreakpointsSystemAndTail
+		capability.longRetention = true
+	case openRouterExplicitCacheModels[model]:
+		capability.breakpoints = CacheBreakpointsSystemAndTail
+	case openRouterGeminiExplicitCacheModels[model] && variant != "batch":
+		capability.breakpoints = CacheBreakpointsSystem
+	}
+	return capability
 }
 
 func openAIPromptCacheCapability(baseURL string) promptCacheCapability {
@@ -122,6 +139,32 @@ var openRouterExplicitCacheModels = map[string]bool{
 	"qwen/qwen3.6-plus":      true,
 	"qwen/qwen3-coder-plus":  true,
 	"qwen/qwen3-coder-flash": true,
+}
+
+// Gemini 2.5 and 3 text-output models that accept explicit caches, per
+// https://ai.google.dev/gemini-api/docs/caching. Gemini 4 caches implicitly only. Gemini builds one
+// immutable cache per request, and OpenRouter double-counts the prompt when a second message is
+// marked, so these models mark only the system prompt. Most :batch variants have no cache-write
+// price, so they are left to implicit caching.
+var openRouterGeminiExplicitCacheModels = map[string]bool{
+	"google/gemini-2.5-pro":                     true,
+	"google/gemini-2.5-pro-preview":             true,
+	"google/gemini-2.5-flash":                   true,
+	"google/gemini-2.5-flash-lite":              true,
+	"google/gemini-3-flash-preview":             true,
+	"google/gemini-3.1-flash-lite":              true,
+	"google/gemini-3.1-flash-lite-preview":      true,
+	"google/gemini-3.1-pro-preview":             true,
+	"google/gemini-3.1-pro-preview-customtools": true,
+	"google/gemini-3.5-flash":                   true,
+	"google/gemini-3.5-flash-lite":              true,
+	"google/gemini-3.6-flash":                   true,
+	"google/gemini-3.7-flash":                   true,
+	"google/gemini-3.8-flash":                   true,
+}
+
+func IsOpenRouterGeminiModel(providerModelSlug string) bool {
+	return strings.HasPrefix(normalizedProviderModelSlug(providerModelSlug), "google/gemini-")
 }
 
 func normalizedProviderModelSlug(providerModelSlug string) string {

@@ -2,8 +2,10 @@ package openaichatcompletions
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -616,7 +618,7 @@ func TestUsageFromResponseNormalizesCacheWriteTokensWithinPromptTokens(t *testin
 		PromptTokens:        1000,
 		CompletionTokens:    60,
 		PromptTokensDetails: chatTokenDetails{CachedTokens: reportedCount(100), CacheWriteTokens: 800},
-	})
+	}, false)
 	if usage.InputTokens != 1000 ||
 		usage.UncachedInputTokens != 100 ||
 		usage.CacheReadTokens != 100 ||
@@ -634,8 +636,101 @@ func TestUsageFromResponseNormalizesCacheWriteTokensWithinPromptTokens(t *testin
 	if got := usageFromResponse(chatUsage{
 		PromptTokens:        10,
 		PromptTokensDetails: chatTokenDetails{CachedTokens: reportedCount(2), CacheWriteTokens: 9},
-	}); got != (model.Usage{InputTokens: 10, UncachedInputTokens: 10}) {
+	}, false); got != (model.Usage{InputTokens: 10, UncachedInputTokens: 10}) {
 		t.Fatalf("impossible cache-write distribution = %+v, want totals kept and the breakdown dropped", got)
+	}
+}
+
+func TestParseResponseSeparatesOpenRouterGeminiCacheWritesFromReads(t *testing.T) {
+	const gemini = "google/gemini-2.5-flash"
+	for _, tc := range []struct {
+		name          string
+		variant       modelprotocol.APIVariant
+		configured    string
+		served        string
+		prompt        int
+		cached, write int
+		want          model.Usage
+	}{
+		{
+			name: "cold write", served: gemini, prompt: 2168, cached: 2161, write: 2161,
+			want: model.Usage{InputTokens: 2168, UncachedInputTokens: 7, CacheWriteTokens: 2161, CacheReported: true},
+		},
+		{
+			name: "warm read", served: gemini, prompt: 2167, cached: 2161,
+			want: model.Usage{InputTokens: 2167, UncachedInputTokens: 6, CacheReadTokens: 2161, CacheReported: true},
+		},
+		{
+			name: "cold write ahead of a longer conversation", served: gemini, prompt: 10000, cached: 4000, write: 4000,
+			want: model.Usage{InputTokens: 10000, UncachedInputTokens: 6000, CacheWriteTokens: 4000, CacheReported: true},
+		},
+		{
+			name: "write plus a separate read", served: gemini, prompt: 6000, cached: 5000, write: 4000,
+			want: model.Usage{
+				InputTokens: 6000, UncachedInputTokens: 1000, CacheReadTokens: 1000, CacheWriteTokens: 4000,
+				CacheReported: true,
+			},
+		},
+		{
+			name: "write covering the whole prompt", served: gemini, prompt: 5000, cached: 5000, write: 5000,
+			want: model.Usage{InputTokens: 5000, CacheWriteTokens: 5000, CacheReported: true},
+		},
+		{
+			name: "write without a read", served: gemini, prompt: 5000, write: 4500,
+			want: model.Usage{InputTokens: 5000, UncachedInputTokens: 500, CacheWriteTokens: 4500, CacheReported: true},
+		},
+		{
+			name: "write larger than the read that cannot fit", served: gemini, prompt: 5000, cached: 4000, write: 4500,
+			want: model.Usage{InputTokens: 5000, UncachedInputTokens: 5000},
+		},
+		{
+			name: "read larger than the prompt", served: gemini, prompt: 2168, cached: 3000, write: 2161,
+			want: model.Usage{InputTokens: 2168, UncachedInputTokens: 2168},
+		},
+		{
+			name: "negative write", served: gemini, prompt: 2168, cached: 2161, write: -1,
+			want: model.Usage{InputTokens: 2168, UncachedInputTokens: 2168},
+		},
+		{
+			name: "configured model when the served model is missing", configured: "~Google/Gemini-2.5-Flash:nitro",
+			prompt: 2168, cached: 2161, write: 2161,
+			want: model.Usage{InputTokens: 2168, UncachedInputTokens: 7, CacheWriteTokens: 2161, CacheReported: true},
+		},
+		{
+			name: "fallback to another model keeps disjoint counts", configured: gemini,
+			served: "anthropic/claude-sonnet-5", prompt: 10000, cached: 4000, write: 4000,
+			want: model.Usage{
+				InputTokens: 10000, UncachedInputTokens: 2000, CacheReadTokens: 4000, CacheWriteTokens: 4000,
+				CacheReported: true,
+			},
+		},
+		{
+			name: "overlap from another model is dropped", served: "qwen/qwen3-max", prompt: 2168, cached: 2161, write: 2161,
+			want: model.Usage{InputTokens: 2168, UncachedInputTokens: 2168},
+		},
+		{
+			name: "overlap outside openrouter is dropped", variant: modelprotocol.APIVariantDefault, served: gemini,
+			prompt: 2168, cached: 2161, write: 2161,
+			want: model.Usage{InputTokens: 2168, UncachedInputTokens: 2168},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := protocol{client: Client{
+				EndpointPath:      testEndpointPath,
+				ProviderModelSlug: tc.configured,
+				APIVariant:        cmp.Or(tc.variant, modelprotocol.APIVariantOpenRouter),
+			}}
+			response, err := p.ParseResponse(context.Background(), route.Response{
+				StatusCode: http.StatusOK,
+				Body: fmt.Appendf(nil, `{"id":"gen_gemini","model":%q,`+
+					`"choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}],`+
+					`"usage":{"prompt_tokens":%d,"prompt_tokens_details":{"cached_tokens":%d,"cache_write_tokens":%d}}}`,
+					tc.served, tc.prompt, tc.cached, tc.write),
+			})
+			require.NoError(t, err)
+			require.Equal(t, tc.want, response.Usage)
+			require.Equal(t, tc.want, modelenvelope.NormalizeUsage(response.Usage))
+		})
 	}
 }
 
@@ -692,7 +787,7 @@ func TestUsageFromResponseReadsProviderCacheSpellings(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var usage chatUsage
 			require.NoError(t, json.Unmarshal([]byte(tc.body), &usage), "decode usage")
-			got := usageFromResponse(usage)
+			got := usageFromResponse(usage, false)
 			if got.InputTokens != 283 || got.CacheReadTokens != 256 || got.UncachedInputTokens != 27 {
 				t.Fatalf("usage = %+v, want 283 input with 256 cached", got)
 			}
@@ -708,7 +803,7 @@ func TestUsageFromResponseIgnoresMalformedCacheTelemetry(t *testing.T) {
 	} {
 		var usage chatUsage
 		require.NoError(t, json.Unmarshal([]byte(body), &usage), "decode usage")
-		if got := usageFromResponse(usage); got.InputTokens != 283 || got.CacheReadTokens != 0 || got.CacheReported {
+		if got := usageFromResponse(usage, false); got.InputTokens != 283 || got.CacheReadTokens != 0 || got.CacheReported {
 			t.Fatalf("usage = %+v, want 283 input with cache usage unmeasured", got)
 		}
 	}
