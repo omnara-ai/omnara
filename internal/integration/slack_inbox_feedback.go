@@ -58,7 +58,7 @@ func (p *SlackIntegrationInboxProvider) notifyMessageFailure(
 	ctx context.Context, integration integrationstore.IntegrationRecord, payload []byte, requireMention bool, text string,
 ) error {
 	envelope, identity, access, err := slackInboxMessage(integration, payload)
-	if err != nil || access == slack.MessageBlocked {
+	if err != nil || access == slack.SenderBlocked {
 		return err
 	}
 	event, err := normalizeSlackMessage(integration, envelope, identity.BotUserID)

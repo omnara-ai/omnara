@@ -2,7 +2,11 @@ package slack
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
+
+	"github.com/omnara-ai/omnara/internal/integrationdefinition"
 )
 
 func CheckIdentity(ctx context.Context, config OAuthConfig, token string, expected Identity) error {
@@ -30,4 +34,28 @@ func CheckIdentity(ctx context.Context, config OAuthConfig, token string, expect
 		return errors.New("slack token does not match the app's workspace and bot identity")
 	}
 	return nil
+}
+
+type SenderAccess int
+
+const (
+	SenderBlocked SenderAccess = iota
+	SenderAllowed
+	VerifyMember
+)
+
+// CheckSender applies the same policy to message authors and button clicks.
+// An omitted team or an enterprise ID requires a workspace membership lookup.
+func (i Identity) CheckSender(senderTeamID string, settings json.RawMessage) SenderAccess {
+	if senderTeamID != "" && senderTeamID == i.WorkspaceID {
+		return SenderAllowed
+	}
+	var access integrationdefinition.SlackSettings
+	if json.Unmarshal(settings, &access) == nil && access.AllowExternalUsers {
+		return SenderAllowed
+	}
+	if senderTeamID == "" || strings.HasPrefix(senderTeamID, "E") {
+		return VerifyMember
+	}
+	return SenderBlocked
 }

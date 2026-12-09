@@ -9,6 +9,7 @@ import (
 
 	"github.com/omnara-ai/omnara/internal/httpapi/apierror"
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
+	integrationruntime "github.com/omnara-ai/omnara/internal/integration"
 	"github.com/omnara-ai/omnara/internal/integration/slack"
 	"github.com/omnara-ai/omnara/internal/integrationdefinition"
 	"github.com/omnara-ai/omnara/internal/log/logent"
@@ -91,14 +92,11 @@ func (s *Server) acceptSlackEvent(
 	if !slack.EventCallbackEnvelope(envelope) {
 		return "ignored", nil
 	}
-	identity, err := slack.ParseInstallIdentity(integration.ProviderIdentity)
+	identity, err := integrationruntime.SlackIdentity(integration)
 	if err != nil {
 		return "", storeerr.InvalidRequest(err)
 	}
-	providerIdentity := slack.Identity{
-		AppID: integration.ProviderAccountRef, WorkspaceID: integration.ProviderTenantID, BotUserID: identity.BotUserID,
-	}
-	if !slack.ValidateEnvelopeIdentity(providerIdentity, envelope) {
+	if !envelope.MatchesInstallation(identity) {
 		return "", storeerr.ErrUnauthorized
 	}
 	if envelope.EventID == "" {
@@ -116,16 +114,15 @@ func (s *Server) acceptSlackEvent(
 	if slack.IgnoredLifecycleEvent(identity.BotUserID, envelope.Event) {
 		return "ignored", nil
 	}
-	if !slack.ValidateRuntimeBotAuthorization(providerIdentity, envelope) {
+	if !envelope.HasBotAuthorization(identity) {
 		return "", storeerr.ErrUnauthorized
 	}
 	if update, ok := slack.EventNameUpdate(envelope); ok {
 		return "updated", s.applySlackNameUpdate(ctx, integration, update)
 	}
 	event := envelope.Event
-	if !slack.UserMessage(identity.BotUserID, event) ||
-		slack.CheckSender(integration.ProviderTenantID, envelope, integration.Settings) == slack.MessageBlocked ||
-		event.Channel == "" || event.TS == "" {
+	if !slack.UserMessage(identity.BotUserID, event) || event.Channel == "" || event.TS == "" ||
+		identity.CheckSender(envelope.SenderTeamID(), integration.Settings) == slack.SenderBlocked {
 		s.integrationInboxIntake.Record("slack", metrics.IntegrationInboxIntakeOutcomeFiltered)
 		return "ignored", nil
 	}

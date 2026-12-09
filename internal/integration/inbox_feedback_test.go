@@ -69,7 +69,7 @@ func TestSlackNotifyInboxFailureDestination(t *testing.T) {
 				wantThread = event.TS
 			}
 			if tc.selected {
-				normalized, ok, err := NormalizeSlackIntegrationEvent(integration, receipt.Payload)
+				normalized, ok, err := normalizeSlackTestEvent(integration, receipt.Payload)
 				require.NoError(t, err)
 				require.True(t, ok)
 				receipt.Source, receipt.IntegrationStateID = integrationstore.IntegrationInboxSourceState, uuid.New()

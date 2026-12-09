@@ -691,6 +691,10 @@ func TestSlackExternalAccessControlsQuestionsAndPermissions(t *testing.T) {
 			f.callbackStatus = http.StatusForbidden
 			f.slackRequest(t, false, external)
 			setSlackExternalUsers(t, f.project, f.integration, true)
+			f.slackRequest(t, false, external, func(payload map[string]any) { payload["api_app_id"] = "A_OTHER" })
+			f.slackRequest(t, false, external, func(payload map[string]any) {
+				payload["team"] = map[string]string{"id": "TOTHER"}
+			})
 			f.callbackStatus = http.StatusOK
 			require.Equal(t, "resolved", f.slackRequest(t, false, external)["ok"])
 		})

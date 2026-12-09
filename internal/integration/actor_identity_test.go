@@ -40,7 +40,7 @@ func TestSlackActorIdentityAcrossBotsAndConversations(t *testing.T) {
 		}
 		raw, err := json.Marshal(envelope)
 		require.NoError(t, err)
-		event, ok, err := NormalizeSlackIntegrationEvent(integration, raw)
+		event, ok, err := normalizeSlackTestEvent(integration, raw)
 		require.NoError(t, err)
 		require.True(t, ok)
 		require.Equal(t, "Slack", event.Actor.Metadata["source_label"])

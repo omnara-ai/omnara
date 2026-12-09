@@ -103,8 +103,7 @@ func TestSlackRuntimeBotAuthorizationRequiresVisibleInstall(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			envelope := base
 			envelope.Authorizations = test.authorizations
-			require.Equal(t, test.want, slack.ValidateRuntimeBotAuthorization(identity, envelope),
-				"ValidateRuntimeBotAuthorization")
+			require.Equal(t, test.want, envelope.HasBotAuthorization(identity))
 		})
 	}
 }

@@ -9,30 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestExternalActionRequiresMatchingInstallAndAccess(t *testing.T) {
-	identity := Identity{AppID: "A123", WorkspaceID: "T123"}
-	settings := json.RawMessage(`{"allow_external_users":true}`)
-	action := ActionsEnvelope{APIAppID: identity.AppID, User: ActionsUser{ID: "U123", TeamID: "TOTHER"}}
-	action.Team.ID, action.Channel.ID = identity.WorkspaceID, "C123"
-	require.Equal(t, MessageBlocked, CheckActionIdentity(identity, action, nil))
-	require.Equal(t, MessageAllowed, CheckActionIdentity(identity, action, settings))
-	action.Channel.ID = "D123"
-	require.Equal(t, MessageAllowed, CheckActionIdentity(identity, action, settings))
-	disabled := json.RawMessage(`{"allow_external_users":false}`)
-	require.Equal(t, MessageBlocked, CheckActionIdentity(identity, action, disabled))
-	action.User.TeamID = ""
-	require.Equal(t, VerifyMember, CheckActionIdentity(identity, action, nil))
-	require.Equal(t, MessageAllowed, CheckActionIdentity(identity, action, settings))
-	for _, change := range []func(*ActionsEnvelope){
-		func(a *ActionsEnvelope) { a.Team.ID = "TOTHER" },
-		func(a *ActionsEnvelope) { a.APIAppID = "AOTHER" },
-	} {
-		changed := action
-		change(&changed)
-		require.Equal(t, MessageBlocked, CheckActionIdentity(identity, changed, settings), "%+v", changed)
-	}
-}
-
 func TestQuestionTextFollowsExplicitOptionSelection(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

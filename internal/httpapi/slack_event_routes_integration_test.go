@@ -270,6 +270,27 @@ func TestSlackQueuedExternalMentionRechecksAccessBeforeLaunch(t *testing.T) {
 	require.ErrorIs(t, err, storeerr.ErrNotFound)
 }
 
+func TestSlackConnectMentionUsesSenderWorkspace(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := openIntegrationDB(t, ctx)
+	provider := newSlackEventsTestServer(t)
+	t.Cleanup(provider.Close)
+	f := newSlackEventsIntegrationFixture(t, ctx, pool, provider, "slack-connect-member")
+	setSlackExternalUsers(t, f.Project, f.Install, false)
+	body := `{"type":"event_callback","team_id":"T_HOST","api_app_id":"A123","event_id":"Ev-member",
+		"is_ext_shared_channel":true,"authorizations":[{"team_id":"T123","user_id":"U_BOT","is_bot":true}],
+		"event":{"type":"app_mention","user":"U123","user_team":"T123","source_team":"T123","team":"T_HOST",
+		"text":"<@U_BOT> help","channel":"C123","ts":"111.222"}}`
+	response := requestJSONWithHeaders(t, f.Handler, http.MethodPost, slackEventsPath, body, "", http.StatusOK,
+		unitSlackSignedHeaders(body, "signing-secret"))
+	require.Equal(t, "received", response["ok"])
+	drainSlackJourney(t, ctx, f.Project, f.Slack)
+	_, err := slackJourneyTarget(t, pool, f.Project.Store.Integrations(), ctx, f.Project.ProjectUUID,
+		f.Install.ID, "C123:111.222")
+	require.NoError(t, err)
+}
+
 func TestSlackEventsThreadMentionAdmitsUnmentionedReplies(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

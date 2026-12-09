@@ -249,35 +249,29 @@ func (s *Server) verifySignedSlackCallback(
 		apierror.Write(w, openapi.ErrorCodeUnauthorized, "invalid signature")
 		return integrationstore.IntegrationRecord{}, false
 	}
-	bot, err := slack.ParseInstallIdentity(install.ProviderIdentity)
+	identity, err := integrationruntime.SlackIdentity(install)
 	if err != nil {
 		writeIntegrationProviderError(w, err)
 		return integrationstore.IntegrationRecord{}, false
 	}
-	identity := slack.Identity{
-		AppID: install.ProviderAccountRef, WorkspaceID: install.ProviderTenantID, BotUserID: bot.BotUserID,
-	}
-	access := slack.CheckActionIdentity(identity, envelope, install.Settings)
-	if access == slack.MessageBlocked {
-		apierror.Write(w, openapi.ErrorCodeForbidden, "invalid slack action identity")
-		return integrationstore.IntegrationRecord{}, false
-	}
+	access := identity.CheckSender(envelope.User.TeamID, install.Settings)
+	allowed := access == slack.SenderAllowed
 	if access == slack.VerifyMember {
 		if err := slack.CheckIdentity(r.Context(), s.slackOAuth, credentials.BotToken, identity); err != nil {
 			writeIntegrationProviderError(w, err)
 			return integrationstore.IntegrationRecord{}, false
 		}
-		_, member, err := slack.VerifyWorkspaceMember(
+		_, allowed, err = slack.VerifyWorkspaceMember(
 			r.Context(), s.slackOAuth, credentials.BotToken, envelope.User.ID, identity.WorkspaceID,
 		)
 		if err != nil {
 			writeIntegrationProviderError(w, err)
 			return integrationstore.IntegrationRecord{}, false
 		}
-		if !member {
-			apierror.Write(w, openapi.ErrorCodeForbidden, "invalid slack action identity")
-			return integrationstore.IntegrationRecord{}, false
-		}
+	}
+	if !allowed {
+		apierror.Write(w, openapi.ErrorCodeForbidden, "invalid slack action identity")
+		return integrationstore.IntegrationRecord{}, false
 	}
 	return install, true
 }

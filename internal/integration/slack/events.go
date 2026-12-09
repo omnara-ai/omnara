@@ -2,6 +2,7 @@ package slack
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"net/url"
@@ -11,8 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/omnara-ai/omnara/internal/integrationdefinition"
 )
 
 const (
@@ -492,14 +491,8 @@ type InboundRoute struct {
 	AppendOnly bool
 }
 
-func ValidateRuntimeBotAuthorization(identity Identity, envelope EventsEnvelope) bool {
-	if !ValidateEnvelopeIdentity(identity, envelope) {
-		return false
-	}
-	if len(envelope.Authorizations) == 0 {
-		return false
-	}
-	for _, authorization := range envelope.Authorizations {
+func (e EventsEnvelope) HasBotAuthorization(identity Identity) bool {
+	for _, authorization := range e.Authorizations {
 		if authorization.TeamID == identity.WorkspaceID && authorization.UserID == identity.BotUserID &&
 			authorization.IsBot {
 			return true
@@ -520,47 +513,31 @@ func (e EventsEnvelope) InstallationTeamID() string {
 	return e.TeamID
 }
 
-func ValidateEnvelopeIdentity(identity Identity, envelope EventsEnvelope) bool {
-	return envelope.APIAppID == identity.AppID && envelope.InstallationTeamID() == identity.WorkspaceID
+func (e EventsEnvelope) MatchesInstallation(identity Identity) bool {
+	return e.APIAppID == identity.AppID && e.InstallationTeamID() == identity.WorkspaceID
 }
 
-type MessageAccess int
-
-const (
-	MessageBlocked MessageAccess = iota
-	MessageAllowed
-	VerifyMember
-)
+// SenderTeamID returns the sender's workspace when known. In Slack Connect
+// the event's team can describe the conversation instead of its sender.
+func (e EventsEnvelope) SenderTeamID() string {
+	if e.Event.UserTeam != "" {
+		return e.Event.UserTeam
+	}
+	if e.IsExtSharedChannel != nil && *e.IsExtSharedChannel {
+		// A local source alone doesn't prove membership in a shared channel.
+		if e.Event.SourceTeam == e.InstallationTeamID() {
+			return ""
+		}
+		return e.Event.SourceTeam
+	}
+	if e.IsExtSharedChannel == nil {
+		return cmp.Or(e.Event.SourceTeam, e.Event.Team)
+	}
+	return cmp.Or(e.Event.SourceTeam, e.Event.Team, e.TeamID)
+}
 
 func UserMessage(botUserID string, event Event) bool {
 	return ConversationalMessage(event) && !BotOrSelfEvent(botUserID, event)
-}
-
-// CheckSender runs at intake and again with current settings in the inbox.
-// Defer any Slack lookups to the worker so the webhook can acknowledge promptly.
-func CheckSender(workspaceID string, envelope EventsEnvelope, settings json.RawMessage) MessageAccess {
-	if allowExternalUsers(settings) {
-		return MessageAllowed
-	}
-	event := envelope.Event
-	for _, teamID := range []string{event.Team, event.SourceTeam, event.UserTeam} {
-		if teamID != "" && teamID != workspaceID {
-			return MessageBlocked
-		}
-	}
-	// Slack can omit both the sharing flag and the sender's workspace.
-	if envelope.IsExtSharedChannel == nil && event.Team == "" && event.SourceTeam == "" && event.UserTeam == "" {
-		return VerifyMember
-	}
-	if envelope.IsExtSharedChannel != nil && *envelope.IsExtSharedChannel && event.UserTeam == "" {
-		return VerifyMember
-	}
-	return MessageAllowed
-}
-
-func allowExternalUsers(raw json.RawMessage) bool {
-	var settings integrationdefinition.SlackSettings
-	return json.Unmarshal(raw, &settings) == nil && settings.AllowExternalUsers
 }
 
 func BotOrSelfEvent(botUserID string, event Event) bool {
