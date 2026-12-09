@@ -22,6 +22,16 @@ export function Overview() {
       <OverviewBackdrop>
         <div className="flex w-full min-w-0 flex-col gap-14 sm:gap-16">
           <AssistantSlot />
+          {overviewQuery.data ? (
+            <OverviewSummary overview={overviewQuery.data} />
+          ) : overviewQuery.isPending ? (
+            <Skeleton className="h-28 rounded-xl" />
+          ) : (
+            <OverviewError
+              error={overviewQuery.error}
+              onRetry={() => void overviewQuery.refetch()}
+            />
+          )}
           <UsageOverview
             orgId={activeOrg.id}
             reportLink={
@@ -33,16 +43,6 @@ export function Overview() {
               )
             }
           />
-          {overviewQuery.data ? (
-            <OverviewSummary overview={overviewQuery.data} />
-          ) : overviewQuery.isPending ? (
-            <Skeleton className="h-28 rounded-xl" />
-          ) : (
-            <OverviewError
-              error={overviewQuery.error}
-              onRetry={() => void overviewQuery.refetch()}
-            />
-          )}
         </div>
       </OverviewBackdrop>
     </div>
