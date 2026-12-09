@@ -6038,7 +6038,7 @@ export type ListProjectMembershipGrantsResponse = {
 export type IntegrationId = string;
 
 /**
- * Integration-owned settings JSON. Validate against capabilities.settings.input_schema from the integration catalog. Public profile references use aprf_ IDs and resolve at runtime. GitHub integrations use GitHubIntegrationSettings; Slack and Discord integrations use ChatIntegrationSettings.
+ * Integration-owned settings JSON. Validate against capabilities.settings.input_schema from the integration catalog. Public profile references use aprf_ IDs and resolve at runtime. Slack uses SlackIntegrationSettings, Discord uses ChatIntegrationSettings and GitHub uses GitHubIntegrationSettings.
  */
 export type IntegrationSettings = {
     [key: string]: unknown;
@@ -6066,6 +6066,16 @@ export type GitHubIntegrationLauncher = {
      * Optional: restrict launches to this repository.
      */
     repository_id?: string;
+};
+
+export type SlackIntegrationSettings = {
+    launcher?: ChatIntegrationLauncher;
+    /**
+     * Allow external users
+     *
+     * Allow Slack Connect participants to mention the bot, reply in threads, choose profiles and answer questions in shared channels. External users cannot approve tool calls. Defaults to true on creation. Missing from saved or replacement settings means false.
+     */
+    allow_external_users?: boolean;
 };
 
 export type ChatIntegrationSettings = {

@@ -127,8 +127,15 @@ func NormalizeSlackIntegrationEvent(
 	if err != nil || !ok {
 		return IntegrationEvent{}, ok, err
 	}
+	normalized, err := normalizeSlackMessage(integrationSetup, envelope, identity.BotUserID)
+	return normalized, err == nil, err
+}
+
+func normalizeSlackMessage(
+	integrationSetup integrationstore.IntegrationRecord, envelope slack.EventsEnvelope, botUserID string,
+) (IntegrationEvent, error) {
 	event := envelope.Event
-	mentioned := event.Type == "app_mention" || slackMentionsUser(event.Text, identity.BotUserID)
+	mentioned := event.Type == "app_mention" || slackMentionsUser(event.Text, botUserID)
 	scope := integrationdefinition.SlackScope{ChannelID: event.Channel}
 	if event.ChannelType == "im" || strings.HasPrefix(event.Channel, "D") {
 		mentioned = true
@@ -140,30 +147,29 @@ func NormalizeSlackIntegrationEvent(
 	}
 	integrationActor, err := executionstore.IntegrationActorParams(integrationSetup, event.User, nil)
 	if err != nil {
-		return IntegrationEvent{}, false, err
+		return IntegrationEvent{}, err
 	}
+	key, sibling := slack.InputIdempotencyKeyPair(envelope)
 	result := IntegrationEvent{
 		Event: integrationdefinition.Event{
 			Scope:     integrationdefinition.Scope{Slack: &scope},
 			Kind:      integrationdefinition.EventMessage,
 			Mentioned: mentioned,
 		},
-		SemanticKey:            "slack:message:" + integrationSetup.ProviderTenantID + ":" + event.Channel + ":" + event.TS,
+		SemanticKey:            key,
+		Sibling:                &executionstore.InboxMessageSibling{Key: sibling},
 		Actor:                  integrationActor,
 		DeliveryMode:           executionstore.DeliveryModeSteering,
 		CancelOpenInteractions: true,
 	}
-	key, sibling := slack.InputIdempotencyKeyPair(envelope)
-	result.SemanticKey = key
-	result.Sibling = &executionstore.InboxMessageSibling{Key: sibling}
 	if len(event.Files) > 0 {
 		result.Sibling.AttachmentNotice = "Files for the previous Slack message."
 	}
 	if err := result.Event.Validate(); err != nil {
-		return IntegrationEvent{}, false, err
+		return IntegrationEvent{}, err
 	}
 	result.ContentBlocks, err = json.Marshal([]map[string]any{{"type": "text", "text": strings.TrimSpace(event.Text)}})
-	return result, true, err
+	return result, err
 }
 
 func slackInboxEnvelope(
@@ -181,34 +187,19 @@ func slackInboxEnvelope(
 	if err != nil {
 		return envelope, identity, false, err
 	}
-	if !slack.ValidateEnvelopeIdentity(
-		slack.Identity{
-			AppID:       integrationSetup.ProviderAccountRef,
-			WorkspaceID: integrationSetup.ProviderTenantID,
-			BotUserID:   identity.BotUserID,
-		},
-		envelope,
-	) {
-		return envelope, identity, false, storeerr.ErrUnauthorized
+	providerIdentity := slack.Identity{
+		AppID:       integrationSetup.ProviderAccountRef,
+		WorkspaceID: integrationSetup.ProviderTenantID,
+		BotUserID:   identity.BotUserID,
 	}
 	if !slack.EventCallbackEnvelope(envelope) {
 		return envelope, identity, false, nil
 	}
-	if !slack.ValidateRuntimeBotAuthorization(
-		slack.Identity{
-			AppID:       integrationSetup.ProviderAccountRef,
-			WorkspaceID: integrationSetup.ProviderTenantID,
-			BotUserID:   identity.BotUserID,
-		},
-		envelope,
-	) {
+	if !slack.ValidateRuntimeBotAuthorization(providerIdentity, envelope) {
 		return envelope, identity, false, storeerr.ErrUnauthorized
 	}
 	event := envelope.Event
-	if !slack.ConversationalMessage(event) {
-		return envelope, identity, false, nil
-	}
-	if slack.RemoteUserEvent(integrationSetup.ProviderTenantID, event) || slack.BotOrSelfEvent(identity.BotUserID, event) {
+	if !slack.AcceptMessage(providerIdentity, event, integrationSetup.Settings) {
 		return envelope, identity, false, nil
 	}
 	if event.TS == "" || event.Channel == "" || envelope.EventID == "" {
@@ -247,18 +238,18 @@ func (p *SlackIntegrationInboxProvider) ExpandRouted(
 	ctx context.Context, integrationSetup integrationstore.IntegrationRecord, payload []byte,
 	routeEvent func(IntegrationEvent) (bool, error),
 ) (IntegrationInboxExpansion, error) {
-	normalized, ok, err := NormalizeSlackIntegrationEvent(integrationSetup, payload)
+	envelope, identity, ok, err := slackInboxEnvelope(integrationSetup, payload)
 	if err != nil || !ok {
+		return IntegrationInboxExpansion{}, err
+	}
+	normalized, err := normalizeSlackMessage(integrationSetup, envelope, identity.BotUserID)
+	if err != nil {
 		return IntegrationInboxExpansion{}, err
 	}
 	if routeEvent != nil {
 		if routed, err := routeEvent(normalized); err != nil || !routed {
 			return IntegrationInboxExpansion{}, err
 		}
-	}
-	envelope, identity, _, err := slackInboxEnvelope(integrationSetup, payload)
-	if err != nil {
-		return IntegrationInboxExpansion{}, err
 	}
 	config, token, check, err := p.requestAccess(ctx, integrationSetup)
 	if err != nil {

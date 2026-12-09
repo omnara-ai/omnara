@@ -234,6 +234,41 @@ func TestSlackEventsIntegrationMentionCreatesIntegrationTargetInputAndDedupesMes
 	require.True(t, storeerr.IsNotFound(err), "unmapped thread reply should not create integration target, err=%v", err)
 }
 
+func setSlackExternalUsers(
+	t *testing.T, project publicHTTPProject, install integrationstore.IntegrationRecord, enabled bool,
+) {
+	t.Helper()
+	var settings map[string]any
+	require.NoError(t, json.Unmarshal(install.Settings, &settings))
+	settings["allow_external_users"] = enabled
+	_, err := project.Store.Integrations().UpdateIntegration(t.Context(), install.ID, integrationstore.SaveIntegrationInput{
+		OrgID: project.OrgUUID, ProjectID: project.ProjectUUID,
+		Settings: json.RawMessage(integrationHTTPJSON(t, settings)),
+	})
+	require.NoError(t, err)
+}
+
+func TestSlackQueuedExternalMentionRechecksAccessBeforeLaunch(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := openIntegrationDB(t, ctx)
+	provider := newSlackEventsTestServer(t)
+	t.Cleanup(provider.Close)
+	f := newSlackEventsIntegrationFixture(t, ctx, pool, provider, "slack-queued-external")
+	body := `{"type":"event_callback","team_id":"T123","api_app_id":"A123","event_id":"Ev-external",
+		"authorizations":[{"team_id":"T123","user_id":"U_BOT","is_bot":true}],
+		"event":{"type":"app_mention","user":"U_OTHER","text":"<@U_BOT> help","channel":"C123",
+		"ts":"111.222","team":"TOTHER"}}`
+	response := requestJSONWithHeaders(t, f.Handler, http.MethodPost, slackEventsPath, body, "", http.StatusOK,
+		unitSlackSignedHeaders(body, "signing-secret"))
+	require.Equal(t, "received", response["ok"])
+	setSlackExternalUsers(t, f.Project, f.Install, false)
+	drainSlackJourney(t, ctx, f.Project, f.Slack)
+	_, err := slackJourneyTarget(t, pool, f.Project.Store.Integrations(), ctx, f.Project.ProjectUUID,
+		f.Install.ID, "C123:111.222")
+	require.ErrorIs(t, err, storeerr.ErrNotFound)
+}
+
 func TestSlackEventsThreadMentionAdmitsUnmentionedReplies(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -251,6 +286,7 @@ func TestSlackEventsThreadMentionAdmitsUnmentionedReplies(t *testing.T) {
 			"type":"app_mention",
 			"user":"U123",
 			"text":"<@U_BOT> join this existing thread",
+			"user_team":"TEXTERNAL",
 			"channel":"C123",
 			"channel_type":"channel",
 			"ts":"222.333",
@@ -278,6 +314,7 @@ func TestSlackEventsThreadMentionAdmitsUnmentionedReplies(t *testing.T) {
 			"type":"message",
 			"user":"U123",
 			"text":"follow up without mention",
+			"source_team":"TEXTERNAL",
 			"channel":"C123",
 			"channel_type":"channel",
 			"ts":"333.444",
@@ -285,6 +322,11 @@ func TestSlackEventsThreadMentionAdmitsUnmentionedReplies(t *testing.T) {
 			"team":"T123"
 		}
 	}`
+	setSlackExternalUsers(t, fixture.Project, fixture.Install, false)
+	blocked := requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, reply, "", http.StatusOK,
+		unitSlackSignedHeaders(reply, "signing-secret"))
+	require.Equal(t, "ignored", blocked["ok"], "disabling external access also covers existing threads")
+	setSlackExternalUsers(t, fixture.Project, fixture.Install, true)
 	response = requestJSONWithHeaders(t, fixture.Handler, http.MethodPost, slackEventsPath, reply, "", http.StatusOK,
 		unitSlackSignedHeaders(reply, "signing-secret"))
 	drainSlackJourney(t, ctx, fixture.Project, fixture.Slack)

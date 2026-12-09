@@ -679,6 +679,29 @@ func TestCapturedCallbackRevocationLeavesDashboardAvailable(t *testing.T) {
 	}
 }
 
+func TestSlackExternalUsersCanAnswerQuestionsButCannotGrantPermission(t *testing.T) {
+	t.Parallel()
+	external := func(payload map[string]any) {
+		payload["user"] = map[string]string{"id": "U_EXTERNAL", "team_id": "TEXTERNAL"}
+	}
+	for _, kind := range []string{"question", "permission"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newCapturedHTTPFixture(t, "slack", kind)
+			f.callbackStatus = http.StatusForbidden
+			f.slackRequest(t, false, external)
+			setSlackExternalUsers(t, f.project, f.integration, true)
+			f.callbackStatus = http.StatusOK
+			response := f.slackRequest(t, false, external)
+			if kind == "question" {
+				require.Equal(t, "resolved", response["ok"])
+			} else {
+				require.Equal(t, "ignored", response["ok"])
+				require.Equal(t, "resolved", f.slackRequest(t, false)["ok"], "workspace member can still approve")
+			}
+		})
+	}
+}
+
 func TestSlackActionsResolveQuestionAsIntegrationActor(t *testing.T) {
 	t.Parallel()
 	f := newCapturedHTTPFixture(t, "slack", "question")

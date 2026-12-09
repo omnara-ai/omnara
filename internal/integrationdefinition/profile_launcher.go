@@ -44,6 +44,11 @@ type ChatSettings struct {
 	Launcher *ChatLauncherSettings `json:"launcher,omitempty"`
 }
 
+type SlackSettings struct {
+	Launcher           *ChatLauncherSettings `json:"launcher,omitempty"`
+	AllowExternalUsers bool                  `json:"allow_external_users,omitempty"`
+}
+
 func ReadChatLauncher(raw json.RawMessage) (*ChatLauncherSettings, error) {
 	var settings ChatSettings
 	if err := json.Unmarshal(raw, &settings); err != nil {
@@ -78,6 +83,12 @@ var chatSettings = &SettingsDefinition{
 	SchemaComponent:  "ChatIntegrationSettings",
 	Description:      "Launch from a mention using one profile or a menu of profiles.",
 	ValidateSettings: func(raw json.RawMessage) error { _, err := ChatLaunchProfiles(raw); return err },
+}
+
+var slackSettings = &SettingsDefinition{
+	SchemaComponent:  "SlackIntegrationSettings",
+	Description:      chatSettings.Description,
+	ValidateSettings: chatSettings.ValidateSettings,
 }
 
 func newChatLauncher(provider Provider) *LauncherDefinition {

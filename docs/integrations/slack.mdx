@@ -108,7 +108,7 @@ to the channels where it should respond. A channel mention starts
 work in that thread; a DM to the bot can start work without a mention. With one
 profile, the agent starts immediately. With several, the
 first reply asks which profile to use; no agent starts before the selection.
-Anyone in the conversation can choose. Menus expire after an hour, and follow-up
+Anyone allowed to use the bot in the conversation can choose. Menus expire after an hour, and follow-up
 messages sent before the choice may be missed. Edit offered profiles for future
 requests without changing existing conversations.
 
@@ -131,6 +131,7 @@ For API setup, send the settings to
 ```json
 {
   "settings": {
+    "allow_external_users": true,
     "launcher": {
       "profiles": ["aprf_aeaqcaibaeaqcaibaeaqcaibae"]
     }
@@ -138,9 +139,27 @@ For API setup, send the settings to
 }
 ```
 
-Profiles are ordered, distinct public IDs. Slack launchers contain only `profiles`;
-channel access is managed in Slack.
-Updates replace `settings`; send `{"settings":{}}` to remove the mention launcher.
+Profiles are ordered, distinct public IDs. Slack launchers contain only `profiles`.
+Updates replace `settings`. To turn off mentions while keeping external access for
+existing conversations, send `{"settings":{"allow_external_users":true}}`.
+
+## Slack Connect
+
+Invite the bot to a [Slack Connect channel](https://docs.slack.dev/apis/slack-connect/)
+and open **Mentions → Allow external users** in the integration settings. When enabled,
+people from other workspaces in shared channels can mention the bot, choose a profile,
+reply in subscribed conversations and answer agent questions. They do not need an
+Omnara account. External users cannot approve tool calls or start agents by DM.
+
+This setting applies to all shared channels the bot joins. External requests use the
+selected profile's tools and project budget. Review the profile's access before
+inviting the bot. People in a shared channel can still see bot replies and their
+messages can appear in Slack history even when external access is off.
+
+New Slack integrations enable external access by default. To opt out on creation,
+send `"allow_external_users": false` inside `settings`. Existing integrations
+without this field keep external access off. A settings update that omits the
+field turns external access off, so include it when editing profiles through the API.
 
 ## Scheduled threads
 

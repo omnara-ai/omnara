@@ -9,6 +9,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestExternalActionRequiresMatchingInstallAndChannel(t *testing.T) {
+	identity := Identity{AppID: "A123", WorkspaceID: "T123"}
+	settings := json.RawMessage(`{"allow_external_users":true}`)
+	action := ActionsEnvelope{APIAppID: identity.AppID, User: ActionsUser{ID: "U123", TeamID: "TOTHER"}}
+	action.Team.ID, action.Channel.ID = identity.WorkspaceID, "C123"
+	require.False(t, ValidateActionIdentity(identity, action, nil))
+	require.True(t, ValidateActionIdentity(identity, action, settings))
+	for _, change := range []func(*ActionsEnvelope){
+		func(a *ActionsEnvelope) { a.Team.ID = "TOTHER" },
+		func(a *ActionsEnvelope) { a.APIAppID = "AOTHER" },
+		func(a *ActionsEnvelope) { a.User.TeamID = "" },
+		func(a *ActionsEnvelope) { a.Channel.ID = "D123" },
+	} {
+		changed := action
+		change(&changed)
+		require.False(t, ValidateActionIdentity(identity, changed, settings), "%+v", changed)
+	}
+}
+
 func TestQuestionTextFollowsExplicitOptionSelection(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

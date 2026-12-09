@@ -19470,7 +19470,7 @@ components:
     IntegrationSettings:
       type: object
       additionalProperties: true
-      description: Integration-owned settings JSON. Validate against capabilities.settings.input_schema from the integration catalog. Public profile references use aprf_ IDs and resolve at runtime. GitHub integrations use GitHubIntegrationSettings; Slack and Discord integrations use ChatIntegrationSettings.
+      description: Integration-owned settings JSON. Validate against capabilities.settings.input_schema from the integration catalog. Public profile references use aprf_ IDs and resolve at runtime. Slack uses SlackIntegrationSettings, Discord uses ChatIntegrationSettings and GitHub uses GitHubIntegrationSettings.
     GitHubIntegrationSettings:
       type: object
       additionalProperties: false
@@ -19498,6 +19498,17 @@ components:
           pattern: '^[1-9][0-9]*$'
           title: Repository ID
           description: 'Optional: restrict launches to this repository.'
+      x-go-type: json.RawMessage
+    SlackIntegrationSettings:
+      type: object
+      additionalProperties: false
+      properties:
+        launcher:
+          $ref: '#/components/schemas/ChatIntegrationLauncher'
+        allow_external_users:
+          type: boolean
+          title: Allow external users
+          description: Allow Slack Connect participants to mention the bot, reply in threads, choose profiles and answer questions in shared channels. External users cannot approve tool calls. Defaults to true on creation. Missing from saved or replacement settings means false.
       x-go-type: json.RawMessage
     ChatIntegrationSettings:
       type: object

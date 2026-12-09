@@ -178,6 +178,37 @@ func TestSlackInboxRejectsIdentityAndIgnoresBotOrMutation(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestSlackInboxExternalAccessIsLimitedToChannelUsers(t *testing.T) {
+	setup := slackInboxTestIntegration()
+	base := slack.Event{Type: "app_mention", User: "U123", UserTeam: "TOTHER", Channel: "C123", TS: "1.2"}
+	payload := slackInboxTestPayload(t, base)
+	for _, settings := range []string{`{}`, `{"allow_external_users":false}`, `{"allow_external_users":"true"}`} {
+		setup.Settings = json.RawMessage(settings)
+		_, ok, err := NormalizeSlackIntegrationEvent(setup, payload)
+		require.NoError(t, err)
+		require.False(t, ok, settings)
+	}
+	setup.Settings = json.RawMessage(`{"allow_external_users":true}`)
+	message, ok, err := NormalizeSlackIntegrationEvent(setup, payload)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.True(t, message.Event.Mentioned)
+	require.Equal(t, "U123", message.Actor.ProviderUserID)
+	for _, change := range []func(*slack.Event){
+		func(e *slack.Event) { e.Channel = "D123" },
+		func(e *slack.Event) { e.ChannelType = "im" },
+		func(e *slack.Event) { e.Channel, e.ChannelType = "G123", "mpim" },
+		func(e *slack.Event) { e.BotID = "B123" },
+		func(e *slack.Event) { e.User = "UBOT" },
+	} {
+		event := base
+		change(&event)
+		_, accepted, err := NormalizeSlackIntegrationEvent(setup, slackInboxTestPayload(t, event))
+		require.NoError(t, err)
+		require.False(t, accepted, "%+v", event)
+	}
+}
+
 func TestSlackInboxFileShareConversationAndMention(t *testing.T) {
 	definition, _ := integrationdefinition.Lookup(integrationdefinition.SlackThread)
 	for _, tc := range []struct {

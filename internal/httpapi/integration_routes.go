@@ -240,6 +240,13 @@ func parseIntegrationRequest(
 		Name:            body.Name,
 		IntegrationKind: integrationdefinition.Kind(body.IntegrationKind),
 	}
+	// Only new Slack installs opt in by default. A missing stored setting
+	// must never grant access on an update or reconnect.
+	if input.IntegrationKind == integrationdefinition.SlackThread && body.Settings != nil {
+		if _, set := body.Settings["allow_external_users"]; !set {
+			body.Settings["allow_external_users"] = true
+		}
+	}
 	settings, err := json.Marshal(body.Settings)
 	if err != nil {
 		return input, err

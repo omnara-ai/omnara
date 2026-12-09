@@ -64,6 +64,7 @@ func (s *Server) slackActionsRoute(w http.ResponseWriter, r *http.Request) {
 			BotUserID:   installIdentity.BotUserID,
 		},
 		envelope,
+		install.Settings,
 	) {
 		apierror.Write(w, openapi.ErrorCodeForbidden, "invalid slack action identity")
 		return
@@ -119,6 +120,12 @@ func (s *Server) resolveSlackInteractionAction(
 	}
 	if !found {
 		return nil, storeerr.ErrNotFound
+	}
+	// External participants can answer questions, but tool permissions
+	// always require a member of the installing workspace.
+	if existing.InteractionKind != executionstore.AgentInteractionKindQuestion &&
+		envelope.User.TeamID != install.ProviderTenantID {
+		return nil, storeerr.ErrUnauthorized
 	}
 	destination, err := existing.CapturedDestination()
 	if err != nil {

@@ -254,7 +254,9 @@ it('keeps off-page profiles and retries a failed profile save', async () => {
     expect(button('Remove Reviews')).toBeDefined()
   })
   expect(api.requestsTo('GET', path + '/agent-profiles/' + reviews.id)).toHaveLength(1)
+  expect(field('Allow external users')).toHaveProperty('checked', false)
   act(() => {
+    field('Allow external users').click()
     button('Remove Support').click()
   })
   await enter('Profiles for mentions', 'Triage')
@@ -272,7 +274,7 @@ it('keeps off-page profiles and retries a failed profile save', async () => {
   expect(updates).toHaveLength(2)
   expect(updates[0]?.body).toEqual(updates[1]?.body)
   expect(updates[1]?.body).toEqual({
-    settings: { launcher: { profiles: [reviews.id, triage.id] } },
+    settings: { allow_external_users: true, launcher: { profiles: [reviews.id, triage.id] } },
   })
   expect(api.requests.filter((request) => request.method !== 'GET')).toHaveLength(2)
   expect(
@@ -659,6 +661,7 @@ it.each(['github_pr', 'slack_thread'] as const)(
       expect(copy).toHaveBeenCalledWith('@reviewer please review this PR')
     } else {
       expect(field('Profiles for mentions').disabled).toBe(true)
+      expect(field('Allow external users').disabled).toBe(true)
       await waitForUI(() => {
         expect(button('Remove Reviews').getAttribute('aria-disabled')).toBe('true')
       })

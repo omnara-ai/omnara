@@ -48,7 +48,7 @@ func Lookup(id Kind) (Definition, bool) {
 			IntegrationKind:    id,
 			Provider:           ProviderSlack,
 			Subscription:       &SubscriptionDefinition{Provider: ProviderSlack, Events: []EventKind{EventMessage}},
-			Settings:           chatSettings,
+			Settings:           slackSettings,
 			Launcher:           newChatLauncher(ProviderSlack),
 			SubscribeOnLaunch:  true,
 			InteractionHandler: &InteractionHandlerDefinition{Provider: ProviderSlack},

@@ -7,11 +7,10 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/omnara-ai/omnara/internal/integrationdefinition"
-
 	"github.com/omnara-ai/omnara/internal/httpapi/apierror"
 	"github.com/omnara-ai/omnara/internal/httpapi/openapi"
 	"github.com/omnara-ai/omnara/internal/integration/slack"
+	"github.com/omnara-ai/omnara/internal/integrationdefinition"
 	"github.com/omnara-ai/omnara/internal/log/logent"
 	"github.com/omnara-ai/omnara/internal/secrets"
 	"github.com/omnara-ai/omnara/internal/storage/executionstore"
@@ -124,9 +123,7 @@ func (s *Server) acceptSlackEvent(
 		return "updated", s.applySlackNameUpdate(ctx, integration, update)
 	}
 	event := envelope.Event
-	if slack.RemoteUserEvent(integration.ProviderTenantID, event) ||
-		slack.BotOrSelfEvent(identity.BotUserID, event) ||
-		!slack.ConversationalMessage(event) || event.Channel == "" || event.TS == "" {
+	if !slack.AcceptMessage(providerIdentity, event, integration.Settings) || event.Channel == "" || event.TS == "" {
 		s.integrationInboxIntake.Record("slack", metrics.IntegrationInboxIntakeOutcomeFiltered)
 		return "ignored", nil
 	}

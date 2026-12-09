@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/omnara-ai/omnara/internal/integrationdefinition"
 )
 
 const (
@@ -509,13 +511,27 @@ func ValidateEnvelopeIdentity(identity Identity, envelope EventsEnvelope) bool {
 	return envelope.APIAppID == identity.AppID && envelope.TeamID == identity.WorkspaceID
 }
 
-func RemoteUserEvent(workspaceID string, event Event) bool {
+// AcceptMessage applies the same sender policy at webhook intake and again
+// when the worker processes the receipt. Installation checks are independent.
+func AcceptMessage(identity Identity, event Event, settings json.RawMessage) bool {
+	if !ConversationalMessage(event) || BotOrSelfEvent(identity.BotUserID, event) {
+		return false
+	}
 	for _, teamID := range []string{event.Team, event.SourceTeam, event.UserTeam} {
-		if teamID != "" && teamID != workspaceID {
-			return true
+		if teamID != "" && teamID != identity.WorkspaceID {
+			return event.ChannelType != "im" && event.ChannelType != "mpim" &&
+				allowExternalInChannel(settings, event.Channel)
 		}
 	}
-	return false
+	return true
+}
+
+func allowExternalInChannel(raw json.RawMessage, channel string) bool {
+	if !strings.HasPrefix(channel, "C") && !strings.HasPrefix(channel, "G") {
+		return false
+	}
+	var settings integrationdefinition.SlackSettings
+	return json.Unmarshal(raw, &settings) == nil && settings.AllowExternalUsers
 }
 
 func BotOrSelfEvent(botUserID string, event Event) bool {
