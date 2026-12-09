@@ -1,5 +1,6 @@
 import { useProjectModelGrants } from '@omnara/react'
 import type { CurrentUserOrg, VisibleProject } from '@omnara/sdk'
+import { use } from 'react'
 
 import { ProjectModelCreateForm } from '@/components/projects/CreateModelButton'
 import { useProjectModelCreation } from '@/components/projects/useProjectModelCreation'
@@ -8,6 +9,7 @@ import { Label } from '@/components/ui/label'
 import { useInfiniteQueryItems } from '@/hooks/use-infinite-query-items'
 import { canManageOrg } from '@/lib/permissions'
 
+import { AssistantSetupExpanded } from './assistant-launch-context'
 import { AssistantStatus } from './AssistantIntro'
 import { ModelPicker, useAssistantChoice } from './pickers'
 import type { useAssistantSetup } from './useAssistantSetup'
@@ -33,7 +35,10 @@ export function AssistantCreateForm({
   })
   const model = choice.value
   const canAdd = canManageOrg(org.role) && project.access.can_manage_access
-  const creation = useProjectModelCreation(org.id, canAdd && choice.empty)
+  const creation = useProjectModelCreation(org.id, {
+    enabled: canAdd && choice.empty,
+    preloadOnly: !use(AssistantSetupExpanded),
+  })
   if (canAdd && creation.open)
     return (
       <ProjectModelCreateForm

@@ -165,6 +165,7 @@ function AssistantHistory({
   const query = useOrgAgents(orgID, {
     filters: { omnara_assistants_only: true },
     sort: '-updated_at',
+    poll: false,
   })
   const agents = useInfiniteQueryItems(query)
   if (heading != null && query.isSuccess && !query.hasNextPage && agents.length === 0) return null

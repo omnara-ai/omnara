@@ -1,6 +1,9 @@
 import { type ReactNode, use, useId, useState } from 'react'
 
-import { AssistantLaunchContext } from '@/components/agent-panel/assistant-launch-context'
+import {
+  AssistantLaunchContext,
+  AssistantSetupExpanded,
+} from '@/components/agent-panel/assistant-launch-context'
 import { assistantSetupClass } from '@/components/agent-panel/AssistantIntro'
 import { AuroraPanel } from '@/components/aurora/AuroraPanel'
 import { BrandMark } from '@/components/brand/OmnaraMark'
@@ -39,7 +42,9 @@ function SetupCard({ setup, ready }: { setup: ReactNode; ready: boolean }) {
         )}
       </div>
       <div id={body} hidden={ready && !open} className="border-t p-4 sm:p-5">
-        <div className={assistantSetupClass}>{setup}</div>
+        <AssistantSetupExpanded value={open}>
+          <div className={assistantSetupClass}>{setup}</div>
+        </AssistantSetupExpanded>
       </div>
     </AuroraPanel>
   )

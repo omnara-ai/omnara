@@ -1,10 +1,12 @@
 import type { ProjectModelGrantListItem, VisibleProject } from '@omnara/sdk'
-import { useEffect, useState } from 'react'
+import { use, useEffect, useState } from 'react'
 
 import {
   createResourceCombobox,
   type ResourceComboboxQuery,
 } from '@/components/ui/resource-combobox'
+
+import { AssistantSetupExpanded } from './assistant-launch-context'
 
 export const ProjectPicker = createResourceCombobox<VisibleProject>({
   itemKey: (project) => project.id,
@@ -40,7 +42,8 @@ export function useAssistantChoice<T>(
   const selected = id == null ? options[0] : items.find((item) => itemID(item) === id)
   const value = selected != null && eligible(selected) ? selected : null
   const { isError, isFetching, hasNextPage, fetchNextPage } = query
-  const needsPage = hasNextPage && (options.length === 0 || selected == null)
+  const expanded = use(AssistantSetupExpanded)
+  const needsPage = expanded && hasNextPage && (options.length === 0 || selected == null)
   useEffect(() => {
     if (needsPage && !isFetching && !isError) fetchNextPage()
   }, [needsPage, isFetching, isError, fetchNextPage])

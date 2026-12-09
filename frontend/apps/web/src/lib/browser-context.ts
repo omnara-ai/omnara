@@ -19,11 +19,17 @@ export function installBrowserContext(
   const key = getCurrentUserQueryKey({ client })
   const hash = hashKey(key)
   let current: Window['omnaraBrowserContext']
+  let lastUserID: string | undefined
 
   function publish() {
     const state = queryClient.getQueryState<CurrentUser>(key)
     const me =
       state?.error instanceof ApiError && state.error.status === 401 ? undefined : state?.data
+    if (me != null) {
+      if (lastUserID != null && lastUserID !== me.user.id)
+        void queryClient.resetQueries({ predicate: (query) => query.queryHash !== hash })
+      lastUserID = me.user.id
+    }
     const organizationIds = me?.orgs.map((org) => org.id).sort() ?? []
     if (
       current?.userId === me?.user.id &&

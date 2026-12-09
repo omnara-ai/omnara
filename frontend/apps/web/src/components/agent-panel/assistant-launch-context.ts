@@ -4,6 +4,8 @@ import { createContext, type ReactNode, useState } from 'react'
 
 import type { Ask } from '@/components/agents/AgentComposer'
 
+export const AssistantSetupExpanded = createContext(true)
+
 export const AssistantLaunchContext = createContext<{
   membership: CurrentOrgMembership | undefined
   open: (invoker: HTMLElement) => void
