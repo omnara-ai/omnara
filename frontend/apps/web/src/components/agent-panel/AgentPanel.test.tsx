@@ -331,11 +331,53 @@ it('sends only on a fresh submit after history recovers, using the page visible 
   })
   await waitForUI(() => {
     expect(inputs()).toHaveLength(1)
+    expect(field.value).toBe('')
   })
   const [context] = schemas.zCreateAgentInputRequest.parse(inputs()[0]?.body).content_blocks
   if (context?.type !== 'text') throw new Error('Missing page context')
   expect(context.text).toMatch(/Inspect current usage[^\n]*\[e\d+\]/)
   expect(context.text).not.toContain('Later dialog')
+})
+
+it('keeps both drafts when the agent rejects an Overview question', async () => {
+  const { button, status } = await mountPanel({
+    overview: true,
+    history: { inputKind: 'config_change', hasOlder: false },
+  })
+  const { field, form, send } = overviewPrompt()
+  fill(field, 'Overview question')
+  await waitForUI(() => {
+    expect(send.disabled).toBe(false)
+  })
+  act(() => {
+    button('Open assistant').click()
+  })
+  const composer = dom.container.querySelector('textarea')
+  if (!composer) throw new Error('Missing composer')
+  fill(composer, 'Separate draft')
+  act(() => {
+    button('Close assistant').click()
+  })
+  await waitForUI(() => {
+    expect(send.disabled).toBe(false)
+  })
+  status.input = 409
+  act(() => {
+    form.requestSubmit()
+  })
+  await waitForUI(() => {
+    expect(dom.container.textContent).toContain('Backlog full')
+    expect(dom.container.querySelector<HTMLTextAreaElement>('dialog[open] textarea')?.value).toBe(
+      'Separate draft',
+    )
+  })
+  act(() => {
+    button('Close assistant').click()
+  })
+  await waitForUI(() => {
+    expect(form.inert).toBe(false)
+    expect(field.value).toBe('Overview question')
+  })
 })
 
 it('keeps the Overview draft when a submit overlaps navigation and restores it on project Overview', async () => {

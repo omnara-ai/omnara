@@ -11,13 +11,12 @@ import { MessageScrollerProvider } from '@/components/ui/message-scroller'
 import { agentConfigModel } from '@/test/fixtures'
 import { enableReactActEnvironment } from '@/test/react-act'
 
-import { AgentComposer } from './AgentComposer'
+import { AgentComposer, type Ask } from './AgentComposer'
 
 const message =
   'This agent already has 50 pending messages. Wait for messages to be processed or cancel a pending message, then try again.'
 
 type Send = UseAgentChatResult['sendMessage']
-type Ask = (text: string) => boolean
 
 interface InFlightSend {
   settle?: (failure?: Error) => void

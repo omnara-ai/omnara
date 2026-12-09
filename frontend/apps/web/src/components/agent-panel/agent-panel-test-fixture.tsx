@@ -92,7 +92,7 @@ export async function mountPanel({
   const disconnected = { ...connected, assistant: null }
   let membership = connected
   let signedIn = user
-  const status = { me: 200, membership: 200, agent: 200, project: 200, history: 200 }
+  const status = { me: 200, membership: 200, agent: 200, project: 200, history: 200, input: 201 }
   const membershipPath = `/api/v1/orgs/${org.id}/members/me`
   const api = fakeApi([
     {
@@ -124,8 +124,10 @@ export async function mountPanel({
     {
       method: 'POST',
       path: `${agentPath}/inputs`,
-      respond: () =>
-        jsonResponse(
+      respond: () => {
+        if (status.input === 409)
+          return jsonResponse({ code: 'agent_backlog_full', error: 'Backlog full' }, 409)
+        return jsonResponse(
           {
             agent_input: {
               id: fakeId('ain'),
@@ -137,18 +139,21 @@ export async function mountPanel({
             },
           },
           201,
-        ),
+        )
+      },
     },
     {
       method: 'POST',
       path: `${agentPath}/cancel`,
       respond: () => jsonResponse({ event: null, runtime_cancel_requested: false, affected: true }),
     },
-    ...[`${agentPath}/inputs`, `${agentPath}/interactions`].map((path) => ({
-      method: 'GET',
-      path,
-      respond: neverResponds,
-    })),
+    ...[`${agentPath}/inputs/backlog`, `${agentPath}/interactions`, `${historyPath}/stream`].map(
+      (path) => ({
+        method: 'GET',
+        path,
+        respond: neverResponds,
+      }),
+    ),
     {
       method: 'GET',
       path: historyPath,

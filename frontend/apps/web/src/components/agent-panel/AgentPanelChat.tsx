@@ -9,7 +9,7 @@ import {
 import type { MemberAssistant } from '@omnara/sdk'
 import { type RefObject, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
 
-import { AgentComposer } from '@/components/agents/AgentComposer'
+import { AgentComposer, type Ask } from '@/components/agents/AgentComposer'
 import { AgentConversation } from '@/components/agents/AgentConversation'
 import { AgentInputQueue } from '@/components/agents/AgentInputQueue'
 import { AgentInteractions } from '@/components/agents/AgentInteractions'
@@ -30,20 +30,20 @@ export function AgentPanelChat({
   details,
   getContext,
   onPoint,
-  cancelLocalTurnRef,
+  onCloseRef,
 }: {
-  onAsk: (ask: { send: (text: string) => boolean } | null) => void
+  onAsk: (ask: { send: Ask } | null) => void
   open: boolean
   orgID: string
   assistant: MemberAssistant
   details: ReturnType<typeof useAssistantDetails>
   getContext: (snapshot: () => string) => string
   onPoint: (pointer: PagePointer) => void
-  cancelLocalTurnRef: RefObject<(() => void) | null>
+  onCloseRef: RefObject<(() => void) | null>
 }) {
   const { project_id: projectID, agent_id: agentID } = assistant
   const scope = { orgID, projectID, agentID }
-  const sender = useRef<((text: string) => boolean) | null>(null)
+  const sender = useRef<Ask | null>(null)
   const [composerBusy, setComposerBusy] = useState(false)
   const page = useAssistantPage(getContext)
   const chat = useAgentChat(scope, { source: 'web', getContext: page.context })
@@ -59,21 +59,22 @@ export function AgentPanelChat({
   const canAsk = canOperate && chat.historyStatus === 'success'
   useImperativeHandle(
     canAsk && !composerBusy ? onAsk : null,
-    () => ({ send: (text: string) => sender.current?.(text) ?? false }),
+    () => ({ send: (text, clearSource) => sender.current?.(text, clearSource) ?? false }),
     [],
   )
   usePageActions(scope, chat, currentActorId, page, open && canOperate, onPoint)
   useLayoutEffect(() => {
-    cancelLocalTurnRef.current = () => {
+    onCloseRef.current = () => {
+      page.inputs.clear()
       if (!hasOperateAccess) return
       void chat.localTurnInputKey().then((key) => {
         if (key != null) cancel.mutate({ for_input_idempotency_key: key })
       })
     }
     return () => {
-      cancelLocalTurnRef.current = null
+      onCloseRef.current = null
     }
-  }, [hasOperateAccess, chat, cancel, cancelLocalTurnRef])
+  }, [hasOperateAccess, chat, cancel, onCloseRef, page.inputs])
   const canSendNow =
     canOperate &&
     interactions.data != null &&

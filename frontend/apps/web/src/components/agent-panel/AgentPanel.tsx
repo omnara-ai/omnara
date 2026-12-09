@@ -13,6 +13,7 @@ import {
   useState,
 } from 'react'
 
+import type { Ask } from '@/components/agents/AgentComposer'
 import { MessageCircleQuestion } from '@/components/icons'
 import { Button } from '@/components/ui/button'
 import { containFileDrop } from '@/lib/file-drop-guard'
@@ -125,7 +126,7 @@ function Panel({
   const [preparedFor, setPreparedFor] = useState<string>()
   const prepared = preparedFor != null && preparedFor === assistant?.agent_id && onOverview
   if (preparedFor != null && !prepared) setPreparedFor(undefined)
-  const [ask, setAsk] = useState<{ send: (text: string) => boolean } | null>(null)
+  const [ask, setAsk] = useState<{ send: Ask } | null>(null)
   const routerIdle = useRouterState({ select: (state) => state.status === 'idle' })
   const { beforeNavigate } = floatingWindow
   useLayoutEffect(
@@ -135,7 +136,7 @@ function Panel({
       }),
     [router, beforeNavigate],
   )
-  const cancelLocalTurnRef = useRef<(() => void) | null>(null)
+  const onCloseRef = useRef<(() => void) | null>(null)
   const settings = settingsFor === assistant?.agent_id
   if (membership != null && settingsFor != null && !settings) setSettingsFor(null)
   const visible = floatingWindow.open
@@ -152,7 +153,7 @@ function Panel({
     floating.current?.focus()
   }
   function close() {
-    cancelLocalTurnRef.current?.()
+    onCloseRef.current?.()
     setPointer(null)
     floatingWindow.setOpen(false, () => {
       const focused = document.activeElement
@@ -180,7 +181,7 @@ function Panel({
           },
           send:
             promptVisible && ask != null && routerIdle
-              ? (text) => router.state.status === 'idle' && ask.send(text)
+              ? (text, clearSource) => router.state.status === 'idle' && ask.send(text, clearSource)
               : null,
           promptVisible,
           setOverviewLauncher,
@@ -247,7 +248,7 @@ function Panel({
                 org={org}
                 settings={settings}
                 onPoint={setPointer}
-                cancelLocalTurnRef={cancelLocalTurnRef}
+                onCloseRef={onCloseRef}
               />
             </div>
           )}
@@ -294,9 +295,9 @@ function PanelContents({
   org,
   settings,
   onPoint,
-  cancelLocalTurnRef,
+  onCloseRef,
 }: {
-  onAsk: (ask: { send: (text: string) => boolean } | null) => void
+  onAsk: (ask: { send: Ask } | null) => void
   open: boolean
   create: ReturnType<typeof useCreateAssistantAgent>
   pending: boolean
@@ -306,7 +307,7 @@ function PanelContents({
   org: CurrentUserOrg
   settings: boolean
   onPoint: (pointer: Pointer) => void
-  cancelLocalTurnRef: RefObject<(() => void) | null>
+  onCloseRef: RefObject<(() => void) | null>
 }) {
   const pathname = useRouterState({ select: (state) => state.location.pathname })
   const route = useRouterState({ select: (state) => state.matches.at(-1)?.fullPath })
@@ -354,7 +355,7 @@ function PanelContents({
               orgID={org.id}
               assistant={assistant}
               details={details}
-              cancelLocalTurnRef={cancelLocalTurnRef}
+              onCloseRef={onCloseRef}
               onPoint={onPoint}
               getContext={(snapshot) =>
                 dashboardPageContext({

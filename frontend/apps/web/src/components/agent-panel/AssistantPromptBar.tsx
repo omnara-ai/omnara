@@ -28,9 +28,12 @@ export function AssistantPromptBar() {
         event.preventDefault()
         const form = event.currentTarget
         const field = input.current
-        if (field == null || send?.(field.value) !== true) return
-        form.reset()
-        open(field)
+        if (field == null) return
+        const text = field.value
+        const clearSent = () => {
+          if (field.value === text) form.reset()
+        }
+        if (send?.(text, clearSent) === true) open(field)
       }}
     >
       <div data-floating-content className="flex items-center gap-1">

@@ -26,6 +26,8 @@ import { cn } from '@/lib/utils'
 
 import { useFileDrop } from './useFileDrop'
 
+export type Ask = (text: string, clearSource?: () => void) => boolean
+
 const composerLayouts = {
   page: {
     rows: undefined,
@@ -179,7 +181,7 @@ export function AgentComposer({
   disabled?: boolean
   hidden: boolean
   variant?: keyof typeof composerLayouts
-  askRef?: Ref<(text: string) => boolean>
+  askRef?: Ref<Ask>
   onBusyChange?: (busy: boolean) => void
 }) {
   const { scrollToEnd } = useMessageScroller()
@@ -213,15 +215,20 @@ export function AgentComposer({
     onBusyChange?.(next != null)
   }
 
-  function send(question?: string) {
+  function send(question?: string, clearSource?: () => void) {
     const draft = question ?? text
     const selected = question == null ? attachments : []
     if (!ready || busyRef.current || (draft.trim() === '' && selected.length === 0)) return false
-    void submit(draft, selected, question == null)
+    void submit(draft, selected, question == null, clearSource)
     return true
   }
 
-  async function submit(draft: string, selected: SelectedAgentAttachment[], fromComposer: boolean) {
+  async function submit(
+    draft: string,
+    selected: SelectedAgentAttachment[],
+    fromComposer: boolean,
+    clearSource?: () => void,
+  ) {
     setBusy('send')
     if (fromComposer) {
       setAttachmentError(undefined)
@@ -239,11 +246,12 @@ export function AgentComposer({
           sizeBytes: attachment.file.size,
         })),
       })
+      clearSource?.()
     } catch {
       if (fromComposer) {
         setText((current) => (current === '' ? draft : `${draft}\n${current}`))
         setAttachments((current) => [...selected, ...current])
-      } else if (attachments.length === 0) {
+      } else if (clearSource == null && attachments.length === 0) {
         setText((current) => current || draft)
       }
     } finally {
