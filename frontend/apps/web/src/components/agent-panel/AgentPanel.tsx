@@ -63,6 +63,7 @@ function useOwnMembership(orgID: string) {
   return {
     userID: me.user.id,
     membership: identified ? readable : undefined,
+    confirming: identified && query.isPending,
     pending:
       query.isPending ||
       (otherUser != null && (settled !== otherUser || fetchingUser || query.isFetching)),
@@ -86,15 +87,17 @@ function Panel({
   children,
   session,
 }: PanelProps & { session: ReturnType<typeof useOwnMembership> }) {
-  const { userID, membership, pending, refetchMembership, recheck } = session
-  const actions = useAssistantSetup(org.id, membership)
+  const { userID, pending, refetchMembership, recheck } = session
+  const actions = useAssistantSetup(org.id, session.membership, session.confirming)
+  const { membership } = actions
   const assistant = membership?.assistant ?? null
   const prompt = useOverviewPrompt(membership)
   const floatingWindow = useFloatingWindow(
     `omnara:assistant-window:${userID}:${org.id}`,
     prompt.home,
+    actions.created,
   )
-  const { inline, promptVisible, orbVisible, setOverviewLauncher } = floatingWindow
+  const { inline, promptVisible, orbVisible, setOverviewLauncher, setupBoundsRef } = floatingWindow
   const onCloseRef = useRef<(() => void) | null>(null)
   const visible = floatingWindow.open
   const mounted = floatingWindow.shown || prompt.prepared
@@ -136,6 +139,7 @@ function Panel({
           send: promptVisible ? prompt.send : null,
           promptVisible,
           setOverviewLauncher,
+          setupBoundsRef,
           setup: inline && (!pending || actions.pending) ? setup : null,
         }}
       >

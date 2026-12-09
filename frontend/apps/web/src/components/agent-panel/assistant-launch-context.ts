@@ -1,20 +1,23 @@
 import type { CurrentOrgMembership } from '@omnara/sdk'
 import { useRouter, useRouterState } from '@tanstack/react-router'
-import { createContext, type ReactNode, useState } from 'react'
+import { createContext, type ReactNode, type RefObject, useState } from 'react'
 
 import type { Ask } from '@/components/agents/AgentComposer'
 
 export const AssistantSetupExpanded = createContext(true)
 
-export const AssistantLaunchContext = createContext<{
+export interface AssistantLaunch {
   membership: CurrentOrgMembership | undefined
   open: (invoker: HTMLElement) => void
   prepare: () => void
   send: Ask | null
   promptVisible: boolean
   setOverviewLauncher: (form: HTMLFormElement | null) => void
+  setupBoundsRef: RefObject<DOMRect | null>
   setup: ReactNode
-} | null>(null)
+}
+
+export const AssistantLaunchContext = createContext<AssistantLaunch | null>(null)
 
 function useLauncherHome(membership: CurrentOrgMembership | undefined) {
   const route = useRouterState({ select: (state) => state.matches.at(-1)?.fullPath })

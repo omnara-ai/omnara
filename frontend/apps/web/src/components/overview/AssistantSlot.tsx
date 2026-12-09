@@ -1,6 +1,7 @@
-import { type ReactNode, use, useId, useState } from 'react'
+import { use, useId, useLayoutEffect, useRef, useState } from 'react'
 
 import {
+  type AssistantLaunch,
   AssistantLaunchContext,
   AssistantSetupExpanded,
 } from '@/components/agent-panel/assistant-launch-context'
@@ -12,14 +13,25 @@ import { Button } from '@/components/ui/button'
 export function AssistantSlot() {
   const launch = use(AssistantLaunchContext)
   if (launch?.setup == null) return null
-  return <SetupCard setup={launch.setup} ready={launch.membership != null} />
+  return <SetupCard launch={launch} />
 }
 
-function SetupCard({ setup, ready }: { setup: ReactNode; ready: boolean }) {
+function SetupCard({ launch }: { launch: AssistantLaunch }) {
+  const { setup, setupBoundsRef } = launch
+  const ready = launch.membership != null
   const [open, setOpen] = useState(false)
+  const card = useRef<HTMLDivElement>(null)
   const body = useId()
+  useLayoutEffect(() => {
+    const element = card.current
+    setupBoundsRef.current = null
+    if (!open || element == null) return
+    return () => {
+      setupBoundsRef.current = element.getBoundingClientRect()
+    }
+  }, [open, setupBoundsRef])
   return (
-    <AuroraPanel>
+    <AuroraPanel ref={card}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-4 p-4 sm:p-5">
         <BrandMark className="size-9" />
         <div className="min-w-0 flex-1">

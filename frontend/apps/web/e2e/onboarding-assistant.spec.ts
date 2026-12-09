@@ -20,6 +20,7 @@ test('sets up an assistant in an empty organization and uses it from the overvie
   await expect(agents).toBeVisible()
 
   const panel = page.getByRole('dialog', { name: 'Assistant', exact: true })
+  const composer = panel.getByRole('textbox')
   await expect(setUp.or(prompt)).toBeVisible()
   await expect(page.locator('[data-floating-launcher]')).toBeHidden()
   if (await setUp.isVisible()) {
@@ -27,9 +28,13 @@ test('sets up an assistant in an empty organization and uses it from the overvie
     const create = page.getByRole('main').getByRole('button', { name: 'Create assistant' })
     await expect(create.or(prompt)).toBeVisible()
     await expect(panel).toBeHidden()
-    if (await create.isVisible()) await create.click()
+    if (await create.isVisible()) {
+      await create.click()
+      await expect(composer).toBeEditable()
+      await panel.getByRole('button', { name: 'Close assistant' }).click()
+      await expect(panel).toBeHidden()
+    }
   }
-  const composer = panel.getByRole('textbox')
   await expect(agents).toBeVisible()
   await expect(prompt).toBeEditable()
 

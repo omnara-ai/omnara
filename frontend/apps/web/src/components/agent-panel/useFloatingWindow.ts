@@ -142,11 +142,17 @@ function show(element: HTMLElement, { position, size }: Layout) {
   }
 }
 
-export function useFloatingWindow(storageKey: string, home: 'orb' | 'bar' | 'unknown' | 'none') {
+export function useFloatingWindow(
+  storageKey: string,
+  home: 'orb' | 'bar' | 'unknown' | 'none',
+  created: boolean,
+) {
   const router = useRouter()
   const target = useRef<HTMLDialogElement>(null)
   const launcher = useRef<HTMLButtonElement>(null)
   const invoker = useRef<HTMLElement>(null)
+  const setupBoundsRef = useRef<DOMRect>(null)
+  const glideFrom = useRef<DOMRect>(null)
   const [expandedLauncher, setOverviewLauncher] = useState<HTMLFormElement | null>(null)
   const [saved, setSaved] = useState(() => load(storageKey))
   const [landing, setLanding] = useState(false)
@@ -164,6 +170,7 @@ export function useFloatingWindow(storageKey: string, home: 'orb' | 'bar' | 'unk
   const hidden = home === 'unknown' || home === 'none'
   if (hidden && landing) setLanding(false)
   if (home === 'none' && saved.open) setSaved({ ...saved, open: false })
+  const shown = (saved.open || landing) && !hidden
 
   useLayoutEffect(() => {
     if (latest.current === saved) return
@@ -198,7 +205,12 @@ export function useFloatingWindow(storageKey: string, home: 'orb' | 'bar' | 'unk
       motion.cancel()
       return
     }
-    if (previous !== 'orb' && previous !== 'bar') return
+    if (previous !== 'orb' && previous !== 'bar') {
+      glideFrom.current =
+        home === 'bar' && created && router.state.status === 'idle' ? setupBoundsRef.current : null
+      if (glideFrom.current != null) setSaved({ ...latest.current, open: true })
+      return
+    }
     if (
       !saved.open &&
       !landing &&
@@ -210,7 +222,16 @@ export function useFloatingWindow(storageKey: string, home: 'orb' | 'bar' | 'unk
         origin: departure.current,
       })
     }
-  }, [home, hidden, landing, motion, expandedLauncher, saved.open])
+  }, [home, hidden, landing, motion, expandedLauncher, saved.open, created, router])
+
+  useLayoutEffect(() => {
+    const from = glideFrom.current
+    const element = target.current
+    glideFrom.current = null
+    if (!shown || from == null || element == null) return
+    element.focus()
+    if (!still()) motion.moveFrom(element, from)
+  }, [shown, motion])
 
   function gestureBounds(element: HTMLElement) {
     if (motion.morphing) motion.cancel()
@@ -309,11 +330,11 @@ export function useFloatingWindow(storageKey: string, home: 'orb' | 'bar' | 'unk
     returnTo?.focus()
   }
 
-  const shown = (saved.open || landing) && !hidden
   return {
     dialog: target,
     launcher,
     setOverviewLauncher,
+    setupBoundsRef,
     inline: hidden,
     promptVisible: home === 'bar' && !shown,
     orbVisible: home === 'orb' && !shown,
@@ -335,7 +356,7 @@ export function useFloatingWindow(storageKey: string, home: 'orb' | 'bar' | 'unk
       const before = element.getBoundingClientRect()
       motion.cancel()
       commit(initial)
-      if (!still()) motion.reset(element, before)
+      if (!still()) motion.moveFrom(element, before)
     },
     move: handle(null),
     resize: handle,

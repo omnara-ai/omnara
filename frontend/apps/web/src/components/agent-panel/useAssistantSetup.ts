@@ -1,13 +1,19 @@
 import { useCreateAssistantAgent, useUpdateCurrentOrgMembership } from '@omnara/react'
 import type { CurrentOrgMembership } from '@omnara/sdk'
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
-export function useAssistantSetup(orgID: string, membership: CurrentOrgMembership | undefined) {
+export function useAssistantSetup(
+  orgID: string,
+  membership: CurrentOrgMembership | undefined,
+  confirming = false,
+) {
   const create = useCreateAssistantAgent(orgID)
   const update = useUpdateCurrentOrgMembership(orgID)
+  const [initialSetup, setInitialSetup] = useState<CurrentOrgMembership>()
   const submitting = useRef(false)
   const attempt = create.isSuccess ? undefined : create.variables
   const pending = create.isPending || update.isPending
+  const keepSetup = create.isPending && initialSetup != null && (confirming || membership != null)
   const { reset: resetCreate } = create
   const { reset: resetUpdate } = update
   const reset = useCallback(() => {
@@ -31,6 +37,7 @@ export function useAssistantSetup(orgID: string, membership: CurrentOrgMembershi
   function createAssistant(projectID: string, modelID: string) {
     if (pending || submitting.current) return
     submitting.current = true
+    setInitialSetup(membership?.assistant == null ? membership : undefined)
     resetUpdate()
     const retry = attempt?.project_id === projectID && attempt.model_id === modelID
     void create
@@ -42,5 +49,14 @@ export function useAssistantSetup(orgID: string, membership: CurrentOrgMembershi
       .then(releaseSubmit, releaseSubmit)
   }
 
-  return { create, update, attempt, pending, reset, createAssistant }
+  return {
+    create,
+    update,
+    attempt,
+    pending,
+    reset,
+    createAssistant,
+    membership: keepSetup ? initialSetup : membership,
+    created: create.isSuccess && create.data.agent_id === membership?.assistant?.agent_id,
+  }
 }

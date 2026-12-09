@@ -122,7 +122,7 @@ export class FloatingWindowMotion {
     }
   }
 
-  reset(panel: HTMLElement, before: DOMRect) {
+  moveFrom(panel: HTMLElement, before: DOMRect) {
     const frames = [before, panel.getBoundingClientRect()].map((box) => ({
       position: 'fixed',
       left: px(box.left),

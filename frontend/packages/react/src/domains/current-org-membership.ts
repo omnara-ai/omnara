@@ -56,16 +56,16 @@ export function useCreateAssistantAgent(orgID: string) {
         })
       ).data,
     onSuccess: async (_, { project_id: projectID }) => {
-      await Promise.all([
-        cache.resetQueries({
-          queryKey: getCurrentOrgMembershipQueryKey({ client, path: { orgID } }),
-        }),
-        cache.invalidateQueries({
-          queryKey: listAgentsQueryKey({ client, path: { orgID, projectID } }),
-        }),
-        cache.invalidateQueries({ queryKey: listOrgAgentsQueryKey({ client, path: { orgID } }) }),
-        cache.invalidateQueries({ queryKey: getOrgOverviewQueryKey({ client, path: { orgID } }) }),
-      ])
+      await cache.resetQueries({
+        queryKey: getCurrentOrgMembershipQueryKey({ client, path: { orgID } }),
+      })
+      void cache.invalidateQueries({
+        queryKey: listAgentsQueryKey({ client, path: { orgID, projectID } }),
+      })
+      void cache.invalidateQueries({ queryKey: listOrgAgentsQueryKey({ client, path: { orgID } }) })
+      void cache.invalidateQueries({
+        queryKey: getOrgOverviewQueryKey({ client, path: { orgID } }),
+      })
     },
   })
 }
