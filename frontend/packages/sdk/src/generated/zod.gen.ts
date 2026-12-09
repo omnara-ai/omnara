@@ -3624,10 +3624,6 @@ export const zModelUsageTotals = z.object({
     cost: zUsageCostTotals
 });
 
-export const zOrgCredits = z.object({
-    balance_usd_micros: z.string().regex(/^-?(0|[1-9][0-9]*)$/)
-});
-
 export const zUsageReport = z.object({
     totals: zUsageTotals,
     by_model: z.array(zModelUsageTotals)

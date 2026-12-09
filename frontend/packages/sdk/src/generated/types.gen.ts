@@ -5938,13 +5938,6 @@ export type ModelUsageTotals = {
     cost: UsageCostTotals;
 };
 
-export type OrgCredits = {
-    /**
-     * Remaining Omnara credits in millionths of a US dollar, as a decimal integer string. Can be negative after usage is charged.
-     */
-    balance_usd_micros: string;
-};
-
 export type UsageReport = {
     totals: UsageTotals;
     /**

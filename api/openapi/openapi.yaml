@@ -1251,46 +1251,6 @@ paths:
           $ref: '#/components/responses/ClientError'
         '5XX':
           $ref: '#/components/responses/ServerError'
-  /billing:
-    servers:
-      - url: https://app.omnara.com
-        description: Hosted Omnara
-    post:
-      operationId: getOrgCredits
-      tags: [Organizations and Projects]
-      summary: Get org credits
-      description: >-
-        Returns the organization's remaining Omnara credits, which pay for Omnara-managed models and
-        machines. Requires the owner or admin role in the organization. Only available on hosted
-        Omnara.
-      security:
-        - bearerAuth: []
-        - browserSessionCookie: []
-          csrfHeader: []
-      parameters:
-        - name: org
-          in: query
-          description: Organization ID (org_...).
-          required: true
-          schema:
-            $ref: '#/components/schemas/OrganizationID'
-      responses:
-        '200':
-          description: Remaining Omnara credits for the organization.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OrgCredits'
-        '401':
-          description: The request has no valid API key or browser session.
-        '403':
-          description: The caller isn't an owner or admin of the organization, or a browser request failed the CSRF check.
-        '404':
-          description: The organization doesn't exist or the caller isn't a member.
-        '409':
-          description: The organization's credit account isn't ready yet.
-        '5XX':
-          description: The balance couldn't be read.
   /orgs/{orgID}/usage:
     parameters:
       - name: orgID
@@ -19360,17 +19320,6 @@ components:
           $ref: '#/components/schemas/UsageTokenTotals'
         cost:
           $ref: '#/components/schemas/UsageCostTotals'
-    OrgCredits:
-      type: object
-      additionalProperties: false
-      required: [balance_usd_micros]
-      properties:
-        balance_usd_micros:
-          type: string
-          pattern: '^-?(0|[1-9][0-9]*)$'
-          description: >-
-            Remaining Omnara credits in millionths of a US dollar, as a decimal integer string. Can be
-            negative after usage is charged.
     UsageReport:
       type: object
       additionalProperties: false

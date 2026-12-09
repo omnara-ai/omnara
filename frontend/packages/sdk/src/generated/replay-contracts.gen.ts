@@ -136,7 +136,6 @@ export const knownOperations: ReadonlySet<string> = new Set([
   "PATCH /orgs/{orgID}/projects/{projectID}/model-grants/{modelGrantID}",
   "PATCH /orgs/{orgID}/projects/{projectID}/otel-exporters/{exporterID}",
   "PATCH /orgs/{orgID}/secrets/{secretID}",
-  "POST /billing",
   "POST /daemon/bootstrap",
   "POST /daemon/failures",
   "POST /daemon/processes/{processID}/file",

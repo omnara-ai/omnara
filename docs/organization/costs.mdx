@@ -19,7 +19,7 @@ Usage pages and [budgets](/organization/budgets) show what model calls cost. Omn
 
 ## Check remaining Omnara credits
 
-`POST https://app.omnara.com/billing?org={orgID}` returns the organization's remaining Omnara credits in millionths of a US dollar. Only organization owners and admins can call it.
+On hosted Omnara, `POST https://app.omnara.com/billing?org={orgID}` returns the organization's remaining Omnara credits in millionths of a US dollar. Only organization owners and admins can call it. Self-hosted deployments don't have this endpoint.
 
 ```bash
 curl -X POST "https://app.omnara.com/billing?org=$ORG" \
@@ -30,7 +30,7 @@ curl -X POST "https://app.omnara.com/billing?org=$ORG" \
 { "balance_usd_micros": "12403921" }
 ```
 
-That's $12.403921. The balance can drop below zero, since usage is charged after it runs. While it's at or below zero, models and machines paid with Omnara credits don't start new work until credits are added. Self-hosted deployments don't have this endpoint.
+That's $12.403921. The balance can drop below zero, since usage is charged after it runs. While it's at or below zero, models and machines paid with Omnara credits don't start new work until credits are added. Errors come back as `{"error": {"code": "…", "message": "…"}}`. A `409` with code `wallet_not_ready` means the organization doesn't have a credit account yet.
 
 ## What isn't counted
 
