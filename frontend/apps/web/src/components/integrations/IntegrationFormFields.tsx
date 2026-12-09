@@ -29,18 +29,13 @@ export function IntegrationLauncherFields({
   const github = integrationKind === 'github_pr'
   return (
     <Field>
-      {github ? (
+      {github && (
         <GitHubLauncherFields
           integration={integration}
           values={values}
           onChange={onChange}
           disabled={disabled}
         />
-      ) : (
-        <FieldDescription>
-          A mention starts the selected profile. If you select several, people choose one in{' '}
-          {integrationKind === 'slack_thread' ? 'Slack' : 'Discord'}.
-        </FieldDescription>
       )}
       <IntegrationProfilePicker
         orgId={orgId}
@@ -51,6 +46,11 @@ export function IntegrationLauncherFields({
         }}
         single={github}
         label={github ? 'Agent profile' : 'Profiles for mentions'}
+        description={
+          github
+            ? undefined
+            : 'A mention starts the selected profile. Select several to let people choose.'
+        }
         disabled={disabled || (github && !values.launcher)}
       />
       {integrationKind === 'discord_thread' && (
